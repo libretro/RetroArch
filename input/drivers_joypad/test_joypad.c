@@ -84,8 +84,8 @@ typedef struct
  * paging, for a feature almost no session activates. */
 static input_test_step_t *input_test_steps;
 
-static unsigned current_test_step     = 0;
-static unsigned last_test_step        = MAX_TEST_STEPS + 1;
+static unsigned last_test_step;
+static unsigned first_pending_step;
 
 /************************************/
 /* JSON Helpers for test input file */
@@ -94,7 +94,7 @@ static unsigned last_test_step        = MAX_TEST_STEPS + 1;
 typedef struct
 {
    unsigned *current_entry_uint_val;
-   char **current_entry_str_val;
+   bool reading_string;
    unsigned frame;
    unsigned action;
    unsigned param_num;
@@ -104,30 +104,38 @@ typedef struct
 static bool JTifJSONObjectEndHandler(void* context)
 {
    JTifJSONContext *pCtx = (JTifJSONContext*)context;
+   input_test_step_t *step;
 
    /* Too long input is handled elsewhere, it should not lead to parse error */
-   if (current_test_step >= MAX_TEST_STEPS)
+   if (last_test_step >= MAX_TEST_STEPS)
       return true;
 
+   step = &input_test_steps[last_test_step];
    /* Copy values read from JSON file + fill defaults */
-   if (pCtx->frame == 0xffff)
-      input_test_steps[current_test_step].frame  = input_test_steps[current_test_step-1].frame + 60;
+   if (last_test_step && pCtx->frame == 0xffff)
+      step->frame  = step[-1].frame + 60;
    else
-      input_test_steps[current_test_step].frame  = pCtx->frame;
+      step->frame  = pCtx->frame;
 
-   input_test_steps[current_test_step].action    = pCtx->action;
-   input_test_steps[current_test_step].param_num = pCtx->param_num;
-   input_test_steps[current_test_step].handled   = false;
+   step->action    = pCtx->action;
+   step->param_num = pCtx->param_num;
+   step->handled   = false;
 
-   if (pCtx->param_str && *pCtx->param_str)
-      strlcpy(
-            input_test_steps[current_test_step].param_str, pCtx->param_str,
-            sizeof(input_test_steps[current_test_step].param_str));
-   else
-      input_test_steps[current_test_step].param_str[0] = '\0';
+   /* Missing strings inherit the previous value. Only a plug needs
+    * its own writable copy when the step is played. */
+   if (pCtx->action == JOYPAD_TEST_COMMAND_ADD_CONTROLLER
+         && pCtx->param_str != step->param_str)
+      strlcpy(step->param_str, pCtx->param_str ? pCtx->param_str : "",
+            sizeof(step->param_str));
 
-   current_test_step++;
-   last_test_step = current_test_step;
+   RARCH_DBG(
+      "[Test joypad] Test step %02d read from file: frame %d, action %x, num %x, str %s\n",
+      last_test_step,
+      step->frame,
+      step->action,
+      step->param_num,
+      pCtx->param_str ? pCtx->param_str : "");
+   last_test_step++;
    pCtx->frame = 0xffff;
    return true;
 }
@@ -137,7 +145,7 @@ static bool JTifJSONObjectMemberHandler(void* context, const char *pValue, size_
    JTifJSONContext *pCtx = (JTifJSONContext*)context;
 
    /* something went wrong */
-   if (pCtx->current_entry_str_val)
+   if (pCtx->reading_string)
       return false;
 
    if (len)
@@ -149,7 +157,7 @@ static bool JTifJSONObjectMemberHandler(void* context, const char *pValue, size_
       else if (string_is_equal(pValue, "param_num"))
          pCtx->current_entry_uint_val = &pCtx->param_num;
       else if (string_is_equal(pValue, "param_str"))
-         pCtx->current_entry_str_val = &pCtx->param_str;
+         pCtx->reading_string = true;
       /* ignore unknown members */
    }
 
@@ -173,17 +181,14 @@ static bool JTifJSONStringHandler(void* context, const char *pValue, size_t len)
 {
    JTifJSONContext *pCtx = (JTifJSONContext*)context;
 
-   if (pCtx->current_entry_str_val && len && pValue && *pValue)
+   if (pCtx->reading_string && len && pValue && *pValue
+         && last_test_step < MAX_TEST_STEPS)
    {
-      if (*pCtx->current_entry_str_val)
-         free(*pCtx->current_entry_str_val);
-
-      *pCtx->current_entry_str_val = strdup(pValue);
+      input_test_step_t *step = &input_test_steps[last_test_step];
+      strlcpy(step->param_str, pValue, sizeof(step->param_str));
+      pCtx->param_str = step->param_str;
    }
-   /* ignore unknown members */
-
-   pCtx->current_entry_str_val = NULL;
-
+   pCtx->reading_string = false;
    return true;
 }
 
@@ -262,10 +267,6 @@ static bool input_test_file_read(const char* file_path)
 
    success = true;
 end:
-   /* Clean up leftover strings */
-   if (context.param_str)
-      free(context.param_str);
-
    /* Release file contents */
    free(file_buf);
 
@@ -273,17 +274,6 @@ end:
    {
       RARCH_WARN("[Test joypad] Too long test input json, maximum size: %d.\n",MAX_TEST_STEPS);
    }
-   for (current_test_step = 0; current_test_step < last_test_step; current_test_step++)
-   {
-      RARCH_DBG(
-         "[Test joypad] Test step %02d read from file: frame %d, action %x, num %x, str %s\n",
-         current_test_step,
-         input_test_steps[current_test_step].frame,
-         input_test_steps[current_test_step].action,
-         input_test_steps[current_test_step].param_num,
-         input_test_steps[current_test_step].param_str);
-   }
-   current_test_step = 0;
    return success;
 }
 
@@ -291,45 +281,20 @@ end:
 /* Test input file handling end */
 /********************************/
 
-static char test_joypad_name_buf[MAX_USERS][256];
-
 static const char *test_joypad_name(unsigned pad)
 {
-   const char *n;
-   char *at;
-   if (pad >= MAX_USERS || (!test_joypads[pad].name
-       || !*test_joypads[pad].name))
-      return NULL;
-   if (strstr(test_joypads[pad].name, ") "))
-      n = strstr(test_joypads[pad].name, ") ") + 2;
-   else
-      n = test_joypads[pad].name;
-   strlcpy(test_joypad_name_buf[pad], n, sizeof(test_joypad_name_buf[pad]));
-   if ((at = strstr(test_joypad_name_buf[pad], "@@")))
-      *at = '\0';
-   return test_joypad_name_buf[pad];
-}
-
-static const char *test_joypad_phys(unsigned pad)
-{
-   const char *at;
-   if (pad >= MAX_USERS || !test_joypads[pad].name)
-      return NULL;
-   if ((at = strstr(test_joypads[pad].name, "@@")))
-      return at + 2;
-   return NULL;
+   return pad < MAX_USERS ? test_joypads[pad].name : NULL;
 }
 
 static void test_joypad_autodetect_add(unsigned autoconf_pad)
 {
-   char phys[256];
-   const char *at;
+   char *phys       = NULL;
    char *uniq       = NULL;
+   char *name       = test_joypads[autoconf_pad].name;
+   char *suffix     = strstr(name, ") ");
    unsigned int vid = 0;
    unsigned int pid = 0;
-   const char *tmp  = test_joypads[autoconf_pad].name
-                    ? strstr(test_joypads[autoconf_pad].name, "(")
-                    : NULL;
+   const char *tmp  = strchr(name, '(');
 
    if (tmp)
    {
@@ -340,11 +305,14 @@ static void test_joypad_autodetect_add(unsigned autoconf_pad)
    }
    RARCH_DBG("[Test input] Autoconf vid/pid %x:%x.\n", vid, pid);
 
-   /* "name@@port@@serial": the pad's own serial after where it is
-    * plugged in; a name alone tells it apart by nothing */
-   if ((at = test_joypad_phys(autoconf_pad)))
+   /* Each plug owns its step until destroy. Split the name, port
+    * and serial there once, after the whole script has been read. */
+   if (suffix)
+      name = suffix + 2;
+   if ((phys = strstr(name, "@@")))
    {
-      strlcpy(phys, at, sizeof(phys));
+      *phys = '\0';
+      phys += 2;
       if ((uniq = strstr(phys, "@@")))
       {
          *uniq = '\0';
@@ -353,10 +321,11 @@ static void test_joypad_autodetect_add(unsigned autoconf_pad)
       else
          uniq = phys + strlen(phys);
    }
+   test_joypads[autoconf_pad].name = *name ? name : NULL;
 
    input_autoconfigure_connect_uniq(
          test_joypad_name(autoconf_pad),
-         NULL, at ? phys : NULL, uniq,
+         NULL, phys, uniq,
          "test",
          autoconf_pad,
          vid,
@@ -394,9 +363,9 @@ static void *test_joypad_init(void *data)
    if (!input_test_steps)
       return NULL;
 
+   first_pending_step = 0;
+   last_test_step     = 0;
    input_test_file_read(input_config_get_test_input_file(true));
-   if (last_test_step > MAX_TEST_STEPS)
-      last_test_step = 0;
 
    for(i=0; i<last_test_step; i++)
    {
@@ -460,7 +429,11 @@ static void test_joypad_poll(void)
    uint64_t curr_frame            = video_driver_get_frame_count();
    unsigned i;
 
-   for (i=0; i<last_test_step; i++)
+   /* Frames may be out of order. Skip only a completed prefix. */
+   while (first_pending_step < last_test_step
+         && input_test_steps[first_pending_step].handled)
+      first_pending_step++;
+   for (i = first_pending_step; i < last_test_step; i++)
    {
       if (!input_test_steps[i].handled && curr_frame > input_test_steps[i].frame)
       {
@@ -580,8 +553,7 @@ static void test_joypad_destroy(void)
    if (input_test_steps)
       free(input_test_steps);
    input_test_steps  = NULL;
-   current_test_step = 0;
-   last_test_step    = MAX_TEST_STEPS + 1;
+   last_test_step    = 0;
    memset(test_joypads, 0, sizeof(test_joypads));
 }
 

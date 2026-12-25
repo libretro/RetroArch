@@ -45,11 +45,6 @@
 #define INPUT_TEST_COMMAND_SET_SENSOR_GYR_Z  15
 #define INPUT_TEST_COMMAND_SET_SENSOR_LUX    16
 
-/* TODO/FIXME - static globals */
-/* Allocated with the step array when the test driver starts; see
- * the note there. Indexed as [DEFAULT_MAX_PADS+1][RETROK_LAST]. */
-static uint16_t (*test_key_state)[RETROK_LAST];
-
 typedef struct
 {
    float x;
@@ -71,17 +66,19 @@ typedef struct
    unsigned frame;
    unsigned action;
    unsigned param_num;
-   char param_str[NAME_MAX_LENGTH];
    bool handled;
-} input_test_step_t;
+} test_key_step_t;
 
 /* Allocated when the test driver or core actually starts; a static
  * array here is load-resident forever on platforms without demand
  * paging, for a feature almost no session activates. */
-static input_test_step_t *input_test_steps;
-
-static unsigned current_test_step     = 0;
-static unsigned last_test_step        = MAX_TEST_STEPS + 1;
+static struct test_input_script
+{
+   test_key_step_t steps[MAX_TEST_STEPS];
+   unsigned count;
+   unsigned pending;
+   bool keys[RETROK_LAST];
+} *test_script;
 
 /************************************/
 /* JSON Helpers for test input file */
@@ -90,40 +87,41 @@ static unsigned last_test_step        = MAX_TEST_STEPS + 1;
 typedef struct
 {
    unsigned *current_entry_uint_val;
-   char **current_entry_str_val;
+   bool reading_string;
    unsigned frame;
    unsigned action;
    unsigned param_num;
-   char *param_str;
+   char param_str[NAME_MAX_LENGTH]; /* only for the debug log */
 } KTifJSONContext;
 
 static bool KTifJSONObjectEndHandler(void* context)
 {
    KTifJSONContext *pCtx = (KTifJSONContext*)context;
+   test_key_step_t *step;
 
    /* Too long input is handled elsewhere, it should not lead to parse error */
-   if (current_test_step >= MAX_TEST_STEPS)
+   if (test_script->count >= MAX_TEST_STEPS)
       return true;
 
+   step = &test_script->steps[test_script->count];
    /* Copy values read from JSON file + fill defaults */
-   if (pCtx->frame == 0xffff)
-      input_test_steps[current_test_step].frame  = input_test_steps[current_test_step-1].frame + 60;
+   if (test_script->count && pCtx->frame == 0xffff)
+      step->frame  = step[-1].frame + 60;
    else
-      input_test_steps[current_test_step].frame  = pCtx->frame;
+      step->frame  = pCtx->frame;
 
-   input_test_steps[current_test_step].action    = pCtx->action;
-   input_test_steps[current_test_step].param_num = pCtx->param_num;
-   input_test_steps[current_test_step].handled   = false;
+   step->action    = pCtx->action;
+   step->param_num = pCtx->param_num;
+   step->handled   = false;
 
-   if (pCtx->param_str && *pCtx->param_str)
-      strlcpy(
-            input_test_steps[current_test_step].param_str, pCtx->param_str,
-            sizeof(input_test_steps[current_test_step].param_str));
-   else
-      input_test_steps[current_test_step].param_str[0] = '\0';
-
-   current_test_step++;
-   last_test_step = current_test_step;
+   RARCH_DBG(
+      "[Test input] test step %02d read from file: frame %d, action %x, num %x, str %s\n",
+      test_script->count,
+      step->frame,
+      step->action,
+      step->param_num,
+      pCtx->param_str);
+   test_script->count++;
    pCtx->frame = 0xffff;
    return true;
 }
@@ -133,7 +131,7 @@ static bool KTifJSONObjectMemberHandler(void* context, const char *pValue, size_
    KTifJSONContext *pCtx = (KTifJSONContext*)context;
 
    /* something went wrong */
-   if (pCtx->current_entry_str_val)
+   if (pCtx->reading_string)
       return false;
 
    if (len)
@@ -145,7 +143,7 @@ static bool KTifJSONObjectMemberHandler(void* context, const char *pValue, size_
       else if (string_is_equal(pValue, "param_num"))
          pCtx->current_entry_uint_val = &pCtx->param_num;
       else if (string_is_equal(pValue, "param_str"))
-         pCtx->current_entry_str_val = &pCtx->param_str;
+         pCtx->reading_string = true;
       /* ignore unknown members */
    }
 
@@ -169,23 +167,18 @@ static bool KTifJSONStringHandler(void* context, const char *pValue, size_t len)
 {
    KTifJSONContext *pCtx = (KTifJSONContext*)context;
 
-   if (pCtx->current_entry_str_val && len && pValue && *pValue)
+   if (pCtx->reading_string && len && pValue && *pValue
+         && test_script->count < MAX_TEST_STEPS)
    {
-      if (*pCtx->current_entry_str_val)
-         free(*pCtx->current_entry_str_val);
-
-      *pCtx->current_entry_str_val = strdup(pValue);
+      strlcpy(pCtx->param_str, pValue, sizeof(pCtx->param_str));
    }
-   /* ignore unknown members */
-
-   pCtx->current_entry_str_val = NULL;
-
+   pCtx->reading_string = false;
    return true;
 }
 
 /* Parses test input file referenced by file_path.
  * Does nothing if test input file does not exist. */
-static bool input_test_file_read(const char* file_path)
+static bool test_key_file_read(const char* file_path)
 {
    bool success            = false;
    KTifJSONContext context = {0};
@@ -258,28 +251,13 @@ static bool input_test_file_read(const char* file_path)
 
    success = true;
 end:
-   /* Clean up leftover strings */
-   if (context.param_str)
-      free(context.param_str);
-
    /* Release file contents */
    free(file_buf);
 
-   if (last_test_step >= MAX_TEST_STEPS)
+   if (test_script->count >= MAX_TEST_STEPS)
    {
       RARCH_WARN("[Test input] Too long test input json, maximum size: %d.\n",MAX_TEST_STEPS);
    }
-   for (current_test_step = 0; current_test_step < last_test_step; current_test_step++)
-   {
-      RARCH_DBG(
-         "[Test input] test step %02d read from file: frame %d, action %x, num %x, str %s\n",
-         current_test_step,
-         input_test_steps[current_test_step].frame,
-         input_test_steps[current_test_step].action,
-         input_test_steps[current_test_step].param_num,
-         input_test_steps[current_test_step].param_str);
-   }
-   current_test_step = 0;
    return success;
 }
 
@@ -287,22 +265,6 @@ end:
 /* Test input file handling end */
 /********************************/
 
-
-/*uint16_t *test_keyboard_state_get(unsigned port)
-{
-   return test_key_state[port];
-}*/
-
-static void test_keyboard_free(void)
-{
-   unsigned i, j;
-
-   if (!test_key_state)
-      return;
-   for (i = 0; i < DEFAULT_MAX_PADS; i++)
-      for (j = 0; j < RETROK_LAST; j++)
-         test_key_state[i][j] = 0;
-}
 
 /* Which of @keys are down: bit n of @down for keys[n]. The first
  * port's only, as this driver has always answered. */
@@ -313,11 +275,11 @@ static void test_keys_down(void *data, unsigned port,
    unsigned i;
    (void)data;
    (void)bind;
-   if (port || !test_key_state)
+   if (port || !test_script)
       return;
    for (i = 0; i < count; i++)
       if (     keys[i] && keys[i] < RETROK_LAST
-            && test_key_state[DEFAULT_MAX_PADS][keys[i]])
+            && test_script->keys[keys[i]])
          down[i >> 5] |= (1u << (i & 31));
 }
 
@@ -338,40 +300,31 @@ static int16_t test_input_state(
     * asks for the whole pad, far past its end. */
    if (     port <= 0
          && device == RETRO_DEVICE_KEYBOARD
-         && test_key_state
+         && test_script
          && id && id < RETROK_LAST)
-      return (test_key_state[DEFAULT_MAX_PADS][id]);
+      return (test_script->keys[id]);
 
    return 0;
 }
 
 static void test_input_free_input(void *data)
 {
-   test_keyboard_free();
-   if (input_test_steps)
-      free(input_test_steps);
-   input_test_steps = NULL;
-   if (test_key_state)
-      free(test_key_state);
-   test_key_state = NULL;
+   free(test_script);
+   test_script = NULL;
 }
 
 static void* test_input_init(const char *joypad_driver)
 {
-   if (!input_test_steps)
-      input_test_steps = (input_test_step_t*)
-            calloc(MAX_TEST_STEPS, sizeof(*input_test_steps));
-   if (!test_key_state)
-      test_key_state = (uint16_t(*)[RETROK_LAST])
-            calloc(DEFAULT_MAX_PADS + 1, sizeof(*test_key_state));
-   if (!input_test_steps || !test_key_state)
+   if (!test_script)
+      test_script = (struct test_input_script*)calloc(1, sizeof(*test_script));
+   if (!test_script)
       return NULL;
 
    RARCH_DBG("[Test input] Start.\n");
 
-   input_test_file_read(input_config_get_test_input_file(false));
-   if (last_test_step > MAX_TEST_STEPS)
-      last_test_step = 0;
+   test_script->pending = 0;
+   test_script->count   = 0;
+   test_key_file_read(input_config_get_test_input_file(false));
 
    /* No need for keyboard mapping look-up table */
    /* input_keymaps_init_keyboard_lut(rarch_key_map_test);*/
@@ -404,41 +357,49 @@ static void test_input_poll(void *data)
 {
    uint64_t curr_frame            = video_driver_get_frame_count();
    unsigned i;
+   test_key_step_t *steps;
+   if (!test_script)
+      return;
+   steps = test_script->steps;
 
-   for (i=0; i<last_test_step; i++)
+   /* Frames may be out of order. Skip only a completed prefix. */
+   while (test_script->pending < test_script->count
+         && steps[test_script->pending].handled)
+      test_script->pending++;
+   for (i = test_script->pending; i < test_script->count; i++)
    {
-      if (!input_test_steps[i].handled && curr_frame > input_test_steps[i].frame)
+      if (!steps[i].handled && curr_frame > steps[i].frame)
       {
-         if (input_test_steps[i].action == INPUT_TEST_COMMAND_PRESS_KEY)
+         if (steps[i].action == INPUT_TEST_COMMAND_PRESS_KEY)
          {
-            if (input_test_steps[i].param_num < RETROK_LAST)
+            if (steps[i].param_num < RETROK_LAST)
             {
-               test_key_state[DEFAULT_MAX_PADS][input_test_steps[i].param_num] = 1;
-               input_keyboard_event(true, input_test_steps[i].param_num, 0, 0, RETRO_DEVICE_KEYBOARD);
+               test_script->keys[steps[i].param_num] = 1;
+               input_keyboard_event(true, steps[i].param_num, 0, 0, RETRO_DEVICE_KEYBOARD);
             }
-            input_test_steps[i].handled = true;
+            steps[i].handled = true;
             RARCH_DBG(
                "[Test input] Pressing keyboard button %d at frame %d.\n",
-               input_test_steps[i].param_num, curr_frame);
+               steps[i].param_num, curr_frame);
          }
-         else if (input_test_steps[i].action == INPUT_TEST_COMMAND_RELEASE_KEY)
+         else if (steps[i].action == INPUT_TEST_COMMAND_RELEASE_KEY)
          {
-            if (input_test_steps[i].param_num < RETROK_LAST)
+            if (steps[i].param_num < RETROK_LAST)
             {
-               test_key_state[DEFAULT_MAX_PADS][input_test_steps[i].param_num] = 0;
-               input_keyboard_event(false, input_test_steps[i].param_num, 0, 0, RETRO_DEVICE_KEYBOARD);
+               test_script->keys[steps[i].param_num] = 0;
+               input_keyboard_event(false, steps[i].param_num, 0, 0, RETRO_DEVICE_KEYBOARD);
             }
-            input_test_steps[i].handled = true;
+            steps[i].handled = true;
             RARCH_DBG(
                "[Test input] Releasing keyboard button %d at frame %d.\n",
-               input_test_steps[i].param_num, curr_frame);
+               steps[i].param_num, curr_frame);
          }
-         else if (  input_test_steps[i].action == INPUT_TEST_COMMAND_SET_SENSOR_ACC_X
-                 || input_test_steps[i].action == INPUT_TEST_COMMAND_SET_SENSOR_ACC_Y
-                 || input_test_steps[i].action == INPUT_TEST_COMMAND_SET_SENSOR_ACC_Z)
+         else if (  steps[i].action == INPUT_TEST_COMMAND_SET_SENSOR_ACC_X
+                 || steps[i].action == INPUT_TEST_COMMAND_SET_SENSOR_ACC_Y
+                 || steps[i].action == INPUT_TEST_COMMAND_SET_SENSOR_ACC_Z)
          {
-            float setval = test_input_unsigned_to_float_acc(input_test_steps[i].param_num);
-            switch (input_test_steps[i].action)
+            float setval = test_input_unsigned_to_float_acc(steps[i].param_num);
+            switch (steps[i].action)
             {
                case INPUT_TEST_COMMAND_SET_SENSOR_ACC_X:
                   test_input_values.accelerometer_state.x = setval;
@@ -450,17 +411,17 @@ static void test_input_poll(void *data)
                   test_input_values.accelerometer_state.z = setval;
                   break;
             }
-            input_test_steps[i].handled = true;
+            steps[i].handled = true;
             RARCH_DBG(
                "[Test input] Setting accelerometer axis %d to %f at frame %d.\n",
-               input_test_steps[i].action - INPUT_TEST_COMMAND_SET_SENSOR_ACC_X, setval, curr_frame);
+               steps[i].action - INPUT_TEST_COMMAND_SET_SENSOR_ACC_X, setval, curr_frame);
          }
-         else if (  input_test_steps[i].action == INPUT_TEST_COMMAND_SET_SENSOR_GYR_X
-                 || input_test_steps[i].action == INPUT_TEST_COMMAND_SET_SENSOR_GYR_Y
-                 || input_test_steps[i].action == INPUT_TEST_COMMAND_SET_SENSOR_GYR_Z)
+         else if (  steps[i].action == INPUT_TEST_COMMAND_SET_SENSOR_GYR_X
+                 || steps[i].action == INPUT_TEST_COMMAND_SET_SENSOR_GYR_Y
+                 || steps[i].action == INPUT_TEST_COMMAND_SET_SENSOR_GYR_Z)
          {
-            float setval = test_input_unsigned_to_float_gyro(input_test_steps[i].param_num);
-            switch (input_test_steps[i].action)
+            float setval = test_input_unsigned_to_float_gyro(steps[i].param_num);
+            switch (steps[i].action)
             {
                case INPUT_TEST_COMMAND_SET_SENSOR_GYR_X:
                   test_input_values.gyroscope_state.x = setval;
@@ -472,26 +433,26 @@ static void test_input_poll(void *data)
                   test_input_values.gyroscope_state.z = setval;
                   break;
             }
-            input_test_steps[i].handled = true;
+            steps[i].handled = true;
             RARCH_DBG(
                "[Test input] Setting gyroscope axis %d to %f at frame %d.\n",
-               input_test_steps[i].action - INPUT_TEST_COMMAND_SET_SENSOR_GYR_X, setval, curr_frame);
+               steps[i].action - INPUT_TEST_COMMAND_SET_SENSOR_GYR_X, setval, curr_frame);
          }
-         else if (input_test_steps[i].action == INPUT_TEST_COMMAND_SET_SENSOR_LUX)
+         else if (steps[i].action == INPUT_TEST_COMMAND_SET_SENSOR_LUX)
          {
-            float setval = test_input_unsigned_to_float_lux(input_test_steps[i].param_num);
+            float setval = test_input_unsigned_to_float_lux(steps[i].param_num);
             test_input_values.lux_sensor_state = setval;
-            input_test_steps[i].handled = true;
+            steps[i].handled = true;
             RARCH_DBG(
                "[Test input] Setting lux sensor to %f at frame %d.\n",
                setval, curr_frame);
          }
          else
          {
-            input_test_steps[i].handled = true;
+            steps[i].handled = true;
             RARCH_WARN(
                "[Test input] Unrecognized action %d in step %d, skipping...\n",
-               input_test_steps[i].action,i);
+               steps[i].action,i);
          }
       }
    }

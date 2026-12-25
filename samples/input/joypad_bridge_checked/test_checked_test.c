@@ -11,6 +11,7 @@
 #define input_autoconfigure_connect_uniq test_autoconfigure_connect_uniq
 
 #include "../../../input/drivers_joypad/test_joypad.c"
+#include "../../../input/drivers/test_input.c"
 
 #include "bridge_view.h"
 
@@ -19,6 +20,7 @@
 static char     script_path[64];
 static uint64_t frame_now;
 static unsigned plugged;
+static unsigned named;
 
 const char *input_config_get_test_input_file(bool joypad)
 {
@@ -32,8 +34,11 @@ bool input_autoconfigure_connect_uniq(const char *name,
       const char *display_name, const char *phys, const char *uniq,
       const char *driver, unsigned port, unsigned vid, unsigned pid)
 {
-   (void)name; (void)display_name; (void)phys; (void)uniq;
-   (void)driver; (void)vid; (void)pid;
+   (void)display_name;
+   if (name && !strcmp(name, "Twin") && vid == 0x1234 && pid == 0xabcd
+         && phys && !strcmp(phys, "usb") && uniq && !strcmp(uniq, "42"))
+      named |= 1u << port;
+   (void)driver;
    plugged |= 1u << port;
    return true;
 }
@@ -170,6 +175,94 @@ static unsigned run_script(void)
    return bad;
 }
 
+static unsigned key_events;
+
+void input_keyboard_event(bool down, unsigned code, uint32_t character,
+      uint16_t mod, unsigned device)
+{
+   if (code == RETROK_LAST - 1 && device == RETRO_DEVICE_KEYBOARD)
+      key_events++;
+}
+
+/* Load a second script while the pads still borrow the first one's names. */
+static unsigned check_keys(void)
+{
+   const uint16_t keys[] = { RETROK_LAST - 1, RETROK_LAST, 0 };
+   uint32_t mask = 0;
+   unsigned bad = 0;
+   FILE *fp = fopen(script_path, "w");
+   if (!fp)
+      return 1;
+   fprintf(fp, "[{\"frame\":10,\"action\":2,\"param_num\":%u},"
+         "{\"frame\":2,\"action\":1,\"param_num\":%u,\"param_str\":\"label\"}]",
+         (unsigned)RETROK_LAST - 1, (unsigned)RETROK_LAST - 1);
+   fclose(fp);
+   if (!test_input_init(NULL))
+      return 1;
+   frame_now = 2;
+   test_input_poll(NULL);
+   if (key_events)
+      bad++;
+   frame_now = 3;
+   test_input_poll(NULL);
+   test_input_poll(NULL);
+   test_keys_down(NULL, 0, keys, NULL, 3, &mask);
+   if (key_events != 1 || mask != 1)
+      bad++;
+   frame_now = 11;
+   test_input_poll(NULL);
+   mask = 0;
+   test_keys_down(NULL, 0, keys, NULL, 3, &mask);
+   if (key_events != 2 || mask)
+      bad++;
+   test_input_free_input(NULL);
+   return bad;
+}
+
+/* The second plug inherits the first descriptor but runs first. */
+static unsigned check_names(void)
+{
+   unsigned bad = 0;
+   FILE *fp = fopen(script_path, "w");
+   if (!fp)
+      return 1;
+   fputs("[{\"frame\":8,\"action\":1,\"param_num\":0,"
+         "\"param_str\":\"(1234:abcd) Twin@@usb@@42\"},"
+         "{\"frame\":0,\"action\":1,\"param_num\":1},"
+         "{\"frame\":2,\"action\":16,\"param_num\":1}]", fp);
+   fclose(fp);
+   if (!test_joypad.init(NULL))
+      return 1;
+   if (named != 2 || test_joypad.name(0))
+      bad++;
+   frame_now = 3;
+   test_joypad.poll();
+   if (!test_joypad.button(0, 0) || named != 2)
+      bad++;
+   frame_now = 9;
+   test_joypad.poll();
+   bad += check_keys();
+   if (named != 3 || !test_joypad.name(1) || strcmp(test_joypad.name(1), "Twin"))
+      bad++;
+   test_joypad.destroy();
+
+   if (!(fp = fopen(script_path, "w")))
+      return 1;
+   fputs("[]", fp);
+   fclose(fp);
+   if (!test_joypad.init(NULL))
+      return 1;
+   test_joypad.poll();
+   if (!test_input_init(NULL))
+      return 1;
+   test_input_poll(NULL);
+   test_input_free_input(NULL);
+   if (key_events != 2 || last_test_step || test_joypad.name(0) || test_joypad.button(0, 0))
+      bad++;
+   test_joypad.destroy();
+   return bad;
+}
+
 int main(void)
 {
    unsigned bad = 0, p;
@@ -195,6 +288,7 @@ int main(void)
    /* and an init after plays the script again from its start */
    bad += run_script();
    test_joypad.destroy();
+   bad += check_names();
    remove(script_path);
 
    if (bad)

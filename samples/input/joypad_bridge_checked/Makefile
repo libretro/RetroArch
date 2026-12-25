@@ -214,13 +214,14 @@ check-web: rwebpad_checked_test.js
 	$(NODE) ./rwebpad_checked_test.js
 
 LC := $(REPO_ROOT)/libretro-common
-test_checked_test: test_checked_test.c bridge_view.h stubs.c $(REPO_ROOT)/input/drivers_joypad/test_joypad.c
+test_checked_test: test_checked_test.c bridge_view.h stubs.c $(REPO_ROOT)/input/drivers_joypad/test_joypad.c \
+      $(REPO_ROOT)/input/drivers/test_input.c
 	$(CC) -O1 -Wall -Wno-unused -DRARCH_INTERNAL -DHAVE_TEST_DRIVERS $(INCS) \
 	   -fsanitize=address,undefined -fno-sanitize-recover=all \
 	   -o $@ test_checked_test.c stubs.c \
 	   $(LC)/formats/json/rjson.c $(LC)/string/stdstring.c \
 	   $(LC)/encodings/encoding_utf.c $(LC)/compat/compat_strl.c \
-	   $(LC)/string/rstrtod.c
+	   $(LC)/string/rstrtod.c -lm
 
 linuxraw_checked_test: linuxraw_checked_test.c bridge_view.h stubs.c $(REPO_ROOT)/input/drivers_joypad/linuxraw_joypad.c
 	$(CC) -O1 -Wall -Wno-unused -DRARCH_INTERNAL $(INCS) \
