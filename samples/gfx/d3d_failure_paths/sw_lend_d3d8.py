@@ -26,7 +26,11 @@ with tempfile.TemporaryDirectory(prefix="retroarch-d3d8-sw-lend-") as directory:
         "typedef struct { void *renderchain_data; bool needs_restore; } d3d8_video_t;",
         function("static void d3d8_sw_fb_unlock("),
         function("static void d3d8_clear_past("),
+        function("static bool d3d8_sw_fb_lies_in("),
+        function("static void d3d8_sw_fb_settle("),
         function("static void d3d8_blit_to_texture("),
+        function("static const uint8_t *d3d8_sw_fb_read_begin("),
+        function("static void d3d8_sw_fb_read_end("),
         function("static bool d3d8_get_current_software_framebuffer("))),
         encoding="utf-8")
     cc = shlex.split(os.environ.get("CC", "cc"))

@@ -226,6 +226,8 @@ jobs:
             ./harness_core.dll "$RUNNER_TEMP/menu-wine/swfb" d3d9_hlsl
           python3 samples/gfx/menu_wine/swfb.py ./retroarch.exe \
             ./harness_core.dll "$RUNNER_TEMP/menu-wine/swfb-d3d10" d3d10
+          python3 samples/gfx/menu_wine/swfb.py ./retroarch.exe \
+            ./harness_core.dll "$RUNNER_TEMP/menu-wine/swfb-d3d8" d3d8
 
       - name: D3D9 textures and frame memory on a Direct3D9Ex device and a plain one (Wine)
         shell: bash .github/workflows/scripts/annotated-shell.sh -o pipefail {0}

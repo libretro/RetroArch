@@ -245,6 +245,10 @@ typedef struct d3d8_renderchain
    /* The frame the texture holds as the core wrote it there, so a redraw
     * of it uploads nothing; NULL once anything else is written */
    const uint8_t *held;
+   /* Where in the texture it lies: its corner at lent_pitch, but for a
+    * window the views read where the core pushed it */
+   size_t held_off;
+   unsigned held_pitch;
    /* The frame last copied in, and its pitch, for the cached frame's
     * redraws; NULL when it must be copied again */
    const void *copied;
@@ -573,6 +577,68 @@ static void d3d8_clear_past(d3d8_renderchain_t *chain, unsigned dims)
    IDirect3DTexture8_UnlockRect((LPDIRECT3DTEXTURE8)chain->tex, 0);
 }
 
+/* Whether @frame lies in the loan */
+static bool d3d8_sw_fb_lies_in(const d3d8_renderchain_t *chain,
+      const void *frame, unsigned width, unsigned height, unsigned pitch)
+{
+   const uint8_t *src = (const uint8_t*)frame;
+   size_t row         = (size_t)width * chain->pixel_size;
+   return chain->lent && src >= chain->lent && height && row <= pitch
+      && width  <= VIDEO_SCALE_W(chain->lent_dims)
+      && height <= VIDEO_SCALE_H(chain->lent_dims)
+      && (size_t)(src - chain->lent) + (size_t)(height - 1) * pitch + row
+         <= (size_t)(VIDEO_SCALE_H(chain->lent_dims) - 1) * chain->lent_pitch
+          + (size_t)VIDEO_SCALE_W(chain->lent_dims) * chain->pixel_size;
+}
+
+/* A frame that lies in the loan, @off into it, to the texture's corner,
+ * and what the core drew past it cleared, all under the loan's lock */
+static void d3d8_sw_fb_settle(d3d8_renderchain_t *chain, size_t off,
+      unsigned width, unsigned height, unsigned pitch)
+{
+   uint8_t *bits      = chain->lent;
+   size_t dst_pitch   = chain->lent_pitch;
+   size_t row         = (size_t)width * chain->pixel_size;
+   size_t lent_row    = (size_t)VIDEO_SCALE_W(chain->lent_dims)
+      * chain->pixel_size;
+   unsigned lent_h    = VIDEO_SCALE_H(chain->lent_dims);
+   unsigned dims      = VIDEO_SCALE_PACK(width, height);
+   bool past          = chain->content_dims != dims
+      && (  !chain->content_dims
+         || VIDEO_SCALE_W(chain->content_dims) > VIDEO_SCALE_W(chain->lent_dims)
+         || VIDEO_SCALE_H(chain->content_dims) > lent_h);
+   unsigned y;
+
+   /* Rows at a pitch of their own may run past the loan's
+    * right edge */
+   if (pitch % dst_pitch)
+      past = true;
+   if (off || pitch != dst_pitch)
+   {
+      unsigned split = height;
+      /* Rows closer together than the texture's: from the split on each
+       * lands past where it is read, and the last goes first */
+      if (pitch < dst_pitch && off / (dst_pitch - pitch) + 1 < height)
+         split = (unsigned)(off / (dst_pitch - pitch)) + 1;
+      for (y = 0; y < split; y++)
+         memmove(bits + y * dst_pitch, bits + off + (size_t)y * pitch, row);
+      for (y = height; y-- > split;)
+         memmove(bits + y * dst_pitch, bits + off + (size_t)y * pitch, row);
+   }
+   if (row < lent_row)
+      for (y = 0; y < height; y++)
+         memset(bits + y * dst_pitch + row, 0, lent_row - row);
+   for (y = height; y < lent_h; y++)
+      memset(bits + y * dst_pitch, 0, lent_row);
+
+   d3d8_sw_fb_unlock(chain);
+   if (past)
+      d3d8_clear_past(chain, dims);
+   chain->content_dims = dims;
+   chain->held_off     = 0;
+   chain->held_pitch   = chain->lent_pitch;
+}
+
 static void d3d8_blit_to_texture(
       d3d8_renderchain_t *chain,
       const void *frame,
@@ -592,26 +658,33 @@ static void d3d8_blit_to_texture(
    /* Set the texture to NULL so D3D doesn't complain about it being in use... */
    IDirect3DDevice8_SetTexture(d3dr, 0, NULL);
 
-   /* Written where the upload would have copied to: nothing to copy */
-   if (     chain->lent
-         && (const uint8_t*)frame == chain->lent
-         && pitch  == chain->lent_pitch
-         && width  <= VIDEO_SCALE_W(chain->lent_dims)
-         && height <= VIDEO_SCALE_H(chain->lent_dims))
+   /* Written into the texture by the core: nothing to upload from */
+   if (d3d8_sw_fb_lies_in(chain, frame, width, height, pitch))
    {
-      d3d8_sw_fb_unlock(chain);
-      if (chain->content_dims != dims)
-         d3d8_clear_past(chain, dims);
-      chain->content_dims = dims;
-      chain->held      = (const uint8_t*)frame;
-      chain->copied    = NULL;
+      GFX_INSTR_INC(GFX_INSTR_FRAME_LENT_WINDOW);
+      d3d8_sw_fb_settle(chain, (size_t)((const uint8_t*)frame - chain->lent),
+            width, height, pitch);
+      chain->held   = (const uint8_t*)frame;
+      chain->copied = NULL;
       return;
    }
    /* The frame the texture already holds, drawn again */
-   if (     !chain->lent && chain->held
-         && (const uint8_t*)frame == chain->held
-         && chain->content_dims == dims)
+   if (!chain->lent && chain->held && (const uint8_t*)frame == chain->held)
+   {
+      if (     chain->content_dims == dims && !chain->held_off
+            && chain->held_pitch == chain->lent_pitch)
+         return;
+      /* As the views left it: settled now */
+      lr.pBits = NULL;
+      if (IDirect3DTexture8_LockRect(tex, 0, &lr, NULL,
+               D3DLOCK_NOSYSLOCK) == D3D_OK && lr.pBits)
+      {
+         chain->lent = (uint8_t*)lr.pBits;
+         d3d8_sw_fb_settle(chain, chain->held_off, width, height,
+               chain->held_pitch);
+      }
       return;
+   }
    if (     repeat && !chain->lent && frame && frame == chain->copied
          && pitch == chain->copied_pitch
          && chain->content_dims == dims)
@@ -640,6 +713,7 @@ static void d3d8_blit_to_texture(
       chain->content_dims = dims;
    }
 
+   GFX_INSTR_INC(GFX_INSTR_FRAME_COPY_HOST);
    /* Only the frame's rectangle: a managed texture sends what was locked */
    r.left   = 0;
    r.top    = 0;
@@ -660,6 +734,56 @@ static void d3d8_blit_to_texture(
       chain->copied_pitch = pitch;
    }
 }
+
+#ifdef D3D8_VIEWS
+/* Where the views read @frame: in the texture, locked until
+ * d3d8_sw_fb_read_end, where it holds a frame the core wrote there */
+static const uint8_t *d3d8_sw_fb_read_begin(d3d8_renderchain_t *chain,
+      const void *frame, unsigned *pitch, bool *locked)
+{
+   D3DLOCKED_RECT lr;
+   *locked = false;
+   if (chain->lent || !chain->held || (const uint8_t*)frame != chain->held)
+      return (const uint8_t*)frame;
+   lr.pBits = NULL;
+   if (IDirect3DTexture8_LockRect((LPDIRECT3DTEXTURE8)chain->tex, 0, &lr,
+            NULL, D3DLOCK_READONLY | D3DLOCK_NOSYSLOCK) != D3D_OK
+         || !lr.pBits)
+      return (const uint8_t*)frame;
+   *locked = true;
+   *pitch  = chain->held_pitch;
+   return (const uint8_t*)lr.pBits + chain->held_off;
+}
+
+/* Past the views' read of @frame, NULL for none, @pitch as pushed. One
+ * in the loan stays as the core left it, for its redraws. */
+static void d3d8_sw_fb_read_end(d3d8_renderchain_t *chain,
+      const void *frame, unsigned width, unsigned height, unsigned pitch,
+      bool locked)
+{
+   if (locked)
+   {
+      IDirect3DTexture8_UnlockRect((LPDIRECT3DTEXTURE8)chain->tex, 0);
+      return;
+   }
+   if (frame)
+   {
+      chain->copied = NULL;
+      chain->held   = NULL;
+      if (d3d8_sw_fb_lies_in(chain, frame, width, height, pitch))
+      {
+         chain->held       = (const uint8_t*)frame;
+         chain->held_off   = (size_t)(chain->held - chain->lent);
+         chain->held_pitch = pitch;
+      }
+   }
+   if (chain->lent)
+   {
+      d3d8_sw_fb_unlock(chain);
+      chain->content_dims = 0;
+   }
+}
+#endif
 
 static void d3d8_draw_frame(d3d8_video_t *d3d, LPDIRECT3DDEVICE8 d3dr,
       d3d8_renderchain_t *chain);
@@ -3828,21 +3952,24 @@ static bool d3d8_frame(void *data, const void *frame,
       for (v = 0; v < RETRO_VIDEO_VIEWS_MAX; v++)
          d3d->views.drawn[v] = view_chains[v];
       d3d->views.picks     = view_picks;
-      if (frame)
-         d3d8_views_write(d3d, &video_info->views, view_chains, frame,
-               pitch, d3d->video_info.rgb32);
-      d3d8_views_render(d3d,
-            settings->bools.video_smooth ? D3DTEXF_LINEAR : D3DTEXF_POINT);
-      /* Read where the core wrote it; the frame texture is the upload's
-       * again */
       if (d3d->renderchain_data)
       {
          d3d8_renderchain_t *chain =
             (d3d8_renderchain_t*)d3d->renderchain_data;
-         d3d8_sw_fb_unlock(chain);
-         chain->content_dims = 0;
-         chain->held         = NULL;
+         bool locked        = false;
+         unsigned src_pitch = pitch;
+         if (frame)
+         {
+            const uint8_t *src = d3d8_sw_fb_read_begin(chain, frame,
+                  &src_pitch, &locked);
+            d3d8_views_write(d3d, &video_info->views, view_chains, src,
+                  src_pitch, d3d->video_info.rgb32);
+         }
+         d3d8_sw_fb_read_end(chain, frame, frame_width, frame_height,
+               pitch, locked);
       }
+      d3d8_views_render(d3d,
+            settings->bools.video_smooth ? D3DTEXF_LINEAR : D3DTEXF_POINT);
    }
    else
 #endif
