@@ -130,7 +130,9 @@ static void overlay_art_resolve(struct texture_image *image,
 
 static const char *const primitives[] = {
    "ring", "thumb", "circle", "square", "rounded-rect", "star-circle",
-   "archive", "back", "add", "information", "keycap"
+   "archive", "back", "add", "information", "keycap",
+   "button_c", "button_z", "button_triangle", "button_square",
+   "button_cross", "button_circle"
 };
 
 static bool overlay_art_hex(const char *s, uint32_t *value)
@@ -368,6 +370,48 @@ static bool overlay_art_path(const char *p, uint32_t *pixels,
    }
 }
 
+/* Glyph paths use a 64-unit grid. Toggle ink samples directly in the
+ * round button's coverage buffer, including the holes in outlined symbols. */
+static void overlay_art_button_mark(const char *kind, uint32_t *pixels,
+      unsigned width, unsigned height)
+{
+   static const uint8_t c[] = {
+      21, 44,20, 40,24, 36,21, 30,21, 26,24, 24,29, 24,35, 26,40,
+      30,43, 36,43, 40,40, 44,44, 38,48, 29,48, 22,44, 18,36,
+      18,28, 22,20, 29,16, 38,16, 42,18, 0 };
+   static const uint8_t z[] = {
+      10, 20,16, 44,16, 44,21, 27,43, 44,43, 44,48, 20,48, 20,43,
+      37,21, 20,21, 0 };
+   static const uint8_t triangle[] = {
+      3, 32,12, 52,47, 12,47, 3, 32,21, 44,42, 20,42, 0 };
+   static const uint8_t square[] = {
+      4, 16,16, 48,16, 48,48, 16,48, 4, 21,21, 43,21, 43,43, 21,43, 0 };
+   static const uint8_t cross[] = {
+      12, 16,20, 20,16, 32,28, 44,16, 48,20, 36,32, 48,44, 44,48,
+      32,36, 20,48, 16,44, 28,32, 0 };
+   const uint8_t *p = !strcmp(kind, "button_c") ? c :
+         !strcmp(kind, "button_z") ? z :
+         !strcmp(kind, "button_triangle") ? triangle :
+         !strcmp(kind, "button_square") ? square : cross;
+   if (!strcmp(kind, "button_circle"))
+   {
+      overlay_art_box(pixels, width, height, 2304, 0, 0x10000u);
+      overlay_art_box(pixels, width, height, 1664, 0, 0x10000u);
+      return;
+   }
+   while (*p)
+   {
+      unsigned n = *p++;
+      const uint8_t *prev = p + (n - 1) * 2;
+      for (; n; n--, p += 2)
+      {
+         overlay_art_edge(pixels, width, height, 16, 4,
+               prev[0] * 64, prev[1] * 64, p[0] * 64, p[1] * 64);
+         prev = p;
+      }
+   }
+}
+
 static bool overlay_art_render(struct texture_image *image, const char *name,
       unsigned width, unsigned height, uint32_t *tile)
 {
@@ -504,6 +548,8 @@ static bool overlay_art_render(struct texture_image *image, const char *name,
        * fill on. Transparent primitives have always stored zero RGB. */
       overlay_art_box(image->pixels, width, height, 240 * 16, flat * 16, 0x10000u);
       overlay_art_box(image->pixels, width, height, inner * 16, flat * 16, 0x10001u);
+      if (!strncmp(style.kind, "button_", 7))
+         overlay_art_button_mark(style.kind, image->pixels, width, height);
       if (!(style.fill & 255))
          style.fill = 0;
       if (!(style.stroke & 255))

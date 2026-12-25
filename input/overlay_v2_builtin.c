@@ -42,13 +42,6 @@ config_file_t *overlay_v2_builtin_config(void)
    return config_file_new_take_string(buf, used, NULL);
 }
 
-const struct overlay_builtin_pad overlay_builtin_pads[4] = {
-   { OVERLAY_V2_BUILTIN_PATH, "Neo-Retropad", "Neo-Retropad-custom.cfg" },
-   { "builtin:classic-2", "Classic 2-Button", "Classic-2-custom.cfg" },
-   { "builtin:classic-4", "Classic 4-Button", "Classic-4-custom.cfg" },
-   { "builtin:arcade-6", "Arcade 6-Button", "Arcade-6-custom.cfg" }
-};
-
 const struct overlay_builtin_pad *overlay_builtin_find(const char *path)
 {
    unsigned i;
@@ -98,10 +91,76 @@ static const struct pad_control pad_six[] = {
    { "r", "button_r1", 97, 66, 74, 74 }
 };
 
+/* RetroPad Y/B/A and L/X/R map to A/B/C and X/Y/Z respectively. */
+static const struct pad_control pad_genesis[] = {
+   { "y", "button_a", 424, 127, 76, 76 },
+   { "b", "button_b", 261, 76, 76, 76 },
+   { "a", "button_c", 98, 56, 76, 76 },
+   { "l", "button_x", 424, -37, 57, 57 },
+   { "x", "button_y", 261, -88, 57, 57 },
+   { "r", "button_z", 98, -108, 57, 57 }
+};
+
+static const struct pad_control pad_snes[] = {
+   { "y", "button_y/208b50ff/ffffffff/4", 366, 0, 76, 76 },
+   { "x", "button_x/2964bbff/ffffffff/4", 235, -131, 76, 76 },
+   { "b", "button_b/e8bd32ff/282828ff/4", 235, 131, 76, 76 },
+   { "a", "button_a/c63240ff/ffffffff/4", 104, 0, 76, 76 },
+   { "l", "button_l1", -209, -312, 120, 55 },
+   { "r", "button_r1", 235, -312, 120, 55 }
+};
+
+static const struct pad_control pad_gameboy[] = {
+   { "b", "button_b/911044ff/ffffffff/4", 327, 63, 94, 94 },
+   { "a", "button_a/911044ff/ffffffff/4", 126, -63, 94, 94 }
+};
+
+static const struct pad_control pad_ps[] = {
+   { "y", "button_square/282828ff/ff9bd1ff/4", 357, 0, 72, 72 },
+   { "x", "button_triangle/282828ff/64e6bbff/4", 232, -125, 72, 72 },
+   { "b", "button_cross/282828ff/83b9ffff/4", 232, 125, 72, 72 },
+   { "a", "button_circle/282828ff/ff7676ff/4", 107, 0, 72, 72 }
+};
+
+static const struct pad_control pad_dual[] = {
+   { "y", "button_y", 357, 0, 72, 72 },
+   { "x", "button_x", 232, -125, 72, 72 },
+   { "b", "button_b", 232, 125, 72, 72 },
+   { "a", "button_a", 107, 0, 72, 72 }
+};
+
+/* Each stick has a fixed decorative ring and a movable input thumb. */
+static const struct pad_control pad_sticks[] = {
+   { "l", "button_l1", -280, -300, 75, 58 },
+   { "r", "button_r1", 280, -300, 75, 58 },
+   { "l2", "button_l2", -102, -300, 75, 58 },
+   { "r2", "button_r2", 102, -300, 75, 58 },
+   { "l3", "button_l3", -353, 266, 54, 46 },
+   { "r3", "button_r3", 353, 266, 54, 46 },
+   { "analog_left", "ring", -167, 352, 125, 125 },
+   { "analog_left", "thumb", -167, 352, 72, 72 },
+   { "analog_right", "ring", 167, 352, 125, 125 },
+   { "analog_right", "thumb", 167, 352, 72, 72 }
+};
+
+#define BUILTIN_PAD(id, name, file, face, sticks) \
+   { "builtin:" id, name, file "-custom.cfg", face, sizeof(face) / sizeof(*face), sticks }
+const struct overlay_builtin_pad overlay_builtin_pads[] = {
+   { OVERLAY_V2_BUILTIN_PATH, "Neo-Retropad", "Neo-Retropad-custom.cfg", NULL, 0, false },
+   BUILTIN_PAD("classic-2", "Classic 2-Button", "Classic-2", pad_two, false),
+   BUILTIN_PAD("classic-4", "Classic 4-Button", "Classic-4", pad_four, false),
+   BUILTIN_PAD("arcade-6", "Arcade 6-Button", "Arcade-6", pad_six, false),
+   BUILTIN_PAD("genesis", "Genesis / Mega Drive", "Genesis", pad_genesis, false),
+   BUILTIN_PAD("snes", "SNES / Super Famicom", "SNES", pad_snes, false),
+   BUILTIN_PAD("game-boy", "Game Boy / Color", "Game-Boy", pad_gameboy, false),
+   BUILTIN_PAD("playstation", "PlayStation", "PlayStation", pad_ps, true),
+   BUILTIN_PAD("dual-analog", "Dual Analog", "Dual-Analog", pad_dual, true)
+};
+#undef BUILTIN_PAD
+
 config_file_t *overlay_builtin_load(const char *path)
 {
    const struct overlay_builtin_pad *pad = overlay_builtin_find(path);
-   const struct pad_control *face;
    const unsigned common = sizeof(pad_common) / sizeof(*pad_common);
    unsigned page, count;
    config_file_t *conf;
@@ -109,11 +168,9 @@ config_file_t *overlay_builtin_load(const char *path)
       return NULL;
    if (pad == overlay_builtin_pads)
       return overlay_v2_builtin_config();
-   face = pad == overlay_builtin_pads + 1 ? pad_two
-        : pad == overlay_builtin_pads + 2 ? pad_four : pad_six;
-   count = common + (face == pad_two ? sizeof(pad_two) / sizeof(*pad_two) :
-         face == pad_four ? sizeof(pad_four) / sizeof(*pad_four) :
-         sizeof(pad_six) / sizeof(*pad_six));
+   count = common + pad->face_count;
+   if (pad->sticks)
+      count += sizeof(pad_sticks) / sizeof(*pad_sticks);
    if (!(conf = config_file_new_alloc()))
       return NULL;
    config_set_uint(conf, "overlay_format_version", 2);
@@ -134,9 +191,11 @@ config_file_t *overlay_builtin_load(const char *path)
       config_set_uint(conf, page ? "overlay1_descs" : "overlay0_descs", count);
       for (i = 0; i < count; i++)
       {
-         const struct pad_control *c = i < common ? pad_common + i : face + (i - common);
-         float x = c->x, y = height - 370 + c->y;
-         /* Negative face-cluster offsets anchor the left shoulder. */
+         const struct pad_control *c = i < common ? pad_common + i :
+               i < common + pad->face_count ? pad->face + (i - common) :
+               pad_sticks + (i - common - pad->face_count);
+         float x = c->x, y = height - (pad->sticks ? 510 : 370) + c->y;
+         /* Negative face-cluster offsets anchor controls to the left edge. */
          if (i >= common)
             x = x < 0 ? -x : width - x;
          else if (i >= 5)
@@ -154,6 +213,32 @@ config_file_t *overlay_builtin_load(const char *path)
             snprintf(key, sizeof(key), "overlay%u_desc%u_overlay", page, i);
             snprintf(value, sizeof(value), "@shape/%s", c->shape);
             config_set_string(conf, key, value);
+         }
+         if (!strncmp(c->bind, "analog_", 7))
+         {
+            bool thumb = !strcmp(c->shape, "thumb");
+            snprintf(key, sizeof(key), "overlay%u_desc%u_group", page, i);
+            config_set_string(conf, key, c->bind);
+            if (thumb)
+            {
+               snprintf(key, sizeof(key), "overlay%u_desc%u_movable", page, i);
+               config_set_string(conf, key, "true");
+               snprintf(key, sizeof(key), "overlay%u_desc%u_reach_x", page, i);
+               config_set_float(conf, key, 1.75f);
+               snprintf(key, sizeof(key), "overlay%u_desc%u_reach_y", page, i);
+               config_set_float(conf, key, 1.75f);
+               snprintf(key, sizeof(key), "overlay%u_desc%u_range_mod", page, i);
+               config_set_float(conf, key, 4.0f);
+               snprintf(key, sizeof(key), "overlay%u_desc%u_range_mod_exclusive", page, i);
+               config_set_string(conf, key, "true");
+            }
+            else
+            {
+               snprintf(key, sizeof(key), "overlay%u_desc%u_reach_x", page, i);
+               config_set_uint(conf, key, 0);
+            }
+            snprintf(key, sizeof(key), "overlay%u_desc%u_saturate_pct", page, i);
+            config_set_float(conf, key, thumb ? 1.75f : 1000000.0f);
          }
          if (i < 5)
          {

@@ -7,14 +7,19 @@
 
 #define OVERLAY_V2_PICKER_PATH "builtin:gamepads"
 
+struct pad_control;
+
 struct overlay_builtin_pad
 {
    const char *path;
    const char *name;
    const char *filename;
+   const struct pad_control *face;
+   unsigned face_count;
+   bool sticks;
 };
 
-extern const struct overlay_builtin_pad overlay_builtin_pads[4];
+extern const struct overlay_builtin_pad overlay_builtin_pads[9];
 const struct overlay_builtin_pad *overlay_builtin_find(const char *path);
 config_file_t *overlay_builtin_load(const char *path);
 config_file_t *overlay_v2_builtin_config(void);

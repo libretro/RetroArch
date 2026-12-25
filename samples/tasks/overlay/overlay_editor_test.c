@@ -965,7 +965,22 @@ bool overlay_editor_test(const char *dir)
                sizeof(settings.paths.path_overlay));
          REQUIRE(overlay_editor_open() && overlay_editor_rotation_partner() == 1);
          REQUIRE(overlay_editor_select_page(1) && overlay_editor_rotation_partner() == 0);
-         REQUIRE(overlay_editor_count() == (pad == 1 ? 10 : 14));
+         REQUIRE(overlay_editor_count() == 8 + overlay_builtin_pads[pad].face_count +
+               (overlay_builtin_pads[pad].sticks ? 10 : 0));
+         if (!strcmp(overlay_builtin_pads[pad].path, "builtin:genesis"))
+         {
+            REQUIRE(!strcmp(overlay_editor_value(10, OVERLAY_EDIT_SHAPE, value, sizeof(value)), "button_c"));
+            REQUIRE(!strcmp(overlay_editor_value(10, OVERLAY_EDIT_BINDING, value, sizeof(value)), "a"));
+            REQUIRE(!strcmp(overlay_editor_value(13, OVERLAY_EDIT_SHAPE, value, sizeof(value)), "button_z"));
+            REQUIRE(!strcmp(overlay_editor_value(13, OVERLAY_EDIT_BINDING, value, sizeof(value)), "r"));
+         }
+         if (!strcmp(overlay_builtin_pads[pad].path, "builtin:playstation"))
+         {
+            REQUIRE(!strcmp(overlay_editor_value(10, OVERLAY_EDIT_SHAPE, value, sizeof(value)), "button_cross"));
+            REQUIRE(!strcmp(overlay_editor_value(10, OVERLAY_EDIT_BINDING, value, sizeof(value)), "b"));
+            REQUIRE(!strcmp(overlay_editor_value(11, OVERLAY_EDIT_SHAPE, value, sizeof(value)), "button_circle"));
+            REQUIRE(!strcmp(overlay_editor_value(11, OVERLAY_EDIT_BINDING, value, sizeof(value)), "a"));
+         }
          overlay_editor_close();
       }
       strlcpy(settings.paths.path_overlay, OVERLAY_V2_BUILTIN_PATH,

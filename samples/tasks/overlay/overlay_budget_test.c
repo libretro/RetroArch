@@ -429,12 +429,37 @@ static void overlay_cb(retro_task_t *task, void *task_data,
    if (overlay_builtin_find(data->overlay_path))
    {
       bool neo = !strcmp(data->overlay_path, OVERLAY_V2_BUILTIN_PATH);
+      bool sticks = overlay_builtin_find(data->overlay_path)->sticks;
       CHECK(neo ? data->size == 12 && data->image_count == 31 :
-            data->size == 2 && data->image_count == data->overlays[0].size - 1,
+            data->size == 2 && data->image_count == data->overlays[0].size - (sticks ? 3 : 1),
             "built-in pages or shared shape textures missing");
       CHECK(data->size && (data->overlays[0].flags & OVERLAY_HAS_SHAPES)
             && (data->overlays[0].flags & OVERLAY_TAKES_INPUT),
             "procedural D-pad page missing control flags");
+      if (!neo)
+         for (i = 0; i < data->size; i++)
+         {
+            unsigned j;
+            struct overlay *ol = data->overlays + i;
+            for (j = 0; j < ol->size; j++)
+            {
+               const struct overlay_desc *d = ol->descs + j;
+               CHECK(d->x >= d->range_x && d->x + d->range_x <= 1.0f &&
+                     d->y >= d->range_y && d->y + d->range_y <= 1.0f,
+                     "control outside gamepad bounds");
+            }
+         }
+      if (sticks)
+         for (i = 0; i < data->size; i++)
+         {
+            struct overlay *ol = data->overlays + i;
+            CHECK(ol->size == 22 && ol->descs[19].type == OVERLAY_TYPE_ANALOG_LEFT
+                  && ol->descs[21].type == OVERLAY_TYPE_ANALOG_RIGHT
+                  && (ol->descs[19].flags & OVERLAY_DESC_MOVABLE)
+                  && (ol->descs[21].flags & OVERLAY_DESC_MOVABLE)
+                  && ol->descs[19].reach_right == 1.75f
+                  && ol->descs[21].reach_up == 1.75f, "invalid stick layout");
+         }
       for (i = 0; i < data->image_count; i++)
       {
          struct texture_image *img = (struct texture_image*)
@@ -1117,6 +1142,7 @@ int main(void)
    CHECK(loaded_overlays == 12 && loaded_descs == 304 && !images_loaded,
          "built-in controls incomplete or required external images");
    {
+      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44};
       unsigned pad;
       for (pad = 1; pad < ARRAY_SIZE(overlay_builtin_pads); pad++)
       {
@@ -1127,7 +1153,7 @@ int main(void)
          while (queue_busy())
             task_queue_check();
          task_queue_deinit();
-         CHECK(loaded_overlays == 2 && loaded_descs == (pad == 1 ? 20 : 28)
+         CHECK(loaded_overlays == 2 && loaded_descs == expected[pad]
                && !images_loaded, "gamepad pages incomplete or required external images");
       }
    }
