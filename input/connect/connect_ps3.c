@@ -15,7 +15,6 @@
  */
 
 #include <stdint.h>
-#include <string.h>
 #include <stdlib.h>
 
 #include <boolean.h>
@@ -33,84 +32,25 @@ typedef struct ds3_instance
 {
    hid_driver_t *driver;
    void *handle;
-   int slot;
-   int player;     /* told: from 1, -1 for none; 0 not yet */
-   bool led_set;
-   bool motors_due;
-   bool shanwan;        /* ShanWan's: no output report at init */
+   /* The frontend requests each effect independently. Only the packet
+    * handler keeps track of what went to the pad. */
+   retro_atomic_int_t leds;
+   retro_atomic_int_t motors[2];
+   uint8_t sent_leds;
+   uint8_t sent_strong;
+   uint8_t sent_weak;
    uint8_t motion_want; /* pad_motion.h's bits: the accelerometer alone */
    uint16_t accel[3];   /* as the report has them, 511 at rest */
    /* the RetroPad's buttons and PS as 16; the sticks as 0 to 3, the
     * pressures 4 to 15 */
    input_pad_view_t view;
-   uint8_t motors[2]; /* strong force, weak on/off */
 } ds3_instance_t;
-
-struct __attribute__((__packed__)) sixaxis_led
-{
-    uint8_t time_enabled; /* the total time the led is active (0xff means forever) */
-    uint8_t duty_length;  /* how long a cycle is in deciseconds (0 means "really fast") */
-    uint8_t enabled;
-    uint8_t duty_off; /* % of duty_length the led is off (0xff means 100%) */
-    uint8_t duty_on;  /* % of duty_length the led is on (0xff mean 100%) */
-};
-
-struct __attribute__((__packed__)) sixaxis_rumble
-{
-    uint8_t right_duration; /* Right motor duration (0xff means forever) */
-    uint8_t right_motor_on; /* Right (small) motor on/off, only supports values of 0 or 1 (off/on) */
-    uint8_t left_duration;    /* Left motor duration (0xff means forever) */
-    uint8_t left_motor_force; /* left (large) motor, supports force values from 0 to 255 */
-};
-
-struct __attribute__((__packed__)) sixaxis_output_report
-{
-    uint8_t report_id;
-    uint8_t padding1;
-    struct sixaxis_rumble rumble;
-    uint8_t padding2[4];
-    uint8_t leds_bitmap; /* bitmap of enabled LEDs: LED_1 = 0x02, LED_2 = 0x04, ... */
-    struct sixaxis_led led[4];    /* LEDx at (4 - x) */
-    struct sixaxis_led _reserved; /* LED5, not actually soldered */
-    uint8_t unknown[13];
-};
-
-struct __attribute__((__packed__)) sixaxis_activation_report
-{
-   uint8_t report_id;
-   uint8_t knock[4];
-};
-
-union sixaxis_activation_report_f4
-{
-   uint8_t buf[5];
-   struct sixaxis_activation_report data;
-};
-
-union sixaxis_output_report_01
-{
-    uint8_t buf[49];
-    struct sixaxis_output_report data;
-};
 
 static int ds3_set_operational(ds3_instance_t *instance)
 {
-   static const union sixaxis_activation_report_f4 ds3_activation_packet = {
-      { 0xf4, 0x42, 0x0c, 0x00, 0x00 }
-   };
+   uint8_t activation[] = { DS3_ACTIVATION_REPORT_ID, 0x42, 0x0c, 0, 0 };
+   uint8_t usb_packet[SIXAXIS_REPORT_0xF2_SIZE] = {0};
    int ret_f2, ret_f4;
-   uint8_t usb_packet[64] = { 0x00 };
-
-   if (     !instance->driver->set_report
-         || !instance->driver->get_report)
-   {
-      RARCH_ERR("[Sixaxis] This HID implementation does not support the Sony Sixaxis controller:\n");
-      if (!instance->driver->set_report)
-         RARCH_ERR("[Sixaxis] set_report implementation is missing.\n");
-      if (!instance->driver->get_report)
-         RARCH_ERR("[Sixaxis] get_report implementation is missing.\n");
-      return -1;
-   }
 
    /* On USB the pad starts when 0xF2 is read; over Bluetooth, when
     * 0xF4 is set. A pad on USB refuses 0xF4, so either one is enough. */
@@ -118,13 +58,13 @@ static int ds3_set_operational(ds3_instance_t *instance)
          instance->handle,
          HID_REPORT_FEATURE,
          0xf2,
-         (uint8_t*)&usb_packet,
+         usb_packet,
          SIXAXIS_REPORT_0xF2_SIZE);
    ret_f4 = instance->driver->set_report(instance->handle,
          HID_REPORT_FEATURE,
-         ds3_activation_packet.data.report_id,
-         (uint8_t*)ds3_activation_packet.buf,
-         sizeof(ds3_activation_packet.buf));
+         DS3_ACTIVATION_REPORT_ID,
+         activation,
+         sizeof(activation));
    if (ret_f2 < 0 && ret_f4 < 0)
    {
       RARCH_LOG("[Sixaxis] Neither 0xf2 could be read nor 0xf4 set.\n");
@@ -135,7 +75,7 @@ static int ds3_set_operational(ds3_instance_t *instance)
          instance->handle,
          HID_REPORT_FEATURE,
          0xf5,
-         (uint8_t*)&usb_packet,
+         usb_packet,
          SIXAXIS_REPORT_0xF5_SIZE) < 0)
       RARCH_DBG("[Sixaxis] Feature report 0xf5 could not be read.\n");
 
@@ -169,39 +109,23 @@ static uint8_t ds3_get_leds(unsigned pad_number)
    return (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4);
 }
 
-static int ds3_send_output_report(ds3_instance_t *instance)
+static int ds3_send_output_report(ds3_instance_t *instance,
+      uint8_t leds, uint8_t strong, uint8_t weak)
 {
-   static const union sixaxis_output_report_01 default_report = 
-   {
-      {
-         0x01, /* report ID */
-         0x00, /* padding */
-         0xff, 0x00, /* right rumble */
-         0xff, 0x00, /* left rumble */
-         0x00, 0x00, 0x00, 0x00, /* gyro */
-         0x00, /* LED bitmap */
-         0xff, 0x27, 0x10, 0x00, 0x32, /* LED 1 config */
-         0xff, 0x27, 0x10, 0x00, 0x32, /* LED 2 config */
-         0xff, 0x27, 0x10, 0x00, 0x32, /* LED 3 config */
-         0xff, 0x27, 0x10, 0x00, 0x32, /* LED 4 config */
-         0x00, 0x00, 0x00, 0x00, 0x00, /* LED 5 config (unusable/unsoldered) */
-         0x00, 0x00, 0x00, 0x00, 0x00, /* unknown */
-         0x00, 0x00, 0x00, 0x00, 0x00,
-         0x00, 0x00, 0x00
-      }
+   /* A private, writable report for the transport. Bytes 31 to 48
+    * (the unused fifth LED and padding) stay zero. */
+   uint8_t report[49] = {
+      0x01, 0, 0xff, 0, 0xff, 0, 0, 0, 0, 0, 0,
+      0xff, 0x27, 0x10, 0, 0x32,
+      0xff, 0x27, 0x10, 0, 0x32,
+      0xff, 0x27, 0x10, 0, 0x32,
+      0xff, 0x27, 0x10, 0, 0x32
    };
-   struct sixaxis_output_report report = {0};
-   uint8_t *packet                     = (uint8_t *)&report;
-
-   /* Initialize the report with default values */
-   memcpy(&report, &default_report, sizeof(struct sixaxis_output_report));
-   report.rumble.right_motor_on   = instance->motors[1];
-   report.rumble.left_motor_force = instance->motors[0];
-   report.leds_bitmap = instance->player < 0 ? 0
-      : ds3_get_leds(instance->player ? (unsigned)instance->player
-            : (unsigned)instance->slot + 1);
-
-   return instance->driver->set_report(instance->handle, HID_REPORT_OUTPUT, report.report_id, packet, sizeof(report));
+   report[3]  = weak;
+   report[5]  = strong;
+   report[10] = leds;
+   return instance->driver->set_report(instance->handle, HID_REPORT_OUTPUT,
+         report[0], report, sizeof(report));
 }
 
 static void ds3_update_pad_state(ds3_instance_t *instance,
@@ -306,21 +230,29 @@ static void ds3_mini_report(ds3_instance_t *instance, const uint8_t *r)
 static void *ds3_start(void *handle, uint32_t slot, hid_driver_t *driver,
       bool shanwan)
 {
-   ds3_instance_t *instance = (ds3_instance_t *)
-      calloc(1, sizeof(ds3_instance_t));
+   ds3_instance_t *instance;
+   uint8_t leds = ds3_get_leds(slot + 1);
+   if (!driver || !driver->set_report || !driver->get_report)
+   {
+      RARCH_ERR("[Sixaxis] HID driver requires set_report and get_report.\n");
+      return NULL;
+   }
+   instance = (ds3_instance_t *)calloc(1, sizeof(*instance));
    if (!instance)
       return NULL;
 
-   instance->handle     = handle;
-   instance->driver     = driver;
-   instance->slot       = slot;
-   instance->shanwan    = shanwan;
+   instance->handle    = handle;
+   instance->driver    = driver;
+   instance->sent_leds = 0xff; /* Always refresh after activation. */
+   retro_atomic_int_init(&instance->leds, leds);
+   retro_atomic_int_init(&instance->motors[0], 0);
+   retro_atomic_int_init(&instance->motors[1], 0);
 
    if (instance->driver->set_protocol)
       instance->driver->set_protocol(instance->handle, 1);
 
    /* not to ShanWan's: as SDL found, it can rumble them non-stop */
-   if (!shanwan && ds3_send_output_report(instance) < 0)
+   if (!shanwan && ds3_send_output_report(instance, leds, 0, 0) < 0)
    {
       RARCH_LOG("[Sixaxis] Failed to send output report.\n");
       goto error;
@@ -367,16 +299,22 @@ static void ds3_packet_handler(void *device_data,
 {
    ds3_instance_t *device   = (ds3_instance_t *)device_data;
 
-   if (!device)
+   uint8_t leds, strong, weak;
+   if (!device || !packet)
       return;
 
-   /* lights and motors go in one report, from here: a core changing
-    * its rumble every frame costs one report a packet at most */
-   if (!device->led_set || device->motors_due)
+   /* Record only the snapshot sent. A change during set_report is
+    * then still visible on the next packet. */
+   leds   = (uint8_t)retro_atomic_load_relaxed_int(&device->leds);
+   strong = (uint8_t)retro_atomic_load_relaxed_int(&device->motors[0]);
+   weak   = (uint8_t)retro_atomic_load_relaxed_int(&device->motors[1]);
+   if (leds != device->sent_leds || strong != device->sent_strong
+         || weak != device->sent_weak)
    {
-      ds3_send_output_report(device);
-      device->led_set    = true;
-      device->motors_due = false;
+      ds3_send_output_report(device, leds, strong, weak);
+      device->sent_leds   = leds;
+      device->sent_strong = strong;
+      device->sent_weak   = weak;
    }
 
    /* the input report, whole; nothing else is the pad's state. It is
@@ -441,11 +379,8 @@ static void ds3_set_rumble(void *device_data,
    /* Compare the bytes sent to the pad. The weak motor is binary. */
    if (idx)
       motor = motor ? 1 : 0;
-   if (device && device->motors[idx] != motor)
-   {
-      device->motors[idx] = motor;
-      device->motors_due  = true;
-   }
+   if (device)
+      retro_atomic_store_relaxed_int(&device->motors[idx], motor);
 }
 
 /* Its lights go with the next report the pad sends. */
@@ -453,10 +388,8 @@ static void ds3_set_player(void *device_data, unsigned player)
 {
    ds3_instance_t *device = (ds3_instance_t *)device_data;
    if (device)
-   {
-      device->player  = player ? (int)player : -1;
-      device->led_set = false;
-   }
+      retro_atomic_store_relaxed_int(&device->leds,
+            player ? ds3_get_leds(player) : 0);
 }
 
 static void ds3_get_buttons(void *device_data, input_bits_t *state)

@@ -2042,7 +2042,8 @@ static int16_t ref_ds3_axis(const uint8_t *report, uint32_t axis)
 }
 
 static unsigned set_reports;
-static uint8_t ds3_test_weak, ds3_test_strong;
+static uint8_t ds3_test_weak, ds3_test_strong, ds3_test_leds;
+static void *ds3_changing_pad;
 static int32_t stub_count_set_report(void *handle, uint8_t type, uint8_t id,
       uint8_t *data, size_t len)
 {
@@ -2050,10 +2051,20 @@ static int32_t stub_count_set_report(void *handle, uint8_t type, uint8_t id,
    if (type == HID_REPORT_OUTPUT)
    {
       set_reports++;
-      if (len >= 6)
+      CHECK(id == 1 && len == 49 && data[0] == 1 && data[2] == 255
+            && data[4] == 255 && data[11] == 255 && data[30] == 50
+            && !data[31] && !data[48], "ds3: malformed output");
+      if (len >= 11)
       {
+         ds3_test_leds   = data[10];
          ds3_test_weak   = data[3];
          ds3_test_strong = data[5];
+         if (ds3_changing_pad)
+         {
+            pad_connection_ps3.set_player(ds3_changing_pad, 3);
+            pad_connection_ps3.set_rumble(ds3_changing_pad, RETRO_RUMBLE_WEAK, 0xffff);
+            ds3_changing_pad = NULL;
+         }
       }
    }
    return (int32_t)len;
@@ -2079,6 +2090,10 @@ static void test_ds3(void)
    void *dev;
 
    stub_hid.get_report = stub_ds3_get_report;
+   stub_hid.set_report = NULL;
+   CHECK(!ifc->init(&dummy_connection, 0, &stub_hid),
+         "ds3: accepted missing set_report");
+   stub_hid.set_report = stub_set_report;
    dev                 = ifc->init(&dummy_connection, 0, &stub_hid);
    stub_hid.get_report = NULL;
    CHECK(dev != NULL, "ds3: no device");
@@ -2125,6 +2140,17 @@ static void test_ds3(void)
    deliver(ifc, dev, p, sizeof(p));
    CHECK(set_reports == 2 && !ds3_test_weak && ds3_test_strong == 0x7f,
          "ds3: weak motor did not stop");
+   ds3_changing_pad = dev;
+   ifc->set_player(dev, 0);
+   deliver(ifc, dev, p, sizeof(p));
+   CHECK(set_reports == 3 && !ds3_test_leds, "ds3: lights did not turn off");
+   deliver(ifc, dev, p, sizeof(p));
+   CHECK(set_reports == 4 && ds3_test_leds == 8 && ds3_test_weak
+         && ds3_test_strong == 0x7f, "ds3: change during send lost");
+   ifc->set_rumble(dev, RETRO_RUMBLE_STRONG, 0);
+   ifc->set_rumble(dev, RETRO_RUMBLE_STRONG, 0x7f00);
+   deliver(ifc, dev, p, sizeof(p));
+   CHECK(set_reports == 4, "ds3: unchanged output resent");
    stub_hid.set_report = stub_set_report;
    ifc->deinit(dev);
    /* ShanWan's: no output report at init; the converter's 7-byte
