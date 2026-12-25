@@ -4915,32 +4915,42 @@ static void rpng_rows_flush_adam7(void *user)
       p->out_cursor = p->rows_out;
 }
 
+static uint8_t *rpng_take_ring(struct rpng_pool *pool, size_t *capacity)
+{
+   const size_t mask = 2048 - 1;
+   size_t size = *capacity;
+   uint8_t *buf;
+   /* Preserve the high-water capacity across smaller images. */
+   if (pool && pool->cap[RPNG_POOL_RING] > size)
+      size = pool->cap[RPNG_POOL_RING];
+   buf  = (uint8_t*)rpng_pool_take(pool, RPNG_POOL_RING, size);
+   /* Whole scanlines push otherwise similar rings just past a slice
+    * boundary. Round only fresh batch storage, never the active ring.
+    * Keep exact sizing for small icons and as a low-memory fallback. */
+   if (!buf && pool && pool->reuse_decoder
+         && size >= RPNG_INFLATE_SLICE && (size & mask)
+         && size <= SIZE_MAX - mask)
+   {
+      size_t rounded = (size + mask) & ~mask;
+      if ((buf = (uint8_t*)malloc(rounded)))
+         size = rounded;
+   }
+   if (!buf && !(buf = (uint8_t*)malloc(size)))
+      return NULL;
+   *capacity = size;
+   return buf;
+}
+
 /* Keep callback storage outside the active ring, including when
  * pass 7 rounds the ring down to a whole number of scanlines. */
 static bool rpng_alloc_ring(struct rpng_process *p, size_t extra)
 {
-   const size_t mask = 2048 - 1;
    size_t size;
    uint8_t *buf;
    if (extra > SIZE_MAX - p->ring_size)
       return false;
    size = p->ring_size + extra;
-   /* Preserve the high-water capacity across smaller images. */
-   if (p->pool && p->pool->cap[RPNG_POOL_RING] > size)
-      size = p->pool->cap[RPNG_POOL_RING];
-   buf  = (uint8_t*)rpng_pool_take(p->pool, RPNG_POOL_RING, size);
-   /* Whole scanlines push otherwise similar rings just past a slice
-    * boundary. Round only fresh batch storage, never the active ring.
-    * Keep exact sizing for small icons and as a low-memory fallback. */
-   if (!buf && p->pool && p->pool->reuse_decoder
-         && size >= RPNG_INFLATE_SLICE && (size & mask)
-         && size <= SIZE_MAX - mask)
-   {
-      size_t capacity = (size + mask) & ~mask;
-      if ((buf = (uint8_t*)malloc(capacity)))
-         size = capacity;
-   }
-   if (!buf && !(buf = (uint8_t*)malloc(size)))
+   if (!(buf = rpng_take_ring(p->pool, &size)))
       return false;
    p->inflate_alloc = size;
    p->inflate_base  = buf;
@@ -5203,6 +5213,19 @@ static bool rpng_ring_in_output(const rpng_t *rpng,
                <= process->ring_size / 8;
 }
 
+/* Keep at least two whole scanlines unless the entire pass is smaller. */
+static size_t rpng_ring_bytes(const struct png_ihdr *ihdr, size_t total)
+{
+   unsigned pitch = 0;
+   size_t line, k;
+   rpng_pass_geom(ihdr, ihdr->width, ihdr->height, NULL, &pitch, NULL);
+   line = (size_t)pitch + 1;
+   k = 1 + (2 * RPNG_INFLATE_SLICE - 1) / line;
+   if (k < 2)
+      k = 2;
+   return k > total / line ? total : k * line;
+}
+
 static struct rpng_process *rpng_process_init(rpng_t *rpng,
       const image_cms_t *cms)
 {
@@ -5238,20 +5261,7 @@ static struct rpng_process *rpng_process_init(rpng_t *rpng,
       rpng_pass_geom(&rpng->ihdr, rpng->ihdr.width,
             rpng->ihdr.height, NULL, NULL, &process->inflate_buf_size);
 
-   /* All passes fit at least two lines. Round the same allocation
-    * down to the active pass pitch, independent of image height. */
-   {
-      unsigned pitch_l = 0;
-      size_t   line, k;
-      rpng_pass_geom(&rpng->ihdr, rpng->ihdr.width,
-            rpng->ihdr.height, NULL, &pitch_l, NULL);
-      line = (size_t)pitch_l + 1;
-      k    = ((size_t)(2 * RPNG_INFLATE_SLICE) + line - 1) / line;
-      if (k < 2)
-         k = 2;
-      process->ring_size = k > process->inflate_buf_size / line
-         ? process->inflate_buf_size : k * line;
-   }
+   process->ring_size = rpng_ring_bytes(&rpng->ihdr, process->inflate_buf_size);
 
    /* Direct RGBA holds its previous line in the output, including
     * the alternating buffers used by row callbacks. One slice
@@ -5804,7 +5814,8 @@ static image_cms_t *rpng_cms_new(rpng_t *rpng)
        * Keep the aligned curve workspace after the profile in a batch. */
       struct rpng_pool *pool = rpng->pool && rpng->pool->reuse_decoder
             ? rpng->pool : NULL;
-      size_t size = RPNG_ICC_MAX + (pool ? 3 * 256 * sizeof(double) : 0);
+      size_t minimum = RPNG_ICC_MAX + (pool ? 3 * 256 * sizeof(double) : 0);
+      size_t size = minimum;
       uint8_t       *icc;
       void          *st;
       uint32_t       rd  = 0, wn = 0;
@@ -5820,8 +5831,26 @@ static image_cms_t *rpng_cms_new(rpng_t *rpng)
       st = rpng_pool_take_stream(pool, be);
       if (!st && !(st = be->stream_new()))
          return NULL;
-      icc = (uint8_t*)rpng_pool_take(pool, RPNG_POOL_ICC, size);
-      if (icc || (icc = (uint8_t*)malloc(size)))
+      /* Profile conversion ends before the first image scanline.
+       * Plain RGB always needs a separate ring, so size it once for
+       * both stages. Other layouts may decode directly into output. */
+      if (pool && !rpng->ihdr.interlace
+            && rpng->ihdr.color_type == PNG_IHDR_COLOR_RGB)
+      {
+         size_t total, ring;
+         rpng_pass_geom(&rpng->ihdr, rpng->ihdr.width, rpng->ihdr.height,
+               NULL, NULL, &total);
+         ring = rpng_ring_bytes(&rpng->ihdr, total);
+         if (ring > size && ring <= 3 * RPNG_INFLATE_SLICE)
+            size = ring;
+      }
+      icc = rpng_take_ring(pool, &size);
+      if (!icc && size > minimum)
+      {
+         size = minimum;
+         icc = rpng_take_ring(pool, &size);
+      }
+      if (icc)
       {
          be->set_in(st, p, (uint32_t)(end - p));
          be->set_out(st, icc, RPNG_ICC_MAX);
@@ -5831,7 +5860,7 @@ static image_cms_t *rpng_cms_new(rpng_t *rpng)
                && image_cms_space_from_icc(&sp, icc, wn))
             cms = image_cms_new_with_scratch(&sp, flags,
                   pool ? (double (*)[256])(icc + RPNG_ICC_MAX) : NULL);
-         rpng_pool_give(pool, RPNG_POOL_ICC, icc, size);
+         rpng_pool_give(pool, RPNG_POOL_RING, icc, size);
       }
       rpng_pool_give_stream(pool, be, st);
       return cms;

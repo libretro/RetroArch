@@ -362,10 +362,10 @@ static bool raw_colour;
 
 /* Decoded through the facade's order; @step > 0 raises the frontier
  * that many bytes at a time */
-static uint32_t *decode(uint8_t *png, size_t len, bool rgba, int want10,
-      size_t step, unsigned *w, unsigned *h)
+static uint32_t *decode_batch(uint8_t *png, size_t len, bool rgba, int want10,
+      size_t step, unsigned *w, unsigned *h, struct rpng_pool *pool)
 {
-   rpng_t  *r     = rpng_alloc();
+   rpng_t  *r     = pool ? rpng_alloc_pooled(pool) : rpng_alloc();
    void    *out   = NULL;
    size_t   avail = step ? step : len;
    int      ret   = IMAGE_PROCESS_NEXT, guard = 0;
@@ -403,6 +403,12 @@ static uint32_t *decode(uint8_t *png, size_t len, bool rgba, int want10,
       return NULL;
    }
    return (uint32_t*)out;
+}
+
+static uint32_t *decode(uint8_t *png, size_t len, bool rgba, int want10,
+      size_t step, unsigned *w, unsigned *h)
+{
+   return decode_batch(png, len, rgba, want10, step, w, h, NULL);
 }
 
 struct seen { uint32_t *img; unsigned w, h, told; };
@@ -464,6 +470,7 @@ static bool same_as(const uint32_t *got, uint32_t *plain, size_t n,
 
 static void test_png(void)
 {
+   struct rpng_pool pool = {0};
    struct tags t;
    unsigned    w = 37, h = 23, ww, hh, told = 0;
    size_t      len, plen, n = (size_t)37 * 23;
@@ -522,6 +529,10 @@ static void test_png(void)
                   "PNG colour type %d iCCP (%s): rows through the profile",
                   cts[i], rgba ? "RGBA" : "ARGB");
             CHECK(same_as(got, plain, n, c, rgba), what);
+            free(got);
+            got = decode_batch(png, len, rgba, 0, 0, &ww, &hh, &pool);
+            /* same_as already converted the reference pixels in place. */
+            CHECK(same_as(got, plain, n, NULL, rgba), "pooled ICC and scanline scratch");
             image_cms_free(c);
          }
          free(got);
@@ -529,6 +540,7 @@ static void test_png(void)
          free(png);
          free(plain_png);
       }
+   rpng_pool_release(&pool);
 
    /* As stored, on request: no colour type or depth is converted */
    for (i = 0; i < 5; i++)

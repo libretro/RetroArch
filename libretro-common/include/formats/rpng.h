@@ -41,9 +41,9 @@ typedef struct rpng rpng_t;
  * most one buffer, kept if it is the larger.  See rpng.c. */
 enum rpng_pool_slot
 {
-   RPNG_POOL_RING = 0,   /* the inflate ring                         */
+   RPNG_POOL_RING = 0,   /* inflate ring or earlier ICC scratch      */
    RPNG_POOL_OUT,        /* the decoded image, given back by the caller */
-   RPNG_POOL_ICC,        /* inflated color profile and curve scratch */
+   RPNG_POOL_ICC,        /* reserved to preserve the pool layout */
    RPNG_POOL_SLOTS
 };
 
