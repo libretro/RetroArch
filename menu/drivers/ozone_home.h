@@ -734,11 +734,12 @@ static bool ozone_home_art_path(playlist_t *pl, size_t index, char *out)
          && fill_pathname_join(out, root, name, PATH_MAX_LENGTH);
 }
 
-/* PS3 disc and installed games keep XMB artwork beside USRDIR.
- * Match the executable layout before probing either file. */
-static bool ozone_home_ps3_art(playlist_t *pl, size_t index,
-      const char *name, char *out)
+/* PS3 puts artwork beside USRDIR, PS4 in sce_sys beside the executable.
+ * Only probe the matching layout for local EBOOT.BIN entries. */
+static bool ozone_home_eboot_art(playlist_t *pl, size_t index,
+      bool icon, char *out)
 {
+   const char *name = icon ? "sce_sys/icon0.png" : "sce_sys/pic1.png";
    const struct playlist_entry *entry = NULL;
    const char *base;
    size_t prefix;
@@ -750,12 +751,17 @@ static bool ozone_home_ps3_art(playlist_t *pl, size_t index,
          || strstr(entry->path, "://") || path_contains_compressed_file(entry->path))
       return false;
    prefix = base - entry->path;
-   if (prefix < STRLEN_CONST("USRDIR/"))
-      return false;
-   prefix -= STRLEN_CONST("USRDIR/");
-   if ((prefix && !PATH_CHAR_IS_SLASH(entry->path[prefix - 1]))
-         || !string_starts_with_case_insensitive(entry->path + prefix, "USRDIR")
-         || prefix + strlen(name) >= PATH_MAX_LENGTH)
+   if (prefix >= STRLEN_CONST("USRDIR/"))
+   {
+      size_t parent = prefix - STRLEN_CONST("USRDIR/");
+      if ((!parent || PATH_CHAR_IS_SLASH(entry->path[parent - 1]))
+            && string_starts_with_case_insensitive(entry->path + parent, "USRDIR"))
+      {
+         prefix = parent;
+         name = icon ? "ICON0.PNG" : "PIC1.PNG";
+      }
+   }
+   if (prefix + strlen(name) >= PATH_MAX_LENGTH)
       return false;
    memcpy(out, entry->path, prefix);
    strlcpy(out + prefix, name, PATH_MAX_LENGTH - prefix);
@@ -950,8 +956,8 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
                   continue;
                }
             }
-            else if (!ozone_home_ps3_art(pl, item->index,
-                     *attempt == HOME_ICON ? "ICON0.PNG" : "PIC1.PNG", art))
+            else if (!ozone_home_eboot_art(pl, item->index,
+                     *attempt == HOME_ICON, art))
             {
                *attempt = HOME_PLAYLIST;
                break;
