@@ -17,6 +17,9 @@
 
 #include <boolean.h>
 #include <stddef.h>
+#include <string.h>
+
+#include <retro_inline.h>
 #include <streams/file_stream.h>
 
 RETRO_BEGIN_DECLS
@@ -43,11 +46,16 @@ RETRO_BEGIN_DECLS
  *
  * @have is the MD5, in hex, of a file the caller has already, or empty:
  * a read may answer that the server's is that file (@same, with no file
- * handed over) where it can tell without sending it. */
+ * handed over) where it can tell without sending it.
+ *
+ * @md5 is that of the file a read hands over, where its driver took it
+ * as the file came (CLOUD_SYNC_DRIVER_FLG_HASHES), and empty otherwise:
+ * the file need not be read again for it. */
 typedef struct
 {
    char etag[160];
    char have[33];
+   char md5[33];
    bool known;
    bool refused;
    bool same;
@@ -94,6 +102,39 @@ typedef struct cloud_sync_driver
 /* The driver reads and writes cloud_sync_version_t; without it, it is
  * handed none. */
 #define CLOUD_SYNC_DRIVER_FLG_VERSIONS (1 << 1)
+/* The driver leaves cloud_sync_version_t::md5 on a read, and is handed
+ * the version for that alone when it keeps none. */
+#define CLOUD_SYNC_DRIVER_FLG_HASHES   (1 << 2)
+
+/* Whether @name is one a driver gives the copy it keeps of a file,
+ * beside it: <name>-<yymmdd-hhmmss>, or that and -2 to
+ * -CLOUD_SYNC_BACKUP_NAMES. */
+static INLINE bool cloud_sync_backup_name(const char *name)
+{
+   size_t i, _len = strlen(name);
+   if (     _len > 15 && name[_len - 2] == '-'
+         && name[_len - 1] >= '2' && name[_len - 1] <= '0' + CLOUD_SYNC_BACKUP_NAMES)
+      _len -= 2;
+   if (_len < 15 || name[_len - 14] != '-' || name[_len - 7] != '-')
+      return false;
+   for (i = _len - 13; i < _len; i++)
+      if (i != _len - 7 && (name[i] < '0' || name[i] > '9'))
+         return false;
+   return true;
+}
+
+/* The 16 bytes of an MD5 as 32 hex digits into @s (33 bytes). */
+static INLINE void cloud_sync_md5_hex(char *s, const unsigned char *digest)
+{
+   static const char hex[] = "0123456789abcdef";
+   unsigned          i;
+   for (i = 0; i < 16; i++)
+   {
+      s[i * 2]     = hex[digest[i] >> 4];
+      s[i * 2 + 1] = hex[digest[i] & 15];
+   }
+   s[32] = '\0';
+}
 
 typedef struct
 {

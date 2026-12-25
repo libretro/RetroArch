@@ -29,6 +29,7 @@
 #include <streams/file_stream.h>
 #include <string/stdstring.h>
 #include <time/rtime.h>
+#include <lrc_hash.h>
 
 #include "../cloud_sync_driver.h"
 #include "../../configuration.h"
@@ -48,6 +49,9 @@ typedef struct
 
 static smb_sync_state_t smb_st = {0};
 
+/* The paths of an upload or a delete, off the stack */
+static char smb_paths[3][PATH_MAX_LENGTH];
+
 /* The settings, as cloud_sync_capture() found them. */
 static struct
 {
@@ -61,6 +65,10 @@ static struct
    unsigned timeout;
    bool destructive;
 } smb_set;
+
+/* More directories than a sync's could hold is a share that leads in
+ * circles */
+#define SMB_LIST_DIRS 8192
 
 /* ========== Helpers ========== */
 
@@ -297,7 +305,7 @@ static bool smb_settle_replaced(const char *smb_path, bool restore)
 static bool smb_read(const char *path, const char *file,
       cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
 {
-   char smb_path[PATH_MAX_LENGTH];
+   char *smb_path = smb_paths[0];
    struct smb2_stat_64 st;
    struct smb2fh *fh;
    uint8_t *buf       = NULL;
@@ -307,8 +315,9 @@ static bool smb_read(const char *path, const char *file,
    RFILE *rfile       = NULL;
    bool failed        = false;
    int rc;
+   MD5_CTX md5;
 
-   smb_sync_build_path(smb_path, sizeof(smb_path), smb_st.subdir, path);
+   smb_sync_build_path(smb_path, PATH_MAX_LENGTH, smb_st.subdir, path);
 
    /* Check if file exists */
    rc = smb2_stat(smb_st.ctx, smb_path, &st);
@@ -365,6 +374,8 @@ static bool smb_read(const char *path, const char *file,
       return true;
    }
 
+   /* Hashed as it comes, for a caller that would read it back to */
+   MD5_Init(&md5);
    while (offset < file_size)
    {
       uint32_t to_read = (uint32_t)((file_size - offset) < chunk
@@ -385,6 +396,7 @@ static bool smb_read(const char *path, const char *file,
          failed = true;
          break;
       }
+      MD5_Update(&md5, buf, (unsigned long)n);
       offset += (uint32_t)n;
    }
 
@@ -404,6 +416,12 @@ static bool smb_read(const char *path, const char *file,
       return true;
    }
    filestream_seek(rfile, 0, SEEK_SET);
+   if (version)
+   {
+      unsigned char digest[16];
+      MD5_Final(digest, &md5);
+      cloud_sync_md5_hex(version->md5, digest);
+   }
 
    RARCH_DBG(SMBPFX "Read %s (%u bytes)\n", smb_path, (unsigned)offset);
    cb(user_data, path, true, rfile);
@@ -525,17 +543,19 @@ static bool smb_write_file(const char *smb_path, RFILE *rfile,
 static bool smb_update(const char *path, RFILE *rfile,
       cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
 {
-   char smb_path[PATH_MAX_LENGTH];
-   char tmp_path[PATH_MAX_LENGTH];
-   char backup_path[PATH_MAX_LENGTH];
+   /* Three paths are more than a frame is to hold; the driver makes one
+    * call at a time */
+   char *smb_path    = smb_paths[0];
+   char *tmp_path    = smb_paths[1];
+   char *backup_path = smb_paths[2];
    struct smb2_stat_64 st;
    bool keep_old;
    bool had_old;
    int64_t file_size;
 
-   smb_sync_build_path(smb_path, sizeof(smb_path), smb_st.subdir, path);
-   strlcpy(tmp_path, smb_path, sizeof(tmp_path));
-   strlcat(tmp_path, ".rauploading", sizeof(tmp_path));
+   smb_sync_build_path(smb_path, PATH_MAX_LENGTH, smb_st.subdir, path);
+   strlcpy(tmp_path, smb_path, PATH_MAX_LENGTH);
+   strlcat(tmp_path, ".rauploading", PATH_MAX_LENGTH);
 
    /* Ensure parent directories exist */
    if (!smb_sync_ensure_parent_dir(smb_st.ctx, smb_path))
@@ -581,10 +601,10 @@ static bool smb_update(const char *path, RFILE *rfile,
    {
       int rc;
       if (keep_old)
-         rc = smb_rename_to_backup(backup_path, sizeof(backup_path), smb_path);
+         rc = smb_rename_to_backup(backup_path, PATH_MAX_LENGTH, smb_path);
       else
       {
-         smb_replaced_path(backup_path, sizeof(backup_path), smb_path);
+         smb_replaced_path(backup_path, PATH_MAX_LENGTH, smb_path);
          /* left by an upload that got no further */
          smb2_unlink(smb_st.ctx, backup_path);
          rc = smb2_rename(smb_st.ctx, smb_path, backup_path);
@@ -625,11 +645,11 @@ static bool smb_update(const char *path, RFILE *rfile,
 static bool smb_free(const char *path,
       cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
 {
-   char smb_path[PATH_MAX_LENGTH];
+   char *smb_path = smb_paths[0];
    struct smb2_stat_64 st;
    int rc;
 
-   smb_sync_build_path(smb_path, sizeof(smb_path), smb_st.subdir, path);
+   smb_sync_build_path(smb_path, PATH_MAX_LENGTH, smb_st.subdir, path);
 
    /* Check if file exists */
    rc = smb2_stat(smb_st.ctx, smb_path, &st);
@@ -666,8 +686,8 @@ static bool smb_free(const char *path,
    else
    {
       /* Non-destructive: rename with timestamp */
-      char new_path[PATH_MAX_LENGTH];
-      if ((rc = smb_rename_to_backup(new_path, sizeof(new_path), smb_path)) < 0)
+      char *new_path = smb_paths[1];
+      if ((rc = smb_rename_to_backup(new_path, PATH_MAX_LENGTH, smb_path)) < 0)
       {
          RARCH_ERR(SMBPFX "Rename '%s' -> '%s' failed: %s\n",
                smb_path, new_path, smb2_get_error(smb_st.ctx));
@@ -681,6 +701,110 @@ static bool smb_free(const char *path,
    return true;
 }
 
+/* One more directory for smb_list() to read, relative and ending in a
+ * slash. */
+static bool smb_list_push(char ***dirs, size_t *count, size_t *cap, const char *dir)
+{
+   if (*count == *cap)
+   {
+      size_t  n    = *cap ? *cap * 2 : 16;
+      char  **more = n <= SMB_LIST_DIRS ? (char**)realloc(*dirs, n * sizeof(*more)) : NULL;
+      if (!more)
+         return false;
+      *dirs = more;
+      *cap  = n;
+   }
+   if (!((*dirs)[*count] = strdup(dir)))
+      return false;
+   (*count)++;
+   return true;
+}
+
+/* A walk of the share's directories under the sync's own, for the files
+ * in them: the manifest, the copies kept of files replaced or deleted
+ * and what an upload has not finished are none of the sync's. */
+static bool smb_list(const char *file, cloud_sync_complete_handler_t cb,
+      void *user_data)
+{
+   /* The directory on the share, and an entry's name relative to the
+    * sync's: two paths are more than a frame is to hold */
+   char   *path  = (char*)malloc(2 * PATH_MAX_LENGTH);
+   char   *rel   = path ? path + PATH_MAX_LENGTH : NULL;
+   char  **dirs  = NULL;
+   size_t  count = 0, cap = 0, at;
+   RFILE  *list  = NULL;
+   RFILE  *out   = path ? filestream_open(file, RETRO_VFS_FILE_ACCESS_WRITE,
+         RETRO_VFS_FILE_ACCESS_HINT_NONE) : NULL;
+   bool    ok    = out && smb_list_push(&dirs, &count, &cap, "");
+
+   for (at = 0; ok && at < count; at++)
+   {
+      struct smb2dir    *dir;
+      struct smb2dirent *ent;
+      size_t             _len;
+
+      smb_sync_build_path(path, PATH_MAX_LENGTH, smb_st.subdir, dirs[at]);
+      _len = strlen(path);
+      while (_len && path[_len - 1] == '/')
+         path[--_len] = '\0';
+      if (!(dir = smb2_opendir(smb_st.ctx, path)))
+      {
+         struct smb2_stat_64 st;
+         /* No directory of the sync's yet: no files */
+         if (!at && smb2_stat(smb_st.ctx, path, &st) == -ENOENT)
+            break;
+         RARCH_ERR(SMBPFX "Could not list '%s': %s\n", path, smb2_get_error(smb_st.ctx));
+         ok = false;
+         break;
+      }
+      while (ok && (ent = smb2_readdir(smb_st.ctx, dir)))
+      {
+         const char *name = ent->name;
+         if (     !name || !*name || string_is_equal(name, ".") || string_is_equal(name, "..")
+               || strchr(name, '\t') || strchr(name, '\n'))
+            continue;
+         _len = strlcpy(rel, dirs[at], PATH_MAX_LENGTH);
+         if (_len + strlen(name) + 2 >= PATH_MAX_LENGTH)
+            ok = false;
+         else if (ent->st.smb2_type == SMB2_TYPE_DIRECTORY)
+         {
+            _len       += strlcpy(rel + _len, name, PATH_MAX_LENGTH - _len);
+            rel[_len++] = '/';
+            rel[_len]   = '\0';
+            ok          = smb_list_push(&dirs, &count, &cap, rel);
+         }
+         else if (     !(!at && string_is_equal(name, CLOUD_SYNC_SERVER_MANIFEST))
+                    && !string_ends_with(name, ".rareplaced")
+                    && !string_ends_with(name, ".rauploading")
+                    && !cloud_sync_backup_name(name))
+         {
+            _len       += strlcpy(rel + _len, name, PATH_MAX_LENGTH - _len);
+            rel[_len++] = '\n';
+            ok          = filestream_write(out, rel, (int64_t)_len) == (int64_t)_len;
+         }
+      }
+      smb2_closedir(smb_st.ctx, dir);
+   }
+
+   if (out)
+   {
+      int64_t len = filestream_tell(out);
+      if (filestream_close(out) != 0)
+         ok = false;
+      if (ok && len > 0 && !(list = filestream_open(file, RETRO_VFS_FILE_ACCESS_READ,
+                  RETRO_VFS_FILE_ACCESS_HINT_NONE)))
+         ok = false;
+      if (!list)
+         filestream_delete(file);
+   }
+   for (at = 0; at < count; at++)
+      free(dirs[at]);
+   free(dirs);
+   free(path);
+   cb(user_data, NULL, ok, list);
+   return true;
+}
+
 /* ========== Registration ========== */
 
 cloud_sync_driver_t cloud_sync_smb = {
@@ -690,6 +814,7 @@ cloud_sync_driver_t cloud_sync_smb = {
    smb_update,
    smb_free,
    "smb",
-   CLOUD_SYNC_DRIVER_FLG_BLOCKING,
-   smb_sync_capture
+   CLOUD_SYNC_DRIVER_FLG_BLOCKING | CLOUD_SYNC_DRIVER_FLG_HASHES,
+   smb_sync_capture,
+   smb_list
 };

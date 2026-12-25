@@ -34,4 +34,14 @@ int smb2_rename(struct smb2_context *smb2, const char *oldpath, const char *newp
 int smb2_unlink(struct smb2_context *smb2, const char *path);
 int smb2_mkdir(struct smb2_context *smb2, const char *path);
 
+struct smb2dirent
+{
+   const char *name;
+   struct smb2_stat_64 st;
+};
+struct smb2dir;
+struct smb2dir *smb2_opendir(struct smb2_context *smb2, const char *path);
+struct smb2dirent *smb2_readdir(struct smb2_context *smb2, struct smb2dir *dir);
+void smb2_closedir(struct smb2_context *smb2, struct smb2dir *dir);
+
 #endif

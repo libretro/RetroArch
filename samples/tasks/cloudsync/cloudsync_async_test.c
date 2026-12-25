@@ -188,9 +188,19 @@ static void drv_capture(void)
    capture_thread = sthread_get_current_thread_id();
 }
 
+static RFILE *const list_file = (RFILE*)(uintptr_t)0x3000;
+static bool drv_list(const char *file, cloud_sync_complete_handler_t cb, void *ud)
+{
+   drv_enter("list", file);
+   if (refuse)
+      return false;
+   cb(ud, NULL, true, list_file);
+   return true;
+}
+
 static cloud_sync_driver_t blocking = {
    drv_begin, drv_end, drv_read, drv_update, drv_free, "blocking",
-   CLOUD_SYNC_DRIVER_FLG_BLOCKING, drv_capture
+   CLOUD_SYNC_DRIVER_FLG_BLOCKING, drv_capture, drv_list
 };
 
 /* The worker's leaving hook: once armed, it begins the next sync right
@@ -496,6 +506,51 @@ int main(void)
       cloud_sync_deinit(2000);
    }
    blocking.flags = CLOUD_SYNC_DRIVER_FLG_BLOCKING;
+
+   /* A driver that only takes a file's MD5 as it reads it is handed the
+    * version for that, and for nothing else */
+   {
+      cloud_sync_version_t v;
+      reset();
+      blocking.flags = CLOUD_SYNC_DRIVER_FLG_BLOCKING | CLOUD_SYNC_DRIVER_FLG_HASHES;
+      memset(&v, 0, sizeof(v));
+      v.known = true;
+      strcpy(v.etag, "mine");
+      strcpy(v.md5, "stale");
+      cloud_sync_read("saves/a.srm", "/l", &v, on_done, (void*)1);
+      gate_release(1);
+      CHECK(wait_results(1) && version_seen == &v && !*version_was.md5
+            && !version_was.known, "a read hands it over, with no MD5 yet");
+      cloud_sync_update("saves/b.srm", upload_file, &v, on_done, (void*)2);
+      gate_release(1);
+      CHECK(wait_results(2) && !version_seen && !*v.md5, "an update does not");
+      cloud_sync_free("saves/b.srm", &v, on_done, (void*)3);
+      gate_release(1);
+      CHECK(wait_results(3) && !version_seen, "nor a free");
+      cloud_sync_deinit(2000);
+      blocking.flags = CLOUD_SYNC_DRIVER_FLG_BLOCKING;
+   }
+
+   /* The list of the server's files is made on the worker as any call,
+    * and a driver without one has none */
+   reset();
+   strcpy(local, "/local/list");
+   CHECK(cloud_sync_list(local, on_done, (void*)1), "list queued");
+   strcpy(local, "XXXXXXXXXXX");
+   for (i = 0; i < 2000 && entered_count() == 0; i++)
+      retro_sleep(1);
+   cloud_sync_poll(NULL, NULL);
+   CHECK(nresults == 0, "nothing completes while the driver blocks");
+   gate_release(1);
+   CHECK(wait_results(1) && results[0].tag == 1 && results[0].success
+         && results[0].file == list_file && !results[0].has_path
+         && results[0].thread == me && driver_thread != me,
+         "the list is the worker's to make and the poller's to hear of");
+   CHECK(!strcmp(seen[0], "list:/local/list"), "by the name given, copied");
+   blocking.cloud_sync_list = NULL;
+   CHECK(!cloud_sync_list("/local/list", on_done, (void*)2), "no list, no call");
+   blocking.cloud_sync_list = drv_list;
+   cloud_sync_deinit(2000);
 
    /* exit with a call stuck: the wait gives up at its bound */
    reset();

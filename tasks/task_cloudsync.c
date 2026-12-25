@@ -1217,16 +1217,9 @@ static void task_cloud_sync_keep_records(
 /* @md5's digest as 32 hex digits into @hash (33 bytes). */
 static void task_cloud_sync_md5_hex(char *hash, MD5_CTX *md5)
 {
-   static const char hex[] = "0123456789abcdef";
-   unsigned char     digest[16];
-   unsigned          i;
+   unsigned char digest[16];
    MD5_Final(digest, md5);
-   for (i = 0; i < 16; i++)
-   {
-      hash[i * 2]     = hex[digest[i] >> 4];
-      hash[i * 2 + 1] = hex[digest[i] & 15];
-   }
-   hash[32] = '\0';
+   cloud_sync_md5_hex(hash, digest);
 }
 
 /* Octets per chunk of a file's hash. */
@@ -1770,6 +1763,15 @@ static void task_cloud_sync_fetched_run(task_cloud_sync_state_t *sync_state,
           * every read is */
          else
             task_cloud_sync_see_refused(rec);
+         continue;
+      }
+      /* Hashed by its driver as it came: not read back for that */
+      if (rec->version.md5[0])
+      {
+         strlcpy(hash, rec->version.md5, sizeof(hash));
+         filestream_close(rec->file);
+         sync_state->fetched = rec->next;
+         task_cloud_sync_fetched_done(sync_state, rec, hash);
          continue;
       }
       if (!sync_state->hash_fetched.file)

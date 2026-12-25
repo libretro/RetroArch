@@ -130,7 +130,8 @@ enum cloud_sync_op_type
    CLOUD_SYNC_OP_END,
    CLOUD_SYNC_OP_READ,
    CLOUD_SYNC_OP_UPDATE,
-   CLOUD_SYNC_OP_FREE
+   CLOUD_SYNC_OP_FREE,
+   CLOUD_SYNC_OP_LIST
 };
 
 #define CLOUD_SYNC_OP_FLG_DONE    (1 << 0) /* the driver called back */
@@ -202,6 +203,9 @@ static void cloud_sync_op_run(cloud_sync_op_t *op)
          break;
       case CLOUD_SYNC_OP_FREE:
          driver->cloud_sync_free(op->path, op->version, cloud_sync_op_capture, op);
+         break;
+      case CLOUD_SYNC_OP_LIST:
+         driver->cloud_sync_list(op->local, cloud_sync_op_capture, op);
          break;
    }
    /* A call that never called back failed; an upload's file goes back
@@ -494,7 +498,8 @@ bool cloud_sync_end(cloud_sync_complete_handler_t cb,
 }
 
 /* @version for @driver's call: a driver that keeps none is handed none,
- * and nothing is known of the file's afterwards. */
+ * but for the MD5 it takes on a read, and nothing is known of the
+ * file's afterwards. */
 static cloud_sync_version_t *cloud_sync_version_for(
       const cloud_sync_driver_t *driver, cloud_sync_version_t *version,
       bool read)
@@ -504,12 +509,14 @@ static cloud_sync_version_t *cloud_sync_version_for(
       return NULL;
    version->refused = false;
    version->same    = false;
+   version->md5[0]  = '\0';
    if (read || !keeps)
    {
       version->known   = false;
       version->etag[0] = '\0';
    }
-   return keeps ? version : NULL;
+   return keeps || (read && (driver->flags & CLOUD_SYNC_DRIVER_FLG_HASHES))
+      ? version : NULL;
 }
 
 bool cloud_sync_read(const char *path, const char *file,
@@ -548,10 +555,13 @@ bool cloud_sync_list(const char *file,
       cloud_sync_complete_handler_t cb, void *user_data)
 {
    const cloud_sync_driver_t *driver = cloud_sync_state_get_ptr()->driver;
-   /* None of the drivers that block has one */
-   if (     !driver || !driver->cloud_sync_list
-         || (driver->flags & CLOUD_SYNC_DRIVER_FLG_BLOCKING))
+   if (!driver || !driver->cloud_sync_list)
       return false;
+#ifdef CLOUD_SYNC_ASYNC
+   if (CLOUD_SYNC_BLOCKING(driver))
+      return cloud_sync_op_push(driver, CLOUD_SYNC_OP_LIST,
+            NULL, file, NULL, NULL, cb, user_data);
+#endif
    return driver->cloud_sync_list(file, cb, user_data);
 }
 

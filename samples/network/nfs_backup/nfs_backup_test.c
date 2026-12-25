@@ -498,6 +498,113 @@ static void test_paths(void)
    end();
 }
 
+static bool list_has(const char *listed, const char *line)
+{
+   char        want[160];
+   const char *at;
+   snprintf(want, sizeof(want), "%s\n", line);
+   at = strstr(listed, want);
+   return at && (at == listed || at[-1] == '\n');
+}
+
+/* The export's files are listed by walking its directories: the sync's
+ * files, and none of what the driver keeps beside them */
+static void test_list(void)
+{
+   char     listed[512];
+   char     list_path[128];
+   done_t   d;
+   int64_t  n;
+
+   snprintf(list_path, sizeof(list_path), "%s/list", dir);
+   begin("");
+   fake_nfs_put("elsewhere.srm", "x");
+   fake_nfs_mkdir_node("cloud_sync/saves");
+   fake_nfs_mkdir_node("cloud_sync/saves/sub dir");
+   fake_nfs_mkdir_node("cloud_sync/states");
+   fake_nfs_mkdir_node("cloud_sync/empty");
+   fake_nfs_put("cloud_sync/manifest.server", "[]");
+   fake_nfs_put("cloud_sync/top.cfg", "t");
+   fake_nfs_put("cloud_sync/saves/a.srm", "a");
+   fake_nfs_put("cloud_sync/saves/a.srm-261225-010203", "old a");
+   fake_nfs_put("cloud_sync/saves/a.srm-261225-010203-9", "older a");
+   fake_nfs_put("cloud_sync/saves/b.srm.rauploading", "half");
+   fake_nfs_put("cloud_sync/saves/c-261225-01020.srm", "a name of its own");
+   fake_nfs_put("cloud_sync/saves/d-2612ab-010203", "another");
+   fake_nfs_put("cloud_sync/saves/manifest.server", "a save of that name");
+   fake_nfs_put("cloud_sync/saves/sub dir/it's #1.srm", "deep");
+   fake_nfs_put("cloud_sync/states/x.state", "s");
+   memset(&d, 0, sizeof(d));
+   CHECK(nfs_list(list_path, on_done, &d), "the list must start");
+   CHECK(d.calls == 1 && d.success && d.file, "and be handed over, once");
+   n = d.file ? filestream_read(d.file, listed, sizeof(listed) - 1) : 0;
+   listed[n > 0 ? n : 0] = '\0';
+   if (d.file)
+      filestream_close(d.file);
+   CHECK(list_has(listed, "top.cfg") && list_has(listed, "saves/a.srm")
+         && list_has(listed, "saves/c-261225-01020.srm") && list_has(listed, "saves/d-2612ab-010203")
+         && list_has(listed, "saves/manifest.server")
+         && list_has(listed, "saves/sub dir/it's #1.srm") && list_has(listed, "states/x.state"),
+         "every file of the sync's, got \"%s\"", listed);
+   CHECK(strlen(listed) == strlen("top.cfg\nsaves/a.srm\nsaves/c-261225-01020.srm\nsaves/d-2612ab-010203\n"
+            "saves/manifest.server\nsaves/sub dir/it's #1.srm\nstates/x.state\n"),
+         "and nothing else, got \"%s\"", listed);
+   CHECK(!fake_nfs.open_dirs, "every directory is closed again");
+
+   /* A directory that cannot be listed leaves no list at all */
+   fake_nfs.fail_opendir_of = "cloud_sync/saves/sub dir";
+   memset(&d, 0, sizeof(d));
+   nfs_list(list_path, on_done, &d);
+   CHECK(d.calls == 1 && !d.success && !d.file && !path_is_valid(list_path)
+         && !fake_nfs.open_dirs, "a directory unread: no list, no file");
+   fake_nfs.fail_opendir_of = "cloud_sync";
+   memset(&d, 0, sizeof(d));
+   nfs_list(list_path, on_done, &d);
+   CHECK(d.calls == 1 && !d.success, "nor the sync's own unread");
+   end();
+
+   /* No directory of the sync's is an empty list */
+   begin("");
+   memset(&fake_nfs.nodes, 0, sizeof(fake_nfs.nodes));
+   memset(&d, 0, sizeof(d));
+   nfs_list(list_path, on_done, &d);
+   CHECK(d.calls == 1 && d.success && !d.file && !path_is_valid(list_path),
+         "nothing there: an empty list, and no file");
+   end();
+}
+
+/* A download is hashed as it comes */
+static void test_download_hashed(void)
+{
+   cloud_sync_version_t v;
+   done_t               d;
+
+   begin("");
+   fake_nfs_put("cloud_sync/saves/a.srm", "one");
+   memset(&v, 0, sizeof(v));
+   memset(&d, 0, sizeof(d));
+   nfs_read("saves/a.srm", local_save, &v, on_done, &d);
+   CHECK(d.calls == 1 && d.success && d.file, "the file comes");
+   if (d.file)
+      filestream_close(d.file);
+   CHECK(!strcmp(v.md5, "f97c5d29941bfb1b2fdab0874906ab82"), "with its MD5, got \"%s\"", v.md5);
+   fake_nfs_put("cloud_sync/saves/e.srm", "");
+   memset(&v, 0, sizeof(v));
+   memset(&d, 0, sizeof(d));
+   nfs_read("saves/e.srm", local_save, &v, on_done, &d);
+   if (d.file)
+      filestream_close(d.file);
+   CHECK(!strcmp(v.md5, "d41d8cd98f00b204e9800998ecf8427e"), "an empty one too, got \"%s\"", v.md5);
+   /* failing part way, there is none to take for the whole file's */
+   fake_nfs_fail(FAKE_OP_READ, fake_nfs.calls[FAKE_OP_READ] + 1, RNFS_STATUS_NONE);
+   memset(&v, 0, sizeof(v));
+   memset(&d, 0, sizeof(d));
+   nfs_read("saves/a.srm", local_save, &v, on_done, &d);
+   CHECK(d.calls == 1 && !d.success && !*v.md5, "a failed download has no MD5");
+   fake_nfs_reset_fail();
+   end();
+}
+
 int main(void)
 {
 #ifdef _WIN32
@@ -518,6 +625,8 @@ int main(void)
    test_upload();
    test_delete();
    test_paths();
+   test_list();
+   test_download_hashed();
 
    remove(upload_src);
    remove(local_save);

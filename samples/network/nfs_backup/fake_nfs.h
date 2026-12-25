@@ -45,6 +45,9 @@ typedef struct
    char        fail_path[PATH_MAX_LENGTH + 64];
    /* MKDIR finds the directory made by someone else first */
    int         mkdir_race;
+   /* this directory cannot be listed; listings begun and not ended */
+   const char *fail_opendir_of;
+   int         open_dirs;
 } fake_nfs_t;
 
 extern fake_nfs_t fake_nfs;

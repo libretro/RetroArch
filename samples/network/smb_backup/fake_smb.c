@@ -243,3 +243,60 @@ int smb2_rename(struct smb2_context *smb2, const char *oldpath,
    snprintf(n->path, sizeof(n->path), "%s", newpath);
    return 0;
 }
+
+struct smb2dir
+{
+   char              path[512];
+   int               at;
+   struct smb2dirent ent;
+};
+
+struct smb2dir *smb2_opendir(struct smb2_context *smb2, const char *path)
+{
+   fake_node_t    *n = *path ? fake_smb_find(path) : NULL;
+   struct smb2dir *d;
+   (void)smb2;
+   fake_smb.opendirs++;
+   if (     (*path && (!n || !n->dir))
+         || (fake_smb.fail_opendir_of && !strcmp(path, fake_smb.fail_opendir_of))
+         || !(d = (struct smb2dir*)calloc(1, sizeof(*d))))
+      return NULL;
+   snprintf(d->path, sizeof(d->path), "%s%s", path, *path ? "/" : "");
+   fake_smb.open_dirs++;
+   return d;
+}
+
+/* The entries directly in the directory, and its own two */
+struct smb2dirent *smb2_readdir(struct smb2_context *smb2, struct smb2dir *dir)
+{
+   size_t len = strlen(dir->path);
+   (void)smb2;
+   memset(&dir->ent, 0, sizeof(dir->ent));
+   if (dir->at < 2)
+   {
+      dir->ent.name         = dir->at++ ? ".." : ".";
+      dir->ent.st.smb2_type = SMB2_TYPE_DIRECTORY;
+      return &dir->ent;
+   }
+   for (; dir->at - 2 < FAKE_SMB_MAX_NODES; dir->at++)
+   {
+      fake_node_t *n = &fake_smb.nodes[dir->at - 2];
+      if (     n->used && !strncmp(n->path, dir->path, len) && n->path[len]
+            && !strchr(n->path + len, '/'))
+      {
+         dir->ent.name         = n->path + len;
+         dir->ent.st.smb2_type = n->dir ? SMB2_TYPE_DIRECTORY : SMB2_TYPE_FILE;
+         dir->ent.st.smb2_size = n->len;
+         dir->at++;
+         return &dir->ent;
+      }
+   }
+   return NULL;
+}
+
+void smb2_closedir(struct smb2_context *smb2, struct smb2dir *dir)
+{
+   (void)smb2;
+   fake_smb.open_dirs--;
+   free(dir);
+}

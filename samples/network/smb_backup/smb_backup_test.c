@@ -449,6 +449,136 @@ static void test_empty_and_subdir(void)
    CHECK(no_temp_files(), "no temporary file may be left behind");
 }
 
+/* What a list handed over */
+static char listed[512];
+static bool listed_file;
+static void on_list(void *user_data, const char *path, bool success, RFILE *file)
+{
+   done_t *d = (done_t*)user_data;
+   int64_t n = file ? filestream_read(file, listed, sizeof(listed) - 1) : 0;
+   (void)path;
+   listed[n > 0 ? n : 0] = '\0';
+   listed_file           = file != NULL;
+   if (file)
+      filestream_close(file);
+   d->calls++;
+   d->success = success;
+}
+
+static bool has_line(const char *line)
+{
+   char   want[160];
+   size_t len = (size_t)snprintf(want, sizeof(want), "%s\n", line);
+   const char *at = strstr(listed, want);
+   return at && (at == listed || at[-1] == '\n') && len;
+}
+
+/* The share's files are listed by walking its directories: the sync's
+ * files, and none of what the driver keeps beside them */
+static void test_list(void)
+{
+   static const char *subdir[] = { "", "retro" };
+   done_t   done;
+   unsigned i;
+
+   for (i = 0; i < 2; i++)
+   {
+      const char *p = i ? "retro/" : "";
+      char        path[128];
+#define AT(name) (snprintf(path, sizeof(path), "%s%s", p, name), path)
+      fresh_share(subdir[i]);
+      if (i)
+      {
+         fake_smb_add_dir("retro");
+         fake_smb_put("elsewhere.srm", "x");
+      }
+      fake_smb_add_dir(AT("saves"));
+      fake_smb_add_dir(AT("saves/sub dir"));
+      fake_smb_add_dir(AT("states"));
+      fake_smb_add_dir(AT("empty"));
+      fake_smb_put(AT("manifest.server"), "[]");
+      fake_smb_put(AT("top.cfg"), "t");
+      fake_smb_put(AT("saves/a.srm"), "a");
+      fake_smb_put(AT("saves/a.srm-261225-010203"), "old a");
+      fake_smb_put(AT("saves/a.srm-261225-010203-2"), "older a");
+      fake_smb_put(AT("saves/a.srm.rareplaced"), "set aside");
+      fake_smb_put(AT("saves/b.srm.rauploading"), "half");
+      fake_smb_put(AT("saves/c-261225-01020.srm"), "a name of its own");
+      fake_smb_put(AT("saves/d-2612ab-010203"), "another");
+      fake_smb_put(AT("saves/manifest.server"), "a save of that name");
+      fake_smb_put(AT("saves/sub dir/it's #1.srm"), "deep");
+      fake_smb_put(AT("states/x.state"), "s");
+#undef AT
+      memset(&done, 0, sizeof(done));
+      CHECK(smb_list(tmp, on_list, &done), "the list must start");
+      CHECK(done.calls == 1 && done.success && listed_file, "and be handed over, once");
+      CHECK(has_line("top.cfg") && has_line("saves/a.srm") && has_line("saves/c-261225-01020.srm")
+            && has_line("saves/d-2612ab-010203") && has_line("saves/manifest.server") && has_line("saves/sub dir/it's #1.srm")
+            && has_line("states/x.state"),
+            "subdir \"%s\": every file of the sync's, got \"%s\"", subdir[i], listed);
+      CHECK(strlen(listed) == strlen("top.cfg\nsaves/a.srm\nsaves/c-261225-01020.srm\nsaves/d-2612ab-010203\n"
+               "saves/manifest.server\nsaves/sub dir/it's #1.srm\nstates/x.state\n"),
+            "subdir \"%s\": and nothing else, got \"%s\"", subdir[i], listed);
+      CHECK(!fake_smb.open_dirs, "every directory is closed again");
+
+      /* A directory that cannot be listed leaves no list at all */
+      fake_smb.fail_opendir_of = i ? "retro/saves/sub dir" : "saves/sub dir";
+      memset(&done, 0, sizeof(done));
+      smb_list(tmp, on_list, &done);
+      CHECK(done.calls == 1 && !done.success && !listed_file && access(tmp, F_OK) != 0
+            && !fake_smb.open_dirs, "a directory unread: no list, no file");
+      fake_smb.fail_opendir_of = NULL;
+   }
+
+   /* No directory of the sync's yet is an empty list; one that cannot be
+    * told about is none */
+   fresh_share("retro");
+   memset(&done, 0, sizeof(done));
+   smb_list(tmp, on_list, &done);
+   CHECK(done.calls == 1 && done.success && !listed_file && access(tmp, F_OK) != 0,
+         "nothing there: an empty list, and no file");
+   fake_smb.fail_stat_of = "retro";
+   memset(&done, 0, sizeof(done));
+   smb_list(tmp, on_list, &done);
+   CHECK(done.calls == 1 && !done.success, "no answer about the directory: no list");
+   fresh_share("");
+   fake_smb_add_dir("saves");
+   memset(&done, 0, sizeof(done));
+   smb_list(tmp, on_list, &done);
+   CHECK(done.calls == 1 && done.success && !listed_file, "no files: an empty list");
+}
+
+/* A download is hashed as it comes */
+static void test_download_hashed(void)
+{
+   cloud_sync_version_t v;
+   done_t               done;
+
+   fresh_share("");
+   fake_smb_put("saves/a.srm", "one");
+   memset(&v, 0, sizeof(v));
+   memset(&done, 0, sizeof(done));
+   smb_read("saves/a.srm", tmp, &v, on_list, &done);
+   CHECK(done.calls == 1 && done.success && !strcmp(listed, "one"), "the file comes");
+   CHECK(!strcmp(v.md5, "f97c5d29941bfb1b2fdab0874906ab82"), "with its MD5, got \"%s\"", v.md5);
+   fake_smb_put("saves/e.srm", "");
+   memset(&v, 0, sizeof(v));
+   smb_read("saves/e.srm", tmp, &v, on_list, &done);
+   CHECK(!strcmp(v.md5, "d41d8cd98f00b204e9800998ecf8427e"), "an empty one too, got \"%s\"", v.md5);
+   /* cut short, there is none to take for the whole file's */
+   fake_smb_put("saves/a.srm", "0123456789");
+   fake_smb.read_ends_at = 6;
+   memset(&v, 0, sizeof(v));
+   memset(&done, 0, sizeof(done));
+   smb_read("saves/a.srm", tmp, &v, on_list, &done);
+   CHECK(done.calls == 1 && !done.success && !*v.md5, "a download cut short has no MD5");
+   fresh_share("");
+   fake_smb_put("saves/a.srm", "one");
+   memset(&done, 0, sizeof(done));
+   smb_read("saves/a.srm", tmp, NULL, on_list, &done);
+   CHECK(done.calls == 1 && done.success, "and nobody asking for it is fine");
+}
+
 int main(void)
 {
    snprintf(tmp, sizeof(tmp), "/tmp/smb_backup_%ld", (long)getpid());
@@ -465,6 +595,8 @@ int main(void)
    test_download_ends_early();
    test_backup_name_taken();
    test_empty_and_subdir();
+   test_list();
+   test_download_hashed();
 
    fake_smb_reset();
    remove(tmp);

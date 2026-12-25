@@ -31,6 +31,9 @@ typedef struct
    long     read_ends_at;       /* reads end here, short of the size */
    size_t   written;
    unsigned renames;
+   const char *fail_opendir_of; /* this directory cannot be listed */
+   unsigned opendirs;
+   int      open_dirs;          /* listings begun and not ended */
 } fake_smb_t;
 
 extern fake_smb_t fake_smb;

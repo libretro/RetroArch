@@ -23,6 +23,7 @@
 #include <streams/file_stream.h>
 #include <string/stdstring.h>
 #include <time/rtime.h>
+#include <lrc_hash.h>
 
 #include "../cloud_sync_driver.h"
 #include "../../configuration.h"
@@ -35,6 +36,9 @@
  * server and are renamed into place the same way. */
 #define NFS_LOCAL_TMP_SUFFIX  ".rafetching"
 #define NFS_REMOTE_TMP_SUFFIX ".rauploading"
+/* More directories than a sync's could hold is an export that leads in
+ * circles */
+#define NFS_LIST_DIRS 8192
 
 /* Per-session scratch, allocated once in begin: path buffers and the
  * transfer buffer stay off the task thread's stack and out of the
@@ -296,6 +300,7 @@ static bool nfs_read(const char *path, const char *file,
    RFILE              *local  = NULL;
    int64_t             count  = 0;
    bool                ok     = true;
+   MD5_CTX             md5;
 
    if (     !nfs_sync_join(s->remote, sizeof(s->remote), s->base, path)
          || !nfs_sync_suffix(s->local_tmp, sizeof(s->local_tmp), file,
@@ -325,12 +330,17 @@ static bool nfs_read(const char *path, const char *file,
       cb(user_data, path, false, NULL);
       return true;
    }
+   /* Hashed as it comes, for a caller that would read it back to */
+   MD5_Init(&md5);
    while ((count = rnfs_read(ctx, remote, s->io, sizeof(s->io))) > 0)
+   {
       if (filestream_write(local, s->io, count) != count)
       {
          ok = false;
          break;
       }
+      MD5_Update(&md5, s->io, (unsigned long)count);
+   }
    if (count < 0)
    {
       RARCH_ERR(NFSPFX "Read '%s' failed: %s\n",
@@ -353,6 +363,12 @@ static bool nfs_read(const char *path, const char *file,
    }
    local = filestream_open(file, RETRO_VFS_FILE_ACCESS_READ,
          RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   if (local && version)
+   {
+      unsigned char digest[16];
+      MD5_Final(digest, &md5);
+      cloud_sync_md5_hex(version->md5, digest);
+   }
    cb(user_data, path, local != NULL, local);
    return true;
 }
@@ -497,6 +513,111 @@ static bool nfs_free(const char *path,
    return true;
 }
 
+/* One more directory for nfs_list() to read, relative and ending in a
+ * slash. */
+static bool nfs_list_push(char ***dirs, size_t *count, size_t *cap, const char *dir)
+{
+   if (*count == *cap)
+   {
+      size_t  n    = *cap ? *cap * 2 : 16;
+      char  **more = n <= NFS_LIST_DIRS ? (char**)realloc(*dirs, n * sizeof(*more)) : NULL;
+      if (!more)
+         return false;
+      *dirs = more;
+      *cap  = n;
+   }
+   if (!((*dirs)[*count] = strdup(dir)))
+      return false;
+   (*count)++;
+   return true;
+}
+
+/* A walk of the export's directories under the sync's own, for the files
+ * in them: the manifest, the copies kept of files replaced or deleted
+ * and what an upload has not finished are none of the sync's. */
+static bool nfs_list(const char *file, cloud_sync_complete_handler_t cb,
+      void *user_data)
+{
+   nfs_sync_scratch_t *s     = nfs_st.s;
+   struct rnfs_ctx    *ctx   = nfs_st.ctx;
+   char              **dirs  = NULL;
+   size_t              count = 0, cap = 0, at;
+   RFILE              *list  = NULL;
+   RFILE              *out   = filestream_open(file, RETRO_VFS_FILE_ACCESS_WRITE,
+         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   bool                ok    = out && nfs_list_push(&dirs, &count, &cap, "");
+
+   for (at = 0; ok && at < count; at++)
+   {
+      struct rnfs_dir          *dir;
+      const struct rnfs_dirent *ent;
+      size_t                    _len;
+
+      /* s->remote is the directory, s->tmp an entry's name relative to
+       * the sync's */
+      if (!nfs_sync_join(s->remote, sizeof(s->remote), s->base, dirs[at]))
+      {
+         ok = false;
+         break;
+      }
+      _len = strlen(s->remote);
+      while (_len > 1 && s->remote[_len - 1] == '/')
+         s->remote[--_len] = '\0';
+      if (!(dir = rnfs_opendir(ctx, s->remote)))
+      {
+         /* No directory of the sync's yet: no files */
+         if (!at && rnfs_get_status(ctx) == RNFS_STATUS_NOENT)
+            break;
+         RARCH_ERR(NFSPFX "Could not list '%s': %s\n", s->remote, rnfs_get_error(ctx));
+         ok = false;
+         break;
+      }
+      while (ok && (ent = rnfs_readdir(ctx, dir)))
+      {
+         const char *name = ent->name;
+         if (     !*name || string_is_equal(name, ".") || string_is_equal(name, "..")
+               || strchr(name, '\t') || strchr(name, '\n'))
+            continue;
+         _len = strlcpy(s->tmp, dirs[at], sizeof(s->tmp));
+         if (_len + strlen(name) + 2 >= sizeof(s->tmp))
+            ok = false;
+         else if (ent->st.is_dir)
+         {
+            _len          += strlcpy(s->tmp + _len, name, sizeof(s->tmp) - _len);
+            s->tmp[_len++] = '/';
+            s->tmp[_len]   = '\0';
+            ok             = nfs_list_push(&dirs, &count, &cap, s->tmp);
+         }
+         else if (     !(!at && string_is_equal(name, CLOUD_SYNC_SERVER_MANIFEST))
+                    && !string_ends_with(name, NFS_REMOTE_TMP_SUFFIX)
+                    && !cloud_sync_backup_name(name))
+         {
+            _len          += strlcpy(s->tmp + _len, name, sizeof(s->tmp) - _len);
+            s->tmp[_len++] = '\n';
+            ok             = filestream_write(out, s->tmp, (int64_t)_len) == (int64_t)_len;
+         }
+      }
+      rnfs_closedir(ctx, dir);
+   }
+
+   if (out)
+   {
+      int64_t len = filestream_tell(out);
+      if (filestream_close(out) != 0)
+         ok = false;
+      if (ok && len > 0 && !(list = filestream_open(file, RETRO_VFS_FILE_ACCESS_READ,
+                  RETRO_VFS_FILE_ACCESS_HINT_NONE)))
+         ok = false;
+      if (!list)
+         filestream_delete(file);
+   }
+   for (at = 0; at < count; at++)
+      free(dirs[at]);
+   free(dirs);
+   cb(user_data, NULL, ok, list);
+   return true;
+}
+
 cloud_sync_driver_t cloud_sync_nfs = {
    nfs_sync_begin,
    nfs_sync_end,
@@ -504,6 +625,7 @@ cloud_sync_driver_t cloud_sync_nfs = {
    nfs_update,
    nfs_free,
    "nfs",
-   CLOUD_SYNC_DRIVER_FLG_BLOCKING,
-   nfs_sync_capture
+   CLOUD_SYNC_DRIVER_FLG_BLOCKING | CLOUD_SYNC_DRIVER_FLG_HASHES,
+   nfs_sync_capture,
+   nfs_list
 };

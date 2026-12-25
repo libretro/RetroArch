@@ -311,3 +311,70 @@ int rnfs_rename(struct rnfs_ctx *c, const char *from, const char *to)
    strcpy(src->path, fake_norm(to));
    return fake_answer(c, 0);
 }
+
+struct rnfs_dir
+{
+   char               path[PATH_MAX_LENGTH + 64];
+   int                at;
+   struct rnfs_dirent ent;
+};
+
+struct rnfs_dir *rnfs_opendir(struct rnfs_ctx *c, const char *path)
+{
+   fake_node_t     *n = fake_nfs_find(path);
+   struct rnfs_dir *d;
+   path = fake_norm(path);
+   if (fake_nfs.fail_opendir_of && !strcmp(path, fake_nfs.fail_opendir_of))
+   {
+      c->status = FAKE_NFS3ERR_IO;
+      return NULL;
+   }
+   if (*path && (!n || !n->dir))
+   {
+      fake_answer(c, RNFS_STATUS_NOENT);
+      return NULL;
+   }
+   if (!(d = (struct rnfs_dir*)calloc(1, sizeof(*d))))
+      return NULL;
+   strcpy(d->path, path);
+   if (*path)
+      strcat(d->path, "/");
+   fake_nfs.open_dirs++;
+   fake_answer(c, 0);
+   return d;
+}
+
+/* The entries directly in the directory, and its own two */
+const struct rnfs_dirent *rnfs_readdir(struct rnfs_ctx *c, struct rnfs_dir *d)
+{
+   size_t len = strlen(d->path);
+   (void)c;
+   memset(&d->ent, 0, sizeof(d->ent));
+   if (d->at < 2)
+   {
+      strcpy(d->ent.name, d->at++ ? ".." : ".");
+      d->ent.st.is_dir = 1;
+      return &d->ent;
+   }
+   for (; d->at - 2 < FAKE_NFS_MAX_NODES; d->at++)
+   {
+      fake_node_t *n = &fake_nfs.nodes[d->at - 2];
+      if (     n->used && !strncmp(n->path, d->path, len) && n->path[len]
+            && !strchr(n->path + len, '/') && strlen(n->path + len) < sizeof(d->ent.name))
+      {
+         strcpy(d->ent.name, n->path + len);
+         d->ent.st.is_dir = n->dir;
+         d->ent.st.size   = n->size;
+         d->at++;
+         return &d->ent;
+      }
+   }
+   return NULL;
+}
+
+void rnfs_closedir(struct rnfs_ctx *c, struct rnfs_dir *d)
+{
+   (void)c;
+   fake_nfs.open_dirs--;
+   free(d);
+}

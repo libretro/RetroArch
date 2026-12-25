@@ -546,7 +546,8 @@ static cloud_manifest_t *manifest_of(const struct entry *e)
 /* The files of a server that has lost its manifest: set, @on_server is
  * not used. A NULL text is a server that does not answer. */
 /* @same: not sent to a reader that has it, which is told so */
-struct stored { const char *key, *text, *tag; bool same; };
+/* @md5: what the driver says the file's is, having taken it as it came */
+struct stored { const char *key, *text, *tag; bool same; const char *md5; };
 static const struct stored *unlisted;
 /* The same for a server with a manifest, and what one that refused an
  * upload has in the file's place */
@@ -584,6 +585,8 @@ static void answer(task_cloud_sync_fetch_state_t *fetch)
       file = filestream_open(fetch->fetching, RETRO_VFS_FILE_ACCESS_READ,
             RETRO_VFS_FILE_ACCESS_HINT_NONE);
       names(&fetch->version, f->tag);
+      if (f->md5)
+         strlcpy(fetch->version.md5, f->md5, sizeof(fetch->version.md5));
    }
    task_cloud_sync_fetch_cb(fetch, key, true, file);
 }
@@ -1620,6 +1623,50 @@ static void list_lanes(void)
    }
    listing  = NULL;
    unlisted = NULL;
+
+   /* A file its driver hashed as it came is not read back: the driver's
+    * word is the hash, here one the file does not have */
+   put("a.srm", "one");
+   put("b.srm", "two");
+   put("c.srm", NULL);
+   {
+      static const struct stored hashed[] = {
+         { "saves/b.srm", "new", "\"b7\"", false, OLD },
+         { "saves/c.srm", "new", "\"c7\"", false, OLD }, { NULL, NULL } };
+      static const struct entry was[]  = { { "saves/a.srm", ONE, "\"a1\"" },
+         { "saves/b.srm", NEW, "\"b1\"" }, { NULL, NULL } };
+      static const struct entry got[]  = { { "saves/a.srm", ONE, "\"a1\"" },
+         { "saves/b.srm", OLD, "\"b7\"" }, { NULL, NULL } };
+      static const struct entry got_l[] = { { "saves/a.srm", ONE },
+         { "saves/b.srm", OLD }, { NULL, NULL } };
+      manifest_again = "[{\"path\":\"saves/a.srm\",\"etag\":\"\\\"a1\\\"\",\"hash\":\"" ONE "\"},"
+         "{\"path\":\"saves/b.srm\",\"etag\":\"\\\"b1\\\"\",\"hash\":\"" NEW "\"}]";
+      served = hashed;
+      WANT(got, got_l, false);
+      diff("hashed by its driver", was, ab, 0);
+      snprintf(path, sizeof(path), "%s/disk/b.srm", directory);
+      CHECK(fetches == 1 && holds(path, "new") && no_fetching_beside());
+      served = NULL;
+      /* the same of a file read to tell what a server without a manifest has */
+      {
+         static const struct entry found[]  = { { "saves/a.srm", ONE },
+            { "saves/b.srm", NEW }, { "saves/c.srm", OLD, "\"c7\"" }, { NULL, NULL } };
+         static const struct entry found_l[] = { { "saves/a.srm", ONE },
+            { "saves/b.srm", NEW }, { "saves/c.srm", OLD }, { NULL, NULL } };
+         static const struct entry had[]    = { { "saves/a.srm", ONE },
+            { "saves/b.srm", NEW }, { NULL, NULL } };
+         unlisted       = hashed;
+         manifest_again = "";
+         listing        = "saves/a.srm\t\t" ONE "\nsaves/b.srm\t\t" NEW "\nsaves/c.srm\t\"c0\"\n";
+         WANT(found, found_l, false);
+         diff("found, hashed by its driver", NULL, had, 0);
+         snprintf(path, sizeof(path), "%s/disk/c.srm", directory);
+         CHECK(fetches == 1 && holds(path, "new") && no_fetching_beside());
+         listing  = NULL;
+         unlisted = NULL;
+      }
+   }
+   put("c.srm", NULL);
    put("a.srm", NULL);
    put("b.srm", NULL);
    {
