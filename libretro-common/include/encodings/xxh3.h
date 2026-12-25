@@ -289,6 +289,22 @@ void xxh3_update(xxh3_state_t *s, const void *data, size_t len);
  */
 uint64_t xxh3_digest(const xxh3_state_t *s);
 
+/**
+ * xxh3_128:
+ *
+ * XXH3's 128-bit hash of @len octets at @data under @seed, as xxHash
+ * specifies it: the low half to @lo, the high half to @hi.
+ */
+void xxh3_128(const void *data, size_t len, uint64_t seed,
+      uint64_t *lo, uint64_t *hi);
+
+/**
+ * xxh3_digest128:
+ *
+ * xxh3_128() of what @s has taken, which may go on taking more.
+ */
+void xxh3_digest128(const xxh3_state_t *s, uint64_t *lo, uint64_t *hi);
+
 RETRO_END_DECLS
 
 #endif

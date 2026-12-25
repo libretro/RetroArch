@@ -1280,3 +1280,196 @@ uint64_t xxh3_64_pair(const void *first, size_t first_len,
    xxh3_update(&state, second, second_len);
    return xxh3_digest(&state);
 }
+
+/* ---- the 128-bit hash ----
+ *
+ * XXH3's 128-bit form, as xxHash specifies it. Past 240 octets it is
+ * the 64-bit hash's accumulators merged twice, against two places in
+ * the secret; up to there it is formulas of its own. */
+
+static INLINE uint64_t xxh3_mul128(uint64_t a, uint64_t b, uint64_t *hi)
+{
+#if defined(__SIZEOF_INT128__)
+   __extension__ typedef unsigned __int128 xxh3_m128;
+   xxh3_m128 p = (xxh3_m128)a * b;
+   *hi = (uint64_t)(p >> 64);
+   return (uint64_t)p;
+#elif defined(_MSC_VER) && defined(_M_X64)
+   return _umul128(a, b, hi);
+#elif defined(_MSC_VER) && defined(_M_ARM64)
+   *hi = __umulh(a, b);
+   return a * b;
+#else
+   uint64_t lo_lo = (a & 0xFFFFFFFFU) * (b & 0xFFFFFFFFU);
+   uint64_t hi_lo = (a >> 32)         * (b & 0xFFFFFFFFU);
+   uint64_t lo_hi = (a & 0xFFFFFFFFU) * (b >> 32);
+   uint64_t hi_hi = (a >> 32)         * (b >> 32);
+   uint64_t cross = (lo_lo >> 32) + (hi_lo & 0xFFFFFFFFU) + lo_hi;
+   *hi = (hi_lo >> 32) + (cross >> 32) + hi_hi;
+   return (cross << 32) | (lo_lo & 0xFFFFFFFFU);
+#endif
+}
+
+/* The accumulators merged with the secret at @key */
+static INLINE uint64_t xxh3_merge_key(const uint64_t *acc,
+      const uint8_t *key, uint64_t start)
+{
+   uint64_t h = start;
+   h += xxh3_fold(acc[0] ^ xxh3_rd64(key),      acc[1] ^ xxh3_rd64(key + 8));
+   h += xxh3_fold(acc[2] ^ xxh3_rd64(key + 16), acc[3] ^ xxh3_rd64(key + 24));
+   h += xxh3_fold(acc[4] ^ xxh3_rd64(key + 32), acc[5] ^ xxh3_rd64(key + 40));
+   h += xxh3_fold(acc[6] ^ xxh3_rd64(key + 48), acc[7] ^ xxh3_rd64(key + 56));
+   return xxh3_avalanche(h);
+}
+
+/* One round of the 17 to 240 octet forms: thirty-two octets of input,
+ * as two halves, against thirty-two of secret */
+#define XXH3_MIX32(lo, hi, a, b, k, seed) do { \
+   (lo) += xxh3_mix16((a), (k), (seed)); \
+   (lo) ^= xxh3_rd64(b) + xxh3_rd64((b) + 8); \
+   (hi) += xxh3_mix16((b), (k) + 16, (seed)); \
+   (hi) ^= xxh3_rd64(a) + xxh3_rd64((a) + 8); \
+} while (0)
+
+static void xxh3_128_0to16(const uint8_t *in, size_t len, uint64_t seed,
+      uint64_t *lo, uint64_t *hi)
+{
+   const uint8_t *k = xxh3_secret;
+
+   if (len > 8)
+   {
+      uint64_t fl  = (xxh3_rd64(k + 32) ^ xxh3_rd64(k + 40)) - seed;
+      uint64_t fh  = (xxh3_rd64(k + 48) ^ xxh3_rd64(k + 56)) + seed;
+      uint64_t ilo = xxh3_rd64(in);
+      uint64_t ihi = xxh3_rd64(in + len - 8);
+      uint64_t mhi, hhi;
+      uint64_t mlo = xxh3_mul128(ilo ^ ihi ^ fl, XXH3_P64_1, &mhi);
+      uint64_t hlo;
+      mlo += (uint64_t)(len - 1) << 54;
+      ihi ^= fh;
+      mhi += ihi + (uint64_t)(uint32_t)ihi * (XXH3_P32_2 - 1);
+      mlo ^= SWAP64(mhi);
+      hlo  = xxh3_mul128(mlo, XXH3_P64_2, &hhi);
+      hhi += mhi * XXH3_P64_2;
+      *lo  = xxh3_avalanche(hlo);
+      *hi  = xxh3_avalanche(hhi);
+   }
+   else if (len >= 4)
+   {
+      uint64_t s    = seed ^ ((uint64_t)SWAP32((uint32_t)seed) << 32);
+      uint64_t in64 = (uint64_t)xxh3_rd32(in)
+         + ((uint64_t)xxh3_rd32(in + len - 4) << 32);
+      uint64_t mhi;
+      uint64_t mlo  = xxh3_mul128(
+            in64 ^ ((xxh3_rd64(k + 16) ^ xxh3_rd64(k + 24)) + s),
+            XXH3_P64_1 + ((uint64_t)len << 2), &mhi);
+      mhi += mlo << 1;
+      mlo ^= mhi >> 3;
+      mlo ^= mlo >> 35;
+      mlo *= 0x9FB21C651E98DF25ULL;
+      mlo ^= mlo >> 28;
+      *lo  = mlo;
+      *hi  = xxh3_avalanche(mhi);
+   }
+   else if (len)
+   {
+      uint32_t cl = ((uint32_t)in[0] << 16) | ((uint32_t)in[len >> 1] << 24)
+                  | (uint32_t)in[len - 1]   | ((uint32_t)len << 8);
+      uint32_t sw = SWAP32(cl);
+      uint32_t ch = (sw << 13) | (sw >> 19);
+      uint64_t fl = (uint64_t)(xxh3_rd32(k)     ^ xxh3_rd32(k + 4))  + seed;
+      uint64_t fh = (uint64_t)(xxh3_rd32(k + 8) ^ xxh3_rd32(k + 12)) - seed;
+      *lo = xxh3_xxh64_avalanche((uint64_t)cl ^ fl);
+      *hi = xxh3_xxh64_avalanche((uint64_t)ch ^ fh);
+   }
+   else
+   {
+      *lo = xxh3_xxh64_avalanche(seed
+            ^ xxh3_rd64(k + 64) ^ xxh3_rd64(k + 72));
+      *hi = xxh3_xxh64_avalanche(seed
+            ^ xxh3_rd64(k + 80) ^ xxh3_rd64(k + 88));
+   }
+}
+
+static void xxh3_128_17to240(const uint8_t *in, size_t len, uint64_t seed,
+      uint64_t *lo, uint64_t *hi)
+{
+   const uint8_t *k  = xxh3_secret;
+   uint64_t       al = (uint64_t)len * XXH3_P64_1;
+   uint64_t       ah = 0;
+
+   if (len <= 128)
+   {
+      if (len > 32)
+      {
+         if (len > 64)
+         {
+            if (len > 96)
+               XXH3_MIX32(al, ah, in + 48, in + len - 64, k + 96, seed);
+            XXH3_MIX32(al, ah, in + 32, in + len - 48, k + 64, seed);
+         }
+         XXH3_MIX32(al, ah, in + 16, in + len - 32, k + 32, seed);
+      }
+      XXH3_MIX32(al, ah, in, in + len - 16, k, seed);
+   }
+   else
+   {
+      size_t rounds = len / 32;
+      size_t i;
+      for (i = 0; i < 4; i++)
+         XXH3_MIX32(al, ah, in + 32 * i, in + 32 * i + 16, k + 32 * i, seed);
+      al = xxh3_avalanche(al);
+      ah = xxh3_avalanche(ah);
+      for (i = 4; i < rounds; i++)
+         XXH3_MIX32(al, ah, in + 32 * i, in + 32 * i + 16,
+               k + 3 + 32 * (i - 4), seed);
+      XXH3_MIX32(al, ah, in + len - 16, in + len - 32,
+            k + XXH3_SECRET_MIN_LAST - 16, 0 - seed);
+   }
+   *lo = xxh3_avalanche(al + ah);
+   *hi = 0 - xxh3_avalanche(al * XXH3_P64_1 + ah * XXH3_P64_4
+         + ((uint64_t)len - seed) * XXH3_P64_2);
+}
+
+void xxh3_digest128(const xxh3_state_t *s, uint64_t *lo, uint64_t *hi)
+{
+   const uint8_t *held = s->buf + XXH3_STRIPE;
+   const uint8_t *sec;
+   uint64_t       acc[8];
+   unsigned       pos = s->pos;
+
+   if (s->total <= 16)
+   {
+      xxh3_128_0to16(held, (size_t)s->total, s->seed, lo, hi);
+      return;
+   }
+   if (s->total <= 240)
+   {
+      xxh3_128_17to240(held, (size_t)s->total, s->seed, lo, hi);
+      return;
+   }
+   sec = s->seed ? s->sec : xxh3_secret;
+   memcpy(acc, s->acc, sizeof(acc));
+   xxh3_run_scalar(acc, held, (s->held - 1) / XXH3_STRIPE, NULL, 0, &pos,
+         sec);
+   xxh3_stripe_scalar(acc, held + s->held - XXH3_STRIPE, sec + XXH3_LAST_KEY);
+   *lo = xxh3_merge_key(acc, sec + 11, s->total * XXH3_P64_1);
+   *hi = xxh3_merge_key(acc, sec + XXH3_SECRET - 64 - 11,
+         ~(s->total * XXH3_P64_2));
+}
+
+void xxh3_128(const void *data, size_t len, uint64_t seed,
+      uint64_t *lo, uint64_t *hi)
+{
+   if (len <= 16)
+      xxh3_128_0to16((const uint8_t*)data, len, seed, lo, hi);
+   else if (len <= 240)
+      xxh3_128_17to240((const uint8_t*)data, len, seed, lo, hi);
+   else
+   {
+      xxh3_state_t state;
+      xxh3_reset(&state, seed);
+      xxh3_update(&state, data, len);
+      xxh3_digest128(&state, lo, hi);
+   }
+}
