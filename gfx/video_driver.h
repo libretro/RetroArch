@@ -3353,9 +3353,10 @@ void video_driver_screen_set(unsigned screen, unsigned bits,
  * when @display has a layout of its own. */
 bool video_driver_screen_layout_get(const char *display,
       video_layout_values_t *out);
-/* Main thread. Writes the VIDEO_LAYOUT_PREF_BIT()s @bits of @values where
- * video_driver_screen_set() writes. NULL @values clears the core's
- * entries, or sets the global ones to their defaults.
+/* Main thread. Writes the VIDEO_LAYOUT_PREF_BIT()s @bits of @values: to
+ * the running core's store while video_screen_prefs_layouts_used(), else
+ * to the global settings, marking them modified. NULL @values clears the
+ * core's entries, or sets the global ones to their defaults.
  * With @display, its own layout in the core's store, which has no Swap:
  * the first edit copies the default's values, NULL @values takes them
  * again. Nothing is written with no store in use or no slot for it. */
@@ -3381,11 +3382,13 @@ enum video_layout_result
  * on one display or two, or trades them back; an enum
  * video_layout_result, nothing written but for DONE. */
 unsigned video_driver_screens_swap(void);
-/* Main thread. Switches to the next layout of @ticked, a bit a
- * VIDEO_SCREEN_LAYOUT_; in a session or with a headset Vertical,
- * Horizontal and Auto are all there are. An enum video_layout_result,
- * nothing written but for DONE: then @layout is the layout in use now,
- * the same one when no other is ticked. */
+/* Main thread. Switches the display with the most screens, RetroArch's on
+ * a tie, to the next layout of @ticked, a bit a VIDEO_SCREEN_LAYOUT_: its
+ * own changes where it has one, else the default. In a session or with a
+ * headset that is the default, and Vertical, Horizontal and Auto are all
+ * there are. An enum video_layout_result, nothing written but for DONE:
+ * then @layout is the layout in use now, the same one when no other is
+ * ticked. */
 unsigned video_driver_screen_layout_next(unsigned ticked,
       unsigned *layout);
 

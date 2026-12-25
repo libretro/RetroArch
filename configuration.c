@@ -10117,13 +10117,15 @@ static void config_video_layout_key(int slot, unsigned pref,
       snprintf(s, len, "video_layout_display%d_%s", slot + 1, names[pref]);
 }
 
-/* @conf's layouts into @set, which the caller has cleared. A value out of
- * its range is left unset; a slot with no value, no name or an earlier
- * one's name is left free. */
+/* @conf's layouts into @set, one of @prefs, which the caller has cleared.
+ * A value out of its range is left unset; a slot with no value, no name or
+ * an earlier one's name is left free. Marks @prefs' layouts in use
+ * when that leaves any. */
 static void config_load_video_layouts(config_file_t *conf,
-      video_layout_set_t *set)
+      video_screen_prefs_t *prefs, video_layout_set_t *set)
 {
    int slot, i;
+   bool any = false;
    for (slot = -1; slot < VIDEO_LAYOUT_DISPLAYS_MAX; slot++)
    {
       char key[64];
@@ -10179,8 +10181,13 @@ static void config_load_video_layouts(config_file_t *conf,
             continue;
       }
       video_layout_set_put(set, slot, bits, &values);
+      if (bits)
+         any = true;
    }
    set->dirty = false;
+   if (any)
+      prefs->layouts_in_use = true;
+   video_screen_prefs_layouts_moved(prefs);
 }
 
 bool config_load_video_screen_prefs(const char *library_name,
@@ -10189,6 +10196,7 @@ bool config_load_video_screen_prefs(const char *library_name,
    unsigned i, p;
    config_file_t *conf;
    char *path;
+   bool per_screen = false;
    if (!(path = (char*)malloc(PATH_MAX_LENGTH)))
       return false;
    if (   !config_video_screen_prefs_path(path, PATH_MAX_LENGTH,
@@ -10199,8 +10207,7 @@ bool config_load_video_screen_prefs(const char *library_name,
       return false;
    }
    free(path);
-   config_load_video_layouts(conf, &prefs->layouts);
-   video_screen_prefs_layouts_moved(prefs);
+   config_load_video_layouts(conf, prefs, &prefs->layouts);
    /* Each entry checked as the global load checks its key, if it has one */
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
    {
@@ -10220,6 +10227,8 @@ bool config_load_video_screen_prefs(const char *library_name,
          unsigned height = 0;
          bool valid      = false;
          video_screen_prefs_key(i, p, key, sizeof(key));
+         if (config_get_entry(conf, key))
+            per_screen = true;
          switch (p)
          {
             case VIDEO_SCREEN_PREF_DISPLAY:
@@ -10322,7 +10331,8 @@ bool config_load_video_screen_prefs(const char *library_name,
       }
    }
    config_file_free(conf);
-   prefs->in_use = true;
+   /* A split core has layouts too, and no views */
+   prefs->in_use = per_screen;
    prefs->dirty  = false;
    return true;
 }

@@ -158,7 +158,10 @@ typedef struct video_screen_prefs
                                           * or to which set is in use */
    char library_name[NAME_MAX_LENGTH];   /* the core loaded, whose file it is */
    bool core_loaded;  /* a core, not the dummy, is loaded: the store is its */
-   bool in_use;       /* it uses views: it sent a map since loading, or had a file */
+   bool in_use;       /* it uses views: it sent a map since loading, or had a
+                       * file with a screen's key, valid or not */
+   bool layouts_in_use;  /* its layouts are, whatever in_use says: its frames
+                          * were split, or a file had one */
    bool dirty;        /* changed since loaded or saved */
 } video_screen_prefs_t;
 
@@ -241,6 +244,9 @@ void video_layout_set_put(video_layout_set_t *set, int slot, unsigned bits,
 
 /* Frees @slot; dirty when it was used */
 void video_layout_set_free(video_layout_set_t *set, int slot);
+
+/* Pure. Whether layouts go to the store: a views core's always do */
+bool video_screen_prefs_layouts_used(const video_screen_prefs_t *prefs);
 
 /* Main thread, after each change to @prefs' layouts, or to which of them
  * are in use: gives layouts_gen a value it never had */

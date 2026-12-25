@@ -1996,9 +1996,9 @@ struct video_screen_shaders;
  * overrides and core options find it, into @prefs, which the caller has
  * cleared: each valid entry marked set, the default layout's under the
  * global settings' keys and a display's under video_layout_display%u_;
- * in_use when the file was there.
- * A Shader's path goes to @shaders as written; NULL @shaders: a path is
- * no entry. False with no file or no name. */
+ * layouts_in_use when the file has a layout, in_use when it has a screen's
+ * key, valid or not. A Shader's path goes to @shaders as written; NULL
+ * @shaders: a path is no entry. False with no file or no name. */
 bool config_load_video_screen_prefs(const char *library_name,
       struct video_screen_prefs *prefs, struct video_screen_shaders *shaders);
 

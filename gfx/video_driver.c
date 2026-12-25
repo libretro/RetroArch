@@ -7052,7 +7052,7 @@ static video_layout_set_t *video_driver_layouts(video_driver_state_t *video_st)
 static video_layout_set_t *video_driver_layouts_stored(
       video_driver_state_t *video_st)
 {
-   return video_st->screen_prefs.in_use
+   return video_screen_prefs_layouts_used(&video_st->screen_prefs)
       ? video_driver_layouts(video_st) : NULL;
 }
 
@@ -7180,6 +7180,16 @@ static int video_driver_layout_slot_placed(video_driver_state_t *video_st,
    return w->slot;
 }
 
+/* The slot @w's display has in the layouts as they are now: they can move
+ * after its frame */
+static int video_driver_layout_slot_now(video_driver_state_t *video_st,
+      const video_layout_window_t *w)
+{
+   if (w->gen == video_st->screen_prefs.layouts_gen)
+      return w->slot;
+   return video_driver_layout_slot(video_driver_layouts(video_st), w->key);
+}
+
 /* The window whose display has the most of @f's screens; RetroArch's wins a
  * tie, and NULL: every display has the default. @f: a frame's windows,
  * before or after the swap (it trades root screens only); NULL without
@@ -7201,6 +7211,14 @@ static const video_layout_window_t *video_driver_layout_window_most(
          return &video_st->layout_placed;
    }
    return &video_st->layout_main;
+}
+
+/* video_driver_layout_window_most() of the last frame */
+static const video_layout_window_t *video_driver_layout_window_last(
+      video_driver_state_t *video_st)
+{
+   return video_driver_layout_window_most(video_st,
+         video_st->windows_wanted ? &video_st->windows : NULL);
 }
 #endif
 
@@ -7341,6 +7359,21 @@ static bool video_driver_layout_shows(const video_driver_state_t *video_st)
 #endif
 }
 
+/* The key of the display Next Screen Layout is for: the one with the most
+ * screens in the last frame, "" where that has the default */
+static const char *video_driver_layout_next_display(
+      video_driver_state_t *video_st)
+{
+#ifdef HAVE_VIDEO_WINDOWS
+   const video_layout_window_t *w = video_driver_layout_window_last(video_st);
+   if (w && video_driver_layout_slot_now(video_st, w) >= 0)
+      return w->key;
+#else
+   (void)video_st;
+#endif
+   return "";
+}
+
 unsigned video_driver_screens_swap(void)
 {
    video_layout_values_t values;
@@ -7358,7 +7391,8 @@ unsigned video_driver_screen_layout_next(unsigned ticked,
       unsigned *layout)
 {
    video_layout_values_t values;
-   unsigned limit = video_driver_layout_limit(&video_driver_st);
+   const char *display = "";
+   unsigned limit      = video_driver_layout_limit(&video_driver_st);
    if (limit == VIDEO_LAYOUT_ONE_SCREEN)
       return limit;
    /* Neither a session nor a headset draws the others */
@@ -7366,14 +7400,16 @@ unsigned video_driver_screen_layout_next(unsigned ticked,
       ticked &= (1u << VIDEO_SCREEN_LAYOUT_LARGE_SMALL) - 1u;
    else if (!video_driver_layout_shows(&video_driver_st))
       return VIDEO_LAYOUT_ONE_EACH;
+   else
+      display = video_driver_layout_next_display(&video_driver_st);
    if (!ticked)
       return VIDEO_LAYOUT_NONE_TICKED;
-   video_driver_screen_layout_get(NULL, &values);
+   video_driver_screen_layout_get(display, &values);
    *layout = video_views_next_layout(values.layout, ticked);
    if (*layout != values.layout)
    {
       values.layout = *layout;
-      video_driver_screen_layout_set(NULL,
+      video_driver_screen_layout_set(display,
             VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_LAYOUT), &values);
    }
    return VIDEO_LAYOUT_DONE;
@@ -8833,6 +8869,14 @@ static VIDEO_NOINLINE const video_views_map_t *video_driver_views_split(
    video_views_split(settings->uints.video_split_screens,
          settings->uints.video_split_gap, core_dims, pixel_aspect,
          &video_st->views_split);
+   /* Layouts alone: its screens keep the global settings */
+   if (     video_st->views_split.num_views
+         && video_st->screen_prefs.core_loaded
+         && !video_st->screen_prefs.layouts_in_use)
+   {
+      video_st->screen_prefs.layouts_in_use = true;
+      video_screen_prefs_layouts_moved(&video_st->screen_prefs);
+   }
    video_st->views_split_mode   = settings->uints.video_split_screens;
    video_st->views_split_gap    = settings->uints.video_split_gap;
    video_st->views_split_core   = core_dims;

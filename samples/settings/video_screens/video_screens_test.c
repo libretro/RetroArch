@@ -8325,7 +8325,7 @@ static void test_layout_prefs_file(void)
    }
    memset(&got, 0, sizeof(got));
    CHECK(config_load_video_screen_prefs("video_views test", &got, NULL));
-   CHECK(got.in_use && !got.dirty);
+   CHECK(!got.in_use && got.layouts_in_use && !got.dirty);
    CHECK(got.layouts.set == all);
    CHECK(screens_layout_is(&got.layouts.values, &values));
 
@@ -8537,7 +8537,8 @@ static void test_layout_displays_file(void)
    }
    memset(&got, 0, sizeof(got));
    CHECK(config_load_video_screen_prefs("video_views test", &got, NULL));
-   CHECK(got.in_use && !got.dirty && !got.layouts.dirty);
+   CHECK(!got.in_use && got.layouts_in_use);
+   CHECK(!got.dirty && !got.layouts.dirty);
    CHECK(got.layouts.set == all);
    CHECK(screens_layout_is(&got.layouts.values, &values));
    slot = got.layouts.display;
@@ -17215,14 +17216,15 @@ static bool layout_hotkey_says(enum event_command cmd, const char *expected)
       && screens_test_msg(NULL);
 }
 
-/* Two shown screens in the main window's layout: @core's, which has
- * layout settings of its own, or a plain frame cut by Split Screens */
+/* Two shown screens in the main window's layout: @core's, or a plain
+ * frame cut by Split Screens. Either has layout settings of its own. */
 static void layout_hotkey_begin(bool core)
 {
    static struct retro_video_view views[2];
    static struct retro_video_screen screens[3];
    struct retro_video_views map;
-   settings_t *settings = config_get_ptr();
+   settings_t *settings              = config_get_ptr();
+   const video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
    load_fixture("");
    /* The frame's own OSD would take a notice from the queue */
    layout_hotkey_saved_font          = settings->bools.video_font_enable;
@@ -17245,7 +17247,8 @@ static void layout_hotkey_begin(bool core)
    }
    window_test_run();
    CHECK(window_test_seen_views.num_screens == 2);
-   CHECK(video_state_get_ptr()->screen_prefs.in_use == core);
+   CHECK(prefs->in_use == core);
+   CHECK(video_screen_prefs_layouts_used(prefs));
    settings->flags &= ~SETTINGS_FLG_MODIFIED;
 }
 
@@ -17268,8 +17271,8 @@ static bool layout_hotkey_wrote_nothing(void)
 
 /* Swap Screens and Next Screen Layout: unbound hotkeys, listed
  * everywhere, and network commands. Each writes what a menu edit would,
- * the running core's own value or the global one, and the next frame
- * has it, a repeated one too. */
+ * the running core's own value, split or not, and the next frame has it,
+ * a repeated one too. */
 static void test_layout_hotkeys(void)
 {
    static const struct
@@ -17342,9 +17345,9 @@ static void test_layout_hotkeys(void)
          CHECK(layout_hotkey_says(CMD_EVENT_SCREENS_SWAP, "Screens swapped"));
          video_driver_screen_layout_get(NULL, &now);
          CHECK(now.swap == !i);
-         CHECK(prefs->layouts.set == (c ? swap : 0));
-         CHECK(settings->bools.video_screen_swap == (!c && !i));
-         CHECK(!(settings->flags & SETTINGS_FLG_MODIFIED) == (c != 0));
+         CHECK(prefs->layouts.set == swap);
+         CHECK(!settings->bools.video_screen_swap);
+         CHECK(!(settings->flags & SETTINGS_FLG_MODIFIED));
          window_test_repeat();
          CHECK(window_test_seen_views.swap == (i ? 0u : 0x12u));
       }
@@ -17355,10 +17358,10 @@ static void test_layout_hotkeys(void)
                   steps[i].says));
          video_driver_screen_layout_get(NULL, &now);
          CHECK(now.layout == steps[i].layout);
-         CHECK(prefs->layouts.set == (c ? swap | layout : 0));
+         CHECK(prefs->layouts.set == (swap | layout));
          CHECK(settings->uints.video_screen_layout
-               == (c ? VIDEO_SCREEN_LAYOUT_VERTICAL : steps[i].layout));
-         CHECK(!(settings->flags & SETTINGS_FLG_MODIFIED) == (c != 0));
+               == VIDEO_SCREEN_LAYOUT_VERTICAL);
+         CHECK(!(settings->flags & SETTINGS_FLG_MODIFIED));
          window_test_repeat();
          CHECK(window_test_settings.screen_layout == steps[i].layout);
       }
@@ -21090,6 +21093,261 @@ static void test_layout_core_gen_steady(void)
    layout_pair_end();
 }
 
+/* The default's key and those of layout_pair_begin()'s displays */
+static const char *const layout_next_keys[3] = {
+   NULL, "Built-in Screen", "DP Screen" };
+
+/* Next Screen Layout steps the layout of layout_next_keys[@most] alone, to
+ * the one returned */
+static unsigned layout_next_steps(unsigned most, unsigned ticked)
+{
+   video_layout_values_t was[3], now;
+   bool own[3];
+   unsigned k;
+   unsigned layout = VIDEO_SCREEN_LAYOUT_LAST;
+   for (k = 0; k < 3; k++)
+      own[k] = video_driver_screen_layout_get(layout_next_keys[k], &was[k]);
+   CHECK(own[most] == (most != 0));
+   CHECK(video_driver_screen_layout_next(ticked, &layout)
+         == VIDEO_LAYOUT_DONE);
+   CHECK(layout != was[most].layout);
+   CHECK(layout == video_views_next_layout(was[most].layout, ticked));
+   was[most].layout = layout;
+   for (k = 0; k < 3; k++)
+   {
+      CHECK(video_driver_screen_layout_get(layout_next_keys[k], &now)
+            == own[k]);
+      CHECK(screens_layout_is(&now, &was[own[k] ? k : 0]));
+   }
+   return layout;
+}
+
+/* Next Screen Layout is for the display with the most screens,
+ * RetroArch's on a tie: its own layout changes, or without one the
+ * default. A session's screens and a headset's have the default. */
+static void test_layout_next_display(void)
+{
+   static const struct
+   {
+      const char *displays[3];
+      bool windows;
+      unsigned most;   /* in layout_next_keys */
+   } cases[] = {
+      { { "Built-in Screen", "DP Screen", "DP Screen" }, true, 2 },
+      { { "Built-in Screen", "Built-in Screen", "DP Screen" }, true, 1 },
+      { { "Built-in Screen", VIDEO_WINDOW_DISPLAY_BOTH, "DP Screen" },
+         true, 1 },
+      /* The last windows shown go for nothing */
+      { { "Built-in Screen", "DP Screen", "DP Screen" }, false, 1 } };
+   const unsigned all             = 0x3b;   /* but Auto */
+   const unsigned rows            = 0x3;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   unsigned c, i, layout;
+#ifdef HAVE_OPENXR
+   unsigned state                 = VIDEO_XR_HEADSET_PRESENTING
+                                  | VIDEO_XR_HEADSET_VISIBLE;
+   video_xr_host_t host;
+#endif
+   for (c = 0; c < 2 * ARRAY_SIZE(cases); c++)
+   {
+      const unsigned most = cases[c / 2].most;
+      const bool own      = !(c & 1);
+      layout_pair_begin();
+      layout_pair_displays(cases[c / 2].displays, 3);
+      layout_display_frame();
+      settings->bools.video_windows_enable = cases[c / 2].windows;
+      layout_display_frame();
+      if (!own)
+         video_driver_screen_layout_clear(layout_next_keys[most]);
+      /* The first time before a frame has seen that */
+      for (i = 0; i < 2; i++)
+      {
+         layout = layout_next_steps(own ? most : 0, all);
+         layout_display_frame();
+         CHECK((most == 2 ? window_test_seen.layout.layout
+                  : window_test_settings.screen_layout) == layout);
+      }
+      layout_pair_end();
+   }
+
+   layout_pair_begin();
+   layout_pair_displays(cases[0].displays, 3);
+   video_st->views.num_units = 2;
+   video_st->views.unit[2]   = 1;
+   video_st->views_gen++;
+   layout_display_frame();
+   CHECK(window_test_seen_views.num_units == 2);
+   layout_next_steps(0, rows);
+   layout_pair_map(3);
+   layout_display_frame();
+   layout_next_steps(2, all);
+#ifdef HAVE_OPENXR
+   memset(&host, 0, sizeof(host));
+   host.state = menu_test_headset_state;
+   host.user  = &state;
+   video_driver_set_xr_host(&host);
+   /* Before a frame has seen the headset, and after */
+   layout_next_steps(0, rows);
+   layout_display_frame();
+   layout_next_steps(0, rows);
+   video_driver_set_xr_host(NULL);
+#endif
+   layout_pair_end();
+}
+
+/* Split Frame Into Screens gives a core that sends no map its own layouts,
+ * from the first frame it splits until the core is unloaded, and nothing
+ * else a views core has */
+static void test_layout_split_store(void)
+{
+   static const char name[]       = "video_views split";
+   static const struct
+   {
+      const char *text;
+      bool in_use;
+      bool layouts;
+   } files[] = {
+      { "video_screen_swap = \"false\"\n", false, true },
+      { "video_layout_display3_name = \"DP-1\"\n"
+        "video_layout_display3_gap = \"4\"\n", false, true },
+      { "video_screen_gap = \"4\"\n"
+        "video_screen2_size = \"50\"\n", true, true },
+      { "video_screen2_size = \"50\"\n", true, false },
+      { "video_screen_layout = \"9\"\n"
+        "video_layout_display1_layout = \"4\"\n", false, false },
+      { "video_screen_gap = \"4\"\n"
+        "video_screen2_size = \"none\"\n", true, true } };
+   const unsigned gap             =
+      VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_GAP);
+   video_driver_state_t *video_st = video_state_get_ptr();
+   video_screen_prefs_t *prefs    = &video_st->screen_prefs;
+   settings_t *settings           = config_get_ptr();
+   video_layout_values_t values;
+   video_screen_values_t screen;
+   config_file_t *conf;
+   char path[PATH_MAX_LENGTH];
+   char text[64];
+   unsigned i;
+   load_fixture("");
+   screens_file_begin(name, path, sizeof(path));
+   memset(&screen, 0, sizeof(screen));
+   /* The core's first start, and one that finds its file */
+   for (i = 0; i < 2; i++)
+   {
+      const unsigned layout = i ? VIDEO_SCREEN_LAYOUT_HYBRID
+         : VIDEO_SCREEN_LAYOUT_VERTICAL;
+      window_test_begin();
+      settings->bools.video_windows_enable = false;
+      video_driver_clear_views();
+      screens_test_core();
+      strlcpy(prefs->library_name, name, sizeof(prefs->library_name));
+      CHECK(config_load_video_screen_prefs(name, prefs, screens_shaders())
+            == (i != 0));
+      CHECK(!prefs->in_use && prefs->layouts_in_use == (i != 0));
+      video_driver_screen_layout_get(NULL, &values);
+      CHECK(values.layout == layout);
+      settings->uints.video_split_screens = VIDEO_SPLIT_SCREENS_STACKED;
+      window_test_run();
+      CHECK(window_test_seen_views.num_screens == 2);
+      CHECK(window_test_settings.screen_layout == layout);
+      CHECK(!prefs->in_use && prefs->layouts_in_use);
+      CHECK(video_driver_screen_layout_get("DP-1", &values) == (i != 0));
+
+      settings->flags &= ~SETTINGS_FLG_MODIFIED;
+      layout_display_set(NULL, VIDEO_SCREEN_LAYOUT_HYBRID);
+      layout_display_set("DP-1", VIDEO_SCREEN_LAYOUT_SINGLE);
+      CHECK(settings->uints.video_screen_layout
+            == VIDEO_SCREEN_LAYOUT_VERTICAL);
+      CHECK(!(settings->flags & SETTINGS_FLG_MODIFIED));
+      window_test_repeat();
+      CHECK(window_test_settings.screen_layout == VIDEO_SCREEN_LAYOUT_HYBRID);
+      /* A screen's own choice stays the global one */
+      screen.size = 40 + i;
+      video_driver_screen_set(1,
+            VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SIZE), &screen);
+      CHECK(settings->uints.video_screen_size[1] == 40 + i);
+      CHECK(!prefs->set[1]);
+
+      settings->uints.video_split_screens = VIDEO_SPLIT_SCREENS_OFF;
+      window_test_run();
+      CHECK(!video_st->views_presented);
+      video_driver_screen_layout_get(NULL, &values);
+      CHECK(values.layout == VIDEO_SCREEN_LAYOUT_HYBRID);
+      values.gap = 5 + i;
+      video_driver_screen_layout_set(NULL, gap, &values);
+      CHECK(!settings->uints.video_screen_gap);
+      CHECK(!prefs->in_use);
+      window_test_end();
+      runloop_event_deinit_core();
+      CHECK(!prefs->layouts_in_use);
+      video_driver_screen_layout_get(NULL, &values);
+      CHECK(values.layout == VIDEO_SCREEN_LAYOUT_VERTICAL && !values.gap);
+      conf = config_file_new_from_path_to_string(path);
+      CHECK(conf != NULL);
+      if (conf)
+      {
+         CHECK(!screens_file_keys(conf));
+         CHECK(screens_file_layout_keys(conf) == 2);
+         CHECK(config_get_array(conf, "video_screen_layout", text,
+                  sizeof(text)) && string_is_equal(text, "4"));
+         CHECK(config_get_array(conf, "video_screen_gap", text,
+                  sizeof(text)) && string_is_equal(text, i ? "6" : "5"));
+         CHECK(config_get_array(conf, "video_layout_display1_layout", text,
+                  sizeof(text)) && string_is_equal(text, "5"));
+         config_file_free(conf);
+      }
+   }
+
+   /* Without content the frames are no core's */
+   window_test_begin();
+   settings->bools.video_windows_enable = false;
+   video_driver_clear_views();
+   screens_test_core_done();
+   settings->uints.video_split_screens  = VIDEO_SPLIT_SCREENS_STACKED;
+   window_test_run();
+   CHECK(window_test_seen_views.num_screens == 2);
+   CHECK(!prefs->layouts_in_use);
+   window_test_end();
+
+   for (i = 0; i < ARRAY_SIZE(files); i++)
+   {
+      screens_file_write(path, files[i].text);
+      screens_test_core();
+      CHECK(config_load_video_screen_prefs(name, prefs, screens_shaders()));
+      CHECK(prefs->in_use == files[i].in_use);
+      CHECK(prefs->layouts_in_use == files[i].layouts);
+   }
+   screens_test_core_done();
+   filestream_delete(path);
+   screens_file_end();
+   load_fixture("");
+}
+
+/* A new list before a frame can number the displays another way: Next
+ * Screen Layout still steps the one the last frame had the most screens
+ * on */
+static void test_layout_next_relisted(void)
+{
+   static const char *const displays[3] = {
+      "Built-in Screen", "DP Screen", "DP Screen" };
+   video_window_display_t list[2];
+   unsigned taken;
+   layout_pair_begin();
+   layout_pair_displays(displays, 3);
+   layout_display_frame();
+   taken = video_driver_window_displays_taken();
+   window_test_display(&list[0], 1, VIDEO_WINDOW_CONNECTION_UNKNOWN, false,
+         "DP Screen");
+   window_test_display(&list[1], 2, VIDEO_WINDOW_CONNECTION_UNKNOWN, true,
+         "Built-in Screen");
+   video_driver_publish_window_displays(list, 2);
+   video_driver_hdr_main_poll();
+   CHECK(video_driver_window_displays_taken() != taken);
+   layout_next_steps(2, 0x3b);
+   layout_pair_end();
+}
+
 /* @first and @second as the Displays of Game Screens 1 and 2, with
  * RetroArch on the first of two monitors, or of a phone's two panels */
 static void swap_test_displays(bool monitors, const char *first,
@@ -24054,6 +24312,9 @@ int main(int argc, char **argv)
    test_layout_display_within_frame();
    test_layout_pair_most_screens();
    test_layout_core_gen_steady();
+   test_layout_next_display();
+   test_layout_split_store();
+   test_layout_next_relisted();
    test_swap_windows();
    test_swap_window_bounds();
    test_swap_window_close();
