@@ -4899,6 +4899,7 @@ struct retro_memory_status
 #define RETRO_LINK_PROTOCOL_ETHERNET       "ethernet"
 #define RETRO_LINK_PROTOCOL_GB_SIO         "gb-sio"
 #define RETRO_LINK_PROTOCOL_GBA_JOY        "gba-joy"
+#define RETRO_LINK_PROTOCOL_GBA_RFU        "gba-rfu"
 #define RETRO_LINK_PROTOCOL_GBA_SIO        "gba-sio"
 #define RETRO_LINK_PROTOCOL_GBC_IR         "gbc-ir"
 #define RETRO_LINK_PROTOCOL_GG_EXT         "gg-ext"

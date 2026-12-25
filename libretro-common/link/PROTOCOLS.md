@@ -18,6 +18,7 @@ gives its own. Repositories named RetroXR/... are on github.com, branch
 | `ethernet` | Ethernet II frames: PlayStation 2 Network Adapter, GameCube Broadband Adapter | PS2: 36864000; Dolphin: 486000000 (GameCube), 729000000 (Wii) | RetroXR/ps2 `pcsx2/DEV9/link_eth.cpp`; RetroXR/dolphin `Source/Core/DolphinLibretro/EthernetLink.cpp` |
 | `gb-sio` | Game Boy and Game Boy Color serial port | 8388608 | Gambatte `libgambatte/libretro/link_serial.cpp`, below |
 | `gba-joy` | Game Boy Advance link port in JOY Bus mode, the GameCube's GBA cable | mGBA: 16777216; Dolphin: 486000000 (GameCube), 729000000 (Wii) | RetroXR/mgba `src/platform/libretro/sio_netlink.c`; RetroXR/dolphin `Source/Core/DolphinLibretro/GBALink.cpp`, below |
+| `gba-rfu` | Game Boy Advance Wireless Adapter | 16777216 | libretro/gpsp `rfu.c`, below |
 | `gba-sio` | Game Boy Advance serial port | 16777216 | RetroXR/mgba `src/platform/libretro/sio_netlink.c` |
 | `gbc-ir` | Game Boy Color infrared port | 8388608 | Gambatte `libgambatte/libretro/link_infrared.cpp`, below |
 | `gg-ext` | Game Gear EXT port | 53693175 (NTSC), 53203424 (PAL) | RetroXR/Genesis-Plus-GX `libretro/gg_link.c` |
@@ -165,6 +166,54 @@ stamp: no transfer starts before its local tick. The Game Boy Advance's
 port promises 770 cycles, the shortest REPLY, past the earlier of the port's
 latest grant (its local tick while the grant is unbounded) and the landing
 of the first CMD it holds unanswered, and never less than its last promise.
+
+## gba-rfu
+
+Defined by gpSP (libretro/gpsp, `rfu.c`). The port is a shared medium
+(`RETRO_LINK_PORT_SHARED_MEDIUM`): a bus joins up to 32 Game Boy Advances
+with a Wireless Adapter. A frame is 280896 ticks.
+
+It carries what the adapters tell each other, not radio frames. An adapter
+that hosts is found by its broadcasts, and up to four clients connect to it,
+each in a slot, 0 to 3. A device ID is the 16 bit number a program sees: the
+host makes one for itself and one for each client it accepts.
+
+Every message goes to every peer (`RETRO_LINK_BROADCAST`) and starts with the
+same 12 bytes. Numbers are big-endian. An adapter ignores a message for
+another address, and one of another kind.
+
+| Byte | |
+| --- | --- |
+| 0-1 | The sender's address |
+| 2-3 | The receiver's, or 0xFFFF for every adapter |
+| 4-7 | The kind, below |
+| 8-11 | A word, below |
+
+An adapter makes its address the first time it sends: any number but 0 and
+0xFFFF, its low five bits the port's index on the bus, so that consoles that
+run in step differ. The device ID of a host is made in the same way. An
+address stays as it is when the indexes change.
+
+| Kind | | The word | After it |
+| --- | --- | --- | --- |
+| 0 | BROADCAST, to every adapter | The host's device ID | The six words its program gave to broadcast |
+| 1 | CONNECT, to a host | The device ID asked for | |
+| 2 | ACCEPT, to a client | The client's slot (16 bits), its device ID (16) | |
+| 3 | REFUSE, to a client | 0 | |
+| 4 | DISCONNECT, from either side | As ACCEPT's | |
+| 5 | HOST DATA, to each client | The number of bytes, at most 90 | The bytes |
+| 6 | CLIENT DATA, to the host | The number of bytes, at most 16 (8 bits), then the slot (8) and the device ID (16) of the client | The bytes |
+| 7 | ACK, to the host, for each HOST DATA | As ACCEPT's | |
+
+The bytes of kinds 5 and 6 are the program's words, least significant byte
+first. A host sends a BROADCAST as it starts and every 31 frames. An adapter
+forgets one it has not heard again for 255 frames. A host drops a client that
+sent neither CLIENT DATA nor ACK for 240 frames, and a client a host it heard
+nothing from for 240 frames.
+
+A message is stamped at the port's promise. That is 4096 ticks past the
+local tick of an advance, about what a transmission takes, or a frame while
+the adapter has not been started.
 
 ## gbc-ir
 
