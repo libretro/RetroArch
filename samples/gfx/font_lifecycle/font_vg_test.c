@@ -289,7 +289,7 @@ int main(void)
    read_real_files = 1;
    if (!vg_font_init(&vg_st, dejavu, 16))
       return 1;
-   memcpy(vg_st.mTransformMatrix.data, transform, sizeof(transform));
+   memcpy(vg_st.mTransformMatrix, transform, sizeof(transform));
    vg_st.font_driver->get_line_metrics(vg_st.font_data, &lm);
    {
       struct font_atlas *a0 = vg_st.font_driver->get_atlas(vg_st.font_data);
