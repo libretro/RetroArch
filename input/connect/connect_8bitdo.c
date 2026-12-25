@@ -38,7 +38,7 @@
 
 #include <boolean.h>
 
-#include "joypad_connection.h"
+#include "pad_motors.h"
 #include "../input_defines.h"
 #include "../common/pad_motion.h"
 
@@ -67,16 +67,16 @@ static const char *const hidpad_8bitdo_names[] = {
 
 struct hidpad_8bitdo_data
 {
+   hidpad_motors_t motors;
+   int16_t imu[6];      /* accelerometer X Y Z, gyroscope X Y Z */
    struct pad_connection *connection;
    hid_driver_t *driver;
    input_pad_view_t view;
-   int16_t imu[6];      /* accelerometer X Y Z, gyroscope X Y Z */
-   uint8_t motors[2];   /* strong, weak: what the core asked last */
+   uint8_t sent[2];     /* strong, weak: as last sent */
    uint8_t model;
    uint8_t motion_want; /* pad_motion.h's bits */
    bool rumble;         /* the mode with rumble and motion is on */
    bool behind_stack;   /* a Bluetooth stack's header: nothing is sent */
-   bool motors_due;
    bool imu_seen;
 };
 
@@ -93,28 +93,26 @@ static void *hidpad_8bitdo_start(void *data, hid_driver_t *driver,
             calloc(1, sizeof(struct hidpad_8bitdo_data))))
       return NULL;
 
+   hidpad_motors_init(&device->motors);
    device->connection = connection;
    device->driver     = driver;
    device->model      = (uint8_t)model;
-   memset(feature, 0, sizeof(feature));
-   switch (model)
+   if (model == EIGHTBITDO_ULTIMATE_2 || model == EIGHTBITDO_ULTIMATE_2C)
+      return device; /* by report length, or no rumble */
+   if (!driver || !driver->get_report)
    {
-      case EIGHTBITDO_ULTIMATE_2:   /* by its report's length */
-      case EIGHTBITDO_ULTIMATE_2C:  /* none */
-         break;
-      case EIGHTBITDO_ULTIMATE_3:
-         /* rumble unless byte 3 says none; the sensors are read where
-          * the report has them */
-         device->rumble = !(driver && driver->get_report
-               && driver->get_report(connection, HID_REPORT_FEATURE,
-                  0x30, feature, sizeof(feature)) > 4 && !feature[3]);
-         break;
-      default:
-         device->rumble = driver && driver->get_report
-            && driver->get_report(connection, HID_REPORT_FEATURE,
-                  0x06, feature, sizeof(feature)) > 0;
-         break;
+      device->rumble = model == EIGHTBITDO_ULTIMATE_3;
+      return device;
    }
+
+   memset(feature, 0, sizeof(feature));
+   if (model == EIGHTBITDO_ULTIMATE_3)
+      /* Rumble unless byte 3 says none. */
+      device->rumble = !(driver->get_report(connection, HID_REPORT_FEATURE,
+               0x30, feature, sizeof(feature)) > 4 && !feature[3]);
+   else
+      device->rumble = driver->get_report(connection, HID_REPORT_FEATURE,
+            0x06, feature, sizeof(feature)) > 0;
    return device;
 }
 
@@ -159,14 +157,17 @@ static int16_t hidpad_8bitdo_trigger(uint8_t t)
 static void hidpad_8bitdo_send(struct hidpad_8bitdo_data *device)
 {
    uint8_t r[5];
+   uint8_t strong = hidpad_motor_byte(&device->motors.strong);
+   uint8_t weak   = hidpad_motor_byte(&device->motors.weak);
+   if (strong == device->sent[0] && weak == device->sent[1])
+      return;
    r[0] = 0x05;
-   r[1] = device->motors[0];
-   r[2] = device->motors[1];
+   r[1] = device->sent[0] = strong;
+   r[2] = device->sent[1] = weak;
    r[3] = 0;
    r[4] = 0;
    if (device->driver && device->driver->send_control)
       device->driver->send_control(device->connection, r, sizeof(r));
-   device->motors_due = false;
 }
 
 static void hidpad_8bitdo_packet_handler(void *data,
@@ -240,22 +241,8 @@ static void hidpad_8bitdo_packet_handler(void *data,
       device->imu_seen = true;
    }
 
-   if (device->motors_due && device->rumble && !device->behind_stack)
+   if (device->rumble && !device->behind_stack)
       hidpad_8bitdo_send(device);
-}
-
-static void hidpad_8bitdo_set_rumble(void *data,
-      enum retro_rumble_effect effect, uint16_t strength)
-{
-   struct hidpad_8bitdo_data *device = (struct hidpad_8bitdo_data*)data;
-   unsigned idx = (effect == RETRO_RUMBLE_STRONG) ? 0 : 1;
-   uint8_t motor = (uint8_t)(strength >> 8);
-
-   if (device && device->motors[idx] != motor)
-   {
-      device->motors[idx] = motor;
-      device->motors_due  = true;
-   }
 }
 
 static void hidpad_8bitdo_get_buttons(void *data, input_bits_t *state)
@@ -348,7 +335,7 @@ pad_connection_interface_t pad_connection_8bitdo_sn30_pro = {
    hidpad_8bitdo_sn30_init,
    hidpad_8bitdo_deinit,
    hidpad_8bitdo_packet_handler,
-   hidpad_8bitdo_set_rumble,
+   hidpad_set_rumble,
    hidpad_8bitdo_get_buttons,
    hidpad_8bitdo_get_axis,
    hidpad_8bitdo_get_name,
@@ -370,7 +357,7 @@ pad_connection_interface_t pad_connection_8bitdo_sf30_pro = {
    hidpad_8bitdo_sf30_init,
    hidpad_8bitdo_deinit,
    hidpad_8bitdo_packet_handler,
-   hidpad_8bitdo_set_rumble,
+   hidpad_set_rumble,
    hidpad_8bitdo_get_buttons,
    hidpad_8bitdo_get_axis,
    hidpad_8bitdo_get_name,
@@ -392,7 +379,7 @@ pad_connection_interface_t pad_connection_8bitdo_pro_2 = {
    hidpad_8bitdo_pro2_init,
    hidpad_8bitdo_deinit,
    hidpad_8bitdo_packet_handler,
-   hidpad_8bitdo_set_rumble,
+   hidpad_set_rumble,
    hidpad_8bitdo_get_buttons,
    hidpad_8bitdo_get_axis,
    hidpad_8bitdo_get_name,
@@ -414,7 +401,7 @@ pad_connection_interface_t pad_connection_8bitdo_pro_3 = {
    hidpad_8bitdo_pro3_init,
    hidpad_8bitdo_deinit,
    hidpad_8bitdo_packet_handler,
-   hidpad_8bitdo_set_rumble,
+   hidpad_set_rumble,
    hidpad_8bitdo_get_buttons,
    hidpad_8bitdo_get_axis,
    hidpad_8bitdo_get_name,
@@ -436,7 +423,7 @@ pad_connection_interface_t pad_connection_8bitdo_ultimate_2 = {
    hidpad_8bitdo_ult2_init,
    hidpad_8bitdo_deinit,
    hidpad_8bitdo_packet_handler,
-   hidpad_8bitdo_set_rumble,
+   hidpad_set_rumble,
    hidpad_8bitdo_get_buttons,
    hidpad_8bitdo_get_axis,
    hidpad_8bitdo_get_name,
@@ -458,7 +445,7 @@ pad_connection_interface_t pad_connection_8bitdo_ultimate_2c = {
    hidpad_8bitdo_ult2c_init,
    hidpad_8bitdo_deinit,
    hidpad_8bitdo_packet_handler,
-   hidpad_8bitdo_set_rumble,
+   hidpad_set_rumble,
    hidpad_8bitdo_get_buttons,
    hidpad_8bitdo_get_axis,
    hidpad_8bitdo_get_name,
@@ -480,7 +467,7 @@ pad_connection_interface_t pad_connection_8bitdo_ultimate_3 = {
    hidpad_8bitdo_ult3_init,
    hidpad_8bitdo_deinit,
    hidpad_8bitdo_packet_handler,
-   hidpad_8bitdo_set_rumble,
+   hidpad_set_rumble,
    hidpad_8bitdo_get_buttons,
    hidpad_8bitdo_get_axis,
    hidpad_8bitdo_get_name,

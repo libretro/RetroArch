@@ -39,6 +39,7 @@ LDFLAGS += -fsanitize=$(SANITIZER)
 endif
 all: $(TARGET)
 $(TARGET): $(SOURCES) $(ROOT)/input/connect/simple_pad.h \
+           $(ROOT)/input/connect/pad_motors.h \
            $(ROOT)/input/connect/sony_output.h \
            $(ROOT)/input/connect/joypad_connection.h
 	$(CC) $(CFLAGS) -o $@ $(SOURCES) $(LDFLAGS) -lm

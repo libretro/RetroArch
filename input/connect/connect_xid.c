@@ -27,7 +27,7 @@
 #include <stdlib.h>
 
 #include <boolean.h>
-#include "joypad_connection.h"
+#include "pad_motors.h"
 #include "../input_defines.h"
 
 #define XID_REPORT_LEN 20
@@ -36,11 +36,10 @@
 
 struct hidpad_xid_data
 {
+   hidpad_motors_t motors;
+   uint8_t rumble_report[6]; /* as last sent */
    struct pad_connection *connection;
    hid_driver_t *driver;
-   uint8_t want[2];        /* the motors as the core asks */
-   uint8_t rumble_report[6]; /* as last sent */
-   bool motors_due;
    input_pad_view_t view;  /* what the getters answer */
 };
 
@@ -54,6 +53,7 @@ static void *hidpad_xid_init(void *data, uint32_t slot, hid_driver_t *driver)
       return NULL;
    if (!(device = (struct hidpad_xid_data*)calloc(1, sizeof(*device))))
       return NULL;
+   hidpad_motors_init(&device->motors);
    device->connection = connection;
    device->driver     = driver;
    device->rumble_report[1] = sizeof(device->rumble_report);
@@ -97,11 +97,12 @@ static INLINE int16_t hidpad_xid_stick(const uint8_t *p, bool flip)
 static void hidpad_xid_send_rumble(struct hidpad_xid_data *device)
 {
    uint8_t *report = device->rumble_report;
-   device->motors_due = false;
-   if (device->want[0] == report[3] && device->want[1] == report[5])
+   uint8_t strong = hidpad_motor_byte(&device->motors.strong);
+   uint8_t weak   = hidpad_motor_byte(&device->motors.weak);
+   if (strong == report[3] && weak == report[5])
       return;
-   report[3] = device->want[0];
-   report[5] = device->want[1];
+   report[3] = strong;
+   report[5] = weak;
    if (device->driver && device->driver->send_control)
       device->driver->send_control(device->connection, report,
             sizeof(device->rumble_report));
@@ -150,19 +151,7 @@ static void hidpad_xid_packet_handler(void *data, uint8_t *packet,
    device->view.axes[2] = hidpad_xid_stick(packet + 16, false);
    device->view.axes[3] = hidpad_xid_stick(packet + 18, true);
 
-   if (device->motors_due)
-      hidpad_xid_send_rumble(device);
-}
-
-static void hidpad_xid_set_rumble(void *data,
-      enum retro_rumble_effect effect, uint16_t strength)
-{
-   struct hidpad_xid_data *device = (struct hidpad_xid_data*)data;
-   if (!device)
-      return;
-   device->want[effect == RETRO_RUMBLE_STRONG ? 0 : 1] =
-      (uint8_t)(strength >> 8);
-   device->motors_due = true;
+   hidpad_xid_send_rumble(device);
 }
 
 static const char *hidpad_xid_get_name(void *data)
@@ -187,7 +176,7 @@ pad_connection_interface_t pad_connection_xid = {
    hidpad_xid_init,
    hidpad_xid_deinit,
    hidpad_xid_packet_handler,
-   hidpad_xid_set_rumble,
+   hidpad_set_rumble,
    hidpad_xid_get_buttons,
    hidpad_xid_get_axis,
    hidpad_xid_get_name,

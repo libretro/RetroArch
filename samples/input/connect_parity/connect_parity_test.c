@@ -2232,6 +2232,48 @@ static void test_ds3(void)
 
 /* ---- 8BitDo SN30 Pro: its reports' layout ---------------------- */
 
+static const pad_connection_interface_t *stopping_ifc;
+static void *stopping_pad;
+
+static void stop_during_send(void *handle, uint8_t *data, size_t len)
+{
+   stub_send_control(handle, data, len);
+   stopping_ifc->set_rumble(stopping_pad, RETRO_RUMBLE_STRONG, 0);
+   stopping_ifc->set_rumble(stopping_pad, RETRO_RUMBLE_WEAK, 0);
+}
+
+static void test_rumble_stop(const pad_connection_interface_t *ifc,
+      void *dev, uint8_t *packet, uint16_t len, unsigned strong, unsigned weak)
+{
+   unsigned count = sent_count;
+   stopping_ifc = ifc;
+   stopping_pad = dev;
+   stub_hid.send_control = stop_during_send;
+   ifc->set_rumble(dev, RETRO_RUMBLE_STRONG, 0x8100);
+   ifc->set_rumble(dev, RETRO_RUMBLE_WEAK, 0x2200);
+   deliver(ifc, dev, packet, len);
+   stub_hid.send_control = stub_send_control;
+   stopping_pad = NULL;
+   CHECK(sent_count == count + 1 && sent[strong] && sent[weak],
+         "rumble: missing start for %u-byte input", len);
+   deliver(ifc, dev, packet, len);
+   CHECK(sent_count == count + 2 && !sent[strong] && !sent[weak],
+         "rumble: lost stop for %u-byte input", len);
+   ifc->set_rumble(dev, RETRO_RUMBLE_STRONG, 0xff00);
+   ifc->set_rumble(dev, RETRO_RUMBLE_STRONG, 0);
+   deliver(ifc, dev, packet, len);
+   CHECK(sent_count == count + 2, "rumble: duplicate stop for %u-byte input", len);
+   ifc->set_rumble(dev, RETRO_RUMBLE_WEAK, 1);
+   deliver(ifc, dev, packet, len);
+   if (ifc == &pad_connection_gamecube_pc)
+      CHECK(sent_count == count + 3 && sent[strong] && sent[weak],
+            "rumble: binary motor lost a low strength");
+   else
+      CHECK(sent_count == count + 2, "rumble: low byte changed motor output");
+   ifc->set_rumble(dev, RETRO_RUMBLE_WEAK, 0);
+   deliver(ifc, dev, packet, len);
+}
+
 static int32_t stub_8bitdo_feature(void *handle, uint8_t type, uint8_t id,
       uint8_t *data, size_t len)
 {
@@ -2377,6 +2419,7 @@ static void test_8bitdo(void)
    ifc->set_rumble(dev, RETRO_RUMBLE_STRONG, 0xC000);
    deliver(ifc, dev, p, 15);
    CHECK(sent_count == count + 1, "8bitdo: rumble sent again unchanged");
+   test_rumble_stop(ifc, dev, p, 15, 1, 2);
    ifc->deinit(dev);
 
    /* firmware with no mode for rumble: nothing sent */
@@ -2790,6 +2833,7 @@ static void test_sdl_pads(void)
    deliver(&pad_connection_gamecube_pc, dev, p, 9);
    CHECK(sent_count == count + 2 && sent[1] == 0 && sent[2] == 0,
          "sdl pads: the newer GameCube adapter's rumble not stopped once");
+   test_rumble_stop(&pad_connection_gamecube_pc, dev, p, 9, 1, 2);
    pad_connection_gamecube_pc.deinit(dev);
 
    /* the Switch Online N64 pad: at rest with no amplitude */
@@ -3036,6 +3080,7 @@ static void test_xid(void)
    ifc->set_rumble(dev, RETRO_RUMBLE_WEAK, 0);
    deliver(ifc, dev, p, 20);
    CHECK(sent_count == count + 2 && !sent[3] && !sent[5], "xid: rumble not stopped");
+   test_rumble_stop(ifc, dev, p, 20, 3, 5);
    ifc->deinit(dev);
 
    /* found by its interface's class, whoever made it; not the DVD

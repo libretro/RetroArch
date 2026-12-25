@@ -32,7 +32,7 @@
 #include <boolean.h>
 #include <features/features_cpu.h>
 
-#include "joypad_connection.h"
+#include "pad_motors.h"
 #include "../input_defines.h"
 
 #define GCPC_STICK_LOW   (128 - 88)
@@ -43,18 +43,17 @@
 
 struct hidpad_gamecube_pc_data
 {
+   hidpad_motors_t motors;
+   uint8_t low[6];
+   uint8_t high[6];
    struct pad_connection *connection;
    hid_driver_t *driver;
    /* the sticks as 0 to 3, L and R's travel as 4 and 5 */
    input_pad_view_t view;
    retro_time_t rumble_sent;
-   uint8_t low[6];
-   uint8_t high[6];
    uint8_t port;        /* the port read, from 1; 0 until one is seen */
    bool firmware_7;     /* nine-byte reports: rumble */
    bool seen;
-   bool motors[2];      /* strong, weak: on as the core asked */
-   bool rumble;
    bool rumble_on;      /* as last sent */
 };
 
@@ -69,6 +68,7 @@ static void *hidpad_gamecube_pc_init(void *data, uint32_t slot,
    if (!(device = (struct hidpad_gamecube_pc_data*)
             calloc(1, sizeof(struct hidpad_gamecube_pc_data))))
       return NULL;
+   hidpad_motors_init(&device->motors);
    device->connection = connection;
    device->driver     = driver;
    memset(device->low,  GCPC_STICK_LOW,  sizeof(device->low));
@@ -139,16 +139,16 @@ static void hidpad_gamecube_pc_decode(
 
 /* Not on macOS, where iohidmanager sends every report as 0x01. */
 static void hidpad_gamecube_pc_send_rumble(
-      struct hidpad_gamecube_pc_data *device, retro_time_t now)
+      struct hidpad_gamecube_pc_data *device, bool on, retro_time_t now)
 {
 #ifndef __APPLE__
    uint8_t r[3];
    r[0] = 0x00;
-   r[1] = r[2] = device->rumble ? 0xff : 0x00;
+   r[1] = r[2] = on ? 0xff : 0x00;
    if (device->driver && device->driver->send_control)
       device->driver->send_control(device->connection, r, sizeof(r));
 #endif
-   device->rumble_on   = device->rumble;
+   device->rumble_on   = on;
    device->rumble_sent = now;
 }
 
@@ -180,25 +180,17 @@ static void hidpad_gamecube_pc_packet_handler(void *data,
       return;
    device->seen = true;
 
-   if (device->firmware_7 && (device->rumble || device->rumble_on))
+   if (device->firmware_7)
    {
-      retro_time_t now = cpu_features_get_time_usec();
-      if (     device->rumble != device->rumble_on
-            || now - device->rumble_sent >= GCPC_RUMBLE_USEC)
-         hidpad_gamecube_pc_send_rumble(device, now);
+      bool on = retro_atomic_load_relaxed_u16(&device->motors.strong)
+             || retro_atomic_load_relaxed_u16(&device->motors.weak);
+      if (on || device->rumble_on)
+      {
+         retro_time_t now = cpu_features_get_time_usec();
+         if (on != device->rumble_on || now - device->rumble_sent >= GCPC_RUMBLE_USEC)
+            hidpad_gamecube_pc_send_rumble(device, on, now);
+      }
    }
-}
-
-static void hidpad_gamecube_pc_set_rumble(void *data,
-      enum retro_rumble_effect effect, uint16_t strength)
-{
-   struct hidpad_gamecube_pc_data *device =
-      (struct hidpad_gamecube_pc_data*)data;
-   unsigned idx = (effect == RETRO_RUMBLE_STRONG) ? 0 : 1;
-   if (!device)
-      return;
-   device->motors[idx] = (strength != 0);
-   device->rumble      = device->motors[0] || device->motors[1];
 }
 
 static void hidpad_gamecube_pc_get_buttons(void *data, input_bits_t *state)
@@ -243,7 +235,7 @@ pad_connection_interface_t pad_connection_gamecube_pc = {
    hidpad_gamecube_pc_init,
    hidpad_gamecube_pc_deinit,
    hidpad_gamecube_pc_packet_handler,
-   hidpad_gamecube_pc_set_rumble,
+   hidpad_set_rumble,
    hidpad_gamecube_pc_get_buttons,
    hidpad_gamecube_pc_get_axis,
    hidpad_gamecube_pc_get_name,
