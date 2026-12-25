@@ -843,7 +843,7 @@ static bool menu_displaylist_playlist_within_budget(void *ud)
 static void menu_displaylist_dirwalk_refresh(unsigned tag)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
-   if (tag == MENU_DIRWALK_TAG_FILEBROWSER_PROGRESSIVE
+   if (menu_dirwalk_progressive(tag)
          && menu_filebrowser_rows && !menu_filebrowser_rows->seeded
          && menu_dirwalk_result_size() > MENU_FILEBROWSER_ROW_BATCH * 2)
    {
@@ -2621,7 +2621,9 @@ static int filebrowser_parse(
       menu_dirwalk_set_refresh_cb(menu_displaylist_dirwalk_refresh);
       /* Any directory may show a first batch and build in steps: one
        * that fits the I/O window completes on the spot all the same. */
-      walk_tag = MENU_DIRWALK_TAG_FILEBROWSER_PROGRESSIVE;
+      walk_tag = (filebrowser_type == FILEBROWSER_SELECT_DIR
+            || filebrowser_type == FILEBROWSER_SCAN_DIR)
+         ? MENU_DIRWALK_TAG_DIRECTORIES : MENU_DIRWALK_TAG_FILEBROWSER_PROGRESSIVE;
 
       if (filebrowser_type == FILEBROWSER_SELECT_FILE_SUBSYSTEM)
       {

@@ -429,6 +429,14 @@ static void menu_dirwalk_sort_result(struct menu_dirwalk_list *list,
             mode == MENU_DIRWALK_SORT_IGNORE_EXT ? menu_dirwalk_compare_stems : menu_dirwalk_compare_names);
 }
 
+/* A directory picker never shows files. Drop them before growing the
+ * row array, storing names or scheduling a sort for the result. */
+static bool menu_dirwalk_directory_emit(void *ctx, const char *name, int type,
+      const int64_t *key)
+{
+   return type != RARCH_DIRECTORY || menu_dirwalk_entry_emit(ctx, name, type, key);
+}
+
 static dir_list_iter_t *menu_dirwalk_open(const char *dir, const char *ext,
       bool dirs, bool hidden, bool compressed, struct menu_dirwalk_list *list,
       struct menu_dirwalk_names *names, unsigned tag)
@@ -436,10 +444,11 @@ static dir_list_iter_t *menu_dirwalk_open(const char *dir, const char *ext,
    if (names)
       return dir_list_iter_new_sink(dir, ext, dirs, hidden, compressed,
             menu_dirwalk_name_emit, names);
-   if (tag != MENU_DIRWALK_TAG_FILEBROWSER_PROGRESSIVE)
+   if (!menu_dirwalk_progressive(tag))
       list->prefix = (unsigned)strlen(dir);
    return dir_list_iter_new_entries(dir, ext, dirs, hidden, compressed,
-         tag == MENU_DIRWALK_TAG_FILEBROWSER_PROGRESSIVE, menu_dirwalk_entry_emit, list);
+         menu_dirwalk_progressive(tag), tag == MENU_DIRWALK_TAG_DIRECTORIES
+            ? menu_dirwalk_directory_emit : menu_dirwalk_entry_emit, list);
 }
 
 /* Enter the budgeted sort.  Allocation failure falls back to the
@@ -499,7 +508,7 @@ static bool menu_dirwalk_task_alive(void *userdata)
 #ifdef RETRO_ATOMIC_HAS_PTR
    {
       menu_dirwalk_task_state_t *state = (menu_dirwalk_task_state_t*)task->state;
-      if (state->list && state->tag == MENU_DIRWALK_TAG_FILEBROWSER_PROGRESSIVE
+      if (state->list && menu_dirwalk_progressive(state->tag)
             && !state->preview_sent
             && state->list->size >= MENU_DIRWALK_PREVIEW_ENTRIES)
       {

@@ -1094,6 +1094,24 @@ int main(int argc, char *argv[])
    clock_frozen = true;
    {
       struct menu_dirwalk_list *out = NULL;
+      size_t i;
+      /* Counting files would push this mixed tree over the inline sort limit. */
+      bool ok = menu_dirwalk_request_mode(small_dir, NULL, true, false, true,
+            MENU_DIRWALK_SORT_DIR_FIRST, MENU_DIRWALK_TAG_DIRECTORIES,
+            &out, true) == MENU_DIRWALK_DONE
+            && out && out->size == SMALL_DIRS && !menu_dirwalk_pending();
+      for (i = 0; ok && i < out->size; i++)
+         ok = out->rows[i].type == RARCH_DIRECTORY
+               && !strcmp(out->rows[i].name, path_basename(out->rows[i].name));
+      menu_dirwalk_list_free(out);
+      if (!ok)
+      {
+         fprintf(stderr, "FAIL directory-only walk\n");
+         goto out_queue;
+      }
+   }
+   {
+      struct menu_dirwalk_list *out = NULL;
       bool ok = menu_dirwalk_request_mode(small_dir, NULL, true, false, true,
             MENU_DIRWALK_SORT_NONE, MENU_DIRWALK_TAG_FILEBROWSER,
             &out, true) == MENU_DIRWALK_DONE

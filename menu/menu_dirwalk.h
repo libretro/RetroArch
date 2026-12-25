@@ -80,8 +80,15 @@ enum menu_dirwalk_tag
    MENU_DIRWALK_TAG_PLAYLIST_MANAGER,
    MENU_DIRWALK_TAG_PL_THUMBNAILS,
    MENU_DIRWALK_TAG_CORES,
-   MENU_DIRWALK_TAG_FILEBROWSER_PROGRESSIVE /* accepts one borrowed preview */
+   MENU_DIRWALK_TAG_FILEBROWSER_PROGRESSIVE, /* accepts one borrowed preview */
+   MENU_DIRWALK_TAG_DIRECTORIES /* progressive directory picker or scan */
 };
+
+static INLINE bool menu_dirwalk_progressive(unsigned tag)
+{
+   return tag == MENU_DIRWALK_TAG_FILEBROWSER_PROGRESSIVE
+         || tag == MENU_DIRWALK_TAG_DIRECTORIES;
+}
 
 enum menu_dirwalk_sort
 {
