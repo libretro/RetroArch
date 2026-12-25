@@ -7508,8 +7508,9 @@ size_t command_event_savestate_slot_mtimes(const char *name_savestate,
  * name (the rest, if any, a slot suffix).  The folder is read entry
  * by entry and only matching slots are kept, as bits of the
  * 0..@savestate_max_keep range.  With @savestate_max_keep 0, the
- * index found is the highest slot present. */
-static void command_scan_states(
+ * index found is the highest slot present.  Returns -1 when the folder
+ * could not be listed, 1 when every slot in the range is taken, else 0. */
+static int command_scan_states(
       const char *name_savestate, size_t name_len,
       bool zero_suffix, bool show_hidden_files,
       unsigned savestate_max_keep,
@@ -7534,7 +7535,7 @@ static void command_scan_states(
    size_t cnt_in_range    = 0;
 
    if (!name_savestate || !name_len)
-      return;
+      return -1;
    state_base = name_savestate + name_len;
    while (     state_base > name_savestate
          && state_base[-1] != '/' && state_base[-1] != '\\')
@@ -7542,11 +7543,11 @@ static void command_scan_states(
    base_len = name_savestate + name_len - state_base;
    fill_pathname_basedir(state_dir, name_savestate, sizeof(state_dir));
    if (!(dir = retro_opendir_include_hidden(state_dir, show_hidden_files)))
-      return;
+      return -1;
    if (retro_dirent_error(dir))
    {
       retro_closedir(dir);
-      return;
+      return -1;
    }
 
    if (savestate_max_keep)
@@ -7557,7 +7558,7 @@ static void command_scan_states(
       else if (!(bits = (uint32_t*)malloc(words * sizeof(*bits))))
       {
          retro_closedir(dir);
-         return;
+         return -1;
       }
       memset(bits, 0, words * sizeof(*bits));
    }
@@ -7643,6 +7644,7 @@ static void command_scan_states(
          }
       }
    }
+   return savestate_max_keep && gap_idx > savestate_max_keep ? 1 : 0;
 }
 
 /**
@@ -7667,6 +7669,49 @@ int command_event_get_next_savestate_auto_index(settings_t *settings)
          && (unsigned)new_state_slot > savestate_max_keep)
       return 0;
    return new_state_slot;
+}
+
+bool command_event_advance_savestate_auto_index(settings_t *settings)
+{
+   char path[PATH_MAX_LENGTH];
+   const char *name = runloop_state_get_ptr()->name.savestate;
+   int slot         = command_event_get_next_savestate_auto_index(settings);
+   int full         = -1;
+
+   /* A share may have been away when the folder was listed: a state in
+    * the slot is then one the listing missed */
+   path[0]          = '\0';
+   while (path_is_share(name))
+   {
+      unsigned last = 0;
+      int there     = runloop_savestate_name_slot_path(path, sizeof(path),
+            name, slot) ? path_presence(path) : -1;
+      if (!there || (there > 0 && full > 0))
+         break;
+      if (     there < 0
+            || full >= 0
+            || (full = command_scan_states(name, strlen(name), false,
+                     settings->bools.show_hidden_files,
+                     settings->uints.savestate_max_keep,
+                     settings->ints.state_slot, &last, NULL, 0)) < 0)
+      {
+         char msg[NAME_MAX_LENGTH + 64];
+         size_t _len = snprintf(msg, sizeof(msg), "%s \"%s\".",
+               msg_hash_to_str(MSG_FAILED_TO_SAVE_STATE_TO),
+               path_basename(path));
+         if (_len >= sizeof(msg))
+            _len     = sizeof(msg) - 1;
+         RARCH_ERR("[State] %s\n", msg);
+         runloop_msg_queue_push(msg, _len, 2, 180, true, NULL,
+               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+         return false;
+      }
+      configuration_set_int(settings, settings->ints.state_slot, last);
+      slot          = command_event_get_next_savestate_auto_index(settings);
+   }
+
+   configuration_set_int(settings, settings->ints.state_slot, slot);
+   return true;
 }
 
 /**

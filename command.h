@@ -523,6 +523,10 @@ void command_event_set_savestate_garbage_collect(const char *path,
 int command_event_get_next_savestate_auto_index(
       settings_t *settings);
 
+/* Moves the state slot on for a save. False, with the player told, when
+ * that slot's state may be one the last listing of a share missed. */
+bool command_event_advance_savestate_auto_index(settings_t *settings);
+
 void command_event_set_replay_auto_index(
       settings_t *settings);
 

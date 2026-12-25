@@ -122,17 +122,19 @@ int path_presence(const char *path)
 /* The state scan reads the same fixture entry by entry. */
 struct RDIR { unsigned next; };
 static struct RDIR dirent_cursor;
+/* A listing that breaks off: this many entries at its end are missed */
+static unsigned missed_entries;
 struct RDIR *retro_opendir_include_hidden(const char *path, bool hidden)
 {
    (void)path;
    (void)hidden;
    dirent_cursor.next = 0;
-   return &dirent_cursor;
+   return silent_share ? NULL : &dirent_cursor;
 }
 bool retro_dirent_error(struct RDIR *rdir) { (void)rdir; return false; }
 int retro_readdir(struct RDIR *rdir)
 {
-   return rdir->next++ < file_count;
+   return rdir->next++ < file_count - missed_entries;
 }
 const char *retro_dirent_get_name(struct RDIR *rdir)
 {
@@ -446,9 +448,49 @@ static void test_suspend_slot(void)
    runtime_open_fail = false;
 }
 
+/* States on a share that was away, or broke off, when its folder was
+ * listed: the auto index takes none of their slots. */
+static void test_auto_index_on_share(void)
+{
+   unsigned i;
+   for (i = 0; i < 2; i++)
+   {
+      rolling_reset();
+      strcpy(runloop_state.name.savestate, "smb://host/share/test.state");
+      test_settings.uints.savestate_max_keep = i ? 3 : 0;
+      add_slot(0);
+      add_slot(1);
+
+      silent_share = true;
+      command_event_set_savestate_auto_index(&test_settings);
+      CHECK_ROLLING(test_settings.ints.state_slot == 0);
+      CHECK_ROLLING(!command_event_advance_savestate_auto_index(&test_settings));
+      CHECK_ROLLING(test_settings.ints.state_slot == 0);
+      silent_share = false;
+      CHECK_ROLLING(command_event_advance_savestate_auto_index(&test_settings));
+      CHECK_ROLLING(test_settings.ints.state_slot == 2);
+
+      missed_entries = 1;
+      command_event_set_savestate_auto_index(&test_settings);
+      CHECK_ROLLING(test_settings.ints.state_slot == 0);
+      CHECK_ROLLING(!command_event_advance_savestate_auto_index(&test_settings));
+      missed_entries = 0;
+      CHECK_ROLLING(command_event_advance_savestate_auto_index(&test_settings));
+      CHECK_ROLLING(test_settings.ints.state_slot == 2);
+   }
+
+   /* Every slot of the range taken, as it should be: the oldest goes */
+   add_slot(2);
+   add_slot(3);
+   test_settings.ints.state_slot = 3;
+   CHECK_ROLLING(command_event_advance_savestate_auto_index(&test_settings));
+   CHECK_ROLLING(test_settings.ints.state_slot == 0);
+}
+
 static void test_rolling_states(void)
 {
    unsigned i;
+   test_auto_index_on_share();
    rolling_reset();
    for (i = 0; i <= 10; i++)
       if (i != 9)
