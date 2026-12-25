@@ -3242,6 +3242,36 @@ static INLINE uint8_t dxgi_float_to_unorm8(float x)
    return (uint8_t)v;
 }
 
+/* Reserve whole rows at the end of traversal for one entry per
+ * binary16 bit pattern. Convert those rows directly after the last
+ * lookup. Small rectangles cannot amortize building the table. */
+static unsigned dxgi_half_lookup_rows(unsigned width, unsigned height)
+{
+   if ((size_t)width * height < 65536)
+      return 0;
+   /* Each pixel provides at least three table entries. */
+   return height - (1 + (65535 / 3) / width);
+}
+
+/* Negative values and NaNs contribute black. Positive binary16 codes
+ * through infinity sort in brightness order. */
+static INLINE uint16_t dxgi_half_positive(uint16_t code)
+{
+   return code <= 0x7c00 ? code : 0;
+}
+
+static INLINE float dxgi_half_peak(const uint16_t *src)
+{
+   uint16_t peak = dxgi_half_positive(src[0]);
+   uint16_t g    = dxgi_half_positive(src[1]);
+   uint16_t b    = dxgi_half_positive(src[2]);
+   float lvl;
+   if (g > peak) peak = g;
+   if (b > peak) peak = b;
+   lvl = retro_half_to_float(peak) * 80.0f;
+   return lvl > 10000.0f ? 10000.0f : lvl;
+}
+
 static bool dxgi_hdr_readback(
       DXGI_FORMAT  src_format,
       const void*  src_data,
@@ -3302,6 +3332,34 @@ static bool dxgi_hdr_readback(
        * Undo the forward scale of (paper_white / 80) so SDR 1.0 == 1.0. */
       const uint8_t* src_row = (const uint8_t*)src_data;
       const float inv_scale  = 80.0f / paper_white_nits;
+      unsigned rows = dxgi_half_lookup_rows(width, height);
+
+      /* Clipped recordings may have padding that belongs to the caller. */
+      if (rows && (stride == (int)(step * width)
+               || stride == -(int)(step * width)))
+      {
+         uint8_t *table = output + (ptrdiff_t)(stride < 0
+               ? height - 1 : rows) * stride;
+         memset(table + 0x7c01, 0, 65536 - 0x7c01);
+         for (x = 0; x <= 0x7c00; x++)
+            table[x] = dxgi_float_to_unorm8(dxgi_linear_to_srgb(
+                     retro_half_to_float((uint16_t)x) * inv_scale));
+         for (y = 0; y < rows; y++, src_row += src_pitch)
+         {
+            uint8_t *dst = output + (ptrdiff_t)y * stride;
+            const uint16_t *src = (const uint16_t*)src_row + src_x * 4;
+            for (x = 0; x < width; x++, src += 4, dst += step)
+            {
+               dst[0] = table[src[2]];
+               dst[1] = table[src[1]];
+               dst[2] = table[src[0]];
+               if (bgrx)
+                  dst[3] = 255;
+            }
+         }
+         output += (ptrdiff_t)rows * stride;
+         height -= rows;
+      }
 
       for (y = 0; y < height; y++, src_row += src_pitch)
       {
@@ -3309,9 +3367,9 @@ static bool dxgi_hdr_readback(
          const uint16_t* src = (const uint16_t*)src_row + src_x * 4;
          for (x = 0; x < width; x++)
          {
-            float r = retro_half_to_float(src[4 * x + 0]) * inv_scale;
-            float g = retro_half_to_float(src[4 * x + 1]) * inv_scale;
-            float b = retro_half_to_float(src[4 * x + 2]) * inv_scale;
+            float r = retro_half_to_float(dxgi_half_positive(src[4 * x + 0])) * inv_scale;
+            float g = retro_half_to_float(dxgi_half_positive(src[4 * x + 1])) * inv_scale;
+            float b = retro_half_to_float(dxgi_half_positive(src[4 * x + 2])) * inv_scale;
             /* scRGB carries legal negative values for out-of-gamut
              * colours; clamping in LinearToSRGB handles them. */
             dst[step * x + 0] = dxgi_float_to_unorm8(dxgi_linear_to_srgb(b));
@@ -3359,6 +3417,7 @@ bool dxgi_hdr_readback_to_rgb16(
    unsigned y, x;
    float    max_cll  = 0.0f;
    double   sum_fall = 0.0;
+   unsigned full_height = height;
 
    if (!src_data || !dst_rgb48 || !width || !height)
       return false;
@@ -3400,6 +3459,32 @@ bool dxgi_hdr_readback_to_rgb16(
    {
       const uint8_t* src_row = (const uint8_t*)src_data
             + (size_t)src_pitch * src_y;
+      unsigned rows = dxgi_half_lookup_rows(width, height);
+      if (rows)
+      {
+         /* RGB48 is bottom-up. Its low addresses are written last. */
+         uint16_t *table = dst_rgb48;
+         memset(table + 0x7c01, 0, (65536 - 0x7c01) * sizeof(*table));
+         for (x = 0; x <= 0x7c00; x++)
+            table[x] = (uint16_t)(dxgi_st2084_encode(
+                     retro_half_to_float((uint16_t)x) * (80.0f / 10000.0f))
+                  * 65535.0f + 0.5f);
+         for (y = 0; y < rows; y++, src_row += src_pitch)
+         {
+            uint16_t *dst = dst_rgb48 + 3 * (size_t)(height - y - 1) * width;
+            const uint16_t *src = (const uint16_t*)src_row + (size_t)src_x * 4;
+            for (x = 0; x < width; x++, src += 4, dst += 3)
+            {
+               float lvl = dxgi_half_peak(src);
+               if (lvl > max_cll) max_cll = lvl;
+               sum_fall += lvl;
+               dst[0] = table[src[0]];
+               dst[1] = table[src[1]];
+               dst[2] = table[src[2]];
+            }
+         }
+         height -= rows;
+      }
 
       for (y = 0; y < height; y++, src_row += src_pitch)
       {
@@ -3411,9 +3496,9 @@ bool dxgi_hdr_readback_to_rgb16(
              * scale to absolute nits, PQ-encode into 16 bit.  Extended
              * range (negatives, >10000 nits) clamps -- unavoidable for
              * a UNORM PNG. */
-            float r = retro_half_to_float(src[x * 4 + 0]);
-            float g = retro_half_to_float(src[x * 4 + 1]);
-            float b = retro_half_to_float(src[x * 4 + 2]);
+            float r = retro_half_to_float(dxgi_half_positive(src[x * 4 + 0]));
+            float g = retro_half_to_float(dxgi_half_positive(src[x * 4 + 1]));
+            float b = retro_half_to_float(dxgi_half_positive(src[x * 4 + 2]));
             float lvl;
             float nr = r * (80.0f / 10000.0f);
             float ng = g * (80.0f / 10000.0f);
@@ -3421,10 +3506,11 @@ bool dxgi_hdr_readback_to_rgb16(
             dst[3 * x + 0] = (uint16_t)(dxgi_st2084_encode(nr) * 65535.0f + 0.5f);
             dst[3 * x + 1] = (uint16_t)(dxgi_st2084_encode(ng) * 65535.0f + 0.5f);
             dst[3 * x + 2] = (uint16_t)(dxgi_st2084_encode(nb) * 65535.0f + 0.5f);
-            lvl = r; if (g > lvl) lvl = g; if (b > lvl) lvl = b;
+            lvl = r;
+            if (g > lvl) lvl = g;
+            if (b > lvl) lvl = b;
             lvl *= 80.0f;
-            if (lvl < 0.0f) lvl = 0.0f;
-            else if (lvl > 10000.0f) lvl = 10000.0f;
+            if (lvl > 10000.0f) lvl = 10000.0f;
             if (lvl > max_cll) max_cll = lvl;
             sum_fall += lvl;
          }
@@ -3436,7 +3522,7 @@ bool dxgi_hdr_readback_to_rgb16(
    if (out_max_cll)
       *out_max_cll  = max_cll;
    if (out_max_fall)
-      *out_max_fall = (float)(sum_fall / ((double)width * (double)height));
+      *out_max_fall = (float)(sum_fall / ((double)width * (double)full_height));
    return true;
 }
 

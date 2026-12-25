@@ -14,6 +14,80 @@ typedef enum {
 
 #include "pq.inc"
 
+/* Compare every binary16 code with direct conversion, including the
+ * transition where the output reclaims its temporary table. */
+static void test_half(void)
+{
+   enum { W = 257, H = 384, P = W + 2 };
+   static uint16_t src[H][P][4];
+   static uint16_t rgb[H][W * 3];
+   static uint8_t sdr[H * (W + 1) * 4];
+   static uint8_t row[W * 4];
+   static uint16_t ref[W * 3];
+   DXGI_FORMAT fmt = DXGI_FORMAT_R16G16B16A16_FLOAT;
+   unsigned x, y, step;
+   float peak, average;
+   double sum = 0;
+   for (y = 0; y < H; y++)
+      for (x = 0; x < W; x++)
+      {
+         unsigned i = y * W + x;
+         src[y][x + 1][0] = (uint16_t)i;
+         src[y][x + 1][1] = (uint16_t)(i * 13);
+         src[y][x + 1][2] = (uint16_t)~i;
+      }
+
+   assert(dxgi_hdr_readback_to_rgb16(fmt, src, sizeof(src[0]), 1, 0,
+            W, H, &rgb[0][0], &peak, &average));
+   for (y = 0; y < H; y++)
+   {
+      assert(dxgi_hdr_readback_to_rgb16(fmt, src, sizeof(src[0]), 1, y,
+               W, 1, ref, NULL, NULL));
+      assert(!memcmp(ref, rgb[H - 1 - y], sizeof(ref)));
+      for (x = 0; x < W; x++)
+      {
+         unsigned ch;
+         float level = 0;
+         for (ch = 0; ch < 3; ch++)
+         {
+            float nits = retro_half_to_float(src[y][x + 1][ch]) * 80.0f;
+            if (nits > level)
+               level = nits;
+         }
+         sum += level > 10000.0f ? 10000.0f : level;
+      }
+   }
+   assert(peak == 10000.0f && average == (float)(sum / (W * H)));
+
+   for (step = 3; step <= 4; step++)
+   {
+      int stride = step == 3 ? -3 * W : 4 * W;
+      uint8_t *start = sdr + (step == 3 ? (H - 1) * W * 3 : 0);
+      assert(dxgi_hdr_readback(fmt, src, sizeof(src[0]), 1, W, H,
+               203.0f, start, stride, step == 4));
+      for (y = 0; y < H; y++)
+      {
+         assert(dxgi_hdr_readback(fmt, src[y], sizeof(src[0]), 1, W, 1,
+                  203.0f, row, stride, step == 4));
+         assert(!memcmp(row, start + (ptrdiff_t)y * stride, W * step));
+      }
+   }
+   /* A clipped recording must leave neighbouring pixels untouched. */
+   memset(sdr, 0x5a, sizeof(sdr));
+   assert(dxgi_hdr_readback(fmt, src, sizeof(src[0]), 1, W, H,
+            203.0f, sdr, (W + 1) * 4, true));
+   for (y = 0; y < H; y++)
+   {
+      uint8_t *dst = sdr + y * (W + 1) * 4;
+      assert(dxgi_hdr_readback(fmt, src[y], sizeof(src[0]), 1, W, 1,
+               203.0f, row, W * 4, true));
+      assert(!memcmp(row, dst, sizeof(row)));
+      for (x = 0; x < 4; x++)
+         assert(dst[W * 4 + x] == 0x5a);
+   }
+   puts("DXGI scRGB bulk and single-row conversion: passed");
+}
+
 int main(void)
 {
    static uint32_t src[1026];
@@ -54,6 +128,7 @@ int main(void)
          assert(!memcmp(pixel, sdr + step * i, step));
       }
    }
+   test_half();
    puts("DXGI HDR10 bulk and single-pixel conversion: passed");
    return 0;
 }
