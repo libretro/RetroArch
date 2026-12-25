@@ -52,9 +52,14 @@ static void editor_page_forget(struct editor_page_state *state)
 
 static void editor_page_swap(struct editor_page_state *state)
 {
-   struct editor_page_state current = {
-      editor_source_dims, editor_source_pages, editor_page, true, false
-   };
+   struct editor_page_state current;
+
+   current.dims      = editor_source_dims;
+   current.count     = editor_source_pages;
+   current.page      = editor_page;
+   current.active    = true;
+   current.page_only = false;
+
    if (state->page_only)
    {
       editor_page = state->page;
