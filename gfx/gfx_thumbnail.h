@@ -841,6 +841,9 @@ void gfx_thumbnail_draw(
 void gfx_thumbnail_draw_rounded(void *userdata, unsigned video_dims,
       gfx_thumbnail_t *thumbnail, float x, float y, unsigned dims, unsigned radius);
 
+void gfx_thumbnail_draw_game_preview(unsigned video_dims,
+      int x, int y, unsigned dims);
+
 void gfx_thumbnail_draw_shader(
       void *userdata,
       unsigned video_dims,

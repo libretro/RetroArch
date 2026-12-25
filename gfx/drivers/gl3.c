@@ -9780,6 +9780,30 @@ static void gl3_xr_free(gl3_t *gl)
 }
 #endif /* HAVE_GL3_XR */
 
+#if defined(HAVE_MENU) && defined(HAVE_SLANG)
+static void gl3_game_preview(void *data, void *chain,
+      unsigned video_dims, unsigned pos, unsigned dims)
+{
+   gl3_t *gl = (gl3_t*)data;
+   struct gl3_viewport vp = gl->filter_chain_vp;
+   GLint viewport[4];
+   GLboolean blend = glIsEnabled(GL_BLEND);
+   GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+   glGetIntegerv(GL_VIEWPORT, viewport);
+   glDisable(GL_BLEND);
+   glDisable(GL_SCISSOR_TEST);
+   vp.pos = VIDEO_POS_PACK(VIDEO_POS_X(pos), VIDEO_SCALE_H(video_dims)
+         - VIDEO_POS_Y(pos) - VIDEO_SCALE_H(dims));
+   vp.dims = dims;
+   gl3_filter_chain_build_viewport_pass_again((gl3_filter_chain_t*)chain, &vp,
+         (gl->flags & GL3_FLAG_HW_RENDER_BOTTOM_LEFT)
+         ? gl->mvp->data : gl->mvp_yflip.data);
+   glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+   if (blend) glEnable(GL_BLEND);
+   if (scissor) glEnable(GL_SCISSOR_TEST);
+}
+#endif
+
 static bool gl3_frame(void *data, const void *frame,
       unsigned dims,
       uint64_t frame_count,
@@ -10759,7 +10783,23 @@ pick_views:
    {
       if (menu_here)
       {
+#ifdef HAVE_SLANG
+         gfx_display_t *disp = disp_get_ptr();
+         gfx_game_preview_t preview;
+         if (!views && !views_ui && filter_chain && filter_chain != gl->filter_chain_default
+               && video_info->shader_active)
+         {
+            preview.draw   = gl3_game_preview;
+            preview.driver = gl;
+            preview.chain  = filter_chain;
+            preview.dims   = gl->filter_chain_vp.dims;
+            disp->game_preview = &preview;
+         }
+#endif
          menu_driver_frame(menu_is_alive, video_info);
+#ifdef HAVE_SLANG
+         disp->game_preview = NULL;
+#endif
          if (gl->menu_texture)
             gl3_draw_menu_texture(gl, width, height);
       }

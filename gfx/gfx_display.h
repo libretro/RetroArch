@@ -336,6 +336,17 @@ typedef struct gfx_display_stats
    unsigned v[GFX_DISPLAY_STAT_LAST];
 } gfx_display_stats_t;
 
+/* Borrowed only during menu drawing, while the current game pass
+ * can be drawn again without advancing its feedback or history. */
+typedef struct gfx_game_preview
+{
+   void (*draw)(void *driver, void *chain, unsigned video_dims,
+         unsigned pos, unsigned dims);
+   void *driver;
+   void *chain;
+   unsigned dims;
+} gfx_game_preview_t;
+
 struct gfx_display
 {
    gfx_display_ctx_driver_t *dispctx;
@@ -373,6 +384,7 @@ struct gfx_display
    /* The size drawn to while callers lay out at a narrower or wider
     * one of the same height (gfx_display_set_output_dims); 0 if none */
    unsigned  output_dims;
+   const gfx_game_preview_t *game_preview;
    /* Whether a caller has blending on right now. A quad drawn on its
     * own turns blending on and off around itself; one gathered while
     * a caller has it on must leave it on, or the caller's group ends

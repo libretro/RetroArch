@@ -18418,6 +18418,24 @@ static void vulkan_pyrowave_unsubmitted(vk_t *vk,
 }
 #endif
 
+#ifdef HAVE_MENU
+static void vulkan_game_preview(void *data, void *chain,
+      unsigned video_dims, unsigned pos, unsigned dims)
+{
+   vk_t *vk = (vk_t*)data;
+   VkViewport vp = vk->video_vp;
+   vp.x      = (float)VIDEO_POS_X(pos);
+   vp.y      = (float)VIDEO_POS_Y(pos);
+   (void)video_dims;
+   vp.width  = (float)VIDEO_SCALE_W(dims);
+   vp.height = (float)VIDEO_SCALE_H(dims);
+   vulkan_filter_chain_build_viewport_pass_again((vulkan_filter_chain_t*)chain,
+         vk->cmd, &vp, vk->mvp.data);
+   vk->tracker.pipeline = VK_NULL_HANDLE;
+   vk->tracker.dirty |= VULKAN_DIRTY_DYNAMIC_BIT;
+}
+#endif
+
 static bool vulkan_frame(void *data, const void *frame,
       unsigned dims,
       uint64_t frame_count,
@@ -20183,8 +20201,22 @@ pick_views:
       if (vk->flags & VK_FLAG_MENU_ENABLE)
       {
          if (menu_here)
+         {
+            gfx_display_t *disp = disp_get_ptr();
+            gfx_game_preview_t preview;
+            if (!views && !views_ui && !views_blend && !views_unorm
+                  && filter_chain && video_info->shader_active)
+            {
+               preview.draw   = vulkan_game_preview;
+               preview.driver = vk;
+               preview.chain  = filter_chain;
+               preview.dims   = vk->vp.dims;
+               disp->game_preview = &preview;
+            }
             vulkan_draw_menu(vk, video_info, menu_is_alive,
                   VIDEO_SCALE_PACK(width, height));
+            disp->game_preview = NULL;
+         }
       }
       else if (statistics_show && notes_here)
       {

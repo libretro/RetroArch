@@ -4860,6 +4860,29 @@ void gfx_thumbnail_draw_rounded(void *userdata, unsigned video_dims,
          GFX_THUMBNAIL_ALIGN_CENTRE, 1.0f, 1.0f, NULL, false, false, radius, NULL);
 }
 
+void gfx_thumbnail_draw_game_preview(unsigned video_dims,
+      int x, int y, unsigned dims)
+{
+   gfx_display_t *disp = disp_get_ptr();
+   const gfx_game_preview_t *preview = disp->game_preview;
+   float w, h;
+   if (!preview)
+      return;
+   gfx_thumbnail_fit(preview->dims, 0, 0, dims, 1.0f, &w, &h);
+   if (w < 1 || h < 1)
+      return;
+   x += (VIDEO_SCALE_W(dims) - (int)w) / 2;
+   y += (VIDEO_SCALE_H(dims) - (int)h) / 2;
+   /* Wait until the sliding panel fits inside the render target. */
+   if (x < 0 || y < 0 || x + (unsigned)w > VIDEO_SCALE_W(video_dims)
+         || y + (unsigned)h > VIDEO_SCALE_H(video_dims))
+      return;
+   gfx_display_flush_batch(disp);
+   preview->draw(preview->driver, preview->chain, video_dims,
+         VIDEO_POS_PACK(x, y),
+         VIDEO_SCALE_PACK((unsigned)w, (unsigned)h));
+}
+
 void gfx_thumbnail_draw_shader(void *userdata, unsigned video_dims,
       gfx_thumbnail_t *thumbnail, float x, float y, unsigned dims,
       enum gfx_thumbnail_alignment alignment, float alpha, float scale_factor,

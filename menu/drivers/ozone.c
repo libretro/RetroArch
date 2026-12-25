@@ -917,6 +917,8 @@ struct ozone_handle
    bool sidebar_collapsed;
    bool compact_sidebar;
    bool hide_thumbnail_bar;
+   bool shader_parameters;
+   bool game_preview;
    struct
    {
       retro_time_t start, last;
@@ -2462,6 +2464,8 @@ static bool ozone_thumbnail_bar_wanted(const ozone_handle_t *ozone)
 {
    if (ozone->hide_thumbnail_bar && !ozone->media.settings_open)
       return false;
+   if (ozone->shader_parameters && !ozone->media.settings_open)
+      return ozone->game_preview;
    if (ozone_uses_cover_details(ozone))
       return ozone->cover_details_open;
    return (ozone->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR) != 0;
@@ -8993,6 +8997,14 @@ static void ozone_draw_thumbnail_bar(
       return;
    }
 
+   if (ozone->shader_parameters)
+   {
+      gfx_thumbnail_draw_game_preview(video_dims, thumbnail_x_position,
+            ozone->dimensions.header_height + ozone->dimensions.sidebar_gradient_height,
+            VIDEO_SCALE_PACK(thumbnail_width, sidebar_height));
+      return;
+   }
+
    /* Thumbnails */
    show_right_thumbnail =
          !cover_details
@@ -11122,8 +11134,10 @@ static INLINE bool ozone_metadata_override_available(ozone_handle_t *ozone,
 static INLINE bool ozone_fullscreen_thumbnails_available(ozone_handle_t *ozone,
       struct menu_state *menu_st)
 {
-   bool ret =
-            (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
+   bool ret;
+   if (ozone->shader_parameters && !ozone->media.settings_open)
+      return false;
+   ret = (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
          && (ozone_uses_cover_details(ozone) || ozone->show_thumbnail_bar
                || (ozone->hide_thumbnail_bar
                      && (ozone->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR)))
@@ -17041,6 +17055,16 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
             ozone->dimensions.cursor_size, &ozone->browser_icons.theme))
       return;
    ozone->changed_setting_color = video_info->menu.changed_setting_color;
+   if (ozone->shader_parameters && !ozone->media.settings_open)
+   {
+      bool available = libretro_running && p_disp->game_preview;
+      if (available != ozone->game_preview)
+      {
+         ozone->game_preview = available;
+         ozone_entries_update_thumbnail_bar(ozone, false, false, true);
+         ozone->flags |= OZONE_FLAG_NEED_COMPUTE;
+      }
+   }
 
    /* Snapshot context generation — if ozone_context_destroy()
     * runs on the main thread while we are mid-render on the
@@ -18147,6 +18171,11 @@ static void ozone_populate_entries(
    else
       ozone->flags &= ~OZONE_FLAG_IS_EXPLORE_LIST;
 #endif
+
+   ozone->shader_parameters = string_is_equal(label,
+         MENU_ENUM_LABEL_VIDEO_SHADER_PARAMETERS_STR);
+   if (!ozone->shader_parameters)
+      ozone->game_preview = false;
 
    if (     string_is_equal(label, MENU_ENUM_LABEL_FAVORITES_STR)
          || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN_STR)
