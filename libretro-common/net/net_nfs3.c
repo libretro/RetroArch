@@ -127,6 +127,7 @@
 
 #define NFS3_OK          0
 #define NFS3ERR_NOENT    2
+#define NFS3ERR_INVAL    22
 #define NFS3ERR_STALE    70
 #define NFS3ERR_BADHANDLE 10001
 #define NFS3ERR_NOTSUPP  10004
@@ -162,6 +163,9 @@ struct rnfs_file
    uint64_t size;
    uint8_t  stateid[16];     /* v4: from OPEN, all-zero for the anonymous one */
    uint8_t  opened;          /* v4: an OPEN state to CLOSE */
+   /* v3: what the last reply said the file is */
+   uint8_t  said;
+   struct rnfs_stat st;
    char    *path;            /* v4, opened: to open again if the server lost it */
    /* v4, opened: on its context's list of files holding open state,
     * which the context takes back whenever it identifies itself anew */
@@ -238,6 +242,14 @@ struct rnfs_ctx
    uint32_t slots;                  /* granted, at most RNFS_SLOTS */
    uint8_t  read_plus;              /* 4.2: READ_PLUS, until the server refuses it */
    uint32_t slot_seq[RNFS_SLOTS];
+   uint32_t max_request;            /* what the session takes at once: octets */
+   uint32_t max_ops;                /* ... and operations */
+   /* rnfs_put_begin()'s, for rnfs_put_end() */
+   uint8_t  no_put;                 /* this server does not */
+   uint8_t *put_ops;
+   size_t   put_ops_len;
+   size_t   put_len;
+   unsigned put_walk;               /* operations before the OPEN */
    char     server[256];
    char     export_path[512];
    char     error[128];
@@ -539,14 +551,14 @@ static int xdr_get_post_op_attr(struct xdr *x, struct rnfs_stat *st)
    return 1;
 }
 
-static void xdr_get_wcc_data(struct xdr *x)
+/* 1 when it has the attributes after, in @st */
+static int xdr_get_wcc_data(struct xdr *x, struct rnfs_stat *st)
 {
-   struct rnfs_stat st;
    if (xdr_get_u32(x))                        /* pre_op_attr */
    {
       xdr_get_u64(x); xdr_get_u32(x); xdr_get_u32(x); xdr_get_u32(x); xdr_get_u32(x);
    }
-   xdr_get_post_op_attr(x, &st);
+   return xdr_get_post_op_attr(x, st);
 }
 
 /* ---- transport ---------------------------------------------------- */
@@ -580,6 +592,12 @@ static int rnfs_tcp_connect(struct rnfs_ctx *c, uint16_t port)
 /* One RPC call on @fd: builds the header, sends the record, reads the
  * reply record into c->rx and positions @reply at the results. */
 /* Build and send one call; its xid is returned. */
+/* Where a request's arguments go in c->tx: the record mark and the call
+ * header rnfs_rpc_send() writes are as long every time. Arguments made
+ * there are sent from there, and others are copied. */
+#define RNFS_RPC_HEAD 80
+#define RNFS_ARGS(c)  ((c)->tx + RNFS_RPC_HEAD)
+
 static int rnfs_rpc_send(struct rnfs_ctx *c, int fd, uint32_t prog, uint32_t vers,
       uint32_t proc, const uint8_t *args, size_t args_len, uint32_t *xid_out)
 {
@@ -613,7 +631,12 @@ static int rnfs_rpc_send(struct rnfs_ctx *c, int fd, uint32_t prog, uint32_t ver
    if (args_len)
    {
       if ((size_t)(x.end - x.p) < args_len) { x.fail = 1; }
-      else { memcpy(x.p, args, args_len); x.p += args_len; }
+      else
+      {
+         if (args != x.p)
+            memmove(x.p, args, args_len);
+         x.p += args_len;
+      }
    }
    if (x.fail)
    {
@@ -911,6 +934,24 @@ static int nfs4_sequenced(const struct rnfs_ctx *c, const uint8_t *ops)
        && op != OP_DESTROY_SESSION && op != OP_DESTROY_CLIENTID;
 }
 
+/* Where the operations of a COMPOUND go in c->tx, after what
+ * nfs4_compound() writes before them; made there they are not copied */
+static uint8_t *nfs4_ops_place(const struct rnfs_ctx *c)
+{
+   return RNFS_ARGS(c) + 12 + (c->have_session ? 36 : 0);
+}
+
+/* Operations in c->tx, aside: something else is to be sent first */
+static const uint8_t *nfs4_ops_hold(struct rnfs_ctx *c, const uint8_t *ops,
+      size_t len, uint8_t **held)
+{
+   if (ops < c->tx || ops >= c->tx + c->buf_size)
+      return ops;
+   if ((*held = (uint8_t*)malloc(len)))
+      memcpy(*held, ops, len);
+   return *held;
+}
+
 /* One COMPOUND: @ops is the body after tag / minorversion / numops.
  * The reply is positioned after the tag and numres - and, in a session,
  * after the SEQUENCE result, so callers read their own results the same
@@ -926,34 +967,45 @@ static int nfs4_compound(struct rnfs_ctx *c, const uint8_t *ops, size_t ops_len,
     * session (the lease ran out while idle) is set up again, once. */
    unsigned tries   = 15;
    int      renewed = 0;
+   int      ret     = -1;
+   uint8_t *held    = NULL;
 
-   if (c->fd < 0 && rnfs_redial(c) != 0)
+   if (c->fd < 0)
    {
-      c->status = RNFS_STATUS_NONE;
-      return -1;
+      if (!(ops = nfs4_ops_hold(c, ops, ops_len, &held)) || rnfs_redial(c) != 0)
+      {
+         c->status = RNFS_STATUS_NONE;
+         goto done;
+      }
    }
    for (;;)
    {
-      uint8_t *args      = c->rx;       /* free until the reply lands */
       int      sequenced = nfs4_sequenced(c, ops);
+      int      in_place  = ops == nfs4_ops_place(c)
+         && sequenced == (c->have_session != 0);
+      /* free until the reply lands */
+      uint8_t *args      = in_place ? RNFS_ARGS(c) : c->rx;
       struct xdr x;
       size_t   tl;
       uint32_t sst       = NFS3_OK;
 
-      x.p = args; x.end = c->rx + c->buf_size; x.fail = 0;
+      x.p = args; x.fail = 0;
+      x.end = (in_place ? c->tx : c->rx) + c->buf_size;
       nfs4_head(&x, c, nops, sequenced);
       if (sequenced)
          nfs4_sequence(&x, c, 0);
       if (x.fail || (size_t)(x.end - x.p) < ops_len)
       {
          rnfs_err(c, "request too large");
-         return -1;
+         goto done;
       }
-      memcpy(x.p, ops, ops_len); x.p += ops_len;
+      if (!in_place)
+         memcpy(x.p, ops, ops_len);
+      x.p += ops_len;
 
       if (rnfs_rpc(c, c->fd, NFS_PROG, 4, NFS4_COMPOUND, args,
                (size_t)(x.p - args), reply) != 0)
-         return -1;
+         goto done;
       c->status = xdr_get_u32(reply);   /* overall status */
       xdr_get_opaque(reply, &tl);       /* tag */
       xdr_get_u32(reply);               /* numres */
@@ -965,9 +1017,11 @@ static int nfs4_compound(struct rnfs_ctx *c, const uint8_t *ops, size_t ops_len,
                || sst == NFS4ERR_EXPIRED  || sst == NFS4ERR_STALE_CLIENTID))
       {
          renewed          = 1;
+         if (!(ops = nfs4_ops_hold(c, ops, ops_len, &held)))
+            goto done;
          c->have_session  = 0;
          if (nfs4_session_setup(c) != 0)
-            return -1;
+            goto done;
          continue;
       }
       if ((c->status == NFS4ERR_GRACE || c->status == NFS4ERR_DELAY) && tries--)
@@ -977,7 +1031,10 @@ static int nfs4_compound(struct rnfs_ctx *c, const uint8_t *ops, size_t ops_len,
       }
       break;
    }
-   return reply->fail ? -1 : 0;
+   ret = reply->fail ? -1 : 0;
+done:
+   free(held);
+   return ret;
 }
 
 /* Next result: its status, positioned at the body. A reply that
@@ -1241,8 +1298,10 @@ static int nfs4_session_setup(struct rnfs_ctx *c)
    xdr_get_u32(&r);                     /* sequence */
    xdr_get_u32(&r);                     /* flags */
    xdr_get_u32(&r);                     /* fore: header padding */
-   xdr_get_u32(&r); xdr_get_u32(&r);    /* max request, max response */
-   xdr_get_u32(&r); xdr_get_u32(&r);    /* max cached, max operations */
+   c->max_request = xdr_get_u32(&r);
+   xdr_get_u32(&r);                     /* max response */
+   xdr_get_u32(&r);                     /* max cached */
+   c->max_ops     = xdr_get_u32(&r);
    n = xdr_get_u32(&r);                 /* max requests: the slots granted */
    if (r.fail || !n)
    {
@@ -1510,6 +1569,106 @@ done:
    return ret;
 }
 
+/* Where a file is, for a COMPOUND that does something with it to say how
+ * to get there: LOOKUPs from the root, or for a deep one the handle of
+ * its directory, as a server takes only so many operations at once. */
+#define NFS4_LOOKUPS 4
+/* PUTFH, the LOOKUPs */
+#define NFS4_WHERE_SIZE (8 + NFS3_FHSIZE + NFS4_LOOKUPS * (8 + 256))
+
+struct nfs4_where
+{
+   struct rnfs_fh fh;
+   const char    *path;
+   unsigned       n;         /* LOOKUPs from @fh on */
+   char           last[256]; /* with @parent, the name in there */
+};
+
+/* The next component at *@p, which is moved past it; its length */
+static size_t nfs4_component(const char **p, const char **name)
+{
+   const char *q = *p;
+   while (*q == '/')
+      q++;
+   *name = q;
+   while (*q && *q != '/')
+      q++;
+   *p = q;
+   return (size_t)(q - *name);
+}
+
+static int nfs4_find(struct rnfs_ctx *c, struct nfs4_where *w,
+      const char *path, int parent)
+{
+   const char *p = path, *name, *last = NULL;
+   size_t      len, last_len = 0;
+   unsigned    n = 0;
+
+   c->status  = RNFS_STATUS_NONE;
+   w->last[0] = '\0';
+   w->path    = path;
+   while ((len = nfs4_component(&p, &name)))
+   {
+      if (len >= 256)
+      {
+         rnfs_err(c, "name too long");
+         return -1;
+      }
+      last     = name;
+      last_len = len;
+      n++;
+   }
+   if (parent && n)
+   {
+      memcpy(w->last, last, last_len);
+      w->last[last_len] = '\0';
+      n--;
+   }
+   /* the most there is around two of these is a RENAME with its SAVEFH and
+    * a SEQUENCE: 13 with these LOOKUPs */
+   if (!n || (n <= NFS4_LOOKUPS && (!c->have_session || c->max_ops >= 13)))
+   {
+      w->fh = c->root;
+      w->n  = n;
+      return 0;
+   }
+   w->n = 0;
+   return nfs4_walk(c, path, &w->fh, NULL, parent, parent ? w->last : NULL,
+         parent ? sizeof(w->last) : 0);
+}
+
+/* 1 + w->n operations */
+static void nfs4_put_where(struct xdr *x, const struct nfs4_where *w)
+{
+   const char *p = w->path, *name;
+   unsigned    i;
+   nfs4_put_fh(x, &w->fh);
+   for (i = 0; i < w->n; i++)
+   {
+      size_t len = nfs4_component(&p, &name);
+      xdr_u32(x, OP_LOOKUP);
+      xdr_opaque(x, name, len);
+   }
+}
+
+/* Their results; 0 when they got there */
+static int nfs4_where_res(struct rnfs_ctx *c, struct xdr *r,
+      const struct nfs4_where *w)
+{
+   unsigned i;
+   for (i = 0; i <= w->n; i++)
+   {
+      uint32_t rs = nfs4_res(r);
+      if (rs != NFS3_OK)
+      {
+         rnfs_err_status(c, i ? "LOOKUP" : "PUTFH", i ? w->path : NULL,
+               (int)i - 1, rs);
+         return -1;
+      }
+   }
+   return 0;
+}
+
 /* A stateid in a reply, written to @stateid only when whole. */
 static int nfs4_get_stateid(struct xdr *r, uint8_t *stateid)
 {
@@ -1540,45 +1699,52 @@ static int nfs4_open_res(struct xdr *r, uint8_t *stateid, uint32_t *rflags)
    return 0;
 }
 
-/* OPEN with create in @dir, then OPEN_CONFIRM when asked; the result
- * stateid is CLOSEd by rnfs_close. */
-static int nfs4_open_create(struct rnfs_ctx *c, const struct rnfs_fh *dir,
-      const char *name, int truncate, struct rnfs_file *f)
+/* OPEN for writing of @name in the current directory, which makes it */
+static void nfs4_put_open(struct rnfs_ctx *c, struct xdr *x,
+      const char *name, int truncate)
 {
-   uint8_t ops[NFS3_FHSIZE + 8 + 300];
-   struct xdr x, r;
-   uint32_t rflags;
-   size_t sl;
-
-   x.p = ops; x.end = ops + sizeof(ops); x.fail = 0;
-   nfs4_put_fh(&x, dir);
-   xdr_u32(&x, OP_OPEN);
-   xdr_u32(&x, c->open_seq);
-   xdr_u32(&x, 2);                      /* OPEN4_SHARE_ACCESS_WRITE */
-   xdr_u32(&x, 0);                      /* share_deny none */
-   xdr_u64(&x, c->clientid);
-   xdr_opaque(&x, c->owner, 8);         /* open_owner */
-   xdr_u32(&x, 1);                      /* OPEN4_CREATE */
-   xdr_u32(&x, 0);                      /* UNCHECKED4 */
-   xdr_u32(&x, 2); xdr_u32(&x, truncate ? FATTR4_W0_SIZE : 0); xdr_u32(&x, FATTR4_W1_MODE);
+   xdr_u32(x, OP_OPEN);
+   xdr_u32(x, c->open_seq);
+   xdr_u32(x, 2);                       /* OPEN4_SHARE_ACCESS_WRITE */
+   xdr_u32(x, 0);                       /* share_deny none */
+   xdr_u64(x, c->clientid);
+   xdr_opaque(x, c->owner, 8);          /* open_owner */
+   xdr_u32(x, 1);                       /* OPEN4_CREATE */
+   xdr_u32(x, 0);                       /* UNCHECKED4 */
+   xdr_u32(x, 2); xdr_u32(x, truncate ? FATTR4_W0_SIZE : 0); xdr_u32(x, FATTR4_W1_MODE);
    if (truncate)
    {
-      xdr_u32(&x, 12);
-      xdr_u64(&x, 0);
-      xdr_u32(&x, 0644);
+      xdr_u32(x, 12);
+      xdr_u64(x, 0);
+      xdr_u32(x, 0644);
    }
    else
    {
-      xdr_u32(&x, 4);
-      xdr_u32(&x, 0644);
+      xdr_u32(x, 4);
+      xdr_u32(x, 0644);
    }
-   xdr_u32(&x, 0);                      /* CLAIM_NULL */
-   xdr_string(&x, name);
+   xdr_u32(x, 0);                       /* CLAIM_NULL */
+   xdr_string(x, name);
+}
+
+/* OPEN with create at @w, then OPEN_CONFIRM when asked; the result
+ * stateid is CLOSEd by rnfs_close. */
+static int nfs4_open_create(struct rnfs_ctx *c, const struct nfs4_where *w,
+      int truncate, struct rnfs_file *f)
+{
+   uint8_t ops[NFS4_WHERE_SIZE + 400];
+   struct xdr x, r;
+   uint32_t rflags;
+
+   x.p = ops; x.end = ops + sizeof(ops); x.fail = 0;
+   nfs4_put_where(&x, w);
+   nfs4_put_open(c, &x, w->last, truncate);
    xdr_u32(&x, OP_GETFH);
    nfs4_getattr_req(&x);
-   if (x.fail || nfs4_compound(c, ops, (size_t)(x.p - ops), 4, &r) != 0)
+   if (x.fail || nfs4_compound(c, ops, (size_t)(x.p - ops), w->n + 4, &r) != 0
+         || nfs4_where_res(c, &r, w) != 0)
       return -1;
-   if (nfs4_res(&r) != NFS3_OK || nfs4_res(&r) != NFS3_OK)
+   if (nfs4_res(&r) != NFS3_OK)
    {
       rnfs_err(c, "create failed");
       return -1;
@@ -1614,7 +1780,6 @@ static int nfs4_open_create(struct rnfs_ctx *c, const struct rnfs_fh *dir,
       if (nfs4_get_stateid(&r, f->stateid) != 0)
          return -1;
    }
-   (void)sl;
    return 0;
 }
 
@@ -1680,8 +1845,7 @@ static int nfs4_open_reclaim(struct rnfs_ctx *c, struct rnfs_file *f)
  * a fresh OPEN state for one the server lost. */
 static int nfs4_reopen(struct rnfs_ctx *c, struct rnfs_file *f)
 {
-   struct rnfs_fh dir;
-   char   last[256];
+   struct nfs4_where w;
    uint64_t offset = f->offset, size = f->size;
    if (!f->path)
       return -1;
@@ -1699,9 +1863,9 @@ static int nfs4_reopen(struct rnfs_ctx *c, struct rnfs_file *f)
             && nfs4_setclientid(c) == 0 && nfs4_open_reclaim(c, f) == 0)
          goto done;
    }
-   if (nfs4_walk(c, f->path, &dir, NULL, 1, last, sizeof(last)) != 0 || !last[0])
+   if (nfs4_find(c, &w, f->path, 1) != 0 || !w.last[0])
       return -1;
-   if (nfs4_open_create(c, &dir, last, 0, f) != 0)
+   if (nfs4_open_create(c, &w, 0, f) != 0)
    {
       /* the client itself expired, not only its open: identify again
        * - the same identity, so a server that kept anything keeps it -
@@ -1709,7 +1873,7 @@ static int nfs4_reopen(struct rnfs_ctx *c, struct rnfs_file *f)
       if (c->status != NFS4ERR_EXPIRED && c->status != NFS4ERR_STALE_CLIENTID)
          return -1;
       if ((c->minor ? nfs4_session_setup(c) : nfs4_setclientid(c)) != 0
-            || nfs4_open_create(c, &dir, last, 0, f) != 0)
+            || nfs4_open_create(c, &w, 0, f) != 0)
          return -1;
    }
 done:
@@ -1733,24 +1897,38 @@ static int nfs4_walk(struct rnfs_ctx *c, const char *path, struct rnfs_fh *fh,
    return nfs4_walk_once(c, path, fh, st, parent, last, last_len);
 }
 
-static int nfs4_close(struct rnfs_ctx *c, struct rnfs_file *f)
+/* With @st, what the file is then as well */
+static int nfs4_close(struct rnfs_ctx *c, struct rnfs_file *f,
+      struct rnfs_stat *st)
 {
-   uint8_t ops[NFS3_FHSIZE + 32];
+   uint8_t ops[NFS3_FHSIZE + 64];
+   int     ret = 0;
    struct xdr x, r;
    if (!f->opened)
       return 0;
    x.p = ops; x.end = ops + sizeof(ops); x.fail = 0;
    nfs4_put_fh(&x, &f->fh);
+   if (st)
+      nfs4_getattr_req(&x);
    xdr_u32(&x, OP_CLOSE);
    xdr_u32(&x, c->open_seq);
    memcpy(x.p, f->stateid, 16); x.p += 16;
-   if (nfs4_compound(c, ops, (size_t)(x.p - ops), 2, &r) != 0)
+   if (nfs4_compound(c, ops, (size_t)(x.p - ops), st ? 3 : 2, &r) != 0)
       return -1;
-   if (nfs4_res(&r) != NFS3_OK || nfs4_res(&r) != NFS3_OK)
+   if (nfs4_res(&r) != NFS3_OK)
+      return -1;
+   if (st)
+   {
+      if (nfs4_res(&r) != NFS3_OK)
+         return nfs4_close(c, f, NULL) == 0 ? 1 : -1;
+      if (nfs4_get_fattr(&r, st) != 0)
+         ret = 1;
+   }
+   if (nfs4_res(&r) != NFS3_OK)
       return -1;
    c->open_seq++;
    f->opened = 0;
-   return 0;
+   return ret;
 }
 
 
@@ -1760,18 +1938,14 @@ static int64_t nfs4_write(struct rnfs_ctx *c, struct rnfs_file *f, const void *b
    size_t done = 0;
    while (done < len)
    {
-      /* the COMPOUND is assembled in rx and the RPC in tx, so the ops
-       * need a buffer of their own for a payload this size */
-      uint8_t *ops;
+      uint8_t *ops = nfs4_ops_place(c);
       uint8_t  sid[16];                 /* the state this WRITE goes with */
       struct xdr x, r;
       uint32_t count;
       size_t n = len - done;
       if (n > c->io_size)
          n = c->io_size;
-      if (!(ops = (uint8_t*)malloc(n + NFS3_FHSIZE + 64)))
-         return -1;
-      x.p = ops; x.end = ops + n + NFS3_FHSIZE + 64; x.fail = 0;
+      x.p = ops; x.end = c->tx + c->buf_size; x.fail = 0;
       nfs4_put_fh(&x, &f->fh);
       xdr_u32(&x, OP_WRITE_OP);
       memcpy(sid, f->stateid, 16);
@@ -1780,10 +1954,7 @@ static int64_t nfs4_write(struct rnfs_ctx *c, struct rnfs_file *f, const void *b
       xdr_u32(&x, 2);                   /* FILE_SYNC4 */
       xdr_opaque(&x, in + done, n);
       if (x.fail || nfs4_compound(c, ops, (size_t)(x.p - ops), 2, &r) != 0)
-      {
-         free(ops);
          return -1;
-      }
       if (     f->opened && nfs4_state_lost(c->status) && !c->stale_state
             && memcmp(sid, f->stateid, 16) != 0)
       {
@@ -1791,7 +1962,6 @@ static int64_t nfs4_write(struct rnfs_ctx *c, struct rnfs_file *f, const void *b
           * it took the open back (a reclaim): the state is fresh, only
           * this WRITE carried the old one */
          c->stale_state = 1;
-         free(ops);
          continue;
       }
       if (f->opened && nfs4_state_lost(c->status) && !c->stale_state)
@@ -1799,7 +1969,6 @@ static int64_t nfs4_write(struct rnfs_ctx *c, struct rnfs_file *f, const void *b
          /* the same octets at the same offset, FILE_SYNC: safe to send
           * again once the file is open again */
          c->stale_state = 1;
-         free(ops);
          if (nfs4_reopen(c, f) != 0)
          {
             c->stale_state = 0;
@@ -1809,7 +1978,6 @@ static int64_t nfs4_write(struct rnfs_ctx *c, struct rnfs_file *f, const void *b
          continue;
       }
       c->stale_state = 0;
-      free(ops);
       if (nfs4_res(&r) != NFS3_OK || nfs4_res(&r) != NFS3_OK)
       {
          rnfs_err(c, "write failed");
@@ -1854,30 +2022,30 @@ static int nfs4_set_size(struct rnfs_ctx *c, const struct rnfs_file *f, uint64_t
 /* REMOVE or CREATE(directory) of the last component under its parent. */
 static int nfs4_dirop(struct rnfs_ctx *c, int mkdir, const char *path)
 {
-   struct rnfs_fh dir;
-   char last[256];
-   uint8_t ops[NFS3_FHSIZE + 8 + 300];
+   struct nfs4_where w;
+   uint8_t ops[NFS4_WHERE_SIZE + 300];
    struct xdr x, r;
-   if (nfs4_walk(c, path, &dir, NULL, 1, last, sizeof(last)) != 0 || !last[0])
+   if (nfs4_find(c, &w, path, 1) != 0 || !w.last[0])
       return -1;
    x.p = ops; x.end = ops + sizeof(ops); x.fail = 0;
-   nfs4_put_fh(&x, &dir);
+   nfs4_put_where(&x, &w);
    if (mkdir)
    {
       xdr_u32(&x, OP_CREATE);
       xdr_u32(&x, NF4DIR);
-      xdr_string(&x, last);
+      xdr_string(&x, w.last);
       xdr_u32(&x, 2); xdr_u32(&x, 0); xdr_u32(&x, FATTR4_W1_MODE);
       xdr_u32(&x, 4); xdr_u32(&x, 0755);
    }
    else
    {
       xdr_u32(&x, OP_REMOVE);
-      xdr_string(&x, last);
+      xdr_string(&x, w.last);
    }
-   if (x.fail || nfs4_compound(c, ops, (size_t)(x.p - ops), 2, &r) != 0)
+   if (x.fail || nfs4_compound(c, ops, (size_t)(x.p - ops), w.n + 2, &r) != 0
+         || nfs4_where_res(c, &r, &w) != 0)
       return -1;
-   if (nfs4_res(&r) != NFS3_OK || nfs4_res(&r) != NFS3_OK)
+   if (nfs4_res(&r) != NFS3_OK)
    {
       rnfs_err(c, mkdir ? "mkdir failed" : "remove failed");
       return -1;
@@ -1889,32 +2057,26 @@ static int nfs4_dirop(struct rnfs_ctx *c, int mkdir, const char *path)
 static int nfs4_rename(struct rnfs_ctx *c, const char *from, const char *to,
       int link)
 {
-   struct rnfs_fh fdir, tdir;
-   char flast[256], tlast[256];
-   uint8_t ops[2 * NFS3_FHSIZE + 16 + 600];
+   struct nfs4_where fw, tw;
+   uint8_t ops[2 * NFS4_WHERE_SIZE + 600];
    struct xdr x, r;
-   if (link)
-   {
-      if (nfs4_walk(c, from, &fdir, NULL, 0, NULL, 0) != 0)
-         return -1;
-   }
-   else if (nfs4_walk(c, from, &fdir, NULL, 1, flast, sizeof(flast)) != 0 || !flast[0])
-      return -1;
-   if (nfs4_walk(c, to, &tdir, NULL, 1, tlast, sizeof(tlast)) != 0 || !tlast[0])
+   if (     nfs4_find(c, &fw, from, !link) != 0 || (!link && !fw.last[0])
+         || nfs4_find(c, &tw, to, 1) != 0 || !tw.last[0])
       return -1;
    /* saved fh = source dir, or the file to link; current fh = target dir */
    x.p = ops; x.end = ops + sizeof(ops); x.fail = 0;
-   nfs4_put_fh(&x, &fdir);
+   nfs4_put_where(&x, &fw);
    xdr_u32(&x, OP_SAVEFH);
-   nfs4_put_fh(&x, &tdir);
+   nfs4_put_where(&x, &tw);
    xdr_u32(&x, link ? OP_LINK : OP_RENAME);
    if (!link)
-      xdr_string(&x, flast);
-   xdr_string(&x, tlast);
-   if (x.fail || nfs4_compound(c, ops, (size_t)(x.p - ops), 4, &r) != 0)
+      xdr_string(&x, fw.last);
+   xdr_string(&x, tw.last);
+   if (x.fail || nfs4_compound(c, ops, (size_t)(x.p - ops), fw.n + tw.n + 4, &r) != 0
+         || nfs4_where_res(c, &r, &fw) != 0)
       return -1;
-   if (nfs4_res(&r) != NFS3_OK || nfs4_res(&r) != NFS3_OK
-         || nfs4_res(&r) != NFS3_OK || nfs4_res(&r) != NFS3_OK)
+   if (     nfs4_res(&r) != NFS3_OK || nfs4_where_res(c, &r, &tw) != 0
+         || nfs4_res(&r) != NFS3_OK)
    {
       rnfs_err(c, link ? "link failed" : "rename failed");
       return -1;
@@ -2172,6 +2334,25 @@ void rnfs_disconnect(struct rnfs_ctx *c)
    c->have_session = 0;   /* the server lets it lapse with the lease */
 }
 
+/* The connection as something to change things over. A request that fails
+ * because it went can be sent again only when it changes nothing, so one
+ * that went while it was idle is found out first: there is something to
+ * read when nothing was asked. */
+static int rnfs_ready(struct rnfs_ctx *c)
+{
+   if (c->fd >= 0)
+   {
+      bool readable = true;
+      if (socket_wait(c->fd, &readable, NULL, 0) && !readable)
+         return 0;
+      rnfs_drop(c);
+   }
+   if (rnfs_redial(c) == 0)
+      return 0;
+   c->status = RNFS_STATUS_NONE;
+   return -1;
+}
+
 /* ---- path resolution ---------------------------------------------- */
 
 /* Walks @path from the export root with LOOKUP, one component at a
@@ -2220,6 +2401,17 @@ static void rnfs_dcache_put(struct rnfs_ctx *c, const char *key,
    strlcpy(c->dcache[victim].path, key, RNFS_DCACHE_PATH);
 }
 
+/* Whether what was refused was a directory's cached handle; there is none
+ * then, and the request, which changed nothing, can be made again */
+static int rnfs_dcache_stale(struct rnfs_ctx *c)
+{
+   if (     c->version == 4
+         || (c->status != NFS3ERR_STALE && c->status != NFS3ERR_BADHANDLE))
+      return 0;
+   rnfs_dcache_flush(c);
+   return 1;
+}
+
 /* @path as components joined by single '/', into @out; the length of
  * the directory part (all but the last component) into *@dir_len. */
 static int rnfs_normalise(const char *path, char *out, size_t size,
@@ -2248,6 +2440,26 @@ static int rnfs_normalise(const char *path, char *out, size_t size,
    }
    out[o] = '\0';
    return 0;
+}
+
+/* The directory at @path, and those in it, are not what they were */
+static void rnfs_dcache_forget(struct rnfs_ctx *c, const char *path)
+{
+   char     norm[RNFS_DCACHE_PATH + 256];
+   size_t   dir_len, len;
+   unsigned i;
+   /* by another way than its own name, or too long to tell */
+   if (     rnfs_normalise(path, norm, sizeof(norm), &dir_len) != 0
+         || strstr(norm, ".."))
+   {
+      rnfs_dcache_flush(c);
+      return;
+   }
+   len = strlen(norm);
+   for (i = 0; i < RNFS_DCACHE_SIZE; i++)
+      if (     !strncmp(c->dcache[i].path, norm, len)
+            && (c->dcache[i].path[len] == '/' || c->dcache[i].path[len] == '\0'))
+         c->dcache[i].path[0] = '\0';
 }
 
 static int rnfs_walk_from(struct rnfs_ctx *c, const char *norm, size_t start,
@@ -2443,7 +2655,7 @@ static int rnfs_set_size(struct rnfs_ctx *c, const struct rnfs_fh *fh, uint64_t 
    return 0;
 }
 
-struct rnfs_file *rnfs_open(struct rnfs_ctx *c, const char *path, int flags)
+static struct rnfs_file *rnfs_open_once(struct rnfs_ctx *c, const char *path, int flags)
 {
    struct rnfs_file *f = (struct rnfs_file*)calloc(1, sizeof(*f));
    struct rnfs_stat st;
@@ -2462,18 +2674,19 @@ struct rnfs_file *rnfs_open(struct rnfs_ctx *c, const char *path, int flags)
    {
       if (flags & RNFS_O_CREAT)
       {
-         if (nfs4_walk(c, path, &dir, NULL, 1, last, sizeof(last)) != 0)
+         struct nfs4_where w;
+         if (rnfs_ready(c) != 0 || nfs4_find(c, &w, path, 1) != 0)
          {
             free(f);
             return NULL;
          }
-         if (!last[0])
+         if (!w.last[0])
          {
             rnfs_err(c, "is a directory");
             free(f);
             return NULL;
          }
-         if (nfs4_open_create(c, &dir, last, (flags & RNFS_O_TRUNC) != 0, f) != 0)
+         if (nfs4_open_create(c, &w, (flags & RNFS_O_TRUNC) != 0, f) != 0)
          {
             free(f);
             return NULL;
@@ -2510,7 +2723,8 @@ struct rnfs_file *rnfs_open(struct rnfs_ctx *c, const char *path, int flags)
    {
       uint8_t args[NFS3_FHSIZE + 4 + 260 + 40];
       struct xdr x, reply;
-      if (rnfs_walk(c, path, &dir, NULL, 1, last, sizeof(last)) != 0)
+      if (     rnfs_ready(c) != 0
+            || rnfs_walk(c, path, &dir, NULL, 1, last, sizeof(last)) != 0)
       {
          free(f);
          return NULL;
@@ -2547,8 +2761,11 @@ struct rnfs_file *rnfs_open(struct rnfs_ctx *c, const char *path, int flags)
             return NULL;
          }
       }
-      else
-         xdr_get_post_op_attr(&reply, &st);
+      else if (xdr_get_post_op_attr(&reply, &f->st) && !reply.fail)
+      {
+         st      = f->st;
+         f->said = !st.size;
+      }
       if ((flags & RNFS_O_TRUNC) && st.size)
       {
          rnfs_set_size(c, &f->fh, 0);
@@ -2580,6 +2797,112 @@ struct rnfs_file *rnfs_open(struct rnfs_ctx *c, const char *path, int flags)
    }
    f->size = st.size;
    return f;
+}
+
+struct rnfs_file *rnfs_open(struct rnfs_ctx *c, const char *path, int flags)
+{
+   struct rnfs_file *f = rnfs_open_once(c, path, flags);
+   return !f && (flags & RNFS_O_CREAT) && rnfs_dcache_stale(c)
+      ? rnfs_open_once(c, path, flags) : f;
+}
+
+/* A small file in one COMPOUND: OPEN, WRITE and CLOSE, the last two by
+ * the state that the first leaves (NFSv4.1's current stateid) */
+static const uint8_t NFS4_CURRENT_STATE[16] = { 0, 0, 0, 1 };
+
+uint8_t *rnfs_put_begin(struct rnfs_ctx *c, const char *path, size_t len)
+{
+   struct nfs4_where w;
+   struct xdr        x;
+   uint8_t          *data;
+
+   if (     c->version != 4 || !c->minor || c->no_put || len > RNFS_PUT_MAX
+         || len > c->io_size || rnfs_ready(c) != 0 || !c->have_session
+         || nfs4_find(c, &w, path, 1) != 0 || !w.last[0]
+         /* with a SEQUENCE */
+         || w.n + 7 > c->max_ops)
+      return NULL;
+   c->put_ops  = nfs4_ops_place(c);
+   c->put_len  = len;
+   c->put_walk = w.n + 1;
+   x.p = c->put_ops; x.end = c->tx + c->buf_size; x.fail = 0;
+   nfs4_put_where(&x, &w);
+   nfs4_put_open(c, &x, w.last, 1);
+   xdr_u32(&x, OP_GETFH);
+   data = x.p;
+   if (len)
+   {
+      size_t whole = (len + 3) & ~(size_t)3;
+      xdr_u32(&x, OP_WRITE_OP);
+      memcpy(x.p, NFS4_CURRENT_STATE, 16); x.p += 16;
+      xdr_u64(&x, 0);
+      xdr_u32(&x, 2);                   /* FILE_SYNC4 */
+      xdr_u32(&x, (uint32_t)len);
+      data = x.p;
+      if ((size_t)(x.end - x.p) < whole + 64)
+         return NULL;
+      memset(data + (whole - 4), 0, 4);
+      x.p += whole;
+   }
+   nfs4_getattr_req(&x);
+   xdr_u32(&x, OP_CLOSE);
+   xdr_u32(&x, c->open_seq);
+   memcpy(x.p, NFS4_CURRENT_STATE, 16); x.p += 16;
+   c->put_ops_len = (size_t)(x.p - c->put_ops);
+   /* the record mark is no part of the message */
+   if (x.fail || (size_t)(x.p - c->tx) - 4 > c->max_request)
+      return NULL;
+   return data;
+}
+
+int rnfs_put_end(struct rnfs_ctx *c, struct rnfs_stat *st)
+{
+   struct rnfs_file f;
+   struct xdr       r;
+   uint32_t         rflags, status;
+   unsigned         i;
+
+   memset(&f, 0, sizeof(f));
+   if (nfs4_compound(c, c->put_ops, c->put_ops_len,
+            c->put_walk + (c->put_len ? 5 : 4), &r) != 0)
+      return -1;
+   for (i = 0; i <= c->put_walk; i++)
+      if (nfs4_res(&r) != NFS3_OK)
+      {
+         rnfs_err(c, "create failed");
+         return -1;
+      }
+   if (     nfs4_open_res(&r, f.stateid, &rflags) != 0
+         || nfs4_res(&r) != NFS3_OK || xdr_get_fh(&r, &f.fh) != 0)
+   {
+      c->no_put = 1;
+      return 1;
+   }
+   if (c->status == NFS3_OK)
+   {
+      uint32_t count = 0;
+      if (c->put_len && nfs4_res(&r) == NFS3_OK)
+      {
+         count = xdr_get_u32(&r);
+         xdr_get_u32(&r);               /* committed */
+         xdr_get_u64(&r);               /* verifier */
+      }
+      /* it takes less at a time, or does not say: with the others, then */
+      return count == c->put_len && nfs4_res(&r) == NFS3_OK
+         && nfs4_get_fattr(&r, st) == 0 ? 0 : 1;
+   }
+   /* It stopped at one after the OPEN, and the file is open */
+   status   = c->status;
+   f.opened = 1;
+   nfs4_close(c, &f, NULL);
+   c->status = status;
+   rnfs_err(c, "write failed");
+   if (     !nfs4_state_lost(status) && status != NFS4ERR_OLD_STATEID
+         && status != NFS3ERR_NOTSUPP && status != NFS3ERR_INVAL)
+      return -1;
+   /* It does not know the state by that name */
+   c->no_put = 1;
+   return 1;
 }
 
 /* Up to this many READ calls in flight at once. */
@@ -3274,15 +3597,13 @@ static int64_t rnfs_write_once(struct rnfs_ctx *c, struct rnfs_file *f,
       return nfs4_write(c, f, buf, len);
    while (done < len)
    {
-      /* the payload is built in the receive buffer, which is free
-       * until the reply lands, and copied behind the header from there */
-      uint8_t *args = c->rx;
+      uint8_t *args = RNFS_ARGS(c);
       struct xdr x, reply;
       uint32_t count;
       size_t   n = len - done;
       if (n > c->io_size)
          n = c->io_size;
-      x.p = args; x.end = c->rx + c->buf_size; x.fail = 0;
+      x.p = args; x.end = c->tx + c->buf_size; x.fail = 0;
       xdr_fh(&x, &f->fh);
       xdr_u64(&x, f->offset);
       xdr_u32(&x, (uint32_t)n);
@@ -3297,8 +3618,8 @@ static int64_t rnfs_write_once(struct rnfs_ctx *c, struct rnfs_file *f,
          rnfs_err(c, "write failed");
          return -1;
       }
-      xdr_get_wcc_data(&reply);
-      count = xdr_get_u32(&reply);
+      f->said = xdr_get_wcc_data(&reply, &f->st);
+      count   = xdr_get_u32(&reply);
       if (reply.fail || count > n)
          return -1;
       done      += count;
@@ -3336,9 +3657,20 @@ int rnfs_ftruncate(struct rnfs_ctx *c, struct rnfs_file *f, uint64_t size)
 
 int rnfs_close(struct rnfs_ctx *c, struct rnfs_file *f)
 {
-   int ret = 0;
+   return rnfs_close_stat(c, f, NULL);
+}
+
+int rnfs_close_stat(struct rnfs_ctx *c, struct rnfs_file *f,
+      struct rnfs_stat *st)
+{
+   int ret = st ? 1 : 0;
    if (c && f && c->version == 4 && f->opened)
-      ret = nfs4_close(c, f);
+      ret = nfs4_close(c, f, st);
+   else if (f && st && f->said)
+   {
+      *st = f->st;
+      ret = 0;
+   }
    if (f)
    {
       free(f->ra);
@@ -3358,7 +3690,7 @@ int rnfs_stat(struct rnfs_ctx *c, const char *path, struct rnfs_stat *st)
 }
 
 /* diropargs3 call with no results to keep: REMOVE, MKDIR (with sattr3). */
-static int rnfs_dirop(struct rnfs_ctx *c, uint32_t proc, const char *path, int mkdir_attrs)
+static int rnfs_dirop_once(struct rnfs_ctx *c, uint32_t proc, const char *path, int mkdir_attrs)
 {
    struct rnfs_fh dir;
    char last[256];
@@ -3384,62 +3716,83 @@ static int rnfs_dirop(struct rnfs_ctx *c, uint32_t proc, const char *path, int m
    return 0;
 }
 
+static int rnfs_dirop(struct rnfs_ctx *c, uint32_t proc, const char *path, int mkdir_attrs)
+{
+   int ret = rnfs_dirop_once(c, proc, path, mkdir_attrs);
+   return ret != 0 && rnfs_dcache_stale(c)
+      ? rnfs_dirop_once(c, proc, path, mkdir_attrs) : ret;
+}
+
 int rnfs_unlink(struct rnfs_ctx *c, const char *path)
 {
-   rnfs_dcache_flush(c);
+   if (rnfs_ready(c) != 0)
+      return -1;
    return c->version == 4 ? nfs4_dirop(c, 0, path) : rnfs_dirop(c, NFS_REMOVE, path, 0);
 }
 int rnfs_mkdir(struct rnfs_ctx *c, const char *path)
 {
+   if (rnfs_ready(c) != 0)
+      return -1;
    return c->version == 4 ? nfs4_dirop(c, 1, path) : rnfs_dirop(c, NFS_MKDIR, path, 1);
+}
+
+/* RENAME, or LINK of a file under a second name */
+static int rnfs_rename_once(struct rnfs_ctx *c, const char *from,
+      const char *to, int link)
+{
+   struct rnfs_fh ffh, tdir;
+   char flast[256], tlast[256];
+   uint8_t args[2 * (NFS3_FHSIZE + 4 + 260)];
+   struct xdr x, reply;
+   flast[0] = '\0';
+   if (     rnfs_walk(c, from, &ffh, NULL, !link, flast, sizeof(flast)) != 0
+         || (!link && !flast[0])
+         || rnfs_walk(c, to, &tdir, NULL, 1, tlast, sizeof(tlast)) != 0
+         || !tlast[0])
+      return -1;
+   x.p = args; x.end = args + sizeof(args); x.fail = 0;
+   xdr_fh(&x, &ffh);
+   if (!link)
+      xdr_string(&x, flast);
+   xdr_fh(&x, &tdir); xdr_string(&x, tlast);
+   if (x.fail || rnfs_call(c, link ? NFS_LINK : NFS_RENAME, args,
+            (size_t)(x.p - args), &reply) != 0
+         || c->status != NFS3_OK)
+   {
+      rnfs_err(c, link ? "link failed" : "rename failed");
+      return -1;
+   }
+   return 0;
+}
+
+static int rnfs_rename_or_link(struct rnfs_ctx *c, const char *from,
+      const char *to, int link)
+{
+   int ret;
+   if (rnfs_ready(c) != 0)
+      return -1;
+   if (c->version == 4)
+      return nfs4_rename(c, from, to, link);
+   ret = rnfs_rename_once(c, from, to, link);
+   if (ret != 0 && rnfs_dcache_stale(c))
+      ret = rnfs_rename_once(c, from, to, link);
+   if (!link)
+   {
+      /* a directory may have moved, or be replaced by one that did */
+      rnfs_dcache_forget(c, from);
+      rnfs_dcache_forget(c, to);
+   }
+   return ret;
 }
 
 int rnfs_rename(struct rnfs_ctx *c, const char *from, const char *to)
 {
-   struct rnfs_fh fdir, tdir;
-   char flast[256], tlast[256];
-   uint8_t args[2 * (NFS3_FHSIZE + 4 + 260)];
-   struct xdr x, reply;
-   rnfs_dcache_flush(c);   /* a directory may move */
-   if (c->version == 4)
-      return nfs4_rename(c, from, to, 0);
-   if (rnfs_walk(c, from, &fdir, NULL, 1, flast, sizeof(flast)) != 0 || !flast[0])
-      return -1;
-   if (rnfs_walk(c, to, &tdir, NULL, 1, tlast, sizeof(tlast)) != 0 || !tlast[0])
-      return -1;
-   x.p = args; x.end = args + sizeof(args); x.fail = 0;
-   xdr_fh(&x, &fdir); xdr_string(&x, flast);
-   xdr_fh(&x, &tdir); xdr_string(&x, tlast);
-   if (x.fail || rnfs_call(c, NFS_RENAME, args, (size_t)(x.p - args), &reply) != 0
-         || c->status != NFS3_OK)
-   {
-      rnfs_err(c, "rename failed");
-      return -1;
-   }
-   return 0;
+   return rnfs_rename_or_link(c, from, to, 0);
 }
 
 int rnfs_link(struct rnfs_ctx *c, const char *from, const char *to)
 {
-   struct rnfs_fh file, dir;
-   char last[256];
-   uint8_t args[2 * (NFS3_FHSIZE + 4) + 260];
-   struct xdr x, reply;
-   if (c->version == 4)
-      return nfs4_rename(c, from, to, 1);
-   if (     rnfs_walk(c, from, &file, NULL, 0, NULL, 0) != 0
-         || rnfs_walk(c, to, &dir, NULL, 1, last, sizeof(last)) != 0 || !last[0])
-      return -1;
-   x.p = args; x.end = args + sizeof(args); x.fail = 0;
-   xdr_fh(&x, &file);
-   xdr_fh(&x, &dir); xdr_string(&x, last);
-   if (x.fail || rnfs_call(c, NFS_LINK, args, (size_t)(x.p - args), &reply) != 0
-         || c->status != NFS3_OK)
-   {
-      rnfs_err(c, "link failed");
-      return -1;
-   }
-   return 0;
+   return rnfs_rename_or_link(c, from, to, 1);
 }
 
 /* ---- directories -------------------------------------------------- */

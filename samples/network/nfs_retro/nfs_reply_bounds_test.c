@@ -261,8 +261,297 @@ static void test_opaque_and_sequence(void)
    free(r.mem);
 }
 
+#ifndef _WIN32
+#include <unistd.h>
+#include <sys/socket.h>
+
+/* A 4.1 server that has said what it will say: its replies are written
+ * before the call, and what it was sent is read after */
+struct script
+{
+   struct rnfs_ctx *c;
+   int              fd;
+   uint8_t          out[2048];
+   struct xdr       x;
+   uint32_t         xid;
+   uint32_t         seq;
+   uint8_t          got[8192];
+};
+
+static void script_open(struct script *s)
+{
+   int fds[2];
+   memset(s, 0, sizeof(*s));
+   s->c = rnfs_new();
+   if (!s->c || socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0)
+   {
+      printf("[FAIL] no socket pair\n");
+      exit(1);
+   }
+   socket_nonblock(fds[0]);
+   s->c->fd           = fds[0];
+   s->fd              = fds[1];
+   s->c->timeout      = 1;
+   s->c->connected    = 1;
+   s->c->version      = 4;
+   s->c->minor        = 1;
+   s->c->have_session = 1;
+   s->c->slots        = 1;
+   s->c->max_ops      = 16;
+   s->c->max_request  = 1 << 20;
+   s->c->root.len     = 4;
+   s->xid             = s->c->xid;
+}
+
+static void script_close(struct script *s)
+{
+   close(s->fd);
+   rnfs_free(s->c);
+}
+
+/* A reply's head, up to the results after a SEQUENCE */
+static void script_reply(struct script *s, uint32_t status, unsigned results)
+{
+   struct xdr *x = &s->x;
+   uint8_t     zero[16];
+   memset(zero, 0, sizeof(zero));
+   x->p = s->out + 4; x->end = s->out + sizeof(s->out); x->fail = 0;
+   xdr_u32(x, ++s->xid);
+   xdr_u32(x, 1); xdr_u32(x, 0);                  /* REPLY, accepted */
+   xdr_u32(x, 0); xdr_u32(x, 0); xdr_u32(x, 0);   /* no verifier, success */
+   xdr_u32(x, status);
+   xdr_u32(x, 0);                                 /* tag */
+   xdr_u32(x, results + 1);
+   xdr_u32(x, OP_SEQUENCE); xdr_u32(x, 0);
+   memcpy(x->p, zero, 16); x->p += 16;
+   xdr_u32(x, ++s->seq); xdr_u32(x, 0); xdr_u32(x, 0); xdr_u32(x, 0); xdr_u32(x, 0);
+}
+
+static void script_ok(struct script *s, uint32_t op, unsigned n)
+{
+   while (n--)
+   {
+      xdr_u32(&s->x, op);
+      xdr_u32(&s->x, 0);
+   }
+}
+
+static void script_open_ok(struct script *s)
+{
+   struct xdr *x = &s->x;
+   script_ok(s, OP_OPEN, 1);
+   memset(x->p, 0x5a, 16); x->p += 16;            /* stateid */
+   xdr_u32(x, 1); xdr_u64(x, 1); xdr_u64(x, 2);   /* change_info */
+   xdr_u32(x, 0);                                 /* rflags */
+   xdr_u32(x, 0);                                 /* attrset */
+   xdr_u32(x, 0);                                 /* no delegation */
+   script_ok(s, OP_GETFH, 1);
+   xdr_opaque(x, "file", 4);
+}
+
+static void script_written(struct script *s, uint32_t count)
+{
+   script_ok(s, OP_WRITE_OP, 1);
+   xdr_u32(&s->x, count); xdr_u32(&s->x, 2); xdr_u64(&s->x, 9);
+}
+
+static void script_attrs(struct script *s)
+{
+   struct xdr *x = &s->x;
+   script_ok(s, OP_GETATTR, 1);
+   xdr_u32(x, 2); xdr_u32(x, FATTR4_W0_TYPE | FATTR4_W0_SIZE); xdr_u32(x, FATTR4_W1_TIME_MODIFY);
+   xdr_u32(x, 4 + 8 + 12);
+   xdr_u32(x, 1); xdr_u64(x, 5); xdr_u64(x, 77); xdr_u32(x, 88);
+}
+
+static void script_send(struct script *s, size_t cut)
+{
+   uint32_t n = (uint32_t)(s->x.p - s->out) - 4 - (uint32_t)cut;
+   s->x.p     = s->out;
+   xdr_u32(&s->x, 0x80000000u | n);
+   if (write(s->fd, s->out, n + 4) != (ssize_t)(n + 4))
+      printf("[FAIL] script\n"), failures++;
+}
+
+/* The calls that were made, by the operations in them after SEQUENCE's
+ * and the way there */
+static unsigned script_sent(struct script *s, uint32_t *ops, unsigned max)
+{
+   ssize_t  got = recv(s->fd, s->got, sizeof(s->got), MSG_DONTWAIT);
+   size_t   at  = 0;
+   unsigned n   = 0;
+   while (got > 0 && at + 4 <= (size_t)got && n < max)
+   {
+      const uint8_t *p = s->got + at;
+      ops[n++] = rnfs_peek_u32(p + RNFS_RPC_HEAD + 8);
+      at      += 4 + (rnfs_peek_u32(p) & 0x7fffffff);
+   }
+   return n;
+}
+
+static void test_put(void)
+{
+   struct script    s;
+   struct rnfs_stat st;
+   uint32_t         ops[4];
+   unsigned         i;
+   uint8_t         *to;
+
+   for (i = 0; i < 9; i++)
+   {
+      /* done; short; the state not known by that name; no space; no
+       * directory; a delegation; cut off in the attributes; not closed;
+       * replied with nothing after the OPEN */
+      static const int rcs[]    = { 0, 1, 1, -1, -1, 1, 1, 1, 1 };
+      static const int closes[] = { 0, 0, 1, 1, 0, 0, 0, 1, 0 };
+      static const int nots[]   = { 0, 0, 1, 0, 0, 1, 0, 1, 1 };
+      script_open(&s);
+      to = rnfs_put_begin(s.c, "/d/a", 5);
+      CHECK(to && to > s.c->tx && to < s.c->tx + s.c->buf_size, "content goes into the request");
+      memcpy(to, "hello", 5);
+      script_reply(&s, i == 2 ? NFS4ERR_BAD_STATEID : i == 3 ? 28 : i == 4 ? 2
+            : i == 7 ? NFS4ERR_OLD_STATEID : 0, 7);
+      script_ok(&s, OP_PUTFH, 1);
+      if (i == 4)
+      {
+         xdr_u32(&s.x, OP_LOOKUP); xdr_u32(&s.x, 2);
+      }
+      else
+      {
+         script_ok(&s, OP_LOOKUP, 1);
+         script_open_ok(&s);
+         if (i == 5)
+            xdr_u32(&s.x, 0);
+         if (i == 2 || i == 3)
+         {
+            xdr_u32(&s.x, OP_WRITE_OP);
+            xdr_u32(&s.x, i == 2 ? NFS4ERR_BAD_STATEID : 28);
+         }
+         else if (i != 8)
+         {
+            script_written(&s, i == 1 ? 3 : 5);
+            script_attrs(&s);
+            if (i == 7)
+            {
+               xdr_u32(&s.x, OP_CLOSE); xdr_u32(&s.x, NFS4ERR_OLD_STATEID);
+            }
+            else if (i != 6)
+            {
+               script_ok(&s, OP_CLOSE, 1);
+               memset(s.x.p, 0, 16); s.x.p += 16;
+            }
+         }
+      }
+      if (i == 5)
+      {
+         /* the delegation's kind, four before what follows it: a write one */
+         uint8_t *p = s.out + 4 + 9 * 4 + 11 * 4 + 4 * 4 + 2 * 4 + 16 + 20 + 8;
+         p[3] = 2;
+      }
+      script_send(&s, i == 6 ? 8 : i == 8 ? 6 : 0);
+      if (closes[i])
+      {
+         script_reply(&s, 0, 2);
+         script_ok(&s, OP_PUTFH, 1);
+         script_ok(&s, OP_CLOSE, 1);
+         memset(s.x.p, 0, 16); s.x.p += 16;
+         script_send(&s, 0);
+      }
+      memset(&st, 0, sizeof(st));
+      {
+         int rc = rnfs_put_end(s.c, &st);
+         if (rc != rcs[i])
+         {
+            printf("[FAIL] put %u: %d, not %d\n", i, rc, rcs[i]);
+            failures++;
+         }
+      }
+      if (!i)
+         CHECK(st.size == 5 && st.mtime == 77 && st.mtime_nsec == 88 && !st.is_dir, "what the file is");
+      if (i == 3)
+         CHECK(rnfs_get_status(s.c) == 28, "why it was not written, after the close");
+      if (i == 4)
+         CHECK(rnfs_get_status(s.c) == RNFS_STATUS_NOENT, "no directory");
+      if (script_sent(&s, ops, 4) != 1u + (unsigned)closes[i] || ops[0] != 8)
+      {
+         printf("[FAIL] put %u: calls\n", i);
+         failures++;
+      }
+      if ((rnfs_put_begin(s.c, "/d/a", 5) == NULL) != nots[i])
+      {
+         printf("[FAIL] put %u: asked again or not\n", i);
+         failures++;
+      }
+      script_close(&s);
+   }
+
+   /* what does not go in one */
+   script_open(&s);
+   CHECK(!rnfs_put_begin(s.c, "/", 5), "the root is no file");
+   s.c->max_request = 400;
+   CHECK(!rnfs_put_begin(s.c, "a", 400), "more than the session takes");
+   CHECK(rnfs_put_begin(s.c, "a", 4) != NULL, "and what it does");
+   s.c->max_ops = 7;
+   CHECK(rnfs_put_begin(s.c, "a", 4) != NULL, "as many operations as it takes");
+   s.c->max_ops = 6;
+   CHECK(!rnfs_put_begin(s.c, "a", 4), "more operations than it takes");
+   s.c->max_request = 1 << 20;
+   s.c->max_ops     = 16;
+   s.c->minor       = 0;
+   CHECK(!rnfs_put_begin(s.c, "a", 5), "4.0 has no current state");
+   script_close(&s);
+
+   /* a connection that went while it was idle is found out before
+    * something is changed over it, and one that did not is kept */
+   script_open(&s);
+   script_reply(&s, 0, 2);
+   script_ok(&s, OP_PUTFH, 1);
+   script_ok(&s, OP_REMOVE, 1);
+   xdr_u32(&s.x, 1); xdr_u64(&s.x, 1); xdr_u64(&s.x, 2);
+   CHECK(rnfs_ready(s.c) == 0 && s.c->fd >= 0, "idle and there");
+   script_send(&s, 0);
+   CHECK(rnfs_ready(s.c) == -1 && s.c->fd < 0, "something to read that was not asked for");
+   script_close(&s);
+   script_open(&s);
+   shutdown(s.fd, SHUT_RDWR);
+   CHECK(rnfs_unlink(s.c, "a") == -1 && s.c->fd < 0 && rnfs_get_status(s.c) == RNFS_STATUS_NONE, "gone");
+   script_close(&s);
+}
+
+/* Which directories a move leaves in the cache */
+static void test_dcache(void)
+{
+   static const char *dirs[] = { "a", "a/b", "ab", "a/bc", "c" };
+   static const struct { const char *path; const char *left; } moves[] = {
+      { "a/x.srm", "11111" }, { "/a//b", "10111" }, { "a", "00101" }, { "a/b/c", "11111" },
+      { "c/../a", "00000" }, { "a/b/", "10111" } };
+   unsigned i, k;
+   for (i = 0; i < sizeof(moves) / sizeof(moves[0]); i++)
+   {
+      struct rnfs_ctx *c = rnfs_new();
+      struct rnfs_fh   fh;
+      memset(&fh, 0, sizeof(fh));
+      fh.len = 4;
+      for (k = 0; k < 5; k++)
+         rnfs_dcache_put(c, dirs[k], &fh);
+      rnfs_dcache_forget(c, moves[i].path);
+      for (k = 0; k < 5; k++)
+         if ((rnfs_dcache_get(c, dirs[k]) != NULL) != (moves[i].left[k] == '1'))
+         {
+            printf("[FAIL] \"%s\" moved, and \"%s\"\n", moves[i].path, dirs[k]);
+            failures++;
+         }
+      rnfs_free(c);
+   }
+}
+#endif
+
 int main(void)
 {
+#ifndef _WIN32
+   test_put();
+   test_dcache();
+#endif
    test_nfs4_res();
    test_fattr();
    test_open_res();

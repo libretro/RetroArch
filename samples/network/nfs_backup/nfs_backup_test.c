@@ -988,6 +988,59 @@ static void test_links(void)
    end();
 }
 
+/* What an upload asks for, and what a small one is told */
+static void test_put(void)
+{
+   static const char big[] = "more than the request takes, in the fake: 64 octets, and so this one goes in pieces";
+   cloud_sync_version_t v;
+   done_t               d;
+   unsigned             i;
+
+   begin("");
+   memset(&v, 0, sizeof(v));
+   upload_version = &v;
+   upload("saves/a/one.srm", "one", true, &d);
+   CHECK(d.success && remote_is("cloud_sync/saves/a/one.srm", "one"), "a directory that is not there is made");
+   for (i = 0; i < 4; i++)
+   {
+      const char *text  = i == 1 ? "" : i == 2 ? big : "two";
+      unsigned    looks = fake_nfs.calls[FAKE_OP_STAT];
+      unsigned    dirs  = fake_nfs.calls[FAKE_OP_MKDIR];
+      fake_nfs.puts     = 0;
+      memset(&v, 0, sizeof(v));
+      upload("saves/a/two.srm", text, true, &d);
+      CHECK(d.success && remote_is("cloud_sync/saves/a/two.srm", text) && no_temp_files(), "upload %u", i);
+      CHECK(v.known && !strncmp(v.etag, v.md5, 32), "its version");
+      CHECK(fake_nfs.puts == (i != 2 && !fake_nfs_no_put), "%u in one request", fake_nfs.puts);
+      looks = fake_nfs.calls[FAKE_OP_STAT] - looks;
+      CHECK(looks == (fake_nfs_no_put ? 1u : 0u), "upload %u: %u looks", i, looks);
+      CHECK(dirs == fake_nfs.calls[FAKE_OP_MKDIR], "no directory is asked for again");
+      /* it is the version that a look finds */
+      nfs_free("saves/a/two.srm", &v, on_done, &d);
+      CHECK(d.success && !v.refused, "the version is that of the file");
+   }
+   upload_version = NULL;
+   end();
+
+   if (fake_nfs_no_put)
+      return;
+   for (i = 0; i < 2; i++)
+   {
+      begin("");
+      fake_nfs_mkdir_node("cloud_sync/saves");
+      memset(&v, 0, sizeof(v));
+      upload_version    = &v;
+      fake_nfs.put_says = i ? -1 : 1;
+      upload("saves/a.srm", "text", true, &d);
+      upload_version    = NULL;
+      CHECK(d.calls == 1 && d.success == !i && no_temp_files(), "told %d", i ? -1 : 1);
+      CHECK(i ? !fake_nfs_find("cloud_sync/saves/a.srm")
+            : remote_is("cloud_sync/saves/a.srm", "text") && !strcmp(v.md5, "1cb251ec0d568de6a929b520c4aed8d1"),
+            "told %d: \"%s\"", i ? -1 : 1, v.md5);
+      end();
+   }
+}
+
 /* An upload is hashed as it goes */
 static void test_upload_hashed(void)
 {
@@ -1062,9 +1115,10 @@ int main(void)
    snprintf(note, sizeof(note), "%s/cloud_sync_nfs.upload", dir);
 
    /* NFS4ERR_NOTSUPP and NFS3ERR_NOTSUPP */
-   for (i = 0; i < 2; i++)
+   for (i = 0; i < 4; i++)
    {
-      fake_nfs_no_links = i ? 10004 : 0;
+      fake_nfs_no_links = (i & 1) ? 10004 : 0;
+      fake_nfs_no_put   = i & 2;
       test_download();
       test_upload();
       test_delete();
@@ -1075,6 +1129,7 @@ int main(void)
       test_versions();
       test_own_upload_file();
       test_links();
+      test_put();
    }
 
    remove(note);

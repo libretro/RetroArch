@@ -105,6 +105,27 @@ int64_t rnfs_seek(struct rnfs_ctx *c, struct rnfs_file *f, int64_t off, int when
 int64_t rnfs_tell(const struct rnfs_file *f);
 int rnfs_ftruncate(struct rnfs_ctx *c, struct rnfs_file *f, uint64_t size);
 int rnfs_close(struct rnfs_ctx *c, struct rnfs_file *f);
+/* And says what the file is then, for no request more: 0, or 1 when it is
+ * closed and the server did not say. */
+int rnfs_close_stat(struct rnfs_ctx *c, struct rnfs_file *f,
+      struct rnfs_stat *st);
+/**
+ * rnfs_put_begin:
+ * @path    : the file, made or replaced
+ * @len     : its size, up to RNFS_PUT_MAX
+ *
+ * Writes a whole file with one request, over NFSv4.1 and later. Returns
+ * where its content is to go, @len octets of the request itself, for the
+ * caller to fill before rnfs_put_end() sends it: nothing else may be asked
+ * of @c between the two. It may be left at that, too. NULL when the file
+ * is too large for it, or the server or its version does not do this.
+ *
+ * rnfs_put_end() returns 0 with @st what the file is then; 1 when it is to
+ * be written with rnfs_open() and the others; or -1.
+ **/
+#define RNFS_PUT_MAX (64 * 1024)
+uint8_t *rnfs_put_begin(struct rnfs_ctx *c, const char *path, size_t len);
+int rnfs_put_end(struct rnfs_ctx *c, struct rnfs_stat *st);
 
 int rnfs_stat(struct rnfs_ctx *c, const char *path, struct rnfs_stat *st);
 int rnfs_unlink(struct rnfs_ctx *c, const char *path);

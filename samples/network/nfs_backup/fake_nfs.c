@@ -12,6 +12,7 @@
 
 fake_nfs_t fake_nfs;
 uint32_t   fake_nfs_no_links;
+int        fake_nfs_no_put;
 
 struct rnfs_ctx
 {
@@ -241,7 +242,8 @@ int64_t rnfs_read(struct rnfs_ctx *c, struct rnfs_file *f, void *buf, size_t len
    left = f->pos < f->node->size ? (size_t)(f->node->size - f->pos) : 0;
    if (len > left)
       len = left;
-   memcpy(buf, f->node->data + f->pos, len);
+   if (len)
+      memcpy(buf, f->node->data + f->pos, len);
    f->pos += len;
    fake_answer(c, 0);
    return (int64_t)len;
@@ -273,6 +275,67 @@ int rnfs_close(struct rnfs_ctx *c, struct rnfs_file *f)
    return failed ? -1 : fake_answer(c, 0);
 }
 
+static void fake_stat(struct rnfs_stat *st, const fake_node_t *n)
+{
+   st->size       = n->size;
+   st->mtime      = n->mtime / 1000000000u;
+   st->mtime_nsec = (uint32_t)(n->mtime % 1000000000u);
+   st->is_dir     = n->dir;
+}
+
+int rnfs_close_stat(struct rnfs_ctx *c, struct rnfs_file *f, struct rnfs_stat *st)
+{
+   fake_node_t *n = f->node;
+   if (rnfs_close(c, f) != 0)
+      return -1;
+   memset(st, 0xff, sizeof(*st));
+   if (fake_nfs_no_put)
+      return 1;
+   fake_stat(st, n);
+   return 0;
+}
+
+static struct
+{
+   uint8_t data[64];
+   char    path[PATH_MAX_LENGTH + 64];
+   size_t  len;
+} fake_putting;
+
+uint8_t *rnfs_put_begin(struct rnfs_ctx *c, const char *path, size_t len)
+{
+   (void)c;
+   if (fake_nfs_no_put || len > sizeof(fake_putting.data)
+         || strlen(path) >= sizeof(fake_putting.path))
+      return NULL;
+   strcpy(fake_putting.path, path);
+   fake_putting.len = len;
+   return fake_putting.data;
+}
+
+int rnfs_put_end(struct rnfs_ctx *c, struct rnfs_stat *st)
+{
+   int               says = fake_nfs.put_says;
+   struct rnfs_file *f;
+   fake_nfs.puts++;
+   fake_nfs.put_says = 0;
+   if (says)
+   {
+      c->status = 0;
+      return says;
+   }
+   if (!(f = rnfs_open(c, fake_putting.path, RNFS_O_WRONLY | RNFS_O_CREAT | RNFS_O_TRUNC)))
+      return -1;
+   if (fake_putting.len && rnfs_write(c, f, fake_putting.data, fake_putting.len) < 0)
+   {
+      uint32_t status = c->status;
+      free(f);
+      c->status = status;
+      return -1;
+   }
+   return rnfs_close_stat(c, f, st);
+}
+
 int rnfs_stat(struct rnfs_ctx *c, const char *path, struct rnfs_stat *st)
 {
    fake_node_t *n;
@@ -285,10 +348,7 @@ int rnfs_stat(struct rnfs_ctx *c, const char *path, struct rnfs_stat *st)
    }
    if (!(n = fake_nfs_find(path)))
       return fake_answer(c, RNFS_STATUS_NOENT);
-   st->size   = n->size;
-   st->mtime  = n->mtime / 1000000000u;
-   st->mtime_nsec = (uint32_t)(n->mtime % 1000000000u);
-   st->is_dir = n->dir;
+   fake_stat(st, n);
    return fake_answer(c, 0);
 }
 

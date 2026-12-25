@@ -509,13 +509,41 @@ static bool nfs_read(const char *path, const char *file,
    return true;
 }
 
-/* *@opened says whether the file could be made */
+/* Writes @local to a new remote file at @path, and has what it is then in
+ * @sent. A small one goes in one request, read into it from the disk,
+ * where the server takes that; others through @buf. *@opened says whether
+ * the file could be made. */
 static bool nfs_write_file(struct rnfs_ctx *ctx, uint8_t *buf, size_t len,
-      const char *path, RFILE *local, MD5_CTX *md5, bool *opened)
+      const char *path, RFILE *local, MD5_CTX *md5, struct rnfs_stat *sent,
+      bool *opened)
 {
    struct rnfs_file *remote;
+   uint8_t          *to;
+   int64_t           size  = filestream_get_size(local);
    int64_t           count = 0;
+   int               rc;
    bool              ok    = true;
+
+   *opened = true;
+   MD5_Init(md5);
+   if (filestream_seek(local, 0, RETRO_VFS_SEEK_POSITION_START) != 0)
+      return false;
+   if (     size >= 0 && size <= RNFS_PUT_MAX
+         && (to = rnfs_put_begin(ctx, path, (size_t)size)))
+   {
+      if (filestream_read(local, to, size) != size)
+         return false;
+      MD5_Update(md5, to, (unsigned long)size);
+      if ((rc = rnfs_put_end(ctx, sent)) == 0)
+         return true;
+      *opened = false;
+      if (rc < 0)
+         return false;
+      /* not this server: as the large ones */
+      MD5_Init(md5);
+      if (filestream_seek(local, 0, RETRO_VFS_SEEK_POSITION_START) != 0)
+         return false;
+   }
 
    if (!(remote = rnfs_open(ctx, path,
                RNFS_O_WRONLY | RNFS_O_CREAT | RNFS_O_TRUNC)))
@@ -524,9 +552,6 @@ static bool nfs_write_file(struct rnfs_ctx *ctx, uint8_t *buf, size_t len,
       return false;
    }
    *opened = true;
-   MD5_Init(md5);
-   if (filestream_seek(local, 0, RETRO_VFS_SEEK_POSITION_START) != 0)
-      ok = false;
    while (ok && (count = filestream_read(local, buf, len)) > 0)
    {
       int64_t offset = 0;
@@ -545,9 +570,9 @@ static bool nfs_write_file(struct rnfs_ctx *ctx, uint8_t *buf, size_t len,
    }
    if (count < 0)
       ok = false;
-   if (rnfs_close(ctx, remote) != 0)
+   if ((rc = rnfs_close_stat(ctx, remote, sent)) < 0)
       ok = false;
-   return ok;
+   return ok && (rc == 0 || rnfs_stat(ctx, path, sent) == 0);
 }
 
 /* The upload is written to a file beside <path> and renamed over it,
@@ -597,12 +622,14 @@ static bool nfs_update(const char *path, RFILE *rfile,
    }
    cloud_sync_tmp_note(&s->upload, nfs_set.note, s->tmp);
 
-   ok = nfs_write_file(ctx, s->io, sizeof(s->io), s->tmp, rfile, &md5, &opened);
+   ok = nfs_write_file(ctx, s->io, sizeof(s->io), s->tmp, rfile, &md5,
+         &sent, &opened);
    /* Its directory is there more often than not, and is not asked for
     * before */
    if (!ok && !opened && rnfs_get_status(ctx) == RNFS_STATUS_NOENT)
       ok = nfs_sync_parent_dir(ctx, s->remote, s->dir, sizeof(s->dir))
-         && nfs_write_file(ctx, s->io, sizeof(s->io), s->tmp, rfile, &md5, &opened);
+         && nfs_write_file(ctx, s->io, sizeof(s->io), s->tmp, rfile, &md5,
+         &sent, &opened);
    if (!ok)
    {
       RARCH_ERR(NFSPFX "Write '%s' failed: %s\n",
@@ -611,8 +638,7 @@ static bool nfs_update(const char *path, RFILE *rfile,
    }
 
    /* As it will be once renamed */
-   if (     rnfs_stat(ctx, s->tmp, &sent) != 0
-         || sent.size != (uint64_t)filestream_tell(rfile))
+   if (sent.size != (uint64_t)filestream_tell(rfile))
    {
       RARCH_ERR(NFSPFX "'%s' is not as it was written\n", s->tmp);
       goto fail;

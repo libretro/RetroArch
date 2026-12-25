@@ -54,6 +54,8 @@ typedef struct
    int         close_drops;  /* a file closed lost its last byte */
    unsigned    files;
    int         wrote_linked; /* a file was written that has another name */
+   unsigned    puts;         /* files written in one request */
+   int         put_says;     /* what the next one says instead */
    const char *race_to;      /* a file put here as a link to it is asked */
    const char *gap_of;       /* a look at this file after every change... */
    int         gaps;         /* ... that found none */
@@ -65,6 +67,8 @@ extern fake_nfs_t fake_nfs;
 /* What the server says to a link, or 0 to make it. Not of the export: a
  * reset leaves it. */
 extern uint32_t fake_nfs_no_links;
+/* Nor takes a file in one request, or says at its close what it is */
+extern int fake_nfs_no_put;
 
 void         fake_nfs_reset(void);
 void         fake_nfs_fail(int op, unsigned nth, uint32_t status);
