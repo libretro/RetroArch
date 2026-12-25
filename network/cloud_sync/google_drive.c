@@ -138,7 +138,7 @@ typedef struct
    size_t listed_count;
 } gdrive_state_t;
 
-typedef struct
+typedef struct gdrive_cb_state
 {
    char path[PATH_MAX_LENGTH];
    char file[PATH_MAX_LENGTH];
@@ -148,6 +148,10 @@ typedef struct
    void *user_data;
    RFILE *rfile;
    cloud_sync_version_t *version;
+   /* What to do with the file once it is seen to be the one meant, and
+    * where to start over (gdrive_check()) */
+   void (*act)(struct gdrive_cb_state *cb_st);
+   void (*redo)(struct gdrive_cb_state *cb_st);
    /* Of a download, as it comes */
    MD5_CTX md5;
    bool retried;
@@ -528,6 +532,31 @@ static bool gdrive_json_int(const char *json_data, size_t json_len,
 
    rjson_free(json);
    return false;
+}
+
+/* Whether @key is true, at the top level of a JSON object. */
+static bool gdrive_json_true(const char *json_data, size_t json_len,
+      const char *key)
+{
+   enum rjson_type type;
+   rjson_t *json;
+   bool matched = false;
+   bool ret     = false;
+
+   if (!json_data || !json_len
+         || !(json = rjson_open_buffer(json_data, json_len)))
+      return false;
+   while (!ret && (type = rjson_next(json)) != RJSON_DONE && type != RJSON_ERROR)
+   {
+      if (rjson_get_context_depth(json) != 1)
+         continue;
+      if (type == RJSON_STRING && (rjson_get_context_count(json) & 1))
+         matched = string_is_equal(rjson_get_string(json, NULL), key);
+      else if (type == RJSON_TRUE)
+         ret     = matched;
+   }
+   rjson_free(json);
+   return ret;
 }
 
 /*
@@ -1688,6 +1717,16 @@ static bool gdrive_sync_end(cloud_sync_complete_handler_t cb,
 
 /* ========== Read ========== */
 
+/* @md5 as the version of the file, "" for none there, or NULL when it is
+ * not known */
+static void gdrive_version_set(cloud_sync_version_t *v, const char *md5)
+{
+   if (!v)
+      return;
+   v->known = md5 != NULL;
+   strlcpy(v->etag, md5 ? md5 : "", sizeof(v->etag));
+}
+
 static void gdrive_do_read(gdrive_cb_state_t *cb_st);
 
 /* What a download writes, hashed as it is written: the caller would read
@@ -1761,6 +1800,7 @@ static void gdrive_read_download_cb(retro_task_t *task, void *task_data,
       unsigned char digest[16];
       MD5_Final(digest, &cb_st->md5);
       cloud_sync_md5_hex(cb_st->version->md5, digest);
+      gdrive_version_set(cb_st->version, cb_st->version->md5);
    }
 
    cb_st->cb(cb_st->user_data, cb_st->path, success, file);
@@ -1820,6 +1860,7 @@ static void gdrive_read_search_cb(retro_task_t *task, void *task_data,
    if (!cb_st->file_id[0])
    {
       /* File doesn't exist on server - that's OK */
+      gdrive_version_set(cb_st->version, "");
       gdrive_cb_state_finish(cb_st, true);
       return;
    }
@@ -1829,6 +1870,7 @@ static void gdrive_read_search_cb(retro_task_t *task, void *task_data,
          && string_is_equal(cb_st->version->have, md5))
    {
       cb_st->version->same = true;
+      gdrive_version_set(cb_st->version, md5);
       gdrive_cb_state_finish(cb_st, true);
       return;
    }
@@ -1875,6 +1917,117 @@ static bool gdrive_read(const char *path, const char *file,
    return true;
 }
 
+/* ========== Versions ========== */
+
+/* Drive has no request that replaces or removes a file only if it is the
+ * one it is thought to be. A file's version is its MD5, and that is looked
+ * at as late as can be: another device is left only the time between two
+ * requests, not that of a whole sync. */
+
+static GDRIVE_NOINLINE void gdrive_create_file(gdrive_cb_state_t *cb_st);
+
+/* The file there is another than the one meant */
+static void gdrive_refuse(gdrive_cb_state_t *cb_st)
+{
+   RARCH_LOG(GDPFX "%s is not the one the manifest has.\n", cb_st->path);
+   gdrive_version_set(cb_st->version, NULL);
+   cb_st->version->refused = true;
+   gdrive_cb_state_finish(cb_st, false);
+}
+
+/* Whether a file whose MD5 is @md5 is one that has nothing in it: what an
+ * upload that got no further than creating the file leaves, and as good
+ * as none. */
+static bool gdrive_md5_is_empty(const char *md5)
+{
+   return !*md5 || string_is_equal(md5, "d41d8cd98f00b204e9800998ecf8427e");
+}
+
+static void gdrive_check_cb(retro_task_t *task, void *task_data,
+      void *user_data, const char *err)
+{
+   gdrive_cb_state_t    *cb_st = (gdrive_cb_state_t *)user_data;
+   http_transfer_data_t *data  = (http_transfer_data_t *)task_data;
+   const char           *etag  = cb_st->version->etag;
+   bool                  gone  = data && data->status == 404;
+   char                  md5[33];
+
+   if (data && data->status == 401 && !cb_st->retried)
+   {
+      cb_st->retried = true;
+      gdrive_refresh_then_retry(cb_st->redo, cb_st);
+      return;
+   }
+   md5[0] = '\0';
+   if (data && data->status >= 200 && data->status < 300)
+   {
+      /* Only a read has a use for file, and it is not checked */
+      if (!gdrive_json_string(data->data, data->len,
+               "name", cb_st->file, sizeof(cb_st->file)))
+      {
+         RARCH_WARN(GDPFX "No name in the answer for %s\n", cb_st->path);
+         gdrive_cb_state_finish(cb_st, false);
+         return;
+      }
+      /* Kept aside or thrown away, and the search did not know yet */
+      gone = !string_is_equal(cb_st->file, path_basename(cb_st->path))
+          || gdrive_json_true(data->data, data->len, "trashed");
+      gdrive_json_string(data->data, data->len, "md5Checksum", md5, sizeof(md5));
+   }
+   else if (!gone)
+   {
+      if (data)
+         gdrive_log_http_failure(cb_st->path, data);
+      gdrive_cb_state_finish(cb_st, false);
+      return;
+   }
+
+   if (gone)
+   {
+      if (!cb_st->rfile)
+         gdrive_cb_state_finish(cb_st, true);
+      else if (*etag)
+         gdrive_refuse(cb_st);
+      else
+         gdrive_create_file(cb_st);
+   }
+   else if (*etag ? string_is_equal(etag, md5) : gdrive_md5_is_empty(md5))
+      cb_st->act(cb_st);
+   else
+      gdrive_refuse(cb_st);
+}
+
+/* Goes on to @act with the file a search found, with @md5, if it is the
+ * one the caller means. Asked of the file itself, as a search can be
+ * behind; not when @told, which is when the next answer tells. */
+static GDRIVE_NOINLINE void gdrive_check(gdrive_cb_state_t *cb_st,
+      const char *md5, bool told, gdrive_op_fn_t act, gdrive_op_fn_t redo)
+{
+   char  url[512];
+   char *headers;
+
+   if (     !cb_st->version || !cb_st->version->known
+         || (told && *md5 && string_is_equal(cb_st->version->etag, md5)))
+   {
+      act(cb_st);
+      return;
+   }
+   cb_st->act  = act;
+   cb_st->redo = redo;
+   snprintf(url, sizeof(url),
+         GDRIVE_API_BASE "/files/%s?fields=name,trashed,md5Checksum",
+         cb_st->file_id);
+   headers = gdrive_get_headers(NULL);
+   RARCH_DBG(GDPFX "Check %s\n", cb_st->path);
+   if (!task_push_http_transfer_with_headers(url, true, NULL,
+         headers, gdrive_check_cb, cb_st))
+   {
+      RARCH_WARN(GDPFX "Could not ask for %s\n", cb_st->path);
+      gdrive_cb_state_finish(cb_st, false);
+   }
+   free(headers);
+}
+
 /* ========== Update ========== */
 
 static void gdrive_do_update(gdrive_cb_state_t *cb_st);
@@ -1906,6 +2059,12 @@ static void gdrive_upload_cb(retro_task_t *task, void *task_data,
       gdrive_log_http_failure(cb_st->path, data);
    else if (!data)
       RARCH_WARN(GDPFX "Could not upload %s\n", cb_st->path);
+   else
+   {
+      char md5[33];
+      gdrive_version_set(cb_st->version, gdrive_json_string(data->data,
+               data->len, "md5Checksum", md5, sizeof(md5)) ? md5 : NULL);
+   }
 
    cb_st->cb(cb_st->user_data, cb_st->path, success, cb_st->rfile);
    free(cb_st);
@@ -1945,7 +2104,8 @@ static GDRIVE_NOINLINE void gdrive_do_patch(gdrive_cb_state_t *cb_st)
    }
 
    snprintf(url, sizeof(url),
-         GDRIVE_UPLOAD_BASE "/files/%s?uploadType=media", cb_st->file_id);
+         GDRIVE_UPLOAD_BASE "/files/%s?uploadType=media&fields=id,md5Checksum",
+         cb_st->file_id);
 
    /* net_http_send_request() emits Content-Length itself for PATCH.
     * A zero-length body skips net_http_connection_set_content(),
@@ -2033,6 +2193,7 @@ static void gdrive_backup_copy_cb(retro_task_t *task, void *task_data,
 {
    gdrive_cb_state_t    *cb_st = (gdrive_cb_state_t *)user_data;
    http_transfer_data_t *data  = (http_transfer_data_t *)task_data;
+   char md5[33];
 
    if (!cb_st)
       return;
@@ -2051,6 +2212,16 @@ static void gdrive_backup_copy_cb(retro_task_t *task, void *task_data,
       RARCH_WARN(GDPFX "Not replacing %s: the copy on the server could not be backed up\n",
             cb_st->path);
       gdrive_cb_state_finish(cb_st, false);
+      return;
+   }
+
+   /* The copy is of what the PATCH is to replace */
+   if (     cb_st->version && cb_st->version->known && *cb_st->version->etag
+         && gdrive_json_string(data->data, data->len,
+            "md5Checksum", md5, sizeof(md5))
+         && !string_is_equal(cb_st->version->etag, md5))
+   {
+      gdrive_refuse(cb_st);
       return;
    }
 
@@ -2079,7 +2250,7 @@ static GDRIVE_NOINLINE void gdrive_backup_then_patch(
    snprintf(json + pos, sizeof(json) - pos,
          "\",\"parents\":[\"%s\"]}", cb_st->parent_id);
    snprintf(url, sizeof(url),
-         GDRIVE_API_BASE "/files/%s/copy", cb_st->file_id);
+         GDRIVE_API_BASE "/files/%s/copy?fields=id,md5Checksum", cb_st->file_id);
 
    headers = gdrive_get_headers("Content-Type: application/json\r\n");
 
@@ -2120,11 +2291,21 @@ static GDRIVE_NOINLINE void gdrive_create_file(gdrive_cb_state_t *cb_st)
    free(headers);
 }
 
+/* Replaces the file of file_id */
+static void gdrive_replace(gdrive_cb_state_t *cb_st)
+{
+   if (gdrive_wants_backup(cb_st->path))
+      gdrive_backup_then_patch(cb_st);
+   else
+      gdrive_do_patch(cb_st);
+}
+
 static void gdrive_update_search_cb(retro_task_t *task, void *task_data,
       void *user_data, const char *err)
 {
    gdrive_cb_state_t    *cb_st = (gdrive_cb_state_t *)user_data;
    http_transfer_data_t *data  = (http_transfer_data_t *)task_data;
+   char md5[33];
 
    if (!data || data->status < 200 || data->status >= 300)
    {
@@ -2140,23 +2321,27 @@ static void gdrive_update_search_cb(retro_task_t *task, void *task_data,
    }
 
    if (!gdrive_extract_first_id(data->data, data->len,
-         cb_st->file_id, sizeof(cb_st->file_id), NULL))
+         cb_st->file_id, sizeof(cb_st->file_id), md5))
    {
       RARCH_WARN(GDPFX "No list of files in the answer for %s\n", cb_st->path);
       gdrive_cb_state_finish(cb_st, false);
       return;
    }
 
-   if (!cb_st->file_id[0])
-      gdrive_create_file(cb_st);
-   else if (gdrive_wants_backup(cb_st->path))
-      gdrive_backup_then_patch(cb_st);
+   if (cb_st->file_id[0])
+      gdrive_check(cb_st, md5, gdrive_wants_backup(cb_st->path),
+            gdrive_replace, gdrive_do_update);
+   /* Removed since: not to be brought back over that */
+   else if (cb_st->version && cb_st->version->known && *cb_st->version->etag)
+      gdrive_refuse(cb_st);
    else
-      gdrive_do_patch(cb_st);
+      gdrive_create_file(cb_st);
 }
 
 static void gdrive_do_update_impl(gdrive_cb_state_t *cb_st)
 {
+   /* Not to be read as it was listed from here on */
+   gdrive_listed_take(cb_st);
    cb_st->file_id[0] = '\0';
    if (!gdrive_search_file(path_basename(cb_st->path),
          cb_st->parent_id, gdrive_update_search_cb, cb_st))
@@ -2181,6 +2366,7 @@ static bool gdrive_update(const char *path, RFILE *rfile,
    cb_st->cb        = cb;
    cb_st->user_data = user_data;
    cb_st->rfile     = rfile;
+   cb_st->version   = version;
    strlcpy(cb_st->path, path, sizeof(cb_st->path));
    gdrive_do_update(cb_st);
    return true;
@@ -2220,43 +2406,13 @@ static void gdrive_delete_action_cb(retro_task_t *task, void *task_data,
    free(cb_st);
 }
 
-static void gdrive_delete_search_cb(retro_task_t *task, void *task_data,
-      void *user_data, const char *err)
+/* Removes the file of file_id, or keeps it aside */
+static GDRIVE_NOINLINE void gdrive_remove(gdrive_cb_state_t *cb_st)
 {
-   gdrive_cb_state_t    *cb_st = (gdrive_cb_state_t *)user_data;
-   http_transfer_data_t *data  = (http_transfer_data_t *)task_data;
    char url[512];
    char *headers;
-   settings_t *settings;
+   settings_t *settings = config_get_ptr();
 
-   if (!data || data->status < 200 || data->status >= 300)
-   {
-      if (data && data->status == 401 && !cb_st->retried)
-      {
-         cb_st->retried = true;
-         gdrive_refresh_then_retry(gdrive_do_delete, cb_st);
-         return;
-      }
-      gdrive_log_http_failure(cb_st->path, data);
-      gdrive_cb_state_finish(cb_st, false);
-      return;
-   }
-
-   if (!gdrive_extract_first_id(data->data, data->len,
-         cb_st->file_id, sizeof(cb_st->file_id), NULL))
-   {
-      RARCH_WARN(GDPFX "No list of files in the answer for %s\n", cb_st->path);
-      gdrive_cb_state_finish(cb_st, false);
-      return;
-   }
-
-   if (!cb_st->file_id[0])
-   {
-      gdrive_cb_state_finish(cb_st, true);
-      return;
-   }
-
-   settings = config_get_ptr();
    snprintf(url, sizeof(url),
          GDRIVE_API_BASE "/files/%s", cb_st->file_id);
 
@@ -2307,6 +2463,43 @@ static void gdrive_delete_search_cb(retro_task_t *task, void *task_data,
    free(headers);
 }
 
+static void gdrive_delete_search_cb(retro_task_t *task, void *task_data,
+      void *user_data, const char *err)
+{
+   gdrive_cb_state_t    *cb_st = (gdrive_cb_state_t *)user_data;
+   http_transfer_data_t *data  = (http_transfer_data_t *)task_data;
+   char md5[33];
+
+   if (!data || data->status < 200 || data->status >= 300)
+   {
+      if (data && data->status == 401 && !cb_st->retried)
+      {
+         cb_st->retried = true;
+         gdrive_refresh_then_retry(gdrive_do_delete, cb_st);
+         return;
+      }
+      gdrive_log_http_failure(cb_st->path, data);
+      gdrive_cb_state_finish(cb_st, false);
+      return;
+   }
+
+   if (!gdrive_extract_first_id(data->data, data->len,
+         cb_st->file_id, sizeof(cb_st->file_id), md5))
+   {
+      RARCH_WARN(GDPFX "No list of files in the answer for %s\n", cb_st->path);
+      gdrive_cb_state_finish(cb_st, false);
+      return;
+   }
+
+   if (!cb_st->file_id[0])
+   {
+      gdrive_cb_state_finish(cb_st, true);
+      return;
+   }
+
+   gdrive_check(cb_st, md5, false, gdrive_remove, gdrive_do_delete);
+}
+
 static void gdrive_do_delete_impl(gdrive_cb_state_t *cb_st)
 {
    /* Not to be read as it was listed from here on */
@@ -2334,6 +2527,9 @@ static bool gdrive_delete(const char *path,
       return false;
    cb_st->cb        = cb;
    cb_st->user_data = user_data;
+   /* Without a version there is nothing to hold it to */
+   if (version && version->known && *version->etag)
+      cb_st->version = version;
    strlcpy(cb_st->path, path, sizeof(cb_st->path));
    gdrive_do_delete(cb_st);
    return true;
@@ -2592,7 +2788,9 @@ static bool gdrive_list_write(gdrive_list_state_t *st, RFILE *out)
             continue;
          if (     filestream_write(out, dir, (int64_t)dir_len) != (int64_t)dir_len
                || filestream_write(out, e->name, (int64_t)_len) != (int64_t)_len
-               || (*e->md5 && (   filestream_write(out, "\t\t", 2) != 2
+               || (*e->md5 && (   filestream_write(out, "\t", 1) != 1
+                               || filestream_write(out, e->md5, 32) != 32
+                               || filestream_write(out, "\t", 1) != 1
                                || filestream_write(out, e->md5, 32) != 32))
                || filestream_write(out, "\n", 1) != 1)
             return false;
@@ -2741,7 +2939,7 @@ cloud_sync_driver_t cloud_sync_google_drive = {
    gdrive_update,
    gdrive_delete,
    "google_drive",
-   CLOUD_SYNC_DRIVER_FLG_HASHES,
+   CLOUD_SYNC_DRIVER_FLG_VERSIONS | CLOUD_SYNC_DRIVER_FLG_HASHES,
    NULL,
    gdrive_list
 };

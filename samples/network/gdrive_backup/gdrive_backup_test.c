@@ -197,7 +197,7 @@ static void test_copy_then_patch(const char *tmp)
    CHECK(copy < 0 || patch < 0 || copy < patch, "the copy must come before the PATCH");
    if (copy >= 0)
    {
-      CHECK(!strcmp(run.req[copy].url, GDRIVE_API_BASE "/files/FILE1/copy"),
+      CHECK(!strcmp(run.req[copy].url, GDRIVE_API_BASE "/files/FILE1/copy?fields=id,md5Checksum"),
             "the copy must be made from the file being replaced, got %s",
             run.req[copy].url);
       CHECK(copy_body_ok(run.req[copy].body),
@@ -464,6 +464,8 @@ static void test_read_hashes(const char *tmp)
       }
       CHECK(run.calls == 1 && gets == (c[k].again ? 2u : 1u),
             "read %u: %u reports after %u downloads", i, run.calls, gets);
+      CHECK(v.known == (*v.md5 != 0) && !strcmp(v.etag, v.md5),
+            "read %u: and that is its version, %d \"%s\"", i, v.known, v.etag);
       CHECK(!strcmp(v.md5, told ? c[k].want : ""),
             "read %u (\"%s\", %d): MD5 \"%s\", wanted \"%s\"",
             i, c[k].plan, c[k].status, v.md5, c[k].want);
@@ -605,9 +607,9 @@ static void test_list(const char *tmp)
          && !stub_pending.overlapped, "and that is all");
    CHECK(!strcmp(listed,
             "saves\n"
-            "saves/UP.srm\nsaves/long.srm\nsaves/manifest.server\t\t" M1 "\nsaves/nested.srm\n"
-            "saves/short.srm\nsaves/twice.srm\t\t" M1 "\nsaves/two.srm\n"
-            "saves/sub dir/it's a \"#1\" \xc3\xa9.srm\t\t" M1 "\n"),
+            "saves/UP.srm\nsaves/long.srm\nsaves/manifest.server\t" M1 "\t" M1 "\nsaves/nested.srm\n"
+            "saves/short.srm\nsaves/twice.srm\t" M1 "\t" M1 "\nsaves/two.srm\n"
+            "saves/sub dir/it's a \"#1\" \xc3\xa9.srm\t" M1 "\t" M1 "\n"),
          "the sync's files, with an MD5 where it can be told: got \"%s\"", listed);
 
    /* The folders are known now: a read goes straight to the one listed */
@@ -664,6 +666,18 @@ static void test_list(const char *tmp)
    READ("saves/UP.srm");
    CHECK(SEARCHED("UP.srm"), "and so does a read after it, got %s", stub_pending.url);
    answer(200, "{\"files\":[]}");
+   /* Replaced: as much */
+   {
+      RFILE *rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ,
+            RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      gdrive_update("saves/nested.srm", rfile, NULL, on_done, &run);
+      answer(500, "");
+      if (rfile)
+         filestream_close(rfile);
+   }
+   READ("saves/nested.srm");
+   CHECK(SEARCHED("nested.srm"), "and one after an upload, got %s", stub_pending.url);
+   answer(200, "{\"files\":[]}");
    /* Not kept past the sync */
    gdrive_sync_end(on_list, &run);
    strlcpy(gdrive_st.folder_id, "ROOT", sizeof(gdrive_st.folder_id));
@@ -706,7 +720,7 @@ static void test_list(const char *tmp)
    list_start(&run, tmp);
    answer(200, "{\"files\":[" D("A", "a", "ROOT") "," D("A", "b", "A") ","
          F("1", "x", "A", M1) "]}");
-   CHECK(run.calls == 1 && run.success && !strcmp(listed, "a/x\t\t" M1 "\na/b/x\t\t" M1 "\n"),
+   CHECK(run.calls == 1 && run.success && !strcmp(listed, "a/x\t" M1 "\t" M1 "\na/b/x\t" M1 "\t" M1 "\n"),
          "a folder in itself: got \"%s\"", listed);
 
    /* Nothing there is an empty list, and no file */
@@ -1292,6 +1306,158 @@ static void test_shared_search_fails(void)
    }
 }
 
+/* A file is replaced, or removed, only as its caller last saw it. Which
+ * that is Drive tells by the MD5 a search, the file itself or the copy
+ * kept of it is answered with, and a version is that. */
+static void test_version_condition(const char *tmp)
+{
+#define M1 "0123456789abcdef0123456789abcdef"
+#define M2 "ffffffffffffffffffffffffffffffff"
+#define M0 "d41d8cd98f00b204e9800998ecf8427e"
+#define FOUND(m) "{\"files\":[{\"id\":\"FILE1\",\"md5Checksum\":\"" m "\"}]}"
+#define NONE "{\"files\":[]}"
+#define META(n, t, m) "{\"name\":\"" n "\",\"trashed\":" t ",\"md5Checksum\":\"" m "\"}"
+#define IDM(m) "{\"id\":\"FILE1\",\"md5Checksum\":\"" m "\"}"
+   enum { UP, KEEP, DEL, ASIDE };  /* uploads over, and with a copy kept */
+   enum { OK, FAIL, REFUSED };
+   /* What is asked, by letter, and answered, status first: S the search,
+    * M the file, C its copy, N a new file, P the upload, D a delete, R a
+    * rename, T a new token. */
+   static const struct { int op; const char *etag; int ret; const char *left;
+      const char *asked; const char *said[8]; } c[] = {
+      /* the one meant */
+      { UP,   M1, OK, M2, "SMP",  { "200" FOUND(M1), "200" META("a.srm", "false", M1), "200" IDM(M2) } },
+      { KEEP, M1, OK, M2, "SCP",  { "200" FOUND(M1), "200" IDM(M1), "200" IDM(M2) } },
+      { DEL,  M1, OK, NULL, "SMD", { "200" FOUND(M1), "200" META("a.srm", "false", M1), "204" } },
+      { ASIDE, M1, OK, NULL, "SMR", { "200" FOUND(M1), "200" META("a.srm", "false", M1), "200{}" } },
+      /* a search that is behind: it is the one after all */
+      { KEEP, M1, OK, M2, "SMCP", { "200" FOUND(M2), "200" META("a.srm", "false", M1), "200" IDM(M1), "200" IDM(M2) } },
+      /* and is not */
+      { UP,   M1, REFUSED, "", "SM", { "200" FOUND(M1), "200" META("a.srm", "false", M2) } },
+      { KEEP, M1, REFUSED, "", "SC", { "200" FOUND(M1), "200" IDM(M2) } },
+      { DEL,  M1, REFUSED, "", "SM", { "200" FOUND(M1), "200" META("a.srm", "false", M2) } },
+      { ASIDE, M1, REFUSED, "", "SM", { "200" FOUND(M1), "200" META("a.srm", "false", M2) } },
+      /* another's */
+      { KEEP, M1, REFUSED, "", "SM", { "200" FOUND(M2), "200" META("a.srm", "false", M2) } },
+      /* removed: not brought back, and as removed as asked */
+      { UP,   M1, REFUSED, "", "S",  { "200" NONE } },
+      { UP,   M1, REFUSED, "", "SM", { "200" FOUND(M1), "404{}" } },
+      { UP,   M1, REFUSED, "", "SM", { "200" FOUND(M1), "200" META("a.srm", "true", M1) } },
+      { UP,   M1, REFUSED, "", "SM", { "200" FOUND(M1), "200" META("a.srm-261225-000000", "false", M1) } },
+      { DEL,  M1, OK, NULL, "S",  { "200" NONE } },
+      { DEL,  M1, OK, NULL, "SM", { "200" FOUND(M1), "404{}" } },
+      { ASIDE, M1, OK, NULL, "SM", { "200" FOUND(M1), "200" META("a.srm-261225-000000", "false", M1) } },
+      /* there was none, and is none, or one with nothing in it yet */
+      { UP,   "", OK, M2, "SNP",  { "200" NONE, "200{\"id\":\"FILE1\"}", "200" IDM(M2) } },
+      { UP,   "", OK, M2, "SMNP", { "200" FOUND(M1), "200" META("other", "false", M1), "200{\"id\":\"FILE1\"}", "200" IDM(M2) } },
+      { UP,   "", OK, M2, "SMP",  { "200" FOUND(M0), "200" META("a.srm", "false", M0), "200" IDM(M2) } },
+      { KEEP, "", OK, M2, "SMCP", { "200" FOUND(M0), "200{\"name\":\"a.srm\"}", "200" IDM(M0), "200" IDM(M2) } },
+      { UP,   "", REFUSED, "", "SM", { "200" FOUND(M0), "200" META("a.srm", "false", M1) } },
+      { KEEP, "", REFUSED, "", "SM", { "200" FOUND(M1), "200" META("a.srm", "false", M1) } },
+      /* not known: whatever is there */
+      { UP,   NULL, OK, M2, "SP",  { "200" FOUND(M1), "200" IDM(M2) } },
+      { KEEP, NULL, OK, "", "SCP", { "200" FOUND(M1), "200" IDM(M1), "200{}" } },
+      { DEL,  NULL, OK, NULL, "SD", { "200" FOUND(M1), "204" } },
+      { DEL,  "",   OK, NULL, "SD", { "200" FOUND(M1), "204" } },
+      /* no answer is no leave */
+      { UP,   M1, FAIL, NULL, "SM", { "200" FOUND(M1), "500" } },
+      { DEL,  M1, FAIL, NULL, "SM", { "200" FOUND(M1), "200{}" } },
+      { UP,   M1, FAIL, NULL, "SMTSM", { "200" FOUND(M1), "401{}", "200{\"access_token\":\"t\"}", "200" FOUND(M1), "401{}" } },
+      { UP,   M1, OK, M2, "SMTSMP", { "200" FOUND(M1), "401{}", "200{\"access_token\":\"t\"}", "200" FOUND(M1), "200" META("a.srm", "false", M1), "200" IDM(M2) } },
+      { DEL,  M1, OK, NULL, "SMTSMD", { "200" FOUND(M1), "401{}", "200{\"access_token\":\"t\"}", "200" FOUND(M1), "200" META("a.srm", "false", M1), "204" } }
+   };
+   unsigned i, told;
+
+   CHECK((cloud_sync_google_drive.flags & CLOUD_SYNC_DRIVER_FLG_VERSIONS) != 0,
+         "the driver says it keeps versions");
+   for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+      /* without a place for a version, as with one not known */
+      for (told = c[i].etag ? 1 : 0; told < 2; told++)
+      {
+         cloud_sync_version_t v;
+         run_t                run;
+         char                 asked[16];
+         unsigned             n  = 0;
+         bool                 up = c[i].op == UP || c[i].op == KEEP;
+         RFILE               *rfile = up ? filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ,
+               RETRO_VFS_FILE_ACCESS_HINT_NONE) : NULL;
+
+         memset(&run, 0, sizeof(run));
+         memset(&v, 0, sizeof(v));
+         v.known = c[i].etag != NULL;
+         /* one not known is not gone by, whatever is left there */
+         strlcpy(v.etag, c[i].etag ? c[i].etag : M2, sizeof(v.etag));
+         config_get_ptr()->bools.cloud_sync_destructive = c[i].op == UP || c[i].op == DEL;
+         stub_has_pending = false;
+         if (up)
+            gdrive_update("a.srm", rfile, told ? &v : NULL, on_done, &run);
+         else
+            gdrive_delete("a.srm", told ? &v : NULL, on_done, &run);
+         while (stub_has_pending && n < 8 && c[i].said[n])
+         {
+            char body[512];
+            const char *u  = stub_pending.url;
+            const char *m  = stub_pending.method;
+            asked[n] = strstr(u, "/token") ? 'T' : strstr(u, "?q=") ? 'S'
+               : !strcmp(u, GDRIVE_API_BASE "/files/FILE1/copy?fields=id,md5Checksum") ? 'C'
+               : !strcmp(u, GDRIVE_UPLOAD_BASE "/files/FILE1?uploadType=media&fields=id,md5Checksum") ? 'P'
+               : !strcmp(u, GDRIVE_API_BASE "/files") ? 'N'
+               : !strcmp(u, GDRIVE_API_BASE "/files/FILE1?fields=name,trashed,md5Checksum") ? 'M'
+               : strcmp(u, GDRIVE_API_BASE "/files/FILE1") ? '?'
+               : !strcmp(m, "DELETE") ? 'D' : !strcmp(m, "PATCH") ? 'R' : '?';
+            strlcpy(body, c[i].said[n] + 3, sizeof(body));
+            answer((c[i].said[n][0] - '0') * 100 + atoi(c[i].said[n] + 1), body);
+            n++;
+         }
+         asked[n] = '\0';
+         CHECK(!stub_has_pending && !strcmp(asked, c[i].asked),
+               "case %u: asked %s, wanted %s", i, asked, c[i].asked);
+         CHECK(run.calls == 1 && run.success == (c[i].ret == OK)
+               && v.refused == (c[i].ret == REFUSED),
+               "case %u: %u reports, success %d, refused %d", i, run.calls, run.success, v.refused);
+         if (told && c[i].left)
+            CHECK(!strcmp(v.etag, c[i].left) && v.known == (*c[i].left != 0),
+                  "case %u: left %d \"%s\"", i, v.known, v.etag);
+         if (rfile)
+            filestream_close(rfile);
+      }
+   config_get_ptr()->bools.cloud_sync_destructive = false;
+
+#define TRASHED(s) gdrive_json_true(s, strlen(s), "trashed")
+   CHECK(TRASHED("{\"name\":\"trashed\",\"trashed\":true}"), "in the trash");
+   CHECK(   !TRASHED("{\"name\":\"trashed\",\"starred\":true,\"trashed\":false}")
+         && !TRASHED("{\"trashed\":false,\"starred\":true}")
+         && !TRASHED("{\"trashed\":{\"by\":true},\"name\":\"a\"}")
+         && !TRASHED("{\"me\":{\"trashed\":true}}")
+         && !TRASHED("{}") && !TRASHED(""), "not in the trash");
+#undef TRASHED
+
+   /* A read leaves what it read */
+   {
+      static const char *said[] = { NONE, FOUND(M1), "500" };
+      for (i = 0; i < 3; i++)
+      {
+         cloud_sync_version_t v;
+         run_t                run;
+         memset(&run, 0, sizeof(run));
+         memset(&v, 0, sizeof(v));
+         strlcpy(v.have, M1, sizeof(v.have));
+         stub_has_pending = false;
+         gdrive_read("a.srm", tmp, &v, on_read, &run);
+         answer(i == 2 ? 500 : 200, said[i]);
+         CHECK(run.calls == 1 && v.known == (i < 2) && !strcmp(v.etag, i == 1 ? M1 : ""),
+               "read %u: %d \"%s\"", i, v.known, v.etag);
+      }
+   }
+#undef M1
+#undef M2
+#undef M0
+#undef FOUND
+#undef NONE
+#undef META
+#undef IDM
+}
+
 /* The token running out during the look for a folder, or the create of one
  * or of a file, is no failure: a new one is asked for, once. */
 static void test_folder_token_refresh(const char *tmp)
@@ -1870,6 +2036,7 @@ int main(void)
    test_existing_folder_resolution();
    test_shared_search_fails();
    test_folder_token_refresh(tmp);
+   test_version_condition(tmp);
    test_distinct_pending_keys();
    test_nested_folder_waiters();
    test_overlong_folder_segment();
