@@ -164,6 +164,47 @@ static const struct pad_control pad_lynx[] = {
    { "a", "button_a/25252aff/ffb444ff/4", 120, -39, 90, 90 }
 };
 
+static const struct pad_control pad_2600_center[] = {
+   { "select", "label_SELECT", -170, 0, 100, 43 },
+   { "start", "label_RESET", 170, 0, 100, 43 },
+   { "menu_toggle", "menu_hamburger", 0, 0, 39, 39 },
+   { "l3", "label_TV_UP", -250, -760, 103, 43 },
+   { "r3", "label_TV_DOWN", -250, -664, 103, 43 },
+   { "l", "label_LEFT_UP", -11, -760, 115, 43 },
+   { "r", "label_LEFT_DOWN", -11, -664, 115, 43 },
+   { "l2", "label_RIGHT_UP", 250, -760, 128, 43 },
+   { "r2", "label_RIGHT_DOWN", 250, -664, 128, 43 }
+};
+
+static const struct pad_control pad_2600[] = {
+   { "b", "label_FIRE/bf321cff/ffffffff/4", 174, -123, 142, 82 },
+   { "y", "label_BOOST", 350, 50, 105, 54 },
+   { "a", "label_TRIG", 118, 50, 92, 54 }
+};
+
+static const struct pad_control pad_7800_center[] = {
+   { "select", "label_SELECT", -235, 0, 105, 48 },
+   { "start", "label_PAUSE", 0, 0, 100, 48 },
+   { "x", "label_RESET", 226, 0, 100, 48 },
+   { "menu_toggle", "menu_hamburger", 0, -755, 49, 49 }
+};
+
+static const struct pad_control pad_7800[] = {
+   { "b", "button_1/a62032ff/ffffffff/4", 338, 0, 97, 97 },
+   { "a", "button_2/a62032ff/ffffffff/4", 120, 0, 97, 97 }
+};
+
+static const struct pad_control pad_menu[] = {
+   { "menu_toggle", "menu_hamburger", 0, 0, 39, 39 }
+};
+
+static const struct pad_control pad_vectrex[] = {
+   { "a", "button_i", 509, 119, 72, 72 },
+   { "b", "button_ii", 388, 13, 72, 72 },
+   { "x", "button_iii", 240, -38, 72, 72 },
+   { "y", "button_iv", 88, -38, 72, 72 }
+};
+
 #define PAD_DUAL_EXTRAS \
    { "l", "button_l1", -280, -300, 75, 58 }, \
    { "r", "button_r1", 280, -300, 75, 58 }, \
@@ -299,7 +340,10 @@ const struct overlay_builtin_pad overlay_builtin_pads[] = {
    BUILTIN_PAD("psp", "PSP", "PSP", pad_center, pad_psp, 1),
    BUILTIN_PAD("gamecube", "GameCube", "GameCube", pad_start, pad_gc, 2),
    BUILTIN_PAD("ds", "Nintendo DS / DSi", "Nintendo-DS", pad_center, pad_ds, 0),
-   BUILTIN_PAD("3ds", "Nintendo 3DS", "Nintendo-3DS", pad_center, pad_3ds, 2)
+   BUILTIN_PAD("3ds", "Nintendo 3DS", "Nintendo-3DS", pad_center, pad_3ds, 2),
+   BUILTIN_PAD("2600", "Atari 2600", "Atari-2600", pad_2600_center, pad_2600, 0),
+   BUILTIN_PAD("7800", "Atari 7800", "Atari-7800", pad_7800_center, pad_7800, 0),
+   BUILTIN_PAD("vectrex", "Vectrex", "Vectrex", pad_menu, pad_vectrex, 0)
 };
 #undef BUILTIN_PAD
 
@@ -355,7 +399,10 @@ static const struct pad_system pad_systems[] = {
    { "Nintendo - Nintendo DSi", "builtin:ds", "dsi" },
    { "Nintendo - Nintendo DSi Decrypted", "builtin:ds", "" },
    { "Nintendo - Nintendo DSi (Digital)", "builtin:ds", "" },
-   { "Nintendo - Nintendo 3DS", "builtin:3ds", "3ds|cci|cxi" }
+   { "Nintendo - Nintendo 3DS", "builtin:3ds", "3ds|cci|cxi" },
+   { "Atari - 2600", "builtin:2600", "a26" },
+   { "Atari - 7800", "builtin:7800", "a78" },
+   { "GCE - Vectrex", "builtin:vectrex", "vec" }
 };
 
 static const struct pad_system *pad_system_find(const char *name, size_t len)
@@ -460,12 +507,13 @@ config_file_t *overlay_builtin_load(const char *path)
          else if (i >= directions)
          {
             x += width / 2;
-            y = height - 94;
+            y = height - 94 + c->y;
          }
          snprintf(key, sizeof(key), "overlay%u_desc%u", page, i);
          snprintf(value, sizeof(value), "%s,%.6f,%.6f,%s,%.6f,%.6f",
                c->bind, x / width, y / height,
-               i < directions || c->w >= 2 * c->h ? "rect" : "radial",
+               i < directions || c->w >= 2 * c->h || (c->shape && !strncmp(c->shape, "label_", 6))
+                  ? "rect" : "radial",
                c->w / width, c->h / height);
          config_set_string(conf, key, value);
          if (c->shape)

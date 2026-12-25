@@ -969,6 +969,26 @@ bool overlay_editor_test(const char *dir)
          REQUIRE(overlay_editor_count() == 5 + overlay_builtin_pads[pad].center_count +
                overlay_builtin_pads[pad].face_count +
                2 * overlay_builtin_pads[pad].sticks);
+         if (!strcmp(overlay_builtin_pads[pad].path, "builtin:2600"))
+         {
+            static const char *const binds[] = {"l3", "r3", "l", "r", "l2", "r2", "b", "y", "a"};
+            unsigned k;
+            for (k = 0; k < ARRAY_SIZE(binds); k++)
+               REQUIRE(!strcmp(overlay_editor_value(8 + k, OVERLAY_EDIT_BINDING, value, sizeof(value)), binds[k]));
+            REQUIRE(!strcmp(overlay_editor_value(13, OVERLAY_EDIT_SHAPE, value, sizeof(value)), "label_RIGHT_DOWN"));
+         }
+         if (!strcmp(overlay_builtin_pads[pad].path, "builtin:7800"))
+         {
+            REQUIRE(!strcmp(overlay_editor_value(6, OVERLAY_EDIT_BINDING, value, sizeof(value)), "start"));
+            REQUIRE(!strcmp(overlay_editor_value(7, OVERLAY_EDIT_BINDING, value, sizeof(value)), "x"));
+         }
+         if (!strcmp(overlay_builtin_pads[pad].path, "builtin:vectrex"))
+         {
+            static const char *const binds[] = {"a", "b", "x", "y"};
+            unsigned k;
+            for (k = 0; k < ARRAY_SIZE(binds); k++)
+               REQUIRE(!strcmp(overlay_editor_value(6 + k, OVERLAY_EDIT_BINDING, value, sizeof(value)), binds[k]));
+         }
          if (!strcmp(overlay_builtin_pads[pad].path, "builtin:gamecube"))
          {
             static const char *const binds[] = {"a", "b", "x", "y", "l3", "r3", "l2", "r2", "r"};

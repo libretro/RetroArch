@@ -134,7 +134,9 @@ static const char *const primitives[] = {
    "button_c", "button_z", "button_triangle", "button_square",
    "button_cross", "button_circle", "button_1", "button_2", "button_l", "button_r",
    "button_i", "button_ii", "button_c_up", "button_c_down",
-   "button_c_left", "button_c_right", "button_screens"
+   "button_c_left", "button_c_right", "button_screens", "button_iii", "button_iv",
+   "label_SELECT", "label_RESET", "label_PAUSE", "label_TV_UP", "label_TV_DOWN",
+   "label_LEFT_UP", "label_LEFT_DOWN", "label_RIGHT_UP", "label_RIGHT_DOWN", "label_FIRE", "label_BOOST", "label_TRIG"
 };
 
 static bool overlay_art_hex(const char *s, uint32_t *value)
@@ -396,6 +398,13 @@ static void overlay_art_button_mark(const char *kind, uint32_t *pixels,
    static const uint8_t roman_two[] = {
       4, 22,16, 28,16, 28,48, 22,48,
       4, 36,16, 42,16, 42,48, 36,48, 0 };
+   static const uint8_t roman_three[] = {
+      4, 17,16, 23,16, 23,48, 17,48,
+      4, 29,16, 35,16, 35,48, 29,48,
+      4, 41,16, 47,16, 47,48, 41,48, 0 };
+   static const uint8_t roman_four[] = {
+      4, 14,16, 20,16, 20,48, 14,48,
+      7, 24,16, 30,16, 38,39, 46,16, 52,16, 41,48, 35,48, 0 };
    static const uint8_t one[] = {
       11, 21,23, 31,16, 36,16, 36,43, 44,43, 44,48, 21,48, 21,43,
       30,43, 30,23, 24,27, 0 };
@@ -424,6 +433,8 @@ static void overlay_art_button_mark(const char *kind, uint32_t *pixels,
          !strcmp(kind, "button_c_right") ? east :
          !strcmp(kind, "button_i") ? roman_one :
          !strcmp(kind, "button_ii") ? roman_two :
+         !strcmp(kind, "button_iii") ? roman_three :
+         !strcmp(kind, "button_iv") ? roman_four :
          !strcmp(kind, "button_1") ? one :
          !strcmp(kind, "button_2") ? two :
          !strcmp(kind, "button_l") ? left :
@@ -448,6 +459,51 @@ static void overlay_art_button_mark(const char *kind, uint32_t *pixels,
                prev[0] * 64, prev[1] * 64, p[0] * 64, p[1] * 64);
          prev = p;
       }
+   }
+}
+
+/* Fixed console legends. Each column encodes seven rows, top bit first.
+ * Mark the vertical edges straight into the button's ink coverage layer. */
+static void overlay_art_legend(const char *text, uint32_t *pixels,
+      unsigned width, unsigned height)
+{
+   static const char alphabet[] = "ABCEFGHILOPRSTUV^v";
+   static const uint8_t columns[][5] = {
+      {63,72,72,72,63}, {127,73,73,73,54}, {62,65,65,65,34},
+      {127,73,73,73,65}, {127,72,72,72,64}, {62,65,73,73,46},
+      {127,8,8,8,127}, {0,65,127,65,0}, {127,1,1,1,1}, {62,65,65,65,62},
+      {127,72,72,72,48}, {127,72,76,74,49}, {49,73,73,73,70},
+      {64,64,127,64,64}, {126,1,1,1,126}, {120,6,1,6,120},
+      {16,32,127,32,16}, {4,2,127,2,4}
+   };
+   const char *suffix = strchr(text, '_');
+   int cells = (int)(suffix ? suffix - text + 1 : strlen(text)) * 6 - 1;
+   int step = cells > 20 ? 3200 / cells : 154;
+   int x = (4096 - cells * step) / 2;
+   for (; *text; text++, x += 6 * step)
+   {
+      const char *letter = strchr(alphabet, text == suffix ?
+            (text[1] == 'U' ? '^' : 'v') : *text);
+      unsigned row, col;
+      if (!letter)
+         continue;
+      for (row = 0; row < 7; row++)
+      {
+         bool inside = false;
+         for (col = 0; col <= 5; col++)
+         {
+            bool set = col < 5 && (columns[letter - alphabet][col] & (64 >> row));
+            if (inside != set)
+            {
+               int x0 = x + col * step;
+               int y0 = 998 + row * 300;
+               overlay_art_edge(pixels, width, height, 16, 4, x0, y0, x0, y0 + 300);
+               inside = set;
+            }
+         }
+      }
+      if (text == suffix)
+         break;
    }
 }
 
@@ -580,15 +636,18 @@ static bool overlay_art_render(struct texture_image *image, const char *name,
    }
    else
    {
+      bool legend = !strncmp(style.kind, "label_", 6);
       int flat = !strcmp(style.kind, "square") ? 240
-         : (!strcmp(style.kind, "rounded-rect") ||
+         : (legend || !strcmp(style.kind, "rounded-rect") ||
             !strcmp(style.kind, "button_l") || !strcmp(style.kind, "button_r") ? 175 : 0);
       int inner = 240 - (int)((style.width * 512 + 50) / 100);
       /* The outer box paints ink. The inner box toggles ink off and
        * fill on. Transparent primitives have always stored zero RGB. */
       overlay_art_box(image->pixels, width, height, 240 * 16, flat * 16, 0x10000u);
       overlay_art_box(image->pixels, width, height, inner * 16, flat * 16, 0x10001u);
-      if (!strncmp(style.kind, "button_", 7))
+      if (legend)
+         overlay_art_legend(style.kind + 6, image->pixels, width, height);
+      else if (!strncmp(style.kind, "button_", 7))
          overlay_art_button_mark(style.kind, image->pixels, width, height);
       if (!(style.fill & 255))
          style.fill = 0;

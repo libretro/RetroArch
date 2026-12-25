@@ -1088,6 +1088,9 @@ static void lane_preferred_gamepad(void)
       { "Nintendo - GameCube.lpl", "Nintendo - GameCube|Nintendo - Wii", "rvz", "builtin:gamecube" },
       { NULL, "Nintendo - Nintendo DS|Nintendo - Nintendo DS (Download Play)|Nintendo - Nintendo DSi|Nintendo - Nintendo DSi Decrypted|Nintendo - Nintendo DSi (Digital)", "zip", "builtin:ds" },
       { NULL, "Nintendo - Nintendo 3DS", "3ds", "builtin:3ds" },
+      { "Atari - 2600.lpl", NULL, "bin", "builtin:2600" },
+      { NULL, "Atari - 7800", "a78", "builtin:7800" },
+      { NULL, "GCE - Vectrex", "vec", "builtin:vectrex" },
       { NULL, NULL, NULL, OVERLAY_V2_BUILTIN_PATH }
    };
    unsigned i;
@@ -1208,7 +1211,7 @@ int main(void)
    CHECK(loaded_overlays == 12 && loaded_descs == 304 && !images_loaded,
          "built-in controls incomplete or required external images");
    {
-      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20, 36, 32, 30, 32, 40, 30, 40};
+      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20, 36, 32, 30, 32, 40, 30, 40, 34, 22, 20};
       unsigned pad;
       for (pad = 1; pad < ARRAY_SIZE(overlay_builtin_pads); pad++)
       {
