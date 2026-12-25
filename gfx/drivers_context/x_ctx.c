@@ -301,6 +301,77 @@ static const gfx_ctx_window_driver_t gfx_ctx_x_windows = {
 };
 #endif
 
+#if defined(HAVE_OPENGL) || defined(HAVE_OPENGL1) || defined(HAVE_OPENGL_CORE)
+/* The contexts of a video that went while the core wanted its own kept
+ * (VIDEO_FLAG_CACHE_CONTEXT), for the next one, and what they were made
+ * for: they are only good for a video that asks for the same. */
+static struct
+{
+   Display *dpy;
+   GLXContext ctx;
+   GLXContext hw_ctx;
+   enum gfx_ctx_api api;
+   unsigned major;
+   unsigned minor;
+   int fbc_id;
+   int ctx_attribs[16];
+   bool ctx_attribs_used;
+   bool core_es;
+   bool debug;
+} x_kept;
+
+static int gfx_ctx_x_fbc_id(gfx_ctx_x_data_t *x)
+{
+   int id = 0;
+   glXGetFBConfigAttrib(g_x11_dpy, x->fbc, GLX_FBCONFIG_ID, &id);
+   return id;
+}
+
+static void gfx_ctx_x_keep_contexts(gfx_ctx_x_data_t *x)
+{
+   x_kept.dpy              = g_x11_dpy;
+   x_kept.ctx              = x->ctx;
+   x_kept.hw_ctx           = x->hw_ctx;
+   x_kept.api              = x_api;
+   x_kept.major            = g_major;
+   x_kept.minor            = g_minor;
+   x_kept.fbc_id           = gfx_ctx_x_fbc_id(x);
+   x_kept.ctx_attribs_used = x->ctx_attribs_used;
+   x_kept.core_es          = x->core_es;
+   x_kept.debug            = x->debug;
+   memcpy(x_kept.ctx_attribs, x->ctx_attribs, sizeof(x_kept.ctx_attribs));
+}
+
+/* Hands them on, or lets go of them */
+static void gfx_ctx_x_take_contexts(gfx_ctx_x_data_t *x)
+{
+   if (!x_kept.ctx)
+      return;
+   if (     x_kept.dpy     == g_x11_dpy
+         && x_kept.api     == x_api
+         && x_kept.major   == g_major
+         && x_kept.minor   == g_minor
+         && x_kept.core_es == x->core_es
+         && x_kept.debug   == x->debug
+         && x_kept.fbc_id  == gfx_ctx_x_fbc_id(x)
+         && (x_kept.hw_ctx != NULL) == x->use_hw_ctx)
+   {
+      x->ctx              = x_kept.ctx;
+      x->hw_ctx           = x_kept.hw_ctx;
+      x->ctx_attribs_used = x_kept.ctx_attribs_used;
+      memcpy(x->ctx_attribs, x_kept.ctx_attribs, sizeof(x->ctx_attribs));
+   }
+   else if (x_kept.dpy == g_x11_dpy)
+   {
+      if (x_kept.hw_ctx)
+         glXDestroyContext(g_x11_dpy, x_kept.hw_ctx);
+      glXDestroyContext(g_x11_dpy, x_kept.ctx);
+   }
+   x_kept.ctx    = NULL;
+   x_kept.hw_ctx = NULL;
+}
+#endif
+
 static void gfx_ctx_x_destroy_resources(gfx_ctx_x_data_t *x)
 {
 #if defined(HAVE_VIDEO_WINDOWS) && (defined(HAVE_OPENGL) || defined(HAVE_OPENGL1) || defined(HAVE_OPENGL_CORE))
@@ -326,16 +397,16 @@ static void gfx_ctx_x_destroy_resources(gfx_ctx_x_data_t *x)
                glXMakeContextCurrent(g_x11_dpy, None, None, NULL);
 
                video_st_flags = (uint32_t)retro_atomic_load_relaxed_int(&video_st->flags);
-               if (!(video_st_flags & VIDEO_FLAG_CACHE_CONTEXT))
+               if (video_st_flags & VIDEO_FLAG_CACHE_CONTEXT)
+                  gfx_ctx_x_keep_contexts(x);
+               else
                {
                   if (x->hw_ctx)
                      glXDestroyContext(g_x11_dpy, x->hw_ctx);
-                  if (x->ctx)
-                     glXDestroyContext(g_x11_dpy, x->ctx);
-
-                  x->ctx    = NULL;
-                  x->hw_ctx = NULL;
+                  glXDestroyContext(g_x11_dpy, x->ctx);
                }
+               x->ctx    = NULL;
+               x->hw_ctx = NULL;
             }
 
             if (g_x11_win)
@@ -869,6 +940,7 @@ static bool gfx_ctx_x_set_video_mode(void *data,
       case GFX_CTX_OPENGL_API:
       case GFX_CTX_OPENGL_ES_API:
 #if defined(HAVE_OPENGL) || defined(HAVE_OPENGL1) || defined(HAVE_OPENGL_CORE)
+         gfx_ctx_x_take_contexts(x);
          if (!x->ctx)
          {
             if (x->core_es || x->debug)
