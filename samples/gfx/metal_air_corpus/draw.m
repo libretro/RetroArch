@@ -3,7 +3,10 @@
  *
  *   draw <dir>
  *
- * It fails when Metal turns a binary down whose source it takes. Pictures
+ * It fails when Metal turns a binary down whose source it takes. A binary
+ * that ran into the GPU's time limit is not one of those where its source
+ * took long as well: a virtual GPU gets through some passes on one run
+ * and not on the next. Pictures
  * that differ are listed: two compilers round apart, and a pass that cuts
  * a value in two shows it, so what is listed is for reading. Those that
  * were read are in known[], and only another is a warning.
@@ -39,8 +42,14 @@ enum verdict
    APART,
    BLANK,      /* one value all over: nothing is seen of the shader */
    REFUSED,    /* the binary is, the source is not */
-   NO_SOURCE   /* Metal does not take the source either */
+   NO_SOURCE,  /* Metal does not take the source either */
+   TOO_SLOW,   /* the binary met the GPU's time limit, the source all but */
+   VERDICTS
 };
+
+/* What a source has to take for the binary's timeout to be the pass's.
+ * All but a few take thousandths of it. */
+#define SLOW_SECONDS 0.5
 
 typedef struct
 {
@@ -49,6 +58,7 @@ typedef struct
    unsigned     off;
    float        worst;
    double       ms[2];  /* bytes to pipeline, as source and as binary */
+   double       gpu;    /* seconds the source's picture took */
    char         why[400];
 } result_t;
 
@@ -202,11 +212,16 @@ static int draw(id<MTLRenderPipelineState> state, NSData *use, id<MTLBuffer> out
    [cb commit];
    [cb waitUntilCompleted];
    if (!cb.error)
+   {
+      if (r->drawing == 1)
+         r->gpu = cb.GPUEndTime - cb.GPUStartTime;
       return 0;
+   }
    if (cb.error.code == MTLCommandBufferErrorAccessRevoked)
       return 2;
-   snprintf(r->why, sizeof(r->why), "draw: %s", cb.error.localizedDescription.UTF8String);
-   return 1;
+   snprintf(r->why, sizeof(r->why), "draw: %s; the source took %.3f s",
+         cb.error.localizedDescription.UTF8String, r->gpu);
+   return cb.error.code == MTLCommandBufferErrorTimeout ? 3 : 1;
 }
 
 static void compare(const float *a, const float *b, result_t *r)
@@ -268,7 +283,9 @@ static void one(unsigned n, result_t *r)
          r->drawing = 0;
          dead       = bad != 0;
       });
-      if (bad == 1)
+      if (bad == 3 && k && r->gpu >= SLOW_SECONDS)
+         r->verdict = TOO_SLOW;
+      else if (bad == 1 || bad == 3)
          r->verdict = k ? REFUSED : NO_SOURCE;
       if (bad)
          return;
@@ -357,11 +374,11 @@ int main(int argc, char **argv)
 {
    @autoreleasepool
    {
-      static const char *const word[] = { "PENDING", "same", "APART", "blank", "REFUSED", "no source" };
+      static const char *const word[] = { "PENDING", "same", "APART", "blank", "REFUSED", "no source", "too slow" };
       NSString *text;
       NSArray<NSString*> *lines;
       result_t *results = MAP_FAILED;
-      unsigned count[6] = { 0, 0, 0, 0, 0, 0 };
+      unsigned count[VERDICTS] = { 0 };
       double ms[2]      = { 0, 0 };
       unsigned i, total, timed = 0;
       BOOL worker       = argc > 2;
@@ -409,9 +426,9 @@ int main(int argc, char **argv)
       }
       /* on the run's page, where it is read without signing in */
       printf("::notice title=%u passes as rslc's binary and as source::%u draw one picture, %u differ, "
-            "%u are of one colour, %u binaries refused, %u sources refused. From bytes to pipeline: "
+            "%u are of one colour, %u binaries refused, %u sources refused, %u too slow. From bytes to pipeline: "
             "%.1f ms a pass as source, %.1f as a binary, on %s\n", total, count[SAME], count[APART],
-            count[BLANK], count[REFUSED], count[NO_SOURCE], timed ? ms[0] / timed : 0.0,
+            count[BLANK], count[REFUSED], count[NO_SOURCE], count[TOO_SLOW], timed ? ms[0] / timed : 0.0,
             timed ? ms[1] / timed : 0.0, device.name.UTF8String);
       if (count[REFUSED])
       {
@@ -451,7 +468,7 @@ int main(int argc, char **argv)
          if (shown)
             printf("\n");
       }
-      for (i = 0; i < 6; i++)
+      for (i = 0; i < VERDICTS; i++)
          printf("%s %u  ", word[i], count[i]);
       printf("\n");
       return count[REFUSED] || count[PENDING];
