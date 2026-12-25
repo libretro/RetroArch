@@ -599,6 +599,12 @@ struct screenshot_result
  * task_data is a struct screenshot_result, and error is set if it could
  * not be. Without @use_thread that is before this returns, with no task
  * and no image. Set @want_image only for callbacks that need the PNG. */
+#ifdef HAVE_SCREENSHOTS
+/* Main thread, before the video driver is freed: sees the screenshots
+ * through whose frames are made of the driver's device */
+void task_screenshot_let_go_of_driver(void);
+#endif
+
 bool take_screenshot_notify(
       const char *screenshot_dir,
       const char *path, bool silence,

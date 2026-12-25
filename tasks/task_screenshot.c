@@ -88,6 +88,11 @@ enum screenshot_task_flags
 static retro_atomic_int_t screenshot_file_claim =
    RETRO_ATOMIC_INT_INITIALIZER(0);
 
+/* Frames being read back that the video driver cannot go without
+ * (holds_driver). Up on the main thread, down on the task's. */
+static retro_atomic_int_t screenshot_holds_driver =
+   RETRO_ATOMIC_INT_INITIALIZER(0);
+
 typedef struct screenshot_task_state screenshot_task_state_t;
 
 struct screenshot_task_state
@@ -324,6 +329,16 @@ static bool screenshot_encode_begin(screenshot_task_state_t *state)
 }
 #endif
 
+static void screenshot_readback_release(screenshot_task_state_t *state)
+{
+   if (!state->readback.handle)
+      return;
+   state->readback.release(state->readback.handle);
+   state->readback.handle = NULL;
+   if (state->readback.holds_driver)
+      retro_atomic_fetch_sub_int(&screenshot_holds_driver, 1);
+}
+
 /* On the task's thread: the frame the GPU was asked for, encoded right
  * out of the driver's memory. */
 static void screenshot_readback_land(screenshot_task_state_t *state)
@@ -345,8 +360,7 @@ static void screenshot_readback_land(screenshot_task_state_t *state)
          state->frame  = (const uint8_t*)state->userbuf + (height - 1) * pitch;
          state->pitch  = -(int)pitch;
       }
-      state->readback.release(state->readback.handle);
-      state->readback.handle = NULL;
+      screenshot_readback_release(state);
       return;
    }
    if ((rows = (const uint8_t*)state->readback.wait(
@@ -510,11 +524,11 @@ task_finished:
    if (state && state->userbuf)
       free(state->userbuf);
 
+   /* its rows were @frame */
    if (state && state->readback.handle)
    {
-      state->readback.release(state->readback.handle);
-      state->readback.handle = NULL;
-      state->frame           = NULL;
+      state->frame = NULL;
+      screenshot_readback_release(state);
    }
 
    if (state && !task->callback)
@@ -546,6 +560,30 @@ static void screenshots_release_held(void)
    screenshots_held[--screenshots_held_count] = NULL;
    ((screenshot_task_state_t*)task->state)->flags |= SS_TASK_FLAG_CLAIM;
    task_queue_push(task);
+}
+
+static bool screenshot_task_finder(retro_task_t *task, void *user_data)
+{
+   (void)user_data;
+   return task->handler == task_screenshot_handler;
+}
+
+/* One of them is on its way: not once the queue was emptied under it */
+static bool screenshot_driver_held(void *data)
+{
+   task_finder_data_t find;
+   (void)data;
+   if (!retro_atomic_load_acquire_int(&screenshot_holds_driver))
+      return false;
+   find.func     = screenshot_task_finder;
+   find.userdata = NULL;
+   return task_queue_find(&find);
+}
+
+void task_screenshot_let_go_of_driver(void)
+{
+   if (retro_atomic_load_acquire_int(&screenshot_holds_driver))
+      task_queue_wait(screenshot_driver_held, NULL);
 }
 
 static void task_screenshot_callback(retro_task_t *task,
@@ -1032,6 +1070,8 @@ static bool take_screenshot_viewport(
       if (video_st->poke->read_viewport_begin(video_st->data, &readback,
                native_hdr))
       {
+         if (readback.holds_driver)
+            retro_atomic_fetch_add_int(&screenshot_holds_driver, 1);
          if (screenshot_dump(screenshot_dir,
                   name_base,
                   NULL, readback.dims, 0, false, NULL, &readback,
@@ -1040,6 +1080,8 @@ static bool take_screenshot_viewport(
                   want_image, cb, user_data))
             return true;
          readback.release(readback.handle);
+         if (readback.holds_driver)
+            retro_atomic_fetch_sub_int(&screenshot_holds_driver, 1);
          return false;
       }
    }

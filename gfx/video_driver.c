@@ -5515,6 +5515,10 @@ void video_driver_free_internal(void)
          video_driver_shader_deferred_cancel("The video driver went away.");
    }
 
+#ifdef HAVE_SCREENSHOTS
+   task_screenshot_let_go_of_driver();
+#endif
+
 #if defined(HAVE_VIDEO_WINDOWS) && defined(HAVE_GFX_WIDGETS)
    /* Its texture is this driver's */
    gfx_surface_free(video_driver_windows_logo);

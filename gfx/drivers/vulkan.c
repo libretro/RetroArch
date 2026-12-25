@@ -23903,6 +23903,9 @@ static bool vulkan_set_frame_format(void *data, bool rgb32,
 static bool vulkan_record_read(void *data, uint8_t *buffer, bool bgrx,
       bool *bottom_up);
 
+static bool vulkan_read_viewport_begin(void *data, video_readback_t *rb,
+      bool hdr);
+
 static const video_poke_interface_t vulkan_poke_interface = {
    vulkan_get_flags,
    vulkan_load_texture,
@@ -23991,7 +23994,8 @@ static const video_poke_interface_t vulkan_poke_interface = {
    NULL, /* frame_mem_map */
    vulkan_present_immediate,
    vulkan_hw_context_destroyed,
-   vulkan_get_last_present_frame
+   vulkan_get_last_present_frame,
+   vulkan_read_viewport_begin
 };
 
 static void vulkan_get_poke_interface(void *data,
@@ -24413,6 +24417,238 @@ static bool vulkan_read_viewport_bgrx(void *data, uint8_t *buffer,
 }
 
 #ifdef VULKAN_HDR_SWAPCHAIN
+/* Both encodings are PQ-coded and full range: HDR10 in its BT.2020
+ * primaries, scRGB in Rec.709's. The mastering display is the output as
+ * it is configured. */
+static void vulkan_readback_meta(struct rpng_hdr_metadata *meta,
+      const hdr_readback_light_t *light, unsigned dims, bool scrgb,
+      float max_nits, float min_nits)
+{
+   if (scrgb)
+      hdr_readback_meta_scrgb(meta, light, VIDEO_SCALE_W(dims),
+            VIDEO_SCALE_H(dims));
+   else
+      hdr_readback_meta_hdr10(meta, light, VIDEO_SCALE_W(dims),
+            VIDEO_SCALE_H(dims));
+   meta->max_luminance = max_nits;
+   meta->min_luminance = min_nits;
+}
+#endif
+
+/* A screenshot under way (read_viewport_begin): the staging buffer its
+ * frame was copied into, taken from the frame's slot, and a fence of its
+ * own. The slot's is reset and submitted again by the frames that follow,
+ * which nobody may do while another thread waits for it. */
+typedef struct
+{
+   VkDevice device;
+   VkFence fence;
+   struct vk_texture staging;
+   unsigned dims;
+   float max_nits, min_nits;
+   bool rgba;                    /* the bytes are R,G,B,X */
+   bool scrgb;
+} vulkan_screenshot_t;
+
+/* The rows as the GPU wrote them */
+static uint8_t *vulkan_screenshot_map(vulkan_screenshot_t *shot)
+{
+   struct vk_texture *staging = &shot->staging;
+   if (shot->fence != VK_NULL_HANDLE)
+   {
+      if (vkWaitForFences(shot->device, 1, &shot->fence, VK_TRUE,
+               UINT64_MAX) != VK_SUCCESS)
+         return NULL;
+   }
+   if (     !staging->mapped
+         && vkMapMemory(shot->device, staging->memory, staging->offset,
+               VK_WHOLE_SIZE, 0, &staging->mapped) != VK_SUCCESS)
+   {
+      staging->mapped = NULL;
+      return NULL;
+   }
+   if (staging->flags & VK_TEX_FLAG_NEED_MANUAL_CACHE_MANAGEMENT)
+   {
+      VkMappedMemoryRange range;
+      range.sType  = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+      range.pNext  = NULL;
+      range.memory = staging->memory;
+      range.offset = 0;
+      range.size   = VK_WHOLE_SIZE;
+      vkInvalidateMappedMemoryRanges(shot->device, 1, &range);
+   }
+   return (uint8_t*)staging->mapped;
+}
+
+static const void *vulkan_screenshot_wait(void *handle, size_t *pitch)
+{
+   vulkan_screenshot_t *shot = (vulkan_screenshot_t*)handle;
+   uint8_t *rows             = vulkan_screenshot_map(shot);
+   if (rows && shot->rgba)
+   {
+      /* In place: the buffer is the screenshot's */
+      conv_argb8888_abgr8888(rows, rows,
+            (int)VIDEO_SCALE_W(shot->dims), (int)VIDEO_SCALE_H(shot->dims),
+            (int)shot->staging.stride, (int)shot->staging.stride);
+      shot->rgba = false;
+   }
+   *pitch = shot->staging.stride;
+   return rows;
+}
+
+#ifdef VULKAN_HDR_SWAPCHAIN
+static bool vulkan_screenshot_wait_hdr(void *handle, uint16_t *rgb,
+      struct rpng_hdr_metadata *meta)
+{
+   vulkan_screenshot_t *shot  = (vulkan_screenshot_t*)handle;
+   hdr_readback_light_t light = {0};
+   const uint8_t *src         = vulkan_screenshot_map(shot);
+   unsigned width             = VIDEO_SCALE_W(shot->dims);
+   unsigned height            = VIDEO_SCALE_H(shot->dims);
+   bool red_high              =
+      shot->staging.format == VK_FORMAT_A2R10G10B10_UNORM_PACK32;
+   unsigned y;
+
+   if (!src)
+      return false;
+   if (shot->scrgb)
+      hdr_readback_half_rect(rgb, src, shot->staging.stride, width, height,
+            false, &light);
+   else
+      for (y = 0; y < height; y++)
+         hdr_readback_row_pq10(rgb + (size_t)y * width * 3,
+               (const uint32_t*)(src + (size_t)y * shot->staging.stride),
+               width, red_high, &light);
+   vulkan_readback_meta(meta, &light, shot->dims, shot->scrgb,
+         shot->max_nits, shot->min_nits);
+   return true;
+}
+#endif
+
+static void vulkan_screenshot_release(void *handle)
+{
+   vulkan_screenshot_t *shot = (vulkan_screenshot_t*)handle;
+   if (shot->fence != VK_NULL_HANDLE)
+   {
+      /* Not waited for: the GPU may be writing yet */
+      vkWaitForFences(shot->device, 1, &shot->fence, VK_TRUE, UINT64_MAX);
+      vkDestroyFence(shot->device, shot->fence, NULL);
+   }
+   vulkan_destroy_texture(shot->device, &shot->staging);
+   free(shot);
+}
+
+static bool vulkan_read_viewport_begin(void *data, video_readback_t *rb,
+      bool hdr)
+{
+   vk_t *vk = (vk_t*)data;
+   VkFormat format;
+   VkFenceCreateInfo fence_info;
+   VkResult res;
+   struct vk_texture *staging;
+   vulkan_screenshot_t *shot;
+   bool scrgb = false;
+
+   if (!vk)
+      return false;
+
+   format = vk->context->swapchain_format;
+#ifdef VULKAN_HDR_SWAPCHAIN
+   if (vk->context->flags & VK_CTX_FLAG_HDR_ENABLE)
+   {
+      scrgb = (vk->context->flags & VK_CTX_FLAG_HDR_SCRGB) != 0;
+      hdr   = hdr && (scrgb || vulkan_is_hdr10_format(format));
+      /* as the frame's tonemap leaves it */
+      if (!hdr)
+         format = VK_FORMAT_B8G8R8A8_UNORM;
+   }
+   else
+#endif
+      hdr = false;
+   if (     !hdr
+         && format != VK_FORMAT_B8G8R8A8_UNORM
+         && format != VK_FORMAT_R8G8B8A8_UNORM
+         && format != VK_FORMAT_A8B8G8R8_UNORM_PACK32)
+      return false;
+   if (!(shot = (vulkan_screenshot_t*)calloc(1, sizeof(*shot))))
+      return false;
+
+   /* The frame copies into the slot it is drawn in, and moves on */
+   staging    = &vk->readback.staging[vk->context->current_frame_index];
+   vk->flags |= VK_FLAG_READBACK_PENDING;
+#ifdef VULKAN_HDR_SWAPCHAIN
+   if (hdr)
+      vk->flags |= VK_FLAG_READBACK_HDR;
+#endif
+
+   video_driver_cached_frame();
+
+#ifdef VULKAN_HDR_SWAPCHAIN
+   vk->flags &= ~VK_FLAG_READBACK_HDR;
+#endif
+   /* No frame was drawn, or none that could be read */
+   if ((vk->flags & VK_FLAG_READBACK_PENDING) || !staging->memory)
+   {
+      vk->flags &= ~VK_FLAG_READBACK_PENDING;
+      free(shot);
+      return false;
+   }
+
+   shot->device   = vk->context->device;
+   shot->staging  = *staging;
+   shot->dims     = vk->readback.copied_dims;
+   shot->rgba     = !hdr && format != VK_FORMAT_B8G8R8A8_UNORM;
+   shot->scrgb    = scrgb;
+#ifdef VULKAN_HDR_SWAPCHAIN
+   shot->max_nits = vk->hdr.max_output_nits;
+   shot->min_nits = vk->hdr.min_output_nits;
+#endif
+   memset(staging, 0, sizeof(*staging));
+
+   /* Nothing but a fence, which is reached once all before it is done */
+   fence_info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+   fence_info.pNext = NULL;
+   fence_info.flags = 0;
+   res              = vkCreateFence(shot->device, &fence_info, NULL,
+         &shot->fence);
+   if (res == VK_SUCCESS)
+   {
+#ifdef HAVE_THREADS
+      slock_lock(vk->context->queue_lock);
+#endif
+      res = vkQueueSubmit(vk->context->queue, 0, NULL, shot->fence);
+#ifdef HAVE_THREADS
+      slock_unlock(vk->context->queue_lock);
+#endif
+      if (res != VK_SUCCESS)
+         vkDestroyFence(shot->device, shot->fence, NULL);
+   }
+   if (res != VK_SUCCESS)
+   {
+      shot->fence = VK_NULL_HANDLE;
+      vulkan_wait_own_submissions(vk);
+   }
+
+   rb->handle       = shot;
+   rb->release      = vulkan_screenshot_release;
+   rb->dims         = shot->dims;
+   rb->holds_driver = true;
+   rb->wait         = hdr ? NULL : vulkan_screenshot_wait;
+   rb->wait_hdr     = NULL;
+#ifdef VULKAN_HDR_SWAPCHAIN
+   if (hdr)
+   {
+      hdr_readback_light_t light = {0};
+      rb->wait_hdr = vulkan_screenshot_wait_hdr;
+      /* its table is made here, and not on two threads */
+      if (!scrgb)
+         hdr_readback_row_pq10(NULL, NULL, 0, false, &light);
+   }
+#endif
+   return true;
+}
+
+#ifdef VULKAN_HDR_SWAPCHAIN
 /* HDR screenshot read-back. Copies the HDR backbuffer straight into the
  * read-back staging buffer WITHOUT the hdr_to_sdr tone-map that
  * vulkan_read_viewport applies (VK_FLAG_READBACK_HDR tells the frame path to
@@ -24439,6 +24675,8 @@ static bool vulkan_read_viewport_hdr(void *data, uint16_t *buffer,
    bool is_scrgb;
    unsigned readback_slot;
    unsigned caller_dims;
+   unsigned vp_dims;
+   hdr_readback_light_t light = {0};
 
    if (!vk)
       return false;
@@ -24524,7 +24762,6 @@ static bool vulkan_read_viewport_hdr(void *data, uint16_t *buffer,
       unsigned vp_height = MIN(VIDEO_SCALE_H(vk->vp.dims),
             VIDEO_SCALE_H(vk->video_dims));
       const uint8_t *src = (const uint8_t*)staging->mapped;
-      hdr_readback_light_t light = {0};
       /* The copy keeps the swapchain's order: [29:20] is B in
        * A2B10G10R10, R in A2R10G10B10. */
       bool red_high = staging->format == VK_FORMAT_A2R10G10B10_UNORM_PACK32;
@@ -24542,46 +24779,15 @@ static bool vulkan_read_viewport_hdr(void *data, uint16_t *buffer,
        * this scope) can write the cLLI chunk. */
       vk->hdr.max_cll  = light.max;
       vk->hdr.max_fall = hdr_readback_average(&light, vp_width, vp_height);
+      vp_dims          = VIDEO_SCALE_PACK(vp_width, vp_height);
    }
 
    /* Both encodings are PQ-coded and full range. HDR10 keeps its BT.2100
     * (Rec.2020) primaries; scRGB is Rec.709, so tag primaries=1 and skip any
     * gamut matrix - the stored values are Rec.709, just PQ-coded. */
    if (out_meta)
-   {
-      memset(out_meta, 0, sizeof(*out_meta));
-      out_meta->colour_primaries      = is_scrgb ? 1 : 9;
-      out_meta->transfer_function     = 16; /* SMPTE ST 2084 (PQ) */
-      out_meta->matrix_coefficients   = 0;  /* RGB (must be 0 for PNG)  */
-      out_meta->video_full_range_flag = 1;
-
-      /* cLLI: peak and frame-average light level measured from the pixels
-       * above. The encoder emits the chunk when either is non-zero. */
-      out_meta->max_cll  = vk->hdr.max_cll;
-      out_meta->max_fall = vk->hdr.max_fall;
-
-      /* mDCV: mastering display volume. Chromaticities match the tagged
-       * primaries (D65 white); luminance is the configured HDR output range.
-       * R,G,B order. */
-      out_meta->write_mdcv = 1;
-      if (is_scrgb)
-      {
-         /* Rec.709 primaries. */
-         out_meta->primary_chromaticity[0][0] = 0.640f; out_meta->primary_chromaticity[0][1] = 0.330f;
-         out_meta->primary_chromaticity[1][0] = 0.300f; out_meta->primary_chromaticity[1][1] = 0.600f;
-         out_meta->primary_chromaticity[2][0] = 0.150f; out_meta->primary_chromaticity[2][1] = 0.060f;
-      }
-      else
-      {
-         /* Rec.2020 primaries. */
-         out_meta->primary_chromaticity[0][0] = 0.708f; out_meta->primary_chromaticity[0][1] = 0.292f;
-         out_meta->primary_chromaticity[1][0] = 0.170f; out_meta->primary_chromaticity[1][1] = 0.797f;
-         out_meta->primary_chromaticity[2][0] = 0.131f; out_meta->primary_chromaticity[2][1] = 0.046f;
-      }
-      out_meta->white_point[0] = 0.3127f; out_meta->white_point[1] = 0.3290f; /* D65 */
-      out_meta->max_luminance  = vk->hdr.max_output_nits;
-      out_meta->min_luminance  = vk->hdr.min_output_nits;
-   }
+      vulkan_readback_meta(out_meta, &light, vp_dims, is_scrgb,
+            vk->hdr.max_output_nits, vk->hdr.min_output_nits);
 
    return true;
 }

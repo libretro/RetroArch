@@ -17494,6 +17494,59 @@ static void screenshot_begin_real(bool threaded)
    run_frames(2);
 }
 
+/* The driver goes while screenshots of its frames are being encoded, or
+ * held behind one that is: they are seen through first. */
+static void screenshot_begin_reinit(bool threaded, bool tasks)
+{
+   char path[3][256];
+   unsigned i;
+   struct texture_image image;
+   struct video_viewport vp;
+   const char *mode = tasks ? "threaded tasks" : "unthreaded tasks";
+   set_threaded_via_setting(threaded);
+   run_frames(4);
+   if (tasks)
+      task_queue_set_threaded();
+   else
+      task_queue_unset_threaded();
+   task_queue_check();
+   memset(&vp, 0, sizeof(vp));
+   video_driver_get_viewport_info(&vp);
+   sblane_told = 0;
+   for (i = 0; i < 3; i++)
+   {
+      snprintf(path[i], sizeof(path[i]), "/tmp/harness_shot_%ld_%u.png",
+            (long)getpid(), i);
+      filestream_delete(path[i]);
+      CHECK(take_screenshot_notify(NULL, path[i], false, false, true, true,
+               false, sblane_done, NULL), "screenshot lane: %u refused", i);
+   }
+   set_threaded_via_setting(!threaded);
+   for (i = 0; i < 2000 && sblane_told < 3; i++)
+   {
+      run_frames(1);
+      task_queue_check();
+      retro_sleep(1);
+   }
+   CHECK(sblane_told == 3, "screenshot lane (%s): %u of 3 came through a "
+         "driver's end", mode, sblane_told);
+   for (i = 0; i < 3; i++)
+   {
+      memset(&image, 0, sizeof(image));
+      if (image_texture_load(&image, path[i]))
+      {
+         CHECK(image.width == VIDEO_SCALE_W(vp.dims)
+               && image.height == VIDEO_SCALE_H(vp.dims),
+               "screenshot lane (%s): %ux%u of %ux%u", mode, image.width,
+               image.height, VIDEO_SCALE_W(vp.dims), VIDEO_SCALE_H(vp.dims));
+         image_texture_free(&image);
+      }
+      else
+         CHECK(false, "screenshot lane (%s): %u is no picture", mode, i);
+      filestream_delete(path[i]);
+   }
+}
+
 static void lane_screenshot_begin(void)
 {
    static video_poke_interface_t poke;
@@ -17529,21 +17582,24 @@ static void lane_screenshot_begin(void)
    screenshot_begin_once(true, false);
    screenshot_begin_once(false, true);
    screenshot_begin_once(true, true);
-   if (!saved_tasks)
-   {
-      task_queue_unset_threaded();
-      task_queue_check();
-   }
-   settings->bools.video_gpu_screenshot = saved_gpu;
    video_st->poke           = saved;
 
    if (saved->read_viewport_begin)
    {
       screenshot_begin_real(false);
       screenshot_begin_real(true);
+      screenshot_begin_reinit(false, true);
+      screenshot_begin_reinit(true, true);
+      screenshot_begin_reinit(false, false);
       set_threaded_via_setting(false);
       run_frames(2);
    }
+   if (saved_tasks)
+      task_queue_set_threaded();
+   else
+      task_queue_unset_threaded();
+   task_queue_check();
+   settings->bools.video_gpu_screenshot = saved_gpu;
    if (failures == had)
       fprintf(stderr, "[pass] screenshot lane%s\n", saved->read_viewport_begin
             ? ", the driver's own too" : "");

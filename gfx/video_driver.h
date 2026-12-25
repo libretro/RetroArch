@@ -1221,8 +1221,8 @@ typedef struct video_frame_memory
    retro_atomic_int_t *cache_exposed;
 } video_frame_memory_t;
 
-/* A frame on its way back from the GPU (read_viewport_begin). It holds
- * all it needs: the driver may draw on, or be gone, before it is read. */
+/* A frame on its way back from the GPU (read_viewport_begin). The driver
+ * may draw on before it is read. */
 typedef struct video_readback
 {
    void *handle;
@@ -1237,6 +1237,9 @@ typedef struct video_readback
    /* Any thread, once, whether or not it was waited for */
    void (*release)(void *handle);
    unsigned dims;                /* VIDEO_SCALE_PACK, of what is visible */
+   /* It is made of the driver's device and has to be released before the
+    * driver is freed. Without, it outlives the driver. */
+   bool holds_driver;
 } video_readback_t;
 
 typedef struct video_poke_interface
