@@ -82,6 +82,13 @@ typedef struct menu_string_store_block
    size_t used;
 } menu_string_store_block_t;
 
+/* VC8 rejects passing a pointer to a pointer-to-const to qsort or
+ * free. Keep the index mutable and the borrowed blocks read-only. */
+typedef struct menu_string_store_entry
+{
+   const menu_string_store_block_t *block;
+} menu_string_store_entry_t;
+
 struct menu_string_store
 {
    menu_string_store_block_t *head;
@@ -89,7 +96,7 @@ struct menu_string_store
    /* Cache a source block while borrowing, otherwise a local block used
     * by the row being cleared. Only the list owner updates this hint. */
    const menu_string_store_block_t *block_hint;
-   const menu_string_store_block_t **source_index;
+   menu_string_store_entry_t *source_index;
    size_t source_count;
    uintptr_t source_lo, source_hi;
    char *shared_label;
@@ -312,13 +319,13 @@ static bool menu_rows_borrowed(struct menu_string_store *strings, const char *s)
       while (lo < hi)
       {
          size_t mid = lo + (hi - lo) / 2;
-         block = strings->source_index[mid];
+         block = strings->source_index[mid].block;
          if (p < (uintptr_t)MENU_STRING_STORE_DATA(block))
             hi = mid;
          else
             lo = mid + 1;
       }
-      block = lo ? strings->source_index[lo - 1] : NULL;
+      block = lo ? strings->source_index[lo - 1].block : NULL;
       if (block && p - (uintptr_t)MENU_STRING_STORE_DATA(block) >= block->size)
          block = NULL;
    }
@@ -371,9 +378,9 @@ bool menu_rows_set_strings(menu_rows_t *list, size_t block_size)
 static int menu_string_store_compare_blocks(const void *a, const void *b)
 {
    const menu_string_store_block_t *left =
-         *(const menu_string_store_block_t *const*)a;
+         ((const menu_string_store_entry_t*)a)->block;
    const menu_string_store_block_t *right =
-         *(const menu_string_store_block_t *const*)b;
+         ((const menu_string_store_entry_t*)b)->block;
    uintptr_t x = (uintptr_t)MENU_STRING_STORE_DATA(left);
    uintptr_t y = (uintptr_t)MENU_STRING_STORE_DATA(right);
    return (x > y) - (x < y);
@@ -413,12 +420,12 @@ bool menu_rows_borrow_strings(menu_rows_t *list, struct menu_string_store *sourc
     * larger stores by address; allocation failure keeps the linear path. */
    if (count >= 8 && count <= (size_t)-1 / sizeof(*strings->source_index))
    {
-      strings->source_index = (const menu_string_store_block_t**)
+      strings->source_index = (menu_string_store_entry_t*)
             malloc(count * sizeof(*strings->source_index));
       if (strings->source_index)
       {
          for (block = source->head; block; block = block->next)
-            strings->source_index[i++] = block;
+            strings->source_index[i++].block = block;
          strings->source_count = count;
          qsort(strings->source_index, count, sizeof(*strings->source_index),
                menu_string_store_compare_blocks);

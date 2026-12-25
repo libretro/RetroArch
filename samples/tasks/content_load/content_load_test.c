@@ -2821,12 +2821,17 @@ static void session_menu_press(size_t i, enum menu_action action, bool wait_idle
 
 static void session_menu_press_path(size_t row, const char *path)
 {
-   struct menu_row *item = &session_menu_selection_buf()->list[row];
+   menu_rows_t *list = session_menu_selection_buf();
+   struct menu_row *item = &list->list[row];
    char *replacement = strdup(path);
    CHECK(replacement, "session picker limit: could not replace fixture row path");
    if (!replacement)
       return;
-   free(item->path);
+   /* The picker may borrow its filename from the directory walk.
+    * Only a standalone path (including a previous fixture) is ours. */
+   if (item->path && *item->path && item->path != item->label
+         && !menu_string_store_has(list->strings, item->path))
+      free(item->path);
    item->path = replacement;
    session_menu_press(row, MENU_ACTION_OK, false);
 }
