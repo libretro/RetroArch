@@ -380,6 +380,11 @@ int retro_vfs_stat_smb(const char *path, int64_t *size)
    return RETRO_VFS_STAT_IS_VALID | RETRO_VFS_STAT_IS_DIRECTORY;
 }
 
+int retro_vfs_presence_smb(const char *path)
+{
+   return retro_vfs_stat_smb(path, NULL) ? 1 : -1;
+}
+
 /* What smb_url_check() and smb_url_failure() answer, and how often
  * each was asked. */
 static enum smb_url_result smb_stub_check;

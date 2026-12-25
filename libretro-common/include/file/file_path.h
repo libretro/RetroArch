@@ -26,10 +26,12 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <string.h>
 #include <sys/types.h>
 
 #include <libretro.h>
 #include <retro_common_api.h>
+#include <retro_inline.h>
 
 #include <boolean.h>
 
@@ -777,6 +779,27 @@ bool path_is_character_special(const char *path);
 int path_stat(const char *path);
 
 bool path_is_valid(const char *path);
+
+/**
+ * path_presence:
+ * @path               : path
+ *
+ * As path_is_valid(), for a caller about to take a missing file's
+ * place: path_is_valid() is false for a network share that does not
+ * answer, too.
+ *
+ * @return 1 if @path is there, 0 if it is not, -1 if its share did
+ * not say.
+ */
+int path_presence(const char *path);
+
+/* A path on a share that RetroArch's own client reaches: a file there
+ * that cannot be read may be sound. */
+static INLINE bool path_is_share(const char *path)
+{
+   return path && (   !strncmp(path, "smb://", 6)
+                   || !strncmp(path, "nfs://", 6));
+}
 
 /**
  * path_set_private:

@@ -855,7 +855,8 @@ int retro_vfs_file_error_nfs(libretro_vfs_implementation_file *stream)
    return 0;
 }
 
-int retro_vfs_stat_nfs(const char *path, int64_t *size)
+/* *@missing is set when the server answered that nothing is at @path. */
+static int nfs_stat_path(const char *path, int64_t *size, bool *missing)
 {
    char server[256], rel[PATH_MAX_LENGTH];
    const char *export_path;
@@ -865,6 +866,7 @@ int retro_vfs_stat_nfs(const char *path, int64_t *size)
    struct rnfs_stat st;
    vfs_cfg_hdr_t *h;
    int ret = 0;
+   *missing = false;
    if (!nfs_resolve(path, server, sizeof(server), &export_path, rel, sizeof(rel), &want, &h))
       return 0;
    if ((c = nfs_take_resolved(server, export_path, rel, &want, &slot)))
@@ -875,10 +877,26 @@ int retro_vfs_stat_nfs(const char *path, int64_t *size)
             *size = (int64_t)st.size;
          ret = RETRO_VFS_STAT_IS_VALID | (st.is_dir ? RETRO_VFS_STAT_IS_DIRECTORY : 0);
       }
+      else
+         *missing = rnfs_get_status(c) == RNFS_STATUS_NOENT;
       nfs_give(c, slot);
    }
    nfs_cfg_leave(h);
    return ret;
+}
+
+int retro_vfs_stat_nfs(const char *path, int64_t *size)
+{
+   bool missing;
+   return nfs_stat_path(path, size, &missing);
+}
+
+int retro_vfs_presence_nfs(const char *path)
+{
+   bool missing;
+   if (nfs_stat_path(path, NULL, &missing))
+      return 1;
+   return missing ? 0 : -1;
 }
 
 /* ---- directories -------------------------------------------------- */

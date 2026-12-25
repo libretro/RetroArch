@@ -143,6 +143,8 @@ int                 retro_vfs_closedir_smb(smb_dir_handle* dh);
 
 /* Stat */
 int retro_vfs_stat_smb(const char *path, int64_t *size);
+/* As retro_vfs_presence_impl(). */
+int retro_vfs_presence_smb(const char *path);
 
 /* Errors */
 int retro_vfs_file_error_smb(libretro_vfs_implementation_file *stream);

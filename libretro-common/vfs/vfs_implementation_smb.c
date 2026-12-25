@@ -2035,7 +2035,8 @@ int retro_vfs_closedir_smb(smb_dir_handle* dh)
    return 0;
 }
 
-int retro_vfs_stat_smb(const char *path, int64_t *size)
+/* *@missing is set when the server answered that nothing is at @path. */
+static int smb_stat_path(const char *path, int64_t *size, bool *missing)
 {
    char rel_path[PATH_MAX_LENGTH];
    char share[256];
@@ -2043,6 +2044,9 @@ int retro_vfs_stat_smb(const char *path, int64_t *size)
    struct smb2_context *smb_context, *fresh;
    struct smb_slot *slot;
    bool dead;
+   int rc;
+
+   *missing = false;
 
    smb_effective_share(path, share, sizeof(share));
 
@@ -2069,12 +2073,16 @@ int retro_vfs_stat_smb(const char *path, int64_t *size)
    if (!(smb_context = smb_take(share, &slot)))
       return 0;
    memset(&st, 0, sizeof(st));
-   if (smb2_stat(smb_context, rel_path, &st) < 0)
+   if ((rc = smb2_stat(smb_context, rel_path, &st)) < 0)
    {
       if ((fresh = smb_heal(smb_context, slot, share, &dead)))
-         smb_context = fresh;
-      if (!fresh || smb2_stat(smb_context, rel_path, &st) < 0)
       {
+         smb_context = fresh;
+         rc          = smb2_stat(smb_context, rel_path, &st);
+      }
+      if (rc < 0)
+      {
+         *missing = !dead && rc == -ENOENT;
          smb_drop(smb_context, slot, dead);
          return 0;
       }
@@ -2093,6 +2101,20 @@ int retro_vfs_stat_smb(const char *path, int64_t *size)
 
    return RETRO_VFS_STAT_IS_VALID |
          (st.smb2_type == SMB2_TYPE_DIRECTORY ? RETRO_VFS_STAT_IS_DIRECTORY : 0);
+}
+
+int retro_vfs_stat_smb(const char *path, int64_t *size)
+{
+   bool missing;
+   return smb_stat_path(path, size, &missing);
+}
+
+int retro_vfs_presence_smb(const char *path)
+{
+   bool missing;
+   if (smb_stat_path(path, NULL, &missing))
+      return 1;
+   return missing ? 0 : -1;
 }
 
 int retro_vfs_file_error_smb(libretro_vfs_implementation_file *stream)

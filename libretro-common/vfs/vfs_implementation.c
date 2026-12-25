@@ -6224,6 +6224,19 @@ int retro_vfs_stat_64_impl(const char *path, int64_t *size)
    return flags;
 }
 
+int retro_vfs_presence_impl(const char *path)
+{
+#ifdef HAVE_SMBCLIENT
+   if (path_is_smb(path))
+      return retro_vfs_presence_smb(path);
+#endif
+#ifdef HAVE_NFSCLIENT
+   if (path_is_nfs(path))
+      return retro_vfs_presence_nfs(path);
+#endif
+   return (retro_vfs_stat_64_impl(path, NULL) & RETRO_VFS_STAT_IS_VALID) ? 1 : 0;
+}
+
 int retro_vfs_get_mtime_impl(const char *path, int64_t *mtime)
 {
    int64_t t = 0;

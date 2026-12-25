@@ -93,6 +93,8 @@ int retro_vfs_closedir_nfs(nfs_dir_handle *dh);
 
 /* Stat / error / lifecycle */
 int retro_vfs_stat_nfs(const char *path, int64_t *size);
+/* As retro_vfs_presence_impl(). */
+int retro_vfs_presence_nfs(const char *path);
 int retro_vfs_file_error_nfs(libretro_vfs_implementation_file *stream);
 void nfs_shutdown(void);
 
