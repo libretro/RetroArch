@@ -9977,8 +9977,8 @@ static void d3d12_chain_bind_pass(d3d12_video_t *d3d12,
 }
 
 /* Draws @c's passes, each into its render target, and returns the last
- * one's; NULL when the last pass draws into the target bound after, its
- * state left bound for that draw. @rolling: the frame's info, when a
+ * one's; NULL when the last pass draws into the target bound after, the
+ * main chain's left bound for that draw. @rolling: the frame's info, when a
  * rolling scanline cuts each pass to this sub-frame's rows. */
 static d3d12_texture_t *d3d12_chain_render(d3d12_video_t *d3d12,
       d3d12_filter_chain_t *c, D3D12Resource frame_res,
@@ -9993,6 +9993,9 @@ static d3d12_texture_t *d3d12_chain_render(d3d12_video_t *d3d12,
    for (i = 0; i < c->shader_preset->passes; i++)
    {
       d3d12_pass_t *pass = &c->pass[i];
+      /* Each draw of a view's last pass binds it, at that draw's size */
+      if (!pass->rt.handle && c != &d3d12->filter)
+         return NULL;
       d3d12_chain_bind_pass(d3d12, c, i, frame_res, 0);
       if (pass->rt.handle)
       {

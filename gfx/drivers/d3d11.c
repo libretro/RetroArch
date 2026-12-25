@@ -8195,8 +8195,8 @@ static void d3d11_chain_bind_pass(d3d11_video_t *d3d11, d3d11_chain_t *c,
 }
 
 /* Draws @c's passes, each into its render target, and returns the last
- * one's; NULL when the last pass draws into the target bound after, its
- * state left bound for that draw. @rolling: the frame's info, when a
+ * one's; NULL when the last pass draws into the target bound after, the
+ * main chain's left bound for that draw. @rolling: the frame's info, when a
  * rolling scanline cuts each pass to this sub-frame's rows. */
 static d3d11_texture_t *d3d11_chain_render(d3d11_video_t *d3d11,
       d3d11_chain_t *c, D3D11ShaderResourceView frame_view,
@@ -8210,6 +8210,9 @@ static d3d11_texture_t *d3d11_chain_render(d3d11_video_t *d3d11,
    {
       d3d11_pass_t *pass = &c->pass[i];
 
+      /* Each draw of a view's last pass binds it, at that draw's size */
+      if (!pass->rt.handle && c != &d3d11->chain)
+         return NULL;
       d3d11_chain_bind_pass(d3d11, c, i, frame_view);
       if (!pass->rt.handle)
          return NULL;

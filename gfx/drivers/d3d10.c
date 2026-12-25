@@ -4657,8 +4657,8 @@ static void d3d10_chain_bind_pass(d3d10_video_t *d3d10, d3d10_chain_t *c,
 }
 
 /* Draws @c's passes, each into its render target, and returns the last
- * one's; NULL when the last pass draws into the target bound after, its
- * state left bound for that draw. @rolling: the frame's info, when a
+ * one's; NULL when the last pass draws into the target bound after, the
+ * main chain's left bound for that draw. @rolling: the frame's info, when a
  * rolling scanline cuts each pass to this sub-frame's rows. */
 static d3d10_texture_t *d3d10_chain_render(d3d10_video_t *d3d10,
       d3d10_chain_t *c, const video_frame_info_t *rolling)
@@ -4671,6 +4671,9 @@ static d3d10_texture_t *d3d10_chain_render(d3d10_video_t *d3d10,
    {
       d3d10_pass_t *pass = &c->pass[i];
 
+      /* Each draw of a view's last pass binds it, at that draw's size */
+      if (!pass->rt.handle && c != &d3d10->chain)
+         return NULL;
       d3d10_chain_bind_pass(d3d10, c, i);
       if (!pass->rt.handle)
          return NULL;
