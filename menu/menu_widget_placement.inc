@@ -94,6 +94,7 @@ bool menu_widget_placement_preview(video_frame_info_t *frame)
       frame->widget_load_title_color = widget_panel_rgb;
       frame->widget_load_system_color = widget_system_rgb;
       frame->widget_load_position = (uint8_t)(pos & WIDGET_POSITION_MASK);
+      frame->widget_preview_sample = (uint8_t)WIDGET_SAMPLE(pos);
       frame->widget_load_placing = true;
       return true;
    }
@@ -155,9 +156,16 @@ static void widget_placement_reset(int target)
 
 static int widget_panel_rows(int draft)
 {
-   if (draft & (WIDGET_LOAD_BIT | WIDGET_NOTIFICATION_BIT))
+   if (draft & WIDGET_LOAD_BIT)
+      return 5;
+   if (draft & WIDGET_NOTIFICATION_BIT)
       return 4;
    return draft & WIDGET_CORE_MESSAGE_BIT ? 3 : 6;
+}
+
+static bool widget_panel_palette(int draft, int row, int rows)
+{
+   return (draft & WIDGET_LOAD_BIT) ? (row == 1 || row == 2) : row == rows - 2;
 }
 
 struct widget_style_panel
@@ -203,9 +211,10 @@ static void widget_style_panel_draw(void *ctx, unsigned dims, menu_grid_rect_t r
       int y = p.y + i * p.row;
       int mid = y + p.row / 2;
       int size = MAX(1, MIN(p.row / 3, p.width / 18));
-      bool palette = i == rows - 2 || (i == 1 && (draft & WIDGET_LOAD_BIT));
+      bool palette = widget_panel_palette(draft, i, rows);
       bool stack_preview = i == 1 && (draft & WIDGET_NOTIFICATION_BIT);
-      bool preview = stack_preview || (i == 3 && rows == 6);
+      bool load_preview = i == 3 && (draft & WIDGET_LOAD_BIT);
+      bool preview = stack_preview || load_preview || (i == 3 && rows == 6);
       bool numeric = i && !palette && !preview;
       bool active = WIDGET_FOCUS(draft) == i;
       uint32_t ink = active ? 0xff10212b : 0xffffffff;
@@ -240,6 +249,13 @@ static void widget_style_panel_draw(void *ctx, unsigned dims, menu_grid_rect_t r
          static const char *const counts[] = { "1", "2", "3", "4" };
          label(ctx, dims, p.x + p.width * 69 / 100, mid, size,
                counts[WIDGET_SAMPLE(draft) & 3], ink);
+      }
+      else if (load_preview)
+      {
+         static const char *const levels[] = { NULL, "0%", "25%", "50%", "75%", "100%" };
+         const char *level = levels[WIDGET_SAMPLE(draft) % 6];
+         label(ctx, dims, p.x + p.width * 69 / 100, mid, size,
+               level ? level : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF), ink);
       }
       else if (preview)
       {
@@ -370,7 +386,7 @@ static void widget_placement_input(struct menu_state *menu_st,
                widget_placement_reset(target);
                return;
             }
-            action = focus == rows - 2 || (target == WIDGET_LOAD_BIT && focus)
+            action = widget_panel_palette(draft, focus, rows)
                   ? MENU_ACTION_RIGHT
                   : px < p.x + p.width / 4 ? MENU_ACTION_LEFT
                   : px >= p.x + 3 * p.width / 4 ? MENU_ACTION_RIGHT : MENU_ACTION_NOOP;
@@ -417,6 +433,8 @@ static void widget_placement_input(struct menu_state *menu_st,
             pos = RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_LEFT + (x + step + 3) % 3;
          else if (!focus)
             pos = (pos + step + 7) % 8 + 1;
+         else if (target == WIDGET_LOAD_BIT && focus == 3)
+            sample = (sample + step + 6) % 6;
          else if (target == WIDGET_LOAD_BIT)
             menu_grid_open(focus == 1 ? &widget_panel_rgb : &widget_system_rgb);
          else if (focus == rows - 2)

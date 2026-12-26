@@ -160,12 +160,15 @@ const char *msg_hash_to_str(enum msg_hash_enums msg)
 static float last_text_y;
 static uint32_t previous_color, last_color;
 static unsigned draws;
+static bool saw_progress;
 void gfx_widgets_draw_text_len(gfx_widget_font_data_t *f, const char *t, size_t len,
       float x, float y, unsigned dims, uint32_t c,
       enum text_alignment a, bool o)
 {
    (void)f; (void)x; (void)y; (void)dims; (void)c; (void)a; (void)o;
    CHECK(len == strlen(t), "draw uses stored byte count");
+   if (!strcmp(t, "RetroArch  100%"))
+      saw_progress = true;
    previous_color = last_color;
    last_color = c;
    last_text_y = y;
@@ -270,6 +273,13 @@ int main(void)
       gfx_widget_load_content_animation_reset();
       remove(want);
 
+      memcpy(path + 6 + 50, "\xe2\x82\xac", 3);
+      start_and_apply();
+      CHECK(state->current->system_name_len == 53 &&
+            !strcmp(state->current->system_name + 50, "..."),
+            "ellipsis does not split UTF-8");
+      gfx_widget_load_content_animation_reset();
+
       playlist_path = history;
       start_and_apply();
       CHECK(string_is_equal(state->current->system_name, test_core_name),
@@ -352,6 +362,12 @@ int main(void)
       memset(title, 'x', sizeof(title) - 1);
       title[sizeof(title) - 1] = 0;
       test_content = title;
+      memcpy(title + 509, "\xe2\x82\xac", 3);
+      start_and_apply();
+      CHECK(state->current->content_name_len == 509 &&
+            strlen(state->current->content_name) == 509, "title keeps whole characters");
+      gfx_widget_load_content_animation_reset();
+      memset(title + 509, 'x', 3);
       start_and_apply();
       state->p_disp = &display;
       state->status = GFX_WIDGET_LOAD_CONTENT_WAIT;
@@ -396,10 +412,12 @@ int main(void)
          gfx_widget_load_content_animation_frame(&info, &test_dispwidget);
          CHECK(top < center && center < last_text_y, "three vertical banner positions");
          info.widget_load_placing = true;
+         info.widget_preview_sample = 5;
          info.widget_load_position = 1;
          gfx_widget_load_content_animation_frame(&info, &test_dispwidget);
          CHECK(previous_color == 0xffaa11ff && last_color == 0x31aaffff,
                "preview uses the same title and system colors");
+         CHECK(saw_progress, "preview draws selected percentage");
          CHECK(last_text_y == top + 60.0f, "top preview clears toolbar");
          CHECK(state->status == GFX_WIDGET_LOAD_CONTENT_WAIT &&
                strlen(state->current->content_name) == 511, "preview preserves live title and phase");

@@ -381,6 +381,20 @@ static struct load_content_start_cmd *load_content_replace(
    return old;
 }
 
+/* Drop an incomplete final character at a byte limit. */
+static size_t load_content_utf8_prefix(const char *text, size_t len)
+{
+   size_t start = len;
+   unsigned char lead;
+   while (start && ((unsigned char)text[start - 1] & 0xc0) == 0x80)
+      start--;
+   if (!start)
+      return 0;
+   lead = (unsigned char)text[--start];
+   return len - start < (lead >= 0xf0 ? 4u : lead >= 0xe0 ? 3u :
+         lead >= 0xc0 ? 2u : 1u) ? start : len;
+}
+
 static bool load_content_icon_available(const struct load_content_start_cmd *cmd)
 {
 #if defined(HAVE_MENU) && defined(HAVE_XMB)
@@ -590,8 +604,12 @@ static bool gfx_widget_start_load_content_animation_resolve(
    }
 
    /* Copy helpers can return the untruncated source length. */
-   if (state->content_name_len >= LOAD_CONTENT_NAME_SIZE)
-      state->content_name_len = strlen(state->content_name);
+   if (state->content_name_len >= LOAD_CONTENT_NAME_SIZE - 1)
+   {
+      state->content_name_len = load_content_utf8_prefix(state->content_name,
+            strlen(state->content_name));
+      state->content_name[state->content_name_len] = '\0';
+   }
 
    /* Keep the unabridged name for icon lookup above. Only the
     * displayed label needs to survive the producer. */
@@ -599,11 +617,9 @@ static bool gfx_widget_start_load_content_animation_resolve(
          sizeof(state->system_name));
    if (state->system_name_len > 54)
    {
-      state->system_name[51]  = '.';
-      state->system_name[52]  = '.';
-      state->system_name[53]  = '.';
-      state->system_name[54]  = '\0';
-      state->system_name_len  = 54;
+      size_t end = load_content_utf8_prefix(state->system_name, 51);
+      memcpy(state->system_name + end, "...", sizeof("..."));
+      state->system_name_len = end + 3;
    }
 
    return true;
@@ -919,14 +935,18 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
       if (preview)
       {
          int padding = (int)p_dispwidget->simple_widget_padding;
-         sample = msg_hash_to_str(MSG_WIDGET_PREVIEW);
+         static const char *const titles[] = {
+            "RetroArch", "RetroArch  0%", "RetroArch  25%",
+            "RetroArch  50%", "RetroArch  75%", "RetroArch  100%"
+         };
+         sample = titles[video_info->widget_preview_sample % 6];
          if (state->preview.text != sample)
          {
             int title, subtitle;
             state->preview.text = sample;
             state->preview.len = strlen(sample);
             title = font_driver_get_message_width(font_bold->font, sample, state->preview.len, 1.0f);
-            subtitle = font_driver_get_message_width(font_regular->font, "RetroArch", 9, 1.0f);
+            subtitle = font_driver_get_message_width(font_regular->font, "Libretro", 8, 1.0f);
             state->preview.width = MAX(title, subtitle);
          }
          icon_x = ((int)video_width - state->preview.width - (int)state->icon_size - 3 * padding) / 2;
@@ -1063,8 +1083,8 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
          {
             gfx_widgets_draw_text_len(
                   font_regular,
-                  preview ? "RetroArch" : state->current->system_name,
-                  preview ? 9 : state->current->system_name_len,
+                  preview ? "Libretro" : state->current->system_name,
+                  preview ? 8 : state->current->system_name_len,
                   text_x,
                   state->system_name_y + dy,
                   VIDEO_SCALE_PACK(video_width, video_height),
