@@ -44,6 +44,7 @@
 #include <gfx/video_frame.h>
 #include <glsym/glsym.h>
 #include "../common/gl_capture.h"
+#include "../common/gl_record.h"
 #include <string/stdstring.h>
 #include <retro_math.h>
 #include "../common/video_mvp.h"
@@ -379,9 +380,8 @@ typedef struct gl3
    float *overlay_tex_coord;
    uint16_t *overlay_color_coord; /* UNORM16 r, g, b, a per vertex */
    GLsync fences[GL_CORE_NUM_FENCES];
-   GLsync pbo_readback_sync[GL_CORE_NUM_PBOS];
+   gl_record_t record;
    struct gl_capture *capture;
-   struct scaler_ctx pbo_readback_scaler;
 
    video_info_t video_info;
    video_viewport_t vp;
@@ -392,7 +392,6 @@ typedef struct gl3
    GLuint menu_texture;
    /* Sampled by a quad drawn with no texture: solid colour */
    GLuint white_texture;
-   GLuint pbo_readback[GL_CORE_NUM_PBOS];
 
    /* Render chain for non-Slang shaders only. */
    struct
@@ -527,7 +526,6 @@ typedef struct gl3
    video_frame_held_t frame_held;
    unsigned scratch_vbo_index;
    unsigned fence_count;
-   unsigned pbo_readback_index;
    unsigned hw_render_max_dims;
    unsigned menu_texture_dims;
    GLuint unit_quad_vbo;
@@ -603,7 +601,6 @@ typedef struct gl3
    bool movie_pending;  /* a frame imported since the last draw */
 #endif
 
-   bool pbo_readback_valid[GL_CORE_NUM_PBOS];
    bool menu_texture_rgb32;
    /* What the last frame said the menu filter should be:
     * set_texture_frame() is applied by the video thread in
@@ -2528,122 +2525,35 @@ static void gl3_deinit_fences(gl3_t *gl)
    memset(gl->fences, 0, sizeof(gl->fences));
 }
 
-static bool gl3_init_pbo_readback(gl3_t *gl)
+/* The frames from here on are read into buffers for a recording */
+static void gl3_record_start(gl3_t *gl)
 {
-   int i;
-   struct scaler_ctx *scaler  = NULL;
-
-   glGenBuffers(GL_CORE_NUM_PBOS, gl->pbo_readback);
-
-   for (i = 0; i < GL_CORE_NUM_PBOS; i++)
-   {
-      glBindBuffer(GL_PIXEL_PACK_BUFFER, gl->pbo_readback[i]);
-      glBufferData(GL_PIXEL_PACK_BUFFER,
-            VIDEO_SCALE_AREA(gl->vp.dims) * sizeof(uint32_t),
-            NULL, GL_STREAM_READ);
-   }
-   glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-
-   scaler                    = &gl->pbo_readback_scaler;
-
-   scaler->in_width          = VIDEO_SCALE_W(gl->vp.dims);
-   scaler->in_height         = VIDEO_SCALE_H(gl->vp.dims);
-   scaler->out_width         = VIDEO_SCALE_W(gl->vp.dims);
-   scaler->out_height        = VIDEO_SCALE_H(gl->vp.dims);
-   scaler->in_stride         = VIDEO_SCALE_W(gl->vp.dims) * sizeof(uint32_t);
-   scaler->out_stride        = VIDEO_SCALE_W(gl->vp.dims) * 3;
-#ifdef HAVE_OPENGLES
-   scaler->in_fmt            = SCALER_FMT_ABGR8888; /* RGBA readback */
-#else
-   scaler->in_fmt            = SCALER_FMT_ARGB8888; /* BGRA readback */
-#endif
-   scaler->out_fmt           = SCALER_FMT_BGR24;
-   scaler->scaler_type       = SCALER_TYPE_POINT;
-
-   if (!scaler_ctx_gen_filter(scaler))
-   {
-      gl->flags &= ~GL3_FLAG_PBO_READBACK_ENABLE;
-      RARCH_ERR("[GLCore] Failed to initialize pixel conversion for PBO.\n");
-      glDeleteBuffers(4, gl->pbo_readback);
-      memset(gl->pbo_readback, 0, sizeof(gl->pbo_readback));
-      return false;
-   }
-
-   return true;
+   if (gl->flags & GL3_FLAG_PBO_READBACK_ENABLE)
+      return;
+   gl_record_start(&gl->record);
+   gl->flags |= GL3_FLAG_PBO_READBACK_ENABLE;
 }
 
-static void gl3_deinit_pbo_readback(gl3_t *gl)
-{
-   int i;
-   for (i = 0; i < GL_CORE_NUM_PBOS; i++)
-   {
-      if (gl->pbo_readback_sync[i])
-         glDeleteSync(gl->pbo_readback_sync[i]);
-      if (gl->pbo_readback[i] != 0)
-         glDeleteBuffers(1, &gl->pbo_readback[i]);
-   }
-   memset(gl->pbo_readback_sync, 0, sizeof(gl->pbo_readback_sync));
-   memset(gl->pbo_readback_valid, 0, sizeof(gl->pbo_readback_valid));
-   gl->pbo_readback_index = 0;
-   memset(gl->pbo_readback, 0, sizeof(gl->pbo_readback));
-   scaler_ctx_gen_reset(&gl->pbo_readback_scaler);
-}
-
-static bool gl3_pbo_readback_ready(gl3_t *gl, unsigned index)
-{
-   GLenum status;
-   if (!gl->pbo_readback_sync[index])
-      return false;
-   status = glClientWaitSync(gl->pbo_readback_sync[index], 0, 0);
-   return status == GL_ALREADY_SIGNALED || status == GL_CONDITION_SATISFIED;
-}
-
-static void gl3_pbo_async_readback(gl3_t *gl);
-
-/* The recording's per-frame async readback, or its teardown once
- * recording has stopped. skip_in_menu: don't read back while the menu
- * is drawn. */
+/* The frame drawn, for the recording, whose buffers go once it has
+ * stopped. skip_in_menu: not while the menu is drawn, for which the
+ * recording has the frame before it again. */
 static void gl3_record_readback(gl3_t *gl, bool skip_in_menu)
 {
+   int slot;
    if (!(gl->flags & GL3_FLAG_PBO_READBACK_ENABLE))
       return;
-
    if (!(gl->flags & GL3_FLAG_GPU_RECORDING))
    {
-      gl3_deinit_pbo_readback(gl);
+      gl_record_free(&gl->record);
       gl->flags &= ~GL3_FLAG_PBO_READBACK_ENABLE;
+      return;
    }
 #ifdef HAVE_MENU
-   else if (skip_in_menu && (gl->flags & GL3_FLAG_MENU_TEXTURE_ENABLE))
-      ;
+   if (skip_in_menu && (gl->flags & GL3_FLAG_MENU_TEXTURE_ENABLE))
+      return;
 #endif
-   else
-      gl3_pbo_async_readback(gl);
-}
-
-static void gl3_pbo_async_readback(gl3_t *gl)
-{
-   unsigned index;
-   /* Resize the destination before writing the new viewport extent. */
-   if ((unsigned)gl->pbo_readback_scaler.in_width != VIDEO_SCALE_W(gl->vp.dims)
-         || (unsigned)gl->pbo_readback_scaler.in_height != VIDEO_SCALE_H(gl->vp.dims))
-   {
-      gl3_deinit_pbo_readback(gl);
-      if (!gl3_init_pbo_readback(gl))
-         return;
-   }
-   index = gl->pbo_readback_index;
-   if (gl->pbo_readback_sync[index])
-   {
-      /* Reusing a pending destination can wait inside glReadPixels. */
-      if (!gl3_pbo_readback_ready(gl, index))
-         return;
-      glDeleteSync(gl->pbo_readback_sync[index]);
-      gl->pbo_readback_sync[index] = NULL;
-   }
-   gl->pbo_readback_valid[index] = false;
-   glBindBuffer(GL_PIXEL_PACK_BUFFER,
-         gl->pbo_readback[index]);
+   if ((slot = gl_record_bind(&gl->record, gl->vp.dims)) < 0)
+      return;
    glPixelStorei(GL_PACK_ALIGNMENT, 4);
    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
    /* See the screenshot read-back: under scRGB, recording reads the
@@ -2654,29 +2564,12 @@ static void gl3_pbo_async_readback(gl3_t *gl)
    else
       glReadBuffer(GL_BACK);
 #endif
-   /* Desktop GL reads BGRA, which both the recording's BGRX path and
-    * the BGR24 scaler want; GLES only guarantees RGBA. Keep in sync
-    * with the scaler in gl3_init_pbo_readback(). */
    glReadPixels(VIDEO_POS_X(gl->vp.pos), VIDEO_POS_Y(gl->vp.pos),
-                VIDEO_SCALE_W(gl->vp.dims), VIDEO_SCALE_H(gl->vp.dims),
-#ifdef HAVE_OPENGLES
-                GL_RGBA, GL_UNSIGNED_BYTE,
-#else
-                GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV,
-#endif
-                NULL);
-   gl->pbo_readback_sync[index] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-   gl->pbo_readback_valid[index] = gl->pbo_readback_sync[index] != NULL;
+         VIDEO_SCALE_W(gl->vp.dims), VIDEO_SCALE_H(gl->vp.dims),
+         GL_RECORD_FMT, GL_RECORD_TYPE, NULL);
    if (gl->scrgb.active && gl->scrgb.fbo)
       glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-   glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-   if (!gl->pbo_readback_sync[index])
-   {
-      gl3_deinit_pbo_readback(gl);
-      gl->flags &= ~GL3_FLAG_PBO_READBACK_ENABLE;
-      return;
-   }
-   gl->pbo_readback_index = (index + 1) % GL_CORE_NUM_PBOS;
+   gl_record_put(&gl->record, slot, gl->vp.dims, true);
 }
 
 static void gl3_fence_iterate(gl3_t *gl, unsigned hard_sync_frames)
@@ -3133,7 +3026,7 @@ static void gl3_destroy_resources(gl3_t *gl)
    }
 #endif
    gl3_deinit_fences(gl);
-   gl3_deinit_pbo_readback(gl);
+   gl_record_free(&gl->record);
    gl3_deinit_hw_render(gl);
 }
 
@@ -4793,17 +4686,8 @@ static void *gl3_init(const video_info_t *video)
    }
 
 
-   if (video_gpu_record
-      && recording_state_get_ptr()->enable)
-   {
-      gl->flags |=  GL3_FLAG_PBO_READBACK_ENABLE;
-      if (gl3_init_pbo_readback(gl))
-      {
-         RARCH_LOG("[GLCore] Async PBO readback enabled.\n");
-      }
-   }
-   else
-      gl->flags &= ~GL3_FLAG_PBO_READBACK_ENABLE;
+   if (video_gpu_record && recording_state_get_ptr()->enable)
+      gl3_record_start(gl);
 
    if (!gl_check_error(&err_string))
    {
@@ -5772,72 +5656,15 @@ static void gl3_capture_viewport(gl3_t *gl)
 static bool gl3_read_viewport_internal(gl3_t *gl, uint8_t *buffer,
       bool is_idle, bool bgrx)
 {
-   size_t num_pixels   = 0;
-
    if (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
       gl->ctx_driver->bind_hw_render(gl->ctx_data, false);
 
-   /* Lazy init / reinit: (re)initialize PBO readback when recording
-    * starts after driver init, or when viewport dimensions change. */
-   if (  !(gl->flags & GL3_FLAG_PBO_READBACK_ENABLE)
-       || (unsigned)gl->pbo_readback_scaler.in_width  != VIDEO_SCALE_W(gl->vp.dims)
-       || (unsigned)gl->pbo_readback_scaler.in_height != VIDEO_SCALE_H(gl->vp.dims))
-   {
-      if (gl->flags & GL3_FLAG_GPU_RECORDING)
-      {
-         /* Tear down old PBO resources before reinitializing */
-         if (gl->flags & GL3_FLAG_PBO_READBACK_ENABLE)
-            gl3_deinit_pbo_readback(gl);
-         gl->flags |= GL3_FLAG_PBO_READBACK_ENABLE;
-         if (gl3_init_pbo_readback(gl))
-            RARCH_LOG("[GLCore] (Re)initialized async PBO readback for recording.\n");
-      }
-   }
-
-   num_pixels = VIDEO_SCALE_AREA(gl->vp.dims);
-
+   if (gl->flags & GL3_FLAG_GPU_RECORDING)
+      gl3_record_start(gl);
    if (gl->flags & GL3_FLAG_PBO_READBACK_ENABLE)
    {
-      const void *ptr = NULL;
-      struct scaler_ctx *ctx = &gl->pbo_readback_scaler;
-
-      /* Don't readback if we're in menu mode.
-       * We haven't buffered up enough frames yet, come back later. */
-      if (!gl->pbo_readback_valid[gl->pbo_readback_index])
+      if (!gl_record_next(&gl->record, gl->vp.dims, buffer, bgrx))
          goto error;
-
-      if (!gl3_pbo_readback_ready(gl, gl->pbo_readback_index))
-         goto error;
-      glDeleteSync(gl->pbo_readback_sync[gl->pbo_readback_index]);
-      gl->pbo_readback_sync[gl->pbo_readback_index] = NULL;
-      gl->pbo_readback_valid[gl->pbo_readback_index] = false;
-      glBindBuffer(GL_PIXEL_PACK_BUFFER, gl->pbo_readback[gl->pbo_readback_index]);
-
-      ptr = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, num_pixels * sizeof(uint32_t), GL_MAP_READ_BIT);
-      if (!ptr)
-      {
-         glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-         goto error;
-      }
-      if (bgrx)
-         video_frame_copy_to_bgrx(buffer, VIDEO_SCALE_W(gl->vp.dims),
-               VIDEO_SCALE_H(gl->vp.dims),
-               (const uint8_t*)ptr, VIDEO_SCALE_W(gl->vp.dims) * 4,
-               VIDEO_SCALE_W(gl->vp.dims), VIDEO_SCALE_H(gl->vp.dims),
-#ifdef HAVE_OPENGLES
-               true
-#else
-               false
-#endif
-               );
-      else
-         scaler_ctx_scale_direct(ctx, buffer, ptr);
-      if (!glUnmapBuffer(GL_PIXEL_PACK_BUFFER))
-      {
-         glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-         goto error;
-      }
-      glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
    }
    else
    {
@@ -12374,16 +12201,18 @@ static enum video_texture_update gl3_import_texture(void *data, uintptr_t *id,
 }
 #endif
 
-/* On the wrapper's thread: the oldest of the frames queued for it */
+/* On the wrapper's thread, of the frames it has drawn */
 static bool gl3_record_read(void *data, uint8_t *buffer, bool bgrx,
       bool *bottom_up)
 {
    gl3_t *gl = (gl3_t*)data;
-   if (!gl || !(gl->flags & GL3_FLAG_GPU_RECORDING))
+   if (     !gl || !(gl->flags & GL3_FLAG_GPU_RECORDING)
+         || !VIDEO_SCALE_W(gl->vp.dims) || !VIDEO_SCALE_H(gl->vp.dims))
       return false;
    /* glReadPixels returns the bottom row first, in either format. */
    *bottom_up = true;
-   return gl3_read_viewport_internal(gl, buffer, true, bgrx);
+   gl3_record_start(gl);
+   return gl_record_newest(&gl->record, gl->vp.dims, buffer, bgrx);
 }
 
 static const video_poke_interface_t gl3_poke_interface = {

@@ -413,15 +413,27 @@ typedef struct __GLsync *GLsync;
 #endif
 #endif
 
-#if (!defined(HAVE_OPENGLES) || defined(HAVE_OPENGLES3))
-#ifdef GL_PIXEL_PACK_BUFFER
-#define HAVE_GL_ASYNC_READBACK
+#ifdef GL_RECORD_ASYNC
+/* A GLES 3 build may be given a GLES 2 context */
+static bool gl2_record_supported(const gl2_t *gl)
+{
+#ifdef HAVE_OPENGLES
+   return (gl->flags & GL2_FLAG_HAVE_SYNC) ? true : false;
+#else
+   (void)gl;
+   return true;
 #endif
-#endif
+}
 
-/* Forward declaration for lazy init in read_viewport */
-static bool gl2_init_pbo_readback(gl2_t *gl);
-static void gl2_free_pbo_readback(gl2_t *gl);
+/* The frames from here on are read into buffers for a recording */
+static void gl2_record_start(gl2_t *gl)
+{
+   if ((gl->flags & GL2_FLAG_PBO_READBACK_ENABLE) || !gl2_record_supported(gl))
+      return;
+   gl_record_start(&gl->record);
+   gl->flags |= GL2_FLAG_PBO_READBACK_ENABLE;
+}
+#endif
 
 #if defined(HAVE_PSGL)
 #define gl2_fb_texture_2d(a, b, c, d, e) glFramebufferTexture2DOES(a, b, c, d, e)
@@ -3088,100 +3100,6 @@ static void gl2_renderchain_bind_prev_texture(
    }
 }
 
-#ifdef HAVE_GL_ASYNC_READBACK
-/* bgrx: write 32-bit BGRX (read_viewport_bgrx) instead of BGR24. */
-static bool gl2_read_pbo(gl2_t *gl, uint8_t *buffer, bool bgrx)
-{
-   const uint8_t *ptr = NULL;
-#ifdef HAVE_OPENGLES3
-   size_t num_pixels = VIDEO_SCALE_AREA(gl->vp.dims);
-#endif
-
-   /* Don't readback if we're in menu mode.
-    * We haven't buffered up enough frames yet, come back later. */
-   if (!gl->pbo_readback_valid[gl->pbo_readback_index])
-      return false;
-
-#ifdef GL2_HW_RING_SYNC
-   /* Four frames behind is usually done; when the GPU is further back
-    * than that the frame is left for the next readback rather than
-    * waited on in the map. */
-   if (gl->pbo_readback_sync[gl->pbo_readback_index])
-   {
-      GLsync sync = (GLsync)gl->pbo_readback_sync[gl->pbo_readback_index];
-      GLenum status = glClientWaitSync(sync, 0, 0);
-      if (status != GL_ALREADY_SIGNALED && status != GL_CONDITION_SATISFIED)
-         return false;
-      glDeleteSync(sync);
-      gl->pbo_readback_sync[gl->pbo_readback_index] = NULL;
-   }
-#endif
-
-   gl->pbo_readback_valid[gl->pbo_readback_index] = false;
-   glBindBuffer(GL_PIXEL_PACK_BUFFER,
-         gl->pbo_readback[gl->pbo_readback_index]);
-
-#ifdef HAVE_OPENGLES3
-   /* Slower path, but should work on all implementations at least. */
-   ptr        = (const uint8_t*)glMapBufferRange(GL_PIXEL_PACK_BUFFER,
-         0, num_pixels * sizeof(uint32_t), GL_MAP_READ_BIT);
-
-   if (ptr)
-   {
-      /* Clamp to the region glReadPixels actually wrote
-       * (see gl2_renderchain_readback). */
-      unsigned rb_w = MIN(VIDEO_SCALE_W(gl->vp.dims),
-            VIDEO_SCALE_W(gl->video_dims));
-      unsigned rb_h = MIN(VIDEO_SCALE_H(gl->vp.dims),
-            VIDEO_SCALE_H(gl->video_dims));
-      if (bgrx)
-         video_frame_copy_to_bgrx(buffer, VIDEO_SCALE_W(gl->vp.dims),
-               VIDEO_SCALE_H(gl->vp.dims), ptr, rb_w * 4, rb_w, rb_h, true);
-      else
-         video_frame_convert_rgba_to_bgr(
-               (const void*)ptr,
-               buffer,
-               rb_w * sizeof(uint32_t),
-               rb_w * 3,
-               rb_w,
-               rb_h);
-   }
-#else
-   ptr = (const uint8_t*)glMapBuffer(GL_PIXEL_PACK_BUFFER, GL_READ_ONLY);
-   if (ptr && bgrx)
-   {
-      /* Already BGRA (GL_BGRA readback): rows are copied as-is. */
-      unsigned rb_w = MIN(VIDEO_SCALE_W(gl->vp.dims),
-            VIDEO_SCALE_W(gl->video_dims));
-      unsigned rb_h = MIN(VIDEO_SCALE_H(gl->vp.dims),
-            VIDEO_SCALE_H(gl->video_dims));
-      video_frame_copy_to_bgrx(buffer, VIDEO_SCALE_W(gl->vp.dims),
-            VIDEO_SCALE_H(gl->vp.dims), ptr, rb_w * 4, rb_w, rb_h, false);
-   }
-   else if (ptr)
-   {
-      struct scaler_ctx *ctx = &gl->pbo_readback_scaler;
-      scaler_ctx_scale_direct(ctx, buffer, ptr);
-   }
-#endif
-
-   if (!ptr)
-   {
-      RARCH_ERR("[GL] Failed to map pixel unpack buffer.\n");
-      glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-      return false;
-   }
-
-   if (!glUnmapBuffer(GL_PIXEL_PACK_BUFFER))
-   {
-      glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-      return false;
-   }
-   glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-   return true;
-}
-#endif
-
 static void gl2_capture_viewport(gl2_t *gl);
 
 static bool gl2_renderchain_read_viewport(
@@ -3191,31 +3109,12 @@ static bool gl2_renderchain_read_viewport(
    if (gl->flags & GL2_FLAG_SHARED_CONTEXT_USE)
       gl->ctx_driver->bind_hw_render(gl->ctx_data, false);
 
-#ifdef HAVE_GL_ASYNC_READBACK
-   /* Lazy init / reinit: (re)initialize PBO readback when recording
-    * starts after driver init, or when viewport dimensions change. */
-   if (  !(gl->flags & GL2_FLAG_PBO_READBACK_ENABLE)
-       || (unsigned)gl->pbo_readback_scaler.in_width  != VIDEO_SCALE_W(gl->vp.dims)
-       || (unsigned)gl->pbo_readback_scaler.in_height != VIDEO_SCALE_H(gl->vp.dims))
-   {
-      if (gl->flags & GL2_FLAG_GPU_RECORDING)
-      {
-         /* Tear down old PBO resources before reinitializing */
-         if (gl->flags & GL2_FLAG_PBO_READBACK_ENABLE)
-         {
-            gl2_free_pbo_readback(gl);
-         }
-         gl->flags |= GL2_FLAG_PBO_READBACK_ENABLE;
-         if (gl2_init_pbo_readback(gl))
-            RARCH_LOG("[GL] (Re)initialized async PBO readback for recording.\n");
-      }
-   }
-#endif
-
-#ifdef HAVE_GL_ASYNC_READBACK
+#ifdef GL_RECORD_ASYNC
+   if (gl->flags & GL2_FLAG_GPU_RECORDING)
+      gl2_record_start(gl);
    if (gl->flags & GL2_FLAG_PBO_READBACK_ENABLE)
    {
-      if (!gl2_read_pbo(gl, buffer, bgrx))
+      if (!gl_record_next(&gl->record, gl->vp.dims, buffer, bgrx))
          goto error;
    }
    else
@@ -3496,13 +3395,9 @@ static void gl2_renderchain_copy_frame(
 }
 
 #if !defined(HAVE_OPENGLES2) && !defined(HAVE_PSGL)
-#define gl2_renderchain_bind_pbo(idx) glBindBuffer(GL_PIXEL_PACK_BUFFER, (GLuint)idx)
 #define gl2_renderchain_unbind_pbo()  glBindBuffer(GL_PIXEL_PACK_BUFFER, 0)
-#define gl2_renderchain_init_pbo(size, data) glBufferData(GL_PIXEL_PACK_BUFFER, size, (const GLvoid*)data, GL_STREAM_READ)
 #else
-#define gl2_renderchain_bind_pbo(idx)
 #define gl2_renderchain_unbind_pbo()
-#define gl2_renderchain_init_pbo(size, data)
 #endif
 
 static void gl2_renderchain_readback(
@@ -4760,72 +4655,35 @@ static INLINE void gl2_draw_texture(gl2_t *gl)
 }
 #endif
 
-static void gl2_pbo_async_readback(gl2_t *gl);
-
-/* The recording's per-frame async readback, or its teardown once
- * recording has stopped. skip_in_menu: don't read back while the menu
- * is drawn. */
+/* The frame drawn, for the recording, whose buffers go once it has
+ * stopped. skip_in_menu: not while the menu is drawn, for which the
+ * recording has the frame before it again. */
 static void gl2_record_readback(gl2_t *gl, bool skip_in_menu)
 {
+#ifdef GL_RECORD_ASYNC
+   int slot;
    if (!(gl->flags & GL2_FLAG_PBO_READBACK_ENABLE))
       return;
-
    if (!(gl->flags & GL2_FLAG_GPU_RECORDING))
    {
-      gl2_free_pbo_readback(gl);
+      gl_record_free(&gl->record);
       gl->flags &= ~GL2_FLAG_PBO_READBACK_ENABLE;
+      return;
    }
 #ifdef HAVE_MENU
-   else if (skip_in_menu && (gl->flags & GL2_FLAG_MENU_TEXTURE_ENABLE))
-      ;
+   if (skip_in_menu && (gl->flags & GL2_FLAG_MENU_TEXTURE_ENABLE))
+      return;
 #endif
-   else
-      gl2_pbo_async_readback(gl);
-}
-
-static void gl2_pbo_async_readback(gl2_t *gl)
-{
-#ifdef HAVE_OPENGLES
-   GLenum fmt  = GL_RGBA;
-   GLenum type = GL_UNSIGNED_BYTE;
-#else
-   GLenum fmt  = GL_BGRA;
-   GLenum type = GL_UNSIGNED_INT_8_8_8_8_REV;
+   /* What gl2_renderchain_readback() reads */
+   slot = gl_record_bind(&gl->record, VIDEO_SCALE_PACK(
+            MIN(VIDEO_SCALE_W(gl->vp.dims), VIDEO_SCALE_W(gl->video_dims)),
+            MIN(VIDEO_SCALE_H(gl->vp.dims), VIDEO_SCALE_H(gl->video_dims))));
+   if (slot < 0)
+      return;
+   gl2_renderchain_readback(gl, 4, GL_RECORD_FMT, GL_RECORD_TYPE, NULL);
+   gl_record_put(&gl->record, slot, gl->vp.dims,
+         (gl->flags & GL2_FLAG_HAVE_SYNC) ? true : false);
 #endif
-
-#if !defined(HAVE_OPENGLES) && !defined(HAVE_PSGL)
-   /* Resize the destination before issuing a copy at the new extent. */
-   if ((unsigned)gl->pbo_readback_scaler.in_width != VIDEO_SCALE_W(gl->vp.dims)
-         || (unsigned)gl->pbo_readback_scaler.in_height != VIDEO_SCALE_H(gl->vp.dims))
-   {
-      gl2_free_pbo_readback(gl);
-      if (!gl2_init_pbo_readback(gl))
-      {
-         gl->flags &= ~GL2_FLAG_PBO_READBACK_ENABLE;
-         return;
-      }
-   }
-#endif
-
-   gl2_renderchain_bind_pbo(
-         gl->pbo_readback[gl->pbo_readback_index]);
-   gl->pbo_readback_valid[gl->pbo_readback_index] = true;
-
-   gl2_renderchain_readback(gl,
-         gl2_get_alignment(VIDEO_SCALE_W(gl->vp.dims) * sizeof(uint32_t)),
-         fmt, type, NULL);
-   gl2_renderchain_unbind_pbo();
-
-#ifdef GL2_HW_RING_SYNC
-   if (gl->flags & GL2_FLAG_HAVE_SYNC)
-   {
-      if (gl->pbo_readback_sync[gl->pbo_readback_index])
-         glDeleteSync((GLsync)gl->pbo_readback_sync[gl->pbo_readback_index]);
-      gl->pbo_readback_sync[gl->pbo_readback_index] =
-            (void*)glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-   }
-#endif
-   gl->pbo_readback_index = (gl->pbo_readback_index + 1) & 3;
 }
 
 /* GLSL 1.20 scRGB encode: mirror of the glcore / hdr_sm5 SDR branch
@@ -10389,10 +10247,10 @@ static void gl2_free(void *data)
 
    scaler_ctx_gen_reset(&gl->scaler);
 
+#ifdef GL_RECORD_ASYNC
    if (gl->flags & GL2_FLAG_PBO_READBACK_ENABLE)
-   {
-      gl2_free_pbo_readback(gl);
-   }
+      gl_record_free(&gl->record);
+#endif
 
 #ifndef HAVE_OPENGLES
    if (gl->flags & GL2_FLAG_CORE_CONTEXT_IN_USE)
@@ -10617,77 +10475,6 @@ static INLINE void gl2_set_texture_fmts(gl2_t *gl, bool rgb32)
 #endif
 }
 
-static void gl2_pbo_readback_free_syncs(gl2_t *gl)
-{
-#ifdef GL2_HW_RING_SYNC
-   int i;
-   for (i = 0; i < 4; i++)
-   {
-      if (gl->pbo_readback_sync[i])
-         glDeleteSync((GLsync)gl->pbo_readback_sync[i]);
-      gl->pbo_readback_sync[i] = NULL;
-   }
-#endif
-}
-
-static void gl2_free_pbo_readback(gl2_t *gl)
-{
-   gl2_pbo_readback_free_syncs(gl);
-   glDeleteBuffers(4, gl->pbo_readback);
-   scaler_ctx_gen_reset(&gl->pbo_readback_scaler);
-}
-
-static bool gl2_init_pbo_readback(gl2_t *gl)
-{
-#if !defined(HAVE_OPENGLES2) && !defined(HAVE_PSGL)
-   int i;
-
-   gl->pbo_readback_index = 0;
-   memset(gl->pbo_readback_valid, 0, sizeof(gl->pbo_readback_valid));
-   gl2_pbo_readback_free_syncs(gl);
-   glGenBuffers(4, gl->pbo_readback);
-
-   for (i = 0; i < 4; i++)
-   {
-      gl2_renderchain_bind_pbo(gl->pbo_readback[i]);
-      gl2_renderchain_init_pbo(VIDEO_SCALE_AREA(gl->vp.dims) * sizeof(uint32_t), NULL);
-   }
-   gl2_renderchain_unbind_pbo();
-
-   gl->pbo_readback_scaler.in_width  = VIDEO_SCALE_W(gl->vp.dims);
-   gl->pbo_readback_scaler.in_height = VIDEO_SCALE_H(gl->vp.dims);
-
-#ifndef HAVE_OPENGLES3
-   {
-      struct scaler_ctx *scaler = &gl->pbo_readback_scaler;
-      scaler->in_width          = VIDEO_SCALE_W(gl->vp.dims);
-      scaler->in_height         = VIDEO_SCALE_H(gl->vp.dims);
-      scaler->out_width         = VIDEO_SCALE_W(gl->vp.dims);
-      scaler->out_height        = VIDEO_SCALE_H(gl->vp.dims);
-      scaler->in_stride         = VIDEO_SCALE_W(gl->vp.dims) * sizeof(uint32_t);
-      scaler->out_stride        = VIDEO_SCALE_W(gl->vp.dims) * 3;
-      scaler->in_fmt            = SCALER_FMT_ARGB8888;
-      scaler->out_fmt           = SCALER_FMT_BGR24;
-      scaler->scaler_type       = SCALER_TYPE_POINT;
-
-      if (!scaler_ctx_gen_filter(scaler))
-      {
-         gl->flags             &= ~GL2_FLAG_PBO_READBACK_ENABLE;
-         RARCH_ERR("[GL] Failed to initialize pixel conversion for PBO.\n");
-         glDeleteBuffers(4, gl->pbo_readback);
-         return false;
-      }
-   }
-#endif
-
-   return true;
-#else
-   /* If none of these are bound, we have to assume
-    * we are not going to use PBOs */
-   return false;
-#endif
-}
-
 static const gfx_ctx_driver_t *gl2_get_context(gl2_t *gl)
 {
    const gfx_ctx_driver_t *gfx_ctx      = NULL;
@@ -10909,7 +10696,6 @@ static void *gl2_init(const video_info_t *video)
    unsigned full_x, full_y;
    unsigned shader_info_num;
    settings_t *settings                 = config_get_ptr();
-   bool video_gpu_record                = settings->bools.video_gpu_record;
    bool video_scale_integer             = settings->bools.video_scale_integer;
    int interval                         = 0;
    unsigned mip_level                   = 0;
@@ -10923,7 +10709,6 @@ static void *gl2_init(const video_info_t *video)
    const char *version                  = NULL;
    struct retro_hw_render_callback *hwr = NULL;
    char *error_string                   = NULL;
-   recording_state_t *recording_st      = recording_state_get_ptr();
    gl2_t *gl                            = (gl2_t*)calloc(1, sizeof(gl2_t));
    const gfx_ctx_driver_t *ctx_driver   = NULL;
 
@@ -11409,22 +11194,12 @@ static void *gl2_init(const video_info_t *video)
    }
 
 
-   /* Only bother with PBO readback if we're doing GPU recording.
-    * Check recording_st->enable and not
-    * driver.recording_data, because recording is
-    * not initialized yet.
-    */
-   if (  video_gpu_record
-      && recording_st->enable)
-   {
-      gl->flags |=  GL2_FLAG_PBO_READBACK_ENABLE;
-      if (gl2_init_pbo_readback(gl))
-      {
-         RARCH_LOG("[GL] Async PBO readback enabled.\n");
-      }
-   }
-   else
-      gl->flags &= ~GL2_FLAG_PBO_READBACK_ENABLE;
+#ifdef GL_RECORD_ASYNC
+   /* Enabled is what to ask for: the recording is not initialized yet */
+   if (     settings->bools.video_gpu_record
+         && recording_state_get_ptr()->enable)
+      gl2_record_start(gl);
+#endif
 
    if (!gl_check_error(&error_string))
    {
@@ -11826,29 +11601,19 @@ static bool gl2_read_viewport_bgrx(void *data, uint8_t *buffer,
    return gl2_renderchain_read_viewport(gl, buffer, is_idle, true);
 }
 
-#if defined(HAVE_GL_ASYNC_READBACK) && !defined(HAVE_OPENGLES) && !defined(HAVE_PSGL)
+#ifdef GL_RECORD_ASYNC
+/* On the wrapper's thread, of the frames it has drawn */
 static bool gl2_record_read(void *data, uint8_t *buffer, bool bgrx,
       bool *bottom_up)
 {
    gl2_t *gl = (gl2_t*)data;
-   if (!gl || !VIDEO_SCALE_W(gl->vp.dims) || !VIDEO_SCALE_H(gl->vp.dims))
+   if (     !gl || !(gl->flags & GL2_FLAG_GPU_RECORDING)
+         || !VIDEO_SCALE_W(gl->vp.dims) || !VIDEO_SCALE_H(gl->vp.dims))
       return false;
-   if (     !(gl->flags & GL2_FLAG_PBO_READBACK_ENABLE)
-         || (unsigned)gl->pbo_readback_scaler.in_width != VIDEO_SCALE_W(gl->vp.dims)
-         || (unsigned)gl->pbo_readback_scaler.in_height != VIDEO_SCALE_H(gl->vp.dims))
-   {
-      if (gl->flags & GL2_FLAG_PBO_READBACK_ENABLE)
-      {
-         gl2_free_pbo_readback(gl);
-      }
-      gl->flags |= GL2_FLAG_PBO_READBACK_ENABLE;
-      if (!gl2_init_pbo_readback(gl))
-         gl->flags &= ~GL2_FLAG_PBO_READBACK_ENABLE;
-      return false;
-   }
    /* glReadPixels returns the bottom row first, in either format. */
    *bottom_up = true;
-   return gl2_read_pbo(gl, buffer, bgrx);
+   gl2_record_start(gl);
+   return gl_record_newest(&gl->record, gl->vp.dims, buffer, bgrx);
 }
 #endif
 
@@ -12760,7 +12525,7 @@ static uint32_t gl2_get_flags(void *data)
    BIT32_SET(flags, GFX_CTX_FLAGS_OVERLAY_BEHIND_MENU_SUPPORTED);
    /* The PBO readback, issued before the UI; under scRGB the image
     * only lands at the final composite */
-#ifdef HAVE_GL_ASYNC_READBACK
+#ifdef GL_RECORD_ASYNC
 #if !defined(HAVE_OPENGLES) && !defined(HAVE_PSGL)
    if (gl && !gl->scrgb.active)
 #endif
@@ -13145,7 +12910,7 @@ static const video_poke_interface_t gl2_poke_interface = {
    NULL, /* import_texture */
 #endif
    NULL, /* get_last_present_sync */
-#if defined(HAVE_GL_ASYNC_READBACK) && !defined(HAVE_OPENGLES) && !defined(HAVE_PSGL)
+#ifdef GL_RECORD_ASYNC
    gl2_record_read,
 #else
    NULL, /* record_read */
@@ -13179,7 +12944,20 @@ static const video_poke_interface_t gl2_poke_interface = {
 };
 
 static void gl2_get_poke_interface(void *data,
-      const video_poke_interface_t **iface)     { *iface = &gl2_poke_interface; }
+      const video_poke_interface_t **iface)
+{
+#if defined(GL_RECORD_ASYNC) && defined(HAVE_OPENGLES)
+   if (data && !gl2_record_supported((const gl2_t*)data))
+   {
+      static video_poke_interface_t gles2_poke;
+      gles2_poke             = gl2_poke_interface;
+      gles2_poke.record_read = NULL;
+      *iface                 = &gles2_poke;
+      return;
+   }
+#endif
+   *iface = &gl2_poke_interface;
+}
 #ifdef HAVE_GFX_WIDGETS
 static bool gl2_gfx_widgets_enabled(void *data) { return true; }
 #endif

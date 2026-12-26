@@ -85,9 +85,10 @@ static void APIENTRY readback_delete_buffers(GLsizei count, const GLuint *buffer
 
 static void APIENTRY readback_gen_buffers(GLsizei count, GLuint *buffers)
 {
+   static GLuint next;
    GLsizei i;
    for (i = 0; i < count; i++)
-      buffers[i] = 7 + i;
+      buffers[i] = 7 + (next++ % 25);
 }
 
 static void APIENTRY readback_buffer_data(GLenum target, GLsizeiptr size,
@@ -105,23 +106,15 @@ static void readback_extent(GLsizei width, GLsizei height)
       oversized_reads++;
 }
 
-static void queue_readback(gl3_t *gl)
-{
-   unsigned index = gl->pbo_readback_index;
-   gl3_pbo_async_readback(gl);
-   gl->pbo_readback_index = index;
-}
-
 static void APIENTRY readback_bind(GLenum target, GLuint buffer)
 {
    (void)target;
    pack_binding = buffer;
 }
 
-static void *APIENTRY readback_map(GLenum target, GLintptr offset,
-      GLsizeiptr length, GLbitfield access)
+static void *APIENTRY readback_map(GLenum target, GLenum access)
 {
-   (void)target; (void)offset; (void)length; (void)access;
+   (void)target; (void)access;
    map_calls++;
    return map_fails ? NULL : readback_pixels;
 }
@@ -149,7 +142,7 @@ static void run_readback_cases(void)
    memset(&context, 0, sizeof(context));
    context.bind_hw_render = readback_context;
    __rglgen_glBindBuffer = readback_bind;
-   __rglgen_glMapBufferRange = readback_map;
+   __rglgen_glMapBuffer = readback_map;
    __rglgen_glUnmapBuffer = readback_unmap;
    __rglgen_glFenceSync = readback_fence;
    __rglgen_glClientWaitSync = readback_wait;
@@ -165,15 +158,12 @@ static void run_readback_cases(void)
       {
          memset(&gl, 0, sizeof(gl));
          gl.ctx_driver = &context;
-         gl.flags = GL3_FLAG_PBO_READBACK_ENABLE | GL3_FLAG_USE_SHARED_CONTEXT;
+         gl.flags = GL3_FLAG_GPU_RECORDING | GL3_FLAG_USE_SHARED_CONTEXT;
          if (mains)
             gl.flags |= GL3_FLAG_HW_RING;
          gl.vp.dims = VIDEO_SCALE_PACK(4, 2);
-         gl.pbo_readback_scaler.in_width = 4;
-         gl.pbo_readback_scaler.in_height = 2;
-         gl.pbo_readback[0] = 7;
-         queue_readback(&gl);
-         gl.pbo_readback_valid[0] = true;
+         gl3_record_start(&gl);
+         gl3_record_readback(&gl, false);
          map_fails = true;
          map_calls = unmap_calls = context_calls = 0;
          unmap_result = GL_TRUE;
@@ -183,26 +173,24 @@ static void run_readback_cases(void)
          CHECK(!memcmp(out, canary, sizeof(out)), "failed map preserves destination");
          CHECK(map_calls == 1 && unmap_calls == 0, "failed map is never unmapped");
          CHECK(pack_binding == 0, "failed map restores pack binding");
-         CHECK(!gl.pbo_readback_valid[0], "failed map retires the slot");
+         CHECK(!gl.record.ring.behind, "failed map retires the slot");
          CHECK(context_calls == (mains ? 1 : 2) && core_bound == !mains,
                "failed map restores the correct context ownership");
          if (bgrx)
          {
             map_fails = false;
-            queue_readback(&gl);
-            gl.pbo_readback_valid[0] = true;
+            gl3_record_readback(&gl, false);
             CHECK(gl3_read_viewport_internal(&gl, out, true, true),
                   "successful map delivers BGRX");
             CHECK(!memcmp(out, readback_pixels, sizeof(out)), "BGRX pixels preserved");
             CHECK(unmap_calls == 1 && pack_binding == 0, "successful map unmapped once");
             unmap_result = GL_FALSE;
-            queue_readback(&gl);
-            gl.pbo_readback_valid[0] = true;
+            gl3_record_readback(&gl, false);
             CHECK(!gl3_read_viewport_internal(&gl, out, true, true),
                   "failed unmap rejects corrupted frame");
             CHECK(unmap_calls == 2 && pack_binding == 0, "failed unmap restores binding");
          }
-         gl3_deinit_pbo_readback(&gl);
+         gl_record_free(&gl.record);
       }
 }
 
@@ -211,95 +199,95 @@ static void run_fence_cases(void)
    gl3_t gl;
    uint8_t out[32], canary[32];
    unsigned i, created, deleted;
+   bool up = false;
    memset(&gl, 0, sizeof(gl));
-   gl.flags = GL3_FLAG_PBO_READBACK_ENABLE;
+   gl.flags = GL3_FLAG_GPU_RECORDING;
    gl.vp.dims = VIDEO_SCALE_PACK(4, 2);
-   gl.pbo_readback_scaler.in_width = 4;
-   gl.pbo_readback_scaler.in_height = 2;
-   for (i = 0; i < GL_CORE_NUM_PBOS; i++)
-      gl.pbo_readback[i] = 7 + i;
+   gl3_record_start(&gl);
    sync_ready = false;
    map_fails = false;
    unmap_result = GL_TRUE;
    map_calls = 0;
    created = sync_created;
-   for (i = 0; i < GL_CORE_NUM_PBOS; i++)
-      gl3_pbo_async_readback(&gl);
-   CHECK(sync_created == created + GL_CORE_NUM_PBOS, "each recording slot fenced");
+   deleted = sync_deleted;
    memset(out, 0xa5, sizeof(out));
    memcpy(canary, out, sizeof(out));
-   CHECK(!gl3_read_viewport_internal(&gl, out, true, true), "pending recording slot skipped");
-   CHECK(map_calls == 0 && !memcmp(out, canary, sizeof(out)), "pending slot never mapped");
-   CHECK(gl.pbo_readback_valid[0], "pending recording slot retained");
-   gl3_pbo_async_readback(&gl);
-   CHECK(sync_created == created + GL_CORE_NUM_PBOS && gl.pbo_readback_index == 0,
-         "pending slot not overwritten or advanced");
+   for (i = 0; i < RECORD_RING_FULL - 1; i++)
+   {
+      gl3_record_readback(&gl, false);
+      if (gl3_read_viewport_internal(&gl, out, true, true))
+         fails++;
+   }
+   CHECK(sync_created == created + RECORD_RING_FULL - 1, "each frame fenced");
+   CHECK(map_calls == 0 && !memcmp(out, canary, sizeof(out)), "pending frames never mapped");
+   CHECK(gl.record.ring.behind == RECORD_RING_FULL - 1, "pending frames retained");
    sync_status[created + 1] = GL_CONDITION_SATISFIED;
-   CHECK(gl3_read_viewport_internal(&gl, out, true, true), "completed slot delivers pixels");
+   gl3_record_readback(&gl, false);
+   CHECK(gl3_read_viewport_internal(&gl, out, true, true), "completed frame delivers pixels");
    CHECK(map_calls == 1 && !memcmp(out, readback_pixels, sizeof(out)), "completed pixels preserved");
-   CHECK(!gl3_read_viewport_internal(&gl, out, true, true), "completed slot consumed once");
-   gl3_pbo_async_readback(&gl);
-   CHECK(sync_created == created + GL_CORE_NUM_PBOS + 1, "consumed slot reused with fresh fence");
    sync_status[created + 2] = GL_WAIT_FAILED;
-   CHECK(!gl3_read_viewport_internal(&gl, out, true, true), "failed completion query never maps");
-   CHECK(map_calls == 1, "failed completion query preserves map count");
-   gl3_pbo_async_readback(&gl);
-   CHECK(gl.pbo_readback_index == 1, "failed completion query never reuses destination");
-   deleted = sync_deleted;
-   gl3_deinit_pbo_readback(&gl);
-   CHECK(sync_deleted == deleted + GL_CORE_NUM_PBOS, "teardown retires all remaining fences");
-   CHECK(gl.pbo_readback_index == 0 && !gl.pbo_readback_valid[0], "teardown clears recording state");
-   gl3_deinit_pbo_readback(&gl);
-   CHECK(sync_deleted == deleted + GL_CORE_NUM_PBOS, "repeated teardown does not delete twice");
+   gl3_record_readback(&gl, false);
+   CHECK(gl3_read_viewport_internal(&gl, out, true, true) && map_calls == 2,
+         "a full ring waits for its oldest frame, and loses none");
+   CHECK(sync_deleted == deleted + 2, "a read frame's fence is retired once");
+   gl_record_free(&gl.record);
+   CHECK(sync_deleted == sync_created, "teardown retires all remaining fences");
+   gl_record_free(&gl.record);
+   CHECK(sync_deleted == sync_created, "repeated teardown does not delete twice");
+   /* The threaded wrapper's reader */
+   gl3_record_readback(&gl, false);
+   sync_status[sync_created] = GL_ALREADY_SIGNALED;
+   gl3_record_read(&gl, out, true, &up);
+   for (i = 0; i < 3; i++)
+      gl3_record_readback(&gl, false);
+   CHECK(!gl3_record_read(&gl, out, true, &up), "no frame there: none given");
+   sync_status[sync_created] = GL_ALREADY_SIGNALED;
+   CHECK(gl3_record_read(&gl, out, true, &up) && up && !gl.record.ring.behind,
+         "the newest that is there, the older let go");
+   gl_record_free(&gl.record);
    sync_ready = true;
-   CHECK(gl3_init_pbo_readback(&gl), "recording ring restarts after teardown");
-   queue_readback(&gl);
-   deleted = sync_deleted;
-   queue_readback(&gl);
-   CHECK(sync_deleted == deleted + 1, "replacement retires completed unread fence");
-   gl.flags |= GL3_FLAG_GPU_RECORDING;
+   gl3_record_readback(&gl, false);
    gl.vp.dims = VIDEO_SCALE_PACK(2, 4);
-   CHECK(!gl3_read_viewport_internal(&gl, out, true, true), "resized ring has no stale frame");
-   CHECK(sync_deleted == deleted + 2, "resize retires old recording fence");
-   CHECK(gl.pbo_readback_scaler.in_width == 2 && gl.pbo_readback_scaler.in_height == 4,
-         "resize reinitializes recording dimensions");
-   gl3_deinit_pbo_readback(&gl);
+   CHECK(!gl3_read_viewport_internal(&gl, out, true, true), "resized: no stale frame");
+   gl3_record_readback(&gl, false);
+   CHECK(gl3_read_viewport_internal(&gl, out, true, true), "resized: the new size is read");
+   gl_record_free(&gl.record);
    fence_fails = true;
-   gl.flags |= GL3_FLAG_PBO_READBACK_ENABLE;
-   gl.pbo_readback[0] = 7;
-   gl3_pbo_async_readback(&gl);
-   CHECK(!(gl.flags & GL3_FLAG_PBO_READBACK_ENABLE), "fence allocation failure disables unsafe ring");
+   map_calls = 0;
+   for (i = 0; i < 3; i++)
+   {
+      gl3_record_readback(&gl, false);
+      if (gl3_read_viewport_internal(&gl, out, true, true))
+         fails++;
+   }
+   CHECK(!map_calls, "no fence to be had: the frames given time");
+   gl3_record_readback(&gl, false);
+   CHECK(gl3_read_viewport_internal(&gl, out, true, true), "and then read");
    fence_fails = false;
+   gl.flags &= ~GL3_FLAG_GPU_RECORDING;
+   gl3_record_readback(&gl, false);
+   CHECK(!(gl.flags & GL3_FLAG_PBO_READBACK_ENABLE), "recording stopped: the buffers go");
    CHECK(sync_created == sync_deleted, "all recording fences retired");
 }
 
 static void run_resize_cases(void)
 {
    gl3_t gl;
-   unsigned deleted;
    memset(&gl, 0, sizeof(gl));
-   gl.flags = GL3_FLAG_PBO_READBACK_ENABLE;
+   gl.flags = GL3_FLAG_GPU_RECORDING;
    gl.vp.dims = VIDEO_SCALE_PACK(4, 2);
    sync_ready = false;
-   CHECK(gl3_init_pbo_readback(&gl), "resize source ring initialized");
    gl11_read_pixels = readback_extent;
-   gl3_pbo_async_readback(&gl);
-   deleted = sync_deleted;
+   gl3_record_start(&gl);
+   gl3_record_readback(&gl, false);
    gl.vp.dims = VIDEO_SCALE_PACK(8, 4);
-   gl3_pbo_async_readback(&gl);
+   gl3_record_readback(&gl, false);
    CHECK(!oversized_reads, "growth resizes PBO before issuing readback");
-   CHECK(sync_deleted == deleted + 1, "growth retires old pending fence");
-   CHECK(gl.pbo_readback_scaler.in_width == 8 && gl.pbo_readback_scaler.in_height == 4,
-         "growth configures new recording extent before read");
-   CHECK(pack_capacity[7] == 8 * 4 * 4, "growth allocates matching PBO capacity");
-   deleted = sync_deleted;
    gl.vp.dims = VIDEO_SCALE_PACK(2, 2);
-   gl3_pbo_async_readback(&gl);
-   CHECK(sync_deleted == deleted + 1, "shrink retires pending recording fence");
-   CHECK(gl.pbo_readback_scaler.in_width == 2 && gl.pbo_readback_scaler.in_height == 2,
-         "shrink configures new extent before read");
-   CHECK(pack_capacity[7] == 2 * 2 * 4 && !oversized_reads, "shrink capacity matches extent");
-   gl3_deinit_pbo_readback(&gl);
+   gl3_record_readback(&gl, false);
+   CHECK(pack_capacity[gl.record.slot[gl.record.ring.newest].pbo] == 2 * 2 * 4
+         && !oversized_reads, "shrink capacity matches extent");
+   gl_record_free(&gl.record);
    gl11_read_pixels = NULL;
    CHECK(sync_created == sync_deleted, "resize teardown retires every recording fence");
 }

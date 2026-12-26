@@ -34,6 +34,7 @@
 
 #include "../video_driver.h"
 #include "../video_frame_held.h"
+#include "gl_record.h"
 #include "gl_common.h"
 #if defined(HAVE_SHADERPIPELINE) && defined(HAVE_GLSL)
 #include "../drivers_shader/shader_glsl.h"
@@ -250,7 +251,6 @@ struct gl2
    unsigned retained_dims;
    unsigned retained_light;
    unsigned retained_dark;
-   GLuint pbo_readback[4];
    GLuint texture[GFX_MAX_TEXTURES];
    GLuint hw_render_fbo[GFX_MAX_TEXTURES];
    /* The threaded wrapper's hardware ring: the fence the core's thread
@@ -259,9 +259,7 @@ struct gl2
     * between the two contexts (GL_HW_RING_SYNC_SWAP). */
    GL_HW_RING_SYNC_T hw_ring_sync[3];
    void *hw_ring_done_sync; /* taken ahead of the swap */
-   /* Placed after each PBO readback: a slot is read only once its
-    * fence has signalled, so mapping it never waits on the GPU. */
-   void *pbo_readback_sync[4];
+   gl_record_t record;
 
    uint32_t flags;
    /* The threaded wrapper's hardware ring is driving this driver: set
@@ -285,7 +283,6 @@ struct gl2
    unsigned tex_dims;
    unsigned base_size; /* 2 or 4 */
    unsigned overlays;
-   unsigned pbo_readback_index;
    unsigned last_width[GFX_MAX_TEXTURES];
    unsigned last_height[GFX_MAX_TEXTURES];
 
@@ -296,7 +293,6 @@ struct gl2
    GLenum texture_fmt;
    GLenum wrap_mode;
 
-   struct scaler_ctx pbo_readback_scaler;
    struct video_viewport vp;                          /* int alignment */
    math_matrix_4x4 mvp_rotated, mvp_no_rot;
    const math_matrix_4x4 *mvp;
@@ -330,7 +326,6 @@ struct gl2
    unsigned movie_dims;
    bool movie_pending;  /* a frame imported since the last draw */
 #endif
-   bool pbo_readback_valid[4];
    /* At init: textures take half floats (TEXTURE_GPU_FORMAT_RGBA16F) */
    bool fp16_textures;
    /* At init: planar frames can be drawn into a texture
