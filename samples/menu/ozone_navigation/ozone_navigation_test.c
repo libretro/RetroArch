@@ -439,8 +439,8 @@ static void check_unicode_headers(ozone_handle_t *ozone)
          "bounded playlist header splits a UTF-8 character");
    ozone->depth = 2;
    ozone_set_header(ozone);
-   CHECK(strlen(ozone->title_context) == sizeof(ozone->title_context) - 2,
-         "bounded context header splits a UTF-8 character");
+   CHECK(string_is_equal(ozone->title, "Short"),
+         "nested header shows only the current title");
    search->size = 1;
    menu_search_set_term(search, 0, source);
    strlcpy(title, "Title", sizeof(title));

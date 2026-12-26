@@ -862,7 +862,6 @@ struct ozone_handle
 
    char last_color_theme[32];
    char title[NAME_MAX_LENGTH];
-   char title_context[NAME_MAX_LENGTH];
    char selection_core_name[NAME_MAX_LENGTH];
    char selection_playtime[NAME_MAX_LENGTH];
    char selection_lastplayed[NAME_MAX_LENGTH];
@@ -15492,7 +15491,6 @@ OZONE_NOINLINE static void ozone_draw_header(
    unsigned status_row_size;
    int title_width;
    float title_x;
-   bool show_context;
    bool clip_title;
    bool own_blend;
    unsigned separator_margin;
@@ -15744,36 +15742,6 @@ OZONE_NOINLINE static void ozone_draw_header(
       return;
    }
 
-   show_context = *ozone->title_context
-         && ozone->fonts.title.line_height + ozone->fonts.footer.line_height
-               + 8 * scale_factor <= ozone->dimensions.header_height
-         && !(ozone->flags2 & (OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS
-               | OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS));
-   if (show_context)
-   {
-      ticker_smooth.font          = ozone->fonts.footer.font;
-      ticker_smooth.font_scale    = 1.0f;
-      ticker_smooth.idx           = p_anim->ticker_pixel_idx;
-      ticker_smooth.type_enum     = menu_ticker_type;
-      ticker_smooth.spacer        = NULL;
-      ticker_smooth.x_offset      = &ticker_x_offset;
-      ticker_smooth.dst_str_width = NULL;
-      ticker_smooth.selected      = false;
-      ticker_smooth.field_width   = title_width;
-      ticker_smooth.src_str       = ozone->title_context;
-      ticker_smooth.dst_str       = title;
-      ticker_smooth.dst_str_len   = sizeof(title);
-      gfx_animation_ticker_smooth_view(&ticker_smooth, &header_text);
-      gfx_display_draw_text(ozone->fonts.footer.font, header_text,
-            title_x,
-            (ozone->dimensions.header_height - ozone->fonts.title.line_height
-                  - 4 * scale_factor) / 2
-                  + ozone->fonts.footer.line_centre_offset,
-            video_dims, ozone->theme->text_selected_rgba,
-            TEXT_ALIGN_LEFT, 1.0f, false, 1.0f, false);
-      ticker_x_offset = 0;
-   }
-
    /* Title */
    if (use_smooth_ticker)
    {
@@ -15810,9 +15778,7 @@ OZONE_NOINLINE static void ozone_draw_header(
          ozone->fonts.title.font,
          header_text,
          ticker_x_offset + title_x,
-         ozone->dimensions.header_height / 2 + ozone->fonts.title.line_centre_offset
-               + (show_context ? ozone->fonts.footer.line_height / 2
-                     + 2 * scale_factor : 0),
+         ozone->dimensions.header_height / 2 + ozone->fonts.title.line_centre_offset,
          video_dims,
          ozone->theme->text_rgba,
          TEXT_ALIGN_LEFT,
@@ -17792,38 +17758,9 @@ static void ozone_set_header(ozone_handle_t *ozone)
       }
    }
 
-   ozone->title_context[0] = '\0';
-   if (ozone->depth > 1)
-   {
-      menu_list_t *lists = menu_state_get_ptr()->entries.list;
-      const menu_rows_t *stack = lists ? MENU_LIST_GET(lists, 0) : NULL;
-      const char *context = NULL;
-      if (ozone->home.panes.width)
-         strlcpy(ozone->title, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SETTINGS_TAB),
-               sizeof(ozone->title));
-
-      /* Settings uses a single-line title throughout both entry paths. */
-      if (ozone->categories_selection_ptr <= ozone->system_tab_end)
-      {
-         unsigned tab = ozone_selected_system_tab(ozone);
-         if (tab != OZONE_SYSTEM_TAB_SETTINGS
-               && !(stack && stack->size > 1
-                  && string_is_equal(stack->list[1].label, MENU_ENUM_LABEL_SETTINGS_STR)))
-            context = msg_hash_to_str(ozone_system_tabs_value[tab]);
-      }
-      else if (ozone->categories_selection_ptr - ozone->system_tab_end - 1
-            < ozone->horizontal_list.size)
-      {
-         ozone_node_t *node = (ozone_node_t*)menu_rows_get_userdata_at_offset(
-               &ozone->horizontal_list,
-               ozone->categories_selection_ptr - ozone->system_tab_end - 1);
-         if (node)
-            context = node->console_name;
-      }
-      if (context && !string_is_equal(context, ozone->title))
-         utf8cpy(ozone->title_context, sizeof(ozone->title_context), context,
-               sizeof(ozone->title_context));
-   }
+   if (ozone->depth > 1 && ozone->home.panes.width)
+      strlcpy(ozone->title, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SETTINGS_TAB),
+            sizeof(ozone->title));
 
    ozone_set_header_icon(ozone, header_icon);
 }
