@@ -176,6 +176,13 @@ void conv_yuyv_argb8888(void *output, const void *input,
       int width, int height,
       int out_stride, int in_stride);
 
+/* To BT.601 limited range, each chroma sample the mean of its four
+ * pixels. @planes are Y, U and V, or, with a NULL third, Y and
+ * interleaved UV (NV12). An odd last column or row is repeated for its
+ * chroma: those planes round up. With @swap_rb the input is ABGR8888. */
+void conv_argb8888_yuv420(uint8_t *const *planes, const int *strides,
+      const void *input, int width, int height, int in_stride, int swap_rb);
+
 void conv_copy(void *output, const void *input,
       int width, int height,
       int out_stride, int in_stride);

@@ -28,6 +28,7 @@
 #include <rthreads/retro_eventcount.h>
 #include <retro_atomic.h>
 #include <gfx/scaler/scaler.h>
+#include <gfx/scaler/pixconv.h>
 #include <gfx/video_frame.h>
 #include <file/config_file.h>
 #include <audio/audio_resampler.h>
@@ -137,6 +138,7 @@ struct ff_video_info
    struct scaler_ctx scaler;
    struct SwsContext *sws;
    bool use_sws;
+   bool direct_yuv;
 };
 
 struct ff_audio_info
@@ -905,6 +907,10 @@ static bool ffmpeg_init_video(ffmpeg_t *handle)
          video->use_sws = true;
          break;
    }
+
+   /* These need no scaler where the size stays the same */
+   video->direct_yuv = param->pix_fmt == FFEMU_PIX_ARGB8888
+      && (pix_fmt == AV_PIX_FMT_YUV420P || pix_fmt == AV_PIX_FMT_NV12);
 
    video->frame_drop_ratio = params->frame_drop_ratio;
 
@@ -2363,8 +2369,12 @@ static void ffmpeg_scale_input(ffmpeg_t *handle,
    /* Attempt to preserve more information if we scale down. */
    bool shrunk = dst_w < src_w || dst_h < src_h;
 
+   if (handle->video.direct_yuv && dst_w == src_w && dst_h == src_h)
+      conv_argb8888_yuv420(handle->video.conv_frame->data,
+            handle->video.conv_frame->linesize, vid->data,
+            (int)src_w, (int)src_h, vid->pitch, vid->rgba);
    /* The scaler is set up for one format of input */
-   if (handle->video.use_sws || vid->rgba)
+   else if (handle->video.use_sws || vid->rgba)
    {
       int linesize      = vid->pitch;
 

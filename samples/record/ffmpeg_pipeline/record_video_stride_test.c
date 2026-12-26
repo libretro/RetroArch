@@ -140,12 +140,65 @@ static int readback_slots_test(void)
    return !ok;
 }
 
+/* An odd picture in a frame rounded up to even, without the scaler, and
+ * one that is to be scaled, with it */
+static int direct_yuv_test(void)
+{
+   static uint32_t src[8 * 8];
+   static uint8_t y[8 * 8], u[8 * 8], v[8 * 8];
+   ffmpeg_t *ff = (ffmpeg_t*)calloc(1, sizeof(*ff));
+   AVFrame *frame = av_frame_alloc();
+   struct record_video_data vid = {0};
+   unsigned i;
+   int failed = 1;
+   if (!ff || !frame)
+      goto done;
+   for (i = 0; i < 64; i++)
+      src[i] = 0xffffffffu;
+   frame->data[0]       = y;
+   frame->data[1]       = u;
+   frame->data[2]       = v;
+   frame->linesize[0]   = frame->linesize[1] = frame->linesize[2] = 8;
+   ff->video.conv_frame = frame;
+   ff->video.pix_fmt    = AV_PIX_FMT_YUV420P;
+   ff->video.in_pix_fmt = AV_PIX_FMT_RGB32;
+   ff->video.use_sws    = ff->video.direct_yuv = true;
+   ff->params.out_dims  = VIDEO_SCALE_PACK(6, 4);
+   vid.data             = src + 2 * 8;
+   vid.dims             = VIDEO_SCALE_PACK(5, 3);
+   vid.pitch            = -32;
+   ffmpeg_scale_input(ff, &vid);
+   for (i = 0; i < 64; i++)
+   {
+      unsigned px = i % 8, py = i / 8;
+      if (     y[i] != (px < 5 && py < 3 ? 235 : 0)
+            || u[i] != (px < 3 && py < 2 ? 128 : 0)
+            || v[i] != (px < 3 && py < 2 ? 128 : 0))
+         goto done;
+   }
+   if (ff->video.sws)
+      goto done;
+   ff->params.out_dims  = VIDEO_SCALE_PACK(8, 8);
+   ffmpeg_scale_input(ff, &vid);
+   if (!ff->video.sws || y[63] < 230)
+      goto done;
+   failed = 0;
+done:
+   if (ff)
+      sws_freeContext(ff->video.sws);
+   av_frame_free(&frame);
+   free(ff);
+   if (failed)
+      fprintf(stderr, "direct YUV conversion failed\n");
+   return failed;
+}
+
 int record_video_stride_test_run(void)
 {
    unsigned negative, padded, rows, offset;
    static const unsigned offsets[] = {0, 1, 19, 12};
    unsigned cases = 0;
-   if (direct_rotation_test() || rotation_strips_test() || readback_slots_test())
+   if (direct_yuv_test() || direct_rotation_test() || rotation_strips_test() || readback_slots_test())
       return 1;
    for (negative = 0; negative < 2; negative++)
       for (padded = 0; padded < 2; padded++)

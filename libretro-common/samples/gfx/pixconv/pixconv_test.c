@@ -653,6 +653,110 @@ free_buffers:
    free(ref);
 }
 
+/* Every width that ends in or past a vector, odd sizes, both layouts and
+ * both channel orders, bottom-up as well, against the formula, and that
+ * nothing outside the picture is written. */
+static void test_yuv420(void)
+{
+   enum { MW = 100, MH = 5, PAD = 7 };
+   static uint32_t in[(MW + PAD) * MH];
+   static uint8_t out[3][(MW + PAD) * (MH + 1) * 2];
+   int width, height, mode, x, y, p;
+   fill_random((uint8_t*)in, sizeof(in), 77);
+   /* The extremes and greys among them */
+   for (x = 0; x < 64; x++)
+      in[x] = (x & 1 ? 0xffu : 0) | (x & 2 ? 0xff00u : 0)
+         | (x & 4 ? 0xff0000u : 0) | (x & 8 ? 0xff000000u : 0);
+   for (x = 0; x < MW; x++)
+      in[MW + PAD + x] = (uint32_t)(x * 2) * 0x010101u;
+   for (mode = 0; mode < 8; mode++)
+      for (height = 1; height <= MH; height++)
+         for (width = 1; width <= MW; width++)
+         {
+            uint8_t *planes[3];
+            int strides[3];
+            int nv12     = mode & 1;
+            int swap     = (mode >> 1) & 1;
+            int up       = (mode >> 2) & 1;
+            int stride   = MW + PAD;
+            int cw       = (width + 1) / 2;
+            int ch       = (height + 1) / 2;
+            memset(out, 0xa5, sizeof(out));
+            for (p = 0; p < 3; p++)
+            {
+               planes[p]  = out[p];
+               strides[p] = MW + PAD;
+            }
+            if (nv12)
+               planes[2]  = NULL;
+            conv_argb8888_yuv420(planes, strides,
+                  in + (up ? (height - 1) * stride : 0), width, height,
+                  (up ? -4 : 4) * stride, swap);
+            for (y = 0; y < MH + 1; y++)
+               for (x = 0; x < MW + PAD; x++)
+               {
+                  double c[3];
+                  uint32_t want[3];
+                  int i, k;
+                  for (p = 0; p < 3; p++)
+                     want[p] = 0xa5;
+                  if (x < width && y < height)
+                  {
+                     uint32_t px = in[(up ? height - 1 - y : y) * stride + x];
+                     int r = (px >> (swap ? 0 : 16)) & 0xff;
+                     int g = (px >> 8) & 0xff;
+                     int b = (px >> (swap ? 16 : 0)) & 0xff;
+                     want[0] = (8414 * r + 16519 * g + 3208 * b
+                           + 540672) >> 15;
+                     c[0] = 16.5 + (0.299 * r + 0.587 * g + 0.114 * b)
+                        * 219.0 / 255.0;
+                     if (want[0] + 0.02 < c[0] - 1.0 || want[0] - 0.02 > c[0])
+                        failures++;
+                  }
+                  if (x < cw && y < ch)
+                  {
+                     c[0] = c[1] = c[2] = 0.0;
+                     for (i = 0; i < 2; i++)
+                        for (k = 0; k < 2; k++)
+                        {
+                           int sy = y * 2 + i < height ? y * 2 + i : y * 2;
+                           int sx = x * 2 + k < width  ? x * 2 + k : x * 2;
+                           uint32_t px = in[(up ? height - 1 - sy : sy)
+                              * stride + sx];
+                           c[0] += (px >> (swap ? 0 : 16)) & 0xff;
+                           c[1] += (px >> 8) & 0xff;
+                           c[2] += (px >> (swap ? 16 : 0)) & 0xff;
+                        }
+                     want[1] = (uint32_t)((-4857.0 * c[0] - 9535.0 * c[1]
+                              + 14392.0 * c[2] + 16842752.0) / 131072.0);
+                     want[2] = (uint32_t)((14392.0 * c[0] - 12052.0 * c[1]
+                              - 2340.0 * c[2] + 16842752.0) / 131072.0);
+                  }
+                  if (out[0][y * strides[0] + x] != want[0])
+                     failures++;
+                  if (!nv12)
+                  {
+                     if (     out[1][y * strides[1] + x] != want[1]
+                           || out[2][y * strides[2] + x] != want[2])
+                        failures++;
+                  }
+                  else if (x < cw && y < ch
+                        && (  out[1][y * strides[1] + 2 * x]     != want[1]
+                           || out[1][y * strides[1] + 2 * x + 1] != want[2]))
+                     failures++;
+                  else if (x >= 2 * cw || y >= ch)
+                     if (out[1][y * strides[1] + x] != 0xa5)
+                        failures++;
+               }
+            if (failures)
+            {
+               printf("conv_argb8888_yuv420 %dx%d mode %d: wrong\n",
+                     width, height, mode);
+               return;
+            }
+         }
+}
+
 #ifdef PIXCONV_TEST_HOOKS
 /* pixconv.c's cap on its run-time tier (SSE2 = 0, AVX2 = 1, AVX-512 = 2);
  * this build compiles the wide paths in. */
@@ -723,6 +827,7 @@ int main(void)
       for (cap = 0; cap <= 2; cap++)
       {
          pixconv_tier_cap = cap;
+         test_yuv420();
          test_16_to_32("conv_rgb565_argb8888", conv_rgb565_argb8888,
                in16, out32, ref_565_rgb, 0xff000000u);
          test_16_to_32("conv_rgb565_abgr8888", conv_rgb565_abgr8888,
@@ -783,6 +888,7 @@ int main(void)
    test_32_sources(in32, out24, out32);
    test_bgr24_sources(out24_src, out32, out16);
    test_yuyv(out24_src, out32);
+   test_yuv420();
 
    free(in16);
    free(out16);

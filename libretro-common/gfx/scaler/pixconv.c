@@ -25,6 +25,7 @@
 #include <retro_environment.h>
 
 #include <stdio.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1517,13 +1518,13 @@ void conv_argb8888_abgr8888(void *output_, const void *input_,
    }
 }
 
-#define YUV_SHIFT 6
-#define YUV_OFFSET (1 << (YUV_SHIFT - 1))
-#define YUV_MAT_Y (1 << 6)
-#define YUV_MAT_U_G (-22)
-#define YUV_MAT_U_B (113)
-#define YUV_MAT_V_R (90)
-#define YUV_MAT_V_G (-46)
+#define PIXCONV_YUV_SHIFT 6
+#define PIXCONV_YUV_OFFSET (1 << (PIXCONV_YUV_SHIFT - 1))
+#define PIXCONV_YUV_MAT_Y (1 << 6)
+#define PIXCONV_YUV_MAT_U_G (-22)
+#define PIXCONV_YUV_MAT_U_B (113)
+#define PIXCONV_YUV_MAT_V_R (90)
+#define PIXCONV_YUV_MAT_V_G (-46)
 
 void conv_yuyv_argb8888(void *output_, const void *input_,
       int width, int height,
@@ -1538,13 +1539,13 @@ void conv_yuyv_argb8888(void *output_, const void *input_,
    const __m128i mask_u        = _mm_set1_epi32(0xffu << 8);
    const __m128i mask_v        = _mm_set1_epi32(0xffu << 24);
    const __m128i chroma_offset = _mm_set1_epi16(128);
-   const __m128i round_offset  = _mm_set1_epi16(YUV_OFFSET);
+   const __m128i round_offset  = _mm_set1_epi16(PIXCONV_YUV_OFFSET);
 
-   const __m128i yuv_mul       = _mm_set1_epi16(YUV_MAT_Y);
-   const __m128i u_g_mul       = _mm_set1_epi16(YUV_MAT_U_G);
-   const __m128i u_b_mul       = _mm_set1_epi16(YUV_MAT_U_B);
-   const __m128i v_r_mul       = _mm_set1_epi16(YUV_MAT_V_R);
-   const __m128i v_g_mul       = _mm_set1_epi16(YUV_MAT_V_G);
+   const __m128i yuv_mul       = _mm_set1_epi16(PIXCONV_YUV_MAT_Y);
+   const __m128i u_g_mul       = _mm_set1_epi16(PIXCONV_YUV_MAT_U_G);
+   const __m128i u_b_mul       = _mm_set1_epi16(PIXCONV_YUV_MAT_U_B);
+   const __m128i v_r_mul       = _mm_set1_epi16(PIXCONV_YUV_MAT_V_R);
+   const __m128i v_g_mul       = _mm_set1_epi16(PIXCONV_YUV_MAT_V_G);
    const __m128i a             = _mm_cmpeq_epi16(
          _mm_setzero_si128(), _mm_setzero_si128());
 #endif
@@ -1605,18 +1606,18 @@ void conv_yuyv_argb8888(void *output_, const void *input_,
 
          /* Add contibutions from the transformed components. */
          r0 = _mm_srai_epi16(_mm_adds_epi16(_mm_adds_epi16(_y0, v0_r),
-                  round_offset), YUV_SHIFT);
+                  round_offset), PIXCONV_YUV_SHIFT);
          g0 = _mm_srai_epi16(_mm_adds_epi16(
-                  _mm_adds_epi16(_mm_adds_epi16(_y0, v0_g), u0_g), round_offset), YUV_SHIFT);
+                  _mm_adds_epi16(_mm_adds_epi16(_y0, v0_g), u0_g), round_offset), PIXCONV_YUV_SHIFT);
          b0 = _mm_srai_epi16(_mm_adds_epi16(
-                  _mm_adds_epi16(_y0, u0_b), round_offset), YUV_SHIFT);
+                  _mm_adds_epi16(_y0, u0_b), round_offset), PIXCONV_YUV_SHIFT);
 
          r1 = _mm_srai_epi16(_mm_adds_epi16(
-                  _mm_adds_epi16(_y1, v1_r), round_offset), YUV_SHIFT);
+                  _mm_adds_epi16(_y1, v1_r), round_offset), PIXCONV_YUV_SHIFT);
          g1 = _mm_srai_epi16(_mm_adds_epi16(
-                  _mm_adds_epi16(_mm_adds_epi16(_y1, v1_g), u1_g), round_offset), YUV_SHIFT);
+                  _mm_adds_epi16(_mm_adds_epi16(_y1, v1_g), u1_g), round_offset), PIXCONV_YUV_SHIFT);
          b1 = _mm_srai_epi16(_mm_adds_epi16(
-                  _mm_adds_epi16(_y1, u1_b), round_offset), YUV_SHIFT);
+                  _mm_adds_epi16(_y1, u1_b), round_offset), PIXCONV_YUV_SHIFT);
 
          /* Saturate into 8-bit. */
          r0 = _mm_packus_epi16(r0, r1);
@@ -1646,31 +1647,31 @@ void conv_yuyv_argb8888(void *output_, const void *input_,
       {
          uint8x8x4_t yuyv = vld4_u8(src); /* Y0 U Y1 V, eight pairs */
          int16x8_t   y0   = vreinterpretq_s16_u16(
-               vshll_n_u8(yuyv.val[0], YUV_SHIFT));
+               vshll_n_u8(yuyv.val[0], PIXCONV_YUV_SHIFT));
          int16x8_t   y1   = vreinterpretq_s16_u16(
-               vshll_n_u8(yuyv.val[2], YUV_SHIFT));
+               vshll_n_u8(yuyv.val[2], PIXCONV_YUV_SHIFT));
          int16x8_t   u    = vsubq_s16(vreinterpretq_s16_u16(
                   vmovl_u8(yuyv.val[1])), vdupq_n_s16(128));
          int16x8_t   v    = vsubq_s16(vreinterpretq_s16_u16(
                   vmovl_u8(yuyv.val[3])), vdupq_n_s16(128));
-         int16x8_t   rc   = vmlaq_n_s16(vdupq_n_s16(YUV_OFFSET),
-               v, YUV_MAT_V_R);
+         int16x8_t   rc   = vmlaq_n_s16(vdupq_n_s16(PIXCONV_YUV_OFFSET),
+               v, PIXCONV_YUV_MAT_V_R);
          int16x8_t   gc   = vmlaq_n_s16(vmlaq_n_s16(
-                  vdupq_n_s16(YUV_OFFSET), u, YUV_MAT_U_G), v, YUV_MAT_V_G);
-         int16x8_t   bc   = vmlaq_n_s16(vdupq_n_s16(YUV_OFFSET),
-               u, YUV_MAT_U_B);
+                  vdupq_n_s16(PIXCONV_YUV_OFFSET), u, PIXCONV_YUV_MAT_U_G), v, PIXCONV_YUV_MAT_V_G);
+         int16x8_t   bc   = vmlaq_n_s16(vdupq_n_s16(PIXCONV_YUV_OFFSET),
+               u, PIXCONV_YUV_MAT_U_B);
          uint8x8x2_t r, g, b;
          uint8x8x4_t res;
 
          r = vzip_u8(
-               vqmovun_s16(vshrq_n_s16(vaddq_s16(y0, rc), YUV_SHIFT)),
-               vqmovun_s16(vshrq_n_s16(vaddq_s16(y1, rc), YUV_SHIFT)));
+               vqmovun_s16(vshrq_n_s16(vaddq_s16(y0, rc), PIXCONV_YUV_SHIFT)),
+               vqmovun_s16(vshrq_n_s16(vaddq_s16(y1, rc), PIXCONV_YUV_SHIFT)));
          g = vzip_u8(
-               vqmovun_s16(vshrq_n_s16(vaddq_s16(y0, gc), YUV_SHIFT)),
-               vqmovun_s16(vshrq_n_s16(vaddq_s16(y1, gc), YUV_SHIFT)));
+               vqmovun_s16(vshrq_n_s16(vaddq_s16(y0, gc), PIXCONV_YUV_SHIFT)),
+               vqmovun_s16(vshrq_n_s16(vaddq_s16(y1, gc), PIXCONV_YUV_SHIFT)));
          b = vzip_u8(
-               vqmovun_s16(vshrq_n_s16(vaddq_s16(y0, bc), YUV_SHIFT)),
-               vqmovun_s16(vshrq_n_s16(vaddq_s16(y1, bc), YUV_SHIFT)));
+               vqmovun_s16(vshrq_n_s16(vaddq_s16(y0, bc), PIXCONV_YUV_SHIFT)),
+               vqmovun_s16(vshrq_n_s16(vaddq_s16(y1, bc), PIXCONV_YUV_SHIFT)));
 
          res.val[3] = vdup_n_u8(0xffu);
          res.val[0] = b.val[0];
@@ -1692,13 +1693,13 @@ void conv_yuyv_argb8888(void *output_, const void *input_,
          int _y1    = src[2];
          int  v     = src[3] - 128;
 
-         uint8_t r0 = clamp_8bit((YUV_MAT_Y * _y0 +                   YUV_MAT_V_R * v + YUV_OFFSET) >> YUV_SHIFT);
-         uint8_t g0 = clamp_8bit((YUV_MAT_Y * _y0 + YUV_MAT_U_G * u + YUV_MAT_V_G * v + YUV_OFFSET) >> YUV_SHIFT);
-         uint8_t b0 = clamp_8bit((YUV_MAT_Y * _y0 + YUV_MAT_U_B * u                   + YUV_OFFSET) >> YUV_SHIFT);
+         uint8_t r0 = clamp_8bit((PIXCONV_YUV_MAT_Y * _y0 +                   PIXCONV_YUV_MAT_V_R * v + PIXCONV_YUV_OFFSET) >> PIXCONV_YUV_SHIFT);
+         uint8_t g0 = clamp_8bit((PIXCONV_YUV_MAT_Y * _y0 + PIXCONV_YUV_MAT_U_G * u + PIXCONV_YUV_MAT_V_G * v + PIXCONV_YUV_OFFSET) >> PIXCONV_YUV_SHIFT);
+         uint8_t b0 = clamp_8bit((PIXCONV_YUV_MAT_Y * _y0 + PIXCONV_YUV_MAT_U_B * u                   + PIXCONV_YUV_OFFSET) >> PIXCONV_YUV_SHIFT);
 
-         uint8_t r1 = clamp_8bit((YUV_MAT_Y * _y1 +                   YUV_MAT_V_R * v + YUV_OFFSET) >> YUV_SHIFT);
-         uint8_t g1 = clamp_8bit((YUV_MAT_Y * _y1 + YUV_MAT_U_G * u + YUV_MAT_V_G * v + YUV_OFFSET) >> YUV_SHIFT);
-         uint8_t b1 = clamp_8bit((YUV_MAT_Y * _y1 + YUV_MAT_U_B * u                   + YUV_OFFSET) >> YUV_SHIFT);
+         uint8_t r1 = clamp_8bit((PIXCONV_YUV_MAT_Y * _y1 +                   PIXCONV_YUV_MAT_V_R * v + PIXCONV_YUV_OFFSET) >> PIXCONV_YUV_SHIFT);
+         uint8_t g1 = clamp_8bit((PIXCONV_YUV_MAT_Y * _y1 + PIXCONV_YUV_MAT_U_G * u + PIXCONV_YUV_MAT_V_G * v + PIXCONV_YUV_OFFSET) >> PIXCONV_YUV_SHIFT);
+         uint8_t b1 = clamp_8bit((PIXCONV_YUV_MAT_Y * _y1 + PIXCONV_YUV_MAT_U_B * u                   + PIXCONV_YUV_OFFSET) >> PIXCONV_YUV_SHIFT);
 
          dst[0]     = 0xff000000u | (r0 << 16) | (g0 << 8) | (b0 << 0);
          dst[1]     = 0xff000000u | (r1 << 16) | (g1 << 8) | (b1 << 0);
@@ -1740,6 +1741,352 @@ void conv_copy_32(void *output, const void *input,
       int out_stride, int in_stride)
 {
    conv_copy_bpp(output, input, width, height, out_stride, in_stride, 4);
+}
+
+/* BT.601 in 1.15 fixed point, luma to 16-235 and chroma to 16-240. The
+ * chroma weights add up to nothing, so greys stay grey. */
+#define PIXCONV_YUV_YR 8414
+#define PIXCONV_YUV_YG 16519
+#define PIXCONV_YUV_YB 3208
+#define PIXCONV_YUV_UR (-4857)
+#define PIXCONV_YUV_UG (-9535)
+#define PIXCONV_YUV_C  14392    /* blue in U and red in V */
+#define PIXCONV_YUV_VG (-12052)
+#define PIXCONV_YUV_VB (-2340)
+/* The offset and half a unit, as a product for the free half of green's
+ * multiply-add: luma's at 15 bits, chroma's, of four pixels, at 17 */
+#define PIXCONV_YUV_ROUND  16384
+#define PIXCONV_YUV_YROUND 33
+#define PIXCONV_YUV_CROUND 1028
+
+#if defined(__SSE2__)
+#define PIXCONV_YUV_PAIR(lo, hi) \
+   ((int)(((uint32_t)(uint16_t)(hi) << 16) | (uint16_t)(lo)))
+
+#ifdef PIXCONV_HAVE_WIDE
+#define PIXCONV_YUV_LUMA_AVX2(rb, ga) \
+   _mm256_srai_epi32(_mm256_add_epi32(_mm256_madd_epi16(rb, ky_rb), \
+         _mm256_madd_epi16(_mm256_or_si256(_mm256_and_si256(ga, mask_g), \
+               y_round), ky_g)), 15)
+#define PIXCONV_YUV_CHROMA_AVX2(rb, g, k_rb, k_g) \
+   _mm256_srai_epi32(_mm256_add_epi32(_mm256_madd_epi16(rb, k_rb), \
+         _mm256_madd_epi16(g, k_g)), 17)
+#define PIXCONV_YUV_HADD_AVX2(a, b) \
+   _mm256_permute4x64_epi64(_mm256_add_epi16( \
+      _mm256_castps_si256(_mm256_shuffle_ps(_mm256_castsi256_ps(a), \
+            _mm256_castsi256_ps(b), _MM_SHUFFLE(2, 0, 2, 0))), \
+      _mm256_castps_si256(_mm256_shuffle_ps(_mm256_castsi256_ps(a), \
+            _mm256_castsi256_ps(b), _MM_SHUFFLE(3, 1, 3, 1)))), \
+      _MM_SHUFFLE(3, 1, 2, 0))
+
+/* Two rows, 32 pixels at a time. Returns how many it did. */
+PIXCONV_TARGET_AVX2
+static int pixconv_yuv420_rows_avx2(uint8_t *y0, uint8_t *y1,
+      uint8_t *u, uint8_t *v, const uint32_t *in0, const uint32_t *in1,
+      int width, int swap_rb)
+{
+   int w;
+   const __m256i mask_rb = _mm256_set1_epi32(0x00ff00ff);
+   const __m256i mask_g  = _mm256_set1_epi32(0x000000ff);
+   const __m256i y_round = _mm256_set1_epi32(PIXCONV_YUV_YROUND << 16);
+   const __m256i c_round = _mm256_set1_epi32(PIXCONV_YUV_CROUND << 16);
+   const __m256i ky_rb   = _mm256_set1_epi32(swap_rb
+         ? PIXCONV_YUV_PAIR(PIXCONV_YUV_YR, PIXCONV_YUV_YB) : PIXCONV_YUV_PAIR(PIXCONV_YUV_YB, PIXCONV_YUV_YR));
+   const __m256i ky_g    = _mm256_set1_epi32(PIXCONV_YUV_PAIR(PIXCONV_YUV_YG, PIXCONV_YUV_ROUND));
+   const __m256i ku_rb   = _mm256_set1_epi32(swap_rb
+         ? PIXCONV_YUV_PAIR(PIXCONV_YUV_UR, PIXCONV_YUV_C)  : PIXCONV_YUV_PAIR(PIXCONV_YUV_C, PIXCONV_YUV_UR));
+   const __m256i ku_g    = _mm256_set1_epi32(PIXCONV_YUV_PAIR(PIXCONV_YUV_UG, PIXCONV_YUV_ROUND));
+   const __m256i kv_rb   = _mm256_set1_epi32(swap_rb
+         ? PIXCONV_YUV_PAIR(PIXCONV_YUV_C, PIXCONV_YUV_VB)  : PIXCONV_YUV_PAIR(PIXCONV_YUV_VB, PIXCONV_YUV_C));
+   const __m256i kv_g    = _mm256_set1_epi32(PIXCONV_YUV_PAIR(PIXCONV_YUV_VG, PIXCONV_YUV_ROUND));
+   const __m256i order   = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
+
+   for (w = 0; w + 32 <= width; w += 32)
+   {
+      __m256i top[4], low[4], rb[4], g[4];
+      __m256i rb0, rb1, g0, g1, cu, cv;
+      int i;
+      for (i = 0; i < 4; i++)
+      {
+         __m256i p0  = _mm256_loadu_si256((const __m256i*)(in0 + w + i * 8));
+         __m256i p1  = _mm256_loadu_si256((const __m256i*)(in1 + w + i * 8));
+         __m256i a   = _mm256_and_si256(p0, mask_rb);
+         __m256i b   = _mm256_and_si256(p1, mask_rb);
+         __m256i ga  = _mm256_srli_epi32(p0, 8);
+         __m256i gb  = _mm256_srli_epi32(p1, 8);
+         top[i]      = PIXCONV_YUV_LUMA_AVX2(a, ga);
+         low[i]      = PIXCONV_YUV_LUMA_AVX2(b, gb);
+         rb[i]       = _mm256_add_epi16(a, b);
+         g[i]        = _mm256_add_epi16(_mm256_and_si256(ga, mask_g),
+               _mm256_and_si256(gb, mask_g));
+      }
+      _mm256_storeu_si256((__m256i*)(y0 + w), _mm256_permutevar8x32_epi32(
+               _mm256_packus_epi16(_mm256_packs_epi32(top[0], top[1]),
+                  _mm256_packs_epi32(top[2], top[3])), order));
+      _mm256_storeu_si256((__m256i*)(y1 + w), _mm256_permutevar8x32_epi32(
+               _mm256_packus_epi16(_mm256_packs_epi32(low[0], low[1]),
+                  _mm256_packs_epi32(low[2], low[3])), order));
+
+      rb0 = PIXCONV_YUV_HADD_AVX2(rb[0], rb[1]);
+      rb1 = PIXCONV_YUV_HADD_AVX2(rb[2], rb[3]);
+      g0  = _mm256_or_si256(PIXCONV_YUV_HADD_AVX2(g[0], g[1]), c_round);
+      g1  = _mm256_or_si256(PIXCONV_YUV_HADD_AVX2(g[2], g[3]), c_round);
+      cu  = _mm256_permute4x64_epi64(_mm256_packs_epi32(
+               PIXCONV_YUV_CHROMA_AVX2(rb0, g0, ku_rb, ku_g),
+               PIXCONV_YUV_CHROMA_AVX2(rb1, g1, ku_rb, ku_g)),
+            _MM_SHUFFLE(3, 1, 2, 0));
+      cv  = _mm256_permute4x64_epi64(_mm256_packs_epi32(
+               PIXCONV_YUV_CHROMA_AVX2(rb0, g0, kv_rb, kv_g),
+               PIXCONV_YUV_CHROMA_AVX2(rb1, g1, kv_rb, kv_g)),
+            _MM_SHUFFLE(3, 1, 2, 0));
+      if (!v)
+         _mm256_storeu_si256((__m256i*)(u + w),
+               _mm256_or_si256(cu, _mm256_slli_epi16(cv, 8)));
+      else
+      {
+         cu = _mm256_permute4x64_epi64(_mm256_packus_epi16(cu, cv),
+               _MM_SHUFFLE(3, 1, 2, 0));
+         _mm_storeu_si128((__m128i*)(u + w / 2),
+               _mm256_castsi256_si128(cu));
+         _mm_storeu_si128((__m128i*)(v + w / 2),
+               _mm256_extracti128_si256(cu, 1));
+      }
+   }
+   PIXCONV_ZEROUPPER();
+   return w;
+}
+#endif
+
+#define PIXCONV_YUV_LUMA(rb, ga) \
+   _mm_srai_epi32(_mm_add_epi32(_mm_madd_epi16(rb, ky_rb), \
+         _mm_madd_epi16(_mm_or_si128(_mm_and_si128(ga, mask_g), \
+               y_round), ky_g)), 15)
+#define PIXCONV_YUV_CHROMA(rb, g, k_rb, k_g) \
+   _mm_srai_epi32(_mm_add_epi32(_mm_madd_epi16(rb, k_rb), \
+         _mm_madd_epi16(g, k_g)), 17)
+#define PIXCONV_YUV_HADD(a, b) \
+   _mm_add_epi16( \
+      _mm_castps_si128(_mm_shuffle_ps(_mm_castsi128_ps(a), \
+            _mm_castsi128_ps(b), _MM_SHUFFLE(2, 0, 2, 0))), \
+      _mm_castps_si128(_mm_shuffle_ps(_mm_castsi128_ps(a), \
+            _mm_castsi128_ps(b), _MM_SHUFFLE(3, 1, 3, 1))))
+
+static int pixconv_yuv420_rows(uint8_t *y0, uint8_t *y1,
+      uint8_t *u, uint8_t *v, const uint32_t *in0, const uint32_t *in1,
+      int width, int swap_rb)
+{
+   int w;
+   const __m128i mask_rb = _mm_set1_epi32(0x00ff00ff);
+   const __m128i mask_g  = _mm_set1_epi32(0x000000ff);
+   const __m128i y_round = _mm_set1_epi32(PIXCONV_YUV_YROUND << 16);
+   const __m128i c_round = _mm_set1_epi32(PIXCONV_YUV_CROUND << 16);
+   const __m128i ky_rb   = _mm_set1_epi32(swap_rb
+         ? PIXCONV_YUV_PAIR(PIXCONV_YUV_YR, PIXCONV_YUV_YB) : PIXCONV_YUV_PAIR(PIXCONV_YUV_YB, PIXCONV_YUV_YR));
+   const __m128i ky_g    = _mm_set1_epi32(PIXCONV_YUV_PAIR(PIXCONV_YUV_YG, PIXCONV_YUV_ROUND));
+   const __m128i ku_rb   = _mm_set1_epi32(swap_rb
+         ? PIXCONV_YUV_PAIR(PIXCONV_YUV_UR, PIXCONV_YUV_C)  : PIXCONV_YUV_PAIR(PIXCONV_YUV_C, PIXCONV_YUV_UR));
+   const __m128i ku_g    = _mm_set1_epi32(PIXCONV_YUV_PAIR(PIXCONV_YUV_UG, PIXCONV_YUV_ROUND));
+   const __m128i kv_rb   = _mm_set1_epi32(swap_rb
+         ? PIXCONV_YUV_PAIR(PIXCONV_YUV_C, PIXCONV_YUV_VB)  : PIXCONV_YUV_PAIR(PIXCONV_YUV_VB, PIXCONV_YUV_C));
+   const __m128i kv_g    = _mm_set1_epi32(PIXCONV_YUV_PAIR(PIXCONV_YUV_VG, PIXCONV_YUV_ROUND));
+
+   for (w = 0; w + 16 <= width; w += 16)
+   {
+      __m128i top[4], low[4], rb[4], g[4];
+      __m128i rb0, rb1, g0, g1, cu, cv;
+      int i;
+      for (i = 0; i < 4; i++)
+      {
+         __m128i p0  = _mm_loadu_si128((const __m128i*)(in0 + w + i * 4));
+         __m128i p1  = _mm_loadu_si128((const __m128i*)(in1 + w + i * 4));
+         __m128i a   = _mm_and_si128(p0, mask_rb);
+         __m128i b   = _mm_and_si128(p1, mask_rb);
+         __m128i ga  = _mm_srli_epi32(p0, 8);
+         __m128i gb  = _mm_srli_epi32(p1, 8);
+         top[i]      = PIXCONV_YUV_LUMA(a, ga);
+         low[i]      = PIXCONV_YUV_LUMA(b, gb);
+         rb[i]       = _mm_add_epi16(a, b);
+         g[i]        = _mm_add_epi16(_mm_and_si128(ga, mask_g),
+               _mm_and_si128(gb, mask_g));
+      }
+      _mm_storeu_si128((__m128i*)(y0 + w),
+            _mm_packus_epi16(_mm_packs_epi32(top[0], top[1]),
+               _mm_packs_epi32(top[2], top[3])));
+      _mm_storeu_si128((__m128i*)(y1 + w),
+            _mm_packus_epi16(_mm_packs_epi32(low[0], low[1]),
+               _mm_packs_epi32(low[2], low[3])));
+
+      rb0 = PIXCONV_YUV_HADD(rb[0], rb[1]);
+      rb1 = PIXCONV_YUV_HADD(rb[2], rb[3]);
+      g0  = _mm_or_si128(PIXCONV_YUV_HADD(g[0], g[1]), c_round);
+      g1  = _mm_or_si128(PIXCONV_YUV_HADD(g[2], g[3]), c_round);
+      cu  = _mm_packs_epi32(PIXCONV_YUV_CHROMA(rb0, g0, ku_rb, ku_g),
+            PIXCONV_YUV_CHROMA(rb1, g1, ku_rb, ku_g));
+      cv  = _mm_packs_epi32(PIXCONV_YUV_CHROMA(rb0, g0, kv_rb, kv_g),
+            PIXCONV_YUV_CHROMA(rb1, g1, kv_rb, kv_g));
+      if (!v)
+         _mm_storeu_si128((__m128i*)(u + w),
+               _mm_or_si128(cu, _mm_slli_epi16(cv, 8)));
+      else
+      {
+         cu = _mm_packus_epi16(cu, cv);
+         _mm_storel_epi64((__m128i*)(u + w / 2), cu);
+         _mm_storel_epi64((__m128i*)(v + w / 2), _mm_srli_si128(cu, 8));
+      }
+   }
+   return w;
+}
+#elif (defined(__ARM_NEON__) || defined(__ARM_NEON))
+static uint8x8_t pixconv_yuv_luma(uint8x8_t r_, uint8x8_t g_, uint8x8_t b_)
+{
+   const uint32x4_t round = vdupq_n_u32(PIXCONV_YUV_YROUND * PIXCONV_YUV_ROUND);
+   uint16x8_t r  = vmovl_u8(r_);
+   uint16x8_t g  = vmovl_u8(g_);
+   uint16x8_t b  = vmovl_u8(b_);
+   uint32x4_t lo = vmlal_n_u16(round, vget_low_u16(r),  PIXCONV_YUV_YR);
+   uint32x4_t hi = vmlal_n_u16(round, vget_high_u16(r), PIXCONV_YUV_YR);
+   lo            = vmlal_n_u16(lo, vget_low_u16(g),  PIXCONV_YUV_YG);
+   hi            = vmlal_n_u16(hi, vget_high_u16(g), PIXCONV_YUV_YG);
+   lo            = vmlal_n_u16(lo, vget_low_u16(b),  PIXCONV_YUV_YB);
+   hi            = vmlal_n_u16(hi, vget_high_u16(b), PIXCONV_YUV_YB);
+   return vmovn_u16(vcombine_u16(vshrn_n_u32(lo, 15), vshrn_n_u32(hi, 15)));
+}
+
+/* Of the sums of four pixels */
+static uint8x8_t pixconv_yuv_chroma(const int16x8_t *rgb,
+      int kr, int kg, int kb)
+{
+   const int32x4_t round = vdupq_n_s32(PIXCONV_YUV_CROUND * PIXCONV_YUV_ROUND);
+   int32x4_t lo = vmlal_n_s16(round, vget_low_s16(rgb[0]),  (int16_t)kr);
+   int32x4_t hi = vmlal_n_s16(round, vget_high_s16(rgb[0]), (int16_t)kr);
+   lo           = vmlal_n_s16(lo, vget_low_s16(rgb[1]),  (int16_t)kg);
+   hi           = vmlal_n_s16(hi, vget_high_s16(rgb[1]), (int16_t)kg);
+   lo           = vmlal_n_s16(lo, vget_low_s16(rgb[2]),  (int16_t)kb);
+   hi           = vmlal_n_s16(hi, vget_high_s16(rgb[2]), (int16_t)kb);
+   return vqshrun_n_s16(vcombine_s16(vshrn_n_s32(lo, 16),
+            vshrn_n_s32(hi, 16)), 1);
+}
+
+static int pixconv_yuv420_rows(uint8_t *y0, uint8_t *y1,
+      uint8_t *u, uint8_t *v, const uint32_t *in0, const uint32_t *in1,
+      int width, int swap_rb)
+{
+   int w;
+   /* Which byte of a pixel in memory holds which channel */
+#ifdef MSB_FIRST
+   const int ri = swap_rb ? 3 : 1;
+   const int gi = 2;
+#else
+   const int ri = swap_rb ? 0 : 2;
+   const int gi = 1;
+#endif
+   const int bi = ri ^ 2;
+
+   for (w = 0; w + 16 <= width; w += 16)
+   {
+      uint8x8x2_t uv;
+      int16x8_t sum[3];
+      int c;
+      uint8x16x4_t p = vld4q_u8((const uint8_t*)(in0 + w));
+      uint8x16x4_t q = vld4q_u8((const uint8_t*)(in1 + w));
+      vst1q_u8(y0 + w, vcombine_u8(
+               pixconv_yuv_luma(vget_low_u8(p.val[ri]),
+                  vget_low_u8(p.val[gi]), vget_low_u8(p.val[bi])),
+               pixconv_yuv_luma(vget_high_u8(p.val[ri]),
+                  vget_high_u8(p.val[gi]), vget_high_u8(p.val[bi]))));
+      vst1q_u8(y1 + w, vcombine_u8(
+               pixconv_yuv_luma(vget_low_u8(q.val[ri]),
+                  vget_low_u8(q.val[gi]), vget_low_u8(q.val[bi])),
+               pixconv_yuv_luma(vget_high_u8(q.val[ri]),
+                  vget_high_u8(q.val[gi]), vget_high_u8(q.val[bi]))));
+      for (c = 0; c < 3; c++)
+      {
+         int i  = c == 0 ? ri : c == 1 ? gi : bi;
+         sum[c] = vreinterpretq_s16_u16(
+               vpadalq_u8(vpaddlq_u8(p.val[i]), q.val[i]));
+      }
+      uv.val[0] = pixconv_yuv_chroma(sum, PIXCONV_YUV_UR, PIXCONV_YUV_UG, PIXCONV_YUV_C);
+      uv.val[1] = pixconv_yuv_chroma(sum, PIXCONV_YUV_C, PIXCONV_YUV_VG, PIXCONV_YUV_VB);
+      if (!v)
+         vst2_u8(u + w, uv);
+      else
+      {
+         vst1_u8(u + w / 2, uv.val[0]);
+         vst1_u8(v + w / 2, uv.val[1]);
+      }
+   }
+   return w;
+}
+#endif
+
+static void pixconv_yuv420_rows_c(uint8_t *y0, uint8_t *y1,
+      uint8_t *u, uint8_t *v, const uint32_t *in0, const uint32_t *in1,
+      int w, int width, int swap_rb)
+{
+   int step = v ? 1 : 2;
+   int rs   = swap_rb ? 0 : 16;
+   int bs   = 16 - rs;
+   if (!v)
+      v     = u + 1;
+   u       += (w / 2) * step;
+   v       += (w / 2) * step;
+   for (; w < width; w += 2, u += step, v += step)
+   {
+      int i;
+      int r = 0, g = 0, b = 0;
+      for (i = 0; i < 4; i++)
+      {
+         /* The last column of an odd width stands for its neighbour */
+         int x      = (w + (i & 1) < width) ? w + (i & 1) : w;
+         uint32_t p = (i & 2) ? in1[x] : in0[x];
+         int pr     = (p >> rs) & 0xff;
+         int pg     = (p >> 8)  & 0xff;
+         int pb     = (p >> bs) & 0xff;
+         ((i & 2) ? y1 : y0)[x] = (uint8_t)((PIXCONV_YUV_YR * pr + PIXCONV_YUV_YG * pg
+                  + PIXCONV_YUV_YB * pb + PIXCONV_YUV_YROUND * PIXCONV_YUV_ROUND) >> 15);
+         r         += pr;
+         g         += pg;
+         b         += pb;
+      }
+      *u = (uint8_t)((PIXCONV_YUV_UR * r + PIXCONV_YUV_UG * g + PIXCONV_YUV_C * b
+               + PIXCONV_YUV_CROUND * PIXCONV_YUV_ROUND) >> 17);
+      *v = (uint8_t)((PIXCONV_YUV_C * r + PIXCONV_YUV_VG * g + PIXCONV_YUV_VB * b
+               + PIXCONV_YUV_CROUND * PIXCONV_YUV_ROUND) >> 17);
+   }
+}
+
+void conv_argb8888_yuv420(uint8_t *const *planes, const int *strides,
+      const void *input, int width, int height, int in_stride, int swap_rb)
+{
+   int h;
+#ifdef PIXCONV_HAVE_WIDE
+   int wide = pixconv_simd_tier() > 0;
+#endif
+
+   for (h = 0; h < height; h += 2)
+   {
+      int w               = 0;
+      /* The last row of an odd height stands for the one below it */
+      int below           = h + 1 < height;
+      const uint8_t *src  = (const uint8_t*)input + (ptrdiff_t)h * in_stride;
+      const uint32_t *in0 = (const uint32_t*)src;
+      const uint32_t *in1 = (const uint32_t*)(below ? src + in_stride : src);
+      uint8_t *y0         = planes[0] + (ptrdiff_t)h * strides[0];
+      uint8_t *y1         = below ? y0 + strides[0] : y0;
+      uint8_t *u          = planes[1] + (ptrdiff_t)(h / 2) * strides[1];
+      uint8_t *v          = planes[2]
+         ? planes[2] + (ptrdiff_t)(h / 2) * strides[2] : NULL;
+#ifdef PIXCONV_HAVE_WIDE
+      if (wide)
+         w = pixconv_yuv420_rows_avx2(y0, y1, u, v, in0, in1, width,
+               swap_rb);
+      else
+#endif
+#if defined(__SSE2__) || defined(__ARM_NEON__) || defined(__ARM_NEON)
+         w = pixconv_yuv420_rows(y0, y1, u, v, in0, in1, width, swap_rb);
+#endif
+      pixconv_yuv420_rows_c(y0, y1, u, v, in0, in1, w, width, swap_rb);
+   }
 }
 
 void conv_copy(void *output_, const void *input_,
