@@ -96,6 +96,7 @@
 struct wa_bucket
 {
    retro_atomic_int_t word;
+   retro_atomic_int_t ran_out;         /* the last bounded wait here was not woken */
    retro_atomic_ptr_t slots[WA_SLOTS];
    retro_atomic_ptr_t more;            /* struct wa_more */
 };
@@ -296,6 +297,37 @@ bool retro_waitaddr_reserve(unsigned waiters)
    return true;
 }
 
+/* The bounded sleep of a wait on @buckets. The eventcount looks at its
+ * word for a few microseconds before it sleeps, for a wake that is on its
+ * way: a handoff then takes one microsecond and not tens. Where the last
+ * bounded wait ran out that is nothing but CPU burnt, for each nap of a
+ * thread that looks at a word now and then, so it sleeps at once there,
+ * until a wait is woken again. A hint, shared by the addresses of a
+ * bucket: whichever way it is wrong, the wait is right. */
+static bool wa_sleep_bounded(struct wa_record *rec, int key,
+      struct wa_bucket **buckets, unsigned count, int64_t timeout_us)
+{
+   bool     notified;
+   unsigned i;
+   int      ran_out = 1;
+
+   for (i = 0; i < count && ran_out; i++)
+      ran_out = retro_atomic_load_relaxed_int(&buckets[i]->ran_out);
+
+   notified = ran_out
+      ? retro_eventcount_commit_wait_deadline(&rec->ec, key, timeout_us)
+      : retro_eventcount_commit_wait_timeout(&rec->ec, key, timeout_us);
+
+   /* Written only when it changes: the line is every waiter's */
+   if (ran_out != !notified)
+   {
+      for (i = 0; i < count; i++)
+         retro_atomic_store_relaxed_int(&buckets[i]->ran_out, !notified);
+   }
+
+   return notified;
+}
+
 bool retro_waitaddr_wait(const retro_waitaddr_t *list, unsigned count,
       int64_t timeout_us)
 {
@@ -379,16 +411,14 @@ bool retro_waitaddr_wait(const retro_waitaddr_t *list, unsigned count,
    {
       int64_t nap = WA_OVERFLOW_NAP_US;
       if (timeout_us >= 0 && timeout_us < nap)
-         notified = retro_eventcount_commit_wait_timeout(&rec->ec, key,
-               timeout_us);
+         notified = wa_sleep_bounded(rec, key, buckets, count, timeout_us);
       else
-         retro_eventcount_commit_wait_timeout(&rec->ec, key, nap);
+         wa_sleep_bounded(rec, key, buckets, count, nap);
    }
    else if (timeout_us < 0)
       retro_eventcount_commit_wait(&rec->ec, key);
    else
-      notified = retro_eventcount_commit_wait_timeout(&rec->ec, key,
-            timeout_us);
+      notified = wa_sleep_bounded(rec, key, buckets, count, timeout_us);
 
    for (i = 0; i < count; i++)
    {
