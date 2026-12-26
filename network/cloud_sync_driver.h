@@ -16,12 +16,12 @@
 #define __CLOUD_SYNC_DRIVER__H
 
 #include <boolean.h>
-#include <inttypes.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
+#include <retro_common_api.h>
 #include <retro_inline.h>
 #include <streams/file_stream.h>
 
