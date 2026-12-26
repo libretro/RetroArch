@@ -13417,11 +13417,7 @@ MSG_HASH(
    )
 MSG_HASH(
    MENU_ENUM_LABEL_HELP_CONFIG_SAVE_ON_EXIT,
-   "'Save Current Configuration' required to keep this OFF after quitting."
-   )
-MSG_HASH(
-   MENU_ENUM_LABEL_HELP_CONFIG_SAVE_ON_EXIT,
-   "Save changes to the configuration file on exit. Useful for changes made in the menu. Overwrites the configuration file, #include's and comments are not preserved."
+   "Save changes to the configuration file on exit. Useful for changes made in the menu. Overwrites the configuration file, #include's and comments are not preserved. (Save Current Configuration required to keep this OFF after quitting)"
    )
 MSG_HASH(
    MENU_ENUM_LABEL_VALUE_CONFIG_SAVE_MINIMAL,
