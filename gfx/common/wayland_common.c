@@ -1103,6 +1103,9 @@ static void gfx_ctx_wl_adopt(gfx_ctx_wayland_data_t *wl,
    wl->driver_configure_handler = driver_configure_handler;
    /* Unlike a cold init there is no splash to protect */
    wl->ignore_configuration     = false;
+   /* Re-trigger size calculation for fractional scale cases */
+   if (wl->fullscreen)
+      wl->reported_display_size    = false;
 
    frontend_driver_destroy_signal_handler_state();
 #ifndef WEBOS
