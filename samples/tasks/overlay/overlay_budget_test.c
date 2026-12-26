@@ -357,6 +357,8 @@ static bool write_fixture(const char *path, unsigned overlays,
       fputs("overlay_format_version = 2\noverlay0_aspect_ratio = 1\n"
             "overlay0_desc0_visual_scale_x = 3\noverlay0_desc1_visual_scale_y = 3\n"
             "overlay0_desc2_visual_scale_x = 3\noverlay0_desc0_anim_trigger = pulse\noverlay0_desc2_anim_trigger = rainbow\n"
+            "overlay0_desc1_fader = true\noverlay0_desc1_hold_position = true\n"
+            "overlay0_desc1_movable = true\noverlay0_desc1_axis = vertical_invert\n"
             "overlay0_desc0_effect_speed = 200\noverlay0_desc2_effect_speed = 25\n", f);
    if (check_secondary)
       fputs("overlay_format_version = 2\noverlay0_display = secondary\n"
@@ -405,6 +407,8 @@ static bool write_fixture(const char *path, unsigned overlays,
             else
                fprintf(f, "overlay0_desc1 = \"retrok_space , 0.5,0.5,rect,0.1,0.1\"\n");
          }
+         else if (check_capsule && d == 1)
+            fprintf(f, "overlay0_desc1 = \"analog_r2,0.5,0.5,rect,0.1,0.1\"\n");
          else if (check_eightway)
          {
             fprintf(f, "overlay0_desc0 = \"dpad_area,0.5,0.5,rect,0.1,0.1\"\n");
@@ -672,6 +676,9 @@ static void overlay_cb(retro_task_t *task, void *task_data,
    if (check_capsule && data->size == 1)
    {
       struct overlay *ol = data->overlays;
+      CHECK(ol->motions && ol->motions[1].hold_position && !ol->motions[1].duration_ms &&
+            (ol->flags & OVERLAY_HAS_TRAVEL) && ol->descs[1].fader,
+            "holding a fader requires no animation");
       CHECK(ol->motions && ol->motions[0].loop && ol->motions[0].duration_ms == 450 &&
             ol->motions[0].opacity == 0.45f, "pulse preset");
       CHECK(ol->motions && ol->motions[2].rainbow && ol->motions[2].loop &&
@@ -1653,6 +1660,30 @@ int main(void)
       }
    }
    editor_lane = true;
+   {
+      struct overlay_desc fader = {0};
+      struct overlay_v2_motion motion = {0};
+      input_overlay_state_t state = {0};
+      fader.type = OVERLAY_TYPE_ANALOG_R2;
+      fader.flags = OVERLAY_DESC_INVERT;
+      fader.range_y = 0.25f;
+      fader.touch_mask = 1;
+      motion.travel = 32767;
+      input_overlay_hold_fader(&state, &fader, &motion, 1, 1, false);
+      fader.touch_mask = motion.travel = state.triggers[1] = 0;
+      input_overlay_hold_fader(&state, &fader, &motion, 1, 1, false);
+      CHECK(state.triggers[1] == 32767 && !state.triggers[0] && fader.delta_y == -0.25f,
+            "released vertical fader holds position and output");
+      fader.touch_mask = 1;
+      motion.travel = 8192;
+      input_overlay_hold_fader(&state, &fader, &motion, 1, 1, false);
+      CHECK(state.triggers[1] == 32767 && motion.held_travel == 8192,
+            "lowering fader preserves stronger simultaneous trigger");
+      state.triggers[1] = 0;
+      input_overlay_hold_fader(&state, &fader, &motion, 1, 1, true);
+      CHECK(!motion.held_travel && !state.triggers[1] && fader.delta_y == 0.25f,
+            "blocking input resets held fader");
+   }
    CHECK(overlay_editor_test(fixture_dir), "editor round trip");
    editor_lane = false;
    sample_fixture_remove(fixture_dir);

@@ -22,7 +22,8 @@ struct overlay_v2_motion
    bool latched;
    bool fixed_rim; /* The stationary housing immediately precedes the cap. */
    uint8_t depth, threshold;
-   int16_t travel;
+   bool hold_position;
+   int16_t travel, held_travel;
 };
 
 /* The cap sinks towards the lower lip and receives less light.

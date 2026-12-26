@@ -969,6 +969,20 @@ static bool editor_style(unsigned index, struct overlay_v2_style *style)
    return !strncmp(art, "@shape/", 7) && input_overlay_v2_style_parse(art, style);
 }
 
+static bool editor_enabled(unsigned index, const char *suffix)
+{
+   char key[64];
+   bool enabled = false;
+   editor_key(key, sizeof(key), index, suffix);
+   return config_get_bool(editor_doc, key, &enabled) && enabled;
+}
+
+bool overlay_editor_holds_position(unsigned index)
+{
+   return overlay_editor_can_adjust(index, OVERLAY_EDIT_HOLD_POSITION) &&
+         editor_enabled(index, "_hold_position");
+}
+
 /* Full-travel displacement in page coordinates. Match the runtime's
  * full-range fader or quarter-range pedal motion before visual scaling. */
 void overlay_editor_pedal_offset(unsigned index, float *dx, float *dy)
@@ -1215,7 +1229,7 @@ static bool editor_set_binding(unsigned index, const char *binding)
    if (!(s = (char*)malloc(n)))
       return false;
    snprintf(s, n, "%s%s", binding, tail);
-   if (!strncmp(binding, "analog_", 7))
+   if (!strcmp(binding, "analog_left") || !strcmp(binding, "analog_right"))
    {
       char *box = strstr(s, ",rect,");
       if (box)
@@ -1688,6 +1702,21 @@ bool overlay_editor_can_adjust(unsigned index, enum overlay_editor_property prop
 {
    struct overlay_v2_style style;
    unsigned i;
+   if (prop == OVERLAY_EDIT_ANALOG_OUTPUT || prop == OVERLAY_EDIT_TURN_LIMIT ||
+         prop == OVERLAY_EDIT_HOLD_POSITION)
+   {
+      const char *desc;
+      if (index >= overlay_editor_count())
+         return false;
+      desc = editor_desc(index, "");
+      if (!strncmp(desc, "analog_l2,", 10) || !strncmp(desc, "analog_r2,", 10))
+         return prop == OVERLAY_EDIT_ANALOG_OUTPUT ||
+               (prop == OVERLAY_EDIT_HOLD_POSITION && editor_enabled(index, "_fader"));
+      return prop != OVERLAY_EDIT_HOLD_POSITION &&
+            (!strncmp(desc, "analog_left,", 12) || !strncmp(desc, "analog_right,", 13)) &&
+            !strncmp(editor_desc(index, "_axis"), "horizontal", 10) &&
+            *editor_desc(index, "_rotation_range");
+   }
    if (prop == OVERLAY_EDIT_DEPTH || prop == OVERLAY_EDIT_SLIDE ||
          prop == OVERLAY_EDIT_DETENT || prop == OVERLAY_EDIT_DIGITAL_THRESHOLD)
    {
@@ -3255,6 +3284,20 @@ const char *overlay_editor_value(unsigned index, enum overlay_editor_property pr
    float x, y, w, h;
    if (!editor_doc || editor_saving)
       return "";
+   if (prop == OVERLAY_EDIT_ANALOG_OUTPUT)
+   {
+      const char *desc = editor_desc(index, "");
+      if (!strncmp(desc, "analog_l2,", 10)) return "L2";
+      if (!strncmp(desc, "analog_r2,", 10)) return "R2";
+      return !strncmp(desc, "analog_left,", 12) ? "Left X" : "Right X";
+   }
+   if (prop == OVERLAY_EDIT_TURN_LIMIT)
+   {
+      snprintf(buf, size, "%s deg", editor_desc(index, "_rotation_range"));
+      return buf;
+   }
+   if (prop == OVERLAY_EDIT_HOLD_POSITION)
+      return overlay_editor_holds_position(index) ? "On" : "Off";
    if (prop == OVERLAY_EDIT_DEPTH || prop == OVERLAY_EDIT_SLIDE ||
          prop == OVERLAY_EDIT_DETENT || prop == OVERLAY_EDIT_DIGITAL_THRESHOLD)
    {
@@ -3472,6 +3515,38 @@ bool overlay_editor_adjust_step(unsigned index, enum overlay_editor_property pro
       return false;
    switch (prop)
    {
+      case OVERLAY_EDIT_ANALOG_OUTPUT:
+      case OVERLAY_EDIT_HOLD_POSITION:
+      case OVERLAY_EDIT_TURN_LIMIT:
+      {
+         if (!overlay_editor_can_adjust(index, prop))
+            return false;
+         if (prop == OVERLAY_EDIT_TURN_LIMIT)
+         {
+            char value[16];
+            int old = (int)MIN(360ul, strtoul(editor_desc(index, "_rotation_range"), NULL, 10));
+            int next = MAX(5, MIN(360, old + (delta < 0 ? -5 : 5)));
+            if (next == old)
+            {
+               *at_limit = true;
+               return false;
+            }
+            snprintf(value, sizeof(value), "%d", next);
+            editor_start_change();
+            return editor_add_field(index, "_rotation_range", value);
+         }
+         editor_start_change();
+         if (prop == OVERLAY_EDIT_HOLD_POSITION)
+            return editor_add_field(index, "_hold_position",
+                  editor_enabled(index, "_hold_position") ? "false" : "true");
+         {
+            const char *desc = editor_desc(index, "");
+            return editor_set_binding(index,
+                  !strncmp(desc, "analog_left,", 12) ? "analog_right" :
+                  !strncmp(desc, "analog_right,", 13) ? "analog_left" :
+                  !strncmp(desc, "analog_l2,", 10) ? "analog_r2" : "analog_l2");
+         }
+      }
       case OVERLAY_EDIT_DEPTH:
       case OVERLAY_EDIT_SLIDE:
       case OVERLAY_EDIT_DETENT:

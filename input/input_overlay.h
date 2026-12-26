@@ -429,6 +429,30 @@ typedef struct input_overlay_state
    int touch_count;
 } input_overlay_state_t;
 
+/* Run after touch arbitration. A held fader supplies pressure without
+ * inventing a touch or replacing a stronger input on the same trigger. */
+static INLINE void input_overlay_hold_fader(input_overlay_state_t *state,
+      struct overlay_desc *desc, struct overlay_v2_motion *m,
+      float page_w, float page_h, bool blocked)
+{
+   unsigned axis = desc->type == OVERLAY_TYPE_ANALOG_R2;
+   float position;
+   if (blocked)
+      m->held_travel = 0;
+   else if (desc->touch_mask)
+      m->held_travel = m->travel;
+   m->travel = m->held_travel;
+   if (state->triggers[axis] < m->travel)
+      state->triggers[axis] = m->travel;
+   position = m->travel * (2.0f / 32767.0f) - 1.0f;
+   if (desc->flags & OVERLAY_DESC_INVERT)
+      position = -position;
+   if (desc->flags & OVERLAY_DESC_HORIZONTAL)
+      desc->delta_x = position * desc->range_x * page_w;
+   else
+      desc->delta_y = position * desc->range_y * page_h;
+}
+
 /* Add the digital stage to this poll without changing analog pressure
  * or clearing a button contributed by another finger. */
 static INLINE bool input_overlay_trigger_click(input_overlay_state_t *state,

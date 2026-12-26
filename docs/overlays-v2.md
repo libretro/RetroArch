@@ -139,6 +139,18 @@ up to 135 degrees in either direction with a horizontal drag (left stick X).
 controls R2, increasing upwards. The rail and cap move together in the editor
 and undo together. **Add LED** is also in this menu.
 
+Select the knob or the fader cap and open **Edit Button → Analog Settings**.
+Use Left/Right or tap either side of a row. **Output** switches between
+left and right stick X on a knob, or L2 and R2 on a fader. **Rotation Limit**
+adjusts the knob's angle on each side in five-degree steps from 5 to 360.
+It changes the visual sweep without changing stick sensitivity.
+
+**Hold Position** defaults to off. Turn it on to keep the fader's last value
+when you lift your finger. Drag back to the minimum to release the trigger.
+The held value also drives Digital Press if enabled. **Button Feel → Test
+Travel** previews this behavior without sending game input. Saving stores
+the option (`_hold_position = true`), not the live trigger value.
+
 The last row of **Shape** offers the same knob and fader caps as artwork.
 The stripe crosses the direction of travel. Shape changes preserve the binding.
 Apply the knob to the Arcade Racing wheel to keep its steering behavior.

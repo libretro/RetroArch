@@ -316,6 +316,9 @@ bool overlay_editor_arrange(unsigned i, const bool *marked, unsigned count,
 
 bool overlay_editor_adjust(unsigned i, enum overlay_editor_property prop, int delta)
 {
+   if (prop == OVERLAY_EDIT_ANALOG_OUTPUT || prop == OVERLAY_EDIT_TURN_LIMIT ||
+         prop == OVERLAY_EDIT_HOLD_POSITION)
+      return true;
    if (prop == OVERLAY_EDIT_GLOSS || prop == OVERLAY_EDIT_ILLUMINATION ||
          prop == OVERLAY_EDIT_GRADIENT_STRENGTH || prop == OVERLAY_EDIT_GRADIENT || prop == OVERLAY_EDIT_PULSE ||
          prop == OVERLAY_EDIT_EFFECT_SPEED ||
@@ -350,6 +353,9 @@ bool overlay_editor_adjust_step(unsigned index, enum overlay_editor_property pro
    *at_limit = prop == OVERLAY_EDIT_RADIUS && radius_limit;
    return !*at_limit && overlay_editor_adjust(index, prop, delta);
 }
+
+static bool hold_preview;
+bool overlay_editor_holds_position(unsigned index) { return hold_preview; }
 
 void overlay_editor_pedal_offset(unsigned index, float *dx, float *dy)
 {
@@ -1288,7 +1294,21 @@ static void check_tools(unsigned dims, bool touch)
       assert(preview_ticks == 3 && overlay_canvas.context.travel == 100);
       point(&menu, dims, mid, row, false, MENU_ACTION_LEFT);
       assert(overlay_canvas.context.travel == 95 && preview_ticks == 3);
+      hold_preview = true;
+      overlay_canvas_style_values(&overlay_canvas.context, selected);
+      point(&menu, dims, mid, row, true, MENU_ACTION_NOOP);
+      point(&menu, dims, mid, row, false, MENU_ACTION_NOOP);
+      assert(overlay_canvas.context.testing_travel && overlay_canvas.context.travel == 50);
+      hold_preview = false;
    }
+   point(&menu, dims, x, y, false, MENU_ACTION_CANCEL);
+   point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_TOOLS);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_ANALOG_SETTINGS);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_ANALOG_OUTPUT);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_TURN_LIMIT);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_HOLD_POSITION);
+   assert(overlay_canvas.context.open);
    point(&menu, dims, x, y, false, MENU_ACTION_CANCEL);
    point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
    choose_context_item(dims, MSG_OVERLAY_EDIT_TOOLS);

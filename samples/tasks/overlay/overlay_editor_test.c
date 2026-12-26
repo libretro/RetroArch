@@ -1407,7 +1407,14 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(overlay_editor_choose_shape(1, "rounded-rect"));
    REQUIRE(overlay_editor_adjust(1, OVERLAY_EDIT_RADIUS, -1));
    REQUIRE(overlay_editor_add_analog_at(OVERLAY_EDITOR_KNOB, 0.3f, 0.6f, &added));
+   REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_TURN_LIMIT, -1));
+   REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_ANALOG_OUTPUT, 1));
+   REQUIRE(!overlay_editor_can_adjust(added, OVERLAY_EDIT_HOLD_POSITION));
    REQUIRE(overlay_editor_add_analog_at(OVERLAY_EDITOR_FADER_V, 0.8f, 0.5f, &added));
+   REQUIRE(!overlay_editor_can_adjust(added, OVERLAY_EDIT_TURN_LIMIT));
+   REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_ANALOG_OUTPUT, -1));
+   REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_HOLD_POSITION, 1));
+   REQUIRE(overlay_editor_undo() && overlay_editor_redo());
    ticks = activated;
    REQUIRE(overlay_editor_save());
    for (n = 0; activated == ticks && n < 1000; n++)
@@ -1420,6 +1427,10 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(overlay_editor_open() && overlay_editor_page_count() == 15);
    REQUIRE(overlay_editor_select_page(12) && overlay_editor_rotation_partner() == 14);
    REQUIRE(overlay_editor_select_page(14) && overlay_editor_rotation_partner() == 12);
+   REQUIRE(!strcmp(overlay_editor_value(added - 2, OVERLAY_EDIT_ANALOG_OUTPUT, value, sizeof(value)), "Right X"));
+   REQUIRE(!strcmp(overlay_editor_value(added - 2, OVERLAY_EDIT_TURN_LIMIT, value, sizeof(value)), "130 deg"));
+   REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_ANALOG_OUTPUT, value, sizeof(value)), "L2"));
+   REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_HOLD_POSITION, value, sizeof(value)), "On"));
    REQUIRE(strstr(overlay_editor_art(added - 2), "@shape/knob/"));
    REQUIRE(strstr(overlay_editor_art(added), "@shape/fader-v/"));
    REQUIRE(overlay_editor_group_parent(added) == added - 1);

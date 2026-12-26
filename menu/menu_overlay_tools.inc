@@ -95,6 +95,9 @@ static enum overlay_editor_property overlay_canvas_style_prop(enum msg_hash_enum
       case MSG_OVERLAY_EDIT_FILL: return OVERLAY_EDIT_FILL;
       case MSG_OVERLAY_EDIT_STROKE_WIDTH: return OVERLAY_EDIT_STROKE_WIDTH;
       case MSG_OVERLAY_EDIT_STROKE: return OVERLAY_EDIT_STROKE;
+      case MSG_OVERLAY_EDIT_ANALOG_OUTPUT: return OVERLAY_EDIT_ANALOG_OUTPUT;
+      case MSG_OVERLAY_EDIT_TURN_LIMIT: return OVERLAY_EDIT_TURN_LIMIT;
+      case MSG_OVERLAY_EDIT_HOLD_POSITION: return OVERLAY_EDIT_HOLD_POSITION;
       case MSG_OVERLAY_EDIT_DEPTH: return OVERLAY_EDIT_DEPTH;
       case MSG_OVERLAY_EDIT_SLIDE: return OVERLAY_EDIT_SLIDE;
       case MSG_OVERLAY_EDIT_DETENT: return OVERLAY_EDIT_DETENT;
@@ -162,7 +165,8 @@ static void overlay_canvas_style_values(struct canvas_context *ctx, unsigned ind
       {
          overlay_editor_feel(index, &ctx->depth, &ctx->threshold, &ctx->digital);
          overlay_editor_pedal_offset(index, &ctx->pedal_x, &ctx->pedal_y);
-         ctx->testing_travel = false;
+         ctx->hold_position = overlay_editor_holds_position(index);
+         ctx->testing_travel = ctx->hold_position;
          ctx->digital_pressed = false;
          ctx->travel = 0;
          ctx->latched = false;
@@ -374,6 +378,8 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
       }
       else
       {
+         if (overlay_editor_can_adjust(index, OVERLAY_EDIT_ANALOG_OUTPUT))
+            rows[n++] = MSG_OVERLAY_EDIT_ANALOG_SETTINGS;
          if (overlay_editor_can_bind(index))
             rows[n++] = MSG_OVERLAY_EDIT_BINDING;
          if (can_style)
@@ -425,6 +431,31 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
       {
          rows[n++] = MSG_OVERLAY_EDIT_SPACE_X;
          rows[n++] = MSG_OVERLAY_EDIT_SPACE_Y;
+      }
+   }
+   else if (choice == MSG_OVERLAY_EDIT_ANALOG_SETTINGS)
+   {
+      ctx->style = true;
+      rows[n++] = MSG_OVERLAY_EDIT_ANALOG_OUTPUT;
+      if (overlay_editor_can_adjust(index, OVERLAY_EDIT_TURN_LIMIT))
+         rows[n++] = MSG_OVERLAY_EDIT_TURN_LIMIT;
+      if (overlay_editor_can_adjust(index, OVERLAY_EDIT_HOLD_POSITION))
+         rows[n++] = MSG_OVERLAY_EDIT_HOLD_POSITION;
+   }
+   else if (choice == MSG_OVERLAY_EDIT_ANALOG_OUTPUT ||
+         choice == MSG_OVERLAY_EDIT_TURN_LIMIT || choice == MSG_OVERLAY_EDIT_HOLD_POSITION)
+   {
+      bool at_limit;
+      changed = overlay_editor_adjust_step(index, overlay_canvas_style_prop(choice), delta, &at_limit);
+      if (changed || at_limit)
+      {
+         ctx->open = bank->refresh = true;
+         overlay_canvas_style_values(ctx, index);
+         if (at_limit)
+         {
+            overlay_canvas_publish();
+            return;
+         }
       }
    }
    else if (choice == MSG_OVERLAY_EDIT_FEEL)

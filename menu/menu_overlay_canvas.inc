@@ -111,7 +111,7 @@ struct canvas_context
    bool adding;
    unsigned travel, depth, threshold, digital;
    float pedal_x, pedal_y;
-   bool latched, digital_pressed, testing_travel;
+   bool latched, digital_pressed, testing_travel, hold_position;
    bool bindings, multi, style, decrement, gallery, colors, gradients, finishes;
    bool saving_style, browsing_styles;
    unsigned style_slot;
@@ -1753,7 +1753,8 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
       if (overlay_canvas.choosing)
       {
          int offset = MAX(0, MIN(px - panel.x, panel.w));
-         value = down ? (unsigned)((offset * 100 + panel.w / 2) / MAX(1, panel.w)) : 0;
+         value = down ? (unsigned)((offset * 100 + panel.w / 2) / MAX(1, panel.w)) :
+               ctx->hold_position ? ctx->travel : 0;
       }
       else if (action == MENU_ACTION_LEFT)
          value = value > 5 ? value - 5 : 0;
@@ -1767,7 +1768,7 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
          if (overlay_v2_crossed(ctx->digital, travel, &ctx->digital_pressed) || tick)
             input_driver_keypress_vibrate();
       }
-      ctx->testing_travel = overlay_canvas.choosing ? down : value != 0;
+      ctx->testing_travel = ctx->hold_position || (overlay_canvas.choosing ? down : value != 0);
       ctx->travel = value;
       overlay_canvas.choosing = down;
       overlay_canvas.pressed = down;

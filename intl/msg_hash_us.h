@@ -42891,6 +42891,22 @@ MSG_HASH(
    "Paste"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_ANALOG_SETTINGS,
+   "Analog Settings..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ANALOG_OUTPUT,
+   "Output"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_TURN_LIMIT,
+   "Rotation Limit"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_HOLD_POSITION,
+   "Hold Position"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_ADD_CONTROL,
    "Add Control"
    )

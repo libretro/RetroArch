@@ -8029,12 +8029,15 @@ INPUT_NOINLINE static void input_poll_overlay(
          struct overlay_desc *desc = &ol->active->descs[d];
          bool pedal = desc->type == OVERLAY_TYPE_ANALOG_L2 ||
                desc->type == OVERLAY_TYPE_ANALOG_R2;
-         if (!m->threshold && !m->digital_threshold && !(pedal && m->depth))
+         if (m->hold_position)
+            input_overlay_hold_fader(ol_state, desc, m,
+                  ol->active->mod_w, ol->active->mod_h, (ol->flags & INPUT_OVERLAY_BLOCKED) != 0);
+         else if (!m->threshold && !m->digital_threshold && !(pedal && m->depth))
          {
             m->travel = 0;
             continue;
          }
-         if (!desc->touch_mask || (ol->flags & INPUT_OVERLAY_BLOCKED))
+         else if (!desc->touch_mask || (ol->flags & INPUT_OVERLAY_BLOCKED))
             m->travel = 0;
          if (m->threshold)
          {
