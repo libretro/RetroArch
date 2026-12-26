@@ -18,6 +18,7 @@
 #include "gfx/video_driver.h"
 #include "gfx/video_thread_wrapper.h"
 #include "gfx/gfx_surface.h"
+#include "gfx/gfx_menu_mask.h"
 #include <formats/image_yuv_blit.h>
 
 #undef memcpy
@@ -1115,6 +1116,31 @@ int main(void)
    st_narrow_upload(true);
    st_canvas_lease();
    st_still_recovery();
+
+   {
+      uint32_t pixels[2] = {0x00ffffffu, 0x7fffffffu};
+      struct texture_image imgs[2] = {{0}};
+      uint8_t *coverage;
+      unsigned i;
+      for (i = 0; i < 2; i++)
+      {
+         imgs[i].width = imgs[i].height = 1;
+         imgs[i].pixels = pixels + i;
+      }
+      coverage = gfx_menu_mask_pack(imgs, 2);
+      CHECK(coverage && coverage[0] == 0 && coverage[1] == 127
+            && pixels[1] == 0x7fffffffu, "pack white coverage in slot order");
+      free(coverage);
+      pixels[0] = 0;
+      coverage = gfx_menu_mask_pack(imgs, 2);
+      CHECK(!coverage, "transparent RGB matters when filtering a mask");
+      free(coverage);
+      imgs[1].height = 2;
+      CHECK(!gfx_menu_mask_size(imgs, 2), "mixed sizes require ordinary loads");
+      imgs[1].height = 1;
+      imgs[1].fp16 = true;
+      CHECK(!gfx_menu_mask_size(imgs, 2), "exclude wide formats");
+   }
 
    {
       uint32_t pixels[2] = {0xff123456u, 0xffabcdefu};

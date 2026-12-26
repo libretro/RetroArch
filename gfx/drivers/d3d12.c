@@ -73,6 +73,7 @@
 #include "../common/menu_bloom.h"
 #include "../font_driver.h"
 #include "../gfx_instrument.h"
+#include "../gfx_menu_mask.h"
 #include "../video_frame_held.h"
 #include "../common/record_ring.h"
 #include "../common/win32_common.h"
@@ -2185,8 +2186,8 @@ static unsigned d3d12_mip_levels(unsigned width, unsigned height,
    return requested < levels ? requested : levels;
 }
 
-static void d3d12_texture_upload_init(D3D12Device device,
-      d3d12_texture_t *texture)
+static void d3d12_texture_upload_init_set(D3D12Device device,
+      d3d12_texture_t *texture, unsigned count)
 {
    D3D12_HEAP_PROPERTIES heap_props;
    D3D12_RESOURCE_DESC   buffer_desc;
@@ -2204,6 +2205,8 @@ static void d3d12_texture_upload_init(D3D12Device device,
    buffer_desc.Dimension          = D3D12_RESOURCE_DIMENSION_BUFFER;
    buffer_desc.Alignment          = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
    buffer_desc.Width              = texture->total_bytes;
+   if (count > 1)
+      buffer_desc.Width = (UINT64)texture->layout.Footprint.RowPitch * texture->num_rows * count;
    buffer_desc.Height             = 1;
    buffer_desc.DepthOrArraySize   = 1;
    buffer_desc.MipLevels          = 1;
@@ -2216,6 +2219,12 @@ static void d3d12_texture_upload_init(D3D12Device device,
    device->lpVtbl->CreateCommittedResource(
          device, &heap_props, D3D12_HEAP_FLAG_NONE, &buffer_desc,
          D3D12_RESOURCE_STATE_GENERIC_READ, NULL, uuidof(ID3D12Resource), (void**)&texture->upload_buffer);
+}
+
+static void d3d12_texture_upload_init(D3D12Device device,
+      d3d12_texture_t *texture)
+{
+   d3d12_texture_upload_init_set(device, texture, 1);
 }
 
 /* The format filter.history[0] has for a software frame of @format, as
@@ -2320,6 +2329,8 @@ static void d3d12_init_texture(D3D12Device device, d3d12_texture_t* texture)
       desc.Texture2D.MipLevels       = texture->desc.MipLevels;
 
       texture->cpu_descriptor[0]     = d3d12_descriptor_heap_slot_alloc(texture->srv_heap);
+      if (!texture->cpu_descriptor[0].ptr)
+         return;
       device->lpVtbl->CreateShaderResourceView(device, texture->handle, &desc, texture->cpu_descriptor[0]);
       texture->gpu_descriptor[0].ptr = texture->cpu_descriptor[0].ptr - texture->srv_heap->cpu.ptr +
          texture->srv_heap->gpu.ptr;
@@ -17640,6 +17651,105 @@ static bool d3d12_record_read(void *data, uint8_t *buffer, bool bgrx,
    return d3d12_record_fetch(d3d12, slot, buffer, bgrx);
 }
 
+/* Keep independent resources and one upload allocation. Each sprite
+ * records its own copy lazily, so keep a reference until it retires.
+ * The compute mip filter writes black RGB at zero coverage. A white
+ * view swizzle would change edge samples, so only unmipped masks use R8. */
+static bool d3d12_load_menu_masks(void *data, const struct texture_image *images,
+      unsigned count, enum texture_filter_type filter, uintptr_t *ids)
+{
+   d3d12_video_t *video = (d3d12_video_t*)data;
+   d3d12_texture_t *first;
+   D3D12_RANGE read_range = {0, 0};
+   uint8_t *coverage = NULL;
+   uint8_t *dst = NULL;
+   unsigned i, size, pitch;
+   bool linear = filter == TEXTURE_FILTER_LINEAR || filter == TEXTURE_FILTER_MIPMAP_LINEAR;
+   bool mip = filter == TEXTURE_FILTER_MIPMAP_LINEAR || filter == TEXTURE_FILTER_MIPMAP_NEAREST;
+   if (!video || !video->device || (!linear && !mip && filter != TEXTURE_FILTER_NEAREST)
+         || !images || !count || (images[0].width & 1))
+      return false;
+   if (mip)
+   {
+      if (!gfx_menu_mask_size(images, count))
+         return false;
+   }
+   else if (!(coverage = gfx_menu_mask_pack(images, count)))
+      return false;
+   size = images[0].width;
+
+   memset(ids, 0, count * sizeof(*ids));
+   for (i = 0; i < count; i++)
+   {
+      d3d12_texture_t *t = (d3d12_texture_t*)calloc(1, sizeof(*t));
+      if (!t)
+         goto fail;
+      ids[i] = (uintptr_t)t;
+      t->desc.Width  = size;
+      t->desc.Height = size;
+      t->desc.Format = mip ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_R8_UNORM;
+      t->desc.MipLevels = mip ? UINT16_MAX : 1;
+      t->sampler = video->samplers[linear ? RARCH_FILTER_LINEAR
+            : RARCH_FILTER_NEAREST][RARCH_WRAP_EDGE];
+      t->srv_heap = &video->desc.srv_heap;
+      if (!mip)
+         t->srv_mapping = D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(5, 5, 5, 0);
+      t->media_storage_only = true;
+      d3d12_init_texture(video->device, t);
+      if (!t->handle || (!mip && t->desc.Format != DXGI_FORMAT_R8_UNORM)
+            || !t->cpu_descriptor[t->desc.MipLevels - 1].ptr)
+         goto fail;
+   }
+
+   first = (d3d12_texture_t*)ids[0];
+   d3d12_texture_upload_init_set(video->device, first, count);
+   if (!first->upload_buffer || FAILED(first->upload_buffer->lpVtbl->Map(
+               first->upload_buffer, 0, &read_range, (void**)&dst)))
+      goto fail;
+   /* Even height and the 256-byte pitch give each copy a 512-byte
+    * aligned offset. */
+   pitch = first->layout.Footprint.RowPitch;
+   for (i = 0; i < count; i++)
+   {
+      d3d12_texture_t *t = (d3d12_texture_t*)ids[i];
+      uint8_t *base = dst + i * size * pitch;
+      if (i)
+      {
+         t->upload_buffer = first->upload_buffer;
+         t->upload_buffer->lpVtbl->AddRef(t->upload_buffer);
+         t->layout = first->layout;
+         t->layout.Offset = (UINT64)i * size * pitch;
+         t->num_rows = first->num_rows;
+         t->row_size_in_bytes = first->row_size_in_bytes;
+         t->total_bytes = first->total_bytes;
+      }
+      if (coverage)
+      {
+         unsigned y;
+         for (y = 0; y < size; y++)
+            memcpy(base + y * pitch, coverage + (i * size + y) * size, size);
+      }
+      else
+         dxgi_copy(size, size, DXGI_FORMAT_B8G8R8A8_UNORM, size * 4,
+               images[i].pixels, t->desc.Format, pitch, base);
+      t->dirty = true;
+   }
+   first->upload_buffer->lpVtbl->Unmap(first->upload_buffer, 0, NULL);
+   free(coverage);
+   return true;
+
+fail:
+   /* No commands have referenced this set yet. */
+   for (i = 0; i < count; i++)
+      if (ids[i])
+      {
+         d3d12_release_texture(NULL, (d3d12_texture_t*)ids[i]);
+         free((void*)ids[i]);
+      }
+   free(coverage);
+   return false;
+}
+
 static const video_poke_interface_t d3d12_poke_interface = {
    d3d12_get_flags,
    d3d12_gfx_load_texture,
@@ -17741,7 +17851,8 @@ static const video_poke_interface_t d3d12_poke_interface = {
    d3d12_present_immediate,
    NULL, /* hw_context_destroyed */
    NULL, /* get_last_present_frame */
-   d3d12_gfx_read_viewport_begin
+   d3d12_gfx_read_viewport_begin,
+   d3d12_load_menu_masks
 };
 
 static void d3d12_gfx_get_poke_interface(void* data, const video_poke_interface_t** iface)

@@ -56,6 +56,7 @@
 #include "../font_driver.h"
 #include "../video_driver.h"
 #include "../gfx_instrument.h"
+#include "../gfx_menu_mask.h"
 #include "../video_frame_held.h"
 #include "../common/record_ring.h"
 #ifdef HAVE_THREADS
@@ -848,6 +849,8 @@ typedef struct vk
     * (atomic: the video thread rebuilds) */
    retro_atomic_int_t built_hdr_output;
    retro_atomic_int_t texture_format_support;
+   VkPhysicalDevice mask_gpu;
+   bool mask_supported;
    bool     built;
 
    video_info_t video;
@@ -3020,8 +3023,13 @@ static struct vk_texture vulkan_create_texture_ex(vk_t *vk,
       tex.memory_type = alloc.memoryTypeIndex;
    }
 
-   if (tex.image)
-      vkBindImageMemory(device, tex.image, tex.memory, 0);
+   if (tex.image && vkBindImageMemory(device, tex.image, tex.memory, 0) != VK_SUCCESS
+         && type == VULKAN_TEXTURE_STATIC)
+   {
+      vulkan_destroy_texture(device, &tex);
+      memset(&tex, 0, sizeof(tex));
+      return tex;
+   }
    if (tex.buffer)
       vkBindBufferMemory(device, tex.buffer, tex.memory, 0);
 
@@ -3050,7 +3058,14 @@ static struct vk_texture vulkan_create_texture_ex(vk_t *vk,
       view.subresourceRange.baseArrayLayer = 0;
       view.subresourceRange.layerCount     = 1;
 
-      vkCreateImageView(device, &view, NULL, &tex.view);
+      if (vkCreateImageView(device, &view, NULL, &tex.view) != VK_SUCCESS
+            && type == VULKAN_TEXTURE_STATIC)
+      {
+         tex.view = VK_NULL_HANDLE;
+         vulkan_destroy_texture(device, &tex);
+         memset(&tex, 0, sizeof(tex));
+         return tex;
+      }
    }
    else
       tex.view        = VK_NULL_HANDLE;
@@ -3135,7 +3150,8 @@ static struct vk_texture vulkan_create_texture_ex(vk_t *vk,
                /* Small packed images share coherent transfer storage until
                 * this batch retires. Larger uploads keep their own buffer. */
                if (     vk->upload_batch
-                     && format == VK_FORMAT_B8G8R8A8_UNORM
+                     && (format == VK_FORMAT_B8G8R8A8_UNORM
+                        || (format == VK_FORMAT_R8_UNORM && !(width & 3)))
                      && width <= 256 && height <= 256
                      && vulkan_buffer_chain_alloc(vk->context, &vk->upload_batch->uploads,
                         (size_t)buffer_size_64, &range))
@@ -21570,6 +21586,19 @@ static void vulkan_media_texture_changed(vk_t *vk, uintptr_t id, bool uploaded)
       vk->media_last_texture = uploaded ? id : 0;
 }
 
+static void vulkan_set_texture_filter(struct vk_texture *texture,
+      enum texture_filter_type filter_type)
+{
+   bool has_mips = (texture->flags & VK_TEX_FLAG_MIPMAP) != 0;
+   texture->flags &= ~(VK_TEX_FLAG_DEFAULT_SMOOTH
+                     | VK_TEX_FLAG_MIPMAP);
+   if (filter_type == TEXTURE_FILTER_MIPMAP_LINEAR || filter_type ==
+         TEXTURE_FILTER_LINEAR)
+      texture->flags |= VK_TEX_FLAG_DEFAULT_SMOOTH;
+   if (filter_type == TEXTURE_FILTER_MIPMAP_LINEAR && has_mips)
+      texture->flags |= VK_TEX_FLAG_MIPMAP;
+}
+
 static uintptr_t vulkan_load_texture_internal(vk_t *vk, void *data,
       enum texture_filter_type filter_type)
 {
@@ -21607,7 +21636,6 @@ static uintptr_t vulkan_load_texture_internal(vk_t *vk, void *data,
       VkFormat        tex_fmt = VK_FORMAT_B8G8R8A8_UNORM;
       VkComponentMapping swz;
       const VkComponentMapping *pswz = NULL;
-      bool has_mips;
       if (image->fp16)
          tex_fmt = VK_FORMAT_R16G16B16A16_SFLOAT; /* R,G,B,A as stored */
       else if (image->pix10)
@@ -21624,14 +21652,7 @@ static uintptr_t vulkan_load_texture_internal(vk_t *vk, void *data,
             tex_fmt, image->pixels, pswz, VULKAN_TEXTURE_STATIC,
             filter_type == TEXTURE_FILTER_MIPMAP_LINEAR ||
             filter_type == TEXTURE_FILTER_MIPMAP_NEAREST);
-      has_mips        = (texture->flags & VK_TEX_FLAG_MIPMAP) != 0;
-      texture->flags &= ~(VK_TEX_FLAG_DEFAULT_SMOOTH
-                        | VK_TEX_FLAG_MIPMAP);
-      if (filter_type == TEXTURE_FILTER_MIPMAP_LINEAR || filter_type ==
-            TEXTURE_FILTER_LINEAR)
-         texture->flags |= VK_TEX_FLAG_DEFAULT_SMOOTH;
-      if (filter_type == TEXTURE_FILTER_MIPMAP_LINEAR && has_mips)
-         texture->flags |= VK_TEX_FLAG_MIPMAP;
+      vulkan_set_texture_filter(texture, filter_type);
    }
 
    /* Not made, or made and not uploaded: refused, not handed out */
@@ -24011,6 +24032,82 @@ static bool vulkan_record_read(void *data, uint8_t *buffer, bool bgrx,
 static bool vulkan_read_viewport_begin(void *data, video_readback_t *rb,
       bool hdr);
 
+/* A portability device can forbid component mapping. Keep its original
+ * BGRA path instead of assuming imageViewFormatSwizzle was enabled. */
+static bool vulkan_mask_supported(VkPhysicalDevice gpu)
+{
+   VkExtensionProperties *props;
+   VkFormatProperties format;
+   uint32_t i, count = 0;
+   bool supported = false;
+   const VkFormatFeatureFlags required = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT
+         | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT
+         | VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+   vkGetPhysicalDeviceFormatProperties(gpu, VK_FORMAT_R8_UNORM, &format);
+   if ((format.optimalTilingFeatures & required) != required
+         || vkEnumerateDeviceExtensionProperties(gpu, NULL, &count, NULL) != VK_SUCCESS
+         || !count || !(props = (VkExtensionProperties*)malloc(count * sizeof(*props))))
+      return false;
+   if (vkEnumerateDeviceExtensionProperties(gpu, NULL, &count, props) == VK_SUCCESS)
+   {
+      for (i = 0; i < count; i++)
+         if (!strcmp(props[i].extensionName, "VK_KHR_portability_subset"))
+            break;
+      supported = i == count;
+   }
+   free(props);
+   return supported;
+}
+
+static bool vulkan_load_menu_masks(void *data, const struct texture_image *images,
+      unsigned count, enum texture_filter_type filter, uintptr_t *ids)
+{
+   static const VkComponentMapping white = {
+      VK_COMPONENT_SWIZZLE_ONE, VK_COMPONENT_SWIZZLE_ONE,
+      VK_COMPONENT_SWIZZLE_ONE, VK_COMPONENT_SWIZZLE_R
+   };
+   vk_t *vk = (vk_t*)data;
+   uint8_t *coverage;
+   unsigned i, size;
+   bool mip = filter == TEXTURE_FILTER_MIPMAP_LINEAR
+           || filter == TEXTURE_FILTER_MIPMAP_NEAREST;
+   if (!vk || !vk->context || !vk->context->gpu || !images || !count)
+      return false;
+   if (vk->mask_gpu != vk->context->gpu)
+   {
+      vk->mask_gpu = vk->context->gpu;
+      vk->mask_supported = vulkan_mask_supported(vk->mask_gpu);
+   }
+   if (!vk->mask_supported || (images[0].width & 3)
+         || !(coverage = gfx_menu_mask_pack(images, count)))
+      return false;
+   size = images[0].width;
+   for (i = 0; i < count; i++)
+   {
+      struct vk_texture *texture = (struct vk_texture*)calloc(1, sizeof(*texture));
+      if (!texture)
+         break;
+      *texture = vulkan_create_texture_ex(vk, NULL, size, size, VK_FORMAT_R8_UNORM,
+            coverage + i * size * size, &white, VULKAN_TEXTURE_STATIC, mip);
+      if (!texture->image)
+      {
+         free(texture);
+         break;
+      }
+      vulkan_set_texture_filter(texture, filter);
+      ids[i] = (uintptr_t)texture;
+      vulkan_media_texture_changed(vk, ids[i], true);
+   }
+   free(coverage);
+   if (i == count)
+      return true;
+   /* Earlier copies are already recorded. Retire them with the same
+    * deferred lifetime as any other immutable texture. */
+   while (i)
+      vulkan_unload_texture_internal(vk, ids[--i]);
+   return false;
+}
+
 static const video_poke_interface_t vulkan_poke_interface = {
    vulkan_get_flags,
    vulkan_load_texture,
@@ -24100,7 +24197,8 @@ static const video_poke_interface_t vulkan_poke_interface = {
    vulkan_present_immediate,
    vulkan_hw_context_destroyed,
    vulkan_get_last_present_frame,
-   vulkan_read_viewport_begin
+   vulkan_read_viewport_begin,
+   vulkan_load_menu_masks
 };
 
 static void vulkan_get_poke_interface(void *data,

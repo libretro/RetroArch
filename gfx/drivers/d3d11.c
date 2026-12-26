@@ -64,6 +64,7 @@
 #include "../common/win32_common.h"
 #include "../video_shader_parse.h"
 #include "../gfx_instrument.h"
+#include "../gfx_menu_mask.h"
 #include "../video_frame_held.h"
 #include "../common/record_ring.h"
 #include "../../verbosity.h"
@@ -14827,15 +14828,6 @@ static bool d3d11_load_menu_masks(void *data, const struct texture_image *images
 #ifdef __WINRT__
    mip = false;
 #endif
-   size = images[0].width;
-   if (!size || size > 256)
-      return false;
-   for (i = 0; i < count; i++)
-      if (images[i].width != size || images[i].height != size
-            || !images[i].pixels || images[i].fp16 || images[i].pix10
-            || images[i].planar || images[i].compressed)
-         return false;
-
    if (mip)
       required |= D3D11_FORMAT_SUPPORT_MIP_AUTOGEN | D3D11_FORMAT_SUPPORT_RENDER_TARGET;
    if (FAILED(video->device->lpVtbl->CheckFormatSupport(video->device,
@@ -14854,26 +14846,11 @@ static bool d3d11_load_menu_masks(void *data, const struct texture_image *images
          return false;
    }
 
-   pixels = size * size;
-   coverage = (uint8_t*)malloc(count * pixels);
-   if (!coverage)
+   if (!(coverage = gfx_menu_mask_pack(images, count)))
       return false;
+   size = images[0].width;
+   pixels = size * size;
    memset(ids, 0, count * sizeof(*ids));
-   for (i = 0; i < count; i++)
-   {
-      uint32_t white = 0xffffff;
-      const uint32_t *src = images[i].pixels;
-      uint8_t *dst = coverage + i * pixels;
-      for (j = 0; j < pixels; j++)
-      {
-         white &= src[j];
-         dst[j] = (uint8_t)(src[j] >> 24);
-      }
-      /* Transparent RGB also participates in filtered samples. */
-      if (white != 0xffffff)
-         goto end;
-   }
-
    desc.Width = desc.Height = size;
    desc.MipLevels        = 1;
    desc.ArraySize        = count;
