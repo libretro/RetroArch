@@ -479,6 +479,7 @@ struct xfer
    /* results */
    int done;         /* net_http_update() reported completion */
    int err;
+   int lost;
    int status;
    size_t len;
    uint8_t *data;
@@ -535,7 +536,7 @@ static void xfer_run_url(struct xfer *x, const char *url)
    int64_t deadline = now_ms() + CASE_MS;
    uint8_t *d;
 
-   x->done = x->err = 0;
+   x->done = x->err = x->lost = 0;
    x->status = -1;
    x->len = 0;
    x->data = NULL;
@@ -597,6 +598,7 @@ static void xfer_run_url(struct xfer *x, const char *url)
       if (!x->headers)
       {
          x->err     = 1;
+         x->lost    = net_http_lost(h);
          x->headers = net_http_headers_take(h, true);
       }
       d = net_http_data(h, &x->len, true);
@@ -1089,6 +1091,99 @@ static void run_section_a4(void)
    xfer_free(&a); xfer_free(&b);
 }
 
+/* ---- a connection lost with no answer ---- */
+
+static void run_section_lost(void)
+{
+   static const struct step s_once[]  = { { "", 0, B_NONE, 1 }, { OK_2, 0, B_NONE, 0 } };
+   static const struct step s_twice[] = { { "", 0, B_NONE, 1 }, { "", 0, B_NONE, 1 }, { OK_2, 0, B_NONE, 0 } };
+   static const struct step s_hundred[] = {
+      { "HTTP/1.1 100 Continue\r\n\r\n", 0, B_NONE, 1 }, { OK_2, 0, B_NONE, 0 } };
+   static const struct step s_line[] = {
+      { "HTTP/1.1 200 OK\r\n", 0, B_NONE, 1 }, { OK_2, 0, B_NONE, 0 } };
+   static const struct step s_part[] = {
+      { "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\npart", 0, B_NONE, 1 } };
+   static const struct step s_pool[]  = { { OK_2, 0, B_NONE, 0 }, { "", 0, B_NONE, 1 },
+      { "", 0, B_NONE, 1 }, { OK_2, 0, B_NONE, 0 } };
+   static const char *const twice_is_once[] = { "GET", "HEAD", "PUT", "DELETE",
+      "OPTIONS", "PROPFIND", "MKCOL", "COPY", "MOVE" };
+   static const char *const twice_is_not[]  = { "POST", "PATCH", "LOCK" };
+   struct xfer a, b;
+   size_t i;
+   char what[96];
+
+   for (i = 0; i < sizeof(twice_is_once) / sizeof(*twice_is_once); i++)
+   {
+      memset(&a, 0, sizeof(a));
+      a.method = twice_is_once[i];
+      case_begin(s_once, 2, 0);
+      xfer_run(&a, "/once");
+      snprintf(what, sizeof(what), "%s lost with no answer: sent once more", a.method);
+      check(a.done && !a.err && a.status == 200 && log_count() == 2
+            && !strncmp(log_get(1).line, a.method, strlen(a.method)), what);
+      xfer_free(&a);
+   }
+   for (i = 0; i < sizeof(twice_is_not) / sizeof(*twice_is_not); i++)
+   {
+      memset(&a, 0, sizeof(a));
+      a.method = twice_is_not[i];
+      case_begin(s_once, 2, 0);
+      xfer_run(&a, "/once");
+      snprintf(what, sizeof(what), "%s lost with no answer: an error, sent once", a.method);
+      check(a.done && a.err && a.lost && a.status == -1 && log_count() == 1, what);
+      xfer_free(&a);
+   }
+
+   memset(&a, 0, sizeof(a));
+   memset(&b, 0, sizeof(b));
+   case_begin(s_twice, 3, 0);
+   xfer_run(&a, "/twice");
+   check(a.done && a.err && log_count() == 2, "lost twice: an error, not sent again");
+   xfer_free(&a);
+
+   case_begin(s_line, 2, 0);
+   xfer_run(&a, "/line");
+   check(a.done && a.err && a.lost && log_count() == 1, "lost after the status line: not sent again");
+   xfer_free(&a);
+
+   case_begin(s_part, 1, 0);
+   xfer_run(&a, "/part");
+   check(a.done && a.err && a.lost && log_count() == 1, "lost in the body: not sent again");
+   xfer_free(&a);
+
+   xfer_run_url(&a, "http://127.0.0.1:1/");
+   check(a.done && a.err && !a.lost, "a server that is not there: an error, and nothing lost");
+   xfer_free(&a);
+
+   case_begin(s_pool, 4, 0);
+   xfer_run(&a, "/first");
+   xfer_run(&b, "/then");
+   check(!a.err && !b.err && body_is(&b, "ok") && log_count() == 4,
+         "a pooled connection was gone, and the next is lost: sent once more");
+   xfer_free(&a); xfer_free(&b);
+
+   for (i = 0; i < 2; i++)
+   {
+      a.method            = "PUT";
+      a.use_source        = 1;
+      a.source_len        = 200000;
+      a.source_can_rewind = 1;
+      a.req_headers       = i ? "Expect: 100-continue\r\n" : NULL;
+      case_begin(i ? s_hundred : s_once, 2, 0);
+      xfer_run(&a, "/put");
+      check(!a.err && a.status == 200 && log_count() == 2 && source_rewinds == 1
+            && log_get(1).body_len == 200000 && log_get(1).body_ok,
+            i ? "PUT lost after 100 Continue: sent again from its start"
+              : "PUT lost with no answer: sent again from its start");
+      xfer_free(&a);
+   }
+   a.source_can_rewind = 0;
+   case_begin(s_once, 2, 0);
+   xfer_run(&a, "/put");
+   check(a.done && a.err && log_count() == 1, "a PUT that cannot be rewound: an error");
+   xfer_free(&a);
+}
+
 /* ---- A5: scheme check ---- */
 
 static void run_section_a5(void)
@@ -1550,6 +1645,7 @@ int main(void)
    run_section_a3();
    run_section_a4();
    run_section_a5();
+   run_section_lost();
    run_section_b1();
    run_section_b2();
    run_section_headers();

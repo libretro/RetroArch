@@ -187,6 +187,7 @@ static void serve(script_t *script, run_t *run)
       {
          if (script->completes < 2 && script->complete_status[script->completes])
             resp.status = script->complete_status[script->completes];
+         resp.lost = resp.status == -1;
          script->completes++;
          if (script->complete_body && resp.status == 200)
          {
@@ -636,6 +637,24 @@ static void test_multipart_streamed(const char *big)
       run_op(false, "saves/big.srm", true, &script, &run, big);
       CHECK(run.calls == 1 && !run.success && !v.refused && !v.known,
             "multipart: a server error refuses nothing");
+      /* No answer: asked for again, once. An upload that is no more may be
+       * the object, whoever asked for it before */
+      for (c = 0; c < 4; c++)
+      {
+         static const int  st[4][2] = { { -1, 200 }, { -1, 404 }, { 404, 0 }, { -1, -1 } };
+         memset(&script, 0, sizeof(script));
+         script.complete_status[0] = st[c][0];
+         script.complete_status[1] = st[c][1];
+         v.refused = false;
+         v.known   = true;
+         strlcpy(v.etag, "\"v1\"", sizeof(v.etag));
+         run_op(false, "saves/big.srm", true, &script, &run, big);
+         CHECK(script.completes == (c == 2 ? 1 : 2) && run.calls == 1
+               && run.success == (c == 0) && v.refused == (c == 1 || c == 2),
+               "multipart: completion %u: asked %u times, %d, refused %d",
+               c, script.completes, run.success, v.refused);
+      }
+      memset(&script, 0, sizeof(script));
       /* No conditional writes: completed again without */
       script.completes          = 0;
       script.complete_status[0] = 501;

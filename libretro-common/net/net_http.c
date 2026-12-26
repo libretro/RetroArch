@@ -219,6 +219,8 @@ typedef struct response
    size_t content_len;
    /* Header bytes consumed so far, 1xx blocks included. */
    size_t hdr_bytes;
+   /* And how many of them were 1xx blocks: nothing of the response */
+   size_t interim_bytes;
    int status;
    enum response_part part;
    enum bodytype bodytype;
@@ -304,6 +306,8 @@ struct http_t
    const char *fail_stage;
    int fail_code;
    bool err;
+   /* A connection there was is gone: net_http_lost() */
+   bool lost;
 
    bool isolated;
    struct addrinfo *private_addr;
@@ -335,8 +339,10 @@ struct http_t
     * while idle. */
    bool conn_reused;
    /* The request has already been replayed once on a fresh
-    * connection; it will not be replayed again. */
+    * connection, since a pooled one was gone; not again for that. */
    bool retried;
+   /* And once since any connection was; see net_http_retry_fresh(). */
+   bool resent;
    /* 3xx responses are handed back as they are, not followed. */
    bool no_redirect;
    bool keep_head;
@@ -2075,22 +2081,43 @@ release:
  * A pooled connection that the peer closed while it sat idle fails
  * either on the first send or on the first recv, before a single
  * byte of the response has arrived.  Replay the request once on a
- * fresh connection in that case.  Nothing is retried once any
- * response byte has been seen, and a connection opened for this
- * request is never retried at all.
+ * fresh connection in that case.
+ *
+ * A connection that was opened for the request, or for its replay, and
+ * is lost with no byte of a response may have brought the request there.
+ * One whose method makes doing it twice the same as once (RFC 9110
+ * 9.2.2, RFC 4918) is sent once more all the same; a POST or a PATCH is
+ * not.  Nothing is retried once any response byte has been seen.
  *
  * @return true if the request has been rearmed and net_http_update()
  * should keep going, false if the failure stands.
  **/
 static void net_http_send_reset(struct http_t *state);
 
+static bool net_http_idempotent(const char *method)
+{
+   static const char *const methods[] = { "GET", "HEAD", "PUT", "DELETE",
+      "OPTIONS", "PROPFIND", "MKCOL", "COPY", "MOVE" };
+   size_t i;
+   if (!method)
+      return true;
+   for (i = 0; i < ARRAY_SIZE(methods); i++)
+      if (string_is_equal(method, methods[i]))
+         return true;
+   return false;
+}
+
 static bool net_http_retry_fresh(struct http_t *state)
 {
    /* pos alone misses a status line that was consumed whole before
     * the connection died: pos is back at 0 by then, and the replay
     * appended a second header set to the first. */
-   if (     !state->conn_reused || state->retried
-         || state->response.pos || state->response.hdr_bytes)
+   bool stale  = state->conn_reused && !state->retried;
+   state->lost = true;
+   if (state->response.pos
+         || state->response.hdr_bytes != state->response.interim_bytes)
+      return false;
+   if (!stale && (state->resent || !net_http_idempotent(state->request.method)))
       return false;
 
    /* A streamed body may already be partly consumed; it has to be
@@ -2110,7 +2137,10 @@ static bool net_http_retry_fresh(struct http_t *state)
    state->conn            = NULL;
    state->conn_reused     = false;
    state->retried         = true;
+   if (!stale)
+      state->resent       = true;
    state->err             = false;
+   state->lost            = false;
    state->request_sent    = false;
    net_http_send_reset(state);
    state->fail_stage      = NULL;
@@ -2627,6 +2657,7 @@ static ssize_t net_http_receive_header(struct http_t *state, ssize_t len)
                response->len         = 0;
                response->content_len = 0;
                response->part        = P_HEADER_TOP;
+               response->interim_bytes = response->hdr_bytes;
             }
             else if (  status == 204
                     || status == 304
@@ -3546,6 +3577,7 @@ static bool net_http_redirect(struct http_t *state, const char *location)
    state->request_sent       = false;
    net_http_send_reset(state);
    state->retried            = false;
+   state->resent             = false;
    state->response.part      = P_HEADER_TOP;
    state->response.status    = -1;
    /* Start with larger buffer to reduce reallocations */
@@ -3565,6 +3597,7 @@ static bool net_http_redirect(struct http_t *state, const char *location)
    state->response.flushed     = 0;
    state->response.content_len = 0;
    state->response.hdr_bytes   = 0;
+   state->response.interim_bytes = 0;
    state->response.bodytype    = T_FULL;
    /* after this, assume location is invalid */
    net_http_headers_clear(&state->response);
@@ -4035,6 +4068,7 @@ bool net_http_update_budget(struct http_t *state,
             {
                net_http_log_transport_state(state,
                      "receive_body_failed", _len);
+               state->lost      = true;
                net_http_conn_pool_remove(state->conn);
                state->conn      = NULL;
                state->err       = true;
@@ -4362,6 +4396,11 @@ void net_http_delete(struct http_t *state)
 bool net_http_error(struct http_t *state)
 {
    return (state->err || state->response.status < 200 || state->response.status > 299);
+}
+
+bool net_http_lost(const struct http_t *state)
+{
+   return state && state->err && state->lost;
 }
 
 const char *net_http_failure(struct http_t *state, int *code)

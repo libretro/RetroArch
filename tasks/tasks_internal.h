@@ -110,6 +110,10 @@ typedef struct
    char *headers;
    size_t len;
    int status;
+   /* There was a connection, and it was lost before the answer was whole:
+    * what was asked for may have been done. Not set for a server that
+    * could not be connected to. */
+   bool lost;
 } http_transfer_data_t;
 
 void *task_push_http_transfer(const char *url, bool mute, const char *type,

@@ -336,6 +336,15 @@ bool net_http_error(struct http_t *state);
 const char *net_http_failure(struct http_t *state, int *code);
 
 /**
+ * net_http_lost:
+ *
+ * Whether a transfer that failed had a connection, which was lost before
+ * the response was whole. What it asked for may have been done. False for
+ * a server that could not be connected to.
+ **/
+bool net_http_lost(const struct http_t *state);
+
+/**
  * net_http_headers_take:
  * @accept_err : also return them when the transfer failed
  *

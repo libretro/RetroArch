@@ -110,6 +110,7 @@ typedef struct
    char *upload_id;
    char **part_etags;
    bool aborting;
+   bool resent;                 /* the request that completes it */
 } s3_multipart_state_t;
 
 /* A listing of the bucket's objects under the sync's prefix, a page at
@@ -1710,6 +1711,18 @@ static void s3_multipart_complete_cb(retro_task_t *task, void *task_data, void *
    if (!success)
    {
       s3_cb_state_t *st = mp_st->cb_state;
+      /* No answer: once more */
+      if (data && data->lost && !mp_st->resent)
+      {
+         mp_st->resent = true;
+         s3_multipart_complete(mp_st);
+         return;
+      }
+      /* An upload that is no more, with all of its parts sent: this was
+       * asked before, here or by net_http, and it may be the object by
+       * now, which reading that tells */
+      if (st && st->version && data && data->status == 404)
+         st->version->refused = true;
       /* As for an object sent whole: an endpoint without conditional
        * writes is asked again without, another device's object stays */
       if (     st && st->conditional && data

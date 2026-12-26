@@ -343,27 +343,48 @@ static char *task_http_resume_headers(http_handle_t *http,
  * back whole (200) instead of being spliced.  Only for a transport
  * failure mid-body - an HTTP error, a full disk or a cancel is final -
  * on a first response that advertised byte ranges and a strong
- * validator; at most three times, and only after progress. */
+ * validator; at most three times, and only after progress.  Without
+ * those, or before any of the body, the whole file is asked for again,
+ * once. */
 #define TASK_HTTP_MAX_RESUMES 3
 
 static bool task_http_resume(http_handle_t *http, uint8_t flg)
 {
    struct http_connection_t *conn;
+   const char *validator;
    char *headers;
 
    if (     !http->sink_file || http->sink_failed || http->error
          || (flg & RETRO_TASK_FLG_CANCELLED)
          || !http->handle || net_http_status(http->handle) >= 0
-         || (!http->resumes && !http->validator.borrowed) || !http->connection_url
-         || http->resumes >= TASK_HTTP_MAX_RESUMES
-         || http->sink_written <= http->attempt_base
-         || (http->expected_total && http->sink_written >= http->expected_total))
+         || http->error_response || !http->connection_url
+         || http->resumes >= TASK_HTTP_MAX_RESUMES)
       return false;
+
+   validator = http->resumes ? http->validator.owned : http->validator.borrowed;
+   if (validator && http->sink_written)
+   {
+      if (     http->sink_written <= http->attempt_base
+            || (http->expected_total && http->sink_written >= http->expected_total))
+         return false;
+   }
+   else
+   {
+      /* Lost in the body: net_http sees to what is lost before it, and a
+       * server that was never there is not asked again */
+      const char *stage = net_http_failure(http->handle, NULL);
+      if (http->resumes || !stage || !string_is_equal(stage, "receive_body_failed"))
+         return false;
+      validator = NULL;
+   }
 
    if (!(conn = net_http_connection_new(http->connection_url, "GET", NULL)))
       return false;
-   if (!(headers = task_http_resume_headers(http, http->resumes
-               ? http->validator.owned : http->validator.borrowed)))
+   if (validator)
+      headers = task_http_resume_headers(http, validator);
+   else
+      headers = strdup(http->sink_headers ? http->sink_headers : "");
+   if (!headers)
    {
       net_http_connection_free(conn);
       return false;
@@ -372,8 +393,8 @@ static bool task_http_resume(http_handle_t *http, uint8_t flg)
     * response. Later partial responses need not repeat it. */
    if (!http->resumes)
    {
-      char *copy = strdup(http->validator.borrowed);
-      if (!copy)
+      char *copy = validator ? strdup(validator) : NULL;
+      if (validator && !copy)
       {
          free(headers);
          net_http_connection_free(conn);
@@ -628,6 +649,7 @@ task_finished:
          data->len     = _len;
          data->headers = net_http_headers_take(http->handle, http->headers_accept_err);
          data->status  = net_http_status(http->handle);
+         data->lost    = data->status < 0 && net_http_lost(http->handle);
          /* A resumed download that completed delivered the whole
           * file; callers expect the status of a whole response. */
          if (http->resumes && data->status == 206)

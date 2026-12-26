@@ -112,6 +112,14 @@ typedef struct
 
 typedef struct gdrive_pending_folder_entry gdrive_pending_folder_entry_t;
 
+/* A request's body, for one that is never to be sent twice unasked */
+typedef struct
+{
+   char  *s;                       /* freed by the request's callback */
+   size_t len;
+   size_t pos;
+} gdrive_json_t;
+
 /* A file or folder of a listing, by the ID of the folder it is in */
 typedef struct gdrive_list_entry
 {
@@ -172,6 +180,7 @@ typedef struct gdrive_cb_state
    unsigned tries;
    /* Of a download, as it comes */
    MD5_CTX md5;
+   bool resent;                 /* one that got no answer: gdrive_lost() */
    bool retried;
    bool listed;                 /* file_id is as listed, not searched for */
 } gdrive_cb_state_t;
@@ -183,6 +192,7 @@ typedef struct
 {
    gdrive_op_fn_t retry_fn;
    gdrive_cb_state_t *cb_st;
+   bool resent;
 } gdrive_refresh_ctx_t;
 
 /* For async folder resolution (walking path components) */
@@ -207,6 +217,8 @@ struct gdrive_pending_folder_entry
    gdrive_folder_walk_t *waiters;
    gdrive_pending_folder_entry_t *next;
    bool retried;                /* with a new token, once */
+   bool resent;
+   gdrive_json_t json;          /* the folder to create */
 };
 
 /* A listing, a page at a time */
@@ -227,6 +239,8 @@ typedef struct
 {
    cloud_sync_complete_handler_t cb;
    void *user_data;
+   bool resent;
+   gdrive_json_t json;
 } gdrive_begin_ctx_t;
 
 /* For the device flow polling */
@@ -668,7 +682,58 @@ static bool gdrive_extract_first_id(const char *data, size_t len,
    return false;
 }
 
+/* ========== Requests Lost ========== */
+
+/* net_http sends again what may be done twice, but no POST or PATCH. Which
+ * of those may, and what is to be looked at first, is known here: whether
+ * the request got no answer, and goes again, once. */
+static bool gdrive_lost(const http_transfer_data_t *data, bool *resent)
+{
+   if (!data || !data->lost || *resent)
+      return false;
+   *resent = true;
+   return true;
+}
+
+static int64_t gdrive_json_source(void *userdata, void *buf, size_t len)
+{
+   gdrive_json_t *json = (gdrive_json_t*)userdata;
+   if (len > json->len - json->pos)
+      len = json->len - json->pos;
+   memcpy(buf, json->s + json->pos, len);
+   json->pos += len;
+   return (int64_t)len;
+}
+
+/* Creates the folder that @text describes. Drive takes any number of one
+ * name, so a request that may have arrived is not to be sent again: there
+ * is no going back to the start of its body. */
+static bool gdrive_push_folder(gdrive_json_t *json, const char *text,
+      retro_task_callback_t cb, void *user_data)
+{
+   char *headers;
+   bool  ok;
+   if (!(json->s = strdup(text)))
+      return false;
+   json->len = strlen(text);
+   json->pos = 0;
+   headers   = gdrive_get_headers(NULL);
+   ok        = task_push_http_transfer_with_source(GDRIVE_API_BASE "/files",
+         "POST", gdrive_json_source, NULL, json, json->len,
+         "application/json", true, false, headers, cb, user_data) != NULL;
+   free(headers);
+   if (!ok)
+   {
+      free(json->s);
+      json->s = NULL;
+   }
+   return ok;
+}
+
 /* ========== Token Refresh and Retry ========== */
+
+static GDRIVE_NOINLINE bool gdrive_push_token_refresh(
+      retro_task_callback_t cb, void *user_data);
 
 /* The token is written where it lives, and only when one is found */
 static bool gdrive_token_taken(const http_transfer_data_t *data)
@@ -690,6 +755,9 @@ static void gdrive_refresh_cb(retro_task_t *task, void *task_data,
       RARCH_LOG(GDPFX "Token refreshed successfully\n");
       ctx->retry_fn(ctx->cb_st);
    }
+   else if (gdrive_lost(data, &ctx->resent)
+         && gdrive_push_token_refresh(gdrive_refresh_cb, ctx))
+      return;
    else
    {
       RARCH_WARN(GDPFX "Token refresh failed\n");
@@ -744,12 +812,22 @@ static void gdrive_refresh_then_retry(gdrive_op_fn_t retry_fn,
 /* ========== Folder Lookup (during begin) ========== */
 
 static void gdrive_create_folder(gdrive_begin_ctx_t *ctx);
+static void gdrive_find_folder(gdrive_begin_ctx_t *ctx);
 
 static void gdrive_create_folder_cb(retro_task_t *task, void *task_data,
       void *user_data, const char *err)
 {
    gdrive_begin_ctx_t   *ctx  = (gdrive_begin_ctx_t *)user_data;
    http_transfer_data_t *data = (http_transfer_data_t *)task_data;
+
+   free(ctx->json.s);
+   ctx->json.s = NULL;
+   /* It may be there */
+   if (gdrive_lost(data, &ctx->resent))
+   {
+      gdrive_find_folder(ctx);
+      return;
+   }
 
    if (!data || data->status < 200 || data->status >= 300)
    {
@@ -777,21 +855,15 @@ static void gdrive_create_folder_cb(retro_task_t *task, void *task_data,
 
 static void gdrive_create_folder(gdrive_begin_ctx_t *ctx)
 {
-   char *headers;
-   const char *json =
-      "{\"name\":\"" GDRIVE_FOLDER_NAME "\","
-      "\"mimeType\":\"application/vnd.google-apps.folder\"}";
-
-   headers = gdrive_get_headers("Content-Type: application/json\r\n");
-   if (!task_push_http_post_transfer_with_headers(
-         GDRIVE_API_BASE "/files", json, true, NULL,
-         headers, gdrive_create_folder_cb, ctx))
+   if (!gdrive_push_folder(&ctx->json,
+         "{\"name\":\"" GDRIVE_FOLDER_NAME "\","
+         "\"mimeType\":\"" GDRIVE_FOLDER_TYPE "\"}",
+         gdrive_create_folder_cb, ctx))
    {
       RARCH_WARN(GDPFX "Could not request folder creation\n");
       ctx->cb(ctx->user_data, NULL, false, NULL);
       free(ctx);
    }
-   free(headers);
 }
 
 static void gdrive_find_folder_cb(retro_task_t *task, void *task_data,
@@ -1118,6 +1190,9 @@ static void gdrive_folder_refresh_cb(retro_task_t *task, void *task_data,
       gdrive_folder_search(pending);
       return;
    }
+   if (     gdrive_lost(data, &pending->resent)
+         && gdrive_push_token_refresh(gdrive_folder_refresh_cb, pending))
+      return;
    RARCH_WARN(GDPFX "Token refresh failed\n");
    if (data)
       gdrive_log_http_failure("token refresh", data);
@@ -1148,9 +1223,15 @@ static void gdrive_folder_create_cb(retro_task_t *task, void *task_data,
    http_transfer_data_t *data = (http_transfer_data_t *)task_data;
    char folder_id[256];
 
+   free(entry->json.s);
+   entry->json.s = NULL;
    if (!data || data->status != 200)
    {
-      gdrive_folder_failed(entry, data, "create folder");
+      /* It may be there */
+      if (gdrive_lost(data, &entry->resent))
+         gdrive_folder_search(entry);
+      else
+         gdrive_folder_failed(entry, data, "create folder");
       return;
    }
 
@@ -1173,7 +1254,6 @@ static GDRIVE_NOINLINE void gdrive_folder_create(
 {
    char json[2048];
    size_t pos;
-   char *headers;
 
    pos  = strlcpy(json, "{\"name\":\"", sizeof(json));
    pos += gdrive_json_escape_n(json + pos, sizeof(json) - pos,
@@ -1184,16 +1264,13 @@ static GDRIVE_NOINLINE void gdrive_folder_create(
          "\"parents\":[\"%s\"]}",
          pending->parent_id);
 
-   headers = gdrive_get_headers("Content-Type: application/json\r\n");
-   if (!task_push_http_post_transfer_with_headers(
-         GDRIVE_API_BASE "/files", json, true, NULL,
-         headers, gdrive_folder_create_cb, pending))
+   if (!gdrive_push_folder(&pending->json, json,
+         gdrive_folder_create_cb, pending))
    {
       RARCH_WARN(GDPFX "Could not request creation of folder \"%.*s\"\n",
             (int)pending->segment_len, pending->segment);
       gdrive_pending_folder_finish(pending, NULL, false);
    }
-   free(headers);
 }
 
 static void gdrive_folder_search_cb(retro_task_t *task, void *task_data,
@@ -1665,9 +1742,13 @@ static void gdrive_begin_refresh_cb(retro_task_t *task, void *task_data,
    if (gdrive_token_taken(data))
    {
       RARCH_LOG(GDPFX "Access token obtained via refresh\n");
+      ctx->resent = false;
       gdrive_find_folder(ctx);
       return;
    }
+   if (     gdrive_lost(data, &ctx->resent)
+         && gdrive_push_token_refresh(gdrive_begin_refresh_cb, ctx))
+      return;
 
    RARCH_WARN(GDPFX "Token refresh failed during begin\n");
    if (data)
@@ -2216,6 +2297,13 @@ static void gdrive_session_start_cb(retro_task_t *task, void *task_data,
    http_transfer_data_t *data  = (http_transfer_data_t *)task_data;
    const char           *where = NULL;
 
+   /* A session more does no harm */
+   if (gdrive_lost(data, &cb_st->resent))
+   {
+      gdrive_session_start(cb_st);
+      return;
+   }
+
    if (data && data->status == 401 && !cb_st->retried)
    {
       cb_st->retried = true;
@@ -2298,6 +2386,12 @@ static void gdrive_upload_cb(retro_task_t *task, void *task_data,
    {
       cb_st->retried = true;
       gdrive_refresh_then_retry(gdrive_do_patch, cb_st);
+      return;
+   }
+   /* The same over the same file */
+   if (gdrive_lost(data, &cb_st->resent))
+   {
+      gdrive_do_patch(cb_st);
       return;
    }
 
@@ -2396,6 +2490,9 @@ static bool gdrive_wants_backup(const char *path)
        && !string_is_equal(path, CLOUD_SYNC_SERVER_MANIFEST);
 }
 
+static GDRIVE_NOINLINE void gdrive_backup_then_patch(
+      gdrive_cb_state_t *cb_st);
+
 static void gdrive_backup_copy_cb(retro_task_t *task, void *task_data,
       void *user_data, const char *err)
 {
@@ -2410,6 +2507,12 @@ static void gdrive_backup_copy_cb(retro_task_t *task, void *task_data,
    {
       cb_st->retried = true;
       gdrive_refresh_then_retry(gdrive_do_update, cb_st);
+      return;
+   }
+   /* Better kept twice than not */
+   if (gdrive_lost(data, &cb_st->resent))
+   {
+      gdrive_backup_then_patch(cb_st);
       return;
    }
 
@@ -2435,6 +2538,7 @@ static void gdrive_backup_copy_cb(retro_task_t *task, void *task_data,
 
    /* The PATCH is a request of its own. */
    cb_st->retried = false;
+   cb_st->resent  = false;
    gdrive_do_patch(cb_st);
 }
 
@@ -2528,11 +2632,20 @@ static void gdrive_create_cb(retro_task_t *task, void *task_data,
       gdrive_refresh_then_retry(gdrive_do_update, cb_st);
       return;
    }
+   /* It may be there: the search finds it, and it is then another than is
+    * known of, for the caller to read and see that it is its own */
+   if (gdrive_lost(data, &cb_st->resent))
+   {
+      gdrive_do_update(cb_st);
+      return;
+   }
    gdrive_upload_cb(task, task_data, user_data, err);
 }
 
 /* The file doesn't exist: created with its content, in one request, so
- * that none is left there without. */
+ * that none is left there without. Drive takes any number of one name, so
+ * net_http is given no way back to the body's start: a request that may
+ * have arrived is not to be sent again before the file is looked for. */
 static GDRIVE_NOINLINE void gdrive_create_file(gdrive_cb_state_t *cb_st)
 {
    char type[80];
@@ -2576,7 +2689,7 @@ static GDRIVE_NOINLINE void gdrive_create_file(gdrive_cb_state_t *cb_st)
       headers = gdrive_get_headers(NULL);
       pushed  = task_push_http_transfer_with_source(
             GDRIVE_UPLOAD_BASE "/files?uploadType=multipart&fields=id,md5Checksum",
-            "POST", gdrive_create_source, gdrive_create_rewind, cb_st,
+            "POST", gdrive_create_source, NULL, cb_st,
             cb_st->wrap_len + (size_t)cb_st->body_len, type,
             true, false, headers, gdrive_create_cb, cb_st) != NULL;
       free(headers);
@@ -2674,6 +2787,7 @@ static bool gdrive_update(const char *path, RFILE *rfile,
 /* ========== Delete ========== */
 
 static void gdrive_do_delete(gdrive_cb_state_t *cb_st);
+static GDRIVE_NOINLINE void gdrive_remove(gdrive_cb_state_t *cb_st);
 
 static void gdrive_delete_action_cb(retro_task_t *task, void *task_data,
       void *user_data, const char *err)
@@ -2691,6 +2805,11 @@ static void gdrive_delete_action_cb(retro_task_t *task, void *task_data,
    {
       cb_st->retried = true;
       gdrive_refresh_then_retry(gdrive_do_delete, cb_st);
+      return;
+   }
+   if (gdrive_lost(data, &cb_st->resent))
+   {
+      gdrive_remove(cb_st);
       return;
    }
 
@@ -2998,7 +3117,8 @@ static int gdrive_list_cmp(const void *a_, const void *b_)
 static void gdrive_list_unique(gdrive_list_state_t *st)
 {
    size_t i, n = 0;
-   qsort(st->entries, st->count, sizeof(*st->entries), gdrive_list_cmp);
+   if (st->count)
+      qsort(st->entries, st->count, sizeof(*st->entries), gdrive_list_cmp);
    for (i = 0; i < st->count; i++)
    {
       gdrive_list_entry_t *e    = st->entries[i];

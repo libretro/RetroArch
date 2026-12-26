@@ -1466,7 +1466,8 @@ static void test_version_condition(const char *tmp)
 }
 
 /* A new file is one request: what it is called and where, then what is in
- * it, whichever way the bytes are taken, and again when it is replayed. */
+ * it, whichever way the bytes are taken, and again when it is begun anew. It
+ * is not one for net_http to send again: the first may have arrived. */
 static void test_create_body(const char *tmp)
 {
    static const size_t sizes[] = { 0, 1, 5000 };
@@ -1491,8 +1492,9 @@ static void test_create_body(const char *tmp)
       stub_has_pending = false;
       gdrive_update("it's \"1\".srm", rfile, NULL, on_done, &run);
       answer(200, "{\"files\":[]}");
-      CHECK(classify(&stub_pending) == REQ_CREATE && stub_pending.rewound,
-            "one that can be replayed, got %s", stub_pending.url);
+      CHECK(classify(&stub_pending) == REQ_CREATE && !stub_pending.rewound,
+            "one that is not replayed, got %s", stub_pending.url);
+      gdrive_create_rewind(stub_pending.user_data);
       b = !strncmp(stub_pending.type, "multipart/related; boundary=", 28)
          ? stub_pending.type + 28 : "";
       CHECK(strlen(b) > 20 && strlen(b) <= 70 && !strpbrk(b, " \"()<>@,;:/[]?="),
@@ -1557,6 +1559,137 @@ static void test_create_body(const char *tmp)
    answer(200, "{\"files\":[]}");
    CHECK(run.calls == 1 && !run.success && !stub_has_pending, "a create refused is a failure");
    filestream_close(rfile);
+}
+
+/* A request that got no answer goes again, once, where that does no harm,
+ * and what may have been created is looked for before it is again. */
+static void test_lost(const char *tmp)
+{
+#define TOK  "200{\"access_token\":\"t\"}"
+#define ONE  "200{\"files\":[{\"id\":\"F1\"}]}"
+#define NONE "200{\"files\":[]}"
+#define ID   "200{\"id\":\"NEW\"}"
+#define L    "-1"     /* no answer */
+#define N    "-0"     /* no connection */
+   /* Of the requests: S a search, C the copy, P the content over a file,
+    * M a name, N a new file, F a new folder, T a token, G a file's MD5. Of what is done: u
+    * an upload, U one by a device that knows of no file there, d a delete,
+    * b the begin, with + for non-destructive sync. */
+   static const struct { const char *op; int ok; const char *asked; const char *said[12]; } c[] = {
+      { "ua.srm",    1, "SPP",     { ONE, L, "200" } },
+      { "ua.srm",    0, "SPP",     { ONE, L, L } },
+      { "ua.srm",    0, "SP",      { ONE, N } },
+      { "ua.srm",    0, "SP",      { ONE, "500" } },
+      { "+ua.srm",   1, "SCCP",    { ONE, L, ID, "200" } },
+      { "+ua.srm",   1, "SCCPP",   { ONE, L, ID, L, "200" } },
+      { "+ua.srm",   0, "SCC",     { ONE, L, L } },
+      { "ua.srm",    1, "SPTTP",   { ONE, "401", L, TOK, "200" } },
+      { "ua.srm",    0, "SPTT",    { ONE, "401", L, L } },
+      { "ua.srm",    0, "SPT",     { ONE, "401", N } },
+      /* a new one: there or not */
+      { "ua.srm",    1, "SNSN",    { NONE, L, NONE, ID } },
+      { "ua.srm",    0, "SNSN",    { NONE, L, NONE, L } },
+      { "ua.srm",    0, "SN",      { NONE, N } },
+      { "ua.srm",    1, "SNSP",    { NONE, L, ONE, "200" } },
+      { "Ua.srm",    2, "SNSG",    { NONE, L, ONE, "200{\"name\":\"a.srm\","
+         "\"md5Checksum\":\"ffffffffffffffffffffffffffffffff\"}" } },
+      { "Ua.srm",    1, "SNSN",    { NONE, L, NONE, ID } },
+      { "+da.srm",   1, "SMM",     { ONE, L, "200" } },
+      { "+da.srm",   0, "SMM",     { ONE, L, L } },
+      { "+da.srm",   0, "SM",      { ONE, N } },
+      /* a folder on the way */
+      { "un/a.srm", 1, "SFSSN",   { NONE, L, ONE, NONE, ID } },
+      { "un/a.srm", 0, "SFSF",    { NONE, L, NONE, L } },
+      { "un/a.srm", 0, "SF",      { NONE, N } },
+      { "un/a.srm", 1, "STTSSN",  { "401", L, TOK, ONE, NONE, ID } },
+      /* and the first */
+      { "b",         1, "TTS",     { L, TOK, ONE } },
+      { "b",         0, "TT",      { L, L } },
+      { "b",         0, "T",       { N } },
+      { "b",         1, "TTSFS", { L, TOK, NONE, L, ONE } },
+      { "b",         0, "TSFSF",   { TOK, NONE, L, NONE, L } }
+   };
+   unsigned i, k;
+   char     asked[32];
+   run_t    run;
+
+   for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+   {
+      cloud_sync_version_t v;
+      const char *op    = c[i].op;
+      RFILE      *rfile = NULL;
+
+      gdrive_sync_end(on_done, &run);
+      memset(&run, 0, sizeof(run));
+      memset(&v, 0, sizeof(v));
+      strlcpy(gdrive_st.access_token, "token-1", sizeof(gdrive_st.access_token));
+      strlcpy(gdrive_st.folder_id, "ROOT", sizeof(gdrive_st.folder_id));
+      stub_has_pending        = false;
+      stub_pending.overlapped = false;
+      config_get_ptr()->bools.cloud_sync_destructive = *op != '+';
+      if (*op == '+')
+         op++;
+      if (*op == 'u' || *op == 'U')
+      {
+         rfile   = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ,
+               RETRO_VFS_FILE_ACCESS_HINT_NONE);
+         v.known = *op == 'U';
+         gdrive_update(op + 1, rfile, *op == 'U' ? &v : NULL, on_done, &run);
+      }
+      else if (*op == 'd')
+         gdrive_delete(op + 1, NULL, on_done, &run);
+      else
+      {
+         strlcpy(config_get_ptr()->arrays.google_drive_refresh_token, "R",
+               sizeof(config_get_ptr()->arrays.google_drive_refresh_token));
+         gdrive_sync_begin(on_done, &run);
+      }
+      for (k = 0; stub_has_pending && k < sizeof(asked) - 1; k++)
+      {
+         http_transfer_data_t resp;
+         stub_request_t       req  = stub_pending;
+         req_kind_t           kind = classify(&req);
+         const char          *said = k < 12 ? c[i].said[k] : NULL;
+
+         asked[k] = kind == REQ_SEARCH ? 'S' : kind == REQ_COPY ? 'C'
+            : kind == REQ_PATCH ? 'P' : kind == REQ_TOKEN ? 'T'
+            : kind == REQ_CREATE ? (strstr(req.url, "/upload/") ? 'N' : 'F')
+            : !strcmp(req.method, "PATCH") ? 'M'
+            : strstr(req.url, "?fields=name") ? 'G' : '?';
+         CHECK(kind != REQ_CREATE || !req.rewound, "%u: %s is not for net_http to replay", i, req.url);
+         stub_has_pending = false;
+         memset(&resp, 0, sizeof(resp));
+         resp.status = 500;
+         if (said && *said == '-')
+         {
+            resp.status = -1;
+            resp.lost   = said[1] == '1';
+         }
+         else if (said)
+         {
+            resp.status = atoi(said);
+            resp.data   = (char*)said + 3;
+            resp.len    = strlen(resp.data);
+         }
+         req.cb(NULL, &resp, req.user_data, NULL);
+      }
+      asked[k] = '\0';
+      CHECK(!strcmp(asked, c[i].asked), "%u: %s asked, not %s", i, asked, c[i].asked);
+      CHECK(run.calls == 1 && run.success == (c[i].ok == 1)
+            && v.refused == (c[i].ok == 2) && !stub_pending.overlapped,
+            "%u: told %u times, %d, refused %d", i, run.calls, run.success, v.refused);
+      if (rfile)
+         filestream_close(rfile);
+   }
+   gdrive_sync_end(on_done, &run);
+   strlcpy(gdrive_st.folder_id, "ROOT", sizeof(gdrive_st.folder_id));
+   gdrive_folder_cache_add("saves", 5, "F_SAVES");
+#undef TOK
+#undef ONE
+#undef NONE
+#undef ID
+#undef L
+#undef N
 }
 
 /* Answers with @headers, lines each with its NUL */
@@ -2359,6 +2492,7 @@ int main(void)
    test_version_condition(tmp);
    test_create_body(tmp);
    test_session(tmp);
+   test_lost(tmp);
    test_distinct_pending_keys();
    test_nested_folder_waiters();
    test_overlong_folder_segment();

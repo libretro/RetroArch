@@ -9,6 +9,9 @@ conflict nor bring back what the player deleted, and has to leave the
 server and the device with the player's last files. What another device did
 change stays a conflict, and is on the server as that left it.
 
+And a server that drops the connection at one request only, done or not:
+that sync has to come through as if nothing had been.
+
     python3 cloudsync_cutoff_test.py ./retroarch
 """
 
@@ -35,6 +38,7 @@ class Dav(http.server.BaseHTTPRequestHandler):
     goes_at = 0      # the request at which the server goes
     does_it = False  # and whether that is still done
     gone = False
+    once = False     # that request only
     kill = None      # what to kill as it does
     lock = threading.Lock()
 
@@ -62,7 +66,8 @@ class Dav(http.server.BaseHTTPRequestHandler):
             Dav.asked += 1
             self.mute = Dav.gone
             if Dav.asked == Dav.goes_at:
-                Dav.gone = self.mute = True
+                self.mute = True
+                Dav.gone = not Dav.once
                 if Dav.kill:
                     time.sleep(0.2)     # for what it was sent before
                     Dav.kill.kill()
@@ -293,6 +298,33 @@ def one(retroarch, root, port, name, at, does_it, killed, other):
     return True, there
 
 
+def lost(retroarch, root, port, name, at, does_it):
+    """True, or what is wrong; and whether there was such a request"""
+    dev = Device(retroarch, os.path.join(root, name), port, name)
+    two = Device(retroarch, os.path.join(root, name + "-2"), port, name)
+    dev.write(a="a0", b="b0", c="c0")
+    if not dev.sync() or not two.sync():
+        return "the first syncs", True
+    two.write(b="b1")
+    if not two.sync():
+        return "the other's second", True
+    dev.write(a="a1", c=None, new="n1")
+    with Dav.lock:
+        Dav.asked, Dav.goes_at, Dav.does_it, Dav.once = 0, at, does_it, True
+    ok = dev.sync()
+    with Dav.lock:
+        there, Dav.goes_at, Dav.once = Dav.asked >= at, 0, False
+    want = {"a": "a1", "b": "b1", "new": "n1"}
+    if not ok:
+        return "failed: " + " ".join(l for l in dev.log.splitlines()
+                                     if "[WARN] [CloudSync]" in l)[:400], there
+    if server_has(name) != want:
+        return "the server has %r" % server_has(name), there
+    if dev.has() != want:
+        return "the device has %r" % dev.has(), there
+    return True, there
+
+
 def main():
     if len(sys.argv) != 2:
         print(__doc__)
@@ -323,6 +355,19 @@ def main():
                           % (other, "yes" if etags else "no",
                              "killed after" if killed else "cut off after" if does_it
                              else "cut off at", runs - 1))
+            for does_it in (False, True):
+                at, there = 0, True
+                while there:
+                    at += 1
+                    name = "lost-%d-%d-%d" % (etags, does_it, at)
+                    said, there = lost(retroarch, root, server.server_address[1],
+                                       name, at, does_it)
+                    if said is not True:
+                        bad += 1
+                        print("FAIL %s: %s" % (name, said))
+                print("lost: ETags %s, %s of each of %d requests"
+                      % ("yes" if etags else "no",
+                         "the answer" if does_it else "all", at - 1))
     finally:
         server.shutdown()
         shutil.rmtree(root, ignore_errors=True)
