@@ -948,10 +948,11 @@ static void gfx_widgets_msg_queue_expired(void *userdata)
       msg->flags  |= DISPWIDG_FLAG_EXPIRED;
 }
 
-static float gfx_widgets_queue_step(const dispgfx_widget_t *widgets, bool small)
+static float gfx_widgets_queue_step(const dispgfx_widget_t *widgets,
+      bool msg_is_small)
 {
-   return widgets->msg_queue_height / (small ? 4.0f : 2.0f)
-         + widgets->msg_queue_spacing * (small ? 1.0f : 2.0f)
+   return widgets->msg_queue_height / (msg_is_small ? 4.0f : 2.0f)
+         + widgets->msg_queue_spacing * (msg_is_small ? 1.0f : 2.0f)
          + floorf(widgets->divider_width_1px);
 }
 
