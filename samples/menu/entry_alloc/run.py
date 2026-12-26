@@ -43,7 +43,7 @@ static const char *last_path, *last_label;
 static menu_file_list_cbs_t *menu_cbs_shared_row(
       const struct menu_state *menu, const menu_rows_t *stack,
       const menu_rows_t *list, const char *label, enum msg_hash_enums id,
-      unsigned type)
+      unsigned type, unsigned stem_len)
 {
    assert(list->size);
    return &value;
@@ -110,10 +110,10 @@ int main(void)
    list.size = 1;
    fail_cbs = fail_list = 1;
    continued = 0;
-   assert(!menu_entries_append_internal(&list,path,NULL,"l",MSG_UNKNOWN,0,0,0,NULL,true));
+   assert(!menu_entries_append_internal(&list,path,NULL,"l",MSG_UNKNOWN,0,0,0,NULL,true,0));
    assert(!continued && !live && list.size == 1);
    fail_list = 0;
-   assert(menu_entries_append_internal(&list,path,NULL,"l",MSG_UNKNOWN,0,0,0,NULL,true));
+   assert(menu_entries_append_internal(&list,path,NULL,"l",MSG_UNKNOWN,0,0,0,NULL,true,0));
    assert(continued == 1 && !live && list.size == 2);
    /* Search keeps a lookup label only for rows without an enum. */
    settings_scan.list = scan_rows;

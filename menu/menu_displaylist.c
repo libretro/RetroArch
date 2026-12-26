@@ -1159,7 +1159,8 @@ static const char *filebrowser_video_screen_shader_exts(void)
  * their internal paths, including when a staged list replaces a preview.
  * Stored names can transfer directly; transient previews are copied. */
 static bool filebrowser_append_name(menu_rows_t *info_list,
-      const char *file_path, char **adopt, unsigned file_type, bool share)
+      const char *file_path, char **adopt, unsigned file_type, bool share,
+      unsigned stem_len)
 {
    char *buf = adopt ? *adopt : NULL;
    enum msg_hash_enums enum_idx = MSG_UNKNOWN;
@@ -1186,19 +1187,11 @@ static bool filebrowser_append_name(menu_rows_t *info_list,
    }
 
    if (!menu_entries_append_file(info_list, file_path, buf, enum_idx,
-            file_type, share))
+            file_type, share, stem_len))
       return false;
    if (buf)
       *adopt = NULL;
    return true;
-}
-
-/* Directories never receive filename hints or sort values. For files,
- * only an actual stat result needs private storage in a full-name view. */
-static bool filebrowser_can_share(int attr, bool have_key, unsigned mode)
-{
-   return attr == RARCH_DIRECTORY
-      || (!have_key && mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_ALWAYS);
 }
 
 static VIDEO_NOINLINE int filebrowser_append_row(menu_rows_t *info_list,
@@ -1206,7 +1199,8 @@ static VIDEO_NOINLINE int filebrowser_append_row(menu_rows_t *info_list,
       enum menu_displaylist_ctl_state type,
       enum filebrowser_enums filebrowser_type,
       bool builtin_mediaplayer_enable, bool builtin_imageviewer_enable,
-      const void *terms, size_t term_count, bool packed, bool share)
+      const void *terms, size_t term_count, bool packed, bool browser,
+      bool have_key, unsigned mode)
 {
    bool dir_only_mode;
    enum msg_file_type file_type = FILE_TYPE_NONE;
@@ -1226,7 +1220,7 @@ static VIDEO_NOINLINE int filebrowser_append_row(menu_rows_t *info_list,
       return 0;
 
    if (attr == RARCH_DIRECTORY)
-      return filebrowser_append_name(info_list, file_path, adopt, FILE_TYPE_DIRECTORY, share) ? 1 : -1;
+      return filebrowser_append_name(info_list, file_path, adopt, FILE_TYPE_DIRECTORY, browser, 0) ? 1 : -1;
 
    /* Scan for an extension only if it can change the row action. */
    classify_media = (builtin_mediaplayer_enable || builtin_imageviewer_enable)
@@ -1291,7 +1285,18 @@ static VIDEO_NOINLINE int filebrowser_append_row(menu_rows_t *info_list,
       }
    }
 
-   return filebrowser_append_name(info_list, file_path, adopt, file_type, share) ? 1 : -1;
+   /* Reuse the media classifier's extension pointer. A hidden name
+    * can share only with another row of the same stem length. Keep
+    * dotfiles and ambiguous archive separators on the normal path. */
+   if (browser && !have_key && mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_NEVER
+         && ext && *ext && ext > file_path + 1
+         && !PATH_CHAR_IS_SLASH(ext[-2]) && ext[-2] != '#'
+         && (size_t)(ext - file_path - 1) <= UINT16_MAX)
+      return filebrowser_append_name(info_list, file_path, adopt, file_type,
+            true, (unsigned)(ext - file_path - 1)) ? 1 : -1;
+   return filebrowser_append_name(info_list, file_path, adopt, file_type,
+         browser && !have_key && mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_ALWAYS,
+         0) ? 1 : -1;
 }
 
 static enum menu_dirwalk_sort menu_filebrowser_sort_mode(const settings_t *settings)
@@ -2405,8 +2410,7 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
             rows->type_default, (enum menu_displaylist_ctl_state)rows->type_data,
             rows->browser_type, rows->media, rows->images,
             rows + 1, rows->source_matched ? 0 : rows->search_count, true,
-            rows->extensions && filebrowser_can_share(elem->type,
-               have_key, rows->extension_mode));
+            rows->extensions, have_key, rows->extension_mode);
       if (appended > 0 && have_key)
          menu_filebrowser_sort_value(&rows->list, key, rows->sort_mode, &last_date);
       rows->index++;
@@ -2899,7 +2903,7 @@ static int filebrowser_parse(
          const menu_cached_file_t *file = &menu_filebrowser_cached_files(cached)[i];
          bool full = file->extension == MENU_FILE_BROWSER_EXTENSION_STATE_FULL;
          if (filebrowser_append_name(info_list, cached->cached_paths[i],
-                  NULL, file->type, full))
+                  NULL, file->type, full, 0))
          {
             size_t idx = info_list->size - 1;
             menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)info_list->list[idx].actiondata;
@@ -2922,8 +2926,8 @@ static int filebrowser_parse(
                builtin_mediaplayer_enable,
                builtin_imageviewer_enable, search_terms,
                !source_matched && search_terms ? search_terms->size : 0, false,
-               content_browser && settings && filebrowser_can_share(attr,
-                  have_key, settings->uints.menu_file_browser_extension_display)) > 0)
+               content_browser && settings, have_key,
+               settings ? settings->uints.menu_file_browser_extension_display : 0) > 0)
       {
          count++;
          /* Filtered previews grow on demand. Once enough rows survive

@@ -3145,7 +3145,7 @@ static bool menu_cbs_match(const menu_ctx_driver_t *menu_driver_ctx,
 static menu_file_list_cbs_t *menu_cbs_shared_row(
       const struct menu_state *menu_st, const menu_rows_t *stack,
       const menu_rows_t *list, const char *label,
-      enum msg_hash_enums enum_idx, unsigned type)
+      enum msg_hash_enums enum_idx, unsigned type, unsigned stem_len)
 {
    menu_file_list_cbs_t *prev;
    const char *parent;
@@ -3154,7 +3154,7 @@ static menu_file_list_cbs_t *menu_cbs_shared_row(
          || menu_cbs_last.state != MENU_CBS_CACHE_READY)
       return NULL;
    prev = (menu_file_list_cbs_t*)list->list[list->size - 1].actiondata;
-   if (!prev || !prev->shared_binding)
+   if (!prev || !prev->shared_binding || prev->file_stem_len != stem_len)
       return NULL;
    parent = stack->list[stack->size - 1].label;
    /* Neither playlist entries nor option placeholders name settings.
@@ -11886,14 +11886,14 @@ static bool menu_entries_append_internal(
       unsigned type,
       size_t directory_ptr,
       size_t entry_idx,
-      rarch_setting_t *setting, bool share_binding);
+      rarch_setting_t *setting, bool share_binding, unsigned stem_len);
 
 bool menu_entries_append_playlist(menu_rows_t *list,
       const char *title, const char *content_path, size_t entry_idx)
 {
    return menu_entries_append_internal(list, title, NULL, content_path,
          MENU_ENUM_LABEL_PLAYLIST_ENTRY, FILE_TYPE_RPL_ENTRY, 0, entry_idx,
-         NULL, true);
+         NULL, true, 0);
 }
 
 bool menu_entries_append_option(menu_rows_t *list,
@@ -11901,7 +11901,7 @@ bool menu_entries_append_option(menu_rows_t *list,
       size_t directory_ptr, size_t entry_idx, bool selected)
 {
    return menu_entries_append_internal(list, path, NULL, label,
-         MENU_ENUM_LABEL_NO_ITEMS, type, directory_ptr, entry_idx, NULL, !selected);
+         MENU_ENUM_LABEL_NO_ITEMS, type, directory_ptr, entry_idx, NULL, !selected, 0);
 }
 
 bool menu_entries_append(
@@ -11915,7 +11915,7 @@ bool menu_entries_append(
       rarch_setting_t *setting)
 {
    return menu_entries_append_internal(list, path, NULL, label, enum_idx,
-         type, directory_ptr, entry_idx, setting, false);
+         type, directory_ptr, entry_idx, setting, false, 0);
 }
 
 /* Only a canonical name lookup can be reused by Settings search:
@@ -11941,14 +11941,14 @@ unsigned menu_entries_append_action(menu_rows_t *list,
       enum msg_hash_enums value, const char *label, enum msg_hash_enums id)
 {
    return menu_entries_append_internal(list, msg_hash_to_str(value), NULL,
-         label, id, MENU_SETTING_ACTION, 0, 0, NULL, false);
+         label, id, MENU_SETTING_ACTION, 0, 0, NULL, false, 0);
 }
 
 unsigned menu_entries_append_info(menu_rows_t *list, const char *path,
       enum msg_hash_enums id, size_t entry_idx)
 {
    return menu_entries_append_internal(list, path, NULL, "", id,
-         MENU_SETTINGS_CORE_INFO_NONE, 0, entry_idx, NULL, false);
+         MENU_SETTINGS_CORE_INFO_NONE, 0, entry_idx, NULL, false, 0);
 }
 
 /* Keep the option ID separate from its row. Skipped options and failed
@@ -11958,7 +11958,7 @@ static unsigned menu_entries_append_dropdown_path(menu_rows_t *list,
       unsigned type, size_t directory_ptr, size_t entry_idx, bool selected, char *stored)
 {
    if (!menu_entries_append_internal(list, path, stored, label,
-            id, type, directory_ptr, entry_idx, NULL, !selected))
+            id, type, directory_ptr, entry_idx, NULL, !selected, 0))
       return 0;
 
    if (selected)
@@ -11990,10 +11990,11 @@ unsigned menu_entries_append_dropdown_stored(menu_rows_t *list,
 }
 
 bool menu_entries_append_file(menu_rows_t *list, const char *path,
-      char *owned_path, enum msg_hash_enums id, unsigned type, bool share)
+      char *owned_path, enum msg_hash_enums id, unsigned type, bool share,
+      unsigned stem_len)
 {
    return menu_entries_append_internal(list, path, owned_path, "", id,
-         type, 0, 0, NULL, share);
+         type, 0, 0, NULL, share, stem_len);
 }
 
 bool menu_entries_append_owned(
@@ -12007,7 +12008,7 @@ bool menu_entries_append_owned(
       rarch_setting_t *setting)
 {
    return menu_entries_append_internal(list, path, path, label, enum_idx,
-         type, directory_ptr, entry_idx, setting, false);
+         type, directory_ptr, entry_idx, setting, false, 0);
 }
 
 static bool menu_entries_append_internal(
@@ -12019,7 +12020,7 @@ static bool menu_entries_append_internal(
       unsigned type,
       size_t directory_ptr,
       size_t entry_idx,
-      rarch_setting_t *setting, bool share_binding)
+      rarch_setting_t *setting, bool share_binding, unsigned stem_len)
 {
    menu_ctx_list_t list_info;
    menu_file_list_cbs_t *shared = NULL;
@@ -12050,7 +12051,7 @@ static bool menu_entries_append_internal(
    }
 
    if (share_binding)
-      shared = menu_cbs_shared_row(menu_st, mlist, list, label, enum_idx, type);
+      shared = menu_cbs_shared_row(menu_st, mlist, list, label, enum_idx, type, stem_len);
    if (!shared && !(cbs = menu_cbs_alloc()))
       return false;
 
@@ -12146,6 +12147,7 @@ static bool menu_entries_append_internal(
     * Checked options and rows with private data keep their own binding. */
    if (share_binding && !cbs->file_unit && !cbs->data.search && !cbs->checked)
    {
+      cbs->file_stem_len = stem_len;
       cbs->shared_binding = true;
       cbs->data.binding_refs = 1;
    }

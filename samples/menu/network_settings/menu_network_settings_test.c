@@ -1057,6 +1057,11 @@ static void zip_le32(FILE *f, unsigned long v)
 static void archive_member_name(char *s, size_t len, unsigned i, unsigned count)
 {
    unsigned k = (unsigned)(((unsigned long)i * 7919u) % count);
+   if (count == 3)
+   {
+      snprintf(s, len, "Sets/%.*s.sfc", (int)i + 1, "ABC");
+      return;
+   }
    snprintf(s, len, "Sets/%came %05u.sfc", (k & 1) ? 'g' : 'G', k);
 }
 static bool write_stored_zip(const char *path, unsigned count)
@@ -1124,6 +1129,7 @@ static void large_archive_progressive(const char *fixture_dir, bool threaded)
    char zip[600], small[600], at17[32];
    uintptr_t preview_path = 0;
    size_t depth               = stack ? stack->size : 0;
+   bool old_images = settings->bools.multimedia_builtin_imageviewer_enable;
    unsigned old_sort = settings->uints.menu_file_browser_sort;
    unsigned old_mode = settings->uints.menu_file_browser_extension_display;
    unsigned bindings = 0;
@@ -1145,7 +1151,12 @@ static void large_archive_progressive(const char *fixture_dir, bool threaded)
          MENU_FILE_BROWSER_EXTENSION_DISPLAY_ALWAYS;
    /* Archive members have no stat values even with size sorting selected. */
    if (threaded)
+   {
       settings->uints.menu_file_browser_sort = MENU_BROWSER_SORT_SIZE;
+      settings->bools.multimedia_builtin_imageviewer_enable = true;
+      settings->uints.menu_file_browser_extension_display =
+            MENU_FILE_BROWSER_EXTENSION_DISPLAY_NEVER;
+   }
 #ifdef HAVE_THREADS
    if (threaded)
       task_queue_set_threaded();
@@ -1164,6 +1175,14 @@ static void large_archive_progressive(const char *fixture_dir, bool threaded)
          && !menu_displaylist_filebrowser_pending(),
          threaded ? "a small archive opens complete in its first frame (threaded queue)"
                   : "a small archive opens complete in its first frame (stepped queue)");
+   if (threaded && buf && buf->size == 3)
+      for (i = 0; i < 3; i++)
+      {
+         const menu_file_list_cbs_t *cbs =
+               (const menu_file_list_cbs_t*)buf->list[i].actiondata;
+         CHECK(cbs && cbs->file_stem_len == strlen(buf->list[i].path) - 4,
+               "different hidden stem lengths stay independent");
+      }
    while (stack && stack->size > depth)
       menu_rows_pop(stack, NULL);
 
@@ -1226,7 +1245,15 @@ static void large_archive_progressive(const char *fixture_dir, bool threaded)
       if (!i || buf->list[i].actiondata != buf->list[i - 1].actiondata)
          bindings++;
    CHECK(bindings == 1 && buf->list[0].actiondata,
-         "full archive names share callbacks across consecutive members");
+         "equal-length archive names share callbacks across consecutive members");
+   if (threaded && buf && buf->size && buf->list[0].actiondata)
+   {
+      const menu_file_list_cbs_t *cbs =
+            (const menu_file_list_cbs_t*)buf->list[0].actiondata;
+      CHECK(cbs->file_stem_len == sizeof("Sets/Game 00000") - 1
+            && cbs->file_extension_state == MENU_FILE_BROWSER_EXTENSION_STATE_HIDDEN,
+            "shared archive binding caches the hidden stem length");
+   }
    /* The order is the folder sort's, applied to the same names. */
    for (i = 0; i < LARGE_ARCHIVE_MEMBERS; i++)
    {
@@ -1275,6 +1302,7 @@ static void large_archive_progressive(const char *fixture_dir, bool threaded)
    menu_st->driver_ctx = (menu_ctx_driver_t*)rows_test_driver;
    free(driver);
 restore:
+   settings->bools.multimedia_builtin_imageviewer_enable = old_images;
    settings->uints.menu_file_browser_sort = old_sort;
    settings->uints.menu_file_browser_extension_display = old_mode;
    while (stack && stack->size > depth)

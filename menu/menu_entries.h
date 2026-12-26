@@ -283,7 +283,8 @@ unsigned menu_entries_append_dropdown_stored(menu_rows_t *list,
 
 /* Only share immutable bindings. A non-NULL owned_path transfers on success. */
 bool menu_entries_append_file(menu_rows_t *list, const char *path,
-      char *owned_path, enum msg_hash_enums id, unsigned type, bool share);
+      char *owned_path, enum msg_hash_enums id, unsigned type, bool share,
+      unsigned stem_len);
 
 /* As menu_entries_append(), but a non-empty heap @path is handed to
  * the list rather than copied; on false it stays the caller's. A path
