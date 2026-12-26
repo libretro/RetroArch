@@ -12789,7 +12789,7 @@ static OZONE_NOINLINE void ozone_draw_footer_pad_find(
    if (dispctx && dispctx->draw)
    {
       gfx_display_blend_begin(dispctx, userdata);
-      gfx_display_set_alpha(col, 0.5f);
+      gfx_display_set_alpha(col, 1.0f);
       ozone_draw_icon(p_disp, userdata, video_dims, icon_size, icon_size,
             icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_SETTINGS],
             label->x, icon_y, 0.0f, 1.0f, col, mymat);
@@ -13033,7 +13033,7 @@ static void ozone_draw_footer(
    {
       gfx_display_blend_begin(dispctx, userdata);
 
-      gfx_display_set_alpha(col, 0.5f);
+      gfx_display_set_alpha(col, 1.0f);
 
       if (dispctx->draw)
       {
