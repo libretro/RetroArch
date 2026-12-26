@@ -1372,6 +1372,7 @@ bool input_driver_waiting_input_release(void);
 void input_driver_set_keyboard_press_cb(input_keyboard_press_t cb,
       void *data);
 bool input_driver_libretro_input_blocked(void);
+void input_driver_block_libretro_input(bool block);
 bool input_driver_hotkey_blocked(void);
 bool input_driver_game_focus_core_requested(void);
 bool input_driver_overlay_alive(void);

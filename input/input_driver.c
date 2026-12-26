@@ -18669,6 +18669,14 @@ bool input_driver_libretro_input_blocked(void)
    return (input_driver_st.flags & INP_FLAG_BLOCK_LIBRETRO_INPUT) != 0;
 }
 
+void input_driver_block_libretro_input(bool block)
+{
+   if (block)
+      input_driver_st.flags |=  INP_FLAG_BLOCK_LIBRETRO_INPUT;
+   else
+      input_driver_st.flags &= ~INP_FLAG_BLOCK_LIBRETRO_INPUT;
+}
+
 bool input_driver_hotkey_blocked(void)
 {
    return (input_driver_st.flags & INP_FLAG_BLOCK_HOTKEY) != 0;

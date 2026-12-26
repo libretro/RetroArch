@@ -994,17 +994,16 @@ static bool content_write_serialized_state(void* buffer,
                                            bool rewind)
 {
 #ifdef HAVE_MENU
-   input_driver_state_t *input_st = input_state_get_ptr();
    bool ret;
 
    if (     !(menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE)
-         || (input_st->flags & INP_FLAG_BLOCK_LIBRETRO_INPUT))
+         || input_driver_libretro_input_blocked())
       return content_write_serialized_state_blocks(buffer, size, rewind);
 
-   input_st->flags |=  INP_FLAG_BLOCK_LIBRETRO_INPUT;
+   input_driver_block_libretro_input(true);
    ret              = content_write_serialized_state_blocks(buffer, size,
          rewind);
-   input_st->flags &= ~INP_FLAG_BLOCK_LIBRETRO_INPUT;
+   input_driver_block_libretro_input(false);
    return ret;
 #else
    return content_write_serialized_state_blocks(buffer, size, rewind);
