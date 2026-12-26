@@ -790,8 +790,8 @@ bool recording_init(void)
       }
 
       params.out_dims                     = vp.dims;
-      /* Every frame is exactly the viewport (a resize ends the
-       * recording), so size the encoder's queue to it. */
+      /* Every frame is this large, the viewport resized or not, so size
+       * the encoder's queue to it. */
       params.fb_dims                      = vp.dims;
 
       if (video_force_aspect &&

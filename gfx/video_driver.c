@@ -241,7 +241,7 @@ unsigned dxgi_any_display_hdr(void);
 #include "../audio/audio_driver.h"
 #include "../frontend/frontend_driver.h"
 #include "../record/record_driver.h"
-#include "../record/record_driver.h"
+#include "../record/record_fit.h"
 #include "../ui/ui_companion_driver.h"
 #include "../input/input_overlay.h"
 #include "../driver.h"
@@ -4280,6 +4280,9 @@ error:
    return NULL;
 }
 
+/* For a viewport resized while it is recorded, main thread */
+static record_fit_t recording_fit;
+
 void video_driver_gpu_record_deinit(void)
 {
    video_driver_state_t *video_st = &video_driver_st;
@@ -4291,6 +4294,7 @@ void video_driver_gpu_record_deinit(void)
       free(video_st->record_gpu_buffer);
    video_st->record_gpu_buffer = NULL;
    video_st->record_gpu_size   = 0;
+   record_fit_free(&recording_fit);
 }
 
 /* Main thread GPU readback while recording, for perfcnt_enable. */
@@ -4354,6 +4358,7 @@ static void recording_dump_frame(
 #endif
       {
          struct video_viewport vp;
+         uint8_t *read_to = NULL;
          bool ok;
 
          vp.pos                      = VIDEO_POS_PACK(0, 0);
@@ -4372,8 +4377,10 @@ static void recording_dump_frame(
             return;
          }
 
-         /* User has resized. We kinda have a problem now. */
-         if (vp.dims != record_st->gpu_dims)
+         /* Resized since: scaled to what the recording was opened at */
+         if (     vp.dims != record_st->gpu_dims
+               && !(read_to = record_fit_source(&recording_fit, vp.dims,
+                     record_st->gpu_dims, record_st->gpu_bgrx)))
          {
             const char *_msg =
                msg_hash_to_str(MSG_RECORDING_TERMINATED_DUE_TO_RESIZE);
@@ -4390,7 +4397,7 @@ static void recording_dump_frame(
           * it might take 3-4 times before this returns true. */
          performance_counter_init(record_perf_readback, "record_readback");
          performance_counter_start_plus(perf, record_perf_readback);
-         if (record_st->gpu_bgrx && vid->read_viewport_bgrx
+         if (!read_to && record_st->gpu_bgrx && vid->read_viewport_bgrx
                && record_st->driver->push_video_readback
                && record_st->driver->push_video_readback(record_st->data,
                   record_st->gpu_dims, video_st->data,
@@ -4412,22 +4419,22 @@ static void recording_dump_frame(
                return;
             }
          }
+         if (!read_to)
+            read_to = video_st->record_gpu_buffer;
          if (record_st->gpu_bgrx && vid->read_viewport_bgrx)
-         {
-            ok = vid->read_viewport_bgrx(video_st->data,
-                  video_st->record_gpu_buffer, is_idle, &bottom_up);
-         }
+            ok = vid->read_viewport_bgrx(video_st->data, read_to, is_idle,
+                  &bottom_up);
          else
          {
             /* Widen BGR24 in place for a recording opened at 32 bits. */
             ok = vid->read_viewport
-               && vid->read_viewport(
-                     video_st->data, video_st->record_gpu_buffer, is_idle);
+               && vid->read_viewport(video_st->data, read_to, is_idle);
             if (ok && record_st->gpu_bgrx)
-               recording_bgr24_to_bgrx(video_st->record_gpu_buffer,
-                     video_st->record_gpu_buffer,
-                     VIDEO_SCALE_AREA(record_st->gpu_dims));
+               recording_bgr24_to_bgrx(read_to, read_to,
+                     VIDEO_SCALE_AREA(vp.dims));
          }
+         if (ok && read_to != video_st->record_gpu_buffer)
+            record_fit_scale(&recording_fit, video_st->record_gpu_buffer);
          performance_counter_stop_plus(perf, record_perf_readback);
          if (!ok)
             return;

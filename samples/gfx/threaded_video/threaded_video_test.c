@@ -16763,6 +16763,114 @@ static void record_format_once(bool threaded)
    free(buf);
 }
 
+/* A recording of a viewport that is another size by now, wider or taller
+ * than it: it goes on, the picture whole and black around it. */
+static unsigned reclane_fit_dims, reclane_fit_pushes, reclane_fit_bad;
+static bool     reclane_fit_sides;
+
+static bool reclane_fit_push_video(void *data,
+      const struct record_video_data *v)
+{
+   unsigned x, y;
+   unsigned w    = VIDEO_SCALE_W(reclane_fit_dims);
+   unsigned h    = VIDEO_SCALE_H(reclane_fit_dims);
+   bool sides    = reclane_fit_sides;
+   unsigned lit  = 0;
+   unsigned bars = 0;
+   (void)data;
+   if (v->is_dupe || !v->data)
+      return true;
+   reclane_fit_pushes++;
+   if (v->dims != reclane_fit_dims || (unsigned)abs(v->pitch) != w * 4)
+   {
+      reclane_fit_bad++;
+      return true;
+   }
+   /* Twice too wide or too high: a quarter of it black at either end */
+   for (y = 0; y < h; y++)
+   {
+      const uint8_t *row = (const uint8_t*)v->data + (ptrdiff_t)y * v->pitch;
+      for (x = 0; x < w; x++, row += 4)
+      {
+         unsigned at  = sides ? x : y;
+         unsigned end = sides ? w : h;
+         if (at + 2 < end / 4 || at > end - end / 4 + 1)
+            bars += (row[0] | row[1] | row[2]) != 0;
+         else
+            lit  += (row[0] | row[1] | row[2]) != 0;
+      }
+   }
+   if (bars || !lit)
+      reclane_fit_bad++;
+   return true;
+}
+
+static const record_driver_t reclane_fit_driver = {
+   NULL, NULL, reclane_fit_push_video, reclane_push_audio, NULL, "reclanefit",
+   NULL, NULL
+};
+
+static void record_fit_once(bool threaded, bool sides)
+{
+   struct video_viewport vp;
+   recording_state_t saved;
+   unsigned i;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   recording_state_t *rec_st      = recording_state_get_ptr();
+   size_t saved_size              = video_st->record_gpu_size;
+   uint8_t *saved_buf             = video_st->record_gpu_buffer;
+   const char *mode               = threaded ? "threaded" : "unthreaded";
+   int turn;
+
+   set_threaded_via_setting(threaded);
+   run_frames(4);
+   if (menu_is_up())
+      command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+   run_frames(2);
+   memset(&vp, 0, sizeof(vp));
+   video_driver_get_viewport_info(&vp);
+   turn                        = sides ? 2 : 1;
+   reclane_fit_dims            = VIDEO_SCALE_PACK(
+         VIDEO_SCALE_W(vp.dims) / 2 * turn,
+         VIDEO_SCALE_H(vp.dims) / 2 * (3 - turn));
+   reclane_fit_pushes          = reclane_fit_bad = 0;
+   reclane_fit_sides           = sides;
+   saved                       = *rec_st;
+   rec_st->driver              = &reclane_fit_driver;
+   rec_st->gpu_dims            = reclane_fit_dims;
+   rec_st->gpu_bgrx            = true;
+   rec_st->enable              = true;
+   video_st->record_gpu_size   = VIDEO_SCALE_AREA(reclane_fit_dims) * 4;
+   video_st->record_gpu_buffer = NULL;
+   run_frames(1);
+   rec_st->data                = (void*)&reclane_fit_driver;
+   for (i = 0; i < 32 && rec_st->data; i++)
+      run_frames(1);
+   CHECK(i == 32 && rec_st->data, "record fit lane (%s): the recording was ended", mode);
+   if (threaded)
+      video_thread_record_stop(video_st->data);
+   free(video_st->record_gpu_buffer);
+   *rec_st                     = saved;
+   video_st->record_gpu_size   = saved_size;
+   video_st->record_gpu_buffer = saved_buf;
+   run_frames(2);
+   CHECK(reclane_fit_pushes > 16 && !reclane_fit_bad,
+         "record fit lane (%s, black %s): %u frames, %u of them wrong", mode,
+         sides ? "at the sides" : "above and below", reclane_fit_pushes,
+         reclane_fit_bad);
+}
+
+static void lane_record_fit(void)
+{
+   unsigned had = failures;
+   record_fit_once(false, false);
+   record_fit_once(false, true);
+   record_fit_once(true, false);
+   record_fit_once(true, true);
+   if (failures == had)
+      fprintf(stderr, "[pass] record fit lane\n");
+}
+
 /* A recorder that reads the wrapper's frames where they lie: one it
  * holds stays as it was, whatever is drawn after it, also once the
  * wrapper is gone, and one held for each it can be lent has the rest come
@@ -22408,6 +22516,7 @@ int main(int argc, char *argv[])
       lane_record_format();
       lane_record_order();
       lane_record_lend();
+      lane_record_fit();
       goto shutdown;
    }
    if (getenv("HARNESS_HDR_MODE"))
@@ -22779,6 +22888,7 @@ int main(int argc, char *argv[])
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gdi")))
       lane_record_order();
       lane_record_lend();
+      lane_record_fit();
    if (     real_driver()
          && (  !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gl1")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "metal")))

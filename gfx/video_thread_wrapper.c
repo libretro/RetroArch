@@ -36,6 +36,7 @@
 #include "video_display_server.h"
 #include "video_thread_wrapper.h"
 #include "../record/record_driver.h"
+#include "../record/record_fit.h"
 #include "gfx_instrument.h"
 #if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
 #include "gfx_music_gpu.h"
@@ -2830,9 +2831,7 @@ typedef struct video_thread_rec
    struct video_thread_rec *next;  /* the main thread's retired list */
    uint8_t *buf[VIDEO_THREAD_REC_BUFS + VIDEO_THREAD_REC_LENDS];
    bool (*read)(void *data, uint8_t *buffer, bool bgrx, bool *bottom_up);
-   uint8_t *source;
-   struct scaler_ctx scaler;
-   size_t source_size;
+   record_fit_t fit;                /* the video thread's */
    /* The buffer holding the newest frame read back, with
     * VIDEO_THREAD_REC_FRESH until the main thread takes it */
    retro_atomic_int_t ready;
@@ -2846,7 +2845,6 @@ typedef struct video_thread_rec
    unsigned dims;
    unsigned back;                  /* the video thread's */
    unsigned front;                 /* the main thread's */
-   unsigned source_dims;
    bool taken;                     /* the main thread has taken one */
    bool bgrx;                      /* B,G,R,X rows, else BGR24 */
    bool lend;
@@ -2860,67 +2858,16 @@ typedef struct video_thread_rec
 static void video_thread_rec_read(thread_video_t *thr,
       video_thread_rec_t *rec, const struct video_viewport *vp)
 {
-   uint8_t *out   = rec->buf[rec->back];
+   uint8_t *out    = rec->buf[rec->back];
    bool *bottom_up = &rec->bottom_up[rec->back];
-   unsigned bpp   = rec->bgrx ? 4 : 3;
-   unsigned vp_w  = VIDEO_SCALE_W(vp->dims);
-   unsigned vp_h  = VIDEO_SCALE_H(vp->dims);
-   if (!vp_w || !vp_h || vp_w > INT_MAX / 4
-         || vp_h > INT_MAX
-         || (size_t)vp_w > (size_t)-1 / 4 / vp_h)
-      return;
    if (vp->dims != rec->dims)
    {
-      struct scaler_ctx *ctx = &rec->scaler;
-      size_t size = (size_t)vp_w * vp_h * bpp;
-      unsigned x, y;
-      if (size > rec->source_size)
-      {
-         uint8_t *source = (uint8_t*)realloc(rec->source, size);
-         if (!source)
-            return;
-         rec->source      = source;
-         rec->source_size = size;
-      }
-      if (rec->source_dims != vp->dims)
-      {
-         unsigned width, height;
-         if (  (uint64_t)vp_w * VIDEO_SCALE_H(rec->dims)
-             > (uint64_t)vp_h * VIDEO_SCALE_W(rec->dims))
-         {
-            width  = VIDEO_SCALE_W(rec->dims);
-            height = (unsigned)((uint64_t)vp_h * width / vp_w);
-         }
-         else
-         {
-            height = VIDEO_SCALE_H(rec->dims);
-            width  = (unsigned)((uint64_t)vp_w * height / vp_h);
-         }
-         scaler_ctx_gen_reset(ctx);
-         ctx->in_width    = vp_w;
-         ctx->in_height   = vp_h;
-         ctx->in_stride   = vp_w * bpp;
-         ctx->out_width   = width ? width : 1;
-         ctx->out_height  = height ? height : 1;
-         ctx->out_stride  = VIDEO_SCALE_W(rec->dims) * bpp;
-         /* B,G,R,X bytes are a little-endian ARGB8888 word */
-         ctx->in_fmt      = rec->bgrx ? SCALER_FMT_ARGB8888 : SCALER_FMT_BGR24;
-         ctx->out_fmt     = ctx->in_fmt;
-         ctx->scaler_type = SCALER_TYPE_BILINEAR;
-         /* A failed rebuild must also invalidate the previous dimensions. */
-         rec->source_dims = 0;
-         if (!scaler_ctx_gen_filter(ctx))
-            return;
-         rec->source_dims   = vp->dims;
-      }
-      /* The scaler keeps the row order the read left. */
-      if (!rec->read(thr->driver_data, rec->source, rec->bgrx, bottom_up))
+      uint8_t *source = record_fit_source(&rec->fit, vp->dims, rec->dims,
+            rec->bgrx);
+      if (     !source
+            || !rec->read(thr->driver_data, source, rec->bgrx, bottom_up))
          return;
-      x = (VIDEO_SCALE_W(rec->dims) - ctx->out_width)  / 2;
-      y = (VIDEO_SCALE_H(rec->dims) - ctx->out_height) / 2;
-      memset(out, 0, VIDEO_SCALE_AREA(rec->dims) * bpp);
-      scaler_ctx_scale_direct(ctx, out
-            + ((size_t)y * VIDEO_SCALE_W(rec->dims) + x) * bpp, rec->source);
+      record_fit_scale(&rec->fit, out);
    }
    else if (!rec->read(thr->driver_data, out, rec->bgrx, bottom_up))
       return;
@@ -2974,8 +2921,7 @@ static void video_thread_rec_let_go(video_thread_rec_t *rec)
 {
    if (retro_atomic_fetch_sub_int(&rec->holds, 1) != 1)
       return;
-   scaler_ctx_gen_reset(&rec->scaler);
-   free(rec->source);
+   record_fit_free(&rec->fit);
    free(rec);
 }
 
