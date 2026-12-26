@@ -45,7 +45,7 @@ struct canvas_bank
    bool refresh;
    bool empty_box;
    unsigned marked_count;
-   bool *marked;
+   bool *marked, *modified;
    struct canvas_sprite *sprites;
    struct canvas_preview *tiles[CANVAS_SHAPE_COUNT];
 };
@@ -617,7 +617,8 @@ bool menu_overlay_canvas_open(unsigned *selection)
    if (count)
    {
       bank->sprites = (struct canvas_sprite*)calloc(count, sizeof(*bank->sprites));
-      bank->marked = (bool*)calloc(count, sizeof(*bank->marked));
+      /* Share one allocation for the selection and per-edit scratch mask. */
+      bank->marked = (bool*)calloc(count, 2 * sizeof(*bank->marked));
       if (!bank->sprites || !bank->marked)
       {
          free(bank->marked);
@@ -625,6 +626,7 @@ bool menu_overlay_canvas_open(unsigned *selection)
          free(bank);
          return false;
       }
+      bank->modified = bank->marked + count;
    }
    else
       bank->empty_box = true;

@@ -1428,7 +1428,7 @@ static unsigned editor_step_shape(const char *kind, int delta)
 
 /* A zero delta commits a picked RGBA value or shape index. */
 bool overlay_editor_selection_style(unsigned index, const bool *marked, unsigned count,
-      enum overlay_editor_property prop, uint32_t picked, int delta)
+      enum overlay_editor_property prop, uint32_t picked, int delta, bool *modified)
 {
    struct overlay_v2_style style;
    unsigned i, target = 0;
@@ -1462,6 +1462,8 @@ bool overlay_editor_selection_style(unsigned index, const bool *marked, unsigned
       char ref[80], key[64];
       if (!marked[i])
          continue;
+      if (modified)
+         modified[i] = false;
       if (!editor_style(i, &style))
          goto rollback;
       if (prop == OVERLAY_EDIT_SHAPE)
@@ -1496,6 +1498,8 @@ bool overlay_editor_selection_style(unsigned index, const bool *marked, unsigned
       editor_key(key, sizeof(key), i, "_overlay");
       if (!editor_set(key, ref))
          return false;
+      if (modified)
+         modified[i] = true;
    }
    return true;
 
@@ -1506,7 +1510,7 @@ rollback:
 }
 
 bool overlay_editor_paste_style(unsigned index, const bool *marked, unsigned count,
-      const struct overlay_v2_style *source, bool *applied)
+      const struct overlay_v2_style *source, bool *applied, bool *modified)
 {
    unsigned i;
    bool changed = false;
@@ -1521,6 +1525,8 @@ bool overlay_editor_paste_style(unsigned index, const bool *marked, unsigned cou
       unsigned width, radius;
       if (marked && !marked[i])
          continue;
+      if (modified)
+         modified[i] = false;
       if (!editor_style(i, &style))
          goto rollback;
       width = overlay_editor_can_adjust(i, OVERLAY_EDIT_STROKE_WIDTH)
@@ -1544,6 +1550,8 @@ bool overlay_editor_paste_style(unsigned index, const bool *marked, unsigned cou
       editor_key(key, sizeof(key), i, "_overlay");
       if (!editor_set(key, ref))
          return false;
+      if (modified)
+         modified[i] = true;
    }
    *applied = changed;
    return true;

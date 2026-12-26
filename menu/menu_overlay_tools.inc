@@ -504,7 +504,7 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
       if (choice == MSG_OVERLAY_EDIT_PASTE_STYLE)
       {
          if (overlay_editor_paste_style(index, ctx->multi ? bank->marked : NULL,
-                  bank->count, &overlay_canvas.copied_style, &changed))
+                  bank->count, &overlay_canvas.copied_style, &changed, bank->modified))
          {
             overlay_canvas_style_feedback(changed ? MSG_OVERLAY_STYLE_APPLIED : MSG_OVERLAY_STYLE_MATCH);
             if (!changed)
@@ -517,7 +517,7 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
          if (ctx->gallery && !ctx->custom)
             picked = ctx->colors ? canvas_palette[ctx->tile] : ctx->tile;
          changed = overlay_editor_selection_style(index, bank->marked, bank->count,
-               overlay_canvas_style_prop(choice), picked, ctx->gallery ? 0 : delta);
+               overlay_canvas_style_prop(choice), picked, ctx->gallery ? 0 : delta, bank->modified);
          ctx->custom = ctx->gallery = false;
       }
       else if (ctx->gallery)
@@ -554,7 +554,7 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
          for (j = ctx->multi ? 0 : index; j < (ctx->multi ? bank->count : index + 1); j++)
          {
             struct canvas_sprite *sprite = &bank->sprites[j];
-            if (ctx->multi && !bank->marked[j])
+            if (ctx->multi && (!bank->marked[j] || !bank->modified[j]))
                continue;
             sprite->restyled = true;
             overlay_canvas_invalidate_preview(sprite);
@@ -578,7 +578,7 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
    }
    else if (changed)
    {
-      if (!ctx->style)
+      if (!ctx->style && choice != MSG_OVERLAY_EDIT_PASTE_STYLE)
          bank->geometry_revision++;
       menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
    }

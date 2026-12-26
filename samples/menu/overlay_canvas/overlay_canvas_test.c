@@ -224,10 +224,15 @@ bool overlay_editor_choose_shape(unsigned index, const char *name)
 }
 static unsigned style_pastes;
 bool overlay_editor_paste_style(unsigned index, const bool *marked, unsigned count,
-      const struct overlay_v2_style *source, bool *applied)
+      const struct overlay_v2_style *source, bool *applied, bool *modified)
 {
    assert(index < count && *source->kind);
    *applied = true;
+   if (marked)
+   {
+      modified[0] = false;
+      modified[1] = true;
+   }
    style_pastes += marked ? 2 : 1;
    return true;
 }
@@ -239,9 +244,10 @@ bool overlay_editor_choose_color(unsigned i, enum overlay_editor_property prop, 
    return true;
 }
 bool overlay_editor_selection_style(unsigned index, const bool *marked, unsigned count,
-      enum overlay_editor_property prop, uint32_t color, int delta)
+      enum overlay_editor_property prop, uint32_t color, int delta, bool *modified)
 {
    assert(count == 3 && marked[index] && marked[0] && marked[1] && !marked[2]);
+   modified[0] = modified[1] = true;
    if (prop == OVERLAY_EDIT_SHAPE)
    {
       static const char *const shapes[] = {OVERLAY_EDITOR_SHAPES};
@@ -1523,6 +1529,9 @@ static void check_marquee_move(bool reverse)
    choose_context_item(dims, MSG_OVERLAY_EDIT_ARRANGE);
    choose_context_item(dims, MSG_OVERLAY_EDIT_PASTE_STYLE);
    assert(!overlay_canvas.context.open && style_pastes == 2);
+   assert(!overlay_canvas.bank->sprites[0].restyled);
+   assert(overlay_canvas.bank->sprites[1].restyled);
+   assert(!overlay_canvas.bank->sprites[2].restyled);
    assert(menu_overlay_canvas_key(true, RETROK_v, true, true));
    menu_overlay_canvas_key(false, RETROK_v, true, true);
    point(&menu, dims, 120, 216, false, MENU_ACTION_NOOP);

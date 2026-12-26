@@ -20,10 +20,12 @@ enum overlay_editor_property
 #define OVERLAY_EDITOR_PALETTE 0x282828ffu, 0xc0c0c0ffu, 0xffffffffu, 0x000000ffu, \
    0x00000000u, 0xe75d65ffu, 0x559de0ffu, 0x72bc84ffu, 0xe8c05affu
 struct overlay_v2_style;
+/* Optional modified[count] reports changes for selected indices only.
+ * Read it only after success. No storage is retained by the editor. */
 bool overlay_editor_paste_style(unsigned index, const bool *marked, unsigned count,
-      const struct overlay_v2_style *source, bool *applied);
+      const struct overlay_v2_style *source, bool *applied, bool *modified);
 bool overlay_editor_selection_style(unsigned index, const bool *marked, unsigned count,
-      enum overlay_editor_property prop, uint32_t picked, int delta);
+      enum overlay_editor_property prop, uint32_t picked, int delta, bool *modified);
 bool overlay_editor_choose_color(unsigned index, enum overlay_editor_property prop, uint32_t color);
 bool overlay_editor_choose_shape(unsigned index, const char *name);
 bool overlay_editor_open(void);
