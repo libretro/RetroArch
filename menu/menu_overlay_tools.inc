@@ -362,6 +362,11 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
          {
             rows[n++] = MSG_OVERLAY_EDIT_FILL;
             rows[n++] = MSG_OVERLAY_EDIT_STROKE;
+            rows[n++] = MSG_OVERLAY_EDIT_OPACITY;
+            if (overlay_canvas_all_adjustable(bank, OVERLAY_EDIT_STROKE_WIDTH))
+               rows[n++] = MSG_OVERLAY_EDIT_STROKE_WIDTH;
+            if (overlay_canvas_all_adjustable(bank, OVERLAY_EDIT_RADIUS))
+               rows[n++] = MSG_OVERLAY_EDIT_RADIUS;
             rows[n++] = MSG_OVERLAY_EDIT_GRADIENT;
          }
          if (overlay_canvas_all_adjustable(bank, OVERLAY_EDIT_PULSE))
@@ -467,7 +472,7 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
       if (ctx->multi)
       {
          uint32_t color = ctx->gallery && !ctx->custom ? canvas_palette[ctx->tile] : ctx->color;
-         changed = overlay_editor_selection_color(index, bank->marked, bank->count,
+         changed = overlay_editor_selection_style(index, bank->marked, bank->count,
                overlay_canvas_style_prop(choice), color, ctx->gallery ? 0 : delta);
          ctx->custom = ctx->gallery = false;
       }

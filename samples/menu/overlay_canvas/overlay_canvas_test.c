@@ -229,10 +229,12 @@ bool overlay_editor_choose_color(unsigned i, enum overlay_editor_property prop, 
    picked_color = color;
    return true;
 }
-bool overlay_editor_selection_color(unsigned index, const bool *marked, unsigned count,
+bool overlay_editor_selection_style(unsigned index, const bool *marked, unsigned count,
       enum overlay_editor_property prop, uint32_t color, int delta)
 {
    assert(count == 3 && marked[index] && marked[0] && marked[1] && !marked[2]);
+   if (prop == OVERLAY_EDIT_OPACITY || prop == OVERLAY_EDIT_STROKE_WIDTH)
+      return overlay_editor_adjust(index, prop, delta);
    return overlay_editor_choose_color(index, prop, color);
 }
 static int style_delta;
@@ -1477,6 +1479,11 @@ static void check_marquee_move(bool reverse)
    choose_context_item(dims, MSG_OVERLAY_EDIT_PULSE);
    choose_context_item(dims, MSG_OVERLAY_EDIT_EFFECT_SPEED);
    assert(effect_edits == 2 && overlay_canvas.context.open);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_OPACITY);
+   assert(style_delta == 1 && overlay_canvas.context.open);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_STROKE_WIDTH);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_LEFT);
+   assert(style_delta == -1 && overlay_canvas.context.open);
    choose_context_item(dims, MSG_OVERLAY_EDIT_FILL);
    assert(overlay_canvas.context.gallery);
    point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);

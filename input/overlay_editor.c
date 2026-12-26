@@ -1369,21 +1369,77 @@ static uint32_t editor_step_color(uint32_t color, int delta)
    return palette[(i + (delta < 0 ? -1 : 1) + count) % count];
 }
 
-/* A zero delta commits a picked RGBA value. Palette steps and gradient
- * toggles take their target from the active control, even for mixed input. */
-bool overlay_editor_selection_color(unsigned index, const bool *marked, unsigned count,
+/* Compute once from the active control. At a limit, other selected
+ * controls can still be brought to the same value. */
+static unsigned editor_style_target(const struct overlay_v2_style *style,
+      enum overlay_editor_property prop, int delta)
+{
+   if (prop == OVERLAY_EDIT_RADIUS)
+   {
+      unsigned old = style->radius, radius;
+      if (delta > 0 ? old == 100 : !old)
+         return old;
+      radius = delta > 0 ? (old / 5 + 1) * 5 : (old - 1) / 5 * 5;
+      /* Keep the original contour reachable from either direction. */
+      if ((old < OVERLAY_V2_DEFAULT_RADIUS && radius > OVERLAY_V2_DEFAULT_RADIUS) ||
+          (old > OVERLAY_V2_DEFAULT_RADIUS && radius < OVERLAY_V2_DEFAULT_RADIUS))
+         return OVERLAY_V2_DEFAULT_RADIUS;
+      return radius;
+   }
+   if (prop == OVERLAY_EDIT_STROKE_WIDTH)
+   {
+      int width = (int)style->width + delta;
+      return width < 0 || (delta > 0 && width > 50) ? style->width : (unsigned)width;
+   }
+   {
+      int level = (int)(((style->fill & 255) * 10 + 127) / 255) + delta;
+      return (MAX(1, MIN(10, level)) * 255 + 5) / 10;
+   }
+}
+
+static bool editor_apply_style_target(struct overlay_v2_style *style,
+      enum overlay_editor_property prop, unsigned target)
+{
+   if (prop == OVERLAY_EDIT_RADIUS || prop == OVERLAY_EDIT_STROKE_WIDTH)
+   {
+      unsigned *field = prop == OVERLAY_EDIT_RADIUS ? &style->radius : &style->width;
+      if (*field == target)
+         return false;
+      *field = target;
+   }
+   else
+   {
+      if ((style->fill & 255) == target && (style->stroke & 255) == target)
+         return false;
+      style->fill = (style->fill & 0xffffff00u) | target;
+      style->stroke = (style->stroke & 0xffffff00u) | target;
+   }
+   return true;
+}
+
+/* A zero delta commits a picked RGBA value. */
+bool overlay_editor_selection_style(unsigned index, const bool *marked, unsigned count,
       enum overlay_editor_property prop, uint32_t color, int delta)
 {
    struct overlay_v2_style style;
-   unsigned i;
+   unsigned i, target = 0;
+   bool numeric = prop == OVERLAY_EDIT_RADIUS || prop == OVERLAY_EDIT_STROKE_WIDTH ||
+         prop == OVERLAY_EDIT_OPACITY;
    bool gradient, changed = false;
    if (!editor_doc || editor_saving || editor_gesture || !marked ||
          count != overlay_editor_count() || index >= count || !marked[index] ||
-         (prop != OVERLAY_EDIT_FILL && prop != OVERLAY_EDIT_STROKE &&
+         (!numeric && prop != OVERLAY_EDIT_FILL && prop != OVERLAY_EDIT_STROKE &&
           prop != OVERLAY_EDIT_GRADIENT) || !editor_style(index, &style))
       return false;
    gradient = !style.gradient;
-   if (delta && prop != OVERLAY_EDIT_GRADIENT)
+   if (numeric)
+   {
+      for (i = 0; i < count; i++)
+         if (marked[i] && !overlay_editor_can_adjust(i, prop))
+            return false;
+      target = editor_style_target(&style, prop, delta < 0 ? -1 : 1);
+   }
+   else if (delta && prop != OVERLAY_EDIT_GRADIENT)
       color = editor_step_color(prop == OVERLAY_EDIT_FILL ? style.fill : style.stroke, delta);
 
    for (i = 0; i < count; i++)
@@ -1393,7 +1449,12 @@ bool overlay_editor_selection_color(unsigned index, const bool *marked, unsigned
          continue;
       if (!editor_style(i, &style))
          goto rollback;
-      if (prop == OVERLAY_EDIT_GRADIENT)
+      if (numeric)
+      {
+         if (!editor_apply_style_target(&style, prop, target))
+            continue;
+      }
+      else if (prop == OVERLAY_EDIT_GRADIENT)
       {
          if (style.gradient == gradient)
             continue;
@@ -1539,17 +1600,15 @@ static bool editor_adjust_style(unsigned index, enum overlay_editor_property pro
       style.fill = style.stroke = (colors[((int)i + delta + count) % count] << 8)
             | (style.fill & 255);
    }
-   else if (prop == OVERLAY_EDIT_LED_OPACITY || prop == OVERLAY_EDIT_OPACITY)
+   else if (prop == OVERLAY_EDIT_LED_OPACITY || prop == OVERLAY_EDIT_OPACITY ||
+         prop == OVERLAY_EDIT_RADIUS || prop == OVERLAY_EDIT_STROKE_WIDTH)
    {
-      int level = (int)(((style.fill & 255) * 10 + 127) / 255) + delta;
-      unsigned alpha = (MAX(1, MIN(10, level)) * 255 + 5) / 10;
-      if ((style.fill & 255) == alpha && (style.stroke & 255) == alpha)
+      unsigned target = editor_style_target(&style, prop, delta);
+      if (!editor_apply_style_target(&style, prop, target))
       {
          *at_limit = true;
          return false;
       }
-      style.fill = (style.fill & 0xffffff00u) | alpha;
-      style.stroke = (style.stroke & 0xffffff00u) | alpha;
    }
    else if (prop == OVERLAY_EDIT_SHAPE)
    {
@@ -1560,30 +1619,6 @@ static bool editor_adjust_style(unsigned index, enum overlay_editor_property pro
    }
    else if (prop == OVERLAY_EDIT_GRADIENT)
       style.gradient = !style.gradient;
-   else if (prop == OVERLAY_EDIT_RADIUS)
-   {
-      unsigned old = style.radius;
-      if (delta > 0 ? old == 100 : !old)
-      {
-         *at_limit = true;
-         return false;
-      }
-      style.radius = delta > 0 ? (old / 5 + 1) * 5 : (old - 1) / 5 * 5;
-      /* Keep the original contour reachable from either direction. */
-      if ((old < OVERLAY_V2_DEFAULT_RADIUS && style.radius > OVERLAY_V2_DEFAULT_RADIUS) ||
-          (old > OVERLAY_V2_DEFAULT_RADIUS && style.radius < OVERLAY_V2_DEFAULT_RADIUS))
-         style.radius = OVERLAY_V2_DEFAULT_RADIUS;
-   }
-   else if (prop == OVERLAY_EDIT_STROKE_WIDTH)
-   {
-      int width = (int)style.width + delta;
-      if (width < 0 || (delta > 0 && width > 50))
-      {
-         *at_limit = true;
-         return false;
-      }
-      style.width = (unsigned)width;
-   }
    else
    {
       uint32_t *color = prop == OVERLAY_EDIT_FILL ? &style.fill : &style.stroke;
