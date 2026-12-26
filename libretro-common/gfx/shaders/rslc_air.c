@@ -39,6 +39,14 @@
  * iOS 11), after what Apple's own compiler wrote of RetroArch's shaders.
  * Records are in the form LLVM has read since 3.7, with no abbreviation.
  *
+ * RSLC_EXTENDED adds what an emulator's stages take, in the MSL's
+ * interface again: a block or buffer at the index its binding says, an
+ * array of samplers as one texture and sampler for each at bindings one
+ * after another, a storage image at its texture index, an input attachment
+ * as what the colour attachment has.  What such a stage reads that Metal
+ * 2.0 has no function for is in the AIR of Metal 2.3 (RSLC_AIR_MACOS_11,
+ * RSLC_AIR_IOS_14).
+ *
  * Every variable has a place on the stack, which LLVM takes away again;
  * one for the stage, as GLSL has no recursion.  A call is expanded where
  * it is made: the printer has Metal inline every function as well. */
@@ -116,7 +124,8 @@ struct air_fn
 struct air_global
 {
    uint32_t type;    /* what it holds */
-   uint32_t init;
+   uint32_t init;    /* workgroup memory: undefined, and it is written */
+   uint32_t space;   /* 2 a constant, 3 workgroup memory */
 };
 
 /* An instruction: its operation and operand count, a detail, its result's
@@ -172,11 +181,17 @@ enum air_iop
 #define AIR_A_SAMPLE 3   /* argmemonly convergent nounwind readonly, a texture, a sampler */
 #define AIR_A_QUAD   4   /* convergent nounwind */
 #define AIR_A_TEX    5   /* argmemonly nounwind readonly, a texture */
+#ifdef RSLC_EXTENDED
+#define AIR_A_WRITE  6   /* nounwind */
+#define AIR_A_OWN    6u
+#else
+#define AIR_A_OWN    5u
+#endif
 
 struct air_arg
 {
    uint32_t type;
-   uint32_t ptr;     /* a buffer, texture or sampler */
+   uint32_t ptr;     /* a buffer, texture or sampler: 2 where it is written */
 };
 
 struct air_label
@@ -193,6 +208,8 @@ struct air_var
    uint32_t kind;
    uint32_t ref;     /* the place, the value, the constant; a sampler: its texture's argument */
    uint32_t global;  /* a constant that is indexed: where it lies */
+   uint32_t sel;     /* a sampler that is one of an array, chosen by this: */
+   uint32_t count;   /* one of so many, @ref the first's */
 };
 
 struct air_ctl
@@ -211,8 +228,10 @@ struct air_lv
    uint32_t comp;                /* one component of the vector, chosen by this */
    uint8_t  sw[4];               /* components of the vector, n of them */
    uint8_t  n;
+   uint8_t  space;               /* a block: 1 a buffer's, 2 a constant's */
    bool     block;
    bool     std140;
+   bool     readonly;
 };
 
 /* A vertex attribute, for the container */
@@ -259,6 +278,9 @@ struct air_emit
    uint8_t         *used;
    uint8_t         *active[RSLC_MAX_BLOCKS];
    uint32_t         block_ptr[RSLC_MAX_BLOCKS];
+   uint8_t          block_used[RSLC_MAX_BLOCKS];
+   bool             later;       /* Metal 2.3's */
+   bool             fetches;     /* reads what a colour attachment has */
    struct air_ctl   ctl[AIR_MAX_CTL];
    uint32_t         nctl;
    uint32_t         ret_slot;
@@ -554,7 +576,11 @@ static uint32_t air_tyof(struct air_emit *e, uint32_t ref)
       case AIR_R_CONST:  return AIR_AT(e->consts, struct air_const, i)->type;
       case AIR_R_ARG:    return e->args[i].type;
       case AIR_R_SLOT:   return air_ptr(e, *AIR_AT(e->slots, uint32_t, i), 0);
-      case AIR_R_GLOBAL: return air_ptr(e, AIR_AT(e->globals, struct air_global, i)->type, 2);
+      case AIR_R_GLOBAL:
+      {
+         const struct air_global *g = AIR_AT(e->globals, struct air_global, i);
+         return air_ptr(e, g->type, g->space);
+      }
       default:           break;
    }
    return e->t_i32;
@@ -1127,19 +1153,24 @@ static const char *const air_fn_attrs[] =
 };
 #define AIR_FN_ATTRS (sizeof(air_fn_attrs) / sizeof(air_fn_attrs[0]))
 
-/* Groups 1 to 5 are the functions' own, 6 a texture or a sampler as the
- * first parameter, 7 as the second, and from 8 on the entry point's. */
+/* The first groups are the functions' own, the next a texture or a sampler
+ * as the first parameter, the next as the second, and the rest the entry
+ * point's. */
 static void air_write_attrs(struct air_emit *e)
 {
    /* a count; nounwind 18, readnone 20, readonly 21, convergent 43, argmemonly 45 */
-   static const uint8_t own[5][5] =
+   static const uint8_t own[AIR_A_OWN][5] =
    {
       { 2, 43, 18, 0, 0 }, { 2, 18, 20, 0, 0 }, { 4, 45, 43, 18, 21 }, { 2, 43, 18, 0, 0 },
       { 3, 45, 18, 21, 0 }
+#ifdef RSLC_EXTENDED
+      , { 1, 18, 0, 0, 0 }
+#endif
    };
-   uint32_t outer, i, k, g = 8, r[4 + AIR_MAX_ARGS];
+   const uint32_t par = AIR_A_OWN + 1;
+   uint32_t outer, i, k, g = par + 2, r[4 + AIR_MAX_ARGS];
    uint32_t at = air_enter(e, 10 /* PARAMATTR_GROUP */, &outer);
-   for (i = 0; i < 5; i++)
+   for (i = 0; i < AIR_A_OWN; i++)
    {
       uint32_t n = 2 + 2 * own[i][0];
       if (!i)
@@ -1169,25 +1200,25 @@ static void air_write_attrs(struct air_emit *e)
    {
       if (i >= 2 && !e->args[i - 2].ptr)
          continue;
-      r[0] = i < 2 ? 6 + i : g++;
+      r[0] = i < 2 ? par + i : g++;
       r[1] = i < 2 ? 1 + i : i - 1;
       r[2] = 0;
       r[3] = 11;
       r[4] = 0;
       r[5] = 21;
-      air_rec(e, 3, r, 6);
+      air_rec(e, 3, r, i >= 2 && e->args[i - 2].ptr == 2 ? 4 : 6);
    }
    air_leave(e, at, outer);
    at   = air_enter(e, 9 /* PARAMATTR */, &outer);
    r[0] = 1;
-   for (i = 8, k = 1; i < g; i++)
+   for (i = par + 2, k = 1; i < g; i++)
       r[k++] = i;
    air_rec(e, 2, r, k);
-   for (i = 2; i <= 5; i++)
+   for (i = 2; i <= AIR_A_OWN; i++)
    {
       r[0] = i;
-      r[1] = 6;
-      r[2] = 7;
+      r[1] = par;
+      r[2] = par + 1;
       air_rec(e, 2, r, i == AIR_A_SAMPLE ? 3 : i == AIR_A_TEX ? 2 : 1);
    }
    air_leave(e, at, outer);
@@ -1381,13 +1412,13 @@ static void air_write_code(struct air_emit *e, uint32_t one)
             break;
          case AIR_I_PHI:
             /* signed numbers, but all are of what came before */
-            r[0] = h[2];
+            air_rec_begin(e, 16, 1 + cnt);
+            air_vbr(e, h[2], 6);
             for (k = 0; k + 1 < cnt; k += 2)
             {
-               r[1 + k] = AIR_REL(o[k]) << 1;
-               r[2 + k] = AIR_BB(o[k + 1]);
+               air_vbr(e, AIR_REL(o[k]) << 1, 6);
+               air_vbr(e, AIR_BB(o[k + 1]), 6);
             }
-            air_rec(e, 16, r, 1 + cnt);
             break;
          case AIR_I_BR:
             r[0] = AIR_BB(o[0]);
@@ -1455,9 +1486,10 @@ static void air_write_module(struct air_emit *e, const char *triple)
    for (i = 0; i < n && e->ok; i++)
    {
       const struct air_global *g = AIR_AT(e->globals, struct air_global, i);
-      /* constant, address space 2 with the type given, internal, to 16 bytes */
+      /* its address space with the type given, constant or not, internal, to
+       * 16 bytes */
       r[0] = g->type;
-      r[1] = (2u << 2) | 3u;
+      r[1] = (g->space << 2) | 2u | (g->space == 2);
       r[2] = air_num(e, g->init) + 1;
       r[3] = 3;
       r[4] = 5;
@@ -1610,6 +1642,18 @@ static struct air_var *air_var(struct air_emit *e, const struct rslc_var *v)
          a->ref  = air_slot(e, air_rtype(e, v->type, true));
          a->kind = AIR_V_SLOT;
       }
+#ifdef RSLC_EXTENDED
+      else if (v->storage == RSLC_ST_SHARED)
+      {
+         struct air_global g;
+         g.type  = air_rtype(e, v->type, true);
+         g.init  = air_undef(e, g.type);
+         g.space = 3;
+         air_put(e, &e->globals, &g, sizeof(g));
+         a->ref  = AIR_COUNT(e->globals, struct air_global) | AIR_R_GLOBAL;
+         a->kind = AIR_V_SLOT;
+      }
+#endif
       else
          air_fail(e, "air: no form of this variable: ", v->name ? v->name->str : NULL, v->line);
    }
@@ -1673,6 +1717,12 @@ static void air_lv_var(struct air_emit *e, const struct rslc_var *v, struct air_
    {
       const struct rslc_blockdecl *b = &pr->blocks[v->block];
       lv->block  = true;
+      lv->space  = 2;
+#ifdef RSLC_EXTENDED
+      if (b->buffer)
+         lv->space = 1;
+      lv->readonly = b->readonly;
+#endif
       lv->std140 = b->std140;
       lv->ptr    = e->block_ptr[v->block];
       lv->t      = b->type;
@@ -1694,6 +1744,7 @@ static void air_lv_var(struct air_emit *e, const struct rslc_var *v, struct air_
          struct air_global g;
          g.type = air_rtype(e, v->type, true);
          g.init = air_membool(v->type) ? air_cnode(e, v->init, true) : a->ref;
+         g.space = 2;
          air_put(e, &e->globals, &g, sizeof(g));
          a->global = AIR_COUNT(e->globals, struct air_global) | AIR_R_GLOBAL;
       }
@@ -1743,7 +1794,8 @@ static void air_lvalue(struct air_emit *e, uint32_t node, struct air_lv *lv)
                lv->comp = i;
             return;
          }
-         if (known && cv.v[0] >= air_parts(bt))
+         if (known && cv.v[0] >= air_parts(bt)
+               && !(lv->block && bt->kind == RSLC_TY_ARRAY && !bt->array_len))
          {
             air_fail(e, "air: an index past the end", NULL, n->line);
             return;
@@ -1801,24 +1853,37 @@ static void air_lvalue(struct air_emit *e, uint32_t node, struct air_lv *lv)
    }
 }
 
+/* The address of what lies @off bytes on, as a pointer to @ty */
+static uint32_t air_block_at(struct air_emit *e, const struct air_lv *lv, uint32_t off, uint32_t ty)
+{
+   uint32_t o[2];
+   o[0] = lv->ptr;
+   o[1] = air_ci(e, off);
+   if (lv->dyn)
+      o[1] = off ? air_bin(e, AIR_ADD, lv->dyn, o[1]) : lv->dyn;
+   return air_cast(e, AIR_BITCAST, air_inst(e, AIR_I_GEP, e->t_i8, air_ptr(e, e->t_i8, lv->space),
+            o, 2), air_ptr(e, ty, lv->space));
+}
+
+/* What that address is a multiple of */
+static uint32_t air_block_align(const struct air_lv *lv, uint32_t off)
+{
+   uint32_t align = lv->dyn && !lv->std140 ? 4 : 16;
+   while (off & (align - 1))
+      align >>= 1;
+   return align;
+}
+
 /* A value of @t from a block's bytes, a matrix, an array or a struct a
  * part at a time */
 static uint32_t air_load_block(struct air_emit *e, const struct air_lv *lv,
       const struct rslc_type *t, uint32_t off)
 {
-   uint32_t o[2], p, r, i, al, sz, st, ty;
+   uint32_t r, i, al, sz, st, ty;
    if (air_flat(t))
    {
-      uint32_t align = lv->dyn && !lv->std140 ? 4 : 16;
-      while (off & (align - 1))
-         align >>= 1;
-      o[0] = lv->ptr;
-      o[1] = air_ci(e, off);
-      if (lv->dyn)
-         o[1] = off ? air_bin(e, AIR_ADD, lv->dyn, o[1]) : lv->dyn;
-      p  = air_inst(e, AIR_I_GEP, e->t_i8, e->t_bytes, o, 2);
       ty = air_vec(e, t->base == RSLC_BASE_FLOAT ? e->t_float : e->t_i32, t->rows);
-      r  = air_load(e, air_cast(e, AIR_BITCAST, p, air_ptr(e, ty, 2)), align);
+      r  = air_load(e, air_block_at(e, lv, off, ty), air_block_align(lv, off));
       if (t->base == RSLC_BASE_BOOL)
          r = air_cmp(e, AIR_INE, r, air_null(e, ty));
       return r;
@@ -1851,7 +1916,36 @@ static void air_write(struct air_emit *e, const struct air_lv *lv, uint32_t v)
    uint32_t whole, i;
    if (!e->ok)
       return;
-   if (lv->block || (lv->ptr & AIR_R_KIND) == AIR_R_GLOBAL)
+#ifdef RSLC_EXTENDED
+   if (lv->block && lv->space == 1 && !lv->readonly && air_flat(lv->t))
+   {
+      /* only the components named: others may be another's to write */
+      uint32_t base = lv->t->base == RSLC_BASE_FLOAT ? e->t_float : e->t_i32;
+      uint32_t n    = lv->n;
+      struct air_lv at = *lv;
+      if (lv->t->base == RSLC_BASE_BOOL)
+      {
+         uint32_t t = air_vec(e, e->t_i32, air_width(e, air_tyof(e, v)));
+         v = air_select(e, v, air_csplat(e, air_ci(e, 1), t), air_null(e, t));
+      }
+      if (lv->comp)
+      {
+         uint32_t step = air_bin(e, AIR_MUL, lv->comp, air_ci(e, 4));
+         at.dyn    = lv->dyn ? air_bin(e, AIR_ADD, lv->dyn, step) : step;
+         at.std140 = false;
+         air_store(e, air_block_at(e, &at, lv->off, base), v, 4);
+      }
+      else if (n)
+         for (i = 0; i < n; i++)
+            air_store(e, air_block_at(e, lv, lv->off + 4u * lv->sw[i], base),
+                  n == 1 ? v : air_elemi(e, v, i), 4);
+      else
+         air_store(e, air_block_at(e, lv, lv->off, air_tyof(e, v)), v,
+               air_block_align(lv, lv->off));
+      return;
+   }
+#endif
+   if (lv->block || air_ty(e, air_tyof(e, lv->ptr))->a == 2)
    {
       air_fail(e, "air: a write to what is only read", NULL, 0);
       return;
@@ -2301,51 +2395,149 @@ static uint32_t air_det_inverse(struct air_emit *e, const struct rslc_type *t, u
    return air_columns(e, t, cols);
 }
 
-/* The texture's argument; the sampler's is the next */
-static uint32_t air_texture(struct air_emit *e, uint32_t node)
+/* The texture's argument, the sampler's being the next.  Of an array and an
+ * index that is not known, @many is what it is, and the first's is given. */
+static uint32_t air_texture(struct air_emit *e, uint32_t node, struct air_var *many)
 {
    const struct rslc_node *n = rslc_node_at(e->c, node);
+#ifdef RSLC_EXTENDED
+   if (many)
+      many->sel = many->count = 0;
+   if (n->op == RSLC_OP_INDEX)
+   {
+      /* one of an array: a texture and a sampler each */
+      const struct rslc_node *an = rslc_node_at(e->c, n->a);
+      struct rslc_cval cv;
+      if (an->op != RSLC_OP_VAR || e->vars[an->a].kind != AIR_V_SAMPLER)
+         return air_fail(e, "air: no form of this sampler", NULL, n->line);
+      if (!rslc_const_eval(e->c, n->b, &cv))
+      {
+         if (!many)
+            return air_fail(e, "air: an image chosen as the stage runs", NULL, n->line);
+         many->sel   = air_rvalue(e, n->b);
+         many->count = an->type->array_len;
+         return e->vars[an->a].ref;
+      }
+      if (cv.v[0] >= an->type->array_len)
+         return air_fail(e, "air: an index past the end", NULL, n->line);
+      return e->vars[an->a].ref + 2 * cv.v[0];
+   }
+   if (many && n->op == RSLC_OP_VAR && e->vars[n->a].sel)
+      *many = e->vars[n->a];
+#else
+   (void)many;
+#endif
    if (n->op == RSLC_OP_VAR && e->vars[n->a].kind == AIR_V_SAMPLER)
       return e->vars[n->a].ref;
    return air_fail(e, "air: no form of this sampler", NULL, n->line);
 }
 
-static uint32_t air_texture_op(struct air_emit *e, const struct rslc_node *n, const uint32_t *arg,
-      uint32_t nargs)
+/* What the functions of a sampler's or an image's kind of texture are
+ * called by; NULL for one there is no form of */
+static const char *air_tex_kind(const struct rslc_type *t)
 {
+   switch (t->kind)
+   {
+      case RSLC_TY_SAMPLER2D:        return "texture_2d";
+#ifdef RSLC_EXTENDED
+      case RSLC_TY_IMAGE2D:          return "texture_2d";
+      case RSLC_TY_IMAGE2DARRAY:
+      case RSLC_TY_SAMPLER2DARRAY:   return "texture_2d_array";
+      case RSLC_TY_SAMPLER2DMSARRAY: return "texture_2d_ms_array";
+      case RSLC_TY_SAMPLERBUFFER:    return "texture_buffer_1d";
+#endif
+      default:                       return NULL;
+   }
+}
+
+/* "air." @what "_" the kind @after */
+static const char *air_tex_name(struct air_emit *e, const char *what, const char *kind,
+      const char *after)
+{
+   char   buf[64];
+   size_t a = strlen(what), b = strlen(kind), c = strlen(after);
+   if (a + b + c + 5 > sizeof(buf))
+      return "";
+   memcpy(buf, "air.", 4);
+   memcpy(buf + 4, what, a);
+   buf[4 + a] = '_';
+   memcpy(buf + 5 + a, kind, b);
+   memcpy(buf + 5 + a + b, after, c);
+   return air_str(e, buf, 5 + a + b + c);
+}
+
+/* A texture's width, height and, of an array, layers, as many as @n; @level
+ * where it has levels, or 0 */
+static uint32_t air_tex_size(struct air_emit *e, uint32_t tex, const char *kind, uint32_t level,
+      uint32_t n)
+{
+   static const char *const what[3] = { "get_width", "get_height", "get_array_size" };
+   uint32_t o[2], size[3], i;
+   o[0] = tex;
+   o[1] = level;
+   for (i = 0; i < n; i++)
+      size[i] = air_callfn(e, air_tex_name(e, what[i], kind, ""), e->t_i32, o,
+            level && i < 2 ? 2 : 1, AIR_A_TEX);
+   return air_build(e, size, n);
+}
+
+/* A texture function of the texture whose argument is @tex */
+static uint32_t air_texture_of(struct air_emit *e, const struct rslc_node *n, uint32_t tex,
+      const uint32_t *arg, uint32_t nargs)
+{
+   static const uint8_t xy[2] = { 0, 1 };
    uint32_t bfn = n->a;
-   uint32_t tex = air_texture(e, rslc_list_item(e->c, n->b, 0));
    const struct rslc_type *st = rslc_node_at(e->c, rslc_list_item(e->c, n->b, 0))->type;
-   const char *sfx = st->base == RSLC_BASE_INT ? ".s" : st->base == RSLC_BASE_UINT ? ".u" : "";
+   const char *sfx  = st->base == RSLC_BASE_INT ? ".s" : st->base == RSLC_BASE_UINT ? ".u" : "";
+   const char *kind = air_tex_kind(st);
    uint32_t  rt    = air_vec(e, air_base(e, (enum rslc_base)st->base), 4);
    uint32_t  i2    = air_vec(e, e->t_i32, 2);
-   uint32_t  o[9], k = 0, off = 0, lod = 0, uv = arg[1];
+   uint32_t  o[10], k = 0, off = 0, lod = 0, uv = arg[1], layer = 0;
    bool      level = e->c->stage != RSLC_STAGE_FRAGMENT;   /* there is no implicit one */
+   bool      array = false, plain = true;                  /* plain: it has levels */
 
+#ifdef RSLC_EXTENDED
+   array = st->kind == RSLC_TY_SAMPLER2DARRAY || st->kind == RSLC_TY_SAMPLER2DMSARRAY;
+   plain = st->kind == RSLC_TY_SAMPLER2D || st->kind == RSLC_TY_SAMPLER2DARRAY;
+#endif
    if (!e->ok)
       return 0;
-   if (st->kind != RSLC_TY_SAMPLER2D)
+   if (!kind)
       return air_fail(e, "air: no form of this sampler", NULL, n->line);
    o[k++] = tex;
+   if (bfn == RSLC_BFN_TEXTURESIZE)
+   {
+#ifdef RSLC_EXTENDED
+      if (st->kind == RSLC_TY_SAMPLERBUFFER)
+         return air_tex_size(e, tex, kind, 0, 1);
+#endif
+      return air_tex_size(e, tex, kind, plain ? arg[1] : 0, array ? 3 : 2);
+   }
+   if (array)
+   {
+      /* the layer goes apart, rounded as GLSL has it */
+      layer = air_elemi(e, uv, 2);
+      uv    = air_shuffle(e, uv, xy, 2);
+      if (bfn != RSLC_BFN_TEXELFETCH && bfn != RSLC_BFN_TEXELFETCHOFFSET)
+         layer = air_convert(e, ".u", e->t_i32, ".f", air_call(e, "air.fast_rint", layer, 0, 0));
+   }
+   if (!plain && bfn != RSLC_BFN_TEXELFETCH)
+      return air_fail(e, "air: no form of this builtin: ", rslc_bfn_name(bfn), n->line);
    switch (bfn)
    {
-      case RSLC_BFN_TEXTURESIZE:
-      {
-         uint32_t wh[2];
-         o[1]  = arg[1];
-         wh[0] = air_callfn(e, air_strz(e, "air.get_width_texture_2d"), e->t_i32, o, 2, AIR_A_TEX);
-         wh[1] = air_callfn(e, air_strz(e, "air.get_height_texture_2d"), e->t_i32, o, 2, AIR_A_TEX);
-         return air_build(e, wh, 2);
-      }
       case RSLC_BFN_TEXTUREQUERYLEVELS:
-         return air_callfn(e, air_strz(e, "air.get_num_mip_levels_texture_2d"), e->t_i32, o, 1,
+         return air_callfn(e, air_tex_name(e, "get_num_mip_levels", kind, ""), e->t_i32, o, 1,
                AIR_A_TEX);
       case RSLC_BFN_TEXELFETCH:
       case RSLC_BFN_TEXELFETCHOFFSET:
          o[k++] = nargs == 4 ? air_bin(e, AIR_ADD, uv, arg[3]) : uv;
-         o[k++] = arg[2];
-         o[k++] = air_ci(e, 0);
-         return air_callfn(e, air_name(e, "air.read_texture_2d", sfx, rt), rt, o, k, AIR_A_TEX);
+         if (array)
+            o[k++] = layer;
+         if (nargs > 2)
+            o[k++] = arg[2];   /* a level, or a sample */
+         o[k++] = air_ci(e, plain ? 0 : 1);
+         return air_callfn(e, air_name(e, air_tex_name(e, "read", kind, ""), sfx, rt), rt, o, k,
+               AIR_A_TEX);
       case RSLC_BFN_TEXTURE:
          if (nargs == 3)
             lod = arg[2];
@@ -2364,7 +2556,6 @@ static uint32_t air_texture_op(struct air_emit *e, const struct rslc_node *n, co
          break;
       case RSLC_BFN_TEXTUREPROJ:
       {
-         static const uint8_t xy[2] = { 0, 1 };
          uint32_t q;
          if (nargs == 3)
             lod = arg[2];
@@ -2376,13 +2567,15 @@ static uint32_t air_texture_op(struct air_emit *e, const struct rslc_node *n, co
       case RSLC_BFN_TEXTUREGRADOFFSET:
          o[k++] = tex + 1;
          o[k++] = uv;
+         if (array)
+            o[k++] = layer;
          o[k++] = arg[2];
          o[k++] = arg[3];
          o[k++] = air_cb(e, true);
          o[k++] = nargs == 5 ? arg[4] : air_null(e, i2);
          o[k++] = air_ci(e, 0);
-         return air_callfn(e, air_name(e, "air.sample_texture_2d_grad", sfx, rt), rt, o, k,
-               AIR_A_SAMPLE);
+         return air_callfn(e, air_name(e, air_tex_name(e, "sample", kind, "_grad"), sfx, rt), rt,
+               o, k, AIR_A_SAMPLE);
       case RSLC_BFN_TEXTUREGATHER:
       case RSLC_BFN_TEXTUREGATHEROFFSET:
       {
@@ -2391,11 +2584,13 @@ static uint32_t air_texture_op(struct air_emit *e, const struct rslc_node *n, co
             return air_fail(e, "air: textureGather component must be constant", NULL, n->line);
          o[k++] = tex + 1;
          o[k++] = uv;
+         if (array)
+            o[k++] = layer;
          o[k++] = air_cb(e, true);
          o[k++] = base == 3 ? arg[2] : air_null(e, i2);
          o[k++] = nargs > base ? arg[base] : air_ci(e, 0);
          o[k++] = air_ci(e, 0);
-         return air_callfn(e, air_name(e, "air.gather_texture_2d", sfx, rt), rt, o, k,
+         return air_callfn(e, air_name(e, air_tex_name(e, "gather", kind, ""), sfx, rt), rt, o, k,
                AIR_A_SAMPLE);
       }
       default:
@@ -2406,13 +2601,184 @@ static uint32_t air_texture_op(struct air_emit *e, const struct rslc_node *n, co
       lod = 0;
    o[k++] = tex + 1;
    o[k++] = uv;
+   if (array)
+      o[k++] = layer;
    o[k++] = air_cb(e, true);
    o[k++] = off ? off : air_null(e, i2);
    o[k++] = air_cb(e, level);
    o[k++] = lod ? lod : air_cf(e, 0.0f);
    o[k++] = air_ci(e, 0);
-   return air_callfn(e, air_name(e, "air.sample_texture_2d", sfx, rt), rt, o, k, AIR_A_SAMPLE);
+   return air_callfn(e, air_name(e, air_tex_name(e, "sample", kind, ""), sfx, rt), rt, o, k,
+         AIR_A_SAMPLE);
 }
+
+static uint32_t air_texture_op(struct air_emit *e, const struct rslc_node *n, const uint32_t *arg,
+      uint32_t nargs)
+{
+   struct air_var many;
+   uint32_t tex = air_texture(e, rslc_list_item(e->c, n->b, 0), &many);
+#ifdef RSLC_EXTENDED
+   if (e->ok && many.sel)
+   {
+      /* one of an array chosen as the stage runs: a branch to each, the
+       * last also for an index past the end */
+      uint32_t cnt = many.count, end = air_label(e), i, sel = many.sel;
+      uint32_t *ops, *phi;
+      struct rslc_mark mark;
+      rslc_scratch_mark(e->c, &mark);
+      ops = (uint32_t*)rslc_scratch_alloc(e->c, 4 * cnt * sizeof(*ops));
+      if (!ops)
+      {
+         e->ok = false;
+         return 0;
+      }
+      phi = ops + 2 * cnt;
+      for (i = 0; i < cnt; i++)
+      {
+         /* the value, then the label; the last is where any other goes */
+         uint32_t at = i + 1 < cnt ? 2 + 2 * i : 0;
+         ops[at]     = i + 1 < cnt ? air_ci(e, i) : sel;
+         ops[at + 1] = air_label(e);
+      }
+      for (i = 0; i < cnt && e->ok; i++)
+         AIR_AT(e->labels, struct air_label, ops[2 * i + 1] - 1)->refs++;
+      air_inst(e, AIR_I_SWITCH, 0, e->t_void, ops, 2 * cnt);
+      e->cur = 0;
+      for (i = 0; i < cnt && e->ok; i++)
+      {
+         air_place(e, ops[i + 1 < cnt ? 3 + 2 * i : 1]);
+         phi[2 * i]     = air_texture_of(e, n, tex + 2 * i, arg, nargs);
+         phi[2 * i + 1] = e->cur;
+         air_br(e, end);
+      }
+      air_place(e, end);
+      if (e->ok)
+         sel = air_inst(e, AIR_I_PHI, 0, air_tyof(e, phi[0]), phi, 2 * cnt);
+      rslc_scratch_release(e->c, &mark);
+      return sel;
+   }
+#endif
+   return e->ok ? air_texture_of(e, n, tex, arg, nargs) : 0;
+}
+
+#ifdef RSLC_EXTENDED
+/* imageLoad, imageStore and imageSize */
+static uint32_t air_image_op(struct air_emit *e, const struct rslc_node *n, const uint32_t *arg)
+{
+   static const uint8_t xy[2] = { 0, 1 };
+   uint32_t node = rslc_list_item(e->c, n->b, 0);
+   const struct rslc_type *t = rslc_node_at(e->c, node)->type;
+   const char *sfx  = t->base == RSLC_BASE_INT ? ".s" : t->base == RSLC_BASE_UINT ? ".u" : "";
+   const char *kind = air_tex_kind(t);
+   bool     array = t->kind == RSLC_TY_IMAGE2DARRAY;
+   uint32_t rt    = air_vec(e, air_base(e, (enum rslc_base)t->base), 4);
+   uint32_t tex   = air_texture(e, node, NULL);
+   uint32_t how   = t->rows == RSLC_IMG_WRITEONLY ? 2 : t->rows == RSLC_IMG_READONLY ? 1 : 3;
+   uint32_t o[6], k = 0;
+   if (!e->ok)
+      return 0;
+   if (!kind)
+      return air_fail(e, "air: no form of this image", NULL, n->line);
+   if (n->a == RSLC_BFN_IMAGESIZE)
+      return air_tex_size(e, tex, kind, air_ci(e, 0), array ? 3 : 2);
+   o[k++] = tex;
+   o[k++] = array ? air_shuffle(e, arg[1], xy, 2) : arg[1];
+   if (array)
+      o[k++] = air_elemi(e, arg[1], 2);
+   if (n->a == RSLC_BFN_IMAGESTORE)
+      o[k++] = arg[2];
+   o[k++] = air_ci(e, 0);
+   o[k++] = air_ci(e, how);
+   if (n->a == RSLC_BFN_IMAGESTORE)
+      return air_callfn(e, air_name(e, air_tex_name(e, "write", kind, ""), sfx, rt), e->t_void, o,
+            k, AIR_A_WRITE);
+   return air_callfn(e, air_name(e, air_tex_name(e, "read", kind, ""), sfx, rt), rt, o, k,
+         AIR_A_TEX);
+}
+
+/* An atomic function of a storage buffer's member, what was there before */
+static uint32_t air_atomic(struct air_emit *e, const struct rslc_node *n, uint32_t v)
+{
+   static const struct { uint16_t bfn; const char *is, *iu; } ops[] =
+   {
+      { RSLC_BFN_ATOMICADD, "add.s.i32", "add.u.i32" }, { RSLC_BFN_ATOMICMIN, "min.s.i32", "min.u.i32" },
+      { RSLC_BFN_ATOMICMAX, "max.s.i32", "max.u.i32" }, { RSLC_BFN_ATOMICAND, "and.s.i32", "and.u.i32" },
+      { RSLC_BFN_ATOMICOR, "or.s.i32", "or.u.i32" },    { RSLC_BFN_ATOMICXOR, "xor.s.i32", "xor.u.i32" },
+      { RSLC_BFN_ATOMICEXCHANGE, "xchg.i32", "xchg.i32" }
+   };
+   struct air_lv lv;
+   char     name[40];
+   uint32_t o[5], i;
+   air_lvalue(e, rslc_list_item(e->c, n->b, 0), &lv);
+   if (!e->ok)
+      return 0;
+   for (i = 0; i < sizeof(ops) / sizeof(ops[0]) && ops[i].bfn != n->a; i++) ;
+   if (i == sizeof(ops) / sizeof(ops[0]) || !lv.block || lv.space != 1 || lv.readonly || !air_flat(lv.t))
+      return air_fail(e, "air: no form of this builtin: ", rslc_bfn_name(n->a), n->line);
+   if (lv.comp)
+   {
+      uint32_t step = air_bin(e, AIR_MUL, lv.comp, air_ci(e, 4));
+      lv.dyn = lv.dyn ? air_bin(e, AIR_ADD, lv.dyn, step) : step;
+   }
+   else if (lv.n)
+      lv.off += 4u * lv.sw[0];
+   strcpy(name, "air.atomic.global.");
+   strcat(name, n->type->base == RSLC_BASE_INT ? ops[i].is : ops[i].iu);
+   o[0] = air_block_at(e, &lv, lv.off, e->t_i32);
+   o[1] = v;
+   o[2] = air_ci(e, 0);   /* relaxed */
+   o[3] = air_ci(e, 2);   /* among all of the device's threads */
+   o[4] = air_cb(e, true);
+   return air_callfn(e, air_strz(e, name), e->t_i32, o, 5, AIR_A_WRITE);
+}
+
+/* The functions that have no argument, or take none by its value */
+static uint32_t air_extended(struct air_emit *e, const struct rslc_node *n, const uint32_t *a)
+{
+   switch (n->a)
+   {
+      case RSLC_BFN_IMAGELOAD:
+      case RSLC_BFN_IMAGESTORE:
+      case RSLC_BFN_IMAGESIZE:
+         return air_image_op(e, n, a);
+      case RSLC_BFN_SUBPASSLOAD:
+      {
+         const struct rslc_node *an = rslc_node_at(e->c, rslc_list_item(e->c, n->b, 0));
+         if (an->op == RSLC_OP_VAR && e->vars[an->a].kind == AIR_V_VALUE)
+            return e->vars[an->a].ref;
+         break;
+      }
+      case RSLC_BFN_BARRIER:
+      case RSLC_BFN_MEMORYBARRIERSHARED:
+      case RSLC_BFN_GROUPMEMORYBARRIER:
+      case RSLC_BFN_MEMORYBARRIER:
+      case RSLC_BFN_MEMORYBARRIERBUFFER:
+      case RSLC_BFN_MEMORYBARRIERIMAGE:
+      {
+         /* as threadgroup_barrier(): 1 buffers, 2 workgroup memory, 4 textures */
+         uint32_t o[2];
+         o[0] = air_ci(e, n->a == RSLC_BFN_MEMORYBARRIER ? 7 : n->a == RSLC_BFN_MEMORYBARRIERBUFFER
+               ? 1 : n->a == RSLC_BFN_MEMORYBARRIERIMAGE ? 4 : 2);
+         o[1] = air_ci(e, 1);
+         return air_callfn(e, air_strz(e, "air.wg.barrier"), e->t_void, o, 2, AIR_A_QUAD);
+      }
+      case RSLC_BFN_SUBGROUPELECT:
+         return air_callfn(e, air_strz(e, "air.simd_is_first"), e->t_i1, a, 0, AIR_A_QUAD);
+      case RSLC_BFN_SUBGROUPMIN:
+      case RSLC_BFN_SUBGROUPMAX:
+      {
+         uint32_t t = air_tyof(e, a[0]);
+         const char *of = n->type->base == RSLC_BASE_INT ? ".s" : n->type->base == RSLC_BASE_UINT
+            ? ".u" : "";
+         return air_callfn(e, air_name(e, n->a == RSLC_BFN_SUBGROUPMIN ? "air.simd_min"
+                  : "air.simd_max", of, t), t, a, 1, AIR_A_QUAD);
+      }
+      default:
+         return air_atomic(e, n, a[1]);
+   }
+   return air_fail(e, "air: no form of this builtin: ", rslc_bfn_name(n->a), n->line);
+}
+#endif
 
 /* @n parts of a word, bytes or shorts, that hold -1 or 0 to 1 */
 static float air_pack_scale(uint32_t n, bool sgn)
@@ -2473,10 +2839,69 @@ static const struct
    { RSLC_BFN_BITFIELDREVERSE, "air.reverse_bits" }
 };
 
+/* @bits ones: known when they are, for a count from 0 to 32 */
+static uint32_t air_ones(struct air_emit *e, uint32_t bits, const struct rslc_cval *cv)
+{
+   uint32_t x;
+   if (cv)
+      return air_ci(e, cv->v[0] >= 32 ? 0xFFFFFFFFu : (1u << cv->v[0]) - 1);
+   x = air_bin(e, AIR_SUB, air_bin(e, AIR_SHL, air_ci(e, 1), bits), air_ci(e, 1));
+   return air_select(e, air_cmp(e, AIR_UGE, bits, air_ci(e, 32)), air_ci(e, 0xFFFFFFFFu), x);
+}
+
+/* bitfieldExtract and bitfieldInsert, by shifts, which the driver's
+ * compiler has one instruction for */
+static uint32_t air_bitfield(struct air_emit *e, const struct rslc_node *n, const uint32_t *a,
+      bool sgn)
+{
+   struct rslc_cval off, cnt;
+   bool     insert = n->a == RSLC_BFN_BITFIELDINSERT;
+   uint32_t at = insert ? 2 : 1, t = air_tyof(e, a[0]), x, y;
+   bool     k0 = rslc_const_eval(e->c, rslc_list_item(e->c, n->b, at), &off);
+   bool     k1 = rslc_const_eval(e->c, rslc_list_item(e->c, n->b, at + 1), &cnt);
+   if (insert)
+   {
+      uint32_t s = air_splat(e, a[2], air_width(e, t));
+      if (k0 && off.v[0] >= 32)
+         return a[0];
+      x = air_splat(e, air_ones(e, a[3], k1 ? &cnt : NULL), air_width(e, t));
+      y = air_bin(e, AIR_SHL, air_bin(e, AIR_AND, a[1], x), s);
+      x = air_bin(e, AIR_XOR, air_bin(e, AIR_SHL, x, s), air_csplat(e, air_ci(e, 0xFFFFFFFFu), t));
+      return air_bin(e, AIR_OR, air_bin(e, AIR_AND, a[0], x), y);
+   }
+   if (k0 && k1)
+   {
+      uint32_t o = off.v[0], c = cnt.v[0];
+      if (!c)
+         return air_null(e, t);
+      if (o < 32 && c <= 32 - o)
+      {
+         x = a[0];
+         if (!sgn)
+         {
+            if (o)
+               x = air_bin(e, AIR_LSHR, x, air_csplat(e, air_ci(e, o), t));
+            return o + c == 32 ? x : air_bin(e, AIR_AND, x,
+                  air_csplat(e, air_ci(e, (1u << c) - 1), t));
+         }
+         if (o + c < 32)
+            x = air_bin(e, AIR_SHL, x, air_csplat(e, air_ci(e, 32 - o - c), t));
+         return c == 32 ? x : air_bin(e, AIR_ASHR, x, air_csplat(e, air_ci(e, 32 - c), t));
+      }
+      return air_undef(e, t);   /* GLSL leaves it undefined */
+   }
+   /* up against the top, and down again; of no bits, nothing */
+   y = air_bin(e, AIR_SUB, air_ci(e, 32), a[2]);
+   x = air_splat(e, air_bin(e, AIR_SUB, y, a[1]), air_width(e, t));
+   y = air_splat(e, y, air_width(e, t));
+   x = air_bin(e, sgn ? AIR_ASHR : AIR_LSHR, air_bin(e, AIR_SHL, a[0], x), y);
+   return air_select(e, air_cmp(e, AIR_IEQ, a[2], air_ci(e, 0)), air_null(e, t), x);
+}
+
 static uint32_t air_builtin(struct air_emit *e, const struct rslc_node *n)
 {
    uint32_t bfn   = n->a;
-   uint32_t nargs = rslc_list_len(e->c, n->b);
+   uint32_t nargs = n->b ? rslc_list_len(e->c, n->b) : 0;
    uint32_t a[6], i, x, y;
    const struct rslc_type *at[6];
    const struct rslc_type *t0;
@@ -2484,12 +2909,22 @@ static uint32_t air_builtin(struct air_emit *e, const struct rslc_node *n)
    bool f, s;
 
    memset(a, 0, sizeof(a));
+#ifdef RSLC_EXTENDED
+   if (bfn == RSLC_BFN_SUBGROUPELECT || (bfn >= RSLC_BFN_BARRIER && bfn <= RSLC_BFN_GROUPMEMORYBARRIER))
+      return air_extended(e, n, a);
+#endif
    if (nargs > 6 || !nargs)
       return air_fail(e, "air: no form of this builtin: ", rslc_bfn_name(bfn), n->line);
    for (i = 0; i < nargs; i++)
    {
       uint32_t an = rslc_list_item(e->c, n->b, i);
       at[i] = rslc_node_at(e->c, an)->type;
+#ifdef RSLC_EXTENDED
+      /* an atomic function takes its first by where it is */
+      if (RSLC_TY_IS_IMAGE(at[i]->kind) || at[i]->kind == RSLC_TY_SUBPASSINPUT
+            || (!i && bfn >= RSLC_BFN_ATOMICADD && bfn <= RSLC_BFN_ATOMICCOMPSWAP))
+         continue;
+#endif
       /* modf's second is written, not read */
       if (!RSLC_TY_IS_SAMPLER(at[i]->kind) && !(bfn == RSLC_BFN_MODF && i))
          a[i] = air_rvalue(e, an);
@@ -2502,6 +2937,12 @@ static uint32_t air_builtin(struct air_emit *e, const struct rslc_node *n)
    s    = base == RSLC_BASE_INT;
    if (bfn >= RSLC_BFN_TEXTURESIZE && bfn <= RSLC_BFN_TEXTUREGATHEROFFSET)
       return air_texture_op(e, n, a, nargs);
+#ifdef RSLC_EXTENDED
+   if (     (bfn >= RSLC_BFN_ATOMICADD && bfn <= RSLC_BFN_ATOMICCOMPSWAP)
+         || (bfn >= RSLC_BFN_IMAGESTORE && bfn <= RSLC_BFN_SUBPASSLOAD)
+         || bfn == RSLC_BFN_SUBGROUPMIN || bfn == RSLC_BFN_SUBGROUPMAX)
+      return air_extended(e, n, a);
+#endif
 
    /* a scalar among vectors is in every component */
    switch (bfn)
@@ -2597,6 +3038,9 @@ static uint32_t air_builtin(struct air_emit *e, const struct rslc_node *n)
             y = air_bin(e, AIR_SUB, air_csplat(e, air_ci(e, 31), t), y);
          return air_select(e, air_cmp(e, AIR_IEQ, x, air_null(e, t)), none, y);
       }
+      case RSLC_BFN_BITFIELDEXTRACT:
+      case RSLC_BFN_BITFIELDINSERT:
+         return air_bitfield(e, n, a, s);
       case RSLC_BFN_FMA:
          return air_call(e, "air.fma", a[0], a[1], a[2]);
       case RSLC_BFN_ISNAN:
@@ -2735,15 +3179,17 @@ static uint32_t air_inline(struct air_emit *e, const struct rslc_node *n)
    uint32_t slot    = e->ret_slot, label = e->ret_label;
    struct rslc_mark mark;
    struct air_lv   *lv;
+   struct air_var  *many;
    uint32_t        *v;
    uint32_t i, r = 0;
 
    if (e->depth >= AIR_MAX_DEPTH || !f->body)
       return air_fail(e, "air: calls too deep", NULL, n->line);
    rslc_scratch_mark(e->c, &mark);
-   lv = (struct air_lv*)rslc_scratch_alloc(e->c, (nargs + 1) * sizeof(*lv));
-   v  = (uint32_t*)rslc_scratch_alloc(e->c, (nargs + 1) * sizeof(*v));
-   if (!lv || !v)
+   lv   = (struct air_lv*)rslc_scratch_alloc(e->c, (nargs + 1) * sizeof(*lv));
+   many = (struct air_var*)rslc_scratch_alloc(e->c, (nargs + 1) * sizeof(*many));
+   v    = (uint32_t*)rslc_scratch_alloc(e->c, (nargs + 1) * sizeof(*v));
+   if (!lv || !many || !v)
    {
       e->ok = false;
       return 0;
@@ -2754,7 +3200,7 @@ static uint32_t air_inline(struct air_emit *e, const struct rslc_node *n)
       uint32_t an = rslc_list_item(e->c, n->b, i);
       v[i] = 0;
       if (RSLC_TY_IS_SAMPLER(pv->type->kind))
-         v[i] = air_texture(e, an);
+         v[i] = air_texture(e, an, &many[i]);
       else if (pv->dir == RSLC_DIR_IN)
          v[i] = air_rvalue(e, an);
       else
@@ -2771,8 +3217,10 @@ static uint32_t air_inline(struct air_emit *e, const struct rslc_node *n)
       const struct rslc_var *pv = f->params[i];
       if (RSLC_TY_IS_SAMPLER(pv->type->kind))
       {
-         e->vars[pv->id].kind = AIR_V_SAMPLER;
-         e->vars[pv->id].ref  = v[i];
+         e->vars[pv->id].kind  = AIR_V_SAMPLER;
+         e->vars[pv->id].ref   = v[i];
+         e->vars[pv->id].sel   = many[i].sel;
+         e->vars[pv->id].count = many[i].count;
       }
       else if (v[i])
       {
@@ -2882,6 +3330,12 @@ static uint32_t air_rvalue(struct air_emit *e, uint32_t node)
       case RSLC_OP_VAR:
       {
          const struct rslc_var *var = e->c->prog.vars[n->a];
+#ifdef RSLC_EXTENDED
+         /* asked where it is read: a fragment discarded by then is one */
+         if (var->storage == RSLC_ST_BUILTIN && var->builtin == RSLC_BI_HELPERINVOCATION)
+            return air_callfn(e, air_strz(e, "air.simd_is_helper_thread"), e->t_i1, NULL, 0,
+                  AIR_A_QUAD);
+#endif
          if (var->storage != RSLC_ST_MEMBER && var->storage != RSLC_ST_BLOCK)
          {
             const struct air_var *a = air_var(e, var);
@@ -3211,6 +3665,8 @@ static void air_mark(struct air_emit *e, uint32_t node)
       {
          const struct rslc_var *v = e->c->prog.vars[n->a];
          e->used[n->a] = 1;
+         if (v->storage == RSLC_ST_MEMBER || v->storage == RSLC_ST_BLOCK)
+            e->block_used[v->block] = 1;
          if (v->storage == RSLC_ST_MEMBER && e->active[v->block])
             e->active[v->block][v->member] = 1;
          else if (v->storage == RSLC_ST_BLOCK && e->active[v->block])
@@ -3223,6 +3679,7 @@ static void air_mark(struct air_emit *e, uint32_t node)
          if (bn->op == RSLC_OP_VAR && e->c->prog.vars[bn->a]->storage == RSLC_ST_BLOCK)
          {
             uint32_t b = e->c->prog.vars[bn->a]->block;
+            e->block_used[b] = 1;
             if (e->active[b])
                e->active[b][n->b] = 1;
             return;
@@ -3296,7 +3753,7 @@ struct air_io
 };
 
 /* A parameter of the entry point.  @m starts with its number. */
-static uint32_t air_param(struct air_emit *e, uint32_t type, bool ptr, struct air_node *m)
+static uint32_t air_param(struct air_emit *e, uint32_t type, unsigned ptr, struct air_node *m)
 {
    if (e->nargs == AIR_MAX_ARGS)
       return air_fail(e, "air: too many parameters", NULL, 0);
@@ -3347,7 +3804,7 @@ static void air_input(struct air_emit *e, struct air_io *io, const struct rslc_v
       air_fail(e, "air: a bool between stages: ", name, v->line);
       return;
    }
-   air_param(e, air_rtype(e, t, false), false, &m);
+   air_param(e, air_rtype(e, t, false), 0, &m);
    if (e->c->stage == RSLC_STAGE_VERTEX)
    {
       if (e->nattrs == AIR_MAX_ATTRS)
@@ -3414,13 +3871,23 @@ static void air_output(struct air_emit *e, struct air_io *io, const struct rslc_
          air_output(e, io, v, air_part(e, t, i), air_get(e, t, val, i), loc);
       return;
    }
+#ifdef RSLC_EXTENDED
+   if (t->base == RSLC_BASE_BOOL)
+#else
    if (t->base == RSLC_BASE_BOOL || v->index)
+#endif
    {
       air_fail(e, "air: no form of this output: ", v->name ? v->name->str : NULL, v->line);
       return;
    }
    m.n = 0;
-   if (v->storage == RSLC_ST_BUILTIN)
+   if (v->storage == RSLC_ST_BUILTIN && v->builtin == RSLC_BI_FRAGDEPTH)
+   {
+      air_ns(e, &m, "air.depth");
+      air_ns(e, &m, "air.depth_qualifier");
+      air_ns(e, &m, "air.any");
+   }
+   else if (v->storage == RSLC_ST_BUILTIN)
       air_ns(e, &m, v->builtin == RSLC_BI_POSITION ? "air.position" : "air.point_size");
    else if (vertex)
    {
@@ -3431,9 +3898,10 @@ static void air_output(struct air_emit *e, struct air_io *io, const struct rslc_
    {
       air_ns(e, &m, "air.render_target");
       air_ni(e, &m, *loc);
-      air_ni(e, &m, 0);
+      air_ni(e, &m, v->index);
    }
-   air_named(e, &m, air_msl_name(e, t), vertex && v->name ? v->name->str : NULL);
+   air_named(e, &m, air_msl_name(e, t), v->name && (vertex || v->storage == RSLC_ST_BUILTIN)
+         ? v->name->str : NULL);
    if (io->n < AIR_MAX_ARGS)
    {
       io->types[io->n] = air_tyof(e, val);
@@ -3442,6 +3910,26 @@ static void air_output(struct air_emit *e, struct air_io *io, const struct rslc_
    air_io_end(e, io, &m);
    (*loc)++;
 }
+
+#ifdef RSLC_EXTENDED
+/* gl_ClipDistance: an array, one result */
+static void air_clip_output(struct air_emit *e, struct air_io *io, const struct rslc_var *v,
+      uint32_t val)
+{
+   struct air_node m;
+   m.n = 0;
+   air_ns(e, &m, "air.clip_distance");
+   air_ns(e, &m, "air.clip_distance_array_size");
+   air_ni(e, &m, v->type->array_len);
+   air_named(e, &m, "float", v->name->str);
+   if (io->n < AIR_MAX_ARGS)
+   {
+      io->types[io->n] = air_tyof(e, val);
+      io->vals[io->n]  = val;
+   }
+   air_io_end(e, io, &m);
+}
+#endif
 
 /* A block: the parameter, and what its members are */
 static void air_block(struct air_emit *e, struct air_io *io, unsigned idx)
@@ -3454,28 +3942,44 @@ static void air_block(struct air_emit *e, struct air_io *io, unsigned idx)
    uint32_t *info;
    struct rslc_mark mark;
    bool flat = true;
+   unsigned space = 2, ptr = 1;
 
+   rslc_layout_of_type(b->type, b->std140, &al, &size, &st);
 #ifdef RSLC_EXTENDED
    if (b->binding != RSLC_UNSET)
       slot = b->binding;
    if (b->buffer)
    {
-      air_fail(e, "air: no form of a storage buffer: ", type, b->line);
-      return;
+      /* one that ends in an array of any length: one element of it */
+      const struct rslc_type *last = b->type->nfields
+         ? b->type->fields[b->type->nfields - 1].type : NULL;
+      if (last && last->kind == RSLC_TY_ARRAY && !last->array_len)
+      {
+         uint32_t la, ls, lst;
+         rslc_layout_of_type(last, b->std140, &la, &ls, &lst);
+         size = rslc_layout_field_offset(b->type, b->type->nfields - 1, b->std140) + lst;
+      }
+      flat  = false;
+      space = 1;
+      ptr   = b->readonly ? 1 : 2;
    }
 #endif
-   rslc_layout_of_type(b->type, b->std140, &al, &size, &st);
    words = air_type(e, AIR_T_ARRAY, size / 4, e->t_i32, NULL, NULL);
    body  = air_type(e, AIR_T_STRUCT, 1, 0, &words, air_strz(e, b->push ? "struct.Push"
             : "struct.UBO"));
-   e->block_ptr[idx] = air_param(e, air_ptr(e, body, 2), true, &m);
+   e->block_ptr[idx] = air_param(e, air_ptr(e, body, space), ptr, &m);
    air_ns(e, &m, "air.buffer");
    air_ns(e, &m, "air.buffer_size");
    air_ni(e, &m, size);
    air_ns(e, &m, "air.location_index");
    air_ni(e, &m, slot);
    air_ni(e, &m, 1);
-   air_ns(e, &m, "air.read");
+   air_ns(e, &m, ptr == 2 ? "air.read_write" : "air.read");
+   if (e->later)
+   {
+      air_ns(e, &m, "air.address_space");
+      air_ni(e, &m, space);
+   }
    /* offset, size, array length, type, name, of each member */
    rslc_scratch_mark(e->c, &mark);
    info = (uint32_t*)rslc_scratch_alloc(e->c, (5 * b->type->nfields + 1) * sizeof(*info));
@@ -3517,40 +4021,143 @@ static void air_block(struct air_emit *e, struct air_io *io, unsigned idx)
    air_io_end(e, io, &m);
 }
 
-static void air_sampler(struct air_emit *e, struct air_io *io, const struct rslc_var *v)
+/* A texture's parameter: of a sampler or an image of type @t at @binding */
+static uint32_t air_tex_param(struct air_emit *e, struct air_io *io, const struct rslc_type *t,
+      const char *name, uint32_t binding, uint32_t line)
 {
+   static const char *const base[3] = { "<float, ", "<int, ", "<uint, " };
+   const char *kind = air_tex_kind(t);
+   const char *how  = "sample";
    struct air_node m;
-   uint32_t binding = v->binding == RSLC_UNSET ? 0 : v->binding;
-   uint32_t opaque;
-   const char *name = v->name ? v->name->str : "tex";
-   if (v->type->kind != RSLC_TY_SAMPLER2D)
+   char     buf[48];
+   uint32_t ref, opaque;
+   unsigned ptr = 1;
+   if (!kind)
+      return air_fail(e, "air: no form of this sampler: ", name, line);
+#ifdef RSLC_EXTENDED
+   if (RSLC_TY_IS_IMAGE(t->kind))
    {
-      air_fail(e, "air: no form of this sampler: ", name, v->line);
-      return;
+      how = t->rows == RSLC_IMG_WRITEONLY ? "write" : t->rows == RSLC_IMG_READONLY ? "read"
+         : "read_write";
+      ptr = t->rows == RSLC_IMG_READONLY ? 1 : 2;
    }
-   opaque = air_type(e, AIR_T_OPAQUE, 0, 0, NULL, air_strz(e, "struct._texture_2d_t"));
-   e->vars[v->id].kind = AIR_V_SAMPLER;
-   e->vars[v->id].ref  = air_param(e, air_ptr(e, opaque, 1), true, &m);
+   else if (t->kind == RSLC_TY_SAMPLER2DMSARRAY || t->kind == RSLC_TY_SAMPLERBUFFER)
+      how = "read";
+#endif
+   strcpy(buf, "struct._");
+   strcat(buf, kind);
+   strcat(buf, "_t");
+   opaque = air_type(e, AIR_T_OPAQUE, 0, 0, NULL, air_strz(e, buf));
+   ref    = air_param(e, air_ptr(e, opaque, 1), ptr, &m);
    air_ns(e, &m, "air.texture");
    air_ns(e, &m, "air.location_index");
    air_ni(e, &m, binding);
    air_ni(e, &m, 1);
-   air_ns(e, &m, "air.sample");
-   air_named(e, &m, v->type->base == RSLC_BASE_INT ? "texture2d<int, sample>"
-         : v->type->base == RSLC_BASE_UINT ? "texture2d<uint, sample>"
-         : "texture2d<float, sample>", name);
+   strcpy(buf, "air.");
+   strcat(buf, how);
+   air_ns(e, &m, buf);
+   /* texture_2d_array is texture2d_array<float, sample> */
+   strcpy(buf, "texture");
+   strcat(buf, kind[8] == '2' ? "2d" : "_buffer");
+   if (kind[8] == '2')
+      strcat(buf, kind + 10);
+   strcat(buf, base[t->base == RSLC_BASE_INT ? 1 : t->base == RSLC_BASE_UINT ? 2 : 0]);
+   strcat(buf, how);
+   strcat(buf, ">");
+   air_named(e, &m, air_strz(e, buf), name);
    air_io_end(e, io, &m);
-   opaque = air_type(e, AIR_T_OPAQUE, 0, 0, NULL, air_strz(e, "struct._sampler_t"));
-   air_param(e, air_ptr(e, opaque, 2), true, &m);
-   air_ns(e, &m, "air.sampler");
-   air_ns(e, &m, "air.location_index");
-   air_ni(e, &m, binding);
-   air_ni(e, &m, 1);
-   air_named(e, &m, "sampler", name);
-   air_io_end(e, io, &m);
+   return ref;
 }
 
+static void air_sampler(struct air_emit *e, struct air_io *io, const struct rslc_var *v)
+{
+   struct air_node m;
+   const struct rslc_type *t = v->type;
+   uint32_t binding = v->binding == RSLC_UNSET ? 0 : v->binding;
+   uint32_t opaque, ref, i, n = 1;
+   bool     sampled = true;
+   const char *name = v->name ? v->name->str : "tex";
+#ifdef RSLC_EXTENDED
+   if (t->kind == RSLC_TY_ARRAY)
+   {
+      n = t->array_len;
+      t = t->elem;
+   }
+   sampled = t->kind != RSLC_TY_SAMPLERBUFFER && t->kind != RSLC_TY_SAMPLER2DMSARRAY;
+   if (n != 1 && !sampled)
+   {
+      air_fail(e, "air: no form of this sampler: ", name, v->line);
+      return;
+   }
+#endif
+   for (i = 0; i < n && e->ok; i++)
+   {
+      ref = air_tex_param(e, io, t, name, binding + i, v->line);
+      if (!i)
+      {
+         e->vars[v->id].kind = AIR_V_SAMPLER;
+         e->vars[v->id].ref  = ref;
+      }
+      if (!sampled || !e->ok)
+         continue;
+      opaque = air_type(e, AIR_T_OPAQUE, 0, 0, NULL, air_strz(e, "struct._sampler_t"));
+      air_param(e, air_ptr(e, opaque, 2), 1, &m);
+      air_ns(e, &m, "air.sampler");
+      air_ns(e, &m, "air.location_index");
+      air_ni(e, &m, binding + i);
+      air_ni(e, &m, 1);
+      air_named(e, &m, "sampler", name);
+      air_io_end(e, io, &m);
+   }
+}
+
+#ifdef RSLC_EXTENDED
+/* A storage image, and an input attachment: what the colour attachment has */
+static void air_image(struct air_emit *e, struct air_io *io, const struct rslc_var *v)
+{
+   struct air_node m;
+   const char *name = v->name ? v->name->str : "image";
+   if (v->storage == RSLC_ST_IMAGE)
+   {
+      e->vars[v->id].ref  = air_tex_param(e, io, v->type, name,
+            v->binding == RSLC_UNSET ? 0 : v->binding, v->line);
+      e->vars[v->id].kind = AIR_V_SAMPLER;
+      return;
+   }
+   if (v->type->base != RSLC_BASE_FLOAT)
+   {
+      air_fail(e, "air: no form of this input attachment: ", name, v->line);
+      return;
+   }
+   if (!e->later)
+   {
+      air_fail(e, "air: an input attachment is Metal 2.3's: ", name, v->line);
+      return;
+   }
+   e->fetches          = true;
+   e->vars[v->id].kind = AIR_V_VALUE;
+   e->vars[v->id].ref  = air_param(e, air_vec(e, e->t_float, 4), 0, &m);
+   air_ns(e, &m, "air.render_target");
+   air_ni(e, &m, v->member);
+   air_ni(e, &m, 0);
+   air_named(e, &m, "float4", name);
+   air_io_end(e, io, &m);
+}
+#endif
+
 /* What the stage is given and writes that is no variable of its own */
+
+/* A builtin variable that is a result */
+static bool air_written(const struct air_emit *e, const struct rslc_var *v)
+{
+   if (v->storage != RSLC_ST_BUILTIN)
+      return false;
+   if (e->c->stage == RSLC_STAGE_FRAGMENT)
+      return v->builtin == RSLC_BI_FRAGDEPTH;
+   return e->c->stage == RSLC_STAGE_VERTEX && (v->builtin == RSLC_BI_POSITION
+         || v->builtin == RSLC_BI_POINTSIZE || v->builtin == RSLC_BI_CLIPDISTANCE);
+}
+
 static void air_builtin_params(struct air_emit *e, struct air_io *io)
 {
    const struct rslc_prog *pr = &e->c->prog;
@@ -3564,7 +4171,7 @@ static void air_builtin_params(struct air_emit *e, struct air_io *io)
       switch (v->builtin)
       {
          case RSLC_BI_FRAGCOORD:
-            e->vars[i].ref = air_param(e, air_vec(e, e->t_float, 4), false, &m);
+            e->vars[i].ref = air_param(e, air_vec(e, e->t_float, 4), 0, &m);
             air_ns(e, &m, "air.position");
             air_ns(e, &m, "air.center");
             air_ns(e, &m, "air.no_perspective");
@@ -3572,14 +4179,45 @@ static void air_builtin_params(struct air_emit *e, struct air_io *io)
             break;
          case RSLC_BI_VERTEXINDEX:
          case RSLC_BI_INSTANCEINDEX:
-            e->vars[i].ref = air_param(e, e->t_i32, false, &m);
+            e->vars[i].ref = air_param(e, e->t_i32, 0, &m);
             air_ns(e, &m, v->builtin == RSLC_BI_VERTEXINDEX ? "air.vertex_id" : "air.instance_id");
             air_named(e, &m, "uint", v->name->str);
             break;
+         case RSLC_BI_FRONTFACING:
+            e->vars[i].ref = air_param(e, e->t_i1, 0, &m);
+            air_ns(e, &m, "air.front_facing");
+            air_named(e, &m, "bool", v->name->str);
+            break;
+#ifdef RSLC_EXTENDED
+         case RSLC_BI_SAMPLEID:
+         case RSLC_BI_LAYER:
+         case RSLC_BI_LOCALINVOCATIONINDEX:
+            e->vars[i].ref = air_param(e, e->t_i32, 0, &m);
+            air_ns(e, &m, v->builtin == RSLC_BI_SAMPLEID ? "air.sample_id"
+                  : v->builtin == RSLC_BI_LAYER ? "air.render_target_array_index"
+                  : "air.thread_index_in_threadgroup");
+            air_named(e, &m, "uint", v->name->str);
+            break;
+         case RSLC_BI_GLOBALINVOCATIONID:
+         case RSLC_BI_LOCALINVOCATIONID:
+         case RSLC_BI_WORKGROUPID:
+         case RSLC_BI_NUMWORKGROUPS:
+            e->vars[i].ref = air_param(e, air_vec(e, e->t_i32, 3), 0, &m);
+            air_ns(e, &m, v->builtin == RSLC_BI_GLOBALINVOCATIONID ? "air.thread_position_in_grid"
+                  : v->builtin == RSLC_BI_LOCALINVOCATIONID ? "air.thread_position_in_threadgroup"
+                  : v->builtin == RSLC_BI_WORKGROUPID ? "air.threadgroup_position_in_grid"
+                  : "air.threadgroups_per_grid");
+            air_named(e, &m, "uint3", v->name->str);
+            break;
+         case RSLC_BI_HELPERINVOCATION:
+            continue;   /* a function's */
+         case RSLC_BI_CLIPDISTANCE:
+#endif
+         case RSLC_BI_FRAGDEPTH:
          case RSLC_BI_POSITION:
          case RSLC_BI_POINTSIZE:
-            if (e->c->stage == RSLC_STAGE_VERTEX)
-               continue;   /* written */
+            if (air_written(e, v))
+               continue;
             /* fall through */
          default:
             air_fail(e, "air: no form of ", v->name->str, v->line);
@@ -3615,20 +4253,46 @@ static void air_module_md(struct air_emit *e, const uint32_t *sdk)
    ids[0] = air_nend(e, &m);
    air_mdnamed(e, "llvm.ident", ids, 1);
    for (i = 0; i < 3; i++)
-      air_ni(e, &m, i ? 0 : 2);
+      air_ni(e, &m, !i ? 2 : i == 1 && e->later ? 3 : 0);
    ids[0] = air_nend(e, &m);
    air_mdnamed(e, "air.version", ids, 1);
    air_ns(e, &m, "Metal");
    for (i = 0; i < 3; i++)
-      air_ni(e, &m, i ? 0 : 2);
+      air_ni(e, &m, !i ? 2 : i == 1 && e->later ? 3 : 0);
    ids[0] = air_nend(e, &m);
    air_mdnamed(e, "air.language_version", ids, 1);
    for (i = 0; i < 3; i++)
    {
-      air_ns(e, &m, how[i]);
+      air_ns(e, &m, i == 2 && e->fetches ? "air.compile.framebuffer_fetch_enable" : how[i]);
       ids[i] = air_nend(e, &m);
    }
    air_mdnamed(e, "air.compile_options", ids, 3);
+}
+
+/* Whether an input, a block or a sampler is a parameter.  An emulator's
+ * stage has only those it reads, as its MSL has: Metal wants a vertex
+ * descriptor to have every attribute that is declared. */
+static bool air_declared(const struct air_emit *e, const struct rslc_var *v)
+{
+#ifdef RSLC_EXTENDED
+   if (v->storage == RSLC_ST_IN || v->binding != RSLC_UNSET)
+      return e->used[v->id] != 0;
+#else
+   (void)e;
+   (void)v;
+#endif
+   return true;
+}
+
+static bool air_block_declared(const struct air_emit *e, unsigned block)
+{
+   if (!e->c->prog.has_block[block])
+      return false;
+#ifdef RSLC_EXTENDED
+   if (e->c->prog.blocks[block].binding != RSLC_UNSET)
+      return e->block_used[block] != 0;
+#endif
+   return true;
 }
 
 /* The entry point: every input, block and sampler the stage declares, in
@@ -3639,7 +4303,7 @@ static void air_stage(struct air_emit *e, const uint32_t *sdk)
    struct air_io *in, *out;
    struct air_fn *f;
    struct air_lv  lv;
-   uint32_t i, loc, entry, ret, fnty, ids[3], outs, ins;
+   uint32_t i, loc, entry, ret, fnty, ids[4], outs, ins;
    uint32_t types[AIR_MAX_ARGS];
    bool fragment = e->c->stage == RSLC_STAGE_FRAGMENT;
 
@@ -3656,14 +4320,23 @@ static void air_stage(struct air_emit *e, const uint32_t *sdk)
    for (i = 0; i < pr->ninputs && e->ok; i++)
    {
       const struct rslc_var *v = pr->inputs[i];
+      if (!air_declared(e, v))
+         continue;
       loc = v->location == RSLC_UNSET ? 0 : v->location;
       air_input(e, in, v, v->type, &loc);
    }
    for (i = 0; i < RSLC_MAX_BLOCKS && e->ok; i++)
-      if (pr->has_block[i])
+      if (air_block_declared(e, i))
          air_block(e, in, i);
    for (i = 0; i < pr->nsamplers && e->ok; i++)
-      air_sampler(e, in, pr->samplers[i]);
+      if (air_declared(e, pr->samplers[i]))
+         air_sampler(e, in, pr->samplers[i]);
+#ifdef RSLC_EXTENDED
+   for (i = 1; i < pr->nvars && e->ok; i++)
+      if ((pr->vars[i]->storage == RSLC_ST_IMAGE || pr->vars[i]->storage == RSLC_ST_SUBPASS)
+            && e->used[i])
+         air_image(e, in, pr->vars[i]);
+#endif
    air_builtin_params(e, in);
    ins   = air_mdn(e, in->nodes, in->n);
    entry = air_label(e);
@@ -3677,19 +4350,21 @@ static void air_stage(struct air_emit *e, const uint32_t *sdk)
    for (i = 0, loc = 1; i < pr->ninputs && e->ok; i++)
    {
       const struct rslc_var *v = pr->inputs[i];
+      if (!air_declared(e, v))
+         continue;
       e->vars[v->id].kind = AIR_V_VALUE;
       e->vars[v->id].ref  = air_input_value(e, v->type, &loc);
    }
    for (i = 0; i < RSLC_MAX_BLOCKS && e->ok; i++)
-      if (pr->has_block[i])
-         e->block_ptr[i] = air_cast(e, AIR_BITCAST, e->block_ptr[i], e->t_bytes);
+      if (air_block_declared(e, i))
+         e->block_ptr[i] = air_cast(e, AIR_BITCAST, e->block_ptr[i], air_ptr(e, e->t_i8,
+                  air_ty(e, air_tyof(e, e->block_ptr[i]))->a));
    for (i = 1; i < pr->nvars && e->ok; i++)
    {
       const struct rslc_var *v = pr->vars[i];
       if (!v->global)
          continue;
-      if (     v->storage == RSLC_ST_OUT || (v->storage == RSLC_ST_BUILTIN && e->used[i]
-               && (v->builtin == RSLC_BI_POSITION || v->builtin == RSLC_BI_POINTSIZE)))
+      if (v->storage == RSLC_ST_OUT || (e->used[i] && air_written(e, v)))
       {
          e->vars[i].kind = AIR_V_SLOT;
          e->vars[i].ref  = air_slot(e, air_rtype(e, v->type, true));
@@ -3729,6 +4404,13 @@ static void air_stage(struct air_emit *e, const uint32_t *sdk)
          continue;
       loc = 0;
       air_lv_var(e, v, &lv);
+#ifdef RSLC_EXTENDED
+      if (v->builtin == RSLC_BI_CLIPDISTANCE)
+      {
+         air_clip_output(e, out, v, air_read(e, &lv));
+         continue;
+      }
+#endif
       air_output(e, out, v, v->type, air_read(e, &lv), &loc);
    }
    outs = air_mdn(e, out->nodes, out->n);
@@ -3767,7 +4449,18 @@ static void air_stage(struct air_emit *e, const uint32_t *sdk)
    ids[0] = air_mdv(e, i, 1 | AIR_R_FN);
    ids[1] = outs;
    ids[2] = ins;
-   ids[0] = air_mdn(e, ids, 3);
+   i      = 3;
+#ifdef RSLC_EXTENDED
+   if (fragment && pr->early_fragment_tests)
+      ids[i++] = air_mds(e, "early_fragment_tests");
+   if (e->c->stage == RSLC_STAGE_COMPUTE)
+   {
+      ids[0] = air_mdn(e, ids, i);
+      air_mdnamed(e, "air.kernel", ids, 1);
+      return;
+   }
+#endif
+   ids[0] = air_mdn(e, ids, i);
    air_mdnamed(e, fragment ? "air.fragment" : "air.vertex", ids, 1);
 }
 
@@ -3828,7 +4521,8 @@ static void air_container(struct air_emit *e, struct rslc_pbuf *pb, uint32_t pla
    air_tag(e, pb, "NAME", 6);
    air_put(e, pb, "main0", 6);
    air_tag(e, pb, "TYPE", 1);
-   air_le(e, pb, e->c->stage == RSLC_STAGE_FRAGMENT, 1);
+   air_le(e, pb, e->c->stage == RSLC_STAGE_FRAGMENT ? 1 : e->c->stage == RSLC_STAGE_COMPUTE ? 2
+         : 0, 1);
    sha256_stream_init(&sha, 0);
    sha256_stream_update(&sha, e->out.data, code);
    sha256_stream_final(&sha, digest);
@@ -3841,7 +4535,7 @@ static void air_container(struct air_emit *e, struct rslc_pbuf *pb, uint32_t pla
       air_le(e, pb, 0, 8);
    air_tag(e, pb, "VERS", 8);   /* AIR's, and the language's */
    for (i = 0; i < 4; i++)
-      air_le(e, pb, i & 1 ? 0 : 2, 2);
+      air_le(e, pb, !(i & 1) ? 2 : e->later ? 3 : 0, 2);
    air_put(e, pb, "ENDT", 4);
 
    air_le(e, pb, pub, 4);
@@ -3869,17 +4563,19 @@ static void air_container(struct air_emit *e, struct rslc_pbuf *pb, uint32_t pla
 
 bool rslc_emit_air(struct rslc_ctx *c, struct rslc_result *result)
 {
-   static const struct { const char *triple; uint32_t sdk[2]; uint32_t platform; } os[2] =
+   static const struct { const char *triple; uint32_t sdk[2]; uint32_t platform; } os[4] =
    {
       { "air64-apple-macosx10.13.0", { 11, 1 }, 0x8001 },
-      { "air64-apple-ios11.0.0",     { 14, 2 }, 0x0001 }
+      { "air64-apple-ios11.0.0",     { 14, 2 }, 0x0001 },
+      { "air64-apple-macosx11.0.0",  { 11, 1 }, 0x8001 },
+      { "air64-apple-ios14.0.0",     { 14, 2 }, 0x0001 }
    };
    const struct rslc_prog *pr = &c->prog;
    struct air_emit *e = (struct air_emit*)rslc_arena_zalloc(c, sizeof(*e));
    struct rslc_pbuf  blob;
    struct rslc_pbuf *all[12];
    uint8_t *reach;
-   unsigned i, target = c->opts->version == RSLC_AIR_IOS ? 1 : 0;
+   unsigned i, target = c->opts->version <= RSLC_AIR_IOS_14 ? c->opts->version : 0;
    bool ok;
 
    if (!e)
@@ -3889,12 +4585,21 @@ bool rslc_emit_air(struct rslc_ctx *c, struct rslc_result *result)
       rslc_err(c, "no main() in stage", NULL, 0);
       return false;
    }
+#ifdef RSLC_EXTENDED
+   if (c->stage == RSLC_STAGE_GEOMETRY)
+   {
+      rslc_err(c, "air: no geometry stage", NULL, 0);
+      return false;
+   }
+#else
    if (c->stage != RSLC_STAGE_VERTEX && c->stage != RSLC_STAGE_FRAGMENT)
    {
       rslc_err(c, "air: vertex and fragment stages only", NULL, 0);
       return false;
    }
-   e->c    = c;
+#endif
+   e->c     = c;
+   e->later = target >= RSLC_AIR_MACOS_11;
    reach   = (uint8_t*)rslc_arena_zalloc(c, pr->nfuncs + 1);
    e->used = (uint8_t*)rslc_arena_zalloc(c, pr->nvars + 1);
    e->vars = (struct air_var*)rslc_arena_zalloc(c, (pr->nvars + 1) * sizeof(*e->vars));

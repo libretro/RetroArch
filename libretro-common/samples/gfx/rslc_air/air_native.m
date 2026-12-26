@@ -3,6 +3,8 @@
  * drawn with both, and the two pictures compared.
  *
  *   air_native <dir>
+ *   air_native <dir> ext       an emulator's stages, which only have to make
+ *                              pipelines, and a sum that has to come out right
  *
  * This is what says whether Apple's own code takes what rslc writes;
  * everything the test does elsewhere is a stand-in for it. */
@@ -18,7 +20,8 @@
 
 #define SIDE 64
 
-static const char *const fragments[] = { "stock_fs", "colour_fs", "flow_fs", "texel_fs", "edge_fs" };
+static const char *const fragments[] = { "stock_fs", "colour_fs", "flow_fs", "texel_fs", "edge_fs",
+   "depth_fs" };
 
 typedef struct { simd_float4 position; simd_float2 uv; } corner_t;
 
@@ -67,6 +70,7 @@ static id<MTLRenderPipelineState> pipeline(id<MTLDevice> device, id<MTLLibrary> 
    psd.vertexFunction           = [vs newFunctionWithName:@"main0"];
    psd.fragmentFunction         = [fs newFunctionWithName:@"main0"];
    psd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA32Float;
+   psd.depthAttachmentPixelFormat      = MTLPixelFormatDepth32Float;   /* one writes it */
    if (!psd.vertexFunction || !psd.fragmentFunction)
    {
       printf("FAIL %s: no main0\n", what);
@@ -120,6 +124,10 @@ static void draw(id<MTLCommandQueue> queue, id<MTLRenderPipelineState> state, id
    rpd.colorAttachments[0].texture     = target;
    rpd.colorAttachments[0].loadAction  = MTLLoadActionClear;
    rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+   td.pixelFormat                      = MTLPixelFormatDepth32Float;
+   rpd.depthAttachment.texture         = [queue.device newTextureWithDescriptor:td];
+   rpd.depthAttachment.loadAction      = MTLLoadActionClear;
+   rpd.depthAttachment.storeAction     = MTLStoreActionDontCare;
    rce = [cb renderCommandEncoderWithDescriptor:rpd];
    [rce setRenderPipelineState:state];
    [rce setVertexBytes:quad length:sizeof(quad) atIndex:4];
@@ -169,6 +177,89 @@ static int time_passes(id<MTLDevice> device, NSString *dir, id<MTLLibrary> __str
    return 0;
 }
 
+/* The stages of rslc_air_ext_test.c: a function Metal does not have is found
+ * out where the pipeline is made */
+static int extended(id<MTLDevice> device, NSString *dir)
+{
+   static const char *const fs[] = { "array_fs", "box_fs", "samples_fs", "fetch_fs" };
+   static const char *const cs[] = { "decode_cs", "sum_cs" };
+   static const char *const as[] = { "_20", "" };
+   id<MTLCommandQueue> queue = [device newCommandQueue];
+   unsigned i, k, bad = 0;
+   NSError *err = nil;
+   for (k = 0; k < 2; k++)
+   {
+      id<MTLLibrary> vs = load(device, dir, [NSString stringWithFormat:@"pull_vs%s", as[k]].UTF8String, YES);
+      for (i = 0; i < 4; i++)
+      {
+         MTLRenderPipelineDescriptor *psd = [MTLRenderPipelineDescriptor new];
+         NSString *name = [NSString stringWithFormat:@"%s%s", fs[i], as[k]];
+         id<MTLLibrary> lib;
+         if (i == 3 && (!k || ![device supportsFamily:MTLGPUFamilyApple1]))
+            continue;   /* Metal 2.3's, on a tiled GPU */
+         lib                   = load(device, dir, name.UTF8String, YES);
+         psd.vertexFunction    = [vs newFunctionWithName:@"main0"];
+         psd.fragmentFunction  = [lib newFunctionWithName:@"main0"];
+         psd.inputPrimitiveTopology = MTLPrimitiveTopologyClassTriangle;
+         psd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+         if (i == 1)
+         {
+            psd.colorAttachments[0].blendingEnabled          = YES;
+            psd.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorSource1Color;
+         }
+         if (psd.vertexFunction && psd.fragmentFunction
+               && [device newRenderPipelineStateWithDescriptor:psd error:&err])
+            printf("ok   %s\n", name.UTF8String);
+         else
+         {
+            printf("FAIL %s: %s\n", name.UTF8String, err ? err.localizedDescription.UTF8String : "no main0");
+            bad++;
+         }
+      }
+      for (i = 0; i < 2; i++)
+      {
+         NSString *name     = [NSString stringWithFormat:@"%s%s", cs[i], as[k]];
+         id<MTLLibrary> lib = load(device, dir, name.UTF8String, YES);
+         id<MTLFunction> fn = [lib newFunctionWithName:@"main0"];
+         id<MTLComputePipelineState> state = fn ? [device newComputePipelineStateWithFunction:fn error:&err] : nil;
+         BOOL ok = state != nil;
+         if (ok && i == 1)
+         {
+            /* 16 of them, each turned by the identity: 16x + y, and its kind twice */
+            struct { float at[3]; uint32_t kind; float turn[4]; } items[16];
+            id<MTLBuffer> out = [device newBufferWithLength:16 + 64 options:MTLResourceStorageModeShared];
+            const uint32_t *got = (const uint32_t*)out.contents;
+            id<MTLCommandBuffer> cb = [queue commandBuffer];
+            id<MTLComputeCommandEncoder> ce = [cb computeCommandEncoder];
+            unsigned n;
+            memset(out.contents, 0, 80);
+            memset(items, 0, sizeof(items));
+            for (n = 0; n < 16; n++)
+            {
+               items[n].at[0]   = (float)n;
+               items[n].at[1]   = 3.0f;
+               items[n].kind    = n + 1;
+               items[n].turn[0] = items[n].turn[3] = 1.0f;
+            }
+            [ce setComputePipelineState:state];
+            [ce setBytes:items length:sizeof(items) atIndex:1];
+            [ce setBuffer:out offset:0 atIndex:2];
+            [ce dispatchThreadgroups:MTLSizeMake(2, 1, 1) threadsPerThreadgroup:MTLSizeMake(8, 1, 1)];
+            [ce endEncoding];
+            [cb commit];
+            [cb waitUntilCompleted];
+            ok = got[0] == 136 && got[1] == 0xFFFF && got[2] == 15 && got[3] == 7;
+            for (n = 0; n < 16; n++)
+               ok = ok && got[4 + n] == n * 16 + 3 + (n + 1) * 2;
+         }
+         printf("%s %s%s%s\n", ok ? "ok  " : "FAIL", name.UTF8String, state ? "" : ": ",
+               state ? "" : err ? err.localizedDescription.UTF8String : "no main0");
+         bad += !ok;
+      }
+   }
+   return bad != 0;
+}
+
 int main(int argc, char **argv)
 {
    @autoreleasepool
@@ -191,6 +282,8 @@ int main(int argc, char **argv)
          return 77;
       }
       printf("%s\n", device.name.UTF8String);
+      if (argc > 2 && !strcmp(argv[2], "ext"))
+         return extended(device, dir);
       for (i = 0; i < SIDE * SIDE; i++)
       {
          unsigned x = i % SIDE, y = i / SIDE;

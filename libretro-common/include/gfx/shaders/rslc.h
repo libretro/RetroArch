@@ -124,6 +124,10 @@ enum rslc_dst
 /* What an RSLC_DST_AIR library is for */
 #define RSLC_AIR_MACOS 0   /* macOS 10.13 */
 #define RSLC_AIR_IOS   1   /* iOS and tvOS 11, on a device */
+/* The same of Metal 2.3, which reads what a colour attachment has (an input
+ * attachment) and asks whether a fragment is a helper */
+#define RSLC_AIR_MACOS_11 2   /* macOS 11 */
+#define RSLC_AIR_IOS_14   3   /* iOS and tvOS 14, on a device */
 
 /* Scalar base of a reflected member or I/O slot. */
 enum rslc_base
