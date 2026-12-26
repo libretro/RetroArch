@@ -41,10 +41,14 @@ net_rtmp_socket_t *net_rtmp_socket_new(net_rtmp_session_t *session, int fd);
 net_rtmp_socket_t *net_rtmp_socket_new_tls(net_rtmp_session_t *session,
       int fd, void *ssl);
 #endif
-/* Drains bytes already accepted by TLS, not unconsumed session output.
- * 1: drained, 0: needs writable readiness, -1: failed. Plain sockets return 1. */
+/* Sends what was taken from the session, and drains what TLS accepted; takes
+ * nothing more. 1: all of it, 0: needs writable readiness, -1: failed. */
 int net_rtmp_socket_flush(net_rtmp_socket_t *socket);
-/* One bounded receive/feed/send pass. No allocation, poll, wait or clock. */
+/* Output taken from the session waits for writable readiness. */
+bool net_rtmp_socket_pending(const net_rtmp_socket_t *socket);
+/* One bounded receive/feed/send pass, of up to 16 KiB out: chunks are
+ * gathered, so the session's output counts as sent, and its media can be
+ * released, once copied here. No allocation, poll, wait or clock. */
 int net_rtmp_socket_step(net_rtmp_socket_t *socket, uint32_t receive_time);
 /* Retires this pump's session borrows; cancels unfinished sessions. Caller
  * then closes the descriptor and frees the session. No asynchronous socket

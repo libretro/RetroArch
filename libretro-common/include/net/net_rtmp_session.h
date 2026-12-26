@@ -57,6 +57,8 @@ bool net_rtmp_session_consume(net_rtmp_session_t *session, size_t size);
 /* READY and no media borrow: announce a new outgoing chunk size. Media
  * admission stays busy until the announcement has left the transport. */
 bool net_rtmp_session_chunk_size(net_rtmp_session_t *session, unsigned size);
+/* What other senders use; RTMP starts at 128 bytes. */
+#define NET_RTMP_CHUNK_SIZE 4096
 /* READY only: one audio(8), video(9) or AMF0 data(18) message, up to three
  * borrowed spans. False takes nothing. Payload includes its FLV codec header,
  * without an FLV tag header/trailer. Timestamp is milliseconds, modulo 2^32.
