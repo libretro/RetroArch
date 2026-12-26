@@ -9,6 +9,8 @@
  *               under the lock, so every wait lets the lock go and takes
  *               it back
  *   timeout     a wait nobody signals ends false with the lock held
+ *   stale       a wait signalled before its bound leaves nothing behind
+ *               that ends the thread's next one, once that bound passes
  *
  * On Windows the lock is rthreads' own and parks the way scond does;
  * run.sh runs this under Wine on each sleep tier (RTHREADS_SCOND) with
@@ -157,6 +159,72 @@ static bool timeout(void)
    return t && !signalled && held_flag;
 }
 
+/* Sleeps for @us, on a condition variable of its own */
+static void nap(int64_t us)
+{
+   slock_t *l = slock_new();
+   scond_t *c = scond_new();
+   if (l && c)
+   {
+      slock_lock(l);
+      scond_wait_timeout(c, l, us);
+      slock_unlock(l);
+   }
+   scond_free(c);
+   slock_free(l);
+}
+
+static void nap_thread(void *unused)
+{
+   (void)unused;
+   nap(60000);
+}
+
+static void stale_thread(void *unused)
+{
+   (void)unused;
+   nap(5000);
+   slock_lock(lock);
+   turn = 1;
+   scond_signal(cond);
+   slock_unlock(lock);
+}
+
+/* Waits for the turn stale_thread() gives, for @us at most */
+static bool stale_wait(int64_t us)
+{
+   sthread_t *t;
+   bool ok;
+   slock_lock(lock);
+   turn = 0;
+   t    = sthread_create(stale_thread, NULL);
+   ok   = t != NULL;
+   while (ok && !turn)
+      ok = scond_wait_timeout(cond, lock, us);
+   slock_unlock(lock);
+   if (t)
+      sthread_join(t);
+   return ok;
+}
+
+static bool stale(void)
+{
+   int i;
+   int early = 0;
+   for (i = 0; i < 5; i++)
+   {
+      sthread_t *t;
+      stale_wait(40000);
+      /* past that bound, without a wait on this thread */
+      if ((t = sthread_create(nap_thread, NULL)))
+         sthread_join(t);
+      if (!stale_wait(5000000))
+         early++;
+   }
+   printf("stale: %d of %d waits ended by the one before\n", early, i);
+   return !early;
+}
+
 #if defined(__linux__)
 /* A bounded wait nobody ends lasts as long as asked. Build with
  * CC="gcc -m32 -D_TIME_BITS=64 -D_FILE_OFFSET_BITS=64" for a struct
@@ -198,6 +266,7 @@ int main(void)
    ok = try_lock()  && ok;
    ok = handoff()   && ok;
    ok = timeout()   && ok;
+   ok = stale()     && ok;
 #if defined(__linux__)
    ok = bound()     && ok;
 #endif

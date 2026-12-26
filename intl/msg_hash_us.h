@@ -29848,6 +29848,26 @@ MSG_HASH(
    "System Color"
    )
 MSG_HASH(
+   MSG_EDIT_MEDIA_CONTROLS,
+   "Edit Media Controls"
+   )
+MSG_HASH(
+   MSG_MEDIA_CONTROL_SIZE,
+   "Control Size"
+   )
+MSG_HASH(
+   MSG_MEDIA_SEEK_STEP,
+   "Seek Step"
+   )
+MSG_HASH(
+   MSG_MEDIA_SHOW_CONTROLS,
+   "Show Controls"
+   )
+MSG_HASH(
+   MSG_MEDIA_HIDE_DELAY,
+   "Auto-Hide"
+   )
+MSG_HASH(
    MSG_EDIT_LOAD_WIDGET,
    "Edit Load Content Widget"
    )
@@ -29872,8 +29892,8 @@ MSG_HASH(
    "Edit Volume Widget"
    )
 MSG_HASH(
-   MSG_WIDGET_PLACE,
-   "Edit Layout"
+   MSG_VOLUME_WIDGET_PARAMETERS,
+   "Volume Widget Parameters"
    )
 MSG_HASH(
    MSG_WIDGET_APPLY,
@@ -42591,6 +42611,50 @@ MSG_HASH(
    "Paste Style"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_STYLES,
+   "Styles..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_STORE_STYLE,
+   "Save Style..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_LOAD_STYLE,
+   "Apply Style..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SLOT_1,
+   "Style 1"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SLOT_2,
+   "Style 2"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SLOT_3,
+   "Style 3"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_CONFIRM_STYLE,
+   "Replace Saved Style"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SNAPPING,
+   "Snapping..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_STYLE_SAVED,
+   "Style saved."
+   )
+MSG_HASH(
+   MSG_OVERLAY_STYLE_READ_FAILED,
+   "Style empty or unavailable."
+   )
+MSG_HASH(
+   MSG_OVERLAY_STYLE_WRITE_FAILED,
+   "Could not save style."
+   )
+MSG_HASH(
    MSG_OVERLAY_STYLE_COPIED,
    "Style copied."
    )
@@ -42953,7 +43017,11 @@ MSG_HASH(
    )
 MSG_HASH(
    MSG_OVERLAY_EDIT_GRADIENT,
-   "Edge Gradient"
+   "Gradient"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_GRADIENT_STRENGTH,
+   "Intensity"
    )
 MSG_HASH(
    MSG_OVERLAY_EDIT_CUSTOM_COLOR,

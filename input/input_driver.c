@@ -6515,8 +6515,7 @@ static bool input_overlay_poll(
                struct overlay_v2_motion *m = &ol->active->motions[i];
                /* Bottom is rest, top is fully depressed. Wait for exclusive
                 * hitbox arbitration before contributing the button mask. */
-               float t = desc->range_y > 0.0f ? 0.5f - y_dist / (2 * desc->range_y) : 0.0f;
-               int16_t travel = (int16_t)(clamp_float(t, 0.0f, 1.0f) * 32767);
+               int16_t travel = input_overlay_slide_travel(desc, y);
                if (travel > m->travel)
                   m->travel = travel;
                break;
@@ -7817,7 +7816,9 @@ INPUT_NOINLINE static void input_poll_overlay(
    int i, j;
    input_overlay_t *ol                      = (input_overlay_t*)ol_data;
    int blocked_touch_idx                    = -1;
-   bool pedal_click                         = false;
+   bool travel_click                        = false;
+   const input_bits_t *slide_released       = NULL;
+   input_bits_t combined_releases;
    uint32_t pedal_released                  = 0;
    uint16_t ptrdev_touch_mask               = 0;
    uint16_t hitbox_touch_mask               = 0;
@@ -8028,13 +8029,32 @@ INPUT_NOINLINE static void input_poll_overlay(
          }
          if (!desc->touch_mask || (ol->flags & INPUT_OVERLAY_BLOCKED))
             m->travel = 0;
-         if (overlay_v2_detent(m) && pedal)
-            pedal_click = true;
+         if (m->threshold)
+         {
+            bool held = m->latched;
+            if (overlay_v2_detent(m))
+               travel_click = true;
+            else if (!pedal && held && !m->latched)
+            {
+               /* Borrow a single released mask. Merge only when several
+                * slide buttons release in the same poll. */
+               if (!slide_released)
+                  slide_released = &desc->button_mask;
+               else
+               {
+                  if (slide_released != &combined_releases)
+                     combined_releases = *slide_released;
+                  bits_or_bits(combined_releases.data, desc->button_mask.data,
+                        ARRAY_SIZE(combined_releases.data));
+                  slide_released = &combined_releases;
+               }
+            }
+         }
          if (m->digital_threshold)
          {
             bool held = m->digital_pressed;
             if (input_overlay_trigger_click(ol_state, m, desc->type))
-               pedal_click = true;
+               travel_click = true;
             if (held && !m->digital_pressed)
                BIT32_SET(pedal_released, desc->type == OVERLAY_TYPE_ANALOG_R2
                      ? RETRO_DEVICE_ID_JOYPAD_R2 : RETRO_DEVICE_ID_JOYPAD_L2);
@@ -8239,9 +8259,9 @@ INPUT_NOINLINE static void input_poll_overlay(
    if (     input->keypress_vibrate
          && settings->bools.vibrate_on_keypress
          && ol_state->touch_count
-         && (pedal_click || (ol_state->touch_count >= old_ol_state->touch_count
+         && (travel_click || (ol_state->touch_count >= old_ol_state->touch_count
                && (osk_state_changed || input_overlay_feedback_changed(
-                     ol_state, old_ol_state, pedal_released)))))
+                     ol_state, old_ol_state, pedal_released, slide_released)))))
       input->keypress_vibrate();
 
    old_hitbox_touch_mask  = hitbox_touch_mask;
@@ -15210,6 +15230,11 @@ void input_pad_connect(unsigned port, input_device_driver_t *driver)
 }
 
 #ifdef HAVE_COMMAND
+/* The presses the command interfaces hold have been collected: the next
+ * poll may drop them. A core can poll more than once a frame, and one
+ * dropped by the second poll was never seen. Frontend thread only. */
+static bool input_command_state_collected;
+
 /* Whether a command interface has @i pressed. A command is a press of
  * one poll and no control anyone has down: what waits for controls to
  * be let go does not wait for it, and holding it back would lose it. */
@@ -20602,16 +20627,22 @@ void input_driver_poll(void)
    command_frame_start();
    /* The interfaces outlive a content load, but the core they would
     * reach does not: what arrives meanwhile waits for it. */
-   for (i = 0; i < ARRAY_SIZE(input_st->command)
-         && !command_interfaces_held(); i++)
+   if (!command_interfaces_held())
    {
-      if (input_st->command[i])
+      bool command_state_drop       = input_command_state_collected;
+      input_command_state_collected = false;
+      for (i = 0; i < ARRAY_SIZE(input_st->command)
+            && !command_interfaces_held(); i++)
       {
-         memset(input_st->command[i]->state,
-                0, sizeof(input_st->command[i]->state));
+         if (input_st->command[i])
+         {
+            if (command_state_drop)
+               memset(input_st->command[i]->state,
+                      0, sizeof(input_st->command[i]->state));
 
-         input_st->command[i]->poll(
-            input_st->command[i]);
+            input_st->command[i]->poll(
+               input_st->command[i]);
+         }
       }
    }
 #endif
@@ -22463,6 +22494,10 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
       if (input_enabler_tap.busy)
          input_enabler_tap_idle(input_st);
    }
+
+#ifdef HAVE_COMMAND
+   input_command_state_collected = true;
+#endif
 }
 
 #if defined(HAVE_MENU) && defined(HAVE_ACCESSIBILITY)

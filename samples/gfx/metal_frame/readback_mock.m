@@ -147,13 +147,17 @@ static unsigned waits;
 @implementation Queue
 - (id<MTLCommandBuffer>)commandBuffer { return [[Frame new] autorelease]; }
 @end
+#include <stdlib.h>
+#include <retro_atomic.h>
 #include "record_ring.h"
+#include "record/record_driver.h"
 
 typedef struct
 {
    id<MTLTexture> back_buffer;
    id<MTLBuffer> read_buffer;
-   struct { id<MTLBuffer> pixels; id<MTLCommandBuffer> copy; MTLRegion rect;
+   struct { id<MTLBuffer> pixels; struct metal_record_loan *loan;
+      id<MTLCommandBuffer> copy; MTLRegion rect;
       unsigned at, dims; } record_slot[RECORD_RING_SLOTS];
    record_ring_t record_ring;
    bool record_kept;
@@ -453,6 +457,102 @@ static void check_recording(metal_context_t *ctx, int ox, int oy, int w, int h)
    }
 }
 
+/* Frames lent: read where they lie, never written while they are, there
+ * when everything else is gone, and two at the most in turn */
+static bool lent(metal_context_t *ctx, bool in_turn, unsigned number,
+      struct record_video_data *vid, struct record_video_lease *lease)
+{
+   unsigned w = VIDEO_SCALE_W(ctx->viewport.dims);
+   uint8_t expected[4];
+   if (     !metal_context_record_acquire(ctx, ctx->viewport.dims, in_turn,
+            vid, lease)
+         || !vid->data)
+      return false;
+   assert(vid->pitch == (int)w * 4 && !vid->rgba);
+   pixel(expected, 1, 1, number);
+   assert(!memcmp((const uint8_t*)vid->data + vid->pitch + 4, expected, 4));
+   return true;
+}
+
+static void check_lending(metal_context_t *ctx)
+{
+   struct record_video_data vid[5];
+   struct record_video_lease lease[5];
+   Frame *f[40];
+   unsigned i;
+   uint8_t expected[4];
+   ctx->viewport.pos  = VIDEO_POS_PACK(0, 0);
+   ctx->viewport.dims = VIDEO_SCALE_PACK(5, 3);
+   waits = made = 0;
+   assert(!metal_context_record_acquire(ctx, ctx->viewport.dims, true, vid, lease));
+   assert(metal_context_record_acquire(ctx, ctx->viewport.dims, false, vid, lease)
+         && !vid[0].data);
+   /* In turn, the GPU three frames late, each held until the next */
+   for (i = 0; i < 40; i++)
+   {
+      f[i] = drawn(ctx, i);
+      [f[i] commit];
+      if (i >= 3)
+         [f[i - 3] land];
+      assert(lent(ctx, true, i - 3, &vid[i & 1], &lease[i & 1]) == (i >= 3));
+      if (i >= 4)
+         lease[(i - 1) & 1].done(lease[(i - 1) & 1].owner, 0);
+   }
+   lease[1].done(lease[1].owner, 0);
+   assert(!waits && made <= RECORD_RING_SLOTS);
+   metal_context_record_free(ctx);
+   /* A GPU that never catches up, two frames never handed back: the rest
+    * is copied, and none is lost */
+   for (i = 0; i < 40; i++)
+   {
+      bool there = i + 1 >= RECORD_RING_FULL;
+      unsigned n = i + 1 - RECORD_RING_FULL;
+      f[i] = drawn(ctx, i);
+      [f[i] commit];
+      if (there && n < RECORD_RING_LENT)
+         assert(lent(ctx, true, n, &vid[n], &lease[n]));
+      else if (n >= RECORD_RING_LENT && there)
+      {
+         assert(!metal_context_record_acquire(ctx, ctx->viewport.dims, true,
+                  &vid[4], &lease[4]));
+         assert(recorded(ctx, n));
+      }
+      else
+         assert(metal_context_record_acquire(ctx, ctx->viewport.dims, true,
+                  &vid[4], &lease[4]) && !vid[4].data);
+   }
+   /* Still there with the driver's side gone */
+   metal_context_record_free(ctx);
+   for (i = 0; i < RECORD_RING_LENT; i++)
+   {
+      pixel(expected, 1, 1, i);
+      assert(!memcmp((const uint8_t*)vid[i].data + vid[i].pitch + 4,
+               expected, 4));
+      lease[i].done(lease[i].owner, lease[i].slot);
+   }
+   /* The threaded wrapper's: the newest there is */
+   for (i = 0; i < 3; i++)
+   {
+      f[i] = drawn(ctx, 10 + i);
+      [f[i] commit];
+      assert(!lent(ctx, false, 0, &vid[0], &lease[0]));
+   }
+   [f[0] land];
+   [f[1] land];
+   assert(lent(ctx, false, 11, &vid[0], &lease[0]));
+   assert(!lent(ctx, false, 0, &vid[1], &lease[1]));
+   lease[0].done(lease[0].owner, 0);
+   metal_context_record_free(ctx);
+   /* A viewport that reaches out of the screen is copied */
+   ctx->viewport.pos  = VIDEO_POS_PACK(-1, 0);
+   f[0] = drawn(ctx, 1);
+   [f[0] commit];
+   [f[0] land];
+   assert(!metal_context_record_acquire(ctx, ctx->viewport.dims, true, vid, lease));
+   assert(recorded(ctx, 1));
+   metal_context_record_free(ctx);
+}
+
 int main(void)
 {
    @autoreleasepool
@@ -469,6 +569,7 @@ int main(void)
          check_begin(ctx, views[i][0], views[i][1], views[i][2], views[i][3]);
          check_recording(ctx, views[i][0], views[i][1], views[i][2], views[i][3]);
       }
+      check_lending(ctx);
       check_begin_hdr(ctx, false);
       check_begin_hdr(ctx, true);
       {

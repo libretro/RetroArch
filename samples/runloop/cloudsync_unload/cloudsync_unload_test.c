@@ -28,9 +28,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include <dlfcn.h>
 
 #include <boolean.h>
+#include <dynamic/dylib.h>
 
 #include "../../../runloop.h"
 #include "../../../retroarch.h"
@@ -44,6 +44,7 @@
 #include <time/rtime.h>
 #include <file/config_file.h>
 #include <queues/task_queue.h>
+#include "../../sample_fixture.h"
 
 static unsigned failures = 0;
 
@@ -115,7 +116,7 @@ static void run_until_closed(void)
 
 static void lane_unload(const char *core_path)
 {
-   void    *core = dlopen(core_path, RTLD_NOW | RTLD_NOLOAD);
+   dylib_t  core = dylib_load(core_path);
    uint8_t *(*get_sram)(void);
    uint8_t *sram;
    size_t   i;
@@ -124,7 +125,7 @@ static void lane_unload(const char *core_path)
    CHECK(core != NULL, "sram_core.so is not loaded");
    if (!core || !content_running())
       return;
-   get_sram = (uint8_t *(*)(void))dlsym(core, "harness_core_sram");
+   get_sram = (uint8_t *(*)(void))dylib_proc(core, "harness_core_sram");
    CHECK(get_sram != NULL, "sram_core.so has no harness_core_sram");
    if (!get_sram)
       return;
@@ -133,7 +134,7 @@ static void lane_unload(const char *core_path)
    for (i = 0; i < pattern_size; i++)
       pattern[i] = (uint8_t)(0xA5 ^ i);
    memcpy(sram, pattern, pattern_size);
-   dlclose(core);
+   dylib_close(core);
 
    CHECK(content_savefile_is_live(srm_path),
          "the save file is not the running core's: %s", srm_path);
@@ -178,7 +179,6 @@ int main(int argc, char *argv[])
    char cfg_path[512];
    char content_path[512];
    char core_path[1024];
-   char cmd[700];
    char dir[400];
    char *rarch_argv[8];
    int rarch_argc = 0;
@@ -189,9 +189,9 @@ int main(int argc, char *argv[])
    /* sram_core.so sits next to the harness. */
    {
       char cwd[400];
-      int  dir_len = (slash = strrchr(self, '/')) ? (int)(slash - self) : 1;
+      int  dir_len = (slash = find_last_slash(self)) ? (int)(slash - self) : 1;
       const char *self_dir = slash ? self : ".";
-      if (self_dir[0] == '/')
+      if (path_is_absolute(self_dir))
          snprintf(core_path, sizeof(core_path), "%.*s/sram_core.so",
                dir_len, self_dir);
       else if (getcwd(cwd, sizeof(cwd)))
@@ -201,9 +201,7 @@ int main(int argc, char *argv[])
          return 1;
    }
 
-   snprintf(dir, sizeof(dir), "/tmp/cloudsync_unload_%ld", (long)getpid());
-   snprintf(cmd, sizeof(cmd), "mkdir -p %s", dir);
-   if (system(cmd) != 0)
+   if (!sample_fixture_make(dir, sizeof(dir), "cloudsync_unload"))
       return 1;
 
    snprintf(content_path, sizeof(content_path), "%s/game.bin", dir);
@@ -261,8 +259,7 @@ int main(int argc, char *argv[])
    lane_unload(core_path);
    lane_no_content();
 
-   snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);
-   if (system(cmd) != 0) { }
+   sample_fixture_remove(dir);
 
    if (failures)
    {

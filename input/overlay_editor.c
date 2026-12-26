@@ -1374,6 +1374,11 @@ static uint32_t editor_step_color(uint32_t color, int delta)
 static unsigned editor_style_target(const struct overlay_v2_style *style,
       enum overlay_editor_property prop, int delta)
 {
+   if (prop == OVERLAY_EDIT_GRADIENT_STRENGTH)
+   {
+      int strength = style->strength + delta * 10;
+      return MAX(10, MIN(100, strength));
+   }
    if (prop == OVERLAY_EDIT_RADIUS)
    {
       unsigned old = style->radius, radius;
@@ -1400,7 +1405,13 @@ static unsigned editor_style_target(const struct overlay_v2_style *style,
 static bool editor_apply_style_target(struct overlay_v2_style *style,
       enum overlay_editor_property prop, unsigned target)
 {
-   if (prop == OVERLAY_EDIT_RADIUS || prop == OVERLAY_EDIT_STROKE_WIDTH)
+   if (prop == OVERLAY_EDIT_GRADIENT_STRENGTH)
+   {
+      if (style->strength == target)
+         return false;
+      style->strength = target;
+   }
+   else if (prop == OVERLAY_EDIT_RADIUS || prop == OVERLAY_EDIT_STROKE_WIDTH)
    {
       unsigned *field = prop == OVERLAY_EDIT_RADIUS ? &style->radius : &style->width;
       if (*field == target)
@@ -1432,15 +1443,21 @@ bool overlay_editor_selection_style(unsigned index, const bool *marked, unsigned
 {
    struct overlay_v2_style style;
    unsigned i, target = 0;
-   bool numeric = prop == OVERLAY_EDIT_RADIUS || prop == OVERLAY_EDIT_STROKE_WIDTH ||
+   bool numeric = prop == OVERLAY_EDIT_GRADIENT_STRENGTH ||
+         prop == OVERLAY_EDIT_RADIUS || prop == OVERLAY_EDIT_STROKE_WIDTH ||
          prop == OVERLAY_EDIT_OPACITY;
-   bool gradient, changed = false;
-   if (!editor_doc || editor_saving || editor_gesture || !marked ||
-         count != overlay_editor_count() || index >= count || !marked[index] ||
+   unsigned gradient;
+   bool changed = false;
+   if (!editor_doc || editor_saving || editor_gesture ||
+         count != overlay_editor_count() || index >= count ||
+         (marked ? !marked[index] : prop != OVERLAY_EDIT_GRADIENT) ||
          (!numeric && prop != OVERLAY_EDIT_FILL && prop != OVERLAY_EDIT_STROKE &&
           prop != OVERLAY_EDIT_GRADIENT && prop != OVERLAY_EDIT_SHAPE) || !editor_style(index, &style))
       return false;
-   gradient = !style.gradient;
+   gradient = delta ? (style.gradient + OVERLAY_GRADIENT_COUNT +
+         (delta < 0 ? -1 : 1)) % OVERLAY_GRADIENT_COUNT : picked;
+   if (prop == OVERLAY_EDIT_GRADIENT && gradient >= OVERLAY_GRADIENT_COUNT)
+      return false;
    if (prop == OVERLAY_EDIT_SHAPE)
    {
       target = delta ? editor_step_shape(style.kind, delta) : picked;
@@ -1460,7 +1477,7 @@ bool overlay_editor_selection_style(unsigned index, const bool *marked, unsigned
    for (i = 0; i < count; i++)
    {
       char ref[80], key[64];
-      if (!marked[i])
+      if (marked ? !marked[i] : i != index)
          continue;
       if (modified)
          modified[i] = false;
@@ -1509,6 +1526,59 @@ rollback:
    return false;
 }
 
+/* Persist just the visual reference. No descriptor bindings or asset paths. */
+static bool editor_style_path(char *path, size_t size, unsigned slot)
+{
+   const char *dir = config_overlay_directory();
+   char name[] = "RetroArch-Style-1.rastyle";
+   if (slot >= 3)
+      return false;
+   name[sizeof("RetroArch-Style-") - 1] += slot;
+   if (dir && *dir)
+   {
+      if (strlen(dir) + sizeof(name) + 1 > size)
+         return false;
+      fill_pathname_join_special(path, dir, name, size);
+   }
+   else
+   {
+      const char *config = path_get(RARCH_PATH_CONFIG);
+      if (!config || !*config || strlen(config) + sizeof(name) + 1 > size)
+         return false;
+      fill_pathname_resolve_relative(path, config, name, size);
+   }
+   return true;
+}
+
+bool overlay_editor_store_style(unsigned index, unsigned slot)
+{
+   struct overlay_v2_style style;
+   char path[PATH_MAX_LENGTH], ref[80];
+   return editor_doc && index < overlay_editor_count() &&
+         editor_style(index, &style) &&
+         input_overlay_v2_style_format(&style, ref, sizeof(ref)) &&
+         editor_style_path(path, sizeof(path), slot) &&
+         filestream_write_file_atomic(path, ref, strlen(ref));
+}
+
+bool overlay_editor_load_style(unsigned slot, struct overlay_v2_style *style)
+{
+   char path[PATH_MAX_LENGTH], ref[80];
+   int64_t n;
+   RFILE *file;
+   if (!editor_style_path(path, sizeof(path), slot) ||
+         !(file = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
+            RETRO_VFS_FILE_ACCESS_HINT_NONE)))
+      return false;
+   n = filestream_get_size(file);
+   if (n <= 7 || n >= (int64_t)sizeof(ref) || filestream_read(file, ref, n) != n)
+      n = 0;
+   filestream_close(file);
+   ref[n] = 0;
+   return n && !memcmp(ref, "@shape/", 7) && !memchr(ref, 0, n) &&
+         input_overlay_v2_style_parse(ref, style);
+}
+
 bool overlay_editor_paste_style(unsigned index, const bool *marked, unsigned count,
       const struct overlay_v2_style *source, bool *applied, bool *modified)
 {
@@ -1522,26 +1592,15 @@ bool overlay_editor_paste_style(unsigned index, const bool *marked, unsigned cou
    {
       struct overlay_v2_style style;
       char ref[80], key[64];
-      unsigned width, radius;
       if (marked && !marked[i])
          continue;
       if (modified)
          modified[i] = false;
       if (!editor_style(i, &style))
          goto rollback;
-      width = overlay_editor_can_adjust(i, OVERLAY_EDIT_STROKE_WIDTH)
-            ? source->width : style.width;
-      radius = !strcmp(source->kind, "rounded-rect") ? source->radius : style.radius;
-      if (strcmp(style.kind, "rounded-rect"))
-         radius = style.radius;
-      if (style.fill == source->fill && style.stroke == source->stroke &&
-            style.gradient == source->gradient && style.width == width && style.radius == radius)
+      if (!input_overlay_v2_style_apply(&style, source,
+               overlay_editor_can_adjust(i, OVERLAY_EDIT_STROKE_WIDTH)))
          continue;
-      style.fill = source->fill;
-      style.stroke = source->stroke;
-      style.gradient = source->gradient;
-      style.width = width;
-      style.radius = radius;
       if (!input_overlay_v2_style_format(&style, ref, sizeof(ref)))
          goto rollback;
       if (!changed)
@@ -1636,7 +1695,8 @@ bool overlay_editor_can_adjust(unsigned index, enum overlay_editor_property prop
       return (!*mode || !strcmp(mode, "off") || !strcmp(mode, "pulse") || !strcmp(mode, "rainbow"))
             && !editor_reach(index, "_press_depth", 0.0f);
    }
-   if (prop == OVERLAY_EDIT_OPACITY || prop == OVERLAY_EDIT_GRADIENT)
+   if (prop == OVERLAY_EDIT_OPACITY || prop == OVERLAY_EDIT_GRADIENT ||
+         prop == OVERLAY_EDIT_GRADIENT_STRENGTH)
       return editor_style(index, &style);
 
    if (prop == OVERLAY_EDIT_RADIUS)
@@ -1678,7 +1738,8 @@ static bool editor_adjust_style(unsigned index, enum overlay_editor_property pro
       style.fill = style.stroke = (colors[((int)i + delta + count) % count] << 8)
             | (style.fill & 255);
    }
-   else if (prop == OVERLAY_EDIT_LED_OPACITY || prop == OVERLAY_EDIT_OPACITY ||
+   else if (prop == OVERLAY_EDIT_GRADIENT_STRENGTH ||
+         prop == OVERLAY_EDIT_LED_OPACITY || prop == OVERLAY_EDIT_OPACITY ||
          prop == OVERLAY_EDIT_RADIUS || prop == OVERLAY_EDIT_STROKE_WIDTH)
    {
       unsigned target = editor_style_target(&style, prop, delta);
@@ -1694,7 +1755,7 @@ static bool editor_adjust_style(unsigned index, enum overlay_editor_property pro
             sizeof(style.kind));
    }
    else if (prop == OVERLAY_EDIT_GRADIENT)
-      style.gradient = !style.gradient;
+      style.gradient = (style.gradient + OVERLAY_GRADIENT_COUNT + delta) % OVERLAY_GRADIENT_COUNT;
    else
    {
       uint32_t *color = prop == OVERLAY_EDIT_FILL ? &style.fill : &style.stroke;
@@ -2306,6 +2367,7 @@ static bool editor_fit_keycap(const struct texture_image *img,
       }
    }
    style->gradient = false;
+   style->strength = 100;
    strlcpy(style->kind, "keycap", sizeof(style->kind));
    style->fill = (face << 8) | 255;
    style->stroke = (rim << 8) | 255;
@@ -2725,6 +2787,7 @@ static char *editor_fit_shape(const struct texture_image *img)
       strlcpy(style.kind, j < filled ? kinds[j] : "ring", sizeof(style.kind));
       style.fill = j < filled ? style.stroke : 0;
       style.gradient = false;
+      style.strength = 100;
       style.radius = OVERLAY_V2_DEFAULT_RADIUS;
       style.width = j < filled ? 0 : (j - filled + 1) * 2;
       if (!input_overlay_v2_style_format(&style, ref, sizeof(ref))
@@ -3161,6 +3224,7 @@ const char *overlay_editor_value(unsigned index, enum overlay_editor_property pr
    }
    if (prop == OVERLAY_EDIT_SHAPE || prop == OVERLAY_EDIT_FILL
          || prop == OVERLAY_EDIT_RADIUS || prop == OVERLAY_EDIT_GRADIENT
+         || prop == OVERLAY_EDIT_GRADIENT_STRENGTH
          || prop == OVERLAY_EDIT_STROKE || prop == OVERLAY_EDIT_STROKE_WIDTH)
    {
       struct overlay_v2_style style;
@@ -3169,7 +3233,11 @@ const char *overlay_editor_value(unsigned index, enum overlay_editor_property pr
       if (prop == OVERLAY_EDIT_SHAPE)
          strlcpy(buf, style.kind, size);
       else if (prop == OVERLAY_EDIT_GRADIENT)
-         return style.gradient ? "on" : "off";
+      {
+         return input_overlay_v2_gradient_name(style.gradient);
+      }
+      else if (prop == OVERLAY_EDIT_GRADIENT_STRENGTH)
+         snprintf(buf, size, "%u%%", (unsigned)style.strength);
       else if (prop == OVERLAY_EDIT_RADIUS)
          snprintf(buf, size, "%u%%", style.radius);
       else if (prop == OVERLAY_EDIT_STROKE_WIDTH)
@@ -3357,6 +3425,7 @@ bool overlay_editor_adjust_step(unsigned index, enum overlay_editor_property pro
       case OVERLAY_EDIT_OPACITY:
       case OVERLAY_EDIT_FILL:
       case OVERLAY_EDIT_STROKE:
+      case OVERLAY_EDIT_GRADIENT_STRENGTH:
       case OVERLAY_EDIT_GRADIENT:
       case OVERLAY_EDIT_RADIUS:
       case OVERLAY_EDIT_STROKE_WIDTH:

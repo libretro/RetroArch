@@ -443,6 +443,17 @@ static const struct pad_control pad_racing[] = {
    { "x", "label_HANDBRAKE/473117ff/ffca78ff/4", 173, 286, 157, 62 }
 };
 
+/* Titles that expect digital steering and face buttons for the pedals.
+ * Keep the two largest targets along the lower edge of the right bank. */
+static const struct pad_control pad_racing_digital[] = {
+   { "b", "label_BRAKE/492826ff/ff927bff/4", 355, 14, 106, 148 },
+   { "a", "label_GAS/143b32ff/64f1bcff/4", 122, 14, 106, 148 },
+   { "l", "label_GEAR_DOWN/202e41ff/abcfffff/4", 355, -220, 106, 60 },
+   { "r", "label_GEAR_UP/202e41ff/abcfffff/4", 122, -220, 106, 60 },
+   { "x", "label_HANDBRAKE/473117ff/ffca78ff/4", 355, -370, 106, 60 },
+   { "y", "label_BOOST/332749ff/d1afffff/4", 122, -370, 106, 60 }
+};
+
 #define BUILTIN_PAD_N(id, name, file, center, face, count, sticks) \
    { "builtin:" id, name, file "-custom.cfg", center, sizeof(center) / sizeof(*center), \
      face, count, sticks }
@@ -496,7 +507,15 @@ const struct overlay_builtin_pad overlay_builtin_pads[] = {
    BUILTIN_PAD("leverless-pro", "Leverless Pro", "Leverless-Pro",
          pad_center, pad_leverless, 0),
    BUILTIN_PAD("leverless-compact", "Leverless Compact", "Leverless-Compact",
-         pad_center, pad_leverless_compact, 0)
+         pad_center, pad_leverless_compact, 0),
+   BUILTIN_PAD_N("leverless-split", "Leverless Split", "Leverless-Split",
+         pad_center, pad_leverless, 12, 0),
+   BUILTIN_PAD("arcade-racing-digital", "Arcade Racing - Digital", "Arcade-Racing-Digital",
+         pad_center, pad_racing_digital, 0),
+   BUILTIN_PAD("gba-left", "Game Boy Advance - Left-Handed", "Game-Boy-Advance-Left",
+         pad_center, pad_gba, 0),
+   BUILTIN_PAD("snes-left", "SNES - Left-Handed", "SNES-Left",
+         pad_center, pad_snes, 0)
 };
 #undef BUILTIN_PAD
 #undef BUILTIN_PAD_N
@@ -631,6 +650,9 @@ config_file_t *overlay_builtin_load(const char *path)
    bool bike = pad && !strcmp(pad->path, "builtin:arcade-racing-bike");
    bool leverless = pad && (pad->face == pad_leverless || pad->face == pad_leverless_compact);
    bool paddles = leverless && !strcmp(pad->path, "builtin:leverless-pro");
+   bool split = leverless && !strcmp(pad->path, "builtin:leverless-split");
+   bool left_handed = pad && (!strcmp(pad->path, "builtin:gba-left") ||
+         !strcmp(pad->path, "builtin:snes-left"));
    const unsigned directions = leverless ? 0 : sizeof(pad_dpad) / sizeof(*pad_dpad);
    const struct pad_control *primary;
    unsigned common, stick_start;
@@ -654,6 +676,7 @@ config_file_t *overlay_builtin_load(const char *path)
       char key[64], value[128];
       float width = page ? 1000 : 1778;
       float height = page ? 1778 : 1000;
+      float bank_scale = !page ? 1.3f : split ? 0.95f : 1.0f;
       config_set_string(conf, page ? "overlay1_name" : "overlay0_name",
             page ? "portrait-gamepad" : "landscape-gamepad");
       config_set_string(conf, page ? "overlay1_rotation_target" : "overlay0_rotation_target",
@@ -670,7 +693,7 @@ config_file_t *overlay_builtin_load(const char *path)
                pad_sticks + (i - stick_start);
          bool secondary = (pad->face == pad_ws || pad->face == pad_vb)
                && i >= common && i < common + directions;
-         float size = leverless && !page && i >= common ? 1.3f : 1.0f;
+         float size = leverless && i >= common ? bank_scale : 1.0f;
          float x = c->x * size, y = height - (pad->sticks ? 510 : 370) + c->y * size;
          float half_w = c->w;
          if (paddles && i >= common + 12)
@@ -682,6 +705,12 @@ config_file_t *overlay_builtin_load(const char *path)
          {
             x += width / 2;
             y = height - (page ? 400 : 500) + (i < common ? (page ? -295 : -385) : c->y * size);
+            if (split && i >= common)
+            {
+               float offset = page ? 26 : 225;
+               x += i < common + 4 ? -offset : offset;
+               y += page ? 55 : 20;
+            }
          }
          else if (i >= common)
             x = x < 0 ? -x : width - x;
@@ -689,6 +718,15 @@ config_file_t *overlay_builtin_load(const char *path)
          {
             x += width / 2;
             y = height - 94 + c->y;
+         }
+         /* Translate whole clusters without reversing their legends,
+          * relative positions, shoulder buttons or direction bindings. */
+         if (left_handed)
+         {
+            if (i < directions)
+               x += width - 2 * pad_dpad[0].x;
+            else if (i >= common && i < stick_start - 2)
+               x -= width - (pad->face == pad_gba ? 450 : 470);
          }
          snprintf(key, sizeof(key), "overlay%u_desc%u", page, i);
          snprintf(value, sizeof(value), "%s,%.6f,%.6f,%s,%.6f,%.6f",

@@ -18,6 +18,7 @@
 #include <features/features_cpu.h>
 #include <queues/task_queue.h>
 #include <retro_atomic.h>
+#include <retro_timers.h>
 
 /* The worker hands calls and results over on lock-free stacks. */
 #if defined(HAVE_THREADS) && defined(RETRO_ATOMIC_HAS_PTR)
@@ -167,6 +168,7 @@ static struct
    retro_atomic_int_t gen;
    retro_atomic_int_t worker;  /* a worker thread is running */
    retro_atomic_int_t poller;  /* task::ident of the poller */
+   int                call;    /* the worker's: gen of the call it runs */
    bool               inited;  /* made on the calling thread */
 } cloud_sync_async;
 
@@ -296,7 +298,7 @@ static void cloud_sync_worker(void *data)
          cloud_sync_op_drop(op);
          continue;
       }
-      gen = op->gen;
+      gen = cloud_sync_async.call = op->gen;
       cloud_sync_op_run(op);
       if (op->type == CLOUD_SYNC_OP_END)
          ended = true;
@@ -411,6 +413,25 @@ static void cloud_sync_async_poll(cloud_sync_poll_budget_t within, void *budget)
    }
 }
 
+bool cloud_sync_wait(unsigned ms)
+{
+   retro_time_t left;
+   retro_time_t until = cpu_features_get_time_usec() + (retro_time_t)ms * 1000;
+   for (;;)
+   {
+      int key;
+      if (retro_atomic_load_acquire_int(&cloud_sync_async.gen) != cloud_sync_async.call)
+         return false;
+      if ((left = until - cpu_features_get_time_usec()) <= 0)
+         return true;
+      key = retro_eventcount_prepare_wait(&cloud_sync_async.wake);
+      if (retro_atomic_load_acquire_int(&cloud_sync_async.gen) != cloud_sync_async.call)
+         retro_eventcount_cancel_wait(&cloud_sync_async.wake);
+      else
+         retro_eventcount_commit_wait_timeout(&cloud_sync_async.wake, key, (int64_t)left);
+   }
+}
+
 void cloud_sync_wake_set(uint32_t ident)
 {
    retro_atomic_store_release_int(&cloud_sync_async.poller, (int)ident);
@@ -455,6 +476,11 @@ static void cloud_sync_async_deinit(unsigned timeout_ms)
    ((driver)->flags & CLOUD_SYNC_DRIVER_FLG_BLOCKING)
 #else
 void cloud_sync_wake_set(uint32_t ident) { (void)ident; }
+bool cloud_sync_wait(unsigned ms)
+{
+   retro_sleep(ms);
+   return true;
+}
 #endif
 
 void cloud_sync_capture(void)
@@ -522,7 +548,27 @@ static struct
    unsigned                     running;
    enum cloud_sync_server_state state;
    bool                         said;      /* silent, by the driver */
+   bool                         heard;     /* in this sync */
+   bool                         gone;      /* given up, and not heard since */
 } cloud_sync_server;
+
+/* A driver's that blocks: set on the worker */
+static retro_atomic_int_t cloud_sync_server_now;
+
+enum cloud_sync_server cloud_sync_server_status(void)
+{
+   if (cloud_sync_server.state == CLOUD_SYNC_HOLDS)
+      return CLOUD_SYNC_SERVER_WAITS;
+   if (cloud_sync_server.gone)
+      return CLOUD_SYNC_SERVER_LOST;
+   return (enum cloud_sync_server)retro_atomic_load_acquire_int(
+         &cloud_sync_server_now);
+}
+
+void cloud_sync_server_is(enum cloud_sync_server status)
+{
+   retro_atomic_store_release_int(&cloud_sync_server_now, (int)status);
+}
 
 void cloud_sync_silent(void)
 {
@@ -531,7 +577,9 @@ void cloud_sync_silent(void)
 
 void cloud_sync_heard(void)
 {
-   cloud_sync_server.said = false;
+   cloud_sync_server.said  = false;
+   cloud_sync_server.heard = true;
+   cloud_sync_server.gone  = false;
    if (cloud_sync_server.state != CLOUD_SYNC_HOLDS)
       return;
    RARCH_LOG("[CloudSync] The server answers again.\n");
@@ -578,6 +626,7 @@ static void cloud_sync_call_cb(void *user_data, const char *path,
             RARCH_WARN("[CloudSync] The server is still silent: the rest is left for the next sync.\n");
             cloud_sync_server.state = call->manifest
                ? CLOUD_SYNC_NOTHING : CLOUD_SYNC_NO_FILES;
+            cloud_sync_server.gone  = true;
          }
          /* Unless it is silent to this one, and not to others */
          else if (!call->again || now - call->since < 2 * CLOUD_SYNC_HOLD_USEC)
@@ -592,6 +641,8 @@ static void cloud_sync_call_cb(void *user_data, const char *path,
          }
       }
    }
+   if (call->type == CLOUD_SYNC_CALL_BEGIN && !success && !cloud_sync_server.heard)
+      cloud_sync_server.gone = true;
    call->cb(call->user_data, path, success, file);
    free(call);
 }
@@ -762,6 +813,7 @@ bool cloud_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
    if (!driver || !driver->cloud_sync_begin)
       return false;
    cloud_sync_held_drop();
+   cloud_sync_server_is(CLOUD_SYNC_SERVER_OK);
 #ifdef CLOUD_SYNC_ASYNC
    if (CLOUD_SYNC_BLOCKING(driver))
       return cloud_sync_op_push(driver, CLOUD_SYNC_OP_BEGIN,

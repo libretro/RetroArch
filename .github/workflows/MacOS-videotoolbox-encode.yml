@@ -103,68 +103,6 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 jobs:
-  stream-native:
-    if: ${{ !inputs.ios_sdk_only && !inputs.native_aac_only && !inputs.frontend_stream_only }}
-    runs-on: macos-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v6
-      - name: Install independent streaming receiver
-        run: command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null || brew install ffmpeg
-      - name: Pollable producer wake and socket readiness
-        run: make -C libretro-common/samples/net/wake check
-      - name: Native VT and AAC over RTMP and TLS
-        env:
-          VT_STREAM_ARTIFACT_DIR: ${{ runner.temp }}/vt-stream-evidence
-        run: python3 samples/record/rtmp_stream/native_vt_run.py
-      - name: Save native streaming acceptance evidence
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v4
-        continue-on-error: true
-        with:
-          name: vt-stream-evidence
-          path: ${{ runner.temp }}/vt-stream-evidence
-          if-no-files-found: ignore
-      - name: Native Metal factory RTMP and TLS with ARC
-        if: ${{ !cancelled() }}
-        env:
-          VT_STREAM_ARTIFACT_DIR: ${{ runner.temp }}/vt-metal-stream-arc
-        run: python3 samples/record/rtmp_stream/native_vt_run.py --metal --ownership arc
-      - name: Native Metal factory RTMP and TLS with manual reference counting
-        if: ${{ !cancelled() }}
-        env:
-          VT_STREAM_ARTIFACT_DIR: ${{ runner.temp }}/vt-metal-stream-mrc
-        run: python3 samples/record/rtmp_stream/native_vt_run.py --metal --ownership mrc
-      - name: Save native Metal streaming acceptance evidence
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v4
-        continue-on-error: true
-        with:
-          name: vt-metal-stream-evidence
-          path: |
-            ${{ runner.temp }}/vt-metal-stream-arc
-            ${{ runner.temp }}/vt-metal-stream-mrc
-          if-no-files-found: ignore
-      - name: Native URL-owning Metal streaming dispatcher with ARC
-        if: ${{ !cancelled() }}
-        env:
-          VT_STREAM_ARTIFACT_DIR: ${{ runner.temp }}/vt-metal-dispatch-arc
-        run: python3 samples/record/rtmp_stream/native_vt_run.py --dispatcher --ownership arc
-      - name: Native URL-owning Metal streaming dispatcher with manual reference counting
-        if: ${{ !cancelled() }}
-        env:
-          VT_STREAM_ARTIFACT_DIR: ${{ runner.temp }}/vt-metal-dispatch-mrc
-        run: python3 samples/record/rtmp_stream/native_vt_run.py --dispatcher --ownership mrc
-      - name: Save native Metal dispatcher acceptance evidence
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v4
-        continue-on-error: true
-        with:
-          name: vt-metal-dispatch-evidence
-          path: |
-            ${{ runner.temp }}/vt-metal-dispatch-arc
-            ${{ runner.temp }}/vt-metal-dispatch-mrc
-          if-no-files-found: ignore
   aac-native:
     if: ${{ !inputs.ios_sdk_only && (inputs.native_aac_only || !inputs.frontend_stream_only) }}
     runs-on: macos-latest
@@ -202,7 +140,7 @@ jobs:
   encode:
     if: ${{ !inputs.ios_sdk_only && !inputs.native_aac_only && !inputs.frontend_stream_only }}
     runs-on: macos-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
       - name: Install independent test decoder
@@ -301,6 +239,67 @@ jobs:
             ${{ runner.temp }}/metal-vt-dispatch-evidence
             ${{ runner.temp }}/metal-vt-devices.json
           if-no-files-found: warn
+      # (its own job once: the organization has five Macs for all of its
+      # repositories, and this workflow asked for six at once)
+      - name: Install independent streaming receiver
+        if: ${{ !cancelled() }}
+        run: command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null || brew install ffmpeg
+      - name: Pollable producer wake and socket readiness
+        if: ${{ !cancelled() }}
+        run: make -C libretro-common/samples/net/wake check
+      - name: Native VT and AAC over RTMP and TLS
+        if: ${{ !cancelled() }}
+        env:
+          VT_STREAM_ARTIFACT_DIR: ${{ runner.temp }}/vt-stream-evidence
+        run: python3 samples/record/rtmp_stream/native_vt_run.py
+      - name: Save native streaming acceptance evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: vt-stream-evidence
+          path: ${{ runner.temp }}/vt-stream-evidence
+          if-no-files-found: ignore
+      - name: Native Metal factory RTMP and TLS with ARC
+        if: ${{ !cancelled() }}
+        env:
+          VT_STREAM_ARTIFACT_DIR: ${{ runner.temp }}/vt-metal-stream-arc
+        run: python3 samples/record/rtmp_stream/native_vt_run.py --metal --ownership arc
+      - name: Native Metal factory RTMP and TLS with manual reference counting
+        if: ${{ !cancelled() }}
+        env:
+          VT_STREAM_ARTIFACT_DIR: ${{ runner.temp }}/vt-metal-stream-mrc
+        run: python3 samples/record/rtmp_stream/native_vt_run.py --metal --ownership mrc
+      - name: Save native Metal streaming acceptance evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: vt-metal-stream-evidence
+          path: |
+            ${{ runner.temp }}/vt-metal-stream-arc
+            ${{ runner.temp }}/vt-metal-stream-mrc
+          if-no-files-found: ignore
+      - name: Native URL-owning Metal streaming dispatcher with ARC
+        if: ${{ !cancelled() }}
+        env:
+          VT_STREAM_ARTIFACT_DIR: ${{ runner.temp }}/vt-metal-dispatch-arc
+        run: python3 samples/record/rtmp_stream/native_vt_run.py --dispatcher --ownership arc
+      - name: Native URL-owning Metal streaming dispatcher with manual reference counting
+        if: ${{ !cancelled() }}
+        env:
+          VT_STREAM_ARTIFACT_DIR: ${{ runner.temp }}/vt-metal-dispatch-mrc
+        run: python3 samples/record/rtmp_stream/native_vt_run.py --dispatcher --ownership mrc
+      - name: Save native Metal dispatcher acceptance evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: vt-metal-dispatch-evidence
+          path: |
+            ${{ runner.temp }}/vt-metal-dispatch-arc
+            ${{ runner.temp }}/vt-metal-dispatch-mrc
+          if-no-files-found: ignore
 
   frontend-build:
     if: ${{ !inputs.ios_sdk_only && !inputs.native_aac_only && !inputs.frontend_stream_only }}
@@ -349,6 +348,7 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         threads: [enable, disable]
     steps:

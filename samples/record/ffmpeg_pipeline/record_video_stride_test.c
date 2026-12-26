@@ -8,13 +8,15 @@ static int direct_rotation_test(void)
    ffmpeg_t ff = {0};
    AVFrame frame = {0};
    struct record_video_data vid = {0};
-   uint8_t src[32], dst[24];
+   uint8_t src[32], dst[3 * 32];
    unsigned bpp, rot, i;
    static const unsigned expected[3][6] = {
       {2,5,1,4,0,3}, {5,4,3,2,1,0}, {3,0,4,1,5,2}
    };
    ff.video.conv_frame = &frame;
    frame.data[0] = dst;
+   if (!(frame.buf[0] = av_buffer_alloc(1)))
+      return 1;
    vid.dims = ff.params.fb_dims = VIDEO_SCALE_PACK(3, 2);
    vid.data = src + 16;
    vid.pitch = -16;
@@ -29,7 +31,8 @@ static int direct_rotation_test(void)
       {
          ff.params.rotation = rot;
          ff.params.out_dims = rot == 2 ? vid.dims : VIDEO_SCALE_PACK(2, 3);
-         frame.linesize[0] = VIDEO_SCALE_W(ff.params.out_dims) * bpp;
+         /* Rows further apart than the picture is wide */
+         frame.linesize[0] = 32;
          memset(dst, 0, sizeof(dst));
          ffmpeg_prepare_video_frame(&ff, &vid);
          if (ff.video_rot_buf)
@@ -38,10 +41,13 @@ static int direct_rotation_test(void)
             return 1;
          }
          for (i = 0; i < 6 * bpp; i++)
-            if (dst[i] != expected[rot - 1][i / bpp] + 1)
+            if (dst[i / bpp / VIDEO_SCALE_W(ff.params.out_dims) * 32
+                  + i % (VIDEO_SCALE_W(ff.params.out_dims) * bpp)]
+                  != expected[rot - 1][i / bpp] + 1)
                return 1;
       }
    }
+   av_buffer_unref(&frame.buf[0]);
    return 0;
 }
 
@@ -56,7 +62,7 @@ static int rotation_strips_test(void)
          for (y = 0; y < 65; y++)
             for (x = 0; x < 2; x++)
                memset(src + (64 - y) * 9 + x * bpp, y * 2 + x, bpp);
-         ffmpeg_rotate_frame(dst, src + 64 * 9, 2, 65, -9, bpp, rot);
+         ffmpeg_rotate_frame(dst, (rot == 2 ? 2 : 65) * bpp, src + 64 * 9, 2, 65, -9, bpp, rot);
          for (y = 0; y < 65; y++)
             for (x = 0; x < 2; x++)
             {
@@ -134,12 +140,83 @@ static int readback_slots_test(void)
    return !ok;
 }
 
+/* An odd picture in a frame rounded up to even, without the scaler, and
+ * one that is to be scaled, with it */
+static int direct_yuv_test(void)
+{
+   static uint32_t src[8 * 8];
+   static uint8_t y[8 * 8], u[8 * 8], v[8 * 8];
+   ffmpeg_t *ff = (ffmpeg_t*)calloc(1, sizeof(*ff));
+   AVFrame *frame = av_frame_alloc();
+   struct record_video_data vid = {0};
+   unsigned i;
+   int failed = 1;
+   if (!ff || !frame)
+      goto done;
+   for (i = 0; i < 64; i++)
+      src[i] = 0xffffffffu;
+   frame->data[0]       = y;
+   frame->data[1]       = u;
+   frame->data[2]       = v;
+   frame->linesize[0]   = frame->linesize[1] = frame->linesize[2] = 8;
+   ff->video.conv_frame = frame;
+   ff->video.pix_size   = 4;
+   ff->video.pix_fmt    = AV_PIX_FMT_YUV420P;
+   ff->video.in_pix_fmt = AV_PIX_FMT_RGB32;
+   ff->video.use_sws    = ff->video.direct_yuv = true;
+   ff->params.out_dims  = VIDEO_SCALE_PACK(6, 4);
+   vid.data             = src + 2 * 8;
+   vid.dims             = VIDEO_SCALE_PACK(5, 3);
+   vid.pitch            = -32;
+   ffmpeg_scale_input(ff, &vid);
+   for (i = 0; i < 64; i++)
+   {
+      unsigned px = i % 8, py = i / 8;
+      if (     y[i] != (px < 5 && py < 3 ? 235 : 0)
+            || u[i] != (px < 3 && py < 2 ? 128 : 0)
+            || v[i] != (px < 3 && py < 2 ? 128 : 0))
+         goto done;
+   }
+   if (ff->video.sws)
+      goto done;
+   /* Twice the size, from 16 bits */
+   ff->params.out_dims  = VIDEO_SCALE_PACK(8, 8);
+   ff->video.pix_size   = 2;
+   ff->video.in_pix_fmt = AV_PIX_FMT_RGB565;
+   vid.data             = src;
+   vid.dims             = VIDEO_SCALE_PACK(4, 4);
+   vid.pitch            = 8;
+   ffmpeg_scale_input(ff, &vid);
+   for (i = 0; i < 64; i++)
+      if (y[i] != 235 || (i % 8 < 4 && i < 32 && (u[i] != 128 || v[i] != 128)))
+         goto done;
+   if (ff->video.sws)
+      goto done;
+   ff->video.pix_size   = 4;
+   ff->video.in_pix_fmt = AV_PIX_FMT_RGB32;
+   vid.data             = src + 2 * 8;
+   vid.dims             = VIDEO_SCALE_PACK(5, 3);
+   vid.pitch            = -32;
+   ffmpeg_scale_input(ff, &vid);
+   if (!ff->video.sws || y[63] < 230)
+      goto done;
+   failed = 0;
+done:
+   if (ff)
+      sws_freeContext(ff->video.sws);
+   av_frame_free(&frame);
+   free(ff);
+   if (failed)
+      fprintf(stderr, "direct YUV conversion failed\n");
+   return failed;
+}
+
 int record_video_stride_test_run(void)
 {
    unsigned negative, padded, rows, offset;
    static const unsigned offsets[] = {0, 1, 19, 12};
    unsigned cases = 0;
-   if (direct_rotation_test() || rotation_strips_test() || readback_slots_test())
+   if (direct_yuv_test() || direct_rotation_test() || rotation_strips_test() || readback_slots_test())
       return 1;
    for (negative = 0; negative < 2; negative++)
       for (padded = 0; padded < 2; padded++)

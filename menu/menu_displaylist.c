@@ -12062,6 +12062,9 @@ static bool picker_row(menu_rows_t *list, enum msg_hash_enums id)
    switch (id)
    {
 #if defined(HAVE_GFX_WIDGETS) && defined(HAVE_OVERLAY)
+      case MSG_EDIT_MEDIA_CONTROLS:
+         cbs->action_ok = menu_media_placement_open;
+         return true;
       case MSG_EDIT_LOAD_WIDGET:
          cbs->action_ok = menu_load_placement_open;
          return true;
@@ -12073,6 +12076,16 @@ static bool picker_row(menu_rows_t *list, enum msg_hash_enums id)
          return true;
 #endif
       case MSG_EDIT_VOLUME_WIDGET:
+#if defined(HAVE_GFX_WIDGETS) && defined(HAVE_OVERLAY)
+         if (menu_grid_supported())
+         {
+            cbs->action_ok = menu_widget_placement_open;
+            return true;
+         }
+#endif
+         /* Drivers without a canvas retain the parameter list. */
+         /* fall through */
+      case MSG_VOLUME_WIDGET_PARAMETERS:
          cbs->action_ok = picker_open;
          return true;
       case MENU_ENUM_LABEL_VALUE_PICKER_APPLY:
@@ -12109,14 +12122,6 @@ static int volume_editor_list(menu_displaylist_info_t *info)
    settings_t *settings = config_get_ptr();
    menu_rows_t *list = info->list;
    menu_entries_clear(list);
-#ifdef HAVE_OVERLAY
-   if (menu_grid_supported() && menu_entries_append_action(list, MSG_WIDGET_PLACE, "", MSG_WIDGET_PLACE))
-   {
-      menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)list->list[list->size-1].actiondata;
-      if (cbs)
-         cbs->action_ok = menu_widget_placement_open;
-   }
-#endif
    MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list, MENU_ENUM_LABEL_WIDGET_VOLUME_POSITION, PARSE_ONLY_UINT, false);
    MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list, MENU_ENUM_LABEL_WIDGET_VOLUME_HEIGHT, PARSE_ONLY_UINT, false);
    MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list, MENU_ENUM_LABEL_WIDGET_VOLUME_ROUNDING, PARSE_ONLY_UINT, false);
@@ -12128,7 +12133,7 @@ static int volume_editor_list(menu_displaylist_info_t *info)
 static int volume_editor_title(const char *path, const char *label, unsigned type,
       char *s, size_t len)
 {
-   strlcpy(s, msg_hash_to_str(MSG_EDIT_VOLUME_WIDGET), len);
+   strlcpy(s, msg_hash_to_str(MSG_VOLUME_WIDGET_PARAMETERS), len);
    return 1;
 }
 #endif
@@ -12166,7 +12171,8 @@ static int picker_open(const char *path, const char *label, unsigned type,
    menu_rows_t *stack = MENU_LIST_GET(lists, 0);
    menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)list->list[idx].actiondata;
    menu_displaylist_info_t info;
-   bool volume_editor = cbs->enum_idx == MSG_EDIT_VOLUME_WIDGET;
+   bool volume_editor = cbs->enum_idx == MSG_EDIT_VOLUME_WIDGET
+                     || cbs->enum_idx == MSG_VOLUME_WIDGET_PARAMETERS;
    if (!volume_editor)
    {
       picker_target = cbs->enum_idx;
@@ -12262,6 +12268,11 @@ static VIDEO_NOINLINE unsigned menu_displaylist_parse_selective_list(
                menu_displaylist_reserve_settings_rows(list, n - i - 1,
                      settings->bools.menu_show_advanced_settings);
             count++;
+#if defined(HAVE_GFX_WIDGETS) && defined(HAVE_OVERLAY)
+            if (id == MSG_EDIT_VOLUME_WIDGET && settings->bools.menu_show_advanced_settings
+                  && menu_grid_supported() && picker_row(list, MSG_VOLUME_WIDGET_PARAMETERS))
+               count++;
+#endif
             continue;
          }
       }
@@ -16347,6 +16358,8 @@ unsigned menu_displaylist_build_list(
 #endif
                {MENU_ENUM_LABEL_MEDIA_PLAYER_REFRESH_RATE, PARSE_ONLY_BOOL},
                {MENU_ENUM_LABEL_MEDIA_PLAYER_SEEK_SECONDS, PARSE_ONLY_UINT},
+               {MENU_ENUM_LABEL_MEDIA_PLAYER_CONTROLS_TOP, PARSE_ONLY_BOOL},
+               {MENU_ENUM_LABEL_MEDIA_PLAYER_CONTROLS_SCALE, PARSE_ONLY_UINT},
                {MENU_ENUM_LABEL_MEDIA_PLAYER_CONTROLS_TIMEOUT, PARSE_ONLY_UINT},
                {MENU_ENUM_LABEL_MEDIA_PLAYER_STATUSBARS, PARSE_ONLY_UINT},
                {MENU_ENUM_LABEL_MEDIA_PLAYER_STATUSBARS_WINDOWED_HIDE, PARSE_ONLY_BOOL},
@@ -16357,6 +16370,12 @@ unsigned menu_displaylist_build_list(
             };
             for (i = 0; i < ARRAY_SIZE(build_list); i++)
             {
+#if defined(HAVE_GFX_WIDGETS) && defined(HAVE_OVERLAY)
+               if (build_list[i].enum_idx == MENU_ENUM_LABEL_MEDIA_PLAYER_SEEK_SECONDS
+                     && !include_everything && menu_grid_supported()
+                     && picker_row(list, MSG_EDIT_MEDIA_CONTROLS))
+                  count++;
+#endif
                if (build_list[i].enum_idx == MENU_ENUM_LABEL_MEDIA_PLAYER_STATUSBARS_WINDOWED_HIDE
                      && settings->uints.media_player_statusbars != 0)
                   continue;

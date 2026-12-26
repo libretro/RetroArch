@@ -49,6 +49,8 @@
 #endif
 
 #define CSPFX "[CloudSync] "
+#define CS_TITLE      "Cloud Sync in progress"
+#define CS_TITLE_LOST "Cloud Sync stopped: the server no longer answers"
 /* Watchdog on a parked sync; a finished transfer wakes it. */
 #define CS_PARK_USEC 1000000
 
@@ -195,6 +197,7 @@ typedef struct
    bool need_manifest_uploaded;
    bool failures;
    bool conflicts;
+   bool waits;                /* the title says that it does, for the server */
    const char *fatal_error;
    /* Conflict resolution mode: 0=none, 1=keep_local, 2=keep_server */
    int conflict_resolution;
@@ -308,6 +311,19 @@ static void task_cloud_sync_see_refused(struct tcs_fetch *rec);
 static void task_cloud_sync_delete_cb(void *user_data, const char *path, bool success, RFILE *file);
 static void task_cloud_sync_upload_cb(void *user_data, const char *path, bool success, RFILE *file);
 
+static void task_cloud_sync_title(retro_task_t *task, const char *title)
+{
+   task_free_title(task);
+   task_set_title(task, strdup(title));
+}
+
+static const char *task_cloud_sync_failed(void)
+{
+   return cloud_sync_server_status() == CLOUD_SYNC_SERVER_LOST
+      ? "Cloud Sync failed: the server cannot be reached"
+      : "Cloud Sync failed";
+}
+
 static void task_cloud_sync_begin_handler(void *user_data, const char *path, bool success, RFILE *file)
 {
    retro_task_t            *task       = (retro_task_t *)user_data;
@@ -328,8 +344,7 @@ static void task_cloud_sync_begin_handler(void *user_data, const char *path, boo
    {
       RARCH_WARN(CSPFX "Begin failed.\n");
       sync_state->failures = true;
-      task_free_title(task);
-      task_set_title(task, strdup("Cloud Sync failed"));
+      task_cloud_sync_title(task, task_cloud_sync_failed());
       task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
    }
    task_cloud_sync_waiting_set(sync_state, 0);
@@ -827,14 +842,14 @@ static bool task_cloud_sync_walk_step(task_cloud_sync_state_t *sync_state)
    }
 
    task_cloud_sync_walk_key(sync_state);
-   if (task_cloud_sync_should_ignore_file(CS_WALK_ALT(sync_state)))
-      return true;
 
    /* The "alt" refers to the relative path of whatever we're syncing relative to the retroarch folder
     * whereas the full_path is the absolute disk path of the file. When building the manifest, adhere
     * to a portable standard, but use that as the portable representation of paths. While the actual
     * "manifest" is comprised of full, local-style paths associated with "alt"s which are portable. */
    pathname_make_slashes_portable(CS_WALK_ALT(sync_state));
+   if (task_cloud_sync_should_ignore_file(CS_WALK_ALT(sync_state)))
+      return true;
    return cloud_manifest_append(sync_state->current_manifest, path,
          CS_WALK_ALT(sync_state), NULL);
 }
@@ -3505,6 +3520,10 @@ static void task_cloud_sync_end_handler(void *user_data, const char *path, bool 
    if ((sync_state = (task_cloud_sync_state_t *)task->state))
    {
       char title[128];
+      bool lost = sync_state->failures
+         && cloud_sync_server_status() == CLOUD_SYNC_SERVER_LOST;
+      if (lost && sync_state->fatal_error)
+         sync_state->fatal_error = CS_TITLE_LOST;
       if (sync_state->fatal_error)
       {
          strlcpy(title, sync_state->fatal_error, sizeof(title));
@@ -3512,18 +3531,22 @@ static void task_cloud_sync_end_handler(void *user_data, const char *path, bool 
       }
       else
       {
-         size_t _len = strlcpy_lit(title, "Cloud Sync finished", sizeof(title));
-         if (sync_state->failures || sync_state->conflicts)
+         bool   failures = sync_state->failures && !lost;
+         size_t _len     = lost
+            ? strlcpy_lit(title, CS_TITLE_LOST, sizeof(title))
+            : strlcpy_lit(title, "Cloud Sync finished", sizeof(title));
+         if (lost && sync_state->conflicts)
+            _len += strlcpy_lit(title + _len, ",", sizeof(title) - _len);
+         if (failures || sync_state->conflicts)
             _len += strlcpy_lit(title + _len, " with ", sizeof(title) - _len);
-         if (sync_state->failures)
+         if (failures)
             _len += strlcpy_lit(title + _len, "failures", sizeof(title) - _len);
-         if (sync_state->failures && sync_state->conflicts)
+         if (failures && sync_state->conflicts)
             _len += strlcpy_lit(title + _len, " and ", sizeof(title) - _len);
          if (sync_state->conflicts)
             strlcpy_lit(title + _len, "conflicts", sizeof(title) - _len);
       }
-      task_free_title(task);
-      task_set_title(task, strdup(title));
+      task_cloud_sync_title(task, title);
 
       /* Inside the guard: every field below belongs to sync_state, and
        * the branch above exists precisely because task->state can be
@@ -3568,8 +3591,7 @@ static void task_cloud_sync_task_step(retro_task_t *task,
          {
             RARCH_WARN(CSPFX "Could not begin.\n");
             sync_state->failures = true;
-            task_free_title(task);
-            task_set_title(task, strdup("Cloud Sync failed"));
+            task_cloud_sync_title(task, "Cloud Sync failed");
             goto task_finished;
          }
          break;
@@ -3648,6 +3670,14 @@ static void task_cloud_sync_task_handler(retro_task_t *task)
    task_nbio_slice_open(&b);
    cloud_sync_poll(task_nbio_slice_within_budget, &b);
    task_cloud_sync_fetched_run(sync_state, &b);
+   if (!(task_get_flags(task) & RETRO_TASK_FLG_FINISHED))
+   {
+      bool waits = cloud_sync_server_status() == CLOUD_SYNC_SERVER_WAITS;
+      if (waits != sync_state->waits)
+         task_cloud_sync_title(task,
+               waits ? "Cloud Sync: waiting for the server" : CS_TITLE);
+      sync_state->waits = waits;
+   }
    task_cloud_sync_task_step(task, sync_state, &b);
    task_nbio_slice_close(&b);
 }
@@ -3772,7 +3802,6 @@ static bool task_cloud_sync_task_finder(retro_task_t *task, void *user_data)
 static bool task_push_cloud_sync_with_mode(int conflict_resolution,
       retro_task_callback_t cb, void *cb_data)
 {
-   char task_title[128];
    task_finder_data_t       find_data;
    task_cloud_sync_state_t *sync_state = NULL;
    retro_task_t            *task       = NULL;
@@ -3841,9 +3870,7 @@ static bool task_push_cloud_sync_with_mode(int conflict_resolution,
    sync_state->cb                  = cb;
    sync_state->cb_data             = cb_data;
 
-   strlcpy_lit(task_title, "Cloud Sync in progress", sizeof(task_title));
-
-   task_cloud_sync_task_setup(task, sync_state, task_title);
+   task_cloud_sync_task_setup(task, sync_state, CS_TITLE);
 
    task_queue_push(task);
    return true;

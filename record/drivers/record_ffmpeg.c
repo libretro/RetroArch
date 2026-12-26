@@ -28,6 +28,7 @@
 #include <rthreads/retro_eventcount.h>
 #include <retro_atomic.h>
 #include <gfx/scaler/scaler.h>
+#include <gfx/scaler/pixconv.h>
 #include <gfx/video_frame.h>
 #include <file/config_file.h>
 #include <audio/audio_resampler.h>
@@ -101,6 +102,11 @@ extern "C" {
 #define AV_INPUT_BUFFER_MIN_SIZE 16384
 #endif
 
+/* Rows as FFmpeg would align them, and as many as it would allocate:
+ * encoders may read a little past the picture. */
+#define FFMPEG_FRAME_ALIGN 64
+#define FFMPEG_FRAME_ROWS(height) (((height) + 31) & ~31)
+
 #define HAVE_CH_LAYOUT (LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(57, 28, 100))
 
 struct ff_video_info
@@ -108,8 +114,12 @@ struct ff_video_info
    AVCodecContext *codec;
    const AVCodec *encoder;
 
+   /* What the encoder is given, in a buffer it can keep a reference to:
+    * without one FFmpeg allocates a buffer and copies it. The next frame
+    * is written over it, or, while the encoder keeps it, into another
+    * one of the pool. */
    AVFrame *conv_frame;
-   uint8_t *conv_frame_buf;
+   AVBufferPool *conv_pool;
    int64_t frame_cnt;
 
    /* Output pixel format. */
@@ -128,6 +138,7 @@ struct ff_video_info
    struct scaler_ctx scaler;
    struct SwsContext *sws;
    bool use_sws;
+   bool direct_yuv;
 };
 
 struct ff_audio_info
@@ -135,16 +146,17 @@ struct ff_audio_info
    AVCodecContext *codec;
    const AVCodec *encoder;
 
+   /* The block being filled, as the encoder takes it: when planar, each
+    * channel's plane_frames samples in turn. It is the frame's buffer,
+    * from a pool as the video's. */
    uint8_t *buffer;
+   size_t plane_frames;
    size_t frames_in_buffer;
 
    int64_t frame_cnt;
 
-   /* The AVFrame handed to the encoder for every audio block. It only
-    * ever wraps buffer or planar_buf, which the handle owns, so it is
-    * allocated once here rather than with a sample buffer of its own
-    * on every block. */
    AVFrame *frame;
+   AVBufferPool *frame_pool;
 
    /* Most lossy audio codecs only support certain sampling rates.
     * Could use libswresample, but it doesn't support floating point ratios.
@@ -177,9 +189,6 @@ struct ff_audio_info
 
    int16_t *fixed_conv;
    size_t fixed_conv_frames;
-
-   void *planar_buf;
-   size_t planar_buf_frames;
 
    double ratio;
 };
@@ -436,6 +445,51 @@ static void ffmpeg_audio_resolve_sample_rate(ffmpeg_t *handle,
    }
 }
 
+/* An empty block to fill */
+static bool ffmpeg_audio_next_buffer(struct ff_audio_info *audio)
+{
+   int size;
+   int channels;
+   AVBufferRef *buf;
+   AVFrame *frame = audio->frame;
+
+   if (frame->buf[0] && av_buffer_is_writable(frame->buf[0]))
+      return true;
+   if (!(buf = av_buffer_pool_get(audio->frame_pool)))
+      return false;
+
+#if HAVE_CH_LAYOUT
+   channels          = audio->codec->ch_layout.nb_channels;
+#else
+   channels          = audio->codec->channels;
+#endif
+   size              = av_samples_get_buffer_size(NULL, channels,
+         (int)audio->plane_frames, audio->codec->sample_fmt, 1);
+   av_buffer_unref(&frame->buf[0]);
+   frame->buf[0]     = buf;
+   frame->nb_samples = (int)audio->plane_frames;
+   audio->buffer     = buf->data;
+   return size > 0 && avcodec_fill_audio_frame(frame, channels,
+         audio->codec->sample_fmt, buf->data, size, 1) >= 0;
+}
+
+/* A picture to convert into */
+static bool ffmpeg_video_next_buffer(struct ff_video_info *video)
+{
+   AVBufferRef *buf;
+   AVFrame *frame = video->conv_frame;
+
+   if (frame->buf[0] && av_buffer_is_writable(frame->buf[0]))
+      return true;
+   if (!(buf = av_buffer_pool_get(video->conv_pool)))
+      return false;
+   av_buffer_unref(&frame->buf[0]);
+   frame->buf[0]  = buf;
+   return av_image_fill_arrays(frame->data, frame->linesize, buf->data,
+         video->pix_fmt, frame->width, FFMPEG_FRAME_ROWS(frame->height),
+         FFMPEG_FRAME_ALIGN) >= 0;
+}
+
 static bool ffmpeg_init_audio(ffmpeg_t *handle, const char *audio_resampler)
 {
    int nb_channels;
@@ -517,7 +571,6 @@ static bool ffmpeg_init_audio(ffmpeg_t *handle, const char *audio_resampler)
    }
    else
    {
-      audio->codec->sample_fmt  = AV_SAMPLE_FMT_S16;
       audio->codec->sample_rate = (int)roundf(param->samplerate);
       audio->codec->time_base   = av_d2q(1.0 / param->samplerate, 1000000);
    }
@@ -550,15 +603,13 @@ static bool ffmpeg_init_audio(ffmpeg_t *handle, const char *audio_resampler)
    nb_channels = audio->codec->channels;
 #endif
 
-   audio->buffer = (uint8_t*)av_malloc(
-         audio->codec->frame_size *
-         nb_channels *
-         audio->sample_size);
+   /* A round number, so that each plane is as aligned as the first */
+   audio->plane_frames = (audio->codec->frame_size + 31) & ~31;
+   audio->frame_pool   = av_buffer_pool_init(audio->plane_frames
+         * nb_channels * audio->sample_size + FFMPEG_FRAME_ALIGN,
+         av_buffer_allocz);
 
-   if (!audio->buffer)
-      return false;
-
-   if (!(audio->frame = av_frame_alloc()))
+   if (!audio->frame_pool || !(audio->frame = av_frame_alloc()))
       return false;
    audio->frame->format = audio->codec->sample_fmt;
 #if HAVE_CH_LAYOUT
@@ -567,7 +618,7 @@ static bool ffmpeg_init_audio(ffmpeg_t *handle, const char *audio_resampler)
    audio->frame->channel_layout = audio->codec->channel_layout;
 #endif
 
-   return true;
+   return ffmpeg_audio_next_buffer(audio);
 }
 
 /* Returns the encoder's supported pixel formats, terminated by
@@ -755,7 +806,7 @@ static bool ffmpeg_open_hw_h264(ffmpeg_t *handle,
 
 static bool ffmpeg_init_video(ffmpeg_t *handle)
 {
-   size_t size;
+   int size;
    AVFrame *frame;
    struct ff_config_param *params  = &handle->config;
    struct ff_video_info *video     = &handle->video;
@@ -857,30 +908,27 @@ static bool ffmpeg_init_video(ffmpeg_t *handle)
          break;
    }
 
+   /* These need no scaler at the picture's size or twice that */
+   video->direct_yuv = pix_fmt == AV_PIX_FMT_YUV420P
+      || pix_fmt == AV_PIX_FMT_NV12;
+
    video->frame_drop_ratio = params->frame_drop_ratio;
 
-   size = av_image_get_buffer_size(video->pix_fmt, out_w, out_h, 1);
-   video->conv_frame_buf   = (uint8_t*)av_malloc(size);
-   /* NULL-check conv_frame_buf: the memset on the next line
-    * NULL-derefs on OOM, as does av_image_fill_arrays below
-    * which writes into frame->data pointers based on
-    * conv_frame_buf. */
-   if (!video->conv_frame_buf)
+   if ((size = av_image_get_buffer_size(video->pix_fmt, out_w,
+               FFMPEG_FRAME_ROWS(out_h), FFMPEG_FRAME_ALIGN)) < 0)
       return false;
-   /* Zero the buffer so padding pixels (from rounding odd dimensions
-    * up to even) are black rather than uninitialized. */
-   memset(video->conv_frame_buf, 0, size);
-   video->conv_frame       = av_frame_alloc();
+   /* Zeroed, so padding pixels (from rounding odd dimensions up to
+    * even) are black rather than uninitialized. */
+   video->conv_pool  = av_buffer_pool_init(size + FFMPEG_FRAME_ALIGN,
+         av_buffer_allocz);
+   if (!video->conv_pool || !(frame = av_frame_alloc()))
+      return false;
+   frame->width      = out_w;
+   frame->height     = out_h;
+   frame->format     = video->pix_fmt;
+   video->conv_frame = frame;
 
-   frame = video->conv_frame;
-   av_image_fill_arrays(frame->data, frame->linesize, video->conv_frame_buf,
-         video->pix_fmt, out_w, out_h, 1);
-
-   video->conv_frame->width  = out_w;
-   video->conv_frame->height = out_h;
-   video->conv_frame->format = video->pix_fmt;
-
-   return true;
+   return ffmpeg_video_next_buffer(video);
 }
 
 /* RTMP ingest (Twitch, YouTube, Facebook, Kick) wants H.264 + AAC-LC in
@@ -1516,13 +1564,13 @@ static void ffmpeg_free(void *data)
 
    avcodec_free_context(&handle->audio.codec);
 
-   av_free(handle->audio.buffer);
    av_frame_free(&handle->audio.frame);
+   av_buffer_pool_uninit(&handle->audio.frame_pool);
 
    avcodec_free_context(&handle->video.codec);
 
    av_frame_free(&handle->video.conv_frame);
-   av_free(handle->video.conv_frame_buf);
+   av_buffer_pool_uninit(&handle->video.conv_pool);
 
    scaler_ctx_gen_reset(&handle->video.scaler);
 
@@ -1559,7 +1607,6 @@ static void ffmpeg_free(void *data)
    av_free(handle->audio.float_conv);
    av_free(handle->audio.resample_out);
    av_free(handle->audio.fixed_conv);
-   av_free(handle->audio.planar_buf);
    /* The muxer context owns its streams, their codec parameters, its
     * metadata and its url; releasing just the struct left the rest
     * behind on every session. */
@@ -2322,8 +2369,22 @@ static void ffmpeg_scale_input(ffmpeg_t *handle,
    /* Attempt to preserve more information if we scale down. */
    bool shrunk = dst_w < src_w || dst_h < src_h;
 
+   bool twice = dst_w == src_w * 2 && dst_h == src_h * 2;
+   bool same  = dst_w == src_w && dst_h == src_h;
+
+   if (     handle->video.direct_yuv && !vid->rgba
+         && (twice || (same && handle->video.pix_size != 4)))
+      conv_pixels_yuv420(handle->video.conv_frame->data,
+            handle->video.conv_frame->linesize, vid->data,
+            (int)src_w, (int)src_h, vid->pitch,
+            (int)handle->video.pix_size, twice);
+   else if (handle->video.direct_yuv && same
+         && handle->video.pix_size == 4)
+      conv_argb8888_yuv420(handle->video.conv_frame->data,
+            handle->video.conv_frame->linesize, vid->data,
+            (int)src_w, (int)src_h, vid->pitch, vid->rgba);
    /* The scaler is set up for one format of input */
-   if (handle->video.use_sws || vid->rgba)
+   else if (handle->video.use_sws || vid->rgba)
    {
       int linesize      = vid->pitch;
 
@@ -2380,8 +2441,9 @@ static void ffmpeg_rotate_run(uint8_t *dst, const uint8_t *src,
 
 /* Counter-clockwise quarter turns. For a transpose, visit a strip
  * of source rows at a time so their cache lines stay hot. */
-static void ffmpeg_rotate_frame(uint8_t *dst, const uint8_t *src,
-      unsigned w, unsigned h, int src_pitch, unsigned bpp, unsigned rot)
+static void ffmpeg_rotate_frame(uint8_t *dst, int dst_pitch,
+      const uint8_t *src, unsigned w, unsigned h, int src_pitch,
+      unsigned bpp, unsigned rot)
 {
    unsigned x, y;
    if (!w || !h)
@@ -2389,7 +2451,7 @@ static void ffmpeg_rotate_frame(uint8_t *dst, const uint8_t *src,
    if (rot == 2)
    {
       for (y = 0; y < h; y++)
-         ffmpeg_rotate_run(dst + (size_t)(h - 1 - y) * w * bpp,
+         ffmpeg_rotate_run(dst + (size_t)(h - 1 - y) * dst_pitch,
                src + (ptrdiff_t)y * src_pitch + (size_t)(w - 1) * bpp,
                -(ptrdiff_t)bpp, w, bpp);
       return;
@@ -2404,7 +2466,7 @@ static void ffmpeg_rotate_frame(uint8_t *dst, const uint8_t *src,
       for (x = 0; x < w; x++)
       {
          unsigned dy = rot == 1 ? w - 1 - x : x;
-         ffmpeg_rotate_run(dst + ((size_t)dy * h + y) * bpp,
+         ffmpeg_rotate_run(dst + (size_t)dy * dst_pitch + y * bpp,
                row + (size_t)x * bpp, step, rows, bpp);
       }
    }
@@ -2415,7 +2477,15 @@ static void ffmpeg_prepare_video_frame(ffmpeg_t *handle,
 {
    struct record_video_data rotated;
 
-   if (handle->params.rotation && !vid->is_dupe && vid->data)
+   if (vid->is_dupe)
+      return;
+   if (!ffmpeg_video_next_buffer(&handle->video))
+   {
+      handle->encode_failed = true;
+      return;
+   }
+
+   if (handle->params.rotation && vid->data)
    {
       unsigned bpp = (unsigned)handle->video.pix_size;
       unsigned w   = VIDEO_SCALE_W(vid->dims);
@@ -2425,11 +2495,10 @@ static void ffmpeg_prepare_video_frame(ffmpeg_t *handle,
       AVFrame *frame = handle->video.conv_frame;
       /* No conversion, padding or scaling remains after rotation. */
       if (!handle->video.use_sws && !vid->rgba && dims == handle->params.out_dims
-            && handle->video.in_pix_fmt == handle->video.pix_fmt
-            && frame->linesize[0] == (int)(VIDEO_SCALE_W(dims) * bpp))
+            && handle->video.in_pix_fmt == handle->video.pix_fmt)
       {
-         ffmpeg_rotate_frame(frame->data[0], (const uint8_t*)vid->data,
-               w, h, vid->pitch, bpp, rot);
+         ffmpeg_rotate_frame(frame->data[0], frame->linesize[0],
+               (const uint8_t*)vid->data, w, h, vid->pitch, bpp, rot);
          return;
       }
       if (!handle->video_rot_buf)
@@ -2438,18 +2507,17 @@ static void ffmpeg_prepare_video_frame(ffmpeg_t *handle,
       if (     handle->video_rot_buf
             && (size_t)w * h <= VIDEO_SCALE_AREA(handle->params.fb_dims))
       {
-         ffmpeg_rotate_frame(handle->video_rot_buf,
-               (const uint8_t*)vid->data, w, h, vid->pitch, bpp, rot);
          rotated        = *vid;
          rotated.data   = handle->video_rot_buf;
          rotated.dims   = dims;
          rotated.pitch  = (int)(VIDEO_SCALE_W(rotated.dims) * bpp);
+         ffmpeg_rotate_frame(handle->video_rot_buf, rotated.pitch,
+               (const uint8_t*)vid->data, w, h, vid->pitch, bpp, rot);
          vid            = &rotated;
       }
    }
 
-   if (!vid->is_dupe)
-      ffmpeg_scale_input(handle, vid);
+   ffmpeg_scale_input(handle, vid);
 }
 
 static bool ffmpeg_encode_prepared_frame(ffmpeg_t *handle, unsigned pts_skip)
@@ -2482,132 +2550,129 @@ static bool ffmpeg_encode_prepared_frame(ffmpeg_t *handle, unsigned pts_skip)
    return true;
 }
 
-static void planarize_float(float *out, const float *in,
-      size_t frames, unsigned channels)
+/* A span of interleaved samples to its channels' planes. It starts
+ * @offset samples into the block, which may be between two channels: a
+ * wrap of the queue splits a frame anywhere. */
+static void ffmpeg_planar_s16_span(int16_t *out, const int16_t *src,
+      size_t offset, size_t count, size_t plane_frames, unsigned channels)
 {
    size_t i;
    unsigned ch;
-
-   if (channels == 2)
+   if (channels == 2 && !(offset & 1) && !(count & 1))
    {
-      for (i = 0; i < frames; i++)
+      int16_t *left  = out + offset / 2;
+      int16_t *right = left + plane_frames;
+      for (i = 0; i < count / 2; i++)
       {
-         out[i] = in[2 * i + 0];
-         out[i + frames] = in[2 * i + 1];
+         left[i]  = src[2 * i];
+         right[i] = src[2 * i + 1];
       }
       return;
    }
-   for (ch = 0; ch < channels; ch++)
-      for (i = 0; i < frames; i++)
-         out[ch * frames + i] = in[i * channels + ch];
+   for (ch = 0; ch < channels && ch < count; ch++)
+   {
+      size_t sample  = offset + ch;
+      int16_t *plane = out + (sample % channels) * plane_frames
+         + sample / channels;
+      for (i = ch; i < count; i += channels)
+         *plane++ = src[i];
+   }
 }
 
-static void planarize_s16(int16_t *out, const int16_t *in,
-      size_t frames, unsigned channels)
+static void ffmpeg_planar_float_span(float *out, const float *src,
+      size_t offset, size_t count, size_t plane_frames, unsigned channels)
 {
    size_t i;
    unsigned ch;
-
-   if (channels == 2)
+   if (channels == 2 && !(offset & 1) && !(count & 1))
    {
-      for (i = 0; i < frames; i++)
+      float *left  = out + offset / 2;
+      float *right = left + plane_frames;
+      for (i = 0; i < count / 2; i++)
       {
-         out[i] = in[2 * i + 0];
-         out[i + frames] = in[2 * i + 1];
+         left[i]  = src[2 * i];
+         right[i] = src[2 * i + 1];
       }
       return;
    }
-   for (ch = 0; ch < channels; ch++)
-      for (i = 0; i < frames; i++)
-         out[ch * frames + i] = in[i * channels + ch];
+   for (ch = 0; ch < channels && ch < count; ch++)
+   {
+      size_t sample = offset + ch;
+      float *plane  = out + (sample % channels) * plane_frames
+         + sample / channels;
+      for (i = ch; i < count; i += channels)
+         *plane++ = src[i];
+   }
 }
 
-static uint8_t *planarize_audio(ffmpeg_t *handle)
+static void ffmpeg_planar_s16_to_float_span(float *out, const int16_t *src,
+      size_t offset, size_t count, size_t plane_frames, unsigned channels)
 {
-   /* One channel or one sample per plane already has planar byte order. */
-   if (!handle->audio.is_planar || handle->params.channels == 1
-         || handle->audio.frames_in_buffer == 1)
-      return handle->audio.buffer;
-
-   if (handle->audio.frames_in_buffer > handle->audio.planar_buf_frames)
+   size_t i;
+   unsigned ch;
+   if (channels == 2 && !(offset & 1) && !(count & 1))
    {
-      /* realloc-to-tmp: av_realloc follows C realloc contract and
-       * leaves the old buffer intact on failure.  Pre-patch self-
-       * assigned planar_buf to the return, which on OOM would
-       * leak the old buffer AND leave planar_buf_frames (and
-       * subsequently the 'frames_in_buffer > planar_buf_frames'
-       * guard above) claiming the old size.  On next call with
-       * the same or smaller frame count the guard would skip the
-       * realloc branch and pass a now-NULL planar_buf to
-       * planarize_float/s16 below, NULL-derefing. */
-      void *new_buf = av_realloc(handle->audio.planar_buf,
-            handle->audio.frames_in_buffer * handle->params.channels *
-            handle->audio.sample_size);
-      if (!new_buf)
-         return NULL;
-      handle->audio.planar_buf = new_buf;
-
-      handle->audio.planar_buf_frames = handle->audio.frames_in_buffer;
+      float *left  = out + offset / 2;
+      float *right = left + plane_frames;
+      for (i = 0; i < count / 2; i++)
+      {
+         left[i]  = src[2 * i]     * (1.0f / 32768.0f);
+         right[i] = src[2 * i + 1] * (1.0f / 32768.0f);
+      }
+      return;
    }
+   for (ch = 0; ch < channels && ch < count; ch++)
+   {
+      size_t sample = offset + ch;
+      float *plane  = out + (sample % channels) * plane_frames
+         + sample / channels;
+      for (i = ch; i < count; i += channels)
+         *plane++ = src[i] * (1.0f / 32768.0f);
+   }
+}
 
-   if (handle->audio.use_float)
-      planarize_float((float*)handle->audio.planar_buf,
-            (const float*)handle->audio.buffer,
-            handle->audio.frames_in_buffer, handle->params.channels);
+/* Samples to their place in the block, @offset of them into it */
+static void ffmpeg_audio_store(struct ff_audio_info *audio,
+      unsigned channels, const void *src, bool src_float,
+      size_t offset, size_t count)
+{
+   bool planar = audio->is_planar && channels > 1;
+   if (!audio->use_float)
+   {
+      int16_t *out = (int16_t*)audio->buffer;
+      if (planar)
+         ffmpeg_planar_s16_span(out, (const int16_t*)src, offset, count,
+               audio->plane_frames, channels);
+      else
+         memcpy(out + offset, src, count * sizeof(*out));
+   }
    else
-      planarize_s16((int16_t*)handle->audio.planar_buf,
-            (const int16_t*)handle->audio.buffer,
-            handle->audio.frames_in_buffer, handle->params.channels);
-   return (uint8_t*)handle->audio.planar_buf;
+   {
+      float *out = (float*)audio->buffer;
+      if (planar && src_float)
+         ffmpeg_planar_float_span(out, (const float*)src, offset, count,
+               audio->plane_frames, channels);
+      else if (planar)
+         ffmpeg_planar_s16_to_float_span(out, (const int16_t*)src, offset,
+               count, audio->plane_frames, channels);
+      else if (src_float)
+         memcpy(out + offset, src, count * sizeof(*out));
+      else
+         convert_s16_to_float(out + offset, (const int16_t*)src, count,
+               1.0f);
+   }
 }
 
-static bool encode_audio(ffmpeg_t *handle, bool dry, bool prepared)
+static bool encode_audio(ffmpeg_t *handle, bool dry)
 {
    int ret;
    AVFrame *frame = handle->audio.frame;
-   int samples_size;
    AVPacket *pkt = handle->pkt;
 
    if (!dry)
    {
-#if HAVE_CH_LAYOUT
-      int nb_channels = handle->audio.codec->ch_layout.nb_channels;
-#else
-      int nb_channels = handle->audio.codec->channels;
-#endif
-      uint8_t *samples = prepared ? handle->audio.buffer : planarize_audio(handle);
-      frame->nb_samples     = (int)handle->audio.frames_in_buffer;
-      frame->pts            = handle->audio.frame_cnt;
-
-      if (!samples)
-      {
-         handle->encode_failed = true;
-         return false;
-      }
-
-      /* Match the tightly packed sample buffers. */
-      samples_size          = av_samples_get_buffer_size(
-            NULL,
-            nb_channels,
-            (int)handle->audio.frames_in_buffer,
-            handle->audio.codec->sample_fmt, 1);
-
-      /* The frame wraps the handle's own sample buffer; the encoder
-       * copies out of a frame that does not own its data. */
-      if (samples_size < 0)
-      {
-         handle->encode_failed = true;
-         return false;
-      }
-      if (avcodec_fill_audio_frame(frame,
-            nb_channels,
-            handle->audio.codec->sample_fmt,
-            samples,
-            samples_size, 1) < 0)
-      {
-         handle->encode_failed = true;
-         return false;
-      }
+      frame->nb_samples = (int)handle->audio.frames_in_buffer;
+      frame->pts        = handle->audio.frame_cnt;
    }
 
    ret = avcodec_send_frame(handle->audio.codec, dry ? NULL : frame);
@@ -2692,9 +2757,6 @@ static bool ffmpeg_audio_resample(ffmpeg_t *handle,
       aud->frames = info.output_frames;
       return true;
    }
-
-   if (!handle->audio.use_float && !handle->audio.resampler)
-      return true;
 
    {
       size_t needed_out = (size_t)(aud->frames * handle->audio.ratio) + 16;
@@ -2823,220 +2885,143 @@ static bool ffmpeg_audio_resample(ffmpeg_t *handle,
    return true;
 }
 
-static bool ffmpeg_encode_buffered_audio(ffmpeg_t *handle, bool prepared)
+static bool ffmpeg_encode_buffered_audio(ffmpeg_t *handle)
 {
-   if (!encode_audio(handle, false, prepared))
+   if (!encode_audio(handle, false))
       return false;
    handle->audio.frame_cnt += handle->audio.frames_in_buffer;
    handle->audio.frames_in_buffer = 0;
+   if (ffmpeg_audio_next_buffer(&handle->audio))
+      return true;
+   handle->encode_failed = true;
+   return false;
+}
+
+static bool ffmpeg_audio_resamples(const struct ff_audio_info *audio)
+{
+   return audio->resampler || audio->resampler_int16;
+}
+
+/* Resampled audio, or the queue's where there is no need to */
+static bool ffmpeg_audio_store_blocks(ffmpeg_t *handle,
+      const struct record_audio_data *aud)
+{
+   struct ff_audio_info *audio = &handle->audio;
+   unsigned channels           = handle->params.channels;
+   bool src_float              = audio->use_float
+      && ffmpeg_audio_resamples(audio);
+   size_t frame_bytes          = channels
+      * (src_float ? sizeof(float) : sizeof(int16_t));
+   size_t block                = (size_t)audio->codec->frame_size;
+   size_t written              = 0;
+
+   while (written < aud->frames)
+   {
+      size_t frames = MIN(aud->frames - written,
+            block - audio->frames_in_buffer);
+      ffmpeg_audio_store(audio, channels,
+            (const uint8_t*)aud->data + written * frame_bytes, src_float,
+            audio->frames_in_buffer * channels, frames * channels);
+      written                 += frames;
+      audio->frames_in_buffer += frames;
+      if (audio->frames_in_buffer < block)
+         break;
+      if (!ffmpeg_encode_buffered_audio(handle))
+         return false;
+   }
    return true;
 }
 
 static bool ffmpeg_push_audio_thread(ffmpeg_t *handle,
-      struct record_audio_data *aud, bool require_block)
+      struct record_audio_data *aud)
 {
-   size_t written_frames = 0;
-
-   bool direct_float = handle->audio.use_float && !handle->audio.resampler
-         && !handle->audio.resampler_int16 && handle->audio.buffer;
-   if (!direct_float && !ffmpeg_audio_resample(handle, aud))
+   if (     ffmpeg_audio_resamples(&handle->audio)
+         && !ffmpeg_audio_resample(handle, aud))
    {
       handle->encode_failed = true;
       return false;
    }
-
-   while (written_frames < aud->frames)
-   {
-      size_t can_write       = handle->audio.codec->frame_size -
-         handle->audio.frames_in_buffer;
-      size_t write_left      = aud->frames - written_frames;
-      size_t write_frames    = write_left > can_write ? can_write : write_left;
-      size_t write_size      = write_frames *
-         handle->params.channels * handle->audio.sample_size;
-      size_t bytes_in_buffer = handle->audio.frames_in_buffer *
-         handle->params.channels * handle->audio.sample_size;
-      size_t written_bytes   = written_frames *
-         handle->params.channels * handle->audio.sample_size;
-
-      if (direct_float)
-         convert_s16_to_float((float*)(handle->audio.buffer + bytes_in_buffer),
-               (const int16_t*)aud->data + written_frames * handle->params.channels,
-               write_frames * handle->params.channels, 1.0f);
-      else if (handle->audio.buffer && aud->data != handle->audio.buffer)
-         memcpy(handle->audio.buffer + bytes_in_buffer,
-               (const uint8_t*)aud->data + written_bytes,
-               write_size);
-
-      written_frames                 += write_frames;
-      handle->audio.frames_in_buffer += write_frames;
-
-      if ((handle->audio.frames_in_buffer
-               < (size_t)handle->audio.codec->frame_size)
-            && require_block)
-         break;
-
-      if (!ffmpeg_encode_buffered_audio(handle, false))
-         return false;
-   }
-   return true;
+   return ffmpeg_audio_store_blocks(handle, aud);
 }
 
-/* A ring wrap can split a frame between channels. Keep the contiguous
- * fast path and scatter only split blocks by their absolute sample index. */
-static void ffmpeg_planar_s16_span(int16_t *out, const int16_t *src,
-      size_t offset, size_t count, size_t frames, unsigned channels)
-{
-   unsigned ch;
-   for (ch = 0; ch < channels && ch < count; ch++)
-   {
-      size_t i, sample = offset + ch;
-      int16_t *plane = out + (sample % channels) * frames + sample / channels;
-      for (i = ch; i < count; i += channels)
-         *plane++ = src[i];
-   }
-}
-
-static bool ffmpeg_read_planar_s16(ffmpeg_t *handle, size_t frames)
+/* Up to one block out of the queue, which it reads in place but for a
+ * wrap the resampler can't take. The space is released before encoding
+ * can block. */
+static bool ffmpeg_audio_fifo_take(ffmpeg_t *handle, void **scratch,
+      size_t frames, bool notify_space)
 {
    const void *first, *second;
-   unsigned channels = handle->params.channels;
-   int16_t *out = (int16_t*)handle->audio.buffer;
-   size_t first_bytes, bytes = frames * channels * sizeof(int16_t);
-   size_t got = retro_spsc_read_begin_pair(&handle->audio_fifo, &first,
-         &first_bytes, &second, bytes);
-   if (got != bytes || first_bytes % sizeof(int16_t)
-         || (uintptr_t)first % sizeof(int16_t)
-         || (uintptr_t)second % sizeof(int16_t))
+   size_t first_bytes;
+   struct record_audio_data aud = {0};
+   struct ff_audio_info *audio  = &handle->audio;
+   unsigned channels            = handle->params.channels;
+   size_t bytes                 = frames * channels * sizeof(int16_t);
+   bool resamples               = ffmpeg_audio_resamples(audio);
+   bool in_place                = !resamples && !audio->frames_in_buffer
+      && frames <= (size_t)audio->codec->frame_size;
+   bool resampled               = true;
+   size_t got                   = retro_spsc_read_begin_pair(
+         &handle->audio_fifo, &first, &first_bytes, &second, bytes);
+
+   if (got != bytes)
    {
       retro_spsc_read_end(&handle->audio_fifo, 0);
       return false;
    }
-   if (!second)
-      planarize_s16(out, (const int16_t*)first, frames, channels);
+
+   if (in_place)
+   {
+      size_t samples = first_bytes / sizeof(int16_t);
+      ffmpeg_audio_store(audio, channels, first, false, 0, samples);
+      if (second)
+         ffmpeg_audio_store(audio, channels, second, false, samples,
+               (bytes - first_bytes) / sizeof(int16_t));
+      audio->frames_in_buffer = frames;
+   }
    else
    {
-      size_t n = first_bytes / sizeof(int16_t);
-      ffmpeg_planar_s16_span(out, (const int16_t*)first, 0, n, frames, channels);
-      ffmpeg_planar_s16_span(out, (const int16_t*)second, n,
-            frames * channels - n, frames, channels);
+      aud.frames     = frames;
+      aud.data       = first;
+      if (second || !resamples)
+      {
+         if (!*scratch && !(*scratch = av_malloc(bytes)))
+         {
+            retro_spsc_read_end(&handle->audio_fifo, 0);
+            return false;
+         }
+         memcpy(*scratch, first, first_bytes);
+         if (second)
+            memcpy((uint8_t*)*scratch + first_bytes, second,
+                  bytes - first_bytes);
+         aud.data    = *scratch;
+      }
+      if (resamples)
+         resampled   = ffmpeg_audio_resample(handle, &aud);
    }
+
    retro_spsc_read_end(&handle->audio_fifo, bytes);
-   return true;
-}
-
-/* Convert packed S16 directly into the final float planes. A FIFO
- * wrap can occur between any two channels, not just between frames. */
-static void ffmpeg_planar_float_span(float *out, const int16_t *src,
-      size_t offset, size_t count, size_t frames, unsigned channels)
-{
-   size_t i;
-   unsigned ch;
-   if (channels == 2 && !offset && count == 2 * frames)
-   {
-      for (i = 0; i < frames; i++)
-      {
-         out[i]          = src[2 * i]     * (1.0f / 32768.0f);
-         out[frames + i] = src[2 * i + 1] * (1.0f / 32768.0f);
-      }
-      return;
-   }
-   for (ch = 0; ch < channels && ch < count; ch++)
-   {
-      size_t sample = offset + ch;
-      float *plane = out + (sample % channels) * frames + sample / channels;
-      for (i = ch; i < count; i += channels)
-         *plane++ = src[i] * (1.0f / 32768.0f);
-   }
-}
-
-/* Read up to one unconverted block straight into the empty encoder frame.
- * The FIFO space is released before resampling or encoding can block. */
-static bool ffmpeg_audio_fifo_take(ffmpeg_t *handle, void **scratch,
-      size_t frames, bool notify_space)
-{
-   struct record_audio_data aud = {0};
-   size_t bytes = frames * handle->params.channels * sizeof(int16_t);
-   void *dst;
-   if (handle->audio.is_planar && !handle->audio.use_float
-         && !handle->audio.resampler && !handle->audio.resampler_int16
-         && !handle->audio.frames_in_buffer && handle->audio.buffer
-         && handle->params.channels > 1 && frames > 1
-         && frames == (size_t)handle->audio.codec->frame_size
-         && ffmpeg_read_planar_s16(handle, frames))
-   {
-      if (notify_space)
-         retro_eventcount_notify(&handle->space);
-      handle->audio.frames_in_buffer = frames;
-      return ffmpeg_encode_buffered_audio(handle, true);
-   }
-   /* Convert each readable span before releasing it. A wrap can split a
-    * multichannel frame, so the destination offset is measured in samples. */
-   if (handle->audio.use_float && !handle->audio.resampler
-         && !handle->audio.resampler_int16 && !handle->audio.frames_in_buffer
-         && handle->audio.buffer && frames)
-   {
-      const void *first, *second;
-      size_t first_bytes;
-      size_t got = retro_spsc_read_begin_pair(&handle->audio_fifo, &first,
-            &first_bytes, &second, bytes);
-      if (got == bytes && !(first_bytes % sizeof(int16_t))
-            && !((uintptr_t)first % sizeof(int16_t))
-            && !((uintptr_t)second % sizeof(int16_t)))
-      {
-         float *out = (float*)handle->audio.buffer;
-         size_t samples = first_bytes / sizeof(int16_t);
-         bool planar = handle->audio.is_planar && handle->params.channels > 1
-               && frames == (size_t)handle->audio.codec->frame_size;
-         if (planar)
-         {
-            ffmpeg_planar_float_span(out, (const int16_t*)first, 0, samples,
-                  frames, handle->params.channels);
-            if (second)
-               ffmpeg_planar_float_span(out, (const int16_t*)second, samples,
-                     (bytes - first_bytes) / sizeof(int16_t), frames,
-                     handle->params.channels);
-         }
-         else
-         {
-            convert_s16_to_float(out, (const int16_t*)first, samples, 1.0f);
-            if (second)
-               convert_s16_to_float(out + samples, (const int16_t*)second,
-                     (bytes - first_bytes) / sizeof(int16_t), 1.0f);
-         }
-         retro_spsc_read_end(&handle->audio_fifo, bytes);
-         if (notify_space)
-            retro_eventcount_notify(&handle->space);
-         handle->audio.frames_in_buffer = frames;
-         return frames < (size_t)handle->audio.codec->frame_size
-               || ffmpeg_encode_buffered_audio(handle, planar);
-      }
-      retro_spsc_read_end(&handle->audio_fifo, 0);
-   }
-   if (!handle->audio.use_float && !handle->audio.resampler
-         && !handle->audio.resampler_int16 && !handle->audio.frames_in_buffer
-         && handle->audio.buffer)
-      dst = handle->audio.buffer;
-   else
-   {
-      if (!*scratch && !(*scratch = av_malloc(bytes)))
-         return false;
-      dst = *scratch;
-   }
-   retro_spsc_read(&handle->audio_fifo, dst, bytes);
    if (notify_space)
       retro_eventcount_notify(&handle->space);
-   aud.frames = frames;
-   aud.data   = dst;
-   ffmpeg_push_audio_thread(handle, &aud, true);
+
+   /* What fails here is in encode_failed, as for the video */
+   if (in_place)
+   {
+      if (frames == (size_t)audio->codec->frame_size)
+         ffmpeg_encode_buffered_audio(handle);
+   }
+   else if (!resampled)
+      handle->encode_failed = true;
+   else
+      ffmpeg_audio_store_blocks(handle, &aud);
    return true;
 }
 
 static void ffmpeg_flush_audio(ffmpeg_t *handle)
 {
    if (handle->audio.frames_in_buffer)
-      ffmpeg_encode_buffered_audio(handle, false);
+      ffmpeg_encode_buffered_audio(handle);
 
-   encode_audio(handle, true, false);
+   encode_audio(handle, true);
 }
 
 /* Keep the descriptor queued while the scaler borrows its pixels.
@@ -3130,7 +3115,7 @@ static void ffmpeg_flush_buffers(ffmpeg_t *handle)
          size_t bytes = MIN(handle->audio_silence_pending, audio_buf_size);
          aud.frames = bytes / (sizeof(int16_t) * handle->params.channels);
          aud.data   = silence;
-         ffmpeg_push_audio_thread(handle, &aud, true);
+         ffmpeg_push_audio_thread(handle, &aud);
          handle->audio_silence_pending -= bytes;
       }
    }

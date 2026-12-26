@@ -418,6 +418,8 @@ bool menu_media_controls_update(menu_media_controls_t *media,
    gfx_media_controls_configure(&media->controls,
          settings->uints.media_player_seek_seconds,
          settings->uints.media_player_controls_timeout);
+   active.controls_top = settings->bools.media_player_controls_top;
+   media->controls.scale_percent = settings->uints.media_player_controls_scale;
    if (gfx_media_controls_update(&media->controls, &active, width, height, now))
    {
       bool valid = pointer && pointer->type != MENU_POINTER_DISABLED
@@ -458,9 +460,9 @@ bool menu_media_controls_update(menu_media_controls_t *media,
       media->controls.subtitle_active = enabled && active.subtitle_tracks &&
             gfx_media_subtitle_active(media->subtitle);
       subtitle_changed = changed || seeking != media->subtitle_seeking;
-      if (subtitle_changed)
-         gfx_media_subtitle_publish(&media->subtitle_mailbox,
-               seeking ? NULL : gfx_media_subtitle_view(media->subtitle));
+      if (subtitle_changed && (!seeking || !media->subtitle_seeking))
+         gfx_media_subtitle_publish_current(&media->subtitle_mailbox,
+               seeking ? NULL : media->subtitle);
       media->subtitle_seeking = seeking;
       /* A ready picture without shader support has no toolbar target. */
       if (media->controls.target.identity
@@ -1016,7 +1018,16 @@ int menu_media_ass_draw(menu_media_controls_t *media, rsubtitle_ass_target_t *ta
    rsubtitle_srt_t *track = gfx_media_subtitle_acquire(&media->subtitle_mailbox, &time_us);
    int drawn;
    if (!track) return 0;
-   drawn = rsubtitle_ass_render(track, time_us, target);
+   if (media->view.visible && media->view.layout.panel.h > 0)
+   {
+      const gfx_media_layout_t *layout = &media->view.layout;
+      int pad = layout->unit / 4;
+      int top = layout->top ? layout->panel.y + layout->panel.h + pad : 0;
+      int bottom = layout->top ? 0 : target->height - layout->panel.y + pad;
+      drawn = rsubtitle_ass_render_inset(track, time_us, target, top, bottom);
+   }
+   else
+      drawn = rsubtitle_ass_render(track, time_us, target);
    rsubtitle_srt_free(track);
    return drawn;
 }
@@ -1070,12 +1081,15 @@ static void menu_media_subtitle_draw(menu_media_controls_t *media,
       *next = '\0';
       line = next + 1;
    }
-   bottom = media->view.visible ? media->view.layout.panel.y - line_height / 2
+   bottom = media->view.visible && !media->view.layout.top ? media->view.layout.panel.y - line_height / 2
       : height - line_height;
    if (alignment >= 7)
       bottom = ((int)count + 1) * line_height;
    else if (alignment >= 4)
       bottom = (height + (int)count * line_height) / 2;
+   if (media->view.visible && media->view.layout.top)
+      bottom = MAX(bottom, media->view.layout.panel.y + media->view.layout.panel.h
+            + ((int)count + 1) * line_height);
    for (i = 0; i < count; i++)
    {
       gfx_media_rect_t background;
@@ -1265,8 +1279,8 @@ static bool menu_media_icon_mirrors_x(unsigned icon)
          || icon == MEDIA_ICON_SHADER || icon == MEDIA_ICON_SPREAD;
 }
 
-#ifdef HAVE_RGUI
-/* RGUI writes native framebuffer colours. Resolve coverage once per
+#if defined(HAVE_RGUI) || (defined(HAVE_GFX_WIDGETS) && defined(HAVE_OVERLAY))
+/* RGUI and the media editor share masks. Resolve coverage once per
  * button size into one bit per pixel, with bit zero on the left. */
 void menu_media_icon_rows(enum menu_media_icon icon, unsigned size, uint32_t *rows)
 {
@@ -1689,7 +1703,8 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
          box.w = MIN(measured,available)+2*pad;
          box.h = view->layout.unit+2*pad;
          box.x = MAX(pad,MIN(center-box.w/2,width-box.w-pad));
-         box.y = MAX(0,view->layout.panel.y-box.h-pad);
+         box.y = view->layout.top ? view->layout.panel.y + view->layout.panel.h + pad
+               : MAX(0,view->layout.panel.y-box.h-pad);
          menu_media_quad(display,userdata,dims,&box,0.96f,0.96f,0.96f,1.0f);
          gfx_display_draw_text(font,tip,box.x+box.w/2,box.y+pad+view->layout.unit*0.75f,
                dims,0x202020ffU,TEXT_ALIGN_CENTER,fit,false,0.0f,false);

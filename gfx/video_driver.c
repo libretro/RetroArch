@@ -4397,6 +4397,31 @@ static void recording_dump_frame(
           * it might take 3-4 times before this returns true. */
          performance_counter_init(record_perf_readback, "record_readback");
          performance_counter_start_plus(perf, record_perf_readback);
+         /* Read by the encoder where the driver has it */
+         if (     !read_to && record_st->gpu_bgrx
+               && record_st->driver->push_video_lend
+#ifdef HAVE_THREADS
+               && !video_st->thread_wrapper_active
+#endif
+               && video_st->poke && video_st->poke->record_acquire)
+         {
+            struct record_video_lease lease;
+            if (video_st->poke->record_acquire(video_st->data, vp.dims, true,
+                     &ffemu_data, &lease))
+            {
+               performance_counter_stop_plus(perf, record_perf_readback);
+               if (!ffemu_data.data)
+                  return;
+               ffemu_data.dims = vp.dims;
+               if (!record_st->driver->push_video_lend(record_st->data,
+                        &ffemu_data, &lease))
+               {
+                  record_st->driver->push_video(record_st->data, &ffemu_data);
+                  lease.done(lease.owner, lease.slot);
+               }
+               return;
+            }
+         }
          if (!read_to && record_st->gpu_bgrx && vid->read_viewport_bgrx
                && record_st->driver->push_video_readback
                && record_st->driver->push_video_readback(record_st->data,

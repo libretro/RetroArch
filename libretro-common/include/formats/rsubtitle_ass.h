@@ -38,5 +38,9 @@ typedef struct rsubtitle_ass_target
 
 int rsubtitle_ass_render(rsubtitle_srt_t *track, int64_t time_us,
       const rsubtitle_ass_target_t *target);
+/* Minimum vertical margins in target pixels for automatic alignment.
+ * Explicit positions and motion retain the script's full video coordinates. */
+int rsubtitle_ass_render_inset(rsubtitle_srt_t *track, int64_t time_us,
+      const rsubtitle_ass_target_t *target, int top, int bottom);
 RETRO_END_DECLS
 #endif

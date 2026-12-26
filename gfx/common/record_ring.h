@@ -31,6 +31,9 @@
 /* This many reads behind, the driver waits for the GPU instead: more
  * would be frames the recording's end cuts off */
 #define RECORD_RING_FULL  6
+/* As many may be lent to a recorder that takes each in turn: with more,
+ * a full ring would have no slot for the next frame */
+#define RECORD_RING_LENT (RECORD_RING_SLOTS - RECORD_RING_FULL)
 
 typedef struct
 {

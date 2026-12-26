@@ -3,6 +3,7 @@
 #include "../input/overlay_v2_art.h"
 #include "../input/overlay_v2_motion.h"
 #include <queues/retro_triple_buffer.h>
+#include <array/rhmap.h>
 
 enum overlay_canvas_shortcut
 {
@@ -20,14 +21,23 @@ enum overlay_canvas_shortcut
 static const char *const canvas_shapes[] = {OVERLAY_EDITOR_SHAPES};
 #define CANVAS_SHAPE_COUNT ARRAY_SIZE(canvas_shapes)
 static const uint32_t canvas_palette[] = {OVERLAY_EDITOR_PALETTE};
-/* Both galleries use the same three-by-three navigation grid. */
+/* All galleries use the same three-by-three navigation grid. */
 typedef char canvas_gallery_size_check[(CANVAS_SHAPE_COUNT == 9 &&
-      ARRAY_SIZE(canvas_palette) == 9) ? 1 : -1];
+      OVERLAY_GRADIENT_COUNT == 9 && ARRAY_SIZE(canvas_palette) == 9) ? 1 : -1];
 
 struct canvas_sprite
 {
    /* Resource owner is the first row referencing this artwork on this page. */
-   unsigned owner, preview_w, preview_h;
+   unsigned owner;
+   /* The zeroed sprite array doubles as a chained artwork index during
+    * preparation. Sizing starts only after the last lookup on this page. */
+   union
+   {
+      struct { unsigned head, next; } lookup;
+      struct { unsigned w, h; } size;
+   } plan;
+   /* Circular list of controls sharing the original artwork. */
+   unsigned next_copy;
    struct canvas_preview *preview, *last_ready;
    struct canvas_bank *pending_bank;
    struct texture_image *external;
@@ -41,20 +51,28 @@ struct canvas_bank
 {
    /* Producer-only references: the edit session and its published frames. */
    unsigned refs, count, prepared, geometry_revision;
-   unsigned view_w, view_h, preview_revision, next_preview, planned;
+   unsigned view_w, view_h, next_preview;
+   /* Translation changes frame bounds but leaves the raster budget valid. */
+   bool planned;
    bool refresh;
    bool empty_box;
    unsigned marked_count;
+   /* Recent restyled sprite indices plus one. No ownership of textures. */
+   unsigned recent_styles[8], next_style;
    bool *marked, *modified;
    struct canvas_sprite *sprites;
    struct canvas_preview *tiles[CANVAS_SHAPE_COUNT];
+   struct overlay_v2_style slots[3];
+   struct canvas_preview *draft;
+   uint32_t draft_value;
+   enum msg_hash_enums draft_property;
 };
 
 struct canvas_control
 {
    struct canvas_preview *preview;
    bool marked;
-   float bounds[2][4]; /* visual and input footprints */
+   float bounds[4]; /* Visual footprint. */
    float scale, opacity;
    uint32_t tint;
    uintptr_t texture;
@@ -87,7 +105,10 @@ struct canvas_context
    unsigned travel, depth, threshold, digital;
    float pedal_x, pedal_y;
    bool latched, digital_pressed, testing_travel;
-   bool bindings, multi, style, decrement, gallery, colors;
+   bool bindings, multi, style, decrement, gallery, colors, gradients;
+   bool saving_style, browsing_styles;
+   unsigned style_slot;
+   uint8_t label_slot;
    unsigned tile;
    bool custom;
    unsigned channel;
@@ -134,7 +155,6 @@ struct canvas_qr_view
 struct canvas_frame
 {
    struct canvas_context context;
-   char page_names[9][80];
 #ifdef HAVE_RQR
    struct canvas_qr_view qr;
 #endif
@@ -144,6 +164,7 @@ struct canvas_frame
    struct canvas_control tiles[CANVAS_SHAPE_COUNT];
    bool apply;
    unsigned capacity, count, selected, geometry_revision;
+   float hitbox[4]; /* Only the selected control displays its input area. */
    float aspect;
    float box[4];
    bool pressed, light, marquee, multi;
@@ -153,7 +174,6 @@ struct canvas_frame
 static struct
 {
    struct canvas_context context;
-   char page_names[9][80];
 #ifdef HAVE_RQR
    struct canvas_qr_view qr;
 #endif
@@ -218,6 +238,26 @@ bool menu_overlay_canvas_key(bool down, unsigned code, bool command, bool shift)
 
 static struct canvas_frame canvas_frames[3];
 static retro_triple_buffer_t canvas_exchange;
+
+/* The producer formats labels only when the panel changes. Each frame
+ * borrows one immutable set by index. With one more set than frames,
+ * there is always a free slot, even while the consumer holds a frame. */
+struct canvas_labels
+{
+   char rows[10][80];
+};
+static struct canvas_labels canvas_labels_pool[ARRAY_SIZE(canvas_frames) + 1];
+
+static struct canvas_labels *overlay_canvas_begin_labels(struct canvas_context *ctx)
+{
+   unsigned i, used = 0;
+   for (i = 0; i < ARRAY_SIZE(canvas_frames); i++)
+      used |= 1u << canvas_frames[i].context.label_slot;
+   for (i = 0; used & (1u << i); i++) {}
+   ctx->label_slot = (uint8_t)i;
+   return &canvas_labels_pool[i];
+}
+
 /* Bit 0 allows a draw. Bit 1 lends the published frames to the single
  * display consumer until it returns, including during a close. */
 static retro_atomic_int_t canvas_visible;
@@ -243,6 +283,7 @@ static void overlay_canvas_release(struct canvas_bank *bank)
    }
    for (i = 0; i < CANVAS_SHAPE_COUNT; i++)
       overlay_canvas_preview_release(bank->tiles[i]);
+   overlay_canvas_preview_release(bank->draft);
    free(bank->marked);
    free(bank->sprites);
    free(bank);
@@ -367,19 +408,13 @@ static void overlay_canvas_publish(void)
    unsigned i;
    int64_t now;
    bool geometry_changed;
+   unsigned selected;
    if (!bank->refresh)
       return;
    now = cpu_features_get_time_usec();
    bank->refresh = bank->prepared < bank->count;
    geometry_changed = frame->bank != bank ||
-      frame->geometry_revision != bank->geometry_revision ||
-      frame->selected != *overlay_canvas.selection;
-   if (frame->bank != bank)
-   {
-      overlay_canvas_release(frame->bank);
-      frame->bank = bank;
-      bank->refs++;
-   }
+      frame->geometry_revision != bank->geometry_revision;
    if (bank->count > frame->capacity)
    {
       struct canvas_control *controls = (struct canvas_control*)realloc(
@@ -388,6 +423,13 @@ static void overlay_canvas_publish(void)
          return;
       frame->controls = controls;
       frame->capacity = bank->count;
+   }
+   /* Commit the bank identity only after its control storage is ready. */
+   if (frame->bank != bank)
+   {
+      overlay_canvas_release(frame->bank);
+      frame->bank = bank;
+      bank->refs++;
    }
    for (i = bank->count; i < frame->count; i++)
       overlay_canvas_preview_release(frame->controls[i].preview);
@@ -398,7 +440,7 @@ static void overlay_canvas_publish(void)
    frame->context = overlay_canvas.context;
    /* The frame already retains the entire bank. Borrow the immutable
     * gallery images and snapshot only completed texture handles. */
-   if (frame->context.open && frame->context.gallery && !frame->context.colors)
+   if (frame->context.open && frame->context.gallery && !frame->context.colors && !frame->context.gradients)
       for (i = 0; i < CANVAS_SHAPE_COUNT; i++)
       {
          const struct canvas_preview *p = bank->tiles[i];
@@ -409,8 +451,6 @@ static void overlay_canvas_publish(void)
          if (p && p->surface && p->surface->inflight)
             bank->refresh = true;
       }
-   if (frame->context.open && (frame->context.pages || frame->context.style))
-      memcpy(frame->page_names, overlay_canvas.page_names, sizeof(frame->page_names));
 #ifdef HAVE_RQR
    if (overlay_canvas.qr.mode == CANVAS_QR_CONFIRM)
       frame->qr = overlay_canvas.qr;
@@ -429,7 +469,14 @@ static void overlay_canvas_publish(void)
    frame->pressed = overlay_canvas.test_press;
    frame->light = overlay_canvas.light;
    frame->count = bank->count;
-   frame->selected = bank->empty_box ? bank->count : *overlay_canvas.selection;
+   selected = bank->empty_box ? bank->count : *overlay_canvas.selection;
+   if (selected < bank->count && (geometry_changed || frame->selected != selected))
+   {
+      float *v = frame->hitbox;
+      if (!overlay_editor_hitbox(selected, v, v+1, v+2, v+3))
+         memset(v, 0, sizeof(frame->hitbox));
+   }
+   frame->selected = selected;
    frame->multi = bank->marked_count > 1;
    frame->guide_x = overlay_canvas.guide_x;
    frame->guide_y = overlay_canvas.guide_y;
@@ -439,7 +486,6 @@ static void overlay_canvas_publish(void)
    for (i = 0; i < frame->count; i++)
    {
       struct canvas_control *c = &frame->controls[i];
-      unsigned pass;
       c->marked = bank->marked[i];
       c->scale = c->opacity = 1.0f;
       c->tint = 0;
@@ -486,17 +532,20 @@ static void overlay_canvas_publish(void)
                p = sprite->last_ready;
             }
          }
+         if (i == frame->selected && frame->context.open && bank->draft)
+         {
+            if (bank->draft->image.pixels || GFX_SURFACE_HANDLE(bank->draft->surface))
+               p = bank->draft;
+            else if (bank->draft->surface && bank->draft->surface->inflight)
+               bank->refresh = true;
+         }
          overlay_canvas_publish_preview(c, p, bank);
       }
-      if (!geometry_changed)
-         continue;
-      for (pass = 0; pass <= (unsigned)(i == frame->selected); pass++)
+      if (geometry_changed)
       {
-         float *v = c->bounds[pass];
-         bool valid = pass ? overlay_editor_hitbox(i, v, v+1, v+2, v+3)
-               : overlay_editor_bounds(i, true, v, v+1, v+2, v+3);
-         if (!valid)
-            memset(v, 0, 4 * sizeof(*v));
+         float *v = c->bounds;
+         if (!overlay_editor_bounds(i, true, v, v+1, v+2, v+3))
+            memset(v, 0, sizeof(c->bounds));
       }
    }
    retro_triple_buffer_publish(&canvas_exchange);
@@ -539,7 +588,7 @@ static void overlay_canvas_prepare(bool software)
    struct canvas_bank *bank = overlay_canvas.bank;
    while (bank->prepared < bank->count)
    {
-      unsigned i = bank->prepared++, j;
+      unsigned i = bank->prepared++, slot, bucket;
       struct canvas_sprite *sprite = &bank->sprites[i];
       const char *art = overlay_editor_art(i);
       unsigned trigger;
@@ -550,16 +599,26 @@ static void overlay_canvas_prepare(bool software)
       sprite->motion.rainbow = trigger == 3;
       if (!trigger)
          sprite->motion.duration_ms = 0;
-      sprite->owner = i;
+      sprite->owner = sprite->next_copy = i;
       if (!*art)
          continue;
-      for (j = 0; j < i; j++)
-         if (!bank->sprites[j].restyled && !strcmp(art, overlay_editor_art(j)))
-         {
-            sprite->owner = bank->sprites[j].owner;
-            break;
-         }
-      if (j != i)
+      /* Store indices plus one, never pointers into editable config
+       * strings. A hash match alone cannot establish artwork identity. */
+      bucket = rhmap_hash_string(art) % bank->count;
+      sprite->plan.lookup.next = bank->sprites[bucket].plan.lookup.head;
+      bank->sprites[bucket].plan.lookup.head = i + 1;
+      for (slot = sprite->plan.lookup.next; slot;
+            slot = bank->sprites[slot - 1].plan.lookup.next)
+      {
+         struct canvas_sprite *other = &bank->sprites[slot - 1];
+         if (other->restyled || strcmp(art, overlay_editor_art(slot - 1)))
+            continue;
+         sprite->owner = other->owner;
+         sprite->next_copy = other->next_copy;
+         other->next_copy = i;
+         break;
+      }
+      if (slot)
          continue;
       if (strncmp(art, "@shape/", 7))
       {
@@ -696,6 +755,55 @@ static struct canvas_preview *overlay_canvas_make_preview(const char *art,
    return p;
 }
 
+static bool overlay_canvas_preview_matches(const struct canvas_preview *p,
+      unsigned w, unsigned h)
+{
+   return p && p->width == w && p->height == h &&
+         (p->image.pixels || GFX_SURFACE_HANDLE(p->surface) ||
+          (p->surface && p->surface->inflight));
+}
+
+/* A style edit breaks the native owner relationship. Look up a bounded
+ * number of live sprites, so a later edit cannot leave a stale raster
+ * pointer or borrowed manifest string in the bank. */
+static struct canvas_preview *overlay_canvas_recent_style(struct canvas_bank *bank,
+      const char *art, unsigned w, unsigned h)
+{
+   unsigned i;
+   for (i = 0; i < ARRAY_SIZE(bank->recent_styles); i++)
+   {
+      unsigned slot = bank->recent_styles[i];
+      struct canvas_preview *p;
+      if (!slot)
+         break;
+      p = bank->sprites[slot - 1].preview;
+      if (overlay_canvas_preview_matches(p, w, h) &&
+            !strcmp(art, overlay_editor_art(slot - 1)))
+         return p;
+   }
+   return NULL;
+}
+
+/* Remember a second holder when possible, so editing the original
+ * does not hide a shared preview. A large group need not fill the cache. */
+static void overlay_canvas_remember_style(struct canvas_bank *bank,
+      unsigned index, const struct canvas_preview *preview)
+{
+   unsigned j, holders = 0;
+   for (j = 0; j < ARRAY_SIZE(bank->recent_styles); j++)
+   {
+      unsigned slot = bank->recent_styles[j];
+      if (!slot)
+         break;
+      if (slot == index + 1)
+         return;
+      if (bank->sprites[slot - 1].preview == preview && ++holders == 2)
+         return;
+   }
+   bank->recent_styles[bank->next_style] = index + 1;
+   bank->next_style = (bank->next_style + 1) % ARRAY_SIZE(bank->recent_styles);
+}
+
 /* Allocate four megapixels across the visible page, independent of focus.
  * Changed rasters are prepared one per iterate and lent to published frames. */
 static void overlay_canvas_resize_preview(const struct canvas_view *view,
@@ -706,15 +814,16 @@ static void overlay_canvas_resize_preview(const struct canvas_view *view,
    if (bank->prepared != bank->count)
       return;
    if (bank->view_w != (unsigned)view->w || bank->view_h != (unsigned)view->h
-         || bank->preview_revision != bank->geometry_revision || !bank->planned)
+         || !bank->planned)
    {
       double total = 0, scale;
       for (i = 0; i < bank->count; i++)
       {
          struct canvas_sprite *sprite = &bank->sprites[i];
+         const char *art = overlay_editor_art(i);
          float cx, cy, rw, rh;
-         sprite->preview_w = sprite->preview_h = 0;
-         if (!strncmp(overlay_editor_art(i), "@shape/", 7)
+         sprite->plan.size.w = sprite->plan.size.h = 0;
+         if (!strncmp(art, "@shape/", 7)
                && overlay_editor_bounds(i, true, &cx, &cy, &rw, &rh)
                && rw > 0 && rh > 0)
          {
@@ -722,7 +831,7 @@ static void overlay_canvas_resize_preview(const struct canvas_view *view,
             unsigned h = ((unsigned)MIN(1024.0f, 2 * rh * view->h + 0.999f) + 31) & ~31u;
             /* Quantize only the longer axis for capsules. Rounding both
              * axes independently stretches the ends on small buttons. */
-            if (!strncmp(overlay_editor_art(i), "@shape/capsule", 14))
+            if (!strncmp(art, "@shape/capsule", 14))
             {
                double x = (double)rw * view->w, y = (double)rh * view->h;
                if (x > y)
@@ -730,8 +839,8 @@ static void overlay_canvas_resize_preview(const struct canvas_view *view,
                else if (y > x)
                   w = MAX(1u, (unsigned)(h * x / y + 0.5));
             }
-            sprite->preview_w = w;
-            sprite->preview_h = h;
+            sprite->plan.size.w = w;
+            sprite->plan.size.h = h;
             total += w * h;
          }
       }
@@ -739,22 +848,22 @@ static void overlay_canvas_resize_preview(const struct canvas_view *view,
       for (i = 0; i < bank->count; i++)
       {
          struct canvas_sprite *sprite = &bank->sprites[i];
-         sprite->preview_w = (unsigned)(sprite->preview_w * scale);
-         sprite->preview_h = (unsigned)(sprite->preview_h * scale);
+         sprite->plan.size.w = (unsigned)(sprite->plan.size.w * scale);
+         sprite->plan.size.h = (unsigned)(sprite->plan.size.h * scale);
       }
-      bank->preview_revision = bank->geometry_revision;
       bank->view_w = view->w;
       bank->view_h = view->h;
       bank->next_preview = 0;
-      bank->planned = 1;
+      bank->planned = true;
    }
    while (bank->next_preview < bank->count)
    {
       unsigned index = bank->next_preview++;
       struct canvas_sprite *sprite = &bank->sprites[index];
       struct canvas_preview *p = sprite->preview;
-      unsigned w = sprite->preview_w, h = sprite->preview_h;
+      unsigned w = sprite->plan.size.w, h = sprite->plan.size.h;
       const char *art;
+      bool reused;
       const struct canvas_sprite *owner = &bank->sprites[sprite->owner];
       /* Published frames already use the native art without a preview.
        * Keep the planned size in the page budget when dropping a copy. */
@@ -763,31 +872,6 @@ static void overlay_canvas_resize_preview(const struct canvas_view *view,
             : owner->surface && owner->surface->handle
                && owner->surface->dims == VIDEO_SCALE_PACK(w, h)))
          w = h = 0;
-      /* Native artwork owners identify identical shape and style strings.
-       * Copies may have different sizes, so reuse only a matching preview
-       * already prepared on this pass. Frames retain their own references. */
-      if (!sprite->restyled && w && h && sprite->owner < index)
-      {
-         unsigned j;
-         for (j = sprite->owner; j < index; j++)
-         {
-            struct canvas_sprite *other = &bank->sprites[j];
-            struct canvas_preview *shared = other->preview;
-            if (other->restyled || other->owner != sprite->owner || !shared
-                  || shared->width != w || shared->height != h
-                  || (!shared->image.pixels && !GFX_SURFACE_HANDLE(shared->surface)
-                     && !(shared->surface && shared->surface->inflight)))
-               continue;
-            if (shared != p)
-            {
-               shared->refs++;
-               overlay_canvas_invalidate_preview(sprite);
-               sprite->preview = p = shared;
-               bank->refresh = true;
-            }
-            break;
-         }
-      }
       if (p && p->width == w && p->height == h)
          continue;
       if (!w || !h)
@@ -801,14 +885,46 @@ static void overlay_canvas_resize_preview(const struct canvas_view *view,
          }
          continue;
       }
-      art = overlay_editor_art(index);
-      p = overlay_canvas_make_preview(art, w, h, software);
-      if (!p)
-         return;
+      /* A later sibling may still have the requested size after a
+       * resize. Borrow before releasing our previous preview. */
+      art = NULL;
+      p = NULL;
+      if (sprite->restyled)
+      {
+         art = overlay_editor_art(index);
+         p = overlay_canvas_recent_style(bank, art, w, h);
+      }
+      else
+      {
+         unsigned j;
+         for (j = sprite->next_copy; j != index; j = bank->sprites[j].next_copy)
+         {
+            const struct canvas_sprite *other = &bank->sprites[j];
+            if (!other->restyled && overlay_canvas_preview_matches(other->preview, w, h))
+            {
+               p = other->preview;
+               break;
+            }
+         }
+      }
+      reused = p != NULL;
+      if (reused)
+         p->refs++;
+      else
+      {
+         if (!art)
+            art = overlay_editor_art(index);
+         p = overlay_canvas_make_preview(art, w, h, software);
+         if (!p)
+            return;
+      }
       overlay_canvas_invalidate_preview(sprite);
       sprite->preview = p;
+      if (sprite->restyled)
+         overlay_canvas_remember_style(bank, index, p);
       bank->refresh = true;
-      break;
+      if (!reused)
+         break;
    }
 }
 
@@ -1027,6 +1143,7 @@ static unsigned overlay_canvas_page_at(const struct canvas_context *ctx, unsigne
 static void overlay_canvas_pages(struct canvas_context *ctx, unsigned first)
 {
    unsigned i;
+   struct canvas_labels *labels = overlay_canvas_begin_labels(ctx);
    ctx->pages = true;
    ctx->page_current = overlay_editor_page_index();
    ctx->page_count = overlay_editor_page_count() - (ctx->picker != MSG_UNKNOWN);
@@ -1059,7 +1176,7 @@ static void overlay_canvas_pages(struct canvas_context *ctx, unsigned first)
             ctx->picker == MSG_OVERLAY_EDIT_PAIR_WITH) ? page == ctx->destination
             : ctx->picker == MSG_UNKNOWN && page == ctx->page_current;
       const char *name = overlay_editor_page_label(page);
-      snprintf(overlay_canvas.page_names[i], sizeof(overlay_canvas.page_names[i]),
+      snprintf(labels->rows[i], sizeof(labels->rows[i]),
             "%s%s%s%u  %s", active ? "> " : "",
             ctx->picker != MSG_UNKNOWN ? msg_hash_to_str(ctx->picker) : "",
             ctx->picker != MSG_UNKNOWN ? " " : "", page + 1,
@@ -1114,7 +1231,7 @@ static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx
       panel->y = sheet ? h - height : bar;
    }
    /* Put the live shape controls opposite the selected button. */
-   if (ctx->style && ctx->tool_count && ctx->tools[0] == MSG_OVERLAY_EDIT_SHAPE)
+   if (ctx->browsing_styles || (ctx->style && ctx->tool_count && ctx->tools[0] == MSG_OVERLAY_EDIT_SHAPE))
    {
       if (sheet && ctx->y > 0.5f)
          panel->y = bar;
@@ -1244,7 +1361,22 @@ static enum msg_hash_enums overlay_canvas_choice(const struct canvas_context *ct
 
 /* Shared layout for drawing and hit testing. The bottom strip cancels
  * without changing the button or consuming an undo step. */
-static unsigned overlay_canvas_gallery_layout(unsigned dims, struct canvas_panel *p)
+static void overlay_canvas_place_picker(unsigned dims, struct canvas_panel *p,
+      const struct canvas_context *ctx, int rows)
+{
+   int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
+   int top = overlay_canvas_bar(h);
+   int gap = MAX(0, MIN(p->row / 4, (w - p->w) / 2));
+   p->x = (w - p->w) / 2;
+   p->y = top + (h - top - rows * p->row) / 2;
+   if (h > w)
+      p->y = ctx->y > 0.5f ? top : h - rows * p->row;
+   else
+      p->x = ctx->x > 0.5f ? gap : w - p->w - gap;
+}
+
+static unsigned overlay_canvas_gallery_layout(unsigned dims, struct canvas_panel *p,
+      const struct canvas_context *ctx)
 {
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    int top = overlay_canvas_bar(h);
@@ -1253,8 +1385,7 @@ static unsigned overlay_canvas_gallery_layout(unsigned dims, struct canvas_panel
    p->row = MAX(1, MIN(w / (int)cols, (h - top) / (int)(p->count + 1)));
    p->row = MIN(p->row, MAX(84, MIN(w,h) / 5));
    p->w = p->row * cols;
-   p->x = (w - p->w) / 2;
-   p->y = top + (h - top - (int)(p->count + 1) * p->row) / 2;
+   overlay_canvas_place_picker(dims, p, ctx, p->count + 1);
    return cols;
 }
 
@@ -1331,14 +1462,14 @@ static void overlay_canvas_color_set(struct canvas_context *c, unsigned i, unsig
 }
 
 /* A draft belongs to the picker. Only Apply writes to the editor. */
-static void overlay_canvas_color_layout(unsigned dims, struct canvas_panel *p)
+static void overlay_canvas_color_layout(unsigned dims, struct canvas_panel *p,
+      const struct canvas_context *ctx)
 {
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    int top = overlay_canvas_bar(h);
    p->row = MAX(1, MIN((h - top) / 6, MAX(44, MIN(w,h) / 9)));
    p->w = MIN(w, p->row * 7);
-   p->x = (w - p->w) / 2;
-   p->y = top + (h - top - p->row * 6) / 2;
+   overlay_canvas_place_picker(dims, p, ctx, 6);
 }
 
 static enum msg_hash_enums overlay_canvas_color_input(unsigned dims,
@@ -1348,7 +1479,7 @@ static enum msg_hash_enums overlay_canvas_color_input(unsigned dims,
    struct canvas_panel p;
    unsigned hit = 7;
    bool accept = action == MENU_ACTION_OK;
-   overlay_canvas_color_layout(dims, &p);
+   overlay_canvas_color_layout(dims, &p, ctx);
    if (px >= p.x && px < p.x + p.w / 3 && py >= p.y && py < p.y + p.row)
       hit = 6;
    else if (px >= p.x && px < p.x + p.w && py >= p.y + p.row && py < p.y + 6 * p.row)
@@ -1430,7 +1561,7 @@ static enum msg_hash_enums overlay_canvas_gallery_input(unsigned dims,
 {
    struct canvas_context *ctx = &overlay_canvas.context;
    struct canvas_panel p;
-   unsigned cols = overlay_canvas_gallery_layout(dims, &p);
+   unsigned cols = overlay_canvas_gallery_layout(dims, &p, ctx);
    unsigned cancel = CANVAS_SHAPE_COUNT + (ctx->colors ? 1 : 0);
    unsigned hit = cancel + 1;
    bool accept = action == MENU_ACTION_OK;
@@ -1649,6 +1780,7 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
          ctx->focus = 1;
          return MSG_UNKNOWN;
       }
+      ctx->browsing_styles = false;
       ctx->open = false;
       if (!dismiss && choice != MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL)
          return choice;
@@ -1728,6 +1860,71 @@ static void overlay_canvas_rename_done(void *userdata, const char *name)
       }
    }
    menu_input_dialog_end();
+}
+
+/* Only the producer sees the mutable draft. Published frames keep their
+ * own preview reference until the renderer has finished with it. */
+static void overlay_canvas_preview_choice(bool software)
+{
+   struct canvas_context *ctx = &overlay_canvas.context;
+   struct canvas_bank *bank = overlay_canvas.bank;
+   enum msg_hash_enums prop;
+   struct overlay_v2_style style;
+   char ref[80];
+   uint32_t value;
+   unsigned index = *overlay_canvas.selection;
+   bool slot = ctx->open && ctx->browsing_styles && ctx->focus + 1 < ctx->tool_count;
+   if (!slot && (!ctx->gallery || (!ctx->custom && ctx->tile >= CANVAS_SHAPE_COUNT)))
+   {
+      if (bank->draft)
+      {
+         overlay_canvas_preview_release(bank->draft);
+         bank->draft = NULL;
+         bank->refresh = true;
+      }
+      return;
+   }
+   prop = ctx->tools[ctx->focus];
+   value = slot ? prop - MSG_OVERLAY_EDIT_SLOT_1 : ctx->custom ? ctx->color :
+         ctx->colors ? canvas_palette[ctx->tile] : ctx->tile;
+   /* Coalesce slider changes while a texture upload is pending. */
+   if (bank->draft && ((bank->draft_property == prop && bank->draft_value == value) ||
+         (bank->draft->surface && bank->draft->surface->inflight)))
+      return;
+   overlay_canvas_preview_release(bank->draft);
+   bank->draft = NULL;
+   bank->refresh = true;
+   if (!input_overlay_v2_style_parse(overlay_editor_art(index), &style))
+      return;
+   if (slot)
+      input_overlay_v2_style_apply(&style, &bank->slots[value],
+            overlay_editor_can_adjust(index, OVERLAY_EDIT_STROKE_WIDTH));
+   else if (prop == MSG_OVERLAY_EDIT_FILL)
+      style.fill = value;
+   else if (prop == MSG_OVERLAY_EDIT_STROKE)
+      style.stroke = value;
+   else if (prop == MSG_OVERLAY_EDIT_GRADIENT)
+      style.gradient = value;
+   else if (prop == MSG_OVERLAY_EDIT_SHAPE && value < CANVAS_SHAPE_COUNT)
+      snprintf(style.kind, sizeof(style.kind), "%s", canvas_shapes[value]);
+   else
+      return;
+   if (input_overlay_v2_style_format(&style, ref, sizeof(ref)))
+   {
+      unsigned w = bank->planned ? bank->sprites[index].plan.size.w : 0;
+      unsigned h = bank->planned ? bank->sprites[index].plan.size.h : 0;
+      unsigned side = MAX(w, h);
+      if (!w || !h)
+         w = h = 128;
+      else if (side > 192)
+      {
+         w = MAX(1u, w * 192 / side);
+         h = MAX(1u, h * 192 / side);
+      }
+      bank->draft = overlay_canvas_make_preview(ref, w, h, software);
+      bank->draft_property = prop;
+      bank->draft_value = value;
+   }
 }
 
 #include "menu_overlay_tools.inc"
@@ -1871,6 +2068,16 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       choice = overlay_canvas_choose(dims, action, down,
             right, menu_st->input_state.pointer.type == MENU_POINTER_MOUSE
             && hw->pos != overlay_canvas.last_pos, pointer_x, pointer_y);
+      if (ctx->gallery || ctx->browsing_styles || overlay_canvas.bank->draft)
+      {
+         if (choice == MSG_UNKNOWN)
+            overlay_canvas_preview_choice(menu_st->driver_ctx->set_texture != NULL);
+         else
+         {
+            overlay_canvas_preview_release(overlay_canvas.bank->draft);
+            overlay_canvas.bank->draft = NULL;
+         }
+      }
       overlay_canvas.last_pos = hw->pos;
       overlay_canvas.delete_held = delete_down;
       /* Style actions publish the completed panel themselves. Avoid a
@@ -2323,7 +2530,10 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       overlay_canvas.bank->refresh = true;
       overlay_canvas.bank->geometry_revision++;
       if (overlay_canvas.resizing)
-         overlay_editor_resize(i, overlay_canvas.w + dx, overlay_canvas.h + dy);
+      {
+         if (overlay_editor_resize(i, overlay_canvas.w + dx, overlay_canvas.h + dy))
+            overlay_canvas.bank->planned = false;
+      }
       else if (overlay_canvas.bank->marked_count > 1)
       {
          overlay_editor_move_selection(overlay_canvas.bank->marked, n, dx, dy);
@@ -2375,10 +2585,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
    }
    overlay_canvas.pressed = down;
    if (action != MENU_ACTION_NOOP)
-   {
       overlay_canvas.bank->refresh = true;
-      overlay_canvas.bank->geometry_revision++;
-   }
    if (action == MENU_ACTION_OK && n)
    {
       overlay_canvas_unmark(overlay_canvas.bank);
@@ -2390,6 +2597,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
    {
       bool horizontal = action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT;
       int delta = (action == MENU_ACTION_LEFT || action == MENU_ACTION_UP) ? -1 : 1;
+      overlay_canvas.bank->geometry_revision++;
       if (overlay_canvas.bank->marked_count > 1)
       {
          float step = delta * OVERLAY_EDITOR_ADJUST_STEP;
@@ -2516,7 +2724,7 @@ static void overlay_canvas_color_draw(void *ctx, unsigned dims,
    char text[16];
    unsigned i;
    int left, span, font;
-   overlay_canvas_color_layout(dims, &p);
+   overlay_canvas_color_layout(dims, &p, c);
    left = p.x + p.w / 4;
    span = MAX(1, p.w - p.w / 4 - p.w / 16);
    font = MAX(1, MIN(p.w / 16, p.row / 3));
@@ -2664,7 +2872,7 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
       unsigned pass;
       for (pass = 0; pass <= (unsigned)selected; pass++)
       {
-         const float *v = c->bounds[pass];
+         const float *v = pass ? frame->hitbox : c->bounds;
          float cx = v[0], cy = v[1], rw = v[2], rh = v[3];
          int x0, x1, y0, y1;
          uint32_t color = pass ? 0xffedb857 : (selected || c->marked) ? 0xff48dacc : 0xffadb6c0;
@@ -2729,7 +2937,7 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
    {
       static const float full[] = {0, 0, 1, 1};
       struct canvas_panel p;
-      unsigned cols = overlay_canvas_gallery_layout(dims, &p);
+      unsigned cols = overlay_canvas_gallery_layout(dims, &p, &frame->context);
       int side = MAX(1, p.row * 2 / 3);
       if (frame->context.custom)
       {
@@ -2765,7 +2973,7 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
                rect(ctx, dims, x+half, y+half, side-half, side-half, 0xff999999);
             }
          }
-         else if (tile && (tile->texture || tile->software))
+         else if (!frame->context.gradients && tile && (tile->texture || tile->software))
          {
             int height = !strcmp(canvas_shapes[i], "capsule") ? MAX(1, side/2) : side;
             overlay_canvas_sprite(ctx, dims, rect, blend, full, tile,
@@ -2774,6 +2982,7 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
          else
             label(ctx, dims, left + width/2, top + p.row/2, MAX(1,p.row/7),
                   cancel ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL)
+                         : frame->context.gradients ? input_overlay_v2_gradient_name(i)
                          : canvas_shapes[i], focus ? 0xff101418 : 0xffffffff);
       }
       return;
@@ -2793,7 +3002,7 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
          if (choice == MSG_OVERLAY_EDIT_PAGE || choice == MSG_OVERLAY_EDIT_LINK_TO
                || choice == MSG_OVERLAY_EDIT_PAIR_WITH
                || choice == MSG_OVERLAY_EDIT_COPY_TO || choice == MSG_OVERLAY_EDIT_MOVE_TO)
-            text = frame->page_names[i];
+            text = canvas_labels_pool[frame->context.label_slot].rows[i];
          else if (choice == MSG_OVERLAY_EDIT_CONFIRM_PAGE || choice == MSG_OVERLAY_EDIT_REMOVE_PAGE
                || choice == MSG_OVERLAY_EDIT_DUPLICATE_PAGE || choice == MSG_OVERLAY_EDIT_FOLLOW_PAGE)
          {
@@ -2807,7 +3016,7 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
             text = prompt;
          }
          else if (frame->context.style && i + 1 < panel.count && choice != MSG_OVERLAY_EDIT_MATCH_TOUCH)
-            text = frame->page_names[i];
+            text = canvas_labels_pool[frame->context.label_slot].rows[i];
          if (frame->context.bindings && choice == MSG_OVERLAY_EDIT_BINDING)
          {
             const char *name = overlay_editor_binding_label(frame->context.binding_first + i);

@@ -12,6 +12,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <boolean.h>
+#include <retro_atomic.h>
 
 #ifdef _WIN32
 /* MinGW: the SDK's own types and constants. The Win32 calls the fake
@@ -24,14 +25,12 @@ typedef LONGLONG REFERENCE_TIME; /* audioclient.h's, which is not included */
 #ifndef CLSCTX_ALL
 #define CLSCTX_ALL 23 /* objbase.h's, absent under WIN32_LEAN_AND_MEAN */
 #endif
-#undef PostThreadMessage
 #define CreateEventA        fake_CreateEventA
 #define CloseHandle         fake_CloseHandle
 #define SetEvent            fake_SetEvent
 #define WaitForSingleObject fake_WaitForSingleObject
 #define Sleep               fake_Sleep
 #define CoTaskMemFree       fake_CoTaskMemFree
-#define PostThreadMessage   fake_PostThreadMessage
 #define FormatMessageA      fake_FormatMessageA
 #define GetLastError        fake_GetLastError
 #define GetCurrentThread    fake_GetCurrentThread
@@ -261,7 +260,9 @@ void       *mmdevice_init_device(const char *id, unsigned data_flow);
 const char *mmdevice_hresult_name(int hr);
 void       *mmdevice_list_new(const void *u, unsigned data_flow);
 char       *mmdevice_name(void *data);
-void        mmdevice_thread(void *data);
+typedef struct { void *thread; } mmdevice_watch_t;
+bool        mmdevice_watch_start(mmdevice_watch_t *watch, retro_atomic_int_t *reinit_request);
+void        mmdevice_watch_stop(mmdevice_watch_t *watch);
 #define WASAPI_SH_BUFFER_AUDIO_LATENCY 0
 #define WASAPI_SH_BUFFER_DEVICE_PERIOD 32
 #define WASAPI_SH_BUFFER_CLIENT_BUFFER 64
@@ -306,10 +307,6 @@ void fake_device_stats(fake_device_stats_t *out);
  * instance opened in the test has been freed. */
 int  fake_com_refs(void);
 
-/* The device-notification thread the driver starts: the fake gives it
- * nothing to do, and the driver posts it WM_QUIT on stop. */
-extern DWORD IMMNotificationThreadId;
-BOOL PostThreadMessage(DWORD id, unsigned msg, unsigned long wp, long lp);
 DWORD FormatMessageA(DWORD flags, const void *src, DWORD id, DWORD lang, char *buf, DWORD size, void *args);
 DWORD GetLastError(void);
 HANDLE GetCurrentThread(void);

@@ -17777,7 +17777,7 @@ static int d3d12_record_latest(d3d12_video_t *d3d12)
 #ifdef D3D12_RECORD_LEND
 /* That frame where it lies. Not one the viewport reaches out of, whose
  * margins are to be black, nor one in HDR. */
-static bool d3d12_record_acquire(void *data, unsigned dims,
+static bool d3d12_record_acquire(void *data, unsigned dims, bool in_turn,
       struct record_video_data *vid, struct record_video_lease *lease)
 {
    int slot;
@@ -17792,14 +17792,36 @@ static bool d3d12_record_acquire(void *data, unsigned dims,
 
    vid->data            = NULL;
    if (!d3d12->record.enable || !d3d12->record.streaming)
-      return true;
+      return !in_turn;
    if (     d3d12->vp.dims != dims || x < 0 || y < 0
          || x + VIDEO_SCALE_W(dims) > VIDEO_SCALE_W(d3d12->record.dims)
          || y + VIDEO_SCALE_H(dims) > VIDEO_SCALE_H(d3d12->record.dims)
          || (     d3d12->record.format != DXGI_FORMAT_R8G8B8A8_UNORM
                && d3d12->record.format != DXGI_FORMAT_B8G8R8A8_UNORM))
       return false;
-   if ((slot = d3d12_record_latest(d3d12)) < 0)
+   if (in_turn)
+   {
+      unsigned i;
+      unsigned lent = 0;
+      for (i = 0; i < RECORD_RING_SLOTS; i++)
+         if (     d3d12->record.loan[i]
+               && retro_atomic_load_acquire_int(
+                     &d3d12->record.loan[i]->holds) != 1)
+            lent++;
+      if (lent >= RECORD_RING_LENT)
+         return false;
+      if ((slot = record_ring_next(&d3d12->record.ring)) < 0)
+         return true;
+      if (!d3d12_record_there(d3d12, slot))
+      {
+         if (d3d12->record.ring.behind < RECORD_RING_FULL)
+            return true;
+         d3d12_fence_wait(d3d12, d3d12->record.fence[slot]);
+         if (!d3d12_record_there(d3d12, slot))
+            return false;
+      }
+   }
+   else if ((slot = d3d12_record_latest(d3d12)) < 0)
       return true;
    if (!d3d12->record.loan[slot])
       return false;
@@ -17808,7 +17830,10 @@ static bool d3d12_record_acquire(void *data, unsigned dims,
    range.End            = (SIZE_T)d3d12->record.total_bytes;
    if (FAILED(readback->lpVtbl->Map(readback, 0, &range, (void**)&mapped)))
       return false;
-   record_ring_skip(&d3d12->record.ring, slot);
+   if (in_turn)
+      record_ring_read(&d3d12->record.ring, slot);
+   else
+      record_ring_skip(&d3d12->record.ring, slot);
    AddRef(readback);
    retro_atomic_fetch_add_int(&d3d12->record.loan[slot]->holds, 1);
    lease->done          = d3d12_record_loan_done;

@@ -54,6 +54,8 @@ typedef struct
    unsigned connects;
    int      refuse_connects;    /* so many */
    int      cut_connects;       /* so many go once there */
+   int      silent_connects;    /* get no answer, for 5 seconds */
+   int      told_connects;      /* are told no */
    uint64_t previous;           /* the session the last one named */
    unsigned puts;               /* files written in one message */
    int      put_says;           /* what the next one says instead */
@@ -98,5 +100,8 @@ void         fake_smb_add_dir(const char *path);
 void         fake_smb_dir_now(const char *path);   /* made at this time */
 void         fake_smb_put(const char *path, const char *text);
 bool         fake_smb_is(const char *path, const char *text);
+
+/* The test's: its clock goes on by @ms */
+bool cloud_sync_wait(unsigned ms);
 
 #endif

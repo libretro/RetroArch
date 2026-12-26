@@ -5,6 +5,7 @@
 #include "configuration.h"
 #include "audio/audio_driver.h"
 #include "audio/audio_upmix.h"
+#include "audio/common/mmdevice_common.h"
 
 void RARCH_LOG(const char *f, ...)  { (void)f; }
 void RARCH_WARN(const char *f, ...) { (void)f; }
@@ -19,9 +20,6 @@ settings_t *config_get_ptr(void) { return &settings; }
 uint32_t audio_driver_requested_layout(void) { return AUDIO_LAYOUT_STEREO; }
 unsigned audio_layout_channels(uint32_t layout) { return 2; }
 
-DWORD IMMNotificationThreadId;
-#ifdef HAVE_THREADS
-void mmdevice_thread(void *data) { }
-#else
-DWORD CALLBACK mmdevice_thread(PVOID data) { return 0; }
-#endif
+bool mmdevice_watch_start(mmdevice_watch_t *watch, retro_atomic_int_t *reinit_request)
+{ (void)watch; (void)reinit_request; return true; }
+void mmdevice_watch_stop(mmdevice_watch_t *watch) { (void)watch; }

@@ -1124,6 +1124,8 @@ static void dl_write_module(struct dl_mod *d)
 #define DLO_RESOURCE 7
 #define DLO_CB       8
 #define DLO_ODEPTH   12
+#define DLO_ODEPTH_GE 38
+#define DLO_ODEPTH_LE 39
 #define DLO_NULL     13
 #define DLO_OSTENCILREF 41
 #define DLO_PRIMID   11
@@ -1665,7 +1667,8 @@ static unsigned dl_semantic_kind(const char *name)
       { "sv_rendertargetarrayindex", 4 }, { "sv_viewportarrayindex", 5 },
       { "sv_clipdistance", 6 }, { "sv_culldistance", 7 }, { "sv_primitiveid", 10 },
       { "sv_sampleindex", 12 }, { "sv_isfrontface", 13 }, { "sv_coverage", 14 },
-      { "sv_target", 16 }, { "sv_depth", 17 }, { "sv_stencilref", 20 }
+      { "sv_target", 16 }, { "sv_depth", 17 }, { "sv_depthlessequal", 18 },
+      { "sv_depthgreaterequal", 19 }, { "sv_stencilref", 20 }
    };
    unsigned i, k;
    for (i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++)
@@ -1844,10 +1847,13 @@ static void dl_dst(struct dl_cv *v, const struct dl_opnd *o, unsigned comp, uint
          break;
       }
       case DLO_ODEPTH:
+      case DLO_ODEPTH_GE:
+      case DLO_ODEPTH_LE:
       case DLO_OSTENCILREF:
       {
          /* an output with no register: found by what it is */
-         unsigned i, kind = o->type == DLO_ODEPTH ? 17 : 20;
+         unsigned i, kind = o->type == DLO_ODEPTH ? 17
+            : o->type == DLO_ODEPTH_LE ? 18 : o->type == DLO_ODEPTH_GE ? 19 : 20;
          for (i = 0; i < v->nosig; i++)
             if (v->osig[i].reg == 0xFFFFFFFFu && dl_semantic_kind(v->osig[i].name) == kind)
                break;
@@ -2027,6 +2033,8 @@ static bool dl_prefers_float(const struct dl_cv *v, const struct dl_opnd *dst, u
          e = dl_sig_at(v->osig, v->nosig, dst->idx[0], comp, &id, &col);
          return e && e->comptype == 3;
       case DLO_ODEPTH:
+      case DLO_ODEPTH_GE:
+      case DLO_ODEPTH_LE:
          return true;
       default:
          return false;   /* the stencil reference too: an integer */
@@ -4008,9 +4016,10 @@ bool rslc_dxil_from_dxbc(struct rslc_ctx *c, const uint8_t *dxbc, size_t len, st
    v->prog_end = prog + words;
    for (i = 0; i < v->nosig; i++)
    {
-      if (dl_semantic_kind(v->osig[i].name) == 17)
+      unsigned kind = dl_semantic_kind(v->osig[i].name);
+      if (kind >= 17 && kind <= 19)
          v->writes_depth = true;
-      if (dl_semantic_kind(v->osig[i].name) == 20)
+      if (kind == 20)
          v->writes_stencil = true;
    }
 

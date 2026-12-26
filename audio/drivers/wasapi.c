@@ -97,11 +97,7 @@ enum wasapi_flags
 typedef struct
 {
    HANDLE write_event;
-#ifdef HAVE_THREADS
-   sthread_t *imm_thread;
-#else
-   HANDLE imm_thread;
-#endif
+   mmdevice_watch_t watch;
    IMMDevice          *device;
    IAudioClient       *client;
    IAudioRenderClient *renderer;
@@ -255,41 +251,6 @@ typedef struct
     * for a shared-mode stream is the engine's mix format's mask. */
    uint32_t layout;
 } wasapi_t;
-
-static void wasapi_imm_stop_thread(wasapi_t *w)
-{
-   if (!w->imm_thread)
-      return;
-
-   PostThreadMessage(IMMNotificationThreadId, WM_QUIT, 0, 0);
-
-#ifdef HAVE_THREADS
-   sthread_join(w->imm_thread);
-#else
-   WaitForSingleObject(w->imm_thread, WASAPI_TIMEOUT);
-   CloseHandle(w->imm_thread);
-#endif
-
-   IMMNotificationThreadId = 0;
-   w->imm_thread = NULL;
-}
-
-static bool wasapi_imm_start_thread(wasapi_t *w)
-{
-   if (!w->imm_thread)
-   {
-#ifdef HAVE_THREADS
-      w->imm_thread = sthread_create(mmdevice_thread,
-            (void*)&audio_state_get_ptr()->reinit_request);
-#else
-      w->imm_thread = CreateThread(NULL, 0, mmdevice_thread,
-            (void*)&audio_state_get_ptr()->reinit_request, 0, NULL);
-#endif
-      if (!w->imm_thread)
-         return false;
-   }
-   return true;
-}
 
 static const char *wasapi_wave_subtype_name(const GUID *guid)
 {
@@ -2278,7 +2239,7 @@ static void *wasapi_init(const char *dev_id, unsigned rate, unsigned latency,
       audio_driver_set_device_latency(device_frames);
    }
 
-   if (!wasapi_imm_start_thread(w))
+   if (!mmdevice_watch_start(&w->watch, &audio_state_get_ptr()->reinit_request))
       goto error;
 
 #ifdef HAVE_THREADS
@@ -3279,7 +3240,7 @@ static void wasapi_free(void *wh)
    wasapi_t *w        = (wasapi_t*)wh;
    HANDLE write_event = w->write_event;
 
-   wasapi_imm_stop_thread(w);
+   mmdevice_watch_stop(&w->watch);
 #ifdef HAVE_THREADS
    wasapi_pump_stop(w);
    /* How the pump did, said once, here - the device is going away and

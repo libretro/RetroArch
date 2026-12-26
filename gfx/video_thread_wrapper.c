@@ -2846,7 +2846,7 @@ typedef struct video_thread_rec
    struct record_video_lease loan[VIDEO_THREAD_REC_BUFS + VIDEO_THREAD_REC_LENDS];
    /* Each slot's frame, written with it by the video thread */
    struct record_video_data vid[VIDEO_THREAD_REC_BUFS + VIDEO_THREAD_REC_LENDS];
-   bool (*acquire)(void *data, unsigned dims,
+   bool (*acquire)(void *data, unsigned dims, bool in_turn,
          struct record_video_data *vid, struct record_video_lease *lease);
    bool (*read)(void *data, uint8_t *buffer, bool bgrx, bool *bottom_up);
    record_fit_t fit;                /* the video thread's */
@@ -2880,7 +2880,8 @@ static void video_thread_rec_read(thread_video_t *thr,
    struct record_video_data *vid = &rec->vid[slot];
    struct record_video_lease *loan = &rec->loan[slot];
    if (     rec->acquire && vp->dims == rec->dims
-         && rec->acquire(thr->driver_data, rec->dims, vid, loan))
+         && rec->acquire(thr->driver_data, rec->dims, false, vid,
+            loan))
    {
       if (!vid->data)
          return;

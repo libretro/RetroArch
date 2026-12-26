@@ -3781,7 +3781,13 @@ RGUI_NOINLINE static void rgui_media_update(rgui_t *rgui, unsigned dims)
          draw.rect.x = 0;
          draw.rect.y = rgui->font_height_stride + 1;
          draw.rect.w = VIDEO_SCALE_W(dims);
-         draw.rect.h = controls->layout.panel.y - draw.rect.y - 2;
+         if (controls->layout.top)
+         {
+            draw.rect.y = controls->layout.panel.y + controls->layout.panel.h + 2;
+            draw.rect.h = (int)VIDEO_SCALE_H(dims) - draw.rect.y - 2;
+         }
+         else
+            draw.rect.h = controls->layout.panel.y - draw.rect.y - 2;
       }
       else
       {
@@ -6734,12 +6740,16 @@ RGUI_NOINLINE static void rgui_media_subtitle_draw(rgui_t *rgui, unsigned dims)
       *next = '\0';
       line = next + 1;
    }
-   bottom = rgui->media.view.visible ? rgui->media.view.layout.panel.y - 2
+   bottom = rgui->media.view.visible && !rgui->media.view.layout.top
+      ? rgui->media.view.layout.panel.y - 2
       : (int)height - (int)rgui->font_height_stride;
    if (alignment >= 7)
       bottom = (count + 1) * rgui->font_height_stride;
    else if (alignment >= 4)
       bottom = (height + count * rgui->font_height_stride) / 2;
+   if (rgui->media.view.visible && rgui->media.view.layout.top)
+      bottom = MAX(bottom, rgui->media.view.layout.panel.y + rgui->media.view.layout.panel.h
+            + (int)((count + 1) * rgui->font_height_stride));
    for (i = 0; i < count; i++)
    {
       size_t len = utf8len(lines[i]);
@@ -6978,7 +6988,8 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
       if (tip)
       {
          int w, x, h = VIDEO_SCALE_H(rgui->font_dims)+6;
-         int y = MAX(0,view->layout.panel.y-h-2);
+         int y = view->layout.top ? view->layout.panel.y + view->layout.panel.h + 2
+               : MAX(0,view->layout.panel.y-h-2);
          size_t columns = (width-12)/rgui->font_width_stride;
          strlcpy(caption,tip,sizeof(caption));
          if (utf8len(caption) > columns)

@@ -64,14 +64,21 @@
 #include "../libretro-common/vfs/vfs_implementation_smb.h"
 #endif
 
+enum scan_result_path_mode
+{
+   SCAN_RESULT_PATH_OWNED = 0,
+   SCAN_RESULT_PATH_COPIED,
+   SCAN_RESULT_PATH_BORROWED
+};
+
 /* Scan result structure for accumulating identification results */
 typedef struct scan_result
 {
    char *entry_path;       /* Full path to the ROM file */
-   /* entry_label[-1] marks a path stored with the result strings. */
+   /* entry_label[-1] records enum scan_result_path_mode. */
    char *entry_label;      /* Display label (usually game name) */
    char *db_crc;           /* CRC or serial identifier */
-   char *db_name;          /* Database/playlist name (e.g., "Sega - Genesis.lpl") */
+   char *db_name;          /* Shared database/playlist name, owned by the scan. */
 } scan_result_t;
 
 /* Reference counts let M3U compaction release blocks whose results
@@ -85,6 +92,14 @@ typedef struct scan_result_strings
    size_t live;
 } scan_result_strings_t;
 
+/* Database names are shared for the scan's lifetime. */
+typedef struct scan_result_database_strings
+{
+   struct scan_result_database_strings *next;
+   size_t capacity;
+   size_t available;
+} scan_result_database_strings_t;
+
 /* Result accumulation infrastructure */
 typedef struct scan_results
 {
@@ -92,6 +107,8 @@ typedef struct scan_results
    size_t count;           /* Number of results */
    size_t capacity;        /* Allocated capacity */
    scan_result_strings_t *strings;
+   scan_result_database_strings_t *database_strings;
+   char *databases[32];
 } scan_results_t;
 
 /* Helper functions for result accumulation */
@@ -101,6 +118,8 @@ static bool scan_results_init(scan_results_t *sr, size_t initial_capacity)
    if (!sr->results)
       return false;
    sr->strings  = NULL;
+   sr->database_strings = NULL;
+   memset(sr->databases, 0, sizeof(sr->databases));
    sr->count    = 0;
    sr->capacity = initial_capacity;
    return true;
@@ -119,6 +138,59 @@ static bool scan_results_ensure_capacity(scan_results_t *sr)
       sr->capacity = new_capacity;
    }
    return true;
+}
+
+static char *scan_results_database_name(scan_results_t *sr, const char *name)
+{
+   size_t bucket = djb2_calculate(name) % ARRAY_SIZE(sr->databases);
+   char *entry = sr->databases[bucket];
+   const char *next_link;
+   scan_result_database_strings_t *block = sr->database_strings;
+   size_t bytes;
+   size_t record_size;
+
+   /* Links are copied so packed names need no pointer alignment. */
+   while (entry)
+   {
+      if (!strcmp(entry + sizeof(entry), name))
+         return entry + sizeof(entry);
+      next_link = entry;
+      memcpy(&entry, next_link, sizeof(entry));
+   }
+   bytes = strlen(name) + 1;
+   if (bytes > (size_t)-1 - sizeof(entry))
+      return NULL;
+   record_size = bytes + sizeof(entry);
+   if (!block || block->available < record_size)
+   {
+      size_t capacity = block ? block->capacity : 256;
+      scan_result_database_strings_t *next;
+      if (capacity < 4096)
+         capacity *= 2;
+      if (capacity > 4096)
+         capacity = 4096;
+      if (capacity < record_size)
+         capacity = record_size;
+      if (capacity > (size_t)-1 - sizeof(*next))
+         return NULL;
+      next = (scan_result_database_strings_t*)malloc(sizeof(*next) + capacity);
+      if (!next && capacity > record_size)
+      {
+         capacity = record_size;
+         next = (scan_result_database_strings_t*)malloc(sizeof(*next) + capacity);
+      }
+      if (!next)
+         return NULL;
+      next->next = block;
+      next->capacity = next->available = capacity;
+      sr->database_strings = block = next;
+   }
+   entry = (char*)(block + 1) + block->capacity - block->available;
+   block->available -= record_size;
+   memcpy(entry, &sr->databases[bucket], sizeof(entry));
+   memcpy(entry + sizeof(entry), name, bytes);
+   sr->databases[bucket] = entry;
+   return entry + sizeof(entry);
 }
 
 /* Each record carries its block pointer before the ownership byte.
@@ -182,43 +254,41 @@ static void scan_results_release_metadata(scan_results_t *sr,
       block->next->prev = block->prev;
    free(block);
 }
-/* Copy borrowed paths into the metadata block, or take ownership of an
- * existing path, including on failure. A header byte records ownership
- * so M3U processing can discard paths before freeing result metadata. */
+/* Paths can be copied into metadata, transferred (including on failure),
+ * or borrowed until the content list is released after scan results. */
 static bool scan_results_add_internal(scan_results_t *sr,
-   char *entry_path, bool copy_path, const char *entry_label,
+   char *entry_path, enum scan_result_path_mode path_mode, const char *entry_label,
    const char *db_crc, const char *db_name)
 {
    scan_result_t *result;
    size_t label_len = strlen(entry_label) + 1;
    size_t crc_len   = strlen(db_crc) + 1;
-   size_t name_len  = strlen(db_name) + 1;
-   size_t path_len = copy_path && entry_path ? strlen(entry_path) + 1 : 0;
+   char *shared_name;
+   size_t path_len = path_mode == SCAN_RESULT_PATH_COPIED && entry_path ? strlen(entry_path) + 1 : 0;
    char *metadata;
 
    if (   !entry_path
        || label_len > (size_t)-1 - crc_len
-       || label_len + crc_len > (size_t)-1 - name_len
-       || label_len + crc_len + name_len >= (size_t)-1 - path_len
+       || label_len + crc_len >= (size_t)-1 - path_len
        || !scan_results_ensure_capacity(sr)
-       || !(metadata = scan_results_alloc_metadata(sr, 1 + label_len + crc_len + name_len + path_len)))
+       || !(shared_name = scan_results_database_name(sr, db_name))
+       || !(metadata = scan_results_alloc_metadata(sr, 1 + label_len + crc_len + path_len)))
    {
-      if (!copy_path)
+      if (path_mode == SCAN_RESULT_PATH_OWNED)
          free(entry_path);
       return false;
    }
 
    result              = &sr->results[sr->count];
-   metadata[0] = copy_path;
-   result->entry_path  = copy_path ? metadata + 1 + label_len + crc_len + name_len : entry_path;
-   if (copy_path)
+   metadata[0] = (char)path_mode;
+   result->entry_path  = path_mode == SCAN_RESULT_PATH_COPIED ? metadata + 1 + label_len + crc_len : entry_path;
+   if (path_mode == SCAN_RESULT_PATH_COPIED)
       memcpy(result->entry_path, entry_path, path_len);
    result->entry_label = metadata + 1;
    result->db_crc      = result->entry_label + label_len;
-   result->db_name     = result->db_crc + crc_len;
+   result->db_name     = shared_name;
    memcpy(result->entry_label, entry_label, label_len);
    memcpy(result->db_crc, db_crc, crc_len);
-   memcpy(result->db_name, db_name, name_len);
 
 #ifdef DEBUG
    RARCH_DBG("[Scanner] Adding scan result %d: %s %s\n",sr->count, entry_path, db_name);
@@ -229,16 +299,17 @@ static bool scan_results_add_internal(scan_results_t *sr,
 
 static void scan_result_drop_path(scan_result_t *result)
 {
-   if (!result->entry_label[-1])
+   if (result->entry_label[-1] == SCAN_RESULT_PATH_OWNED)
       free(result->entry_path);
    result->entry_path = NULL;
 }
 
-static bool scan_results_add(scan_results_t *sr,
+/* The caller keeps path bytes alive until scan_results_free(). */
+static bool scan_results_add_borrowed(scan_results_t *sr,
    const char *entry_path, const char *entry_label,
    const char *db_crc, const char *db_name)
 {
-   return scan_results_add_internal(sr, (char*)entry_path, true, entry_label,
+   return scan_results_add_internal(sr, (char*)entry_path, SCAN_RESULT_PATH_BORROWED, entry_label,
          db_crc, db_name);
 }
 
@@ -260,6 +331,13 @@ static void scan_results_free(scan_results_t *sr)
       scan_result_drop_path(&sr->results[i]);
       scan_results_release_metadata(sr, &sr->results[i]);
    }
+   while (sr->database_strings)
+   {
+      scan_result_database_strings_t *block = sr->database_strings;
+      sr->database_strings = block->next;
+      free(block);
+   }
+   memset(sr->databases, 0, sizeof(sr->databases));
    if (sr->results)
       free(sr->results);
    sr->results = NULL;
@@ -707,7 +785,7 @@ typedef struct manual_scan_handle
    manual_content_scan_task_config_t *task_config;
    playlist_t *playlist;
    const char *clean_exts;
-   struct scan_paths *content_list;
+   struct scan_paths *content_list; /* Also owns borrowed result paths. */
    /* Resumable walk filling content_list across gathers; non-NULL
     * only between MANUAL_SCAN_BEGIN and the completion of
     * MANUAL_SCAN_BEGIN_DIR_LIST. */
@@ -1412,7 +1490,7 @@ static void task_database_iterate_m3u(
       {
          scan_result_drop_path(own);
       }
-      if (!scan_results_add(&_db->scan_results, m3u_path, collapsed_title,
+      if (!scan_results_add_borrowed(&_db->scan_results, m3u_path, collapsed_title,
                             first_matched_crc, first_matched_db))
       {
          RARCH_ERR("[Scanner] Failed to add M3U result: \"%s\".\n", m3u_path);
@@ -3228,6 +3306,7 @@ static bool task_database_result_add(manual_scan_handle_t *_db,
    char entry_path_buf[512];
    char *entry_path_str;
    size_t entry_path_size;
+   enum scan_result_path_mode path_mode;
    char *hash                     = NULL;
    const char *db_ref             = db_playlist_base_str;
    const char         *db_path    =
@@ -3239,8 +3318,10 @@ static bool task_database_result_add(manual_scan_handle_t *_db,
    bool join_member  = member_len
          && path_len < PATH_MAX_LENGTH - 1;
 
-   /* Short paths are copied into result metadata after identification.
-    * Longer paths transfer their allocation. Keep the browser's limit. */
+   /* Plain list-owned paths need no copy. Paths that can be rewritten
+    * below use temporary storage, keeping the browser's length limit. */
+   path_mode = !join_member && entry_path && path_len < PATH_MAX_LENGTH &&
+         !strchr(entry_path, '#') ? SCAN_RESULT_PATH_BORROWED : SCAN_RESULT_PATH_COPIED;
    if (path_len >= PATH_MAX_LENGTH)
       path_len = PATH_MAX_LENGTH - 1;
    if (!join_member)
@@ -3249,17 +3330,20 @@ static bool task_database_result_add(manual_scan_handle_t *_db,
       member_len = PATH_MAX_LENGTH - path_len - 2;
    entry_path_size = path_len + member_len + (join_member ? 2 : 1);
    if (!db_crc || !db_path || !(entry_path_str =
-            entry_path_size <= sizeof(entry_path_buf) ? entry_path_buf
+            path_mode == SCAN_RESULT_PATH_BORROWED ? (char*)entry_path
+            : entry_path_size <= sizeof(entry_path_buf) ? entry_path_buf
             : (char*)malloc(entry_path_size)))
    {
       if (db_crc != db_crc_buf)
          free(db_crc);
       return false;
    }
+   if (path_mode != SCAN_RESULT_PATH_BORROWED && entry_path_str != entry_path_buf)
+      path_mode = SCAN_RESULT_PATH_OWNED;
    if (join_member)
       fill_pathname_join_delim(entry_path_str, entry_path ? entry_path : "",
             archive_name, '#', path_len + member_len + 2);
-   else
+   else if (path_mode != SCAN_RESULT_PATH_BORROWED)
    {
       if (path_len)
          memcpy(entry_path_str, entry_path, path_len);
@@ -3320,7 +3404,7 @@ static bool task_database_result_add(manual_scan_handle_t *_db,
    /* Accumulate result instead of immediately updating playlist */
 
    if (!scan_results_add_internal(&_db->scan_results, entry_path_str,
-            entry_path_str == entry_path_buf, entry_lbl, db_crc, db_ref))
+            path_mode, entry_lbl, db_crc, db_ref))
       RARCH_ERR("[Scanner] Failed to add result for: \"%s\".\n", entry_lbl);
 
    if (db_crc != db_crc_buf)
@@ -4588,7 +4672,7 @@ static int task_database_iterate_playlist_lutro(
    if (_db->group && !manual_scan_group_find(_db, "Lutro"))
       return SCAN_VERDICT_NO_DB_MATCH;
 
-   scan_results_add(&_db->scan_results,
+   scan_results_add_borrowed(&_db->scan_results,
                     path,
                     game_title,
                     (char*)"00000000|crc",
@@ -5732,6 +5816,9 @@ static void manual_scan_release_resources(manual_scan_handle_t *manual_scan)
       manual_scan->dat_parse = NULL;
    }
 
+   /* Results may borrow list-owned paths. Release them first. */
+   scan_results_free(&manual_scan->scan_results);
+
    if (manual_scan->content_list)
    {
       scan_paths_free(manual_scan->content_list);
@@ -5745,9 +5832,6 @@ static void manual_scan_release_resources(manual_scan_handle_t *manual_scan)
       logiqx_dat_free(manual_scan->dat_file);
       manual_scan->dat_file = NULL;
    }
-
-   /* Free accumulated scan results */
-   scan_results_free(&manual_scan->scan_results);
 
 #ifdef HAVE_LIBRETRODB
    if (1)
@@ -7096,7 +7180,7 @@ static enum scan_step task_manual_scan_iterate_step(retro_task_t *task,
                      else
                      {
                         RARCH_DBG("[Scanner] Adding item: %s\n",content_path);
-                        scan_results_add(&manual_scan->scan_results,
+                        scan_results_add_borrowed(&manual_scan->scan_results,
                                          content_path, label,
                                          (char*)"00000000|crc",
                                          db_name);

@@ -69,6 +69,7 @@ typedef struct
    int         ahead_fails;  /* so many of them fail, as is told later */
    int         cuts;         /* listings end early, and say so */
    int         cut_connects; /* so many go once there */
+   int silent_connects; /* get no answer, for 5 seconds */
    int         refuse_connects;
    unsigned    connects;
    unsigned    requests;
@@ -106,5 +107,8 @@ fake_node_t *fake_nfs_put(const char *path, const char *text);
 fake_node_t *fake_nfs_mkdir_node(const char *path);
 void         fake_nfs_dir_now(const char *path);   /* made at this time */
 unsigned     fake_nfs_count(void);
+
+/* The test's: its clock goes on by @ms */
+bool cloud_sync_wait(unsigned ms);
 
 #endif

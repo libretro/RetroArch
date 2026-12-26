@@ -44,6 +44,7 @@
 #include <retro_timers.h>
 #include <rthreads/rthreads.h>
 #include <features/features_cpu.h>
+#include <compat/strl.h>
 #include <streams/file_stream.h>
 
 #include "../../../network/cloud_sync_driver.h"
@@ -154,12 +155,20 @@ static void drv_version(cloud_sync_version_t *version, const char *leaves)
    version->known = true;
    strlcpy(version->etag, leaves, sizeof(version->etag));
 }
+static retro_atomic_int_t waited;
 static bool drv_read(const char *path, const char *file,
       cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *ud)
 {
    char what[48];
    snprintf(what, sizeof(what), "read(%s)", file);
    drv_enter(what, path);
+   if (!strcmp(path, "wait"))
+   {
+      retro_atomic_store_release_int(&waited,
+            cloud_sync_wait(20) ? cloud_sync_wait(20000) ? 3 : 2 : 1);
+      cb(ud, path, false, NULL);
+      return true;
+   }
    drv_version(version, "read");
    if (refuse)
       return false;
@@ -418,6 +427,7 @@ static void test_silent(void)
       const char *call;
       unsigned    n = 0, k;
       char        script[16], *more;
+      bool        waited = false;
 
       if (i == sizeof(c) / sizeof(c[0]))
       {
@@ -485,6 +495,7 @@ static void test_silent(void)
             made = cloud_sync_read(path, "/l", NULL, on_tell, (void*)call);
          if (!made)
             on_tell((void*)call, NULL, false, NULL);
+         waited |= cloud_sync_server_status() == CLOUD_SYNC_SERVER_WAITS;
          n++;
       }
       {
@@ -504,6 +515,9 @@ static void test_silent(void)
          CHECK(!strcmp(made, want), "the calls made to a silent server");
          CHECK(!strcmp(tell_said, c[i].said), "what is told of them");
          CHECK(!tell_wrong, "made again as asked for at first");
+         CHECK(waited == (*c[i].script == 's' && *c[i].calls != 'G'), "the user is told that it waits");
+         CHECK((cloud_sync_server_status() == CLOUD_SYNC_SERVER_LOST)
+               == (*c[i].made == '+' && !more), "and what for in vain");
       }
    }
    remove(tmp);
@@ -652,6 +666,21 @@ int main(void)
    CHECK(wait_results(4), "and ends");
 
    test_silent();
+
+   /* exit: a driver between two tries is not waited for */
+   reset();
+   {
+      retro_time_t t0;
+      gate_release(2);
+      cloud_sync_begin(on_done, (void*)1);
+      cloud_sync_read("wait", "/l", NULL, on_done, (void*)2);
+      retro_sleep(200);
+      CHECK(!retro_atomic_load_acquire_int(&waited), "it waits");
+      t0 = cpu_features_get_time_usec();
+      cloud_sync_deinit(5000);
+      CHECK(cpu_features_get_time_usec() - t0 < 1000000, "deinit ends the wait");
+      CHECK(retro_atomic_load_acquire_int(&waited) == 2, "which says so");
+   }
 
    /* exit: the call under way finishes, the rest are dropped */
    reset();

@@ -38,7 +38,9 @@
 /* not a tenth of a second */
 #define CLOUD_SYNC_LOCK_TRIES 4
 #define CLOUD_SYNC_LOCK_WAIT  0
-#define NFS_CONNECT_WAIT      0
+/* as with a thread; the clock is this test's */
+#define CLOUD_SYNC_LOST_USEC ((retro_time_t)30 * 1000000)
+#define CLOUD_SYNC_LOST_WAIT 1000
 #include "../../../network/cloud_sync/nfs.c"
 
 #include "fake_nfs.h"
@@ -57,6 +59,15 @@ bool network_init(void) { return true; }
 /* Without HAVE_CRYPTO a name is made of the clocks */
 static retro_time_t clock_usec = 1000;
 retro_time_t cpu_features_get_time_usec(void) { return clock_usec++; }
+/* What the user is told, and whether it was that it waits */
+static enum cloud_sync_server server_is;
+static bool server_waited;
+void cloud_sync_server_is(enum cloud_sync_server status)
+{
+   server_is      = status;
+   server_waited |= status == CLOUD_SYNC_SERVER_WAITS;
+}
+bool cloud_sync_wait(unsigned ms) { clock_usec += (retro_time_t)ms * 1000; return true; }
 retro_perf_tick_t cpu_features_get_perf_counter(void) { return 7; }
 
 settings_t *config_get_ptr(void)
@@ -1319,11 +1330,12 @@ static void test_link_lost(void)
    /* at the start: cut once it was there, which is tried again, a few
     * times; refused, which is not, first or after that; and as the
     * directory is made */
-   for (i = 0; i < 6; i++)
+   for (i = 0; i < 9; i++)
    {
-      static const int cuts[]     = { 1, NFS_BEGIN_TRIES, 0, 1, 0, 0 };
-      static const int refused[]  = { 0, 0, 1, 1, 0, 0 };
-      static const unsigned asked[] = { 2, NFS_BEGIN_TRIES, 1, 2, 2, 2 };
+      static const int cuts[]       = { 1, 100, 0, 1, 0, 0, 0,   0, 1 };
+      static const int silent[]     = { 0, 0, 0, 0, 0, 0, 2, 100, 1 };
+      static const int refused[]    = { 0, 0, 1, 1, 0, 0, 1,   0, 3 };
+      static const unsigned asked[] = { 2, 32, 1, 3, 2, 2, 4,   6, 6 };
       done_t   d;
       begin("");
       finish();
@@ -1332,15 +1344,45 @@ static void test_link_lost(void)
       fake_nfs.requests        = 0;
       fake_nfs.cut_connects    = cuts[i];
       fake_nfs.refuse_connects = refused[i];
-      fake_nfs.drop_at         = i >= 4 ? 1 : 0;
+      fake_nfs.silent_connects = silent[i];
+      fake_nfs.drop_at         = i == 4 || i == 5;
       fake_nfs.drop_done       = i == 5;
+      server_is     = CLOUD_SYNC_SERVER_OK;
+      server_waited = false;
       nfs_sync_begin(on_done, &d);
-      CHECK(d.calls == 1 && d.success == (i == 0 || i >= 4), "begin %u: %d", i, d.success);
+      CHECK(server_waited == (asked[i] > 1), "begin %u: the user is told that it waits", i);
+      CHECK(server_is == (d.success ? CLOUD_SYNC_SERVER_OK : CLOUD_SYNC_SERVER_LOST),
+            "begin %u: the user is told %d", i, (int)server_is);
+      CHECK(d.calls == 1 && d.success == (i != 1 && i != 2 && i != 7), "begin %u: %d", i, d.success);
       CHECK(fake_nfs.connects == asked[i], "begin %u: asked %u times", i, fake_nfs.connects);
       CHECK(!nfs_st.ctx == !d.success && !nfs_st.s == !d.success, "begin %u: what is left", i);
       if (d.success)
          finish();
       fake_nfs_reset();
+   }
+   /* away for a while, whatever it was asked for last: a lock too is gone
+    * with the rest */
+   for (n = 2; n < 160; n++)
+   {
+      cloud_sync_version_t v;
+      done_t               d;
+      begin("");
+      fake_nfs_mkdir_node("cloud_sync/saves");
+      fake_nfs_put("cloud_sync/saves/a.srm", "old");
+      memset(&v, 0, sizeof(v));
+      v.known = true;
+      md5_of(v.etag, "old");
+      fake_nfs.requests  = 0;
+      fake_nfs.drop_at   = n / 2;
+      fake_nfs.drop_done = n & 1;
+      fake_nfs.away      = 12;
+      upload_version     = &v;
+      upload("saves/a.srm", "new", false, &d);
+      upload_version     = NULL;
+      CHECK(d.success && remote_is("cloud_sync/saves/a.srm", "new"), "away from %u: %d", n, d.success);
+      CHECK(no_temp_files(), "away from %u: something is left", n);
+      fake_nfs.away      = 0;
+      end();
    }
    /* a server that is not back at once, and one that is not back */
    for (i = 0; i < 2; i++)
@@ -1351,9 +1393,11 @@ static void test_link_lost(void)
       fake_nfs_mkdir_node("cloud_sync/saves");
       fake_nfs.requests  = 0;
       fake_nfs.drop_at   = 1;
-      fake_nfs.away      = i ? 1000 : NFS_CONNECT_TRIES;
+      fake_nfs.away      = i ? 1000 : 20;
       upload("saves/a.srm", "new", false, &d);
       CHECK(d.calls == 1 && d.success == !i, "back in time: %d", d.success);
+      CHECK(server_is == (i ? CLOUD_SYNC_SERVER_LOST : CLOUD_SYNC_SERVER_OK),
+            "the user is told %d", (int)server_is);
       was = fake_nfs.away;
       upload("saves/b.srm", "new", false, &d);
       CHECK(d.calls == 1 && d.success == !i, "and the next");

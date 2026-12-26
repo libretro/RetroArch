@@ -46,16 +46,6 @@
 /* What a large download asks for at a time */
 #define NFS_READ_CHUNK (1024 * 1024)
 
-/* A server that is lost is tried again up to so many times that far apart,
- * in ms, and for no longer than a request may take */
-#define NFS_CONNECT_TRIES 5
-/* and at the start of a sync, where the server may be off for all that is
- * known: only one that was there and is lost is, the first time at once */
-#define NFS_BEGIN_TRIES   3
-#ifndef NFS_CONNECT_WAIT
-#define NFS_CONNECT_WAIT  1000
-#endif
-
 /* Per-session scratch, allocated once in begin: path buffers and the
  * transfer buffer stay off the task thread's stack and out of the
  * per-file path. */
@@ -74,6 +64,8 @@ typedef struct
    bool gone;                       /* the server, for this sync */
    bool locked;
    bool lock_unsure;                /* making it got no answer */
+   bool lock_left;                  /* nor did removing it */
+   retro_time_t locked_at;          /* when it was asked for */
    char lock[PATH_MAX_LENGTH];      /* on the save at <remote> */
 } nfs_sync_scratch_t;
 
@@ -126,23 +118,24 @@ static void nfs_sync_capture(void)
  * does not is not asked again in this sync. */
 static bool nfs_back(struct rnfs_ctx *ctx, nfs_sync_scratch_t *s)
 {
-   unsigned         tries;
-   struct rnfs_stat st;
-   retro_time_t     start = cpu_features_get_time_usec();
+   struct rnfs_stat  st;
+   cloud_sync_lost_t l;
    RARCH_WARN(NFSPFX "Connection lost, connecting again\n");
-   for (tries = 1; rnfs_stat(ctx, s->base, &st) != 0
-         && rnfs_get_status(ctx) == RNFS_STATUS_NONE; tries++)
+   cloud_sync_lost_init(&l, true);
+   while (  rnfs_stat(ctx, s->base, &st) != 0
+         && rnfs_get_status(ctx) == RNFS_STATUS_NONE)
    {
-      if (     tries == NFS_CONNECT_TRIES
-            || cpu_features_get_time_usec() - start
-               >= (retro_time_t)(nfs_set.timeout ? nfs_set.timeout : 10) * 1000000)
+      if (!cloud_sync_lost_again(&l, CLOUD_SYNC_LOST_OFF))
       {
          RARCH_ERR(NFSPFX "Connect failed: %s\n", rnfs_get_error(ctx));
          s->gone = true;
          return false;
       }
-      retro_sleep(NFS_CONNECT_WAIT);
    }
+   cloud_sync_server_is(CLOUD_SYNC_SERVER_OK);
+   if (s->lock_left && cloud_sync_lock_left(s->locked_at))
+      rnfs_rmdir(ctx, s->lock);
+   s->lock_left = false;
    return true;
 }
 
@@ -338,8 +331,7 @@ static bool nfs_sync_begin(cloud_sync_complete_handler_t cb,
    nfs_sync_scratch_t *s        = NULL;
    struct rnfs_ctx    *ctx      = NULL;
    size_t              _len     = 0;
-   unsigned            tries;
-   retro_time_t        start;
+   cloud_sync_lost_t   l;
 
    if (string_is_empty(server) || string_is_empty(export_path))
    {
@@ -376,33 +368,42 @@ static bool nfs_sync_begin(cloud_sync_complete_handler_t cb,
       RARCH_ERR(NFSPFX "NFS subdirectory is too long\n");
       goto fail;
    }
-   start = cpu_features_get_time_usec();
-   for (tries = 1; ; tries++)
+   cloud_sync_lost_init(&l, false);
+   for (;;)
    {
-      unsigned before = rnfs_get_unanswered(ctx);
+      enum cloud_sync_lost_how how = CLOUD_SYNC_LOST_TOLD;
+      unsigned before              = rnfs_get_unanswered(ctx);
       RARCH_LOG(NFSPFX "Connecting to %s:%s\n", server, export_path);
       if (rnfs_connect(ctx, server, export_path) != 0)
+      {
          RARCH_ERR(NFSPFX "Connect failed: %s\n", rnfs_get_error(ctx));
+         if (rnfs_get_status(ctx) == RNFS_STATUS_NONE)
+            how = CLOUD_SYNC_LOST_OFF;
+      }
       else
       {
          strlcpy(s->dir, s->base, sizeof(s->dir));
          if (nfs_sync_mkdirs(ctx, s->dir))
             break;
       }
-      if (     rnfs_get_unanswered(ctx) == before || tries == NFS_BEGIN_TRIES
-            || cpu_features_get_time_usec() - start
-               >= (retro_time_t)(nfs_set.timeout ? nfs_set.timeout : 10) * 1000000)
+      /* and after that one that cannot be connected to counts too */
+      if (rnfs_get_unanswered(ctx) != before)
+         how = l.tries ? CLOUD_SYNC_LOST_OFF : CLOUD_SYNC_LOST_CUT;
+      if (     how != CLOUD_SYNC_LOST_TOLD
+            && cloud_sync_lost_silent(&l, nfs_set.timeout))
+         how = CLOUD_SYNC_LOST_SILENT;
+      if (!cloud_sync_lost_again(&l, how))
          goto fail;
       RARCH_WARN(NFSPFX "Connection lost, connecting again\n");
-      if (tries > 1)
-         retro_sleep(NFS_CONNECT_WAIT);
    }
+   cloud_sync_server_is(CLOUD_SYNC_SERVER_OK);
 
    s->no_links = false;
    s->no_same  = false;
    s->locked   = false;
    s->gone     = false;
    s->lock_unsure = false;
+   s->lock_left   = false;
    cloud_sync_tmp_init(&s->upload);
    if (cloud_sync_tmp_noted(&s->upload, nfs_set.note))
    {
@@ -490,6 +491,8 @@ static void nfs_refuse(cloud_sync_version_t *v, const char *path)
 
 static int nfs_lock_make(const char *path)
 {
+   if (path == nfs_st.s->lock)
+      nfs_st.s->locked_at = cpu_features_get_time_usec();
    if (rnfs_mkdir(nfs_st.ctx, path) == 0)
       return 1;
    if (path == nfs_st.s->lock && rnfs_get_status(nfs_st.ctx) == RNFS_STATUS_NONE)
@@ -500,9 +503,18 @@ static int nfs_lock_make(const char *path)
 static void nfs_lock_remove(const char *path)
 {
    /* once more without an answer: left there it is in the way of all */
-   if (     rnfs_rmdir(nfs_st.ctx, path) != 0
-         && rnfs_get_status(nfs_st.ctx) == RNFS_STATUS_NONE)
-      rnfs_rmdir(nfs_st.ctx, path);
+   cloud_sync_lost_t l;
+   cloud_sync_lost_init(&l, true);
+   if (     rnfs_rmdir(nfs_st.ctx, path) == 0
+         || rnfs_get_status(nfs_st.ctx) != RNFS_STATUS_NONE)
+      return;
+   if (     !cloud_sync_lost_silent(&l, nfs_set.timeout)
+         && (  rnfs_rmdir(nfs_st.ctx, path) == 0
+            || rnfs_get_status(nfs_st.ctx) != RNFS_STATUS_NONE))
+      return;
+   /* or for nfs_back() to do */
+   if (path == nfs_st.s->lock)
+      nfs_st.s->lock_left = true;
 }
 
 static bool nfs_lock_made(const char *path, uint64_t *when)
@@ -1091,6 +1103,8 @@ static bool nfs_update(const char *path, RFILE *rfile,
       if (ok || !again)
          break;
    }
+   if (s->lock_left && !s->gone)
+      nfs_back(ctx, s);
    cb(user_data, path, ok, rfile);
    return true;
 }
@@ -1184,6 +1198,8 @@ static bool nfs_free(const char *path,
             || !nfs_again(nfs_st.ctx, s, before, version))
          break;
    }
+   if (s->lock_left && !s->gone)
+      nfs_back(nfs_st.ctx, s);
    cb(user_data, path, ok, NULL);
    return true;
 }

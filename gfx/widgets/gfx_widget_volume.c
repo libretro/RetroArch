@@ -108,6 +108,11 @@ static void volume_bar_band(gfx_display_t *disp, void *userdata, unsigned dims,
             VIDEO_SCALE_PACK(MIN(right, split) - left, height), dims, fg, NULL);
 }
 
+const gfx_volume_sample_t gfx_volume_samples[8] = {
+   { "50%", 0.5f }, { "75%", 0.75f }, { "100%", 1.0f }, { "150%", 1.5f },
+   { "200%", 2.0f }, { "250%", 2.5f }, { NULL, 0.0f }, { "25%", 0.25f }
+};
+
 static void gfx_widget_volume_frame(void* data, void *user_data)
 {
    float pure_white[16]             = {
@@ -125,8 +130,10 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
 
    if (state->alpha > 0.0f || preview)
    {
-      bool mute                            = !preview && state->mute;
-      float percent                        = preview ? 0.5f : state->percent;
+      const gfx_volume_sample_t *sample    = &gfx_volume_samples[
+            preview && video_info->widget_volume_placing ? video_info->widget_volume_sample & 7 : 0];
+      bool mute                            = preview ? !sample->label : state->mute;
+      float percent                        = preview ? sample->level : state->percent;
       float text_alpha                     = preview ? 1.0f : state->text_alpha;
       dispgfx_widget_t *p_dispwidget       = (dispgfx_widget_t*)user_data;
       gfx_widget_font_data_t *font_regular = &p_dispwidget->gfx_widget_fonts.regular;
@@ -348,7 +355,7 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
                false);
 
          gfx_widgets_draw_text(font_regular,
-            preview ? "50%" : state->percent_label,
+            preview ? sample->label : state->percent_label,
             bar_x, volume_text_y,
             VIDEO_SCALE_PACK(video_width, video_height),
             text_color,

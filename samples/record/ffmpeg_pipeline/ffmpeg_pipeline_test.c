@@ -223,6 +223,14 @@ static bool planar_mismatch, planar_signal_seen;
 int __real_avcodec_send_frame(AVCodecContext *ctx, const AVFrame *frame);
 int __wrap_avcodec_send_frame(AVCodecContext *ctx, const AVFrame *frame)
 {
+   /* Without a reference to take, FFmpeg allocates and copies */
+   if (frame && (!frame->buf[0]
+         || frame->data[0] < frame->buf[0]->data
+         || frame->data[0] >= frame->buf[0]->data + frame->buf[0]->size))
+   {
+      fprintf(stderr, "FAIL: a frame the encoder has to copy\n");
+      exit(1);
+   }
    if (planar_channels && frame && ctx->codec_type == AVMEDIA_TYPE_AUDIO)
    {
       unsigned ch, i;
@@ -417,7 +425,7 @@ static int run(bool drop, bool rotated_dupes)
    struct record_audio_data aud;
    uint32_t *fb  = (uint32_t*)malloc(W * H * sizeof(uint32_t));
    uint32_t *fbp = (uint32_t*)malloc((W + PAD) * H * sizeof(uint32_t));
-   int16_t   pcm[800 * 2];
+   int16_t   pcm[800 * 3];
    void     *rec;
    unsigned  n;
    bool finalized;
@@ -437,9 +445,12 @@ static int run(bool drop, bool rotated_dupes)
    params.video_record_threads       = drop ? 2 : 1;
    params.aspect_ratio               = (float)W / H;
    params.preset                     = RECORD_CONFIG_TYPE_RECORDING_LOSSLESS_QUALITY;
-   /* Force rate conversion so the worker and drain still need scratch. */
+   /* Rate conversion reads the queue in place, but for a block that
+    * wraps: two channels never do, three do. */
    if (fault_mode == 12 || fault_mode == 14)
    {
+      if (fault_mode == 14)
+         params.channels = 3;
       params.samplerate = 47999;
       params.preset = RECORD_CONFIG_TYPE_RECORDING_MED_QUALITY;
    }
@@ -544,16 +555,24 @@ static int run(bool drop, bool rotated_dupes)
       printf("[pass] %u of %u frames lent, all of them back\n", lend_made,
             FRAMES);
    }
-   if (fault_mode == 13 || fault_mode == 15)
+   if (fault_mode == 12 || fault_mode == 13 || fault_mode == 15)
    {
-      /* Neither the worker nor the drain needs a frame copy. */
-      if ((fault_mode == 13 && !drain_oom_armed) || fault_writes || !finalized
+      /* Neither the worker nor the drain needs a frame copy, nor the
+       * drain one of the audio. */
+      if ((fault_mode != 15 && !drain_oom_armed) || fault_writes || !finalized
             || fault_closes != 1 || !fault_closed)
       {
-         fprintf(stderr, "unexpected video scratch allocation or finalize failure\n");
+         fprintf(stderr, "fault %u: unexpected scratch allocation or finalize failure\n",
+               fault_mode);
          return 1;
       }
       drain_oom_armed = false;
+      if (fault_mode == 12)
+      {
+         remove(OUT);
+         printf("[pass] draining resampled audio allocates nothing\n");
+         return 0;
+      }
    }
    else if (fault_mode)
    {
@@ -979,6 +998,46 @@ static int lend_abandoned(void)
    return 0;
 }
 
+/* A codec that takes no interleaved 16-bit samples, at the core's own
+ * rate: its format is not to be replaced once it is resolved. */
+static int planar_codec_opens(void)
+{
+   struct record_params params;
+   void *rec;
+   FILE *f = fopen("planar_codec.cfg", "w");
+   if (!f)
+      return 1;
+   fputs("vcodec = \"libx264rgb\"\nacodec = \"alac\"\n"
+         "format = \"matroska\"\npix_fmt = \"bgr24\"\n", f);
+   fclose(f);
+   memset(&params, 0, sizeof(params));
+   params.fps                       = FPS;
+   params.samplerate                = RATE;
+   params.filename                  = OUT;
+   params.config                    = "planar_codec.cfg";
+   params.audio_resampler           = "sinc";
+   params.out_dims                  = VIDEO_SCALE_PACK(W, H);
+   params.fb_dims                   = VIDEO_SCALE_PACK(W, H);
+   params.channels                  = 2;
+   params.video_record_scale_factor = 1;
+   params.video_stream_scale_factor = 1;
+   params.aspect_ratio              = (float)W / H;
+   params.pix_fmt                   = FFEMU_PIX_ARGB8888;
+   params.video_fifo_frames         = 8;
+   rec = record_ffmpeg.init(&params);
+   if (rec)
+   {
+      record_ffmpeg.finalize(rec);
+      record_ffmpeg.free(rec);
+   }
+   remove("planar_codec.cfg");
+   remove(OUT);
+   if (!rec)
+      return 1;
+   printf("[pass] a planar 16-bit codec opens at the core's rate\n");
+   return 0;
+}
+
 int main(void)
 {
    producer_thread_id = sthread_get_current_thread_id();
@@ -1005,6 +1064,8 @@ int main(void)
          return 1;
    }
    fault_mode = 0;
+   if (planar_codec_opens())
+      return 1;
    if (planar_recording(1) || planar_recording(2)
          || planar_recording(3) || planar_recording(6))
       return 1;

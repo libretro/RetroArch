@@ -123,7 +123,7 @@ def main():
             capture = capture.replace('/* DISPLAY_HEADER */', '#include "' + (ROOT / "gfx/gfx_display.h").as_posix() + '"')
             unit_capture, exe_capture = tmp / "readback.m", tmp / "readback"
             unit_capture.write_text(capture, encoding="utf-8")
-            run([os.environ.get("OBJC", "clang")] + flags + ["-std=gnu99", "-I" + str(ROOT / "gfx/common"), str(unit_capture), str(ROOT / "gfx/common/hdr_readback.c"), "-o", str(exe_capture)] + libs)
+            run([os.environ.get("OBJC", "clang")] + flags + ["-std=gnu99", "-I" + str(ROOT), "-I" + str(ROOT / "gfx/common"), str(unit_capture), str(ROOT / "gfx/common/hdr_readback.c"), "-o", str(exe_capture)] + libs)
             run([str(exe_capture)])
 
             mesh = (HERE / "mesh_stream_mock.m").read_text(encoding="utf-8")

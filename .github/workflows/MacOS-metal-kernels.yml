@@ -1,0 +1,88 @@
+name: CI macOS Metal shader binaries
+
+# What rslc writes for Metal, and PyroWave's kernels, on a Mac's own GPU.
+# Only for a push that touches them: there are few Macs, and every push to
+# the tree asks for one in MacOS.yml, iOS.yml and Apple.yml already.
+on:
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/MacOS-metal-kernels.yml'
+      - 'libretro-common/gfx/shaders/**'
+      - 'libretro-common/include/gfx/shaders/**'
+      - 'libretro-common/samples/gfx/rslc_air/**'
+      - 'libretro-common/formats/pyrowave/**'
+      - 'libretro-common/include/formats/rpyrowave*'
+      - 'libretro-common/queues/retro_spsc.c'
+      - 'record/record_pyrowave_metal*'
+      - 'record/record_gpu_queue.*'
+      - 'samples/gfx/pyrowave_metal/**'
+      - 'tools/pyrowave_shaders.py'
+      - 'tools/spirv_optimize.py'
+      - 'tools/glsl_minify.py'
+  pull_request:
+    paths:
+      - '.github/workflows/MacOS-metal-kernels.yml'
+      - 'libretro-common/gfx/shaders/**'
+      - 'libretro-common/include/gfx/shaders/**'
+      - 'libretro-common/samples/gfx/rslc_air/**'
+      - 'libretro-common/formats/pyrowave/**'
+      - 'libretro-common/include/formats/rpyrowave*'
+      - 'libretro-common/queues/retro_spsc.c'
+      - 'record/record_pyrowave_metal*'
+      - 'record/record_gpu_queue.*'
+      - 'samples/gfx/pyrowave_metal/**'
+      - 'tools/pyrowave_shaders.py'
+      - 'tools/spirv_optimize.py'
+      - 'tools/glsl_minify.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION: true
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
+jobs:
+  metal-kernels:
+    name: rslc's AIR, and PyroWave's compute codec
+    runs-on: macos-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash .github/workflows/scripts/annotated-shell.sh {0}
+    steps:
+    - uses: actions/checkout@v6
+    - name: Each stage from its .metallib and from its source
+      run: make -C libretro-common/samples/gfx/rslc_air check check-native
+    - name: How long Metal takes over a pass either way
+      run: make -C libretro-common/samples/gfx/rslc_air time-native
+    - name: Install shader build tools
+      if: ${{ !cancelled() }}
+      run: brew install glslang spirv-cross spirv-tools
+    - name: C89 host contracts and native shader compilation
+      if: ${{ !cancelled() }}
+      run: |
+        make -C samples/gfx/pyrowave_metal clean check native
+    - name: Native GPU encode, decode and malformed-body checks
+      if: ${{ !cancelled() }}
+      shell: bash .github/workflows/scripts/annotated-shell.sh -o pipefail {0}
+      run: |
+        set +e
+        samples/gfx/pyrowave_metal/pyrowave_metal_native_test 2>&1 | tee pyrowave-metal-native.log
+        rc=${PIPESTATUS[0]}
+        if [ "$rc" = 77 ]; then
+          echo "::warning::No Metal device; shader/host compilation passed but GPU execution is NOT VERIFIED"
+          exit 0
+        fi
+        exit "$rc"
+    - uses: actions/upload-artifact@v6
+      if: always()
+      continue-on-error: true
+      with:
+        name: PyroWave-Metal-native-validation
+        path: pyrowave-metal-native.log

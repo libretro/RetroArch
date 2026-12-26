@@ -491,6 +491,15 @@ void gfx_widgets_push_notification(const char *msg, size_t len,
 void gfx_widgets_msg_queue_push(retro_task_t *task, const char *msg,
       unsigned duration, enum message_queue_category category);
 
+/* Editor-only samples. A zero level represents the muted widget. */
+typedef struct gfx_volume_sample
+{
+   const char *label;
+   float level;
+} gfx_volume_sample_t;
+
+extern const gfx_volume_sample_t gfx_volume_samples[8];
+
 void gfx_widget_volume_update_and_show(float new_volume,
       bool mute);
 

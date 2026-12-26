@@ -1121,6 +1121,24 @@ static void menu_preferences(void)
    CHECK(menu_media_controls_action(m, MENU_ACTION_LEFT, 4));
    CHECK(f.last_seek == 10000000);
    CHECK(m->controls.hide_seconds == 0);
+   CHECK(m->controls.layout.unit == 20);
+   test_settings.uints.media_player_controls_scale = 150;
+   menu_media_controls_update(m, &target, 640, 480, NULL, 5);
+   CHECK(m->controls.layout.unit == 30);
+   CHECK(m->controls.layout.buttons[0].h == 30);
+   CHECK(m->controls.layout.timeline.h == 15);
+   m->controls.held = m->controls.dragging = true;
+   m->controls.scale_percent = 155;
+   CHECK(gfx_media_controls_update(&m->controls, &target, 640, 480, 6));
+   CHECK(m->controls.layout.unit == 31);
+   CHECK(!m->controls.held && !m->controls.dragging && m->controls.release_inhibit);
+   m->controls.scale_percent = 200;
+   CHECK(gfx_media_controls_update(&m->controls, &target, 320, 960, 7));
+   CHECK(m->controls.layout.buttons[m->controls.layout.button_count - 1].x +
+         m->controls.layout.buttons[m->controls.layout.button_count - 1].w <= 320);
+   CHECK(gfx_media_controls_update(&m->controls, &target, 640, 96, 8));
+   CHECK(m->controls.layout.panel.y >= 0);
+   test_settings.uints.media_player_controls_scale = 100;
    test_settings.uints.media_player_seek_seconds = 5;
    test_settings.uints.media_player_controls_timeout = 3;
    free(m);
@@ -1148,6 +1166,19 @@ static void playback_preferences(void)
    CHECK(f.last_seek == 32000000);
    CHECK(gfx_media_controls_action(&c, GFX_MEDIA_SEEK_BACK, 3));
    CHECK(f.last_seek == 20000000);
+   /* The editor keeps its geometry while the simulated clock advances. */
+   gfx_media_controls_visibility(&c, 1000003);
+   CHECK(c.visible);
+   c.hover = 0;
+   gfx_media_controls_visibility(&c, 1000004);
+   CHECK(c.visible);
+   c.hover = -1;
+   gfx_media_controls_visibility(&c, 1000004);
+   CHECK(!c.visible);
+   c.row_focus = true;
+   gfx_media_controls_visibility(&c, 1000004);
+   CHECK(c.visible);
+   c.row_focus = false;
    CHECK(gfx_media_controls_update(&c, &target, 640, 480, 1000004));
    CHECK(!c.visible);
    gfx_media_controls_configure(&c, 12, 0);
@@ -1703,6 +1734,27 @@ static void audio_toolbar(bool shaders)
    target.state = fake_state; target.pause = fake_pause; target.seek = fake_seek;
    target.step = fake_step; target.navigation_user = &player;
    target.settings = toolbar_settings; target.settings_user = &opened;
+   {
+      gfx_media_layout_t preview;
+      CHECK(!gfx_media_preview_layout(&preview, 0, 480, 150, false));
+      CHECK(gfx_media_preview_layout(&preview, 640, 480, 150, false));
+      controls.scale_percent = 150;
+      CHECK(gfx_media_controls_update(&controls, &target, 640, 480, 1));
+      CHECK(preview.button_count == 7 && preview.unit == 30);
+      CHECK(!memcmp(&preview.panel, &controls.layout.panel, sizeof(preview.panel)));
+      CHECK(!memcmp(&preview.timeline, &controls.layout.timeline, sizeof(preview.timeline)));
+      CHECK(!memcmp(preview.buttons, controls.layout.buttons, 7 * sizeof(preview.buttons[0])));
+      controls.held = controls.dragging = true;
+      target.controls_top = true;
+      CHECK(gfx_media_controls_update(&controls, &target, 640, 480, 1));
+      CHECK(!controls.held && !controls.dragging && controls.release_inhibit);
+      CHECK(gfx_media_preview_layout(&preview, 640, 480, 150, true));
+      CHECK(controls.layout.top && controls.layout.panel.y == 40);
+      CHECK(!memcmp(preview.buttons, controls.layout.buttons, 7 * sizeof(preview.buttons[0])));
+      CHECK(controls.layout.timeline.y == preview.timeline.y);
+      target.controls_top = false;
+      controls.scale_percent = 100;
+   }
    target.subtitle_tracks = true;
    target.shaders = shaders ? toolbar_settings : NULL;
    gfx_media_controls_audio_target(&target, session, fake_audio_select, NULL);
@@ -2018,6 +2070,18 @@ static void subtitle_button(void)
    CHECK(c.focus == 4);
 }
 
+static int capture_caption_y(void *user, const char *text, int x, int y,
+      int size, uint32_t color, unsigned flags, int paint)
+{
+   if (paint)
+      *(int*)user = y;
+   return 10;
+}
+
+static void caption_rect(void *user, int x, int y, int w, int h, uint32_t color)
+{
+}
+
 static void subtitles_without_transport(void)
 {
    menu_media_controls_t *media = (menu_media_controls_t*)calloc(1, sizeof(*media));
@@ -2049,7 +2113,10 @@ static void subtitles_without_transport(void)
    {
       static const char script[] = "[Script Info]\nPlayResX: 640\nPlayResY: 480\n"
          "[Events]\nFormat: Start,End,Text\n"
-         "Dialogue: 0:00:00.00,0:00:02.00,{\\an7\\pos(100,40)\\fs20\\c&HFF&}@";
+         "Dialogue: 0:00:00.00,0:00:02.00,{\\an7\\pos(100,40)\\fs20\\c&HFF&}@\n"
+         "Dialogue: 0:00:02.00,0:00:04.00,{\\an8}A";
+      int caption_y = -1;
+      rsubtitle_ass_target_t target;
       char *input = (char*)malloc(sizeof(script));
       int status;
       CHECK(input != NULL);
@@ -2059,13 +2126,27 @@ static void subtitles_without_transport(void)
       CHECK(status == 1);
       view.ass_time = 500000;
       gfx_media_subtitle_publish(&media->subtitle_mailbox, &view);
-      rsubtitle_srt_free(view.ass);
-      view.ass = NULL;
       drawing = true;
       menu_media_controls_draw(media, &test_display, NULL, VIDEO_SCALE_PACK(640, 480), &font);
       menu_media_controls_draw(media, &test_display, NULL, VIDEO_SCALE_PACK(640, 480), &font);
       drawing = false;
       CHECK(captions == before + 5);
+      target.user = &caption_y;
+      target.width = 640;
+      target.height = 480;
+      target.glyph = capture_caption_y;
+      target.rect = caption_rect;
+      view.ass_time = 2500000;
+      gfx_media_subtitle_publish(&media->subtitle_mailbox, &view);
+      rsubtitle_srt_free(view.ass);
+      view.ass = NULL;
+      CHECK(gfx_media_preview_layout(&media->view.layout, 640, 480, 150, true));
+      media->view.visible = true;
+      CHECK(menu_media_ass_draw(media, &target));
+      CHECK(caption_y >= media->view.layout.panel.y + media->view.layout.panel.h);
+      media->view.visible = false;
+      CHECK(menu_media_ass_draw(media, &target));
+      CHECK(caption_y == 24);
    }
    gfx_media_subtitle_publish(&media->subtitle_mailbox, NULL);
    before = captions;

@@ -395,6 +395,7 @@ typedef struct settings
       unsigned gfx_thumbnail_upscale_threshold;
       unsigned menu_thumbnail_preview_threads;
       unsigned media_player_seek_seconds;
+      unsigned media_player_controls_scale;
       unsigned media_player_controls_timeout;
       unsigned media_player_statusbars;
       unsigned media_player_visualizer_resolution;
@@ -1244,6 +1245,7 @@ typedef struct settings
       bool media_player_continuous;
       bool media_player_crt_switch;
       bool media_player_refresh_rate;
+      bool media_player_controls_top;
       bool media_player_statusbars_windowed_hide;
       bool media_player_subtitles;
       bool media_player_visualizer_lod;

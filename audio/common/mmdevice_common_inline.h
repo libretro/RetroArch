@@ -57,8 +57,6 @@
    } while (0)
 #endif
 
-extern DWORD IMMNotificationThreadId;
-
 #if defined(__cplusplus) && !defined(CINTERFACE)
 typedef struct IMMNotificationClientVtbl {
     BEGIN_INTERFACE

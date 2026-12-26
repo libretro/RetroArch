@@ -3885,7 +3885,8 @@ static void air_output(struct air_emit *e, struct air_io *io, const struct rslc_
    {
       air_ns(e, &m, "air.depth");
       air_ns(e, &m, "air.depth_qualifier");
-      air_ns(e, &m, "air.any");
+      air_ns(e, &m, e->c->prog.depth_mode == RSLC_DEPTH_ANY ? "air.any"
+            : e->c->prog.depth_mode == RSLC_DEPTH_GREATER ? "air.greater" : "air.less");
    }
    else if (v->storage == RSLC_ST_BUILTIN)
       air_ns(e, &m, v->builtin == RSLC_BI_POSITION ? "air.position" : "air.point_size");

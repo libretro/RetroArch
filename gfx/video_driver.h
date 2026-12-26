@@ -757,6 +757,7 @@ typedef struct video_frame_info
    uint8_t widget_volume_position;
    uint8_t widget_volume_height;
    uint8_t widget_volume_rounding;
+   uint8_t widget_volume_sample;
    uint32_t widget_load_title_color;
    uint32_t widget_load_system_color;
    uint32_t widget_notification_color;
@@ -1649,11 +1650,14 @@ typedef struct video_poke_interface
    bool (*load_menu_masks)(void *data, const struct texture_image *images,
          unsigned count, enum texture_filter_type filter, uintptr_t *ids);
 
-   /* Optional threaded recording. False requests record_read. True
+   /* Optional. The frame to record next where it lies: the newest on the
+    * wrapper's thread, with @in_turn each once and in order, as
+    * read_viewport has them without the wrapper. False requests
+    * record_read, or read_viewport. True
     * with NULL data means nothing ready. Otherwise lend the frame, 32
     * bits a pixel, by its data, pitch and rgba, with 64 bytes readable
     * after it. The owner and release callback must outlive the driver. */
-   bool (*record_acquire)(void *data, unsigned dims,
+   bool (*record_acquire)(void *data, unsigned dims, bool in_turn,
          struct record_video_data *vid, struct record_video_lease *lease);
 } video_poke_interface_t;
 

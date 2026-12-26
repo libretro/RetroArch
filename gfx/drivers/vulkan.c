@@ -10831,10 +10831,6 @@ static void *vulkan_init(const video_info_t *video)
       vulkan_hdr_buffers_init(vk, vk->video_dims);
 #endif
 
-#ifdef VK_RECORD_HOST
-   /* Only the threaded recording reader can return a host loan. */
-   vk->readback.host_checked = !video->is_threaded;
-#endif
    /* Not a frame yet, so the recording state is read here, on the
     * thread that writes it: video_thread_init() has not returned. */
 #ifdef HAVE_RECORD_VULKAN
@@ -11852,7 +11848,9 @@ static void vulkan_readback(vk_t *vk, struct vk_image *readback_image,
                staging_format, true);
          bool want_host = vk->readback.host_alignment
             && staging_format == VK_FORMAT_B8G8R8A8_UNORM
-            && vk->context->swapchain_format == VK_FORMAT_B8G8R8A8_UNORM;
+            && (     vk->context->swapchain_format == VK_FORMAT_B8G8R8A8_UNORM
+                  || vk->context->swapchain_format == VK_FORMAT_R8G8B8A8_UNORM
+                  || vk->context->swapchain_format == VK_FORMAT_A8B8G8R8_UNORM_PACK32);
          if (vk->readback.record[slot].host && !reusable)
             vulkan_record_destroy_slot(vk, slot);
          if (want_host && !vk->readback.record[slot].host)
@@ -24293,7 +24291,7 @@ static bool vulkan_set_frame_format(void *data, bool rgb32,
 static bool vulkan_record_read(void *data, uint8_t *buffer, bool bgrx,
       bool *bottom_up);
 #ifdef VK_RECORD_HOST
-static bool vulkan_record_acquire(void *data, unsigned dims,
+static bool vulkan_record_acquire(void *data, unsigned dims, bool in_turn,
       struct record_video_data *vid, struct record_video_lease *lease);
 #endif
 
@@ -24595,11 +24593,12 @@ static int vulkan_record_latest(vk_t *vk)
 }
 
 #ifdef VK_RECORD_HOST
-static bool vulkan_record_acquire(void *data, unsigned dims,
+static bool vulkan_record_acquire(void *data, unsigned dims, bool in_turn,
       struct record_video_data *vid, struct record_video_lease *lease)
 {
    vk_t *vk = (vk_t*)data;
    struct vk_record_host *host;
+   VkFormat format;
    int slot;
    if (vk->vp.dims != dims)
       return false;
@@ -24609,22 +24608,49 @@ static bool vulkan_record_acquire(void *data, unsigned dims,
    if (     !(vk->flags & VK_FLAG_READBACK_STREAMED)
          || vk->readback.record_dims != dims)
    {
+      if (in_turn)
+         return false;
       vulkan_init_readback(vk, true, (vk->flags & VK_FLAG_GPU_RECORDING) != 0);
       return true;
    }
    if (!vk->readback.host_alignment)
       return false;
-   vk->readback.ring.shown = false;
-   slot = vulkan_record_latest(vk);
-   if (slot < 0)
-      return true;
+   if (in_turn)
+   {
+      unsigned i;
+      unsigned lent = 0;
+      for (i = 0; i < RECORD_RING_SLOTS; i++)
+         if (     vk->readback.record[i].host
+               && retro_atomic_load_acquire_int(
+                     &vk->readback.record[i].host->refs) != 1)
+            lent++;
+      if (lent >= RECORD_RING_LENT)
+         return false;
+      if ((slot = record_ring_next(&vk->readback.ring)) < 0)
+         return true;
+      if (!vulkan_record_there(vk, slot,
+               vk->readback.ring.behind >= RECORD_RING_FULL))
+         return true;
+   }
+   else
+   {
+      vk->readback.ring.shown = false;
+      if ((slot = vulkan_record_latest(vk)) < 0)
+         return true;
+   }
+   format = vk->readback.record[slot].format;
    if (!(host = vk->readback.record[slot].host)
          || vk->readback.record[slot].dims != dims
          || vk->readback.record[slot].staging.dims != dims
-         || vk->readback.record[slot].format != VK_FORMAT_B8G8R8A8_UNORM)
+         || (     format != VK_FORMAT_B8G8R8A8_UNORM
+               && format != VK_FORMAT_R8G8B8A8_UNORM
+               && format != VK_FORMAT_A8B8G8R8_UNORM_PACK32))
       return false;
 
-   record_ring_skip(&vk->readback.ring, slot);
+   if (in_turn)
+      record_ring_read(&vk->readback.ring, slot);
+   else
+      record_ring_skip(&vk->readback.ring, slot);
    retro_atomic_fetch_add_int(&host->refs, 1);
    lease->owner = host;
    lease->slot  = 0;
@@ -24632,7 +24658,7 @@ static bool vulkan_record_acquire(void *data, unsigned dims,
    GFX_INSTR_INC(GFX_INSTR_RECORD_HOST_LEND);
    vid->data    = host->pixels;
    vid->pitch   = (int)VIDEO_SCALE_W(dims) * 4;
-   vid->rgba    = false;
+   vid->rgba    = format != VK_FORMAT_B8G8R8A8_UNORM;
    return true;
 }
 #endif

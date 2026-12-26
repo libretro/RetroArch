@@ -30,8 +30,6 @@
 
 #include "../../verbosity.h"
 
-DWORD IMMNotificationThreadId = 0;
-
 static mmdevice_active_t mmdevice_active;
 
 void mmdevice_set_active_device(void *data, unsigned data_flow)
@@ -144,14 +142,13 @@ IMMNotificationClientVtbl notificationVtbl = {
    OnPropertyValueChanged
 };
 
-static void mmdevice_watch(retro_atomic_int_t *reinit_request, HANDLE stop)
+static void mmdevice_watch_run(mmdevice_watch_t *watch)
 {
 #if !defined(_XBOX) && !defined(__WINRT__)
    HRESULT hr;
    IMMDeviceEnumerator *enumerator = NULL;
    MyNotificationClient *client    = NULL;
    HANDLE events[2];
-   DWORD count = 0;
    MSG msg;
 
    hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
@@ -182,9 +179,8 @@ static void mmdevice_watch(retro_atomic_int_t *reinit_request, HANDLE stop)
    client->changed = CreateEvent(NULL, TRUE, FALSE, NULL);
    if (!client->changed)
       goto cleanup;
-   if (stop)
-      events[count++] = stop;
-   events[count++] = client->changed;
+   events[0] = watch->stop;
+   events[1] = client->changed;
 
    hr = _IMMDeviceEnumerator_RegisterEndpointNotificationCallback(enumerator,
          (IMMNotificationClient*)client);
@@ -194,37 +190,22 @@ static void mmdevice_watch(retro_atomic_int_t *reinit_request, HANDLE stop)
       goto cleanup;
    }
 
-   if (!stop)
+   for (;;)
    {
-      /* Legacy drivers post WM_QUIT to stop the watcher. */
-      PeekMessage(&msg, NULL, 0, 0, PM_NOREMOVE);
-      IMMNotificationThreadId = GetCurrentThreadId();
+      DWORD result = MsgWaitForMultipleObjects(2, events,
+            FALSE, INFINITE, QS_ALLPOSTMESSAGE);
+      if (result == WAIT_OBJECT_0 + 2)
+      {
+         while (PeekMessage(&msg, NULL, 0, 0, PM_REMOVE)) { }
+         continue;
+      }
+      if (result == WAIT_OBJECT_0 + 1)
+         retro_atomic_store_release_int(watch->reinit_request, 1);
+      break;
    }
 
-   while (stop || IMMNotificationThreadId)
-   {
-      DWORD result = MsgWaitForMultipleObjects(count, events,
-            FALSE, stop ? INFINITE : 5000, QS_ALLPOSTMESSAGE);
-      if ((stop && result == WAIT_OBJECT_0) || result == WAIT_FAILED)
-         break;
-      if (result == WAIT_OBJECT_0 + count - 1)
-      {
-         retro_atomic_store_release_int(reinit_request, 1);
-         break;
-      }
-      if (result == WAIT_OBJECT_0 + count)
-      {
-         while (PeekMessage(&msg, NULL, 0, 0, PM_REMOVE))
-            if (msg.message == WM_QUIT)
-               goto done;
-      }
-   }
-
-done:
    _IMMDeviceEnumerator_UnregisterEndpointNotificationCallback(enumerator,
          (IMMNotificationClient*)client);
-   if (!stop)
-      IMMNotificationThreadId = 0;
 
 cleanup:
    if (client)
@@ -237,27 +218,59 @@ cleanup:
 }
 
 #ifdef HAVE_THREADS
-void mmdevice_thread(void *data)
-#else
-DWORD CALLBACK mmdevice_thread(PVOID data)
-#endif
+static void mmdevice_watch_thread(void *data)
 {
-   mmdevice_watch((retro_atomic_int_t*)data, NULL);
-#ifndef HAVE_THREADS
+   mmdevice_watch_run((mmdevice_watch_t*)data);
+}
+#else
+static DWORD CALLBACK mmdevice_watch_thread(PVOID data)
+{
+   mmdevice_watch_run((mmdevice_watch_t*)data);
    return 0;
+}
 #endif
+
+bool mmdevice_watch_start(mmdevice_watch_t *watch,
+      retro_atomic_int_t *reinit_request)
+{
+#if !defined(_XBOX) && !defined(__WINRT__)
+   if (watch->thread)
+      return true;
+   watch->reinit_request = reinit_request;
+   if (!(watch->stop = CreateEvent(NULL, TRUE, FALSE, NULL)))
+      return false;
+#ifdef HAVE_THREADS
+   watch->thread = sthread_create(mmdevice_watch_thread, watch);
+#else
+   watch->thread = CreateThread(NULL, 0, mmdevice_watch_thread,
+         watch, 0, NULL);
+#endif
+   if (!watch->thread)
+   {
+      CloseHandle(watch->stop);
+      watch->stop = NULL;
+      return false;
+   }
+#endif
+   return true;
 }
 
-#ifdef HAVE_THREADS
-void mmdevice_watch_thread(void *data)
-#else
-DWORD CALLBACK mmdevice_watch_thread(PVOID data)
-#endif
+void mmdevice_watch_stop(mmdevice_watch_t *watch)
 {
-   mmdevice_watch_t *watch = (mmdevice_watch_t*)data;
-   mmdevice_watch(watch->reinit_request, watch->stop);
-#ifndef HAVE_THREADS
-   return 0;
+#if !defined(_XBOX) && !defined(__WINRT__)
+   if (!watch->thread)
+      return;
+   /* Stays set, so a thread that has yet to begin sees it as well */
+   SetEvent(watch->stop);
+#ifdef HAVE_THREADS
+   sthread_join(watch->thread);
+#else
+   WaitForSingleObject(watch->thread, INFINITE);
+   CloseHandle(watch->thread);
+#endif
+   CloseHandle(watch->stop);
+   watch->thread = NULL;
+   watch->stop   = NULL;
 #endif
 }
 
