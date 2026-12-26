@@ -11706,6 +11706,10 @@ static unsigned picker_read(enum msg_hash_enums id)
          return (picker_byte(s->floats.video_msg_color_r) << 16)
               | (picker_byte(s->floats.video_msg_color_g) << 8)
               | picker_byte(s->floats.video_msg_color_b);
+      case MENU_ENUM_LABEL_VALUE_PICKER_VOLUME:
+         return ((s->uints.widget_volume_red & 255) << 16)
+              | ((s->uints.widget_volume_green & 255) << 8)
+              | (s->uints.widget_volume_blue & 255);
       case MENU_ENUM_LABEL_VALUE_PICKER_BACKGROUND:
          return ((s->uints.video_msg_bgcolor_red & 255) << 16)
               | ((s->uints.video_msg_bgcolor_green & 255) << 8)
@@ -11750,6 +11754,11 @@ static int picker_apply(const char *path, const char *label, unsigned type,
          s->floats.video_msg_color_r = r / 255.0f;
          s->floats.video_msg_color_g = g / 255.0f;
          s->floats.video_msg_color_b = b / 255.0f;
+         break;
+      case MENU_ENUM_LABEL_VALUE_PICKER_VOLUME:
+         s->uints.widget_volume_red   = r;
+         s->uints.widget_volume_green = g;
+         s->uints.widget_volume_blue  = b;
          break;
       case MENU_ENUM_LABEL_VALUE_PICKER_BACKGROUND:
          s->uints.video_msg_bgcolor_red   = r;
@@ -12066,6 +12075,9 @@ static VIDEO_NOINLINE unsigned menu_displaylist_parse_selective_list(
          enum msg_hash_enums id = MSG_UNKNOWN;
          switch (rows[i].enum_idx)
          {
+            case MENU_ENUM_LABEL_WIDGET_VOLUME_RED:
+               id = MENU_ENUM_LABEL_VALUE_PICKER_VOLUME;
+               break;
             case MENU_ENUM_LABEL_VIDEO_MESSAGE_COLOR_RED:
                id = MENU_ENUM_LABEL_VALUE_PICKER_NOTIFICATION;
                break;
@@ -16600,6 +16612,11 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_VIDEO_FONT_PATH,                       PARSE_ONLY_PATH,   false },
                {MENU_ENUM_LABEL_VIDEO_FONT_SIZE,                       PARSE_ONLY_FLOAT,  false },
                {MENU_ENUM_LABEL_WIDGET_VOLUME_POSITION,                PARSE_ONLY_UINT,   false },
+               {MENU_ENUM_LABEL_WIDGET_VOLUME_HEIGHT,                  PARSE_ONLY_UINT,   false },
+               {MENU_ENUM_LABEL_WIDGET_VOLUME_ROUNDING,                PARSE_ONLY_UINT,   false },
+               {MENU_ENUM_LABEL_WIDGET_VOLUME_RED,                     PARSE_ONLY_UINT,   false },
+               {MENU_ENUM_LABEL_WIDGET_VOLUME_GREEN,                   PARSE_ONLY_UINT,   false },
+               {MENU_ENUM_LABEL_WIDGET_VOLUME_BLUE,                    PARSE_ONLY_UINT,   false },
                {MENU_ENUM_LABEL_VIDEO_MESSAGE_POS_X,                   PARSE_ONLY_FLOAT,  false },
                {MENU_ENUM_LABEL_VIDEO_MESSAGE_POS_Y,                   PARSE_ONLY_FLOAT,  false },
                {MENU_ENUM_LABEL_VIDEO_MESSAGE_COLOR_RED,               PARSE_ONLY_FLOAT,  false },
@@ -16620,6 +16637,11 @@ unsigned menu_displaylist_build_list(
                   case MENU_ENUM_LABEL_MENU_WIDGETS_ENABLE:
                      build_list[i].checked = video_font_enable && widgets_supported;
                      break;
+                  case MENU_ENUM_LABEL_WIDGET_VOLUME_HEIGHT:
+                  case MENU_ENUM_LABEL_WIDGET_VOLUME_ROUNDING:
+                  case MENU_ENUM_LABEL_WIDGET_VOLUME_RED:
+                  case MENU_ENUM_LABEL_WIDGET_VOLUME_GREEN:
+                  case MENU_ENUM_LABEL_WIDGET_VOLUME_BLUE:
                   case MENU_ENUM_LABEL_WIDGET_VOLUME_POSITION:
                   case MENU_ENUM_LABEL_MENU_WIDGET_SCALE_AUTO:
                      build_list[i].checked = widgets_active;

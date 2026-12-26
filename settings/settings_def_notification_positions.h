@@ -17,6 +17,31 @@ S_UINT_EX(widget_volume_position, WIDGET_VOLUME_POSITION,
       1, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 1, 8, 1, 0, setting_action_ok_uint, setting_get_string_representation_uint_widget_volume_position, NULL, NULL, NULL, NULL, ST_UI_TYPE_UINT_COMBOBOX,
       "Volume Widget Position",
       "Choose where the volume and mute indicators appear on the screen.")
+S_UINT_EX(widget_volume_height, WIDGET_VOLUME_HEIGHT,
+      "widget_volume_height",
+      100, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 50, 150, 10, 0, setting_action_ok_uint, setting_get_string_representation_percentage, NULL, NULL, NULL, NULL, 0,
+      "Volume Bar Height",
+      "Adjust the thickness of the volume bar as a percentage of its default height.")
+S_UINT_EX(widget_volume_rounding, WIDGET_VOLUME_ROUNDING,
+      "widget_volume_rounding",
+      0, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, 100, 10, 0, setting_action_ok_uint, setting_get_string_representation_percentage, NULL, NULL, NULL, NULL, 0,
+      "Volume Bar Rounding",
+      "Round the ends of the volume bar. Set to 0% for square corners.")
+S_UINT_EX(widget_volume_red, WIDGET_VOLUME_RED,
+      "widget_volume_red",
+      32, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, 255, 1, 0, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      "Volume Bar Color (Red)",
+      "Adjust the red component of the normal volume bar.")
+S_UINT_EX(widget_volume_green, WIDGET_VOLUME_GREEN,
+      "widget_volume_green",
+      139, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, 255, 1, 0, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      "Volume Bar Color (Green)",
+      "Adjust the green component of the normal volume bar.")
+S_UINT_EX(widget_volume_blue, WIDGET_VOLUME_BLUE,
+      "widget_volume_blue",
+      216, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, 255, 1, 0, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      "Volume Bar Color (Blue)",
+      "Adjust the blue component of the normal volume bar.")
 S_FLOAT_EX(video_msg_pos_x, VIDEO_MESSAGE_POS_X,
       "video_message_pos_x",
       DEFAULT_MESSAGE_POS_OFFSET_X, SETTING_FMT_3, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, 1, 0.01, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,

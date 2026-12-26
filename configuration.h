@@ -341,6 +341,11 @@ typedef struct settings
       unsigned video_hw_decode;
       unsigned screen_orientation;
       unsigned widget_volume_position;
+      unsigned widget_volume_height;
+      unsigned widget_volume_rounding;
+      unsigned widget_volume_red;
+      unsigned widget_volume_green;
+      unsigned widget_volume_blue;
       unsigned video_msg_bgcolor_red;
       unsigned video_msg_bgcolor_green;
       unsigned video_msg_bgcolor_blue;

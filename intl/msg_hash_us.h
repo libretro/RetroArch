@@ -29796,6 +29796,10 @@ MSG_HASH(
    "Notification Color"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_PICKER_VOLUME,
+   "Volume Bar Color"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_PICKER_BACKGROUND,
    "Notification Background Color"
    )

@@ -11816,9 +11816,17 @@ static void video_driver_build_info_base(video_frame_info_t *video_info)
    video_info->disp_userdata                 = disp_get_ptr();
    video_info->widget_display_aspect         = video_driver_ui_display_aspect();
 #ifdef HAVE_GFX_WIDGETS
-   video_info->widget_volume_position        = settings->uints.widget_volume_position
-         <= RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT
-         ? (uint8_t)settings->uints.widget_volume_position : 0;
+   if (video_info->widgets_active)
+   {
+      video_info->widget_volume_position        = settings->uints.widget_volume_position
+            <= RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT
+            ? (uint8_t)settings->uints.widget_volume_position : 0;
+      video_info->widget_volume_height         = (uint8_t)MAX(50u, MIN(settings->uints.widget_volume_height, 150u));
+      video_info->widget_volume_rounding       = (uint8_t)MIN(settings->uints.widget_volume_rounding, 100u);
+      video_info->widget_volume_color          = ((settings->uints.widget_volume_red & 255) << 16)
+            | ((settings->uints.widget_volume_green & 255) << 8)
+            | (settings->uints.widget_volume_blue & 255);
+   }
 #endif
 #if defined(HAVE_GFX_WIDGETS) && defined(HAVE_THREADS)
    /* The worker lays the widgets out at this, with the dims and the

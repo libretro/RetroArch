@@ -176,6 +176,10 @@ unsigned gfx_display_output_dims(const gfx_display_t *p_disp,
       unsigned video_dims)
 { (void)p_disp; return video_dims; }
 float video_driver_ui_display_aspect(void) { return 0.0f; }
+#ifdef TEST_VOLUME_WIDGET
+void test_volume_quad(int x, int y, unsigned w, unsigned h, const float *color);
+#endif
+
 void gfx_display_draw_quad(gfx_display_t *p_disp, void *data,
       unsigned video_dims,
       int x, int y, unsigned dims,
@@ -187,6 +191,9 @@ void gfx_display_draw_quad(gfx_display_t *p_disp, void *data,
    unsigned h            = VIDEO_SCALE_H(dims);
    unsigned width        = VIDEO_SCALE_W(ref_dims);
    unsigned height       = VIDEO_SCALE_H(ref_dims);
+#ifdef TEST_VOLUME_WIDGET
+   test_volume_quad(x, y, w, h, color);
+#endif
  (void)p_disp; (void)data; (void)video_width; (void)video_height;
   (void)x; (void)y; (void)w; (void)h; (void)width; (void)height;
   (void)color; (void)texture; }

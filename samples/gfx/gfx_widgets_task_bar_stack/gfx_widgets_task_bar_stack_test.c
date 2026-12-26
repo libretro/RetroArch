@@ -62,7 +62,34 @@ static bool widgets_up(void)
          "/tmp/nonexistent-assets", NULL);
 }
 
-static uint8_t volume_position;
+static uint8_t volume_position, volume_height = 100, volume_rounding;
+static unsigned volume_color = ICON_COLOR_BLUE;
+static bool capture_bar;
+static unsigned bar_draws, bar_overlap;
+static unsigned bar_pixels[96][384];
+
+void test_volume_quad(int x, int y, unsigned w, unsigned h, const float *color)
+{
+   unsigned i, j, rgb;
+   if (!capture_bar || h == 96)
+      return;
+   bar_draws++;
+   if (x < 0 || y < 0 || w > 384 || h > 96 || x + w > 384 || y + h > 96)
+   {
+      CHECK(false, "volume bar inside panel");
+      return;
+   }
+   rgb = ((unsigned)(color[0] * 255 + 0.5f) << 16)
+       | ((unsigned)(color[1] * 255 + 0.5f) << 8)
+       | (unsigned)(color[2] * 255 + 0.5f);
+   for (j = y; j < y + h; j++)
+      for (i = x; i < x + w; i++)
+      {
+         if (bar_pixels[j][i])
+            bar_overlap++;
+         bar_pixels[j][i] = 0xff000000u | rgb;
+      }
+}
 
 static void pump(int frames)
 {
@@ -79,6 +106,9 @@ static void pump(int frames)
       video_info.disp_userdata    = &s_disp;
       video_info.widgets_userdata = dispwidget_get_ptr();
       video_info.widget_volume_position = volume_position;
+      video_info.widget_volume_height = volume_height;
+      video_info.widget_volume_rounding = volume_rounding;
+      video_info.widget_volume_color = volume_color;
       video_info.dims             = VIDEO_SCALE_PACK(1920, 1080);
 
       gfx_widgets_frame(&video_info);
@@ -970,6 +1000,35 @@ static void test_volume_labels(void)
          text_record_x(1) >= 1536 && y_of("100%") >= 984 &&
          y_of("+0.0 dB") >= 984, "both gain labels move to bottom right");
    volume_position = 0;
+   capture_bar = true;
+   gfx_widget_volume_update_and_show(-6.0f, false);
+   pump(1);
+   CHECK(bar_draws == 2 && bar_pixels[60][100] == (0xff000000u | ICON_COLOR_BLUE),
+         "default bar keeps two quads and blue fill");
+   volume_height = 150;
+   volume_rounding = 100;
+   volume_color = 0x116633;
+   memset(bar_pixels, 0, sizeof(bar_pixels));
+   pump(1);
+   CHECK(bar_pixels[57][100] == 0xff116633 && bar_pixels[74][100] == 0xff116633 &&
+         !bar_pixels[56][100] && !bar_pixels[75][100], "custom color and thickness");
+   CHECK(!bar_pixels[57][0] && bar_pixels[66][0], "rounded volume cap");
+   for (i = 0; i < 384; i++)
+   {
+      CHECK(bar_pixels[57][i] == bar_pixels[74][i], "mirrored caps");
+      if (i > 12 && i < 372)
+         CHECK(bar_pixels[66][i] != 0, "continuous volume fill");
+   }
+   memset(bar_pixels, 0, sizeof(bar_pixels));
+   gfx_widget_volume_update_and_show(3.0f, false);
+   pump(1);
+   CHECK(bar_pixels[66][100] == (0xff000000u | ICON_COLOR_YELLOW) &&
+         bar_pixels[66][300] == 0xff116633, "boost keeps warning color");
+   CHECK(!bar_overlap, "volume bands never overlap");
+   capture_bar = false;
+   volume_height = 100;
+   volume_rounding = 0;
+   volume_color = ICON_COLOR_BLUE;
    gfx_widgets_deinit(false);
 }
 

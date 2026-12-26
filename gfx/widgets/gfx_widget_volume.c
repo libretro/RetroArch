@@ -41,6 +41,7 @@ struct gfx_widget_volume_state
    unsigned widget_height;
 
    float bar_background[16];
+   unsigned normal_rgb;
    float bar_normal[16];
    float bar_loud[16];
    float bar_loudest[16];
@@ -77,6 +78,7 @@ static gfx_widget_volume_state_t p_w_volume_st = {
    0,
    0,
    COLOR_HEX_TO_FLOAT(BG_COLOR_DEFAULT, 1.0f),
+   ICON_COLOR_BLUE,
    COLOR_HEX_TO_FLOAT(ICON_COLOR_BLUE, 1.0f),
    COLOR_HEX_TO_FLOAT(ICON_COLOR_YELLOW, 1.0f),
    COLOR_HEX_TO_FLOAT(ICON_COLOR_RED, 1.0f),
@@ -88,6 +90,23 @@ static gfx_widget_volume_state_t p_w_volume_st = {
    {0},
    {0}
 };
+
+/* Split each horizontal band once at the fill boundary. No overlapping
+ * alpha, texture upload or clipping state. Square bars use a single band. */
+static void volume_bar_band(gfx_display_t *disp, void *userdata, unsigned dims,
+      unsigned left, unsigned right, unsigned y, unsigned height,
+      unsigned split, float *bg, float *fg)
+{
+   if (split < right)
+   {
+      unsigned start = MAX(left, split);
+      gfx_display_draw_quad(disp, userdata, dims, start, y,
+            VIDEO_SCALE_PACK(right - start, height), dims, bg, NULL);
+   }
+   if (split > left)
+      gfx_display_draw_quad(disp, userdata, dims, left, y,
+            VIDEO_SCALE_PACK(MIN(right, split) - left, height), dims, fg, NULL);
+}
 
 static void gfx_widget_volume_frame(void* data, void *user_data)
 {
@@ -250,32 +269,63 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
       }
       else
       {
-         /* Bar */
+         unsigned scale = video_info->widget_volume_height;
+         unsigned rgb = video_info->widget_volume_color;
+         unsigned split = bar_x + (unsigned)(bar_percentage * bar_width);
+         unsigned radius, row = 0, extent = 0;
+         if (scale && scale != 100)
+         {
+            unsigned h = MAX(1u, (bar_height * scale + 50) / 100);
+            bar_y = bar_y + bar_height / 2 - h / 2;
+            bar_height = h;
+         }
+         if (rgb != state->normal_rgb)
+         {
+            unsigned i;
+            state->normal_rgb = rgb;
+            for (i = 0; i < 16; i += 4)
+            {
+               state->bar_normal[i]     = HEX_R(rgb);
+               state->bar_normal[i + 1] = HEX_G(rgb);
+               state->bar_normal[i + 2] = HEX_B(rgb);
+            }
+         }
          gfx_display_set_alpha(bar_background, state->text_alpha);
          gfx_display_set_alpha(bar_foreground, state->text_alpha);
 
-         gfx_display_draw_quad(
-               p_disp,
-               userdata,
-               VIDEO_SCALE_PACK(video_width, video_height),
-               bar_x + bar_percentage * bar_width, bar_y,
-               VIDEO_SCALE_PACK(bar_width - bar_percentage * bar_width,
-                     bar_height),
-               VIDEO_SCALE_PACK(video_width, video_height),
-               bar_background,
-               NULL
-               );
-
-         gfx_display_draw_quad(
-               p_disp,
-               userdata,
-               VIDEO_SCALE_PACK(video_width, video_height),
-               bar_x, bar_y,
-               VIDEO_SCALE_PACK(bar_percentage * bar_width, bar_height),
-               VIDEO_SCALE_PACK(video_width, video_height),
-               bar_foreground,
-               NULL
-               );
+         /* Walk a quarter circle at pixel centers in doubled coordinates.
+          * Merge equal insets and mirror the bands about the center. */
+         radius = (MIN(bar_width, bar_height) / 2
+               * video_info->widget_volume_rounding + 50) / 100;
+         while (row < radius)
+         {
+            unsigned start = row;
+            unsigned dy = 2 * (radius - row) - 1;
+            unsigned dx = 2 * extent + 1;
+            unsigned square = 4 * radius * radius;
+            while (extent < radius && dx * dx + dy * dy <= square)
+            {
+               extent++;
+               dx += 2;
+            }
+            if (extent == radius)
+               break;
+            do
+            {
+               row++;
+               dy -= 2;
+            } while (row < radius && dx * dx + dy * dy > square);
+            volume_bar_band(p_disp, userdata, video_info->dims,
+                  bar_x + radius - extent, bar_x + bar_width - radius + extent,
+                  bar_y + start, row - start, split, bar_background, bar_foreground);
+            volume_bar_band(p_disp, userdata, video_info->dims,
+                  bar_x + radius - extent, bar_x + bar_width - radius + extent,
+                  bar_y + bar_height - row, row - start, split, bar_background, bar_foreground);
+         }
+         if (bar_width && bar_height > 2 * row)
+            volume_bar_band(p_disp, userdata, video_info->dims,
+                  bar_x, bar_x + bar_width, bar_y + row, bar_height - 2 * row,
+                  split, bar_background, bar_foreground);
 
          /* Text */
          gfx_widgets_draw_text(font_regular,
