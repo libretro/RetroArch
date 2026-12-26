@@ -6937,43 +6937,26 @@ static void d3d11_record_capture(d3d11_video_t *d3d11)
    Release(back_buffer);
 }
 
-/* A screenshot under way (read_viewport_begin). Only the driver's thread
- * may use its context, and mapping takes one. So the frame is copied into
- * a texture that a device of the screenshot's own opens, and all that
- * waits is done with that one, on the task's thread. The texture's keyed
- * mutex is 0 while the driver has it and 1 from then on. */
+/* A screenshot under way (read_viewport_begin): the visible part of its
+ * frame, on its way into a texture of its own. The thread of the driver
+ * asks for the rows and gives them back; who encodes them reads them. */
 typedef struct d3d11_screenshot
 {
-   D3D11Texture2D shared;        /* the driver's device's */
-   HANDLE handle;
-   IDXGIAdapter *adapter;
-   D3D11Device device;           /* from here on its own */
-   D3D11DeviceContext context;
+   d3d11_video_t *driver;
    D3D11Texture2D staging;
    D3D11_MAPPED_SUBRESOURCE map;
    uint8_t *converted;           /* of a format no PNG is made from */
    DXGI_FORMAT format;
    unsigned dims;
    float paper_white, max_nits, min_nits;
-   bool copied;
-   bool tried;
+   bool failed;
 } d3d11_screenshot_t;
-
-#define D3D11_SCREENSHOT_WAIT_MS 5000
-
-/* A system on which this went wrong once: the ordinary way from then on.
- * Set on a task's thread. */
-static retro_atomic_int_t d3d11_screenshot_refused =
-   RETRO_ATOMIC_INT_INITIALIZER(0);
 
 /* The part of the back buffer that the viewport shows, before Present */
 static void d3d11_screenshot_capture(d3d11_video_t *d3d11,
       d3d11_screenshot_t *shot)
 {
    D3D11Texture2D back_buffer = NULL;
-   IDXGIKeyedMutex *mutex     = NULL;
-   IDXGIResource *resource    = NULL;
-   IDXGIDevice *dxgi_device   = NULL;
    D3D11_TEXTURE2D_DESC desc;
    D3D11_BOX box;
    int left, top, right, bottom;
@@ -6995,97 +6978,61 @@ static void d3d11_screenshot_capture(d3d11_video_t *d3d11,
       desc.Height         = (UINT)(bottom - top);
       desc.MipLevels      = 1;
       desc.ArraySize      = 1;
-      desc.Usage          = D3D11_USAGE_DEFAULT;
-      desc.BindFlags      = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-      desc.CPUAccessFlags = 0;
-      desc.MiscFlags      = D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+      desc.Usage          = D3D11_USAGE_STAGING;
+      desc.BindFlags      = 0;
+      /* R,G,B,A is swapped in it */
+      desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ | D3D11_CPU_ACCESS_WRITE;
+      desc.MiscFlags      = 0;
       box.left            = (UINT)left;
       box.top             = (UINT)top;
       box.front           = 0;
       box.right           = (UINT)right;
       box.bottom          = (UINT)bottom;
       box.back            = 1;
-      if (     SUCCEEDED(d3d11->device->lpVtbl->QueryInterface(d3d11->device,
-                  uuidof(IDXGIDevice), (void**)&dxgi_device))
-            && SUCCEEDED(dxgi_device->lpVtbl->GetAdapter(dxgi_device,
-                  &shot->adapter))
-            && SUCCEEDED(d3d11->device->lpVtbl->CreateTexture2D(d3d11->device,
-                  &desc, NULL, &shot->shared))
-            && SUCCEEDED(shot->shared->lpVtbl->QueryInterface(shot->shared,
-                  uuidof(IDXGIResource), (void**)&resource))
-            && SUCCEEDED(resource->lpVtbl->GetSharedHandle(resource,
-                  &shot->handle))
-            && SUCCEEDED(shot->shared->lpVtbl->QueryInterface(shot->shared,
-                  uuidof(IDXGIKeyedMutex), (void**)&mutex))
-            /* nobody else has it yet; a timeout is no failure to COM */
-            && mutex->lpVtbl->AcquireSync(mutex, 0, 0) == S_OK)
+      if (SUCCEEDED(d3d11->device->lpVtbl->CreateTexture2D(d3d11->device,
+                  &desc, NULL, &shot->staging)))
       {
          d3d11->context->lpVtbl->CopySubresourceRegion(d3d11->context,
-               (D3D11Resource)shot->shared, 0, 0, 0, 0,
+               (D3D11Resource)shot->staging, 0, 0, 0, 0,
                (D3D11Resource)back_buffer, 0, &box);
-         shot->copied = SUCCEEDED(mutex->lpVtbl->ReleaseSync(mutex, 1));
          shot->format = desc.Format;
          shot->dims   = VIDEO_SCALE_PACK(desc.Width, desc.Height);
       }
    }
-   Release(mutex);
-   Release(resource);
-   Release(dxgi_device);
    Release(back_buffer);
 }
 
-/* On the task's thread: the rows, once the GPU has written them */
-static uint8_t *d3d11_screenshot_map(d3d11_screenshot_t *shot)
+/* Under the wrapper the main thread does not wait for this, or for the
+ * release: it may be in a core that has the context. */
+static bool d3d11_screenshot_poll(void *handle, bool block)
 {
-   D3D11_TEXTURE2D_DESC desc;
-   D3D11Texture2D opened  = NULL;
-   IDXGIKeyedMutex *mutex = NULL;
-
-   if (shot->tried)
-      return (uint8_t*)shot->map.pData;
-   shot->tried = true;
-   if (     SUCCEEDED(D3D11CreateDevice(shot->adapter,
-               D3D_DRIVER_TYPE_UNKNOWN, NULL, 0, NULL, 0, D3D11_SDK_VERSION,
-               &shot->device, NULL, &shot->context))
-         && SUCCEEDED(shot->device->lpVtbl->OpenSharedResource(shot->device,
-               shot->handle, uuidof(ID3D11Texture2D), (void**)&opened))
-         && SUCCEEDED(opened->lpVtbl->QueryInterface(opened,
-               uuidof(IDXGIKeyedMutex), (void**)&mutex)))
-   {
-      opened->lpVtbl->GetDesc(opened, &desc);
-      desc.Usage          = D3D11_USAGE_STAGING;
-      desc.BindFlags      = 0;
-      /* R,G,B,A is swapped in it */
-      desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ | D3D11_CPU_ACCESS_WRITE;
-      desc.MiscFlags      = 0;
-      if (     SUCCEEDED(shot->device->lpVtbl->CreateTexture2D(shot->device,
-                  &desc, NULL, &shot->staging))
-            && mutex->lpVtbl->AcquireSync(mutex, 1,
-               D3D11_SCREENSHOT_WAIT_MS) == S_OK)
-      {
-         shot->context->lpVtbl->CopyResource(shot->context,
-               (D3D11Resource)shot->staging, (D3D11Resource)opened);
-         mutex->lpVtbl->ReleaseSync(mutex, 1);
-         if (FAILED(shot->context->lpVtbl->Map(shot->context,
-                     (D3D11Resource)shot->staging, 0, D3D11_MAP_READ_WRITE,
-                     0, &shot->map)))
-            shot->map.pData = NULL;
-      }
-   }
-   Release(mutex);
-   Release(opened);
-   if (!shot->map.pData)
-   {
-      RARCH_ERR("[D3D11] A screenshot could not be read on a device of its own.\n");
-      retro_atomic_store_release_int(&d3d11_screenshot_refused, 1);
-   }
-   return (uint8_t*)shot->map.pData;
+   d3d11_screenshot_t *shot = (d3d11_screenshot_t*)handle;
+   d3d11_video_t *d3d11     = shot->driver;
+   HRESULT hr;
+   if (shot->map.pData || shot->failed)
+      return true;
+   if (d3d11->hw_v2.active)
+      d3d11_turns_enter(&d3d11->hw_v2.lock);
+   hr = d3d11->context->lpVtbl->Map(d3d11->context,
+         (D3D11Resource)shot->staging, 0, D3D11_MAP_READ_WRITE,
+         block ? 0 : D3D11_MAP_FLAG_DO_NOT_WAIT, &shot->map);
+   if (d3d11->hw_v2.active)
+      d3d11_turns_leave(&d3d11->hw_v2.lock);
+   if (SUCCEEDED(hr))
+      return true;
+   shot->map.pData = NULL;
+   if (hr == DXGI_ERROR_WAS_STILL_DRAWING)
+      return false;
+   RARCH_ERR("[D3D11] Screenshot staging map failed: 0x%08lx.\n",
+         (unsigned long)hr);
+   shot->failed = true;
+   return true;
 }
 
 static const void *d3d11_screenshot_wait(void *handle, ptrdiff_t *pitch)
 {
    d3d11_screenshot_t *shot = (d3d11_screenshot_t*)handle;
-   uint8_t *rows            = d3d11_screenshot_map(shot);
+   uint8_t *rows            = (uint8_t*)shot->map.pData;
    *pitch                   = (ptrdiff_t)shot->map.RowPitch;
    return rows ? dxgi_screenshot_rows(rows, pitch, &shot->format, shot->dims,
          shot->paper_white, &shot->converted) : NULL;
@@ -7096,7 +7043,7 @@ static bool d3d11_screenshot_wait_hdr(void *handle, uint16_t *rgb,
       struct rpng_hdr_metadata *meta)
 {
    d3d11_screenshot_t *shot = (d3d11_screenshot_t*)handle;
-   const uint8_t *rows      = d3d11_screenshot_map(shot);
+   const uint8_t *rows      = (const uint8_t*)shot->map.pData;
    if (rows)
       dxgi_screenshot_rows_hdr(rgb, rows, shot->map.RowPitch, shot->format,
             shot->dims, shot->max_nits, shot->min_nits, meta);
@@ -7107,14 +7054,17 @@ static bool d3d11_screenshot_wait_hdr(void *handle, uint16_t *rgb,
 static void d3d11_screenshot_release(void *handle)
 {
    d3d11_screenshot_t *shot = (d3d11_screenshot_t*)handle;
+   d3d11_video_t *d3d11     = shot->driver;
    if (shot->map.pData)
-      shot->context->lpVtbl->Unmap(shot->context,
+   {
+      if (d3d11->hw_v2.active)
+         d3d11_turns_enter(&d3d11->hw_v2.lock);
+      d3d11->context->lpVtbl->Unmap(d3d11->context,
             (D3D11Resource)shot->staging, 0);
+      if (d3d11->hw_v2.active)
+         d3d11_turns_leave(&d3d11->hw_v2.lock);
+   }
    Release(shot->staging);
-   Release(shot->context);
-   Release(shot->device);
-   Release(shot->shared);
-   Release(shot->adapter);
    free(shot->converted);
    free(shot);
 }
@@ -7126,15 +7076,14 @@ static bool d3d11_gfx_read_viewport_begin(void *data, video_readback_t *rb,
    d3d11_screenshot_t *shot;
 
    if (     !d3d11
-         || d3d11->supportedFeatureLevel < D3D_FEATURE_LEVEL_10_0
-         || retro_atomic_load_acquire_int(&d3d11_screenshot_refused)
          || !(shot = (d3d11_screenshot_t*)calloc(1, sizeof(*shot))))
       return false;
 
-   d3d11->shot = shot;
+   shot->driver = d3d11;
+   d3d11->shot  = shot;
    video_driver_cached_frame();
-   d3d11->shot = NULL;
-   if (!shot->copied)
+   d3d11->shot  = NULL;
+   if (!shot->staging)
    {
       d3d11_screenshot_release(shot);
       return false;
@@ -7143,9 +7092,8 @@ static bool d3d11_gfx_read_viewport_begin(void *data, video_readback_t *rb,
    rb->handle       = shot;
    rb->release      = d3d11_screenshot_release;
    rb->dims         = shot->dims;
-   /* The texture is its device's: the next driver may want the window
-    * from a device that is gone */
    rb->holds_driver = true;
+   rb->poll         = d3d11_screenshot_poll;
    rb->wait         = d3d11_screenshot_wait;
    rb->wait_hdr     = NULL;
 #ifdef HAVE_DXGI_HDR
@@ -7207,7 +7155,8 @@ static void d3d11_retain_backbuffer(d3d11_video_t *d3d11)
  *
  * The immediate context is shared with the core by taking turns. Only
  * two of this driver's entry points can run while the core is running:
- * the frame, and the repeat of the last one. Everything else reaches the
+ * the frame, and the repeat of the last one; and a screenshot's poll and
+ * release, which take the lock themselves. Everything else reaches the
  * video thread as a command the main thread waits for, and the main
  * thread is not inside the core while it waits - the core may not hold
  * the lock across a return from retro_run. So those two take the lock,

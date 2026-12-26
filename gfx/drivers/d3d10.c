@@ -526,6 +526,8 @@ typedef struct
       DXGI_FORMAT     format;
       bool            enable;
    } record;
+   /* The next frame is this screenshot's (read_viewport_begin) */
+   struct d3d10_screenshot *shot;
    struct gfx_gpu_names *gpu_list;
    IDXGIAdapter1 *adapters[D3D10_MAX_GPU_COUNT];
    IDXGIAdapter1 *current_adapter;
@@ -3131,6 +3133,9 @@ static void d3d10_views_publish(d3d10_video_t *d3d10);
 static bool d3d10_views_whole(const d3d10_video_t *d3d10, bool rolling);
 static void d3d10_record_free(d3d10_video_t *d3d10);
 static void d3d10_record_capture(d3d10_video_t *d3d10);
+struct d3d10_screenshot;
+static void d3d10_screenshot_capture(d3d10_video_t *d3d10,
+      struct d3d10_screenshot *shot);
 
 /* @c's passes reading sensors, counted as readers in *@counted */
 static void d3d10_sensor_readers_sync(const d3d10_chain_t *c,
@@ -6184,6 +6189,12 @@ static bool d3d10_gfx_frame(
 #ifndef __WINRT__
    video_driver_update_title(NULL);
 #endif
+   if (d3d10->shot && !(d3d10->flags & D3D10_ST_FLAG_FRAME_DUPE_LOCK))
+   {
+      d3d10_screenshot_capture(d3d10, d3d10->shot);
+      d3d10->shot = NULL;
+   }
+
    /* The recorder's copy of this frame, queued behind the render so
     * the GPU does it in its own time; read_viewport picks it up frames
     * later. Torn down when recording stops. */
@@ -6490,6 +6501,137 @@ static bool d3d10_gfx_read_viewport_bgrx(void *data, uint8_t *buffer,
 {
    *bottom_up = false;
    return d3d10_read_viewport(data, buffer, is_idle, true);
+}
+
+/* A screenshot under way (read_viewport_begin): the visible part of its
+ * frame, on its way into a texture of its own. The thread of the driver
+ * asks for the rows and gives them back; who encodes them reads them. */
+typedef struct d3d10_screenshot
+{
+   D3D10Texture2D staging;
+   D3D10_MAPPED_TEXTURE2D map;
+   uint8_t *converted;           /* of a format no PNG is made from */
+   DXGI_FORMAT format;
+   unsigned dims;
+   bool failed;
+} d3d10_screenshot_t;
+
+/* The part of the back buffer that the viewport shows, before Present */
+static void d3d10_screenshot_capture(d3d10_video_t *d3d10,
+      d3d10_screenshot_t *shot)
+{
+   D3D10Texture2D back_buffer = NULL;
+   D3D10_TEXTURE2D_DESC desc;
+   D3D10_BOX box;
+   int left, top, right, bottom;
+
+   d3d10->swapChain->lpVtbl->GetBuffer(d3d10->swapChain, 0,
+         uuidof(ID3D10Texture2D), (void**)&back_buffer);
+   if (!back_buffer)
+      return;
+   back_buffer->lpVtbl->GetDesc(back_buffer, &desc);
+   left   = MAX(VIDEO_POS_X(d3d10->vp.pos), 0);
+   top    = MAX(VIDEO_POS_Y(d3d10->vp.pos), 0);
+   right  = MIN(VIDEO_POS_X(d3d10->vp.pos)
+         + (int)VIDEO_SCALE_W(d3d10->vp.dims), (int)desc.Width);
+   bottom = MIN(VIDEO_POS_Y(d3d10->vp.pos)
+         + (int)VIDEO_SCALE_H(d3d10->vp.dims), (int)desc.Height);
+   if (right > left && bottom > top)
+   {
+      desc.Width          = (UINT)(right - left);
+      desc.Height         = (UINT)(bottom - top);
+      desc.MipLevels      = 1;
+      desc.ArraySize      = 1;
+      desc.Usage          = D3D10_USAGE_STAGING;
+      desc.BindFlags      = 0;
+      /* R,G,B,A is swapped in it */
+      desc.CPUAccessFlags = D3D10_CPU_ACCESS_READ | D3D10_CPU_ACCESS_WRITE;
+      desc.MiscFlags      = 0;
+      box.left            = (UINT)left;
+      box.top             = (UINT)top;
+      box.front           = 0;
+      box.right           = (UINT)right;
+      box.bottom          = (UINT)bottom;
+      box.back            = 1;
+      if (SUCCEEDED(d3d10->device->lpVtbl->CreateTexture2D(d3d10->device,
+                  &desc, NULL, &shot->staging)))
+      {
+         d3d10->device->lpVtbl->CopySubresourceRegion(d3d10->device,
+               (D3D10Resource)shot->staging, 0, 0, 0, 0,
+               (D3D10Resource)back_buffer, 0, &box);
+         shot->format = desc.Format;
+         shot->dims   = VIDEO_SCALE_PACK(desc.Width, desc.Height);
+      }
+   }
+   Release(back_buffer);
+}
+
+static bool d3d10_screenshot_poll(void *handle, bool block)
+{
+   d3d10_screenshot_t *shot = (d3d10_screenshot_t*)handle;
+   HRESULT hr;
+   if (shot->map.pData || shot->failed)
+      return true;
+   hr = shot->staging->lpVtbl->Map(shot->staging, 0, D3D10_MAP_READ_WRITE,
+         block ? 0 : D3D10_MAP_FLAG_DO_NOT_WAIT, &shot->map);
+   if (SUCCEEDED(hr))
+      return true;
+   shot->map.pData = NULL;
+   if (hr == DXGI_ERROR_WAS_STILL_DRAWING)
+      return false;
+   RARCH_ERR("[D3D10] Screenshot staging map failed: 0x%08lx.\n",
+         (unsigned long)hr);
+   shot->failed = true;
+   return true;
+}
+
+static const void *d3d10_screenshot_wait(void *handle, ptrdiff_t *pitch)
+{
+   d3d10_screenshot_t *shot = (d3d10_screenshot_t*)handle;
+   uint8_t *rows            = (uint8_t*)shot->map.pData;
+   *pitch                   = (ptrdiff_t)shot->map.RowPitch;
+   return rows ? dxgi_screenshot_rows(rows, pitch, &shot->format, shot->dims,
+         0.0f, &shot->converted) : NULL;
+}
+
+static void d3d10_screenshot_release(void *handle)
+{
+   d3d10_screenshot_t *shot = (d3d10_screenshot_t*)handle;
+   if (shot->map.pData)
+      shot->staging->lpVtbl->Unmap(shot->staging, 0);
+   Release(shot->staging);
+   free(shot->converted);
+   free(shot);
+}
+
+static bool d3d10_gfx_read_viewport_begin(void *data, video_readback_t *rb,
+      bool hdr)
+{
+   d3d10_video_t *d3d10 = (d3d10_video_t*)data;
+   d3d10_screenshot_t *shot;
+
+   (void)hdr;
+   if (     !d3d10
+         || !(shot = (d3d10_screenshot_t*)calloc(1, sizeof(*shot))))
+      return false;
+
+   d3d10->shot = shot;
+   video_driver_cached_frame();
+   d3d10->shot = NULL;
+   if (!shot->staging)
+   {
+      d3d10_screenshot_release(shot);
+      return false;
+   }
+
+   rb->handle       = shot;
+   rb->poll         = d3d10_screenshot_poll;
+   rb->wait         = d3d10_screenshot_wait;
+   rb->wait_hdr     = NULL;
+   rb->release      = d3d10_screenshot_release;
+   rb->dims         = shot->dims;
+   rb->holds_driver = true;
+   return true;
 }
 
 static void d3d10_set_menu_texture_frame(
@@ -7168,7 +7310,11 @@ static const video_poke_interface_t d3d10_poke_interface = {
    NULL, /* driver_pacing_wait */
    NULL, /* driver_pacing_mark */
    NULL, /* prepare_import_texture */
-   d3d10_frame_mem_map
+   d3d10_frame_mem_map,
+   NULL, /* present_immediate */
+   NULL, /* hw_context_destroyed */
+   NULL, /* get_last_present_frame */
+   d3d10_gfx_read_viewport_begin
 };
 
 static void d3d10_gfx_get_poke_interface(void* data, const video_poke_interface_t** iface)
