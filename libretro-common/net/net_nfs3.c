@@ -24,6 +24,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <errno.h>
+#include <time.h>
 
 #include <net/net_nfs3.h>
 #include <net/net_compat.h>
@@ -904,16 +905,19 @@ static void nfs4_wait_ms(unsigned ms)
 #endif
 }
 
-/* Client verifier and open-owner: these need to be unique per client
- * instance, not secret, and the NFS client must not depend on the
- * crypto module (consoles build it without) - so a clock-and-counter
- * mix does. */
+/* Client verifier, open-owner and first request id: these need to be
+ * unique per client instance, not secret, and the NFS client must not
+ * depend on the crypto module (consoles build it without) - so a
+ * clock-and-counter mix does. Each clock may count from the boot, and a
+ * console may have the same addresses after every one. */
 static void nfs4_unique(uint8_t *out, size_t len)
 {
    /* No shared mutable state: two threads seeding at once still differ
     * because each has its own @out and stack-local addresses. */
    size_t   i;
    uint64_t v = (uint64_t)cpu_features_get_time_usec();
+   v += (uint64_t)cpu_features_get_perf_counter() * 2685821657736338717ull;
+   v ^= (uint64_t)time(NULL) << 32;
    v ^= (uint64_t)(uintptr_t)out << 17;
    v ^= (uint64_t)(uintptr_t)&i << 3;
    v ^= (uint64_t)(uintptr_t)&v >> 5;
@@ -2489,6 +2493,9 @@ struct rnfs_ctx *rnfs_new(void)
    c->gid = 1000;
 #endif
    c->readahead = 1024 * 1024;         /* one window of small reads per round trip */
+   /* A server answers an id it has seen from this address and port from
+    * memory, and does nothing: not to be an earlier session's */
+   nfs4_unique((uint8_t*)&c->xid, sizeof(c->xid));
    return c;
 }
 

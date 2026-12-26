@@ -20,7 +20,7 @@ fuzz_tls: net_fuzz.c $(COMMON)/net/net_socket_ssl_retro.c $(NET_SRC) $(CRYPTO_SR
 fuzz_smb: net_fuzz.c $(COMMON)/net/net_smb2.c $(COMMON)/net/net_krb5.c $(NET_SRC) $(CRYPTO_SRC)
 	$(CC) $(CFLAGS) -DTARGET_SMB net_fuzz.c $(COMMON)/net/net_smb2.c $(COMMON)/net/net_krb5.c $(NET_SRC) $(CRYPTO_SRC) -lpthread -o $@
 fuzz_nfs: net_fuzz.c $(COMMON)/net/net_nfs3.c $(NET_SRC)
-	$(CC) $(CFLAGS) -DTARGET_NFS net_fuzz.c $(COMMON)/net/net_nfs3.c $(NET_SRC) -lpthread -o $@
+	$(CC) $(CFLAGS) -DTARGET_NFS net_fuzz.c $(NET_SRC) -lpthread -o $@
 fuzz_x509: net_fuzz.c $(CRYPTO_SRC) $(NET_SRC)
 	$(CC) $(CFLAGS) -DTARGET_X509 net_fuzz.c $(CRYPTO_SRC) $(NET_SRC) -lpthread -o $@
 

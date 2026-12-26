@@ -166,14 +166,29 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t len)
    return 0;
 }
 #elif defined(TARGET_NFS)
-#include <net/net_nfs3.h>
+/* the .c, for the number of the first request */
+#include "../../net/net_nfs3.c"
+static unsigned inputs;
+static bool     mounted;
+
+/* A client that takes no reply of the corpus leaves nothing tested */
+static void check_mounted(void)
+{
+   if (mounted || inputs < 10)
+      return;
+   fprintf(stderr, "ERROR: none of %u inputs got past the mount\n", inputs);
+   _exit(1);
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t len)
 {
    struct rnfs_ctx *c;
-   if (listen_fd < 0) { network_init(); listener_start(); }
+   if (listen_fd < 0) { network_init(); listener_start(); atexit(check_mounted); }
+   inputs++;
    fuzz_input(data, len);
    c = rnfs_new();
    if (!c) { fuzz_input(NULL, 0); return 0; }
+   c->xid = 0; /* the replies of the corpus are numbered from 1 */
    rnfs_set_ports(c, (uint16_t)listen_port, (uint16_t)listen_port);
    rnfs_set_timeout(c, 1);
    if (rnfs_connect(c, "127.0.0.1", "/export") == 0)
@@ -182,6 +197,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t len)
       struct rnfs_dir *d;
       struct rnfs_file *f;
       uint8_t buf[256];
+      mounted = true;
       rnfs_stat(c, "a/b", &st);
       if ((f = rnfs_open(c, "a", RNFS_O_RDONLY)))
       {
