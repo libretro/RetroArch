@@ -77,8 +77,6 @@ struct gfx_widget_load_content_animation_state
    unsigned bg_shadow_height;
    unsigned margin_shadow_width;
    unsigned icon_size;
-   unsigned content_name_color;
-   unsigned system_name_color;
    unsigned content_name_width;
    unsigned system_name_width;
 
@@ -132,8 +130,6 @@ static gfx_widget_load_content_animation_state_t p_w_load_content_animation_st =
    0,                                  /* bg_shadow_height */
    0,                                  /* margin_shadow_width */
    0,                                  /* icon_size */
-   0xE0E0E0FF,                         /* content_name_color */
-   0xCFCFCFFF,                         /* system_name_color */
    0,                                  /* content_name_width */
    0,                                  /* system_name_width */
 
@@ -850,8 +846,8 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
       gfx_display_ctx_driver_t *dispctx    = p_disp->dispctx;
 
       float faded[7][16];
-      unsigned content_name_color          = state->content_name_color;
-      unsigned system_name_color           = state->system_name_color;
+      unsigned content_name_color          = video_info->widget_load_title_color << 8;
+      unsigned system_name_color           = video_info->widget_load_system_color << 8;
 
 #ifdef HAVE_MENU
       /* Draw nothing if menu is currently active */

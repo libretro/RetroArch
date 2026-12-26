@@ -29840,6 +29840,14 @@ MSG_HASH(
    "Paste Color"
    )
 MSG_HASH(
+   MSG_WIDGET_TITLE_COLOR,
+   "Title Color"
+   )
+MSG_HASH(
+   MSG_WIDGET_SYSTEM_COLOR,
+   "System Color"
+   )
+MSG_HASH(
    MSG_EDIT_LOAD_WIDGET,
    "Edit Load Content Widget"
    )

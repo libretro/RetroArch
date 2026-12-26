@@ -15226,7 +15226,7 @@ void menu_driver_toggle(
 #ifdef HAVE_GFX_WIDGETS
    if (!on)
    {
-      if (color_grid.draft == &widget_panel_rgb)
+      if (widget_palette_open())
          color_grid.draft = NULL;
       retro_atomic_store_release_int(&widget_anchor, 0);
    }

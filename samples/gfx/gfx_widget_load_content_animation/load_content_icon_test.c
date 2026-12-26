@@ -158,6 +158,7 @@ const char *msg_hash_to_str(enum msg_hash_enums msg)
    return "Preview";
 }
 static float last_text_y;
+static uint32_t previous_color, last_color;
 static unsigned draws;
 void gfx_widgets_draw_text_len(gfx_widget_font_data_t *f, const char *t, size_t len,
       float x, float y, unsigned dims, uint32_t c,
@@ -165,6 +166,8 @@ void gfx_widgets_draw_text_len(gfx_widget_font_data_t *f, const char *t, size_t 
 {
    (void)f; (void)x; (void)y; (void)dims; (void)c; (void)a; (void)o;
    CHECK(len == strlen(t), "draw uses stored byte count");
+   previous_color = last_color;
+   last_color = c;
    last_text_y = y;
    draws++;
 }
@@ -353,11 +356,15 @@ int main(void)
       state->p_disp = &display;
       state->status = GFX_WIDGET_LOAD_CONTENT_WAIT;
       info.dims = VIDEO_SCALE_PACK(1280, 720);
+      info.widget_load_title_color = 0xffaa11;
+      info.widget_load_system_color = 0x31aaff;
       CHECK(state->current->content_name_len == 511, "base title is bounded");
       gfx_widget_set_load_content_progress_state(100);
       CHECK(!strcmp(state->current->content_name + 511, "  100%"), "full suffix");
       borrowed = 0;
       gfx_widget_load_content_animation_frame(&info, &test_dispwidget);
+      CHECK(previous_color == 0xffaa11ff && last_color == 0x31aaffff,
+            "independent title and system colors during loading");
       CHECK(borrowed == 7, "steady frame borrows every tint in draw order");
       {
          float scratch[16];
@@ -391,6 +398,8 @@ int main(void)
          info.widget_load_placing = true;
          info.widget_load_position = 1;
          gfx_widget_load_content_animation_frame(&info, &test_dispwidget);
+         CHECK(previous_color == 0xffaa11ff && last_color == 0x31aaffff,
+               "preview uses the same title and system colors");
          CHECK(last_text_y == top + 60.0f, "top preview clears toolbar");
          CHECK(state->status == GFX_WIDGET_LOAD_CONTENT_WAIT &&
                strlen(state->current->content_name) == 511, "preview preserves live title and phase");
