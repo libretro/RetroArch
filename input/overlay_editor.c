@@ -1361,6 +1361,68 @@ static const char *const editor_shapes[] = {
    OVERLAY_EDITOR_SHAPES, "ring", "thumb"
 };
 
+static uint32_t editor_step_color(uint32_t color, int delta)
+{
+   static const uint32_t palette[] = {OVERLAY_EDITOR_PALETTE};
+   int i, count = (int)ARRAY_SIZE(palette);
+   for (i = 0; i < count && palette[i] != color; i++) {}
+   return palette[(i + (delta < 0 ? -1 : 1) + count) % count];
+}
+
+/* A zero delta commits a picked RGBA value. Palette steps and gradient
+ * toggles take their target from the active control, even for mixed input. */
+bool overlay_editor_selection_color(unsigned index, const bool *marked, unsigned count,
+      enum overlay_editor_property prop, uint32_t color, int delta)
+{
+   struct overlay_v2_style style;
+   unsigned i;
+   bool gradient, changed = false;
+   if (!editor_doc || editor_saving || editor_gesture || !marked ||
+         count != overlay_editor_count() || index >= count || !marked[index] ||
+         (prop != OVERLAY_EDIT_FILL && prop != OVERLAY_EDIT_STROKE &&
+          prop != OVERLAY_EDIT_GRADIENT) || !editor_style(index, &style))
+      return false;
+   gradient = !style.gradient;
+   if (delta && prop != OVERLAY_EDIT_GRADIENT)
+      color = editor_step_color(prop == OVERLAY_EDIT_FILL ? style.fill : style.stroke, delta);
+
+   for (i = 0; i < count; i++)
+   {
+      char ref[80], key[64];
+      if (!marked[i])
+         continue;
+      if (!editor_style(i, &style))
+         goto rollback;
+      if (prop == OVERLAY_EDIT_GRADIENT)
+      {
+         if (style.gradient == gradient)
+            continue;
+         style.gradient = gradient;
+      }
+      else
+      {
+         uint32_t *field = prop == OVERLAY_EDIT_FILL ? &style.fill : &style.stroke;
+         if (*field == color)
+            continue;
+         *field = color;
+      }
+      if (!input_overlay_v2_style_format(&style, ref, sizeof(ref)))
+         goto rollback;
+      if (!changed)
+         editor_start_change();
+      changed = true;
+      editor_key(key, sizeof(key), i, "_overlay");
+      if (!editor_set(key, ref))
+         return false;
+   }
+   return true;
+
+rollback:
+   if (changed)
+      editor_clear_changes(&editor_previous, true);
+   return false;
+}
+
 bool overlay_editor_choose_color(unsigned index, enum overlay_editor_property prop, uint32_t color)
 {
    struct overlay_v2_style style;
@@ -1458,7 +1520,6 @@ bool overlay_editor_can_adjust(unsigned index, enum overlay_editor_property prop
 static bool editor_adjust_style(unsigned index, enum overlay_editor_property prop,
       int delta, bool *at_limit)
 {
-   static const uint32_t palette[] = {OVERLAY_EDITOR_PALETTE};
    struct overlay_v2_style style;
    char ref[80], key[64];
    unsigned i;
@@ -1526,9 +1587,7 @@ static bool editor_adjust_style(unsigned index, enum overlay_editor_property pro
    else
    {
       uint32_t *color = prop == OVERLAY_EDIT_FILL ? &style.fill : &style.stroke;
-      count = (int)(sizeof(palette) / sizeof(*palette));
-      for (i = 0; i < (unsigned)count && palette[i] != *color; i++) {}
-      *color = palette[((int)i + delta + count) % count];
+      *color = editor_step_color(*color, delta);
    }
    editor_key(key, sizeof(key), index, "_overlay");
    editor_start_change();

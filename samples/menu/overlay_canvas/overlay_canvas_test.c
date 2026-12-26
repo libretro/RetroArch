@@ -229,6 +229,12 @@ bool overlay_editor_choose_color(unsigned i, enum overlay_editor_property prop, 
    picked_color = color;
    return true;
 }
+bool overlay_editor_selection_color(unsigned index, const bool *marked, unsigned count,
+      enum overlay_editor_property prop, uint32_t color, int delta)
+{
+   assert(count == 3 && marked[index] && marked[0] && marked[1] && !marked[2]);
+   return overlay_editor_choose_color(index, prop, color);
+}
 static int style_delta;
 static unsigned matched_touch;
 bool overlay_editor_match_touch(unsigned i)
@@ -1471,6 +1477,11 @@ static void check_marquee_move(bool reverse)
    choose_context_item(dims, MSG_OVERLAY_EDIT_PULSE);
    choose_context_item(dims, MSG_OVERLAY_EDIT_EFFECT_SPEED);
    assert(effect_edits == 2 && overlay_canvas.context.open);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_FILL);
+   assert(overlay_canvas.context.gallery);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+   assert(!overlay_canvas.context.gallery && picked_color == canvas_palette[overlay_canvas.context.tile]);
    point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
    assert(overlay_canvas.bank->marked_count == 2);
 

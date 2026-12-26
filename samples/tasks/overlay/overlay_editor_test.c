@@ -141,6 +141,18 @@ bool overlay_editor_test(const char *dir)
       mask[1] = false;
       {
          bool limit;
+         REQUIRE(overlay_editor_selection_color(0, mask, 3, OVERLAY_EDIT_FILL, 0x12345678, 0));
+         REQUIRE(strstr(overlay_editor_art(0), "/12345678/"));
+         REQUIRE(!strstr(overlay_editor_art(1), "/12345678/"));
+         REQUIRE(strstr(overlay_editor_art(2), "/12345678/"));
+         REQUIRE(overlay_editor_undo());
+         REQUIRE(!strstr(overlay_editor_art(0), "/12345678/"));
+         REQUIRE(!strstr(overlay_editor_art(2), "/12345678/"));
+         REQUIRE(overlay_editor_selection_color(2, mask, 3, OVERLAY_EDIT_STROKE, 0, -1));
+         REQUIRE(overlay_editor_undo());
+         REQUIRE(overlay_editor_selection_color(0, mask, 3, OVERLAY_EDIT_GRADIENT, 0, 1));
+         REQUIRE(strstr(overlay_editor_art(0), "/gradient") && strstr(overlay_editor_art(2), "/gradient"));
+         REQUIRE(overlay_editor_undo());
          REQUIRE(overlay_editor_adjust(2, OVERLAY_EDIT_PULSE, -1));
          REQUIRE(overlay_editor_adjust_effect(0, mask, 3, OVERLAY_EDIT_PULSE, 1, &limit));
          REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_PULSE, value, sizeof(value)), "Pulse"));

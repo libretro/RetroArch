@@ -19,6 +19,8 @@ enum overlay_editor_property
    "paddle-right", "diamond", "hexagon", "octagon", "capsule"
 #define OVERLAY_EDITOR_PALETTE 0x282828ffu, 0xc0c0c0ffu, 0xffffffffu, 0x000000ffu, \
    0x00000000u, 0xe75d65ffu, 0x559de0ffu, 0x72bc84ffu, 0xe8c05affu
+bool overlay_editor_selection_color(unsigned index, const bool *marked, unsigned count,
+      enum overlay_editor_property prop, uint32_t color, int delta);
 bool overlay_editor_choose_color(unsigned index, enum overlay_editor_property prop, uint32_t color);
 bool overlay_editor_choose_shape(unsigned index, const char *name);
 bool overlay_editor_open(void);

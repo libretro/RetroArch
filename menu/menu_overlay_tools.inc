@@ -192,6 +192,16 @@ static void overlay_canvas_refresh_motion(struct overlay_v2_motion *m,
       m->duration_ms = 0;
 }
 
+static bool overlay_canvas_all_adjustable(const struct canvas_bank *bank,
+      enum overlay_editor_property prop)
+{
+   unsigned i;
+   for (i = 0; i < bank->count; i++)
+      if (bank->marked[i] && !overlay_editor_can_adjust(i, prop))
+         return false;
+   return true;
+}
+
 static void overlay_canvas_tool_action(struct menu_state *menu_st,
       enum msg_hash_enums choice, enum menu_action action)
 {
@@ -207,7 +217,6 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
    {
       bool multi = bank->marked_count > 1;
       bool locked = overlay_editor_locked(index);
-      bool effects = true;
       bool grouped = overlay_editor_grouped(index);
       unsigned j;
       if (multi)
@@ -215,14 +224,14 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
             if (bank->marked[j])
             {
                locked |= overlay_editor_locked(j);
-               effects &= overlay_editor_can_adjust(j, OVERLAY_EDIT_PULSE);
                grouped |= overlay_editor_grouped(j);
             }
       ctx->bindings = false;
       if (multi)
       {
          rows[n++] = MSG_OVERLAY_EDIT_ALIGN;
-         if (effects)
+         if (overlay_canvas_all_adjustable(bank, OVERLAY_EDIT_FILL) ||
+               overlay_canvas_all_adjustable(bank, OVERLAY_EDIT_PULSE))
             rows[n++] = MSG_OVERLAY_EDIT_STYLE;
       }
       else
@@ -349,8 +358,17 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
       ctx->style = true;
       if (bank->marked_count > 1)
       {
-         rows[n++] = MSG_OVERLAY_EDIT_PULSE;
-         rows[n++] = MSG_OVERLAY_EDIT_EFFECT_SPEED;
+         if (overlay_canvas_all_adjustable(bank, OVERLAY_EDIT_FILL))
+         {
+            rows[n++] = MSG_OVERLAY_EDIT_FILL;
+            rows[n++] = MSG_OVERLAY_EDIT_STROKE;
+            rows[n++] = MSG_OVERLAY_EDIT_GRADIENT;
+         }
+         if (overlay_canvas_all_adjustable(bank, OVERLAY_EDIT_PULSE))
+         {
+            rows[n++] = MSG_OVERLAY_EDIT_PULSE;
+            rows[n++] = MSG_OVERLAY_EDIT_EFFECT_SPEED;
+         }
       }
       else
          n = overlay_canvas_shape_rows(rows, index, true);
@@ -446,7 +464,14 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
    }
    else
    {
-      if (ctx->gallery)
+      if (ctx->multi)
+      {
+         uint32_t color = ctx->gallery && !ctx->custom ? canvas_palette[ctx->tile] : ctx->color;
+         changed = overlay_editor_selection_color(index, bank->marked, bank->count,
+               overlay_canvas_style_prop(choice), color, ctx->gallery ? 0 : delta);
+         ctx->custom = ctx->gallery = false;
+      }
+      else if (ctx->gallery)
       {
          changed = ctx->colors ? overlay_editor_choose_color(index,
                overlay_canvas_style_prop(choice), ctx->custom ? ctx->color : canvas_palette[ctx->tile])
@@ -468,9 +493,7 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
       }
       if (changed)
       {
-         /* Published frames retain their previews. Invalidate only the
-          * edited sprite, even when it owns a shared native texture. */
-         struct canvas_sprite *sprite = &bank->sprites[index];
+         unsigned j;
          if (choice == MSG_OVERLAY_EDIT_SHAPE)
          {
             unsigned count = overlay_canvas_shape_rows(rows, index,
@@ -478,9 +501,16 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
             rows[count++] = MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL;
             ctx->tool_count = count;
          }
-         sprite->restyled = true;
-         overlay_canvas_invalidate_preview(sprite);
-         bank->next_preview = MIN(index, bank->next_preview);
+         /* Published frames retain their previews. */
+         for (j = ctx->multi ? 0 : index; j < (ctx->multi ? bank->count : index + 1); j++)
+         {
+            struct canvas_sprite *sprite = &bank->sprites[j];
+            if (ctx->multi && !bank->marked[j])
+               continue;
+            sprite->restyled = true;
+            overlay_canvas_invalidate_preview(sprite);
+            bank->next_preview = MIN(j, bank->next_preview);
+         }
          ctx->open = true;
          overlay_canvas_style_values(ctx, index);
       }
