@@ -46,7 +46,9 @@
 /* not a tenth of a second */
 #define CLOUD_SYNC_LOCK_TRIES 4
 #define CLOUD_SYNC_LOCK_WAIT  0
-#define SMB_CONNECT_WAIT      0
+/* as with a thread; the clock is this test's */
+#define CLOUD_SYNC_LOST_USEC ((retro_time_t)30 * 1000000)
+#define CLOUD_SYNC_LOST_WAIT 1000
 #include "../../../network/cloud_sync/smb.c"
 
 #include "fake_smb.h"
@@ -62,7 +64,9 @@ void RARCH_DBG(const char *fmt, ...)
 
 /* Without HAVE_CRYPTO a name is made of the clocks */
 static retro_time_t clock_usec = 1000;
+static bool stopping;   /* RetroArch is */
 retro_time_t cpu_features_get_time_usec(void) { return clock_usec++; }
+bool cloud_sync_wait(unsigned ms) { clock_usec += (retro_time_t)ms * 1000; return !stopping; }
 retro_perf_tick_t cpu_features_get_perf_counter(void) { return 7; }
 
 settings_t *config_get_ptr(void)
@@ -1310,11 +1314,17 @@ static void test_link_lost(void)
    /* at the start: cut once it was there, which is tried again, a few
     * times; refused, which is not, first or after that; and as the
     * directory is made */
-   for (i = 0; i < 6; i++)
+   for (i = 0; i < 10; i++)
    {
-      static const int cuts[]     = { 1, SMB_BEGIN_TRIES, 0, 1, 0, 0 };
-      static const int refused[]  = { 0, 0, 1, 1, 0, 0 };
-      static const unsigned asked[] = { 2, SMB_BEGIN_TRIES, 1, 2, 2, 2 };
+#ifdef SMB_TEST_PLAIN
+      /* told no and refused is one there, but for one that was let in */
+      if (i == 3 || i == 6 || i == 8)
+         continue;
+#endif
+      static const int cuts[]       = { 1, 3, 0, 1, 0, 0, 0,   0, 1, 0 };
+      static const int silent[]     = { 0, 0, 0, 0, 0, 0, 2, 100, 1, 1 };
+      static const int refused[]    = { 0, 0, 1, 1, 0, 0, 1,   0, 3, 0 };
+      static const unsigned asked[] = { 2, 3, 1, 3, 2, 2, 4,   6, 6, 2 };
       done_t   d;
       unsigned was;
       fresh_share("");
@@ -1327,32 +1337,57 @@ static void test_link_lost(void)
       fake_smb.requests        = 0;
       fake_smb.cut_connects    = cuts[i];
       fake_smb.refuse_connects = refused[i];
-      fake_smb.drop_at         = i >= 4 ? 1 : 0;
+      fake_smb.silent_connects = silent[i];
+      fake_smb.told_connects   = i == 9;
+      fake_smb.drop_at         = i == 4 || i == 5;
       fake_smb.drop_done       = i == 5;
       smb_sync_begin(on_done, &d);
-      CHECK(d.calls == 1 && d.success == (i == 0 || i >= 4), "begin %u: %d", i, d.success);
+      CHECK(d.calls == 1 && d.success == (i != 1 && i != 2 && i != 7 && i != 9), "begin %u: %d", i, d.success);
       CHECK(fake_smb.connects - was == asked[i], "begin %u: asked %u times", i, fake_smb.connects - was);
       CHECK(!smb_st.ctx == !d.success, "begin %u: what is left", i);
       if (!d.success)
       {
-         fake_smb.cut_connects = fake_smb.refuse_connects = 0;
+         fake_smb.cut_connects = fake_smb.refuse_connects = fake_smb.silent_connects = 0;
          smb_sync_begin(on_done, &d);
       }
+   }
+   /* nobody waits any more */
+   {
+      done_t d;
+      fresh_share("");
+      fake_smb.drop_at         = 1;
+      fake_smb.refuse_connects = 100;
+      stopping                 = true;
+      upload("saves/a.srm", "new", false, &d);
+      stopping                 = false;
+      CHECK(d.calls == 1 && !d.success && fake_smb.connects == 1, "closing: %u tries", fake_smb.connects);
+      smb_st.gone              = false;
+   }
+   /* a lock left behind: removed, or waited out */
+   {
+      retro_time_t now = clock_usec += 100 * 1000000;
+      CHECK(cloud_sync_lock_left(now - 44 * 1000000) && clock_usec < now + 100, "a new one is removed");
+      CHECK(!cloud_sync_lock_left(now - 46 * 1000000) && clock_usec > now + 14 * 1000000
+            && clock_usec < now + 16 * 1000000, "an old one is waited out");
+      now = clock_usec;
+      CHECK(!cloud_sync_lock_left(now - 90 * 1000000) && clock_usec < now + 100, "or was");
    }
    /* a server that is not back at once, and one that is not back */
    for (i = 0; i < 2; i++)
    {
-      done_t d;
+      done_t   d;
+      unsigned was;
       fresh_share("");
       fake_smb_add_dir("saves");
       fake_smb.drop_at         = 2;
-      fake_smb.refuse_connects = i ? 100 : SMB_CONNECT_TRIES - 1;
+      fake_smb.refuse_connects = i ? 100 : 20;
       upload("saves/a.srm", "new", false, &d);
       CHECK(d.calls == 1 && d.success == !i, "back in time: %d", d.success);
-      CHECK(fake_smb.connects == SMB_CONNECT_TRIES, "%u tries", fake_smb.connects);
+      was = fake_smb.connects;
+      CHECK(i ? was > 28 && was < 32 : was == 21, "%u tries", was);
       upload("saves/b.srm", "new", false, &d);
       CHECK(d.calls == 1 && d.success == !i, "and the next");
-      CHECK(fake_smb.connects == SMB_CONNECT_TRIES, "is not tried again: %u", fake_smb.connects);
+      CHECK(fake_smb.connects == was, "is not tried again: %u", fake_smb.connects);
       if (i)
       {
          done_t e;

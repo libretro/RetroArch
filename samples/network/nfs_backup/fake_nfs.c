@@ -254,6 +254,12 @@ int rnfs_connect(struct rnfs_ctx *c, const char *server, const char *export_path
       fake_nfs.unanswered++;
       return -1;
    }
+   c->status = RNFS_STATUS_NONE;
+   if (fake_nfs.silent_connects && fake_nfs.silent_connects--)
+   {
+      cloud_sync_wait(5000);
+      return -1;
+   }
    if (fake_nfs.refuse_connects && fake_nfs.refuse_connects--)
       return -1;
    return fake_answer(c, 0);

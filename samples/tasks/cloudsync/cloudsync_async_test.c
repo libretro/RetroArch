@@ -154,12 +154,20 @@ static void drv_version(cloud_sync_version_t *version, const char *leaves)
    version->known = true;
    strlcpy(version->etag, leaves, sizeof(version->etag));
 }
+static retro_atomic_int_t waited;
 static bool drv_read(const char *path, const char *file,
       cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *ud)
 {
    char what[48];
    snprintf(what, sizeof(what), "read(%s)", file);
    drv_enter(what, path);
+   if (!strcmp(path, "wait"))
+   {
+      retro_atomic_store_release_int(&waited,
+            cloud_sync_wait(20) ? cloud_sync_wait(20000) ? 3 : 2 : 1);
+      cb(ud, path, false, NULL);
+      return true;
+   }
    drv_version(version, "read");
    if (refuse)
       return false;
@@ -652,6 +660,21 @@ int main(void)
    CHECK(wait_results(4), "and ends");
 
    test_silent();
+
+   /* exit: a driver between two tries is not waited for */
+   reset();
+   {
+      retro_time_t t0;
+      gate_release(2);
+      cloud_sync_begin(on_done, (void*)1);
+      cloud_sync_read("wait", "/l", NULL, on_done, (void*)2);
+      retro_sleep(200);
+      CHECK(!retro_atomic_load_acquire_int(&waited), "it waits");
+      t0 = cpu_features_get_time_usec();
+      cloud_sync_deinit(5000);
+      CHECK(cpu_features_get_time_usec() - t0 < 1000000, "deinit ends the wait");
+      CHECK(retro_atomic_load_acquire_int(&waited) == 2, "which says so");
+   }
 
    /* exit: the call under way finishes, the rest are dropped */
    reset();

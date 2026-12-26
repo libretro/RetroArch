@@ -712,6 +712,8 @@ uint64_t smb2_get_session(struct smb2_context *smb2) { (void)smb2; return 77 + f
 void smb2_set_previous(struct smb2_context *smb2, uint64_t session) { (void)smb2; fake_smb.previous = session; }
 
 static bool fake_cut;
+static bool fake_told;
+int smb2_was_told(struct smb2_context *smb2) { (void)smb2; return fake_told; }
 int smb2_was_cut(struct smb2_context *smb2) { (void)smb2; return fake_cut; }
 int smb2_get_nterror(struct smb2_context *smb2) { (void)smb2; return 0; }
 
@@ -719,11 +721,21 @@ int smb2_connect_share(struct smb2_context *smb2, const char *server,
       const char *share, const char *user)
 {
    fake_smb.connects++;
-   fake_cut = false;
+   fake_cut = fake_told = false;
    if (fake_smb.cut_connects && fake_smb.cut_connects--)
    {
       fake_cut = true;
       return -1;
+   }
+   if (fake_smb.silent_connects && fake_smb.silent_connects--)
+   {
+      cloud_sync_wait(5000);
+      return -ETIMEDOUT;
+   }
+   if (fake_smb.told_connects && fake_smb.told_connects--)
+   {
+      fake_told = true;
+      return -EIO;
    }
    if (fake_smb.refuse_connects && fake_smb.refuse_connects--)
       return -EIO;

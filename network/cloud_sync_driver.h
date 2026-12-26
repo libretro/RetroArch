@@ -184,6 +184,10 @@ cloud_sync_driver_state_t *cloud_sync_state_get_ptr(void);
 void cloud_sync_silent(void);
 void cloud_sync_heard(void);
 
+/* For a driver that blocks, in between two tries of its own: waits @ms.
+ * False when RetroArch is closing, and nobody waits for the call. */
+bool cloud_sync_wait(unsigned ms);
+
 extern cloud_sync_driver_t cloud_sync_webdav;
 #ifdef HAVE_SSL
 extern cloud_sync_driver_t cloud_sync_google_drive;

@@ -18,6 +18,7 @@
 #include <features/features_cpu.h>
 #include <queues/task_queue.h>
 #include <retro_atomic.h>
+#include <retro_timers.h>
 
 /* The worker hands calls and results over on lock-free stacks. */
 #if defined(HAVE_THREADS) && defined(RETRO_ATOMIC_HAS_PTR)
@@ -167,6 +168,7 @@ static struct
    retro_atomic_int_t gen;
    retro_atomic_int_t worker;  /* a worker thread is running */
    retro_atomic_int_t poller;  /* task::ident of the poller */
+   int                call;    /* the worker's: gen of the call it runs */
    bool               inited;  /* made on the calling thread */
 } cloud_sync_async;
 
@@ -296,7 +298,7 @@ static void cloud_sync_worker(void *data)
          cloud_sync_op_drop(op);
          continue;
       }
-      gen = op->gen;
+      gen = cloud_sync_async.call = op->gen;
       cloud_sync_op_run(op);
       if (op->type == CLOUD_SYNC_OP_END)
          ended = true;
@@ -411,6 +413,25 @@ static void cloud_sync_async_poll(cloud_sync_poll_budget_t within, void *budget)
    }
 }
 
+bool cloud_sync_wait(unsigned ms)
+{
+   retro_time_t left;
+   retro_time_t until = cpu_features_get_time_usec() + (retro_time_t)ms * 1000;
+   for (;;)
+   {
+      int key;
+      if (retro_atomic_load_acquire_int(&cloud_sync_async.gen) != cloud_sync_async.call)
+         return false;
+      if ((left = until - cpu_features_get_time_usec()) <= 0)
+         return true;
+      key = retro_eventcount_prepare_wait(&cloud_sync_async.wake);
+      if (retro_atomic_load_acquire_int(&cloud_sync_async.gen) != cloud_sync_async.call)
+         retro_eventcount_cancel_wait(&cloud_sync_async.wake);
+      else
+         retro_eventcount_commit_wait_timeout(&cloud_sync_async.wake, key, (int64_t)left);
+   }
+}
+
 void cloud_sync_wake_set(uint32_t ident)
 {
    retro_atomic_store_release_int(&cloud_sync_async.poller, (int)ident);
@@ -455,6 +476,11 @@ static void cloud_sync_async_deinit(unsigned timeout_ms)
    ((driver)->flags & CLOUD_SYNC_DRIVER_FLG_BLOCKING)
 #else
 void cloud_sync_wake_set(uint32_t ident) { (void)ident; }
+bool cloud_sync_wait(unsigned ms)
+{
+   retro_sleep(ms);
+   return true;
+}
 #endif
 
 void cloud_sync_capture(void)

@@ -28,6 +28,7 @@ int smb2_get_nterror(struct smb2_context *smb2);
 #define SMB2_HAVE_WAS_CUT
 #endif
 int smb2_was_cut(struct smb2_context *smb2);
+int smb2_was_told(struct smb2_context *smb2);
 #ifndef SMB_TEST_PLAIN
 #define SMB2_HAVE_PREVIOUS
 #endif

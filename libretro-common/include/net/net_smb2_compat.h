@@ -259,6 +259,13 @@ static INLINE int smb2_write_wait(struct smb2_context *ctx) { return rsmb_write_
 /* Not of libsmb2: rsmb_was_cut() */
 #define SMB2_HAVE_WAS_CUT
 static INLINE int smb2_was_cut(struct smb2_context *ctx) { return rsmb_was_cut(SMB2_CTX(ctx)); }
+/* Whether connecting failed by a word of the server's, and not for want of
+ * one: any status but that there is more to come (0xC0000016) */
+static INLINE int smb2_was_told(struct smb2_context *ctx)
+{
+   uint32_t status = rsmb_get_status(SMB2_CTX(ctx));
+   return status && status != 0xC0000016;
+}
 /* Not of libsmb2: rsmb_set_previous() */
 #define SMB2_HAVE_PREVIOUS
 static INLINE uint64_t smb2_get_session(struct smb2_context *ctx) { return rsmb_get_session(SMB2_CTX(ctx)); }
