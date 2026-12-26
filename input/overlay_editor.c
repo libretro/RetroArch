@@ -3023,6 +3023,65 @@ bool overlay_editor_adjust(unsigned index, enum overlay_editor_property prop, in
    return overlay_editor_adjust_step(index, prop, delta, &at_limit);
 }
 
+bool overlay_editor_adjust_effect(unsigned index, const bool *marked, unsigned count,
+      enum overlay_editor_property prop, int delta, bool *at_limit)
+{
+   const char *suffix, *value;
+   char key[64], number[8];
+   unsigned i;
+   *at_limit = false;
+   if (!editor_doc || editor_saving ||
+         (prop != OVERLAY_EDIT_EFFECT_SPEED && prop != OVERLAY_EDIT_PULSE) ||
+         !overlay_editor_can_adjust(index, prop))
+      return false;
+   if (marked)
+   {
+      if (count != overlay_editor_count() || index >= count || !marked[index])
+         return false;
+      for (i = 0; i < count; i++)
+         if (marked[i] && !overlay_editor_can_adjust(i, prop))
+            return false;
+   }
+
+   /* Step from the active button and write one common value, even
+    * when the original selection contains different presets. */
+   if (prop == OVERLAY_EDIT_EFFECT_SPEED)
+   {
+      unsigned speed;
+      suffix = "_effect_speed";
+      speed = overlay_v2_effect_speed(editor_desc(index, suffix));
+      if (delta < 0 ? speed == 25 : speed == 200)
+      {
+         *at_limit = true;
+         return false;
+      }
+      speed = (delta < 0 ? (speed - 1) / 25 : speed / 25 + 1) * 25;
+      snprintf(number, sizeof(number), "%u", speed);
+      value = speed == 100 ? NULL : number;
+   }
+   else
+   {
+      const char *mode;
+      suffix = "_anim_trigger";
+      mode = editor_desc(index, suffix);
+      if (!strcmp(mode, "pulse"))
+         value = delta < 0 ? "off" : "rainbow";
+      else if (!strcmp(mode, "rainbow"))
+         value = delta < 0 ? "pulse" : "off";
+      else
+         value = delta < 0 ? "rainbow" : "pulse";
+   }
+   editor_start_change();
+   for (i = marked ? 0 : index; i < (marked ? count : index + 1); i++)
+      if (!marked || marked[i])
+      {
+         editor_key(key, sizeof(key), i, suffix);
+         if (!editor_set(key, value))
+            return false;
+      }
+   return true;
+}
+
 bool overlay_editor_adjust_step(unsigned index, enum overlay_editor_property prop,
       int delta, bool *at_limit)
 {
@@ -3101,36 +3160,8 @@ bool overlay_editor_adjust_step(unsigned index, enum overlay_editor_property pro
          return editor_set(key, number);
       }
       case OVERLAY_EDIT_EFFECT_SPEED:
-      {
-         unsigned speed;
-         char number[8];
-         if (!overlay_editor_can_adjust(index, prop))
-            return false;
-         editor_key(key, sizeof(key), index, "_effect_speed");
-         speed = overlay_v2_effect_speed(editor_field(key));
-         if (delta < 0 ? speed == 25 : speed == 200)
-         {
-            *at_limit = true;
-            return false;
-         }
-         speed = (delta < 0 ? (speed - 1) / 25 : speed / 25 + 1) * 25;
-         snprintf(number, sizeof(number), "%u", speed);
-         editor_start_change();
-         return editor_set(key, speed == 100 ? NULL : number);
-      }
       case OVERLAY_EDIT_PULSE:
-         if (!overlay_editor_can_adjust(index, prop))
-            return false;
-         editor_key(key, sizeof(key), index, "_anim_trigger");
-         editor_start_change();
-         {
-            const char *mode = editor_field(key);
-            if (!strcmp(mode, "pulse"))
-               return editor_set(key, delta < 0 ? "off" : "rainbow");
-            if (!strcmp(mode, "rainbow"))
-               return editor_set(key, delta < 0 ? "pulse" : "off");
-            return editor_set(key, delta < 0 ? "rainbow" : "pulse");
-         }
+         return overlay_editor_adjust_effect(index, NULL, 0, prop, delta, at_limit);
       case OVERLAY_EDIT_SHAPE:
       case OVERLAY_EDIT_LED_COLOR:
       case OVERLAY_EDIT_LED_OPACITY:

@@ -128,6 +128,22 @@ static void overlay_canvas_style_values(struct canvas_context *ctx, unsigned ind
       }
       value = overlay_editor_value(index,
             overlay_canvas_style_prop(ctx->tools[i]), buf, sizeof(buf));
+      if (ctx->multi)
+      {
+         struct canvas_bank *bank = overlay_canvas.bank;
+         unsigned j;
+         for (j = 0; j < bank->count; j++)
+         {
+            char other[48];
+            if (bank->marked[j] && j != index &&
+                  strcmp(value, overlay_editor_value(j, overlay_canvas_style_prop(ctx->tools[i]),
+                        other, sizeof(other))))
+            {
+               value = "--";
+               break;
+            }
+         }
+      }
       snprintf(overlay_canvas.page_names[i], sizeof(overlay_canvas.page_names[i]),
             (ctx->tools[i] == MSG_OVERLAY_EDIT_SHAPE || ctx->tools[i] == MSG_OVERLAY_EDIT_FILL ||
              ctx->tools[i] == MSG_OVERLAY_EDIT_STROKE) ? "%s  %s  ..." : "-  %s  %s  +",
@@ -161,6 +177,21 @@ static void overlay_canvas_binding_text(char *out, size_t size,
    out[used] = 0;
 }
 
+static void overlay_canvas_refresh_motion(struct overlay_v2_motion *m,
+      unsigned index, enum msg_hash_enums choice)
+{
+   unsigned old_ms = m->duration_ms, old_phase = m->phase_us;
+   unsigned trigger;
+   memset(m, 0, sizeof(*m));
+   overlay_editor_animation(index, &trigger, &m->duration_ms, &m->scale, &m->opacity);
+   if (choice == MSG_OVERLAY_EDIT_EFFECT_SPEED && old_ms && m->duration_ms)
+      m->phase_us = (unsigned)((uint64_t)old_phase * m->duration_ms / old_ms);
+   m->loop = trigger >= 2;
+   m->rainbow = trigger == 3;
+   if (!trigger)
+      m->duration_ms = 0;
+}
+
 static void overlay_canvas_tool_action(struct menu_state *menu_st,
       enum msg_hash_enums choice, enum menu_action action)
 {
@@ -176,6 +207,7 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
    {
       bool multi = bank->marked_count > 1;
       bool locked = overlay_editor_locked(index);
+      bool effects = true;
       bool grouped = overlay_editor_grouped(index);
       unsigned j;
       if (multi)
@@ -183,11 +215,16 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
             if (bank->marked[j])
             {
                locked |= overlay_editor_locked(j);
+               effects &= overlay_editor_can_adjust(j, OVERLAY_EDIT_PULSE);
                grouped |= overlay_editor_grouped(j);
             }
       ctx->bindings = false;
       if (multi)
+      {
          rows[n++] = MSG_OVERLAY_EDIT_ALIGN;
+         if (effects)
+            rows[n++] = MSG_OVERLAY_EDIT_STYLE;
+      }
       else
       {
          if (overlay_editor_can_bind(index))
@@ -310,7 +347,13 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
    else if (choice == MSG_OVERLAY_EDIT_STYLE)
    {
       ctx->style = true;
-      n = overlay_canvas_shape_rows(rows, index, true);
+      if (bank->marked_count > 1)
+      {
+         rows[n++] = MSG_OVERLAY_EDIT_PULSE;
+         rows[n++] = MSG_OVERLAY_EDIT_EFFECT_SPEED;
+      }
+      else
+         n = overlay_canvas_shape_rows(rows, index, true);
    }
    else if ((choice == MSG_OVERLAY_EDIT_BINDING && !ctx->bindings) ||
          choice == MSG_OVERLAY_EDIT_MORE_BINDS)
@@ -377,7 +420,10 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
          choice == MSG_OVERLAY_EDIT_DETENT || choice == MSG_OVERLAY_EDIT_DIGITAL_THRESHOLD)
    {
       bool at_limit;
-      changed = overlay_editor_adjust_step(index, overlay_canvas_style_prop(choice), delta, &at_limit);
+      bool multi = bank->marked_count > 1;
+      changed = multi ? overlay_editor_adjust_effect(index, bank->marked, bank->count,
+            overlay_canvas_style_prop(choice), delta, &at_limit)
+            : overlay_editor_adjust_step(index, overlay_canvas_style_prop(choice), delta, &at_limit);
       if (at_limit)
       {
          ctx->open = true;
@@ -387,18 +433,13 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
       }
       if (changed)
       {
-         /* A change of feel never invalidates the artwork. */
-         struct overlay_v2_motion *m = &bank->sprites[index].motion;
-         unsigned old_ms = m->duration_ms, old_phase = m->phase_us;
-         unsigned trigger;
-         memset(m, 0, sizeof(*m));
-         overlay_editor_animation(index, &trigger, &m->duration_ms, &m->scale, &m->opacity);
-         if (choice == MSG_OVERLAY_EDIT_EFFECT_SPEED && old_ms && m->duration_ms)
-            m->phase_us = (unsigned)((uint64_t)old_phase * m->duration_ms / old_ms);
-         m->loop = trigger >= 2;
-         m->rainbow = trigger == 3;
-         if (!trigger)
-            m->duration_ms = 0;
+         unsigned j;
+         for (j = multi ? 0 : index; j < (multi ? bank->count : index + 1); j++)
+         {
+            if (multi && !bank->marked[j])
+               continue;
+            overlay_canvas_refresh_motion(&bank->sprites[j].motion, j, choice);
+         }
          ctx->open = true;
          overlay_canvas_style_values(ctx, index);
       }

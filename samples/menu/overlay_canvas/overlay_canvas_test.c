@@ -279,6 +279,16 @@ bool overlay_editor_adjust(unsigned i, enum overlay_editor_property prop, int de
    return true;
 }
 
+static unsigned effect_edits;
+bool overlay_editor_adjust_effect(unsigned index, const bool *marked, unsigned count,
+      enum overlay_editor_property prop, int delta, bool *at_limit)
+{
+   assert(count == 3 && marked[index] && marked[0] && marked[1] && !marked[2]);
+   effect_edits++;
+   *at_limit = false;
+   return overlay_editor_adjust(index, prop, delta);
+}
+
 static bool radius_limit;
 bool overlay_editor_adjust_step(unsigned index, enum overlay_editor_property prop,
       int delta, bool *at_limit)
@@ -1453,6 +1463,16 @@ static void check_marquee_move(bool reverse)
    assert(overlay_canvas.bank->marked_count == 2);
    assert(overlay_canvas.bank->marked[0] && overlay_canvas.bank->marked[1]);
    assert(!overlay_canvas.bank->marked[2]);
+
+   effect_edits = 0;
+   point(&menu, dims, 120, 216, false, MENU_ACTION_SEARCH);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_ARRANGE);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_STYLE);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_PULSE);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_EFFECT_SPEED);
+   assert(effect_edits == 2 && overlay_canvas.context.open);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+   assert(overlay_canvas.bank->marked_count == 2);
 
    /* Grab the first of the enclosed controls and move over two frames. */
    assert(begins == ends);

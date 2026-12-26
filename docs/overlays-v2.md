@@ -50,6 +50,8 @@ With normalized coordinates, the descriptor fields are action, center X, center 
 
 ### Appearance
 
+Select several buttons and open **Arrange Selection → Appearance** to set Color Effect or Effect Speed together. A double dash means the values differ. Each adjustment steps from the active button and applies that value to the selection. Undo restores the previous values together. This option requires every selected control to support color effects.
+
 Choose **Edit Button → Appearance** and open **Fill Color** or **Stroke Color** with OK or a tap. Select a swatch or use Back to cancel. The checkerboard means transparent. Choose **Custom...** to edit red, green, blue and alpha. Tap **RGB / HSV** or move up from the first slider and press OK to switch between RGB and hue, saturation and value. Hue wraps at 360 degrees. Saturation and value use percentages. Alpha stays on the 0–255 scale in both modes. Drag the sliders or use Up and Down to select a channel and Left and Right to adjust it. The preview shows the color on dark and light backgrounds. Choose **Apply** to commit one edit or **Cancel** to return to the swatches. Left and Right on the color row still cycle through presets.
 
 **Edge Gradient** blends the stroke inward toward the fill without changing transparency. Append `/gradient` after the width or corner radius in a styled reference. **Color Effect** is available when press depth and other animations are inactive. **Pulse** fades the whole button to 45% of its opacity and back. **Rainbow** cycles a tint over the existing colors every six seconds. Use a white or light gray stroke for vivid colors. Gameplay tinting is supported on OpenGL 2/3, Vulkan, Direct3D 10/11/12 and Metal. Other drivers retain the original colors.
