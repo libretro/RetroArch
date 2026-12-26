@@ -74,7 +74,8 @@ LIBCO_OBJ = libretro-common/libco/ps3.o
 
 # Keep the Griffin object under the 64 KiB PowerPC TOC limit.
 CFLAGS += -DGRIFFIN_SPLIT_MENU
-MENU_OBJ := menu/menu_setting.o menu/drivers/rgui.o \
+MENU_OBJ := menu/menu_setting.o menu/menu_driver.o \
+      menu/menu_displaylist.o menu/drivers/rgui.o \
       menu/drivers/xmb.o menu/drivers/ozone.o
 
 # memmap.o is not listed here: griffin.c includes memmap.c, so
