@@ -83,6 +83,7 @@
  * refused at the parameter-set or slice level rather than decoded
  * wrongly. */
 #include <formats/rh264.h>
+#include <formats/start_code.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11742,16 +11743,10 @@ static int rh264_video_decode_internal(rh264_video *v, const uint8_t *data, size
    else
    {
       /* Annex-B: scan for 00 00 01 start codes */
-      while (p + 3 <= len)
+      while ((p = start_code_find(data, p, len)) < len)
       {
-         size_t s, e;
-         if (!(data[p] == 0 && data[p+1] == 0 && data[p+2] == 1))
-         { p++; continue; }
-         s = p + 3;
-         e = s;
-         while (e + 3 <= len
-                && !(data[e] == 0 && data[e+1] == 0 && data[e+2] == 1)) e++;
-         if (e + 3 > len) e = len;
+         size_t s = p + 3;
+         size_t e = start_code_find(data, s, len);
          if (s < e)
          {
             int r = rh264_video_handle_slice_nal(v, data + s, e - s, &got_pic);

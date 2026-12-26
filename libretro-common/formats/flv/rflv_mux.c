@@ -29,6 +29,7 @@
 
 #include <formats/rflv_mux.h>
 #include <formats/rav1_sequence.h>
+#include <formats/start_code.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -523,30 +524,17 @@ bool rflv_mux_set_color(rflv_mux_t *m, const video_color_metadata_t *c,
 static bool flv_annexb(const uint8_t *data, size_t size, size_t *offset,
       const uint8_t **nal, size_t *length)
 {
-   size_t start = *offset, at, zeros = 0, end;
+   size_t start = *offset, at, end;
    while (start < size && !data[start])
       start++;
    if (start - *offset < 2 || start == size || data[start] != 1)
       return false;
    start++;
-   end = size;
-   for (at = start; at < size; at++)
-   {
-      if (!data[at])
-         zeros++;
-      else
-      {
-         if (data[at] == 1 && zeros >= 2)
-         {
-            end = at - zeros;
-            break;
-         }
-         zeros = 0;
-      }
-   }
+   at = end = start_code_find(data, start, size);
+   /* The zeros before a code belong to it, and those at the end to none */
+   while (end > start && !data[end-1])
+      end--;
    *offset = at < size ? end : size;
-   if (at == size)
-      end -= zeros;
    if (end <= start)
       return false;
    *nal = data + start;

@@ -231,6 +231,9 @@ jobs:
             # MP4 writing, read back with rmp4; a step below has FFmpeg
             # decode the files.
             rmp4_mux_test
+            # The start code search the video formats share, against its
+            # definition on every short string.
+            start_code_test
             # MPEG-2 video through rmpeg1_video, on its own fixtures; the
             # step below runs it again over FFmpeg's and the conformance
             # streams.

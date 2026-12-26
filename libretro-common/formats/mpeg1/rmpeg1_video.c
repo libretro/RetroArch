@@ -54,6 +54,7 @@
 #include <retro_inline.h>
 
 #include <formats/rmpeg1_video.h>
+#include <formats/start_code.h>
 
 #include "rmpeg1_tables.h"
 
@@ -470,17 +471,17 @@ static int next_start_code(rmpeg1_video_t *v)
 {
    byte_align(v);
 
-   while (v->rd + 4 <= v->wr)
+   if (v->rd + 4 <= v->wr)
    {
-      if (     v->buf[v->rd    ] == 0x00
-            && v->buf[v->rd + 1] == 0x00
-            && v->buf[v->rd + 2] == 0x01)
+      /* Whole with the byte that says which */
+      size_t end = v->wr - 1;
+      size_t at  = start_code_find(v->buf, v->rd, end);
+      if (at < end)
       {
-         int code = v->buf[v->rd + 3];
-         v->rd   += 4;
-         return code;
+         v->rd   = at + 4;
+         return v->buf[at + 3];
       }
-      v->rd++;
+      v->rd      = v->wr - 3;
    }
    return -1;
 }
@@ -488,12 +489,11 @@ static int next_start_code(rmpeg1_video_t *v)
 /* Offset of the next start code at or after `from`, or (size_t)-1. */
 static size_t scan_start_code(const rmpeg1_video_t *v, size_t from)
 {
-   while (from + 4 <= v->wr)
+   if (from + 4 <= v->wr)
    {
-      if (     v->buf[from] == 0x00 && v->buf[from + 1] == 0x00
-            && v->buf[from + 2] == 0x01)
-         return from;
-      from++;
+      size_t at = start_code_find(v->buf, from, v->wr - 1);
+      if (at < v->wr - 1)
+         return at;
    }
    return (size_t)-1;
 }
@@ -3380,12 +3380,9 @@ int rmpeg1_video_decode(rmpeg1_video_t *v, rmpeg1_video_frame_t *out)
  * or after @from, or @len when none does */
 static size_t past_start_code(const uint8_t *data, size_t from, size_t len)
 {
-   while (from + 4 <= len)
-   {
-      if (!data[from] && !data[from + 1] && data[from + 2] == 1)
-         return from + 4;
-      from++;
-   }
+   if (from + 4 <= len && (from = start_code_find(data, from, len - 1))
+         < len - 1)
+      return from + 4;
    return len;
 }
 
