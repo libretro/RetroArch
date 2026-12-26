@@ -17,7 +17,7 @@ enum overlay_editor_property
    OVERLAY_EDIT_GLOSS, OVERLAY_EDIT_ILLUMINATION
 };
 #define OVERLAY_EDITOR_SHAPES "circle", "square", "rounded-rect", "paddle-left", \
-   "paddle-right", "diamond", "hexagon", "octagon", "capsule"
+   "paddle-right", "diamond", "hexagon", "octagon", "capsule", "knob", "fader-h", "fader-v"
 #define OVERLAY_EDITOR_PALETTE 0x282828ffu, 0xc0c0c0ffu, 0xffffffffu, 0x000000ffu, \
    0x00000000u, 0xe75d65ffu, 0x559de0ffu, 0x72bc84ffu, 0xe8c05affu
 struct overlay_v2_style;

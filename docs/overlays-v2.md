@@ -72,7 +72,7 @@ Flat needs no suffix. Insert `/sN` after the width or corner radius and before a
 
 **Color Effect** is available when press depth and other animations are inactive. **Pulse** fades the whole button to 45% of its opacity and back. **Rainbow** cycles a tint over the existing colors every six seconds. Use a white or light gray stroke for vivid colors. Gameplay tinting is supported on OpenGL 2/3, Vulkan, Direct3D 10/11/12 and Metal. Other drivers retain the original colors.
 
-Generic shapes include `capsule`, `circle`, `ring`, `square`, `rounded-rect`, `paddle-left`, `paddle-right`, `diamond`, `hexagon`, `octagon` and `thumb`. The built-in preset also uses named artwork such as `button_a` and `dpad_up`.
+Generic shapes include `capsule`, `circle`, `ring`, `square`, `rounded-rect`, `paddle-left`, `paddle-right`, `diamond`, `hexagon`, `octagon`, `thumb`, `knob`, `fader-h` and `fader-v`. The built-in preset also uses named artwork such as `button_a` and `dpad_up`.
 
 A styled reference takes the form `@shape/kind/fill/stroke/width`. Fill and stroke each use eight hexadecimal digits in red, green, blue, alpha order. For generic shapes the width is an integer percentage of the shorter side. Named artwork retains its authored outlines and symbols. For example, `@shape/rounded-rect/282828ff/c0c0c0ff/4` draws a dark rounded rectangle with a silver border. For rounded rectangles, append an optional corner radius from 0 (square corners) to 100 (fully rounded), e.g. @shape/rounded-rect/282828ff/c0c0c0ff/4/60. Omitting it preserves the original 27% rounding. The canvas exposes Corner Radius in Shape and Appearance.
 
@@ -130,6 +130,45 @@ the threshold. Release to reset. With a gamepad, use Left and Right for
 five-percent steps and Confirm to switch between full and released.
 Movable pedals follow their configured axis during the preview.
 Testing leaves the preset and game inputs unchanged.
+
+### Knobs and faders
+
+The last row of **Shape** offers a knob and horizontal and vertical fader caps.
+The stripe crosses the direction of travel. Shape changes preserve the binding.
+Apply the knob to the Arcade Racing wheel to keep its steering behavior.
+Drivers without rotation support show a short sideways movement.
+
+In this landscape example drag horizontally to turn the knob (left stick X).
+The two spring-return faders control L2 and R2. Each rail is decorative.
+Scaling the cap keeps the touch area as long as the rail.
+
+```ini
+overlay_format_version = 2
+overlays = 1
+overlay0_name = "Landscape"
+overlay0_full_screen = true
+overlay0_normalized = true
+overlay0_descs = 5
+overlay0_desc0 = "nul,0.50,0.75,rect,0.14,0.008"
+overlay0_desc0_overlay = "@shape/rounded-rect"
+overlay0_desc1 = "nul,0.85,0.62,rect,0.005,0.24"
+overlay0_desc1_overlay = "@shape/rounded-rect"
+overlay0_desc2 = "analog_left,0.16,0.70,radial,0.10,0.178"
+overlay0_desc2_overlay = "@shape/knob/23252aff/ffffffff/3/s6"
+overlay0_desc2_axis = "horizontal"
+overlay0_desc2_rotation_range = 135
+overlay0_desc2_movable = true
+overlay0_desc3 = "analog_l2,0.50,0.75,rect,0.14,0.085"
+overlay0_desc3_overlay = "@shape/fader-h/23252aff/ffffffff/3/s5"
+overlay0_desc3_axis = "horizontal"
+overlay0_desc3_visual_scale_x = 0.18
+overlay0_desc3_movable = true
+overlay0_desc4 = "analog_r2,0.85,0.62,rect,0.05,0.24"
+overlay0_desc4_overlay = "@shape/fader-v/23252aff/ffffffff/3/s5"
+overlay0_desc4_axis = "vertical_invert"
+overlay0_desc4_visual_scale_y = 0.18
+overlay0_desc4_movable = true
+```
 
 Depth accepts 0–30 percent. Slide Up to Press and Haptic Tick accept
 20–90 percent. Omit a setting or set it to zero to disable that effect.

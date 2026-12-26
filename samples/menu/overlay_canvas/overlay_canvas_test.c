@@ -1329,7 +1329,7 @@ static void check_tools(unsigned dims, bool touch)
          int sx, sy;
          choose_context_item(dims, MSG_OVERLAY_EDIT_FILL);
          initial = c->color;
-         for (tap = 0; tap < 3 && c->tile < CANVAS_SHAPE_COUNT; tap++)
+         for (tap = 0; tap < 3 && c->tile < ARRAY_SIZE(canvas_palette); tap++)
             point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
          point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
          assert(c->custom && c->channel == 0);

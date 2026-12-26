@@ -145,7 +145,7 @@ static const char *const primitives[] = {
    "paddle-left", "paddle-right", "diamond", "hexagon", "octagon", "capsule",
    "handlebar", "label_THROTTLE",
    "wheel", "label_GAS", "label_BRAKE", "label_GEAR_DOWN", "label_GEAR_UP",
-   "label_HANDBRAKE"
+   "label_HANDBRAKE", "knob", "fader-h", "fader-v"
 };
 
 static bool overlay_art_hex(const char *s, uint32_t *value)
@@ -798,7 +798,8 @@ static void overlay_art_finish(struct texture_image *image,
    bool oct = !strcmp(kind, "octagon");
    float flat = !strcmp(kind, "square") ? 1.0f :
          !strcmp(kind, "rounded-rect") ? 1.0f - style->radius * 0.01f :
-         !strncmp(kind, "label_", 6) || !strcmp(kind, "keycap") ? 0.75f : 0;
+         !strncmp(kind, "label_", 6) || !strcmp(kind, "keycap") ||
+         !strncmp(kind, "fader-", 6) ? 0.75f : 0;
    for (y = 0; y < h; y++)
    {
       float v = (y + 0.5f) * sy - 1.0f;
@@ -1172,14 +1173,34 @@ static bool overlay_art_render(struct texture_image *image, const char *name,
       bool legend = !strncmp(style.kind, "label_", 6);
       int flat = !strcmp(style.kind, "square") ? 240
          : !strcmp(style.kind, "rounded-rect") ? 240 - (int)((style.radius * 240 + 50) / 100)
-         : (legend ||
+         : (legend || !strncmp(style.kind, "fader-", 6) ||
             !strcmp(style.kind, "button_l") || !strcmp(style.kind, "button_r") ? 175 : 0);
       int inner = 240 - (int)((style.width * 512 + 50) / 100);
       /* The outer box paints ink. The inner box toggles ink off and
        * fill on. Transparent primitives have always stored zero RGB. */
       overlay_art_box(image->pixels, width, height, 240 * 16, flat * 16, 0x10000u);
       overlay_art_box(image->pixels, width, height, inner * 16, flat * 16, 0x10001u);
-      if (!strcmp(style.kind, "wheel"))
+      if (!strcmp(style.kind, "knob") || !strncmp(style.kind, "fader-", 6))
+      {
+         /* The stripe is perpendicular to the fader's travel axis. */
+         static const uint16_t recipe[] = {0, 65535};
+         static const uint8_t pointer[] = {
+            4, ART_PT(1920,480), ART_PT(2176,480),
+            ART_PT(2176,1744), ART_PT(1920,1744)
+         };
+         static const uint8_t horizontal[] = {
+            4, ART_PT(1920,576), ART_PT(2176,576),
+            ART_PT(2176,3520), ART_PT(1920,3520)
+         };
+         static const uint8_t vertical[] = {
+            4, ART_PT(576,1920), ART_PT(3520,1920),
+            ART_PT(3520,2176), ART_PT(576,2176)
+         };
+         overlay_art_edges(style.kind[0] == 'k' ? pointer :
+               style.kind[6] == 'h' ? horizontal : vertical,
+               recipe, image->pixels, width, height, 16);
+      }
+      else if (!strcmp(style.kind, "wheel"))
       {
          /* Three spokes inside the rim. */
          static const uint16_t recipe[] = {0, 65535};

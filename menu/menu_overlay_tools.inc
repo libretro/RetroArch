@@ -455,7 +455,7 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
       ctx->open = ctx->gallery = ctx->colors = true;
       ctx->custom = false;
       ctx->color = 0;
-      ctx->tile = CANVAS_SHAPE_COUNT;
+      ctx->tile = ARRAY_SIZE(canvas_palette);
       if (input_overlay_v2_style_parse(overlay_editor_art(index), &style))
       {
          unsigned j;
