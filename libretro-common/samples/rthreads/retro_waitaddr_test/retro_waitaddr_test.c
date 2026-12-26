@@ -274,16 +274,66 @@ static void token_run(void)
          pthread_join(take[c][i], NULL);
 }
 
+/* More threads on one address than its bucket has slots: each sleeps until
+ * it is woken, not for a moment at a time, and a wake finds it */
+#define CROWD 60
+
+static retro_atomic_int_t crowd_gate;
+static retro_atomic_int_t crowd_waits;
+static retro_atomic_int_t crowd_awake;
+
+static void *crowd_sleeper(void *arg)
+{
+   retro_waitaddr_t w[2];
+   w[0].addr = w[1].addr = &crowd_gate;
+   w[0].old  = w[1].old  = 0;
+   (void)arg;
+   retro_atomic_fetch_add_int(&crowd_waits, 1);
+   retro_waitaddr_wait(w, 2, -1);
+   retro_atomic_fetch_add_int(&crowd_awake, 1);
+   return NULL;
+}
+
+static void crowd(void)
+{
+   pthread_t t[CROWD];
+   int i;
+
+   retro_atomic_int_init(&crowd_gate, 0);
+   retro_atomic_int_init(&crowd_waits, 0);
+   retro_atomic_int_init(&crowd_awake, 0);
+
+   for (i = 0; i < CROWD; i++)
+      pthread_create(&t[i], NULL, crowd_sleeper, NULL);
+   CHECK(settles_at(&crowd_waits, CROWD));
+   nap_ms(100);
+   CHECK(retro_atomic_load_acquire_int(&crowd_awake) == 0);
+
+   for (i = 1; i <= CROWD / 2; i++)
+   {
+      retro_waitaddr_notify_one(&crowd_gate);
+      CHECK(settles_at(&crowd_awake, i));
+   }
+
+   retro_atomic_store_release_int(&crowd_gate, 1);
+   retro_waitaddr_notify_all(&crowd_gate);
+   CHECK(settles_at(&crowd_awake, CROWD));
+   for (i = 0; i < CROWD; i++)
+      pthread_join(t[i], NULL);
+}
+
 int main(void)
 {
    alarm(60);
    alone();
    wakes();
+   crowd();
    token_run();
    retro_waitaddr_free_all();
 
    /* And again after everything was let go of */
    wakes();
+   crowd();
    retro_waitaddr_free_all();
 
    printf("retro_waitaddr_test: %s\n", failures ? "FAIL" : "ok");
