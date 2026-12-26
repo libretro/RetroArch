@@ -66,6 +66,8 @@ struct xshm_image
    /* Sent, and the server not yet done reading it */
    bool pending;
    bool clean;
+   /* The frame or its views, and nothing over them */
+   bool bare;
 };
 
 typedef struct xshm
@@ -123,6 +125,13 @@ typedef struct xshm
    /* The frame the image shown holds, the menu over it or nothing, for
     * its redraws */
    video_frame_held_t frame_held;
+   /* For a core that sends dupes: the last frame as it was before the
+    * menu or text went over it, and how it was laid out */
+   uint32_t *under;
+   unsigned under_dims;
+   bool dupes;
+   bool last_views;
+   bool last_per_eye;
    bool held_menu;
 } xshm_t;
 
@@ -158,6 +167,7 @@ static void xshm_images_free(xshm_t *xshm)
       im->image   = NULL;
       im->pending = false;
       im->clean   = false;
+      im->bare    = false;
    }
    xshm->fbptr               = NULL;
    xshm->frame_held.held_src = NULL;
@@ -717,6 +727,49 @@ static bool xshm_frame_again(xshm_t *xshm, const void *frame,
    return true;
 }
 
+/* The last frame's image into @im, for a dupe to have the menu and text
+ * over it. False when only what went over it is left. */
+static bool xshm_frame_under(xshm_t *xshm, struct xshm_image *im)
+{
+   const struct xshm_image *shown = &xshm->images[xshm->shown];
+   const void *src                = NULL;
+   if (shown->bare)
+      src = shown->image->data;
+   else if (xshm->under
+         && xshm->under_dims == VIDEO_SCALE_PACK(xshm->width, xshm->height))
+      src = xshm->under;
+   if (!src)
+      return false;
+   if (src != im->image->data)
+      memcpy(im->image->data, src,
+            (size_t)xshm->height * XSHM_STRIDE(xshm));
+   im->bare  = true;
+   im->clean = false;
+   return true;
+}
+
+/* Before anything goes over the frame in @im */
+static void xshm_frame_covered(xshm_t *xshm, struct xshm_image *im)
+{
+   unsigned dims = VIDEO_SCALE_PACK(xshm->width, xshm->height);
+   if (!im->bare)
+      return;
+   im->bare = false;
+   if (!xshm->dupes)
+      return;
+   if (xshm->under_dims != dims)
+   {
+      free(xshm->under);
+      xshm->under_dims = 0;
+      if (!(xshm->under = (uint32_t*)malloc(
+                  (size_t)xshm->height * XSHM_STRIDE(xshm))))
+         return;
+      xshm->under_dims = dims;
+   }
+   memcpy(xshm->under, im->image->data,
+         (size_t)xshm->height * XSHM_STRIDE(xshm));
+}
+
 static bool xshm_frame(void *data, const void *frame,
       unsigned dims, uint64_t frame_count,
       unsigned pitch, const char *msg, video_frame_info_t *video_info)
@@ -754,6 +807,23 @@ static bool xshm_frame(void *data, const void *frame,
    {
       video_info->frame_not_consumed = true;
       return true;
+   }
+   if (!frame)
+   {
+      struct xshm_image *shown = &xshm->images[xshm->shown];
+      bool over                = xshm->menu.enable
+         || video_info->statistics_show || (msg && *msg);
+      xshm->dupes              = true;
+      /* The last frame stays up. So does what is over it, once, where
+       * the frame was not kept for this; the menu is drawn regardless. */
+      if (     (!over && shown->bare)
+            || (  !xshm_frame_under(xshm, im) && !xshm->menu.enable))
+      {
+         if (!shown->pending)
+            xshm_image_put(xshm, shown);
+         x11_update_title(NULL);
+         return true;
+      }
    }
    xshm->fbptr = (uint32_t*)im->image->data;
 
@@ -793,14 +863,29 @@ static bool xshm_frame(void *data, const void *frame,
          im->clean_pos  = dst.pos;
          im->clean_dims = dst.dims;
       }
+      im->bare           = true;
+      xshm->last_views   = views;
+      xshm->last_per_eye = per_eye;
    }
    else if (!frame)
    {
-      memset(xshm->fbptr, 0, (size_t)xshm->height * XSHM_STRIDE(xshm));
-      im->clean = false;
+      views   = xshm->last_views;
+      per_eye = xshm->last_per_eye;
+      if (!im->bare)
+      {
+         memset(xshm->fbptr, 0,
+               (size_t)xshm->height * XSHM_STRIDE(xshm));
+         im->clean = false;
+      }
    }
    else
+   {
       im->clean = false;
+      im->bare  = false;
+   }
+
+   if (xshm->menu.enable || video_info->statistics_show || (msg && *msg))
+      xshm_frame_covered(xshm, im);
 
 #ifdef HAVE_MENU
    if (xshm->menu.enable)
@@ -909,6 +994,7 @@ static void xshm_free(void *data)
       xshm->font_driver->free(xshm->font);
    video_views_cpu_free(&xshm->cpu);
    free(xshm->canvas);
+   free(xshm->under);
    gfx_cpu_menu_memory_destroy(&xshm->menu_mem);
    free(xshm->menu.frame);
    free(xshm->menu.scaled);
