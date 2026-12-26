@@ -5417,11 +5417,13 @@ bool command_event(enum event_command cmd, void *data)
 #ifdef HAVE_NETWORKING
             unsigned autosave_interval =
                settings->uints.autosave_interval;
-            /* Only enable state manager if netplay is not underway
-               TODO/FIXME: Add a setting for these tweaks */
+            /* Disable SRAM autosave during regular netplay only.
+             * TODO/FIXME: Add a setting for these tweaks */
             if (      (autosave_interval != 0)
-                  && !netplay_driver_ctl(
-                     RARCH_NETPLAY_CTL_IS_ENABLED, NULL))
+                  && (!netplay_driver_ctl(
+                         RARCH_NETPLAY_CTL_IS_ENABLED, NULL)
+                     || netplay_driver_ctl(
+                         RARCH_NETPLAY_CTL_USE_CORE_PACKET_INTERFACE, NULL)))
 #endif
             {
                if (autosave_init(
@@ -6424,14 +6426,16 @@ bool command_event(enum event_command cmd, void *data)
                p_rarch->connect_mitm_id = NULL;
             }
 
-            /* Disable rewind & SRAM autosave if it was enabled
+            /* Disable rewind and, for regular netplay, SRAM autosave.
              * TODO/FIXME: Add a setting for these tweaks */
 #ifdef HAVE_REWIND
             state_manager_event_deinit(&runloop_st->rewind_st,
                   &runloop_st->current_core);
 #endif
 #ifdef HAVE_THREADS
-            autosave_deinit();
+            if (!netplay_driver_ctl(
+                  RARCH_NETPLAY_CTL_USE_CORE_PACKET_INTERFACE, NULL))
+               autosave_deinit();
 #endif
          }
          break;
@@ -6463,14 +6467,16 @@ bool command_event(enum event_command cmd, void *data)
                return false;
             }
 
-            /* Disable rewind if it was enabled
-               TODO/FIXME: Add a setting for these tweaks */
+            /* Disable rewind and, for regular netplay, SRAM autosave.
+             * TODO/FIXME: Add a setting for these tweaks */
 #ifdef HAVE_REWIND
             state_manager_event_deinit(&runloop_st->rewind_st,
                   &runloop_st->current_core);
 #endif
 #ifdef HAVE_THREADS
-            autosave_deinit();
+            if (!netplay_driver_ctl(
+                  RARCH_NETPLAY_CTL_USE_CORE_PACKET_INTERFACE, NULL))
+               autosave_deinit();
 #endif
          }
          break;
@@ -6502,14 +6508,16 @@ bool command_event(enum event_command cmd, void *data)
                return false;
             }
 
-            /* Disable rewind if it was enabled
+            /* Disable rewind and, for regular netplay, SRAM autosave.
              * TODO/FIXME: Add a setting for these tweaks */
 #ifdef HAVE_REWIND
             state_manager_event_deinit(&runloop_st->rewind_st,
                   &runloop_st->current_core);
 #endif
 #ifdef HAVE_THREADS
-            autosave_deinit();
+            if (!netplay_driver_ctl(
+                  RARCH_NETPLAY_CTL_USE_CORE_PACKET_INTERFACE, NULL))
+               autosave_deinit();
 #endif
          }
          break;
