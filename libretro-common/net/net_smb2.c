@@ -2416,7 +2416,7 @@ struct rsmb_file *rsmb_open_read(struct rsmb_ctx *c, const char *path,
    f->size    = smb_get64(r + 48);
    st->size   = f->size;
    st->is_dir = 0;
-   rsmb_filetime(st, smb_get64(r + 32));         /* LastWriteTime */
+   rsmb_filetime(st, smb_get64(r + 24));         /* LastWriteTime */
    f->next = c->files;
    if (c->files)
       c->files->prev = f;
@@ -2892,7 +2892,7 @@ int rsmb_stat(struct rsmb_ctx *c, const char *path, struct rsmb_stat *st)
       return rc;
    st->size   = smb_get64(r + 48);
    st->is_dir = (smb_get32(r + 56) & SMB2_FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0;
-   rsmb_filetime(st, smb_get64(r + 32));                  /* LastWriteTime */
+   rsmb_filetime(st, smb_get64(r + 24));                  /* LastWriteTime */
    return 0;
 }
 
@@ -3197,7 +3197,7 @@ int rsmb_copy(struct rsmb_ctx *c, const char *from, const char *to)
    {
       /* It keeps the date of the first; that it cannot is no matter */
       memset(info, 0, sizeof(info));
-      memcpy(info + 16, src + 32, 8);            /* LastWriteTime */
+      memcpy(info + 16, src + 24, 8);            /* LastWriteTime */
       ch.n = 0;
       rsmb_chain_set_info(c, &ch, dst + 64, 4, info, sizeof(info));
       info[0] = 0;
