@@ -9315,14 +9315,17 @@ static void video_viewport_get_scaled_integer(
                   return;
                }
 
+               /* Both axes get the same scale, so the width limits it too */
                if (scaling == VIDEO_SCALE_INTEGER_SCALING_SMART)
-                  max_scale_h = ((content_height * overscale_h) > height_threshold)
-                     ? overscale_h - 1
-                     : overscale_h;
+                  max_scale_h = MIN((int)(width / content_width),
+                        ((content_height * overscale_h) > height_threshold)
+                        ? overscale_h - 1
+                        : overscale_h);
                else if (scaling == VIDEO_SCALE_INTEGER_SCALING_OVERSCALE)
-                  max_scale_h = overscale_h;
+                  max_scale_h = MIN(overscale_w, overscale_h);
                else
-                  max_scale_h = overscale_h - 1;
+                  max_scale_h = MIN(width / content_width,
+                        height / content_height);
             }
 
             /* Populate the ratios */
