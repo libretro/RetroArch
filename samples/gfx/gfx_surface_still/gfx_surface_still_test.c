@@ -146,6 +146,24 @@ enum video_texture_update video_driver_texture_update(uintptr_t id,
 }
 
 bool video_driver_texture_can_update(void) { return true; }
+static unsigned st_sets;
+static bool st_load_set(const struct texture_image *imgs, unsigned count,
+      enum texture_filter_type filter, uintptr_t *ids)
+{
+   unsigned i;
+   st_sets++;
+   if (st_load_fail || filter != TEXTURE_FILTER_LINEAR || count != 2)
+      return false;
+   for (i = 0; i < count; i++)
+   {
+      st_saw((void*)&imgs[i]);
+      ids[i] = st_next++;
+      st_loads++;
+      st_live++;
+   }
+   return true;
+}
+
 static unsigned st_batches;
 
 uintptr_t video_thread_run_blocking(custom_command_method_t func, void *data)
@@ -1110,19 +1128,29 @@ int main(void)
          imgs[i].pixels = pixels + i;
       }
       stills[1]->inflight = 1;
-      CHECK(!gfx_surface_submit_stills_now(stills, imgs, 2)
+      CHECK(!gfx_surface_submit_stills_now(stills, imgs, 2, NULL)
             && st_batches == before && !stills[0]->handle,
             "busy batch must not start");
       stills[1]->inflight = 0;
       st_load_fail = 1;
-      CHECK(gfx_surface_submit_stills_now(stills, imgs, 2) == 1
+      CHECK(gfx_surface_submit_stills_now(stills, imgs, 2, st_load_set) == 1
+            && st_sets == 1
             && st_batches == before + 1 && !stills[0]->handle && stills[1]->handle
             && imgs[0].pixels == pixels && imgs[1].pixels == pixels + 1,
             "one handoff keeps the successful still and both caller buffers");
-      CHECK(!gfx_surface_submit_stills_now(stills, imgs, 2)
+      CHECK(!gfx_surface_submit_stills_now(stills, imgs, 2, NULL)
             && st_batches == before + 1, "batch cannot replace live handles");
-      gfx_surface_free(stills[0]);
       gfx_surface_free(stills[1]);
+      stills[1] = gfx_surface_new_still(TEXTURE_FILTER_LINEAR);
+      CHECK(gfx_surface_submit_stills_now(stills, imgs, 2, st_load_set) == 2
+            && st_sets == 2 && st_batches == before + 2
+            && stills[0]->handle && stills[1]->handle
+            && stills[0]->handle != stills[1]->handle
+            && stills[0]->dims == VIDEO_SCALE_PACK(1, 1)
+            && stills[1]->texture_filter == TEXTURE_FILTER_LINEAR,
+            "a set yields distinct handles in one handoff");
+      gfx_surface_free(stills[1]);
+      gfx_surface_free(stills[0]);
    }
 
    /* The immediate caller owns the descriptor and pixels on both paths. */

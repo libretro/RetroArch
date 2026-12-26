@@ -7403,6 +7403,15 @@ static bool thread_read_viewport_begin(void *data, video_readback_t *rb,
    return true;
 }
 
+/* The still batch has already dispatched to the video thread. */
+static bool thread_load_menu_masks(void *data, const struct texture_image *images,
+      unsigned count, enum texture_filter_type filter, uintptr_t *ids)
+{
+   thread_video_t *thr = (thread_video_t*)data;
+   return thr && thr->driver_data && thr->poke && thr->poke->load_menu_masks
+      && thr->poke->load_menu_masks(thr->driver_data, images, count, filter, ids);
+}
+
 static const video_poke_interface_t thread_poke = {
    thread_get_flags,
    thread_load_texture,
@@ -7473,7 +7482,8 @@ static const video_poke_interface_t thread_poke = {
    NULL, /* present_immediate: the driver's, read on the video thread */
    thread_hw_context_destroyed,
    NULL, /* get_last_present_frame: read on the video thread */
-   thread_read_viewport_begin
+   thread_read_viewport_begin,
+   thread_load_menu_masks
 };
 
 /* Video thread, for video_thread_get_poke_interface(): installs the

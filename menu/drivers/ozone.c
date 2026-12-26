@@ -13782,7 +13782,7 @@ static void ozone_generate_icons(gfx_surface_t **slots,
    uint16_t owners[OZONE_SHAPE_LAST] = {0};
    unsigned i;
    unsigned size = MAX(OZONE_ICON_SIZE, MENU_POINTER_SIZE);
-   menu_icon_batch_t *batch = menu_icon_batch_begin(size * size, true);
+   menu_icon_batch_t *batch = menu_icon_batch_begin(size * size, true, true);
    for (i = 0; i < count; i++)
    {
       unsigned shape = sidebar ? i : ozone_entry_shape(i);
@@ -13870,7 +13870,8 @@ static void ozone_reset_layout_and_textures(void *data)
 
    {
       unsigned i;
-      menu_icon_batch_t *batch = menu_icon_batch_begin(OZONE_ICON_SIZE * OZONE_ICON_SIZE, true);
+      menu_icon_batch_t *batch = menu_icon_batch_begin(
+            OZONE_ICON_SIZE * OZONE_ICON_SIZE, true, true);
       for (i = 0; i < OZ_HOME_COUNT; i++)
       {
          unsigned shape = ozone_home_style[i].shape;

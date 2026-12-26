@@ -543,6 +543,7 @@ struct menu_icon_batch
    unsigned count;
    unsigned used;
    bool parallel;
+   bool sprite_masks;
    unsigned canvas;
    unsigned capacity;
 };
@@ -694,7 +695,8 @@ bool menu_icon_submit(gfx_surface_t *surface, struct texture_image *image,
    return menu_icon_submit_limit(surface, image, menu_icon_limit(count));
 }
 
-menu_icon_batch_t *menu_icon_batch_begin(unsigned canvas_pixels, bool masks)
+menu_icon_batch_t *menu_icon_batch_begin(unsigned canvas_pixels, bool masks,
+      bool sprite_masks)
 {
 #ifdef HAVE_THREADS
    bool parallel = masks && image_texture_set_has_pool();
@@ -711,6 +713,7 @@ menu_icon_batch_t *menu_icon_batch_begin(unsigned canvas_pixels, bool masks)
             + capacity * sizeof(uint32_t));
       if (batch)
       {
+         batch->sprite_masks = sprite_masks;
          batch->parallel = parallel;
          batch->canvas   = canvas_pixels;
          batch->capacity = capacity;
@@ -722,11 +725,20 @@ menu_icon_batch_t *menu_icon_batch_begin(unsigned canvas_pixels, bool masks)
 #else
    (void)canvas_pixels;
    (void)masks;
+   (void)sprite_masks;
 #endif
    return NULL;
 }
 
 #ifdef HAVE_THREADS
+static bool menu_icon_load_masks(const struct texture_image *images,
+      unsigned count, enum texture_filter_type filter, uintptr_t *ids)
+{
+   video_driver_state_t *video = video_state_get_ptr();
+   return video->poke && video->poke->load_menu_masks
+      && video->poke->load_menu_masks(video->data, images, count, filter, ids);
+}
+
 static void menu_icon_render_mask(unsigned i, void *data)
 {
    menu_icon_batch_t *batch = (menu_icon_batch_t*)data;
@@ -754,7 +766,7 @@ static void menu_icon_batch_flush(menu_icon_batch_t *batch)
          break;
       }
    if (gfx_surface_submit_stills_now(batch->slots, batch->images,
-            batch->count) != batch->count)
+            batch->count, batch->sprite_masks ? menu_icon_load_masks : NULL) != batch->count)
       for (i = 0; i < batch->count; i++)
       {
          struct texture_image *img = &batch->images[i];
@@ -1184,7 +1196,8 @@ static void menu_tile_render_mask(struct texture_image *img, unsigned i, unsigne
    menu_tile_render(img, i, false);
 }
 
-static uint32_t *menu_tile_icons_build(menu_tile_icon_set_t *icons, bool pixel_grid)
+static uint32_t *menu_tile_icons_build(menu_tile_icon_set_t *icons, bool pixel_grid,
+      bool sprite_masks)
 {
    menu_tiles_theme_t *theme = &icons->theme;
    enum texture_filter_type filter = gfx_display_texture_filter();
@@ -1197,7 +1210,7 @@ static uint32_t *menu_tile_icons_build(menu_tile_icon_set_t *icons, bool pixel_g
    *theme = menu_tiles_default_theme;
    if (!scratch)
       return NULL;
-   batch = menu_icon_batch_begin((unsigned)pixel_count, !pixel_grid);
+   batch = menu_icon_batch_begin((unsigned)pixel_count, !pixel_grid, sprite_masks);
    for (i = 0; i < MENU_TILE_ICON_COUNT; i++)
    {
       struct texture_image img = {0};
@@ -1231,12 +1244,12 @@ static uint32_t *menu_tile_icons_build(menu_tile_icon_set_t *icons, bool pixel_g
 
 void menu_tile_icons_init(menu_tile_icon_set_t *icons, bool pixel_grid)
 {
-   free(menu_tile_icons_build(icons, pixel_grid));
+   free(menu_tile_icons_build(icons, pixel_grid, false));
 }
 
 uint32_t *menu_tile_icons_init_reuse(menu_tile_icon_set_t *icons)
 {
-   return menu_tile_icons_build(icons, false);
+   return menu_tile_icons_build(icons, false, true);
 }
 
 void menu_tile_icons_free(menu_tile_icon_set_t *icons)

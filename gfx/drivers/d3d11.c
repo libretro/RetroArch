@@ -931,6 +931,7 @@ typedef struct
    {
       d3d11_shader_t shader;
       d3d11_shader_t shader_font;
+      D3D11PixelShader mask_ps;
       d3d11_shader_t shader_plastic;
       d3d11_shader_t shader_font_plastic;
       d3d11_shader_t shader_font_plastic_a16;
@@ -2213,6 +2214,7 @@ static void *gfx_display_d3d11_effect_install(void *data,
 static void gfx_display_d3d11_draw(gfx_display_ctx_draw_t *draw,
       void *data, unsigned video_dims)
 {
+   bool mask            = false;
    int vertex_count     = 1;
    d3d11_video_t *d3d11 = (d3d11_video_t*)data;
 #ifdef HAVE_DXGI_HDR
@@ -2350,6 +2352,11 @@ static void gfx_display_d3d11_draw(gfx_display_ctx_draw_t *draw,
    {
       d3d11_texture_t *texture = draw->texture
          ? (d3d11_texture_t*)draw->texture : &d3d11->sprites.white;
+      /* The menu composite does any HDR encoding after these draws. */
+      mask = texture->desc.ArraySize > 1 && texture->desc.Format == DXGI_FORMAT_R8_UNORM;
+      if (mask)
+         d3d11->context->lpVtbl->PSSetShader(d3d11->context,
+               d3d11->sprites.mask_ps, NULL, 0);
       d3d11->context->lpVtbl->PSSetShaderResources(
             d3d11->context, 0, 1, &texture->view);
       d3d11->context->lpVtbl->PSSetSamplers(
@@ -2381,7 +2388,7 @@ static void gfx_display_d3d11_draw(gfx_display_ctx_draw_t *draw,
    d3d11->context->lpVtbl->Draw(d3d11->context, vertex_count,
          d3d11->sprites.offset);
    d3d11->sprites.offset += vertex_count;
-   if (draw->pipeline_id == VIDEO_SHADER_XMB_PLASTIC && vertex_count == 1)
+   if (mask || (draw->pipeline_id == VIDEO_SHADER_XMB_PLASTIC && vertex_count == 1))
       d3d11->context->lpVtbl->PSSetShader(d3d11->context, d3d11_sprite_shader(d3d11)->ps, NULL, 0);
 #ifdef HAVE_DXGI_HDR
    if (linear)
@@ -5340,6 +5347,7 @@ static void d3d11_gfx_free(void* data)
 #endif
 
    d3d11_release_shader(&d3d11->sprites.shader);
+   Release(d3d11->sprites.mask_ps);
    d3d11_release_shader(&d3d11->sprites.shader_font);
    d3d11_release_shader(&d3d11->sprites.shader_plastic);
    d3d11_release_shader(&d3d11->sprites.shader_font_plastic);
@@ -14790,6 +14798,139 @@ static bool d3d11_record_read(void *data, uint8_t *buffer, bool bgrx,
    return ret;
 }
 
+/* Only immutable, ordinary menu sprites opt in. Each handle owns a
+ * reference to the shared array and a view of one slice, so the usual
+ * unload path works in any order. Never expose a partially built set. */
+static bool d3d11_load_menu_masks(void *data, const struct texture_image *images,
+      unsigned count, enum texture_filter_type filter, uintptr_t *ids)
+{
+   d3d11_video_t *video = (d3d11_video_t*)data;
+   D3D11_TEXTURE2D_DESC desc = {0};
+   D3D11_SHADER_RESOURCE_VIEW_DESC view = {0};
+   D3D11Texture2D array = NULL;
+   D3D11ShaderResourceView all = NULL;
+   UINT support = 0;
+   UINT required = D3D11_FORMAT_SUPPORT_TEXTURE2D | D3D11_FORMAT_SUPPORT_SHADER_SAMPLE;
+   unsigned i, j, size, pixels;
+   uint8_t *coverage;
+   bool linear = filter == TEXTURE_FILTER_LINEAR || filter == TEXTURE_FILTER_MIPMAP_LINEAR;
+   bool mip = filter == TEXTURE_FILTER_MIPMAP_LINEAR || filter == TEXTURE_FILTER_MIPMAP_NEAREST;
+   bool ok = false;
+
+   if (!video || !video->device || !video->context || count < 2 || count > 8
+         || (!linear && !mip && filter != TEXTURE_FILTER_NEAREST))
+      return false;
+#ifdef HAVE_DXGI_HDR
+   if (video->flags & D3D11_ST_FLAG_HDR_ENABLE)
+      return false;
+#endif
+#ifdef __WINRT__
+   mip = false;
+#endif
+   size = images[0].width;
+   if (!size || size > 256)
+      return false;
+   for (i = 0; i < count; i++)
+      if (images[i].width != size || images[i].height != size
+            || !images[i].pixels || images[i].fp16 || images[i].pix10
+            || images[i].planar || images[i].compressed)
+         return false;
+
+   if (mip)
+      required |= D3D11_FORMAT_SUPPORT_MIP_AUTOGEN | D3D11_FORMAT_SUPPORT_RENDER_TARGET;
+   if (FAILED(video->device->lpVtbl->CheckFormatSupport(video->device,
+               DXGI_FORMAT_R8_UNORM, &support)) || (support & required) != required)
+      return false;
+   if (!video->sprites.mask_ps)
+   {
+      D3DBlob blob = NULL;
+      if (!d3d_builtin_shader_named("mask_array", "PSMain", "ps_4_0", &blob))
+         return false;
+      video->device->lpVtbl->CreatePixelShader(video->device,
+            blob->lpVtbl->GetBufferPointer(blob),
+            blob->lpVtbl->GetBufferSize(blob), NULL, &video->sprites.mask_ps);
+      Release(blob);
+      if (!video->sprites.mask_ps)
+         return false;
+   }
+
+   pixels = size * size;
+   coverage = (uint8_t*)malloc(count * pixels);
+   if (!coverage)
+      return false;
+   memset(ids, 0, count * sizeof(*ids));
+   for (i = 0; i < count; i++)
+   {
+      uint32_t white = 0xffffff;
+      const uint32_t *src = images[i].pixels;
+      uint8_t *dst = coverage + i * pixels;
+      for (j = 0; j < pixels; j++)
+      {
+         white &= src[j];
+         dst[j] = (uint8_t)(src[j] >> 24);
+      }
+      /* Transparent RGB also participates in filtered samples. */
+      if (white != 0xffffff)
+         goto end;
+   }
+
+   desc.Width = desc.Height = size;
+   desc.MipLevels        = 1;
+   desc.ArraySize        = count;
+   desc.Format           = DXGI_FORMAT_R8_UNORM;
+   desc.SampleDesc.Count = 1;
+   desc.BindFlags        = D3D11_BIND_SHADER_RESOURCE;
+   if (mip)
+   {
+      for (j = size; j > 1; j >>= 1)
+         desc.MipLevels++;
+      desc.BindFlags |= D3D11_BIND_RENDER_TARGET;
+      desc.MiscFlags  = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+   }
+   if (FAILED(video->device->lpVtbl->CreateTexture2D(video->device,
+               &desc, NULL, &array)))
+      goto end;
+   if (mip && FAILED(video->device->lpVtbl->CreateShaderResourceView(
+               video->device, (D3D11Resource)array, NULL, &all)))
+      goto end;
+   view.Format                    = desc.Format;
+   view.ViewDimension             = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+   view.Texture2DArray.MipLevels  = desc.MipLevels;
+   view.Texture2DArray.ArraySize  = 1;
+   for (i = 0; i < count; i++)
+   {
+      d3d11_texture_t *texture = (d3d11_texture_t*)calloc(1, sizeof(*texture));
+      if (!texture)
+         goto end;
+      ids[i] = (uintptr_t)texture;
+      texture->desc    = desc;
+      texture->handle  = array;
+      array->lpVtbl->AddRef(array);
+      texture->sampler = video->samplers[linear ? RARCH_FILTER_LINEAR
+            : RARCH_FILTER_NEAREST][RARCH_WRAP_EDGE];
+      view.Texture2DArray.FirstArraySlice = i;
+      if (FAILED(video->device->lpVtbl->CreateShaderResourceView(video->device,
+                  (D3D11Resource)array, &view, &texture->view)))
+         goto end;
+   }
+   for (i = 0; i < count; i++)
+      video->context->lpVtbl->UpdateSubresource(video->context,
+            (D3D11Resource)array, i * desc.MipLevels, NULL,
+            coverage + i * pixels, size, 0);
+   if (all)
+      video->context->lpVtbl->GenerateMips(video->context, all);
+   ok = true;
+
+end:
+   if (!ok)
+      for (i = 0; i < count; i++)
+         d3d11_gfx_unload_texture_internal(video, ids[i]);
+   Release(all);
+   Release(array);
+   free(coverage);
+   return ok;
+}
+
 static const video_poke_interface_t d3d11_poke_interface = {
    d3d11_get_flags,
    d3d11_gfx_load_texture,
@@ -14891,7 +15032,8 @@ static const video_poke_interface_t d3d11_poke_interface = {
    d3d11_present_immediate,
    NULL, /* hw_context_destroyed */
    NULL, /* get_last_present_frame */
-   d3d11_gfx_read_viewport_begin
+   d3d11_gfx_read_viewport_begin,
+   d3d11_load_menu_masks
 };
 
 static void d3d11_gfx_get_poke_interface(void* data,

@@ -103,7 +103,8 @@
     "gfx/drivers/d3d_sm2_shaders/effects/d3d9_simple_snow_sm2.hlsl": "12e8791c97d15fb3e6a4cc8d443a7c0efaca29569eb4e46e7856f65d09a42b55",
     "gfx/drivers/d3d_sm2_shaders/effects/d3d9_snow_sm2.hlsl": "4fe00646d001545b9e87976ca0613328c1f8b0f5d54e65e631d5255d9223f567",
     "gfx/drivers/d3d_sm2_shaders/effects/d3d9_snowflake_sm2.hlsl": "0f6a533346d098d6623e0d019d51850cd6b9803727e77cd1a12580bb23a34c31",
-    "gfx/drivers/d3d_sm3_shaders/d3d9_stock_sm3.hlsl.h": "bf85431c22a911228bd216de94919e9ba1b50d997281b973ad31b671428f7fbf"
+    "gfx/drivers/d3d_sm3_shaders/d3d9_stock_sm3.hlsl.h": "bf85431c22a911228bd216de94919e9ba1b50d997281b973ad31b671428f7fbf",
+    "gfx/drivers/d3d_sm4_shaders/mask_array_sm4.hlsl": "12aa5c4ba0fd26c634fd1c38a41fc5bb4eccf48b61dca4e3959dc4e611830a24"
   },
   "shaders": [
     {

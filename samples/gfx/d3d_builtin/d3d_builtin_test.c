@@ -234,6 +234,8 @@ int main(void)
    assert(!d3d_builtin_shader_named("planar", "PSMain", "ps_4_0", &blob));
    assert(d3d_builtin_shader_named("opaque", "VSMain", "vs_4_0", &blob));
    blob->lpVtbl->Release(blob);
+   assert(d3d_builtin_shader_named("mask_array", "PSMain", "ps_4_0", &blob));
+   blob->lpVtbl->Release(blob);
    assert(d3d_builtin_shader_named("planar11", "main", "cs_5_0", &blob));
    blob->lpVtbl->Release(blob);
    assert(d3d_builtin_shader_named("planar12", "main", "cs_6_0", &blob));

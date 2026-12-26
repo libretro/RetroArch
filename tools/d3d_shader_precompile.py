@@ -63,13 +63,13 @@ def main():
         directory = DRIVERS / ('d3d_sm%d_shaders' % model)
         if a.xbox360_only and model != 3: continue
         records = [r for r in json.loads((directory/'manifest.json').read_text())['shaders'] if not r.get('xbox360')] if a.xbox360_only else []
-        programs = [] if a.xbox360_only else LEGACY + [n for n in D3D9 if model in D3D9_MODELS.get(n, (2, 3))] if model < 4 else MODERN + (['planar', 'mipmapgen_pixel'] if model==4 else [])
+        programs = [] if a.xbox360_only else LEGACY + [n for n in D3D9 if model in D3D9_MODELS.get(n, (2, 3))] if model < 4 else MODERN + (['planar', 'mipmapgen_pixel', 'mask_array'] if model==4 else [])
         with tempfile.TemporaryDirectory(prefix='d3d-native-shaders-') as temporary:
             temp = Path(temporary)
             for name in programs:
                 d3d9 = name in D3D9
                 d3d9_raw = directory / 'effects' / ('%s_sm%d.hlsl' % (name, model))
-                raw = (model < 4 and not d3d9) or name in ('planar', 'mipmapgen_pixel')
+                raw = (model < 4 and not d3d9) or name in ('planar', 'mipmapgen_pixel', 'mask_array')
                 if model==4 and name in ('mipmapgen','planar11','planar11_array','planar12','nv12'): continue
                 if d3d9 and d3d9_raw.is_file():
                     raw = True
@@ -87,6 +87,7 @@ def main():
                     data = source.read_bytes().replace(b'\r\n',b'\n')
                     entries = ['VSMain','PSMain']
                     if name=='sprite':entries+=['PSMainA8']
+                    if name=='mask_array':entries=['PSMain']
                 else:
                     data = sources[name]
                     source = temp / (name+'.hlsl')

@@ -370,9 +370,13 @@ bool gfx_surface_submit_image_now(gfx_surface_t *s, struct texture_image *img);
  * Fitting it to the driver may change its pixel format in place. */
 bool gfx_surface_submit_image_now_borrowed(gfx_surface_t *s, struct texture_image *img);
 #ifdef HAVE_THREADS
+/* Optional batch loader on the video thread. Declining a batch leaves
+ * each still on the ordinary load path. */
+typedef bool (*gfx_surface_load_set_t)(const struct texture_image *images,
+      unsigned count, enum texture_filter_type filter, uintptr_t *ids);
 /* Fresh, distinct stills only. Pixels remain caller-owned through return. */
 unsigned gfx_surface_submit_stills_now(gfx_surface_t *const *slots,
-      struct texture_image *imgs, unsigned count);
+      struct texture_image *imgs, unsigned count, gfx_surface_load_set_t load_set);
 #endif
 
 /* gfx_surface_submit_image for an image the caller keeps: the pixels

@@ -1766,12 +1766,33 @@ typedef struct
    struct texture_image *imgs;
    unsigned count;
    unsigned done;
+   gfx_surface_load_set_t load_set;
 } gfx_surface_upload_batch_t;
 
 static uintptr_t gfx_surface_upload_batch(void *data)
 {
    gfx_surface_upload_batch_t *batch = (gfx_surface_upload_batch_t*)data;
    unsigned i, done = 0;
+   if (batch->load_set && batch->count > 1 && batch->count <= 8)
+   {
+      uintptr_t ids[8];
+      enum texture_filter_type filter = batch->slots[0]->filter;
+      for (i = 1; i < batch->count; i++)
+         if (batch->slots[i]->filter != filter)
+            break;
+      if (i == batch->count && batch->load_set(batch->imgs, i, filter, ids))
+      {
+         for (i = 0; i < batch->count; i++)
+         {
+            gfx_surface_t *s = batch->slots[i];
+            s->handle         = ids[i];
+            s->texture_filter = filter;
+            s->dims           = VIDEO_SCALE_PACK(batch->imgs[i].width, batch->imgs[i].height);
+            s->fmt            = GFX_SURFACE_FMT_NONE;
+         }
+         return batch->count;
+      }
+   }
    for (i = 0; i < batch->count; i++)
       if (gfx_surface_submit_image_now_borrowed(batch->slots[i], &batch->imgs[i]))
          done++;
@@ -1786,7 +1807,7 @@ static void gfx_surface_upload_on_caller(void *data)
 }
 
 unsigned gfx_surface_submit_stills_now(gfx_surface_t *const *slots,
-      struct texture_image *imgs, unsigned count)
+      struct texture_image *imgs, unsigned count, gfx_surface_load_set_t load_set)
 {
    gfx_surface_upload_batch_t batch;
    unsigned i;
@@ -1795,6 +1816,7 @@ unsigned gfx_surface_submit_stills_now(gfx_surface_t *const *slots,
    for (i = 0; i < count; i++)
       if (!slots[i] || slots[i]->handle || slots[i]->inflight || slots[i]->num_slots)
          return 0;
+   batch.load_set = load_set;
    batch.slots = slots;
    batch.imgs  = imgs;
    batch.count = count;
@@ -1839,6 +1861,7 @@ static unsigned gfx_surface_submit_files_internal(gfx_surface_t *const *slots,
          if (i == count)
          {
             gfx_surface_upload_batch_t batch;
+            batch.load_set = NULL;
             batch.slots = slots + first;
             batch.imgs  = imgs;
             batch.count = count;

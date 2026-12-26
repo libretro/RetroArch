@@ -1622,10 +1622,14 @@ typedef struct video_poke_interface
     * releases it. With @hdr an HDR frame may come as one (wait_hdr);
     * without, it is tonemapped. False when nothing was begun; read_viewport is the way
     * then. A driver with this draws in read_viewport and
-    * read_viewport_hdr too: a screenshot does not draw ahead of them.
-    * Placed last, so drivers using positional initializers leave it
-    * NULL. */
+    * read_viewport_hdr too: a screenshot does not draw ahead of them. */
    bool (*read_viewport_begin)(void *data, video_readback_t *rb, bool hdr);
+
+   /* Optional, on the video thread. Immutable white menu masks drawn
+    * as ordinary sprites only. Return independently unloadable handles
+    * for every image, or false with no resources retained. */
+   bool (*load_menu_masks)(void *data, const struct texture_image *images,
+         unsigned count, enum texture_filter_type filter, uintptr_t *ids);
 } video_poke_interface_t;
 
 /* dims is the frame's size, VIDEO_SCALE_PACK'd; msg is for showing a
