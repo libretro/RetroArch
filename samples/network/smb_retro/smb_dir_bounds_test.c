@@ -635,6 +635,122 @@ static void test_chains(void)
       script_close(&s);
    }
 }
+
+/* Writes that are not waited for one by one */
+static void test_write_ahead(void)
+{
+   /* which are answered first, what is wrong, what is said of it, and the
+    * credits at first */
+   static const struct { const char *order; int bad; int rc; int credits; } t[] = {
+      { "12345", 0, 0, 10 }, { "53142", 0, 0, 10 }, { "192345", 0, 0, 10 },
+      { "12345", 0, 0, 1 },        /* each has to wait for its credit */
+      { "12345", 1, -1, 10 },      /* a short one */
+      { "12345", 2, -1, 10 },      /* one refused */
+      { "12345", 3, -1, 10 },      /* one cut off */
+      { "123",   4, -2, 10 } };    /* and then the connection ends */
+   unsigned i, k, n;
+   uint8_t  data[2300];
+   for (i = 0; i < sizeof(data); i++)
+      data[i] = (uint8_t)(i * 7 + (i >> 8));
+   for (i = 0; i < sizeof(t) / sizeof(t[0]); i++)
+   {
+      struct script     s;
+      struct rsmb_file *f = (struct rsmb_file*)calloc(1, sizeof(*f));
+      size_t            at = 0;
+      int               rc;
+      script_open(&s, t[i].credits);
+      s.c->max_write = 500;
+      memset(f->fid, 0xab, 16);
+      f->offset      = 100;
+      f->ra_len      = 9;
+      for (k = 0; t[i].order[k]; k++)
+      {
+         unsigned which = (unsigned)(t[i].order[k] - '1');
+         int      bad   = which == 1 ? t[i].bad : 0;
+         uint8_t *h     = script_reply(&s, SMB2_WRITE, 7 + which, bad == 2 ? 0xc000007fu : 0,
+               bad == 2 ? 9 : 16);
+         smb_put32(h + 64 + 4, bad == 1 ? 499 : which == 4 ? 300 : 500);
+         if (bad == 3)
+            s.n -= 8;
+         script_send(&s);
+      }
+      if (t[i].bad == 4)
+         shutdown(s.fd, SHUT_WR);
+      for (n = 0; at < sizeof(data); n++)
+      {
+         size_t   len = sizeof(data) - at;
+         uint8_t *to  = rsmb_write_place(s.c, f, &len);
+         if (!to)
+            break;
+         memcpy(to, data + at, len);
+         if (rsmb_write_send(s.c, f, len) != 0)
+            break;
+         at += len;
+      }
+      rc = rsmb_write_wait(s.c);
+      if (rc != t[i].rc || (!rc && at != sizeof(data)) || s.c->behinds || f->ra_len)
+      {
+         printf("[FAIL] ahead %u: %d, %u of it\n", i, rc, (unsigned)at);
+         failures++;
+      }
+      CHECK(rsmb_write_wait(s.c) == 0, "it is said once");
+      if (!rc)
+      {
+         const uint8_t *p = s.got;
+         CHECK(n == 5 && f->offset == 2400 && f->size == 2400, "in five, and where it is then");
+         SENT(&s, "wwwww");
+         for (k = 0; k < 5; k++, p += 4 + 64 + 48 + 500)
+            CHECK(smb_get64(p + 68 + 8) == 100 + 500 * k
+                  && smb_get32(p + 68 + 4) == (k == 4 ? 300u : 500u)
+                  && !memcmp(p + 68 + 48, data + 500 * k, k == 4 ? 300 : 500), "each at its place");
+      }
+      free(f);
+      script_close(&s);
+   }
+   /* one refused, and closed without having asked */
+   for (i = 0; i < 2; i++)
+   {
+      struct script     s;
+      struct rsmb_file *f = (struct rsmb_file*)calloc(1, sizeof(*f));
+      size_t            len = 5;
+      uint8_t          *h;
+      script_open(&s, 10);
+      memset(f->fid, 0xab, 16);
+      h = script_reply(&s, SMB2_WRITE, 7, i ? 0xc000007fu : 0, 16);
+      smb_put32(h + 64 + 4, 5);
+      script_send(&s);
+      script_reply(&s, SMB2_CLOSE, 8, 0, 60);
+      script_send(&s);
+      memcpy(rsmb_write_place(s.c, f, &len), "hello", 5);
+      CHECK(rsmb_write_send(s.c, f, 5) == 0, "sent");
+      CHECK((rsmb_close(s.c, f) == 0) == !i, "closing says so");
+      SENT(&s, "wc");
+      script_close(&s);
+   }
+   /* refused, and then one by one; no answer, and then not */
+   for (i = 0; i < 2; i++)
+   {
+      struct script     s;
+      struct rsmb_file *f = (struct rsmb_file*)calloc(1, sizeof(*f));
+      script_open(&s, 10);
+      s.c->max_write = 500;
+      memset(f->fid, 0xab, 16);
+      for (k = 0; k < 4; k++)
+      {
+         uint8_t *h = script_reply(&s, SMB2_WRITE, 7 + k, k ? 0 : 0xc000009au, 16);
+         smb_put32(h + 64 + 4, 500);
+         if (!i)
+            script_send(&s);
+      }
+      if (i)
+         shutdown(s.fd, SHUT_WR);
+      CHECK(rsmb_write(s.c, f, data, 1000) == (i ? -1 : 1000), "written or not");
+      CHECK(f->offset == (i ? 0u : 1000u), "and where it is");
+      SENT(&s, i ? "ww" : "wwww");
+      free(f);
+      script_close(&s);
+   }
+}
 #endif
 
 int main(void)
@@ -646,6 +762,7 @@ int main(void)
    test_page_size();
 #ifndef _WIN32
    test_chains();
+   test_write_ahead();
 #endif
    test_cancelled_transport();
    if (failures)

@@ -149,6 +149,26 @@ int main(int argc, char **argv)
          f = rnfs_open(c, "rnfs_get.bin", RNFS_O_WRONLY | RNFS_O_CREAT | RNFS_O_TRUNC);
          CHECK(f && (!sizes[i] || rnfs_write(c, f, want, sizes[i]) == (int64_t)sizes[i])
                && rnfs_close(c, f) == 0 && rnfs_stat(c, "rnfs_get.bin", &was) == 0, "written");
+         /* and again, without waiting for each piece */
+         f = rnfs_open(c, "rnfs_get.bin", RNFS_O_WRONLY | RNFS_O_CREAT | RNFS_O_TRUNC);
+         CHECK(f, "create");
+         for (at = 0; at < sizes[i]; at += k)
+         {
+            uint8_t *to;
+            k = i == 3 ? 7001 : sizes[i] - at;
+            if (k > sizes[i] - at)
+               k = sizes[i] - at;
+            to = rnfs_write_place(c, f, &k);
+            CHECK(to && k, "a place for it");
+            memcpy(to, want + at, k);
+            CHECK(rnfs_write_send(c, f, k) == 0, "sent");
+         }
+         if (i & 1)
+            CHECK(rnfs_write_wait(c, f) == 0, "and written");
+         k = (size_t)rnfs_close_stat(c, f, &st);
+         CHECK((int)k >= 0 && rnfs_stat(c, "rnfs_get.bin", &was) == 0 && was.size == sizes[i], "closed");
+         CHECK((int)k == 1 || (st.size == was.size && st.mtime == was.mtime
+                  && st.mtime_nsec == was.mtime_nsec), "and as it is found to be");
          f = rnfs_open_read(c, "rnfs_get.bin", &st, &data, &len);
          CHECK(f && st.size == sizes[i] && st.mtime == was.mtime
                && st.mtime_nsec == was.mtime_nsec && !st.is_dir, "opened, and what it is");

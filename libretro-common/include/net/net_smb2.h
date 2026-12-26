@@ -136,6 +136,22 @@ int64_t rsmb_read(struct rsmb_ctx *c, struct rsmb_file *f, void *buf, size_t len
 void rsmb_set_readahead(struct rsmb_ctx *c, uint32_t bytes);
 uint32_t rsmb_get_readahead(const struct rsmb_ctx *c);
 int64_t rsmb_write(struct rsmb_ctx *c, struct rsmb_file *f, const void *buf, size_t len);
+/**
+ * rsmb_write_place:
+ * @len     : how much there is to write; how much of it goes there
+ *
+ * Writing without a buffer and without waiting for each answer. Returns
+ * where in the next message its content is to go, for the caller to fill;
+ * rsmb_write_send() then sends @len octets of it to where @f is, and moves
+ * that on. Several are under way together. rsmb_write_wait() says what came
+ * of all since the last one, and so does closing the file: nothing but
+ * these may be asked of @c before. 0, or -1: rsmb_write() from the start may
+ * do. Or -2: the server does not answer. NULL when this is not to be had or
+ * one has failed, and rsmb_write_wait() is next.
+ **/
+uint8_t *rsmb_write_place(struct rsmb_ctx *c, struct rsmb_file *f, size_t *len);
+int rsmb_write_send(struct rsmb_ctx *c, struct rsmb_file *f, size_t len);
+int rsmb_write_wait(struct rsmb_ctx *c);
 /* whence: 0 set, 1 cur, 2 end. Returns the new position or -1. */
 int64_t rsmb_seek(struct rsmb_ctx *c, struct rsmb_file *f, int64_t off, int whence);
 int64_t rsmb_tell(const struct rsmb_file *f);

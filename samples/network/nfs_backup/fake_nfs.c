@@ -176,7 +176,9 @@ static int fake_fails(struct rnfs_ctx *c, int op, const char *path)
    c->status = RNFS_STATUS_NONE;
    if (fake_nfs.fail_op == op && (fake_nfs.fail_path[0]
             ? path && !strcmp(fake_norm(path), fake_nfs.fail_path)
-            : fake_nfs.calls[op] == fake_nfs.fail_nth))
+            : fake_nfs.calls[op] == fake_nfs.fail_nth
+               /* one that fails is written again, and that is to fail too */
+               || (op == FAKE_OP_WRITE && fake_nfs.calls[op] > fake_nfs.fail_nth)))
    {
       c->status = fake_nfs.fail_status;
       strcpy(c->error, "injected failure");
@@ -305,6 +307,47 @@ int64_t rnfs_write(struct rnfs_ctx *c, struct rnfs_file *f, const void *buf, siz
    n->mtime = fake_nfs.clock += fake_nfs.clock_step;
    fake_answer(c, 0);
    return (int64_t)len;
+}
+
+int64_t rnfs_seek(struct rnfs_ctx *c, struct rnfs_file *f, int64_t off, int whence)
+{
+   (void)c; (void)whence;
+   f->pos = (uint64_t)off;
+   return off;
+}
+
+static uint8_t fake_ahead[1000];
+static int     fake_ahead_failed;
+
+uint8_t *rnfs_write_place(struct rnfs_ctx *c, struct rnfs_file *f, size_t *len)
+{
+   (void)c; (void)f;
+   if (fake_ahead_failed || (fake_nfs.ahead_ends && !--fake_nfs.ahead_ends))
+      return NULL;
+   if (*len > sizeof(fake_ahead))
+      *len = sizeof(fake_ahead);
+   return fake_ahead;
+}
+
+int rnfs_write_send(struct rnfs_ctx *c, struct rnfs_file *f, size_t len)
+{
+   uint64_t at = f->pos;
+   fake_nfs.aheads++;
+   if (fake_nfs.ahead_fails && fake_nfs.ahead_fails--)
+      fake_ahead_failed = 1;
+   else if (rnfs_write(c, f, fake_ahead, len) != (int64_t)len)
+      fake_ahead_failed = 1;
+   f->pos = at + len;
+   memset(fake_ahead, 0xee, sizeof(fake_ahead));
+   return 0;
+}
+
+int rnfs_write_wait(struct rnfs_ctx *c, struct rnfs_file *f)
+{
+   int rc            = fake_ahead_failed ? -1 : 0;
+   (void)c; (void)f;
+   fake_ahead_failed = 0;
+   return rc;
 }
 
 int rnfs_close(struct rnfs_ctx *c, struct rnfs_file *f)

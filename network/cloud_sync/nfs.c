@@ -628,6 +628,27 @@ static bool nfs_read(const char *path, const char *file,
    return true;
 }
 
+/* The @size bytes of @local into @remote, read from the disk to where they
+ * are sent from, and several pieces under way at a time. False when that
+ * did not do, and all is to be written again. */
+static bool nfs_write_ahead(struct rnfs_ctx *ctx, struct rnfs_file *remote,
+      RFILE *local, uint64_t size, MD5_CTX *md5)
+{
+   uint64_t left = size;
+   while (left)
+   {
+      size_t   n  = left == (size_t)left ? (size_t)left : (size_t)1 << 30;
+      uint8_t *to = rnfs_write_place(ctx, remote, &n);
+      if (!to || filestream_read(local, to, (int64_t)n) != (int64_t)n)
+         break;
+      MD5_Update(md5, to, (unsigned long)n);
+      if (rnfs_write_send(ctx, remote, n) != 0)
+         break;
+      left -= n;
+   }
+   return rnfs_write_wait(ctx, remote) == 0 && !left;
+}
+
 /* Writes @local to a new remote file at @path, and has what it is then in
  * @sent. A small one goes in one request, read into it from the disk,
  * where the server takes that; others through @buf. *@opened says whether
@@ -671,6 +692,13 @@ static bool nfs_write_file(struct rnfs_ctx *ctx, uint8_t *buf, size_t len,
       return false;
    }
    *opened = true;
+   if (size > 0 && !nfs_write_ahead(ctx, remote, local, (uint64_t)size, md5))
+   {
+      /* from its start, one after the other */
+      MD5_Init(md5);
+      ok = rnfs_seek(ctx, remote, 0, 0) == 0
+         && filestream_seek(local, 0, RETRO_VFS_SEEK_POSITION_START) == 0;
+   }
    while (ok && (count = filestream_read(local, buf, len)) > 0)
    {
       int64_t offset = 0;

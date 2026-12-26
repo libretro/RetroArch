@@ -64,6 +64,9 @@ typedef struct
    int         unlocked_change; /* a save was replaced or removed without */
    int         want_lock;    /* and that is looked for */
    unsigned    sames;        /* looked at and changed in one request */
+   unsigned    aheads;       /* pieces sent and not waited for */
+   int         ahead_ends;   /* no place for the one after so many */
+   int         ahead_fails;  /* so many of them fail, as is told later */
    unsigned    puts;         /* files written in one request */
    int         put_says;     /* what the next one says instead */
    const char *race_to;      /* a file put here as a link to it is asked */

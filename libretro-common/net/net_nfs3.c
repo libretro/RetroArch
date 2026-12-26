@@ -200,6 +200,8 @@ struct rnfs_dir
 /* NFSv4.1 session slots asked for: one per READ the pipeline keeps in
  * flight (RNFS_PIPELINE). */
 #define RNFS_SLOTS 8
+/* Up to this many READ or WRITE calls in flight at once. */
+#define RNFS_PIPELINE 8
 #define RNFS_DCACHE_PATH 256
 
 struct rnfs_ctx
@@ -248,6 +250,16 @@ struct rnfs_ctx
    uint32_t slot_seq[RNFS_SLOTS];
    uint32_t max_request;            /* what the session takes at once: octets */
    uint32_t max_ops;                /* ... and operations */
+   /* WRITEs sent and not answered yet, rnfs_write_send()'s */
+   struct
+   {
+      uint32_t xid;
+      uint32_t len;
+      unsigned slot;                /* the session slot it is on */
+   } behind[RNFS_PIPELINE];
+   unsigned behinds;
+   uint32_t behind_slots;           /* the slots in use */
+   uint8_t  behind_failed;
    /* rnfs_put_begin()'s, for rnfs_put_end() */
    uint8_t  no_put;                 /* this server does not */
    uint8_t *put_ops;
@@ -3183,8 +3195,6 @@ int rnfs_put_end(struct rnfs_ctx *c, struct rnfs_stat *st)
    return 1;
 }
 
-/* Up to this many READ calls in flight at once. */
-#define RNFS_PIPELINE 8
 
 /* Send one READ for @n octets at @off: v3 as its own call, v4 as a
  * PUTFH+READ compound - in a session led by a SEQUENCE on @slot. */
@@ -3805,14 +3815,195 @@ static int64_t rnfs_fetch(struct rnfs_ctx *c, struct rnfs_file *f,
 static int64_t rnfs_write_once(struct rnfs_ctx *c, struct rnfs_file *f,
       const void *buf, size_t len);
 
+/* Where a WRITE's data goes in c->tx, after all that is ahead of it: the
+ * call's header, the COMPOUND's, the file, the state and the place */
+static size_t rnfs_write_head(const struct rnfs_ctx *c, const struct rnfs_file *f)
+{
+   size_t fh = 4 + ((f->fh.len + 3) & ~(size_t)3);
+   return c->version == 4
+      ? (size_t)(nfs4_ops_place(c) - c->tx) + 4 + fh + 4 + 16 + 8 + 4 + 4
+      : RNFS_RPC_HEAD + fh + 8 + 4 + 4 + 4;
+}
+
+/* The answer to one of the WRITEs that were not waited for */
+static int rnfs_write_behind_one(struct rnfs_ctx *c, struct rnfs_file *f)
+{
+   struct xdr r;
+   uint32_t   xid, count = 0;
+   uint32_t   len;
+   unsigned   i, slot;
+   int        ok = 0;
+   do
+   {
+      if (rnfs_rpc_recv(c, c->fd, &xid, &r) != 0)
+      {
+         rnfs_drop(c);
+         c->behinds       = 0;
+         c->behind_slots  = 0;
+         c->behind_failed = 1;
+         return -1;
+      }
+      for (i = 0; i < c->behinds && c->behind[i].xid != xid; i++);
+   } while (i == c->behinds);                 /* not one of them: a stray */
+   len          = c->behind[i].len;
+   slot         = c->behind[i].slot;
+   c->behind[i] = c->behind[--c->behinds];
+   c->behind_slots &= ~(1u << slot);
+   c->status    = xdr_get_u32(&r);
+   if (c->version == 4)
+   {
+      size_t tl;
+      xdr_get_opaque(&r, &tl);                /* tag */
+      xdr_get_u32(&r);                        /* numres */
+      ok = (!c->have_session || nfs4_sequence_res(&r, c, slot) == NFS3_OK)
+         && c->status == NFS3_OK
+         && nfs4_res(&r) == NFS3_OK && nfs4_res(&r) == NFS3_OK;
+   }
+   else
+   {
+      struct rnfs_stat st;
+      int              said = xdr_get_wcc_data(&r, &st);
+      ok      = c->status == NFS3_OK;
+      f->said = f->said && said;
+      /* They are not answered in the order they were done in: of what they
+       * say, the last is the latest and the largest */
+      if (said && (st.mtime > f->st.mtime
+               || (st.mtime == f->st.mtime && st.mtime_nsec > f->st.mtime_nsec)))
+      {
+         f->st.mtime      = st.mtime;
+         f->st.mtime_nsec = st.mtime_nsec;
+      }
+      if (said && st.size > f->st.size)
+         f->st.size       = st.size;
+   }
+   if (ok)
+      count = xdr_get_u32(&r);
+   if (!ok || r.fail || count != len)
+   {
+      rnfs_err(c, "write failed");
+      c->behind_failed = 1;
+   }
+   return 0;
+}
+
+uint8_t *rnfs_write_place(struct rnfs_ctx *c, struct rnfs_file *f, size_t *len)
+{
+   unsigned depth = c->version == 4 && c->have_session && c->slots < RNFS_PIPELINE
+      ? c->slots : RNFS_PIPELINE;
+   if (c->fd < 0 || c->behind_failed || (c->version == 4 && !f->opened))
+      return NULL;
+   while (c->behinds >= depth)
+      if (rnfs_write_behind_one(c, f) != 0)
+         return NULL;
+   if (*len > c->io_size)
+      *len = c->io_size;
+   f->ra_len = 0;                  /* the window is stale past a write */
+   return c->tx + rnfs_write_head(c, f);
+}
+
+int rnfs_write_send(struct rnfs_ctx *c, struct rnfs_file *f, size_t len)
+{
+   struct xdr x;
+   uint8_t   *args = RNFS_ARGS(c);
+   uint8_t   *data = c->tx + rnfs_write_head(c, f);
+   size_t     pad  = (4 - (len & 3)) & 3;
+   unsigned   slot = 0;
+   uint32_t   xid;
+
+   if (!len)
+      return 0;
+   while (c->behind_slots & (1u << slot))
+      slot++;
+   x.p = args; x.end = c->tx + c->buf_size; x.fail = 0;
+   if (c->version == 4)
+   {
+      nfs4_head(&x, c, 2, c->have_session);   /* PUTFH, WRITE */
+      if (c->have_session)
+         nfs4_sequence(&x, c, slot);
+      nfs4_put_fh(&x, &f->fh);
+      xdr_u32(&x, OP_WRITE_OP);
+      memcpy(x.p, f->stateid, 16); x.p += 16;
+      xdr_u64(&x, f->offset);
+   }
+   else
+   {
+      xdr_fh(&x, &f->fh);
+      xdr_u64(&x, f->offset);
+      xdr_u32(&x, (uint32_t)len);
+   }
+   xdr_u32(&x, 2);                            /* FILE_SYNC */
+   xdr_u32(&x, (uint32_t)len);
+   memset(data + len, 0, pad);
+   if (     x.fail || x.p != data
+         || rnfs_rpc_send(c, c->fd, NFS_PROG, c->version == 4 ? 4 : NFS_VERS,
+            c->version == 4 ? NFS4_COMPOUND : NFS_WRITE, args,
+            (size_t)(data + len + pad - args), &xid) != 0)
+   {
+      rnfs_drop(c);
+      c->behinds       = 0;
+      c->behind_slots  = 0;
+      c->behind_failed = 1;
+      return -1;
+   }
+   c->behind[c->behinds].xid    = xid;
+   c->behind[c->behinds].len    = (uint32_t)len;
+   c->behind[c->behinds++].slot = slot;
+   c->behind_slots |= 1u << slot;
+   f->offset       += len;
+   if (f->offset > f->size)
+      f->size = f->offset;
+   return 0;
+}
+
+int rnfs_write_wait(struct rnfs_ctx *c, struct rnfs_file *f)
+{
+   int failed;
+   while (c->behinds && rnfs_write_behind_one(c, f) == 0);
+   failed           = c->behind_failed;
+   c->behind_failed = 0;
+   return failed ? -1 : 0;
+}
+
+/* Several calls' worth at once. False when that did not do: @f is where it
+ * was, for it to be written again one after the other. */
+static bool rnfs_write_many(struct rnfs_ctx *c, struct rnfs_file *f,
+      const uint8_t *in, size_t len)
+{
+   uint64_t start = f->offset;
+   size_t   done  = 0;
+   while (done < len)
+   {
+      size_t   n  = len - done;
+      uint8_t *to = rnfs_write_place(c, f, &n);
+      if (!to)
+         break;
+      memcpy(to, in + done, n);
+      if (rnfs_write_send(c, f, n) != 0)
+         break;
+      done += n;
+   }
+   if (rnfs_write_wait(c, f) == 0 && done == len)
+      return true;
+   f->offset = start;
+   return false;
+}
+
 /* A write goes to an explicit offset, so sending the same octets there
  * again changes nothing: one that failed because the connection went
  * is written again, from where it began, on a new one. */
 int64_t rnfs_write(struct rnfs_ctx *c, struct rnfs_file *f, const void *buf, size_t len)
 {
    uint64_t start = f->offset;
-   int64_t  r     = rnfs_write_once(c, f, buf, len);
-   if (r >= 0 || c->fd >= 0 || c->redialing)
+   int64_t  r;
+   bool     lost = false;
+   if (len > c->io_size && c->fd >= 0)
+   {
+      if (rnfs_write_many(c, f, (const uint8_t*)buf, len))
+         return (int64_t)len;
+      lost = c->fd < 0;             /* this is on a new connection then */
+   }
+   r = rnfs_write_once(c, f, buf, len);
+   if (r >= 0 || c->fd >= 0 || c->redialing || lost)
       return r;
    f->offset = start;
    return rnfs_write_once(c, f, buf, len);
@@ -3941,7 +4132,8 @@ int rnfs_close(struct rnfs_ctx *c, struct rnfs_file *f)
 int rnfs_close_stat(struct rnfs_ctx *c, struct rnfs_file *f,
       struct rnfs_stat *st)
 {
-   int ret = st ? 1 : 0;
+   int ret    = st ? 1 : 0;
+   int behind = c && f ? rnfs_write_wait(c, f) : 0;
    if (c && f && c->version == 4 && f->opened)
       ret = nfs4_close(c, f, st);
    else if (f && st && f->said)
@@ -3956,7 +4148,7 @@ int rnfs_close_stat(struct rnfs_ctx *c, struct rnfs_file *f,
       nfs4_state_unlink(f);
    }
    free(f);
-   return ret;
+   return behind != 0 ? -1 : ret;
 }
 
 int rnfs_stat(struct rnfs_ctx *c, const char *path, struct rnfs_stat *st)

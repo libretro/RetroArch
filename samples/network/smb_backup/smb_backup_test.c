@@ -1115,6 +1115,58 @@ static void set_destructive(bool on)
    smb_sync_capture();
 }
 
+#ifndef SMB_TEST_PLAIN
+/* A large one goes in pieces that are not waited for, and from its start
+ * again when that did not do */
+static void test_ahead(void)
+{
+   cloud_sync_version_t v;
+   done_t               done;
+   unsigned             i;
+   size_t               n;
+   static char          big[101 + 1];
+
+   for (n = 0; n < 101; n++)
+      big[n] = (char)('a' + (n * 2654435761u >> 11) % 26);
+   for (i = 0; i < 7; i++)
+   {
+      /* all; one fails early, late; there is no more place; none at all;
+       * one fails, and then the other way does too; or is not tried */
+      fresh_share("");
+      fake_smb_add_dir("saves");
+      memset(&v, 0, sizeof(v));
+      upload_version     = &v;
+      fake_smb.ahead_fails = i == 1 || i >= 5 ? 1 : 0;
+      fake_smb.ahead_ends  = i == 3 ? 3 : i == 4 ? 1 : 0;
+      if (i == 2)
+         fake_smb.ahead_ends = 13;
+      if (i == 5)
+         fake_smb.fail_write_after = 50;
+      fake_smb.ahead_lost = i == 6;
+      upload("saves/a.srm", big, true, &done);
+      upload_version     = NULL;
+      CHECK(done.calls == 1 && done.success == (i < 5) && no_temp_files(), "case %u: %d", i, done.success);
+      if (i < 5)
+      {
+         char md5[33];
+         unsigned char digest[16];
+         MD5_CTX ctx;
+         MD5_Init(&ctx);
+         MD5_Update(&ctx, big, 101);
+         MD5_Final(digest, &ctx);
+         cloud_sync_md5_hex(md5, digest);
+         CHECK(fake_smb_is("saves/a.srm", big), "case %u: all of it", i);
+         CHECK(!strcmp(v.md5, md5) && !strncmp(v.etag, md5, 32), "case %u: and its MD5, once", i);
+      }
+      if (!i)
+         CHECK(fake_smb.aheads == 13, "in %u pieces", fake_smb.aheads);
+      CHECK(!fake_smb.open_files, "case %u: closed", i);
+
+   }
+}
+
+#endif
+
 /* What is done to a save that is there is done with a lock on it */
 static void test_lock(void)
 {
@@ -1348,6 +1400,9 @@ int main(void)
       test_one_step();
       test_get();
       test_put();
+#ifndef SMB_TEST_PLAIN
+      test_ahead();
+#endif
       test_lock();
       test_own_upload_file();
    }

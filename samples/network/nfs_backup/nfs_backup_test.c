@@ -399,6 +399,7 @@ static void test_upload(void)
    CHECK(d.calls == 1 && !d.success, "failed write reported");
    CHECK(remote_is("cloud_sync/saves/core/b.srm", "b2"), "failed write leaves the old file");
    CHECK(no_temp_files(), "no temporary after a failed write");
+   fake_nfs_reset_fail();
 
    /* an unanswered stat of the old file: fail closed, no unguarded replace */
    fake_nfs_fail_path(FAKE_OP_STAT, "cloud_sync/saves/core/b.srm", RNFS_STATUS_NONE);
@@ -1101,6 +1102,55 @@ static void set_destructive(bool on)
    nfs_sync_capture();
 }
 
+/* A large one goes in pieces that are not waited for, and from its start
+ * again when that did not do */
+static void test_ahead(void)
+{
+   cloud_sync_version_t v;
+   done_t               done;
+   unsigned             i;
+   size_t               n;
+   static char          big[200001 + 1];
+
+   for (n = 0; n < 200001; n++)
+      big[n] = (char)('a' + (n * 2654435761u >> 11) % 26);
+   for (i = 0; i < 6; i++)
+   {
+      /* all; one fails early, late; there is no more place; none at all;
+       * one fails, and then the other way does too */
+      begin("");
+      fake_nfs_mkdir_node("cloud_sync/saves");
+      memset(&v, 0, sizeof(v));
+      upload_version     = &v;
+      fake_nfs.ahead_fails = i == 1 || i == 5 ? 1 : 0;
+      fake_nfs.ahead_ends  = i == 3 ? 3 : i == 4 ? 1 : 0;
+      if (i == 2)
+         fake_nfs.ahead_ends = 201;
+      if (i == 5)
+         fake_nfs_fail(FAKE_OP_WRITE, 2, RNFS_STATUS_NONE);
+      upload("saves/a.srm", big, true, &done);
+      upload_version     = NULL;
+      CHECK(done.calls == 1 && done.success == (i != 5) && no_temp_files(), "case %u: %d", i, done.success);
+      if (i != 5)
+      {
+         char md5[33];
+         unsigned char digest[16];
+         MD5_CTX ctx;
+         MD5_Init(&ctx);
+         MD5_Update(&ctx, big, 200001);
+         MD5_Final(digest, &ctx);
+         cloud_sync_md5_hex(md5, digest);
+         CHECK(remote_is("cloud_sync/saves/a.srm", big), "case %u: all of it", i);
+         CHECK(!strcmp(v.md5, md5) && !strncmp(v.etag, md5, 32), "case %u: and its MD5, once", i);
+      }
+      if (!i)
+         CHECK(fake_nfs.aheads == 201, "in %u pieces", fake_nfs.aheads);
+      CHECK(!fake_nfs.open_files, "case %u: closed", i);
+      fake_nfs_reset_fail();
+      end();
+   }
+}
+
 /* What is done to a save that is there is done with a lock on it */
 static void test_lock(void)
 {
@@ -1341,6 +1391,7 @@ int main(void)
       test_links();
       test_get();
       test_put();
+      test_ahead();
       test_lock();
    }
 

@@ -28,6 +28,7 @@ struct smb2fh *smb2_open(struct smb2_context *smb2, const char *path, int flags)
 int smb2_close(struct smb2_context *smb2, struct smb2fh *fh);
 int smb2_read(struct smb2_context *smb2, struct smb2fh *fh, uint8_t *buf, uint32_t count);
 int smb2_write(struct smb2_context *smb2, struct smb2fh *fh, const uint8_t *buf, uint32_t count);
+int64_t smb2_lseek(struct smb2_context *smb2, struct smb2fh *fh, int64_t offset, int whence, uint64_t *current);
 int smb2_ftruncate(struct smb2_context *smb2, struct smb2fh *fh, uint64_t length);
 int smb2_stat(struct smb2_context *smb2, const char *path, struct smb2_stat_64 *st);
 int smb2_rename(struct smb2_context *smb2, const char *oldpath, const char *newpath);
@@ -52,6 +53,12 @@ int smb2_put_end(struct smb2_context *smb2, struct smb2_stat_64 *st);
 int smb2_unlink(struct smb2_context *smb2, const char *path);
 int smb2_mkdir(struct smb2_context *smb2, const char *path);
 int smb2_rmdir(struct smb2_context *smb2, const char *path);
+#ifndef SMB_TEST_PLAIN
+#define SMB2_HAVE_WRITE_PLACE
+#endif
+uint8_t *smb2_write_place(struct smb2_context *smb2, struct smb2fh *fh, size_t *len);
+int smb2_write_send(struct smb2_context *smb2, struct smb2fh *fh, size_t len);
+int smb2_write_wait(struct smb2_context *smb2);
 #ifndef SMB_TEST_PLAIN
 #define SMB2_HAVE_MKDIR_HELD
 #endif

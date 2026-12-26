@@ -39,6 +39,10 @@ typedef struct
    unsigned opens;              /* files opened with their first content */
    long     brings;             /* how much of it comes, 0 for 8, -1 none */
    int      open_files;         /* handles that are not closed */
+   unsigned aheads;             /* pieces sent and not waited for */
+   int      ahead_ends;         /* no place for the one after so many */
+   int      ahead_fails;        /* so many of them fail, as is told later */
+   bool     ahead_lost;         /* and nothing is answered after that */
    unsigned puts;               /* files written in one message */
    int      put_says;           /* what the next one says instead */
    unsigned mkdirs;             /* asked for */

@@ -102,6 +102,21 @@ void rnfs_disconnect(struct rnfs_ctx *c);
 struct rnfs_file *rnfs_open(struct rnfs_ctx *c, const char *path, int flags);
 int64_t rnfs_read(struct rnfs_ctx *c, struct rnfs_file *f, void *buf, size_t len);
 int64_t rnfs_write(struct rnfs_ctx *c, struct rnfs_file *f, const void *buf, size_t len);
+/**
+ * rnfs_write_place:
+ * @len     : how much there is to write; how much of it goes there
+ *
+ * Writing without a buffer and without waiting for each answer. Returns
+ * where in the next request its content is to go, for the caller to fill;
+ * rnfs_write_send() then sends @len octets of it to where @f is, and moves
+ * that on. Several are under way together. rnfs_write_wait() says what came
+ * of all since the last one, 0 or -1, and so does closing the file: nothing
+ * but these may be asked of @c before. NULL when this is not to be had, or
+ * one has failed: rnfs_write_wait(), and rnfs_write() from the start.
+ **/
+uint8_t *rnfs_write_place(struct rnfs_ctx *c, struct rnfs_file *f, size_t *len);
+int rnfs_write_send(struct rnfs_ctx *c, struct rnfs_file *f, size_t len);
+int rnfs_write_wait(struct rnfs_ctx *c, struct rnfs_file *f);
 int64_t rnfs_seek(struct rnfs_ctx *c, struct rnfs_file *f, int64_t off, int whence);
 int64_t rnfs_tell(const struct rnfs_file *f);
 int rnfs_ftruncate(struct rnfs_ctx *c, struct rnfs_file *f, uint64_t size);

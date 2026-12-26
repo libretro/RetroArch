@@ -673,6 +673,199 @@ static void test_open_read(void)
    }
 }
 
+/* The reply to a WRITE over NFSv3, and what the file is after it */
+static void script_wcc(struct script *s, uint32_t status, int says, uint64_t size,
+      uint32_t mtime, uint32_t count)
+{
+   struct xdr *x = &s->x;
+   unsigned    i;
+   x->p = s->out + 4; x->end = s->out + sizeof(s->out); x->fail = 0;
+   xdr_u32(x, ++s->xid);
+   xdr_u32(x, 1); xdr_u32(x, 0);
+   xdr_u32(x, 0); xdr_u32(x, 0); xdr_u32(x, 0);
+   xdr_u32(x, status);
+   xdr_u32(x, 0);                                 /* nothing of before */
+   xdr_u32(x, says ? 1 : 0);
+   if (says)
+   {
+      for (i = 0; i < 5; i++)
+         xdr_u32(x, 1);
+      xdr_u64(x, size);
+      for (i = 0; i < 10; i++)
+         xdr_u32(x, 0);
+      xdr_u32(x, mtime); xdr_u32(x, 5);
+      xdr_u64(x, 0);
+   }
+   if (!status)
+   {
+      xdr_u32(x, count); xdr_u32(x, 2); xdr_u64(x, 9);
+   }
+   script_send(s, 0);
+}
+
+/* Writes that are not waited for one by one */
+static void test_write_ahead(void)
+{
+   /* which are answered first; and what is wrong */
+   static const struct { const char *order; int bad; int ok; } t[] = {
+      { "12345", 0, 1 }, { "21435", 0, 1 }, { "192345", 0, 1 },
+      { "12345", 1, 0 },           /* a short one */
+      { "12345", 2, 0 },           /* one refused */
+      { "12345", 3, 0 },           /* one whose SEQUENCE is */
+      { "12345", 4, 0 },           /* one cut off before its count */
+      { "123",   5, 0 } };         /* and then the connection ends */
+   unsigned i, k, n;
+   uint8_t  data[4500];
+   for (i = 0; i < sizeof(data); i++)
+      data[i] = (uint8_t)(i * 7 + (i >> 8));
+   for (i = 0; i < sizeof(t) / sizeof(t[0]); i++)
+   {
+      struct script    s;
+      struct rnfs_file f;
+      size_t           at = 0;
+      ssize_t          got;
+      int              rc;
+      script_open(&s);
+      s.c->io_size = 1000;
+      s.c->slots   = 2;
+      memset(&f, 0, sizeof(f));
+      f.fh.len = 4;
+      f.opened = 1;
+      f.offset = 100;
+      f.ra_len = 9;
+      for (k = 0; t[i].order[k]; k++)
+      {
+         unsigned which = (unsigned)(t[i].order[k] - '1');
+         int      bad   = which == 1 ? t[i].bad : 0;
+         s.xid = which;
+         script_reply(&s, bad == 2 ? 28 : bad == 3 ? 10052 : 0, 2);
+         if (bad == 3)
+         {
+            s.x.p -= 40;
+            xdr_u32(&s.x, 10052);
+         }
+         else
+         {
+            script_ok(&s, OP_PUTFH, 1);
+            if (bad == 2)
+            {
+               xdr_u32(&s.x, OP_WRITE_OP); xdr_u32(&s.x, 28);
+            }
+            else
+               script_written(&s, bad == 1 ? 999 : which == 4 ? 500 : 1000);
+         }
+         script_send(&s, bad == 4 ? 16 : 0);
+      }
+      if (t[i].bad == 5)
+         shutdown(s.fd, SHUT_WR);
+      for (n = 0; at < sizeof(data); n++)
+      {
+         size_t   len = sizeof(data) - at;
+         uint8_t *to  = rnfs_write_place(s.c, &f, &len);
+         if (!to)
+            break;
+         memcpy(to, data + at, len);
+         if (rnfs_write_send(s.c, &f, len) != 0)
+            break;
+         at += len;
+      }
+      rc = rnfs_write_wait(s.c, &f);
+      if ((rc == 0 && at == sizeof(data)) != t[i].ok || s.c->behinds || s.c->behind_failed || s.c->behind_slots || f.ra_len)
+      {
+         printf("[FAIL] ahead %u: %d, %u of it\n", i, rc, (unsigned)at);
+         failures++;
+      }
+      CHECK((s.c->fd < 0) == (t[i].bad == 5), "the connection is kept unless it is lost");
+      CHECK(rnfs_write_wait(s.c, &f) == 0, "it is said once");
+      if (t[i].ok)
+      {
+         const uint8_t *p = s.got;
+         CHECK(n == 5 && f.offset == 4600 && f.size == 4600, "in five, and where it is then");
+         got = recv(s.fd, s.got, sizeof(s.got), MSG_DONTWAIT);
+         CHECK(got == 5 * 176 + 4500, "that is all of it");
+         for (k = 0; k < 5; k++, p += 176 + (k == 5 ? 500 : 1000))
+         {
+            unsigned slot = rnfs_peek_u32(p + 116);
+            CHECK(rnfs_peek_u32(p + 164) == 100 + 1000 * k, "each at its place");
+            CHECK(rnfs_peek_u32(p + 172) == (k == 4 ? 500u : 1000u)
+                  && !memcmp(p + 176, data + 1000 * k, k == 4 ? 500 : 1000), "with its data");
+            /* the second is answered first: what comes third is on its slot */
+            CHECK(slot == (i == 1 ? (k == 1 || k == 2 || k == 4 ? (k != 4) : 0) : k & 1), "on a slot that is free");
+         }
+         CHECK(s.c->slot_seq[0] + s.c->slot_seq[1] == 5, "and numbered there");
+      }
+      script_close(&s);
+   }
+   /* NFSv3 says what the file is each time, the last not last */
+   for (i = 0; i < 3; i++)
+   {
+      struct script    s;
+      struct rnfs_file f;
+      struct rnfs_stat st;
+      script_open(&s);
+      s.c->version      = 3;
+      s.c->have_session = 0;
+      s.c->io_size      = 1000;
+      memset(&f, 0, sizeof(f));
+      f.fh.len = 4;
+      f.said   = 1;
+      s.xid = 1; script_wcc(&s, 0, 1, 2000, 71, 1000);
+      s.xid = 2; script_wcc(&s, i == 2 ? 28 : 0, i != 1, 2500, 72, 500);
+      s.xid = 0; script_wcc(&s, 0, 1, 1000, 70, 1000);
+      CHECK(rnfs_write_many(s.c, &f, data, 2500) == (i != 2), "over NFSv3");
+      CHECK(f.offset == (i == 2 ? 0u : 2500u), "and where it is");
+      if (i != 2)
+      {
+         struct rnfs_file *g = (struct rnfs_file*)malloc(sizeof(f));
+         memcpy(g, &f, sizeof(f));
+         memset(&st, 0, sizeof(st));
+         CHECK(rnfs_close_stat(s.c, g, &st) == (i == 1), "said, unless one did not");
+         CHECK(i == 1 || (st.size == 2500 && st.mtime == 72 && st.mtime_nsec == 5), "the latest of it");
+      }
+      script_close(&s);
+   }
+   /* one refused, and closed without having asked */
+   for (i = 0; i < 2; i++)
+   {
+      struct script     s;
+      struct rnfs_file *f = (struct rnfs_file*)calloc(1, sizeof(*f));
+      size_t            len = 5;
+      uint8_t          *to;
+      script_open(&s);
+      s.c->version      = 3;
+      s.c->have_session = 0;
+      f->fh.len = 4;
+      script_wcc(&s, i ? 28 : 0, 1, 5, 1, 5);
+      to = rnfs_write_place(s.c, f, &len);
+      memset(to, 0xff, 8);
+      CHECK(rnfs_write_send(s.c, f, 5) == 0, "sent");
+      CHECK((rnfs_close(s.c, f) == 0) == !i, "closing says so");
+      CHECK(recv(s.fd, s.got, sizeof(s.got), MSG_DONTWAIT) == 80 + 8 + 20 + 8
+            && s.got[112] == 0xff && !s.got[113] && !s.got[114] && !s.got[115], "nothing in the padding");
+      script_close(&s);
+   }
+   /* refused, and then done one by one; or on a new connection, once */
+   for (i = 0; i < 2; i++)
+   {
+      struct script    s;
+      struct rnfs_file f;
+      script_open(&s);
+      s.c->version      = 3;
+      s.c->have_session = 0;
+      s.c->io_size      = 1000;
+      memset(&f, 0, sizeof(f));
+      f.fh.len = 4;
+      script_wcc(&s, i ? 0 : 70, 1, 0, 1, 1000);
+      if (i)
+         shutdown(s.fd, SHUT_WR);
+      else
+         script_wcc(&s, 0, 1, 2000, 2, 1000);
+      CHECK(rnfs_write(s.c, &f, data, 2000) == -1, "with no answer to that either");
+      CHECK(!s.c->behinds && !s.c->behind_failed, "nothing is left of it");
+      script_close(&s);
+   }
+}
+
 /* Which directories a move leaves in the cache */
 static void test_dcache(void)
 {
@@ -708,6 +901,7 @@ int main(void)
    test_open_read();
    test_same();
    test_dcache();
+   test_write_ahead();
 #endif
    test_nfs4_res();
    test_fattr();

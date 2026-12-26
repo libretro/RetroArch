@@ -159,6 +159,10 @@ struct rsmb_dir
    uint8_t   done;
 };
 
+/* Up to this many READ or WRITE requests in flight at once: a window's
+ * worth runs near line rate instead of one round trip per chunk. */
+#define RSMB_PIPELINE 8
+
 /* Requests on one file that go out as one message (a compound of related
  * operations), for one round trip: the first is a CREATE, or names the
  * file, and the ones after it take RSMB_RELATED for its id. */
@@ -209,6 +213,14 @@ struct rsmb_ctx
    uint32_t io_size;            /* largest single read or write */
    size_t   buf_size;           /* rx and tx capacity */
    int      credits;            /* granted by the server, unspent */
+   /* WRITEs sent and not answered yet, rsmb_write_send()'s */
+   struct
+   {
+      uint64_t mid;
+      size_t   len;
+   } behind[RSMB_PIPELINE];
+   unsigned behinds;
+   int8_t   behind_failed;          /* -1 one was refused, -2 no more answers */
    /* rsmb_put_begin()'s, for rsmb_put_end() */
    struct rsmb_chain put;
    size_t   put_len;
@@ -2075,6 +2087,8 @@ int rsmb_connect(struct rsmb_ctx *c, const char *server, const char *share)
    c->message_id    = 0;
    c->credits       = 1;
    c->chains        = 0;
+   c->behinds       = 0;
+   c->behind_failed = 0;
    c->charge        = 0;
    c->io_size       = SMB2_MAX_IO;
    c->session_id    = 0;
@@ -2240,6 +2254,17 @@ static int rsmb_close_fid(struct rsmb_ctx *c, const uint8_t *fid)
    return c->status == STATUS_SUCCESS ? 0 : -1;
 }
 
+/* The body of a WRITE at @b but for its data, which is at @b + 48 */
+static void rsmb_put_write(uint8_t *b, const uint8_t *fid, uint64_t off, size_t len)
+{
+   memset(b, 0, 48);
+   smb_put16(b, 49);
+   smb_put16(b + 2, SMB2_HDR_SIZE + 48);
+   smb_put32(b + 4, (uint32_t)len);
+   smb_put64(b + 8, off);
+   memcpy(b + 16, fid, 16);
+}
+
 /* A CREATE that starts @ch, its reply into @reply (88 octets) */
 static void rsmb_chain_create(struct rsmb_ctx *c, struct rsmb_chain *ch,
       const char *path, uint32_t access, uint32_t disposition,
@@ -2392,10 +2417,6 @@ done:
    *error = ret < 0 ? ret : -1;
    return NULL;
 }
-
-/* Up to this many READ requests in flight at once: the fetch of a
- * window runs near line rate instead of one round trip per chunk. */
-#define RSMB_PIPELINE 8
 
 /* Fetch @len octets at @off into @out with pipelined READs. Returns
  * the octets read (short at end of file), -1 on a failure. Requests
@@ -2576,12 +2597,121 @@ int64_t rsmb_read(struct rsmb_ctx *c, struct rsmb_file *f, void *buf, size_t len
    return (int64_t)len;
 }
 
+/* The answer to one of the WRITEs that were not waited for */
+static int rsmb_write_behind_one(struct rsmb_ctx *c)
+{
+   size_t   rlen;
+   uint64_t mid;
+   unsigned i;
+   do
+   {
+      if (rsmb_recv_msg(c, &rlen, &mid, NULL) != 0)
+      {
+         c->behinds       = 0;
+         c->behind_failed = -2;
+         return -1;
+      }
+      for (i = 0; i < c->behinds && c->behind[i].mid != mid; i++);
+   } while (i == c->behinds);                 /* not one of them: a stray */
+   if (     c->status != STATUS_SUCCESS || rlen < SMB2_HDR_SIZE + 16
+         || smb_get32(c->rx + SMB2_HDR_SIZE + 4) != c->behind[i].len)
+   {
+      rsmb_err(c, "write failed");
+      c->behind_failed = -1;
+   }
+   c->behind[i] = c->behind[--c->behinds];
+   return 0;
+}
+
+uint8_t *rsmb_write_place(struct rsmb_ctx *c, struct rsmb_file *f, size_t *len)
+{
+   size_t n = *len < c->max_write ? *len : c->max_write;
+   if (c->behind_failed)
+      return NULL;
+   while (     c->behinds == RSMB_PIPELINE
+         || (c->behinds && c->credits < (int)((n + SMB2_MAX_IO - 1) / SMB2_MAX_IO)))
+      if (rsmb_write_behind_one(c) != 0)
+         return NULL;
+   if (c->credits < 1)
+      return NULL;
+   if (n > (size_t)c->credits * SMB2_MAX_IO)
+      n = (size_t)c->credits * SMB2_MAX_IO;
+   f->ra_len = 0;                  /* the window is stale past a write */
+   *len      = n;
+   return c->tx + SMB2_TRANSFORM_HDR_SIZE + SMB2_HDR_SIZE + 48;
+}
+
+int rsmb_write_send(struct rsmb_ctx *c, struct rsmb_file *f, size_t len)
+{
+   unsigned charge = (unsigned)((len + SMB2_MAX_IO - 1) / SMB2_MAX_IO);
+   if (!len)
+      return 0;
+   c->charge = charge;
+   rsmb_put_write(rsmb_begin(c, SMB2_WRITE), f->fid, f->offset, len);
+   if (rsmb_send_msg(c, 48 + len, 0, &c->behind[c->behinds].mid, &charge) != 0)
+   {
+      c->behinds       = 0;
+      c->behind_failed = -2;
+      return -1;
+   }
+   c->behind[c->behinds++].len = len;
+   f->offset += len;
+   if (f->offset > f->size)
+      f->size = f->offset;
+   return 0;
+}
+
+int rsmb_write_wait(struct rsmb_ctx *c)
+{
+   int failed;
+   while (c->behinds && rsmb_write_behind_one(c) == 0);
+   failed           = c->behind_failed;
+   c->behind_failed = 0;
+   return failed;
+}
+
+/* Several requests' worth at once. 0, or as rsmb_write_wait(): @f is where
+ * it was then, for it to be written again one after the other. */
+static int rsmb_write_many(struct rsmb_ctx *c, struct rsmb_file *f,
+      const uint8_t *in, size_t len)
+{
+   uint64_t start = f->offset;
+   size_t   done  = 0;
+   int      failed;
+   while (done < len)
+   {
+      size_t   n  = len - done;
+      uint8_t *to = rsmb_write_place(c, f, &n);
+      if (!to)
+         break;
+      memcpy(to, in + done, n);
+      if (rsmb_write_send(c, f, n) != 0)
+         break;
+      done += n;
+   }
+   if (!(failed = rsmb_write_wait(c)) && done == len)
+      return 0;
+   f->offset = start;
+   return failed ? failed : -1;
+}
+
 int64_t rsmb_write(struct rsmb_ctx *c, struct rsmb_file *f, const void *buf, size_t len)
 {
    const uint8_t *in = (const uint8_t*)buf;
    size_t done = 0;
 
    f->ra_len = 0;                  /* the window is stale past a write */
+
+   if (len > c->max_write)
+   {
+      switch (rsmb_write_many(c, f, in, len))
+      {
+         case 0:
+            return (int64_t)len;
+         case -2:
+            return -1;
+      }
+   }
 
    while (done < len)
    {
@@ -2598,12 +2728,7 @@ int64_t rsmb_write(struct rsmb_ctx *c, struct rsmb_file *f, const void *buf, siz
          n = (size_t)c->charge * SMB2_MAX_IO;
       }
       b = rsmb_begin(c, SMB2_WRITE);
-      memset(b, 0, 48);
-      smb_put16(b, 49);
-      smb_put16(b + 2, SMB2_HDR_SIZE + 48);
-      smb_put32(b + 4, (uint32_t)n);
-      smb_put64(b + 8, f->offset);
-      memcpy(b + 16, f->fid, 16);
+      rsmb_put_write(b, f->fid, f->offset, n);
       memcpy(b + 48, in + done, n);
       if (rsmb_call(c, 48 + n, &r, &rlen, 0) != 0)
          return -1;
@@ -2660,14 +2785,16 @@ int rsmb_close_stat(struct rsmb_ctx *c, struct rsmb_file *f,
    uint8_t *b, *reply;
    size_t   rlen;
    int      r = -1;
+   int      behind;
    if (!f)
       return -1;
-   b = rsmb_begin(c, SMB2_CLOSE);
+   behind = rsmb_write_wait(c);
+   b      = rsmb_begin(c, SMB2_CLOSE);
    rsmb_put_close(b, f->fid);
    if (st)
       b[2] = 1;                              /* POSTQUERY_ATTRIB */
    if (rsmb_call(c, 24, &reply, &rlen, 0) == 0 && c->status == STATUS_SUCCESS)
-      r = st ? rsmb_closed_stat(st, reply, rlen) : 0;
+      r = behind != 0 ? -1 : st ? rsmb_closed_stat(st, reply, rlen) : 0;
    rsmb_file_unlink(c, f);
    free(f->ra);
    free(f);
@@ -2786,11 +2913,7 @@ uint8_t *rsmb_put_begin(struct rsmb_ctx *c, const char *path, size_t len)
    {
       b = rsmb_chain_add(c, ch, SMB2_WRITE, 16, c->put_written,
             sizeof(c->put_written));
-      memset(b, 0, 48);
-      smb_put16(b, 49);
-      smb_put16(b + 2, SMB2_HDR_SIZE + 48);
-      smb_put32(b + 4, (uint32_t)len);
-      memcpy(b + 16, RSMB_RELATED, 16);
+      rsmb_put_write(b, RSMB_RELATED, 0, len);
       ch->op[1].body = 48 + len;
    }
    rsmb_chain_close(c, ch, c->put_closed);

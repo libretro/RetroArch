@@ -157,6 +157,24 @@ int main(int argc, char **argv)
             at += (size_t)put;
          }
          CHECK(rsmb_close(c, f) == 0 && rsmb_stat(c, "rsmb_get", &was) == 0, "written");
+         /* and again, without waiting for each piece */
+         f = rsmb_open(c, "rsmb_get", RSMB_O_WRONLY | RSMB_O_CREAT | RSMB_O_TRUNC);
+         CHECK(f, "create");
+         for (at = 0; at < sizes[i]; at += n)
+         {
+            uint8_t *to;
+            n = i == 3 ? 70001 : sizes[i] - at;
+            if (n > sizes[i] - at)
+               n = sizes[i] - at;
+            to = rsmb_write_place(c, f, &n);
+            CHECK(to && n, "a place for it");
+            memcpy(to, want + at, n);
+            CHECK(rsmb_write_send(c, f, n) == 0, "sent");
+         }
+         CHECK(rsmb_tell(f) == (int64_t)sizes[i], "where it is then");
+         if (i & 1)
+            CHECK(rsmb_write_wait(c) == 0, "and written");
+         CHECK(rsmb_close_stat(c, f, &was) == 0 && was.size == sizes[i], "closed");
          f = rsmb_open_read(c, "rsmb_get", &st, &data, &len, &error);
          CHECK(f && !error && st.size == sizes[i] && st.mtime == was.mtime
                && st.mtime_nsec == was.mtime_nsec, "opened, and what it is");

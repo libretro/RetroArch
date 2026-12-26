@@ -251,6 +251,11 @@ static INLINE int smb2_unlink(struct smb2_context *ctx, const char *path)  { ret
 static INLINE int smb2_mkdir(struct smb2_context *ctx, const char *path)   { return rsmb_mkdir(SMB2_CTX(ctx), path); }
 /* An SMB2 delete is of either; this is libsmb2's name for the one */
 static INLINE int smb2_rmdir(struct smb2_context *ctx, const char *path)   { return rsmb_unlink(SMB2_CTX(ctx), path); }
+/* Not of libsmb2: rsmb_write_place() and the others */
+#define SMB2_HAVE_WRITE_PLACE
+static INLINE uint8_t *smb2_write_place(struct smb2_context *ctx, struct smb2fh *fh, size_t *len) { return rsmb_write_place(SMB2_CTX(ctx), SMB2_FH(fh), len); }
+static INLINE int smb2_write_send(struct smb2_context *ctx, struct smb2fh *fh, size_t len) { return rsmb_write_send(SMB2_CTX(ctx), SMB2_FH(fh), len); }
+static INLINE int smb2_write_wait(struct smb2_context *ctx) { return rsmb_write_wait(SMB2_CTX(ctx)); }
 /* Not of libsmb2: rsmb_mkdir_held() */
 #define SMB2_HAVE_MKDIR_HELD
 static INLINE struct smb2fh *smb2_mkdir_held(struct smb2_context *ctx, const char *path, int *error) { return (struct smb2fh*)(void*)rsmb_mkdir_held(SMB2_CTX(ctx), path, error); }

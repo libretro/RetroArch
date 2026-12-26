@@ -642,9 +642,35 @@ static int smb_make_backup(char *s, size_t len, const char *smb_path,
    return rc;
 }
 
+#ifdef SMB2_HAVE_WRITE_PLACE
+/* The @size bytes of @rfile into @fh, read from the disk to where they are
+ * sent from, and several pieces under way at a time. 0, -1 when that did
+ * not do and all is to be written again, or -2 when there is no use. */
+static int smb_write_ahead(struct smb2fh *fh, RFILE *rfile, uint64_t size,
+      MD5_CTX *md5)
+{
+   uint64_t left = size;
+   int      rc;
+   while (left)
+   {
+      size_t   n  = left == (size_t)left ? (size_t)left : (size_t)1 << 30;
+      uint8_t *to = smb2_write_place(smb_st.ctx, fh, &n);
+      if (!to || filestream_read(rfile, to, (int64_t)n) != (int64_t)n)
+         break;
+      MD5_Update(md5, to, (unsigned long)n);
+      if (smb2_write_send(smb_st.ctx, fh, n) != 0)
+         break;
+      left -= n;
+   }
+   rc = smb2_write_wait(smb_st.ctx);
+   return !rc && left ? -1 : rc;
+}
+#endif
+
 /* Write the @size bytes of @rfile to a new remote file at @smb_path, and
  * have what it is then in @sent. A small one goes in one message, read
- * into it from the disk; others through one buffer the size of a write.
+ * into it from the disk, and others in several; over libsmb2, through one
+ * buffer the size of a write.
  * *@opened says whether the file could be made; @tail that there may be
  * one already. */
 static bool smb_write_file(const char *smb_path, RFILE *rfile,
@@ -692,14 +718,8 @@ static bool smb_write_file(const char *smb_path, RFILE *rfile,
    }
 #endif
 
-   if ((uint64_t)chunk > size)
-      chunk = (uint32_t)size;
-   if (size && (!chunk || !(buf = (uint8_t *)malloc(chunk))))
-      goto unread;
-
    if (!(fh = smb2_open(smb_st.ctx, smb_path, O_WRONLY | O_CREAT | O_TRUNC)))
    {
-      free(buf);
       *opened = false;
       return false;
    }
@@ -707,6 +727,38 @@ static bool smb_write_file(const char *smb_path, RFILE *rfile,
    /* O_TRUNC is not honoured by every server */
    if (tail)
       smb2_ftruncate(smb_st.ctx, fh, 0);
+
+#ifdef SMB2_HAVE_WRITE_PLACE
+   switch (smb_write_ahead(fh, rfile, size, md5))
+   {
+      case 0:
+         offset = size;
+         break;
+      case -2:
+         RARCH_ERR(SMBPFX "Write error on '%s': %s\n",
+               smb_path, smb2_get_error(smb_st.ctx));
+         smb2_close(smb_st.ctx, fh);
+         return false;
+      default:
+         /* from its start, one after the other */
+         MD5_Init(md5);
+         smb2_lseek(smb_st.ctx, fh, 0, SEEK_SET, NULL);
+         if (filestream_seek(rfile, 0, SEEK_SET) < 0)
+         {
+            smb2_close(smb_st.ctx, fh);
+            goto unread;
+         }
+         break;
+   }
+#endif
+
+   if ((uint64_t)chunk > size)
+      chunk = (uint32_t)size;
+   if (offset < size && (!chunk || !(buf = (uint8_t *)malloc(chunk))))
+   {
+      smb2_close(smb_st.ctx, fh);
+      goto unread;
+   }
 
    while (offset < size)
    {

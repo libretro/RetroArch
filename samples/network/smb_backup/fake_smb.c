@@ -410,6 +410,51 @@ int smb2_put_end(struct smb2_context *smb2, struct smb2_stat_64 *st)
    return n;
 }
 
+int64_t smb2_lseek(struct smb2_context *smb2, struct smb2fh *fh,
+      int64_t offset, int whence, uint64_t *current)
+{
+   (void)smb2; (void)whence;
+   fh->node->pos = (size_t)offset;
+   if (current)
+      *current = (uint64_t)offset;
+   return offset;
+}
+
+static uint8_t fake_ahead[8];
+static bool    fake_ahead_failed;
+
+uint8_t *smb2_write_place(struct smb2_context *smb2, struct smb2fh *fh, size_t *len)
+{
+   (void)smb2; (void)fh;
+   if (fake_ahead_failed || (fake_smb.ahead_ends && !--fake_smb.ahead_ends))
+      return NULL;
+   if (*len > sizeof(fake_ahead))
+      *len = sizeof(fake_ahead);
+   return fake_ahead;
+}
+
+int smb2_write_send(struct smb2_context *smb2, struct smb2fh *fh, size_t len)
+{
+   size_t at = fh->node->pos;
+   fake_smb.aheads++;
+   if (fake_smb.ahead_fails && fake_smb.ahead_fails--)
+      fake_ahead_failed = true;
+   else if (smb2_write(smb2, fh, fake_ahead, (uint32_t)len) != (int)len)
+      fake_ahead_failed = true;
+   if (fake_ahead_failed)
+      fh->node->pos = at + len > fh->node->len ? fh->node->len : at + len;
+   memset(fake_ahead, 0xee, sizeof(fake_ahead));
+   return 0;
+}
+
+int smb2_write_wait(struct smb2_context *smb2)
+{
+   int rc            = !fake_ahead_failed ? 0 : fake_smb.ahead_lost ? -2 : -1;
+   (void)smb2;
+   fake_ahead_failed = false;
+   return rc;
+}
+
 int smb2_unlink(struct smb2_context *smb2, const char *path)
 {
    fake_node_t *n = fake_smb_find(path);
