@@ -3213,6 +3213,10 @@ def shown_errors(port, d, shown):
     return errors
 
 
+# libXext up to 1.3.7 keeps a record for all connections, made by the first
+# to use an extension and freed as the last of them closes, and locks
+# neither: held over every extension call and over the close.
+X_EXTENSION_LOCK = threading.Lock()
 # Ports and displays handed to cases running side by side.
 TAKEN_LOCK = threading.Lock()
 TAKEN_PORTS = set()
@@ -3902,13 +3906,15 @@ def held(display, key=None):
     code = x11.XKeysymToKeycode(
         dpy, x11.XStringToKeysym(key.encode())) if key else 1
     try:
-        fake(dpy, code, 1, 0)
+        with X_EXTENSION_LOCK:
+            fake(dpy, code, 1, 0)
         x11.XSync(dpy, 0)
         yield
     finally:
-        fake(dpy, code, 0, 0)
-        x11.XSync(dpy, 0)
-        x11.XCloseDisplay(dpy)
+        with X_EXTENSION_LOCK:
+            fake(dpy, code, 0, 0)
+            x11.XSync(dpy, 0)
+            x11.XCloseDisplay(dpy)
 
 
 def screen2_window(x11, dpy, title=SCREEN2_WINDOW):
@@ -4623,7 +4629,8 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
             max(x for _, x in monitors) + W if monitors else W)
         try:
             if monitors:
-                xvfb_monitors(env['DISPLAY'], monitors)
+                with X_EXTENSION_LOCK:
+                    xvfb_monitors(env['DISPLAY'], monitors)
         except Exception:
             xvfb.terminate()
             xvfb.wait(5)
