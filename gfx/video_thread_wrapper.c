@@ -2483,14 +2483,8 @@ static void video_thread_async_run(thread_video_t *thr)
 /* Main thread: deliver everything in the out list. Runs done() with
  * the lock released, so a done() that uploads or unloads a texture
  * is fine. */
-static void video_thread_async_deliver(thread_video_t *thr)
+static VIDEO_NOINLINE void video_thread_async_done(video_thread_async_load_t *n)
 {
-   video_thread_async_load_t *n;
-
-   /* Nearly every frame has nothing to deliver */
-   if (!(n = video_thread_async_take(thr, &thr->async.out)))
-      return;
-
    while (n)
    {
       video_thread_async_load_t *next = VIDEO_THREAD_ASYNC_NEXT(n);
@@ -2501,6 +2495,14 @@ static void video_thread_async_deliver(thread_video_t *thr)
          n->done(n->user, n->handle);
       n = next;
    }
+}
+
+static void video_thread_async_deliver(thread_video_t *thr)
+{
+   /* Nearly every frame has nothing to deliver */
+   video_thread_async_load_t *n = video_thread_async_take(thr, &thr->async.out);
+   if (n)
+      video_thread_async_done(n);
 }
 
 /* Teardown, after the join: nothing else touches the lists now. Loads
@@ -3262,7 +3264,7 @@ bool video_thread_retire_filter(void *filter, void *buffer)
  * thread's, without writing them again every frame: one call out of
  * line, so the frame handoff carries neither the compares nor the
  * copies. They are paths - after the first frame these never differ. */
-static void video_thread_slot_widget_paths(
+static VIDEO_NOINLINE void video_thread_slot_widget_paths(
       struct video_thread_frame_slot *s,
       const video_frame_info_t *video_info)
 {
@@ -4951,6 +4953,112 @@ static VIDEO_NOINLINE int video_thread_frame_held(thread_video_t *thr,
    return -1;
 }
 
+/* Sleeps until the worker has claimed the previous frame or this one is
+ * due; true if there was something to wait for. */
+static VIDEO_NOINLINE bool video_thread_frame_pace(thread_video_t *thr,
+      const video_frame_info_t *video_info)
+{
+   bool waited                    = false;
+   retro_time_t target_frame_time =
+      (retro_time_t)roundf(1000000 / video_info->refresh_rate);
+   retro_time_t target            = thr->last_time + target_frame_time;
+
+   /* Pace against the worker claiming the previous frame, not
+    * finishing it: the copy below then overlaps that render.
+    * Ideally, use absolute time, but that is only a good idea on POSIX. */
+   retro_time_t slept_at          = 0;
+   for (;;)
+   {
+      retro_time_t current;
+      retro_time_t delta;
+      int st = video_thread_ring_load(thr);
+      if (!VIDEO_THREAD_RING_PENDING_OF(st))
+         break;
+      current = VIDEO_THREAD_NOW(video_info);
+      delta   = target - current;
+
+      /* An instant that did not move across a sleep is the frame's
+       * own, its mark's rate not known yet: the sleep was the wait */
+      if (delta <= 0 || (waited && current == slept_at))
+      {
+         waited = true;
+         break;
+      }
+      waited   = true;
+      slept_at = current;
+
+      video_thread_ring_sleep(thr, st, delta);
+   }
+   return waited;
+}
+
+/* Moves the textures released so far onto slot's list */
+static VIDEO_NOINLINE void video_thread_slot_tex_retire(thread_video_t *thr,
+      unsigned slot)
+{
+   video_thread_tex_retire_t *list =
+      (video_thread_tex_retire_t*)mpsc_stack_drain(&thr->tex_retire);
+   video_thread_tex_retire_t *tail =
+      (video_thread_tex_retire_t*)thr->frame.slot[slot].tex_retire;
+   if (tail)
+   {
+      video_thread_tex_retire_t *last = list;
+      while (last->node.next)
+         last = (video_thread_tex_retire_t*)last->node.next;
+      last->node.next = &tail->node;
+   }
+   thr->frame.slot[slot].tex_retire = list;
+}
+
+/* A frame in place whose rows at stride run past the end of its buffer:
+ * the rows of it to show. All of them where only the padding of the last
+ * one is missing; a consumer that may read that gets *packed, room for a
+ * tightly packed copy. */
+static VIDEO_NOINLINE unsigned video_thread_frame_tail(thread_video_t *thr,
+      unsigned slot, const uint8_t *src, bool own_stride, bool converted,
+      unsigned height, unsigned row_bytes, unsigned stride,
+      size_t available, uint8_t **packed)
+{
+   size_t room    = available / stride;
+   unsigned align = thr->driver->unpadded_tail_alignment;
+   if (     thr->frame.mem[thr->frame.slot[slot].mem].id
+         || !own_stride || !row_bytes || height - 1 != room
+         || row_bytes > available % stride)
+      return (unsigned)room;
+   if (     converted || !align
+         || (((uintptr_t)src | stride) & (align - 1)))
+   {
+      /* The first consumer can read the entire pitch. */
+      *packed = video_thread_packed_buffer(thr, slot,
+            (size_t)height * row_bytes);
+      if (!*packed)
+         return (unsigned)room;
+   }
+   return height;
+}
+
+static VIDEO_NOINLINE void video_thread_log_clamp(thread_video_t *thr,
+      unsigned dims, unsigned rows)
+{
+   RARCH_WARN("[Video] Threaded video: core frame %ux%u exceeds "
+         "the declared maximum, cropping to %u rows.\n",
+         VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), rows);
+   thr->clamp_logged = true;
+}
+
+/* The cached frame was copied for a redraw: the next one can use it */
+static VIDEO_NOINLINE void video_thread_frame_note_repeat(thread_video_t *thr,
+      unsigned slot, const void *frame, unsigned dims, unsigned pitch,
+      unsigned stride)
+{
+   thr->frame.rep.src    = frame;
+   thr->frame.rep.ptr    = thr->frame.slot[slot].buffer;
+   thr->frame.rep.pitch  = pitch;
+   thr->frame.rep.dims   = dims;
+   thr->frame.rep.stride = stride;
+   thr->frame.rep.mem    = thr->frame.slot[slot].mem;
+}
+
 static bool video_thread_frame(void *data, const void *frame_,
       unsigned dims, uint64_t frame_count,
       unsigned pitch, const char *msg, video_frame_info_t *video_info)
@@ -5067,38 +5175,7 @@ static bool video_thread_frame(void *data, const void *frame_,
    }
 
    if (!thr->nonblock)
-   {
-      retro_time_t target_frame_time =
-         (retro_time_t)roundf(1000000 / video_info->refresh_rate);
-      retro_time_t target            = thr->last_time + target_frame_time;
-
-      /* Pace against the worker claiming the previous frame, not
-       * finishing it: the copy below then overlaps that render.
-       * Ideally, use absolute time, but that is only a good idea on POSIX. */
-      retro_time_t slept_at          = 0;
-      for (;;)
-      {
-         retro_time_t current;
-         retro_time_t delta;
-         int st = video_thread_ring_load(thr);
-         if (!VIDEO_THREAD_RING_PENDING_OF(st))
-            break;
-         current = VIDEO_THREAD_NOW(video_info);
-         delta   = target - current;
-
-         /* An instant that did not move across a sleep is the frame's
-          * own, its mark's rate not known yet: the sleep was the wait */
-         if (delta <= 0 || (waited && current == slept_at))
-         {
-            waited = true;
-            break;
-         }
-         waited   = true;
-         slept_at = current;
-
-         video_thread_ring_sleep(thr, st, delta);
-      }
-   }
+      waited = video_thread_frame_pace(thr, video_info);
    /* The push time and the hold's start are after the wait, if there
     * was one; otherwise the entry read still is now. */
    if (waited)
@@ -5255,12 +5332,7 @@ static bool video_thread_frame(void *data, const void *frame_,
       if (src && hw_slot < 0 && !thr->movie_next.pending && height > rows)
       {
          if (!thr->clamp_logged)
-         {
-            RARCH_WARN("[Video] Threaded video: core frame %ux%u exceeds "
-                  "the declared maximum, cropping to %u rows.\n",
-                  width, height, rows);
-            thr->clamp_logged = true;
-         }
+            video_thread_log_clamp(thr, dims, rows);
          height            = rows;
       }
 
@@ -5301,27 +5373,17 @@ static bool video_thread_frame(void *data, const void *frame_,
                copy_stride = row_bytes;
             else if ((size_t)height > room)
             {
-               bool visible_tail = !thr->frame.mem[thr->frame.slot[slot].mem].id
-                  && src == dst + lent_off && pitch == copy_stride
-                  && row_bytes && height - 1 == room
-                  && row_bytes <= available % copy_stride;
-               if (!visible_tail)
-                  height = (unsigned)room;
-               else if (filter_bpp || convert || !align
-                     || (((uintptr_t)src | copy_stride) & (align - 1)))
+               uint8_t *packed = NULL;
+               height = video_thread_frame_tail(thr, slot, src,
+                     src == dst + lent_off && pitch == copy_stride,
+                     filter_bpp || convert, height, row_bytes, copy_stride,
+                     available, &packed);
+               if (packed)
                {
-                  /* The first consumer can read the entire pitch. */
-                  uint8_t *packed = video_thread_packed_buffer(thr, slot,
-                        (size_t)height * row_bytes);
-                  if (packed)
-                  {
-                     priv->packed[slot].active = true;
-                     dst         = packed;
-                     copy_stride = row_bytes;
-                     zero_copy   = false;
-                  }
-                  else
-                     height = (unsigned)room;
+                  priv->packed[slot].active = true;
+                  dst         = packed;
+                  copy_stride = row_bytes;
+                  zero_copy   = false;
                }
             }
          }
@@ -5350,14 +5412,8 @@ static bool video_thread_frame(void *data, const void *frame_,
          copied = (size_t)height * row_bytes;
          thr->frame.rep.mem = -1;
          if (repeat && hw_slot < 0 && !priv->packed[slot].active)
-         {
-            thr->frame.rep.src    = frame_;
-            thr->frame.rep.ptr    = thr->frame.slot[slot].buffer;
-            thr->frame.rep.pitch  = pitch;
-            thr->frame.rep.dims   = dims;
-            thr->frame.rep.stride = copy_stride;
-            thr->frame.rep.mem    = thr->frame.slot[slot].mem;
-         }
+            video_thread_frame_note_repeat(thr, slot, frame_, dims, pitch,
+                  copy_stride);
       }
 
       /* New pixels in the slot's buffer */
@@ -5387,20 +5443,7 @@ static bool video_thread_frame(void *data, const void *frame_,
        * ahead of any the slot still carries from a frame it held that
        * was replaced before the video thread drew it */
       if (!mpsc_stack_empty(&thr->tex_retire))
-      {
-         video_thread_tex_retire_t *list =
-            (video_thread_tex_retire_t*)mpsc_stack_drain(&thr->tex_retire);
-         video_thread_tex_retire_t *tail =
-            (video_thread_tex_retire_t*)thr->frame.slot[slot].tex_retire;
-         if (tail)
-         {
-            video_thread_tex_retire_t *last = list;
-            while (last->node.next)
-               last = (video_thread_tex_retire_t*)last->node.next;
-            last->node.next = &tail->node;
-         }
-         thr->frame.slot[slot].tex_retire = list;
-      }
+         video_thread_slot_tex_retire(thr, slot);
       ((video_thread_private_t*)thr)->rec_slot[slot]     = ((video_thread_private_t*)thr)->rec;
       thr->frame.slot[slot].pitch  = copy_stride;
 

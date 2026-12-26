@@ -14075,6 +14075,79 @@ static INLINE size_t video_status_frame_count(char *dst, size_t capacity,
    return len;
 }
 
+/* The clock of the status text. Formatted anew once per minute or half
+ * second and off by default: kept out of the frame's own code. */
+static VIDEO_NOINLINE const char *video_status_time(unsigned time_show,
+      retro_time_t new_time, size_t *len)
+{
+   static char time_text[64];
+   static size_t time_len;
+   static retro_time_t next_time_update;
+   static unsigned time_show_last_format;
+   time_t time_;
+
+   if (   !next_time_update
+       || (new_time >= next_time_update)
+       || time_show != time_show_last_format)
+   {
+      struct tm tm_;
+      retro_time_t time_update_interval = 0;
+
+      time(&time_);
+
+      time_show_last_format = time_show;
+      rtime_localtime(&time_, &tm_);
+
+      switch (time_show)
+      {
+         case TIME_SHOW_HM:
+            time_len = strftime(time_text, sizeof(time_text), "%H:%M", &tm_);
+            time_update_interval = (60 - tm_.tm_sec) * 1000000;
+            break;
+         case TIME_SHOW_HMS:
+            time_len = strftime(time_text, sizeof(time_text), "%H:%M:%S", &tm_);
+            time_update_interval = 500000;
+            break;
+         case TIME_SHOW_HM_AMPM:
+            time_len = strftime_am_pm(time_text, sizeof(time_text), "%I:%M %p", &tm_);
+            time_update_interval = (60 - tm_.tm_sec) * 1000000;
+            break;
+         case TIME_SHOW_HMS_AMPM:
+            time_len = strftime_am_pm(time_text, sizeof(time_text), "%I:%M:%S %p", &tm_);
+            time_update_interval = 500000;
+            break;
+      }
+
+      time_text[sizeof(time_text) - 1] = '\0';
+      if (!time_len)
+         time_text[0] = '\0';
+      next_time_update = new_time + time_update_interval;
+   }
+   *len = time_len;
+   return time_text;
+}
+
+/* The memory figures of the status text, on their tick */
+static VIDEO_NOINLINE size_t video_status_memory(char *mem_text,
+      size_t mem_text_size)
+{
+   /* Both are snapshots of a machine that moves underneath
+    * them, and a platform with no accounting of its own has to
+    * probe for the free figure, so the pair can disagree.
+    * Subtracting unsigned without checking turned any such
+    * disagreement into a number in the trillions of MB. */
+   uint64_t total_memory = mem_stats_total();
+   uint64_t free_memory  = mem_stats_free();
+   uint64_t used_memory  = (total_memory > free_memory)
+                         ? (total_memory - free_memory)
+                         : 0;
+   int written = snprintf(mem_text, mem_text_size, "MEM: %.2f/%.2fMB",
+         used_memory  / (1024.0f * 1024.0f),
+         total_memory / (1024.0f * 1024.0f));
+   return (size_t)written < mem_text_size
+         ? (size_t)written : strlen(mem_text);
+}
+
 /* Keep the stored byte count, even when a long field fills the line.
  * Leave off the separator if there is no room for any following text. */
 static INLINE size_t video_status_append(char *dst, size_t capacity,
@@ -14612,21 +14685,7 @@ static bool video_driver_frame_present(const void *data, unsigned width,
          if (     (video_st->frame_count - last_memory_count) >= memory_update_interval
                || !mem_text[0])
          {
-            /* Both are snapshots of a machine that moves underneath
-             * them, and a platform with no accounting of its own has to
-             * probe for the free figure, so the pair can disagree.
-             * Subtracting unsigned without checking turned any such
-             * disagreement into a number in the trillions of MB. */
-            uint64_t total_memory = mem_stats_total();
-            uint64_t free_memory  = mem_stats_free();
-            uint64_t used_memory  = (total_memory > free_memory)
-                                  ? (total_memory - free_memory)
-                                  : 0;
-            int written = snprintf(mem_text, sizeof(mem_text), "MEM: %.2f/%.2fMB",
-                  used_memory  / (1024.0f * 1024.0f),
-                  total_memory / (1024.0f * 1024.0f));
-            mem_len = (size_t)written < sizeof(mem_text)
-                  ? (size_t)written : strlen(mem_text);
+            mem_len           = video_status_memory(mem_text, sizeof(mem_text));
             last_memory_count = video_st->frame_count;
          }
 
@@ -14714,49 +14773,9 @@ static bool video_driver_frame_present(const void *data, unsigned width,
 
    if (video_info.time_show)
    {
-      static char time_text[64];
-      static size_t time_len;
-      static retro_time_t next_time_update;
-      static unsigned time_show_last_format;
-      time_t time_;
-
-      if (   !next_time_update
-          || (new_time >= next_time_update)
-          || video_info.time_show != time_show_last_format)
-      {
-         struct tm tm_;
-         retro_time_t time_update_interval = 0;
-
-         time(&time_);
-
-         time_show_last_format = video_info.time_show;
-         rtime_localtime(&time_, &tm_);
-
-         switch (video_info.time_show)
-         {
-            case TIME_SHOW_HM:
-               time_len = strftime(time_text, sizeof(time_text), "%H:%M", &tm_);
-               time_update_interval = (60 - tm_.tm_sec) * 1000000;
-               break;
-            case TIME_SHOW_HMS:
-               time_len = strftime(time_text, sizeof(time_text), "%H:%M:%S", &tm_);
-               time_update_interval = 500000;
-               break;
-            case TIME_SHOW_HM_AMPM:
-               time_len = strftime_am_pm(time_text, sizeof(time_text), "%I:%M %p", &tm_);
-               time_update_interval = (60 - tm_.tm_sec) * 1000000;
-               break;
-            case TIME_SHOW_HMS_AMPM:
-               time_len = strftime_am_pm(time_text, sizeof(time_text), "%I:%M:%S %p", &tm_);
-               time_update_interval = 500000;
-               break;
-         }
-
-         time_text[sizeof(time_text) - 1] = '\0';
-         if (!time_len)
-            time_text[0] = '\0';
-         next_time_update = new_time + time_update_interval;
-      }
+      size_t time_len;
+      const char *time_text = video_status_time(video_info.time_show,
+            new_time, &time_len);
 
       if (!_len)
       {
