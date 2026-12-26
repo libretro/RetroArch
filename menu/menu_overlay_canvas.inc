@@ -68,7 +68,7 @@ struct canvas_control
 {
    struct canvas_preview *preview;
    bool marked;
-   float bounds[2][4]; /* visual and input footprints */
+   float bounds[4]; /* Visual footprint. */
    float scale, opacity;
    uint32_t tint;
    uintptr_t texture;
@@ -158,6 +158,7 @@ struct canvas_frame
    struct canvas_control tiles[CANVAS_SHAPE_COUNT];
    bool apply;
    unsigned capacity, count, selected, geometry_revision;
+   float hitbox[4]; /* Only the selected control displays its input area. */
    float aspect;
    float box[4];
    bool pressed, light, marquee, multi;
@@ -381,19 +382,13 @@ static void overlay_canvas_publish(void)
    unsigned i;
    int64_t now;
    bool geometry_changed;
+   unsigned selected;
    if (!bank->refresh)
       return;
    now = cpu_features_get_time_usec();
    bank->refresh = bank->prepared < bank->count;
    geometry_changed = frame->bank != bank ||
-      frame->geometry_revision != bank->geometry_revision ||
-      frame->selected != *overlay_canvas.selection;
-   if (frame->bank != bank)
-   {
-      overlay_canvas_release(frame->bank);
-      frame->bank = bank;
-      bank->refs++;
-   }
+      frame->geometry_revision != bank->geometry_revision;
    if (bank->count > frame->capacity)
    {
       struct canvas_control *controls = (struct canvas_control*)realloc(
@@ -402,6 +397,13 @@ static void overlay_canvas_publish(void)
          return;
       frame->controls = controls;
       frame->capacity = bank->count;
+   }
+   /* Commit the bank identity only after its control storage is ready. */
+   if (frame->bank != bank)
+   {
+      overlay_canvas_release(frame->bank);
+      frame->bank = bank;
+      bank->refs++;
    }
    for (i = bank->count; i < frame->count; i++)
       overlay_canvas_preview_release(frame->controls[i].preview);
@@ -443,7 +445,14 @@ static void overlay_canvas_publish(void)
    frame->pressed = overlay_canvas.test_press;
    frame->light = overlay_canvas.light;
    frame->count = bank->count;
-   frame->selected = bank->empty_box ? bank->count : *overlay_canvas.selection;
+   selected = bank->empty_box ? bank->count : *overlay_canvas.selection;
+   if (selected < bank->count && (geometry_changed || frame->selected != selected))
+   {
+      float *v = frame->hitbox;
+      if (!overlay_editor_hitbox(selected, v, v+1, v+2, v+3))
+         memset(v, 0, sizeof(frame->hitbox));
+   }
+   frame->selected = selected;
    frame->multi = bank->marked_count > 1;
    frame->guide_x = overlay_canvas.guide_x;
    frame->guide_y = overlay_canvas.guide_y;
@@ -453,7 +462,6 @@ static void overlay_canvas_publish(void)
    for (i = 0; i < frame->count; i++)
    {
       struct canvas_control *c = &frame->controls[i];
-      unsigned pass;
       c->marked = bank->marked[i];
       c->scale = c->opacity = 1.0f;
       c->tint = 0;
@@ -502,15 +510,11 @@ static void overlay_canvas_publish(void)
          }
          overlay_canvas_publish_preview(c, p, bank);
       }
-      if (!geometry_changed)
-         continue;
-      for (pass = 0; pass <= (unsigned)(i == frame->selected); pass++)
+      if (geometry_changed)
       {
-         float *v = c->bounds[pass];
-         bool valid = pass ? overlay_editor_hitbox(i, v, v+1, v+2, v+3)
-               : overlay_editor_bounds(i, true, v, v+1, v+2, v+3);
-         if (!valid)
-            memset(v, 0, 4 * sizeof(*v));
+         float *v = c->bounds;
+         if (!overlay_editor_bounds(i, true, v, v+1, v+2, v+3))
+            memset(v, 0, sizeof(c->bounds));
       }
    }
    retro_triple_buffer_publish(&canvas_exchange);
@@ -2459,10 +2463,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
    }
    overlay_canvas.pressed = down;
    if (action != MENU_ACTION_NOOP)
-   {
       overlay_canvas.bank->refresh = true;
-      overlay_canvas.bank->geometry_revision++;
-   }
    if (action == MENU_ACTION_OK && n)
    {
       overlay_canvas_unmark(overlay_canvas.bank);
@@ -2474,6 +2475,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
    {
       bool horizontal = action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT;
       int delta = (action == MENU_ACTION_LEFT || action == MENU_ACTION_UP) ? -1 : 1;
+      overlay_canvas.bank->geometry_revision++;
       if (overlay_canvas.bank->marked_count > 1)
       {
          float step = delta * OVERLAY_EDITOR_ADJUST_STEP;
@@ -2748,7 +2750,7 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
       unsigned pass;
       for (pass = 0; pass <= (unsigned)selected; pass++)
       {
-         const float *v = c->bounds[pass];
+         const float *v = pass ? frame->hitbox : c->bounds;
          float cx = v[0], cy = v[1], rw = v[2], rh = v[3];
          int x0, x1, y0, y1;
          uint32_t color = pass ? 0xffedb857 : (selected || c->marked) ? 0xff48dacc : 0xffadb6c0;

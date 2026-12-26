@@ -50,7 +50,7 @@ static float large_radius[5] = {0.10f, 0.10f, 0.10f};
 float overlay_editor_aspect(void) { return 600.0f / 367.0f; }
 unsigned overlay_editor_count(void) { return control_count; }
 static bool raster, match_shape;
-static unsigned art_reads;
+static unsigned art_reads, bounds_reads;
 static const char *edited_art[64];
 const char *overlay_editor_art(unsigned i)
 {
@@ -65,6 +65,7 @@ unsigned overlay_editor_group_parent(unsigned i) { return i; }
 bool overlay_editor_bounds(unsigned i, bool visual, float *x, float *y,
       float *w, float *h)
 {
+   bounds_reads++;
    *x = marquee_fixture ? group_x[i] : center_x;
    *y = marquee_fixture ? group_y[i] : center_y;
    *w = control_count == 1 ? radius : large_radius[i];
@@ -76,7 +77,7 @@ bool overlay_editor_hitbox(unsigned i, float *x, float *y, float *w, float *h)
 {
    *x = marquee_fixture ? group_x[i] : center_x;
    *y = marquee_fixture ? group_y[i] : center_y;
-   *w = *h = 0.1f;
+   *w = *h = 0.1f + i * 0.001f;
    return i < control_count;
 }
 
@@ -2043,7 +2044,7 @@ int main(void)
    point(&menu, dims, 360, 235, false, MENU_ACTION_NOOP);
    frame = (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange);
    assert(frame->controls[0].scale > 1.0f && frame->controls[0].opacity < 1.0f);
-   assert(frame->controls[0].bounds[1][2] == 0.1f);
+   assert(frame->hitbox[2] == 0.1f);
 
    point(&menu, dims, 0, 0, false, MENU_ACTION_INFO);
    frame = (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange);
@@ -2062,17 +2063,27 @@ int main(void)
       {
          for (tick = 0; tick < 9; tick++)
             point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+         /* Warm each frame slot before measuring selection-only changes. */
+         for (tick = 0; tick < 6; tick++)
+         {
+            overlay_canvas.bank->refresh = true;
+            overlay_canvas_publish();
+            retro_triple_buffer_front(&canvas_exchange);
+         }
+         bounds_reads = 0;
          for (i = 0; i < 3; i++)
          {
             point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
             frame = (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange);
             assert(frame->selected == i);
+            assert(frame->hitbox[2] == 0.1f + i * 0.001f);
             assert(frame->controls[i].software);
             widths[i] = frame->controls[i].software->width;
             heights[i] = frame->controls[i].software->height;
             assert(widths[i] >= 600 && heights[i] >= 500);
             point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
          }
+         assert(bounds_reads == 0);
          frame = (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange);
          for (i = 0; i < 3; i++)
          {
