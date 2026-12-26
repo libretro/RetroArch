@@ -81,7 +81,7 @@
 #define PID_8BITDO_ULTIMATE_3  SWAP_IF_BIG(0x202f)
 
 /* The HID owner publishes a slot and retires it before freeing the
- * pad. One word holds admission (bit 0) and readers (increments of 2)
+ * pad. One word holds admission, idle support and readers (increments of 4)
  * so a reader's claim and the owner's close have one atomic order.
  * The slot storage must outlive all attempts to acquire it. */
 struct joypad_connection

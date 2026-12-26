@@ -131,6 +131,71 @@ static void check_vacant(joypad_connection_t *slot, const char *why)
    pad_connection_release_slot(slot);
 }
 
+static unsigned told_player;
+static void remember_player(void *data, unsigned player)
+{
+   CHECK(data == &payload, "wrong player target");
+   told_player = player;
+}
+
+static joypad_connection_t *ports[2];
+static int values[2];
+
+static int8_t port_status(void *data, int index)
+{
+   (void)data;
+   return ports[index] ? PAD_CONNECT_BOUND : PAD_CONNECT_READY;
+}
+
+static void *bind_port(void *data, int index, joypad_connection_t *slot)
+{
+   (void)data;
+   ports[index] = slot;
+   return &values[index];
+}
+
+static void unbind_port(void *data)
+{
+   ports[data == &values[1]] = NULL;
+}
+
+static joypad_connection_t *bound_port(void *data, int index)
+{
+   (void)data;
+   return ports[index];
+}
+
+static void check_registration(void)
+{
+   pad_connection_interface_t iface = {0};
+   joypad_connection_t *list = pad_connection_init(2);
+   CHECK(list, "registration list allocation failed");
+   iface.set_player = remember_player;
+   pad_connection_set_player(list, 3);
+   pad_connection_pad_register(list, &iface, &payload, NULL, NULL, SLOT_AUTO);
+   CHECK(told_player == 3, "registered pad missed its slot's player");
+   pad_connection_pad_deregister(list, &iface, &payload);
+   check_vacant(list, "nameless pad kept its slot");
+   iface.set_player = NULL;
+   iface.multi_pad = true;
+   iface.max_pad = 2;
+   iface.status = port_status;
+   iface.pad_init = bind_port;
+   iface.pad_deinit = unbind_port;
+   iface.joypad = bound_port;
+   CHECK(pad_connection_find_vacant_pad(list) == 0, "could not reserve slot");
+   pad_connection_pad_register(list, &iface, NULL, NULL, NULL, 0);
+   CHECK(ports[0] == list && ports[1] == list + 1,
+         "two ports claimed the same reserved slot");
+   pad_connection_pad_refresh(list, &iface, NULL, NULL, NULL);
+   CHECK(!ports[0] && !ports[1], "refresh left disconnected ports bound");
+   pad_connection_pad_refresh(list, &iface, NULL, NULL, NULL);
+   CHECK(ports[0] == list && ports[1] == list + 1, "ports failed to rebind");
+   pad_connection_pad_deregister(list, &iface, NULL);
+   CHECK(!ports[0] && !ports[1], "adapter removal left ports bound");
+   pad_connection_destroy(list);
+}
+
 static void check_admission(joypad_connection_t *slot)
 {
    pad_connection_interface_t multi;
@@ -227,12 +292,21 @@ static void retire(void *data)
 {
    pad_connection_pad_deinit((joypad_connection_t*)data, 0);
 }
+static retro_atomic_int_t idle_calls;
+static void check_idle(void *data)
+{
+   if (*(int*)data != 42)
+      retro_atomic_fetch_add_int(&bad_reads, 1);
+   retro_atomic_fetch_add_int(&idle_calls, 1);
+}
+
 static void read_many(void *data)
 {
    joypad_connection_t *slot = (joypad_connection_t*)data;
    while (!retro_atomic_load_acquire_int(&stop))
    {
       int value = pad_connection_get_axis(slot, 0, 0);
+      pad_connection_idle(slot);
       if (value != 0 && value != 42)
          retro_atomic_fetch_add_int(&bad_reads, 1);
       /* as a reader does, between reads: four spinning without a break
@@ -307,6 +381,14 @@ int main(void)
    pad_connection_release(slot);
    pad_connection_pad_deinit(slot, 0);
 
+   fake_iface.idle = check_idle;
+   fake_iface.set_rumble = NULL;
+   publish(slot);
+   pad_connection_idle(slot);
+   pad_connection_pad_deinit(slot, 0);
+   pad_connection_idle(slot);
+   CHECK(retro_atomic_load_acquire_int(&idle_calls) == 1,
+         "idle did not run exactly once on the live slot");
    for (i = 0; i < 4; i++)
    {
       readers[i] = sthread_create(read_many, slot);
@@ -323,6 +405,7 @@ int main(void)
    CHECK(!retro_atomic_load_acquire_int(&bad_reads), "reader saw invalid payload");
    CHECK(!retro_atomic_load_acquire_int(&slot->gate), "closed gate leaked readers");
    pad_connection_destroy(slot);
+   check_registration();
    puts("PASS connection gate: admitted retirement, rejected reuse, concurrent churn");
    return 0;
 }
