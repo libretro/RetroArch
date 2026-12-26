@@ -152,6 +152,15 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(strstr(overlay_editor_art(0), "/40bafaff/") && strstr(overlay_editor_art(0), "/gradient"));
       REQUIRE(overlay_editor_adjust(0, OVERLAY_EDIT_PULSE, 1));
       REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_PULSE, value, sizeof(value)), "Pulse"));
+      REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_EFFECT_SPEED, value, sizeof(value)), "100%"));
+      REQUIRE(overlay_editor_adjust(0, OVERLAY_EDIT_EFFECT_SPEED, 1));
+      REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_EFFECT_SPEED, value, sizeof(value)), "125%"));
+      {
+         unsigned trigger, ms;
+         float scale, opacity;
+         overlay_editor_animation(0, &trigger, &ms, &scale, &opacity);
+         REQUIRE(ms == 720);
+      }
       REQUIRE(overlay_editor_adjust(0, OVERLAY_EDIT_PULSE, 1));
       REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_PULSE, value, sizeof(value)), "Rainbow"));
       REQUIRE(overlay_editor_adjust(0, OVERLAY_EDIT_PULSE, 1));
@@ -344,13 +353,13 @@ bool overlay_editor_test(const char *dir)
       memcpy(page_text, text, len + 1);
       /* A duplicate's self-link follows the new name, not the source. */
       pending = overlay_editor_qr_read("RAP1|landscape-digital|1.5|||true|||auto\n"
-            "overlay_next,.5,.5,rect,.1,.1\tB@shape/rounded-rect/282828ff/c0c0c0ff/4/30/gradient\tLrainbow\tWlandscape-digital\n");
+            "overlay_next,.5,.5,rect,.1,.1\tB@shape/rounded-rect/282828ff/c0c0c0ff/4/30/gradient\tLrainbow\tWlandscape-digital\t]125\n");
       REQUIRE(pending && overlay_editor_qr_insert(pending, 0, 0, NULL));
       overlay_editor_qr_free(pending);
       REQUIRE(overlay_editor_qr_write(text, sizeof(text), 0, NULL, NULL));
       REQUIRE(strstr(text, "/30/gradient\tLrainbow"));
       REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_RADIUS, value, sizeof(value)), "30%"));
-      REQUIRE(strstr(text, "\tWlandscape-qr-13\n"));
+      REQUIRE(strstr(text, "\tWlandscape-qr-13\t]125\n"));
       REQUIRE(overlay_editor_undo());
       pending = overlay_editor_qr_read("RAP1|portrait-test|0.6|||true|||auto\n"
             "overlay_next,.5,.5,rect,.1,.1\tB@shape/square\tWportrait-test\n");

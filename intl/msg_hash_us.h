@@ -42892,6 +42892,10 @@ MSG_HASH(
    "Apply"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_EFFECT_SPEED,
+   "Effect Speed"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_PULSE,
    "Color Effect"
    )

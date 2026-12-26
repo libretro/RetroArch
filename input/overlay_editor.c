@@ -1024,17 +1024,13 @@ void overlay_editor_animation(unsigned index, unsigned *trigger, unsigned *ms,
          return;
       }
       mode = editor_desc(index, "_anim_trigger");
-      if (!strcmp(mode, "rainbow"))
+      if (!strcmp(mode, "rainbow") || !strcmp(mode, "pulse"))
       {
-         *trigger = 3;
-         *ms = OVERLAY_RAINBOW_HALF_MS;
-         return;
-      }
-      if (!strcmp(mode, "pulse"))
-      {
-         *trigger = 2;
-         *ms = 900;
-         *opacity = 0.45f;
+         bool rainbow = !strcmp(mode, "rainbow");
+         *trigger = rainbow ? 3 : 2;
+         *ms = overlay_v2_effect_ms(rainbow,
+               overlay_v2_effect_speed(editor_desc(index, "_effect_speed")));
+         *opacity = rainbow ? 1.0f : 0.45f;
          return;
       }
       duration = editor_desc(index, "_anim_ms");
@@ -1430,7 +1426,7 @@ bool overlay_editor_can_adjust(unsigned index, enum overlay_editor_property prop
    }
    if (prop == OVERLAY_EDIT_LED)
       return editor_led(index) != 0;
-   if (prop == OVERLAY_EDIT_PULSE)
+   if (prop == OVERLAY_EDIT_PULSE || prop == OVERLAY_EDIT_EFFECT_SPEED)
    {
       const char *mode;
       if (index >= overlay_editor_count())
@@ -2935,6 +2931,11 @@ const char *overlay_editor_value(unsigned index, enum overlay_editor_property pr
       snprintf(buf, size, "%s%%", value);
       return buf;
    }
+   if (prop == OVERLAY_EDIT_EFFECT_SPEED)
+   {
+      snprintf(buf, size, "%u%%", overlay_v2_effect_speed(editor_desc(index, "_effect_speed")));
+      return buf;
+   }
    if (prop == OVERLAY_EDIT_PULSE)
    {
       const char *mode = editor_desc(index, "_anim_trigger");
@@ -3098,6 +3099,24 @@ bool overlay_editor_adjust_step(unsigned index, enum overlay_editor_property pro
          editor_key(key, sizeof(key), index, "_led");
          editor_start_change();
          return editor_set(key, number);
+      }
+      case OVERLAY_EDIT_EFFECT_SPEED:
+      {
+         unsigned speed;
+         char number[8];
+         if (!overlay_editor_can_adjust(index, prop))
+            return false;
+         editor_key(key, sizeof(key), index, "_effect_speed");
+         speed = overlay_v2_effect_speed(editor_field(key));
+         if (delta < 0 ? speed == 25 : speed == 200)
+         {
+            *at_limit = true;
+            return false;
+         }
+         speed = (delta < 0 ? (speed - 1) / 25 : speed / 25 + 1) * 25;
+         snprintf(number, sizeof(number), "%u", speed);
+         editor_start_change();
+         return editor_set(key, speed == 100 ? NULL : number);
       }
       case OVERLAY_EDIT_PULSE:
          if (!overlay_editor_can_adjust(index, prop))

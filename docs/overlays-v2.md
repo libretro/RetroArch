@@ -69,7 +69,8 @@ A styled reference takes the form `@shape/kind/fill/stroke/width`. Fill and stro
 
 | Descriptor suffix | Meaning |
 | --- | --- |
-| `_anim_trigger` | `press` animates toward the endpoint while held and reverses on release. `loop` repeatedly travels to the endpoint and back. `pulse` fades over 900 ms each way at fixed size. `rainbow` cycles the RGB tint independently of opacity. Omission or `off` leaves the element static. |
+| `_anim_trigger` | `press` animates toward the endpoint while held and reverses on release. `loop` repeatedly travels to the endpoint and back. `pulse` fades over 900 ms by default each way at fixed size. `rainbow` cycles the RGB tint independently of opacity. Omission or `off` leaves the element static. |
+| `_effect_speed` | Pulse and Rainbow speed in percent (25 to 200). At 100% a full Pulse cycle takes 1.8 seconds and Rainbow takes 6 seconds. Missing or invalid values default to 100%. |
 | `_anim_ms` | Duration of one leg in milliseconds, from 1 to 60000. The runtime default is 120 ms. |
 | `_anim_scale` | Target visual scale relative to the resting size, greater than 0 and at most 16. The default is 1. |
 | `_anim_opacity` | Target opacity multiplier from 0 to 1. The default is 1. |

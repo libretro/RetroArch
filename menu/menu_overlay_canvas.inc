@@ -132,7 +132,7 @@ struct canvas_qr_view
 struct canvas_frame
 {
    struct canvas_context context;
-   char page_names[8][80];
+   char page_names[9][80];
 #ifdef HAVE_RQR
    struct canvas_qr_view qr;
 #endif
@@ -151,7 +151,7 @@ struct canvas_frame
 static struct
 {
    struct canvas_context context;
-   char page_names[8][80];
+   char page_names[9][80];
 #ifdef HAVE_RQR
    struct canvas_qr_view qr;
 #endif
@@ -424,7 +424,7 @@ static void overlay_canvas_publish(void)
             c->scale = motion->visual_scale;
             c->opacity = motion->visual_opacity;
             if (motion->rainbow)
-               c->tint = overlay_v2_rainbow_rgb(motion->phase_us);
+               c->tint = overlay_v2_rainbow_rgb(motion->phase_us, motion->duration_ms);
          }
          if (sprite->surface && sprite->surface->inflight)
             bank->refresh = true;

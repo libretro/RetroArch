@@ -400,7 +400,7 @@ static void test_rainbow(void)
    build(NULL);
    with_cache();
    page.motions = motions;
-   motions[1].duration_ms = OVERLAY_RAINBOW_HALF_MS;
+   motions[1].duration_ms = overlay_v2_effect_ms(true, 100);
    motions[1].rainbow = true;
    motions[1].visual_opacity = 1.0f;
    led_map[0] = 1;

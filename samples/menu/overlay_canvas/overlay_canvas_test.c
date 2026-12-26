@@ -266,6 +266,7 @@ bool overlay_editor_arrange(unsigned i, const bool *marked, unsigned count,
 bool overlay_editor_adjust(unsigned i, enum overlay_editor_property prop, int delta)
 {
    if (prop == OVERLAY_EDIT_GRADIENT || prop == OVERLAY_EDIT_PULSE ||
+         prop == OVERLAY_EDIT_EFFECT_SPEED ||
          prop == OVERLAY_EDIT_OPACITY || prop == OVERLAY_EDIT_DEPTH ||
          prop == OVERLAY_EDIT_RADIUS || prop == OVERLAY_EDIT_STROKE_WIDTH || prop == OVERLAY_EDIT_SHAPE || prop == OVERLAY_EDIT_WIDTH ||
          prop == OVERLAY_EDIT_HIT_WIDTH || prop == OVERLAY_EDIT_HIT_HEIGHT)
@@ -1173,7 +1174,7 @@ static void check_tools(unsigned dims, bool touch)
       struct canvas_panel panel;
       struct canvas_bank *bank = overlay_canvas.bank;
       overlay_canvas_panel(dims, &overlay_canvas.context, &panel);
-      assert(panel.count == 8 && overlay_canvas.context.tools[4] == MSG_OVERLAY_EDIT_STROKE_WIDTH);
+      assert(panel.count == 9 && overlay_canvas.context.tools[4] == MSG_OVERLAY_EDIT_STROKE_WIDTH);
       choose_context_item(dims, MSG_OVERLAY_EDIT_FILL);
       assert(overlay_canvas.context.gallery && overlay_canvas.context.colors);
       assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
@@ -1257,6 +1258,8 @@ static void check_tools(unsigned dims, bool touch)
       choose_context_item(dims, MSG_OVERLAY_EDIT_GRADIENT);
       assert(overlay_canvas.context.open);
       choose_context_item(dims, MSG_OVERLAY_EDIT_PULSE);
+      assert(overlay_canvas.context.open);
+      choose_context_item(dims, MSG_OVERLAY_EDIT_EFFECT_SPEED);
       assert(overlay_canvas.context.open);
       for (tap = 0; tap < 2; tap++)
       {

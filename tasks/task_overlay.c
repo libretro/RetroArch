@@ -1228,17 +1228,15 @@ static bool task_overlay_load_desc(
          }
          else if (!animate)
             m->duration_ms = 0;
-         else if (!strcmp(entry->value, "rainbow"))
+         else if (!strcmp(entry->value, "rainbow") || !strcmp(entry->value, "pulse"))
          {
-            m->rainbow = true;
-            m->duration_ms = OVERLAY_RAINBOW_HALF_MS;
-            m->scale = m->opacity = 1.0f;
-         }
-         else if (!strcmp(entry->value, "pulse"))
-         {
-            m->duration_ms = 900;
+            m->rainbow = !strcmp(entry->value, "rainbow");
+            strlcpy_lit(conf_key + _len, "_effect_speed", sizeof(conf_key) - _len);
+            entry = config_get_entry(conf, conf_key);
+            m->duration_ms = overlay_v2_effect_ms(m->rainbow,
+                  overlay_v2_effect_speed(entry ? entry->value : NULL));
             m->scale = 1.0f;
-            m->opacity = 0.45f;
+            m->opacity = m->rainbow ? 1.0f : 0.45f;
          }
          m->visual_scale = m->visual_opacity = m->sent_scale = 1.0f;
       }

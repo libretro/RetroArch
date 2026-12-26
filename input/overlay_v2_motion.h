@@ -24,13 +24,36 @@ struct overlay_v2_motion
    int16_t travel;
 };
 
+/* Both presets use the same per-control rate, independent of press
+ * animation timing. Missing or invalid settings keep the original rate. */
+static INLINE unsigned overlay_v2_effect_speed(const char *text)
+{
+   unsigned speed = 0;
+   if (text)
+      while (*text)
+      {
+         if (*text < '0' || *text > '9')
+            return 100;
+         speed = speed * 10 + (*text++ - '0');
+         if (speed > 200)
+            return 100;
+      }
+   return speed < 25 ? 100 : speed;
+}
+
+static INLINE unsigned overlay_v2_effect_ms(bool rainbow, unsigned speed)
+{
+   return ((rainbow ? 300000u : 90000u) + speed / 2) / speed;
+}
+
 /* The loop phase spans both halves of a cycle. Keep the low channel
  * at 64 so a saturated source never vanishes under the tint. */
-#define OVERLAY_RAINBOW_HALF_MS 3000u
-static INLINE uint32_t overlay_v2_rainbow_rgb(unsigned phase_us)
+static INLINE uint32_t overlay_v2_rainbow_rgb(unsigned phase_us, unsigned half_ms)
 {
-   unsigned sector = phase_us / 1000000u;
-   unsigned ramp = (phase_us % 1000000u) * 191u / 1000000u;
+   /* At 25% speed the half-cycle is 12 s. Both products fit in 32 bits. */
+   unsigned span = half_ms * 1000u;
+   unsigned sector = phase_us * 3 / span;
+   unsigned ramp = (phase_us * 3 % span) * 191u / span;
    unsigned mid = sector & 1 ? 255 - ramp : 64 + ramp;
    switch (sector)
    {

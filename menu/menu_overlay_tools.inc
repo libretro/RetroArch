@@ -53,6 +53,7 @@ static enum overlay_editor_property overlay_canvas_style_prop(enum msg_hash_enum
       case MSG_OVERLAY_EDIT_WIDTH: return OVERLAY_EDIT_WIDTH;
       case MSG_OVERLAY_EDIT_HEIGHT: return OVERLAY_EDIT_HEIGHT;
       case MSG_OVERLAY_EDIT_GRADIENT: return OVERLAY_EDIT_GRADIENT;
+      case MSG_OVERLAY_EDIT_EFFECT_SPEED: return OVERLAY_EDIT_EFFECT_SPEED;
       case MSG_OVERLAY_EDIT_PULSE: return OVERLAY_EDIT_PULSE;
       case MSG_OVERLAY_EDIT_RADIUS: return OVERLAY_EDIT_RADIUS;
       case MSG_OVERLAY_EDIT_SHAPE: return OVERLAY_EDIT_SHAPE;
@@ -86,7 +87,10 @@ static unsigned overlay_canvas_shape_rows(enum msg_hash_enums *rows,
    {
       rows[n++] = MSG_OVERLAY_EDIT_GRADIENT;
       if (overlay_editor_can_adjust(index, OVERLAY_EDIT_PULSE))
+      {
          rows[n++] = MSG_OVERLAY_EDIT_PULSE;
+         rows[n++] = MSG_OVERLAY_EDIT_EFFECT_SPEED;
+      }
    }
    if (!appearance && !overlay_editor_locked(index))
    {
@@ -367,18 +371,30 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
          return;
       }
    }
-   else if (choice == MSG_OVERLAY_EDIT_PULSE || choice == MSG_OVERLAY_EDIT_DEPTH ||
+   else if (choice == MSG_OVERLAY_EDIT_EFFECT_SPEED ||
+         choice == MSG_OVERLAY_EDIT_PULSE || choice == MSG_OVERLAY_EDIT_DEPTH ||
          choice == MSG_OVERLAY_EDIT_SLIDE ||
          choice == MSG_OVERLAY_EDIT_DETENT || choice == MSG_OVERLAY_EDIT_DIGITAL_THRESHOLD)
    {
-      changed = overlay_editor_adjust(index, overlay_canvas_style_prop(choice), delta);
+      bool at_limit;
+      changed = overlay_editor_adjust_step(index, overlay_canvas_style_prop(choice), delta, &at_limit);
+      if (at_limit)
+      {
+         ctx->open = true;
+         bank->refresh = true;
+         overlay_canvas_publish();
+         return;
+      }
       if (changed)
       {
          /* A change of feel never invalidates the artwork. */
          struct overlay_v2_motion *m = &bank->sprites[index].motion;
+         unsigned old_ms = m->duration_ms, old_phase = m->phase_us;
          unsigned trigger;
          memset(m, 0, sizeof(*m));
          overlay_editor_animation(index, &trigger, &m->duration_ms, &m->scale, &m->opacity);
+         if (choice == MSG_OVERLAY_EDIT_EFFECT_SPEED && old_ms && m->duration_ms)
+            m->phase_us = (unsigned)((uint64_t)old_phase * m->duration_ms / old_ms);
          m->loop = trigger >= 2;
          m->rainbow = trigger == 3;
          if (!trigger)
