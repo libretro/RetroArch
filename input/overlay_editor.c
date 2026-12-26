@@ -1506,10 +1506,11 @@ rollback:
 }
 
 bool overlay_editor_paste_style(unsigned index, const bool *marked, unsigned count,
-      const struct overlay_v2_style *source)
+      const struct overlay_v2_style *source, bool *applied)
 {
    unsigned i;
    bool changed = false;
+   *applied = false;
    if (!editor_doc || editor_saving || editor_gesture || !source ||
          count != overlay_editor_count() || index >= count || (marked && !marked[index]))
       return false;
@@ -1544,6 +1545,7 @@ bool overlay_editor_paste_style(unsigned index, const bool *marked, unsigned cou
       if (!editor_set(key, ref))
          return false;
    }
+   *applied = changed;
    return true;
 
 rollback:

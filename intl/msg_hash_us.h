@@ -42583,6 +42583,30 @@ MSG_HASH(
    "Paste Style"
    )
 MSG_HASH(
+   MSG_OVERLAY_STYLE_COPIED,
+   "Style copied."
+   )
+MSG_HASH(
+   MSG_OVERLAY_STYLE_APPLIED,
+   "Style applied."
+   )
+MSG_HASH(
+   MSG_OVERLAY_STYLE_MATCH,
+   "Style already matches."
+   )
+MSG_HASH(
+   MSG_OVERLAY_STYLE_EMPTY,
+   "Copy a style first."
+   )
+MSG_HASH(
+   MSG_OVERLAY_STYLE_SOURCE,
+   "Select one procedural button to copy its style."
+   )
+MSG_HASH(
+   MSG_OVERLAY_STYLE_TARGET,
+   "Select procedural buttons to apply the style."
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_MORE_BINDS,
    "More Bindings"
    )

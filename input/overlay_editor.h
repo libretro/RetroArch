@@ -21,7 +21,7 @@ enum overlay_editor_property
    0x00000000u, 0xe75d65ffu, 0x559de0ffu, 0x72bc84ffu, 0xe8c05affu
 struct overlay_v2_style;
 bool overlay_editor_paste_style(unsigned index, const bool *marked, unsigned count,
-      const struct overlay_v2_style *source);
+      const struct overlay_v2_style *source, bool *applied);
 bool overlay_editor_selection_style(unsigned index, const bool *marked, unsigned count,
       enum overlay_editor_property prop, uint32_t picked, int delta);
 bool overlay_editor_choose_color(unsigned index, enum overlay_editor_property prop, uint32_t color);

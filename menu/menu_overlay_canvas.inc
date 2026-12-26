@@ -2209,14 +2209,25 @@ static void overlay_canvas_input(struct menu_state *menu_st,
    {
       struct canvas_bank *bank = overlay_canvas.bank;
       bool multi = bank->marked_count > 1;
-      if (bank->empty_box || i >= n || overlay_canvas.pressed || overlay_canvas.gesture ||
+      bool copy = (clip & CANVAS_COPY_STYLE) != 0;
+      if (overlay_canvas.pressed || overlay_canvas.gesture)
+         return;
+      if (!copy && !*overlay_canvas.copied_style.kind)
+      {
+         overlay_canvas_style_feedback(MSG_OVERLAY_STYLE_EMPTY);
+         return;
+      }
+      if (bank->empty_box || i >= n || (copy && multi) ||
             (multi ? !overlay_canvas_all_adjustable(bank, OVERLAY_EDIT_FILL)
                    : !overlay_editor_can_adjust(i, OVERLAY_EDIT_FILL)))
+      {
+         overlay_canvas_style_feedback(copy ? MSG_OVERLAY_STYLE_SOURCE : MSG_OVERLAY_STYLE_TARGET);
          return;
+      }
       /* Keyboard actions have no open panel to establish selection scope. */
       ctx->multi = multi;
       ctx->style = false;
-      if (!multi && (clip & CANVAS_COPY_STYLE))
+      if (copy)
          overlay_canvas_tool_action(menu_st, MSG_OVERLAY_EDIT_COPY_STYLE, MENU_ACTION_OK);
       if ((clip & CANVAS_PASTE_STYLE) && *overlay_canvas.copied_style.kind)
          overlay_canvas_tool_action(menu_st, MSG_OVERLAY_EDIT_PASTE_STYLE, MENU_ACTION_OK);

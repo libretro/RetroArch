@@ -29,7 +29,7 @@ static enum image_type_enum menu_drop_image_type(const char *src, size_t len)
 }
 #endif
 static enum msg_hash_enums last_message;
-#define runloop_msg_queue_push(msg, ...) ((void)(msg), assert(overlay_editor_busy() || last_message == MSG_OVERLAY_EDIT_TRACED || last_message == MSG_OVERLAY_EDIT_TRACE_FAILED || last_message == MSG_OVERLAY_QR_MISSING_PAGE))
+#define runloop_msg_queue_push(msg, ...) ((void)(msg), assert(overlay_editor_busy() || last_message == MSG_OVERLAY_EDIT_TRACED || last_message == MSG_OVERLAY_EDIT_TRACE_FAILED || last_message == MSG_OVERLAY_QR_MISSING_PAGE || (last_message >= MSG_OVERLAY_STYLE_COPIED && last_message <= MSG_OVERLAY_STYLE_TARGET)))
 static unsigned preview_ticks;
 void input_driver_keypress_vibrate(void) { preview_ticks++; }
 #include "../../../menu/menu_overlay_canvas.inc"
@@ -224,9 +224,10 @@ bool overlay_editor_choose_shape(unsigned index, const char *name)
 }
 static unsigned style_pastes;
 bool overlay_editor_paste_style(unsigned index, const bool *marked, unsigned count,
-      const struct overlay_v2_style *source)
+      const struct overlay_v2_style *source, bool *applied)
 {
    assert(index < count && *source->kind);
+   *applied = true;
    style_pastes += marked ? 2 : 1;
    return true;
 }
@@ -1176,12 +1177,16 @@ static void check_tools(unsigned dims, bool touch)
    choose_context_item(dims, MSG_OVERLAY_EDIT_TOOLS);
    choose_context_item(dims, MSG_OVERLAY_EDIT_PASTE_STYLE);
    assert(!overlay_canvas.context.open && style_pastes == 1);
+   assert(last_message == MSG_OVERLAY_STYLE_APPLIED);
    overlay_canvas.copied_style.kind[0] = 0;
+   menu.overlay_clip_keys = CANVAS_PASTE_STYLE;
+   point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
+   assert(last_message == MSG_OVERLAY_STYLE_EMPTY && style_pastes == 1);
    assert(!menu_overlay_canvas_key(true, RETROK_c, false, true));
    assert(menu_overlay_canvas_key(true, RETROK_c, true, true));
    assert(menu.overlay_clip_keys == CANVAS_COPY_STYLE);
    point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
-   assert(*overlay_canvas.copied_style.kind);
+   assert(*overlay_canvas.copied_style.kind && last_message == MSG_OVERLAY_STYLE_COPIED);
    assert(menu_overlay_canvas_key(true, RETROK_c, true, false));
    assert(!menu.overlay_clip_keys);
    menu_overlay_canvas_key(false, RETROK_c, false, false);
@@ -1522,6 +1527,9 @@ static void check_marquee_move(bool reverse)
    menu_overlay_canvas_key(false, RETROK_v, true, true);
    point(&menu, dims, 120, 216, false, MENU_ACTION_NOOP);
    assert(style_pastes == 4 && overlay_canvas.bank->marked_count == 2);
+   menu.overlay_clip_keys = CANVAS_COPY_STYLE;
+   point(&menu, dims, 120, 216, false, MENU_ACTION_NOOP);
+   assert(last_message == MSG_OVERLAY_STYLE_SOURCE);
    effect_edits = 0;
    point(&menu, dims, 120, 216, false, MENU_ACTION_SEARCH);
    choose_context_item(dims, MSG_OVERLAY_EDIT_ARRANGE);

@@ -226,6 +226,13 @@ static unsigned overlay_canvas_selection_rows(enum msg_hash_enums *rows,
    return n;
 }
 
+static void overlay_canvas_style_feedback(enum msg_hash_enums id)
+{
+   const char *msg = msg_hash_to_str(id);
+   runloop_msg_queue_push(msg, strlen(msg), 1, 90, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+}
+
 static void overlay_canvas_tool_action(struct menu_state *menu_st,
       enum msg_hash_enums choice, enum menu_action action)
 {
@@ -303,6 +310,7 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
       if (input_overlay_v2_style_parse(overlay_editor_art(index), &style))
       {
          overlay_canvas.copied_style = style;
+         overlay_canvas_style_feedback(MSG_OVERLAY_STYLE_COPIED);
          return;
       }
    }
@@ -494,8 +502,15 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
    else
    {
       if (choice == MSG_OVERLAY_EDIT_PASTE_STYLE)
-         changed = overlay_editor_paste_style(index, ctx->multi ? bank->marked : NULL,
-               bank->count, &overlay_canvas.copied_style);
+      {
+         if (overlay_editor_paste_style(index, ctx->multi ? bank->marked : NULL,
+                  bank->count, &overlay_canvas.copied_style, &changed))
+         {
+            overlay_canvas_style_feedback(changed ? MSG_OVERLAY_STYLE_APPLIED : MSG_OVERLAY_STYLE_MATCH);
+            if (!changed)
+               return;
+         }
+      }
       else if (ctx->multi)
       {
          uint32_t picked = ctx->color;
