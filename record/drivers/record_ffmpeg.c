@@ -236,20 +236,14 @@ typedef struct ffmpeg
 
    AVPacket *pkt;
 
-   /* The three queues to the encoder thread.  Single producer (the
-    * main thread in ffmpeg_push_video / ffmpeg_push_audio), single
-    * consumer (ffmpeg_thread), so lock-free retro_spsc rings: the
-    * push of a frame - up to MAX_FRAMES frames of fb_dims in
-    * video_fifo - and the encoder's read of one no
-    * longer exclude each other, where before both copied the whole
-    * frame under one lock.
-    * After deinit_thread() has joined the encoder, the main thread
-    * drains them alone (ffmpeg_flush_buffers). */
+   /* Each queued descriptor holds one slot until conversion finishes.
+    * A lend or duplicate leaves its slot untouched. Only the producer
+    * advances video_slot. The joined worker's queue drains on finalize. */
    retro_spsc_t audio_fifo;
-   retro_spsc_t video_fifo;
    retro_spsc_t attr_fifo;
-   /* Used by the encoder, then by the drain after sthread_join(). */
-   void *video_scratch;
+   uint8_t *video_slots;
+   size_t video_stride;
+   unsigned video_slot;
    bool fifos_init;
    /* Encoder-owned until the thread is joined. */
    bool encode_failed;
@@ -302,8 +296,7 @@ typedef struct ffmpeg
    int64_t  video_last_key_pts;
 } ffmpeg_t;
 
-/* attr_fifo record: the frame plus the drops right before it. One that
- * was lent is read where it lies, and has nothing in video_fifo. */
+/* The frame and the drops right before it. */
 struct ff_video_attr
 {
    struct record_video_data vid;
@@ -1313,11 +1306,7 @@ static bool ffmpeg_init_muxer_post(ffmpeg_t *handle)
 #define DEFAULT_VIDEO_FIFO_FRAMES 32
 #define MIN_VIDEO_FIFO_FRAMES      8
 #define MAX_VIDEO_FIFO_FRAMES    128
-/* The video ring's ceiling in bytes, a power of two so the ring, which
- * rounds up to one, stays within it: 32 1080p 32-bit frames where the
- * address space is 32-bit, 128 elsewhere. Deeper queues are shortened
- * to fit, and a ring that still cannot be had is halved down to
- * MIN_VIDEO_FIFO_FRAMES. */
+/* Shorten deep queues to fit, keeping at least eight frames. */
 #define VIDEO_FIFO_BYTES_MAX \
    ((size_t)(sizeof(void*) > 4 ? 1024 : 256) * 1024 * 1024)
 
@@ -1384,14 +1373,18 @@ static bool init_thread(ffmpeg_t *handle)
    double rate = handle->params.samplerate > 0.0
          ? handle->params.samplerate : 48000.0;
 
-   uint64_t frame_bytes = (uint64_t)VIDEO_SCALE_AREA(handle->params.fb_dims)
-         * handle->video.pix_size;
+   /* Keep SIMD overreads within this slot, away from the next writer. */
+   uint64_t frame_bytes = (uint64_t)VIDEO_SCALE_W(handle->params.fb_dims)
+         * VIDEO_SCALE_H(handle->params.fb_dims) * handle->video.pix_size;
+   uint64_t stride = (frame_bytes + 127) & ~(uint64_t)63;
 
+   if (!frame_bytes || stride > SIZE_MAX / MIN_VIDEO_FIFO_FRAMES)
+      return false;
    if (vf < MIN_VIDEO_FIFO_FRAMES || vf > MAX_VIDEO_FIFO_FRAMES)
       vf = DEFAULT_VIDEO_FIFO_FRAMES;
-   if (frame_bytes && (uint64_t)vf * frame_bytes > VIDEO_FIFO_BYTES_MAX)
+   if ((uint64_t)vf * stride > VIDEO_FIFO_BYTES_MAX)
    {
-      vf = (unsigned)(VIDEO_FIFO_BYTES_MAX / frame_bytes);
+      vf = (unsigned)(VIDEO_FIFO_BYTES_MAX / stride);
       if (vf < MIN_VIDEO_FIFO_FRAMES)
          vf = MIN_VIDEO_FIFO_FRAMES;
    }
@@ -1407,32 +1400,22 @@ static bool init_thread(ffmpeg_t *handle)
       handle->data_init = handle->space_init = false;
       return false;
    }
-   /* fifo_new() was never checked; a ring that fails to init fails
-    * the recorder now.  (retro_spsc rounds each capacity up to a
-    * power of two, so they hold at least what the fifos did; the
-    * room checks in the push paths bound both attr and video, so a
-    * larger attr ring cannot admit a frame the video ring lacks
-    * room for.) */
    handle->fifos_init =
          retro_spsc_init(&handle->audio_fifo, (size_t)(rate * AUDIO_FIFO_SECONDS)
                * handle->params.channels * sizeof(int16_t));
    if (handle->fifos_init)
    {
-      /* A frame larger than the address space can hold a ring of
-       * fails here rather than wrapping the size */
-      bool fits = frame_bytes * MIN_VIDEO_FIFO_FRAMES <= (uint64_t)(SIZE_MAX / 2);
+      handle->video_stride = (size_t)stride;
       handle->fifos_init = false;
-      for (; fits && vf >= MIN_VIDEO_FIFO_FRAMES; vf /= 2)
+      for (; vf >= MIN_VIDEO_FIFO_FRAMES; vf /= 2)
       {
-         /* Mirrored, so a frame is one contiguous span across the
-          * wrap: one publish to write, and read in place. */
-         if (retro_spsc_init_mirrored(&handle->video_fifo,
-                  (size_t)(frame_bytes * vf)))
+         if (stride > SIZE_MAX / vf)
+            continue;
+         handle->video_slots = (uint8_t*)av_malloc(handle->video_stride * vf);
+         if (handle->video_slots)
          {
             handle->fifos_init = retro_spsc_init(&handle->attr_fifo,
                   sizeof(struct ff_video_attr) * vf);
-            if (!handle->fifos_init)
-               retro_spsc_free(&handle->video_fifo);
             break;
          }
       }
@@ -1444,7 +1427,7 @@ static bool init_thread(ffmpeg_t *handle)
             " (%u video frames).\n", vf);
       retro_spsc_free(&handle->audio_fifo);
       retro_spsc_free(&handle->attr_fifo);
-      retro_spsc_free(&handle->video_fifo);
+      av_freep(&handle->video_slots);
       retro_eventcount_free(&handle->data);
       retro_eventcount_free(&handle->space);
       handle->data_init = handle->space_init = false;
@@ -1464,7 +1447,7 @@ static bool init_thread(ffmpeg_t *handle)
    }
 
    RARCH_LOG("[FFmpeg] Video queue: %u frames (%.1f MiB), drop-on-full: %s.\n",
-         vf, (double)handle->video_fifo.capacity / (1024.0 * 1024.0),
+         vf, (double)handle->video_stride * vf / (1024.0 * 1024.0),
          handle->allow_frame_drop ? "yes" : "no");
 
    return true;
@@ -1501,8 +1484,7 @@ static void deinit_thread_buf(ffmpeg_t *handle)
    }
    retro_spsc_free(&handle->audio_fifo);
    retro_spsc_free(&handle->attr_fifo);
-   retro_spsc_free(&handle->video_fifo);
-   av_freep(&handle->video_scratch);
+   av_freep(&handle->video_slots);
    handle->fifos_init = false;
 }
 
@@ -1852,11 +1834,17 @@ error:
    return NULL;
 }
 
-static bool ffmpeg_video_fifo_has_room(ffmpeg_t *handle, size_t video_bytes)
+static bool ffmpeg_video_fifo_has_room(ffmpeg_t *handle)
 {
-   return retro_spsc_write_avail(&handle->attr_fifo)
-            >= sizeof(struct ff_video_attr)
-       && retro_spsc_write_avail(&handle->video_fifo) >= video_bytes;
+   /* The byte ring rounds up to a power of two. Limit occupancy to
+    * the actual slot count, including the frame being converted. */
+   return handle->attr_fifo.capacity - retro_spsc_write_avail(&handle->attr_fifo)
+         < sizeof(struct ff_video_attr) * handle->video_fifo_frames;
+}
+
+static uint8_t *ffmpeg_video_slot(ffmpeg_t *handle)
+{
+   return handle->video_slots + handle->video_stride * handle->video_slot;
 }
 
 static void ffmpeg_audio_write_silence(ffmpeg_t *handle);
@@ -1907,82 +1895,54 @@ static void ffmpeg_fill_audio_gap(ffmpeg_t *handle)
    retro_eventcount_notify(&handle->data);
 }
 
-/* Pack whole rows in contiguous spans. Only a row straddling the
- * physical end of a plain ring needs the split copy. */
-static void ffmpeg_video_fifo_write(ffmpeg_t *handle,
-      const uint8_t *src, ptrdiff_t src_pitch,
-      unsigned rows, size_t row_bytes)
+static void ffmpeg_video_pack(uint8_t *dst, const uint8_t *src,
+      ptrdiff_t pitch, unsigned rows, size_t row_bytes)
 {
-   void    *dst;
-   size_t   span;
-   size_t   direct;
-
-   if (!rows || !row_bytes)
-      return;
-
-   /* The caller checked room for the whole frame. A packed source is
-    * one ring write even when it crosses the end of a plain ring. */
-   if (src_pitch >= 0 && (size_t)src_pitch == row_bytes)
+   if (pitch >= 0 && (size_t)pitch == row_bytes)
    {
-      retro_spsc_write(&handle->video_fifo, src, (size_t)rows * row_bytes);
+      memcpy(dst, src, (size_t)rows * row_bytes);
       return;
    }
-
    while (rows)
    {
-      unsigned y;
-      uint8_t *d;
-      span   = retro_spsc_write_begin(&handle->video_fifo, &dst);
-      direct = span / row_bytes;
-      if (direct > rows)
-         direct = rows;
-      d      = (uint8_t*)dst;
-      for (y = 0; y < direct; y++, d += row_bytes)
-      {
-         memcpy(d, src, row_bytes);
-         if (--rows)
-            src += src_pitch;
-      }
-      retro_spsc_write_end(&handle->video_fifo, direct * row_bytes);
-      if (rows && span != direct * row_bytes)
-      {
-         retro_spsc_write(&handle->video_fifo, src, row_bytes);
-         if (--rows)
-            src += src_pitch;
-      }
+      memcpy(dst, src, row_bytes);
+      dst += row_bytes;
+      if (--rows)
+         src += pitch;
    }
 }
 
-/* @reserved: the frame is in the video ring already, unpublished.
- * @lease: it is lent, and @lent set once it is the encoder's. */
+/* Count a presented period only after a successful read or an
+ * intentional skip. A pending asynchronous read is neither. */
+static bool ffmpeg_video_skip(ffmpeg_t *handle)
+{
+   unsigned phase = handle->video.frame_drop_count;
+   ffmpeg_fill_audio_gap(handle);
+   if (++handle->video.frame_drop_count == handle->video.frame_drop_ratio)
+      handle->video.frame_drop_count = 0;
+   return phase != 0;
+}
+
+static void ffmpeg_video_drop(ffmpeg_t *handle)
+{
+   handle->video_frames_dropped++;
+   handle->video_pts_pending++;
+}
+
+/* A direct read has filled the unpublished slot. A lend stays with
+ * the encoder from the moment *lent is set until lease.done. */
 static bool ffmpeg_push_video_impl(void *data,
-      const struct record_video_data *vid, bool *reserved,
+      const struct record_video_data *vid, bool direct,
       const struct record_video_lease *lease, bool *lent)
 {
    unsigned rows;
-   size_t video_bytes;
    struct ff_video_attr attr;
-   bool drop_frame  = false;
    ffmpeg_t *handle = (ffmpeg_t*)data;
 
-   if (!handle || !vid)
+   if (!handle || !vid || !retro_atomic_load_acquire_int(&handle->alive))
       return false;
-
-   /* Every frame the core presents is a frame period of its time,
-    * whether or not frame_drop_ratio keeps it. */
-   if (retro_atomic_load_acquire_int(&handle->alive))
-      ffmpeg_fill_audio_gap(handle);
-
-   drop_frame       = handle->video.frame_drop_count++ %
-      handle->video.frame_drop_ratio;
-
-   handle->video.frame_drop_count %= handle->video.frame_drop_ratio;
-
-   if (drop_frame)
+   if (ffmpeg_video_skip(handle))
       return true;
-
-   if (!retro_atomic_load_acquire_int(&handle->alive))
-      return false;
 
    /* Tightly pack our frame to conserve memory.
     * libretro tends to use a very large pitch.
@@ -2004,18 +1964,17 @@ static bool ffmpeg_push_video_impl(void *data,
       attr.vid.pitch = (int)(VIDEO_SCALE_W(attr.vid.dims)
             * handle->video.pix_size);
 
-   rows        = VIDEO_SCALE_H(attr.vid.dims);
-   video_bytes = attr.lease.done ? 0 : (size_t)rows * attr.vid.pitch;
+   rows = VIDEO_SCALE_H(attr.vid.dims);
+   if (!lease && (uint64_t)rows * attr.vid.pitch > handle->video_stride - 64)
+      return false;
 
    handle->video_frames_in++;
 
    /* Drop mode: a full queue costs this frame, never the frontend. */
-   if (     !reserved && handle->allow_frame_drop
-         && !ffmpeg_video_fifo_has_room(handle, video_bytes))
+   if (     !direct && handle->allow_frame_drop
+         && !ffmpeg_video_fifo_has_room(handle))
    {
-      /* Counted, and said once when the recording ends */
-      handle->video_frames_dropped++;
-      handle->video_pts_pending++;
+      ffmpeg_video_drop(handle);
       return true;
    }
 
@@ -2025,12 +1984,12 @@ static bool ffmpeg_push_video_impl(void *data,
       if (!retro_atomic_load_acquire_int(&handle->alive))
          return false;
 
-      if (reserved || ffmpeg_video_fifo_has_room(handle, video_bytes))
+      if (direct || ffmpeg_video_fifo_has_room(handle))
          break;
 
       key = retro_eventcount_prepare_wait(&handle->space);
       if (     !retro_atomic_load_acquire_int(&handle->alive)
-            || ffmpeg_video_fifo_has_room(handle, video_bytes))
+            || ffmpeg_video_fifo_has_room(handle))
          retro_eventcount_cancel_wait(&handle->space);
       else
          retro_eventcount_commit_wait_timeout(&handle->space, key,
@@ -2054,22 +2013,23 @@ static bool ffmpeg_push_video_impl(void *data,
    handle->video_next_pts   += (int64_t)attr.pts_skip + 1;
    handle->video_pts_pending = 0;
 
-   /* Frame first, attr last: the encoder takes the attr as the
-    * signal that a whole frame is behind it, and the ring's
-    * release/acquire on each write orders the rows before it. */
-   if (reserved)
+   if (direct)
    {
       if (vid->pitch < 0)
          attr.vid.pitch = -attr.vid.pitch;
-      retro_spsc_write_end(&handle->video_fifo, video_bytes);
-      *reserved = false;
    }
    else if (attr.lease.done)
       *lent = true;
-   else
-      ffmpeg_video_fifo_write(handle, (const uint8_t*)vid->data,
-            vid->pitch, rows, (size_t)attr.vid.pitch);
+   else if (!vid->is_dupe)
+   {
+      uint8_t *dst = ffmpeg_video_slot(handle);
+      ffmpeg_video_pack(dst, (const uint8_t*)vid->data, vid->pitch,
+            rows, (size_t)attr.vid.pitch);
+      attr.vid.data = dst;
+   }
 
+   if (++handle->video_slot == handle->video_fifo_frames)
+      handle->video_slot = 0;
    retro_spsc_write(&handle->attr_fifo, &attr, sizeof(attr));
    retro_eventcount_notify(&handle->data);
 
@@ -2173,36 +2133,41 @@ static bool ffmpeg_push_audio_impl(void *data,
 
 }
 
-/* Lend the producer's unpublished span for this read only. The encoder
- * cannot consume it until the attribute is published. A split or busy
- * ring uses the normal frontend buffer and queue policy. */
+/* Lend a slot only for a frame that can reach the encoder. */
 static bool ffmpeg_push_video_readback(void *data, unsigned dims, void *video,
       bool (*read_bgrx)(void *, uint8_t *, bool, bool *), bool idle)
 {
    ffmpeg_t *handle = (ffmpeg_t*)data;
    struct record_video_data vid;
    bool bottom_up = false;
-   bool reserved  = true;
-   void *dst;
+   uint8_t *dst;
    size_t pixels = (size_t)VIDEO_SCALE_W(dims) * VIDEO_SCALE_H(dims);
-   if (!handle || handle->video.pix_size != 4 || handle->params.rotation
-         || !pixels || pixels > SIZE_MAX / 4
-         || !retro_atomic_load_acquire_int(&handle->alive)
-         || !ffmpeg_video_fifo_has_room(handle, pixels * 4)
-         || !retro_spsc_write_reserve(&handle->video_fifo, &dst, pixels * 4))
+   if (!handle || handle->video.pix_size != 4 || !pixels
+         || pixels > (handle->video_stride - 64) / 4
+         || !retro_atomic_load_acquire_int(&handle->alive))
       return false;
 
-   if (read_bgrx(video, (uint8_t*)dst, idle, &bottom_up))
+   if (handle->video.frame_drop_count)
+      return ffmpeg_video_skip(handle);
+   if (!ffmpeg_video_fifo_has_room(handle))
    {
-      vid.data    = dst;
+      if (!handle->allow_frame_drop)
+         return false;
+      ffmpeg_video_skip(handle);
+      handle->video_frames_in++;
+      ffmpeg_video_drop(handle);
+      return true;
+   }
+
+   dst = ffmpeg_video_slot(handle);
+   if (read_bgrx(video, dst, idle, &bottom_up))
+   {
+      vid.data    = bottom_up ? dst + (pixels - VIDEO_SCALE_W(dims)) * 4 : dst;
       vid.dims    = dims;
       vid.pitch   = (int)VIDEO_SCALE_W(dims) * (bottom_up ? -4 : 4);
       vid.is_dupe = false;
-      ffmpeg_push_video_impl(data, &vid, &reserved, NULL, NULL);
+      ffmpeg_push_video_impl(data, &vid, true, NULL, NULL);
    }
-   /* A pending GPU read, a skipped frame or shutdown publishes nothing. */
-   if (reserved)
-      retro_spsc_write_end(&handle->video_fifo, 0);
    return true;
 }
 
@@ -2212,7 +2177,7 @@ static bool ffmpeg_push_video(void *data,
    bool ret;
    bool perf = ffmpeg_perf_enabled();
    performance_counter_start_plus(perf, ffmpeg_perf_push_video);
-   ret = ffmpeg_push_video_impl(data, vid, NULL, NULL, NULL);
+   ret = ffmpeg_push_video_impl(data, vid, false, NULL, NULL);
    performance_counter_stop_plus(perf, ffmpeg_perf_push_video);
    return ret;
 }
@@ -2227,7 +2192,7 @@ static bool ffmpeg_push_video_lend(void *data,
       return false;
    perf      = ffmpeg_perf_enabled();
    performance_counter_start_plus(perf, ffmpeg_perf_push_video);
-   ffmpeg_push_video_impl(data, vid, NULL, lease, &lent);
+   ffmpeg_push_video_impl(data, vid, false, lease, &lent);
    performance_counter_stop_plus(perf, ffmpeg_perf_push_video);
    /* A frame that was dropped, or came after the encoder stopped */
    if (!lent)
@@ -2372,8 +2337,7 @@ static void ffmpeg_scale_input(ffmpeg_t *handle,
    }
    else
    {
-      /* A split ring can alternate packed copies and bottom-up lends
-       * at the same dimensions. Refresh the stride on both paths. */
+      /* Row order may change at the same dimensions. */
       handle->video.scaler.in_stride = vid->pitch;
       video_frame_record_scale(
             &handle->video.scaler,
@@ -2389,29 +2353,56 @@ static void ffmpeg_scale_input(ffmpeg_t *handle,
    }
 }
 
-/* Rotate a packed frame by rot quarter turns counter-clockwise
- * (libretro convention) from src (w x h, src_pitch bytes per row) into
- * dst, tightly packed at the rotated width. */
+/* One contiguous output run, reading backwards or down a column. */
+static void ffmpeg_rotate_run(uint8_t *dst, const uint8_t *src,
+      ptrdiff_t step, unsigned count, unsigned bpp)
+{
+   unsigned i;
+   switch (bpp)
+   {
+      case 2:
+         for (i = 0; i < count; i++)
+            memcpy(dst + i * 2, src + (ptrdiff_t)i * step, 2);
+         break;
+      case 3:
+         for (i = 0; i < count; i++)
+            memcpy(dst + i * 3, src + (ptrdiff_t)i * step, 3);
+         break;
+      case 4:
+         for (i = 0; i < count; i++)
+            memcpy(dst + i * 4, src + (ptrdiff_t)i * step, 4);
+         break;
+   }
+}
+
+/* Counter-clockwise quarter turns. For a transpose, visit a strip
+ * of source rows at a time so their cache lines stay hot. */
 static void ffmpeg_rotate_frame(uint8_t *dst, const uint8_t *src,
       unsigned w, unsigned h, int src_pitch, unsigned bpp, unsigned rot)
 {
    unsigned x, y;
-   unsigned dw = (rot & 1) ? h : w;
-
-   for (y = 0; y < h; y++)
+   if (!w || !h)
+      return;
+   if (rot == 2)
    {
-      const uint8_t *row = src + (ptrdiff_t)y * src_pitch;
+      for (y = 0; y < h; y++)
+         ffmpeg_rotate_run(dst + (size_t)(h - 1 - y) * w * bpp,
+               src + (ptrdiff_t)y * src_pitch + (size_t)(w - 1) * bpp,
+               -(ptrdiff_t)bpp, w, bpp);
+      return;
+   }
+
+   for (y = 0; y < h; y += 32)
+   {
+      unsigned rows = MIN(h - y, 32u);
+      unsigned sy   = rot == 1 ? y : h - 1 - y;
+      ptrdiff_t step = rot == 1 ? src_pitch : -(ptrdiff_t)src_pitch;
+      const uint8_t *row = src + (ptrdiff_t)sy * src_pitch;
       for (x = 0; x < w; x++)
       {
-         unsigned dx, dy;
-         switch (rot)
-         {
-            case 1:  dx = y;         dy = w - 1 - x; break; /*  90 CCW */
-            case 2:  dx = w - 1 - x; dy = h - 1 - y; break; /* 180     */
-            default: dx = h - 1 - y; dy = x;         break; /* 270 CCW */
-         }
-         memcpy(dst + ((size_t)dy * dw + dx) * bpp, row + (size_t)x * bpp,
-               bpp);
+         unsigned dy = rot == 1 ? w - 1 - x : x;
+         ffmpeg_rotate_run(dst + ((size_t)dy * h + y) * bpp,
+               row + (size_t)x * bpp, step, rows, bpp);
       }
    }
 }
@@ -3045,58 +3036,16 @@ static void ffmpeg_flush_audio(ffmpeg_t *handle)
    encode_audio(handle, true, false);
 }
 
-/* The frame copy the encoder side reads a frame into when the ring
- * cannot hand it over in one span; NULL on the mirrored ring, which
- * always can. Overallocated: FFmpeg reads a little past a frame. */
-static void *ffmpeg_video_scratch(ffmpeg_t *handle)
-{
-   if (!handle->video_fifo.mirror && !handle->video_scratch)
-      handle->video_scratch = av_malloc((size_t)2 * VIDEO_SCALE_AREA(handle->params.fb_dims)
-            * handle->video.pix_size);
-   return handle->video_scratch;
-}
-
-/* Takes the frame behind the next attr off the video ring and hands it
- * to the encoder, in place when the ring holds it in one span (always
- * on the mirrored ring), else through scratch. */
-static void ffmpeg_video_fifo_take(ffmpeg_t *handle, void *scratch, bool wake_producer)
+/* Keep the descriptor queued while the scaler borrows its pixels.
+ * Encoding and muxing use conv_frame, so release before either. */
+static void ffmpeg_video_fifo_take(ffmpeg_t *handle, bool wake_producer)
 {
    struct ff_video_attr attr;
-   const void *src;
-   size_t bytes;
-   bool borrowed;
-
-   retro_spsc_read(&handle->attr_fifo, &attr, sizeof(attr));
-   if (attr.lease.done)
-   {
-      ffmpeg_prepare_video_frame(handle, &attr.vid);
-      attr.lease.done(attr.lease.owner, attr.lease.slot);
-      if (wake_producer)
-         retro_eventcount_notify(&handle->space);
-      if (!ffmpeg_encode_prepared_frame(handle, attr.pts_skip))
-         handle->encode_failed = true;
-      return;
-   }
-   bytes = (size_t)VIDEO_SCALE_H(attr.vid.dims) * abs(attr.vid.pitch);
-
-   borrowed = bytes && retro_spsc_read_begin(&handle->video_fifo, &src) >= bytes;
-   if (borrowed)
-      attr.vid.data = src;
-   else
-   {
-      if (bytes)
-         retro_spsc_read(&handle->video_fifo, scratch, bytes);
-      attr.vid.data = scratch;
-   }
-
-   if (attr.vid.pitch < 0)
-      attr.vid.data = (const uint8_t*)attr.vid.data
-         + (bytes - (size_t)abs(attr.vid.pitch));
+   retro_spsc_peek(&handle->attr_fifo, &attr, sizeof(attr));
    ffmpeg_prepare_video_frame(handle, &attr.vid);
-   /* Conversion has finished reading the ring. Encoding and muxing
-    * consume conv_frame and can overlap the producer's next write. */
-   if (borrowed)
-      retro_spsc_read_end(&handle->video_fifo, bytes);
+   if (attr.lease.done)
+      attr.lease.done(attr.lease.owner, attr.lease.slot);
+   retro_spsc_skip(&handle->attr_fifo, sizeof(attr));
    if (wake_producer)
       retro_eventcount_notify(&handle->space);
    if (!ffmpeg_encode_prepared_frame(handle, attr.pts_skip))
@@ -3107,7 +3056,6 @@ static void ffmpeg_flush_buffers(ffmpeg_t *handle)
 {
    void *audio_buf       = NULL;
    bool did_work         = false;
-   void *video_buf       = ffmpeg_video_scratch(handle);
    size_t audio_buf_size = handle->config.audio_enable ?
       (handle->audio.codec->frame_size *
        handle->params.channels * sizeof(int16_t)) : 0;
@@ -3124,8 +3072,6 @@ static void ffmpeg_flush_buffers(ffmpeg_t *handle)
          handle->encode_failed = true;
       }
    }
-   if (!handle->video_fifo.mirror && !video_buf)
-      handle->encode_failed = true;
    /* Try pushing data in an interleaving pattern to
     * ease the work of the muxer a bit. */
 
@@ -3144,13 +3090,10 @@ static void ffmpeg_flush_buffers(ffmpeg_t *handle)
          }
       }
 
-      /* Gate video-fifo drain on the scratch it may need: same
-       * reasoning as the audio branch. */
-      if (     (handle->video_fifo.mirror || video_buf)
-            && retro_spsc_read_avail(&handle->attr_fifo)
-               >= sizeof(struct ff_video_attr))
+      if (retro_spsc_read_avail(&handle->attr_fifo)
+            >= sizeof(struct ff_video_attr))
       {
-         ffmpeg_video_fifo_take(handle, video_buf, false);
+         ffmpeg_video_fifo_take(handle, false);
          did_work = true;
       }
    }while (did_work);
@@ -3229,19 +3172,10 @@ static bool ffmpeg_finalize(void *data)
 static void ffmpeg_thread(void *data)
 {
    ffmpeg_t *ff          = (ffmpeg_t*)data;
-   void *video_buf       = ffmpeg_video_scratch(ff);
    size_t audio_buf_size = ff->config.audio_enable ?
       (ff->audio.codec->frame_size * ff->params.channels * sizeof(int16_t)) : 0;
    void *audio_buf       = NULL;
    size_t queued_audio   = 0;
-
-   if (!ff->video_fifo.mirror && !video_buf)
-   {
-      ff->encode_failed = true;
-      retro_atomic_store_release_int(&ff->alive, 0);
-      retro_eventcount_notify(&ff->space);
-      return;
-   }
 
 #ifdef FFMPEG_HAVE_THREAD_NICE
    /* Also covers threads an encoder spawns lazily from here. */
@@ -3279,8 +3213,8 @@ static void ffmpeg_thread(void *data)
          continue;
       }
 
-      if (avail_video && (ff->video_fifo.mirror || video_buf))
-         ffmpeg_video_fifo_take(ff, video_buf, true);
+      if (avail_video)
+         ffmpeg_video_fifo_take(ff, true);
 
       if (avail_audio)
       {

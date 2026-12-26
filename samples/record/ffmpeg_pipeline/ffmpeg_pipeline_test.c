@@ -5,15 +5,14 @@
  * and then decodes the file back with libavcodec and checks that
  * every frame came out in order with the pixels it was given.
  *
- * What it exercises: the three queues between the pushing thread and
- * the encoder thread - attr, video, audio - under real contention
+ * What it exercises: the queues between the pushing thread and
+ * the encoder thread - video descriptors and audio - under real contention
  * (frames are pushed as fast as they are taken), the blocking wait
  * when the queues are full, and the drain after the encoder thread
  * is joined.  A frame out of order, torn, or from the wrong slot
  * fails the pixel check.  Every other frame is pushed with a padded
  * pitch, every other pair has a negative bottom-up pitch, and a
- * PLAIN_RING build has the driver's video ring without
- * its double mapping, so frames across the wrap take the scratch copy.
+ * PLAIN_RING build uses eleven slots to exercise non-power-of-two wrap.
  *
  * A second pass runs in drop mode (allow_frame_drop, the smallest
  * video queue): frames the encoder can't take in time are dropped,
@@ -433,6 +432,10 @@ static int run(bool drop, bool rotated_dupes)
    params.allow_frame_drop           = drop;
    params.rotation                   = rotated_dupes ? 2 : 0;
    params.video_fifo_frames          = drop ? 8 : 32;
+#ifdef PLAIN_RING
+   if (!drop)
+      params.video_fifo_frames = 11;
+#endif
 
    remove(OUT);
    if (lend_frames && !lend_start())
@@ -481,7 +484,7 @@ static int run(bool drop, bool rotated_dupes)
          return 1;
       if (lend_frames && !vid.is_dupe)
          handled = lend_push(rec, n);
-      else if (!fault_mode && !rotated_dupes && !(n & 1))
+      else if (!fault_mode && !vid.is_dupe && !(n & 1))
          handled = record_ffmpeg.push_video_readback(rec, vid.dims, &n,
                paint_readback, false);
       if (!handled && !record_ffmpeg.push_video(rec, &vid))
@@ -525,13 +528,13 @@ static int run(bool drop, bool rotated_dupes)
       printf("[pass] %u of %u frames lent, all of them back\n", lend_made,
             FRAMES);
    }
-   if (fault_mode == 13)
+   if (fault_mode == 13 || fault_mode == 15)
    {
-      /* No second video scratch allocation after the worker joins. */
-      if (!drain_oom_armed || fault_writes || !finalized
+      /* Neither the worker nor the drain needs a frame copy. */
+      if ((fault_mode == 13 && !drain_oom_armed) || fault_writes || !finalized
             || fault_closes != 1 || !fault_closed)
       {
-         fprintf(stderr, "plain-ring drain did not reuse worker video scratch\n");
+         fprintf(stderr, "unexpected video scratch allocation or finalize failure\n");
          return 1;
       }
       drain_oom_armed = false;
@@ -862,8 +865,7 @@ static int log_lines_whole(void)
 }
 
 #ifdef PLAIN_RING
-/* The plain-ring lane: the driver asks for a mirrored video ring and
- * gets the plain one, as on a platform without a double mapping. */
+/* Recording must also work without a double mapping. */
 bool __wrap_retro_spsc_init_mirrored(retro_spsc_t *q, size_t min_capacity)
 {
    return retro_spsc_init(q, min_capacity);

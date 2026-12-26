@@ -1,4 +1,4 @@
-/* The production row packer at contiguous and split ring boundaries. */
+/* Pitched input and direct recording slots. */
 #define record_ffmpeg video_stride_driver
 #include "../../../record/drivers/record_ffmpeg.c"
 #undef record_ffmpeg
@@ -45,62 +45,128 @@ static int direct_rotation_test(void)
    return 0;
 }
 
+/* Cross two strip boundaries, including a partial final strip. */
+static int rotation_strips_test(void)
+{
+   uint8_t src[65 * 9], dst[65 * 8];
+   unsigned rot, bpp, x, y;
+   for (bpp = 2; bpp <= 4; bpp++)
+      for (rot = 1; rot <= 3; rot++)
+      {
+         for (y = 0; y < 65; y++)
+            for (x = 0; x < 2; x++)
+               memset(src + (64 - y) * 9 + x * bpp, y * 2 + x, bpp);
+         ffmpeg_rotate_frame(dst, src + 64 * 9, 2, 65, -9, bpp, rot);
+         for (y = 0; y < 65; y++)
+            for (x = 0; x < 2; x++)
+            {
+               unsigned pos = rot == 1 ? (1 - x) * 65 + y
+                     : rot == 2 ? 129 - (y * 2 + x) : x * 65 + 64 - y;
+               if (memcmp(dst + pos * bpp, src + (64 - y) * 9 + x * bpp, bpp))
+                  return 1;
+            }
+      }
+   return 0;
+}
+
+static bool counted_read(void *data, uint8_t *dst, bool idle, bool *bottom_up)
+{
+   unsigned *calls = (unsigned*)data;
+   *bottom_up = true;
+   memset(dst, ++*calls, 24);
+   return !idle;
+}
+
+static int readback_slots_test(void)
+{
+   ffmpeg_t *ff = (ffmpeg_t*)calloc(1, sizeof(*ff));
+   struct ff_video_attr attr;
+   unsigned calls = 0, i;
+   unsigned dims = VIDEO_SCALE_PACK(3, 2);
+   uint8_t slots[3 * 128];
+   bool ok = true;
+   if (!ff)
+      return 1;
+   if (!retro_spsc_init(&ff->attr_fifo, 3 * sizeof(attr)))
+   {
+      free(ff);
+      return 1;
+   }
+   if (!retro_eventcount_init(&ff->data))
+   {
+      retro_spsc_free(&ff->attr_fifo);
+      free(ff);
+      return 1;
+   }
+   retro_atomic_int_init(&ff->alive, 1);
+   ff->video_slots = slots;
+   ff->video_stride = 128;
+   ff->video_fifo_frames = 3;
+   ff->video.pix_size = 4;
+   ff->video.frame_drop_ratio = 2;
+   ff->allow_frame_drop = true;
+   ff->params.rotation = 2;
+   /* A pending read retains both the slot and the drop phase. */
+   if (!ffmpeg_push_video_readback(ff, dims, &calls, counted_read, true)
+         || calls != 1 || ff->video_slot || ff->video.frame_drop_count
+         || retro_spsc_read_avail(&ff->attr_fifo))
+      ok = false;
+   for (i = 0; i < 8; i++)
+      if (!ffmpeg_push_video_readback(ff, dims, &calls, counted_read, false))
+         ok = false;
+   /* Three reads, four decimated frames and one full-queue drop. */
+   if (calls != 4 || ff->video_frames_in != 4 || ff->video_frames_dropped != 1)
+      ok = false;
+   for (i = 0; i < 3; i++)
+      if (retro_spsc_read(&ff->attr_fifo, &attr, sizeof(attr)) != sizeof(attr)
+            || attr.vid.data != slots + 128 * i + 12 || attr.vid.pitch != -12
+            || slots[128 * i] != i + 2)
+         ok = false;
+   if (!ffmpeg_push_video_readback(ff, dims, &calls, counted_read, false)
+         || retro_spsc_read(&ff->attr_fifo, &attr, sizeof(attr)) != sizeof(attr)
+         || attr.pts_skip != 1 || calls != 5 || slots[0] != 5)
+      ok = false;
+   retro_eventcount_free(&ff->data);
+   retro_spsc_free(&ff->attr_fifo);
+   free(ff);
+   if (!ok)
+      fprintf(stderr, "direct slot readback or drop accounting failed\n");
+   return !ok;
+}
+
 int record_video_stride_test_run(void)
 {
-   unsigned mirrored, negative, padded, rows, offset;
-   static const unsigned tail_bytes[] = {0, 1, 19, 12};
+   unsigned negative, padded, rows, offset;
+   static const unsigned offsets[] = {0, 1, 19, 12};
    unsigned cases = 0;
-   if (direct_rotation_test())
+   if (direct_rotation_test() || rotation_strips_test() || readback_slots_test())
       return 1;
-   for (mirrored = 0; mirrored < 2; mirrored++)
-      for (negative = 0; negative < 2; negative++)
-         for (padded = 0; padded < 2; padded++)
-            for (rows = 1; rows <= 4; rows += 3)
-               for (offset = 0; offset < sizeof(tail_bytes) / sizeof(tail_bytes[0]); offset++)
-               {
-                  ffmpeg_t *ff = (ffmpeg_t*)calloc(1, sizeof(*ff));
-                  uint8_t input[64], original[64], expected[48], actual[48];
-                  uint8_t *padding;
-                  const uint8_t *source;
-                  size_t advance;
-                  unsigned y, x, stride = padded ? 16 : 12;
-                  bool ok;
-                  if (!ff)
-                     return 1;
-                  ok = mirrored ? retro_spsc_init_mirrored(&ff->video_fifo, 64)
-                     : retro_spsc_init(&ff->video_fifo, 64);
-                  if (!ok) { free(ff); return 1; }
-                  advance = offset == 0 ? 0 : ff->video_fifo.capacity - tail_bytes[offset];
-                  padding = (uint8_t*)calloc(ff->video_fifo.capacity, 1);
-                  if (!padding) { retro_spsc_free(&ff->video_fifo); free(ff); return 1; }
-                  retro_spsc_write(&ff->video_fifo, padding, advance);
-                  retro_spsc_read(&ff->video_fifo, padding, advance);
-                  free(padding);
-                  memset(input, 0xa5, sizeof(input));
-                  for (y = 0; y < rows; y++)
-                     for (x = 0; x < 12; x++)
-                     {
-                        unsigned physical = negative ? rows - 1 - y : y;
-                        input[physical * stride + x] = expected[y * 12 + x] = (uint8_t)(y * 17 + x);
-                     }
-                  memcpy(original, input, sizeof(input));
-                  source = input + (negative ? (rows - 1) * stride : 0);
-                  ffmpeg_video_fifo_write(ff, source,
-                        negative ? -(ptrdiff_t)stride : (ptrdiff_t)stride, rows, 12);
-                  ok = retro_spsc_read_avail(&ff->video_fifo) == rows * 12;
-                  retro_spsc_read(&ff->video_fifo, actual, rows * 12);
-                  ok = ok && !memcmp(actual, expected, rows * 12)
-                     && !memcmp(input, original, sizeof(input));
-                  retro_spsc_free(&ff->video_fifo);
-                  free(ff);
-                  if (!ok)
+   for (negative = 0; negative < 2; negative++)
+      for (padded = 0; padded < 2; padded++)
+         for (rows = 1; rows <= 4; rows += 3)
+            for (offset = 0; offset < sizeof(offsets) / sizeof(offsets[0]); offset++)
+            {
+               uint8_t input[64], original[64], expected[80], actual[80];
+               const uint8_t *source;
+               unsigned y, x, stride = padded ? 16 : 12;
+               memset(input, 0xa5, sizeof(input));
+               memset(expected, 0x55, sizeof(expected));
+               memset(actual, 0x55, sizeof(actual));
+               for (y = 0; y < rows; y++)
+                  for (x = 0; x < 12; x++)
                   {
-                     fprintf(stderr, "stride case failed: mirrored=%u negative=%u padded=%u rows=%u offset=%u\n",
-                           mirrored, negative, padded, rows, offset);
-                     return 1;
+                     unsigned physical = negative ? rows - 1 - y : y;
+                     input[physical * stride + x] = expected[offsets[offset] + y * 12 + x]
+                           = (uint8_t)(y * 17 + x);
                   }
-                  cases++;
-               }
-   printf("[pass] %u signed-stride ring boundary cases\n", cases);
+               memcpy(original, input, sizeof(input));
+               source = input + (negative ? (rows - 1) * stride : 0);
+               ffmpeg_video_pack(actual + offsets[offset], source,
+                     negative ? -(ptrdiff_t)stride : (ptrdiff_t)stride, rows, 12);
+               if (memcmp(actual, expected, sizeof(actual)) || memcmp(input, original, sizeof(input)))
+                  return 1;
+               cases++;
+            }
+   printf("[pass] %u signed-stride slot cases and readback admission\n", cases);
    return 0;
 }
