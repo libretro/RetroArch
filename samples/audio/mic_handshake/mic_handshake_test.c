@@ -73,7 +73,19 @@
 #include <retro_atomic.h>
 
 #include <audio/conversion/simd.h>
+/* The structs as the other objects have them, then audio_driver.c with
+ * its Android branches: the user is asked for the microphone there */
+#include "../../../configuration.h"
+#include "../../../driver.h"
+#include "../../../runloop.h"
+#include "../../../core_session.h"
+#include "../../../frontend/frontend_driver.h"
+#include "../../../gfx/video_driver.h"
+#include "../../../menu/menu_driver.h"
+#include "../../../record/record_driver.h"
+#define ANDROID 1
 #include "../../../audio/audio_driver.c"
+#undef ANDROID
 #include "../../../audio/common/mic_blocks.h"
 
 #define DEV_RATE      48000
@@ -181,11 +193,50 @@ static bool  mdev_use_float(const void *d, const void *m)
 { (void)d; (void)m; return mdev_float; }
 static void  mdev_close(void *d, void *m)    { (void)d; (void)m; }
 
+/* Android: the question goes up when the driver asks for a permission it
+ * does not have, and the answer comes later, or before the call returns */
+static bool     rec_granted = true;
+static bool     rec_pending;                 /* the question is up */
+static int      rec_early;                   /* answered at once: 1, -1 */
+static unsigned rec_calls;                   /* into Java */
+static unsigned rec_questions;               /* put to the user */
+
+/* What Java leaves from the UI thread */
+static void rec_answer(int answer)
+{
+   rec_pending = false;
+   retro_atomic_store_release_int(&mic_driver_st.permission_answer, answer);
+}
+
+bool frontend_android_microphone_permission(void)
+{
+   rec_calls++;
+   if (rec_granted)
+      return true;
+   if (!rec_pending)
+   {
+      rec_pending = true;
+      rec_questions++;
+   }
+   if (rec_early)
+   {
+      rec_granted = rec_early > 0;
+      rec_answer(rec_early);
+   }
+   return false;
+}
+
+/* A session's state, which the permission case alone sets */
+unsigned core_session_count;
+bool     core_session_in_run;
+
 static void *mdev_open(void *d, const char *dev, unsigned rate,
       unsigned latency, unsigned *new_rate)
 {
    static int h = 2;
    (void)d; (void)dev; (void)latency;
+   if (!frontend_android_microphone_permission())
+      return NULL;
    if (new_rate) *new_rate = mdev_rate ? mdev_rate : rate;
    return &h;
 }
@@ -671,6 +722,154 @@ static void away_case(void)
    mic_down();
    if (failures == failed)
       printf("mic away: stopped once while away, back as the core set it\n");
+}
+
+enum permission_when
+{
+   ANSWER_PLAIN = 0,            /* the application is never away */
+   ANSWER_AWAY,                 /* the dialog takes it away and back */
+   ANSWER_EARLY,                /* before the ask returns */
+   ANSWER_STALE,                /* and an older one, just before the ask */
+   ANSWER_RESTART,              /* the driver restarts before it */
+   ANSWER_DOWN,                 /* while the driver is down */
+   ANSWER_CLOSED                /* the content closes, the next one records */
+};
+
+/* An iteration: the answer at its top, a waiting microphone after the
+ * consoles' run, as core_run_session_deferred() has it */
+static void permission_frames(unsigned n)
+{
+   while (n--)
+   {
+      microphone_driver_take_permission();
+      if (     mic_driver_st.driver_context
+            && (mic_driver_st.microphone.flags & MICROPHONE_FLAG_PENDING))
+         microphone_driver_start();
+   }
+}
+
+static void permission_driver_up(void)
+{
+   mic_driver_st.driver         = &clocked_mic;
+   mic_driver_st.driver_context = clocked_mic.init();
+   mic_driver_st.flags         |= MICROPHONE_DRIVER_FLAG_ACTIVE;
+   microphone_driver_start();
+}
+
+/* A core that opens its microphone before the user has said yes. In a
+ * session it has the handle before the driver can ask, so that waits
+ * while the question is up and works, or not, once it is answered: asked
+ * once, and Java left alone between. Without a session the open fails. */
+static void permission_case(bool session, bool granted,
+      enum permission_when when)
+{
+   static const char *const names[] = { "", ", away meanwhile",
+      ", answered at once", ", after an older answer", ", over a restart",
+      ", answered with the driver down", ", closed and opened again" };
+   retro_microphone_params_t params;
+   unsigned failed = failures;
+   int answer      = granted ? 1 : -1;
+   int16_t pcm[4];
+
+   if (!mic_up(32))
+   {
+      printf("FAIL mic permission: could not bring the microphone up\n");
+      failures++;
+      return;
+   }
+   microphone_driver_close_mic(the_mic);
+
+   params.rate                  = CORE_RATE;
+   rec_granted                  = false;
+   rec_pending                  = false;
+   rec_early                    = when == ANSWER_EARLY ? answer : 0;
+   rec_calls                    = 0;
+   rec_questions                = 0;
+   n_mdev_start                 = 0;
+   core_session_count           = session ? 2 : 0;
+   core_session_in_run          = session;
+   if (!session)
+      mic_driver_st.driver_context = NULL;
+   the_mic                      = microphone_driver_open_mic(&params);
+   microphone_driver_set_mic_state(the_mic, true);
+   core_session_in_run          = false;
+   if (when == ANSWER_STALE)
+      rec_answer(-answer);
+   permission_driver_up();
+   permission_frames(3);
+
+   if (when == ANSWER_AWAY)
+   {
+      audio_driver_set_away(true);
+      audio_driver_set_away(false);
+      permission_frames(1);
+   }
+   else if (when == ANSWER_RESTART)
+   {
+      microphone_driver_deinit(true);
+      permission_driver_up();
+      permission_frames(1);
+   }
+   if (session && when != ANSWER_EARLY)
+   {
+      memset(pcm, 1, sizeof(pcm));
+      if (     rec_calls != 1
+            || microphone_driver_get_mic_status(the_mic)
+                  != RETRO_CAPTURE_STATUS_STOPPED
+            || microphone_driver_read(the_mic, pcm, 4) != 4 || pcm[0])
+      {
+         printf("FAIL mic permission%s: not a waiting microphone while the"
+               " question is up (%u calls)\n", names[when], rec_calls);
+         failures++;
+      }
+   }
+
+   if (when == ANSWER_DOWN)
+      microphone_driver_deinit(true);
+   rec_granted = granted;
+   if (when == ANSWER_CLOSED)
+   {
+      /* a cancelled request's answer, with the permission given since */
+      microphone_driver_close_mic(the_mic);
+      the_mic = microphone_driver_open_mic(&params);
+      microphone_driver_set_mic_state(the_mic, true);
+      answer  = -1;
+   }
+   if (when != ANSWER_EARLY)
+      rec_answer(answer);
+   permission_frames(1);
+   if (when == ANSWER_DOWN)
+      permission_driver_up();
+   if (session && granted
+         ? microphone_driver_get_mic_status(the_mic)
+               != RETRO_CAPTURE_STATUS_ACTIVE
+            || !n_mdev_start || !the_mic->capture_thread
+         : microphone_driver_get_mic_status(the_mic)
+               != RETRO_CAPTURE_STATUS_FAILED
+            || n_mdev_start || microphone_driver_read(the_mic, pcm, 4) != -1)
+   {
+      printf("FAIL mic permission%s: %s, but the microphone is %s\n",
+            names[when], granted ? "granted" : "refused",
+            n_mdev_start ? "on" : "off");
+      failures++;
+   }
+   permission_frames(3);
+   if (rec_questions != 1)
+   {
+      printf("FAIL mic permission%s: the user was asked %u times\n",
+            names[when], rec_questions);
+      failures++;
+   }
+
+   core_session_count = 0;
+   rec_granted        = true;
+   rec_early          = 0;
+   mic_down();
+   if (failures == failed)
+      printf("mic permission: %s%s, %s\n",
+            session ? "a session's core" : "a core alone", names[when],
+            !session ? "refused at once" : granted
+            ? "waits and is heard" : "waits and is refused");
 }
 
 /* Only the resampler the flush will use is built: none when the device
@@ -1593,6 +1792,14 @@ int main(int argc, char **argv)
    float_block_loan_case();
    resume_case();
    away_case();
+   for (i = ANSWER_PLAIN; i <= ANSWER_DOWN; i++)
+   {
+      permission_case(true, true, (enum permission_when)i);
+      permission_case(true, false, (enum permission_when)i);
+   }
+   permission_case(true, true, ANSWER_CLOSED);
+   permission_case(false, true, ANSWER_PLAIN);
+   permission_case(false, false, ANSWER_PLAIN);
    resampler_choice_case();
    sinc_mono_case();
 #ifdef HAVE_CC_RESAMPLER

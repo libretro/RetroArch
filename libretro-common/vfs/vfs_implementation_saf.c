@@ -979,7 +979,12 @@ int retro_vfs_closedir_saf(libretro_vfs_implementation_saf_dir *dirstream)
    {
       JNIEnv *env;
       if (!vfs_saf_get_jni_env || !(env = vfs_saf_get_jni_env()))
+      {
+         /* the Java object is left: only Java can release it */
+         free(dirstream->arena);
+         free(dirstream);
          return -1;
+      }
 
       (*env)->CallVoidMethod(env, dirstream->directory_object,
             vfs_saf_saf_directory_close_method);

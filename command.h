@@ -805,6 +805,7 @@ bool command_get_memory_map(command_t *cmd, const char *arg);
 bool command_load_core(command_t *cmd, const char* arg);
 bool command_start_core(command_t *cmd, const char* arg);
 bool command_load_content(command_t *cmd, const char* arg);
+bool command_load_session(command_t *cmd, const char *arg);
 bool command_close_content(command_t *cmd, const char* arg);
 bool command_unload_core(command_t *cmd, const char* arg);
 bool command_video_reinit(command_t *cmd, const char* arg);
@@ -1150,6 +1151,23 @@ static const struct cmd_param cmd_params_content[] = {
       "|", "on|off", NULL },
    { NULL }
 };
+static const struct cmd_param cmd_params_session[] = {
+   { "core", "A core's path, as LIST_CORES and GET_PLAYLIST give it; "
+      "DETECT picks one that supports all session content.",
+      CMD_PARAM_STRING, false, NULL, NULL, "DETECT" },
+   { "rom1", "Path to console 1's content.",
+      CMD_PARAM_STRING, true, "|", NULL, NULL },
+   { "rom2", "Path to console 2's content.",
+      CMD_PARAM_STRING, true, "|", NULL, NULL },
+   { "rom3", "Path to console 3's content.",
+      CMD_PARAM_STRING, false, "|", NULL, NULL },
+   { "rom4", "Path to console 4's content.",
+      CMD_PARAM_STRING, false, "|", NULL, NULL },
+   { "paused", "on: pause once it has loaded.",
+      CMD_PARAM_STRING, false,
+      "|", "on|off", NULL },
+   { NULL }
+};
 
 /* The replies that are rows of named columns, in the order the line
  * gives the fields. */
@@ -1387,6 +1405,7 @@ static const struct cmd_action_map action_map[] = {
    { "CORE_OPTION", command_core_option, "<show|set> [key] [value]", "Show the running core's options - key, value and description - or set one to one of its values.", 0, cmd_params_core_option_family, &cmd_rows_core_option },
    { "CORE", command_core, "<load|start|unload> [core path]", "Load a core library, start it without content, or unload it.", CMD_INFO_DESTRUCTIVE, cmd_params_core_family },
    { "LOAD_CONTENT", command_load_content, "<core path>|<content path>[|on]", "Load content with a core, or with one that supports it where core is DETECT or empty.", CMD_INFO_DESTRUCTIVE, cmd_params_content },
+   { "LOAD_SESSION", command_load_session, "<core path>|<rom1>|<rom2>[|<rom3>[|<rom4>]][|on|off]", "Load 2 to 4 content files as a multi-console session with a core, or DETECT when one core supports all of them.", CMD_INFO_DESTRUCTIVE, cmd_params_session },
    { "RESET", command_reset, "[on|off]", "Reset the running content; with paused on, pause once it has.", CMD_INFO_DESTRUCTIVE, cmd_params_reset },
    { "CLOSE_CONTENT", command_close_content, "No argument", "Close the running content.", CMD_INFO_DESTRUCTIVE, NULL },
    { "UNLOAD_CORE", command_unload_core, "No argument", "Close the content and unload the core.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, NULL },

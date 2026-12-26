@@ -104,6 +104,7 @@
 #include "../../../network/netplay/netplay.h"
 #endif
 #include "../../../retroarch.h"
+#include "../../../accessibility.h"
 #include "../../../paths.h"
 #include "../../../configuration.h"
 #include "../../../command.h"
@@ -114,6 +115,9 @@
 #include "../../../frontend/frontend_driver.h"
 #include "../../../gfx/video_driver.h"
 #include "../../../audio/audio_driver.h"
+#ifdef HAVE_MICROPHONE
+#include "../../../audio/microphone_driver.h"
+#endif
 #include "../../../camera/camera_driver.h"
 #include "../../../input/input_driver.h"
 #include "../../../input/input_registry.h"
@@ -16280,9 +16284,1701 @@ static bool lane_npwait_at_edge(const int **in_run, unsigned n)
          return false;
    return true;
 }
+
+/* core_session.c's and platform_unix.c's, which only an Android build has:
+ * built at the end of this file, after the lanes' own warnings */
+typedef int JNIEnv;
+static JNIEnv lane_saf_java;
+static bool core_session_saf_told;
+static unsigned lane_saf_warnings;
+static JNIEnv *android_saf_getenv(void);
+
+static JNIEnv *jni_thread_getenv(void)
+{
+   return &lane_saf_java;
+}
+
+static void lane_saf_warn(const char *fmt, ...)
+{
+   (void)fmt;
+   lane_saf_warnings++;
+}
+
+#ifdef HAVE_THREADS
+static void lane_saf_thread(void *data)
+{
+   *(bool*)data = !android_saf_getenv();
+}
 #endif
 
-static void lane_session_npwait(void)
+/* Each of the five calls that set a core's options */
+static struct retro_variable lane_opts_vars[] = {
+   { "lane_option", "Lane option; on|off|mid" },
+   { NULL, NULL }
+};
+static struct retro_core_option_definition lane_opts_v1[2] = {
+   { "lane_option", "Lane option", NULL,
+      { { "on", NULL }, { "off", NULL }, { "mid", NULL }, { NULL, NULL } },
+      "on" }
+};
+static struct retro_core_options_intl lane_opts_v1_intl = {
+   lane_opts_v1, NULL
+};
+static struct retro_core_option_v2_definition lane_opts_v2_defs[2] = {
+   { "lane_option", "Lane option", NULL, NULL, NULL, NULL,
+      { { "on", NULL }, { "off", NULL }, { "mid", NULL }, { NULL, NULL } },
+      "on" }
+};
+static struct retro_core_options_v2 lane_opts_v2 = {
+   NULL, lane_opts_v2_defs
+};
+static struct retro_core_options_v2_intl lane_opts_v2_intl = {
+   &lane_opts_v2, NULL
+};
+static unsigned lane_opts_console;
+static unsigned lane_opts_first; /* the call to begin with */
+static unsigned lane_opts_true;  /* a bit for each call: its answer */
+static unsigned lane_opts_made;  /* the options were made anew */
+
+static core_option_manager_t **lane_opts_of(void)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   return lane_opts_console
+      ? &runloop_st->consoles[lane_opts_console].core_options
+      : &runloop_st->core_options;
+}
+
+static void lane_opts_set(void)
+{
+   static const unsigned cmd[5] = {
+      RETRO_ENVIRONMENT_SET_VARIABLES,
+      RETRO_ENVIRONMENT_SET_CORE_OPTIONS,
+      RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL,
+      RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2,
+      RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL
+   };
+   void *data[5];
+   core_option_manager_t **opts = lane_opts_of();
+   retro_environment_t env      = lane_opts_console
+      ? core_session_environment[lane_opts_console] : runloop_environment_cb;
+   unsigned i;
+
+   data[0] = lane_opts_vars;
+   data[1] = lane_opts_v1;
+   data[2] = &lane_opts_v1_intl;
+   data[3] = &lane_opts_v2;
+   data[4] = &lane_opts_v2_intl;
+   for (i = lane_opts_first; i < 5; i++)
+   {
+      unsigned serial = *opts ? (*opts)->serial : 0;
+      if (env(cmd[i], data[i]))
+         lane_opts_true |= 1 << i;
+      if (*opts && (*opts)->serial != serial)
+         lane_opts_made |= 1 << i;
+   }
+}
+
+static input_device_driver_t lane_co_safety_joypad;
+static bool lane_co_safety_opts;
+static bool lane_co_safety_saf;
+static bool lane_co_safety_saf_thread;     /* its call was refused */
+static unsigned lane_co_safety_saf_refused;
+static void (*lane_co_safety_poll_real)(void);
+static void (*lane_co_safety_saved_run0)(void);
+static unsigned lane_co_safety_polls_total;
+static unsigned lane_co_safety_polls_before_run;
+static unsigned lane_co_safety_polls_in_co;
+static bool     lane_co_safety_run0_entered;
+static bool     lane_co_safety_in_co_inside;
+static bool     lane_co_safety_do_av;
+static struct retro_system_av_info lane_co_safety_orig_av;
+static double   lane_co_safety_fps_inside;
+static audio_driver_t lane_co_safety_audio;
+static unsigned lane_co_safety_audio_frees;
+static unsigned lane_co_safety_audio_frees_in_co;
+static unsigned lane_co_safety_latency;
+static unsigned lane_co_safety_skip;  /* runs before the one that asks */
+#ifdef HAVE_MICROPHONE
+/* What console 0 does with its microphone in one run, in this order */
+#define CO_MIC_CLOSE_FIRST (1 << 0)
+#define CO_MIC_OPEN        (1 << 1)
+#define CO_MIC_CLOSE       (1 << 2)
+static microphone_driver_t lane_co_safety_mic;
+static retro_microphone_t *lane_co_safety_mic_handle;
+static unsigned lane_co_safety_mic_do;
+static unsigned lane_co_safety_mic_opens;
+static unsigned lane_co_safety_mic_frees;
+static unsigned lane_co_safety_mic_in_co;
+static bool     lane_co_safety_mic_refuse;
+static bool     lane_co_safety_mic_on;
+static bool     lane_co_safety_mic_waited;
+#endif
+#ifdef HAVE_ACCESSIBILITY
+static frontend_ctx_driver_t lane_co_safety_fe;
+static unsigned lane_co_safety_speak_calls;
+static unsigned lane_co_safety_speak_in_co;
+static unsigned lane_co_safety_speak_inside_run;
+static char     lane_co_safety_speak_last[2048];
+static int      lane_co_safety_msg_mode;
+static char     lane_co_safety_long_msg[1201];
+#endif
+
+static void lane_co_safety_joypad_poll(void)
+{
+   lane_co_safety_polls_total++;
+   if (core_session_in_cothread())
+      lane_co_safety_polls_in_co++;
+   else if (!lane_co_safety_run0_entered)
+      lane_co_safety_polls_before_run++;
+   if (lane_co_safety_poll_real)
+      lane_co_safety_poll_real();
+}
+
+#ifdef HAVE_ACCESSIBILITY
+static bool lane_co_safety_speak(int speed, const char *speak_text,
+      int priority)
+{
+   (void)speed;
+   (void)priority;
+   lane_co_safety_speak_calls++;
+   if (core_session_in_cothread())
+      lane_co_safety_speak_in_co++;
+   strlcpy(lane_co_safety_speak_last, speak_text ? speak_text : "",
+         sizeof(lane_co_safety_speak_last));
+   return true;
+}
+#endif
+
+static void lane_co_safety_audio_free(void *data)
+{
+   (void)data;
+   lane_co_safety_audio_frees++;
+   if (core_session_in_cothread())
+      lane_co_safety_audio_frees_in_co++;
+}
+
+#ifdef HAVE_MICROPHONE
+static void *lane_co_safety_mic_init(void)
+{
+   return &lane_co_safety_mic;
+}
+
+static void lane_co_safety_mic_free(void *driver_context)
+{
+   (void)driver_context;
+   lane_co_safety_mic_frees++;
+   if (core_session_in_cothread())
+      lane_co_safety_mic_in_co++;
+}
+
+static void *lane_co_safety_mic_open(void *driver_context,
+      const char *device, unsigned rate, unsigned latency,
+      unsigned *new_rate)
+{
+   (void)driver_context;
+   (void)device;
+   (void)latency;
+   lane_co_safety_mic_opens++;
+   if (core_session_in_cothread())
+      lane_co_safety_mic_in_co++;
+   if (lane_co_safety_mic_refuse)
+      return NULL;
+   *new_rate = rate;
+   return &lane_co_safety_mic_opens;
+}
+
+static void lane_co_safety_mic_close(void *driver_context, void *mic_context)
+{
+   (void)driver_context;
+   (void)mic_context;
+   lane_co_safety_mic_on = false;
+}
+
+static bool lane_co_safety_mic_alive(const void *driver_context,
+      const void *mic_context)
+{
+   (void)driver_context;
+   (void)mic_context;
+   return lane_co_safety_mic_on;
+}
+
+static bool lane_co_safety_mic_start(void *driver_context, void *mic_context)
+{
+   (void)driver_context;
+   (void)mic_context;
+   lane_co_safety_mic_on = true;
+   return true;
+}
+
+static bool lane_co_safety_mic_stop(void *driver_context, void *mic_context)
+{
+   (void)driver_context;
+   (void)mic_context;
+   lane_co_safety_mic_on = false;
+   return true;
+}
+
+static int lane_co_safety_mic_read(void *driver_context, void *mic_context,
+      void *buffer, size_t buffer_size)
+{
+   (void)driver_context;
+   (void)mic_context;
+   memset(buffer, 0x55, buffer_size);
+   return (int)buffer_size;
+}
+
+/* Through the interface a core is given */
+static void lane_co_safety_mic_run(void)
+{
+   struct retro_microphone_interface mic;
+   memset(&mic, 0, sizeof(mic));
+   mic.interface_version = RETRO_MICROPHONE_INTERFACE_VERSION_2;
+   if (     !runloop_environment_cb(RETRO_ENVIRONMENT_GET_MICROPHONE_INTERFACE,
+               &mic)
+         || !mic.open_mic)
+      return;
+   if (lane_co_safety_mic_do & CO_MIC_CLOSE_FIRST)
+      mic.close_mic(lane_co_safety_mic_handle);
+   if (lane_co_safety_mic_do & CO_MIC_OPEN)
+   {
+      retro_microphone_params_t params;
+      int16_t pcm[32];
+      retro_microphone_t *handle;
+      params.rate = 44100;
+      memset(pcm, 0x55, sizeof(pcm));
+      handle = mic.open_mic(&params);
+      lane_co_safety_mic_waited = handle
+            && mic.set_mic_state(handle, true)
+            && mic.get_mic_state(handle)
+            && mic.get_mic_status(handle) == RETRO_CAPTURE_STATUS_STOPPED
+            && mic.read_mic(handle, pcm, 32) == 32
+            && !pcm[0] && !pcm[31];
+      lane_co_safety_mic_handle = handle;
+   }
+   if (lane_co_safety_mic_do & CO_MIC_CLOSE)
+      mic.close_mic(lane_co_safety_mic_handle);
+}
+#endif
+
+static void lane_co_safety_run0(void)
+{
+   lane_co_safety_run0_entered = true;
+   lane_co_safety_in_co_inside = core_session_in_cothread();
+   lane_co_safety_saved_run0();
+   if (lane_co_safety_skip)
+   {
+      lane_co_safety_skip--;
+      return;
+   }
+#ifdef HAVE_MICROPHONE
+   if (lane_co_safety_mic_do)
+      lane_co_safety_mic_run();
+#endif
+   if (lane_co_safety_saf)
+   {
+      /* a file a core's own thread opens, then two of the core's */
+#ifdef HAVE_THREADS
+      sthread_t *thread = sthread_create(lane_saf_thread,
+            &lane_co_safety_saf_thread);
+      if (thread)
+         sthread_join(thread);
+#endif
+      lane_co_safety_saf_refused  = !android_saf_getenv();
+      lane_co_safety_saf_refused += !android_saf_getenv();
+   }
+   if (lane_co_safety_opts)
+      lane_opts_set();
+   if (lane_co_safety_latency)
+      runloop_environment_cb(RETRO_ENVIRONMENT_SET_MINIMUM_AUDIO_LATENCY,
+            &lane_co_safety_latency);
+   if (lane_co_safety_do_av)
+   {
+      struct retro_system_av_info av1 = lane_co_safety_orig_av;
+      struct retro_system_av_info av2 = lane_co_safety_orig_av;
+      av1.timing.fps         = 50.0;
+      av1.timing.sample_rate = 48000.0;
+      av2.timing.fps         = 59.7275;
+      av2.timing.sample_rate = 44100.0;
+      runloop_environment_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &av1);
+      runloop_environment_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &av2);
+      lane_co_safety_fps_inside = video_state_get_ptr()->av_info.timing.fps;
+   }
+#ifdef HAVE_ACCESSIBILITY
+   if (lane_co_safety_msg_mode == 1)
+   {
+      runloop_msg_queue_push("", 0, 1, 60, false, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+      lane_co_safety_speak_inside_run = lane_co_safety_speak_calls;
+   }
+   else if (lane_co_safety_msg_mode == 2)
+   {
+      runloop_msg_queue_push("", 0, 1, 60, false, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+      runloop_msg_queue_push(lane_co_safety_long_msg,
+            strlen(lane_co_safety_long_msg), 1, 60, false, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+      runloop_msg_queue_push("Loaded", 6, 1, 60, false, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+      lane_co_safety_speak_inside_run = lane_co_safety_speak_calls;
+   }
+   else if (lane_co_safety_msg_mode == 3)
+   {
+      /* console 1's twice, console 2's, console 1's again */
+      struct retro_message message;
+      message.frames = 1;
+      runloop_msg_queue_push("Saved", 5, 1, 60, false, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+      runloop_msg_queue_push("Saved", 5, 1, 60, false, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+      message.msg = "Saved";
+      core_session_environment[1](RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+      message.msg = "Disc 2!";
+      core_session_environment[1](RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+      runloop_msg_queue_push("Loaded", 6, 1, 60, false, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+      lane_co_safety_speak_inside_run = lane_co_safety_speak_calls;
+   }
+#endif
+}
+
+#ifdef HAVE_MICROPHONE
+/* One session frame in which console 0 does @what with its microphone
+ * and asks for @latency, 0 for none */
+static void lane_co_safety_mic_frame(unsigned what, unsigned latency)
+{
+   runloop_state_t *runloop_st        = runloop_state_get_ptr();
+   lane_co_safety_mic_opens           = 0;
+   lane_co_safety_mic_frees           = 0;
+   lane_co_safety_mic_in_co           = 0;
+   lane_co_safety_mic_waited          = false;
+   lane_co_safety_mic_do              = what;
+   lane_co_safety_latency             = latency;
+   lane_co_safety_saved_run0          = runloop_st->current_core.retro_run;
+   runloop_st->current_core.retro_run = lane_co_safety_run0;
+
+   run_session_iterations(1);
+
+   runloop_st->current_core.retro_run = lane_co_safety_saved_run0;
+   lane_co_safety_mic_do              = 0;
+   lane_co_safety_latency             = 0;
+   CHECK(lane_co_safety_mic_in_co == 0,
+         "cothread safety: microphone driver opened or freed inside"
+         " cothread");
+}
+
+static void lane_co_safety_microphone(void)
+{
+   microphone_driver_state_t *mic_st = microphone_state_get_ptr();
+   settings_t *settings              = config_get_ptr();
+   microphone_driver_t *saved_entry  = microphone_drivers[0];
+   const microphone_driver_t *saved  = mic_st->driver;
+   void *saved_context               = mic_st->driver_context;
+   bool saved_enable                 = settings->bools.microphone_enable;
+   int16_t pcm[4];
+   char saved_name[sizeof(settings->arrays.microphone_driver)];
+
+   CHECK(!mic_st->microphone.flags,
+         "cothread safety: a microphone is open already");
+   if (mic_st->microphone.flags)
+      return;
+
+   /* a driver of its own, in the table so that a restart finds it */
+   strlcpy(saved_name, settings->arrays.microphone_driver,
+         sizeof(saved_name));
+   memset(&lane_co_safety_mic, 0, sizeof(lane_co_safety_mic));
+   lane_co_safety_mic.init           = lane_co_safety_mic_init;
+   lane_co_safety_mic.free           = lane_co_safety_mic_free;
+   lane_co_safety_mic.read           = lane_co_safety_mic_read;
+   lane_co_safety_mic.ident          = "cothread_test";
+   lane_co_safety_mic.open_mic       = lane_co_safety_mic_open;
+   lane_co_safety_mic.close_mic      = lane_co_safety_mic_close;
+   lane_co_safety_mic.mic_alive      = lane_co_safety_mic_alive;
+   lane_co_safety_mic.start_mic      = lane_co_safety_mic_start;
+   lane_co_safety_mic.stop_mic       = lane_co_safety_mic_stop;
+   microphone_drivers[0]             = &lane_co_safety_mic;
+   mic_st->driver                    = NULL;
+   mic_st->driver_context            = NULL;
+   settings->bools.microphone_enable = true;
+   strlcpy(settings->arrays.microphone_driver, lane_co_safety_mic.ident,
+         sizeof(settings->arrays.microphone_driver));
+   CHECK(microphone_driver_init_internal(settings)
+         && mic_st->driver == &lane_co_safety_mic,
+         "cothread safety: the test's microphone driver did not start");
+
+   lane_co_safety_mic_frame(CO_MIC_OPEN, 0);
+   CHECK(lane_co_safety_mic_waited,
+         "cothread safety: a microphone opened in the run was not a"
+         " waiting one: silent, stopped, its state kept");
+   CHECK(lane_co_safety_mic_opens == 1 && lane_co_safety_mic_on
+         && microphone_driver_get_mic_status(lane_co_safety_mic_handle)
+               == RETRO_CAPTURE_STATUS_ACTIVE,
+         "cothread safety: the microphone was not opened and started once"
+         " on OS stack");
+
+   /* an open one, over a restart */
+   lane_co_safety_mic_frame(0, 300);
+   CHECK(lane_co_safety_mic_frees == 1 && lane_co_safety_mic_opens == 1
+         && microphone_driver_get_mic_status(lane_co_safety_mic_handle)
+               == RETRO_CAPTURE_STATUS_ACTIVE,
+         "cothread safety: deferred microphone reinit did not run once on"
+         " OS stack");
+   runloop_environment_cb(RETRO_ENVIRONMENT_SET_MINIMUM_AUDIO_LATENCY, NULL);
+
+   /* a waiting one and a restart in one frame */
+   lane_co_safety_mic_frame(CO_MIC_CLOSE_FIRST | CO_MIC_OPEN, 300);
+   CHECK(lane_co_safety_mic_waited
+         && lane_co_safety_mic_frees == 1 && lane_co_safety_mic_opens == 1
+         && microphone_driver_get_mic_status(lane_co_safety_mic_handle)
+               == RETRO_CAPTURE_STATUS_ACTIVE,
+         "cothread safety: a waiting microphone and a reinit did not open"
+         " it once");
+   runloop_environment_cb(RETRO_ENVIRONMENT_SET_MINIMUM_AUDIO_LATENCY, NULL);
+
+   /* closed before it was opened */
+   lane_co_safety_mic_frame(CO_MIC_CLOSE_FIRST | CO_MIC_OPEN
+         | CO_MIC_CLOSE, 0);
+   CHECK(lane_co_safety_mic_waited && lane_co_safety_mic_opens == 0
+         && !mic_st->microphone.flags,
+         "cothread safety: a microphone closed while waiting was opened");
+
+   /* refused: the core still has the handle */
+   lane_co_safety_mic_refuse = true;
+   lane_co_safety_mic_frame(CO_MIC_OPEN, 0);
+   lane_co_safety_mic_refuse = false;
+   CHECK(lane_co_safety_mic_waited && lane_co_safety_mic_opens == 1
+         && microphone_driver_get_mic_status(lane_co_safety_mic_handle)
+               == RETRO_CAPTURE_STATUS_FAILED
+         && microphone_driver_read(lane_co_safety_mic_handle, pcm, 4)
+               == -1
+         && !microphone_driver_set_mic_state(lane_co_safety_mic_handle, true),
+         "cothread safety: a refused microphone does not say so");
+   lane_co_safety_mic_frame(0, 0);
+   CHECK(lane_co_safety_mic_opens == 0,
+         "cothread safety: a refused microphone was asked for again");
+   microphone_driver_close_mic(lane_co_safety_mic_handle);
+
+   /* opened, with a restart, in the frame run ahead */
+   runahead_clear_variables(runloop_state_get_ptr());
+   settings->uints.run_ahead_frames  = 1;
+   settings->bools.run_ahead_enabled = true;
+   lane_co_safety_skip               = 1;
+   lane_co_safety_mic_frame(CO_MIC_OPEN, 300);
+   settings->bools.run_ahead_enabled = false;
+   CHECK(!lane_co_safety_skip && lane_co_safety_mic_waited
+         && lane_co_safety_mic_frees == 1 && lane_co_safety_mic_opens == 1
+         && microphone_driver_get_mic_status(lane_co_safety_mic_handle)
+               == RETRO_CAPTURE_STATUS_ACTIVE,
+         "cothread safety: a microphone a hidden frame opened was not open"
+         " after its iteration");
+   runloop_environment_cb(RETRO_ENVIRONMENT_SET_MINIMUM_AUDIO_LATENCY, NULL);
+   microphone_driver_close_mic(lane_co_safety_mic_handle);
+
+   microphone_driver_deinit(false);
+   microphone_drivers[0]             = saved_entry;
+   mic_st->driver                    = saved;
+   mic_st->driver_context            = saved_context;
+   if (saved_context)
+      mic_st->flags                 |= MICROPHONE_DRIVER_FLAG_ACTIVE;
+   settings->bools.microphone_enable = saved_enable;
+   strlcpy(settings->arrays.microphone_driver, saved_name,
+         sizeof(settings->arrays.microphone_driver));
+}
+#endif
+
+/* The five calls in console 0's run */
+static void lane_opts_run(void)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+
+   lane_opts_true                     = 0;
+   lane_opts_made                     = 0;
+   lane_co_safety_opts                = true;
+   lane_co_safety_saved_run0          = runloop_st->current_core.retro_run;
+   runloop_st->current_core.retro_run = lane_co_safety_run0;
+   run_session_iterations(1);
+   runloop_st->current_core.retro_run = lane_co_safety_saved_run0;
+   lane_co_safety_opts                = false;
+}
+
+/* A folder of that name here: what is written to it shows */
+#define LANE_OPTS_SAF   "saf://lane.opt"
+#define LANE_OPTS_PLAIN "lane.opt"
+
+static void lane_opts_file(const char *path, const char *content)
+{
+   FILE *f = fopen(path, "wb");
+   if (f)
+   {
+      fputs(content, f);
+      fclose(f);
+   }
+}
+
+/* All five calls with an unsaved "mid", over files that hold "off": @game
+ * is the game's own options file or NULL, @conf the one used without it */
+static void lane_opts_go(bool in_run, const char *game, const char *conf)
+{
+   settings_t *settings        = config_get_ptr();
+   core_option_manager_t *opts = *lane_opts_of();
+
+   lane_opts_file(LANE_OPTS_SAF, "lane_option = \"off\"\n");
+   lane_opts_file(LANE_OPTS_PLAIN, "lane_option = \"off\"\n");
+   strlcpy(settings->paths.path_core_options, conf,
+         sizeof(settings->paths.path_core_options));
+   if (opts)
+   {
+      /* as read from that file, then changed */
+      config_set_string(opts->conf, "lane_option", "off");
+      opts->opts[0].index = 2;
+      strlcpy(opts->conf_path, conf, sizeof(opts->conf_path));
+   }
+   if (game)
+      path_set(RARCH_PATH_CORE_OPTIONS, game);
+   else
+      path_clear(RARCH_PATH_CORE_OPTIONS);
+
+   lane_opts_true = 0;
+   lane_opts_made = 0;
+   if (in_run)
+      lane_opts_run();
+   else
+      lane_opts_set();
+}
+
+static bool lane_opts_is(const char *value)
+{
+   core_option_manager_t *opts = *lane_opts_of();
+   return opts && !strcmp(core_option_manager_get_val(opts, 0), value);
+}
+
+static bool lane_opts_file_is(const char *path, const char *value)
+{
+   char s[64];
+   long n = lane_session_read(path, s, sizeof(s) - 1);
+   s[n > 0 ? n : 0] = '\0';
+   return strstr(s, value) != NULL;
+}
+
+/* How much @call prints, with @logged its log lines too */
+static long lane_opts_printed(void (*call)(void), bool logged)
+{
+   FILE *printed = fopen("printed", "wb");
+   bool verbose  = verbosity_is_enabled();
+   int out       = dup(1);
+   int err       = dup(2);
+   long len      = -1;
+
+   fflush(stdout);
+   dup2(fileno(printed), 1);
+   if (logged)
+   {
+      dup2(1, 2);
+      verbosity_enable();
+   }
+   call();
+   fflush(stdout);
+   if (!verbose)
+      verbosity_disable();
+   dup2(out, 1);
+   dup2(err, 2);
+   close(out);
+   close(err);
+   if (!fseek(printed, 0, SEEK_END))
+      len = ftell(printed);
+   fclose(printed);
+   remove("printed");
+   return len;
+}
+
+/* What an unload does to console 0's */
+static void lane_opts_unload(void)
+{
+   runloop_environment_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2, NULL);
+}
+
+/* Console 0's options made in a run, their file @path moved away for its
+ * time, as a refusal hides it: a save, the unload's too, leaves that file
+ * alone. The first ones, or @again over ones in the plain file. With
+ * @menu, a game's own file is made and removed there: the options then
+ * come from @path, which may be written again. */
+static void lane_opts_unread(const char *path, bool again, bool menu)
+{
+   static const char held[]     = "lane_option = \"on\"\n"
+         "other_core_option = \"kept\"\n";
+   static const char written[]  = "lane_option = \"mid\"\n"
+         "other_core_option = \"kept\"\n";
+   core_option_manager_t **opts = &runloop_state_get_ptr()->core_options;
+   const char *want             = menu ? written : held;
+   char *game                   = NULL;
+   char s[sizeof(written) + 1];
+   long len;
+
+   lane_opts_file(path, held);
+   rename(path, "hidden.opt");
+   if (again)
+      lane_opts_first = 3; /* the V2 calls */
+   else
+      *opts           = NULL;
+   lane_opts_run();
+   CHECK(lane_opts_made == 1u << lane_opts_first,
+         "core options not read: the first call alone did not make them");
+   (*opts)->opts[0].index = 2;
+   lane_opts_run();
+   CHECK(!lane_opts_made && lane_opts_is("mid"),
+         "core options not read: a changed one was lost in the next run");
+   lane_opts_first = 0;
+   rename("hidden.opt", path);
+
+   CHECK(lane_opts_printed(core_options_flush, true) > 0,
+         "core options not read: the menu's save did not say it failed");
+   CHECK(!lane_opts_printed(runloop_core_options_save, true),
+         "core options not read: an automatic save printed");
+   if (menu)
+   {
+      CHECK(core_options_create_override(true)
+            && (game = strdup(path_get(RARCH_PATH_CORE_OPTIONS)))
+            && lane_opts_file_is(game, "mid"),
+            "core options not read: no file made for the game");
+      runloop_core_options_save();
+      CHECK(lane_opts_file_is(path, "on"),
+            "core options not read: the game's own went to their file");
+      CHECK(core_options_remove_override(true) && lane_opts_is("on")
+            && !path_is_valid(game),
+            "core options not read: the game's own file not removed");
+      (*opts)->opts[0].index = 2;
+      free(game);
+   }
+   CHECK(!lane_opts_printed(lane_opts_unload, false) && !*opts,
+         "core options not read: printed at the unload");
+   len = lane_session_read(path, s, sizeof(s));
+   CHECK(len == (long)strlen(want) && !memcmp(s, want, strlen(want)),
+         menu  ? "core options not read: after the menu, their file is wrong" :
+         again ? "core options not read: a core's own file lost values"
+               : "core options not read: the first ones' file lost values");
+}
+
+/* The first ones made in a run, with no file of the core's own at @path
+ * and the global file they come from on saf://: a save must not make the
+ * core's own, or the next start does not take the global file's values */
+static void lane_opts_import(const char *path)
+{
+   core_option_manager_t **opts = &runloop_state_get_ptr()->core_options;
+
+   lane_opts_file(LANE_OPTS_SAF, "lane_option = \"off\"\n");
+   rename(LANE_OPTS_SAF, "hidden.opt");
+   *opts = NULL;
+   lane_opts_run();
+   CHECK(((lane_opts_made >> lane_opts_first) & 1) && lane_opts_is("on"),
+         "core options not imported: not made with their defaults");
+   rename("hidden.opt", LANE_OPTS_SAF);
+   runloop_core_options_save();
+   lane_opts_unload();
+   CHECK(!path_is_valid(path),
+         "core options not imported: the core's own file was made");
+   lane_opts_set();
+   CHECK(lane_opts_is("off"),
+         "core options not imported: the global file's value is lost");
+   lane_opts_unload();
+   remove(path);
+}
+
+/* A console's options set again in a run stay as they are while their
+ * file is on saf://, which is refused there */
+static void lane_co_safety_options(void)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   settings_t *settings        = config_get_ptr();
+   const char *game            = path_get(RARCH_PATH_CORE_OPTIONS);
+   char *saved_game            = strdup(game ? game : "");
+   char *saved_conf            = strdup(settings->paths.path_core_options);
+   char *cwd                   = getcwd(NULL, 0);
+   char *dir                   = strdup(settings->paths.path_core_options);
+   bool saved_categories       = settings->bools.core_option_category_enable;
+   uint32_t saved_flags        = runloop_st->flags
+      & (RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE | RUNLOOP_FLAG_FOLDER_OPTIONS_ACTIVE);
+
+   path_basedir(dir);
+   if (chdir(dir) || !path_mkdir("saf:"))
+      CHECK(0, "core options on SAF: no folder for their file");
+
+   for (lane_opts_console = 0; lane_opts_console < 2; lane_opts_console++)
+   {
+      core_option_manager_t **opts = lane_opts_of();
+      core_option_manager_t *saved = *opts;
+      /* console 0's alone are written */
+      const char *set              = lane_opts_console ? "off" : "mid";
+
+      *opts                                       = NULL;
+      settings->bools.core_option_category_enable = true;
+      lane_opts_go(true, NULL, LANE_OPTS_SAF);
+      CHECK(lane_opts_made == 1 && lane_opts_true == 31
+            && lane_opts_is("off"),
+            "core options on SAF: the first ones were not set in a run, or"
+            " not they alone");
+
+      lane_opts_go(true, NULL, LANE_OPTS_SAF);
+      CHECK(!lane_opts_made && lane_opts_is("mid"),
+            "core options on SAF: replaced in a run");
+      CHECK(lane_opts_file_is(LANE_OPTS_SAF, "off"),
+            "core options on SAF: written in a run");
+      CHECK(lane_opts_true == 31,
+            "core options on SAF: a kept set was not answered as one");
+
+      settings->bools.core_option_category_enable = false;
+      lane_opts_go(true, LANE_OPTS_SAF, LANE_OPTS_PLAIN);
+      game = path_get(RARCH_PATH_CORE_OPTIONS);
+      CHECK(!lane_opts_made && lane_opts_is("mid")
+            && game && !strcmp(game, LANE_OPTS_SAF),
+            "core options on SAF: a game's own were replaced in a run");
+      CHECK(lane_opts_file_is(LANE_OPTS_SAF, "off")
+            && lane_opts_file_is(LANE_OPTS_PLAIN, "off"),
+            "core options on SAF: a game's own were written in a run");
+      CHECK(lane_opts_true == 7,
+            "core options on SAF: a kept set said categories are on");
+      settings->bools.core_option_category_enable = true;
+
+      lane_opts_go(true, NULL, LANE_OPTS_PLAIN);
+      CHECK(lane_opts_made == 31 && lane_opts_true == 31
+            && lane_opts_is(set) && lane_opts_file_is(LANE_OPTS_PLAIN, set),
+            "core options in a plain file: not set again in a run");
+
+      lane_opts_go(false, NULL, LANE_OPTS_SAF);
+      CHECK(lane_opts_made == 31 && lane_opts_true == 31
+            && lane_opts_is(set) && lane_opts_file_is(LANE_OPTS_SAF, set),
+            "core options on SAF: not set again on the OS stack");
+      CHECK(*opts && !strcmp((*opts)->conf_path, LANE_OPTS_SAF),
+            "core options on SAF: made on the OS stack and not to be saved");
+
+      if (*opts)
+         core_option_manager_free(*opts);
+      *opts = saved;
+   }
+
+   lane_opts_console = 0;
+   {
+      core_option_manager_t *saved = runloop_st->core_options;
+      char *config                 = strdup(settings->paths.directory_menu_config);
+      const char *core             = runloop_st->system.info.library_name;
+      char path[PATH_MAX_LENGTH];
+      unsigned menu;
+
+      /* the first ones */
+      strlcpy(settings->paths.path_core_options, LANE_OPTS_SAF,
+            sizeof(settings->paths.path_core_options));
+      path_clear(RARCH_PATH_CORE_OPTIONS);
+      lane_opts_unread(LANE_OPTS_SAF, false, false);
+
+      /* the global file on saf://, a core's own not */
+      strlcpy(settings->paths.directory_menu_config, "plain",
+            sizeof(settings->paths.directory_menu_config));
+      settings->bools.global_core_options = false;
+      snprintf(path, sizeof(path), "plain/%s/%s.opt", core, core);
+      for (lane_opts_first = 0; lane_opts_first < 5; lane_opts_first += 3)
+         lane_opts_import(path);
+      lane_opts_first = 0;
+      settings->bools.global_core_options = true;
+      path_basedir(path);
+      rmdir(path);
+      rmdir("plain");
+
+      /* the global file switched off, a core's own on saf:// */
+      strlcpy(settings->paths.directory_menu_config, "saf://",
+            sizeof(settings->paths.directory_menu_config));
+      snprintf(path, sizeof(path), "saf://%s", core);
+      path_mkdir(path);
+      snprintf(path, sizeof(path), "saf://%s/%s.opt", core, core);
+      for (menu = 0; menu < 2; menu++)
+      {
+         lane_opts_go(false, NULL, LANE_OPTS_PLAIN);
+         settings->bools.global_core_options = false;
+         lane_opts_unread(path, true, menu > 0);
+         settings->bools.global_core_options = true;
+      }
+      strlcpy(settings->paths.directory_menu_config, config,
+            sizeof(settings->paths.directory_menu_config));
+      free(config);
+      remove(path);
+      path_basedir(path);
+      rmdir(path);
+      runloop_st->core_options = saved;
+   }
+
+   remove(LANE_OPTS_SAF);
+   remove(LANE_OPTS_PLAIN);
+   rmdir("saf:");
+   if (!cwd || chdir(cwd))
+      CHECK(0, "core options on SAF: the working directory is lost");
+   settings->bools.core_option_category_enable = saved_categories;
+   strlcpy(settings->paths.path_core_options, saved_conf,
+         sizeof(settings->paths.path_core_options));
+   path_set(RARCH_PATH_CORE_OPTIONS, saved_game);
+   runloop_st->flags = (runloop_st->flags
+         & ~(RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE
+            | RUNLOOP_FLAG_FOLDER_OPTIONS_ACTIVE)) | saved_flags;
+   free(saved_game);
+   free(saved_conf);
+   free(cwd);
+   free(dir);
+}
+
+static void lane_session_cothread_safety(void)
+{
+   runloop_state_t *runloop_st             = runloop_state_get_ptr();
+   video_driver_state_t *video_st          = video_state_get_ptr();
+   input_driver_state_t *input_st          = input_state_get_ptr();
+   audio_driver_state_t *audio_st          = audio_state_get_ptr();
+   settings_t *settings                    = config_get_ptr();
+   const input_device_driver_t *joypad_real = input_st->primary_joypad;
+   unsigned saved_poll_setting             = settings->uints.input_poll_type_behavior;
+   enum poll_type saved_poll_type          = runloop_st->current_core.poll_type;
+   double orig_fps;
+   unsigned had                            = failures;
+#ifdef HAVE_ACCESSIBILITY
+   frontend_state_t *fe_st                 = frontend_state_get_ptr();
+   frontend_ctx_driver_t *saved_fe         = fe_st->current_frontend_ctx;
+   access_state_t *access_st               = access_state_get_ptr();
+   bool saved_access_enable                = settings->bools.accessibility_enable;
+   bool saved_access_state                 = access_st->enabled;
+   struct retro_message message;
+   struct retro_message_ext message_ext;
+   unsigned idx;
+#endif
+
+   CHECK(core_session_uses_cothreads(),
+         "cothread safety: linked session did not report cothreads active");
+   CHECK(!core_session_in_cothread(),
+         "cothread safety: in_cothread true outside core_session_run");
+
+   /* 1. POLL_TYPE_LATE forced to main-stack early poll under cothreads */
+   CHECK(joypad_real && joypad_real->poll,
+         "cothread safety: primary joypad has no poll callback");
+   if (joypad_real && joypad_real->poll)
+   {
+      settings->uints.input_poll_type_behavior = POLL_TYPE_LATE;
+      core_set_poll_type(POLL_TYPE_LATE);
+      lane_co_safety_joypad       = *joypad_real;
+      lane_co_safety_poll_real    = lane_co_safety_joypad.poll;
+      lane_co_safety_joypad.poll  = lane_co_safety_joypad_poll;
+      input_st->primary_joypad    = &lane_co_safety_joypad;
+
+      lane_co_safety_polls_total      = 0;
+      lane_co_safety_polls_before_run = 0;
+      lane_co_safety_polls_in_co      = 0;
+      lane_co_safety_run0_entered     = false;
+      lane_co_safety_in_co_inside     = false;
+      lane_co_safety_do_av            = false;
+#ifdef HAVE_ACCESSIBILITY
+      lane_co_safety_msg_mode         = 0;
+#endif
+      lane_co_safety_saved_run0       = runloop_st->current_core.retro_run;
+      runloop_st->current_core.retro_run = lane_co_safety_run0;
+
+      run_session_iterations(1);
+
+      runloop_st->current_core.retro_run       = lane_co_safety_saved_run0;
+      input_st->primary_joypad                 = joypad_real;
+      settings->uints.input_poll_type_behavior = saved_poll_setting;
+      core_set_poll_type(saved_poll_type);
+
+      CHECK(lane_co_safety_run0_entered && lane_co_safety_in_co_inside,
+            "cothread safety: console 0 retro_run did not see in_cothread");
+      CHECK(!core_session_in_cothread(),
+            "cothread safety: in_cothread stuck true after run");
+      CHECK(lane_co_safety_polls_in_co == 0,
+            "cothread safety: input_driver_poll called inside cothread");
+      CHECK(lane_co_safety_polls_before_run == 1
+            && lane_co_safety_polls_total == 1,
+            "cothread safety: early poll did not run once before cothread");
+   }
+
+   /* 2. Repeated console 0 SET_SYSTEM_AV_INFO deferred to OS stack */
+   lane_co_safety_orig_av          = runloop_st->consoles[0].av_info;
+   orig_fps                        = video_st->av_info.timing.fps;
+   lane_co_safety_run0_entered     = false;
+   lane_co_safety_in_co_inside     = false;
+   lane_co_safety_do_av            = true;
+   lane_co_safety_fps_inside       = 0.0;
+#ifdef HAVE_ACCESSIBILITY
+   lane_co_safety_msg_mode         = 0;
+#endif
+   lane_co_safety_saved_run0          = runloop_st->current_core.retro_run;
+   runloop_st->current_core.retro_run = lane_co_safety_run0;
+
+   run_session_iterations(1);
+
+   runloop_st->current_core.retro_run = lane_co_safety_saved_run0;
+   lane_co_safety_do_av               = false;
+
+   CHECK(lane_co_safety_in_co_inside && !core_session_in_cothread(),
+         "cothread safety: AV info test did not bracket cothread state");
+   CHECK(fabs(lane_co_safety_fps_inside - orig_fps) < 0.001,
+         "cothread safety: SET_SYSTEM_AV_INFO applied on cothread stack");
+   CHECK(fabs(video_st->av_info.timing.fps - 59.7275) < 0.0001
+         && fabs(video_st->av_info.timing.sample_rate - 44100.0) < 0.01,
+         "cothread safety: deferred SET_SYSTEM_AV_INFO did not apply latest"
+         " timing on OS stack");
+   runloop_environment_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO,
+         &lane_co_safety_orig_av);
+
+   /* 3. SET_MINIMUM_AUDIO_LATENCY's audio reinit deferred to OS stack */
+   CHECK(audio_st->current_audio && !audio_st->context_audio_data,
+         "cothread safety: the null audio driver is not in use");
+   if (audio_st->current_audio && !audio_st->context_audio_data)
+   {
+      /* the null driver, with a context a reinit frees */
+      lane_co_safety_audio             = *audio_st->current_audio;
+      lane_co_safety_audio.free        = lane_co_safety_audio_free;
+      audio_st->current_audio          = &lane_co_safety_audio;
+      audio_st->context_audio_data     = &lane_co_safety_audio;
+      lane_co_safety_audio_frees       = 0;
+      lane_co_safety_audio_frees_in_co = 0;
+      lane_co_safety_latency           = 300;
+      lane_co_safety_saved_run0          = runloop_st->current_core.retro_run;
+      runloop_st->current_core.retro_run = lane_co_safety_run0;
+
+      run_session_iterations(1);
+
+      runloop_st->current_core.retro_run = lane_co_safety_saved_run0;
+      lane_co_safety_latency             = 0;
+      CHECK(lane_co_safety_audio_frees_in_co == 0,
+            "cothread safety: audio driver reinitialized inside cothread");
+      CHECK(lane_co_safety_audio_frees == 1
+            && runloop_st->audio_latency == 300,
+            "cothread safety: deferred audio reinit did not run once on"
+            " OS stack");
+      runloop_environment_cb(RETRO_ENVIRONMENT_SET_MINIMUM_AUDIO_LATENCY,
+            NULL);
+   }
+
+   /* 4. A microphone's open and reinit deferred to OS stack */
+#ifdef HAVE_MICROPHONE
+   lane_co_safety_microphone();
+#endif
+
+   /* A saf:// file is refused on a cothread only, and warned of once */
+   lane_saf_warnings                  = 0;
+   lane_co_safety_saf                 = true;
+   lane_co_safety_saved_run0          = runloop_st->current_core.retro_run;
+   CHECK(android_saf_getenv() && !lane_saf_warnings,
+         "cothread safety: a SAF file was refused on the OS stack");
+   runloop_st->current_core.retro_run = lane_co_safety_run0;
+   run_session_iterations(1);
+   CHECK(!lane_co_safety_saf_thread,
+         "cothread safety: a SAF file was refused to a core's own thread");
+   CHECK(lane_co_safety_saf_refused == 2,
+         "cothread safety: a core's SAF files were not both refused");
+   CHECK(lane_saf_warnings == 1,
+         "cothread safety: a core's SAF files were not warned of once");
+   run_session_iterations(1);
+   CHECK(lane_co_safety_saf_refused == 2 && lane_saf_warnings == 1,
+         "cothread safety: the next frame's SAF files were not refused, or"
+         " warned of again");
+   CHECK(android_saf_getenv() != NULL,
+         "cothread safety: a SAF file was refused after the run");
+   runloop_st->current_core.retro_run = lane_co_safety_saved_run0;
+   lane_co_safety_saf                 = false;
+
+   lane_co_safety_options();
+
+   /* 5. Deferred accessibility speech: empty, cut where the buffer ends,
+    * and all of a run's messages */
+#ifdef HAVE_ACCESSIBILITY
+   memset(&lane_co_safety_fe, 0, sizeof(lane_co_safety_fe));
+   if (saved_fe)
+      lane_co_safety_fe = *saved_fe;
+   lane_co_safety_fe.accessibility_speak = lane_co_safety_speak;
+   fe_st->current_frontend_ctx           = &lane_co_safety_fe;
+   settings->bools.accessibility_enable  = true;
+   access_st->enabled                    = true;
+
+   for (idx = 0; idx < 1200; idx++)
+      lane_co_safety_long_msg[idx] = (char)('A' + (idx % 26));
+   lane_co_safety_long_msg[1200] = '\0';
+
+   lane_co_safety_speak_calls      = 0;
+   lane_co_safety_speak_in_co      = 0;
+   lane_co_safety_speak_inside_run = 0;
+   lane_co_safety_speak_last[0]    = '\0';
+   lane_co_safety_msg_mode         = 1;
+   lane_co_safety_saved_run0          = runloop_st->current_core.retro_run;
+   runloop_st->current_core.retro_run = lane_co_safety_run0;
+   run_session_iterations(1);
+   CHECK(lane_co_safety_speak_calls == 0 && lane_co_safety_speak_in_co == 0,
+         "cothread safety: empty OSD message triggered accessibility speak");
+
+   lane_co_safety_msg_mode = 2;
+   run_session_iterations(1);
+   CHECK(lane_co_safety_speak_inside_run == 0
+         && lane_co_safety_speak_in_co == 0,
+         "cothread safety: accessibility_speak called inside cothread");
+   CHECK(lane_co_safety_speak_calls == 1
+         && strlen(lane_co_safety_speak_last) == 1023
+         && memcmp(lane_co_safety_speak_last,
+               lane_co_safety_long_msg, 1023) == 0,
+         "cothread safety: deferred accessibility message not flushed"
+         " once with 1023-char truncation");
+
+   /* Two bytes each: byte 1023 would be the first half of one */
+   for (idx = 0; idx < 1200; idx += 2)
+   {
+      lane_co_safety_long_msg[idx]     = (char)0xC3;
+      lane_co_safety_long_msg[idx + 1] = (char)0xA9;
+   }
+   run_session_iterations(1);
+   CHECK(lane_co_safety_speak_calls == 2
+         && strlen(lane_co_safety_speak_last) == 1022
+         && memcmp(lane_co_safety_speak_last,
+               lane_co_safety_long_msg, 1022) == 0,
+         "cothread safety: deferred accessibility message cut inside a"
+         " character");
+
+   lane_co_safety_msg_mode = 3;
+   run_session_iterations(1);
+   CHECK(lane_co_safety_speak_inside_run == 2
+         && lane_co_safety_speak_calls == 3
+         && !strcmp(lane_co_safety_speak_last,
+               "Saved. (P2) Saved. (P2) Disc 2! Loaded"),
+         "cothread safety: a run's messages were not spoken as one, in"
+         " order");
+
+   /* Next iteration with no message must not re-speak */
+   lane_co_safety_msg_mode = 0;
+   run_session_iterations(1);
+   CHECK(lane_co_safety_speak_calls == 3,
+         "cothread safety: pending accessibility flag not cleared on flush");
+
+   /* Behind "(P2) ", byte 255 would again be the first half of one */
+   lane_co_safety_long_msg[0] = 'A';
+   for (idx = 1; idx < 299; idx += 2)
+   {
+      lane_co_safety_long_msg[idx]     = (char)0xC3;
+      lane_co_safety_long_msg[idx + 1] = (char)0xA9;
+   }
+   lane_co_safety_long_msg[299] = '\0';
+   message.msg    = lane_co_safety_long_msg;
+   message.frames = 1;
+   core_session_environment[1](RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+   CHECK(lane_co_safety_speak_calls == 4
+         && strlen(lane_co_safety_speak_last) == 254
+         && !memcmp(lane_co_safety_speak_last, "(P2) ", 5)
+         && !memcmp(lane_co_safety_speak_last + 5,
+               lane_co_safety_long_msg, 249),
+         "cothread safety: console 2's SET_MESSAGE cut inside a character");
+   lane_co_safety_speak_last[0] = '\0';
+   memset(&message_ext, 0, sizeof(message_ext));
+   message_ext.msg    = lane_co_safety_long_msg;
+   message_ext.level  = RETRO_LOG_INFO;
+   message_ext.target = RETRO_MESSAGE_TARGET_OSD;
+   core_session_environment[1](RETRO_ENVIRONMENT_SET_MESSAGE_EXT,
+         &message_ext);
+   CHECK(lane_co_safety_speak_calls == 5
+         && strlen(lane_co_safety_speak_last) == 254
+         && !memcmp(lane_co_safety_speak_last, "(P2) ", 5)
+         && !memcmp(lane_co_safety_speak_last + 5,
+               lane_co_safety_long_msg, 249),
+         "cothread safety: console 2's SET_MESSAGE_EXT cut inside a"
+         " character");
+
+   /* Not one whole character: nothing of it, and the next one alone */
+   memset(lane_co_safety_long_msg, 0x80, 1200);
+   lane_co_safety_msg_mode = 2;
+   run_session_iterations(1);
+   lane_co_safety_msg_mode = 0;
+   CHECK(lane_co_safety_speak_calls == 6
+         && !strcmp(lane_co_safety_speak_last, "Loaded"),
+         "cothread safety: a message without a character was joined to the"
+         " next");
+
+   runloop_st->current_core.retro_run   = lane_co_safety_saved_run0;
+   fe_st->current_frontend_ctx          = saved_fe;
+   settings->bools.accessibility_enable = saved_access_enable;
+   access_st->enabled                   = saved_access_state;
+#endif
+
+   if (failures == had)
+      printf("[pass] session cothread safety: early poll, deferred AV info,"
+            " deferred audio reinit, deferred microphone open and reinit,"
+            " SAF files refused and core options on SAF kept, deferred"
+            " accessibility\n");
+}
+#endif
+
+#ifdef HARNESS_LINK_RUNS
+static void lane_link_queued(const char *const *want, unsigned n,
+      unsigned *seen);
+
+/* Run-ahead over cothreads: what a run puts off until it is back on the
+ * OS stack, asked for in a frame that is taken back */
+#define LANE_CA_AHEAD 2
+#define LANE_CA_NONE  99
+static void (*lane_ca_real_run)(void);
+static bool (*lane_ca_real_save)(void *data, size_t len);
+static bool (*lane_ca_real_load)(const void *data, size_t len);
+static void (*lane_ca_real_poll)(void);
+static input_device_driver_t lane_ca_joypad;
+static audio_driver_t lane_ca_audio;
+static unsigned lane_ca_call;       /* console 0's runs this iteration */
+static unsigned lane_ca_saves;
+static unsigned lane_ca_loads;
+static unsigned lane_ca_polls;
+static unsigned lane_ca_polls_early;
+static unsigned lane_ca_in_co;      /* a call that may not be on one */
+static unsigned lane_ca_held;       /* or between a save and its load */
+static bool     lane_ca_between;
+static bool     lane_ca_unload;     /* the next poll closes the content */
+static bool     lane_ca_fail_save;
+static bool     lane_ca_fail_load;
+static bool     lane_ca_load_av;    /* the load tells the old rate */
+static unsigned lane_ca_av_at;      /* the run that asks, from 0 */
+static unsigned lane_ca_latency_at;
+static unsigned lane_ca_msg_at;
+static unsigned lane_ca_send_at;
+static int     *lane_ca_send_to;
+static unsigned lane_ca_latency;
+static struct retro_system_av_info lane_ca_av;
+static struct retro_system_av_info lane_ca_av_was;
+static double   lane_ca_fps_save;
+static double   lane_ca_fps_load;
+static unsigned lane_ca_restarts;
+static unsigned lane_ca_speaks;
+#ifdef HAVE_ACCESSIBILITY
+static frontend_ctx_driver_t lane_ca_fe;
+static frontend_ctx_driver_t *lane_ca_fe_real;
+#endif
+static const char *const lane_ca_msg = "run-ahead lane message";
+
+static double lane_ca_fps(void)
+{
+   return video_state_get_ptr()->av_info.timing.fps;
+}
+
+static void lane_ca_run(void)
+{
+   unsigned call = lane_ca_call++;
+   if (call == lane_ca_send_at && lane_ca_send_to)
+      *lane_ca_send_to = 1;
+   lane_ca_real_run();
+   if (call == lane_ca_send_at && lane_ca_send_to)
+      *lane_ca_send_to = -1;
+   if (call == lane_ca_av_at)
+      runloop_environment_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO,
+            &lane_ca_av);
+   if (call == lane_ca_latency_at)
+      runloop_environment_cb(RETRO_ENVIRONMENT_SET_MINIMUM_AUDIO_LATENCY,
+            &lane_ca_latency);
+   if (call == lane_ca_msg_at)
+   {
+      struct retro_message message;
+      message.msg    = lane_ca_msg;
+      message.frames = 60;
+      runloop_environment_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+   }
+}
+
+static bool lane_ca_save(void *data, size_t len)
+{
+   /* rewind's comes before the run */
+   if (lane_ca_call)
+   {
+      lane_ca_saves++;
+      lane_ca_between  = true;
+      lane_ca_fps_save = lane_ca_fps();
+   }
+   if (core_session_in_cothread())
+      lane_ca_in_co++;
+   return lane_ca_real_save(data, len) && !lane_ca_fail_save;
+}
+
+static bool lane_ca_load(const void *data, size_t len)
+{
+   lane_ca_loads++;
+   lane_ca_between  = false;
+   lane_ca_fps_load = lane_ca_fps();
+   if (core_session_in_cothread())
+      lane_ca_in_co++;
+   if (lane_ca_load_av)
+      runloop_environment_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO,
+            &lane_ca_av_was);
+   return lane_ca_real_load(data, len) && !lane_ca_fail_load;
+}
+
+static void lane_ca_poll(void)
+{
+   lane_ca_polls++;
+   if (!lane_ca_call)
+      lane_ca_polls_early++;
+   if (core_session_in_cothread())
+      lane_ca_in_co++;
+   if (lane_ca_real_poll)
+      lane_ca_real_poll();
+   if (lane_ca_unload)
+   {
+      lane_ca_unload = false;
+      command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   }
+}
+
+static void lane_ca_audio_free(void *data)
+{
+   (void)data;
+   lane_ca_restarts++;
+   if (lane_ca_between)
+      lane_ca_held++;
+   if (core_session_in_cothread())
+      lane_ca_in_co++;
+}
+
+/* The null driver with a context, so that a restart is seen to free it */
+static void lane_ca_hook_audio(void)
+{
+   audio_driver_state_t *audio_st = audio_state_get_ptr();
+   if (audio_st->current_audio && !audio_st->context_audio_data)
+   {
+      lane_ca_audio                = *audio_st->current_audio;
+      lane_ca_audio.free           = lane_ca_audio_free;
+      audio_st->current_audio      = &lane_ca_audio;
+      audio_st->context_audio_data = &lane_ca_audio;
+   }
+}
+
+#ifdef HAVE_ACCESSIBILITY
+static bool lane_ca_speak(int speed, const char *text, int priority)
+{
+   (void)speed;
+   (void)priority;
+   if (text && strstr(text, lane_ca_msg))
+   {
+      lane_ca_speaks++;
+      if (lane_ca_between)
+         lane_ca_held++;
+   }
+   if (core_session_in_cothread())
+      lane_ca_in_co++;
+   return true;
+}
+
+static void lane_ca_hook_speech(bool on)
+{
+   frontend_state_t *fe_st = frontend_state_get_ptr();
+   if (on)
+   {
+      lane_ca_fe_real = fe_st->current_frontend_ctx;
+      memset(&lane_ca_fe, 0, sizeof(lane_ca_fe));
+      if (lane_ca_fe_real)
+         lane_ca_fe = *lane_ca_fe_real;
+      lane_ca_fe.accessibility_speak = lane_ca_speak;
+      fe_st->current_frontend_ctx    = &lane_ca_fe;
+   }
+   else
+      fe_st->current_frontend_ctx    = lane_ca_fe_real;
+   config_get_ptr()->bools.accessibility_enable = on;
+   access_state_get_ptr()->enabled              = on;
+}
+#endif
+
+static void lane_ca_setting(bool on)
+{
+   settings_t *settings = config_get_ptr();
+   if (on)
+      runahead_clear_variables(runloop_state_get_ptr());
+   settings->uints.run_ahead_frames  = on ? LANE_CA_AHEAD : 1;
+   settings->bools.run_ahead_enabled = on;
+}
+
+/* One iteration, in which console 0's run of each number asks for a
+ * change of AV info, of latency, and shows a message */
+static void lane_ca_iterate(unsigned av_at, unsigned latency_at,
+      unsigned msg_at)
+{
+   struct retro_core_t *core           =
+      &runloop_state_get_ptr()->current_core;
+   input_driver_state_t *input_st      = input_state_get_ptr();
+   const input_device_driver_t *joypad = input_st->primary_joypad;
+
+   lane_ca_call           = 0;
+   lane_ca_saves          = 0;
+   lane_ca_loads          = 0;
+   lane_ca_polls          = 0;
+   lane_ca_polls_early    = 0;
+   lane_ca_restarts       = 0;
+   lane_ca_speaks         = 0;
+   lane_ca_between        = false;
+   lane_ca_av_at          = av_at;
+   lane_ca_latency_at     = latency_at;
+   lane_ca_msg_at         = msg_at;
+   lane_ca_real_run       = core->retro_run;
+   lane_ca_real_save      = core->retro_serialize;
+   lane_ca_real_load      = core->retro_unserialize;
+   core->retro_run         = lane_ca_run;
+   core->retro_serialize   = lane_ca_save;
+   core->retro_unserialize = lane_ca_load;
+   if (joypad)
+   {
+      lane_ca_joypad           = *joypad;
+      lane_ca_real_poll        = joypad->poll;
+      lane_ca_joypad.poll      = lane_ca_poll;
+      input_st->primary_joypad = &lane_ca_joypad;
+   }
+
+   run_session_iterations(1);
+
+   core->retro_run         = lane_ca_real_run;
+   core->retro_serialize   = lane_ca_real_save;
+   core->retro_unserialize = lane_ca_real_load;
+   if (joypad)
+      input_st->primary_joypad = joypad;
+}
+
+static void lane_ca_iterate_plain(void)
+{
+   lane_ca_iterate(LANE_CA_NONE, LANE_CA_NONE, LANE_CA_NONE);
+}
+
+/* One poll an iteration, before the run, and none on a cothread, in
+ * every poll mode; one save and one load around the hidden frames */
+static void lane_ca_input(void)
+{
+   static const unsigned modes[3] = {
+      POLL_TYPE_LATE, POLL_TYPE_NORMAL, POLL_TYPE_EARLY };
+   settings_t *settings      = config_get_ptr();
+   runloop_state_t *st       = runloop_state_get_ptr();
+   unsigned saved            = settings->uints.input_poll_type_behavior;
+   enum poll_type saved_type = st->current_core.poll_type;
+   unsigned i;
+
+   for (i = 0; i < 3; i++)
+   {
+      settings->uints.input_poll_type_behavior = modes[i];
+      core_set_poll_type(modes[i]);
+      lane_ca_in_co = 0;
+      lane_ca_iterate_plain();
+      CHECK(lane_ca_call == 1 + LANE_CA_AHEAD && lane_ca_saves == 1
+            && lane_ca_loads == 1, "cothread ahead: did not run ahead once"
+            " saved and once loaded");
+      CHECK(lane_ca_polls == 1 && lane_ca_polls_early == 1
+            && !lane_ca_in_co, "cothread ahead: input was not polled once,"
+            " before the run");
+   }
+   settings->uints.input_poll_type_behavior = saved;
+   core_set_poll_type(saved_type);
+}
+
+static void lane_ca_rates(void)
+{
+   audio_driver_state_t *audio_st = audio_state_get_ptr();
+   size_t mix_was                 = audio_st->session_mix_frames;
+   size_t mix_want;
+   unsigned i;
+
+   lane_ca_av_was        = runloop_state_get_ptr()->consoles[0].av_info;
+   lane_ca_av            = lane_ca_av_was;
+   lane_ca_av.timing.fps = lane_ca_av_was.timing.fps / 3.0;
+   mix_want              = 2 * (size_t)ceil(
+         lane_ca_av_was.timing.sample_rate / lane_ca_av.timing.fps);
+
+   /* told in each replay of its frame */
+   for (i = LANE_CA_AHEAD + 1; i-- > 0; )
+   {
+      lane_ca_iterate(i, LANE_CA_NONE, LANE_CA_NONE);
+      CHECK(fabs(lane_ca_fps() - lane_ca_av.timing.fps) < 0.001,
+            "cothread ahead: a rate was not applied in the iteration that"
+            " told it");
+      CHECK(lane_ca_fps_save == lane_ca_fps_load,
+            "cothread ahead: a rate was applied between a save and its"
+            " load");
+   }
+   CHECK(audio_st->session_mix_frames == mix_want,
+         "cothread ahead: the session's mix was not sized for a rate told"
+         " in each replay of its frame");
+   runloop_environment_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO,
+         &lane_ca_av_was);
+   lane_ca_iterate_plain();
+   CHECK(audio_st->session_mix_frames == mix_was,
+         "cothread ahead: the session's mix did not go back to its size");
+
+   /* told once: a core that keeps what it last told outside its state */
+   lane_ca_iterate(LANE_CA_AHEAD, LANE_CA_NONE, LANE_CA_NONE);
+   lane_ca_iterate_plain();
+   CHECK(audio_st->session_mix_frames == mix_want,
+         "cothread ahead: the session's mix was not sized for the rate told"
+         " in a hidden frame");
+   runloop_environment_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO,
+         &lane_ca_av_was);
+   lane_ca_iterate_plain();
+
+   /* the load tells its state's own rate, which stays */
+   lane_ca_load_av = true;
+   lane_ca_iterate(LANE_CA_AHEAD, LANE_CA_NONE, LANE_CA_NONE);
+   lane_ca_load_av = false;
+   lane_ca_iterate_plain();
+   CHECK(fabs(lane_ca_fps() - lane_ca_av_was.timing.fps) < 0.001
+         && audio_st->session_mix_frames == mix_was,
+         "cothread ahead: a hidden frame's rate replaced the one its load"
+         " told");
+}
+
+/* One restart of the audio driver for a request in run at, in the
+ * iteration that asked, which leaves the consoles one frame on */
+static void lane_ca_restart(unsigned at, unsigned latency)
+{
+   const unsigned *runs[2];
+   unsigned was[2];
+   unsigned k;
+
+   for (k = 0; k < 2; k++)
+   {
+      runs[k] = (const unsigned*)lane_session_sym(k, "harness_runs");
+      was[k]  = runs[k] ? *runs[k] : 0;
+   }
+   lane_ca_hook_audio();
+   lane_ca_latency = latency;
+   lane_ca_iterate(LANE_CA_NONE, at, LANE_CA_NONE);
+   CHECK(lane_ca_restarts == 1
+         && runloop_state_get_ptr()->audio_latency == latency,
+         "cothread ahead: the audio driver was not restarted once, in the"
+         " iteration that asked");
+   for (k = 0; k < 2; k++)
+      CHECK(runs[k] && *runs[k] == was[k] + 1,
+            "cothread ahead: a restart did not leave the state loaded");
+   lane_ca_hook_audio();
+   lane_ca_iterate_plain();
+   CHECK(!lane_ca_restarts,
+         "cothread ahead: the audio driver was restarted again");
+}
+
+static void lane_ca_audio_restarts(void)
+{
+   audio_driver_state_t *audio_st = audio_state_get_ptr();
+
+   lane_ca_hook_audio();
+   CHECK(audio_st->context_audio_data == &lane_ca_audio,
+         "cothread ahead: the audio driver could not be watched");
+   lane_ca_restart(LANE_CA_AHEAD, 300);
+   lane_ca_restart(1, 250);
+   lane_ca_restart(0, 300);
+
+   /* run-ahead ends in the iteration, and is turned on again */
+   lane_ca_fail_save = true;
+   lane_ca_restart(0, 250);
+   CHECK(!(runloop_state_get_ptr()->flags & RUNLOOP_FLAG_RUNAHEAD_AVAILABLE),
+         "cothread ahead: a refused save left run-ahead on");
+   lane_ca_fail_save = false;
+   lane_ca_setting(true);
+   lane_ca_fail_load = true;
+   lane_ca_restart(LANE_CA_AHEAD, 300);
+   CHECK(!(runloop_state_get_ptr()->flags & RUNLOOP_FLAG_RUNAHEAD_AVAILABLE),
+         "cothread ahead: a refused load left run-ahead on");
+   lane_ca_fail_load = false;
+   lane_ca_setting(true);
+
+   CHECK((AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_SESSION)
+         && !(AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_SUSPENDED),
+         "cothread ahead: a restart left the session's sound off");
+   runloop_environment_cb(RETRO_ENVIRONMENT_SET_MINIMUM_AUDIO_LATENCY,
+         NULL);
+}
+
+/* The session closed right after a hidden frame asked for a restart and
+ * showed a message, and started again: neither reaches the next one */
+static void lane_ca_next_session(const char *core)
+{
+   content_ctx_info_t info;
+   char *roms[2];
+   const char *rom_list[2];
+   unsigned ran = 0;
+   unsigned i;
+
+   for (i = 0; i < 2; i++)
+   {
+      roms[i]     = strdup(core_session_rom(i));
+      rom_list[i] = roms[i];
+   }
+   lane_ca_latency = 400;
+   lane_ca_iterate(LANE_CA_NONE, LANE_CA_AHEAD, LANE_CA_AHEAD);
+   lane_ca_setting(false);
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   lane_session_close_out();
+   CHECK(!core_session_pending(), "cothread ahead: the session stayed up");
+
+   memset(&info, 0, sizeof(info));
+   CHECK(task_push_load_session_with_core(core, rom_list, 2, &info, NULL,
+            NULL), "cothread ahead: a second session was refused");
+   for (i = 0; i < 900 && ran < 5; i++)
+   {
+      lane_ca_hook_audio();
+      lane_ca_restarts = 0;
+      lane_ca_speaks   = 0;
+      run_session_iterations(1);
+      if (!core_session_up())
+         continue;
+      ran++;
+      CHECK(!lane_ca_restarts, "cothread ahead: a closed session's audio"
+            " restart was run in the next session");
+      CHECK(!lane_ca_speaks, "cothread ahead: a closed session's message"
+            " was spoken in the next session");
+   }
+   CHECK(ran == 5, "cothread ahead: the second session did not come up");
+   for (i = 0; i < 2; i++)
+      free(roms[i]);
+}
+
+/* Closed by a command the poll takes, while running ahead */
+static void lane_ca_close_in_poll(void)
+{
+   const char *want[2];
+   unsigned told[2]                    = { 0, 0 };
+   input_driver_state_t *input_st      = input_state_get_ptr();
+   const input_device_driver_t *joypad = input_st->primary_joypad;
+
+   if (!core_session_up() || !joypad)
+      return;
+   want[0] = msg_hash_to_str(MSG_RUNAHEAD_FAILED_TO_SAVE_STATE);
+   want[1] = msg_hash_to_str(MSG_RUNAHEAD_FAILED_TO_LOAD_STATE);
+   lane_link_queued(want, 2, told);
+   told[0] = told[1] = 0;
+   lane_ca_setting(true);
+   lane_ca_iterate_plain();
+   CHECK(lane_ca_call == 1 + LANE_CA_AHEAD,
+         "cothread ahead: the second session did not run ahead");
+
+   lane_ca_joypad           = *joypad;
+   lane_ca_real_poll        = joypad->poll;
+   lane_ca_joypad.poll      = lane_ca_poll;
+   input_st->primary_joypad = &lane_ca_joypad;
+   lane_ca_unload           = true;
+   run_session_iterations(1);
+   if (input_st->primary_joypad == &lane_ca_joypad)
+      input_st->primary_joypad = joypad;
+   lane_session_close_out();
+   lane_link_queued(want, 2, told);
+   CHECK(!lane_ca_unload && !core_session_pending(),
+         "cothread ahead: a close from the poll left the session up");
+   CHECK(!told[0] && !told[1], "cothread ahead: a close from the poll was"
+         " told as run-ahead failing");
+   lane_ca_setting(false);
+}
+
+/* core: its path. The session is closed and started again, and ends
+ * closed. */
+static void lane_session_cothread_ahead(const char *core)
+{
+   unsigned had = failures;
+#ifdef HAVE_ACCESSIBILITY
+   unsigned i;
+#endif
+
+   lane_ca_send_at = LANE_CA_NONE;
+   lane_ca_setting(true);
+   lane_ca_input();
+   lane_ca_in_co = 0;
+   lane_ca_held  = 0;
+   lane_ca_rates();
+   lane_ca_audio_restarts();
+#ifdef HAVE_ACCESSIBILITY
+   lane_ca_hook_speech(true);
+   for (i = LANE_CA_AHEAD + 1; i-- > 0; )
+   {
+      lane_ca_iterate(LANE_CA_NONE, LANE_CA_NONE, i);
+      CHECK(lane_ca_speaks == 1, "cothread ahead: a message was not spoken"
+            " once, in the iteration that showed it");
+   }
+   lane_ca_iterate_plain();
+   CHECK(!lane_ca_speaks, "cothread ahead: a message was spoken again");
+#endif
+   CHECK(!lane_ca_in_co, "cothread ahead: a save, a load, a poll, a restart"
+         " or speech ran on a cothread");
+   CHECK(!lane_ca_held, "cothread ahead: a restart or speech ran between a"
+         " save and its load");
+   lane_ca_next_session(core);
+#ifdef HAVE_ACCESSIBILITY
+   lane_ca_hook_speech(false);
+#endif
+   lane_ca_close_in_poll();
+   if (failures == had)
+      printf("[pass] session cothread ahead: one poll, what hidden frames"
+            " put off done once after the load, a refused save or load too,"
+            " none of it in the next session\n");
+}
+
+/* The netpacket form: promoted, unlinked, two frames ahead, then the
+ * first packet in a hidden frame, then a close, or one in a frame that
+ * is kept */
+static void lane_npwait_ahead(struct lane_link *l, const int **in_run,
+      bool unlinked_close)
+{
+   unsigned had = failures;
+   unsigned i;
+
+   lane_ca_send_at = LANE_CA_NONE;
+   lane_ca_send_to = l[0].send_to;
+   lane_ca_setting(true);
+   *l[0].empty_polls = 8;
+   *l[1].empty_polls = 8;
+   lane_ca_input();
+   CHECK(core_session_netpacket_cothreads_active() && !core_session_linked()
+         && lane_npwait_at_edge(in_run, 3),
+         "npwait ahead: empty polls while ahead linked the session or left"
+         " a console inside its run");
+
+   lane_ca_send_at = LANE_CA_AHEAD;
+   lane_ca_iterate_plain();
+   lane_ca_send_at = LANE_CA_NONE;
+   /* linked, a wait may have run it one more ahead, taken back as well */
+   CHECK(lane_ca_call >= 1 + LANE_CA_AHEAD && lane_ca_loads == 1
+         && !core_session_linked() && lane_npwait_at_edge(in_run, 3),
+         "npwait ahead: a packet in a hidden frame was not taken back");
+   for (i = 0; i < 3; i++)
+   {
+      lane_ca_iterate_plain();
+      CHECK(lane_ca_call == 1 + LANE_CA_AHEAD && lane_ca_polls == 1,
+            "npwait ahead: run-ahead did not go on after a packet that was"
+            " taken back");
+   }
+   if (unlinked_close)
+   {
+      command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+      lane_session_close_out();
+      CHECK(!core_session_netpacket_cothreads_active()
+            && !core_session_pending(),
+            "npwait ahead: a close while ahead left cothreads up");
+      lane_ca_setting(false);
+      if (failures == had)
+         printf("[pass] npwait ahead: closed while running ahead\n");
+      return;
+   }
+
+   /* the kept frame links: run-ahead ends there, what it asked for done */
+   lane_ca_hook_audio();
+   lane_ca_latency = 300;
+   lane_ca_in_co   = 0;
+   lane_ca_send_at = 0;
+   lane_ca_iterate(LANE_CA_NONE, 0, LANE_CA_NONE);
+   lane_ca_send_at = LANE_CA_NONE;
+   CHECK(lane_ca_call <= 2 && !lane_ca_saves && core_session_linked()
+         && lane_ca_polls == 1 && lane_npwait_at_edge(in_run, 3),
+         "npwait ahead: the first packet did not end run-ahead in its"
+         " frame");
+   CHECK(lane_ca_restarts == 1 && !lane_ca_in_co,
+         "npwait ahead: the linking frame's audio restart did not run once"
+         " off a cothread");
+   lane_ca_hook_audio();
+   lane_ca_iterate_plain();
+   CHECK(lane_ca_call <= 1 && !lane_ca_saves && lane_ca_polls == 1
+         && !lane_ca_restarts, "npwait ahead: a linked session ran ahead, or"
+         " its audio driver was restarted again");
+   *l[0].empty_polls = 0;
+   *l[1].empty_polls = 0;
+   lane_ca_setting(false);
+   if (failures == had)
+      printf("[pass] npwait ahead: unlinked cothreads ran ahead on one"
+            " poll, a hidden frame's first packet taken back, a kept one"
+            " ended run-ahead\n");
+}
+#endif
+
+/* ahead: run-ahead over the cothreads instead, up to a close while
+ * unlinked or to the first packet */
+static void lane_session_npwait(bool ahead, bool ahead_close)
 {
 #ifndef HARNESS_LINK_RUNS
    printf("[skip] session npwait: no cothread link in this build\n");
@@ -16331,14 +18027,66 @@ static void lane_session_npwait(void)
    }
 
    /* Lazy promotion without premature linked flag */
+   CHECK(!core_session_uses_cothreads(),
+         "session npwait: uses_cothreads true before empty poll");
    *l[0].empty_polls = 1;
    run_session_iterations(1);
    CHECK(!core_session_linked(),
          "session npwait: empty poll marked session linked");
    CHECK(!core_session_netpacket_cothreads_active(),
          "session npwait: promoted mid-frame instead of next frame");
+   CHECK(core_session_uses_cothreads(),
+         "session npwait: uses_cothreads false on pending promotion frame");
    *l[0].empty_polls = 0;
-   run_session_iterations(1);
+   {
+      runloop_state_t *runloop_st              = runloop_state_get_ptr();
+      input_driver_state_t *input_st           = input_state_get_ptr();
+      settings_t *settings                     = config_get_ptr();
+      const input_device_driver_t *joypad_real = input_st->primary_joypad;
+      unsigned saved_poll_setting              = settings->uints.input_poll_type_behavior;
+      enum poll_type saved_poll_type           = runloop_st->current_core.poll_type;
+
+      settings->uints.input_poll_type_behavior = POLL_TYPE_LATE;
+      core_set_poll_type(POLL_TYPE_LATE);
+      lane_co_safety_polls_total      = 0;
+      lane_co_safety_polls_before_run = 0;
+      lane_co_safety_polls_in_co      = 0;
+      lane_co_safety_run0_entered     = false;
+      lane_co_safety_in_co_inside     = false;
+      lane_co_safety_do_av            = false;
+#ifdef HAVE_ACCESSIBILITY
+      lane_co_safety_msg_mode         = 0;
+#endif
+      CHECK(joypad_real && joypad_real->poll,
+            "session npwait: primary joypad has no poll callback");
+      if (joypad_real && joypad_real->poll)
+      {
+         lane_co_safety_joypad      = *joypad_real;
+         lane_co_safety_poll_real   = lane_co_safety_joypad.poll;
+         lane_co_safety_joypad.poll = lane_co_safety_joypad_poll;
+         input_st->primary_joypad   = &lane_co_safety_joypad;
+      }
+      lane_co_safety_saved_run0          = runloop_st->current_core.retro_run;
+      runloop_st->current_core.retro_run = lane_co_safety_run0;
+
+      run_session_iterations(1);
+
+      runloop_st->current_core.retro_run       = lane_co_safety_saved_run0;
+      if (joypad_real && joypad_real->poll)
+         input_st->primary_joypad              = joypad_real;
+      settings->uints.input_poll_type_behavior = saved_poll_setting;
+      core_set_poll_type(saved_poll_type);
+
+      CHECK(lane_co_safety_run0_entered && lane_co_safety_in_co_inside,
+            "session npwait: promoted frame 1 did not see in_cothread");
+      CHECK(!core_session_in_cothread(),
+            "session npwait: in_cothread stuck true after promoted frame 1");
+      if (joypad_real && joypad_real->poll)
+         CHECK(lane_co_safety_polls_in_co == 0
+               && lane_co_safety_polls_before_run == 1,
+               "session npwait: POLL_TYPE_LATE polled inside cothread on"
+               " promoted frame 1");
+   }
    CHECK(core_session_netpacket_cothreads_active(),
          "session npwait: did not promote on frame after empty poll");
    CHECK(!core_session_linked(),
@@ -16357,6 +18105,11 @@ static void lane_session_npwait(void)
          "session npwait: mutual empty-poll lockstep did not finish 2 frames");
    CHECK(!core_session_linked(),
          "session npwait: empty-poll lockstep marked session linked");
+   if (ahead)
+   {
+      lane_npwait_ahead(l, in_run, ahead_close);
+      return;
+   }
 
    /* Unlinked unanswered wait finishes in the same frame */
    prev_polls        = *l[0].wait_polls;
@@ -17354,6 +19107,9 @@ static void lane_link_both(void)
    if (failures == had)
       printf("[pass] link both: a core offering netpacket and the link got"
             " the bus, no netpacket session, a state saved\n");
+   lane_session_cothread_safety();
+   /* last: it closes the session */
+   lane_session_cothread_ahead(core_path_g);
 }
 
 /* A core asking for the link with no interface, then with version 0:
@@ -18406,8 +20162,12 @@ int main(int argc, char *argv[])
          && !strcmp(session_env, "savedir");
    bool        session_saveclash = session_mode
          && !strcmp(session_env, "saveclash");
-   bool        session_npwait = session_mode
-         && !strcmp(session_env, "npwait");
+   bool        session_npwait_close = session_mode
+         && !strcmp(session_env, "npwait_ahead_close");
+   bool        session_npwait_ahead = session_npwait_close
+         || (session_mode && !strcmp(session_env, "npwait_ahead"));
+   bool        session_npwait = session_npwait_ahead
+         || (session_mode && !strcmp(session_env, "npwait"));
    bool        session_npwait_guard = session_mode
          && !strcmp(session_env, "npwait_guard");
    bool        session_link  = session_mode
@@ -18438,8 +20198,8 @@ int main(int argc, char *argv[])
             && !session_npwait && !session_npwait_guard && !session_link)
       {
          fprintf(stderr, "HARNESS_SESSION: run, fail, early, gpu, guard,"
-               " nosave, shutdown, savedir, saveclash, npwait, npwait_guard"
-               " or link\n");
+               " nosave, shutdown, savedir, saveclash, npwait, npwait_guard,"
+               " npwait_ahead, npwait_ahead_close or link\n");
          return 1;
       }
 #ifndef HARNESS_LINK_RUNS
@@ -18874,6 +20634,8 @@ int main(int argc, char *argv[])
          lane_session_features();
          /* after the lanes that read the first cells: it re-packs */
          lane_session_geometry();
+         CHECK(!core_session_uses_cothreads() && !core_session_in_cothread(),
+               "session run: non-cothread session reported cothread state");
          /* it reloads the config */
          lane_session_override_names();
          /* last: it closes the session */
@@ -18892,7 +20654,7 @@ int main(int argc, char *argv[])
          lane_session_nosave();
       }
       else if (session_npwait)
-         lane_session_npwait();
+         lane_session_npwait(session_npwait_ahead, session_npwait_close);
       else if (session_npwait_guard)
          lane_session_npwait_guard();
    }
@@ -19000,3 +20762,11 @@ int main(int argc, char *argv[])
    printf("all lanes passed\n");
    return 0;
 }
+
+#ifdef HARNESS_LINK_RUNS
+#undef RARCH_WARN
+#define RARCH_WARN lane_saf_warn
+#include "session_saf_fragment.c"
+#else
+bool core_session_saf_refused(void) { return false; }
+#endif

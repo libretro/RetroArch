@@ -1038,7 +1038,12 @@ public class RetroActivityCommon extends NativeActivity
   public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults)
   {
     if (requestCode == REQUEST_MICROPHONE)
+    {
       microphoneRequestPending = false;
+      // Empty when the request was cancelled
+      microphoneAnswered(grantResults.length > 0
+            && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
+    }
     if (requestCode == REQUEST_CODE_STARTUP_PERMISSIONS)
     {
       startupPermissionResolved(hasStoragePermission());
@@ -2573,9 +2578,14 @@ public class RetroActivityCommon extends NativeActivity
       return true;
     runOnUiThread(new Runnable() {
       @Override public void run() {
-        if (!microphoneRequestPending && !isFinishing() &&
-              checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
-              != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+        boolean granted = checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+              == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        if (microphoneRequestPending)
+          return;
+        // With no request there is no result to wait for
+        if (granted || isFinishing())
+          microphoneAnswered(granted);
+        else {
           microphoneRequestPending = true;
           requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, REQUEST_MICROPHONE);
         }
@@ -3015,6 +3025,11 @@ public class RetroActivityCommon extends NativeActivity
    * @param deviceId The id the device had.
    */
   public native void inputDeviceRemoved(int deviceId);
+
+  /**
+   * Tells the native side how the question for the microphone ended.
+   */
+  public native void microphoneAnswered(boolean granted);
 
 
 

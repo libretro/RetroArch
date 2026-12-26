@@ -127,7 +127,7 @@ struct mcp_arg
 
 /* More than any command's parameters, plus room for a client that
  * sends one this build does not know. */
-#define MCP_MAX_ARGS 6
+#define MCP_MAX_ARGS 8
 
 /* What a request says, picked out of its JSON body. */
 struct mcp_request

@@ -33,7 +33,9 @@ all:
 # load-nosave, shutdown on a.bin b.bin a.bin with console 2's SHUTDOWN,
 # savedir on a.bin b.bin where console 2's save folder cannot be made,
 # saveclash on a.bin "a (P3).bin" a.bin, where console 3's suffixed save
-# name is console 2's.
+# name is console 2's. npwait, npwait_guard: netpacket waits on
+# cothreads; npwait_ahead and npwait_ahead_close: the same run ahead, to
+# the first packet and to a close.
 # The session runs' lanes check for leaks after a close, not at exit.
 # Then the link runs, the link test core for each case of
 # lane_link_cases (both, probe, unlisted, stagger and order: the harness
@@ -71,7 +73,7 @@ check: all
 	   grep -vE '^\[(INFO|DEBUG|WARN|ERROR)\]' check.log; rm -f check.log; \
 	   [ $$rc -eq 0 ] || exit $$rc; \
 	done
-	@for session in npwait npwait_guard; do \
+	@for session in npwait npwait_guard npwait_ahead npwait_ahead_close; do \
 	   HARNESS_SESSION=$$session \
 	   ASAN_OPTIONS=detect_leaks=1:leak_check_at_exit=0:abort_on_error=1:detect_stack_use_after_return=0 \
 	   UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
@@ -106,6 +108,7 @@ check: all
 
 clean:
 	rm -f $(TARGET) check.log harness_core.so link_test_core.so retroarch_nomain.o \
-	      retroarch_nomain.d harness_main.o harness_main.d link-hashes.1 link-hashes.2
+	      retroarch_nomain.d harness_main.o harness_main.d runloop_saf.o runloop_saf.d \
+	      link-hashes.1 link-hashes.2 session_saf_fragment.c
 
 .PHONY: all check clean
