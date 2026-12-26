@@ -534,6 +534,9 @@ bool patch_content(
 
 bool task_check_decompress(const char *source_file);
 
+/* On success the callback borrows a decompress_task_data_t and its
+ * source_file until callback return. Do not retain or free either.
+ * On failure or cancellation task_data is NULL. */
 void *task_push_decompress(
       const char *source_file,
       const char *target_dir,

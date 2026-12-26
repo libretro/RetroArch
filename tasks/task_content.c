@@ -2340,14 +2340,8 @@ static void content_firmware_download_finish(struct content_firmware *firmware,
 static void content_firmware_extracted(retro_task_t *task,
       void *task_data, void *user_data, const char *err)
 {
-   decompress_task_data_t *data = (decompress_task_data_t*)task_data;
    struct content_firmware *firmware = (struct content_firmware*)user_data;
    content_firmware_download_finish(firmware, !err);
-   if (data)
-   {
-      free(data->source_file);
-      free(data);
-   }
 }
 #endif
 

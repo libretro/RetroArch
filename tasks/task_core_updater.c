@@ -1090,8 +1090,8 @@ static void cb_decompress_task_core_updater_download(
       retro_task_t *task, void *task_data,
       void *user_data, const char *err)
 {
-   decompress_task_data_t *decompress_data         =
-         (decompress_task_data_t*)task_data;
+   const decompress_task_data_t *decompress_data =
+         (const decompress_task_data_t*)task_data;
    core_updater_download_handle_t *download_handle =
          (core_updater_download_handle_t*)user_data;
 
@@ -1106,17 +1106,9 @@ static void cb_decompress_task_core_updater_download(
    }
 
    /* Remove original archive file */
-   if (decompress_data)
-   {
-      if (*decompress_data->source_file)
-         if (path_is_valid(decompress_data->source_file))
-            filestream_delete(decompress_data->source_file);
-
-      if (decompress_data->source_file)
-         free(decompress_data->source_file);
-
-      free(decompress_data);
-   }
+   if (     decompress_data && *decompress_data->source_file
+         && path_is_valid(decompress_data->source_file))
+      filestream_delete(decompress_data->source_file);
 
    /* Log any error messages */
    if (err && *err)

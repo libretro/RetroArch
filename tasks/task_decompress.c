@@ -256,9 +256,24 @@ static int file_decompressed(const char *name, const char *valid_exts,
    return 0;
 }
 
-static void task_decompress_handler_finished(retro_task_t *task,
-      decompress_state_t *dec)
+/* The state is first so task->state remains a decompress_state_t.
+ * The context and all request strings live until the last finder leaves. */
+struct task_decompress_storage
 {
+   decompress_state_t state;
+   struct archive_extract_userdata userdata;
+   /* No further member callbacks run after the iterator finishes. */
+   union
+   {
+      file_archive_file_cb member_cb;
+      decompress_task_data_t result;
+   } phase;
+};
+
+static void task_decompress_handler_finished(retro_task_t *task,
+      struct task_decompress_storage *storage)
+{
+   decompress_state_t *dec = &storage->state;
    uint8_t flg;
    task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
    flg = task_get_flags(task);
@@ -272,28 +287,12 @@ static void task_decompress_handler_finished(retro_task_t *task,
          (decompress_manifest_t*)dec->userdata->cb_data,
          !task_get_error(task));
 
+   /* The callback borrows the same path the finder reads. Neither
+    * the result nor the path needs a separate allocation. */
    if (!task_get_error(task))
    {
-      decompress_task_data_t *data =
-         (decompress_task_data_t*)calloc(1, sizeof(*data));
-
-      /* The completion callback owns 'data' and frees both it and
-       * data->source_file, so it is handed a copy of the path
-       * rather than the state's own buffer: dec->source_file must
-       * stay live until the task is fully retired (see the note
-       * below).  On allocation failure a task error is set instead,
-       * so downstream consumers see a clean error state (a NULL
-       * task_data, which they all check) rather than partial
-       * success. */
-      if (data)
-         data->source_file = strdup(dec->source_file);
-      if (data && data->source_file)
-         task_set_data(task, data);
-      else
-      {
-         free(data);
-         task_set_error(task, strdup("Out of memory"));
-      }
+      storage->phase.result.source_file = dec->source_file;
+      task_set_data(task, &storage->phase.result);
    }
 
    /* Deliberately NOT freeing 'dec' (task->state) here.
@@ -368,15 +367,6 @@ static int task_decompress_iterate(decompress_state_t *dec,
    return ret;
 }
 
-/* The state is first so task->state remains a decompress_state_t.
- * The context and all request strings live until the last finder leaves. */
-struct task_decompress_storage
-{
-   decompress_state_t state;
-   struct archive_extract_userdata userdata;
-   file_archive_file_cb member_cb;
-};
-
 static void task_decompress_handler(retro_task_t *task)
 {
    struct task_decompress_storage *storage =
@@ -386,7 +376,7 @@ static void task_decompress_handler(retro_task_t *task)
    uint8_t flg;
 
    /* The archive iterator initializes userdata->archive_path once. */
-   ret = task_decompress_iterate(dec, storage->member_cb);
+   ret = task_decompress_iterate(dec, storage->phase.member_cb);
 
    task_set_progress(task,
          file_archive_parse_file_progress(&dec->archive));
@@ -402,7 +392,7 @@ static void task_decompress_handler(retro_task_t *task)
       dec->callback_error = NULL;
       file_archive_parse_file_iterate_stop(&dec->archive);
 
-      task_decompress_handler_finished(task, dec);
+      task_decompress_handler_finished(task, storage);
    }
 }
 
@@ -490,7 +480,7 @@ static retro_task_t *task_decompress_alloc(const char *source,
       dec->subdir = copies[3];
    else
       dec->target_file = copies[3];
-   storage->member_cb = subdir ? file_decompressed_subdir
+   storage->phase.member_cb = subdir ? file_decompressed_subdir
          : target ? file_decompressed_target_file : file_decompressed;
    return task;
 }

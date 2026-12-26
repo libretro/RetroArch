@@ -9947,20 +9947,10 @@ static void bundle_decompressed(retro_task_t *task,
       void *user_data, const char *err)
 {
    settings_t        *settings = config_get_ptr();
-   decompress_task_data_t *dec = (decompress_task_data_t*)task_data;
-
    if (err)
       RARCH_ERR("[Bundle] %s", err);
-
-   if (dec)
-   {
-      if (!err)
-         command_event(CMD_EVENT_REINIT, NULL);
-
-      /* delete bundle? */
-      free(dec->source_file);
-      free(dec);
-   }
+   else if (task_data)
+      command_event(CMD_EVENT_REINIT, NULL);
 
    configuration_set_uint(settings,
          settings->uints.bundle_assets_extract_last_version,

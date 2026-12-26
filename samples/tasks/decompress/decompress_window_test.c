@@ -56,6 +56,7 @@
 #include <compat/strl.h>
 #include <encodings/crc32.h>
 #include <features/features_cpu.h>
+#include <file/archive_file.h>
 #include <file/file_path.h>
 #include <queues/task_queue.h>
 #include <streams/file_stream.h>
@@ -717,7 +718,7 @@ static const char *fixture_src = FIXTURE_ZIP;
 static void extract_cb(retro_task_t *task, void *task_data,
       void *user_data, const char *err)
 {
-   decompress_task_data_t *dec = (decompress_task_data_t*)task_data;
+   const decompress_task_data_t *dec = (const decompress_task_data_t*)task_data;
 
    done          = true;
    done_ok       = (!err && dec);
@@ -727,8 +728,8 @@ static void extract_cb(retro_task_t *task, void *task_data,
    {
       CHECK(!strcmp(dec->source_file, fixture_src),
             "callback received a changed source path");
-      free(dec->source_file);
-      free(dec);
+      CHECK(dec->source_file == ((decompress_state_t*)task->state)->source_file,
+            "callback did not borrow the task's source path");
    }
 }
 

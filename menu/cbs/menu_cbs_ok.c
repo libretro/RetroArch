@@ -5955,7 +5955,7 @@ static void refresh_downloaded_bundle(unsigned enum_idx)
 static void cb_decompressed(retro_task_t *task,
       void *task_data, void *user_data, const char *err)
 {
-   decompress_task_data_t *dec = (decompress_task_data_t*)task_data;
+   const decompress_task_data_t *dec = (const decompress_task_data_t*)task_data;
 
    if (dec && !err)
    {
@@ -5991,9 +5991,6 @@ static void cb_decompressed(retro_task_t *task,
    {
       if (filestream_exists(dec->source_file))
          filestream_delete(dec->source_file);
-
-      free(dec->source_file);
-      free(dec);
    }
 }
 #endif
