@@ -819,6 +819,7 @@ static void overlay_canvas_test_layers(struct canvas_bank *bank,
    }
    frame->rim.texture = frame->cap.texture = 0;
    frame->rim.software = frame->cap.software = NULL;
+   frame->cap.tint = split ? overlay_v2_cap_tint(frame->controls[i].scale) : 0;
    frame->rim.opacity = frame->cap.opacity = 1;
    overlay_canvas_publish_preview(&frame->rim, split ? bank->rim : NULL, bank);
    overlay_canvas_publish_preview(&frame->cap, split ? bank->cap : NULL, bank);
@@ -2976,6 +2977,8 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
                cx += frame->context.pedal_x * position;
                cy += frame->context.pedal_y * position;
             }
+            if (split)
+               cy += 2.0f * rh * overlay_v2_cap_drop(c->scale);
             rw *= c->scale;
             rh *= c->scale;
          }

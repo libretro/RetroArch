@@ -227,6 +227,9 @@ void input_overlay_alpha_pass(input_overlay_t *ol, float mod,
             if (m->rainbow && ol->iface->set_tint)
                ol->iface->set_tint(ol->iface_data, desc->image_index,
                      overlay_v2_rainbow_rgb(m->phase_us, m->duration_ms));
+            else if (m->fixed_rim && ol->iface->set_tint)
+               ol->iface->set_tint(ol->iface_data, desc->image_index,
+                     overlay_v2_cap_tint(m->visual_scale));
          }
          if (m && m->fixed_rim && desc->image_index)
          {

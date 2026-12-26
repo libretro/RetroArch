@@ -6631,6 +6631,8 @@ static void input_overlay_update_desc_geom(input_overlay_t *ol,
       float h = desc->mod_h * scale;
       float x = desc->mod_x + (desc->mod_w - w) * 0.5f;
       float y = desc->mod_y + (desc->mod_h - h) * 0.5f;
+      if (m && m->fixed_rim)
+         y += desc->mod_h * overlay_v2_cap_drop(scale);
       if (desc->rotation_range)
       {
          float travel = desc->range_x * ol->active->mod_w;

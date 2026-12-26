@@ -25,6 +25,20 @@ struct overlay_v2_motion
    int16_t travel;
 };
 
+/* The cap sinks towards the lower lip and receives less light.
+ * Drop is a fraction of the full, unscaled button height. */
+static INLINE float overlay_v2_cap_drop(float scale)
+{
+   return 0.15f * (1.0f - scale);
+}
+
+static INLINE uint32_t overlay_v2_cap_tint(float scale)
+{
+   unsigned light = scale >= 1.0f || scale <= 0.0f ? 255 :
+         (unsigned)(255.0f * scale + 0.5f);
+   return light * 0x010101u;
+}
+
 /* Both presets use the same per-control rate, independent of press
  * animation timing. Missing or invalid settings keep the original rate. */
 static INLINE unsigned overlay_v2_effect_speed(const char *text)

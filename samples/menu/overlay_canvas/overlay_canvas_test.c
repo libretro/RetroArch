@@ -1909,17 +1909,19 @@ static void check_fixed_rim(void)
    frame = (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange);
    assert(frame->rim.software && frame->cap.software);
    assert(fabsf(frame->controls[0].scale - 0.9f) < 0.001f);
+   assert(!frame->rim.tint && frame->cap.tint == 0xe6e6e6);
    rim = frame->rim.preview;
    overlay_canvas.context.travel = 100;
    overlay_canvas.bank->refresh = true;
    overlay_canvas_publish();
    frame = (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange);
+   assert(!frame->rim.tint && frame->cap.tint == 0xcccccc);
    assert(frame->rim.preview == rim && fabsf(frame->controls[0].scale - 0.8f) < 0.001f);
    overlay_canvas.context.travel = 0;
    overlay_canvas.bank->refresh = true;
    overlay_canvas_publish();
    frame = (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange);
-   assert(!frame->rim.preview && !frame->cap.preview);
+   assert(!frame->rim.preview && !frame->cap.preview && !frame->cap.tint);
    overlay_canvas_free();
    edited_art[0] = NULL;
 }

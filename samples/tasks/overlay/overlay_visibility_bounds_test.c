@@ -390,7 +390,7 @@ static void test_alpha_no_cache(void)
 static uint32_t last_tint;
 static void stub_set_tint(void *data, unsigned image, uint32_t rgb)
 {
-   check(image == 1, "only the rainbow instance receives tint");
+   check(image == 1, "only the animated face receives tint");
    last_tint = rgb;
 }
 
@@ -404,14 +404,23 @@ static void test_fixed_rim(void)
       if (cached)
          with_cache();
       page.motions = motions;
+      stub_iface.set_tint = stub_set_tint;
+      motions[1].visual_scale = 0.9f;
       motions[1].fixed_rim = true;
       motions[1].duration_ms = 40;
       motions[1].visual_opacity = 1.0f;
       descs[1].touch_mask = 1;
       descs[1].alpha_mod = 1.5f;
       pass(0.5f, true, 0, NULL);
+      check(last_tint == 0xe6e6e6, "half travel shades the cap");
+      motions[1].visual_scale = 0.8f;
+      pass(0.5f, true, 0, NULL);
+      check(last_tint == 0xcccccc, "full travel deepens cap shadow");
+      motions[1].visual_scale = 1.0f;
       check(alpha[0] == 0.75f && alpha[1] == alpha[0], "rim matches pressed cap");
       pass(0.5f, false, 0, NULL);
+      check(last_tint == 0xffffff, "release restores cap lighting");
+      stub_iface.set_tint = NULL;
       check(alpha[0] == 0.5f && alpha[1] == alpha[0], "rim matches resting cap");
    }
    page.motions = NULL;
