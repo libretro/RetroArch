@@ -33,6 +33,7 @@
 
 #include "input/input_defines.h"
 #include "gfx/video_defines.h"
+#include "settings/widget_defaults.h"
 #include "led/led_defines.h"
 
 #ifdef HAVE_LAKKA

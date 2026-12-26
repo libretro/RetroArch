@@ -117,9 +117,41 @@ bool menu_widget_placement_preview(video_frame_info_t *frame)
    return true;
 }
 
+/* Reset the draft only. Apply remains the sole configuration write. */
+static void widget_placement_reset(int target)
+{
+   int draft;
+   switch (target)
+   {
+      case WIDGET_LOAD_BIT:
+         draft = target | DEFAULT_WIDGET_LOAD_POSITION;
+         widget_panel_rgb = DEFAULT_WIDGET_LOAD_TITLE_COLOR;
+         widget_system_rgb = DEFAULT_WIDGET_LOAD_SYSTEM_COLOR;
+         retro_atomic_store_release_int(&widget_system_swatch, widget_system_rgb);
+         break;
+      case WIDGET_NOTIFICATION_BIT:
+         draft = target | DEFAULT_WIDGET_NOTIFICATION_POSITION;
+         widget_panel_rgb = DEFAULT_WIDGET_NOTIFICATION_COLOR;
+         break;
+      case WIDGET_CORE_MESSAGE_BIT:
+         draft = target | DEFAULT_WIDGET_CORE_MESSAGE_POSITION;
+         widget_panel_rgb = DEFAULT_WIDGET_CORE_MESSAGE_COLOR;
+         break;
+      default:
+         draft = WIDGET_STYLE_DRAFT(DEFAULT_WIDGET_VOLUME_POSITION,
+               DEFAULT_WIDGET_VOLUME_HEIGHT, DEFAULT_WIDGET_VOLUME_ROUNDING, 0);
+         widget_panel_rgb = (DEFAULT_WIDGET_VOLUME_RED << 16)
+                          | (DEFAULT_WIDGET_VOLUME_GREEN << 8)
+                          | DEFAULT_WIDGET_VOLUME_BLUE;
+         break;
+   }
+   retro_atomic_store_release_int(&widget_panel_swatch, widget_panel_rgb);
+   retro_atomic_store_release_int(&widget_anchor, draft);
+}
+
 static int widget_panel_rows(int draft)
 {
-   return draft & WIDGET_LOAD_BIT ? 3 : draft & WIDGET_TARGET_MASK ? 2 : 4;
+   return draft & WIDGET_LOAD_BIT ? 4 : draft & WIDGET_TARGET_MASK ? 3 : 5;
 }
 
 struct widget_style_panel
@@ -127,10 +159,13 @@ struct widget_style_panel
    int x, y, width, row;
 };
 
-static struct widget_style_panel widget_style_panel_layout(int w, int h, int bar, int pos, int rows)
+static struct widget_style_panel widget_style_panel_layout(int w, int h, int bar, int draft)
 {
+   int pos = draft & WIDGET_POSITION_MASK;
+   int rows = widget_panel_rows(draft);
+   bool loading = (draft & WIDGET_LOAD_BIT) != 0;
    struct widget_style_panel p;
-   p.row = MAX(1, MIN(bar, h / 13));
+   p.row = MAX(1, MIN(bar, h / (loading ? 15 : 13)));
    p.width = MIN(w, p.row * 7);
    p.x = (w - p.width) / 2;
    /* Keep the middle left/right samples clear of the controls. */
@@ -138,7 +173,7 @@ static struct widget_style_panel widget_style_panel_layout(int w, int h, int bar
          ? bar : (h + bar - rows * p.row) / 2;
    /* The loading banner spans the viewport. Keep the controls on
     * the opposite edge and below the centered sample. */
-   if (rows == 3)
+   if (loading)
       p.y = pos == 3 ? bar : h - rows * p.row;
    return p;
 }
@@ -148,24 +183,29 @@ static void widget_style_panel_draw(void *ctx, unsigned dims, menu_grid_rect_t r
 {
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    int rows = widget_panel_rows(draft);
-   struct widget_style_panel p = widget_style_panel_layout(w, h, overlay_canvas_bar(h),
-         draft & WIDGET_POSITION_MASK, rows);
+   struct widget_style_panel p = widget_style_panel_layout(w, h, overlay_canvas_bar(h), draft);
    int i;
    for (i = 0; i < rows; i++)
    {
       int y = p.y + i * p.row;
       int mid = y + p.row / 2;
       int size = MAX(1, MIN(p.row / 3, p.width / 18));
-      bool palette = i == rows - 1 || (i && (draft & WIDGET_LOAD_BIT));
+      bool palette = i == rows - 2 || (i == 1 && (draft & WIDGET_LOAD_BIT));
       bool numeric = i && !palette;
       bool active = WIDGET_FOCUS(draft) == i;
       uint32_t ink = active ? 0xff10212b : 0xffffffff;
-      const char *text = !i ? position
+      const char *text;
+      rect(ctx, dims, p.x, y, p.width, p.row, active ? 0xff48d8cc : 0xff354f61);
+      if (i == rows - 1)
+      {
+         label(ctx, dims, w / 2, mid, size, msg_hash_to_str(MSG_RESET), ink);
+         continue;
+      }
+      text = !i ? position
             : draft & WIDGET_LOAD_BIT ? msg_hash_to_str(i == 1
                ? MSG_WIDGET_TITLE_COLOR : MSG_WIDGET_SYSTEM_COLOR)
             : palette ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PICKER_PALETTE)
             : msg_hash_to_str(i == 1 ? MSG_OVERLAY_EDIT_HEIGHT : MSG_WIDGET_ROUNDING);
-      rect(ctx, dims, p.x, y, p.width, p.row, active ? 0xff48d8cc : 0xff354f61);
       label(ctx, dims, p.x + p.width / 10, mid, size, numeric ? "-" : "<", ink);
       label(ctx, dims, i ? p.x + p.width * 38 / 100 : w / 2, mid, size, text, ink);
       if (palette)
@@ -261,6 +301,12 @@ static void widget_placement_input(struct menu_state *menu_st,
       }
       return;
    }
+   if (action == MENU_ACTION_START ||
+       (focus == rows - 1 && action == MENU_ACTION_OK && !down))
+   {
+      widget_placement_reset(target);
+      return;
+   }
    if (!down)
    {
       widget_latched = false;
@@ -271,12 +317,17 @@ static void widget_placement_input(struct menu_state *menu_st,
       int px = VIDEO_POS_X(hw->pos), py = VIDEO_POS_Y(hw->pos);
       if (!dragging)
       {
-         struct widget_style_panel p = widget_style_panel_layout(w, h, bar, pos, rows);
+         struct widget_style_panel p = widget_style_panel_layout(w, h, bar, draft);
          if (px >= p.x && px < p.x + p.width && py >= p.y && py < p.y + rows * p.row)
          {
             focus = (py - p.y) / p.row;
             widget_latched = true;
-            action = focus == rows - 1 || (target == WIDGET_LOAD_BIT && focus)
+            if (focus == rows - 1)
+            {
+               widget_placement_reset(target);
+               return;
+            }
+            action = focus == rows - 2 || (target == WIDGET_LOAD_BIT && focus)
                   ? MENU_ACTION_RIGHT
                   : px < p.x + p.width / 4 ? MENU_ACTION_LEFT
                   : px >= p.x + 3 * p.width / 4 ? MENU_ACTION_RIGHT : MENU_ACTION_NOOP;
@@ -315,6 +366,8 @@ static void widget_placement_input(struct menu_state *menu_st,
       else if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
       {
          int step = action == MENU_ACTION_LEFT ? -1 : 1;
+         if (focus == rows - 1)
+            return;
          if (!focus && target == WIDGET_LOAD_BIT)
             pos = (pos + step + 2) % 3 + 1;
          else if (!focus && target == WIDGET_NOTIFICATION_BIT)
@@ -323,7 +376,7 @@ static void widget_placement_input(struct menu_state *menu_st,
             pos = (pos + step + 7) % 8 + 1;
          else if (target == WIDGET_LOAD_BIT)
             menu_grid_open(focus == 1 ? &widget_panel_rgb : &widget_system_rgb);
-         else if (focus == rows - 1)
+         else if (focus == rows - 2)
             menu_grid_open(&widget_panel_rgb);
          else if (focus == 1)
             height = MAX(50, MIN(150, height + 10 * step));

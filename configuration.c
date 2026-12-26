@@ -4695,10 +4695,10 @@ static struct config_uint_setting *populate_settings_uint_into(
 #endif /* HAVE_MENU */
 
 #ifdef HAVE_GFX_WIDGETS
-   SETTING_UINT("widget_load_title_color",       &settings->uints.widget_load_title_color, true, 0xe0e0e0, false);
-   SETTING_UINT("widget_load_system_color",      &settings->uints.widget_load_system_color, true, 0xcfcfcf, false);
-   SETTING_UINT("widget_notification_color",     &settings->uints.widget_notification_color, true, 0xeeeeee, false);
-   SETTING_UINT("widget_core_message_color",     &settings->uints.widget_core_message_color, true, 0xeeeeee, false);
+   SETTING_UINT("widget_load_title_color",       &settings->uints.widget_load_title_color, true, DEFAULT_WIDGET_LOAD_TITLE_COLOR, false);
+   SETTING_UINT("widget_load_system_color",      &settings->uints.widget_load_system_color, true, DEFAULT_WIDGET_LOAD_SYSTEM_COLOR, false);
+   SETTING_UINT("widget_notification_color",     &settings->uints.widget_notification_color, true, DEFAULT_WIDGET_NOTIFICATION_COLOR, false);
+   SETTING_UINT("widget_core_message_color",     &settings->uints.widget_core_message_color, true, DEFAULT_WIDGET_CORE_MESSAGE_COLOR, false);
 #endif
 
    SETTING_UINT("audio_out_rate",                &settings->uints.audio_output_sample_rate, true, DEFAULT_OUTPUT_RATE, false);
