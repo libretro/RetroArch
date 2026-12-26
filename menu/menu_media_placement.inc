@@ -1,5 +1,5 @@
 /* Media controls share the widget canvas and its atomic draft.
- * Bits 0..7 scale, 8..17 seek, 18..23 timeout, 24..25 selected row. */
+ * Bits 0..7 scale, 8..17 seek, 18..23 timeout, 24..26 selected row. */
 #include "menu_media_controls.h"
 
 #define MEDIA_PLACEMENT_BIT (1 << 30)
@@ -11,6 +11,13 @@
 
 /* Menu-thread transport. Only the packed clock, track and button highlight
  * cross to the renderer. No decoder, media session or texture is needed. */
+/* Start halfway through a 30-minute sample so a 600-second seek fits
+ * in either direction. Keep the clock in microseconds on the menu thread.
+ * At 32 ticks per second the entire timeline fits the low 16 bits. */
+#define MEDIA_DEMO_MINUTES 30
+#define MEDIA_DEMO_DURATION_US (MEDIA_DEMO_MINUTES * 60 * 1000000)
+#define MEDIA_DEMO_TICKS_PER_SECOND 32
+#define MEDIA_DEMO_TICKS (MEDIA_DEMO_MINUTES * 60 * MEDIA_DEMO_TICKS_PER_SECOND)
 #define MEDIA_DEMO_HIDDEN (1 << 22)
 static gfx_media_controls_t media_demo;
 static retro_atomic_int_t media_demo_view;
@@ -23,12 +30,12 @@ static bool media_demo_state(void *user, int64_t now, gfx_media_playback_state_t
    if (!demo_paused && now > demo_tick)
       demo_position += now - demo_tick;
    demo_tick = now;
-   if (demo_position >= 60000000)
+   if (demo_position >= MEDIA_DEMO_DURATION_US)
    {
-      demo_position = 60000000;
+      demo_position = MEDIA_DEMO_DURATION_US;
       demo_paused = true;
    }
-   out->duration_us = 60000000;
+   out->duration_us = MEDIA_DEMO_DURATION_US;
    out->position_us = demo_position;
    out->paused = demo_paused;
    out->seekable = true;
@@ -43,7 +50,7 @@ static bool media_demo_pause(void *user, bool paused, int64_t now)
 
 static bool media_demo_seek(void *user, int64_t us, int64_t now)
 {
-   demo_position = MAX(0, MIN(us, 60000000));
+   demo_position = MAX(0, MIN(us, MEDIA_DEMO_DURATION_US));
    return true;
 }
 
@@ -64,10 +71,13 @@ static void media_demo_publish(void)
 {
    int button = media_demo.row_focus ? (int)media_demo.focus :
          media_demo.held ? media_demo.hover : -1;
-   int ms = (int)((media_demo.dragging ? media_demo.drag_us : demo_position) / 1000);
-   int view = ms | (demo_track << 16) | (demo_paused << 18) | (MAX(0, button+1) << 19);
-   if (!media_demo.visible && !demo_paused)
-      view = MEDIA_DEMO_HIDDEN; /* No clock updates while hidden. */
+   int view = MEDIA_DEMO_HIDDEN;
+   if (media_demo.visible || demo_paused)
+   {
+      int64_t us = media_demo.dragging ? media_demo.drag_us : demo_position;
+      int ticks = (int)(us / (1000000 / MEDIA_DEMO_TICKS_PER_SECOND));
+      view = ticks | (demo_track << 16) | (demo_paused << 18) | (MAX(0, button+1) << 19);
+   }
    if (view != retro_atomic_load_acquire_int(&media_demo_view))
       retro_atomic_store_release_int(&media_demo_view, view);
 }
@@ -114,7 +124,7 @@ int menu_media_placement_open(const char *path, const char *label,
    unsigned seek = s->uints.media_player_seek_seconds;
    unsigned timeout = s->uints.media_player_controls_timeout;
    gfx_media_controls_reset(&media_demo);
-   demo_position = 24000000;
+   demo_position = MEDIA_DEMO_DURATION_US / 2;
    demo_track = 0;
    demo_paused = true;
    demo_settings = false;
@@ -281,7 +291,8 @@ static void media_placement_draw(void *ctx, unsigned dims,
    int bar = overlay_canvas_bar(h), row = media_row_height(w, h);
    int i, side, n;
    int view = retro_atomic_load_acquire_int(&media_demo_view);
-   int ms = view & 65535;
+   unsigned ticks = view & 65535;
+   unsigned seconds = ticks / MEDIA_DEMO_TICKS_PER_SECOND;
    bool paused = (view & (1 << 18)) != 0;
    char clock_text[32];
    gfx_media_rect_t *r;
@@ -325,13 +336,13 @@ static void media_placement_draw(void *ctx, unsigned dims,
    }
    r = &layout.panel;
    rect(ctx, dims, r->x, r->y, r->w, r->h, 0xff060f14);
-   snprintf(clock_text, sizeof(clock_text), "%d/3    %02d:%02d / 01:00",
-         1+((view >> 16) & 3), ms/60000, (ms/1000)%60);
+   snprintf(clock_text, sizeof(clock_text), "%d/3    %02u:%02u / %02d:00",
+         1+((view >> 16) & 3), seconds/60, seconds%60, MEDIA_DEMO_MINUTES);
    label(ctx, dims, w/2, r->y + layout.unit/2, MIN(w/14, layout.unit/2), clock_text, 0xffffffff);
    r = &layout.timeline;
    rect(ctx, dims, r->x, r->y, r->w, r->h, 0xff354f61);
-   if (ms)
-      rect(ctx, dims, r->x, r->y, MAX(1u, (unsigned)r->w*ms/60000), r->h, 0xff48d8cc);
+   if (ticks)
+      rect(ctx, dims, r->x, r->y, MAX(1u, r->w*ticks/MEDIA_DEMO_TICKS), r->h, 0xff48d8cc);
    side = MIN(layout.buttons[0].w, layout.unit)*3/4;
    n = MIN(side, 24);
    if (n <= 0)
