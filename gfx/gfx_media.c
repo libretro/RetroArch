@@ -571,6 +571,17 @@ bool gfx_media_preview_layout(gfx_media_layout_t *layout, unsigned width,
    return true;
 }
 
+void gfx_media_controls_visibility(gfx_media_controls_t *c, int64_t now)
+{
+   if (!c->hide_seconds) c->visible = true;
+   if (c->hide_seconds && !c->playback.paused && !c->playback.seeking && !c->row_focus
+         && !c->dragging && c->hover < 0 && now > c->last_activity
+         && (uint64_t)now - (uint64_t)c->last_activity > (uint64_t)c->hide_seconds * 1000000)
+      c->visible = false;
+   if (c->playback.paused || c->playback.seeking || c->row_focus || c->dragging)
+      c->visible = true;
+}
+
 bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t *target,
       unsigned width, unsigned height, int64_t now)
 {
@@ -628,13 +639,7 @@ bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t
     * auto-hide runs. Ignore coordinates from a cancelled gesture. */
    if (layout_changed && c->visible && !c->release_inhibit)
       gfx_media_update_hover(c, c->last_x, c->last_y);
-   if (!c->hide_seconds) c->visible = true;
-   if (c->hide_seconds && !c->playback.paused && !c->playback.seeking && !c->row_focus
-         && !c->dragging && c->hover < 0 && now > c->last_activity
-         && (uint64_t)now - (uint64_t)c->last_activity > (uint64_t)c->hide_seconds * 1000000)
-      c->visible = false;
-   if (c->playback.paused || c->playback.seeking || c->row_focus || c->dragging)
-      c->visible = true;
+   gfx_media_controls_visibility(c, now);
    return true;
 }
 

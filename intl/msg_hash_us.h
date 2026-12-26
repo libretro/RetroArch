@@ -29860,6 +29860,10 @@ MSG_HASH(
    "Seek Step"
    )
 MSG_HASH(
+   MSG_MEDIA_SHOW_CONTROLS,
+   "Show Controls"
+   )
+MSG_HASH(
    MSG_MEDIA_HIDE_DELAY,
    "Auto-Hide"
    )

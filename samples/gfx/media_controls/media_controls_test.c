@@ -1166,6 +1166,19 @@ static void playback_preferences(void)
    CHECK(f.last_seek == 32000000);
    CHECK(gfx_media_controls_action(&c, GFX_MEDIA_SEEK_BACK, 3));
    CHECK(f.last_seek == 20000000);
+   /* The editor keeps its geometry while the simulated clock advances. */
+   gfx_media_controls_visibility(&c, 1000003);
+   CHECK(c.visible);
+   c.hover = 0;
+   gfx_media_controls_visibility(&c, 1000004);
+   CHECK(c.visible);
+   c.hover = -1;
+   gfx_media_controls_visibility(&c, 1000004);
+   CHECK(!c.visible);
+   c.row_focus = true;
+   gfx_media_controls_visibility(&c, 1000004);
+   CHECK(c.visible);
+   c.row_focus = false;
    CHECK(gfx_media_controls_update(&c, &target, 640, 480, 1000004));
    CHECK(!c.visible);
    gfx_media_controls_configure(&c, 12, 0);

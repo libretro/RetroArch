@@ -295,7 +295,8 @@ static void widget_placement_input(struct menu_state *menu_st,
    static bool dragging;
    if (draft & MEDIA_PLACEMENT_BIT)
    {
-      media_placement_input(action, w, h, down, hw->pos, draft, now);
+      media_placement_input(action, w, h, down, hw->pos, draft, now,
+            menu_st->input_state.pointer.type == MENU_POINTER_MOUSE);
       return;
    }
    if (widget_palette_open())
