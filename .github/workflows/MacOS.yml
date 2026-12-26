@@ -27,55 +27,14 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
+# One job, so one Mac: the organization has five for all of its repositories,
+# and what else needs one is every core's own Metal, iOS and tvOS checks.
+# Checks that a push seldom touches have workflows of their own, with the
+# files they are about (MacOS-metal-kernels.yml).
 jobs:
-  pyrowave-metal:
-    name: PyroWave Metal compute codec
-    runs-on: macos-latest
-    timeout-minutes: 20
-    defaults:
-      run:
-        shell: bash .github/workflows/scripts/annotated-shell.sh {0}
-    steps:
-    - uses: actions/checkout@v6
-    - name: Install shader build tools
-      run: brew install glslang spirv-cross spirv-tools
-    - name: C89 host contracts and native shader compilation
-      run: |
-        make -C samples/gfx/pyrowave_metal clean check native
-    - name: Native GPU encode, decode and malformed-body checks
-      shell: bash .github/workflows/scripts/annotated-shell.sh -o pipefail {0}
-      run: |
-        set +e
-        samples/gfx/pyrowave_metal/pyrowave_metal_native_test 2>&1 | tee pyrowave-metal-native.log
-        rc=${PIPESTATUS[0]}
-        if [ "$rc" = 77 ]; then
-          echo "::warning::No Metal device; shader/host compilation passed but GPU execution is NOT VERIFIED"
-          exit 0
-        fi
-        exit "$rc"
-    - uses: actions/upload-artifact@v6
-      if: always()
-      with:
-        name: PyroWave-Metal-native-validation
-        path: pyrowave-metal-native.log
-
-  rslc-air:
-    name: Metal loads and draws rslc's AIR
-    runs-on: macos-latest
-    timeout-minutes: 10
-    defaults:
-      run:
-        shell: bash .github/workflows/scripts/annotated-shell.sh {0}
-    steps:
-    - uses: actions/checkout@v6
-    - name: Each stage from its .metallib and from its source
-      run: make -C libretro-common/samples/gfx/rslc_air check check-native
-    - name: How long Metal takes over a pass either way
-      run: make -C libretro-common/samples/gfx/rslc_air time-native
-
   build:
     runs-on: macos-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     defaults:
       run:
         shell: bash .github/workflows/scripts/annotated-shell.sh {0}
@@ -174,24 +133,16 @@ jobs:
         path: |
           build/Build/Products/Release
 
-  # The threaded-video harness on the Metal driver: the real frontend
-  # under Cocoa's own main (see samples/gfx/threaded_video/harness_cocoa.m),
-  # every lane the Vulkan and D3D legs run, on the runner's GPU. A
-  # Makefile build, since the harness links the tree's objects.
-  metal-harness:
-    runs-on: macos-latest
-    timeout-minutes: 60
-    defaults:
-      run:
-        shell: bash .github/workflows/scripts/annotated-shell.sh {0}
-
-    steps:
-    - uses: actions/checkout@v6
-
+    # The threaded-video harness on the Metal driver: the real frontend
+    # under Cocoa's own main (see samples/gfx/threaded_video/harness_cocoa.m),
+    # every lane the Vulkan and D3D legs run, on the runner's GPU. A
+    # Makefile build, since the harness links the tree's objects.
     - name: Match the runner's library deployment target
+      if: ${{ !cancelled() }}
       run: echo "MACOSX_DEPLOYMENT_TARGET=$(sw_vers -productVersion)" >> "$GITHUB_ENV"
 
     - name: Configure and build (Makefile, no Qt)
+      if: ${{ !cancelled() }}
       run: |
         set -o pipefail
         ./configure --disable-qt --disable-ffmpeg --disable-discord --disable-cheevos \
@@ -204,6 +155,7 @@ jobs:
         test -f default.metallib || make default.metallib
 
     - name: Harness on Metal (RGB565 core, then XRGB8888)
+      if: ${{ !cancelled() }}
       env:
         # Hosted macOS timers cannot reliably meet the synthetic 120 Hz grid.
         HARNESS_SKIP_PHASE_GRID: '1'
@@ -213,6 +165,7 @@ jobs:
         HARNESS_CORE_XRGB8888=1 SAN=none GFX_INSTRUMENT=1 DRIVER=metal CYCLES=1 make -C samples/gfx/threaded_video MINVERFLAGS="-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" check-driver
 
     - name: Sessions of 2 and 4 consoles that draw with Metal
+      if: ${{ !cancelled() }}
       run: |
         set -o pipefail
         make -C samples/runloop/session_hw
@@ -221,6 +174,7 @@ jobs:
           --output "$RUNNER_TEMP/session-hw" --drivers metal
 
     - name: Metal hardware core (libretro_metal.h), threaded video off and on
+      if: ${{ !cancelled() }}
       run: |
         set -o pipefail
         HARNESS_CORE_HW_METAL=1 SAN=none GFX_INSTRUMENT=1 DRIVER=metal CYCLES=1 make -C samples/gfx/threaded_video MINVERFLAGS="-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" check-driver

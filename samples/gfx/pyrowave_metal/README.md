@@ -22,8 +22,8 @@ The native executable must return 0 and report numerical encode/decode and
 malformed-body checks passing on a real Metal device. Return 77 means no device
 was available; it is not a GPU validation pass. Repeat with Metal API validation
 and shader validation enabled in Xcode. Preserve compiler output, device/OS
-identity and the native executable's full output. The `pyrowave-metal` job in
-`.github/workflows/MacOS.yml` performs the same build and stores its GPU log;
+identity and the native executable's full output. The `metal-kernels` job in
+`.github/workflows/MacOS-metal-kernels.yml` performs the same build and stores its GPU log;
 a green job with the explicit no-device warning does not establish execution.
 
 Inspect these shipping files when fixing native issues:
