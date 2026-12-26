@@ -25306,6 +25306,18 @@ static void vulkan_overlay_free(vk_t *vk)
    memset(&vk->overlay, 0, sizeof(vk->overlay));
 }
 
+static void vulkan_overlay_set_tint(void *data, unsigned image, uint32_t rgb)
+{
+   vk_t *vk = (vk_t*)data;
+   struct vk_vertex *pv;
+   unsigned i;
+   if (!vk || !vk->overlay.vertex || image >= vk->overlay.count)
+      return;
+   pv = &vk->overlay.vertex[image * 4];
+   for (i = 0; i < 4; i++)
+      pv[i].color = rgba16_with_tint(pv[i].color, rgb);
+}
+
 static void vulkan_overlay_set_alpha(void *data,
       unsigned image, float mod)
 {
@@ -25321,7 +25333,7 @@ static void vulkan_overlay_set_alpha(void *data,
       return;
 
    pv    = &vk->overlay.vertex[image * 4];
-   color    = rgba16_white(mod);
+   color = rgba16_with_alpha(pv[0].color, mod);
    for (i = 0; i < 4; i++)
       pv[i].color = color;
 }
@@ -25674,6 +25686,7 @@ static const video_overlay_interface_t vulkan_overlay_interface = {
    vulkan_overlay_set_alpha,
    NULL,
    vulkan_overlay_vertex_rotate,
+   vulkan_overlay_set_tint,
 };
 
 static void vulkan_get_overlay_interface(void *data,

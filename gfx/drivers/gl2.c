@@ -11739,6 +11739,22 @@ static void gl2_overlay_full_screen(void *data, bool enable)
       gl->flags &= ~GL2_FLAG_OVERLAY_FULLSCREEN;
 }
 
+static void gl2_overlay_set_tint(void *data, unsigned image, uint32_t rgb)
+{
+   gl2_t *gl = (gl2_t*)data;
+   unsigned i;
+   GLfloat *color;
+   if (!gl || !gl->overlay_color_coord || image >= gl->overlays)
+      return;
+   color = &gl->overlay_color_coord[image * 16];
+   for (i = 0; i < 16; i += 4)
+   {
+      color[i]     = (rgb >> 16) / 255.0f;
+      color[i + 1] = ((rgb >> 8) & 255) / 255.0f;
+      color[i + 2] = (rgb & 255) / 255.0f;
+   }
+}
+
 static void gl2_overlay_set_alpha(void *data, unsigned image, float mod)
 {
    GLfloat *color;
@@ -11766,6 +11782,7 @@ static const video_overlay_interface_t gl2_overlay_interface = {
    gl2_overlay_set_alpha,
    NULL,
    gl2_overlay_vertex_rotate,
+   gl2_overlay_set_tint,
 };
 
 static void gl2_get_overlay_interface(void *data,

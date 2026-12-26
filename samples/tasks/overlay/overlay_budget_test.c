@@ -349,7 +349,7 @@ static bool write_fixture(const char *path, unsigned overlays,
    if (check_capsule)
       fputs("overlay_format_version = 2\noverlay0_aspect_ratio = 1\n"
             "overlay0_desc0_visual_scale_x = 3\noverlay0_desc1_visual_scale_y = 3\n"
-            "overlay0_desc2_visual_scale_x = 3\noverlay0_desc0_anim_trigger = pulse\n", f);
+            "overlay0_desc2_visual_scale_x = 3\noverlay0_desc0_anim_trigger = pulse\noverlay0_desc2_anim_trigger = rainbow\n", f);
    if (check_secondary)
       fputs("overlay_format_version = 2\noverlay0_display = secondary\n"
             "overlay0_desc0_visual_scale_x = 1.5\n"
@@ -593,6 +593,9 @@ static void overlay_cb(retro_task_t *task, void *task_data,
       struct overlay *ol = data->overlays;
       CHECK(ol->motions && ol->motions[0].loop && ol->motions[0].duration_ms == 900 &&
             ol->motions[0].opacity == 0.45f, "pulse preset");
+      CHECK(ol->motions && ol->motions[2].rainbow && ol->motions[2].loop &&
+            !ol->motions[0].rainbow && ol->motions[2].duration_ms == 3000,
+            "rainbow must be independent of other instances of shared art");
       CHECK(ol->load_images_size == 4, "missing capsule controls");
       if (ol->load_images_size == 4)
       {
@@ -1247,6 +1250,10 @@ static void lane_motion_time(void)
    overlay_v2_motion_sample(&m, 0, false);
    overlay_v2_motion_sample(&m, 120000, false);
    CHECK(m.visual_scale == 1.25f, "loop reverse leg");
+   CHECK(overlay_v2_rainbow_rgb(0) == 0xff4040 &&
+         overlay_v2_rainbow_rgb(2000000) == 0x40ff40 &&
+         overlay_v2_rainbow_rgb(4000000) == 0x4040ff &&
+         overlay_v2_rainbow_rgb(5999999) == 0xff4041, "hue cycle");
    overlay_v2_motion_sample(&m, (int64_t)172800 * 1000000, false);
    CHECK(m.visual_scale == 1.0f, "loop long pause");
 }

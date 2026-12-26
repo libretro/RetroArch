@@ -1816,6 +1816,14 @@ static bool video_thread_handle_packet(
          video_thread_reply(thr, pkt);
          break;
 
+      case CMD_OVERLAY_TINT:
+         if (thr->driver_data && thr->overlay && thr->overlay->set_tint
+               && pkt->data.tint.index < thr->overlay_count)
+            thr->overlay->set_tint(thr->driver_data, pkt->data.tint.index,
+                  pkt->data.tint.rgb);
+         video_thread_reply(thr, pkt);
+         break;
+
       case CMD_OVERLAY_VERTEX_GEOM:
          if (     thr->driver_data && thr->overlay
                && thr->overlay->vertex_geom
@@ -6351,6 +6359,27 @@ static void thread_overlay_set_alpha(void *data, unsigned idx, float mod)
    }
 }
 
+/* Keep tint changes ordered with page loads and geometry. No per-page
+ * tint array is needed for overlays that never animate their colors. */
+static void thread_overlay_set_tint(void *data, unsigned idx, uint32_t rgb)
+{
+   thread_video_t *thr = (thread_video_t*)data;
+   thread_packet_t fallback, *pkt;
+   int head, tail;
+   if (!thr)
+      return;
+   pkt = video_thread_defer_begin(thr, &head, &tail);
+   if (!pkt)
+      pkt = &fallback;
+   pkt->type = CMD_OVERLAY_TINT;
+   pkt->data.tint.index = idx;
+   pkt->data.tint.rgb = rgb;
+   if (pkt == &fallback)
+      video_thread_send_and_wait_user_to_thread(thr, pkt);
+   else
+      video_thread_defer_commit(thr, head, tail);
+}
+
 static void thread_overlay_secondary_display(void *data, bool secondary)
 {
    ((thread_video_t*)data)->overlay_secondary_main = secondary;
@@ -6366,6 +6395,7 @@ static const video_overlay_interface_t thread_overlay = {
    thread_overlay_set_alpha,
    thread_overlay_secondary_display,
    thread_overlay_vertex_rotate,
+   thread_overlay_set_tint,
 };
 
 static void video_thread_get_overlay_interface(void *data,

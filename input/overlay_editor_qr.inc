@@ -107,7 +107,7 @@ static bool editor_qr_valid(unsigned id, const char *s, bool page)
          /* The loader stores page names in a 64-byte buffer. */
          return strlen(s) <= 63 && !strchr(s, '\\');
       case 11:
-         return !strcmp(s, "press") || !strcmp(s, "loop") || !strcmp(s, "pulse") || !strcmp(s, "off");
+         return !strcmp(s, "press") || !strcmp(s, "loop") || !strcmp(s, "pulse") || !strcmp(s, "rainbow") || !strcmp(s, "off");
       case 12:
       case 20:
          return !s[strspn(s, "0123456789")]

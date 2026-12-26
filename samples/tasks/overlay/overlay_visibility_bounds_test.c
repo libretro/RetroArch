@@ -387,6 +387,35 @@ static void test_alpha_no_cache(void)
    check(alpha[1] == 2.0f * 0.7f, "a press is still lit");
 }
 
+static uint32_t last_tint;
+static void stub_set_tint(void *data, unsigned image, uint32_t rgb)
+{
+   check(image == 1, "only the rainbow instance receives tint");
+   last_tint = rgb;
+}
+
+static void test_rainbow(void)
+{
+   struct overlay_v2_motion motions[IMAGES] = {{0}};
+   build(NULL);
+   with_cache();
+   page.motions = motions;
+   motions[1].duration_ms = OVERLAY_RAINBOW_HALF_MS;
+   motions[1].rainbow = true;
+   motions[1].visual_opacity = 1.0f;
+   led_map[0] = 1;
+   pass(0.5f, false, 1, led_map);
+   check(alpha[1] == 0.5f, "untinted fallback preserves opacity");
+   stub_iface.set_tint = stub_set_tint;
+   check(!pass(0.5f, false, 1, led_map) && last_tint == 0xff4040,
+         "color updates independently of cached opacity");
+   motions[1].phase_us = 2000000;
+   pass(0.5f, false, 0, led_map);
+   check(last_tint == 0x40ff40 && !alpha[1], "tint leaves LED visibility intact");
+   stub_iface.set_tint = NULL;
+   page.motions = NULL;
+}
+
 int main(void)
 {
    test_led_driver();
@@ -399,6 +428,7 @@ int main(void)
    test_alpha_cache_leds();
    test_pressed_leds();
    test_alpha_no_cache();
+   test_rainbow();
 
    if (failures)
    {

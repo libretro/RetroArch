@@ -1194,7 +1194,8 @@ static bool task_overlay_load_desc(
       strlcpy_lit(conf_key + _len, "_anim_trigger", sizeof(conf_key) - _len);
       entry = config_get_entry(conf, conf_key);
       animate = entry && entry->value && !(loader->flags & OVERLAY_LOADER_NO_ANIM)
-            && (!strcmp(entry->value, "press") || !strcmp(entry->value, "loop") || !strcmp(entry->value, "pulse"));
+            && (!strcmp(entry->value, "press") || !strcmp(entry->value, "loop") || !strcmp(entry->value, "pulse")
+                  || !strcmp(entry->value, "rainbow"));
       if (animate || depth || threshold || digital)
       {
          struct overlay_v2_motion *m;
@@ -1227,6 +1228,12 @@ static bool task_overlay_load_desc(
          }
          else if (!animate)
             m->duration_ms = 0;
+         else if (!strcmp(entry->value, "rainbow"))
+         {
+            m->rainbow = true;
+            m->duration_ms = OVERLAY_RAINBOW_HALF_MS;
+            m->scale = m->opacity = 1.0f;
+         }
          else if (!strcmp(entry->value, "pulse"))
          {
             m->duration_ms = 900;

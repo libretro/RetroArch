@@ -54,6 +54,7 @@ struct canvas_control
    bool marked;
    float bounds[2][4]; /* visual and input footprints */
    float scale, opacity;
+   uint32_t tint;
    uintptr_t texture;
    const struct texture_image *software;
 };
@@ -404,6 +405,7 @@ static void overlay_canvas_publish(void)
       unsigned pass;
       c->marked = bank->marked[i];
       c->scale = c->opacity = 1.0f;
+      c->tint = 0;
       c->texture = 0;
       c->software = NULL;
       if (i < bank->prepared)
@@ -421,6 +423,8 @@ static void overlay_canvas_publish(void)
                bank->refresh = true;
             c->scale = motion->visual_scale;
             c->opacity = motion->visual_opacity;
+            if (motion->rainbow)
+               c->tint = overlay_v2_rainbow_rgb(motion->phase_us);
          }
          if (sprite->surface && sprite->surface->inflight)
             bank->refresh = true;
@@ -505,7 +509,8 @@ static void overlay_canvas_prepare(bool software)
       bank->refresh = true;
       overlay_editor_animation(i, &trigger, &sprite->motion.duration_ms,
             &sprite->motion.scale, &sprite->motion.opacity);
-      sprite->motion.loop = trigger == 2;
+      sprite->motion.loop = trigger >= 2;
+      sprite->motion.rainbow = trigger == 3;
       if (!trigger)
          sprite->motion.duration_ms = 0;
       sprite->owner = i;
@@ -2350,6 +2355,12 @@ static void overlay_canvas_sprite(void *ctx, unsigned dims, menu_grid_rect_t rec
       unsigned corner;
       const float *base;
       float white[] = {1,1,1,1, 1,1,1,1, 1,1,1,1, 1,1,1,1};
+      if (c->tint)
+      {
+         white[0] = white[4] = white[8]  = white[12] = (c->tint >> 16) / 255.0f;
+         white[1] = white[5] = white[9]  = white[13] = ((c->tint >> 8) & 255) / 255.0f;
+         white[2] = white[6] = white[10] = white[14] = (c->tint & 255) / 255.0f;
+      }
       white[3] = white[7] = white[11] = white[15] = c->opacity;
       gfx_display_flush_batch(gpu->disp);
       coords.vertices = 4;
@@ -2397,6 +2408,13 @@ static void overlay_canvas_sprite(void *ctx, unsigned dims, menu_grid_rect_t rec
          {
             unsigned a = MIN(255u, (unsigned)((pixel >> 24) * c->opacity));
             uint32_t argb = (pixel & 0xffffffu) | (a << 24);
+            if (c->tint)
+            {
+               unsigned s;
+               argb = a << 24;
+               for (s = 0; s < 24; s += 8)
+                  argb |= ((((pixel >> s) & 255) * ((c->tint >> s) & 255) + 127) / 255) << s;
+            }
             if (a == 255)
                rect(ctx, dims, x + col, y + row, end - col, 1, argb);
             else if (a && blend)

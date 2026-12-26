@@ -18,11 +18,30 @@ struct overlay_v2_motion
    uint8_t digital_threshold;
    bool digital_pressed;
    int64_t last_us;
-   bool loop, pressed, started;
+   bool loop, pressed, started, rainbow;
    bool latched;
    uint8_t depth, threshold;
    int16_t travel;
 };
+
+/* The loop phase spans both halves of a cycle. Keep the low channel
+ * at 64 so a saturated source never vanishes under the tint. */
+#define OVERLAY_RAINBOW_HALF_MS 3000u
+static INLINE uint32_t overlay_v2_rainbow_rgb(unsigned phase_us)
+{
+   unsigned sector = phase_us / 1000000u;
+   unsigned ramp = (phase_us % 1000000u) * 191u / 1000000u;
+   unsigned mid = sector & 1 ? 255 - ramp : 64 + ramp;
+   switch (sector)
+   {
+      case 0: return 0xff0040u | (mid << 8);
+      case 1: return 0x00ff40u | (mid << 16);
+      case 2: return 0x40ff00u | mid;
+      case 3: return 0x4000ffu | (mid << 8);
+      case 4: return 0x0040ffu | (mid << 16);
+      default: return 0xff4000u | mid;
+   }
+}
 
 /* Require a ten percentage point retreat before another click. */
 static INLINE bool overlay_v2_crossed(unsigned threshold, int16_t travel, bool *latched)

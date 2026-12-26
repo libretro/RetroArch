@@ -222,7 +222,12 @@ void input_overlay_alpha_pass(input_overlay_t *ol, float mod,
             continue;
          alpha = pressed && mod > 0.0f ? desc->alpha_mod * opacity : mod;
          if (m && m->duration_ms)
+         {
             alpha *= m->visual_opacity;
+            if (m->rainbow && ol->iface->set_tint)
+               ol->iface->set_tint(ol->iface_data, desc->image_index,
+                     overlay_v2_rainbow_rgb(m->phase_us));
+         }
          if (want)
             want[desc->image_index] = alpha;
          else

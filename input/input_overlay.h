@@ -255,6 +255,8 @@ typedef struct video_overlay_interface
    /* Optional clockwise rotation in radians about a square image's centre. */
    void (*vertex_rotate)(void *data, unsigned image,
          float x, float y, float w, float h, float radians);
+   /* Optional per-instance RGB multiplier (0xRRGGBB), independent of alpha. */
+   void (*set_tint)(void *data, unsigned image, uint32_t rgb);
 } video_overlay_interface_t;
 
 typedef struct overlay_eightway_config

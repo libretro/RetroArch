@@ -379,7 +379,8 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
          unsigned trigger;
          memset(m, 0, sizeof(*m));
          overlay_editor_animation(index, &trigger, &m->duration_ms, &m->scale, &m->opacity);
-         m->loop = trigger == 2;
+         m->loop = trigger >= 2;
+         m->rainbow = trigger == 3;
          if (!trigger)
             m->duration_ms = 0;
          ctx->open = true;

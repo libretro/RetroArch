@@ -52,7 +52,7 @@ With normalized coordinates, the descriptor fields are action, center X, center 
 
 Choose **Edit Button → Appearance** and open **Fill Color** or **Stroke Color** with OK or a tap. Select a swatch or use Back to cancel. The checkerboard means transparent. Choose **Custom...** to edit red, green, blue and alpha. Tap **RGB / HSV** or move up from the first slider and press OK to switch between RGB and hue, saturation and value. Hue wraps at 360 degrees. Saturation and value use percentages. Alpha stays on the 0–255 scale in both modes. Drag the sliders or use Up and Down to select a channel and Left and Right to adjust it. The preview shows the color on dark and light backgrounds. Choose **Apply** to commit one edit or **Cancel** to return to the swatches. Left and Right on the color row still cycle through presets.
 
-**Edge Gradient** blends the stroke inward toward the fill without changing transparency. Append `/gradient` after the width or corner radius in a styled reference. **Pulse** fades the whole button to 45% of its opacity and back. It is available when press depth and other animations are inactive.
+**Edge Gradient** blends the stroke inward toward the fill without changing transparency. Append `/gradient` after the width or corner radius in a styled reference. **Color Effect** is available when press depth and other animations are inactive. **Pulse** fades the whole button to 45% of its opacity and back. **Rainbow** cycles a tint over the existing colors every six seconds. Use a white or light gray stroke for vivid colors. Gameplay tinting is supported on OpenGL 2/3, Vulkan, Direct3D 10/11/12 and Metal. Other drivers retain the original colors.
 
 Generic shapes include `capsule`, `circle`, `ring`, `square`, `rounded-rect`, `paddle-left`, `paddle-right`, `diamond`, `hexagon`, `octagon` and `thumb`. The built-in preset also uses named artwork such as `button_a` and `dpad_up`.
 
@@ -69,7 +69,7 @@ A styled reference takes the form `@shape/kind/fill/stroke/width`. Fill and stro
 
 | Descriptor suffix | Meaning |
 | --- | --- |
-| `_anim_trigger` | `press` animates toward the endpoint while held and reverses on release. `loop` repeatedly travels to the endpoint and back. `pulse` fades over 900 ms each way at fixed size. Omission or `off` leaves the element static. |
+| `_anim_trigger` | `press` animates toward the endpoint while held and reverses on release. `loop` repeatedly travels to the endpoint and back. `pulse` fades over 900 ms each way at fixed size. `rainbow` cycles the RGB tint independently of opacity. Omission or `off` leaves the element static. |
 | `_anim_ms` | Duration of one leg in milliseconds, from 1 to 60000. The runtime default is 120 ms. |
 | `_anim_scale` | Target visual scale relative to the resting size, greater than 0 and at most 16. The default is 1. |
 | `_anim_opacity` | Target opacity multiplier from 0 to 1. The default is 1. |

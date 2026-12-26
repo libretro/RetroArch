@@ -2750,6 +2750,16 @@ static void d3d10_overlay_tex_geom(void* data,
    sprite->coords.h = h;
 }
 
+static void d3d10_overlay_set_tint(void* data, unsigned index, uint32_t rgb)
+{
+   d3d10_sprite_t* sprite = d3d10_overlay_sprite((d3d10_video_t*)data, index);
+   if (!sprite)
+      return;
+   sprite->colors[0] = DXGI_COLOR_RGBA(rgb >> 16, (rgb >> 8) & 255, rgb & 255,
+         sprite->colors[0] >> 24);
+   sprite->colors[1] = sprite->colors[2] = sprite->colors[3] = sprite->colors[0];
+}
+
 static void d3d10_overlay_set_alpha(void* data, unsigned index, float mod)
 {
    d3d10_sprite_t* sprite = d3d10_overlay_sprite((d3d10_video_t*)data, index);
@@ -2757,7 +2767,7 @@ static void d3d10_overlay_set_alpha(void* data, unsigned index, float mod)
    if (!sprite)
       return;
 
-   sprite->colors[0] = DXGI_COLOR_RGBA(0xFF, 0xFF, 0xFF, VIDEO_ALPHA_BYTE(mod));
+   sprite->colors[0] = (sprite->colors[0] & 0xffffffu) | ((uint32_t)VIDEO_ALPHA_BYTE(mod) << 24);
    sprite->colors[1] = sprite->colors[0];
    sprite->colors[2] = sprite->colors[0];
    sprite->colors[3] = sprite->colors[0];
@@ -2923,6 +2933,7 @@ static void d3d10_get_overlay_interface(void* data, const video_overlay_interfac
       d3d10_overlay_enable,      d3d10_overlay_load,        d3d10_overlay_load_textures,
       d3d10_overlay_tex_geom,
       d3d10_overlay_vertex_geom, d3d10_overlay_full_screen, d3d10_overlay_set_alpha,
+      NULL, NULL, d3d10_overlay_set_tint,
    };
 
    *iface = &overlay_interface;

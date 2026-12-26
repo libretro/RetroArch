@@ -11559,8 +11559,17 @@ static void metal_overlay_full_screen(void *data, bool enable)
 static void metal_overlay_set_alpha(void *data, unsigned index, float mod)
 {
    MetalDriver *md = (__bridge MetalDriver *)data;
-   if (md)
-      metal_overlay_set_color(&md->_overlay, index, rgba16_white(mod));
+   SpriteVertex *v = md ? metal_overlay_quad(&md->_overlay, index) : NULL;
+   if (v)
+      metal_overlay_set_color(&md->_overlay, index, rgba16_with_alpha(v->color, mod));
+}
+
+static void metal_overlay_set_tint(void *data, unsigned index, uint32_t rgb)
+{
+   MetalDriver *md = (__bridge MetalDriver *)data;
+   SpriteVertex *v = md ? metal_overlay_quad(&md->_overlay, index) : NULL;
+   if (v)
+      metal_overlay_set_color(&md->_overlay, index, rgba16_with_tint(v->color, rgb));
 }
 
 static const video_overlay_interface_t metal_overlay_interface = {
@@ -11571,6 +11580,7 @@ static const video_overlay_interface_t metal_overlay_interface = {
    metal_overlay_vertex_geom,
    metal_overlay_full_screen,
    metal_overlay_set_alpha,
+   NULL, NULL, metal_overlay_set_tint,
 };
 
 static void metal_get_overlay_interface(void *data,

@@ -42893,7 +42893,7 @@ MSG_HASH(
    )
 MSG_HASH(
    MSG_OVERLAY_EDIT_PULSE,
-   "Pulse"
+   "Color Effect"
    )
 MSG_HASH(
    MSG_OVERLAY_EDIT_RADIUS,

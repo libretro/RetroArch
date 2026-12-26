@@ -74,6 +74,7 @@ enum thread_cmd
    CMD_OVERLAY_LOAD_TEXTURES,
    CMD_OVERLAY_TEX_GEOM,
    CMD_OVERLAY_VERTEX_GEOM,
+   CMD_OVERLAY_TINT,
    CMD_OVERLAY_FULL_SCREEN,
 
    CMD_POKE_SET_VIDEO_MODE,
@@ -155,6 +156,7 @@ typedef struct thread_packet
          unsigned index;
          float x, y, w, h, radians;
       } rect;
+      struct { unsigned index; uint32_t rgb; } tint;
 
       struct
       {

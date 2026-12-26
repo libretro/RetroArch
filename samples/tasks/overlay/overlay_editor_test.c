@@ -151,9 +151,13 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(overlay_editor_adjust(0, OVERLAY_EDIT_GRADIENT, 1));
       REQUIRE(strstr(overlay_editor_art(0), "/40bafaff/") && strstr(overlay_editor_art(0), "/gradient"));
       REQUIRE(overlay_editor_adjust(0, OVERLAY_EDIT_PULSE, 1));
-      REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_PULSE, value, sizeof(value)), "on"));
+      REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_PULSE, value, sizeof(value)), "Pulse"));
+      REQUIRE(overlay_editor_adjust(0, OVERLAY_EDIT_PULSE, 1));
+      REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_PULSE, value, sizeof(value)), "Rainbow"));
+      REQUIRE(overlay_editor_adjust(0, OVERLAY_EDIT_PULSE, 1));
+      REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_PULSE, value, sizeof(value)), "Off"));
       REQUIRE(overlay_editor_undo());
-      REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_PULSE, value, sizeof(value)), "off"));
+      REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_PULSE, value, sizeof(value)), "Rainbow"));
       REQUIRE(overlay_editor_adjust(0, OVERLAY_EDIT_OPACITY, -1));
       REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_OPACITY, value, sizeof(value)), "90%"));
       REQUIRE(overlay_editor_discard() && overlay_editor_page_index() == 0);
@@ -340,11 +344,11 @@ bool overlay_editor_test(const char *dir)
       memcpy(page_text, text, len + 1);
       /* A duplicate's self-link follows the new name, not the source. */
       pending = overlay_editor_qr_read("RAP1|landscape-digital|1.5|||true|||auto\n"
-            "overlay_next,.5,.5,rect,.1,.1\tB@shape/rounded-rect/282828ff/c0c0c0ff/4/30/gradient\tWlandscape-digital\n");
+            "overlay_next,.5,.5,rect,.1,.1\tB@shape/rounded-rect/282828ff/c0c0c0ff/4/30/gradient\tLrainbow\tWlandscape-digital\n");
       REQUIRE(pending && overlay_editor_qr_insert(pending, 0, 0, NULL));
       overlay_editor_qr_free(pending);
       REQUIRE(overlay_editor_qr_write(text, sizeof(text), 0, NULL, NULL));
-      REQUIRE(strstr(text, "/30/gradient"));
+      REQUIRE(strstr(text, "/30/gradient\tLrainbow"));
       REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_RADIUS, value, sizeof(value)), "30%"));
       REQUIRE(strstr(text, "\tWlandscape-qr-13\n"));
       REQUIRE(overlay_editor_undo());

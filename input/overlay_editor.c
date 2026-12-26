@@ -1024,6 +1024,12 @@ void overlay_editor_animation(unsigned index, unsigned *trigger, unsigned *ms,
          return;
       }
       mode = editor_desc(index, "_anim_trigger");
+      if (!strcmp(mode, "rainbow"))
+      {
+         *trigger = 3;
+         *ms = OVERLAY_RAINBOW_HALF_MS;
+         return;
+      }
       if (!strcmp(mode, "pulse"))
       {
          *trigger = 2;
@@ -1041,7 +1047,7 @@ void overlay_editor_animation(unsigned index, unsigned *trigger, unsigned *ms,
       *ms = 120;
 }
 
-static const char *const editor_triggers[] = {"off", "press", "loop"};
+static const char *const editor_triggers[] = {"off", "press", "loop", "rainbow"};
 
 static bool editor_adjust_animation(unsigned index,
       enum overlay_editor_property prop, int delta)
@@ -1430,7 +1436,7 @@ bool overlay_editor_can_adjust(unsigned index, enum overlay_editor_property prop
       if (index >= overlay_editor_count())
          return false;
       mode = editor_desc(index, "_anim_trigger");
-      return (!*mode || !strcmp(mode, "off") || !strcmp(mode, "pulse"))
+      return (!*mode || !strcmp(mode, "off") || !strcmp(mode, "pulse") || !strcmp(mode, "rainbow"))
             && !editor_reach(index, "_press_depth", 0.0f);
    }
    if (prop == OVERLAY_EDIT_OPACITY || prop == OVERLAY_EDIT_GRADIENT)
@@ -2930,7 +2936,10 @@ const char *overlay_editor_value(unsigned index, enum overlay_editor_property pr
       return buf;
    }
    if (prop == OVERLAY_EDIT_PULSE)
-      return !strcmp(editor_desc(index, "_anim_trigger"), "pulse") ? "on" : "off";
+   {
+      const char *mode = editor_desc(index, "_anim_trigger");
+      return !strcmp(mode, "rainbow") ? "Rainbow" : !strcmp(mode, "pulse") ? "Pulse" : "Off";
+   }
    if (prop == OVERLAY_EDIT_LED)
       return editor_desc(index, "_led");
    if (prop == OVERLAY_EDIT_LED_COLOR || prop == OVERLAY_EDIT_LED_OPACITY || prop == OVERLAY_EDIT_OPACITY)
@@ -3095,7 +3104,14 @@ bool overlay_editor_adjust_step(unsigned index, enum overlay_editor_property pro
             return false;
          editor_key(key, sizeof(key), index, "_anim_trigger");
          editor_start_change();
-         return editor_set(key, !strcmp(editor_field(key), "pulse") ? "off" : "pulse");
+         {
+            const char *mode = editor_field(key);
+            if (!strcmp(mode, "pulse"))
+               return editor_set(key, delta < 0 ? "off" : "rainbow");
+            if (!strcmp(mode, "rainbow"))
+               return editor_set(key, delta < 0 ? "pulse" : "off");
+            return editor_set(key, delta < 0 ? "rainbow" : "pulse");
+         }
       case OVERLAY_EDIT_SHAPE:
       case OVERLAY_EDIT_LED_COLOR:
       case OVERLAY_EDIT_LED_OPACITY:

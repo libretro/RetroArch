@@ -4938,6 +4938,22 @@ static void gl3_overlay_full_screen(void *data, bool enable)
    }
 }
 
+static void gl3_overlay_set_tint(void *data, unsigned image, uint32_t rgb)
+{
+   gl3_t *gl = (gl3_t*)data;
+   unsigned i;
+   uint16_t *color;
+   if (!gl || !gl->overlay_color_coord || image >= gl->overlays)
+      return;
+   color = &gl->overlay_color_coord[image * 16];
+   for (i = 0; i < 16; i += 4)
+   {
+      color[i]     = (rgb >> 16) * 257u;
+      color[i + 1] = ((rgb >> 8) & 255) * 257u;
+      color[i + 2] = (rgb & 255) * 257u;
+   }
+}
+
 static void gl3_overlay_set_alpha(void *data, unsigned image, float mod)
 {
    uint16_t *color = NULL;
@@ -4967,6 +4983,7 @@ static const video_overlay_interface_t gl3_overlay_interface = {
    gl3_overlay_set_alpha,
    NULL,
    gl3_overlay_vertex_rotate,
+   gl3_overlay_set_tint,
 };
 
 static void gl3_get_overlay_interface(void *data,

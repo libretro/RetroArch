@@ -115,6 +115,13 @@ int main(void)
       "scalar";
 #endif
    printf("rgba16_pack, %s path\n", path);
+   {
+      const float expected[] = {17 / 255.0f, 93 / 255.0f, 224 / 255.0f, 0.5f};
+      uint64_t tinted = rgba16_with_tint(RGBA16_WHITE, 0x115de0);
+      if (rgba16_with_alpha(tinted, 0.5f) != rgba16_pack(expected) ||
+            rgba16_with_tint(rgba16_white(0.5f), 0x115de0) != rgba16_pack(expected))
+         return 1;
+   }
 
    /* The layout: channels in memory are r, g, b, a. */
    {
