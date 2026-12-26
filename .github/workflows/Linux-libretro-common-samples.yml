@@ -2175,7 +2175,7 @@ jobs:
     name: task_queue samples under mingw-w64 + Wine
     runs-on: ubuntu-latest
     env:
-      APT_PKGS: build-essential gcc-mingw-w64-x86-64 libz-mingw-w64-dev wine wine64
+      APT_PKGS: build-essential ffmpeg gcc-mingw-w64-x86-64 libz-mingw-w64-dev wine wine64
     timeout-minutes: 15
 
     steps:

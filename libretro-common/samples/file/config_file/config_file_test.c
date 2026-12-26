@@ -3031,7 +3031,7 @@ static void test_stream_entry_scratch(void)
 
 static void test_stream_batch_regrowth(void)
 {
-   char text[1900];
+   static char text[1900];
    config_file_stream_t *stream = config_file_stream_new(NULL);
    config_file_t *cfg;
    char *value;
@@ -3058,7 +3058,7 @@ static void test_stream_batch_regrowth(void)
 
 static void test_stream_repeated_batch(void)
 {
-   char text[48 * 40];
+   static char text[48 * 40];
    size_t len = 0;
    unsigned i;
    config_file_stream_t *stream = config_file_stream_new(NULL);
