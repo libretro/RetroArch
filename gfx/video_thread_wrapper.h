@@ -1377,23 +1377,24 @@ void *video_thread_get_menu_framebuffer(unsigned dims, bool rgb32,
  * again. The core's image is then the core's to destroy. */
 void video_thread_invalidate_hw_render_cache(void *data);
 
+struct record_video_data;
+struct record_video_lease;
 /* GPU recording under the wrapper, main thread. The video thread reads
  * back each frame it draws through the driver's poke record_read; this
  * takes the newest since the last call without waiting for one.
- * Returns 1 with *frame set (width * height rows, B,G,R,X with @bgrx,
- * else BGR24) and *bottom_up to their order, 0 when nothing new has
+ * Returns 1 with *vid set (B,G,R,X with @bgrx, else BGR24; with @lend
+ * it may be rgba in place of the first), 0 when nothing new has
  * arrived since a frame was last taken, -1 when there is nothing to
  * record yet, and -2 when the driver has no recording reader, for the
  * caller to use read_viewport(). Starts the readbacks on first use and
  * again at a new output size or format. Viewport changes are scaled and
- * letterboxed by the worker. *frame is good until the next call, or with
+ * letterboxed by the worker. *vid is good until the next call, or with
  * @lend for as long as it is lent. */
 int video_thread_record_take(void *data, unsigned dims, bool bgrx,
-      bool lend, const uint8_t **frame, bool *bottom_up);
+      bool lend, struct record_video_data *vid);
 /* Lends the frame last taken. False when none can be spared: its
  * recorder is too far behind, and is to copy it. A lent one outlives the
  * wrapper if it has to. Main thread. */
-struct record_video_lease;
 bool video_thread_record_lend(void *data, struct record_video_lease *lease);
 /* Whether video_thread_record_take() reads back on the video thread,
  * in either format, rather than returning -2. Main thread. */

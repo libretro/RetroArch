@@ -24294,7 +24294,7 @@ static bool vulkan_record_read(void *data, uint8_t *buffer, bool bgrx,
       bool *bottom_up);
 #ifdef VK_RECORD_HOST
 static bool vulkan_record_acquire(void *data, unsigned dims,
-      const uint8_t **pixels, struct record_video_lease *lease);
+      struct record_video_data *vid, struct record_video_lease *lease);
 #endif
 
 static bool vulkan_read_viewport_begin(void *data, video_readback_t *rb,
@@ -24596,14 +24596,14 @@ static int vulkan_record_latest(vk_t *vk)
 
 #ifdef VK_RECORD_HOST
 static bool vulkan_record_acquire(void *data, unsigned dims,
-      const uint8_t **pixels, struct record_video_lease *lease)
+      struct record_video_data *vid, struct record_video_lease *lease)
 {
    vk_t *vk = (vk_t*)data;
    struct vk_record_host *host;
    int slot;
    if (vk->vp.dims != dims)
       return false;
-   *pixels = NULL;
+   vid->data = NULL;
    if (vk->context->flags & VK_CTX_FLAG_INVALID_SWAPCHAIN)
       return true;
    if (     !(vk->flags & VK_FLAG_READBACK_STREAMED)
@@ -24630,7 +24630,9 @@ static bool vulkan_record_acquire(void *data, unsigned dims,
    lease->slot  = 0;
    lease->done  = vulkan_record_host_drop;
    GFX_INSTR_INC(GFX_INSTR_RECORD_HOST_LEND);
-   *pixels = host->pixels;
+   vid->data    = host->pixels;
+   vid->pitch   = (int)VIDEO_SCALE_W(dims) * 4;
+   vid->rgba    = false;
    return true;
 }
 #endif

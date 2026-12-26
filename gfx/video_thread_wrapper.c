@@ -2844,9 +2844,10 @@ typedef struct video_thread_rec
    /* The wrapper's slot travels with the recorder lease. Only the
     * worker reuses a returned slot, or the last holder retires it. */
    struct record_video_lease loan[VIDEO_THREAD_REC_BUFS + VIDEO_THREAD_REC_LENDS];
-   const uint8_t *pixels[VIDEO_THREAD_REC_BUFS + VIDEO_THREAD_REC_LENDS];
-   bool (*acquire)(void *data, unsigned dims, const uint8_t **pixels,
-         struct record_video_lease *lease);
+   /* Each slot's frame, written with it by the video thread */
+   struct record_video_data vid[VIDEO_THREAD_REC_BUFS + VIDEO_THREAD_REC_LENDS];
+   bool (*acquire)(void *data, unsigned dims,
+         struct record_video_data *vid, struct record_video_lease *lease);
    bool (*read)(void *data, uint8_t *buffer, bool bgrx, bool *bottom_up);
    record_fit_t fit;                /* the video thread's */
    /* The buffer holding the newest frame read back, with
@@ -2865,8 +2866,6 @@ typedef struct video_thread_rec
    bool taken;                     /* the main thread has taken one */
    bool bgrx;                      /* B,G,R,X rows, else BGR24 */
    bool lend;
-   /* Each buffer's row order, written with it by the video thread */
-   bool bottom_up[VIDEO_THREAD_REC_BUFS + VIDEO_THREAD_REC_LENDS];
 } video_thread_rec_t;
 
 #ifdef VIDEO_THREAD_HAS_REC
@@ -2876,15 +2875,15 @@ static void video_thread_rec_read(thread_video_t *thr,
       video_thread_rec_t *rec, const struct video_viewport *vp)
 {
    uint8_t *out    = rec->buf[rec->back];
-   bool *bottom_up = &rec->bottom_up[rec->back];
-   unsigned slot = rec->back;
+   bool bottom_up  = false;
+   unsigned slot   = rec->back;
+   struct record_video_data *vid = &rec->vid[slot];
    struct record_video_lease *loan = &rec->loan[slot];
    if (     rec->acquire && vp->dims == rec->dims
-         && rec->acquire(thr->driver_data, rec->dims, &rec->pixels[slot], loan))
+         && rec->acquire(thr->driver_data, rec->dims, vid, loan))
    {
-      if (!rec->pixels[slot])
+      if (!vid->data)
          return;
-      *bottom_up = false;
       goto publish;
    }
    if (!out)
@@ -2895,19 +2894,28 @@ static void video_thread_rec_read(thread_video_t *thr,
          return;
       rec->buf[slot] = out;
    }
-   rec->pixels[slot] = out;
    if (vp->dims != rec->dims)
    {
       uint8_t *source = record_fit_source(&rec->fit, vp->dims, rec->dims,
             rec->bgrx);
       if (     !source
-            || !rec->read(thr->driver_data, source, rec->bgrx, bottom_up))
+            || !rec->read(thr->driver_data, source, rec->bgrx, &bottom_up))
          return;
       record_fit_scale(&rec->fit, out);
    }
-   else if (!rec->read(thr->driver_data, out, rec->bgrx, bottom_up))
+   else if (!rec->read(thr->driver_data, out, rec->bgrx, &bottom_up))
       return;
+   vid->data    = out;
+   vid->pitch   = (int)VIDEO_SCALE_W(rec->dims) * (rec->bgrx ? 4 : 3);
+   vid->rgba    = false;
+   if (bottom_up)
+   {
+      vid->data  = out + (size_t)(VIDEO_SCALE_H(rec->dims) - 1) * vid->pitch;
+      vid->pitch = -vid->pitch;
+   }
 publish:
+   vid->dims    = rec->dims;
+   vid->is_dupe = false;
    rec->back = (unsigned)retro_atomic_exchange_int(&rec->ready,
          (int)(rec->back | VIDEO_THREAD_REC_FRESH)) & 7u;
    /* The exchange returned an unconsumed frame or a slot the main
@@ -3083,7 +3091,7 @@ bool video_thread_record_lend(void *data, struct record_video_lease *lease)
 }
 
 int video_thread_record_take(void *data, unsigned dims, bool bgrx,
-      bool lend, const uint8_t **frame, bool *bottom_up)
+      bool lend, struct record_video_data *vid)
 {
 #ifdef VIDEO_THREAD_HAS_REC
    thread_video_t     *thr = (thread_video_t*)data;
@@ -3141,16 +3149,14 @@ int video_thread_record_take(void *data, unsigned dims, bool bgrx,
    rec->front = (unsigned)retro_atomic_exchange_int(&rec->ready,
          (int)rec->front) & 7u;
    rec->taken = true;
-   *frame     = rec->pixels[rec->front];
-   *bottom_up = rec->bottom_up[rec->front];
+   *vid       = rec->vid[rec->front];
    return 1;
 #else
    (void)data;
    (void)dims;
    (void)bgrx;
    (void)lend;
-   (void)frame;
-   (void)bottom_up;
+   (void)vid;
    return -2;
 #endif
 }

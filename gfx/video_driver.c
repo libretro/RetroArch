@@ -4332,6 +4332,7 @@ static void recording_dump_frame(
    ffemu_data.dims     = dims;
    ffemu_data.pitch    = (int)pitch;
    ffemu_data.is_dupe  = false;
+   ffemu_data.rgba    = false;
 
    if (video_st->record_gpu_size)
    {
@@ -4344,8 +4345,7 @@ static void recording_dump_frame(
       if (video_st->thread_wrapper_active)
          taken = video_thread_record_take(video_st->data,
                record_st->gpu_dims, record_st->gpu_bgrx,
-               record_st->driver->push_video_lend != NULL, &gpu_frame,
-               &bottom_up);
+               record_st->driver->push_video_lend != NULL, &ffemu_data);
       if (taken == -1)
          return;
       if (!taken)
@@ -4439,18 +4439,18 @@ static void recording_dump_frame(
          if (!ok)
             return;
 
+         ffemu_data.dims   = record_st->gpu_dims;
+         ffemu_data.pitch  = (int)(VIDEO_SCALE_W(ffemu_data.dims)
+               * (record_st->gpu_bgrx ? 4 : 3));
+         ffemu_data.data   = gpu_frame;
+         if (bottom_up)
+         {
+            ffemu_data.data  = gpu_frame
+               + (VIDEO_SCALE_H(ffemu_data.dims) - 1) * ffemu_data.pitch;
+            ffemu_data.pitch = -ffemu_data.pitch;
+         }
       }
 
-      ffemu_data.dims   = record_st->gpu_dims;
-      ffemu_data.pitch  = (int)(VIDEO_SCALE_W(ffemu_data.dims)
-            * (record_st->gpu_bgrx ? 4 : 3));
-      ffemu_data.data   = gpu_frame;
-      if (bottom_up)
-      {
-         ffemu_data.data  = gpu_frame
-            + (VIDEO_SCALE_H(ffemu_data.dims) - 1) * ffemu_data.pitch;
-         ffemu_data.pitch = -ffemu_data.pitch;
-      }
 #ifdef HAVE_THREADS
       if (taken == 1 && record_st->driver->push_video_lend)
       {

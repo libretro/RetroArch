@@ -2166,6 +2166,7 @@ static bool ffmpeg_push_video_readback(void *data, unsigned dims, void *video,
       vid.dims    = dims;
       vid.pitch   = (int)VIDEO_SCALE_W(dims) * (bottom_up ? -4 : 4);
       vid.is_dupe = false;
+      vid.rgba    = false;
       ffmpeg_push_video_impl(data, &vid, true, NULL, NULL);
    }
    return true;
@@ -2321,12 +2322,14 @@ static void ffmpeg_scale_input(ffmpeg_t *handle,
    /* Attempt to preserve more information if we scale down. */
    bool shrunk = dst_w < src_w || dst_h < src_h;
 
-   if (handle->video.use_sws)
+   /* The scaler is set up for one format of input */
+   if (handle->video.use_sws || vid->rgba)
    {
       int linesize      = vid->pitch;
 
       handle->video.sws = sws_getCachedContext(handle->video.sws,
-            src_w, src_h, handle->video.in_pix_fmt,
+            src_w, src_h,
+            vid->rgba ? AV_PIX_FMT_RGBA : handle->video.in_pix_fmt,
             dst_w, dst_h,
             handle->video.pix_fmt,
             shrunk ? SWS_BILINEAR : SWS_POINT, NULL, NULL, NULL);
@@ -2421,7 +2424,7 @@ static void ffmpeg_prepare_video_frame(ffmpeg_t *handle,
       unsigned dims = (rot & 1) ? VIDEO_SCALE_PACK(h, w) : vid->dims;
       AVFrame *frame = handle->video.conv_frame;
       /* No conversion, padding or scaling remains after rotation. */
-      if (!handle->video.use_sws && dims == handle->params.out_dims
+      if (!handle->video.use_sws && !vid->rgba && dims == handle->params.out_dims
             && handle->video.in_pix_fmt == handle->video.pix_fmt
             && frame->linesize[0] == (int)(VIDEO_SCALE_W(dims) * bpp))
       {

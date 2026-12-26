@@ -16930,6 +16930,116 @@ static const record_driver_t lendrec_driver = {
    NULL, NULL, lendrec_push_video_lend
 };
 
+/* The picture itself, as a recorder that is lent it has it and as one
+ * that is not: the same one, whichever way its rows and bytes lie */
+static uint8_t *lendpic_rows;
+static unsigned lendpic_dims, lendpic_taken, lendpic_lent;
+
+static bool lendpic_push_video(void *data, const struct record_video_data *v)
+{
+   unsigned x, y;
+   uint8_t *out = lendpic_rows;
+   (void)data;
+   if (v->is_dupe || !v->data || v->dims != lendpic_dims)
+      return true;
+   for (y = 0; y < VIDEO_SCALE_H(v->dims); y++)
+   {
+      const uint8_t *in = (const uint8_t*)v->data + (ptrdiff_t)y * v->pitch;
+      for (x = 0; x < VIDEO_SCALE_W(v->dims); x++, in += 4)
+      {
+         *out++ = in[v->rgba ? 2 : 0];
+         *out++ = in[1];
+         *out++ = in[v->rgba ? 0 : 2];
+      }
+   }
+   lendpic_taken++;
+   return true;
+}
+
+static bool lendpic_push_video_lend(void *data,
+      const struct record_video_data *v,
+      const struct record_video_lease *lease)
+{
+   lendpic_push_video(data, v);
+   lendpic_lent++;
+   lease->done(lease->owner, lease->slot);
+   return true;
+}
+
+static const record_driver_t lendpic_copied = {
+   NULL, NULL, lendpic_push_video, reclane_push_audio, NULL, "copied",
+   NULL, NULL, NULL
+};
+
+static const record_driver_t lendpic_lending = {
+   NULL, NULL, lendpic_push_video, reclane_push_audio, NULL, "lent",
+   NULL, NULL, lendpic_push_video_lend
+};
+
+static void record_lend_picture(void)
+{
+   struct video_viewport vp;
+   recording_state_t saved;
+   size_t saved_size, bytes, i, wrong = 0, lit = 0;
+   int turn;
+   uint8_t *rows                  = NULL;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   recording_state_t *rec_st      = recording_state_get_ptr();
+   dylib_t lib                    = runloop_state_get_ptr()->lib_handle;
+   void (*freeze)(unsigned)       = lib
+      ? (void (*)(unsigned))dylib_proc(lib, "harness_core_freeze") : NULL;
+   if (!freeze)
+      return;
+   freeze(1234);
+   run_frames(6);
+   video_thread_wait_idle();
+   memset(&vp, 0, sizeof(vp));
+   video_driver_get_viewport_info(&vp);
+   bytes        = VIDEO_SCALE_AREA(vp.dims) * 3;
+   lendpic_dims = vp.dims;
+   lendpic_lent = 0;
+   if (!(rows = (uint8_t*)calloc(2, bytes)))
+      return;
+   saved        = *rec_st;
+   saved_size   = video_st->record_gpu_size;
+   for (turn = 0; turn < 2; turn++)
+   {
+      lendpic_rows              = rows + turn * bytes;
+      lendpic_taken             = 0;
+      rec_st->driver            = turn ? &lendpic_lending : &lendpic_copied;
+      rec_st->gpu_dims          = vp.dims;
+      rec_st->gpu_bgrx          = true;
+      rec_st->enable            = true;
+      video_st->record_gpu_size = VIDEO_SCALE_AREA(vp.dims) * 4;
+      rec_st->data              = (void*)rec_st->driver;
+      for (i = 0; i < 64 && lendpic_taken < 4; i++)
+      {
+         run_frames(1);
+         video_thread_wait_idle();
+      }
+      CHECK(lendpic_taken >= 4, "record lend lane: picture %d: %u frames",
+            turn, lendpic_taken);
+      *rec_st                   = saved;
+      video_st->record_gpu_size = saved_size;
+      video_thread_record_stop(video_st->data);
+      run_frames(3);
+      video_thread_wait_idle();
+   }
+   /* The upper half: a message of an earlier lane's may be fading below */
+   for (i = 0; i < bytes / 2; i++)
+   {
+      if (rows[i] != rows[i + bytes])
+         wrong++;
+      if (rows[i])
+         lit++;
+   }
+   CHECK(lendpic_lent && lit && !wrong,
+         "record lend lane: %u frames lent, %u of %u bytes not as copied",
+         lendpic_lent, (unsigned)wrong, (unsigned)(bytes / 2));
+   free(rows);
+   freeze(0);
+}
+
 static void lendrec_give_back(const char *when)
 {
    unsigned i;
@@ -16966,6 +17076,7 @@ static void lane_record_lend(void)
       fprintf(stderr, "[skip] record lend lane: no recording reader\n");
       return;
    }
+   record_lend_picture();
    /* Each frame another picture */
    if (stamp)
       stamp(1);
@@ -16994,7 +17105,7 @@ static void lane_record_lend(void)
 #ifdef HAVE_GFX_INSTRUMENT
    if (getenv("HARNESS_REQUIRE_RECORD_HOST"))
       CHECK(gfx_instrument_get(GFX_INSTR_RECORD_HOST_LEND) >= 3,
-            "record lend lane: expected Vulkan host imports");
+            "record lend lane: the driver did not lend its own memory");
 #endif
    most = lendrec_count;
    CHECK(most == 3 && lendrec_copied,

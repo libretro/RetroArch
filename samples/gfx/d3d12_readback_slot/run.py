@@ -13,7 +13,8 @@ def function(name):
     return s[start:s.index("\n}\n", start) + 3]
 body = "\n".join(function(name + "(") for name in (
     "void d3d12_record_signal", "bool d3d12_record_there",
-    "bool d3d12_read_viewport", "bool d3d12_record_read"))
+    "bool d3d12_read_viewport", "int d3d12_record_latest",
+    "bool d3d12_record_read"))
 with tempfile.TemporaryDirectory(prefix="d3d12-readback-slot-") as directory:
     tmp = Path(directory)
     (tmp / "selection.h").write_text(body)
