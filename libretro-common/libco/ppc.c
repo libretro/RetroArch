@@ -12,6 +12,7 @@ floating-point and AltiVec save/restore */
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
+#include <retro_inline.h>
 
 #define LIBCO_MPROTECT (__unix__ && !LIBCO_PPC_ASM)
 
@@ -501,6 +502,18 @@ static const uint32_t libco_ppc_code [] = {
 		/* Function call goes through indirect descriptor */
 		#define CO_SWAP_ASM(x, y) \
 			((void (*)(cothread_t, cothread_t)) (uintptr_t) x)(x, y)
+	#elif defined(__APPLE__) && defined(__GNUC__)
+		/* The array lands in __const, past all of __text. A direct branch
+		 * reaches 16 MB there and a large program is larger, so the
+		 * compiler is not to know the address and to call through it. */
+		static INLINE void co_swap_array(cothread_t t, cothread_t old)
+		{
+			void (*swap)(cothread_t, cothread_t) =
+				(void (*)(cothread_t, cothread_t)) (uintptr_t) libco_ppc_code;
+			__asm__("" : "+r" (swap));
+			swap(t, old);
+		}
+		#define CO_SWAP_ASM(x, y) co_swap_array(x, y)
 	#else
 		/* Function call goes directly to code */
 		#define CO_SWAP_ASM(x, y) \
