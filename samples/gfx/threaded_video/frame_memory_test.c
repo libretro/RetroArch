@@ -353,6 +353,32 @@ static void pinned(void *data, const void *pixels, unsigned dims, size_t pitch)
    assert(*(const unsigned char*)pixels == 0x5a);
    assert(video_driver_cached_frame_try_retire(cache_other, sizeof(cache_other)));
 }
+static void unread(void *data, const void *pixels, unsigned dims, size_t pitch)
+{
+   assert(data && !pixels && !dims && !pitch);
+}
+/* The size outlives the pixels a driver takes back, and nothing outlives
+ * a retire of the whole cache: whoever wants the picture tells the two
+ * apart, and asks the driver for it in the first case only */
+static void taken_back(void)
+{
+   unsigned dims = 0;
+   size_t pitch  = 0;
+   bool pixels   = false;
+   frame_cache_store(cache_pixels, VIDEO_SCALE_PACK(16, 8), 32, false);
+   assert(video_driver_cached_frame_info(&dims, &pitch, &pixels) && pixels);
+   assert(video_driver_cached_frame_try_retire(cache_pixels, sizeof(cache_pixels)));
+   dims = 0;
+   assert(video_driver_cached_frame_info(&dims, &pitch, &pixels) && !pixels);
+   assert(dims == VIDEO_SCALE_PACK(16, 8) && pitch == 32);
+   video_driver_cached_frame_read(cache_pixels, unread);
+   frame_cache_store(RETRO_HW_FRAME_BUFFER_VALID, VIDEO_SCALE_PACK(16, 8), 32, false);
+   pixels = true;
+   assert(video_driver_cached_frame_info(NULL, NULL, &pixels) && !pixels);
+   video_driver_cached_frame_invalidate();
+   assert(!video_driver_cached_frame_info(&dims, &pitch, &pixels) && !pixels && !dims && !pitch);
+   puts("PASS: a frame the driver took back keeps its size, and says it has no pixels");
+}
 static void retirement(void)
 {
    memset(cache_pixels, 0x5a, sizeof(cache_pixels));
@@ -527,6 +553,7 @@ int main(void)
    }
    retirement();
    initial_slots();
+   taken_back();
    mappings();
    hardware_tokens();
 #ifdef _WIN32

@@ -1432,6 +1432,15 @@ static bool take_screenshot_or_frame(
       if (video_driver_is_hw_context()
             || video_driver_cached_frame_is_hw_render())
          prefer_vp_read           = true;
+      /* or if the driver took back the memory it lent the core: the
+       * picture is with the GPU alone */
+      else
+      {
+         bool has_cpu_pixels      = false;
+         if (     video_driver_cached_frame_info(NULL, NULL, &has_cpu_pixels)
+               && !has_cpu_pixels)
+            prefer_vp_read        = true;
+      }
       /* Avoid GPU screenshots with savestates */
       /* nor with a frame: a software core's own frame needs no read
        * back from the GPU, nor the present a read back asks for */

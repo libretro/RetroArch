@@ -3002,7 +3002,8 @@ static void gl3_destroy_resources(gl3_t *gl)
       gl->scrgb.ui_tex = 0;
    }
 #ifdef HAVE_SHADERPIPELINE
-   glDeleteBuffers(1, &gl->pipelines.ribbon_ubo);
+   if (gl->pipelines.ribbon_ubo)
+      glDeleteBuffers(1, &gl->pipelines.ribbon_ubo);
    gl->pipelines.ribbon_ubo = 0;
    {
       unsigned e;
@@ -3215,6 +3216,12 @@ static const gfx_ctx_driver_t *gl3_get_context(gl3_t *gl)
          (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT) ? true : false,
          &ctx_data);
 
+   if (!gfx_ctx)
+   {
+      gl->flags &= ~GL3_FLAG_USE_SHARED_CONTEXT;
+      return NULL;
+   }
+
    if (ctx_data)
       gl->ctx_data = ctx_data;
 
@@ -3222,8 +3229,7 @@ static const gfx_ctx_driver_t *gl3_get_context(gl3_t *gl)
     * no shared context asked of it: a hardware core is handed this
     * one - by the ring between the threads under the wrapper, as the
     * driver's own unthreaded. */
-   if (     gfx_ctx
-         && (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
+   if (     (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
          && gfx_ctx->get_flags
          && BIT32_GET(gfx_ctx->get_flags(ctx_data), GFX_CTX_FLAGS_NO_SHARED_CONTEXT))
    {
@@ -4523,7 +4529,12 @@ static void *gl3_init(const video_info_t *video)
    if (     !gl->ctx_driver->set_video_mode
          || !gl->ctx_driver->set_video_mode(gl->ctx_data, win_dims,
             (video->fullscreen || force_fullscreen)))
+   {
+      /* A context driver that failed has let its contexts go, and the
+       * clean-up must not ask it for the core's */
+      gl->flags &= ~GL3_FLAG_USE_SHARED_CONTEXT;
       goto error;
+   }
 
    /* A context driver that makes its contexts with the window says
     * only now that it could not share */

@@ -1138,14 +1138,14 @@ bool run_translation_service_notify(settings_t *settings, bool paused,
             || video_st->pix_fmt == RETRO_PIXEL_FORMAT_SCRGB_RGBA16F)
       {
          size_t area;
-         /* HW render core, or no cached frame yet.  Fall back to
+         /* HW render core, or a frame whose memory the driver lent the
+          * core and has taken back.  Fall back to
           * read_viewport for OCR -- not ideal (the viewport may
           * have shaders applied that degrade OCR quality), but
           * better than nothing.
           *
-          * RETRO_HW_FRAME_BUFFER_VALID is treated identically to
-          * "no cached frame yet" here: in both cases there are no
-          * CPU-side pixels to read directly. */
+          * In both cases there are no CPU-side pixels to read
+          * directly. */
          vp.pos                         = VIDEO_POS_PACK(0, 0);
          vp.dims                        = 0;
          vp.full_dims                   = 0;

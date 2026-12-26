@@ -10864,13 +10864,15 @@ bool video_driver_cached_frame_info(
    unsigned    d;
    size_t      p;
 
+   /* A driver that took back the memory it lent the core leaves the
+    * size with no pixels: still a frame, which it alone has */
    if (     frame_cache_snapshot(&data, &d, &p, NULL)
-         && data)
+         && (data || (VIDEO_SCALE_W(d) && VIDEO_SCALE_H(d))))
    {
       if (dims)           *dims           = d;
       if (pitch)          *pitch          = p;
       if (has_cpu_pixels) *has_cpu_pixels =
-         (data != RETRO_HW_FRAME_BUFFER_VALID);
+         (data && data != RETRO_HW_FRAME_BUFFER_VALID);
       return true;
    }
 

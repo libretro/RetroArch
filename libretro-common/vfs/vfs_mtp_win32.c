@@ -69,8 +69,8 @@ static IShellFolder *mtp_computer(LPITEMIDLIST *computer)
    HMODULE shell = LoadLibraryA("shell32.dll");
    if (shell)
    {
-      get_desktop_t desktop_fn = (get_desktop_t)(void*)GetProcAddress(shell, "SHGetDesktopFolder");
-      get_location_t location_fn = (get_location_t)(void*)GetProcAddress(shell, "SHGetSpecialFolderLocation");
+      get_desktop_t desktop_fn = (get_desktop_t)GetProcAddress(shell, "SHGetDesktopFolder");
+      get_location_t location_fn = (get_location_t)GetProcAddress(shell, "SHGetSpecialFolderLocation");
       if (desktop_fn && location_fn && SUCCEEDED(desktop_fn(&desktop)))
       {
          if (SUCCEEDED(location_fn(NULL, CSIDL_DRIVES, &pidl)))
@@ -443,7 +443,9 @@ static DWORD WINAPI mtp_worker(void *arg)
 
 static int64_t mtp_wait(struct vfs_mtp_file *file)
 {
-   HANDLE handles[2] = {file->ready, file->thread};
+   HANDLE handles[2];
+   handles[0] = file->ready;
+   handles[1] = file->thread;
    if (WaitForMultipleObjects(2, handles, FALSE, INFINITE) != WAIT_OBJECT_0 || file->result < 0)
    {
       file->error = true;

@@ -2813,9 +2813,10 @@ void video_driver_cached_frame(void);
  * out-parameters are populated; false if no frame is cached yet
  * (post-init / post-content-unload / after a driver reinit
  * invalidation).  has_cpu_pixels is set to false for HW-render
- * frames (no CPU-side pixel buffer; use cached_frame_replay
- * if you need them on the display) and true for SW-rendered
- * frames where cached_frame_read would yield pixels.
+ * frames, and for a software frame whose memory the driver lent the
+ * core and has taken back (no CPU-side pixel buffer; read_viewport
+ * has the picture, cached_frame_replay shows it again), and true
+ * where cached_frame_read would yield pixels.
  *
  * Safe to call from any thread.
  */

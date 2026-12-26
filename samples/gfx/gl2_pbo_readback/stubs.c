@@ -66,10 +66,13 @@ void rglgen_resolve_symbols(rglgen_proc_address_t proc) { (void)proc; }
 
 void video_context_driver_free(void) { }
 bool video_context_driver_get_flags(gfx_ctx_flags_t *flags) { (void)flags; return false; }
+/* The context driver a test's driver finds, and its data */
+const gfx_ctx_driver_t *stub_ctx_driver;
+void *stub_ctx_data;
 const gfx_ctx_driver_t *video_context_driver_init_first(void *data,
       const char *ident, enum gfx_ctx_api api, unsigned major, unsigned minor,
       bool hw_render_ctx, void **ctx_data)
-{ (void)data; (void)ident; (void)api; (void)major; (void)minor; (void)hw_render_ctx; (void)ctx_data; return NULL; }
+{ (void)data; (void)ident; (void)api; (void)major; (void)minor; (void)hw_render_ctx; *ctx_data = stub_ctx_data; return stub_ctx_driver; }
 bool video_context_driver_set(const gfx_ctx_driver_t *data) { (void)data; return false; }
 bool video_context_driver_set_flags(gfx_ctx_flags_t *flags) { (void)flags; return false; }
 bool video_coord_array_append(video_coord_array_t *ca,

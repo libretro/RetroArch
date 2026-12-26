@@ -389,6 +389,67 @@ static void run_pool_cases(void)
    gl11_texture_info=NULL;gl11_allocate_texture=NULL;gl11_upload_texture=NULL;gl11_delete_texture=NULL;gl11_copy_texture=NULL;
 }
 
+/* A context driver that cannot set its video mode, and lets its data go
+ * then, as the X11, DRM, Wayland and EGL ones do */
+extern const gfx_ctx_driver_t *stub_ctx_driver;
+extern void *stub_ctx_data;
+static unsigned failed_modes, late_binds;
+static bool context_gone;
+
+static bool failing_mode(void *data, unsigned dims, bool fullscreen)
+{
+   (void)dims; (void)fullscreen;
+   free(data);
+   context_gone = true;
+   failed_modes++;
+   return false;
+}
+
+static void failing_bind(void *data, bool enable)
+{
+   (void)data; (void)enable;
+   if (context_gone)
+      late_binds++;
+}
+
+static gfx_ctx_proc_t failing_proc(const char *name)
+{
+   (void)name;
+   return NULL;
+}
+
+static void run_failed_mode_cases(void)
+{
+   video_info_t video;
+   gfx_ctx_driver_t context;
+   struct retro_hw_render_callback *hwr = video_driver_get_hw_context();
+   enum retro_hw_context_type type      = hwr->context_type;
+
+   memset(&video, 0, sizeof(video));
+   memset(&context, 0, sizeof(context));
+   context.ident            = "failing";
+   context.has_windowed     = true;
+   context.set_video_mode   = failing_mode;
+   context.bind_hw_render   = failing_bind;
+   context.get_proc_address = failing_proc;
+   stub_ctx_driver          = &context;
+
+   stub_ctx_data            = malloc(16);
+   CHECK(!gl3_init(&video) && failed_modes == 1,
+         "no video mode, no driver");
+   context_gone             = false;
+   hwr->context_type        = RETRO_HW_CONTEXT_OPENGL_CORE;
+   stub_ctx_data            = malloc(16);
+   CHECK(!gl3_init(&video) && failed_modes == 2,
+         "nor one for a hardware core");
+   CHECK(!late_binds, "a context that let its data go is asked for nothing");
+
+   stub_ctx_driver          = NULL;
+   stub_ctx_data            = NULL;
+   CHECK(!gl3_init(&video), "no context, no driver");
+   hwr->context_type        = type;
+}
+
 int main(void)
 {
    int result = viewer_cases() || viewer_borrow_cases();
@@ -397,5 +458,6 @@ int main(void)
    run_readback_cases();
    run_fence_cases();
    run_resize_cases();
+   run_failed_mode_cases();
    return result || fails;
 }
