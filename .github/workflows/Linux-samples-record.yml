@@ -150,6 +150,14 @@ jobs:
              ./ffmpeg_pipeline_test
           echo "[pass] ffmpeg_pipeline_test (plain ring, ASan)"
 
+      - name: WAV recordings read back
+        working-directory: samples/record/wav_record
+        run: |
+          set -eu
+          . "$GITHUB_WORKSPACE/.github/workflows/scripts/wine-server.sh"
+          make clean && make check SANITIZER=address,undefined
+          make clean && LC_ALL=C.UTF-8 make check CC=x86_64-w64-mingw32-gcc EXE=.exe RUNNER=wine LIBS=-lshlwapi
+
       - name: Native overlapped file output
         working-directory: samples/record/file_win32
         run: |

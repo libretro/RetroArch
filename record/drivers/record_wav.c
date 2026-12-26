@@ -14,180 +14,210 @@
  */
 
 #include <stdint.h>
-#include <stddef.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <errno.h>
 
 #include <retro_endianness.h>
+#include <streams/file_stream.h>
+
 #include "record_wav.h"
 #include "../../verbosity.h"
 
-/**************************************/
+/* Through "data"'s size, with the format chunk's extension */
+#define RECORD_WAV_HEADER   68
+#define RECORD_WAV_RIFF_AT  4
+/* What both sizes, of 32 bits, can count, in whole frames of up to eight
+ * channels */
+#define RECORD_WAV_MAX_DATA (0xfffffff0u - RECORD_WAV_HEADER)
 
-/** WAV substructure. */
 typedef struct
 {
-   uint16_t tag;        /**< Format tag. */
-   uint16_t channels;   /**< Number of channels. */
-   uint32_t sps;        /**< Samples per second. */
-   uint32_t bps;        /**< Bits per sample. */
-   uint16_t block;      /**< Bits per block (one sample for all channels). */
-   uint16_t sample;     /**< Bits per sample (single channel). */
-} waveformatex_t;
-
-/** WAV header. */
-typedef struct
-{
-   char riff[5];        /**< "RIFF" header tag. */
-   uint32_t riff_size;  /**< RIFF file size.  */
-   char fourcc[5];      /**< "WAVE" tag. */
-   char fmt_tag[5];     /**< "fmt " chunk tag. */
-   uint32_t fmt_size;   /**< Size of the following "fmt " chunk. */
-   waveformatex_t fmt;  /**< Content of "fmt " chunk. */
-   char data_tag[5];    /**< "data" chunk tag. */
-   uint32_t data_size;  /**< Size of the following "data" chunk. */
-} wav_hdr_t;
-
-/** Our private context related to a single recording. */
-typedef struct
-{
-   FILE *f;
-   unsigned frame;      /**< Bytes per sample * number of channels. */
-   uint32_t length;     /**< Bytes of audio data recorded so far. */
+   RFILE *file;
+   size_t frame_bytes;
+   uint32_t data_bytes;    /* written so far */
+   unsigned data_size_at;  /* where the header has them */
+   bool full;              /* closed at the size limit, complete */
 } record_wav_t;
 
-#define WAV_MAX_LENGTH (0xFFFFFFFF - sizeof(wav_hdr_t))
-
-/**************************************/
-
-static bool wav_write_hdr(record_wav_t *handle, unsigned channels, unsigned samplerate)
+static uint8_t *record_wav_put(uint8_t *out, uint32_t value, unsigned bytes)
 {
-   wav_hdr_t header = { "RIFF", 0, "WAVE", "fmt ", 0, {0}, "data", 0 };
-   uint32_t length;
-
-   if (!handle || !handle->f)
-      return false;
-
-   handle->frame       = 2 * channels;
-   /* set initial size to 4 hours; to be fixed inside record_wav_finalize */
-   length              = 4 * 60 * 60 * samplerate * handle->frame;
-   header.riff_size    = swap_if_big32(sizeof(wav_hdr_t) - offsetof(wav_hdr_t, fourcc) + length);
-   header.fmt_size     = swap_if_big32(sizeof(header.fmt));
-   header.fmt.tag      = swap_if_big16(1);
-   header.fmt.channels = swap_if_big16(channels);
-   header.fmt.sps      = swap_if_big16(samplerate);
-   header.fmt.bps      = swap_if_big16(samplerate * handle->frame);
-   header.fmt.block    = swap_if_big16(handle->frame);
-   header.fmt.sample   = swap_if_big16(16);
-   header.data_size    = swap_if_big32(length);
-
-   return fwrite(&header, sizeof(header), 1, handle->f) == 1;
+   for (; bytes; bytes--, value >>= 8)
+      *out++ = (uint8_t)value;
+   return out;
 }
 
-static bool write_le32_at(FILE *f, long offset, uint32_t value)
+static uint8_t *record_wav_tag(uint8_t *out, const char *tag)
 {
-   if (fseek(f, offset, SEEK_SET))
-      return false;
-   value = swap_if_big32(value);
-   if (fwrite(&value, sizeof(value), 1, f) != 1)
-      return false;
-
-   return true;
+   memcpy(out, tag, 4);
+   return out + 4;
 }
 
-static bool wav_fix_hdr_and_close(record_wav_t *handle)
+static bool record_wav_write(record_wav_t *wav, const void *data,
+      size_t bytes)
 {
-   if (!handle || !handle->f)
-      return false;
-
-   if (!write_le32_at(handle->f, offsetof(wav_hdr_t, riff_size),
-         sizeof(wav_hdr_t) - offsetof(wav_hdr_t, fourcc) + handle->length))
-      return false;
-   if (!write_le32_at(handle->f, offsetof(wav_hdr_t, data_size),
-         handle->length))
-      return false;
-   fclose(handle->f);
-   handle->f = NULL;
-   return true;
+   return filestream_write(wav->file, data, (int64_t)bytes)
+      == (int64_t)bytes;
 }
 
-/**************************************/
+static bool record_wav_write_header(record_wav_t *wav, unsigned channels,
+      uint32_t rate)
+{
+   static const uint8_t pcm_guid[14] = {
+      0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00,
+      0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71
+   };
+   uint8_t header[RECORD_WAV_HEADER];
+   uint8_t *out     = header;
+   bool extended    = channels > 2;
+   unsigned block   = channels * 2;
+   unsigned size    = extended ? 68 : 44;
+   /* Of a recording that is never finished; put right when it is. Four
+    * hours, or what fits. */
+   uint32_t length  = RECORD_WAV_MAX_DATA;
+   if (rate < length / (4 * 60 * 60) / block)
+      length        = 4 * 60 * 60 * rate * block;
+
+   out = record_wav_tag(out, "RIFF");
+   out = record_wav_put(out, size - 8 + length, 4);
+   out = record_wav_tag(out, "WAVE");
+   out = record_wav_tag(out, "fmt ");
+   out = record_wav_put(out, extended ? 40 : 16, 4);
+   out = record_wav_put(out, extended ? 0xfffe : 1, 2);
+   out = record_wav_put(out, channels, 2);
+   out = record_wav_put(out, rate, 4);
+   out = record_wav_put(out, rate * block, 4);
+   out = record_wav_put(out, block, 2);
+   out = record_wav_put(out, 16, 2);
+   if (extended)
+   {
+      out = record_wav_put(out, 22, 2);
+      out = record_wav_put(out, 16, 2);
+      /* The speakers of quad, 5.1 and 7.1, in the order they arrive */
+      out = record_wav_put(out, channels == 4 ? 0x33
+            : channels == 6 ? 0x3f : channels == 8 ? 0x63f : 0, 4);
+      out = record_wav_put(out, 1, 2);
+      memcpy(out, pcm_guid, sizeof(pcm_guid));
+      out += sizeof(pcm_guid);
+   }
+   out = record_wav_tag(out, "data");
+   record_wav_put(out, length, 4);
+
+   wav->frame_bytes  = block;
+   wav->data_size_at = size - 4;
+   return record_wav_write(wav, header, size);
+}
+
+static bool record_wav_put_at(record_wav_t *wav, unsigned offset,
+      uint32_t value)
+{
+   uint8_t bytes[4];
+   record_wav_put(bytes, value, 4);
+   return filestream_seek(wav->file, offset,
+            RETRO_VFS_SEEK_POSITION_START) == 0
+      && record_wav_write(wav, bytes, 4);
+}
+
+static bool record_wav_close(record_wav_t *wav)
+{
+   bool ok   = record_wav_put_at(wav, RECORD_WAV_RIFF_AT,
+            wav->data_size_at + 4 - 8 + wav->data_bytes)
+      && record_wav_put_at(wav, wav->data_size_at, wav->data_bytes);
+   /* The last of it may be written only now */
+   if (filestream_close(wav->file) != 0)
+      ok     = false;
+   wav->file = NULL;
+   if (!ok)
+      RARCH_ERR("[WAV] Cannot finish the file.\n");
+   return ok;
+}
 
 static void *record_wav_new(const struct record_params *params)
 {
-   record_wav_t *handle = (record_wav_t*)calloc(1, sizeof(*handle));
-   if (handle)
+   record_wav_t *wav;
+   if (!params->channels || params->channels > 8
+         || !(wav = (record_wav_t*)calloc(1, sizeof(*wav))))
+      return NULL;
+   if (!(wav->file = filestream_open(params->filename,
+               RETRO_VFS_FILE_ACCESS_WRITE,
+               RETRO_VFS_FILE_ACCESS_HINT_NONE)))
+      RARCH_ERR("[WAV] Cannot create \"%s\".\n", params->filename);
+   else if (!record_wav_write_header(wav, params->channels,
+            (uint32_t)(params->samplerate + 0.5)))
    {
-      do
-      {
-         handle->f = fopen(params->filename, "wb");
-         if (!handle->f)
-         {
-            RARCH_ERR("[WAV] Cannot create \"%s\": %s.\n",
-                  params->filename, strerror(errno));
-            break;
-         }
-
-         if (!wav_write_hdr(handle, params->channels, params->samplerate))
-         {
-            RARCH_ERR("[WAV] Cannot write header to \"%s\": %s.\n",
-                  params->filename, strerror(errno));
-            break;
-         }
-
-         return handle;
-      } while (0);
-      free(handle);
+      RARCH_ERR("[WAV] Cannot write to \"%s\".\n", params->filename);
+      filestream_close(wav->file);
    }
+   else
+      return wav;
+   free(wav);
    return NULL;
+}
+
+static bool record_wav_samples(record_wav_t *wav, const int16_t *samples,
+      size_t count)
+{
+#if RETRO_IS_BIG_ENDIAN
+   uint16_t swapped[1024];
+   while (count)
+   {
+      size_t i;
+      size_t n = count > 1024 ? 1024 : count;
+      for (i = 0; i < n; i++)
+         swapped[i] = swap_if_big16((uint16_t)samples[i]);
+      if (!record_wav_write(wav, swapped, n * sizeof(*swapped)))
+         return false;
+      samples += n;
+      count   -= n;
+   }
+   return true;
+#else
+   return record_wav_write(wav, samples, count * sizeof(*samples));
+#endif
 }
 
 static bool record_wav_push_audio(void *data,
       const struct record_audio_data *audio_data)
 {
-   size_t frames, max, bytes;
-   record_wav_t *handle = (record_wav_t*)data;
+   size_t frames, room;
+   record_wav_t *wav = (record_wav_t*)data;
 
-   if (!handle || !audio_data || !handle->f)
+   if (!wav || !audio_data || !wav->file)
       return false;
+   if (!(frames = audio_data->frames))
+      return true;
 
-   frames = audio_data->frames;
-   max    = (WAV_MAX_LENGTH - handle->length) / handle->frame;
-   if (frames > max)
-      frames = max;
-   bytes = frames * handle->frame;
-   if (fwrite(audio_data->data, bytes, 1, handle->f) != 1)
+   room = (RECORD_WAV_MAX_DATA - wav->data_bytes) / wav->frame_bytes;
+   if (frames > room)
+      frames = room;
+   if (frames && !record_wav_samples(wav,
+            (const int16_t*)audio_data->data,
+            frames * wav->frame_bytes / sizeof(int16_t)))
       return false;
-   handle->length += bytes;
-   if (frames == max)
+   wav->data_bytes += (uint32_t)(frames * wav->frame_bytes);
+   if (frames == room)
    {
-      /* cannot append more data */
       RARCH_LOG("[WAV] Size limit reached.\n");
-      if (!wav_fix_hdr_and_close(handle))
-         return false;
+      return (wav->full = record_wav_close(wav));
    }
    return true;
 }
 
 static bool record_wav_finalize(void *data)
 {
-   record_wav_t *handle = (record_wav_t*)data;
-   if (!handle)
+   record_wav_t *wav = (record_wav_t*)data;
+   if (!wav)
       return false;
-   return wav_fix_hdr_and_close(handle);
+   return wav->file ? record_wav_close(wav) : wav->full;
 }
 
 static void record_wav_free(void *data)
 {
-   record_wav_t *handle = (record_wav_t*)data;
-   if (!handle)
+   record_wav_t *wav = (record_wav_t*)data;
+   if (!wav)
       return;
-
-   if (handle->f)
-      fclose(handle->f);
-   free(handle);
+   if (wav->file)
+      filestream_close(wav->file);
+   free(wav);
 }
 
 const record_driver_t record_wav = {

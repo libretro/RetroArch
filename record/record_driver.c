@@ -482,6 +482,7 @@ bool recording_init(void)
    bool vk_native = string_is_equal(capture_driver, "vulkan");
    bool pyrowave_native = string_is_equal(capture_driver, "pyrowave");
    bool gpu_native = nvenc_native || metal_native || mc_native || vk_native || pyrowave_native;
+   bool audio_only = string_is_equal(capture_driver, "wav");
    bool menu_source = false;
 #ifdef HAVE_PYROWAVE
    menu_source = pyrowave_native && settings->bools.pyrowave_full_output;
@@ -565,7 +566,9 @@ bool recording_init(void)
       return false;
    }
 
-   if (!video_gpu_record && (video_driver_is_hw_context()
+   if (audio_only)
+      video_gpu_record = false;
+   else if (!video_gpu_record && (video_driver_is_hw_context()
             || video_driver_cached_frame_is_hw_render()))
    {
       RARCH_WARN("[Recording] %s\n",
@@ -618,6 +621,9 @@ bool recording_init(void)
                ext = "mov";
             else
 #endif
+            if (audio_only)
+               ext = "wav";
+            else
             if (video_record_quality >= RECORD_CONFIG_TYPE_RECORDING_WEBM_FAST
                   && video_record_quality < RECORD_CONFIG_TYPE_RECORDING_GIF)
                ext = "webm";
