@@ -2827,7 +2827,7 @@ static bool d3d9_cg_renderchain_add_pass(void *data, const struct LinkInfo *info
       goto error;
 
    if (!SUCCEEDED(IDirect3DDevice9_CreateVertexBuffer(
-               _chain->dev, 4 * sizeof(struct Vertex),
+               _chain->dev, 4 * sizeof(struct D3D9CGVertex),
                D3DUSAGE_WRITEONLY, 0,
                D3DPOOL_DEFAULT,
                (LPDIRECT3DVERTEXBUFFER9*)&vertbuf, NULL)))
