@@ -67,6 +67,7 @@ static uint8_t stack_position;
 static uint8_t volume_position, volume_height = 100, volume_rounding;
 static unsigned volume_color = ICON_COLOR_BLUE;
 static bool capture_bar, volume_preview;
+static uint8_t volume_sample;
 static unsigned bar_draws, bar_overlap;
 static unsigned bar_pixels[96][384];
 
@@ -108,6 +109,8 @@ static void pump(int frames)
       video_info.disp_userdata    = &s_disp;
       video_info.widgets_userdata = dispwidget_get_ptr();
       video_info.widget_volume_preview = volume_preview;
+      video_info.widget_volume_placing = volume_sample != 0;
+      video_info.widget_volume_sample = volume_sample;
       video_info.widget_core_message_color = 0x1267ab;
       video_info.widget_notification_color = 0x7cb432;
       video_info.widget_notification_position = stack_position;
@@ -985,11 +988,22 @@ static void test_volume_labels(void)
    pump(2);
    CHECK(y_of("50%") >= 0 && !stub_timer_starts,
          "volume sample draws without starting a timer");
+   volume_sample = 5;
+   text_record_reset();
+   pump(1);
+   CHECK(y_of("250%") >= 0 && !stub_timer_starts, "preview boosted gain");
+   volume_sample = 6;
+   text_record_reset();
+   pump(1);
+   CHECK(text_record_count() == 1 && y_of("stub message") >= 0 && !stub_timer_starts,
+         "preview mute without changing live volume");
+   volume_sample = 0;
    volume_preview = false;
    text_record_reset();
    pump(1);
    CHECK(y_of("50%") < 0 && !stub_timer_starts, "leaving preview hides sample immediately");
    volume_preview = true;
+   volume_sample = 6;
    for (i = 0; i < 4096; i++)
       gfx_widget_volume_update_and_show(-3.5f, (i & 1) != 0);
    gfx_widget_volume_update_and_show(6.0f, true);
@@ -997,8 +1011,9 @@ static void test_volume_labels(void)
    text_record_reset();
    pump(1);
    CHECK(stub_timer_starts == 1, "one volume timer per batch");
-   CHECK(y_of("-6.0 dB") >= 0 && y_of("50%") >= 0, "real volume takes priority over preview");
+   CHECK(y_of("-6.0 dB") >= 0 && y_of("50%") >= 0, "real volume takes priority over muted preview");
    volume_preview = false;
+   volume_sample = 0;
    text_record_reset();
    pump(1);
    CHECK(stub_timer_starts == 1, "idle frame leaves timer alone");

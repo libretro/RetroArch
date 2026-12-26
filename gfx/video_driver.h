@@ -757,6 +757,7 @@ typedef struct video_frame_info
    uint8_t widget_volume_position;
    uint8_t widget_volume_height;
    uint8_t widget_volume_rounding;
+   uint8_t widget_volume_sample;
    uint32_t widget_load_title_color;
    uint32_t widget_load_system_color;
    uint32_t widget_notification_color;
