@@ -135,6 +135,10 @@ int retro_vfs_file_remove_impl(const char *path);
 
 int retro_vfs_file_rename_impl(const char *old_path, const char *new_path);
 
+/* Whether that rename can move the file at @new_path aside, and so leave
+ * it as "<name>.old" or, that taken, "<name>.old2" to "<name>.old99". */
+bool retro_vfs_rename_leaves_aside_impl(void);
+
 const char *retro_vfs_file_get_path_impl(libretro_vfs_implementation_file *stream);
 
 /* Borrowed pointer to the whole file, when this stream is backed by a
@@ -311,6 +315,10 @@ int retro_vfs_dirent_stat_impl(libretro_vfs_implementation_dir *rdir, int64_t *s
 libretro_vfs_implementation_dir *retro_vfs_opendir_impl(const char *dir, bool include_hidden);
 
 bool retro_vfs_readdir_impl(libretro_vfs_implementation_dir *dirstream);
+
+/* True once a retro_vfs_readdir_impl() on @dirstream has failed with
+ * an error rather than at the end of the directory; it stays set. */
+bool retro_vfs_dirent_error_impl(libretro_vfs_implementation_dir *dirstream);
 
 const char *retro_vfs_dirent_get_name_impl(libretro_vfs_implementation_dir *dirstream);
 

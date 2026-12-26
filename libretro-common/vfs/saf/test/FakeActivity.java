@@ -14,6 +14,7 @@ public final class FakeActivity
          provider.backing = new java.io.File(backing);
       provider.mkdir("primary:Tree");
       provider.file("primary:Tree/big.bin", 5000000000L);
+      provider.docs.get("primary:Tree/big.bin").mtime = 1700000000123L;
       provider.mkdir("primary:Tree/roms");
       for (int i = 0; i < 300; ++i)
          provider.file(String.format("primary:Tree/roms/game%03d.sfc", i), i);

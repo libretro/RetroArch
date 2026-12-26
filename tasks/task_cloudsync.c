@@ -28,6 +28,7 @@
 #include <time/rtime.h>
 #include <retro_atomic.h>
 #include <retro_inline.h>
+#include <vfs/vfs_implementation.h>
 
 #include "../configuration.h"
 #include "../file_path_special.h"
@@ -695,6 +696,23 @@ static void task_cloud_sync_read_local_manifest(task_cloud_sync_state_t *sync_st
    task_cloud_sync_phase_set(sync_state, CLOUD_SYNC_PHASE_BUILD_CURRENT_MANIFEST);
 }
 
+/* ".old", or ".old2" to ".old99" (retro_vfs_file_rename_impl) */
+static bool task_cloud_sync_is_old_aside(const char *filename)
+{
+   size_t len    = strlen(filename);
+   size_t digits = 0;
+
+   while (digits < len && ISDIGIT((unsigned char)filename[len - 1 - digits]))
+      digits++;
+   if (digits > 2)
+      return false;
+   len -= digits;
+   if (     (digits == 1 && filename[len] < '2')
+         || (digits == 2 && filename[len] < '1'))
+      return false;
+   return string_ends_with_size(filename, ".old", len, STRLEN_CONST(".old"));
+}
+
 /* takes the filename in manifest format, e.g. "config/retroarch.cfg" */
 static bool task_cloud_sync_should_ignore_file(const char *filename)
 {
@@ -722,6 +740,15 @@ static bool task_cloud_sync_should_ignore_file(const char *filename)
    /* a save, state or disk index still being written, or left by one
     * that never finished (filestream_atomic_temp_name) */
    if (string_ends_with(filename, ".tmp"))
+       return true;
+
+   /* the old file an atomic write moved aside, or left by one that
+    * never finished (filestream_finish_atomic) */
+   if (string_ends_with(filename, ".prev"))
+       return true;
+
+   if (     task_cloud_sync_is_old_aside(filename)
+         && retro_vfs_rename_leaves_aside_impl())
        return true;
 
    return false;
@@ -1004,9 +1031,11 @@ static bool task_cloud_sync_check_emptied(task_cloud_sync_state_t *sync_state)
       for (i = 0; i < local->size; i++)
       {
          const struct cloud_file *row = &local->list[i];
+         /* an ignored name is never in the listing */
          if (     string_is_empty(row->hash)
                || !task_cloud_sync_key_in_scope(sync_state, row->key)
-               || !string_starts_with(row->key, key))
+               || !string_starts_with(row->key, key)
+               || task_cloud_sync_should_ignore_file(row->key))
             continue;
          while (     s < server->size
                && cloud_manifest_compare(&server->list[s], row) < 0)

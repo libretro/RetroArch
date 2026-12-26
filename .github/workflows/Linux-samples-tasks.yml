@@ -337,6 +337,9 @@ jobs:
           # end, the sync must release everything (LeakSanitizer).
           make clean && make -j$(nproc) cloudsync_pacing_test
           timeout 120 ./cloudsync_pacing_test
+          # As where a rename leaves ".old" files, which the sync skips
+          make clean && make -j$(nproc) cloudsync_pacing_test OLD_ASIDES=1
+          timeout 120 ./cloudsync_pacing_test
           make clean SANITIZER=address,undefined && make -j$(nproc) cloudsync_pacing_test SANITIZER=address,undefined
           ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
             timeout 300 ./cloudsync_pacing_test

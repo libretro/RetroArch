@@ -771,6 +771,10 @@ static void emptied_lanes(void)
    static const struct entry two_left[] = {
       { "saves/a.srm", ONE }, { "saves/b.srm", ONE }, { "saves/c.srm", "" },
       { "saves/d.srm", "" }, { "saves/e.srm", "" }, { NULL, NULL } };
+   static const struct entry asides[] = {
+      { "saves/a.srm", ONE }, { "saves/a.srm.2.prev", ONE },
+      { "saves/a.srm.3.prev", ONE }, { "saves/a.srm.4.prev", ONE },
+      { "saves/a.srm.prev", ONE }, { NULL, NULL } };
    server = SERVER_OK;
 
    WANT(five, five, true);
@@ -808,6 +812,11 @@ static void emptied_lanes(void)
    WANT(five, five, true);
    diff("one left of five", five, five, 0);
    CHECK(!*sent && !*deleted);
+
+   /* Names synced before they were ignored have not gone */
+   WANT(asides, asides, false);
+   diff("ignored names", asides, asides, 0);
+   CHECK(!*sent && !*deleted && !fetches);
    put("a.srm", NULL);
 }
 

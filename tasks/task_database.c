@@ -6353,22 +6353,26 @@ static bool manual_scan_begin_dir_list(retro_task_t *task,
       if (r == 0)   /* window spent - resume next gather */
          return false;
 
+      /* Overwriting would drop the entries of the files not seen */
+      if (     manual_scan->task_config->overwrite_playlist
+            && dir_list_iter_incomplete(manual_scan->content_iter))
+      {
+         RARCH_ERR("[Scanner] Could not read all of \"%s\", its playlist is left as it is.\n",
+               manual_scan->task_config->content_dir);
+         r = -1;
+      }
+
       dir_list_iter_free(manual_scan->content_iter);
       manual_scan->content_iter = NULL;
 
       if (r < 0)
       {
-         /* Allocation failure mid-walk: the same terminal the old
-          * code took when dir_list_new() returned NULL. */
-#ifdef HAVE_LIBRETRODB
-         if (!is_db_scan)
-#endif
-         {
-            const char *_msg = msg_hash_to_str(MSG_MANUAL_CONTENT_SCAN_INVALID_CONTENT);
-            runloop_msg_queue_push(_msg, strlen(_msg), 1, 100, true, NULL,\
-                  MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
-            manual_scan->fail_msg = _msg;
-         }
+         /* Out of memory, or cut short: the end a folder that cannot
+          * be opened comes to */
+         const char *_msg = msg_hash_to_str(MSG_MANUAL_CONTENT_SCAN_INVALID_CONTENT);
+         runloop_msg_queue_push(_msg, strlen(_msg), 1, 100, true, NULL,
+               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+         manual_scan->fail_msg = _msg;
          return true;
       }
    }

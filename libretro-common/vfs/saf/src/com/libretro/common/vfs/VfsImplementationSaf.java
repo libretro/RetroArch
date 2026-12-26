@@ -31,6 +31,7 @@ import android.provider.DocumentsContract.Document;
 
 import java.io.Closeable;
 import java.io.FileNotFoundException;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
 
@@ -498,10 +499,22 @@ public final class VfsImplementationSaf
       return false;
    }
 
+   /** Longest name, in UTF-8 bytes, a provider keeps; it shortens a longer one. */
+   private static final int MAX_NAME_BYTES = 255;
+
+   /**
+    * Aside name n (1 to 99) of a file name, as fill_pathname_aside() in file_path.c builds it:
+    * "<name>.prev", then "<name>.2.prev" ... "<name>.99.prev".
+    */
+   private static String getAsideName(String name, int n) {
+      return n == 1 ? name.concat(".prev") : name + "." + n + ".prev";
+   }
+
    /**
     * Rename a Storage Access Framework file, replacing the destination if it exists, returning whether or not the operation succeeded.
     * Moving between directories needs API level 24 and a provider that supports moves.
-    * Storage Access Framework has no atomic replace, so an existing destination is first renamed to the destination path with ".old" appended,
+    * Storage Access Framework has no atomic replace, so an existing destination is first renamed aside, to the first free name of
+    * "<name>.prev", "<name>.2.prev" ... "<name>.99.prev", or to "<name>.old" if "<name>.prev" would be too long,
     * and is only deleted once the file has been renamed into its place; if that fails, the destination is restored.
     * Each provider call below is a Binder transaction, by far the largest cost here: replacing a file takes four and creating one takes two, plus one for a move or two for a move under a new name in place of the rename.
     * @param content the content resolver returned by getContentResolver()
@@ -549,31 +562,33 @@ public final class VfsImplementationSaf
          if (newMimeType.equals(Document.MIME_TYPE_DIR))
             return false;
 
-         // The source may itself be called "<destination>.old", and must not be mistaken for a leftover
-         final boolean sourceIsBackup = sameDirectory && oldName.length() - newName.length() == 4
-               && oldName.endsWith(".old") && oldName.startsWith(newName);
-         final String suffix = sourceIsBackup ? ".old2" : ".old";
-         asideName = newName.concat(suffix);
+         asideName = getAsideName(newName, 1);
+         // A name too long for any ".prev" aside takes the shorter ".old" one
+         final boolean oldAside = asideName.getBytes(StandardCharsets.UTF_8).length > MAX_NAME_BYTES;
+         if (oldAside)
+            asideName = newName.concat(".old");
 
          asideUri = renameDocumentExact(content, newUri, asideName, newName);
          if (asideUri == null)
          {
-            // Most likely a leftover from an earlier rename that could not clean up, which is rare enough to only look for now.
-            // Deleting a directory would delete everything in it, so anything but a file stays where it is.
-            final Uri leftoverUri = t.documentUri(newPath.concat(suffix));
-            final String leftoverMimeType = queryMimeType(content, leftoverUri);
-
-            if (leftoverMimeType == null || leftoverMimeType.equals(Document.MIME_TYPE_DIR))
+            // A file already at "<name>.old" is never deleted either, so the replace cannot be made
+            if (oldAside)
                return false;
 
-            try
+            // Most likely a leftover from an earlier rename that was cut short, which is rare enough to only look for now.
+            // A leftover may be the only copy of the file left, so it is never deleted or reused; the next free name is taken.
+            final String directory = newPath.substring(0, newSlash + 1);
+            int n = 1;
+
+            while (queryMimeType(content, t.documentUri(directory.concat(asideName))) != null)
             {
-               DocumentsContract.deleteDocument(content, leftoverUri);
+               if (++n > 99)
+                  return false;
+               asideName = getAsideName(newName, n);
             }
-            catch (FileNotFoundException | RuntimeException e)
-            {
+
+            if (n == 1)
                return false;
-            }
 
             asideUri = renameDocumentExact(content, newUri, asideName, newName);
             if (asideUri == null)
@@ -596,7 +611,7 @@ public final class VfsImplementationSaf
       {
          if (asideUri != null)
          {
-            // The file is in place; a failed cleanup only leaves a stale ".old" for the next rename to remove
+            // The file is in place; a failed cleanup only leaves a stale aside, which later renames never delete
             try
             {
                DocumentsContract.deleteDocument(content, asideUri);
@@ -658,6 +673,47 @@ public final class VfsImplementationSaf
       }
    }
 
+   private static final String[] QUERY_ARGS_LAST_MODIFIED = {
+      Document.COLUMN_LAST_MODIFIED,
+   };
+
+   /**
+    * The last modification time of a Storage Access Framework file or directory, in milliseconds since 1970,
+    * or Long.MIN_VALUE if it could not be queried or the provider does not know it.
+    * @param content the content resolver returned by getContentResolver()
+    * @param tree the URI returned by the ACTION_OPEN_DOCUMENT_TREE intent action
+    * @param path path of the file or directory, relative to the root directory of the tree
+    */
+   public static long mtimeSaf(ContentResolver content, String tree, String path)
+   {
+      if (Build.VERSION.SDK_INT < 21)
+         return Long.MIN_VALUE;
+      final Uri fileUri = getTree(tree).documentUri(normalizePath(path));
+      if (fileUri == null)
+         return Long.MIN_VALUE;
+      final Cursor cursor;
+      try
+      {
+         cursor = content.query(fileUri, QUERY_ARGS_LAST_MODIFIED, null, null, null);
+      }
+      catch (IllegalArgumentException e)
+      {
+         return Long.MIN_VALUE;
+      }
+      if (cursor == null)
+         return Long.MIN_VALUE;
+      try
+      {
+         if (!cursor.moveToNext() || cursor.isNull(0))
+            return Long.MIN_VALUE;
+         return cursor.getLong(0);
+      }
+      finally
+      {
+         cursor.close();
+      }
+   }
+
    /**
     * Create a Storage Access Framework directory, returning 0 if it succeeded, -1 if it failed or -2 if the directory already exists.
     * @param content the content resolver returned by getContentResolver()
@@ -697,6 +753,7 @@ public final class VfsImplementationSaf
 
       private int prefixLength;
       private Cursor cursor = null;
+      private boolean failed = false;
       private static final byte[] EMPTY_BATCH = new byte[0];
       private byte[] scratch = EMPTY_BATCH;
 
@@ -712,7 +769,11 @@ public final class VfsImplementationSaf
             return;
          final Tree t = getTree(tree);
          if (t.isDocument || t.documentId == null)
+         {
+            // a single document is not a folder to list
+            failed = true;
             return;
+         }
          path = normalizePath(path);
          final String documentId = path.length() == 1 ? t.documentId : t.documentId.concat(path);
          prefixLength = documentId.length();
@@ -722,6 +783,8 @@ public final class VfsImplementationSaf
          }
          catch (IllegalArgumentException e)
          {}
+         // a folder that can't be listed is not an empty one
+         failed = cursor == null;
       }
 
       @Override
@@ -738,20 +801,27 @@ public final class VfsImplementationSaf
        * Drain up to max children into one byte array, so the native side copies a whole batch in one JNI call:
        * per child, 1 for a directory or 0 for a file, its name in modified UTF-8 (the encoding GetStringUTFChars
        * produces, which never contains a zero byte) and a terminating 0. Fewer than max children means the
-       * directory is exhausted, and an empty array that there are none left.
+       * directory is exhausted, and an empty array that there are none left; null means its children could not
+       * be queried.
        */
       public byte[] readdirBatch(int max)
       {
          // Older native libraries expect an independent, exact-sized array.
          final int length = fillBatch(max);
+         if (length < 0)
+            return null;
          return length == 0 ? EMPTY_BATCH : Arrays.copyOf(scratch, length);
       }
 
-      // JNI reads this many bytes from scratch before the next fill.
+      // JNI reads this many bytes from scratch before the next fill; -1
+      // means the children could not be queried.
       private int fillBatch(int max)
       {
          int length = 0;
          int n = 0;
+
+         if (failed)
+            return -1;
 
          if (cursor == null)
             return 0;

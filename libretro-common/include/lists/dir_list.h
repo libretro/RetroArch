@@ -98,7 +98,7 @@ struct dir_listing *dir_paths_new(const char *dir, const char *ext,
  * Produces, incrementally, exactly the listing dir_paths_new() builds
  * in one blocking call: same entries, same filters, same order,
  * including the post-order append of directories when @include_dirs
- * is set and the silent skip of unreadable subdirectories.  It exists
+ * is set and the silent skip of subdirectories that do not open.  It exists
  * so a task handler can spread a large recursive walk across gathers
  * under a time budget instead of freezing the frame that starts it -
  * and it is the only walk: entries land in the caller's list as they
@@ -163,7 +163,9 @@ dir_list_iter_t *dir_list_iter_new_entries(const char *dir, const char *ext,
 /* Visit one directory's files and subdirectories in enumeration order.
  * Close the VFS directory before invoking any callback, so visitors may
  * recurse without holding parent directory handles. The full path is
- * borrowed until the callback returns. False stops the visit. */
+ * borrowed until the callback returns. False stops the visit. Returns
+ * false then, and after visiting what it could when the directory
+ * could not be read to its end. */
 typedef bool (*dir_list_child_cb)(void *ctx, const char *path, bool is_dir);
 bool dir_list_visit_children(const char *dir, bool include_hidden,
       dir_list_child_cb visit, void *ctx);
@@ -202,12 +204,18 @@ static INLINE bool dir_paths_name_stat(const struct dir_listing_entry *entry, in
  * @within_budget is consulted before each further entry.
  *
  * @return 1 when the walk has completed (the list now equals what
- * dir_paths_new() would have produced, pre-sort), 0 when yielding with
- * work remaining, -1 on allocation failure (the walk is abandoned;
- * free the iterator).
+ * dir_paths_new() would have produced, pre-sort; see
+ * dir_list_iter_incomplete()), 0 when yielding with work remaining, -1
+ * on allocation failure (the walk is abandoned; free the iterator).
  **/
 int dir_list_iter_step(dir_list_iter_t *iter,
       bool (*within_budget)(void *userdata), void *userdata);
+
+/* True once a completed walk could not read @dir, or a subfolder of it,
+ * to its end, where dir_paths_new() fails: a file missing from the list
+ * may still be there, so a caller must not drop or delete anything for
+ * it. A subfolder that cannot be opened is skipped and does not count. */
+bool dir_list_iter_incomplete(const dir_list_iter_t *iter);
 
 /**
  * dir_list_iter_free:
