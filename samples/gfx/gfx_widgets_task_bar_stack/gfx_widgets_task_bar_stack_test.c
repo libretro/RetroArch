@@ -771,6 +771,7 @@ static void test_libretro_message(void)
 static void test_volume_labels(void)
 {
    extern unsigned stub_timer_starts;
+   unsigned i;
    if (!widgets_up())
    {
       CHECK(false, "volume widget init");
@@ -778,7 +779,8 @@ static void test_volume_labels(void)
    }
    pump(1);
    stub_timer_starts = 0;
-   gfx_widget_volume_update_and_show(0.0f, false);
+   for (i = 0; i < 4096; i++)
+      gfx_widget_volume_update_and_show(-3.5f, (i & 1) != 0);
    gfx_widget_volume_update_and_show(6.0f, true);
    gfx_widget_volume_update_and_show(-6.0f, false);
    text_record_reset();
@@ -787,6 +789,7 @@ static void test_volume_labels(void)
    CHECK(y_of("-6.0 dB") >= 0 && y_of("50%") >= 0, "latest volume wins");
    text_record_reset();
    pump(1);
+   CHECK(stub_timer_starts == 1, "idle frame leaves timer alone");
    CHECK(y_of("-6.0 dB") >= 0 && y_of("50%") >= 0, "volume persists");
    gfx_widget_volume_update_and_show(6.0f, true);
    text_record_reset();

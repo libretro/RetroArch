@@ -16,6 +16,8 @@
  */
 
 #include <stdlib.h>
+#include <string.h>
+#include <retro_atomic.h>
 
 #include <retro_miscellaneous.h>
 #include <file/file_path.h>
@@ -73,6 +75,11 @@ struct gfx_widget_volume_state
 typedef struct gfx_widget_volume_state gfx_widget_volume_state_t;
 
 /* A change from any thread, applied by the widgets' owner in iterate() */
+#ifdef RETRO_ATOMIC_HAS_64
+/* Absolute snapshots supersede one another. Keep the float bits and
+ * mute flag together, with a nonzero tag even for unmuted unity gain. */
+static retro_atomic_64_t volume_pending;
+#else
 struct volume_cmd
 {
    mpsc_stack_node_t link;  /* first: the stack's, from push to drain */
@@ -81,6 +88,7 @@ struct volume_cmd
 };
 
 static mpsc_stack_t volume_pending;
+#endif
 
 static gfx_widget_volume_state_t p_w_volume_st = {
    (uintptr_t) &p_w_volume_st,
@@ -332,14 +340,22 @@ static void gfx_widget_volume_update_and_show_state(float new_volume, bool mute)
 
 void gfx_widget_volume_update_and_show(float new_volume, bool mute)
 {
+#ifdef RETRO_ATOMIC_HAS_64
+   uint32_t bits;
+   memcpy(&bits, &new_volume, sizeof(bits));
+   retro_atomic_store_release_64(&volume_pending,
+         ((int64_t)(mute ? 2 : 1) << 32) | bits);
+#else
    struct volume_cmd *cmd = (struct volume_cmd*)malloc(sizeof(*cmd));
    if (!cmd)
       return;
    cmd->db   = new_volume;
    cmd->mute = mute;
    mpsc_stack_push(&volume_pending, &cmd->link);
+#endif
 }
 
+#ifndef RETRO_ATOMIC_HAS_64
 static void gfx_widget_volume_release(mpsc_stack_node_t *link)
 {
    while (link)
@@ -350,10 +366,23 @@ static void gfx_widget_volume_release(mpsc_stack_node_t *link)
    }
 }
 
+#endif
+
 static void gfx_widget_volume_iterate(void *user_data,
       unsigned dims, bool fullscreen,
       const char *dir_assets, char *font_path, bool is_threaded)
 {
+#ifdef RETRO_ATOMIC_HAS_64
+   /* Avoid a read-modify-write on idle frames. Only iterate drains. */
+   if (retro_atomic_load_relaxed_64(&volume_pending))
+   {
+      int64_t snapshot = retro_atomic_exchange_64(&volume_pending, 0);
+      uint32_t bits = (uint32_t)snapshot;
+      float db;
+      memcpy(&db, &bits, sizeof(db));
+      gfx_widget_volume_update_and_show_state(db, (snapshot >> 32) == 2);
+   }
+#else
    /* The stack is newest first. Each command is an absolute volume
     * and mute snapshot, so only the head can reach the next frame. */
    mpsc_stack_node_t *link = mpsc_stack_drain(&volume_pending);
@@ -363,6 +392,7 @@ static void gfx_widget_volume_iterate(void *user_data,
       gfx_widget_volume_update_and_show_state(cmd->db, cmd->mute);
       gfx_widget_volume_release(link);
    }
+#endif
 }
 
 static void gfx_widget_volume_layout(
@@ -411,7 +441,11 @@ static void gfx_widget_volume_context_destroy(void)
 static void gfx_widget_volume_free(void)
 {
    gfx_widget_volume_state_t *state     = &p_w_volume_st;
+#ifdef RETRO_ATOMIC_HAS_64
+   retro_atomic_store_release_64(&volume_pending, 0);
+#else
    gfx_widget_volume_release(mpsc_stack_drain(&volume_pending));
+#endif
 
    /* Kill all running animations */
    gfx_animation_kill_widget_by_tag(&state->tag);
