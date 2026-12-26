@@ -403,9 +403,8 @@ enum video_thread_vp_slot
 
 /* frame.lent when the loan is the spare buffer rather than a ring slot */
 #define VIDEO_THREAD_LEND_SPARE 2
-/* Frame buffers the slots and the spare are taken from: the two host
- * buffers init makes, the driver's frame memory, and host buffers made
- * when every other one is in use */
+/* Pool for the two slots and spare, including host fallbacks when
+ * driver buffers are unavailable or still in flight. */
 #define VIDEO_THREAD_FRAME_MEM 8
 /* Driver frame memory taken at once: the slots, the spare, and enough
  * besides for the frames the GPU may still be reading */

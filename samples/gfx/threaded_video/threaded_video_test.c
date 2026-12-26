@@ -11483,8 +11483,9 @@ static void lane_zero_copy_ring_full(void)
       {
          run_frames(10);
          extra += 10;
+         /* Read the worker's draw count only after the batch drains. */
+         video_thread_wait_idle();
       }
-      video_thread_wait_idle();
    }
    use_fb(0);
 
@@ -22886,9 +22887,11 @@ int main(int argc, char *argv[])
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "x11")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "xvideo")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gdi")))
+   {
       lane_record_order();
       lane_record_lend();
       lane_record_fit();
+   }
    if (     real_driver()
          && (  !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gl1")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "metal")))

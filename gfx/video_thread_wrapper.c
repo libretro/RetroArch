@@ -420,23 +420,36 @@ static uint8_t *video_thread_packed_buffer(thread_video_t *thr,
    return priv->packed[slot].data;
 }
 
-/* Which frame buffers video_thread_mem_take_from() takes */
-#define VIDEO_THREAD_TAKE_ANY     0 /* the driver's before host memory */
-#define VIDEO_THREAD_TAKE_CACHED  1 /* cached memory only */
-#define VIDEO_THREAD_TAKE_DRIVER  2 /* the driver's only, none made */
+#define VIDEO_THREAD_TAKE_CACHED  1 /* prefer cached storage for CPU reads */
+#define VIDEO_THREAD_TAKE_DRIVER  2 /* prefer direct GPU uploads */
 
-/* Main thread: take an unheld writable buffer, or retain @cached_cur.
- * Allocate host storage only when neither is available. */
-static int video_thread_mem_take_from(thread_video_t *thr,
-      int take, int cached_cur)
+/* Producer only. The worker can claim the offered stock loan or
+ * release it, but only this thread can offer a different buffer. */
+static int video_thread_mem_writable_for(thread_video_t *thr, int cur, int take)
 {
-   int i, host = -1, empty = -1;
-   /* Ownership stays fixed during this scan. Bit zero represents -1. */
-   unsigned held = (1U << (thr->frame.slot[0].mem + 1))
+   int i = 0, host = -1, empty = -1, uncached = -1;
+   unsigned held;
+   int loan;
+   bool ok = video_thread_mem_writable(thr, cur);
+   if (ok && (take != VIDEO_THREAD_TAKE_CACHED || thr->frame.mem[cur].cached))
+   {
+      if (thr->frame.mem[cur].id)
+         return cur;
+      /* A writable host slot only yields to a driver buffer. */
+      while (i < VIDEO_THREAD_FRAME_MEM && !thr->frame.mem[i].id)
+         i++;
+      if (i == VIDEO_THREAD_FRAME_MEM)
+         return cur;
+      host = cur;
+   }
+
+   /* Bit zero represents -1. Held buffers are never candidates,
+    * even when both slots refer to the same frame. */
+   held = (1U << (thr->frame.slot[0].mem + 1))
       | (1U << (thr->frame.slot[1].mem + 1))
       | (1U << (thr->frame.spare_mem + 1));
-   size_t size = thr->frame.buffer_size;
-   for (i = 0; i < VIDEO_THREAD_FRAME_MEM; i++)
+   loan = retro_atomic_load_acquire_int(&thr->frame.stock_loan);
+   for (; i < VIDEO_THREAD_FRAME_MEM; i++)
    {
       if (!thr->frame.mem[i].ptr)
       {
@@ -445,21 +458,20 @@ static int video_thread_mem_take_from(thread_video_t *thr,
          continue;
       }
       if (     (held & (2U << i))
-            || thr->frame.mem[i].size < size
-            || !video_thread_mem_writable(thr, i))
+            || thr->frame.mem[i].size < thr->frame.buffer_size
+            || loan == i + 1 || loan == -(i + 1)
+            || retro_atomic_load_acquire_int(&thr->frame.mem[i].busy))
          continue;
       if (thr->frame.mem[i].id)
       {
          if (take != VIDEO_THREAD_TAKE_CACHED || thr->frame.mem[i].cached)
             return i;
+         if (uncached < 0)
+            uncached = i;
       }
       else if (host < 0)
          host = i;
    }
-   if (take == VIDEO_THREAD_TAKE_DRIVER)
-      return -1;
-   if (cached_cur >= 0)
-      return cached_cur;
    if (host >= 0)
       return host;
    if (     empty >= 0
@@ -471,26 +483,7 @@ static int video_thread_mem_take_from(thread_video_t *thr,
       thr->frame.mem[empty].cached = true;
       return empty;
    }
-   return -1;
-}
-
-/* Prefer cached driver memory for reads, any driver memory for writes.
- * Keep a writable cached host buffer before taking another host buffer. */
-static int video_thread_mem_writable_for(thread_video_t *thr, int cur, int take)
-{
-   int i;
-   bool ok = video_thread_mem_writable(thr, cur);
-   if (ok && thr->frame.mem[cur].id
-         && (take != VIDEO_THREAD_TAKE_CACHED || thr->frame.mem[cur].cached))
-      return cur;
-   if ((i = video_thread_mem_take_from(thr, take,
-               ok && take == VIDEO_THREAD_TAKE_CACHED
-               && thr->frame.mem[cur].cached
-               ? cur : -1)) >= 0)
-      return i;
-   if (ok)
-      return cur;
-   return video_thread_mem_take_from(thr, VIDEO_THREAD_TAKE_ANY, -1);
+   return ok ? cur : uncached;
 }
 
 static bool video_thread_mapping_valid(thread_video_t *thr,
@@ -697,6 +690,28 @@ static bool video_thread_slot_writable(thread_video_t *thr, unsigned s, int take
    return true;
 }
 
+/* Initial slots name entries zero and one. The driver has first
+ * choice of those entries. Back only the missing slots on the host. */
+static bool video_thread_bind_initial_slots(thread_video_t *thr)
+{
+   unsigned i;
+   size_t size = thr->frame.hw_token_slots
+      ? VIDEO_THREAD_FRAME_MEM_TOKEN : thr->frame.buffer_size;
+   for (i = 0; i < 2; i++)
+   {
+      int m = thr->frame.slot[i].mem;
+      if (!thr->frame.mem[m].ptr)
+      {
+         if (!(thr->frame.mem[m].ptr = video_thread_host_alloc(size)))
+            return false;
+         thr->frame.mem[m].size   = size;
+         thr->frame.mem[m].cached = true;
+      }
+      thr->frame.slot[i].buffer = thr->frame.mem[m].ptr;
+   }
+   return true;
+}
+
 /* Video thread: the busy frame buffers the driver has finished reading
  * go back to the main thread */
 static void video_thread_mem_poll(thread_video_t *thr)
@@ -751,9 +766,7 @@ static void video_thread_mem_release(thread_video_t *thr, int i)
 /* Video thread, the main thread waiting on it: the slots move into the
  * driver's frame memory, so a frame the push copied in, or the core
  * rendered into, goes up from where it lies. What is too small for the
- * slots goes first; the host buffers stay, for when every one of the
- * driver's is in flight. A driver without frame memory keeps them, and
- * so does a hardware core, which has no use for either. */
+ * slots goes first. Host fallbacks stay available across format changes. */
 static void video_thread_mem_provision(thread_video_t *thr)
 {
    const video_poke_interface_t *poke = thr->frame.mem_poke;
@@ -819,29 +832,18 @@ static void video_thread_mem_provision(thread_video_t *thr)
    }
 }
 
-/* Video thread, before the driver goes: its frame memory goes with it,
- * and the slots back to host memory */
+/* CMD_FREE is the last command. No slot needs replacement storage. */
 static void video_thread_mem_unprovision(thread_video_t *thr)
 {
-   int i, s;
+   int i;
    video_thread_mapping_pending_free(thr);
    thr->frame.rep.mem = -1;
-   /* Two host buffers always remain (init, slots_fit), and with the
-    * spare let go neither is held unless a slot holds it */
    thr->frame.spare_mem = -1;
    thr->frame.spare     = NULL;
-   for (s = 0; s < 2; s++)
+   for (i = 0; i < 2; i++)
    {
-      if (!thr->frame.mem[thr->frame.slot[s].mem].id)
-         continue;
-      for (i = 0; i < VIDEO_THREAD_FRAME_MEM; i++)
-         if (     thr->frame.mem[i].ptr && !thr->frame.mem[i].id
-               && !video_thread_mem_held(thr, i))
-         {
-            thr->frame.slot[s].mem    = i;
-            thr->frame.slot[s].buffer = thr->frame.mem[i].ptr;
-            break;
-         }
+      thr->frame.slot[i].mem    = -1;
+      thr->frame.slot[i].buffer = NULL;
    }
    for (i = 0; i < VIDEO_THREAD_FRAME_MEM; i++)
       if (thr->frame.mem[i].id)
@@ -1504,7 +1506,7 @@ static bool video_thread_handle_packet(
          }
          else
             thr->driver_data = NULL;
-         pkt->data.b = (thr->driver_data != NULL);
+         pkt->data.b = thr->driver_data && video_thread_bind_initial_slots(thr);
          video_thread_reply(thr, pkt);
          break;
 
@@ -5255,7 +5257,8 @@ static bool video_thread_frame(void *data, const void *frame_,
        * free one. With none to be had, which takes the GPU holding
        * every one, the frame is not taken: the push stands as a dupe. */
       if (     src && !zero_copy
-            && !video_thread_slot_writable(thr, slot, VIDEO_THREAD_TAKE_DRIVER))
+            && !video_thread_slot_writable(thr, slot, filter_bpp || convert
+                  ? VIDEO_THREAD_TAKE_CACHED : VIDEO_THREAD_TAKE_DRIVER))
       {
          thr->miss_count++;
          src = NULL;
@@ -5285,7 +5288,7 @@ static bool video_thread_frame(void *data, const void *frame_,
       /* Into the driver's frame memory, rows at the pitch it reads in
        * place (a copy pads them for free), where the slot has room */
       row_bytes            = copy_stride;
-      if (     src && !zero_copy && !filter_bpp && hw_slot < 0
+      if (     src && !zero_copy && !filter_bpp && !convert && hw_slot < 0
             && thr->frame.pitch_align > 1
             && thr->frame.mem[thr->frame.slot[slot].mem].id)
       {
@@ -5592,10 +5595,6 @@ static bool video_thread_init(thread_video_t *thr,
       thr->frame.hw_token_slots =
          thr->video_st->hw_render.context_type != RETRO_HW_CONTEXT_NONE;
 
-      /* The main thread copies core frames in here and the video
-       * thread reads them back for upload; a cache-line start keeps
-       * both copies on aligned rows for the usual pitches. Two slots so
-       * the copy of one frame overlaps the upload of the other. */
       for (i = 0; i < VIDEO_THREAD_FRAME_MEM; i++)
       {
          retro_atomic_int_init(&thr->frame.mem[i].busy, 0);
@@ -5604,16 +5603,7 @@ static bool video_thread_init(thread_video_t *thr,
       for (i = 0; i < VIDEO_THREAD_FRAME_MEM_DRIVER; i++)
          retro_atomic_int_init(&priv->mapping_pending[i].ready, 0);
       for (i = 0; i < 2; i++)
-      {
-         size_t slot_size = thr->frame.hw_token_slots
-            ? VIDEO_THREAD_FRAME_MEM_TOKEN : max_size;
-         if (!(thr->frame.slot[i].buffer = video_thread_host_alloc(slot_size)))
-            return false;
-         thr->frame.mem[i].ptr     = thr->frame.slot[i].buffer;
-         thr->frame.mem[i].size    = slot_size;
-         thr->frame.mem[i].cached  = true;
-         thr->frame.slot[i].mem    = (int)i;
-      }
+         thr->frame.slot[i].mem = (int)i;
 
       thr->frame.spare_mem   = -1;
       thr->frame.buffer_size = max_size;
