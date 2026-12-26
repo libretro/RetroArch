@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <formats/image.h>
+#include <retro_miscellaneous.h>
 
 /* One byte counts the vertices. Each three-byte pair packs x:y as 12:12 in
  * 1/4095 of the control's size. Recipes index shared contours; 65535 ends a layer. */
@@ -826,19 +827,19 @@ static void overlay_art_finish(struct texture_image *image,
          else if (diamond)
             r = a + b;
          else if (hex)
-            r = fmaxf(b * 1.155f, a + b * 0.577f);
+            r = MAX(b * 1.155f, a + b * 0.577f);
          else if (oct)
-            r = fmaxf(fmaxf(a, b), (a + b) * 0.706f);
+            r = MAX(MAX(a, b), (a + b) * 0.706f);
          else if (capsule)
          {
             if (w > h)
-               a = fmaxf(0, 1 + (a - 1) * w / h);
+               a = MAX(0, 1 + (a - 1) * w / h);
             else
-               b = fmaxf(0, 1 + (b - 1) * h / w);
+               b = MAX(0, 1 + (b - 1) * h / w);
             r = sqrtf(a*a + b*b);
          }
          else if (flat && (a <= flat || b <= flat))
-            r = fmaxf(a, b);
+            r = MAX(a, b);
          else
             r = flat + sqrtf((a-flat)*(a-flat) + (b-flat)*(b-flat));
          /* Partition the rest image at the dark seam. Each covered texel
@@ -884,7 +885,7 @@ static void overlay_art_finish(struct texture_image *image,
                break;
             case OVERLAY_FINISH_GLASS:
                shade = 0.48f*glint + 0.21f*v - 0.09f - 0.3f*r*r*r +
-                     0.45f * fminf(1, fmaxf(0, 0.5f + (0.21f*u*u-0.15f-v)/sy));
+                     0.45f * MIN(1, MAX(0, 0.5f + (0.21f*u*u-0.15f-v)/sy));
                break;
             default:
                shade = 0.49f - 0.84f*r + 0.85f * overlay_cap_band(r-0.8f, 14);
@@ -896,10 +897,10 @@ static void overlay_art_finish(struct texture_image *image,
          else if (gloss > 0)
             shade += gloss * (0.56f*glint + 0.29f * overlay_cap_band(r-0.86f, 16));
          if (glow > 0)
-            shade += glow * (0.58f * fmaxf(0, 1-r*r) +
+            shade += glow * (0.58f * MAX(0, 1-r*r) +
                   0.32f * overlay_cap_band(r-0.81f, 12));
          p[x] = overlay_art_tint(p[x], shade > 0 ? 0xffffff : 0,
-               (unsigned)(fminf(fabsf(shade), 0.88f) * 256));
+               (unsigned)(MIN(fabsf(shade), 0.88f) * 256));
       }
    }
 }
