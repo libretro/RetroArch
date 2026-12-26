@@ -33,8 +33,6 @@ jobs:
       matrix:
         include:
           # Existing x64 builds
-          - sys: MINGW64
-            runner: windows-latest
           - sys: UCRT64
             runner: windows-latest
           - sys: CLANG64
