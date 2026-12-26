@@ -1721,6 +1721,18 @@ static void audio_toolbar(bool shaders)
    target.state = fake_state; target.pause = fake_pause; target.seek = fake_seek;
    target.step = fake_step; target.navigation_user = &player;
    target.settings = toolbar_settings; target.settings_user = &opened;
+   {
+      gfx_media_layout_t preview;
+      CHECK(!gfx_media_preview_layout(&preview, 0, 480, 150));
+      CHECK(gfx_media_preview_layout(&preview, 640, 480, 150));
+      controls.scale_percent = 150;
+      CHECK(gfx_media_controls_update(&controls, &target, 640, 480, 1));
+      CHECK(preview.button_count == 7 && preview.unit == 30);
+      CHECK(!memcmp(&preview.panel, &controls.layout.panel, sizeof(preview.panel)));
+      CHECK(!memcmp(&preview.timeline, &controls.layout.timeline, sizeof(preview.timeline)));
+      CHECK(!memcmp(preview.buttons, controls.layout.buttons, 7 * sizeof(preview.buttons[0])));
+      controls.scale_percent = 100;
+   }
    target.subtitle_tracks = true;
    target.shaders = shaders ? toolbar_settings : NULL;
    gfx_media_controls_audio_target(&target, session, fake_audio_select, NULL);

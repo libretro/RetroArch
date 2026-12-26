@@ -29848,6 +29848,22 @@ MSG_HASH(
    "System Color"
    )
 MSG_HASH(
+   MSG_EDIT_MEDIA_CONTROLS,
+   "Edit Media Controls"
+   )
+MSG_HASH(
+   MSG_MEDIA_CONTROL_SIZE,
+   "Control Size"
+   )
+MSG_HASH(
+   MSG_MEDIA_SEEK_STEP,
+   "Seek Step"
+   )
+MSG_HASH(
+   MSG_MEDIA_HIDE_DELAY,
+   "Auto-Hide"
+   )
+MSG_HASH(
    MSG_EDIT_LOAD_WIDGET,
    "Edit Load Content Widget"
    )

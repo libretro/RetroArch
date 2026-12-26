@@ -143,6 +143,9 @@ void gfx_media_controls_configure(gfx_media_controls_t *c,
 void gfx_media_controls_cancel(gfx_media_controls_t *c);
 /* Discard a pending release without changing gamepad focus. */
 void gfx_media_controls_cancel_pointer(gfx_media_controls_t *c);
+/* Supply a zero-initialized or previously used layout. */
+bool gfx_media_preview_layout(gfx_media_layout_t *layout, unsigned width,
+      unsigned height, unsigned scale);
 bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t *target,
       unsigned width, unsigned height, int64_t now);
 bool gfx_media_controls_action(gfx_media_controls_t *c,

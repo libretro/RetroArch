@@ -12062,6 +12062,9 @@ static bool picker_row(menu_rows_t *list, enum msg_hash_enums id)
    switch (id)
    {
 #if defined(HAVE_GFX_WIDGETS) && defined(HAVE_OVERLAY)
+      case MSG_EDIT_MEDIA_CONTROLS:
+         cbs->action_ok = menu_media_placement_open;
+         return true;
       case MSG_EDIT_LOAD_WIDGET:
          cbs->action_ok = menu_load_placement_open;
          return true;
@@ -16361,6 +16364,12 @@ unsigned menu_displaylist_build_list(
             };
             for (i = 0; i < ARRAY_SIZE(build_list); i++)
             {
+#if defined(HAVE_GFX_WIDGETS) && defined(HAVE_OVERLAY)
+               if (build_list[i].enum_idx == MENU_ENUM_LABEL_MEDIA_PLAYER_SEEK_SECONDS
+                     && !include_everything && menu_grid_supported()
+                     && picker_row(list, MSG_EDIT_MEDIA_CONTROLS))
+                  count++;
+#endif
                if (build_list[i].enum_idx == MENU_ENUM_LABEL_MEDIA_PLAYER_STATUSBARS_WINDOWED_HIDE
                      && settings->uints.media_player_statusbars != 0)
                   continue;

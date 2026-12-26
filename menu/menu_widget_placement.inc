@@ -21,6 +21,7 @@ static bool widget_palette_open(void)
 #define WIDGET_NOTIFICATION_BIT 32
 #define WIDGET_CORE_MESSAGE_BIT 16
 #define WIDGET_POSITION_MASK 15
+#include "menu_media_placement.inc"
 
 int menu_load_placement_open(const char *path, const char *label,
       unsigned type, size_t idx, size_t entry_idx)
@@ -85,7 +86,7 @@ bool menu_widget_placement_preview(video_frame_info_t *frame)
    int pos = retro_atomic_load_acquire_int(&widget_anchor);
    if (!pos)
       return false;
-   if (widget_palette_open())
+   if ((pos & MEDIA_PLACEMENT_BIT) || widget_palette_open())
       return true;
    if (pos & WIDGET_LOAD_BIT)
    {
@@ -249,16 +250,24 @@ static bool widget_placement_draw(void *ctx, unsigned dims,
          : (enum msg_hash_enums)(MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_TOP_LEFT + pos - 1);
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    int bar = overlay_canvas_bar(h);
-   if (!pos || !w || h <= bar)
+   if ((!pos && !(draft & MEDIA_PLACEMENT_BIT)) || !w || h <= bar)
       return false;
    rect(ctx, dims, 0, bar, w, h-bar, 0xff10212b);
    rect(ctx, dims, 0, 0, w, bar, 0xff354f61);
    label(ctx, dims, w/8, bar/2, bar/3,
          msg_hash_to_str(MSG_OVERLAY_EDIT_TRACE_CANCEL), 0xffffffff);
-   widget_style_panel_draw(ctx, dims, rect, label, draft, msg_hash_to_str(name));
-   name = draft & WIDGET_LOAD_BIT ? MSG_EDIT_LOAD_WIDGET
+   if (draft & MEDIA_PLACEMENT_BIT)
+   {
+      media_placement_draw(ctx, dims, rect, label, draft);
+      name = MSG_EDIT_MEDIA_CONTROLS;
+   }
+   else
+   {
+      widget_style_panel_draw(ctx, dims, rect, label, draft, msg_hash_to_str(name));
+      name = draft & WIDGET_LOAD_BIT ? MSG_EDIT_LOAD_WIDGET
         : draft & WIDGET_NOTIFICATION_BIT ? MSG_EDIT_NOTIFICATION_STACK
         : draft & WIDGET_CORE_MESSAGE_BIT ? MSG_EDIT_CORE_MESSAGE : MSG_EDIT_VOLUME_WIDGET;
+   }
    label(ctx, dims, w/2, bar/2, MIN(bar/3, MAX(1, w/24)), msg_hash_to_str(name), 0xff48d8cc);
    label(ctx, dims, 7*w/8, bar/2, bar/3,
          msg_hash_to_str(MSG_WIDGET_APPLY), 0xffffffff);
@@ -284,6 +293,11 @@ static void widget_placement_input(struct menu_state *menu_st,
    bool down = menu_st->input_state.pointer.type != MENU_POINTER_DISABLED
          && (hw->flags & MENU_INP_PTR_FLG_PRESS_SELECT);
    static bool dragging;
+   if (draft & MEDIA_PLACEMENT_BIT)
+   {
+      media_placement_input(action, w, h, down, hw->pos, draft);
+      return;
+   }
    if (widget_palette_open())
    {
       bool system_color = color_grid.draft == &widget_system_rgb;
