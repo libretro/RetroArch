@@ -86,6 +86,17 @@ static void lifecycle(bool threaded)
    await(owner, &source_a, 1200000, "first \303\251\noverlap");
    assert(!gfx_media_subtitle_view(owner)->truncated);
    assert(!remove(subtitle_path));
+   assert(!gfx_media_subtitle_update(owner, &source_a, media_path, 1499999, 0, true));
+   assert(gfx_media_subtitle_update(owner, &source_a, media_path, 1500000, 0, true));
+   assert(!strcmp(gfx_media_subtitle_view(owner)->text, "first \303\251"));
+   assert(gfx_media_subtitle_update(owner, &source_a, media_path, 2000000, 0, true));
+   assert(!*gfx_media_subtitle_view(owner)->text);
+   assert(!gfx_media_subtitle_update(owner, &source_a, media_path, 2999999, 0, true));
+   assert(gfx_media_subtitle_update(owner, &source_a, media_path, 3000000, 0, true));
+   assert(gfx_media_subtitle_update(owner, &source_a, media_path, 999999, 0, true));
+   assert(!strcmp(gfx_media_subtitle_view(owner)->text, "first \303\251"));
+   assert(gfx_media_subtitle_update(owner, &source_a, media_path, 1000000, 0, true));
+   assert(!strcmp(gfx_media_subtitle_view(owner)->text, "first \303\251\noverlap"));
    assert(gfx_media_subtitle_update(owner, &source_a, media_path, 3200000, 0, true));
    assert(!strcmp(gfx_media_subtitle_view(owner)->text, "last"));
    assert(!gfx_media_subtitle_update(owner, &source_a, media_path, 3200000, 0, true));

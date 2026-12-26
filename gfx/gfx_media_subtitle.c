@@ -12,6 +12,8 @@ struct gfx_media_subtitle
    const void *identity;
    char *path, *selected;
    unsigned pending_cycles;
+   /* Half-open interval in delay-adjusted playback time. */
+   int64_t valid_from, valid_until;
    enum task_subtitle_source selected_source;
    int selected_track;
    bool off, rebind, clock_only;
@@ -29,6 +31,7 @@ static void media_subtitle_reset(gfx_media_subtitle_t *subtitle)
    subtitle->track = NULL;
    subtitle->path = NULL;
    subtitle->identity = NULL;
+   subtitle->valid_until = 0;
    subtitle->selected = NULL;
    subtitle->selected_source = TASK_SUBTITLE_SIDECAR;
    subtitle->selected_track = -1;
@@ -89,6 +92,7 @@ void gfx_media_subtitle_next(gfx_media_subtitle_t *subtitle)
 {
    if (!subtitle || !subtitle->path)
       return;
+   subtitle->valid_until = 0;
    if (task_subtitle_catalog_status(subtitle->catalog) < 0)
    {
       task_subtitle_catalog_release(subtitle->catalog);
@@ -148,6 +152,7 @@ static void media_subtitle_select(gfx_media_subtitle_t *subtitle)
    task_subtitle_release(subtitle->request);
    rsubtitle_srt_free(subtitle->track);
    free(subtitle->selected);
+   subtitle->valid_until = 0;
    subtitle->selected = selected;
    subtitle->off = selected == NULL;
    subtitle->track = NULL;
@@ -208,9 +213,12 @@ static void media_subtitle_text(gfx_media_subtitle_t *subtitle,
 {
    size_t index = rsubtitle_srt_find(subtitle->track, position_us);
    size_t count = rsubtitle_srt_count(subtitle->track), used = 0;
+   size_t first = 0, last = count;
    unsigned cues = 0;
    const rsubtitle_ass_style_t *style = rsubtitle_ass_style(subtitle->track, index);
    rsubtitle_ass_event_t event;
+   subtitle->valid_from = position_us;
+   subtitle->valid_until = (int64_t)(((uint64_t)-1) >> 1);
    if (rsubtitle_ass_event(subtitle->track, index, &event))
    {
       view->ass = subtitle->track;
@@ -220,6 +228,9 @@ static void media_subtitle_text(gfx_media_subtitle_t *subtitle,
    {
       const rsubtitle_srt_cue_t *cue = rsubtitle_srt_cue(subtitle->track, index);
       size_t i = 0;
+      if (cue->end_us < subtitle->valid_until)
+         subtitle->valid_until = cue->end_us;
+      first = index + 1;
       if (used)
       {
          if (used + 1 >= sizeof(view->text))
@@ -255,17 +266,70 @@ static void media_subtitle_text(gfx_media_subtitle_t *subtitle,
    if (index < count)
       view->truncated = true;
    view->text[used] = '\0';
+   /* Do not assume that successive cues are disjoint. A long cue can
+    * span thousands of expired cues. Bound the search even in gaps. */
+   if (view->truncated)
+   {
+      subtitle->valid_until = 0;
+      return;
+   }
+   while (first < last)
+   {
+      size_t mid = first + (last - first) / 2;
+      if (rsubtitle_srt_cue(subtitle->track, mid)->start_us <= position_us)
+         first = mid + 1;
+      else
+         last = mid;
+   }
+   if (first < count)
+   {
+      int64_t start = rsubtitle_srt_cue(subtitle->track, first)->start_us;
+      if (start < subtitle->valid_until)
+         subtitle->valid_until = start;
+   }
+}
+
+/* Keep the snapshot scratch space off the steady-state update path. */
+static bool media_subtitle_refresh(gfx_media_subtitle_t *subtitle,
+      int64_t position_us, bool active)
+{
+   gfx_media_subtitle_view_t next;
+   bool changed;
+   memset(&next, 0, sizeof(next));
+   subtitle->valid_until = 0;
+   if (active)
+   {
+      media_subtitle_track_view(subtitle, &next);
+      if (subtitle->track && position_us >= 0)
+         media_subtitle_text(subtitle, &next, position_us);
+      else if (!subtitle->track && !subtitle->request)
+      {
+         /* Off or no sidecar. Selection and source changes invalidate
+          * this interval before the next lookup. */
+         subtitle->valid_from = 0;
+         subtitle->valid_until = (int64_t)(((uint64_t)-1) >> 1);
+      }
+   }
+   /* The render thread borrows the ASS track and clock separately.
+    * Keep fallback text available without copying it on every tick. */
+   changed = subtitle->view.ass_time != next.ass_time;
+   subtitle->view.ass_time = next.ass_time;
+   subtitle->clock_only = false;
+   if (memcmp(&next, &subtitle->view, sizeof(next)) != 0)
+   {
+      subtitle->view = next;
+      return true;
+   }
+   subtitle->clock_only = changed && next.ass;
+   return changed;
 }
 
 bool gfx_media_subtitle_update(gfx_media_subtitle_t *subtitle,
       const void *identity, const char *path, int64_t position_us,
       int64_t delay_us, bool enabled)
 {
-   gfx_media_subtitle_view_t next;
-   bool changed;
    if (!subtitle)
       return false;
-   memset(&next, 0, sizeof(next));
    if (!enabled || ((!identity || !path || !*path) && !subtitle->rebind))
       media_subtitle_reset(subtitle);
    else if (identity && path && *path)
@@ -292,22 +356,18 @@ bool gfx_media_subtitle_update(gfx_media_subtitle_t *subtitle,
          position_us = (int64_t)(((uint64_t)-1) >> 1);
       else
          position_us -= delay_us;
-      media_subtitle_track_view(subtitle, &next);
-      if (subtitle->track && position_us >= 0)
-         media_subtitle_text(subtitle, &next, position_us);
+      if (position_us >= 0 && position_us >= subtitle->valid_from
+            && position_us < subtitle->valid_until
+            && !subtitle->pending_cycles && !subtitle->view.discovering)
+      {
+         subtitle->clock_only = subtitle->view.ass && subtitle->view.ass_time != position_us;
+         if (subtitle->clock_only)
+            subtitle->view.ass_time = position_us;
+         return subtitle->clock_only;
+      }
+      return media_subtitle_refresh(subtitle, position_us, true);
    }
-   /* The render thread borrows the ASS track and clock separately.
-    * Keep fallback text available without copying it on every tick. */
-   changed = subtitle->view.ass_time != next.ass_time;
-   subtitle->view.ass_time = next.ass_time;
-   subtitle->clock_only = false;
-   if (memcmp(&next, &subtitle->view, sizeof(next)) != 0)
-   {
-      subtitle->view = next;
-      return true;
-   }
-   subtitle->clock_only = changed && next.ass;
-   return changed;
+   return media_subtitle_refresh(subtitle, 0, false);
 }
 
 bool gfx_media_subtitle_active(const gfx_media_subtitle_t *subtitle)
