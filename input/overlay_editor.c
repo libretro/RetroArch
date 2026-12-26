@@ -1592,28 +1592,15 @@ bool overlay_editor_paste_style(unsigned index, const bool *marked, unsigned cou
    {
       struct overlay_v2_style style;
       char ref[80], key[64];
-      unsigned width, radius;
       if (marked && !marked[i])
          continue;
       if (modified)
          modified[i] = false;
       if (!editor_style(i, &style))
          goto rollback;
-      width = overlay_editor_can_adjust(i, OVERLAY_EDIT_STROKE_WIDTH)
-            ? source->width : style.width;
-      radius = !strcmp(source->kind, "rounded-rect") ? source->radius : style.radius;
-      if (strcmp(style.kind, "rounded-rect"))
-         radius = style.radius;
-      if (style.fill == source->fill && style.stroke == source->stroke &&
-            style.gradient == source->gradient && style.strength == source->strength &&
-            style.width == width && style.radius == radius)
+      if (!input_overlay_v2_style_apply(&style, source,
+               overlay_editor_can_adjust(i, OVERLAY_EDIT_STROKE_WIDTH)))
          continue;
-      style.fill = source->fill;
-      style.stroke = source->stroke;
-      style.gradient = source->gradient;
-      style.strength = source->strength;
-      style.width = width;
-      style.radius = radius;
       if (!input_overlay_v2_style_format(&style, ref, sizeof(ref)))
          goto rollback;
       if (!changed)

@@ -62,6 +62,7 @@ struct canvas_bank
    bool *marked, *modified;
    struct canvas_sprite *sprites;
    struct canvas_preview *tiles[CANVAS_SHAPE_COUNT];
+   struct overlay_v2_style slots[3];
    struct canvas_preview *draft;
    uint32_t draft_value;
    enum msg_hash_enums draft_property;
@@ -105,7 +106,7 @@ struct canvas_context
    float pedal_x, pedal_y;
    bool latched, digital_pressed, testing_travel;
    bool bindings, multi, style, decrement, gallery, colors, gradients;
-   bool saving_style;
+   bool saving_style, browsing_styles;
    unsigned style_slot;
    uint8_t label_slot;
    unsigned tile;
@@ -531,8 +532,7 @@ static void overlay_canvas_publish(void)
                p = sprite->last_ready;
             }
          }
-         if (i == frame->selected && frame->context.open && frame->context.gallery &&
-               bank->draft)
+         if (i == frame->selected && frame->context.open && bank->draft)
          {
             if (bank->draft->image.pixels || GFX_SURFACE_HANDLE(bank->draft->surface))
                p = bank->draft;
@@ -1231,7 +1231,7 @@ static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx
       panel->y = sheet ? h - height : bar;
    }
    /* Put the live shape controls opposite the selected button. */
-   if (ctx->style && ctx->tool_count && ctx->tools[0] == MSG_OVERLAY_EDIT_SHAPE)
+   if (ctx->browsing_styles || (ctx->style && ctx->tool_count && ctx->tools[0] == MSG_OVERLAY_EDIT_SHAPE))
    {
       if (sheet && ctx->y > 0.5f)
          panel->y = bar;
@@ -1780,6 +1780,7 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
          ctx->focus = 1;
          return MSG_UNKNOWN;
       }
+      ctx->browsing_styles = false;
       ctx->open = false;
       if (!dismiss && choice != MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL)
          return choice;
@@ -1872,7 +1873,8 @@ static void overlay_canvas_preview_choice(bool software)
    char ref[80];
    uint32_t value;
    unsigned index = *overlay_canvas.selection;
-   if (!ctx->gallery || (!ctx->custom && ctx->tile >= CANVAS_SHAPE_COUNT))
+   bool slot = ctx->open && ctx->browsing_styles && ctx->focus + 1 < ctx->tool_count;
+   if (!slot && (!ctx->gallery || (!ctx->custom && ctx->tile >= CANVAS_SHAPE_COUNT)))
    {
       if (bank->draft)
       {
@@ -1883,7 +1885,7 @@ static void overlay_canvas_preview_choice(bool software)
       return;
    }
    prop = ctx->tools[ctx->focus];
-   value = ctx->custom ? ctx->color :
+   value = slot ? prop - MSG_OVERLAY_EDIT_SLOT_1 : ctx->custom ? ctx->color :
          ctx->colors ? canvas_palette[ctx->tile] : ctx->tile;
    /* Coalesce slider changes while a texture upload is pending. */
    if (bank->draft && ((bank->draft_property == prop && bank->draft_value == value) ||
@@ -1894,7 +1896,10 @@ static void overlay_canvas_preview_choice(bool software)
    bank->refresh = true;
    if (!input_overlay_v2_style_parse(overlay_editor_art(index), &style))
       return;
-   if (prop == MSG_OVERLAY_EDIT_FILL)
+   if (slot)
+      input_overlay_v2_style_apply(&style, &bank->slots[value],
+            overlay_editor_can_adjust(index, OVERLAY_EDIT_STROKE_WIDTH));
+   else if (prop == MSG_OVERLAY_EDIT_FILL)
       style.fill = value;
    else if (prop == MSG_OVERLAY_EDIT_STROKE)
       style.stroke = value;
@@ -2063,7 +2068,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       choice = overlay_canvas_choose(dims, action, down,
             right, menu_st->input_state.pointer.type == MENU_POINTER_MOUSE
             && hw->pos != overlay_canvas.last_pos, pointer_x, pointer_y);
-      if (ctx->gallery || overlay_canvas.bank->draft)
+      if (ctx->gallery || ctx->browsing_styles || overlay_canvas.bank->draft)
       {
          if (choice == MSG_UNKNOWN)
             overlay_canvas_preview_choice(menu_st->driver_ctx->set_texture != NULL);

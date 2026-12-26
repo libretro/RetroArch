@@ -178,6 +178,26 @@ const char *input_overlay_v2_gradient_name(unsigned mode)
    return mode < sizeof(modes) / sizeof(*modes) ? modes[mode] : "";
 }
 
+/* Preview and commit must preserve the same target-specific geometry. */
+bool input_overlay_v2_style_apply(struct overlay_v2_style *target,
+      const struct overlay_v2_style *source, bool can_change_width)
+{
+   unsigned width = can_change_width ? source->width : target->width;
+   unsigned radius = !strcmp(source->kind, "rounded-rect") &&
+         !strcmp(target->kind, "rounded-rect") ? source->radius : target->radius;
+   if (target->fill == source->fill && target->stroke == source->stroke &&
+         target->gradient == source->gradient && target->strength == source->strength &&
+         target->width == width && target->radius == radius)
+      return false;
+   target->fill = source->fill;
+   target->stroke = source->stroke;
+   target->gradient = source->gradient;
+   target->strength = source->strength;
+   target->width = width;
+   target->radius = radius;
+   return true;
+}
+
 bool input_overlay_v2_style_parse(const char *ref, struct overlay_v2_style *style)
 {
    size_t i, n;

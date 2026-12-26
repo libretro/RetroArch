@@ -52,7 +52,7 @@ With normalized coordinates, the descriptor fields are action, center X, center 
 
 Open **Edit Button > Snapping** to enable **Snap to Controls** or **Snap to Grid**. Drag a single button near a matching center or edge to see an alignment guide. Between two buttons in the same row or column, Snap to Controls also finds the point with equal gaps on each side.
 
-Open **Edit Button > Styles > Save Style** to store the current appearance in one of three slots. Each slot uses a small `RetroArch-Style-N.rastyle` file in the overlay directory, or beside the configuration file if the directory is unset. Choose **Apply Style** in the same menu on any overlay. Use **Arrange Selection > Styles** to apply a slot to several buttons.
+Open **Edit Button > Styles > Save Style** to store the current appearance in one of three slots. Each slot uses a small `RetroArch-Style-N.rastyle` file in the overlay directory, or beside the configuration file if the directory is unset. Choose **Apply Style** in the same menu on any overlay. Only populated slots appear. Highlight a slot to preview it on the active button, then confirm or cancel. Use **Arrange Selection > Styles** to apply a slot to several buttons.
 
 For temporary reuse choose **Copy Style** and then **Paste Style** in the Styles menu. This copies fill and stroke colors (including alpha), gradient, supported stroke widths and corner radius between rounded rectangles. The targets keep their shapes, positions, bindings and animations. The style stays available across pages until replaced or RetroArch exits. Copy Style leaves the regular button clipboard alone. With the canvas focused, use **Ctrl+Shift+C** on one button and **Ctrl+Shift+V** on the destination selection. On macOS use Command instead of Ctrl.
 

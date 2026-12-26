@@ -286,12 +286,7 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
       ctx->style_slot = choice - MSG_OVERLAY_EDIT_SLOT_1;
       if (!ctx->saving_style)
       {
-         if (!overlay_editor_load_style(ctx->style_slot, &saved))
-         {
-            overlay_canvas_style_feedback(MSG_OVERLAY_STYLE_READ_FAILED);
-            return;
-         }
-         source = &saved;
+         source = &bank->slots[ctx->style_slot];
          choice = MSG_OVERLAY_EDIT_PASTE_STYLE;
       }
       else if (overlay_editor_load_style(ctx->style_slot, &saved))
@@ -325,10 +320,23 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
    }
    else if (choice == MSG_OVERLAY_EDIT_LOAD_STYLE || choice == MSG_OVERLAY_EDIT_STORE_STYLE)
    {
+      unsigned j;
       ctx->saving_style = choice == MSG_OVERLAY_EDIT_STORE_STYLE;
-      rows[n++] = MSG_OVERLAY_EDIT_SLOT_1;
-      rows[n++] = MSG_OVERLAY_EDIT_SLOT_2;
-      rows[n++] = MSG_OVERLAY_EDIT_SLOT_3;
+      for (j = 0; j < ARRAY_SIZE(bank->slots); j++)
+         if (ctx->saving_style || overlay_editor_load_style(j, &bank->slots[j]))
+            rows[n++] = (enum msg_hash_enums)(MSG_OVERLAY_EDIT_SLOT_1 + j);
+      if (!n)
+      {
+         overlay_canvas_style_feedback(MSG_OVERLAY_STYLE_READ_FAILED);
+         return;
+      }
+      if (!ctx->saving_style)
+      {
+         float w, h;
+         ctx->browsing_styles = true;
+         ctx->at_pointer = false;
+         overlay_editor_bounds(index, true, &ctx->x, &ctx->y, &w, &h);
+      }
    }
    else if (choice == MSG_OVERLAY_EDIT_TOOLS || choice == MSG_OVERLAY_EDIT_ARRANGE)
    {
@@ -688,6 +696,8 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
          overlay_canvas_style_values(ctx, index);
       ctx->focus = 0;
       ctx->open = true;
+      if (ctx->browsing_styles)
+         overlay_canvas_preview_choice(menu_st->driver_ctx->set_texture != NULL);
    }
    else if (changed)
    {
