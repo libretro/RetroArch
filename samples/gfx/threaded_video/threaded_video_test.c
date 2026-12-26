@@ -12757,6 +12757,18 @@ static void lane_gl_lend_fence_refused(void)
 }
 #endif
 
+/* Whether the driver up makes textures at all: XShm and XVideo do not. Under
+ * the wrapper, the wrapper's own poke has the call whether or not the
+ * driver beneath it does. */
+static bool driver_makes_textures(void)
+{
+   video_driver_state_t *video_st     = video_state_get_ptr();
+   const video_poke_interface_t *poke = video_st->poke;
+   if (video_driver_thread_wrapper_active())
+      poke = ((thread_video_t*)video_st->data)->poke;
+   return poke && poke->load_texture;
+}
+
 static void lane_surface_lend(void)
 {
    unsigned had = failures;
@@ -12771,6 +12783,11 @@ static void lane_surface_lend(void)
    if (!real_driver())
    {
       fprintf(stderr, "[skip] surface lend lane (no real driver)\n");
+      return;
+   }
+   if (!driver_makes_textures())
+   {
+      fprintf(stderr, "[skip] surface lend lane (driver makes no textures)\n");
       return;
    }
 
@@ -18965,6 +18982,11 @@ static void lane_surface_planar(void)
       fprintf(stderr, "[skip] surface planar lane (no real driver)\n");
       return;
    }
+   if (!driver_makes_textures())
+   {
+      fprintf(stderr, "[skip] surface planar lane (driver makes no textures)\n");
+      return;
+   }
    for (j = 0; j < PH; j++)
       for (i = 0; i < PW; i++)
          y[j * PS + i] = (uint8_t)(16 + ((i * 3 + j * 5) % 220));
@@ -19975,6 +19997,12 @@ static void lane_display_past_top(void)
    bool opened                = false;
    int unthreaded, threaded;
 
+   /* No display driver to draw through either */
+   if (real_driver() && !driver_makes_textures())
+   {
+      fprintf(stderr, "[skip] past-top lane (driver makes no textures)\n");
+      return;
+   }
    if (!menu_is_up())
    {
       command_event(CMD_EVENT_MENU_TOGGLE, NULL);
