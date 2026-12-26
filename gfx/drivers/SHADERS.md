@@ -8,6 +8,10 @@ corresponding draw programs; `snow_gles2` identifies the GLES2 vertex path.
 Cg programs live separately in `gl_cg_shaders`. Each family puts menu effects
 in `effects/`. Vulkan and GX2 follow the same effects layout.
 
+Metal's programs, the binary form presets' passes take there (AIR), and
+the consoles' (Switch, Switch 2, Wii U, 3DS, PS Vita, PS3, Xbox 360) each
+have a section below.
+
 D3D programs are grouped by shader model, `d3d_sm2_shaders` through
 `d3d_sm6_shaders`. Their `precompiled/` and `effects/precompiled/` directories
 contain committed native bytecode: legacy token streams for SM2/SM3, DXBC
@@ -72,6 +76,68 @@ made each.
 
 Commit the updated source and native blobs together. DXC uses the HLSL 2016
 language rules required by the existing HDR expressions.
+
+## Metal and AIR
+
+`metal_shaders/Shaders.metal` is every program the Metal driver draws with
+itself: the stock and sprite programs, the menu effects, bloom, the views
+and the HDR passes. The build compiles it with Apple's `metal` into
+`default.metallib` (Xcode does it for the app; the Makefile runs
+`xcrun -sdk macosx metal` and puts the library beside the binary). Nothing
+of it is committed compiled, so a build needs Apple's compiler.
+
+A preset's passes are another matter, and AIR is how they skip that
+compiler at run time. AIR, the Apple Intermediate Representation, is what
+a `.metallib` holds: LLVM bitcode that calls Apple's functions and says in
+metadata what its parameters are. `libretro-common/gfx/shaders/rslc_air.c`
+writes a pass's vertex and fragment stage straight into that form, for
+Metal 2.0 (macOS 10.13, iOS 11), so Metal loads a binary instead of
+compiling source, which is most of what loading a pass costs. Apple does
+not document AIR; the writer follows what Apple's own compiler made of
+RetroArch's shaders.
+
+- A stage the writer has no form for is refused, never approximated, and
+  goes to Metal as source. So does every pass after the first library or
+  pipeline Metal turns down, for the rest of the session.
+- `RETROARCH_METAL_AIR=0` has every pass be source, to tell a fault of the
+  binary's from one of the preset's.
+- The simulator and Mac Catalyst builds, and Metal below 2.0, take source.
+- Checked by `libretro-common/samples/gfx/rslc_air` (the writer),
+  `samples/gfx/metal_air` (the driver's pass builder on a stand-in for
+  Metal) and `samples/gfx/metal_air_corpus` (on a Mac: every pass of a
+  shader collection drawn from the binary and from source, and the two
+  pictures compared).
+
+## Consoles
+
+Each console's driver draws with programs in the form its GPU takes,
+committed compiled so that an ordinary build needs no shader compiler.
+
+| Directory | Console | Source | Committed form | Regenerate with |
+| --- | --- | --- | --- | --- |
+| `deko3d_shaders` | Switch (deko3d) | GLSL here, and the Vulkan driver's for the music visualizer and the menu effects | DKSH in `menu_dksh.h`, `menu_effects_dksh.h` | `tools/gen_deko3d_shaders.sh` (devkitPro's `uam`) |
+| `drako3d_shaders` | Switch 2 (drako3d) | the same GLSL | DKSH in headers of the same names | `tools/gen_deko3d_shaders.sh drako3d` (`uam2`) |
+| `deko3d_shaders/*_sm86.h` | Switch 2, the `switch_nx` driver | the same GLSL | SM 8.6 code (the T239), each program after a 128-byte header | `tools/gen_nak_shaders.sh` (Mesa's NAK) |
+| `gx2_shaders` | Wii U (GX2) | the `.vert`/`.frag` beside each program, as its reference | Latte microcode written by hand with the macros of `os/wiiu/gx2_shader_inl.h`, in `.c` | by hand |
+| `ctr_shaders` | 3DS | `ctr_sprite.vsh`, `ctr_sprite.gsh` (picasso assembly) | SHBIN in `ctr_sprite_shbin.S` | `make -f Makefile.ctr ctr-shaders` (devkitPro's `picasso`, `bin2s`) |
+| `vita_shaders` | PS Vita (GXM) | the `.cg` beside each program, from vita2d (MIT, see `LICENSE`) | GXP in `*_gxp.c` | Sony's or a compatible Cg compiler for GXM, then `bin2c` |
+| `rsx_shaders` | PS3 (PSL1GHT) | `modern_*.vcg`, `modern_*.fcg` | `.vpo`/`.fpo` in `precompiled/`, with a manifest | see `rsx_shaders/precompiled/README.md`; `tools/rsx_shaders.py --check` |
+| `d3d_sm3_shaders/xbox360` | Xbox 360 | `d3d9_hlsl`'s HLSL | the console's shader container | see Xbox 360 above |
+
+What differs between them:
+
+- The Switch headers are generated whole; change the GLSL, run the script
+  and commit the header. The two Switch 2 forms are for two drivers:
+  drako3d takes DKSH from `uam2`, and `switch_nx` takes the code NAK
+  compiles, with the resources where the Switch's DKSH has them.
+- The Wii U's are not compiled from the GLSL beside them: that GLSL says
+  what each program computes, and the microcode is written to match. A
+  preset's passes there are GFD files (`.gsh`) made beforehand and loaded
+  from beside the preset.
+- The 3DS build uses the committed `ctr_sprite_shbin.S` when `picasso` or
+  `bin2s` is missing, and says so.
+- `samples/gfx/deko3d` runs the Switch driver, for both consoles, on a
+  model of the device.
 
 ## Lower shader model fallbacks
 
