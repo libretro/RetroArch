@@ -16,7 +16,8 @@
  *  - finished: a playlist download finished with its retirement still
  *    to come has freed its playlist but keeps the handle a push's
  *    finder reads;
- *  - finished, unthreaded: the same on the unthreaded queue.
+ *  - finished, unthreaded: the same on the unthreaded queue;
+ *  - server url: thumbnails come from the configured server.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -474,6 +475,7 @@ static void lane_automatic(void)
 {
    static gfx_thumbnail_path_data_t pd;
    static pl_thumb_handle_t handle;
+   char server[] = "http://a";
    gfx_thumbnail_dir_config_t cfg;
    unsigned i;
    retro_time_t now = cpu_features_get_time_usec();
@@ -492,6 +494,7 @@ static void lane_automatic(void)
          "wrong remote classification");
 
    handle.thumbnail_path_data = &pd;
+   handle.thumbnails_url = server;
    handle.name_flags = PLAYLIST_THUMBNAIL_FLAG_STD_NAME;
    handle.http_type = 1;
    handle.requested_types = (1u << 1) | (1u << 3);
@@ -503,6 +506,10 @@ static void lane_automatic(void)
    CHECK(pl_thumb_uncached(&handle, now) == handle.requested_types,
          "same filename on another system suppressed");
    pd.system[0] = 'A';
+   server[7] = 'b';
+   CHECK(pl_thumb_uncached(&handle, now) == handle.requested_types,
+         "a miss on one server suppressed another");
+   server[7] = 'a';
    CHECK(pl_thumb_uncached(&handle, now + PL_THUMB_DAY_US) == handle.requested_types,
          "cached miss did not expire");
    pl_thumb_result(&handle, 200, now);
@@ -519,6 +526,44 @@ static void lane_automatic(void)
    CHECK(!pl_thumb_backoff(now + PL_THUMB_PAUSE_US), "backoff did not expire");
 }
 
+/* The remote path is built on the configured server, with one '/'
+ * after it whether or not the setting ends in one. */
+static void lane_server_url(void)
+{
+   static const char *servers[] = {
+      "http://localhost:9999", "http://localhost:9999/" };
+   unsigned          had = failures;
+   unsigned          i;
+   pl_thumb_handle_t pl_thumb;
+   gfx_thumbnail_path_data_t *pd = (gfx_thumbnail_path_data_t*)calloc(1,
+         sizeof(*pd));
+   char path[PATH_MAX_LENGTH];
+   char url[PATH_MAX_LENGTH];
+
+   strlcpy(pd->system,           "Lane System", sizeof(pd->system));
+   strlcpy(pd->content_img_full, "entry.png",   sizeof(pd->content_img_full));
+   memset(&pl_thumb, 0, sizeof(pl_thumb));
+   pl_thumb.thumbnail_path_data = pd;
+   pl_thumb.dir_thumbnails      = "/tmp/pl_thumbnail_wait_test";
+   pl_thumb.type_idx            = 1;
+   pl_thumb.name_flags          = PLAYLIST_THUMBNAIL_FLAG_FULL_NAME;
+
+   for (i = 0; i < sizeof(servers) / sizeof(servers[0]); i++)
+   {
+      pl_thumb.thumbnails_url = (char*)servers[i];
+      url[0]                  = '\0';
+      CHECK(task_pl_thumbnail_get_thumbnail_paths(&pl_thumb,
+            path, sizeof(path), url, sizeof(url)),
+            "no paths for server %s", servers[i]);
+      CHECK(string_is_equal(url,
+            "http://localhost:9999/Lane System/Named_Snaps/entry.png"),
+            "server %s gave %s", servers[i], url);
+   }
+   free(pd);
+   if (failures == had)
+      fprintf(stderr, "[pass] server url: the configured server is used\n");
+}
+
 int main(void)
 {
    task_queue_init(true, NULL);
@@ -530,6 +575,7 @@ int main(void)
    lane_batched();
    lane_entry_key();
    lane_automatic();
+   lane_server_url();
 
    if (failures)
    {

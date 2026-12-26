@@ -5671,6 +5671,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_CORE_UPDATER_BUILDBOT_URL:
          return MUI_TEXTURE_CORES;
       case MENU_ENUM_LABEL_BUILDBOT_ASSETS_URL:
+      case MENU_ENUM_LABEL_THUMBNAILS_SERVER_URL:
          return MUI_TEXTURE_IMAGE;
       case MENU_ENUM_LABEL_CORE_UPDATER_AUTO_EXTRACT_ARCHIVE:
          return MUI_TEXTURE_FOLDER;
