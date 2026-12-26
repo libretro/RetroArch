@@ -219,6 +219,10 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
             case RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT: x = right; y = bottom; break;
          }
       }
+      /* Reserve the editor toolbar without changing the output viewport. */
+      if (video_info->widget_volume_placing && y == 0)
+         y = MIN(video_height / 12, video_height > state->widget_height
+               ? video_height - state->widget_height : 0);
       bar_x += x;
       bar_y += y;
       volume_text_y += y;

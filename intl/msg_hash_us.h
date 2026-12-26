@@ -29840,6 +29840,18 @@ MSG_HASH(
    "Paste Color"
    )
 MSG_HASH(
+   MSG_EDIT_VOLUME_WIDGET,
+   "Edit Volume Widget"
+   )
+MSG_HASH(
+   MSG_WIDGET_PLACE,
+   "Edit Layout"
+   )
+MSG_HASH(
+   MSG_WIDGET_APPLY,
+   "Apply"
+   )
+MSG_HASH(
    MSG_WIDGET_PREVIEW,
    "Preview"
    )

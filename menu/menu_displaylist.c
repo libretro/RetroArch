@@ -11711,6 +11711,10 @@ bool menu_volume_preview(video_frame_info_t *frame)
    const menu_rows_t *rows;
    const menu_file_list_cbs_t *cbs;
    size_t i = menu->selection_ptr;
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+   if (menu_widget_placement_preview(frame))
+      return true;
+#endif
    if (!menu->entries.list)
       goto inactive;
    rows = MENU_LIST_GET_SELECTION(menu->entries.list, 0);
@@ -12057,6 +12061,9 @@ static bool picker_row(menu_rows_t *list, enum msg_hash_enums id)
       return false;
    switch (id)
    {
+      case MSG_EDIT_VOLUME_WIDGET:
+         cbs->action_ok = picker_open;
+         return true;
       case MENU_ENUM_LABEL_VALUE_PICKER_APPLY:
          cbs->action_ok = picker_apply;
          return true;
@@ -12084,6 +12091,36 @@ static bool picker_row(menu_rows_t *list, enum msg_hash_enums id)
    }
    return true;
 }
+
+#ifdef HAVE_GFX_WIDGETS
+static int volume_editor_list(menu_displaylist_info_t *info)
+{
+   settings_t *settings = config_get_ptr();
+   menu_rows_t *list = info->list;
+   menu_entries_clear(list);
+#ifdef HAVE_OVERLAY
+   if (menu_grid_supported() && menu_entries_append_action(list, MSG_WIDGET_PLACE, "", MSG_WIDGET_PLACE))
+   {
+      menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)list->list[list->size-1].actiondata;
+      if (cbs)
+         cbs->action_ok = menu_widget_placement_open;
+   }
+#endif
+   MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list, MENU_ENUM_LABEL_WIDGET_VOLUME_POSITION, PARSE_ONLY_UINT, false);
+   MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list, MENU_ENUM_LABEL_WIDGET_VOLUME_HEIGHT, PARSE_ONLY_UINT, false);
+   MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list, MENU_ENUM_LABEL_WIDGET_VOLUME_ROUNDING, PARSE_ONLY_UINT, false);
+   picker_row(list, MENU_ENUM_LABEL_VALUE_PICKER_VOLUME);
+   info->flags |= MD_FLAG_NEED_REFRESH | MD_FLAG_NEED_PUSH;
+   return menu_displaylist_process(info) ? 0 : -1;
+}
+
+static int volume_editor_title(const char *path, const char *label, unsigned type,
+      char *s, size_t len)
+{
+   strlcpy(s, msg_hash_to_str(MSG_EDIT_VOLUME_WIDGET), len);
+   return 1;
+}
+#endif
 
 static int picker_list(menu_displaylist_info_t *info)
 {
@@ -12118,18 +12155,30 @@ static int picker_open(const char *path, const char *label, unsigned type,
    menu_rows_t *stack = MENU_LIST_GET(lists, 0);
    menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)list->list[idx].actiondata;
    menu_displaylist_info_t info;
-   picker_target = cbs->enum_idx;
-   picker_rgb    = picker_read(picker_target);
+   bool volume_editor = cbs->enum_idx == MSG_EDIT_VOLUME_WIDGET;
+   if (!volume_editor)
+   {
+      picker_target = cbs->enum_idx;
+      picker_rgb    = picker_read(picker_target);
+   }
    menu_picker_tracks_clear();
    menu_displaylist_info_init(&info);
    info.list          = stack;
    info.type          = type;
    info.directory_ptr = idx;
-   info.label         = (char*)"color_picker";
+   info.label         = (char*)(volume_editor ? "volume_editor" : "color_picker");
    info.path          = (char*)path;
    if (!menu_displaylist_ctl(DISPLAYLIST_GENERIC, &info, config_get_ptr()))
       return -1;
    cbs = (menu_file_list_cbs_t*)stack->list[stack->size - 1].actiondata;
+#ifdef HAVE_GFX_WIDGETS
+   if (volume_editor)
+   {
+      cbs->action_deferred_push = volume_editor_list;
+      cbs->action_get_title     = volume_editor_title;
+      return menu_displaylist_process(&info) ? 0 : -1;
+   }
+#endif
    cbs->action_deferred_push = picker_list;
    cbs->action_get_title     = picker_title;
    return menu_displaylist_process(&info) ? 0 : -1;
@@ -12148,6 +12197,12 @@ static VIDEO_NOINLINE unsigned menu_displaylist_parse_selective_list(
          enum msg_hash_enums id = MSG_UNKNOWN;
          switch (rows[i].enum_idx)
          {
+#ifdef HAVE_GFX_WIDGETS
+            case MENU_ENUM_LABEL_WIDGET_VOLUME_POSITION:
+               if (i + 5 < n && rows[i+5].enum_idx == MENU_ENUM_LABEL_WIDGET_VOLUME_BLUE)
+                  id = MSG_EDIT_VOLUME_WIDGET;
+               break;
+#endif
             case MENU_ENUM_LABEL_WIDGET_VOLUME_RED:
                id = MENU_ENUM_LABEL_VALUE_PICKER_VOLUME;
                break;
@@ -12175,7 +12230,7 @@ static VIDEO_NOINLINE unsigned menu_displaylist_parse_selective_list(
                && list == MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0)
                && picker_row(list, id))
          {
-            i += 2;
+            i += id == MSG_EDIT_VOLUME_WIDGET ? 5 : 2;
             if (!count)
                menu_displaylist_reserve_settings_rows(list, n - i - 1,
                      settings->bools.menu_show_advanced_settings);

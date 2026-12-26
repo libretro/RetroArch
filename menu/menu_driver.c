@@ -6231,8 +6231,17 @@ static struct
 
 /* Drivers hit-test rows separately from action dispatch. Keep the
  * release that dismisses the grid out of that frame of list input. */
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+static retro_atomic_int_t widget_anchor;
+static bool widget_latched;
+#endif
+
 bool menu_grid_captures_pointer(void)
 {
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+   if (retro_atomic_load_acquire_int(&widget_anchor))
+      return true;
+#endif
    return color_grid.draft || color_grid.closing
        || picker_tracks.sliding || picker_tracks.released;
 }
@@ -6270,13 +6279,18 @@ unsigned menu_grid_preview(const unsigned *draft)
          ? grid_color(color_grid.cell) & 0xffffff : *draft;
 }
 
+bool menu_grid_supported(void)
+{
+   const char *driver = menu_driver_ident();
+   return string_is_equal(driver, "glui") || string_is_equal(driver, "ozone")
+       || string_is_equal(driver, "xmb") || string_is_equal(driver, "pix16")
+       || string_is_equal(driver, "rgui");
+}
+
 bool menu_grid_open(unsigned *draft)
 {
    unsigned i, best = ~0u;
-   const char *driver = menu_driver_ident();
-   if (!string_is_equal(driver, "glui") && !string_is_equal(driver, "ozone")
-         && !string_is_equal(driver, "xmb") && !string_is_equal(driver, "pix16")
-         && !string_is_equal(driver, "rgui"))
+   if (!menu_grid_supported())
       return false;
    for (i = 0; i < GRID_COLS * GRID_ROWS; i++)
    {
@@ -6439,6 +6453,9 @@ struct grid_gpu_ctx
 static enum image_type_enum menu_drop_image_type(const char *src, size_t len);
 #endif
 #include "menu_overlay_canvas.inc"
+#ifdef HAVE_GFX_WIDGETS
+#include "menu_widget_placement.inc"
+#endif
 
 bool menu_overlay_canvas_key(bool down, unsigned code, bool command)
 {
@@ -6479,6 +6496,10 @@ void menu_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
    int x, y, step, pad, gap, width, height, top;
    unsigned i;
 #ifdef HAVE_OVERLAY
+#ifdef HAVE_GFX_WIDGETS
+   if (widget_placement_draw(ctx, dims, rect, label))
+      return;
+#endif
    if (overlay_canvas_try_draw(ctx, dims, rect, label, blend))
       return;
 #endif
@@ -6572,6 +6593,9 @@ void menu_grid_gpu(gfx_display_t *disp, void *userdata, unsigned dims,
    struct grid_gpu_ctx ctx;
    if (!color_grid.draft
 #ifdef HAVE_OVERLAY
+#ifdef HAVE_GFX_WIDGETS
+         && !retro_atomic_load_acquire_int(&widget_anchor)
+#endif
          && !(retro_atomic_load_acquire_int(&canvas_visible) & 1)
 #endif
       )
@@ -12408,6 +12432,9 @@ void menu_driver_destroy(
 {
 #ifdef HAVE_OVERLAY
    overlay_canvas_free();
+#ifdef HAVE_GFX_WIDGETS
+   retro_atomic_store_release_int(&widget_anchor, 0);
+#endif
    menu_st->overlay_reload_pending = false;
 #endif
    color_grid.draft = NULL;
@@ -15226,6 +15253,10 @@ void menu_driver_toggle(
    bool video_frame_delay_auto        = false;
 
 #ifdef HAVE_OVERLAY
+#ifdef HAVE_GFX_WIDGETS
+   if (!on)
+      retro_atomic_store_release_int(&widget_anchor, 0);
+#endif
    if (!on && overlay_canvas.selection)
       overlay_canvas_close();
 #endif
@@ -16851,6 +16882,18 @@ static int generic_menu_iterate(
 #ifdef HAVE_OVERLAY
    if (!overlay_canvas.selection)
       overlay_canvas_retire();
+#ifdef HAVE_GFX_WIDGETS
+   if (retro_atomic_load_acquire_int(&widget_anchor))
+   {
+      widget_placement_input(menu_st, action, menu_st->driver_ctx->set_texture
+            ? p_disp->framebuf_dims : video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU));
+      menu_input_set_pointer_visibility(&menu_st->input_pointer_hw_state,
+            &menu_st->input_state, current_time);
+      BIT64_SET(menu->state, MENU_STATE_RENDER_FRAMEBUFFER);
+      BIT64_SET(menu->state, MENU_STATE_BLIT);
+      return 0;
+   }
+#endif
    if (overlay_canvas.selection)
    {
       /* The canvas normally consumes raw pointer input. Let the OSK

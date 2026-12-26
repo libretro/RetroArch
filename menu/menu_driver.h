@@ -1618,7 +1618,12 @@ void menu_picker_drop_begin(void);
 /* Read a single text path into a PATH_MAX_LENGTH buffer. */
 bool menu_driver_read_clipboard_path(char *path);
 bool menu_picker_active(void);
+bool menu_grid_supported(void);
 bool menu_volume_preview(video_frame_info_t *frame);
+#ifdef HAVE_OVERLAY
+bool menu_widget_placement_preview(video_frame_info_t *frame);
+int menu_widget_placement_open(const char *, const char *, unsigned, size_t, size_t);
+#endif
 bool menu_picker_clipboard_shortcut(bool paste);
 bool menu_directory_settings_active(void);
 bool menu_path_clipboard_shortcut(bool paste);
