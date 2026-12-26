@@ -2,6 +2,8 @@
 # backend, the forced condition-variable backend (where it must refuse),
 # and the build with no host clock and fixed spin counts, which also
 # compiles features_cpu.c and file_path.c without their clock functions.
+include ../../sample_objdir.mk
+
 LIBRETRO_COMM_DIR := ../../..
 
 SOURCES := retro_eventcount_lock_free_test.c \
@@ -17,7 +19,7 @@ CLOCKLESS_EXTRA := $(LIBRETRO_COMM_DIR)/file/file_path.c \
 
 CFLAGS  += -Wall -W -std=gnu99 -g1 -O1 -DHAVE_THREADS \
            -I$(LIBRETRO_COMM_DIR)/include
-LDLIBS  += -lpthread -lrt
+LDLIBS  += -lpthread $(LIBRT)
 
 ifneq ($(SANITIZER),)
    CFLAGS  := -fsanitize=$(SANITIZER) -fno-omit-frame-pointer $(CFLAGS)

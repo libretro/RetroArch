@@ -12,6 +12,7 @@ SOURCES := \
 	$(LIBRETRO_COMM_DIR)/rthreads/retro_eventcount.c \
 	$(LIBRETRO_COMM_DIR)/rthreads/rthreads.c \
 	$(LIBRETRO_COMM_DIR)/compat/compat_strl.c \
+	$(LIBRETRO_COMM_DIR)/time/rtime.c \
 	$(LIBRETRO_COMM_DIR)/features/features_cpu.c
 
 # SCOND=1 builds against rthreads' scond instead of the platform's
@@ -34,7 +35,7 @@ CFLAGS  += $(EXTRA_CFLAGS) -Wall -pedantic -std=gnu99 -O2 \
 LDFLAGS += -lpthread
 ifeq ($(OS),Windows_NT)
 else
-LDFLAGS += -lrt
+LDFLAGS += $(LIBRT)
 endif
 
 # Honour SANITIZER= like the tests do, so the sample CI's build-only

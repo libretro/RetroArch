@@ -12,7 +12,7 @@
  *    it is empty, while others add tokens one at a time with a
  *    notify_one each.  Every token is taken and every taker gets home:
  *    a wake lost anywhere leaves a taker asleep and the test hung
- *    (the alarm ends it).  Sixteen counters, so buckets hold waiters
+ *    (the watchdog ends it).  Sixteen counters, so buckets hold waiters
  *    on several addresses.
  *
  * Built a second time with ThreadSanitizer in CI.
@@ -23,12 +23,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include <signal.h>
-#include <unistd.h>
 #include <pthread.h>
 #include <sched.h>
 
 #include <retro_atomic.h>
+#include <retro_timers.h>
 #include <rthreads/retro_waitaddr.h>
 
 static int failures;
@@ -322,9 +321,21 @@ static void crowd(void)
       pthread_join(t[i], NULL);
 }
 
+/* A lost wake is a hang, which this ends */
+static void *watchdog(void *unused)
+{
+   (void)unused;
+   retro_sleep(60 * 1000);
+   fprintf(stderr, "FAIL: still running after 60 s: a wake was lost\n");
+   abort();
+   return NULL;
+}
+
 int main(void)
 {
-   alarm(60);
+   pthread_t dog;
+   if (!pthread_create(&dog, NULL, watchdog, NULL))
+      pthread_detach(dog);
    alone();
    wakes();
    crowd();

@@ -15,7 +15,7 @@ OBJS := $(call sample_objs,$(SOURCES:.c=.o))
 
 CFLAGS  += -Wall -std=gnu99 -g1 -O1 \
            -DHAVE_THREADS -I$(LIBRETRO_COMM_DIR)/include
-LDFLAGS += -lpthread -lrt
+LDFLAGS += -lpthread $(LIBRT)
 
 # TORTURE=1 widens the reader's generation-sample-to-arm window so the
 # re-validate branch is actually exercised.  Run both: the plain build

@@ -94,7 +94,12 @@ static void test_leading_slash_normal(void)
 
    strcpy(buf, "/usr/bin/foo");
    r = path_resolve_realpath(buf, sizeof(buf), false);
+#ifdef _WIN32
+   /* There it is a path on the current drive, which comes first */
+   if (!r || strlen(buf) != 14 || strcmp(buf + 1, ":\\usr\\bin\\foo") != 0)
+#else
    if (!r || strcmp(buf, "/usr/bin/foo") != 0)
+#endif
    {
       printf("[FAILED] normal absolute path not preserved: \"%s\"\n", buf);
       failures++;

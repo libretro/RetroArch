@@ -17,7 +17,7 @@ CFLAGS  += -Wall -W -std=gnu99 -g1 -O1 \
 LDFLAGS += -lpthread
 # rthreads.c uses clock_gettime on Linux glibc; on older glibc that is in
 # -lrt. Harmless on newer glibc.
-LDFLAGS += -lrt
+LDFLAGS += $(LIBRT)
 
 OBJS := $(call sample_objs,$(SOURCES:.c=.o))
 

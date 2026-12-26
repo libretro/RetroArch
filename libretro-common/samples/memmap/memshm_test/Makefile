@@ -4,7 +4,7 @@ TARGET := memshm_test
 LIBRETRO_COMM_DIR := ../../..
 SOURCES := memshm_test.c $(LIBRETRO_COMM_DIR)/memmap/memmap.c
 CFLAGS  += -Wall -W -std=gnu99 -g1 -O1 -I$(LIBRETRO_COMM_DIR)/include
-LDFLAGS += -lrt
+LDFLAGS += $(LIBRT)
 OBJS := $(call sample_objs,$(SOURCES:.c=.o))
 ifneq ($(SAN),)
    SANITIZER := $(SAN)

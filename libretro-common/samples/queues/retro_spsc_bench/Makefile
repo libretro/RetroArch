@@ -12,13 +12,14 @@ SOURCES := \
 	$(LIBRETRO_COMM_DIR)/queues/retro_spsc.c \
 	$(LIBRETRO_COMM_DIR)/rthreads/rthreads.c \
 	$(LIBRETRO_COMM_DIR)/compat/compat_strl.c \
+	$(LIBRETRO_COMM_DIR)/time/rtime.c \
 	$(LIBRETRO_COMM_DIR)/features/features_cpu.c
 
 OBJS := $(call sample_objs,$(SOURCES:.c=.o))
 
 CFLAGS  += $(EXTRA_CFLAGS) -Wall -pedantic -std=gnu99 -O2 \
            -DHAVE_THREADS -I$(LIBRETRO_COMM_DIR)/include
-LDFLAGS += -lpthread -lrt
+LDFLAGS += -lpthread $(LIBRT)
 
 # Honour SANITIZER= like the tests do, so the sample CI's build-only
 # pass compiles this the same way.  Not meaningful for the numbers.

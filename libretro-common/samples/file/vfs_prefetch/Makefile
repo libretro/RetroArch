@@ -23,7 +23,7 @@ CFLAGS  += -Wall -W -std=gnu99 -g1 -O1 \
 ifneq (,$(findstring mingw,$(CC))$(findstring MINGW,$(MSYSTEM))$(findstring Windows,$(OS)))
    LDFLAGS += -lwinmm
 else
-   LDFLAGS += -lpthread -lrt
+   LDFLAGS += -lpthread $(LIBRT)
 endif
 
 ifneq ($(SANITIZER),)

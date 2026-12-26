@@ -5,7 +5,7 @@ TARGET := archive_7z_test
 LIBRETRO_COMM_DIR := ../../..
 
 # The 7z backend through the archive layer, mapped with MMAP=1 (the
-# default) and read through the stream with MMAP=0.
+# default, but not for mingw, which has no mmap) and read through the stream with MMAP=0.
 SOURCES := \
 	archive_7z_test.c \
 	$(LIBRETRO_COMM_DIR)/compat/fopen_utf8.c \
@@ -47,7 +47,7 @@ CFLAGS            += -Wall -pedantic -std=gnu99 -g1
 # here have their members streamed one after another
 override CPPFLAGS += -DSEVENZIP_FOLDER_KEEP=65536
 
-MMAP ?= 1
+MMAP ?= $(if $(findstring mingw,$(sample_machine)),0,1)
 ifeq ($(MMAP),1)
    override CPPFLAGS += -DHAVE_MMAP
 endif

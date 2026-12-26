@@ -9,4 +9,8 @@ SAMPLE_OBJDIR ?= obj
 sample_objs = $(foreach o,$(1),$(if $(filter ../% /%,$(o)),$(SAMPLE_OBJDIR)/$(subst ../,__/,$(o)),$(o)))
 sample_src  = $(subst __/,../,$(patsubst $(SAMPLE_OBJDIR)/%,%,$(1)))
 
+# clock_gettime()'s library, for an old glibc; mingw and macOS have none.
+LIBRT = $(if $(findstring mingw,$(sample_machine))$(findstring darwin,$(sample_machine)),,-lrt)
+sample_machine = $(shell $(CC) -dumpmachine 2>/dev/null)
+
 .SECONDEXPANSION:

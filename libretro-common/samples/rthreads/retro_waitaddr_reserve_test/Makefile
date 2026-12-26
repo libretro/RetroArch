@@ -12,12 +12,13 @@ SOURCES := \
 	$(LIBRETRO_COMM_DIR)/rthreads/retro_eventcount.c \
 	$(LIBRETRO_COMM_DIR)/rthreads/rthreads.c \
 	$(LIBRETRO_COMM_DIR)/compat/compat_strl.c \
+	$(LIBRETRO_COMM_DIR)/time/rtime.c \
 	$(LIBRETRO_COMM_DIR)/features/features_cpu.c
 
 CFLAGS  += -Wall -W -std=gnu99 -g1 -O1 \
            -DHAVE_THREADS -I$(LIBRETRO_COMM_DIR)/include
 # The allocator counted (GNU ld): see the test
-LDFLAGS += -lpthread -lrt -Wl,--wrap=calloc -Wl,--wrap=malloc
+LDFLAGS += -lpthread $(LIBRT) -Wl,--wrap=calloc -Wl,--wrap=malloc
 
 # SCOND=1 runs it over the eventcount's condition-variable backend, the
 # one most targets take.

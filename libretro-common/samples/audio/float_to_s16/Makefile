@@ -6,6 +6,7 @@ LIBRETRO_COMM_DIR := ../../..
 
 COMMON_SOURCES := \
 	$(LIBRETRO_COMM_DIR)/audio/conversion/float_to_s16.c \
+	$(LIBRETRO_COMM_DIR)/time/rtime.c \
 	$(LIBRETRO_COMM_DIR)/features/features_cpu.c \
 	$(LIBRETRO_COMM_DIR)/compat/compat_strl.c
 

@@ -17,6 +17,7 @@ HAVE_THREADS ?= 1
 SOURCES := \
 	crc32_test.c \
 	$(LIBRETRO_COMM_DIR)/encodings/encoding_crc32.c \
+	$(LIBRETRO_COMM_DIR)/time/rtime.c \
 	$(LIBRETRO_COMM_DIR)/features/features_cpu.c \
 	$(LIBRETRO_COMM_DIR)/compat/compat_strl.c
 
@@ -28,7 +29,7 @@ ifeq ($(HAVE_THREADS),1)
    LDFLAGS += -lpthread
    # rthreads.c uses clock_gettime + CLOCK_REALTIME on Linux glibc; on
    # older glibc those live in -lrt.  Harmless on newer glibc.
-   LDFLAGS += -lrt
+   LDFLAGS += $(LIBRT)
 endif
 
 OBJS := $(call sample_objs,$(SOURCES:.c=.o))
@@ -50,7 +51,7 @@ $(SAMPLE_OBJDIR)/%.o: $$(call sample_src,$$*).c
 $(TARGET): $(OBJS)
 	$(CC) -o $@ $^ $(LDFLAGS)
 
-$(TARGET_TEST): crc32_hw_test.o $(call sample_objs,$(LIBRETRO_COMM_DIR)/features/features_cpu.o $(LIBRETRO_COMM_DIR)/compat/compat_strl.o)
+$(TARGET_TEST): crc32_hw_test.o $(call sample_objs,$(LIBRETRO_COMM_DIR)/features/features_cpu.o $(LIBRETRO_COMM_DIR)/time/rtime.o $(LIBRETRO_COMM_DIR)/compat/compat_strl.o)
 	$(CC) -o $@ $^ $(LDFLAGS)
 
 clean:

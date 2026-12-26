@@ -7,7 +7,7 @@ SOURCES := faulthandler_test.c \
 	$(LIBRETRO_COMM_DIR)/memmap/memmap.c \
 	$(LIBRETRO_COMM_DIR)/rthreads/rthreads.c
 CFLAGS  += -Wall -W -std=gnu99 -g1 -O1 -I$(LIBRETRO_COMM_DIR)/include -DHAVE_THREADS
-LDFLAGS += -lpthread -lrt
+LDFLAGS += -lpthread $(LIBRT)
 OBJS := $(call sample_objs,$(SOURCES:.c=.o))
 ifneq ($(SAN),)
    SANITIZER := $(SAN)

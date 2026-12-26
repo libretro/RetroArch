@@ -36,7 +36,7 @@ $(TARGET): rzip_archive_test.o $(OBJS)
 	$(CC) rzip_archive_test.o $(OBJS) $(LDFLAGS) -o $@ -lm
 
 $(SEEK): rzip_seek_test.o $(OBJS)
-	$(CC) rzip_seek_test.o $(OBJS) $(LDFLAGS) -o $@ -lm
+	$(CC) rzip_seek_test.o $(OBJS) $(LDFLAGS) -o $@ -lm -lpthread $(LIBRT)
 
 check: $(TARGET) $(SEEK)
 	./$(TARGET)

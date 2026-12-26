@@ -1,3 +1,5 @@
+include ../../sample_objdir.mk
+
 TARGET := hw_ring_fence_test
 
 LIBRETRO_COMM_DIR := ../../../libretro-common
@@ -11,7 +13,7 @@ SOURCES := \
 
 CFLAGS  += -Wall -std=gnu99 -g1 -O1 \
            -DHAVE_THREADS -I$(LIBRETRO_COMM_DIR)/include
-LDFLAGS += -lpthread -lrt
+LDFLAGS += -lpthread $(LIBRT)
 
 ifneq ($(SANITIZER),)
    SANFLAGS := -fsanitize=$(SANITIZER) -fno-omit-frame-pointer

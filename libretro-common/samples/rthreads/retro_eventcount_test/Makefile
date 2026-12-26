@@ -21,7 +21,7 @@ LDFLAGS += -lpthread
 # rthreads.c uses clock_gettime + CLOCK_REALTIME on Linux glibc; on
 # older glibc those live in -lrt.  Harmless on newer glibc.  MinGW has
 # no librt, so it is left out when the compiler targets Windows.
-LDFLAGS += $(if $(findstring mingw,$(shell $(CC) -dumpmachine)),,-lrt)
+LDFLAGS += $(LIBRT)
 
 # SCOND=1 forces the condition-variable backend, which is what macOS,
 # the BSDs and the console ports get.  'check' runs both: the default

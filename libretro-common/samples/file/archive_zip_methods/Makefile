@@ -5,7 +5,7 @@ TARGET := archive_zip_methods_test
 LIBRETRO_COMM_DIR := ../../..
 
 # Deflate64, LZMA, bzip2 and Zstandard zip members, mapped with MMAP=1 (the
-# default) and read through the stream with MMAP=0. HAVE_7ZIP brings
+# default, but not for mingw, which has no mmap) and read through the stream with MMAP=0. HAVE_7ZIP brings
 # the LZMA decoder.
 SOURCES := \
 	archive_zip_methods_test.c \
@@ -53,7 +53,7 @@ CFLAGS            += -Wall -pedantic -std=gnu99 -g1
 # within it
 override CPPFLAGS += -DZIP_BZIP2_AHEAD=1500
 
-MMAP ?= 1
+MMAP ?= $(if $(findstring mingw,$(sample_machine)),0,1)
 ifeq ($(MMAP),1)
    override CPPFLAGS += -DHAVE_MMAP
 endif
