@@ -27,6 +27,7 @@
 #include <libretro.h>
 
 #include "../video_driver.h"
+#include "../gfx_instrument.h"
 
 #if defined(_WIN32) && !defined(_XBOX)
 #include <malloc.h>
@@ -333,10 +334,19 @@ static INLINE const uint8_t *d3d9_sw_fb_src_begin(d3d9_sw_fb_t *fb, const void *
 {
    D3DLOCKED_RECT lr;
 
-   if (!fb || !fb->frame_tex || (const uint8_t*)frame != fb->frame)
-      return (const uint8_t*)frame;
-   if (fb->frame_tex == dst)
+   if (!frame)
       return NULL;
+   if (!fb || !fb->frame_tex || (const uint8_t*)frame != fb->frame)
+   {
+      GFX_INSTR_INC(GFX_INSTR_FRAME_COPY_HOST);
+      return (const uint8_t*)frame;
+   }
+   if (fb->frame_tex == dst)
+   {
+      GFX_INSTR_INC(GFX_INSTR_FRAME_LENT_WINDOW);
+      return NULL;
+   }
+   GFX_INSTR_INC(GFX_INSTR_FRAME_COPY_HOST);
    lr.pBits = NULL;
    if (FAILED(d3d9_tex_lock(fb->frame_tex, 0, &lr, NULL,
                D3DLOCK_READONLY | D3DLOCK_NOSYSLOCK)) || !lr.pBits)
