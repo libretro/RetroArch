@@ -1385,9 +1385,15 @@ void video_thread_invalidate_hw_render_cache(void *data);
  * record yet, and -2 when the driver has no recording reader, for the
  * caller to use read_viewport(). Starts the readbacks on first use and
  * again at a new output size or format. Viewport changes are scaled and
- * letterboxed by the worker. */
+ * letterboxed by the worker. *frame is good until the next call, or with
+ * @lend for as long as it is lent. */
 int video_thread_record_take(void *data, unsigned dims, bool bgrx,
-      const uint8_t **frame, bool *bottom_up);
+      bool lend, const uint8_t **frame, bool *bottom_up);
+/* Lends the frame last taken. False when none can be spared: its
+ * recorder is too far behind, and is to copy it. A lent one outlives the
+ * wrapper if it has to. Main thread. */
+struct record_video_lease;
+bool video_thread_record_lend(void *data, struct record_video_lease *lease);
 /* Whether video_thread_record_take() reads back on the video thread,
  * in either format, rather than returning -2. Main thread. */
 bool video_thread_record_has_reader(void *data);

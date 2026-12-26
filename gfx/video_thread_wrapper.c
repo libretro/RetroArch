@@ -35,6 +35,7 @@
 #include "video_driver.h"
 #include "video_display_server.h"
 #include "video_thread_wrapper.h"
+#include "../record/record_driver.h"
 #include "gfx_instrument.h"
 #if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
 #include "gfx_music_gpu.h"
@@ -2815,11 +2816,17 @@ void video_thread_defer_filter(unsigned in_bpp)
 #if defined(RETRO_ATOMIC_LOCK_FREE) && defined(retro_atomic_exchange_int)
 #define VIDEO_THREAD_HAS_REC 1
 #endif
-#define VIDEO_THREAD_REC_FRESH 4
+#define VIDEO_THREAD_REC_FRESH 8
+/* The video thread's, the main thread's and the one between them; and as
+ * many again for a recorder that reads its frames where they lie */
+#define VIDEO_THREAD_REC_BUFS  3
+#define VIDEO_THREAD_REC_LENDS 3
+/* Encoders may read a little past the last one */
+#define VIDEO_THREAD_REC_PAD   64
 typedef struct video_thread_rec
 {
    struct video_thread_rec *next;  /* the main thread's retired list */
-   uint8_t *buf[3];
+   uint8_t *buf[VIDEO_THREAD_REC_BUFS + VIDEO_THREAD_REC_LENDS];
    bool (*read)(void *data, uint8_t *buffer, bool bgrx, bool *bottom_up);
    uint8_t *source;
    struct scaler_ctx scaler;
@@ -2827,14 +2834,22 @@ typedef struct video_thread_rec
    /* The buffer holding the newest frame read back, with
     * VIDEO_THREAD_REC_FRESH until the main thread takes it */
    retro_atomic_int_t ready;
+   /* A bit for each lent buffer that has come back, for the main thread
+    * to take up */
+   retro_atomic_int_t returned;
+   /* The wrapper's hold and one for each buffer lent: the last to let go
+    * frees it */
+   retro_atomic_int_t holds;
+   unsigned spare;                 /* buffers to lend for: the main thread's */
    unsigned dims;
    unsigned back;                  /* the video thread's */
    unsigned front;                 /* the main thread's */
    unsigned source_dims;
    bool taken;                     /* the main thread has taken one */
    bool bgrx;                      /* B,G,R,X rows, else BGR24 */
+   bool lend;
    /* Each buffer's row order, written with it by the video thread */
-   bool bottom_up[3];
+   bool bottom_up[VIDEO_THREAD_REC_BUFS + VIDEO_THREAD_REC_LENDS];
 } video_thread_rec_t;
 
 #ifdef VIDEO_THREAD_HAS_REC
@@ -2908,7 +2923,7 @@ static void video_thread_rec_read(thread_video_t *thr,
    else if (!rec->read(thr->driver_data, out, rec->bgrx, bottom_up))
       return;
    rec->back = (unsigned)retro_atomic_exchange_int(&rec->ready,
-         (int)(rec->back | VIDEO_THREAD_REC_FRESH)) & 3u;
+         (int)(rec->back | VIDEO_THREAD_REC_FRESH)) & 7u;
 }
 #endif
 
@@ -2953,14 +2968,21 @@ bool video_thread_record_gpu_in_flight(void *data, const void *recorder)
    return false;
 }
 
+static void video_thread_rec_let_go(video_thread_rec_t *rec)
+{
+   if (retro_atomic_fetch_sub_int(&rec->holds, 1) != 1)
+      return;
+   scaler_ctx_gen_reset(&rec->scaler);
+   free(rec->source);
+   free(rec);
+}
+
 static void video_thread_rec_free_list(video_thread_rec_t *rec)
 {
    while (rec)
    {
       video_thread_rec_t *next = rec->next;
-      scaler_ctx_gen_reset(&rec->scaler);
-      free(rec->source);
-      free(rec);
+      video_thread_rec_let_go(rec);
       rec = next;
    }
 }
@@ -3018,8 +3040,46 @@ bool video_thread_record_has_reader(void *data)
 #endif
 }
 
+#ifdef VIDEO_THREAD_HAS_REC
+/* Any thread: a recorder is through with the buffer @slot */
+static void video_thread_rec_lease_done(void *owner, unsigned slot)
+{
+   video_thread_rec_t *rec = (video_thread_rec_t*)owner;
+   retro_atomic_fetch_or_int(&rec->returned, 1 << slot);
+   video_thread_rec_let_go(rec);
+}
+#endif
+
+bool video_thread_record_lend(void *data, struct record_video_lease *lease)
+{
+#ifdef VIDEO_THREAD_HAS_REC
+   unsigned slot           = 0;
+   thread_video_t *thr     = (thread_video_t*)data;
+   video_thread_rec_t *rec = thr ? ((video_thread_private_t*)thr)->rec : NULL;
+   if (!rec || !rec->taken || !rec->lend)
+      return false;
+   rec->spare  |= (unsigned)retro_atomic_exchange_int(&rec->returned, 0);
+   if (!rec->spare)
+      return false;
+   while (!(rec->spare & (1u << slot)))
+      slot++;
+   lease->done  = video_thread_rec_lease_done;
+   lease->owner = rec;
+   lease->slot  = rec->front;
+   /* One in its place, for the next take to hand to the video thread */
+   rec->front   = slot;
+   rec->spare  &= ~(1u << slot);
+   retro_atomic_fetch_add_int(&rec->holds, 1);
+   return true;
+#else
+   (void)data;
+   (void)lease;
+   return false;
+#endif
+}
+
 int video_thread_record_take(void *data, unsigned dims, bool bgrx,
-      const uint8_t **frame, bool *bottom_up)
+      bool lend, const uint8_t **frame, bool *bottom_up)
 {
 #ifdef VIDEO_THREAD_HAS_REC
    thread_video_t     *thr = (thread_video_t*)data;
@@ -3028,23 +3088,35 @@ int video_thread_record_take(void *data, unsigned dims, bool bgrx,
       return -2;
    if (!VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims) || VIDEO_SCALE_W(dims) > INT_MAX / 4
          || VIDEO_SCALE_H(dims) > INT_MAX
-         || (size_t)VIDEO_SCALE_W(dims) > (((size_t)-1 - sizeof(*rec)) / 12) / VIDEO_SCALE_H(dims))
+         || (size_t)VIDEO_SCALE_W(dims) > (((size_t)-1 - sizeof(*rec)
+                  - VIDEO_THREAD_REC_PAD)
+               / (4 * (VIDEO_THREAD_REC_BUFS + VIDEO_THREAD_REC_LENDS)))
+               / VIDEO_SCALE_H(dims))
       return -1;
    rec           = ((video_thread_private_t*)thr)->rec;
-   if (!rec || rec->dims != dims || rec->bgrx != bgrx)
+   if (     !rec || rec->dims != dims || rec->bgrx != bgrx
+         || rec->lend != lend)
    {
-      /* One allocation: the header, then the three buffers */
-      size_t size = VIDEO_SCALE_AREA(dims) * (bgrx ? 4 : 3);
+      /* One allocation: the header, then the buffers */
+      unsigned i;
+      unsigned bufs = VIDEO_THREAD_REC_BUFS
+         + (lend ? VIDEO_THREAD_REC_LENDS : 0);
+      size_t size   = VIDEO_SCALE_AREA(dims) * (bgrx ? 4 : 3);
       video_thread_record_stop(thr);
-      if (!(rec = (video_thread_rec_t*)malloc(sizeof(*rec) + 3 * size)))
+      if (!(rec = (video_thread_rec_t*)malloc(sizeof(*rec) + bufs * size
+                  + VIDEO_THREAD_REC_PAD)))
          return -1;
       memset(rec, 0, sizeof(*rec));
       rec->next   = NULL;
-      rec->buf[0] = (uint8_t*)(rec + 1);
-      rec->buf[1] = rec->buf[0] + size;
-      rec->buf[2] = rec->buf[1] + size;
+      for (i = 0; i < bufs; i++)
+         rec->buf[i] = (uint8_t*)(rec + 1) + i * size;
+      for (i = VIDEO_THREAD_REC_BUFS; i < bufs; i++)
+         rec->spare |= 1u << i;
+      rec->lend   = lend;
       rec->dims   = dims;
       retro_atomic_int_init(&rec->ready, 0);
+      retro_atomic_int_init(&rec->returned, 0);
+      retro_atomic_int_init(&rec->holds, 1);
       rec->front  = 1;
       rec->back   = 2;
       rec->taken  = false;
@@ -3057,7 +3129,7 @@ int video_thread_record_take(void *data, unsigned dims, bool bgrx,
       return rec->taken ? 0 : -1;
    /* Hands the buffer read last back, takes the newest */
    rec->front = (unsigned)retro_atomic_exchange_int(&rec->ready,
-         (int)rec->front) & 3u;
+         (int)rec->front) & 7u;
    rec->taken = true;
    *frame     = rec->buf[rec->front];
    *bottom_up = rec->bottom_up[rec->front];
@@ -3066,6 +3138,7 @@ int video_thread_record_take(void *data, unsigned dims, bool bgrx,
    (void)data;
    (void)dims;
    (void)bgrx;
+   (void)lend;
    (void)frame;
    (void)bottom_up;
    return -2;

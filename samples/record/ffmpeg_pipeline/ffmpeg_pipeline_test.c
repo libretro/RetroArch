@@ -319,6 +319,83 @@ void *__wrap_av_malloc(size_t size)
    return __real_av_malloc(size);
 }
 
+/* Frames lent rather than copied: a few buffers that the encoder reads
+ * where they lie. One is written over the moment it is back, so a read
+ * past that is a wrong frame, and none may come back twice. */
+#define LENDS 3
+static bool lend_frames;
+static uint32_t *lend_buf[LENDS];
+static retro_atomic_int_t lend_free, lend_faults;
+static unsigned lend_made;
+static retro_atomic_int_t lend_back;
+
+static void lend_done(void *owner, unsigned slot)
+{
+   if (     owner != (void*)lend_buf || slot >= LENDS
+         || (retro_atomic_load_acquire_int(&lend_free) & (1 << slot)))
+   {
+      retro_atomic_fetch_add_int(&lend_faults, 1);
+      return;
+   }
+   memset(lend_buf[slot], 0x55, W * H * sizeof(uint32_t));
+   retro_atomic_fetch_add_int(&lend_back, 1);
+   retro_atomic_fetch_or_int(&lend_free, 1 << slot);
+}
+
+static bool lend_start(void)
+{
+   unsigned i;
+   lend_made = 0;
+   retro_atomic_int_init(&lend_free, (1 << LENDS) - 1);
+   retro_atomic_int_init(&lend_faults, 0);
+   retro_atomic_int_init(&lend_back, 0);
+   for (i = 0; i < LENDS; i++)
+      if (!(lend_buf[i] = (uint32_t*)malloc(W * H * sizeof(uint32_t) + 64)))
+         return false;
+   return true;
+}
+
+/* False: none free, the frame goes by copy */
+static bool lend_push(void *rec, unsigned n)
+{
+   struct record_video_data vid;
+   struct record_video_lease lease;
+   unsigned slot = 0;
+   bool up       = (n & 2) != 0;
+   int mask      = retro_atomic_load_acquire_int(&lend_free);
+   if (!mask)
+      return false;
+   while (!(mask & (1 << slot)))
+      slot++;
+   retro_atomic_fetch_and_int(&lend_free, ~(1 << slot));
+   paint(lend_buf[slot] + (up ? (H - 1) * W : 0), up ? -(ptrdiff_t)W : W, n);
+   vid.data    = lend_buf[slot] + (up ? (H - 1) * W : 0);
+   vid.dims    = VIDEO_SCALE_PACK(W, H);
+   vid.pitch   = (up ? -4 : 4) * W;
+   vid.is_dupe = false;
+   lease.done  = lend_done;
+   lease.owner = (void*)lend_buf;
+   lease.slot  = slot;
+   lend_made++;
+   if (!record_ffmpeg.push_video_lend(rec, &vid, &lease))
+      retro_atomic_fetch_add_int(&lend_faults, 1);
+   return true;
+}
+
+static bool lend_end(void)
+{
+   unsigned i;
+   bool ok = !retro_atomic_load_acquire_int(&lend_faults) && lend_made
+      && retro_atomic_load_acquire_int(&lend_back) == (int)lend_made;
+   for (i = 0; i < LENDS; i++)
+      free(lend_buf[i]);
+   if (!ok)
+      fprintf(stderr, "lent frames: %u lent, %d back, %d faults\n", lend_made,
+            retro_atomic_load_acquire_int(&lend_back),
+            retro_atomic_load_acquire_int(&lend_faults));
+   return ok;
+}
+
 static int run(bool drop, bool rotated_dupes)
 {
    struct record_params params;
@@ -358,6 +435,8 @@ static int run(bool drop, bool rotated_dupes)
    params.video_fifo_frames          = drop ? 8 : 32;
 
    remove(OUT);
+   if (lend_frames && !lend_start())
+      return 1;
    rec = record_ffmpeg.init(&params);
    if (!rec)
    {
@@ -400,7 +479,9 @@ static int run(bool drop, bool rotated_dupes)
             && !record_ffmpeg.push_video_readback(rec, vid.dims, &n,
                paint_readback, true))
          return 1;
-      if (!fault_mode && !rotated_dupes && !(n & 1))
+      if (lend_frames && !vid.is_dupe)
+         handled = lend_push(rec, n);
+      else if (!fault_mode && !rotated_dupes && !(n & 1))
          handled = record_ffmpeg.push_video_readback(rec, vid.dims, &n,
                paint_readback, false);
       if (!handled && !record_ffmpeg.push_video(rec, &vid))
@@ -437,6 +518,13 @@ static int run(bool drop, bool rotated_dupes)
    record_ffmpeg.free(rec);
    free(fb);
    free(fbp);
+   if (lend_frames)
+   {
+      if (!lend_end())
+         return 1;
+      printf("[pass] %u of %u frames lent, all of them back\n", lend_made,
+            FRAMES);
+   }
    if (fault_mode == 13)
    {
       /* No second video scratch allocation after the worker joins. */
@@ -839,6 +927,40 @@ int record_finalize_test_run(void);
 int record_audio_growth_test_run(void);
 int record_video_stride_test_run(void);
 
+/* A recording freed with no finalize: its frames come back all the same */
+static int lend_abandoned(void)
+{
+   struct record_params params;
+   void *rec;
+   unsigned n;
+   memset(&params, 0, sizeof(params));
+   params.fps                       = FPS;
+   params.samplerate                = RATE;
+   params.filename                  = OUT;
+   params.audio_resampler           = "sinc";
+   params.out_dims                  = VIDEO_SCALE_PACK(W, H);
+   params.fb_dims                   = VIDEO_SCALE_PACK(W, H);
+   params.channels                  = 2;
+   params.video_record_scale_factor = 1;
+   params.video_stream_scale_factor = 1;
+   params.video_record_threads      = 1;
+   params.aspect_ratio              = (float)W / H;
+   params.preset                    = RECORD_CONFIG_TYPE_RECORDING_LOSSLESS_QUALITY;
+   params.pix_fmt                   = FFEMU_PIX_ARGB8888;
+   params.video_fifo_frames         = 8;
+   if (!lend_start() || !(rec = record_ffmpeg.init(&params)))
+      return 1;
+   for (n = 0; n < LENDS; n++)
+      if (!lend_push(rec, n))
+         break;
+   record_ffmpeg.free(rec);
+   remove(OUT);
+   if (!lend_end())
+      return 1;
+   printf("[pass] an abandoned recording hands its frames back\n");
+   return 0;
+}
+
 int main(void)
 {
    producer_thread_id = sthread_get_current_thread_id();
@@ -848,6 +970,11 @@ int main(void)
    if (     geometry() || open_only() || log_lines_whole()
          || run(false, false) || run(true, false) || run(false, true))
       return 1;
+   lend_frames = true;
+   if (     run(false, false) || run(true, false) || run(false, true)
+         || lend_abandoned())
+      return 1;
+   lend_frames = false;
    for (fault_mode = 1; fault_mode <= 15; fault_mode++)
    {
 #ifndef PLAIN_RING

@@ -4339,7 +4339,8 @@ static void recording_dump_frame(
        * recording was opened for. */
       if (video_st->thread_wrapper_active)
          taken = video_thread_record_take(video_st->data,
-               record_st->gpu_dims, record_st->gpu_bgrx, &gpu_frame,
+               record_st->gpu_dims, record_st->gpu_bgrx,
+               record_st->driver->push_video_lend != NULL, &gpu_frame,
                &bottom_up);
       if (taken == -1)
          return;
@@ -4443,6 +4444,22 @@ static void recording_dump_frame(
             + (VIDEO_SCALE_H(ffemu_data.dims) - 1) * ffemu_data.pitch;
          ffemu_data.pitch = -ffemu_data.pitch;
       }
+#ifdef HAVE_THREADS
+      if (taken == 1 && record_st->driver->push_video_lend)
+      {
+         struct record_video_lease lease;
+         if (video_thread_record_lend(video_st->data, &lease))
+         {
+            if (!record_st->driver->push_video_lend(record_st->data,
+                     &ffemu_data, &lease))
+            {
+               record_st->driver->push_video(record_st->data, &ffemu_data);
+               lease.done(lease.owner, lease.slot);
+            }
+            return;
+         }
+      }
+#endif
    }
    else
       ffemu_data.is_dupe = !data;

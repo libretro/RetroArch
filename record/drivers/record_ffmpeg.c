@@ -302,10 +302,12 @@ typedef struct ffmpeg
    int64_t  video_last_key_pts;
 } ffmpeg_t;
 
-/* attr_fifo record: the frame plus the drops right before it. */
+/* attr_fifo record: the frame plus the drops right before it. One that
+ * was lent is read where it lies, and has nothing in video_fifo. */
 struct ff_video_attr
 {
    struct record_video_data vid;
+   struct record_video_lease lease;    /* done is NULL for the others */
    unsigned pts_skip;
 };
 
@@ -1487,8 +1489,16 @@ static void deinit_thread(ffmpeg_t *handle)
 
 static void deinit_thread_buf(ffmpeg_t *handle)
 {
+   struct ff_video_attr attr;
    if (!handle->fifos_init)
       return;
+   /* The frames never encoded still go back */
+   while (retro_spsc_read_avail(&handle->attr_fifo) >= sizeof(attr))
+   {
+      retro_spsc_read(&handle->attr_fifo, &attr, sizeof(attr));
+      if (attr.lease.done)
+         attr.lease.done(attr.lease.owner, attr.lease.slot);
+   }
    retro_spsc_free(&handle->audio_fifo);
    retro_spsc_free(&handle->attr_fifo);
    retro_spsc_free(&handle->video_fifo);
@@ -1943,8 +1953,11 @@ static void ffmpeg_video_fifo_write(ffmpeg_t *handle,
    }
 }
 
+/* @reserved: the frame is in the video ring already, unpublished.
+ * @lease: it is lent, and @lent set once it is the encoder's. */
 static bool ffmpeg_push_video_impl(void *data,
-      const struct record_video_data *vid, bool *reserved)
+      const struct record_video_data *vid, bool *reserved,
+      const struct record_video_lease *lease, bool *lent)
 {
    unsigned rows;
    size_t video_bytes;
@@ -1974,20 +1987,25 @@ static bool ffmpeg_push_video_impl(void *data,
    /* Tightly pack our frame to conserve memory.
     * libretro tends to use a very large pitch.
     */
-   attr.vid      = *vid;
-   attr.pts_skip = 0;
+   attr.vid           = *vid;
+   attr.pts_skip      = 0;
+   attr.lease.done    = NULL;
+   attr.lease.owner   = NULL;
+   attr.lease.slot    = 0;
 
    if (attr.vid.is_dupe)
    {
       attr.vid.dims  = 0;
       attr.vid.pitch = 0;
    }
+   else if (lease)
+      attr.lease     = *lease;
    else
       attr.vid.pitch = (int)(VIDEO_SCALE_W(attr.vid.dims)
             * handle->video.pix_size);
 
    rows        = VIDEO_SCALE_H(attr.vid.dims);
-   video_bytes = (size_t)rows * attr.vid.pitch;
+   video_bytes = attr.lease.done ? 0 : (size_t)rows * attr.vid.pitch;
 
    handle->video_frames_in++;
 
@@ -2046,6 +2064,8 @@ static bool ffmpeg_push_video_impl(void *data,
       retro_spsc_write_end(&handle->video_fifo, video_bytes);
       *reserved = false;
    }
+   else if (attr.lease.done)
+      *lent = true;
    else
       ffmpeg_video_fifo_write(handle, (const uint8_t*)vid->data,
             vid->pitch, rows, (size_t)attr.vid.pitch);
@@ -2178,7 +2198,7 @@ static bool ffmpeg_push_video_readback(void *data, unsigned dims, void *video,
       vid.dims    = dims;
       vid.pitch   = (int)VIDEO_SCALE_W(dims) * (bottom_up ? -4 : 4);
       vid.is_dupe = false;
-      ffmpeg_push_video_impl(data, &vid, &reserved);
+      ffmpeg_push_video_impl(data, &vid, &reserved, NULL, NULL);
    }
    /* A pending GPU read, a skipped frame or shutdown publishes nothing. */
    if (reserved)
@@ -2192,9 +2212,27 @@ static bool ffmpeg_push_video(void *data,
    bool ret;
    bool perf = ffmpeg_perf_enabled();
    performance_counter_start_plus(perf, ffmpeg_perf_push_video);
-   ret = ffmpeg_push_video_impl(data, vid, NULL);
+   ret = ffmpeg_push_video_impl(data, vid, NULL, NULL, NULL);
    performance_counter_stop_plus(perf, ffmpeg_perf_push_video);
    return ret;
+}
+
+static bool ffmpeg_push_video_lend(void *data,
+      const struct record_video_data *vid,
+      const struct record_video_lease *lease)
+{
+   bool perf;
+   bool lent = false;
+   if (!data || vid->is_dupe || !vid->data)
+      return false;
+   perf      = ffmpeg_perf_enabled();
+   performance_counter_start_plus(perf, ffmpeg_perf_push_video);
+   ffmpeg_push_video_impl(data, vid, NULL, lease, &lent);
+   performance_counter_stop_plus(perf, ffmpeg_perf_push_video);
+   /* A frame that was dropped, or came after the encoder stopped */
+   if (!lent)
+      lease->done(lease->owner, lease->slot);
+   return true;
 }
 
 static bool ffmpeg_push_audio(void *data,
@@ -3029,6 +3067,16 @@ static void ffmpeg_video_fifo_take(ffmpeg_t *handle, void *scratch, bool wake_pr
    bool borrowed;
 
    retro_spsc_read(&handle->attr_fifo, &attr, sizeof(attr));
+   if (attr.lease.done)
+   {
+      ffmpeg_prepare_video_frame(handle, &attr.vid);
+      attr.lease.done(attr.lease.owner, attr.lease.slot);
+      if (wake_producer)
+         retro_eventcount_notify(&handle->space);
+      if (!ffmpeg_encode_prepared_frame(handle, attr.pts_skip))
+         handle->encode_failed = true;
+      return;
+   }
    bytes = (size_t)VIDEO_SCALE_H(attr.vid.dims) * abs(attr.vid.pitch);
 
    borrowed = bytes && retro_spsc_read_begin(&handle->video_fifo, &src) >= bytes;
@@ -3257,4 +3305,5 @@ const record_driver_t record_ffmpeg = {
    ffmpeg_push_audio,
    ffmpeg_finalize,
    "ffmpeg", ffmpeg_push_audio_convert, ffmpeg_push_video_readback,
+   ffmpeg_push_video_lend
 };

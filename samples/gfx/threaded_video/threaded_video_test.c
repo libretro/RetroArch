@@ -16763,6 +16763,145 @@ static void record_format_once(bool threaded)
    free(buf);
 }
 
+/* A recorder that reads the wrapper's frames where they lie: one it
+ * holds stays as it was, whatever is drawn after it, also once the
+ * wrapper is gone, and one held for each it can be lent has the rest come
+ * by copy. */
+#define LENDREC_HELD 8
+static struct
+{
+   struct record_video_lease lease;
+   const uint8_t *data;
+   uint32_t sum;
+   int pitch;
+} lendrec_held[LENDREC_HELD];
+static unsigned lendrec_count, lendrec_copied, lendrec_rows;
+
+static uint32_t lendrec_sum(const uint8_t *data, int pitch)
+{
+   unsigned x, y;
+   uint32_t sum = 5381;
+   for (y = 0; y < lendrec_rows; y++, data += pitch)
+      for (x = 0; x < (unsigned)abs(pitch); x++)
+         sum = sum * 33 + data[x];
+   return sum;
+}
+
+static bool lendrec_push_video(void *data, const struct record_video_data *v)
+{
+   (void)data;
+   if (!v->is_dupe && v->data)
+      lendrec_copied++;
+   return true;
+}
+
+static bool lendrec_push_video_lend(void *data,
+      const struct record_video_data *v,
+      const struct record_video_lease *lease)
+{
+   (void)data;
+   if (lendrec_count == LENDREC_HELD)
+      return false;
+   lendrec_held[lendrec_count].lease = *lease;
+   lendrec_held[lendrec_count].data  = (const uint8_t*)v->data;
+   lendrec_held[lendrec_count].pitch = v->pitch;
+   lendrec_held[lendrec_count].sum   = lendrec_sum(
+         (const uint8_t*)v->data, v->pitch);
+   lendrec_count++;
+   return true;
+}
+
+static const record_driver_t lendrec_driver = {
+   NULL, NULL, lendrec_push_video, reclane_push_audio, NULL, "lendrec",
+   NULL, NULL, lendrec_push_video_lend
+};
+
+static void lendrec_give_back(const char *when)
+{
+   unsigned i;
+   for (i = 0; i < lendrec_count; i++)
+   {
+      CHECK(lendrec_sum(lendrec_held[i].data, lendrec_held[i].pitch)
+            == lendrec_held[i].sum,
+            "record lend lane: lent frame %u was written over (%s)", i, when);
+      lendrec_held[i].lease.done(lendrec_held[i].lease.owner,
+            lendrec_held[i].lease.slot);
+   }
+   lendrec_count = 0;
+}
+
+static void lane_record_lend(void)
+{
+   struct video_viewport vp;
+   unsigned i, most               = 0;
+   unsigned had                   = failures;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   recording_state_t *rec_st      = recording_state_get_ptr();
+   dylib_t lib                    = runloop_state_get_ptr()->lib_handle;
+   void (*stamp)(unsigned)        = lib
+      ? (void (*)(unsigned))dylib_proc(lib, "harness_core_stamp") : NULL;
+   recording_state_t saved;
+   size_t saved_size;
+
+   set_threaded_via_setting(true);
+   run_frames(4);
+   if (menu_is_up())
+      command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+   if (!video_thread_record_has_reader(video_st->data))
+   {
+      fprintf(stderr, "[skip] record lend lane: no recording reader\n");
+      return;
+   }
+   /* Each frame another picture */
+   if (stamp)
+      stamp(1);
+   run_frames(3);
+   memset(&vp, 0, sizeof(vp));
+   video_driver_get_viewport_info(&vp);
+   saved                     = *rec_st;
+   saved_size                = video_st->record_gpu_size;
+   lendrec_rows              = VIDEO_SCALE_H(vp.dims);
+   lendrec_count             = lendrec_copied = 0;
+   rec_st->driver            = &lendrec_driver;
+   rec_st->gpu_dims          = vp.dims;
+   rec_st->gpu_bgrx          = true;
+   rec_st->enable            = true;
+   video_st->record_gpu_size = VIDEO_SCALE_AREA(vp.dims) * 4;
+   rec_st->data              = (void*)&lendrec_driver;
+
+   for (i = 0; i < 90 && !lendrec_copied; i++)
+   {
+      run_frames(1);
+      video_thread_wait_idle();
+   }
+   most = lendrec_count;
+   CHECK(most == 3 && lendrec_copied,
+         "record lend lane: %u frames held, %u copied", most, lendrec_copied);
+   run_frames(6);
+   lendrec_give_back("drawing on");
+   /* What came back is lent again */
+   for (i = 0; i < 30 && lendrec_count < 2; i++)
+   {
+      run_frames(1);
+      video_thread_wait_idle();
+   }
+   CHECK(lendrec_count == 2, "record lend lane: %u frames lent again",
+         lendrec_count);
+   *rec_st                   = saved;
+   video_st->record_gpu_size = saved_size;
+   video_thread_record_stop(video_st->data);
+   run_frames(6);
+   /* The wrapper goes with two of its frames held */
+   set_threaded_via_setting(false);
+   run_frames(4);
+   lendrec_give_back("the wrapper gone");
+   if (stamp)
+      stamp(0);
+   run_frames(2);
+   if (failures == had)
+      fprintf(stderr, "[pass] record lend lane\n");
+}
+
 /* A recording stopped while a frame that reads it back is drawing:
  * the stop hands the buffers back to be freed once no frame names
  * them, and does not wait for the frame */
@@ -22268,6 +22407,7 @@ int main(int argc, char *argv[])
    {
       lane_record_format();
       lane_record_order();
+      lane_record_lend();
       goto shutdown;
    }
    if (getenv("HARNESS_HDR_MODE"))
@@ -22638,6 +22778,7 @@ int main(int argc, char *argv[])
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "xvideo")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gdi")))
       lane_record_order();
+      lane_record_lend();
    if (     real_driver()
          && (  !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gl1")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "metal")))
