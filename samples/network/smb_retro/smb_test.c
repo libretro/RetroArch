@@ -218,6 +218,37 @@ int main(int argc, char **argv)
       CHECK(!rsmb_mkdir_held(c, "no_such/rsmb_held", &error) && error == -ENOENT, "nowhere to be");
    }
 
+   /* a session that was lost, which the server has not missed: what it
+    * holds goes as the next one names it, and not before. Not a guest's,
+    * who could be anyone */
+   if (!getenv("SMB_GUEST"))
+   {
+      struct rsmb_ctx  *lost = c;
+      struct rsmb_file *held;
+      int               error;
+      CHECK((held = rsmb_mkdir_held(lost, "rsmb_held", &error)), "held");
+      for (i = 0; i < 2; i++)
+      {
+         CHECK((c = rsmb_new()), "another");
+         rsmb_set_credentials(c, argv[3], argv[4], argc > 5 ? argv[5] : "");
+         rsmb_set_timeout(c, 5);
+         if (getenv("SMB_KRB_REALM"))
+            rsmb_set_kerberos(c, getenv("SMB_KRB_REALM"), getenv("SMB_KRB_KDC"),
+                  getenv("SMB_KRB_PORT") ? (uint16_t)atoi(getenv("SMB_KRB_PORT")) : 0);
+         if (getenv("SMB_PORT"))
+            rsmb_set_port(c, (uint16_t)atoi(getenv("SMB_PORT")));
+         if (i)
+            rsmb_set_previous(c, rsmb_get_session(lost));
+         CHECK(rsmb_connect(c, argv[1], argv[2]) == 0, "connect");
+         CHECK(rsmb_mkdir(c, "rsmb_held") == (i ? 0 : -EEXIST), "there until it is named");
+         if (!i)
+            rsmb_free(c);
+      }
+      CHECK(rsmb_unlink(c, "rsmb_held") == 0, "and free");
+      CHECK(rsmb_stat(lost, "rsmb_held", &st) < 0, "the other is no more");
+      rsmb_free(lost);                /* and @held with it */
+   }
+
    /* a copy made by the server: of nothing, of a little, and of more than
     * one request takes */
    {

@@ -22,6 +22,12 @@ void smb2_set_timeout(struct smb2_context *smb2, int seconds);
 int smb2_connect_share(struct smb2_context *smb2, const char *server,
       const char *share, const char *user);
 int smb2_disconnect_share(struct smb2_context *smb2);
+int smb2_get_fd(struct smb2_context *smb2);
+#ifndef SMB_TEST_PLAIN
+#define SMB2_HAVE_PREVIOUS
+#endif
+uint64_t smb2_get_session(struct smb2_context *smb2);
+void smb2_set_previous(struct smb2_context *smb2, uint64_t session);
 uint32_t smb2_get_max_read_size(struct smb2_context *smb2);
 uint32_t smb2_get_max_write_size(struct smb2_context *smb2);
 struct smb2fh *smb2_open(struct smb2_context *smb2, const char *path, int flags);

@@ -203,6 +203,7 @@ struct rsmb_ctx
    char    *password;
    char    *domain;
    uint64_t session_id;
+   uint64_t previous;         /* PreviousSessionId: rsmb_set_previous() */
    uint64_t message_id;
    uint32_t tree_id;
    uint32_t max_read;
@@ -376,14 +377,27 @@ static void rsmb_filetime(struct rsmb_stat *st, uint64_t ft)
 
 /* ---- transport ---------------------------------------------------- */
 
+/* The connection is over: nothing sent on it from here would be answered,
+ * and a late answer would be taken for the next one's. All else fails at
+ * once then, with no wait of its own. */
+static void rsmb_drop(struct rsmb_ctx *c)
+{
+   if (c->fd >= 0)
+      socket_close(c->fd);
+   c->fd        = -1;
+   c->connected = 0;
+   crypto_memzero(c->session_key, 16);
+   crypto_memzero(c->signing_key, 16);
+   crypto_memzero(&c->sign_gcm, sizeof(c->sign_gcm));
+   crypto_memzero(c->enc_key, 16);
+   crypto_memzero(c->dec_key, 16);
+}
+
 static bool rsmb_cancelled(struct rsmb_ctx *c)
 {
    if (!c->cancelled || !c->cancelled(c->cancel_data))
       return false;
-   if (c->fd >= 0)
-      socket_close(c->fd);
-   c->fd = -1;
-   c->connected = 0;
+   rsmb_drop(c);
    rsmb_err(c, "request cancelled");
    return true;
 }
@@ -394,6 +408,8 @@ static bool rsmb_transfer(struct rsmb_ctx *c, void *data, size_t len, bool send)
 {
    uint8_t *p = (uint8_t*)data;
    retro_time_t deadline;
+   if (c->fd < 0)
+      return false;
    if (!c->cancelled)
       return send
          ? socket_send_all_blocking_with_timeout(c->fd, data, len,
@@ -444,6 +460,7 @@ static int rsmb_send_raw(struct rsmb_ctx *c, const uint8_t *msg, size_t len)
    {
       rsmb_err(c, "send failed or timed out");
       c->phase = RSMB_PHASE_CONNECT;
+      rsmb_drop(c);
       return -1;
    }
    return 0;
@@ -458,6 +475,7 @@ static int rsmb_recv_raw(struct rsmb_ctx *c, size_t *len)
    {
       rsmb_err(c, "receive failed or timed out");
       c->phase = RSMB_PHASE_CONNECT;
+      rsmb_drop(c);
       return -1;
    }
    n = ((size_t)nb[1] << 16) | ((size_t)nb[2] << 8) | nb[3];
@@ -465,12 +483,14 @@ static int rsmb_recv_raw(struct rsmb_ctx *c, size_t *len)
    {
       rsmb_err(c, "bad frame");
       c->phase = RSMB_PHASE_CONNECT;
+      rsmb_drop(c);
       return -1;
    }
    if (!rsmb_transfer(c, c->rx, n, false))
    {
       rsmb_err(c, "receive failed or timed out");
       c->phase = RSMB_PHASE_CONNECT;
+      rsmb_drop(c);
       return -1;
    }
    *len = n;
@@ -1557,6 +1577,7 @@ static int rsmb_session_setup_krb5(struct rsmb_ctx *c)
    smb_put16(b, 25);
    b[3] = 1;
    smb_put16(b + 12, SMB2_HDR_SIZE + 24);
+   smb_put64(b + 16, c->previous);
    blen = spnego_init_mech(b + 24, oid_krb5, sizeof(oid_krb5), tok, tok_len);
    smb_put16(b + 14, (unsigned)blen);
    if (rsmb_call(c, 24 + blen, &r, &rlen, 1) != 0)
@@ -1700,6 +1721,7 @@ static int rsmb_session_setup_ntlm(struct rsmb_ctx *c)
    smb_put16(b, 25);
    b[3] = 1;                                   /* SecurityMode: signing enabled */
    smb_put16(b + 12, SMB2_HDR_SIZE + 24);
+   smb_put64(b + 16, c->previous);
    blen = spnego_init(b + 24, neg, 32);
    smb_put16(b + 14, (unsigned)blen);
    if (rsmb_call(c, 24 + blen, &r, &rlen, 1) != 0)
@@ -1853,6 +1875,7 @@ static int rsmb_session_setup_ntlm(struct rsmb_ctx *c)
    smb_put16(b, 25);
    b[3] = 1;
    smb_put16(b + 12, SMB2_HDR_SIZE + 24);
+   smb_put64(b + 16, c->previous);
    blen = spnego_resp(b + 24, auth, auth_len);
    smb_put16(b + 14, (unsigned)blen);
    free(auth);
@@ -1995,6 +2018,9 @@ void rsmb_set_domain(struct rsmb_ctx *c, const char *domain)     { rsmb_set_str(
 
 void rsmb_set_port(struct rsmb_ctx *c, uint16_t port) { c->port = port; }
 
+uint64_t rsmb_get_session(const struct rsmb_ctx *c) { return c->session_id; }
+void rsmb_set_previous(struct rsmb_ctx *c, uint64_t session) { c->previous = session; }
+
 void rsmb_set_kerberos(struct rsmb_ctx *c, const char *realm, const char *kdc, uint16_t port)
 {
    strlcpy(c->krb_realm, realm ? realm : "", sizeof(c->krb_realm));
@@ -2111,8 +2137,7 @@ int rsmb_connect(struct rsmb_ctx *c, const char *server, const char *share)
    return 0;
 
 fail:
-   socket_close(c->fd);
-   c->fd = -1;
+   rsmb_drop(c);
    return -1;
 }
 
@@ -2132,14 +2157,7 @@ void rsmb_disconnect(struct rsmb_ctx *c)
       smb_put16(b, 4); smb_put16(b + 2, 0);
       rsmb_call(c, 4, &r, &rlen, 0);
    }
-   socket_close(c->fd);
-   c->fd        = -1;
-   c->connected = 0;
-   crypto_memzero(c->session_key, 16);
-   crypto_memzero(c->signing_key, 16);
-   crypto_memzero(&c->sign_gcm, sizeof(c->sign_gcm));
-   crypto_memzero(c->enc_key, 16);
-   crypto_memzero(c->dec_key, 16);
+   rsmb_drop(c);
 }
 
 void rsmb_free(struct rsmb_ctx *c)

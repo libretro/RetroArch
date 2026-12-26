@@ -85,6 +85,11 @@ void rsmb_set_domain(struct rsmb_ctx *c, const char *domain);
  * default of 10. */
 /* TCP port; 0 (the default) means 445. */
 void rsmb_set_port(struct rsmb_ctx *c, uint16_t port);
+/* The session of a context whose connection was lost, for the next one to
+ * tell the server at rsmb_connect(): what that has open, and locks others
+ * out of, is closed without waiting for the server to miss it. */
+uint64_t rsmb_get_session(const struct rsmb_ctx *c);
+void rsmb_set_previous(struct rsmb_ctx *c, uint64_t session);
 /**
  * rsmb_set_kerberos:
  * @realm    : the Kerberos realm ("EXAMPLE.COM"); NULL or "" turns

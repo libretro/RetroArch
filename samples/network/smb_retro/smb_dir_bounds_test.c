@@ -636,6 +636,36 @@ static void test_chains(void)
    }
 }
 
+/* A connection that failed a request is not used for another: a late
+ * answer would be taken for the next one's */
+static void test_dropped(void)
+{
+   unsigned i;
+   for (i = 0; i < 3; i++)
+   {
+      /* it ends; it says nothing in time; it says what is no frame */
+      struct script    s;
+      struct rsmb_stat st;
+      retro_time_t     start;
+      script_open(&s, 10);
+      socket_set_block(s.c->fd, false);
+      s.c->connected  = 1;
+      s.c->session_id = 99;
+      memset(s.c->session_key, 1, 16);
+      if (!i)
+         shutdown(s.fd, SHUT_WR);
+      else if (i == 2 && write(s.fd, "\1\2\3\4", 4) != 4)
+         failures++;
+      CHECK(rsmb_stat(s.c, "a", &st) < 0, "no answer");
+      CHECK(rsmb_get_fd(s.c) < 0 && !s.c->connected && !s.c->session_key[0], "and it is over");
+      start = cpu_features_get_time_usec();
+      CHECK(rsmb_stat(s.c, "a", &st) < 0 && rsmb_unlink(s.c, "a") < 0, "for all that follows");
+      CHECK(cpu_features_get_time_usec() - start < 500000, "at once");
+      CHECK(rsmb_get_session(s.c) == 99, "which one it was is known");
+      script_close(&s);
+   }
+}
+
 /* Writes that are not waited for one by one */
 static void test_write_ahead(void)
 {
@@ -763,6 +793,7 @@ int main(void)
 #ifndef _WIN32
    test_chains();
    test_write_ahead();
+   test_dropped();
 #endif
    test_cancelled_transport();
    if (failures)

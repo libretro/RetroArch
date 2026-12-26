@@ -11,6 +11,7 @@ typedef struct
 {
    bool     used;
    bool     dir;
+   bool     held;               /* goes with the connection */
    char     path[512];
    uint8_t *data;
    size_t   len;
@@ -43,6 +44,14 @@ typedef struct
    int      ahead_ends;         /* no place for the one after so many */
    int      ahead_fails;        /* so many of them fail, as is told later */
    bool     ahead_lost;         /* and nothing is answered after that */
+   unsigned requests;
+   unsigned drop_at;            /* the connection is lost at this one, ... */
+   bool     drop_done;          /* ... which is done, or not */
+   bool     down;
+   unsigned drops;
+   unsigned connects;
+   int      refuse_connects;    /* so many */
+   uint64_t previous;           /* the session the last one named */
    unsigned puts;               /* files written in one message */
    int      put_says;           /* what the next one says instead */
    unsigned mkdirs;             /* asked for */
@@ -76,6 +85,8 @@ extern bool fake_smb_no_over;
 extern bool fake_smb_no_copy;
 /* Nor takes a file in one message, or says at its close what it is */
 extern bool fake_smb_no_put;
+/* A lock outlives the connection it was made on */
+extern bool fake_smb_plain_locks;
 
 struct smb2_context *fake_smb_ctx(void);
 void         fake_smb_reset(void);

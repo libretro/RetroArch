@@ -176,11 +176,11 @@ cat > $D/smb.conf << EOC
 EOC
 }
 stop; port_free; guestconf; smbd -s $D/smb.conf -D
-i=0; while [ $i -lt 50 ] && ! $RUN ./smb_test$EXE 127.0.0.1 public nobody x RETRO >$D/out 2>&1; do
+i=0; while [ $i -lt 50 ] && ! SMB_GUEST=1 $RUN ./smb_test$EXE 127.0.0.1 public nobody x RETRO >$D/out 2>&1; do
    grep -q "bad signature" $D/out && break
    i=$((i + 1)); sleep 0.2
 done
-if $RUN ./smb_test$EXE 127.0.0.1 public nobody x RETRO >$D/out 2>&1; then
+if SMB_GUEST=1 $RUN ./smb_test$EXE 127.0.0.1 public nobody x RETRO >$D/out 2>&1; then
    echo "ok:   guest session (unsigned under mandatory signing)"
 else
    echo "FAIL: guest session: $(cat $D/out)"; exit 1

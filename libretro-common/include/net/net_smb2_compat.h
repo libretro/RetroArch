@@ -256,6 +256,10 @@ static INLINE int smb2_rmdir(struct smb2_context *ctx, const char *path)   { ret
 static INLINE uint8_t *smb2_write_place(struct smb2_context *ctx, struct smb2fh *fh, size_t *len) { return rsmb_write_place(SMB2_CTX(ctx), SMB2_FH(fh), len); }
 static INLINE int smb2_write_send(struct smb2_context *ctx, struct smb2fh *fh, size_t len) { return rsmb_write_send(SMB2_CTX(ctx), SMB2_FH(fh), len); }
 static INLINE int smb2_write_wait(struct smb2_context *ctx) { return rsmb_write_wait(SMB2_CTX(ctx)); }
+/* Not of libsmb2: rsmb_set_previous() */
+#define SMB2_HAVE_PREVIOUS
+static INLINE uint64_t smb2_get_session(struct smb2_context *ctx) { return rsmb_get_session(SMB2_CTX(ctx)); }
+static INLINE void smb2_set_previous(struct smb2_context *ctx, uint64_t session) { rsmb_set_previous(SMB2_CTX(ctx), session); }
 /* Not of libsmb2: rsmb_mkdir_held() */
 #define SMB2_HAVE_MKDIR_HELD
 static INLINE struct smb2fh *smb2_mkdir_held(struct smb2_context *ctx, const char *path, int *error) { return (struct smb2fh*)(void*)rsmb_mkdir_held(SMB2_CTX(ctx), path, error); }

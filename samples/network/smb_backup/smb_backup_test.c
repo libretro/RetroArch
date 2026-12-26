@@ -46,6 +46,7 @@
 /* not a tenth of a second */
 #define CLOUD_SYNC_LOCK_TRIES 4
 #define CLOUD_SYNC_LOCK_WAIT  0
+#define SMB_CONNECT_WAIT      0
 #include "../../../network/cloud_sync/smb.c"
 
 #include "fake_smb.h"
@@ -1115,6 +1116,202 @@ static void set_destructive(bool on)
    smb_sync_capture();
 }
 
+static void md5_of(char *hex, const char *text)
+{
+   MD5_CTX       ctx;
+   unsigned char digest[16];
+   MD5_Init(&ctx);
+   MD5_Update(&ctx, text, (unsigned long)strlen(text));
+   MD5_Final(digest, &ctx);
+   cloud_sync_md5_hex(hex, digest);
+}
+
+/* The connection is lost at each request there is, before it gets there or
+ * before its answer does, and things come to what they would have */
+static void test_link_lost(void)
+{
+   /* what is done, to what, how */
+   static const struct
+   {
+      char what;                    /* u, d, r or l */
+      const char *old;
+      const char *text;
+      bool destructive;
+      bool known;
+      const char *path;
+   } t[] = {
+      { 'u', "old", "new",  false, true,  "saves/a.srm" },
+      { 'u', "old", "new",  true,  true,  "saves/a.srm" },
+      { 'u', "old", "new",  false, false, "saves/a.srm" },
+      { 'u', "old", "new",  true,  false, "saves/a.srm" },
+      { 'u', NULL,  "new",  false, true,  "saves/a.srm" },
+      { 'u', NULL,  "new",  false, false, "new/dir/a.srm" },
+      { 'u', "old", "",     false, true,  "saves/a.srm" },
+      { 'u', "old", "0123456789012345678901234567890123456789012345678901234567890123456789",
+                            false, true,  "saves/a.srm" },
+      { 'u', "old", "new",  false, false, CLOUD_SYNC_SERVER_MANIFEST },
+      { 'd', "old", NULL,   false, true,  "saves/a.srm" },
+      { 'd', "old", NULL,   true,  true,  "saves/a.srm" },
+      { 'd', NULL,  NULL,   false, false, "saves/a.srm" },
+      { 'r', "0123456789012345678901234567", NULL, false, false, "saves/a.srm" },
+      { 'r', NULL,  NULL,   false, false, "saves/a.srm" },
+      { 'l', "old", NULL,   false, false, "saves/a.srm" } };
+   unsigned i, n, done;
+   for (i = 0; i < sizeof(t) / sizeof(t[0]); i++)
+   for (done = 0; done < 2; done++)
+   {
+      unsigned gave_up = 0;
+      for (n = 1; ; n++)
+      {
+         cloud_sync_version_t v;
+         done_t               d;
+         fake_node_t         *kept;
+         unsigned             k, at;
+         bool                 ok;
+         char                 md5[33];
+         fresh_share("");
+         fake_smb_add_dir("saves");
+         if (t[i].old)
+            fake_smb_put(t[i].path, t[i].old);
+         memset(&v, 0, sizeof(v));
+         if ((v.known = t[i].known) && t[i].old)
+            md5_of(v.etag, t[i].old);
+         fake_smb.drop_at   = n;
+         fake_smb.drop_done = done;
+         memset(&d, 0, sizeof(d));
+         *got = '\0';
+         *listed = '\0';
+         upload_version = &v;
+         if (t[i].what == 'u')
+            upload(t[i].path, t[i].text, t[i].destructive, &d);
+         else if (t[i].what == 'd')
+         {
+            config_get_ptr()->bools.cloud_sync_destructive = t[i].destructive;
+            smb_sync_capture();
+            smb_free(t[i].path, &v, on_done, &d);
+         }
+         else if (t[i].what == 'r')
+            smb_read(t[i].path, tmp, &v, on_read, &d);
+         else
+            smb_list(tmp, on_list, &d);
+         upload_version = NULL;
+         ok = d.success;
+         if (!ok && fake_smb_plain_locks && done && t[i].what != 'r')
+            gave_up++;              /* a lock that is not known to be its own */
+         else
+            CHECK(ok, "%u: lost at %u, %u: failed", i, n, done);
+         CHECK(d.calls == 1, "%u: lost at %u, %u: said %u times", i, n, done, d.calls);
+         CHECK(!v.refused, "%u: lost at %u, %u: refused", i, n, done);
+         CHECK(!fake_smb.open_files && !fake_smb.open_dirs, "%u: lost at %u, %u: %d open", i, n, done, fake_smb.open_files);
+         if (t[i].what == 'u')
+         {
+            CHECK(ok || t[i].old ? fake_smb_is(t[i].path, ok ? t[i].text : t[i].old) : !fake_smb_find(t[i].path), "%u: lost at %u, %u: what is there", i, n, done);
+            md5_of(md5, t[i].text);
+            CHECK(!ok || (!strcmp(v.md5, md5) && !strncmp(v.etag, md5, 32)), "%u: lost at %u, %u: its version", i, n, done);
+         }
+         if (t[i].what == 'd')
+            CHECK(!fake_smb_find(t[i].path) == ok, "%u: lost at %u, %u: gone", i, n, done);
+         if (t[i].what == 'r')
+            CHECK(!strcmp(got, t[i].old ? t[i].old : "(no file)"), "%u: lost at %u, %u: read %s", i, n, done, got);
+         if (t[i].what == 'l')
+            CHECK(!strcmp(listed, "saves/a.srm\n"), "%u: lost at %u, %u: listed %s", i, n, done, listed);
+         CHECK(!ok || no_temp_files(), "%u: lost at %u, %u: something is left", i, n, done);
+         CHECK(!fake_smb_find("saves/a.srm.rareplaced"), "%u: lost at %u, %u: set aside", i, n, done);
+         backups_of(t[i].path, &kept);
+         /* those of one second too, that end in a number */
+         for (k = 0, at = 0; at < FAKE_SMB_MAX_NODES; at++)
+            if (     fake_smb.nodes[at].used && !strncmp(fake_smb.nodes[at].path, t[i].path, strlen(t[i].path))
+                  && fake_smb.nodes[at].path[strlen(t[i].path)] == '-')
+               k++;
+         /* a copy that was not known to have been made is one too many */
+         if (ok && t[i].old && !t[i].destructive && strchr("ud", t[i].what) && strchr(t[i].path, '/'))
+            CHECK(k && kept && k <= 1 + done && fake_smb_is(kept->path, t[i].old), "%u: lost at %u, %u: %u kept", i, n, done, k);
+         else if (ok)
+            CHECK(!k, "%u: lost at %u, %u: %u kept", i, n, done, k);
+         CHECK(fake_smb.connects == (fake_smb.down ? 0u : fake_smb.drops), "%u: lost at %u, %u: connected %u times", i, n, done, fake_smb.connects);
+#ifdef SMB2_HAVE_PREVIOUS
+         CHECK(!fake_smb.connects || fake_smb.previous == 77, "and says which was lost");
+#endif
+         if (!fake_smb.drops)
+            break;
+      }
+      CHECK(n > 1 && gave_up <= 1, "%u: %u requests, %u given up", i, n, gave_up);
+   }
+   /* not one that refuses what is meant */
+   for (n = 1; n < 40; n++)
+   {
+      cloud_sync_version_t v;
+      done_t               d;
+      fresh_share("");
+      fake_smb_add_dir("saves");
+      fake_smb_put("saves/a.srm", "other");
+      memset(&v, 0, sizeof(v));
+      v.known = true;
+      md5_of(v.etag, "old");
+      fake_smb.drop_at   = n / 2 + 1;
+      fake_smb.drop_done = n & 1;
+      upload_version     = &v;
+      upload("saves/a.srm", "new", n & 4, &d);
+      upload_version     = NULL;
+      CHECK(!d.success && fake_smb_is("saves/a.srm", "other"), "another's, lost at %u", n);
+      CHECK(v.refused || (fake_smb_plain_locks && (n & 1)), "and said so, lost at %u", n);
+   }
+   /* another's comes in as this one takes its place, and is then replaced
+    * or not: what is said is what is so */
+   for (n = 1; n < 60; n++)
+   {
+      done_t d;
+      fresh_share("");
+      fake_smb_add_dir("saves");
+      fake_smb.race_to   = "saves/a.srm";
+      fake_smb.drop_at   = n / 2 + 1;
+      fake_smb.drop_done = n & 1;
+      upload("saves/a.srm", "new", false, &d);
+      CHECK(fake_smb_is("saves/a.srm", d.success ? "new" : "other")
+            || (fake_smb_plain_locks && !d.success && fake_smb.race_to), "%d, and lost at %u", d.success, n);
+   }
+   /* the new one is refused its place, and the old one is put back */
+   for (n = 4; n < 160; n++)
+   {
+      done_t d;
+      fresh_share("");
+      fake_smb_add_dir("saves");
+      fake_smb_put("saves/a.srm", "old");
+      fake_smb.fail_rename_number = 2;
+      fake_smb.drop_at            = n / 4;
+      fake_smb.drop_done          = n & 1;
+      upload("saves/a.srm", "new", (n & 2) != 0, &d);
+      CHECK(fake_smb_is("saves/a.srm", d.success ? "new" : "old"), "%d, and lost at %u", d.success, n);
+   }
+   /* a server that is not back at once, and one that is not back */
+   for (i = 0; i < 2; i++)
+   {
+      done_t d;
+      fresh_share("");
+      fake_smb_add_dir("saves");
+      fake_smb.drop_at         = 2;
+      fake_smb.refuse_connects = i ? 100 : SMB_CONNECT_TRIES - 1;
+      upload("saves/a.srm", "new", false, &d);
+      CHECK(d.calls == 1 && d.success == !i, "back in time: %d", d.success);
+      CHECK(fake_smb.connects == SMB_CONNECT_TRIES, "%u tries", fake_smb.connects);
+      upload("saves/b.srm", "new", false, &d);
+      CHECK(d.calls == 1 && d.success == !i, "and the next");
+      CHECK(fake_smb.connects == SMB_CONNECT_TRIES, "is not tried again: %u", fake_smb.connects);
+      if (i)
+      {
+         done_t e;
+         memset(&e, 0, sizeof(e));
+         smb_free("saves/b.srm", NULL, on_done, &e);
+         smb_read("saves/b.srm", tmp, NULL, on_read, &e);
+         smb_list(tmp, on_list, &e);
+         CHECK(e.calls == 3 && !e.success, "nor for another thing");
+         smb_sync_end(on_done, &e);
+         CHECK(e.calls == 4 && e.success, "and it ends");
+      }
+      smb_st.gone = false;
+   }
+}
+
 #ifndef SMB_TEST_PLAIN
 /* A large one goes in pieces that are not waited for, and from its start
  * again when that did not do */
@@ -1377,6 +1574,7 @@ int main(void)
 #ifdef SMB_TEST_PLAIN
       if (i != 7)
          continue;
+      fake_smb_plain_locks = true;
 #endif
       fake_smb_no_over = (i & 1) != 0;
       fake_smb_no_copy = (i & 2) != 0;
@@ -1400,6 +1598,7 @@ int main(void)
       test_one_step();
       test_get();
       test_put();
+      test_link_lost();
 #ifndef SMB_TEST_PLAIN
       test_ahead();
 #endif

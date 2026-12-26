@@ -26,6 +26,8 @@
 #endif
 
 #include <retro_miscellaneous.h>
+#include <retro_timers.h>
+#include <features/features_cpu.h>
 #include <streams/file_stream.h>
 #include <string/stdstring.h>
 #include <file/file_path.h>
@@ -48,6 +50,7 @@ typedef struct
    struct smb2_context *ctx;
    char subdir[PATH_MAX_LENGTH];
    bool no_copy;   /* the server makes no copies */
+   bool gone;      /* it could not be connected to again */
 } smb_sync_state_t;
 
 static smb_sync_state_t smb_st = {0};
@@ -59,6 +62,10 @@ static char smb_lock_path[PATH_MAX_LENGTH];
 static bool smb_locked;
 #ifdef SMB2_HAVE_MKDIR_HELD
 static struct smb2fh *smb_lock_held;
+#else
+/* and when, for one that the connection was lost with */
+static retro_time_t smb_locked_at;
+static bool smb_lock_left;
 #endif
 
 /* The paths of an upload or a delete, off the stack */
@@ -82,6 +89,19 @@ static struct
 /* More directories than a sync's could hold is a share that leads in
  * circles */
 #define SMB_LIST_DIRS 8192
+
+/* A connection that is lost is made again, in up to so many tries that far
+ * apart, in ms, and for no longer than a request may take */
+#define SMB_CONNECT_TRIES 5
+#ifndef SMB_CONNECT_WAIT
+#define SMB_CONNECT_WAIT  1000
+#endif
+
+#ifdef HAVE_RETROSMB
+#define smb_active(ctx) smb2_context_active(ctx)
+#else
+#define smb_active(ctx) ((intptr_t)smb2_get_fd(ctx) != -1)
+#endif
 
 /* ========== Helpers ========== */
 
@@ -176,6 +196,11 @@ static bool smb_sync_ensure_parent_dir(struct smb2_context *ctx, const char *pat
 
 /* ========== Driver functions ========== */
 
+static bool smb_lost(void)
+{
+   return !smb_st.ctx || !smb_active(smb_st.ctx);
+}
+
 static void smb_sync_capture(void)
 {
    settings_t *settings = config_get_ptr();
@@ -245,6 +270,9 @@ static bool smb_lock(const char *smb_path, char *probe)
    if (rc < 0)
       RARCH_ERR(SMBPFX "Another device is at '%s'\n", smb_path);
    smb_locked = rc > 0;
+#ifndef SMB2_HAVE_MKDIR_HELD
+   smb_locked_at = cpu_features_get_time_usec();
+#endif
    return rc >= 0;
 }
 
@@ -257,7 +285,9 @@ static void smb_unlock(void)
    smb2_close_later(smb_st.ctx, smb_lock_held);
    smb_lock_held = NULL;
 #else
-   smb_lock_remove(smb_lock_path);
+   if (!smb_lost())
+      smb_lock_remove(smb_lock_path);
+   smb_lock_left = smb_lost();
 #endif
 }
 
@@ -269,58 +299,114 @@ static void smb_drop_tmp(const char *tmp_path)
       smb_tmp.left = false;
 }
 
+/* A connection as the settings have it, or NULL. @previous is the session
+ * that was lost, or 0. */
+static struct smb2_context *smb_connect(uint64_t previous)
+{
+   int rc;
+   const char          *user = *smb_set.user ? smb_set.user : NULL;
+   struct smb2_context *ctx  = smb_ctx_new();
+   if (!ctx)
+   {
+      RARCH_ERR(SMBPFX "Failed to create SMB context\n");
+      return NULL;
+   }
+
+   if (user)
+      smb2_set_user(ctx, user);
+   if (*smb_set.password)
+      smb2_set_password(ctx, smb_set.password);
+   if (*smb_set.workgroup)
+      smb2_set_domain(ctx, smb_set.workgroup);
+   if (smb_set.timeout > 0)
+      smb2_set_timeout(ctx, (int)smb_set.timeout);
+   smb2_set_security_mode(ctx, SMB2_NEGOTIATE_SIGNING_ENABLED);
+   smb2_set_authentication(ctx, (int)smb_set.auth_mode);
+#ifdef SMB2_HAVE_PREVIOUS
+   smb2_set_previous(ctx, previous);
+#else
+   (void)previous;
+#endif
+
+   RARCH_LOG(SMBPFX "Connecting to %s/%s as %s\n",
+         smb_set.server, smb_set.share, user ? user : "(anonymous)");
+
+   if ((rc = smb2_connect_share(ctx, smb_set.server, smb_set.share, user)) < 0)
+   {
+      RARCH_ERR(SMBPFX "Connect failed: %s\n", smb2_get_error(ctx));
+      smb_ctx_free(ctx);
+      return NULL;
+   }
+   return ctx;
+}
+
+/* Whether to go about a file once more: not when it was another device's,
+ * since @v no longer says which was meant */
+static bool smb_again(unsigned tries, const cloud_sync_version_t *v)
+{
+   return !tries || (tries < 2 && smb_lost() && !(v && v->refused));
+}
+
+/* Before each file: true with a connection, which is another one if that
+ * was lost. One that cannot be had is not asked for again in this sync. */
+static bool smb_ready(void)
+{
+   unsigned     tries;
+   retro_time_t start;
+   uint64_t     previous = 0;
+   if (!smb_lost())
+      return true;
+   if (smb_st.gone)
+      return false;
+   RARCH_WARN(SMBPFX "Connection lost, connecting again\n");
+   if (smb_st.ctx)
+   {
+#ifdef SMB2_HAVE_PREVIOUS
+      previous = smb2_get_session(smb_st.ctx);
+#endif
+      smb_ctx_free(smb_st.ctx);
+   }
+   start = cpu_features_get_time_usec();
+   for (tries = 1; !(smb_st.ctx = smb_connect(previous)); tries++)
+   {
+      if (     tries == SMB_CONNECT_TRIES
+            || cpu_features_get_time_usec() - start
+               >= (retro_time_t)(smb_set.timeout ? smb_set.timeout : 10) * 1000000)
+      {
+         smb_st.gone = true;
+         return false;
+      }
+      retro_sleep(SMB_CONNECT_WAIT);
+   }
+#ifndef SMB2_HAVE_MKDIR_HELD
+   /* unless it is so old that another may have it now */
+   if (smb_lock_left && cpu_features_get_time_usec() - smb_locked_at
+         < (retro_time_t)CLOUD_SYNC_LOCK_STALE / 2 * 1000000)
+      smb_lock_remove(smb_lock_path);
+   smb_lock_left = false;
+#endif
+   return true;
+}
+
 static bool smb_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
 {
-   const char *server   = smb_set.server;
-   const char *share    = smb_set.share;
-   const char *user     = smb_set.user;
-   const char *password = smb_set.password;
-   const char *workgroup = smb_set.workgroup;
-   const char *subdir   = smb_set.subdir;
-   unsigned auth_mode   = smb_set.auth_mode;
-   unsigned timeout     = smb_set.timeout;
+   const char *subdir = smb_set.subdir;
    struct smb2_context *ctx;
-   int rc;
 
-   if ((!server || !*server) || (!share || !*share))
+   if (!*smb_set.server || !*smb_set.share)
    {
       RARCH_ERR(SMBPFX "Server address and share must be configured\n");
       cb(user_data, NULL, false, NULL);
       return true;
    }
 
-   ctx = smb_ctx_new();
-   if (!ctx)
+   if (!(ctx = smb_connect(0)))
    {
-      RARCH_ERR(SMBPFX "Failed to create SMB context\n");
       cb(user_data, NULL, false, NULL);
       return true;
    }
 
-   if (user && *user)
-      smb2_set_user(ctx, user);
-   if (password && *password)
-      smb2_set_password(ctx, password);
-   if (workgroup && *workgroup)
-      smb2_set_domain(ctx, workgroup);
-   if (timeout > 0)
-      smb2_set_timeout(ctx, (int)timeout);
-   smb2_set_security_mode(ctx, SMB2_NEGOTIATE_SIGNING_ENABLED);
-   smb2_set_authentication(ctx, (int)auth_mode);
-
-   RARCH_LOG(SMBPFX "Connecting to %s/%s as %s\n",
-         server, share, (!user || !*user) ? "(anonymous)" : user);
-
-   rc = smb2_connect_share(ctx, server, share,
-         (!user || !*user) ? NULL : user);
-   if (rc < 0)
-   {
-      RARCH_ERR(SMBPFX "Connect failed: %s\n", smb2_get_error(ctx));
-      smb_ctx_free(ctx);
-      cb(user_data, NULL, false, NULL);
-      return true;
-   }
-
+   smb_st.gone    = false;
    smb_st.ctx     = ctx;
    smb_st.no_copy = false;
 
@@ -329,7 +415,7 @@ static bool smb_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
    {
       size_t _len = 0;
       size_t sz   = sizeof(smb_st.subdir);
-      if (subdir && *subdir)
+      if (*subdir)
       {
          _len  = strlcpy(smb_st.subdir, subdir, sz);
          if (_len < sz)
@@ -371,8 +457,8 @@ static bool smb_sync_end(cloud_sync_complete_handler_t cb, void *user_data)
       smb2_disconnect_share(smb_st.ctx);
       smb_ctx_free(smb_st.ctx);
       smb_st.ctx = NULL;
-      cloud_sync_tmp_settle(&smb_tmp, smb_set.note);
    }
+   cloud_sync_tmp_settle(&smb_tmp, smb_set.note);
    smb_st.subdir[0] = '\0';
 
    cb(user_data, NULL, true, NULL);
@@ -484,8 +570,10 @@ static void smb_close_read(struct smb2fh *fh)
 #endif
 }
 
-static bool smb_read(const char *path, const char *file,
-      cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
+/* One try at it: @out is the local copy, or NULL where there is no file,
+ * which is as good */
+static bool smb_read_once(const char *path, const char *file,
+      cloud_sync_version_t *version, RFILE **out)
 {
    char *smb_path = smb_paths[0];
    struct smb2_stat_64 st;
@@ -515,13 +603,11 @@ static bool smb_read(const char *path, const char *file,
          RARCH_DBG(SMBPFX "File not found: %s\n", smb_path);
          if (version)
             version->known = true;
-         cb(user_data, path, true, NULL);
          return true;
       }
       RARCH_ERR(SMBPFX "Failed to open '%s': %s\n",
             smb_path, smb2_get_error(smb_st.ctx));
-      cb(user_data, path, false, NULL);
-      return true;
+      return false;
    }
 
    file_size = st.smb2_size;
@@ -538,8 +624,7 @@ static bool smb_read(const char *path, const char *file,
    {
       RARCH_ERR(SMBPFX "Failed to open local file '%s'\n", file);
       smb_close_read(fh);
-      cb(user_data, path, false, NULL);
-      return true;
+      return false;
    }
 
    /* Hashed as it comes, for a caller that would read it back to */
@@ -597,8 +682,7 @@ static bool smb_read(const char *path, const char *file,
    if (failed)
    {
       filestream_close(rfile);
-      cb(user_data, path, false, NULL);
-      return true;
+      return false;
    }
    filestream_seek(rfile, 0, SEEK_SET);
    smb_version_hashed(version, &md5);
@@ -607,7 +691,19 @@ static bool smb_read(const char *path, const char *file,
             (uint32_t)st.smb2_mtime_nsec);
 
    RARCH_DBG(SMBPFX "Read %s (%u bytes)\n", smb_path, (unsigned)offset);
-   cb(user_data, path, true, rfile);
+   *out = rfile;
+   return true;
+}
+
+static bool smb_read(const char *path, const char *file,
+      cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
+{
+   unsigned tries;
+   RFILE   *rfile = NULL;
+   bool     ok    = false;
+   for (tries = 0; !ok && smb_again(tries, version) && smb_ready(); tries++)
+      ok = smb_read_once(path, file, version, &rfile);
+   cb(user_data, path, ok, rfile);
    return true;
 }
 
@@ -813,6 +909,67 @@ unread:
    return false;
 }
 
+/* What is known of an upload that is taking the old file's place */
+typedef struct
+{
+   struct smb2_stat_64 sent;   /* what the new file is */
+   MD5_CTX md5;                /* of it */
+   bool keep_old;
+   bool replacing;             /* it may be in place */
+   bool copied;                /* smb_paths[2] is a copy of the old one */
+   bool moved;                 /* the old one may be there */
+} smb_replace_t;
+
+/* The new file is in place */
+static void smb_update_done(const char *path, cloud_sync_version_t *version,
+      smb_replace_t *r)
+{
+   smb_tmp.left = false;
+
+   /* One that is left by an upload cut off goes with the save, in
+    * smb_free() */
+   if (r->moved && !r->keep_old)
+      smb_settle_replaced(smb_paths[0], false);
+
+   RARCH_DBG(SMBPFX "Updated %s (%u bytes)\n",
+         smb_paths[0], (unsigned)r->sent.smb2_size);
+   smb_version_hashed(version, &r->md5);
+   if (version)
+      cloud_sync_stat_version(version, r->sent.smb2_size, r->sent.smb2_mtime,
+            (uint32_t)r->sent.smb2_mtime_nsec);
+}
+
+/* It was refused, that is, when there still is a connection */
+static void smb_not_replacing(smb_replace_t *r)
+{
+   if (!smb_lost())
+      r->replacing = false;
+}
+
+/* An upload whose connection was lost while it took the old file's place:
+ * how far that got. True when it is in place: its own name is this sync's
+ * alone, and nothing but the rename takes it away. Else the share is put
+ * back to how it was, for all of it to be done again. */
+static bool smb_update_landed(const char *path, cloud_sync_version_t *version,
+      smb_replace_t *r)
+{
+   struct smb2_stat_64 st;
+   int rc = smb2_stat(smb_st.ctx, smb_paths[1], &st);
+   if (-rc == ENOENT && r->replacing)
+   {
+      smb_update_done(path, version, r);
+      return true;
+   }
+   if (rc >= 0 || -rc == ENOENT)
+   {
+      if (r->moved && smb2_stat(smb_st.ctx, smb_paths[0], &st) == -ENOENT)
+         smb2_rename(smb_st.ctx, smb_paths[2], smb_paths[0]);
+      else if (r->copied)
+         smb2_unlink(smb_st.ctx, smb_paths[2]);
+   }
+   return false;
+}
+
 /* The upload goes to a temporary file first and is renamed into place
  * once it is complete.  The old code opened the file itself, truncated
  * it and wrote: a write that failed part way left the server holding a
@@ -828,7 +985,7 @@ unread:
  * the final rename fails, the old file is put back.
  * The server manifest is rewritten every sync and is never kept. */
 static bool smb_update_locked(const char *path, RFILE *rfile,
-      cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
+      cloud_sync_version_t *version, smb_replace_t *r)
 {
    /* Three paths are more than a frame is to hold; the driver makes one
     * call at a time */
@@ -836,8 +993,6 @@ static bool smb_update_locked(const char *path, RFILE *rfile,
    char *tmp_path    = smb_paths[1];
    char *backup_path = smb_paths[2];
    struct smb2_stat_64 st;
-   struct smb2_stat_64 sent;
-   bool keep_old;
    bool had_old;
    bool in_place = false;
    bool tail;
@@ -845,22 +1000,19 @@ static bool smb_update_locked(const char *path, RFILE *rfile,
    bool ok;
    int rc;
    int64_t file_size;
-   MD5_CTX md5;
 
    smb_sync_build_path(smb_path, PATH_MAX_LENGTH, smb_st.subdir, path);
    if (!cloud_sync_tmp_path(&smb_tmp, tmp_path, PATH_MAX_LENGTH, smb_path))
    {
       RARCH_ERR(SMBPFX "Path too long for '%s'\n", path);
-      cb(user_data, path, false, rfile);
-      return true;
+      return false;
    }
 
    file_size = filestream_get_size(rfile);
    if (file_size < 0)
    {
       RARCH_ERR(SMBPFX "Could not read local file for '%s'\n", smb_path);
-      cb(user_data, path, false, rfile);
-      return true;
+      return false;
    }
 
    /* One that could not be removed from another directory: once more,
@@ -870,7 +1022,7 @@ static bool smb_update_locked(const char *path, RFILE *rfile,
    tail = smb_tmp.left;
    cloud_sync_tmp_note(&smb_tmp, smb_set.note, tmp_path);
 
-   ok = smb_write_file(tmp_path, rfile, (uint64_t)file_size, &md5, &sent,
+   ok = smb_write_file(tmp_path, rfile, (uint64_t)file_size, &r->md5, &r->sent,
          tail, &opened);
    /* Its directory is there more often than not, and is not asked for
     * before */
@@ -879,7 +1031,7 @@ static bool smb_update_locked(const char *path, RFILE *rfile,
       if (!smb_sync_ensure_parent_dir(smb_st.ctx, smb_path))
          RARCH_ERR(SMBPFX "Failed to create parent dirs for '%s'\n", smb_path);
       else
-         ok = smb_write_file(tmp_path, rfile, (uint64_t)file_size, &md5, &sent,
+         ok = smb_write_file(tmp_path, rfile, (uint64_t)file_size, &r->md5, &r->sent,
                tail, &opened);
       if (!ok && !opened)
          RARCH_ERR(SMBPFX "Failed to open '%s' for writing: %s\n",
@@ -888,17 +1040,15 @@ static bool smb_update_locked(const char *path, RFILE *rfile,
    if (!ok)
    {
       smb_drop_tmp(tmp_path);
-      cb(user_data, path, false, rfile);
-      return true;
+      return false;
    }
 
    /* As it will be once renamed */
-   if (sent.smb2_size != (uint64_t)file_size)
+   if (r->sent.smb2_size != (uint64_t)file_size)
    {
       RARCH_ERR(SMBPFX "'%s' is not as it was written\n", tmp_path);
       smb_drop_tmp(tmp_path);
-      cb(user_data, path, false, rfile);
-      return true;
+      return false;
    }
 
    /* One that is not to be there yet needs none: the rename then replaces
@@ -907,8 +1057,7 @@ static bool smb_update_locked(const char *path, RFILE *rfile,
          && !smb_lock(smb_path, backup_path))
    {
       smb_drop_tmp(tmp_path);
-      cb(user_data, path, false, rfile);
-      return true;
+      return false;
    }
 
    {
@@ -924,8 +1073,7 @@ static bool smb_update_locked(const char *path, RFILE *rfile,
          RARCH_ERR(SMBPFX "Stat '%s' failed: %s\n",
                smb_path, smb2_get_error(smb_st.ctx));
          smb_drop_tmp(tmp_path);
-         cb(user_data, path, false, rfile);
-         return true;
+         return false;
       }
    }
    if (version && version->known)
@@ -938,25 +1086,27 @@ static bool smb_update_locked(const char *path, RFILE *rfile,
          if (!is)
             smb_refuse(version, smb_path);
          smb_drop_tmp(tmp_path);
-         cb(user_data, path, false, rfile);
-         return true;
+         return false;
       }
    }
-   keep_old = had_old
+   r->keep_old = had_old
            && !smb_set.destructive
            && !string_is_equal(path, CLOUD_SYNC_SERVER_MANIFEST);
 
 #ifdef SMB2_HAVE_RENAME_OVER
-   if (keep_old && !smb_st.no_copy)
+   r->replacing = true;
+   if (r->keep_old && !smb_st.no_copy)
    {
       struct smb2_stat_64 now;
       if ((rc = smb_make_backup(backup_path, PATH_MAX_LENGTH, smb_path,
                   smb2_copy)) == -ENOSYS)
          smb_st.no_copy = true;
+      else if (rc >= 0)
+         r->copied = true;
       /* Without a lock another device can have been there while the copy
        * was made; then its own is set aside below, and not this one
        * replaced */
-      else if (rc >= 0 && smb_locked)
+      if (rc >= 0 && smb_locked)
          in_place = true;
       else if (rc >= 0)
       {
@@ -970,10 +1120,10 @@ static bool smb_update_locked(const char *path, RFILE *rfile,
             /* No answer is not an answer that it is another */
             if (version && version->known && (rc >= 0 || -rc == ENOENT))
                smb_refuse(version, smb_path);
+            smb_not_replacing(r);
             smb2_unlink(smb_st.ctx, backup_path);
             smb_drop_tmp(tmp_path);
-            cb(user_data, path, false, rfile);
-            return true;
+            return false;
          }
       }
       if (rc >= 0)
@@ -983,16 +1133,27 @@ static bool smb_update_locked(const char *path, RFILE *rfile,
          if (in_place)
             RARCH_DBG(SMBPFX "Backed up %s -> %s\n", smb_path, backup_path);
          else
+         {
             smb2_unlink(smb_st.ctx, backup_path);
+            /* no answer: which it is now is seen to once there is one */
+            if (smb_lost())
+               return false;
+            r->copied = false;
+         }
       }
    }
-   else if (had_old && !keep_old)
+   else if (had_old && !r->keep_old)
       in_place = smb2_rename_over(smb_st.ctx, tmp_path, smb_path) >= 0;
+   if (smb_lost())
+      return false;
+#else
+   r->replacing = true;
 #endif
 
    if (had_old && !in_place)
    {
-      if (keep_old)
+      r->moved = true;
+      if (r->keep_old)
          rc = smb_make_backup(backup_path, PATH_MAX_LENGTH, smb_path, smb2_rename);
       else
       {
@@ -1005,11 +1166,11 @@ static bool smb_update_locked(const char *path, RFILE *rfile,
       {
          RARCH_ERR(SMBPFX "Not replacing '%s': could not move the old copy: %s\n",
                smb_path, smb2_get_error(smb_st.ctx));
+         smb_not_replacing(r);
          smb_drop_tmp(tmp_path);
-         cb(user_data, path, false, rfile);
-         return true;
+         return false;
       }
-      if (keep_old)
+      if (r->keep_old)
          RARCH_DBG(SMBPFX "Backed up %s -> %s\n", smb_path, backup_path);
    }
 
@@ -1017,38 +1178,25 @@ static bool smb_update_locked(const char *path, RFILE *rfile,
    {
       RARCH_ERR(SMBPFX "Rename '%s' -> '%s' failed: %s\n",
             tmp_path, smb_path, smb2_get_error(smb_st.ctx));
+      smb_not_replacing(r);
       /* Another device's is there since */
       if (rc == -EEXIST && version && version->known)
          smb_refuse(version, smb_path);
       /* The old one back, or gone where another's is there and it is
        * not to be kept: set aside, it would come back later on */
       if (had_old && smb2_rename(smb_st.ctx, backup_path, smb_path) == -EEXIST
-            && !keep_old)
+            && !r->keep_old)
          smb2_unlink(smb_st.ctx, backup_path);
       smb_drop_tmp(tmp_path);
-      cb(user_data, path, false, rfile);
-      return true;
+      return false;
    }
 
-   smb_tmp.left = false;
-
-   /* One that is left by an upload cut off goes with the save, in
-    * smb_free() */
-   if (had_old && !keep_old && !in_place)
-      smb_settle_replaced(smb_path, false);
-
-   RARCH_DBG(SMBPFX "Updated %s (%u bytes)\n",
-         smb_path, (unsigned)file_size);
-   smb_version_hashed(version, &md5);
-   if (version)
-      cloud_sync_stat_version(version, sent.smb2_size, sent.smb2_mtime,
-            (uint32_t)sent.smb2_mtime_nsec);
-   cb(user_data, path, true, rfile);
+   smb_update_done(path, version, r);
    return true;
 }
 
 static bool smb_free_locked(const char *path,
-      cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
+      cloud_sync_version_t *version)
 {
    char *smb_path = smb_paths[0];
    struct smb2_stat_64 st;
@@ -1064,33 +1212,25 @@ static bool smb_free_locked(const char *path,
       rc = smb2_stat(smb_st.ctx, smb_path, &st);
    if (rc < 0)
    {
+      /* Already gone — success */
       if (-rc == ENOENT)
-      {
-         /* Already gone — success */
-         cb(user_data, path, true, NULL);
          return true;
-      }
       RARCH_ERR(SMBPFX "Stat '%s' failed: %s\n",
             smb_path, smb2_get_error(smb_st.ctx));
-      cb(user_data, path, false, NULL);
-      return true;
+      return false;
    }
 
    if (version && version->known && *version->etag)
    {
       /* What it is once no other device is at it */
       if (!smb_lock(smb_path, smb_paths[1]))
-      {
-         cb(user_data, path, false, NULL);
-         return true;
-      }
+         return false;
       if (     smb_locked
             && (rc = smb2_stat(smb_st.ctx, smb_path, &st)) < 0)
       {
          if (-rc == ENOENT)
             smb_refuse(version, smb_path);
-         cb(user_data, path, false, NULL);
-         return true;
+         return false;
       }
    }
    if (version && version->known && *version->etag
@@ -1098,8 +1238,7 @@ static bool smb_free_locked(const char *path,
    {
       if (!rc)
          smb_refuse(version, smb_path);
-      cb(user_data, path, false, NULL);
-      return true;
+      return false;
    }
 
    if (smb_set.destructive)
@@ -1109,8 +1248,7 @@ static bool smb_free_locked(const char *path,
       {
          RARCH_ERR(SMBPFX "Delete '%s' failed: %s\n",
                smb_path, smb2_get_error(smb_st.ctx));
-         cb(user_data, path, false, NULL);
-         return true;
+         return false;
       }
       RARCH_DBG(SMBPFX "Deleted %s\n", smb_path);
    }
@@ -1122,32 +1260,54 @@ static bool smb_free_locked(const char *path,
       {
          RARCH_ERR(SMBPFX "Rename '%s' -> '%s' failed: %s\n",
                smb_path, new_path, smb2_get_error(smb_st.ctx));
-         cb(user_data, path, false, NULL);
-         return true;
+         return false;
       }
       RARCH_DBG(SMBPFX "Backed up %s -> %s\n", smb_path, new_path);
    }
    /* Set aside by an upload cut off, it would come back as this one */
    smb_settle_replaced(smb_path, false);
 
-   cb(user_data, path, true, NULL);
    return true;
 }
 
 static bool smb_update(const char *path, RFILE *rfile,
       cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
 {
-   bool ret = smb_update_locked(path, rfile, version, cb, user_data);
-   smb_unlock();
-   return ret;
+   unsigned      tries;
+   smb_replace_t r;
+   bool          ok = false;
+   memset(&r, 0, sizeof(r));
+   for (tries = 0; !ok && smb_again(tries, version) && smb_ready(); tries++)
+   {
+      if ((r.replacing || r.copied || r.moved)
+            && (ok = smb_update_landed(path, version, &r)))
+         break;
+      memset(&r, 0, sizeof(r));
+      ok = smb_update_locked(path, rfile, version, &r);
+      smb_unlock();
+   }
+   /* Lost with nothing but that to do */
+   if (ok && smb_lost() && smb_ready() && r.moved && !r.keep_old)
+      smb_settle_replaced(smb_paths[0], false);
+   cb(user_data, path, ok, rfile);
+   return true;
 }
 
 static bool smb_free(const char *path,
       cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
 {
-   bool ret = smb_free_locked(path, version, cb, user_data);
-   smb_unlock();
-   return ret;
+   unsigned tries;
+   bool     ok = false;
+   for (tries = 0; !ok && smb_again(tries, version) && smb_ready(); tries++)
+   {
+      ok = smb_free_locked(path, version);
+      smb_unlock();
+   }
+   /* Lost with nothing but that to do */
+   if (ok && smb_lost() && smb_ready())
+      smb_settle_replaced(smb_paths[0], false);
+   cb(user_data, path, ok, NULL);
+   return true;
 }
 
 /* One more directory for smb_list() to read, relative and ending in a
@@ -1172,8 +1332,7 @@ static bool smb_list_push(char ***dirs, size_t *count, size_t *cap, const char *
 /* A walk of the share's directories under the sync's own, for the files
  * in them: the manifest, the copies kept of files replaced or deleted
  * and what an upload has not finished are none of the sync's. */
-static bool smb_list(const char *file, cloud_sync_complete_handler_t cb,
-      void *user_data)
+static bool smb_list_once(const char *file, RFILE **list)
 {
    /* The directory on the share, and an entry's name relative to the
     * sync's: two paths are more than a frame is to hold */
@@ -1181,7 +1340,6 @@ static bool smb_list(const char *file, cloud_sync_complete_handler_t cb,
    char   *rel   = path ? path + PATH_MAX_LENGTH : NULL;
    char  **dirs  = NULL;
    size_t  count = 0, cap = 0, at;
-   RFILE  *list  = NULL;
    RFILE  *out   = path ? filestream_open(file, RETRO_VFS_FILE_ACCESS_WRITE,
          RETRO_VFS_FILE_ACCESS_HINT_NONE) : NULL;
    bool    ok    = out && smb_list_push(&dirs, &count, &cap, "");
@@ -1236,6 +1394,9 @@ static bool smb_list(const char *file, cloud_sync_complete_handler_t cb,
          }
       }
       smb2_closedir(smb_st.ctx, dir);
+      /* an end that is only that of the connection */
+      if (smb_lost())
+         ok = false;
    }
 
    if (out)
@@ -1243,16 +1404,27 @@ static bool smb_list(const char *file, cloud_sync_complete_handler_t cb,
       int64_t len = filestream_tell(out);
       if (filestream_close(out) != 0)
          ok = false;
-      if (ok && len > 0 && !(list = filestream_open(file, RETRO_VFS_FILE_ACCESS_READ,
+      if (ok && len > 0 && !(*list = filestream_open(file, RETRO_VFS_FILE_ACCESS_READ,
                   RETRO_VFS_FILE_ACCESS_HINT_NONE)))
          ok = false;
-      if (!list)
+      if (!*list)
          filestream_delete(file);
    }
    for (at = 0; at < count; at++)
       free(dirs[at]);
    free(dirs);
    free(path);
+   return ok;
+}
+
+static bool smb_list(const char *file, cloud_sync_complete_handler_t cb,
+      void *user_data)
+{
+   unsigned tries;
+   RFILE   *list = NULL;
+   bool     ok   = false;
+   for (tries = 0; !ok && smb_again(tries, NULL) && smb_ready(); tries++)
+      ok = smb_list_once(file, &list);
    cb(user_data, NULL, ok, list);
    return true;
 }
