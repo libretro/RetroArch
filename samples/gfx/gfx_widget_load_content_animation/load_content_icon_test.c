@@ -372,6 +372,13 @@ int main(void)
       CHECK(gfx_widget_start_load_content_animation(), "queue replacement");
       gfx_widget_load_content_animation_apply_pending();
       CHECK(state->current && state->progress == -1, "replacement resets progress");
+      gfx_widget_set_load_content_progress(73);
+      CHECK(gfx_widget_start_load_content_animation(), "superseded start");
+      gfx_widget_set_load_content_progress(99);
+      CHECK(gfx_widget_start_load_content_animation(), "latest start");
+      gfx_widget_set_load_content_progress(0);
+      gfx_widget_load_content_animation_apply_pending();
+      CHECK(state->current && state->progress == 0, "zero follows latest start");
       CHECK(gfx_widget_start_load_content_animation(), "queue pending start");
    }
 

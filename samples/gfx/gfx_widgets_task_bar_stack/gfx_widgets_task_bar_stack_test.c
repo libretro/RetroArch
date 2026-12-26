@@ -24,6 +24,7 @@
 #include <string.h>
 
 #include <queues/task_queue.h>
+#include <rthreads/rthreads.h>
 #include <string/stdstring.h>
 
 #include "../../../gfx/gfx_widgets.h"
@@ -689,6 +690,15 @@ static void test_status_length(void)
    gfx_widgets_deinit(false);
 }
 
+static void progress_burst(void *data)
+{
+   unsigned i;
+   unsigned priority = *(unsigned*)data;
+   for (i = 0; i < 4096; i++)
+      gfx_widget_set_progress_message(priority == 3 ? "High" : "Low",
+            100, priority, (int8_t)(i % 101));
+}
+
 static void test_progress_priority(void)
 {
    extern unsigned stub_timer_starts;
@@ -734,6 +744,17 @@ static void test_progress_priority(void)
    text_record_reset();
    pump(1);
    CHECK(y_of("After fade") >= 0, "fade releases active priority");
+   {
+      unsigned high = 3, low = 1;
+      sthread_t *writer = sthread_create(progress_burst, &high);
+      CHECK(writer != NULL, "start concurrent progress writer");
+      progress_burst(&low);
+      if (writer)
+         sthread_join(writer);
+      text_record_reset();
+      pump(1);
+      CHECK(y_of("High") >= 0, "highest priority survives concurrent bursts");
+   }
    gfx_widget_set_progress_message("Pending", 100, 3, 100);
    gfx_widgets_deinit(false);
 }

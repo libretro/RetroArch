@@ -34,7 +34,7 @@
 #ifdef HAVE_MENU
 #include "../../menu/menu_driver.h"
 #include <compat/strl.h>
-#include <queues/mpsc_stack.h>
+#include <retro_atomic.h>
 #endif
 
 #define LOAD_CONTENT_ANIMATION_FADE_IN_DURATION   466.0f
@@ -54,21 +54,9 @@ enum gfx_widget_load_content_animation_status
    GFX_WIDGET_LOAD_CONTENT_FADE_OUT
 };
 
-/* A start or a progress update from any thread, applied by the
- * widgets' owner in iterate(). A start carries what was resolved for
- * it on the producer's thread, under the names the widget keeps. */
-struct load_content_cmd
-{
-   mpsc_stack_node_t link;  /* first: the stack's, from push to drain */
-   bool   start;
-   int8_t progress;         /* not a start */
-};
-
-/* Progress updates need only the common header. */
 #define LOAD_CONTENT_NAME_SIZE 512
 struct load_content_start_cmd
 {
-   struct load_content_cmd base;
    size_t content_name_len;
    size_t system_name_len;
    bool   resolved;
@@ -366,17 +354,32 @@ static void gfx_widget_set_load_content_progress_state(int8_t progress)
    *suffix = '\0';
 }
 
-static mpsc_stack_t load_content_pending;
+/* Only the last start and the last progress following it can be visible.
+ * Serialize start replacement with the owner's take, never with progress
+ * producers. The progress store orders each start against those producers.
+ * Zero means idle, 1..256 encode the full signed byte range. */
+static struct load_content_start_cmd *load_content_pending;
+static retro_atomic_int_t load_content_busy;
+static retro_atomic_int_t load_content_progress;
 
 void gfx_widget_set_load_content_progress(int8_t progress)
 {
-   struct load_content_cmd *cmd = (struct load_content_cmd*)
-      malloc(sizeof(*cmd));
-   if (!cmd)
-      return;
-   cmd->start    = false;
-   cmd->progress = progress;
-   mpsc_stack_push(&load_content_pending, &cmd->link);
+   retro_atomic_store_release_int(&load_content_progress, progress + 129);
+}
+
+static struct load_content_start_cmd *load_content_replace(
+      struct load_content_start_cmd *cmd)
+{
+   struct load_content_start_cmd *old;
+   while (!retro_atomic_cas_int(&load_content_busy, 0, 1)) {}
+   old = load_content_pending;
+   load_content_pending = cmd;
+   if (cmd)
+      gfx_widget_set_load_content_progress(-1);
+   else
+      retro_atomic_store_release_int(&load_content_progress, 0);
+   retro_atomic_store_release_int(&load_content_busy, 0);
+   return old;
 }
 
 static bool load_content_icon_available(const struct load_content_start_cmd *cmd)
@@ -615,42 +618,40 @@ bool gfx_widget_start_load_content_animation(void)
    if (!cmd)
       return false;
    resolved      = gfx_widget_start_load_content_animation_resolve(cmd);
-   cmd->base.start = true;
    cmd->resolved = resolved;
-   /* The owner may free it from here on */
-   mpsc_stack_push(&load_content_pending, &cmd->base.link);
+   free(load_content_replace(cmd));
    return resolved;
 }
 
-/* The owner's side: a start resets the widget and takes what was
- * resolved for it; a progress update only takes the value. */
 static void gfx_widget_load_content_animation_apply_pending(void)
 {
    gfx_widget_load_content_animation_state_t *state =
          &p_w_load_content_animation_st;
-   mpsc_stack_node_t *link =
-         mpsc_stack_reverse(mpsc_stack_drain(&load_content_pending));
+   struct load_content_start_cmd *cmd;
+   int progress;
 
-   while (link)
+   /* Never wait on a producer in the frame loop. */
+   if (!retro_atomic_load_relaxed_int(&load_content_progress) ||
+       !retro_atomic_cas_int(&load_content_busy, 0, 1))
+      return;
+   cmd = load_content_pending;
+   load_content_pending = NULL;
+   progress = retro_atomic_exchange_int(&load_content_progress, 0);
+   retro_atomic_store_release_int(&load_content_busy, 0);
+
+   if (cmd)
    {
-      struct load_content_cmd *base = (struct load_content_cmd*)link;
-      link = link->next;
-      if (!base->start)
-         gfx_widget_set_load_content_progress_state(base->progress);
-      else
+      gfx_widget_load_content_animation_reset();
+      if (!cmd->resolved)
       {
-         struct load_content_start_cmd *cmd = (struct load_content_start_cmd*)base;
-         gfx_widget_load_content_animation_reset();
-         if (cmd->resolved)
-         {
-            base->link.next = NULL;
-            state->current  = cmd;
-            state->status   = GFX_WIDGET_LOAD_CONTENT_BEGIN;
-            continue; /* Released by reset, including on replacement. */
-         }
+         free(cmd);
+         return;
       }
-      free(base);
+      state->current = cmd;
+      state->status  = GFX_WIDGET_LOAD_CONTENT_BEGIN;
    }
+   if (progress)
+      gfx_widget_set_load_content_progress_state((int8_t)(progress - 129));
 }
 
 /* Widget layout() */
@@ -1149,13 +1150,7 @@ static void gfx_widget_load_content_animation_context_destroy(void)
 
 static void gfx_widget_load_content_animation_free(void)
 {
-   mpsc_stack_node_t *link = mpsc_stack_drain(&load_content_pending);
-   while (link)
-   {
-      mpsc_stack_node_t *next = link->next;
-      free(link);
-      link                    = next;
-   }
+   free(load_content_replace(NULL));
    gfx_widget_load_content_animation_reset();
 }
 
