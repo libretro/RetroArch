@@ -7153,11 +7153,11 @@ static bool menu_history_in_main_menu(const char *menu_ident,
 /* The systems of the menu's lists, the most popular first. Others follow
  * in alphabetical order. */
 static const char *const ps3_playlists_by_popularity[] = {
+   "Nintendo - Nintendo 64",
    "Sony - PlayStation",
    "Nintendo - Super Nintendo Entertainment System",
    "Sega - Mega Drive - Genesis",
    "Nintendo - Nintendo Entertainment System",
-   "Nintendo - Nintendo 64",
    "Nintendo - Game Boy Advance",
    "Nintendo - Game Boy Color",
    "Nintendo - Game Boy",
