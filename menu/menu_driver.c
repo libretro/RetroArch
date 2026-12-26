@@ -5164,6 +5164,7 @@ unsigned menu_settings_group(const menu_rows_t *list, size_t i)
 #endif
       case MENU_ENUM_LABEL_VIDEO_REFRESH_RATE:
       case MENU_ENUM_LABEL_VIDEO_REFRESH_RATE_POLLED:
+      case MENU_ENUM_LABEL_VIDEO_REFRESH_RATE_POLLED_AUTO:
       case MENU_ENUM_LABEL_VIDEO_REFRESH_RATE_AUTO:
       case MENU_ENUM_LABEL_VIDEO_FRAME_TIME_SAMPLE_FROM_DISPLAY:
          return 123;
