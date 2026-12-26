@@ -2475,6 +2475,12 @@ typedef struct
    uint16_t scanline[SCANLINE_LAST];
 
    uint16_t frame_drop_count;
+   /* Skip Late Frames: raised by the thread that presents, and what of
+    * it the statistics have taken over. */
+   retro_atomic_int_t late_frames;
+   retro_atomic_int_t late_hold;
+   unsigned late_frames_seen;
+   unsigned frame_late_count;
    uint16_t frame_time_reserve;
    uint8_t frame_delay_target;
    uint8_t frame_delay_effective;
@@ -3677,6 +3683,21 @@ void video_shader_driver_set_parameter(struct video_shader *live_shader,
       unsigned index, float value);
 
 float video_driver_get_refresh_rate(void);
+
+/* Turns it on, for the display's rate, or off. True if this turned it
+ * on. */
+bool video_driver_late_wait_set(video_late_wait_t *wait, bool enable);
+
+/* What to wait now, in microseconds. */
+int64_t video_driver_late_wait_begin(video_late_wait_t *wait);
+
+void video_driver_late_wait_end(video_late_wait_t *wait, bool missed);
+
+/* A frame was not shown. */
+void video_driver_late_wait_skip(video_late_wait_t *wait);
+
+/* True if the running driver has Skip Late Frames. */
+bool video_driver_can_skip_late_frames(void);
 
 /* The frame rate the core declared, 0 before one did */
 float video_driver_get_core_hz(void);

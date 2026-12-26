@@ -145,6 +145,7 @@ static INLINE void wayland_seat_release(struct wl_seat *s)
 #include "../../gfx/common/wayland/tearing-control-v1.h"
 #include "../../gfx/common/wayland_color.h"
 #include "../../gfx/common/wayland_present.h"
+#include "../../gfx/video_defines.h"
 
 #include "../../gfx/common/wayland/viewporter.h"
 #include "../../gfx/common/wayland/xdg-decoration-unstable-v1.h"
@@ -375,6 +376,9 @@ typedef struct gfx_ctx_wayland_data
    wl_color_t color;
    wl_present_t present;
    wl_frame_t frame;
+   /* Skip Late Frames, for the EGL swap */
+   video_late_wait_t late;
+   bool skip_late_frames;
    /* The GPUs the GL GPU index chooses from, as published to the menu */
    struct gfx_gpu_names *gl_gpu_list;
    struct wl_keyboard *wl_keyboard;

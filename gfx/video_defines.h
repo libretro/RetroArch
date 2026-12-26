@@ -18,7 +18,9 @@
 #define __VIDEO_DEFINES__H
 
 #include <stddef.h>
+#include <stdint.h>
 
+#include <boolean.h>
 #include <retro_common_api.h>
 
 /* One-cycle alias: builds that still pass the old switch get the
@@ -682,6 +684,17 @@ typedef struct video_font_raster_block
    bool xmb_plastic;
 } video_font_raster_block_t;
 
+
+/* Skip Late Frames: how long a driver waits for the display before it
+ * gives the frame up. One per swapchain or surface, on the thread that
+ * presents. */
+typedef struct video_late_wait
+{
+   int64_t period_us;            /* 0: off, wait as long as it takes */
+   int64_t due_us;               /* when this frame's wait should end */
+   unsigned skipped;
+   unsigned hold;                /* frames left without frame delay */
+} video_late_wait_t;
 
 RETRO_END_DECLS
 

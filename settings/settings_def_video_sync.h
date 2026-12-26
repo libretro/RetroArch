@@ -87,6 +87,11 @@ S_BOOL(video_skip_dupe_frames, VIDEO_SKIP_DUPE_FRAMES,
       DEFAULT_VIDEO_SKIP_DUPE_FRAMES, SD_FLAG_NONE, 0, CMD_EVENT_NONE,
       "Skip Duplicate Frames",
       "Do not present a frame the core marks as a repeat of the previous one, so the display receives the content's own frame rate: 30 fps content arrives at 30 Hz. For frame generation and interpolation tools that work on presented frames. While repeats are skipped, audio sync, Scanline Sync or the frontend's timer paces the content instead of VSync. Needs Frame Duping in the core. Not applied with the menu open, fast-forward, Black Frame Insertion, shader sub-frames or Threaded Video Frame Repeat.")
+S_BOOL(video_skip_late_frames, VIDEO_SKIP_LATE_FRAMES,
+      "video_skip_late_frames",
+      DEFAULT_VIDEO_SKIP_LATE_FRAMES, SD_FLAG_CMD_APPLY_AUTO, SDESC_FLG_REFRESH, CMD_EVENT_REINIT,
+      "Skip Late Frames",
+      "With V-Sync, and the Vulkan driver or OpenGL on Wayland, wait for the display for about one refresh at most, and skip the frame when it is late, instead of holding the core. Keeps the audio from breaking up when a desktop compositor stalls, at the cost of a frame not shown. Off: wait for as long as it takes.")
 S_INT(video_max_frame_latency, VIDEO_MAX_FRAME_LATENCY,
       "video_max_frame_latency",
       DEFAULT_MAX_FRAME_LATENCY, SD_FLAG_CMD_APPLY_AUTO, SDESC_RANGE_MINMAX, CMD_EVENT_REINIT, -1, MAXIMUM_MAX_FRAME_LATENCY, 1, -1, setting_action_ok_uint, NULL,
