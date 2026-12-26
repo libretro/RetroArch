@@ -29872,8 +29872,8 @@ MSG_HASH(
    "Edit Volume Widget"
    )
 MSG_HASH(
-   MSG_WIDGET_PLACE,
-   "Edit Layout"
+   MSG_VOLUME_WIDGET_PARAMETERS,
+   "Volume Widget Parameters"
    )
 MSG_HASH(
    MSG_WIDGET_APPLY,
