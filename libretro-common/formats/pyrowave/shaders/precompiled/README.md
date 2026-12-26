@@ -14,8 +14,13 @@ Each color/DWT/packet stage has:
 - `.comp` / `.es.comp`: translated GLSL 4.30 / GLES 3.10 source. Portable
   OpenGL program binaries are vendor/driver specific, so the driver compiles
   this bundled source at runtime.
-- `.metal`: translated Metal 2.1 source. A native metallib must be compiled
-  and validated on a Mac; no precompiled Metal library is claimed here.
+- `.macos.metallib` / `.ios.metallib`: Metal's own binary (AIR 2.0) for macOS
+  10.13, and for iOS and tvOS 11. `tools/air_kernels.py` makes them of the
+  `.comp` with the compiler in `gfx/shaders/rslc_air.c`, and needs a C compiler
+  but no Mac. `samples/gfx/metal_air_kernels` runs them on the CPU, and
+  `samples/gfx/pyrowave_metal` on a Mac's GPU.
+- `.metal`: translated Metal 2.1 source, for the simulators, which take no
+  library made for a device.
 
 `manifest.json` records source hashes, artifact sizes/hashes and compiler
 versions/profiles. `tools/pyrowave_embed_shaders.py` verifies the bundle and
@@ -32,6 +37,7 @@ tools on PATH and Windows SDK compilers available:
 
 ```
 python tools/pyrowave_precompile.py --dxc PATH/TO/dxc.exe --fxc PATH/TO/fxc.exe
+python tools/pyrowave_embed_shaders.py --output libretro-common/formats/pyrowave/shaders/rpyrowave_shaders.h
 python tools/pyrowave_embed_shaders.py --check
 python tools/pyrowave_embed_shaders_test.py
 ```

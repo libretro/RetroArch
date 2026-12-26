@@ -1,5 +1,24 @@
 /* Copyright (C) 2026 The RetroArch team. SPDX-License-Identifier: GPL-3.0-or-later */
 #include "capture_reference.h"
+#include "../../../record/shaders/capture_metal_air.h"
+/* The capture goes by the source where the binary is refused, and draws the
+ * same: a refusal is only seen here. */
+static void check_binary(id<MTLDevice> device)
+{
+   NSError *error=nil;
+   dispatch_data_t data=dispatch_data_create(record_capture_metal_air,sizeof(record_capture_metal_air),NULL,^{});
+   id<MTLLibrary> library=[device newLibraryWithData:data error:&error];
+   id<MTLFunction> function=[library newFunctionWithName:@"main0"];
+   id<MTLComputePipelineState> pipeline=function?[device newComputePipelineStateWithFunction:function error:&error]:nil;
+   if (!pipeline)
+      fprintf(stderr,"The capture kernel's binary was refused: %s\n",
+            error?[[error localizedDescription] UTF8String]:"no function in it");
+   assert(pipeline);
+#if !__has_feature(objc_arc)
+   dispatch_release(data);
+#endif
+   RARCH_RELEASE(pipeline); RARCH_RELEASE(function); RARCH_RELEASE(library);
+}
 static void test(id<MTLDevice> device,unsigned depth,unsigned mode,bool reverse)
 {
    CVPixelBufferRef images[2]={NULL,NULL};
@@ -50,12 +69,19 @@ static void test(id<MTLDevice> device,unsigned depth,unsigned mode,bool reverse)
 }
 int main(void)
 {
+   unsigned source;
    @autoreleasepool
    {
       id<MTLDevice> device=MTLCreateSystemDefaultDevice();
       if (!device) { puts("SKIP: no native Metal device"); return 77; }
-      test(device,8,0,false); test(device,8,0,true);
-      test(device,10,0,false); test(device,10,1,false); test(device,10,1,true); test(device,10,2,false);
+      check_binary(device);
+      for (source=0;source<2;source++)
+      {
+         setenv("RETROARCH_METAL_AIR",source?"0":"1",1);
+         puts(source?"By the kernel's source:":"By the kernel's binary:");
+         test(device,8,0,false); test(device,8,0,true);
+         test(device,10,0,false); test(device,10,1,false); test(device,10,1,true); test(device,10,2,false);
+      }
       RARCH_RELEASE(device);
    }
    return 0;

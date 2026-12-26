@@ -15,7 +15,10 @@ typedef struct record_pyrowave_metal_config
 {
    void *device;
    void *queue;
-   const char *shaders[3]; /* Independent MSL: color, DWT, packet. */
+   /* Color, DWT, packet: each a .metallib (AIR, for macOS 10.13 or iOS 11),
+    * or Metal 2.1 source with a NUL after its bytes. */
+   const void *shaders[3];
+   size_t shader_bytes[3];
    rpyrowave_sequence_t sequence;
    uint32_t maximum_bytes;
    unsigned slots;
@@ -33,12 +36,12 @@ typedef struct record_pyrowave_metal_image
    void *texture;
 } record_pyrowave_metal_image_t;
 
-/* Cold setup. Device and queue are retained; shader text is needed only
- * during this call. All buffers, textures and constants are preallocated.
+/* Cold setup. Device and queue are retained; the shaders are needed
+ * only during this call. All buffers, textures and constants are preallocated.
  * texture_mode selects code values or linear BT.709 scRGB (1 = 80 nits).
  * Gamut/transfer conversion is fused into the color kernel. Texture views
  * must not apply another automatic sRGB conversion.
- * Metal 2.1 and tracked resource hazards are required. No Objective-C source
+ * Metal 2.0 and tracked resource hazards are required. No Objective-C source
  * or Apple SDK types enter the C89 host/codec interface. */
 record_pyrowave_metal_t *record_pyrowave_metal_new(const record_pyrowave_metal_config_t *config);
 

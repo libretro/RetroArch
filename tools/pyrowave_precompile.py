@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from air_kernels import pyrowave as air_kernels
 from pyrowave_shaders import write_changed
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,6 +27,7 @@ def main():
     p.add_argument('--output', type=Path, default=SOURCE / 'precompiled')
     p.add_argument('--dxc', required=True)
     p.add_argument('--fxc', required=True)
+    p.add_argument('--cc', help='A C compiler, for tools/glsl_air.c')
     p.add_argument('--glslang', default='glslangValidator')
     p.add_argument('--spirv-cross', default='spirv-cross')
     p.add_argument('--spirv-opt', default='spirv-opt')
@@ -70,6 +72,9 @@ def main():
                     'language': language, 'symbol': 'rpyrowave_shader_' + stage + '_' + symbol,
                     'text': text}
                 write_changed(a.output / name, data)
+        for name, info, data in air_kernels(a.output, a.cc):
+            manifest['artifacts'][name] = info
+            write_changed(a.output / name, data)
         write_changed(a.output / 'manifest.json', (json.dumps(manifest, indent=2, sort_keys=True) + '\n').encode())
     print('Precompiled PyroWave artifacts:', a.output)
 

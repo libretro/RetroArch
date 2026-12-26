@@ -1,8 +1,12 @@
 # PyroWave Metal handover
 
 The reusable Metal compute encoder/decoder and Objective-C runtime host bridge
-are implemented in C89. The independent HLSL kernels are translated to MSL 2.1
-by `tools/pyrowave_shaders.py`. Portable ownership/ABI tests pass on Windows and
+are implemented in C89. The independent HLSL kernels ship as Metal's own binary
+(AIR 2.0: macOS 10.13, iOS and tvOS 11), which `tools/air_kernels.py` makes
+without a Mac, and as MSL 2.1 for the simulators (`tools/pyrowave_shaders.py`).
+`samples/gfx/metal_air_kernels` runs those binaries on the CPU through the
+encoder and decoder below; `native_gpu_test.m` runs both forms on a Mac.
+ Portable ownership/ABI tests pass on Windows and
 Linux. Native Metal compilation and execution have not run in this workspace.
 A Mac was explicitly unavailable; these are the next checks on the Mac handover.
 

@@ -245,7 +245,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      APT_PKGS: build-essential clang libasound2-dev libegl-dev libgl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri glslang-tools spirv-tools spirv-cross gcc-mingw-w64-x86-64 libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers
+      APT_PKGS: build-essential clang libasound2-dev libegl-dev libgl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri glslang-tools spirv-tools spirv-cross gcc-mingw-w64-x86-64 libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers llvm
       EGL_PLATFORM: surfaceless
       LIBGL_ALWAYS_SOFTWARE: '1'
     steps:
@@ -314,6 +314,9 @@ jobs:
           make -C samples/gfx/pyrowave_metal clean check native-compile SANITIZER=address,undefined
           make -C samples/gfx/pyrowave_metal clean check native-compile CC=clang SANITIZER=address,undefined
           make -C samples/gfx/pyrowave_metal clean all CC=x86_64-w64-mingw32-gcc EXE=.exe
+      - name: Metal's binaries of the recording kernels, run on the CPU
+        timeout-minutes: 5
+        run: python3 samples/gfx/metal_air_kernels/run.py
 
   vaapi-hevc-parameters:
     runs-on: ubuntu-latest

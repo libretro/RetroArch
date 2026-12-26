@@ -190,7 +190,8 @@ record_pyrowave_metal_t *record_pyrowave_metal_new_with_api(
    if (!config || !record_pyrowave_metal_api_valid(api) || !config->device || !config->queue
          || config->texture_mode > (unsigned)(config->decode ? RPYROWAVE_COLOR_SDR709 : RPYROWAVE_COLOR_SCRGB)
          || !config->slots || config->slots > RECORD_GPU_QUEUE_SLOTS
-         || !config->shaders[0] || !config->shaders[1] || !config->shaders[2]) return NULL;
+         || !config->shaders[0] || !config->shaders[1] || !config->shaders[2]
+         || !config->shader_bytes[0] || !config->shader_bytes[1] || !config->shader_bytes[2]) return NULL;
    c = (record_pyrowave_metal_t*)calloc(1, sizeof(*c));
    if (!c) return NULL;
    c->api = *api;
@@ -252,7 +253,8 @@ record_pyrowave_metal_t *record_pyrowave_metal_new_with_api(
    c->constant_data = NULL;
    for (i = 0; i < 3; i++)
    {
-      c->pipeline[i] = api->pipeline_new(api->user, config->device, config->shaders[i], i == 2 ? 128 : 64);
+      c->pipeline[i] = api->pipeline_new(api->user, config->device, config->shaders[i],
+            config->shader_bytes[i], i == 2 ? 128 : 64);
       if (!c->pipeline[i]) goto error;
    }
    c->dummy = api->texture_new(api->user, config->device, 1, 1);

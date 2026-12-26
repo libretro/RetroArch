@@ -134,12 +134,12 @@ static void *test_metal_texture_new(void *user, void *device, unsigned width, un
    return o;
 }
 
-static void *test_metal_pipeline_new(void *user, void *device, const char *source, unsigned threads)
+static void *test_metal_pipeline_new(void *user, void *device, const void *source, size_t bytes, unsigned threads)
 {
    test_metal_t *t = (test_metal_t*)user;
    test_metal_object_t *o = test_metal_object_new(t, 3);
-   CHECK(device == &t->device && source && (threads == 64 || threads == 128));
-   if (o) o->index = (unsigned)(source[0] - '0');
+   CHECK(device == &t->device && source && bytes == 1 && (threads == 64 || threads == 128));
+   if (o) o->index = (unsigned)(((const char*)source)[0] - '0');
    return o;
 }
 
@@ -347,6 +347,7 @@ static test_metal_t *test_metal_new(bool managed, bool decode)
    t->config.device = &t->device;
    t->config.queue = &t->queue;
    t->config.shaders[0] = "0"; t->config.shaders[1] = "1"; t->config.shaders[2] = "2";
+   for (i = 0; i < 3; i++) t->config.shader_bytes[i] = 1;
    t->config.sequence.width = 130; t->config.sequence.height = 98;
    t->config.maximum_bytes = 4096; t->config.slots = 3; t->config.bit_depth = 8;
    t->config.texture_mode = managed ? RPYROWAVE_COLOR_SCRGB : RPYROWAVE_COLOR_CODE;

@@ -45,7 +45,7 @@ rpyrowave_stream_tcp_test.o: rpyrowave_stream_test.c
 $(TARGET_TEST2): rpyrowave_stream_tcp_test.o $(filter-out rpyrowave_stream_test.o,$(STREAM_OBJS)) $(SOCKET_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS) $(SOCKET_LIBS)
 
-$(COLOR_TARGET): gpu_gl_color.c gpu_gl_context.h gpu_vectors.h gpu_color_math.h \
+$(COLOR_TARGET): gpu_gl_color.c gpu_gl_context.h gpu_vectors.h gpu_color_math.h gpu_color_check.h \
       $(filter-out rpyrowave_test.c,$(SOURCES))
 	$(CC) $(CFLAGS) $(COLOR_FLAGS) gpu_gl_color.c $(filter-out rpyrowave_test.c,$(SOURCES)) \
 		$(LDFLAGS) $(LDLIBS) $(COLOR_LIBS) -o $@
