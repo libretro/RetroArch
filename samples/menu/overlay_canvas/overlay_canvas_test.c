@@ -50,10 +50,12 @@ static float large_radius[5] = {0.10f, 0.10f, 0.10f};
 float overlay_editor_aspect(void) { return 600.0f / 367.0f; }
 unsigned overlay_editor_count(void) { return control_count; }
 static bool raster, match_shape;
-static const char *edited_art[4];
+static unsigned art_reads;
+static const char *edited_art[64];
 const char *overlay_editor_art(unsigned i)
 {
    static const char *names[] = {"@shape/ring", "@shape/dpad_up", "@shape/hotkey_menu"};
+   art_reads++;
    if (i < ARRAY_SIZE(edited_art) && edited_art[i])
       return edited_art[i];
    return raster && i == 1 ? "import.png" : names[i % 3];
@@ -1824,6 +1826,43 @@ static void check_resize_upload(void)
    simulate_upload = false;
 }
 
+static void check_artwork_index(void)
+{
+   char refs[64][48];
+   unsigned i;
+   struct canvas_bank *bank = (struct canvas_bank*)calloc(1, sizeof(*bank));
+   assert(bank && !overlay_canvas.bank);
+   bank->refs = 1;
+   bank->count = ARRAY_SIZE(refs);
+   bank->sprites = (struct canvas_sprite*)calloc(bank->count, sizeof(*bank->sprites));
+   assert(bank->sprites);
+   overlay_canvas.bank = bank;
+   for (i = 0; i < bank->count; i++)
+   {
+      snprintf(refs[i], sizeof(refs[i]), "@shape/circle/%06xff/ffffffff/4", i * 19);
+      edited_art[i] = refs[i];
+   }
+   /* A copy can still lend the original artwork after the first row
+    * changes during incremental preparation. */
+   edited_art[1] = edited_art[63] = refs[0];
+   art_reads = 0;
+   overlay_canvas_prepare(true);
+   overlay_canvas_prepare(true);
+   assert(bank->sprites[1].owner == 0);
+   bank->sprites[0].restyled = true;
+   edited_art[0] = refs[4];
+   while (bank->prepared < bank->count)
+      overlay_canvas_prepare(true);
+   for (i = 2; i < 63; i++)
+      assert(bank->sprites[i].owner == i);
+   assert(bank->sprites[63].owner == 0);
+   assert(art_reads < 4 * bank->count);
+   printf("Artwork lookups for 64 controls: %u\n", art_reads);
+   memset(edited_art, 0, sizeof(edited_art));
+   overlay_canvas.bank = NULL;
+   overlay_canvas_release(bank);
+}
+
 static void check_shared_previews(void)
 {
    struct canvas_bank *bank;
@@ -2067,6 +2106,7 @@ int main(void)
       point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
       overlay_canvas_free();
    }
+   check_artwork_index();
    check_shared_previews();
    check_resize_upload();
    check_primitive_coverage();

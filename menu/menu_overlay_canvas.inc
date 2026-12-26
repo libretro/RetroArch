@@ -3,6 +3,7 @@
 #include "../input/overlay_v2_art.h"
 #include "../input/overlay_v2_motion.h"
 #include <queues/retro_triple_buffer.h>
+#include <array/rhmap.h>
 
 enum overlay_canvas_shortcut
 {
@@ -27,7 +28,14 @@ typedef char canvas_gallery_size_check[(CANVAS_SHAPE_COUNT == 9 &&
 struct canvas_sprite
 {
    /* Resource owner is the first row referencing this artwork on this page. */
-   unsigned owner, preview_w, preview_h;
+   unsigned owner;
+   /* The zeroed sprite array doubles as a chained artwork index during
+    * preparation. Sizing starts only after the last lookup on this page. */
+   union
+   {
+      struct { unsigned head, next; } lookup;
+      struct { unsigned w, h; } size;
+   } plan;
    /* Circular list of controls sharing the original artwork. */
    unsigned next_copy;
    struct canvas_preview *preview, *last_ready;
@@ -543,7 +551,7 @@ static void overlay_canvas_prepare(bool software)
    struct canvas_bank *bank = overlay_canvas.bank;
    while (bank->prepared < bank->count)
    {
-      unsigned i = bank->prepared++, j;
+      unsigned i = bank->prepared++, slot, bucket;
       struct canvas_sprite *sprite = &bank->sprites[i];
       const char *art = overlay_editor_art(i);
       unsigned trigger;
@@ -557,15 +565,23 @@ static void overlay_canvas_prepare(bool software)
       sprite->owner = sprite->next_copy = i;
       if (!*art)
          continue;
-      for (j = 0; j < i; j++)
-         if (!bank->sprites[j].restyled && !strcmp(art, overlay_editor_art(j)))
-         {
-            sprite->owner = bank->sprites[j].owner;
-            sprite->next_copy = bank->sprites[j].next_copy;
-            bank->sprites[j].next_copy = i;
-            break;
-         }
-      if (j != i)
+      /* Store indices plus one, never pointers into editable config
+       * strings. A hash match alone cannot establish artwork identity. */
+      bucket = rhmap_hash_string(art) % bank->count;
+      sprite->plan.lookup.next = bank->sprites[bucket].plan.lookup.head;
+      bank->sprites[bucket].plan.lookup.head = i + 1;
+      for (slot = sprite->plan.lookup.next; slot;
+            slot = bank->sprites[slot - 1].plan.lookup.next)
+      {
+         struct canvas_sprite *other = &bank->sprites[slot - 1];
+         if (other->restyled || strcmp(art, overlay_editor_art(slot - 1)))
+            continue;
+         sprite->owner = other->owner;
+         sprite->next_copy = other->next_copy;
+         other->next_copy = i;
+         break;
+      }
+      if (slot)
          continue;
       if (strncmp(art, "@shape/", 7))
       {
@@ -769,7 +785,7 @@ static void overlay_canvas_resize_preview(const struct canvas_view *view,
          struct canvas_sprite *sprite = &bank->sprites[i];
          const char *art = overlay_editor_art(i);
          float cx, cy, rw, rh;
-         sprite->preview_w = sprite->preview_h = 0;
+         sprite->plan.size.w = sprite->plan.size.h = 0;
          if (!strncmp(art, "@shape/", 7)
                && overlay_editor_bounds(i, true, &cx, &cy, &rw, &rh)
                && rw > 0 && rh > 0)
@@ -786,8 +802,8 @@ static void overlay_canvas_resize_preview(const struct canvas_view *view,
                else if (y > x)
                   w = MAX(1u, (unsigned)(h * x / y + 0.5));
             }
-            sprite->preview_w = w;
-            sprite->preview_h = h;
+            sprite->plan.size.w = w;
+            sprite->plan.size.h = h;
             total += w * h;
          }
       }
@@ -795,8 +811,8 @@ static void overlay_canvas_resize_preview(const struct canvas_view *view,
       for (i = 0; i < bank->count; i++)
       {
          struct canvas_sprite *sprite = &bank->sprites[i];
-         sprite->preview_w = (unsigned)(sprite->preview_w * scale);
-         sprite->preview_h = (unsigned)(sprite->preview_h * scale);
+         sprite->plan.size.w = (unsigned)(sprite->plan.size.w * scale);
+         sprite->plan.size.h = (unsigned)(sprite->plan.size.h * scale);
       }
       bank->preview_revision = bank->geometry_revision;
       bank->view_w = view->w;
@@ -809,7 +825,7 @@ static void overlay_canvas_resize_preview(const struct canvas_view *view,
       unsigned index = bank->next_preview++;
       struct canvas_sprite *sprite = &bank->sprites[index];
       struct canvas_preview *p = sprite->preview;
-      unsigned w = sprite->preview_w, h = sprite->preview_h;
+      unsigned w = sprite->plan.size.w, h = sprite->plan.size.h;
       const char *art;
       bool reused;
       const struct canvas_sprite *owner = &bank->sprites[sprite->owner];
