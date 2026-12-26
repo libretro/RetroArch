@@ -1637,6 +1637,22 @@ static void check_marquee_move(bool reverse)
    choose_context_item(dims, MSG_OVERLAY_EDIT_EFFECT_SPEED);
    assert(overlay_canvas.bank->sprites[1].motion.duration_ms == 777);
    assert(effect_edits == 2 && overlay_canvas.context.open);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_FINISH);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);
+   {
+      struct canvas_bank *bank = overlay_canvas.bank;
+      const struct canvas_frame *frame;
+      assert(bank->sprites[0].draft && bank->sprites[1].draft && !bank->sprites[2].draft);
+      assert(bank->sprites[0].draft != bank->sprites[1].draft);
+      assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+      frame = (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange);
+      assert(frame->controls[0].preview == bank->sprites[0].draft);
+      assert(frame->controls[1].preview == bank->sprites[1].draft);
+      assert(frame->controls[2].preview == bank->sprites[2].preview);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+      assert(!bank->sprites[0].draft && !bank->sprites[1].draft);
+      assert(bank->marked_count == 2);
+   }
    choose_context_item(dims, MSG_OVERLAY_EDIT_SHAPE);
    assert(overlay_canvas.context.gallery && !overlay_canvas.context.colors);
    point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);

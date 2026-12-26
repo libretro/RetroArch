@@ -38,7 +38,7 @@ struct canvas_sprite
    } plan;
    /* Circular list of controls sharing the original artwork. */
    unsigned next_copy;
-   struct canvas_preview *preview, *last_ready;
+   struct canvas_preview *preview, *last_ready, *draft;
    struct canvas_bank *pending_bank;
    struct texture_image *external;
    bool software_menu, restyled;
@@ -64,7 +64,8 @@ struct canvas_bank
    struct canvas_preview *tiles[CANVAS_SHAPE_COUNT];
    struct canvas_preview *finishes[OVERLAY_FINISH_COUNT];
    struct overlay_v2_style slots[3];
-   struct canvas_preview *draft;
+   bool draft;
+   unsigned draft_next;
    uint32_t draft_value;
    enum msg_hash_enums draft_property;
 };
@@ -264,6 +265,20 @@ static struct canvas_labels *overlay_canvas_begin_labels(struct canvas_context *
 static retro_atomic_int_t canvas_visible;
 static bool canvas_initialized;
 
+static void overlay_canvas_clear_drafts(struct canvas_bank *bank)
+{
+   unsigned i;
+   if (!bank->draft)
+      return;
+   for (i = 0; i < bank->count; i++)
+   {
+      overlay_canvas_preview_release(bank->sprites[i].draft);
+      bank->sprites[i].draft = NULL;
+   }
+   bank->draft = false;
+   bank->refresh = true;
+}
+
 static void overlay_canvas_release(struct canvas_bank *bank)
 {
    unsigned i;
@@ -286,7 +301,7 @@ static void overlay_canvas_release(struct canvas_bank *bank)
       overlay_canvas_preview_release(bank->tiles[i]);
    for (i = 0; i < OVERLAY_FINISH_COUNT; i++)
       overlay_canvas_preview_release(bank->finishes[i]);
-   overlay_canvas_preview_release(bank->draft);
+   overlay_canvas_clear_drafts(bank);
    free(bank->marked);
    free(bank->sprites);
    free(bank);
@@ -535,11 +550,11 @@ static void overlay_canvas_publish(void)
                p = sprite->last_ready;
             }
          }
-         if (i == frame->selected && frame->context.open && bank->draft)
+         if (frame->context.open && sprite->draft)
          {
-            if (bank->draft->image.pixels || GFX_SURFACE_HANDLE(bank->draft->surface))
-               p = bank->draft;
-            else if (bank->draft->surface && bank->draft->surface->inflight)
+            if (sprite->draft->image.pixels || GFX_SURFACE_HANDLE(sprite->draft->surface))
+               p = sprite->draft;
+            else if (sprite->draft->surface && sprite->draft->surface->inflight)
                bank->refresh = true;
          }
          overlay_canvas_publish_preview(c, p, bank);
@@ -1865,38 +1880,14 @@ static void overlay_canvas_rename_done(void *userdata, const char *name)
    menu_input_dialog_end();
 }
 
-/* Only the producer sees the mutable draft. Published frames keep their
- * own preview reference until the renderer has finished with it. */
-static void overlay_canvas_preview_choice(bool software)
+/* Each target keeps its own legend, dimensions and unedited properties. */
+static void overlay_canvas_draft_control(struct canvas_bank *bank,
+      unsigned index, bool slot, bool software)
 {
-   struct canvas_context *ctx = &overlay_canvas.context;
-   struct canvas_bank *bank = overlay_canvas.bank;
-   enum msg_hash_enums prop;
+   enum msg_hash_enums prop = bank->draft_property;
+   uint32_t value = bank->draft_value;
    struct overlay_v2_style style;
    char ref[96];
-   uint32_t value;
-   unsigned index = *overlay_canvas.selection;
-   bool slot = ctx->open && ctx->browsing_styles && ctx->focus + 1 < ctx->tool_count;
-   if (!slot && (!ctx->gallery || (!ctx->custom && ctx->tile >= CANVAS_SHAPE_COUNT)))
-   {
-      if (bank->draft)
-      {
-         overlay_canvas_preview_release(bank->draft);
-         bank->draft = NULL;
-         bank->refresh = true;
-      }
-      return;
-   }
-   prop = ctx->tools[ctx->focus];
-   value = slot ? prop - MSG_OVERLAY_EDIT_SLOT_1 : ctx->custom ? ctx->color :
-         ctx->colors ? canvas_palette[ctx->tile] : ctx->tile;
-   /* Coalesce slider changes while a texture upload is pending. */
-   if (bank->draft && ((bank->draft_property == prop && bank->draft_value == value) ||
-         (bank->draft->surface && bank->draft->surface->inflight)))
-      return;
-   overlay_canvas_preview_release(bank->draft);
-   bank->draft = NULL;
-   bank->refresh = true;
    if (!input_overlay_v2_style_parse(overlay_editor_art(index), &style))
       return;
    if (slot)
@@ -1926,9 +1917,52 @@ static void overlay_canvas_preview_choice(bool software)
          w = MAX(1u, w * 192 / side);
          h = MAX(1u, h * 192 / side);
       }
-      bank->draft = overlay_canvas_make_preview(ref, w, h, software);
+      bank->sprites[index].draft = overlay_canvas_make_preview(ref, w, h, software);
+      bank->refresh = true;
+   }
+}
+
+static void overlay_canvas_preview_choice(bool software)
+{
+   struct canvas_context *ctx = &overlay_canvas.context;
+   struct canvas_bank *bank = overlay_canvas.bank;
+   enum msg_hash_enums prop;
+   unsigned budget = 4;
+   uint32_t value;
+   unsigned index = *overlay_canvas.selection;
+   bool slot = ctx->open && ctx->browsing_styles && ctx->focus + 1 < ctx->tool_count;
+   if (!slot && (!ctx->gallery || (!ctx->custom && ctx->tile >= CANVAS_SHAPE_COUNT)))
+   {
+      overlay_canvas_clear_drafts(bank);
+      return;
+   }
+   prop = ctx->tools[ctx->focus];
+   value = slot ? prop - MSG_OVERLAY_EDIT_SLOT_1 : ctx->custom ? ctx->color :
+         ctx->colors ? canvas_palette[ctx->tile] : ctx->tile;
+   if (!bank->draft || bank->draft_property != prop || bank->draft_value != value)
+   {
+      struct canvas_preview *active = bank->sprites[index].draft;
+      /* Coalesce slider changes while a texture upload is pending. */
+      if (active && active->surface && active->surface->inflight)
+         return;
+      overlay_canvas_clear_drafts(bank);
+      bank->draft = true;
       bank->draft_property = prop;
       bank->draft_value = value;
+      bank->draft_next = ctx->multi ? 0 : bank->count;
+      overlay_canvas_draft_control(bank, index, slot, software);
+      budget--;
+   }
+   /* Prioritize the active button and bound raster work for large selections.
+    * Published frames retain their own references across cancel and apply. */
+   while (budget && bank->draft_next < bank->count)
+   {
+      unsigned i = bank->draft_next++;
+      if (i != index && bank->marked[i])
+      {
+         overlay_canvas_draft_control(bank, i, slot, software);
+         budget--;
+      }
    }
 }
 
@@ -2078,10 +2112,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
          if (choice == MSG_UNKNOWN)
             overlay_canvas_preview_choice(menu_st->driver_ctx->set_texture != NULL);
          else
-         {
-            overlay_canvas_preview_release(overlay_canvas.bank->draft);
-            overlay_canvas.bank->draft = NULL;
-         }
+            overlay_canvas_clear_drafts(overlay_canvas.bank);
       }
       overlay_canvas.last_pos = hw->pos;
       overlay_canvas.delete_held = delete_down;

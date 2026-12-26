@@ -52,7 +52,7 @@ With normalized coordinates, the descriptor fields are action, center X, center 
 
 Open **Edit Button > Snapping** to enable **Snap to Controls** or **Snap to Grid**. Drag a single button near a matching center or edge to see an alignment guide. Between two buttons in the same row or column, Snap to Controls also finds the point with equal gaps on each side.
 
-Open **Edit Button > Styles > Save Style** to store the current appearance in one of three slots. Each slot uses a small `RetroArch-Style-N.rastyle` file in the overlay directory, or beside the configuration file if the directory is unset. Choose **Apply Style** in the same menu on any overlay. Only populated slots appear. Highlight a slot to preview it on the active button, then confirm or cancel. Use **Arrange Selection > Styles** to apply a slot to several buttons.
+Open **Edit Button > Styles > Save Style** to store the current appearance in one of three slots. Each slot uses a small `RetroArch-Style-N.rastyle` file in the overlay directory, or beside the configuration file if the directory is unset. Choose **Apply Style** in the same menu on any overlay. Only populated slots appear. Highlight a slot to preview it on every selected button, then confirm or cancel. Use **Arrange Selection > Styles** to apply a slot to several buttons.
 
 For temporary reuse choose **Copy Style** and then **Paste Style** in the Styles menu. This copies fill and stroke colors (including alpha), gradient, supported stroke widths and corner radius between rounded rectangles. The targets keep their shapes, positions, bindings and animations. The style stays available across pages until replaced or RetroArch exits. Copy Style leaves the regular button clipboard alone. With the canvas focused, use **Ctrl+Shift+C** on one button and **Ctrl+Shift+V** on the destination selection. On macOS use Command instead of Ctrl.
 
@@ -60,7 +60,7 @@ Select several buttons and open **Arrange Selection → Appearance** to change s
 
 Choose **Edit Button → Appearance** and open **Fill Color** or **Stroke Color** with OK or a tap. Select a swatch or use Back to cancel. The checkerboard means transparent. Choose **Custom...** to edit red, green, blue and alpha. Tap **RGB / HSV** or move up from the first slider and press OK to switch between RGB and hue, saturation and value. Hue wraps at 360 degrees. Saturation and value use percentages. Alpha stays on the 0–255 scale in both modes. Drag the sliders or use Up and Down to select a channel and Left and Right to adjust it. The preview shows the color on dark and light backgrounds. Choose **Apply** to commit one edit or **Cancel** to return to the swatches. Left and Right on the color row still cycle through presets.
 
-Browse Shape, Button Style, Fill, Stroke or Gradient to preview changes on the active button. Confirm to apply to the selection or cancel to keep the previous appearance.
+Browse Shape, Button Style, Fill, Stroke or Gradient to preview changes on every selected button. Confirm to apply to the selection or cancel to keep the previous appearance.
 
 **Button Style** changes the surface while keeping the shape, legend, binding and hitbox. Open the Shape panel or Appearance and choose Button Style. Pick a thumbnail, or use Left and Right on the row to cycle. Use Fill for the face and Stroke for its border. Saved styles include the finish. Glass and Illuminated simulate reflections and light within the original silhouette. Press Depth still scales the complete button.
 
