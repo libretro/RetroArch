@@ -5978,7 +5978,6 @@ bool vulkan_create_swapchain(gfx_ctx_vulkan_data_t *vk,
          vk->context.flags &= ~VK_CTX_FLAG_HAS_ACQUIRED_SWAPCHAIN;
          vk->context.current_swapchain_index = 0;
          vulkan_create_wait_fences(vk);
-         vk->flags &= ~VK_DATA_FLAG_CREATED_NEW_SWAPCHAIN;
 #ifdef VULKAN_HDR_SWAPCHAIN
          video_driver_set_hdr_output_mode(
                vk->context.swapchain_colour_space == VK_COLOR_SPACE_HDR10_ST2084_EXT
@@ -6252,8 +6251,9 @@ dxgi_unavailable:
       }
    }
 
-   /* This flag needs to be cleared otherwise elsewhere it can be perceived as if there's a new swapchain created everytime its being called */
-   vk->flags &= ~VK_DATA_FLAG_CREATED_NEW_SWAPCHAIN;
+   /* CREATED_NEW_SWAPCHAIN stays set: the context's set_resize acquires
+    * the first image by it, and without one the next frame is drawn for
+    * nobody. The next call here settles it anew. */
 
 #ifdef VULKAN_HDR_SWAPCHAIN
    {
