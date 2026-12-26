@@ -11705,20 +11705,20 @@ static unsigned picker_rgb;
 
 /* Resolve selection and draft on the menu thread. Only the resulting
  * color and visibility travel to the renderer. */
-bool menu_volume_preview(uint32_t *color)
+bool menu_volume_preview(video_frame_info_t *frame)
 {
    struct menu_state *menu = menu_state_get_ptr();
    const menu_rows_t *rows;
    const menu_file_list_cbs_t *cbs;
    size_t i = menu->selection_ptr;
    if (!menu->entries.list)
-      return false;
+      goto inactive;
    rows = MENU_LIST_GET_SELECTION(menu->entries.list, 0);
    if (!rows || i >= rows->size)
-      return false;
+      goto inactive;
    cbs = (const menu_file_list_cbs_t*)rows->list[i].actiondata;
    if (!cbs)
-      return false;
+      goto inactive;
    switch (cbs->enum_idx)
    {
       case MENU_ENUM_LABEL_WIDGET_VOLUME_POSITION:
@@ -11728,17 +11728,39 @@ bool menu_volume_preview(uint32_t *color)
       case MENU_ENUM_LABEL_WIDGET_VOLUME_GREEN:
       case MENU_ENUM_LABEL_WIDGET_VOLUME_BLUE:
       case MENU_ENUM_LABEL_VALUE_PICKER_VOLUME:
-         return true;
+         break;
       default:
          if (cbs->enum_idx >= MENU_ENUM_LABEL_VALUE_PICKER_PALETTE &&
                cbs->enum_idx <= MENU_ENUM_LABEL_VALUE_PICKER_APPLY &&
                picker_target == MENU_ENUM_LABEL_VALUE_PICKER_VOLUME)
          {
-            *color = menu_grid_preview(&picker_rgb);
-            return true;
+            frame->widget_volume_color = menu_grid_preview(&picker_rgb);
+            break;
          }
-         return false;
+         goto inactive;
    }
+
+   /* A permanent sample can obscure the selected row or the footer.
+    * Restart on actual edits or focus changes, not redraws. */
+   if (!menu->volume_preview_until ||
+         menu->volume_preview_row != (unsigned)cbs->enum_idx ||
+         menu->volume_preview_color != frame->widget_volume_color ||
+         menu->volume_preview_position != frame->widget_volume_position ||
+         menu->volume_preview_height != frame->widget_volume_height ||
+         menu->volume_preview_rounding != frame->widget_volume_rounding)
+   {
+      menu->volume_preview_row      = (unsigned)cbs->enum_idx;
+      menu->volume_preview_color    = frame->widget_volume_color;
+      menu->volume_preview_position = frame->widget_volume_position;
+      menu->volume_preview_height   = frame->widget_volume_height;
+      menu->volume_preview_rounding = frame->widget_volume_rounding;
+      menu->volume_preview_until    = menu->current_time_us + 2000000;
+   }
+   return menu->current_time_us < menu->volume_preview_until;
+
+inactive:
+   menu->volume_preview_until = 0;
+   return false;
 }
 
 static unsigned picker_byte(float channel)

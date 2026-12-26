@@ -15498,6 +15498,7 @@ void retroarch_menu_running_finished(bool quit)
 
       /* A hidden menu shows no preview, and keeps no camera open. */
       menu_camera_preview_stop();
+      menu_st->volume_preview_until = 0;
       menu_st->flags &= ~MENU_ST_FLAG_ALIVE;
       menu_driver_drop_accept(false);
       /* Ramp the core's first frames back up. Not when quitting - nothing

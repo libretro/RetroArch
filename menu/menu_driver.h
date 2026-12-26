@@ -653,6 +653,12 @@ struct menu_state
 {
    /* Timers */
    retro_time_t current_time_us;
+   retro_time_t volume_preview_until;
+   uint32_t volume_preview_color;
+   unsigned volume_preview_row;
+   uint8_t volume_preview_position;
+   uint8_t volume_preview_height;
+   uint8_t volume_preview_rounding;
    /* Time of the input poll whose state menu_event() reads this
     * frame, and of the poll taken for the next frame. The menu
     * collects its input before polling, so the state it acts on is
@@ -1612,7 +1618,7 @@ void menu_picker_drop_begin(void);
 /* Read a single text path into a PATH_MAX_LENGTH buffer. */
 bool menu_driver_read_clipboard_path(char *path);
 bool menu_picker_active(void);
-bool menu_volume_preview(uint32_t *color);
+bool menu_volume_preview(video_frame_info_t *frame);
 bool menu_picker_clipboard_shortcut(bool paste);
 bool menu_directory_settings_active(void);
 bool menu_path_clipboard_shortcut(bool paste);

@@ -11830,7 +11830,7 @@ static void video_driver_build_info_base(video_frame_info_t *video_info)
 #ifdef HAVE_MENU
       if (menu_st->flags & MENU_ST_FLAG_ALIVE)
          video_info->widget_volume_preview =
-               menu_volume_preview(&video_info->widget_volume_color);
+               menu_volume_preview(video_info);
 #endif
    }
 #endif
