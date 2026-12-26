@@ -8,7 +8,8 @@ SOURCES := matrix_4x4_test.c
 
 OBJS := $(call sample_objs,$(SOURCES:.c=.o))
 
-CFLAGS += -Wall -pedantic -std=c89 -D_GNU_SOURCE -g1 -O2 -I$(LIBRETRO_COMM_DIR)/include
+# An undeclared function returns an int, which no math function does
+CFLAGS += -Wall -Werror=implicit-function-declaration -pedantic -std=c89 -D_GNU_SOURCE -g1 -O2 -I$(LIBRETRO_COMM_DIR)/include
 
 ifneq ($(findstring mingw,$(CC)),)
    EXE := .exe

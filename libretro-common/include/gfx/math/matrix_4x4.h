@@ -26,6 +26,9 @@
 #include <retro_common_api.h>
 
 #include <math.h>
+#ifdef __MINGW32__
+#include <compat/mingw_math.h>
+#endif
 #include <gfx/math/vector_3.h>
 
 #include <gfx/math/matrix_types.h>

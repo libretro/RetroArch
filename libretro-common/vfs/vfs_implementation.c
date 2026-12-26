@@ -611,9 +611,16 @@ static int64_t retro_vfs_fp_settle(FILE *fp)
    return pos;
 }
 
+/* A descriptor is read and seeked on the handle under it, both or
+ * neither: a C runtime (Wine's) remembers that _read() met the end, and
+ * goes on returning 0 after a seek it did not make itself. */
+#if defined(_WIN32) && (!defined(WINAPI_FAMILY) || defined(_CRT_USE_WINAPI_FAMILY_DESKTOP_APP))
+#define VFS_FD_HANDLE 1
+#endif
+
 static int64_t retro_vfs_fd_seek64(int fd, int64_t offset, int whence)
 {
-#if defined(_WIN32) && (!defined(WINAPI_FAMILY) || defined(_CRT_USE_WINAPI_FAMILY_DESKTOP_APP))
+#ifdef VFS_FD_HANDLE
    HANDLE h = (HANDLE)_get_osfhandle(fd);
    LONG   hi;
    DWORD  lo;
@@ -3754,6 +3761,10 @@ int64_t retro_vfs_file_read_impl(libretro_vfs_implementation_file *stream,
                ? (size_t)VFS_STDIO_IO_CHUNK_MAX : (size_t)len;
 #if defined(VITA)
          ssize_t _got   = (ssize_t)sceIoRead((SceUID)stream->fd, p, (SceSize)_chunk);
+#elif defined(VFS_FD_HANDLE)
+         DWORD   _did   = 0;
+         ssize_t _got   = ReadFile((HANDLE)_get_osfhandle(stream->fd), p,
+               (DWORD)_chunk, &_did, NULL) ? (ssize_t)_did : -1;
 #else
          ssize_t _got   = read(stream->fd, p, (unsigned)_chunk);
 #if defined(_POSIX_VERSION)
