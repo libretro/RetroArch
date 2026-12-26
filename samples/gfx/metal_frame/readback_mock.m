@@ -17,7 +17,8 @@ typedef struct { NSUInteger x, y, z; } MTLOrigin;
 typedef struct { NSUInteger width, height, depth; } MTLSize;
 typedef struct { MTLOrigin origin; MTLSize size; } MTLRegion;
 #define MTLRegionMake2D(x,y,w,h) ((MTLRegion){{x,y,0},{w,h,1}})
-enum { MTLResourceStorageModeShared, MTLCommandBufferStatusCompleted = 4,
+enum { MTLResourceStorageModeShared, MTLCommandBufferStatusCommitted = 2,
+   MTLCommandBufferStatusCompleted = 4,
    MTLCommandBufferStatusError };
 static unsigned calls;
 
@@ -113,11 +114,11 @@ static unsigned waits;
    calls++;
 }
 - (void)endEncoding { ended = true; }
-- (void)commit { assert(ended && !state); state = 1; }
+- (void)commit { assert(ended && !state); state = MTLCommandBufferStatusCommitted; }
 - (void)waitUntilCompleted { waits++; [self land]; }
 - (void)land
 {
-   assert(state == 1);
+   assert(state == MTLCommandBufferStatusCommitted);
    state = fails ? MTLCommandBufferStatusError : MTLCommandBufferStatusCompleted;
    for (NSUInteger y = 0; y < extent.height; y++)
       for (NSUInteger x = 0; x < extent.width; x++)
@@ -146,15 +147,16 @@ static unsigned waits;
 @implementation Queue
 - (id<MTLCommandBuffer>)commandBuffer { return [[Frame new] autorelease]; }
 @end
-#define METAL_RECORD_RING 3
+#include "record_ring.h"
 
 typedef struct
 {
    id<MTLTexture> back_buffer;
    id<MTLBuffer> read_buffer;
    struct { id<MTLBuffer> pixels; id<MTLCommandBuffer> copy; MTLRegion rect;
-      unsigned at, dims; } record_ring[METAL_RECORD_RING];
-   unsigned record_index;
+      unsigned at, dims; } record_slot[RECORD_RING_SLOTS];
+   record_ring_t record_ring;
+   bool record_kept;
    id<MTLDevice> device;
    id<MTLCommandQueue> command_queue;
    bool capture_enabled, hdr_enabled;
@@ -320,13 +322,15 @@ static Frame *drawn(metal_context_t *ctx, unsigned number)
    return f;
 }
 
+static bool threaded;
 static bool recorded(metal_context_t *ctx, unsigned number)
 {
    uint8_t out[9 * 6 * 4 + 2];
    int ox = VIDEO_POS_X(ctx->viewport.pos), oy = VIDEO_POS_Y(ctx->viewport.pos);
    int w  = VIDEO_SCALE_W(ctx->viewport.dims), h = VIDEO_SCALE_H(ctx->viewport.dims);
    memset(out, 123, sizeof(out));
-   if (!metal_context_record_read(ctx, out + 1))
+   if (!(threaded ? metal_context_record_newest(ctx, out + 1)
+            : metal_context_record_next(ctx, out + 1)))
    {
       for (unsigned i = 0; i < sizeof(out); i++)
          assert(out[i] == 123);
@@ -343,66 +347,109 @@ static bool recorded(metal_context_t *ctx, unsigned number)
    return true;
 }
 
-/* A recording: each frame once and in order, three later, with nothing
- * waited for and nothing made after the first */
+/* A recording: each frame once and in order, however late the GPU, and
+ * nothing waited for unless it is six behind */
 static void check_recording(metal_context_t *ctx, int ox, int oy, int w, int h)
 {
-   Frame *f[8];
+   Frame *f[40];
    unsigned i;
    bool visible = ox < 5 && oy < 3 && ox + w > 0 && oy + h > 0;
    ctx->viewport.pos = VIDEO_POS_PACK(ox, oy);
    ctx->viewport.dims = VIDEO_SCALE_PACK(w, h);
    made = waits = calls = 0;
-   for (i = 0; i < 8; i++)
+   assert(!recorded(ctx, 0));
+   for (i = 0; i < 40; i++)
    {
-      assert(recorded(ctx, i - 3) == (i >= 3) && !recorded(ctx, 0));
       f[i] = drawn(ctx, i);
       if (visible)
-      {
          [f[i] commit];
-         [f[i] land];
+      if (i >= 3)
+      {
+         if (visible)
+            [f[i - 3] land];
+         else /* no copy in it: only its end is looked at */
+            [f[i - 3] finish];
       }
-      else /* no copy in it: only its end is looked at */
-         [f[i] finish];
-      assert(made == METAL_RECORD_RING);
+      assert(recorded(ctx, i - 3) == (i >= 3));
    }
-   assert(!waits && calls == (visible ? 8 : 0));
+   assert(!waits && calls == (visible ? 40 : 0) && made <= RECORD_RING_SLOTS);
+   metal_context_record_free(ctx);
    if (visible)
    {
-      /* the GPU is behind: no frame, and that one when it is done */
-      Frame *late[3];
-      for (i = 0; i < 3; i++)
+      /* one the GPU never gets to in time is waited for, none is lost */
+      for (i = 0; i < 40; i++)
       {
-         assert(recorded(ctx, 5 + i));
-         late[i] = drawn(ctx, 20 + i);
-         [late[i] commit];
+         f[i] = drawn(ctx, i);
+         [f[i] commit];
+         assert(recorded(ctx, i - RECORD_RING_FULL + 1)
+               == (i + 1 >= RECORD_RING_FULL));
       }
-      assert(!recorded(ctx, 0));
-      [late[0] land];
-      assert(recorded(ctx, 20) && !recorded(ctx, 0));
-      drawn(ctx, 23);
-      assert(!recorded(ctx, 0));
+      assert(waits == 41 - RECORD_RING_FULL);
+      metal_context_record_free(ctx);
+      waits = 0;
+      /* no frame shown since: the last one again */
+      f[0] = drawn(ctx, 1);
+      [f[0] commit];
+      [f[0] land];
+      assert(recorded(ctx, 1) && recorded(ctx, 1));
       /* one that failed is not one to show, and does not stop the next */
+      f[1] = drawn(ctx, 2);
+      [f[1] commit];
       fails = true;
-      [late[1] land];
+      [f[1] land];
       fails = false;
       assert(!recorded(ctx, 0));
-      drawn(ctx, 24);
-      [late[2] land];
+      f[2] = drawn(ctx, 3);
+      [f[2] commit];
+      [f[2] land];
+      assert(recorded(ctx, 3));
+      /* one never committed is given up on, and not waited for */
+      drawn(ctx, 4);
+      for (i = 0; i < RECORD_RING_FULL; i++)
+         assert(!recorded(ctx, 0));
+      assert(!waits);
+      metal_context_record_free(ctx);
+      /* the threaded wrapper: the newest that is there */
+      threaded = true;
+      for (i = 0; i < 3; i++)
+      {
+         f[i] = drawn(ctx, 10 + i);
+         [f[i] commit];
+         assert(!recorded(ctx, 0));
+      }
+      [f[0] land];
+      [f[1] land];
+      assert(recorded(ctx, 11) && !recorded(ctx, 0));
+      [f[2] land];
+      assert(recorded(ctx, 12) && !recorded(ctx, 0) && !waits);
+      threaded = false;
       /* nor is one of another size */
+      f[0] = drawn(ctx, 13);
+      [f[0] commit];
+      [f[0] land];
       ctx->viewport.dims = VIDEO_SCALE_PACK(1, 1);
       assert(!recorded(ctx, 0));
+      ctx->viewport.dims = VIDEO_SCALE_PACK(w, h);
+      metal_context_record_free(ctx);
    }
-   metal_context_record_free(ctx);
-   for (i = 0; i < METAL_RECORD_RING; i++)
-      assert(!ctx->record_ring[i].pixels && !ctx->record_ring[i].copy);
+   for (i = 0; i < RECORD_RING_SLOTS; i++)
+      assert(!ctx->record_slot[i].pixels && !ctx->record_slot[i].copy);
    assert(!recorded(ctx, 0));
-   /* no memory: nothing is recorded, and nothing kept */
-   for (i = 1; i <= METAL_RECORD_RING; i++)
+   /* no memory: nothing is recorded, and what is held stays */
+   none_left = 1;
+   drawn(ctx, 0);
+   assert(!none_left && !ctx->record_kept && !recorded(ctx, 0));
+   if (visible)
    {
-      none_left = i;
-      drawn(ctx, 0);
-      assert(!none_left && !ctx->record_ring[0].pixels && !ctx->record_index);
+      f[0] = drawn(ctx, 5);
+      [f[0] commit];
+      assert(!recorded(ctx, 0));
+      none_left = 1;
+      drawn(ctx, 6);
+      assert(!none_left);
+      [f[0] land];
+      assert(recorded(ctx, 5));
+      metal_context_record_free(ctx);
    }
 }
 
