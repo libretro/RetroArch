@@ -54,6 +54,7 @@ static enum overlay_editor_property overlay_canvas_style_prop(enum msg_hash_enum
       case MSG_OVERLAY_EDIT_HEIGHT: return OVERLAY_EDIT_HEIGHT;
       case MSG_OVERLAY_EDIT_SHAPE: return OVERLAY_EDIT_SHAPE;
       case MSG_OVERLAY_EDIT_FILL: return OVERLAY_EDIT_FILL;
+      case MSG_OVERLAY_EDIT_STROKE_WIDTH: return OVERLAY_EDIT_STROKE_WIDTH;
       case MSG_OVERLAY_EDIT_STROKE: return OVERLAY_EDIT_STROKE;
       case MSG_OVERLAY_EDIT_DEPTH: return OVERLAY_EDIT_DEPTH;
       case MSG_OVERLAY_EDIT_SLIDE: return OVERLAY_EDIT_SLIDE;
@@ -85,7 +86,8 @@ static void overlay_canvas_style_values(struct canvas_context *ctx, unsigned ind
       value = overlay_editor_value(index,
             overlay_canvas_style_prop(ctx->tools[i]), buf, sizeof(buf));
       snprintf(overlay_canvas.page_names[i], sizeof(overlay_canvas.page_names[i]),
-            "-  %s  %s  +", msg_hash_to_str(ctx->tools[i]), value);
+            ctx->tools[i] == MSG_OVERLAY_EDIT_SHAPE ? "%s  %s  ..." : "-  %s  %s  +",
+            msg_hash_to_str(ctx->tools[i]), value);
    }
 }
 
@@ -213,6 +215,30 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
          }
       }
    }
+   else if (choice == MSG_OVERLAY_EDIT_SHAPE && !ctx->gallery &&
+         action != MENU_ACTION_LEFT && action != MENU_ACTION_RIGHT)
+   {
+      char buf[48];
+      const char *current = overlay_editor_value(index, OVERLAY_EDIT_SHAPE, buf, sizeof(buf));
+      unsigned j;
+      ctx->open = ctx->gallery = true;
+      ctx->tile = 0;
+      for (j = 0; j < CANVAS_SHAPE_COUNT; j++)
+      {
+         if (!strcmp(current, canvas_shapes[j]))
+            ctx->tile = j;
+         if (!bank->tiles[j])
+         {
+            char ref[64];
+            snprintf(ref, sizeof(ref), "@shape/%s", canvas_shapes[j]);
+            bank->tiles[j] = overlay_canvas_make_preview(ref, 96, 96,
+                  menu_st->driver_ctx->set_texture != NULL);
+         }
+      }
+      bank->refresh = true;
+      overlay_canvas_publish();
+      return;
+   }
    else if (choice == MSG_OVERLAY_EDIT_WIDTH || choice == MSG_OVERLAY_EDIT_HEIGHT ||
          choice == MSG_OVERLAY_EDIT_HIT_WIDTH || choice == MSG_OVERLAY_EDIT_HIT_HEIGHT ||
          choice == MSG_OVERLAY_EDIT_MATCH_TOUCH)
@@ -234,6 +260,8 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
       rows[n++] = MSG_OVERLAY_EDIT_FILL;
       rows[n++] = MSG_OVERLAY_EDIT_STROKE;
       rows[n++] = MSG_OVERLAY_EDIT_OPACITY;
+      if (overlay_editor_can_adjust(index, OVERLAY_EDIT_STROKE_WIDTH))
+         rows[n++] = MSG_OVERLAY_EDIT_STROKE_WIDTH;
    }
    else if ((choice == MSG_OVERLAY_EDIT_BINDING && !ctx->bindings) ||
          choice == MSG_OVERLAY_EDIT_MORE_BINDS)
@@ -314,12 +342,29 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
    }
    else
    {
-      changed = overlay_editor_adjust(index, overlay_canvas_style_prop(choice), delta);
+      if (ctx->gallery)
+      {
+         changed = overlay_editor_choose_shape(index, canvas_shapes[ctx->tile]);
+         ctx->gallery = false;
+      }
+      else
+         changed = overlay_editor_adjust(index, overlay_canvas_style_prop(choice), delta);
       if (changed)
       {
          /* Published frames retain their previews. Invalidate only the
           * edited sprite, even when it owns a shared native texture. */
          struct canvas_sprite *sprite = &bank->sprites[index];
+         if (choice == MSG_OVERLAY_EDIT_SHAPE && ctx->tools[1] == MSG_OVERLAY_EDIT_FILL)
+         {
+            /* Named artwork becomes a generic shape with an editable rim. */
+            if (rows[4] != MSG_OVERLAY_EDIT_STROKE_WIDTH &&
+                  overlay_editor_can_adjust(index, OVERLAY_EDIT_STROKE_WIDTH))
+            {
+               rows[4] = MSG_OVERLAY_EDIT_STROKE_WIDTH;
+               rows[5] = MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL;
+               ctx->tool_count = 6;
+            }
+         }
          sprite->restyled = true;
          overlay_canvas_invalidate_preview(sprite);
          bank->next_preview = MIN(index, bank->next_preview);

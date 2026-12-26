@@ -406,7 +406,23 @@ static const struct pad_control pad_leverless[] = {
    { "b",     ACTION_CAP,      -8,  82, 62, 62 },
    { "a",     ACTION_CAP,     132,  26, 62, 62 },
    { "r2",    ACTION_CAP,     274,  26, 62, 62 },
-   { "l2",    ACTION_CAP,     414,  46, 62, 62 }
+   { "l2",    ACTION_CAP,     414,  46, 62, 62 },
+   { "l3",    ACTION_CAP,    -244, 218, 66, 66 },
+   { "r3",    ACTION_CAP,      98, 222, 66, 66 }
+};
+
+/* Six action keys leave room for larger targets on a narrow phone. */
+static const struct pad_control pad_leverless_compact[] = {
+   { "left",  DIRECTION_CAP, -402, -68, 74, 74 },
+   { "down",  DIRECTION_CAP, -240, -68, 74, 74 },
+   { "right", DIRECTION_CAP,  -82,   0, 74, 74 },
+   { "up",    DIRECTION_CAP,   -6, 248, 90, 90 },
+   { "y",     ACTION_CAP,      80, -86, 74, 74 },
+   { "x",     ACTION_CAP,     240,-138, 74, 74 },
+   { "r",     ACTION_CAP,     402,-122, 74, 74 },
+   { "b",     ACTION_CAP,      80,  76, 74, 74 },
+   { "a",     ACTION_CAP,     240,  24, 74, 74 },
+   { "l",     ACTION_CAP,     402,  40, 74, 74 }
 };
 #undef DIRECTION_CAP
 #undef ACTION_CAP
@@ -473,8 +489,14 @@ const struct overlay_builtin_pad overlay_builtin_pads[] = {
          pad_center, pad_racing, 0),
    BUILTIN_PAD_N("arcade-racing-bike", "Arcade Racing - Motorcycle", "Arcade-Racing-Motorcycle",
          pad_center, pad_racing, sizeof(pad_racing) / sizeof(*pad_racing) - 1, 0),
-   BUILTIN_PAD("leverless", "Leverless Arcade Controls", "Leverless-Arcade-Controls",
-         pad_center, pad_leverless, 0)
+   BUILTIN_PAD_N("leverless", "Leverless Arcade Controls", "Leverless-Arcade-Controls",
+         pad_center, pad_leverless, 12, 0),
+   BUILTIN_PAD("leverless-extended", "Leverless Extended", "Leverless-Extended",
+         pad_center, pad_leverless, 0),
+   BUILTIN_PAD("leverless-pro", "Leverless Pro", "Leverless-Pro",
+         pad_center, pad_leverless, 0),
+   BUILTIN_PAD("leverless-compact", "Leverless Compact", "Leverless-Compact",
+         pad_center, pad_leverless_compact, 0)
 };
 #undef BUILTIN_PAD
 #undef BUILTIN_PAD_N
@@ -607,7 +629,8 @@ config_file_t *overlay_builtin_load(const char *path)
 {
    const struct overlay_builtin_pad *pad = overlay_builtin_find(path);
    bool bike = pad && !strcmp(pad->path, "builtin:arcade-racing-bike");
-   bool leverless = pad && pad->face == pad_leverless;
+   bool leverless = pad && (pad->face == pad_leverless || pad->face == pad_leverless_compact);
+   bool paddles = leverless && !strcmp(pad->path, "builtin:leverless-pro");
    const unsigned directions = leverless ? 0 : sizeof(pad_dpad) / sizeof(*pad_dpad);
    const struct pad_control *primary;
    unsigned common, stick_start;
@@ -649,6 +672,9 @@ config_file_t *overlay_builtin_load(const char *path)
                && i >= common && i < common + directions;
          float size = leverless && !page && i >= common ? 1.3f : 1.0f;
          float x = c->x * size, y = height - (pad->sticks ? 510 : 370) + c->y * size;
+         float half_w = c->w;
+         if (paddles && i >= common + 12)
+            half_w = 84;
          if (pad->face == pad_racing && i < directions)
             y -= 395;
          /* Negative face-cluster offsets anchor controls to the left edge. */
@@ -669,12 +695,15 @@ config_file_t *overlay_builtin_load(const char *path)
                c->bind, x / width, y / height,
                i < directions || secondary || (pad->face == pad_racing && i >= common + 2) || c->w >= 2 * c->h || (c->shape && !strncmp(c->shape, "label_", 6))
                   ? "rect" : "radial",
-               c->w * size / width, c->h * size / height);
+               half_w * size / width, c->h * size / height);
          config_set_string(conf, key, value);
          if (c->shape)
          {
             const char *shape = c->shape;
-            if (bike && c == pad_racing + 2)
+            if (paddles && i >= common + 12)
+               shape = i == common + 12 ? "paddle-right/34343cff/9292a0ff/4"
+                  : "paddle-left/34343cff/9292a0ff/4";
+            else if (bike && c == pad_racing + 2)
                shape = "handlebar/282828ff/abcfffff/4";
             else if (bike && c == pad_racing + 5)
                shape = "label_THROTTLE/143b32ff/64f1bcff/4";

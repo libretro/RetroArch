@@ -141,7 +141,7 @@ static const char *const primitives[] = {
    "label_X1", "label_X2", "label_X3", "label_X4",
    "label_Y1", "label_Y2", "label_Y3", "label_Y4", "label_POWER", "label_SHAKE",
    "round_L1", "round_R1", "round_L2", "round_R2",
-   "paddle-left", "paddle-right", "diamond",
+   "paddle-left", "paddle-right", "diamond", "hexagon", "octagon",
    "handlebar", "label_THROTTLE",
    "wheel", "label_GAS", "label_BRAKE", "label_GEAR_DOWN", "label_GEAR_UP",
    "label_HANDBRAKE"
@@ -595,7 +595,8 @@ static bool overlay_art_render(struct texture_image *image, const char *name,
             image->pixels, width, height, 0);
       overlay_art_edges(contour_points, recipe, image->pixels, width, height, 16);
    }
-   else if (!strncmp(style.kind, "paddle-", 7) || !strcmp(style.kind, "diamond"))
+   else if (!strncmp(style.kind, "paddle-", 7) || !strcmp(style.kind, "diamond") ||
+         !strcmp(style.kind, "hexagon") || !strcmp(style.kind, "octagon"))
    {
       /* Mirror one curved cap, drawing its border and face directly
        * into the two coverage layers used by the other primitives. */
@@ -608,9 +609,18 @@ static bool overlay_art_render(struct texture_image *image, const char *name,
          {-105,95}, {-115,75}
       };
       static const int8_t diamond[][2] = {{0,-120},{120,0},{0,120},{-120,0}};
-      bool angular = !strcmp(style.kind, "diamond");
-      const int8_t (*points)[2] = angular ? diamond : paddle;
-      unsigned count = angular ? 4 : sizeof(paddle) / sizeof(*paddle);
+      static const int8_t hexagon[][2] = {
+         {-60,-104},{60,-104},{120,0},{60,104},{-60,104},{-120,0}
+      };
+      static const int8_t octagon[][2] = {
+         {-50,-120},{50,-120},{120,-50},{120,50},
+         {50,120},{-50,120},{-120,50},{-120,-50}
+      };
+      const int8_t (*points)[2] = !strcmp(style.kind, "diamond") ? diamond :
+            !strcmp(style.kind, "hexagon") ? hexagon :
+            !strcmp(style.kind, "octagon") ? octagon : paddle;
+      unsigned count = points == diamond ? 4 : points == hexagon ? 6 :
+            points == octagon ? 8 : sizeof(paddle) / sizeof(*paddle);
       int mirror = !strcmp(style.kind, "paddle-left") ? -1 : 1;
       unsigned pass;
       for (pass = 0; pass < 3; pass++)

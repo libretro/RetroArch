@@ -216,6 +216,12 @@ bool overlay_editor_resize(unsigned i, float w, float h)
    return true;
 }
 
+static const char *picked_shape;
+bool overlay_editor_choose_shape(unsigned index, const char *name)
+{
+   picked_shape = name;
+   return true;
+}
 static int style_delta;
 static unsigned matched_touch;
 bool overlay_editor_match_touch(unsigned i)
@@ -248,7 +254,8 @@ bool overlay_editor_arrange(unsigned i, const bool *marked, unsigned count,
 
 bool overlay_editor_adjust(unsigned i, enum overlay_editor_property prop, int delta)
 {
-   if (prop == OVERLAY_EDIT_OPACITY || prop == OVERLAY_EDIT_DEPTH || prop == OVERLAY_EDIT_SHAPE || prop == OVERLAY_EDIT_WIDTH ||
+   if (prop == OVERLAY_EDIT_OPACITY || prop == OVERLAY_EDIT_DEPTH ||
+         prop == OVERLAY_EDIT_STROKE_WIDTH || prop == OVERLAY_EDIT_SHAPE || prop == OVERLAY_EDIT_WIDTH ||
          prop == OVERLAY_EDIT_HIT_WIDTH || prop == OVERLAY_EDIT_HIT_HEIGHT)
    {
       style_delta = delta;
@@ -921,6 +928,34 @@ static void check_context_menu(unsigned dims)
    assert(overlay_canvas.context.focus == 1 && selected == 2);
    point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
    assert(overlay_canvas.context.style && overlay_canvas.context.tools[0] == MSG_OVERLAY_EDIT_SHAPE);
+   {
+      struct canvas_panel p;
+      unsigned cols = overlay_canvas_gallery_layout(dims, &p);
+      unsigned j;
+      picked_shape = NULL;
+      point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+      assert(overlay_canvas.context.gallery && cols * p.count == CANVAS_SHAPE_COUNT);
+      assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+      point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+      assert(!overlay_canvas.context.gallery && !strcmp(picked_shape, "square"));
+      for (j = 0; j < CANVAS_SHAPE_COUNT; j++)
+      {
+         int px = p.x + (j % cols) * p.row + p.row / 2;
+         int py = p.y + (j / cols) * p.row + p.row / 2;
+         menu.input_state.pointer.type = j & 1 ? MENU_POINTER_MOUSE : MENU_POINTER_TOUCHSCREEN;
+         point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+         assert(overlay_canvas.context.gallery);
+         point(&menu, dims, px, py, true, MENU_ACTION_NOOP);
+         point(&menu, dims, px, py, false, MENU_ACTION_NOOP);
+         assert(!overlay_canvas.context.gallery && !strcmp(picked_shape, canvas_shapes[j]));
+      }
+      menu.input_state.pointer.type = MENU_POINTER_DISABLED;
+      picked_shape = NULL;
+      point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+      assert(!picked_shape && overlay_canvas.context.open && !overlay_canvas.context.gallery);
+   }
    point(&menu, dims, 0, 0, false, MENU_ACTION_LEFT);
    assert(style_delta == -1);
    point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
@@ -1069,6 +1104,7 @@ static void check_tools(unsigned dims, bool touch)
       struct canvas_panel panel;
       struct canvas_bank *bank = overlay_canvas.bank;
       overlay_canvas_panel(dims, &overlay_canvas.context, &panel);
+      assert(panel.count == 6 && overlay_canvas.context.tools[4] == MSG_OVERLAY_EDIT_STROKE_WIDTH);
       for (tap = 0; tap < 2; tap++)
       {
          point(&menu, dims, panel.x + (tap ? 3 : 1) * panel.w / 4,

@@ -15,6 +15,9 @@ enum overlay_canvas_shortcut
    CANVAS_BACKGROUND = 1 << 6
 };
 
+static const char *const canvas_shapes[] = {OVERLAY_EDITOR_SHAPES};
+#define CANVAS_SHAPE_COUNT ARRAY_SIZE(canvas_shapes)
+
 struct canvas_sprite
 {
    /* Resource owner is the first row referencing this artwork on this page. */
@@ -38,6 +41,7 @@ struct canvas_bank
    unsigned marked_count;
    bool *marked;
    struct canvas_sprite *sprites;
+   struct canvas_preview *tiles[CANVAS_SHAPE_COUNT];
 };
 
 struct canvas_control
@@ -76,7 +80,8 @@ struct canvas_context
    unsigned travel, depth, threshold, digital;
    float pedal_x, pedal_y;
    bool latched, digital_pressed, testing_travel;
-   bool bindings, multi, style, decrement;
+   bool bindings, multi, style, decrement, gallery;
+   unsigned tile;
    char current_binding[48];
    bool can_fit, fit_portrait, can_pair;
    bool pages, new_page, confirm_page, can_link, linked, transfer;
@@ -124,6 +129,7 @@ struct canvas_frame
    struct canvas_bank *bank;
    struct canvas_control *controls;
    struct canvas_control comparison;
+   struct canvas_control tiles[CANVAS_SHAPE_COUNT];
    bool apply;
    unsigned capacity, count, selected, geometry_revision;
    float aspect;
@@ -188,6 +194,8 @@ static void overlay_canvas_release(struct canvas_bank *bank)
          free(external);
       }
    }
+   for (i = 0; i < CANVAS_SHAPE_COUNT; i++)
+      overlay_canvas_preview_release(bank->tiles[i]);
    free(bank->marked);
    free(bank->sprites);
    free(bank);
@@ -341,6 +349,19 @@ static void overlay_canvas_publish(void)
    frame->geometry_revision = bank->geometry_revision;
    frame->aspect = overlay_editor_aspect();
    frame->context = overlay_canvas.context;
+   /* The frame already retains the entire bank. Borrow the immutable
+    * gallery images and snapshot only completed texture handles. */
+   if (frame->context.open && frame->context.gallery)
+      for (i = 0; i < CANVAS_SHAPE_COUNT; i++)
+      {
+         const struct canvas_preview *p = bank->tiles[i];
+         struct canvas_control *tile = &frame->tiles[i];
+         tile->opacity = 1.0f;
+         tile->software = p && p->image.pixels ? &p->image : NULL;
+         tile->texture = p ? GFX_SURFACE_HANDLE(p->surface) : 0;
+         if (p && p->surface && p->surface->inflight)
+            bank->refresh = true;
+      }
    if (frame->context.open && (frame->context.pages || frame->context.style))
       memcpy(frame->page_names, overlay_canvas.page_names, sizeof(frame->page_names));
 #ifdef HAVE_RQR
@@ -1158,6 +1179,68 @@ static enum msg_hash_enums overlay_canvas_choice(const struct canvas_context *ct
    return choices[focus];
 }
 
+/* Shared layout for drawing and hit testing. The bottom strip cancels
+ * without changing the button or consuming an undo step. */
+static unsigned overlay_canvas_gallery_layout(unsigned dims, struct canvas_panel *p)
+{
+   int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
+   int top = overlay_canvas_bar(h);
+   unsigned cols = w >= h ? 4 : 2;
+   p->count = CANVAS_SHAPE_COUNT / cols;
+   p->row = MAX(1, MIN(w / (int)cols, (h - top) / (int)(p->count + 1)));
+   p->row = MIN(p->row, MAX(84, MIN(w,h) / 5));
+   p->w = p->row * cols;
+   p->x = (w - p->w) / 2;
+   p->y = top + (h - top - (int)(p->count + 1) * p->row) / 2;
+   return cols;
+}
+
+static enum msg_hash_enums overlay_canvas_gallery_input(unsigned dims,
+      enum menu_action action, bool down, bool dismiss, bool hover, int px, int py)
+{
+   struct canvas_context *ctx = &overlay_canvas.context;
+   struct canvas_panel p;
+   unsigned cols = overlay_canvas_gallery_layout(dims, &p);
+   unsigned hit = CANVAS_SHAPE_COUNT + 1;
+   bool accept = action == MENU_ACTION_OK;
+   if (px >= p.x && px < p.x + p.w && py >= p.y &&
+         py < p.y + (int)(p.count + 1) * p.row)
+   {
+      unsigned row = (py - p.y) / p.row;
+      hit = row == p.count ? CANVAS_SHAPE_COUNT : row * cols + (px - p.x) / p.row;
+   }
+   if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
+      ctx->tile = (ctx->tile + (action == MENU_ACTION_LEFT ? CANVAS_SHAPE_COUNT - 1 : 1)) % CANVAS_SHAPE_COUNT;
+   else if (action == MENU_ACTION_UP)
+      ctx->tile = ctx->tile < cols ? CANVAS_SHAPE_COUNT : ctx->tile - cols;
+   else if (action == MENU_ACTION_DOWN)
+      ctx->tile = ctx->tile == CANVAS_SHAPE_COUNT ? 0 : MIN(ctx->tile + cols, CANVAS_SHAPE_COUNT);
+   else if (down && !overlay_canvas.pressed)
+   {
+      dismiss |= hit > CANVAS_SHAPE_COUNT;
+      overlay_canvas.choosing = !dismiss;
+      if (!dismiss)
+         ctx->tile = hit;
+   }
+   else if (overlay_canvas.choosing && !down)
+   {
+      accept = hit == ctx->tile;
+      overlay_canvas.choosing = false;
+   }
+   else if (hover && !down && hit <= CANVAS_SHAPE_COUNT)
+      ctx->tile = hit;
+   overlay_canvas.pressed = down;
+   if (action != MENU_ACTION_NOOP || hover || down || dismiss || accept)
+      overlay_canvas.bank->refresh = true;
+   if (dismiss || (accept && ctx->tile == CANVAS_SHAPE_COUNT))
+   {
+      overlay_canvas.choosing = false;
+      ctx->gallery = false;
+      return MSG_UNKNOWN;
+   }
+   return accept ? MSG_OVERLAY_EDIT_SHAPE : MSG_UNKNOWN;
+}
+
 static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action action,
       bool down, bool right, bool hover, int px, int py)
 {
@@ -1165,6 +1248,8 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
    struct canvas_panel panel;
    bool accept = action == MENU_ACTION_OK;
    bool dismiss = right || action == MENU_ACTION_CANCEL || action == MENU_ACTION_SEARCH;
+   if (ctx->gallery)
+      return overlay_canvas_gallery_input(dims, action, down, dismiss, hover, px, py);
    overlay_canvas_panel(dims, ctx, &panel);
    if (action == MENU_ACTION_UP)
       ctx->focus = (ctx->focus + panel.count - 1) % panel.count;
@@ -1721,7 +1806,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       ctx->at_pointer = right && menu_st->input_state.pointer.type == MENU_POINTER_MOUSE;
       ctx->anchor = hw->pos;
       ctx->tool_count = 0;
-      ctx->style = ctx->bindings = false;
+      ctx->gallery = ctx->style = ctx->bindings = false;
       ctx->multi = overlay_canvas.bank->marked_count > 1;
       overlay_canvas.tap_time = 0;
       ctx->pages = ctx->new_page = ctx->confirm_page = ctx->transfer = false;
@@ -2261,6 +2346,31 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
       rect(ctx, dims, x0, y0+rh, rw+1, 1, 0xff48dacc);
       rect(ctx, dims, x0, y0, 1, rh+1, 0xff48dacc);
       rect(ctx, dims, x0+rw, y0, 1, rh+1, 0xff48dacc);
+   }
+   if (frame->context.open && frame->context.gallery)
+   {
+      static const float full[] = {0, 0, 1, 1};
+      struct canvas_panel p;
+      unsigned cols = overlay_canvas_gallery_layout(dims, &p);
+      int side = MAX(1, p.row * 2 / 3);
+      for (i = 0; i <= CANVAS_SHAPE_COUNT; i++)
+      {
+         bool focus = i == frame->context.tile;
+         bool cancel = i == CANVAS_SHAPE_COUNT;
+         int left = p.x + (int)(i % cols) * p.row;
+         int top = p.y + (int)(i / cols) * p.row;
+         int width = cancel ? p.w : p.row;
+         const struct canvas_control *tile = cancel ? NULL : &frame->tiles[i];
+         rect(ctx, dims, left, top, width, p.row, focus ? 0xff48dacc : 0xff343c47);
+         if (tile && (tile->texture || tile->software))
+            overlay_canvas_sprite(ctx, dims, rect, blend, full, tile,
+                  left + (width-side)/2, top + (p.row-side)/2, side, side);
+         else
+            label(ctx, dims, left + width/2, top + p.row/2, MAX(1,p.row/7),
+                  cancel ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL)
+                         : canvas_shapes[i], focus ? 0xff101418 : 0xffffffff);
+      }
+      return;
    }
    if (frame->context.open)
    {

@@ -10,9 +10,12 @@ After you make an edit, the menu offers **Undo Edit** and **Discard All Edits**.
 
 **Add Button** opens **Shape** immediately. For an existing procedural button,
 right-click it, hold it for half a second, or select it and press RetroPad
-**X** (Search). Choose **Shape** just below **Copy**. Tap the left or right
-half of each row or use the D-pad to cycle shapes and adjust width and
-height independently. The panel opens opposite the button. Changes affect
+**X** (Search). Choose **Shape** just below **Copy**. Tap the shape name
+or press OK to open the gallery. Tap a tile or use the D-pad and OK.
+Back cancels without editing. Left and Right on the shape row still cycle
+through shapes. Adjust width and height independently with Left and Right
+or tap either half of the corresponding row. To change the outline on a
+generic shape, use **Edit Button → Appearance → Stroke Width**. The panel opens opposite the button. Changes affect
 the artwork and preserve the binding and touch area. The cyan outline
 shows the artwork and the yellow outline shows the touch bounds.
 For active buttons, adjust **Touch Area Width** and **Touch Area Height**
@@ -47,7 +50,7 @@ With normalized coordinates, the descriptor fields are action, center X, center 
 
 ### Appearance
 
-Generic shapes include `circle`, `ring`, `square`, `rounded-rect`, `paddle-left`, `paddle-right`, `diamond` and `thumb`. The built-in preset also uses named artwork such as `button_a` and `dpad_up`.
+Generic shapes include `circle`, `ring`, `square`, `rounded-rect`, `paddle-left`, `paddle-right`, `diamond`, `hexagon`, `octagon` and `thumb`. The built-in preset also uses named artwork such as `button_a` and `dpad_up`.
 
 A styled reference takes the form `@shape/kind/fill/stroke/width`. Fill and stroke each use eight hexadecimal digits in red, green, blue, alpha order. For generic shapes the width is an integer percentage of the shorter side. Named artwork retains its authored outlines and symbols. For example, `@shape/rounded-rect/282828ff/c0c0c0ff/4` draws a dark rounded rectangle with a silver border.
 
@@ -116,6 +119,13 @@ for thumb jumps. Hold two directions together for diagonals. The action
 rows are Y, X, R1, L1 above B, A, R2, L2. Each button can be moved,
 resized and rebound independently. The red direction buttons and black
 action buttons form one bank. Select, Menu and Start sit above it.
+
+**Leverless Extended** adds round L3 and R3 buttons on either side of Up.
+**Leverless Pro** uses wider, curved paddles for those same two inputs.
+**Leverless Compact** uses larger buttons for narrow screens. Its six
+actions are Y, X, R above B, A, L. The original layout remains available
+as **Leverless Arcade Controls**. All four include portrait and landscape
+pages.
 
 ### Arcade Racing
 

@@ -577,13 +577,12 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(w > original_w * 1.5f && fabsf(h - original_h * 0.75f) < 0.00001f);
    }
    {
-      static const char *const shapes[] = {"square", "rounded-rect",
-         "paddle-left", "paddle-right", "diamond"};
+      static const char *const shapes[] = {OVERLAY_EDITOR_SHAPES};
       unsigned k;
       for (k = 0; k < ARRAY_SIZE(shapes); k++)
       {
          struct texture_image cap = {0};
-         REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_SHAPE, 1));
+         REQUIRE(overlay_editor_choose_shape(added, shapes[k]));
          REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_SHAPE, value, sizeof(value)), shapes[k]));
          REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_BINDING, value, sizeof(value)), "a"));
          REQUIRE(input_overlay_v2_render_art(&cap, overlay_editor_art(added)));
@@ -996,17 +995,20 @@ bool overlay_editor_test(const char *dir)
                sizeof(settings.paths.path_overlay));
          REQUIRE(overlay_editor_open() && overlay_editor_rotation_partner() == 1);
          REQUIRE(overlay_editor_select_page(1) && overlay_editor_rotation_partner() == 0);
-         if (!strcmp(overlay_builtin_pads[pad].path, "builtin:leverless"))
+         if (!strncmp(overlay_builtin_pads[pad].path, "builtin:leverless", 17))
          {
             static const char *const keys[] = {"left", "down", "right", "up",
-                  "y", "x", "r", "l", "b", "a", "r2", "l2"};
-            unsigned k;
-            REQUIRE(overlay_editor_count() == 3 + ARRAY_SIZE(keys));
-            for (k = 0; k < ARRAY_SIZE(keys); k++)
+                  "y", "x", "r", "l", "b", "a", "r2", "l2", "l3", "r3"};
+            static const char *const compact[] = {"left", "down", "right", "up",
+                  "y", "x", "r", "b", "a", "l"};
+            unsigned k, count = overlay_builtin_pads[pad].face_count;
+            const char *const *expected = count == ARRAY_SIZE(compact) ? compact : keys;
+            REQUIRE(overlay_editor_count() == 3 + count && count <= ARRAY_SIZE(keys));
+            for (k = 0; k < count; k++)
             {
                REQUIRE(overlay_editor_group_parent(3 + k) == 3 + k);
                REQUIRE(!strcmp(overlay_editor_value(3 + k, OVERLAY_EDIT_BINDING,
-                           value, sizeof(value)), keys[k]));
+                           value, sizeof(value)), expected[k]));
             }
          }
          else

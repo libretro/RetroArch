@@ -13,6 +13,9 @@ enum overlay_editor_property
    OVERLAY_EDIT_LED, OVERLAY_EDIT_LED_COLOR, OVERLAY_EDIT_LED_OPACITY, OVERLAY_EDIT_OPACITY,
    OVERLAY_EDIT_DEPTH, OVERLAY_EDIT_SLIDE, OVERLAY_EDIT_DETENT, OVERLAY_EDIT_DIGITAL_THRESHOLD
 };
+#define OVERLAY_EDITOR_SHAPES "circle", "square", "rounded-rect", "paddle-left", \
+   "paddle-right", "diamond", "hexagon", "octagon"
+bool overlay_editor_choose_shape(unsigned index, const char *name);
 bool overlay_editor_open(void);
 bool overlay_editor_busy(void);
 bool overlay_editor_loading(void);

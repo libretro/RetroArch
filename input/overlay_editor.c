@@ -1349,9 +1349,31 @@ bool overlay_editor_unlink_page(unsigned index)
 }
 
 static const char *const editor_shapes[] = {
-   "circle", "square", "rounded-rect", "paddle-left", "paddle-right",
-   "diamond", "ring", "thumb"
+   OVERLAY_EDITOR_SHAPES, "ring", "thumb"
 };
+
+bool overlay_editor_choose_shape(unsigned index, const char *name)
+{
+   struct overlay_v2_style style;
+   char ref[64], key[64];
+   unsigned i;
+   if (!editor_doc || editor_saving || editor_gesture || !name ||
+         index >= overlay_editor_count() || !editor_style(index, &style))
+      return false;
+   for (i = 0; i < ARRAY_SIZE(editor_shapes); i++)
+      if (!strcmp(name, editor_shapes[i]))
+      {
+         if (!strcmp(style.kind, name))
+            return true;
+         strlcpy(style.kind, name, sizeof(style.kind));
+         if (!input_overlay_v2_style_format(&style, ref, sizeof(ref)))
+            return false;
+         editor_key(key, sizeof(key), index, "_overlay");
+         editor_start_change();
+         return editor_set(key, ref);
+      }
+   return false;
+}
 
 bool overlay_editor_can_adjust(unsigned index, enum overlay_editor_property prop)
 {
