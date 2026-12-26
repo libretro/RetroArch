@@ -101,6 +101,7 @@ static const struct
 #endif
 #ifdef HAVE_MICROPHONE
    char s_d1df7807[9];
+   char s_d3e78762[9];
 #endif
    char s_273a9f02[10];
    char s_e1a8f707[20];
@@ -112,9 +113,11 @@ static const struct
    char s_164566fb[14];
    char s_69c06e41[6];
    char s_0f1d488a[12];
+   char s_05fbfcd4[7];
    char s_2434846a[11];
    char s_b3cc8a43[23];
    char s_5bbcf84b[8];
+   char s_43442ed8[7];
    char s_56e21ee1[33];
    char s_7534cfc9[8];
    char s_5f15f7a7[9];
@@ -166,7 +169,6 @@ static const struct
    char s_cd916c68[21];
    char s_43ac80a0[12];
    char s_da093426[18];
-   char s_0a008a9d[7];
    char s_6b80a1bc[29];
    char s_99a77122[17];
    char s_4a5b7672[24];
@@ -179,12 +181,12 @@ static const struct
    char s_ce997004[11];
 #endif
    char s_aa9bc75d[11];
+   char s_d3193803[13];
+   char s_09ca2cf3[11];
    char s_29f97e35[7];
    char s_569b0627[6];
    char s_78585119[8];
    char s_988dcd3a[6];
-   char s_2c868ae4[13];
-   char s_9c535394[11];
    char s_34a16f69[15];
    char s_7706edf0[16];
    char s_25e89959[3];
@@ -316,6 +318,7 @@ static const struct
 #endif
 #ifdef HAVE_MICROPHONE
    "Mikrofon",
+   "Mikrofon",
 #endif
    "Glasno\304\207a",
    "Nedostaje, izborno:",
@@ -327,9 +330,11 @@ static const struct
    "Otvori arhivu",
    "Oboje",
    "Performanse",
+   "Paleta",
    "Nasumi\304\215no",
    "Popisi za reprodukciju",
    "Jezgra:",
+   "Sustav",
    "Upravljanje potro\305\241njom energije",
    "&Pomo\304\207",
    "Postavke",
@@ -381,7 +386,6 @@ static const struct
    "Du\305\276ina zaslona (mm)",
    "Git verzija",
    "RetroArch verzija",
-   "Sustav",
    "A\305\276uriraj profile kontrolera",
    "A\305\276uriraj \305\241ifre",
    "A\305\276uriraj baze podataka",
@@ -394,12 +398,12 @@ static const struct
    "Bilinearno",
 #endif
    "Automatski",
+   "Horizontalno",
+   "Vertikalno",
    "Visoka",
    "Niska",
    "Pametno",
    "Dolje",
-   "Horizontalno",
-   "Vertikalno",
    "Visina prozora",
    "\305\240irina prozora",
    "Da",
@@ -451,7 +455,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_hr_blob_check[
-      (sizeof(msg_hash_hr_blob) == (3539u
+      (sizeof(msg_hash_hr_blob) == (3546u
 #ifdef HAVE_CDROM
 #ifdef HAVE_LAKKA
        + 12u
@@ -463,6 +467,7 @@ typedef char msg_hash_hr_blob_check[
 #endif
 #endif
 #ifdef HAVE_MICROPHONE
+       + 9u
        + 9u
 #endif
 #ifdef HAVE_LAKKA
@@ -537,8 +542,11 @@ static const msg_hash_id_t msg_hash_hr_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONTENT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONTENT_INFO_CORE_NAME,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_CORE_SETTINGS),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_CORE),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_CORE),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SESSION_CORE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONTENT_INFO_LABEL,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MENU_BROWSER_SORT_NAME),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_NAME),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_RDB_ENTRY_NAME),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONTENT_SETTINGS,
@@ -646,8 +654,8 @@ static const msg_hash_id_t msg_hash_hr_ids[] =
 #endif
 #ifdef HAVE_MICROPHONE
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MICROPHONE_DRIVER,
-   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MICROPHONE_ENABLE),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MICROPHONE_SETTINGS),
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MICROPHONE_ENABLE,
 #endif
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MIDI_VOLUME,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MIXER_ACTION_VOLUME),
@@ -663,6 +671,7 @@ static const msg_hash_id_t msg_hash_hr_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_BOTH),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PERFORMANCE_SETTINGS,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_QUALITY_PERFORMANCE),
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PICKER_PALETTE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PIX16_TRANSITION_RANDOM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLISTS_TAB,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_PLAYLIST_DIRECTORY),
@@ -670,6 +679,9 @@ static const msg_hash_id_t msg_hash_hr_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_TAB_PLAYLISTS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_SUBLABEL_CORE,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_PLAYLIST_ENTRY_CORE),
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_SYSTEM,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SYSTEM_SETTINGS),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_VULKAN_DRIVER_PATH_SYSTEM),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_POWER_MANAGEMENT_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_HELP,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_TITLE,
@@ -725,8 +737,6 @@ static const msg_hash_id_t msg_hash_hr_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_DISPLAY_METRIC_MM_WIDTH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_GIT_VERSION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_RETROARCH_VERSION,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SYSTEM_SETTINGS,
-   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_VULKAN_DRIVER_PATH_SYSTEM),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_UPDATE_AUTOCONFIG_PROFILES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_UPDATE_CHEATS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_UPDATE_DATABASES,
@@ -741,6 +751,10 @@ static const msg_hash_id_t msg_hash_hr_ids[] =
 #endif
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_FRAME_DELAY_AUTOMATIC,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SWAP_INTERVAL_AUTO),
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_NEXT_HORIZONTAL,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_HORIZONTAL),
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_NEXT_VERTICAL,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_VERTICAL),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_EDIT_SMOOTHING_HIGH,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_CONFIG_TYPE_RECORDING_HIGH_QUALITY),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_CONFIG_TYPE_STREAMING_HIGH_QUALITY),
@@ -749,8 +763,6 @@ static const msg_hash_id_t msg_hash_hr_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_CONFIG_TYPE_STREAMING_LOW_QUALITY),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALE_INTEGER_SCALING_SMART,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_BOTTOM,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_HORIZONTAL,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_VERTICAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_HEIGHT,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_HEIGHT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_WIDTH,

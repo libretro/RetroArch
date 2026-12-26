@@ -351,6 +351,8 @@ static const struct
    char s_0510a954[4];
    char s_bc514c4d[20];
    char s_20999a54[19];
+   char s_f9cfdd29[6];
+   char s_f9d1a619[6];
    char s_d86adca1[14];
    char s_269e5dff[17];
    char s_8d3a8b68[5];
@@ -387,6 +389,7 @@ static const struct
 #endif
 #ifdef HAVE_MICROPHONE
    char s_d1df7807[9];
+   char s_d3e78762[9];
 #endif
 #ifdef HAVE_MICROPHONE
 #ifdef HAVE_WASAPI
@@ -396,8 +399,6 @@ static const struct
    char s_273a9f02[6];
    char s_e1a8f707[20];
    char s_51844cc2[19];
-   char s_df610c7f[6];
-   char s_df62d56f[6];
    char s_62564465[10];
    char s_73312855[15];
    char s_52fbb99d[27];
@@ -448,6 +449,7 @@ static const struct
    char s_d5e9dd0a[9];
    char s_bcdb0c89[11];
    char s_857c70d0[17];
+   char s_25fdba71[9];
    char s_705eee28[46];
    char s_0f1d488a[7];
    char s_b3cc8a43[13];
@@ -671,7 +673,6 @@ static const struct
    char s_59de5c43[5];
    char s_60a38895[4];
    char s_db01e988[4];
-   char s_0ca3b319[9];
    char s_77e3256e[26];
    char s_48da4695[15];
    char s_2fa1d6ef[30];
@@ -1474,6 +1475,8 @@ static const struct
    "Gul",
    "Vis navigasjonsfelt",
    "Intern oppl\303\270sning",
+   "Start",
+   "Stopp",
    "Vis minnebruk",
    "Spilleliste Meny",
    "Meny",
@@ -1510,6 +1513,7 @@ static const struct
 #endif
 #ifdef HAVE_MICROPHONE
    "Mikrofon",
+   "Mikrofon",
 #endif
 #ifdef HAVE_MICROPHONE
 #ifdef HAVE_WASAPI
@@ -1519,8 +1523,6 @@ static const struct
    "Volum",
    "Mangler, Valgfritt:",
    "Mangler, P\303\245krevd:",
-   "Start",
-   "Stopp",
    "Nettspill",
    "Bannlys klient",
    "Kompatibelt innhold funnet",
@@ -1571,6 +1573,7 @@ static const struct
    "Overlegg",
    "Skrifttype",
    "Skrift skalering",
+   "Klassisk",
    "Sett innholdet p\303\245 pause n\303\245r menyen er aktiv",
    "Ytelse",
    "Spillelister",
@@ -1794,7 +1797,6 @@ static const struct
    "uker",
    "uke",
    "\303\245r",
-   "Klassisk",
    "Twitch Str\303\270mmingsn\303\270kkel",
    "Vis menylinjen",
    "Kan ikke lese komprimert fil.",
@@ -2346,6 +2348,7 @@ typedef char msg_hash_no_blob_check[
 #endif
 #ifdef HAVE_MICROPHONE
        + 9u
+       + 9u
 #endif
 #ifdef HAVE_MICROPHONE
 #ifdef HAVE_WASAPI
@@ -2480,6 +2483,7 @@ static const msg_hash_id_t msg_hash_no_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_RUMBLE_PORT_16,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_EXPLORE_ALL),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_INPUT_KEYBOARD_INDEX_ALL),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_ALL),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SHOW_CONTENTLESS_CORES_ALL),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ACCESSIBILITY_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ACCOUNTS_CHEEVOS_PASSWORD,
@@ -2613,8 +2617,11 @@ static const msg_hash_id_t msg_hash_no_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONTENT_HISTORY_SIZE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONTENT_INFO_CORE_NAME,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_CORE_SETTINGS),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_CORE),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_CORE),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SESSION_CORE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONTENT_INFO_LABEL,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MENU_BROWSER_SORT_NAME),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_NAME),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_RDB_ENTRY_NAME),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONTENT_INFO_LAST_PLAYED,
@@ -2885,16 +2892,24 @@ static const msg_hash_id_t msg_hash_no_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_AUTO_ROTATE_NAV_BAR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_ICONS_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_BLUE,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_PICKER_BLUE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_BLUE_GREY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_DARK_BLUE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_GRAY_DARK,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_GRAY_LIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_GREEN,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_PICKER_GREEN),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_NVIDIA_SHIELD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_RED,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_PICKER_RED),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_YELLOW,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_SHOW_NAV_BAR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_TIP_PLAY,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MIXER_ACTION_PLAY),
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_TIP_STOP,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MIXER_ACTION_STOP),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_STOP),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEMORY_SHOW,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_ADD_CONTENT_ENTRY_DISPLAY_PLAYLISTS_TAB,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_DRIVER,
@@ -2906,6 +2921,7 @@ static const msg_hash_id_t msg_hash_no_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_TAB_FILE_BROWSER),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_FRAMEBUFFER_OPACITY,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_OPACITY),
+   MSG_HASH_ALIAS(MSG_OVERLAY_EDIT_OPACITY),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_KIOSK_MODE_PASSWORD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_RGUI_ASPECT_RATIO,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_ASPECT_RATIO_INDEX),
@@ -2940,8 +2956,8 @@ static const msg_hash_id_t msg_hash_no_ids[] =
 #endif
 #ifdef HAVE_MICROPHONE
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MICROPHONE_DRIVER,
-   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MICROPHONE_ENABLE),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MICROPHONE_SETTINGS),
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MICROPHONE_ENABLE,
 #endif
 #ifdef HAVE_MICROPHONE
 #ifdef HAVE_WASAPI
@@ -2952,9 +2968,6 @@ static const msg_hash_id_t msg_hash_no_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MIXER_ACTION_VOLUME),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MISSING_OPTIONAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MISSING_REQUIRED,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MIXER_ACTION_PLAY,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MIXER_ACTION_STOP,
-   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_STOP),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NETPLAY,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_NETPLAY_TAB),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NETPLAY_BAN,
@@ -3010,6 +3023,8 @@ static const msg_hash_id_t msg_hash_no_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_FONT,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_FONT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_FONT_SCALE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_OZONE_LAYOUT_CLASSIC,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_TURBO_MODE_CLASSIC),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PAUSE_LIBRETRO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PERFORMANCE_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLISTS_TAB,
@@ -3260,7 +3275,6 @@ static const msg_hash_id_t msg_hash_no_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIME_UNIT_WEEKS_SINGLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIME_UNIT_YEARS_PLURAL,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_TIME_UNIT_YEARS_SINGLE),
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TURBO_MODE_CLASSIC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TWITCH_STREAM_KEY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_UI_MENUBAR_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_UNABLE_TO_READ_COMPRESSED_FILE,

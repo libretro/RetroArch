@@ -290,6 +290,8 @@ static const struct
    char s_867c965b[22];
    char s_74b12047[37];
    char s_20999a54[18];
+   char s_f9cfdd29[6];
+   char s_f9d1a619[9];
    char s_9da5609f[11];
    char s_269e5dff[17];
    char s_136eaaf4[23];
@@ -320,10 +322,8 @@ static const struct
 #endif
    char s_e1a8f707[27];
    char s_51844cc2[34];
-   char s_df610c7f[6];
    char s_3acb0241[17];
    char s_bacce639[18];
-   char s_df62d56f[9];
    char s_52fbb99d[28];
    char s_2950bbb6[36];
    char s_f62b34ed[65];
@@ -370,6 +370,7 @@ static const struct
    char s_bcc17320[38];
    char s_a8618aba[30];
    char s_7a24b32c[33];
+   char s_43442ed8[7];
    char s_64dd7209[35];
    char s_56e21ee1[17];
    char s_f70406ce[15];
@@ -481,7 +482,6 @@ static const struct
    char s_ebe994b4[12];
    char s_da093426[16];
    char s_d9b00fbd[21];
-   char s_0a008a9d[7];
    char s_875b5c6b[5];
    char s_6bcbf80c[5];
    char s_f92cf1f5[5];
@@ -537,6 +537,7 @@ static const struct
    char s_59f183c8[18];
    char s_59f183c9[19];
    char s_59dc5d76[26];
+   char s_09ca2cf3[9];
    char s_61213f1d[15];
    char s_0e2c0fca[33];
    char s_93ac5ec8[31];
@@ -546,7 +547,6 @@ static const struct
    char s_6c40d14e[13];
    char s_6c1369c6[17];
    char s_69b801ef[11];
-   char s_9c535394[9];
    char s_34a16f69[15];
    char s_7706edf0[14];
    char s_f5911f43[24];
@@ -1161,6 +1161,8 @@ static const struct
    "Sisihkan Gambar Kecil",
    "Ikon Daftar Main (Perlu Mulai Ulang)",
    "Resolusi Internal",
+   "Putar",
+   "Hentikan",
    "Menu utama",
    "Menu Daftar Main",
    "Nonaktifkan Mode Kiosk",
@@ -1191,10 +1193,8 @@ static const struct
 #endif
    "Tidak ditemukan, opsional:",
    "Tidak ditemukan, yang diperlukan:",
-   "Putar",
    "Putar (Berulang)",
    "Putar (Berurutan)",
-   "Hentikan",
    "Konten kompatibel ditemukan",
    "Sedang mencari konten kompatibel...",
    "Gagal melacak konten yang cocok berdasarkan CRC atau nama berkas",
@@ -1241,6 +1241,7 @@ static const struct
    "Tampilkan Core Terkait di Daftar Main",
    "Urutkan Daftar Sesuai Alfabet",
    "Simpan Daftar Dengan Format Lama",
+   "Sistem",
    "Pemerbaru gambar kecil daftar main",
    "Pengelolaan Daya",
    "Ada, opsional:",
@@ -1352,7 +1353,6 @@ static const struct
    "Sumber daya",
    "Versi RetroArch",
    "Driver Konteks Video",
-   "Sistem",
    "Lalu",
    "lalu",
    "hari",
@@ -1408,6 +1408,7 @@ static const struct
    "Lebar Layar Penuh",
    "Tinggi Layar Penuh",
    "Bingkai Sinkron GPU Keras",
+   "Vertikal",
    "Indeks Monitor",
    "Perbaikan Lebihan Pindai (Bawah)",
    "Betulkan Lebihan Pindai (Atas)",
@@ -1417,7 +1418,6 @@ static const struct
    "Rotasi Video",
    "Skala Berjendela",
    "Penskalaan",
-   "Vertikal",
    "Tinggi Jendela",
    "Lebar Jendela",
    "Tundaan Shader Otomatis",
@@ -1983,6 +1983,7 @@ static const msg_hash_id_t msg_hash_id_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_RGUI_UPSCALE_AUTO),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SENSOR_ORIENTATION_AUTO),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_FRAME_DELAY_AUTOMATIC),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_NEXT_AUTO),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_LASER_AUTO),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_REFRESH_AUTO),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_AUTO),
@@ -2028,6 +2029,7 @@ static const msg_hash_id_t msg_hash_id_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONTENT_HISTORY_SIZE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONTENT_IMAGE_HISTORY_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONTENT_INFO_LABEL,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MENU_BROWSER_SORT_NAME),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_NAME),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_RDB_ENTRY_NAME),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CONTENT_MUSIC_HISTORY_DIRECTORY,
@@ -2074,6 +2076,7 @@ static const msg_hash_id_t msg_hash_id_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_INFO_SYSTEM_NAME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_INPUT_REMAPPING_OPTIONS,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_RDB_ENTRY_CONTROLS),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_CONTROLS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_LIST,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_LOAD_CORE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_LIST_UNLOAD,
@@ -2274,6 +2277,11 @@ static const msg_hash_id_t msg_hash_id_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_LANDSCAPE_LAYOUT_OPTIMIZATION_EXCLUDE_THUMBNAIL_VIEWS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_PLAYLIST_ICONS_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_TIP_PLAY,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MIXER_ACTION_PLAY),
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_TIP_STOP,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MIXER_ACTION_STOP),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_STOP),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_ADD_CONTENT_ENTRY_DISPLAY_MAIN_TAB,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_ADD_CONTENT_ENTRY_DISPLAY_PLAYLISTS_TAB,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_DISABLE_KIOSK_MODE,
@@ -2305,11 +2313,8 @@ static const msg_hash_id_t msg_hash_id_ids[] =
 #endif
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MISSING_OPTIONAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MISSING_REQUIRED,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MIXER_ACTION_PLAY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MIXER_ACTION_PLAY_LOOPED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MIXER_ACTION_PLAY_SEQUENTIAL,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MIXER_ACTION_STOP,
-   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_STOP),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NETPLAY_COMPAT_CONTENT_FOUND,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NETPLAY_COMPAT_CONTENT_LOOK,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NETPLAY_COMPAT_CONTENT_NOT_FOUND,
@@ -2362,6 +2367,9 @@ static const msg_hash_id_t msg_hash_id_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_SHOW_INLINE_CORE_NAME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_SORT_ALPHABETICAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_USE_OLD_FORMAT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_SYSTEM,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SYSTEM_SETTINGS),
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_VULKAN_DRIVER_PATH_SYSTEM),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PL_THUMBNAILS_UPDATER_LIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_POWER_MANAGEMENT_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PRESENT_OPTIONAL,
@@ -2483,8 +2491,6 @@ static const msg_hash_id_t msg_hash_id_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_POWER_SOURCE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_RETROARCH_VERSION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_VIDEO_CONTEXT_DRIVER,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SYSTEM_SETTINGS,
-   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_VULKAN_DRIVER_PATH_SYSTEM),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_AGO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIME_UNIT_AGO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIME_UNIT_DAYS_PLURAL,
@@ -2547,6 +2553,8 @@ static const msg_hash_id_t msg_hash_id_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_FULLSCREEN_X,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_FULLSCREEN_Y,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HARD_SYNC_FRAMES,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_NEXT_VERTICAL,
+   MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_VERTICAL),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_MONITOR_INDEX,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_OVERSCAN_CORRECTION_BOTTOM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_OVERSCAN_CORRECTION_TOP,
@@ -2556,7 +2564,6 @@ static const msg_hash_id_t msg_hash_id_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_ROTATION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALING_SETTINGS,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_VERTICAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_HEIGHT,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_HEIGHT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_WIDTH,

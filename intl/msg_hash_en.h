@@ -286,7 +286,6 @@ static const struct
    char s_7566a771[94];
    char s_6da9b571[230];
    char s_79381041[146];
-   char s_23b87da5[326];
    char s_603f8de7[57];
    char s_a11a7d85[155];
    char s_4263d137[57];
@@ -818,10 +817,6 @@ static const struct
    "ther action (e.g. RetroPad 'Select').",
    "If virtual disc tray is closed, this opens it and removes the loaded disc. Otherwise, it inserts"
    " the currently selected disc and closes the tray.",
-   "When assigned, the 'Hotkey Enable' key must be held before any other hotkeys are recognised. All"
-   "ows controller buttons to be mapped to hotkey functions without affecting normal input. Assignin"
-   "g the modifier to controller only will not require it for keyboard hotkeys, and vice versa, but "
-   "both modifiers work for both devices.",
    "Switches between full-screen and windowed display modes.",
    "Switches 'Game Focus' mode on/off. When content has focus, hot-keys are disabled (full keyboard "
    "input is passed to the running core) and mouse is grabbed.",
@@ -1077,7 +1072,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_en_blob_check[
-      (sizeof(msg_hash_en_blob) == (25439u
+      (sizeof(msg_hash_en_blob) == (25113u
 #ifdef HAVE_LAKKA
        + 176u
 #endif
@@ -1461,7 +1456,6 @@ static const msg_hash_id_t msg_hash_en_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_DISABLE_RIGHT_ANALOG_IN_MENU,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_HOTKEY_BLOCK_DELAY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_META_DISK_EJECT_TOGGLE,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_META_ENABLE_HOTKEY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_META_FULLSCREEN_TOGGLE_KEY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_META_GAME_FOCUS_TOGGLE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_META_NETPLAY_FADE_CHAT_TOGGLE,
