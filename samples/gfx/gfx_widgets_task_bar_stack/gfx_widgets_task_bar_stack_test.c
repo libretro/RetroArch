@@ -759,6 +759,91 @@ static void test_progress_priority(void)
    gfx_widgets_deinit(false);
 }
 
+static void notification_burst(void *data)
+{
+   unsigned i;
+   const char *text = (const char*)data;
+   for (i = 0; i < 4096; i++)
+   {
+      gfx_widget_set_generic_message(text, 100);
+      gfx_widget_set_libretro_message(text, 100);
+   }
+}
+
+static void test_notification_burst(void)
+{
+   extern bool stub_finish_animation;
+   char first[] = "First writer";
+   char second[] = "Second writer";
+   unsigned i;
+   sthread_t *writer;
+   if (!widgets_up())
+   {
+      CHECK(false, "notification widgets init");
+      return;
+   }
+   stub_finish_animation = true;
+   writer = sthread_create(notification_burst, first);
+   CHECK(writer != NULL, "start concurrent notification writer");
+   notification_burst(second);
+   for (i = 0; i < 8; i++)
+   {
+      text_record_reset();
+      pump(1);
+   }
+   if (writer)
+      sthread_join(writer);
+   gfx_widget_set_generic_message("Final generic", 100);
+   gfx_widget_set_libretro_message("Final core", 100);
+   text_record_reset();
+   pump(2);
+   CHECK(y_of("Final generic") >= 0 && y_of("Final core") >= 0,
+         "both widgets accept replacements after concurrent bursts");
+   stub_finish_animation = false;
+   gfx_widgets_deinit(false);
+}
+
+static void test_generic_message(void)
+{
+   extern bool stub_finish_animation;
+   extern size_t last_measured_draw_len;
+   char message[640] = "Newest";
+   if (!widgets_up())
+   {
+      CHECK(false, "generic widget init");
+      return;
+   }
+   stub_finish_animation = true;
+   gfx_widget_set_generic_message_fixed("Load ", "Old", "", "100%", 100);
+   gfx_widget_set_generic_message_progress("89%");
+   gfx_widget_set_generic_message(message, 200);
+   memset(message, 'x', sizeof(message) - 1);
+   message[sizeof(message) - 1] = 0;
+   text_record_reset();
+   pump(2);
+   CHECK(y_of("Newest") >= 0 && y_of("89%") < 0, "generic replacement clears label");
+   gfx_widget_set_generic_message_progress("42%");
+   text_record_reset();
+   pump(1);
+   CHECK(y_of("Newest") >= 0 && y_of("42%") < 0, "generic plain text ignores progress");
+   gfx_widget_set_generic_message_fixed("Load ", "Shader", "", "100%", 100);
+   gfx_widget_set_generic_message_progress("10%");
+   gfx_widget_set_generic_message_progress("25%");
+   text_record_reset();
+   pump(1);
+   CHECK(y_of("Load Shader") >= 0 && y_of("25%") >= 0, "generic fixed text and latest label");
+   gfx_widget_set_generic_message_progress(NULL);
+   text_record_reset();
+   pump(1);
+   CHECK(y_of("Load Shader") >= 0 && y_of("25%") < 0, "generic clear keeps title");
+   gfx_widget_set_generic_message(message, 100);
+   pump(1);
+   CHECK(last_measured_draw_len == 511, "generic text stays bounded");
+   gfx_widget_set_generic_message_fixed("Load ", "Pending", "", "", 100);
+   stub_finish_animation = false;
+   gfx_widgets_deinit(false);
+}
+
 static void test_libretro_message(void)
 {
    extern bool stub_finish_animation;
@@ -836,6 +921,8 @@ int main(void)
    test_status_handoff();
    test_status_length();
    test_progress_priority();
+   test_notification_burst();
+   test_generic_message();
    test_libretro_message();
    test_volume_labels();
    test_progress_labels(false);

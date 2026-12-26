@@ -372,7 +372,9 @@ STUB_WIDGET(gfx_widget_screenshot);
 #ifndef TEST_VOLUME_WIDGET
 STUB_WIDGET(gfx_widget_volume);
 #endif
+#ifndef TEST_GENERIC_WIDGET
 STUB_WIDGET(gfx_widget_generic_message);
+#endif
 #ifndef TEST_LIBRETRO_WIDGET
 STUB_WIDGET(gfx_widget_libretro_message);
 #endif

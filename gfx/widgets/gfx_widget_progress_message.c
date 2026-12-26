@@ -18,7 +18,7 @@
 
 #include <string.h>
 #include <string/stdstring.h>
-#include <retro_atomic.h>
+#include "gfx_widget_message_gate.h"
 
 #include "../gfx_widgets.h"
 #include "../gfx_animation.h"
@@ -157,19 +157,7 @@ static void gfx_widget_set_progress_message_state(
  * before starting timers, so rendering can borrow the text directly. */
 static struct progress_message_cmd progress_slots[2];
 static unsigned progress_write_slot;
-enum { PROGRESS_EMPTY, PROGRESS_READY, PROGRESS_BUSY };
 static retro_atomic_int_t progress_status;
-
-static int progress_message_acquire(void)
-{
-   int status;
-   do
-   {
-      status = retro_atomic_load_relaxed_int(&progress_status);
-   } while (status == PROGRESS_BUSY ||
-         !retro_atomic_cas_int(&progress_status, status, PROGRESS_BUSY));
-   return status;
-}
 
 void gfx_widget_set_progress_message(
       const char *message, unsigned duration,
@@ -183,10 +171,10 @@ void gfx_widget_set_progress_message(
    while (len < sizeof(cmd->text) - 1 && message[len])
       len++;
 
-   status = progress_message_acquire();
+   status = widget_message_acquire(&progress_status);
    cmd = &progress_slots[progress_write_slot];
    /* The newest command wins ties. Never retain a caller's string. */
-   if (status == PROGRESS_EMPTY || priority >= cmd->priority)
+   if (status == WIDGET_MSG_EMPTY || priority >= cmd->priority)
    {
       cmd->duration = duration;
       cmd->priority = priority;
@@ -195,7 +183,7 @@ void gfx_widget_set_progress_message(
       memcpy(cmd->text, message, len);
       cmd->text[len] = '\0';
    }
-   retro_atomic_store_release_int(&progress_status, PROGRESS_READY);
+   retro_atomic_store_release_int(&progress_status, WIDGET_MSG_READY);
 }
 
 static void gfx_widget_progress_message_iterate(void *user_data,
@@ -204,8 +192,7 @@ static void gfx_widget_progress_message_iterate(void *user_data,
 {
    struct progress_message_cmd *best;
    struct progress_message_cmd *current = p_w_progress_message_st.current;
-   if (retro_atomic_load_relaxed_int(&progress_status) != PROGRESS_READY ||
-         !retro_atomic_cas_int(&progress_status, PROGRESS_READY, PROGRESS_BUSY))
+   if (!widget_message_try_take(&progress_status))
       return;
 
    best = &progress_slots[progress_write_slot];
@@ -213,7 +200,7 @@ static void gfx_widget_progress_message_iterate(void *user_data,
       best = NULL;
    else
       progress_write_slot ^= 1;
-   retro_atomic_store_release_int(&progress_status, PROGRESS_EMPTY);
+   retro_atomic_store_release_int(&progress_status, WIDGET_MSG_EMPTY);
    if (best)
       gfx_widget_set_progress_message_state(best);
 }
@@ -361,8 +348,8 @@ static void gfx_widget_progress_message_free(void)
    uintptr_t alpha_tag                        = (uintptr_t)&state->alpha;
    uintptr_t timer_tag                        = (uintptr_t)&state->timer;
 
-   progress_message_acquire();
-   retro_atomic_store_release_int(&progress_status, PROGRESS_EMPTY);
+   widget_message_acquire(&progress_status);
+   retro_atomic_store_release_int(&progress_status, WIDGET_MSG_EMPTY);
 
    /* Kill any existing timer / animation */
    gfx_animation_kill_widget_by_tag(&timer_tag);
