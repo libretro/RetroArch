@@ -56,13 +56,16 @@ enum gfx_widget_load_content_animation_status
 };
 
 #define LOAD_CONTENT_NAME_SIZE 512
+/* Keep space on both sides so a resize never has to move the title. */
+#define LOAD_PROGRESS_SPACE (sizeof("100%  ") - 1)
+#define LOAD_CONTENT_TITLE(cmd) ((cmd)->title_storage + LOAD_PROGRESS_SPACE)
 struct load_content_start_cmd
 {
    size_t content_name_len;
    size_t system_name_len;
    bool   resolved;
    bool   has_icon;
-   char   content_name[LOAD_CONTENT_NAME_SIZE + sizeof("  100%") - 1];
+   char   title_storage[LOAD_CONTENT_NAME_SIZE + 2 * LOAD_PROGRESS_SPACE];
    char   system_name[55]; /* 54 displayed bytes plus terminator */
    size_t icon_file_offset;
    char   icon_path[PATH_MAX_LENGTH];
@@ -116,9 +119,10 @@ struct gfx_widget_load_content_animation_state
    struct load_content_start_cmd *current;
 
    /* Layout measures the base name. Drawing includes the optional
-    * percentage suffix, updated by the widget owner on progress changes. */
+    * percentage, updated by the widget owner on progress changes. */
    int8_t progress;
    uint8_t progress_len;
+   bool progress_first;
 };
 
 typedef struct gfx_widget_load_content_animation_state gfx_widget_load_content_animation_state_t;
@@ -167,7 +171,8 @@ static gfx_widget_load_content_animation_state_t p_w_load_content_animation_st =
 
    NULL,                               /* current */
    -1,                                 /* progress */
-   0                                   /* progress_len */
+   0,                                  /* progress_len */
+   false                               /* progress_first */
 };
 
 /* Utilities */
@@ -190,6 +195,7 @@ static void gfx_widget_load_content_animation_reset(void)
    state->slide_offset       = 0.0f;
    state->progress           = -1;
    state->progress_len       = 0;
+   state->progress_first     = false;
    state->content_name_width = 0;
    state->system_name_width  = 0;
    free(state->current);
@@ -329,28 +335,46 @@ static void gfx_widget_load_content_animation_fade_in_cb(void *userdata)
 static void gfx_widget_set_load_content_progress_state(int8_t progress)
 {
    gfx_widget_load_content_animation_state_t *state = &p_w_load_content_animation_st;
-   char *suffix;
+   char *title;
+   char *out;
+   unsigned digits;
 
    if (!state->current)
       return;
-   suffix = state->current->content_name + state->current->content_name_len;
-
    if (progress > 100)
       progress = 100;
    if (progress == state->progress)
       return;
    state->progress = progress;
    state->progress_len = 0;
-   if (progress >= 0 && state->current->content_name_len)
+   title = LOAD_CONTENT_TITLE(state->current);
+   out = title + state->current->content_name_len;
+   *out = '\0';
+   if (progress < 0 || !state->current->content_name_len)
+      return;
+
+   digits = progress == 100 ? 3 : progress >= 10 ? 2 : 1;
+   state->progress_len = (uint8_t)(digits + 3);
+   if (state->progress_first)
+      out = title - state->progress_len;
+   else
    {
-      int written = snprintf(suffix, sizeof("  100%"), "  %d%%", (int)progress);
-      if (written > 0 && (size_t)written < sizeof("  100%"))
-      {
-         state->progress_len = (uint8_t)written;
-         return;
-      }
+      *out++ = ' ';
+      *out++ = ' ';
    }
-   *suffix = '\0';
+   if (digits == 3)
+      *out++ = '1';
+   if (digits >= 2)
+      *out++ = '0' + (progress / 10) % 10;
+   *out++ = '0' + progress % 10;
+   *out++ = '%';
+   if (state->progress_first)
+   {
+      *out++ = ' ';
+      *out = ' ';
+   }
+   else
+      *out = '\0';
 }
 
 /* Only the last start and the last progress following it can be visible.
@@ -422,7 +446,7 @@ static bool gfx_widget_start_load_content_animation_resolve(
    const char *system_name                          = NULL;
    bool has_db_name                                 = false;
 
-   state->content_name[0]   = '\0';
+   LOAD_CONTENT_TITLE(state)[0]   = '\0';
    state->icon_file_offset  = 0;
    state->icon_path[0]      = '\0';
    state->content_name_len  = 0;
@@ -492,7 +516,7 @@ static bool gfx_widget_start_load_content_animation_resolve(
          /* Get entry label */
          if (entry->label && *entry->label)
          {
-            state->content_name_len = strlcpy(state->content_name,
+            state->content_name_len = strlcpy(LOAD_CONTENT_TITLE(state),
                   entry->label, LOAD_CONTENT_NAME_SIZE);
             has_content = true;
          }
@@ -538,13 +562,13 @@ static bool gfx_widget_start_load_content_animation_resolve(
    {
       if (content_path && *content_path)
          state->content_name_len = fill_pathname(
-               state->content_name, path_basename(content_path),
+               LOAD_CONTENT_TITLE(state), path_basename(content_path),
                "", LOAD_CONTENT_NAME_SIZE);
       else if (core_info->display_name && *core_info->display_name)
-         state->content_name_len = strlcpy(state->content_name,
+         state->content_name_len = strlcpy(LOAD_CONTENT_TITLE(state),
                core_info->display_name, LOAD_CONTENT_NAME_SIZE);
       else
-         state->content_name_len = strlcpy_lit(state->content_name,
+         state->content_name_len = strlcpy_lit(LOAD_CONTENT_TITLE(state),
                "RetroArch", LOAD_CONTENT_NAME_SIZE);
    }
 
@@ -606,9 +630,9 @@ static bool gfx_widget_start_load_content_animation_resolve(
    /* Copy helpers can return the untruncated source length. */
    if (state->content_name_len >= LOAD_CONTENT_NAME_SIZE - 1)
    {
-      state->content_name_len = load_content_utf8_prefix(state->content_name,
-            strlen(state->content_name));
-      state->content_name[state->content_name_len] = '\0';
+      state->content_name_len = load_content_utf8_prefix(LOAD_CONTENT_TITLE(state),
+            strlen(LOAD_CONTENT_TITLE(state)));
+      LOAD_CONTENT_TITLE(state)[state->content_name_len] = '\0';
    }
 
    /* Keep the unabridged name for icon lookup above. Only the
@@ -688,7 +712,7 @@ static void gfx_widget_load_content_animation_calculate(
    /* Get overall text width
     * > Uses cached string lengths to avoid per-call strlen() */
    content_name_width = font_driver_get_message_width(
-         font_bold->font, state->current->content_name,
+         font_bold->font, LOAD_CONTENT_TITLE(state->current),
          state->current->content_name_len, 1.0f);
    system_name_width = font_driver_get_message_width(
          font_regular->font, state->current->system_name,
@@ -712,6 +736,22 @@ static void gfx_widget_load_content_animation_calculate(
 
    state->text_x_end = state->icon_x_end +
          (float)(state->icon_size + widget_padding);
+
+   /* Decide once per layout, even if progress arrives after the slide.
+    * Reserve room for all three digits to avoid jumping at 10 or 100. */
+   {
+      int width = font_driver_get_message_width(font_bold->font,
+            "  100%", LOAD_PROGRESS_SPACE, 1.0f);
+      bool first = state->text_x_end + state->content_name_width +
+            MAX(0, width) + widget_padding > last_video_width;
+      if (first != state->progress_first)
+      {
+         int8_t progress = state->progress;
+         state->progress_first = first;
+         state->progress = -1;
+         gfx_widget_set_load_content_progress_state(progress);
+      }
+   }
 }
 
 static void gfx_widget_load_content_animation_layout(
@@ -1061,13 +1101,14 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
          system_name_color  = COLOR_TEXT_ALPHA(system_name_color,
                text_alpha_int);
 
-         /* > Content name, with the read percentage after it while
+         /* > Content name, with the read percentage while
           *   the content is still streaming in */
          if (preview || state->current->content_name_len > 0)
          {
             gfx_widgets_draw_text_len(
                   font_bold,
-                  preview ? sample : state->current->content_name,
+                  preview ? sample : LOAD_CONTENT_TITLE(state->current) -
+                     (state->progress_first ? state->progress_len : 0),
                   preview ? state->preview.len : state->current->content_name_len + state->progress_len,
                   text_x,
                   state->content_name_y + dy,

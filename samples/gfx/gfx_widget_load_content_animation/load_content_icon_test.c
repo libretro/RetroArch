@@ -161,12 +161,15 @@ static float last_text_y;
 static uint32_t previous_color, last_color;
 static unsigned draws;
 static bool saw_progress;
+static bool saw_prefix;
 void gfx_widgets_draw_text_len(gfx_widget_font_data_t *f, const char *t, size_t len,
       float x, float y, unsigned dims, uint32_t c,
       enum text_alignment a, bool o)
 {
    (void)f; (void)x; (void)y; (void)dims; (void)c; (void)a; (void)o;
    CHECK(len == strlen(t), "draw uses stored byte count");
+   if (!strncmp(t, "100%  xxx", 9))
+      saw_prefix = true;
    if (!strcmp(t, "RetroArch  100%"))
       saw_progress = true;
    previous_color = last_color;
@@ -365,9 +368,10 @@ int main(void)
       memcpy(title + 509, "\xe2\x82\xac", 3);
       start_and_apply();
       CHECK(state->current->content_name_len == 509 &&
-            strlen(state->current->content_name) == 509, "title keeps whole characters");
+            strlen(LOAD_CONTENT_TITLE(state->current)) == 509, "title keeps whole characters");
       gfx_widget_load_content_animation_reset();
       memset(title + 509, 'x', 3);
+      test_dispwidget.last_video_dims = VIDEO_SCALE_PACK(6000, 720);
       start_and_apply();
       state->p_disp = &display;
       state->status = GFX_WIDGET_LOAD_CONTENT_WAIT;
@@ -376,7 +380,7 @@ int main(void)
       info.widget_load_system_color = 0x31aaff;
       CHECK(state->current->content_name_len == 511, "base title is bounded");
       gfx_widget_set_load_content_progress_state(100);
-      CHECK(!strcmp(state->current->content_name + 511, "  100%"), "full suffix");
+      CHECK(!strcmp(LOAD_CONTENT_TITLE(state->current) + 511, "  100%"), "full suffix");
       borrowed = 0;
       gfx_widget_load_content_animation_frame(&info, &test_dispwidget);
       CHECK(previous_color == 0xffaa11ff && last_color == 0x31aaffff,
@@ -392,16 +396,30 @@ int main(void)
                "fade preserves gradient and base opacity");
       }
       gfx_widget_set_load_content_progress_state(7);
-      CHECK(!strcmp(state->current->content_name + 511, "  7%"), "shorter suffix");
+      CHECK(!strcmp(LOAD_CONTENT_TITLE(state->current) + 511, "  7%"), "shorter suffix");
       gfx_widget_load_content_animation_frame(&info, &test_dispwidget);
       gfx_widget_set_load_content_progress_state(-1);
-      CHECK(strlen(state->current->content_name) == 511, "hidden suffix restores title");
+      CHECK(strlen(LOAD_CONTENT_TITLE(state->current)) == 511, "hidden suffix restores title");
       gfx_widget_load_content_animation_frame(&info, &test_dispwidget);
       CHECK(draws == 6, "title and system drawn at all three stages");
       {
          float top, center;
          test_dispwidget.last_video_dims = info.dims;
          gfx_widget_load_content_animation.layout(&test_dispwidget, false, "", NULL);
+         gfx_widget_set_load_content_progress_state(100);
+         gfx_widget_load_content_animation_frame(&info, &test_dispwidget);
+         CHECK(saw_prefix && strlen(LOAD_CONTENT_TITLE(state->current)) == 511,
+               "overflow keeps progress visible before the intact title");
+         test_dispwidget.last_video_dims = VIDEO_SCALE_PACK(6000, 720);
+         gfx_widget_load_content_animation.layout(&test_dispwidget, false, "", NULL);
+         CHECK(!strcmp(LOAD_CONTENT_TITLE(state->current) + 511, "  100%"),
+               "wide resize restores suffix without another progress update");
+         test_dispwidget.last_video_dims = info.dims;
+         gfx_widget_load_content_animation.layout(&test_dispwidget, false, "", NULL);
+         gfx_widget_set_load_content_progress_state(7);
+         CHECK(!strncmp(LOAD_CONTENT_TITLE(state->current) - 4, "7%  x", 5),
+               "short percentage abuts title");
+         gfx_widget_set_load_content_progress_state(-1);
          info.widget_load_position = 1;
          gfx_widget_load_content_animation_frame(&info, &test_dispwidget);
          top = last_text_y;
@@ -420,7 +438,7 @@ int main(void)
          CHECK(saw_progress, "preview draws selected percentage");
          CHECK(last_text_y == top + 60.0f, "top preview clears toolbar");
          CHECK(state->status == GFX_WIDGET_LOAD_CONTENT_WAIT &&
-               strlen(state->current->content_name) == 511, "preview preserves live title and phase");
+               strlen(LOAD_CONTENT_TITLE(state->current)) == 511, "preview preserves live title and phase");
          info.widget_load_placing = false;
       }
       gfx_widget_set_load_content_progress_state(80);
