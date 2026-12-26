@@ -84,6 +84,7 @@ static enum overlay_editor_property overlay_canvas_style_prop(enum msg_hash_enum
       case MSG_OVERLAY_EDIT_WIDTH: return OVERLAY_EDIT_WIDTH;
       case MSG_OVERLAY_EDIT_HEIGHT: return OVERLAY_EDIT_HEIGHT;
       case MSG_OVERLAY_EDIT_GRADIENT_STRENGTH: return OVERLAY_EDIT_GRADIENT_STRENGTH;
+      case MSG_OVERLAY_EDIT_FINISH: return OVERLAY_EDIT_FINISH;
       case MSG_OVERLAY_EDIT_GRADIENT: return OVERLAY_EDIT_GRADIENT;
       case MSG_OVERLAY_EDIT_EFFECT_SPEED: return OVERLAY_EDIT_EFFECT_SPEED;
       case MSG_OVERLAY_EDIT_PULSE: return OVERLAY_EDIT_PULSE;
@@ -117,6 +118,7 @@ static unsigned overlay_canvas_shape_rows(enum msg_hash_enums *rows,
       rows[n++] = MSG_OVERLAY_EDIT_RADIUS;
    if (appearance)
    {
+      rows[n++] = MSG_OVERLAY_EDIT_FINISH;
       rows[n++] = MSG_OVERLAY_EDIT_GRADIENT;
       rows[n++] = MSG_OVERLAY_EDIT_GRADIENT_STRENGTH;
       if (overlay_editor_can_adjust(index, OVERLAY_EDIT_PULSE))
@@ -137,6 +139,8 @@ static unsigned overlay_canvas_shape_rows(enum msg_hash_enums *rows,
          rows[n++] = MSG_OVERLAY_EDIT_MATCH_TOUCH;
       }
    }
+   if (!appearance)
+      rows[n++] = MSG_OVERLAY_EDIT_FINISH;
    return n;
 }
 
@@ -180,6 +184,7 @@ static void overlay_canvas_style_values(struct canvas_context *ctx, unsigned ind
       }
       snprintf(labels->rows[i], sizeof(labels->rows[i]),
             (ctx->tools[i] == MSG_OVERLAY_EDIT_SHAPE || ctx->tools[i] == MSG_OVERLAY_EDIT_FILL ||
+             ctx->tools[i] == MSG_OVERLAY_EDIT_FINISH ||
              ctx->tools[i] == MSG_OVERLAY_EDIT_GRADIENT || ctx->tools[i] == MSG_OVERLAY_EDIT_STROKE) ? "%s  %s  ..." : "-  %s  %s  +",
             msg_hash_to_str(ctx->tools[i]), value);
    }
@@ -250,6 +255,7 @@ static unsigned overlay_canvas_selection_rows(enum msg_hash_enums *rows,
          rows[n++] = MSG_OVERLAY_EDIT_STROKE_WIDTH;
       if (overlay_canvas_all_adjustable(bank, OVERLAY_EDIT_RADIUS))
          rows[n++] = MSG_OVERLAY_EDIT_RADIUS;
+      rows[n++] = MSG_OVERLAY_EDIT_FINISH;
       rows[n++] = MSG_OVERLAY_EDIT_GRADIENT;
       rows[n++] = MSG_OVERLAY_EDIT_GRADIENT_STRENGTH;
    }
@@ -439,7 +445,7 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
       struct overlay_v2_style style;
       float w, h;
       overlay_editor_bounds(index, true, &ctx->x, &ctx->y, &w, &h);
-      ctx->gradients = false;
+      ctx->finishes = ctx->gradients = false;
       ctx->open = ctx->gallery = ctx->colors = true;
       ctx->custom = false;
       ctx->color = 0;
@@ -457,16 +463,31 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
       overlay_canvas_publish();
       return;
    }
-   else if (choice == MSG_OVERLAY_EDIT_GRADIENT && !ctx->gallery &&
+   else if ((choice == MSG_OVERLAY_EDIT_GRADIENT || choice == MSG_OVERLAY_EDIT_FINISH) && !ctx->gallery &&
          action != MENU_ACTION_LEFT && action != MENU_ACTION_RIGHT)
    {
       struct overlay_v2_style style;
       float w, h;
       overlay_editor_bounds(index, true, &ctx->x, &ctx->y, &w, &h);
       ctx->colors = false;
-      ctx->open = ctx->gallery = ctx->gradients = true;
+      ctx->open = ctx->gallery = true;
+      ctx->finishes = choice == MSG_OVERLAY_EDIT_FINISH;
+      ctx->gradients = !ctx->finishes;
       ctx->tile = input_overlay_v2_style_parse(overlay_editor_art(index), &style)
-            ? style.gradient : 0;
+            ? (ctx->finishes ? style.finish : style.gradient) : 0;
+      if (ctx->finishes)
+      {
+         unsigned j;
+         for (j = 0; j < OVERLAY_FINISH_COUNT; j++)
+            if (!bank->finishes[j])
+            {
+               char ref[64];
+               snprintf(ref, sizeof(ref), "@shape/circle/1670d6ff/144681ff/4/s%u", j);
+               bank->finishes[j] = overlay_canvas_make_preview(
+                     j ? ref : "@shape/circle/1670d6ff/144681ff/4", 96, 96,
+                     menu_st->driver_ctx->set_texture != NULL);
+            }
+      }
       bank->refresh = true;
       overlay_canvas_preview_choice(menu_st->driver_ctx->set_texture != NULL);
       overlay_canvas_publish();
@@ -480,7 +501,7 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
       unsigned j;
       float w, h;
       overlay_editor_bounds(index, true, &ctx->x, &ctx->y, &w, &h);
-      ctx->gradients = ctx->colors = false;
+      ctx->finishes = ctx->gradients = ctx->colors = false;
       ctx->open = ctx->gallery = true;
       ctx->tile = 0;
       for (j = 0; j < CANVAS_SHAPE_COUNT; j++)
@@ -630,7 +651,7 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
                return;
          }
       }
-      else if (ctx->multi || (ctx->gallery && ctx->gradients))
+      else if (ctx->multi || (ctx->gallery && (ctx->gradients || ctx->finishes)))
       {
          uint32_t picked = ctx->color;
          if (ctx->gallery && !ctx->custom)

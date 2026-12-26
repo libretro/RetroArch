@@ -515,7 +515,9 @@ const struct overlay_builtin_pad overlay_builtin_pads[] = {
    BUILTIN_PAD("gba-left", "Game Boy Advance - Left-Handed", "Game-Boy-Advance-Left",
          pad_center, pad_gba, 0),
    BUILTIN_PAD("snes-left", "SNES - Left-Handed", "SNES-Left",
-         pad_center, pad_snes, 0)
+         pad_center, pad_snes, 0),
+   BUILTIN_PAD_N("leverless-arcade-color", "Leverless Arcade - Color", "Leverless-Arcade-Color",
+         pad_center, pad_leverless, 12, 0)
 };
 #undef BUILTIN_PAD
 #undef BUILTIN_PAD_N
@@ -650,6 +652,7 @@ config_file_t *overlay_builtin_load(const char *path)
    bool bike = pad && !strcmp(pad->path, "builtin:arcade-racing-bike");
    bool leverless = pad && (pad->face == pad_leverless || pad->face == pad_leverless_compact);
    bool paddles = leverless && !strcmp(pad->path, "builtin:leverless-pro");
+   bool colored = leverless && !strcmp(pad->path, "builtin:leverless-arcade-color");
    bool split = leverless && !strcmp(pad->path, "builtin:leverless-split");
    bool left_handed = pad && (!strcmp(pad->path, "builtin:gba-left") ||
          !strcmp(pad->path, "builtin:snes-left"));
@@ -738,7 +741,18 @@ config_file_t *overlay_builtin_load(const char *path)
          if (c->shape)
          {
             const char *shape = c->shape;
-            if (paddles && i >= common + 12)
+            if (colored && i >= common)
+            {
+               static const char *const caps[] = {
+                  "circle/075bd4ff/073e98ff/4/s1", "circle/d51921ff/9c1018ff/4/s1",
+                  "circle/ffbc0cff/d28607ff/4/s1", "circle/075bd4ff/073e98ff/4/s1"
+               };
+               shape = i < common + 4 ? "circle/f4f1eaff/b8b6b0ff/4/s2" :
+                     caps[(i - common) % 4];
+               snprintf(key, sizeof(key), "overlay%u_desc%u_press_depth", page, i);
+               config_set_uint(conf, key, 8);
+            }
+            else if (paddles && i >= common + 12)
                shape = i == common + 12 ? "paddle-right/34343cff/9292a0ff/4"
                   : "paddle-left/34343cff/9292a0ff/4";
             else if (bike && c == pad_racing + 2)

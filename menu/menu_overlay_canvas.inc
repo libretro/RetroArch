@@ -23,7 +23,7 @@ static const char *const canvas_shapes[] = {OVERLAY_EDITOR_SHAPES};
 static const uint32_t canvas_palette[] = {OVERLAY_EDITOR_PALETTE};
 /* All galleries use the same three-by-three navigation grid. */
 typedef char canvas_gallery_size_check[(CANVAS_SHAPE_COUNT == 9 &&
-      OVERLAY_GRADIENT_COUNT == 9 && ARRAY_SIZE(canvas_palette) == 9) ? 1 : -1];
+      OVERLAY_FINISH_COUNT == 9 && OVERLAY_GRADIENT_COUNT == 9 && ARRAY_SIZE(canvas_palette) == 9) ? 1 : -1];
 
 struct canvas_sprite
 {
@@ -62,6 +62,7 @@ struct canvas_bank
    bool *marked, *modified;
    struct canvas_sprite *sprites;
    struct canvas_preview *tiles[CANVAS_SHAPE_COUNT];
+   struct canvas_preview *finishes[OVERLAY_FINISH_COUNT];
    struct overlay_v2_style slots[3];
    struct canvas_preview *draft;
    uint32_t draft_value;
@@ -105,7 +106,7 @@ struct canvas_context
    unsigned travel, depth, threshold, digital;
    float pedal_x, pedal_y;
    bool latched, digital_pressed, testing_travel;
-   bool bindings, multi, style, decrement, gallery, colors, gradients;
+   bool bindings, multi, style, decrement, gallery, colors, gradients, finishes;
    bool saving_style, browsing_styles;
    unsigned style_slot;
    uint8_t label_slot;
@@ -244,7 +245,7 @@ static retro_triple_buffer_t canvas_exchange;
  * there is always a free slot, even while the consumer holds a frame. */
 struct canvas_labels
 {
-   char rows[10][80];
+   char rows[11][80];
 };
 static struct canvas_labels canvas_labels_pool[ARRAY_SIZE(canvas_frames) + 1];
 
@@ -283,6 +284,8 @@ static void overlay_canvas_release(struct canvas_bank *bank)
    }
    for (i = 0; i < CANVAS_SHAPE_COUNT; i++)
       overlay_canvas_preview_release(bank->tiles[i]);
+   for (i = 0; i < OVERLAY_FINISH_COUNT; i++)
+      overlay_canvas_preview_release(bank->finishes[i]);
    overlay_canvas_preview_release(bank->draft);
    free(bank->marked);
    free(bank->sprites);
@@ -443,7 +446,7 @@ static void overlay_canvas_publish(void)
    if (frame->context.open && frame->context.gallery && !frame->context.colors && !frame->context.gradients)
       for (i = 0; i < CANVAS_SHAPE_COUNT; i++)
       {
-         const struct canvas_preview *p = bank->tiles[i];
+         const struct canvas_preview *p = frame->context.finishes ? bank->finishes[i] : bank->tiles[i];
          struct canvas_control *tile = &frame->tiles[i];
          tile->opacity = 1.0f;
          tile->software = p && p->image.pixels ? &p->image : NULL;
@@ -1903,6 +1906,8 @@ static void overlay_canvas_preview_choice(bool software)
       style.fill = value;
    else if (prop == MSG_OVERLAY_EDIT_STROKE)
       style.stroke = value;
+   else if (prop == MSG_OVERLAY_EDIT_FINISH)
+      style.finish = value;
    else if (prop == MSG_OVERLAY_EDIT_GRADIENT)
       style.gradient = value;
    else if (prop == MSG_OVERLAY_EDIT_SHAPE && value < CANVAS_SHAPE_COUNT)
@@ -2972,6 +2977,16 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
                rect(ctx, dims, x, y, half, half, 0xff999999);
                rect(ctx, dims, x+half, y+half, side-half, side-half, 0xff999999);
             }
+         }
+         else if (frame->context.finishes && !cancel)
+         {
+            int cap = side * 3 / 4;
+            if (tile->texture || tile->software)
+               overlay_canvas_sprite(ctx, dims, rect, blend, full, tile,
+                     left + (width-cap)/2, top + (p.row*4/5-cap)/2, cap, cap);
+            label(ctx, dims, left + width/2, top + p.row*5/6,
+                  MAX(1, width/9), input_overlay_v2_finish_name(i),
+                  focus ? 0xff101418 : 0xffffffff);
          }
          else if (!frame->context.gradients && tile && (tile->texture || tile->software))
          {

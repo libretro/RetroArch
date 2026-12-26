@@ -469,6 +469,7 @@ static void overlay_cb(retro_task_t *task, void *task_data,
             !strcmp(data->overlay_path, "builtin:3ds");
       bool leverless = !strncmp(data->overlay_path, "builtin:leverless", 17);
       bool pro = !strcmp(data->overlay_path, "builtin:leverless-pro");
+      bool colored = !strcmp(data->overlay_path, "builtin:leverless-arcade-color");
       bool compact = !strcmp(data->overlay_path, "builtin:leverless-compact");
       bool split = !strcmp(data->overlay_path, "builtin:leverless-split");
       bool digital = !strcmp(data->overlay_path, "builtin:arcade-racing-digital");
@@ -477,7 +478,7 @@ static void overlay_cb(retro_task_t *task, void *task_data,
       bool ws = !strcmp(data->overlay_path, "builtin:wswan");
       bool second = ws || !strcmp(data->overlay_path, "builtin:virtual-boy");
       CHECK(neo ? data->size == 12 && data->image_count == 31 :
-            data->size == 2 && data->image_count == (leverless ? (pro ? 7 : 5) :
+            data->size == 2 && data->image_count == (leverless ? (pro || colored ? 7 : 5) :
                data->overlays[0].size - (sticks == 2 ? (c_stick ? 2 : 3) : second ? 2 : 1)),
             "built-in pages or shared shape textures missing");
       CHECK(data->size && (data->overlays[0].flags & OVERLAY_HAS_SHAPES)
@@ -1415,6 +1416,28 @@ static void lane_shape_style(void)
             CHECK(!input_overlay_v2_style_parse("circle/161c32ff/ff7182ff/3/gradient/9/50", &grad)
                   && !input_overlay_v2_style_parse("circle/161c32ff/ff7182ff/3/gradient/1/101", &grad),
                   "invalid gradient accepted");
+            CHECK(!input_overlay_v2_style_parse("circle/161c32ff/ff7182ff/3/s9", &grad)
+                  && !input_overlay_v2_style_parse("circle/161c32ff/ff7182ff/3/s1/s2", &grad),
+                  "invalid finish accepted");
+            for (mode = 1; mode < OVERLAY_FINISH_COUNT; mode++)
+            {
+               struct texture_image image = {0};
+               CHECK(input_overlay_v2_style_parse("capsule/161c32ff/ff7182ff/3", &grad), "finish base");
+               grad.finish = mode;
+               CHECK(input_overlay_v2_style_format(&grad, ref, sizeof(ref)) &&
+                     input_overlay_v2_style_parse(ref, &grad) &&
+                     grad.finish == mode, "finish round trip");
+               CHECK(input_overlay_v2_render_art_sized(&image, ref + 7, 160, 64), "finish rendering");
+               if (image.pixels)
+               {
+                  CHECK(memcmp(image.pixels, a.pixels, 160 * 64 * sizeof(uint32_t)), "finish missing");
+                  for (i = 0; i < 160 * 64; i++)
+                     if ((image.pixels[i] >> 24) != (a.pixels[i] >> 24))
+                        break;
+                  CHECK(i == 160 * 64, "finish changed alpha");
+                  free(image.pixels);
+               }
+            }
             for (mode = 1; mode < OVERLAY_GRADIENT_COUNT; mode++)
             {
                struct texture_image image = {0};
@@ -1543,7 +1566,7 @@ int main(void)
    CHECK(loaded_overlays == 12 && loaded_descs == 304 && !images_loaded,
          "built-in controls incomplete or required external images");
    {
-      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20, 36, 32, 30, 32, 40, 30, 40, 34, 22, 20, 28, 34, 22, 24, 28, 26, 24, 28, 32, 34, 32, 30, 34, 34, 26, 30, 28, 24, 28};
+      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20, 36, 32, 30, 32, 40, 30, 40, 34, 22, 20, 28, 34, 22, 24, 28, 26, 24, 28, 32, 34, 32, 30, 34, 34, 26, 30, 28, 24, 28, 30};
       unsigned pad;
       CHECK(ARRAY_SIZE(expected) == ARRAY_SIZE(overlay_builtin_pads), "missing built-in counts");
       for (pad = 1; pad < ARRAY_SIZE(overlay_builtin_pads) && pad < ARRAY_SIZE(expected); pad++)

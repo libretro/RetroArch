@@ -17,10 +17,21 @@ enum overlay_gradient_mode
 
 const char *input_overlay_v2_gradient_name(unsigned mode);
 
+enum overlay_button_finish
+{
+   OVERLAY_FINISH_FLAT, OVERLAY_FINISH_CONVEX, OVERLAY_FINISH_CONCAVE,
+   OVERLAY_FINISH_GAMEPAD, OVERLAY_FINISH_RUBBER, OVERLAY_FINISH_KEY,
+   OVERLAY_FINISH_METAL, OVERLAY_FINISH_GLASS, OVERLAY_FINISH_LIT,
+   OVERLAY_FINISH_COUNT
+};
+
+const char *input_overlay_v2_finish_name(unsigned finish);
+
 struct overlay_v2_style
 {
    char kind[32];
    uint32_t fill, stroke; /* RRGGBBAA */
+   uint8_t finish;
    uint8_t gradient, strength; /* Mode and percent. Zero strength defaults to 100. */
    unsigned radius;      /* Rounded rectangle corner percentage. */
    unsigned width;       /* Stroke as a percentage of the shorter side. */

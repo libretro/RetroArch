@@ -170,6 +170,15 @@ static bool overlay_art_hex(const char *s, uint32_t *value)
    return s[8] == '/';
 }
 
+const char *input_overlay_v2_finish_name(unsigned finish)
+{
+   static const char *const names[] = {
+      "Flat", "Arcade Convex", "Arcade Concave", "Gamepad", "Rubber",
+      "Mechanical", "Metallic", "Glass", "Illuminated"
+   };
+   return finish < sizeof(names) / sizeof(*names) ? names[finish] : "";
+}
+
 const char *input_overlay_v2_gradient_name(unsigned mode)
 {
    static const char *const modes[] = {
@@ -185,10 +194,11 @@ bool input_overlay_v2_style_apply(struct overlay_v2_style *target,
    unsigned width = can_change_width ? source->width : target->width;
    unsigned radius = !strcmp(source->kind, "rounded-rect") &&
          !strcmp(target->kind, "rounded-rect") ? source->radius : target->radius;
-   if (target->fill == source->fill && target->stroke == source->stroke &&
+   if (target->finish == source->finish && target->fill == source->fill && target->stroke == source->stroke &&
          target->gradient == source->gradient && target->strength == source->strength &&
          target->width == width && target->radius == radius)
       return false;
+   target->finish = source->finish;
    target->fill = source->fill;
    target->stroke = source->stroke;
    target->gradient = source->gradient;
@@ -229,6 +239,7 @@ bool input_overlay_v2_style_parse(const char *ref, struct overlay_v2_style *styl
    if (inverted)
       style->fill = 0xd7d7d7ffu;
    style->stroke = inverted ? 0x3f3f3fffu : 0xc0c0c0ffu;
+   style->finish = OVERLAY_FINISH_FLAT;
    style->gradient = OVERLAY_GRADIENT_OFF;
    style->strength = 100;
    style->radius = OVERLAY_V2_DEFAULT_RADIUS; /* Original corner spans 65 of 240 units. */
@@ -253,6 +264,17 @@ bool input_overlay_v2_style_parse(const char *ref, struct overlay_v2_style *styl
       } while (*suffix >= '0' && *suffix <= '9');
       if (!*suffix)
          break;
+      if (!strncmp(suffix, "/s", 2))
+      {
+         if (suffix[2] < '1' || suffix[2] >= '0' + OVERLAY_FINISH_COUNT)
+            return false;
+         style->finish = suffix[2] - '0';
+         suffix += 3;
+         if (!*suffix)
+            break;
+         if (strncmp(suffix, "/gradient", 9))
+            return false;
+      }
       if (!strncmp(suffix, "/gradient", 9))
       {
          unsigned strength = 0;
@@ -305,6 +327,15 @@ bool input_overlay_v2_style_format(const struct overlay_v2_style *style,
       n = snprintf(out, size, "/%u", style->radius);
       if (n < 0 || (size_t)n >= size)
          return false;
+   }
+   if (style->finish)
+   {
+      if (style->finish >= OVERLAY_FINISH_COUNT || size - n <= 3)
+         return false;
+      out[n++] = '/';
+      out[n++] = 's';
+      out[n++] = '0' + style->finish;
+      out[n] = 0;
    }
    if (style->gradient >= OVERLAY_GRADIENT_COUNT || style->strength > 100)
       return false;
@@ -702,6 +733,114 @@ static uint32_t overlay_art_tint(uint32_t pixel, uint32_t ink, unsigned a)
       | ((((pixel & 0xff00) * b + (ink & 0xff00) * a) >> 8) & 0xff00);
 }
 
+/* Measure the cap profile in normalized half-widths.
+ * Shade the resolved texture once. Coverage, legends and hitboxes survive. */
+static float overlay_cap_band(float distance, float sharpness)
+{
+   float a = 1.0f - fabsf(distance) * sharpness;
+   return a > 0 ? a * a : 0;
+}
+
+static void overlay_art_finish(struct texture_image *image,
+      const struct overlay_v2_style *style)
+{
+   const char *kind = style->kind;
+   unsigned x, y, w = image->width, h = image->height;
+   float sx = 2.0f / w, sy = 2.0f / h;
+   bool capsule = !strcmp(kind, "capsule");
+   bool paddle = !strncmp(kind, "paddle-", 7);
+   bool mirror = !strcmp(kind, "paddle-left");
+   bool diamond = !strcmp(kind, "diamond");
+   bool hex = !strcmp(kind, "hexagon");
+   bool oct = !strcmp(kind, "octagon");
+   float flat = !strcmp(kind, "square") ? 1.0f :
+         !strcmp(kind, "rounded-rect") ? 1.0f - style->radius * 0.01f :
+         !strncmp(kind, "label_", 6) || !strcmp(kind, "keycap") ? 0.75f : 0;
+   for (y = 0; y < h; y++)
+   {
+      float v = (y + 0.5f) * sy - 1.0f;
+      uint32_t *p = image->pixels + y * w;
+      for (x = 0; x < w; x++)
+      {
+         float u, a, b, r, light, shade, glint;
+         if (!(p[x] >> 24))
+            continue;
+         u = (x + 0.5f) * sx - 1.0f;
+         a = fabsf(u);
+         b = fabsf(v);
+         if (paddle)
+         {
+            float px = (mirror ? -u : u) * 128 - 60;
+            float py = v * 128 - 60;
+            if (py >= 0)
+               r = sqrtf((px+120)*(px+120) + py*py) / 57;
+            else if (px >= 0)
+               r = sqrtf(px*px + (py+120)*(py+120)) / 57;
+            else
+               r = fabsf(sqrtf(px*px + py*py) - 120) / 57;
+         }
+         else if (diamond)
+            r = a + b;
+         else if (hex)
+            r = fmaxf(b * 1.155f, a + b * 0.577f);
+         else if (oct)
+            r = fmaxf(fmaxf(a, b), (a + b) * 0.706f);
+         else if (capsule)
+         {
+            if (w > h)
+               a = fmaxf(0, 1 + (a - 1) * w / h);
+            else
+               b = fmaxf(0, 1 + (b - 1) * h / w);
+            r = sqrtf(a*a + b*b);
+         }
+         else if (flat && (a <= flat || b <= flat))
+            r = fmaxf(a, b);
+         else
+            r = flat + sqrtf((a-flat)*(a-flat) + (b-flat)*(b-flat));
+         light = -0.36f*u - 0.74f*v;
+         glint = overlay_cap_band((u+0.29f)*(u+0.29f) +
+               2.8f*(v+0.43f)*(v+0.43f), 8);
+         switch (style->finish)
+         {
+            case OVERLAY_FINISH_CONVEX:
+            case OVERLAY_FINISH_CONCAVE:
+               if (r > 0.76f)
+                  shade = light * 0.48f + 0.32f * overlay_cap_band(r-0.86f, 19);
+               else if (style->finish == OVERLAY_FINISH_CONCAVE)
+                  shade = -light * 0.47f - 0.19f + 0.37f * overlay_cap_band(r-0.65f, 12);
+               else
+                  shade = light * 0.29f - 0.38f*r*r + 0.75f*glint
+                        + 0.32f * overlay_cap_band(r-0.64f, 27) * fabsf(light);
+               shade -= 0.82f * overlay_cap_band(r-0.76f, 13);
+               break;
+            case OVERLAY_FINISH_GAMEPAD:
+               shade = light * 0.20f + 0.34f*glint - 0.5f*r*r*r*r;
+               break;
+            case OVERLAY_FINISH_RUBBER:
+               shade = light * 0.13f - 0.24f*r*r + 0.065f;
+               break;
+            case OVERLAY_FINISH_KEY:
+               shade = r < 0.68f ? light * 0.08f :
+                     light * 0.57f - 0.22f + 0.24f * overlay_cap_band(r-0.7f, 20);
+               break;
+            case OVERLAY_FINISH_METAL:
+               shade = 0.09f + 0.42f * (u*u-v*v) / (0.01f+u*u+v*v)
+                     + 0.055f * cosf(r * 104) - 0.47f * overlay_cap_band(r-0.82f, 14);
+               break;
+            case OVERLAY_FINISH_GLASS:
+               shade = 0.48f*glint + 0.21f*v - 0.09f - 0.3f*r*r*r +
+                     0.45f * fminf(1, fmaxf(0, 0.5f + (0.21f*u*u-0.15f-v)/sy));
+               break;
+            default:
+               shade = 0.49f - 0.84f*r + 0.85f * overlay_cap_band(r-0.8f, 14);
+               break;
+         }
+         p[x] = overlay_art_tint(p[x], shade > 0 ? 0xffffff : 0,
+               (unsigned)(fminf(fabsf(shade), 0.88f) * 256));
+      }
+   }
+}
+
 /* Fade the stroke into the face from each silhouette edge. Alpha is
  * immutable so all four sweeps can use the destination as their mask. */
 static void overlay_art_gradient(struct texture_image *image, const struct overlay_v2_style *style)
@@ -1022,6 +1161,8 @@ static bool overlay_art_render(struct texture_image *image, const char *name,
    }
    if (style.gradient)
       overlay_art_gradient(image, &style);
+   if (style.finish)
+      overlay_art_finish(image, &style);
    return true;
 }
 

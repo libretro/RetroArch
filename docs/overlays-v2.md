@@ -60,7 +60,11 @@ Select several buttons and open **Arrange Selection → Appearance** to change s
 
 Choose **Edit Button → Appearance** and open **Fill Color** or **Stroke Color** with OK or a tap. Select a swatch or use Back to cancel. The checkerboard means transparent. Choose **Custom...** to edit red, green, blue and alpha. Tap **RGB / HSV** or move up from the first slider and press OK to switch between RGB and hue, saturation and value. Hue wraps at 360 degrees. Saturation and value use percentages. Alpha stays on the 0–255 scale in both modes. Drag the sliders or use Up and Down to select a channel and Left and Right to adjust it. The preview shows the color on dark and light backgrounds. Choose **Apply** to commit one edit or **Cancel** to return to the swatches. Left and Right on the color row still cycle through presets.
 
-Browse Shape, Fill, Stroke or Gradient to preview changes on the active button. Confirm to apply to the selection or cancel to keep the previous appearance.
+Browse Shape, Button Style, Fill, Stroke or Gradient to preview changes on the active button. Confirm to apply to the selection or cancel to keep the previous appearance.
+
+**Button Style** changes the surface while keeping the shape, legend, binding and hitbox. Open the Shape panel or Appearance and choose Button Style. Pick a thumbnail, or use Left and Right on the row to cycle. Use Fill for the face and Stroke for its border. Saved styles include the finish. Glass and Illuminated simulate reflections and light within the original silhouette. Press Depth still scales the complete button.
+
+Flat needs no suffix. Insert `/sN` after the width or corner radius and before any gradient. Values 1 through 8 select Arcade Convex, Arcade Concave, Gamepad, Rubber, Mechanical, Metallic, Glass and Illuminated. For example, `@shape/circle/075bd4ff/073e98ff/4/s1` draws a glossy blue arcade button.
 
 **Gradient** blends Fill toward Stroke without changing transparency. Choose Edge, Radial or one of six linear directions and adjust **Intensity** in ten percentage point steps. The original `/gradient` suffix still means full-strength Edge. For other settings append `/gradient/mode/percent` after the width or corner radius. Modes 0 through 8 are Off, Edge, Radial, Down, Up, Right, Left, Down Right and Down Left. For example, `@shape/circle/161c32ff/ff7182ff/3/gradient/3/70` blends downward at 70%.
 
@@ -141,7 +145,7 @@ action buttons form one bank. Select, Menu and Start sit above it.
 **Leverless Pro** uses wider, curved paddles for those same two inputs.
 **Leverless Compact** uses larger buttons for narrow screens. Its six
 actions are Y, X, R above B, A, L. The original layout remains available
-as **Leverless Arcade Controls**. **Leverless Split** separates the two banks on wide screens and keeps Up under the left hand. All five include portrait and landscape pages.
+as **Leverless Arcade Controls**. **Leverless Split** separates the two banks on wide screens and keeps Up under the left hand. **Leverless Arcade - Color** uses white concave directions and blue, red and yellow convex action buttons with 8% press depth. All six include portrait and landscape pages.
 
 ### Arcade Racing
 

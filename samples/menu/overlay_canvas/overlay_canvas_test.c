@@ -1065,7 +1065,7 @@ static void check_context_menu(unsigned dims)
       struct canvas_panel panel;
       unsigned before_match = matched_touch;
       overlay_canvas_panel(dims, &overlay_canvas.context, &panel);
-      assert(panel.count == 7 && panel.x + panel.w <= (int)VIDEO_SCALE_W(dims));
+      assert(panel.count == 8 && panel.x + panel.w <= (int)VIDEO_SCALE_W(dims));
       point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
       point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
       point(&menu, dims, 0, 0, false, MENU_ACTION_LEFT);
@@ -1289,7 +1289,14 @@ static void check_tools(unsigned dims, bool touch)
       struct canvas_panel panel;
       struct canvas_bank *bank = overlay_canvas.bank;
       overlay_canvas_panel(dims, &overlay_canvas.context, &panel);
-      assert(panel.count == 10 && overlay_canvas.context.tools[4] == MSG_OVERLAY_EDIT_STROKE_WIDTH);
+      assert(panel.count == 11 && overlay_canvas.context.tools[4] == MSG_OVERLAY_EDIT_STROKE_WIDTH);
+      choose_context_item(dims, MSG_OVERLAY_EDIT_FINISH);
+      assert(overlay_canvas.context.finishes && overlay_canvas.context.gallery);
+      assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+      point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);
+      assert(bank->draft && bank->draft_value == OVERLAY_FINISH_CONVEX);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+      assert(!bank->draft && !overlay_canvas.context.gallery);
       choose_context_item(dims, MSG_OVERLAY_EDIT_FILL);
       assert(overlay_canvas.context.gallery && overlay_canvas.context.colors);
       assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
@@ -1631,7 +1638,7 @@ static void check_marquee_move(bool reverse)
    point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
    assert(!strcmp(picked_shape, "rounded-rect"));
    assert(overlay_canvas.context.tools[5] == MSG_OVERLAY_EDIT_RADIUS);
-   assert(overlay_canvas.context.tool_count == 11);
+   assert(overlay_canvas.context.tool_count == 12);
    choose_context_item(dims, MSG_OVERLAY_EDIT_OPACITY);
    assert(style_delta == 1 && overlay_canvas.context.open);
    choose_context_item(dims, MSG_OVERLAY_EDIT_STROKE_WIDTH);
