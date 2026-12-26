@@ -408,9 +408,15 @@ bool vulkan_ffx_upscale(vulkan_ffx_t *ffx, VkCommandBuffer cmd,
    if (inputs->exposure.image)
       vulkan_ffx_resource(&d.exposure, &inputs->exposure, FFX_USAGE_READ_ONLY,
             vulkan_ffx_input_state(&inputs->exposure));
+   /* What is translucent or has no depth or motion of its own is what FSR
+    * calls reactive: it leans on this frame's color there, where the
+    * transparency and composition mask alone only relaxes its checks */
    if (inputs->transparency_mask.image)
+   {
       vulkan_ffx_resource(&d.transparency_and_composition, &inputs->transparency_mask,
             FFX_USAGE_READ_ONLY, vulkan_ffx_input_state(&inputs->transparency_mask));
+      d.reactive = d.transparency_and_composition;
+   }
    img.image  = (uint64_t)(uintptr_t)ffx->out.image;
    img.view   = (uint64_t)(uintptr_t)ffx->out.view;
    img.format = (unsigned)ffx->out.format;
