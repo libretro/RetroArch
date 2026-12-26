@@ -175,11 +175,16 @@ static bool ipc_recv(uint32_t *opcode, char *buf, size_t len)
    return true;
 }
 
+static void ipc_poll(void)
+{
+   Discord_UpdateConnection();
+   Discord_RunCallbacks();
+}
+
 static void ipc_pump(void)
 {
    discord_next_connect_ms = 0;
-   Discord_UpdateConnection();
-   Discord_RunCallbacks();
+   ipc_poll();
 }
 
 static bool ipc_setup(void)
@@ -222,6 +227,7 @@ static void test_ipc(void)
    DiscordRichPresence  presence;
    uint32_t             op;
    unsigned             subscribes = 0;
+   unsigned             resent     = 0;
 
    if (!ipc_setup())
    {
@@ -244,12 +250,14 @@ static void test_ipc(void)
    CHECK(op == DISCORD_OP_HANDSHAKE);
    CHECK(strstr(buf, "\"client_id\":\"1234\"") != NULL);
 
-   /* READY, with an escaped name decoded into place */
+   /* READY, with an escaped name decoded into place. The reply is read
+    * at the next poll, not at the next connection attempt. */
+   discord_next_connect_ms = discord_now_ms() + 60000;
    CHECK(ipc_send(DISCORD_OP_FRAME, "{\"cmd\":\"DISPATCH\",\"data\":"
             "{\"v\":1,\"user\":{\"id\":\"42\",\"username\":\"al\\\"ice\","
             "\"discriminator\":\"0\",\"avatar\":\"a1\"}},"
             "\"evt\":\"READY\",\"nonce\":null}"));
-   ipc_pump();
+   ipc_poll();
    CHECK(ready_calls == 1);
    CHECK(!strcmp(ready_name, "al\"ice"));
 
@@ -274,8 +282,8 @@ static void test_ipc(void)
    CHECK(strstr(buf, "\"cmd\":\"SET_ACTIVITY\"") != NULL);
    CHECK(strstr(buf, "\"large_image\":\"" DISCORD_XMB_URL
             "/monochrome/png/Sega%20-%2032X.png\"") != NULL);
+   ipc_pump();
    CHECK(!ipc_recv(&op, buf, sizeof(buf)));
-   CHECK(discord_queued_presence->hdr.length == 0);
 
    /* One that does not fit is not sent cut short; the next one is. */
    {
@@ -339,8 +347,12 @@ static void test_ipc(void)
    ipc_pump();
    CHECK(ready_calls == 2);
    CHECK(discord_rpc_is_open(discord_rpc_inst));
+   /* It is told the presence again */
+   ipc_pump();
    while (ipc_recv(&op, buf, sizeof(buf)))
-      ;
+      if (strstr(buf, "\"details\":\"fits\""))
+         resent++;
+   CHECK(resent == 1);
 
    /* A frame that arrives over several polls is gathered, not lost */
    {
