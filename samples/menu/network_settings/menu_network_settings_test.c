@@ -1235,6 +1235,30 @@ static void large_archive_progressive(const char *fixture_dir, bool threaded)
          && string_is_equal(buf->list[17].path, at17),
          "a large archive keeps the cursor on its member when complete");
 
+   if (stack && stack->size > depth)
+   {
+      menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
+            stack->list[stack->size - 1].actiondata;
+      if (cbs && !cbs->data.search)
+         cbs->data.search = (menu_search_terms_t*)calloc(1, sizeof(*cbs->data.search));
+      CHECK(cbs && cbs->data.search, "archive search allocated");
+      if (cbs && cbs->data.search)
+      {
+         cbs->data.search->size = 2;
+         menu_search_set_term(cbs->data.search, 0, "sets/");
+         menu_search_set_term(cbs->data.search, 1, "GAME 00037");
+         menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH | MENU_ST_FLAG_PREVENT_POPULATE;
+         menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(), settings,
+               MENU_ACTION_NOOP, cpu_features_get_time_usec());
+         buf = selection_buf();
+         CHECK(buf && buf->size == 1 && !menu_dirwalk_pending()
+               && !menu_displaylist_filebrowser_pending()
+               && string_is_equal(buf->list[0].path, "Sets/game 00037.sfc")
+               && menu_string_store_has(buf->strings, buf->list[0].path),
+               "filtered archive returns one pooled nested match inline");
+      }
+   }
+
    menu_st->driver_ctx = (menu_ctx_driver_t*)rows_test_driver;
    free(driver);
 restore:

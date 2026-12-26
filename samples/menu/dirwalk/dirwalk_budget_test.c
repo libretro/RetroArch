@@ -973,18 +973,6 @@ static bool check_walk_string_handoff(void)
       if (!(i % 16) && strcmp(filtered.list[i / 16].path, name))
          goto done;
    }
-   if (!(source = (struct menu_dirwalk_list*)calloc(1, sizeof(*source))))
-      goto done;
-   source->individual_names = true;
-   if (!menu_dirwalk_list_add(source, "individual.rom", RARCH_PLAIN_FILE)
-         || source->strings
-         || !menu_rows_append_owned(&filtered, source->rows[0].name, "", 0, 0, 0))
-      goto done;
-   source->rows[0].name = NULL;
-   menu_dirwalk_list_free(source);
-   source = NULL;
-   if (strcmp(filtered.list[filtered.size - 1].path, "individual.rom"))
-      goto done;
    ok = true;
 done:
    menu_dirwalk_list_free(source);
@@ -1016,6 +1004,52 @@ static bool check_frozen_preview(void)
 done:
    menu_string_store_release(walk);
    menu_rows_deinitialize(&preview);
+   return ok;
+}
+
+static unsigned archive_reads;
+
+static bool read_search_archive(struct menu_dirwalk_list *list,
+      const char *path, const char *ext)
+{
+   unsigned i;
+   (void)path;
+   (void)ext;
+   archive_reads++;
+   for (i = 0; i < 128; i++)
+   {
+      char name[48];
+      snprintf(name, sizeof(name), "Sets/Game %03u.rom", i);
+      if (!menu_dirwalk_list_add(list, name, RARCH_COMPRESSED_FILE_IN_ARCHIVE))
+         return false;
+   }
+   return true;
+}
+
+static bool check_archive_search(void)
+{
+   struct menu_dirwalk_list out = {0};
+   menu_search_terms_t search = {0};
+   bool ok;
+   search.size = 1;
+   menu_search_set_term(&search, 0, "sets/");
+   if (menu_dirwalk_request_listing("test.zip", NULL, MENU_DIRWALK_SORT_DIR_FIRST,
+            MENU_DIRWALK_TAG_FILEBROWSER, read_search_archive, &out, &search)
+         != MENU_DIRWALK_PENDING)
+      return false;
+   if (menu_dirwalk_request_listing("test.zip", NULL, MENU_DIRWALK_SORT_DIR_FIRST,
+            MENU_DIRWALK_TAG_FILEBROWSER, read_search_archive, &out, &search)
+         != MENU_DIRWALK_PENDING || archive_reads != 1)
+      return false;
+   search.size = 2;
+   menu_search_set_term(&search, 1, "GAME 037");
+   ok = menu_dirwalk_request_listing("test.zip", NULL, MENU_DIRWALK_SORT_DIR_FIRST,
+         MENU_DIRWALK_TAG_FILEBROWSER, read_search_archive, &out, &search)
+         == MENU_DIRWALK_DONE && archive_reads == 2 && out.size == 1
+         && !strcmp(out.rows[0].name, "Sets/Game 037.rom")
+         && menu_string_store_has(out.strings, out.rows[0].name);
+   free(out.rows);
+   menu_string_store_release(out.strings);
    return ok;
 }
 
@@ -1093,22 +1127,27 @@ int main(int argc, char *argv[])
     * grading the runner.  The pacing lane owns the wall-clock
     * claim. */
    clock_frozen = true;
+   if (!check_archive_search())
+   {
+      fprintf(stderr, "FAIL changed archive search\n");
+      goto out_queue;
+   }
    {
       struct menu_dirwalk_list *out = NULL;
       menu_search_terms_t search = {0};
       bool ok;
       search.size = 1;
       menu_search_set_term(&search, 0, ".BIN");
-      ok = menu_dirwalk_request_mode(small_dir, NULL, true, false, true,
+      ok = menu_dirwalk_request_search(small_dir, NULL, true, false, true,
             MENU_DIRWALK_SORT_DIR_FIRST, MENU_DIRWALK_TAG_FILEBROWSER_PROGRESSIVE,
-            &out, false, &search) == MENU_DIRWALK_PENDING;
+            &out, &search) == MENU_DIRWALK_PENDING;
       /* Mutate the caller's buffer while the first sort is pending. */
       menu_search_set_term(&search, 0, ".TXT");
       search.size = 2;
       menu_search_set_term(&search, 1, "F00002");
-      ok = ok && menu_dirwalk_request_mode(small_dir, NULL, true, false, true,
+      ok = ok && menu_dirwalk_request_search(small_dir, NULL, true, false, true,
             MENU_DIRWALK_SORT_DIR_FIRST, MENU_DIRWALK_TAG_FILEBROWSER_PROGRESSIVE,
-            &out, false, &search) == MENU_DIRWALK_DONE
+            &out, &search) == MENU_DIRWALK_DONE
             && out && out->size == 1 && !strcmp(out->rows[0].name, "f00002.txt")
             && menu_string_store_has(out->strings, out->rows[0].name);
       menu_dirwalk_list_free(out);
@@ -1122,9 +1161,9 @@ int main(int argc, char *argv[])
       struct menu_dirwalk_list *out = NULL;
       size_t i;
       /* Counting files would push this mixed tree over the inline sort limit. */
-      bool ok = menu_dirwalk_request_mode(small_dir, NULL, true, false, true,
+      bool ok = menu_dirwalk_request_search(small_dir, NULL, true, false, true,
             MENU_DIRWALK_SORT_DIR_FIRST, MENU_DIRWALK_TAG_DIRECTORIES,
-            &out, false, NULL) == MENU_DIRWALK_DONE
+            &out, NULL) == MENU_DIRWALK_DONE
             && out && out->size == SMALL_DIRS && !menu_dirwalk_pending();
       for (i = 0; ok && i < out->size; i++)
          ok = out->rows[i].type == RARCH_DIRECTORY
@@ -1137,19 +1176,7 @@ int main(int argc, char *argv[])
          goto out_queue;
       }
    }
-   {
-      struct menu_dirwalk_list *out = NULL;
-      bool ok = menu_dirwalk_request_mode(small_dir, NULL, true, false, true,
-            MENU_DIRWALK_SORT_NONE, MENU_DIRWALK_TAG_FILEBROWSER,
-            &out, true, NULL) == MENU_DIRWALK_DONE
-            && out && out->size && out->individual_names && !out->strings;
-      menu_dirwalk_list_free(out);
-      if (!ok)
-      {
-         fprintf(stderr, "FAIL individual-name walk\n");
-         goto out_queue;
-      }
-   }
+
    {
       menu_rows_t list = {0};
       struct menu_dirwalk_names cores = {0};
