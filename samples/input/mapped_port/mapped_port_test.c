@@ -6046,6 +6046,104 @@ static void test_hotkey_own_binding(void)
          "the row shows a controller that is gone");
 }
 
+/* The desktop's mouse off the window, as the x driver gives it to
+ * every user: a pointer and a gun offscreen at -0x7fff. */
+static int16_t t_mouse_state(void *data, const input_device_driver_t *joypad,
+      rarch_joypad_info_t *joypad_info, const retro_keybind_set *binds,
+      unsigned port, unsigned device, unsigned idx, unsigned id)
+{
+   (void)data;
+   (void)joypad;
+   (void)joypad_info;
+   (void)binds;
+   (void)port;
+   (void)idx;
+   if (device == RETRO_DEVICE_POINTER)
+      return (id == RETRO_DEVICE_ID_POINTER_X
+            || id == RETRO_DEVICE_ID_POINTER_Y) ? -0x7fff
+         : id == RETRO_DEVICE_ID_POINTER_IS_OFFSCREEN;
+   if (device == RETRO_DEVICE_LIGHTGUN)
+      return (id == RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X
+            || id == RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y) ? -0x7fff
+         : id == RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN;
+   return 0;
+}
+static input_driver_t t_mouse;
+
+/* Core port @port's @device @id, as the core reads it. */
+static int16_t t_point(unsigned port, unsigned device, unsigned id)
+{
+   return input_driver_state_wrapper(port, device, 0, id);
+}
+
+/* Slot n's touchpad, for the slots of t_touchpads. */
+static unsigned         t_touchpads;
+static input_pad_view_t t_touch[MAX_USERS];
+static const input_pad_view_t *t_view(unsigned pad)
+{
+   return (pad < MAX_USERS && ((t_touchpads >> pad) & 1))
+      ? &t_touch[pad] : NULL;
+}
+
+/* A finger on @slot's touchpad is where core port 1 points, not OR'd
+ * with the mouse of the user sharing the port. */
+static void t_touch_shared(unsigned slot)
+{
+   char msg[160];
+   int16_t x, y;
+
+   t_touchpads            = 1u << slot;
+   t_touch[slot].touchpad = true;
+   t_touch[slot].touch[0] = (uint16_t)12000 | ((uint32_t)(uint16_t)8000 << 16);
+   t_touch[slot].touch_down = 1;
+   input_driver_poll();
+   x = t_point(0, RETRO_DEVICE_POINTER, RETRO_DEVICE_ID_POINTER_X);
+   y = t_point(0, RETRO_DEVICE_POINTER, RETRO_DEVICE_ID_POINTER_Y);
+   snprintf(msg, sizeof(msg), "a finger on slot %u's touchpad, its port "
+         "shared: at %d,%d, want 12000,8000", slot, x, y);
+   CHECK(x == 12000 && y == 8000, msg);
+   CHECK(t_point(0, RETRO_DEVICE_POINTER, RETRO_DEVICE_ID_POINTER_PRESSED) == 1
+         && !t_point(0, RETRO_DEVICE_POINTER,
+            RETRO_DEVICE_ID_POINTER_IS_OFFSCREEN),
+         "a finger on a shared port's touchpad is not a touch on the screen");
+
+   t_touch[slot].touch_down = 0;
+   input_driver_poll();
+   CHECK(t_point(0, RETRO_DEVICE_POINTER, RETRO_DEVICE_ID_POINTER_X) == -0x7fff
+         && !t_point(0, RETRO_DEVICE_POINTER,
+            RETRO_DEVICE_ID_POINTER_PRESSED),
+         "the finger lifted, a shared port's pointer is not the mouse's");
+}
+
+static void test_touchpad_shared(void)
+{
+   unsigned u, i;
+   input_driver_state_t *st = input_state_get_ptr();
+
+   t_reset();
+   t_mouse.input_state = t_mouse_state;
+   st->current_driver  = &t_mouse;
+   t_joypad.view       = t_view;
+   for (u = 0; u < MAX_USERS; u++)
+   {
+      settings.uints.input_touchpad[u] = INPUT_TOUCHPAD_POINTER;
+      for (i = 0; i < RARCH_FIRST_CUSTOM_BIND; i++)
+         input_config_binds[u][i].attr =
+            RETRO_KEYBIND_ATTR(RETROK_UNKNOWN, NO_BTN, true);
+   }
+   t_two_player_1();
+   input_driver_poll();
+   t_touch_shared(0);
+   t_touch_shared(1);
+
+   for (u = 0; u < MAX_USERS; u++)
+      settings.uints.input_touchpad[u] = INPUT_TOUCHPAD_OFF;
+   t_touchpads        = 0;
+   t_joypad.view      = NULL;
+   st->current_driver = NULL;
+   t_reset();
+}
+
 #ifdef HAVE_OPENXR
 /* The headset's controllers in slot @slot, as input_openxr.c announces
  * them. */
@@ -6153,36 +6251,6 @@ static void test_headset_separate_number(void)
    input_driver_poll();
    CHECK(input_remapping_join_user(3) == 0,
          "the left hand back on Auto does not share player 1");
-}
-
-/* The desktop's mouse off the window, as the x driver gives it to
- * every user: a pointer and a gun offscreen at -0x7fff. */
-static int16_t t_mouse_state(void *data, const input_device_driver_t *joypad,
-      rarch_joypad_info_t *joypad_info, const retro_keybind_set *binds,
-      unsigned port, unsigned device, unsigned idx, unsigned id)
-{
-   (void)data;
-   (void)joypad;
-   (void)joypad_info;
-   (void)binds;
-   (void)port;
-   (void)idx;
-   if (device == RETRO_DEVICE_POINTER)
-      return (id == RETRO_DEVICE_ID_POINTER_X
-            || id == RETRO_DEVICE_ID_POINTER_Y) ? -0x7fff
-         : id == RETRO_DEVICE_ID_POINTER_IS_OFFSCREEN;
-   if (device == RETRO_DEVICE_LIGHTGUN)
-      return (id == RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X
-            || id == RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y) ? -0x7fff
-         : id == RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN;
-   return 0;
-}
-static input_driver_t t_mouse;
-
-/* Core port @port's @device @id, as the core reads it. */
-static int16_t t_point(unsigned port, unsigned device, unsigned id)
-{
-   return input_driver_state_wrapper(port, device, 0, id);
 }
 
 /* The mouse on, every user's binds valid, a pad in slot 0. */
@@ -6879,6 +6947,7 @@ int main(void)
    test_remap_trigger_no_extra_read();
    test_remap_sticks_unread();
    test_remap_stick_moved();
+   test_touchpad_shared();
    test_announce_first_press();
    test_announce_join_ends();
    test_announce_join_netplay();

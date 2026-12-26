@@ -5545,6 +5545,27 @@ static void input_touchpad_mouse_update(input_touchpad_mouse_t *m,
    }
 }
 
+/* The first of @users whose touchpad is touched as a touchscreen,
+ * MAX_USERS for none */
+static unsigned input_touchpad_pointer_user(const settings_t *settings,
+      const input_device_driver_t *joypad, const unsigned *users,
+      unsigned max_users)
+{
+   unsigned user;
+   while ((user = *users++) < MAX_USERS)
+   {
+      const input_pad_view_t *view;
+      if (     user >= max_users
+            || settings->uints.input_touchpad[user] != INPUT_TOUCHPAD_POINTER)
+         continue;
+      view = input_pad_touchpad(joypad,
+            settings->uints.input_joypad_index[user]);
+      if (view && (view->touch_down & 3))
+         return user;
+   }
+   return MAX_USERS;
+}
+
 /* @ret: what the port's own pointer or mouse says */
 static int16_t input_touchpad_state(const input_device_driver_t *joypad,
       unsigned mode, unsigned port, unsigned joy_idx,
@@ -5620,6 +5641,7 @@ static int16_t input_state_internal(
    const input_device_driver_t *joypad     = INPUT_JOYPAD_FOR_READ(
          input_st, input_st->primary_joypad);
    uint8_t mapped_port                     = 0;
+   unsigned touch_user                     = MAX_USERS;
    int16_t result                          = 0;
    /* What the menu leaves held as it closes is the core hold's to keep
     * back, control by control; the core's input is not blocked for it. */
@@ -5654,6 +5676,15 @@ static int16_t input_state_internal(
    }
 #endif
 
+   /* A touched touchpad is the whole of a shared core port's pointer:
+    * OR'd with a sharer's mouse it would point nowhere. */
+   if (     device == RETRO_DEVICE_POINTER
+         && input_remap_port_map[0] < MAX_USERS
+         && input_remap_port_map[1] < MAX_USERS
+         && !input_st->touchpad_requested[port])
+      touch_user = input_touchpad_pointer_user(settings, joypad,
+            input_remap_port_map, max_users);
+
    /* Cache once; flag does not change during this function */
    {
       bool kb_mapping_blocked = !!(input_st->flags & INP_FLAG_KB_MAPPING_BLOCKED);
@@ -5673,6 +5704,9 @@ static int16_t input_state_internal(
 
       /* Skip disabled input devices */
       if (mapped_port >= max_users)
+         continue;
+
+      if (touch_user < MAX_USERS && mapped_port != touch_user)
          continue;
 
       /* If core has requested analog input, disable
