@@ -118,9 +118,16 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
    };
    gfx_widget_volume_state_t *state        = &p_w_volume_st;
 
-   if (state->alpha > 0.0f)
+   video_frame_info_t *video_info          = (video_frame_info_t*)data;
+   /* A real notification takes precedence, including during fade-out.
+    * The preview never starts a timer or changes the live gain labels. */
+   bool preview = video_info->widget_volume_preview && state->alpha <= 0.0f;
+
+   if (state->alpha > 0.0f || preview)
    {
-      video_frame_info_t *video_info       = (video_frame_info_t*)data;
+      bool mute                            = !preview && state->mute;
+      float percent                        = preview ? 0.5f : state->percent;
+      float text_alpha                     = preview ? 1.0f : state->text_alpha;
       dispgfx_widget_t *p_dispwidget       = (dispgfx_widget_t*)user_data;
       gfx_widget_font_data_t *font_regular = &p_dispwidget->gfx_widget_fonts.regular;
 
@@ -135,8 +142,8 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
 
       uintptr_t volume_icon                = 0;
       unsigned icon_size                   = GFX_SURFACE_HANDLE(icons[MENU_WIDGETS_ICON_VOLUME_MED]) ? state->widget_height : padding;
-      unsigned text_color                  = COLOR_TEXT_ALPHA(TEXT_COLOR_INFO, (unsigned)(state->text_alpha*255.0f));
-      unsigned text_color_db               = COLOR_TEXT_ALPHA(TEXT_COLOR_FAINT, (unsigned)(state->text_alpha*255.0f));
+      unsigned text_color                  = COLOR_TEXT_ALPHA(TEXT_COLOR_INFO, (unsigned)(text_alpha*255.0f));
+      unsigned text_color_db               = COLOR_TEXT_ALPHA(TEXT_COLOR_FAINT, (unsigned)(text_alpha*255.0f));
 
       unsigned bar_x                       = icon_size;
       unsigned bar_height                  = font_regular->line_height / 2;
@@ -159,26 +166,26 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
          + font_regular->line_centre_offset
          + font_regular->line_descender;
 
-      if (state->mute)
+      if (mute)
          volume_icon                       = GFX_SURFACE_HANDLE(icons[MENU_WIDGETS_ICON_VOLUME_MUTE]);
-      else if (state->percent <= 1.0f)
+      else if (percent <= 1.0f)
       {
-         if (state->percent <= 0.5f)
+         if (percent <= 0.5f)
             volume_icon                    = GFX_SURFACE_HANDLE(icons[MENU_WIDGETS_ICON_VOLUME_MIN]);
          else
             volume_icon                    = GFX_SURFACE_HANDLE(icons[MENU_WIDGETS_ICON_VOLUME_MED]);
 
          bar_background                    = state->bar_background;
          bar_foreground                    = state->bar_normal;
-         bar_percentage                    = state->percent;
+         bar_percentage                    = percent;
       }
-      else if (state->percent > 1.0f && state->percent <= 2.0f)
+      else if (percent > 1.0f && percent <= 2.0f)
       {
          volume_icon                       = GFX_SURFACE_HANDLE(icons[MENU_WIDGETS_ICON_VOLUME_MAX]);
 
          bar_background                    = state->bar_normal;
          bar_foreground                    = state->bar_loud;
-         bar_percentage                    = state->percent - 1.0f;
+         bar_percentage                    = percent - 1.0f;
       }
       else
       {
@@ -186,7 +193,7 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
 
          bar_background                    = state->bar_loud;
          bar_foreground                    = state->bar_loudest;
-         bar_percentage                    = state->percent - 2.0f;
+         bar_percentage                    = percent - 2.0f;
       }
 
       if (bar_percentage > 1.0f)
@@ -194,7 +201,7 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
 
       /* Muting collapses the panel only when the speaker is available.
        * Keep the text fallback centered on a full-width panel. */
-      if (state->mute && volume_icon)
+      if (mute && volume_icon)
          width = state->widget_height;
       if (video_info->widget_volume_position > RETRO_VIDEO_SCREEN_ANCHOR_TOP_LEFT)
       {
@@ -217,7 +224,7 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
       volume_text_y += y;
 
       /* Backdrop */
-      gfx_display_set_alpha(backdrop_orig, state->alpha);
+      gfx_display_set_alpha(backdrop_orig, preview ? DEFAULT_BACKDROP : state->alpha);
 
       gfx_display_draw_quad(
             p_disp,
@@ -233,7 +240,7 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
       /* Icon */
       if (volume_icon)
       {
-         gfx_display_set_alpha(pure_white, state->text_alpha);
+         gfx_display_set_alpha(pure_white, text_alpha);
 
          gfx_display_blend_begin(dispctx, userdata);
          gfx_widgets_draw_icon(
@@ -252,7 +259,7 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
          gfx_display_blend_end(dispctx, userdata);
       }
 
-      if (state->mute)
+      if (mute)
       {
          if (!GFX_SURFACE_HANDLE(icons[MENU_WIDGETS_ICON_VOLUME_MUTE]))
          {
@@ -290,8 +297,8 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
                state->bar_normal[i + 2] = HEX_B(rgb);
             }
          }
-         gfx_display_set_alpha(bar_background, state->text_alpha);
-         gfx_display_set_alpha(bar_foreground, state->text_alpha);
+         gfx_display_set_alpha(bar_background, text_alpha);
+         gfx_display_set_alpha(bar_foreground, text_alpha);
 
          /* Walk a quarter circle at pixel centers in doubled coordinates.
           * Merge equal insets and mirror the bands about the center. */
@@ -329,7 +336,7 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
 
          /* Text */
          gfx_widgets_draw_text(font_regular,
-               state->db_label,
+               preview ? msg_hash_to_str(MSG_WIDGET_PREVIEW) : state->db_label,
                x + width - MIN(padding, width), volume_text_y,
                VIDEO_SCALE_PACK(video_width, video_height),
                text_color_db,
@@ -337,7 +344,7 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
                false);
 
          gfx_widgets_draw_text(font_regular,
-            state->percent_label,
+            preview ? "50%" : state->percent_label,
             bar_x, volume_text_y,
             VIDEO_SCALE_PACK(video_width, video_height),
             text_color,

@@ -11816,6 +11816,7 @@ static void video_driver_build_info_base(video_frame_info_t *video_info)
    video_info->disp_userdata                 = disp_get_ptr();
    video_info->widget_display_aspect         = video_driver_ui_display_aspect();
 #ifdef HAVE_GFX_WIDGETS
+   video_info->widget_volume_preview = false;
    if (video_info->widgets_active)
    {
       video_info->widget_volume_position        = settings->uints.widget_volume_position
@@ -11826,6 +11827,11 @@ static void video_driver_build_info_base(video_frame_info_t *video_info)
       video_info->widget_volume_color          = ((settings->uints.widget_volume_red & 255) << 16)
             | ((settings->uints.widget_volume_green & 255) << 8)
             | (settings->uints.widget_volume_blue & 255);
+#ifdef HAVE_MENU
+      if (menu_st->flags & MENU_ST_FLAG_ALIVE)
+         video_info->widget_volume_preview =
+               menu_volume_preview(&video_info->widget_volume_color);
+#endif
    }
 #endif
 #if defined(HAVE_GFX_WIDGETS) && defined(HAVE_THREADS)

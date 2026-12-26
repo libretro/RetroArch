@@ -2149,6 +2149,8 @@ bool gfx_widgets_visible(void *data)
 
    if (notifications_hidden)
       return false;
+   if (video_info->widget_volume_preview)
+      return true;
 
 #ifdef HAVE_TRANSLATE
    if (gfx_widgets_ai_service_overlay_get_state() > 0)

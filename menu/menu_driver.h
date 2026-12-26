@@ -999,6 +999,7 @@ typedef void (*menu_grid_rect_t)(void *, unsigned, int, int, unsigned, unsigned,
 typedef void (*menu_grid_span_t)(void *, unsigned, int, int, unsigned, uint32_t);
 typedef void (*menu_grid_label_t)(void *, unsigned, int, int, int, const char *, uint32_t);
 bool menu_grid_open(unsigned *draft);
+unsigned menu_grid_preview(const unsigned *draft);
 bool menu_grid_captures_pointer(void);
 bool menu_settings_take_redraw(void);
 void menu_picker_tracks_clear(void);
@@ -1611,6 +1612,7 @@ void menu_picker_drop_begin(void);
 /* Read a single text path into a PATH_MAX_LENGTH buffer. */
 bool menu_driver_read_clipboard_path(char *path);
 bool menu_picker_active(void);
+bool menu_volume_preview(uint32_t *color);
 bool menu_picker_clipboard_shortcut(bool paste);
 bool menu_directory_settings_active(void);
 bool menu_path_clipboard_shortcut(bool paste);

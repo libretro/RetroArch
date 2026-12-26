@@ -6264,6 +6264,12 @@ static uint32_t grid_color(unsigned cell)
    return palette[cell];
 }
 
+unsigned menu_grid_preview(const unsigned *draft)
+{
+   return color_grid.draft == draft
+         ? grid_color(color_grid.cell) & 0xffffff : *draft;
+}
+
 bool menu_grid_open(unsigned *draft)
 {
    unsigned i, best = ~0u;

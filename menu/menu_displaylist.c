@@ -11699,6 +11699,44 @@ static VIDEO_NOINLINE unsigned menu_displaylist_parse_build_list(
 static enum msg_hash_enums picker_target;
 static unsigned picker_rgb;
 
+/* Resolve selection and draft on the menu thread. Only the resulting
+ * color and visibility travel to the renderer. */
+bool menu_volume_preview(uint32_t *color)
+{
+   struct menu_state *menu = menu_state_get_ptr();
+   const menu_rows_t *rows;
+   const menu_file_list_cbs_t *cbs;
+   size_t i = menu->selection_ptr;
+   if (!menu->entries.list)
+      return false;
+   rows = MENU_LIST_GET_SELECTION(menu->entries.list, 0);
+   if (!rows || i >= rows->size)
+      return false;
+   cbs = (const menu_file_list_cbs_t*)rows->list[i].actiondata;
+   if (!cbs)
+      return false;
+   switch (cbs->enum_idx)
+   {
+      case MENU_ENUM_LABEL_WIDGET_VOLUME_POSITION:
+      case MENU_ENUM_LABEL_WIDGET_VOLUME_HEIGHT:
+      case MENU_ENUM_LABEL_WIDGET_VOLUME_ROUNDING:
+      case MENU_ENUM_LABEL_WIDGET_VOLUME_RED:
+      case MENU_ENUM_LABEL_WIDGET_VOLUME_GREEN:
+      case MENU_ENUM_LABEL_WIDGET_VOLUME_BLUE:
+      case MENU_ENUM_LABEL_VALUE_PICKER_VOLUME:
+         return true;
+      default:
+         if (cbs->enum_idx >= MENU_ENUM_LABEL_VALUE_PICKER_PALETTE &&
+               cbs->enum_idx <= MENU_ENUM_LABEL_VALUE_PICKER_APPLY &&
+               picker_target == MENU_ENUM_LABEL_VALUE_PICKER_VOLUME)
+         {
+            *color = menu_grid_preview(&picker_rgb);
+            return true;
+         }
+         return false;
+   }
+}
+
 static unsigned picker_byte(float channel)
 {
    if (!(channel > 0.0f))

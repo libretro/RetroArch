@@ -29840,6 +29840,10 @@ MSG_HASH(
    "Paste Color"
    )
 MSG_HASH(
+   MSG_WIDGET_PREVIEW,
+   "Preview"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_PICKER_COPIED,
    "Color copied"
    )
