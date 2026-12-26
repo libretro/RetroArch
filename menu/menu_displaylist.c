@@ -6410,6 +6410,23 @@ static int menu_displaylist_parse_load_content_settings(
                MENU_ENUM_LABEL_VIDEO_RSX_CRT, true,
                settings->bools.menu_show_advanced_settings) == 0)
          count++;
+      if (menu_displaylist_parse_settings_enum(list,
+               PARSE_ONLY_BOOL, false,
+               menu_setting_find_enum(MENU_ENUM_LABEL_VIDEO_RSX_CRT_TV),
+               MENU_ENUM_LABEL_VIDEO_RSX_CRT_TV, true,
+               settings->bools.menu_show_advanced_settings) == 0)
+         count++;
+#ifdef HAVE_OVERLAY
+      /* On-Screen Overlay, which on the PS3 is for bezels */
+      if (     !settings->bools.kiosk_mode_enable
+            && settings->bools.menu_show_overlays
+            && menu_entries_append(list,
+                  "Bezels",
+                  MENU_ENUM_LABEL_ONSCREEN_OVERLAY_SETTINGS_STR,
+                  MENU_ENUM_LABEL_ONSCREEN_OVERLAY_SETTINGS,
+                  MENU_SETTING_ACTION, 0, 0, NULL))
+         count++;
+#endif
 #endif
 
 #ifdef __PSL1GHT__
@@ -6596,6 +6613,7 @@ static int menu_displaylist_parse_load_content_settings(
 
       if (!settings->bools.kiosk_mode_enable)
       {
+#ifndef HAVE_GCM
          if (settings->bools.menu_show_overlays)
          {
             if (menu_entries_append(list,
@@ -6605,6 +6623,7 @@ static int menu_displaylist_parse_load_content_settings(
                      MENU_SETTING_ACTION, 0, 0, NULL))
                count++;
          }
+#endif
 
          if (settings->bools.menu_show_latency)
          {

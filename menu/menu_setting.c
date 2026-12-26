@@ -2503,34 +2503,6 @@ static int setting_int_action_left_default(
    return 0;
 }
 
-#ifdef HAVE_CRT_TOOLSET
-#include "../retrorsx/crt_toolset.h"
-
-static int setting_crt_toolset_ok(rarch_setting_t *setting,
-      size_t idx, bool wraparound)
-{
-   const char *error = NULL;
-   (void)idx;
-   (void)wraparound;
-   if ((runloop_state_get_ptr()->flags & RUNLOOP_FLAG_CORE_RUNNING)
-         && !retroarch_ctl(RARCH_CTL_IS_DUMMY_CORE, NULL))
-      error = "Close content before opening CRT Toolset.";
-   else
-      error = retrorsx_crt_check();
-   if (error)
-   {
-      runloop_msg_queue_push(error, strlen(error), 1, 240, true, NULL,
-            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
-      return -1;
-   }
-   *setting->value.target.boolean = true;
-   retrorsx_crt_requested = 1;
-   if (!command_event(CMD_EVENT_QUIT, NULL))
-      retrorsx_crt_requested = 0;
-   return 0;
-}
-#endif
-
 static int setting_bool_action_ok_default(
       rarch_setting_t *setting, size_t idx, bool wraparound)
 {
@@ -2797,10 +2769,6 @@ static rarch_setting_t setting_bool_setting(const char* name,
       setting_actions_t _t;
       memset(&_t, 0, sizeof(_t));
       _t.ok = setting_bool_action_ok_default;
-#ifdef HAVE_CRT_TOOLSET
-      if (string_is_equal(name, "video_rsx_crt_tv"))
-         _t.ok = setting_crt_toolset_ok;
-#endif
       _t.start = setting_generic_action_start_default;
       _t.sel = setting_generic_action_ok_default;
       _t.left = setting_bool_action_ok_default;
