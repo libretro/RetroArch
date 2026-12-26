@@ -98,6 +98,7 @@
 #include "../common/vulkan_android_queue.h"
 #endif
 #include "../common/rgba16_pack.h"
+#include <memalign.h>
 #ifdef HAVE_OPENXR
 #include "../common/vulkan_openxr.h"
 #endif
@@ -896,11 +897,20 @@ typedef struct vk
 
    struct
    {
+#if defined(HAVE_THREADS) && defined(VK_EXT_external_memory_host) && defined(RETRO_ATOMIC_LOCK_FREE)
+#define VK_RECORD_HOST
+      PFN_vkGetMemoryHostPointerPropertiesEXT host_query;
+      size_t host_alignment;
+      bool host_checked;
+#endif
       /* A GPU recording's copies, apart from the swapchain's frames: a
        * new swapchain counts those from the start again */
       struct
       {
          struct vk_texture staging;
+#ifdef VK_RECORD_HOST
+         struct vk_record_host *host;
+#endif
          /* The extent the copy was made at, packed. */
          unsigned dims;
          VkFormat format;
@@ -9471,6 +9481,170 @@ static void vulkan_init_static_resources(vk_t *vk)
    vulkan_init_quad_ibo(vk, VULKAN_QUAD_IBO_DEFAULT_QUADS);
 }
 
+#ifdef VK_RECORD_HOST
+/* One reference for the Vulkan binding and one while a wrapper slot
+ * owns the pixels. The encoder can outlive the device. */
+struct vk_record_host
+{
+   retro_atomic_int_t refs;
+   uint8_t *pixels;
+};
+
+static void vulkan_record_host_drop(void *owner, unsigned slot)
+{
+   struct vk_record_host *host = (struct vk_record_host*)owner;
+   (void)slot;
+   if (retro_atomic_fetch_sub_int(&host->refs, 1) == 1)
+   {
+      memalign_free(host->pixels);
+      free(host);
+   }
+}
+
+static void vulkan_record_host_probe(vk_t *vk)
+{
+   VkPhysicalDeviceExternalMemoryHostPropertiesEXT host;
+   VkPhysicalDeviceProperties2 props;
+   VkPhysicalDeviceExternalBufferInfo info;
+   VkExternalBufferProperties bp;
+   PFN_vkGetPhysicalDeviceProperties2 properties;
+   PFN_vkGetPhysicalDeviceExternalBufferProperties external;
+   PFN_vkGetInstanceProcAddr proc = vulkan_symbol_wrapper_instance_proc_addr();
+   VkInstance instance = vk->context->instance;
+   vk->readback.host_checked = true;
+   if (!proc || vk->context->instance_api_version < VK_API_VERSION_1_1
+         || vk->context->gpu_properties.apiVersion < VK_API_VERSION_1_1)
+      return;
+   vk->readback.host_query = (PFN_vkGetMemoryHostPointerPropertiesEXT)
+      vkGetDeviceProcAddr(vk->context->device, "vkGetMemoryHostPointerPropertiesEXT");
+   if (!vk->readback.host_query)
+      return;
+   properties = (PFN_vkGetPhysicalDeviceProperties2)
+      proc(instance, "vkGetPhysicalDeviceProperties2");
+   external = (PFN_vkGetPhysicalDeviceExternalBufferProperties)
+      proc(instance, "vkGetPhysicalDeviceExternalBufferProperties");
+   if (!properties || !external)
+      return;
+   memset(&info, 0, sizeof(info));
+   memset(&bp, 0, sizeof(bp));
+   info.sType      = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO;
+   info.usage      = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+   info.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+   bp.sType        = VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES;
+   external(vk->context->gpu, &info, &bp);
+   if ((bp.externalMemoryProperties.externalMemoryFeatures
+            & (VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT
+             | VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT))
+         != VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT)
+      return;
+   memset(&host, 0, sizeof(host));
+   memset(&props, 0, sizeof(props));
+   host.sType  = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT;
+   props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+   props.pNext = &host;
+   properties(vk->context->gpu, &props);
+   if (host.minImportedHostPointerAlignment <= (size_t)-1 / 4)
+      vk->readback.host_alignment = (size_t)host.minImportedHostPointerAlignment;
+}
+
+static bool vulkan_record_host_create(vk_t *vk, unsigned slot)
+{
+   struct vk_texture *tex = &vk->readback.record[slot].staging;
+   struct vk_record_host *host;
+   VkExternalMemoryBufferCreateInfo ext;
+   VkBufferCreateInfo info;
+   VkMemoryRequirements req;
+   VkMemoryHostPointerPropertiesEXT types;
+   VkImportMemoryHostPointerInfoEXT import_info;
+   VkMemoryAllocateInfo alloc;
+   VkDevice device = vk->context->device;
+   const VkPhysicalDeviceMemoryProperties *mem = &vk->context->memory_properties;
+   const VkMemoryPropertyFlags flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+      | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+   size_t alignment = vk->readback.host_alignment;
+   size_t size;
+   unsigned i;
+
+   if (!(host = (struct vk_record_host*)calloc(1, sizeof(*host))))
+      return false;
+   memset(&ext, 0, sizeof(ext));
+   memset(&info, 0, sizeof(info));
+   ext.sType       = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO;
+   ext.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+   info.sType      = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+   info.pNext      = &ext;
+   info.usage      = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+   info.size       = (VkDeviceSize)VIDEO_SCALE_AREA(vk->vp.dims) * 4 + 64;
+   if (vkCreateBuffer(device, &info, NULL, &tex->buffer) != VK_SUCCESS)
+   {
+      tex->buffer = VK_NULL_HANDLE;
+      goto fail;
+   }
+   vkGetBufferMemoryRequirements(device, tex->buffer, &req);
+   if (req.size > (size_t)-1 - 2 * alignment - sizeof(uintptr_t))
+      goto fail;
+   size = ((size_t)req.size + alignment - 1) & ~(alignment - 1);
+   if (!(host->pixels = (uint8_t*)memalign_alloc(alignment, size)))
+      goto fail;
+   memset(host->pixels + info.size - 64, 0, 64);
+   memset(&types, 0, sizeof(types));
+   types.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT;
+   if (vk->readback.host_query(device,
+            VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
+            host->pixels, &types) != VK_SUCCESS)
+      goto fail;
+   for (i = 0; i < mem->memoryTypeCount; i++)
+      if (     (types.memoryTypeBits & req.memoryTypeBits & (1u << i))
+            && (mem->memoryTypes[i].propertyFlags & flags) == flags)
+         break;
+   if (i == mem->memoryTypeCount)
+      goto fail;
+   memset(&import_info, 0, sizeof(import_info));
+   memset(&alloc, 0, sizeof(alloc));
+   import_info.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT;
+   import_info.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+   import_info.pHostPointer = host->pixels;
+   alloc.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+   alloc.pNext           = &import_info;
+   alloc.allocationSize  = size;
+   alloc.memoryTypeIndex = i;
+   if (vkAllocateMemory(device, &alloc, NULL, &tex->memory) != VK_SUCCESS)
+   {
+      tex->memory = VK_NULL_HANDLE;
+      goto fail;
+   }
+   if (vkBindBufferMemory(device, tex->buffer, tex->memory, 0) != VK_SUCCESS)
+      goto fail;
+   tex->dims   = vk->vp.dims;
+   tex->stride = VIDEO_SCALE_W(tex->dims) * 4;
+   tex->format = VK_FORMAT_B8G8R8A8_UNORM;
+   tex->type   = VULKAN_TEXTURE_READBACK;
+   retro_atomic_int_init(&host->refs, 1);
+   vk->readback.record[slot].host = host;
+   return true;
+
+fail:
+   vulkan_destroy_texture(device, tex);
+   if (host->pixels)
+      memalign_free(host->pixels);
+   free(host);
+   return false;
+}
+#endif
+
+static void vulkan_record_destroy_slot(vk_t *vk, unsigned slot)
+{
+   vulkan_destroy_texture(vk->context->device,
+         &vk->readback.record[slot].staging);
+#ifdef VK_RECORD_HOST
+   if (vk->readback.record[slot].host)
+   {
+      vulkan_record_host_drop(vk->readback.record[slot].host, 0);
+      vk->readback.record[slot].host = NULL;
+   }
+#endif
+}
+
 /* Whether a recording's copy is there, waiting for it with @block */
 static bool vulkan_record_there(vk_t *vk, unsigned slot, bool block)
 {
@@ -9510,8 +9684,7 @@ static void vulkan_record_release(vk_t *vk, bool all)
          continue;
       if (!all && !vulkan_record_there(vk, i, false))
          continue;
-      vulkan_destroy_texture(vk->context->device,
-            &vk->readback.record[i].staging);
+      vulkan_record_destroy_slot(vk, i);
       vk->readback.record[i].busy = false;
    }
    record_ring_reset(&vk->readback.ring);
@@ -10658,6 +10831,10 @@ static void *vulkan_init(const video_info_t *video)
       vulkan_hdr_buffers_init(vk, vk->video_dims);
 #endif
 
+#ifdef VK_RECORD_HOST
+   /* Only the threaded recording reader can return a host loan. */
+   vk->readback.host_checked = !video->is_threaded;
+#endif
    /* Not a frame yet, so the recording state is read here, on the
     * thread that writes it: video_thread_init() has not returned. */
 #ifdef HAVE_RECORD_VULKAN
@@ -11569,8 +11746,21 @@ static void vulkan_readback(vk_t *vk, struct vk_image *readback_image,
       unsigned i;
       unsigned busy = 0;
       unsigned made = 0;
+#ifdef VK_RECORD_HOST
+      /* Probe before the first transfer so it needs no warm-up copy. */
+      if (!vk->readback.host_checked)
+         vulkan_record_host_probe(vk);
+#endif
       for (i = 0; i < RECORD_RING_SLOTS; i++)
       {
+#ifdef VK_RECORD_HOST
+         struct vk_record_host *host = vk->readback.record[i].host;
+         if (host && retro_atomic_load_acquire_int(&host->refs) != 1)
+         {
+            busy |= 1u << i;
+            continue;
+         }
+#endif
          if (!vulkan_record_there(vk, i, false))
             busy |= 1u << i;
          if (vk->readback.record[i].staging.memory)
@@ -11654,6 +11844,25 @@ static void vulkan_readback(vk_t *vk, struct vk_image *readback_image,
 #ifdef VULKAN_HDR_SWAPCHAIN
       if (vk->flags & VK_FLAG_READBACK_HDR)
          staging_format = vk->context->swapchain_format;
+#endif
+#ifdef VK_RECORD_HOST
+      if (record)
+      {
+         bool reusable = vulkan_readback_reusable(staging, vk->vp.dims,
+               staging_format, true);
+         bool want_host = vk->readback.host_alignment
+            && staging_format == VK_FORMAT_B8G8R8A8_UNORM
+            && vk->context->swapchain_format == VK_FORMAT_B8G8R8A8_UNORM;
+         if (vk->readback.record[slot].host && !reusable)
+            vulkan_record_destroy_slot(vk, slot);
+         if (want_host && !vk->readback.record[slot].host)
+         {
+            if (staging->memory)
+               vulkan_record_destroy_slot(vk, slot);
+            if (!vulkan_record_host_create(vk, slot))
+               vk->readback.host_alignment = 0;
+         }
+      }
 #endif
       if (!vulkan_readback_reusable(staging, vk->vp.dims, staging_format, record))
          *staging = vulkan_create_texture(vk,
@@ -24083,6 +24292,10 @@ static bool vulkan_set_frame_format(void *data, bool rgb32,
 
 static bool vulkan_record_read(void *data, uint8_t *buffer, bool bgrx,
       bool *bottom_up);
+#ifdef VK_RECORD_HOST
+static bool vulkan_record_acquire(void *data, unsigned dims,
+      const uint8_t **pixels, struct record_video_lease *lease);
+#endif
 
 static bool vulkan_read_viewport_begin(void *data, video_readback_t *rb,
       bool hdr);
@@ -24255,7 +24468,12 @@ static const video_poke_interface_t vulkan_poke_interface = {
    vulkan_hw_context_destroyed,
    vulkan_get_last_present_frame,
    vulkan_read_viewport_begin,
-   vulkan_load_menu_masks
+   vulkan_load_menu_masks,
+#ifdef VK_RECORD_HOST
+   vulkan_record_acquire
+#else
+   NULL
+#endif
 };
 
 static void vulkan_get_poke_interface(void *data,
@@ -24362,6 +24580,61 @@ static bool vulkan_record_copy(vk_t *vk, unsigned slot, uint8_t *buffer,
    return true;
 }
 
+static int vulkan_record_latest(vk_t *vk)
+{
+   record_ring_t *ring = &vk->readback.ring;
+   int slot = -1;
+   unsigned i;
+   for (i = 0; i < RECORD_RING_SLOTS; i++)
+      if (     ring->reads[i]
+            && (  slot < 0
+               || (int)(ring->order[i] - ring->order[slot]) > 0)
+            && vulkan_record_there(vk, i, false))
+         slot = (int)i;
+   return slot;
+}
+
+#ifdef VK_RECORD_HOST
+static bool vulkan_record_acquire(void *data, unsigned dims,
+      const uint8_t **pixels, struct record_video_lease *lease)
+{
+   vk_t *vk = (vk_t*)data;
+   struct vk_record_host *host;
+   int slot;
+   if (vk->vp.dims != dims)
+      return false;
+   *pixels = NULL;
+   if (vk->context->flags & VK_CTX_FLAG_INVALID_SWAPCHAIN)
+      return true;
+   if (     !(vk->flags & VK_FLAG_READBACK_STREAMED)
+         || vk->readback.record_dims != dims)
+   {
+      vulkan_init_readback(vk, true, (vk->flags & VK_FLAG_GPU_RECORDING) != 0);
+      return true;
+   }
+   if (!vk->readback.host_alignment)
+      return false;
+   vk->readback.ring.shown = false;
+   slot = vulkan_record_latest(vk);
+   if (slot < 0)
+      return true;
+   if (!(host = vk->readback.record[slot].host)
+         || vk->readback.record[slot].dims != dims
+         || vk->readback.record[slot].staging.dims != dims
+         || vk->readback.record[slot].format != VK_FORMAT_B8G8R8A8_UNORM)
+      return false;
+
+   record_ring_skip(&vk->readback.ring, slot);
+   retro_atomic_fetch_add_int(&host->refs, 1);
+   lease->owner = host;
+   lease->slot  = 0;
+   lease->done  = vulkan_record_host_drop;
+   GFX_INSTR_INC(GFX_INSTR_RECORD_HOST_LEND);
+   *pixels = host->pixels;
+   return true;
+}
+#endif
+
 /* On the wrapper's thread, which has the newest frame that is there: what
  * it does not take in time is as good as never shown */
 static bool vulkan_record_read(void *data, uint8_t *buffer, bool bgrx,
@@ -24369,8 +24642,7 @@ static bool vulkan_record_read(void *data, uint8_t *buffer, bool bgrx,
 {
    vk_t *vk = (vk_t*)data;
    record_ring_t *ring;
-   unsigned i;
-   int slot = -1;
+   int slot;
 
    if (!vk || !VIDEO_SCALE_W(vk->vp.dims) || !VIDEO_SCALE_H(vk->vp.dims))
       return false;
@@ -24386,12 +24658,7 @@ static bool vulkan_record_read(void *data, uint8_t *buffer, bool bgrx,
 
    ring        = &vk->readback.ring;
    ring->shown = false;
-   for (i = 0; i < RECORD_RING_SLOTS; i++)
-      if (     ring->reads[i]
-            && (  slot < 0
-               || (int)(ring->order[i] - ring->order[slot]) > 0)
-            && vulkan_record_there(vk, i, false))
-         slot = (int)i;
+   slot        = vulkan_record_latest(vk);
    if (slot < 0)
       return false;
    record_ring_skip(ring, slot);

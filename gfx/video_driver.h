@@ -1258,6 +1258,7 @@ typedef struct video_readback
    bool holds_driver;
 } video_readback_t;
 
+struct record_video_lease;
 typedef struct video_poke_interface
 {
    uint32_t (*get_flags)(void *data);
@@ -1630,6 +1631,13 @@ typedef struct video_poke_interface
     * for every image, or false with no resources retained. */
    bool (*load_menu_masks)(void *data, const struct texture_image *images,
          unsigned count, enum texture_filter_type filter, uintptr_t *ids);
+
+   /* Optional threaded recording. False requests record_read. True
+    * with NULL pixels means nothing ready. Otherwise lend packed
+    * top-down BGRX with 64 bytes of padding after the frame. The
+    * owner and release callback must outlive the driver. */
+   bool (*record_acquire)(void *data, unsigned dims,
+         const uint8_t **pixels, struct record_video_lease *lease);
 } video_poke_interface_t;
 
 /* dims is the frame's size, VIDEO_SCALE_PACK'd; msg is for showing a

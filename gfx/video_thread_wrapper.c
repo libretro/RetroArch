@@ -2832,6 +2832,12 @@ typedef struct video_thread_rec
 {
    struct video_thread_rec *next;  /* the main thread's retired list */
    uint8_t *buf[VIDEO_THREAD_REC_BUFS + VIDEO_THREAD_REC_LENDS];
+   /* The wrapper's slot travels with the recorder lease. Only the
+    * worker reuses a returned slot, or the last holder retires it. */
+   struct record_video_lease loan[VIDEO_THREAD_REC_BUFS + VIDEO_THREAD_REC_LENDS];
+   const uint8_t *pixels[VIDEO_THREAD_REC_BUFS + VIDEO_THREAD_REC_LENDS];
+   bool (*acquire)(void *data, unsigned dims, const uint8_t **pixels,
+         struct record_video_lease *lease);
    bool (*read)(void *data, uint8_t *buffer, bool bgrx, bool *bottom_up);
    record_fit_t fit;                /* the video thread's */
    /* The buffer holding the newest frame read back, with
@@ -2862,6 +2868,25 @@ static void video_thread_rec_read(thread_video_t *thr,
 {
    uint8_t *out    = rec->buf[rec->back];
    bool *bottom_up = &rec->bottom_up[rec->back];
+   unsigned slot = rec->back;
+   struct record_video_lease *loan = &rec->loan[slot];
+   if (     rec->acquire && vp->dims == rec->dims
+         && rec->acquire(thr->driver_data, rec->dims, &rec->pixels[slot], loan))
+   {
+      if (!rec->pixels[slot])
+         return;
+      *bottom_up = false;
+      goto publish;
+   }
+   if (!out)
+   {
+      out = (uint8_t*)malloc(VIDEO_SCALE_AREA(rec->dims) * 4
+            + VIDEO_THREAD_REC_PAD);
+      if (!out)
+         return;
+      rec->buf[slot] = out;
+   }
+   rec->pixels[slot] = out;
    if (vp->dims != rec->dims)
    {
       uint8_t *source = record_fit_source(&rec->fit, vp->dims, rec->dims,
@@ -2873,8 +2898,17 @@ static void video_thread_rec_read(thread_video_t *thr,
    }
    else if (!rec->read(thr->driver_data, out, rec->bgrx, bottom_up))
       return;
+publish:
    rec->back = (unsigned)retro_atomic_exchange_int(&rec->ready,
          (int)(rec->back | VIDEO_THREAD_REC_FRESH)) & 7u;
+   /* The exchange returned an unconsumed frame or a slot the main
+    * thread gave back. Make its staging buffer writable immediately. */
+   loan = &rec->loan[rec->back];
+   if (loan->done)
+   {
+      loan->done(loan->owner, loan->slot);
+      loan->done = NULL;
+   }
 }
 #endif
 
@@ -2923,6 +2957,17 @@ static void video_thread_rec_let_go(video_thread_rec_t *rec)
 {
    if (retro_atomic_fetch_sub_int(&rec->holds, 1) != 1)
       return;
+   if (rec->acquire)
+   {
+      unsigned i;
+      for (i = 0; i < VIDEO_THREAD_REC_BUFS + VIDEO_THREAD_REC_LENDS; i++)
+      {
+         struct record_video_lease *loan = &rec->loan[i];
+         if (loan->done)
+            loan->done(loan->owner, loan->slot);
+         free(rec->buf[i]);
+      }
+   }
    record_fit_free(&rec->fit);
    free(rec);
 }
@@ -3047,11 +3092,14 @@ int video_thread_record_take(void *data, unsigned dims, bool bgrx,
    if (     !rec || rec->dims != dims || rec->bgrx != bgrx
          || rec->lend != lend)
    {
-      /* One allocation: the header, then the buffers */
+      /* Imported frames need only descriptors until a copy is required. */
       unsigned i;
       unsigned bufs = VIDEO_THREAD_REC_BUFS
          + (lend ? VIDEO_THREAD_REC_LENDS : 0);
       size_t size   = VIDEO_SCALE_AREA(dims) * (bgrx ? 4 : 3);
+      bool lazy     = lend && bgrx && thr->poke->record_acquire;
+      if (lazy)
+         bufs = 0;
       video_thread_record_stop(thr);
       if (!(rec = (video_thread_rec_t*)malloc(sizeof(*rec) + bufs * size
                   + VIDEO_THREAD_REC_PAD)))
@@ -3060,8 +3108,11 @@ int video_thread_record_take(void *data, unsigned dims, bool bgrx,
       rec->next   = NULL;
       for (i = 0; i < bufs; i++)
          rec->buf[i] = (uint8_t*)(rec + 1) + i * size;
-      for (i = VIDEO_THREAD_REC_BUFS; i < bufs; i++)
-         rec->spare |= 1u << i;
+      if (lend)
+         for (i = VIDEO_THREAD_REC_BUFS;
+               i < VIDEO_THREAD_REC_BUFS + VIDEO_THREAD_REC_LENDS; i++)
+            rec->spare |= 1u << i;
+      rec->acquire = lazy ? thr->poke->record_acquire : NULL;
       rec->lend   = lend;
       rec->dims   = dims;
       retro_atomic_int_init(&rec->ready, 0);
@@ -3081,7 +3132,7 @@ int video_thread_record_take(void *data, unsigned dims, bool bgrx,
    rec->front = (unsigned)retro_atomic_exchange_int(&rec->ready,
          (int)rec->front) & 7u;
    rec->taken = true;
-   *frame     = rec->buf[rec->front];
+   *frame     = rec->pixels[rec->front];
    *bottom_up = rec->bottom_up[rec->front];
    return 1;
 #else

@@ -16846,7 +16846,12 @@ static void record_fit_once(bool threaded, bool sides)
    run_frames(1);
    rec_st->data                = (void*)&reclane_fit_driver;
    for (i = 0; i < 32 && rec_st->data; i++)
+   {
       run_frames(1);
+      /* Exercise the scaler on completed presents even on software GPUs. */
+      if (threaded)
+         video_thread_wait_idle();
+   }
    CHECK(i == 32 && rec_st->data, "record fit lane (%s): the recording was ended", mode);
    if (threaded)
       video_thread_record_stop(video_st->data);
@@ -16978,11 +16983,19 @@ static void lane_record_lend(void)
    video_st->record_gpu_size = VIDEO_SCALE_AREA(vp.dims) * 4;
    rec_st->data              = (void*)&lendrec_driver;
 
+#ifdef HAVE_GFX_INSTRUMENT
+   gfx_instrument_reset();
+#endif
    for (i = 0; i < 90 && !lendrec_copied; i++)
    {
       run_frames(1);
       video_thread_wait_idle();
    }
+#ifdef HAVE_GFX_INSTRUMENT
+   if (getenv("HARNESS_REQUIRE_RECORD_HOST"))
+      CHECK(gfx_instrument_get(GFX_INSTR_RECORD_HOST_LEND) >= 3,
+            "record lend lane: expected Vulkan host imports");
+#endif
    most = lendrec_count;
    CHECK(most == 3 && lendrec_copied,
          "record lend lane: %u frames held, %u copied", most, lendrec_copied);
