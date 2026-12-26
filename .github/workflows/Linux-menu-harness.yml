@@ -516,7 +516,7 @@ jobs:
           make -C samples/menu/setting_command clean
 
       - name: Hot function budget
-        shell: bash
+        shell: bash .github/workflows/scripts/annotated-shell.sh -o pipefail {0}
         run: |
           set -eu
           # Code size and stack frame of the functions that run every

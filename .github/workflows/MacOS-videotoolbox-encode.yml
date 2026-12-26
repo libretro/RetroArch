@@ -210,6 +210,7 @@ jobs:
         run: ENCODER_DEVICE_ARTIFACT="$RUNNER_TEMP/metal-vt-devices.json" python3 samples/record/videotoolbox_encode/device_run.py
       - name: Portable ownership and failure contracts
         working-directory: samples/record/videotoolbox_encode
+        shell: bash ../../../.github/workflows/scripts/annotated-shell.sh {0}
         run: make check thread_test worker_thread_test audio_thread_test av_session_thread_test && ./thread_test && ./worker_thread_test && ./audio_thread_test && ./av_session_thread_test
       - name: VideoToolbox AAC streaming ownership and independent wire clock
         run: make -C samples/record/rtmp_stream vt-check
@@ -374,6 +375,7 @@ jobs:
           nm retroarch | grep '_record_gpu_dispatch_metal_new_stream'
       - name: Native frontend streaming through command start and stop
         if: ${{ matrix.threads == 'enable' }}
+        shell: bash .github/workflows/scripts/annotated-shell.sh {0}
         run: |
           set -eu
           command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null || brew install ffmpeg

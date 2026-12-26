@@ -96,7 +96,7 @@ jobs:
           test -x retroarch.exe
 
       - name: Run the harness on ${{ matrix.driver }}
-        shell: msys2 {0}
+        shell: msys2 .github/workflows/scripts/annotated-shell.sh -o pipefail {0}
         run: |
           set -eu
           MAKE_ARGS="GFX_INSTRUMENT=1" samples/gfx/threaded_video/build.sh
