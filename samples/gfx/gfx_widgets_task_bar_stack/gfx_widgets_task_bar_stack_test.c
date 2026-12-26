@@ -107,6 +107,7 @@ static void pump(int frames)
       video_info.disp_userdata    = &s_disp;
       video_info.widgets_userdata = dispwidget_get_ptr();
       video_info.widget_volume_preview = volume_preview;
+      video_info.widget_core_message_color = 0x1267ab;
       video_info.widget_notification_position = stack_position;
       video_info.widget_volume_position = volume_position;
       video_info.widget_volume_height = volume_height;
@@ -904,6 +905,7 @@ static void test_libretro_message(void)
 {
    extern bool stub_finish_animation;
    extern unsigned superseded_measures;
+   extern uint32_t last_measured_color;
    extern size_t last_measured_draw_len;
    char message[640] = "Newest";
    if (!widgets_up())
@@ -922,6 +924,7 @@ static void test_libretro_message(void)
    CHECK(y_of("Newest") >= 0 && y_of("Older") < 0,
          "latest queued text survives caller reuse and redraw");
    CHECK(!superseded_measures, "skip superseded message layout");
+   CHECK((last_measured_color >> 8) == 0x1267ab, "core message uses configured RGB during animation");
    gfx_widget_set_libretro_message(message, 300);
    pump(1);
    CHECK(last_measured_draw_len == 511, "draw bounded libretro text");

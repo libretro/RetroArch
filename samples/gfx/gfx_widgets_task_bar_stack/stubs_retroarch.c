@@ -213,6 +213,7 @@ const char *text_record_text(int i) { return s_rec_text[i]; }
 float text_record_x(int i) { return s_rec_x[i]; }
 float text_record_y(int i) { return s_rec_y[i]; }
 
+uint32_t last_measured_color;
 void gfx_display_draw_text_len(
       const font_data_t *font, const char *text, size_t len,
       float x, float y, unsigned dims,
@@ -222,6 +223,7 @@ void gfx_display_draw_text_len(
 {
    measured_draws++;
    last_measured_draw_len = len;
+   last_measured_color = color;
    if (text == paused_label)
       borrowed_pause_draws++;
    if (len != strlen(text))

@@ -50,7 +50,6 @@ struct gfx_widget_libretro_message_state
    unsigned bg_width;
    unsigned bg_height;
    unsigned text_padding;
-   unsigned text_color;
    unsigned frame_width;
 
    unsigned message_duration;
@@ -81,7 +80,6 @@ static gfx_widget_libretro_message_state_t p_w_libretro_message_st = {
    0,                                  /* bg_width */
    0,                                  /* bg_height */
    0,                                  /* text_padding */
-   TEXT_COLOR_INFO,                    /* text_color */
    0,                                  /* frame_width */
 
    0,                                  /* message_duration */
@@ -530,7 +528,7 @@ static void gfx_widget_libretro_message_frame(void *data, void *user_data)
       if (text_alpha > 0.0f)
       {
          /* Set opacity */
-         text_color = COLOR_TEXT_ALPHA(state->text_color,
+         text_color = COLOR_TEXT_ALPHA((video_info->widget_core_message_color << 8),
                (unsigned)(text_alpha * 255.0f));
 
          /* Draw message */

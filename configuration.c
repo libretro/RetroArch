@@ -4694,6 +4694,10 @@ static struct config_uint_setting *populate_settings_uint_into(
 #endif
 #endif /* HAVE_MENU */
 
+#ifdef HAVE_GFX_WIDGETS
+   SETTING_UINT("widget_core_message_color",     &settings->uints.widget_core_message_color, true, 0xeeeeee, false);
+#endif
+
    SETTING_UINT("audio_out_rate",                &settings->uints.audio_output_sample_rate, true, DEFAULT_OUTPUT_RATE, false);
    SETTING_UINT("audio_latency",                 &settings->uints.audio_latency, false, 0 /* TODO */, false);
 

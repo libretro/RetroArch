@@ -11831,6 +11831,7 @@ static void video_driver_build_info_base(video_frame_info_t *video_info)
       video_info->widget_load_position = (uint8_t)(load_pos >= 1 && load_pos <= 3 ? load_pos : 2);
       video_info->widget_notification_position = (uint8_t)(stack_pos >= 6 && stack_pos <= 8
             ? stack_pos : RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_LEFT);
+      video_info->widget_core_message_color = settings->uints.widget_core_message_color & 0xffffff;
       video_info->widget_core_message_position = (uint8_t)(anchor >= 1 && anchor <= 8
             ? anchor : RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_LEFT);
       video_info->widget_volume_position        = settings->uints.widget_volume_position

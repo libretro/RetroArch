@@ -757,6 +757,7 @@ typedef struct video_frame_info
    uint8_t widget_volume_position;
    uint8_t widget_volume_height;
    uint8_t widget_volume_rounding;
+   uint32_t widget_core_message_color;
    uint32_t widget_volume_color;
    /* Read by gfx_widgets_worker_step(), which the threaded wrapper runs
     * on the video thread. The two paths point at the settings for a
