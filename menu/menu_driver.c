@@ -3171,7 +3171,6 @@ static menu_file_list_cbs_t *menu_cbs_shared_row(
 static void menu_cbs_copy_binding(menu_file_list_cbs_t *cbs)
 {
    const menu_file_list_cbs_t *b = &menu_cbs_last.bound;
-   cbs->action_iterate       = b->action_iterate;
    cbs->action_deferred_push = b->action_deferred_push;
    cbs->action_select        = b->action_select;
    cbs->action_get_title     = b->action_get_title;
@@ -3189,8 +3188,6 @@ static void menu_cbs_copy_binding(menu_file_list_cbs_t *cbs)
    cbs->action_sublabel      = b->action_sublabel;
    cbs->action_get_value     = b->action_get_value;
    cbs->sublabel_enum        = b->sublabel_enum;
-   cbs->title_enum           = b->title_enum;
-   cbs->title_variant        = b->title_variant;
 }
 
 static void menu_cbs_remember(const menu_ctx_driver_t *menu_driver_ctx,
@@ -3267,7 +3264,6 @@ static void menu_cbs_init(
 
    /* A cache hit already filled every action. Clear recycled pool
     * entries only on a miss, including rows without a menu label. */
-   cbs->action_iterate             = NULL;
    cbs->action_deferred_push       = NULL;
    cbs->action_select              = NULL;
    cbs->action_get_title           = NULL;
