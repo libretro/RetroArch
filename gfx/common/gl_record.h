@@ -215,16 +215,16 @@ static INLINE bool gl_record_next(gl_record_t *rec, unsigned vp_dims,
 static INLINE bool gl_record_newest(gl_record_t *rec, unsigned vp_dims,
       uint8_t *buffer, bool bgrx)
 {
-   int i;
-   int slot            = -1;
+   int slot;
+   unsigned not_there  = 0;
    record_ring_t *ring = &rec->ring;
    ring->shown         = false;
-   for (i = 0; i < RECORD_RING_SLOTS; i++)
-      if (     ring->reads[i]
-            && (  slot < 0
-               || (int)(ring->order[i] - ring->order[slot]) > 0)
-            && gl_record_there(rec, i))
-         slot = i;
+   while ((slot = record_ring_newest(ring, not_there)) >= 0)
+   {
+      if (gl_record_there(rec, slot))
+         break;
+      not_there       |= 1u << slot;
+   }
    if (slot < 0)
       return false;
    record_ring_skip(ring, slot);

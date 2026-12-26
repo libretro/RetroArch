@@ -17,7 +17,8 @@ with tempfile.TemporaryDirectory(prefix='d3d11-readback-') as tmp:
  source=a.source.read_text()
  common=(root/'gfx/common/dxgi_common.c').read_text()
  body='\n'.join(function(source,'static bool '+name+'(') for name in
-     ('d3d11_read_viewport','d3d11_gfx_read_viewport','d3d11_gfx_read_viewport_bgrx'))
+     ('d3d11_record_fetch','d3d11_read_viewport','d3d11_gfx_read_viewport',
+      'd3d11_gfx_read_viewport_bgrx','d3d11_record_read'))
  pixels=function(common,'bool dxgi_readback_pixels(')
  clamp=function((root/'gfx/common/dxgi_common.h').read_text(),'static INLINE void dxgi_readback_clamp_window(')
  (tmp/'readback.inc').write_text(clamp+'\n'+pixels+'\n'+body)
@@ -31,7 +32,7 @@ with tempfile.TemporaryDirectory(prefix='d3d11-readback-') as tmp:
   exe=tmp/(kind+('.exe' if os.name=='nt' else ''))
   # The PQ converter uses a 4 KiB per-call lookup table.
   standard,limit=('c99','8192') if kind=='pq' else ('c89','4096')
-  cmd=shlex.split(os.environ.get('CC','cc'))+['-std='+standard,'-pedantic','-Wall','-Wextra','-Werror','-Wframe-larger-than='+limit,'-I'+str(root/'libretro-common/include'),'-I'+str(tmp),str(here/filename),'-o',str(exe)]
+  cmd=shlex.split(os.environ.get('CC','cc'))+['-std='+standard,'-pedantic','-Wall','-Wextra','-Werror','-Wframe-larger-than='+limit,'-I'+str(root/'libretro-common/include'),'-I'+str(root/'gfx/common'),'-I'+str(tmp),str(here/filename),'-o',str(exe)]
   if kind=='pq':
    cmd.append('-lm')
   if kind=='sdr':

@@ -74,6 +74,7 @@
 #include "../font_driver.h"
 #include "../gfx_instrument.h"
 #include "../video_frame_held.h"
+#include "../common/record_ring.h"
 #include "../common/win32_common.h"
 #include "../../performance_counters.h"
 #include "../../menu/menu_driver.h"
@@ -1227,30 +1228,30 @@ typedef struct
    unsigned swapchain_bit_depth_latched;
    int8_t wait_for_vblank;
 
-   /* Streamed recording readback. While recording, every frame's
-    * command list copies the back buffer into the next readback buffer
-    * of this ring, a fence value is signalled behind the list, and
-    * read_viewport maps the buffer copied D3D12_RECORD_RING frames ago
-    * once its fence has passed - never waiting on the GPU. A GPU
-    * screenshot has its frame copied the same way and takes the buffer
-    * along (read_viewport_begin), or copies one frame into the ring with
-    * a list of its own and waits for that; the next frame not recorded
-    * frees the ring. */
-#define D3D12_RECORD_RING 3
+   /* GPU recording and screenshots. While recording, every frame's
+    * command list copies the back buffer into a readback buffer, a fence
+    * value is signalled behind the list, and read_viewport maps them in
+    * turn once their fence has passed. A GPU screenshot has its frame
+    * copied the same way into a buffer of its own (read_viewport_begin),
+    * or copies one frame into the ring with a list of its own and waits
+    * for that; the next frame not recorded frees the ring. */
    struct
    {
-      D3D12Resource readback[D3D12_RECORD_RING];
-      UINT64        fence[D3D12_RECORD_RING];
-      bool          valid[D3D12_RECORD_RING];
-      unsigned      index;
+      record_ring_t ring;
+      D3D12Resource readback[RECORD_RING_SLOTS];
+      UINT64        fence[RECORD_RING_SLOTS];
       unsigned      dims;
       DXGI_FORMAT   format;
       D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint;
       UINT64        total_bytes;
       bool          enable;
       bool          streaming;
-      /* The next frame is a screenshot's: captured as a recorded one */
+      /* The next frame is a screenshot's, copied into this buffer */
       bool          shot;
+      D3D12Resource shot_readback;
+      UINT64        shot_fence;
+      /* The ring's slot that the capture is for, or -1 */
+      int           slot;
       /* Set by the capture recorded into a frame's list, consumed by
        * the signal after that list is executed. */
       bool          pending;
@@ -1263,7 +1264,7 @@ typedef struct
 #define D3D12_RECORD_RETIRED 4
       struct
       {
-         D3D12Resource readback[D3D12_RECORD_RING];
+         D3D12Resource readback[RECORD_RING_SLOTS];
          UINT64        fence;
       } retired[D3D12_RECORD_RETIRED];
       unsigned      retired_count;
@@ -8980,7 +8981,7 @@ static void d3d12_record_reclaim(d3d12_video_t *d3d12)
       if (d3d12->record.retired[g].fence <= done)
       {
          unsigned i;
-         for (i = 0; i < D3D12_RECORD_RING; i++)
+         for (i = 0; i < RECORD_RING_SLOTS; i++)
             Release(d3d12->record.retired[g].readback[i]);
       }
       else
@@ -9003,7 +9004,7 @@ static void d3d12_record_free(d3d12_video_t *d3d12)
    UINT64 last = 0;
    bool any    = false;
 
-   for (i = 0; i < D3D12_RECORD_RING; i++)
+   for (i = 0; i < RECORD_RING_SLOTS; i++)
    {
       if (d3d12->record.readback[i])
          any = true;
@@ -9018,13 +9019,13 @@ static void d3d12_record_free(d3d12_video_t *d3d12)
          /* Table full: wait for the oldest generation, bounded as the
           * queue drain is, then release it to make room. */
          d3d12_fence_wait(d3d12, d3d12->record.retired[0].fence);
-         for (i = 0; i < D3D12_RECORD_RING; i++)
+         for (i = 0; i < RECORD_RING_SLOTS; i++)
             Release(d3d12->record.retired[0].readback[i]);
          memmove(&d3d12->record.retired[0], &d3d12->record.retired[1],
                (D3D12_RECORD_RETIRED - 1) * sizeof(d3d12->record.retired[0]));
          d3d12->record.retired_count--;
       }
-      for (i = 0; i < D3D12_RECORD_RING; i++)
+      for (i = 0; i < RECORD_RING_SLOTS; i++)
          d3d12->record.retired[d3d12->record.retired_count].readback[i]
             = d3d12->record.readback[i];
       d3d12->record.retired[d3d12->record.retired_count].fence = last;
@@ -9032,17 +9033,16 @@ static void d3d12_record_free(d3d12_video_t *d3d12)
    }
    else
    {
-      for (i = 0; i < D3D12_RECORD_RING; i++)
+      for (i = 0; i < RECORD_RING_SLOTS; i++)
          Release(d3d12->record.readback[i]);
    }
 
-   for (i = 0; i < D3D12_RECORD_RING; i++)
+   for (i = 0; i < RECORD_RING_SLOTS; i++)
    {
       d3d12->record.readback[i] = NULL;
-      d3d12->record.valid[i]    = false;
       d3d12->record.fence[i]    = 0;
    }
-   d3d12->record.index   = 0;
+   record_ring_reset(&d3d12->record.ring);
    d3d12->record.dims    = 0;
    d3d12->record.enable  = false;
    d3d12->record.pending = false;
@@ -9056,29 +9056,85 @@ static void d3d12_record_teardown(d3d12_video_t *d3d12)
    unsigned g, i;
    d3d12_record_free(d3d12);
    for (g = 0; g < d3d12->record.retired_count; g++)
-      for (i = 0; i < D3D12_RECORD_RING; i++)
+      for (i = 0; i < RECORD_RING_SLOTS; i++)
          Release(d3d12->record.retired[g].readback[i]);
    d3d12->record.retired_count = 0;
 }
 
-/* Record a copy of this frame's back buffer into the ring, into the
- * frame's own command list, with the back buffer already transitioned
- * to PRESENT. Recreates the ring when the swapchain changes size or
- * format. The fence for the slot is signalled by d3d12_record_signal()
- * once the list is executed. */
-static void d3d12_record_capture(d3d12_video_t *d3d12, D3D12GraphicsCommandList cmd)
+/* A buffer for a copy of the back buffer */
+static bool d3d12_record_buffer(d3d12_video_t *d3d12, D3D12Resource *buffer)
 {
-   DXGI_SWAP_CHAIN_DESC1 sc;
-   D3D12Resource back_buffer = d3d12->chain.renderTargets[d3d12->chain.frame_index];
+   D3D12_HEAP_PROPERTIES heap_props;
+   D3D12_RESOURCE_DESC   buf_desc;
+
+   heap_props.Type                 = D3D12_HEAP_TYPE_READBACK;
+   heap_props.CPUPageProperty      = D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
+   heap_props.MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN;
+   heap_props.CreationNodeMask     = 1;
+   heap_props.VisibleNodeMask      = 1;
+   buf_desc.Dimension          = D3D12_RESOURCE_DIMENSION_BUFFER;
+   buf_desc.Alignment          = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+   buf_desc.Width              = d3d12->record.total_bytes;
+   buf_desc.Height             = 1;
+   buf_desc.DepthOrArraySize   = 1;
+   buf_desc.MipLevels          = 1;
+   buf_desc.Format             = DXGI_FORMAT_UNKNOWN;
+   buf_desc.SampleDesc.Count   = 1;
+   buf_desc.Layout             = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+   buf_desc.Flags              = D3D12_RESOURCE_FLAG_NONE;
+   buf_desc.SampleDesc.Quality = 0;
+   if (SUCCEEDED(d3d12->device->lpVtbl->CreateCommittedResource(d3d12->device,
+               &heap_props, D3D12_HEAP_FLAG_NONE,
+               &buf_desc, D3D12_RESOURCE_STATE_COPY_DEST, NULL,
+               uuidof(ID3D12Resource), (void**)buffer)))
+      return true;
+   RARCH_ERR("[D3D12] Recording readback buffer failed.\n");
+   *buffer = NULL;
+   return false;
+}
+
+static void d3d12_record_copy(d3d12_video_t *d3d12,
+      D3D12GraphicsCommandList cmd, D3D12Resource back_buffer,
+      D3D12Resource buffer)
+{
    D3D12_TEXTURE_COPY_LOCATION src_loc;
    D3D12_TEXTURE_COPY_LOCATION dst_loc;
    D3D12_BOX src_box;
-   unsigned dims;
+   src_loc.pResource        = back_buffer;
+   src_loc.Type             = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+   src_loc.SubresourceIndex = 0;
+   dst_loc.pResource        = buffer;
+   dst_loc.Type             = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+   dst_loc.PlacedFootprint  = d3d12->record.footprint;
+   src_box.left   = 0;
+   src_box.top    = 0;
+   src_box.front  = 0;
+   src_box.right  = VIDEO_SCALE_W(d3d12->record.dims);
+   src_box.bottom = VIDEO_SCALE_H(d3d12->record.dims);
+   src_box.back   = 1;
+   cmd->lpVtbl->CopyTextureRegion(cmd, &dst_loc, 0, 0, 0, &src_loc, &src_box);
+}
 
+/* Records a copy of this frame's back buffer into the frame's own command
+ * list, with the back buffer already transitioned to PRESENT: into the
+ * ring with @ring, and for the screenshot that waits for one. Starts over
+ * when the swapchain changes size or format. d3d12_record_signal() follows
+ * once the list is executed. */
+static bool d3d12_record_capture(d3d12_video_t *d3d12,
+      D3D12GraphicsCommandList cmd, bool ring)
+{
+   DXGI_SWAP_CHAIN_DESC1 sc;
+   D3D12Resource back_buffer = d3d12->chain.renderTargets[d3d12->chain.frame_index];
+   unsigned i, dims;
+   unsigned made = 0;
+   int slot      = -1;
+   bool shot     = d3d12->record.shot && !d3d12->record.shot_readback;
+
+   d3d12->record.shot = false;
    if (!back_buffer)
-      return;
+      return false;
    if (FAILED(d3d12->chain.handle->lpVtbl->GetDesc1(d3d12->chain.handle, &sc)))
-      return;
+      return false;
    dims = VIDEO_SCALE_PACK(sc.Width, sc.Height);
 
    if (     !d3d12->record.enable
@@ -9110,79 +9166,59 @@ static void d3d12_record_capture(d3d12_video_t *d3d12, D3D12GraphicsCommandList 
       d3d12->record.format = sc.Format;
    }
 
-   /* A screenshot normally uses just one slot before the next frame
-    * frees the ring. Allocate the other slots only as captures reach
-    * them, keeping the same slot and fence order for recording. */
-   if (!d3d12->record.readback[d3d12->record.index])
+   if (ring)
    {
-      D3D12_HEAP_PROPERTIES heap_props;
-      D3D12_RESOURCE_DESC   buf_desc;
-
-      heap_props.Type                 = D3D12_HEAP_TYPE_READBACK;
-      heap_props.CPUPageProperty      = D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
-      heap_props.MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN;
-      heap_props.CreationNodeMask     = 1;
-      heap_props.VisibleNodeMask      = 1;
-      buf_desc.Dimension          = D3D12_RESOURCE_DIMENSION_BUFFER;
-      buf_desc.Alignment          = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
-      buf_desc.Width              = d3d12->record.total_bytes;
-      buf_desc.Height             = 1;
-      buf_desc.DepthOrArraySize   = 1;
-      buf_desc.MipLevels          = 1;
-      buf_desc.Format             = DXGI_FORMAT_UNKNOWN;
-      buf_desc.SampleDesc.Count   = 1;
-      buf_desc.Layout             = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-      buf_desc.Flags              = D3D12_RESOURCE_FLAG_NONE;
-      buf_desc.SampleDesc.Quality = 0;
-      if (FAILED(d3d12->device->lpVtbl->CreateCommittedResource(d3d12->device,
-                  &heap_props, D3D12_HEAP_FLAG_NONE,
-                  &buf_desc, D3D12_RESOURCE_STATE_COPY_DEST, NULL,
-                  uuidof(ID3D12Resource),
-                  (void**)&d3d12->record.readback[d3d12->record.index])))
-      {
-         RARCH_ERR("[D3D12] Recording readback buffer failed.\n");
-         d3d12_record_free(d3d12);
-         return;
-      }
-      d3d12->record.enable = true;
+      /* The buffers are made as a recording comes to need them */
+      for (i = 0; i < RECORD_RING_SLOTS; i++)
+         if (d3d12->record.readback[i])
+            made |= 1u << i;
+      if (     (slot = record_ring_slot(&d3d12->record.ring, 0, made)) >= 0
+            && !d3d12->record.readback[slot]
+            && !d3d12_record_buffer(d3d12, &d3d12->record.readback[slot]))
+         slot = -1;
+      if (slot >= 0)
+         d3d12->record.enable = true;
    }
+   if (shot)
+      shot = d3d12_record_buffer(d3d12, &d3d12->record.shot_readback);
+   if (slot < 0 && !shot)
+      return false;
 
    D3D12_RESOURCE_TRANSITION(cmd, back_buffer,
          D3D12_RESOURCE_STATE_PRESENT,
          D3D12_RESOURCE_STATE_COPY_SOURCE);
-   src_loc.pResource        = back_buffer;
-   src_loc.Type             = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-   src_loc.SubresourceIndex = 0;
-   dst_loc.pResource        = d3d12->record.readback[d3d12->record.index];
-   dst_loc.Type             = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-   dst_loc.PlacedFootprint  = d3d12->record.footprint;
-   src_box.left   = 0;
-   src_box.top    = 0;
-   src_box.front  = 0;
-   src_box.right  = (UINT)sc.Width;
-   src_box.bottom = sc.Height;
-   src_box.back   = 1;
-   cmd->lpVtbl->CopyTextureRegion(cmd, &dst_loc, 0, 0, 0, &src_loc, &src_box);
+   if (slot >= 0)
+      d3d12_record_copy(d3d12, cmd, back_buffer,
+            d3d12->record.readback[slot]);
+   if (shot)
+      d3d12_record_copy(d3d12, cmd, back_buffer,
+            d3d12->record.shot_readback);
    D3D12_RESOURCE_TRANSITION(cmd, back_buffer,
          D3D12_RESOURCE_STATE_COPY_SOURCE,
          D3D12_RESOURCE_STATE_PRESENT);
+   d3d12->record.slot    = slot;
    d3d12->record.pending = true;
+   return slot >= 0 || !ring;
 }
 
 /* After the list carrying the capture is executed: a signal behind it
- * marks the slot readable once the queue reaches it. */
+ * marks the copy readable once the queue reaches it. */
 static void d3d12_record_signal(d3d12_video_t *d3d12)
 {
-   unsigned slot;
+   UINT64 fence;
    if (!d3d12->record.pending)
       return;
    d3d12->record.pending = false;
-   slot = d3d12->record.index;
-   d3d12->record.fence[slot] = ++d3d12->queue.fenceValue;
+   fence                 = ++d3d12->queue.fenceValue;
    d3d12->queue.handle->lpVtbl->Signal(d3d12->queue.handle,
-         d3d12->queue.fence, d3d12->record.fence[slot]);
-   d3d12->record.valid[slot] = true;
-   d3d12->record.index = (slot + 1) % D3D12_RECORD_RING;
+         d3d12->queue.fence, fence);
+   if (d3d12->record.shot_readback)
+      d3d12->record.shot_fence = fence;
+   if (d3d12->record.slot >= 0)
+   {
+      d3d12->record.fence[d3d12->record.slot] = fence;
+      record_ring_shown(&d3d12->record.ring, d3d12->record.slot);
+   }
 }
 
 static void d3d12_retain_backbuffer(d3d12_video_t *d3d12,
@@ -14630,10 +14666,7 @@ recording_resize_deferred:;
    d3d12->record.streaming = video_info->gpu_recording;
    if (     (video_info->gpu_recording || d3d12->record.shot)
          && !(d3d12->flags & D3D12_ST_FLAG_FRAME_DUPE_LOCK))
-   {
-      d3d12->record.shot = false;
-      d3d12_record_capture(d3d12, cmd);
-   }
+      d3d12_record_capture(d3d12, cmd, d3d12->record.streaming);
    else if (!video_info->gpu_recording && d3d12->record.enable)
       d3d12_record_free(d3d12);
 
@@ -15048,66 +15081,28 @@ static bool d3d12_gfx_read_viewport_hdr(void *data, uint16_t *buffer,
 }
 #endif /* HAVE_DXGI_HDR */
 
-static bool d3d12_read_viewport(void* data, uint8_t* buffer, bool is_idle,
-      bool bgrx)
+static bool d3d12_record_there(d3d12_video_t *d3d12, int slot)
 {
-   d3d12_video_t*  d3d12    = (d3d12_video_t*)data;
-   D3D12Resource   readback = NULL;
-   D3D12_RANGE     read_range;
-   uint8_t*        mapped     = NULL;
-   unsigned        slot;
-   bool            ret;
-   const D3D12_PLACED_SUBRESOURCE_FOOTPRINT *footprint;
-   float paper_white = 0.0f;
+   return d3d12->queue.fence->lpVtbl->GetCompletedValue(d3d12->queue.fence)
+      >= d3d12->record.fence[slot];
+}
 
-   if (!d3d12)
-      return false;
+/* The copy in @slot, that the GPU is through with */
+static bool d3d12_record_fetch(d3d12_video_t *d3d12, int slot,
+      uint8_t *buffer, bool bgrx)
+{
+   bool ret;
+   D3D12_RANGE range;
+   uint8_t *mapped        = NULL;
+   D3D12Resource readback = d3d12->record.readback[slot];
+   const D3D12_PLACED_SUBRESOURCE_FOOTPRINT *footprint
+                          = &d3d12->record.footprint;
+   float paper_white      = 0.0f;
 
-   if (d3d12->record.enable && d3d12->record.streaming)
-      /* Recording: the oldest copy, made RING frames ago. The recorder
-       * treats false as "not this frame" and tries again. */
-      slot = d3d12->record.index;
-   else
-   {
-      /* A screenshot: the frame drawn again (idle, as it stands), then
-       * the buffer it was presented from copied with a list of its
-       * own, and that copy waited for. */
-      D3D12GraphicsCommandList cmd = d3d12->queue.cmd;
-      unsigned dims = d3d12->vp.dims;
-      if (!is_idle)
-         video_driver_cached_frame();
-      if (dims != d3d12->vp.dims)
-         return false;
-      d3d12_queue_drain(d3d12);
-      d3d12->queue.allocator[d3d12->queue.slot]->lpVtbl->Reset(
-            d3d12->queue.allocator[d3d12->queue.slot]);
-      cmd->lpVtbl->Reset(cmd, d3d12->queue.allocator[d3d12->queue.slot],
-            d3d12->pipes[VIDEO_SHADER_STOCK_BLEND]);
-      d3d12_record_capture(d3d12, cmd);
-      cmd->lpVtbl->Close(cmd);
-      d3d12->queue.handle->lpVtbl->ExecuteCommandLists(d3d12->queue.handle,
-            1, (ID3D12CommandList* const*)&d3d12->queue.cmd);
-      d3d12_record_signal(d3d12);
-      d3d12_queue_drain(d3d12);
-      if (!d3d12->record.enable)
-         return false;
-      slot = (d3d12->record.index + D3D12_RECORD_RING - 1)
-         % D3D12_RECORD_RING;
-   }
-   readback = d3d12->record.readback[slot];
-   if (!d3d12->record.valid[slot] || !readback)
-      return false;
-
-   /* Not executed yet: read on a later frame, never waited for. */
-   if (d3d12->queue.fence->lpVtbl->GetCompletedValue(d3d12->queue.fence)
-         < d3d12->record.fence[slot])
-      return false;
-   d3d12->record.valid[slot] = false;
-
-   footprint        = &d3d12->record.footprint;
-   read_range.Begin = 0;
-   read_range.End   = (SIZE_T)d3d12->record.total_bytes;
-   if (FAILED(readback->lpVtbl->Map(readback, 0, &read_range,
+   range.Begin            = 0;
+   range.End              = (SIZE_T)d3d12->record.total_bytes;
+   if (     !d3d12_record_there(d3d12, slot)
+         || FAILED(readback->lpVtbl->Map(readback, 0, &range,
                (void**)&mapped)))
    {
       RARCH_ERR("[D3D12] Failed to map readback buffer.\n");
@@ -15120,11 +15115,64 @@ static bool d3d12_read_viewport(void* data, uint8_t* buffer, bool is_idle,
          footprint->Footprint.RowPitch, d3d12->record.format,
          VIDEO_SCALE_W(d3d12->record.dims), VIDEO_SCALE_H(d3d12->record.dims),
          &d3d12->vp, bgrx, paper_white);
-   {
-      D3D12_RANGE empty_write = { 0, 0 };
-      readback->lpVtbl->Unmap(readback, 0, &empty_write);
-   }
+   range.End = 0;
+   readback->lpVtbl->Unmap(readback, 0, &range);
    return ret;
+}
+
+static bool d3d12_read_viewport(void* data, uint8_t* buffer, bool is_idle,
+      bool bgrx)
+{
+   d3d12_video_t *d3d12 = (d3d12_video_t*)data;
+   D3D12GraphicsCommandList cmd;
+   unsigned dims;
+   bool ret;
+
+   if (!d3d12)
+      return false;
+
+   if (d3d12->record.enable && d3d12->record.streaming)
+   {
+      /* The next frame in turn. The recorder treats false as "not this
+       * frame" and tries again; the GPU is waited for only where the
+       * recording would get too far behind. */
+      record_ring_t *ring = &d3d12->record.ring;
+      int slot            = record_ring_next(ring);
+      if (slot < 0)
+         return false;
+      if (!d3d12_record_there(d3d12, slot))
+      {
+         if (ring->behind < RECORD_RING_FULL)
+            return false;
+         d3d12_fence_wait(d3d12, d3d12->record.fence[slot]);
+      }
+      ret = d3d12_record_fetch(d3d12, slot, buffer, bgrx);
+      record_ring_read(ring, slot);
+      return ret;
+   }
+
+   /* A screenshot: the frame drawn again (idle, as it stands), then
+    * the buffer it was presented from copied with a list of its
+    * own, and that copy waited for. */
+   cmd  = d3d12->queue.cmd;
+   dims = d3d12->vp.dims;
+   if (!is_idle)
+      video_driver_cached_frame();
+   if (dims != d3d12->vp.dims)
+      return false;
+   d3d12_queue_drain(d3d12);
+   d3d12->queue.allocator[d3d12->queue.slot]->lpVtbl->Reset(
+         d3d12->queue.allocator[d3d12->queue.slot]);
+   cmd->lpVtbl->Reset(cmd, d3d12->queue.allocator[d3d12->queue.slot],
+         d3d12->pipes[VIDEO_SHADER_STOCK_BLEND]);
+   ret = d3d12_record_capture(d3d12, cmd, true);
+   cmd->lpVtbl->Close(cmd);
+   d3d12->queue.handle->lpVtbl->ExecuteCommandLists(d3d12->queue.handle,
+         1, (ID3D12CommandList* const*)&d3d12->queue.cmd);
+   d3d12_record_signal(d3d12);
+   d3d12_queue_drain(d3d12);
+   return ret && d3d12_record_fetch(d3d12, d3d12->record.ring.newest,
+         buffer, bgrx);
 }
 
 static bool d3d12_gfx_read_viewport(void* data, uint8_t* buffer, bool is_idle)
@@ -15139,7 +15187,7 @@ static bool d3d12_gfx_read_viewport_bgrx(void *data, uint8_t *buffer,
    return d3d12_read_viewport(data, buffer, is_idle, true);
 }
 
-/* A screenshot under way (read_viewport_begin): the ring's buffer its
+/* A screenshot under way (read_viewport_begin): the buffer its
  * frame was copied into, and the queue's fence at that frame. Both are
  * held here, and with them the device: it outlives the driver. */
 typedef struct
@@ -15244,7 +15292,7 @@ static bool d3d12_gfx_read_viewport_begin(void *data, video_readback_t *rb,
 {
    d3d12_video_t *d3d12 = (d3d12_video_t*)data;
    d3d12_screenshot_t *shot;
-   unsigned slot;
+   bool drawn;
    int left, top, right, bottom;
 
    if (!d3d12 || !(shot = (d3d12_screenshot_t*)calloc(1, sizeof(*shot))))
@@ -15252,36 +15300,39 @@ static bool d3d12_gfx_read_viewport_begin(void *data, video_readback_t *rb,
 
    d3d12->record.shot = true;
    video_driver_cached_frame();
-   slot = (d3d12->record.index + D3D12_RECORD_RING - 1) % D3D12_RECORD_RING;
-   /* Whether a frame was drawn, and what of the viewport it shows */
+   d3d12->record.shot = false;
+   if (!d3d12->record.shot_readback)
+   {
+      free(shot);
+      return false;
+   }
+   /* A list never executed left its signal out */
+   drawn                       = !d3d12->record.pending;
+   d3d12_record_signal(d3d12);
+   shot->readback              = d3d12->record.shot_readback;
+   shot->value                 = d3d12->record.shot_fence;
+   shot->fence                 = d3d12->queue.fence;
+   AddRef(shot->fence);
+   d3d12->record.shot_readback = NULL;
+
+   /* What of the viewport it shows */
    left   = MAX(VIDEO_POS_X(d3d12->vp.pos), 0);
    top    = MAX(VIDEO_POS_Y(d3d12->vp.pos), 0);
    right  = MIN(VIDEO_POS_X(d3d12->vp.pos) + (int)VIDEO_SCALE_W(d3d12->vp.dims),
          (int)VIDEO_SCALE_W(d3d12->record.dims));
    bottom = MIN(VIDEO_POS_Y(d3d12->vp.pos) + (int)VIDEO_SCALE_H(d3d12->vp.dims),
          (int)VIDEO_SCALE_H(d3d12->record.dims));
-   if (     d3d12->record.shot
-         || !d3d12->record.valid[slot]
-         || !d3d12->record.readback[slot]
-         || right <= left || bottom <= top)
+   if (!drawn || right <= left || bottom <= top)
    {
-      d3d12->record.shot = false;
-      free(shot);
+      d3d12_screenshot_release(shot);
       return false;
    }
 
-   shot->readback             = d3d12->record.readback[slot];
-   shot->value                = d3d12->record.fence[slot];
-   shot->fence                = d3d12->queue.fence;
-   AddRef(shot->fence);
    shot->footprint            = d3d12->record.footprint;
    shot->size                 = (SIZE_T)d3d12->record.total_bytes;
    shot->format               = d3d12->record.format;
    shot->pos                  = VIDEO_POS_PACK(left, top);
    shot->dims                 = VIDEO_SCALE_PACK(right - left, bottom - top);
-   /* A recording makes itself another */
-   d3d12->record.readback[slot] = NULL;
-   d3d12->record.valid[slot]    = false;
 
    rb->handle   = shot;
    rb->release  = d3d12_screenshot_release;
@@ -17566,14 +17617,27 @@ static bool d3d12_set_frame_format(void *data, bool rgb32,
    return true;
 }
 
-/* On the wrapper's thread, of the frame it has just drawn */
+/* On the wrapper's thread: the newest of the frames it has drawn that is
+ * there. What it does not take in time is as good as never shown. */
 static bool d3d12_record_read(void *data, uint8_t *buffer, bool bgrx,
       bool *bottom_up)
 {
+   int slot;
+   record_ring_t *ring;
+   unsigned not_there   = 0;
    d3d12_video_t *d3d12 = (d3d12_video_t*)data;
-   *bottom_up = !bgrx;
-   return d3d12 && d3d12->record.enable && d3d12->record.streaming
-      && d3d12_read_viewport(d3d12, buffer, true, bgrx);
+   if (!d3d12 || !d3d12->record.enable || !d3d12->record.streaming)
+      return false;
+   *bottom_up           = !bgrx;
+   ring                 = &d3d12->record.ring;
+   ring->shown          = false;
+   while (     (slot = record_ring_newest(ring, not_there)) >= 0
+            && !d3d12_record_there(d3d12, slot))
+      not_there        |= 1u << slot;
+   if (slot < 0)
+      return false;
+   record_ring_skip(ring, slot);
+   return d3d12_record_fetch(d3d12, slot, buffer, bgrx);
 }
 
 static const video_poke_interface_t d3d12_poke_interface = {

@@ -119,6 +119,21 @@ static INLINE void record_ring_read(record_ring_t *ring, int slot)
    ring->behind--;
 }
 
+/* The newest slot yet to be read, but for those in @not_there, or -1:
+ * for the threaded reader, that does not go by turns */
+static INLINE int record_ring_newest(const record_ring_t *ring,
+      unsigned not_there)
+{
+   int i;
+   int slot = -1;
+   for (i = 0; i < RECORD_RING_SLOTS; i++)
+      if (     ring->reads[i] && !(not_there & (1u << i))
+            && (  slot < 0
+               || (int)(ring->order[i] - ring->order[slot]) > 0))
+         slot = i;
+   return slot;
+}
+
 /* @slot read, and those before it let go */
 static INLINE void record_ring_skip(record_ring_t *ring, int slot)
 {

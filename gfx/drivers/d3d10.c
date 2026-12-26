@@ -53,6 +53,7 @@
 #include "../common/menu_bloom.h"
 #include "../font_driver.h"
 #include "../video_frame_held.h"
+#include "../common/record_ring.h"
 #include "../common/d3d_common.h"
 #include "../common/win32_common.h"
 #include "../video_shader_parse.h"
@@ -511,20 +512,18 @@ typedef struct
       bool                  preset_seen;
    } views;
    /* GPU recording and screenshots. While recording, each presented
-    * frame is copied from the back buffer into the next staging
-    * texture of this ring before Present; read_viewport maps the one
-    * copied D3D10_RECORD_RING frames ago without waiting on the GPU.
-    * A GPU screenshot has one frame copied into it and waits for that
-    * copy; the next frame not recorded frees the ring. */
-#define D3D10_RECORD_RING 3
+    * frame is copied from the back buffer into a staging texture before
+    * Present, and read_viewport maps them in turn once the GPU is
+    * through. A GPU screenshot has one frame copied into it and waits
+    * for that copy; the next frame not recorded frees them all. */
    struct
    {
-      D3D10Texture2D  staging[D3D10_RECORD_RING];
-      bool            valid[D3D10_RECORD_RING];
-      unsigned        index;
+      record_ring_t   ring;
+      D3D10Texture2D  staging[RECORD_RING_SLOTS];
       unsigned        dims;
       DXGI_FORMAT     format;
       bool            enable;
+      bool            streaming;
    } record;
    /* The next frame is this screenshot's (read_viewport_begin) */
    struct d3d10_screenshot *shot;
@@ -3132,7 +3131,7 @@ static void d3d10_views_release(d3d10_video_t *d3d10);
 static void d3d10_views_publish(d3d10_video_t *d3d10);
 static bool d3d10_views_whole(const d3d10_video_t *d3d10, bool rolling);
 static void d3d10_record_free(d3d10_video_t *d3d10);
-static void d3d10_record_capture(d3d10_video_t *d3d10);
+static bool d3d10_record_capture(d3d10_video_t *d3d10);
 struct d3d10_screenshot;
 static void d3d10_screenshot_capture(d3d10_video_t *d3d10,
       struct d3d10_screenshot *shot);
@@ -6198,6 +6197,7 @@ static bool d3d10_gfx_frame(
    /* The recorder's copy of this frame, queued behind the render so
     * the GPU does it in its own time; read_viewport picks it up frames
     * later. Torn down when recording stops. */
+   d3d10->record.streaming = video_info->gpu_recording;
    if (     video_info->gpu_recording
          || (d3d10->flags & D3D10_ST_FLAG_READBACK_PENDING))
    {
@@ -6356,138 +6356,149 @@ static void d3d10_gfx_viewport_info(void* data, struct video_viewport* vp)
 static void d3d10_record_free(d3d10_video_t *d3d10)
 {
    unsigned i;
-   for (i = 0; i < D3D10_RECORD_RING; i++)
+   for (i = 0; i < RECORD_RING_SLOTS; i++)
    {
       Release(d3d10->record.staging[i]);
       d3d10->record.staging[i] = NULL;
-      d3d10->record.valid[i]   = false;
    }
-   d3d10->record.index  = 0;
+   record_ring_reset(&d3d10->record.ring);
    d3d10->record.dims   = 0;
    d3d10->record.enable = false;
 }
 
-/* Queue a copy of this frame's back buffer into the ring, before it is
- * presented. Recreates the ring when the back buffer changes size or
- * format. */
-static void d3d10_record_capture(d3d10_video_t *d3d10)
+/* Queues a copy of this frame's back buffer, before it is presented.
+ * Starts over when the back buffer changes size or format. */
+static bool d3d10_record_capture(d3d10_video_t *d3d10)
 {
    D3D10Texture2D back_buffer = NULL;
    D3D10_TEXTURE2D_DESC desc;
-   unsigned dims;
+   unsigned i, dims;
+   int slot;
+   unsigned made              = 0;
 
    d3d10->swapChain->lpVtbl->GetBuffer(d3d10->swapChain, 0,
          uuidof(ID3D10Texture2D), (void**)&back_buffer);
    if (!back_buffer)
-      return;
+      return false;
    back_buffer->lpVtbl->GetDesc(back_buffer, &desc);
    dims = VIDEO_SCALE_PACK(desc.Width, desc.Height);
 
-   if (d3d10->record.enable && (d3d10->record.dims != dims
-            || d3d10->record.format != desc.Format))
+   if (     !d3d10->record.enable
+         || d3d10->record.dims   != dims
+         || d3d10->record.format != desc.Format)
       d3d10_record_free(d3d10);
 
-   /* A screenshot needs just one staging texture. Grow the ring only
-    * as recording reaches each slot. */
-   if (!d3d10->record.staging[d3d10->record.index])
+   for (i = 0; i < RECORD_RING_SLOTS; i++)
+      if (d3d10->record.staging[i])
+         made |= 1u << i;
+   /* A screenshot needs just one staging texture: they are made as a
+    * recording comes to need them. */
+   if (     (slot = record_ring_slot(&d3d10->record.ring, 0, made)) >= 0
+         && !d3d10->record.staging[slot])
    {
       desc.Usage          = D3D10_USAGE_STAGING;
       desc.BindFlags      = 0;
       desc.CPUAccessFlags = D3D10_CPU_ACCESS_READ;
       desc.MiscFlags      = 0;
       if (FAILED(d3d10->device->lpVtbl->CreateTexture2D(d3d10->device,
-                  &desc, NULL, &d3d10->record.staging[d3d10->record.index])))
+                  &desc, NULL, &d3d10->record.staging[slot])))
       {
          RARCH_ERR("[D3D10] Recording staging texture failed.\n");
-         d3d10_record_free(d3d10);
-         Release(back_buffer);
-         return;
+         d3d10->record.staging[slot] = NULL;
+         slot                       = -1;
       }
-      d3d10->record.dims   = dims;
-      d3d10->record.format = desc.Format;
-      d3d10->record.enable = true;
+      else
+      {
+         d3d10->record.dims   = dims;
+         d3d10->record.format = desc.Format;
+         d3d10->record.enable = true;
+      }
    }
-
-   d3d10->device->lpVtbl->CopyResource(d3d10->device,
-         (D3D10Resource)d3d10->record.staging[d3d10->record.index],
-         (D3D10Resource)back_buffer);
-   d3d10->record.valid[d3d10->record.index] = true;
-   d3d10->record.index = (d3d10->record.index + 1) % D3D10_RECORD_RING;
+   if (slot >= 0)
+   {
+      d3d10->device->lpVtbl->CopyResource(d3d10->device,
+            (D3D10Resource)d3d10->record.staging[slot],
+            (D3D10Resource)back_buffer);
+      record_ring_shown(&d3d10->record.ring, slot);
+   }
    Release(back_buffer);
+   return slot >= 0;
 }
 
-static bool d3d10_read_viewport(void* data, uint8_t* buffer, bool is_idle,
-      bool bgrx)
+/* The copy in @slot. False without @block while the GPU is at it yet. */
+static bool d3d10_record_fetch(d3d10_video_t *d3d10, int slot,
+      uint8_t *buffer, bool bgrx, bool block, bool *ret)
 {
-   d3d10_video_t* d3d10 = (d3d10_video_t*)data;
-   D3D10Texture2D staging;
    D3D10_TEXTURE2D_DESC desc;
    D3D10_MAPPED_TEXTURE2D mapped;
-   unsigned slot, read_dims;
-   bool wait;
-   bool ret;
-   HRESULT hr;
-
-   if (!d3d10)
-      return false;
-
-   if (d3d10->record.enable)
-   {
-      /* Recording: the oldest copy, made RING frames ago. The recorder
-       * treats false as "not this frame" and tries again. */
-      slot = d3d10->record.index;
-      wait = false;
-   }
-   else
-   {
-      /* A screenshot: the frame drawn again, its back buffer copied
-       * before Present; idle, the back buffer as it stands. That copy
-       * is waited for. */
-      read_dims = d3d10->vp.dims;
-      d3d10->flags |= D3D10_ST_FLAG_READBACK_PENDING;
-      if (!is_idle)
-         video_driver_cached_frame();
-      /* A redraw can resize the viewport after the caller allocated its buffer. */
-      if (d3d10->vp.dims != read_dims)
-      {
-         d3d10->flags &= ~D3D10_ST_FLAG_READBACK_PENDING;
-         return false;
-      }
-      if (d3d10->flags & D3D10_ST_FLAG_READBACK_PENDING)
-      {
-         d3d10->flags &= ~D3D10_ST_FLAG_READBACK_PENDING;
-         d3d10_record_capture(d3d10);
-      }
-      if (!d3d10->record.enable)
-         return false;
-      slot = (d3d10->record.index + D3D10_RECORD_RING - 1)
-         % D3D10_RECORD_RING;
-      wait = true;
-   }
-
-   staging = d3d10->record.staging[slot];
-   if (!d3d10->record.valid[slot] || !staging)
-      return false;
-
-   /* Recording never waits for the GPU: a copy still being made is
-    * read on a later frame. */
-   hr = staging->lpVtbl->Map(staging, 0, D3D10_MAP_READ,
-         wait ? 0 : D3D10_MAP_FLAG_DO_NOT_WAIT, &mapped);
+   D3D10Texture2D staging = d3d10->record.staging[slot];
+   HRESULT hr = staging->lpVtbl->Map(staging, 0, D3D10_MAP_READ,
+         block ? 0 : D3D10_MAP_FLAG_DO_NOT_WAIT, &mapped);
    if (hr == DXGI_ERROR_WAS_STILL_DRAWING)
       return false;
    if (FAILED(hr))
    {
       RARCH_ERR("[D3D10] Recording staging map failed: 0x%08lx.\n",
             (unsigned long)hr);
-      d3d10->record.valid[slot] = false;
-      return false;
+      *ret = false;
+      return true;
    }
-   d3d10->record.valid[slot] = false;
-
    staging->lpVtbl->GetDesc(staging, &desc);
-   ret = dxgi_readback_pixels(buffer, mapped.pData, mapped.RowPitch,
+   *ret = dxgi_readback_pixels(buffer, mapped.pData, mapped.RowPitch,
          desc.Format, desc.Width, desc.Height, &d3d10->vp, bgrx, 0.0f);
    staging->lpVtbl->Unmap(staging, 0);
+   return true;
+}
+
+static bool d3d10_read_viewport(void* data, uint8_t* buffer, bool is_idle,
+      bool bgrx)
+{
+   d3d10_video_t* d3d10 = (d3d10_video_t*)data;
+   unsigned read_dims;
+   int slot;
+   bool ret = false;
+
+   if (!d3d10)
+      return false;
+
+   if (d3d10->record.enable && d3d10->record.streaming)
+   {
+      /* The next frame in turn. The recorder treats false as "not this
+       * frame" and tries again; the GPU is waited for only where the
+       * recording would get too far behind. */
+      record_ring_t *ring = &d3d10->record.ring;
+      if (     (slot = record_ring_next(ring)) < 0
+            || !d3d10_record_fetch(d3d10, slot, buffer, bgrx,
+                  ring->behind >= RECORD_RING_FULL, &ret))
+         return false;
+      record_ring_read(ring, slot);
+      return ret;
+   }
+
+   /* A screenshot: the frame drawn again, its back buffer copied before
+    * Present; idle, the back buffer as it stands. That copy is waited
+    * for. */
+   read_dims     = d3d10->vp.dims;
+   d3d10->flags |= D3D10_ST_FLAG_READBACK_PENDING;
+   if (!is_idle)
+      video_driver_cached_frame();
+   /* A redraw can apply a pending resize, and the caller sized its
+    * buffer before it. */
+   if (d3d10->vp.dims != read_dims)
+   {
+      d3d10->flags &= ~D3D10_ST_FLAG_READBACK_PENDING;
+      return false;
+   }
+   if (d3d10->flags & D3D10_ST_FLAG_READBACK_PENDING)
+   {
+      d3d10->flags &= ~D3D10_ST_FLAG_READBACK_PENDING;
+      if (!d3d10_record_capture(d3d10))
+         return false;
+   }
+   if (!d3d10->record.enable)
+      return false;
+   d3d10_record_fetch(d3d10, d3d10->record.ring.newest, buffer, bgrx, true,
+         &ret);
    return ret;
 }
 
@@ -7225,14 +7236,31 @@ static retro_time_t d3d10_get_last_present_time(void *data)
 #endif
 }
 
-/* On the wrapper's thread, of the frame it has just drawn */
+/* On the wrapper's thread: the newest of the frames it has drawn that is
+ * there. What it does not take in time is as good as never shown. */
 static bool d3d10_record_read(void *data, uint8_t *buffer, bool bgrx,
       bool *bottom_up)
 {
+   int slot;
+   record_ring_t *ring;
+   unsigned not_there   = 0;
+   bool ret             = false;
    d3d10_video_t *d3d10 = (d3d10_video_t*)data;
-   *bottom_up = !bgrx;
-   return d3d10 && d3d10->record.enable
-      && d3d10_read_viewport(d3d10, buffer, true, bgrx);
+   if (!d3d10 || !d3d10->record.enable || !d3d10->record.streaming)
+      return false;
+   *bottom_up           = !bgrx;
+   ring                 = &d3d10->record.ring;
+   ring->shown          = false;
+   while ((slot = record_ring_newest(ring, not_there)) >= 0)
+   {
+      if (d3d10_record_fetch(d3d10, slot, buffer, bgrx, false, &ret))
+      {
+         record_ring_skip(ring, slot);
+         break;
+      }
+      not_there        |= 1u << slot;
+   }
+   return ret;
 }
 
 static const video_poke_interface_t d3d10_poke_interface = {

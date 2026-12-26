@@ -16926,7 +16926,7 @@ static void record_gpu_stop_in_flight(void)
  * dupe, which shows the one before it again, with the statistics over
  * some. A driver that reads a frame
  * some frames after it was shown leaves none out, and gives none twice,
- * a device reset in between included. */
+ * a device reset or a screenshot in between included. */
 #define RECSEQ_RUNS 90
 static unsigned recseq_dims, recseq_pushes, recseq_bad, recseq_last;
 static int      recseq_step;
@@ -17029,6 +17029,19 @@ static void lane_record_order(void)
       /* Comes and goes on a dupe as well as on a frame */
       settings->bools.video_statistics_show = i % 20 >= 10 && i % 20 < 17;
       run_frames(1);
+      /* A screenshot's redraw is not a frame of the recording's, and
+       * takes none from it */
+      if (     (i == RECSEQ_RUNS / 2 || i == RECSEQ_RUNS / 2 + 10)
+            && video_st->poke && video_st->poke->read_viewport_begin)
+      {
+         video_readback_t rb;
+         memset(&rb, 0, sizeof(rb));
+         if (video_st->poke->read_viewport_begin(video_st->data,
+                  &rb, false))
+            rb.release(rb.handle);
+         else
+            CHECK(false, "record order lane: no screenshot");
+      }
    }
    *rec_st                     = saved;
    video_st->record_gpu_size   = saved_size;
