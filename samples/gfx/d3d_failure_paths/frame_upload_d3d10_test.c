@@ -4,6 +4,16 @@
 #include <boolean.h>
 #include "gfx/video_defines.h"
 
+static bool threaded;
+static bool video_driver_thread_wrapper_active(void) { return threaded; }
+#define GFX_INSTR_INC(x) ((void)0)
+/* The drivers' shared check, over a frame info of what it reads */
+#define RARCH_VIDEO_DRIVER_H__
+#define __GFX_INSTRUMENT_H
+#include <stdint.h>
+typedef struct { bool frame_repeat; uint32_t frame_pixels_id; } video_frame_info_t;
+#include "gfx/video_frame_held.h"
+
 typedef int DXGI_FORMAT;
 typedef const char *D3D10ShaderResourceView;
 typedef const char *D3D10SamplerState;
@@ -23,10 +33,8 @@ typedef struct
    struct { texture_t texture; bool active; } sw_direct;
    struct
    {
-      const void *src;
+      video_frame_held_t held;
       const void *preset;
-      unsigned pitch;
-      unsigned dims;
       DXGI_FORMAT format;
       bool direct;
    } upload;
@@ -42,7 +50,7 @@ typedef struct
 } texture_sem_t;
 #define RARCH_FILTER_UNSPEC 0
 
-static bool lend, direct_fails, threaded;
+static bool lend, direct_fails;
 static unsigned lends, directs, stagings;
 
 static int d3d10_sw_lend_find(d3d10_video_t *d3d10, const void *frame,
@@ -79,7 +87,6 @@ static void d3d10_update_texture(void *device, int w, int h, int pitch,
    (void)texture;
    stagings++;
 }
-static bool video_driver_thread_wrapper_active(void) { return threaded; }
 
 #include "upload.inc"
 
@@ -112,11 +119,16 @@ static unsigned failures;
 
 static char frame_a[4], frame_b[4];
 
+static uint32_t pixels_id;
+
 static void push(d3d10_video_t *d3d10, const void *frame, bool views,
       bool repeat)
 {
+   video_frame_info_t info;
+   info.frame_repeat    = repeat;
+   info.frame_pixels_id = pixels_id;
    lends = directs = stagings = 0;
-   d3d10_frame_upload(d3d10, frame, 256, 224, 1024, views, repeat);
+   d3d10_frame_upload(d3d10, frame, 256, 224, 1024, views, &info);
 }
 
 int main(void)
@@ -177,9 +189,18 @@ int main(void)
    CHECK(stagings == 1 && !v.sw_direct.active);
    direct_fails = false;
 
-   /* The wrapper can refill a frame's buffer: never kept */
+   /* The wrapper can refill a frame's buffer: kept by the pixels' id,
+    * and never without one */
    threaded = true;
    push(&v, frame_a, false, false);
+   push(&v, frame_a, false, true);
+   CHECK(directs == 1);
+   pixels_id = 1;
+   push(&v, frame_a, false, false);
+   CHECK(directs == 1);
+   push(&v, frame_a, false, true);
+   CHECK(!directs && !stagings);
+   pixels_id = 2;
    push(&v, frame_a, false, true);
    CHECK(directs == 1);
 

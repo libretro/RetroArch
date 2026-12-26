@@ -73,6 +73,7 @@
 #include "../common/menu_bloom.h"
 #include "../font_driver.h"
 #include "../gfx_instrument.h"
+#include "../video_frame_held.h"
 #include "../common/win32_common.h"
 #include "../../performance_counters.h"
 #include "../../menu/menu_driver.h"
@@ -1278,14 +1279,10 @@ typedef struct
    unsigned            hdr_mode_latched;
 #endif
    /* The software frame filter.history[0] holds: a redraw of it is
-    * drawn from there, not uploaded again. Without the threaded
-    * wrapper only, whose buffers a frame the driver never drew can
-    * refill. src NULL for none. */
+    * drawn from there, not uploaded again. */
    struct
    {
-      const void  *src;
-      unsigned     pitch;
-      unsigned     dims;
+      video_frame_held_t held;
       DXGI_FORMAT  format;
    } upload;
    /* The filter chain's passes reading sensors, counted */
@@ -6016,7 +6013,7 @@ static bool d3d12_gfx_set_shader(void* data, enum rarch_shader_type type, const 
       d3d12_queue_drain(d3d12);
    }
    d3d12_free_shader_preset(d3d12);
-   d3d12->upload.src = NULL;
+   d3d12->upload.held.held_src = NULL;
 
    if (!path || !*path)
    {
@@ -8580,7 +8577,7 @@ static void d3d12_frame_storage(d3d12_video_t *d3d12,
    front->desc.Width  = width;
    front->desc.Height = height;
    front->srv_heap    = &d3d12->desc.srv_heap;
-   d3d12->upload.src  = NULL;
+   d3d12->upload.held.held_src = NULL;
    if (borrowed)
    {
       front->size_data.x = (float)width;
@@ -13663,7 +13660,7 @@ recording_resize_deferred:;
       {
          front->desc.Format = source_format;
          d3d12->flags |= D3D12_ST_FLAG_INIT_HISTORY;
-         d3d12->upload.src = NULL;
+         d3d12->upload.held.held_src = NULL;
          /* History initialization allocates every slot, including the
           * front. Do not allocate it twice on a format change. */
          if (!history)
@@ -13715,7 +13712,7 @@ recording_resize_deferred:;
                   ? D3D12_FRAME_MAPPING_2101010 : 0;
                d3d12_chain_init_history(d3d12, &d3d12->filter, width, height);
                d3d12->flags &= ~D3D12_ST_FLAG_INIT_HISTORY;
-               d3d12->upload.src = NULL;
+               d3d12->upload.held.held_src = NULL;
             }
             else
             {
@@ -13727,7 +13724,7 @@ recording_resize_deferred:;
                for (k = d3d12->filter.shader_preset->history_size; k > 0; k--)
                   d3d12->filter.history[k] = d3d12->filter.history[k - 1];
                d3d12->filter.history[0] = tmp;
-               d3d12->upload.src        = NULL;
+               d3d12->upload.held.held_src = NULL;
             }
 
             /* History rotation moves texture[0] to a history slot,
@@ -13812,16 +13809,11 @@ recording_resize_deferred:;
          sw_src.pitch  = pitch;
          /* The cached frame redrawn: already in history[0], drawn from
           * there again. Not while views take the frame. */
-         if (     video_info->frame_repeat
-               && !video_info->views.num_views
-               && frame  == d3d12->upload.src
-               && pitch  == d3d12->upload.pitch
-               && VIDEO_SCALE_PACK(width, height) == d3d12->upload.dims
-               && d3d12->format == d3d12->upload.format)
-         {
-            GFX_INSTR_INC(GFX_INSTR_FRAME_KEPT);
+         if (     !video_info->views.num_views
+               && d3d12->format == d3d12->upload.format
+               && video_frame_held_is(&d3d12->upload.held, frame,
+                  VIDEO_SCALE_PACK(width, height), pitch, video_info))
             sw_kept = true;
-         }
          else if (d3d12_frame_mem_window(d3d12, frame, width, height, pitch,
                   &slot, &layout, &window))
          {
@@ -13851,7 +13843,7 @@ recording_resize_deferred:;
           * preset they may have each view written straight in */
          sw_pending = !sw_kept;
          if (!sw_kept)
-            d3d12->upload.src = NULL;
+            d3d12->upload.held.held_src = NULL;
       }
    }
    cmd->lpVtbl->IASetVertexBuffers(cmd, 0, 1, &d3d12->frame.vbo_view);
@@ -13897,13 +13889,11 @@ recording_resize_deferred:;
    {
       d3d12_sw_upload(d3d12, &d3d12->filter.history[0], &sw_src, 0, 0,
             width, height);
-      if (     !video_driver_thread_wrapper_active()
-            && !(  d3d12->filter.shader_preset
-                && d3d12->filter.shader_preset->history_size))
+      if (!(  d3d12->filter.shader_preset
+            && d3d12->filter.shader_preset->history_size))
       {
-         d3d12->upload.src    = frame;
-         d3d12->upload.pitch  = pitch;
-         d3d12->upload.dims   = VIDEO_SCALE_PACK(width, height);
+         video_frame_held_set(&d3d12->upload.held, frame,
+               VIDEO_SCALE_PACK(width, height), pitch, video_info);
          d3d12->upload.format = d3d12->format;
       }
    }

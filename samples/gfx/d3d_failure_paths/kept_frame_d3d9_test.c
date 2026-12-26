@@ -1,8 +1,9 @@
 /* The D3D9 drivers' ring of frame textures, their shipping choice of what
  * to upload: a new frame goes into the next slot; the cached frame redrawn
  * is drawn from the slot that holds it, the ring where it was after; any
- * other frame, size or pitch, a preset that reads earlier frames, the
- * threaded wrapper and a ring made again have it uploaded. */
+ * other frame, size or pitch, a preset that reads earlier frames, other
+ * pixels in a buffer of the threaded wrapper's and a ring made again have
+ * it uploaded. */
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
@@ -46,17 +47,29 @@ static int make_tex(LPDIRECT3DTEXTURE9 *out)
 #define d3d9_sw_fb_release(fb, t) ((void)(t))
 #define next_pow2(x) (x)
 
+/* The drivers' shared check, over a frame info of what it reads */
+#define RARCH_VIDEO_DRIVER_H__
+#define __GFX_INSTRUMENT_H
+typedef struct { bool frame_repeat; uint32_t frame_pixels_id; } video_frame_info_t;
+#include "gfx/video_frame_held.h"
+
 #include "kept_frame_d3d9.inc"
 
 static unsigned failures;
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL %u: %s\n", \
    (unsigned)__LINE__, #x); failures++; } } while (0)
 
+static uint32_t pixels_id;
+
 /* A frame drawn: whether it was uploaded, and from which slot */
 static bool draw(chain_t *c, const void *frame, unsigned dims,
       unsigned pitch, bool repeat, unsigned *slot)
 {
-   bool up     = keep_frame(c, frame, dims, pitch, repeat) != NULL;
+   video_frame_info_t info;
+   bool up;
+   info.frame_repeat    = repeat;
+   info.frame_pixels_id = pixels_id;
+   up          = keep_frame(c, frame, dims, pitch, &info) != NULL;
    *slot       = c->prev.ptr;
    c->prev.ptr = (c->prev.ptr + 1) & TEXTURESMASK;
    return up;
@@ -97,9 +110,16 @@ int main(int argc, char **argv)
    c.prev.sampled = true;
    CHECK(draw(&c, b, VIDEO_SCALE_PACK(4, 2), 32, true, &slot));
    c.prev.sampled = false;
-   /* The wrapper's buffers are filled again */
+   /* The wrapper's buffers are filled again: kept by the pixels' id,
+    * and never without one */
    wrapper = true;
    CHECK(draw(&c, a, dims, 16, false, &slot));
+   CHECK(draw(&c, a, dims, 16, true, &slot));
+   pixels_id = 1;
+   CHECK(draw(&c, a, dims, 16, false, &slot));
+   CHECK(!draw(&c, a, dims, 16, true, &slot));
+   CHECK(!draw(&c, a, dims, 16, false, &slot));
+   pixels_id = 2;
    CHECK(draw(&c, a, dims, 16, true, &slot));
 
    if (failures)

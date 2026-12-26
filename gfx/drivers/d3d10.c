@@ -52,6 +52,7 @@
 
 #include "../common/menu_bloom.h"
 #include "../font_driver.h"
+#include "../video_frame_held.h"
 #include "../common/d3d_common.h"
 #include "../common/win32_common.h"
 #include "../video_shader_parse.h"
@@ -431,14 +432,11 @@ typedef struct
    } sw_direct;
    /* The software frame chain.history[0] - or sw_direct's texture, with
     * direct set - holds: a redraw of it is drawn from there, not
-    * uploaded again. Without the threaded wrapper only, whose buffers
-    * a frame the driver never drew can refill. src NULL for none. */
+    * uploaded again. */
    struct
    {
-      const void   *src;
+      video_frame_held_t held;
       const void   *preset;
-      unsigned      pitch;
-      unsigned      dims;
       DXGI_FORMAT   format;
       bool          direct;
    } upload;
@@ -3152,7 +3150,7 @@ static void d3d10_free_shader_preset(d3d10_video_t* d3d10)
    d3d10_views_free_chains(d3d10, 0);
    d3d10->views.chains.preset_failed = false;
    d3d10_chain_free(&d3d10->chain, false);
-   d3d10->upload.src = NULL;
+   d3d10->upload.held.held_src = NULL;
    d3d10->flags &= ~(D3D10_ST_FLAG_INIT_HISTORY | D3D10_ST_FLAG_RESIZE_RTS);
    d3d10_sensor_readers_sync(&d3d10->chain, &d3d10->sensor_readers);
 }
@@ -5660,33 +5658,36 @@ static void d3d10_set_view_count(void *data, unsigned count)
  * keeps it as history. */
 static void d3d10_frame_upload(d3d10_video_t *d3d10, const void *frame,
       unsigned width, unsigned height, unsigned pitch, bool views,
-      bool repeat)
+      const video_frame_info_t *info)
 {
    const struct video_shader *preset = d3d10->chain.shader_preset;
    bool history                      = preset && preset->history_size;
    bool lent                         = false;
 
    /* The cached frame redrawn: already where the last upload put it */
-   if (     repeat
-         && frame              == d3d10->upload.src
-         && pitch              == d3d10->upload.pitch
-         && d3d10->format      == d3d10->upload.format
+   if (     d3d10->format      == d3d10->upload.format
          && (const void*)preset == d3d10->upload.preset
-         && VIDEO_SCALE_PACK(width, height) == d3d10->upload.dims)
+         && video_frame_held_is(&d3d10->upload.held, frame,
+            VIDEO_SCALE_PACK(width, height), pitch, info))
    {
       d3d10->sw_direct.active = d3d10->upload.direct;
       return;
    }
-   d3d10->upload.src = NULL;
+   d3d10->upload.held.held_src = NULL;
    /* Views may read the frame, so it stays mapped */
    if (!views)
    {
       unsigned lx = 0, ly = 0;
       int slot = d3d10_sw_lend_find(d3d10, frame, width, height,
             pitch, &lx, &ly);
-      lent = d3d10_frame_mem_push(d3d10, frame, width, height, pitch)
-         || d3d10_sw_lend_push(d3d10, slot, lx, ly, width, height);
+      if ((lent = d3d10_frame_mem_push(d3d10, frame, width, height, pitch)))
+         GFX_INSTR_INC(GFX_INSTR_FRAME_MEM);
+      else if ((lent = d3d10_sw_lend_push(d3d10, slot, lx, ly,
+                  width, height)))
+         GFX_INSTR_INC(GFX_INSTR_FRAME_LENT_WINDOW);
    }
+   if (!lent)
+      GFX_INSTR_INC(GFX_INSTR_FRAME_COPY_HOST);
    /* For views the main chain, and its history, is not drawn */
    d3d10->sw_direct.active = !lent && (views || !history)
       && d3d10_sw_direct_upload(d3d10, width, height, pitch, frame);
@@ -5694,12 +5695,11 @@ static void d3d10_frame_upload(d3d10_video_t *d3d10, const void *frame,
          && d3d10->chain.history[0].staging)
       d3d10_update_texture(d3d10->device, width, height, pitch,
             d3d10->format, frame, &d3d10->chain.history[0]);
-   if (!history && !video_driver_thread_wrapper_active())
+   if (!history)
    {
-      d3d10->upload.src    = frame;
+      video_frame_held_set(&d3d10->upload.held, frame,
+            VIDEO_SCALE_PACK(width, height), pitch, info);
       d3d10->upload.preset = preset;
-      d3d10->upload.pitch  = pitch;
-      d3d10->upload.dims   = VIDEO_SCALE_PACK(width, height);
       d3d10->upload.format = d3d10->format;
       d3d10->upload.direct = d3d10->sw_direct.active;
    }
@@ -5906,12 +5906,12 @@ static bool d3d10_gfx_frame(
 
       if (frame != RETRO_HW_FRAME_BUFFER_VALID)
          d3d10_frame_upload(d3d10, frame, width, height, pitch, views,
-               video_info->frame_repeat);
+               video_info);
       else
          d3d10->sw_direct.active = false;
    }
    else if (frame)
-      d3d10->upload.src = NULL;   /* not uploaded: no repeat of it is kept */
+      d3d10->upload.held.held_src = NULL;   /* not uploaded: no repeat of it is kept */
 
    stride = sizeof(d3d10_vertex_t);
    context->lpVtbl->IASetVertexBuffers(

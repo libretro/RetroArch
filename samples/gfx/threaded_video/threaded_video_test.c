@@ -22358,16 +22358,13 @@ int main(int argc, char *argv[])
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gdi")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d8")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d9_hlsl")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d10")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d11")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d12")))
+   {
       lane_paused_kept_frame();
-   if (getenv("HARNESS_VIDEO_DRIVER")
-         && (  !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "sdl2")
-            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "sdl3")
-            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "x11")
-            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "xvideo")
-            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gdi")))
       lane_threaded_kept_frame();
+   }
    if (getenv("HARNESS_VIDEO_DRIVER")
          && (  !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "x11")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "xvideo")))

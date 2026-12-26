@@ -33,6 +33,7 @@
 #include <retro_atomic.h>
 
 #include "../video_driver.h"
+#include "../video_frame_held.h"
 #include "gl_common.h"
 #if defined(HAVE_SHADERPIPELINE) && defined(HAVE_GLSL)
 #include "../drivers_shader/shader_glsl.h"
@@ -273,14 +274,8 @@ struct gl2
    unsigned video_dims;
 
    unsigned tex_index; /* For use with PREV. */
-   /* The software frame texture[tex_index] holds, for the cached
-    * frame's redraws; src NULL when it must go up again */
-   struct
-   {
-      const void *src;
-      unsigned pitch;
-      unsigned dims;
-   } upload;
+   /* The software frame texture[tex_index] holds, for its redraws */
+   video_frame_held_t frame_held;
    unsigned textures;
    unsigned fbo_feedback_pass;
    unsigned rotation;

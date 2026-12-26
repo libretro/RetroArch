@@ -638,7 +638,7 @@ struct test_fence { struct test_fence_ops *lpVtbl; uint64_t done; };
 typedef struct
 {
    void *device;
-   struct { const void *src; } upload;
+   struct { struct { const void *held_src; } held; } upload;
    D3D12Resource          hw_render_texture;
    DXGI_FORMAT            hw_render_texture_format;
    d3d12_upscaler_t      *ngx;
@@ -1010,9 +1010,9 @@ static void test_frame_storage(void)
    memset(&d, 0, sizeof(d));
    t->desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
    t->handle = t;
-   d.upload.src = t;
+   d.upload.held.held_src = t;
    d3d12_frame_storage(&d, 1280, 960, true);
-   CHECK(!t->handle && !d.upload.src && storage_drops == 1);
+   CHECK(!t->handle && !d.upload.held.held_src && storage_drops == 1);
    CHECK(t->desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM);
    CHECK(t->size_data.x == 1280 && t->size_data.y == 960);
    CHECK_NEAR(t->size_data.z, 1.0 / 1280);

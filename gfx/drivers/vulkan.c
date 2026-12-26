@@ -56,6 +56,7 @@
 #include "../font_driver.h"
 #include "../video_driver.h"
 #include "../gfx_instrument.h"
+#include "../video_frame_held.h"
 #ifdef HAVE_THREADS
 #include "../video_thread_wrapper.h"
 #endif
@@ -833,14 +834,10 @@ typedef struct vk
    unsigned num_frame_resources;
    unsigned last_valid_index;
    /* The software frame the texture at last_valid_index holds: a
-    * redraw of it is drawn from there, not uploaded again. Without
-    * the threaded wrapper only, whose buffers a frame the driver never
-    * drew can refill. src NULL for none. */
+    * redraw of it is drawn from there, not uploaded again. */
    struct
    {
-      const void *src;
-      size_t      pitch;
-      unsigned    dims;
+      video_frame_held_t held;
       VkFormat    fmt;
    } upload;
    /* Format and HDR state of retained renderer resources. */
@@ -7316,7 +7313,7 @@ static void vulkan_deinit_textures(vk_t *vk)
    /* The cache may point into a swapchain texture we are about to
     * unmap. Retire it and wait out any reader before doing so. */
    video_driver_cached_frame_retire();
-   vk->upload.src = NULL;
+   vk->upload.held.held_src = NULL;
 
    vkDestroySampler(vk->context->device, vk->samplers.nearest,        NULL);
    vkDestroySampler(vk->context->device, vk->samplers.linear,         NULL);
@@ -18851,17 +18848,14 @@ static bool vulkan_frame(void *data, const void *frame,
 #ifdef HAVE_RECORD_PYROWAVE_VULKAN
    if (video_info->recording_pyrowave_receive) frame = NULL;
 #endif
-   if (     frame && video_info->frame_repeat
-         && frame == vk->upload.src
-         && dims  == vk->upload.dims
-         && pitch == vk->upload.pitch
-         && vk->tex_fmt == vk->upload.fmt
+   if (     vk->tex_fmt == vk->upload.fmt
          && !(vk->flags & VK_FLAG_HW_ENABLE)
-         && !vulkan_views_write_wanted(vk, video_info))
+         && !vulkan_views_write_wanted(vk, video_info)
+         && video_frame_held_is(&vk->upload.held, frame, dims, pitch,
+            video_info))
    {
       /* The cached frame redrawn: already in the texture it was
        * uploaded to, which is what gets sampled */
-      GFX_INSTR_INC(GFX_INSTR_FRAME_KEPT);
    }
    else if (     frame && VIDEO_SCALE_W(dims) && VIDEO_SCALE_H(dims)
          && !(vk->flags & VK_FLAG_HW_ENABLE)
@@ -18878,7 +18872,9 @@ static bool vulkan_frame(void *data, const void *frame,
       views_buf_x          = frame_mem_x;
       views_buf_y          = frame_mem_y;
       vk->last_valid_index = frame_index;
-      vk->upload.src       = NULL;
+      vk->upload.fmt       = vk->tex_fmt;
+      video_frame_held_set(&vk->upload.held, views_pending ? NULL : frame,
+            dims, pitch, video_info);
    }
    else if (frame && VIDEO_SCALE_W(dims) && VIDEO_SCALE_H(dims)
          && (!(vk->flags & VK_FLAG_HW_ENABLE)))
@@ -19037,11 +19033,10 @@ static bool vulkan_frame(void *data, const void *frame,
          video_driver_cached_frame_retire();
 
       vk->last_valid_index = frame_index;
-      vk->upload.src       = (retire_cached
-            || video_driver_thread_wrapper_active()) ? NULL : frame;
-      vk->upload.pitch     = pitch;
-      vk->upload.dims      = dims;
       vk->upload.fmt       = vk->tex_fmt;
+      video_frame_held_set(&vk->upload.held,
+            (retire_cached || views_pending) ? NULL : frame, dims, pitch,
+            video_info);
    }
 
    vk->views.map      = NULL;

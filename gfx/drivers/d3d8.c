@@ -70,6 +70,7 @@
 #include "../font_driver.h"
 #include "../gfx_display.h"
 #include "../gfx_instrument.h"
+#include "../video_frame_held.h"
 #ifdef HAVE_GFX_WIDGETS
 #include "../gfx_widgets.h"
 #endif
@@ -249,10 +250,8 @@ typedef struct d3d8_renderchain
     * window the views read where the core pushed it */
    size_t held_off;
    unsigned held_pitch;
-   /* The frame last copied in, and its pitch, for the cached frame's
-    * redraws; NULL when it must be copied again */
-   const void *copied;
-   unsigned copied_pitch;
+   /* The frame last copied in, for its redraws */
+   video_frame_held_t copied;
    unsigned last_dims;
    void *vertex_decl;
    unsigned tex_dims;
@@ -642,7 +641,8 @@ static void d3d8_sw_fb_settle(d3d8_renderchain_t *chain, size_t off,
 static void d3d8_blit_to_texture(
       d3d8_renderchain_t *chain,
       const void *frame,
-      unsigned width, unsigned height, unsigned pitch, bool repeat)
+      unsigned width, unsigned height, unsigned pitch,
+      const video_frame_info_t *info)
 {
    D3DLOCKED_RECT lr;
    RECT r;
@@ -665,7 +665,7 @@ static void d3d8_blit_to_texture(
       d3d8_sw_fb_settle(chain, (size_t)((const uint8_t*)frame - chain->lent),
             width, height, pitch);
       chain->held   = (const uint8_t*)frame;
-      chain->copied = NULL;
+      chain->copied.held_src = NULL;
       return;
    }
    /* The frame the texture already holds, drawn again */
@@ -685,13 +685,9 @@ static void d3d8_blit_to_texture(
       }
       return;
    }
-   if (     repeat && !chain->lent && frame && frame == chain->copied
-         && pitch == chain->copied_pitch
-         && chain->content_dims == dims)
-   {
-      GFX_INSTR_INC(GFX_INSTR_FRAME_KEPT);
+   if (     !chain->lent && chain->content_dims == dims
+         && video_frame_held_is(&chain->copied, frame, dims, pitch, info))
       return;
-   }
    /* A loan the core did not push: what it left is overwritten below */
    if (chain->lent)
    {
@@ -699,7 +695,7 @@ static void d3d8_blit_to_texture(
       chain->content_dims = 0;
    }
    chain->held   = NULL;
-   chain->copied = NULL;
+   chain->copied.held_src = NULL;
 
    if (chain->content_dims != dims)
    {
@@ -728,10 +724,7 @@ static void d3d8_blit_to_texture(
          memcpy((uint8_t*)lr.pBits + (size_t)y * lr.Pitch,
                (const uint8_t*)frame + (size_t)y * pitch, row);
       IDirect3DTexture8_UnlockRect(tex, 0);
-      /* The wrapper fills its buffers again */
-      if (!video_driver_thread_wrapper_active())
-         chain->copied    = frame;
-      chain->copied_pitch = pitch;
+      video_frame_held_set(&chain->copied, frame, dims, pitch, info);
    }
 }
 
@@ -768,7 +761,7 @@ static void d3d8_sw_fb_read_end(d3d8_renderchain_t *chain,
    }
    if (frame)
    {
-      chain->copied = NULL;
+      chain->copied.held_src = NULL;
       chain->held   = NULL;
       if (d3d8_sw_fb_lies_in(chain, frame, width, height, pitch))
       {
@@ -794,7 +787,7 @@ static void d3d8_render(
       d3d8_renderchain_t *chain,
       const void *frame,
       unsigned frame_width, unsigned frame_height,
-      unsigned pitch, unsigned rotation, bool repeat)
+      unsigned pitch, unsigned rotation, const video_frame_info_t *info)
 {
    /* A frame past the size the core declared grows the texture rather
     * than run past it, or is cut to it when it can't grow. */
@@ -827,7 +820,7 @@ static void d3d8_render(
       }
    }
    d3d8_blit_to_texture(chain, frame, frame_width, frame_height, pitch,
-         repeat);
+         info);
    d3d8_set_vertices(d3d, chain, 1, frame_width, frame_height, chain->frame_count);
    d3d8_draw_frame(d3d, d3dr, chain);
    chain->frame_count++;
@@ -3975,7 +3968,7 @@ static bool d3d8_frame(void *data, const void *frame,
 #endif
    d3d8_render(d3d, d3d->dev, (d3d8_renderchain_t*)d3d->renderchain_data, frame,
             frame_width, frame_height,
-            pitch, d3d->dev_rotation, video_info->frame_repeat);
+            pitch, d3d->dev_rotation, video_info);
 
    if (black_frame_insertion && !d3d->menu->enabled)
    {
