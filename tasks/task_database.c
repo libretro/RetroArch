@@ -144,6 +144,7 @@ static char *scan_results_database_name(scan_results_t *sr, const char *name)
 {
    size_t bucket = djb2_calculate(name) % ARRAY_SIZE(sr->databases);
    char *entry = sr->databases[bucket];
+   const char *next_link;
    scan_result_database_strings_t *block = sr->database_strings;
    size_t bytes;
    size_t record_size;
@@ -153,7 +154,8 @@ static char *scan_results_database_name(scan_results_t *sr, const char *name)
    {
       if (!strcmp(entry + sizeof(entry), name))
          return entry + sizeof(entry);
-      memcpy(&entry, entry, sizeof(entry));
+      next_link = entry;
+      memcpy(&entry, next_link, sizeof(entry));
    }
    bytes = strlen(name) + 1;
    if (bytes > (size_t)-1 - sizeof(entry))
