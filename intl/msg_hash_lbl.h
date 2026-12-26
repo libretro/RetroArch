@@ -1308,6 +1308,14 @@ MSG_HASH(
    "video_layout_display_gap"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VIDEO_GAME_LAYOUTS_SAVE,
+   "video_game_layouts_save"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VIDEO_GAME_LAYOUTS_REMOVE,
+   "video_game_layouts_remove"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VIDEO_SCREEN_SETTINGS,
    "video_screen%u_settings"
    )

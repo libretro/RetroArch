@@ -175,9 +175,10 @@ void menu_setting_video_screen_display_values(void);
  * the core has */
 unsigned menu_setting_video_screens(void);
 
-/* Main thread, each iteration and before a desktop companion's pump:
- * the rows of each screen whose published values moved since they last
- * took them take them; a Display row holding what it last read follows. */
+/* Main thread, each iteration, before a desktop companion's pump and from
+ * a row's action that changes what other rows show: the rows of each
+ * screen whose published values moved since they last took them take them;
+ * a Display row holding what it last read follows. */
 void menu_setting_video_screens_shown(void);
 
 /* Any thread: Game Screen @screen's Display row as it reads */

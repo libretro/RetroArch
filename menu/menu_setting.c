@@ -6094,14 +6094,15 @@ static int setting_action_video_layout_display_clear(
 
 /* Game Screens lists its layout's rows: a layout written elsewhere has it
  * built again, in place, while the menu shows it. So has a display's page,
- * and a display that comes or goes. A list already to be built is left
- * alone: after a dropdown pick it is not the one shown. */
+ * a display that comes or goes, and a game's own layouts. A list already to
+ * be built is left alone: after a dropdown pick it is not the one shown. */
 static void setting_video_layout_relist(void)
 {
    const char *label          = NULL;
    struct menu_state *menu_st = menu_state_get_ptr();
    bool game                  =
-      setting_video_layout_value.layout != menu_st->screen_layout_listed;
+         setting_video_layout_value.layout != menu_st->screen_layout_listed
+      || video_driver_game_layouts()       != menu_st->game_layouts_listed;
    bool page                  = false;
 #ifdef HAVE_VIDEO_WINDOWS
    if (setting_video_layout_rows.stale)

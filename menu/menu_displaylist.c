@@ -10738,6 +10738,12 @@ static void menu_displaylist_restore_game_screens_row(
 
    if (!row)
       return;
+   /* These two take each other's place */
+   if (     row == MENU_ENUM_LABEL_VIDEO_GAME_LAYOUTS_SAVE
+         || row == MENU_ENUM_LABEL_VIDEO_GAME_LAYOUTS_REMOVE)
+      row = menu_st->game_layouts_listed == VIDEO_GAME_LAYOUTS_IN_USE
+         ? MENU_ENUM_LABEL_VIDEO_GAME_LAYOUTS_REMOVE
+         : MENU_ENUM_LABEL_VIDEO_GAME_LAYOUTS_SAVE;
    for (i = 0; i < list->size; i++)
    {
       const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
@@ -12563,9 +12569,29 @@ static unsigned menu_displaylist_video_layout_display_rows(
 }
 #endif
 
+/* The row that gives the running game its own layouts, or removes them */
+static unsigned menu_displaylist_video_game_layouts_row(menu_rows_t *list)
+{
+   unsigned state = video_driver_game_layouts();
+   menu_state_get_ptr()->game_layouts_listed = state;
+   if (state == VIDEO_GAME_LAYOUTS_CAN_SAVE)
+      return menu_displaylist_append_message(list,
+            MENU_ENUM_LABEL_VALUE_VIDEO_GAME_LAYOUTS_SAVE,
+            MENU_ENUM_LABEL_VIDEO_GAME_LAYOUTS_SAVE_STR,
+            MENU_ENUM_LABEL_VIDEO_GAME_LAYOUTS_SAVE,
+            MENU_SETTING_ACTION_VIDEO_GAME_LAYOUTS_SAVE);
+   if (state == VIDEO_GAME_LAYOUTS_IN_USE)
+      return menu_displaylist_append_message(list,
+            MENU_ENUM_LABEL_VALUE_VIDEO_GAME_LAYOUTS_REMOVE,
+            MENU_ENUM_LABEL_VIDEO_GAME_LAYOUTS_REMOVE_STR,
+            MENU_ENUM_LABEL_VIDEO_GAME_LAYOUTS_REMOVE,
+            MENU_SETTING_ACTION_VIDEO_GAME_LAYOUTS_REMOVE);
+   return 0;
+}
+
 /* Screen Layout, then the settings the layout in use has: the default's,
  * or @display's own for its page. The companion builds its pages once, so
- * its list has them all, and no display's. */
+ * its list has them all, and no display's or game's. */
 static VIDEO_NOINLINE unsigned menu_displaylist_screen_layout_rows(
       menu_rows_t *list, settings_t *settings, const char *display,
       bool include_everything)
@@ -12612,11 +12638,12 @@ static VIDEO_NOINLINE unsigned menu_displaylist_screen_layout_rows(
    }
    count += menu_displaylist_add_setting(list, settings,
          MENU_ENUM_LABEL_VIDEO_LAYOUT_NEXT_SETTINGS, PARSE_ACTION, false);
+   if (include_everything)
+      return count;
 #ifdef HAVE_VIDEO_WINDOWS
-   if (!include_everything)
-      count += menu_displaylist_video_layout_display_rows(list);
+   count += menu_displaylist_video_layout_display_rows(list);
 #endif
-   return count;
+   return count + menu_displaylist_video_game_layouts_row(list);
 }
 
 /* The screen page and inline lists share these rows in display order. */

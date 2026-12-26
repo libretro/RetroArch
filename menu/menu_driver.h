@@ -444,6 +444,9 @@ enum menu_settings_type
    MENU_SETTING_ACTION_REMAP_FILE_RESET,
    MENU_SETTING_ACTION_REMAP_FILE_FLUSH,
 
+   MENU_SETTING_ACTION_VIDEO_GAME_LAYOUTS_SAVE,
+   MENU_SETTING_ACTION_VIDEO_GAME_LAYOUTS_REMOVE,
+
    MENU_SETTING_ACTION_CONTENTLESS_CORE_RUN,
    MENU_SETTING_ACTION_STATE_SLOT_RUN,
 
@@ -749,8 +752,10 @@ struct menu_state
    /* unsigned alignment */
    unsigned input_dialog_kb_idx;
    unsigned video_screen_selected;
-   /* The layout whose rows Game Screens was last built with */
+   /* What Game Screens was last built with: its layout, and the running
+    * game's enum video_game_layouts */
    unsigned screen_layout_listed;
+   unsigned game_layouts_listed;
    /* The slots whose rows read "Pressed", a bit each */
    uint32_t pads_marked;
    /* Each slot's buttons and hats down at the last scan, folded */

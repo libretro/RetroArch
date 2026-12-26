@@ -8230,6 +8230,22 @@ MSG_HASH(
    "%s has its own layout. This one is for the other displays."
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_GAME_LAYOUTS_SAVE,
+   "Save Layout for This Game"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_VIDEO_GAME_LAYOUTS_SAVE,
+   "Give this game its own copy of these layouts, each display's included. From then on, layout changes made in this game stay in its copy."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_GAME_LAYOUTS_REMOVE,
+   "Remove Layout for This Game"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_VIDEO_GAME_LAYOUTS_REMOVE,
+   "This game has its own layouts. Remove them to use the core's again."
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_DISPLAY,
    "Display"
    )
@@ -35081,6 +35097,22 @@ MSG_HASH(
 MSG_HASH(
    MSG_SCREEN_LAYOUT_NONE_TICKED,
    "No usable layouts are ticked in Next Layout Includes"
+   )
+MSG_HASH(
+   MSG_GAME_LAYOUTS_SAVED,
+   "Layout saved for this game."
+   )
+MSG_HASH(
+   MSG_GAME_LAYOUTS_SAVE_FAILED,
+   "Could not save this game's layout."
+   )
+MSG_HASH(
+   MSG_GAME_LAYOUTS_REMOVED,
+   "This game's layout removed."
+   )
+MSG_HASH(
+   MSG_GAME_LAYOUTS_REMOVE_FAILED,
+   "Could not remove this game's layout."
    )
 MSG_HASH(
    MSG_HW_RENDERED_MUST_USE_POSTSHADED_RECORDING,

@@ -24051,6 +24051,320 @@ static void test_layout_moved_relisted(void)
    layout_display_end();
 }
 
+/* The rows for a game's own layouts */
+static const char layout_game_save_row[]   = "video_game_layouts_save";
+static const char layout_game_remove_row[] = "video_game_layouts_remove";
+
+/* Game Screens has the row @label for the running game's own layouts, not
+ * the other one, right above Split Screens; NULL: neither */
+static bool layout_game_row(const char *label)
+{
+   static const struct
+   {
+      const char *label;
+      const char *name;
+      enum msg_hash_enums sublabel;
+   } rows[] = {
+      { layout_game_save_row,   "Save Layout for This Game",
+        MENU_ENUM_SUBLABEL_VIDEO_GAME_LAYOUTS_SAVE },
+      { layout_game_remove_row, "Remove Layout for This Game",
+        MENU_ENUM_SUBLABEL_VIDEO_GAME_LAYOUTS_REMOVE } };
+   const menu_rows_t *shown = &window_menu_shown;
+   unsigned r;
+   for (r = 0; r < ARRAY_SIZE(rows); r++)
+   {
+      struct menu_row_text fields;
+      char title_text[MENU_LABEL_MAX_LENGTH];
+      struct menu_row_view entry;
+      size_t at = window_menu_index(shown, rows[r].label);
+      if (!label || !string_is_equal(label, rows[r].label))
+      {
+         if (at < shown->size)
+            return false;
+         continue;
+      }
+      if (     at >= shown->size
+            || at + 1 != window_menu_index(shown, "video_split_screens"))
+         return false;
+      window_menu_entry(label, &entry, title_text, &fields);
+      if (     !string_is_equal(entry.path, rows[r].name)
+            || !string_is_empty(entry.value)
+            || !hdr_menu_row_shows(label, NULL, rows[r].sublabel))
+         return false;
+   }
+   return true;
+}
+
+/* A core and its game, by name, whose layouts go to a file at @path; the
+ * menu is shown until layout_game_rows_end() */
+static void layout_game_rows_begin(const char *game, char *path, size_t len)
+{
+   video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   settings_t *settings        = config_get_ptr();
+   char core_path[PATH_MAX_LENGTH];
+   /* The frame's own OSD would take a notice from the queue */
+   layout_hotkey_saved_font          = settings->bools.video_font_enable;
+   settings->bools.video_font_enable = false;
+   runloop_msg_queue_init();
+   screens_file_begin("Menu Core", core_path, sizeof(core_path));
+   fill_pathname_basedir(path, core_path, len);
+   strlcat(path, "layouts/Game.layouts.cfg", len);
+   filestream_delete(path);
+   strlcpy(prefs->library_name, "Menu Core", sizeof(prefs->library_name));
+   strlcpy(prefs->game_name, game, sizeof(prefs->game_name));
+   layout_menu_open();
+   menu_state_get_ptr()->flags      |= MENU_ST_FLAG_ALIVE;
+   layout_display_iterate();
+}
+
+static void layout_game_rows_end(void)
+{
+   hdr_menu_close();
+   screens_file_end();
+   runloop_msg_queue_deinit();
+   config_get_ptr()->bools.video_font_enable = layout_hotkey_saved_font;
+}
+
+/* OK on the row @label says @expected and nothing else, and the list then
+ * has the row @after in its place, the cursor on it */
+static void layout_game_press(const char *label, const char *expected,
+      const char *after)
+{
+   window_menu_go(label);
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(screens_test_msg(expected));
+   CHECK(screens_test_msg(NULL));
+   CHECK(layout_game_row(after));
+   CHECK(window_menu_on(after));
+}
+
+/* Screen Layout's value in Game Screens is @layout's name, and Large
+ * Screen Ratio is listed when that has one */
+static bool layout_game_default(unsigned layout)
+{
+   struct menu_row_text fields;
+   char title_text[MENU_LABEL_MAX_LENGTH];
+   struct menu_row_view entry;
+   window_menu_entry("video_screen_layout", &entry, title_text, &fields);
+   return string_is_equal(entry.value, layout_menu_names[layout])
+      && window_menu_has(&window_menu_shown, "video_screen_ratio")
+         == ((layout_menu_listed[layout] & 0x2u) != 0);
+}
+
+#ifndef _WIN32
+static void layout_game_rows_inaccessible(const char *path)
+{
+   char dir[PATH_MAX_LENGTH];
+
+   /* A privileged runner can traverse even a mode-000 directory. */
+   if (geteuid() == 0)
+      return;
+   fill_pathname_basedir(dir, path, sizeof(dir));
+   CHECK(path_is_valid(path));
+   if (chmod(dir, 0) == 0)
+   {
+      CHECK(!path_is_valid(path));
+      layout_game_press(layout_game_remove_row,
+            "Could not remove this game's layout.", layout_game_remove_row);
+      CHECK(chmod(dir, 0700) == 0);
+      CHECK(path_is_valid(path));
+      CHECK(video_driver_game_layouts() == VIDEO_GAME_LAYOUTS_IN_USE);
+      CHECK(layout_game_default(VIDEO_SCREEN_LAYOUT_LARGE_SMALL));
+      CHECK(layout_display_row(1, "DP-1", "Single"));
+   }
+   else
+      CHECK(false);
+}
+#endif
+
+/* DP Screen is docked with the most screens, and its layout has another
+ * slot in the game's set than in the core's: Screen Layout names it right
+ * after Save and Remove, before a frame */
+static void layout_game_rows_docked(void)
+{
+   static const char *const displays[3] = {
+      "Built-in Screen", "DP Screen", "DP Screen" };
+   const video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   char path[PATH_MAX_LENGTH];
+   layout_pair_begin();
+   layout_pair_displays(displays, 3);
+   video_driver_screen_layout_clear("Built-in Screen");
+   video_driver_screen_layout_clear("DP Screen");
+   layout_display_set("DP Screen", VIDEO_SCREEN_LAYOUT_HYBRID);
+   layout_display_set("HDMI Screen", VIDEO_SCREEN_LAYOUT_SINGLE);
+   layout_display_frame();
+   layout_game_rows_begin("Game", path, sizeof(path));
+   layout_why_frame();
+   CHECK(layout_why_main("DP Screen"));
+   layout_game_press(layout_game_save_row, "Layout saved for this game.",
+         layout_game_remove_row);
+   CHECK(layout_why_main("DP Screen"));
+   video_driver_screen_layout_clear("DP Screen");
+   video_driver_screen_layout_clear("HDMI Screen");
+   layout_display_set("HDMI Screen", VIDEO_SCREEN_LAYOUT_SINGLE);
+   layout_display_set("DP Screen", VIDEO_SCREEN_LAYOUT_VERTICAL);
+   CHECK(string_is_equal(prefs->layouts.display[1].name, "HDMI Screen"));
+   CHECK(string_is_equal(prefs->game.display[1].name, "DP Screen"));
+   layout_why_frame();
+   CHECK(layout_why_main("DP Screen"));
+   layout_game_press(layout_game_remove_row, "This game's layout removed.",
+         layout_game_save_row);
+   CHECK(layout_why_main("DP Screen"));
+   CHECK(!layout_why_frame());
+   CHECK(layout_why_main("DP Screen"));
+   layout_game_rows_end();
+   layout_pair_end();
+}
+
+/* Game Screens can give the running game its own layouts, and then remove
+ * them, with one row in one place. Each says how it went, and the rows
+ * have the layouts then in use before another frame or iteration. */
+static void test_layout_game_rows(void)
+{
+   static video_window_display_t display;
+   video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   settings_t *settings        = config_get_ptr();
+   struct menu_state *menu_st  = menu_state_get_ptr();
+   menu_search_terms_t terms;
+   menu_rows_t list;
+   char path[PATH_MAX_LENGTH];
+   char inside[PATH_MAX_LENGTH];
+   size_t was;
+
+   /* Neither without content, nor without a store in use */
+   layout_display_begin();
+   layout_display_list(0);
+   layout_display_frame();
+   layout_game_rows_begin("", path, sizeof(path));
+   CHECK(layout_display_row(2, "DP-2", "Default"));
+   CHECK(layout_game_row(NULL));
+   strlcpy(prefs->game_name, "Game", sizeof(prefs->game_name));
+   layout_display_iterate();
+   CHECK(layout_menu_in_place);
+   CHECK(layout_game_row(layout_game_save_row));
+   prefs->in_use = false;
+   video_screen_prefs_layouts_moved(prefs);
+   layout_display_iterate();
+   CHECK(layout_game_row(NULL));
+   prefs->in_use = true;
+   video_screen_prefs_layouts_moved(prefs);
+   layout_display_iterate();
+   CHECK(layout_game_row(layout_game_save_row));
+   CHECK(!layout_why_frame());
+
+   /* The desktop companion and the settings search offer neither, and the
+    * list shown is left as it is */
+   memset(&list, 0, sizeof(list));
+   menu_displaylist_build_list(&list, settings,
+         DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST, true);
+   CHECK(layout_menu_lists(&list, 0x1fu));
+   menu_rows_deinitialize(&list);
+   memset(&list, 0, sizeof(list));
+   memset(&terms, 0, sizeof(terms));
+   terms.size = 1;
+   menu_search_set_term(&terms, 0, "layout");
+   menu_settings_search_build(&list, settings, &terms);
+   CHECK(window_menu_has(&list, "video_screen_layout"));
+   CHECK(!window_menu_has(&list, layout_game_save_row));
+   menu_rows_deinitialize(&list);
+   CHECK(!layout_why_frame());
+   CHECK(layout_game_row(layout_game_save_row));
+
+   /* A file that cannot be written: the core's stay */
+   path_mkdir(path);
+   layout_game_press(layout_game_save_row,
+         "Could not save this game's layout.", layout_game_save_row);
+   CHECK(video_driver_game_layouts() == VIDEO_GAME_LAYOUTS_CAN_SAVE);
+   filestream_delete(path);
+
+   layout_display_set("DP-2", VIDEO_SCREEN_LAYOUT_HYBRID);
+   layout_why_frame();
+   was = window_menu_index(&window_menu_shown, layout_game_save_row);
+   layout_game_press(layout_game_save_row, "Layout saved for this game.",
+         layout_game_remove_row);
+   CHECK(layout_menu_in_place);
+   CHECK(menu_st->selection_ptr == was);
+   CHECK(path_is_valid(path));
+   CHECK(layout_game_default(VIDEO_SCREEN_LAYOUT_VERTICAL));
+   CHECK(layout_display_row(1, "DP-1", "Default"));
+   CHECK(layout_display_row(2, "DP-2", "Hybrid"));
+   CHECK(!layout_why_frame());
+
+   /* Other layouts in the game, and one that cannot be removed */
+   layout_display_set(NULL, VIDEO_SCREEN_LAYOUT_LARGE_SMALL);
+   layout_display_set("DP-1", VIDEO_SCREEN_LAYOUT_SINGLE);
+   video_driver_screen_layout_clear("DP-2");
+   layout_why_frame();
+#ifndef _WIN32
+   layout_game_rows_inaccessible(path);
+#endif
+   filestream_delete(path);
+   path_mkdir(path);
+   fill_pathname_join(inside, path, "file", sizeof(inside));
+   write_config(inside, "");
+   layout_game_press(layout_game_remove_row,
+         "Could not remove this game's layout.", layout_game_remove_row);
+   CHECK(video_driver_game_layouts() == VIDEO_GAME_LAYOUTS_IN_USE);
+   CHECK(layout_game_default(VIDEO_SCREEN_LAYOUT_LARGE_SMALL));
+   CHECK(layout_display_row(1, "DP-1", "Single"));
+   CHECK(layout_display_row(2, "DP-2", "Default"));
+   CHECK(layout_why_main("DP-1"));
+   filestream_delete(inside);
+   filestream_delete(path);
+
+   /* Removed over a display's page, which is right on the way back */
+   layout_display_open(1, "DP-1");
+   CHECK(layout_display_page(VIDEO_SCREEN_LAYOUT_SINGLE, true));
+   menu_entries_append(&window_menu_stack, "",
+         msg_hash_to_str(
+            MENU_ENUM_LABEL_DEFERRED_VIDEO_GAME_SCREENS_SETTINGS_LIST),
+         MENU_ENUM_LABEL_DEFERRED_VIDEO_GAME_SCREENS_SETTINGS_LIST,
+         0, 0, 0, NULL);
+   window_menu_refresh();
+   layout_menu_in_place = false;
+   layout_game_press(layout_game_remove_row, "This game's layout removed.",
+         layout_game_save_row);
+   CHECK(layout_menu_in_place);
+   CHECK(!path_is_valid(path));
+   CHECK(layout_game_default(VIDEO_SCREEN_LAYOUT_VERTICAL));
+   CHECK(layout_display_row(1, "DP-1", "Default"));
+   CHECK(layout_display_row(2, "DP-2", "Hybrid"));
+   CHECK(layout_why_main(NULL));
+   CHECK(!layout_why_frame());
+   window_menu_press(MENU_ACTION_CANCEL);
+   CHECK(layout_display_page(VIDEO_SCREEN_LAYOUT_VERTICAL, false));
+   window_menu_press(MENU_ACTION_CANCEL);
+
+   /* The game's alone had a row for the only display: the rows above go,
+    * and the cursor stays */
+   video_driver_screen_layout_clear("DP-2");
+   window_test_display(&display, 1, VIDEO_WINDOW_CONNECTION_UNKNOWN, true,
+         "DP-1");
+   video_driver_publish_window_displays(&display, 1);
+   layout_why_frame();
+   layout_game_press(layout_game_save_row, "Layout saved for this game.",
+         layout_game_remove_row);
+   layout_display_set("DP-1", VIDEO_SCREEN_LAYOUT_HYBRID);
+   layout_why_frame();
+   CHECK(layout_display_row(1, "DP-1", "Hybrid"));
+   was = window_menu_index(&window_menu_shown, layout_game_remove_row);
+   layout_game_press(layout_game_remove_row, "This game's layout removed.",
+         layout_game_save_row);
+   CHECK(menu_st->selection_ptr == was - 1);
+   CHECK(layout_display_row(1, NULL, NULL));
+
+   /* The core's unload */
+   video_driver_clear_views();
+   screens_test_core_done();
+   layout_display_iterate();
+   CHECK(layout_game_row(NULL));
+   CHECK(window_menu_on("video_screen_layout"));
+   layout_game_rows_end();
+   layout_display_end();
+
+   layout_game_rows_docked();
+}
+
 /* The displays are asked for once a frame has shown two screens to lay
  * out, and until the core is unloaded */
 static void test_window_displays_wanted(void)
@@ -27108,6 +27422,7 @@ int main(int argc, char **argv)
 #endif
    test_layout_why_placed();
    test_layout_moved_relisted();
+   test_layout_game_rows();
    test_layout_next_relisted();
    test_layout_game_remove_next();
 #ifdef HAVE_DYNAMIC

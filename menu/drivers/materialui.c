@@ -18720,6 +18720,7 @@ static void materialui_list_insert(void *userdata,
          case MENU_SETTING_ACTION_REMAP_FILE_REMOVE_CORE:
          case MENU_SETTING_ACTION_REMAP_FILE_REMOVE_CONTENT_DIR:
          case MENU_SETTING_ACTION_REMAP_FILE_REMOVE_GAME:
+         case MENU_SETTING_ACTION_VIDEO_GAME_LAYOUTS_REMOVE:
             node->layout.icon_texture_index = MUI_TEXTURE_REMOVE;
             node->layout.icon_type          = MUI_ICON_TYPE_INTERNAL;
             break;
@@ -18730,6 +18731,7 @@ static void materialui_list_insert(void *userdata,
          case MENU_SETTING_ACTION_REMAP_FILE_SAVE_CORE:
          case MENU_SETTING_ACTION_REMAP_FILE_SAVE_CONTENT_DIR:
          case MENU_SETTING_ACTION_REMAP_FILE_SAVE_GAME:
+         case MENU_SETTING_ACTION_VIDEO_GAME_LAYOUTS_SAVE:
             node->layout.icon_texture_index = MUI_TEXTURE_SAVE_STATE;
             node->layout.icon_type          = MUI_ICON_TYPE_INTERNAL;
             break;

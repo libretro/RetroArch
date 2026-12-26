@@ -4853,6 +4853,34 @@ static int action_ok_remap_file_remove_game(const char *path,
          idx, entry_idx, ACTION_OK_REMAP_FILE_REMOVE_GAME);
 }
 
+/* Refresh the published row values before the next frame. */
+static int generic_action_ok_video_game_layouts(bool done,
+      enum msg_hash_enums success, enum msg_hash_enums failure)
+{
+   const char *_msg = msg_hash_to_str(done ? success : failure);
+   runloop_msg_queue_push(_msg, strlen(_msg), 1, 100, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, done
+         ? MESSAGE_QUEUE_CATEGORY_SUCCESS : MESSAGE_QUEUE_CATEGORY_ERROR);
+   menu_setting_video_screens_shown();
+   return 0;
+}
+
+static int action_ok_video_game_layouts_save(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   return generic_action_ok_video_game_layouts(
+         video_driver_game_layouts_save(),
+         MSG_GAME_LAYOUTS_SAVED, MSG_GAME_LAYOUTS_SAVE_FAILED);
+}
+
+static int action_ok_video_game_layouts_remove(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   return generic_action_ok_video_game_layouts(
+         video_driver_game_layouts_remove(),
+         MSG_GAME_LAYOUTS_REMOVED, MSG_GAME_LAYOUTS_REMOVE_FAILED);
+}
+
 static int action_ok_remap_file_reset(const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx)
 {
@@ -11165,6 +11193,8 @@ static int menu_cbs_init_bind_ok_compare_label(menu_file_list_cbs_t *cbs,
          {MENU_ENUM_LABEL_REMAP_FILE_REMOVE_CONTENT_DIR,       action_ok_remap_file_remove_content_dir},
          {MENU_ENUM_LABEL_REMAP_FILE_REMOVE_GAME,              action_ok_remap_file_remove_game},
          {MENU_ENUM_LABEL_REMAP_FILE_RESET,                    action_ok_remap_file_reset},
+         {MENU_ENUM_LABEL_VIDEO_GAME_LAYOUTS_SAVE,             action_ok_video_game_layouts_save},
+         {MENU_ENUM_LABEL_VIDEO_GAME_LAYOUTS_REMOVE,           action_ok_video_game_layouts_remove},
          {MENU_ENUM_LABEL_INPUT_REMAP_FIND,                    action_ok_input_remap_find},
          {MENU_ENUM_LABEL_INPUT_PORT_CONTROLLERS,              action_ok_push_input_port_controllers_list},
          {MENU_ENUM_LABEL_INPUT_PORT_ANALOG,              action_ok_push_input_port_controllers_list},
