@@ -1313,11 +1313,12 @@ SCREEN_WINDOWS = dict(SCREEN_SMOOTH, video_windows_enable='true')
 SCREEN2_DISPLAY = (('Quick Menu', 'Game Screens', 'Bottom'),
                    'Display')
 # video_driver_init_internal's line, once per init: after the switch,
-# image_restart's or noshader_restart's restart.
+# noshader_restart's restart.
 SCREENS_RESTARTED_RE = re.compile(r'\[video_views\] screens switched'
                                   r'[\s\S]*\[Video\] Set video size to:')
-# noshader_restart's restart, then the new driver's first views: the line
-# above logs before that driver exists.
+# image_restart's or noshader_restart's restart, then the new driver's
+# first views: the line above logs before that driver exists, and a
+# screenshot asked for in between is lost with the old one.
 SCREENS_SHADER_RESTARTED_RE = re.compile(SCREENS_RESTARTED_RE.pattern
                                          + r'[\s\S]*' + DIRECT_RE.pattern)
 # Entries as SCREENS_DRAW_CASES', with 'preset' True to draw through the
@@ -2117,7 +2118,7 @@ SCREENS_IMAGE_CASES = [
      screens_image_beside(IMAGE_MIRRORED), {'until': SCREENS_SWITCHED_RE}),
     ('screens-image-restart', 'image_restart',
      screens_image_beside(IMAGE_QUADRANTS),
-     {'until': SCREENS_RESTARTED_RE, 'handins': 1}),
+     {'until': SCREENS_SHADER_RESTARTED_RE, 'handins': 1}),
     # A buffer lent before a restart of the driver, handed in after it.
     ('screens-image-lend-open', 'image_lend_open',
      screens_image_beside(IMAGE_QUADRANTS),
@@ -4653,7 +4654,7 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
             flipped += flip_errors(port, d, flips)
         if shown:
             flipped += shown_errors(port, d, shown)
-        if until and wait_for_views(p, d, 20, until):
+        if until and wait_for_views(p, d, regex=until):
             # The frames after the line take up what it logged.
             time.sleep(SETTLE)
         for i, point in enumerate(aim):
@@ -4687,7 +4688,7 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
         if screen_steps:
             serial = 0
             for label, wait_re, step_cmds, step_pts in screen_steps:
-                if wait_re and not wait_for_views(p, d, 20, wait_re):
+                if wait_re and not wait_for_views(p, d, regex=wait_re):
                     unlogged.append('%s: never logged /%s/'
                                     % (label, wait_re.pattern))
                     break
