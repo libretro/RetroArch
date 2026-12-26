@@ -48,6 +48,7 @@
 #include <file/file_path.h>
 
 #include "../../playlist.h"
+#include "../../menu/menu_rows.h"
 #include "../../verbosity.h"
 
 /* ------------------------------------------------------------------ */
@@ -2420,6 +2421,93 @@ static void lane_view_metadata(void)
    playlist_free(pl);
 }
 
+/* Bulk strings can be lent directly. A shared store makes later pushes
+ * use individual copies, whose failure must preserve a full playlist
+ * and leave the dedup index answering from the actual entries. */
+static void lane_bulk_strings_and_failed_insert(void)
+{
+   unsigned had = failures;
+   playlist_config_t cfg;
+   playlist_t *pl = NULL;
+   playlist_dedup_t *dedup = NULL;
+   playlist_lend_t *view = NULL;
+   const struct playlist_entry *kept = NULL;
+   struct playlist_entry first, rejected;
+   char path[512];
+
+   snprintf(path, sizeof(path), "%s/bulk_owned.lpl", fixture_dir);
+   config_defaults(&cfg, path);
+   cfg.capacity = 1;
+   pl = playlist_init(&cfg);
+   dedup = playlist_dedup_init();
+   CHECK(pl && dedup, "bulk strings: setup");
+   if (!pl || !dedup)
+      goto done;
+   playlist_dedup_seed_step(dedup, pl, NULL, NULL);
+   memset(&first, 0, sizeof(first));
+   first.path = (char*)"/games/bulk/first.rom";
+   first.label = (char*)"First";
+   first.core_path = first.core_name = (char*)"DETECT";
+   first.db_name = (char*)"Bulk.lpl";
+   first.crc32 = (char*)"00000000|crc";
+
+   deny_strdup = true;
+   CHECK(!playlist_dedup_check_add(dedup, pl, first.path, true),
+         "bulk strings: first entry absent");
+   CHECK(playlist_push_unchecked_dedup(pl, &first, dedup),
+         "bulk strings: stored without individual copies");
+   deny_strdup = false;
+   view = playlist_lend(pl);
+   CHECK(view && view->held && !view->own,
+         "bulk strings: snapshot retains the store directly");
+   if (!view || !view->held || view->own)
+      goto done;
+   CHECK(!menu_string_store_limit_growth(view->held, 4096),
+         "bulk strings: retained storage cannot be changed");
+
+   rejected = first;
+   rejected.path = (char*)"/games/bulk/rejected.rom";
+   rejected.label = (char*)"Rejected";
+   deny_strdup = true;
+   CHECK(!playlist_push(pl, &rejected),
+         "bulk strings: failed ordinary push is refused");
+   deny_strdup = false;
+   playlist_get_index(pl, 0, &kept);
+   CHECK(playlist_size(pl) == 1 && kept && streq(kept->label, "First"),
+         "bulk strings: failed push keeps the full playlist");
+
+   CHECK(!playlist_dedup_check_add(dedup, pl, rejected.path, true),
+         "bulk strings: rejected path begins absent");
+   strdup_allowance = 2;
+   CHECK(!playlist_push_unchecked_dedup(pl, &rejected, dedup),
+         "bulk strings: partially copied batch entry is refused");
+   strdup_allowance = -1;
+   playlist_get_index(pl, 0, &kept);
+   CHECK(playlist_size(pl) == 1 && kept && streq(kept->label, "First"),
+         "bulk strings: partial copy preserves existing data");
+   CHECK(!playlist_dedup_check_add(dedup, pl, rejected.path, false),
+         "bulk strings: failed insertion is absent from dedup");
+   CHECK(playlist_dedup_check_add(dedup, pl, first.path, false),
+         "bulk strings: existing data remains in dedup");
+   CHECK(playlist_push_unchecked_dedup(pl, &rejected, dedup),
+         "bulk strings: retry succeeds through the fallback");
+   playlist_clear(pl);
+   playlist_free(pl);
+   pl = NULL;
+   CHECK(view->count == 1 && streq(view->rows[0].label, "First")
+         && streq(view->rows[0].db_name, "Bulk.lpl")
+         && streq(view->rows[0].crc32, "00000000|crc"),
+         "bulk strings: snapshot outlives mutation, clear and free");
+
+done:
+   deny_strdup = false;
+   strdup_allowance = -1;
+   playlist_dedup_free(dedup);
+   playlist_free(pl);
+   playlist_lend_free(view);
+   if (failures == had)
+      fprintf(stderr, "[pass] bulk strings, retained snapshots and failed insertion\n");
+}
 int main(int argc, char *argv[])
 {
    char cmd[600];
@@ -2473,6 +2561,7 @@ int main(int argc, char *argv[])
    lane_push_starts_without_thumbnail_flags();
    lane_push_order();
    lane_dedup_push();
+   lane_bulk_strings_and_failed_insert();
    lane_write_steps();
    lane_sort();
    lane_view_metadata();
