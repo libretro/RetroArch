@@ -3107,6 +3107,7 @@ static void d3d10_chain_free(d3d10_chain_t *c, bool shared)
    c->shader_preset = NULL;
 }
 
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
 /* Own chain @c let go by a holder: freed with the last, then a clone's
  * template let go too */
 static void d3d10_own_unref(d3d10_chain_t *c)
@@ -3123,7 +3124,6 @@ static void d3d10_own_unref(d3d10_chain_t *c)
    d3d10_own_unref(tpl);
 }
 
-#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
 /* A template for lent preset @preset's passes, which only reads it,
  * held once */
 static d3d10_chain_t *d3d10_own_template(const struct video_shader *preset)
@@ -3310,6 +3310,7 @@ static bool d3d10_shader_load_begin(void *data,
 #endif
 }
 
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
 static void d3d10_deferred_state_free(
       d3d10_deferred_state_t *ds,
       unsigned passes_built)
@@ -3355,7 +3356,6 @@ static void d3d10_deferred_state_free(
    free(ds);
 }
 
-#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
 /* The built passes of @ds into @c */
 static void d3d10_deferred_install(d3d10_deferred_state_t *ds,
       d3d10_chain_t *c, unsigned passes)

@@ -29,6 +29,11 @@ CFLAGS  += -Wall -std=gnu99 -g1 -O0 -DHAVE_BSV_MOVIE \
 # Drops the parts of bsvmovie.c that need the rest of the frontend; kept
 # out of LDFLAGS so a command-line LDFLAGS does not.
 GC_LDFLAGS := -Wl,--gc-sections
+ifneq ($(findstring mingw,$(sample_machine)),)
+   # Its linker wants what the sections it drops refer to
+   CFLAGS     += -O1 -flto
+   GC_LDFLAGS += -O1 -flto
+endif
 
 ifneq ($(SANITIZER),)
    CFLAGS  := -fsanitize=$(SANITIZER) -fno-omit-frame-pointer $(CFLAGS)

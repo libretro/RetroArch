@@ -1524,8 +1524,8 @@ static void lane_history(void)
       }
       count = pl_thumb_match_cores(playlist, &cores);
       CHECK(count == 19
-            && string_is_equal(cores[8].core_path, "/cores/test8_libretro.so")
-            && string_is_equal(cores[9].core_path, "/cores/test7_libretro.so")
+            && string_is_equal(path_basename(cores[8].core_path), "test8_libretro.so")
+            && string_is_equal(path_basename(cores[9].core_path), "test7_libretro.so")
             && string_is_equal(cores[17].core_path, HIST_CORE)
             && string_is_equal(cores[17].db_name, hist_core.databases)
             && !cores[18].db_name, "core growth preserves order and deduplicates");

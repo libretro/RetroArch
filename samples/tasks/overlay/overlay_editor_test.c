@@ -10,6 +10,7 @@
 #include <file/file_path.h>
 #include <queues/task_queue.h>
 
+#include "../../../libretro-common/formats/png/rpng_internal.h"
 #include "../../../input/overlay_editor.h"
 #include "../../../input/overlay_v2_art.h"
 #include "../../../input/overlay_v2_builtin.h"
@@ -47,6 +48,11 @@ bool image_texture_load(struct texture_image *img, const char *path)
    img->pixels[0] = 0x80402010;
    return true;
 }
+#ifdef RPNG_WORKER_POOL
+struct rpng_worker *rpng_swap_worker_pool(struct rpng_worker *worker)
+{ (void)worker; return NULL; }
+void rpng_pool_release(struct rpng_pool *pool) { (void)pool; }
+#endif
 bool rpng_save_image_argb(const char *path, const uint32_t *data,
       unsigned width, unsigned height, unsigned pitch)
 {

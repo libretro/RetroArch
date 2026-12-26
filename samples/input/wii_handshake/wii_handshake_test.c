@@ -300,6 +300,7 @@ int main(void)
                check(nsent == base, "truncated extension ID ignored");
                feed(wm, id_cc, sizeof(id_cc));
                feed(wm, cal, sizeof(cal));
+               exp[0] = WM_RPT_BTN_EXP;
                exp[1] = 1;
                feed(wm, exp, 8);
                check(!view_mismatches(wm, 0, NULL), "short expansion report ignored");

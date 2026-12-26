@@ -15,6 +15,9 @@
 #include "../../../playlist.h"
 #include "../../../defaults.h"
 #include "../../../tasks/task_subtitle.h"
+#include "../../../frontend/clipboard.h"
+#include "../../../gfx/gfx_thumbnail.h"
+#include "../../../menu/menu_driver.h"
 
 static struct menu_state test_menu;
 struct menu_state *menu_state_get_ptr(void) { return &test_menu; }
@@ -29,6 +32,24 @@ static unsigned failures;
 static bool drawing;
 static unsigned settings_opened, settings_hidden, settings_shown;
 static bool settings_refused, settings_walk_pending;
+#ifdef HAVE_CLIPBOARD_IMAGE_WRITE
+/* The clipboard's side of the menu, which no test here reaches */
+bool frontend_clipboard_set_image(const struct texture_image *image)
+{ return image != NULL; }
+const struct texture_image *gfx_spread_view(const struct gfx_spread_reader *reader)
+{ (void)reader; return NULL; }
+bool gfx_thumbnail_read_view(struct texture_image *image, struct rpdf *document,
+      unsigned page, const char *path, const char *next_path, bool spread)
+{
+   (void)image; (void)document; (void)page;
+   (void)path; (void)next_path; (void)spread;
+   return false;
+}
+bool image_texture_load(struct texture_image *image, const char *path)
+{ (void)image; (void)path; return false; }
+void image_texture_free(struct texture_image *image) { (void)image; }
+void menu_driver_release_viewer_image(void) { }
+#endif
 bool menu_dirwalk_pending(void) { return settings_walk_pending; }
 int generic_action_ok_displaylist_push(const char *path, const char *new_path,
       const char *label, unsigned type, size_t idx, size_t entry_idx,

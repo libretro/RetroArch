@@ -42,7 +42,7 @@ OBJS := $(call sample_objs,$(SOURCES:.c=.o))
 CFLAGS  += -Wall -std=gnu99 -g1 -O1 -fno-omit-frame-pointer \
            -I$(LIBRETRO_COMM_DIR)/include -I$(CORE_DIR) -I$(CORE_DIR)/deps \
            -DHAVE_THREADS -DHAVE_NETWORKING -DRARCH_INTERNAL
-LIBS    += -lpthread -lm
+LIBS    += -lpthread -lm $(WSLIB)
 
 ifneq ($(SANITIZER),)
    CFLAGS  := -fsanitize=$(SANITIZER) $(CFLAGS)

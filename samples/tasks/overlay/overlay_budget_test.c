@@ -49,6 +49,7 @@
 
 #include <boolean.h>
 #include <features/features_cpu.h>
+#include <file/file_path.h>
 #include <queues/task_queue.h>
 #include <string/stdstring.h>
 
@@ -1394,9 +1395,8 @@ int main(void)
    char cmd[600];
 
    snprintf(fixture_dir, sizeof(fixture_dir),
-         "/tmp/overlay_fixture_%ld", (long)getpid());
-   snprintf(cmd, sizeof(cmd), "mkdir -p %s", fixture_dir);
-   if (system(cmd) != 0)
+         "overlay_fixture_%ld", (long)getpid());
+   if (!path_mkdir(fixture_dir))
    {
       fprintf(stderr, "fixture mkdir failed\n");
       return 1;

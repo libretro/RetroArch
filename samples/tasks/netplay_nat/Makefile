@@ -32,7 +32,8 @@ SOURCES := nat_task_serialisation_test.c \
            $(LIBRETRO_COMM_DIR)/encodings/encoding_utf.c \
            $(LIBRETRO_COMM_DIR)/net/net_compat.c \
            $(LIBRETRO_COMM_DIR)/net/net_socket.c \
-           $(LIBRETRO_COMM_DIR)/features/features_cpu.c
+           $(LIBRETRO_COMM_DIR)/features/features_cpu.c \
+           $(LIBRETRO_COMM_DIR)/time/rtime.c
 
 OBJS := $(call sample_objs,$(SOURCES:.c=.o))
 
@@ -41,7 +42,7 @@ DEFINES := -DHAVE_NETWORKING -DHAVE_NETPLAY -DHAVE_THREADS
 CFLAGS  += -Wall -std=gnu99 -g1 $(DEFINES) \
            -I$(LIBRETRO_COMM_DIR)/include -I$(REPO_ROOT)
 # --wrap=task_queue_park so the threaded lane can count the task's parks.
-LDFLAGS += -Wl,--wrap=task_queue_park -lpthread -lm
+LDFLAGS += -Wl,--wrap=task_queue_park -lpthread -lm $(WSLIB)
 
 # The samples workflow passes SANITIZER=address,undefined; honour it.
 ifneq ($(SANITIZER),)

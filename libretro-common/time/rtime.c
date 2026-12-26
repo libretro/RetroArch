@@ -227,7 +227,7 @@ static bool rtime_timer_resolution_init(void)
       return false;
 
    if (     !(rtime_nt_set_timer_resolution = (NtSetTimerResolution_t)
-               GetProcAddress(ntdll, "NtSetTimerResolution"))
+               (void (*)(void))GetProcAddress(ntdll, "NtSetTimerResolution"))
          || rtime_nt_set_timer_resolution(desired, TRUE, &res_current) < 0)
    {
       rtime_nt_set_timer_resolution = NULL;
@@ -264,9 +264,9 @@ static void rtime_sleep_init(void)
    if ((kernel32 = GetModuleHandleA("kernel32.dll")))
    {
       rtime_create_waitable_timer_ex = (CreateWaitableTimerExW_t)
-            GetProcAddress(kernel32, "CreateWaitableTimerExW");
+            (void (*)(void))GetProcAddress(kernel32, "CreateWaitableTimerExW");
       rtime_set_waitable_timer       = (SetWaitableTimer_t)
-            GetProcAddress(kernel32, "SetWaitableTimer");
+            (void (*)(void))GetProcAddress(kernel32, "SetWaitableTimer");
    }
 
    /* Pre-1803 kernels reject the high resolution flag outright with
@@ -481,7 +481,7 @@ void rtime_init(void)
    {
       HMODULE kernel32 = GetModuleHandleA("kernel32.dll");
       if (kernel32)
-         rtime_precise_time = (rtime_precise_time_t)GetProcAddress(
+         rtime_precise_time = (rtime_precise_time_t)(void (*)(void))GetProcAddress(
                kernel32, "GetSystemTimePreciseAsFileTime");
    }
 #endif
@@ -636,7 +636,7 @@ int32_t rtime_standard_offset(int64_t sec)
       HMODULE kernel32 = GetModuleHandleA("kernel32.dll");
       /* Vista SP1 and later: the rules of sec's year */
       rtime_tzi_for_year_t for_year = kernel32
-            ? (rtime_tzi_for_year_t)GetProcAddress(kernel32,
+            ? (rtime_tzi_for_year_t)(void (*)(void))GetProcAddress(kernel32,
                "GetTimeZoneInformationForYear")
             : NULL;
       bool got = false;
@@ -743,7 +743,7 @@ static size_t rtime_zone_name_windows(char *s, size_t len)
    int32_t i;
 
    if (     !(kernel32 = GetModuleHandleA("kernel32.dll"))
-         || !(get_tzi  = (rtime_get_dynamic_tzi_t)GetProcAddress(kernel32,
+         || !(get_tzi  = (rtime_get_dynamic_tzi_t)(void (*)(void))GetProcAddress(kernel32,
                "GetDynamicTimeZoneInformation")))
       return 0;
    memset(&tzi, 0, sizeof(tzi));
@@ -761,7 +761,7 @@ static size_t rtime_zone_name_windows(char *s, size_t len)
       if ((icu = LoadLibraryExW(L"icu.dll", NULL,
                   0x00000800 /* LOAD_LIBRARY_SEARCH_SYSTEM32 */)))
       {
-         if ((zone_id = (rtime_ucal_zone_id_t)GetProcAddress(icu,
+         if ((zone_id = (rtime_ucal_zone_id_t)(void (*)(void))GetProcAddress(icu,
                      "ucal_getTimeZoneIDForWindowsID")))
             n = zone_id((const uint16_t*)tzi.TimeZoneKeyName, keylen, NULL,
                   id, 128, &status);

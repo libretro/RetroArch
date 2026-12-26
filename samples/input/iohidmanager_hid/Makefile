@@ -17,6 +17,7 @@ SOURCES := \
 	$(LRC)/rthreads/rthreads.c \
 	$(LRC)/rthreads/retro_eventcount.c \
 	$(LRC)/features/features_cpu.c \
+	$(LRC)/time/rtime.c \
 	$(LRC)/encodings/encoding_utf.c \
 	$(LRC)/encodings/encoding_crc32.c
 

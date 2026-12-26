@@ -491,15 +491,14 @@ static void lane_subsystem_snapshot(void)
 int main(void)
 {
    char cmd[600];
-   snprintf(fixture_dir, sizeof(fixture_dir), "/tmp/netplay_find_%ld",
+   snprintf(fixture_dir, sizeof(fixture_dir), "netplay_find_%ld",
          (long)getpid());
-   snprintf(cmd, sizeof(cmd), "mkdir -p '%s'", fixture_dir);
-   if (system(cmd) != 0)
+   if (!path_mkdir(fixture_dir))
       return 1;
    lane_matches_old();
    lane_playlist_snapshot();
    lane_subsystem_snapshot();
-   snprintf(cmd, sizeof(cmd), "rm -rf '%s'", fixture_dir);
+   snprintf(cmd, sizeof(cmd), "rm -rf %s", fixture_dir);
    if (system(cmd) != 0) { }
    if (failures)
    {

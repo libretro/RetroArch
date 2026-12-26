@@ -168,6 +168,7 @@ struct overlay_loader
    uint8_t flags;
 };
 
+#ifdef HAVE_COMPRESSION
 /* Normalize an archive member name in place: collapse repeated
  * separators and resolve '.' and '..' segments lexically.
  *
@@ -250,6 +251,7 @@ static void overlay_normalize_member(char *s)
 
    *w = '\0';
 }
+#endif
 
 /* Resolve a relative image path against the overlay config path.
  * When the config is inside an archive (e.g. overlays.zip#dir/cfg),

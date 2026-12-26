@@ -11,6 +11,8 @@ sample_src  = $(subst __/,../,$(patsubst $(SAMPLE_OBJDIR)/%,%,$(1)))
 
 # clock_gettime()'s library, for an old glibc; mingw and macOS have none.
 LIBRT = $(if $(findstring mingw,$(sample_machine))$(findstring darwin,$(sample_machine)),,-lrt)
+# Winsock, for a sample that uses the network.
+WSLIB = $(if $(findstring mingw,$(sample_machine)),-lws2_32)
 sample_machine = $(shell $(CC) -dumpmachine 2>/dev/null)
 
 .SECONDEXPANSION:

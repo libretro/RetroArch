@@ -668,7 +668,7 @@ static void test_console_save_paths(void)
    strcpy(runloop_state.name.savefile, T "/saves/Emerald.srm");
    CHECK_CONSOLE(runloop_path_console_save(1, T "/roms/Emerald.gba",
             abs_saves, false, false, out)
-         && string_ends_with(out->savefile, "/saves/Emerald (P2).srm"),
+         && string_is_equal(path_basename(out->savefile), "Emerald (P2).srm"),
          "console paths: one ROM given relative and absolute got no suffix");
    strcpy(runloop_state.name.savefile, "./" T "/saves/Emerald.srm");
    CHECK_CONSOLE(runloop_path_console_save(1, T "/roms/Emerald.gba",

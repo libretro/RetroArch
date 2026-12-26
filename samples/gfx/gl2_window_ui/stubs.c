@@ -72,6 +72,7 @@ void image_yuv_coefficients(unsigned flags, float c[6]) { (void)flags; memset(c,
 unsigned stub_menu_frames;
 unsigned stub_menu_bound;
 unsigned stub_bound_window;
+const char *menu_driver_ident(void) { return ""; }
 void menu_driver_frame(bool menu_is_alive, video_frame_info_t *video_info)
 {
    (void)menu_is_alive; (void)video_info;

@@ -50,6 +50,7 @@
 #include <retro_atomic.h>
 #include <retro_timers.h>
 #include <features/features_cpu.h>
+#include <net/net_compat.h>
 
 #include "../../../network/natt.h"
 #include "../../../network/netplay/netplay.h"
@@ -461,6 +462,11 @@ static void lane_threaded_waits_park(void)
 
 int main(void)
 {
+   if (!network_init())
+   {
+      fprintf(stderr, "FAIL no network\n");
+      return 1;
+   }
    task_queue_init(false, NULL);
 
    lane_open_completes();
