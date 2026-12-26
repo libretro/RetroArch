@@ -8106,6 +8106,15 @@ static size_t setting_get_string_representation_uint_ozone_font_scale(
 #endif
 
 
+static size_t setting_get_string_representation_uint_widget_load_position(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   unsigned pos = *setting->value.target.unsigned_integer;
+   return setting_copy_message(pos == 1 ? MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_TOP
+         : pos == 3 ? MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_BOTTOM
+         : MSG_WIDGET_CENTER, s, len);
+}
+
 static size_t setting_get_string_representation_uint_widget_volume_position(
       rarch_setting_t *setting, char *s, size_t len)
 {

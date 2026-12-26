@@ -29840,6 +29840,14 @@ MSG_HASH(
    "Paste Color"
    )
 MSG_HASH(
+   MSG_EDIT_LOAD_WIDGET,
+   "Edit Load Content Widget"
+   )
+MSG_HASH(
+   MSG_WIDGET_CENTER,
+   "Center"
+   )
+MSG_HASH(
    MSG_EDIT_NOTIFICATION_STACK,
    "Edit Notification Stack"
    )

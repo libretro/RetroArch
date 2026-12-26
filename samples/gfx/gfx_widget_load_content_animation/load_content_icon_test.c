@@ -152,6 +152,12 @@ void gfx_display_draw_quad(gfx_display_t *p, void *d, unsigned vd, int x,
 void gfx_widgets_draw_icon(void *u, void *d, unsigned vd, unsigned id,
       uintptr_t t, float x, float y, float r, float c, float s, float *col)
 { (void)u; (void)d; (void)vd; (void)id; (void)t; (void)x; (void)y; (void)r; (void)c; (void)s; check_tint(col); }
+const char *msg_hash_to_str(enum msg_hash_enums msg)
+{
+   (void)msg;
+   return "Preview";
+}
+static float last_text_y;
 static unsigned draws;
 void gfx_widgets_draw_text_len(gfx_widget_font_data_t *f, const char *t, size_t len,
       float x, float y, unsigned dims, uint32_t c,
@@ -159,6 +165,7 @@ void gfx_widgets_draw_text_len(gfx_widget_font_data_t *f, const char *t, size_t 
 {
    (void)f; (void)x; (void)y; (void)dims; (void)c; (void)a; (void)o;
    CHECK(len == strlen(t), "draw uses stored byte count");
+   last_text_y = y;
    draws++;
 }
 void gfx_widgets_flush_text(unsigned vd, gfx_widget_font_data_t *f)
@@ -368,6 +375,27 @@ int main(void)
       CHECK(strlen(state->current->content_name) == 511, "hidden suffix restores title");
       gfx_widget_load_content_animation_frame(&info, &test_dispwidget);
       CHECK(draws == 6, "title and system drawn at all three stages");
+      {
+         float top, center;
+         test_dispwidget.last_video_dims = info.dims;
+         gfx_widget_load_content_animation.layout(&test_dispwidget, false, "", NULL);
+         info.widget_load_position = 1;
+         gfx_widget_load_content_animation_frame(&info, &test_dispwidget);
+         top = last_text_y;
+         info.widget_load_position = 2;
+         gfx_widget_load_content_animation_frame(&info, &test_dispwidget);
+         center = last_text_y;
+         info.widget_load_position = 3;
+         gfx_widget_load_content_animation_frame(&info, &test_dispwidget);
+         CHECK(top < center && center < last_text_y, "three vertical banner positions");
+         info.widget_load_placing = true;
+         info.widget_load_position = 1;
+         gfx_widget_load_content_animation_frame(&info, &test_dispwidget);
+         CHECK(last_text_y == top + 60.0f, "top preview clears toolbar");
+         CHECK(state->status == GFX_WIDGET_LOAD_CONTENT_WAIT &&
+               strlen(state->current->content_name) == 511, "preview preserves live title and phase");
+         info.widget_load_placing = false;
+      }
       gfx_widget_set_load_content_progress_state(80);
       CHECK(gfx_widget_start_load_content_animation(), "queue replacement");
       gfx_widget_load_content_animation_apply_pending();

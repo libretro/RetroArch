@@ -2219,7 +2219,7 @@ bool gfx_widgets_visible(void *data)
    if (notifications_hidden)
       return false;
    if (video_info->widget_volume_preview || video_info->widget_core_message_placing
-         || video_info->widget_notification_placing)
+         || video_info->widget_notification_placing || video_info->widget_load_placing)
       return true;
 
 #ifdef HAVE_TRANSLATE

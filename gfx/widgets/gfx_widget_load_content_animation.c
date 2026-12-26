@@ -28,6 +28,7 @@
 #include "../gfx_animation.h"
 #include "../gfx_display.h"
 #include "../../core_info.h"
+#include "../../msg_hash.h"
 #include "../../playlist.h"
 #include "../../paths.h"
 
@@ -82,6 +83,7 @@ struct gfx_widget_load_content_animation_state
    unsigned system_name_width;
 
    unsigned bg_width;
+   gfx_widget_indicator_label_t preview;
    unsigned bg_height;
 
    float timer;      /* float alignment */
@@ -136,6 +138,7 @@ static gfx_widget_load_content_animation_state_t p_w_load_content_animation_st =
    0,                                  /* system_name_width */
 
    0,                                  /* bg_width */
+   { NULL, 0, 0 },                     /* preview */
    0,                                  /* bg_height */
 
    0.0f,                               /* timer */
@@ -726,6 +729,7 @@ static void gfx_widget_load_content_animation_layout(
     *   until text strings are set */
 
    /* Background layout */
+   state->preview.text = NULL;
    state->bg_width  = last_video_width;
    state->bg_height = state->icon_size + (widget_padding * 2);
    state->bg_x      = 0.0f;
@@ -819,7 +823,10 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
 {
    gfx_widget_load_content_animation_state_t *state = &p_w_load_content_animation_st;
 
-   if (state->status != GFX_WIDGET_LOAD_CONTENT_IDLE)
+   video_frame_info_t *video_info = (video_frame_info_t*)data;
+   bool preview = video_info->widget_load_placing;
+
+   if (preview || state->status != GFX_WIDGET_LOAD_CONTENT_IDLE)
    {
       float bg_alpha;
       float icon_alpha;
@@ -827,7 +834,9 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
 
       float icon_x;
       float text_x;
-      video_frame_info_t *video_info       = (video_frame_info_t*)data;
+      float dy = 0.0f;
+      const char *sample = NULL;
+      uintptr_t icon;
       dispgfx_widget_t *p_dispwidget       = (dispgfx_widget_t*)user_data;
 
       unsigned video_width                 = VIDEO_SCALE_W(video_info->dims);
@@ -846,13 +855,24 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
 
 #ifdef HAVE_MENU
       /* Draw nothing if menu is currently active */
-      if (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE)
+      if (!preview && (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE))
          return;
 #endif
 
       /* Determine status-dependent opacity/position
        * values */
-      switch (state->status)
+      /* Keep the banner, both shadows, the icon and both text baselines
+       * together. Leave the editor toolbar above the top shadow. */
+      if (video_info->widget_load_position == 1 || video_info->widget_load_position == 3)
+      {
+         float travel = state->bg_y - state->bg_shadow_height;
+         if (travel > 0.0f)
+            dy = video_info->widget_load_position == 3 ? travel
+               : (preview ? MIN(travel, video_height / 12.0f) : 0.0f) - travel;
+      }
+      icon = preview ? GFX_SURFACE_HANDLE(p_dispwidget->gfx_widgets_icons_textures[MENU_WIDGETS_ICON_INFO])
+                     : GFX_SURFACE_HANDLE(state->icon_texture);
+      switch (preview ? GFX_WIDGET_LOAD_CONTENT_WAIT : state->status)
       {
          case GFX_WIDGET_LOAD_CONTENT_FADE_IN:
             bg_alpha   = 1.0f;
@@ -900,11 +920,31 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
             break;
       }
 
+      if (preview)
+      {
+         int padding = (int)p_dispwidget->simple_widget_padding;
+         sample = msg_hash_to_str(MSG_WIDGET_PREVIEW);
+         if (state->preview.text != sample)
+         {
+            int title, subtitle;
+            state->preview.text = sample;
+            state->preview.len = strlen(sample);
+            title = font_driver_get_message_width(font_bold->font, sample, state->preview.len, 1.0f);
+            subtitle = font_driver_get_message_width(font_regular->font, "RetroArch", 9, 1.0f);
+            state->preview.width = MAX(title, subtitle);
+         }
+         icon_x = ((int)video_width - state->preview.width - (int)state->icon_size - 3 * padding) / 2;
+         if (icon_x < padding)
+            icon_x = padding;
+         text_x = icon_x + state->icon_size + padding;
+      }
+
       /* Draw background */
       if (bg_alpha > 0.0f)
       {
-         /* > Background underlay */
-         gfx_display_draw_quad(
+         /* Keep the canvas and its controls visible during placement. */
+         if (!preview)
+            gfx_display_draw_quad(
                p_disp,
                userdata,
                VIDEO_SCALE_PACK(video_width, video_height),
@@ -921,7 +961,7 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
                userdata,
                VIDEO_SCALE_PACK(video_width, video_height),
                state->bg_x,
-               state->bg_shadow_top_y,
+               state->bg_shadow_top_y + dy,
                VIDEO_SCALE_PACK(state->bg_width, state->bg_shadow_height),
                VIDEO_SCALE_PACK(video_width, video_height),
                load_content_tint(state->bg_shadow_top_color, bg_alpha, faded[1]),
@@ -932,7 +972,7 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
                userdata,
                VIDEO_SCALE_PACK(video_width, video_height),
                state->bg_x,
-               state->bg_shadow_bottom_y,
+               state->bg_shadow_bottom_y + dy,
                VIDEO_SCALE_PACK(state->bg_width, state->bg_shadow_height),
                VIDEO_SCALE_PACK(video_width, video_height),
                load_content_tint(state->bg_shadow_bottom_color, bg_alpha, faded[2]),
@@ -944,7 +984,7 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
                userdata,
                VIDEO_SCALE_PACK(video_width, video_height),
                state->bg_x,
-               state->bg_y,
+               state->bg_y + dy,
                VIDEO_SCALE_PACK(state->bg_width, state->bg_height),
                VIDEO_SCALE_PACK(video_width, video_height),
                load_content_tint(state->bg_color, bg_alpha, faded[3]),
@@ -956,7 +996,7 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
       {
          float *icon_color = load_content_tint(state->icon_color, icon_alpha, faded[4]);
 
-         if (GFX_SURFACE_HANDLE(state->icon_texture))
+         if (icon)
          {
             gfx_display_blend_begin(dispctx, userdata);
 
@@ -965,9 +1005,9 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
                   p_disp,
                   VIDEO_SCALE_PACK(video_width, video_height),
                   VIDEO_SCALE_PACK(state->icon_size, state->icon_size),
-                  GFX_SURFACE_HANDLE(state->icon_texture),
+                  icon,
                   icon_x,
-                  state->icon_y,
+                  state->icon_y + dy,
                   0.0f, /* rad */
                   1.0f, /* cos(rad)   = cos(0)  = 1.0f */
                   0.0f, /* sine(rad)  = sine(0) = 0.0f */
@@ -983,7 +1023,7 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
                   userdata,
                   VIDEO_SCALE_PACK(video_width, video_height),
                   icon_x,
-                  state->icon_y,
+                  state->icon_y + dy,
                   VIDEO_SCALE_PACK(state->icon_size, state->icon_size),
                   VIDEO_SCALE_PACK(video_width, video_height),
                   icon_color,
@@ -1007,14 +1047,14 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
 
          /* > Content name, with the read percentage after it while
           *   the content is still streaming in */
-         if (state->current->content_name_len > 0)
+         if (preview || state->current->content_name_len > 0)
          {
             gfx_widgets_draw_text_len(
                   font_bold,
-                  state->current->content_name,
-                  state->current->content_name_len + state->progress_len,
+                  preview ? sample : state->current->content_name,
+                  preview ? state->preview.len : state->current->content_name_len + state->progress_len,
                   text_x,
-                  state->content_name_y,
+                  state->content_name_y + dy,
                   VIDEO_SCALE_PACK(video_width, video_height),
                   content_name_color,
                   TEXT_ALIGN_LEFT,
@@ -1023,13 +1063,14 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
          }
 
          /* > System name */
-         if (state->current->system_name_len > 0)
+         if (preview || state->current->system_name_len > 0)
          {
             gfx_widgets_draw_text_len(
                   font_regular,
-                  state->current->system_name, state->current->system_name_len,
+                  preview ? "RetroArch" : state->current->system_name,
+                  preview ? 9 : state->current->system_name_len,
                   text_x,
-                  state->system_name_y,
+                  state->system_name_y + dy,
                   VIDEO_SCALE_PACK(video_width, video_height),
                   system_name_color,
                   TEXT_ALIGN_LEFT,
@@ -1054,12 +1095,12 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
              * 'margin' shadows) */
             else
             {
-               if (state->system_name_width > video_width -
+               if (!preview && state->system_name_width > video_width -
                      (unsigned)text_x - state->margin_shadow_width)
                   gfx_widgets_flush_text(VIDEO_SCALE_PACK(video_width,
                         video_height), font_regular);
 
-               if (state->content_name_width > video_width -
+               if (!preview && state->content_name_width > video_width -
                      (unsigned)text_x - state->margin_shadow_width)
                   gfx_widgets_flush_text(VIDEO_SCALE_PACK(video_width,
                         video_height), font_bold);
@@ -1078,7 +1119,7 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
                userdata,
                VIDEO_SCALE_PACK(video_width, video_height),
                state->margin_shadow_left_x,
-               state->bg_y,
+               state->bg_y + dy,
                VIDEO_SCALE_PACK(state->margin_shadow_width, state->bg_height),
                VIDEO_SCALE_PACK(video_width, video_height),
                load_content_tint(state->margin_shadow_left_color, bg_alpha, faded[5]),
@@ -1090,7 +1131,7 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
                userdata,
                VIDEO_SCALE_PACK(video_width, video_height),
                state->margin_shadow_right_x,
-               state->bg_y,
+               state->bg_y + dy,
                VIDEO_SCALE_PACK(state->margin_shadow_width, state->bg_height),
                VIDEO_SCALE_PACK(video_width, video_height),
                load_content_tint(state->margin_shadow_right_color, bg_alpha, faded[6]),
