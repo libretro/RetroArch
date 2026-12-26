@@ -678,7 +678,8 @@ struct menu_state
    uint16_t legend_keys;
    uint16_t legend_sticks[MAX_USERS];
 #ifdef HAVE_OVERLAY
-   uint8_t overlay_clip_keys, overlay_clip_held;
+   uint16_t overlay_clip_keys;
+   uint8_t overlay_clip_held;
    bool overlay_parameter_left; /* Scoped to pointer-up dispatch. */
    bool overlay_canvas_direct; /* Skip the underlying parameter list on Back. */
    bool overlay_canvas_pending; /* Enter once, after the preset loads. */
@@ -1014,7 +1015,7 @@ void menu_picker_track(const struct menu_row_view *entry, int x, int y,
 bool menu_picker_set_channel(unsigned row, unsigned value);
 #ifdef HAVE_OVERLAY
 bool menu_overlay_canvas_open(unsigned *selection);
-bool menu_overlay_canvas_key(bool down, unsigned code, bool command);
+bool menu_overlay_canvas_key(bool down, unsigned code, bool command, bool shift);
 #endif
 void menu_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style, menu_grid_rect_t rect, menu_grid_label_t label, menu_grid_span_t blend);
 void menu_grid_gpu(gfx_display_t *disp, void *userdata, unsigned dims, enum menu_grid_style style, font_data_t *font);

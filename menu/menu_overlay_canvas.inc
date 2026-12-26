@@ -12,7 +12,9 @@ enum overlay_canvas_shortcut
    CANVAS_REDO = 1 << 3,
    CANVAS_TRACE = 1 << 4,
    CANVAS_ROTATE = 1 << 5,
-   CANVAS_BACKGROUND = 1 << 6
+   CANVAS_BACKGROUND = 1 << 6,
+   CANVAS_COPY_STYLE = 1 << 7,
+   CANVAS_PASTE_STYLE = 1 << 8
 };
 
 static const char *const canvas_shapes[] = {OVERLAY_EDITOR_SHAPES};
@@ -180,6 +182,39 @@ static struct
    float cx, cy, w, h;
    bool pressed, dragging, resizing, test_press, tap_parent, light, delete_held;
 } overlay_canvas;
+
+bool menu_overlay_canvas_key(bool down, unsigned code, bool command, bool shift)
+{
+   struct menu_state *menu = menu_state_get_ptr();
+   unsigned bit;
+   switch (code)
+   {
+      case RETROK_c: bit = CANVAS_COPY; break;
+      case RETROK_v: bit = CANVAS_PASTE; break;
+#ifdef HAVE_RPNG
+      case RETROK_z: bit = CANVAS_UNDO; break;
+      case RETROK_y: bit = CANVAS_REDO; break;
+      case RETROK_t: bit = CANVAS_TRACE; break;
+      case RETROK_r: bit = CANVAS_ROTATE; break;
+      case RETROK_b: bit = CANVAS_BACKGROUND; break;
+#endif
+      default: return false;
+   }
+   if (!down)
+   {
+      menu->overlay_clip_held &= ~bit;
+      return false;
+   }
+   if ((shift && bit != CANVAS_COPY && bit != CANVAS_PASTE) ||
+         !command || !overlay_canvas.selection || overlay_canvas.renaming)
+      return false;
+   /* Track physical C/V independently of Shift release and auto-repeat. */
+   if (!(menu->overlay_clip_held & bit))
+      menu->overlay_clip_keys |= shift
+            ? (bit == CANVAS_COPY ? CANVAS_COPY_STYLE : CANVAS_PASTE_STYLE) : bit;
+   menu->overlay_clip_held |= bit;
+   return true;
+}
 
 static struct canvas_frame canvas_frames[3];
 static retro_triple_buffer_t canvas_exchange;
@@ -2170,6 +2205,23 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       return;
    }
 #endif
+   if (clip & (CANVAS_COPY_STYLE | CANVAS_PASTE_STYLE))
+   {
+      struct canvas_bank *bank = overlay_canvas.bank;
+      bool multi = bank->marked_count > 1;
+      if (bank->empty_box || i >= n || overlay_canvas.pressed || overlay_canvas.gesture ||
+            (multi ? !overlay_canvas_all_adjustable(bank, OVERLAY_EDIT_FILL)
+                   : !overlay_editor_can_adjust(i, OVERLAY_EDIT_FILL)))
+         return;
+      /* Keyboard actions have no open panel to establish selection scope. */
+      ctx->multi = multi;
+      ctx->style = false;
+      if (!multi && (clip & CANVAS_COPY_STYLE))
+         overlay_canvas_tool_action(menu_st, MSG_OVERLAY_EDIT_COPY_STYLE, MENU_ACTION_OK);
+      if ((clip & CANVAS_PASTE_STYLE) && *overlay_canvas.copied_style.kind)
+         overlay_canvas_tool_action(menu_st, MSG_OVERLAY_EDIT_PASTE_STYLE, MENU_ACTION_OK);
+      return;
+   }
    if ((clip & CANVAS_COPY) && !overlay_canvas.bank->empty_box)
    {
       if (overlay_canvas.bank->marked_count > 1)

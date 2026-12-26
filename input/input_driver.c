@@ -23000,7 +23000,7 @@ static void input_keyboard_event_now_act(bool down, unsigned code,
                || code == RETROK_y || code == RETROK_t || code == RETROK_r
                || code == RETROK_b)
             && menu_overlay_canvas_key(down, code,
-               !(mod & RETROKMOD_SHIFT) && input_keyboard_command_modifier(mod)))
+               input_keyboard_command_modifier(mod), (mod & RETROKMOD_SHIFT) != 0))
          return;
 #endif
       if (down && (code == RETROK_c || code == RETROK_v)

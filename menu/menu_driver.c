@@ -6456,36 +6456,6 @@ static enum image_type_enum menu_drop_image_type(const char *src, size_t len);
 #ifdef HAVE_GFX_WIDGETS
 #include "menu_widget_placement.inc"
 #endif
-
-bool menu_overlay_canvas_key(bool down, unsigned code, bool command)
-{
-   struct menu_state *menu = menu_state_get_ptr();
-   unsigned bit;
-   switch (code)
-   {
-      case RETROK_c: bit = CANVAS_COPY; break;
-      case RETROK_v: bit = CANVAS_PASTE; break;
-#ifdef HAVE_RPNG
-      case RETROK_z: bit = CANVAS_UNDO; break;
-      case RETROK_y: bit = CANVAS_REDO; break;
-      case RETROK_t: bit = CANVAS_TRACE; break;
-      case RETROK_r: bit = CANVAS_ROTATE; break;
-      case RETROK_b: bit = CANVAS_BACKGROUND; break;
-#endif
-      default: return false;
-   }
-   if (!down)
-   {
-      menu->overlay_clip_held &= ~bit;
-      return false;
-   }
-   if (!command || !overlay_canvas.selection || overlay_canvas.renaming)
-      return false;
-   if (!(menu->overlay_clip_held & bit))
-      menu->overlay_clip_keys |= bit;
-   menu->overlay_clip_held |= bit;
-   return true;
-}
 #endif
 
 void menu_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
