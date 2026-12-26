@@ -1193,6 +1193,14 @@ static bool filebrowser_append_name(menu_rows_t *info_list,
    return true;
 }
 
+/* Directories never receive filename hints or sort values. For files,
+ * only an actual stat result needs private storage in a full-name view. */
+static bool filebrowser_can_share(int attr, bool have_key, unsigned mode)
+{
+   return attr == RARCH_DIRECTORY
+      || (!have_key && mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_ALWAYS);
+}
+
 static VIDEO_NOINLINE int filebrowser_append_row(menu_rows_t *info_list,
       const char *file_path, char **adopt, int attr, unsigned type_default,
       enum menu_displaylist_ctl_state type,
@@ -2397,8 +2405,8 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
             rows->type_default, (enum menu_displaylist_ctl_state)rows->type_data,
             rows->browser_type, rows->media, rows->images,
             rows + 1, rows->source_matched ? 0 : rows->search_count, true,
-            rows->extensions && !metadata
-               && rows->extension_mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_ALWAYS);
+            rows->extensions && filebrowser_can_share(elem->type,
+               have_key, rows->extension_mode));
       if (appended > 0 && have_key)
          menu_filebrowser_sort_value(&rows->list, key, rows->sort_mode, &last_date);
       rows->index++;
@@ -2889,11 +2897,13 @@ static int filebrowser_parse(
          /* The cache key includes the search, filters and viewer settings.
           * Rebind the saved type without classifying the same path again. */
          const menu_cached_file_t *file = &menu_filebrowser_cached_files(cached)[i];
-         if (filebrowser_append_name(info_list, cached->cached_paths[i], NULL, file->type, false))
+         bool full = file->extension == MENU_FILE_BROWSER_EXTENSION_STATE_FULL;
+         if (filebrowser_append_name(info_list, cached->cached_paths[i],
+                  NULL, file->type, full))
          {
             size_t idx = info_list->size - 1;
             menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)info_list->list[idx].actiondata;
-            if (cbs)
+            if (!full && cbs)
                cbs->file_extension_state = file->extension;
             if (i == cached->selection)
                cached_row = idx;
@@ -2912,9 +2922,8 @@ static int filebrowser_parse(
                builtin_mediaplayer_enable,
                builtin_imageviewer_enable, search_terms,
                !source_matched && search_terms ? search_terms->size : 0, false,
-               content_browser && !metadata && settings
-                  && settings->uints.menu_file_browser_extension_display
-                     == MENU_FILE_BROWSER_EXTENSION_DISPLAY_ALWAYS) > 0)
+               content_browser && settings && filebrowser_can_share(attr,
+                  have_key, settings->uints.menu_file_browser_extension_display)) > 0)
       {
          count++;
          /* Filtered previews grow on demand. Once enough rows survive

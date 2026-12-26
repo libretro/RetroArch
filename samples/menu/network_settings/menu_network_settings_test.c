@@ -1124,6 +1124,7 @@ static void large_archive_progressive(const char *fixture_dir, bool threaded)
    char zip[600], small[600], at17[32];
    uintptr_t preview_path = 0;
    size_t depth               = stack ? stack->size : 0;
+   unsigned old_sort = settings->uints.menu_file_browser_sort;
    unsigned old_mode = settings->uints.menu_file_browser_extension_display;
    unsigned bindings = 0;
    unsigned i, frames, max_inserts = 0;
@@ -1142,6 +1143,9 @@ static void large_archive_progressive(const char *fixture_dir, bool threaded)
    }
    settings->uints.menu_file_browser_extension_display =
          MENU_FILE_BROWSER_EXTENSION_DISPLAY_ALWAYS;
+   /* Archive members have no stat values even with size sorting selected. */
+   if (threaded)
+      settings->uints.menu_file_browser_sort = MENU_BROWSER_SORT_SIZE;
 #ifdef HAVE_THREADS
    if (threaded)
       task_queue_set_threaded();
@@ -1271,6 +1275,7 @@ static void large_archive_progressive(const char *fixture_dir, bool threaded)
    menu_st->driver_ctx = (menu_ctx_driver_t*)rows_test_driver;
    free(driver);
 restore:
+   settings->uints.menu_file_browser_sort = old_sort;
    settings->uints.menu_file_browser_extension_display = old_mode;
    while (stack && stack->size > depth)
       menu_rows_pop(stack, NULL);
@@ -1779,6 +1784,11 @@ int main(int argc, char *argv[])
          fclose(file);
          CHECK(!utime(image[pass], &times), "set matching image timestamps");
       }
+      for (n = 0; n < 2; n++)
+      {
+         snprintf(extra, sizeof(extra), "%s/Folder%u", fixture_dir, n);
+         CHECK(path_mkdir(extra), "create adjacent browser directories");
+      }
       /* Cross the small-table limit with case-insensitive stem pairs. */
       for (n = 0; n < 40; n++)
       {
@@ -1929,6 +1939,13 @@ int main(int argc, char *argv[])
          }
          else
          {
+            for (i = 1; i < list->size; i++)
+               if (list->list[i - 1].type == FILE_TYPE_DIRECTORY
+                     && list->list[i].type == FILE_TYPE_DIRECTORY)
+                  break;
+            CHECK(i < list->size && list->list[i].actiondata
+                  && list->list[i].actiondata == list->list[i - 1].actiondata,
+                  "directories share callbacks with duplicate hints enabled");
             CHECK(images == 2, "both image extensions listed");
             CHECK(found, "fixture file listed");
          }
@@ -1939,6 +1956,11 @@ int main(int argc, char *argv[])
          snprintf(extra, sizeof(extra), "%s/%s%u.%s", fixture_dir,
                n & 1 ? "pair" : "Pair", n / 2, n & 1 ? "bin" : "rom");
          remove(extra);
+      }
+      for (n = 0; n < 2; n++)
+      {
+         snprintf(extra, sizeof(extra), "%s/Folder%u", fixture_dir, n);
+         rmdir(extra);
       }
       remove(sample);
       remove(image[0]);
