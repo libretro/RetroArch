@@ -51,7 +51,9 @@ struct canvas_bank
 {
    /* Producer-only references: the edit session and its published frames. */
    unsigned refs, count, prepared, geometry_revision;
-   unsigned view_w, view_h, preview_revision, next_preview, planned;
+   unsigned view_w, view_h, next_preview;
+   /* Translation changes frame bounds but leaves the raster budget valid. */
+   bool planned;
    bool refresh;
    bool empty_box;
    unsigned marked_count;
@@ -777,7 +779,7 @@ static void overlay_canvas_resize_preview(const struct canvas_view *view,
    if (bank->prepared != bank->count)
       return;
    if (bank->view_w != (unsigned)view->w || bank->view_h != (unsigned)view->h
-         || bank->preview_revision != bank->geometry_revision || !bank->planned)
+         || !bank->planned)
    {
       double total = 0, scale;
       for (i = 0; i < bank->count; i++)
@@ -814,11 +816,10 @@ static void overlay_canvas_resize_preview(const struct canvas_view *view,
          sprite->plan.size.w = (unsigned)(sprite->plan.size.w * scale);
          sprite->plan.size.h = (unsigned)(sprite->plan.size.h * scale);
       }
-      bank->preview_revision = bank->geometry_revision;
       bank->view_w = view->w;
       bank->view_h = view->h;
       bank->next_preview = 0;
-      bank->planned = 1;
+      bank->planned = true;
    }
    while (bank->next_preview < bank->count)
    {
@@ -2403,7 +2404,10 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       overlay_canvas.bank->refresh = true;
       overlay_canvas.bank->geometry_revision++;
       if (overlay_canvas.resizing)
-         overlay_editor_resize(i, overlay_canvas.w + dx, overlay_canvas.h + dy);
+      {
+         if (overlay_editor_resize(i, overlay_canvas.w + dx, overlay_canvas.h + dy))
+            overlay_canvas.bank->planned = false;
+      }
       else if (overlay_canvas.bank->marked_count > 1)
       {
          overlay_editor_move_selection(overlay_canvas.bank->marked, n, dx, dy);

@@ -399,6 +399,7 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
       if (changed)
       {
          bank->geometry_revision++;
+         bank->planned = false;
          overlay_canvas_style_values(ctx, index);
       }
    }
@@ -453,6 +454,8 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
       enum overlay_arrange_action op = actions[choice - MSG_OVERLAY_EDIT_ROW];
       changed = overlay_editor_arrange(index, bank->marked_count > 1 ? bank->marked : NULL,
             bank->count, op, &first, &total);
+      if (changed && (op == OVERLAY_ARRANGE_GROW || op == OVERLAY_ARRANGE_SHRINK))
+         bank->planned = false;
       if (changed && (op == OVERLAY_ARRANGE_FRONT || op == OVERLAY_ARRANGE_BACK))
       {
          unsigned j;

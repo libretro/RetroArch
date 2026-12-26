@@ -1580,14 +1580,21 @@ static void check_marquee_move(bool reverse)
    point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
    assert(overlay_canvas.bank->marked_count == 2);
 
+   /* Finish the previews before measuring position-only edits. */
+   while (overlay_canvas.bank->next_preview < overlay_canvas.bank->count)
+      point(&menu, dims, 150, 236, false, MENU_ACTION_NOOP);
+   art_reads = 0;
    /* Grab the first of the enclosed controls and move over two frames. */
    assert(begins == ends);
    start_count = begins;
    point(&menu, dims, 120, 216, true, MENU_ACTION_NOOP);
+   assert(art_reads <= control_count);
+   art_reads = 0;
    point(&menu, dims, 136, 225, true, MENU_ACTION_NOOP);
    point(&menu, dims, 150, 236, true, MENU_ACTION_NOOP);
    point(&menu, dims, 150, 236, false, MENU_ACTION_NOOP);
    assert(begins == start_count + 1 && ends == begins);
+   assert(art_reads == 0);
    assert(fabs(group_x[0] - 0.25f) < 0.002f);
    assert(fabs(group_x[1] - 0.52f) < 0.002f);
    assert(fabs(group_y[0] - (0.50f + 20.0f / 367)) < 0.002f);
@@ -1605,7 +1612,11 @@ static void check_marquee_move(bool reverse)
    point(&menu, dims, 210, 90, false, MENU_ACTION_NOOP);
    assert(fabs(group_x[3] - 0.35f) < 0.002f && fabs(group_x[4] - 0.45f) < 0.002f);
    assert(fabs(group_x[0] - 0.25f) < 0.002f);
+   while (overlay_canvas.bank->next_preview < overlay_canvas.bank->count)
+      point(&menu, dims, 210, 90, false, MENU_ACTION_NOOP);
+   art_reads = 0;
    point(&menu, dims, 210, 90, false, MENU_ACTION_LEFT);
+   assert(art_reads == 0);
    assert(fabs(group_x[3] - 0.345f) < 0.002f && fabs(group_x[4] - 0.445f) < 0.002f);
    assert(fabs(group_x[0] - 0.25f) < 0.002f);
    point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
@@ -1887,25 +1898,25 @@ static void check_shared_previews(void)
 
    /* Resize just the copy, then return it to the original dimensions. */
    large_radius[3] = 0.2f;
-   bank->geometry_revision++;
+   bank->planned = false;
    overlay_canvas_resize_preview(&view, true);
    assert(bank->sprites[3].preview != ring && bank->sprites[0].preview == ring);
    assert(bank->sprites[3].preview->width > ring->width);
    overlay_canvas_publish();
    large_radius[3] = 0.1f;
-   bank->geometry_revision++;
+   bank->planned = false;
    overlay_canvas_resize_preview(&view, true);
    assert(bank->sprites[3].preview == ring);
    overlay_canvas_publish();
    /* The first button can also borrow from a later copy when it
     * returns to the same size, even with unrelated artwork between. */
    large_radius[0] = 0.2f;
-   bank->geometry_revision++;
+   bank->planned = false;
    overlay_canvas_resize_preview(&view, true);
    assert(bank->sprites[0].preview != ring && bank->sprites[3].preview == ring);
    overlay_canvas_publish();
    large_radius[0] = 0.1f;
-   bank->geometry_revision++;
+   bank->planned = false;
    overlay_canvas_resize_preview(&view, true);
    assert(bank->sprites[0].preview == ring && bank->sprites[3].preview == ring);
    overlay_canvas_publish();
@@ -1956,7 +1967,7 @@ static void check_shared_previews(void)
    overlay_canvas_resize_preview(&view, true);
    assert(bank->sprites[0].preview == bank->sprites[3].preview);
    large_radius[3] = 0.2f;
-   bank->geometry_revision++;
+   bank->planned = false;
    overlay_canvas_resize_preview(&view, true);
    assert(bank->sprites[0].preview != bank->sprites[3].preview);
    overlay_canvas_publish();
@@ -2072,6 +2083,7 @@ int main(void)
          if (!pass)
          {
             assert(overlay_editor_resize(1, 0.14f, 0.14f));
+            overlay_canvas.bank->planned = false;
             overlay_canvas.bank->geometry_revision++;
          }
          else
