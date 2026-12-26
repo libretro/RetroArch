@@ -2,7 +2,7 @@
  * output hashes recorded from its original per-tap implementation: every
  * system mode (NES, PAL, Atari, C64, C64 + PAL), sharpness, hue and
  * saturation, both artifact extremes, both pixel formats, widths from 1
- * to past the 1024 cap, one and three worker threads, and three frames
+ * to past 1024 pixels, one and three worker threads, and three frames
  * in a row (the NES carrier phase flips each frame). Any change to how
  * it computes must keep every byte; run with GOLDEN_PRINT=1 in the
  * environment to print the table for a deliberate change of output. */
@@ -57,6 +57,9 @@ static const struct kv scenarios[][4] = {
 static const int nkv[] = { 1, 1, 1, 1, 2, 1, 2, 1, 1, 4 };
 static const unsigned widths[] = { 1, 2, 7, 64, 255, 320, 1024, 1100 };
 
+/* The widest output, with the 16 bytes of slack each row gets */
+#define OUT_BYTES ((2200 * 4 + 16) * 40)
+
 #define NSCEN  (sizeof(nkv) / sizeof(nkv[0]))
 #define NWIDTH (sizeof(widths) / sizeof(widths[0]))
 
@@ -69,7 +72,7 @@ int main(void)
    struct softfilter_config cfg = { gf, gi, gh, gfa, gia, gs, free };
    const struct softfilter_implementation *impl = softfilter_get_implementation(0);
    unsigned char *in  = (unsigned char*)malloc(1100 * 40 * 4);
-   unsigned char *out = (unsigned char*)malloc(2048 * 40 * 4);
+   unsigned char *out = (unsigned char*)malloc(OUT_BYTES);
    unsigned s, f, w, t, fr, i, bad = 0;
    int print = getenv("GOLDEN_PRINT") != NULL;
 
@@ -97,9 +100,9 @@ int main(void)
                for (fr = 0; fr < 3; fr++)
                {
                   struct softfilter_work_packet pk[4];
-                  size_t os = (ow > 2048 ? 2048 : ow) * bpp + 16;
+                  size_t os = ow * bpp + 16;
                   unsigned k;
-                  memset(out, 0x11, 2048 * 40 * 4);
+                  memset(out, 0x11, OUT_BYTES);
                   impl->get_work_packets(d, pk, out, os, in, W, H, W * bpp + bpp);
                   for (k = 0; k < impl->query_num_threads(d); k++)
                      pk[k].work(d, pk[k].thread_data);

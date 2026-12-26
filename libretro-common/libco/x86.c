@@ -140,7 +140,9 @@ static void co_prepare(void)
    if (!co_swap)
    {
       co_init();
-      co_swap = (void (fastcall*)(cothread_t, cothread_t))co_swap_function;
+      /* By way of an integer: C89 has no conversion from data to code */
+      co_swap = (void (fastcall*)(cothread_t, cothread_t))
+         (size_t)co_swap_function;
    }
    if (!co_active_handle)
       co_active_handle = &co_active_buffer;
