@@ -4629,7 +4629,8 @@ static void pr_io_decl(struct rslc_pr *p, const struct rslc_var *v, bool is_in)
       }
       pr_s(p, ") ");
    }
-   if (!(fragment && !is_in))
+   /* an attribute is not interpolated, and says nothing of it */
+   if (is_in ? p->c->stage != RSLC_STAGE_VERTEX : !fragment)
    {
       if (v->interp == RSLC_INTERP_FLAT || pr_type_is_integer(v->type))
          pr_s(p, "flat ");   /* integer varyings must be flat in both stages */
