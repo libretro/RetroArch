@@ -16860,7 +16860,7 @@ static int generic_menu_iterate(
    if (retro_atomic_load_acquire_int(&widget_anchor))
    {
       widget_placement_input(menu_st, action, menu_st->driver_ctx->set_texture
-            ? p_disp->framebuf_dims : video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU));
+            ? p_disp->framebuf_dims : video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU), current_time);
       menu_input_set_pointer_visibility(&menu_st->input_pointer_hw_state,
             &menu_st->input_state, current_time);
       BIT64_SET(menu->state, MENU_STATE_RENDER_FRAMEBUFFER);

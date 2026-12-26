@@ -276,7 +276,7 @@ static bool widget_placement_draw(void *ctx, unsigned dims,
 }
 
 static void widget_placement_input(struct menu_state *menu_st,
-      enum menu_action action, unsigned dims)
+      enum menu_action action, unsigned dims, int64_t now)
 {
    menu_input_pointer_hw_state_t *hw = &menu_st->input_pointer_hw_state;
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
@@ -295,7 +295,7 @@ static void widget_placement_input(struct menu_state *menu_st,
    static bool dragging;
    if (draft & MEDIA_PLACEMENT_BIT)
    {
-      media_placement_input(action, w, h, down, hw->pos, draft);
+      media_placement_input(action, w, h, down, hw->pos, draft, now);
       return;
    }
    if (widget_palette_open())
