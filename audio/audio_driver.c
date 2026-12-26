@@ -3473,6 +3473,29 @@ static double audio_driver_compute_rate_adjust(audio_driver_state_t *audio_st,
 #define AUDIO_SINK_WINDOW_USEC      4000000
 #endif
 
+/* A publish, on the thread that makes it: what entered the ring, and what
+ * a full one refused, in core frames */
+static INLINE void audio_driver_sink_count(audio_driver_state_t *audio_st,
+      size_t entered, size_t refused)
+{
+   audio_st->sink_offered += (double)entered * audio_st->src_ratio_orig;
+   if (refused)
+      audio_st->sink_refused += (double)refused * audio_st->src_ratio_orig;
+}
+
+/* Whether the bias follows the pipe's fill: the pipe is between the two
+ * clocks and nothing else holds it (audio_driver_sink_steer()) */
+static INLINE bool audio_driver_sink_steered(audio_driver_state_t *audio_st)
+{
+#ifdef HAVE_THREADS
+   return   audio_st->pipe_threaded
+         && (AUDIO_FLAGS_GET(audio_st)
+            & (AUDIO_FLAG_CONTROL | AUDIO_FLAG_NONBLOCK)) == AUDIO_FLAG_NONBLOCK;
+#else
+   return false;
+#endif
+}
+
 /* What the pipe ring holds, in nominal device frames; 0 off the
  * threaded pipeline. Read on the producer's side of the ring. */
 static double audio_driver_sink_pipe_frames(audio_driver_state_t *audio_st)
@@ -3505,6 +3528,7 @@ static void audio_driver_sink_mark(audio_driver_state_t *audio_st,
       audio_sink_mark_t *m, uint64_t consumed, uint64_t consumed_alt)
 {
    m->offered      = audio_st->sink_offered;
+   m->refused      = audio_st->sink_refused;
    m->consumed     = consumed;
    m->consumed_alt = consumed_alt;
    m->pipe         = audio_driver_sink_pipe_frames(audio_st);
@@ -3551,8 +3575,20 @@ static void audio_driver_sink_window(audio_driver_state_t *audio_st,
     * seconds, refused. */
    double   pipe_now = audio_driver_sink_pipe_frames(audio_st);
    double   dev_now  = audio_driver_sink_device_frames(audio_st);
-   double   offered  = audio_st->sink_offered - at->offered
-         - (pipe_now - at->pipe) - (dev_now - at->device);
+   /* What left the pipe left it at the bias in force: where the pipe's
+    * fill steers it, that is up to half a percent, and it has to be taken
+    * back for the count to be a clock's. Left in, a bias past
+    * AUDIO_SINK_WINDOW_BAND put every window out of its own band, and
+    * nothing corrected it again. */
+   bool     steered  = audio_driver_sink_steered(audio_st);
+   double   entered  = audio_st->sink_offered - at->offered;
+   double   offered  = (entered - (pipe_now - at->pipe))
+         * (steered ? audio_st->sink_bias : 1.0) - (dev_now - at->device);
+   /* The source's own rate, for the overlay: with the pipe between the
+    * clocks what leaves it follows the device, so it is what was
+    * published, taken or not */
+   double   produced = steered
+         ? entered + (audio_st->sink_refused - at->refused) : offered;
    double   taken    = consumed >= at->consumed ? (double)(consumed - at->consumed) : 0.0;
    bool     kept, device_ok, window_ok;
 
@@ -3644,6 +3680,7 @@ static void audio_driver_sink_window(audio_driver_state_t *audio_st,
       audio_st->sink_kept.usec     += wdt;
       audio_st->sink_kept.offered  += offered;
       audio_st->sink_kept.consumed += taken;
+      audio_st->sink_kept.produced += produced;
       if (!audio_st->sink_pending_broken && audio_st->sink_pending.usec > 0)
       {
          double span = (double)(audio_st->sink_pending.usec + wdt);
@@ -3656,6 +3693,7 @@ static void audio_driver_sink_window(audio_driver_state_t *audio_st,
             audio_st->sink_kept.usec     += audio_st->sink_pending.usec;
             audio_st->sink_kept.offered  += audio_st->sink_pending.offered;
             audio_st->sink_kept.consumed += audio_st->sink_pending.consumed;
+            audio_st->sink_kept.produced += audio_st->sink_pending.produced;
          }
       }
       memset(&audio_st->sink_pending, 0, sizeof(audio_st->sink_pending));
@@ -3676,6 +3714,7 @@ static void audio_driver_sink_window(audio_driver_state_t *audio_st,
          audio_st->sink_pending.usec     += wdt;
          audio_st->sink_pending.offered  += offered;
          audio_st->sink_pending.consumed += taken;
+         audio_st->sink_pending.produced += produced;
       }
       else
       {
@@ -3686,6 +3725,7 @@ static void audio_driver_sink_window(audio_driver_state_t *audio_st,
          audio_st->sink_pending.usec     = wdt;
          audio_st->sink_pending.offered  = offered;
          audio_st->sink_pending.consumed = taken;
+         audio_st->sink_pending.produced = produced;
          audio_st->sink_pending_broken   = true;
       }
    }
@@ -3701,7 +3741,10 @@ static void audio_driver_sink_window(audio_driver_state_t *audio_st,
       const audio_driver_t *audio = audio_st->current_audio;
       size_t underruns = (audio && audio->underruns && audio_st->context_audio_data)
             ? audio->underruns(audio_st->context_audio_data) : 0;
+      /* With what a full ring refused on top, the line goes on where the
+       * ring no longer can */
       double held      = fill->sum / (double)fill->n;
+      double ring      = fill->sum_ring / (double)fill->n;
 #ifdef HAVE_THREADS
       int    slack     = retro_atomic_load_acquire_int(&audio_st->pipe_late_slack_passes);
       if (slack != fill->slack_seen)
@@ -3727,13 +3770,14 @@ static void audio_driver_sink_window(audio_driver_state_t *audio_st,
          fill->sy  += held;
          fill->stt += t * t;
          fill->sty += t * held;
-         fill->last = held;
+         fill->last = ring;
          fill->points++;
          if (!(fill->ref > 0.0))
-            fill->ref = held;
+            fill->ref = ring;
       }
       fill->underruns = underruns;
       fill->sum       = 0.0;
+      fill->sum_ring  = 0.0;
       fill->n         = 0;
    }
 
@@ -3746,7 +3790,7 @@ static void audio_driver_sink_window(audio_driver_state_t *audio_st,
       if (sum->usec > 0)
       {
          audio_st->sink_rate_hz   = sum->consumed * 1e6 / (double)sum->usec;
-         audio_st->sink_source_hz = sum->offered  * 1e6 / (double)sum->usec;
+         audio_st->sink_source_hz = sum->produced * 1e6 / (double)sum->usec;
       }
    }
 
@@ -3827,9 +3871,7 @@ static void audio_driver_sink_apply(audio_driver_state_t *audio_st,
     * the bias follows the pipe's fill. The first setting does not wait
     * out a baseline: what the pipe holds is what there is to lose
     * before it, and four windows already say which way it is going. */
-   steered =   audio_st->pipe_threaded
-            && (AUDIO_FLAGS_GET(audio_st)
-               & (AUDIO_FLAG_CONTROL | AUDIO_FLAG_NONBLOCK)) == AUDIO_FLAG_NONBLOCK;
+   steered = audio_driver_sink_steered(audio_st);
    if (steered && !audio_st->sink_applied && audio_st->sink_fill.points >= 4)
       audio_st->sink_apply_at = now_usec;
 #endif
@@ -3861,6 +3903,8 @@ static void audio_driver_sink_apply(audio_driver_state_t *audio_st,
          audio_st->sink_apply_at = now_usec + AUDIO_SINK_WINDOW_USEC;
          return;
       }
+      if (audio_st->sink_fill.points > 4)
+         audio_st->sink_fill.settled = true;
       audio_st->sink_fill.points = 0;
    }
 #endif
@@ -4040,7 +4084,11 @@ static void audio_driver_sink_drift(audio_driver_state_t *audio_st,
    if (     (AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_CONTROL)
          || !audio_st->out_rate)
       return;
-   if (fill->points >= 1 && since >= 250000 && fill->n)
+   /* Once a whole baseline has set the bias the two clocks are known, and
+    * they do not change: a line of a window and a bit that moves then is
+    * frames the core lost or was late with. An underrun is a late core's
+    * from here on, and what the clocks still differ by the steering's. */
+   if (!fill->settled && fill->points >= 1 && since >= 250000 && fill->n)
    {
       double t  = (double)(start + since / 2 + AUDIO_SINK_WINDOW_USEC / 2
             - fill->t0) / 1e6;
@@ -4120,7 +4168,9 @@ static void audio_driver_sink_poll(audio_driver_state_t *audio_st)
        * frame, so the window's mean moves only as the clocks move it */
       if (audio_st->pipe_threaded)
       {
-         audio_st->sink_fill.sum += audio_driver_sink_pipe_frames(audio_st);
+         double ring = audio_driver_sink_pipe_frames(audio_st);
+         audio_st->sink_fill.sum_ring += ring;
+         audio_st->sink_fill.sum      += ring + audio_st->sink_refused;
          audio_st->sink_fill.n++;
          audio_driver_sink_drift(audio_st, since);
       }
@@ -9681,6 +9731,7 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
    retro_atomic_store_release_int(&audio_driver_st.sink_bias_q, 0);
    audio_driver_st.sink_started        = 0;
    audio_driver_st.sink_offered        = 0.0;
+   audio_driver_st.sink_refused        = 0.0;
    audio_driver_st.sink_offered_raw    = 0;
    audio_driver_st.sink_accepted       = 0;
    audio_driver_st.sink_accepted_seen  = 0;
@@ -11905,8 +11956,7 @@ static void audio_driver_submit_width(audio_driver_state_t *audio_st,
           * at the nominal ratio. Counted here, on the thread that
           * closes its windows, so a window holds whole publishes and
           * neither the ring nor what it refused is in the measure. */
-         audio_st->sink_offered += (double)(n / audio_st->pipe_frame_bytes)
-               * audio_st->src_ratio_orig;
+         audio_driver_sink_count(audio_st, n / audio_st->pipe_frame_bytes, 0);
          p       += (n / audio_st->pipe_frame_bytes) * input_fb;
          len     -= n;
          if (!len)
@@ -11992,6 +12042,10 @@ static void audio_driver_submit_width(audio_driver_state_t *audio_st,
             }
          }
       }
+      /* What is left found no room. Fast-forward's surplus is not the
+       * source's clock, and is not counted. */
+      if (len && !is_fastforward)
+         audio_driver_sink_count(audio_st, 0, len / audio_st->pipe_frame_bytes);
       audio_driver_sink_poll(audio_st);
       /* No wake here: the consumer is woken once per frame by
        * audio_driver_pipeline_signal(), from the frame end and from the
@@ -17427,6 +17481,7 @@ static void audio_driver_rate_apply(void *userdata)
    retro_atomic_store_release_int(&audio_st->sink_bias_q, 0);
    audio_st->sink_started            = 0;
    audio_st->sink_offered            = 0.0;
+   audio_st->sink_refused            = 0.0;
    audio_st->sink_offered_raw        = 0;
    audio_st->sink_accepted           = 0;
    audio_st->sink_accepted_seen      = 0;

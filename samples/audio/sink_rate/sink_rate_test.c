@@ -652,6 +652,20 @@ static double   pipe_t_sec;
 /* every this many core frames, one misses its refresh and lands with
  * the next: a frame late by a whole period, then caught up; 0 never */
 static int      pipe_late_every;
+/* the core frame that never comes: a display-paced core that misses a
+ * refresh and does not catch up; 0 none */
+static int      pipe_lose_at;
+/* one to four frames lost for good, every eighteen seconds or so */
+static bool     pipe_lose_often;
+static uint32_t pipe_dice;
+static int      pipe_losing;
+static uint32_t pipe_roll(uint32_t of)
+{
+   pipe_dice = pipe_dice * 1664525u + 1013904223u;
+   return (pipe_dice >> 8) % of;
+}
+/* what a full ring did not take, in core frames */
+static size_t   pipe_refused;
 /* prime from the driver's own target, and let it react to an underrun
  * as the consumer does; the older scenarios keep their fixed prime */
 static bool     pipe_prime_from_driver;
@@ -676,8 +690,21 @@ static void pipe_run(audio_driver_state_t *st, int seconds)
       if (pipe_late_every && i % pipe_late_every == pipe_late_every - 1)
          take   = 0; /* held over: published with the next frame */
       pipe_in_carry -= (double)take;
-      retro_spsc_write(&st->pipe_ring, silence, take * st->pipe_frame_bytes);
-      st->sink_offered += (double)take * st->src_ratio_orig;
+      if (pipe_lose_often && !pipe_losing && !pipe_roll(120 * 18))
+         pipe_losing = 1 + (int)pipe_roll(4);
+      if (pipe_losing)
+      {
+         pipe_losing--;
+         take   = 0;
+      }
+      if (pipe_lose_at && !--pipe_lose_at)
+         take   = 0; /* lost */
+      {
+         size_t took = retro_spsc_write(&st->pipe_ring, silence,
+               take * st->pipe_frame_bytes) / st->pipe_frame_bytes;
+         audio_driver_sink_count(st, took, take - took);
+         pipe_refused += take - took;
+      }
       audio_driver_sink_poll(st);
       held = retro_spsc_read_avail(&st->pipe_ring) / st->pipe_frame_bytes;
       if ((double)held < pipe_fill_min) pipe_fill_min = (double)held;
@@ -753,6 +780,7 @@ static void pipe_up(audio_driver_state_t *st, bool control, double ppm)
    dev_quantum     = 1;
    dev_ppm         = ppm;
    pipe_underruns  = 0;
+   pipe_refused    = 0;
    pipe_fill_min   = 1e9;
    pipe_fill_max   = 0.0;
    st->sink_started = 0;
@@ -973,6 +1001,112 @@ static void s_pipe_source_off(audio_driver_state_t *st)
    pipe_publish = 800; pipe_tick = 16667; pipe_rate_hz = 60; pipe_primed = PIPE_PRIMED;
 }
 
+/* The third field report: the same game, the bias at +3684 ppm for a
+ * quarter of an hour and neither rate moving. A display-paced core that
+ * misses a refresh and does not catch up leaves the pipe a publish
+ * lower, once; a line of two points read that as a drift, 400 frames
+ * over two seconds, and the bias was set from it. Past two thousand
+ * parts per million no window was within its band again, the bias being
+ * in what left the pipe, so nothing took it back: the ring filled and
+ * every publish after lost a frame or two, which nothing counts. */
+static void s_pipe_lost_frame(audio_driver_state_t *st)
+{
+   int    at, worst_at = 0;
+   double worst = 0.0;
+   size_t refused = 0;
+   pipe_publish = 400; pipe_tick = 8333; pipe_rate_hz = 120;
+   pipe_prime_from_driver = true;
+   for (at = 60; at <= 120 * 40; at += 30)
+   {
+      double peak = 0.0;
+      int    sec;
+      pipe_up(st, false, 46.0);
+      src_ppm      = -110.0;
+      pipe_lose_at = at;
+      for (sec = 0; sec < 90; sec++)
+      {
+         pipe_run(st, 1);
+         if (fabs(bias_ppm(st)) > fabs(peak))
+            peak = bias_ppm(st);
+      }
+      if (fabs(peak) > fabs(worst))
+      {
+         worst    = peak;
+         worst_at = at;
+      }
+      refused += pipe_refused;
+      CHECK(fabs(bias_ppm(st) - 156.0) < 450.0,
+            "a frame lost at %.2f s: bias %+.0f ppm after 90 s", at / 120.0, bias_ppm(st));
+      pipe_down(st);
+   }
+   printf("      one frame lost, at any time in forty seconds: the bias went to %+.0f ppm at most (lost at %.2f s), %u frames refused by a full ring\n",
+         worst, worst_at / 120.0, (unsigned)refused);
+   CHECK(fabs(worst) < 1000.0, "one lost frame set the bias to %+.0f ppm", worst);
+   CHECK(refused == 0, "%u frames refused", (unsigned)refused);
+
+   /* A core that loses frames now and then, for sixteen minutes: nine
+    * sessions in ten ended past two thousand, for good */
+   {
+      unsigned seed, past = 0;
+      size_t   most = 0;
+      for (seed = 1; seed <= 20; seed++)
+      {
+         pipe_up(st, false, 46.0);
+         src_ppm         = -110.0;
+         pipe_dice       = seed * 7919u;
+         pipe_losing     = 0;
+         pipe_lose_often = true;
+         pipe_run(st, 960);
+         pipe_lose_often = false;
+         pipe_losing     = 0;
+         pipe_run(st, 120);
+         if (fabs(bias_ppm(st) - 156.0) > 1000.0)
+            past++;
+         if (pipe_refused > most)
+            most = pipe_refused;
+         pipe_down(st);
+      }
+      printf("      frames lost now and then for sixteen minutes: %u of 20 sessions ended a thousand off, %u frames refused at most\n",
+            past, (unsigned)most);
+      CHECK(!past, "%u of 20 sessions ended with a wrong bias", past);
+      CHECK(most < 2000, "%u frames refused in a session", (unsigned)most);
+   }
+
+   /* A bias that is wrong however it came about, anywhere within the
+    * steering's bound, is found out, the ring full or not */
+   {
+      static const double wrong[] = { 3684.0, 4900.0, 2100.0, 1000.0, -2100.0, -4900.0 };
+      size_t i;
+      for (i = 0; i < sizeof(wrong) / sizeof(wrong[0]); i++)
+      {
+         size_t late;
+         pipe_up(st, false, 46.0);
+         src_ppm = -110.0;
+         pipe_run(st, 30);
+         st->sink_bias = 1.0 + wrong[i] / 1e6;
+         retro_atomic_store_release_int(&st->sink_bias_q, (int)(wrong[i] * 100.0));
+         st->sink_fill.points = 0;
+         pipe_run(st, 60);
+         late = pipe_refused;
+         pipe_run(st, 120);
+         printf("      set wrong to %+.0f ppm: %+.0f a minute on, refused %u then and %u after, %u underruns; source %+.0f ppm\n",
+               wrong[i], bias_ppm(st), (unsigned)late, (unsigned)(pipe_refused - late),
+               (unsigned)pipe_underruns, (st->sink_source_hz / 48000.0 - 1.0) * 1e6);
+         CHECK(fabs(bias_ppm(st) - 156.0) < 450.0,
+               "set wrong to %+.0f ppm, the bias is %+.0f", wrong[i], bias_ppm(st));
+         CHECK(pipe_refused == late, "%u frames refused after a minute",
+               (unsigned)(pipe_refused - late));
+         CHECK(fabs((st->sink_source_hz / 48000.0 - 1.0) * 1e6 + 110.0) < 120.0,
+               "source shown at %+.0f ppm, it is -110",
+               (st->sink_source_hz / 48000.0 - 1.0) * 1e6);
+         pipe_down(st);
+      }
+   }
+   src_ppm = 0.0;
+   pipe_prime_from_driver = false;
+   pipe_publish = 800; pipe_tick = 16667; pipe_rate_hz = 60; pipe_primed = PIPE_PRIMED;
+}
+
 static void s_pipe_capped_late(audio_driver_state_t *st)
 {
    reset(st, false);
@@ -994,6 +1128,7 @@ static void s_pipe_capped_late(audio_driver_state_t *st)
 }
 
 static const scenario_t scenarios[] = {
+   { "one lost frame, and a bias that is wrong",            s_pipe_lost_frame },
    { "a capped 120 Hz pipe retains its late frame", s_pipe_capped_late },
    { "a source a thousand parts per million off, rate control off", s_pipe_source_off },
    { "a callback core's park: woken by a resume, a pass when playing", s_callback_park },

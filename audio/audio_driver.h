@@ -578,6 +578,7 @@ typedef bool (*audio_driver_float_gate_t)(void);
 typedef struct
 {
    double   offered;                   /* sink_offered */
+   double   refused;                   /* sink_refused */
    uint64_t consumed;                  /* frames_consumed() */
    uint64_t consumed_alt;              /* frames_consumed_fallback(), where there is one */
    double   pipe;                      /* what the pipe ring held, in nominal device frames */
@@ -590,6 +591,7 @@ typedef struct
    int64_t  usec;
    double   offered;
    double   consumed;
+   double   produced;                  /* the source's count to show */
 } audio_sink_sum_t;
 
 /* What the pipe holds after each publish, a window at a time, and the
@@ -597,7 +599,8 @@ typedef struct
  * last broke off: audio_driver_sink_steer(). */
 typedef struct
 {
-   double   sum;                       /* this window's fills */
+   double   sum;                       /* this window's fills, with what a full ring refused */
+   double   sum_ring;                  /* and without */
    double   st, sy, stt, sty;          /* the fit: seconds, frames */
    double   last;                      /* the newest window's fill */
    double   ref;                       /* the fill to hold; 0 = not taken */
@@ -606,6 +609,7 @@ typedef struct
    unsigned n;                         /* fills in this window */
    unsigned points;                    /* windows in the fit */
    int      slack_seen;                /* pipe_late_slack_passes the fit began under */
+   bool     settled;                   /* a whole baseline has set the bias once */
 } audio_sink_fill_t;
 
 typedef struct
@@ -1049,6 +1053,7 @@ typedef struct
                                           pipeline's ring, or off it what was offered
                                           with the ratio in force divided out. Owned
                                           by the thread that closes the windows. */
+   double   sink_refused;              /* what a full pipe did not take, counted the same */
    uint64_t sink_offered_raw;          /* output frames offered, as offered */
    uint64_t sink_accepted;             /* output frames the driver took */
    uint64_t sink_accepted_seen;        /* sink_accepted at the last write */
