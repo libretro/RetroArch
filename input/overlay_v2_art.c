@@ -141,7 +141,7 @@ static const char *const primitives[] = {
    "label_X1", "label_X2", "label_X3", "label_X4",
    "label_Y1", "label_Y2", "label_Y3", "label_Y4", "label_POWER", "label_SHAKE",
    "round_L1", "round_R1", "round_L2", "round_R2",
-   "paddle-left", "paddle-right", "diamond", "hexagon", "octagon",
+   "paddle-left", "paddle-right", "diamond", "hexagon", "octagon", "capsule",
    "handlebar", "label_THROTTLE",
    "wheel", "label_GAS", "label_BRAKE", "label_GEAR_DOWN", "label_GEAR_UP",
    "label_HANDBRAKE"
@@ -200,6 +200,7 @@ bool input_overlay_v2_style_parse(const char *ref, struct overlay_v2_style *styl
    if (inverted)
       style->fill = 0xd7d7d7ffu;
    style->stroke = inverted ? 0x3f3f3fffu : 0xc0c0c0ffu;
+   style->gradient = false;
    style->radius = OVERLAY_V2_DEFAULT_RADIUS; /* Original corner spans 65 of 240 units. */
    style->width = i == 0 ? 2 : 4;
    if (!suffix)
@@ -222,6 +223,11 @@ bool input_overlay_v2_style_parse(const char *ref, struct overlay_v2_style *styl
       } while (*suffix >= '0' && *suffix <= '9');
       if (!*suffix)
          break;
+      if (!strcmp(suffix, "/gradient"))
+      {
+         style->gradient = true;
+         break;
+      }
       if (*suffix++ != '/' || percent == &style->radius ||
             strcmp(style->kind, "rounded-rect"))
          return false;
@@ -248,11 +254,55 @@ bool input_overlay_v2_style_format(const struct overlay_v2_style *style,
    {
       if (style->radius > 100)
          return false;
+      out += n;
       size -= n;
-      n = snprintf(out + n, size, "/%u", style->radius);
+      n = snprintf(out, size, "/%u", style->radius);
+      if (n < 0 || (size_t)n >= size)
+         return false;
+   }
+   if (style->gradient)
+   {
+      size -= n;
+      n = snprintf(out + n, size, "/gradient");
       return n >= 0 && (size_t)n < size;
    }
    return true;
+}
+
+/* Use the shorter axis for both end caps. Offset the scanline
+ * coordinates along the long axis by half the straight section. */
+static void overlay_art_capsule(uint32_t *pixels, unsigned width, unsigned height,
+      int extent, uint32_t layers)
+{
+   unsigned y, side = width < height ? width : height;
+   int radius = (int)side * extent / 16;
+   if (radius <= 0)
+      return;
+   for (y = 0; y < 2 * height; y++)
+   {
+      int dy = abs((int)(2 * y + 1) - (int)height * 2) - (int)(height - side) * 2;
+      int lo = 0, hi = radius;
+      unsigned left, right;
+      uint32_t *row, mask;
+      dy = dy > 0 ? dy * 8 : 0;
+      if (dy > radius)
+         continue;
+      while (lo < hi)
+      {
+         int mid = (lo + hi + 1) / 2;
+         if ((unsigned)mid * mid <= (unsigned)radius * radius - (unsigned)dy * dy)
+            lo = mid;
+         else
+            hi = mid - 1;
+      }
+      left = (side * 16 - lo + 7) / 16;
+      right = 2 * width - left;
+      row = pixels + (y >> 1) * width;
+      mask = layers << ((y & 1) * 8);
+      row[left >> 1] ^= mask * ((left & 1) ? 0xccu : 0xffu);
+      if (right < 2 * width)
+         row[right >> 1] ^= mask * ((right & 1) ? 0xccu : 0xffu);
+   }
 }
 
 /* Mark a rounded box on the original 2x2 grid. Duplicate each sample
@@ -551,6 +601,43 @@ static void overlay_art_legend(const char *text, uint32_t *pixels,
    }
 }
 
+/* Fade the stroke into the face from each silhouette edge. Alpha is
+ * immutable so all four sweeps can use the destination as their mask. */
+static void overlay_art_gradient(struct texture_image *image, uint32_t stroke)
+{
+   unsigned w = image->width, h = image->height, pass;
+   unsigned reach = (w < h ? w : h) / 4 + 1;
+   unsigned rs = image->supports_rgba ? 0 : 16;
+   uint32_t ink = ((stroke >> 24) << rs) | ((stroke >> 8) & 0xff00)
+         | (((stroke >> 8) & 255) << (16 - rs));
+   for (pass = 0; pass < 4; pass++)
+   {
+      unsigned lines = pass < 2 ? h : w;
+      unsigned length = pass < 2 ? w : h;
+      unsigned stride = pass < 2 ? 1 : w;
+      unsigned i;
+      for (i = 0; i < lines; i++)
+      {
+         unsigned j, dist = 0, start = pass < 2 ? i * w : i;
+         for (j = 0; j < length; j++)
+         {
+            unsigned k = pass & 1 ? length - 1 - j : j;
+            uint32_t *p = image->pixels + start + k * stride;
+            if (!(*p >> 24))
+               dist = 0;
+            else if (dist < reach)
+            {
+               unsigned a = (reach - dist++) * 192 / reach;
+               unsigned b = 256 - a;
+               *p = (*p & 0xff000000u)
+                  | ((((*p & 0xff00ff) * b + (ink & 0xff00ff) * a) >> 8) & 0xff00ff)
+                  | ((((*p & 0xff00) * b + (ink & 0xff00) * a) >> 8) & 0xff00);
+            }
+         }
+      }
+   }
+}
+
 static bool overlay_art_render(struct texture_image *image, const char *name,
       unsigned width, unsigned height, uint32_t *tile)
 {
@@ -613,6 +700,12 @@ static bool overlay_art_render(struct texture_image *image, const char *name,
       const uint16_t *recipe = overlay_art_edges(contour_points, art->contours,
             image->pixels, width, height, 0);
       overlay_art_edges(contour_points, recipe, image->pixels, width, height, 16);
+   }
+   else if (!strcmp(style.kind, "capsule"))
+   {
+      overlay_art_capsule(image->pixels, width, height, 240, 0x10000u);
+      overlay_art_capsule(image->pixels, width, height,
+            240 - (int)((style.width * 512 + 50) / 100), 0x10001u);
    }
    else if (!strncmp(style.kind, "paddle-", 7) || !strcmp(style.kind, "diamond") ||
          !strcmp(style.kind, "hexagon") || !strcmp(style.kind, "octagon"))
@@ -794,6 +887,8 @@ static bool overlay_art_render(struct texture_image *image, const char *name,
          }
       }
    }
+   if (style.gradient)
+      overlay_art_gradient(image, style.stroke);
    return true;
 }
 

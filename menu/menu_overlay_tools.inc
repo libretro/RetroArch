@@ -52,6 +52,8 @@ static enum overlay_editor_property overlay_canvas_style_prop(enum msg_hash_enum
       case MSG_OVERLAY_EDIT_HIT_HEIGHT: return OVERLAY_EDIT_HIT_HEIGHT;
       case MSG_OVERLAY_EDIT_WIDTH: return OVERLAY_EDIT_WIDTH;
       case MSG_OVERLAY_EDIT_HEIGHT: return OVERLAY_EDIT_HEIGHT;
+      case MSG_OVERLAY_EDIT_GRADIENT: return OVERLAY_EDIT_GRADIENT;
+      case MSG_OVERLAY_EDIT_PULSE: return OVERLAY_EDIT_PULSE;
       case MSG_OVERLAY_EDIT_RADIUS: return OVERLAY_EDIT_RADIUS;
       case MSG_OVERLAY_EDIT_SHAPE: return OVERLAY_EDIT_SHAPE;
       case MSG_OVERLAY_EDIT_FILL: return OVERLAY_EDIT_FILL;
@@ -80,6 +82,12 @@ static unsigned overlay_canvas_shape_rows(enum msg_hash_enums *rows,
    }
    if (overlay_editor_can_adjust(index, OVERLAY_EDIT_RADIUS))
       rows[n++] = MSG_OVERLAY_EDIT_RADIUS;
+   if (appearance)
+   {
+      rows[n++] = MSG_OVERLAY_EDIT_GRADIENT;
+      if (overlay_editor_can_adjust(index, OVERLAY_EDIT_PULSE))
+         rows[n++] = MSG_OVERLAY_EDIT_PULSE;
+   }
    if (!appearance && !overlay_editor_locked(index))
    {
       float x, y, w, h;
@@ -117,7 +125,8 @@ static void overlay_canvas_style_values(struct canvas_context *ctx, unsigned ind
       value = overlay_editor_value(index,
             overlay_canvas_style_prop(ctx->tools[i]), buf, sizeof(buf));
       snprintf(overlay_canvas.page_names[i], sizeof(overlay_canvas.page_names[i]),
-            ctx->tools[i] == MSG_OVERLAY_EDIT_SHAPE ? "%s  %s  ..." : "-  %s  %s  +",
+            (ctx->tools[i] == MSG_OVERLAY_EDIT_SHAPE || ctx->tools[i] == MSG_OVERLAY_EDIT_FILL ||
+             ctx->tools[i] == MSG_OVERLAY_EDIT_STROKE) ? "%s  %s  ..." : "-  %s  %s  +",
             msg_hash_to_str(ctx->tools[i]), value);
    }
 }
@@ -234,12 +243,31 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
       overlay_editor_bounds(index, true, &ctx->x, &ctx->y, &w, &h);
       n = overlay_canvas_shape_rows(rows, index, false);
    }
+   else if ((choice == MSG_OVERLAY_EDIT_FILL || choice == MSG_OVERLAY_EDIT_STROKE)
+         && !ctx->gallery && action != MENU_ACTION_LEFT && action != MENU_ACTION_RIGHT)
+   {
+      struct overlay_v2_style style;
+      ctx->open = ctx->gallery = ctx->colors = true;
+      ctx->tile = 0;
+      if (input_overlay_v2_style_parse(overlay_editor_art(index), &style))
+      {
+         unsigned j;
+         uint32_t color = choice == MSG_OVERLAY_EDIT_FILL ? style.fill : style.stroke;
+         for (j = 0; j < ARRAY_SIZE(canvas_palette); j++)
+            if (canvas_palette[j] == color)
+               ctx->tile = j;
+      }
+      bank->refresh = true;
+      overlay_canvas_publish();
+      return;
+   }
    else if (choice == MSG_OVERLAY_EDIT_SHAPE && !ctx->gallery &&
          action != MENU_ACTION_LEFT && action != MENU_ACTION_RIGHT)
    {
       char buf[48];
       const char *current = overlay_editor_value(index, OVERLAY_EDIT_SHAPE, buf, sizeof(buf));
       unsigned j;
+      ctx->colors = false;
       ctx->open = ctx->gallery = true;
       ctx->tile = 0;
       for (j = 0; j < CANVAS_SHAPE_COUNT; j++)
@@ -250,7 +278,8 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
          {
             char ref[64];
             snprintf(ref, sizeof(ref), "@shape/%s", canvas_shapes[j]);
-            bank->tiles[j] = overlay_canvas_make_preview(ref, 96, 96,
+            bank->tiles[j] = overlay_canvas_make_preview(ref, 96,
+                  !strcmp(canvas_shapes[j], "capsule") ? 48 : 96,
                   menu_st->driver_ctx->set_texture != NULL);
          }
       }
@@ -336,7 +365,8 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
          return;
       }
    }
-   else if (choice == MSG_OVERLAY_EDIT_DEPTH || choice == MSG_OVERLAY_EDIT_SLIDE ||
+   else if (choice == MSG_OVERLAY_EDIT_PULSE || choice == MSG_OVERLAY_EDIT_DEPTH ||
+         choice == MSG_OVERLAY_EDIT_SLIDE ||
          choice == MSG_OVERLAY_EDIT_DETENT || choice == MSG_OVERLAY_EDIT_DIGITAL_THRESHOLD)
    {
       changed = overlay_editor_adjust(index, overlay_canvas_style_prop(choice), delta);
@@ -358,7 +388,9 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
    {
       if (ctx->gallery)
       {
-         changed = overlay_editor_choose_shape(index, canvas_shapes[ctx->tile]);
+         changed = ctx->colors ? overlay_editor_choose_color(index,
+               overlay_canvas_style_prop(choice), canvas_palette[ctx->tile])
+               : overlay_editor_choose_shape(index, canvas_shapes[ctx->tile]);
          ctx->gallery = false;
       }
       else

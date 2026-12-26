@@ -585,9 +585,30 @@ static bool task_overlay_load_image_texture(
       struct overlay *overlay,
       struct texture_image *image,
       const char *rel_path, bool copy_path,
-      unsigned *pack_idx)
+      unsigned *pack_idx, const struct overlay_desc *desc)
 {
-   size_t img_idx = task_overlay_path_find(&loader->image_paths, rel_path);
+   char capsule_key[96];
+   const char *cache_key = rel_path;
+   unsigned w = 0, h = 0;
+   size_t img_idx;
+   if (desc && loader->format_version == 2 && !strncmp(rel_path, "@shape/capsule", 14)
+         && (!rel_path[14] || rel_path[14] == '/'))
+   {
+      double x = (double)desc->visual_range_x * overlay->w * overlay->aspect_ratio;
+      double y = (double)desc->visual_range_y * overlay->h;
+      int len;
+      w = h = 256;
+      if (x > y && y > 0)
+         h = 1 + (unsigned)(255 * y / x);
+      else if (y > x && x > 0)
+         w = 1 + (unsigned)(255 * x / y);
+      len = snprintf(capsule_key, sizeof(capsule_key), "@shape/#%ux%u/%s", w, h, rel_path + 7);
+      if (len < 0 || (size_t)len >= sizeof(capsule_key))
+         return false;
+      cache_key = capsule_key;
+      copy_path = true;
+   }
+   img_idx = task_overlay_path_find(&loader->image_paths, cache_key);
 
    /* Load image if unique. Copy existing texture_image if not */
    if (img_idx == SIZE_MAX)
@@ -608,7 +629,7 @@ static bool task_overlay_load_image_texture(
 
       if (loader->format_version == 2 && strncmp(rel_path, "@shape/", 7) == 0)
       {
-         if (!input_overlay_v2_render_art(image, rel_path + 7))
+         if (!input_overlay_v2_render_art_sized(image, rel_path + 7, w, h))
             return false;
       }
       else if (task_overlay_take_predecoded(loader, rel_path, image, &anim))
@@ -679,7 +700,7 @@ static bool task_overlay_load_image_texture(
       if (count >= UINT_MAX ||
             !RETRO_ARRAY_RESERVE(struct overlay_loaded_image, loader->image_list,
                   loader->images_size, count + 1) ||
-            !task_overlay_path_add(&loader->image_paths, rel_path, copy_path))
+            !task_overlay_path_add(&loader->image_paths, cache_key, copy_path))
       {
          image_texture_free(image);
          free(anim.data);
@@ -727,7 +748,7 @@ static void task_overlay_load_desc_image(
        * safely reference this slot for the lifetime of the pack. */
       struct texture_image *image = &overlay->load_images[overlay->load_images_size];
       if (task_overlay_load_image_texture(loader, overlay, image,
-               ref, ref == image_path, &desc->pack_image_index))
+               ref, ref == image_path, &desc->pack_image_index, desc))
       {
          desc->image_index = overlay->load_images_size - 1;
          if (loader->format_version == 2 && !strncmp(ref, "@shape/", 7))
@@ -1173,7 +1194,7 @@ static bool task_overlay_load_desc(
       strlcpy_lit(conf_key + _len, "_anim_trigger", sizeof(conf_key) - _len);
       entry = config_get_entry(conf, conf_key);
       animate = entry && entry->value && !(loader->flags & OVERLAY_LOADER_NO_ANIM)
-            && (!strcmp(entry->value, "press") || !strcmp(entry->value, "loop"));
+            && (!strcmp(entry->value, "press") || !strcmp(entry->value, "loop") || !strcmp(entry->value, "pulse"));
       if (animate || depth || threshold || digital)
       {
          struct overlay_v2_motion *m;
@@ -1188,7 +1209,7 @@ static bool task_overlay_load_desc(
          m->digital_threshold = (uint8_t)digital;
          if (threshold || digital || (pedal && depth))
             input_overlay->flags |= OVERLAY_HAS_TRAVEL;
-         m->loop = !depth && animate && !strcmp(entry->value, "loop");
+         m->loop = !depth && animate && strcmp(entry->value, "press");
          strlcpy_lit(conf_key + _len, "_anim_ms", sizeof(conf_key) - _len);
          m->duration_ms = config_get_uint(conf, conf_key, &duration)
                && duration && duration <= 60000 ? duration : 120;
@@ -1206,6 +1227,12 @@ static bool task_overlay_load_desc(
          }
          else if (!animate)
             m->duration_ms = 0;
+         else if (!strcmp(entry->value, "pulse"))
+         {
+            m->duration_ms = 900;
+            m->scale = 1.0f;
+            m->opacity = 0.45f;
+         }
          m->visual_scale = m->visual_opacity = m->sent_scale = 1.0f;
       }
       strlcpy_lit(conf_key + _len, "_visual_scale_x", sizeof(conf_key) - _len);
@@ -1353,7 +1380,9 @@ static void task_overlay_deferred_loading(retro_task_t *task, void *budget)
             }
          }
          task_overlay_image_done(&loader->overlays[loader->pos]);
-         loader->loading_status = OVERLAY_IMAGE_TRANSFER_DESC_IMAGE_ITERATE;
+         /* V2 capsule rasterization needs the final visual extents. */
+         loader->loading_status = loader->format_version == 2 ?
+               OVERLAY_IMAGE_TRANSFER_DESC_ITERATE : OVERLAY_IMAGE_TRANSFER_DESC_IMAGE_ITERATE;
          loader->overlays[loader->pos].pos = 0;
          break;
       case OVERLAY_IMAGE_TRANSFER_DESC_IMAGE_ITERATE:
@@ -1362,7 +1391,8 @@ static void task_overlay_deferred_loading(retro_task_t *task, void *budget)
             if (overlay->pos >= overlay->size)
             {
                overlay->pos           = 0;
-               loader->loading_status = OVERLAY_IMAGE_TRANSFER_DESC_ITERATE;
+               loader->loading_status = loader->format_version == 2 ?
+                     OVERLAY_IMAGE_TRANSFER_DESC_DONE : OVERLAY_IMAGE_TRANSFER_DESC_ITERATE;
                break;
             }
 
@@ -1398,7 +1428,8 @@ static void task_overlay_deferred_loading(retro_task_t *task, void *budget)
             else
             {
                overlay->pos       = 0;
-               loader->loading_status = OVERLAY_IMAGE_TRANSFER_DESC_DONE;
+               loader->loading_status = loader->format_version == 2 ?
+                     OVERLAY_IMAGE_TRANSFER_DESC_IMAGE_ITERATE : OVERLAY_IMAGE_TRANSFER_DESC_DONE;
                break;
             }
 
@@ -1532,7 +1563,7 @@ static void task_overlay_deferred_load(retro_task_t *task, void *budget)
       if (has_background)
       {
          if (!task_overlay_load_image_texture(loader, overlay, texture_img,
-                  background_ref, background_ref == tmp_str, NULL))
+                  background_ref, background_ref == tmp_str, NULL, NULL))
          {
             RARCH_ERR("[Overlay] Failed to load image \"%s\" for \"%s\".\n",
                   background_ref, loader->overlay_path);

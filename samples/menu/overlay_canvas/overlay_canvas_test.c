@@ -222,6 +222,13 @@ bool overlay_editor_choose_shape(unsigned index, const char *name)
    picked_shape = name;
    return true;
 }
+static uint32_t picked_color;
+bool overlay_editor_choose_color(unsigned i, enum overlay_editor_property prop, uint32_t color)
+{
+   assert(prop == OVERLAY_EDIT_FILL || prop == OVERLAY_EDIT_STROKE);
+   picked_color = color;
+   return true;
+}
 static int style_delta;
 static unsigned matched_touch;
 bool overlay_editor_match_touch(unsigned i)
@@ -258,7 +265,8 @@ bool overlay_editor_arrange(unsigned i, const bool *marked, unsigned count,
 
 bool overlay_editor_adjust(unsigned i, enum overlay_editor_property prop, int delta)
 {
-   if (prop == OVERLAY_EDIT_OPACITY || prop == OVERLAY_EDIT_DEPTH ||
+   if (prop == OVERLAY_EDIT_GRADIENT || prop == OVERLAY_EDIT_PULSE ||
+         prop == OVERLAY_EDIT_OPACITY || prop == OVERLAY_EDIT_DEPTH ||
          prop == OVERLAY_EDIT_RADIUS || prop == OVERLAY_EDIT_STROKE_WIDTH || prop == OVERLAY_EDIT_SHAPE || prop == OVERLAY_EDIT_WIDTH ||
          prop == OVERLAY_EDIT_HIT_WIDTH || prop == OVERLAY_EDIT_HIT_HEIGHT)
    {
@@ -1139,7 +1147,30 @@ static void check_tools(unsigned dims, bool touch)
       struct canvas_panel panel;
       struct canvas_bank *bank = overlay_canvas.bank;
       overlay_canvas_panel(dims, &overlay_canvas.context, &panel);
-      assert(panel.count == 6 && overlay_canvas.context.tools[4] == MSG_OVERLAY_EDIT_STROKE_WIDTH);
+      assert(panel.count == 8 && overlay_canvas.context.tools[4] == MSG_OVERLAY_EDIT_STROKE_WIDTH);
+      choose_context_item(dims, MSG_OVERLAY_EDIT_FILL);
+      assert(overlay_canvas.context.gallery && overlay_canvas.context.colors);
+      assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+      point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+      assert(!overlay_canvas.context.gallery && picked_color == canvas_palette[overlay_canvas.context.tile]);
+      for (tap = 0; tap < 2; tap++)
+      {
+         struct canvas_panel swatches;
+         int sx, sy;
+         choose_context_item(dims, MSG_OVERLAY_EDIT_STROKE);
+         overlay_canvas_gallery_layout(dims, &swatches);
+         menu.input_state.pointer.type = tap ? MENU_POINTER_MOUSE : MENU_POINTER_TOUCHSCREEN;
+         sx = swatches.x + swatches.row / 2 + tap * swatches.row;
+         sy = swatches.y + swatches.row * 2 + swatches.row / 2;
+         point(&menu, dims, sx, sy, true, MENU_ACTION_NOOP);
+         point(&menu, dims, sx, sy, false, MENU_ACTION_NOOP);
+         assert(!overlay_canvas.context.gallery && picked_color == canvas_palette[6 + tap]);
+      }
+      choose_context_item(dims, MSG_OVERLAY_EDIT_GRADIENT);
+      assert(overlay_canvas.context.open);
+      choose_context_item(dims, MSG_OVERLAY_EDIT_PULSE);
+      assert(overlay_canvas.context.open);
       for (tap = 0; tap < 2; tap++)
       {
          point(&menu, dims, panel.x + (tap ? 3 : 1) * panel.w / 4,

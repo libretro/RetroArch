@@ -11,6 +11,7 @@ struct overlay_v2_style
 {
    char kind[32];
    uint32_t fill, stroke; /* RRGGBBAA */
+   bool gradient;
    unsigned radius;      /* Rounded rectangle corner percentage. */
    unsigned width;       /* Stroke as a percentage of the shorter side. */
 };

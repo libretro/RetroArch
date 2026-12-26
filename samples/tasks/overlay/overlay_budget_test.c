@@ -325,6 +325,7 @@ void RARCH_DBG(const char *fmt, ...) { }
 
 static char fixture_dir[256];
 
+static bool check_capsule;
 static bool check_secondary;
 static bool disable_motion;
 static bool check_eightway;
@@ -345,6 +346,10 @@ static bool write_fixture(const char *path, unsigned overlays,
    if (check_targets)
       fputs("overlay_format_version = 2\noverlay0_rotation_target = portrait\n"
             "overlay1_rotation_target = missing\noverlay2_rotation_target = landscape\n", f);
+   if (check_capsule)
+      fputs("overlay_format_version = 2\noverlay0_aspect_ratio = 1\n"
+            "overlay0_desc0_visual_scale_x = 3\noverlay0_desc1_visual_scale_y = 3\n"
+            "overlay0_desc2_visual_scale_x = 3\noverlay0_desc0_anim_trigger = pulse\n", f);
    if (check_secondary)
       fputs("overlay_format_version = 2\noverlay0_display = secondary\n"
             "overlay0_desc0_visual_scale_x = 1.5\n"
@@ -402,6 +407,7 @@ static bool write_fixture(const char *path, unsigned overlays,
             fprintf(f, "overlay%u_desc%u = \"a,0.5,0.5,rect,0.1,0.1\"\n",
                   o, d);
          fprintf(f, "overlay%u_desc%u_overlay = %s\n", o, d,
+               check_capsule ? "@shape/capsule/282828ff/40bafaff/4/gradient" :
                check_secondary ? "@shape/ring" : "img.png");
       }
    }
@@ -580,6 +586,23 @@ static void overlay_cb(retro_task_t *task, void *task_data,
                data->image_list[i].image;
          CHECK(img->pixels != NULL, "empty built-in shape");
          free(img->pixels);
+      }
+   }
+   if (check_capsule && data->size == 1)
+   {
+      struct overlay *ol = data->overlays;
+      CHECK(ol->motions && ol->motions[0].loop && ol->motions[0].duration_ms == 900 &&
+            ol->motions[0].opacity == 0.45f, "pulse preset");
+      CHECK(ol->load_images_size == 4, "missing capsule controls");
+      if (ol->load_images_size == 4)
+      {
+         struct texture_image *wide = &ol->load_images[1], *tall = &ol->load_images[2];
+         CHECK(wide->width > wide->height && tall->width < tall->height &&
+               wide->pixels == ol->load_images[3].pixels && wide->pixels != tall->pixels,
+               "capsules must share only matching aspect ratios");
+         if (wide->pixels != tall->pixels)
+            free(tall->pixels);
+         free(wide->pixels);
       }
    }
    if (check_secondary && data->size == 1)
@@ -1303,7 +1326,28 @@ static void lane_shape_style(void)
    CHECK(input_overlay_v2_style_parse(ref, &style)
          && input_overlay_v2_style_format(&style, round_trip, sizeof(round_trip))
          && !strcmp(ref, round_trip), "style round trip failed");
-   CHECK(style.radius == 27, "legacy radius changed");
+   CHECK(style.radius == 27 && !style.gradient, "legacy radius changed");
+   {
+      struct texture_image a = {0}, b = {0};
+      CHECK(input_overlay_v2_render_art_sized(&a, "capsule/161c32ff/ff7182ff/3", 160, 64)
+            && input_overlay_v2_render_art_sized(&b, "capsule/161c32ff/ff7182ff/3/gradient", 160, 64),
+            "capsule rendering failed");
+      if (a.pixels && b.pixels)
+      {
+         CHECK(!a.pixels[0] && a.pixels[3 * 160 + 32] && a.pixels[32 * 160 + 3]
+               && !a.pixels[8 * 160 + 8], "capsule end contour");
+         CHECK(a.pixels[32 * 160 + 80] == b.pixels[32 * 160 + 80] &&
+               a.pixels[8 * 160 + 80] != b.pixels[8 * 160 + 80], "gradient coverage");
+         for (i = 0; i < 160 * 64; i++)
+            CHECK((a.pixels[i] >> 24) == (b.pixels[i] >> 24), "gradient changed alpha");
+      }
+      free(a.pixels);
+      free(b.pixels);
+      memset(&a, 0, sizeof(a));
+      CHECK(input_overlay_v2_render_art_sized(&a, "capsule", 3100, 3100)
+            && !a.pixels[0] && a.pixels[1550 * 3100 + 1550], "large capsule coverage");
+      free(a.pixels);
+   }
    style.radius = 75;
    CHECK(input_overlay_v2_style_format(&style, round_trip, sizeof(round_trip))
          && input_overlay_v2_style_parse(round_trip, &style) && style.radius == 75,
@@ -1386,6 +1430,9 @@ int main(void)
    missing_target = false;
    check_targets = false;
 
+   check_capsule = true;
+   run_load(1, 3, 0);
+   check_capsule = false;
    check_secondary = true;
    run_load(1, 2, 0);
    CHECK(loaded_descs == 2, "secondary page missing");

@@ -12,10 +12,13 @@ enum overlay_editor_property
    OVERLAY_EDIT_HIT_WIDTH, OVERLAY_EDIT_HIT_HEIGHT,
    OVERLAY_EDIT_LED, OVERLAY_EDIT_LED_COLOR, OVERLAY_EDIT_LED_OPACITY, OVERLAY_EDIT_OPACITY,
    OVERLAY_EDIT_DEPTH, OVERLAY_EDIT_SLIDE, OVERLAY_EDIT_DETENT, OVERLAY_EDIT_DIGITAL_THRESHOLD,
-   OVERLAY_EDIT_RADIUS
+   OVERLAY_EDIT_RADIUS, OVERLAY_EDIT_GRADIENT, OVERLAY_EDIT_PULSE
 };
 #define OVERLAY_EDITOR_SHAPES "circle", "square", "rounded-rect", "paddle-left", \
-   "paddle-right", "diamond", "hexagon", "octagon"
+   "paddle-right", "diamond", "hexagon", "octagon", "capsule"
+#define OVERLAY_EDITOR_PALETTE 0x282828ffu, 0xc0c0c0ffu, 0xffffffffu, 0x000000ffu, \
+   0x00000000u, 0xe75d65ffu, 0x559de0ffu, 0x72bc84ffu, 0xe8c05affu
+bool overlay_editor_choose_color(unsigned index, enum overlay_editor_property prop, uint32_t color);
 bool overlay_editor_choose_shape(unsigned index, const char *name);
 bool overlay_editor_open(void);
 bool overlay_editor_busy(void);

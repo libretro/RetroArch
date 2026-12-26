@@ -42872,6 +42872,14 @@ MSG_HASH(
    "Touch Area Width"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_GRADIENT,
+   "Edge Gradient"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_PULSE,
+   "Pulse"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_RADIUS,
    "Corner Radius"
    )

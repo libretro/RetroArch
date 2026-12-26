@@ -1024,6 +1024,13 @@ void overlay_editor_animation(unsigned index, unsigned *trigger, unsigned *ms,
          return;
       }
       mode = editor_desc(index, "_anim_trigger");
+      if (!strcmp(mode, "pulse"))
+      {
+         *trigger = 2;
+         *ms = 900;
+         *opacity = 0.45f;
+         return;
+      }
       duration = editor_desc(index, "_anim_ms");
       *scale = editor_reach(index, "_anim_scale", 1.0f);
       *opacity = editor_reach(index, "_anim_opacity", 1.0f);
@@ -1352,10 +1359,30 @@ static const char *const editor_shapes[] = {
    OVERLAY_EDITOR_SHAPES, "ring", "thumb"
 };
 
+bool overlay_editor_choose_color(unsigned index, enum overlay_editor_property prop, uint32_t color)
+{
+   struct overlay_v2_style style;
+   char ref[80], key[64];
+   uint32_t *field;
+   if (!editor_doc || editor_saving || editor_gesture || index >= overlay_editor_count()
+         || (prop != OVERLAY_EDIT_FILL && prop != OVERLAY_EDIT_STROKE)
+         || !editor_style(index, &style))
+      return false;
+   field = prop == OVERLAY_EDIT_FILL ? &style.fill : &style.stroke;
+   if (*field == color)
+      return true;
+   *field = color;
+   if (!input_overlay_v2_style_format(&style, ref, sizeof(ref)))
+      return false;
+   editor_key(key, sizeof(key), index, "_overlay");
+   editor_start_change();
+   return editor_set(key, ref);
+}
+
 bool overlay_editor_choose_shape(unsigned index, const char *name)
 {
    struct overlay_v2_style style;
-   char ref[64], key[64];
+   char ref[80], key[64];
    unsigned i;
    if (!editor_doc || editor_saving || editor_gesture || !name ||
          index >= overlay_editor_count() || !editor_style(index, &style))
@@ -1397,7 +1424,16 @@ bool overlay_editor_can_adjust(unsigned index, enum overlay_editor_property prop
    }
    if (prop == OVERLAY_EDIT_LED)
       return editor_led(index) != 0;
-   if (prop == OVERLAY_EDIT_OPACITY)
+   if (prop == OVERLAY_EDIT_PULSE)
+   {
+      const char *mode;
+      if (index >= overlay_editor_count())
+         return false;
+      mode = editor_desc(index, "_anim_trigger");
+      return (!*mode || !strcmp(mode, "off") || !strcmp(mode, "pulse"))
+            && !editor_reach(index, "_press_depth", 0.0f);
+   }
+   if (prop == OVERLAY_EDIT_OPACITY || prop == OVERLAY_EDIT_GRADIENT)
       return editor_style(index, &style);
 
    if (prop == OVERLAY_EDIT_RADIUS)
@@ -1420,12 +1456,9 @@ bool overlay_editor_can_adjust(unsigned index, enum overlay_editor_property prop
 static bool editor_adjust_style(unsigned index, enum overlay_editor_property prop,
       int delta, bool *at_limit)
 {
-   static const uint32_t palette[] = {
-      0x282828ffu, 0xc0c0c0ffu, 0xffffffffu, 0x000000ffu,
-      0x00000000u, 0xe75d65ffu, 0x559de0ffu, 0x72bc84ffu, 0xe8c05affu
-   };
+   static const uint32_t palette[] = {OVERLAY_EDITOR_PALETTE};
    struct overlay_v2_style style;
-   char ref[64], key[64];
+   char ref[80], key[64];
    unsigned i;
    int count;
    bool generic = editor_style(index, &style);
@@ -1462,6 +1495,8 @@ static bool editor_adjust_style(unsigned index, enum overlay_editor_property pro
       strlcpy(style.kind, editor_shapes[generic && (int)i < count ? ((int)i + delta + count) % count : 0],
             sizeof(style.kind));
    }
+   else if (prop == OVERLAY_EDIT_GRADIENT)
+      style.gradient = !style.gradient;
    else if (prop == OVERLAY_EDIT_RADIUS)
    {
       unsigned old = style.radius;
@@ -2098,6 +2133,7 @@ static bool editor_fit_keycap(const struct texture_image *img,
             return false;
       }
    }
+   style->gradient = false;
    strlcpy(style->kind, "keycap", sizeof(style->kind));
    style->fill = (face << 8) | 255;
    style->stroke = (rim << 8) | 255;
@@ -2516,6 +2552,7 @@ static char *editor_fit_shape(const struct texture_image *img)
       unsigned diff = 0;
       strlcpy(style.kind, j < filled ? kinds[j] : "ring", sizeof(style.kind));
       style.fill = j < filled ? style.stroke : 0;
+      style.gradient = false;
       style.radius = OVERLAY_V2_DEFAULT_RADIUS;
       style.width = j < filled ? 0 : (j - filled + 1) * 2;
       if (!input_overlay_v2_style_format(&style, ref, sizeof(ref))
@@ -2892,6 +2929,8 @@ const char *overlay_editor_value(unsigned index, enum overlay_editor_property pr
       snprintf(buf, size, "%s%%", value);
       return buf;
    }
+   if (prop == OVERLAY_EDIT_PULSE)
+      return !strcmp(editor_desc(index, "_anim_trigger"), "pulse") ? "on" : "off";
    if (prop == OVERLAY_EDIT_LED)
       return editor_desc(index, "_led");
    if (prop == OVERLAY_EDIT_LED_COLOR || prop == OVERLAY_EDIT_LED_OPACITY || prop == OVERLAY_EDIT_OPACITY)
@@ -2918,7 +2957,8 @@ const char *overlay_editor_value(unsigned index, enum overlay_editor_property pr
       float scale, opacity;
       overlay_editor_animation(index, &mode, &ms, &scale, &opacity);
       if (prop == OVERLAY_EDIT_ANIM_TRIGGER)
-         return editor_triggers[mode];
+         return mode == 2 && !strcmp(editor_desc(index, "_anim_trigger"), "pulse")
+               ? "pulse" : editor_triggers[mode];
       if (prop == OVERLAY_EDIT_ANIM_MS)
          snprintf(buf, size, "%u ms", ms);
       else
@@ -2940,7 +2980,7 @@ const char *overlay_editor_value(unsigned index, enum overlay_editor_property pr
       return buf;
    }
    if (prop == OVERLAY_EDIT_SHAPE || prop == OVERLAY_EDIT_FILL
-         || prop == OVERLAY_EDIT_RADIUS
+         || prop == OVERLAY_EDIT_RADIUS || prop == OVERLAY_EDIT_GRADIENT
          || prop == OVERLAY_EDIT_STROKE || prop == OVERLAY_EDIT_STROKE_WIDTH)
    {
       struct overlay_v2_style style;
@@ -2948,6 +2988,8 @@ const char *overlay_editor_value(unsigned index, enum overlay_editor_property pr
          return prop == OVERLAY_EDIT_SHAPE ? overlay_editor_art(index) : "";
       if (prop == OVERLAY_EDIT_SHAPE)
          strlcpy(buf, style.kind, size);
+      else if (prop == OVERLAY_EDIT_GRADIENT)
+         return style.gradient ? "on" : "off";
       else if (prop == OVERLAY_EDIT_RADIUS)
          snprintf(buf, size, "%u%%", style.radius);
       else if (prop == OVERLAY_EDIT_STROKE_WIDTH)
@@ -3048,12 +3090,19 @@ bool overlay_editor_adjust_step(unsigned index, enum overlay_editor_property pro
          editor_start_change();
          return editor_set(key, number);
       }
+      case OVERLAY_EDIT_PULSE:
+         if (!overlay_editor_can_adjust(index, prop))
+            return false;
+         editor_key(key, sizeof(key), index, "_anim_trigger");
+         editor_start_change();
+         return editor_set(key, !strcmp(editor_field(key), "pulse") ? "off" : "pulse");
       case OVERLAY_EDIT_SHAPE:
       case OVERLAY_EDIT_LED_COLOR:
       case OVERLAY_EDIT_LED_OPACITY:
       case OVERLAY_EDIT_OPACITY:
       case OVERLAY_EDIT_FILL:
       case OVERLAY_EDIT_STROKE:
+      case OVERLAY_EDIT_GRADIENT:
       case OVERLAY_EDIT_RADIUS:
       case OVERLAY_EDIT_STROKE_WIDTH:
          return editor_adjust_style(index, prop, delta < 0 ? -1 : 1, at_limit);

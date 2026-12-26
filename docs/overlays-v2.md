@@ -50,7 +50,11 @@ With normalized coordinates, the descriptor fields are action, center X, center 
 
 ### Appearance
 
-Generic shapes include `circle`, `ring`, `square`, `rounded-rect`, `paddle-left`, `paddle-right`, `diamond`, `hexagon`, `octagon` and `thumb`. The built-in preset also uses named artwork such as `button_a` and `dpad_up`.
+Choose **Edit Button → Appearance** and open **Fill Color** or **Stroke Color** with OK or a tap. Select a swatch or use Back to cancel. The checkerboard means transparent. Left and Right on the color row still cycle through presets.
+
+**Edge Gradient** blends the stroke inward toward the fill without changing transparency. Append `/gradient` after the width or corner radius in a styled reference. **Pulse** fades the whole button to 45% of its opacity and back. It is available when press depth and other animations are inactive.
+
+Generic shapes include `capsule`, `circle`, `ring`, `square`, `rounded-rect`, `paddle-left`, `paddle-right`, `diamond`, `hexagon`, `octagon` and `thumb`. The built-in preset also uses named artwork such as `button_a` and `dpad_up`.
 
 A styled reference takes the form `@shape/kind/fill/stroke/width`. Fill and stroke each use eight hexadecimal digits in red, green, blue, alpha order. For generic shapes the width is an integer percentage of the shorter side. Named artwork retains its authored outlines and symbols. For example, `@shape/rounded-rect/282828ff/c0c0c0ff/4` draws a dark rounded rectangle with a silver border. For rounded rectangles, append an optional corner radius from 0 (square corners) to 100 (fully rounded), e.g. @shape/rounded-rect/282828ff/c0c0c0ff/4/60. Omitting it preserves the original 27% rounding. The canvas exposes Corner Radius in Shape and Appearance.
 
@@ -65,7 +69,7 @@ A styled reference takes the form `@shape/kind/fill/stroke/width`. Fill and stro
 
 | Descriptor suffix | Meaning |
 | --- | --- |
-| `_anim_trigger` | `press` animates toward the endpoint while held and reverses on release. `loop` repeatedly travels to the endpoint and back. Omission or `off` leaves the element static. |
+| `_anim_trigger` | `press` animates toward the endpoint while held and reverses on release. `loop` repeatedly travels to the endpoint and back. `pulse` fades over 900 ms each way at fixed size. Omission or `off` leaves the element static. |
 | `_anim_ms` | Duration of one leg in milliseconds, from 1 to 60000. The runtime default is 120 ms. |
 | `_anim_scale` | Target visual scale relative to the resting size, greater than 0 and at most 16. The default is 1. |
 | `_anim_opacity` | Target opacity multiplier from 0 to 1. The default is 1. |

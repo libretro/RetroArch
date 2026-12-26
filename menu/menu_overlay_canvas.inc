@@ -17,6 +17,10 @@ enum overlay_canvas_shortcut
 
 static const char *const canvas_shapes[] = {OVERLAY_EDITOR_SHAPES};
 #define CANVAS_SHAPE_COUNT ARRAY_SIZE(canvas_shapes)
+static const uint32_t canvas_palette[] = {OVERLAY_EDITOR_PALETTE};
+/* Both galleries use the same three-by-three navigation grid. */
+typedef char canvas_gallery_size_check[(CANVAS_SHAPE_COUNT == 9 &&
+      ARRAY_SIZE(canvas_palette) == 9) ? 1 : -1];
 
 struct canvas_sprite
 {
@@ -80,7 +84,7 @@ struct canvas_context
    unsigned travel, depth, threshold, digital;
    float pedal_x, pedal_y;
    bool latched, digital_pressed, testing_travel;
-   bool bindings, multi, style, decrement, gallery;
+   bool bindings, multi, style, decrement, gallery, colors;
    unsigned tile;
    char current_binding[48];
    bool can_fit, fit_portrait, can_pair;
@@ -122,7 +126,7 @@ struct canvas_qr_view
 struct canvas_frame
 {
    struct canvas_context context;
-   char page_names[CANVAS_PAGE_ROWS + 1][80];
+   char page_names[8][80];
 #ifdef HAVE_RQR
    struct canvas_qr_view qr;
 #endif
@@ -141,7 +145,7 @@ struct canvas_frame
 static struct
 {
    struct canvas_context context;
-   char page_names[CANVAS_PAGE_ROWS + 1][80];
+   char page_names[8][80];
 #ifdef HAVE_RQR
    struct canvas_qr_view qr;
 #endif
@@ -351,7 +355,7 @@ static void overlay_canvas_publish(void)
    frame->context = overlay_canvas.context;
    /* The frame already retains the entire bank. Borrow the immutable
     * gallery images and snapshot only completed texture handles. */
-   if (frame->context.open && frame->context.gallery)
+   if (frame->context.open && frame->context.gallery && !frame->context.colors)
       for (i = 0; i < CANVAS_SHAPE_COUNT; i++)
       {
          const struct canvas_preview *p = bank->tiles[i];
@@ -667,6 +671,16 @@ static void overlay_canvas_resize_preview(const struct canvas_view *view,
          {
             unsigned w = ((unsigned)MIN(1024.0f, 2 * rw * view->w + 0.999f) + 31) & ~31u;
             unsigned h = ((unsigned)MIN(1024.0f, 2 * rh * view->h + 0.999f) + 31) & ~31u;
+            /* Quantize only the longer axis for capsules. Rounding both
+             * axes independently stretches the ends on small buttons. */
+            if (!strncmp(overlay_editor_art(i), "@shape/capsule", 14))
+            {
+               double x = (double)rw * view->w, y = (double)rh * view->h;
+               if (x > y)
+                  h = MAX(1u, (unsigned)(w * y / x + 0.5));
+               else if (y > x)
+                  w = MAX(1u, (unsigned)(h * x / y + 0.5));
+            }
             sprite->preview_w = w;
             sprite->preview_h = h;
             total += w * h;
@@ -1185,7 +1199,7 @@ static unsigned overlay_canvas_gallery_layout(unsigned dims, struct canvas_panel
 {
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    int top = overlay_canvas_bar(h);
-   unsigned cols = w >= h ? 4 : 2;
+   unsigned cols = 3;
    p->count = CANVAS_SHAPE_COUNT / cols;
    p->row = MAX(1, MIN(w / (int)cols, (h - top) / (int)(p->count + 1)));
    p->row = MIN(p->row, MAX(84, MIN(w,h) / 5));
@@ -1238,7 +1252,7 @@ static enum msg_hash_enums overlay_canvas_gallery_input(unsigned dims,
       ctx->gallery = false;
       return MSG_UNKNOWN;
    }
-   return accept ? MSG_OVERLAY_EDIT_SHAPE : MSG_UNKNOWN;
+   return accept ? ctx->tools[ctx->focus] : MSG_UNKNOWN;
 }
 
 static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action action,
@@ -2365,9 +2379,26 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
          int width = cancel ? p.w : p.row;
          const struct canvas_control *tile = cancel ? NULL : &frame->tiles[i];
          rect(ctx, dims, left, top, width, p.row, focus ? 0xff48dacc : 0xff343c47);
-         if (tile && (tile->texture || tile->software))
+         if (!cancel && frame->context.colors)
+         {
+            uint32_t color = canvas_palette[i];
+            int x = left + (width-side)/2, y = top + (p.row-side)/2;
+            if (color & 255)
+               rect(ctx, dims, x, y, side, side, 0xff000000u | (color >> 8));
+            else
+            {
+               int half = side / 2;
+               rect(ctx, dims, x, y, side, side, 0xffeeeeee);
+               rect(ctx, dims, x, y, half, half, 0xff999999);
+               rect(ctx, dims, x+half, y+half, side-half, side-half, 0xff999999);
+            }
+         }
+         else if (tile && (tile->texture || tile->software))
+         {
+            int height = !strcmp(canvas_shapes[i], "capsule") ? MAX(1, side/2) : side;
             overlay_canvas_sprite(ctx, dims, rect, blend, full, tile,
-                  left + (width-side)/2, top + (p.row-side)/2, side, side);
+                  left + (width-side)/2, top + (p.row-height)/2, side, height);
+         }
          else
             label(ctx, dims, left + width/2, top + p.row/2, MAX(1,p.row/7),
                   cancel ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL)
