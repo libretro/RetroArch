@@ -3564,7 +3564,8 @@ static bool gl1_frame(void *data, const void *frame,
 #endif
 
 #ifdef HAVE_MENU
-   if (gl1->menu_source && menu_is_alive)
+   if (     gl1->menu_source && menu_is_alive
+         && (gl1->flags & GL1_FLAG_MENU_TEXTURE_ENABLE))
    {
       bool fb_4444;
 

@@ -1248,7 +1248,9 @@ static bool sdl2_gfx_frame(void *data, const void *frame,
    const char *title;
    sdl2_video_t *vid  = (sdl2_video_t*)data;
 #ifdef HAVE_MENU
-   bool menu_is_alive = (video_info->menu_st_flags & MENU_ST_FLAG_ALIVE) ? true : false;
+   /* Not in a screenshot, which switches it off */
+   bool menu_is_alive = vid->menu.active
+      && (video_info->menu_st_flags & MENU_ST_FLAG_ALIVE);
 #endif
    bool views_per_eye = false;
 #ifdef SDL2_VIEWS

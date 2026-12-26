@@ -128,6 +128,8 @@ typedef struct xv
    bool rgb32;
 
    void *tex_frame;
+   /* The menu is drawn: a screenshot switches it off */
+   bool menu_enable;
    unsigned tex_width;
    unsigned tex_height;
    unsigned tex_pitch;
@@ -1588,7 +1590,8 @@ static bool xv_frame(void *data, const void *frame,
    bool menu_is_alive        = (video_info->menu_st_flags & MENU_ST_FLAG_ALIVE) ? true : false;
 
    menu_driver_frame(menu_is_alive, video_info);
-   menu                      = menu_is_alive && xv->tex_frame;
+   menu                      = menu_is_alive && xv->menu_enable
+      && xv->tex_frame;
 #endif
 
    if (!frame && !menu)
@@ -1873,6 +1876,14 @@ static void xv_poke_set_texture_frame(void *data,
    xv->menu_changed     = true;
 }
 
+static void xv_poke_set_texture_enable(void *data, bool state,
+      bool full_screen)
+{
+   xv_t *xv = (xv_t*)data;
+   if (xv)
+      xv->menu_enable = state;
+}
+
 static video_poke_interface_t xv_video_poke_interface = {
    xv_poke_get_flags,
    NULL, /* load_texture */
@@ -1892,7 +1903,7 @@ static video_poke_interface_t xv_video_poke_interface = {
    NULL, /* set_aspect_ratio */
    NULL, /* apply_state_changes */
    xv_poke_set_texture_frame,
-   NULL, /* set_texture_enable */
+   xv_poke_set_texture_enable,
    NULL, /* set_osd_msg */
    x11_show_mouse,
    NULL, /* grab_mouse_toggle */

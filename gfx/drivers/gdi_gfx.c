@@ -2889,8 +2889,9 @@ static bool gdi_frame(void *data, const void *frame,
    unsigned bits                    = gdi->frame_bits;
    HWND hwnd                        = win32_get_window();
 #ifdef HAVE_MENU
-   bool menu_is_alive               = (video_info->menu_st_flags & MENU_ST_FLAG_ALIVE)
-      ? true : false;
+   /* Not in a screenshot, which switches it off */
+   bool menu_is_alive               = gdi->menu_enable
+      && (video_info->menu_st_flags & MENU_ST_FLAG_ALIVE);
    bool menu_textured               = false;
 #endif
 #ifdef HAVE_GFX_WIDGETS
@@ -3039,7 +3040,7 @@ static bool gdi_frame(void *data, const void *frame,
     * and we don't want to pay the bmp_menu allocation/clear cost
     * for it. */
 #ifdef HAVE_MENU
-   menu_textured = menu_is_alive && gdi->menu_enable && !gdi->menu_source;
+   menu_textured = menu_is_alive && !gdi->menu_source;
 #endif
    {
 #ifdef HAVE_MENU

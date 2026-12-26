@@ -3045,15 +3045,10 @@ void dxgi_set_hdr_metadata(
       float                         display_peak
 )
 {
-   static const display_chromaticities_t
-      display_chromaticity_list[]                   =
-   {
-      { 0.64000f, 0.33000f, 0.30000f, 0.60000f, 0.15000f, 0.06000f, 0.31270f, 0.32900f }, /* Rec709  */
-      { 0.70800f, 0.29200f, 0.17000f, 0.79700f, 0.13100f, 0.04600f, 0.31270f, 0.32900f }, /* Rec2020 */
-   };
-   const display_chromaticities_t* chroma           = NULL;
+   /* Rec2020 */
+   static const display_chromaticities_t chroma     =
+      { 0.70800f, 0.29200f, 0.17000f, 0.79700f, 0.13100f, 0.04600f, 0.31270f, 0.32900f };
    DXGI_HDR_METADATA_HDR10 hdr10_meta_data          = {0};
-   int selected_chroma                              = 0;
    /* The driver's fixed values unless Use Display Peak supplies the
     * display's (@display_peak, 0 when it does not) */
    if (display_peak > 0.0f)
@@ -3071,62 +3066,39 @@ void dxgi_set_hdr_metadata(
    if (!dxgi_swapchain_implements(handle, &libretro_IID_IDXGISwapChain4))
       return;
 
-   /* Clear the hdr meta data if the monitor does not support HDR */
-   if (!hdr_supported)
+   /* Only HDR10 takes metadata. Otherwise what an HDR10 chain was given
+    * is cleared: a refusal costs nothing, as no other colour space
+    * reads it, and some runtimes refuse where there is no HDR. */
+   if (     !hdr_supported
+         || chain_bit_depth   != DXGI_SWAPCHAIN_BIT_DEPTH_10
+         || chain_color_space != DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020)
    {
 #ifdef __cplusplus
-      if (FAILED(handle->SetHDRMetaData(
-                  DXGI_HDR_METADATA_TYPE_NONE, 0, NULL)))
+      handle->SetHDRMetaData(DXGI_HDR_METADATA_TYPE_NONE, 0, NULL);
 #else
-      if (FAILED(handle->lpVtbl->SetHDRMetaData(handle,
-                  DXGI_HDR_METADATA_TYPE_NONE, 0, NULL)))
+      handle->lpVtbl->SetHDRMetaData(handle,
+            DXGI_HDR_METADATA_TYPE_NONE, 0, NULL);
 #endif
-      {
-         RARCH_ERR("[DXGI] Failed to set HDR meta data to none.\n");
-      }
-      return;
-   }
-
-
-   /* Now select the chromacity based on colour space */
-   if (     chain_bit_depth   == DXGI_SWAPCHAIN_BIT_DEPTH_10
-         && chain_color_space ==
-         DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020)
-      selected_chroma                           = 1;
-   else
-   {
-#ifdef __cplusplus
-      if (FAILED(handle->SetHDRMetaData(
-                  DXGI_HDR_METADATA_TYPE_NONE, 0, NULL)))
-#else
-      if (FAILED(handle->lpVtbl->SetHDRMetaData(handle,
-                  DXGI_HDR_METADATA_TYPE_NONE, 0, NULL)))
-#endif
-      {
-         RARCH_ERR("[DXGI] Failed to set HDR meta data to none.\n");
-      }
       return;
    }
 
    /* Set the HDR meta data */
-   chroma                                       =
-      &display_chromaticity_list[selected_chroma];
    hdr10_meta_data.RedPrimary[0]                =
-      (UINT16)(chroma->red_x * 50000.0f);
+      (UINT16)(chroma.red_x * 50000.0f);
    hdr10_meta_data.RedPrimary[1]                =
-      (UINT16)(chroma->red_y * 50000.0f);
+      (UINT16)(chroma.red_y * 50000.0f);
    hdr10_meta_data.GreenPrimary[0]              =
-      (UINT16)(chroma->green_x * 50000.0f);
+      (UINT16)(chroma.green_x * 50000.0f);
    hdr10_meta_data.GreenPrimary[1]              =
-      (UINT16)(chroma->green_y * 50000.0f);
+      (UINT16)(chroma.green_y * 50000.0f);
    hdr10_meta_data.BluePrimary[0]               =
-      (UINT16)(chroma->blue_x * 50000.0f);
+      (UINT16)(chroma.blue_x * 50000.0f);
    hdr10_meta_data.BluePrimary[1]               =
-      (UINT16)(chroma->blue_y * 50000.0f);
+      (UINT16)(chroma.blue_y * 50000.0f);
    hdr10_meta_data.WhitePoint[0]                =
-      (UINT16)(chroma->white_x * 50000.0f);
+      (UINT16)(chroma.white_x * 50000.0f);
    hdr10_meta_data.WhitePoint[1]                =
-      (UINT16)(chroma->white_y * 50000.0f);
+      (UINT16)(chroma.white_y * 50000.0f);
    hdr10_meta_data.MaxMasteringLuminance        =
       (UINT)(max_output_nits);              /* Units: 1 nit */
    hdr10_meta_data.MinMasteringLuminance        =
