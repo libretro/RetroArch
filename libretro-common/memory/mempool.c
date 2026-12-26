@@ -48,9 +48,7 @@ struct mempool_chunk
 /* Offset of the first block within a chunk. */
 #define MEMPOOL_CHUNK_HDR offsetof(struct mempool_chunk, blocks)
 
-/* Growing a chunk writes every block into the free list, including
- * unused blocks that stay resident until teardown. Stop doubling at
- * 4096 blocks for the menu pools to bound that cost on large lists. */
+/* Bound the allocation size for large menu lists. */
 #define MEMPOOL_MAX_BLOCKS ((size_t)1 << 12)
 
 #define MEMPOOL_DEFAULT_BLOCKS 64
@@ -67,41 +65,40 @@ void mempool_init(mempool_t *pool, size_t block_size, size_t blocks)
 
    pool->chunks       = NULL;
    pool->free_list    = NULL;
+   pool->cursor       = NULL;
+   pool->end          = NULL;
    pool->block_size   = block_size;
    pool->blocks       = blocks ? blocks : MEMPOOL_DEFAULT_BLOCKS;
    pool->live         = 0;
 }
 
+/* Keep malloc and its register saves off the per-entry reuse path. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#elif defined(_MSC_VER) && _MSC_VER >= 1300
+__declspec(noinline)
+#endif
 static int mempool_grow(mempool_t *pool)
 {
-   size_t i;
-   char *base;
+   size_t bytes;
    struct mempool_chunk *chunk;
 
    /* Refuse a chunk whose size would wrap rather than allocating a
     * short one and handing out blocks past its end. */
-   if (pool->blocks > ((size_t)-1 - MEMPOOL_CHUNK_HDR) / pool->block_size)
+   if (!pool->block_size || pool->blocks > ((size_t)-1 - MEMPOOL_CHUNK_HDR) / pool->block_size)
       return 0;
 
-   if (!(chunk = (struct mempool_chunk*)malloc(
-               MEMPOOL_CHUNK_HDR + pool->block_size * pool->blocks)))
+   bytes = pool->block_size * pool->blocks;
+   if (!(chunk = (struct mempool_chunk*)malloc(MEMPOOL_CHUNK_HDR + bytes)))
       return 0;
 
    chunk->next        = pool->chunks;
    pool->chunks       = chunk;
 
-   /* Thread the new blocks on back to front, so the first hand-out is
-    * the lowest address in the chunk and a run of allocations walks
-    * forward through it.  A list build then touches the chunk in
-    * address order, which is what the hardware prefetcher wants. */
-   base               = (char*)chunk + MEMPOOL_CHUNK_HDR;
-   for (i = pool->blocks; i > 0; i--)
-   {
-      union mempool_node *node = (union mempool_node*)
-         (base + (i - 1) * pool->block_size);
-      node->next      = pool->free_list;
-      pool->free_list = node;
-   }
+   /* Grow only after exhausting the previous tail. No links or page
+    * writes are needed for blocks the caller has yet to request. */
+   pool->cursor       = (char*)chunk + MEMPOOL_CHUNK_HDR;
+   pool->end          = pool->cursor + bytes;
 
    if (pool->blocks < MEMPOOL_MAX_BLOCKS)
       pool->blocks  <<= 1;
@@ -111,17 +108,21 @@ static int mempool_grow(mempool_t *pool)
 
 void *mempool_alloc(mempool_t *pool)
 {
-   union mempool_node *node;
-
-   if (!pool->free_list)
-      if (!mempool_grow(pool))
+   void *block;
+   if (pool->free_list)
+   {
+      block = pool->free_list;
+      pool->free_list = pool->free_list->next;
+   }
+   else
+   {
+      if (pool->cursor == pool->end && !mempool_grow(pool))
          return NULL;
-
-   node               = pool->free_list;
-   pool->free_list    = node->next;
+      block = pool->cursor;
+      pool->cursor += pool->block_size;
+   }
    pool->live++;
-
-   return (void*)node;
+   return block;
 }
 
 void mempool_free(mempool_t *pool, void *block)
@@ -150,6 +151,8 @@ void mempool_deinit(mempool_t *pool)
 
    pool->chunks       = NULL;
    pool->free_list    = NULL;
+   pool->cursor       = NULL;
+   pool->end          = NULL;
    pool->live         = 0;
    /* Leave block_size alone: the pool is reusable without a second
     * mempool_init(), which is what the menu wants across a driver
