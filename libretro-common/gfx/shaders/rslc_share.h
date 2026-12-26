@@ -447,6 +447,12 @@ struct rslc_var
                                         * layout(constant_id) plus one; 0 when not one */
 };
 
+/* What layout(depth_*) out float gl_FragDepth promises, against the depth
+ * of the rasterizer */
+#define RSLC_DEPTH_ANY       0
+#define RSLC_DEPTH_GREATER   1   /* that or greater */
+#define RSLC_DEPTH_LESS      2   /* that or less */
+
 /* Builtin variables. */
 #define RSLC_BI_NONE         0
 #define RSLC_BI_POSITION     1
@@ -703,6 +709,7 @@ struct rslc_prog
    uint32_t                noutputs, outputs_cap;
    bool                    has_block[RSLC_MAX_BLOCKS];
    bool                    early_fragment_tests;   /* RSLC_EXTENDED */
+   uint8_t                 depth_mode;             /* RSLC_EXTENDED: RSLC_DEPTH_* */
    bool                    subgroup;   /* RSLC_EXTENDED: calls a subgroup operation */
    /* RSLC_EXTENDED: one past the highest gl_ClipDistance /
     * gl_CullDistance element written, 0 when none is */

@@ -156,6 +156,18 @@ static const char fs_sampler_array[] =
    "   col.x += float(textureSize(samp[1], 0).x);\n"
    "}\n";
 
+/* A depth that is no more than the rasterizer's. */
+static const char fs_depth_less[] =
+   "#version 450\n"
+   "layout(depth_less) out float gl_FragDepth;\n"
+   "layout(location = 0) in vec2 v_uv;\n"
+   "layout(location = 0) out vec4 o_col;\n"
+   "void main()\n"
+   "{\n"
+   "   gl_FragDepth = gl_FragCoord.z * v_uv.x;\n"
+   "   o_col = vec4(v_uv, 0.0, 1.0);\n"
+   "}\n";
+
 /* Dual-source blending and early depth. */
 static const char fs_dual_source[] =
    "#version 450\n"
@@ -1418,6 +1430,52 @@ int main(int argc, char **argv)
          "samp[i].Sample(_samp_sampler[i]", 0, 0, "array<texture2d_array<float>, 8> samp [[texture(");
    test_stage(dir, "dual_source", fs_dual_source, "layout(early_fragment_tests) in;",
          "SV_Target1", 0, 0, "[[color(0), index(1)]]");
+   test_stage(dir, "depth_less", fs_depth_less, "layout(depth_less) out float gl_FragDepth;",
+         "SV_DepthLessEqual", 0, 0, "[[depth(less)]]");
+   {
+      /* SPIR-V's execution mode, the names in the bytecode's signature, which
+       * shader model 4 does not have, and where it does not belong */
+      static const char *const bad[] = {
+         "#version 450\nlayout(depth_less) in float gl_FragDepth;\nvoid main() { }\n",
+         "#version 450\nlayout(depth_less) out float other;\nvoid main() { }\n",
+         "#version 450\nvoid main() { layout(depth_less) out float gl_FragDepth; }\n" };
+      static const struct { enum rslc_dst dst; unsigned version; const char *name; } dx[] = {
+         { RSLC_DST_DXBC, 50, "SV_DepthLessEqual" },
+         { RSLC_DST_DXBC, 40, "SV_Depth" },
+         { RSLC_DST_DXIL, 50, "SV_DepthLessEqual" } };
+      struct rslc_opts   o;
+      struct rslc_result r;
+      char err[256];
+      unsigned i;
+      size_t at;
+      bool found = false;
+
+      cur_stage = RSLC_STAGE_FRAGMENT;
+      CHECK(compile(fs_depth_less, RSLC_DST_SPIRV, 0, &o, &r, err, sizeof(err)));
+      for (at = 5; r.blob && at + 2 < r.spirv_len; at += (r.spirv[at] >> 16) ? r.spirv[at] >> 16 : 1)
+         found = found || (r.spirv[at] == ((3u << 16) | 16u) && r.spirv[at + 2] == 15u);
+      CHECK(found);
+      if (r.blob)
+         rslc_result_free(&r, &o);
+      for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+      {
+         CHECK(!compile(bad[i], RSLC_DST_SPIRV, 0, &o, &r, err, sizeof(err)));
+         CHECK(strstr(err, "gl_FragDepth") != NULL);
+      }
+      for (i = 0; i < sizeof(dx) / sizeof(dx[0]); i++)
+      {
+         size_t length = strlen(dx[i].name) + 1;
+
+         memset(&r, 0, sizeof(r));
+         CHECK(compile(fs_depth_less, dx[i].dst, dx[i].version, &o, &r, err, sizeof(err)));
+         found = false;
+         for (at = 0; r.blob && at + length <= r.blob_len; at++)
+            found = found || !memcmp((const char *)r.blob + at, dx[i].name, length);
+         CHECK(found);
+         if (r.blob)
+            rslc_result_free(&r, &o);
+      }
+   }
 
    /* ClipDistance 32, CullDistance 33; HLSL carries them in
     * SV_ClipDistance0, MSL in a [[clip_distance]] array */

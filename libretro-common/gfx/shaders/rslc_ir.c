@@ -5608,6 +5608,10 @@ static bool rslc_emit_spirv(struct rslc_ctx *c, struct rslc_result *result)
    if (e->writes_fragdepth
          && !spv_inst2(e, SPV_SEC_ENTRY, SpvOpExecutionMode, main_id, 12u /* DepthReplacing */))
       return false;
+   if (e->writes_fragdepth && c->prog.depth_mode != RSLC_DEPTH_ANY
+         && !spv_inst2(e, SPV_SEC_ENTRY, SpvOpExecutionMode, main_id,
+            c->prog.depth_mode == RSLC_DEPTH_GREATER ? 14u /* DepthGreater */ : 15u /* DepthLess */))
+      return false;
    if (e->writes_stencilref
          && !spv_inst2(e, SPV_SEC_ENTRY, SpvOpExecutionMode, main_id, 5027u /* StencilRefReplacingEXT */))
       return false;
