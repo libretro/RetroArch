@@ -3681,10 +3681,10 @@ bool net_http_update_budget(struct http_t *state,
       {
          if (!net_http_new_socket(state))
             state->err = true;
-         /* No progress this pass: either the resolver is still
-          * running or the socket has only just been created. Both
-          * are states net_http_wait() waits out. */
-         state->blocked = !state->err;
+         /* net_http_wait() waits the resolver out. A new socket has
+          * nothing to wait for until the next pass connects it, and
+          * Winsock never reports one as writable before that. */
+         state->blocked = !state->err && !state->conn;
          return state->err;
       }
    }
