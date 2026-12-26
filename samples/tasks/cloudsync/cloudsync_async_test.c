@@ -67,6 +67,10 @@ void task_queue_wake(uint32_t ident)
    retro_atomic_inc_int(&wakes);
 }
 
+/* As if the queue ran on the main thread, when it is not */
+static bool threaded = true;
+bool task_queue_is_threaded(void) { return threaded; }
+
 static unsigned failures;
 #define CHECK(cond, msg) \
    do { if (!(cond)) { printf("FAIL %d: %s\n", __LINE__, msg); failures++; } } while (0)
@@ -282,11 +286,14 @@ static const char *tell_script;
 static char        tell_made[64];  /* the first letter of each path */
 static char        tell_said[64];  /* the paths answered, capital on success */
 static unsigned    tell_wrong;
+static bool        tell_begins;    /* by the script; otherwise it does */
 
 static void on_tell(void *ud, const char *path, bool success, RFILE *file)
 {
    size_t n = strlen(tell_said);
    (void)path;
+   if (!ud)
+      return;
    tell_said[n]     = (char)((*(const char*)ud) - (success ? 'a' - 'A' : 0));
    tell_said[n + 1] = '\0';
    if (file)
@@ -328,7 +335,9 @@ static bool tell_call(const char *path, cloud_sync_version_t *v, RFILE *file,
 }
 static bool tell_begin(cloud_sync_complete_handler_t cb, void *ud)
 {
-   (void)cb; (void)ud;
+   if (tell_begins)
+      return tell_call("g", NULL, NULL, cb, ud);
+   cb(ud, NULL, true, NULL);
    return true;
 }
 static bool tell_read(const char *path, const char *file, cloud_sync_version_t *v,
@@ -362,7 +371,7 @@ static cloud_sync_driver_t tells = { tell_begin, NULL, tell_read, tell_update,
 static void test_silent(void)
 {
    /* a, d and m are files read, uploaded and the manifest read, b one
-    * deleted and l the list. Those not made are told as failed at
+    * deleted, l the list and g the begin, G on the main thread. Those not made are told as failed at
     * once; what is after a / is called for once the rest is answered. */
    static const struct { const char *calls, *script, *made, *said; } c[] = {
       { "a",     "o",      "a",        "A" },
@@ -385,7 +394,14 @@ static void test_silent(void)
       /* never: failed, the manifest is asked for yet, and no more */
       { "a/bm/m", "s",     "+m",       "abmm" },
       { "a/bm/bdm", "ss~o", "+mm",     "abMbdM" },
-      { "m/am",  "s",      "+",        "mam" }
+      { "m/am",  "s",      "+",        "mam" },
+      /* a sync that begins; not without a thread */
+      { "g/a",   "o",      "ga",       "GA" },
+      { "g/a",   "sso",    "ggga",     "GA" },
+      { "g",     "sf",     "gg",       "g" },
+      { "g",     "sn",     "gg",       "g" },
+      { "g",     "s",      "+",        "g" },
+      { "G/G",   "so",     "gg",       "gG" }
    };
    static const char *const names[] = { "a.srm", "b.srm", CLOUD_SYNC_SERVER_MANIFEST, "d.srm" };
    char     tmp[] = "/tmp/cloudsync_silent_XXXXXX";
@@ -407,6 +423,7 @@ static void test_silent(void)
       {
          /* held as RetroArch is closed: dropped, with its file */
          tell_script = "s";
+         tell_begins = false;
          cloud_sync_begin(on_tell, NULL);
          cloud_sync_update("d.srm", filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ,
                   RETRO_VFS_FILE_ACCESS_HINT_NONE), NULL, on_tell, (void*)"d");
@@ -423,7 +440,9 @@ static void test_silent(void)
       if ((more = strchr(script, '~')))
          *more++ = '\0';
       tell_script = script;
-      cloud_sync_begin(on_tell, NULL);
+      tell_begins = *c[i].calls == 'g' || *c[i].calls == 'G';
+      if (!tell_begins)
+         cloud_sync_begin(on_tell, NULL);
       for (call = c[i].calls; ; call++)
       {
          const char *path = *call == 'm' ? names[2] : *call == 'd' ? names[3]
@@ -448,7 +467,10 @@ static void test_silent(void)
          }
          if (*call == 'm' && more)
             tell_script = more;
-         if (*call == 'l')
+         threaded = *call != 'G';
+         if (*call == 'g' || *call == 'G')
+            made = cloud_sync_begin(on_tell, (void*)(threaded ? call : "g"));
+         else if (*call == 'l')
             made = cloud_sync_list("/l", on_tell, (void*)call);
          else if (*call == 'b')
             made = cloud_sync_free(path, &v[n], on_tell, (void*)call);
@@ -471,9 +493,9 @@ static void test_silent(void)
          if (*want == '+')
          {
             CHECK(made[0] == *c[i].calls && made[1] == made[0], "tried again before it is given up");
-            while (*made == *c[i].calls && *c[i].calls != 'm')
+            while (*made == *c[i].calls && c[i].made[1])
                made++;
-            if (*c[i].calls == 'm')
+            if (!c[i].made[1])
                made += strlen(made);
             want++;
          }

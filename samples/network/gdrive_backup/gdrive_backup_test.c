@@ -1681,7 +1681,9 @@ static void test_lost(const char *tmp)
          else if (said)
          {
             resp.status = atoi(said);
-            heard      += resp.status == 500;
+            /* a token to begin with is an answer too */
+            heard      += resp.status == 500
+               || (*op == 'b' && kind == REQ_TOKEN && resp.status == 200);
             resp.data   = (char*)said + 3;
             resp.len    = strlen(resp.data);
          }

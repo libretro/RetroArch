@@ -890,6 +890,7 @@ static void webdav_stat_cb(retro_task_t *task, void *task_data, void *user_data,
       bool allow_seen       = false;
       bool allow_dav_method = false;
 
+      cloud_sync_heard();
       webdav_check_options(data, &dav, &allow_seen, &allow_dav_method);
 
       /* A server that answers OPTIONS with neither the DAV header nor

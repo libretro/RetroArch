@@ -1667,6 +1667,9 @@ static void gdrive_device_code_cb(retro_task_t *task, void *task_data,
    ctx->interval  = interval;
    ctx->max_polls = expires_in / interval;
 
+   /* From here on it is for the user, once, on the task's thread */
+   cloud_sync_heard();
+
    snprintf(title, sizeof(title),
          "Google Drive: go to %s and enter code %s",
          verification_url, user_code);
@@ -1746,6 +1749,7 @@ static void gdrive_begin_refresh_cb(retro_task_t *task, void *task_data,
    if (gdrive_token_taken(data))
    {
       RARCH_LOG(GDPFX "Access token obtained via refresh\n");
+      cloud_sync_heard();
       ctx->resent = false;
       gdrive_find_folder(ctx);
       return;

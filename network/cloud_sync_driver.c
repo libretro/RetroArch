@@ -16,6 +16,7 @@
 #include <string.h>
 
 #include <features/features_cpu.h>
+#include <queues/task_queue.h>
 #include <retro_atomic.h>
 
 /* The worker hands calls and results over on lock-free stacks. */
@@ -24,7 +25,6 @@
 #include <queues/mpsc_stack.h>
 #include <rthreads/rthreads.h>
 #include <rthreads/retro_eventcount.h>
-#include <queues/task_queue.h>
 #endif
 
 #include "cloud_sync_driver.h"
@@ -486,7 +486,8 @@ enum cloud_sync_server_state
 
 enum cloud_sync_call_type
 {
-   CLOUD_SYNC_CALL_READ = 0,
+   CLOUD_SYNC_CALL_BEGIN = 0,
+   CLOUD_SYNC_CALL_READ,
    CLOUD_SYNC_CALL_UPDATE,
    CLOUD_SYNC_CALL_FREE,
    CLOUD_SYNC_CALL_LIST
@@ -501,7 +502,7 @@ typedef struct cloud_sync_call
    void                         *user_data;
    RFILE                        *file;     /* UPDATE's */
    cloud_sync_version_t         *version;
-   char                         *path;     /* NULL for LIST */
+   char                         *path;     /* NULL for BEGIN and LIST */
    char                         *local;    /* READ's and LIST's file */
    retro_time_t                  since;    /* the first time it had no answer */
    cloud_sync_version_t          asked;    /* *version as it was handed over */
@@ -554,7 +555,10 @@ static void cloud_sync_call_cb(void *user_data, const char *path,
       cloud_sync_server.running--;
    if (success || (call->version && call->version->refused))
       cloud_sync_heard();
-   else if (cloud_sync_server.said)
+   /* Connecting blocks, for seconds when there is no answer: to begin is
+    * not worth a few of those without a thread for it */
+   else if (cloud_sync_server.said
+         && (call->type != CLOUD_SYNC_CALL_BEGIN || task_queue_is_threaded()))
    {
       retro_time_t now = cpu_features_get_time_usec();
       if (cloud_sync_server.state == CLOUD_SYNC_ANSWERS)
@@ -608,6 +612,9 @@ static bool cloud_sync_call_run(cloud_sync_call_t *call)
    cloud_sync_server.running++;
    switch (call->type)
    {
+      case CLOUD_SYNC_CALL_BEGIN:
+         ret = driver->cloud_sync_begin(cloud_sync_call_cb, call);
+         break;
       case CLOUD_SYNC_CALL_READ:
          ret = driver->cloud_sync_read(call->path, call->local,
                call->version, cloud_sync_call_cb, call);
@@ -760,6 +767,9 @@ bool cloud_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
       return cloud_sync_op_push(driver, CLOUD_SYNC_OP_BEGIN,
             NULL, NULL, NULL, NULL, cb, user_data);
 #endif
+   if (driver->flags & CLOUD_SYNC_DRIVER_FLG_TELLS)
+      return cloud_sync_call(driver, CLOUD_SYNC_CALL_BEGIN,
+            NULL, NULL, NULL, NULL, cb, user_data);
    return driver->cloud_sync_begin(cb, user_data);
 }
 

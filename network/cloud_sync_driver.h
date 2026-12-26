@@ -111,7 +111,9 @@ typedef struct cloud_sync_driver
  * is handed the version for that and for @have alone when it keeps none. */
 #define CLOUD_SYNC_DRIVER_FLG_HASHES   (1 << 2)
 /* The driver tells of a server gone silent, and calls back on the thread
- * that called it: cloud_sync_silent(). Its calls may be made again. */
+ * that called it: cloud_sync_silent(). Its calls may be made again, and
+ * one to begin that has to ask the user something says that the server was
+ * heard before it does: then it is not, and may call back on another. */
 #define CLOUD_SYNC_DRIVER_FLG_TELLS    (1 << 3)
 
 /* Whether @name is one a driver gives the copy it keeps of a file,
