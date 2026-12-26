@@ -4153,7 +4153,7 @@ bool net_http_update_budget(struct http_t *state,
             _len = socket_receive_all_nonblocking(state->conn->fd,
                   &state->err,
                   (uint8_t*)response->data + response->pos, window);
-         if (_len > 0 && !drained)
+         if (_len > 0 && !drained && response->part >= P_BODY)
             net_http_host_heard(state);
 
          if (response->part < P_BODY)
@@ -4172,6 +4172,9 @@ bool net_http_update_budget(struct http_t *state,
                return true;
             }
             _len = net_http_receive_header(state, _len);
+            /* A 100 Continue can come from in front of a silent one */
+            if (response->hdr_bytes != response->interim_bytes)
+               net_http_host_heard(state);
          }
 
          if (response->part >= P_BODY && response->part < P_DONE)

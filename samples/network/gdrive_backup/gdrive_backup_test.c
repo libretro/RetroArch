@@ -1618,7 +1618,7 @@ static void test_lost(const char *tmp)
       { "b",         1, "TTSFS", { L, TOK, NONE, L, ONE } },
       { "b",         0, "TSFSF",   { TOK, NONE, L, NONE, L } }
    };
-   unsigned i, k, silent;
+   unsigned i, k, silent, heard;
    char     asked[32];
    run_t    run;
 
@@ -1635,7 +1635,8 @@ static void test_lost(const char *tmp)
       strlcpy(gdrive_st.folder_id, "ROOT", sizeof(gdrive_st.folder_id));
       stub_has_pending        = false;
       stub_pending.overlapped = false;
-      stub_silences           = silent = 0;
+      stub_silences           = silent = heard = 0;
+      stub_heards             = 0;
       config_get_ptr()->bools.cloud_sync_destructive = *op != '+';
       if (*op == '+')
          op++;
@@ -1680,6 +1681,7 @@ static void test_lost(const char *tmp)
          else if (said)
          {
             resp.status = atoi(said);
+            heard      += resp.status == 500;
             resp.data   = (char*)said + 3;
             resp.len    = strlen(resp.data);
          }
@@ -1690,6 +1692,7 @@ static void test_lost(const char *tmp)
       CHECK(run.calls == 1 && run.success == (c[i].ok == 1)
             && v.refused == (c[i].ok == 2) && !stub_pending.overlapped,
             "%u: told %u times, %d, refused %d", i, run.calls, run.success, v.refused);
+      CHECK(stub_heards == heard, "%u: failed by the server %u times, told %u", i, heard, stub_heards);
       CHECK(stub_silences == silent, "%u: silent %u times, told %u", i, silent, stub_silences);
       if (rfile)
          filestream_close(rfile);

@@ -903,6 +903,8 @@ static void s3_log_http_failure(const char *path,
             path ? path : "<unknown>", data->status);
    if (data->silent)
       cloud_sync_silent();
+   else if (data->status > 0)
+      cloud_sync_heard();
    for (h = net_http_header_next(data->headers, NULL); h;
          h = net_http_header_next(data->headers, h))
       RARCH_WARN(S3_PFX "%s\n", h);
@@ -2825,7 +2827,8 @@ cloud_sync_driver_t cloud_sync_s3 = {
    s3_update,
    s3_free,
    "s3",
-   CLOUD_SYNC_DRIVER_FLG_VERSIONS | CLOUD_SYNC_DRIVER_FLG_HASHES,
+   CLOUD_SYNC_DRIVER_FLG_VERSIONS | CLOUD_SYNC_DRIVER_FLG_HASHES
+      | CLOUD_SYNC_DRIVER_FLG_TELLS,
    NULL,
    s3_list
 };

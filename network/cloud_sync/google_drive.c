@@ -325,6 +325,8 @@ static void gdrive_log_http_failure(const char *context,
          data ? data->status : -1);
    if (data && data->silent)
       cloud_sync_silent();
+   else if (data && data->status > 0)
+      cloud_sync_heard();
    if (data)
       for (h = net_http_header_next(data->headers, NULL); h;
             h = net_http_header_next(data->headers, h))
@@ -3360,7 +3362,8 @@ cloud_sync_driver_t cloud_sync_google_drive = {
    gdrive_update,
    gdrive_delete,
    "google_drive",
-   CLOUD_SYNC_DRIVER_FLG_VERSIONS | CLOUD_SYNC_DRIVER_FLG_HASHES,
+   CLOUD_SYNC_DRIVER_FLG_VERSIONS | CLOUD_SYNC_DRIVER_FLG_HASHES
+      | CLOUD_SYNC_DRIVER_FLG_TELLS,
    NULL,
    gdrive_list
 };

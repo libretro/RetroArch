@@ -15,12 +15,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <features/features_cpu.h>
 #include <retro_atomic.h>
 
 /* The worker hands calls and results over on lock-free stacks. */
 #if defined(HAVE_THREADS) && defined(RETRO_ATOMIC_HAS_PTR)
 #define CLOUD_SYNC_ASYNC
-#include <features/features_cpu.h>
 #include <queues/mpsc_stack.h>
 #include <rthreads/rthreads.h>
 #include <rthreads/retro_eventcount.h>
@@ -379,7 +379,7 @@ static bool cloud_sync_op_push(const cloud_sync_driver_t *driver,
    return false;
 }
 
-void cloud_sync_poll(cloud_sync_poll_budget_t within, void *budget)
+static void cloud_sync_async_poll(cloud_sync_poll_budget_t within, void *budget)
 {
    if (!cloud_sync_async.inited)
       return;
@@ -416,7 +416,7 @@ void cloud_sync_wake_set(uint32_t ident)
    retro_atomic_store_release_int(&cloud_sync_async.poller, (int)ident);
 }
 
-void cloud_sync_deinit(unsigned timeout_ms)
+static void cloud_sync_async_deinit(unsigned timeout_ms)
 {
    retro_time_t deadline;
 
@@ -454,13 +454,7 @@ void cloud_sync_deinit(unsigned timeout_ms)
 #define CLOUD_SYNC_BLOCKING(driver) \
    ((driver)->flags & CLOUD_SYNC_DRIVER_FLG_BLOCKING)
 #else
-void cloud_sync_poll(cloud_sync_poll_budget_t within, void *budget)
-{
-   (void)within;
-   (void)budget;
-}
 void cloud_sync_wake_set(uint32_t ident) { (void)ident; }
-void cloud_sync_deinit(unsigned timeout_ms) { (void)timeout_ms; }
 #endif
 
 void cloud_sync_capture(void)
@@ -470,40 +464,289 @@ void cloud_sync_capture(void)
       driver->cloud_sync_capture();
 }
 
-/* Of a server that went silent, by the driver's word: each call to it
- * would wait as long as the one before. No more are made in this sync,
- * for the files at first: it may be one of them that the server cannot
- * take. The manifest, asked for on its own, tells. */
-enum
+/* A server that went silent, by the word of a driver that tells
+ * (CLOUD_SYNC_DRIVER_FLG_TELLS): each call to it would wait as long as the
+ * one before. Those that failed for it are held, and what is called for
+ * next with them, while one at a time is made again to see whether the
+ * server is back. Then all are, and the sync goes on; or it is not, and
+ * the files are left for the next sync. The manifest is still asked for
+ * then: it may be one of the files that the server cannot take. */
+#ifndef CLOUD_SYNC_HOLD_USEC
+#define CLOUD_SYNC_HOLD_USEC  ((retro_time_t)30 * 1000000)
+#define CLOUD_SYNC_AGAIN_USEC ((retro_time_t)2 * 1000000)
+#endif
+
+enum cloud_sync_server_state
 {
    CLOUD_SYNC_ANSWERS = 0,
+   CLOUD_SYNC_HOLDS,
    CLOUD_SYNC_NO_FILES,
-   CLOUD_SYNC_SILENT
+   CLOUD_SYNC_NOTHING
 };
+
+enum cloud_sync_call_type
+{
+   CLOUD_SYNC_CALL_READ = 0,
+   CLOUD_SYNC_CALL_UPDATE,
+   CLOUD_SYNC_CALL_FREE,
+   CLOUD_SYNC_CALL_LIST
+};
+
+/* One allocation: the strings follow the struct. */
+typedef struct cloud_sync_call
+{
+   struct cloud_sync_call       *next;
+   const cloud_sync_driver_t    *driver;
+   cloud_sync_complete_handler_t cb;
+   void                         *user_data;
+   RFILE                        *file;     /* UPDATE's */
+   cloud_sync_version_t         *version;
+   char                         *path;     /* NULL for LIST */
+   char                         *local;    /* READ's and LIST's file */
+   retro_time_t                  since;    /* the first time it had no answer */
+   cloud_sync_version_t          asked;    /* *version as it was handed over */
+   enum cloud_sync_call_type     type;
+   unsigned                      tries;
+   bool                          manifest;
+   bool                          probe;    /* made to see if there is an answer */
+   bool                          again;    /* made again after there was one */
+} cloud_sync_call_t;
+
+/* The thread's that drives the sync, as the drivers' handlers are */
 static struct
 {
-   int  state;
-   bool manifest;  /* what was called for last */
+   cloud_sync_call_t           *held;
+   retro_time_t                 since;     /* silent */
+   retro_time_t                 next_at;   /* the next probe */
+   unsigned                     running;
+   enum cloud_sync_server_state state;
+   bool                         said;      /* silent, by the driver */
 } cloud_sync_server;
 
 void cloud_sync_silent(void)
 {
-   if (cloud_sync_server.state == CLOUD_SYNC_ANSWERS)
-      RARCH_WARN("[CloudSync] The server has gone silent: the rest is left for the next sync.\n");
-   if (cloud_sync_server.manifest)
-      cloud_sync_server.state = CLOUD_SYNC_SILENT;
-   else if (cloud_sync_server.state == CLOUD_SYNC_ANSWERS)
-      cloud_sync_server.state = CLOUD_SYNC_NO_FILES;
+   cloud_sync_server.said = true;
 }
 
-/* Whether a call for @path is to be made */
-static bool cloud_sync_asks(const char *path)
+void cloud_sync_heard(void)
 {
-   cloud_sync_server.manifest = path
-      && !strcmp(path, CLOUD_SYNC_SERVER_MANIFEST);
-   return cloud_sync_server.state == CLOUD_SYNC_ANSWERS
-      || (cloud_sync_server.manifest
-            && cloud_sync_server.state == CLOUD_SYNC_NO_FILES);
+   cloud_sync_server.said = false;
+   if (cloud_sync_server.state != CLOUD_SYNC_HOLDS)
+      return;
+   RARCH_LOG("[CloudSync] The server answers again.\n");
+   cloud_sync_server.state = CLOUD_SYNC_ANSWERS;
+}
+
+static void cloud_sync_call_hold(cloud_sync_call_t *call)
+{
+   cloud_sync_call_t **at;
+   call->next = NULL;
+   for (at = &cloud_sync_server.held; *at; at = &(*at)->next);
+   *at = call;
+}
+
+static void cloud_sync_call_cb(void *user_data, const char *path,
+      bool success, RFILE *file)
+{
+   cloud_sync_call_t *call = (cloud_sync_call_t*)user_data;
+
+   if (cloud_sync_server.running)
+      cloud_sync_server.running--;
+   if (success || (call->version && call->version->refused))
+      cloud_sync_heard();
+   else if (cloud_sync_server.said)
+   {
+      retro_time_t now = cpu_features_get_time_usec();
+      if (cloud_sync_server.state == CLOUD_SYNC_ANSWERS)
+      {
+         RARCH_WARN("[CloudSync] The server has gone silent, waiting for it.\n");
+         cloud_sync_server.state = CLOUD_SYNC_HOLDS;
+         cloud_sync_server.since = now;
+      }
+      else if (cloud_sync_server.state == CLOUD_SYNC_NO_FILES)
+         cloud_sync_server.state = CLOUD_SYNC_NOTHING;
+      if (cloud_sync_server.state == CLOUD_SYNC_HOLDS)
+      {
+         cloud_sync_server.next_at = now + CLOUD_SYNC_AGAIN_USEC;
+         if (     call->probe
+               && now - cloud_sync_server.since >= CLOUD_SYNC_HOLD_USEC)
+         {
+            RARCH_WARN("[CloudSync] The server is still silent: the rest is left for the next sync.\n");
+            cloud_sync_server.state = call->manifest
+               ? CLOUD_SYNC_NOTHING : CLOUD_SYNC_NO_FILES;
+         }
+         /* Unless it is silent to this one, and not to others */
+         else if (!call->again || now - call->since < 2 * CLOUD_SYNC_HOLD_USEC)
+         {
+            if (!call->tries)
+               call->since = now;
+            if (call->type != CLOUD_SYNC_CALL_UPDATE && file)
+               filestream_close(file);
+            call->tries++;
+            cloud_sync_call_hold(call);
+            return;
+         }
+      }
+   }
+   call->cb(call->user_data, path, success, file);
+   free(call);
+}
+
+/* False when it could not be made: nothing was called */
+static bool cloud_sync_call_run(cloud_sync_call_t *call)
+{
+   const cloud_sync_driver_t *driver = call->driver;
+   bool ret                          = false;
+
+   if (call->tries)
+   {
+      if (call->version)
+         *call->version = call->asked;
+      if (call->file)
+         filestream_seek(call->file, 0, RETRO_VFS_SEEK_POSITION_START);
+   }
+   cloud_sync_server.running++;
+   switch (call->type)
+   {
+      case CLOUD_SYNC_CALL_READ:
+         ret = driver->cloud_sync_read(call->path, call->local,
+               call->version, cloud_sync_call_cb, call);
+         break;
+      case CLOUD_SYNC_CALL_UPDATE:
+         ret = driver->cloud_sync_update(call->path, call->file,
+               call->version, cloud_sync_call_cb, call);
+         break;
+      case CLOUD_SYNC_CALL_FREE:
+         ret = driver->cloud_sync_free(call->path,
+               call->version, cloud_sync_call_cb, call);
+         break;
+      case CLOUD_SYNC_CALL_LIST:
+         ret = driver->cloud_sync_list(call->local, cloud_sync_call_cb, call);
+         break;
+   }
+   if (!ret)
+      cloud_sync_server.running--;
+   return ret;
+}
+
+/* Of a driver that tells. False when it is not to be made, or could not:
+ * @file is still the caller's. */
+static bool cloud_sync_call(const cloud_sync_driver_t *driver,
+      enum cloud_sync_call_type type, const char *path, const char *local,
+      RFILE *file, cloud_sync_version_t *version,
+      cloud_sync_complete_handler_t cb, void *user_data)
+{
+   size_t plen   = path  ? strlen(path)  + 1 : 0;
+   size_t llen   = local ? strlen(local) + 1 : 0;
+   bool manifest = path && !strcmp(path, CLOUD_SYNC_SERVER_MANIFEST);
+   cloud_sync_call_t *call;
+
+   if (     cloud_sync_server.state == CLOUD_SYNC_NOTHING
+         || (cloud_sync_server.state == CLOUD_SYNC_NO_FILES && !manifest))
+      return false;
+   if (!(call = (cloud_sync_call_t*)calloc(1, sizeof(*call) + plen + llen)))
+      return false;
+   call->driver    = driver;
+   call->cb        = cb;
+   call->user_data = user_data;
+   call->file      = file;
+   call->version   = version;
+   call->type      = type;
+   call->manifest  = manifest;
+   if (version)
+      call->asked  = *version;
+   if (plen)
+      call->path   = (char*)memcpy(call + 1, path, plen);
+   if (llen)
+      call->local  = (char*)memcpy((char*)(call + 1) + plen, local, llen);
+
+   if (cloud_sync_server.state == CLOUD_SYNC_HOLDS)
+      cloud_sync_call_hold(call);
+   else if (!cloud_sync_call_run(call))
+   {
+      free(call);
+      return false;
+   }
+   return true;
+}
+
+static void cloud_sync_call_fail(cloud_sync_call_t *call)
+{
+   call->cb(call->user_data, call->path, false, call->file);
+   free(call);
+}
+
+/* Makes again what is held, or one of it, when it is time */
+static void cloud_sync_held_poll(void)
+{
+   cloud_sync_call_t *call = cloud_sync_server.held;
+
+   if (!call)
+      return;
+   if (cloud_sync_server.state == CLOUD_SYNC_HOLDS)
+   {
+      cloud_sync_call_t **at, **least = &cloud_sync_server.held;
+      if (     cloud_sync_server.running
+            || cpu_features_get_time_usec() < cloud_sync_server.next_at)
+         return;
+      /* Another each time: it may be the one that has no answer */
+      for (at = least; *at; at = &(*at)->next)
+         if ((*at)->tries < (*least)->tries)
+            least = at;
+      call        = *least;
+      *least      = call->next;
+      call->probe = true;
+      if (!cloud_sync_call_run(call))
+         cloud_sync_call_fail(call);
+      return;
+   }
+   cloud_sync_server.held = NULL;
+   while (call)
+   {
+      cloud_sync_call_t *next = call->next;
+      call->again = call->tries != 0;
+      call->probe = false;
+      if (     cloud_sync_server.state != CLOUD_SYNC_ANSWERS
+            || !cloud_sync_call_run(call))
+         cloud_sync_call_fail(call);
+      call = next;
+   }
+}
+
+/* Of a sync that was cut short */
+static void cloud_sync_held_drop(void)
+{
+   cloud_sync_call_t *call = cloud_sync_server.held;
+   while (call)
+   {
+      cloud_sync_call_t *next = call->next;
+      if (call->file)
+         filestream_close(call->file);
+      free(call);
+      call = next;
+   }
+   memset(&cloud_sync_server, 0, sizeof(cloud_sync_server));
+}
+
+void cloud_sync_poll(cloud_sync_poll_budget_t within, void *budget)
+{
+   cloud_sync_held_poll();
+#ifdef CLOUD_SYNC_ASYNC
+   cloud_sync_async_poll(within, budget);
+#else
+   (void)within;
+   (void)budget;
+#endif
+}
+
+void cloud_sync_deinit(unsigned timeout_ms)
+{
+   cloud_sync_held_drop();
+#ifdef CLOUD_SYNC_ASYNC
+   cloud_sync_async_deinit(timeout_ms);
+#else
+   (void)timeout_ms;
+#endif
 }
 
 bool cloud_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
@@ -511,7 +754,7 @@ bool cloud_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
    const cloud_sync_driver_t *driver = cloud_sync_state_get_ptr()->driver;
    if (!driver || !driver->cloud_sync_begin)
       return false;
-   cloud_sync_server.state = CLOUD_SYNC_ANSWERS;
+   cloud_sync_held_drop();
 #ifdef CLOUD_SYNC_ASYNC
    if (CLOUD_SYNC_BLOCKING(driver))
       return cloud_sync_op_push(driver, CLOUD_SYNC_OP_BEGIN,
@@ -561,7 +804,7 @@ bool cloud_sync_read(const char *path, const char *file,
       cloud_sync_complete_handler_t cb, void *user_data)
 {
    const cloud_sync_driver_t *driver = cloud_sync_state_get_ptr()->driver;
-   if (!driver || !driver->cloud_sync_read || !cloud_sync_asks(path))
+   if (!driver || !driver->cloud_sync_read)
       return false;
    version = cloud_sync_version_for(driver, version, true, true);
 #ifdef CLOUD_SYNC_ASYNC
@@ -569,6 +812,9 @@ bool cloud_sync_read(const char *path, const char *file,
       return cloud_sync_op_push(driver, CLOUD_SYNC_OP_READ,
             path, file, NULL, version, cb, user_data);
 #endif
+   if (driver->flags & CLOUD_SYNC_DRIVER_FLG_TELLS)
+      return cloud_sync_call(driver, CLOUD_SYNC_CALL_READ,
+            path, file, NULL, version, cb, user_data);
    return driver->cloud_sync_read(path, file, version, cb, user_data);
 }
 
@@ -577,7 +823,7 @@ bool cloud_sync_update(const char *path, RFILE *file,
       cloud_sync_complete_handler_t cb, void *user_data)
 {
    const cloud_sync_driver_t *driver = cloud_sync_state_get_ptr()->driver;
-   if (!driver || !driver->cloud_sync_update || !cloud_sync_asks(path))
+   if (!driver || !driver->cloud_sync_update)
       return false;
    version = cloud_sync_version_for(driver, version, false, true);
 #ifdef CLOUD_SYNC_ASYNC
@@ -585,6 +831,9 @@ bool cloud_sync_update(const char *path, RFILE *file,
       return cloud_sync_op_push(driver, CLOUD_SYNC_OP_UPDATE,
             path, NULL, file, version, cb, user_data);
 #endif
+   if (driver->flags & CLOUD_SYNC_DRIVER_FLG_TELLS)
+      return cloud_sync_call(driver, CLOUD_SYNC_CALL_UPDATE,
+            path, NULL, file, version, cb, user_data);
    return driver->cloud_sync_update(path, file, version, cb, user_data);
 }
 
@@ -592,13 +841,16 @@ bool cloud_sync_list(const char *file,
       cloud_sync_complete_handler_t cb, void *user_data)
 {
    const cloud_sync_driver_t *driver = cloud_sync_state_get_ptr()->driver;
-   if (!driver || !driver->cloud_sync_list || !cloud_sync_asks(NULL))
+   if (!driver || !driver->cloud_sync_list)
       return false;
 #ifdef CLOUD_SYNC_ASYNC
    if (CLOUD_SYNC_BLOCKING(driver))
       return cloud_sync_op_push(driver, CLOUD_SYNC_OP_LIST,
             NULL, file, NULL, NULL, cb, user_data);
 #endif
+   if (driver->flags & CLOUD_SYNC_DRIVER_FLG_TELLS)
+      return cloud_sync_call(driver, CLOUD_SYNC_CALL_LIST,
+            NULL, file, NULL, NULL, cb, user_data);
    return driver->cloud_sync_list(file, cb, user_data);
 }
 
@@ -606,7 +858,7 @@ bool cloud_sync_free(const char *path, cloud_sync_version_t *version,
       cloud_sync_complete_handler_t cb, void *user_data)
 {
    const cloud_sync_driver_t *driver = cloud_sync_state_get_ptr()->driver;
-   if (!driver || !driver->cloud_sync_free || !cloud_sync_asks(path))
+   if (!driver || !driver->cloud_sync_free)
       return false;
    version = cloud_sync_version_for(driver, version, false, false);
 #ifdef CLOUD_SYNC_ASYNC
@@ -614,5 +866,8 @@ bool cloud_sync_free(const char *path, cloud_sync_version_t *version,
       return cloud_sync_op_push(driver, CLOUD_SYNC_OP_FREE,
             path, NULL, NULL, version, cb, user_data);
 #endif
+   if (driver->flags & CLOUD_SYNC_DRIVER_FLG_TELLS)
+      return cloud_sync_call(driver, CLOUD_SYNC_CALL_FREE,
+            path, NULL, NULL, version, cb, user_data);
    return driver->cloud_sync_free(path, version, cb, user_data);
 }

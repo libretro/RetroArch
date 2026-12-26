@@ -1511,6 +1511,9 @@ static void run_section_stall(void)
       static const struct step s_never[] = { { NULL, 0, B_NONE, 0 }, { NULL, 0, B_NONE, 0 },
          { NULL, 0, B_NONE, 0 }, { NULL, 0, B_NONE, 0 }, { OK_2, 0, B_NONE, 0 },
          { NULL, 0, B_NONE, 0 }, { NULL, 0, B_NONE, 0 } };
+      static const struct step s_goon[]  = {
+         { "HTTP/1.1 100 Continue\r\n\r\n", 0, B_NONE, 0 },
+         { "HTTP/1.1 100 Continue\r\n\r\n", 0, B_NONE, 0 } };
       static const struct step s_pool[]  = { { OK_2, 0, B_NONE, 0 }, { NULL, 0, B_NONE, 0 },
          { OK_2, 0, B_NONE, 0 } };
 
@@ -1542,6 +1545,13 @@ static void run_section_stall(void)
       ms = xfer_timed(&a, "/again");
       check(a.err && a.silent && log_count() == 7 && ms >= STALL_MS * 3 / 2,
             "and is given all of the time again");
+      xfer_free(&a);
+
+      a.method = "PUT";
+      case_begin(s_goon, 2, 0);
+      xfer_run(&a, "/goon");
+      check(a.err && a.lost && a.silent && log_count() == 2,
+            "a 100 Continue and no more: the host is silent");
       xfer_free(&a);
 
       a.method = "POST";

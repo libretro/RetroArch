@@ -635,7 +635,9 @@ static void test_multipart_streamed(const char *big)
       script.complete_status[0] = 500;
       v.refused = false;
       v.known   = true;
+      stub_heards = 0;
       run_op(false, "saves/big.srm", true, &script, &run, big);
+      CHECK(stub_heards == 1, "multipart: a server that fails a call is heard");
       CHECK(run.calls == 1 && !run.success && !v.refused && !v.known,
             "multipart: a server error refuses nothing");
       /* No answer: asked for again, once. An upload that is no more may be

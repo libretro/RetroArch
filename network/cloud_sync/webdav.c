@@ -721,6 +721,8 @@ static void webdav_log_http_failure(const char *path,
     RARCH_WARN("%s\n", report);
     if (data->silent)
        cloud_sync_silent();
+    else if (data->status > 0)
+       cloud_sync_heard();
     /* The buffer returned by net_http_data() is sized exactly to
      * data->len -- net_http.c shrinks response->data with
      * realloc(p, response->len) on transition to P_DONE.  Writing a
@@ -2104,7 +2106,8 @@ cloud_sync_driver_t cloud_sync_webdav = {
    webdav_update,
    webdav_delete,
    "webdav", /* ident */
-   CLOUD_SYNC_DRIVER_FLG_VERSIONS | CLOUD_SYNC_DRIVER_FLG_HASHES,
+   CLOUD_SYNC_DRIVER_FLG_VERSIONS | CLOUD_SYNC_DRIVER_FLG_HASHES
+      | CLOUD_SYNC_DRIVER_FLG_TELLS,
    NULL,
    webdav_list
 };

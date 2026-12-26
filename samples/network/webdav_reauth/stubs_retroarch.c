@@ -184,3 +184,9 @@ void cloud_sync_silent(void)
 {
    stub_silences++;
 }
+/* or failed the call itself */
+unsigned stub_heards;
+void cloud_sync_heard(void)
+{
+   stub_heards++;
+}

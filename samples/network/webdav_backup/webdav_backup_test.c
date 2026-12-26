@@ -473,7 +473,7 @@ static void test_side_by_side(const char *tmp, unsigned fail, bool silent)
    unsigned i, done, puts_seen = 0, mkcols = 0, ok = 0;
 
    start_fresh(&run[0], true);
-   stub_silences = 0;
+   stub_silences = stub_heards = 0;
    stub_queue  = queue;
    stub_queued = 0;
    for (i = 0; i < 5; i++)
@@ -523,6 +523,7 @@ static void test_side_by_side(const char *tmp, unsigned fail, bool silent)
             ok, mkcols, puts_seen, stub_silences);
       return;
    }
+   CHECK(!fail == !stub_heards, "a server that fails a call is heard");
    CHECK(!stub_silences, "a server that answers is not silent");
    CHECK(ok == 5 - fail && puts_seen == ok && !webdav_state_get_ptr()->mkdirs,
          "%u MKCOLs failed: %u of 5 files uploaded with %u PUTs", fail, ok, puts_seen);

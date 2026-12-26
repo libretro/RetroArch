@@ -33,5 +33,7 @@ extern void          *stub_tap_data;
 
 /* Times the driver said that the server is silent */
 extern unsigned stub_silences;
+/* and that it failed the call itself */
+extern unsigned stub_heards;
 
 #endif

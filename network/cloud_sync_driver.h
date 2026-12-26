@@ -110,6 +110,9 @@ typedef struct cloud_sync_driver
 /* The driver leaves cloud_sync_version_t::md5 on a read and an update, and
  * is handed the version for that and for @have alone when it keeps none. */
 #define CLOUD_SYNC_DRIVER_FLG_HASHES   (1 << 2)
+/* The driver tells of a server gone silent, and calls back on the thread
+ * that called it: cloud_sync_silent(). Its calls may be made again. */
+#define CLOUD_SYNC_DRIVER_FLG_TELLS    (1 << 3)
 
 /* Whether @name is one a driver gives the copy it keeps of a file,
  * beside it: <name>-<yymmdd-hhmmss>, or that and -2 to
@@ -173,9 +176,11 @@ typedef struct
 
 cloud_sync_driver_state_t *cloud_sync_state_get_ptr(void);
 
-/* For a driver that doesn't block: a call of its own failed for having
- * waited all there is to wait (http_transfer_data_t::silent). */
+/* For a driver that tells (CLOUD_SYNC_DRIVER_FLG_TELLS), before it calls
+ * back: a call failed for having waited all there is to wait
+ * (http_transfer_data_t::silent), or it failed by the server's word. */
 void cloud_sync_silent(void);
+void cloud_sync_heard(void);
 
 extern cloud_sync_driver_t cloud_sync_webdav;
 #ifdef HAVE_SSL
