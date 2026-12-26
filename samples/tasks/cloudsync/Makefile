@@ -13,6 +13,8 @@
 #  - cloudsync_async_test: a blocking driver's calls run on a worker
 #    and complete through cloud_sync_poll() on the caller's thread
 #    (network/cloud_sync_driver.c).
+#  - cloudsync_cutoff_test.py, by hand with a built retroarch: a server
+#    that goes away, or a retroarch that is killed, at each request.
 #  - stack-check: no frame in tasks/task_cloudsync.c over the tree's
 #    4 KiB ceiling (CODING-GUIDELINES); its handler runs on a worker.
 #
