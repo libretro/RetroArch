@@ -908,9 +908,9 @@ static bool ffmpeg_init_video(ffmpeg_t *handle)
          break;
    }
 
-   /* These need no scaler where the size stays the same */
-   video->direct_yuv = param->pix_fmt == FFEMU_PIX_ARGB8888
-      && (pix_fmt == AV_PIX_FMT_YUV420P || pix_fmt == AV_PIX_FMT_NV12);
+   /* These need no scaler at the picture's size or twice that */
+   video->direct_yuv = pix_fmt == AV_PIX_FMT_YUV420P
+      || pix_fmt == AV_PIX_FMT_NV12;
 
    video->frame_drop_ratio = params->frame_drop_ratio;
 
@@ -2369,7 +2369,17 @@ static void ffmpeg_scale_input(ffmpeg_t *handle,
    /* Attempt to preserve more information if we scale down. */
    bool shrunk = dst_w < src_w || dst_h < src_h;
 
-   if (handle->video.direct_yuv && dst_w == src_w && dst_h == src_h)
+   bool twice = dst_w == src_w * 2 && dst_h == src_h * 2;
+   bool same  = dst_w == src_w && dst_h == src_h;
+
+   if (     handle->video.direct_yuv && !vid->rgba
+         && (twice || (same && handle->video.pix_size != 4)))
+      conv_pixels_yuv420(handle->video.conv_frame->data,
+            handle->video.conv_frame->linesize, vid->data,
+            (int)src_w, (int)src_h, vid->pitch,
+            (int)handle->video.pix_size, twice);
+   else if (handle->video.direct_yuv && same
+         && handle->video.pix_size == 4)
       conv_argb8888_yuv420(handle->video.conv_frame->data,
             handle->video.conv_frame->linesize, vid->data,
             (int)src_w, (int)src_h, vid->pitch, vid->rgba);

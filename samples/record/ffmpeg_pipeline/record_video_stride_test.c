@@ -160,6 +160,7 @@ static int direct_yuv_test(void)
    frame->data[2]       = v;
    frame->linesize[0]   = frame->linesize[1] = frame->linesize[2] = 8;
    ff->video.conv_frame = frame;
+   ff->video.pix_size   = 4;
    ff->video.pix_fmt    = AV_PIX_FMT_YUV420P;
    ff->video.in_pix_fmt = AV_PIX_FMT_RGB32;
    ff->video.use_sws    = ff->video.direct_yuv = true;
@@ -178,7 +179,24 @@ static int direct_yuv_test(void)
    }
    if (ff->video.sws)
       goto done;
+   /* Twice the size, from 16 bits */
    ff->params.out_dims  = VIDEO_SCALE_PACK(8, 8);
+   ff->video.pix_size   = 2;
+   ff->video.in_pix_fmt = AV_PIX_FMT_RGB565;
+   vid.data             = src;
+   vid.dims             = VIDEO_SCALE_PACK(4, 4);
+   vid.pitch            = 8;
+   ffmpeg_scale_input(ff, &vid);
+   for (i = 0; i < 64; i++)
+      if (y[i] != 235 || (i % 8 < 4 && i < 32 && (u[i] != 128 || v[i] != 128)))
+         goto done;
+   if (ff->video.sws)
+      goto done;
+   ff->video.pix_size   = 4;
+   ff->video.in_pix_fmt = AV_PIX_FMT_RGB32;
+   vid.data             = src + 2 * 8;
+   vid.dims             = VIDEO_SCALE_PACK(5, 3);
+   vid.pitch            = -32;
    ffmpeg_scale_input(ff, &vid);
    if (!ff->video.sws || y[63] < 230)
       goto done;

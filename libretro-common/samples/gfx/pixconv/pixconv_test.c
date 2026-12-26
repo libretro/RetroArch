@@ -653,6 +653,64 @@ free_buffers:
    free(ref);
 }
 
+/* Against widening the whole picture first and converting that */
+static void test_pixels_yuv420(void)
+{
+   enum { MW = 300, MH = 3, MS = 2, OW = MW * MS + 5, OH = MH * MS + 2 };
+   static uint8_t in[(MW * 4 + 6) * MH];
+   static uint32_t px[MW * MH];
+   static uint32_t big[OW * OH];
+   static uint8_t got[3][OW * OH], want[3][OW * OH];
+   static const int widths[] = { 1, 5, 31, 128, 129, 256, 257, 300 };
+   int n, x, y;
+   fill_random(in, sizeof(in), 99);
+   for (n = 0; n < 3 * MS * MH * 2 * 2 * 8; n++)
+   {
+      uint8_t *g[3], *r[3];
+      int strides[3];
+      int width        = widths[n & 7];
+      int nv12         = (n >> 3) & 1;
+      int up           = (n >> 4) & 1;
+      int bpp          = 2 + (n >> 5) % 3;
+      int height       = 1 + (n >> 5) / 3 % MH;
+      int scale        = 1 + (n >> 5) / 3 / MH;
+      int stride       = MW * 4 + 6;
+      const uint8_t *s = in + (up ? (height - 1) * stride : 0);
+      if (up)
+         stride        = -stride;
+      if (bpp == 2)
+         conv_rgb565_argb8888(px, s, width, height, width * 4, stride);
+      else if (bpp == 3)
+         conv_bgr24_argb8888(px, s, width, height, width * 4, stride);
+      else
+         conv_copy_32(px, s, width, height, width * 4, stride);
+      for (y = 0; y < height * scale; y++)
+         for (x = 0; x < width * scale; x++)
+            big[y * OW + x] = px[y / scale * width + x / scale];
+      memset(got,  0x5a, sizeof(got));
+      memset(want, 0x5a, sizeof(want));
+      for (x = 0; x < 3; x++)
+      {
+         g[x]       = got[x];
+         r[x]       = want[x];
+         strides[x] = OW;
+      }
+      if (nv12)
+         g[2] = r[2] = NULL;
+      conv_argb8888_yuv420(r, strides, big, width * scale, height * scale,
+            OW * 4, 0);
+      conv_pixels_yuv420(g, strides, s, width, height, stride, bpp,
+            scale == 2);
+      if (memcmp(got, want, sizeof(got)))
+      {
+         failures++;
+         printf("conv_pixels_yuv420 %dx%d bpp %d scale %d: wrong\n",
+               width, height, bpp, scale);
+         return;
+      }
+   }
+}
+
 /* Every width that ends in or past a vector, odd sizes, both layouts and
  * both channel orders, bottom-up as well, against the formula, and that
  * nothing outside the picture is written. */
@@ -828,6 +886,7 @@ int main(void)
       {
          pixconv_tier_cap = cap;
          test_yuv420();
+         test_pixels_yuv420();
          test_16_to_32("conv_rgb565_argb8888", conv_rgb565_argb8888,
                in16, out32, ref_565_rgb, 0xff000000u);
          test_16_to_32("conv_rgb565_abgr8888", conv_rgb565_abgr8888,
@@ -889,6 +948,7 @@ int main(void)
    test_bgr24_sources(out24_src, out32, out16);
    test_yuyv(out24_src, out32);
    test_yuv420();
+   test_pixels_yuv420();
 
    free(in16);
    free(out16);

@@ -183,6 +183,13 @@ void conv_yuyv_argb8888(void *output, const void *input,
 void conv_argb8888_yuv420(uint8_t *const *planes, const int *strides,
       const void *input, int width, int height, int in_stride, int swap_rb);
 
+/* The same from RGB565, BGR24 or ARGB8888, by the @bpp of 2, 3 or 4
+ * bytes a pixel, and with @twice to twice the width and height, each
+ * pixel as four. @width and @height are the input's. */
+void conv_pixels_yuv420(uint8_t *const *planes, const int *strides,
+      const void *input, int width, int height, int in_stride,
+      int bpp, int twice);
+
 void conv_copy(void *output, const void *input,
       int width, int height,
       int out_stride, int in_stride);

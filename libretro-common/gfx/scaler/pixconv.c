@@ -2055,37 +2055,115 @@ static void pixconv_yuv420_rows_c(uint8_t *y0, uint8_t *y1,
    }
 }
 
+/* A row for the last of an odd height is given twice */
+static void pixconv_yuv420_pair(uint8_t *y0, uint8_t *y1,
+      uint8_t *u, uint8_t *v, const uint32_t *in0, const uint32_t *in1,
+      int width, int swap_rb)
+{
+   int w = 0;
+#ifdef PIXCONV_HAVE_WIDE
+   if (pixconv_simd_tier() > 0)
+      w = pixconv_yuv420_rows_avx2(y0, y1, u, v, in0, in1, width, swap_rb);
+   else
+#endif
+#if defined(__SSE2__) || defined(__ARM_NEON__) || defined(__ARM_NEON)
+      w = pixconv_yuv420_rows(y0, y1, u, v, in0, in1, width, swap_rb);
+#endif
+   pixconv_yuv420_rows_c(y0, y1, u, v, in0, in1, w, width, swap_rb);
+}
+
 void conv_argb8888_yuv420(uint8_t *const *planes, const int *strides,
       const void *input, int width, int height, int in_stride, int swap_rb)
 {
    int h;
-#ifdef PIXCONV_HAVE_WIDE
-   int wide = pixconv_simd_tier() > 0;
-#endif
-
    for (h = 0; h < height; h += 2)
    {
-      int w               = 0;
-      /* The last row of an odd height stands for the one below it */
-      int below           = h + 1 < height;
-      const uint8_t *src  = (const uint8_t*)input + (ptrdiff_t)h * in_stride;
-      const uint32_t *in0 = (const uint32_t*)src;
-      const uint32_t *in1 = (const uint32_t*)(below ? src + in_stride : src);
-      uint8_t *y0         = planes[0] + (ptrdiff_t)h * strides[0];
-      uint8_t *y1         = below ? y0 + strides[0] : y0;
-      uint8_t *u          = planes[1] + (ptrdiff_t)(h / 2) * strides[1];
-      uint8_t *v          = planes[2]
+      int below          = h + 1 < height;
+      const uint8_t *in  = (const uint8_t*)input + (ptrdiff_t)h * in_stride;
+      uint8_t *y         = planes[0] + (ptrdiff_t)h * strides[0];
+      pixconv_yuv420_pair(y, below ? y + strides[0] : y,
+            planes[1] + (ptrdiff_t)(h / 2) * strides[1],
+            planes[2] ? planes[2] + (ptrdiff_t)(h / 2) * strides[2] : NULL,
+            (const uint32_t*)in,
+            (const uint32_t*)(below ? in + in_stride : in), width, swap_rb);
+   }
+}
+
+/* Pixels in a line */
+#define PIXCONV_YUV_LINE 256
+
+/* @count pixels of a row to 32 bits, twice each with @twice. Up to a
+ * vector is written past them, never past a line. */
+static void pixconv_yuv420_widen(uint32_t *out, const uint8_t *in,
+      int count, int bpp, int twice)
+{
+   int i = 0;
+   uint32_t row[PIXCONV_YUV_LINE];
+   uint32_t *px = twice ? row : out;
+   if (bpp == 2)
+      conv_rgb565_argb8888(px, in, count, 1, count * 4, count * 2);
+   else if (bpp == 3)
+      conv_bgr24_argb8888(px, in, count, 1, count * 4, count * 3);
+   else
+      memcpy(px, in, (size_t)count * 4);
+   if (!twice)
+      return;
+#if defined(__SSE2__)
+   for (; i < count; i += 4)
+   {
+      const __m128i p = _mm_loadu_si128((const __m128i*)(px + i));
+      _mm_storeu_si128((__m128i*)(out + i * 2), _mm_unpacklo_epi32(p, p));
+      _mm_storeu_si128((__m128i*)(out + i * 2 + 4),
+            _mm_unpackhi_epi32(p, p));
+   }
+#elif (defined(__ARM_NEON__) || defined(__ARM_NEON))
+   for (; i < count; i += 4)
+   {
+      uint32x4x2_t p;
+      p.val[0] = vld1q_u32(px + i);
+      p.val[1] = p.val[0];
+      vst2q_u32(out + i * 2, p);
+   }
+#else
+   for (; i < count; i++)
+      out[i * 2] = out[i * 2 + 1] = px[i];
+#endif
+}
+
+void conv_pixels_yuv420(uint8_t *const *planes, const int *strides,
+      const void *input, int width, int height, int in_stride,
+      int bpp, int twice)
+{
+   int h;
+   uint32_t line[2][PIXCONV_YUV_LINE];
+   int scale = twice ? 2 : 1;
+   int chunk = PIXCONV_YUV_LINE / scale;
+
+   /* Each two rows of output are of as many of input, or of one twice */
+   for (h = 0; h < height * scale; h += 2)
+   {
+      int x;
+      int below         = h + 1 < height * scale;
+      const uint8_t *in = (const uint8_t*)input
+         + (ptrdiff_t)(h / scale) * in_stride;
+      uint8_t *y        = planes[0] + (ptrdiff_t)h * strides[0];
+      uint8_t *u        = planes[1] + (ptrdiff_t)(h / 2) * strides[1];
+      uint8_t *v        = planes[2]
          ? planes[2] + (ptrdiff_t)(h / 2) * strides[2] : NULL;
-#ifdef PIXCONV_HAVE_WIDE
-      if (wide)
-         w = pixconv_yuv420_rows_avx2(y0, y1, u, v, in0, in1, width,
-               swap_rb);
-      else
-#endif
-#if defined(__SSE2__) || defined(__ARM_NEON__) || defined(__ARM_NEON)
-         w = pixconv_yuv420_rows(y0, y1, u, v, in0, in1, width, swap_rb);
-#endif
-      pixconv_yuv420_rows_c(y0, y1, u, v, in0, in1, w, width, swap_rb);
+
+      for (x = 0; x < width; x += chunk)
+      {
+         int count  = width - x < chunk ? width - x : chunk;
+         int at     = x * scale;
+         int second = below && !twice;
+         pixconv_yuv420_widen(line[0], in + x * bpp, count, bpp, twice);
+         if (second)
+            pixconv_yuv420_widen(line[1], in + in_stride + x * bpp, count,
+                  bpp, 0);
+         pixconv_yuv420_pair(y + at, below ? y + strides[0] + at : y + at,
+               v ? u + at / 2 : u + at, v ? v + at / 2 : NULL,
+               line[0], second ? line[1] : line[0], count * scale, 0);
+      }
    }
 }
 
