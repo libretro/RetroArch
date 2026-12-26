@@ -14,7 +14,7 @@ struct gfx_media_subtitle
    unsigned pending_cycles;
    enum task_subtitle_source selected_source;
    int selected_track;
-   bool off, rebind;
+   bool off, rebind, clock_only;
    gfx_media_subtitle_view_t view;
 };
 
@@ -296,8 +296,17 @@ bool gfx_media_subtitle_update(gfx_media_subtitle_t *subtitle,
       if (subtitle->track && position_us >= 0)
          media_subtitle_text(subtitle, &next, position_us);
    }
-   changed = memcmp(&next, &subtitle->view, sizeof(next)) != 0;
-   subtitle->view = next;
+   /* The render thread borrows the ASS track and clock separately.
+    * Keep fallback text available without copying it on every tick. */
+   changed = subtitle->view.ass_time != next.ass_time;
+   subtitle->view.ass_time = next.ass_time;
+   subtitle->clock_only = false;
+   if (memcmp(&next, &subtitle->view, sizeof(next)) != 0)
+   {
+      subtitle->view = next;
+      return true;
+   }
+   subtitle->clock_only = changed && next.ass;
    return changed;
 }
 
@@ -352,6 +361,25 @@ void gfx_media_subtitle_publish(gfx_media_subtitle_mailbox_t *mailbox,
       if (i != slot)
          retro_atomic_cas_int(&mailbox->states[i], 2, 0);
    retro_atomic_store_release_int(&mailbox->states[slot], 2);
+}
+
+void gfx_media_subtitle_publish_current(gfx_media_subtitle_mailbox_t *mailbox,
+      const gfx_media_subtitle_t *subtitle)
+{
+   if (subtitle && subtitle->clock_only)
+   {
+      /* A seek or context reset can retire the loan between updates.
+       * Republish the complete view in that case. */
+      while (!retro_atomic_cas_int(&mailbox->ass_lock, 0, 1)) {}
+      if (mailbox->ass == subtitle->view.ass)
+      {
+         mailbox->ass_time = subtitle->view.ass_time;
+         retro_atomic_store_release_int(&mailbox->ass_lock, 0);
+         return;
+      }
+      retro_atomic_store_release_int(&mailbox->ass_lock, 0);
+   }
+   gfx_media_subtitle_publish(mailbox, gfx_media_subtitle_view(subtitle));
 }
 
 bool gfx_media_subtitle_consume(gfx_media_subtitle_mailbox_t *mailbox,

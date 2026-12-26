@@ -386,6 +386,46 @@ static void embedded_selection(const char *path, bool threaded)
    puts("PASS: embedded track identities, text, Off and context restoration");
 }
 
+static void ass_clock(bool threaded)
+{
+   gfx_media_subtitle_t *owner = gfx_media_subtitle_new();
+   rsubtitle_srt_t *loan;
+   int64_t time_us;
+   assert(owner);
+   task_queue_init(threaded, NULL);
+   strcpy(strrchr(subtitle_path, '.'), ".ass");
+   fixture("[Script Info]\nPlayResX: 640\nPlayResY: 360\n"
+         "[Events]\nFormat: Start, End, Text\n"
+         "Dialogue: 0:00:00.00,0:00:04.00,{\\an8}Clock\n");
+   gfx_media_subtitle_update(owner, &source_a, media_path, 0, 0, true);
+   drain();
+   gfx_media_subtitle_next(owner);
+   await(owner, &source_a, 100000, "Clock");
+   gfx_media_subtitle_publish_current(&mailbox, owner);
+   assert(gfx_media_subtitle_consume(&mailbox, &received));
+   assert(!strcmp(received.text, "Clock"));
+   assert(gfx_media_subtitle_update(owner, &source_a, media_path, 200000, 0, true));
+   gfx_media_subtitle_publish_current(&mailbox, owner);
+   assert(!gfx_media_subtitle_consume(&mailbox, &received));
+   loan = gfx_media_subtitle_acquire(&mailbox, &time_us);
+   assert(loan && time_us == 200000);
+   rsubtitle_srt_free(loan);
+   gfx_media_subtitle_publish_current(&mailbox, NULL);
+   assert(gfx_media_subtitle_consume(&mailbox, &received) && !*received.text);
+   assert(gfx_media_subtitle_update(owner, &source_a, media_path, 300000, 0, true));
+   gfx_media_subtitle_publish_current(&mailbox, owner);
+   assert(gfx_media_subtitle_consume(&mailbox, &received));
+   assert(!strcmp(received.text, "Clock"));
+   gfx_media_subtitle_publish_current(&mailbox, NULL);
+   assert(gfx_media_subtitle_consume(&mailbox, &received));
+   gfx_media_subtitle_free(owner);
+   drain();
+   task_queue_deinit();
+   assert(!remove(subtitle_path));
+   strcpy(strrchr(subtitle_path, '.'), ".srt");
+   puts("PASS: ASS clock advances without republishing text and restores retired loans");
+}
+
 int main(int argc, char **argv)
 {
    if (argc == 2)
@@ -402,10 +442,12 @@ int main(int argc, char **argv)
    catalog_discovery(false);
    lifecycle(false);
    track_selection(false);
+   ass_clock(false);
 #ifdef HAVE_THREADS
    catalog_discovery(true);
    lifecycle(true);
    track_selection(true);
+   ass_clock(true);
    concurrent_mailbox();
 #endif
    return 0;

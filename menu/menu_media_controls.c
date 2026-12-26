@@ -460,9 +460,9 @@ bool menu_media_controls_update(menu_media_controls_t *media,
       media->controls.subtitle_active = enabled && active.subtitle_tracks &&
             gfx_media_subtitle_active(media->subtitle);
       subtitle_changed = changed || seeking != media->subtitle_seeking;
-      if (subtitle_changed)
-         gfx_media_subtitle_publish(&media->subtitle_mailbox,
-               seeking ? NULL : gfx_media_subtitle_view(media->subtitle));
+      if (subtitle_changed && (!seeking || !media->subtitle_seeking))
+         gfx_media_subtitle_publish_current(&media->subtitle_mailbox,
+               seeking ? NULL : media->subtitle);
       media->subtitle_seeking = seeking;
       /* A ready picture without shader support has no toolbar target. */
       if (media->controls.target.identity

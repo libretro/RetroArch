@@ -51,6 +51,10 @@ void gfx_media_subtitle_suspend(gfx_media_subtitle_t *subtitle);
 bool gfx_media_subtitle_active(const gfx_media_subtitle_t *subtitle);
 const gfx_media_subtitle_view_t *gfx_media_subtitle_view(
       const gfx_media_subtitle_t *subtitle);
+/* Single producer: call after each changed update, or pass NULL to
+ * retire the loan during a seek. Clock-only updates reuse the last view. */
+void gfx_media_subtitle_publish_current(gfx_media_subtitle_mailbox_t *mailbox,
+      const gfx_media_subtitle_t *subtitle);
 void gfx_media_subtitle_publish(gfx_media_subtitle_mailbox_t *mailbox,
       const gfx_media_subtitle_view_t *view);
 rsubtitle_srt_t *gfx_media_subtitle_acquire(gfx_media_subtitle_mailbox_t *mailbox,
