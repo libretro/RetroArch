@@ -29844,6 +29844,10 @@ MSG_HASH(
    "Edit Load Content Widget"
    )
 MSG_HASH(
+   MSG_WIDGET_ROUNDING,
+   "Rounding"
+   )
+MSG_HASH(
    MSG_WIDGET_CENTER,
    "Center"
    )

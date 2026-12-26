@@ -1,6 +1,10 @@
-/* Widget placement shares the overlay canvas drawing callbacks and toolbar.
- * Publish only the anchor. The normal widget renderer supplies the live sample. */
-/* A single atomic snapshot keeps the target and position together. */
+/* The menu and renderer share one atomic draft. Low byte: target and
+ * position. Volume uses three more bytes for height, rounding and focus. */
+#define WIDGET_TARGET_MASK 0x70
+#define VOLUME_HEIGHT(d) (((d) >> 8) & 255)
+#define VOLUME_ROUNDING(d) (((d) >> 16) & 255)
+#define VOLUME_FOCUS(d) ((d) >> 24)
+#define VOLUME_DRAFT(p,h,r,f) ((p) | ((h) << 8) | ((r) << 16) | ((f) << 24))
 #define WIDGET_LOAD_BIT 64
 #define WIDGET_NOTIFICATION_BIT 32
 #define WIDGET_CORE_MESSAGE_BIT 16
@@ -39,9 +43,13 @@ int menu_core_message_placement_open(const char *path, const char *label,
 int menu_widget_placement_open(const char *path, const char *label,
       unsigned type, size_t idx, size_t entry_idx)
 {
-   unsigned pos = config_get_ptr()->uints.widget_volume_position;
+   settings_t *s = config_get_ptr();
+   unsigned pos = s->uints.widget_volume_position;
+   unsigned height = MAX(50u, MIN(150u, s->uints.widget_volume_height));
+   unsigned rounding = MIN(100u, s->uints.widget_volume_rounding);
    widget_latched = true;
-   retro_atomic_store_release_int(&widget_anchor, pos >= 1 && pos <= 8 ? pos : 1);
+   retro_atomic_store_release_int(&widget_anchor,
+         VOLUME_DRAFT(pos >= 1 && pos <= 8 ? pos : 1, height, rounding, 0));
    return 0;
 }
 
@@ -68,9 +76,65 @@ bool menu_widget_placement_preview(video_frame_info_t *frame)
       frame->widget_core_message_placing = true;
       return true;
    }
-   frame->widget_volume_position = (uint8_t)pos;
+   frame->widget_volume_position = (uint8_t)(pos & WIDGET_POSITION_MASK);
+   frame->widget_volume_height = (uint8_t)VOLUME_HEIGHT(pos);
+   frame->widget_volume_rounding = (uint8_t)VOLUME_ROUNDING(pos);
    frame->widget_volume_placing = true;
    return true;
+}
+
+struct volume_panel
+{
+   int x, y, width, row;
+};
+
+static struct volume_panel volume_panel_layout(int w, int h, int bar, int pos)
+{
+   struct volume_panel p;
+   p.row = MAX(1, MIN(bar, h / 10));
+   p.width = MIN(w, p.row * 7);
+   p.x = (w - p.width) / 2;
+   /* Keep the middle left/right samples clear of the controls. */
+   p.y = pos == RETRO_VIDEO_SCREEN_ANCHOR_LEFT || pos == RETRO_VIDEO_SCREEN_ANCHOR_RIGHT
+         ? bar : (h + bar - 3 * p.row) / 2;
+   return p;
+}
+
+static void volume_panel_draw(void *ctx, unsigned dims, menu_grid_rect_t rect,
+      menu_grid_label_t label, int draft, const char *position)
+{
+   int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
+   struct volume_panel p = volume_panel_layout(w, h, overlay_canvas_bar(h),
+         draft & WIDGET_POSITION_MASK);
+   int i;
+   for (i = 0; i < 3; i++)
+   {
+      int y = p.y + i * p.row;
+      int mid = y + p.row / 2;
+      int size = MAX(1, MIN(p.row / 3, p.width / 18));
+      bool active = VOLUME_FOCUS(draft) == i;
+      uint32_t ink = active ? 0xff10212b : 0xffffffff;
+      const char *text = !i ? position
+            : msg_hash_to_str(i == 1 ? MSG_OVERLAY_EDIT_HEIGHT : MSG_WIDGET_ROUNDING);
+      rect(ctx, dims, p.x, y, p.width, p.row, active ? 0xff48d8cc : 0xff354f61);
+      label(ctx, dims, p.x + p.width / 10, mid, size, i ? "-" : "<", ink);
+      label(ctx, dims, i ? p.x + p.width * 38 / 100 : w / 2, mid, size, text, ink);
+      if (i)
+      {
+         int n = i == 1 ? VOLUME_HEIGHT(draft) : VOLUME_ROUNDING(draft);
+         char value[5];
+         char *start = value + 3;
+         value[4] = '\0';
+         value[3] = '%';
+         do
+         {
+            *--start = (char)('0' + n % 10);
+            n /= 10;
+         } while (n);
+         label(ctx, dims, p.x + p.width * 69 / 100, mid, size, start, ink);
+      }
+      label(ctx, dims, p.x + p.width * 9 / 10, mid, size, i ? "+" : ">", ink);
+   }
 }
 
 static bool widget_placement_draw(void *ctx, unsigned dims,
@@ -91,7 +155,12 @@ static bool widget_placement_draw(void *ctx, unsigned dims,
    rect(ctx, dims, 0, 0, w, bar, 0xff354f61);
    label(ctx, dims, w/8, bar/2, bar/3,
          msg_hash_to_str(MSG_OVERLAY_EDIT_TRACE_CANCEL), 0xffffffff);
-   label(ctx, dims, w/2, bar/2, bar/3, msg_hash_to_str(name), 0xff48d8cc);
+   if (!(draft & WIDGET_TARGET_MASK))
+   {
+      volume_panel_draw(ctx, dims, rect, label, draft, msg_hash_to_str(name));
+      name = MSG_EDIT_VOLUME_WIDGET;
+   }
+   label(ctx, dims, w/2, bar/2, MIN(bar/3, MAX(1, w/24)), msg_hash_to_str(name), 0xff48d8cc);
    label(ctx, dims, 7*w/8, bar/2, bar/3,
          msg_hash_to_str(MSG_WIDGET_APPLY), 0xffffffff);
    return true;
@@ -104,7 +173,10 @@ static void widget_placement_input(struct menu_state *menu_st,
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    int bar = overlay_canvas_bar(h);
    int draft = retro_atomic_load_acquire_int(&widget_anchor);
-   int target = draft & ~WIDGET_POSITION_MASK;
+   int target = draft & WIDGET_TARGET_MASK;
+   int focus = VOLUME_FOCUS(draft);
+   int height = VOLUME_HEIGHT(draft);
+   int rounding = VOLUME_ROUNDING(draft);
    int pos = draft & WIDGET_POSITION_MASK;
    int cell = target == WIDGET_LOAD_BIT ? (pos - 1) * 3 : (pos <= 4 ? pos - 1 : pos);
    int x = cell % 3, y = cell / 3;
@@ -119,6 +191,17 @@ static void widget_placement_input(struct menu_state *menu_st,
    if (down && !widget_latched && w && h > bar)
    {
       int px = VIDEO_POS_X(hw->pos), py = VIDEO_POS_Y(hw->pos);
+      if (!target && !dragging)
+      {
+         struct volume_panel p = volume_panel_layout(w, h, bar, pos);
+         if (px >= p.x && px < p.x + p.width && py >= p.y && py < p.y + 3 * p.row)
+         {
+            focus = (py - p.y) / p.row;
+            widget_latched = true;
+            action = px < p.x + p.width / 4 ? MENU_ACTION_LEFT
+                  : px >= p.x + 3 * p.width / 4 ? MENU_ACTION_RIGHT : MENU_ACTION_NOOP;
+         }
+      }
       if (py < bar && !dragging)
       {
          if (px < w/4)
@@ -126,12 +209,38 @@ static void widget_placement_input(struct menu_state *menu_st,
          else if (px >= 3*w/4)
             action = MENU_ACTION_OK;
       }
-      else
+      else if (!widget_latched)
       {
          dragging = true;
          x = MIN(2, MAX(0, px * 3 / w));
          y = MIN(2, MAX(0, (py-bar) * 3 / (h-bar)));
       }
+   }
+   if (!target && action != MENU_ACTION_OK && action != MENU_ACTION_CANCEL)
+   {
+      if (dragging)
+      {
+         cell = y * 3 + x;
+         if (cell != 4)
+            pos = cell < 4 ? cell + 1 : cell;
+         focus = 0;
+      }
+      else if (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN)
+         focus = (focus + (action == MENU_ACTION_UP ? 2 : 1)) % 3;
+      else if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
+      {
+         int step = action == MENU_ACTION_LEFT ? -1 : 1;
+         if (!focus)
+            pos = (pos + step + 7) % 8 + 1;
+         else if (focus == 1)
+            height = MAX(50, MIN(150, height + 10 * step));
+         else
+            rounding = MAX(0, MIN(100, rounding + 10 * step));
+      }
+      if (draft != VOLUME_DRAFT(pos, height, rounding, focus))
+         retro_atomic_store_release_int(&widget_anchor,
+               VOLUME_DRAFT(pos, height, rounding, focus));
+      return;
    }
    switch (action)
    {
@@ -151,6 +260,13 @@ static void widget_placement_input(struct menu_state *menu_st,
                   : target == WIDGET_CORE_MESSAGE_BIT
                   ? &s->uints.widget_core_message_position
                   : &s->uints.widget_volume_position;
+            if (!target && (s->uints.widget_volume_height != (unsigned)height ||
+                            s->uints.widget_volume_rounding != (unsigned)rounding))
+            {
+               s->uints.widget_volume_height = height;
+               s->uints.widget_volume_rounding = rounding;
+               s->flags |= SETTINGS_FLG_MODIFIED;
+            }
             if (*setting != (unsigned)pos)
             {
                *setting = pos;
