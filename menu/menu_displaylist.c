@@ -15381,6 +15381,10 @@ unsigned menu_displaylist_build_list(
                   { MENU_ENUM_LABEL_VIDEO_VULKAN_DRIVER_PATH, PARSE_ONLY_PATH, false },
 #endif
                   { MENU_ENUM_LABEL_VIDEO_SWAPCHAIN_BIT_DEPTH, PARSE_ONLY_UINT, false },
+                  { MENU_ENUM_LABEL_VIDEO_BACKDROP_ENABLE, PARSE_ONLY_BOOL, false },
+                  { MENU_ENUM_LABEL_VIDEO_BACKDROP, PARSE_ONLY_PATH, false },
+                  { MENU_ENUM_LABEL_VIDEO_BACKDROP_SCALE, PARSE_ONLY_UINT, false },
+                  { MENU_ENUM_LABEL_VIDEO_BACKDROP_ZOOM, PARSE_ONLY_FLOAT, false },
                   { MENU_ENUM_LABEL_VIDEO_HW_DECODE, PARSE_ONLY_UINT, false },
                };
                count += menu_displaylist_parse_settings_rows(list, settings,

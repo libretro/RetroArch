@@ -247,6 +247,7 @@ unsigned dxgi_any_display_hdr(void);
 #include "../driver.h"
 #include "../file_path_special.h"
 #include "../list_special.h"
+#include "../paths.h"
 #include "../performance_counters.h"
 #include "../retroarch.h"
 #include "../core_instance.h"
@@ -5465,6 +5466,107 @@ void video_driver_hw_request_restore(const struct video_hw_request *req)
          (int)req->cb.context_type);
 }
 
+/* The backdrop and the file it is from; app thread */
+static gfx_surface_t *video_driver_backdrop = NULL;
+static char video_driver_backdrop_path[PATH_MAX_LENGTH];
+/* What the file was chosen from */
+static uint32_t video_driver_backdrop_key;
+
+static uint32_t video_driver_backdrop_hash(uint32_t h, const char *s)
+{
+   while (s && *s)
+      h = (h * 33) ^ (uint8_t)*s++;
+   return (h * 33) ^ 0xFF;
+}
+
+/* The Backdrop Image when set; otherwise the first PNG there is of
+ * [content folder]/[game], [game], [content folder]/backdrop and
+ * backdrop, in the backdrops folder beside the overlays */
+static VIDEO_NOINLINE void video_driver_backdrop_find(
+      const settings_t *settings, const char *content)
+{
+   char root[DIR_MAX_LENGTH];
+   char folder[NAME_MAX_LENGTH];
+   const char *game = NULL;
+   char *s          = video_driver_backdrop_path;
+   size_t len       = sizeof(video_driver_backdrop_path);
+   int i;
+
+   strlcpy(s, settings->paths.path_video_backdrop, len);
+   if (*s || !*settings->paths.directory_overlay)
+      return;
+   fill_pathname_parent_dir(root, settings->paths.directory_overlay,
+         sizeof(root));
+   fill_pathname_join_special(root, root, "backdrops", sizeof(root));
+
+   *folder = '\0';
+   if (content && *content)
+   {
+      game = path_basename_nocompression(content);
+      fill_pathname_parent_dir_name(folder, content, sizeof(folder));
+   }
+   for (i = 0; i < 4; i++)
+   {
+      const char *name = (i < 2) ? game : "backdrop";
+      if (!name || (!(i & 1) && !*folder))
+         continue;
+      strlcpy(s, root, len);
+      if (!(i & 1))
+         fill_pathname_join_special(s, s, folder, len);
+      fill_pathname_join_special(s, s, name, len);
+      strlcat(s, ".png", len);
+      if (path_is_valid(s))
+         return;
+   }
+   *s = '\0';
+}
+
+static void video_driver_backdrop_info(video_frame_info_t *video_info,
+      const settings_t *settings)
+{
+   const char *content = path_get(RARCH_PATH_BASENAME);
+   uint32_t key;
+
+   video_info->backdrop_texture = 0;
+   if (!settings->bools.video_backdrop_enable)
+   {
+      /* Looked for again when turned back on */
+      gfx_surface_free(video_driver_backdrop);
+      video_driver_backdrop     = NULL;
+      video_driver_backdrop_key = 0;
+      return;
+   }
+
+   key = video_driver_backdrop_hash(5381,
+         settings->paths.path_video_backdrop);
+   key = video_driver_backdrop_hash(key, settings->paths.directory_overlay);
+   key = video_driver_backdrop_hash(key, content) | 1;
+   if (key != video_driver_backdrop_key)
+   {
+      gfx_surface_free(video_driver_backdrop);
+      video_driver_backdrop     = NULL;
+      video_driver_backdrop_key = key;
+      video_driver_backdrop_find(settings, content);
+   }
+   if (!*video_driver_backdrop_path)
+      return;
+   /* A file that fails is not tried again until the driver or path
+    * changes */
+   if (!video_driver_backdrop)
+   {
+      if (!(video_driver_backdrop = gfx_surface_new_still(
+                  TEXTURE_FILTER_MIPMAP_LINEAR)))
+         return;
+      gfx_surface_submit_path(video_driver_backdrop,
+            video_driver_backdrop_path,
+            gfx_surface_wants_rgba());
+   }
+   video_info->backdrop_texture = GFX_SURFACE_HANDLE(video_driver_backdrop);
+   video_info->backdrop_dims    = video_driver_backdrop->dims;
+   video_info->backdrop_scale   = settings->uints.video_backdrop_scale;
+   video_info->backdrop_zoom    = settings->floats.video_backdrop_zoom;
+}
+
 #if defined(HAVE_VIDEO_WINDOWS) && defined(HAVE_GFX_WIDGETS)
 /* The idle logo, loaded the first frame it is wanted; app thread */
 static gfx_surface_t *video_driver_windows_logo = NULL;
@@ -5552,6 +5654,9 @@ void video_driver_free_internal(void)
       video_driver_free_hw_context();
 
    input_driver_free_with_video(video_st->data);
+
+   gfx_surface_free(video_driver_backdrop);
+   video_driver_backdrop = NULL;
 
    /* Cancel any in-progress deferred shader load before
     * freeing the driver — the deferred state holds pointers
@@ -11584,6 +11689,7 @@ static void video_driver_build_info_base(video_frame_info_t *video_info)
 
    output_size                             = VIDEO_DRIVER_OUTPUT_DIMS(video_st);
    video_info->dims                        = output_size;
+   video_driver_backdrop_info(video_info, settings);
 #ifdef HAVE_THREADS
    if (is_threaded)
       video_info->scale_dims               = video_thread_get_scale(video_st);

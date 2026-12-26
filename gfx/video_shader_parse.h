@@ -252,6 +252,8 @@ struct video_shader
    unsigned param_src_count;
    /* 0: legacy; 1/2/3: explicit SDR/PQ/scRGB final-pass encoding. */
    unsigned hdr_mode;
+   /* The last pass is drawn alpha-blended over the backdrop. */
+   bool backdrop_blend;
    /* The size slang's first pass is told its source has, packed as
     * VIDEO_SCALE_PACK, or 0 for the real one. Taken from the settings
     * when the preset is loaded. */

@@ -54,6 +54,7 @@
 
 #include "../common/menu_bloom.h"
 #include "../font_driver.h"
+#include "../video_backdrop.h"
 #include "../video_driver.h"
 #include "../gfx_instrument.h"
 #include "../gfx_menu_mask.h"
@@ -12530,7 +12531,10 @@ static void vulkan_inject_black_frame(vk_t *vk, video_frame_info_t *video_info)
 }
 
 /* VBO will be written to here. */
-static void vulkan_draw_quad(vk_t *vk, const struct vk_draw_quad *quad)
+/* @rect: the quad as x, y, w, h, then its texture coordinates the same
+ * way */
+static void vulkan_draw_quad_rect(vk_t *vk, const struct vk_draw_quad *quad,
+      const float *rect)
 {
    if (quad->texture && quad->texture->image)
       vulkan_transition_texture(vk, vk->cmd, quad->texture);
@@ -12635,7 +12639,8 @@ static void vulkan_draw_quad(vk_t *vk, const struct vk_draw_quad *quad)
       {
          struct vk_vertex *pv = (struct vk_vertex*)range.data;
 
-         VULKAN_WRITE_QUAD_VBO(pv, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, quad->color);
+         VULKAN_WRITE_QUAD_VBO(pv, rect[0], rect[1], rect[2], rect[3],
+               rect[4], rect[5], rect[6], rect[7], quad->color);
       }
 
       vkCmdBindVertexBuffers(vk->cmd, 0, 1,
@@ -12652,6 +12657,70 @@ static void vulkan_draw_quad(vk_t *vk, const struct vk_draw_quad *quad)
    }
    else
       vkCmdDraw(vk->cmd, 4, 1, 0, 0);
+}
+
+static void vulkan_draw_quad(vk_t *vk, const struct vk_draw_quad *quad)
+{
+   static const float whole[8] = { 0, 0, 1, 1, 0, 0, 1, 1 };
+   vulkan_draw_quad_rect(vk, quad, whole);
+}
+
+/* The backdrop over the window, under the game's last pass. That pass
+ * binds its own state, so the tracker is reset after. */
+static void vulkan_backdrop_draw(vk_t *vk,
+      const video_frame_info_t *video_info)
+{
+   struct vk_draw_quad quad;
+   struct video_backdrop_quad quads[VIDEO_BACKDROP_QUADS_MAX];
+   VkViewport vp        = vk->vk_vp;
+   VkRect2D scissor     = vk->tracker.scissor;
+   uint32_t use_scissor = vk->flags & VK_FLAG_TRACKER_USE_SCISSOR;
+   unsigned width       = VIDEO_SCALE_W(vk->context->swapchain_dims);
+   unsigned height      = VIDEO_SCALE_H(vk->context->swapchain_dims);
+   unsigned i;
+   unsigned n           = video_backdrop_quads(vk->context->swapchain_dims,
+         video_info->backdrop_dims, video_info->backdrop_scale,
+         video_info->backdrop_zoom, quads);
+
+   vk->vk_vp.x                       = 0.0f;
+   vk->vk_vp.y                       = 0.0f;
+   vk->vk_vp.width                   = (float)width;
+   vk->vk_vp.height                  = (float)height;
+   vk->vk_vp.minDepth                = 0.0f;
+   vk->vk_vp.maxDepth                = 1.0f;
+   vk->tracker.scissor.offset.x      = 0;
+   vk->tracker.scissor.offset.y      = 0;
+   vk->tracker.scissor.extent.width  = width;
+   vk->tracker.scissor.extent.height = height;
+   vk->flags                        |= VK_FLAG_TRACKER_USE_SCISSOR;
+   vk->tracker.dirty                |= VULKAN_DIRTY_DYNAMIC_BIT;
+
+   quad.pipeline = vk->pipelines.alpha_blend;
+#ifdef VULKAN_HDR_SWAPCHAIN
+   if (vk->flags & VK_FLAG_SDR_PIPELINE)
+      quad.pipeline = vk->pipelines.alpha_blend_sdr;
+#endif
+   quad.texture  = (struct vk_texture*)video_info->backdrop_texture;
+   quad.sampler  = (quad.texture->flags & VK_TEX_FLAG_MIPMAP)
+      ? vk->samplers.mipmap_linear : vk->samplers.linear;
+   quad.mvp      = &vk->mvp_no_rot;
+   quad.color    = rgba16_white(1.0f);
+   for (i = 0; i < n; i++)
+   {
+      float rect[8];
+      video_backdrop_quad_rect(&quads[i], vk->context->swapchain_dims,
+            video_info->backdrop_dims, rect);
+      vulkan_draw_quad_rect(vk, &quad, rect);
+   }
+
+   vk->vk_vp            = vp;
+   vk->tracker.scissor  = scissor;
+   if (!use_scissor)
+      vk->flags        &= ~VK_FLAG_TRACKER_USE_SCISSOR;
+   vk->tracker.dirty   |= VULKAN_DIRTY_DYNAMIC_BIT;
+   vk->tracker.pipeline = VK_NULL_HANDLE;
+   vk->tracker.view     = VK_NULL_HANDLE;
+   vk->tracker.sampler  = VK_NULL_HANDLE;
 }
 
 static void vulkan_init_render_target(struct vk_image* image, unsigned dims,
@@ -20367,9 +20436,13 @@ pick_views:
                !video_info->views_layout.offscreen,
                vk->context->swapchain_dims, views_direct_tex);
       else
+      {
+         if (video_info->backdrop_texture)
+            vulkan_backdrop_draw(vk, video_info);
          vulkan_filter_chain_build_viewport_pass(
                (vulkan_filter_chain_t*)filter_chain, vk->cmd,
                &vk->video_vp, vk->mvp.data);
+      }
 #ifdef VULKAN_HDR_SWAPCHAIN
       vk->views.hdr_stock = 0;
       vk->views.encoded   = 0;

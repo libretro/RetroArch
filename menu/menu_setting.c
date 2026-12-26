@@ -11174,6 +11174,17 @@ static size_t setting_get_string_representation_uint_video_scale_integer_axis(
    return 0;
 }
 
+static size_t setting_get_string_representation_uint_video_backdrop_scale(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   if (setting && *setting->value.target.unsigned_integer
+         < VIDEO_BACKDROP_SCALE_LAST)
+      return strlcpy(s, msg_hash_to_str((enum msg_hash_enums)(
+                  MENU_ENUM_LABEL_VALUE_VIDEO_BACKDROP_SCALE_AUTO
+                  + *setting->value.target.unsigned_integer)), len);
+   return 0;
+}
+
 static size_t setting_get_string_representation_uint_video_scale_integer_scaling(
       rarch_setting_t *setting, char *s, size_t len)
 {
