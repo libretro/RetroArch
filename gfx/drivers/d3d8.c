@@ -4732,6 +4732,18 @@ static bool d3d8_get_current_software_framebuffer(void *data,
    return true;
 }
 
+#ifndef _XBOX
+/* On the wrapper's thread, of the frame it has just drawn */
+static bool d3d8_record_read(void *data, uint8_t *buffer, bool bgrx,
+      bool *bottom_up)
+{
+   d3d8_video_t *d3d = (d3d8_video_t*)data;
+   *bottom_up = !bgrx;
+   return d3d && d3d->read_recording
+      && d3d8_read_viewport_internal(d3d, buffer, true, bgrx);
+}
+#endif
+
 static const video_poke_interface_t d3d_poke_interface = {
    d3d8_get_flags,
    d3d8_load_texture,
@@ -4802,7 +4814,11 @@ static const video_poke_interface_t d3d_poke_interface = {
    NULL, /* get_device */
    NULL, /* import_texture */
    NULL, /* get_last_present_sync */
+#ifdef _XBOX
    NULL, /* record_read */
+#else
+   d3d8_record_read,
+#endif
    NULL, /* import_movie_frame */
    NULL, /* get_menu_framebuffer */
 #ifdef HAVE_THREADS

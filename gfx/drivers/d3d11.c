@@ -7156,7 +7156,7 @@ static void d3d11_retain_backbuffer(d3d11_video_t *d3d11)
  * The immediate context is shared with the core by taking turns. Only
  * two of this driver's entry points can run while the core is running:
  * the frame, and the repeat of the last one; and a screenshot's poll and
- * release, which take the lock themselves. Everything else reaches the
+ * release and a recording's read, which take the lock themselves. Everything else reaches the
  * video thread as a command the main thread waits for, and the main
  * thread is not inside the core while it waits - the core may not hold
  * the lock across a return from retro_run. So those two take the lock,
@@ -14750,6 +14750,24 @@ static bool d3d11_set_frame_format(void *data, bool rgb32,
    return true;
 }
 
+/* On the wrapper's thread, of the frame it has just drawn */
+static bool d3d11_record_read(void *data, uint8_t *buffer, bool bgrx,
+      bool *bottom_up)
+{
+   bool ret;
+   d3d11_video_t *d3d11 = (d3d11_video_t*)data;
+   if (!d3d11 || !d3d11->record.enable)
+      return false;
+   *bottom_up = !bgrx;
+   /* Past the frame, so a hardware core may have the context */
+   if (d3d11->hw_v2.active)
+      d3d11_turns_enter(&d3d11->hw_v2.lock);
+   ret = d3d11_read_viewport(d3d11, buffer, true, bgrx);
+   if (d3d11->hw_v2.active)
+      d3d11_turns_leave(&d3d11->hw_v2.lock);
+   return ret;
+}
+
 static const video_poke_interface_t d3d11_poke_interface = {
    d3d11_get_flags,
    d3d11_gfx_load_texture,
@@ -14833,7 +14851,7 @@ static const video_poke_interface_t d3d11_poke_interface = {
    NULL, /* import_texture */
 #endif
    NULL, /* get_last_present_sync */
-   NULL, /* record_read */
+   d3d11_record_read,
 #ifdef D3D11_FRAME_IMPORT
    d3d11_import_movie_frame,
 #else

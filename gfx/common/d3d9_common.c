@@ -621,91 +621,304 @@ uintptr_t d3d9_load_texture_compressed(void *data,
 }
 
 #ifndef _XBOX
-/* A screenshot under way. GetRenderTargetData waits for the GPU to be
- * done with its source, so the frame's visible part is copied aside on
- * the GPU first, and fetched from there once an event says it is there. */
+/* A frame on its way back from the GPU. GetRenderTargetData may wait for
+ * the GPU to be done with its source, and the lock after it for the
+ * transfer, so the frame's visible part is copied aside on the GPU first,
+ * and an event says when each of the two is through. */
+enum d3d9_copy_stage
+{
+   D3D9_COPY_NONE = 0,
+   D3D9_COPY_ASIDE,    /* on its way into target */
+   D3D9_COPY_FETCHED   /* on its way into rows, or there */
+};
+
+typedef struct
+{
+   LPDIRECT3DSURFACE9 target;   /* default pool */
+   LPDIRECT3DQUERY9 query;
+   LPDIRECT3DSURFACE9 rows;     /* system memory */
+   D3DFORMAT format;
+   unsigned dims;               /* what is visible of the viewport */
+   enum d3d9_copy_stage stage;
+} d3d9_copy_t;
+
+static void d3d9_copy_drop_target(d3d9_copy_t *copy)
+{
+   if (copy->query)
+      IDirect3DQuery9_Release(copy->query);
+   if (copy->target)
+      IDirect3DSurface9_Release(copy->target);
+   copy->query  = NULL;
+   copy->target = NULL;
+}
+
+static void d3d9_copy_free(d3d9_copy_t *copy)
+{
+   d3d9_copy_drop_target(copy);
+   if (copy->rows)
+      IDirect3DSurface9_Release(copy->rows);
+   copy->rows  = NULL;
+   copy->stage = D3D9_COPY_NONE;
+}
+
+/* The visible part of the back buffer, before Present */
+static bool d3d9_copy_put(d3d9_video_t *d3d, d3d9_copy_t *copy)
+{
+   D3DSURFACE_DESC desc;
+   RECT rect;
+   unsigned width, height;
+   LPDIRECT3DSURFACE9 back = NULL;
+   LPDIRECT3DDEVICE9 dev   = d3d->dev;
+
+   copy->stage             = D3D9_COPY_NONE;
+   if (     FAILED(IDirect3DDevice9_GetBackBuffer(dev, 0, 0,
+               D3DBACKBUFFER_TYPE_MONO, &back))
+         || !back)
+      return false;
+   if (     FAILED(IDirect3DSurface9_GetDesc(back, &desc))
+         || (  desc.Format != D3DFMT_X8R8G8B8
+            && desc.Format != D3DFMT_A8R8G8B8))
+      goto end;
+   rect.left   = (LONG)MIN(d3d->out_vp.X, desc.Width);
+   rect.top    = (LONG)MIN(d3d->out_vp.Y, desc.Height);
+   rect.right  = (LONG)MIN(d3d->out_vp.X + d3d->out_vp.Width, desc.Width);
+   rect.bottom = (LONG)MIN(d3d->out_vp.Y + d3d->out_vp.Height, desc.Height);
+   width       = (unsigned)(rect.right - rect.left);
+   height      = (unsigned)(rect.bottom - rect.top);
+   if (!width || !height)
+      goto end;
+   if (     copy->dims != VIDEO_SCALE_PACK(width, height)
+         || copy->format != desc.Format)
+      d3d9_copy_free(copy);
+   copy->dims   = VIDEO_SCALE_PACK(width, height);
+   copy->format = desc.Format;
+   if (     (  copy->rows
+            || SUCCEEDED(IDirect3DDevice9_CreateOffscreenPlainSurface(dev,
+                  width, height, desc.Format, D3DPOOL_SYSTEMMEM,
+                  &copy->rows, NULL)))
+         && (  copy->target
+            || SUCCEEDED(IDirect3DDevice9_CreateRenderTarget(dev,
+                  width, height, desc.Format, D3DMULTISAMPLE_NONE, 0,
+                  FALSE, &copy->target, NULL)))
+         && (  copy->query
+            || SUCCEEDED(IDirect3DDevice9_CreateQuery(dev,
+                  D3DQUERYTYPE_EVENT, &copy->query)))
+         && SUCCEEDED(IDirect3DDevice9_StretchRect(dev, back, &rect,
+               copy->target, NULL, D3DTEXF_NONE))
+         && SUCCEEDED(IDirect3DQuery9_Issue(copy->query, D3DISSUE_END)))
+      copy->stage = D3D9_COPY_ASIDE;
+end:
+   IDirect3DSurface9_Release(back);
+   return copy->stage != D3D9_COPY_NONE;
+}
+
+static bool d3d9_copy_passed(d3d9_copy_t *copy)
+{
+   return !copy->query || IDirect3DQuery9_GetData(copy->query, NULL, 0,
+         D3DGETDATA_FLUSH) != S_FALSE;
+}
+
+static void d3d9_copy_fetch(LPDIRECT3DDEVICE9 dev, d3d9_copy_t *copy)
+{
+   if (FAILED(IDirect3DDevice9_GetRenderTargetData(dev, copy->target,
+               copy->rows)))
+   {
+      RARCH_ERR("[D3D9] Frame could not be read back.\n");
+      copy->stage = D3D9_COPY_NONE;
+      return;
+   }
+   IDirect3DQuery9_Issue(copy->query, D3DISSUE_END);
+   copy->stage = D3D9_COPY_FETCHED;
+}
+
+/* As far as it goes without waiting, or with @block to its end: whether
+ * the rows are there. The stage is NONE once it failed. */
+static bool d3d9_copy_step(LPDIRECT3DDEVICE9 dev, d3d9_copy_t *copy,
+      bool block)
+{
+   if (copy->stage == D3D9_COPY_ASIDE && (block || d3d9_copy_passed(copy)))
+      d3d9_copy_fetch(dev, copy);
+   return copy->stage == D3D9_COPY_FETCHED
+      && (block || d3d9_copy_passed(copy));
+}
+
+/* Before a reset: only the rows outlive it */
+static void d3d9_copy_settle(LPDIRECT3DDEVICE9 dev, d3d9_copy_t *copy)
+{
+   if (copy->stage == D3D9_COPY_ASIDE)
+      d3d9_copy_fetch(dev, copy);
+   d3d9_copy_drop_target(copy);
+}
+
+/* A GPU recording's frames: one copied aside with each frame shown, and
+ * each read gives the next of them, none left out. A read with no frame
+ * shown since the last gives the last one again. */
+#define D3D9_RECORD_SLOTS 6
+
+typedef struct d3d9_record
+{
+   struct
+   {
+      d3d9_copy_t copy;
+      unsigned vp_dims;
+      unsigned serial;
+      unsigned reads;           /* yet to be made of it */
+   } slot[D3D9_RECORD_SLOTS];
+   unsigned serial;
+   unsigned behind;             /* the reads of all of them */
+   int newest;                  /* -1 before the first */
+   bool shown;                  /* a frame, since the last read */
+   bool refused;                /* the device does not do this */
+} d3d9_record_t;
+
+void d3d9_record_free(d3d9_video_t *d3d)
+{
+   unsigned i;
+   if (!d3d->read_record)
+      return;
+   for (i = 0; i < D3D9_RECORD_SLOTS; i++)
+      d3d9_copy_free(&d3d->read_record->slot[i].copy);
+   free(d3d->read_record);
+   d3d->read_record = NULL;
+}
+
+static void d3d9_record_step(d3d9_video_t *d3d, d3d9_record_t *rec)
+{
+   unsigned i;
+   for (i = 0; i < D3D9_RECORD_SLOTS; i++)
+      if (rec->slot[i].copy.stage == D3D9_COPY_ASIDE)
+         d3d9_copy_step(d3d->dev, &rec->slot[i].copy, false);
+}
+
+void d3d9_record_take(d3d9_video_t *d3d)
+{
+   int i;
+   int slot           = -1;
+   d3d9_record_t *rec = d3d->read_record;
+   if (!rec)
+   {
+      if (!(rec = (d3d9_record_t*)calloc(1, sizeof(*rec))))
+         return;
+      rec->newest      = -1;
+      d3d->read_record = rec;
+   }
+   if (rec->refused)
+      return;
+   d3d9_record_step(d3d, rec);
+   /* Not read yet: this one is shown in its place */
+   if (rec->shown)
+      slot = rec->newest;
+   else
+      for (i = 0; i < D3D9_RECORD_SLOTS; i++)
+      {
+         if (rec->slot[i].reads || i == rec->newest)
+            continue;
+         /* One that has its surfaces before one that has not */
+         if (slot < 0 || (rec->slot[i].copy.rows && !rec->slot[slot].copy.rows))
+            slot = i;
+      }
+   if (slot < 0)
+      return;
+   if (!d3d9_copy_put(d3d, &rec->slot[slot].copy))
+   {
+      rec->refused = true;
+      return;
+   }
+   rec->slot[slot].vp_dims = VIDEO_SCALE_PACK(d3d->out_vp.Width,
+         d3d->out_vp.Height);
+   if (!rec->shown)
+   {
+      rec->slot[slot].serial = rec->serial++;
+      rec->slot[slot].reads  = 1;
+      rec->behind++;
+      rec->newest            = slot;
+      rec->shown             = true;
+   }
+}
+
+bool d3d9_record_read(d3d9_video_t *d3d, uint8_t *buffer, bool bgrx,
+      bool *ret)
+{
+   D3DLOCKED_RECT lock;
+   HRESULT hr;
+   int i;
+   int slot           = -1;
+   bool block;
+   d3d9_copy_t *copy;
+   d3d9_record_t *rec = d3d->read_record;
+   unsigned width     = d3d->out_vp.Width;
+   unsigned height    = d3d->out_vp.Height;
+
+   if (!rec || rec->refused)
+      return false;
+   *ret               = false;
+   if (rec->newest < 0)
+      return true;
+   if (!rec->shown)
+   {
+      rec->slot[rec->newest].reads++;
+      rec->behind++;
+   }
+   rec->shown         = false;
+   d3d9_record_step(d3d, rec);
+   for (i = 0; i < D3D9_RECORD_SLOTS; i++)
+      if (     rec->slot[i].reads
+            && (  slot < 0
+               || (int)(rec->slot[i].serial - rec->slot[slot].serial) < 0))
+         slot = i;
+   copy               = &rec->slot[slot].copy;
+   /* The GPU is this far behind: waited for, so that none is lost */
+   block              = rec->behind >= D3D9_RECORD_SLOTS;
+   if (!d3d9_copy_step(d3d->dev, copy, block))
+   {
+      if (copy->stage != D3D9_COPY_NONE)
+         return true;
+   }
+   else
+   {
+      hr = IDirect3DSurface9_LockRect(copy->rows, &lock, NULL,
+            D3DLOCK_READONLY | (block ? 0 : D3DLOCK_DONOTWAIT));
+      if (hr == D3DERR_WASSTILLDRAWING)
+         return true;
+      if (SUCCEEDED(hr))
+      {
+         if (rec->slot[slot].vp_dims == VIDEO_SCALE_PACK(width, height))
+            *ret = d3d_read_locked_pixels(buffer, lock.pBits, lock.Pitch,
+                  VIDEO_SCALE_W(copy->dims), VIDEO_SCALE_H(copy->dims),
+                  0, 0, width, height, true, bgrx);
+         IDirect3DSurface9_UnlockRect(copy->rows);
+      }
+   }
+   rec->slot[slot].reads--;
+   rec->behind--;
+   return true;
+}
+
+/* A screenshot under way */
 typedef struct d3d9_screenshot
 {
    struct d3d9_screenshot *next;
    d3d9_video_t *driver;
-   LPDIRECT3DSURFACE9 target;   /* default pool; NULL once fetched */
-   LPDIRECT3DQUERY9 query;
-   LPDIRECT3DSURFACE9 rows;     /* system memory */
+   d3d9_copy_t copy;
    D3DLOCKED_RECT lock;
-   unsigned dims;
    bool failed;
 } d3d9_screenshot_t;
 
-static void d3d9_screenshot_drop_target(d3d9_screenshot_t *shot)
-{
-   if (shot->query)
-      IDirect3DQuery9_Release(shot->query);
-   if (shot->target)
-      IDirect3DSurface9_Release(shot->target);
-   shot->query  = NULL;
-   shot->target = NULL;
-}
-
-static void d3d9_screenshot_fetch(d3d9_screenshot_t *shot)
-{
-   if (FAILED(IDirect3DDevice9_GetRenderTargetData(shot->driver->dev,
-               shot->target, shot->rows)))
-   {
-      RARCH_ERR("[D3D9] Screenshot could not be read back.\n");
-      shot->failed = true;
-   }
-   d3d9_screenshot_drop_target(shot);
-}
-
 void d3d9_screenshot_take(d3d9_video_t *d3d)
 {
-   D3DSURFACE_DESC desc;
-   RECT rect;
-   LPDIRECT3DSURFACE9 back = NULL;
-   d3d9_screenshot_t *shot = d3d->read_shot;
-   LPDIRECT3DDEVICE9 dev   = d3d->dev;
-
-   d3d->read_shot          = NULL;
-   if (     FAILED(IDirect3DDevice9_GetBackBuffer(dev, 0, 0,
-               D3DBACKBUFFER_TYPE_MONO, &back))
-         || !back)
-      return;
-   if (     SUCCEEDED(IDirect3DSurface9_GetDesc(back, &desc))
-         && (  desc.Format == D3DFMT_X8R8G8B8
-            || desc.Format == D3DFMT_A8R8G8B8))
-   {
-      unsigned width, height;
-      rect.left   = (LONG)MIN(d3d->out_vp.X, desc.Width);
-      rect.top    = (LONG)MIN(d3d->out_vp.Y, desc.Height);
-      rect.right  = (LONG)MIN(d3d->out_vp.X + d3d->out_vp.Width, desc.Width);
-      rect.bottom = (LONG)MIN(d3d->out_vp.Y + d3d->out_vp.Height,
-            desc.Height);
-      width       = (unsigned)(rect.right - rect.left);
-      height      = (unsigned)(rect.bottom - rect.top);
-      if (     width && height
-            && SUCCEEDED(IDirect3DDevice9_CreateOffscreenPlainSurface(dev,
-                  width, height, desc.Format, D3DPOOL_SYSTEMMEM,
-                  &shot->rows, NULL))
-            && SUCCEEDED(IDirect3DDevice9_CreateRenderTarget(dev,
-                  width, height, desc.Format, D3DMULTISAMPLE_NONE, 0,
-                  FALSE, &shot->target, NULL))
-            && SUCCEEDED(IDirect3DDevice9_CreateQuery(dev,
-                  D3DQUERYTYPE_EVENT, &shot->query))
-            && SUCCEEDED(IDirect3DDevice9_StretchRect(dev, back, &rect,
-                  shot->target, NULL, D3DTEXF_NONE))
-            && SUCCEEDED(IDirect3DQuery9_Issue(shot->query,
-                  D3DISSUE_END)))
-         shot->dims = VIDEO_SCALE_PACK(width, height);
-   }
-   IDirect3DSurface9_Release(back);
+   d3d9_copy_put(d3d, &d3d->read_shot->copy);
+   d3d->read_shot = NULL;
 }
 
-void d3d9_screenshots_settle(d3d9_video_t *d3d)
+void d3d9_reads_settle(d3d9_video_t *d3d)
 {
+   unsigned i;
    d3d9_screenshot_t *shot;
    for (shot = d3d->read_shots; shot; shot = shot->next)
-      if (shot->target)
-         d3d9_screenshot_fetch(shot);
+      d3d9_copy_settle(d3d->dev, &shot->copy);
+   if (d3d->read_record)
+      for (i = 0; i < D3D9_RECORD_SLOTS; i++)
+         d3d9_copy_settle(d3d->dev, &d3d->read_record->slot[i].copy);
 }
 
 bool d3d9_screenshot_poll(void *handle, bool block)
@@ -714,17 +927,9 @@ bool d3d9_screenshot_poll(void *handle, bool block)
    d3d9_screenshot_t *shot = (d3d9_screenshot_t*)handle;
    if (shot->lock.pBits || shot->failed)
       return true;
-   if (shot->target)
-   {
-      if (     !block
-            && IDirect3DQuery9_GetData(shot->query, NULL, 0,
-               D3DGETDATA_FLUSH) == S_FALSE)
-         return false;
-      d3d9_screenshot_fetch(shot);
-      if (shot->failed)
-         return true;
-   }
-   hr = IDirect3DSurface9_LockRect(shot->rows, &shot->lock, NULL,
+   if (!d3d9_copy_step(shot->driver->dev, &shot->copy, block))
+      return (shot->failed = shot->copy.stage == D3D9_COPY_NONE);
+   hr = IDirect3DSurface9_LockRect(shot->copy.rows, &shot->lock, NULL,
          D3DLOCK_READONLY | (block ? 0 : D3DLOCK_DONOTWAIT));
    if (SUCCEEDED(hr))
       return true;
@@ -754,11 +959,9 @@ void d3d9_screenshot_release(void *handle)
    while (*link != shot)
       link = &(*link)->next;
    *link = shot->next;
-   d3d9_screenshot_drop_target(shot);
    if (shot->lock.pBits)
-      IDirect3DSurface9_UnlockRect(shot->rows);
-   if (shot->rows)
-      IDirect3DSurface9_Release(shot->rows);
+      IDirect3DSurface9_UnlockRect(shot->copy.rows);
+   d3d9_copy_free(&shot->copy);
    free(shot);
 }
 
@@ -774,7 +977,7 @@ bool d3d9_screenshot_begin(d3d9_video_t *d3d, video_readback_t *rb)
    d3d->read_shot   = shot;
    video_driver_cached_frame();
    d3d->read_shot   = NULL;
-   if (!shot->dims)
+   if (shot->copy.stage == D3D9_COPY_NONE)
    {
       d3d9_screenshot_release(shot);
       return false;
@@ -784,7 +987,7 @@ bool d3d9_screenshot_begin(d3d9_video_t *d3d, video_readback_t *rb)
    rb->wait         = d3d9_screenshot_wait;
    rb->wait_hdr     = NULL;
    rb->release      = d3d9_screenshot_release;
-   rb->dims         = shot->dims;
+   rb->dims         = shot->copy.dims;
    rb->holds_driver = true;
    return true;
 }

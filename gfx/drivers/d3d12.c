@@ -17566,6 +17566,16 @@ static bool d3d12_set_frame_format(void *data, bool rgb32,
    return true;
 }
 
+/* On the wrapper's thread, of the frame it has just drawn */
+static bool d3d12_record_read(void *data, uint8_t *buffer, bool bgrx,
+      bool *bottom_up)
+{
+   d3d12_video_t *d3d12 = (d3d12_video_t*)data;
+   *bottom_up = !bgrx;
+   return d3d12 && d3d12->record.enable && d3d12->record.streaming
+      && d3d12_read_viewport(d3d12, buffer, true, bgrx);
+}
+
 static const video_poke_interface_t d3d12_poke_interface = {
    d3d12_get_flags,
    d3d12_gfx_load_texture,
@@ -17649,7 +17659,7 @@ static const video_poke_interface_t d3d12_poke_interface = {
    NULL, /* import_texture */
 #endif
    NULL, /* get_last_present_sync */
-   NULL, /* record_read */
+   d3d12_record_read,
 #ifdef D3D12_FRAME_IMPORT
    d3d12_import_movie_frame,
 #else

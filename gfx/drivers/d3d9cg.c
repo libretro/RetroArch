@@ -3490,7 +3490,7 @@ static void d3d9_cg_deinitialize(d3d9_video_t *d3d)
    if (!d3d)
       return;
 
-   d3d9_screenshots_settle(d3d);
+   d3d9_reads_settle(d3d);
    d3d9_read_surface_free(d3d);
    d3d9_tex_unbind_all(d3d->dev);
 
@@ -4507,6 +4507,7 @@ static void d3d9_cg_free(void *data)
    d3d->menu          = NULL;
 
    d3d9_cg_deinitialize(d3d);
+   d3d9_record_free(d3d);
    d3d9_sw_fb_collect(&d3d->sw_fb);
 
    if (d3d->shader_path && *d3d->shader_path)
@@ -4728,6 +4729,8 @@ static bool d3d9_cg_frame(void *data, const void *frame,
    d3d->read_recording = video_info->gpu_recording;
    if (!d3d->read_recording && d3d->read_surface)
       d3d9_read_surface_free(d3d);
+   if (!d3d->read_recording && d3d->read_record)
+      d3d9_record_free(d3d);
 
 #ifdef D3D9_VIEWS
    /* Without one, the views may be drawn again from their texture */
@@ -5319,6 +5322,22 @@ static void d3d9_cg_menu_mem_free(void *data, uintptr_t id)
 #endif
 #endif
 
+static bool d3d9_cg_read_viewport_internal(void *data, uint8_t *buffer,
+      bool is_idle, bool bgrx);
+
+/* On the wrapper's thread, of the frame it has just drawn */
+static bool d3d9_cg_record_read(void *data, uint8_t *buffer, bool bgrx,
+      bool *bottom_up)
+{
+   bool ret;
+   d3d9_video_t *d3d = (d3d9_video_t*)data;
+   if (!d3d || !d3d->read_recording)
+      return false;
+   *bottom_up = !bgrx;
+   ret = d3d9_cg_read_viewport_internal(d3d, buffer, true, bgrx);
+   return ret;
+}
+
 static bool d3d9_cg_read_viewport_begin(void *data, video_readback_t *rb,
       bool hdr)
 {
@@ -5403,7 +5422,7 @@ static const video_poke_interface_t d3d9_cg_poke_interface = {
    NULL, /* get_device */
    NULL, /* import_texture */
    NULL, /* get_last_present_sync */
-   NULL, /* record_read */
+   d3d9_cg_record_read,
    NULL, /* import_movie_frame */
    NULL, /* get_menu_framebuffer */
 #ifdef HAVE_THREADS
@@ -5541,6 +5560,9 @@ static bool d3d9_cg_read_viewport_internal(void *data, uint8_t *buffer,
    unsigned height           = VIDEO_SCALE_H(d3d->vp.full_dims);
    unsigned w                = d3d->out_vp.Width;
    unsigned h                = d3d->out_vp.Height;
+
+   if (recording && d3dr && d3d9_record_read(d3d, buffer, bgrx, &ret))
+      return ret;
 
    if (!d3dr || !(dest = d3d9_read_surface_take(d3d,
                D3DFMT_X8R8G8B8)))

@@ -24,7 +24,7 @@ start = source.index('   d3d->menu->alpha_mod = alpha;',
 end = source.index('\n}', start)
 menu = source[start:end]
 texture = block(source.index('static void d3d9_hlsl_video_texture_load_d3d('))
-readback = '\n'.join(block(source.index('static bool d3d9_hlsl_read_viewport' + suffix + '('))
+readback = '\n'.join(block(source.rindex('static bool d3d9_hlsl_read_viewport' + suffix + '('))
                      for suffix in ('_internal', '', '_bgrx'))
 source = (root / 'gfx/common/d3d_common.h').read_text()
 readback = block(source.index('static INLINE bool d3d_read_locked_pixels(')) + '\n' + readback

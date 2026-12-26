@@ -16921,6 +16921,119 @@ static void record_gpu_stop_in_flight(void)
       fprintf(stderr, "[pass] GPU recording frame leases (drawing, queued, idle)\n");
 }
 
+/* A GPU recording's frames, in the order they were shown: the core stamps
+ * its run into each, eight stripes for its low bits, and every third is a
+ * dupe, which shows the one before it again. A driver that reads a frame
+ * some frames after it was shown leaves none out, and gives none twice,
+ * a device reset in between included. */
+#define RECSEQ_RUNS 90
+static unsigned recseq_dims, recseq_pushes, recseq_bad, recseq_last;
+static int      recseq_step;
+
+static bool recseq_push_video(void *data,
+      const struct record_video_data *v)
+{
+   unsigned i, got = 0;
+   const uint8_t *row;
+   (void)data;
+   if (v->is_dupe || !v->data)
+      return true;
+   row = (const uint8_t*)v->data
+      + (ptrdiff_t)(VIDEO_SCALE_H(recseq_dims) / 2) * v->pitch;
+   for (i = 0; i < 8; i++)
+      if (row[(size_t)(VIDEO_SCALE_W(recseq_dims) * (2 * i + 1) / 16) * 4]
+            > 127)
+         got |= 1u << i;
+   /* From one to the next: 1 for a new run, 0 for its dupe, then 2 */
+   if (recseq_pushes++)
+   {
+      int step = (int)((got - recseq_last) & 0xff);
+      if (     (recseq_step >= 0 && step != (recseq_step == 1 ? 0
+                  : recseq_step == 0 ? 2 : 1))
+            || step > 2)
+         if (++recseq_bad < 6)
+            fprintf(stderr, "record order lane: frame %u is %d runs on, "
+                  "after %d\n", recseq_pushes, step, recseq_step);
+      recseq_step = step;
+   }
+   recseq_last = got;
+   return true;
+}
+
+static const record_driver_t recseq_driver = {
+   NULL, NULL, recseq_push_video, reclane_push_audio, NULL, "recseq", NULL, NULL
+};
+
+static void lane_record_order(void)
+{
+   struct video_viewport vp;
+   unsigned i, had                = failures;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   recording_state_t *rec_st      = recording_state_get_ptr();
+   dylib_t lib                    = runloop_state_get_ptr()->lib_handle;
+   void (*stamp)(unsigned)        = lib
+      ? (void (*)(unsigned))dylib_proc(lib, "harness_core_stamp") : NULL;
+   recording_state_t saved;
+   size_t saved_size;
+   uint8_t *saved_buf;
+   uint8_t *buf;
+   size_t area;
+
+   CHECK(stamp != NULL, "record order lane: harness core lacks harness_core_stamp");
+   if (!stamp)
+      return;
+   set_threaded_via_setting(false);
+   run_frames(4);
+   if (menu_is_up())
+      command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+   stamp(1);
+   run_frames(3);
+   memset(&vp, 0, sizeof(vp));
+   video_driver_get_viewport_info(&vp);
+   area = VIDEO_SCALE_AREA(vp.dims);
+   if (!area || !(buf = (uint8_t*)malloc(area * 4)))
+      return;
+   saved                       = *rec_st;
+   saved_size                  = video_st->record_gpu_size;
+   saved_buf                   = video_st->record_gpu_buffer;
+   recseq_dims                 = vp.dims;
+   recseq_pushes               = recseq_bad = 0;
+   recseq_step                 = -1;
+   rec_st->driver              = &recseq_driver;
+   rec_st->gpu_dims            = vp.dims;
+   rec_st->gpu_bgrx            = true;
+   rec_st->enable              = true;
+   video_st->record_gpu_size   = area * 4;
+   video_st->record_gpu_buffer = buf;
+   /* The driver hears of the recording a frame ahead of its first read */
+   run_frames(1);
+   rec_st->data                = (void*)&recseq_driver;
+   for (i = 0; i < RECSEQ_RUNS; i++)
+   {
+      /* D3D8 has no frame left for a dupe after one */
+      if (     strcmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d8")
+            && (i == RECSEQ_RUNS / 3 || i == 2 * RECSEQ_RUNS / 3))
+         video_st->current_video->set_nonblock_state(video_st->data,
+               i == RECSEQ_RUNS / 3, false, 1);
+      run_frames(1);
+   }
+   *rec_st                     = saved;
+   video_st->record_gpu_size   = saved_size;
+   video_st->record_gpu_buffer = saved_buf;
+   free(buf);
+   stamp(0);
+   run_frames(4);
+   fprintf(stderr, "[baseline] record order lane: %u of %u frames, %u wrong\n",
+         recseq_pushes, RECSEQ_RUNS, recseq_bad);
+   CHECK(recseq_pushes + 6 >= RECSEQ_RUNS,
+         "record order lane: only %u of %u frames came", recseq_pushes,
+         RECSEQ_RUNS);
+   CHECK(!recseq_bad, "record order lane: %u frames out of order",
+         recseq_bad);
+   if (failures == had)
+      fprintf(stderr, "[pass] record order lane\n");
+}
+
 static void lane_record_format(void)
 {
    unsigned had = failures;
@@ -22124,6 +22237,12 @@ int main(int argc, char *argv[])
       lane_screenshot_begin();
       goto shutdown;
    }
+   if (getenv("HARNESS_RECORD_ONLY"))
+   {
+      lane_record_format();
+      lane_record_order();
+      goto shutdown;
+   }
    if (getenv("HARNESS_HDR_MODE"))
    {
       lane_hdr_surface();
@@ -22470,8 +22589,12 @@ int main(int argc, char *argv[])
       lane_screenshot_begin();
    if (     real_driver()
          && (  !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "vulkan")
+            || !strncmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d", 3)
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "metal")))
       lane_record_format();
+   if (     real_driver()
+         && !strncmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d", 3))
+      lane_record_order();
    if (     real_driver()
          && (  !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gl1")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "metal")))

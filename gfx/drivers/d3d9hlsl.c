@@ -7586,7 +7586,7 @@ static void d3d9_hlsl_hw_init(d3d9_video_t *d3d, const video_info_t *info)
 static void d3d9_hlsl_deinitialize(d3d9_video_t *d3d)
 {
 #ifndef _XBOX
-   d3d9_screenshots_settle(d3d);
+   d3d9_reads_settle(d3d);
 #endif
    d3d9_read_surface_free(d3d);
    d3d9_tex_unbind_all(d3d->dev);
@@ -8836,6 +8836,9 @@ static void d3d9_hlsl_free(void *data)
 #endif
 #endif
    d3d9_hlsl_deinitialize(d3d);
+#ifndef _XBOX
+   d3d9_record_free(d3d);
+#endif
    d3d9_sw_fb_collect(&d3d->sw_fb);
 
    if (d3d9_hlsl_white_texture)
@@ -8930,6 +8933,10 @@ static bool d3d9_hlsl_frame_body(void *data, const void *frame,
    d3d->read_recording = video_info->gpu_recording;
    if (!d3d->read_recording && d3d->read_surface)
       d3d9_read_surface_free(d3d);
+#ifndef _XBOX
+   if (!d3d->read_recording && d3d->read_record)
+      d3d9_record_free(d3d);
+#endif
 
 #ifdef D3D9_VIEWS
    /* Without one, the views may be drawn again from their texture */
@@ -9901,6 +9908,29 @@ static void d3d9_hlsl_screenshot_release(void *handle)
 }
 #endif
 
+static bool d3d9_hlsl_read_viewport_internal(void *data, uint8_t *buffer,
+      bool is_idle, bool bgrx);
+
+/* On the wrapper's thread, of the frame it has just drawn */
+static bool d3d9_hlsl_record_read(void *data, uint8_t *buffer, bool bgrx,
+      bool *bottom_up)
+{
+   bool ret;
+   d3d9_video_t *d3d = (d3d9_video_t*)data;
+   if (!d3d || !d3d->read_recording)
+      return false;
+   *bottom_up = !bgrx;
+#ifdef D3D9_HW_RENDER
+   /* Past the frame, so a hardware core may be on the device */
+   d3d9_hlsl_hw_enter(d3d);
+#endif
+   ret = d3d9_hlsl_read_viewport_internal(d3d, buffer, true, bgrx);
+#ifdef D3D9_HW_RENDER
+   d3d9_hlsl_hw_leave(d3d);
+#endif
+   return ret;
+}
+
 static bool d3d9_hlsl_read_viewport_begin(void *data, video_readback_t *rb,
       bool hdr)
 {
@@ -10004,7 +10034,11 @@ static const video_poke_interface_t d3d9_hlsl_poke_interface = {
    NULL, /* get_device */
    NULL, /* import_texture */
    NULL, /* get_last_present_sync */
+#ifdef _XBOX
    NULL, /* record_read */
+#else
+   d3d9_hlsl_record_read,
+#endif
    NULL, /* import_movie_frame */
    NULL, /* get_menu_framebuffer */
 #ifdef HAVE_THREADS
@@ -10169,6 +10203,11 @@ static bool d3d9_hlsl_read_viewport_internal(void *data, uint8_t *buffer,
    unsigned height           = VIDEO_SCALE_H(d3d->vp.full_dims);
    unsigned w                = d3d->out_vp.Width;
    unsigned h                = d3d->out_vp.Height;
+
+#ifndef _XBOX
+   if (recording && d3dr && d3d9_record_read(d3d, buffer, bgrx, &ret))
+      return ret;
+#endif
 
    /* The back buffer, not render target 0: a hardware core may have
     * left its own bound */

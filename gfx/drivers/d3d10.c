@@ -7225,6 +7225,16 @@ static retro_time_t d3d10_get_last_present_time(void *data)
 #endif
 }
 
+/* On the wrapper's thread, of the frame it has just drawn */
+static bool d3d10_record_read(void *data, uint8_t *buffer, bool bgrx,
+      bool *bottom_up)
+{
+   d3d10_video_t *d3d10 = (d3d10_video_t*)data;
+   *bottom_up = !bgrx;
+   return d3d10 && d3d10->record.enable
+      && d3d10_read_viewport(d3d10, buffer, true, bgrx);
+}
+
 static const video_poke_interface_t d3d10_poke_interface = {
    d3d10_get_flags,
    d3d10_gfx_load_texture,
@@ -7300,7 +7310,7 @@ static const video_poke_interface_t d3d10_poke_interface = {
    NULL, /* get_device */
    NULL, /* import_texture */
    NULL, /* get_last_present_sync */
-   NULL, /* record_read */
+   d3d10_record_read,
    NULL, /* import_movie_frame */
    NULL, /* get_menu_framebuffer */
    NULL, /* menu_mem_alloc */

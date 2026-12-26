@@ -104,6 +104,9 @@ static void video_driver_cached_frame(void)
    if (redraw_copies)
       redraw_drv->read_dest=NULL;
 }
+/* The recording's ring stands aside: its fallback is what is tested */
+static bool d3d9_record_read(d3d9_video_t *d3d, uint8_t *buffer, bool bgrx, bool *ret)
+{ (void)d3d; (void)buffer; (void)bgrx; (void)ret; return false; }
 #include "readback.inc"
 /* D3D8's 16-bit surfaces share the same locked-row converter.
  * Compare both output formats to bit replication, including SIMD tails. */

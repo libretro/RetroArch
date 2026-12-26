@@ -180,6 +180,7 @@ typedef struct d3d9_video
     * those on their way */
    struct d3d9_screenshot *read_shot;
    struct d3d9_screenshot *read_shots;
+   struct d3d9_record *read_record;
    /* Owned between recording frames, never across a device reset. */
    LPDIRECT3DSURFACE9 read_surface;
    unsigned read_dims;
@@ -438,9 +439,16 @@ void d3d9_screenshot_release(void *handle);
 d3d9_video_t *d3d9_screenshot_driver(void *handle);
 /* Of the frame drawn, before Present */
 void d3d9_screenshot_take(d3d9_video_t *d3d);
-/* Before a reset, which takes no surface in the default pool: those on
- * their way are fetched, waiting for the GPU */
-void d3d9_screenshots_settle(d3d9_video_t *d3d);
+/* A GPU recording's: takes each frame before Present, gives them back
+ * some frames later. False when the device does not, and the back buffer
+ * is to be read; *@ret is false for one that is not there yet. */
+void d3d9_record_take(d3d9_video_t *d3d);
+bool d3d9_record_read(d3d9_video_t *d3d, uint8_t *buffer, bool bgrx,
+      bool *ret);
+void d3d9_record_free(d3d9_video_t *d3d);
+/* Before a reset, which takes no surface in the default pool: what is
+ * on its way of either is fetched, waiting for the GPU */
+void d3d9_reads_settle(d3d9_video_t *d3d);
 #endif
 
 /* Copies the back buffer for the read_viewport that asked for this frame,
@@ -452,6 +460,8 @@ static INLINE void d3d9_read_dest_take(d3d9_video_t *d3d)
    LPDIRECT3DSURFACE9 d3d9_back = NULL;
    if (d3d->read_shot)
       d3d9_screenshot_take(d3d);
+   else if (d3d->read_recording)
+      d3d9_record_take(d3d);
    if (     !d3d->read_dest
          || FAILED(IDirect3DDevice9_GetBackBuffer(d3d->dev, 0, 0,
                D3DBACKBUFFER_TYPE_MONO, (LPDIRECT3DSURFACE9*)&d3d9_back))
