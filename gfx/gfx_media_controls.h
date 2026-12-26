@@ -70,6 +70,7 @@ typedef struct gfx_media_controls
    bool pan_capture, pan_moved;
    float pan_x, pan_y; /* Fraction of available travel, -1 to +1. */
    unsigned seek_seconds, hide_seconds;
+   unsigned scale_percent; /* Zero uses the original automatic sizing. */
    bool configured, subtitle_requested, subtitle_active, mouse_tip;
    bool suppress_hover;
    bool settings_preview, statusbars_hidden, external_image;

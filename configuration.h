@@ -395,6 +395,7 @@ typedef struct settings
       unsigned gfx_thumbnail_upscale_threshold;
       unsigned menu_thumbnail_preview_threads;
       unsigned media_player_seek_seconds;
+      unsigned media_player_controls_scale;
       unsigned media_player_controls_timeout;
       unsigned media_player_statusbars;
       unsigned media_player_visualizer_resolution;

@@ -509,7 +509,9 @@ bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t
    {
       unsigned seek_seconds = c->configured ? c->seek_seconds : 5;
       unsigned hide_seconds = c->configured ? c->hide_seconds : 3;
+      unsigned scale_percent = c->scale_percent;
       gfx_media_controls_reset(c);
+      c->scale_percent = scale_percent;
       c->statusbars_hidden = bars_hidden;
       gfx_media_controls_configure(c, seek_seconds, hide_seconds);
       c->target = *target;
@@ -526,12 +528,19 @@ bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t
    if (target->image) count = 2 + (target->spread ? 1 : 0) + (target->document_page ? 2 : 0) + (target->chapter ? 2 : 0) + (target->shaders ? 1 : 0);
    if (!count) { gfx_media_controls_reset(c); return false; }
    unit = (int)height / 24;
+   /* Scale the automatic size before fitting the row. This is the single
+    * geometry source for drawing, subtitle clearance and pointer input. */
+   if (unit < 16) unit = 16;
+   if (unit > 72) unit = 72;
+   if (c->scale_percent >= 75 && c->scale_percent <= 200 && c->scale_percent != 100)
+      unit = (unit * (int)c->scale_percent + 50) / 100;
    /* In portrait, height alone can make the gaps wider than the
     * toolbar. Budget for each button plus the gaps and outer margins. */
    if (unit > (int)width / (count + 3))
       unit = (int)width / (count + 3);
    if (unit < 16) unit = 16;
-   if (unit > 72) unit = 72;
+   if (unit > (int)height / 6)
+      unit = (int)height / 6;
    gap = unit / 3;
    /* Even at the minimum unit, leave most of the width for buttons. */
    if (gap > (int)width / (4 * (count + 3)))
@@ -539,7 +548,8 @@ bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t
    outer = (bars_hidden || target->docked) ? 0 : gap;
    /* A resize can move the timeline or put a new button under a
     * held pointer. Cancel before replacing the original hit boxes. */
-   layout_changed = c->layout.panel.x != outer
+   layout_changed = c->layout.unit != unit
+         || c->layout.panel.x != outer
          || c->layout.panel.w != (int)width - 2 * outer
          || c->layout.panel.y + c->layout.panel.h != (int)height - outer
          || c->layout.button_count != (unsigned)count

@@ -1121,6 +1121,24 @@ static void menu_preferences(void)
    CHECK(menu_media_controls_action(m, MENU_ACTION_LEFT, 4));
    CHECK(f.last_seek == 10000000);
    CHECK(m->controls.hide_seconds == 0);
+   CHECK(m->controls.layout.unit == 20);
+   test_settings.uints.media_player_controls_scale = 150;
+   menu_media_controls_update(m, &target, 640, 480, NULL, 5);
+   CHECK(m->controls.layout.unit == 30);
+   CHECK(m->controls.layout.buttons[0].h == 30);
+   CHECK(m->controls.layout.timeline.h == 15);
+   m->controls.held = m->controls.dragging = true;
+   m->controls.scale_percent = 155;
+   CHECK(gfx_media_controls_update(&m->controls, &target, 640, 480, 6));
+   CHECK(m->controls.layout.unit == 31);
+   CHECK(!m->controls.held && !m->controls.dragging && m->controls.release_inhibit);
+   m->controls.scale_percent = 200;
+   CHECK(gfx_media_controls_update(&m->controls, &target, 320, 960, 7));
+   CHECK(m->controls.layout.buttons[m->controls.layout.button_count - 1].x +
+         m->controls.layout.buttons[m->controls.layout.button_count - 1].w <= 320);
+   CHECK(gfx_media_controls_update(&m->controls, &target, 640, 96, 8));
+   CHECK(m->controls.layout.panel.y >= 0);
+   test_settings.uints.media_player_controls_scale = 100;
    test_settings.uints.media_player_seek_seconds = 5;
    test_settings.uints.media_player_controls_timeout = 3;
    free(m);

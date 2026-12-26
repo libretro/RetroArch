@@ -418,6 +418,7 @@ bool menu_media_controls_update(menu_media_controls_t *media,
    gfx_media_controls_configure(&media->controls,
          settings->uints.media_player_seek_seconds,
          settings->uints.media_player_controls_timeout);
+   media->controls.scale_percent = settings->uints.media_player_controls_scale;
    if (gfx_media_controls_update(&media->controls, &active, width, height, now))
    {
       bool valid = pointer && pointer->type != MENU_POINTER_DISABLED
