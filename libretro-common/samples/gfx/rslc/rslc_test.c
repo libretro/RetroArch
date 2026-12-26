@@ -1315,7 +1315,7 @@ static void test_glsl_flatten(void)
  * push block at b1 with packoffsets, Texture2D + SamplerState pairs at
  * the binding, locations as TEXCOORDn / SV_Target, builtins through
  * the wrapper main, aggregate constructors hoisted, GLSL mod kept,
- * and shader model 4's gather limit refused. */
+ * the level count, and shader model 4's gather limit refused. */
 static void test_hlsl(void)
 {
    struct rslc_opts   o;
@@ -1347,6 +1347,12 @@ static void test_hlsl(void)
       "  if (gl_FragCoord.x > 8.0 && vTexCoord == m) discard;\n"
       "  FragColor = vec4(v.xxx, textureGather(Source, vTexCoord, 1).x);\n"
       "}\n";
+   static const char  levels[] =
+      "#version 450\n"
+      "layout(location = 0) out vec4 FragColor;\n"
+      "layout(set = 0, binding = 2) uniform sampler2D Source;\n"
+      "int count(sampler2D s) { return textureQueryLevels(s); }\n"
+      "void main() { FragColor = vec4(count(Source) + textureQueryLevels(Source)); }\n";
 
    opts_default(&o, err, sizeof(err));
    o.dst     = RSLC_DST_HLSL;
@@ -1389,6 +1395,15 @@ static void test_hlsl(void)
       CHECK(strstr(r.text, "float4 gl_FragCoord : SV_Position;") != NULL);
       CHECK(strstr(r.text, "gl_FragCoord.w = 1.0f / gl_FragCoord.w;") != NULL);
       CHECK(strstr(r.text, "float4 FragColor : SV_Target0;") != NULL);
+      rslc_result_free(&r, &o);
+   }
+
+   /* the level count takes the texture alone, not its state */
+   CHECK(rslc_compile(levels, sizeof(levels) - 1, RSLC_STAGE_FRAGMENT, &o, &r));
+   if (r.text)
+   {
+      CHECK(strstr(r.text, "rslc_levels(s)") != NULL);
+      CHECK(strstr(r.text, "rslc_levels(Source)") != NULL);
       rslc_result_free(&r, &o);
    }
 
