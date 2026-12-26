@@ -15,6 +15,7 @@ typedef struct gfx_media_layout
    gfx_media_rect_t panel, timeline, buttons[10];
    int unit;
    unsigned button_count;
+   bool top;
 } gfx_media_layout_t;
 enum gfx_media_action
 {
@@ -54,7 +55,7 @@ typedef struct gfx_media_target
    int audio_track_index;
    unsigned directions;
    bool subtitle_tracks;
-   bool docked, compact_captions;
+   bool docked, compact_captions, controls_top;
    bool (*dvd_command)(void *user, unsigned buttons);
 } gfx_media_target_t;
 
@@ -145,7 +146,7 @@ void gfx_media_controls_cancel(gfx_media_controls_t *c);
 void gfx_media_controls_cancel_pointer(gfx_media_controls_t *c);
 /* Supply a zero-initialized or previously used layout. */
 bool gfx_media_preview_layout(gfx_media_layout_t *layout, unsigned width,
-      unsigned height, unsigned scale);
+      unsigned height, unsigned scale, bool top);
 /* Reevaluate idle visibility without rebuilding the layout. */
 void gfx_media_controls_visibility(gfx_media_controls_t *c, int64_t now);
 bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t *target,

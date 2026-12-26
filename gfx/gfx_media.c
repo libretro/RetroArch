@@ -494,7 +494,7 @@ static unsigned gfx_media_remap_focus(const gfx_media_controls_t *c,
  * Return whether the previous pointer targets need to be invalidated. */
 static bool gfx_media_build_layout(gfx_media_layout_t *layout,
       unsigned width, unsigned height, unsigned scale, int count,
-      bool dock, bool image, bool captions, bool shaders)
+      bool dock, bool image, bool captions, bool shaders, bool top)
 {
    int unit, gap, outer, bw, i, left, extra = 0;
    bool layout_changed;
@@ -522,14 +522,19 @@ static bool gfx_media_build_layout(gfx_media_layout_t *layout,
    layout_changed = layout->unit != unit
          || layout->panel.x != outer
          || layout->panel.w != (int)width - 2 * outer
-         || layout->panel.y + layout->panel.h != (int)height - outer
+         || layout->top != top
+         || (top ? layout->panel.y != MAX(18, (int)height / 12)
+                 : layout->panel.y + layout->panel.h != (int)height - outer)
          || layout->button_count != (unsigned)count;
    layout->unit = unit;
    layout->panel.x = outer;
    layout->panel.w = (int)width - 2 * outer;
    layout->panel.h = image ? unit + 2 * gap
       : (captions ? 4 : 3) * unit + 3 * gap;
-   layout->panel.y = (int)height - layout->panel.h - outer;
+   /* Leave room for the menu header above a top-aligned toolbar. */
+   layout->top = top;
+   layout->panel.y = top ? MAX(18, (int)height / 12)
+         : (int)height - layout->panel.h - outer;
    layout->timeline.x = 2 * gap;
    layout->timeline.y = layout->panel.y + unit + gap;
    layout->timeline.w = (int)width - 4 * gap;
@@ -562,12 +567,12 @@ static bool gfx_media_build_layout(gfx_media_layout_t *layout,
 }
 
 bool gfx_media_preview_layout(gfx_media_layout_t *layout, unsigned width,
-      unsigned height, unsigned scale)
+      unsigned height, unsigned scale, bool top)
 {
    if (!layout || width < 96 || height < 96 || width > 65535 || height > 65535)
       return false;
    memset(layout, 0, sizeof(*layout));
-   gfx_media_build_layout(layout, width, height, scale, 7, false, false, false, false);
+   gfx_media_build_layout(layout, width, height, scale, 7, false, false, false, false, top);
    return true;
 }
 
@@ -622,7 +627,8 @@ bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t
    old_count = c->layout.button_count;
    layout_changed = gfx_media_build_layout(&c->layout, width, height, c->scale_percent,
          count, bars_hidden || target->docked, target->image,
-         target->subtitle_tracks && !target->compact_captions, !!target->shaders)
+         target->subtitle_tracks && !target->compact_captions, !!target->shaders,
+         target->controls_top && !target->image)
          || c->target.subtitle_tracks != target->subtitle_tracks
          || c->target.compact_captions != target->compact_captions
          || !!c->target.shaders != !!target->shaders

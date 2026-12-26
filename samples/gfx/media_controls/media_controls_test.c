@@ -1736,14 +1736,23 @@ static void audio_toolbar(bool shaders)
    target.settings = toolbar_settings; target.settings_user = &opened;
    {
       gfx_media_layout_t preview;
-      CHECK(!gfx_media_preview_layout(&preview, 0, 480, 150));
-      CHECK(gfx_media_preview_layout(&preview, 640, 480, 150));
+      CHECK(!gfx_media_preview_layout(&preview, 0, 480, 150, false));
+      CHECK(gfx_media_preview_layout(&preview, 640, 480, 150, false));
       controls.scale_percent = 150;
       CHECK(gfx_media_controls_update(&controls, &target, 640, 480, 1));
       CHECK(preview.button_count == 7 && preview.unit == 30);
       CHECK(!memcmp(&preview.panel, &controls.layout.panel, sizeof(preview.panel)));
       CHECK(!memcmp(&preview.timeline, &controls.layout.timeline, sizeof(preview.timeline)));
       CHECK(!memcmp(preview.buttons, controls.layout.buttons, 7 * sizeof(preview.buttons[0])));
+      controls.held = controls.dragging = true;
+      target.controls_top = true;
+      CHECK(gfx_media_controls_update(&controls, &target, 640, 480, 1));
+      CHECK(!controls.held && !controls.dragging && controls.release_inhibit);
+      CHECK(gfx_media_preview_layout(&preview, 640, 480, 150, true));
+      CHECK(controls.layout.top && controls.layout.panel.y == 40);
+      CHECK(!memcmp(preview.buttons, controls.layout.buttons, 7 * sizeof(preview.buttons[0])));
+      CHECK(controls.layout.timeline.y == preview.timeline.y);
+      target.controls_top = false;
       controls.scale_percent = 100;
    }
    target.subtitle_tracks = true;

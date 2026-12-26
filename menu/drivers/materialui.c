@@ -13373,7 +13373,8 @@ static void materialui_draw_media_tip(materialui_handle_t *mui,
    }
    width += 2*pad;
    x = MAX(pad,MIN(center-width/2,w-width-pad));
-   y = MAX(0,view->layout.panel.y-unit-3*pad);
+   y = view->layout.top ? view->layout.panel.y + view->layout.panel.h + pad
+         : MAX(0,view->layout.panel.y-unit-3*pad);
    hex32_to_rgba_normalized(0xF5F5F5,fill,1.0f);
    materialui_draw_indicator(mui,disp,info->userdata,info->dims,
          x,y,width,unit+2*pad,pad,fill);

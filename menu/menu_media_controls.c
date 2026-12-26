@@ -418,6 +418,7 @@ bool menu_media_controls_update(menu_media_controls_t *media,
    gfx_media_controls_configure(&media->controls,
          settings->uints.media_player_seek_seconds,
          settings->uints.media_player_controls_timeout);
+   active.controls_top = settings->bools.media_player_controls_top;
    media->controls.scale_percent = settings->uints.media_player_controls_scale;
    if (gfx_media_controls_update(&media->controls, &active, width, height, now))
    {
@@ -1071,12 +1072,15 @@ static void menu_media_subtitle_draw(menu_media_controls_t *media,
       *next = '\0';
       line = next + 1;
    }
-   bottom = media->view.visible ? media->view.layout.panel.y - line_height / 2
+   bottom = media->view.visible && !media->view.layout.top ? media->view.layout.panel.y - line_height / 2
       : height - line_height;
    if (alignment >= 7)
       bottom = ((int)count + 1) * line_height;
    else if (alignment >= 4)
       bottom = (height + (int)count * line_height) / 2;
+   if (media->view.visible && media->view.layout.top)
+      bottom = MAX(bottom, media->view.layout.panel.y + media->view.layout.panel.h
+            + ((int)count + 1) * line_height);
    for (i = 0; i < count; i++)
    {
       gfx_media_rect_t background;
@@ -1690,7 +1694,8 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
          box.w = MIN(measured,available)+2*pad;
          box.h = view->layout.unit+2*pad;
          box.x = MAX(pad,MIN(center-box.w/2,width-box.w-pad));
-         box.y = MAX(0,view->layout.panel.y-box.h-pad);
+         box.y = view->layout.top ? view->layout.panel.y + view->layout.panel.h + pad
+               : MAX(0,view->layout.panel.y-box.h-pad);
          menu_media_quad(display,userdata,dims,&box,0.96f,0.96f,0.96f,1.0f);
          gfx_display_draw_text(font,tip,box.x+box.w/2,box.y+pad+view->layout.unit*0.75f,
                dims,0x202020ffU,TEXT_ALIGN_CENTER,fit,false,0.0f,false);
