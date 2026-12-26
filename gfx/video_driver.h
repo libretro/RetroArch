@@ -3357,10 +3357,12 @@ void video_driver_screen_set(unsigned screen, unsigned bits,
 bool video_driver_screen_layout_get(const char *display,
       video_layout_values_t *out);
 /* Main thread. Writes the VIDEO_LAYOUT_PREF_BIT()s @bits of @values: to
- * the running core's store while video_screen_prefs_layouts_used(), else
- * to the global settings, marking them modified. NULL @values clears the
- * core's entries, or sets the global ones to their defaults.
- * With @display, its own layout in the core's store, which has no Swap:
+ * the running game's own layouts, or the core's where it has none, while
+ * video_screen_prefs_layouts_used(), else to the global settings, marking
+ * them modified. NULL @values clears the core's entries, stores the global
+ * settings' values as the game's, or sets the global ones to their
+ * defaults.
+ * With @display, its own layout in that store, which has no Swap:
  * the first edit copies the default's values, NULL @values takes them
  * again. Nothing is written with no store in use or no slot for it. */
 void video_driver_screen_layout_set(const char *display, unsigned bits,
@@ -3370,6 +3372,24 @@ void video_driver_screen_layout_clear(const char *display);
 /* Main thread. The key of RetroArch's display, the last one known while
  * none is listed; "" for none. */
 const char *video_driver_main_display_key(void);
+
+enum video_game_layouts
+{
+   VIDEO_GAME_LAYOUTS_NONE = 0,  /* no content, or no layouts stored */
+   VIDEO_GAME_LAYOUTS_CAN_SAVE,
+   VIDEO_GAME_LAYOUTS_IN_USE
+};
+
+/* Main thread. Whether the running game has layouts of its own, an enum
+ * video_game_layouts. */
+unsigned video_driver_game_layouts(void);
+/* Main thread. Gives it a copy of the core's, the default with all it
+ * shows, global values too, in a file written at once. False, and nothing
+ * changed, when that failed. */
+bool video_driver_game_layouts_save(void);
+/* Main thread. Its file goes, and the core's are used again. False, and
+ * nothing changed, when the file stayed. */
+bool video_driver_game_layouts_remove(void);
 
 #ifdef HAVE_VIDEO_WINDOWS
 enum video_layout_unseen

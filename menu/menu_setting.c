@@ -5849,8 +5849,8 @@ static void setting_video_layout_change(rarch_setting_t *setting)
    setting_video_layout_edited(display);
 }
 
-/* Start: this core's entry goes, or the global value is reset; a
- * display's own takes the default's value */
+/* Start: this core's entry goes, a game's takes the global value, or the
+ * global one is reset; a display's own takes the default's value */
 static int setting_video_layout_start(rarch_setting_t *setting)
 {
    const char *display;

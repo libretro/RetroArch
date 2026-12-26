@@ -6619,10 +6619,10 @@ void runloop_event_deinit_core(void)
 
    video_driver_cached_frame_retire();
 #ifdef HAVE_CONFIGFILE
-   config_save_video_screen_prefs(video_st->screen_prefs.library_name,
-         &video_st->screen_prefs, &video_st->screen_shaders);
+   runloop_screen_prefs_save();
 #endif
    memset(&video_st->screen_prefs, 0, sizeof(video_st->screen_prefs));
+   video_screen_prefs_layouts_moved(&video_st->screen_prefs);
    /* After the prefs: the rows it publishes have the global values */
    video_driver_clear_views();
    video_screen_shaders_unload(&video_st->screen_shaders);
@@ -7710,6 +7710,25 @@ static void runloop_path_set_basename_to_archive(runloop_state_t *runloop_st)
 }
 #endif
 
+#ifdef HAVE_CONFIGFILE
+/* The running game's own layouts, under the name its override has */
+static void runloop_load_game_layouts(video_screen_prefs_t *prefs)
+{
+   const char *path = path_get(RARCH_PATH_BASENAME);
+   if (!prefs->core_loaded || !path || !*path)
+      return;
+   /* One cut to fit could be another game's */
+   if (strlcpy(prefs->game_name, path_basename_nocompression(path),
+            sizeof(prefs->game_name)) >= sizeof(prefs->game_name))
+      *prefs->game_name = '\0';
+   if (!config_load_video_game_layouts(prefs->library_name,
+            prefs->game_name, &prefs->game))
+      return;
+   prefs->game_in_use = prefs->layouts_in_use = true;
+   video_screen_prefs_layouts_moved(prefs);
+}
+#endif
+
 bool runloop_event_init_core(
       settings_t *settings,
       void *input_data,
@@ -7955,9 +7974,15 @@ bool runloop_event_init_core(
    {
       runloop_st->flags &= ~RUNLOOP_FLAG_CORE_RUNNING;
       memset(&video_st->screen_prefs, 0, sizeof(video_st->screen_prefs));
+      video_screen_prefs_layouts_moved(&video_st->screen_prefs);
       video_screen_shaders_unload(&video_st->screen_shaders);
       return false;
    }
+
+#ifdef HAVE_CONFIGFILE
+   /* A subsystem started from the menu has its content's name only now */
+   runloop_load_game_layouts(&video_st->screen_prefs);
+#endif
 
    /* Verify that initial disk index was set correctly */
    disk_control_verify_initial_index(&sys_info->disk_control,
@@ -7967,6 +7992,7 @@ bool runloop_event_init_core(
    {
       runloop_reset_auto_state_load(runloop_st);
       memset(&video_st->screen_prefs, 0, sizeof(video_st->screen_prefs));
+      video_screen_prefs_layouts_moved(&video_st->screen_prefs);
       video_screen_shaders_unload(&video_st->screen_shaders);
       return false;
    }
@@ -8570,6 +8596,24 @@ void runloop_core_options_save(void)
       RARCH_ERR("[Core] Failed to save core options to \"%s\".\n",
             path ? path : "UNKNOWN");
 }
+
+#ifdef HAVE_CONFIGFILE
+void runloop_screen_prefs_save(void)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   video_screen_prefs_t *prefs    = &video_st->screen_prefs;
+   if (     (prefs->dirty || prefs->layouts.dirty)
+         && !config_save_video_screen_prefs(prefs->library_name,
+               prefs, &video_st->screen_shaders))
+      RARCH_WARN("[Core] Could not save the screen settings of \"%s\".\n",
+            prefs->library_name);
+   if (     prefs->game_in_use
+         && !config_save_video_game_layouts(prefs->library_name,
+               prefs->game_name, &prefs->game))
+      RARCH_WARN("[Core] Could not save the screen layouts of \"%s\".\n",
+            prefs->game_name);
+}
+#endif
 
 void core_options_flush(void)
 {

@@ -153,14 +153,18 @@ typedef struct video_screen_prefs
    video_screen_values_t values[RETRO_VIDEO_VIEWS_MAX];
    unsigned set[RETRO_VIDEO_VIEWS_MAX];  /* VIDEO_SCREEN_PREF_BIT()s */
    video_layout_set_t layouts;           /* with a dirty of its own */
+   video_layout_set_t game;              /* the game's own, instead of them */
    unsigned layouts_gen;                 /* new value on each change to layouts,
                                           * or to which set is in use */
    char library_name[NAME_MAX_LENGTH];   /* the core loaded, whose file it is */
+   char game_name[NAME_MAX_LENGTH];      /* "" without content; kept, as the
+                                          * path goes before the core does */
    bool core_loaded;  /* a core, not the dummy, is loaded: the store is its */
    bool in_use;       /* it uses views: it sent a map since loading, or had a
                        * file with a screen's key, valid or not */
    bool layouts_in_use;  /* its layouts are, whatever in_use says: its frames
                           * were split, or a file had one */
+   bool game_in_use;  /* the game has layouts of its own: game holds them */
    bool dirty;        /* changed since loaded or saved */
 } video_screen_prefs_t;
 

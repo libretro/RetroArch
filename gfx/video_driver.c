@@ -7065,10 +7065,11 @@ static void video_driver_screen_layout_defaults(video_layout_values_t *out)
    out->small_size     = VIDEO_SMALL_SIZE_MAX;
 }
 
-/* The layout set in use */
+/* The layout set in use: the game's own, or the core's */
 static video_layout_set_t *video_driver_layouts(video_driver_state_t *video_st)
 {
-   return &video_st->screen_prefs.layouts;
+   video_screen_prefs_t *prefs = &video_st->screen_prefs;
+   return prefs->game_in_use ? &prefs->game : &prefs->layouts;
 }
 
 /* The same, NULL while the global settings hold the layout */
@@ -7079,8 +7080,8 @@ static video_layout_set_t *video_driver_layouts_stored(
       ? video_driver_layouts(video_st) : NULL;
 }
 
-/* The layout with @slot's values, -1 for the default */
-static void video_driver_layout_resolve(int slot, video_layout_values_t *out)
+/* The global settings' layout, one out of its range its default */
+static void video_driver_layout_global(video_layout_values_t *out)
 {
    video_layout_values_t defaults;
    const settings_t *settings = config_get_ptr();
@@ -7097,6 +7098,12 @@ static void video_driver_layout_resolve(int slot, video_layout_values_t *out)
    out->small_position = settings->uints.video_screen_small_position;
    out->small_size     = settings->uints.video_screen_small_size;
    video_layout_prefs_check(out, &defaults);
+}
+
+/* The layout with @slot's values, -1 for the default */
+static void video_driver_layout_resolve(int slot, video_layout_values_t *out)
+{
+   video_driver_layout_global(out);
    video_layout_set_resolve(video_driver_layouts_stored(&video_driver_st),
          slot, out, out);
 }
@@ -7315,6 +7322,12 @@ void video_driver_screen_layout_set(const char *display, unsigned bits,
 #endif
    if (set)
    {
+      /* A game keeps the layouts it has until Remove */
+      if (!values && video_st->screen_prefs.game_in_use)
+      {
+         video_driver_layout_global(&defaults);
+         values = &defaults;
+      }
       video_layout_set_put(set, slot, bits, values);
       video_screen_prefs_layouts_moved(&video_st->screen_prefs);
       return;
@@ -7339,6 +7352,62 @@ void video_driver_screen_layout_set(const char *display, unsigned bits,
    if (bits & VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_SMALL_SIZE))
       settings->uints.video_screen_small_size     = values->small_size;
    settings->flags |= SETTINGS_FLG_MODIFIED;
+}
+
+unsigned video_driver_game_layouts(void)
+{
+   const video_screen_prefs_t *prefs = &video_driver_st.screen_prefs;
+   if (!*prefs->game_name || !video_screen_prefs_layouts_used(prefs))
+      return VIDEO_GAME_LAYOUTS_NONE;
+   return prefs->game_in_use
+      ? VIDEO_GAME_LAYOUTS_IN_USE : VIDEO_GAME_LAYOUTS_CAN_SAVE;
+}
+
+bool video_driver_game_layouts_save(void)
+{
+#ifdef HAVE_CONFIGFILE
+   video_layout_values_t values;
+   video_screen_prefs_t *prefs = &video_driver_st.screen_prefs;
+   if (video_driver_game_layouts() != VIDEO_GAME_LAYOUTS_CAN_SAVE)
+      return false;
+   /* Those of the global settings too: the game keeps what is shown */
+   video_driver_layout_resolve(-1, &values);
+   prefs->game       = prefs->layouts;
+   video_layout_set_put(&prefs->game, -1,
+         VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_COUNT) - 1, &values);
+   prefs->game.dirty = true;
+   if (config_save_video_game_layouts(prefs->library_name,
+            prefs->game_name, &prefs->game))
+   {
+      prefs->game_in_use = true;
+      video_screen_prefs_layouts_moved(prefs);
+      return true;
+   }
+   memset(&prefs->game, 0, sizeof(prefs->game));
+#endif
+   return false;
+}
+
+bool video_driver_game_layouts_remove(void)
+{
+#ifdef HAVE_CONFIGFILE
+   video_layout_set_t none;
+   video_screen_prefs_t *prefs = &video_driver_st.screen_prefs;
+   if (video_driver_game_layouts() != VIDEO_GAME_LAYOUTS_IN_USE)
+      return false;
+   /* An empty set deletes the file */
+   memset(&none, 0, sizeof(none));
+   none.dirty = true;
+   if (config_save_video_game_layouts(prefs->library_name,
+            prefs->game_name, &none))
+   {
+      prefs->game        = none;
+      prefs->game_in_use = false;
+      video_screen_prefs_layouts_moved(prefs);
+      return true;
+   }
+#endif
+   return false;
 }
 
 /* What limits the last frame's layout, an enum video_layout_result */

@@ -10048,13 +10048,16 @@ static bool config_load_file(const char *path, settings_t *settings)
    return config_load_conf(config_open_file(path), path, settings, false);
 }
 
-/* A core's screens file, named as validate_per_core_options names its
- * options file; @make_dir makes the core's directory */
+/* @name's file with @ext in the core's directory, where
+ * validate_per_core_options has its options files; @make_dir makes the
+ * directory. False without a core or a name, or when it does not fit. */
 static bool config_video_screen_prefs_path(char *s, size_t len,
-      const char *library_name, bool make_dir)
+      const char *library_name, const char *name, const char *ext,
+      bool make_dir)
 {
    size_t used;
-   if (!library_name || !*library_name || !len)
+   if (     !library_name || !*library_name
+         || !name || !*name || !len)
       return false;
 
    /* Build the core directory once, then append the file in place. */
@@ -10065,10 +10068,74 @@ static bool config_video_screen_prefs_path(char *s, size_t len,
    fill_pathname_join(s, s, library_name, len);
    if (make_dir && !path_is_directory(s))
       path_mkdir(s);
-   used = fill_pathname_join(s, s, library_name, len);
-   if (used < len)
-      strlcpy_lit(s + used, ".screens.cfg", len - used);
+   used = fill_pathname_join(s, s, name, len);
+   return used < len && strlcpy(s + used, ext, len - used) < len - used;
+}
+
+static bool config_video_game_layouts_component(const char *name)
+{
+   if (     string_is_empty(name)
+         || path_basename_nocompression(name) != name)
+      return false;
+#ifdef _WIN32
+   if (strpbrk(name, ":*?\"<>|"))
+      return false;
+#endif
    return true;
+}
+
+static bool config_video_game_layouts_path(char *s, size_t len,
+      const char *library_name, const char *game, bool make_dir)
+{
+   size_t used, dir_len;
+   char slash;
+   bool ok;
+   if (     !config_video_game_layouts_component(library_name)
+         || string_is_equal(library_name, ".")
+         || string_is_equal(library_name, "..")
+         || !config_video_game_layouts_component(game))
+      return false;
+#ifdef _WIN32
+   {
+      char last = library_name[strlen(library_name) - 1];
+      if (last == '.' || last == ' ')
+         return false;
+   }
+#endif
+
+   *s = '\0';
+   used = fill_pathname_application_special(s, len,
+         APPLICATION_SPECIAL_DIRECTORY_CONFIG);
+   /* The Config root may be linked; the components below it may not. */
+   if (     !used
+         || used >= len
+         || fill_pathname_join(s, s, library_name, len) >= len
+         || retro_vfs_path_link_status_impl(s) != 0)
+      return false;
+   dir_len = fill_pathname_join(s, s, "layouts", len);
+   if (dir_len >= len || retro_vfs_path_link_status_impl(s) != 0)
+      return false;
+   used = fill_pathname_join(s, s, game, len);
+   if (     used >= len
+         || strlcpy(s + used, ".layouts.cfg", len - used) >= len - used
+         || retro_vfs_path_link_status_impl(s) != 0)
+      return false;
+   if (!make_dir)
+      return true;
+
+   used += STRLEN_CONST(".layouts.cfg");
+   if (     strlcpy(s + used, ".tmp", len - used) >= len - used
+         || retro_vfs_path_link_status_impl(s) != 0)
+      return false;
+
+   slash      = s[dir_len];
+   s[dir_len] = '\0';
+   ok         = path_mkdir(s);
+   s[dir_len] = slash;
+   /* Do not truncate a stale staging file that is a hard link. */
+   ok         = ok && retro_vfs_file_remove_if_exists_impl(s);
+   s[used]    = '\0';
+   return ok;
 }
 
 /* @xr's placement float for @pref, NULL for any other pref */
@@ -10117,12 +10184,11 @@ static void config_video_layout_key(int slot, unsigned pref,
       snprintf(s, len, "video_layout_display%d_%s", slot + 1, names[pref]);
 }
 
-/* @conf's layouts into @set, one of @prefs, which the caller has cleared.
- * A value out of its range is left unset; a slot with no value, no name or
- * an earlier one's name is left free. Marks @prefs' layouts in use
- * when that leaves any. */
-static void config_load_video_layouts(config_file_t *conf,
-      video_screen_prefs_t *prefs, video_layout_set_t *set)
+/* @conf's layouts into @set, which the caller has cleared. A value out of
+ * its range is left unset; a slot with no value, no name or an earlier
+ * one's name is left free. True when that leaves any. */
+static bool config_load_video_layouts(config_file_t *conf,
+      video_layout_set_t *set)
 {
    int slot, i;
    bool any = false;
@@ -10185,9 +10251,38 @@ static void config_load_video_layouts(config_file_t *conf,
          any = true;
    }
    set->dirty = false;
-   if (any)
-      prefs->layouts_in_use = true;
-   video_screen_prefs_layouts_moved(prefs);
+   return any;
+}
+
+bool config_load_video_game_layouts(const char *library_name,
+      const char *game, video_layout_set_t *set)
+{
+   config_file_t *conf = NULL;
+   bool any            = false;
+   char *path          = (char*)malloc(PATH_MAX_LENGTH);
+   if (path && config_video_game_layouts_path(path, PATH_MAX_LENGTH,
+            library_name, game, false))
+   {
+#ifdef HAVE_ASSET_MOUNTS
+      void *data;
+      int64_t len;
+      /* Only loose game layouts can be removed. */
+      if (filestream_read_file_or_map(path, &data, &len,
+               RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK
+                  | RETRO_VFS_FILE_ACCESS_HINT_IMPL_NO_ARCHIVE, NULL))
+         conf = config_file_new_take_string_with_io((char*)data, (size_t)len,
+               path, config_file_io_filestream());
+#else
+      conf = config_file_new_from_path_to_string(path);
+#endif
+   }
+   free(path);
+   if (conf)
+   {
+      any = config_load_video_layouts(conf, set);
+      config_file_free(conf);
+   }
+   return any;
 }
 
 bool config_load_video_screen_prefs(const char *library_name,
@@ -10200,14 +10295,16 @@ bool config_load_video_screen_prefs(const char *library_name,
    if (!(path = (char*)malloc(PATH_MAX_LENGTH)))
       return false;
    if (   !config_video_screen_prefs_path(path, PATH_MAX_LENGTH,
-            library_name, false)
+            library_name, library_name, ".screens.cfg", false)
        || !(conf = config_file_new_from_path_to_string(path)))
    {
       free(path);
       return false;
    }
    free(path);
-   config_load_video_layouts(conf, prefs, &prefs->layouts);
+   if (config_load_video_layouts(conf, &prefs->layouts))
+      prefs->layouts_in_use = true;
+   video_screen_prefs_layouts_moved(prefs);
    /* Each entry checked as the global load checks its key, if it has one */
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
    {
@@ -12549,7 +12646,7 @@ bool config_save_video_screen_prefs(const char *library_name,
    if (!(path = (char*)malloc(PATH_MAX_LENGTH)))
       return false;
    if (!config_video_screen_prefs_path(path, PATH_MAX_LENGTH,
-            library_name, any))
+            library_name, library_name, ".screens.cfg", any))
    {
       free(path);
       return false;
@@ -12648,6 +12745,36 @@ bool config_save_video_screen_prefs(const char *library_name,
       prefs->dirty = prefs->layouts.dirty = false;
    free(path);
    config_file_free(conf);
+   return ret;
+}
+
+bool config_save_video_game_layouts(const char *library_name,
+      const char *game, video_layout_set_t *set)
+{
+   char *path;
+   config_file_t *conf = NULL;
+   bool any            = config_video_layouts_used(set);
+   bool ret            = false;
+   if (!set->dirty)
+      return true;
+   if (!(path = (char*)malloc(PATH_MAX_LENGTH)))
+      return false;
+   if (config_video_game_layouts_path(path, PATH_MAX_LENGTH,
+            library_name, game, any))
+   {
+      if (!any)
+         ret = retro_vfs_file_remove_if_exists_impl(path);
+      else if ((conf = config_file_new_alloc()))
+      {
+         conf->flags |= CONF_FILE_FLG_POOL_STRINGS;
+         config_save_video_layouts(conf, set);
+         ret = config_file_write(conf, path, true);
+         config_file_free(conf);
+      }
+   }
+   if (ret)
+      set->dirty = false;
+   free(path);
    return ret;
 }
 
