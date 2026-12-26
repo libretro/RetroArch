@@ -9,6 +9,7 @@
 #include "overlay_v2_art.h"
 #include "../gfx/gfx_icon_coverage.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -267,6 +268,47 @@ bool input_overlay_v2_style_format(const struct overlay_v2_style *style,
       return n >= 0 && (size_t)n < size;
    }
    return true;
+}
+
+/* A quarter-circle centreline with semicircular ends. Insetting the
+ * tube keeps the stroke equally wide along the concave edge and tips.
+ * Coordinates are relative to the bend centre at (188,188) on a 256 grid. */
+static void overlay_art_paddle(uint32_t *pixels, unsigned width, unsigned height,
+      bool mirror, float radius, unsigned layers)
+{
+   unsigned j;
+   float outer = 120 + radius, inner = 120 - radius;
+   if (radius <= 0)
+      return;
+   for (j = 0; j < height * 4; j++)
+   {
+      float y = (j + 0.5f) * 64 / height - 188;
+      float left, right, cap;
+      unsigned a, b, shift = (j & 3) * 4;
+      uint32_t *row = pixels + (j >> 2) * width;
+      if (y <= -outer || y >= radius)
+         continue;
+      if (y >= 0)
+      {
+         cap = sqrtf(radius * radius - y * y);
+         left = -120 - cap;
+         right = -120 + cap;
+      }
+      else
+      {
+         left = -sqrtf(outer * outer - y * y);
+         if (y >= -inner)
+            right = -sqrtf(inner * inner - y * y);
+         else
+            right = sqrtf((outer + y) * (-inner - y));
+      }
+      a = (unsigned)((mirror ? 68 - right : 188 + left) * width / 64 + 0.5f);
+      b = (unsigned)((mirror ? 68 - left : 188 + right) * width / 64 + 0.5f);
+      if (a < width * 4)
+         row[a >> 2] ^= (gfx_icon_crossing(a) << shift) * layers;
+      if (b < width * 4)
+         row[b >> 2] ^= (gfx_icon_crossing(b) << shift) * layers;
+   }
 }
 
 /* Use the shorter axis for both end caps. Offset the scanline
@@ -707,19 +749,16 @@ static bool overlay_art_render(struct texture_image *image, const char *name,
       overlay_art_capsule(image->pixels, width, height,
             240 - (int)((style.width * 512 + 50) / 100), 0x10001u);
    }
-   else if (!strncmp(style.kind, "paddle-", 7) || !strcmp(style.kind, "diamond") ||
-         !strcmp(style.kind, "hexagon") || !strcmp(style.kind, "octagon"))
+   else if (!strncmp(style.kind, "paddle-", 7))
    {
-      /* Mirror one curved cap, drawing its border and face directly
-       * into the two coverage layers used by the other primitives. */
-      static const int8_t paddle[][2] = {
-         {-117, 52}, {-110, 17}, {-96,-16}, {-75,-47}, {-48,-73},
-         {-17,-94}, {17,-109}, {52,-117}, {73,-116}, {92,-108},
-         {107,-93}, {115,-74}, {116,-53}, {110,-33}, {97,-16},
-         {78,-5}, {51,2}, {32,11}, {15,25}, {3,43}, {-4,67},
-         {-11,87}, {-26,104}, {-46,114}, {-68,116}, {-88,109},
-         {-105,95}, {-115,75}
-      };
+      bool mirror = !strcmp(style.kind, "paddle-left");
+      overlay_art_paddle(image->pixels, width, height, mirror, 57, 0x10000u);
+      overlay_art_paddle(image->pixels, width, height, mirror,
+            57 - style.width * 2.56f, 0x10001u);
+   }
+   else if (!strcmp(style.kind, "diamond") || !strcmp(style.kind, "hexagon") ||
+         !strcmp(style.kind, "octagon"))
+   {
       static const int8_t diamond[][2] = {{0,-120},{120,0},{0,120},{-120,0}};
       static const int8_t hexagon[][2] = {
          {-60,-104},{60,-104},{120,0},{60,104},{-60,104},{-120,0}
@@ -730,10 +769,8 @@ static bool overlay_art_render(struct texture_image *image, const char *name,
       };
       const int8_t (*points)[2] = !strcmp(style.kind, "diamond") ? diamond :
             !strcmp(style.kind, "hexagon") ? hexagon :
-            !strcmp(style.kind, "octagon") ? octagon : paddle;
-      unsigned count = points == diamond ? 4 : points == hexagon ? 6 :
-            points == octagon ? 8 : sizeof(paddle) / sizeof(*paddle);
-      int mirror = !strcmp(style.kind, "paddle-left") ? -1 : 1;
+            octagon;
+      unsigned count = points == diamond ? 4 : points == hexagon ? 6 : 8;
       unsigned pass;
       for (pass = 0; pass < 3; pass++)
       {
@@ -743,9 +780,9 @@ static bool overlay_art_render(struct texture_image *image, const char *name,
             break;
          for (j = 0; j < count; prev = j++)
             overlay_art_edge(image->pixels, width, height, pass == 2 ? 0 : 16, 4,
-                  2048 + mirror * points[prev][0] * radius / 120,
+                  2048 + points[prev][0] * radius / 120,
                   2048 + points[prev][1] * radius / 120,
-                  2048 + mirror * points[j][0] * radius / 120,
+                  2048 + points[j][0] * radius / 120,
                   2048 + points[j][1] * radius / 120);
       }
    }
