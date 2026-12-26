@@ -24,6 +24,7 @@
 #include <defines/ps3_defines.h>
 
 #include "../audio_driver.h"
+#include "../../retrorsx/avtap.h"
 
 #define AUDIO_BLOCKS 8
 #define AUDIO_CHANNELS 2
@@ -91,6 +92,7 @@ static void ps3_event_loop(uint64_t data)
 
    while (!retro_atomic_load_acquire_int(&aud->quit_thread))
    {
+      int underrun = 0;
       sysEventQueueReceive(id, &event, PS3_SYS_NO_TIMEOUT);
 
       if (retro_spsc_read_avail(&aud->ring) >= block)
@@ -99,11 +101,14 @@ static void ps3_event_loop(uint64_t data)
       {
          memset(out_block, 0, block);
          retro_atomic_fetch_add_size(&aud->underruns, 1);
+         underrun = 1;
       }
       sysLwCondSignal(&aud->cond);
 
       audioAddData(aud->audio_port, out_block,
             AUDIO_BLOCK_SAMPLES, 1.0);
+      avtap_audio(out_block, AUDIO_BLOCK_SAMPLES, aud->channels, underrun);
+      (void)underrun;
    }
 
    audioRemoveNotifyEventQueue(key);
@@ -204,6 +209,7 @@ static void *ps3_audio_init(const char *device,
    (uint64_t)data,
 #endif
    1500, 0x1000, SYS_THREAD_CREATE_JOINABLE, (char*)"sound");
+   avtap_start();
 
    return data;
 }

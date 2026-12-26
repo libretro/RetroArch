@@ -60,6 +60,7 @@
 #include "platform_ps3_paths.h"
 #ifndef IS_SALAMANDER
 #include "../../retrorsx/playlists.h"
+#include "../../retrorsx/avtap.h"
 #endif
 #if defined(HAVE_PS3_USB_DRIVES) && !defined(IS_SALAMANDER)
 #include <ps3_usb_drives.h>
@@ -631,6 +632,7 @@ static void frontend_ps3_deinit(void *data)
 {
    (void)data;
 #ifndef IS_SALAMANDER
+   avtap_stop();
 #ifdef HAVE_PS3_USB_DRIVES
    ps3_usb_drives_unmount();
 #endif
@@ -744,6 +746,7 @@ static void frontend_ps3_exec(const char *path, bool should_load_game)
    arg_data[0] = NULL;
 
 #ifndef IS_SALAMANDER
+   avtap_stop();
    if (should_load_game)
    {
       const char *content = path_get(RARCH_PATH_CONTENT);

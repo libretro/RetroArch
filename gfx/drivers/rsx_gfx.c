@@ -62,6 +62,7 @@
 #endif
 
 #include "../../retrorsx/crt_tv.h"
+#include "../../retrorsx/avtap.h"
 
 #define RSX_MAX_BUFFERS 2
 #define RSX_MAX_MENU_BUFFERS 2
@@ -1721,6 +1722,7 @@ static void rsx_flip_handler(const u32 head)
 {
    (void)head;
    retro_atomic_inc_int(&rsx_flips_done);
+   avtap_flip();
    retro_eventcount_notify(&rsx_flip_ec);
 }
 #endif
@@ -3151,6 +3153,7 @@ static void rsx_update_screen(rsx_t* gcm)
       gcm->nextBuffer    = gcm->currentBuffer;
    }
 
+   avtap_picture(gcm->context, buffer->offset, buffer->width, buffer->height);
    rsx_flip(gcm->context, buffer->id);
    rsxSetSurface(gcm->context, &gcm->surface[gcm->nextBuffer]);
 #ifdef HAVE_SYSUTILS
@@ -3370,6 +3373,7 @@ static bool rsx_frame(void* data, const void* frame,
    /* The core shares the FIFO and leaves its own state behind. */
    bool restore                     = gcm->hw_render && (frame || draw_cached);
 
+   avtap_core_frame(frame != NULL);
    rsx_collect_retired_memory();
    rsx_fence_retired_memory(gcm->context);
    gcm->crt_mode                    = rsx_crt_mode(gcm);
