@@ -1391,6 +1391,17 @@ int main(void)
    CHECK(count_matching(true) == n_a,
          "subdir contents differ from the archive");
 
+   /* A list preserves both directory trees. A partial filename is
+    * not a directory and must not be stripped from root members. */
+   clear_outputs();
+   checks = run_extract(STEP_UNBOUNDED, "a|b/c", 1000, 0);
+   CHECK(checks && done_ok && count_matching(false) == n_a + N_SMALL / 3,
+         "multiple subdirectories did not retain their paths");
+   clear_outputs();
+   checks = run_extract(STEP_UNBOUNDED, "m", 1000, 0);
+   CHECK(checks && done_ok && !member_writes,
+         "partial filename matched a directory filter");
+
    /* cancel */
    clear_outputs();
    checks = run_extract(STEP_EXHAUSTED, NULL, 10 * n_members, 20);
