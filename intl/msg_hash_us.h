@@ -42876,6 +42876,14 @@ MSG_HASH(
    "Edge Gradient"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_CUSTOM_COLOR,
+   "Custom..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_APPLY_COLOR,
+   "Apply"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_PULSE,
    "Pulse"
    )

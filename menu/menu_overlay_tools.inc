@@ -248,13 +248,15 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
    {
       struct overlay_v2_style style;
       ctx->open = ctx->gallery = ctx->colors = true;
-      ctx->tile = 0;
+      ctx->custom = false;
+      ctx->color = 0;
+      ctx->tile = CANVAS_SHAPE_COUNT;
       if (input_overlay_v2_style_parse(overlay_editor_art(index), &style))
       {
          unsigned j;
-         uint32_t color = choice == MSG_OVERLAY_EDIT_FILL ? style.fill : style.stroke;
+         ctx->color = choice == MSG_OVERLAY_EDIT_FILL ? style.fill : style.stroke;
          for (j = 0; j < ARRAY_SIZE(canvas_palette); j++)
-            if (canvas_palette[j] == color)
+            if (canvas_palette[j] == ctx->color)
                ctx->tile = j;
       }
       bank->refresh = true;
@@ -389,9 +391,9 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
       if (ctx->gallery)
       {
          changed = ctx->colors ? overlay_editor_choose_color(index,
-               overlay_canvas_style_prop(choice), canvas_palette[ctx->tile])
+               overlay_canvas_style_prop(choice), ctx->custom ? ctx->color : canvas_palette[ctx->tile])
                : overlay_editor_choose_shape(index, canvas_shapes[ctx->tile]);
-         ctx->gallery = false;
+         ctx->custom = ctx->gallery = false;
       }
       else
       {

@@ -1167,6 +1167,49 @@ static void check_tools(unsigned dims, bool touch)
          point(&menu, dims, sx, sy, false, MENU_ACTION_NOOP);
          assert(!overlay_canvas.context.gallery && picked_color == canvas_palette[6 + tap]);
       }
+      {
+         struct canvas_context *c = &overlay_canvas.context;
+         struct canvas_panel picker;
+         uint32_t previous = picked_color, initial;
+         int sx, sy;
+         choose_context_item(dims, MSG_OVERLAY_EDIT_FILL);
+         initial = c->color;
+         for (tap = 0; tap < 3 && c->tile < CANVAS_SHAPE_COUNT; tap++)
+            point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+         assert(c->custom && c->channel == 0);
+         assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+         point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);
+         assert(c->color == initial + 0x01000000u && picked_color == previous);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+         assert(!c->custom && c->gallery && c->color == initial && picked_color == previous);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+         assert(!c->gallery && picked_color == initial + 0x01000000u);
+         choose_context_item(dims, MSG_OVERLAY_EDIT_STROKE);
+         menu.input_state.pointer.type = touch ? MENU_POINTER_TOUCHSCREEN : MENU_POINTER_MOUSE;
+         overlay_canvas_gallery_layout(dims, &picker);
+         sx = picker.x + picker.w / 4;
+         sy = picker.y + 3 * picker.row + picker.row / 2;
+         point(&menu, dims, sx, sy, true, MENU_ACTION_NOOP);
+         point(&menu, dims, sx, sy, false, MENU_ACTION_NOOP);
+         assert(c->custom);
+         initial = c->color;
+         overlay_canvas_color_layout(dims, &picker);
+         sx = picker.x + picker.w / 2;
+         sy = picker.y + 4 * picker.row + picker.row / 2;
+         point(&menu, dims, sx, sy, true, MENU_ACTION_NOOP);
+         point(&menu, dims, 0, 0, true, MENU_ACTION_NOOP);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+         assert(c->custom && c->color == (initial & 0xffffff00u));
+         sx = picker.x + picker.w / 4;
+         sy += picker.row;
+         point(&menu, dims, sx, sy, true, MENU_ACTION_NOOP);
+         point(&menu, dims, sx, sy, false, MENU_ACTION_NOOP);
+         assert(!c->gallery && picked_color == (initial & 0xffffff00u));
+      }
       choose_context_item(dims, MSG_OVERLAY_EDIT_GRADIENT);
       assert(overlay_canvas.context.open);
       choose_context_item(dims, MSG_OVERLAY_EDIT_PULSE);

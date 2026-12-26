@@ -86,6 +86,9 @@ struct canvas_context
    bool latched, digital_pressed, testing_travel;
    bool bindings, multi, style, decrement, gallery, colors;
    unsigned tile;
+   bool custom;
+   unsigned channel;
+   uint32_t color, original_color;
    char current_binding[48];
    bool can_fit, fit_portrait, can_pair;
    bool pages, new_page, confirm_page, can_link, linked, transfer;
@@ -1209,29 +1212,122 @@ static unsigned overlay_canvas_gallery_layout(unsigned dims, struct canvas_panel
    return cols;
 }
 
+/* A draft belongs to the picker. Only Apply writes to the editor. */
+static void overlay_canvas_color_layout(unsigned dims, struct canvas_panel *p)
+{
+   int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
+   int top = overlay_canvas_bar(h);
+   p->row = MAX(1, MIN((h - top) / 6, MAX(44, MIN(w,h) / 9)));
+   p->w = MIN(w, p->row * 7);
+   p->x = (w - p->w) / 2;
+   p->y = top + (h - top - p->row * 6) / 2;
+}
+
+static enum msg_hash_enums overlay_canvas_color_input(unsigned dims,
+      enum menu_action action, bool down, bool dismiss, bool hover, int px, int py)
+{
+   struct canvas_context *ctx = &overlay_canvas.context;
+   struct canvas_panel p;
+   unsigned hit = 6;
+   bool accept = action == MENU_ACTION_OK;
+   overlay_canvas_color_layout(dims, &p);
+   if (px >= p.x && px < p.x + p.w && py >= p.y + p.row && py < p.y + 6 * p.row)
+   {
+      hit = (py - p.y) / p.row - 1;
+      if (hit == 4 && px >= p.x + p.w / 2)
+         hit = 5;
+   }
+   if (down && !overlay_canvas.pressed)
+   {
+      overlay_canvas.choosing = hit < 6;
+      if (hit < 6)
+         ctx->channel = hit;
+      else if (px < p.x || px >= p.x + p.w || py < p.y || py >= p.y + 6 * p.row)
+         dismiss = true;
+   }
+   if (overlay_canvas.choosing)
+   {
+      if (!down)
+      {
+         accept = ctx->channel >= 4 && ctx->channel == hit;
+         overlay_canvas.choosing = false;
+      }
+   }
+   else if (action == MENU_ACTION_UP)
+      ctx->channel = ctx->channel >= 4 ? 3 : ctx->channel ? ctx->channel - 1 : 4;
+   else if (action == MENU_ACTION_DOWN)
+      ctx->channel = ctx->channel >= 4 ? 0 : ctx->channel + 1;
+   else if (hover && !down && hit < 6 && action == MENU_ACTION_NOOP)
+      ctx->channel = hit;
+
+   if (ctx->channel < 4)
+   {
+      unsigned shift = 24 - 8 * ctx->channel;
+      int value = (ctx->color >> shift) & 255;
+      if (overlay_canvas.choosing)
+      {
+         int left = p.x + p.w / 4, span = MAX(1, p.w - p.w / 4 - p.w / 16 - 1);
+         value = (MAX(0, MIN(span, px - left)) * 255 + span / 2) / span;
+      }
+      else if (action == MENU_ACTION_LEFT && value)
+         value--;
+      else if (action == MENU_ACTION_RIGHT && value < 255)
+         value++;
+      ctx->color = (ctx->color & ~(255u << shift)) | ((uint32_t)value << shift);
+      if (accept)
+      {
+         ctx->channel = 4;
+         accept = false;
+      }
+   }
+   else if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
+      ctx->channel = ctx->channel == 4 ? 5 : 4;
+
+   if (down || overlay_canvas.pressed || action != MENU_ACTION_NOOP || hover || dismiss)
+      overlay_canvas.bank->refresh = true;
+   overlay_canvas.pressed = down;
+   if (dismiss || (accept && ctx->channel == 5))
+   {
+      overlay_canvas.choosing = false;
+      ctx->custom = false;
+      ctx->color = ctx->original_color;
+      return MSG_UNKNOWN;
+   }
+   return accept ? ctx->tools[ctx->focus] : MSG_UNKNOWN;
+}
+
 static enum msg_hash_enums overlay_canvas_gallery_input(unsigned dims,
       enum menu_action action, bool down, bool dismiss, bool hover, int px, int py)
 {
    struct canvas_context *ctx = &overlay_canvas.context;
    struct canvas_panel p;
    unsigned cols = overlay_canvas_gallery_layout(dims, &p);
-   unsigned hit = CANVAS_SHAPE_COUNT + 1;
+   unsigned cancel = CANVAS_SHAPE_COUNT + (ctx->colors ? 1 : 0);
+   unsigned hit = cancel + 1;
    bool accept = action == MENU_ACTION_OK;
+   if (ctx->custom)
+      return overlay_canvas_color_input(dims, action, down, dismiss, hover, px, py);
    if (px >= p.x && px < p.x + p.w && py >= p.y &&
          py < p.y + (int)(p.count + 1) * p.row)
    {
       unsigned row = (py - p.y) / p.row;
-      hit = row == p.count ? CANVAS_SHAPE_COUNT : row * cols + (px - p.x) / p.row;
+      hit = row == p.count ? (ctx->colors && px < p.x + p.w / 2 ? CANVAS_SHAPE_COUNT : cancel)
+            : row * cols + (px - p.x) / p.row;
    }
    if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
-      ctx->tile = (ctx->tile + (action == MENU_ACTION_LEFT ? CANVAS_SHAPE_COUNT - 1 : 1)) % CANVAS_SHAPE_COUNT;
+   {
+      if (ctx->colors && ctx->tile >= CANVAS_SHAPE_COUNT)
+         ctx->tile = ctx->tile == cancel ? CANVAS_SHAPE_COUNT : cancel;
+      else
+         ctx->tile = (ctx->tile + (action == MENU_ACTION_LEFT ? CANVAS_SHAPE_COUNT - 1 : 1)) % CANVAS_SHAPE_COUNT;
+   }
    else if (action == MENU_ACTION_UP)
       ctx->tile = ctx->tile < cols ? CANVAS_SHAPE_COUNT : ctx->tile - cols;
    else if (action == MENU_ACTION_DOWN)
-      ctx->tile = ctx->tile == CANVAS_SHAPE_COUNT ? 0 : MIN(ctx->tile + cols, CANVAS_SHAPE_COUNT);
+      ctx->tile = ctx->tile >= CANVAS_SHAPE_COUNT ? 0 : MIN(ctx->tile + cols, CANVAS_SHAPE_COUNT);
    else if (down && !overlay_canvas.pressed)
    {
-      dismiss |= hit > CANVAS_SHAPE_COUNT;
+      dismiss |= hit > cancel;
       overlay_canvas.choosing = !dismiss;
       if (!dismiss)
          ctx->tile = hit;
@@ -1241,12 +1337,19 @@ static enum msg_hash_enums overlay_canvas_gallery_input(unsigned dims,
       accept = hit == ctx->tile;
       overlay_canvas.choosing = false;
    }
-   else if (hover && !down && hit <= CANVAS_SHAPE_COUNT)
+   else if (hover && !down && hit <= cancel)
       ctx->tile = hit;
    overlay_canvas.pressed = down;
    if (action != MENU_ACTION_NOOP || hover || down || dismiss || accept)
       overlay_canvas.bank->refresh = true;
-   if (dismiss || (accept && ctx->tile == CANVAS_SHAPE_COUNT))
+   if (!dismiss && accept && ctx->colors && ctx->tile == CANVAS_SHAPE_COUNT)
+   {
+      ctx->custom = true;
+      ctx->original_color = ctx->color;
+      ctx->channel = 0;
+      return MSG_UNKNOWN;
+   }
+   if (dismiss || (accept && ctx->tile == cancel))
    {
       overlay_canvas.choosing = false;
       ctx->gallery = false;
@@ -2216,6 +2319,68 @@ static void overlay_canvas_sprite(void *ctx, unsigned dims, menu_grid_rect_t rec
    }
 }
 
+static void overlay_canvas_color_footer(void *ctx, unsigned dims,
+      menu_grid_rect_t rect, menu_grid_label_t label, const struct canvas_panel *p,
+      int y, unsigned focus, unsigned first, enum msg_hash_enums action)
+{
+   unsigned i;
+   for (i = 0; i < 2; i++)
+   {
+      int x = p->x + (i ? p->w / 2 : 0);
+      int w = i ? p->w - p->w / 2 : p->w / 2;
+      bool active = focus == first + i;
+      rect(ctx, dims, x, y, w, p->row, active ? 0xff48dacc : 0xff343c47);
+      label(ctx, dims, x + w / 2, y + p->row / 2, MAX(1, MIN(w / 6, p->row / 3)),
+            msg_hash_to_str(i ? MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL : action),
+            active ? 0xff101418 : 0xffffffff);
+   }
+}
+
+static void overlay_canvas_color_draw(void *ctx, unsigned dims,
+      menu_grid_rect_t rect, menu_grid_label_t label, const struct canvas_context *c)
+{
+   struct canvas_panel p;
+   char text[16];
+   unsigned i;
+   int left, span, font;
+   overlay_canvas_color_layout(dims, &p);
+   left = p.x + p.w / 4;
+   span = MAX(1, p.w - p.w / 4 - p.w / 16);
+   font = MAX(1, MIN(p.w / 16, p.row / 3));
+   rect(ctx, dims, p.x, p.y, p.w, p.row * 5, 0xff343c47);
+   snprintf(text, sizeof(text), "#%08lX", (unsigned long)c->color);
+   label(ctx, dims, p.x + p.w / 4, p.y + p.row / 2, font, text, 0xffffffff);
+   /* Composite the draft over both dark and light backgrounds. */
+   for (i = 0; i < 2; i++)
+   {
+      unsigned shift, a = c->color & 255, bg = i ? 238 : 28;
+      uint32_t sample = 0xff000000u;
+      for (shift = 0; shift < 24; shift += 8)
+         sample |= ((((c->color >> (shift + 8)) & 255) * a + bg * (255 - a) + 127) / 255) << shift;
+      rect(ctx, dims, p.x + p.w / 2 + i * (p.w / 5), p.y + p.row / 8,
+            p.w / 5, p.row * 3 / 4, sample);
+   }
+   for (i = 0; i < 4; i++)
+   {
+      static const uint32_t colors[] = {0xffff7070, 0xff72ce8c, 0xff65aaff, 0xffffffff};
+      unsigned value = (c->color >> (24 - 8 * i)) & 255;
+      int y = p.y + (i + 1) * p.row;
+      int thumb = MAX(1, MIN(span, p.row / 10));
+      int offset = ((span - thumb) * value + 127) / 255;
+      if (i == c->channel)
+         rect(ctx, dims, p.x, y, p.w, p.row, 0xff506372);
+      snprintf(text, sizeof(text), "%c %u", "RGBA"[i], value);
+      label(ctx, dims, p.x + p.w / 8, y + p.row / 2, font, text, 0xffffffff);
+      rect(ctx, dims, left, y + p.row * 3 / 8, span, MAX(1, p.row / 4), 0xff19232e);
+      if (offset)
+         rect(ctx, dims, left, y + p.row * 3 / 8, offset, MAX(1, p.row / 4), colors[i]);
+      rect(ctx, dims, left + offset, y + p.row / 5, thumb, MAX(1, p.row * 3 / 5),
+            i == c->channel ? 0xff48dacc : 0xffffffff);
+   }
+   overlay_canvas_color_footer(ctx, dims, rect, label, &p, p.y + 5 * p.row,
+         c->channel, 4, MSG_OVERLAY_EDIT_APPLY_COLOR);
+}
+
 static void overlay_canvas_draw(void *ctx, unsigned dims,
       menu_grid_rect_t rect, menu_grid_label_t label, menu_grid_span_t blend)
 {
@@ -2370,6 +2535,11 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
       struct canvas_panel p;
       unsigned cols = overlay_canvas_gallery_layout(dims, &p);
       int side = MAX(1, p.row * 2 / 3);
+      if (frame->context.custom)
+      {
+         overlay_canvas_color_draw(ctx, dims, rect, label, &frame->context);
+         return;
+      }
       for (i = 0; i <= CANVAS_SHAPE_COUNT; i++)
       {
          bool focus = i == frame->context.tile;
@@ -2378,6 +2548,12 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
          int top = p.y + (int)(i / cols) * p.row;
          int width = cancel ? p.w : p.row;
          const struct canvas_control *tile = cancel ? NULL : &frame->tiles[i];
+         if (cancel && frame->context.colors)
+         {
+            overlay_canvas_color_footer(ctx, dims, rect, label, &p, top,
+                  frame->context.tile, CANVAS_SHAPE_COUNT, MSG_OVERLAY_EDIT_CUSTOM_COLOR);
+            break;
+         }
          rect(ctx, dims, left, top, width, p.row, focus ? 0xff48dacc : 0xff343c47);
          if (!cancel && frame->context.colors)
          {

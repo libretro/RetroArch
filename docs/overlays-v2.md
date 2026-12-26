@@ -50,7 +50,7 @@ With normalized coordinates, the descriptor fields are action, center X, center 
 
 ### Appearance
 
-Choose **Edit Button → Appearance** and open **Fill Color** or **Stroke Color** with OK or a tap. Select a swatch or use Back to cancel. The checkerboard means transparent. Left and Right on the color row still cycle through presets.
+Choose **Edit Button → Appearance** and open **Fill Color** or **Stroke Color** with OK or a tap. Select a swatch or use Back to cancel. The checkerboard means transparent. Choose **Custom...** to edit red, green, blue and alpha. Drag the sliders or use Up and Down to select a channel and Left and Right to adjust it. The preview shows the color on dark and light backgrounds. Choose **Apply** to commit one edit or **Cancel** to return to the swatches. Left and Right on the color row still cycle through presets.
 
 **Edge Gradient** blends the stroke inward toward the fill without changing transparency. Append `/gradient` after the width or corner radius in a styled reference. **Pulse** fades the whole button to 45% of its opacity and back. It is available when press depth and other animations are inactive.
 

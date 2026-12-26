@@ -35900,6 +35900,8 @@ enum msg_hash_enums
    MSG_OVERLAY_EDIT_RADIUS,
    MSG_OVERLAY_EDIT_GRADIENT,
    MSG_OVERLAY_EDIT_PULSE,
+   MSG_OVERLAY_EDIT_CUSTOM_COLOR,
+   MSG_OVERLAY_EDIT_APPLY_COLOR,
    MSG_LAST,
 
    /* Ensure sizeof(enum) == sizeof(int) */
