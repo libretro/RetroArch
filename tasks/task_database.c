@@ -68,11 +68,22 @@
 typedef struct scan_result
 {
    char *entry_path;       /* Full path to the ROM file */
-   /* entry_label - 1 owns the strings. Its first byte marks a shared path. */
+   /* entry_label[-1] marks a path stored with the result strings. */
    char *entry_label;      /* Display label (usually game name) */
    char *db_crc;           /* CRC or serial identifier */
    char *db_name;          /* Database/playlist name (e.g., "Sega - Genesis.lpl") */
 } scan_result_t;
+
+/* Reference counts let M3U compaction release blocks whose results
+ * have all been removed, while retained string addresses stay stable. */
+typedef struct scan_result_strings
+{
+   struct scan_result_strings *next;
+   struct scan_result_strings *prev;
+   size_t capacity;
+   size_t available;
+   size_t live;
+} scan_result_strings_t;
 
 /* Result accumulation infrastructure */
 typedef struct scan_results
@@ -80,6 +91,7 @@ typedef struct scan_results
    scan_result_t *results; /* Dynamic array of results */
    size_t count;           /* Number of results */
    size_t capacity;        /* Allocated capacity */
+   scan_result_strings_t *strings;
 } scan_results_t;
 
 /* Helper functions for result accumulation */
@@ -88,6 +100,7 @@ static bool scan_results_init(scan_results_t *sr, size_t initial_capacity)
    sr->results = (scan_result_t*)malloc(initial_capacity * sizeof(scan_result_t));
    if (!sr->results)
       return false;
+   sr->strings  = NULL;
    sr->count    = 0;
    sr->capacity = initial_capacity;
    return true;
@@ -108,6 +121,67 @@ static bool scan_results_ensure_capacity(scan_results_t *sr)
    return true;
 }
 
+/* Each record carries its block pointer before the ownership byte.
+ * memcpy permits records of arbitrary byte length without padding. */
+static char *scan_results_alloc_metadata(scan_results_t *sr, size_t bytes)
+{
+   scan_result_strings_t *block = sr->strings;
+   char *record;
+   size_t record_size;
+
+   if (bytes > (size_t)-1 - sizeof(block))
+      return NULL;
+   record_size = bytes + sizeof(block);
+   if (!block || block->available < record_size)
+   {
+      size_t capacity = block ? block->capacity : 256;
+      scan_result_strings_t *next;
+      if (capacity < 4096)
+         capacity *= 2;
+      if (capacity > 4096)
+         capacity = 4096;
+      if (capacity < record_size)
+         capacity = record_size;
+      if (capacity > (size_t)-1 - sizeof(*next))
+         return NULL;
+      next = (scan_result_strings_t*)malloc(sizeof(*next) + capacity);
+      if (!next && capacity > record_size)
+      {
+         capacity = record_size;
+         next = (scan_result_strings_t*)malloc(sizeof(*next) + capacity);
+      }
+      if (!next)
+         return NULL;
+      next->next = block;
+      next->prev = NULL;
+      next->capacity = next->available = capacity;
+      next->live = 0;
+      if (block)
+         block->prev = next;
+      sr->strings = block = next;
+   }
+   record = (char*)(block + 1) + block->capacity - block->available;
+   memcpy(record, &block, sizeof(block));
+   block->available -= record_size;
+   block->live++;
+   return record + sizeof(block);
+}
+
+static void scan_results_release_metadata(scan_results_t *sr,
+      scan_result_t *result)
+{
+   scan_result_strings_t *block;
+   memcpy(&block, result->entry_label - 1 - sizeof(block), sizeof(block));
+   if (--block->live)
+      return;
+   if (block->prev)
+      block->prev->next = block->next;
+   else
+      sr->strings = block->next;
+   if (block->next)
+      block->next->prev = block->prev;
+   free(block);
+}
 /* Copy borrowed paths into the metadata block, or take ownership of an
  * existing path, including on failure. A header byte records ownership
  * so M3U processing can discard paths before freeing result metadata. */
@@ -127,7 +201,7 @@ static bool scan_results_add_internal(scan_results_t *sr,
        || label_len + crc_len > (size_t)-1 - name_len
        || label_len + crc_len + name_len >= (size_t)-1 - path_len
        || !scan_results_ensure_capacity(sr)
-       || !(metadata = (char*)malloc(1 + label_len + crc_len + name_len + path_len)))
+       || !(metadata = scan_results_alloc_metadata(sr, 1 + label_len + crc_len + name_len + path_len)))
    {
       if (!copy_path)
          free(entry_path);
@@ -184,7 +258,7 @@ static void scan_results_free(scan_results_t *sr)
    for (i = 0; i < sr->count; i++)
    {
       scan_result_drop_path(&sr->results[i]);
-      free(sr->results[i].entry_label - 1);
+      scan_results_release_metadata(sr, &sr->results[i]);
    }
    if (sr->results)
       free(sr->results);
@@ -1365,7 +1439,7 @@ static void task_database_iterate_m3u(
             write_idx++;
          }
          else
-            free(_db->scan_results.results[i].entry_label - 1);
+            scan_results_release_metadata(&_db->scan_results, &_db->scan_results.results[i]);
       }
       _db->scan_results.count = write_idx;
    }
