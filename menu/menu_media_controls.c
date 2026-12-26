@@ -1018,7 +1018,16 @@ int menu_media_ass_draw(menu_media_controls_t *media, rsubtitle_ass_target_t *ta
    rsubtitle_srt_t *track = gfx_media_subtitle_acquire(&media->subtitle_mailbox, &time_us);
    int drawn;
    if (!track) return 0;
-   drawn = rsubtitle_ass_render(track, time_us, target);
+   if (media->view.visible && media->view.layout.panel.h > 0)
+   {
+      const gfx_media_layout_t *layout = &media->view.layout;
+      int pad = layout->unit / 4;
+      int top = layout->top ? layout->panel.y + layout->panel.h + pad : 0;
+      int bottom = layout->top ? 0 : target->height - layout->panel.y + pad;
+      drawn = rsubtitle_ass_render_inset(track, time_us, target, top, bottom);
+   }
+   else
+      drawn = rsubtitle_ass_render(track, time_us, target);
    rsubtitle_srt_free(track);
    return drawn;
 }

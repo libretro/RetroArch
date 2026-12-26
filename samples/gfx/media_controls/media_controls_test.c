@@ -2070,6 +2070,18 @@ static void subtitle_button(void)
    CHECK(c.focus == 4);
 }
 
+static int capture_caption_y(void *user, const char *text, int x, int y,
+      int size, uint32_t color, unsigned flags, int paint)
+{
+   if (paint)
+      *(int*)user = y;
+   return 10;
+}
+
+static void caption_rect(void *user, int x, int y, int w, int h, uint32_t color)
+{
+}
+
 static void subtitles_without_transport(void)
 {
    menu_media_controls_t *media = (menu_media_controls_t*)calloc(1, sizeof(*media));
@@ -2101,7 +2113,10 @@ static void subtitles_without_transport(void)
    {
       static const char script[] = "[Script Info]\nPlayResX: 640\nPlayResY: 480\n"
          "[Events]\nFormat: Start,End,Text\n"
-         "Dialogue: 0:00:00.00,0:00:02.00,{\\an7\\pos(100,40)\\fs20\\c&HFF&}@";
+         "Dialogue: 0:00:00.00,0:00:02.00,{\\an7\\pos(100,40)\\fs20\\c&HFF&}@\n"
+         "Dialogue: 0:00:02.00,0:00:04.00,{\\an8}A";
+      int caption_y = -1;
+      rsubtitle_ass_target_t target;
       char *input = (char*)malloc(sizeof(script));
       int status;
       CHECK(input != NULL);
@@ -2111,13 +2126,27 @@ static void subtitles_without_transport(void)
       CHECK(status == 1);
       view.ass_time = 500000;
       gfx_media_subtitle_publish(&media->subtitle_mailbox, &view);
-      rsubtitle_srt_free(view.ass);
-      view.ass = NULL;
       drawing = true;
       menu_media_controls_draw(media, &test_display, NULL, VIDEO_SCALE_PACK(640, 480), &font);
       menu_media_controls_draw(media, &test_display, NULL, VIDEO_SCALE_PACK(640, 480), &font);
       drawing = false;
       CHECK(captions == before + 5);
+      target.user = &caption_y;
+      target.width = 640;
+      target.height = 480;
+      target.glyph = capture_caption_y;
+      target.rect = caption_rect;
+      view.ass_time = 2500000;
+      gfx_media_subtitle_publish(&media->subtitle_mailbox, &view);
+      rsubtitle_srt_free(view.ass);
+      view.ass = NULL;
+      CHECK(gfx_media_preview_layout(&media->view.layout, 640, 480, 150, true));
+      media->view.visible = true;
+      CHECK(menu_media_ass_draw(media, &target));
+      CHECK(caption_y >= media->view.layout.panel.y + media->view.layout.panel.h);
+      media->view.visible = false;
+      CHECK(menu_media_ass_draw(media, &target));
+      CHECK(caption_y == 24);
    }
    gfx_media_subtitle_publish(&media->subtitle_mailbox, NULL);
    before = captions;

@@ -51,7 +51,7 @@ static void rect(void *user, int x, int y, int w, int h, uint32_t color)
    area += w*h;
 }
 
-static void draw(const char *text, int64_t us)
+static void draw_inset(const char *text, int64_t us, int top, int bottom)
 {
    rsubtitle_ass_target_t target = {NULL,640,360,glyph,rect};
    rsubtitle_srt_t *track;
@@ -65,9 +65,14 @@ static void draw(const char *text, int64_t us)
    assert(status == 1 && rsubtitle_ass_retain(track));
    rsubtitle_srt_free(track);
    glyphs = area = 0;
-   assert(rsubtitle_ass_render(track, us, &target));
+   assert(rsubtitle_ass_render_inset(track, us, &target, top, bottom));
    assert(!rsubtitle_ass_render(track, 5000000, &target));
    rsubtitle_srt_free(track);
+}
+
+static void draw(const char *text, int64_t us)
+{
+   draw_inset(text, us, 0, 0);
 }
 
 #define EVENT "[Script Info]\nPlayResX: 320\nPlayResY: 180\n" \
@@ -153,6 +158,12 @@ int main(int argc, char **argv)
    assert(!glyphs && area == 200);
    draw(EVENT "{\\an7\\pos(0,0)\\p1}m 0 0 b 0 10 10 10 10 0", 0);
    assert(!glyphs && area > 150 && area < 300);
+   draw_inset(EVENT "{\\an8}A", 0, 100, 0);
+   assert(glyphs == 1 && ys[0] == 100);
+   draw_inset(EVENT "{\\an2}A", 0, 0, 100);
+   assert(glyphs == 1 && ys[0] + sizes[0] <= 260);
+   draw_inset(EVENT "{\\an7\\pos(12,10)}A", 0, 100, 0);
+   assert(glyphs == 1 && ys[0] == 20 && xs[0] == 24);
    draw(EVENT "{\\fad(1000,0)}A", 500000);
    assert((colors[0] >> 24) == 127);
    attached_font();
