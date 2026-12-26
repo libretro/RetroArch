@@ -12062,6 +12062,9 @@ static bool picker_row(menu_rows_t *list, enum msg_hash_enums id)
    switch (id)
    {
 #if defined(HAVE_GFX_WIDGETS) && defined(HAVE_OVERLAY)
+      case MSG_EDIT_NOTIFICATION_STACK:
+         cbs->action_ok = menu_notification_placement_open;
+         return true;
       case MSG_EDIT_CORE_MESSAGE:
          cbs->action_ok = menu_core_message_placement_open;
          return true;
@@ -12204,6 +12207,10 @@ static VIDEO_NOINLINE unsigned menu_displaylist_parse_selective_list(
          {
 #ifdef HAVE_GFX_WIDGETS
 #ifdef HAVE_OVERLAY
+            case MENU_ENUM_LABEL_WIDGET_NOTIFICATION_POSITION:
+               if (menu_grid_supported())
+                  id = MSG_EDIT_NOTIFICATION_STACK;
+               break;
             case MENU_ENUM_LABEL_WIDGET_CORE_MESSAGE_POSITION:
                if (menu_grid_supported())
                   id = MSG_EDIT_CORE_MESSAGE;
@@ -12241,7 +12248,7 @@ static VIDEO_NOINLINE unsigned menu_displaylist_parse_selective_list(
                && list == MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0)
                && picker_row(list, id))
          {
-            if (id != MSG_EDIT_CORE_MESSAGE)
+            if (id != MSG_EDIT_CORE_MESSAGE && id != MSG_EDIT_NOTIFICATION_STACK)
                i += id == MSG_EDIT_VOLUME_WIDGET ? 5 : 2;
             if (!count)
                menu_displaylist_reserve_settings_rows(list, n - i - 1,
@@ -16757,6 +16764,7 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_WIDGET_VOLUME_RED,                     PARSE_ONLY_UINT,   false },
                {MENU_ENUM_LABEL_WIDGET_VOLUME_GREEN,                   PARSE_ONLY_UINT,   false },
                {MENU_ENUM_LABEL_WIDGET_VOLUME_BLUE,                    PARSE_ONLY_UINT,   false },
+               {MENU_ENUM_LABEL_WIDGET_NOTIFICATION_POSITION,          PARSE_ONLY_UINT,   false },
                {MENU_ENUM_LABEL_WIDGET_CORE_MESSAGE_POSITION,          PARSE_ONLY_UINT,   false },
                {MENU_ENUM_LABEL_VIDEO_MESSAGE_POS_X,                   PARSE_ONLY_FLOAT,  false },
                {MENU_ENUM_LABEL_VIDEO_MESSAGE_POS_Y,                   PARSE_ONLY_FLOAT,  false },
@@ -16778,6 +16786,7 @@ unsigned menu_displaylist_build_list(
                   case MENU_ENUM_LABEL_MENU_WIDGETS_ENABLE:
                      build_list[i].checked = video_font_enable && widgets_supported;
                      break;
+                  case MENU_ENUM_LABEL_WIDGET_NOTIFICATION_POSITION:
                   case MENU_ENUM_LABEL_WIDGET_CORE_MESSAGE_POSITION:
                   case MENU_ENUM_LABEL_WIDGET_VOLUME_HEIGHT:
                   case MENU_ENUM_LABEL_WIDGET_VOLUME_ROUNDING:

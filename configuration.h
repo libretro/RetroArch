@@ -340,6 +340,7 @@ typedef struct settings
       unsigned video_fse_negotiation;
       unsigned video_hw_decode;
       unsigned screen_orientation;
+      unsigned widget_notification_position;
       unsigned widget_core_message_position;
       unsigned widget_volume_position;
       unsigned widget_volume_height;

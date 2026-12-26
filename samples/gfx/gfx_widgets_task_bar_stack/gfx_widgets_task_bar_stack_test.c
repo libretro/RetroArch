@@ -62,6 +62,7 @@ static bool widgets_up(void)
          "/tmp/nonexistent-assets", NULL);
 }
 
+static uint8_t stack_position;
 static uint8_t volume_position, volume_height = 100, volume_rounding;
 static unsigned volume_color = ICON_COLOR_BLUE;
 static bool capture_bar, volume_preview;
@@ -106,6 +107,7 @@ static void pump(int frames)
       video_info.disp_userdata    = &s_disp;
       video_info.widgets_userdata = dispwidget_get_ptr();
       video_info.widget_volume_preview = volume_preview;
+      video_info.widget_notification_position = stack_position;
       video_info.widget_volume_position = volume_position;
       video_info.widget_volume_height = volume_height;
       video_info.widget_volume_rounding = volume_rounding;
@@ -602,6 +604,17 @@ static void test_progress_labels(bool alternative)
             CHECK(y_of(expected) >= 0, "percentage matches progress");
          }
       }
+      /* Provide concrete metrics in the stub display. A full-width
+       * updater bar must stay pinned while a compact row moves. */
+      dispwidget_get_ptr()->msg_queue_task_text_start_x = 40;
+      dispwidget_get_ptr()->msg_queue_rect_start_x = 12;
+      stack_position = RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT;
+      text_record_reset();
+      pump(1);
+      CHECK(text_record_count() > 0 && (alternative
+            ? text_record_x(0) == 40 : text_record_x(0) > 960),
+            "only compact task bars follow the notification anchor");
+      stack_position = 0;
       widget->task_progress = 100;
       widget->flags |= DISPWIDG_FLAG_TASK_FINISHED;
       text_record_reset();
@@ -643,6 +656,15 @@ static void test_plain_message(bool wrap)
    CHECK(measured_draws > 0, "plain message supplies byte length");
    CHECK(y_of(wrap ? "Alpha\nBravo" : "Alpha Bravo") >= 0,
          "plain message retains queued text across frames");
+   dispwidget_get_ptr()->msg_queue_regular_text_start = 40;
+   dispwidget_get_ptr()->msg_queue_task_text_start_x = 40;
+   dispwidget_get_ptr()->msg_queue_rect_start_x = 12;
+   stack_position = RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM;
+   text_record_reset();
+   pump(1);
+   CHECK(text_record_count() && text_record_x(0) > 750 && text_record_x(0) < 1100,
+         "centered notification moves the text with its background");
+   stack_position = 0;
    gfx_widgets_deinit(false);
 }
 

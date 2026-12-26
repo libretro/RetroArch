@@ -300,6 +300,8 @@ typedef struct dispgfx_widget
    unsigned msg_queue_padding;
    unsigned msg_queue_spacing;
    unsigned msg_queue_rect_start_x;
+   unsigned msg_queue_position;
+   gfx_widget_indicator_label_t queue_preview[2];
    unsigned msg_queue_internal_icon_size;
    unsigned msg_queue_icon_size_x;
    unsigned msg_queue_icon_size_y;

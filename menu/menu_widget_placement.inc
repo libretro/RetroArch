@@ -1,8 +1,19 @@
 /* Widget placement shares the overlay canvas drawing callbacks and toolbar.
  * Publish only the anchor. The normal widget renderer supplies the live sample. */
 /* A single atomic snapshot keeps the target and position together. */
+#define WIDGET_NOTIFICATION_BIT 32
 #define WIDGET_CORE_MESSAGE_BIT 16
 #define WIDGET_POSITION_MASK 15
+
+int menu_notification_placement_open(const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx)
+{
+   unsigned pos = config_get_ptr()->uints.widget_notification_position;
+   widget_latched = true;
+   retro_atomic_store_release_int(&widget_anchor, WIDGET_NOTIFICATION_BIT |
+         (pos >= 6 && pos <= 8 ? pos : RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_LEFT));
+   return 0;
+}
 
 int menu_core_message_placement_open(const char *path, const char *label,
       unsigned type, size_t idx, size_t entry_idx)
@@ -28,6 +39,12 @@ bool menu_widget_placement_preview(video_frame_info_t *frame)
    int pos = retro_atomic_load_acquire_int(&widget_anchor);
    if (!pos)
       return false;
+   if (pos & WIDGET_NOTIFICATION_BIT)
+   {
+      frame->widget_notification_position = (uint8_t)(pos & WIDGET_POSITION_MASK);
+      frame->widget_notification_placing = true;
+      return true;
+   }
    if (pos & WIDGET_CORE_MESSAGE_BIT)
    {
       frame->widget_core_message_position = (uint8_t)(pos & WIDGET_POSITION_MASK);
@@ -65,7 +82,7 @@ static void widget_placement_input(struct menu_state *menu_st,
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    int bar = overlay_canvas_bar(h);
    int draft = retro_atomic_load_acquire_int(&widget_anchor);
-   int target = draft & WIDGET_CORE_MESSAGE_BIT;
+   int target = draft & ~WIDGET_POSITION_MASK;
    int pos = draft & WIDGET_POSITION_MASK;
    int cell = pos <= 4 ? pos - 1 : pos;
    int x = cell % 3, y = cell / 3;
@@ -105,8 +122,11 @@ static void widget_placement_input(struct menu_state *menu_st,
          if (action == MENU_ACTION_OK)
          {
             settings_t *s = config_get_ptr();
-            unsigned *setting = target ? &s->uints.widget_core_message_position
-                                       : &s->uints.widget_volume_position;
+            unsigned *setting = target == WIDGET_NOTIFICATION_BIT
+                  ? &s->uints.widget_notification_position
+                  : target == WIDGET_CORE_MESSAGE_BIT
+                  ? &s->uints.widget_core_message_position
+                  : &s->uints.widget_volume_position;
             if (*setting != (unsigned)pos)
             {
                *setting = pos;
@@ -120,6 +140,9 @@ static void widget_placement_input(struct menu_state *menu_st,
          return;
       default: break;
    }
+   /* The queue grows upward from the bottom edge. */
+   if (target == WIDGET_NOTIFICATION_BIT)
+      y = 2;
    cell = y * 3 + x;
    if (cell != 4)
       retro_atomic_store_release_int(&widget_anchor, target | (cell < 4 ? cell+1 : cell));

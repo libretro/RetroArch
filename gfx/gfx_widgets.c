@@ -1359,6 +1359,7 @@ static void gfx_widgets_layout(
    /* Recorded here rather than at the call sites, so context reset
     * and the in-place rebuild cannot disagree on what is loaded. */
    p_dispwidget->status_text_width = 0;
+   memset(p_dispwidget->queue_preview, 0, sizeof(p_dispwidget->queue_preview));
    memset(p_dispwidget->indicator_labels, 0, sizeof(p_dispwidget->indicator_labels));
    strlcpy(p_dispwidget->last_font_path, font_path ? font_path : "",
          sizeof(p_dispwidget->last_font_path));
@@ -1754,6 +1755,22 @@ static INLINE float *gfx_widgets_msg_tint(float *base, float alpha,
    return scratch;
 }
 
+/* Translate a compact row as one unit. Retain the original inset and
+ * fall back to left alignment when a long title fills the viewport. */
+static INLINE unsigned gfx_widgets_queue_shift(const dispgfx_widget_t *widgets,
+      unsigned viewport, unsigned width)
+{
+   unsigned margins;
+   if (widgets->msg_queue_position <= RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_LEFT)
+      return 0;
+   margins = widgets->msg_queue_rect_start_x * 2;
+   if (viewport <= width || viewport - width <= margins)
+      return 0;
+   viewport -= width + margins;
+   return widgets->msg_queue_position == RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM
+         ? viewport / 2 : viewport;
+}
+
 static void gfx_widgets_draw_task_msg(
       dispgfx_widget_t *p_dispwidget,
       gfx_display_t *p_disp,
@@ -1772,6 +1789,7 @@ static void gfx_widgets_draw_task_msg(
    unsigned text_color;
 
    unsigned rect_margin;
+   unsigned shift = 0;
    unsigned rect_x;
    unsigned rect_y;
    unsigned rect_width;
@@ -1819,7 +1837,9 @@ static void gfx_widgets_draw_task_msg(
    {
       rect_width = p_dispwidget->simple_widget_padding + msg->width
             + p_dispwidget->msg_queue_icon_size_x / 2
-            + (unsigned)(p_dispwidget->gfx_widget_fonts.msg_queue.glyph_width * label_len);
+            /* Reserve the right inset and a gap before the percentage. */
+            + (unsigned)(p_dispwidget->gfx_widget_fonts.msg_queue.glyph_width
+                  * (label_len ? label_len + 2 : 0));
    }
    text_color             = COLOR_TEXT_ALPHA(TEXT_COLOR_INFO, (unsigned)(msg->alpha * 255.0f));
 
@@ -1842,6 +1862,11 @@ static void gfx_widgets_draw_task_msg(
       rect_x      = 0;
       rect_y      = video_height - (rect_height * (int)(alt_slot + 1));
       rect_margin = 0;
+   }
+   else
+   {
+      shift = gfx_widgets_queue_shift(p_dispwidget, video_width, rect_width + rect_margin);
+      rect_x += shift;
    }
 
    if (rect_margin)
@@ -1953,7 +1978,7 @@ static void gfx_widgets_draw_task_msg(
 
       gfx_widgets_draw_text_len(&p_dispwidget->gfx_widget_fonts.msg_queue,
             msg->msg_new, msg->layout.msg_new_len,
-            p_dispwidget->msg_queue_task_text_start_x,
+            p_dispwidget->msg_queue_task_text_start_x + shift,
             text_y_base - msg_queue_height / 2.0f + msg->msg_transition_animation,
             video_dims,
             text_color,
@@ -1963,7 +1988,7 @@ static void gfx_widgets_draw_task_msg(
 
    gfx_widgets_draw_text_len(&p_dispwidget->gfx_widget_fonts.msg_queue,
          msg->msg, msg->msg_len,
-         p_dispwidget->msg_queue_task_text_start_x,
+         p_dispwidget->msg_queue_task_text_start_x + shift,
          text_y_base + msg->msg_transition_animation,
          video_dims,
          text_color,
@@ -2006,6 +2031,7 @@ static void gfx_widgets_draw_regular_msg(
    unsigned video_height = VIDEO_SCALE_H(video_dims);
    float faded_bar[16], faded_bg[16];
    float text_y_base;
+   unsigned shift;
    unsigned rect_width;
    unsigned rect_height;
    unsigned rect_margin;
@@ -2023,11 +2049,12 @@ static void gfx_widgets_draw_regular_msg(
       rect_height = p_dispwidget->msg_queue_height / 2;
    }
 
+   shift = gfx_widgets_queue_shift(p_dispwidget, VIDEO_SCALE_W(video_dims), rect_width);
    gfx_display_draw_quad(
          p_disp,
          userdata,
          video_dims,
-         p_dispwidget->msg_queue_rect_start_x + rect_margin,
+         shift + p_dispwidget->msg_queue_rect_start_x + rect_margin,
          video_height - msg->offset_y,
          VIDEO_SCALE_PACK(rect_width - rect_margin, rect_height),
          video_dims,
@@ -2039,7 +2066,7 @@ static void gfx_widgets_draw_regular_msg(
          p_disp,
          userdata,
          video_dims,
-         p_dispwidget->msg_queue_rect_start_x,
+         shift + p_dispwidget->msg_queue_rect_start_x,
          video_height - msg->offset_y,
          VIDEO_SCALE_PACK(rect_margin, rect_height),
          video_dims,
@@ -2064,8 +2091,8 @@ static void gfx_widgets_draw_regular_msg(
    gfx_widgets_draw_text_len(&p_dispwidget->gfx_widget_fonts.msg_queue,
       msg->msg, msg->msg_len,
       (msg->flags & DISPWIDG_FLAG_SMALL)
-         ? p_dispwidget->msg_queue_task_text_start_x
-         : p_dispwidget->msg_queue_regular_text_start,
+         ? shift + p_dispwidget->msg_queue_task_text_start_x
+         : shift + p_dispwidget->msg_queue_regular_text_start,
       text_y_base,
       video_dims,
       text_color,
@@ -2104,7 +2131,7 @@ static void gfx_widgets_draw_regular_msg(
             video_dims,
             VIDEO_SCALE_PACK(icon_size, icon_size),
             GFX_SURFACE_HANDLE(p_dispwidget->gfx_widgets_icons_textures[MENU_WIDGETS_ICON_INFO]),
-            p_dispwidget->msg_queue_rect_start_x
+            shift + p_dispwidget->msg_queue_rect_start_x
                   + (p_dispwidget->msg_queue_height / 10.0f),
             video_height - msg->offset_y - p_dispwidget->msg_queue_icon_offset_y,
             radians,
@@ -2113,6 +2140,48 @@ static void gfx_widgets_draw_regular_msg(
             gfx_widgets_msg_tint(msg_queue_info, msg->alpha, faded_icon));
 
       gfx_display_blend_end(dispctx, userdata);
+   }
+}
+
+/* Borrow static labels for synchronous draws only. No queue entries,
+ * task objects, timers or title copies are created by the editor. */
+static void gfx_widgets_queue_preview(dispgfx_widget_t *widgets,
+      gfx_display_t *disp, gfx_display_ctx_driver_t *ctx,
+      void *userdata, unsigned dims)
+{
+   disp_widget_msg_t sample = {0};
+   gfx_widget_font_data_t *font = &widgets->gfx_widget_fonts.msg_queue;
+   unsigned i;
+   sample.alpha = 1.0f;
+   sample.task_progress = 50;
+   sample.offset_y = widgets->msg_queue_padding * 4.0f;
+   for (i = 0; i < 2; i++)
+   {
+      gfx_widget_indicator_label_t *label = &widgets->queue_preview[i];
+      const char *text = msg_hash_to_str(i ? MSG_WIDGET_PREVIEW : MSG_DOWNLOADING);
+      if (label->text != text)
+      {
+         label->text = text;
+         label->len = strlen(text);
+         label->width = font_driver_get_message_width(font->font, text, label->len, 1.0f);
+      }
+      sample.msg = (char*)text;
+      sample.msg_len = label->len;
+      sample.width = label->width + widgets->simple_widget_padding / 2;
+      sample.offset_y += widgets->msg_queue_height / (i ? 2.0f : 4.0f)
+            + widgets->msg_queue_spacing * (i ? 2.0f : 1.0f)
+            + widgets->divider_width_1px;
+      if (!i)
+      {
+         sample.flags = DISPWIDG_FLAG_TASK;
+         gfx_widgets_draw_task_msg(widgets, disp, ctx, &sample, userdata, dims, 0);
+      }
+      else
+      {
+         sample.flags = 0;
+         sample.layout.text_height = font->line_height;
+         gfx_widgets_draw_regular_msg(widgets, disp, ctx, &sample, userdata, dims);
+      }
    }
 }
 
@@ -2149,7 +2218,8 @@ bool gfx_widgets_visible(void *data)
 
    if (notifications_hidden)
       return false;
-   if (video_info->widget_volume_preview || video_info->widget_core_message_placing)
+   if (video_info->widget_volume_preview || video_info->widget_core_message_placing
+         || video_info->widget_notification_placing)
       return true;
 
 #ifdef HAVE_TRANSLATE
@@ -2496,7 +2566,10 @@ static void gfx_widgets_frame_state(void *data)
    }
 
    /* Draw all messages */
-   if (p_dispwidget->current_msgs_size)
+   p_dispwidget->msg_queue_position = video_info->widget_notification_position;
+   if (video_info->widget_notification_placing)
+      gfx_widgets_queue_preview(p_dispwidget, p_disp, dispctx, userdata, video_info->dims);
+   else if (p_dispwidget->current_msgs_size)
    {
       unsigned alt_slot = 0;
 

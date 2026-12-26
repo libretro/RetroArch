@@ -29840,6 +29840,10 @@ MSG_HASH(
    "Paste Color"
    )
 MSG_HASH(
+   MSG_EDIT_NOTIFICATION_STACK,
+   "Edit Notification Stack"
+   )
+MSG_HASH(
    MSG_EDIT_CORE_MESSAGE,
    "Edit Core Message"
    )

@@ -748,6 +748,8 @@ typedef struct video_frame_info
    bool menu_linear_filter;
    bool widget_volume_preview;
    bool widget_volume_placing;
+   bool widget_notification_placing;
+   uint8_t widget_notification_position;
    bool widget_core_message_placing;
    uint8_t widget_core_message_position;
    uint8_t widget_volume_position;

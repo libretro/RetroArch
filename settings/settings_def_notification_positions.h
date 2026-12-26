@@ -12,6 +12,11 @@ S_FLOAT_EX(video_font_size, VIDEO_FONT_SIZE,
       DEFAULT_FONT_SIZE, SETTING_FMT_1, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 1.00, 100.00, 1.0, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
       "Notification Size",
       "Specify the font size in points. When widgets are used, this size has effect only to on-screen statistics display.")
+S_UINT_EX(widget_notification_position, WIDGET_NOTIFICATION_POSITION,
+      "widget_notification_position",
+      6, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 6, 8, 1, 0, setting_action_ok_uint, setting_get_string_representation_uint_widget_volume_position, NULL, NULL, NULL, NULL, ST_UI_TYPE_UINT_COMBOBOX,
+      "Notification Stack Position",
+      "Choose where notifications and compact progress bars appear on the screen.")
 S_UINT_EX(widget_core_message_position, WIDGET_CORE_MESSAGE_POSITION,
       "widget_core_message_position",
       6, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 1, 8, 1, 0, setting_action_ok_uint, setting_get_string_representation_uint_widget_volume_position, NULL, NULL, NULL, NULL, ST_UI_TYPE_UINT_COMBOBOX,
