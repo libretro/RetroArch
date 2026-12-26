@@ -4663,6 +4663,7 @@ unsigned menu_settings_group(const menu_rows_t *list, size_t i)
       case MENU_ENUM_LABEL_VIDEO_D3D9EX_PRESENT:
       case MENU_ENUM_LABEL_VIDEO_WAITABLE_SWAPCHAINS:
       case MENU_ENUM_LABEL_VIDEO_SKIP_DUPE_FRAMES:
+      case MENU_ENUM_LABEL_VIDEO_SKIP_LATE_FRAMES:
       case MENU_ENUM_LABEL_VIDEO_MAX_FRAME_LATENCY:
       case MENU_ENUM_LABEL_VIDEO_MAX_SWAPCHAIN_IMAGES:
          return 117;

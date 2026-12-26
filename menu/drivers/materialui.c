@@ -4735,6 +4735,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_VIDEO_DRIVER_PACING:
          return MUI_TEXTURE_DRIVERS;
       case MENU_ENUM_LABEL_VIDEO_SKIP_DUPE_FRAMES:
+      case MENU_ENUM_LABEL_VIDEO_SKIP_LATE_FRAMES:
          return MUI_TEXTURE_FAST_FORWARD;
       case MENU_ENUM_LABEL_VIDEO_MAX_FRAME_LATENCY:
       case MENU_ENUM_LABEL_VIDEO_HARD_SYNC_FRAMES:

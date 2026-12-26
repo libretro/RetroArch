@@ -12583,6 +12583,63 @@ float video_driver_get_refresh_rate(void)
    return 0.0f;
 }
 
+bool video_driver_late_wait_set(video_late_wait_t *wait, bool enable)
+{
+   bool was_on       = wait->period_us != 0;
+   float hz          = enable ? video_driver_get_refresh_rate() : 0.0f;
+   wait->period_us   = enable
+      ? (int64_t)(1000000.0f / (hz > 1.0f ? hz : 60.0f)) : 0;
+   retro_atomic_store_relaxed_int(&video_state_get_ptr()->late_hold, 0);
+   return enable && !was_on;
+}
+
+/* The wait ends half a period behind the schedule at most, so that the
+ * time lost to a stall does not add up. The schedule runs 0.5% slow, to
+ * follow a display that does. */
+int64_t video_driver_late_wait_begin(video_late_wait_t *wait)
+{
+   int64_t left;
+   int64_t now       = (int64_t)cpu_features_get_time_usec();
+   wait->due_us     += wait->period_us + wait->period_us / 200;
+   if (now - wait->due_us > wait->period_us * 4)
+      wait->due_us   = now;
+   left              = wait->due_us + wait->period_us / 2 - now;
+   return left > 0 ? left : 0;
+}
+
+void video_driver_late_wait_end(video_late_wait_t *wait, bool missed)
+{
+   int64_t now       = (int64_t)cpu_features_get_time_usec();
+   if (!missed && now < wait->due_us)
+      wait->due_us   = now;
+   if (missed)
+      wait->hold     = 60;
+   else if (wait->hold)
+      wait->hold--;
+   retro_atomic_store_relaxed_int(&video_state_get_ptr()->late_hold,
+         wait->hold);
+}
+
+void video_driver_late_wait_skip(video_late_wait_t *wait)
+{
+   wait->skipped++;
+   retro_atomic_fetch_add_int(&video_state_get_ptr()->late_frames, 1);
+}
+
+bool video_driver_can_skip_late_frames(void)
+{
+   const char *ident = video_driver_get_ident();
+   if (string_is_equal(ident, "vulkan"))
+      return true;
+#if defined(HAVE_WAYLAND) && defined(HAVE_EGL)
+   if (     string_is_equal(ident, "gl")
+         || string_is_equal(ident, "glcore"))
+      return string_is_equal(
+            video_state_get_ptr()->current_video_context.ident, "wayland");
+#endif
+   return false;
+}
+
 
 /* The largest window at 'aspect' (0: any shape) inside an area, kept
  * 'margin' in from each edge; the margin gives way where it would
@@ -13123,6 +13180,10 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
    /* Reset video frame count */
    video_st->frame_count             = 0;
    video_st->frame_drop_count        = 0;
+   video_st->frame_late_count        = 0;
+   video_st->late_frames_seen        = 0;
+   retro_atomic_int_init(&video_st->late_hold, 0);
+   retro_atomic_int_init(&video_st->late_frames, 0);
 
    tmp                               = input_driver_get_current();
    input_driver_video_init_begin();
@@ -13815,6 +13876,12 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
 
       __len = video_driver_stat_appendf(video_st->stat_text, __len,
             " -Dropped:  %6u\n", video_st->frame_drop_count);
+
+      if (     settings->bools.video_skip_late_frames
+            && settings->bools.video_vsync
+            && video_driver_can_skip_late_frames())
+         __len = video_driver_stat_appendf(video_st->stat_text, __len,
+               " -Skipped:  %6u\n", video_st->frame_late_count);
 
 #ifdef HAVE_THREADS
       /* What handing the frame to the video thread costs the
@@ -14693,6 +14760,15 @@ static bool video_driver_frame_present(const void *data, unsigned width,
                || (runloop_st->core_run_time > frame_time_av_info * 1.5f)
             )
             video_st->frame_drop_count++;
+      }
+
+      /* Frames the display was too late for, under the same terms */
+      {
+         unsigned late = (unsigned)retro_atomic_load_relaxed_int(
+               &video_st->late_frames);
+         if (video_st->frame_count > 8 && !menu_is_alive)
+            video_st->frame_late_count += late - video_st->late_frames_seen;
+         video_st->late_frames_seen     = late;
       }
 
       if (video_info.fps_show)
@@ -16264,8 +16340,11 @@ void video_frame_delay(video_driver_state_t *video_st,
 
    video_st->frame_delay_effective = video_frame_delay_effective;
 
-   /* Never apply frame delay when slow/fastmotion is active */
-   if (video_frame_delay_effective > 0 && !skip_delay)
+   /* Never apply frame delay when slow/fastmotion is active, or in the
+    * second after the display was late */
+   if (     video_frame_delay_effective > 0
+         && !skip_delay
+         && !retro_atomic_load_relaxed_int(&video_st->late_hold))
    {
       unsigned delay_us = (unsigned)video_frame_delay_effective * 1000;
 

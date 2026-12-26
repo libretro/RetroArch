@@ -271,6 +271,7 @@ typedef struct vulkan_swapchain_settings
    bool     adaptive_vsync;
    bool     windowed_fullscreen;
    bool     dxgi_present;
+   bool     skip_late_frames;
 } vulkan_swapchain_settings_t;
 
 typedef struct vulkan_context
@@ -609,6 +610,8 @@ typedef struct gfx_ctx_vulkan_data
    /* Bound on the acquire fence wait, from the display's rate. */
    int64_t acquire_timeout_us;
 #endif
+   /* Skip Late Frames: on, the mailbox thread waits out a late image. */
+   video_late_wait_t late;
 #ifdef HAVE_OPENXR
    /* A headset's own context (the Quest's): OpenXR starts whatever
     * Headset Output says, and a failure falls through to the flat

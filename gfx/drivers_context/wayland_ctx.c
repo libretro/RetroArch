@@ -307,6 +307,7 @@ static void *gfx_ctx_wl_init(void *data)
          &wl))
       goto error;
    wl->max_swapchain_images = config_get_ptr()->uints.video_max_swapchain_images;
+   wl->skip_late_frames     = config_get_ptr()->bools.video_skip_late_frames;
 #ifdef HAVE_EGL
    if (!gfx_ctx_wl_egl_init_context(wl))
       goto error;
@@ -602,6 +603,9 @@ static void gfx_ctx_wl_destroy(void *data)
    /* Secondaries go before the context, kept or not */
    wl_video_windows_free(wl, gfx_ctx_wl_window_destroy);
 #endif
+   if (wl->late.skipped)
+      RARCH_LOG("[Wayland] Late frames skipped: %u.\n", wl->late.skipped);
+   wl->late.skipped = 0;
    /* This context's HDR settings go with it */
    video_driver_modify_disp_flags(0,
            VIDEO_FLAG_HDR_SUPPORT
@@ -616,7 +620,13 @@ static void gfx_ctx_wl_set_swap_interval(void *data, int swap_interval)
    gfx_ctx_wayland_data_t *wl = (gfx_ctx_wayland_data_t*)data;
 
 #ifdef HAVE_EGL
-   egl_set_swap_interval(&wl->egl, swap_interval);
+   /* EGL cannot bound its wait: it does none, and the swap waits on the
+    * compositor's frame callback itself */
+   bool late         = wl->skip_late_frames
+         && (swap_interval == 1 || swap_interval == -1);
+   if (video_driver_late_wait_set(&wl->late, late))
+      RARCH_LOG("[Wayland] Skipping late frames with vsync.\n");
+   egl_set_swap_interval(&wl->egl, late ? 0 : swap_interval);
 #endif
    wl->swap_interval = swap_interval;
 
@@ -768,6 +778,31 @@ static bool gfx_ctx_wl_bind_api(void *data,
    return false;
 }
 
+#ifdef HAVE_EGL
+/* Vsync, but a late compositor costs a frame shown rather than a core
+ * frame. The callback says the last frame was taken; while it is still
+ * out, nothing more goes to the compositor. */
+static void gfx_ctx_wl_swap_late(gfx_ctx_wayland_data_t *wl)
+{
+   if (wl_frame_wait_keep(&wl->frame, wl->input.dpy, 0))
+   {
+      wl_frame_request(&wl->frame, wl->input.dpy, wl->surface);
+      if (wl->present.clock)
+      {
+         wl_present_dispatch(&wl->present, wl->input.dpy);
+         wl_present_request(&wl->present, wl->surface);
+      }
+      egl_swap_buffers(&wl->egl);
+   }
+   else
+      video_driver_late_wait_skip(&wl->late);
+
+   video_driver_late_wait_end(&wl->late,
+         !wl_frame_wait_keep(&wl->frame, wl->input.dpy,
+            video_driver_late_wait_begin(&wl->late)));
+}
+#endif
+
 static void gfx_ctx_wl_swap_buffers(void *data)
 {
 #ifdef HAVE_EGL
@@ -787,6 +822,14 @@ static void gfx_ctx_wl_swap_buffers(void *data)
    bool frame_throttle            = (max_swapchain_images <= 2)
       && (wl->egl.interval != 0)
       && !wl->suspended;
+
+   if (wl->late.period_us && !wl->suspended)
+   {
+      gfx_ctx_wl_swap_late(wl);
+      return;
+   }
+   /* Fast-forward, or hidden: one left out may never come */
+   wl_frame_cancel(&wl->frame);
 
    if (frame_throttle)
       wl_frame_request(&wl->frame, wl->input.dpy, wl->surface);

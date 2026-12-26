@@ -278,6 +278,38 @@ bool wl_frame_wait(wl_frame_t *frame, struct wl_display *dpy,
    return frame->done;
 }
 
+bool wl_frame_wait_keep(wl_frame_t *frame, struct wl_display *dpy,
+      retro_time_t timeout_us)
+{
+   struct pollfd pfd;
+   cpu_features_bound_t bound;
+   pfd.fd     = wl_display_get_fd(dpy);
+   pfd.events = POLLIN;
+   cpu_features_bound_begin(&bound, timeout_us);
+
+   while (frame->cb)
+   {
+      if (wl_display_dispatch_queue_pending(dpy, frame->queue) < 0)
+         break;
+      if (!frame->cb)
+         break;
+      if (wl_display_prepare_read_queue(dpy, frame->queue) == -1)
+         continue;
+      wl_display_flush(dpy);
+      pfd.revents = 0;
+      if (poll(&pfd, 1, (int)((cpu_features_bound_left(&bound) + 999)
+                  / 1000)) <= 0)
+      {
+         wl_display_cancel_read(dpy);
+         break;
+      }
+      if (wl_display_read_events(dpy) < 0)
+         break;
+   }
+
+   return !frame->cb;
+}
+
 void wl_frame_cancel(wl_frame_t *frame)
 {
    if (frame->cb)
