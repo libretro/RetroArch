@@ -117,6 +117,7 @@ typedef struct d3d8_video
 {
    overlay_t *menu;
    void *renderchain_data;
+   void *kept_chain;            /* renderchain_data, while a reset runs */
 
    struct video_viewport vp;
    struct video_shader shader;
@@ -819,8 +820,9 @@ static void d3d8_render(
          frame_height = MIN(frame_height, VIDEO_SCALE_H(chain->tex_dims));
       }
    }
-   d3d8_blit_to_texture(chain, frame, frame_width, frame_height, pitch,
-         info);
+   if (frame)
+      d3d8_blit_to_texture(chain, frame, frame_width, frame_height, pitch,
+            info);
    d3d8_set_vertices(d3d, chain, 1, frame_width, frame_height, chain->frame_count);
    d3d8_draw_frame(d3d, d3dr, chain);
    chain->frame_count++;
@@ -869,6 +871,17 @@ static INLINE void *d3d8_vertex_buffer_new(
    return buf;
 }
 
+static void d3d8_setup_states(LPDIRECT3DDEVICE8 d3dr)
+{
+   IDirect3DDevice8_SetTextureStageState(d3dr, 0,
+         (D3DTEXTURESTAGESTATETYPE)D3DTSS_ADDRESSU, D3DTADDRESS_BORDER);
+   IDirect3DDevice8_SetTextureStageState(d3dr, 0,
+         (D3DTEXTURESTAGESTATETYPE)D3DTSS_ADDRESSV, D3DTADDRESS_BORDER);
+   IDirect3DDevice8_SetRenderState(d3dr, D3DRS_LIGHTING, 0);
+   IDirect3DDevice8_SetRenderState(d3dr, D3DRS_CULLMODE, D3DCULL_NONE);
+   IDirect3DDevice8_SetRenderState(d3dr, D3DRS_ZENABLE,  FALSE);
+}
+
 static bool d3d8_setup_init(void *data,
       const video_info_t *video_info,
       void *dev_data,
@@ -910,14 +923,6 @@ static bool d3d8_setup_init(void *data,
 
    if (!chain->tex)
       return false;
-
-   IDirect3DDevice8_SetTextureStageState(d3dr, 0,
-         (D3DTEXTURESTAGESTATETYPE)D3DTSS_ADDRESSU, D3DTADDRESS_BORDER);
-   IDirect3DDevice8_SetTextureStageState(d3dr, 0,
-         (D3DTEXTURESTAGESTATETYPE)D3DTSS_ADDRESSV, D3DTADDRESS_BORDER);
-   IDirect3DDevice8_SetRenderState(d3dr, D3DRS_LIGHTING, 0);
-   IDirect3DDevice8_SetRenderState(d3dr, D3DRS_CULLMODE, D3DCULL_NONE);
-   IDirect3DDevice8_SetRenderState(d3dr, D3DRS_ZENABLE,  FALSE);
 
    /* FIXME */
    if (!VIDEO_SCALE_W(custom_vp->dims))
@@ -2519,6 +2524,9 @@ static bool d3d8_initialize(d3d8_video_t *d3d, const video_info_t *info)
       d3d8_make_d3dpp(d3d, info, &d3dpp);
       if (!d3d8_reset(d3d->dev, &d3dpp))
       {
+         /* Another device: nothing of the old one's is any use */
+         d3d->renderchain_data = d3d->kept_chain;
+         d3d->kept_chain       = NULL;
          d3d8_deinitialize(d3d);
          IDirect3D8_Release(d3d->d3d8);
          d3d->d3d8 = NULL;
@@ -2549,16 +2557,25 @@ static bool d3d8_initialize(d3d8_video_t *d3d, const video_info_t *info)
          info->input_scale * RARCH_SCALE_BASE);
    link_info.pass               = &d3d->shader.pass[0];
 
-   d3d->renderchain_data        = d3d8_renderchain_new();
+   if (d3d->kept_chain)
+   {
+      d3d->renderchain_data     = d3d->kept_chain;
+      d3d->kept_chain           = NULL;
+   }
+   else
+   {
+      d3d->renderchain_data     = d3d8_renderchain_new();
 
-   if (
-         !d3d8_setup_init(
-            d3d,
-            &d3d->video_info,
-            d3d->dev, &link_info,
-            d3d->video_info.rgb32)
-      )
-      return false;
+      if (
+            !d3d8_setup_init(
+               d3d,
+               &d3d->video_info,
+               d3d->dev, &link_info,
+               d3d->video_info.rgb32)
+         )
+         return false;
+   }
+   d3d8_setup_states(d3d->dev);
 
    /* d3d->vp.full_* was written by the caller (d3d8_init_internal
     * has already called set_size at this point). */
@@ -2591,9 +2608,27 @@ static bool d3d8_initialize(d3d8_video_t *d3d, const video_info_t *info)
 static bool d3d8_restore(void *data)
 {
    d3d8_video_t            *d3d = (d3d8_video_t*)data;
+   d3d8_renderchain_t    *chain = NULL;
 
    if (!d3d)
       return false;
+
+   /* The frame's texture is managed, and comes through a reset with the
+    * last frame in it: a dupe, or a redraw, may be all that follows */
+   if ((chain = (d3d8_renderchain_t*)d3d->renderchain_data))
+   {
+      if (chain->lent)
+      {
+         /* The core may have written over it, and is to let go of it */
+         d3d8_sw_fb_unlock(chain);
+         chain->content_dims = 0;
+         chain->held         = NULL;
+         video_driver_cached_frame_retire();
+      }
+      IDirect3DDevice8_SetTexture(d3d->dev, 0, NULL);
+      d3d->kept_chain       = chain;
+      d3d->renderchain_data = NULL;
+   }
 
    d3d8_deinitialize(d3d);
 
@@ -3838,6 +3873,8 @@ static bool d3d8_frame(void *data, const void *frame,
    bool menu_is_alive                  = (video_info->menu_st_flags & MENU_ST_FLAG_ALIVE) ? true : false;
 #endif
    bool views_per_eye                  = false;
+   bool redraw                         = false;
+   bool held                           = false;
 #ifdef D3D8_VIEWS
    void *view_chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_rect_t view_rects[RETRO_VIDEO_VIEWS_MAX];
@@ -3856,15 +3893,14 @@ static bool d3d8_frame(void *data, const void *frame,
       d3d->read_surface = NULL;
    }
 #endif
-   if (!frame
 #ifdef D3D8_VIEWS
-         /* Drawn again from the views' textures when it moved them */
-         && !(   d3d->views.active && !d3d->needs_restore
-              && dims == d3d->views.frame_dims
-              && !video_views_layout_same(&video_info->views_layout,
-                    &d3d->views.layout))
+   /* Drawn again from the views' textures when it moved them */
+   redraw = !frame && d3d->views.active && !d3d->needs_restore
+         && dims == d3d->views.frame_dims
+         && !video_views_layout_same(&video_info->views_layout,
+               &d3d->views.layout);
 #endif
-      )
+   if (!frame && !redraw && !video_info->frame_repeat)
       return true;
 
    /* We cannot recover in fullscreen. */
@@ -3886,6 +3922,20 @@ static bool d3d8_frame(void *data, const void *frame,
       }
    }
 
+   /* No frame, but the last one asked for again: from the texture, unless
+    * the core has it or the views left it where it was pushed */
+   if (!frame && !redraw)
+   {
+      d3d8_renderchain_t *chain = (d3d8_renderchain_t*)d3d->renderchain_data;
+      if (     !chain || !chain->content_dims || chain->lent
+            || (chain->held && (chain->held_off
+                  || chain->held_pitch != chain->lent_pitch)))
+         return true;
+      frame_width  = VIDEO_SCALE_W(chain->content_dims);
+      frame_height = VIDEO_SCALE_H(chain->content_dims);
+      held         = true;
+   }
+
 #ifdef D3D8_VIEWS
    d3d->views.frame_dims = dims;
    views = d3d8_views_setup(d3d, video_info, msg, &views_blend,
@@ -3903,7 +3953,7 @@ static bool d3d8_frame(void *data, const void *frame,
    views_per_eye = video_views_ui_per_eye(&video_info->views,
          &video_info->views_layout, true);
    /* Nothing to draw the frame whole from */
-   if (!frame && !views)
+   if (!frame && !views && !held)
       return true;
 #endif
 
