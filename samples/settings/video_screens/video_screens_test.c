@@ -22369,6 +22369,633 @@ static void test_layout_display_back(void)
    layout_display_back_screen(true);
 }
 
+/* The row @label shown has @text under it, as a menu driver reads it, and
+ * @plain in the desktop companion, which builds its page once */
+static bool layout_why_is(const char *label, const char *text,
+      enum msg_hash_enums id, enum msg_hash_enums plain)
+{
+   char path[NAME_MAX_LENGTH];
+   char sublabel[MENU_LABEL_MAX_LENGTH];
+   struct menu_row_view entry;
+   size_t i = window_menu_index(&window_menu_shown, label);
+   if (i >= window_menu_shown.size)
+      return false;
+   menu_cbs_sublabel_for_enum(id, 0, 0, sublabel, sizeof(sublabel));
+   if (!string_is_equal(sublabel, msg_hash_to_str(plain)))
+      return false;
+   MENU_ENTRY_INITIALIZE(entry);
+   entry.path_buffer     = path;
+   entry.sublabel_buffer = sublabel;
+   menu_entry_get(&entry, 0, i, NULL, true);
+   return string_is_equal(entry.sublabel,
+         text ? text : msg_hash_to_str(plain));
+}
+
+/* Game Screens' Screen Layout says that the display @name has its own, or
+ * with NULL what it always says */
+static bool layout_why_main(const char *name)
+{
+   char text[256];
+   if (name)
+      snprintf(text, sizeof(text), "%s has its own layout. "
+            "This one is for the other displays.", name);
+   return layout_why_is("video_screen_layout", name ? text : NULL,
+         MENU_ENUM_LABEL_VIDEO_SCREEN_LAYOUT,
+         MENU_ENUM_SUBLABEL_VIDEO_SCREEN_LAYOUT);
+}
+
+/* The same for the one of a display's page and @text */
+static bool layout_why_page(const char *text)
+{
+   return layout_why_is("video_layout_display_layout", text,
+         MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_LAYOUT,
+         MENU_ENUM_SUBLABEL_VIDEO_LAYOUT_DISPLAY_LAYOUT);
+}
+
+/* A frame and a menu iteration; whether that built the list shown again */
+static bool layout_why_frame(void)
+{
+   layout_menu_in_place = false;
+   layout_display_frame();
+   layout_display_iterate();
+   return layout_menu_in_place;
+}
+
+static const char layout_why_screens[] =
+   "Shows once this display has two game screens.";
+static const char layout_why_default[] =
+   "The default layout is used while a headset or local multiplayer is "
+   "running.";
+
+static void test_layout_why_partial(void)
+{
+   static const char *const routed[2][3] = {
+      { "Built-in Screen", "Built-in Screen", "Built-in Screen" },
+      { "Built-in Screen", "DP Screen", "DP Screen" }
+   };
+   static const char *const keys[2] = { "Built-in Screen", "DP Screen" };
+   video_layout_values_t values;
+   char path[PATH_MAX_LENGTH];
+   char text[128];
+   unsigned i;
+
+   layout_pair_begin();
+   screens_file_begin("Partial Layout", path, sizeof(path));
+   layout_menu_open();
+   for (i = 0; i < ARRAY_SIZE(keys); i++)
+   {
+      snprintf(text, sizeof(text),
+            "video_layout_display1_name = \"%s\"\n"
+            "video_layout_display1_gap = \"6\"\n", keys[i]);
+      screens_file_write(path, text);
+      screens_layout_load("Partial Layout");
+      layout_pair_map(3);
+      layout_pair_displays(routed[i], 3);
+      layout_display_set(NULL, VIDEO_SCREEN_LAYOUT_VERTICAL);
+      layout_why_frame();
+      CHECK(layout_why_main(NULL));
+      CHECK(video_driver_screen_layout_get(keys[i], &values));
+      CHECK(values.gap == 6);
+      layout_display_set(NULL, VIDEO_SCREEN_LAYOUT_HORIZONTAL);
+      layout_why_frame();
+      CHECK(video_driver_screen_layout_get(keys[i], &values));
+      CHECK(values.layout == VIDEO_SCREEN_LAYOUT_HORIZONTAL);
+      CHECK(layout_why_main(NULL));
+      layout_display_set(keys[i], VIDEO_SCREEN_LAYOUT_HORIZONTAL);
+      layout_why_frame();
+      CHECK(layout_why_main(keys[i]));
+   }
+   screens_file_end();
+   hdr_menu_close();
+   layout_pair_end();
+}
+
+#ifdef HAVE_THREADS
+typedef struct
+{
+   slock_t *lock;
+   scond_t *cond;
+   menu_rows_t draws;
+   retro_atomic_int_t done;
+   bool ready;
+   bool coherent;
+   bool valid_page;
+   bool valid_row;
+   bool valid_values;
+} layout_menu_reader_t;
+
+static const char layout_why_panel[] = "Built-in Screen has its own layout. "
+      "This one is for the other displays.";
+
+static const struct
+{
+   enum msg_hash_enums id;
+   const char *text[2];
+} layout_menu_draw_rows[] = {
+   { MENU_ENUM_LABEL_VIDEO_SCREEN_LAYOUT, { "Vertical", "Horizontal" } },
+   { MENU_ENUM_LABEL_VIDEO_SCREEN_SWAP, { "OFF", "ON" } },
+   { MENU_ENUM_LABEL_VIDEO_SCREEN_RATIO, { "2.0", "3.0" } },
+   { MENU_ENUM_LABEL_VIDEO_SCREEN_SMALL_POSITION, { "Right", "Left" } },
+   { MENU_ENUM_LABEL_VIDEO_SCREEN_SMALL_SIZE, { "50%", "75%" } },
+   { MENU_ENUM_LABEL_VIDEO_SCREEN_GAP, { "4", "8" } },
+   { MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_LAYOUT, { "Vertical", "Hybrid" } },
+   { MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_RATIO, { "2.0", "3.0" } },
+   { MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SMALL_POSITION, { "Right", "Left" } },
+   { MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SMALL_SIZE, { "50%", "75%" } },
+   { MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_GAP, { "4", "8" } }
+};
+
+static void layout_menu_draw_value(menu_rows_t *list, unsigned row,
+      struct menu_row_view *entry, char value[NAME_MAX_LENGTH])
+{
+   MENU_ENTRY_INITIALIZE((*entry));
+   entry->value_buffer = value;
+   entry->flags |= MENU_ENTRY_FLAG_VALUE_ENABLED
+                | MENU_ENTRY_FLAG_BASELINE_ENABLED;
+   menu_entry_get_draw(entry, row, list);
+}
+
+static void layout_menu_edit_value(menu_rows_t *list, unsigned row,
+      enum menu_action action, const char *expected, bool differs)
+{
+   const struct menu_row *item = &list->list[row];
+   const menu_file_list_cbs_t *cbs =
+         (const menu_file_list_cbs_t*)item->actiondata;
+   rarch_setting_t *setting = cbs->setting;
+   rarch_setting_t before;
+   struct menu_row_view entry;
+   char value[NAME_MAX_LENGTH];
+
+   CHECK(setting->cmd_trigger_idx == CMD_EVENT_NONE);
+   CHECK(!(setting->flags & (SD_FLAG_CMD_APPLY_AUTO
+         | SD_FLAG_CMD_TRIGGER_EVENT_TRIGGERED | SD_FLAG_EXIT)));
+   memcpy(&before, setting, sizeof(before));
+   CHECK(menu_action_handle_setting(setting, item->type, action, false) == 0);
+   CHECK(memcmp(&before, setting, sizeof(before)) == 0);
+   layout_menu_draw_value(list, row, &entry, value);
+   CHECK(string_is_equal(value, expected));
+   CHECK(!!(entry.flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS) == differs);
+}
+
+/* The worker owns its row list, but draws the same settings as Ozone. */
+static void layout_menu_read_concurrently(void *data)
+{
+   layout_menu_reader_t *reader = (layout_menu_reader_t*)data;
+   char text[128];
+   char value[NAME_MAX_LENGTH];
+   slock_lock(reader->lock);
+   reader->ready = true;
+   scond_signal(reader->cond);
+   slock_unlock(reader->lock);
+   do
+   {
+      size_t len;
+      unsigned row;
+      struct menu_row_view entry;
+      for (row = 0; row < ARRAY_SIZE(layout_menu_draw_rows); row++)
+      {
+         layout_menu_draw_value(&reader->draws, row, &entry, value);
+         if (     !string_is_equal(value, layout_menu_draw_rows[row].text[0])
+               && !string_is_equal(value, layout_menu_draw_rows[row].text[1]))
+            reader->valid_values = false;
+      }
+      menu_setting_video_layout_display_repr(0, text, sizeof(text));
+      if (!string_is_equal(text, "Default") && !string_is_equal(text, "Hybrid"))
+         reader->valid_row = false;
+      len = menu_setting_video_layout_unseen(true, text, sizeof(text));
+      if (len && !string_is_equal(text, layout_why_screens))
+         reader->valid_page = false;
+      len = menu_setting_video_layout_unseen(false, text, sizeof(text));
+      if (len && !string_is_equal(text, layout_why_panel))
+         reader->coherent = false;
+   } while (!retro_atomic_load_acquire_int(&reader->done));
+}
+
+static void test_layout_menu_publication(void)
+{
+   /* Indices of the edited rows in layout_menu_draw_rows. */
+   enum { DEFAULT_LAYOUT = 0, LAYOUT_SWAP = 1, DISPLAY_LAYOUT = 6 };
+   static const char *const displays[2][2] = {
+      { "Built-in Screen", "DP Screen" },
+      { "Built-in Screen", "Built-in Screen" }
+   };
+   static const video_layout_values_t defaults[2] = {
+      { 2.0f, VIDEO_SCREEN_LAYOUT_VERTICAL, 4, VIDEO_SMALL_POSITION_RIGHT,
+         50, false },
+      { 3.0f, VIDEO_SCREEN_LAYOUT_HORIZONTAL, 8, VIDEO_SMALL_POSITION_LEFT,
+         75, true }
+   };
+   const unsigned all = VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_COUNT) - 1;
+   layout_menu_reader_t reader;
+   sthread_t *thread = NULL;
+   video_layout_values_t panel = defaults[1];
+   settings_t *settings        = config_get_ptr();
+   char text[128];
+   char value[NAME_MAX_LENGTH];
+   unsigned i;
+
+   layout_pair_begin();
+   layout_pair_map(2);
+   video_driver_screen_layout_clear("Built-in Screen");
+   video_driver_screen_layout_clear("DP Screen");
+   video_driver_screen_layout_set(NULL, all, &defaults[0]);
+   layout_pair_displays(displays[0], 2);
+   layout_display_frame();
+   layout_menu_open();
+   CHECK(menu_setting_video_layout_display_open("Built-in Screen"));
+   CHECK(menu_setting_video_layout_display_list());
+   CHECK(layout_why_main(NULL));
+   panel.layout = VIDEO_SCREEN_LAYOUT_HYBRID;
+   settings->uints.menu_changed_setting_color = MENU_CHANGED_SETTING_COLOR_AUTO;
+   settings->ints.menu_changed_setting_source = MENU_CHANGED_SETTING_SOURCE_DEFAULT;
+   config_baseline_menu_open();
+
+   memset(&reader, 0, sizeof(reader));
+   reader.lock       = slock_new();
+   reader.cond       = scond_new();
+   reader.coherent   = true;
+   reader.valid_page = true;
+   reader.valid_row  = true;
+   reader.valid_values = true;
+   for (i = 0; i < ARRAY_SIZE(layout_menu_draw_rows); i++)
+   {
+      rarch_setting_t *setting = menu_setting_find_enum(layout_menu_draw_rows[i].id);
+      CHECK(setting && menu_entries_append(&reader.draws,
+               setting->short_description, setting->name, setting->enum_idx,
+               0, 0, 0, setting));
+   }
+   if (reader.lock && reader.cond)
+      thread = sthread_create(layout_menu_read_concurrently, &reader);
+   CHECK(thread != NULL);
+   if (thread)
+   {
+      slock_lock(reader.lock);
+      while (!reader.ready)
+         scond_wait(reader.cond, reader.lock);
+      slock_unlock(reader.lock);
+      for (i = 0; i < 128; i++)
+      {
+         bool own = !(i & 1);
+         unsigned row;
+         struct menu_row_view entry;
+         video_driver_screen_layout_set(NULL, all, &defaults[own]);
+         if (own)
+            video_driver_screen_layout_set("Built-in Screen", all, &panel);
+         else
+            video_driver_screen_layout_clear("Built-in Screen");
+         layout_pair_displays(displays[own], 2);
+         layout_display_frame();
+         CHECK(menu_setting_video_layout_display_open(
+                  own ? "Built-in Screen" : "DP Screen"));
+         CHECK(menu_setting_video_layout_display_list());
+         menu_setting_video_screens_shown();
+         for (row = 0; row < ARRAY_SIZE(layout_menu_draw_rows); row++)
+         {
+            layout_menu_draw_value(&reader.draws, row, &entry, value);
+            CHECK(string_is_equal(value, layout_menu_draw_rows[row].text[own]));
+            CHECK(entry.dropdown_id == MSG_UNKNOWN);
+            CHECK(!menu_setting_has_diagram(&entry));
+            if (!row)
+               CHECK(!!(entry.flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS) == own);
+         }
+         if (own)
+         {
+            CHECK(menu_setting_video_layout_unseen(false, text, sizeof(text)));
+            CHECK(string_is_equal(text, layout_why_panel));
+         }
+         else
+            CHECK(!menu_setting_video_layout_unseen(false, text, sizeof(text)));
+         menu_setting_video_layout_display_repr(0, text, sizeof(text));
+         CHECK(string_is_equal(text, own ? "Hybrid" : "Default"));
+         if (own)
+            CHECK(!menu_setting_video_layout_unseen(true, text, sizeof(text)));
+         else
+         {
+            CHECK(menu_setting_video_layout_unseen(true, text, sizeof(text)));
+            CHECK(string_is_equal(text, layout_why_screens));
+         }
+         /* Actions update the values, not the descriptors the worker draws. */
+         if (own)
+         {
+            layout_menu_edit_value(&reader.draws, DEFAULT_LAYOUT,
+                  MENU_ACTION_START, "Vertical", false);
+            layout_menu_edit_value(&reader.draws, DISPLAY_LAYOUT,
+                  MENU_ACTION_START, "Vertical", false);
+         }
+         else
+         {
+            layout_menu_edit_value(&reader.draws, DEFAULT_LAYOUT,
+                  MENU_ACTION_RIGHT, "Horizontal", true);
+            layout_menu_edit_value(&reader.draws, DEFAULT_LAYOUT,
+                  MENU_ACTION_LEFT, "Vertical", false);
+            layout_menu_edit_value(&reader.draws, LAYOUT_SWAP,
+                  MENU_ACTION_OK, "ON", true);
+            layout_menu_edit_value(&reader.draws, LAYOUT_SWAP,
+                  MENU_ACTION_OK, "OFF", false);
+         }
+      }
+      retro_atomic_store_release_int(&reader.done, 1);
+      sthread_join(thread);
+      CHECK(reader.coherent);
+      CHECK(reader.valid_page);
+      CHECK(reader.valid_row);
+      CHECK(reader.valid_values);
+   }
+   if (reader.cond)
+      scond_free(reader.cond);
+   if (reader.lock)
+      slock_free(reader.lock);
+   menu_rows_deinitialize(&reader.draws);
+   hdr_menu_close();
+   layout_pair_end();
+}
+#endif
+
+/* RetroArch is on a phone's panel, "DP Screen" is docked. The one with a
+ * layout of its own is named while no other display has two screens to lay
+ * out by the default; RetroArch's comes first. */
+static void layout_why_docked(void)
+{
+   static const struct
+   {
+      const char *displays[3];
+      unsigned own;      /* a bit a display with a layout of its own */
+      const char *name;
+   } cases[] = {
+      { { "Built-in Screen", "DP Screen", "DP Screen" }, 0x2, "DP Screen" },
+      { { "Built-in Screen", "DP Screen", "DP Screen" }, 0,   NULL },
+      { { "Built-in Screen", "DP Screen", "DP Screen" }, 0x1,
+         "Built-in Screen" },
+      { { VIDEO_WINDOW_DISPLAY_BOTH, "DP Screen", "DP Screen" },
+         0x2, "DP Screen" },
+      { { VIDEO_WINDOW_DISPLAY_BOTH, "DP Screen", "DP Screen" },
+         0x3, "Built-in Screen" },
+      /* Two screens on both */
+      { { "Built-in Screen", VIDEO_WINDOW_DISPLAY_BOTH, "DP Screen" },
+         0x2, NULL },
+      { { "Built-in Screen", VIDEO_WINDOW_DISPLAY_BOTH, "DP Screen" },
+         0x1, "Built-in Screen" },
+      /* DP Screen has the most, the panel has two all the same */
+      { { VIDEO_WINDOW_DISPLAY_BOTH, VIDEO_WINDOW_DISPLAY_BOTH,
+          "DP Screen" },                                 0x2, NULL },
+      { { "Built-in Screen", "Built-in Screen", "DP Screen" }, 0x2, NULL } };
+   static const char *const all[3]   = {
+      "DP Screen", "DP Screen", "DP Screen" };
+   static const char *const names[2] = { "Built-in Screen", "DP Screen" };
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   unsigned c, d;
+   layout_pair_begin();
+   layout_menu_open();
+   for (c = 0; c < ARRAY_SIZE(cases); c++)
+   {
+      for (d = 0; d < 2; d++)
+         if (cases[c].own & (1u << d))
+            layout_display_set(names[d], VIDEO_SCREEN_LAYOUT_HYBRID);
+         else
+            video_driver_screen_layout_clear(names[d]);
+      layout_pair_displays(cases[c].displays, 3);
+      layout_why_frame();
+      CHECK(layout_why_main(cases[c].name));
+      CHECK(!layout_why_frame());
+   }
+   /* What moves it without a layout written, and one that is */
+   video_driver_screen_layout_clear("Built-in Screen");
+   layout_display_set("DP Screen", VIDEO_SCREEN_LAYOUT_HYBRID);
+   layout_pair_displays(cases[0].displays, 3);
+   CHECK(layout_why_frame());
+   CHECK(layout_why_main("DP Screen"));
+   settings->bools.video_windows_enable = false;
+   CHECK(layout_why_frame());
+   CHECK(layout_why_main(NULL));
+   settings->bools.video_windows_enable = true;
+   CHECK(layout_why_frame());
+   CHECK(layout_why_main("DP Screen"));
+   video_driver_screen_layout_clear("DP Screen");
+   CHECK(layout_why_frame());
+   CHECK(layout_why_main(NULL));
+   /* The menu can run between the write and the frame that shows it */
+   layout_display_set("DP Screen", VIDEO_SCREEN_LAYOUT_HYBRID);
+   layout_display_iterate();
+   CHECK(layout_why_frame());
+   CHECK(layout_why_main("DP Screen"));
+   /* A screen each: neither layout shows */
+   layout_pair_map(2);
+   CHECK(layout_why_frame());
+   CHECK(layout_why_main(NULL));
+   /* Every screen on it, in a placed window and in RetroArch's */
+   layout_pair_map(3);
+   layout_pair_displays(all, 3);
+   for (d = 0; d < 2; d++)
+   {
+      layout_placed_list(1);
+      layout_why_frame();
+      CHECK(layout_why_main(NULL));
+      layout_placed_list_on(2, d);
+      CHECK(layout_why_frame());
+      CHECK(layout_why_main("DP Screen"));
+   }
+   /* A session has the default */
+   video_st->views.num_units = 2;
+   video_st->views.unit[1]   = 1;
+   video_st->views_gen++;
+   CHECK(layout_why_frame());
+   CHECK(layout_why_main(NULL));
+   hdr_menu_close();
+   layout_pair_end();
+}
+
+/* The menu is closed over Game Screens while RetroArch goes to a display
+ * with a layout of its own, and other things move after that: the list is
+ * built again once the menu is back */
+static void layout_why_closed(void)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   layout_display_begin();
+   layout_display_list(1);
+   layout_display_set("DP-1", VIDEO_SCREEN_LAYOUT_HYBRID);
+   layout_menu_open();
+   layout_why_frame();
+   CHECK(!layout_why_frame());
+   CHECK(layout_why_main(NULL));
+   menu_st->flags &= ~MENU_ST_FLAG_ALIVE;
+   layout_display_list(0);
+   layout_display_frame();
+   menu_setting_video_screens_shown();
+   layout_display_set("DP-2", VIDEO_SCREEN_LAYOUT_SINGLE);
+   layout_display_frame();
+   menu_setting_video_screens_shown();
+   CHECK(layout_why_frame());
+   CHECK(layout_why_main("DP-1"));
+   CHECK(!layout_why_frame());
+   hdr_menu_close();
+   layout_display_end();
+}
+
+/* Screen Layout says when an edit of it would show nothing: the default's
+ * while RetroArch's display has a layout of its own, a display's while it
+ * shows fewer than two screens, or while a headset or a session has the
+ * default. It says what the main thread last found: rows are drawn on the
+ * video thread under threaded video. */
+static void test_layout_why_shown(void)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   video_window_display_t display;
+   char name[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+#ifdef HAVE_OPENXR
+   unsigned state                 = VIDEO_XR_HEADSET_PRESENTING
+                                  | VIDEO_XR_HEADSET_VISIBLE;
+   video_xr_host_t host;
+   memset(&host, 0, sizeof(host));
+   host.state = menu_test_headset_state;
+   host.user  = &state;
+#endif
+   layout_display_begin();
+   layout_display_list(0);
+   layout_menu_open();
+   layout_why_frame();
+   CHECK(layout_why_main(NULL));
+   layout_display_set("DP-2", VIDEO_SCREEN_LAYOUT_HYBRID);
+   CHECK(!layout_why_frame());
+   CHECK(layout_why_main(NULL));
+   layout_display_set("DP-1", VIDEO_SCREEN_LAYOUT_SINGLE);
+   CHECK(layout_why_main(NULL));
+   CHECK(layout_why_frame());
+   CHECK(layout_why_main("DP-1"));
+   CHECK(!layout_why_frame());
+   /* A session and a headset have the default: an edit of it shows */
+   video_st->views.num_units = 2;
+   video_st->views.unit[1]   = 1;
+   video_st->views_gen++;
+   CHECK(layout_why_frame());
+   CHECK(layout_why_main(NULL));
+   window_test_views();
+   CHECK(layout_why_frame());
+   CHECK(layout_why_main("DP-1"));
+#ifdef HAVE_OPENXR
+   video_driver_set_xr_host(&host);
+   CHECK(layout_why_frame());
+   CHECK(layout_why_main(NULL));
+   video_driver_set_xr_host(NULL);
+   CHECK(layout_why_frame());
+   CHECK(layout_why_main("DP-1"));
+#endif
+   /* RetroArch goes to another, which is the last one known then */
+   layout_display_list(1);
+   CHECK(layout_why_frame());
+   CHECK(layout_why_main("DP-2"));
+   video_driver_publish_window_displays(NULL, 0);
+   layout_why_frame();
+   CHECK(layout_why_main("DP-2"));
+   video_driver_screen_layout_clear("DP-2");
+   CHECK(layout_why_frame());
+   CHECK(layout_why_main(NULL));
+   /* The longest name there is */
+   memset(name, 'M', sizeof(name) - 1);
+   name[sizeof(name) - 1] = '\0';
+   window_test_display(&display, 1, VIDEO_WINDOW_CONNECTION_UNKNOWN, true,
+         name);
+   video_driver_publish_window_displays(&display, 1);
+   layout_display_set(name, VIDEO_SCREEN_LAYOUT_SINGLE);
+   CHECK(layout_why_frame());
+   CHECK(layout_why_main(name));
+   video_driver_clear_views();
+   screens_test_core_done();
+   layout_display_iterate();
+   CHECK(layout_why_main(NULL));
+   hdr_menu_close();
+   layout_display_end();
+
+   /* A display's page, RetroArch's window the only one */
+   layout_display_begin();
+   layout_display_list(0);
+   layout_display_frame();
+   layout_menu_open();
+   layout_display_open(1, "DP-1");
+   CHECK(layout_why_page(NULL));
+   CHECK(!layout_why_frame());
+   window_test_one_screen(false);
+   layout_display_frame();
+   CHECK(layout_why_page(NULL));
+   CHECK(layout_why_frame());
+   CHECK(layout_why_page(layout_why_screens));
+   window_test_views();
+   CHECK(layout_why_frame());
+   CHECK(layout_why_page(NULL));
+   window_test_flags |= 1u << GFX_CTX_FLAGS_VIDEO_VIEWS_FALLBACK;
+   CHECK(layout_why_frame());
+   CHECK(layout_why_page(layout_why_screens));
+   window_test_flags &= ~(1u << GFX_CTX_FLAGS_VIDEO_VIEWS_FALLBACK);
+   layout_why_frame();
+   layout_display_list(1);
+   CHECK(layout_why_frame());
+   CHECK(layout_why_page(layout_why_screens));
+   video_st->views.num_units = 2;
+   video_st->views.unit[1]   = 1;
+   video_st->views_gen++;
+   CHECK(layout_why_frame());
+   CHECK(layout_why_page(layout_why_default));
+   layout_display_list(0);
+   CHECK(!layout_why_frame());
+   CHECK(layout_why_page(layout_why_default));
+   window_test_views();
+   CHECK(layout_why_frame());
+   CHECK(layout_why_page(NULL));
+#ifdef HAVE_OPENXR
+   video_driver_set_xr_host(&host);
+   CHECK(layout_why_frame());
+   CHECK(layout_why_page(layout_why_default));
+   video_driver_set_xr_host(NULL);
+   CHECK(layout_why_frame());
+   CHECK(layout_why_page(NULL));
+#endif
+   hdr_menu_close();
+   layout_display_end();
+
+   layout_why_docked();
+   layout_why_closed();
+}
+
+/* The same where a second window has a display of its own: that one shows
+ * its layout too, and each display's page goes by its screens alone */
+static void test_layout_why_placed(void)
+{
+   static const struct
+   {
+      const char *displays[3];
+      unsigned two;   /* a bit a display that shows two of the screens */
+   } cases[] = {
+      { { "Built-in Screen", "DP Screen", "DP Screen" },       0x2 },
+      { { "Built-in Screen", "Built-in Screen", "DP Screen" }, 0x1 },
+      { { "Built-in Screen", VIDEO_WINDOW_DISPLAY_BOTH,
+          VIDEO_WINDOW_DISPLAY_BOTH },                         0x3 },
+      { { "Built-in Screen", "HDMI Screen", "HDMI Screen" },   0x4 } };
+   static const char *const names[3] = {
+      "Built-in Screen", "DP Screen", "HDMI Screen" };
+   unsigned c, d;
+   for (d = 0; d < 3; d++)
+   {
+      layout_pair_begin();
+      layout_placed_list(3);
+      layout_menu_open();
+      layout_display_iterate();
+      layout_display_open(d + 1, names[d]);
+      for (c = 0; c < ARRAY_SIZE(cases); c++)
+      {
+         layout_pair_displays(cases[c].displays, 3);
+         layout_why_frame();
+         CHECK(layout_why_page((cases[c].two & (1u << d))
+                  ? NULL : layout_why_screens));
+      }
+      /* The last windows shown go for nothing */
+      config_get_ptr()->bools.video_windows_enable = false;
+      layout_why_frame();
+      CHECK(layout_why_page(d ? layout_why_screens : NULL));
+      hdr_menu_close();
+      layout_pair_end();
+   }
+}
+
 /* The displays are asked for once a frame has shown two screens to lay
  * out, and until the core is unloaded */
 static void test_window_displays_wanted(void)
@@ -25410,6 +26037,12 @@ int main(int argc, char **argv)
    test_layout_display_page_unplugged();
    test_layout_display_rows_elsewhere();
    test_layout_display_back();
+   test_layout_why_shown();
+   test_layout_why_partial();
+#ifdef HAVE_THREADS
+   test_layout_menu_publication();
+#endif
+   test_layout_why_placed();
    test_layout_next_relisted();
    test_window_displays_wanted();
    test_swap_windows();

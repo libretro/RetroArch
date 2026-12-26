@@ -7235,14 +7235,6 @@ static const video_layout_window_t *video_driver_layout_window_most(
    }
    return &video_st->layout_main;
 }
-
-/* video_driver_layout_window_most() of the last frame */
-static const video_layout_window_t *video_driver_layout_window_last(
-      video_driver_state_t *video_st)
-{
-   return video_driver_layout_window_most(video_st,
-         video_st->windows_wanted ? &video_st->windows : NULL);
-}
 #endif
 
 /* The main window's layout this frame. The default is resolved here once
@@ -7363,24 +7355,79 @@ static unsigned video_driver_layout_limit(
    return headset ? VIDEO_LAYOUT_HEADSET : VIDEO_LAYOUT_DONE;
 }
 
-/* Whether a display of the last frame has two screens to lay out: one
- * alone looks the same in every layout */
+#ifdef HAVE_VIDEO_WINDOWS
+/* Whether window @w of the last frame, 0 the main one, has two screens to
+ * lay out: one alone looks the same in every layout */
+static bool video_driver_layout_window_shows(
+      const video_driver_state_t *video_st, unsigned w)
+{
+   unsigned screens = (video_st->views_presented && !video_st->views_fallback)
+      ? video_views_roots(&video_st->views_core) : 0;
+   if (video_st->windows_wanted)
+      screens &= w ? video_st->windows.window_screens[w]
+         : video_st->windows.plan.main_mask;
+   else if (w)
+      return false;
+   return (screens & (screens - 1)) != 0;
+}
+#endif
+
+/* Whether any window of the last frame does */
 static bool video_driver_layout_shows(const video_driver_state_t *video_st)
 {
 #ifdef HAVE_VIDEO_WINDOWS
-   const video_windows_frame_t *f = &video_st->windows;
-   unsigned roots   = video_views_roots(&video_st->views_core);
-   unsigned screens = f->plan.main_mask & roots;
    unsigned w;
-   if (!video_st->windows_wanted)
-      return true;
-   for (w = 1; w < RETRO_VIDEO_VIEWS_MAX && !(screens & (screens - 1)); w++)
-      screens = f->window_screens[w] & roots;
-   return (screens & (screens - 1)) != 0;
+   for (w = 0; w < RETRO_VIDEO_VIEWS_MAX; w++)
+      if (video_driver_layout_window_shows(video_st, w))
+         return true;
+   return false;
 #else
    return true;
 #endif
 }
+
+#ifdef HAVE_VIDEO_WINDOWS
+/* video_driver_layout_window_most() of the last frame */
+static const video_layout_window_t *video_driver_layout_window_last(
+      video_driver_state_t *video_st)
+{
+   return video_driver_layout_window_most(video_st,
+         video_st->windows_wanted ? &video_st->windows : NULL);
+}
+
+unsigned video_driver_layouts_shown(void)
+{
+   video_driver_state_t *video_st = &video_driver_st;
+   const video_layout_window_t *w = video_driver_layout_window_last(video_st);
+   unsigned most   = w ? (unsigned)(w->slot + 1) : 0;
+   unsigned placed = video_driver_layout_window_shows(video_st,
+         VIDEO_WINDOWS_PRESENTATION) ? video_st->windows.display : 0;
+   /* Both only count up: the sum moves when either does, and with it a
+    * window's display can have */
+   unsigned keys   = video_st->layout_main.displays
+      + video_st->layout_main.from;
+   /* An ordinal and a slot are 8 at most */
+   return (video_st->layout_default_only ? 1u : 0)
+      | (video_driver_layout_window_shows(video_st, 0) ? 2u : 0)
+      | (placed << 2) | (most << 6) | (keys << 10);
+}
+
+unsigned video_driver_screen_layout_unseen(const char *display)
+{
+   const video_driver_state_t *video_st = &video_driver_st;
+   if (video_st->layout_default_only)
+      return VIDEO_LAYOUT_UNSEEN_DEFAULT;
+   if (     string_is_equal(display, video_st->layout_main.key)
+         && video_driver_layout_window_shows(video_st, 0))
+      return VIDEO_LAYOUT_SEEN;
+   if (     video_st->windows.display
+         && string_is_equal(display, video_st->layout_placed.key)
+         && video_driver_layout_window_shows(video_st,
+            VIDEO_WINDOWS_PRESENTATION))
+      return VIDEO_LAYOUT_SEEN;
+   return VIDEO_LAYOUT_UNSEEN_SCREENS;
+}
+#endif
 
 /* The key of the display Next Screen Layout is for: the one with the most
  * screens in the last frame, "" where that has the default */
@@ -7396,6 +7443,34 @@ static const char *video_driver_layout_next_display(
 #endif
    return "";
 }
+
+#ifdef HAVE_VIDEO_WINDOWS
+const char *video_driver_screen_layout_instead(void)
+{
+   const unsigned layout          = VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_LAYOUT);
+   video_driver_state_t *video_st = &video_driver_st;
+   const video_layout_set_t *set  = video_driver_layouts_stored(video_st);
+   const char *main_display       = video_st->layout_main.key;
+   const video_layout_window_t *w;
+   int slot;
+   if (!set || video_st->layout_default_only)
+      return "";
+   slot = video_driver_layout_slot(set, main_display);
+   if (slot >= 0 && (set->display[slot].set & layout))
+      return main_display;
+   if (video_driver_layout_window_shows(video_st, 0))
+      return "";
+   /* One written since shows with the next frame */
+   w = video_driver_layout_window_last(video_st);
+   if (w && w->slot >= 0)
+   {
+      slot = video_driver_layout_slot_now(video_st, w);
+      if (slot >= 0 && (set->display[slot].set & layout))
+         return w->key;
+   }
+   return "";
+}
+#endif
 
 unsigned video_driver_screens_swap(void)
 {

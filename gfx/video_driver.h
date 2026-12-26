@@ -3371,6 +3371,28 @@ void video_driver_screen_layout_clear(const char *display);
  * none is listed; "" for none. */
 const char *video_driver_main_display_key(void);
 
+#ifdef HAVE_VIDEO_WINDOWS
+enum video_layout_unseen
+{
+   VIDEO_LAYOUT_SEEN = 0,
+   VIDEO_LAYOUT_UNSEEN_SCREENS,  /* the display shows fewer than two */
+   VIDEO_LAYOUT_UNSEEN_DEFAULT   /* a headset or a session has the default */
+};
+
+/* Main thread. Why an edit of @display's layout would have changed nothing
+ * in the last frame; an enum video_layout_unseen. */
+unsigned video_driver_screen_layout_unseen(const char *display);
+/* Main thread. The same for the default's: the key of the display whose
+ * own layout was used instead, "" when an edit would have shown.
+ * RetroArch's display, or the one with the most screens. Copy it: the
+ * next frame or write of a layout can change it. */
+const char *video_driver_screen_layout_instead(void);
+/* Main thread. A number for what those two take from the last frame. They
+ * read the stored layouts as well, so ask them again when this moves or
+ * screen_prefs.layouts_gen does. */
+unsigned video_driver_layouts_shown(void);
+#endif
+
 enum video_layout_result
 {
    VIDEO_LAYOUT_DONE = 0,

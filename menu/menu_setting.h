@@ -228,6 +228,11 @@ const char *menu_setting_video_layout_display_key(void);
 /* That page lists its rows; false when there is nothing to list */
 bool menu_setting_video_layout_display_list(void);
 
+/* Any thread. Why an edit of Screen Layout would show nothing now, of the
+ * one on that page or the default's, for its description; 0 when one
+ * would. */
+size_t menu_setting_video_layout_unseen(bool page, char *s, size_t len);
+
 #ifndef ANDROID
 /* Game Screen @screen has a window of its own by its Display setting
  * and the displays listed now; an inset or a LAYER has none. App

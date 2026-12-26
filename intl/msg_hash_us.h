@@ -8218,6 +8218,18 @@ MSG_HASH(
    "How to arrange the game's screens on this display. The first change here gives the display its own layout, starting from the default."
    )
 MSG_HASH(
+   MENU_ENUM_SUBLABEL_VIDEO_LAYOUT_DISPLAY_LAYOUT_SCREENS,
+   "Shows once this display has two game screens."
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_VIDEO_LAYOUT_DISPLAY_LAYOUT_DEFAULT,
+   "The default layout is used while a headset or local multiplayer is running."
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_VIDEO_SCREEN_LAYOUT_OWN,
+   "%s has its own layout. This one is for the other displays."
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_DISPLAY,
    "Display"
    )

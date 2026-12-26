@@ -400,6 +400,7 @@ static struct
 {
    video_layout_values_t values;
    retro_atomic_int_t shown[VIDEO_LAYOUT_PREF_COUNT];
+   retro_atomic_int_t unseen; /* an enum video_layout_unseen */
    unsigned listed;  /* setting_video_layout_page_state() of its list */
    char key[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
    bool own;         /* the display has a layout of its own */
@@ -412,10 +413,22 @@ static struct
    retro_atomic_int_t shown[VIDEO_LAYOUT_DISPLAYS_MAX];
    unsigned count;
    unsigned gen;     /* the layouts_gen they were last taken at */
+   unsigned seen;    /* and the video_driver_layouts_shown() */
+   char instead[VIDEO_WINDOW_DISPLAY_NAME_SIZE]; /* the one named then */
    char key[VIDEO_LAYOUT_DISPLAYS_MAX][VIDEO_WINDOW_DISPLAY_NAME_SIZE];
    char suffix[VIDEO_LAYOUT_DISPLAYS_MAX][VIDEO_WINDOW_DISPLAY_MODEL_SIZE + 32];
    bool stale;       /* not what it would list now */
 } setting_video_layout_rows;
+
+/* The display that Screen Layout says has a layout of its own, "" for
+ * none, and the copy drawn on any thread */
+static char setting_video_layout_instead[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+static struct
+{
+   retro_atomic_int_t seq;
+   retro_atomic_int_t words[2 * RETRO_SEQLATCH_WORDS(
+         VIDEO_WINDOW_DISPLAY_NAME_SIZE)];
+} setting_video_layout_instead_box;
 #endif
 
 #if defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED)
@@ -5731,15 +5744,24 @@ static unsigned setting_video_layout_page_state(void)
                &video_state_get_ptr()->screen_prefs))
       return 0;
    return (setting_video_layout_page.values.layout + 1)
-      | (setting_video_layout_page.own ? 0x100 : 0);
+      | (setting_video_layout_page.own ? 0x100 : 0)
+      | ((unsigned)retro_atomic_load_relaxed_int(
+               &setting_video_layout_page.unseen) << 9);
 }
 
 static bool setting_video_layout_page_take(void)
 {
-   bool was = setting_video_layout_page.own;
+   bool was   = setting_video_layout_page.own;
+   int before = retro_atomic_load_relaxed_int(
+         &setting_video_layout_page.unseen);
+   int unseen = (int)video_driver_screen_layout_unseen(
+         setting_video_layout_page.key);
+   if (before != unseen)
+      retro_atomic_store_relaxed_int(&setting_video_layout_page.unseen, unseen);
    return setting_video_layout_take(setting_video_layout_page.key,
          &setting_video_layout_page.values, &setting_video_layout_page.own)
-      || was != setting_video_layout_page.own;
+      || was != setting_video_layout_page.own
+      || before != unseen;
 }
 #endif
 
@@ -5896,6 +5918,20 @@ static unsigned setting_video_layout_displays(
    return i;
 }
 
+/* Whether setting_video_layout_instead moved */
+static bool setting_video_layout_instead_take(void)
+{
+   char key[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+   memset(key, 0, sizeof(key));
+   strlcpy(key, video_driver_screen_layout_instead(), sizeof(key));
+   if (string_is_equal(key, setting_video_layout_instead))
+      return false;
+   memcpy(setting_video_layout_instead, key, sizeof(key));
+   retro_seqlatch_publish(&setting_video_layout_instead_box.seq,
+         setting_video_layout_instead_box.words, key, sizeof(key));
+   return true;
+}
+
 /* The listed rows take the layouts their displays have; true when one
  * moved */
 static bool setting_video_layout_rows_take(void)
@@ -5927,8 +5963,12 @@ static bool setting_video_layout_displays_take(void)
    bool moved = setting_video_layout_rows_take();
    if (setting_video_layout_page_take())
       moved = true;
+   if (setting_video_layout_instead_take())
+      moved = true;
    i = setting_video_layout_displays(displays, count, keys);
-   setting_video_layout_rows.stale = i != setting_video_layout_rows.count;
+   setting_video_layout_rows.stale = i != setting_video_layout_rows.count
+      || !string_is_equal(setting_video_layout_instead,
+            setting_video_layout_rows.instead);
    while (!setting_video_layout_rows.stale && i--)
    {
       char suffix[sizeof(setting_video_layout_rows.suffix[0])];
@@ -5957,6 +5997,10 @@ unsigned menu_setting_video_layout_displays_list(void)
             setting_video_layout_rows.key[i], suffix,
             sizeof(setting_video_layout_rows.suffix[i]));
    }
+   /* Else the next pass finds an old one moved, and lists again */
+   setting_video_layout_instead_take();
+   strlcpy(setting_video_layout_rows.instead, setting_video_layout_instead,
+         sizeof(setting_video_layout_rows.instead));
    setting_video_layout_rows.stale = false;
    setting_video_layout_rows_take();
    return setting_video_layout_rows.count;
@@ -5981,6 +6025,34 @@ size_t menu_setting_video_layout_display_repr(size_t row, char *s, size_t len)
       return setting_copy_message(
             MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_DISPLAY_DEFAULT, s, len);
    return setting_video_layout_name((unsigned)(shown - 1), s, len);
+}
+
+size_t menu_setting_video_layout_unseen(bool page, char *s, size_t len)
+{
+   char key[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+   if (page)
+   {
+      switch (retro_atomic_load_relaxed_int(&setting_video_layout_page.unseen))
+      {
+         case VIDEO_LAYOUT_UNSEEN_SCREENS:
+            return setting_copy_message(
+                  MENU_ENUM_SUBLABEL_VIDEO_LAYOUT_DISPLAY_LAYOUT_SCREENS,
+                  s, len);
+         case VIDEO_LAYOUT_UNSEEN_DEFAULT:
+            return setting_copy_message(
+                  MENU_ENUM_SUBLABEL_VIDEO_LAYOUT_DISPLAY_LAYOUT_DEFAULT,
+                  s, len);
+         default:
+            break;
+      }
+      return 0;
+   }
+   retro_seqlatch_read(&setting_video_layout_instead_box.seq,
+         setting_video_layout_instead_box.words, key, sizeof(key));
+   if (!*key)
+      return 0;
+   return snprintf(s, len, msg_hash_to_str(
+            MENU_ENUM_SUBLABEL_VIDEO_SCREEN_LAYOUT_OWN), key);
 }
 
 bool menu_setting_video_layout_display_open(const char *key)
@@ -6064,6 +6136,7 @@ void menu_setting_video_screens_shown(void)
 #ifdef HAVE_VIDEO_WINDOWS
    unsigned count;
    unsigned gen   = video_state_get_ptr()->screen_prefs.layouts_gen;
+   unsigned seen  = video_driver_layouts_shown();
    bool relisted  = false;
    video_driver_borrow_window_displays(&count);
    /* A new list can give a display another model or size */
@@ -6114,9 +6187,12 @@ void menu_setting_video_screens_shown(void)
          &own);
 #ifdef HAVE_VIDEO_WINDOWS
    /* A display's is found by its name: only when one can have moved */
-   if (layouts || relisted || gen != setting_video_layout_rows.gen)
+   if (     layouts || relisted
+         || gen  != setting_video_layout_rows.gen
+         || seen != setting_video_layout_rows.seen)
    {
-      setting_video_layout_rows.gen = gen;
+      setting_video_layout_rows.gen  = gen;
+      setting_video_layout_rows.seen = seen;
       if (setting_video_layout_displays_take())
          layouts = true;
    }
