@@ -56,6 +56,9 @@ const char *overlay_editor_value(unsigned index, enum overlay_editor_property pr
       char *buf, size_t size);
 bool overlay_editor_can_adjust(unsigned index, enum overlay_editor_property prop);
 bool overlay_editor_adjust(unsigned index, enum overlay_editor_property prop, int delta);
+/* A saturated step leaves the preview and undo history intact. */
+bool overlay_editor_adjust_step(unsigned index, enum overlay_editor_property prop,
+      int delta, bool *at_limit);
 bool overlay_editor_bounds(unsigned index, bool visual, float *cx, float *cy,
       float *half_w, float *half_h);
 bool overlay_editor_match_touch(unsigned index);

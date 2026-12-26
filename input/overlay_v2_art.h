@@ -5,6 +5,8 @@
 
 #include <formats/image.h>
 
+#define OVERLAY_V2_DEFAULT_RADIUS 27u
+
 struct overlay_v2_style
 {
    char kind[32];

@@ -588,6 +588,23 @@ bool overlay_editor_test(const char *dir)
          REQUIRE(overlay_editor_can_adjust(added, OVERLAY_EDIT_RADIUS) == !strcmp(shapes[k], "rounded-rect"));
          if (!strcmp(shapes[k], "rounded-rect"))
          {
+            bool limit;
+            int direction;
+            for (direction = -1; direction <= 1; direction += 2)
+            {
+               unsigned steps = 0;
+               while (overlay_editor_adjust_step(added, OVERLAY_EDIT_RADIUS, direction, &limit))
+                  REQUIRE(++steps <= 21 && !limit);
+               REQUIRE(limit && !strcmp(overlay_editor_value(added, OVERLAY_EDIT_RADIUS,
+                        value, sizeof(value)), direction < 0 ? "0%" : "100%"));
+               REQUIRE(overlay_editor_undo());
+               REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_RADIUS,
+                        value, sizeof(value)), direction < 0 ? "5%" : "95%"));
+               while (--steps)
+                  REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_RADIUS, -direction));
+               REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_RADIUS,
+                        value, sizeof(value)), "27%"));
+            }
             REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_RADIUS, 1));
             REQUIRE(overlay_editor_undo() && overlay_editor_redo());
             REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_RADIUS, value, sizeof(value)), "30%"));

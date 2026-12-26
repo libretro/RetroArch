@@ -270,6 +270,14 @@ bool overlay_editor_adjust(unsigned i, enum overlay_editor_property prop, int de
    return true;
 }
 
+static bool radius_limit;
+bool overlay_editor_adjust_step(unsigned index, enum overlay_editor_property prop,
+      int delta, bool *at_limit)
+{
+   *at_limit = prop == OVERLAY_EDIT_RADIUS && radius_limit;
+   return !*at_limit && overlay_editor_adjust(index, prop, delta);
+}
+
 void overlay_editor_pedal_offset(unsigned index, float *dx, float *dy)
 {
    *dx = 0;
@@ -955,6 +963,27 @@ static void check_context_menu(unsigned dims)
          assert(!overlay_canvas.context.gallery && !strcmp(picked_shape, canvas_shapes[j]));
          assert((overlay_canvas.context.tools[1] == MSG_OVERLAY_EDIT_RADIUS) ==
                !strcmp(picked_shape, "rounded-rect"));
+         if (!strcmp(picked_shape, "rounded-rect"))
+         {
+            struct canvas_panel panel;
+            int y;
+            overlay_canvas_panel(dims, &overlay_canvas.context, &panel);
+            y = panel.y + panel.row + panel.row / 2;
+            radius_limit = true;
+            point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
+            point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);
+            assert(overlay_canvas.context.open && overlay_canvas.context.focus == 1);
+            radius_limit = false;
+            menu.input_state.pointer.type = MENU_POINTER_TOUCHSCREEN;
+            point(&menu, dims, panel.x + 1, y, true, MENU_ACTION_NOOP);
+            point(&menu, dims, panel.x + 1, y, false, MENU_ACTION_NOOP);
+            assert(style_delta == -1 && overlay_canvas.context.open);
+            menu.input_state.pointer.type = MENU_POINTER_MOUSE;
+            point(&menu, dims, panel.x + panel.w - 1, y, true, MENU_ACTION_NOOP);
+            point(&menu, dims, panel.x + panel.w - 1, y, false, MENU_ACTION_NOOP);
+            assert(style_delta == 1 && overlay_canvas.context.open);
+            point(&menu, dims, 0, 0, false, MENU_ACTION_UP);
+         }
       }
       menu.input_state.pointer.type = MENU_POINTER_DISABLED;
       picked_shape = NULL;

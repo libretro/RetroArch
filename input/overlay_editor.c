@@ -1417,7 +1417,8 @@ bool overlay_editor_can_adjust(unsigned index, enum overlay_editor_property prop
    return false;
 }
 
-static bool editor_adjust_style(unsigned index, enum overlay_editor_property prop, int delta)
+static bool editor_adjust_style(unsigned index, enum overlay_editor_property prop,
+      int delta, bool *at_limit)
 {
    static const uint32_t palette[] = {
       0x282828ffu, 0xc0c0c0ffu, 0xffffffffu, 0x000000ffu,
@@ -1446,6 +1447,11 @@ static bool editor_adjust_style(unsigned index, enum overlay_editor_property pro
    {
       int level = (int)(((style.fill & 255) * 10 + 127) / 255) + delta;
       unsigned alpha = (MAX(1, MIN(10, level)) * 255 + 5) / 10;
+      if ((style.fill & 255) == alpha && (style.stroke & 255) == alpha)
+      {
+         *at_limit = true;
+         return false;
+      }
       style.fill = (style.fill & 0xffffff00u) | alpha;
       style.stroke = (style.stroke & 0xffffff00u) | alpha;
    }
@@ -1458,16 +1464,26 @@ static bool editor_adjust_style(unsigned index, enum overlay_editor_property pro
    }
    else if (prop == OVERLAY_EDIT_RADIUS)
    {
-      if (strcmp(style.kind, "rounded-rect") || !delta ||
-            (delta > 0 ? style.radius == 100 : !style.radius))
+      unsigned old = style.radius;
+      if (delta > 0 ? old == 100 : !old)
+      {
+         *at_limit = true;
          return false;
-      style.radius = delta > 0 ? (style.radius / 5 + 1) * 5 : (style.radius - 1) / 5 * 5;
+      }
+      style.radius = delta > 0 ? (old / 5 + 1) * 5 : (old - 1) / 5 * 5;
+      /* Keep the original contour reachable from either direction. */
+      if ((old < OVERLAY_V2_DEFAULT_RADIUS && style.radius > OVERLAY_V2_DEFAULT_RADIUS) ||
+          (old > OVERLAY_V2_DEFAULT_RADIUS && style.radius < OVERLAY_V2_DEFAULT_RADIUS))
+         style.radius = OVERLAY_V2_DEFAULT_RADIUS;
    }
    else if (prop == OVERLAY_EDIT_STROKE_WIDTH)
    {
       int width = (int)style.width + delta;
-      if (width < 0 || width > 50)
+      if (width < 0 || (delta > 0 && width > 50))
+      {
+         *at_limit = true;
          return false;
+      }
       style.width = (unsigned)width;
    }
    else
@@ -2500,7 +2516,7 @@ static char *editor_fit_shape(const struct texture_image *img)
       unsigned diff = 0;
       strlcpy(style.kind, j < filled ? kinds[j] : "ring", sizeof(style.kind));
       style.fill = j < filled ? style.stroke : 0;
-      style.radius = 27;
+      style.radius = OVERLAY_V2_DEFAULT_RADIUS;
       style.width = j < filled ? 0 : (j - filled + 1) * 2;
       if (!input_overlay_v2_style_format(&style, ref, sizeof(ref))
             || !input_overlay_v2_render_tile(tile, ref))
@@ -2951,10 +2967,18 @@ const char *overlay_editor_value(unsigned index, enum overlay_editor_property pr
 
 bool overlay_editor_adjust(unsigned index, enum overlay_editor_property prop, int delta)
 {
+   bool at_limit;
+   return overlay_editor_adjust_step(index, prop, delta, &at_limit);
+}
+
+bool overlay_editor_adjust_step(unsigned index, enum overlay_editor_property prop,
+      int delta, bool *at_limit)
+{
    char key[64];
    float x, y, w, h;
    float step = delta < 0 ? -OVERLAY_EDITOR_ADJUST_STEP : OVERLAY_EDITOR_ADJUST_STEP;
    unsigned i;
+   *at_limit = false;
    if (!editor_doc || editor_saving)
       return false;
    if (prop == OVERLAY_EDIT_DISPLAY)
@@ -3032,7 +3056,7 @@ bool overlay_editor_adjust(unsigned index, enum overlay_editor_property prop, in
       case OVERLAY_EDIT_STROKE:
       case OVERLAY_EDIT_RADIUS:
       case OVERLAY_EDIT_STROKE_WIDTH:
-         return editor_adjust_style(index, prop, delta < 0 ? -1 : 1);
+         return editor_adjust_style(index, prop, delta < 0 ? -1 : 1, at_limit);
       case OVERLAY_EDIT_BINDING:
       {
          const char *desc = editor_desc(index, "");

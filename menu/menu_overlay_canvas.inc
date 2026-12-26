@@ -1624,7 +1624,10 @@ static void overlay_canvas_input(struct menu_state *menu_st,
             && hw->pos != overlay_canvas.last_pos, pointer_x, pointer_y);
       overlay_canvas.last_pos = hw->pos;
       overlay_canvas.delete_held = delete_down;
-      overlay_canvas_publish();
+      /* Style actions publish the completed panel themselves. Avoid a
+       * second snapshot with the panel closed between adjustments. */
+      if (!ctx->style || choice == MSG_UNKNOWN)
+         overlay_canvas_publish();
       if (choice == MSG_UNKNOWN)
          return;
       if (ctx->tool_count || choice == MSG_OVERLAY_EDIT_SHAPE ||

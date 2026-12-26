@@ -362,7 +362,18 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
          ctx->gallery = false;
       }
       else
-         changed = overlay_editor_adjust(index, overlay_canvas_style_prop(choice), delta);
+      {
+         bool at_limit;
+         changed = overlay_editor_adjust_step(index, overlay_canvas_style_prop(choice),
+               delta, &at_limit);
+         if (at_limit)
+         {
+            ctx->open = true;
+            bank->refresh = true;
+            overlay_canvas_publish();
+            return;
+         }
+      }
       if (changed)
       {
          /* Published frames retain their previews. Invalidate only the
