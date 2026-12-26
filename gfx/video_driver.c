@@ -7478,7 +7478,8 @@ unsigned video_driver_layouts_shown(void)
    /* An ordinal and a slot are 8 at most */
    return (video_st->layout_default_only ? 1u : 0)
       | (video_driver_layout_window_shows(video_st, 0) ? 2u : 0)
-      | (placed << 2) | (most << 6) | (keys << 10);
+      | (placed << 2) | (most << 6)
+      | (video_driver_screen_layouts_idle() ? 1u << 10 : 0) | (keys << 11);
 }
 
 unsigned video_driver_screen_layout_unseen(const char *display)
@@ -7538,6 +7539,26 @@ const char *video_driver_screen_layout_instead(void)
          return w->key;
    }
    return "";
+}
+
+bool video_driver_screen_layouts_idle(void)
+{
+   const video_driver_state_t *video_st = &video_driver_st;
+   const video_views_map_t *core        = &video_st->views_core;
+   const video_views_screens_t *screens = &video_st->views_screens;
+   unsigned s;
+   unsigned count = 0;
+   if (     !video_st->views_presented || video_st->views_fallback
+         || video_st->layout_default_only
+         || video_driver_layout_shows(video_st))
+      return false;
+   /* One that is Off, or over another, can be given a place */
+   for (s = 0; s < core->num_screens; s++)
+      if (     !((core->viewless | core->layer) & (1u << s))
+            && (s >= screens->count || screens->screens[s].state
+               != RETRO_VIDEO_SCREEN_STATE_ABSENT))
+         count++;
+   return count >= 2;
 }
 #endif
 

@@ -8230,6 +8230,10 @@ MSG_HASH(
    "%s has its own layout. This one is for the other displays."
    )
 MSG_HASH(
+   MENU_ENUM_SUBLABEL_VIDEO_SCREEN_LAYOUT_SCREENS,
+   "Shows once a display has two game screens."
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_VIDEO_GAME_LAYOUTS_SAVE,
    "Save Layout for This Game"
    )

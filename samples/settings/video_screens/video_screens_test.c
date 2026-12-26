@@ -23330,17 +23330,23 @@ static bool layout_why_is(const char *label, const char *text,
          text ? text : msg_hash_to_str(plain));
 }
 
-/* Game Screens' Screen Layout says that the display @name has its own, or
- * with NULL what it always says */
+/* Game Screens' Screen Layout says @text, or with NULL what it always
+ * says */
+static bool layout_why_main_says(const char *text)
+{
+   return layout_why_is("video_screen_layout", text,
+         MENU_ENUM_LABEL_VIDEO_SCREEN_LAYOUT,
+         MENU_ENUM_SUBLABEL_VIDEO_SCREEN_LAYOUT);
+}
+
+/* The same for the text that the display @name has its own */
 static bool layout_why_main(const char *name)
 {
    char text[256];
    if (name)
       snprintf(text, sizeof(text), "%s has its own layout. "
             "This one is for the other displays.", name);
-   return layout_why_is("video_screen_layout", name ? text : NULL,
-         MENU_ENUM_LABEL_VIDEO_SCREEN_LAYOUT,
-         MENU_ENUM_SUBLABEL_VIDEO_SCREEN_LAYOUT);
+   return layout_why_main_says(name ? text : NULL);
 }
 
 /* The same for the one of a display's page and @text */
@@ -23362,6 +23368,8 @@ static bool layout_why_frame(void)
 
 static const char layout_why_screens[] =
    "Shows once this display has two game screens.";
+static const char layout_why_each[] =
+   "Shows once a display has two game screens.";
 static const char layout_why_default[] =
    "The default layout is used while a headset or local multiplayer is "
    "running.";
@@ -23505,7 +23513,8 @@ static void layout_menu_read_concurrently(void *data)
       if (len && !string_is_equal(text, layout_why_screens))
          reader->valid_page = false;
       len = menu_setting_video_layout_unseen(false, text, sizeof(text));
-      if (len && !string_is_equal(text, layout_why_panel))
+      if (!len || (  !string_is_equal(text, layout_why_each)
+                  && !string_is_equal(text, layout_why_panel)))
          reader->coherent = false;
    } while (!retro_atomic_load_acquire_int(&reader->done));
 }
@@ -23543,7 +23552,7 @@ static void test_layout_menu_publication(void)
    layout_menu_open();
    CHECK(menu_setting_video_layout_display_open("Built-in Screen"));
    CHECK(menu_setting_video_layout_display_list());
-   CHECK(layout_why_main(NULL));
+   CHECK(layout_why_main_says(layout_why_each));
    panel.layout = VIDEO_SCREEN_LAYOUT_HYBRID;
    settings->uints.menu_changed_setting_color = MENU_CHANGED_SETTING_COLOR_AUTO;
    settings->ints.menu_changed_setting_source = MENU_CHANGED_SETTING_SOURCE_DEFAULT;
@@ -23597,13 +23606,8 @@ static void test_layout_menu_publication(void)
             if (!row)
                CHECK(!!(entry.flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS) == own);
          }
-         if (own)
-         {
-            CHECK(menu_setting_video_layout_unseen(false, text, sizeof(text)));
-            CHECK(string_is_equal(text, layout_why_panel));
-         }
-         else
-            CHECK(!menu_setting_video_layout_unseen(false, text, sizeof(text)));
+         CHECK(menu_setting_video_layout_unseen(false, text, sizeof(text)));
+         CHECK(string_is_equal(text, own ? layout_why_panel : layout_why_each));
          menu_setting_video_layout_display_repr(0, text, sizeof(text));
          CHECK(string_is_equal(text, own ? "Hybrid" : "Default"));
          if (own)
@@ -23680,6 +23684,11 @@ static void layout_why_docked(void)
       { { "Built-in Screen", "Built-in Screen", "DP Screen" }, 0x2, NULL } };
    static const char *const all[3]   = {
       "DP Screen", "DP Screen", "DP Screen" };
+   static const char *const one[2]   = {
+      "Built-in Screen", "Built-in Screen" };
+   static const char *const alone[2][2] = {
+      { "Built-in Screen", VIDEO_WINDOW_DISPLAY_OFF },
+      { "Built-in Screen", VIDEO_WINDOW_DISPLAY_OVER "1" } };
    static const char *const names[2] = { "Built-in Screen", "DP Screen" };
    video_driver_state_t *video_st = video_state_get_ptr();
    settings_t *settings           = config_get_ptr();
@@ -23721,7 +23730,40 @@ static void layout_why_docked(void)
    /* A screen each: neither layout shows */
    layout_pair_map(2);
    CHECK(layout_why_frame());
+   CHECK(layout_why_main_says(layout_why_each));
+   CHECK(!layout_why_frame());
+   layout_display_set("Built-in Screen", VIDEO_SCREEN_LAYOUT_HYBRID);
+   CHECK(layout_why_frame());
+   CHECK(layout_why_main("Built-in Screen"));
+   video_driver_screen_layout_clear("Built-in Screen");
+   CHECK(layout_why_frame());
+   CHECK(layout_why_main_says(layout_why_each));
+   layout_pair_displays(one, 2);
+   CHECK(layout_why_frame());
    CHECK(layout_why_main(NULL));
+   /* The other one Off, or over this one */
+   for (d = 0; d < 2; d++)
+   {
+      layout_pair_displays(alone[d], 2);
+      CHECK(layout_why_frame());
+      CHECK(layout_why_main_says(layout_why_each));
+      layout_pair_displays(one, 2);
+      CHECK(layout_why_frame());
+      CHECK(layout_why_main(NULL));
+   }
+   /* Not one the game does not have now, nor a map drawn whole */
+   video_st->views_screens.screens[1].state =
+      RETRO_VIDEO_SCREEN_STATE_ABSENT;
+   layout_why_frame();
+   CHECK(layout_why_main(NULL));
+   layout_pair_map(2);
+   layout_pair_displays(cases[0].displays, 2);
+   CHECK(layout_why_frame());
+   CHECK(layout_why_main_says(layout_why_each));
+   window_test_flags |= 1u << GFX_CTX_FLAGS_VIDEO_VIEWS_FALLBACK;
+   CHECK(layout_why_frame());
+   CHECK(layout_why_main(NULL));
+   window_test_flags &= ~(1u << GFX_CTX_FLAGS_VIDEO_VIEWS_FALLBACK);
    /* Every screen on it, in a placed window and in RetroArch's */
    layout_pair_map(3);
    layout_pair_displays(all, 3);
@@ -23772,10 +23814,11 @@ static void layout_why_closed(void)
 }
 
 /* Screen Layout says when an edit of it would show nothing: the default's
- * while RetroArch's display has a layout of its own, a display's while it
- * shows fewer than two screens, or while a headset or a session has the
- * default. It says what the main thread last found: rows are drawn on the
- * video thread under threaded video. */
+ * while RetroArch's display has a layout of its own or no display lays out
+ * two of the core's screens, a display's while it shows fewer than two
+ * screens, or while a headset or a session has the default. It says what
+ * the main thread last found: rows are drawn on the video thread under
+ * threaded video. */
 static void test_layout_why_shown(void)
 {
    video_driver_state_t *video_st = video_state_get_ptr();
@@ -23828,6 +23871,13 @@ static void test_layout_why_shown(void)
    CHECK(layout_why_main("DP-2"));
    video_driver_screen_layout_clear("DP-2");
    CHECK(layout_why_frame());
+   CHECK(layout_why_main(NULL));
+   /* A core with one screen */
+   window_test_one_screen(false);
+   CHECK(!layout_why_frame());
+   CHECK(layout_why_main(NULL));
+   window_test_views();
+   CHECK(!layout_why_frame());
    CHECK(layout_why_main(NULL));
    /* The longest name there is */
    memset(name, 'M', sizeof(name) - 1);
