@@ -1858,6 +1858,18 @@ static void check_shared_previews(void)
    overlay_canvas_resize_preview(&view, true);
    assert(bank->sprites[3].preview == ring);
    overlay_canvas_publish();
+   /* The first button can also borrow from a later copy when it
+    * returns to the same size, even with unrelated artwork between. */
+   large_radius[0] = 0.2f;
+   bank->geometry_revision++;
+   overlay_canvas_resize_preview(&view, true);
+   assert(bank->sprites[0].preview != ring && bank->sprites[3].preview == ring);
+   overlay_canvas_publish();
+   large_radius[0] = 0.1f;
+   bank->geometry_revision++;
+   overlay_canvas_resize_preview(&view, true);
+   assert(bank->sprites[0].preview == ring && bank->sprites[3].preview == ring);
+   overlay_canvas_publish();
    /* Both rings now match the original 128x128 image. The D-pad
     * still needs its preview since its native height is 158. */
    view.h = 400;

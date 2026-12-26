@@ -28,6 +28,8 @@ struct canvas_sprite
 {
    /* Resource owner is the first row referencing this artwork on this page. */
    unsigned owner, preview_w, preview_h;
+   /* Circular list of controls sharing the original artwork. */
+   unsigned next_copy;
    struct canvas_preview *preview, *last_ready;
    struct canvas_bank *pending_bank;
    struct texture_image *external;
@@ -552,13 +554,15 @@ static void overlay_canvas_prepare(bool software)
       sprite->motion.rainbow = trigger == 3;
       if (!trigger)
          sprite->motion.duration_ms = 0;
-      sprite->owner = i;
+      sprite->owner = sprite->next_copy = i;
       if (!*art)
          continue;
       for (j = 0; j < i; j++)
          if (!bank->sprites[j].restyled && !strcmp(art, overlay_editor_art(j)))
          {
             sprite->owner = bank->sprites[j].owner;
+            sprite->next_copy = bank->sprites[j].next_copy;
+            bank->sprites[j].next_copy = i;
             break;
          }
       if (j != i)
@@ -763,9 +767,10 @@ static void overlay_canvas_resize_preview(const struct canvas_view *view,
       for (i = 0; i < bank->count; i++)
       {
          struct canvas_sprite *sprite = &bank->sprites[i];
+         const char *art = overlay_editor_art(i);
          float cx, cy, rw, rh;
          sprite->preview_w = sprite->preview_h = 0;
-         if (!strncmp(overlay_editor_art(i), "@shape/", 7)
+         if (!strncmp(art, "@shape/", 7)
                && overlay_editor_bounds(i, true, &cx, &cy, &rw, &rh)
                && rw > 0 && rh > 0)
          {
@@ -773,7 +778,7 @@ static void overlay_canvas_resize_preview(const struct canvas_view *view,
             unsigned h = ((unsigned)MIN(1024.0f, 2 * rh * view->h + 0.999f) + 31) & ~31u;
             /* Quantize only the longer axis for capsules. Rounding both
              * axes independently stretches the ends on small buttons. */
-            if (!strncmp(overlay_editor_art(i), "@shape/capsule", 14))
+            if (!strncmp(art, "@shape/capsule", 14))
             {
                double x = (double)rw * view->w, y = (double)rh * view->h;
                if (x > y)
@@ -815,29 +820,6 @@ static void overlay_canvas_resize_preview(const struct canvas_view *view,
             : owner->surface && owner->surface->handle
                && owner->surface->dims == VIDEO_SCALE_PACK(w, h)))
          w = h = 0;
-      /* Native artwork owners identify identical shape and style strings.
-       * Copies may have different sizes, so reuse only a matching preview
-       * already prepared on this pass. Frames retain their own references. */
-      if (!sprite->restyled && w && h && sprite->owner < index)
-      {
-         unsigned j;
-         for (j = sprite->owner; j < index; j++)
-         {
-            struct canvas_sprite *other = &bank->sprites[j];
-            struct canvas_preview *shared = other->preview;
-            if (other->restyled || other->owner != sprite->owner ||
-                  !overlay_canvas_preview_matches(shared, w, h))
-               continue;
-            if (shared != p)
-            {
-               shared->refs++;
-               overlay_canvas_invalidate_preview(sprite);
-               sprite->preview = p = shared;
-               bank->refresh = true;
-            }
-            break;
-         }
-      }
       if (p && p->width == w && p->height == h)
          continue;
       if (!w || !h)
@@ -851,13 +833,39 @@ static void overlay_canvas_resize_preview(const struct canvas_view *view,
          }
          continue;
       }
-      art = overlay_editor_art(index);
-      p = sprite->restyled ? overlay_canvas_recent_style(bank, art, w, h) : NULL;
+      /* A later sibling may still have the requested size after a
+       * resize. Borrow before releasing our previous preview. */
+      art = NULL;
+      p = NULL;
+      if (sprite->restyled)
+      {
+         art = overlay_editor_art(index);
+         p = overlay_canvas_recent_style(bank, art, w, h);
+      }
+      else
+      {
+         unsigned j;
+         for (j = sprite->next_copy; j != index; j = bank->sprites[j].next_copy)
+         {
+            const struct canvas_sprite *other = &bank->sprites[j];
+            if (!other->restyled && overlay_canvas_preview_matches(other->preview, w, h))
+            {
+               p = other->preview;
+               break;
+            }
+         }
+      }
       reused = p != NULL;
       if (reused)
          p->refs++;
-      else if (!(p = overlay_canvas_make_preview(art, w, h, software)))
-         return;
+      else
+      {
+         if (!art)
+            art = overlay_editor_art(index);
+         p = overlay_canvas_make_preview(art, w, h, software);
+         if (!p)
+            return;
+      }
       overlay_canvas_invalidate_preview(sprite);
       sprite->preview = p;
       if (sprite->restyled)
