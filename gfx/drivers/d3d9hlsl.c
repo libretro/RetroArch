@@ -51,11 +51,11 @@
 #include <d3d9.h>
 #include "../common/d3dcompiler_common.h"
 #include "../common/d3d9_common.h"
+#include "../common/d3d9_hw.h"
 
 #include "../video_driver.h"
 #include "../gfx_instrument.h"
 #include "../video_frame_held.h"
-#include "../video_thread_hw_fence.h"
 
 #ifdef HAVE_CONFIG_H
 #include "../../config.h"
@@ -1423,29 +1423,6 @@ static void gfx_display_d3d9_hlsl_scissor_end(void *data, unsigned video_dims)
    IDirect3DDevice9_SetScissorRect(d3d9->dev, &rect);
 }
 
-#ifdef D3D9_HW_RENDER
-static void d3d9_hlsl_hw_enter(d3d9_video_t *d3d);
-static void d3d9_hlsl_hw_leave(d3d9_video_t *d3d);
-#endif
-
-/* Around what uses the device outside the frame. The video thread makes
- * and drops fonts and textures between frames too, and a hardware core
- * may be on the device then (libretro_d3d9.h). */
-static void d3d9_hlsl_device_begin(d3d9_video_t *d3d)
-{
-#ifdef D3D9_HW_RENDER
-   if (d3d)
-      d3d9_hlsl_hw_enter(d3d);
-#endif
-}
-
-static void d3d9_hlsl_device_end(d3d9_video_t *d3d)
-{
-#ifdef D3D9_HW_RENDER
-   if (d3d)
-      d3d9_hlsl_hw_leave(d3d);
-#endif
-}
 
 /*
  * FONT DRIVER
@@ -1487,7 +1464,7 @@ static void *d3d9_font_init(void *data,
    font->d3d        = d3d;
    font->atlas      = font->font_driver->get_atlas(font->font_data);
    /* The glyphs are drawn by now: the core waits for the upload alone */
-   d3d9_hlsl_device_begin(d3d);
+   d3d9_device_begin(d3d);
    /* The atlas may grow, up to the largest texture the device takes;
     * the draw remakes the texture when the atlas's size has changed */
    {
@@ -1528,7 +1505,7 @@ static void *d3d9_font_init(void *data,
       }
    }
 
-   d3d9_hlsl_device_end(d3d);
+   d3d9_device_end(d3d);
 
    font->atlas->dirty = false;
    return font;
@@ -1546,9 +1523,9 @@ static void d3d9_font_free(void *data, bool is_threaded)
 
    if (font->texture)
    {
-      d3d9_hlsl_device_begin(font->d3d);
+      d3d9_device_begin(font->d3d);
       d3d9_tex_release(font->texture);
-      d3d9_hlsl_device_end(font->d3d);
+      d3d9_device_end(font->d3d);
    }
 
    free(font->scratch_verts);
@@ -7326,299 +7303,6 @@ static uint32_t d3d9_hlsl_get_flags(void *data)
    return flags;
 }
 
-#ifdef D3D9_HW_RENDER
-/* --- libretro_d3d9.h ----------------------------------------------------
- * The core and the driver take turns on the device. Unthreaded they never
- * overlap and a turn is bookkeeping. Under the wrapper the turn is one
- * atomic word; a waiting frontend goes first, and a waiter parks on an
- * eventcount. The frontend takes it for the frame, restore, a
- * screenshot, and for the fonts and textures it makes,
- * fills and drops (d3d9_hlsl_device_begin), which the video thread does
- * between frames as well. The wrapper's other commands run while the main
- * thread waits. */
-
-#define D3D9_HW_TURN_CORE     1
-#define D3D9_HW_TURN_FRONTEND 2
-#define D3D9_HW_TURN_WAITING  4
-
-#ifdef HAVE_THREADS
-/* Until the turn word has none of @busy, or changed */
-static void d3d9_hlsl_hw_turn_park(d3d9_video_t *d3d, int busy)
-{
-   int key = retro_eventcount_prepare_wait(&d3d->hw.turn_ec);
-   if (retro_atomic_load_acquire_int(&d3d->hw.turn) & busy)
-      retro_eventcount_commit_wait(&d3d->hw.turn_ec, key);
-   else
-      retro_eventcount_cancel_wait(&d3d->hw.turn_ec);
-}
-#endif
-
-/* The frontend's turn; recursive on the frontend's thread */
-static void d3d9_hlsl_hw_enter(d3d9_video_t *d3d)
-{
-   if (!d3d->hw.enable)
-      return;
-   if (d3d->hw.fe_depth++)
-      return;
-#ifdef HAVE_THREADS
-   if (d3d->hw.shared)
-   {
-      for (;;)
-      {
-         int t = retro_atomic_load_acquire_int(&d3d->hw.turn);
-         if (!(t & (D3D9_HW_TURN_CORE | D3D9_HW_TURN_FRONTEND)))
-         {
-            if (retro_atomic_cas_int(&d3d->hw.turn, t,
-                     D3D9_HW_TURN_FRONTEND))
-               break;
-            continue;
-         }
-         /* Say so, then wait for the core to give it back */
-         if (     !(t & D3D9_HW_TURN_WAITING)
-               && !retro_atomic_cas_int(&d3d->hw.turn, t,
-                  t | D3D9_HW_TURN_WAITING))
-            continue;
-         d3d9_hlsl_hw_turn_park(d3d, D3D9_HW_TURN_CORE);
-      }
-   }
-#endif
-}
-
-static void d3d9_hlsl_hw_leave(d3d9_video_t *d3d)
-{
-   if (!d3d->hw.enable || --d3d->hw.fe_depth)
-      return;
-   /* On the way out: unthreaded, the core's callbacks may lock and
-    * unlock inside the frontend's turn */
-   d3d->hw.frontend_used = true;
-#ifdef HAVE_THREADS
-   if (d3d->hw.shared)
-   {
-      retro_atomic_store_release_int(&d3d->hw.turn, 0);
-      retro_eventcount_notify(&d3d->hw.turn_ec);
-   }
-#endif
-}
-
-static bool d3d9_hlsl_hw_lock_context(void *handle)
-{
-   bool used;
-   d3d9_video_t *d3d = (d3d9_video_t*)handle;
-#ifdef HAVE_THREADS
-   if (d3d->hw.shared)
-   {
-      /* Only the holder finds its own id: it clears it before release */
-      int self = (int)GetCurrentThreadId();
-      if (retro_atomic_load_relaxed_int(&d3d->hw.core_tid) == self)
-      {
-         d3d->hw.core_depth++;
-         return false;
-      }
-      while (!retro_atomic_cas_int(&d3d->hw.turn, 0, D3D9_HW_TURN_CORE))
-         d3d9_hlsl_hw_turn_park(d3d, ~0);
-      retro_atomic_store_relaxed_int(&d3d->hw.core_tid, self);
-   }
-#endif
-   d3d->hw.core_depth++;
-   used                  = d3d->hw.frontend_used;
-   d3d->hw.frontend_used = false;
-   return used;
-}
-
-static void d3d9_hlsl_hw_unlock_context(void *handle)
-{
-   d3d9_video_t *d3d = (d3d9_video_t*)handle;
-   if (!d3d->hw.core_depth || --d3d->hw.core_depth)
-      return;
-#ifdef HAVE_THREADS
-   if (d3d->hw.shared)
-   {
-      int t;
-      retro_atomic_store_relaxed_int(&d3d->hw.core_tid, 0);
-      /* The waiting bit stays: the frontend goes first */
-      do
-      {
-         t = retro_atomic_load_acquire_int(&d3d->hw.turn);
-      } while (!retro_atomic_cas_int(&d3d->hw.turn, t,
-               t & ~D3D9_HW_TURN_CORE));
-      if (t & D3D9_HW_TURN_WAITING)
-         retro_eventcount_notify(&d3d->hw.turn_ec);
-   }
-#endif
-}
-
-/* With the device held: the release may be the texture's last */
-static void d3d9_hlsl_hw_take_texture(d3d9_video_t *d3d,
-      LPDIRECT3DTEXTURE9 tex)
-{
-   D3DSURFACE_DESC desc;
-   if (tex == d3d->hw.tex)
-      return;
-   if (tex)
-      IDirect3DTexture9_AddRef(tex);
-   if (d3d->hw.tex)
-      IDirect3DTexture9_Release(d3d->hw.tex);
-   d3d->hw.tex      = tex;
-   d3d->hw.tex_dims = 0;
-   if (tex && SUCCEEDED(IDirect3DTexture9_GetLevelDesc(tex, 0, &desc)))
-      d3d->hw.tex_dims = VIDEO_SCALE_PACK(desc.Width, desc.Height);
-}
-
-static void d3d9_hlsl_hw_set_texture(void *handle, LPDIRECT3DTEXTURE9 tex)
-{
-   d3d9_hlsl_hw_take_texture((d3d9_video_t*)handle, tex);
-}
-
-/* No wrapper: the frame reads the texture inside video_refresh */
-static unsigned d3d9_hlsl_hw_get_sync_index(void *handle)
-{
-   (void)handle;
-   return 0;
-}
-
-static unsigned d3d9_hlsl_hw_get_sync_index_mask(void *handle)
-{
-   (void)handle;
-   return 1;
-}
-
-static void d3d9_hlsl_hw_wait_sync_index(void *handle)
-{
-   (void)handle;
-}
-
-/* A device without Ex loses the core's default pool on a reset */
-static bool d3d9_hlsl_hw_reset_costs(d3d9_video_t *d3d)
-{
-   return d3d->hw.enable && !d3d9_dev_is_ex(d3d->dev);
-}
-
-/* Once until d3d9_hlsl_hw_context_reset; never on the video thread */
-static void d3d9_hlsl_hw_context_destroy(d3d9_video_t *d3d)
-{
-   struct retro_hw_render_callback *hwr;
-   if (!d3d->hw.enable || d3d->hw.lost || d3d->hw.shared)
-      return;
-   d3d9_hlsl_hw_take_texture(d3d, NULL);
-   d3d->hw.lost = true;
-   hwr          = video_driver_get_hw_context();
-#ifdef HAVE_RUNAHEAD
-   /* Managed states may hold objects of the context about to go */
-   serialization_clear_history();
-#endif
-   if (hwr->context_destroy)
-      hwr->context_destroy();
-}
-
-static void d3d9_hlsl_hw_context_reset(d3d9_video_t *d3d)
-{
-   struct retro_hw_render_callback *hwr = video_driver_get_hw_context();
-   d3d->hw.iface.device  = d3d->dev;
-   d3d->hw.lost          = false;
-   d3d->hw.frontend_used = true;
-   if (hwr->context_reset)
-      hwr->context_reset();
-}
-
-/* The state the driver's drawing assumes, which the core may change */
-static void d3d9_hlsl_hw_state_record(d3d9_video_t *d3d)
-{
-   unsigned i;
-   LPDIRECT3DDEVICE9 dev = d3d->dev;
-   if (FAILED(IDirect3DDevice9_BeginStateBlock(dev)))
-      return;
-   IDirect3DDevice9_SetRenderState(dev, D3DRS_ZENABLE, D3DZB_FALSE);
-   IDirect3DDevice9_SetRenderState(dev, D3DRS_ZWRITEENABLE, FALSE);
-   IDirect3DDevice9_SetRenderState(dev, D3DRS_FILLMODE, D3DFILL_SOLID);
-   IDirect3DDevice9_SetRenderState(dev, D3DRS_ALPHATESTENABLE, FALSE);
-   IDirect3DDevice9_SetRenderState(dev, D3DRS_ALPHABLENDENABLE, FALSE);
-   IDirect3DDevice9_SetRenderState(dev, D3DRS_SEPARATEALPHABLENDENABLE, FALSE);
-   IDirect3DDevice9_SetRenderState(dev, D3DRS_BLENDOP, D3DBLENDOP_ADD);
-   IDirect3DDevice9_SetRenderState(dev, D3DRS_CULLMODE, D3DCULL_NONE);
-   IDirect3DDevice9_SetRenderState(dev, D3DRS_STENCILENABLE, FALSE);
-   IDirect3DDevice9_SetRenderState(dev, D3DRS_FOGENABLE, FALSE);
-   IDirect3DDevice9_SetRenderState(dev, D3DRS_CLIPPLANEENABLE, 0);
-   IDirect3DDevice9_SetRenderState(dev, D3DRS_SCISSORTESTENABLE, TRUE);
-   IDirect3DDevice9_SetRenderState(dev, D3DRS_COLORWRITEENABLE, 0xF);
-   IDirect3DDevice9_SetRenderState(dev, D3DRS_SRGBWRITEENABLE, FALSE);
-   IDirect3DDevice9_SetRenderState(dev, D3DRS_MULTISAMPLEMASK, 0xFFFFFFFF);
-   IDirect3DDevice9_SetRenderState(dev, D3DRS_WRAP0, 0);
-   IDirect3DDevice9_SetStreamSourceFreq(dev, 0, 1);
-   /* A frame of any size: no border to sample */
-   IDirect3DDevice9_SetSamplerState(dev, 0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
-   IDirect3DDevice9_SetSamplerState(dev, 0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
-   for (i = 0; i < 16; i++)
-   {
-      IDirect3DDevice9_SetSamplerState(dev, i, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
-      IDirect3DDevice9_SetSamplerState(dev, i, D3DSAMP_MAXMIPLEVEL, 0);
-      IDirect3DDevice9_SetSamplerState(dev, i, D3DSAMP_MIPMAPLODBIAS, 0);
-      IDirect3DDevice9_SetSamplerState(dev, i, D3DSAMP_SRGBTEXTURE, 0);
-   }
-   if (FAILED(IDirect3DDevice9_EndStateBlock(dev, &d3d->hw.state)))
-      d3d->hw.state = NULL;
-}
-
-static void d3d9_hlsl_hw_state_apply(d3d9_video_t *d3d)
-{
-   unsigned i;
-   LPDIRECT3DSURFACE9 back = NULL;
-   if (d3d->hw.state)
-      IDirect3DStateBlock9_Apply(d3d->hw.state);
-   /* Also sets the viewport and the scissor rect to the whole of it */
-   if (SUCCEEDED(IDirect3DDevice9_GetBackBuffer(d3d->dev, 0, 0,
-               D3DBACKBUFFER_TYPE_MONO, &back)))
-   {
-      IDirect3DDevice9_SetRenderTarget(d3d->dev, 0, back);
-      IDirect3DSurface9_Release(back);
-   }
-   for (i = 1; i < 4; i++)
-      IDirect3DDevice9_SetRenderTarget(d3d->dev, i, NULL);
-   IDirect3DDevice9_SetDepthStencilSurface(d3d->dev, NULL);
-}
-
-/* The wrapper's ring hands over the slot's texture by pointer; the frame
- * takes the driver's reference, holding the device */
-static bool d3d9_hlsl_hw_ring_install(void *data, const void *image,
-      const void *semaphores, unsigned num_semaphores,
-      unsigned src_queue_family, const void *cmd, unsigned num_cmd)
-{
-   d3d9_video_t *d3d = (d3d9_video_t*)data;
-   (void)semaphores; (void)num_semaphores; (void)src_queue_family;
-   (void)cmd; (void)num_cmd;
-   if (!d3d || !d3d->hw.enable || !image)
-      return false;
-   d3d->hw.ring_tex = (LPDIRECT3DTEXTURE9)image;
-   return true;
-}
-
-static void d3d9_hlsl_hw_init(d3d9_video_t *d3d, const video_info_t *info)
-{
-   d3d->hw.shared                    = false;
-#ifdef HAVE_THREADS
-   d3d->hw.shared                    = info->is_threaded
-      && retro_eventcount_init(&d3d->hw.turn_ec);
-   retro_atomic_int_init(&d3d->hw.turn, 0);
-   retro_atomic_int_init(&d3d->hw.core_tid, 0);
-#endif
-   d3d->hw.frontend_used             = true;
-   d3d9_hlsl_ensure_compiler();
-   d3d->hw.iface.interface_type      = RETRO_HW_RENDER_INTERFACE_D3D9;
-   d3d->hw.iface.interface_version   = RETRO_HW_RENDER_INTERFACE_D3D9_VERSION;
-   d3d->hw.iface.handle              = d3d;
-   d3d->hw.iface.device              = d3d->dev;
-   d3d->hw.iface.D3DCompile          = (retro_d3d9_compile_t)d3d9_pCompile;
-   d3d->hw.iface.lock_context        = d3d9_hlsl_hw_lock_context;
-   d3d->hw.iface.unlock_context      = d3d9_hlsl_hw_unlock_context;
-   d3d->hw.iface.set_texture         = d3d9_hlsl_hw_set_texture;
-   d3d->hw.iface.get_sync_index      = d3d9_hlsl_hw_get_sync_index;
-   d3d->hw.iface.get_sync_index_mask = d3d9_hlsl_hw_get_sync_index_mask;
-   d3d->hw.iface.wait_sync_index     = d3d9_hlsl_hw_wait_sync_index;
-   RARCH_LOG("[D3D9 HLSL] Hardware render interface version %u%s.\n",
-         d3d->hw.iface.interface_version,
-         d3d->hw.shared ? ", device shared with the video thread" : "");
-}
-#endif
-
 static void d3d9_hlsl_deinitialize(d3d9_video_t *d3d)
 {
 #ifndef _XBOX
@@ -8199,7 +7883,7 @@ static bool d3d9_hlsl_initialize(
 
 #ifdef D3D9_HW_RENDER
    if (d3d->hw.enable)
-      d3d9_hlsl_hw_state_record(d3d);
+      d3d9_hw_state_record(d3d);
 #endif
 
    return true;
@@ -8209,27 +7893,9 @@ static bool d3d9_hlsl_restore(d3d9_video_t *d3d)
 {
    bool ret = true;
 #ifdef D3D9_HW_RENDER
-   if (d3d->hw.enable && d3d->hw.shared)
-   {
-      if (d3d->hw.reinit_asked)
-         return false;
-      /* Only a new interval comes here (a lost device asks the main
-       * thread for a rebuild): the core could only be told on its own
-       * thread, and a rebuild starts at the configured interval again,
-       * so the device keeps the one it has. */
-      if (d3d->needs_restore && d3d9_hlsl_hw_reset_costs(d3d))
-      {
-         if (!d3d->hw.interval_kept)
-            RARCH_WARN("[D3D9 HLSL] Threaded video without Direct3D9Ex: "
-                  "V-Sync stays as the device was made.\n");
-         d3d->hw.interval_kept = true;
-         d3d->needs_restore    = false;
-         return true;
-      }
-   }
-   if (d3d->needs_restore && d3d9_hlsl_hw_reset_costs(d3d))
-      d3d9_hlsl_hw_context_destroy(d3d);
-   d3d9_hlsl_hw_enter(d3d);
+   enum d3d9_hw_restore how = d3d9_hw_restore_begin(d3d, "[D3D9 HLSL]");
+   if (how != D3D9_HW_RESTORE_GO)
+      return how == D3D9_HW_RESTORE_KEEP;
 #endif
 
    d3d9_hlsl_deinitialize(d3d);
@@ -8243,9 +7909,7 @@ static bool d3d9_hlsl_restore(d3d9_video_t *d3d)
       d3d->needs_restore = false;
 
 #ifdef D3D9_HW_RENDER
-   d3d9_hlsl_hw_leave(d3d);
-   if (ret && d3d->hw.lost)
-      d3d9_hlsl_hw_context_reset(d3d);
+   d3d9_hw_restore_end(d3d, ret);
 #endif
 
    return ret;
@@ -8442,7 +8106,11 @@ static void *d3d9_hlsl_init(const video_info_t *info)
 
 #ifdef D3D9_HW_RENDER
    if (d3d->hw.enable)
-      d3d9_hlsl_hw_init(d3d, info);
+   {
+      d3d9_hlsl_ensure_compiler();
+      d3d9_hw_init(d3d, info, (retro_d3d9_compile_t)d3d9_pCompile,
+            "[D3D9 HLSL]");
+   }
 #endif
 
    d3d->keep_aspect       = info->force_aspect;
@@ -8864,12 +8532,7 @@ static void d3d9_hlsl_free(void *data)
    d3d->menu          = NULL;
 
 #ifdef D3D9_HW_RENDER
-   d3d9_hlsl_hw_take_texture(d3d, NULL);
-   d3d->hw.ring_tex = NULL;
-#ifdef HAVE_THREADS
-   if (d3d->hw.shared)
-      retro_eventcount_free(&d3d->hw.turn_ec);
-#endif
+   d3d9_hw_free(d3d);
 #endif
    d3d9_hlsl_deinitialize(d3d);
 #ifndef _XBOX
@@ -9165,7 +8828,7 @@ static bool d3d9_hlsl_frame_body(void *data, const void *frame,
 
 #ifdef D3D9_HW_RENDER
    if (d3d->hw.enable)
-      d3d9_hlsl_hw_state_apply(d3d);
+      d3d9_hw_state_apply(d3d);
 #endif
 
    /* render_chain() only clears out viewport,
@@ -9432,7 +9095,7 @@ static bool d3d9_hlsl_frame_body(void *data, const void *frame,
          RARCH_WARN("[D3D9 HLSL] Device lost detected on Present().\n");
 #ifdef D3D9_HW_RENDER
          /* Under the wrapper, the main thread's rebuild resets it */
-         if (d3d->hw.shared && d3d9_hlsl_hw_reset_costs(d3d))
+         if (d3d->hw.shared && d3d9_hw_reset_costs(d3d))
             d3d->hw.reinit_asked = true;
          else
 #endif
@@ -9458,17 +9121,10 @@ static bool d3d9_hlsl_frame(void *data, const void *frame,
    d3d9_video_t *d3d = (d3d9_video_t*)data;
    if (d3d->hw.enable)
    {
-      d3d9_hlsl_hw_enter(d3d);
-      if (d3d->hw.ring_tex)
-      {
-         d3d9_hlsl_hw_take_texture(d3d, d3d->hw.ring_tex);
-         d3d->hw.ring_tex = NULL;
-      }
-      ret = (d3d->hw.shared && d3d->hw.reinit_asked && d3d->needs_restore)
-         ? true
-         : d3d9_hlsl_frame_body(data, frame, dims, frame_count, pitch,
+      ret = !d3d9_hw_frame_begin(d3d)
+         || d3d9_hlsl_frame_body(data, frame, dims, frame_count, pitch,
                msg, video_info);
-      d3d9_hlsl_hw_leave(d3d);
+      d3d9_hw_leave(d3d);
       return ret;
    }
 #endif
@@ -9595,9 +9251,9 @@ static void d3d9_hlsl_set_menu_texture_frame(void *data,
    d3d9_video_t *d3d = (d3d9_video_t*)data;
    if (!d3d || !d3d->menu)
       return;
-   d3d9_hlsl_device_begin(d3d);
+   d3d9_device_begin(d3d);
    d3d9_hlsl_set_menu_texture_frame_internal(d3d, frame, rgb32, dims, alpha);
-   d3d9_hlsl_device_end(d3d);
+   d3d9_device_end(d3d);
 }
 
 static void d3d9_hlsl_set_video_mode(void *data,
@@ -9671,9 +9327,9 @@ static uintptr_t d3d9_hlsl_video_texture_load_wrap_d3d(void *data)
    struct d3d9_texture_info *info = (struct d3d9_texture_info*)data;
    if (!info)
       return 0;
-   d3d9_hlsl_device_begin((d3d9_video_t*)info->userdata);
+   d3d9_device_begin((d3d9_video_t*)info->userdata);
    d3d9_hlsl_video_texture_load_d3d(info, &id);
-   d3d9_hlsl_device_end((d3d9_video_t*)info->userdata);
+   d3d9_device_end((d3d9_video_t*)info->userdata);
    return id;
 }
 #endif
@@ -9694,18 +9350,18 @@ uintptr_t d3d9_hlsl_load_texture(void *video_data, void *data,
             d3d9_hlsl_video_texture_load_wrap_d3d);
 #endif
 
-   d3d9_hlsl_device_begin((d3d9_video_t*)video_data);
+   d3d9_device_begin((d3d9_video_t*)video_data);
    d3d9_hlsl_video_texture_load_d3d(&info, &id);
-   d3d9_hlsl_device_end((d3d9_video_t*)video_data);
+   d3d9_device_end((d3d9_video_t*)video_data);
    return id;
 }
 
 static void d3d9_hlsl_unload_texture_internal(d3d9_video_t *d3d,
       uintptr_t id)
 {
-   d3d9_hlsl_device_begin(d3d);
+   d3d9_device_begin(d3d);
    d3d9_tex_release((LPDIRECT3DTEXTURE9)id);
-   d3d9_hlsl_device_end(d3d);
+   d3d9_device_end(d3d);
 }
 
 #ifdef HAVE_THREADS
@@ -9765,9 +9421,9 @@ static uintptr_t d3d9_hlsl_update_texture_wrap(void *data)
 {
    struct d3d9_hlsl_update_cmd *cmd = (struct d3d9_hlsl_update_cmd*)data;
    bool updated;
-   d3d9_hlsl_device_begin(cmd->d3d);
+   d3d9_device_begin(cmd->d3d);
    updated = d3d9_hlsl_update_texture_internal(cmd->id, cmd->ti);
-   d3d9_hlsl_device_end(cmd->d3d);
+   d3d9_device_end(cmd->d3d);
    return updated ? cmd->id : 0;
 }
 #endif
@@ -9788,9 +9444,9 @@ static enum video_texture_update d3d9_hlsl_update_texture(void *video_data,
             ? VIDEO_TEXTURE_UPDATE_DONE : VIDEO_TEXTURE_UPDATE_REFUSED;
    }
 #endif
-   d3d9_hlsl_device_begin((d3d9_video_t*)video_data);
+   d3d9_device_begin((d3d9_video_t*)video_data);
    updated = d3d9_hlsl_update_texture_internal(id, ti);
-   d3d9_hlsl_device_end((d3d9_video_t*)video_data);
+   d3d9_device_end((d3d9_video_t*)video_data);
    return updated ? VIDEO_TEXTURE_UPDATE_DONE : VIDEO_TEXTURE_UPDATE_REFUSED;
 }
 
@@ -9915,28 +9571,6 @@ static void d3d9_hlsl_frame_mem_free(void *data, uintptr_t id)
 }
 #endif
 
-#ifdef D3D9_HW_RENDER
-static bool d3d9_hlsl_get_hw_render_interface(void *data,
-      const struct retro_hw_render_interface **iface)
-{
-   d3d9_video_t *d3d = (d3d9_video_t*)data;
-   *iface            = (const struct retro_hw_render_interface*)
-      &d3d->hw.iface;
-   return d3d->hw.enable;
-}
-
-static void d3d9_hlsl_invalidate_hw_render_cache(void *data)
-{
-   d3d9_video_t *d3d = (d3d9_video_t*)data;
-   if (!d3d || !d3d->hw.enable)
-      return;
-   d3d9_hlsl_hw_enter(d3d);
-   d3d9_hlsl_hw_take_texture(d3d, NULL);
-   d3d->hw.ring_tex = NULL;
-   d3d9_hlsl_hw_leave(d3d);
-}
-#endif
-
 #ifdef HAVE_THREADS
 static void *d3d9_hlsl_menu_mem_alloc(void *data, size_t size, uintptr_t *id)
 {
@@ -9954,27 +9588,6 @@ static void d3d9_hlsl_menu_mem_free(void *data, uintptr_t id)
 #endif
 
 #ifndef _XBOX
-#ifdef D3D9_HW_RENDER
-/* Queued by the wrapper, so the core may be on the device meanwhile */
-static bool d3d9_hlsl_screenshot_poll(void *handle, bool block)
-{
-   bool ret;
-   d3d9_video_t *d3d = d3d9_screenshot_driver(handle);
-   d3d9_hlsl_hw_enter(d3d);
-   ret = d3d9_screenshot_poll(handle, block);
-   d3d9_hlsl_hw_leave(d3d);
-   return ret;
-}
-
-static void d3d9_hlsl_screenshot_release(void *handle)
-{
-   d3d9_video_t *d3d = d3d9_screenshot_driver(handle);
-   d3d9_hlsl_hw_enter(d3d);
-   d3d9_screenshot_release(handle);
-   d3d9_hlsl_hw_leave(d3d);
-}
-#endif
-
 static bool d3d9_hlsl_read_viewport_internal(void *data, uint8_t *buffer,
       bool is_idle, bool bgrx);
 
@@ -9989,46 +9602,16 @@ static bool d3d9_hlsl_record_read(void *data, uint8_t *buffer, bool bgrx,
    *bottom_up = !bgrx;
 #ifdef D3D9_HW_RENDER
    /* Past the frame, so a hardware core may be on the device */
-   d3d9_hlsl_hw_enter(d3d);
+   d3d9_hw_enter(d3d);
 #endif
    ret = d3d9_hlsl_read_viewport_internal(d3d, buffer, true, bgrx);
 #ifdef D3D9_HW_RENDER
-   d3d9_hlsl_hw_leave(d3d);
+   d3d9_hw_leave(d3d);
 #endif
    return ret;
 }
 
-static bool d3d9_hlsl_read_viewport_begin(void *data, video_readback_t *rb,
-      bool hdr)
-{
-   bool began;
-   (void)hdr;
-   d3d9_hlsl_device_begin((d3d9_video_t*)data);
-   began = d3d9_screenshot_begin((d3d9_video_t*)data, rb);
-   d3d9_hlsl_device_end((d3d9_video_t*)data);
-   if (!began)
-      return false;
-#ifdef D3D9_HW_RENDER
-   rb->poll    = d3d9_hlsl_screenshot_poll;
-   rb->release = d3d9_hlsl_screenshot_release;
 #endif
-   return true;
-}
-#endif
-
-static uintptr_t d3d9_hlsl_load_texture_compressed(void *data,
-      const struct texture_compressed *tc, bool threaded,
-      enum texture_filter_type filter_type)
-{
-   uintptr_t id;
-   /* Declined there under threading, on the main thread: no turn to take */
-   if (threaded)
-      return 0;
-   d3d9_hlsl_device_begin((d3d9_video_t*)data);
-   id = d3d9_load_texture_compressed(data, tc, threaded, filter_type);
-   d3d9_hlsl_device_end((d3d9_video_t*)data);
-   return id;
-}
 
 static const video_poke_interface_t d3d9_hlsl_poke_interface = {
    d3d9_hlsl_get_flags,
@@ -10057,7 +9640,7 @@ static const video_poke_interface_t d3d9_hlsl_poke_interface = {
    d3d9_hlsl_get_current_shader,
    d3d9_hlsl_get_current_software_framebuffer,
 #ifdef D3D9_HW_RENDER
-   d3d9_hlsl_get_hw_render_interface,
+   d3d9_get_hw_render_interface,
 #else
    NULL, /* get_hw_render_interface */
 #endif
@@ -10067,11 +9650,11 @@ static const video_poke_interface_t d3d9_hlsl_poke_interface = {
    NULL, /* set_hdr_scanlines */
    NULL, /* set_hdr_subpixel_layout */
    d3d9_supports_texture_format,
-   d3d9_hlsl_load_texture_compressed,
+   d3d9_device_load_texture_compressed,
    NULL, /* present_last */
    d3d9_hlsl_get_last_present_time,
 #ifdef D3D9_HW_RENDER
-   d3d9_hlsl_hw_ring_install,
+   d3d9_hw_ring_install,
    hw_fence_issued_new, /* one device, one command stream */
    hw_fence_issued_free,
    hw_fence_issued_signal,
@@ -10144,7 +9727,7 @@ static const video_poke_interface_t d3d9_hlsl_poke_interface = {
 #ifdef _XBOX
    NULL  /* read_viewport_begin */
 #else
-   d3d9_hlsl_read_viewport_begin
+   d3d9_device_read_viewport_begin
 #endif
 };
 
@@ -10353,17 +9936,21 @@ end:
 static bool d3d9_hlsl_read_viewport(void *data, uint8_t *buffer, bool is_idle)
 {
    bool ret;
-   d3d9_hlsl_device_begin((d3d9_video_t*)data);
+   d3d9_device_begin((d3d9_video_t*)data);
    ret = d3d9_hlsl_read_viewport_internal(data, buffer, is_idle, false);
-   d3d9_hlsl_device_end((d3d9_video_t*)data);
+   d3d9_device_end((d3d9_video_t*)data);
    return ret;
 }
 
 static bool d3d9_hlsl_read_viewport_bgrx(void *data, uint8_t *buffer,
       bool is_idle, bool *bottom_up)
 {
+   bool ret;
    *bottom_up = false;
-   return d3d9_hlsl_read_viewport_internal(data, buffer, is_idle, true);
+   d3d9_device_begin((d3d9_video_t*)data);
+   ret = d3d9_hlsl_read_viewport_internal(data, buffer, is_idle, true);
+   d3d9_device_end((d3d9_video_t*)data);
+   return ret;
 }
 
 static bool d3d9_hlsl_has_windowed(void *data)
@@ -10424,7 +10011,7 @@ video_driver_t video_d3d9_hlsl = {
    d3d9_hlsl_gfx_widgets_enabled,
 #endif
 #ifdef D3D9_HW_RENDER
-   d3d9_hlsl_invalidate_hw_render_cache,
+   d3d9_invalidate_hw_render_cache,
 #else
    NULL, /* invalidate_hw_render_cache */
 #endif

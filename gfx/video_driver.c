@@ -3017,6 +3017,21 @@ void *video_driver_get_ptr(void)
 }
 
 
+#if defined(HAVE_D3D9) && defined(HAVE_CG)
+/* Either Direct3D 9 driver lends a core its device: d3d9_cg where it is
+ * the one chosen, and where it is the only one */
+static bool video_driver_d3d9_is_cg(void)
+{
+#ifdef HAVE_HLSL
+   settings_t *settings = config_get_ptr();
+   return settings
+      && string_is_equal(settings->arrays.video_driver, "d3d9_cg");
+#else
+   return true;
+#endif
+}
+#endif
+
 video_driver_t *hw_render_context_driver(
       enum retro_hw_context_type type, int major, int minor)
 {
@@ -3053,6 +3068,10 @@ video_driver_t *hw_render_context_driver(
          break;
 #endif
       case RETRO_HW_CONTEXT_D3D9:
+#if defined(HAVE_D3D9) && defined(HAVE_CG)
+         if (video_driver_d3d9_is_cg())
+            return &video_d3d9_cg;
+#endif
 #if defined(HAVE_D3D9) && defined(HAVE_HLSL)
          return &video_d3d9_hlsl;
 #else
@@ -3110,6 +3129,10 @@ const char *hw_render_context_name(
    if (type == RETRO_HW_CONTEXT_VULKAN)
       return "vulkan";
 #endif
+#if defined(HAVE_D3D9) && defined(HAVE_CG)
+   if (type == RETRO_HW_CONTEXT_D3D9 && video_driver_d3d9_is_cg())
+      return "d3d9_cg";
+#endif
 #if defined(HAVE_D3D9) && defined(HAVE_HLSL)
    if (type == RETRO_HW_CONTEXT_D3D9)
       return "d3d9_hlsl";
@@ -3158,6 +3181,10 @@ static enum retro_hw_context_type hw_render_context_type(const char *s)
 #ifdef HAVE_VULKAN
    if (string_is_equal(s, "vulkan"))
       return RETRO_HW_CONTEXT_VULKAN;
+#endif
+#if defined(HAVE_D3D9) && defined(HAVE_CG)
+   if (string_is_equal(s, "d3d9_cg"))
+      return RETRO_HW_CONTEXT_D3D9;
 #endif
 #if defined(HAVE_D3D9) && defined(HAVE_HLSL)
    if (string_is_equal(s, "d3d9_hlsl"))
@@ -12342,7 +12369,8 @@ enum gfx_ctx_api video_context_driver_get_api(void)
          return GFX_CTX_NONE;
       if (string_starts_with_size(video_ident, "d3d", STRLEN_CONST("d3d")))
       {
-         if (!strcmp(video_ident, "d3d9_hlsl"))
+         if (     !strcmp(video_ident, "d3d9_hlsl")
+               || !strcmp(video_ident, "d3d9_cg"))
             return GFX_CTX_DIRECT3D9_API;
          else if (!strcmp(video_ident, "d3d10"))
             return GFX_CTX_DIRECT3D10_API;

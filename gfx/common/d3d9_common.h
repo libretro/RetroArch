@@ -279,7 +279,7 @@ typedef struct d3d9_video
 #ifdef HAVE_THREADS
       retro_eventcount_t turn_ec;
 #endif
-      /* D3D9_HW_TURN_* in d3d9hlsl.c */
+      /* D3D9_HW_TURN_* in d3d9_hw.h */
       retro_atomic_int_t turn;
       /* The thread holding the core's turn, 0 for none */
       retro_atomic_int_t core_tid;

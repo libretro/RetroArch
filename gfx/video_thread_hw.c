@@ -44,8 +44,9 @@
 #include <libretro_d3d11.h>
 #include "common/d3d11_hw_interface.h"
 #endif
-/* The d3d9_hlsl driver's, which is the one with the interface */
-#if defined(HAVE_D3D9) && defined(HAVE_HLSL) && !defined(_XBOX)
+/* The d3d9_hlsl and d3d9_cg drivers' */
+#if defined(HAVE_D3D9) && (defined(HAVE_HLSL) || defined(HAVE_CG)) \
+   && !defined(_XBOX)
 #define VIDEO_THREAD_HW_D3D9 1
 #include <libretro_d3d9.h>
 #endif
@@ -1995,7 +1996,8 @@ bool video_thread_hw_allowed(void)
 #endif
 #ifdef VIDEO_THREAD_HW_D3D9
       case RETRO_HW_CONTEXT_D3D9:
-         return string_is_equal(settings->arrays.video_driver, "d3d9_hlsl");
+         return string_is_equal(settings->arrays.video_driver, "d3d9_hlsl")
+             || string_is_equal(settings->arrays.video_driver, "d3d9_cg");
 #endif
 #ifdef HAVE_DEKO3D
       case RETRO_HW_CONTEXT_DEKO3D:

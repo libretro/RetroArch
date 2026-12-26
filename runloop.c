@@ -1620,7 +1620,8 @@ static bool dynamic_verify_hw_context(
                return false;
             break;
          case RETRO_HW_CONTEXT_D3D9:
-            if (!(len == 9 && memcmp(video_ident, "d3d9_hlsl", 9) == 0))
+            if (  !(len == 9 && memcmp(video_ident, "d3d9_hlsl", 9) == 0)
+                && !(len == 7 && memcmp(video_ident, "d3d9_cg", 7) == 0))
                return false;
             break;
          default:
@@ -1775,7 +1776,7 @@ static bool dynamic_request_hw_context(enum retro_hw_context_type type,
          RARCH_LOG("[HW] Requesting D3D12 context.\n");
          break;
 #endif
-#if defined(HAVE_D3D9) && defined(HAVE_HLSL)
+#if defined(HAVE_D3D9) && (defined(HAVE_HLSL) || defined(HAVE_CG))
       case RETRO_HW_CONTEXT_D3D9:
          RARCH_LOG("[HW] Requesting D3D9 context.\n");
          break;
@@ -3670,7 +3671,8 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
                *cb = RETRO_HW_CONTEXT_D3D12;
                RARCH_LOG("[Environ] GET_PREFERRED_HW_RENDER: RETRO_HW_CONTEXT_D3D12.\n");
             }
-            else if (memcmp(video_driver_name, "d3d9_hlsl", sizeof("d3d9_hlsl")) == 0)
+            else if (     memcmp(video_driver_name, "d3d9_hlsl", sizeof("d3d9_hlsl")) == 0
+                       || memcmp(video_driver_name, "d3d9_cg", sizeof("d3d9_cg")) == 0)
             {
                *cb = RETRO_HW_CONTEXT_D3D9;
                RARCH_LOG("[Environ] GET_PREFERRED_HW_RENDER: RETRO_HW_CONTEXT_D3D9.\n");

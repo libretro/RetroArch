@@ -20,7 +20,7 @@ def block(start):
 
 vertex = block(source.index('   if (pass->last_dims != VIDEO_SCALE_PACK(width, height))'))
 start = source.index('   d3d->menu->alpha_mod = alpha;',
-                     source.index('static void d3d9_hlsl_set_menu_texture_frame('))
+                     source.index('static void d3d9_hlsl_set_menu_texture_frame_internal('))
 end = source.index('\n}', start)
 menu = source[start:end]
 texture = block(source.index('static void d3d9_hlsl_video_texture_load_d3d('))

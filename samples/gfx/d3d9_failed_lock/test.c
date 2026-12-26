@@ -76,6 +76,11 @@ static unsigned creates;
 #define INLINE
 #endif
 #define IDirect3DDevice9_CreateOffscreenPlainSurface(d,w,h,f,p,out,s) ((void)(f), creates++, acquire(out,&read_surface))
+/* The device's turn (gfx/common/d3d9_hw.h): given back as often as taken */
+static unsigned turns;
+static void d3d9_device_begin(d3d9_video_t *d3d) { (void)d3d; turns++; }
+static void d3d9_device_end(d3d9_video_t *d3d)
+{ (void)d3d; assert(turns); turns--; }
 static bool d3d9_hlsl_device_get_render_target_data(LPDIRECT3DDEVICE9 d, LPDIRECT3DSURFACE9 a, LPDIRECT3DSURFACE9 b)
 { (void)d; (void)a; (void)b; return true; }
 #define IDirect3DSurface9_LockRect(t,r,rect,flags) d3d9_tex_lock(t,0,r,rect,flags)
@@ -221,5 +226,6 @@ int main(void)
    assert(locks==mode && !drv.read_dest && !read_surface.refs);
    release(menu.tex); assert(tex.refs==0);
    puts("D3D9 failed locks: vertex retry, 16/32-bit menu, texture cleanup and readback PASS");
+   assert(!turns);
    return 0;
 }
