@@ -8,13 +8,15 @@ static int direct_rotation_test(void)
    ffmpeg_t ff = {0};
    AVFrame frame = {0};
    struct record_video_data vid = {0};
-   uint8_t src[32], dst[24];
+   uint8_t src[32], dst[3 * 32];
    unsigned bpp, rot, i;
    static const unsigned expected[3][6] = {
       {2,5,1,4,0,3}, {5,4,3,2,1,0}, {3,0,4,1,5,2}
    };
    ff.video.conv_frame = &frame;
    frame.data[0] = dst;
+   if (!(frame.buf[0] = av_buffer_alloc(1)))
+      return 1;
    vid.dims = ff.params.fb_dims = VIDEO_SCALE_PACK(3, 2);
    vid.data = src + 16;
    vid.pitch = -16;
@@ -29,7 +31,8 @@ static int direct_rotation_test(void)
       {
          ff.params.rotation = rot;
          ff.params.out_dims = rot == 2 ? vid.dims : VIDEO_SCALE_PACK(2, 3);
-         frame.linesize[0] = VIDEO_SCALE_W(ff.params.out_dims) * bpp;
+         /* Rows further apart than the picture is wide */
+         frame.linesize[0] = 32;
          memset(dst, 0, sizeof(dst));
          ffmpeg_prepare_video_frame(&ff, &vid);
          if (ff.video_rot_buf)
@@ -38,10 +41,13 @@ static int direct_rotation_test(void)
             return 1;
          }
          for (i = 0; i < 6 * bpp; i++)
-            if (dst[i] != expected[rot - 1][i / bpp] + 1)
+            if (dst[i / bpp / VIDEO_SCALE_W(ff.params.out_dims) * 32
+                  + i % (VIDEO_SCALE_W(ff.params.out_dims) * bpp)]
+                  != expected[rot - 1][i / bpp] + 1)
                return 1;
       }
    }
+   av_buffer_unref(&frame.buf[0]);
    return 0;
 }
 
@@ -56,7 +62,7 @@ static int rotation_strips_test(void)
          for (y = 0; y < 65; y++)
             for (x = 0; x < 2; x++)
                memset(src + (64 - y) * 9 + x * bpp, y * 2 + x, bpp);
-         ffmpeg_rotate_frame(dst, src + 64 * 9, 2, 65, -9, bpp, rot);
+         ffmpeg_rotate_frame(dst, (rot == 2 ? 2 : 65) * bpp, src + 64 * 9, 2, 65, -9, bpp, rot);
          for (y = 0; y < 65; y++)
             for (x = 0; x < 2; x++)
             {

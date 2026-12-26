@@ -31,13 +31,14 @@ static void release_buffers(ffmpeg_t *ff)
    av_free(ff->audio.float_conv);
    av_free(ff->audio.resample_out);
    av_free(ff->audio.fixed_conv);
-   av_free(ff->audio.planar_buf);
-   av_free(ff->audio.buffer);
+   if (!ff->audio.frame_pool)
+      av_free(ff->audio.buffer);
    av_free(ff->audio.pair_in);
    av_free(ff->audio.pair_out);
    if (ff->audio.resampler_int16)
       sinc_resampler_int16_free(ff->audio.resampler_int16);
    av_frame_free(&ff->audio.frame);
+   av_buffer_pool_uninit(&ff->audio.frame_pool);
    avcodec_free_context(&ff->audio.codec);
    free(ff);
 }
@@ -55,7 +56,7 @@ static int conversion_growth(unsigned stage, unsigned channels, bool integer)
    ff->params.channels = channels;
    ff->audio.ratio = 1.0;
    ff->audio.use_float = !integer;
-   if (wider)
+   if (!integer)
    {
       resampler.process = pair_copy;
       ff->audio.resampler = &resampler;
@@ -67,7 +68,7 @@ static int conversion_growth(unsigned stage, unsigned channels, bool integer)
    }
    aud.data = input; aud.frames = 8;
    fail_at = stage; realloc_calls = pair_calls = 0;
-   if (ffmpeg_push_audio_thread(ff, &aud, true) || !ff->encode_failed
+   if (ffmpeg_push_audio_thread(ff, &aud) || !ff->encode_failed
          || realloc_calls != stage || (!wider && aud.data != input) || aud.frames != 8 || pair_calls)
       failed = 1;
    fail_at = 0;
@@ -81,12 +82,12 @@ static int conversion_growth(unsigned stage, unsigned channels, bool integer)
    else
    {
       const float *output = (const float*)aud.data;
-      if (aud.frames != 8 || (wider && pair_calls != (channels + 1) / 2)
+      if (aud.frames != 8 || pair_calls != (channels + 1) / 2
             || (wider && ff->audio.float_conv)
             || (!wider && (!ff->audio.float_conv || ff->audio.float_conv_frames < 8))
             || (channels == 1 && (ff->audio.resample_out || aud.data != ff->audio.pair_out))
-            || (channels > 2 && (!ff->audio.resample_out || ff->audio.resample_out_frames < 24))
-            || (!wider && ff->audio.resample_out) || ff->audio.fixed_conv)
+            || (channels > 1 && (!ff->audio.resample_out || ff->audio.resample_out_frames < 24))
+            || ff->audio.fixed_conv)
          failed = 1;
       else for (i = 0; i < 8 * channels; i++)
          if (output[i] != input[i] / 32768.0f) failed = 1;
@@ -140,10 +141,10 @@ static int direct_float_tail(void)
       ff->audio.codec->frame_size = 4;
       aud.data = input;
       aud.frames = 1;
-      failed = !ffmpeg_push_audio_thread(ff, &aud, true) || ff->audio.float_conv
+      failed = !ffmpeg_push_audio_thread(ff, &aud) || ff->audio.float_conv
             || ff->audio.frames_in_buffer != 1;
       aud.data = input + 2;
-      if (!ffmpeg_push_audio_thread(ff, &aud, true) || ff->audio.float_conv
+      if (!ffmpeg_push_audio_thread(ff, &aud) || ff->audio.float_conv
             || ff->audio.frames_in_buffer != 2)
          failed = 1;
       for (i = 0; i < 4; i++)
@@ -154,63 +155,77 @@ static int direct_float_tail(void)
    return failed;
 }
 
-static int planar_growth(unsigned channels, bool floating)
+/* Blocks filled in pieces, from samples and from resampled ones, by the
+ * planes the encoder reads. A block the encoder keeps is not written to
+ * again, and one it has let go is. */
+static int planar_blocks(unsigned channels, bool floating, bool src_float)
 {
    ffmpeg_t *ff = (ffmpeg_t*)calloc(1, sizeof(*ff));
-   unsigned i, ch;
-   int failed = 0;
+   struct ff_audio_info *audio;
+   AVFrame *kept = NULL;
+   uint8_t *first;
+   float in_f[8 * 8];
+   int16_t in_s[8 * 8];
+   unsigned i, ch, split;
+   int failed = 1;
    if (!ff) return 1;
+   audio = &ff->audio;
    ff->params.channels = channels;
-   ff->audio.is_planar = true;
-   ff->audio.use_float = floating;
-   ff->audio.sample_size = floating ? sizeof(float) : sizeof(int16_t);
-   ff->audio.frames_in_buffer = 8;
-   ff->audio.frame = av_frame_alloc();
-   ff->audio.codec = avcodec_alloc_context3(NULL);
-   ff->audio.buffer = (uint8_t*)av_malloc(8 * channels * ff->audio.sample_size);
-   if (!ff->audio.frame || !ff->audio.codec || !ff->audio.buffer)
-   { release_buffers(ff); return 1; }
+   audio->is_planar    = true;
+   audio->use_float    = floating;
+   audio->sample_size  = floating ? sizeof(float) : sizeof(int16_t);
+   audio->plane_frames = 32;
+   audio->frame        = av_frame_alloc();
+   audio->codec        = avcodec_alloc_context3(NULL);
+   audio->frame_pool   = av_buffer_pool_init(32 * 8 * sizeof(float),
+         av_buffer_allocz);
+   if (!audio->frame || !audio->codec || !audio->frame_pool)
+      goto done;
+   audio->codec->sample_fmt = floating ? AV_SAMPLE_FMT_FLTP : AV_SAMPLE_FMT_S16P;
+   audio->frame->format     = audio->codec->sample_fmt;
 #if HAVE_CH_LAYOUT
-   av_channel_layout_default(&ff->audio.codec->ch_layout, (int)channels);
+   av_channel_layout_default(&audio->codec->ch_layout, (int)channels);
+   av_channel_layout_default(&audio->frame->ch_layout, (int)channels);
 #else
-   ff->audio.codec->channels = channels;
+   audio->codec->channels = audio->frame->channels = channels;
+   audio->codec->channel_layout = audio->frame->channel_layout
+      = av_get_default_channel_layout((int)channels);
 #endif
+   if (!ffmpeg_audio_next_buffer(audio))
+      goto done;
    for (i = 0; i < 8 * channels; i++)
-      if (floating)
-         ((float*)ff->audio.buffer)[i] = (i + 1) / 64.0f;
-      else
-         ((int16_t*)ff->audio.buffer)[i] = (int16_t)i;
-   fail_at = 1; realloc_calls = 0;
-   ff->audio.frames_in_buffer = 1;
-   if (planarize_audio(ff) != ff->audio.buffer || realloc_calls || ff->audio.planar_buf)
-      failed = 1;
-   ff->audio.frames_in_buffer = 8;
-   if (channels == 1)
    {
-      if (planarize_audio(ff) != ff->audio.buffer || realloc_calls || ff->audio.planar_buf)
-         failed = 1;
-      fail_at = 0;
-      release_buffers(ff);
-      return failed;
+      in_s[i] = (int16_t)(i * 991 - 32768);
+      in_f[i] = in_s[i] / 32768.0f;
    }
-   if (encode_audio(ff, false, false) || !ff->encode_failed || ff->audio.planar_buf
-         || ff->audio.planar_buf_frames) failed = 1;
-   fail_at = 0;
-   if (!planarize_audio(ff)) failed = 1;
-   else
+   for (split = 0; split <= 8 * channels; split++)
+   {
+      const uint8_t *src = src_float ? (uint8_t*)in_f : (uint8_t*)in_s;
+      size_t size        = src_float ? sizeof(float) : sizeof(int16_t);
+      memset(audio->buffer, 0x55, 32 * channels * audio->sample_size);
+      ffmpeg_audio_store(audio, channels, src, src_float, 0, split);
+      ffmpeg_audio_store(audio, channels, src + split * size, src_float,
+            split, 8 * channels - split);
       for (ch = 0; ch < channels; ch++)
          for (i = 0; i < 8; i++)
-         {
-            size_t src = i * channels + ch;
-            size_t dst = ch * 8 + i;
-            if (floating)
-            {
-               if (((float*)ff->audio.planar_buf)[dst] != ((float*)ff->audio.buffer)[src]) failed = 1;
-            }
-            else if (((int16_t*)ff->audio.planar_buf)[dst] != ((int16_t*)ff->audio.buffer)[src]) failed = 1;
-         }
+            if (floating
+                  ? ((float*)audio->frame->data[ch])[i] != in_f[i * channels + ch]
+                  : ((int16_t*)audio->frame->data[ch])[i] != in_s[i * channels + ch])
+               goto done;
+   }
+   first = audio->buffer;
+   if (!ffmpeg_audio_next_buffer(audio) || audio->buffer != first)
+      goto done;
+   if (     !(kept = av_frame_clone(audio->frame)) || kept->data[0] != first
+         || !ffmpeg_audio_next_buffer(audio) || audio->buffer == first
+         || audio->frame->data[0] != audio->buffer)
+      goto done;
+   failed = 0;
+done:
+   av_frame_free(&kept);
    release_buffers(ff);
-   if (failed) fprintf(stderr, "planar growth/order channels=%u float=%d failed\n", channels, floating);
+   if (failed) fprintf(stderr, "planar blocks channels=%u float=%d from float=%d failed\n",
+         channels, floating, src_float);
    return failed;
 }
 static unsigned fill_calls;
@@ -269,18 +284,24 @@ static int converted_fifo_push(void)
 static int direct_planar_s16(void)
 {
    ffmpeg_t ff = {0};
+   AVCodecContext codec = {0};
    const int16_t src[] = {1, 2, 3, 4, 5, 6};
    const int16_t want[] = {1, 4, 2, 5, 3, 6};
    int16_t out[6];
+   void *scratch = NULL;
    int failed;
-   ff.params.channels = 3;
-   ff.audio.buffer = (uint8_t*)out;
+   codec.frame_size      = 4;
+   ff.params.channels    = 3;
+   ff.audio.codec        = &codec;
+   ff.audio.is_planar    = true;
+   ff.audio.plane_frames = 2;
+   ff.audio.buffer       = (uint8_t*)out;
    if (!retro_spsc_init(&ff.audio_fifo, 64))
       return 1;
    retro_spsc_write(&ff.audio_fifo, src, sizeof(src));
-   failed = ffmpeg_read_planar_s16(&ff, 3)
-         || !ffmpeg_read_planar_s16(&ff, 2)
-         || memcmp(out, want, sizeof(out)) || ff.audio.planar_buf
+   failed = ffmpeg_audio_fifo_take(&ff, &scratch, 3, false)
+         || !ffmpeg_audio_fifo_take(&ff, &scratch, 2, false)
+         || memcmp(out, want, sizeof(out)) || scratch
          || retro_spsc_read(&ff.audio_fifo, out, sizeof(out));
    /* After 60 bytes the next block wraps after channel two. */
    if (!failed)
@@ -290,43 +311,13 @@ static int direct_planar_s16(void)
       retro_spsc_read(&ff.audio_fifo, pad, sizeof(pad));
       retro_spsc_write(&ff.audio_fifo, src, sizeof(src));
       memset(out, 0, sizeof(out));
-      failed = !ffmpeg_read_planar_s16(&ff, 2)
+      ff.audio.frames_in_buffer = 0;
+      failed = !ffmpeg_audio_fifo_take(&ff, &scratch, 2, false) || scratch
             || memcmp(out, want, sizeof(out));
    }
+   av_free(scratch);
    retro_spsc_free(&ff.audio_fifo);
    return failed;
-}
-
-static int direct_planar_spans(void)
-{
-   int16_t input[17 * 8];
-   int16_t planes[17 * 8], reference[17 * 8];
-   float packed[17 * 8], expected[17 * 8], out[17 * 8];
-   unsigned channels, i, split;
-   for (i = 0; i < 17 * 8; i++)
-      input[i] = (int16_t)(i * 991 - 32768);
-   input[1] = 32767;
-   for (channels = 2; channels <= 8; channels++)
-   {
-      unsigned n = 17 * channels;
-      convert_s16_to_float(packed, input, n, 1.0f);
-      planarize_s16(reference, input, 17, channels);
-      planarize_float(expected, packed, 17, channels);
-      for (split = 1; split <= n; split++)
-      {
-         memset(planes, 0, sizeof(planes));
-         ffmpeg_planar_s16_span(planes, input, 0, split, 17, channels);
-         ffmpeg_planar_s16_span(planes, input + split, split, n - split, 17, channels);
-         if (memcmp(planes, reference, n * sizeof(int16_t)))
-            return 1;
-         memset(out, 0, sizeof(out));
-         ffmpeg_planar_float_span(out, input, 0, split, 17, channels);
-         ffmpeg_planar_float_span(out, input + split, split, n - split, 17, channels);
-         if (memcmp(out, expected, n * sizeof(float)))
-            return 1;
-      }
-   }
-   return 0;
 }
 
 static int wrapped_float_tail(void)
@@ -492,7 +483,6 @@ int record_audio_growth_test_run(void)
    failed |= silence_tail(0, false);
    failed |= wrapped_silence();
    failed |= direct_planar_s16();
-   failed |= direct_planar_spans();
    failed |= wrapped_float_tail();
    failed |= converted_fifo_push();
    failed |= silence_tail(1, false);
@@ -500,6 +490,7 @@ int record_audio_growth_test_run(void)
    failed |= direct_float_tail();
    failed |= fixed_downsample_capacity();
    failed |= conversion_growth(1, 2, false);
+   failed |= conversion_growth(2, 2, false);
    for (stage = 1; stage <= 3; stage++)
    {
       failed |= conversion_growth(stage, 4, false);
@@ -508,14 +499,12 @@ int record_audio_growth_test_run(void)
       failed |= conversion_growth(stage, 6, false);
    }
    failed |= conversion_growth(1, 2, true);
-   failed |= planar_growth(1, false);
-   failed |= planar_growth(2, false);
-   failed |= planar_growth(3, false);
-   failed |= planar_growth(6, false);
-   failed |= planar_growth(1, true);
-   failed |= planar_growth(2, true);
-   failed |= planar_growth(3, true);
-   failed |= planar_growth(6, true);
+   for (stage = 1; stage <= 8; stage++)
+   {
+      failed |= planar_blocks(stage, false, false);
+      failed |= planar_blocks(stage, true, false);
+      failed |= planar_blocks(stage, true, true);
+   }
    fail_at = 0;
    if (!failed) puts("[pass] audio buffer failures propagate and retries preserve samples");
    return failed;
