@@ -108,6 +108,7 @@ struct canvas_context
 {
    enum msg_hash_enums tools[14];
    unsigned tool_count, binding_first;
+   bool adding;
    unsigned travel, depth, threshold, digital;
    float pedal_x, pedal_y;
    bool latched, digital_pressed, testing_travel;
@@ -1262,6 +1263,12 @@ static void overlay_canvas_pages(struct canvas_context *ctx, unsigned first)
    }
 }
 
+static const enum msg_hash_enums canvas_add_controls[] = {
+   MSG_OVERLAY_EDIT_ADD_KNOB, MSG_OVERLAY_EDIT_ADD_FADER_H,
+   MSG_OVERLAY_EDIT_ADD_FADER_V, MSG_OVERLAY_EDIT_ADD_LED,
+   MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL
+};
+
 static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx,
       struct canvas_panel *panel)
 {
@@ -1281,6 +1288,8 @@ static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx
             + (ctx->picker == MSG_OVERLAY_EDIT_PAIR_WITH && ctx->clear_pair)
             + (ctx->picker != MSG_UNKNOWN ? 0 : 3 + ctx->can_rotate + (ctx->page_count > 1) * (1 + ctx->target)
                   + ctx->can_link + 2 * ctx->linked);
+   if (ctx->adding)
+      rows = ARRAY_SIZE(canvas_add_controls);
    if (ctx->tool_count)
       rows = ctx->tool_count;
    /* Keep finger-sized rows on small screens without scaling the
@@ -1334,11 +1343,13 @@ static enum msg_hash_enums overlay_canvas_choice(const struct canvas_context *ct
 {
    static const enum msg_hash_enums choices[] = {
       MSG_OVERLAY_EDIT_COPY, MSG_OVERLAY_EDIT_REMOVE,
-      MSG_OVERLAY_EDIT_ADD, MSG_OVERLAY_EDIT_ADD_LED, MSG_OVERLAY_EDIT_PASTE,
+      MSG_OVERLAY_EDIT_ADD, MSG_OVERLAY_EDIT_ADD_CONTROL, MSG_OVERLAY_EDIT_PASTE,
       MSG_OVERLAY_EDIT_UNDO,
       MSG_OVERLAY_EDIT_SAVE, MSG_OVERLAY_EDIT_SAVE_COPY,
       MSG_OVERLAY_EDIT_TEST, MSG_OVERLAY_EDIT_PAGES, MSG_OVERLAY_EDIT_DISCARD
    };
+   if (ctx->adding)
+      return canvas_add_controls[focus];
    if (ctx->tool_count)
       return ctx->tools[focus];
    if (ctx->pages)
@@ -1789,6 +1800,12 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
          return MSG_UNKNOWN;
       }
 #endif
+      if (!dismiss && choice == MSG_OVERLAY_EDIT_ADD_CONTROL)
+      {
+         ctx->adding = true;
+         ctx->focus = 0;
+         return MSG_UNKNOWN;
+      }
       if (!dismiss && choice == MSG_OVERLAY_EDIT_TRANSFER)
       {
          ctx->transfer = true;
@@ -2275,11 +2292,18 @@ static void overlay_canvas_input(struct menu_state *menu_st,
          overlay_canvas_save(choice == MSG_OVERLAY_EDIT_SAVE_COPY);
          return;
       }
-      if (choice == MSG_OVERLAY_EDIT_ADD || choice == MSG_OVERLAY_EDIT_ADD_LED)
+      if (choice == MSG_OVERLAY_EDIT_ADD || ctx->adding)
       {
-         if (choice == MSG_OVERLAY_EDIT_ADD_LED
-               ? overlay_editor_add_led_at(x, y, &added)
-               : overlay_editor_add_at(x, y, &added))
+         bool ok;
+         if (choice == MSG_OVERLAY_EDIT_ADD)
+            ok = overlay_editor_add_at(x, y, &added);
+         else if (choice == MSG_OVERLAY_EDIT_ADD_LED)
+            ok = overlay_editor_add_led_at(x, y, &added);
+         else
+            ok = overlay_editor_add_analog_at(choice == MSG_OVERLAY_EDIT_ADD_KNOB
+                  ? OVERLAY_EDITOR_KNOB : choice == MSG_OVERLAY_EDIT_ADD_FADER_H
+                  ? OVERLAY_EDITOR_FADER_H : OVERLAY_EDITOR_FADER_V, x, y, &added);
+         if (ok)
          {
             overlay_canvas_inserted(menu_st, added, false);
             if (choice == MSG_OVERLAY_EDIT_ADD && overlay_canvas.bank &&
@@ -2363,6 +2387,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       ctx->gallery = ctx->style = ctx->bindings = false;
       ctx->multi = overlay_canvas.bank->marked_count > 1;
       overlay_canvas.tap_time = 0;
+      ctx->adding = false;
       ctx->pages = ctx->new_page = ctx->confirm_page = ctx->transfer = false;
       ctx->picker = MSG_UNKNOWN;
       ctx->confirm_discard = false;

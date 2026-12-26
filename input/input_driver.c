@@ -6571,13 +6571,13 @@ static bool input_overlay_poll(
              * can still see the track endpoints under their thumb. */
             if (desc->flags & OVERLAY_DESC_HORIZONTAL)
             {
-               x_dist = 0.25f * clamp_float(x_dist, -desc->range_x, desc->range_x);
+               x_dist = (desc->fader ? 1.0f : 0.25f) * clamp_float(x_dist, -desc->range_x, desc->range_x);
                y_dist = 0.0f;
             }
             else
             {
                x_dist = 0.0f;
-               y_dist = 0.25f * clamp_float(y_dist, -desc->range_y, desc->range_y);
+               y_dist = (desc->fader ? 1.0f : 0.25f) * clamp_float(y_dist, -desc->range_y, desc->range_y);
             }
             break;
          case OVERLAY_TYPE_ANALOG_RIGHT:

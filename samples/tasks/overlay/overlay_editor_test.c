@@ -678,6 +678,14 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(!strcmp(overlay_editor_value(area, OVERLAY_EDIT_BINDING,
                   value, sizeof(value)), "abxy_area"));
    }
+   REQUIRE(overlay_editor_add_analog_at(OVERLAY_EDITOR_FADER_H, 0, 1, &added));
+   REQUIRE(added == n + 1 && overlay_editor_group_parent(added) == n);
+   REQUIRE(overlay_editor_bounds(added, false, &x, &y, &w, &h));
+   overlay_editor_pedal_offset(added, &dx, &dy);
+   REQUIRE(dx == w && dy == 0 && x >= w - 0.00001f);
+   REQUIRE(overlay_editor_undo() && overlay_editor_count() == n);
+   REQUIRE(overlay_editor_redo() && overlay_editor_count() == n + 2);
+   REQUIRE(overlay_editor_undo());
    REQUIRE(overlay_editor_add_led_at(0.2f, 0.8f, &added) && added == n);
    REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_LED, value, sizeof(value)), "1"));
    REQUIRE(overlay_editor_bounds(added, true, &x, &y, &w, &h));
@@ -1398,6 +1406,8 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(overlay_editor_pair_rotation(12));
    REQUIRE(overlay_editor_choose_shape(1, "rounded-rect"));
    REQUIRE(overlay_editor_adjust(1, OVERLAY_EDIT_RADIUS, -1));
+   REQUIRE(overlay_editor_add_analog_at(OVERLAY_EDITOR_KNOB, 0.3f, 0.6f, &added));
+   REQUIRE(overlay_editor_add_analog_at(OVERLAY_EDITOR_FADER_V, 0.8f, 0.5f, &added));
    ticks = activated;
    REQUIRE(overlay_editor_save());
    for (n = 0; activated == ticks && n < 1000; n++)
@@ -1410,6 +1420,11 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(overlay_editor_open() && overlay_editor_page_count() == 15);
    REQUIRE(overlay_editor_select_page(12) && overlay_editor_rotation_partner() == 14);
    REQUIRE(overlay_editor_select_page(14) && overlay_editor_rotation_partner() == 12);
+   REQUIRE(strstr(overlay_editor_art(added - 2), "@shape/knob/"));
+   REQUIRE(strstr(overlay_editor_art(added), "@shape/fader-v/"));
+   REQUIRE(overlay_editor_group_parent(added) == added - 1);
+   overlay_editor_pedal_offset(added, &dx, &dy);
+   REQUIRE(dx == 0 && dy < -0.19f);
    REQUIRE(!strcmp(overlay_editor_value(1, OVERLAY_EDIT_RADIUS, value, sizeof(value)), "25%"));
    REQUIRE(overlay_editor_clear_rotation());
    REQUIRE(overlay_editor_select_page(12) && overlay_editor_rotation_partner() == 13);

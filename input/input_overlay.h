@@ -338,6 +338,7 @@ struct overlay_desc
     * image shows under the overlay LED driver; 0 for none. */
    uint8_t led;
    uint8_t flags;
+   bool fader; /* Follow the full trigger axis instead of quarter travel. */
    uint16_t rotation_range; /* degrees at full steering lock */
 };
 

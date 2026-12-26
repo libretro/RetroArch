@@ -146,6 +146,14 @@ bool overlay_editor_qr_insert(struct editor_clip_control *selection,
       float x, float y, unsigned *index);
 #endif
 bool overlay_editor_paste(float x, float y, unsigned *new_index);
+enum overlay_editor_analog
+{
+   OVERLAY_EDITOR_KNOB,
+   OVERLAY_EDITOR_FADER_H,
+   OVERLAY_EDITOR_FADER_V
+};
+bool overlay_editor_add_analog_at(enum overlay_editor_analog kind,
+      float x, float y, unsigned *new_index);
 bool overlay_editor_add_led_at(float x, float y, unsigned *new_index);
 bool overlay_editor_add_at(float x, float y, unsigned *new_index);
 bool overlay_editor_add(unsigned *new_index);

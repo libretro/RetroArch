@@ -42891,6 +42891,22 @@ MSG_HASH(
    "Paste"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_ADD_CONTROL,
+   "Add Control"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ADD_KNOB,
+   "Rotary Knob"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ADD_FADER_H,
+   "Horizontal Fader"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ADD_FADER_V,
+   "Vertical Fader"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_ADD_LED,
    "Add LED"
    )

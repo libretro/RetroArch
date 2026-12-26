@@ -1150,6 +1150,11 @@ static bool task_overlay_load_desc(
                   (pedal && !strcmp(axis->value, "vertical_invert")))
                desc->flags |= OVERLAY_DESC_INVERT;
          }
+         if (pedal)
+         {
+            strlcpy_lit(overlay_key + _len, "_fader", sizeof(overlay_key) - _len);
+            config_get_bool(conf, overlay_key, &desc->fader);
+         }
          if (!pedal && (desc->flags & OVERLAY_DESC_HORIZONTAL))
          {
             unsigned degrees;

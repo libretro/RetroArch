@@ -970,13 +970,14 @@ static bool editor_style(unsigned index, struct overlay_v2_style *style)
 }
 
 /* Full-travel displacement in page coordinates. Match the runtime's
- * quarter-range motion before applying visual scale or press depth. */
+ * full-range fader or quarter-range pedal motion before visual scaling. */
 void overlay_editor_pedal_offset(unsigned index, float *dx, float *dy)
 {
    char key[64];
    const char *axis;
    float x, y, w, h;
-   bool movable;
+   bool movable, fader = false;
+   float travel;
    *dx = *dy = 0.0f;
    if (!overlay_editor_can_adjust(index, OVERLAY_EDIT_DIGITAL_THRESHOLD))
       return;
@@ -984,11 +985,14 @@ void overlay_editor_pedal_offset(unsigned index, float *dx, float *dy)
    if (!config_get_bool(editor_doc, key, &movable) || !movable ||
          !overlay_editor_bounds(index, false, &x, &y, &w, &h))
       return;
+   editor_key(key, sizeof(key), index, "_fader");
+   config_get_bool(editor_doc, key, &fader);
+   travel = fader ? 1.0f : 0.25f;
    axis = editor_desc(index, "_axis");
    if (!strcmp(axis, "horizontal") || !strcmp(axis, "horizontal_invert"))
-      *dx = w * (!strcmp(axis, "horizontal") ? 0.25f : -0.25f);
+      *dx = w * (!strcmp(axis, "horizontal") ? travel : -travel);
    else
-      *dy = h * (!strcmp(axis, "vertical_invert") ? -0.25f : 0.25f);
+      *dy = h * (!strcmp(axis, "vertical_invert") ? -travel : travel);
 }
 
 void overlay_editor_feel(unsigned index, unsigned *depth, unsigned *threshold,
@@ -2900,6 +2904,78 @@ static bool editor_write_assets(config_file_t *doc, const char *dir)
    return true;
 }
 #endif
+
+static bool editor_add_field(unsigned index, const char *suffix, const char *value)
+{
+   char key[64];
+   editor_key(key, sizeof(key), index, suffix);
+   return editor_set(key, value);
+}
+
+bool overlay_editor_add_analog_at(enum overlay_editor_analog kind,
+      float x, float y, unsigned *new_index)
+{
+   bool knob = kind == OVERLAY_EDITOR_KNOB;
+   bool horiz = kind == OVERLAY_EDITOR_FADER_H;
+   unsigned n = overlay_editor_count(), i, cap = n + !knob;
+   char group[32], key[64], value[96];
+   float aspect, sx, sy, w, h;
+   if (!editor_doc || editor_saving || editor_gesture || !new_index ||
+         (unsigned)kind > OVERLAY_EDITOR_FADER_V || cap >= 65535 ||
+         !(x >= 0 && x <= 1 && y >= 0 && y <= 1))
+      return false;
+   aspect = overlay_editor_aspect();
+   sx = 1.0f / MAX(1.0f, aspect);
+   sy = MIN(1.0f, aspect);
+   w = sx * (knob ? 0.115f : horiz ? 0.20f : 0.075f);
+   h = sy * (knob ? 0.115f : horiz ? 0.075f : 0.20f);
+   x = MAX(w, MIN(1.0f - w, x));
+   y = MAX(h, MIN(1.0f - h, y));
+   if (!knob)
+   {
+      unsigned id = n;
+      do
+      {
+         snprintf(group, sizeof(group), "fader_%u", id++);
+         for (i = 0; i < n && strcmp(group, editor_desc(i, "_group")); i++) {}
+      } while (i < n);
+   }
+   /* Draw the rail behind the cap. Both belong to one undo transaction. */
+   editor_start_change();
+   for (i = n; i <= cap; i++)
+   {
+      bool rail = i != cap;
+      float rw = rail && !horiz ? sx * 0.008f : w;
+      float rh = rail && horiz ? sy * 0.008f : h;
+      snprintf(value, sizeof(value), "%s,0.%07u,0.%07u,%s,0.%07u,0.%07u",
+            rail ? "nul" : knob ? "analog_left" : horiz ? "analog_l2" : "analog_r2",
+            (unsigned)(x * 10000000.0 + 0.5), (unsigned)(y * 10000000.0 + 0.5),
+            knob ? "radial" : "rect", (unsigned)(rw * 10000000.0 + 0.5),
+            (unsigned)(rh * 10000000.0 + 0.5));
+      if (!editor_add_field(i, "", value) ||
+            !editor_add_field(i, "_normalized", "true") ||
+            (!knob && !editor_add_field(i, "_group", group)) ||
+            !editor_add_field(i, "_overlay", rail ? "@shape/rounded-rect" :
+                  knob ? "@shape/knob/23252aff/ffffffff/3/s6" :
+                  horiz ? "@shape/fader-h/23252aff/ffffffff/3/s5" :
+                          "@shape/fader-v/23252aff/ffffffff/3/s5"))
+         return false;
+   }
+   if (!editor_add_field(cap, "_movable", "true") ||
+         !editor_add_field(cap, "_axis", knob || horiz ? "horizontal" : "vertical_invert") ||
+         !editor_add_field(cap, "_range_mod", "4") ||
+         !editor_add_field(cap, "_range_mod_exclusive", "true") ||
+         (knob ? !editor_add_field(cap, "_rotation_range", "135") :
+          (!editor_add_field(cap, "_fader", "true") ||
+           !editor_add_field(cap, horiz ? "_visual_scale_x" : "_visual_scale_y", "0.18"))))
+      return false;
+   snprintf(key, sizeof(key), "overlay%u_descs", editor_page);
+   snprintf(value, sizeof(value), "%u", cap + 1);
+   if (!editor_set(key, value))
+      return false;
+   *new_index = cap;
+   return true;
+}
 
 static bool editor_add_at(float x, float y, unsigned *new_index, unsigned led)
 {

@@ -133,14 +133,22 @@ Testing leaves the preset and game inputs unchanged.
 
 ### Knobs and faders
 
-The last row of **Shape** offers a knob and horizontal and vertical fader caps.
+Open the canvas menu and choose **Add Control**. **Rotary Knob** turns
+up to 135 degrees in either direction with a horizontal drag (left stick X).
+**Horizontal Fader** controls L2, increasing to the right. **Vertical Fader**
+controls R2, increasing upwards. The rail and cap move together in the editor
+and undo together. **Add LED** is also in this menu.
+
+The last row of **Shape** offers the same knob and fader caps as artwork.
 The stripe crosses the direction of travel. Shape changes preserve the binding.
 Apply the knob to the Arcade Racing wheel to keep its steering behavior.
 Drivers without rotation support show a short sideways movement.
 
 In this landscape example drag horizontally to turn the knob (left stick X).
 The two spring-return faders control L2 and R2. Each rail is decorative.
-Scaling the cap keeps the touch area as long as the rail.
+Scaling the cap keeps the touch area as long as the rail. Set `_fader` to
+true for full visual travel on a movable trigger. Ordinary pedals retain
+quarter travel.
 
 ```ini
 overlay_format_version = 2
@@ -163,11 +171,13 @@ overlay0_desc3_overlay = "@shape/fader-h/23252aff/ffffffff/3/s5"
 overlay0_desc3_axis = "horizontal"
 overlay0_desc3_visual_scale_x = 0.18
 overlay0_desc3_movable = true
+overlay0_desc3_fader = true
 overlay0_desc4 = "analog_r2,0.85,0.62,rect,0.05,0.24"
 overlay0_desc4_overlay = "@shape/fader-v/23252aff/ffffffff/3/s5"
 overlay0_desc4_axis = "vertical_invert"
 overlay0_desc4_visual_scale_y = 0.18
 overlay0_desc4_movable = true
+overlay0_desc4_fader = true
 ```
 
 Depth accepts 0–30 percent. Slide Up to Press and Haptic Tick accept

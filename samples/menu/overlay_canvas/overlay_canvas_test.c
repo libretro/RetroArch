@@ -172,6 +172,13 @@ bool overlay_editor_add_at(float x, float y, unsigned *index)
    return overlay_editor_place(*index, x, y);
 }
 
+bool overlay_editor_add_analog_at(enum overlay_editor_analog kind,
+      float x, float y, unsigned *index)
+{
+   assert(kind == OVERLAY_EDITOR_KNOB);
+   return overlay_editor_add_at(x, y, index);
+}
+
 bool overlay_editor_add_led_at(float x, float y, unsigned *index)
 {
    return overlay_editor_add_at(x, y, index);
@@ -849,7 +856,7 @@ static void check_context_menu(unsigned dims)
    assert(overlay_canvas.context.open && selected == 1);
    assert(overlay_canvas.context.at_pointer);
    assert(overlay_canvas_choice(&overlay_canvas.context, 1) == MSG_OVERLAY_EDIT_SHAPE);
-   assert(overlay_canvas_choice(&overlay_canvas.context, 4) == MSG_OVERLAY_EDIT_ADD_LED);
+   assert(overlay_canvas_choice(&overlay_canvas.context, 4) == MSG_OVERLAY_EDIT_ADD_CONTROL);
    assert(overlay_canvas_choice(&overlay_canvas.context, 6) == MSG_OVERLAY_EDIT_SAVE);
    assert(overlay_canvas_choice(&overlay_canvas.context, 7) == MSG_OVERLAY_EDIT_SAVE_COPY);
    assert(overlay_canvas_choice(&overlay_canvas.context, 8 + QR_ROWS) == MSG_OVERLAY_EDIT_TEST);
@@ -1760,6 +1767,13 @@ static void check_marquee_delete(bool all)
       point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
       assert(control_count == 1 && selected == 0 && suspended);
       point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
+      choose_context_item(dims, MSG_OVERLAY_EDIT_ADD_CONTROL);
+      assert(overlay_canvas_choice(&overlay_canvas.context, 1) == MSG_OVERLAY_EDIT_ADD_FADER_H);
+      assert(overlay_canvas_choice(&overlay_canvas.context, 2) == MSG_OVERLAY_EDIT_ADD_FADER_V);
+      assert(overlay_canvas_choice(&overlay_canvas.context, 3) == MSG_OVERLAY_EDIT_ADD_LED);
+      choose_context_item(dims, MSG_OVERLAY_EDIT_ADD_KNOB);
+      assert(control_count == 2 && selected == 1 && !overlay_canvas.context.open);
    }
    else
    {
