@@ -630,6 +630,18 @@ static void test_parent_dir_name_saf(void)
          SAF_TREE("primary%253ARoms") "/game.sfc", 5, "Roms");
 }
 
+static void test_resolve_relative_url(void)
+{
+   char out[512];
+
+   /* A scheme further in is a local name. ".." past the start of such a
+    * path must not reach outside the buffer: a sanitizer sees it. */
+   strlcpy(out, "a/../../b://c/../../d", sizeof(out));
+   path_resolve_realpath(out, sizeof(out), false);
+   strlcpy(out, "C://../../../d", sizeof(out));
+   path_resolve_realpath(out, sizeof(out), false);
+}
+
 int main(void)
 {
    {
@@ -667,6 +679,7 @@ int main(void)
    test_expand_special_home();
    test_expand_special_truncation();
    test_parent_dir_name_saf();
+   test_resolve_relative_url();
 
    if (failures)
    {
