@@ -71,6 +71,7 @@
 #include "metal.h"
 #include "../common/hdr_readback.h"
 #include "../common/record_ring.h"
+#include "../../record/record_driver.h"
 #include "../common/rgba16_pack.h"
 #include "../gfx_display.h"
 #include "../drivers_shader/slang_process.h"
@@ -1441,6 +1442,7 @@ struct metal_context
    struct
    {
       __unsafe_unretained id<MTLBuffer> pixels;
+      struct metal_record_loan *loan;  /* what @pixels is lent by */
       __unsafe_unretained id<MTLCommandBuffer> copy; /* nil: it is done */
       MTLRegion rect;                  /* metal_context_visible_rect's */
       unsigned at;
@@ -3308,6 +3310,35 @@ static bool metal_context_read_begin(metal_context_t *context,
    return true;
 }
 
+/* Held by the ring's slot and by whoever reads the frame in it, which may
+ * be the encoder's thread when the driver is gone: the last to let go
+ * frees the buffer */
+struct metal_record_loan
+{
+   __unsafe_unretained id<MTLBuffer> pixels;
+   retro_atomic_int_t holds;
+};
+
+static void metal_record_loan_drop(void *owner, unsigned slot)
+{
+   struct metal_record_loan *loan = (struct metal_record_loan *)owner;
+   (void)slot;
+   if (retro_atomic_fetch_sub_int(&loan->holds, 1) != 1)
+      return;
+   @autoreleasepool
+   {
+      RARCH_STRUCT_ASSIGN(loan->pixels, nil);
+   }
+   free(loan);
+}
+
+static bool metal_context_record_lent(const metal_context_t *context,
+      unsigned slot)
+{
+   struct metal_record_loan *loan = context->record_slot[slot].loan;
+   return loan && retro_atomic_load_acquire_int(&loan->holds) != 1;
+}
+
 /* A command buffer holds what it copies into until it is done */
 static void metal_context_record_free(metal_context_t *context)
 {
@@ -3316,6 +3347,9 @@ static void metal_context_record_free(metal_context_t *context)
    {
       RARCH_STRUCT_ASSIGN(context->record_slot[i].copy, nil);
       RARCH_STRUCT_ASSIGN(context->record_slot[i].pixels, nil);
+      if (context->record_slot[i].loan)
+         metal_record_loan_drop(context->record_slot[i].loan, i);
+      context->record_slot[i].loan = NULL;
    }
    record_ring_reset(&context->record_ring);
    context->record_kept = false;
@@ -3328,6 +3362,7 @@ static void metal_context_record_capture(metal_context_t *context,
       id<MTLTexture> texture, id<MTLCommandBuffer> cb)
 {
    int i, slot;
+   unsigned busy     = 0;
    unsigned made     = 0;
    unsigned dims     = context->viewport.dims;
    NSUInteger pitch  = (NSUInteger)VIDEO_SCALE_W(dims) * 4;
@@ -3336,6 +3371,7 @@ static void metal_context_record_capture(metal_context_t *context,
 
    if (!texture || !length)
       return;
+   length           += 64; /* an encoder may read a little past the frame */
    if (!context->record_kept)
       record_ring_reset(&context->record_ring);
 #if METAL_HDR_AVAILABLE
@@ -3346,9 +3382,13 @@ static void metal_context_record_capture(metal_context_t *context,
       return;
 
    for (i = 0; i < RECORD_RING_SLOTS; i++)
+   {
+      if (metal_context_record_lent(context, i))
+         busy |= 1u << i;
       if (context->record_slot[i].pixels.length >= length)
          made |= 1u << i;
-   if ((slot = record_ring_slot(&context->record_ring, 0, made)) < 0)
+   }
+   if ((slot = record_ring_slot(&context->record_ring, busy, made)) < 0)
       return;
    if (context->record_slot[slot].pixels.length < length)
    {
@@ -3361,6 +3401,15 @@ static void metal_context_record_capture(metal_context_t *context,
          return;
       }
       RARCH_STRUCT_ASSIGN(context->record_slot[slot].pixels, pixels);
+      if (context->record_slot[slot].loan)
+         metal_record_loan_drop(context->record_slot[slot].loan, slot);
+      /* Without one it is copied */
+      if ((context->record_slot[slot].loan = (struct metal_record_loan *)
+               calloc(1, sizeof(struct metal_record_loan))))
+      {
+         RARCH_STRUCT_ASSIGN(context->record_slot[slot].loan->pixels, pixels);
+         retro_atomic_int_init(&context->record_slot[slot].loan->holds, 1);
+      }
       context->record_kept = true;
    }
 
@@ -3448,24 +3497,77 @@ static bool metal_context_record_next(metal_context_t *context,
    return ret;
 }
 
-/* The newest frame that is there, for the threaded wrapper: what it does
- * not take in time is as good as never shown */
-static bool metal_context_record_newest(metal_context_t *context,
-      uint8_t *buffer)
+/* The newest frame that is there, or -1, for the threaded wrapper: what it
+ * does not take in time is as good as never shown */
+static int metal_context_record_latest(metal_context_t *context)
 {
    int slot;
    unsigned not_there  = 0;
    record_ring_t *ring = &context->record_ring;
-   if (!buffer || !context->record_kept)
-      return false;
    ring->shown         = false;
    while (     (slot = record_ring_newest(ring, not_there)) >= 0
             && !metal_context_record_there(context, slot, false))
       not_there       |= 1u << slot;
-   if (slot < 0)
+   return slot;
+}
+
+static bool metal_context_record_newest(metal_context_t *context,
+      uint8_t *buffer)
+{
+   int slot;
+   if (     !buffer || !context->record_kept
+         || (slot = metal_context_record_latest(context)) < 0)
       return false;
-   record_ring_skip(ring, slot);
+   record_ring_skip(&context->record_ring, slot);
    return metal_context_record_fetch(context, slot, buffer);
+}
+
+/* Either's frame where it lies, but for one the viewport reaches out of,
+ * whose margins are to be black: that is copied. */
+static bool metal_context_record_acquire(metal_context_t *context,
+      unsigned dims, bool in_turn, struct record_video_data *vid,
+      struct record_video_lease *lease)
+{
+   int slot;
+   record_ring_t *ring = &context->record_ring;
+   vid->data           = NULL;
+   if (!context->record_kept)
+      return !in_turn;
+   if (context->viewport.dims != dims)
+      return false;
+   if (in_turn)
+   {
+      unsigned i;
+      unsigned lent = 0;
+      for (i = 0; i < RECORD_RING_SLOTS; i++)
+         if (metal_context_record_lent(context, i))
+            lent++;
+      if (lent >= RECORD_RING_LENT)
+         return false;
+      if (     (slot = record_ring_next(ring)) < 0
+            || !metal_context_record_there(context, slot,
+                  ring->behind >= RECORD_RING_FULL))
+         return true;
+   }
+   else if ((slot = metal_context_record_latest(context)) < 0)
+      return true;
+   if (     !context->record_slot[slot].loan
+         || context->record_slot[slot].dims != dims
+         || context->record_slot[slot].rect.size.width  != VIDEO_SCALE_W(dims)
+         || context->record_slot[slot].rect.size.height != VIDEO_SCALE_H(dims))
+      return false;
+   if (in_turn)
+      record_ring_read(ring, slot);
+   else
+      record_ring_skip(ring, slot);
+   retro_atomic_fetch_add_int(&context->record_slot[slot].loan->holds, 1);
+   lease->done         = metal_record_loan_drop;
+   lease->owner        = context->record_slot[slot].loan;
+   lease->slot         = 0;
+   vid->data           = context->record_slot[slot].pixels.contents;
+   vid->pitch          = (int)VIDEO_SCALE_W(dims) * 4;
+   vid->rgba           = false;
+   return true;
 }
 /* METAL_READBACK_END */
 
@@ -10355,6 +10457,17 @@ static bool metal_read_viewport_begin(void *data, video_readback_t *rb,
 }
 
 /* A recording's frames, on the video thread */
+static bool metal_record_acquire(void *data, unsigned dims, bool in_turn,
+      struct record_video_data *vid, struct record_video_lease *lease)
+{
+   @autoreleasepool
+   {
+      MetalDriver *md = (__bridge MetalDriver *)data;
+      return metal_context_record_acquire(md.context, dims, in_turn, vid,
+            lease);
+   }
+}
+
 static bool metal_record_read(void *data, uint8_t *buffer, bool bgrx,
       bool *bottom_up)
 {
@@ -11494,7 +11607,9 @@ static const video_poke_interface_t metal_poke_interface = {
    NULL, /* present_immediate */
    NULL, /* hw_context_destroyed */
    NULL, /* get_last_present_frame */
-   metal_read_viewport_begin
+   metal_read_viewport_begin,
+   NULL, /* load_menu_masks */
+   metal_record_acquire
 };
 
 static void metal_get_poke_interface(void *data,
