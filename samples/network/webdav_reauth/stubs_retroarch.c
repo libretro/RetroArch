@@ -190,3 +190,10 @@ void cloud_sync_heard(void)
 {
    stub_heards++;
 }
+
+/* The server whose silence the user is to know of */
+char stub_watched[256];
+void task_http_watch(const char *url)
+{
+   snprintf(stub_watched, sizeof(stub_watched), "%s", url ? url : "");
+}

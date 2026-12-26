@@ -170,6 +170,7 @@ struct conn_pool_entry
 struct net_http_host
 {
    retro_time_t heard_at;
+   retro_time_t asked_at;   /* a request waited first since then; 0: none */
    retro_time_t silent_at;  /* nothing came for a whole stall bound by
                              * then, nor since; 0 otherwise */
    uint32_t     hash;       /* of its name and port, 0: free */
@@ -3848,6 +3849,7 @@ static struct net_http_host *net_http_host_find(const struct http_t *state)
    }
    h->hash      = hash;
    h->heard_at  = 0;
+   h->asked_at  = 0;
    h->silent_at = 0;
    return h;
 }
@@ -3858,6 +3860,7 @@ static void net_http_host_heard(const struct http_t *state)
    if (!h)
       return;
    h->heard_at  = cpu_features_get_time_usec();
+   h->asked_at  = 0;
    h->silent_at = 0;
 }
 
@@ -3894,7 +3897,13 @@ static bool net_http_stalled(struct http_t *state)
    if (!state->asked_at)
       state->asked_at = now;
    if (now - state->polled_at > NET_HTTP_STALL_POLL_GAP)
+   {
       state->moved_at += now - state->polled_at;
+      if (host)
+         host->asked_at = 0;
+   }
+   if (host && !host->asked_at)
+      host->asked_at   = now;
    state->polled_at = now;
 
    if (     rx    != state->moved_rx
@@ -4511,6 +4520,13 @@ void net_http_delete(struct http_t *state)
 bool net_http_error(struct http_t *state)
 {
    return (state->err || state->response.status < 200 || state->response.status > 299);
+}
+
+bool net_http_quiet(const struct http_t *state, unsigned ms)
+{
+   const struct net_http_host *h = state ? net_http_host_find(state) : NULL;
+   return h && h->asked_at
+      && cpu_features_get_time_usec() - h->asked_at >= (retro_time_t)ms * 1000;
 }
 
 bool net_http_silent(const struct http_t *state)

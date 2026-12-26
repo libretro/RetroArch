@@ -76,6 +76,7 @@ static const char *gdrive_client_secret(void)
  * callback wakes it on an outcome. */
 #define GDRIVE_OAUTH_PENDING_PARK_USEC 1000000
 #define GDRIVE_DEVICE_URL    "https://oauth2.googleapis.com/device/code"
+#define GDRIVE_HOSTS         "googleapis.com"
 #define GDRIVE_API_BASE      "https://www.googleapis.com/drive/v3"
 #define GDRIVE_UPLOAD_BASE   "https://www.googleapis.com/upload/drive/v3"
 #define GDPFX "[Google Drive] "
@@ -1785,6 +1786,7 @@ static bool gdrive_sync_begin(cloud_sync_complete_handler_t cb,
 {
    settings_t *settings = config_get_ptr();
 
+   task_http_watch(GDRIVE_HOSTS);
    if (*settings->arrays.google_drive_refresh_token)
    {
       /* Have a refresh token - use it to get an access token */

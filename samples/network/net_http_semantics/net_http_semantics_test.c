@@ -481,6 +481,8 @@ struct xfer
    int err;
    int lost;
    int silent;
+   int64_t quiet_at;  /* in ms: the host was so for STALL_MS / 3, or -1 */
+   int quiet;         /* and is, in the end */
    int status;
    size_t len;
    uint8_t *data;
@@ -534,10 +536,12 @@ static void xfer_run_url(struct xfer *x, const char *url)
 {
    struct http_connection_t *conn;
    struct http_t *h;
-   int64_t deadline = now_ms() + CASE_MS;
+   int64_t t0 = now_ms();
+   int64_t deadline = t0 + CASE_MS;
    uint8_t *d;
 
    x->done = x->err = x->lost = x->silent = 0;
+   x->quiet_at = -1;
    x->status = -1;
    x->len = 0;
    x->data = NULL;
@@ -585,8 +589,11 @@ static void xfer_run_url(struct xfer *x, const char *url)
       }
       if (now_ms() > deadline)
          break;
+      if (x->quiet_at < 0 && net_http_quiet(h, STALL_MS / 3))
+         x->quiet_at = now_ms() - t0;
       net_http_wait(h, 20);
    }
+   x->quiet = net_http_quiet(h, STALL_MS / 3);
 
    x->status = net_http_status(h);
    if (!x->done)
@@ -1502,6 +1509,7 @@ static void run_section_stall(void)
    ms = xfer_timed(&a, "/drip");
    check(a.done && !a.err && body_is_pattern(&a, 8) && ms > STALL_MS,
          "a body slower than the stall bound but never silent that long: succeeds");
+   check(a.quiet_at < 0, "a slow answer is one");
    xfer_free(&a);
 
    /* No answer: sent again, once, and waited for half as long; then the
@@ -1521,6 +1529,8 @@ static void run_section_stall(void)
       ms = xfer_timed(&a, "/once");
       check(!a.err && body_is(&a, "ok") && log_count() == 2 && ms >= STALL_MS,
             "a GET with no answer: sent again, and answered");
+      check(a.quiet_at >= STALL_MS / 3 && a.quiet_at < STALL_MS && !a.quiet,
+            "the host is quiet well before that, and not after");
       xfer_free(&a);
 
       case_begin(s_never, 7, 0);
@@ -1528,6 +1538,8 @@ static void run_section_stall(void)
       check(a.err && a.lost && a.silent && log_count() == 2
             && ms >= STALL_MS * 3 / 2 && ms < STALL_MS * 2,
             "a GET never answered: sent twice, then the host is silent");
+      check(a.quiet_at >= STALL_MS / 3 && a.quiet_at < STALL_MS && a.quiet,
+            "and quiet all along");
       xfer_free(&a);
       ms = xfer_timed(&a, "/next");
       check(a.err && a.lost && a.silent && log_count() == 3
@@ -1540,7 +1552,7 @@ static void run_section_stall(void)
       xfer_free(&a);
       a.method = NULL;
       xfer_run(&a, "/back");
-      check(!a.err && log_count() == 5, "the host is back");
+      check(!a.err && log_count() == 5 && !a.quiet, "the host is back");
       xfer_free(&a);
       ms = xfer_timed(&a, "/again");
       check(a.err && a.silent && log_count() == 7 && ms >= STALL_MS * 3 / 2,

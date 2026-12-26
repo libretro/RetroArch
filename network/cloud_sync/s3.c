@@ -2085,6 +2085,7 @@ static bool s3_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
              s3_st->bucket, s3_st->region);
 
    s3_st->connected = true;
+   task_http_watch(s3_st->host);
 
    /* Call completion handler */
    if (cb)

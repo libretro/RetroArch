@@ -68,6 +68,10 @@ void task_queue_wake(uint32_t ident)
    retro_atomic_inc_int(&wakes);
 }
 
+/* The transfers are without an answer for a while */
+static bool quiet;
+bool task_http_quiet(void) { return quiet; }
+
 /* As if the queue ran on the main thread, when it is not */
 static bool threaded = true;
 bool task_queue_is_threaded(void) { return threaded; }
@@ -295,6 +299,8 @@ static const char *tell_script;
 static char        tell_made[64];  /* the first letter of each path */
 static char        tell_said[64];  /* the paths answered, capital on success */
 static unsigned    tell_wrong;
+static cloud_sync_complete_handler_t tell_late_cb;   /* ~ under way */
+static void       *tell_late_ud;
 static bool        tell_begins;    /* by the script; otherwise it does */
 
 static void on_tell(void *ud, const char *path, bool success, RFILE *file)
@@ -335,6 +341,12 @@ static bool tell_call(const char *path, cloud_sync_version_t *v, RFILE *file,
    }
    if (what == 'n')
       return false;
+   if (what == '~')
+   {
+      tell_late_cb = cb;
+      tell_late_ud = ud;
+      return true;
+   }
    if (what == 's')
       cloud_sync_silent();
    else if (what == 'f')
@@ -521,6 +533,19 @@ static void test_silent(void)
       }
    }
    remove(tmp);
+
+   /* no answer for a while, which is for one that is asked */
+   *tell_said  = '\0';
+   tell_begins = false;
+   cloud_sync_begin(on_tell, NULL);
+   tell_script = "~";
+   quiet       = true;
+   CHECK(cloud_sync_server_status() == CLOUD_SYNC_SERVER_OK, "nothing is asked for");
+   cloud_sync_read("a.srm", "/l", NULL, on_tell, (void*)"a");
+   CHECK(cloud_sync_server_status() == CLOUD_SYNC_SERVER_WAITS, "the user is told before it is given up");
+   tell_late_cb(tell_late_ud, "a.srm", true, NULL);
+   CHECK(!strcmp(tell_said, "A") && cloud_sync_server_status() == CLOUD_SYNC_SERVER_OK, "it came");
+   quiet       = false;
    cloud_sync_state_get_ptr()->driver = &blocking;
 }
 

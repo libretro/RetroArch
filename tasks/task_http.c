@@ -28,6 +28,7 @@
 #include <file/archive_mount.h>
 #include <net/net_compat.h>
 #include <streams/file_stream.h>
+#include <retro_atomic.h>
 #include <retro_miscellaneous.h>
 
 #include "task_file_transfer.h"
@@ -96,6 +97,7 @@ struct http_handle
    bool sink_failed;
    bool writing_file;          /* response accepted for this attempt */
    bool error_response;        /* this response is an error, not the file */
+   bool watched;               /* task_http_watch() */
    /* Full URL in the handle's tail storage. The duplicate finder needs
     * the untruncated key until the task retires, even after sink close. */
    char *connection_url;
@@ -560,11 +562,20 @@ static int task_http_iterate_transfer(retro_task_t *task)
    return 0;
 }
 
+/* How long a server leaves the user without a word */
+#ifndef TASK_HTTP_QUIET_MS
+#define TASK_HTTP_QUIET_MS 10000
+#endif
+
+/* Set on the thread that drives the transfers */
+static retro_atomic_int_t task_http_watch_quiet;
+
 static void task_http_transfer_handler(retro_task_t *task)
 {
    http_transfer_data_t *data = NULL;
    http_handle_t        *http = (http_handle_t*)task->state;
    uint8_t flg                = task_get_flags(task);
+   bool more;
 
    if ((flg & RETRO_TASK_FLG_CANCELLED) > 0 || http->error)
       goto task_finished;
@@ -580,7 +591,11 @@ static void task_http_transfer_handler(retro_task_t *task)
             http->status = HTTP_STATUS_CONNECTION_TRANSFER_PARSE;
          break;
       case HTTP_STATUS_TRANSFER:
-         if (!task_http_iterate_transfer(task))
+         more = task_http_iterate_transfer(task);
+         if (http->watched)
+            retro_atomic_store_release_int(&task_http_watch_quiet,
+                  net_http_quiet(http->handle, TASK_HTTP_QUIET_MS));
+         if (!more)
          {
             if (task_http_resume(http, flg))
                break;
@@ -808,6 +823,50 @@ static retro_task_t *task_http_alloc(const char *url,
 }
 
 /* Keep the shared setup out of the individual GET and POST wrappers. */
+static char               task_http_watch_host[256];
+
+/* The name in @url, of *@len; without a user's, and with a port */
+static const char *task_http_host(const char *url, size_t *len)
+{
+   const char *at;
+   const char *s = strstr(url, "://");
+   s             = s ? s + 3 : url;
+   *len          = strcspn(s, "/?#");
+   while ((at = (const char*)memchr(s, '@', *len)))
+   {
+      *len      -= at + 1 - s;
+      s          = at + 1;
+   }
+   return s;
+}
+
+void task_http_watch(const char *url)
+{
+   size_t      len = 0;
+   const char *s   = url ? task_http_host(url, &len) : NULL;
+   if (len >= sizeof(task_http_watch_host))
+      len = 0;
+   if (len)
+      memcpy(task_http_watch_host, s, len);
+   task_http_watch_host[len] = '\0';
+   retro_atomic_store_release_int(&task_http_watch_quiet, 0);
+}
+
+bool task_http_quiet(void)
+{
+   return retro_atomic_load_acquire_int(&task_http_watch_quiet) != 0;
+}
+
+static bool task_http_is_watched(const char *url)
+{
+   size_t      n, len;
+   const char *s;
+   if (!(n = strlen(task_http_watch_host)))
+      return false;
+   s = task_http_host(url, &len);
+   return len >= n && !memcmp(s + len - n, task_http_watch_host, n);
+}
+
 static TASK_HTTP_NOINLINE void *task_push_http_transfer_generic_titled(
       struct http_connection_t *conn,
       const char *url, bool mute, bool headers_accept_err,
@@ -863,6 +922,7 @@ static TASK_HTTP_NOINLINE void *task_push_http_transfer_generic_titled(
    http->allow_not_modified = allow_not_modified;
    http->tap                = tap;
    http->tap_data           = tap_data;
+   http->watched            = task_http_is_watched(url);
 
    /* Arm the sink before net_http_new() consumes the connection. */
    if (sink_path)

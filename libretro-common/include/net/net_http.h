@@ -353,6 +353,15 @@ bool net_http_lost(const struct http_t *state);
 bool net_http_silent(const struct http_t *state);
 
 /**
+ * net_http_quiet:
+ *
+ * Whether the server of @state has let requests, this one or others, wait
+ * for @ms by now without an answer to any. For the thread that drives the
+ * transfer, while it is under way.
+ **/
+bool net_http_quiet(const struct http_t *state, unsigned ms);
+
+/**
  * net_http_headers_take:
  * @accept_err : also return them when the transfer failed
  *

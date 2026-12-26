@@ -119,6 +119,12 @@ typedef struct
    bool silent;
 } http_transfer_data_t;
 
+/* Of the transfers to the server at @url from now on, and to others whose
+ * name ends with its: task_http_quiet() is whether they have waited for so
+ * long that the user is to know. NULL for none. Main thread. */
+void task_http_watch(const char *url);
+bool task_http_quiet(void);
+
 void *task_push_http_transfer(const char *url, bool mute, const char *type,
       retro_task_callback_t cb, void *userdata);
 

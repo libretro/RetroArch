@@ -31,6 +31,7 @@
 #include "cloud_sync_driver.h"
 #include "../list_special.h"
 #include "../retroarch.h"
+#include "../tasks/tasks_internal.h"
 #include "../verbosity.h"
 
 static cloud_sync_driver_t cloud_sync_null = {
@@ -561,6 +562,9 @@ enum cloud_sync_server cloud_sync_server_status(void)
       return CLOUD_SYNC_SERVER_WAITS;
    if (cloud_sync_server.gone)
       return CLOUD_SYNC_SERVER_LOST;
+   /* not given up on yet, but it takes its time */
+   if (cloud_sync_server.running && task_http_quiet())
+      return CLOUD_SYNC_SERVER_WAITS;
    return (enum cloud_sync_server)retro_atomic_load_acquire_int(
          &cloud_sync_server_now);
 }

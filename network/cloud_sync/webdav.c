@@ -952,6 +952,8 @@ static bool webdav_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
    strlcpy(webdav_st->url + _len, url, sizeof(webdav_st->url) - _len);
    fill_pathname_slash(webdav_st->url, sizeof(webdav_st->url));
 
+   task_http_watch(webdav_st->url);
+
    /* A new sync knows nothing about the server's collections yet. */
    webdav_dirs_free(webdav_st);
    webdav_st->dav_verified = false;
