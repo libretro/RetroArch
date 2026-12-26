@@ -1160,7 +1160,6 @@ static void test_link_lost(void)
    for (i = 0; i < sizeof(t) / sizeof(t[0]); i++)
    for (done = 0; done < 2; done++)
    {
-      unsigned gave_up = 0;
       for (n = 1; ; n++)
       {
          cloud_sync_version_t v;
@@ -1196,10 +1195,7 @@ static void test_link_lost(void)
             smb_list(tmp, on_list, &d);
          upload_version = NULL;
          ok = d.success;
-         if (!ok && fake_smb_plain_locks && done && t[i].what != 'r')
-            gave_up++;              /* a lock that is not known to be its own */
-         else
-            CHECK(ok, "%u: lost at %u, %u: failed", i, n, done);
+         CHECK(ok, "%u: lost at %u, %u: failed", i, n, done);
          CHECK(d.calls == 1, "%u: lost at %u, %u: said %u times", i, n, done, d.calls);
          CHECK(!v.refused, "%u: lost at %u, %u: refused", i, n, done);
          CHECK(!fake_smb.open_files && !fake_smb.open_dirs, "%u: lost at %u, %u: %d open", i, n, done, fake_smb.open_files);
@@ -1235,7 +1231,7 @@ static void test_link_lost(void)
          if (!fake_smb.drops)
             break;
       }
-      CHECK(n > 1 && gave_up <= 1, "%u: %u requests, %u given up", i, n, gave_up);
+      CHECK(n > 1, "%u: %u requests", i, n);
    }
    /* not one that refuses what is meant */
    for (n = 1; n < 40; n++)
@@ -1254,7 +1250,7 @@ static void test_link_lost(void)
       upload("saves/a.srm", "new", n & 4, &d);
       upload_version     = NULL;
       CHECK(!d.success && fake_smb_is("saves/a.srm", "other"), "another's, lost at %u", n);
-      CHECK(v.refused || (fake_smb_plain_locks && (n & 1)), "and said so, lost at %u", n);
+      CHECK(v.refused, "and said so, lost at %u", n);
    }
    /* another's comes in as this one takes its place, and is then replaced
     * or not: what is said is what is so */
@@ -1283,6 +1279,34 @@ static void test_link_lost(void)
       upload("saves/a.srm", "new", (n & 2) != 0, &d);
       CHECK(fake_smb_is("saves/a.srm", d.success ? "new" : "old"), "%d, and lost at %u", d.success, n);
    }
+   /* it is lost for a second time as the first is put right: what is said
+    * is what is so */
+   for (n = 4; n < 400; n++)
+   {
+      done_t d;
+      fresh_share("");
+      fake_smb_add_dir("saves");
+      fake_smb_put("saves/a.srm", "old");
+      fake_smb.drop_at   = n / 4;
+      fake_smb.drop_done = n & 1;
+      fake_smb.drop_next = 1 + n % 13;
+      upload("saves/a.srm", "new", (n & 2) != 0, &d);
+      CHECK(!d.success || fake_smb_is("saves/a.srm", "new"), "%d, and lost twice, at %u", d.success, n);
+   }
+#ifdef SMB2_HAVE_DIR_ENDED
+   /* a listing that breaks off is none */
+   {
+      done_t d;
+      fresh_share("");
+      fake_smb_add_dir("saves");
+      fake_smb_put("saves/a.srm", "old");
+      fake_smb_put("saves/b.srm", "old");
+      fake_smb.cuts = true;
+      memset(&d, 0, sizeof(d));
+      smb_list(tmp, on_list, &d);
+      CHECK(d.calls == 1 && !d.success && !listed_file && !fake_smb.open_dirs, "not all of it");
+   }
+#endif
    /* a server that is not back at once, and one that is not back */
    for (i = 0; i < 2; i++)
    {

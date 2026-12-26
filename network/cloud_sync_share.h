@@ -155,20 +155,29 @@ typedef struct
 
 /* Takes the lock at @path: 1, or -1 when another device has it, or 0 when
  * there is none to be had here, and things go on without. @probe, of @len,
- * is for a directory of this sync's own that tells the server's time. */
+ * is for a directory of this sync's own that tells the server's time. With
+ * @ours, making it got no answer before: one that is there all the while
+ * others only take for a few requests is that. */
 static INLINE int cloud_sync_lock(const cloud_sync_lock_t *l,
-      const cloud_sync_tmp_t *t, const char *path, char *probe, size_t len)
+      const cloud_sync_tmp_t *t, const char *path, char *probe, size_t len,
+      bool ours)
 {
+   uint64_t first = 0, then;
    unsigned n;
    int      rc = 0;
    for (n = 0; n < CLOUD_SYNC_LOCK_TRIES; n++)
    {
       if ((rc = l->make(path)) >= 0)
          return rc;
+      if (ours && !n && !l->made(path, &first))
+         ours = false;
       retro_sleep(CLOUD_SYNC_LOCK_WAIT);
    }
+   if (ours && l->made(path, &then) && then == first)
+      l->remove(path);
+   else
    {
-      uint64_t now, then;
+      uint64_t now;
       size_t   _len = (size_t)(strrchr(path, '/') ? strrchr(path, '/') + 1 - path : 0);
       bool     told;
       if (_len + 4 + strlen(t->name) + 1 > len)

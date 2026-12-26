@@ -295,6 +295,9 @@ static INLINE struct smb2dirent *smb2_readdir(struct smb2_context *ctx, struct s
    d->ent.st.smb2_mtime_nsec = e->st.mtime_nsec;
    return &d->ent;
 }
+/* Not of libsmb2, whose smb2_opendir() has all of it: rsmb_dir_ended() */
+#define SMB2_HAVE_DIR_ENDED
+static INLINE int smb2_dir_ended(struct smb2dir *d) { return rsmb_dir_ended(d->d); }
 static INLINE void smb2_closedir(struct smb2_context *ctx, struct smb2dir *d)
 {
    if (!d)

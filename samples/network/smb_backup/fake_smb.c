@@ -605,6 +605,7 @@ struct smb2dir
 {
    char              path[512];
    int               at;
+   int               cut;
    struct smb2dirent ent;
 };
 
@@ -691,6 +692,8 @@ static int fake_link(void)
       return 0;
    fake_smb.down = true;
    fake_smb.drops++;
+   fake_smb.drop_at  += fake_smb.drop_next;
+   fake_smb.drop_next = 0;
    return fake_smb.drop_done ? 1 : -1;
 }
 
@@ -924,6 +927,11 @@ struct smb2dirent *smb2_readdir(struct smb2_context *smb2, struct smb2dir *dir)
 {
    int     link = fake_link();
    struct smb2dirent *r    = link < 0 ? NULL : do_readdir(smb2, dir);
+   if (link || (fake_smb.cuts && dir->at > 3))
+   {
+      dir->cut = 1;
+      r        = NULL;
+   }
    fake_link_ends();
    if (link)
    {
@@ -983,3 +991,5 @@ int smb2_write_wait(struct smb2_context *smb2)
    fake_link_ends();
    return link ? -2 : r;
 }
+
+int smb2_dir_ended(struct smb2dir *dir) { return !dir->cut; }

@@ -3321,7 +3321,10 @@ const struct rsmb_dirent *rsmb_readdir(struct rsmb_ctx *c, struct rsmb_dir *d)
          if (d->done || rsmb_query_dir(c, d) != 0 || d->done)
             return NULL;
          if (d->buf_len == 0)
+         {
+            d->done = 1;
             return NULL;
+         }
       }
       e = d->buf + d->buf_off;
       remaining = d->buf_len - d->buf_off;
@@ -3344,6 +3347,8 @@ const struct rsmb_dirent *rsmb_readdir(struct rsmb_ctx *c, struct rsmb_dir *d)
       return &d->ent;
    }
 }
+
+int rsmb_dir_ended(const struct rsmb_dir *d) { return d->done; }
 
 void rsmb_closedir(struct rsmb_ctx *c, struct rsmb_dir *d)
 {

@@ -67,6 +67,13 @@ typedef struct
    unsigned    aheads;       /* pieces sent and not waited for */
    int         ahead_ends;   /* no place for the one after so many */
    int         ahead_fails;  /* so many of them fail, as is told later */
+   int         cuts;         /* listings end early, and say so */
+   unsigned    requests;
+   unsigned    drop_at;      /* this one gets no answer, ... */
+   int         drop_done;    /* ... and is done, or not */
+   unsigned    drops;
+   unsigned    away;         /* nor do so many after it */
+   unsigned    unanswered;
    unsigned    puts;         /* files written in one request */
    int         put_says;     /* what the next one says instead */
    const char *race_to;      /* a file put here as a link to it is asked */

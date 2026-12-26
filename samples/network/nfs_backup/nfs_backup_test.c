@@ -38,6 +38,7 @@
 /* not a tenth of a second */
 #define CLOUD_SYNC_LOCK_TRIES 4
 #define CLOUD_SYNC_LOCK_WAIT  0
+#define NFS_CONNECT_WAIT      0
 #include "../../../network/cloud_sync/nfs.c"
 
 #include "fake_nfs.h"
@@ -944,7 +945,8 @@ static void test_links(void)
    CHECK(no_temp_files(), "nothing left");
    end();
 
-   /* the last rename not answered: it may have been made */
+   /* the last rename not answered, or refused: the file is asked for, and
+    * its other name goes as it was not made */
    for (i = 0; i < 2; i++)
    {
       begin("");
@@ -953,7 +955,7 @@ static void test_links(void)
       fake_nfs_fail(FAKE_OP_RENAME, 1, i ? 13 : RNFS_STATUS_NONE);
       upload("saves/a.srm", "new", false, &d);
       CHECK(!d.success && remote_is("cloud_sync/saves/a.srm", "old"), "it stays");
-      CHECK(backups_of("cloud_sync/saves/a.srm", NULL) == (i ? 0u : 1u), "case %u: its other name", i);
+      CHECK(backups_of("cloud_sync/saves/a.srm", NULL) == 0, "case %u: its other name", i);
       fake_nfs_reset_fail();
       end();
    }
@@ -1100,6 +1102,248 @@ static void set_destructive(bool on)
 {
    config_get_ptr()->bools.cloud_sync_destructive = on;
    nfs_sync_capture();
+}
+
+static void md5_of(char *hex, const char *text)
+{
+   MD5_CTX       ctx;
+   unsigned char digest[16];
+   MD5_Init(&ctx);
+   MD5_Update(&ctx, text, (unsigned long)strlen(text));
+   MD5_Final(digest, &ctx);
+   cloud_sync_md5_hex(hex, digest);
+}
+
+static uint64_t busy_at, busy_step;
+static unsigned busy_removed;
+static int busy_make(const char *path)
+{ return strstr(path, "now-") || busy_removed ? 1 : -1; }
+static void busy_remove(const char *path)
+{ busy_removed += !strstr(path, "now-"); }
+static bool busy_made(const char *path, uint64_t *when)
+{ *when = strstr(path, "now-") ? busy_at : (busy_at += busy_step); return true; }
+
+/* A lock that may be this device's own, as making it got no answer: the one
+ * that is there all the while is, and others' come and go */
+static void test_lock_ours(void)
+{
+   static const cloud_sync_lock_t busy = { busy_make, busy_remove, busy_made };
+   cloud_sync_tmp_t t;
+   char             probe[64];
+   unsigned         i;
+   cloud_sync_tmp_init(&t);
+   for (i = 0; i < 3; i++)
+   {
+      int rc;
+      busy_at      = 1000;
+      busy_step    = i == 2 ? 1 : 0;
+      busy_removed = 0;
+      rc = cloud_sync_lock(&busy, &t, "a/lock", probe, sizeof(probe), i != 0);
+      CHECK(rc == (i == 1 ? 1 : -1) && busy_removed == (i == 1 ? 1u : 0u), "case %u: %d", i, rc);
+   }
+}
+
+/* Each request there is gets no answer, done or not, and things come to
+ * what they would have */
+static void test_link_lost(void)
+{
+   /* what is done, to what, how */
+   static const struct
+   {
+      char what;                    /* u, d, r or l */
+      const char *old;
+      const char *text;
+      bool destructive;
+      bool known;
+      const char *path;
+   } t[] = {
+      { 'u', "old", "new",  false, true,  "saves/a.srm" },
+      { 'u', "old", "new",  true,  true,  "saves/a.srm" },
+      { 'u', "old", "new",  false, false, "saves/a.srm" },
+      { 'u', "old", "new",  true,  false, "saves/a.srm" },
+      { 'u', NULL,  "new",  false, true,  "saves/a.srm" },
+      { 'u', NULL,  "new",  false, false, "new/dir/a.srm" },
+      { 'u', "old", "",     false, true,  "saves/a.srm" },
+      { 'u', "old", "0123456789012345678901234567890123456789012345678901234567890123456789",
+                            false, true,  "saves/a.srm" },
+      { 'u', "old", "new",  false, false, CLOUD_SYNC_SERVER_MANIFEST },
+      { 'd', "old", NULL,   false, true,  "saves/a.srm" },
+      { 'd', "old", NULL,   true,  true,  "saves/a.srm" },
+      { 'd', "old", NULL,   false, false, "saves/a.srm" },
+      { 'd', NULL,  NULL,   false, false, "saves/a.srm" },
+      { 'r', "0123456789012345678901234567", NULL, false, false, "saves/a.srm" },
+      { 'r', NULL,  NULL,   false, false, "saves/a.srm" },
+      { 'l', "old", NULL,   false, false, "saves/a.srm" } };
+   unsigned i, n, done;
+   char     remote[64];
+   for (i = 0; i < sizeof(t) / sizeof(t[0]); i++)
+   for (done = 0; done < 2; done++)
+   {
+      snprintf(remote, sizeof(remote), "cloud_sync/%s", t[i].path);
+      for (n = 1; ; n++)
+      {
+         cloud_sync_version_t v;
+         done_t               d;
+         fake_node_t         *kept;
+         unsigned             k;
+         char                 md5[33];
+         begin("");
+         fake_nfs_mkdir_node("cloud_sync/saves");
+         if (t[i].old)
+            fake_nfs_put(remote, t[i].old);
+         memset(&v, 0, sizeof(v));
+         if ((v.known = t[i].known) && t[i].old)
+            md5_of(v.etag, t[i].old);
+         memset(&d, 0, sizeof(d));
+         fake_nfs.requests  = 0;
+         fake_nfs.drop_at   = n;
+         fake_nfs.drop_done = (int)done;
+         upload_version     = &v;
+         if (t[i].what == 'u')
+            upload(t[i].path, t[i].text, t[i].destructive, &d);
+         else if (t[i].what == 'd')
+         {
+            config_get_ptr()->bools.cloud_sync_destructive = t[i].destructive;
+            nfs_sync_capture();
+            nfs_free(t[i].path, &v, on_done, &d);
+         }
+         else if (t[i].what == 'r')
+            nfs_read(t[i].path, local_save, &v, on_done, &d);
+         else
+            nfs_list(local_save, on_done, &d);
+         upload_version = NULL;
+         CHECK(d.calls == 1 && d.success, "%u: lost at %u, %u: failed", i, n, done);
+         CHECK(!v.refused, "%u: lost at %u, %u: refused", i, n, done);
+         CHECK(!fake_nfs.open_files && !fake_nfs.open_dirs, "%u: lost at %u, %u: open", i, n, done);
+         CHECK(!fake_nfs.wrote_linked, "%u: lost at %u, %u: written over", i, n, done);
+         if (t[i].what == 'u')
+         {
+            CHECK(remote_is(remote, t[i].text), "%u: lost at %u, %u: what is there", i, n, done);
+            md5_of(md5, t[i].text);
+            CHECK(!strcmp(v.md5, md5) && !strncmp(v.etag, md5, 32), "%u: lost at %u, %u: its version", i, n, done);
+         }
+         if (t[i].what == 'd')
+            CHECK(!fake_nfs_find(remote), "%u: lost at %u, %u: gone", i, n, done);
+         if (t[i].what == 'r' || t[i].what == 'l')
+         {
+            const char *want = t[i].what == 'l' ? "saves/a.srm\n" : t[i].old;
+            char        got[64];
+            int64_t     len = d.file ? filestream_read(d.file, got, sizeof(got) - 1) : -1;
+            got[len > 0 ? len : 0] = '\0';
+            CHECK(want ? d.file && !strcmp(got, want) : !d.file, "%u: lost at %u, %u: read %s", i, n, done, got);
+            if (d.file)
+               filestream_close(d.file);
+         }
+         CHECK(no_temp_files(), "%u: lost at %u, %u: something is left", i, n, done);
+         k = backups_of(remote, &kept);
+         if (t[i].old && !t[i].destructive && strchr("ud", t[i].what) && strchr(t[i].path, '/'))
+            CHECK(k == 1 && remote_is(kept->path, t[i].old), "%u: lost at %u, %u: %u kept", i, n, done, k);
+         else
+            CHECK(!k, "%u: lost at %u, %u: %u kept", i, n, done, k);
+         k = fake_nfs.drops;
+         end();
+         if (!k)
+            break;
+      }
+      CHECK(n > 1, "%u: %u requests", i, n);
+   }
+   /* another's: refused, whatever is lost; or in between, with what is
+    * said what is so */
+   for (n = 4; n < 160; n++)
+   {
+      cloud_sync_version_t v;
+      done_t               d;
+      begin("");
+      fake_nfs_mkdir_node("cloud_sync/saves");
+      fake_nfs_put("cloud_sync/saves/a.srm", "other");
+      memset(&v, 0, sizeof(v));
+      v.known = true;
+      if (n & 2)
+         md5_of(v.etag, "old");
+      fake_nfs.requests  = 0;
+      fake_nfs.drop_at   = n / 4;
+      fake_nfs.drop_done = n & 1;
+      upload_version     = &v;
+      upload("saves/a.srm", "new", false, &d);
+      CHECK(!d.success && v.refused && remote_is("cloud_sync/saves/a.srm", "other"), "another's, lost at %u", n);
+      end();
+
+      begin("");
+      fake_nfs_mkdir_node("cloud_sync/saves");
+      if (n & 2)
+         fake_nfs_put("cloud_sync/saves/a.srm", "old");
+      memset(&v, 0, sizeof(v));
+      if ((v.known = true) && (n & 2))
+         md5_of(v.etag, "old");
+      fake_nfs.race_to   = "cloud_sync/saves/a.srm";
+      fake_nfs.requests  = 0;
+      fake_nfs.drop_at   = n / 4;
+      fake_nfs.drop_done = n & 1;
+      if (fake_nfs_no_links && !(n & 2))
+         fake_nfs.race_to = NULL;    /* nothing there keeps another's */
+      upload("saves/a.srm", "new", false, &d);
+      upload_version     = NULL;
+      CHECK(d.success ? remote_is("cloud_sync/saves/a.srm", "new")
+            : remote_is("cloud_sync/saves/a.srm", "other"), "%d in between, lost at %u", d.success, n);
+      end();
+   }
+   /* the new one is refused its place, and the old one is put back */
+   for (n = 4; n < 160; n++)
+   {
+      done_t d;
+      begin("");
+      fake_nfs_mkdir_node("cloud_sync/saves");
+      fake_nfs_put("cloud_sync/saves/a.srm", "old");
+      fake_nfs.requests  = 0;
+      fake_nfs.drop_at   = n / 4;
+      fake_nfs.drop_done = n & 1;
+      fake_nfs_fail(FAKE_OP_RENAME, fake_nfs_no_links ? 2 : 1, 13);
+      upload("saves/a.srm", "new", (n & 2) != 0, &d);
+      CHECK(remote_is("cloud_sync/saves/a.srm", d.success ? "new" : "old"), "%d, and lost at %u", d.success, n);
+      fake_nfs_reset_fail();
+      end();
+   }
+   /* a listing that breaks off each time is none */
+   {
+      done_t d;
+      begin("");
+      fake_nfs_mkdir_node("cloud_sync/saves");
+      fake_nfs_put("cloud_sync/saves/a.srm", "old");
+      fake_nfs_put("cloud_sync/saves/b.srm", "old");
+      fake_nfs.cuts = 1;
+      memset(&d, 0, sizeof(d));
+      nfs_list(local_save, on_done, &d);
+      CHECK(d.calls == 1 && !d.success && !d.file && !fake_nfs.open_dirs, "not all of it");
+      end();
+   }
+   /* a server that is not back at once, and one that is not back */
+   for (i = 0; i < 2; i++)
+   {
+      done_t   d;
+      unsigned was;
+      begin("");
+      fake_nfs_mkdir_node("cloud_sync/saves");
+      fake_nfs.requests  = 0;
+      fake_nfs.drop_at   = 1;
+      fake_nfs.away      = i ? 1000 : NFS_CONNECT_TRIES;
+      upload("saves/a.srm", "new", false, &d);
+      CHECK(d.calls == 1 && d.success == !i, "back in time: %d", d.success);
+      was = fake_nfs.away;
+      upload("saves/b.srm", "new", false, &d);
+      CHECK(d.calls == 1 && d.success == !i, "and the next");
+      if (i)
+      {
+         done_t e;
+         memset(&e, 0, sizeof(e));
+         nfs_free("saves/b.srm", NULL, on_done, &e);
+         nfs_read("saves/b.srm", local_save, NULL, on_done, &e);
+         nfs_list(local_save, on_done, &e);
+         CHECK(e.calls == 3 && !e.success, "nor for another thing");
+         CHECK(was == fake_nfs.away, "which are not asked for");
+         CHECK(note_is(nfs_st.s->upload.path) && *nfs_st.s->upload.path, "what may be left is noted");
+      }
+      end();
+   }
 }
 
 /* A large one goes in pieces that are not waited for, and from its start
@@ -1392,6 +1636,8 @@ int main(void)
       test_get();
       test_put();
       test_ahead();
+      test_link_lost();
+      test_lock_ours();
       test_lock();
    }
 

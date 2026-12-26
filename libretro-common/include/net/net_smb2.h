@@ -225,6 +225,9 @@ int rsmb_copy(struct rsmb_ctx *c, const char *from, const char *to);
 struct rsmb_dir *rsmb_opendir(struct rsmb_ctx *c, const char *path);
 /* NULL at the end; "." and ".." are skipped. */
 const struct rsmb_dirent *rsmb_readdir(struct rsmb_ctx *c, struct rsmb_dir *d);
+/* Whether rsmb_readdir() came to the end, once it has returned NULL; if
+ * not, there may be more. */
+int rsmb_dir_ended(const struct rsmb_dir *d);
 void rsmb_closedir(struct rsmb_ctx *c, struct rsmb_dir *d);
 
 /* One share as SRVSVC reports it. */

@@ -4,6 +4,46 @@
 
 #include <net/net_nfs3.h>
 
+/* Each of these is a request, that fake_link() may leave without an answer:
+ * see the end */
+#define rnfs_open do_open
+#define rnfs_open_read do_open_read
+#define rnfs_read do_read
+#define rnfs_write do_write
+#define rnfs_write_wait do_write_wait
+#define rnfs_put_end do_put_end
+#define rnfs_stat(c, path, st) do_stat(c, path, st)
+#define rnfs_unlink do_unlink
+#define rnfs_rmdir do_rmdir
+#define rnfs_mkdir do_mkdir
+#define rnfs_rename do_rename
+#define rnfs_link do_link
+#define rnfs_opendir do_opendir
+#define rnfs_readdir do_readdir
+#define rnfs_replace_same do_replace_same
+#define rnfs_remove_same do_remove_same
+#define rnfs_close do_close
+#define rnfs_close_stat do_close_stat
+
+struct rnfs_file *do_open(struct rnfs_ctx *c, const char *path, int flags);
+struct rnfs_file *do_open_read(struct rnfs_ctx *c, const char *path, struct rnfs_stat *st, const uint8_t **data, size_t *len);
+int64_t do_read(struct rnfs_ctx *c, struct rnfs_file *f, void *buf, size_t len);
+int64_t do_write(struct rnfs_ctx *c, struct rnfs_file *f, const void *buf, size_t len);
+int do_write_wait(struct rnfs_ctx *c, struct rnfs_file *f);
+int do_put_end(struct rnfs_ctx *c, struct rnfs_stat *st);
+int do_stat(struct rnfs_ctx *c, const char *path, struct rnfs_stat *st);
+int do_unlink(struct rnfs_ctx *c, const char *path);
+int do_rmdir(struct rnfs_ctx *c, const char *path);
+int do_mkdir(struct rnfs_ctx *c, const char *path);
+int do_rename(struct rnfs_ctx *c, const char *from, const char *to);
+int do_link(struct rnfs_ctx *c, const char *from, const char *to);
+struct rnfs_dir *do_opendir(struct rnfs_ctx *c, const char *path);
+const struct rnfs_dirent *do_readdir(struct rnfs_ctx *c, struct rnfs_dir *d);
+int do_replace_same(struct rnfs_ctx *c, const char *from, const char *to, const char *keep, const char *lock, const struct rnfs_stat *was);
+int do_remove_same(struct rnfs_ctx *c, const char *path, const char *aside, const char *lock, const struct rnfs_stat *was);
+int do_close(struct rnfs_ctx *c, struct rnfs_file *f);
+int do_close_stat(struct rnfs_ctx *c, struct rnfs_file *f, struct rnfs_stat *st);
+
 #include "fake_nfs.h"
 
 #define FAKE_NFS3ERR_IO    5
@@ -618,6 +658,7 @@ struct rnfs_dir
 {
    char               path[PATH_MAX_LENGTH + 64];
    int                at;
+   int                cut;
    struct rnfs_dirent ent;
 };
 
@@ -679,4 +720,286 @@ void rnfs_closedir(struct rnfs_ctx *c, struct rnfs_dir *d)
    (void)c;
    fake_nfs.open_dirs--;
    free(d);
+}
+
+#undef rnfs_open
+#undef rnfs_open_read
+#undef rnfs_read
+#undef rnfs_write
+#undef rnfs_write_wait
+#undef rnfs_put_end
+#undef rnfs_stat
+#undef rnfs_unlink
+#undef rnfs_rmdir
+#undef rnfs_mkdir
+#undef rnfs_rename
+#undef rnfs_link
+#undef rnfs_opendir
+#undef rnfs_readdir
+#undef rnfs_replace_same
+#undef rnfs_remove_same
+#undef rnfs_close
+#undef rnfs_close_stat
+
+/* 0: done and answered. 1: done, and the answer is lost. -1: it does not get
+ * there. The next one has another connection, if one is to be had. */
+static int fake_link(struct rnfs_ctx *c)
+{
+   int lost = 0;
+   if (fake_nfs.away && fake_nfs.drops)
+   {
+      fake_nfs.away--;
+      lost = -1;
+   }
+   else if (++fake_nfs.requests == fake_nfs.drop_at)
+   {
+      fake_nfs.drops++;
+      lost = fake_nfs.drop_done ? 1 : -1;
+   }
+   if (lost < 0)
+      c->status = RNFS_STATUS_NONE;
+   return lost;
+}
+
+static void fake_unanswered(struct rnfs_ctx *c)
+{
+   c->status = RNFS_STATUS_NONE;
+   strcpy(c->error, "no answer");
+   fake_nfs.unanswered++;
+}
+
+unsigned rnfs_get_unanswered(const struct rnfs_ctx *c) { (void)c; return fake_nfs.unanswered; }
+int rnfs_dir_ended(const struct rnfs_dir *d) { return !d->cut; }
+
+struct rnfs_file *rnfs_open(struct rnfs_ctx *c, const char *path, int flags)
+{
+   int     link = fake_link(c);
+   struct rnfs_file *r    = link < 0 ? NULL : do_open(c, path, flags);
+   if (link > 0 && r)
+   {
+      free(r);
+      fake_nfs.open_files--;
+   }
+   if (link)
+   {
+      fake_unanswered(c);
+      return NULL;
+   }
+   return r;
+}
+
+struct rnfs_file *rnfs_open_read(struct rnfs_ctx *c, const char *path, struct rnfs_stat *st, const uint8_t **data, size_t *len)
+{
+   int     link = fake_link(c);
+   struct rnfs_file *r    = link < 0 ? NULL : do_open_read(c, path, st, data, len);
+   if (link > 0 && r)
+   {
+      free(r);
+      fake_nfs.open_files--;
+   }
+   if (link)
+   {
+      fake_unanswered(c);
+      return NULL;
+   }
+   return r;
+}
+
+int64_t rnfs_read(struct rnfs_ctx *c, struct rnfs_file *f, void *buf, size_t len)
+{
+   int     link = fake_link(c);
+   int64_t r    = link < 0 ? -1 : do_read(c, f, buf, len);
+   if (link)
+   {
+      fake_unanswered(c);
+      return -1;
+   }
+   return r;
+}
+
+int64_t rnfs_write(struct rnfs_ctx *c, struct rnfs_file *f, const void *buf, size_t len)
+{
+   int     link = fake_link(c);
+   int64_t r    = link < 0 ? -1 : do_write(c, f, buf, len);
+   if (link)
+   {
+      fake_unanswered(c);
+      return -1;
+   }
+   return r;
+}
+
+int rnfs_write_wait(struct rnfs_ctx *c, struct rnfs_file *f)
+{
+   int     link = fake_link(c);
+   int r    = link < 0 ? -1 : do_write_wait(c, f);
+   if (link < 0)
+      do_write_wait(c, f);
+   if (link)
+   {
+      fake_unanswered(c);
+      return -1;
+   }
+   return r;
+}
+
+int rnfs_put_end(struct rnfs_ctx *c, struct rnfs_stat *st)
+{
+   int     link = fake_link(c);
+   int r    = link < 0 ? -1 : do_put_end(c, st);
+   if (link)
+   {
+      fake_unanswered(c);
+      return -1;
+   }
+   return r;
+}
+
+int rnfs_stat(struct rnfs_ctx *c, const char *path, struct rnfs_stat *st)
+{
+   int     link = fake_link(c);
+   int r    = link < 0 ? -1 : do_stat(c, path, st);
+   if (link)
+   {
+      fake_unanswered(c);
+      return -1;
+   }
+   return r;
+}
+
+int rnfs_unlink(struct rnfs_ctx *c, const char *path)
+{
+   int     link = fake_link(c);
+   int r    = link < 0 ? -1 : do_unlink(c, path);
+   if (link)
+   {
+      fake_unanswered(c);
+      return -1;
+   }
+   return r;
+}
+
+int rnfs_rmdir(struct rnfs_ctx *c, const char *path)
+{
+   int     link = fake_link(c);
+   int r    = link < 0 ? -1 : do_rmdir(c, path);
+   if (link)
+   {
+      fake_unanswered(c);
+      return -1;
+   }
+   return r;
+}
+
+int rnfs_mkdir(struct rnfs_ctx *c, const char *path)
+{
+   int     link = fake_link(c);
+   int r    = link < 0 ? -1 : do_mkdir(c, path);
+   if (link)
+   {
+      fake_unanswered(c);
+      return -1;
+   }
+   return r;
+}
+
+int rnfs_rename(struct rnfs_ctx *c, const char *from, const char *to)
+{
+   int     link = fake_link(c);
+   int r    = link < 0 ? -1 : do_rename(c, from, to);
+   if (link)
+   {
+      fake_unanswered(c);
+      return -1;
+   }
+   return r;
+}
+
+int rnfs_link(struct rnfs_ctx *c, const char *from, const char *to)
+{
+   int     link = fake_link(c);
+   int r    = link < 0 ? -1 : do_link(c, from, to);
+   if (link)
+   {
+      fake_unanswered(c);
+      return -1;
+   }
+   return r;
+}
+
+struct rnfs_dir *rnfs_opendir(struct rnfs_ctx *c, const char *path)
+{
+   int     link = fake_link(c);
+   struct rnfs_dir *r    = link < 0 ? NULL : do_opendir(c, path);
+   if (link > 0 && r)
+   {
+      free(r);
+      fake_nfs.open_dirs--;
+   }
+   if (link)
+   {
+      fake_unanswered(c);
+      return NULL;
+   }
+   return r;
+}
+
+const struct rnfs_dirent *rnfs_readdir(struct rnfs_ctx *c, struct rnfs_dir *d)
+{
+   int     link = fake_link(c);
+   const struct rnfs_dirent *r    = link < 0 ? NULL : do_readdir(c, d);
+   if (link || (fake_nfs.cuts && d->at > 3))
+   {
+      d->cut = 1;
+      r      = NULL;
+   }
+   if (link)
+   {
+      fake_unanswered(c);
+      return NULL;
+   }
+   return r;
+}
+
+int rnfs_replace_same(struct rnfs_ctx *c, const char *from, const char *to, const char *keep, const char *lock, const struct rnfs_stat *was)
+{
+   int     link = fake_link(c);
+   int r    = link < 0 ? -1 : do_replace_same(c, from, to, keep, lock, was);
+   if (link)
+   {
+      fake_unanswered(c);
+      return -1;
+   }
+   return r;
+}
+
+int rnfs_remove_same(struct rnfs_ctx *c, const char *path, const char *aside, const char *lock, const struct rnfs_stat *was)
+{
+   int     link = fake_link(c);
+   int r    = link < 0 ? -1 : do_remove_same(c, path, aside, lock, was);
+   if (link)
+   {
+      fake_unanswered(c);
+      return -1;
+   }
+   return r;
+}
+
+/* A handle goes with or without an answer */
+int rnfs_close(struct rnfs_ctx *c, struct rnfs_file *f)
+{
+   int link = fake_link(c);
+   int r    = do_close(c, f);
+   if (link)
+      fake_unanswered(c);
+   return link ? -1 : r;
+}
+
+int rnfs_close_stat(struct rnfs_ctx *c, struct rnfs_file *f, struct rnfs_stat *st)
+{
+   int link = fake_link(c);
+   int r    = do_close_stat(c, f, st);
+   if (link)
+      fake_unanswered(c);
+   return link ? -1 : r;
 }

@@ -49,6 +49,8 @@ typedef struct
    bool     drop_done;          /* ... which is done, or not */
    bool     down;
    unsigned drops;
+   unsigned drop_next;          /* and once more so many after that */
+   bool     cuts;               /* listings end early, and say so */
    unsigned connects;
    int      refuse_connects;    /* so many */
    uint64_t previous;           /* the session the last one named */

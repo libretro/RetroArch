@@ -66,6 +66,8 @@ static struct smb2fh *smb_lock_held;
 /* and when, for one that the connection was lost with */
 static retro_time_t smb_locked_at;
 static bool smb_lock_left;
+/* making it got no answer */
+static bool smb_lock_unsure;
 #endif
 
 /* The paths of an upload or a delete, off the stack */
@@ -238,6 +240,8 @@ static int smb_lock_make(const char *path)
       rc = smb2_mkdir(smb_st.ctx, path);
 #else
    int rc = smb2_mkdir(smb_st.ctx, path);
+   if (path == smb_lock_path && smb_lost())
+      smb_lock_unsure = true;
 #endif
    return rc >= 0 ? 1 : rc == -EEXIST ? -1 : 0;
 }
@@ -263,10 +267,15 @@ static const cloud_sync_lock_t smb_lock_dirs = {
 /* False when another device has it, and does not let go */
 static bool smb_lock(const char *smb_path, char *probe)
 {
-   int rc = 0;
+   int  rc   = 0;
+   bool ours = false;
+#ifndef SMB2_HAVE_MKDIR_HELD
+   ours            = smb_lock_unsure;
+   smb_lock_unsure = false;
+#endif
    if (cloud_sync_lock_path(smb_lock_path, sizeof(smb_lock_path), smb_path))
       rc  = cloud_sync_lock(&smb_lock_dirs, &smb_tmp, smb_lock_path,
-            probe, PATH_MAX_LENGTH);
+            probe, PATH_MAX_LENGTH, ours);
    if (rc < 0)
       RARCH_ERR(SMBPFX "Another device is at '%s'\n", smb_path);
    smb_locked = rc > 0;
@@ -1277,14 +1286,20 @@ static bool smb_update(const char *path, RFILE *rfile,
    smb_replace_t r;
    bool          ok = false;
    memset(&r, 0, sizeof(r));
-   for (tries = 0; !ok && smb_again(tries, version) && smb_ready(); tries++)
+   for (tries = 0; tries < 2 && smb_ready(); tries++)
    {
-      if ((r.replacing || r.copied || r.moved)
-            && (ok = smb_update_landed(path, version, &r)))
-         break;
       memset(&r, 0, sizeof(r));
+#ifndef SMB2_HAVE_MKDIR_HELD
+      if (!tries)
+         smb_lock_unsure = false;
+#endif
       ok = smb_update_locked(path, rfile, version, &r);
       smb_unlock();
+      if (ok || !smb_lost() || (version && version->refused))
+         break;
+      if (     (r.replacing || r.copied || r.moved) && smb_ready()
+            && (ok = smb_update_landed(path, version, &r)))
+         break;
    }
    /* Lost with nothing but that to do */
    if (ok && smb_lost() && smb_ready() && r.moved && !r.keep_old)
@@ -1300,6 +1315,10 @@ static bool smb_free(const char *path,
    bool     ok = false;
    for (tries = 0; !ok && smb_again(tries, version) && smb_ready(); tries++)
    {
+#ifndef SMB2_HAVE_MKDIR_HELD
+      if (!tries)
+         smb_lock_unsure = false;
+#endif
       ok = smb_free_locked(path, version);
       smb_unlock();
    }
@@ -1393,10 +1412,17 @@ static bool smb_list_once(const char *file, RFILE **list)
             ok          = filestream_write(out, rel, (int64_t)_len) == (int64_t)_len;
          }
       }
-      smb2_closedir(smb_st.ctx, dir);
       /* an end that is only that of the connection */
+#ifdef SMB2_HAVE_DIR_ENDED
+      if (ok && !smb2_dir_ended(dir))
+#else
       if (smb_lost())
+#endif
+      {
+         RARCH_ERR(SMBPFX "Could not list '%s': %s\n", path, smb2_get_error(smb_st.ctx));
          ok = false;
+      }
+      smb2_closedir(smb_st.ctx, dir);
    }
 
    if (out)

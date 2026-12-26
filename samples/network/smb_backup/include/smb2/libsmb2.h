@@ -78,6 +78,10 @@ struct smb2dirent
 struct smb2dir;
 struct smb2dir *smb2_opendir(struct smb2_context *smb2, const char *path);
 struct smb2dirent *smb2_readdir(struct smb2_context *smb2, struct smb2dir *dir);
+#ifndef SMB_TEST_PLAIN
+#define SMB2_HAVE_DIR_ENDED
+#endif
+int smb2_dir_ended(struct smb2dir *dir);
 void smb2_closedir(struct smb2_context *smb2, struct smb2dir *dir);
 
 #endif

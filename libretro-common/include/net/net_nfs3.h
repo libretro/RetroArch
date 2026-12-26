@@ -183,6 +183,9 @@ int rnfs_remove_same(struct rnfs_ctx *c, const char *path,
 
 struct rnfs_dir *rnfs_opendir(struct rnfs_ctx *c, const char *path);
 const struct rnfs_dirent *rnfs_readdir(struct rnfs_ctx *c, struct rnfs_dir *d);
+/* Whether rnfs_readdir() came to the end, once it has returned NULL; if
+ * not, there may be more. */
+int rnfs_dir_ended(const struct rnfs_dir *d);
 void rnfs_closedir(struct rnfs_ctx *c, struct rnfs_dir *d);
 
 /* NULL procedure round trip. */
@@ -213,6 +216,9 @@ int rnfs_get_read_plus(const struct rnfs_ctx *c);
 #define RNFS_STATUS_NOT_SAME 10027
 #define RNFS_STATUS_NONE  ((uint32_t)0xFFFFFFFFUL)
 uint32_t rnfs_get_status(const struct rnfs_ctx *c);
+/* How many times so far a request got no answer, or the server could not be
+ * connected to again: whether that was so in between two looks. */
+unsigned rnfs_get_unanswered(const struct rnfs_ctx *c);
 int rnfs_get_fd(const struct rnfs_ctx *c);
 /* The export as rnfs_connect() was given it. */
 const char *rnfs_get_export(const struct rnfs_ctx *c);

@@ -194,6 +194,7 @@ struct rnfs_dir
    uint8_t  cookieverf[8];
    uint8_t  done;
    uint8_t  plain;       /* server has no READDIRPLUS: READDIR + LOOKUP */
+   int      cut;                    /* what came is not a listing */
 };
 
 #define RNFS_DCACHE_SIZE 16
@@ -260,6 +261,7 @@ struct rnfs_ctx
    unsigned behinds;
    uint32_t behind_slots;           /* the slots in use */
    uint8_t  behind_failed;
+   unsigned unanswered;             /* rnfs_get_unanswered()'s */
    /* rnfs_put_begin()'s, for rnfs_put_end() */
    uint8_t  no_put;                 /* this server does not */
    uint8_t *put_ops;
@@ -792,7 +794,10 @@ fail:
     * arriving late would answer the next call. The next call dials
     * afresh. */
    if (fd == c->fd)
+   {
       rnfs_drop(c);
+      c->unanswered++;
+   }
    return -1;
 }
 
@@ -2398,6 +2403,7 @@ void rnfs_set_ports(struct rnfs_ctx *c, uint16_t nfs_port, uint16_t mount_port)
    c->mount_port = mount_port;
 }
 const char *rnfs_get_error(const struct rnfs_ctx *c) { return c->error; }
+unsigned    rnfs_get_unanswered(const struct rnfs_ctx *c) { return c->unanswered; }
 uint32_t    rnfs_get_status(const struct rnfs_ctx *c) { return c->status; }
 int         rnfs_get_fd(const struct rnfs_ctx *c)     { return c->fd; }
 const char *rnfs_get_export(const struct rnfs_ctx *c) { return c->export_path; }
@@ -2536,6 +2542,8 @@ static int rnfs_redial(struct rnfs_ctx *c)
    c->redialing = 1;
    ret          = rnfs_connect(c, server, export_path);
    c->redialing = 0;
+   if (ret != 0)
+      c->unanswered++;
    return ret;
 }
 
@@ -3683,6 +3691,7 @@ static int64_t rnfs_fetch_once(struct rnfs_ctx *c, struct rnfs_file *f,
          if (rnfs_send_read(c, f, off + sent, n, sl, &xids[inflight]) != 0)
          {
             rnfs_drop(c);                /* the link went: dial again */
+            c->unanswered++;
             fail = 1;
             break;
          }
@@ -3705,6 +3714,7 @@ static int64_t rnfs_fetch_once(struct rnfs_ctx *c, struct rnfs_file *f,
          if (pr == -2)
          {
             rnfs_drop(c);                /* the link went: dial again */
+            c->unanswered++;
             return -1;
          }
          if (slot == RNFS_PIPELINE)
@@ -3716,6 +3726,7 @@ static int64_t rnfs_fetch_once(struct rnfs_ctx *c, struct rnfs_file *f,
                      sslot[slot], &xids[slot]) != 0)
             {
                rnfs_drop(c);
+               c->unanswered++;
                fail = 1;
             }
             continue;
@@ -3735,6 +3746,7 @@ static int64_t rnfs_fetch_once(struct rnfs_ctx *c, struct rnfs_file *f,
                         sslot[slot], &xids[slot]) != 0)
                {
                   rnfs_drop(c);
+                  c->unanswered++;
                   fail = 1;
                }
                continue;
@@ -3838,6 +3850,7 @@ static int rnfs_write_behind_one(struct rnfs_ctx *c, struct rnfs_file *f)
       if (rnfs_rpc_recv(c, c->fd, &xid, &r) != 0)
       {
          rnfs_drop(c);
+         c->unanswered++;
          c->behinds       = 0;
          c->behind_slots  = 0;
          c->behind_failed = 1;
@@ -3940,6 +3953,7 @@ int rnfs_write_send(struct rnfs_ctx *c, struct rnfs_file *f, size_t len)
             (size_t)(data + len + pad - args), &xid) != 0)
    {
       rnfs_drop(c);
+      c->unanswered++;
       c->behinds       = 0;
       c->behind_slots  = 0;
       c->behind_failed = 1;
@@ -4374,7 +4388,12 @@ static void rnfs_entry_attrs(struct rnfs_ctx *c, struct rnfs_dir *d)
    xdr_string(&x, d->ent.name);
    if (x.fail || rnfs_call(c, NFS_LOOKUP, args, (size_t)(x.p - args), &reply) != 0
          || c->status != NFS3_OK || xdr_get_fh(&reply, &fh) != 0)
+   {
+      /* with no answer it may be a directory */
+      if (x.fail || c->status == RNFS_STATUS_NONE)
+         d->cut = 1;
       return;
+   }
    xdr_get_post_op_attr(&reply, &d->ent.st);
 }
 
@@ -4396,6 +4415,7 @@ const struct rnfs_dirent *rnfs_readdir(struct rnfs_ctx *c, struct rnfs_dir *d)
       if (!xdr_get_u32(&x))                    /* value_follows */
       {
          d->done = 1;                          /* then eof flag; either way the list ended */
+         d->cut |= x.fail;
          if (!x.fail && xdr_get_u32(&x) == 0)
          {
             /* eof false: more to fetch */
@@ -4434,6 +4454,7 @@ const struct rnfs_dirent *rnfs_readdir(struct rnfs_ctx *c, struct rnfs_dir *d)
       if (x.fail || !name)
       {
          d->done = 1;
+         d->cut  = 1;
          return NULL;
       }
       d->buf_off = (size_t)(x.p - d->buf);
@@ -4448,6 +4469,8 @@ const struct rnfs_dirent *rnfs_readdir(struct rnfs_ctx *c, struct rnfs_dir *d)
       return &d->ent;
    }
 }
+
+int rnfs_dir_ended(const struct rnfs_dir *d) { return d->done && !d->cut; }
 
 void rnfs_closedir(struct rnfs_ctx *c, struct rnfs_dir *d)
 {
