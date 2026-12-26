@@ -2833,7 +2833,7 @@ static void xmb_selection_pointer_changed(
          unsigned entry_idx_offset  = xmb->entry_index_offset;
          bool show_entry_idx        = true;
 
-         if (xmb->is_explore_list)
+         if (xmb->is_explore_list || entry_idx_offset)
          {
             if (entry_idx_selection > entry_idx_offset && entry_idx_offset)
                entry_idx_selection -= entry_idx_offset;
@@ -4539,6 +4539,22 @@ static void xmb_populate_entries(void *data,
 
          if (list_size >= entry_idx_offset)
             list_size           -= entry_idx_offset;
+      }
+      else if (list_size)
+      {
+         /* A system's list starts with its Refresh row: not counted */
+         menu_entry_t entry;
+         MENU_ENTRY_INITIALIZE(entry);
+         menu_entry_get(&entry, 0, 0, NULL, true);
+         if (entry.type == MENU_SETTING_ACTION_PLAYLIST_MANAGER_REFRESH_PLAYLIST)
+         {
+            entry_idx_offset = 1;
+            list_size--;
+            if (entry_idx_selection > 1)
+               entry_idx_selection--;
+            else
+               show_entry_idx = false;
+         }
       }
 
       xmb->entry_index_offset = entry_idx_offset;

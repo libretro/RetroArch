@@ -5331,6 +5331,24 @@ void menu_displaylist_staged_deinit(void)
       menu_staged_rows_reap();
 }
 
+/* The first row of a system's list: rescans the folder the list was
+ * made from (the action of Manage Playlists > Refresh Playlist), so a
+ * game copied to the drive shows up without a trip through Settings.
+ * Only for a list that remembers its folder, and not in a search. */
+static bool menu_displaylist_playlist_refresh_row(file_list_t *list,
+      playlist_t *playlist, bool is_collection)
+{
+   if (     !is_collection
+         || !playlist_scan_refresh_enabled(playlist)
+         || menu_entries_search_get_terms())
+      return false;
+   return menu_entries_append(list,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_REFRESH_PLAYLIST),
+         MENU_ENUM_LABEL_PLAYLIST_MANAGER_REFRESH_PLAYLIST_STR,
+         MENU_ENUM_LABEL_PLAYLIST_MANAGER_REFRESH_PLAYLIST,
+         MENU_SETTING_ACTION_PLAYLIST_MANAGER_REFRESH_PLAYLIST, 0, 0, NULL);
+}
+
 static int menu_displaylist_parse_playlist(
       file_list_t *info_list,
       const char *info_path, playlist_t *playlist,
@@ -5351,8 +5369,10 @@ static int menu_displaylist_parse_playlist(
    size_t (*sanitization)(char*)     = NULL;
    unsigned count                    = 0;
 
+   /* An empty list can still be filled from its folder */
    if (list_size == 0)
-      return 0;
+      return menu_displaylist_playlist_refresh_row(info_list, playlist,
+            is_collection) ? 1 : 0;
 
    /* Check whether core name should be added to playlist entries */
    if (    strcmp(menu_driver, "ozone")
@@ -5449,6 +5469,12 @@ static int menu_displaylist_parse_playlist(
             && (rows = menu_staged_rows_start(MENU_STAGED_ROWS_PLAYLIST,
                   playlist, list_size, path_playlist, NULL)))
       {
+         /* The same first row in the staged list and in the first
+          * batch, so row k stays row k when one replaces the other */
+         menu_displaylist_playlist_refresh_row(&rows->list, playlist,
+               is_collection);
+         menu_displaylist_playlist_refresh_row(info_list, playlist,
+               is_collection);
          rows->ctx               = ctx;
          rows->ctx.path_playlist = rows->source_path;
          if (search_terms)
@@ -5462,7 +5488,9 @@ static int menu_displaylist_parse_playlist(
 
       /* Rows' strings go into blocks the list owns, not a strdup() each */
       file_list_set_strings(info_list, list_size * 64);
-      file_list_reserve(info_list, list_size);
+      file_list_reserve(info_list, list_size + 1);
+      menu_displaylist_playlist_refresh_row(info_list, playlist,
+            is_collection);
       for (i = 0; i < list_size; i++)
          if (menu_displaylist_playlist_row(info_list, playlist, i, &ctx) > 0)
             count++;
