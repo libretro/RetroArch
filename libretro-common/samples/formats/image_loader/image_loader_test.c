@@ -1836,6 +1836,14 @@ int main(void)
          if (hits[i] != 1)
             ok = 0;
       CHECK(ok, "image_texture_set_run calls every index exactly once");
+      memset(hits, 0, sizeof(hits));
+      ok = 1;
+      for (i = 0; i < 16; i++)
+         image_texture_set_run_pooled(4, set_hit, hits);
+      for (i = 0; i < 64; i++)
+         if (hits[i] != (i < 4 ? 16 : 0))
+            ok = 0;
+      CHECK(ok, "small pooled batches join before reusing the canvas");
    }
 
    test_orientation();

@@ -3808,6 +3808,11 @@ static void ozone_tab_texture_path(unsigned i, void *ud, char *buf,
 
 #include "menu_pointer.h"
 
+static void ozone_render_mask(struct texture_image *img, unsigned shape, unsigned limit)
+{
+   img->width = img->height = ozone_sidebar_mask(img->pixels, shape, limit);
+}
+
 static bool ozone_upload_mask(gfx_surface_t **slot, unsigned shape,
       bool supports_rgba, uint32_t **scratch, size_t count, menu_icon_batch_t *batch)
 {
@@ -3822,6 +3827,12 @@ static bool ozone_upload_mask(gfx_surface_t **slot, unsigned shape,
       if (!*scratch)
          return false;
    }
+   surface = gfx_surface_still(slot, gfx_display_texture_filter());
+   if (!surface || surface->inflight)
+      return false;
+   if (!pointer && menu_icon_batch_mask(batch, surface, ozone_render_mask,
+            shape, menu_icon_limit(count), supports_rgba))
+      return true;
    pixels = menu_icon_batch_pixels(batch, *scratch);
    if (pointer)
    {
@@ -3833,7 +3844,6 @@ static bool ozone_upload_mask(gfx_surface_t **slot, unsigned shape,
             menu_icon_limit(count));
    img.pixels = pixels;
    img.supports_rgba = supports_rgba;
-   surface = gfx_surface_still(slot, gfx_display_texture_filter());
    if (!batch)
       return menu_icon_submit(surface, &img, count);
    menu_icon_batch_submit(batch, surface, &img, menu_icon_limit(count));
@@ -13772,7 +13782,7 @@ static void ozone_generate_icons(gfx_surface_t **slots,
    uint16_t owners[OZONE_SHAPE_LAST] = {0};
    unsigned i;
    unsigned size = MAX(OZONE_ICON_SIZE, MENU_POINTER_SIZE);
-   menu_icon_batch_t *batch = menu_icon_batch_begin(size * size);
+   menu_icon_batch_t *batch = menu_icon_batch_begin(size * size, true);
    for (i = 0; i < count; i++)
    {
       unsigned shape = sidebar ? i : ozone_entry_shape(i);
@@ -13860,7 +13870,7 @@ static void ozone_reset_layout_and_textures(void *data)
 
    {
       unsigned i;
-      menu_icon_batch_t *batch = menu_icon_batch_begin(OZONE_ICON_SIZE * OZONE_ICON_SIZE);
+      menu_icon_batch_t *batch = menu_icon_batch_begin(OZONE_ICON_SIZE * OZONE_ICON_SIZE, true);
       for (i = 0; i < OZ_HOME_COUNT; i++)
       {
          unsigned shape = ozone_home_style[i].shape;

@@ -138,12 +138,14 @@ void image_texture_set_run(unsigned n,
 
 static void image_texture_set_run_internal(unsigned n,
       void (*fn)(unsigned i, void *ud), void *ud,
-      void (*thread_done)(void), void (*on_caller)(void*), void *arg)
+      void (*thread_done)(void), void (*on_caller)(void*), void *arg,
+      bool pooled)
 {
    unsigned i;
    /* A dispatch pool's threads live on, and their pools with them:
     * bounded, as the task queue's own are */
    (void)thread_done;
+   (void)pooled;
    if (!n || !fn)
       return;
 #ifdef HAVE_GCD
@@ -195,10 +197,9 @@ static void image_texture_set_run_internal(unsigned n,
          if (spawned > n - 1)
             spawned = n - 1;
 #ifdef IMAGE_SET_WIN_POOL
-         /* Menu icon sets arrive in successive small batches. Reuse
-          * system workers for file decoding only. Other callbacks may
-          * rely on private threads. Join before releasing the stack set. */
-         if (fn == image_texture_load_one)
+         /* Only decoders and callbacks that explicitly allow shared
+          * workers may run here. Join before releasing the stack set. */
+         if (fn == image_texture_load_one || pooled)
          {
             PTP_WORK work = CreateThreadpoolWork(image_texture_set_work, &set, NULL);
             if (work)
@@ -210,6 +211,11 @@ static void image_texture_set_run_internal(unsigned n,
                image_texture_set_worker(&set);
                WaitForThreadpoolWorkCallbacks(work, TRUE);
                CloseThreadpoolWork(work);
+               return;
+            }
+            if (pooled)
+            {
+               image_texture_set_worker(&set);
                return;
             }
          }
@@ -244,7 +250,31 @@ void image_texture_set_run_ex(unsigned n,
       void (*fn)(unsigned i, void *ud), void *ud,
       void (*thread_done)(void))
 {
-   image_texture_set_run_internal(n, fn, ud, thread_done, NULL, NULL);
+   image_texture_set_run_internal(n, fn, ud, thread_done, NULL, NULL, false);
+}
+
+/* Small raster batches do not justify creating private threads. */
+bool image_texture_set_has_pool(void)
+{
+#if defined(IMAGE_SET_WIN_POOL) || defined(HAVE_GCD)
+   return true;
+#else
+   return false;
+#endif
+}
+
+void image_texture_set_run_pooled(unsigned n,
+      void (*fn)(unsigned i, void *ud), void *ud)
+{
+#if defined(IMAGE_SET_WIN_POOL) || defined(HAVE_GCD)
+   image_texture_set_run_internal(n, fn, ud, NULL, NULL, NULL, true);
+#else
+   unsigned i;
+   if (!fn)
+      return;
+   for (i = 0; i < n; i++)
+      fn(i, ud);
+#endif
 }
 
 typedef struct
@@ -392,7 +422,7 @@ void image_texture_load_set_split(const char *const *paths,
    }
    if (head < n)
       image_texture_set_run_internal(n - head, image_texture_load_one, &set,
-            data_transfer_pool_flush, work, ud);
+            data_transfer_pool_flush, work, ud, false);
    else if (work)
       work(ud);
 #ifdef HAVE_ASSET_MOUNTS
