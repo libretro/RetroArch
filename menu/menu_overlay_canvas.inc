@@ -45,6 +45,8 @@ struct canvas_bank
    bool refresh;
    bool empty_box;
    unsigned marked_count;
+   /* Recent restyled sprite indices plus one. No ownership of textures. */
+   unsigned recent_styles[8], next_style;
    bool *marked, *modified;
    struct canvas_sprite *sprites;
    struct canvas_preview *tiles[CANVAS_SHAPE_COUNT];
@@ -696,6 +698,35 @@ static struct canvas_preview *overlay_canvas_make_preview(const char *art,
    return p;
 }
 
+static bool overlay_canvas_preview_matches(const struct canvas_preview *p,
+      unsigned w, unsigned h)
+{
+   return p && p->width == w && p->height == h &&
+         (p->image.pixels || GFX_SURFACE_HANDLE(p->surface) ||
+          (p->surface && p->surface->inflight));
+}
+
+/* A style edit breaks the native owner relationship. Look up a bounded
+ * number of live sprites, so a later edit cannot leave a stale raster
+ * pointer or borrowed manifest string in the bank. */
+static struct canvas_preview *overlay_canvas_recent_style(struct canvas_bank *bank,
+      const char *art, unsigned w, unsigned h)
+{
+   unsigned i;
+   for (i = 0; i < ARRAY_SIZE(bank->recent_styles); i++)
+   {
+      unsigned slot = bank->recent_styles[i];
+      struct canvas_preview *p;
+      if (!slot)
+         break;
+      p = bank->sprites[slot - 1].preview;
+      if (overlay_canvas_preview_matches(p, w, h) &&
+            !strcmp(art, overlay_editor_art(slot - 1)))
+         return p;
+   }
+   return NULL;
+}
+
 /* Allocate four megapixels across the visible page, independent of focus.
  * Changed rasters are prepared one per iterate and lent to published frames. */
 static void overlay_canvas_resize_preview(const struct canvas_view *view,
@@ -773,10 +804,8 @@ static void overlay_canvas_resize_preview(const struct canvas_view *view,
          {
             struct canvas_sprite *other = &bank->sprites[j];
             struct canvas_preview *shared = other->preview;
-            if (other->restyled || other->owner != sprite->owner || !shared
-                  || shared->width != w || shared->height != h
-                  || (!shared->image.pixels && !GFX_SURFACE_HANDLE(shared->surface)
-                     && !(shared->surface && shared->surface->inflight)))
+            if (other->restyled || other->owner != sprite->owner ||
+                  !overlay_canvas_preview_matches(shared, w, h))
                continue;
             if (shared != p)
             {
@@ -802,11 +831,36 @@ static void overlay_canvas_resize_preview(const struct canvas_view *view,
          continue;
       }
       art = overlay_editor_art(index);
+      if (sprite->restyled)
+      {
+         p = overlay_canvas_recent_style(bank, art, w, h);
+         if (p)
+         {
+            p->refs++;
+            overlay_canvas_invalidate_preview(sprite);
+            sprite->preview = p;
+            bank->refresh = true;
+            continue;
+         }
+      }
       p = overlay_canvas_make_preview(art, w, h, software);
       if (!p)
          return;
       overlay_canvas_invalidate_preview(sprite);
       sprite->preview = p;
+      if (sprite->restyled)
+      {
+         /* Repeated resizes of one button must not evict other styles. */
+         unsigned j;
+         for (j = 0; j < ARRAY_SIZE(bank->recent_styles); j++)
+            if (bank->recent_styles[j] == index + 1)
+               break;
+         if (j == ARRAY_SIZE(bank->recent_styles))
+         {
+            bank->recent_styles[bank->next_style] = index + 1;
+            bank->next_style = (bank->next_style + 1) % ARRAY_SIZE(bank->recent_styles);
+         }
+      }
       bank->refresh = true;
       break;
    }

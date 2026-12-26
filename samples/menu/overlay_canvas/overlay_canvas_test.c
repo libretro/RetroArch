@@ -50,7 +50,14 @@ static float large_radius[5] = {0.10f, 0.10f, 0.10f};
 float overlay_editor_aspect(void) { return 600.0f / 367.0f; }
 unsigned overlay_editor_count(void) { return control_count; }
 static bool raster, match_shape;
-const char *overlay_editor_art(unsigned i) { static const char *names[] = {"@shape/ring", "@shape/dpad_up", "@shape/hotkey_menu"}; return raster && i == 1 ? "import.png" : names[i % 3]; }
+static const char *edited_art[4];
+const char *overlay_editor_art(unsigned i)
+{
+   static const char *names[] = {"@shape/ring", "@shape/dpad_up", "@shape/hotkey_menu"};
+   if (i < ARRAY_SIZE(edited_art) && edited_art[i])
+      return edited_art[i];
+   return raster && i == 1 ? "import.png" : names[i % 3];
+}
 unsigned overlay_editor_group_parent(unsigned i) { return i; }
 
 bool overlay_editor_bounds(unsigned i, bool visual, float *x, float *y,
@@ -1866,6 +1873,35 @@ static void check_shared_previews(void)
       assert(frame->controls[0].software == &bank->sprites[0].raster);
       assert(frame->controls[3].software == frame->controls[0].software);
    }
+   /* Identical edits can share a new preview even at native size. */
+   edited_art[0] = edited_art[3] = "@shape/circle/112233ff/aabbccff/4";
+   bank->sprites[0].restyled = bank->sprites[3].restyled = true;
+   bank->next_preview = 0;
+   while (bank->next_preview < bank->count)
+      overlay_canvas_resize_preview(&view, true);
+   ring = bank->sprites[0].preview;
+   assert(ring && ring->image.pixels && bank->sprites[3].preview == ring);
+   overlay_canvas_publish();
+   /* Replace only the original. Its sibling and published frames retain
+    * the old preview. A later matching edit may share the replacement. */
+   edited_art[0] = "@shape/circle/ff0000ff/aabbccff/4";
+   overlay_canvas_invalidate_preview(&bank->sprites[0]);
+   bank->next_preview = 0;
+   overlay_canvas_resize_preview(&view, true);
+   assert(bank->sprites[0].preview != ring && bank->sprites[3].preview == ring);
+   overlay_canvas_publish();
+   edited_art[3] = edited_art[0];
+   overlay_canvas_invalidate_preview(&bank->sprites[3]);
+   bank->next_preview = 3;
+   overlay_canvas_resize_preview(&view, true);
+   assert(bank->sprites[0].preview == bank->sprites[3].preview);
+   large_radius[3] = 0.2f;
+   bank->geometry_revision++;
+   overlay_canvas_resize_preview(&view, true);
+   assert(bank->sprites[0].preview != bank->sprites[3].preview);
+   overlay_canvas_publish();
+   edited_art[0] = edited_art[3] = NULL;
+   large_radius[3] = 0.1f;
    overlay_canvas_free();
    control_count = 1;
 }
