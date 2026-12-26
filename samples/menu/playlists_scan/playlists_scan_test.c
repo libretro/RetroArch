@@ -18,7 +18,11 @@
  *        playlists_scan_test ozone sidebar<N>   (N playlist tabs, 0-2)
  */
 
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <signal.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,6 +42,7 @@
 #include "../../../frontend/frontend_driver.h"
 #include <time/rtime.h>
 #include <file/config_file.h>
+#include "../../sample_fixture.h"
 
 /* Seconds one Scan press may take before it counts as a freeze. */
 #define SCAN_WATCHDOG_S 5
@@ -67,6 +72,31 @@ static void watchdog(int sig)
    if (write(2, "\n", 1) < 0) { }
    _exit(1);
 }
+
+#ifdef _WIN32
+static HANDLE watchdog_timer;
+static VOID CALLBACK watchdog_fired(PVOID data, BOOLEAN timed_out)
+{
+   (void)data; (void)timed_out;
+   watchdog(0);
+}
+static void watchdog_start(void)
+{
+   CreateTimerQueueTimer(&watchdog_timer, NULL, watchdog_fired, NULL,
+         SCAN_WATCHDOG_S * 1000, 0, WT_EXECUTEONLYONCE);
+}
+static void watchdog_stop(void)
+{
+   DeleteTimerQueueTimer(NULL, watchdog_timer, INVALID_HANDLE_VALUE);
+}
+#else
+static void watchdog_start(void)
+{
+   signal(SIGALRM, watchdog);
+   alarm(SCAN_WATCHDOG_S);
+}
+static void watchdog_stop(void) { alarm(0); }
+#endif
 
 static bool write_playlist(const char *dir, const char *name)
 {
@@ -160,17 +190,15 @@ static void press_scan(size_t selection)
    MENU_ENTRY_INITIALIZE(entry);
    menu_entry_get(&entry, 0, selection, NULL, true);
 
-   alarm(SCAN_WATCHDOG_S);
+   watchdog_start();
    menu_entry_action(&entry, selection, MENU_ACTION_SCAN);
-   alarm(0);
+   watchdog_stop();
 }
 
 static bool make_dir(const char *leaf, char *out, size_t len)
 {
-   char cmd[700];
    snprintf(out, len, "%s/%s", fixture_dir, leaf);
-   snprintf(cmd, sizeof(cmd), "mkdir -p %s", out);
-   return system(cmd) == 0;
+   return path_mkdir(out);
 }
 
 /* No playlists at all: Scan has nothing to land on and must return. */
@@ -282,9 +310,9 @@ static void press(enum menu_action action)
    MENU_ENTRY_INITIALIZE(entry);
    menu_entry_get(&entry, 0, selection, NULL, true);
 
-   alarm(SCAN_WATCHDOG_S);
+   watchdog_start();
    menu_entry_action(&entry, selection, action);
-   alarm(0);
+   watchdog_stop();
 }
 
 /* Ozone's sidebar, with @tabs playlist tabs: Left enters it on the
@@ -323,19 +351,14 @@ static void lane_ozone_sidebar(unsigned tabs)
 
 int main(int argc, char *argv[])
 {
-   char cmd[700];
    static char cfg_path[640];
    char *rarch_argv[8];
    int rarch_argc         = 0;
    const char *menu_drv   = (argc > 1) ? argv[1] : "rgui";
    int sidebar_tabs       = -1;
 
-   signal(SIGALRM, watchdog);
 
-   snprintf(fixture_dir, sizeof(fixture_dir),
-         "/tmp/menu_scan_%ld", (long)getpid());
-   snprintf(cmd, sizeof(cmd), "mkdir -p %s", fixture_dir);
-   if (system(cmd) != 0)
+   if (!sample_fixture_make(fixture_dir, sizeof(fixture_dir), "menu_scan"))
       return 1;
 
    if (argc > 2 && !strncmp(argv[2], "sidebar", 7))
@@ -405,8 +428,7 @@ int main(int argc, char *argv[])
       lane_no_playlists();
    }
 
-   snprintf(cmd, sizeof(cmd), "rm -rf %s", fixture_dir);
-   if (system(cmd) != 0) { }
+   sample_fixture_remove(fixture_dir);
 
    if (failures)
    {

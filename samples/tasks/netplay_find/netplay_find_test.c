@@ -7,6 +7,7 @@
 #include <lists/string_list.h>
 
 #include "../../../tasks/task_netplay_find_content.c"
+#include "../../sample_fixture.h"
 
 static unsigned failures = 0;
 
@@ -490,16 +491,12 @@ static void lane_subsystem_snapshot(void)
 
 int main(void)
 {
-   char cmd[600];
-   snprintf(fixture_dir, sizeof(fixture_dir), "netplay_find_%ld",
-         (long)getpid());
-   if (!path_mkdir(fixture_dir))
+   if (!sample_fixture_make(fixture_dir, sizeof(fixture_dir), "netplay_find"))
       return 1;
    lane_matches_old();
    lane_playlist_snapshot();
    lane_subsystem_snapshot();
-   snprintf(cmd, sizeof(cmd), "rm -rf %s", fixture_dir);
-   if (system(cmd) != 0) { }
+   sample_fixture_remove(fixture_dir);
    if (failures)
    {
       fprintf(stderr, "FAILED (%u failures)\n", failures);

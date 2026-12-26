@@ -35,6 +35,7 @@
 
 #include <time/rtime.h>
 #include <file/config_file.h>
+#include "../../sample_fixture.h"
 
 static unsigned failures = 0;
 
@@ -144,15 +145,12 @@ static void lane_closing_still_presents(void)
 int main(int argc, char *argv[])
 {
    char cfg_path[512];
-   char cmd[600];
    char dir[400];
    char *rarch_argv[8];
    int rarch_argc = 0;
    FILE *cfg;
 
-   snprintf(dir, sizeof(dir), "/tmp/closing_harness_%ld", (long)getpid());
-   snprintf(cmd, sizeof(cmd), "mkdir -p %s", dir);
-   if (system(cmd) != 0)
+   if (!sample_fixture_make(dir, sizeof(dir), "closing_harness"))
       return 1;
 
    snprintf(cfg_path, sizeof(cfg_path), "%s/harness.cfg", dir);
@@ -189,8 +187,7 @@ int main(int argc, char *argv[])
    lane_closing_blocks_retro_run();
    lane_closing_still_presents();
 
-   snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);
-   if (system(cmd) != 0) { }
+   sample_fixture_remove(dir);
 
    if (failures)
    {

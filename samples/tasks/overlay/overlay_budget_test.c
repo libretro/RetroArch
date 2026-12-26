@@ -61,6 +61,7 @@
 #include "../../../input/input_overlay.h"
 #include "../../../gfx/overlay_rotation.h"
 #include "../../../tasks/tasks_internal.h"
+#include "../../sample_fixture.h"
 
 static unsigned failures = 0;
 
@@ -1392,11 +1393,8 @@ bool overlay_editor_test(const char *dir);
 
 int main(void)
 {
-   char cmd[600];
 
-   snprintf(fixture_dir, sizeof(fixture_dir),
-         "overlay_fixture_%ld", (long)getpid());
-   if (!path_mkdir(fixture_dir))
+   if (!sample_fixture_make(fixture_dir, sizeof(fixture_dir), "overlay_fixture"))
    {
       fprintf(stderr, "fixture mkdir failed\n");
       return 1;
@@ -1481,8 +1479,7 @@ int main(void)
    editor_lane = true;
    CHECK(overlay_editor_test(fixture_dir), "editor round trip");
    editor_lane = false;
-   snprintf(cmd, sizeof(cmd), "rm -rf %s", fixture_dir);
-   if (system(cmd) != 0) { }
+   sample_fixture_remove(fixture_dir);
 
    if (failures)
    {

@@ -58,6 +58,7 @@ static bool android_pixels;
 #include "../../../retroarch.h"
 #include "../../../runloop.h"
 #include "../../../frontend/frontend_driver.h"
+#include "../../sample_fixture.h"
 
 #ifdef __linux__
 #include "../../../frontend/clipboard.h"
@@ -3145,7 +3146,6 @@ static void lane_ozone_stop_scroll(void)
 
 int main(int argc, char *argv[])
 {
-   char cmd[700];
    static char fixture_dir[512];
    static char cfg_path[640];
    char *rarch_argv[8];
@@ -3172,10 +3172,7 @@ int main(int argc, char *argv[])
       }
    }
 
-   snprintf(fixture_dir, sizeof(fixture_dir),
-         "/tmp/menu_mouse_%ld", (long)getpid());
-   snprintf(cmd, sizeof(cmd), "mkdir -p %s", fixture_dir);
-   if (system(cmd) != 0)
+   if (!sample_fixture_make(fixture_dir, sizeof(fixture_dir), "menu_mouse"))
       return 1;
 
    rarch_argv[rarch_argc++] = (char*)"retroarch";
@@ -3249,8 +3246,7 @@ int main(int argc, char *argv[])
       lane_disable_during_drag();
    }
 
-   snprintf(cmd, sizeof(cmd), "rm -rf %s", fixture_dir);
-   if (system(cmd) != 0) { }
+   sample_fixture_remove(fixture_dir);
 
    if (failures)
    {

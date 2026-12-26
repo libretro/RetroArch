@@ -683,10 +683,10 @@ const char *mmdevice_hresult_name(int hr)
 }
 void *mmdevice_list_new(const void *u, unsigned data_flow) { (void)u; (void)data_flow; return NULL; }
 char *mmdevice_name(void *data) { (void)data; return NULL; }
-void  mmdevice_thread(void *data) { (void)data; }
+bool  mmdevice_watch_start(mmdevice_watch_t *watch, retro_atomic_int_t *reinit_request)
+{ (void)watch; (void)reinit_request; return true; }
+void  mmdevice_watch_stop(mmdevice_watch_t *watch) { (void)watch; }
 
-DWORD IMMNotificationThreadId = 0;
-BOOL PostThreadMessage(DWORD id, unsigned msg, unsigned long wp, long lp) { (void)id; (void)msg; (void)wp; (void)lp; return TRUE; }
 
 DWORD FormatMessageA(DWORD flags, const void *src, DWORD id, DWORD lang, char *buf, DWORD size, void *args)
 {

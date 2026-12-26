@@ -44,6 +44,7 @@
 #include <retro_timers.h>
 #include <rthreads/rthreads.h>
 #include <features/features_cpu.h>
+#include <compat/strl.h>
 #include <streams/file_stream.h>
 
 #include "../../../network/cloud_sync_driver.h"

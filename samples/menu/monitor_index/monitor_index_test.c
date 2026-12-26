@@ -37,6 +37,7 @@
 #include "../../../config.def.h"
 #include "../../../gfx/video_display_server.h"
 #include "../../../frontend/frontend_driver.h"
+#include "../../sample_fixture.h"
 
 static unsigned failures;
 static int      scripted_outputs;
@@ -127,16 +128,13 @@ static bool row_listed(const char *prefix)
 int main(int argc, char *argv[])
 {
    static char cfg_path[640];
-   char fixture_dir[128], cmd[300];
+   char fixture_dir[128];
    char *rarch_argv[8];
    int rarch_argc = 0;
    size_t n;
 
    (void)argc; (void)argv;
-   snprintf(fixture_dir, sizeof(fixture_dir), "/tmp/monitor_index_%ld",
-         (long)getpid());
-   snprintf(cmd, sizeof(cmd), "mkdir -p %s", fixture_dir);
-   if (system(cmd) != 0)
+   if (!sample_fixture_make(fixture_dir, sizeof(fixture_dir), "monitor_index"))
       return 1;
    snprintf(cfg_path, sizeof(cfg_path), "%s/harness.cfg", fixture_dir);
    {
@@ -188,8 +186,7 @@ int main(int argc, char *argv[])
    n = dropdown_rows(-1, 0);
    CHECK(n == 16, "no output list: the full range");
 
-   snprintf(cmd, sizeof(cmd), "rm -rf %s", fixture_dir);
-   if (system(cmd) != 0) { /* fixture dir left behind; harmless */ }
+   sample_fixture_remove(fixture_dir);
 
    if (failures)
    {

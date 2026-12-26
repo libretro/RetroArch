@@ -46,6 +46,7 @@
 #include <retro_timers.h>
 
 #include "../../../tasks/task_cloudsync.c"
+#include "../../sample_fixture.h"
 
 /* The locked hand-over (TASK_CLOUDSYNC_FORCE_LOCK, or a backend with no
  * pointer atomics) appends under the lock task_push_cloud_sync() makes;
@@ -108,7 +109,7 @@ typedef struct
    cloud_sync_complete_handler_t cb;
    void *ud;
    char  key[64];
-   char  file[128];
+   char  file[256];
 } fetch_job_t;
 
 static void write_file(const char *path, size_t size, unsigned seed);
@@ -221,7 +222,7 @@ static void check(const char *what, int ok)
       fails++;
 }
 
-static char dir[64];
+static char dir[128];
 
 static struct tcs_root *test_roots(const char *saves, const char *states)
 {
@@ -281,7 +282,7 @@ static unsigned run_diff(unsigned n, size_t size, unsigned grant_units,
 
    for (i = 0; i < n; i++)
    {
-      char key[64], path[128];
+      char key[64], path[256];
       snprintf(key,  sizeof(key),  "saves/f%04u.srm", i);
       snprintf(path, sizeof(path), "%s/f%04u.srm", dir, i);
       write_file(path, size, i);
@@ -312,7 +313,7 @@ static unsigned run_diff(unsigned n, size_t size, unsigned grant_units,
 
    for (i = 0; i < n; i++)
    {
-      char path[128];
+      char path[256];
       snprintf(path, sizeof(path), "%s/f%04u.srm", dir, i);
       unlink(path);
    }
@@ -327,7 +328,7 @@ static void fetch_lane(void)
 {
    task_cloud_sync_state_t *st   = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
    retro_task_t            *task = task_init();
-   char     path[128];
+   char     path[256];
    char    *want;
    unsigned i;
    int      ok_server = 0, ok_local = 0;
@@ -388,7 +389,7 @@ static void fetch_lane(void)
    check("download: matches the server, no manifest upload needed",
          !st->need_manifest_uploaded);
    {
-      char  tmp[160];
+      char  tmp[288];
       char *got = hash_of(path);
       snprintf(tmp, sizeof(tmp), "%s.rafetching", path);
       check("download: lands under its own name, nothing left beside it",
@@ -410,7 +411,7 @@ static void fetch_keep_lane(int live, const char *what_keep, const char *what_re
 {
    task_cloud_sync_state_t *st   = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
    retro_task_t            *task = task_init();
-   char     path[128], tmp[160];
+   char     path[256], tmp[288];
    char    *old, *srv, *got;
    unsigned i;
    int      carried = 0;
@@ -502,9 +503,9 @@ static size_t reference_keys(const char *root, const char *name,
    {
       path_relative_to(rel, l->entries[i].name, slash, sizeof(rel));
       fill_pathname_join_special(alt, name, rel, sizeof(alt));
+      pathname_make_slashes_portable(alt);
       if (task_cloud_sync_should_ignore_file(alt))
          continue;
-      pathname_make_slashes_portable(alt);
       keys[at++] = strdup(alt);
    }
    dir_listing_free(l);
@@ -533,7 +534,9 @@ static unsigned walk_run(task_cloud_sync_state_t *st, retro_task_t *task)
 
 static void walk_lane(void)
 {
-   char      a[160], b[160], path[256], cmd[800];
+   char      a[160], b[160], path[288];
+   static const char *const made[] = { "walk_saves/core1/sub",
+      "walk_saves/core2", "walk_saves/.hidden", "walk_states/x" };
    char    **keys = (char**)calloc(4000, sizeof(char*));
    char    **got  = (char**)calloc(4000, sizeof(char*));
    size_t    nkeys = 0, i;
@@ -544,9 +547,12 @@ static void walk_lane(void)
 
    snprintf(a, sizeof(a), "%s/walk_saves", dir);
    snprintf(b, sizeof(b), "%s/walk_states", dir);
-   snprintf(cmd, sizeof(cmd), "mkdir -p %s/core1/sub %s/core2 %s/.hidden %s/x", a, a, a, b);
-   if (system(cmd) != 0)
-      return;
+   for (i = 0; i < sizeof(made) / sizeof(made[0]); i++)
+   {
+      snprintf(path, sizeof(path), "%s/%s", dir, made[i]);
+      if (!path_mkdir(path))
+         return;
+   }
    for (k = 0; k < 2400; k++)
    {
       const char *sub = (k % 4 == 0) ? "core1" : (k % 4 == 1) ? "core1/sub" : (k % 4 == 2) ? "core2" : "";
@@ -620,8 +626,8 @@ static void walk_lane(void)
       free(keys[i]);
    free(keys);
    free(got);
-   snprintf(cmd, sizeof(cmd), "rm -rf %s %s", a, b);
-   if (system(cmd) != 0) { }
+   sample_fixture_remove(a);
+   sample_fixture_remove(b);
 }
 
 /* What a sync's pusher is told when it is done. */
@@ -645,7 +651,7 @@ static void queue_run(int ends)
 {
    task_cloud_sync_state_t *st   = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
    retro_task_t            *task = task_init();
-   char     path[128];
+   char     path[256];
    unsigned i;
 
    st->dirlist                 = test_roots(dir, NULL);
@@ -760,8 +766,7 @@ int main(void)
    int      ok;
 
    tcs_test_lock();
-   strcpy(dir, "cs_pacing_XXXXXX");
-   if (!mkdtemp(dir))
+   if (!sample_fixture_make(dir, sizeof(dir), "cs_pacing"))
       return 2;
 
    printf("cloudsync_pacing_test\n");

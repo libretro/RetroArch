@@ -122,11 +122,7 @@ typedef struct dsound
    HANDLE thread;
 #endif
 #ifdef HAVE_MMDEVICE
-#ifdef HAVE_THREADS
-   sthread_t *imm_thread;
-#else
-   HANDLE imm_thread;
-#endif
+   mmdevice_watch_t watch;
 #endif
    size_t fifo_bufsize;
    unsigned buffer_size;
@@ -164,43 +160,6 @@ struct audio_lock
    DWORD size1;
    DWORD size2;
 };
-
-#ifdef HAVE_MMDEVICE
-static void dsound_imm_stop_thread(dsound_t *ds)
-{
-   if (!ds->imm_thread)
-      return;
-
-   PostThreadMessage(IMMNotificationThreadId, WM_QUIT, 0, 0);
-
-#ifdef HAVE_THREADS
-   sthread_join(ds->imm_thread);
-#else
-   WaitForSingleObject(ds->imm_thread, DSOUND_TIMEOUT);
-   CloseHandle(ds->imm_thread);
-#endif
-
-   IMMNotificationThreadId = 0;
-   ds->imm_thread = NULL;
-}
-
-static bool dsound_imm_start_thread(dsound_t *ds)
-{
-   if (!ds->imm_thread)
-   {
-#ifdef HAVE_THREADS
-      ds->imm_thread = sthread_create(mmdevice_thread,
-            (void*)&audio_state_get_ptr()->reinit_request);
-#else
-      ds->imm_thread = CreateThread(NULL, 0, mmdevice_thread,
-            (void*)&audio_state_get_ptr()->reinit_request, 0, NULL);
-#endif
-      if (!ds->imm_thread)
-         return false;
-   }
-   return true;
-}
-#endif
 
 static BOOL CALLBACK dsound_enumerate_cb(LPGUID guid,
       LPCSTR desc, LPCSTR module, LPVOID context)
@@ -494,7 +453,7 @@ static void dsound_free(void *data)
       return;
 
 #ifdef HAVE_MMDEVICE
-   dsound_imm_stop_thread(ds);
+   mmdevice_watch_stop(&ds->watch);
 #endif
    dsound_stop_thread(ds);
 
@@ -787,7 +746,7 @@ static void *dsound_init(const char *dev, unsigned rate, unsigned latency,
    dsound_clear_buffer(ds);
 
 #ifdef HAVE_MMDEVICE
-   dsound_imm_start_thread(ds);
+   mmdevice_watch_start(&ds->watch, &audio_state_get_ptr()->reinit_request);
 #endif
 
    if (IDirectSoundBuffer_Play(ds->dsb, 0, 0, DSBPLAY_LOOPING) == DS_OK)

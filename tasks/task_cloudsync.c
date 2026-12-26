@@ -842,14 +842,14 @@ static bool task_cloud_sync_walk_step(task_cloud_sync_state_t *sync_state)
    }
 
    task_cloud_sync_walk_key(sync_state);
-   if (task_cloud_sync_should_ignore_file(CS_WALK_ALT(sync_state)))
-      return true;
 
    /* The "alt" refers to the relative path of whatever we're syncing relative to the retroarch folder
     * whereas the full_path is the absolute disk path of the file. When building the manifest, adhere
     * to a portable standard, but use that as the portable representation of paths. While the actual
     * "manifest" is comprised of full, local-style paths associated with "alt"s which are portable. */
    pathname_make_slashes_portable(CS_WALK_ALT(sync_state));
+   if (task_cloud_sync_should_ignore_file(CS_WALK_ALT(sync_state)))
+      return true;
    return cloud_manifest_append(sync_state->current_manifest, path,
          CS_WALK_ALT(sync_state), NULL);
 }

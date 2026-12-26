@@ -66,6 +66,7 @@
 #include "../../../gfx/video_driver.h"
 #include "../../../frontend/frontend.h"
 #include "../../../frontend/frontend_driver.h"
+#include "../../sample_fixture.h"
 
 static unsigned failures = 0;
 
@@ -330,7 +331,6 @@ static bool fixture_make(const char *menu_driver)
 {
    char assets_dir[640];
    char path[768];
-   const char *tmp = getenv("TMPDIR");
    /* The configuration names MaterialUI by its driver ident; the
     * contentless lane runs on ozone */
    const char *ident = string_is_equal(menu_driver, "materialui") ? "glui"
@@ -340,10 +340,8 @@ static bool fixture_make(const char *menu_driver)
    if (string_is_equal(menu_driver, "ozone"))
       ident = "ozone";
 
-   snprintf(fixture_dir, sizeof(fixture_dir),
-         "%s/menu_icon_ownership_%s_%u", tmp ? tmp : "/tmp", menu_driver,
-         (unsigned)(cpu_features_get_time_usec() & 0xffffff));
-   if (!path_mkdir(fixture_dir))
+   if (!sample_fixture_make(fixture_dir, sizeof(fixture_dir),
+         "menu_icon_ownership"))
       return false;
 
    fill_pathname_join_special(assets_dir, fixture_dir, "assets",
@@ -494,9 +492,7 @@ static bool fixture_make(const char *menu_driver)
 
 static void fixture_remove(void)
 {
-   char cmd[600];
-   snprintf(cmd, sizeof(cmd), "rm -rf \"%s\"", fixture_dir);
-   if (system(cmd) != 0) { /* fixture dir left behind; harmless */ }
+   sample_fixture_remove(fixture_dir);
 }
 
 /* --- the lanes ----------------------------------------------------- */

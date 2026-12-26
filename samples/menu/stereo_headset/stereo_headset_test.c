@@ -62,6 +62,7 @@
 #include "../../../paths.h"
 #include "../../../runloop.h"
 #include "../../../file_path_special.h"
+#include "../../sample_fixture.h"
 #ifdef HAVE_OPENXR
 #include "../../../input/common/input_openxr.h"
 #endif
@@ -2215,21 +2216,14 @@ int main(int argc, char *argv[])
 {
 #ifdef HAVE_OPENXR
    char fixture_dir[512];
-   char cmd[700];
    static char cfg_path[640];
    char *rarch_argv[8];
    int rarch_argc  = 0;
-   const char *tmp = getenv("TMPDIR");
 
    (void)argc;
    (void)argv;
 
-   if (!tmp || !*tmp)
-      tmp = "/tmp";
-   snprintf(fixture_dir, sizeof(fixture_dir),
-         "%s/stereo_headset_%ld", tmp, (long)getpid());
-   snprintf(cmd, sizeof(cmd), "mkdir -p %s", fixture_dir);
-   if (system(cmd) != 0)
+   if (!sample_fixture_make(fixture_dir, sizeof(fixture_dir), "stereo_headset"))
       return 1;
    strlcpy(fixture_root, fixture_dir, sizeof(fixture_root));
 
@@ -2318,8 +2312,7 @@ int main(int argc, char *argv[])
    lane_touch_override();
 
    set_driver("null");
-   snprintf(cmd, sizeof(cmd), "rm -rf %s", fixture_dir);
-   if (system(cmd) != 0) { /* fixture dir left behind; harmless */ }
+   sample_fixture_remove(fixture_dir);
 
    if (failures)
    {

@@ -39,6 +39,7 @@
 #include <sys/stat.h>
 
 #include <boolean.h>
+#include <retro_timers.h>
 #include "../../../menu/menu_rows.h"
 #include <streams/file_stream.h>
 #include <string/stdstring.h>
@@ -59,6 +60,7 @@
 #include <time/rtime.h>
 #include <file/config_file.h>
 #include <file/file_path.h>
+#include "../../sample_fixture.h"
 
 static unsigned failures = 0;
 
@@ -104,7 +106,7 @@ static int64_t saf_read(libretro_vfs_implementation_file *stream,
    saf_read_calls++;
    if (len > SAF_SHORT_READ)
       len = SAF_SHORT_READ;
-   usleep(SAF_READ_LATENCY_US);
+   retro_sleep_us(SAF_READ_LATENCY_US);
    return retro_vfs_file_read_impl(stream, s, len);
 }
 
@@ -1629,16 +1631,12 @@ done:
 
 int main(int argc, char *argv[])
 {
-   char cmd[700];
    static char cfg_path[640];
    char *rarch_argv[8];
    int rarch_argc = 0;
 
 
-   snprintf(fixture_dir, sizeof(fixture_dir),
-         "/tmp/menu_nav_%ld", (long)getpid());
-   snprintf(cmd, sizeof(cmd), "mkdir -p %s", fixture_dir);
-   if (system(cmd) != 0)
+   if (!sample_fixture_make(fixture_dir, sizeof(fixture_dir), "menu_nav"))
       return 1;
 
    snprintf(path_n64, sizeof(path_n64), "%s/n64.lpl", fixture_dir);
@@ -1746,8 +1744,7 @@ finished:
          "the short-read VFS was never used - this run did not "
          "exercise the Android timing it exists for");
 
-   snprintf(cmd, sizeof(cmd), "rm -rf %s", fixture_dir);
-   if (system(cmd) != 0) { }
+   sample_fixture_remove(fixture_dir);
 
    if (failures)
    {
