@@ -365,6 +365,7 @@ typedef struct d3d12_texture
    d3d12_media_version_t             *media_version;
    unsigned                           media_version_count;
    bool                               media_borrowable;
+   D3D12Heap                          mask_heap;
    bool                               media_storage_only;
    bool                               media_compute;
    D3D12Resource                      handle;
@@ -1909,6 +1910,7 @@ static void d3d12_release_texture(d3d12_video_t *d3d12,
          texture->media_version = NULL;
          texture->media_version_count = 0;
          texture->handle         = NULL;
+         texture->mask_heap      = NULL;
          texture->upload_buffer  = NULL;
          texture->upload_buffer2 = NULL;
          texture->planar         = NULL;
@@ -2011,6 +2013,7 @@ static void d3d12_release_texture(d3d12_video_t *d3d12,
 #endif
 
    Release(texture->handle);
+   Release(texture->mask_heap);
    Release(texture->upload_buffer);
    Release(texture->upload_buffer2);
    texture->lend_mapped[0] = NULL;
@@ -2247,7 +2250,53 @@ static DXGI_FORMAT d3d12_frame_format(d3d12_video_t *d3d12,
    return d3d12->upload.format_given;
 }
 
-static void d3d12_init_texture(D3D12Device device, d3d12_texture_t* texture)
+typedef struct d3d12_mask_batch
+{
+   D3D12Heap heap;
+   UINT64 stride;
+   unsigned count;
+   unsigned index;
+} d3d12_mask_batch_t;
+
+/* Each batch has identical, single-sample descriptions. Reserve disjoint
+ * ranges for their entire lifetimes so no two icons ever alias. */
+static bool d3d12_place_mask(D3D12Device device, d3d12_texture_t *texture,
+      d3d12_mask_batch_t *batch, const D3D12_HEAP_PROPERTIES *props)
+{
+   if (!batch->index && batch->count > 1)
+   {
+      D3D12_RESOURCE_ALLOCATION_INFO info;
+      D3D12_HEAP_DESC desc = {0};
+      ((void(STDMETHODCALLTYPE*)(ID3D12Device*, D3D12_RESOURCE_ALLOCATION_INFO*,
+            UINT, UINT, const D3D12_RESOURCE_DESC*))
+            device->lpVtbl->GetResourceAllocationInfo)(
+            device, &info, 0, 1, &texture->desc);
+      if (!info.SizeInBytes || !info.Alignment
+            || info.SizeInBytes % info.Alignment
+            || info.SizeInBytes > UINT64_MAX / batch->count)
+         return false;
+      batch->stride    = info.SizeInBytes;
+      desc.SizeInBytes = batch->stride * batch->count;
+      desc.Properties  = *props;
+      desc.Flags       = D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES;
+      if (FAILED(device->lpVtbl->CreateHeap(device, &desc,
+                  uuidof(ID3D12Heap), (void**)&batch->heap)))
+         return false;
+   }
+   if (!batch->heap || FAILED(device->lpVtbl->CreatePlacedResource(
+               device, batch->heap, batch->stride * batch->index,
+               &texture->desc, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+               NULL, uuidof(ID3D12Resource), (void**)&texture->handle)))
+      return false;
+
+   /* Individual icons can retire behind different fences. */
+   texture->mask_heap = batch->heap;
+   batch->heap->lpVtbl->AddRef(batch->heap);
+   return true;
+}
+
+static void d3d12_init_texture_ex(D3D12Device device, d3d12_texture_t* texture,
+      d3d12_mask_batch_t *batch)
 {
    int i;
 
@@ -2301,6 +2350,8 @@ static void d3d12_init_texture(D3D12Device device, d3d12_texture_t* texture)
                device, &heap_props, D3D12_HEAP_FLAG_NONE, &texture->desc,
                initial_state, &clear_value, uuidof(ID3D12Resource), (void**)&texture->handle);
       }
+      else if (batch && d3d12_place_mask(device, texture, batch, &heap_props))
+         hr = S_OK;
       else
          hr = device->lpVtbl->CreateCommittedResource(
                device, &heap_props, D3D12_HEAP_FLAG_NONE, &texture->desc,
@@ -2361,6 +2412,11 @@ static void d3d12_init_texture(D3D12Device device, d3d12_texture_t* texture)
    texture->size_data.y = texture->desc.Height;
    texture->size_data.z = 1.0f / texture->desc.Width;
    texture->size_data.w = 1.0f / texture->desc.Height;
+}
+
+static void d3d12_init_texture(D3D12Device device, d3d12_texture_t* texture)
+{
+   d3d12_init_texture_ex(device, texture, NULL);
 }
 
 static void d3d12_generate_mipmaps(D3D12GraphicsCommandList cmd,
@@ -17660,6 +17716,7 @@ static bool d3d12_load_menu_masks(void *data, const struct texture_image *images
 {
    d3d12_video_t *video = (d3d12_video_t*)data;
    d3d12_texture_t *first;
+   d3d12_mask_batch_t batch = {0};
    D3D12_RANGE read_range = {0, 0};
    uint8_t *coverage = NULL;
    uint8_t *dst = NULL;
@@ -17677,6 +17734,7 @@ static bool d3d12_load_menu_masks(void *data, const struct texture_image *images
    else if (!(coverage = gfx_menu_mask_pack(images, count)))
       return false;
    size = images[0].width;
+   batch.count = count;
 
    memset(ids, 0, count * sizeof(*ids));
    for (i = 0; i < count; i++)
@@ -17695,7 +17753,8 @@ static bool d3d12_load_menu_masks(void *data, const struct texture_image *images
       if (!mip)
          t->srv_mapping = D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(5, 5, 5, 0);
       t->media_storage_only = true;
-      d3d12_init_texture(video->device, t);
+      batch.index = i;
+      d3d12_init_texture_ex(video->device, t, &batch);
       if (!t->handle || (!mip && t->desc.Format != DXGI_FORMAT_R8_UNORM)
             || !t->cpu_descriptor[t->desc.MipLevels - 1].ptr)
          goto fail;
@@ -17735,11 +17794,13 @@ static bool d3d12_load_menu_masks(void *data, const struct texture_image *images
       t->dirty = true;
    }
    first->upload_buffer->lpVtbl->Unmap(first->upload_buffer, 0, NULL);
+   Release(batch.heap);
    free(coverage);
    return true;
 
 fail:
    /* No commands have referenced this set yet. */
+   Release(batch.heap);
    for (i = 0; i < count; i++)
       if (ids[i])
       {
