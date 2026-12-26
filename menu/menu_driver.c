@@ -3138,7 +3138,8 @@ static bool menu_cbs_match(const menu_ctx_driver_t *menu_driver_ctx,
    return true;
 }
 
-/* Playlist and unchecked dropdown rows may share a binding.
+/* Browser rows with full names and no metadata can share bindings
+ * like playlist entries and unchecked options.
  * Check before taking a pool block, without advancing the cache on
  * allocation failure. Callers pass no explicit setting. */
 static menu_file_list_cbs_t *menu_cbs_shared_row(
@@ -11982,6 +11983,13 @@ unsigned menu_entries_append_dropdown_stored(menu_rows_t *list,
          entry_idx, selected, path);
 }
 
+bool menu_entries_append_file(menu_rows_t *list, const char *path,
+      char *owned_path, enum msg_hash_enums id, unsigned type, bool share)
+{
+   return menu_entries_append_internal(list, path, owned_path, "", id,
+         type, 0, 0, NULL, share);
+}
+
 bool menu_entries_append_owned(
       menu_rows_t *list,
       char *path,
@@ -12128,7 +12136,7 @@ static bool menu_entries_append_internal(
    menu_cbs_init(menu_st, menu_st->driver_ctx,
          list, cbs, path, label, type, idx);
 
-   /* The list entry holds the playlist index or option value.
+   /* The row keeps its own path, playlist index or option value.
     * Checked options and rows with private data keep their own binding. */
    if (share_binding && !cbs->file_unit && !cbs->data.search && !cbs->checked)
    {

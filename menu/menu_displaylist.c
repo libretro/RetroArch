@@ -1159,7 +1159,7 @@ static const char *filebrowser_video_screen_shader_exts(void)
  * their internal paths, including when a staged list replaces a preview.
  * Stored names can transfer directly; transient previews are copied. */
 static bool filebrowser_append_name(menu_rows_t *info_list,
-      const char *file_path, char **adopt, unsigned file_type)
+      const char *file_path, char **adopt, unsigned file_type, bool share)
 {
    char *buf = adopt ? *adopt : NULL;
    enum msg_hash_enums enum_idx = MSG_UNKNOWN;
@@ -1185,16 +1185,12 @@ static bool filebrowser_append_name(menu_rows_t *info_list,
          break;
    }
 
+   if (!menu_entries_append_file(info_list, file_path, buf, enum_idx,
+            file_type, share))
+      return false;
    if (buf)
-   {
-      if (!menu_entries_append_owned(info_list, buf, "",
-               enum_idx, file_type, 0, 0, NULL))
-         return false;
       *adopt = NULL;
-      return true;
-   }
-   return menu_entries_append(info_list, file_path, "",
-         enum_idx, file_type, 0, 0, NULL);
+   return true;
 }
 
 static VIDEO_NOINLINE int filebrowser_append_row(menu_rows_t *info_list,
@@ -1202,7 +1198,7 @@ static VIDEO_NOINLINE int filebrowser_append_row(menu_rows_t *info_list,
       enum menu_displaylist_ctl_state type,
       enum filebrowser_enums filebrowser_type,
       bool builtin_mediaplayer_enable, bool builtin_imageviewer_enable,
-      const void *terms, size_t term_count, bool packed)
+      const void *terms, size_t term_count, bool packed, bool share)
 {
    bool dir_only_mode;
    enum msg_file_type file_type = FILE_TYPE_NONE;
@@ -1222,7 +1218,7 @@ static VIDEO_NOINLINE int filebrowser_append_row(menu_rows_t *info_list,
       return 0;
 
    if (attr == RARCH_DIRECTORY)
-      return filebrowser_append_name(info_list, file_path, adopt, FILE_TYPE_DIRECTORY) ? 1 : -1;
+      return filebrowser_append_name(info_list, file_path, adopt, FILE_TYPE_DIRECTORY, share) ? 1 : -1;
 
    /* Scan for an extension only if it can change the row action. */
    classify_media = (builtin_mediaplayer_enable || builtin_imageviewer_enable)
@@ -1287,7 +1283,7 @@ static VIDEO_NOINLINE int filebrowser_append_row(menu_rows_t *info_list,
       }
    }
 
-   return filebrowser_append_name(info_list, file_path, adopt, file_type) ? 1 : -1;
+   return filebrowser_append_name(info_list, file_path, adopt, file_type, share) ? 1 : -1;
 }
 
 static enum menu_dirwalk_sort menu_filebrowser_sort_mode(const settings_t *settings)
@@ -2400,7 +2396,9 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
             elem->type,
             rows->type_default, (enum menu_displaylist_ctl_state)rows->type_data,
             rows->browser_type, rows->media, rows->images,
-            rows + 1, rows->source_matched ? 0 : rows->search_count, true);
+            rows + 1, rows->source_matched ? 0 : rows->search_count, true,
+            rows->extensions && !metadata
+               && rows->extension_mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_ALWAYS);
       if (appended > 0 && have_key)
          menu_filebrowser_sort_value(&rows->list, key, rows->sort_mode, &last_date);
       rows->index++;
@@ -2891,7 +2889,7 @@ static int filebrowser_parse(
          /* The cache key includes the search, filters and viewer settings.
           * Rebind the saved type without classifying the same path again. */
          const menu_cached_file_t *file = &menu_filebrowser_cached_files(cached)[i];
-         if (filebrowser_append_name(info_list, cached->cached_paths[i], NULL, file->type))
+         if (filebrowser_append_name(info_list, cached->cached_paths[i], NULL, file->type, false))
          {
             size_t idx = info_list->size - 1;
             menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)info_list->list[idx].actiondata;
@@ -2913,7 +2911,10 @@ static int filebrowser_parse(
                type_default, type, filebrowser_type,
                builtin_mediaplayer_enable,
                builtin_imageviewer_enable, search_terms,
-               !source_matched && search_terms ? search_terms->size : 0, false) > 0)
+               !source_matched && search_terms ? search_terms->size : 0, false,
+               content_browser && !metadata && settings
+                  && settings->uints.menu_file_browser_extension_display
+                     == MENU_FILE_BROWSER_EXTENSION_DISPLAY_ALWAYS) > 0)
       {
          count++;
          /* Filtered previews grow on demand. Once enough rows survive

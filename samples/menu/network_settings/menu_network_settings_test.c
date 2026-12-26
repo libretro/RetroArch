@@ -1124,6 +1124,8 @@ static void large_archive_progressive(const char *fixture_dir, bool threaded)
    char zip[600], small[600], at17[32];
    uintptr_t preview_path = 0;
    size_t depth               = stack ? stack->size : 0;
+   unsigned old_mode = settings->uints.menu_file_browser_extension_display;
+   unsigned bindings = 0;
    unsigned i, frames, max_inserts = 0;
    bool was_threaded          = task_queue_is_threaded();
    bool placeholder = false, previewed = false, order = true;
@@ -1138,6 +1140,8 @@ static void large_archive_progressive(const char *fixture_dir, bool threaded)
       CHECK(false, "archive fixtures written");
       return;
    }
+   settings->uints.menu_file_browser_extension_display =
+         MENU_FILE_BROWSER_EXTENSION_DISPLAY_ALWAYS;
 #ifdef HAVE_THREADS
    if (threaded)
       task_queue_set_threaded();
@@ -1214,6 +1218,11 @@ static void large_archive_progressive(const char *fixture_dir, bool threaded)
          "a large archive opens on its first batch and builds in bounded steps");
    CHECK(buf && buf->size == LARGE_ARCHIVE_MEMBERS,
          "a large archive ends with every member and no loading row");
+   for (i = 0; buf && i < buf->size; i++)
+      if (!i || buf->list[i].actiondata != buf->list[i - 1].actiondata)
+         bindings++;
+   CHECK(bindings == 1 && buf->list[0].actiondata,
+         "full archive names share callbacks across consecutive members");
    /* The order is the folder sort's, applied to the same names. */
    for (i = 0; i < LARGE_ARCHIVE_MEMBERS; i++)
    {
@@ -1262,6 +1271,7 @@ static void large_archive_progressive(const char *fixture_dir, bool threaded)
    menu_st->driver_ctx = (menu_ctx_driver_t*)rows_test_driver;
    free(driver);
 restore:
+   settings->uints.menu_file_browser_extension_display = old_mode;
    while (stack && stack->size > depth)
       menu_rows_pop(stack, NULL);
    menu_displaylist_filebrowser_deinit();
