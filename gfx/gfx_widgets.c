@@ -912,6 +912,13 @@ static void gfx_widgets_msg_queue_expired(void *userdata)
       msg->flags  |= DISPWIDG_FLAG_EXPIRED;
 }
 
+static float gfx_widgets_queue_step(const dispgfx_widget_t *widgets, bool small)
+{
+   return widgets->msg_queue_height / (small ? 4.0f : 2.0f)
+         + widgets->msg_queue_spacing * (small ? 1.0f : 2.0f)
+         + floorf(widgets->divider_width_1px);
+}
+
 static void gfx_widgets_msg_queue_move(dispgfx_widget_t *p_dispwidget)
 {
    int i;
@@ -931,9 +938,7 @@ static void gfx_widgets_msg_queue_move(dispgfx_widget_t *p_dispwidget)
       if (y == 0)
          y += (p_dispwidget->msg_queue_padding * 4.0f);
 
-      y +=    (p_dispwidget->msg_queue_height / 2.0f / (size_small ? 2.0f : 1.0f))
-            + (p_dispwidget->msg_queue_spacing * (size_small ? 1.0f : 2.0f))
-            + floor(p_dispwidget->divider_width_1px);
+      y += gfx_widgets_queue_step(p_dispwidget, size_small);
 
       if (msg->offset_y != y)
       {
@@ -2147,18 +2152,25 @@ static void gfx_widgets_draw_regular_msg(
  * task objects, timers or title copies are created by the editor. */
 static void gfx_widgets_queue_preview(dispgfx_widget_t *widgets,
       gfx_display_t *disp, gfx_display_ctx_driver_t *ctx,
-      void *userdata, unsigned dims)
+      void *userdata, unsigned dims, unsigned count)
 {
+   static const enum msg_hash_enums labels[] = {
+      MSG_DOWNLOADING, MSG_WIDGET_PREVIEW, MSG_SCREENSHOT_SAVED, MSG_SAVED_STATE_TO_SLOT_AUTO
+   };
    disp_widget_msg_t sample = {0};
    gfx_widget_font_data_t *font = &widgets->gfx_widget_fonts.msg_queue;
    unsigned i;
    sample.alpha = 1.0f;
    sample.task_progress = 50;
    sample.offset_y = widgets->msg_queue_padding * 4.0f;
-   for (i = 0; i < 2; i++)
+   for (i = 0; i < count; i++)
    {
-      gfx_widget_indicator_label_t *label = &widgets->queue_preview[i];
-      const char *text = msg_hash_to_str(i ? MSG_WIDGET_PREVIEW : MSG_DOWNLOADING);
+      unsigned index = count == 1 ? 1 : i;
+      gfx_widget_indicator_label_t *label = &widgets->queue_preview[index];
+      const char *text = msg_hash_to_str(labels[index]);
+      sample.offset_y += gfx_widgets_queue_step(widgets, index == 0);
+      if (sample.offset_y > VIDEO_SCALE_H(dims))
+         break;
       if (label->text != text)
       {
          label->text = text;
@@ -2168,10 +2180,7 @@ static void gfx_widgets_queue_preview(dispgfx_widget_t *widgets,
       sample.msg = (char*)text;
       sample.msg_len = label->len;
       sample.width = label->width + widgets->simple_widget_padding / 2;
-      sample.offset_y += widgets->msg_queue_height / (i ? 2.0f : 4.0f)
-            + widgets->msg_queue_spacing * (i ? 2.0f : 1.0f)
-            + widgets->divider_width_1px;
-      if (!i)
+      if (!index)
       {
          sample.flags = DISPWIDG_FLAG_TASK;
          gfx_widgets_draw_task_msg(widgets, disp, ctx, &sample, userdata, dims, 0);
@@ -2572,7 +2581,8 @@ static void gfx_widgets_frame_state(void *data)
       p_dispwidget->msg_queue_text_color = video_info->widget_notification_color << 8;
    }
    if (video_info->widget_notification_placing)
-      gfx_widgets_queue_preview(p_dispwidget, p_disp, dispctx, userdata, video_info->dims);
+      gfx_widgets_queue_preview(p_dispwidget, p_disp, dispctx, userdata,
+            video_info->dims, 1 + (video_info->widget_preview_sample & 3));
    else if (p_dispwidget->current_msgs_size)
    {
       unsigned alt_slot = 0;

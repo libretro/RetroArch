@@ -16,7 +16,7 @@ static bool widget_palette_open(void)
 #define VOLUME_HEIGHT(d) (((d) >> 8) & 255)
 #define VOLUME_ROUNDING(d) (((d) >> 16) & 255)
 #define WIDGET_FOCUS(d) (((d) >> 24) & 7)
-#define VOLUME_SAMPLE(d) (((d) >> 27) & 7)
+#define WIDGET_SAMPLE(d) (((d) >> 27) & 7)
 #define WIDGET_STYLE_DRAFT(p,h,r,f) ((p) | ((h) << 8) | ((r) << 16) | ((f) << 24))
 #define WIDGET_LOAD_BIT 64
 #define WIDGET_NOTIFICATION_BIT 32
@@ -47,7 +47,7 @@ int menu_notification_placement_open(const char *path, const char *label,
    widget_panel_rgb = s->uints.widget_notification_color & 0xffffff;
    retro_atomic_store_release_int(&widget_panel_swatch, widget_panel_rgb);
    widget_latched = true;
-   retro_atomic_store_release_int(&widget_anchor, WIDGET_NOTIFICATION_BIT |
+   retro_atomic_store_release_int(&widget_anchor, WIDGET_NOTIFICATION_BIT | (1 << 27) |
          (pos >= 6 && pos <= 8 ? pos : RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_LEFT));
    return 0;
 }
@@ -101,6 +101,7 @@ bool menu_widget_placement_preview(video_frame_info_t *frame)
    {
       frame->widget_notification_color = widget_panel_rgb;
       frame->widget_notification_position = (uint8_t)(pos & WIDGET_POSITION_MASK);
+      frame->widget_preview_sample = (uint8_t)WIDGET_SAMPLE(pos);
       frame->widget_notification_placing = true;
       return true;
    }
@@ -115,7 +116,7 @@ bool menu_widget_placement_preview(video_frame_info_t *frame)
    frame->widget_volume_position = (uint8_t)(pos & WIDGET_POSITION_MASK);
    frame->widget_volume_height = (uint8_t)VOLUME_HEIGHT(pos);
    frame->widget_volume_rounding = (uint8_t)VOLUME_ROUNDING(pos);
-   frame->widget_volume_sample = (uint8_t)VOLUME_SAMPLE(pos);
+   frame->widget_preview_sample = (uint8_t)WIDGET_SAMPLE(pos);
    frame->widget_volume_placing = true;
    return true;
 }
@@ -133,7 +134,7 @@ static void widget_placement_reset(int target)
          retro_atomic_store_release_int(&widget_system_swatch, widget_system_rgb);
          break;
       case WIDGET_NOTIFICATION_BIT:
-         draft = target | DEFAULT_WIDGET_NOTIFICATION_POSITION;
+         draft = target | DEFAULT_WIDGET_NOTIFICATION_POSITION | (1 << 27);
          widget_panel_rgb = DEFAULT_WIDGET_NOTIFICATION_COLOR;
          break;
       case WIDGET_CORE_MESSAGE_BIT:
@@ -154,7 +155,9 @@ static void widget_placement_reset(int target)
 
 static int widget_panel_rows(int draft)
 {
-   return draft & WIDGET_LOAD_BIT ? 4 : draft & WIDGET_TARGET_MASK ? 3 : 6;
+   if (draft & (WIDGET_LOAD_BIT | WIDGET_NOTIFICATION_BIT))
+      return 4;
+   return draft & WIDGET_CORE_MESSAGE_BIT ? 3 : 6;
 }
 
 struct widget_style_panel
@@ -177,6 +180,10 @@ static struct widget_style_panel widget_style_panel_layout(int w, int h, int bar
    /* Keep the middle left/right samples clear of the controls. */
    p.y = pos == RETRO_VIDEO_SCREEN_ANCHOR_LEFT || pos == RETRO_VIDEO_SCREEN_ANCHOR_RIGHT
          ? bar : (h + bar - rows * p.row) / 2;
+   /* Reserve the lower half for up to four notification samples,
+    * including when the stack is horizontally centered. */
+   if (draft & WIDGET_NOTIFICATION_BIT)
+      p.y = bar + p.row;
    /* The loading banner spans the viewport. Keep the controls on
     * the opposite edge and below the centered sample. */
    if (loading)
@@ -197,7 +204,8 @@ static void widget_style_panel_draw(void *ctx, unsigned dims, menu_grid_rect_t r
       int mid = y + p.row / 2;
       int size = MAX(1, MIN(p.row / 3, p.width / 18));
       bool palette = i == rows - 2 || (i == 1 && (draft & WIDGET_LOAD_BIT));
-      bool preview = i == 3 && rows == 6;
+      bool stack_preview = i == 1 && (draft & WIDGET_NOTIFICATION_BIT);
+      bool preview = stack_preview || (i == 3 && rows == 6);
       bool numeric = i && !palette && !preview;
       bool active = WIDGET_FOCUS(draft) == i;
       uint32_t ink = active ? 0xff10212b : 0xffffffff;
@@ -227,9 +235,15 @@ static void widget_style_panel_draw(void *ctx, unsigned dims, menu_grid_rect_t r
                (unsigned)retro_atomic_load_acquire_int((draft & WIDGET_LOAD_BIT) && i == 2
                   ? &widget_system_swatch : &widget_panel_swatch));
       }
+      else if (stack_preview)
+      {
+         static const char *const counts[] = { "1", "2", "3", "4" };
+         label(ctx, dims, p.x + p.width * 69 / 100, mid, size,
+               counts[WIDGET_SAMPLE(draft) & 3], ink);
+      }
       else if (preview)
       {
-         const char *sample = gfx_volume_samples[VOLUME_SAMPLE(draft)].label;
+         const char *sample = gfx_volume_samples[WIDGET_SAMPLE(draft)].label;
          label(ctx, dims, p.x + p.width * 69 / 100, mid, size,
                sample ? sample : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUDIO_MUTE), ink);
       }
@@ -300,7 +314,7 @@ static void widget_placement_input(struct menu_state *menu_st,
    int focus = WIDGET_FOCUS(draft);
    int height = VOLUME_HEIGHT(draft);
    int rounding = VOLUME_ROUNDING(draft);
-   int sample = VOLUME_SAMPLE(draft);
+   int sample = WIDGET_SAMPLE(draft);
    int pos = draft & WIDGET_POSITION_MASK;
    int cell = target == WIDGET_LOAD_BIT ? (pos - 1) * 3 : (pos <= 4 ? pos - 1 : pos);
    int x = cell % 3, y = cell / 3;
@@ -407,6 +421,8 @@ static void widget_placement_input(struct menu_state *menu_st,
             menu_grid_open(focus == 1 ? &widget_panel_rgb : &widget_system_rgb);
          else if (focus == rows - 2)
             menu_grid_open(&widget_panel_rgb);
+         else if (target == WIDGET_NOTIFICATION_BIT)
+            sample = (sample + step + 4) % 4;
          else if (focus == 3)
             sample = (sample + step + 8) % 8;
          else if (focus == 1)

@@ -131,7 +131,7 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
    if (state->alpha > 0.0f || preview)
    {
       const gfx_volume_sample_t *sample    = &gfx_volume_samples[
-            preview && video_info->widget_volume_placing ? video_info->widget_volume_sample & 7 : 0];
+            preview && video_info->widget_volume_placing ? video_info->widget_preview_sample & 7 : 0];
       bool mute                            = preview ? !sample->label : state->mute;
       float percent                        = preview ? sample->level : state->percent;
       float text_alpha                     = preview ? 1.0f : state->text_alpha;

@@ -63,7 +63,7 @@ static bool widgets_up(void)
          "/tmp/nonexistent-assets", NULL);
 }
 
-static uint8_t stack_position;
+static uint8_t stack_position, stack_count;
 static uint8_t volume_position, volume_height = 100, volume_rounding;
 static unsigned volume_color = ICON_COLOR_BLUE;
 static bool capture_bar, volume_preview;
@@ -110,7 +110,8 @@ static void pump(int frames)
       video_info.widgets_userdata = dispwidget_get_ptr();
       video_info.widget_volume_preview = volume_preview;
       video_info.widget_volume_placing = volume_sample != 0;
-      video_info.widget_volume_sample = volume_sample;
+      video_info.widget_notification_placing = stack_count != 0;
+      video_info.widget_preview_sample = stack_count ? stack_count - 1 : volume_sample;
       video_info.widget_core_message_color = 0x1267ab;
       video_info.widget_notification_color = 0x7cb432;
       video_info.widget_notification_position = stack_position;
@@ -678,6 +679,32 @@ static void test_plain_message(bool wrap)
    gfx_widgets_deinit(false);
 }
 
+static void test_stack_preview(void)
+{
+   extern unsigned stub_timer_starts;
+   if (!widgets_up())
+   {
+      CHECK(false, "notification preview init");
+      return;
+   }
+   pump(1);
+   stub_timer_starts = 0;
+   for (stack_count = 1; stack_count <= 4; stack_count++)
+   {
+      text_record_reset();
+      pump(1);
+      CHECK(text_record_count() == stack_count + (stack_count > 1),
+            "preview draws requested messages and task percentage");
+      CHECK(!dispwidget_get_ptr()->current_msgs_size && !stub_timer_starts,
+            "preview leaves the notification queue and timers idle");
+   }
+   stack_count = 0;
+   text_record_reset();
+   pump(1);
+   CHECK(!text_record_count(), "notification samples disappear on editor exit");
+   gfx_widgets_deinit(false);
+}
+
 static void test_status_handoff(void)
 {
    extern char stub_status[NAME_MAX_LENGTH];
@@ -1094,6 +1121,7 @@ int main(void)
    task_queue_init(false, NULL);
    test_plain_message(false);
    test_plain_message(true);
+   test_stack_preview();
    test_status_handoff();
    test_status_length();
    test_progress_priority();
