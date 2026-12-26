@@ -224,9 +224,10 @@ static void hidpad_ps4_get_buttons(void *data, input_bits_t* state)
 {
    struct hidpad_ps4_data *device = (struct hidpad_ps4_data*)data;
 
-   if (!device)
-      return;
-   *state = device->view.buttons;
+   if (device)
+      *state = device->view.buttons;
+   else
+      BIT256_CLEAR_ALL_PTR(state);
 }
 
 static int16_t hidpad_ps4_get_axis(void *data, unsigned axis)
@@ -273,7 +274,7 @@ static void hidpad_ps4_packet_handler(void *data,
    }
    for (i = 0; i < 2; i++)
       device->view.axes[4 + i] = (int16_t)((r[7 + i] << 7) | (r[7 + i] >> 1));
-   pad_view_set_buttons(&device->view, hidpad_ps4_decode(r),
+   hidpad_update_buttons(&device->view.buttons, hidpad_ps4_decode(r),
          (r[6] & 0x01) != 0);
    /* a timestamp and the temperature, then the gyroscope and the
     * accelerometer; not in Bluetooth's short report */
@@ -301,7 +302,7 @@ static void hidpad_ps4_packet_handler(void *data,
 static int32_t hidpad_ps4_button(void *data, uint16_t joykey)
 {
    struct hidpad_ps4_data *device = (struct hidpad_ps4_data*)data;
-   if (!device || joykey > 31)
+   if (!device || joykey >= 256)
       return 0;
    return BIT256_GET(device->view.buttons, joykey) ? 1 : 0;
 }

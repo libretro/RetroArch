@@ -160,6 +160,17 @@ typedef struct pad_connection_interface
    bool        (*sensor)(void *device, unsigned id, float *value);
 } pad_connection_interface_t;
 
+/* For zero-initialized views whose only buttons are the low word
+ * and Home/PS as the menu toggle. Other words stay zero for the
+ * lifetime of the pad. The general setter below still resets all bits. */
+static INLINE void hidpad_update_buttons(input_bits_t *state,
+      uint32_t buttons, bool menu)
+{
+   state->data[0] = buttons;
+   state->data[RARCH_MENU_TOGGLE >> 5] =
+      menu ? UINT32_C(1) << (RARCH_MENU_TOGGLE & 31) : 0;
+}
+
 /* A handler's buttons into its view: the 32 it decodes, and the menu
  * toggle where its home button is down. */
 #define pad_view_set_buttons(view, bits, menu) do { \

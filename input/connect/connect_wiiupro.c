@@ -78,11 +78,7 @@ static void hidpad_wiiupro_packet_handler(void *data,
       if (c & 0x80) b |= 1u << RETRO_DEVICE_ID_JOYPAD_RIGHT;
       if (d & 0x01) b |= 1u << RETRO_DEVICE_ID_JOYPAD_UP;
       if (c & 0x40) b |= 1u << RETRO_DEVICE_ID_JOYPAD_DOWN;
-      view->buttons.data[0] = b;
-      if (c & 0x08)
-         BIT256_SET(view->buttons, RARCH_MENU_TOGGLE);
-      else
-         BIT256_CLEAR(view->buttons, RARCH_MENU_TOGGLE);
+      hidpad_update_buttons(&view->buttons, b, (c & 0x08) != 0);
    }
 }
 

@@ -157,7 +157,7 @@ static void hidpad_switch2_pro_decode(struct hidpad_switch2_pro_data *device,
          r[14] | ((r[15] & 0x0f) << 8), false);
    device->view.axes[3] = hidpad_switch2_pro_scale(device, 3,
          (r[15] >> 4) | (r[16] << 4), true);
-   pad_view_set_buttons(&device->view, b, (r[6] & 0x10) != 0);
+   hidpad_update_buttons(&device->view.buttons, b, (r[6] & 0x10) != 0);
 }
 
 /* As SDL: the sensor clock ticks microseconds on most pads, and the
@@ -280,7 +280,7 @@ static int32_t hidpad_switch2_pro_button(void *data, uint16_t joykey)
 {
    struct hidpad_switch2_pro_data *device =
       (struct hidpad_switch2_pro_data*)data;
-   if (!device || joykey > 31)
+   if (!device || joykey >= 256)
       return 0;
    return BIT256_GET(device->view.buttons, joykey) ? 1 : 0;
 }
