@@ -122,7 +122,7 @@ struct canvas_qr_view
 struct canvas_frame
 {
    struct canvas_context context;
-   char page_names[CANVAS_PAGE_ROWS][80];
+   char page_names[CANVAS_PAGE_ROWS + 1][80];
 #ifdef HAVE_RQR
    struct canvas_qr_view qr;
 #endif
@@ -141,7 +141,7 @@ struct canvas_frame
 static struct
 {
    struct canvas_context context;
-   char page_names[CANVAS_PAGE_ROWS][80];
+   char page_names[CANVAS_PAGE_ROWS + 1][80];
 #ifdef HAVE_RQR
    struct canvas_qr_view qr;
 #endif

@@ -173,7 +173,7 @@ bool input_overlay_v2_style_parse(const char *ref, struct overlay_v2_style *styl
 {
    size_t i, n;
    const char *suffix;
-   unsigned width = 0;
+   unsigned *percent;
    bool inverted = false;
    if (!ref || !style)
       return false;
@@ -200,6 +200,7 @@ bool input_overlay_v2_style_parse(const char *ref, struct overlay_v2_style *styl
    if (inverted)
       style->fill = 0xd7d7d7ffu;
    style->stroke = inverted ? 0x3f3f3fffu : 0xc0c0c0ffu;
+   style->radius = 27; /* Original corner spans 65 of 240 units. */
    style->width = i == 0 ? 2 : 4;
    if (!suffix)
       return true;
@@ -207,17 +208,25 @@ bool input_overlay_v2_style_parse(const char *ref, struct overlay_v2_style *styl
          || !overlay_art_hex(suffix + 10, &style->stroke))
       return false;
    suffix += 19;
-   if (!*suffix)
-      return false;
-   for (; *suffix; suffix++)
+   percent = &style->width;
+   for (;;)
    {
       if (*suffix < '0' || *suffix > '9')
          return false;
-      width = width * 10 + (*suffix - '0');
-      if (width > 100)
+      *percent = 0;
+      do
+      {
+         *percent = *percent * 10 + (*suffix++ - '0');
+         if (*percent > 100)
+            return false;
+      } while (*suffix >= '0' && *suffix <= '9');
+      if (!*suffix)
+         break;
+      if (*suffix++ != '/' || percent == &style->radius ||
+            strcmp(style->kind, "rounded-rect"))
          return false;
+      percent = &style->radius;
    }
-   style->width = width;
    return true;
 }
 
@@ -233,7 +242,17 @@ bool input_overlay_v2_style_format(const struct overlay_v2_style *style,
       return false;
    n = snprintf(out, size, "@shape/%s/%08lx/%08lx/%u", style->kind,
          (unsigned long)style->fill, (unsigned long)style->stroke, style->width);
-   return n >= 0 && (size_t)n < size;
+   if (n < 0 || (size_t)n >= size)
+      return false;
+   if (!strcmp(style->kind, "rounded-rect") && style->radius != parsed.radius)
+   {
+      if (style->radius > 100)
+         return false;
+      size -= n;
+      n = snprintf(out + n, size, "/%u", style->radius);
+      return n >= 0 && (size_t)n < size;
+   }
+   return true;
 }
 
 /* Mark a rounded box on the original 2x2 grid. Duplicate each sample
@@ -725,7 +744,8 @@ static bool overlay_art_render(struct texture_image *image, const char *name,
    {
       bool legend = !strncmp(style.kind, "label_", 6);
       int flat = !strcmp(style.kind, "square") ? 240
-         : (legend || !strcmp(style.kind, "rounded-rect") ||
+         : !strcmp(style.kind, "rounded-rect") ? 240 - (int)((style.radius * 240 + 50) / 100)
+         : (legend ||
             !strcmp(style.kind, "button_l") || !strcmp(style.kind, "button_r") ? 175 : 0);
       int inner = 240 - (int)((style.width * 512 + 50) / 100);
       /* The outer box paints ink. The inner box toggles ink off and

@@ -52,6 +52,7 @@ static enum overlay_editor_property overlay_canvas_style_prop(enum msg_hash_enum
       case MSG_OVERLAY_EDIT_HIT_HEIGHT: return OVERLAY_EDIT_HIT_HEIGHT;
       case MSG_OVERLAY_EDIT_WIDTH: return OVERLAY_EDIT_WIDTH;
       case MSG_OVERLAY_EDIT_HEIGHT: return OVERLAY_EDIT_HEIGHT;
+      case MSG_OVERLAY_EDIT_RADIUS: return OVERLAY_EDIT_RADIUS;
       case MSG_OVERLAY_EDIT_SHAPE: return OVERLAY_EDIT_SHAPE;
       case MSG_OVERLAY_EDIT_FILL: return OVERLAY_EDIT_FILL;
       case MSG_OVERLAY_EDIT_STROKE_WIDTH: return OVERLAY_EDIT_STROKE_WIDTH;
@@ -62,6 +63,36 @@ static enum overlay_editor_property overlay_canvas_style_prop(enum msg_hash_enum
       case MSG_OVERLAY_EDIT_DIGITAL_THRESHOLD: return OVERLAY_EDIT_DIGITAL_THRESHOLD;
       default: return OVERLAY_EDIT_OPACITY;
    }
+}
+
+static unsigned overlay_canvas_shape_rows(enum msg_hash_enums *rows,
+      unsigned index, bool appearance)
+{
+   unsigned n = 0;
+   rows[n++] = MSG_OVERLAY_EDIT_SHAPE;
+   if (appearance)
+   {
+      rows[n++] = MSG_OVERLAY_EDIT_FILL;
+      rows[n++] = MSG_OVERLAY_EDIT_STROKE;
+      rows[n++] = MSG_OVERLAY_EDIT_OPACITY;
+      if (overlay_editor_can_adjust(index, OVERLAY_EDIT_STROKE_WIDTH))
+         rows[n++] = MSG_OVERLAY_EDIT_STROKE_WIDTH;
+   }
+   if (overlay_editor_can_adjust(index, OVERLAY_EDIT_RADIUS))
+      rows[n++] = MSG_OVERLAY_EDIT_RADIUS;
+   if (!appearance && !overlay_editor_locked(index))
+   {
+      float x, y, w, h;
+      rows[n++] = MSG_OVERLAY_EDIT_WIDTH;
+      rows[n++] = MSG_OVERLAY_EDIT_HEIGHT;
+      if (overlay_editor_can_bind(index) && overlay_editor_hitbox(index, &x, &y, &w, &h))
+      {
+         rows[n++] = MSG_OVERLAY_EDIT_HIT_WIDTH;
+         rows[n++] = MSG_OVERLAY_EDIT_HIT_HEIGHT;
+         rows[n++] = MSG_OVERLAY_EDIT_MATCH_TOUCH;
+      }
+   }
+   return n;
 }
 
 static void overlay_canvas_style_values(struct canvas_context *ctx, unsigned index)
@@ -201,19 +232,7 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
       ctx->style = true;
       ctx->at_pointer = false;
       overlay_editor_bounds(index, true, &ctx->x, &ctx->y, &w, &h);
-      rows[n++] = MSG_OVERLAY_EDIT_SHAPE;
-      if (!overlay_editor_locked(index))
-      {
-         float x, y;
-         rows[n++] = MSG_OVERLAY_EDIT_WIDTH;
-         rows[n++] = MSG_OVERLAY_EDIT_HEIGHT;
-         if (overlay_editor_can_bind(index) && overlay_editor_hitbox(index, &x, &y, &w, &h))
-         {
-            rows[n++] = MSG_OVERLAY_EDIT_HIT_WIDTH;
-            rows[n++] = MSG_OVERLAY_EDIT_HIT_HEIGHT;
-            rows[n++] = MSG_OVERLAY_EDIT_MATCH_TOUCH;
-         }
-      }
+      n = overlay_canvas_shape_rows(rows, index, false);
    }
    else if (choice == MSG_OVERLAY_EDIT_SHAPE && !ctx->gallery &&
          action != MENU_ACTION_LEFT && action != MENU_ACTION_RIGHT)
@@ -256,12 +275,7 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
    else if (choice == MSG_OVERLAY_EDIT_STYLE)
    {
       ctx->style = true;
-      rows[n++] = MSG_OVERLAY_EDIT_SHAPE;
-      rows[n++] = MSG_OVERLAY_EDIT_FILL;
-      rows[n++] = MSG_OVERLAY_EDIT_STROKE;
-      rows[n++] = MSG_OVERLAY_EDIT_OPACITY;
-      if (overlay_editor_can_adjust(index, OVERLAY_EDIT_STROKE_WIDTH))
-         rows[n++] = MSG_OVERLAY_EDIT_STROKE_WIDTH;
+      n = overlay_canvas_shape_rows(rows, index, true);
    }
    else if ((choice == MSG_OVERLAY_EDIT_BINDING && !ctx->bindings) ||
          choice == MSG_OVERLAY_EDIT_MORE_BINDS)
@@ -354,16 +368,12 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
          /* Published frames retain their previews. Invalidate only the
           * edited sprite, even when it owns a shared native texture. */
          struct canvas_sprite *sprite = &bank->sprites[index];
-         if (choice == MSG_OVERLAY_EDIT_SHAPE && ctx->tools[1] == MSG_OVERLAY_EDIT_FILL)
+         if (choice == MSG_OVERLAY_EDIT_SHAPE)
          {
-            /* Named artwork becomes a generic shape with an editable rim. */
-            if (rows[4] != MSG_OVERLAY_EDIT_STROKE_WIDTH &&
-                  overlay_editor_can_adjust(index, OVERLAY_EDIT_STROKE_WIDTH))
-            {
-               rows[4] = MSG_OVERLAY_EDIT_STROKE_WIDTH;
-               rows[5] = MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL;
-               ctx->tool_count = 6;
-            }
+            unsigned count = overlay_canvas_shape_rows(rows, index,
+                  ctx->tools[1] == MSG_OVERLAY_EDIT_FILL);
+            rows[count++] = MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL;
+            ctx->tool_count = count;
          }
          sprite->restyled = true;
          overlay_canvas_invalidate_preview(sprite);

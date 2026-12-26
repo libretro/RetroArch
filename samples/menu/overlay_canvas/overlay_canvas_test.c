@@ -234,7 +234,11 @@ bool overlay_editor_can_bind(unsigned i) { return true; }
 bool overlay_editor_grouped(unsigned i) { return false; }
 static enum overlay_arrange_action arranged;
 bool overlay_editor_locked(unsigned i) { return false; }
-bool overlay_editor_can_adjust(unsigned i, enum overlay_editor_property prop) { return prop != OVERLAY_EDIT_SHAPE || !raster; }
+bool overlay_editor_can_adjust(unsigned i, enum overlay_editor_property prop) {
+   if (prop == OVERLAY_EDIT_RADIUS)
+      return picked_shape && !strcmp(picked_shape, "rounded-rect");
+   return prop != OVERLAY_EDIT_SHAPE || !raster;
+}
 unsigned overlay_editor_binding_count(void) { return 7; }
 const char *overlay_editor_binding_label(unsigned i) { return i == 6 ? "start" : "a"; }
 const char *overlay_editor_value(unsigned i, enum overlay_editor_property prop, char *buf, size_t size)
@@ -255,7 +259,7 @@ bool overlay_editor_arrange(unsigned i, const bool *marked, unsigned count,
 bool overlay_editor_adjust(unsigned i, enum overlay_editor_property prop, int delta)
 {
    if (prop == OVERLAY_EDIT_OPACITY || prop == OVERLAY_EDIT_DEPTH ||
-         prop == OVERLAY_EDIT_STROKE_WIDTH || prop == OVERLAY_EDIT_SHAPE || prop == OVERLAY_EDIT_WIDTH ||
+         prop == OVERLAY_EDIT_RADIUS || prop == OVERLAY_EDIT_STROKE_WIDTH || prop == OVERLAY_EDIT_SHAPE || prop == OVERLAY_EDIT_WIDTH ||
          prop == OVERLAY_EDIT_HIT_WIDTH || prop == OVERLAY_EDIT_HIT_HEIGHT)
    {
       style_delta = delta;
@@ -949,6 +953,8 @@ static void check_context_menu(unsigned dims)
          point(&menu, dims, px, py, true, MENU_ACTION_NOOP);
          point(&menu, dims, px, py, false, MENU_ACTION_NOOP);
          assert(!overlay_canvas.context.gallery && !strcmp(picked_shape, canvas_shapes[j]));
+         assert((overlay_canvas.context.tools[1] == MSG_OVERLAY_EDIT_RADIUS) ==
+               !strcmp(picked_shape, "rounded-rect"));
       }
       menu.input_state.pointer.type = MENU_POINTER_DISABLED;
       picked_shape = NULL;

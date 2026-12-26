@@ -333,10 +333,12 @@ bool overlay_editor_test(const char *dir)
       memcpy(page_text, text, len + 1);
       /* A duplicate's self-link follows the new name, not the source. */
       pending = overlay_editor_qr_read("RAP1|landscape-digital|1.5|||true|||auto\n"
-            "overlay_next,.5,.5,rect,.1,.1\tB@shape/square\tWlandscape-digital\n");
+            "overlay_next,.5,.5,rect,.1,.1\tB@shape/rounded-rect/282828ff/c0c0c0ff/4/30\tWlandscape-digital\n");
       REQUIRE(pending && overlay_editor_qr_insert(pending, 0, 0, NULL));
       overlay_editor_qr_free(pending);
       REQUIRE(overlay_editor_qr_write(text, sizeof(text), 0, NULL, NULL));
+      REQUIRE(strstr(text, "/30"));
+      REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_RADIUS, value, sizeof(value)), "30%"));
       REQUIRE(strstr(text, "\tWlandscape-qr-13\n"));
       REQUIRE(overlay_editor_undo());
       pending = overlay_editor_qr_read("RAP1|portrait-test|0.6|||true|||auto\n"
@@ -583,6 +585,13 @@ bool overlay_editor_test(const char *dir)
       {
          struct texture_image cap = {0};
          REQUIRE(overlay_editor_choose_shape(added, shapes[k]));
+         REQUIRE(overlay_editor_can_adjust(added, OVERLAY_EDIT_RADIUS) == !strcmp(shapes[k], "rounded-rect"));
+         if (!strcmp(shapes[k], "rounded-rect"))
+         {
+            REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_RADIUS, 1));
+            REQUIRE(overlay_editor_undo() && overlay_editor_redo());
+            REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_RADIUS, value, sizeof(value)), "30%"));
+         }
          REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_SHAPE, value, sizeof(value)), shapes[k]));
          REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_BINDING, value, sizeof(value)), "a"));
          REQUIRE(input_overlay_v2_render_art(&cap, overlay_editor_art(added)));
@@ -1231,6 +1240,8 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(overlay_editor_fit_page() && overlay_editor_page_index() == 14);
    REQUIRE(overlay_editor_bounds(1, true, &x, &y, &w, &h));
    REQUIRE(overlay_editor_pair_rotation(12));
+   REQUIRE(overlay_editor_choose_shape(1, "rounded-rect"));
+   REQUIRE(overlay_editor_adjust(1, OVERLAY_EDIT_RADIUS, -1));
    ticks = activated;
    REQUIRE(overlay_editor_save());
    for (n = 0; activated == ticks && n < 1000; n++)
@@ -1243,6 +1254,7 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(overlay_editor_open() && overlay_editor_page_count() == 15);
    REQUIRE(overlay_editor_select_page(12) && overlay_editor_rotation_partner() == 14);
    REQUIRE(overlay_editor_select_page(14) && overlay_editor_rotation_partner() == 12);
+   REQUIRE(!strcmp(overlay_editor_value(1, OVERLAY_EDIT_RADIUS, value, sizeof(value)), "25%"));
    REQUIRE(overlay_editor_clear_rotation());
    REQUIRE(overlay_editor_select_page(12) && overlay_editor_rotation_partner() == 13);
    REQUIRE(overlay_editor_select_page(13) && overlay_editor_rotation_partner() == 12);

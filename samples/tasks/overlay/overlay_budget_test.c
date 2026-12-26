@@ -1303,7 +1303,15 @@ static void lane_shape_style(void)
    CHECK(input_overlay_v2_style_parse(ref, &style)
          && input_overlay_v2_style_format(&style, round_trip, sizeof(round_trip))
          && !strcmp(ref, round_trip), "style round trip failed");
-   CHECK(!input_overlay_v2_style_parse("@shape/square/1234", &style)
+   CHECK(style.radius == 27, "legacy radius changed");
+   style.radius = 75;
+   CHECK(input_overlay_v2_style_format(&style, round_trip, sizeof(round_trip))
+         && input_overlay_v2_style_parse(round_trip, &style) && style.radius == 75,
+         "radius round trip failed");
+   CHECK(!input_overlay_v2_style_parse("rounded-rect/ffffffff/00ff00ff/4/101", &style)
+         && !input_overlay_v2_style_parse("rounded-rect/ffffffff/00ff00ff/4/", &style)
+         && !input_overlay_v2_style_parse("circle/ffffffff/00ff00ff/4/50", &style)
+         && !input_overlay_v2_style_parse("@shape/square/1234", &style)
          && !input_overlay_v2_style_parse("circle/ffffffff/00ff00ff/101", &style),
          "malformed styles accepted");
    for (i = 0; i < 2; i++)

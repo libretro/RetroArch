@@ -1400,6 +1400,8 @@ bool overlay_editor_can_adjust(unsigned index, enum overlay_editor_property prop
    if (prop == OVERLAY_EDIT_OPACITY)
       return editor_style(index, &style);
 
+   if (prop == OVERLAY_EDIT_RADIUS)
+      return editor_style(index, &style) && !strcmp(style.kind, "rounded-rect");
    if (prop == OVERLAY_EDIT_LED_COLOR || prop == OVERLAY_EDIT_LED_OPACITY)
       return editor_led(index) && editor_style(index, &style);
    if (prop != OVERLAY_EDIT_FILL && prop != OVERLAY_EDIT_STROKE
@@ -1453,6 +1455,13 @@ static bool editor_adjust_style(unsigned index, enum overlay_editor_property pro
       for (i = 0; i < (unsigned)count && strcmp(editor_shapes[i], style.kind); i++) {}
       strlcpy(style.kind, editor_shapes[generic && (int)i < count ? ((int)i + delta + count) % count : 0],
             sizeof(style.kind));
+   }
+   else if (prop == OVERLAY_EDIT_RADIUS)
+   {
+      if (strcmp(style.kind, "rounded-rect") || !delta ||
+            (delta > 0 ? style.radius == 100 : !style.radius))
+         return false;
+      style.radius = delta > 0 ? (style.radius / 5 + 1) * 5 : (style.radius - 1) / 5 * 5;
    }
    else if (prop == OVERLAY_EDIT_STROKE_WIDTH)
    {
@@ -2491,6 +2500,7 @@ static char *editor_fit_shape(const struct texture_image *img)
       unsigned diff = 0;
       strlcpy(style.kind, j < filled ? kinds[j] : "ring", sizeof(style.kind));
       style.fill = j < filled ? style.stroke : 0;
+      style.radius = 27;
       style.width = j < filled ? 0 : (j - filled + 1) * 2;
       if (!input_overlay_v2_style_format(&style, ref, sizeof(ref))
             || !input_overlay_v2_render_tile(tile, ref))
@@ -2914,6 +2924,7 @@ const char *overlay_editor_value(unsigned index, enum overlay_editor_property pr
       return buf;
    }
    if (prop == OVERLAY_EDIT_SHAPE || prop == OVERLAY_EDIT_FILL
+         || prop == OVERLAY_EDIT_RADIUS
          || prop == OVERLAY_EDIT_STROKE || prop == OVERLAY_EDIT_STROKE_WIDTH)
    {
       struct overlay_v2_style style;
@@ -2921,6 +2932,8 @@ const char *overlay_editor_value(unsigned index, enum overlay_editor_property pr
          return prop == OVERLAY_EDIT_SHAPE ? overlay_editor_art(index) : "";
       if (prop == OVERLAY_EDIT_SHAPE)
          strlcpy(buf, style.kind, size);
+      else if (prop == OVERLAY_EDIT_RADIUS)
+         snprintf(buf, size, "%u%%", style.radius);
       else if (prop == OVERLAY_EDIT_STROKE_WIDTH)
          snprintf(buf, size, "%u%%", style.width);
       else
@@ -3017,6 +3030,7 @@ bool overlay_editor_adjust(unsigned index, enum overlay_editor_property prop, in
       case OVERLAY_EDIT_OPACITY:
       case OVERLAY_EDIT_FILL:
       case OVERLAY_EDIT_STROKE:
+      case OVERLAY_EDIT_RADIUS:
       case OVERLAY_EDIT_STROKE_WIDTH:
          return editor_adjust_style(index, prop, delta < 0 ? -1 : 1);
       case OVERLAY_EDIT_BINDING:

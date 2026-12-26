@@ -52,7 +52,7 @@ With normalized coordinates, the descriptor fields are action, center X, center 
 
 Generic shapes include `circle`, `ring`, `square`, `rounded-rect`, `paddle-left`, `paddle-right`, `diamond`, `hexagon`, `octagon` and `thumb`. The built-in preset also uses named artwork such as `button_a` and `dpad_up`.
 
-A styled reference takes the form `@shape/kind/fill/stroke/width`. Fill and stroke each use eight hexadecimal digits in red, green, blue, alpha order. For generic shapes the width is an integer percentage of the shorter side. Named artwork retains its authored outlines and symbols. For example, `@shape/rounded-rect/282828ff/c0c0c0ff/4` draws a dark rounded rectangle with a silver border.
+A styled reference takes the form `@shape/kind/fill/stroke/width`. Fill and stroke each use eight hexadecimal digits in red, green, blue, alpha order. For generic shapes the width is an integer percentage of the shorter side. Named artwork retains its authored outlines and symbols. For example, `@shape/rounded-rect/282828ff/c0c0c0ff/4` draws a dark rounded rectangle with a silver border. For rounded rectangles, append an optional corner radius from 0 (square corners) to 100 (fully rounded), e.g. @shape/rounded-rect/282828ff/c0c0c0ff/4/60. Omitting it preserves the original 27% rounding. The canvas exposes Corner Radius in Shape and Appearance.
 
 | Descriptor suffix | Meaning |
 | --- | --- |

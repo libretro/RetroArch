@@ -42872,6 +42872,10 @@ MSG_HASH(
    "Touch Area Width"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_RADIUS,
+   "Corner Radius"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_MATCH_TOUCH,
    "Match Touch Area to Button"
    )
