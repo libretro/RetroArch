@@ -4053,6 +4053,13 @@ MSG_HASH(
    )
 #endif
 
+#ifdef HAVE_MTP
+MSG_HASH(
+   MENU_ENUM_LABEL_DEFERRED_MTP_SETTINGS_LIST,
+   "deferred_mtp_settings_list"
+   )
+#endif
+
 MSG_HASH(
    MENU_ENUM_LABEL_PYROWAVE_DEVICES,
    "pyrowave_devices"

@@ -16,3 +16,9 @@ S_ACTION(NFS_CLIENT_SETTINGS,
       "NFS Network Settings",
       "Configure NFS export settings.")
 #endif
+#ifdef HAVE_MTP
+S_ACTION(MTP_SETTINGS,
+      "mtp_settings",
+      "MTP Settings",
+      "Configure USB MTP file transfer settings.")
+#endif

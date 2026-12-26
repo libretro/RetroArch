@@ -14611,6 +14611,9 @@ unsigned menu_displaylist_build_list(
 #ifdef HAVE_NFSCLIENT
                {MENU_ENUM_LABEL_NFS_CLIENT_SETTINGS,                PARSE_ACTION,      true},
 #endif
+#ifdef HAVE_MTP
+               {MENU_ENUM_LABEL_MTP_SETTINGS,                       PARSE_ACTION,      true},
+#endif
                {MENU_ENUM_LABEL_NETPLAY_PUBLIC_ANNOUNCE,            PARSE_ONLY_BOOL,   true},
                {MENU_ENUM_LABEL_NETPLAY_USE_MITM_SERVER,            PARSE_ONLY_BOOL,   true},
                {MENU_ENUM_LABEL_NETPLAY_MITM_SERVER,                PARSE_ONLY_STRING, false},
@@ -18005,6 +18008,17 @@ unsigned menu_displaylist_build_list(
          }
          break;
 #endif
+#ifdef HAVE_MTP
+      case DISPLAYLIST_MTP_SETTINGS_LIST:
+         {
+            static const menu_displaylist_build_info_t build_list[] = {
+               {MENU_ENUM_LABEL_MTP_ENABLE,              PARSE_ONLY_BOOL},
+            };
+            count += menu_displaylist_parse_build_list(list, settings,
+                  build_list, ARRAY_SIZE(build_list));
+         }
+         break;
+#endif
       default:
          break;
    }
@@ -20861,6 +20875,9 @@ static bool menu_displaylist_ctl_internal(
 #ifdef HAVE_NFSCLIENT
          case DISPLAYLIST_NFS_CLIENT_SETTINGS_LIST:
          case DISPLAYLIST_OPTIONS_NFS_CLIENT:
+#endif
+#ifdef HAVE_MTP
+         case DISPLAYLIST_MTP_SETTINGS_LIST:
 #endif
          case DISPLAYLIST_OPTIONS_OVERRIDES:
             menu_entries_clear(info->list);
