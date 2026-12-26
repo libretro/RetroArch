@@ -45,6 +45,7 @@
 #include "../font_driver.h"
 #include "../video_views.h"
 #include "../video_frame_held.h"
+#include "../common/cpu_readback.h"
 #include "../common/cpu_menu_memory.h"
 #include "../video_views_cpu.h"
 #include "../../configuration.h"
@@ -1112,33 +1113,36 @@ static void xshm_viewport_info(void *data, struct video_viewport *vp)
       *vp = xshm->vp;
 }
 
-/* The viewport's pixels in the image the last frame was composed in,
- * bottom row first as BGR24 */
-static bool xshm_read_viewport(void *data, uint8_t *buffer, bool is_idle)
+/* The viewport's pixels in the image the last frame was composed in */
+static bool xshm_read_rows(xshm_t *xshm, uint8_t *buffer, bool bgrx)
 {
-   int x, y, vx, vy, vw, vh;
-   xshm_t *xshm = (xshm_t*)data;
    if (!xshm || !xshm->fbptr)
       return false;
-   vx = VIDEO_POS_X(xshm->vp.pos);
-   vy = VIDEO_POS_Y(xshm->vp.pos);
-   vw = (int)VIDEO_SCALE_W(xshm->vp.dims);
-   vh = (int)VIDEO_SCALE_H(xshm->vp.dims);
-   for (y = vh - 1; y >= 0; y--)
-   {
-      for (x = 0; x < vw; x++)
-      {
-         uint32_t px = 0;
-         int sx      = vx + x;
-         int sy      = vy + y;
-         if (sx >= 0 && sy >= 0 && sx < xshm->width && sy < xshm->height)
-            px = xshm->fbptr[(size_t)sy * xshm->width + sx];
-         *buffer++ = (uint8_t)(px);
-         *buffer++ = (uint8_t)(px >> 8);
-         *buffer++ = (uint8_t)(px >> 16);
-      }
-   }
+   cpu_readback(buffer, &xshm->vp, xshm->fbptr,
+         VIDEO_SCALE_PACK(xshm->width, xshm->height), bgrx);
    return true;
+}
+
+static bool xshm_read_viewport(void *data, uint8_t *buffer, bool is_idle)
+{
+   (void)is_idle;
+   return xshm_read_rows((xshm_t*)data, buffer, false);
+}
+
+static bool xshm_read_viewport_bgrx(void *data, uint8_t *buffer,
+      bool is_idle, bool *bottom_up)
+{
+   (void)is_idle;
+   *bottom_up = false;
+   return xshm_read_rows((xshm_t*)data, buffer, true);
+}
+
+/* On the wrapper's thread, of the frame it has just drawn */
+static bool xshm_record_read(void *data, uint8_t *buffer, bool bgrx,
+      bool *bottom_up)
+{
+   *bottom_up = !bgrx;
+   return xshm_read_rows((xshm_t*)data, buffer, bgrx);
 }
 
 static void xshm_grab_mouse_toggle(void *data) { }
@@ -1208,7 +1212,7 @@ static video_poke_interface_t xshm_video_poke_interface = {
    NULL, /* get_device */
    NULL, /* import_texture */
    NULL, /* get_last_present_sync */
-   NULL, /* record_read */
+   xshm_record_read,
    NULL, /* import_movie_frame */
    NULL, /* get_menu_framebuffer */
 #ifdef HAVE_THREADS
@@ -1251,6 +1255,13 @@ video_driver_t video_xshm = {
    NULL, /* shader_load_begin */
    NULL, /* shader_load_step */
 #ifdef HAVE_GFX_WIDGETS
-   NULL  /* gfx_widgets_enabled */
+   NULL, /* gfx_widgets_enabled */
 #endif
+   NULL, /* invalidate_hw_render_cache */
+   NULL, /* read_viewport_hdr */
+   NULL, /* font_backend */
+#ifdef HAVE_OPENXR
+   NULL, /* set_vr_content_info */
+#endif
+   xshm_read_viewport_bgrx
 };

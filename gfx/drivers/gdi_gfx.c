@@ -46,6 +46,7 @@
 #include "../../verbosity.h"
 #include "../../frontend/frontend_driver.h"
 #include "../common/gdi_defines.h"
+#include "../common/cpu_readback.h"
 
 #if defined(_WIN32) && !defined(_XBOX)
 #include "../common/win32_common.h"
@@ -2528,6 +2529,7 @@ static void gdi_views_fill(const struct gdi_views_draw *d,
 static bool gdi_views_target_make(gdi_t *gdi, struct gdi_views_dib *t,
       unsigned dims);
 static bool gdi_views_target_retire(gdi_t *gdi, struct gdi_views_dib *t);
+static void gdi_read_release(gdi_t *gdi);
 
 /* The views compositor, with these calls bound in. GDI takes no preset:
  * every view is drawn straight from the frame, its chain the driver
@@ -2588,6 +2590,14 @@ static bool gdi_views_target_make(gdi_t *gdi, struct gdi_views_dib *t,
    RARCH_WARN("[GDI] Views can't draw into a %ux%u image. "
          "Drawing without it.\n", VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims));
    return false;
+}
+
+static void gdi_read_release(gdi_t *gdi)
+{
+   gdi_views_target_retire(gdi, &gdi->read_image);
+   if (gdi->read_dc)
+      DeleteDC(gdi->read_dc);
+   gdi->read_dc = NULL;
 }
 
 static void gdi_views_release(gdi_t *gdi)
@@ -2928,6 +2938,10 @@ static bool gdi_frame(void *data, const void *frame,
 
    if (!frame || !frame_width || !frame_height)
       return true;
+
+   gdi->read_recording = video_info->gpu_recording;
+   if (!gdi->read_recording && gdi->read_dc)
+      gdi_read_release(gdi);
 
    /* --- Step 1: ensure DCs and bitmaps exist BEFORE we run any
     * menu/widget draws.
@@ -3655,6 +3669,7 @@ static void gdi_free(void *data)
 
    /* Tear down menu surface (DIB section + selection state) before
     * the DC it's selected into goes away. */
+   gdi_read_release(gdi);
    gdi_views_release(gdi);
    gdi_release_menu_surface(gdi);
    gdi_release_brush(gdi);
@@ -3934,76 +3949,72 @@ static uint32_t gdi_get_flags(void *data)
 /* The viewport's pixels, bottom row first as BGR24: from the window
  * surface the last frame was composed in, or from the frame's bitmap
  * scaled into the viewport as WM_PAINT draws it */
-static bool gdi_read_viewport(void *data, uint8_t *buffer, bool is_idle)
+/* What the last frame showed in the viewport. A frame GDI stretched is
+ * stretched again into an image of ours, which a recording keeps. */
+static bool gdi_read_rows(gdi_t *gdi, uint8_t *buffer, bool bgrx)
 {
-   unsigned x, y;
-   gdi_t *gdi = (gdi_t*)data;
-   unsigned vx, vy, vw, vh;
+   struct video_viewport vp;
+   HBITMAP old_dst, old_src;
+   unsigned src_dims;
    if (!gdi)
       return false;
-   vx = (VIDEO_POS_X(gdi->vp.pos) > 0) ? (unsigned)VIDEO_POS_X(gdi->vp.pos) : 0;
-   vy = (VIDEO_POS_Y(gdi->vp.pos) > 0) ? (unsigned)VIDEO_POS_Y(gdi->vp.pos) : 0;
-   vw = VIDEO_SCALE_W(gdi->vp.dims);
-   vh = VIDEO_SCALE_H(gdi->vp.dims);
    if (gdi->menu_textured_active && gdi->menu_pixels)
    {
-      unsigned sw = VIDEO_SCALE_W(gdi->menu_surface_dims);
-      unsigned sh = VIDEO_SCALE_H(gdi->menu_surface_dims);
       GdiFlush();
-      for (y = 0; y < vh; y++)
-      {
-         unsigned sy = vy + vh - 1 - y;
-         for (x = 0; x < vw; x++)
-         {
-            unsigned sx = vx + x;
-            uint32_t px = (sy < sh && sx < sw)
-               ? gdi->menu_pixels[(size_t)sy * sw + sx] : 0;
-            *buffer++   = (uint8_t)(px);
-            *buffer++   = (uint8_t)(px >> 8);
-            *buffer++   = (uint8_t)(px >> 16);
-         }
-      }
+      cpu_readback(buffer, &gdi->vp, gdi->menu_pixels,
+            gdi->menu_surface_dims, bgrx);
       return true;
    }
-   if (gdi->bmp && gdi->memDC && vw && vh)
-   {
-      struct gdi_views_dib dib;
-      HDC dc;
-      HBITMAP old_dst, old_src;
-      unsigned src_dims = gdi->bmp_dims ? gdi->bmp_dims : gdi->frame_dims;
-      dib.bmp    = NULL;
-      dib.pixels = NULL;
-      if (     !(dc = CreateCompatibleDC(gdi->winDC))
-            || !gdi_views_target_make(gdi, &dib, VIDEO_SCALE_PACK(vw, vh)))
-      {
-         if (dc)
-            DeleteDC(dc);
-         return false;
-      }
-      old_dst = (HBITMAP)SelectObject(dc, dib.bmp);
-      old_src = (HBITMAP)SelectObject(gdi->memDC, gdi->bmp);
-      SetStretchBltMode(dc, COLORONCOLOR);
-      StretchBlt(dc, 0, 0, (int)vw, (int)vh, gdi->memDC, 0, 0,
-            (int)VIDEO_SCALE_W(src_dims), (int)VIDEO_SCALE_H(src_dims),
-            SRCCOPY);
-      GdiFlush();
-      SelectObject(gdi->memDC, old_src);
-      SelectObject(dc, old_dst);
-      for (y = 0; y < vh; y++)
-      {
-         const uint32_t *row = dib.pixels + (size_t)(vh - 1 - y) * vw;
-         for (x = 0; x < vw; x++)
-         {
-            *buffer++ = (uint8_t)(row[x]);
-            *buffer++ = (uint8_t)(row[x] >> 8);
-            *buffer++ = (uint8_t)(row[x] >> 16);
-         }
-      }
-      gdi_views_target_retire(gdi, &dib);
-      DeleteDC(dc);
-      return true;
-   }
-   return false;
+   if (     !gdi->bmp || !gdi->memDC
+         || !VIDEO_SCALE_W(gdi->vp.dims) || !VIDEO_SCALE_H(gdi->vp.dims))
+      return false;
+   if (gdi->read_image.bmp && gdi->read_dims != gdi->vp.dims)
+      gdi_views_target_retire(gdi, &gdi->read_image);
+   if (     (  !gdi->read_dc
+            && !(gdi->read_dc = CreateCompatibleDC(gdi->winDC)))
+         || (  !gdi->read_image.bmp
+            && !gdi_views_target_make(gdi, &gdi->read_image, gdi->vp.dims)))
+      return false;
+   gdi->read_dims = gdi->vp.dims;
+   vp             = gdi->vp;
+   vp.pos         = 0;
+   src_dims       = gdi->bmp_dims ? gdi->bmp_dims : gdi->frame_dims;
+   old_dst        = (HBITMAP)SelectObject(gdi->read_dc, gdi->read_image.bmp);
+   old_src        = (HBITMAP)SelectObject(gdi->memDC, gdi->bmp);
+   SetStretchBltMode(gdi->read_dc, COLORONCOLOR);
+   StretchBlt(gdi->read_dc, 0, 0, (int)VIDEO_SCALE_W(vp.dims),
+         (int)VIDEO_SCALE_H(vp.dims), gdi->memDC, 0, 0,
+         (int)VIDEO_SCALE_W(src_dims), (int)VIDEO_SCALE_H(src_dims),
+         SRCCOPY);
+   GdiFlush();
+   SelectObject(gdi->memDC, old_src);
+   SelectObject(gdi->read_dc, old_dst);
+   cpu_readback(buffer, &vp, gdi->read_image.pixels, vp.dims, bgrx);
+   if (!gdi->read_recording)
+      gdi_read_release(gdi);
+   return true;
+}
+
+static bool gdi_read_viewport(void *data, uint8_t *buffer, bool is_idle)
+{
+   (void)is_idle;
+   return gdi_read_rows((gdi_t*)data, buffer, false);
+}
+
+static bool gdi_read_viewport_bgrx(void *data, uint8_t *buffer,
+      bool is_idle, bool *bottom_up)
+{
+   (void)is_idle;
+   *bottom_up = false;
+   return gdi_read_rows((gdi_t*)data, buffer, true);
+}
+
+/* On the wrapper's thread, of the frame it has just drawn */
+static bool gdi_record_read(void *data, uint8_t *buffer, bool bgrx,
+      bool *bottom_up)
+{
+   *bottom_up = !bgrx;
+   return gdi_read_rows((gdi_t*)data, buffer, bgrx);
 }
 
 #ifdef HAVE_GFX_WIDGETS
@@ -4094,7 +4105,7 @@ static const video_poke_interface_t gdi_poke_interface = {
    NULL, /* get_device */
    NULL, /* import_texture */
    NULL, /* get_last_present_sync */
-   NULL, /* record_read */
+   gdi_record_read,
    NULL, /* import_movie_frame */
    NULL, /* get_menu_framebuffer */
 #ifdef HAVE_THREADS
@@ -4551,7 +4562,11 @@ video_driver_t video_gdi = {
 #endif
    NULL, /* invalidate_hw_render_cache */
    NULL, /* read_viewport_hdr */
-   &gdi_font
+   &gdi_font,
+#ifdef HAVE_OPENXR
+   NULL, /* set_vr_content_info */
+#endif
+   gdi_read_viewport_bgrx
 };
 
 gfx_display_ctx_driver_t gfx_display_ctx_gdi = {

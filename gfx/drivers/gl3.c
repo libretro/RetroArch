@@ -12374,6 +12374,18 @@ static enum video_texture_update gl3_import_texture(void *data, uintptr_t *id,
 }
 #endif
 
+/* On the wrapper's thread: the oldest of the frames queued for it */
+static bool gl3_record_read(void *data, uint8_t *buffer, bool bgrx,
+      bool *bottom_up)
+{
+   gl3_t *gl = (gl3_t*)data;
+   if (!gl || !(gl->flags & GL3_FLAG_GPU_RECORDING))
+      return false;
+   /* glReadPixels returns the bottom row first, in either format. */
+   *bottom_up = true;
+   return gl3_read_viewport_internal(gl, buffer, true, bgrx);
+}
+
 static const video_poke_interface_t gl3_poke_interface = {
    gl3_get_flags,
    gl3_load_texture,
@@ -12462,7 +12474,7 @@ static const video_poke_interface_t gl3_poke_interface = {
    NULL, /* import_texture */
 #endif
    NULL, /* get_last_present_sync */
-   NULL, /* record_read */
+   gl3_record_read,
 #ifdef HAVE_GL_PLANAR
    gl3_import_movie_frame,
 #else

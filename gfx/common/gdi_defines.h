@@ -84,6 +84,12 @@ typedef struct gdi
    HBITMAP bmp_menu_old;
    uint32_t *menu_pixels;          /* DIB-backing pointer; passed straight to SetDIBitsToDevice in the present path. */
    unsigned menu_surface_dims;
+   /* What a readback stretches the frame into, @read_dims large: kept
+    * from one to the next while @read_recording */
+   HDC read_dc;
+   struct gdi_views_dib read_image;
+   unsigned read_dims;
+   bool read_recording;
 
    /* Pre-allocated brushes for solid-fill quads. The current brush is
     * cached and reused when consecutive quads share a colour, which

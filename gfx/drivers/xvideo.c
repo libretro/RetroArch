@@ -1739,13 +1739,12 @@ static void xv_free(void *data)
 
 /* The viewport as the adaptor shows it: the part of the image last put,
  * scaled to it nearest-sampled and taken back to RGB, BGR24 bottom-up */
-static bool xv_read_viewport(void *data, uint8_t *buffer, bool is_idle)
+static bool xv_read_rows(xv_t *xv, uint8_t *buffer, bool bgrx)
 {
    int x, y;
    unsigned vw, vh;
    size_t iw, luma;
    const uint8_t *img;
-   xv_t *xv = (xv_t*)data;
 
    if (     !xv || !xv->images[xv->shown].image
          || !xv->put_width || !xv->put_height)
@@ -1755,9 +1754,11 @@ static bool xv_read_viewport(void *data, uint8_t *buffer, bool is_idle)
    img  = (const uint8_t*)xv->images[xv->shown].image->data;
    iw   = xv->width;
    luma = iw * xv->height;
-   for (y = (int)vh - 1; y >= 0; y--)
+   for (y = 0; y < (int)vh; y++)
    {
-      unsigned sy = (unsigned)(((uint64_t)y * xv->put_height) / vh);
+      /* BGR24 has the bottom row first */
+      unsigned sy = (unsigned)(((uint64_t)(bgrx ? y : (int)vh - 1 - y)
+               * xv->put_height) / vh);
       for (x = 0; x < (int)vw; x++)
       {
          int c, d, e, r, g, b;
@@ -1782,10 +1783,33 @@ static bool xv_read_viewport(void *data, uint8_t *buffer, bool is_idle)
          *buffer++ = (uint8_t)(b < 0 ? 0 : (b > 255 ? 255 : b));
          *buffer++ = (uint8_t)(g < 0 ? 0 : (g > 255 ? 255 : g));
          *buffer++ = (uint8_t)(r < 0 ? 0 : (r > 255 ? 255 : r));
+         if (bgrx)
+            *buffer++ = 0xff;
       }
    }
-   (void)is_idle;
    return true;
+}
+
+static bool xv_read_viewport(void *data, uint8_t *buffer, bool is_idle)
+{
+   (void)is_idle;
+   return xv_read_rows((xv_t*)data, buffer, false);
+}
+
+static bool xv_read_viewport_bgrx(void *data, uint8_t *buffer,
+      bool is_idle, bool *bottom_up)
+{
+   (void)is_idle;
+   *bottom_up = false;
+   return xv_read_rows((xv_t*)data, buffer, true);
+}
+
+/* On the wrapper's thread, of the frame it has just drawn */
+static bool xv_record_read(void *data, uint8_t *buffer, bool bgrx,
+      bool *bottom_up)
+{
+   *bottom_up = !bgrx;
+   return xv_read_rows((xv_t*)data, buffer, bgrx);
 }
 
 static void xv_viewport_info(void *data, struct video_viewport *vp)
@@ -1914,7 +1938,7 @@ static video_poke_interface_t xv_video_poke_interface = {
    NULL, /* get_device */
    NULL, /* import_texture */
    NULL, /* get_last_present_sync */
-   NULL, /* record_read */
+   xv_record_read,
    NULL, /* import_movie_frame */
    NULL, /* get_menu_framebuffer */
 #ifdef HAVE_THREADS
@@ -1965,6 +1989,13 @@ video_driver_t video_xvideo = {
    NULL, /* shader_load_begin */
    NULL, /* shader_load_step */
 #ifdef HAVE_GFX_WIDGETS
-   NULL  /* gfx_widgets_enabled */
+   NULL, /* gfx_widgets_enabled */
 #endif
+   NULL, /* invalidate_hw_render_cache */
+   NULL, /* read_viewport_hdr */
+   NULL, /* font_backend */
+#ifdef HAVE_OPENXR
+   NULL, /* set_vr_content_info */
+#endif
+   xv_read_viewport_bgrx
 };

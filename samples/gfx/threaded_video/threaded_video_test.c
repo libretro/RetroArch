@@ -16923,7 +16923,8 @@ static void record_gpu_stop_in_flight(void)
 
 /* A GPU recording's frames, in the order they were shown: the core stamps
  * its run into each, eight stripes for its low bits, and every third is a
- * dupe, which shows the one before it again. A driver that reads a frame
+ * dupe, which shows the one before it again, with the statistics over
+ * some. A driver that reads a frame
  * some frames after it was shown leaves none out, and gives none twice,
  * a device reset in between included. */
 #define RECSEQ_RUNS 90
@@ -16933,17 +16934,27 @@ static int      recseq_step;
 static bool recseq_push_video(void *data,
       const struct record_video_data *v)
 {
-   unsigned i, got = 0;
-   const uint8_t *row;
+   unsigned i, x, y, got = 0;
+   unsigned width  = VIDEO_SCALE_W(recseq_dims);
+   unsigned height = VIDEO_SCALE_H(recseq_dims);
    (void)data;
    if (v->is_dupe || !v->data)
       return true;
-   row = (const uint8_t*)v->data
-      + (ptrdiff_t)(VIDEO_SCALE_H(recseq_dims) / 2) * v->pitch;
+   /* What most of a stripe is: there may be text over it */
    for (i = 0; i < 8; i++)
-      if (row[(size_t)(VIDEO_SCALE_W(recseq_dims) * (2 * i + 1) / 16) * 4]
-            > 127)
+   {
+      unsigned lit = 0, all = 0;
+      for (y = 0; y < height; y += 8)
+      {
+         const uint8_t *row = (const uint8_t*)v->data
+            + (ptrdiff_t)y * v->pitch;
+         for (x = width * i / 8 + 2; x < width * (i + 1) / 8 - 2; x += 4, all++)
+            if (row[(size_t)x * 4] > 127)
+               lit++;
+      }
+      if (lit * 2 > all)
          got |= 1u << i;
+   }
    /* From one to the next: 1 for a new run, 0 for its dupe, then 2 */
    if (recseq_pushes++)
    {
@@ -16968,6 +16979,8 @@ static void lane_record_order(void)
 {
    struct video_viewport vp;
    unsigned i, had                = failures;
+   settings_t *settings           = config_get_ptr();
+   bool saved_stats               = settings->bools.video_statistics_show;
    video_driver_state_t *video_st = video_state_get_ptr();
    recording_state_t *rec_st      = recording_state_get_ptr();
    dylib_t lib                    = runloop_state_get_ptr()->lib_handle;
@@ -17010,11 +17023,11 @@ static void lane_record_order(void)
    rec_st->data                = (void*)&recseq_driver;
    for (i = 0; i < RECSEQ_RUNS; i++)
    {
-      /* D3D8 has no frame left for a dupe after one */
-      if (     strcmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d8")
-            && (i == RECSEQ_RUNS / 3 || i == 2 * RECSEQ_RUNS / 3))
+      if (i == RECSEQ_RUNS / 3 || i == 2 * RECSEQ_RUNS / 3)
          video_st->current_video->set_nonblock_state(video_st->data,
                i == RECSEQ_RUNS / 3, false, 1);
+      /* Comes and goes on a dupe as well as on a frame */
+      settings->bools.video_statistics_show = i % 20 >= 10 && i % 20 < 17;
       run_frames(1);
    }
    *rec_st                     = saved;
@@ -17022,6 +17035,7 @@ static void lane_record_order(void)
    video_st->record_gpu_buffer = saved_buf;
    free(buf);
    stamp(0);
+   settings->bools.video_statistics_show = saved_stats;
    run_frames(4);
    fprintf(stderr, "[baseline] record order lane: %u of %u frames, %u wrong\n",
          recseq_pushes, RECSEQ_RUNS, recseq_bad);
@@ -22590,10 +22604,22 @@ int main(int argc, char *argv[])
    if (     real_driver()
          && (  !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "vulkan")
             || !strncmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d", 3)
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "glcore")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "sdl2")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "sdl3")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "x11")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "xvideo")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gdi")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "metal")))
       lane_record_format();
    if (     real_driver()
-         && !strncmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d", 3))
+         && (  !strncmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d", 3)
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "glcore")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "sdl2")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "sdl3")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "x11")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "xvideo")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gdi")))
       lane_record_order();
    if (     real_driver()
          && (  !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gl1")

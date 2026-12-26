@@ -1959,6 +1959,14 @@ static enum video_texture_update sdl2_update_texture(void *video_data,
 }
 #endif
 
+/* On the wrapper's thread, of the frame its texture still holds */
+static bool sdl2_record_read(void *data, uint8_t *buffer, bool bgrx,
+      bool *bottom_up)
+{
+   *bottom_up = !bgrx;
+   return sdl2_capture_viewport((sdl2_video_t*)data, buffer, bgrx);
+}
+
 static video_poke_interface_t sdl2_video_poke_interface = {
    sdl2_get_flags,
 #if SDL_VERSION_ATLEAST(2, 0, 18)
@@ -2033,7 +2041,7 @@ static video_poke_interface_t sdl2_video_poke_interface = {
    NULL, /* get_device */
    NULL, /* import_texture */
    NULL, /* get_last_present_sync */
-   NULL, /* record_read */
+   sdl2_record_read,
    NULL, /* import_movie_frame */
    sdl2_get_menu_framebuffer,
 #ifdef HAVE_THREADS
