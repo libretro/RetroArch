@@ -39,7 +39,7 @@
 typedef struct
 {
    link_net_t *net;
-   retro_netpacket_send_t send;
+   retro_netpacket_send_t send_packet;
    retro_netpacket_poll_receive_t poll_receive;
    unsigned joined;   /* the consoles last told the user of */
    bool lost;
@@ -52,8 +52,8 @@ static netplay_link_state_t netplay_link_st;
 static void netplay_link_io_send(void *user, const void *buf, size_t len, uint16_t to)
 {
    const netplay_link_state_t *st = (const netplay_link_state_t*)user;
-   if (st->send)
-      st->send(RETRO_NETPACKET_RELIABLE | RETRO_NETPACKET_FLUSH_HINT, buf, len,
+   if (st->send_packet)
+      st->send_packet(RETRO_NETPACKET_RELIABLE | RETRO_NETPACKET_FLUSH_HINT, buf, len,
             to == LINK_NET_ALL ? RETRO_NETPACKET_BROADCAST : to);
 }
 
@@ -63,8 +63,8 @@ static void netplay_link_io_poll(void *user)
    if (st->poll_receive)
       st->poll_receive();
    /* what the host passes on between the others goes at once as well */
-   if (st->send)
-      st->send(RETRO_NETPACKET_FLUSH_HINT, NULL, 0, RETRO_NETPACKET_BROADCAST);
+   if (st->send_packet)
+      st->send_packet(RETRO_NETPACKET_FLUSH_HINT, NULL, 0, RETRO_NETPACKET_BROADCAST);
 }
 
 static bool netplay_link_io_wait(void *user)
@@ -85,7 +85,7 @@ static void RETRO_CALLCONV netplay_link_start(uint16_t client_id,
       retro_netpacket_send_t send_fn, retro_netpacket_poll_receive_t poll_receive_fn)
 {
    netplay_link_state_t *st = &netplay_link_st;
-   st->send         = send_fn;
+   st->send_packet  = send_fn;
    st->poll_receive = poll_receive_fn;
    st->joined       = 0;
    st->lost         = false;
@@ -102,7 +102,7 @@ static void RETRO_CALLCONV netplay_link_receive(const void *buf, size_t len, uin
 static void RETRO_CALLCONV netplay_link_stop(void)
 {
    netplay_link_state_t *st = &netplay_link_st;
-   st->send         = NULL;
+   st->send_packet  = NULL;
    st->poll_receive = NULL;
    if (st->net)
       link_net_stop(st->net);
@@ -167,7 +167,7 @@ bool netplay_link_environment(void *data)
          return false;
       memset(&io, 0, sizeof(io));
       io.user             = st;
-      io.send             = netplay_link_io_send;
+      io.link_send        = netplay_link_io_send;
       io.poll             = netplay_link_io_poll;
       io.wait             = netplay_link_io_wait;
       io.usec             = netplay_link_io_usec;

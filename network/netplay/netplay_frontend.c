@@ -11549,7 +11549,13 @@ static void RETRO_CALLCONV netplay_netpacket_poll_receive_cb(void)
 
 bool netplay_netpacket_wait(int timeout_ms)
 {
+#ifdef NETWORK_HAVE_POLL
    struct pollfd fds[MAX_CLIENTS];
+#else
+   fd_set fds;
+   struct timeval tv;
+   int fd_max                 = -1;
+#endif
    net_driver_state_t *net_st = &networking_driver_st;
    netplay_t *netplay         = net_st->data;
    unsigned count             = 0;
@@ -11558,18 +11564,34 @@ bool netplay_netpacket_wait(int timeout_ms)
    if (!netplay)
       return false;
    netplay_send_flush_all(netplay, NULL);
+#ifndef NETWORK_HAVE_POLL
+   FD_ZERO(&fds);
+#endif
    for (i = 0; i < netplay->connections_size && count < MAX_CLIENTS; i++)
    {
+      int fd = netplay->connections[i].fd;
       if (!(netplay->connections[i].flags & NETPLAY_CONN_FLAG_ACTIVE))
          continue;
-      fds[count].fd      = netplay->connections[i].fd;
+#ifdef NETWORK_HAVE_POLL
+      NET_POLL_FD(fd, &fds[count]);
       fds[count].events  = POLLIN;
       fds[count].revents = 0;
+#else
+      FD_SET(fd, &fds);
+      if (fd > fd_max)
+         fd_max = fd;
+#endif
       count++;
    }
    if (!count)
       return false;
+#ifdef NETWORK_HAVE_POLL
    socket_poll(fds, count, timeout_ms);
+#else
+   tv.tv_sec  = timeout_ms / 1000;
+   tv.tv_usec = (timeout_ms % 1000) * 1000;
+   socket_select(fd_max + 1, &fds, NULL, NULL, &tv);
+#endif
    return true;
 }
 
