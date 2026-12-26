@@ -7067,8 +7067,13 @@ static void input_overlay_set_vertex_geom(input_overlay_t *ol)
    {
       struct overlay_desc *desc = &ol->active->descs[i];
       if (desc->flags & OVERLAY_DESC_HAS_IMAGE)
+      {
+         if (ol->active->motions && ol->active->motions[i].fixed_rim)
+            ol->iface->vertex_geom(ol->iface_data, desc->image_index - 1,
+                  desc->mod_x, desc->mod_y, desc->mod_w, desc->mod_h);
          ol->iface->vertex_geom(ol->iface_data, desc->image_index,
                desc->mod_x, desc->mod_y, desc->mod_w, desc->mod_h);
+      }
       if (ol->active->motions)
          ol->active->motions[i].sent_scale = 1.0f;
       desc->sent_dx = 0.0f;

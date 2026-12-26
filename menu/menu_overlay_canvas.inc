@@ -61,6 +61,10 @@ struct canvas_bank
    unsigned recent_styles[8], next_style;
    bool *marked, *modified;
    struct canvas_sprite *sprites;
+   /* At most one button is tested at a time. */
+   struct canvas_preview *rim, *cap;
+   unsigned test_index; /* Selected index plus one, zero invalidates the pair. */
+   bool software;
    struct canvas_preview *tiles[CANVAS_SHAPE_COUNT];
    struct canvas_preview *finishes[OVERLAY_FINISH_COUNT];
    struct overlay_v2_style slots[3];
@@ -162,7 +166,7 @@ struct canvas_frame
 #endif
    struct canvas_bank *bank;
    struct canvas_control *controls;
-   struct canvas_control comparison;
+   struct canvas_control comparison, rim, cap;
    struct canvas_control tiles[CANVAS_SHAPE_COUNT];
    bool apply;
    unsigned capacity, count, selected, geometry_revision;
@@ -302,6 +306,8 @@ static void overlay_canvas_release(struct canvas_bank *bank)
    for (i = 0; i < OVERLAY_FINISH_COUNT; i++)
       overlay_canvas_preview_release(bank->finishes[i]);
    overlay_canvas_clear_drafts(bank);
+   overlay_canvas_preview_release(bank->rim);
+   overlay_canvas_preview_release(bank->cap);
    free(bank->marked);
    free(bank->sprites);
    free(bank);
@@ -369,6 +375,8 @@ static void overlay_canvas_retire(void)
       for (j = 0; j < canvas_frames[i].count; j++)
          overlay_canvas_preview_release(canvas_frames[i].controls[j].preview);
       overlay_canvas_preview_release(canvas_frames[i].comparison.preview);
+      overlay_canvas_preview_release(canvas_frames[i].rim.preview);
+      overlay_canvas_preview_release(canvas_frames[i].cap.preview);
       overlay_canvas_release(canvas_frames[i].bank);
       free(canvas_frames[i].controls);
    }
@@ -417,6 +425,9 @@ static void overlay_canvas_invalidate_preview(struct canvas_sprite *sprite)
       overlay_canvas_preview_release(p);
    sprite->preview = NULL;
 }
+
+static void overlay_canvas_test_layers(struct canvas_bank *bank,
+      struct canvas_frame *frame);
 
 static void overlay_canvas_publish(void)
 {
@@ -566,6 +577,7 @@ static void overlay_canvas_publish(void)
             memset(v, 0, sizeof(c->bounds));
       }
    }
+   overlay_canvas_test_layers(bank, frame);
    retro_triple_buffer_publish(&canvas_exchange);
    retro_atomic_fetch_or_int(&canvas_visible, 1);
 }
@@ -604,6 +616,7 @@ static void overlay_canvas_image_ready(retro_task_t *task, void *data,
 static void overlay_canvas_prepare(bool software)
 {
    struct canvas_bank *bank = overlay_canvas.bank;
+   bank->software = software;
    while (bank->prepared < bank->count)
    {
       unsigned i = bank->prepared++, slot, bucket;
@@ -756,8 +769,8 @@ static void overlay_canvas_view(unsigned dims, float aspect, struct canvas_view 
    view->y = view->bar + (h - view->h) / 2;
 }
 
-static struct canvas_preview *overlay_canvas_make_preview(const char *art,
-      unsigned w, unsigned h, bool software)
+static struct canvas_preview *overlay_canvas_make_layer(const char *art,
+      unsigned w, unsigned h, bool software, enum overlay_art_layer layer)
 {
    struct canvas_preview *p = (struct canvas_preview*)calloc(1, sizeof(*p));
    if (!p)
@@ -766,11 +779,49 @@ static struct canvas_preview *overlay_canvas_make_preview(const char *art,
    p->width = w;
    p->height = h;
    p->image.supports_rgba = !software && gfx_surface_wants_rgba();
-   if (input_overlay_v2_render_art_sized(&p->image, art + 7, w, h)
+   if (input_overlay_v2_render_layer(&p->image, art + 7, w, h, layer)
          && !software && !gfx_surface_take_image(gfx_surface_still(
             &p->surface, TEXTURE_FILTER_LINEAR), &p->image))
       image_texture_free(&p->image);
    return p;
+}
+
+static struct canvas_preview *overlay_canvas_make_preview(const char *art,
+      unsigned w, unsigned h, bool software)
+{
+   return overlay_canvas_make_layer(art, w, h, software, OVERLAY_ART_WHOLE);
+}
+
+static void overlay_canvas_test_layers(struct canvas_bank *bank,
+      struct canvas_frame *frame)
+{
+   unsigned i = frame->selected;
+   bool split = false;
+   if (i < bank->prepared && !bank->draft && frame->controls[i].scale < 1 &&
+         !bank->sprites[i].motion.loop)
+   {
+      if (bank->test_index != i + 1)
+      {
+         unsigned depth, threshold, digital;
+         const char *art = overlay_editor_art(i);
+         overlay_canvas_preview_release(bank->rim);
+         overlay_canvas_preview_release(bank->cap);
+         bank->rim = bank->cap = NULL;
+         bank->test_index = i + 1;
+         overlay_editor_feel(i, &depth, &threshold, &digital);
+         if (depth && !digital && input_overlay_v2_has_rim(art))
+         {
+            bank->rim = overlay_canvas_make_layer(art, 192, 192, bank->software, OVERLAY_ART_RIM);
+            bank->cap = overlay_canvas_make_layer(art, 192, 192, bank->software, OVERLAY_ART_CAP);
+         }
+      }
+      split = bank->rim && bank->cap;
+   }
+   frame->rim.texture = frame->cap.texture = 0;
+   frame->rim.software = frame->cap.software = NULL;
+   frame->rim.opacity = frame->cap.opacity = 1;
+   overlay_canvas_publish_preview(&frame->rim, split ? bank->rim : NULL, bank);
+   overlay_canvas_publish_preview(&frame->cap, split ? bank->cap : NULL, bank);
 }
 
 static bool overlay_canvas_preview_matches(const struct canvas_preview *p,
@@ -2905,10 +2956,12 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
    {
       const struct canvas_control *c = &frame->controls[i];
       bool selected = i == frame->selected;
-      unsigned pass;
-      for (pass = 0; pass <= (unsigned)selected; pass++)
+      bool split = selected && (frame->rim.texture || frame->rim.software) &&
+            (frame->cap.texture || frame->cap.software);
+      int pass;
+      for (pass = split ? -1 : 0; pass <= (int)selected; pass++)
       {
-         const float *v = pass ? frame->hitbox : c->bounds;
+         const float *v = pass > 0 ? frame->hitbox : c->bounds;
          float cx = v[0], cy = v[1], rw = v[2], rh = v[3];
          int x0, x1, y0, y1;
          uint32_t color = pass ? 0xffedb857 : (selected || c->marked) ? 0xff48dacc : 0xffadb6c0;
@@ -2932,14 +2985,18 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
          y1 = view.y + (int)(MAX(0.0f, MIN(1.0f, cy+rh)) * (h-1));
          if (x1 <= x0 || y1 <= y0)
             continue;
-         if (!pass)
+         if (pass <= 0)
          {
             float crop[4];
             crop[0] = MAX(0.0f, (rw - cx) / (2 * rw));
             crop[1] = MAX(0.0f, (rh - cy) / (2 * rh));
             crop[2] = MIN(1.0f, (1.0f - cx + rw) / (2 * rw));
             crop[3] = MIN(1.0f, (1.0f - cy + rh) / (2 * rh));
-            overlay_canvas_sprite(ctx, dims, rect, blend, crop, c, x0, y0, x1-x0, y1-y0);
+            overlay_canvas_sprite(ctx, dims, rect, blend, crop,
+                  split ? (pass < 0 ? &frame->rim : &frame->cap) : c,
+                  x0, y0, x1-x0, y1-y0);
+            if (pass < 0)
+               continue;
             if (!selected && !c->marked)
                continue;
          }

@@ -639,6 +639,7 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
          {
             if (multi && (!bank->marked[j] || !bank->modified[j]))
                continue;
+            bank->test_index = 0;
             overlay_canvas_refresh_motion(&bank->sprites[j].motion, j, choice);
          }
          ctx->open = true;
@@ -704,6 +705,7 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
             struct canvas_sprite *sprite = &bank->sprites[j];
             if (ctx->multi && (!bank->marked[j] || !bank->modified[j]))
                continue;
+            bank->test_index = 0;
             sprite->restyled = true;
             overlay_canvas_invalidate_preview(sprite);
             bank->next_preview = MIN(j, bank->next_preview);

@@ -394,6 +394,29 @@ static void stub_set_tint(void *data, unsigned image, uint32_t rgb)
    last_tint = rgb;
 }
 
+static void test_fixed_rim(void)
+{
+   struct overlay_v2_motion motions[IMAGES] = {{0}};
+   unsigned cached;
+   for (cached = 0; cached < 2; cached++)
+   {
+      build(NULL);
+      if (cached)
+         with_cache();
+      page.motions = motions;
+      motions[1].fixed_rim = true;
+      motions[1].duration_ms = 40;
+      motions[1].visual_opacity = 1.0f;
+      descs[1].touch_mask = 1;
+      descs[1].alpha_mod = 1.5f;
+      pass(0.5f, true, 0, NULL);
+      check(alpha[0] == 0.75f && alpha[1] == alpha[0], "rim matches pressed cap");
+      pass(0.5f, false, 0, NULL);
+      check(alpha[0] == 0.5f && alpha[1] == alpha[0], "rim matches resting cap");
+   }
+   page.motions = NULL;
+}
+
 static void test_rainbow(void)
 {
    struct overlay_v2_motion motions[IMAGES] = {{0}};
@@ -428,6 +451,7 @@ int main(void)
    test_alpha_cache_leds();
    test_pressed_leds();
    test_alpha_no_cache();
+   test_fixed_rim();
    test_rainbow();
 
    if (failures)

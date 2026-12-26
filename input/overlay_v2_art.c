@@ -783,7 +783,7 @@ static float overlay_cap_band(float distance, float sharpness)
 }
 
 static void overlay_art_finish(struct texture_image *image,
-      const struct overlay_v2_style *style)
+      const struct overlay_v2_style *style, enum overlay_art_layer layer)
 {
    const char *kind = style->kind;
    unsigned x, y, w = image->width, h = image->height;
@@ -840,6 +840,14 @@ static void overlay_art_finish(struct texture_image *image,
             r = fmaxf(a, b);
          else
             r = flat + sqrtf((a-flat)*(a-flat) + (b-flat)*(b-flat));
+         /* Partition the rest image at the dark seam. Each covered texel
+          * belongs to exactly one layer, even on translucent buttons. */
+         if ((layer == OVERLAY_ART_RIM && r <= 0.76f) ||
+               (layer == OVERLAY_ART_CAP && r > 0.76f))
+         {
+            p[x] = 0;
+            continue;
+         }
          light = -0.36f*u - 0.74f*v;
          glint = overlay_cap_band((u+0.29f)*(u+0.29f) +
                2.8f*(v+0.43f)*(v+0.43f), 8);
@@ -970,7 +978,7 @@ static void overlay_art_gradient(struct texture_image *image, const struct overl
 }
 
 static bool overlay_art_render(struct texture_image *image, const char *name,
-      unsigned width, unsigned height, uint32_t *tile)
+      unsigned width, unsigned height, uint32_t *tile, enum overlay_art_layer layer)
 {
    struct overlay_v2_style style;
    const struct overlay_contour_art *art = NULL;
@@ -1216,7 +1224,7 @@ static bool overlay_art_render(struct texture_image *image, const char *name,
    if (style.gradient)
       overlay_art_gradient(image, &style);
    if (style.finish || style.gloss > 50 || style.illumination)
-      overlay_art_finish(image, &style);
+      overlay_art_finish(image, &style, layer);
    return true;
 }
 
@@ -1224,13 +1232,29 @@ bool input_overlay_v2_render_tile(uint32_t *pixels, const char *name)
 {
    struct texture_image image = {0};
    memset(pixels, 0, 32 * 32 * sizeof(*pixels));
-   return overlay_art_render(&image, name, 32, 32, pixels);
+   return overlay_art_render(&image, name, 32, 32, pixels, OVERLAY_ART_WHOLE);
+}
+
+bool input_overlay_v2_has_rim(const char *ref)
+{
+   struct overlay_v2_style style;
+   return ref && !strncmp(ref, "@shape/", 7) &&
+         input_overlay_v2_style_parse(ref, &style) &&
+         (style.finish == OVERLAY_FINISH_CONVEX || style.finish == OVERLAY_FINISH_CONCAVE) &&
+         (!strcmp(style.kind, "circle") || !strncmp(style.kind, "round_", 6) ||
+          !strncmp(style.kind, "button_", 7));
+}
+
+bool input_overlay_v2_render_layer(struct texture_image *image, const char *name,
+      unsigned width, unsigned height, enum overlay_art_layer layer)
+{
+   return overlay_art_render(image, name, width, height, NULL, layer);
 }
 
 bool input_overlay_v2_render_art_sized(struct texture_image *image, const char *name,
       unsigned width, unsigned height)
 {
-   return overlay_art_render(image, name, width, height, NULL);
+   return overlay_art_render(image, name, width, height, NULL, OVERLAY_ART_WHOLE);
 }
 
 bool input_overlay_v2_render_art(struct texture_image *image, const char *name)

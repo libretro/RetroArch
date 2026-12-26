@@ -355,7 +355,7 @@ void overlay_editor_feel(unsigned index, unsigned *depth, unsigned *threshold,
 {
    *depth = 20;
    *threshold = 50;
-   *digital = 90;
+   *digital = edited_art[index] ? 0 : 90;
 }
 
 void overlay_editor_animation(unsigned i, unsigned *trigger, unsigned *ms,
@@ -1890,6 +1890,40 @@ static void check_button_coverage(void)
    }
 }
 
+static void check_fixed_rim(void)
+{
+   const struct canvas_frame *frame;
+   const struct canvas_preview *rim;
+   unsigned selected = 0;
+   control_count = 1;
+   edited_art[0] = "@shape/circle/1670d6ff/144681ff/4/s1";
+   assert(menu_overlay_canvas_open(&selected));
+   overlay_canvas_prepare(true);
+   overlay_canvas.context.open = true;
+   overlay_canvas.context.tool_count = 1;
+   overlay_canvas.context.tools[0] = MSG_OVERLAY_EDIT_DEPTH;
+   overlay_canvas.context.travel = 50;
+   overlay_canvas.context.depth = 20;
+   overlay_canvas.bank->refresh = true;
+   overlay_canvas_publish();
+   frame = (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange);
+   assert(frame->rim.software && frame->cap.software);
+   assert(fabsf(frame->controls[0].scale - 0.9f) < 0.001f);
+   rim = frame->rim.preview;
+   overlay_canvas.context.travel = 100;
+   overlay_canvas.bank->refresh = true;
+   overlay_canvas_publish();
+   frame = (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange);
+   assert(frame->rim.preview == rim && fabsf(frame->controls[0].scale - 0.8f) < 0.001f);
+   overlay_canvas.context.travel = 0;
+   overlay_canvas.bank->refresh = true;
+   overlay_canvas_publish();
+   frame = (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange);
+   assert(!frame->rim.preview && !frame->cap.preview);
+   overlay_canvas_free();
+   edited_art[0] = NULL;
+}
+
 static void check_resize_upload(void)
 {
    struct canvas_bank *bank;
@@ -2224,6 +2258,7 @@ int main(void)
    }
    check_artwork_index();
    check_shared_previews();
+   check_fixed_rim();
    check_resize_upload();
    check_primitive_coverage();
    check_button_coverage();

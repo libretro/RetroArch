@@ -151,6 +151,7 @@ struct overlay_loader
    overlay_predecoded_t *results;
    unsigned remaining;
    unsigned format_version;
+   unsigned extra_rims;
 
    unsigned size;
    unsigned pos;
@@ -587,9 +588,10 @@ static bool task_overlay_load_image_texture(
       struct overlay *overlay,
       struct texture_image *image,
       const char *rel_path, bool copy_path,
-      unsigned *pack_idx, const struct overlay_desc *desc)
+      unsigned *pack_idx, const struct overlay_desc *desc,
+      enum overlay_art_layer layer)
 {
-   char capsule_key[96];
+   char capsule_key[128];
    const char *cache_key = rel_path;
    unsigned w = 0, h = 0;
    size_t img_idx;
@@ -605,6 +607,15 @@ static bool task_overlay_load_image_texture(
       else if (y > x && x > 0)
          w = 1 + (unsigned)(255 * x / y);
       len = snprintf(capsule_key, sizeof(capsule_key), "@shape/#%ux%u/%s", w, h, rel_path + 7);
+      if (len < 0 || (size_t)len >= sizeof(capsule_key))
+         return false;
+      cache_key = capsule_key;
+      copy_path = true;
+   }
+   if (layer != OVERLAY_ART_WHOLE)
+   {
+      int len = snprintf(capsule_key, sizeof(capsule_key), "@shape/#%s/%s",
+            layer == OVERLAY_ART_CAP ? "cap" : "rim", rel_path + 7);
       if (len < 0 || (size_t)len >= sizeof(capsule_key))
          return false;
       cache_key = capsule_key;
@@ -631,7 +642,7 @@ static bool task_overlay_load_image_texture(
 
       if (loader->format_version == 2 && strncmp(rel_path, "@shape/", 7) == 0)
       {
-         if (!input_overlay_v2_render_art_sized(image, rel_path + 7, w, h))
+         if (!input_overlay_v2_render_layer(image, rel_path + 7, w, h, layer))
             return false;
       }
       else if (task_overlay_take_predecoded(loader, rel_path, image, &anim))
@@ -749,14 +760,32 @@ static void task_overlay_load_desc_image(
       /* The page array is allocated once, so the unique image list can
        * safely reference this slot for the lifetime of the pack. */
       struct texture_image *image = &overlay->load_images[overlay->load_images_size];
+      struct overlay_v2_motion *m = overlay->motions ? &overlay->motions[desc_idx] : NULL;
+      bool split = m && m->fixed_rim;
+      if (split)
+      {
+         if (!task_overlay_load_image_texture(loader, overlay, image,
+                  ref, true, NULL, desc, OVERLAY_ART_RIM))
+         {
+            loader->loading_status = OVERLAY_IMAGE_TRANSFER_ERROR;
+            return;
+         }
+         image++;
+      }
       if (task_overlay_load_image_texture(loader, overlay, image,
-               ref, ref == image_path, &desc->pack_image_index, desc))
+               ref, ref == image_path, &desc->pack_image_index, desc,
+               split ? OVERLAY_ART_CAP : OVERLAY_ART_WHOLE))
       {
          desc->image_index = overlay->load_images_size - 1;
          if (loader->format_version == 2 && !strncmp(ref, "@shape/", 7))
             overlay->flags |= OVERLAY_HAS_SHAPES;
          if (OVERLAY_HAS_IMAGE(image))
             desc->flags |= OVERLAY_DESC_HAS_IMAGE;
+      }
+      else if (split)
+      {
+         loader->loading_status = OVERLAY_IMAGE_TRANSFER_ERROR;
+         return;
       }
       else
          memset(image, 0, sizeof(*image));
@@ -1338,6 +1367,19 @@ static bool task_overlay_load_desc(
    desc->mod_y   = desc->y - desc->visual_range_y;
    desc->mod_h   = 2.0f * desc->visual_range_y;
 
+   if (input_overlay->motions && input_overlay->motions[desc_idx].depth &&
+         desc->type == OVERLAY_TYPE_BUTTONS && takes_input && !desc->led &&
+         !(desc->flags & OVERLAY_DESC_MOVABLE))
+   {
+      const struct config_entry_list *entry;
+      snprintf(conf_key, sizeof(conf_key), "%s_overlay", overlay_desc_key);
+      entry = config_get_entry(conf, conf_key);
+      if (entry && input_overlay_v2_has_rim(entry->value))
+      {
+         input_overlay->motions[desc_idx].fixed_rim = true;
+         loader->extra_rims++;
+      }
+   }
    input_overlay->pos ++;
 
    return true;
@@ -1386,6 +1428,7 @@ static void task_overlay_deferred_loading(retro_task_t *task, void *budget)
                      }
             }
          }
+         loader->extra_rims = 0;
          task_overlay_image_done(&loader->overlays[loader->pos]);
          /* V2 capsule rasterization needs the final visual extents. */
          loader->loading_status = loader->format_version == 2 ?
@@ -1406,6 +1449,8 @@ static void task_overlay_deferred_loading(retro_task_t *task, void *budget)
             task_overlay_load_desc_image(loader,
                   &overlay->descs[overlay->pos], overlay,
                   loader->pos, (unsigned)overlay->pos);
+            if (loader->loading_status == OVERLAY_IMAGE_TRANSFER_ERROR)
+               break;
 
             /* One item is always made, so the loader cannot stall on
              * a window that is already exhausted. */
@@ -1434,6 +1479,33 @@ static void task_overlay_deferred_loading(retro_task_t *task, void *budget)
             }
             else
             {
+               /* Only a background can already be borrowed by the pack.
+                * Resolve the final slot count before publishing any buttons. */
+               if (loader->format_version == 2 && (!overlay->load_images || loader->extra_rims))
+               {
+                  size_t count = overlay->size + overlay->load_images_size;
+                  struct texture_image *slots;
+                  if (count > UINT_MAX - loader->extra_rims ||
+                        !(slots = (struct texture_image*)calloc(count + loader->extra_rims,
+                              sizeof(*slots))))
+                  {
+                     loader->loading_status = OVERLAY_IMAGE_TRANSFER_ERROR;
+                     break;
+                  }
+                  if (overlay->load_images_size)
+                  {
+                     size_t j;
+                     slots[0] = overlay->load_images[0];
+                     for (j = 0; j < loader->images_size.count; j++)
+                        if (loader->image_list[j].image == overlay->load_images)
+                        {
+                           loader->image_list[j].image = slots;
+                           break;
+                        }
+                  }
+                  free(overlay->load_images);
+                  overlay->load_images = slots;
+               }
                overlay->pos       = 0;
                loader->loading_status = loader->format_version == 2 ?
                      OVERLAY_IMAGE_TRANSFER_DESC_IMAGE_ITERATE : OVERLAY_IMAGE_TRANSFER_DESC_DONE;
@@ -1553,16 +1625,18 @@ static void task_overlay_deferred_load(retro_task_t *task, void *budget)
       background_ref = task_overlay_image_ref(loader, conf_key, tmp_str, PATH_MAX_LENGTH);
       has_background = background_ref && *background_ref;
 
-      /* Reserve one slot per button and one for the optional background.
+      /* A V2 page without a background can wait for the exact layer count.
        * Keep an empty page independent of calloc(0) behaviour. */
-      texture_img = (struct texture_image*)
-         calloc(overlay->size + (has_background || !overlay->size),
-               sizeof(struct texture_image));
-
-      if (!texture_img)
+      if (loader->format_version != 2 || has_background || !overlay->size)
       {
-         RARCH_ERR("[Overlay] Failed to allocate load_images.\n");
-         goto error;
+         texture_img = (struct texture_image*)
+            calloc(overlay->size + (has_background || !overlay->size),
+                  sizeof(struct texture_image));
+         if (!texture_img)
+         {
+            RARCH_ERR("[Overlay] Failed to allocate load_images.\n");
+            goto error;
+         }
       }
 
       overlay->load_images = texture_img;
@@ -1570,7 +1644,7 @@ static void task_overlay_deferred_load(retro_task_t *task, void *budget)
       if (has_background)
       {
          if (!task_overlay_load_image_texture(loader, overlay, texture_img,
-                  background_ref, background_ref == tmp_str, NULL, NULL))
+                  background_ref, background_ref == tmp_str, NULL, NULL, OVERLAY_ART_WHOLE))
          {
             RARCH_ERR("[Overlay] Failed to load image \"%s\" for \"%s\".\n",
                   background_ref, loader->overlay_path);

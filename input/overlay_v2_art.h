@@ -54,6 +54,14 @@ bool input_overlay_v2_render_tile(uint32_t *pixels, const char *name);
 
 /* Rasterize into a fresh texture slot. Its caller owns the pixels.
  * Two zero dimensions select the native size. Explicit axes are 1..4096. */
+enum overlay_art_layer
+{
+   OVERLAY_ART_WHOLE, OVERLAY_ART_RIM, OVERLAY_ART_CAP
+};
+
+bool input_overlay_v2_has_rim(const char *ref);
+bool input_overlay_v2_render_layer(struct texture_image *image, const char *name,
+      unsigned width, unsigned height, enum overlay_art_layer layer);
 bool input_overlay_v2_render_art_sized(struct texture_image *image, const char *name,
       unsigned width, unsigned height);
 bool input_overlay_v2_render_art(struct texture_image *image, const char *name);

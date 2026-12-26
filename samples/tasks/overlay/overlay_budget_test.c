@@ -330,6 +330,7 @@ void RARCH_DBG(const char *fmt, ...) { }
 static char fixture_dir[256];
 
 static bool check_capsule;
+static bool check_rim;
 static bool check_secondary;
 static bool disable_motion;
 static bool check_eightway;
@@ -350,6 +351,8 @@ static bool write_fixture(const char *path, unsigned overlays,
    if (check_targets)
       fputs("overlay_format_version = 2\noverlay0_rotation_target = portrait\n"
             "overlay1_rotation_target = missing\noverlay2_rotation_target = landscape\n", f);
+   if (check_rim)
+      fputs("overlay_format_version = 2\noverlay0_desc1_press_depth = 15\n", f);
    if (check_capsule)
       fputs("overlay_format_version = 2\noverlay0_aspect_ratio = 1\n"
             "overlay0_desc0_visual_scale_x = 3\noverlay0_desc1_visual_scale_y = 3\n"
@@ -412,6 +415,7 @@ static bool write_fixture(const char *path, unsigned overlays,
             fprintf(f, "overlay%u_desc%u = \"a,0.5,0.5,rect,0.1,0.1\"\n",
                   o, d);
          fprintf(f, "overlay%u_desc%u_overlay = %s\n", o, d,
+               check_rim ? "@shape/button_y/282828ce/c0c0c0ff/4/s1" :
                check_capsule ? "@shape/capsule/282828ff/40bafaff/4/gradient" :
                check_secondary ? "@shape/ring" : "img.png");
       }
@@ -478,7 +482,7 @@ static void overlay_cb(retro_task_t *task, void *task_data,
       bool ws = !strcmp(data->overlay_path, "builtin:wswan");
       bool second = ws || !strcmp(data->overlay_path, "builtin:virtual-boy");
       CHECK(neo ? data->size == 12 && data->image_count == 31 :
-            data->size == 2 && data->image_count == (leverless ? (pro || colored ? 7 : 5) :
+            data->size == 2 && data->image_count == (leverless ? (colored ? 11 : pro ? 7 : 5) :
                data->overlays[0].size - (sticks == 2 ? (c_stick ? 2 : 3) : second ? 2 : 1)),
             "built-in pages or shared shape textures missing");
       CHECK(data->size && (data->overlays[0].flags & OVERLAY_HAS_SHAPES)
@@ -528,6 +532,21 @@ static void overlay_cb(retro_task_t *task, void *task_data,
                if (leverless && j >= 3)
                {
                   unsigned k;
+                  if (colored)
+                  {
+                     CHECK(ol->motions && ol->motions[j].fixed_rim &&
+                           d->image_index == 4 + 2 * (j - 3) && ol->load_images_size == 27,
+                           "arcade cap and housing slots");
+                     if (d->image_index && d->image_index < ol->load_images_size)
+                     {
+                        const struct texture_image *cap = &ol->load_images[d->image_index];
+                        const struct texture_image *rim = cap - 1;
+                        unsigned center = (cap->height / 2) * cap->width + cap->width / 2;
+                        unsigned edge = (cap->height / 2) * cap->width + cap->width / 16;
+                        CHECK(cap->pixels[center] && !rim->pixels[center] &&
+                              !cap->pixels[edge] && rim->pixels[edge], "cap and rim coverage");
+                     }
+                  }
                   CHECK(d->type == OVERLAY_TYPE_BUTTONS && d->hitbox == OVERLAY_HITBOX_RADIAL
                         && d->reach_right > 0, "leverless button must take direct input");
                   for (k = 0; k < j; k++)
@@ -621,6 +640,33 @@ static void overlay_cb(retro_task_t *task, void *task_data,
                data->image_list[i].image;
          CHECK(img->pixels != NULL, "empty built-in shape");
          free(img->pixels);
+      }
+   }
+   if (check_rim && data->size == 1)
+   {
+      struct overlay *ol = data->overlays;
+      unsigned expected = disable_motion ? 2 : 4;
+      CHECK(ol->load_images_size == (disable_motion ? 3 : 4) &&
+            data->image_count == expected && data->image_list[0].image == ol->load_images,
+            "layer allocation must retain the background reference");
+      if (data->image_count == expected)
+      {
+         struct texture_image *whole = &ol->load_images[1];
+         if (disable_motion)
+            CHECK(whole->pixels == ol->load_images[2].pixels, "disabled depth duplicated artwork");
+         else
+         {
+            unsigned k;
+            const uint32_t *rim = ol->load_images[2].pixels;
+            const uint32_t *cap = ol->load_images[3].pixels;
+            for (k = 0; k < whole->width * whole->height; k++)
+               if ((rim[k] && cap[k]) || (rim[k] | cap[k]) != whole->pixels[k])
+                  break;
+            CHECK(k == whole->width * whole->height, "layered rest image changed");
+            free(ol->load_images[2].pixels);
+            free(ol->load_images[3].pixels);
+         }
+         free(whole->pixels);
       }
    }
    if (check_capsule && data->size == 1)
@@ -1563,6 +1609,12 @@ int main(void)
    missing_target = false;
    check_targets = false;
 
+   check_rim = true;
+   run_load(1, 2, 0);
+   disable_motion = true;
+   run_load(1, 2, 0);
+   disable_motion = false;
+   check_rim = false;
    check_capsule = true;
    run_load(1, 3, 0);
    check_capsule = false;

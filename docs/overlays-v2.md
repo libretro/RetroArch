@@ -62,7 +62,7 @@ Choose **Edit Button → Appearance** and open **Fill Color** or **Stroke Color*
 
 Browse Shape, Button Style, Fill, Stroke or Gradient to preview changes on every selected button. Confirm to apply to the selection or cancel to keep the previous appearance.
 
-**Button Style** changes the surface while keeping the shape, legend, binding and hitbox. Open the Shape panel or Appearance and choose Button Style. Pick a thumbnail, or use Left and Right on the row to cycle. Use Fill for the face and Stroke for its border. Saved styles include the finish. Glass and Illuminated simulate reflections and light within the original silhouette. Press Depth still scales the complete button.
+**Button Style** changes the surface while keeping the shape, legend, binding and hitbox. Open the Shape panel or Appearance and choose Button Style. Pick a thumbnail, or use Left and Right on the row to cycle. Use Fill for the face and Stroke for its border. Saved styles include the finish. Glass and Illuminated simulate reflections and light within the original silhouette. With Press Depth enabled, Arcade Convex and Arcade Concave keep the housing stationary on circular buttons and button legends. The inner cap moves independently in gameplay and the travel preview.
 
 Under **Appearance**, adjust **Gloss** and **Illumination** in 10% steps. Gloss at 50% keeps the original highlights. Lower values soften reflections on shaded buttons, while higher values add a glint and a rim highlight. Illumination starts at 0% and brightens the face and inner rim without changing opacity. Both settings travel with saved styles.
 
@@ -99,7 +99,7 @@ Motion belongs to each descriptor. Two buttons can share a texture and animate i
 
 Select a control on the canvas and open **Edit Button → Button Feel**.
 Use **Press Depth** alone for an immediate digital press with a simulated
-depression. A depth of 10 shrinks the artwork to 90% of its resting size
+depression. A depth of 10 shrinks the cap (or the entire artwork for single-layer controls) to 90% of its resting size
 over 40 ms. The hitbox stays the same. A nonzero depth takes precedence
 over the animation settings above. Turning depth off restores them.
 
