@@ -788,6 +788,207 @@ static DWORD WINAPI core_turn(void *data)
    return 0;
 }
 
+/* A font of one glyph's worth of atlas, for d3d9_font_init */
+static uint8_t           test_atlas_pixels[16 * 16];
+static struct font_atlas test_atlas;
+
+static struct font_atlas *test_font_atlas(void *data)
+{
+   (void)data;
+   return &test_atlas;
+}
+
+static void test_font_free(void *data) { (void)data; }
+
+static font_renderer_driver_t test_font_driver;
+
+int font_renderer_create_default(const font_renderer_driver_t **drv,
+      void **handle, const char *font_path, unsigned font_size,
+      enum font_atlas_format format)
+{
+   (void)font_path; (void)font_size; (void)format;
+   memset(&test_atlas, 0, sizeof(test_atlas));
+   test_atlas.buffer        = test_atlas_pixels;
+   test_atlas.width         = 16;
+   test_atlas.height        = 16;
+   test_font_driver.get_atlas = test_font_atlas;
+   test_font_driver.free    = test_font_free;
+   *drv                     = &test_font_driver;
+   *handle                  = &test_atlas;
+   return true;
+}
+
+/* What the video thread does with the device between two frames: the
+ * notifications' fonts and icons, and the menu's picture */
+enum outside_use
+{
+   OUTSIDE_FONT_INIT = 0,
+   OUTSIDE_FONT_FREE,
+   OUTSIDE_LOAD,
+   OUTSIDE_UPDATE,
+   OUTSIDE_UNLOAD,
+   OUTSIDE_LOAD_WRAP,
+   OUTSIDE_UPDATE_WRAP,
+   OUTSIDE_UNLOAD_WRAP,
+   OUTSIDE_COMPRESSED,
+   OUTSIDE_MENU,
+   OUTSIDE_COUNT
+};
+
+static const char *const outside_names[OUTSIDE_COUNT] = {
+   "a font made", "a font dropped", "a texture made", "a texture filled",
+   "a texture dropped", "a texture made for the main thread",
+   "a texture filled for the main thread",
+   "a texture dropped for the main thread", "a compressed texture made",
+   "the menu's picture"
+};
+
+typedef struct outside_test
+{
+   d3d9_video_t *video;
+   void *font;
+   uintptr_t texture;
+   enum outside_use use;
+   bool worked;
+} outside_test_t;
+
+static DWORD WINAPI outside_use_thread(void *data)
+{
+   static uint32_t pixels[8 * 8];
+   outside_test_t *t = (outside_test_t*)data;
+   struct texture_image img;
+   struct d3d9_texture_info info;
+   struct d3d9_hlsl_update_cmd update;
+   struct d3d9_hlsl_unload_cmd unload;
+   struct texture_compressed tc;
+   memset(&img, 0, sizeof(img));
+   img.pixels    = pixels;
+   img.width     = img.height = 8;
+   info.userdata = t->video;
+   info.data     = &img;
+   info.type     = TEXTURE_FILTER_LINEAR;
+   update.d3d    = unload.d3d = t->video;
+   update.ti     = &img;
+   update.id     = unload.id = t->texture;
+   switch (t->use)
+   {
+      case OUTSIDE_FONT_INIT:
+         t->font    = d3d9_font_init(t->video, NULL, 12.0f, false);
+         t->worked  = t->font && ((d3d9_font_t*)t->font)->texture;
+         break;
+      case OUTSIDE_FONT_FREE:
+         d3d9_font_free(t->font, false);
+         t->font    = NULL;
+         t->worked  = true;
+         break;
+      case OUTSIDE_LOAD:
+         t->texture = d3d9_hlsl_load_texture(t->video, &img, false,
+               TEXTURE_FILTER_LINEAR);
+         t->worked  = t->texture != 0;
+         break;
+      case OUTSIDE_UPDATE:
+         t->worked  = d3d9_hlsl_update_texture(t->video, t->texture, &img,
+               false) == VIDEO_TEXTURE_UPDATE_DONE;
+         break;
+      case OUTSIDE_UNLOAD:
+         d3d9_hlsl_unload_texture(t->video, false, t->texture);
+         t->worked  = true;
+         break;
+      case OUTSIDE_LOAD_WRAP:
+         t->texture = d3d9_hlsl_video_texture_load_wrap_d3d(&info);
+         t->worked  = t->texture != 0;
+         break;
+      case OUTSIDE_UPDATE_WRAP:
+         t->worked  = d3d9_hlsl_update_texture_wrap(&update) != 0;
+         break;
+      case OUTSIDE_UNLOAD_WRAP:
+         d3d9_hlsl_video_texture_unload_wrap_d3d(&unload);
+         t->worked  = true;
+         break;
+      case OUTSIDE_COMPRESSED:
+         /* No image: refused, but not before its turn */
+         memset(&tc, 0, sizeof(tc));
+         t->worked  = !d3d9_hlsl_load_texture_compressed(t->video, &tc,
+               false, TEXTURE_FILTER_LINEAR);
+         break;
+      case OUTSIDE_MENU:
+         d3d9_hlsl_set_menu_texture_frame(t->video, pixels, false,
+               VIDEO_SCALE_PACK(8, 8), 1.0f);
+         t->worked  = t->video->menu->tex != NULL;
+         break;
+      default:
+         break;
+   }
+   return 0;
+}
+
+/* None of it while the core has the device: two threads in one Direct3D 9
+ * device hung in the display driver when a core loaded its textures as
+ * the notifications' fonts were made. */
+static void outside_frame_run(HWND w, bool ex)
+{
+   static d3d9_video_t d3d;
+   static overlay_t menu;
+   unsigned i, before = fails;
+   outside_test_t t;
+   memset(&d3d, 0, sizeof(d3d));
+   memset(&menu, 0, sizeof(menu));
+   memset(&t, 0, sizeof(t));
+   d3d.dev  = make_device(w, ex, D3DSWAPEFFECT_DISCARD);
+   d3d.menu = &menu;
+   CHECK(d3d.dev != NULL, "device for the uses outside a frame");
+   if (!d3d.dev)
+      return;
+   d3d.hw.enable = d3d.hw.shared = true;
+   if (!retro_eventcount_init(&d3d.hw.turn_ec))
+      ExitProcess(1);
+   t.video = &d3d;
+   for (i = 0; i < OUTSIDE_COUNT; i++)
+   {
+      HANDLE thread;
+      DWORD start = GetTickCount();
+      bool early  = false;
+      t.use       = (enum outside_use)i;
+      t.worked    = false;
+      d3d9_hlsl_hw_lock_context(&d3d);
+      if (!(thread = CreateThread(NULL, 0, outside_use_thread, &t, 0, NULL)))
+         ExitProcess(1);
+      while (!retro_atomic_load_acquire_int(&d3d.hw.turn_ec.waiters))
+      {
+         if (WaitForSingleObject(thread, 1) == WAIT_OBJECT_0)
+         {
+            early = true;
+            break;
+         }
+         if (GetTickCount() - start >= 5000)
+            ExitProcess(1);
+      }
+      if (early)
+      {
+         fails++;
+         printf("[FAIL] D3D9%s: %s while the core had the device\n",
+               ex ? "Ex" : "", outside_names[i]);
+      }
+      d3d9_hlsl_hw_unlock_context(&d3d);
+      test_wait(thread);
+      CloseHandle(thread);
+      CHECK(t.worked, outside_names[i]);
+      CHECK(!d3d.hw.fe_depth
+            && !retro_atomic_load_acquire_int(&d3d.hw.turn),
+            "the device is given back after it");
+      CHECK(early || d3d9_hlsl_hw_lock_context(&d3d),
+            "and the core told that it was used");
+      if (!early)
+         d3d9_hlsl_hw_unlock_context(&d3d);
+   }
+   if (menu.tex)
+      d3d9_tex_release((LPDIRECT3DTEXTURE9)menu.tex);
+   retro_eventcount_free(&d3d.hw.turn_ec);
+   IDirect3DDevice9_Release(d3d.dev);
+   printf("%s outside a frame: %u uses, %u failures\n",
+         ex ? "D3D9Ex" : "D3D9", i, fails - before);
+}
+
 static void contention_run(HWND w, bool ex)
 {
    static d3d9_video_t d3d;
@@ -1135,6 +1336,8 @@ int main(void)
    lifetime_run(w, true);
    contention_run(w, false);
    contention_run(w, true);
+   outside_frame_run(w, false);
+   outside_frame_run(w, true);
    ring_run(w, false, false);
    ring_run(w, true, false);
    ring_run(w, false, true);

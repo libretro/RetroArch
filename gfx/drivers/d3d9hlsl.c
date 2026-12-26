@@ -1423,12 +1423,37 @@ static void gfx_display_d3d9_hlsl_scissor_end(void *data, unsigned video_dims)
    IDirect3DDevice9_SetScissorRect(d3d9->dev, &rect);
 }
 
+#ifdef D3D9_HW_RENDER
+static void d3d9_hlsl_hw_enter(d3d9_video_t *d3d);
+static void d3d9_hlsl_hw_leave(d3d9_video_t *d3d);
+#endif
+
+/* Around what uses the device outside the frame. The video thread makes
+ * and drops fonts and textures between frames too, and a hardware core
+ * may be on the device then (libretro_d3d9.h). */
+static void d3d9_hlsl_device_begin(d3d9_video_t *d3d)
+{
+#ifdef D3D9_HW_RENDER
+   if (d3d)
+      d3d9_hlsl_hw_enter(d3d);
+#endif
+}
+
+static void d3d9_hlsl_device_end(d3d9_video_t *d3d)
+{
+#ifdef D3D9_HW_RENDER
+   if (d3d)
+      d3d9_hlsl_hw_leave(d3d);
+#endif
+}
+
 /*
  * FONT DRIVER
  */
 
 typedef struct
 {
+   d3d9_video_t                 *d3d;
    LPDIRECT3DTEXTURE9            texture;
    const font_renderer_driver_t *font_driver;
    void                         *font_data;
@@ -1459,7 +1484,10 @@ static void *d3d9_font_init(void *data,
       return NULL;
    }
 
+   font->d3d        = d3d;
    font->atlas      = font->font_driver->get_atlas(font->font_data);
+   /* The glyphs are drawn by now: the core waits for the upload alone */
+   d3d9_hlsl_device_begin(d3d);
    /* The atlas may grow, up to the largest texture the device takes;
     * the draw remakes the texture when the atlas's size has changed */
    {
@@ -1500,6 +1528,8 @@ static void *d3d9_font_init(void *data,
       }
    }
 
+   d3d9_hlsl_device_end(d3d);
+
    font->atlas->dirty = false;
    return font;
 }
@@ -1515,7 +1545,11 @@ static void d3d9_font_free(void *data, bool is_threaded)
       font->font_driver->free(font->font_data);
 
    if (font->texture)
+   {
+      d3d9_hlsl_device_begin(font->d3d);
       d3d9_tex_release(font->texture);
+      d3d9_hlsl_device_end(font->d3d);
+   }
 
    free(font->scratch_verts);
    free(font);
@@ -7297,9 +7331,11 @@ static uint32_t d3d9_hlsl_get_flags(void *data)
  * The core and the driver take turns on the device. Unthreaded they never
  * overlap and a turn is bookkeeping. Under the wrapper the turn is one
  * atomic word; a waiting frontend goes first, and a waiter parks on an
- * eventcount. Only frame, restore and a screenshot's poll and release
- * take the frontend's turn: the wrapper's other commands run while the
- * main thread waits. */
+ * eventcount. The frontend takes it for the frame, restore, a
+ * screenshot, and for the fonts and textures it makes,
+ * fills and drops (d3d9_hlsl_device_begin), which the video thread does
+ * between frames as well. The wrapper's other commands run while the main
+ * thread waits. */
 
 #define D3D9_HW_TURN_CORE     1
 #define D3D9_HW_TURN_FRONTEND 2
@@ -9470,15 +9506,11 @@ static void d3d9_hlsl_set_menu_texture_enable(void *data,
    d3d->menu->fullscreen         = full_screen;
 }
 
-static void d3d9_hlsl_set_menu_texture_frame(void *data,
+static void d3d9_hlsl_set_menu_texture_frame_internal(d3d9_video_t *d3d,
       const void *frame, bool rgb32, unsigned dims,
       float alpha)
 {
    D3DLOCKED_RECT d3dlr;
-   d3d9_video_t *d3d = (d3d9_video_t*)data;
-
-   if (!d3d || !d3d->menu)
-      return;
 
    if (       (!d3d->menu->tex)
             || (d3d->menu->tex_dims != dims)
@@ -9556,6 +9588,18 @@ static void d3d9_hlsl_set_menu_texture_frame(void *data,
    d3d9_tex_unlock((LPDIRECT3DTEXTURE9)d3d->menu->tex, 0, true);
 }
 
+static void d3d9_hlsl_set_menu_texture_frame(void *data,
+      const void *frame, bool rgb32, unsigned dims,
+      float alpha)
+{
+   d3d9_video_t *d3d = (d3d9_video_t*)data;
+   if (!d3d || !d3d->menu)
+      return;
+   d3d9_hlsl_device_begin(d3d);
+   d3d9_hlsl_set_menu_texture_frame_internal(d3d, frame, rgb32, dims, alpha);
+   d3d9_hlsl_device_end(d3d);
+}
+
 static void d3d9_hlsl_set_video_mode(void *data,
       unsigned dims,
       bool fullscreen)
@@ -9627,7 +9671,9 @@ static uintptr_t d3d9_hlsl_video_texture_load_wrap_d3d(void *data)
    struct d3d9_texture_info *info = (struct d3d9_texture_info*)data;
    if (!info)
       return 0;
+   d3d9_hlsl_device_begin((d3d9_video_t*)info->userdata);
    d3d9_hlsl_video_texture_load_d3d(info, &id);
+   d3d9_hlsl_device_end((d3d9_video_t*)info->userdata);
    return id;
 }
 #endif
@@ -9648,19 +9694,31 @@ uintptr_t d3d9_hlsl_load_texture(void *video_data, void *data,
             d3d9_hlsl_video_texture_load_wrap_d3d);
 #endif
 
+   d3d9_hlsl_device_begin((d3d9_video_t*)video_data);
    d3d9_hlsl_video_texture_load_d3d(&info, &id);
+   d3d9_hlsl_device_end((d3d9_video_t*)video_data);
    return id;
 }
 
+static void d3d9_hlsl_unload_texture_internal(d3d9_video_t *d3d,
+      uintptr_t id)
+{
+   d3d9_hlsl_device_begin(d3d);
+   d3d9_tex_release((LPDIRECT3DTEXTURE9)id);
+   d3d9_hlsl_device_end(d3d);
+}
+
 #ifdef HAVE_THREADS
+struct d3d9_hlsl_unload_cmd
+{
+   d3d9_video_t *d3d;
+   uintptr_t     id;
+};
+
 static uintptr_t d3d9_hlsl_video_texture_unload_wrap_d3d(void *data)
 {
-   uintptr_t id = (uintptr_t)data;
-   if (id)
-   {
-      LPDIRECT3DTEXTURE9 texid = (LPDIRECT3DTEXTURE9)id;
-      d3d9_tex_release(texid);
-   }
+   struct d3d9_hlsl_unload_cmd *cmd = (struct d3d9_hlsl_unload_cmd*)data;
+   d3d9_hlsl_unload_texture_internal(cmd->d3d, cmd->id);
    return 0;
 }
 #endif
@@ -9698,6 +9756,7 @@ static bool d3d9_hlsl_update_texture_internal(uintptr_t id,
 #ifdef HAVE_THREADS
 struct d3d9_hlsl_update_cmd
 {
+   d3d9_video_t               *d3d;
    const struct texture_image *ti;
    uintptr_t                   id;
 };
@@ -9705,18 +9764,23 @@ struct d3d9_hlsl_update_cmd
 static uintptr_t d3d9_hlsl_update_texture_wrap(void *data)
 {
    struct d3d9_hlsl_update_cmd *cmd = (struct d3d9_hlsl_update_cmd*)data;
-   return d3d9_hlsl_update_texture_internal(cmd->id, cmd->ti) ? cmd->id : 0;
+   bool updated;
+   d3d9_hlsl_device_begin(cmd->d3d);
+   updated = d3d9_hlsl_update_texture_internal(cmd->id, cmd->ti);
+   d3d9_hlsl_device_end(cmd->d3d);
+   return updated ? cmd->id : 0;
 }
 #endif
 
 static enum video_texture_update d3d9_hlsl_update_texture(void *video_data,
       uintptr_t id, const struct texture_image *ti, bool threaded)
 {
-   (void)video_data;
+   bool updated;
 #ifdef HAVE_THREADS
    if (threaded)
    {
       struct d3d9_hlsl_update_cmd cmd;
+      cmd.d3d = (d3d9_video_t*)video_data;
       cmd.ti = ti;
       cmd.id = id;
       return (video_thread_texture_handle(&cmd,
@@ -9724,14 +9788,15 @@ static enum video_texture_update d3d9_hlsl_update_texture(void *video_data,
             ? VIDEO_TEXTURE_UPDATE_DONE : VIDEO_TEXTURE_UPDATE_REFUSED;
    }
 #endif
-   return (d3d9_hlsl_update_texture_internal(id, ti))
-      ? VIDEO_TEXTURE_UPDATE_DONE : VIDEO_TEXTURE_UPDATE_REFUSED;
+   d3d9_hlsl_device_begin((d3d9_video_t*)video_data);
+   updated = d3d9_hlsl_update_texture_internal(id, ti);
+   d3d9_hlsl_device_end((d3d9_video_t*)video_data);
+   return updated ? VIDEO_TEXTURE_UPDATE_DONE : VIDEO_TEXTURE_UPDATE_REFUSED;
 }
 
 static void d3d9_hlsl_unload_texture(void *data,
       bool threaded, uintptr_t id)
 {
-   LPDIRECT3DTEXTURE9 texid;
    if (!id)
       return;
 
@@ -9742,14 +9807,16 @@ static void d3d9_hlsl_unload_texture(void *data,
     * d3d9_hlsl_load_texture above. */
    if (threaded)
    {
-      video_thread_texture_handle((void*)id,
+      struct d3d9_hlsl_unload_cmd cmd;
+      cmd.d3d = (d3d9_video_t*)data;
+      cmd.id  = id;
+      video_thread_texture_handle(&cmd,
             d3d9_hlsl_video_texture_unload_wrap_d3d);
       return;
    }
 #endif
 
-   texid = (LPDIRECT3DTEXTURE9)id;
-   d3d9_tex_release(texid);
+   d3d9_hlsl_unload_texture_internal((d3d9_video_t*)data, id);
 }
 
 /* The next frame's texture, lent to the core to write its frame into */
@@ -9934,8 +10001,12 @@ static bool d3d9_hlsl_record_read(void *data, uint8_t *buffer, bool bgrx,
 static bool d3d9_hlsl_read_viewport_begin(void *data, video_readback_t *rb,
       bool hdr)
 {
+   bool began;
    (void)hdr;
-   if (!d3d9_screenshot_begin((d3d9_video_t*)data, rb))
+   d3d9_hlsl_device_begin((d3d9_video_t*)data);
+   began = d3d9_screenshot_begin((d3d9_video_t*)data, rb);
+   d3d9_hlsl_device_end((d3d9_video_t*)data);
+   if (!began)
       return false;
 #ifdef D3D9_HW_RENDER
    rb->poll    = d3d9_hlsl_screenshot_poll;
@@ -9944,6 +10015,20 @@ static bool d3d9_hlsl_read_viewport_begin(void *data, video_readback_t *rb,
    return true;
 }
 #endif
+
+static uintptr_t d3d9_hlsl_load_texture_compressed(void *data,
+      const struct texture_compressed *tc, bool threaded,
+      enum texture_filter_type filter_type)
+{
+   uintptr_t id;
+   /* Declined there under threading, on the main thread: no turn to take */
+   if (threaded)
+      return 0;
+   d3d9_hlsl_device_begin((d3d9_video_t*)data);
+   id = d3d9_load_texture_compressed(data, tc, threaded, filter_type);
+   d3d9_hlsl_device_end((d3d9_video_t*)data);
+   return id;
+}
 
 static const video_poke_interface_t d3d9_hlsl_poke_interface = {
    d3d9_hlsl_get_flags,
@@ -9982,7 +10067,7 @@ static const video_poke_interface_t d3d9_hlsl_poke_interface = {
    NULL, /* set_hdr_scanlines */
    NULL, /* set_hdr_subpixel_layout */
    d3d9_supports_texture_format,
-   d3d9_load_texture_compressed,
+   d3d9_hlsl_load_texture_compressed,
    NULL, /* present_last */
    d3d9_hlsl_get_last_present_time,
 #ifdef D3D9_HW_RENDER
@@ -10267,7 +10352,11 @@ end:
 
 static bool d3d9_hlsl_read_viewport(void *data, uint8_t *buffer, bool is_idle)
 {
-   return d3d9_hlsl_read_viewport_internal(data, buffer, is_idle, false);
+   bool ret;
+   d3d9_hlsl_device_begin((d3d9_video_t*)data);
+   ret = d3d9_hlsl_read_viewport_internal(data, buffer, is_idle, false);
+   d3d9_hlsl_device_end((d3d9_video_t*)data);
+   return ret;
 }
 
 static bool d3d9_hlsl_read_viewport_bgrx(void *data, uint8_t *buffer,
