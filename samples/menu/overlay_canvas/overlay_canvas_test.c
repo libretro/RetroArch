@@ -1833,7 +1833,7 @@ static void check_shared_previews(void)
    view.w = 600;
    view.h = 320;
    control_count = 4;
-   large_radius[0] = large_radius[3] = 0.1f;
+   large_radius[0] = large_radius[1] = large_radius[3] = 0.1f;
    if (!menu_overlay_canvas_open(&selected))
       abort();
    bank = overlay_canvas.bank;
@@ -1890,6 +1890,15 @@ static void check_shared_previews(void)
    overlay_canvas_resize_preview(&view, true);
    assert(bank->sprites[0].preview != ring && bank->sprites[3].preview == ring);
    overlay_canvas_publish();
+   /* The surviving sibling can still lend its preview after the first
+    * button changes. It need not precede the new borrower on the page. */
+   edited_art[1] = edited_art[3];
+   bank->sprites[1].restyled = true;
+   overlay_canvas_invalidate_preview(&bank->sprites[1]);
+   bank->next_preview = 1;
+   overlay_canvas_resize_preview(&view, true);
+   assert(bank->sprites[1].preview == ring);
+   overlay_canvas_publish();
    edited_art[3] = edited_art[0];
    overlay_canvas_invalidate_preview(&bank->sprites[3]);
    bank->next_preview = 3;
@@ -1900,7 +1909,8 @@ static void check_shared_previews(void)
    overlay_canvas_resize_preview(&view, true);
    assert(bank->sprites[0].preview != bank->sprites[3].preview);
    overlay_canvas_publish();
-   edited_art[0] = edited_art[3] = NULL;
+   assert(bank->sprites[1].preview == ring);
+   edited_art[0] = edited_art[1] = edited_art[3] = NULL;
    large_radius[3] = 0.1f;
    overlay_canvas_free();
    control_count = 1;
