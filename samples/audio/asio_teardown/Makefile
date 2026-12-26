@@ -24,7 +24,7 @@ SOURCES_C := \
 CFLAGS  += -Wall -Werror=implicit-function-declaration \
            -DHAVE_THREADS -D_GNU_SOURCE $(TEST_DEFINES)
 
-ifeq ($(findstring mingw,$(CC)),)
+ifeq ($(findstring mingw,$(sample_machine)),)
    LDFLAGS += -lpthread
    RUN     := ./$(TARGET)
 else

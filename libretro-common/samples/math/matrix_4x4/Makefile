@@ -11,7 +11,7 @@ OBJS := $(call sample_objs,$(SOURCES:.c=.o))
 # An undeclared function returns an int, which no math function does
 CFLAGS += -Wall -Werror=implicit-function-declaration -pedantic -std=c89 -D_GNU_SOURCE -g1 -O2 -I$(LIBRETRO_COMM_DIR)/include
 
-ifneq ($(findstring mingw,$(CC)),)
+ifneq ($(findstring mingw,$(sample_machine)),)
    EXE := .exe
 endif
 

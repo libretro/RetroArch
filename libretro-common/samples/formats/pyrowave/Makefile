@@ -1,5 +1,8 @@
 include ../../sample_objdir.mk
 
+ifneq ($(findstring mingw,$(sample_machine)),)
+EXE := .exe
+endif
 TARGET := rpyrowave_test$(EXE)
 TARGET_TEST := rpyrowave_stream_test$(EXE)
 TARGET_TEST2 := rpyrowave_stream_tcp_test$(EXE)

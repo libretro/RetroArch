@@ -4,7 +4,7 @@ TARGET := wasapi_presentation_test.exe
 CC ?= cc
 CFLAGS += -O2 -std=gnu89 -Wall -Wextra -I$(COMMON)/include -I$(RA)/deps -I$(RA) \
           -DRARCH_INTERNAL -DHAVE_THREADS -DHAVE_PYROWAVE
-WINDOWS := $(if $(findstring mingw,$(CC)),1,$(if $(filter Windows_NT,$(OS)),1,0))
+WINDOWS := $(if $(findstring mingw,$(shell $(CC) -dumpmachine)),1,$(if $(filter Windows_NT,$(OS)),1,0))
 ifeq ($(WINDOWS),1)
 CFLAGS += -DHAVE_WASAPI -D_WIN32_WINNT=0x0602
 # The clock piece of record_pyrowave_core.c

@@ -7,7 +7,7 @@ SRC = smb_test.c $(COMMON)/net/net_smb2.c $(COMMON)/net/net_krb5.c $(COMMON)/net
       $(COMMON)/vfs/vfs_implementation.c $(COMMON)/file/file_path.c $(COMMON)/string/rstrtod.c $(COMMON)/file/file_path_io.c $(COMMON)/time/rtime.c \
       $(COMMON)/features/features_cpu.c $(COMMON)/compat/compat_strl.c $(COMMON)/compat/fopen_utf8.c \
       $(COMMON)/string/stdstring.c $(COMMON)/encodings/encoding_utf.c
-ifneq (,$(findstring mingw,$(CC))$(findstring MINGW,$(MSYSTEM))$(findstring Windows,$(OS)))
+ifneq (,$(findstring mingw,$(shell $(CC) -dumpmachine))$(findstring MINGW,$(MSYSTEM))$(findstring Windows,$(OS)))
    LDLIBS += -lws2_32 -liphlpapi
 else
    # file mapping as the shipping build has it (Win32 maps without it)
@@ -24,7 +24,7 @@ smb_dir_bounds_test: $(BOUNDS_SRC) $(COMMON)/net/net_smb2.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(BOUNDS_SRC) $(LDLIBS) -o $@
 
 # GNU linkers can count requests without changing the client.
-ifneq (,$(findstring Linux,$(shell uname -s))$(findstring mingw,$(CC))$(findstring MINGW,$(MSYSTEM)))
+ifneq (,$(findstring Linux,$(shell uname -s))$(findstring mingw,$(shell $(CC) -dumpmachine))$(findstring MINGW,$(MSYSTEM)))
 STAT_COUNT_FLAGS = -DSMB_TEST_STAT_COUNT -DSMB_TEST_CONNECT_COUNT -Wl,--wrap=rsmb_stat -Wl,--wrap=rsmb_connect
 CONNECT_COUNT_FLAGS = -DSMB_TEST_CONNECT_COUNT -Wl,--wrap=smb2_connect_share
 endif

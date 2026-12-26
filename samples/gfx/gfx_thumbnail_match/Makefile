@@ -8,7 +8,7 @@ REPO_ROOT := ../../..
 
 SOURCES := gfx_thumbnail_match_test.c
 
-ifneq ($(findstring mingw,$(CC)),)
+ifneq ($(findstring mingw,$(sample_machine)),)
    EXE := .exe
 else
    EXE :=

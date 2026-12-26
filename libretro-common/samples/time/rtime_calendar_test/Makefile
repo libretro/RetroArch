@@ -17,7 +17,11 @@ ifneq ($(SANITIZER),)
    LDFLAGS += -fsanitize=$(SANITIZER)
 endif
 
+ifneq ($(findstring mingw,$(sample_machine)),)
+all: $(TARGET)
+else
 all: $(TARGET) $(TARGET_TEST)
+endif
 $(TARGET): $(OBJS)
 	$(CC) -o $@ $(OBJS) $(LDFLAGS)
 $(TARGET_TEST): $(SOURCES_C)

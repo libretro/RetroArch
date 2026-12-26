@@ -113,8 +113,9 @@ NET_IFINFO_C = \
 					$(LIBRETRO_COMM_DIR)/compat/compat_strl.c \
 					net_ifinfo_test.c
 
-ifeq ($(platform), win)
-CFLAGS += -liphlpapi -lws2_32
+ifneq ($(findstring mingw,$(sample_machine)),)
+NET_LIBS := -liphlpapi -lws2_32
+endif
 
 # The samples workflow passes SANITIZER=address,undefined to every
 # sample dir.  Without this block the variable was accepted and
@@ -123,8 +124,6 @@ CFLAGS += -liphlpapi -lws2_32
 ifneq ($(SANITIZER),)
    CFLAGS  := -fsanitize=$(SANITIZER) -fno-omit-frame-pointer $(CFLAGS)
    LDFLAGS := -fsanitize=$(SANITIZER) $(LDFLAGS)
-endif
-
 endif
 
 NET_IFINFO_OBJS := $(call sample_objs,$(NET_IFINFO_C:.c=.o))
@@ -141,19 +140,19 @@ $(SAMPLE_OBJDIR)/%.o: $$(call sample_src,$$*).c
 	$(CC) $(INCFLAGS) $< -c $(CFLAGS) -o $@
 
 http_parse_test: $(HTTP_PARSE_TEST_OBJS)
-	$(CC) $(INCFLAGS) $(HTTP_PARSE_TEST_OBJS) $(CFLAGS) -o $@
+	$(CC) $(INCFLAGS) $(HTTP_PARSE_TEST_OBJS) $(CFLAGS) $(NET_LIBS) -o $@
 
 http_test: $(HTTP_TEST_OBJS)
-	$(CC) $(INCFLAGS) $(HTTP_TEST_OBJS) $(CFLAGS) -o $@
+	$(CC) $(INCFLAGS) $(HTTP_TEST_OBJS) $(CFLAGS) $(NET_LIBS) -o $@
 
 net_upnp_test: $(UPNP_TEST_OBJS)
-	$(CC) $(INCFLAGS) $(UPNP_TEST_OBJS) $(CFLAGS) -lpthread -o $@
+	$(CC) $(INCFLAGS) $(UPNP_TEST_OBJS) $(CFLAGS) -lpthread $(NET_LIBS) -o $@
 
 net_http_options_test: $(HTTP_OPTIONS_TEST_OBJS)
-	$(CC) $(INCFLAGS) $(HTTP_OPTIONS_TEST_OBJS) $(CFLAGS) -lpthread -o $@
+	$(CC) $(INCFLAGS) $(HTTP_OPTIONS_TEST_OBJS) $(CFLAGS) -lpthread $(NET_LIBS) -o $@
 
 net_ifinfo: $(NET_IFINFO_OBJS)
-	$(CC) $(INCFLAGS) $(NET_IFINFO_OBJS) $(CFLAGS) -o $@
+	$(CC) $(INCFLAGS) $(NET_IFINFO_OBJS) $(CFLAGS) $(NET_LIBS) -o $@
 
 clean:
 	rm -rf $(SAMPLE_OBJDIR)

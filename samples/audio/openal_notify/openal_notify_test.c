@@ -213,8 +213,10 @@ static void run(int notify)
                sleeps);
          CHECK(notifies > 0, "OpenAL never notified");
       }
+#ifndef _WIN32 /* no nanosleep() to count there */
       else
          CHECK(sleeps > 0, "without notifications the driver must wait on its fallback");
+#endif
       audio_openal.free(h);
       if (notify)
          CHECK(removes == 1, "the notification was removed %u times", removes);

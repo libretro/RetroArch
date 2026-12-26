@@ -40,7 +40,7 @@ SOURCES := net_retropad_repeat_test.c \
    $(LRC)/vfs/vfs_implementation.c
 
 LIBS := -lm
-ifneq ($(findstring mingw,$(CC)),)
+ifneq ($(findstring mingw,$(shell $(CC) -dumpmachine)),)
    LIBS += -lws2_32 -liphlpapi
 endif
 ifeq ($(OS),Windows_NT)

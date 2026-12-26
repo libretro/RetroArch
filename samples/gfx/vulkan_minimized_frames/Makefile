@@ -22,7 +22,7 @@ SOURCES := vulkan_minimized_frames_test.c \
            $(LIBRETRO_COMM_DIR)/encodings/encoding_utf.c
 
 # Windows (mingw-w64, run under Wine): the Win32 WSI build of the file
-ifneq ($(findstring mingw,$(CC)),)
+ifneq ($(findstring mingw,$(sample_machine)),)
    EXE     := .exe
    SOURCES += $(REPO_ROOT)/gfx/common/d3d_driver_pacing.c \
               $(LIBRETRO_COMM_DIR)/gfx/nvidia/nvapi_loader.c \

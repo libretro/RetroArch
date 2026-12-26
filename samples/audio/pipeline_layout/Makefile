@@ -11,7 +11,7 @@ ifneq ($(SANITIZER),)
 CFLAGS += -fsanitize=$(SANITIZER) -g1 -fno-omit-frame-pointer
 LDFLAGS += -fsanitize=$(SANITIZER)
 endif
-SOURCES = pipeline_layout_test.c $(COMMON)/queues/retro_spsc.c $(COMMON)/rthreads/rthreads.c
+SOURCES = pipeline_layout_test.c $(COMMON)/queues/retro_spsc.c $(COMMON)/rthreads/rthreads.c $(COMMON)/time/rtime.c
 all: pipeline_layout_test
 pipeline_layout_test: $(SOURCES) ../../../audio/audio_pipeline_layout.h
 	$(CC) $(CFLAGS) $(SOURCES) $(LDFLAGS) -o $@

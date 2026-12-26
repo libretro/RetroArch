@@ -13,7 +13,7 @@ TARGET := rslc_remap_test
 
 ifeq ($(OS),Windows_NT)
 GL ?= 0
-else ifneq ($(findstring mingw,$(CC)),)
+else ifneq ($(findstring mingw,$(sample_machine)),)
 GL ?= 0
 else
 GL ?= 1

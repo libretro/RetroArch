@@ -38,7 +38,7 @@ SOURCES := core_load_check_test.c \
            $(LIBRETRO_COMM_DIR)/rthreads/retro_eventcount.c \
            $(LIBRETRO_COMM_DIR)/time/rtime.c
 
-ifneq ($(findstring mingw,$(CC)),)
+ifneq ($(findstring mingw,$(sample_machine)),)
    EXE       := .exe
    LIB_EXT   := .dll
    LIB_FLAGS :=

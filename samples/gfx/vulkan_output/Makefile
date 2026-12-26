@@ -31,7 +31,7 @@ CFLAGS  += -Wall -std=gnu99 -g1 -O0 \
            -I$(LIBRETRO_COMM_DIR)/include
 
 # The fake surface is an Xlib one, but for mingw-w64 (Win32)
-ifeq ($(findstring mingw,$(CC))$(filter Windows_NT,$(OS)),)
+ifeq ($(findstring mingw,$(sample_machine))$(filter Windows_NT,$(OS)),)
    CFLAGS  += -DHAVE_XLIB
    LDFLAGS += -lpthread -ldl
 else

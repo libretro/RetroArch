@@ -158,12 +158,13 @@ static void test_active_helper(void)
    CHECK( cheat_manager_user_dir_active("a/db", "a/dbx"));
    CHECK( cheat_manager_user_dir_active("a/dbx", "a/db"));
    CHECK(!cheat_manager_user_dir_active("a//db", "a//db//"));
-   CHECK( cheat_manager_user_dir_active("a/db", "a/Db"));
 #ifdef _WIN32
+   CHECK(!cheat_manager_user_dir_active("a/db", "a/Db"));
    CHECK(!cheat_manager_user_dir_active("a/db", "a\\db"));
    CHECK(!cheat_manager_user_dir_active("C:\\RA\\cheats", "c:/ra/cheats/"));
    CHECK( cheat_manager_user_dir_active("C:\\RA\\cheats", "c:/ra/cheatz"));
 #else
+   CHECK( cheat_manager_user_dir_active("a/db", "a/Db"));
    CHECK( cheat_manager_user_dir_active("a/db", "a\\db"));
 #endif
 }

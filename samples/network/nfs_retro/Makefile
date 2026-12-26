@@ -5,7 +5,7 @@ CPPFLAGS += -I$(COMMON)/include -D_GNU_SOURCE
 SRC = nfs_test.c $(COMMON)/net/net_nfs3.c $(COMMON)/net/net_socket.c $(COMMON)/net/net_compat.c \
       $(COMMON)/features/features_cpu.c $(COMMON)/time/rtime.c $(COMMON)/compat/compat_strl.c \
       $(COMMON)/string/stdstring.c $(COMMON)/encodings/encoding_utf.c
-ifneq (,$(findstring mingw,$(CC))$(findstring MINGW,$(MSYSTEM))$(findstring Windows,$(OS)))
+ifneq (,$(findstring mingw,$(shell $(CC) -dumpmachine))$(findstring MINGW,$(MSYSTEM))$(findstring Windows,$(OS)))
    LDLIBS += -lws2_32 -liphlpapi
 else
    # file mapping as the shipping build has it (Win32 maps without it)

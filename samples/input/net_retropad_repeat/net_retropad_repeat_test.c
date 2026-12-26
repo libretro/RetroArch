@@ -198,6 +198,7 @@ int main(void)
       printf("FAIL net_retropad_repeat_test: no socket on port %u\n", port);
       return 1;
    }
+   freeaddrinfo_retro((struct addrinfo*)addr);
    snprintf(port_text, sizeof(port_text), "%u", port);
 
    retro_set_environment(environment);

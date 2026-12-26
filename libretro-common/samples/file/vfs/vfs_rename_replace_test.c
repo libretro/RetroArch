@@ -29,6 +29,10 @@
  *   frontend  - under a frontend VFS whose rename refuses an existing
  *               destination, as the libretro VFS API allows, an
  *               existing file is still replaced.
+ *
+ * Windows replaces a file in one MoveFileExW(), whatever the VFS is
+ * built as, so there the calls are not counted, no aside is made, and
+ * the lanes about one are left out.
  */
 
 /* The *_impl functions and the VFS interface's callbacks share a
@@ -210,8 +214,10 @@ int main(void)
          "fresh write failed");
    print_counts("fresh");
    CHECK(content_is(TARGET, v1), "fresh content wrong");
+#ifndef _WIN32
    CHECK(n_stat == 1 && n_rename == 1 && n_rename_refused == 0,
          "fresh write took more than one stat and one rename");
+#endif
    CHECK(n_remove == 0, "fresh write removed something");
 
    /* overwrite */
@@ -225,6 +231,7 @@ int main(void)
    CHECK(n_remove_missing == 0,
          "overwrite removed a name that did not exist");
 
+#ifndef _WIN32
    /* leftover aside from an interrupted run */
    put(ASIDE, "stale");
    reset_counts();
@@ -245,6 +252,7 @@ int main(void)
    CHECK(content_is(TARGET, v3), "a refused replacement lost the old file");
    CHECK(!exists(ASIDE) && !exists(TEMP),
          "a refused replacement left a file beside the target");
+#endif
 
    /* restore: the source is named as the aside would be */
    put(TARGET, "current");
@@ -257,6 +265,7 @@ int main(void)
    CHECK(!exists(ASIDE) && !exists(ASIDE2),
          "restore lane left a file beside the target");
 
+#ifndef _WIN32
    /* restore_case */
    put(TARGET, "current");
    put(ASIDE, "stale");
@@ -269,6 +278,7 @@ int main(void)
          "restore_case lane left a file beside the target");
    printf("[restore_case] source matched regardless of case\n");
    __real_remove(ASIDE);
+#endif
 
    /* lent: the caller's own temporary name */
    put(TARGET, "current");

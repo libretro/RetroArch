@@ -21,6 +21,7 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <stdint.h>
 #include <net/net_http.h>
 #include <net/net_compat.h>
@@ -37,7 +38,7 @@
  *    3. check net_http_connection_done for success
  *    4. net_http_new(conn)  -- transfer handle
  *    5. loop net_http_update until transfer is complete
- *    6. net_http_data -- fetch the response body
+ *    6. net_http_data -- fetch the response body, the caller's to free
  *    7. net_http_delete + net_http_connection_free
  */
 static int http_get_and_print(const char *url)
@@ -78,6 +79,7 @@ static int http_get_and_print(const char *url)
    data = net_http_data(http, &_len, false);
    if (data && _len > 0)
       printf("%.*s\n", (int)(_len < 256 ? _len : 256), (const char*)data);
+   free(data);
 
    net_http_delete(http);
    net_http_connection_free(conn);

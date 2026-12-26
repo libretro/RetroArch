@@ -13,7 +13,7 @@ THR_SRC = tls_threads.c $(filter-out tls_fetch.c,$(SRC)) $(COMMON)/rthreads/rthr
       $(COMMON)/rthreads/retro_eventcount.c
 
 # Winsock on Windows (MSYS2 / MinGW, or a cross build with a *-w64-mingw32 CC).
-ifneq (,$(findstring mingw,$(CC))$(findstring MINGW,$(MSYSTEM))$(findstring Windows,$(OS)))
+ifneq (,$(findstring mingw,$(shell $(CC) -dumpmachine))$(findstring MINGW,$(MSYSTEM))$(findstring Windows,$(OS)))
    LDLIBS += -lws2_32 -liphlpapi
 endif
 

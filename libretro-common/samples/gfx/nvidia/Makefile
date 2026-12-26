@@ -30,13 +30,13 @@ SOURCES := \
 
 OBJS := $(call sample_objs,$(SOURCES:.c=.o))
 
-ifneq ($(findstring mingw,$(CC)),)
+ifneq ($(findstring mingw,$(sample_machine)),)
    EXE     := .exe
    FAKES   := _nvngx.dll nvapi64.dll nvidia_loader_test_feature/nvngx_dlss.dll \
               nvidia_loader_test_snippet/nvngx_dlss.dll nvidia_loader_test_feature/OptiScaler.dll
    LDLIBS  := -ladvapi32
-   RUNNER  ?= wine
-   WINDRES ?= $(patsubst %gcc,%windres,$(CC))
+   RUNNER  ?= $(if $(filter Windows_NT,$(OS)),,wine)
+   WINDRES ?= $(if $(filter %-gcc,$(CC)),$(CC:gcc=windres),windres)
 else
    EXE     :=
    FAKES   := libnvidia-ngx.so.1 nvidia_loader_test_feature/libnvidia-ngx-dlss.so.310.2.1 \

@@ -45,7 +45,7 @@ SOURCES := vulkan_upscaler_test.c \
            $(LIBRETRO_COMM_DIR)/rthreads/retro_eventcount.c \
            $(LIBRETRO_COMM_DIR)/features/features_cpu.c
 
-ifneq ($(findstring mingw,$(CC)),)
+ifneq ($(findstring mingw,$(sample_machine)),)
    # session_cache.c builds in gfx/common/vulkan_common.c, whose DLSS
    # session cache is Win64-only
    SOURCES += ../vulkan_output/stubs_win32.c \
@@ -55,7 +55,7 @@ ifneq ($(findstring mingw,$(CC)),)
    EXE    := .exe
    FAKE   := _nvngx.dll nvngx_dlss.dll Zdir_fsr/amd_fidelityfx_vk.dll Zdir_xess/libxess.dll
    LDLIBS := -ladvapi32
-   RUNNER ?= wine
+   RUNNER ?= $(if $(filter Windows_NT,$(OS)),,wine)
    SOFLAGS :=
 else
    EXE    :=
@@ -93,7 +93,7 @@ libnvidia-ngx.so.1: fake_ngx.c fake_ngx.h
 
 # (with its file version resource on Windows, as the real one has)
 nvngx_dlss.dll: $(FAKE_DLSS) $(FAKE_DLSS:.c=.rc)
-	$(patsubst %gcc,%windres,$(CC)) -o fake_dlss_res.o $(FAKE_DLSS:.c=.rc)
+	$(if $(filter %-gcc,$(CC)),$(CC:gcc=windres),windres) -o fake_dlss_res.o $(FAKE_DLSS:.c=.rc)
 	$(CC) -shared -O1 -Wall -o $@ $< fake_dlss_res.o
 
 libnvidia-ngx-dlss.so.310.2.1: $(FAKE_DLSS)
