@@ -85,6 +85,9 @@ void rsmb_set_domain(struct rsmb_ctx *c, const char *domain);
  * default of 10. */
 /* TCP port; 0 (the default) means 445. */
 void rsmb_set_port(struct rsmb_ctx *c, uint16_t port);
+/* Whether the connection was there, and then lost: a server that is off or
+ * is not found, and one that said no, may as well not be asked again. */
+int rsmb_was_cut(const struct rsmb_ctx *c);
 /* The session of a context whose connection was lost, for the next one to
  * tell the server at rsmb_connect(): what that has open, and locks others
  * out of, is closed without waiting for the server to miss it. */

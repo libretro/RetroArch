@@ -203,6 +203,7 @@ struct rsmb_ctx
    char    *password;
    char    *domain;
    uint64_t session_id;
+   uint8_t  cut;              /* rsmb_was_cut()'s */
    uint64_t previous;         /* PreviousSessionId: rsmb_set_previous() */
    uint64_t message_id;
    uint32_t tree_id;
@@ -459,6 +460,7 @@ static int rsmb_send_raw(struct rsmb_ctx *c, const uint8_t *msg, size_t len)
    if (!rsmb_transfer(c, nb, 4 + len, true))
    {
       rsmb_err(c, "send failed or timed out");
+      c->cut  |= c->fd >= 0;
       c->phase = RSMB_PHASE_CONNECT;
       rsmb_drop(c);
       return -1;
@@ -474,6 +476,7 @@ static int rsmb_recv_raw(struct rsmb_ctx *c, size_t *len)
    if (!rsmb_transfer(c, nb, 4, false))
    {
       rsmb_err(c, "receive failed or timed out");
+      c->cut  |= c->fd >= 0;
       c->phase = RSMB_PHASE_CONNECT;
       rsmb_drop(c);
       return -1;
@@ -489,6 +492,7 @@ static int rsmb_recv_raw(struct rsmb_ctx *c, size_t *len)
    if (!rsmb_transfer(c, c->rx, n, false))
    {
       rsmb_err(c, "receive failed or timed out");
+      c->cut  |= c->fd >= 0;
       c->phase = RSMB_PHASE_CONNECT;
       rsmb_drop(c);
       return -1;
@@ -752,6 +756,9 @@ static int rsmb_recv_bytes(struct rsmb_ctx *c, uint8_t *dst, size_t len)
    if (len && !rsmb_transfer(c, dst, len, false))
    {
       rsmb_err(c, "receive failed or timed out");
+      c->cut  |= c->fd >= 0;
+      c->phase = RSMB_PHASE_CONNECT;
+      rsmb_drop(c);
       return -1;
    }
    return 0;
@@ -2018,6 +2025,7 @@ void rsmb_set_domain(struct rsmb_ctx *c, const char *domain)     { rsmb_set_str(
 
 void rsmb_set_port(struct rsmb_ctx *c, uint16_t port) { c->port = port; }
 
+int rsmb_was_cut(const struct rsmb_ctx *c) { return c->cut; }
 uint64_t rsmb_get_session(const struct rsmb_ctx *c) { return c->session_id; }
 void rsmb_set_previous(struct rsmb_ctx *c, uint64_t session) { c->previous = session; }
 
@@ -2054,6 +2062,7 @@ int rsmb_connect(struct rsmb_ctx *c, const char *server, const char *share)
       return -1;
    rsmb_disconnect(c);
    strlcpy(c->server, server, sizeof(c->server));
+   c->cut   = 0;
    c->phase = RSMB_PHASE_RESOLVE;
    fd = socket_init((void**)&addr, c->port ? c->port : SMB2_PORT, server, SOCKET_TYPE_STREAM, AF_UNSPEC);
    if (fd < 0 || !addr)

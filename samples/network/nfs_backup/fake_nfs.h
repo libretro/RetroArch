@@ -68,6 +68,9 @@ typedef struct
    int         ahead_ends;   /* no place for the one after so many */
    int         ahead_fails;  /* so many of them fail, as is told later */
    int         cuts;         /* listings end early, and say so */
+   int         cut_connects; /* so many go once there */
+   int         refuse_connects;
+   unsigned    connects;
    unsigned    requests;
    unsigned    drop_at;      /* this one gets no answer, ... */
    int         drop_done;    /* ... and is done, or not */

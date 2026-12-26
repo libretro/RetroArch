@@ -49,6 +49,9 @@
 /* A server that is lost is tried again up to so many times that far apart,
  * in ms, and for no longer than a request may take */
 #define NFS_CONNECT_TRIES 5
+/* and at the start of a sync, where the server may be off for all that is
+ * known: only one that was there and is lost is, the first time at once */
+#define NFS_BEGIN_TRIES   3
 #ifndef NFS_CONNECT_WAIT
 #define NFS_CONNECT_WAIT  1000
 #endif
@@ -335,6 +338,8 @@ static bool nfs_sync_begin(cloud_sync_complete_handler_t cb,
    nfs_sync_scratch_t *s        = NULL;
    struct rnfs_ctx    *ctx      = NULL;
    size_t              _len     = 0;
+   unsigned            tries;
+   retro_time_t        start;
 
    if (string_is_empty(server) || string_is_empty(export_path))
    {
@@ -351,13 +356,6 @@ static bool nfs_sync_begin(cloud_sync_complete_handler_t cb,
          (uint16_t)nfs_set.mount_port);
    rnfs_set_version(ctx, nfs_set.version);
    rnfs_set_readahead(ctx, nfs_set.readahead * 1024);
-
-   RARCH_LOG(NFSPFX "Connecting to %s:%s\n", server, export_path);
-   if (rnfs_connect(ctx, server, export_path) != 0)
-   {
-      RARCH_ERR(NFSPFX "Connect failed: %s\n", rnfs_get_error(ctx));
-      goto fail;
-   }
 
    /* <subdir>/cloud_sync with no empty components: leading,
     * trailing and repeated slashes in the setting are dropped */
@@ -378,9 +376,27 @@ static bool nfs_sync_begin(cloud_sync_complete_handler_t cb,
       RARCH_ERR(NFSPFX "NFS subdirectory is too long\n");
       goto fail;
    }
-   strlcpy(s->dir, s->base, sizeof(s->dir));
-   if (!nfs_sync_mkdirs(ctx, s->dir))
-      goto fail;
+   start = cpu_features_get_time_usec();
+   for (tries = 1; ; tries++)
+   {
+      unsigned before = rnfs_get_unanswered(ctx);
+      RARCH_LOG(NFSPFX "Connecting to %s:%s\n", server, export_path);
+      if (rnfs_connect(ctx, server, export_path) != 0)
+         RARCH_ERR(NFSPFX "Connect failed: %s\n", rnfs_get_error(ctx));
+      else
+      {
+         strlcpy(s->dir, s->base, sizeof(s->dir));
+         if (nfs_sync_mkdirs(ctx, s->dir))
+            break;
+      }
+      if (     rnfs_get_unanswered(ctx) == before || tries == NFS_BEGIN_TRIES
+            || cpu_features_get_time_usec() - start
+               >= (retro_time_t)(nfs_set.timeout ? nfs_set.timeout : 10) * 1000000)
+         goto fail;
+      RARCH_WARN(NFSPFX "Connection lost, connecting again\n");
+      if (tries > 1)
+         retro_sleep(NFS_CONNECT_WAIT);
+   }
 
    s->no_links = false;
    s->no_same  = false;

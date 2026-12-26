@@ -261,6 +261,7 @@ struct rnfs_ctx
    unsigned behinds;
    uint32_t behind_slots;           /* the slots in use */
    uint8_t  behind_failed;
+   uint8_t  answered;               /* the call that failed was, with no result */
    unsigned unanswered;             /* rnfs_get_unanswered()'s */
    /* rnfs_put_begin()'s, for rnfs_put_end() */
    uint8_t  no_put;                 /* this server does not */
@@ -757,6 +758,7 @@ static int rnfs_rpc_recv(struct rnfs_ctx *c, int fd, uint32_t *xid_out, struct x
            | ((uint32_t)hdr[2] << 8) | hdr[3];
       if (rlen + frag > c->buf_size)
       {
+         c->answered = 1;
          rnfs_err(c, "reply too large");
          return -1;
       }
@@ -772,7 +774,10 @@ static int rnfs_rpc_recv(struct rnfs_ctx *c, int fd, uint32_t *xid_out, struct x
    }
 
    reply->p = c->rx; reply->end = c->rx + rlen; reply->fail = 0;
-   return rnfs_rpc_reply(c, xid_out, reply);
+   if (rnfs_rpc_reply(c, xid_out, reply) == 0)
+      return 0;
+   c->answered = 1;
+   return -1;
 }
 
 static void rnfs_drop(struct rnfs_ctx *c);
@@ -781,6 +786,7 @@ static int rnfs_rpc(struct rnfs_ctx *c, int fd, uint32_t prog, uint32_t vers,
       uint32_t proc, const uint8_t *args, size_t args_len, struct xdr *reply)
 {
    uint32_t xid, got;
+   c->answered = 0;
    if (rnfs_rpc_send(c, fd, prog, vers, proc, args, args_len, &xid) != 0)
       goto fail;
    do
@@ -794,10 +800,9 @@ fail:
     * arriving late would answer the next call. The next call dials
     * afresh. */
    if (fd == c->fd)
-   {
       rnfs_drop(c);
+   if (!c->answered)
       c->unanswered++;
-   }
    return -1;
 }
 

@@ -1307,6 +1307,38 @@ static void test_link_lost(void)
       CHECK(d.calls == 1 && !d.success && !listed_file && !fake_smb.open_dirs, "not all of it");
    }
 #endif
+   /* at the start: cut once it was there, which is tried again, a few
+    * times; refused, which is not, first or after that; and as the
+    * directory is made */
+   for (i = 0; i < 6; i++)
+   {
+      static const int cuts[]     = { 1, SMB_BEGIN_TRIES, 0, 1, 0, 0 };
+      static const int refused[]  = { 0, 0, 1, 1, 0, 0 };
+      static const unsigned asked[] = { 2, SMB_BEGIN_TRIES, 1, 2, 2, 2 };
+      done_t   d;
+      unsigned was;
+      fresh_share("");
+      memset(&d, 0, sizeof(d));
+      smb_sync_end(on_done, &d);
+      memset(&d, 0, sizeof(d));
+      strcpy(smb_set.server, "server");
+      strcpy(smb_set.share, "share");
+      was                      = fake_smb.connects;
+      fake_smb.requests        = 0;
+      fake_smb.cut_connects    = cuts[i];
+      fake_smb.refuse_connects = refused[i];
+      fake_smb.drop_at         = i >= 4 ? 1 : 0;
+      fake_smb.drop_done       = i == 5;
+      smb_sync_begin(on_done, &d);
+      CHECK(d.calls == 1 && d.success == (i == 0 || i >= 4), "begin %u: %d", i, d.success);
+      CHECK(fake_smb.connects - was == asked[i], "begin %u: asked %u times", i, fake_smb.connects - was);
+      CHECK(!smb_st.ctx == !d.success, "begin %u: what is left", i);
+      if (!d.success)
+      {
+         fake_smb.cut_connects = fake_smb.refuse_connects = 0;
+         smb_sync_begin(on_done, &d);
+      }
+   }
    /* a server that is not back at once, and one that is not back */
    for (i = 0; i < 2; i++)
    {

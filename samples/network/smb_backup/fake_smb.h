@@ -53,6 +53,7 @@ typedef struct
    bool     cuts;               /* listings end early, and say so */
    unsigned connects;
    int      refuse_connects;    /* so many */
+   int      cut_connects;       /* so many go once there */
    uint64_t previous;           /* the session the last one named */
    unsigned puts;               /* files written in one message */
    int      put_says;           /* what the next one says instead */

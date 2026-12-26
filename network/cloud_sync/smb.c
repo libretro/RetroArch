@@ -95,6 +95,9 @@ static struct
 /* A connection that is lost is made again, in up to so many tries that far
  * apart, in ms, and for no longer than a request may take */
 #define SMB_CONNECT_TRIES 5
+/* and at the start of a sync, where the server may be off for all that is
+ * known: only one that was there and is lost is, the first time at once */
+#define SMB_BEGIN_TRIES   3
 #ifndef SMB_CONNECT_WAIT
 #define SMB_CONNECT_WAIT  1000
 #endif
@@ -309,12 +312,14 @@ static void smb_drop_tmp(const char *tmp_path)
 }
 
 /* A connection as the settings have it, or NULL. @previous is the session
- * that was lost, or 0. */
-static struct smb2_context *smb_connect(uint64_t previous)
+ * that was lost, or 0. @cut says whether there was a server, and it was the
+ * connection that went. */
+static struct smb2_context *smb_connect(uint64_t previous, bool *cut)
 {
    int rc;
    const char          *user = *smb_set.user ? smb_set.user : NULL;
    struct smb2_context *ctx  = smb_ctx_new();
+   *cut = false;
    if (!ctx)
    {
       RARCH_ERR(SMBPFX "Failed to create SMB context\n");
@@ -343,6 +348,13 @@ static struct smb2_context *smb_connect(uint64_t previous)
    if ((rc = smb2_connect_share(ctx, smb_set.server, smb_set.share, user)) < 0)
    {
       RARCH_ERR(SMBPFX "Connect failed: %s\n", smb2_get_error(ctx));
+#ifdef SMB2_HAVE_WAS_CUT
+      *cut = smb2_was_cut(ctx) != 0;
+#else
+      /* libsmb2 has no other word for a socket it can no longer read: what
+       * a server says, and what connecting does, come with a code */
+      *cut = rc == -1 && !smb2_get_nterror(ctx);
+#endif
       smb_ctx_free(ctx);
       return NULL;
    }
@@ -362,6 +374,7 @@ static bool smb_ready(void)
 {
    unsigned     tries;
    retro_time_t start;
+   bool         cut;
    uint64_t     previous = 0;
    if (!smb_lost())
       return true;
@@ -376,7 +389,7 @@ static bool smb_ready(void)
       smb_ctx_free(smb_st.ctx);
    }
    start = cpu_features_get_time_usec();
-   for (tries = 1; !(smb_st.ctx = smb_connect(previous)); tries++)
+   for (tries = 1; !(smb_st.ctx = smb_connect(previous, &cut)); tries++)
    {
       if (     tries == SMB_CONNECT_TRIES
             || cpu_features_get_time_usec() - start
@@ -399,8 +412,10 @@ static bool smb_ready(void)
 
 static bool smb_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
 {
-   const char *subdir = smb_set.subdir;
-   struct smb2_context *ctx;
+   const char  *subdir = smb_set.subdir;
+   unsigned     tries;
+   retro_time_t start;
+   bool         cut;
 
    if (!*smb_set.server || !*smb_set.share)
    {
@@ -409,14 +424,7 @@ static bool smb_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
       return true;
    }
 
-   if (!(ctx = smb_connect(0)))
-   {
-      cb(user_data, NULL, false, NULL);
-      return true;
-   }
-
    smb_st.gone    = false;
-   smb_st.ctx     = ctx;
    smb_st.no_copy = false;
 
    /* Build cloud sync subdir: {smb_client_subdir}/cloud_sync */
@@ -434,17 +442,30 @@ static bool smb_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
          strlcpy_lit(smb_st.subdir + _len, "cloud_sync", sz - _len);
    }
 
-   /* Ensure subdir exists */
+   /* Connect, and ensure subdir exists */
+   start = cpu_features_get_time_usec();
+   for (tries = 1; ; tries++)
    {
-      if (!smb_sync_ensure_dir(ctx, smb_st.subdir))
+      if ((smb_st.ctx = smb_connect(0, &cut)))
       {
+         if (smb_sync_ensure_dir(smb_st.ctx, smb_st.subdir))
+            break;
          RARCH_ERR(SMBPFX "Failed to create subdir '%s'\n", smb_st.subdir);
-         smb2_disconnect_share(ctx);
-         smb_ctx_free(ctx);
+         if (!(cut = smb_lost()))
+            smb2_disconnect_share(smb_st.ctx);
+         smb_ctx_free(smb_st.ctx);
          smb_st.ctx = NULL;
+      }
+      if (     !cut || tries == SMB_BEGIN_TRIES
+            || cpu_features_get_time_usec() - start
+               >= (retro_time_t)(smb_set.timeout ? smb_set.timeout : 10) * 1000000)
+      {
          cb(user_data, NULL, false, NULL);
          return true;
       }
+      RARCH_WARN(SMBPFX "Connection lost, connecting again\n");
+      if (tries > 1)
+         retro_sleep(SMB_CONNECT_WAIT);
    }
 
    cloud_sync_tmp_init(&smb_tmp);

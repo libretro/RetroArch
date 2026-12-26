@@ -248,6 +248,14 @@ uint32_t rnfs_get_status(const struct rnfs_ctx *c) { return c->status; }
 int rnfs_connect(struct rnfs_ctx *c, const char *server, const char *export_path)
 {
    (void)server; (void)export_path;
+   fake_nfs.connects++;
+   if (fake_nfs.cut_connects && fake_nfs.cut_connects--)
+   {
+      fake_nfs.unanswered++;
+      return -1;
+   }
+   if (fake_nfs.refuse_connects && fake_nfs.refuse_connects--)
+      return -1;
    return fake_answer(c, 0);
 }
 

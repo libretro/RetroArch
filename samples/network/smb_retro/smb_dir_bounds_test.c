@@ -662,6 +662,29 @@ static void test_dropped(void)
       CHECK(rsmb_stat(s.c, "a", &st) < 0 && rsmb_unlink(s.c, "a") < 0, "for all that follows");
       CHECK(cpu_features_get_time_usec() - start < 500000, "at once");
       CHECK(rsmb_get_session(s.c) == 99, "which one it was is known");
+      CHECK(rsmb_was_cut(s.c) == (i != 2), "and that it was there");
+      script_close(&s);
+   }
+   /* in the middle of what is read, that goes straight to its place */
+   {
+      static uint8_t    data[3000];
+      struct script     s;
+      struct rsmb_file *f = (struct rsmb_file*)calloc(1, sizeof(*f));
+      uint8_t          *h;
+      script_open(&s, 10);
+      s.c->connected = 1;
+      memset(f->fid, 0xab, 16);
+      f->size = 3000;
+      h       = script_reply(&s, SMB2_READ, 7, 0, 16 + 3000);
+      smb_put16(h + 64, 17);
+      h[64 + 2] = 80;
+      smb_put32(h + 64 + 4, 3000);
+      s.n    -= 1000;
+      script_send(&s);
+      shutdown(s.fd, SHUT_WR);
+      CHECK(rsmb_read(s.c, f, data, 3000) < 0, "not all of it");
+      CHECK(rsmb_get_fd(s.c) < 0 && rsmb_was_cut(s.c), "and it is over");
+      free(f);
       script_close(&s);
    }
 }
