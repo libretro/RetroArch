@@ -746,6 +746,7 @@ typedef struct video_frame_info
    bool font_enable;
    bool hdr_support;
    bool menu_linear_filter;
+   uint8_t widget_volume_position;
    /* Read by gfx_widgets_worker_step(), which the threaded wrapper runs
     * on the video thread. The two paths point at the settings for a
     * caller on the main thread, and at the frame's own copies for one

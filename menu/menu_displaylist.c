@@ -16599,6 +16599,7 @@ unsigned menu_displaylist_build_list(
 #endif
                {MENU_ENUM_LABEL_VIDEO_FONT_PATH,                       PARSE_ONLY_PATH,   false },
                {MENU_ENUM_LABEL_VIDEO_FONT_SIZE,                       PARSE_ONLY_FLOAT,  false },
+               {MENU_ENUM_LABEL_WIDGET_VOLUME_POSITION,                PARSE_ONLY_UINT,   false },
                {MENU_ENUM_LABEL_VIDEO_MESSAGE_POS_X,                   PARSE_ONLY_FLOAT,  false },
                {MENU_ENUM_LABEL_VIDEO_MESSAGE_POS_Y,                   PARSE_ONLY_FLOAT,  false },
                {MENU_ENUM_LABEL_VIDEO_MESSAGE_COLOR_RED,               PARSE_ONLY_FLOAT,  false },
@@ -16619,6 +16620,7 @@ unsigned menu_displaylist_build_list(
                   case MENU_ENUM_LABEL_MENU_WIDGETS_ENABLE:
                      build_list[i].checked = video_font_enable && widgets_supported;
                      break;
+                  case MENU_ENUM_LABEL_WIDGET_VOLUME_POSITION:
                   case MENU_ENUM_LABEL_MENU_WIDGET_SCALE_AUTO:
                      build_list[i].checked = widgets_active;
                      break;

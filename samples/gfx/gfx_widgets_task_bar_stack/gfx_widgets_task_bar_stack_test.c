@@ -62,6 +62,8 @@ static bool widgets_up(void)
          "/tmp/nonexistent-assets", NULL);
 }
 
+static uint8_t volume_position;
+
 static void pump(int frames)
 {
    int i;
@@ -76,6 +78,7 @@ static void pump(int frames)
       memset(&video_info, 0, sizeof(video_info));
       video_info.disp_userdata    = &s_disp;
       video_info.widgets_userdata = dispwidget_get_ptr();
+      video_info.widget_volume_position = volume_position;
       video_info.dims             = VIDEO_SCALE_PACK(1920, 1080);
 
       gfx_widgets_frame(&video_info);
@@ -941,6 +944,32 @@ static void test_volume_labels(void)
    text_record_reset();
    pump(1);
    CHECK(y_of("+0.0 dB") >= 0 && y_of("100%") >= 0, "unity gain");
+   /* The stub has no speaker texture. Check the muted text fallback
+    * and all eight anchors without another volume event. */
+   gfx_widget_volume_update_and_show(0.0f, true);
+   dispwidget_get_ptr()->gfx_widget_fonts.regular.line_height = 24;
+   gfx_widget_volume.layout(dispwidget_get_ptr(), false, NULL, NULL);
+   for (i = 1; i <= 8; i++)
+   {
+      static const int col[] = {0, 0, 1, 2, 0, 2, 0, 1, 2};
+      static const int row[] = {0, 0, 0, 0, 1, 1, 2, 2, 2};
+      float x, y;
+      volume_position = (uint8_t)i;
+      text_record_reset();
+      pump(1);
+      CHECK(text_record_count() == 1, "one mute label");
+      x = text_record_x(0);
+      y = text_record_y(0);
+      CHECK(x >= 0 && x < 1920 && (int)x / 640 == col[i], "volume anchor column");
+      CHECK(y >= 0 && y < 1080 && (int)y / 360 == row[i], "volume anchor row");
+   }
+   gfx_widget_volume_update_and_show(0.0f, false);
+   text_record_reset();
+   pump(1);
+   CHECK(text_record_count() == 2 && text_record_x(0) >= 1536 &&
+         text_record_x(1) >= 1536 && y_of("100%") >= 984 &&
+         y_of("+0.0 dB") >= 984, "both gain labels move to bottom right");
+   volume_position = 0;
    gfx_widgets_deinit(false);
 }
 

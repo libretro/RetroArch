@@ -11815,6 +11815,11 @@ static void video_driver_build_info_base(video_frame_info_t *video_info)
    video_info->input_poll_time               = input_driver_get_poll_time();
    video_info->disp_userdata                 = disp_get_ptr();
    video_info->widget_display_aspect         = video_driver_ui_display_aspect();
+#ifdef HAVE_GFX_WIDGETS
+   video_info->widget_volume_position        = settings->uints.widget_volume_position
+         <= RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT
+         ? (uint8_t)settings->uints.widget_volume_position : 0;
+#endif
 #if defined(HAVE_GFX_WIDGETS) && defined(HAVE_THREADS)
    /* The worker lays the widgets out at this, with the dims and the
     * fullscreen state the main thread would have */

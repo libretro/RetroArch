@@ -121,7 +121,9 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
 
       unsigned bar_x                       = icon_size;
       unsigned bar_height                  = font_regular->line_height / 2;
-      unsigned bar_width                   = state->widget_width - bar_x - padding;
+      unsigned bar_width                   = state->widget_width > bar_x + padding
+            ? state->widget_width - bar_x - padding : 0;
+      unsigned x = 0, y = 0, width = state->widget_width;
       unsigned bar_y                       = state->widget_height / 2 + bar_height;
 
       float *bar_background                = NULL;
@@ -171,6 +173,30 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
       if (bar_percentage > 1.0f)
          bar_percentage                    = 1.0f;
 
+      /* Muting collapses the panel only when the speaker is available.
+       * Keep the text fallback centered on a full-width panel. */
+      if (state->mute && volume_icon)
+         width = state->widget_height;
+      if (video_info->widget_volume_position > RETRO_VIDEO_SCREEN_ANCHOR_TOP_LEFT)
+      {
+         unsigned right = video_width > width ? video_width - width : 0;
+         unsigned bottom = video_height > state->widget_height
+               ? video_height - state->widget_height : 0;
+         switch (video_info->widget_volume_position)
+         {
+            case RETRO_VIDEO_SCREEN_ANCHOR_TOP:          x = right / 2; break;
+            case RETRO_VIDEO_SCREEN_ANCHOR_TOP_RIGHT:    x = right; break;
+            case RETRO_VIDEO_SCREEN_ANCHOR_LEFT:         y = bottom / 2; break;
+            case RETRO_VIDEO_SCREEN_ANCHOR_RIGHT:        x = right; y = bottom / 2; break;
+            case RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_LEFT:  y = bottom; break;
+            case RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM:       x = right / 2; y = bottom; break;
+            case RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT: x = right; y = bottom; break;
+         }
+      }
+      bar_x += x;
+      bar_y += y;
+      volume_text_y += y;
+
       /* Backdrop */
       gfx_display_set_alpha(backdrop_orig, state->alpha);
 
@@ -178,10 +204,8 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
             p_disp,
             userdata,
             VIDEO_SCALE_PACK(video_width, video_height),
-            0, 0,
-            VIDEO_SCALE_PACK(
-               (state->mute) ? state->widget_height : state->widget_width,
-               state->widget_height),
+            x, y,
+            VIDEO_SCALE_PACK(width, state->widget_height),
             VIDEO_SCALE_PACK(video_width, video_height),
             backdrop_orig,
             NULL
@@ -199,8 +223,8 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
                VIDEO_SCALE_PACK(video_width, video_height),
                VIDEO_SCALE_PACK(icon_size, icon_size),
                volume_icon,
-               0,
-               0,
+               x,
+               y,
                0.0f, /* rad */
                1.0f, /* cos(rad)   = cos(0)  = 1.0f */
                0.0f, /* sine(rad)  = sine(0) = 0.0f */
@@ -216,8 +240,8 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
             const char *text  = msg_hash_to_str(MSG_AUDIO_MUTED);
             gfx_widgets_draw_text(font_regular,
                   text,
-                  state->widget_width / 2,
-                  state->widget_height / 2.0f
+                  x + width / 2,
+                  y + state->widget_height / 2.0f
                   + font_regular->line_centre_offset,
                   VIDEO_SCALE_PACK(video_width, video_height),
                   text_color, TEXT_ALIGN_CENTER,
@@ -256,7 +280,7 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
          /* Text */
          gfx_widgets_draw_text(font_regular,
                state->db_label,
-               state->widget_width - padding, volume_text_y,
+               x + width - MIN(padding, width), volume_text_y,
                VIDEO_SCALE_PACK(video_width, video_height),
                text_color_db,
                TEXT_ALIGN_RIGHT,
@@ -264,7 +288,7 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
 
          gfx_widgets_draw_text(font_regular,
             state->percent_label,
-            icon_size, volume_text_y,
+            bar_x, volume_text_y,
             VIDEO_SCALE_PACK(video_width, video_height),
             text_color,
             TEXT_ALIGN_LEFT,

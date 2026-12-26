@@ -8106,6 +8106,17 @@ static size_t setting_get_string_representation_uint_ozone_font_scale(
 #endif
 
 
+static size_t setting_get_string_representation_uint_widget_volume_position(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   unsigned pos = *setting->value.target.unsigned_integer;
+   if (!pos || pos > RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT)
+      pos = RETRO_VIDEO_SCREEN_ANCHOR_TOP_LEFT;
+   return setting_copy_message((enum msg_hash_enums)
+         (MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_TOP_LEFT
+          + pos - RETRO_VIDEO_SCREEN_ANCHOR_TOP_LEFT), s, len);
+}
+
 #ifdef HAVE_SCREENSHOTS
 #ifdef HAVE_GFX_WIDGETS
 static size_t setting_get_string_representation_uint_notification_show_screenshot_duration(
