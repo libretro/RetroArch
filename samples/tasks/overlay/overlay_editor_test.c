@@ -162,6 +162,22 @@ bool overlay_editor_test(const char *dir)
          REQUIRE(overlay_editor_choose_shape(0, "rounded-rect"));
          REQUIRE(overlay_editor_choose_shape(2, "circle"));
          REQUIRE(!overlay_editor_selection_style(0, mask, 3, OVERLAY_EDIT_RADIUS, 0, 1));
+         {
+            struct overlay_v2_style source;
+            REQUIRE(input_overlay_v2_style_parse("@shape/rounded-rect/11223344/aabbccdd/8/60/gradient", &source));
+            REQUIRE(overlay_editor_paste_style(0, mask, 3, &source));
+            REQUIRE(strstr(overlay_editor_art(0), "rounded-rect/11223344/aabbccdd/8/60/gradient"));
+            REQUIRE(strstr(overlay_editor_art(2), "circle/11223344/aabbccdd/8/gradient"));
+            REQUIRE(!strstr(overlay_editor_art(1), "11223344"));
+            REQUIRE(overlay_editor_paste_style(2, NULL, 3, &source));
+            REQUIRE(overlay_editor_undo());
+            REQUIRE(!strstr(overlay_editor_art(0), "11223344"));
+            REQUIRE(!strstr(overlay_editor_art(2), "11223344"));
+            REQUIRE(overlay_editor_paste_style(2, NULL, 3, &source));
+            REQUIRE(!strstr(overlay_editor_art(0), "11223344"));
+            REQUIRE(strstr(overlay_editor_art(2), "11223344"));
+            REQUIRE(overlay_editor_undo());
+         }
          REQUIRE(overlay_editor_choose_color(2, OVERLAY_EDIT_FILL, 0x112233ff));
          REQUIRE(!overlay_editor_selection_style(0, mask, 3, OVERLAY_EDIT_SHAPE, 999, 0));
          REQUIRE(overlay_editor_selection_style(0, mask, 3, OVERLAY_EDIT_SHAPE, 0, 1));

@@ -240,6 +240,8 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
    if (choice == MSG_OVERLAY_EDIT_TOOLS || choice == MSG_OVERLAY_EDIT_ARRANGE)
    {
       bool multi = bank->marked_count > 1;
+      bool can_style = multi ? overlay_canvas_all_adjustable(bank, OVERLAY_EDIT_FILL)
+            : overlay_editor_can_adjust(index, OVERLAY_EDIT_FILL);
       bool locked = overlay_editor_locked(index);
       bool grouped = overlay_editor_grouped(index);
       unsigned j;
@@ -254,18 +256,24 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
       if (multi)
       {
          rows[n++] = MSG_OVERLAY_EDIT_ALIGN;
-         if (overlay_canvas_all_adjustable(bank, OVERLAY_EDIT_FILL) ||
-               overlay_canvas_all_adjustable(bank, OVERLAY_EDIT_PULSE))
+         if (can_style || overlay_canvas_all_adjustable(bank, OVERLAY_EDIT_PULSE))
             rows[n++] = MSG_OVERLAY_EDIT_STYLE;
       }
       else
       {
          if (overlay_editor_can_bind(index))
             rows[n++] = MSG_OVERLAY_EDIT_BINDING;
-         if (overlay_editor_can_adjust(index, OVERLAY_EDIT_FILL))
+         if (can_style)
             rows[n++] = MSG_OVERLAY_EDIT_STYLE;
          if (overlay_editor_can_adjust(index, OVERLAY_EDIT_DEPTH))
             rows[n++] = MSG_OVERLAY_EDIT_FEEL;
+      }
+      if (can_style)
+      {
+         if (!multi)
+            rows[n++] = MSG_OVERLAY_EDIT_COPY_STYLE;
+         if (*overlay_canvas.copied_style.kind)
+            rows[n++] = MSG_OVERLAY_EDIT_PASTE_STYLE;
       }
       if (!locked)
       {
@@ -287,6 +295,15 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
             rows[n++] = MSG_OVERLAY_EDIT_GRID;
          if (overlay_canvas.snap)
             rows[n++] = MSG_OVERLAY_EDIT_NO_SNAP;
+      }
+   }
+   else if (choice == MSG_OVERLAY_EDIT_COPY_STYLE)
+   {
+      struct overlay_v2_style style;
+      if (input_overlay_v2_style_parse(overlay_editor_art(index), &style))
+      {
+         overlay_canvas.copied_style = style;
+         return;
       }
    }
    else if (choice == MSG_OVERLAY_EDIT_ALIGN)
@@ -476,7 +493,10 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
    }
    else
    {
-      if (ctx->multi)
+      if (choice == MSG_OVERLAY_EDIT_PASTE_STYLE)
+         changed = overlay_editor_paste_style(index, ctx->multi ? bank->marked : NULL,
+               bank->count, &overlay_canvas.copied_style);
+      else if (ctx->multi)
       {
          uint32_t picked = ctx->color;
          if (ctx->gallery && !ctx->custom)
@@ -525,8 +545,11 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
             overlay_canvas_invalidate_preview(sprite);
             bank->next_preview = MIN(j, bank->next_preview);
          }
-         ctx->open = true;
-         overlay_canvas_style_values(ctx, index);
+         if (choice != MSG_OVERLAY_EDIT_PASTE_STYLE)
+         {
+            ctx->open = true;
+            overlay_canvas_style_values(ctx, index);
+         }
       }
    }
    if (n)

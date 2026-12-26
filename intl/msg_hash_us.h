@@ -42575,6 +42575,14 @@ MSG_HASH(
    "Appearance..."
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_COPY_STYLE,
+   "Copy Style"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_PASTE_STYLE,
+   "Paste Style"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_MORE_BINDS,
    "More Bindings"
    )

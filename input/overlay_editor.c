@@ -1505,6 +1505,53 @@ rollback:
    return false;
 }
 
+bool overlay_editor_paste_style(unsigned index, const bool *marked, unsigned count,
+      const struct overlay_v2_style *source)
+{
+   unsigned i;
+   bool changed = false;
+   if (!editor_doc || editor_saving || editor_gesture || !source ||
+         count != overlay_editor_count() || index >= count || (marked && !marked[index]))
+      return false;
+   for (i = marked ? 0 : index; i < (marked ? count : index + 1); i++)
+   {
+      struct overlay_v2_style style;
+      char ref[80], key[64];
+      unsigned width, radius;
+      if (marked && !marked[i])
+         continue;
+      if (!editor_style(i, &style))
+         goto rollback;
+      width = overlay_editor_can_adjust(i, OVERLAY_EDIT_STROKE_WIDTH)
+            ? source->width : style.width;
+      radius = !strcmp(source->kind, "rounded-rect") ? source->radius : style.radius;
+      if (strcmp(style.kind, "rounded-rect"))
+         radius = style.radius;
+      if (style.fill == source->fill && style.stroke == source->stroke &&
+            style.gradient == source->gradient && style.width == width && style.radius == radius)
+         continue;
+      style.fill = source->fill;
+      style.stroke = source->stroke;
+      style.gradient = source->gradient;
+      style.width = width;
+      style.radius = radius;
+      if (!input_overlay_v2_style_format(&style, ref, sizeof(ref)))
+         goto rollback;
+      if (!changed)
+         editor_start_change();
+      changed = true;
+      editor_key(key, sizeof(key), i, "_overlay");
+      if (!editor_set(key, ref))
+         return false;
+   }
+   return true;
+
+rollback:
+   if (changed)
+      editor_clear_changes(&editor_previous, true);
+   return false;
+}
+
 bool overlay_editor_choose_color(unsigned index, enum overlay_editor_property prop, uint32_t color)
 {
    struct overlay_v2_style style;

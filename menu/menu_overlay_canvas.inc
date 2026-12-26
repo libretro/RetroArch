@@ -80,7 +80,7 @@ static void overlay_canvas_preview_release(struct canvas_preview *p)
 #define CANVAS_PAGE_ROWS 5
 struct canvas_context
 {
-   enum msg_hash_enums tools[12];
+   enum msg_hash_enums tools[14];
    unsigned tool_count, binding_first;
    unsigned travel, depth, threshold, digital;
    float pedal_x, pedal_y;
@@ -163,6 +163,8 @@ static struct
    bool apply;
    retro_time_t tap_time;
    unsigned tap_index, snap;
+   /* Own the style across page switches and edits of the source button. */
+   struct overlay_v2_style copied_style;
    uint32_t tap_pos;
    float guide_x, guide_y;
    retro_time_t touch_start;

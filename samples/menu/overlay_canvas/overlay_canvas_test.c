@@ -222,6 +222,14 @@ bool overlay_editor_choose_shape(unsigned index, const char *name)
    picked_shape = name;
    return true;
 }
+static unsigned style_pastes;
+bool overlay_editor_paste_style(unsigned index, const bool *marked, unsigned count,
+      const struct overlay_v2_style *source)
+{
+   assert(index < count && *source->kind);
+   style_pastes += marked ? 2 : 1;
+   return true;
+}
 static uint32_t picked_color;
 bool overlay_editor_choose_color(unsigned i, enum overlay_editor_property prop, uint32_t color)
 {
@@ -1159,6 +1167,15 @@ static void check_tools(unsigned dims, bool touch)
    choose_context_item(dims, MSG_OVERLAY_EDIT_TOOLS);
    choose_context_item(dims, MSG_OVERLAY_EDIT_GROW);
    assert(arranged == OVERLAY_ARRANGE_GROW);
+   style_pastes = 0;
+   point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_TOOLS);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_COPY_STYLE);
+   assert(!overlay_canvas.context.open && *overlay_canvas.copied_style.kind);
+   point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_TOOLS);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_PASTE_STYLE);
+   assert(!overlay_canvas.context.open && style_pastes == 1);
    point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
    choose_context_item(dims, MSG_OVERLAY_EDIT_TOOLS);
    choose_context_item(dims, MSG_OVERLAY_EDIT_FEEL);
@@ -1478,6 +1495,12 @@ static void check_marquee_move(bool reverse)
    assert(overlay_canvas.bank->marked[0] && overlay_canvas.bank->marked[1]);
    assert(!overlay_canvas.bank->marked[2]);
 
+   style_pastes = 0;
+   assert(input_overlay_v2_style_parse("circle", &overlay_canvas.copied_style));
+   point(&menu, dims, 120, 216, false, MENU_ACTION_SEARCH);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_ARRANGE);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_PASTE_STYLE);
+   assert(!overlay_canvas.context.open && style_pastes == 2);
    effect_edits = 0;
    point(&menu, dims, 120, 216, false, MENU_ACTION_SEARCH);
    choose_context_item(dims, MSG_OVERLAY_EDIT_ARRANGE);
