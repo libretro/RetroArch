@@ -1371,14 +1371,33 @@ static struct vk_buffer vulkan_create_buffer(
    alloc.sType                = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
    alloc.pNext                = NULL;
    alloc.allocationSize       = mem_reqs.size;
-   alloc.memoryTypeIndex      = vulkan_find_memory_type(
-         &context->memory_properties,
-         mem_reqs.memoryTypeBits,
-           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
-         | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-   res = vulkan_allocate_cpu_write_memory(context->device,
-         &context->memory_properties, mem_reqs.memoryTypeBits,
-         &alloc, &buffer.memory);
+   if (usage == VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
+   {
+      /* Short-lived staging writes need no device-local BAR allocation. */
+      const VkMemoryPropertyFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+                                       | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+      alloc.memoryTypeIndex = vulkan_find_memory_type_fallback(
+            &context->memory_properties, mem_reqs.memoryTypeBits,
+            host | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, host);
+      if ((context->memory_properties.memoryTypes[alloc.memoryTypeIndex].propertyFlags
+               & host) != host)
+      {
+         vkDestroyBuffer(context->device, buffer.buffer, NULL);
+         memset(&buffer, 0, sizeof(buffer));
+         return buffer;
+      }
+      res = vkAllocateMemory(context->device, &alloc, NULL, &buffer.memory);
+   }
+   else
+   {
+      alloc.memoryTypeIndex = vulkan_find_memory_type(
+            &context->memory_properties, mem_reqs.memoryTypeBits,
+              VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+            | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+      res = vulkan_allocate_cpu_write_memory(context->device,
+            &context->memory_properties, mem_reqs.memoryTypeBits,
+            &alloc, &buffer.memory);
+   }
    if (res != VK_SUCCESS)
    {
       RARCH_ERR("[Vulkan] Failed to allocate buffer memory (VkResult: %d).\n", res);
@@ -1387,7 +1406,13 @@ static struct vk_buffer vulkan_create_buffer(
       return buffer;
    }
    vulkan_debug_mark_memory(context->device, buffer.memory);
-   vkBindBufferMemory(context->device, buffer.buffer, buffer.memory, 0);
+   if (vkBindBufferMemory(context->device, buffer.buffer, buffer.memory, 0) != VK_SUCCESS)
+   {
+      vkDestroyBuffer(context->device, buffer.buffer, NULL);
+      vkFreeMemory(context->device, buffer.memory, NULL);
+      memset(&buffer, 0, sizeof(buffer));
+      return buffer;
+   }
 
    buffer.size                = len;
 
@@ -1471,17 +1496,13 @@ static bool vulkan_buffer_chain_alloc(const struct vulkan_context *context,
       /* We have to allocate a new node, might allocate larger
        * buffer here than block_size in case we have
        * a very large allocation. */
-      if (len < chain->block_size)
-         len = chain->block_size;
-
       if (!(chain->current->next = vulkan_buffer_chain_alloc_node(
-                  context, len, chain->usage)))
+                  context, MAX(len, chain->block_size), chain->usage)))
          return false;
 
       chain->current = chain->current->next;
       chain->offset  = 0;
-      /* This cannot possibly fail. */
-      retro_assert(vulkan_buffer_chain_suballoc(chain, len, range));
+      return vulkan_buffer_chain_suballoc(chain, len, range);
    }
    return true;
 }
@@ -2110,6 +2131,7 @@ struct vk_deferred_staging
  * rather than a command buffer, a submit and a fence each. */
 struct vk_deferred_cmd
 {
+   struct vk_buffer_chain uploads;
    struct vk_deferred_staging *staging;
    VkFence fence;
    struct vk_deferred_cmd *next;
@@ -2215,12 +2237,17 @@ static void vulkan_deferred_fence_recycle(vk_t *vk, VkFence fence)
    vk->deferred_fences = pool;
 }
 
+static void vulkan_buffer_chain_free(
+      VkDevice device,
+      struct vk_buffer_chain *chain);
+
 static void vulkan_deferred_cmd_release(vk_t *vk,
       struct vk_deferred_cmd *node)
 {
    VkDevice device                   = vk->context->device;
    struct vk_deferred_staging *stage = node->staging;
    vkFreeCommandBuffers(device, vk->staging_pool, 1, &node->cmd);
+   vulkan_buffer_chain_free(device, &node->uploads);
    while (stage)
    {
       struct vk_deferred_staging *next = stage->next;
@@ -2293,7 +2320,10 @@ static VkCommandBuffer vulkan_upload_batch_cmd(vk_t *vk)
       free(node);
       return VK_NULL_HANDLE;
    }
-   vk->upload_batch            = node;
+   node->uploads.block_size = 1024 * 1024;
+   node->uploads.alignment  = 8;
+   node->uploads.usage      = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+   vk->upload_batch         = node;
    return node->cmd;
 }
 
@@ -3100,19 +3130,36 @@ static struct vk_texture vulkan_create_texture_ex(vk_t *vk,
                   (tex.flags & VK_TEX_FLAG_MIPMAP)
                   ? VK_IMAGE_LAYOUT_GENERAL
                   : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-               struct vk_deferred_staging *keep;
-               struct vk_texture tmp                = vulkan_create_texture_ex(vk, NULL,
-                     width, height, format, initial, NULL, VULKAN_TEXTURE_STAGING, false);
+               struct vk_buffer_range range;
 
-               if (     tmp.buffer == VK_NULL_HANDLE
-                     || !(keep = vulkan_upload_batch_reserve(vk, &staging)))
+               /* Small packed images share coherent transfer storage until
+                * this batch retires. Larger uploads keep their own buffer. */
+               if (     vk->upload_batch
+                     && format == VK_FORMAT_B8G8R8A8_UNORM
+                     && width <= 256 && height <= 256
+                     && vulkan_buffer_chain_alloc(vk->context, &vk->upload_batch->uploads,
+                        (size_t)buffer_size_64, &range))
                {
-                  /* Nothing recorded the upload: an image left
-                   * undefined is no texture to hand out */
-                  vulkan_destroy_texture(vk->context->device, &tmp);
-                  vulkan_destroy_texture(vk->context->device, &tex);
-                  memset(&tex, 0, sizeof(tex));
-                  return tex;
+                  staging = vk->upload_batch->cmd;
+                  memcpy(range.data, initial, (size_t)buffer_size_64);
+               }
+               else
+               {
+                  struct vk_deferred_staging *keep;
+                  struct vk_texture tmp = vulkan_create_texture_ex(vk, NULL,
+                        width, height, format, initial, NULL, VULKAN_TEXTURE_STAGING, false);
+                  if (     tmp.buffer == VK_NULL_HANDLE
+                        || !(keep = vulkan_upload_batch_reserve(vk, &staging)))
+                  {
+                     vulkan_destroy_texture(vk->context->device, &tmp);
+                     vulkan_destroy_texture(vk->context->device, &tex);
+                     memset(&tex, 0, sizeof(tex));
+                     return tex;
+                  }
+                  range.buffer = tmp.buffer;
+                  range.offset = 0;
+                  vulkan_upload_batch_keep(vk, keep, &tmp, VK_NULL_HANDLE,
+                        VK_NULL_HANDLE);
                }
 
                /* If doing mipmapping on upload, keep in general
@@ -3130,7 +3177,7 @@ static struct vk_texture vulkan_create_texture_ex(vk_t *vk,
                      VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                      VK_PIPELINE_STAGE_TRANSFER_BIT);
 
-               region.bufferOffset                    = 0;
+               region.bufferOffset                    = range.offset;
                region.bufferRowLength                 = 0;
                region.bufferImageHeight               = 0;
                region.imageSubresource.mipLevel       = 0;
@@ -3144,7 +3191,7 @@ static struct vk_texture vulkan_create_texture_ex(vk_t *vk,
                region.imageExtent.height              = height;
                region.imageExtent.depth               = 1;
 
-               vkCmdCopyBufferToImage(staging, tmp.buffer,
+               vkCmdCopyBufferToImage(staging, range.buffer,
                      tex.image, layout_fmt, 1, &region);
 
                if (tex.flags & VK_TEX_FLAG_MIPMAP)
@@ -3211,10 +3258,6 @@ static struct vk_texture vulkan_create_texture_ex(vk_t *vk,
                      VK_PIPELINE_STAGE_TRANSFER_BIT,
                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
 
-               /* The batch goes ahead of the frame that first samples
-                * the texture; the staging copy is released with it. */
-               vulkan_upload_batch_keep(vk, keep, &tmp, VK_NULL_HANDLE,
-                     VK_NULL_HANDLE);
                tex.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             }
             break;
