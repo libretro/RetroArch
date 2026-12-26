@@ -3155,7 +3155,19 @@ public class RetroActivityCommon extends NativeActivity
     return isAccessibilityEnabled && isExploreByTouchEnabled;
   }
 
-  public void accessibilitySpeak(String message) {
+  /**
+   * Speaks message through the running screen reader.
+   *
+   * @param interrupt Whether to cut off the current speech first. TalkBack
+   *                  queues announcements, it does not replace them.
+   */
+  public void accessibilitySpeak(String message, boolean interrupt) {
+    if (interrupt) {
+      AccessibilityManager accessibilityManager = (AccessibilityManager) getSystemService(ACCESSIBILITY_SERVICE);
+      /* interrupt() throws if accessibility is off */
+      if (accessibilityManager.isEnabled())
+        accessibilityManager.interrupt();
+    }
     getWindow().getDecorView().announceForAccessibility(message);
   }
 }
