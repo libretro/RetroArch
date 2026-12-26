@@ -109,7 +109,12 @@ static void gfx_widgets_update_icon_layout(dispgfx_widget_t *p_dispwidget)
    p_dispwidget->msg_queue_task_text_start_x      = p_dispwidget->msg_queue_rect_start_x + (p_dispwidget->msg_queue_height / 2.0f) + (p_dispwidget->simple_widget_padding / 2.0f);
 
    if (!GFX_SURFACE_HANDLE(p_dispwidget->gfx_widgets_icons_textures[MENU_WIDGETS_ICON_HOURGLASS]))
-      p_dispwidget->msg_queue_task_text_start_x  -= p_dispwidget->gfx_widget_fonts.msg_queue.glyph_width * 2.0f;
+   {
+      unsigned inset = p_dispwidget->gfx_widget_fonts.msg_queue.glyph_width * 2;
+      /* A missing font can leave a glyph estimate but no line height. */
+      p_dispwidget->msg_queue_task_text_start_x -=
+            MIN(inset, p_dispwidget->msg_queue_task_text_start_x);
+   }
 
    p_dispwidget->msg_queue_default_rect_width     = VIDEO_SCALE_W(p_dispwidget->last_video_dims)
          - p_dispwidget->msg_queue_regular_text_start - (2 * p_dispwidget->simple_widget_padding);
@@ -955,6 +960,7 @@ static void gfx_widgets_msg_queue_move(dispgfx_widget_t *p_dispwidget)
    int i;
    float y = 0;
    bool size_small = false;
+   bool moving = false;
 
    for (i = (int)(p_dispwidget->current_msgs_size - 1); i >= 0; i--)
    {
@@ -971,11 +977,13 @@ static void gfx_widgets_msg_queue_move(dispgfx_widget_t *p_dispwidget)
 
       y += gfx_widgets_queue_step(p_dispwidget, size_small);
 
-      if (msg->offset_y != y)
+      if (msg->offset_y != ceilf(y))
       {
          gfx_animation_ctx_entry_t entry;
 
-         entry.cb             = (i == 0) ? gfx_widgets_move_end : NULL;
+         /* All moves have the same duration. Only an accepted tween
+          * can own completion, and the first row may already be in place. */
+         entry.cb             = moving ? NULL : gfx_widgets_move_end;
          entry.duration       = MSG_QUEUE_ANIMATION_DURATION;
          entry.easing_enum    = EASING_OUT_QUAD;
          entry.subject        = &msg->offset_y;
@@ -983,12 +991,14 @@ static void gfx_widgets_msg_queue_move(dispgfx_widget_t *p_dispwidget)
          entry.target_value   = ceilf(y);
          entry.userdata       = msg;
 
-         gfx_animation_push_widget(&entry);
-
-         p_dispwidget->flags |= DISPGFX_WIDGET_FLAG_MOVING;
+         if (gfx_animation_push_widget(&entry))
+            moving = true;
+         else
+            msg->offset_y = entry.target_value;
       }
    }
-
+   if (moving)
+      p_dispwidget->flags |= DISPGFX_WIDGET_FLAG_MOVING;
 }
 
 static void gfx_widgets_msg_release(disp_widget_msg_t *msg)
@@ -1096,7 +1106,8 @@ static void gfx_widgets_msg_queue_kill(
    entry.subject                = &msg->alpha;
    entry.target_value           = 0.0f;
 
-   gfx_animation_push_widget(&entry);
+   if (!gfx_animation_push_widget(&entry))
+      gfx_widgets_msg_queue_kill_end(NULL);
 
    /* Move all messages back to their correct position */
    if (p_dispwidget->current_msgs_size != 0)

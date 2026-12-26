@@ -343,13 +343,24 @@ bool gfx_surface_submit_buffer(gfx_surface_t *s,
   return false; }
 void gfx_surface_free(gfx_surface_t *s) { (void)s; }
 
+bool stub_stack_font;
 font_data_t *gfx_display_font_file(gfx_display_t *p_disp, const char *fontpath,
       float font_size, bool is_threaded)
-{ (void)p_disp; (void)fontpath; (void)font_size; (void)is_threaded;
-  return NULL; }
+{
+   static font_data_t font;
+   (void)p_disp; (void)fontpath; (void)is_threaded;
+   if (!stub_stack_font)
+      return NULL;
+   font.metrics.height = font_size;
+   font.metrics.ascender = font_size * 0.8f;
+   font.metrics.descender = -font_size * 0.2f;
+   return &font;
+}
 
 /* --- animation --- */
 bool stub_finish_animation;
+bool stub_reject_animation;
+gfx_animation_ctx_entry_t stub_stack_move;
 #ifdef TEST_PROGRESS_WIDGET
 gfx_timer_ctx_entry_t *stub_capture_timer;
 gfx_animation_ctx_entry_t *stub_capture_fade;
@@ -363,6 +374,13 @@ bool gfx_animation_push_widget(gfx_animation_ctx_entry_t *entry)
       stub_capture_fade->userdata = entry->userdata;
    }
 #endif
+   if (stub_reject_animation)
+      return false;
+   if (stub_stack_font && entry->cb)
+   {
+      stub_stack_move.cb = entry->cb;
+      stub_stack_move.userdata = entry->userdata;
+   }
    if (stub_finish_animation)
       *entry->subject = entry->target_value;
    return true;

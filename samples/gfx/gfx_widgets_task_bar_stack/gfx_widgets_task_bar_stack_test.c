@@ -178,13 +178,21 @@ static float y_of(const char *needle)
  * The Online Updater shape: a download task and an extract task alive
  * at the same time, both alternative-look.
  * ------------------------------------------------------------------ */
-static void test_two_concurrent_task_bars(void)
+static void test_two_concurrent_task_bars(bool reject)
 {
+   extern bool stub_stack_font, stub_finish_animation, stub_reject_animation;
+   extern gfx_animation_ctx_entry_t stub_stack_move;
+   int i;
    char title_a[64];
    char title_b[64];
    retro_task_t task_a;
    retro_task_t task_b;
    float y_a, y_b;
+
+   stub_stack_font = true;
+   stub_finish_animation = true;
+   stub_reject_animation = reject;
+   stub_stack_move.cb = NULL;
 
    if (!widgets_up())
    {
@@ -200,37 +208,34 @@ static void test_two_concurrent_task_bars(void)
    harness_task_init(&task_b, 2, title_b, 24, true);
 
    task_push(&task_a);
-   pump(4);
    task_push(&task_b);
-   pump(20);
+   for (i = 0; i < 2; i++)
+   {
+      pump(1);
+      CHECK(!!stub_stack_move.cb == !reject, "accepted move owns completion");
+      if (stub_stack_move.cb)
+      {
+         stub_stack_move.cb(stub_stack_move.userdata);
+         stub_stack_move.cb = NULL;
+      }
+   }
 
    text_record_reset();
    pump(1);
 
-   {
-      int _i;
-      for (_i = 0; _i < text_record_count(); _i++)
-         printf("  rec[%d] x=%.1f y=%.1f \"%s\"\n", _i,
-               text_record_x(_i), text_record_y(_i), text_record_text(_i));
-   }
-
    y_a = y_of(title_a);
    y_b = y_of(title_b);
-
-   /* Not asserted: with the stub font/display the widget geometry
-    * collapses (msg_queue_height resolves to 0), so a second bar is
-    * not reliably reachable here.  Reported, not failed -- the value
-    * of this sample right now is the sanitizer coverage of the task
-    * path below, not the layout claim. */
-   if (y_a < 0.0f || y_b < 0.0f)
-      printf("  NOTE: only %s bar reached the draw loop\n",
-            (y_a >= 0.0f) ? "the first" : "no");
-
-   if (y_a >= 0.0f && y_b >= 0.0f)
+   CHECK(y_a >= 0 && y_b >= 0 && y_a < 1080 && y_b < 1080 &&
+         (y_a > y_b ? y_a - y_b : y_b - y_a) >=
+            dispwidget_get_ptr()->gfx_widget_fonts.msg_queue.line_height,
+         "both task bars stack on screen without overlapping text");
+   for (i = 0; i < text_record_count(); i++)
+      CHECK(text_record_x(i) >= 0 && text_record_x(i) < 1920, "task text inside viewport");
+   if (reject && dispwidget_get_ptr()->current_msgs_size == 2)
    {
-      printf("  bar A y=%.1f  bar B y=%.1f\n", y_a, y_b);
-      if (y_a == y_b)
-         printf("  NOTE: both bars drew at y=%.1f\n", y_a);
+      dispwidget_get_ptr()->current_msgs[0]->flags |= DISPWIDG_FLAG_EXPIRED;
+      pump(2);
+      CHECK(dispwidget_get_ptr()->current_msgs_size == 1, "failed fade retires message");
    }
 
    /* Let both go, then run the free path. */
@@ -243,6 +248,7 @@ static void test_two_concurrent_task_bars(void)
    pump(60);
 
    gfx_widgets_deinit(false);
+   stub_stack_font = stub_finish_animation = stub_reject_animation = false;
 }
 
 /* Title churn on a live task: msg / msg_new lifetime, both looks. */
@@ -680,6 +686,8 @@ static void test_plain_message(bool wrap)
       return;
    }
    pump(1);
+   CHECK(dispwidget_get_ptr()->msg_queue_task_text_start_x < 1920,
+         "missing font keeps task text origin inside viewport");
    if (wrap)
       dispwidget_get_ptr()->msg_queue_default_rect_width = 70;
    if (wrap)
@@ -1164,7 +1172,8 @@ int main(void)
    test_volume_labels();
    test_progress_labels(false);
    test_progress_labels(true);
-   test_two_concurrent_task_bars();
+   test_two_concurrent_task_bars(false);
+   test_two_concurrent_task_bars(true);
    test_title_churn(true);
    test_title_churn(false);
    test_deinit_with_live_tasks();
