@@ -162,7 +162,17 @@ bool overlay_editor_test(const char *dir)
          REQUIRE(overlay_editor_choose_shape(0, "rounded-rect"));
          REQUIRE(overlay_editor_choose_shape(2, "circle"));
          REQUIRE(!overlay_editor_selection_style(0, mask, 3, OVERLAY_EDIT_RADIUS, 0, 1));
-         REQUIRE(overlay_editor_choose_shape(2, "rounded-rect"));
+         REQUIRE(overlay_editor_choose_color(2, OVERLAY_EDIT_FILL, 0x112233ff));
+         REQUIRE(!overlay_editor_selection_style(0, mask, 3, OVERLAY_EDIT_SHAPE, 999, 0));
+         REQUIRE(overlay_editor_selection_style(0, mask, 3, OVERLAY_EDIT_SHAPE, 0, 1));
+         REQUIRE(strstr(overlay_editor_art(0), "@shape/paddle-left/"));
+         REQUIRE(strstr(overlay_editor_art(2), "@shape/paddle-left/112233ff/"));
+         REQUIRE(!strstr(overlay_editor_art(1), "paddle-left"));
+         REQUIRE(overlay_editor_undo());
+         REQUIRE(strstr(overlay_editor_art(0), "@shape/rounded-rect"));
+         REQUIRE(strstr(overlay_editor_art(2), "@shape/circle/112233ff/"));
+         REQUIRE(overlay_editor_selection_style(0, mask, 3, OVERLAY_EDIT_SHAPE, 2, 0));
+         REQUIRE(strstr(overlay_editor_art(2), "@shape/rounded-rect/112233ff/"));
          REQUIRE(overlay_editor_selection_style(0, mask, 3, OVERLAY_EDIT_RADIUS, 0, 1));
          REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_RADIUS, value, sizeof(value)), "30%"));
          REQUIRE(!strcmp(overlay_editor_value(2, OVERLAY_EDIT_RADIUS, value, sizeof(value)), "30%"));

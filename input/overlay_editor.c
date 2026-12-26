@@ -1417,9 +1417,18 @@ static bool editor_apply_style_target(struct overlay_v2_style *style,
    return true;
 }
 
-/* A zero delta commits a picked RGBA value. */
+static unsigned editor_step_shape(const char *kind, int delta)
+{
+   unsigned i, count = ARRAY_SIZE(editor_shapes);
+   for (i = 0; i < count; i++)
+      if (!strcmp(kind, editor_shapes[i]))
+         return (i + count + (delta < 0 ? -1 : 1)) % count;
+   return 0;
+}
+
+/* A zero delta commits a picked RGBA value or shape index. */
 bool overlay_editor_selection_style(unsigned index, const bool *marked, unsigned count,
-      enum overlay_editor_property prop, uint32_t color, int delta)
+      enum overlay_editor_property prop, uint32_t picked, int delta)
 {
    struct overlay_v2_style style;
    unsigned i, target = 0;
@@ -1429,10 +1438,16 @@ bool overlay_editor_selection_style(unsigned index, const bool *marked, unsigned
    if (!editor_doc || editor_saving || editor_gesture || !marked ||
          count != overlay_editor_count() || index >= count || !marked[index] ||
          (!numeric && prop != OVERLAY_EDIT_FILL && prop != OVERLAY_EDIT_STROKE &&
-          prop != OVERLAY_EDIT_GRADIENT) || !editor_style(index, &style))
+          prop != OVERLAY_EDIT_GRADIENT && prop != OVERLAY_EDIT_SHAPE) || !editor_style(index, &style))
       return false;
    gradient = !style.gradient;
-   if (numeric)
+   if (prop == OVERLAY_EDIT_SHAPE)
+   {
+      target = delta ? editor_step_shape(style.kind, delta) : picked;
+      if (target >= ARRAY_SIZE(editor_shapes))
+         return false;
+   }
+   else if (numeric)
    {
       for (i = 0; i < count; i++)
          if (marked[i] && !overlay_editor_can_adjust(i, prop))
@@ -1440,7 +1455,7 @@ bool overlay_editor_selection_style(unsigned index, const bool *marked, unsigned
       target = editor_style_target(&style, prop, delta < 0 ? -1 : 1);
    }
    else if (delta && prop != OVERLAY_EDIT_GRADIENT)
-      color = editor_step_color(prop == OVERLAY_EDIT_FILL ? style.fill : style.stroke, delta);
+      picked = editor_step_color(prop == OVERLAY_EDIT_FILL ? style.fill : style.stroke, delta);
 
    for (i = 0; i < count; i++)
    {
@@ -1449,7 +1464,13 @@ bool overlay_editor_selection_style(unsigned index, const bool *marked, unsigned
          continue;
       if (!editor_style(i, &style))
          goto rollback;
-      if (numeric)
+      if (prop == OVERLAY_EDIT_SHAPE)
+      {
+         if (!strcmp(style.kind, editor_shapes[target]))
+            continue;
+         strlcpy(style.kind, editor_shapes[target], sizeof(style.kind));
+      }
+      else if (numeric)
       {
          if (!editor_apply_style_target(&style, prop, target))
             continue;
@@ -1463,9 +1484,9 @@ bool overlay_editor_selection_style(unsigned index, const bool *marked, unsigned
       else
       {
          uint32_t *field = prop == OVERLAY_EDIT_FILL ? &style.fill : &style.stroke;
-         if (*field == color)
+         if (*field == picked)
             continue;
-         *field = color;
+         *field = picked;
       }
       if (!input_overlay_v2_style_format(&style, ref, sizeof(ref)))
          goto rollback;
@@ -1612,9 +1633,7 @@ static bool editor_adjust_style(unsigned index, enum overlay_editor_property pro
    }
    else if (prop == OVERLAY_EDIT_SHAPE)
    {
-      count = (int)(sizeof(editor_shapes) / sizeof(*editor_shapes));
-      for (i = 0; i < (unsigned)count && strcmp(editor_shapes[i], style.kind); i++) {}
-      strlcpy(style.kind, editor_shapes[generic && (int)i < count ? ((int)i + delta + count) % count : 0],
+      strlcpy(style.kind, editor_shapes[generic ? editor_step_shape(style.kind, delta) : 0],
             sizeof(style.kind));
    }
    else if (prop == OVERLAY_EDIT_GRADIENT)

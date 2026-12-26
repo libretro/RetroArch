@@ -233,6 +233,12 @@ bool overlay_editor_selection_style(unsigned index, const bool *marked, unsigned
       enum overlay_editor_property prop, uint32_t color, int delta)
 {
    assert(count == 3 && marked[index] && marked[0] && marked[1] && !marked[2]);
+   if (prop == OVERLAY_EDIT_SHAPE)
+   {
+      static const char *const shapes[] = {OVERLAY_EDITOR_SHAPES};
+      assert(!delta && color < ARRAY_SIZE(shapes));
+      return overlay_editor_choose_shape(index, shapes[color]);
+   }
    if (prop == OVERLAY_EDIT_OPACITY || prop == OVERLAY_EDIT_STROKE_WIDTH)
       return overlay_editor_adjust(index, prop, delta);
    return overlay_editor_choose_color(index, prop, color);
@@ -1479,6 +1485,14 @@ static void check_marquee_move(bool reverse)
    choose_context_item(dims, MSG_OVERLAY_EDIT_PULSE);
    choose_context_item(dims, MSG_OVERLAY_EDIT_EFFECT_SPEED);
    assert(effect_edits == 2 && overlay_canvas.context.open);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_SHAPE);
+   assert(overlay_canvas.context.gallery && !overlay_canvas.context.colors);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+   assert(!strcmp(picked_shape, "rounded-rect"));
+   assert(overlay_canvas.context.tools[5] == MSG_OVERLAY_EDIT_RADIUS);
+   assert(overlay_canvas.context.tool_count == 10);
    choose_context_item(dims, MSG_OVERLAY_EDIT_OPACITY);
    assert(style_delta == 1 && overlay_canvas.context.open);
    choose_context_item(dims, MSG_OVERLAY_EDIT_STROKE_WIDTH);
