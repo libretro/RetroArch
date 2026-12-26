@@ -426,6 +426,7 @@ static void test_silent(void)
       const char *call;
       unsigned    n = 0, k;
       char        script[16], *more;
+      bool        waited = false;
 
       if (i == sizeof(c) / sizeof(c[0]))
       {
@@ -493,6 +494,7 @@ static void test_silent(void)
             made = cloud_sync_read(path, "/l", NULL, on_tell, (void*)call);
          if (!made)
             on_tell((void*)call, NULL, false, NULL);
+         waited |= cloud_sync_server_status() == CLOUD_SYNC_SERVER_WAITS;
          n++;
       }
       {
@@ -512,6 +514,9 @@ static void test_silent(void)
          CHECK(!strcmp(made, want), "the calls made to a silent server");
          CHECK(!strcmp(tell_said, c[i].said), "what is told of them");
          CHECK(!tell_wrong, "made again as asked for at first");
+         CHECK(waited == (*c[i].script == 's' && *c[i].calls != 'G'), "the user is told that it waits");
+         CHECK((cloud_sync_server_status() == CLOUD_SYNC_SERVER_LOST)
+               == (*c[i].made == '+' && !more), "and what for in vain");
       }
    }
    remove(tmp);

@@ -132,6 +132,7 @@ static bool nfs_back(struct rnfs_ctx *ctx, nfs_sync_scratch_t *s)
          return false;
       }
    }
+   cloud_sync_server_is(CLOUD_SYNC_SERVER_OK);
    if (s->lock_left && cloud_sync_lock_left(s->locked_at))
       rnfs_rmdir(ctx, s->lock);
    s->lock_left = false;
@@ -395,6 +396,7 @@ static bool nfs_sync_begin(cloud_sync_complete_handler_t cb,
          goto fail;
       RARCH_WARN(NFSPFX "Connection lost, connecting again\n");
    }
+   cloud_sync_server_is(CLOUD_SYNC_SERVER_OK);
 
    s->no_links = false;
    s->no_same  = false;

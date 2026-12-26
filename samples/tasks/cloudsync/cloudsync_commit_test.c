@@ -296,6 +296,8 @@ static void answer_list(void)
 void cloud_sync_poll(cloud_sync_poll_budget_t within, void *budget)
 { (void)within; (void)budget; polls++; }
 void cloud_sync_wake_set(uint32_t ident) { (void)ident; }
+static enum cloud_sync_server server_is;
+enum cloud_sync_server cloud_sync_server_status(void) { return server_is; }
 void task_nbio_slice_open(nbio_budget_t *b) { b->floor = 1; }
 void task_nbio_slice_close(nbio_budget_t *b) { (void)b; }
 bool task_nbio_slice_within_budget(void *ud, size_t avail, size_t len)
@@ -1755,6 +1757,61 @@ static void backup_names_lane(void)
    dir_listing_free(backups);
 }
 
+/* What the user reads at the end, or when it does not begin */
+static void title_lanes(void)
+{
+   static const struct
+   {
+      int is, failures, conflicts;
+      const char *fatal, *title;
+   } c[] = {
+      { CLOUD_SYNC_SERVER_OK,    0, 0, NULL, "Cloud Sync finished" },
+      { CLOUD_SYNC_SERVER_OK,    1, 0, NULL, "Cloud Sync finished with failures" },
+      { CLOUD_SYNC_SERVER_OK,    0, 1, NULL, "Cloud Sync finished with conflicts" },
+      { CLOUD_SYNC_SERVER_OK,    1, 1, NULL, "Cloud Sync finished with failures and conflicts" },
+      { CLOUD_SYNC_SERVER_WAITS, 1, 0, NULL, "Cloud Sync finished with failures" },
+      { CLOUD_SYNC_SERVER_OK,    1, 0, "Why", "Why" },
+      { CLOUD_SYNC_SERVER_LOST,  0, 0, NULL, "Cloud Sync finished" },
+      { CLOUD_SYNC_SERVER_LOST,  1, 0, NULL, "Cloud Sync stopped: the server no longer answers" },
+      { CLOUD_SYNC_SERVER_LOST,  1, 1, NULL, "Cloud Sync stopped: the server no longer answers, with conflicts" },
+      { CLOUD_SYNC_SERVER_LOST,  1, 0, "Why", "Cloud Sync stopped: the server no longer answers" }
+   };
+   unsigned i;
+   for (i = 0; i < sizeof(c) / sizeof(c[0]) + 2; i++)
+   {
+      bool                    begins = i >= sizeof(c) / sizeof(c[0]);
+      const char             *want   = begins ? i & 1
+         ? "Cloud Sync failed: the server cannot be reached"
+         : "Cloud Sync failed" : c[i].title;
+      retro_task_t            *task  = task_init();
+      task_cloud_sync_state_t *st    = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
+      CHECK(task && st);
+      task->state = st;
+      task->title = strdup("Cloud Sync in progress");
+      if (begins)
+      {
+         server_is = i & 1 ? CLOUD_SYNC_SERVER_LOST : CLOUD_SYNC_SERVER_OK;
+         task_cloud_sync_begin_handler(task, NULL, false, NULL);
+      }
+      else
+      {
+         server_is       = (enum cloud_sync_server)c[i].is;
+         st->failures    = c[i].failures;
+         st->conflicts   = c[i].conflicts;
+         st->fatal_error = c[i].fatal;
+         task_cloud_sync_end_handler(task, NULL, true, NULL);
+      }
+      if (strcmp(task->title, want))
+         printf("title %u: \"%s\"\n", i, task->title);
+      CHECK(!strcmp(task->title, want));
+      task_free_title(task);
+      free(task->error);
+      free(st);
+      free(task);
+   }
+   server_is = CLOUD_SYNC_SERVER_OK;
+}
+
 int main(void)
 {
    unsigned t;
@@ -1797,6 +1854,7 @@ int main(void)
    delete_lanes();
    list_lanes();
    empty_root_lane();
+   title_lanes();
    puts(failures ? "FAIL cloudsync_commit_test" : "PASS cloudsync_commit_test");
    return failures ? 1 : 0;
 }

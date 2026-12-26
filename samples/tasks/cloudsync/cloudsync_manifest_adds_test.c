@@ -77,6 +77,7 @@ bool cloud_sync_list(const char *file, cloud_sync_complete_handler_t cb,
 { (void)file; (void)cb; (void)user_data; return false; }
 void cloud_sync_poll(cloud_sync_poll_budget_t within, void *budget) { (void)within; (void)budget; }
 void cloud_sync_wake_set(uint32_t ident) { (void)ident; }
+enum cloud_sync_server cloud_sync_server_status(void) { return CLOUD_SYNC_SERVER_OK; }
 void task_nbio_slice_open(nbio_budget_t *b) { b->floor = 1; }
 void task_nbio_slice_close(nbio_budget_t *b) { (void)b; }
 bool task_nbio_slice_within_budget(void *ud, size_t avail, size_t len)

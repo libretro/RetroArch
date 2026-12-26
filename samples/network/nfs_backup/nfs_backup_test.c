@@ -59,6 +59,14 @@ bool network_init(void) { return true; }
 /* Without HAVE_CRYPTO a name is made of the clocks */
 static retro_time_t clock_usec = 1000;
 retro_time_t cpu_features_get_time_usec(void) { return clock_usec++; }
+/* What the user is told, and whether it was that it waits */
+static enum cloud_sync_server server_is;
+static bool server_waited;
+void cloud_sync_server_is(enum cloud_sync_server status)
+{
+   server_is      = status;
+   server_waited |= status == CLOUD_SYNC_SERVER_WAITS;
+}
 bool cloud_sync_wait(unsigned ms) { clock_usec += (retro_time_t)ms * 1000; return true; }
 retro_perf_tick_t cpu_features_get_perf_counter(void) { return 7; }
 
@@ -1339,7 +1347,12 @@ static void test_link_lost(void)
       fake_nfs.silent_connects = silent[i];
       fake_nfs.drop_at         = i == 4 || i == 5;
       fake_nfs.drop_done       = i == 5;
+      server_is     = CLOUD_SYNC_SERVER_OK;
+      server_waited = false;
       nfs_sync_begin(on_done, &d);
+      CHECK(server_waited == (asked[i] > 1), "begin %u: the user is told that it waits", i);
+      CHECK(server_is == (d.success ? CLOUD_SYNC_SERVER_OK : CLOUD_SYNC_SERVER_LOST),
+            "begin %u: the user is told %d", i, (int)server_is);
       CHECK(d.calls == 1 && d.success == (i != 1 && i != 2 && i != 7), "begin %u: %d", i, d.success);
       CHECK(fake_nfs.connects == asked[i], "begin %u: asked %u times", i, fake_nfs.connects);
       CHECK(!nfs_st.ctx == !d.success && !nfs_st.s == !d.success, "begin %u: what is left", i);
@@ -1383,6 +1396,8 @@ static void test_link_lost(void)
       fake_nfs.away      = i ? 1000 : 20;
       upload("saves/a.srm", "new", false, &d);
       CHECK(d.calls == 1 && d.success == !i, "back in time: %d", d.success);
+      CHECK(server_is == (i ? CLOUD_SYNC_SERVER_LOST : CLOUD_SYNC_SERVER_OK),
+            "the user is told %d", (int)server_is);
       was = fake_nfs.away;
       upload("saves/b.srm", "new", false, &d);
       CHECK(d.calls == 1 && d.success == !i, "and the next");

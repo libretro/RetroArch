@@ -188,6 +188,20 @@ void cloud_sync_heard(void);
  * False when RetroArch is closing, and nobody waits for the call. */
 bool cloud_sync_wait(unsigned ms);
 
+/* What there is to tell the user about the server */
+enum cloud_sync_server
+{
+   CLOUD_SYNC_SERVER_OK = 0,
+   CLOUD_SYNC_SERVER_WAITS,   /* it is gone, and the sync waits for it */
+   CLOUD_SYNC_SERVER_LOST     /* it did not come back, or never was there */
+};
+
+/* As it is, or was as the last sync ended. */
+enum cloud_sync_server cloud_sync_server_status(void);
+
+/* For a driver that blocks; for others it follows from what they tell. */
+void cloud_sync_server_is(enum cloud_sync_server status);
+
 extern cloud_sync_driver_t cloud_sync_webdav;
 #ifdef HAVE_SSL
 extern cloud_sync_driver_t cloud_sync_google_drive;

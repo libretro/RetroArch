@@ -112,14 +112,9 @@ static INLINE bool cloud_sync_lost_silent(const cloud_sync_lost_t *l, unsigned t
    return cpu_features_get_time_usec() - l->from >= (retro_time_t)timeout * 900000;
 }
 
-/* After a try that failed: waits, and is true, for another. At the start of
- * a sync one that is off may well be so for good, and is not tried again
- * unless it was seen there. One that says no is not asked for long: that
- * may be about the password. */
-static INLINE bool cloud_sync_lost_again(cloud_sync_lost_t *l,
+static INLINE bool cloud_sync_lost_more(cloud_sync_lost_t *l,
       enum cloud_sync_lost_how how)
 {
-   bool ret = true;
    l->tries++;
    if (how == CLOUD_SYNC_LOST_TOLD || how == CLOUD_SYNC_LOST_CUT)
    {
@@ -128,12 +123,29 @@ static INLINE bool cloud_sync_lost_again(cloud_sync_lost_t *l,
    }
    else if (how == CLOUD_SYNC_LOST_OFF && !l->known && l->tries == 1)
       return false;
-   if (cpu_features_get_time_usec() - l->start >= CLOUD_SYNC_LOST_USEC)
-      return false;
-   /* one that was cut at the start, at once */
-   if (l->known || l->tries > 1)
-      ret   = cloud_sync_wait(CLOUD_SYNC_LOST_WAIT);
-   l->from  = cpu_features_get_time_usec();
+   return cpu_features_get_time_usec() - l->start < CLOUD_SYNC_LOST_USEC;
+}
+
+/* After a try that failed: waits, and is true, for another. At the start of
+ * a sync one that is off may well be so for good, and is not tried again
+ * unless it was seen there. One that says no is not asked for long: that
+ * may be about the password. Once there is a connection the caller says
+ * so, cloud_sync_server_is(). */
+static INLINE bool cloud_sync_lost_again(cloud_sync_lost_t *l,
+      enum cloud_sync_lost_how how)
+{
+   bool ret = cloud_sync_lost_more(l, how);
+   if (ret)
+   {
+      cloud_sync_server_is(CLOUD_SYNC_SERVER_WAITS);
+      /* one that was cut at the start, at once */
+      if (l->known || l->tries > 1)
+         ret   = cloud_sync_wait(CLOUD_SYNC_LOST_WAIT);
+      l->from  = cpu_features_get_time_usec();
+   }
+   if (!ret)
+      cloud_sync_server_is(how == CLOUD_SYNC_LOST_TOLD
+            ? CLOUD_SYNC_SERVER_OK : CLOUD_SYNC_SERVER_LOST);
    return ret;
 }
 

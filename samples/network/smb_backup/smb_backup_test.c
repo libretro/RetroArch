@@ -66,6 +66,14 @@ void RARCH_DBG(const char *fmt, ...)
 static retro_time_t clock_usec = 1000;
 static bool stopping;   /* RetroArch is */
 retro_time_t cpu_features_get_time_usec(void) { return clock_usec++; }
+/* What the user is told, and whether it was that it waits */
+static enum cloud_sync_server server_is;
+static bool server_waited;
+void cloud_sync_server_is(enum cloud_sync_server status)
+{
+   server_is      = status;
+   server_waited |= status == CLOUD_SYNC_SERVER_WAITS;
+}
 bool cloud_sync_wait(unsigned ms) { clock_usec += (retro_time_t)ms * 1000; return !stopping; }
 retro_perf_tick_t cpu_features_get_perf_counter(void) { return 7; }
 
@@ -1314,6 +1322,11 @@ static void test_link_lost(void)
    /* at the start: cut once it was there, which is tried again, a few
     * times; refused, which is not, first or after that; and as the
     * directory is made */
+#ifdef SMB_TEST_PLAIN
+#define SMB_TOLD(i) ((i) == 2 || (i) == 9)
+#else
+#define SMB_TOLD(i) ((i) == 9)
+#endif
    for (i = 0; i < 10; i++)
    {
 #ifdef SMB_TEST_PLAIN
@@ -1341,7 +1354,12 @@ static void test_link_lost(void)
       fake_smb.told_connects   = i == 9;
       fake_smb.drop_at         = i == 4 || i == 5;
       fake_smb.drop_done       = i == 5;
+      server_is     = CLOUD_SYNC_SERVER_OK;
+      server_waited = false;
       smb_sync_begin(on_done, &d);
+      CHECK(server_waited == (asked[i] > 1), "begin %u: the user is told that it waits", i);
+      CHECK(server_is == (d.success || SMB_TOLD(i) ? CLOUD_SYNC_SERVER_OK : CLOUD_SYNC_SERVER_LOST),
+            "begin %u: the user is told %d", i, (int)server_is);
       CHECK(d.calls == 1 && d.success == (i != 1 && i != 2 && i != 7 && i != 9), "begin %u: %d", i, d.success);
       CHECK(fake_smb.connects - was == asked[i], "begin %u: asked %u times", i, fake_smb.connects - was);
       CHECK(!smb_st.ctx == !d.success, "begin %u: what is left", i);
@@ -1383,6 +1401,8 @@ static void test_link_lost(void)
       fake_smb.refuse_connects = i ? 100 : 20;
       upload("saves/a.srm", "new", false, &d);
       CHECK(d.calls == 1 && d.success == !i, "back in time: %d", d.success);
+      CHECK(server_is == (i ? CLOUD_SYNC_SERVER_LOST : CLOUD_SYNC_SERVER_OK),
+            "the user is told %d", (int)server_is);
       was = fake_smb.connects;
       CHECK(i ? was > 28 && was < 32 : was == 21, "%u tries", was);
       upload("saves/b.srm", "new", false, &d);

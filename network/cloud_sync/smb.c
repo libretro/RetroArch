@@ -395,6 +395,7 @@ static bool smb_ready(void)
          return false;
       }
    }
+   cloud_sync_server_is(CLOUD_SYNC_SERVER_OK);
 #ifndef SMB2_HAVE_MKDIR_HELD
    if (smb_lock_left && cloud_sync_lock_left(smb_locked_at))
       smb_lock_remove(smb_lock_path);
@@ -458,6 +459,7 @@ static bool smb_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
       }
       RARCH_WARN(SMBPFX "Connection lost, connecting again\n");
    }
+   cloud_sync_server_is(CLOUD_SYNC_SERVER_OK);
 
    cloud_sync_tmp_init(&smb_tmp);
    if (cloud_sync_tmp_noted(&smb_tmp, smb_set.note))
