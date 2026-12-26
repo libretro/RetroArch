@@ -1720,6 +1720,15 @@ static void lane_swap_count(void)
             (unsigned long long)(after - before));
       (void)thr;
    }
+
+   /* A restart: the count carries on from before the new driver's first
+    * present. */
+   command_event(CMD_EVENT_REINIT, NULL);
+   before = after;
+   after  = video_thread_swap_count();
+   CHECK(after >= before,
+         "threaded path: swap_count %llu after a restart, %llu before",
+         (unsigned long long)after, (unsigned long long)before);
    set_threaded_via_setting(false);
    command_event(CMD_EVENT_MENU_TOGGLE, NULL);
 

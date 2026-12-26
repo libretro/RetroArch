@@ -5630,6 +5630,7 @@ static void video_thread_set_nonblock_state(void *data, bool state,
 static bool video_thread_init(thread_video_t *thr,
       const video_info_t info)
 {
+   unsigned copy;
    thread_packet_t pkt;
 
    thr->video_st            = video_state_get_ptr();
@@ -5715,6 +5716,12 @@ static bool video_thread_init(thread_video_t *thr,
    retro_atomic_int_init(&thr->display_pacing_pub, 0);
    retro_atomic_int_init(&thr->content_period_us, 0);
    retro_atomic_int_init(&thr->margin_extra_us, 0);
+   /* The swap count outlives the driver. What a reader finds before the
+    * first publish carries it on, rather than dropping to 0 over every
+    * restart. */
+   for (copy = 0; copy < 2; copy++)
+      video_thread_stat_put64(thr->stats[copy], VIDEO_THREAD_STAT_SWAPS_LO,
+            thr->video_st->swap_count);
    thr->last_time            = cpu_features_get_time_usec();
 
    if (!(thr->thread = video_thread_host_run(thr)))
