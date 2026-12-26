@@ -8101,6 +8101,21 @@ static int materialui_popup_hit(const materialui_popup_t *popup, int x, int y)
    return (int)popup->first + (y - popup->y) / (int)popup->row_height;
 }
 
+static float materialui_display_scale(gfx_display_t *disp,
+      settings_t *settings, unsigned dims)
+{
+   float scale = gfx_display_get_dpi_scale(disp, settings, dims, false, false);
+#if defined(HAVE_COCOATOUCH) && !TARGET_OS_TV
+   /* Fit 23 label ems across the short edge before applying the user's scale. */
+   unsigned edge = MIN(VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims));
+   float limit = edge * (9.0f / (23.0f * MUI_DIP_BASE_UNIT_SIZE))
+         * settings->floats.menu_scale_factor;
+   if (limit > 0.0f && scale > limit)
+      scale = limit;
+#endif
+   return scale;
+}
+
 static void materialui_render(void *data,
       unsigned dims, bool is_idle)
 {
@@ -8199,8 +8214,7 @@ static void materialui_render(void *data,
 
    /* Check whether screen dimensions, menu scale
     * factor or layout optimisation settings have changed */
-   scale_factor = gfx_display_get_dpi_scale(p_disp, settings,
-         dims, false, false);
+   scale_factor = materialui_display_scale(p_disp, settings, dims);
 
    if (   (scale_factor != mui->last_scale_factor)
        || (dims != mui->last_dims)
@@ -15122,8 +15136,7 @@ static void materialui_menu_animation_update_time(float *s,
     *   a small correction factor to achieve a
     *   default scroll speed equal to that of the
     *   non-smooth ticker */
-   *(s) *= gfx_display_get_dpi_scale(p_disp, settings,
-         video_dims, false, false) * 0.8f;
+   *(s) *= materialui_display_scale(p_disp, settings, video_dims) * 0.8f;
 }
 
 static void *materialui_init(void **userdata, bool video_is_threaded)
@@ -15158,9 +15171,7 @@ static void *materialui_init(void **userdata, bool video_is_threaded)
    out_dims = video_driver_get_output_dims();
 
    mui->last_dims                         = out_dims;
-   mui->last_scale_factor                 = gfx_display_get_dpi_scale(
-         p_disp, settings, out_dims,
-         false, false);
+   mui->last_scale_factor                 = materialui_display_scale(p_disp, settings, out_dims);
    mui->dip_base_unit_size                = mui->last_scale_factor
       * MUI_DIP_BASE_UNIT_SIZE;
    mui->flags                             = 0;
@@ -17630,6 +17641,10 @@ static int materialui_pointer_down(void *userdata,
                drag_margin_horz += (int)((2 * mui->margin) - mui->landscape_optimization.entry_margin);
          }
 
+         /* Leave the trailing Settings control outside the thumb's hit box. */
+         if (mui->settings_page)
+            drag_margin_horz = MAX(0, (int)mui->margin - (int)mui->scrollbar.width);
+
          /* Determine vertical height of scrollbar
           * 'grab box' */
          drag_margin_vert = 2 * (int)mui->margin;
@@ -17839,6 +17854,27 @@ static bool materialui_press_on_row(const materialui_handle_t *mui,
    return materialui_pointer_on_row(mui->pointer_start_scroll_y, rows, ptr,
          VIDEO_POS_X(mui->pointer_start_pos), VIDEO_POS_Y(mui->pointer_start_pos),
          header_height);
+}
+
+static int materialui_pointer_setting_action(materialui_handle_t *mui,
+      struct menu_row_view *entry, size_t selection,
+      const menu_file_list_cbs_t *item, enum menu_action action)
+{
+   bool toggle = item && item->setting && item->setting->type == ST_BOOL;
+   bool reinit = toggle && item->setting->cmd_trigger_idx == CMD_EVENT_REINIT;
+   int ret;
+
+   mui->reset_setting = MSG_UNKNOWN;
+   if (toggle)
+   {
+      mui->reset_setting = item->enum_idx;
+      mui->reset_scroll_y = mui->scroll_y;
+   }
+   materialui_update_selected_entry(mui);
+   ret = materialui_menu_entry_action(mui, entry, selection, action);
+   if (toggle && !reinit && !MENU_ENTRIES_NEEDS_REFRESH(menu_state_get_ptr()))
+      mui->reset_setting = MSG_UNKNOWN;
+   return ret;
 }
 
 static int materialui_pointer_up(void *userdata,
@@ -18101,21 +18137,10 @@ static int materialui_pointer_up(void *userdata,
                {
                   const menu_file_list_cbs_t *item = (const menu_file_list_cbs_t*)
                         rows->list[ptr].actiondata;
-                  mui->reset_setting = MSG_UNKNOWN;
-                  if (item && item->setting && item->setting->type == ST_BOOL
-                        && item->setting->cmd_trigger_idx == CMD_EVENT_REINIT)
-                  {
-                     mui->reset_setting = item->enum_idx;
-                     mui->reset_scroll_y = mui->scroll_y;
-                  }
-
                   /* If current 'pointer' item is not active,
                    * activate it immediately */
                   if (ptr != selection)
                      menu_st->selection_ptr = ptr;
-
-                  /* Keep the tapped row under the pointer for repeat activation. */
-                  materialui_update_selected_entry(mui);
 
                   /* Perform a MENU_ACTION_SELECT on currently
                    * active item
@@ -18125,7 +18150,7 @@ static int materialui_pointer_up(void *userdata,
                    *   registers any change due to the above automatic
                    *   'pointer item' activation, and thus operates
                    *   on the correct target entry */
-                  return materialui_menu_entry_action(mui, entry, selection, MENU_ACTION_SELECT);
+                  return materialui_pointer_setting_action(mui, entry, selection, item, MENU_ACTION_SELECT);
                }
 
                /* A 'short' press is used only to activate (highlight)
@@ -18151,7 +18176,9 @@ static int materialui_pointer_up(void *userdata,
                   - mui->browser_pane_width - mui->landscape_optimization.border_width
              && materialui_press_on_row(mui, rows, ptr, x, y, header_height, had_press))
          {
-            /* Also set navigation */
+            if (mui->settings_page)
+               return materialui_pointer_setting_action(mui, entry, selection,
+                     (const menu_file_list_cbs_t*)rows->list[ptr].actiondata, MENU_ACTION_START);
             materialui_navigation_set(mui, false);
 
             /* If this is the core updater list, show info
