@@ -1266,8 +1266,8 @@ static bool menu_media_icon_mirrors_x(unsigned icon)
          || icon == MEDIA_ICON_SHADER || icon == MEDIA_ICON_SPREAD;
 }
 
-#ifdef HAVE_RGUI
-/* RGUI writes native framebuffer colours. Resolve coverage once per
+#if defined(HAVE_RGUI) || (defined(HAVE_GFX_WIDGETS) && defined(HAVE_OVERLAY))
+/* RGUI and the media editor share masks. Resolve coverage once per
  * button size into one bit per pixel, with bit zero on the left. */
 void menu_media_icon_rows(enum menu_media_icon icon, unsigned size, uint32_t *rows)
 {

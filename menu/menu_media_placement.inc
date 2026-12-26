@@ -163,22 +163,47 @@ static void media_placement_draw(void *ctx, unsigned dims,
    }
    for (i = 0; i < 7; i++)
    {
-      int y;
+      int y, end, left;
       r = &layout.buttons[i];
       rect(ctx, dims, r->x, r->y, r->w, r->h, 0xff354f61);
-      for (y = 0; y < n; y++)
+      left = r->x + (r->w-side)/2;
+      if (i == 1 || i == 2)
+      {
+         int seek = MEDIA_SEEK(draft);
+         int digits = seek >= 100 ? 3 : seek >= 10 ? 2 : 1;
+         int size = MAX(1, MIN(side*3/4, r->w/(digits+1)));
+         int gap = MAX(1, side/8);
+         int space = size*digits + gap;
+         char text[8];
+         if (side + space > r->w)
+         {
+            /* As in playback, use a signed label on narrow buttons. */
+            snprintf(text, sizeof(text), "%+d", i == 1 ? -seek : seek);
+            label(ctx, dims, r->x+r->w/2, r->y+r->h/2, size, text, 0xffffffff);
+            continue;
+         }
+         snprintf(text, sizeof(text), "%d", seek);
+         left += i == 1 ? -space/2 : space/2;
+         label(ctx, dims, i == 1 ? left+side+gap+size*digits/2
+               : left-gap-size*digits/2, r->y+r->h/2, size, text, 0xffffffff);
+      }
+      /* Coalesce equal scanlines before submitting rectangles. */
+      for (y = 0; y < n; y = end)
       {
          uint32_t bits = masks[i][y];
          int x = 0;
+         end = y + 1;
+         while (end < n && masks[i][end] == bits)
+            end++;
          while (bits)
          {
             int start;
             while (!(bits & 1)) { bits >>= 1; x++; }
             start = x;
             while (bits & 1) { bits >>= 1; x++; }
-            rect(ctx, dims, r->x + (r->w-side)/2 + start*side/n,
+            rect(ctx, dims, left + start*side/n,
                   r->y + (r->h-side)/2 + y*side/n,
-                  x*side/n - start*side/n, (y+1)*side/n - y*side/n, 0xffffffff);
+                  x*side/n - start*side/n, end*side/n - y*side/n, 0xffffffff);
          }
       }
    }
