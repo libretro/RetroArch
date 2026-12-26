@@ -181,6 +181,14 @@ static float gfx_display_get_dpi_scale_internal(unsigned dims)
 
    /* Get pixel scale relative to baseline 1080p display */
    pixel_scale   = diagonal_pixels / (float)DIAGONAL_PIXELS_1080P;
+#ifdef __PSL1GHT__
+   /* A TV at 480p, 576p or 720p: scaled by its pixels alone the menu's
+    * text is 7 to 9 pixels high at 480p, which no TV shows legibly.
+    * Not below the size 720p gets (0.67), a little more: the menu then
+    * shows fewer rows on a low resolution, but they can be read. */
+   if (pixel_scale < 0.70f)
+      pixel_scale = 0.70f;
+#endif
 
    /* Where the desktop's scale is known, follow it, as X11 does
     * through 96 DPI; it needs no physical size, so an output
