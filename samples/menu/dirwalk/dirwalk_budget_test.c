@@ -480,7 +480,7 @@ static bool check_stat_names(const char *dir)
          ok = a->type == b->type
                && !strcmp(path_basename_nocompression(a->name), b->name)
                && present == a->has_stat
-               && (!present || b->key.stat == a->key.stat);
+               && (!present || menu_dirwalk_stat(b) == menu_dirwalk_stat(a));
          if (present)
             keys++;
       }
@@ -550,7 +550,7 @@ static bool check_preview_sizes(const struct menu_dirwalk_list *list)
       const struct menu_dirwalk_entry *elem = &list->rows[i];
       int64_t pos = i + 2 == list->size ? 1 : (int64_t)(list->size - i);
       if (!elem->has_stat
-            || elem->key.stat != ((int64_t)1 << 40) + pos)
+            || menu_dirwalk_stat(elem) != ((int64_t)1 << 40) + pos)
          return false;
    }
    return !strcmp(list->rows[i].name, "z_0001.rom")

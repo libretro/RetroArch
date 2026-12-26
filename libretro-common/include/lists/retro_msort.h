@@ -68,6 +68,10 @@ int retro_msort_step_take(retro_msort_t **sort, void **result,
 
 void retro_msort_free(retro_msort_t *s);
 
+/* Cancel without restoring base. Only for callers discarding base
+ * wholesale, without inspecting or destroying its individual elements. */
+void retro_msort_discard(retro_msort_t *s);
+
 RETRO_END_DECLS
 
 #endif

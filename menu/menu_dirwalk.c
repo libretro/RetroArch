@@ -274,16 +274,27 @@ static bool menu_dirwalk_entry_emit(void *ctx, const char *name, int type,
    row = &list->rows[list->size];
    if (!list->strings && !(list->strings = menu_string_store_new_limited(4096, 64 * 1024)))
       return false;
-   if (!(row->name = menu_string_store_dup(list->strings, name)))
-      return false;
-   row->type = type;
-   row->prefix = list->prefix;
-   row->has_stat = key != NULL;
-   row->key.stat = key ? *key : 0;
-   if (list->by_extension && type != RARCH_DIRECTORY)
    {
-      const char *ext = path_get_extension(name);
-      row->key.extension = *ext ? (size_t)(ext - name) : strlen(name);
+      size_t len = strlen(name);
+      size_t off = key && (uint64_t)*key > UINT32_MAX ? sizeof(*key) : 0;
+      char *stored;
+      if (len >= SIZE_MAX - off ||
+            !(stored = menu_string_store_alloc(list->strings, off + len + 1)))
+         return false;
+      if (off)
+         memcpy(stored, key, sizeof(*key));
+      row->name = stored + off;
+      memcpy(row->name, name, len + 1);
+      row->type = type;
+      row->prefix = list->prefix;
+      row->has_stat = key != NULL;
+      row->wide_stat = off != 0;
+      row->key = key ? (uint32_t)*key : 0;
+      if (list->by_extension && type != RARCH_DIRECTORY)
+      {
+         const char *ext = path_get_extension(name);
+         row->key = (uint32_t)(*ext ? (size_t)(ext - name) : len);
+      }
    }
    list->size++;
    return true;
@@ -313,11 +324,17 @@ static int menu_dirwalk_compare(const struct menu_dirwalk_entry *a,
    {
       if (a->has_stat != b->has_stat)
          return a->has_stat ? -1 : 1;
-      if (a->has_stat)
-         order = (a->key.stat > b->key.stat) - (a->key.stat < b->key.stat);
+      if (a->has_stat && !(a->wide_stat | b->wide_stat))
+         order = (a->key > b->key) - (a->key < b->key);
+      else if (a->has_stat)
+      {
+         int64_t x = menu_dirwalk_stat(a);
+         int64_t y = menu_dirwalk_stat(b);
+         order = (x > y) - (x < y);
+      }
    }
    else if (!folder && (mode == MENU_DIRWALK_SORT_TYPE || mode == MENU_DIRWALK_SORT_TYPE_DESC))
-      order = strcasecmp(a->name + a->key.extension, b->name + b->key.extension);
+      order = strcasecmp(a->name + a->key, b->name + b->key);
    if (order)
       return desc ? (order > 0 ? -1 : 1) : order;
    order = dir_list_compare_paths(a->name + a->prefix, b->name + b->prefix,
@@ -500,7 +517,10 @@ static dir_list_iter_t *menu_dirwalk_open(const char *dir, const char *ext,
       return dir_list_iter_new_sink(dir, ext, dirs, hidden, compressed,
             menu_dirwalk_name_emit, names);
    if (!menu_dirwalk_progressive(tag))
-      list->prefix = (unsigned)strlen(dir);
+   {
+      size_t len = strlen(dir);
+      list->prefix = len < (1u << 26) ? (unsigned)len : 0;
+   }
    return dir_list_iter_new_entries(dir, ext, dirs, hidden, compressed,
          menu_dirwalk_progressive(tag), tag == MENU_DIRWALK_TAG_DIRECTORIES
             ? menu_dirwalk_directory_emit : menu_dirwalk_entry_emit, list);
@@ -812,8 +832,8 @@ static void menu_dirwalk_task_free(retro_task_t *task)
    smb_discovery_free(state->discovery);
 #endif
    free(state->request_dir);
-   /* A cancelled merge leaves each owned name in the listing once. */
-   retro_msort_free(state->sort);
+   /* The pools own all names. Neither discarded array needs restoring. */
+   retro_msort_discard(state->sort);
    menu_dirwalk_names_free(state->names);
    menu_dirwalk_list_free(state->list);
 #ifdef RETRO_ATOMIC_HAS_PTR

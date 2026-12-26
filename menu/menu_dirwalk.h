@@ -17,6 +17,7 @@
 #define __MENU_DIRWALK_H
 
 #include <stdlib.h>
+#include <string.h>
 #include <boolean.h>
 
 #include <stdint.h>
@@ -154,15 +155,23 @@ bool menu_dirwalk_read_names(const char *dir, bool include_hidden,
 struct menu_dirwalk_entry
 {
    char *name;
-   union
-   {
-      int64_t stat;
-      size_t extension;
-   } key;
-   unsigned prefix : 31;
+   uint32_t key; /* extension offset or inline file size/timestamp */
+   unsigned prefix : 26;
+   unsigned wide_stat : 1;
+   unsigned type : 4;
    unsigned has_stat : 1;
-   int type;
 };
+
+/* Only out-of-range keys need extra storage immediately before the name.
+ * Pool addresses need not be aligned. Only call when has_stat is set. */
+static INLINE int64_t menu_dirwalk_stat(const struct menu_dirwalk_entry *row)
+{
+   int64_t key;
+   if (!row->wide_stat)
+      return row->key;
+   memcpy(&key, row->name - sizeof(key), sizeof(key));
+   return key;
+}
 
 struct menu_dirwalk_list
 {

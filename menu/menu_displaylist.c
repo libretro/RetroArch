@@ -2394,7 +2394,7 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
             && CPU_FEATURES_MARK_TO_USEC(CPU_FEATURES_MARK() - mark) >= 2000)
          break;
       have_key = metadata && elem->has_stat;
-      key = have_key ? elem->key.stat : 0;
+      key = have_key ? menu_dirwalk_stat(elem) : 0;
       appended = filebrowser_append_row(&rows->list, elem->name,
             rows->source_borrowed ? &elem->name : NULL,
             elem->type,
@@ -2906,7 +2906,7 @@ static int filebrowser_parse(
       name = entries[i].name;
       attr = entries[i].type;
       have_key = metadata && entries[i].has_stat;
-      key = have_key ? entries[i].key.stat : 0;
+      key = have_key ? menu_dirwalk_stat(&entries[i]) : 0;
       if (filebrowser_append_row(info_list, name,
                source_borrowed
                   ? &entries[i].name : NULL, attr,
