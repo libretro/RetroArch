@@ -152,10 +152,72 @@ int smb2_stat(struct smb2_context *smb2, const char *path,
 int smb2_mkdir(struct smb2_context *smb2, const char *path)
 {
    (void)smb2;
-   fake_smb.mkdirs++;
+   if (strstr(path, "/lock-") || !strncmp(path, "lock-", 5))
+   {
+      if (fake_smb.no_locks)
+         return -EACCES;
+      if (fake_smb.lock_goes_after && !--fake_smb.lock_goes_after)
+      {
+         smb2_rmdir(smb2, path);
+         if (fake_smb.lock_leaves)
+            fake_smb_put(fake_smb.lock_leaves, "other");
+      }
+      fake_smb.locks++;
+   }
+   else
+      fake_smb.mkdirs++;
    if (fake_smb_find(path))
       return -EEXIST;
-   return fake_smb_add(path, true) ? 0 : -ENOSPC;
+   {
+      fake_node_t *n = fake_smb_add(path, true);
+      if (!n)
+         return -ENOSPC;
+      n->mtime = fake_smb.clock += fake_smb.clock_step;
+   }
+   return 0;
+}
+
+void fake_smb_dir_now(const char *path)
+{
+   fake_smb_add_dir(path);
+   fake_smb_find(path)->mtime = fake_smb.clock;
+}
+
+int smb2_rmdir(struct smb2_context *smb2, const char *path)
+{
+   fake_node_t *n = fake_smb_find(path);
+   (void)smb2;
+   if (!n || !n->dir)
+      return -ENOENT;
+   free(n->data);
+   memset(n, 0, sizeof(*n));
+   return 0;
+}
+
+struct smb2fh *smb2_mkdir_held(struct smb2_context *smb2, const char *path, int *error)
+{
+   struct smb2fh *fh;
+   if ((*error = smb2_mkdir(smb2, path)) != 0)
+      return NULL;
+   fh       = (struct smb2fh*)calloc(1, sizeof(*fh));
+   fh->node = fake_smb_find(path);
+   fake_smb.open_files++;
+   return fh;
+}
+
+/* A save, not one of the names beside it, is about to change */
+static void fake_changes(const char *path)
+{
+   int  i;
+   bool locked = false;
+   if (     !fake_smb.want_lock || strstr(path, ".rauploading")
+         || strstr(path, ".rareplaced") || !fake_smb_find(path))
+      return;
+   for (i = 0; i < FAKE_SMB_MAX_NODES; i++)
+      if (fake_smb.nodes[i].used && strstr(fake_smb.nodes[i].path, "lock-"))
+         locked = true;
+   if (!locked)
+      fake_smb.unlocked_change = true;
 }
 
 struct smb2fh *smb2_open(struct smb2_context *smb2, const char *path, int flags)
@@ -218,6 +280,8 @@ struct smb2fh *smb2_open_read(struct smb2_context *smb2, const char *path,
 void smb2_close_later(struct smb2_context *smb2, struct smb2fh *fh)
 {
    (void)smb2;
+   if (fh->node->dir)
+      memset(fh->node, 0, sizeof(*fh->node));
    fake_smb.open_files--;
    free(fh);
 }
@@ -350,6 +414,7 @@ int smb2_unlink(struct smb2_context *smb2, const char *path)
 {
    fake_node_t *n = fake_smb_find(path);
    (void)smb2;
+   fake_changes(path);
    if (strstr(path, ".rauploading") ? fake_smb.fail_unlink_tmp : fake_smb.fail_unlink)
       return -EACCES;
    if (!n || n->dir)
@@ -365,6 +430,7 @@ int smb2_rename(struct smb2_context *smb2, const char *oldpath,
    fake_node_t *n = fake_smb_find(oldpath);
    (void)smb2;
    fake_smb.renames++;
+   fake_changes(oldpath);
    if (fake_smb.fail_rename_number
          && fake_smb.renames == fake_smb.fail_rename_number)
       return -EACCES;
@@ -428,6 +494,7 @@ int smb2_rename_over(struct smb2_context *smb2, const char *oldpath,
    (void)smb2;
    if (fake_smb_no_over)
       return -EACCES;
+   fake_changes(newpath);
    if (!n)
       return -ENOENT;
    if (to)

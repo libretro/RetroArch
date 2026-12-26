@@ -185,6 +185,21 @@ int main(int argc, char **argv)
       CHECK(rsmb_unlink(c, "rsmb_get") == 0, "remove it");
    }
 
+   /* a directory that is there while it is held */
+   {
+      int error;
+      struct rsmb_file *held = rsmb_mkdir_held(c, "rsmb_held", &error);
+      CHECK(held && !error, "made");
+      CHECK(!rsmb_mkdir_held(c, "rsmb_held", &error) && error == -EEXIST, "once");
+      CHECK(rsmb_mkdir(c, "rsmb_held") == -EEXIST, "by either name");
+      CHECK(rsmb_stat(c, "rsmb_held", &st) == 0 && st.is_dir && st.mtime, "there");
+      rsmb_close_later(c, held);
+      held = rsmb_mkdir_held(c, "rsmb_held", &error);
+      CHECK(held && !error, "and free again right after");
+      CHECK(rsmb_close(c, held) == 0 && rsmb_stat(c, "rsmb_held", &st) == -ENOENT, "and gone");
+      CHECK(!rsmb_mkdir_held(c, "no_such/rsmb_held", &error) && error == -ENOENT, "nowhere to be");
+   }
+
    /* a copy made by the server: of nothing, of a little, and of more than
     * one request takes */
    {

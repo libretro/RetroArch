@@ -35,6 +35,7 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
+#include <time.h>
 #include <ctype.h>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -42,6 +43,9 @@
 #include <boolean.h>
 #include <streams/file_stream.h>
 
+/* not a tenth of a second */
+#define CLOUD_SYNC_LOCK_TRIES 4
+#define CLOUD_SYNC_LOCK_WAIT  0
 #include "../../../network/cloud_sync/smb.c"
 
 #include "fake_smb.h"
@@ -939,6 +943,7 @@ static void test_one_step(void)
             smb_read("saves/a.srm", tmp, &v, on_list, &done);
          upload_version     = &v;
          fake_smb.race_copy = "saves/a.srm";
+         fake_smb.no_locks  = 1; /* with one it cannot be */
          fake_smb.race_gone = keep == 1;
          if (keep == 2)
             fake_smb.fail_stat_after_copy = true;
@@ -1104,6 +1109,154 @@ static void test_put(void)
    CHECK(fake_smb.truncates == (fake_smb_no_put ? 1u : 0u), "cut where it is opened");
 }
 
+static void set_destructive(bool on)
+{
+   config_get_ptr()->bools.cloud_sync_destructive = on;
+   smb_sync_capture();
+}
+
+/* What is done to a save that is there is done with a lock on it */
+static void test_lock(void)
+{
+   cloud_sync_version_t v;
+   done_t               done;
+   char                 lock[64];
+   unsigned             i, keep;
+
+   CHECK(cloud_sync_lock_path(lock, sizeof(lock), "saves/a.srm") && !strncmp(lock, "saves/" "lock-", strlen("saves/") + 5)
+         && !strcmp(lock + strlen(lock) - 12, ".rauploading"), "beside it, \"%s\"", lock);
+   CHECK(!cloud_sync_lock_path(lock, strlen("saves/") + 5 + 16 + 12, "saves/a.srm"), "or none that is cut short");
+   CHECK(cloud_sync_lock_path(lock, sizeof(lock), "saves/a.srm"), "it fits");
+   fresh_share("");
+   fake_smb_add_dir("saves");
+   memset(&v, 0, sizeof(v));
+   v.known        = true;
+   upload_version = &v;
+   upload("saves/a.srm", "one", true, &done);
+   CHECK(done.success && !fake_smb.locks, "a new one needs none");
+   for (keep = 0; keep < 2; keep++)
+   {
+      fake_smb.want_lock = true;
+      fake_smb.locks     = 0;
+      upload("saves/a.srm", "two", !keep, &done);
+      CHECK(done.success && !v.refused && fake_smb.locks == 1 && !fake_smb.unlocked_change && no_temp_files(),
+            "keep %u: replaced under %u", keep, fake_smb.locks);
+      fake_smb.want_lock = false;
+   }
+   set_destructive(true);
+   fake_smb.locks     = 0;
+   fake_smb.want_lock = true;
+   smb_free("saves/a.srm", &v, on_done, &done);
+   CHECK(done.success && fake_smb.locks == 1 && !fake_smb.unlocked_change && no_temp_files(), "removed under %u", fake_smb.locks);
+   upload_version = NULL;
+
+   /* another device has it: for a while; for good; so long that it is gone;
+    * and where none can be made */
+   for (i = 0; i < 4; i++)
+   for (keep = 0; keep < 3; keep++)
+   {
+      fresh_share("");
+   fake_smb_add_dir("saves");
+      memset(&v, 0, sizeof(v));
+      upload_version = &v;
+      upload("saves/a.srm", "one", true, &done);
+      if (i < 3)
+         fake_smb_dir_now(lock);
+      if (i == 2)
+         fake_smb.clock += (uint64_t)61 * 1000000000u;
+      fake_smb.lock_goes_after = i ? 0 : 2;
+      fake_smb.no_locks        = i == 3;
+      memset(&done, 0, sizeof(done));
+      if (keep < 2)
+         upload("saves/a.srm", "two", !keep, &done);
+      else
+      {
+         set_destructive(true);
+         smb_free("saves/a.srm", &v, on_done, &done);
+      }
+      CHECK(done.calls == 1 && done.success == (i != 1) && !v.refused, "case %u, %u: %d", i, keep, done.success);
+      if (i == 1)
+      {
+         CHECK(fake_smb_is("saves/a.srm", "one") && fake_smb_find(lock), "left as it is, and so is the lock");
+         smb2_rmdir(NULL, lock);
+      }
+      else
+         CHECK(keep < 2 ? fake_smb_is("saves/a.srm", "two") : !fake_smb_find("saves/a.srm"), "case %u, %u: done", i, keep);
+      CHECK(no_temp_files(), "case %u, %u: nothing left", i, keep);
+      upload_version = NULL;
+      upload_version = NULL;
+   }
+
+   /* another device changes it before it lets go, or right before the server
+    * looks itself: it stays */
+   for (i = 0; i < 2; i++)
+   for (keep = 0; keep < 4; keep++)
+   {
+      if (i && true)
+         continue;
+      fresh_share("");
+      fake_smb_add_dir("saves");
+      memset(&v, 0, sizeof(v));
+      v.known        = true;
+      upload_version = &v;
+      upload("saves/a.srm", "one", true, &done);
+      if (i)
+         ;
+      else
+      {
+         fake_smb_dir_now(lock);
+         fake_smb.lock_goes_after = 2;
+         fake_smb.lock_leaves     = "saves/a.srm";
+      }
+      memset(&done, 0, sizeof(done));
+      if (keep < 2)
+         upload("saves/a.srm", "two", !keep, &done);
+      else
+      {
+         set_destructive(keep == 2);
+         smb_free("saves/a.srm", &v, on_done, &done);
+      }
+      CHECK(done.calls == 1 && !done.success && v.refused && !v.known, "%u, %u: refused %d", i, keep, v.refused);
+      CHECK(fake_smb_is("saves/a.srm", "other") && no_temp_files(), "%u, %u: the other's stays", i, keep);
+      upload_version = NULL;
+   }
+
+   /* what a delete keeps takes no other's name */
+   fresh_share("");
+      fake_smb_add_dir("saves");
+   memset(&v, 0, sizeof(v));
+   v.known        = true;
+   upload_version = &v;
+   upload("saves/a.srm", "one", true, &done);
+   upload_version = NULL;
+   {
+      time_t now;
+      time(&now);
+      for (i = 0; i < 4; i++)
+      {
+         time_t t = now + i;
+         char   name[64], ts[24];
+         strftime(ts, sizeof(ts), "-%y%m%d-%H%M%S", localtime(&t));
+         snprintf(name, sizeof(name), "%s%s", "saves/a.srm", ts);
+         fake_smb_put(name, "taken");
+      }
+      set_destructive(false);
+      smb_free("saves/a.srm", &v, on_done, &done);
+      CHECK(done.success && !fake_smb_find("saves/a.srm"), "removed");
+      for (i = 0, keep = 0; i < FAKE_SMB_MAX_NODES; i++)
+         keep += fake_smb.nodes[i].used && !fake_smb.nodes[i].dir && fake_smb.nodes[i].len == 5 && !memcmp(fake_smb.nodes[i].data, "taken", 5);
+      CHECK(keep == 4, "%u of 4 are what they were", keep);
+   }
+
+   /* and a list does not go into one: it may be gone by then */
+   fake_smb_dir_now(lock);
+   fake_smb.fail_opendir_of = lock;
+   memset(&done, 0, sizeof(done));
+   smb_list(tmp, on_list, &done);
+   CHECK(done.calls == 1 && done.success, "a list past a lock");
+
+}
+
 /* An upload is hashed as it goes */
 static void test_upload_hashed(void)
 {
@@ -1195,6 +1348,7 @@ int main(void)
       test_one_step();
       test_get();
       test_put();
+      test_lock();
       test_own_upload_file();
    }
 

@@ -196,6 +196,66 @@ int main(int argc, char **argv)
       CHECK(rnfs_get_status(c) != RNFS_STATUS_NONE, "a refused link has an answer");
       printf("hard links: no (%u)\n", (unsigned)rnfs_get_status(c));
    }
+   /* replaced, kept and removed only as it is known */
+   {
+      struct rnfs_stat was, other;
+      int i2, rc;
+      CHECK(rnfs_mkdir(c, "rnfs_s") == 0 && rnfs_mkdir(c, "rnfs_s/lock") == 0
+            && rnfs_mkdir(c, "rnfs_s/lock") != 0 && rnfs_get_status(c) == RNFS_STATUS_EXIST, "a lock");
+      CHECK(rnfs_rmdir(c, "rnfs_s/lock") == 0 && rnfs_stat(c, "rnfs_s/lock", &st) != 0, "and no more");
+      for (i2 = 0; i2 < 2; i2++)
+      {
+         f = rnfs_open(c, i2 ? "rnfs_s/new" : "rnfs_s/a", RNFS_O_WRONLY | RNFS_O_CREAT | RNFS_O_TRUNC);
+         CHECK(f && rnfs_write(c, f, big, 10 + i2) == 10 + i2 && rnfs_close(c, f) == 0, "a file");
+      }
+      CHECK(rnfs_stat(c, "rnfs_s/a", &was) == 0, "what it is");
+      other = was;
+      other.mtime_nsec ^= 1;
+      rc = rnfs_replace_same(c, "rnfs_s/new", "rnfs_s/a", "rnfs_s/kept", "rnfs_s/lock", &other);
+      if (rc > 0)
+         printf("replaces what is known: no\n");
+      else
+      {
+         CHECK(rc < 0 && rnfs_get_status(c) == RNFS_STATUS_NOT_SAME, "another by its date");
+         other = was;
+         other.size++;
+         CHECK(rnfs_replace_same(c, "rnfs_s/new", "rnfs_s/a", NULL, "rnfs_s/lock", &other) < 0
+               && rnfs_get_status(c) == RNFS_STATUS_NOT_SAME, "another by its size");
+         CHECK(rnfs_remove_same(c, "rnfs_s/a", NULL, "rnfs_s/lock", &other) < 0
+               && rnfs_get_status(c) == RNFS_STATUS_NOT_SAME, "nor is it removed");
+         CHECK(rnfs_replace_same(c, "rnfs_s/new", "rnfs_s/b", NULL, "rnfs_s/lock", &was) < 0
+               && rnfs_get_status(c) == RNFS_STATUS_NOENT, "none");
+         CHECK(rnfs_mkdir(c, "rnfs_s/lock") == 0
+               && rnfs_replace_same(c, "rnfs_s/new", "rnfs_s/a", NULL, "rnfs_s/lock", &was) < 0
+               && rnfs_get_status(c) == RNFS_STATUS_LOCKED
+               && rnfs_rmdir(c, "rnfs_s/lock") == 0, "locked, and the lock is left alone");
+         CHECK(rnfs_stat(c, "rnfs_s/a", &st) == 0 && st.size == 10 && rnfs_stat(c, "rnfs_s/new", &st) == 0
+               && rnfs_stat(c, "rnfs_s/kept", &st) != 0 && rnfs_stat(c, "rnfs_s/lock", &st) != 0, "all as it was");
+         CHECK(rnfs_replace_same(c, "rnfs_s/no", "rnfs_s/a", "rnfs_s/kept", "rnfs_s/lock", &was) < 0
+               && rnfs_get_status(c) != RNFS_STATUS_NOENT
+               && rnfs_stat(c, "rnfs_s/kept", &st) != 0 && rnfs_stat(c, "rnfs_s/lock", &st) != 0
+               && rnfs_stat(c, "rnfs_s/a", &st) == 0, "nothing to replace it with, and nothing left of that");
+         CHECK(rnfs_replace_same(c, "rnfs_s/new", "rnfs_s/a", "rnfs_s/kept", "rnfs_s/lock", &was) == 0
+               && rnfs_stat(c, "rnfs_s/a", &st) == 0 && st.size == 11
+               && rnfs_stat(c, "rnfs_s/kept", &other) == 0 && other.size == 10
+               && rnfs_stat(c, "rnfs_s/new", &other) != 0 && rnfs_stat(c, "rnfs_s/lock", &other) != 0, "replaced, and kept");
+         was = st;
+         f = rnfs_open(c, "rnfs_s/new", RNFS_O_WRONLY | RNFS_O_CREAT | RNFS_O_TRUNC);
+         CHECK(f && rnfs_close(c, f) == 0, "another");
+         CHECK(rnfs_replace_same(c, "rnfs_s/new", "rnfs_s/a", "rnfs_s/kept", "rnfs_s/lock", &was) < 0
+               && rnfs_get_status(c) == RNFS_STATUS_EXIST && rnfs_stat(c, "rnfs_s/lock", &st) != 0
+               && rnfs_stat(c, "rnfs_s/kept", &st) == 0 && st.size == 10, "a name that is taken");
+         CHECK(rnfs_remove_same(c, "rnfs_s/a", "rnfs_s/aside", "rnfs_s/lock", &was) == 0
+               && rnfs_stat(c, "rnfs_s/a", &st) != 0 && rnfs_stat(c, "rnfs_s/aside", &was) == 0, "set aside");
+         CHECK(rnfs_remove_same(c, "rnfs_s/aside", NULL, "rnfs_s/lock", &was) == 0
+               && rnfs_stat(c, "rnfs_s/aside", &st) != 0 && rnfs_stat(c, "rnfs_s/lock", &st) != 0, "removed");
+         CHECK(rnfs_unlink(c, "rnfs_s/kept") == 0, "tidy");
+         printf("replaces what is known: yes\n");
+      }
+      rnfs_unlink(c, "rnfs_s/new");
+      rnfs_unlink(c, "rnfs_s/a");
+      CHECK(rnfs_rmdir(c, "rnfs_s") == 0, "nothing is left in there");
+   }
    CHECK(rnfs_unlink(c, "rnfs_old.bin") == 0, "unlink replaced");
    /* A call that gets no answer must not report the status of the one
     * before it: callers read NOENT as \"the file is not there\". First

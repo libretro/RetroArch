@@ -42,6 +42,12 @@ typedef struct
    unsigned puts;               /* files written in one message */
    int      put_says;           /* what the next one says instead */
    unsigned mkdirs;             /* asked for */
+   unsigned locks;              /* directories made for one, and ... */
+   int      lock_goes_after;    /* another's, gone after so many tries */
+   const char *lock_leaves;     /* the save it changed before it went */
+   int      no_locks;           /* none can be made */
+   bool     unlocked_change;    /* a save was replaced or removed without */
+   bool     want_lock;          /* and that is looked for */
    unsigned truncates;
    unsigned stats;
    unsigned copies;             /* asked for */
@@ -71,6 +77,7 @@ struct smb2_context *fake_smb_ctx(void);
 void         fake_smb_reset(void);
 fake_node_t *fake_smb_find(const char *path);
 void         fake_smb_add_dir(const char *path);
+void         fake_smb_dir_now(const char *path);   /* made at this time */
 void         fake_smb_put(const char *path, const char *text);
 bool         fake_smb_is(const char *path, const char *text);
 

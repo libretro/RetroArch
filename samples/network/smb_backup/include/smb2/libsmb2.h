@@ -51,6 +51,11 @@ uint8_t *smb2_put_begin(struct smb2_context *smb2, const char *path, size_t len)
 int smb2_put_end(struct smb2_context *smb2, struct smb2_stat_64 *st);
 int smb2_unlink(struct smb2_context *smb2, const char *path);
 int smb2_mkdir(struct smb2_context *smb2, const char *path);
+int smb2_rmdir(struct smb2_context *smb2, const char *path);
+#ifndef SMB_TEST_PLAIN
+#define SMB2_HAVE_MKDIR_HELD
+#endif
+struct smb2fh *smb2_mkdir_held(struct smb2_context *smb2, const char *path, int *error);
 
 struct smb2dirent
 {

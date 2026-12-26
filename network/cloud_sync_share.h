@@ -32,6 +32,7 @@
 #include <time.h>
 
 #include <boolean.h>
+#include <retro_timers.h>
 #include <retro_inline.h>
 #include <retro_miscellaneous.h>
 #include <compat/strl.h>
@@ -43,6 +44,18 @@
 #endif
 
 #define CLOUD_SYNC_TMP_SUFFIX ".rauploading"
+
+/* A device that looks at a save and then replaces or removes it has a
+ * directory beside it meanwhile, which only one can make: another's save
+ * is not to come in between. It is there for a few requests, so one that
+ * finds it waits this long, a tenth of a second at a time. */
+#ifndef CLOUD_SYNC_LOCK_TRIES
+#define CLOUD_SYNC_LOCK_TRIES 50
+#define CLOUD_SYNC_LOCK_WAIT  100
+#endif
+/* One that is older than this, in seconds, by the server's clock, is of a
+ * device that is gone */
+#define CLOUD_SYNC_LOCK_STALE 60
 
 typedef struct
 {
@@ -100,6 +113,83 @@ static INLINE bool cloud_sync_tmp_path(const cloud_sync_tmp_t *t,
       return false;
    memcpy(s, remote, _len);
    return strlcpy(s + _len, t->name, len - _len) < len - _len;
+}
+
+/* The lock for the save at @remote, into @s. It ends as an upload's file
+ * does, for those that list the share to leave it alone, and is not longer
+ * for a longer name. False when it does not fit. */
+static INLINE bool cloud_sync_lock_path(char *s, size_t len, const char *remote)
+{
+   static const char hex[] = "0123456789abcdef";
+   const char   *slash = strrchr(remote, '/');
+   const char   *name  = slash ? slash + 1 : remote;
+   size_t        _len  = (size_t)(name - remote);
+   unsigned char digest[16];
+   MD5_CTX       md5;
+   unsigned      i;
+   if (_len + STRLEN_CONST("lock-") + 16 + sizeof(CLOUD_SYNC_TMP_SUFFIX) > len)
+      return false;
+   MD5_Init(&md5);
+   MD5_Update(&md5, name, (unsigned long)strlen(name));
+   MD5_Final(digest, &md5);
+   memcpy(s, remote, _len);
+   _len += strlcpy(s + _len, "lock-", len - _len);
+   for (i = 0; i < 8; i++)
+   {
+      s[_len++] = hex[digest[i] >> 4];
+      s[_len++] = hex[digest[i] & 15];
+   }
+   strlcpy(s + _len, CLOUD_SYNC_TMP_SUFFIX, len - _len);
+   return true;
+}
+
+/* A share's directories, for a lock to be one */
+typedef struct
+{
+   /* 1 made, -1 there is one, 0 neither */
+   int  (*make)(const char *path);
+   void (*remove)(const char *path);
+   /* when it was made; false when there is none */
+   bool (*made)(const char *path, uint64_t *when);
+} cloud_sync_lock_t;
+
+/* Takes the lock at @path: 1, or -1 when another device has it, or 0 when
+ * there is none to be had here, and things go on without. @probe, of @len,
+ * is for a directory of this sync's own that tells the server's time. */
+static INLINE int cloud_sync_lock(const cloud_sync_lock_t *l,
+      const cloud_sync_tmp_t *t, const char *path, char *probe, size_t len)
+{
+   unsigned n;
+   int      rc = 0;
+   for (n = 0; n < CLOUD_SYNC_LOCK_TRIES; n++)
+   {
+      if ((rc = l->make(path)) >= 0)
+         return rc;
+      retro_sleep(CLOUD_SYNC_LOCK_WAIT);
+   }
+   {
+      uint64_t now, then;
+      size_t   _len = (size_t)(strrchr(path, '/') ? strrchr(path, '/') + 1 - path : 0);
+      bool     told;
+      if (_len + 4 + strlen(t->name) + 1 > len)
+         return -1;
+      memcpy(probe, path, _len);
+      _len += strlcpy(probe + _len, "now-", len - _len);
+      strlcpy(probe + _len, t->name, len - _len);
+      if (l->make(probe) <= 0)
+         return -1;
+      told = l->made(probe, &now);
+      l->remove(probe);
+      if (!told)
+         return -1;
+      if (l->made(path, &then))
+      {
+         if (now < then + CLOUD_SYNC_LOCK_STALE)
+            return -1;
+         l->remove(path);
+      }
+   }
+   return l->make(path);
 }
 
 /* Before the file at @path is made. The note is written once for each

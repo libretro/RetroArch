@@ -64,6 +64,7 @@
 #define NFS_CREATE      8
 #define NFS_MKDIR       9
 #define NFS_REMOVE      12
+#define NFS_RMDIR       13
 #define NFS_RENAME      14
 #define NFS_LINK        15
 #define NFS_READDIR     16
@@ -97,6 +98,7 @@
 #define OP_SETCLIENTID    35
 #define OP_SETCLIENTID_CONFIRM 36
 #define OP_RESTOREFH      31
+#define OP_VERIFY         37
 #define OP_WRITE_OP       38
 /* NFSv4.1 (RFC 8881): sessions */
 #define OP_EXCHANGE_ID    42
@@ -128,6 +130,7 @@
 #define NFS3_OK          0
 #define NFS3ERR_NOENT    2
 #define NFS3ERR_INVAL    22
+#define NFS3ERR_IO       5
 #define NFS3ERR_STALE    70
 #define NFS3ERR_BADHANDLE 10001
 #define NFS3ERR_NOTSUPP  10004
@@ -2029,6 +2032,22 @@ static int nfs4_set_size(struct rnfs_ctx *c, const struct rnfs_file *f, uint64_t
    return 0;
 }
 
+/* CREATE of the directory @name in the current one */
+static void nfs4_put_mkdir(struct xdr *x, const char *name)
+{
+   xdr_u32(x, OP_CREATE);
+   xdr_u32(x, NF4DIR);
+   xdr_string(x, name);
+   xdr_u32(x, 2); xdr_u32(x, 0); xdr_u32(x, FATTR4_W1_MODE);
+   xdr_u32(x, 4); xdr_u32(x, 0755);
+}
+
+static void nfs4_put_remove(struct xdr *x, const char *name)
+{
+   xdr_u32(x, OP_REMOVE);
+   xdr_string(x, name);
+}
+
 /* REMOVE or CREATE(directory) of the last component under its parent. */
 static int nfs4_dirop(struct rnfs_ctx *c, int mkdir, const char *path)
 {
@@ -2040,18 +2059,9 @@ static int nfs4_dirop(struct rnfs_ctx *c, int mkdir, const char *path)
    x.p = ops; x.end = ops + sizeof(ops); x.fail = 0;
    nfs4_put_where(&x, &w);
    if (mkdir)
-   {
-      xdr_u32(&x, OP_CREATE);
-      xdr_u32(&x, NF4DIR);
-      xdr_string(&x, w.last);
-      xdr_u32(&x, 2); xdr_u32(&x, 0); xdr_u32(&x, FATTR4_W1_MODE);
-      xdr_u32(&x, 4); xdr_u32(&x, 0755);
-   }
+      nfs4_put_mkdir(&x, w.last);
    else
-   {
-      xdr_u32(&x, OP_REMOVE);
-      xdr_string(&x, w.last);
-   }
+      nfs4_put_remove(&x, w.last);
    if (x.fail || nfs4_compound(c, ops, (size_t)(x.p - ops), w.n + 2, &r) != 0
          || nfs4_where_res(c, &r, &w) != 0)
       return -1;
@@ -2092,6 +2102,187 @@ static int nfs4_rename(struct rnfs_ctx *c, const char *from, const char *to,
       return -1;
    }
    return 0;
+}
+
+static const struct rnfs_fh *rnfs_dcache_get(struct rnfs_ctx *c, const char *key);
+static void rnfs_dcache_put(struct rnfs_ctx *c, const char *key,
+      const struct rnfs_fh *fh);
+static void rnfs_dcache_flush(struct rnfs_ctx *c);
+
+/* change_info: atomic, before and after */
+static void nfs4_skip_change(struct xdr *r)
+{
+   xdr_get_u32(r); xdr_get_u64(r); xdr_get_u64(r);
+}
+
+/* As rnfs_replace_same(), or with no @from as rnfs_remove_same(), @keep
+ * being its @aside. The names but for @to are in the directory @dir. One
+ * COMPOUND: the lock is made, the file looked at (VERIFY, which stops it
+ * all when it is another), and once that is done the lock removed. */
+static int nfs4_if_same(struct rnfs_ctx *c, const struct rnfs_fh *dir,
+      const char *from, const char *name, const char *keep,
+      const char *lock, const struct rnfs_stat *was)
+{
+   uint8_t           ops[4 * (NFS3_FHSIZE + 8) + 6 * 264 + 160];
+   struct xdr        x, r;
+   struct xdr        end;
+   unsigned          n      = 7;
+   uint32_t          status;
+   int               ret    = -1;
+   int               linked = 0;
+
+   x.p = ops; x.end = ops + sizeof(ops); x.fail = 0;
+   nfs4_put_fh(&x, dir);
+   nfs4_put_mkdir(&x, lock);
+   nfs4_put_fh(&x, dir);
+   xdr_u32(&x, OP_LOOKUP);
+   xdr_string(&x, name);
+   xdr_u32(&x, OP_VERIFY);
+   xdr_u32(&x, 2); xdr_u32(&x, FATTR4_W0_SIZE); xdr_u32(&x, FATTR4_W1_TIME_MODIFY);
+   xdr_u32(&x, 8 + 12);
+   xdr_u64(&x, was->size);
+   xdr_u64(&x, was->mtime);
+   xdr_u32(&x, was->mtime_nsec);
+   if (from && keep)
+   {
+      xdr_u32(&x, OP_SAVEFH);
+      nfs4_put_fh(&x, dir);
+      xdr_u32(&x, OP_LINK);
+      xdr_string(&x, keep);
+      n += 2;
+   }
+   else
+      nfs4_put_fh(&x, dir);
+   if (from || keep)
+   {
+      xdr_u32(&x, OP_SAVEFH);
+      xdr_u32(&x, OP_RENAME);
+      xdr_string(&x, from ? from : name);
+      xdr_string(&x, from ? name : keep);
+      n += 2;
+   }
+   else
+   {
+      nfs4_put_remove(&x, name);
+      n++;
+   }
+   nfs4_put_remove(&x, lock);
+   if (x.fail || nfs4_compound(c, ops, (size_t)(x.p - ops), n, &r) != 0)
+      return -1;
+   if (c->status == NFS3_OK)
+      return 0;
+   if (nfs4_res(&r) != NFS3_OK)                            /* PUTFH */
+      return -1;
+   if (nfs4_res(&r) != NFS3_OK)                            /* CREATE */
+   {
+      if (c->status != RNFS_STATUS_EXIST)
+         return c->status == NFS3ERR_STALE ? -1 : 1;
+      c->status = RNFS_STATUS_LOCKED;
+      return -1;
+   }
+   nfs4_skip_change(&r);
+   {
+      uint32_t words = xdr_get_u32(&r);
+      while (words-- && !r.fail)
+         xdr_get_u32(&r);
+   }
+   status = c->status;
+   if (nfs4_res(&r) != NFS3_OK || nfs4_res(&r) != NFS3_OK) /* PUTFH, LOOKUP */
+      goto unlock;
+   if (nfs4_res(&r) != NFS3_OK)                            /* VERIFY */
+   {
+      if (status != RNFS_STATUS_NOT_SAME)
+         ret = 1;
+      goto unlock;
+   }
+   if (from && keep)
+   {
+      if (     nfs4_res(&r) != NFS3_OK || nfs4_res(&r) != NFS3_OK
+            || nfs4_res(&r) != NFS3_OK)                    /* LINK */
+      {
+         if (status != RNFS_STATUS_EXIST)
+            ret = 1;
+         goto unlock;
+      }
+      nfs4_skip_change(&r);
+      linked = 1;
+   }
+   else if (nfs4_res(&r) != NFS3_OK)
+      goto unlock;
+   if (from || keep)
+   {
+      if (nfs4_res(&r) != NFS3_OK || nfs4_res(&r) != NFS3_OK)
+         goto last;
+      nfs4_skip_change(&r);
+   }
+   else if (nfs4_res(&r) != NFS3_OK)
+      goto last;
+   /* All but the end of the lock */
+   ret    = 0;
+   linked = 0;
+last:
+   /* A file that is not there is not the one at @to, by now */
+   if (status == NFS3ERR_NOENT)
+      status = NFS3ERR_IO;
+unlock:
+   end.p = ops; end.end = ops + sizeof(ops); end.fail = 0;
+   nfs4_put_fh(&end, dir);
+   nfs4_put_remove(&end, lock);
+   if (linked)
+      nfs4_put_remove(&end, keep);
+   nfs4_compound(c, ops, (size_t)(end.p - ops), linked ? 3 : 2, &r);
+   c->status = ret == 0 ? NFS3_OK : status;
+   if (ret != 0)
+      rnfs_err(c, "not replaced");
+   return ret;
+}
+
+/* The name of @path in the directory that is the first @dir octets of @to,
+ * or NULL when it is in another or too long for one */
+static const char *nfs4_beside(const char *path, const char *to, size_t dir)
+{
+   return !strncmp(path, to, dir) && !strchr(path + dir, '/')
+      && path[dir] && strlen(path + dir) < 256 ? path + dir : NULL;
+}
+
+/* Those with the directory's handle, which is kept: the way there is not
+ * asked for with every file */
+static int nfs4_same(struct rnfs_ctx *c, const char *from, const char *to,
+      const char *keep, const char *lock, const struct rnfs_stat *was)
+{
+   char        key[RNFS_DCACHE_PATH];
+   const char *slash = strrchr(to, '/');
+   size_t      dir   = slash ? (size_t)(slash + 1 - to) : 0;
+   const char *name  = nfs4_beside(to, to, dir);
+   int         again;
+
+   /* 11 at most, and a SEQUENCE */
+   if (     !name || dir >= sizeof(key) || (c->have_session && c->max_ops < 12)
+         || (from && !(from = nfs4_beside(from, to, dir)))
+         || (keep && !(keep = nfs4_beside(keep, to, dir)))
+         || !(lock = nfs4_beside(lock, to, dir)))
+      return 1;
+   memcpy(key, to, dir);
+   key[dir] = '\0';
+   for (again = 0; ; again++)
+   {
+      const struct rnfs_fh *known = rnfs_dcache_get(c, key);
+      struct rnfs_fh        fh;
+      int                   ret;
+      if (known)
+         fh = *known;
+      else
+      {
+         if (nfs4_walk(c, key, &fh, NULL, 0, NULL, 0) != 0)
+            return -1;
+         rnfs_dcache_put(c, key, &fh);
+      }
+      ret = nfs4_if_same(c, &fh, from, name, keep, lock, was);
+      if (     ret != -1 || !known || again
+            || (c->status != NFS3ERR_STALE && c->status != NFS3ERR_BADHANDLE))
+         return ret;
+      rnfs_dcache_flush(c);
+   }
 }
 
 /* The rest of a READDIR reply at @r: its cookie verifier, then the
@@ -2183,6 +2374,7 @@ void rnfs_free(struct rnfs_ctx *c)
 
 void rnfs_set_timeout(struct rnfs_ctx *c, unsigned seconds) { c->timeout = seconds ? seconds : 10; }
 void rnfs_set_identity(struct rnfs_ctx *c, uint32_t uid, uint32_t gid) { c->uid = uid; c->gid = gid; }
+unsigned rnfs_get_version(const struct rnfs_ctx *c) { return c->version; }
 void rnfs_set_version(struct rnfs_ctx *c, unsigned version)
 {
    c->version = (uint8_t)(version == 4 ? 4 : 3);
@@ -3879,6 +4071,34 @@ int rnfs_rename(struct rnfs_ctx *c, const char *from, const char *to)
 int rnfs_link(struct rnfs_ctx *c, const char *from, const char *to)
 {
    return rnfs_rename_or_link(c, from, to, 1);
+}
+
+int rnfs_rmdir(struct rnfs_ctx *c, const char *path)
+{
+   int ret;
+   if (rnfs_ready(c) != 0)
+      return -1;
+   if (c->version == 4)
+      return nfs4_dirop(c, 0, path);
+   ret = rnfs_dirop(c, NFS_RMDIR, path, 0);
+   rnfs_dcache_forget(c, path);
+   return ret;
+}
+
+int rnfs_replace_same(struct rnfs_ctx *c, const char *from, const char *to,
+      const char *keep, const char *lock, const struct rnfs_stat *was)
+{
+   if (c->version != 4)
+      return 1;
+   return rnfs_ready(c) == 0 ? nfs4_same(c, from, to, keep, lock, was) : -1;
+}
+
+int rnfs_remove_same(struct rnfs_ctx *c, const char *path,
+      const char *aside, const char *lock, const struct rnfs_stat *was)
+{
+   if (c->version != 4)
+      return 1;
+   return rnfs_ready(c) == 0 ? nfs4_same(c, NULL, path, aside, lock, was) : -1;
 }
 
 /* ---- directories -------------------------------------------------- */

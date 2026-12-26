@@ -249,6 +249,11 @@ static INLINE int smb2_put_end(struct smb2_context *ctx, struct smb2_stat_64 *st
 }
 static INLINE int smb2_unlink(struct smb2_context *ctx, const char *path)  { return rsmb_unlink(SMB2_CTX(ctx), path); }
 static INLINE int smb2_mkdir(struct smb2_context *ctx, const char *path)   { return rsmb_mkdir(SMB2_CTX(ctx), path); }
+/* An SMB2 delete is of either; this is libsmb2's name for the one */
+static INLINE int smb2_rmdir(struct smb2_context *ctx, const char *path)   { return rsmb_unlink(SMB2_CTX(ctx), path); }
+/* Not of libsmb2: rsmb_mkdir_held() */
+#define SMB2_HAVE_MKDIR_HELD
+static INLINE struct smb2fh *smb2_mkdir_held(struct smb2_context *ctx, const char *path, int *error) { return (struct smb2fh*)(void*)rsmb_mkdir_held(SMB2_CTX(ctx), path, error); }
 static INLINE int smb2_rename(struct smb2_context *ctx, const char *a, const char *b) { return rsmb_rename(SMB2_CTX(ctx), a, b, 0); }
 /* Not of libsmb2, whose rename is refused when the name is taken: this
  * replaces the file there, in one step. Nor is a copy that the server

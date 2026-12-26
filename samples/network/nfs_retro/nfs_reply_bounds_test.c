@@ -518,6 +518,104 @@ static void test_put(void)
    script_close(&s);
 }
 
+static void script_change(struct script *s)
+{
+   xdr_u32(&s->x, 1); xdr_u64(&s->x, 1); xdr_u64(&s->x, 2);
+}
+
+/* A file replaced only as it is known: where the COMPOUND stops, what that
+ * says, and that the lock it made is not left there */
+static void test_same(void)
+{
+   /* the operation it stops at (0 for none), with what; then what is
+    * returned and said, and whether there is something to clear away.
+    * PUTFH 1, CREATE 2, PUTFH 3, LOOKUP 4, VERIFY 5, SAVEFH 6, PUTFH 7,
+    * LINK 8, SAVEFH 9, RENAME 10, REMOVE 11 */
+   static const struct { unsigned at; uint32_t with; int rc; uint32_t says; int clears; } t[] = {
+      { 0, 0, 0, 0, 0 },          { 2, 17, -1, RNFS_STATUS_LOCKED, 0 },
+      { 2, 13, 1, 13, 0 },        { 4, 2, -1, RNFS_STATUS_NOENT, 1 },
+      { 5, 10027, -1, RNFS_STATUS_NOT_SAME, 1 }, { 5, 10032, 1, 10032, 1 },
+      { 8, 17, -1, RNFS_STATUS_EXIST, 1 },       { 8, 10004, 1, 10004, 1 },
+      { 10, 2, -1, 5, 2 },        { 10, 28, -1, 28, 2 },
+      { 11, 66, 0, 0, 1 },        { 12, 0, -1, 0, 1 } };
+   static const uint32_t ops[] = { OP_PUTFH, OP_CREATE, OP_PUTFH, OP_LOOKUP, OP_VERIFY,
+      OP_SAVEFH, OP_PUTFH, OP_LINK, OP_SAVEFH, OP_RENAME, OP_REMOVE };
+   unsigned i, k;
+   for (i = 0; i < sizeof(t) / sizeof(t[0]); i++)
+   {
+      struct script    s;
+      struct rnfs_stat was;
+      struct rnfs_fh   fh;
+      uint32_t         sent[4];
+      int              rc;
+      script_open(&s);
+      memset(&fh, 0, sizeof(fh));
+      fh.len = 4;
+      rnfs_dcache_put(s.c, "d/", &fh);
+      memset(&was, 0, sizeof(was));
+      /* 12: it says that it stopped, and nothing of where */
+      script_reply(&s, t[i].at == 12 ? 5 : t[i].with, 11);
+      for (k = 1; k <= 11; k++)
+      {
+         if (t[i].at == 12 && k == 3)
+            break;
+         xdr_u32(&s.x, ops[k - 1]);
+         xdr_u32(&s.x, k == t[i].at ? t[i].with : 0);
+         if (k == t[i].at)
+            break;
+         if (k == 2)
+         {
+            script_change(&s);
+            xdr_u32(&s.x, 2); xdr_u32(&s.x, 0); xdr_u32(&s.x, 2);
+         }
+         if (k == 8 || k == 10 || k == 11)
+            script_change(&s);
+         if (k == 10)
+            script_change(&s);
+      }
+      script_send(&s, 0);
+      if (t[i].clears)
+      {
+         script_reply(&s, 0, 3);
+         script_ok(&s, OP_PUTFH, 1);
+         script_ok(&s, OP_REMOVE, 1);
+         script_change(&s);
+         script_send(&s, 0);
+      }
+      /* past rnfs_ready(), to which a reply that is there already is one
+       * that was not asked for */
+      rc = nfs4_same(s.c, "d/new", "d/a", "d/kept", "d/lock", &was);
+      if (rc != t[i].rc || (t[i].at != 12 && rnfs_get_status(s.c) != t[i].says))
+      {
+         printf("[FAIL] same %u: %d, %u\n", i, rc, (unsigned)rnfs_get_status(s.c));
+         failures++;
+      }
+      k = script_sent(&s, sent, 4);
+      /* with a SEQUENCE: 11 and it; the lock, and the name it was given */
+      if (     k != (t[i].clears ? 2u : 1u) || sent[0] != 12
+            || (t[i].clears && sent[1] != 2u + (unsigned)t[i].clears))
+      {
+         printf("[FAIL] same %u: %u calls, %u and %u\n", i, k, (unsigned)sent[0], k > 1 ? (unsigned)sent[1] : 0);
+         failures++;
+      }
+      script_close(&s);
+   }
+   {
+      struct script    s;
+      struct rnfs_stat was;
+      memset(&was, 0, sizeof(was));
+      script_open(&s);
+      CHECK(rnfs_replace_same(s.c, "e/new", "d/a", NULL, "d/lock", &was) == 1, "in one directory");
+      CHECK(rnfs_replace_same(s.c, "d/new", "d/a", "d/e/kept", "d/lock", &was) == 1, "and not below");
+      CHECK(rnfs_replace_same(s.c, "d/new", "d/", NULL, "d/lock", &was) == 1, "with a name");
+      s.c->max_ops = 11;
+      CHECK(rnfs_replace_same(s.c, "d/new", "d/a", NULL, "d/lock", &was) == 1, "in as many operations as it takes");
+      s.c->version = 3;
+      CHECK(rnfs_replace_same(s.c, "d/new", "d/a", NULL, "d/lock", &was) == 1, "over NFSv4");
+      script_close(&s);
+   }
+}
+
 /* A file opened with its content */
 static void test_open_read(void)
 {
@@ -608,6 +706,7 @@ int main(void)
 #ifndef _WIN32
    test_put();
    test_open_read();
+   test_same();
    test_dcache();
 #endif
    test_nfs4_res();

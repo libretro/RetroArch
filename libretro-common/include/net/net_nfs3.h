@@ -74,6 +74,7 @@ void rnfs_set_identity(struct rnfs_ctx *c, uint32_t uid, uint32_t gid);
  * the export is its pseudo-filesystem path (as the server names it,
  * e.g. "/export"), and the default port is 2049. */
 void rnfs_set_version(struct rnfs_ctx *c, unsigned version);
+unsigned rnfs_get_version(const struct rnfs_ctx *c);
 
 /**
  * rnfs_set_readahead:
@@ -147,6 +148,23 @@ int rnfs_rename(struct rnfs_ctx *c, const char *from, const char *to);
  * replaces: RNFS_STATUS_EXIST when the name is taken. Not every server
  * or file system can. */
 int rnfs_link(struct rnfs_ctx *c, const char *from, const char *to);
+int rnfs_rmdir(struct rnfs_ctx *c, const char *path);
+/* As rnfs_rename() of @from to @to, but only if the file at @to is still
+ * @was, by its size and date: the server looks right before it does it, in
+ * the same request (NFSv4). With @keep the old one is given that name
+ * first, as rnfs_link() does. There is a directory at @lock meanwhile, for
+ * others who make one of that name to find it taken. All in one directory.
+ *
+ * rnfs_remove_same() removes the file at @path likewise, or with @aside
+ * renames it to that.
+ *
+ * Returns: 0; -1, with a status of RNFS_STATUS_NOT_SAME when it is another,
+ * RNFS_STATUS_NOENT when there is none, RNFS_STATUS_EXIST when @keep is
+ * taken and RNFS_STATUS_LOCKED when @lock is; or 1 when this server or its version does not do this. */
+int rnfs_replace_same(struct rnfs_ctx *c, const char *from, const char *to,
+      const char *keep, const char *lock, const struct rnfs_stat *was);
+int rnfs_remove_same(struct rnfs_ctx *c, const char *path,
+      const char *aside, const char *lock, const struct rnfs_stat *was);
 
 struct rnfs_dir *rnfs_opendir(struct rnfs_ctx *c, const char *path);
 const struct rnfs_dirent *rnfs_readdir(struct rnfs_ctx *c, struct rnfs_dir *d);
@@ -176,6 +194,8 @@ int rnfs_get_read_plus(const struct rnfs_ctx *c);
  * NFS4ERR_NOENT alike, and so is RNFS_STATUS_EXIST. */
 #define RNFS_STATUS_NOENT 2
 #define RNFS_STATUS_EXIST 17
+#define RNFS_STATUS_LOCKED 10012
+#define RNFS_STATUS_NOT_SAME 10027
 #define RNFS_STATUS_NONE  ((uint32_t)0xFFFFFFFFUL)
 uint32_t rnfs_get_status(const struct rnfs_ctx *c);
 int rnfs_get_fd(const struct rnfs_ctx *c);

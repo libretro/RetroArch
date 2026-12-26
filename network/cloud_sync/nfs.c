@@ -58,6 +58,9 @@ typedef struct
    char local_tmp[PATH_MAX_LENGTH]; /* <file>.rafetching */
    cloud_sync_tmp_t upload;         /* the name of <tmp> */
    bool no_links;                   /* the server makes none */
+   bool no_same;                    /* nor looks before it replaces */
+   bool locked;
+   char lock[PATH_MAX_LENGTH];      /* on the save at <remote> */
 } nfs_sync_scratch_t;
 
 typedef struct
@@ -335,6 +338,8 @@ static bool nfs_sync_begin(cloud_sync_complete_handler_t cb,
       goto fail;
 
    s->no_links = false;
+   s->no_same  = false;
+   s->locked   = false;
    cloud_sync_tmp_init(&s->upload);
    if (cloud_sync_tmp_noted(&s->upload, nfs_set.note))
    {
@@ -418,6 +423,88 @@ static void nfs_refuse(cloud_sync_version_t *v, const char *path)
    v->known   = false;
    v->etag[0] = '\0';
    v->refused = true;
+}
+
+static int nfs_lock_make(const char *path)
+{
+   if (rnfs_mkdir(nfs_st.ctx, path) == 0)
+      return 1;
+   return rnfs_get_status(nfs_st.ctx) == RNFS_STATUS_EXIST ? -1 : 0;
+}
+
+static void nfs_lock_remove(const char *path)
+{
+   rnfs_rmdir(nfs_st.ctx, path);
+}
+
+static bool nfs_lock_made(const char *path, uint64_t *when)
+{
+   struct rnfs_stat st;
+   if (rnfs_stat(nfs_st.ctx, path, &st) != 0)
+      return false;
+   *when = st.mtime;
+   return true;
+}
+
+static const cloud_sync_lock_t nfs_lock_dirs = {
+   nfs_lock_make, nfs_lock_remove, nfs_lock_made
+};
+
+/* False when another device has it, and does not let go */
+static bool nfs_lock(nfs_sync_scratch_t *s)
+{
+   int rc = 0;
+   if (cloud_sync_lock_path(s->lock, sizeof(s->lock), s->remote))
+      rc  = cloud_sync_lock(&nfs_lock_dirs, &s->upload, s->lock,
+            s->backup, sizeof(s->backup));
+   if (rc < 0)
+      RARCH_ERR(NFSPFX "Another device is at '%s'\n", s->remote);
+   s->locked = rc > 0;
+   return rc >= 0;
+}
+
+static void nfs_unlock(nfs_sync_scratch_t *s)
+{
+   if (s->locked)
+      nfs_lock_remove(s->lock);
+   s->locked = false;
+}
+
+/* s->tmp in the place of s->remote, or with no @replace nothing, if that is
+ * still @st; with @keep, that as a copy beside it. As rnfs_replace_same(). */
+static int nfs_if_same(struct rnfs_ctx *ctx, nfs_sync_scratch_t *s,
+      const struct rnfs_stat *st, bool replace, bool keep)
+{
+   unsigned n;
+   int      rc   = 1;
+   size_t   _len = keep ? nfs_sync_backup_base(s->backup, sizeof(s->backup),
+         s->remote) : 1;
+   if (s->no_same || (replace && keep && s->no_links))
+      return 1;
+   if (!_len || !cloud_sync_lock_path(s->lock, sizeof(s->lock), s->remote))
+      return 1;
+   for (n = 1; n <= CLOUD_SYNC_BACKUP_NAMES; n++)
+   {
+      struct rnfs_stat there;
+      if (keep)
+         nfs_sync_backup_number(s->backup, _len, n);
+      /* the rename to it would replace one of that name */
+      if (keep && !replace && rnfs_stat(ctx, s->backup, &there) == 0)
+         continue;
+      rc = replace
+         ? rnfs_replace_same(ctx, s->tmp, s->remote, keep ? s->backup : NULL,
+               s->lock, st)
+         : rnfs_remove_same(ctx, s->remote, keep ? s->backup : NULL,
+               s->lock, st);
+      if (rc > 0)
+         s->no_same = true;
+      /* another device's, which is waited for as any lock is */
+      else if (rc < 0 && rnfs_get_status(ctx) == RNFS_STATUS_LOCKED)
+         return 1;
+      if (rc >= 0 || !keep || rnfs_get_status(ctx) != RNFS_STATUS_EXIST)
+         return rc;
+   }
+   return -1;
 }
 
 /* The local file is replaced only by a complete download: it is
@@ -676,6 +763,16 @@ static bool nfs_update(const char *path, RFILE *rfile,
       goto fail;
    }
 
+again:
+   /* Over NFSv4 the server looks again as it replaces it. Else there is a
+    * lock, but for one that is not to be there yet: the link then replaces
+    * nothing. */
+   if (     (keep_old || known) && !(known && !*version->etag)
+         && !s->locked
+         && (rnfs_get_version(ctx) != 4 || s->no_same || (keep_old && s->no_links))
+         && !nfs_lock(s))
+      goto fail;
+
    if (keep_old || known)
    {
       if (rnfs_stat(ctx, s->remote, &st) == 0)
@@ -688,6 +785,31 @@ static bool nfs_update(const char *path, RFILE *rfile,
                nfs_refuse(version, s->remote);
             if (is != 1)
                goto fail;
+         }
+         if (!s->locked)
+         {
+            int rc = nfs_if_same(ctx, s, &st, true, keep_old);
+            if (rc == 0)
+            {
+               s->upload.left = false;
+               goto placed;
+            }
+            if (rc < 0)
+            {
+               uint32_t status = rnfs_get_status(ctx);
+               RARCH_ERR(NFSPFX "Could not replace '%s': %s\n",
+                     s->remote, rnfs_get_error(ctx));
+               /* Another device has been there since */
+               if (known && (status == RNFS_STATUS_NOT_SAME
+                        || status == RNFS_STATUS_NOENT))
+                  nfs_refuse(version, s->remote);
+               goto fail;
+            }
+            /* Not here: with a lock, and what it is by then */
+            if (!nfs_lock(s))
+               goto fail;
+            if (s->locked)
+               goto again;
          }
          if (keep_old && !(linked = nfs_sync_link_backup(ctx, s)))
          {
@@ -751,6 +873,8 @@ static bool nfs_update(const char *path, RFILE *rfile,
    }
    else
       s->upload.left = false;
+placed:
+   nfs_unlock(s);
    nfs_version_hashed(version, &md5);
    if (version)
       cloud_sync_stat_version(version, sent.size, sent.mtime, sent.mtime_nsec);
@@ -758,6 +882,7 @@ static bool nfs_update(const char *path, RFILE *rfile,
    return true;
 
 fail:
+   nfs_unlock(s);
    nfs_drop_tmp(ctx, s, s->tmp);
    cb(user_data, path, false, rfile);
    return true;
@@ -781,6 +906,13 @@ static bool nfs_free(const char *path,
       cb(user_data, path, false, NULL);
       return true;
    }
+again:
+   if (     check && !s->locked && (rnfs_get_version(ctx) != 4 || s->no_same)
+         && !nfs_lock(s))
+   {
+      cb(user_data, path, false, NULL);
+      return true;
+   }
    if (check || !nfs_set.destructive)
       rc = rnfs_stat(ctx, s->remote, &st);
    if (rc == 0 && check)
@@ -791,8 +923,31 @@ static bool nfs_free(const char *path,
       {
          if (!is)
             nfs_refuse(version, s->remote);
+         nfs_unlock(s);
          cb(user_data, path, false, NULL);
          return true;
+      }
+      if (!s->locked && !s->no_same)
+      {
+         rc = nfs_if_same(ctx, s, &st, false, !nfs_set.destructive);
+         if (rc > 0)
+         {
+            /* Not here: with a lock, and what it is by then */
+            if (!nfs_lock(s))
+            {
+               cb(user_data, path, false, NULL);
+               return true;
+            }
+            rc = 0;
+            if (s->locked)
+               goto again;
+         }
+         else
+         {
+            if (rc < 0 && rnfs_get_status(ctx) == RNFS_STATUS_NOT_SAME)
+               nfs_refuse(version, s->remote);
+            goto done;
+         }
       }
    }
    if (rc == 0)
@@ -803,8 +958,10 @@ static bool nfs_free(const char *path,
          rc = nfs_sync_backup_name(ctx, s->backup, sizeof(s->backup), s->remote)
             ? rnfs_rename(ctx, s->remote, s->backup) : -1;
    }
+done:
    if (rc != 0 && rnfs_get_status(ctx) == RNFS_STATUS_NOENT)
       rc = 0;
+   nfs_unlock(s);
    if (rc != 0)
       RARCH_ERR(NFSPFX "Could not remove '%s': %s\n",
             s->remote, rnfs_get_error(ctx));
@@ -880,6 +1037,8 @@ static bool nfs_list(const char *file, cloud_sync_complete_handler_t cb,
          _len = strlcpy(s->tmp, dirs[at], sizeof(s->tmp));
          if (_len + strlen(name) + 2 >= sizeof(s->tmp))
             ok = false;
+         else if (ent->st.is_dir && string_ends_with(name, CLOUD_SYNC_TMP_SUFFIX))
+            continue; /* a lock */
          else if (ent->st.is_dir)
          {
             _len          += strlcpy(s->tmp + _len, name, sizeof(s->tmp) - _len);

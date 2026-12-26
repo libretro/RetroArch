@@ -187,6 +187,10 @@ int rsmb_stat(struct rsmb_ctx *c, const char *path, struct rsmb_stat *st);
  * -EEXIST when the new name is taken, and -1 for any other failure. */
 int rsmb_unlink(struct rsmb_ctx *c, const char *path);
 int rsmb_mkdir(struct rsmb_ctx *c, const char *path);
+/* A new directory that is there until this is closed, or the connection
+ * goes: the server removes it then. NULL with @error as above. */
+struct rsmb_file *rsmb_mkdir_held(struct rsmb_ctx *c, const char *path,
+      int *error);
 /* With @replace a file at @to is replaced, in one step on the server:
  * there is no moment without a file of that name. */
 int rsmb_rename(struct rsmb_ctx *c, const char *from, const char *to,

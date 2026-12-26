@@ -13,6 +13,8 @@
 fake_nfs_t fake_nfs;
 uint32_t   fake_nfs_no_links;
 int        fake_nfs_no_put;
+unsigned   fake_nfs_version = 3;
+int        fake_nfs_no_same;
 
 struct rnfs_ctx
 {
@@ -138,6 +140,23 @@ fake_node_t *fake_nfs_mkdir_node(const char *path)
    return n ? n : fake_new(path, 1);
 }
 
+static int fake_locked(void)
+{
+   int i;
+   for (i = 0; i < FAKE_NFS_MAX_NODES; i++)
+      if (fake_nfs.nodes[i].used && strstr(fake_nfs.nodes[i].path, "lock-"))
+         return 1;
+   return 0;
+}
+
+/* A save, not one of the names beside it, is about to change */
+static void fake_changes(const char *path)
+{
+   if (     fake_nfs.want_lock && !strstr(path, ".rauploading")
+         && fake_nfs_find(path) && !fake_locked())
+      fake_nfs.unlocked_change = 1;
+}
+
 static void fake_look(void)
 {
    if (fake_nfs.gap_of && !fake_nfs_find(fake_nfs.gap_of))
@@ -178,6 +197,7 @@ struct rnfs_ctx *rnfs_new(void) { return (struct rnfs_ctx*)calloc(1, sizeof(stru
 void rnfs_free(struct rnfs_ctx *c) { free(c); }
 void rnfs_set_timeout(struct rnfs_ctx *c, unsigned seconds) { (void)c; (void)seconds; }
 void rnfs_set_version(struct rnfs_ctx *c, unsigned version) { (void)c; (void)version; }
+unsigned rnfs_get_version(const struct rnfs_ctx *c) { (void)c; return fake_nfs_version; }
 void rnfs_set_readahead(struct rnfs_ctx *c, uint32_t bytes) { (void)c; (void)bytes; }
 void rnfs_set_ports(struct rnfs_ctx *c, uint16_t a, uint16_t b) { (void)c; (void)a; (void)b; }
 const char *rnfs_get_error(const struct rnfs_ctx *c) { return c->error; }
@@ -378,6 +398,7 @@ int rnfs_stat(struct rnfs_ctx *c, const char *path, struct rnfs_stat *st)
 int rnfs_unlink(struct rnfs_ctx *c, const char *path)
 {
    fake_node_t *n;
+   fake_changes(path);
    if (fake_fails(c, FAKE_OP_UNLINK, path))
       return -1;
    if (!(n = fake_nfs_find(path)))
@@ -387,8 +408,105 @@ int rnfs_unlink(struct rnfs_ctx *c, const char *path)
    return fake_answer(c, 0);
 }
 
+void fake_nfs_dir_now(const char *path)
+{
+   fake_nfs_mkdir_node(path)->mtime = fake_nfs.clock;
+}
+
+int rnfs_rmdir(struct rnfs_ctx *c, const char *path)
+{
+   fake_node_t *n = fake_nfs_find(path);
+   if (!n || !n->dir)
+      return fake_answer(c, RNFS_STATUS_NOENT);
+   fake_drop(n);
+   return fake_answer(c, 0);
+}
+
+/* 0 when another has it, 1 when made */
+static int fake_lock(struct rnfs_ctx *c, const char *path)
+{
+   if (fake_nfs.no_locks)
+   {
+      fake_answer(c, 13);
+      return -1;
+   }
+   if (fake_nfs.lock_goes_after && !--fake_nfs.lock_goes_after)
+   {
+      rnfs_rmdir(c, path);
+      if (fake_nfs.lock_leaves)
+         fake_nfs_put(fake_nfs.lock_leaves, "other");
+   }
+   fake_nfs.locks++;
+   if (fake_nfs_find(path))
+   {
+      fake_answer(c, RNFS_STATUS_EXIST);
+      return 0;
+   }
+   fake_nfs.clock += fake_nfs.clock_step;
+   fake_nfs_dir_now(path);
+   fake_answer(c, 0);
+   return 1;
+}
+
+static int fake_same(struct rnfs_ctx *c, const char *from, const char *to,
+      const char *keep, const char *lock, const struct rnfs_stat *was)
+{
+   struct rnfs_stat st;
+   uint32_t         status;
+   int              rc = 0;
+   if (fake_nfs_version != 4 || fake_nfs_no_same)
+      return 1;
+   fake_nfs.sames++;
+   switch (fake_lock(c, lock))
+   {
+      case -1:
+         return 1;
+      case 0:
+         c->status = RNFS_STATUS_LOCKED;
+         return -1;
+   }
+   if (fake_nfs.race_to && !strcmp(fake_norm(to), fake_nfs.race_to))
+      fake_nfs_put(to, "other");
+   if (rnfs_stat(c, to, &st) != 0)
+      rc = -1;
+   else if (st.size != was->size || st.mtime != was->mtime || st.mtime_nsec != was->mtime_nsec)
+   {
+      c->status = RNFS_STATUS_NOT_SAME;
+      rc        = -1;
+   }
+   else if (from)
+   {
+      if (keep && rnfs_link(c, to, keep) != 0)
+         rc = c->status == RNFS_STATUS_EXIST || c->status == RNFS_STATUS_NONE ? -1 : 1;
+      else if (rnfs_rename(c, from, to) != 0)
+      {
+         status    = c->status;
+         if (keep && status != RNFS_STATUS_NONE)
+            fake_drop(fake_nfs_find(keep));
+         c->status = status;
+         rc        = -1;
+      }
+   }
+   else if ((keep ? rnfs_rename(c, to, keep) : rnfs_unlink(c, to)) != 0)
+      rc = -1;
+   status    = c->status;
+   rnfs_rmdir(c, lock);
+   c->status = status;
+   return rc;
+}
+
+int rnfs_replace_same(struct rnfs_ctx *c, const char *from, const char *to,
+      const char *keep, const char *lock, const struct rnfs_stat *was)
+{ return fake_same(c, from, to, keep, lock, was); }
+
+int rnfs_remove_same(struct rnfs_ctx *c, const char *path,
+      const char *aside, const char *lock, const struct rnfs_stat *was)
+{ return fake_same(c, NULL, path, aside, lock, was); }
+
 int rnfs_mkdir(struct rnfs_ctx *c, const char *path)
 {
+   if (strstr(path, "/lock-"))
+      return fake_lock(c, path) == 1 ? 0 : -1;
    if (fake_fails(c, FAKE_OP_MKDIR, path))
       return -1;
    if (fake_nfs.mkdir_race)
@@ -400,13 +518,20 @@ int rnfs_mkdir(struct rnfs_ctx *c, const char *path)
       return fake_answer(c, FAKE_NFS3ERR_EXIST);
    if (!fake_parent_ok(path))
       return fake_answer(c, RNFS_STATUS_NOENT);
-   return fake_answer(c, fake_new(path, 1) ? 0 : FAKE_NFS3ERR_IO);
+   {
+      fake_node_t *n = fake_new(path, 1);
+      if (n)
+         n->mtime = fake_nfs.clock += fake_nfs.clock_step;
+      return fake_answer(c, n ? 0 : FAKE_NFS3ERR_IO);
+   }
 }
 
 /* replaces an existing @to in one step, as RENAME does */
 int rnfs_rename(struct rnfs_ctx *c, const char *from, const char *to)
 {
    fake_node_t *src, *dst;
+   fake_changes(from);
+   fake_changes(to);
    if (fake_fails(c, FAKE_OP_RENAME, from))
       return -1;
    if (!(src = fake_nfs_find(from)) || !fake_parent_ok(to))

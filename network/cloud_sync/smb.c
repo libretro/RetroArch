@@ -54,6 +54,13 @@ static smb_sync_state_t smb_st = {0};
 
 static cloud_sync_tmp_t smb_tmp;
 
+/* The lock on the save being replaced or removed, while there is one */
+static char smb_lock_path[PATH_MAX_LENGTH];
+static bool smb_locked;
+#ifdef SMB2_HAVE_MKDIR_HELD
+static struct smb2fh *smb_lock_held;
+#endif
+
 /* The paths of an upload or a delete, off the stack */
 static char smb_paths[3][PATH_MAX_LENGTH];
 
@@ -190,6 +197,68 @@ static void smb_sync_capture(void)
    fill_pathname_join_special(smb_set.note,
          settings->paths.directory_core_assets, "cloud_sync_smb.upload",
          sizeof(smb_set.note));
+}
+
+static int smb_lock_make(const char *path)
+{
+#ifdef SMB2_HAVE_MKDIR_HELD
+   int rc;
+   /* a probe, or a lock */
+   if (!smb_lock_held && path == smb_lock_path)
+   {
+      if ((smb_lock_held = smb2_mkdir_held(smb_st.ctx, path, &rc)))
+         return 1;
+   }
+   else
+      rc = smb2_mkdir(smb_st.ctx, path);
+#else
+   int rc = smb2_mkdir(smb_st.ctx, path);
+#endif
+   return rc >= 0 ? 1 : rc == -EEXIST ? -1 : 0;
+}
+
+static void smb_lock_remove(const char *path)
+{
+   smb2_rmdir(smb_st.ctx, path);
+}
+
+static bool smb_lock_made(const char *path, uint64_t *when)
+{
+   struct smb2_stat_64 st;
+   if (smb2_stat(smb_st.ctx, path, &st) < 0)
+      return false;
+   *when = st.smb2_mtime;
+   return true;
+}
+
+static const cloud_sync_lock_t smb_lock_dirs = {
+   smb_lock_make, smb_lock_remove, smb_lock_made
+};
+
+/* False when another device has it, and does not let go */
+static bool smb_lock(const char *smb_path, char *probe)
+{
+   int rc = 0;
+   if (cloud_sync_lock_path(smb_lock_path, sizeof(smb_lock_path), smb_path))
+      rc  = cloud_sync_lock(&smb_lock_dirs, &smb_tmp, smb_lock_path,
+            probe, PATH_MAX_LENGTH);
+   if (rc < 0)
+      RARCH_ERR(SMBPFX "Another device is at '%s'\n", smb_path);
+   smb_locked = rc > 0;
+   return rc >= 0;
+}
+
+static void smb_unlock(void)
+{
+   if (!smb_locked)
+      return;
+   smb_locked    = false;
+#ifdef SMB2_HAVE_MKDIR_HELD
+   smb2_close_later(smb_st.ctx, smb_lock_held);
+   smb_lock_held = NULL;
+#else
+   smb_lock_remove(smb_lock_path);
+#endif
 }
 
 /* Removes an upload's temporary file */
@@ -706,7 +775,7 @@ unread:
  * <path>.rareplaced until the new one is there, and is then removed.  If
  * the final rename fails, the old file is put back.
  * The server manifest is rewritten every sync and is never kept. */
-static bool smb_update(const char *path, RFILE *rfile,
+static bool smb_update_locked(const char *path, RFILE *rfile,
       cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
 {
    /* Three paths are more than a frame is to hold; the driver makes one
@@ -780,6 +849,16 @@ static bool smb_update(const char *path, RFILE *rfile,
       return true;
    }
 
+   /* One that is not to be there yet needs none: the rename then replaces
+    * nothing */
+   if (     !(version && version->known && !*version->etag)
+         && !smb_lock(smb_path, backup_path))
+   {
+      smb_drop_tmp(tmp_path);
+      cb(user_data, path, false, rfile);
+      return true;
+   }
+
    {
       rc = smb2_stat(smb_st.ctx, smb_path, &st);
       /* The one meant may be where an upload cut off has set it aside */
@@ -822,8 +901,11 @@ static bool smb_update(const char *path, RFILE *rfile,
       if ((rc = smb_make_backup(backup_path, PATH_MAX_LENGTH, smb_path,
                   smb2_copy)) == -ENOSYS)
          smb_st.no_copy = true;
-      /* Another device can have been there while the copy was made; then
-       * its own is set aside below, and not this one replaced */
+      /* Without a lock another device can have been there while the copy
+       * was made; then its own is set aside below, and not this one
+       * replaced */
+      else if (rc >= 0 && smb_locked)
+         in_place = true;
       else if (rc >= 0)
       {
          rc       = smb2_stat(smb_st.ctx, smb_path, &now);
@@ -841,6 +923,9 @@ static bool smb_update(const char *path, RFILE *rfile,
             cb(user_data, path, false, rfile);
             return true;
          }
+      }
+      if (rc >= 0)
+      {
          if (in_place)
             in_place = smb2_rename_over(smb_st.ctx, tmp_path, smb_path) >= 0;
          if (in_place)
@@ -910,7 +995,7 @@ static bool smb_update(const char *path, RFILE *rfile,
    return true;
 }
 
-static bool smb_free(const char *path,
+static bool smb_free_locked(const char *path,
       cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
 {
    char *smb_path = smb_paths[0];
@@ -939,6 +1024,23 @@ static bool smb_free(const char *path,
       return true;
    }
 
+   if (version && version->known && *version->etag)
+   {
+      /* What it is once no other device is at it */
+      if (!smb_lock(smb_path, smb_paths[1]))
+      {
+         cb(user_data, path, false, NULL);
+         return true;
+      }
+      if (     smb_locked
+            && (rc = smb2_stat(smb_st.ctx, smb_path, &st)) < 0)
+      {
+         if (-rc == ENOENT)
+            smb_refuse(version, smb_path);
+         cb(user_data, path, false, NULL);
+         return true;
+      }
+   }
    if (version && version->known && *version->etag
          && (rc = smb_is_version(smb_path, &st, version)) != 1)
    {
@@ -978,6 +1080,22 @@ static bool smb_free(const char *path,
 
    cb(user_data, path, true, NULL);
    return true;
+}
+
+static bool smb_update(const char *path, RFILE *rfile,
+      cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
+{
+   bool ret = smb_update_locked(path, rfile, version, cb, user_data);
+   smb_unlock();
+   return ret;
+}
+
+static bool smb_free(const char *path,
+      cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
+{
+   bool ret = smb_free_locked(path, version, cb, user_data);
+   smb_unlock();
+   return ret;
 }
 
 /* One more directory for smb_list() to read, relative and ending in a
@@ -1045,6 +1163,9 @@ static bool smb_list(const char *file, cloud_sync_complete_handler_t cb,
          _len = strlcpy(rel, dirs[at], PATH_MAX_LENGTH);
          if (_len + strlen(name) + 2 >= PATH_MAX_LENGTH)
             ok = false;
+         else if (     ent->st.smb2_type == SMB2_TYPE_DIRECTORY
+                    && string_ends_with(name, CLOUD_SYNC_TMP_SUFFIX))
+            continue; /* a lock */
          else if (ent->st.smb2_type == SMB2_TYPE_DIRECTORY)
          {
             _len       += strlcpy(rel + _len, name, PATH_MAX_LENGTH - _len);

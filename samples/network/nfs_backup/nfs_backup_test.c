@@ -27,6 +27,7 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <ctype.h>
 
 #include <boolean.h>
@@ -34,6 +35,9 @@
 #include <file/file_path.h>
 #include <vfs/vfs_implementation.h>
 
+/* not a tenth of a second */
+#define CLOUD_SYNC_LOCK_TRIES 4
+#define CLOUD_SYNC_LOCK_WAIT  0
 #include "../../../network/cloud_sync/nfs.c"
 
 #include "fake_nfs.h"
@@ -893,6 +897,13 @@ static void test_own_upload_file(void)
    }
 }
 
+/* Whether a server that replaces a file in one request finds out only then
+ * that it makes no links, and it is done the other way */
+static unsigned fake_twice(unsigned keep)
+{
+   return keep && fake_nfs_no_links && fake_nfs_version == 4 && !fake_nfs_no_same;
+}
+
 /* The old one is there until the new one is, and what another device has
  * put there in between stays */
 static void test_links(void)
@@ -910,12 +921,12 @@ static void test_links(void)
    CHECK(d.success && backups_of("cloud_sync/saves/a.srm", &kept) == 1
          && kept->size == 3 && !memcmp(kept->data, "old", 3), "the old one is kept");
    CHECK((fake_nfs.gaps != 0) == (fake_nfs_no_links != 0), "%d time(s) without one", fake_nfs.gaps);
-   CHECK(fake_nfs.calls[FAKE_OP_LINK] == 1, "one request for it");
+   CHECK(fake_nfs.calls[FAKE_OP_LINK] == 1u + fake_twice(1), "one request for it");
    upload("saves/a.srm", "newer", false, &d);
    upload("saves/a.srm", "newest", false, &d);
    CHECK(d.success && backups_of("cloud_sync/saves/a.srm", NULL) == 3, "each is kept");
    if (fake_nfs_no_links)
-      CHECK(fake_nfs.calls[FAKE_OP_LINK] == 1, "a server without links is asked once");
+      CHECK(fake_nfs.calls[FAKE_OP_LINK] == 1u + fake_twice(1), "a server without links is asked once");
    fake_nfs.gap_of = NULL;
    end();
 
@@ -1084,6 +1095,158 @@ static void test_put(void)
    }
 }
 
+static void set_destructive(bool on)
+{
+   config_get_ptr()->bools.cloud_sync_destructive = on;
+   nfs_sync_capture();
+}
+
+/* What is done to a save that is there is done with a lock on it */
+static void test_lock(void)
+{
+   cloud_sync_version_t v;
+   done_t               done;
+   char                 lock[64];
+   unsigned             i, keep;
+
+   CHECK(cloud_sync_lock_path(lock, sizeof(lock), "cloud_sync/saves/a.srm") && !strncmp(lock, "cloud_sync/saves/" "lock-", strlen("cloud_sync/saves/") + 5)
+         && !strcmp(lock + strlen(lock) - 12, ".rauploading"), "beside it, \"%s\"", lock);
+   CHECK(!cloud_sync_lock_path(lock, strlen("cloud_sync/saves/") + 5 + 16 + 12, "cloud_sync/saves/a.srm"), "or none that is cut short");
+   CHECK(cloud_sync_lock_path(lock, sizeof(lock), "cloud_sync/saves/a.srm"), "it fits");
+   begin("");
+   fake_nfs_mkdir_node("cloud_sync/saves");
+   memset(&v, 0, sizeof(v));
+   v.known        = true;
+   upload_version = &v;
+   upload("saves/a.srm", "one", true, &done);
+   CHECK(done.success && !fake_nfs.locks, "a new one needs none");
+   for (keep = 0; keep < 2; keep++)
+   {
+      fake_nfs.want_lock = true;
+      fake_nfs.locks     = 0;
+      upload("saves/a.srm", "two", !keep, &done);
+      CHECK(done.success && !v.refused && fake_nfs.locks == 1 && !fake_nfs.unlocked_change && no_temp_files(),
+            "keep %u: replaced under %u", keep, fake_nfs.locks);
+      fake_nfs.want_lock = false;
+   }
+   set_destructive(true);
+   fake_nfs.locks     = 0;
+   fake_nfs.want_lock = true;
+   nfs_free("saves/a.srm", &v, on_done, &done);
+   CHECK(done.success && fake_nfs.locks == 1 && !fake_nfs.unlocked_change && no_temp_files(), "removed under %u", fake_nfs.locks);
+   upload_version = NULL;
+   end();
+
+   /* another device has it: for a while; for good; so long that it is gone;
+    * and where none can be made */
+   for (i = 0; i < 4; i++)
+   for (keep = 0; keep < 3; keep++)
+   {
+      begin("");
+   fake_nfs_mkdir_node("cloud_sync/saves");
+      memset(&v, 0, sizeof(v));
+      upload_version = &v;
+      upload("saves/a.srm", "one", true, &done);
+      if (i < 3)
+         fake_nfs_dir_now(lock);
+      if (i == 2)
+         fake_nfs.clock += (uint64_t)61 * 1000000000u;
+      fake_nfs.lock_goes_after = i ? 0 : 2;
+      fake_nfs.no_locks        = i == 3;
+      memset(&done, 0, sizeof(done));
+      if (keep < 2)
+         upload("saves/a.srm", "two", !keep, &done);
+      else
+      {
+         set_destructive(true);
+         nfs_free("saves/a.srm", &v, on_done, &done);
+      }
+      CHECK(done.calls == 1 && done.success == (i != 1) && !v.refused, "case %u, %u: %d", i, keep, done.success);
+      if (i == 1)
+      {
+         CHECK(remote_is("cloud_sync/saves/a.srm", "one") && fake_nfs_find(lock), "left as it is, and so is the lock");
+         rnfs_rmdir(nfs_st.ctx, lock);
+      }
+      else
+         CHECK(keep < 2 ? remote_is("cloud_sync/saves/a.srm", "two") : !fake_nfs_find("cloud_sync/saves/a.srm"), "case %u, %u: done", i, keep);
+      CHECK(no_temp_files(), "case %u, %u: nothing left", i, keep);
+      upload_version = NULL;
+      end();
+   }
+
+   /* another device changes it before it lets go, or right before the server
+    * looks itself: it stays */
+   for (i = 0; i < 2; i++)
+   for (keep = 0; keep < 4; keep++)
+   {
+      if (i && (fake_nfs_version != 4 || fake_nfs_no_same || (fake_nfs_no_links && (keep & 1))))
+         continue;
+      begin("");
+      fake_nfs_mkdir_node("cloud_sync/saves");
+      memset(&v, 0, sizeof(v));
+      v.known        = true;
+      upload_version = &v;
+      upload("saves/a.srm", "one", true, &done);
+      if (i)
+         fake_nfs.race_to = "cloud_sync/saves/a.srm";
+      else
+      {
+         fake_nfs_dir_now(lock);
+         fake_nfs.lock_goes_after = 2;
+         fake_nfs.lock_leaves     = "cloud_sync/saves/a.srm";
+      }
+      memset(&done, 0, sizeof(done));
+      if (keep < 2)
+         upload("saves/a.srm", "two", !keep, &done);
+      else
+      {
+         set_destructive(keep == 2);
+         nfs_free("saves/a.srm", &v, on_done, &done);
+      }
+      CHECK(done.calls == 1 && !done.success && v.refused && !v.known, "%u, %u: refused %d", i, keep, v.refused);
+      CHECK(remote_is("cloud_sync/saves/a.srm", "other") && no_temp_files(), "%u, %u: the other's stays", i, keep);
+      upload_version = NULL;
+      end();
+   }
+
+   /* what a delete keeps takes no other's name */
+   begin("");
+      fake_nfs_mkdir_node("cloud_sync/saves");
+   memset(&v, 0, sizeof(v));
+   v.known        = true;
+   upload_version = &v;
+   upload("saves/a.srm", "one", true, &done);
+   upload_version = NULL;
+   {
+      time_t now;
+      time(&now);
+      for (i = 0; i < 4; i++)
+      {
+         time_t t = now + i;
+         char   name[64], ts[24];
+         strftime(ts, sizeof(ts), "-%y%m%d-%H%M%S", localtime(&t));
+         snprintf(name, sizeof(name), "%s%s", "cloud_sync/saves/a.srm", ts);
+         fake_nfs_put(name, "taken");
+      }
+      set_destructive(false);
+      nfs_free("saves/a.srm", &v, on_done, &done);
+      CHECK(done.success && !fake_nfs_find("cloud_sync/saves/a.srm"), "removed");
+      for (i = 0, keep = 0; i < FAKE_NFS_MAX_NODES; i++)
+         keep += fake_nfs.nodes[i].used && !fake_nfs.nodes[i].dir && fake_nfs.nodes[i].size == 5 && !memcmp(fake_nfs.nodes[i].data, "taken", 5);
+      CHECK(keep == 4, "%u of 4 are what they were", keep);
+   }
+
+   /* and a list does not go into one: it may be gone by then */
+   fake_nfs_dir_now(lock);
+   fake_nfs.fail_opendir_of = lock;
+   memset(&done, 0, sizeof(done));
+   nfs_list(local_save, on_done, &done);
+   CHECK(done.calls == 1 && done.success, "a list past a lock");
+   if (done.file)
+      filestream_close(done.file);
+   end();
+}
+
 /* An upload is hashed as it goes */
 static void test_upload_hashed(void)
 {
@@ -1159,8 +1322,11 @@ int main(void)
    snprintf(note, sizeof(note), "%s/cloud_sync_nfs.upload", dir);
 
    /* NFS4ERR_NOTSUPP and NFS3ERR_NOTSUPP */
-   for (i = 0; i < 4; i++)
+   for (i = 0; i < 12; i++)
    {
+      /* 3; 4; and 4 that is as 3 in this */
+      fake_nfs_version  = i < 4 ? 3 : 4;
+      fake_nfs_no_same  = i >= 8;
       fake_nfs_no_links = (i & 1) ? 10004 : 0;
       fake_nfs_no_put   = i & 2;
       test_download();
@@ -1175,6 +1341,7 @@ int main(void)
       test_links();
       test_get();
       test_put();
+      test_lock();
    }
 
    remove(note);

@@ -67,6 +67,8 @@
 #define STATUS_OBJECT_NAME_COLLISION    0xc0000035
 #define STATUS_OBJECT_PATH_NOT_FOUND    0xc000003a
 #define STATUS_LOGON_FAILURE            0xc000006d
+#define STATUS_SHARING_VIOLATION        0xc0000043
+#define STATUS_DELETE_PENDING           0xc0000056
 
 #define DIALECT_202 0x0202
 #define DIALECT_210 0x0210
@@ -2738,6 +2740,34 @@ int rsmb_stat(struct rsmb_ctx *c, const char *path, struct rsmb_stat *st)
    st->is_dir = (smb_get32(r + 56) & SMB2_FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0;
    rsmb_filetime(st, smb_get64(r + 32));                  /* LastWriteTime */
    return 0;
+}
+
+struct rsmb_file *rsmb_mkdir_held(struct rsmb_ctx *c, const char *path,
+      int *error)
+{
+   struct rsmb_file *f = (struct rsmb_file*)calloc(1, sizeof(*f));
+   if (!f)
+   {
+      rsmb_err(c, "out of memory");
+      *error = -1;
+      return NULL;
+   }
+   if ((*error = rsmb_create(c, path, SMB2_FILE_READ_ATTRIBUTES | SMB2_DELETE
+               | SMB2_SYNCHRONIZE, SMB2_FILE_CREATE, SMB2_FILE_DIRECTORY_FILE
+               | SMB2_FILE_DELETE_ON_CLOSE, f->fid, NULL, NULL)) != 0)
+   {
+      /* one that is on its way out is there, still */
+      if (     c->status == STATUS_DELETE_PENDING
+            || c->status == STATUS_SHARING_VIOLATION)
+         *error = -EEXIST;
+      free(f);
+      return NULL;
+   }
+   f->next = c->files;
+   if (c->files)
+      c->files->prev = f;
+   c->files = f;
+   return f;
 }
 
 /* A small file in one message: CREATE, WRITE, CLOSE */
