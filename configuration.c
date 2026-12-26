@@ -7040,9 +7040,13 @@ static void config_set_defaults_with_rows(settings_t *target,
             FILE_PATH_BUILTIN,
             sizeof(new_path));
 
+#ifndef ANDROID
+      /* Android makes it in the loaded playlist directory instead
+       * (dir_check_config), so a moved one leaves no default behind */
       if (     !(retroarch_get_flags() & RARCH_FLAGS_USER_DIRS_HELD)
             && !path_is_directory(new_path))
          path_mkdir(new_path);
+#endif
 
       config_init_builtin_playlist(settings->paths.path_content_favorites,
             settings->paths.directory_content_favorites,

@@ -3801,9 +3801,10 @@ void dir_check_defaults(const char *custom_ini_path)
    }
 }
 
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(ANDROID)
 static void dir_check_config(void)
 {
+   char playlist_builtin[PATH_MAX_LENGTH];
    settings_t *settings            = config_get_ptr();
 
 #define ENSURE_DIRECTORY(DIRPATH)               \
@@ -3834,6 +3835,13 @@ static void dir_check_config(void)
    ENSURE_DIRECTORY(settings->paths.directory_screenshot);
    ENSURE_DIRECTORY(settings->paths.directory_system);
    ENSURE_DIRECTORY(settings->paths.directory_playlist);
+   if (*settings->paths.directory_playlist)
+   {
+      fill_pathname_join_special(playlist_builtin,
+            settings->paths.directory_playlist,
+            FILE_PATH_BUILTIN, sizeof(playlist_builtin));
+      ENSURE_DIRECTORY(playlist_builtin);
+   }
    ENSURE_DIRECTORY(settings->paths.directory_content_favorites);
    ENSURE_DIRECTORY(settings->paths.directory_content_history);
    ENSURE_DIRECTORY(settings->paths.directory_content_image_history);
@@ -3845,6 +3853,7 @@ static void dir_check_config(void)
    ENSURE_DIRECTORY(settings->paths.directory_thumbnails);
    ENSURE_DIRECTORY(settings->paths.path_content_database);
    ENSURE_DIRECTORY(settings->paths.path_cheat_database);
+   ENSURE_DIRECTORY(settings->paths.path_cheat_user);
    /* RECORD_CONFIG */
    /* RECORD_OUTPUT */
    ENSURE_DIRECTORY(settings->paths.log_dir);
@@ -10588,13 +10597,13 @@ bool retroarch_main_init_core(int argc, char *argv[],
    ssl_socket_set_verify_mode(settings->uints.tls_verify_mode);
 #endif
 
-#ifdef __APPLE__
-   /* This doesn't have to be apple specific but it's currently the only
-    * platform that doesn't call dir_check_defaults(). This does exactly the
+#if defined(__APPLE__) || defined(ANDROID)
+   /* Apple and Android don't call dir_check_defaults(). This does exactly the
     * same thing as dir_check_defaults() except that it makes the directories
     * pointed at by the config file rather than the defaults, which is why it
-    * comes right after parsing the config. osx users seem to be more likely to
-    * want to do change the default directories.
+    * comes right after parsing the config. On Android, making the defaults
+    * recreated every folder under <storage>/RetroArch on each start, even
+    * when the user had moved all of them elsewhere.
     */
    dir_check_config();
 #endif
