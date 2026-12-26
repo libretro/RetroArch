@@ -17893,6 +17893,17 @@ static void screenshot_begin_real(bool threaded)
       CHECK(begun, "screenshot lane: the driver began no read");
       if (begun)
       {
+         const char *drv = getenv("HARNESS_VIDEO_DRIVER");
+         /* D3D9 resets its device for another present interval, which
+          * no surface of the read may stand in the way of */
+         if (drv && !strncmp(drv, "d3d9", 4))
+         {
+            video_st->current_video->set_nonblock_state(video_st->data,
+                  true, false, 1);
+            run_frames(2);
+            video_st->current_video->set_nonblock_state(video_st->data,
+                  false, false, 1);
+         }
          /* It is not of the driver's frames any more */
          run_frames(4);
          screenshot_poll(&rb);
@@ -22450,6 +22461,8 @@ int main(int argc, char *argv[])
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gl1")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gl")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "glcore")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d8")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d9_hlsl")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d10")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d11")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d12")

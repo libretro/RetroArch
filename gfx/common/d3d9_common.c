@@ -619,3 +619,173 @@ uintptr_t d3d9_load_texture_compressed(void *data,
 
    return (uintptr_t)tex;
 }
+
+#ifndef _XBOX
+/* A screenshot under way. GetRenderTargetData waits for the GPU to be
+ * done with its source, so the frame's visible part is copied aside on
+ * the GPU first, and fetched from there once an event says it is there. */
+typedef struct d3d9_screenshot
+{
+   struct d3d9_screenshot *next;
+   d3d9_video_t *driver;
+   LPDIRECT3DSURFACE9 target;   /* default pool; NULL once fetched */
+   LPDIRECT3DQUERY9 query;
+   LPDIRECT3DSURFACE9 rows;     /* system memory */
+   D3DLOCKED_RECT lock;
+   unsigned dims;
+   bool failed;
+} d3d9_screenshot_t;
+
+static void d3d9_screenshot_drop_target(d3d9_screenshot_t *shot)
+{
+   if (shot->query)
+      IDirect3DQuery9_Release(shot->query);
+   if (shot->target)
+      IDirect3DSurface9_Release(shot->target);
+   shot->query  = NULL;
+   shot->target = NULL;
+}
+
+static void d3d9_screenshot_fetch(d3d9_screenshot_t *shot)
+{
+   if (FAILED(IDirect3DDevice9_GetRenderTargetData(shot->driver->dev,
+               shot->target, shot->rows)))
+   {
+      RARCH_ERR("[D3D9] Screenshot could not be read back.\n");
+      shot->failed = true;
+   }
+   d3d9_screenshot_drop_target(shot);
+}
+
+void d3d9_screenshot_take(d3d9_video_t *d3d)
+{
+   D3DSURFACE_DESC desc;
+   RECT rect;
+   LPDIRECT3DSURFACE9 back = NULL;
+   d3d9_screenshot_t *shot = d3d->read_shot;
+   LPDIRECT3DDEVICE9 dev   = d3d->dev;
+
+   d3d->read_shot          = NULL;
+   if (     FAILED(IDirect3DDevice9_GetBackBuffer(dev, 0, 0,
+               D3DBACKBUFFER_TYPE_MONO, &back))
+         || !back)
+      return;
+   if (     SUCCEEDED(IDirect3DSurface9_GetDesc(back, &desc))
+         && (  desc.Format == D3DFMT_X8R8G8B8
+            || desc.Format == D3DFMT_A8R8G8B8))
+   {
+      unsigned width, height;
+      rect.left   = (LONG)MIN(d3d->out_vp.X, desc.Width);
+      rect.top    = (LONG)MIN(d3d->out_vp.Y, desc.Height);
+      rect.right  = (LONG)MIN(d3d->out_vp.X + d3d->out_vp.Width, desc.Width);
+      rect.bottom = (LONG)MIN(d3d->out_vp.Y + d3d->out_vp.Height,
+            desc.Height);
+      width       = (unsigned)(rect.right - rect.left);
+      height      = (unsigned)(rect.bottom - rect.top);
+      if (     width && height
+            && SUCCEEDED(IDirect3DDevice9_CreateOffscreenPlainSurface(dev,
+                  width, height, desc.Format, D3DPOOL_SYSTEMMEM,
+                  &shot->rows, NULL))
+            && SUCCEEDED(IDirect3DDevice9_CreateRenderTarget(dev,
+                  width, height, desc.Format, D3DMULTISAMPLE_NONE, 0,
+                  FALSE, &shot->target, NULL))
+            && SUCCEEDED(IDirect3DDevice9_CreateQuery(dev,
+                  D3DQUERYTYPE_EVENT, &shot->query))
+            && SUCCEEDED(IDirect3DDevice9_StretchRect(dev, back, &rect,
+                  shot->target, NULL, D3DTEXF_NONE))
+            && SUCCEEDED(IDirect3DQuery9_Issue(shot->query,
+                  D3DISSUE_END)))
+         shot->dims = VIDEO_SCALE_PACK(width, height);
+   }
+   IDirect3DSurface9_Release(back);
+}
+
+void d3d9_screenshots_settle(d3d9_video_t *d3d)
+{
+   d3d9_screenshot_t *shot;
+   for (shot = d3d->read_shots; shot; shot = shot->next)
+      if (shot->target)
+         d3d9_screenshot_fetch(shot);
+}
+
+bool d3d9_screenshot_poll(void *handle, bool block)
+{
+   HRESULT hr;
+   d3d9_screenshot_t *shot = (d3d9_screenshot_t*)handle;
+   if (shot->lock.pBits || shot->failed)
+      return true;
+   if (shot->target)
+   {
+      if (     !block
+            && IDirect3DQuery9_GetData(shot->query, NULL, 0,
+               D3DGETDATA_FLUSH) == S_FALSE)
+         return false;
+      d3d9_screenshot_fetch(shot);
+      if (shot->failed)
+         return true;
+   }
+   hr = IDirect3DSurface9_LockRect(shot->rows, &shot->lock, NULL,
+         D3DLOCK_READONLY | (block ? 0 : D3DLOCK_DONOTWAIT));
+   if (SUCCEEDED(hr))
+      return true;
+   shot->lock.pBits = NULL;
+   if (hr == D3DERR_WASSTILLDRAWING)
+      return false;
+   shot->failed     = true;
+   return true;
+}
+
+static const void *d3d9_screenshot_wait(void *handle, ptrdiff_t *pitch)
+{
+   d3d9_screenshot_t *shot = (d3d9_screenshot_t*)handle;
+   *pitch                  = (ptrdiff_t)shot->lock.Pitch;
+   return shot->lock.pBits;
+}
+
+d3d9_video_t *d3d9_screenshot_driver(void *handle)
+{
+   return ((d3d9_screenshot_t*)handle)->driver;
+}
+
+void d3d9_screenshot_release(void *handle)
+{
+   d3d9_screenshot_t *shot  = (d3d9_screenshot_t*)handle;
+   d3d9_screenshot_t **link = &shot->driver->read_shots;
+   while (*link != shot)
+      link = &(*link)->next;
+   *link = shot->next;
+   d3d9_screenshot_drop_target(shot);
+   if (shot->lock.pBits)
+      IDirect3DSurface9_UnlockRect(shot->rows);
+   if (shot->rows)
+      IDirect3DSurface9_Release(shot->rows);
+   free(shot);
+}
+
+bool d3d9_screenshot_begin(d3d9_video_t *d3d, video_readback_t *rb)
+{
+   d3d9_screenshot_t *shot;
+   if (     !d3d || !d3d->dev
+         || !(shot = (d3d9_screenshot_t*)calloc(1, sizeof(*shot))))
+      return false;
+   shot->driver     = d3d;
+   shot->next       = d3d->read_shots;
+   d3d->read_shots  = shot;
+   d3d->read_shot   = shot;
+   video_driver_cached_frame();
+   d3d->read_shot   = NULL;
+   if (!shot->dims)
+   {
+      d3d9_screenshot_release(shot);
+      return false;
+   }
+   rb->handle       = shot;
+   rb->poll         = d3d9_screenshot_poll;
+   rb->wait         = d3d9_screenshot_wait;
+   rb->wait_hdr     = NULL;
+   rb->release      = d3d9_screenshot_release;
+   rb->dims         = shot->dims;
+   rb->holds_driver = true;
+   return true;
+}
+#endif

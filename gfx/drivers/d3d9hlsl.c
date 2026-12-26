@@ -3198,6 +3198,9 @@ static const void *d3d9_hlsl_renderchain_keep_frame(d3d9_hlsl_renderchain_t *cha
       const void *frame, unsigned dims, unsigned pitch,
       const video_frame_info_t *info)
 {
+   /* The driver's thread draws again what it holds: from this slot */
+   if (!frame)
+      return NULL;
    if (     !chain->prev.sampled
          && video_frame_held_is(&chain->prev.kept, frame, dims, pitch, info))
    {
@@ -7294,8 +7297,9 @@ static uint32_t d3d9_hlsl_get_flags(void *data)
  * The core and the driver take turns on the device. Unthreaded they never
  * overlap and a turn is bookkeeping. Under the wrapper the turn is one
  * atomic word; a waiting frontend goes first, and a waiter parks on an
- * eventcount. Only frame and restore take the frontend's turn: the
- * wrapper's other commands run while the main thread waits. */
+ * eventcount. Only frame, restore and a screenshot's poll and release
+ * take the frontend's turn: the wrapper's other commands run while the
+ * main thread waits. */
 
 #define D3D9_HW_TURN_CORE     1
 #define D3D9_HW_TURN_FRONTEND 2
@@ -7581,6 +7585,9 @@ static void d3d9_hlsl_hw_init(d3d9_video_t *d3d, const video_info_t *info)
 
 static void d3d9_hlsl_deinitialize(d3d9_video_t *d3d)
 {
+#ifndef _XBOX
+   d3d9_screenshots_settle(d3d);
+#endif
    d3d9_read_surface_free(d3d);
    d3d9_tex_unbind_all(d3d->dev);
 
@@ -8905,6 +8912,7 @@ static bool d3d9_hlsl_frame_body(void *data, const void *frame,
 #endif
    bool views_per_eye                  = false;
    bool redraw                         = false;
+   bool held                           = false;
 #ifdef D3D9_HW_RENDER
    bool hw_frame                       = false;
 #endif
@@ -8935,7 +8943,7 @@ static bool d3d9_hlsl_frame_body(void *data, const void *frame,
          && d3d->hw.enable)
       frame = RETRO_HW_FRAME_BUFFER_VALID;
 #endif
-   if (!frame && !redraw)
+   if (!frame && !redraw && !video_info->frame_repeat)
       return true;
 
 #ifdef D3D9_HW_RENDER
@@ -8973,6 +8981,20 @@ static bool d3d9_hlsl_frame_body(void *data, const void *frame,
          video_driver_modify_disp_flags(VIDEO_FLAG_GPU_DEVICE_LOST, 0);
          return false;
       }
+   }
+
+   /* No frame, but the last one asked for again: from the slot that
+    * holds it, if a reset left it any */
+   if (!frame && !redraw)
+   {
+      hlsl_renderchain_t *_chain = (hlsl_renderchain_t*)d3d->renderchain_data;
+      unsigned last = _chain ? _chain->chain.prev.last_dims[
+         (_chain->chain.prev.ptr - 1) & TEXTURESMASK] : 0;
+      if (!last)
+         return true;
+      frame_width  = VIDEO_SCALE_W(last);
+      frame_height = VIDEO_SCALE_H(last);
+      held         = true;
    }
 
 #ifdef D3D9_HW_RENDER
@@ -9066,9 +9088,15 @@ static bool d3d9_hlsl_frame_body(void *data, const void *frame,
    }
    d3d9_hlsl_views_publish(d3d);
    /* Nothing to draw the frame whole from */
-   if (!frame && !views)
+   if (!frame && !views && !held)
       return true;
 #endif
+
+   if (held)
+   {
+      hlsl_renderchain_t *_chain = (hlsl_renderchain_t*)d3d->renderchain_data;
+      _chain->chain.prev.ptr = (_chain->chain.prev.ptr - 1) & TEXTURESMASK;
+   }
 
    if (d3d->should_resize)
    {
@@ -9177,7 +9205,7 @@ static bool d3d9_hlsl_frame_body(void *data, const void *frame,
       {
          hlsl_d3d9_renderchain_render(
                d3d, frame, frame_width, frame_height,
-               pitch, d3d->dev_rotation, false);
+               pitch, d3d->dev_rotation, video_info);
          /* The core draws into it next */
          IDirect3DDevice9_SetTexture(d3d->dev, 0, NULL);
          _chain->chain.hw_tex = NULL;
@@ -9851,6 +9879,42 @@ static void d3d9_hlsl_menu_mem_free(void *data, uintptr_t id)
 #endif
 #endif
 
+#ifndef _XBOX
+#ifdef D3D9_HW_RENDER
+/* Queued by the wrapper, so the core may be on the device meanwhile */
+static bool d3d9_hlsl_screenshot_poll(void *handle, bool block)
+{
+   bool ret;
+   d3d9_video_t *d3d = d3d9_screenshot_driver(handle);
+   d3d9_hlsl_hw_enter(d3d);
+   ret = d3d9_screenshot_poll(handle, block);
+   d3d9_hlsl_hw_leave(d3d);
+   return ret;
+}
+
+static void d3d9_hlsl_screenshot_release(void *handle)
+{
+   d3d9_video_t *d3d = d3d9_screenshot_driver(handle);
+   d3d9_hlsl_hw_enter(d3d);
+   d3d9_screenshot_release(handle);
+   d3d9_hlsl_hw_leave(d3d);
+}
+#endif
+
+static bool d3d9_hlsl_read_viewport_begin(void *data, video_readback_t *rb,
+      bool hdr)
+{
+   (void)hdr;
+   if (!d3d9_screenshot_begin((d3d9_video_t*)data, rb))
+      return false;
+#ifdef D3D9_HW_RENDER
+   rb->poll    = d3d9_hlsl_screenshot_poll;
+   rb->release = d3d9_hlsl_screenshot_release;
+#endif
+   return true;
+}
+#endif
+
 static const video_poke_interface_t d3d9_hlsl_poke_interface = {
    d3d9_hlsl_get_flags,
    d3d9_hlsl_load_texture,
@@ -9948,7 +10012,21 @@ static const video_poke_interface_t d3d9_hlsl_poke_interface = {
 #else
    NULL, /* menu_mem_alloc */
 #endif
-   0 /* menu_mem_pitch_align */
+   0, /* menu_mem_pitch_align */
+   false, /* texture_lend_per_write */
+   NULL, /* driver_pacing_set */
+   NULL, /* driver_pacing_wait */
+   NULL, /* driver_pacing_mark */
+   NULL, /* prepare_import_texture */
+   NULL, /* frame_mem_map */
+   NULL, /* present_immediate */
+   NULL, /* hw_context_destroyed */
+   NULL, /* get_last_present_frame */
+#ifdef _XBOX
+   NULL  /* read_viewport_begin */
+#else
+   d3d9_hlsl_read_viewport_begin
+#endif
 };
 
 static void d3d9_hlsl_get_poke_interface(void *data,

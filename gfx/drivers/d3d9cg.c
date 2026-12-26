@@ -3163,6 +3163,9 @@ static const void *d3d9_cg_renderchain_keep_frame(d3d9_cg_renderchain_t *chain,
       const void *frame, unsigned dims, unsigned pitch,
       const video_frame_info_t *info)
 {
+   /* The driver's thread draws again what it holds: from this slot */
+   if (!frame)
+      return NULL;
    if (     !chain->prev.sampled
          && video_frame_held_is(&chain->prev.kept, frame, dims, pitch, info))
    {
@@ -3487,6 +3490,7 @@ static void d3d9_cg_deinitialize(d3d9_video_t *d3d)
    if (!d3d)
       return;
 
+   d3d9_screenshots_settle(d3d);
    d3d9_read_surface_free(d3d);
    d3d9_tex_unbind_all(d3d->dev);
 
@@ -4708,6 +4712,8 @@ static bool d3d9_cg_frame(void *data, const void *frame,
    bool widgets_active                 = video_info->widgets_active;
 #endif
    bool views_per_eye                  = false;
+   bool redraw                         = false;
+   bool held                           = false;
 #ifdef D3D9_VIEWS
    void *view_chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_rect_t view_rects[RETRO_VIDEO_VIEWS_MAX];
@@ -4723,13 +4729,11 @@ static bool d3d9_cg_frame(void *data, const void *frame,
    if (!d3d->read_recording && d3d->read_surface)
       d3d9_read_surface_free(d3d);
 
-   if (!frame
 #ifdef D3D9_VIEWS
-         /* Without one, the views may be drawn again from their
-          * texture */
-         && !d3d9_cg_views_redraw(d3d, video_info, dims)
+   /* Without one, the views may be drawn again from their texture */
+   redraw = !frame && d3d9_cg_views_redraw(d3d, video_info, dims);
 #endif
-      )
+   if (!frame && !redraw && !video_info->frame_repeat)
       return true;
 
    /* A frame the core wrote into the lent texture stays where it is */
@@ -4763,6 +4767,20 @@ static bool d3d9_cg_frame(void *data, const void *frame,
       }
    }
 
+   /* No frame, but the last one asked for again: from the slot that
+    * holds it, if a reset left it any */
+   if (!frame && !redraw)
+   {
+      cg_renderchain_t *_chain = (cg_renderchain_t*)d3d->renderchain_data;
+      unsigned last = _chain ? _chain->chain.prev.last_dims[
+         (_chain->chain.prev.ptr - 1) & TEXTURESMASK] : 0;
+      if (!last)
+         return true;
+      frame_width  = VIDEO_SCALE_W(last);
+      frame_height = VIDEO_SCALE_H(last);
+      held         = true;
+   }
+
    /* A frame past the size the core declared */
    {
       cg_renderchain_t *_chain = (cg_renderchain_t*)d3d->renderchain_data;
@@ -4791,9 +4809,15 @@ static bool d3d9_cg_frame(void *data, const void *frame,
             views_fallback ? 1 : 0);
    d3d9_cg_views_publish(d3d);
    /* Nothing to draw the frame whole from */
-   if (!frame && !views)
+   if (!frame && !views && !held)
       return true;
 #endif
+
+   if (held)
+   {
+      cg_renderchain_t *_chain = (cg_renderchain_t*)d3d->renderchain_data;
+      _chain->chain.prev.ptr = (_chain->chain.prev.ptr - 1) & TEXTURESMASK;
+   }
 
    if (d3d->should_resize)
    {
@@ -5295,6 +5319,13 @@ static void d3d9_cg_menu_mem_free(void *data, uintptr_t id)
 #endif
 #endif
 
+static bool d3d9_cg_read_viewport_begin(void *data, video_readback_t *rb,
+      bool hdr)
+{
+   (void)hdr;
+   return d3d9_screenshot_begin((d3d9_video_t*)data, rb);
+}
+
 static const video_poke_interface_t d3d9_cg_poke_interface = {
    d3d9_cg_get_flags,
    d3d9_cg_load_texture,
@@ -5380,7 +5411,17 @@ static const video_poke_interface_t d3d9_cg_poke_interface = {
 #else
    NULL, /* menu_mem_alloc */
 #endif
-   0 /* menu_mem_pitch_align */
+   0, /* menu_mem_pitch_align */
+   false, /* texture_lend_per_write */
+   NULL, /* driver_pacing_set */
+   NULL, /* driver_pacing_wait */
+   NULL, /* driver_pacing_mark */
+   NULL, /* prepare_import_texture */
+   NULL, /* frame_mem_map */
+   NULL, /* present_immediate */
+   NULL, /* hw_context_destroyed */
+   NULL, /* get_last_present_frame */
+   d3d9_cg_read_viewport_begin
 };
 
 static void d3d9_cg_get_poke_interface(void *data,

@@ -176,6 +176,10 @@ typedef struct d3d9_video
    /* A screenshot's surface, while the frame it is of is drawn again:
     * see d3d9_read_dest_take(). Borrowed from read_viewport. */
    LPDIRECT3DSURFACE9 read_dest;
+   /* The next frame is this screenshot's (d3d9_screenshot_begin), and
+    * those on their way */
+   struct d3d9_screenshot *read_shot;
+   struct d3d9_screenshot *read_shots;
    /* Owned between recording frames, never across a device reset. */
    LPDIRECT3DSURFACE9 read_surface;
    unsigned read_dims;
@@ -425,6 +429,20 @@ static INLINE LPDIRECT3DSURFACE9 d3d9_read_surface_take(d3d9_video_t *d3d,
    return surface;
 }
 
+#ifndef _XBOX
+/* read_viewport_begin, and what it gives the caller: a hardware core
+ * that shares the device wants poll and release in the driver's turn */
+bool d3d9_screenshot_begin(d3d9_video_t *d3d, video_readback_t *rb);
+bool d3d9_screenshot_poll(void *handle, bool block);
+void d3d9_screenshot_release(void *handle);
+d3d9_video_t *d3d9_screenshot_driver(void *handle);
+/* Of the frame drawn, before Present */
+void d3d9_screenshot_take(d3d9_video_t *d3d);
+/* Before a reset, which takes no surface in the default pool: those on
+ * their way are fetched, waiting for the GPU */
+void d3d9_screenshots_settle(d3d9_video_t *d3d);
+#endif
+
 /* Copies the back buffer for the read_viewport that asked for this frame,
  * before Present: what the buffer holds after it is not defined, and it
  * was drawn with the menu. read_dest left set says there is no copy. */
@@ -432,6 +450,8 @@ static INLINE void d3d9_read_dest_take(d3d9_video_t *d3d)
 {
 #ifndef _XBOX
    LPDIRECT3DSURFACE9 d3d9_back = NULL;
+   if (d3d->read_shot)
+      d3d9_screenshot_take(d3d);
    if (     !d3d->read_dest
          || FAILED(IDirect3DDevice9_GetBackBuffer(d3d->dev, 0, 0,
                D3DBACKBUFFER_TYPE_MONO, (LPDIRECT3DSURFACE9*)&d3d9_back))

@@ -4105,28 +4105,19 @@ static bool d3d8_set_shader(void *data,
 }
 
 #ifndef _XBOX
-/* Read the output viewport for screenshots or recording. A presented
- * back buffer holds nothing, and D3D8 reads back no render target but
- * by a copy into system memory, so the last frame - or its views - is
- * drawn again first; the menu and messages are not. Nothing is
- * presented: the next frame clears it. */
-static bool d3d8_read_viewport_internal(void *data, uint8_t *buffer,
-      bool is_idle, bool bgrx)
+/* A presented back buffer holds nothing, so the last frame - or its
+ * views - is drawn again to be read; the menu and messages are not.
+ * Nothing is presented: the next frame clears it. */
+static LPDIRECT3DSURFACE8 d3d8_read_draw(d3d8_video_t *d3d)
 {
-   D3DSURFACE_DESC desc;
-   D3DLOCKED_RECT lr;
    LPDIRECT3DSURFACE8 back = NULL;
-   LPDIRECT3DSURFACE8 surf = NULL;
-   d3d8_video_t *d3d       = (d3d8_video_t*)data;
    d3d8_renderchain_t *chain;
-   bool ok                 = false;
 
-   if (!d3d || !d3d->dev || !(chain = (d3d8_renderchain_t*)
-            d3d->renderchain_data))
-      return false;
-   if (FAILED(IDirect3DDevice8_GetBackBuffer(d3d->dev, 0,
+   if (     !d3d || !d3d->dev
+         || !(chain = (d3d8_renderchain_t*)d3d->renderchain_data)
+         || FAILED(IDirect3DDevice8_GetBackBuffer(d3d->dev, 0,
                D3DBACKBUFFER_TYPE_MONO, &back)))
-      return false;
+      return NULL;
    IDirect3DDevice8_Clear(d3d->dev, 0, NULL, D3DCLEAR_TARGET, 0, 1.0f, 0);
 #ifdef D3D8_VIEWS
    if (d3d->views.active)
@@ -4141,6 +4132,23 @@ static bool d3d8_read_viewport_internal(void *data, uint8_t *buffer,
       d3d8_set_world(d3d->dev, (const D3DMATRIX*)&d3d->mvp_rotate);
       d3d8_draw_frame(d3d, d3d->dev, chain);
    }
+   return back;
+}
+
+/* Read the output viewport for screenshots or recording: D3D8 reads back
+ * no render target but by a copy into system memory. */
+static bool d3d8_read_viewport_internal(void *data, uint8_t *buffer,
+      bool is_idle, bool bgrx)
+{
+   D3DSURFACE_DESC desc;
+   D3DLOCKED_RECT lr;
+   LPDIRECT3DSURFACE8 back = NULL;
+   LPDIRECT3DSURFACE8 surf = NULL;
+   d3d8_video_t *d3d       = (d3d8_video_t*)data;
+   bool ok                 = false;
+
+   if (!(back = d3d8_read_draw(d3d)))
+      return false;
    if (FAILED(IDirect3DSurface8_GetDesc(back, &desc)))
       goto end;
    /* Recording consumes one image per frame. Only its layout matters,
@@ -4194,6 +4202,100 @@ static bool d3d8_read_viewport_bgrx(void *data, uint8_t *buffer,
 {
    *bottom_up = false;
    return d3d8_read_viewport_internal(data, buffer, is_idle, true);
+}
+
+/* A screenshot's rows, read where D3D8 put them. It has no query to ask
+ * whether the GPU is there, so the copy waits for it. */
+typedef struct
+{
+   LPDIRECT3DSURFACE8 surf;
+   D3DLOCKED_RECT lock;
+} d3d8_screenshot_t;
+
+/* There from the start: this is for release() on the driver's thread */
+static bool d3d8_screenshot_poll(void *handle, bool block)
+{
+   (void)handle;
+   (void)block;
+   return true;
+}
+
+static const void *d3d8_screenshot_wait(void *handle, ptrdiff_t *pitch)
+{
+   d3d8_screenshot_t *shot = (d3d8_screenshot_t*)handle;
+   *pitch                  = (ptrdiff_t)shot->lock.Pitch;
+   return shot->lock.pBits;
+}
+
+static void d3d8_screenshot_release(void *handle)
+{
+   d3d8_screenshot_t *shot = (d3d8_screenshot_t*)handle;
+   if (shot->lock.pBits)
+      IDirect3DSurface8_UnlockRect(shot->surf);
+   if (shot->surf)
+      IDirect3DSurface8_Release(shot->surf);
+   free(shot);
+}
+
+static bool d3d8_read_viewport_begin(void *data, video_readback_t *rb,
+      bool hdr)
+{
+   D3DSURFACE_DESC desc;
+   RECT rect;
+   POINT at;
+   LPDIRECT3DSURFACE8 back = NULL;
+   d3d8_video_t *d3d       = (d3d8_video_t*)data;
+   d3d8_screenshot_t *shot = NULL;
+   unsigned width          = 0;
+   unsigned height         = 0;
+
+   (void)hdr;
+   if (     !d3d || !d3d->dev
+         || FAILED(IDirect3DDevice8_GetBackBuffer(d3d->dev, 0,
+               D3DBACKBUFFER_TYPE_MONO, &back)))
+      return false;
+   if (     SUCCEEDED(IDirect3DSurface8_GetDesc(back, &desc))
+         && (  desc.Format == D3DFMT_X8R8G8B8
+            || desc.Format == D3DFMT_A8R8G8B8))
+   {
+      rect.left   = (LONG)MIN(d3d->out_vp.X, desc.Width);
+      rect.top    = (LONG)MIN(d3d->out_vp.Y, desc.Height);
+      rect.right  = (LONG)MIN(d3d->out_vp.X + d3d->out_vp.Width, desc.Width);
+      rect.bottom = (LONG)MIN(d3d->out_vp.Y + d3d->out_vp.Height,
+            desc.Height);
+      width       = (unsigned)(rect.right - rect.left);
+      height      = (unsigned)(rect.bottom - rect.top);
+   }
+   IDirect3DSurface8_Release(back);
+   if (     !width || !height
+         || !(shot = (d3d8_screenshot_t*)calloc(1, sizeof(*shot))))
+      return false;
+   at.x = 0;
+   at.y = 0;
+   if (     SUCCEEDED(IDirect3DDevice8_CreateImageSurface(d3d->dev,
+                  width, height, desc.Format, &shot->surf))
+         && (back = d3d8_read_draw(d3d)))
+   {
+      if (     FAILED(IDirect3DDevice8_CopyRects(d3d->dev, back, &rect, 1,
+                  shot->surf, &at))
+            || FAILED(IDirect3DSurface8_LockRect(shot->surf, &shot->lock,
+                  NULL, D3DLOCK_READONLY)))
+         shot->lock.pBits = NULL;
+      IDirect3DSurface8_Release(back);
+   }
+   if (!shot->lock.pBits)
+   {
+      d3d8_screenshot_release(shot);
+      return false;
+   }
+   rb->handle       = shot;
+   rb->poll         = d3d8_screenshot_poll;
+   rb->wait         = d3d8_screenshot_wait;
+   rb->wait_hdr     = NULL;
+   rb->release      = d3d8_screenshot_release;
+   rb->dims         = VIDEO_SCALE_PACK(width, height);
+   rb->holds_driver = true;
+   return true;
 }
 #endif
 
@@ -4708,7 +4810,21 @@ static const video_poke_interface_t d3d_poke_interface = {
 #else
    NULL, /* menu_mem_alloc */
 #endif
-   0 /* menu_mem_pitch_align */
+   0, /* menu_mem_pitch_align */
+   false, /* texture_lend_per_write */
+   NULL, /* driver_pacing_set */
+   NULL, /* driver_pacing_wait */
+   NULL, /* driver_pacing_mark */
+   NULL, /* prepare_import_texture */
+   NULL, /* frame_mem_map */
+   NULL, /* present_immediate */
+   NULL, /* hw_context_destroyed */
+   NULL, /* get_last_present_frame */
+#ifdef _XBOX
+   NULL  /* read_viewport_begin */
+#else
+   d3d8_read_viewport_begin
+#endif
 };
 
 static void d3d8_get_poke_interface(void *data,
