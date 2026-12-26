@@ -200,6 +200,37 @@ static HRESULT STDMETHODCALLTYPE win32_drop_leave(IDropTarget *self)
    return S_OK;
 }
 
+static bool win32_drop_text_medium(STGMEDIUM *medium, POINT client, bool movie_only)
+{
+   bool queued = false;
+   if (medium->tymed == TYMED_HGLOBAL && medium->hGlobal)
+   {
+      const WCHAR *text = (const WCHAR*)GlobalLock(medium->hGlobal);
+      if (text)
+      {
+         size_t cap = GlobalSize(medium->hGlobal) / sizeof(*text);
+         const WCHAR *end = wmemchr(text, 0, cap);
+         if (end && end > text && end - text <= INT_MAX)
+         {
+            int units = (int)(end - text);
+            int bytes = WideCharToMultiByte(CP_UTF8, 0, text, units,
+                  NULL, 0, NULL, NULL);
+            char *utf8 = bytes ? (char*)malloc((size_t)bytes + 1) : NULL;
+            if (utf8 && WideCharToMultiByte(CP_UTF8, 0, text, units,
+                     utf8, bytes, NULL, NULL) == bytes)
+            {
+               utf8[bytes] = 0;
+               if (!movie_only || menu_webm_uri(utf8))
+                  queued = menu_driver_drop_text(utf8, bytes, client.x, client.y);
+            }
+            free(utf8);
+         }
+         GlobalUnlock(medium->hGlobal);
+      }
+   }
+   return queued;
+}
+
 static HRESULT STDMETHODCALLTYPE win32_drop_receive(IDropTarget *self,
       IDataObject *data, DWORD keys, POINTL pt, DWORD *effect)
 {
@@ -211,8 +242,30 @@ static HRESULT STDMETHODCALLTYPE win32_drop_receive(IDropTarget *self,
    client.y = pt.y;
    *effect = DROPEFFECT_NONE;
    if (!(allowed & DROPEFFECT_COPY) || !format
-         || !ScreenToClient(win32_text_drop_window, &client)
-         || FAILED(data->lpVtbl->GetData(data, format, &medium)))
+         || !ScreenToClient(win32_text_drop_window, &client))
+      return S_OK;
+#if defined(HAVE_NETWORKING) && defined(HAVE_RWEBM)
+   /* Prefer a playable WebM link over its poster. Do this at drop
+    * time only, since requesting data may render it on demand. */
+   if (format == &win32_png_format || format == &win32_dib_format
+         || format == &win32_contents_format)
+   {
+      FORMATETC *link = win32_url_format.cfFormat
+            && data->lpVtbl->QueryGetData(data, &win32_url_format) == S_OK
+            ? &win32_url_format : &win32_text_format;
+      if (SUCCEEDED(data->lpVtbl->GetData(data, link, &medium)))
+      {
+         bool queued = win32_drop_text_medium(&medium, client, true);
+         ReleaseStgMedium(&medium);
+         if (queued)
+         {
+            *effect = DROPEFFECT_COPY;
+            return S_OK;
+         }
+      }
+   }
+#endif
+   if (FAILED(data->lpVtbl->GetData(data, format, &medium)))
       return S_OK;
 #ifdef VFS_HAVE_MTP
    if (format == &win32_shell_format)
@@ -236,28 +289,8 @@ static HRESULT STDMETHODCALLTYPE win32_drop_receive(IDropTarget *self,
       if (win32_drop_image(&medium, client, format == &win32_dib_format))
          *effect = DROPEFFECT_COPY;
    }
-   else if (medium.tymed == TYMED_HGLOBAL && medium.hGlobal)
-   {
-      const WCHAR *text = (const WCHAR*)GlobalLock(medium.hGlobal);
-      if (text)
-      {
-         size_t cap = GlobalSize(medium.hGlobal) / sizeof(*text);
-         const WCHAR *end = wmemchr(text, 0, cap);
-         if (end && end > text && end - text <= INT_MAX)
-         {
-            int units = (int)(end - text);
-            int bytes = WideCharToMultiByte(CP_UTF8, 0, text, units,
-                  NULL, 0, NULL, NULL);
-            char *utf8 = bytes ? (char*)malloc(bytes) : NULL;
-            if (utf8 && WideCharToMultiByte(CP_UTF8, 0, text, units,
-                     utf8, bytes, NULL, NULL) == bytes
-                  && menu_driver_drop_text(utf8, bytes, client.x, client.y))
-               *effect = DROPEFFECT_COPY;
-            free(utf8);
-         }
-         GlobalUnlock(medium.hGlobal);
-      }
-   }
+   else if (win32_drop_text_medium(&medium, client, false))
+      *effect = DROPEFFECT_COPY;
    ReleaseStgMedium(&medium);
    return S_OK;
 }

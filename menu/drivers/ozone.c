@@ -18674,6 +18674,26 @@ static int ozone_drop_row_cover(ozone_handle_t *ozone,
    return -1;
 }
 
+/* Home items carry the index of the underlying main menu row.
+ * Recent games and the dock have their own focus and hit boxes. */
+static size_t ozone_home_load_content_index(ozone_handle_t *ozone,
+      const struct menu_drop_row *row)
+{
+   ozone_home_t *h = &ozone->home;
+   const ozone_home_item_t *item;
+   int hit;
+   if (!ozone_home_root(ozone) || h->grid || ozone->more_open
+         || (ozone->flags & OZONE_FLAG_SHOW_SCREENSAVER)
+         || (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS))
+      return SIZE_MAX;
+   hit = row ? ozone_home_hit(h, row->x, row->y)
+             : (int)(h->lower ? h->count + h->button : h->tile);
+   if (hit < 0 || (unsigned)hit >= h->count + h->shortcuts)
+      return SIZE_MAX;
+   item = (unsigned)hit < h->count ? &h->tiles[hit] : &h->dock[hit - h->count];
+   return item->id == OZ_HOME_LOAD ? item->index : SIZE_MAX;
+}
+
 static int ozone_environ_cb(enum menu_environ_cb type, void *data, void *userdata)
 {
    ozone_handle_t *ozone = (ozone_handle_t*)userdata;
@@ -18683,6 +18703,11 @@ static int ozone_environ_cb(enum menu_environ_cb type, void *data, void *userdat
 
    switch (type)
    {
+      case MENU_ENVIRON_HOME_LOAD_CONTENT_INDEX:
+         if (!ozone->home.active)
+            return -1;
+         *(size_t*)data = ozone_home_load_content_index(ozone, NULL);
+         return 0;
       case MENU_ENVIRON_DROP_HIT_ENTRY:
          {
             const struct menu_drop_row *row = (const struct menu_drop_row*)data;
@@ -18692,6 +18717,8 @@ static int ozone_environ_cb(enum menu_environ_cb type, void *data, void *userdat
                   : ozone->dimensions.entry_padding_horizontal_full;
             float x = ozone->dimensions_sidebar_width + ozone->sidebar_offset + pad;
             float y;
+            if (ozone->home.active)
+               return row->index == ozone_home_load_content_index(ozone, row) ? 0 : -1;
             if (!node || ozone->flags & OZONE_FLAG_SHOW_SCREENSAVER
                   || ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
                return -1;

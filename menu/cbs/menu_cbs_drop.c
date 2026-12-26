@@ -15,6 +15,7 @@
 
 #include <compat/strl.h>
 #include <file/file_path.h>
+#include <formats/image.h>
 #include <string/stdstring.h>
 
 #include "../menu_driver.h"
@@ -25,6 +26,7 @@
 #include "../../tasks/tasks_internal.h"
 #include "../../frontend/frontend_driver.h"
 #include "../../paths.h"
+#include "../../msg_hash_lbl_str.h"
 #include "../../retroarch.h"
 
 #ifndef BIND_ACTION_DROP
@@ -122,9 +124,20 @@ int menu_load_content_file(const char *file, const char *path,
    menu_handle_t *menu = menu_state_get_ptr()->driver_data;
 
    if (     !menu
-         || !path_is_valid(file)
-         || path_is_directory(file))
+         || !path_is_valid(file))
       return -1;
+
+   if (path_is_directory(file))
+   {
+      filebrowser_set_type(FILEBROWSER_SELECT_FILE);
+      return generic_action_ok_displaylist_push(path, file, MENU_ENUM_LABEL_FAVORITES_STR,
+            FILE_TYPE_DIRECTORY, idx, entry_idx, ACTION_OK_DL_CONTENT_LIST);
+   }
+
+   /* Movies need the same player activation as picking the file in
+    * its directory, even if a core was previously selected. */
+   if (image_texture_get_type(file) == IMAGE_TYPE_WEBM && menu_driver_media_open(file))
+      return 0;
 
 #ifdef HAVE_IMAGEVIEWER
    if (file_reference && retroarch_builtin_core_type(file) == CORE_TYPE_IMAGEVIEWER)

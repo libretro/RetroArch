@@ -10763,9 +10763,21 @@ static struct menu_row *menu_load_content_row(size_t i)
    return menu_content_target(i, MENU_ENUM_LABEL_LOAD_CONTENT_LIST);
 }
 
+static size_t menu_content_focus_index(void)
+{
+   struct menu_state *menu = &menu_driver_state;
+   size_t index = menu->selection_ptr;
+#ifdef HAVE_OZONE
+   if ((menu->flags & MENU_ST_FLAG_ALIVE) && menu->driver_ctx == &menu_ctx_ozone)
+      menu->driver_ctx->environ_cb(MENU_ENVIRON_HOME_LOAD_CONTENT_INDEX,
+            &index, menu->userdata);
+#endif
+   return index;
+}
+
 static struct menu_row *menu_selected_load_content(void)
 {
-   return menu_load_content_row(menu_driver_state.selection_ptr);
+   return menu_load_content_row(menu_content_focus_index());
 }
 
 #if defined(HAVE_NETWORKING)
@@ -11002,6 +11014,19 @@ static bool menu_viewer_open_music(const char *path)
          (void*)path, menu_driver_state.userdata) == 0;
 }
 
+/* A browser may offer a still poster alongside the direct movie URL. */
+bool menu_webm_uri(const char *text)
+{
+#if defined(HAVE_NETWORKING) && defined(HAVE_RWEBM)
+   size_t n = strcspn(text, "?#");
+   return n >= 12 && (menu_content_url(text, n)
+         || string_starts_with_case_insensitive(text, "file://"))
+         && string_starts_with_case_insensitive(text + n - 5, ".webm");
+#else
+   return false;
+#endif
+}
+
 bool menu_driver_paste_load_content(void)
 {
    char path[PATH_MAX_LENGTH];
@@ -11072,7 +11097,9 @@ bool menu_driver_paste_load_content(void)
       else
       {
          struct clipboard_image image = {0};
-         if (frontend_clipboard_get_image(&image))
+         bool have_path = menu_driver_read_clipboard_path(path);
+         if ((!have_path || viewer || !menu_webm_uri(path))
+               && frontend_clipboard_get_image(&image))
          {
             struct texture_image texture = {0};
             texture.width  = image.width;
@@ -11089,19 +11116,19 @@ bool menu_driver_paste_load_content(void)
             image_texture_free(&texture);
             return true;
          }
-         if (!menu_driver_read_clipboard_path(path))
+         if (!have_path)
             return true;
       }
    }
    /* Some native clipboard readers pump events while awaiting a reply. */
 #ifdef HAVE_NETWORKING
-   if (viewer && string_starts_with_case_insensitive(path, "file://")
+   if (string_starts_with_case_insensitive(path, "file://")
          && !menu_file_uri_path(path, path))
       return true;
    if (menu_content_url(path, strlen(path)))
    {
       if (viewer ? menu_paste_viewer_active() : menu_selected_load_content() != NULL)
-         menu_request_content_url(path, viewer, menu_driver_state.selection_ptr);
+         menu_request_content_url(path, viewer, menu_content_focus_index());
       return true;
    }
 #endif
@@ -11113,16 +11140,9 @@ bool menu_driver_paste_load_content(void)
    }
    if (!(item = menu_selected_load_content()))
       return true;
-   idx = menu_driver_state.selection_ptr;
-   if (path_is_directory(path))
-   {
-      filebrowser_set_type(FILEBROWSER_SELECT_FILE);
-      generic_action_ok_displaylist_push(item->path, path, MENU_ENUM_LABEL_FAVORITES_STR,
-            FILE_TYPE_DIRECTORY, idx, item->entry_idx, ACTION_OK_DL_CONTENT_LIST);
-   }
-   else
-      menu_load_content_file(path, item->path, item->label, item->type,
-            idx, item->entry_idx, file_reference);
+   idx = menu_content_focus_index();
+   menu_load_content_file(path, item->path, item->label, item->type,
+         idx, item->entry_idx, file_reference);
    return true;
 }
 
@@ -19437,12 +19457,12 @@ static void menu_dispatch_entry_drop(struct menu_state *menu, const struct menu_
          else
 #endif
          if (menu_selected_load_content())
-            menu_request_content_url(drop->data, false, menu->selection_ptr);
+            menu_request_content_url(drop->data, false, menu_content_focus_index());
          return;
       }
 #endif
       if (!drop->image_size)
-         menu_entry_drop(menu->selection_ptr, first_path, drop->count);
+         menu_entry_drop(menu_content_focus_index(), first_path, drop->count);
       return;
    }
    if (!menu->entries.list || menu_input_dialog_get_display_kb())

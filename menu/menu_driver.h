@@ -1638,6 +1638,7 @@ bool menu_path_setting_store(rarch_setting_t *setting, const char *path);
 #ifdef HAVE_AUDIOMIXER
 bool menu_mixer_load_slot(unsigned slot, const char *source);
 #endif
+bool menu_webm_uri(const char *text);
 bool menu_driver_paste_load_content(void);
 unsigned menu_http_directory_rows(menu_rows_t *list);
 bool menu_driver_copy_viewer_image(void);
