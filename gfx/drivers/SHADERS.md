@@ -47,6 +47,29 @@ python tools/d3d_shader_embed.py --check
 Elsewhere build the sources for the host and add `--runner wine`: the same
 compilers under Wine make the same bytes.
 
+### Xbox 360
+
+`d3d_sm3_shaders/xbox360/` holds `d3d9_hlsl`'s programs once more, as the
+Xbox 360 SDK's `fxc` builds them: the console's Direct3D takes its own
+container of Xenos microcode, not a PC's token stream. The console build
+embeds these and nothing of a PC's, and draws with them from the start
+instead of compiling at startup.
+
+That compiler is not public, so the set is kept as committed unless it is
+asked for:
+
+```
+python tools/d3d_shader_precompile.py --sources PATH/TO/sources.exe --fxc PATH/TO/fxc.exe --dxc PATH/TO/dxc.exe --xbox360-only --fxc360 PATH/TO/xbox360/fxc.exe
+```
+
+`--xbox360-only` leaves every other program alone. `--runner360` names what
+runs that 32-bit compiler where `--runner` cannot. Changing one of these
+programs without the console's compiler stops the script; `--xenos-shader`
+with a built `tools/xenos_shader` of parallel-xbox360 then makes the
+console's shader out of the PC's bytecode instead (correct, but longer than
+the console compiler's: see that tool's README). The manifest says which
+made each.
+
 Commit the updated source and native blobs together. DXC uses the HLSL 2016
 language rules required by the existing HDR expressions.
 

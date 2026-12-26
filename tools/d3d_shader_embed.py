@@ -10,6 +10,11 @@ from pyrowave_shaders import array, write_changed
 ROOT=Path(__file__).resolve().parents[1]
 
 def verify_profile(data, profile):
+    if profile in ('xvs_3_0', 'xps_3_0'):
+        # The Xbox 360's container, big-endian
+        if struct.unpack_from('>I', data)[0] != 0x102a1100 + (profile == 'xvs_3_0'):
+            raise ValueError('Not an Xbox 360 shader: ' + profile)
+        return
     stage, major, minor = profile.split('_')
     major, minor = int(major), int(minor)
     if major < 4:
@@ -74,8 +79,10 @@ def refresh(sources):
         path.write_text(text)
 
 def production_guard(model, item):
+    if item.get('xbox360'):
+        return 'defined(D3D_BUILTIN_TEST) || defined(_XBOX360)'
     if item.get('d3d9'):
-        return 'defined(D3D_BUILTIN_TEST) || (defined(HAVE_D3D9) && defined(HAVE_HLSL))'
+        return 'defined(D3D_BUILTIN_TEST) || (defined(HAVE_D3D9) && defined(HAVE_HLSL) && !defined(_XBOX))'
     if item['raster_fallback']:
         return 'defined(D3D_BUILTIN_TEST)'
     if item['program'] in ('planar11', 'planar11_array'):
@@ -102,9 +109,10 @@ def main():
                 key = (m, production_guard(m, item), data)
                 if key in arrays:
                     continue
-                name='d3d_builtin_sm%d_%s_%s'%(m,item['program'],item['entry'])
+                name='d3d_builtin_%s_%s_%s'%('x360' if item.get('xbox360') else 'sm%d'%m,item['program'],item['entry'])
                 arrays[key] = name
-                words=struct.unpack('<%dI'%(len(data)//4),data)
+                # The console's are words in its own byte order, the way they lie in its memory
+                words=struct.unpack(('>' if item.get('xbox360') else '<')+'%dI'%(len(data)//4),data)
                 lines.append('#if ' + production_guard(m, item))
                 lines.append(array(name,'uint32_t',['0x%08xU'%w for w in words],8))
                 lines.append('#endif')
@@ -130,6 +138,8 @@ def main():
         rows = []
         for model, item, data in shaders:
             program = item['program']
+            # No compiler of the console's to compare with
+            if item.get('xbox360'): continue
             source = 'NULL' if item['raster_fallback'] else 'd3d9_source("%s")' % program if item.get('d3d9') else ('music_source()' if program == 'music_mesh' else 'ribbon_source()' if program == 'ribbon' else
                      program + '_source' if program.startswith('bloom_') else 'shader_' + program)
             rows.append('   {"%s", "%s", "%s", %s},' %

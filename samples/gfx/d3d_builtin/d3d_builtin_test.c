@@ -139,6 +139,43 @@ int main(void)
    assert(names9 == 22);
    assert(count9 == 36);
    assert(stages9 == count9 || caps.PixelShaderVersion < D3DPS_VERSION(3, 0));
+   /* The Xbox 360's set: every d3d9_hlsl program once, each a container
+    * of the console's (its words in the console's byte order) with a
+    * constant table right behind the header */
+   {
+      static const char *const x360[][2] = {
+         { "d3d9_stock", "main_vertex" }, { "d3d9_stock", "main_fragment" },
+         { "d3d9_plastic", "main" }, { "d3d9_font_plastic", "main" },
+         { "d3d9_views_ps_rect", "main_fragment" },
+         { "d3d9_views_ps_blend", "main_fragment" },
+         { "d3d9_views_ps_layer", "main_fragment" },
+         { "d3d9_bloom", "main_fragment" },
+         { "d3d9_ribbon", "main_vertex" }, { "d3d9_ribbon", "main_fragment" },
+         { "d3d9_ribbon_simple", "main_vertex" },
+         { "d3d9_ribbon_simple", "main_fragment" },
+         { "d3d9_simple_snow", "main_vertex" },
+         { "d3d9_simple_snow", "main_fragment" },
+         { "d3d9_snow", "main_vertex" }, { "d3d9_snow", "main_fragment" },
+         { "d3d9_bokeh", "main_vertex" }, { "d3d9_bokeh", "main_fragment" },
+         { "d3d9_snowflake", "main_vertex" },
+         { "d3d9_snowflake", "main_fragment" } };
+      for (i = 0; i < sizeof(x360) / sizeof(x360[0]); i++)
+      {
+         size_t x360_bytes         = 0;
+         int x360_vertex           = !strcmp(x360[i][1], "main_vertex");
+         unsigned x360_magic       = x360_vertex ? 0x102A1101u : 0x102A1100u;
+         const unsigned *x360_code = (const unsigned*)d3d_builtin_shader_data(
+               x360[i][0], x360[i][1], x360_vertex ? "xvs_3_0" : "xps_3_0",
+               &x360_bytes);
+         assert(x360_code && x360_bytes >= 44 && !(x360_bytes & 3));
+         assert((unsigned)x360_code[0] == (unsigned)x360_magic);
+         assert((size_t)(unsigned)x360_code[1] + (unsigned)x360_code[2] == x360_bytes);
+         assert((unsigned)x360_code[4] == 36u && (unsigned)x360_code[9] >= 28u);
+         assert((unsigned)x360_code[10] == 0x1Cu);
+         assert(!d3d_builtin_shader_data(x360[i][0], x360[i][1],
+                  x360_vertex ? "xps_3_0" : "xvs_3_0", NULL));
+      }
+   }
    device9->lpVtbl->Release(device9);
    d3d9->lpVtbl->Release(d3d9);
    device->lpVtbl->Release(device);
