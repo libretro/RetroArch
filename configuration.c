@@ -4695,6 +4695,7 @@ static struct config_uint_setting *populate_settings_uint_into(
 #endif /* HAVE_MENU */
 
 #ifdef HAVE_GFX_WIDGETS
+   SETTING_UINT("widget_notification_color",     &settings->uints.widget_notification_color, true, 0xeeeeee, false);
    SETTING_UINT("widget_core_message_color",     &settings->uints.widget_core_message_color, true, 0xeeeeee, false);
 #endif
 

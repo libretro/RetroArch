@@ -1841,7 +1841,7 @@ static void gfx_widgets_draw_task_msg(
             + (unsigned)(p_dispwidget->gfx_widget_fonts.msg_queue.glyph_width
                   * (label_len ? label_len + 2 : 0));
    }
-   text_color             = COLOR_TEXT_ALPHA(TEXT_COLOR_INFO, (unsigned)(msg->alpha * 255.0f));
+   text_color             = COLOR_TEXT_ALPHA(p_dispwidget->msg_queue_text_color, (unsigned)(msg->alpha * 255.0f));
 
    /* Rect */
    if (finished && msg_alternative)
@@ -2006,7 +2006,7 @@ static void gfx_widgets_draw_task_msg(
 
    if (label)
    {
-      text_color = COLOR_TEXT_ALPHA(TEXT_COLOR_INFO, (unsigned)(msg->alpha * 128));
+      text_color = COLOR_TEXT_ALPHA(p_dispwidget->msg_queue_text_color, (unsigned)(msg->alpha * 128));
       gfx_widgets_draw_text_len(&p_dispwidget->gfx_widget_fonts.msg_queue,
          label, label_len,
          rect_x + rect_width - (msg_alternative
@@ -2075,7 +2075,7 @@ static void gfx_widgets_draw_regular_msg(
          );
 
    /* Text */
-   text_color = COLOR_TEXT_ALPHA(TEXT_COLOR_INFO, (unsigned)(msg->alpha*255.0f));
+   text_color = COLOR_TEXT_ALPHA(p_dispwidget->msg_queue_text_color, (unsigned)(msg->alpha*255.0f));
 
    if (msg->flags & DISPWIDG_FLAG_SMALL)
       text_y_base = video_height
@@ -2566,7 +2566,11 @@ static void gfx_widgets_frame_state(void *data)
    }
 
    /* Draw all messages */
-   p_dispwidget->msg_queue_position = video_info->widget_notification_position;
+   if (p_dispwidget->current_msgs_size || video_info->widget_notification_placing)
+   {
+      p_dispwidget->msg_queue_position = video_info->widget_notification_position;
+      p_dispwidget->msg_queue_text_color = video_info->widget_notification_color << 8;
+   }
    if (video_info->widget_notification_placing)
       gfx_widgets_queue_preview(p_dispwidget, p_disp, dispctx, userdata, video_info->dims);
    else if (p_dispwidget->current_msgs_size)

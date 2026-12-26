@@ -28,7 +28,10 @@ int menu_load_placement_open(const char *path, const char *label,
 int menu_notification_placement_open(const char *path, const char *label,
       unsigned type, size_t idx, size_t entry_idx)
 {
-   unsigned pos = config_get_ptr()->uints.widget_notification_position;
+   settings_t *s = config_get_ptr();
+   unsigned pos = s->uints.widget_notification_position;
+   widget_panel_rgb = s->uints.widget_notification_color & 0xffffff;
+   retro_atomic_store_release_int(&widget_panel_swatch, widget_panel_rgb);
    widget_latched = true;
    retro_atomic_store_release_int(&widget_anchor, WIDGET_NOTIFICATION_BIT |
          (pos >= 6 && pos <= 8 ? pos : RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_LEFT));
@@ -76,14 +79,15 @@ bool menu_widget_placement_preview(video_frame_info_t *frame)
       frame->widget_load_placing = true;
       return true;
    }
+   if (color_grid.draft == &widget_panel_rgb)
+      return true;
    if (pos & WIDGET_NOTIFICATION_BIT)
    {
+      frame->widget_notification_color = widget_panel_rgb;
       frame->widget_notification_position = (uint8_t)(pos & WIDGET_POSITION_MASK);
       frame->widget_notification_placing = true;
       return true;
    }
-   if (color_grid.draft == &widget_panel_rgb)
-      return true;
    if (pos & WIDGET_CORE_MESSAGE_BIT)
    {
       frame->widget_core_message_position = (uint8_t)(pos & WIDGET_POSITION_MASK);
@@ -120,7 +124,7 @@ static void widget_style_panel_draw(void *ctx, unsigned dims, menu_grid_rect_t r
       menu_grid_label_t label, int draft, const char *position)
 {
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
-   int rows = draft & WIDGET_CORE_MESSAGE_BIT ? 2 : 4;
+   int rows = draft & WIDGET_TARGET_MASK ? 2 : 4;
    struct widget_style_panel p = widget_style_panel_layout(w, h, overlay_canvas_bar(h),
          draft & WIDGET_POSITION_MASK, rows);
    int i;
@@ -185,10 +189,11 @@ static bool widget_placement_draw(void *ctx, unsigned dims,
    rect(ctx, dims, 0, 0, w, bar, 0xff354f61);
    label(ctx, dims, w/8, bar/2, bar/3,
          msg_hash_to_str(MSG_OVERLAY_EDIT_TRACE_CANCEL), 0xffffffff);
-   if (!(draft & WIDGET_TARGET_MASK) || (draft & WIDGET_CORE_MESSAGE_BIT))
+   if (!(draft & WIDGET_LOAD_BIT))
    {
       widget_style_panel_draw(ctx, dims, rect, label, draft, msg_hash_to_str(name));
-      name = draft & WIDGET_CORE_MESSAGE_BIT ? MSG_EDIT_CORE_MESSAGE : MSG_EDIT_VOLUME_WIDGET;
+      name = draft & WIDGET_NOTIFICATION_BIT ? MSG_EDIT_NOTIFICATION_STACK
+           : draft & WIDGET_CORE_MESSAGE_BIT ? MSG_EDIT_CORE_MESSAGE : MSG_EDIT_VOLUME_WIDGET;
    }
    label(ctx, dims, w/2, bar/2, MIN(bar/3, MAX(1, w/24)), msg_hash_to_str(name), 0xff48d8cc);
    label(ctx, dims, 7*w/8, bar/2, bar/3,
@@ -205,7 +210,7 @@ static void widget_placement_input(struct menu_state *menu_st,
    int bar = overlay_canvas_bar(h);
    int draft = retro_atomic_load_acquire_int(&widget_anchor);
    int target = draft & WIDGET_TARGET_MASK;
-   int rows = target == WIDGET_CORE_MESSAGE_BIT ? 2 : !target ? 4 : 0;
+   int rows = target == WIDGET_LOAD_BIT ? 0 : target ? 2 : 4;
    int focus = WIDGET_FOCUS(draft);
    int height = VOLUME_HEIGHT(draft);
    int rounding = VOLUME_ROUNDING(draft);
@@ -265,7 +270,10 @@ static void widget_placement_input(struct menu_state *menu_st,
       if (dragging)
       {
          cell = y * 3 + x;
-         if (cell != 4)
+         /* Compact rows always grow upward from the bottom edge. */
+         if (target == WIDGET_NOTIFICATION_BIT)
+            pos = RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_LEFT + x;
+         else if (cell != 4)
             pos = cell < 4 ? cell + 1 : cell;
          focus = 0;
       }
@@ -274,7 +282,9 @@ static void widget_placement_input(struct menu_state *menu_st,
       else if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
       {
          int step = action == MENU_ACTION_LEFT ? -1 : 1;
-         if (!focus)
+         if (!focus && target == WIDGET_NOTIFICATION_BIT)
+            pos = RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_LEFT + (x + step + 3) % 3;
+         else if (!focus)
             pos = (pos + step + 7) % 8 + 1;
          else if (focus == rows - 1)
             menu_grid_open(&widget_panel_rgb);
@@ -306,9 +316,13 @@ static void widget_placement_input(struct menu_state *menu_st,
                   : target == WIDGET_CORE_MESSAGE_BIT
                   ? &s->uints.widget_core_message_position
                   : &s->uints.widget_volume_position;
-            if (target == WIDGET_CORE_MESSAGE_BIT && s->uints.widget_core_message_color != widget_panel_rgb)
+            unsigned *color = target == WIDGET_NOTIFICATION_BIT
+                  ? &s->uints.widget_notification_color
+                  : target == WIDGET_CORE_MESSAGE_BIT
+                  ? &s->uints.widget_core_message_color : NULL;
+            if (color && *color != widget_panel_rgb)
             {
-               s->uints.widget_core_message_color = widget_panel_rgb;
+               *color = widget_panel_rgb;
                s->flags |= SETTINGS_FLG_MODIFIED;
             }
             if (!target && (s->uints.widget_volume_red != (widget_panel_rgb >> 16) ||
@@ -340,15 +354,5 @@ static void widget_placement_input(struct menu_state *menu_st,
          return;
       default: break;
    }
-   if (target == WIDGET_LOAD_BIT)
-   {
-      retro_atomic_store_release_int(&widget_anchor, target | (y + 1));
-      return;
-   }
-   /* The queue grows upward from the bottom edge. */
-   if (target == WIDGET_NOTIFICATION_BIT)
-      y = 2;
-   cell = y * 3 + x;
-   if (cell != 4)
-      retro_atomic_store_release_int(&widget_anchor, target | (cell < 4 ? cell+1 : cell));
+   retro_atomic_store_release_int(&widget_anchor, target | (y + 1));
 }

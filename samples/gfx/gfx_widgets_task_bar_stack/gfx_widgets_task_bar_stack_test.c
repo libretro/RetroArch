@@ -44,6 +44,7 @@ static gfx_animation_t s_anim;
 static char            s_settings[1 << 18];
 
 /* Filled by the recording draw_text stub in stubs_retroarch.c. */
+extern uint32_t last_measured_color;
 extern void  text_record_reset(void);
 extern int   text_record_count(void);
 extern unsigned measured_draws;
@@ -108,6 +109,7 @@ static void pump(int frames)
       video_info.widgets_userdata = dispwidget_get_ptr();
       video_info.widget_volume_preview = volume_preview;
       video_info.widget_core_message_color = 0x1267ab;
+      video_info.widget_notification_color = 0x7cb432;
       video_info.widget_notification_position = stack_position;
       video_info.widget_volume_position = volume_position;
       video_info.widget_volume_height = volume_height;
@@ -595,6 +597,8 @@ static void test_progress_labels(bool alternative)
          text_record_reset();
          pump(1);
          CHECK(y_of(title) >= 0, "progress title drawn");
+         CHECK((last_measured_color >> 8) == 0x7cb432,
+               "task titles and percentages use notification RGB");
          CHECK(measured_draws == (unsigned)text_record_count(),
                "task titles and percentages supply byte lengths");
          if (i < 0 || i > 100)
@@ -654,6 +658,8 @@ static void test_plain_message(bool wrap)
    text_record_reset();
    pump(4);
    CHECK(queued->msg == owned, "wrapping keeps the queued buffer");
+   CHECK((last_measured_color >> 8) == 0x7cb432,
+         "plain and wrapped notifications use notification RGB");
    CHECK(measured_draws > 0, "plain message supplies byte length");
    CHECK(y_of(wrap ? "Alpha\nBravo" : "Alpha Bravo") >= 0,
          "plain message retains queued text across frames");
@@ -905,7 +911,6 @@ static void test_libretro_message(void)
 {
    extern bool stub_finish_animation;
    extern unsigned superseded_measures;
-   extern uint32_t last_measured_color;
    extern size_t last_measured_draw_len;
    char message[640] = "Newest";
    if (!widgets_up())

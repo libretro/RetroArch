@@ -342,6 +342,7 @@ typedef struct settings
       unsigned screen_orientation;
       unsigned widget_load_position;
       unsigned widget_notification_position;
+      unsigned widget_notification_color;
       unsigned widget_core_message_position;
       unsigned widget_core_message_color;
       unsigned widget_volume_position;
