@@ -449,6 +449,76 @@ static void d3d9_device_end(d3d9_video_t *d3d)
 }
 
 #ifndef _XBOX
+/* Immutable menu icons do not need the persistent system-memory twin
+ * used by updatable Ex textures. Upload one strip, then keep separate
+ * default-pool textures so filtering stays inside each icon. */
+static bool d3d9_load_menu_masks(void *data, const struct texture_image *images,
+      unsigned count, enum texture_filter_type filter, uintptr_t *ids)
+{
+   d3d9_video_t *video = (d3d9_video_t*)data;
+   LPDIRECT3DSURFACE9 stage = NULL;
+   D3DLOCKED_RECT map;
+   unsigned i, y, size;
+   bool mip = filter == TEXTURE_FILTER_MIPMAP_LINEAR || filter == TEXTURE_FILTER_MIPMAP_NEAREST;
+   bool ok = false;
+
+   if (!video || !video->dev || !images || !ids || count < 2 || count > 8)
+      return false;
+   size = images[0].width;
+   if (!size || size > 256)
+      return false;
+   for (i = 0; i < count; i++)
+      if (images[i].width != size || images[i].height != size
+            || !images[i].pixels || images[i].fp16 || images[i].pix10
+            || images[i].planar || images[i].compressed)
+         return false;
+   d3d9_device_begin(video);
+   memset(ids, 0, count * sizeof(*ids));
+   if (!d3d9_dev_is_ex(video->dev) ||
+         FAILED(IDirect3DDevice9_CreateOffscreenPlainSurface(video->dev,
+               size, size * count, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &stage, NULL)))
+      goto end;
+   if (FAILED(IDirect3DSurface9_LockRect(stage, &map, NULL, D3DLOCK_NOSYSLOCK)))
+      goto end;
+   for (i = 0; i < count; i++)
+      for (y = 0; y < size; y++)
+         memcpy((uint8_t*)map.pBits + (i * size + y) * map.Pitch,
+               images[i].pixels + y * size, size * 4);
+   if (FAILED(IDirect3DSurface9_UnlockRect(stage)))
+      goto end;
+   for (i = 0; i < count; i++)
+   {
+      LPDIRECT3DTEXTURE9 tex = NULL;
+      LPDIRECT3DSURFACE9 dst = NULL;
+      RECT src = {0};
+      HRESULT hr;
+      src.top = i * size;
+      src.right = size;
+      src.bottom = src.top + size;
+      if (FAILED(IDirect3DDevice9_CreateTexture(video->dev, size, size, 1,
+                  mip ? D3DUSAGE_AUTOGENMIPMAP : 0, D3DFMT_A8R8G8B8,
+                  D3DPOOL_DEFAULT, &tex, NULL)))
+         goto end;
+      ids[i] = (uintptr_t)tex;
+      if (FAILED(IDirect3DTexture9_GetSurfaceLevel(tex, 0, &dst)))
+         goto end;
+      hr = IDirect3DDevice9_UpdateSurface(video->dev, stage, &src, dst, NULL);
+      IDirect3DSurface9_Release(dst);
+      if (FAILED(hr))
+         goto end;
+   }
+   ok = true;
+end:
+   if (stage)
+      IDirect3DSurface9_Release(stage);
+   if (!ok)
+      for (i = 0; i < count; i++)
+         if (ids[i])
+            IDirect3DTexture9_Release((LPDIRECT3DTEXTURE9)ids[i]);
+   d3d9_device_end(video);
+   return ok;
+}
+
 static bool d3d9_device_read_viewport_begin(void *data,
       video_readback_t *rb, bool hdr)
 {

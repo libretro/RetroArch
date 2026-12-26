@@ -73,6 +73,7 @@
 #ifdef HAVE_GFX_WIDGETS
 #include "../gfx_widgets.h"
 #endif
+#include "../gfx_menu_mask.h"
 #ifdef HAVE_THREADS
 #include "../video_thread_wrapper.h"
 #include <compat/strl.h>
@@ -377,6 +378,7 @@ typedef struct
    {
       d3d10_shader_t shader;
       d3d10_shader_t shader_font;
+      D3D10PixelShader mask_ps;
       d3d10_shader_t shader_plastic;
       d3d10_shader_t shader_font_plastic;
       D3D10Buffer    vbo;
@@ -1821,6 +1823,8 @@ static void gfx_display_d3d10_draw(gfx_display_ctx_draw_t *draw,
       void *data, unsigned video_dims)
 {
    UINT offset = 0, stride = 0;
+   d3d10_texture_t *texture;
+   bool mask;
    int vertex_count        = 1;
    d3d10_video_t* d3d10    = (d3d10_video_t*)data;
 
@@ -1943,9 +1947,12 @@ static void gfx_display_d3d10_draw(gfx_display_ctx_draw_t *draw,
       d3d10->sprites.vbo->lpVtbl->Unmap(d3d10->sprites.vbo);
    }
 
-   d3d10_set_texture_and_sampler(d3d10->device, 0, draw->texture
-         ? (d3d10_texture_t*)draw->texture : &d3d10->sprites.white);
-   if (draw->pipeline_id == VIDEO_SHADER_XMB_PLASTIC
+   texture = draw->texture ? (d3d10_texture_t*)draw->texture : &d3d10->sprites.white;
+   d3d10_set_texture_and_sampler(d3d10->device, 0, texture);
+   mask = texture->desc.ArraySize > 1 && texture->desc.Format == DXGI_FORMAT_R8_UNORM;
+   if (mask)
+      d3d10->device->lpVtbl->PSSetShader(d3d10->device, d3d10->sprites.mask_ps);
+   else if (draw->pipeline_id == VIDEO_SHADER_XMB_PLASTIC
          && vertex_count == 1 && d3d10->sprites.shader_plastic.ps)
       d3d10->device->lpVtbl->PSSetShader(d3d10->device,
             d3d10->sprites.shader_plastic.ps);
@@ -1953,7 +1960,7 @@ static void gfx_display_d3d10_draw(gfx_display_ctx_draw_t *draw,
    d3d10->device->lpVtbl->Draw(d3d10->device, vertex_count,
          d3d10->sprites.offset);
    d3d10->sprites.offset += vertex_count;
-   if (draw->pipeline_id == VIDEO_SHADER_XMB_PLASTIC && vertex_count == 1)
+   if (mask || (draw->pipeline_id == VIDEO_SHADER_XMB_PLASTIC && vertex_count == 1))
       d3d10->device->lpVtbl->PSSetShader(d3d10->device, d3d10->sprites.shader.ps);
 
    if (vertex_count > 1)
@@ -3797,6 +3804,7 @@ static void d3d10_gfx_free(void* data)
    Release(d3d10->menu.vbo);
    d3d10_release_texture(&d3d10->sprites.white);
 
+   Release(d3d10->sprites.mask_ps);
    d3d10_release_shader(&d3d10->sprites.shader);
    d3d10_release_shader(&d3d10->sprites.shader_font);
    d3d10_release_shader(&d3d10->sprites.shader_plastic);
@@ -7263,6 +7271,106 @@ static bool d3d10_record_read(void *data, uint8_t *buffer, bool bgrx,
    return ret;
 }
 
+static bool d3d10_load_menu_masks(void *data, const struct texture_image *images,
+      unsigned count, enum texture_filter_type filter, uintptr_t *ids)
+{
+   d3d10_video_t *video = (d3d10_video_t*)data;
+   D3D10_TEXTURE2D_DESC desc = {0};
+   D3D10_SHADER_RESOURCE_VIEW_DESC view = {0};
+   D3D10Texture2D array = NULL;
+   D3D10ShaderResourceView all = NULL;
+   UINT support = 0;
+   UINT required = D3D10_FORMAT_SUPPORT_TEXTURE2D | D3D10_FORMAT_SUPPORT_SHADER_SAMPLE;
+   unsigned i, j, size, pixels;
+   uint8_t *coverage;
+   bool linear = filter == TEXTURE_FILTER_LINEAR || filter == TEXTURE_FILTER_MIPMAP_LINEAR;
+   bool mip = filter == TEXTURE_FILTER_MIPMAP_LINEAR || filter == TEXTURE_FILTER_MIPMAP_NEAREST;
+   bool ok = false;
+
+   if (!video || !video->device || count < 2 || count > 8
+         || (!linear && !mip && filter != TEXTURE_FILTER_NEAREST))
+      return false;
+   if (mip)
+      required |= D3D10_FORMAT_SUPPORT_MIP_AUTOGEN | D3D10_FORMAT_SUPPORT_RENDER_TARGET;
+   if (FAILED(video->device->lpVtbl->CheckFormatSupport(video->device,
+               DXGI_FORMAT_R8_UNORM, &support)) || (support & required) != required)
+      return false;
+   if (!video->sprites.mask_ps)
+   {
+      D3DBlob blob = NULL;
+      if (!d3d_builtin_shader_named("mask_array", "PSMain", "ps_4_0", &blob))
+         return false;
+      video->device->lpVtbl->CreatePixelShader(video->device,
+            blob->lpVtbl->GetBufferPointer(blob),
+            blob->lpVtbl->GetBufferSize(blob), &video->sprites.mask_ps);
+      Release(blob);
+      if (!video->sprites.mask_ps)
+         return false;
+   }
+
+   if (!(coverage = gfx_menu_mask_pack(images, count)))
+      return false;
+   size = images[0].width;
+   pixels = size * size;
+   memset(ids, 0, count * sizeof(*ids));
+   desc.Width = desc.Height = size;
+   desc.MipLevels        = 1;
+   desc.ArraySize        = count;
+   desc.Format           = DXGI_FORMAT_R8_UNORM;
+   desc.SampleDesc.Count = 1;
+   desc.BindFlags        = D3D10_BIND_SHADER_RESOURCE;
+   if (mip)
+   {
+      /* Match d3d10_init_texture, which stops at the 32-pixel level. */
+      for (j = size >> 5; j > 1; j >>= 1)
+         desc.MipLevels++;
+      desc.BindFlags |= D3D10_BIND_RENDER_TARGET;
+      desc.MiscFlags  = D3D10_RESOURCE_MISC_GENERATE_MIPS;
+   }
+   if (FAILED(video->device->lpVtbl->CreateTexture2D(video->device,
+               &desc, NULL, &array)))
+      goto end;
+   if (mip && FAILED(video->device->lpVtbl->CreateShaderResourceView(
+               video->device, (D3D10Resource)array, NULL, &all)))
+      goto end;
+   view.Format                    = desc.Format;
+   view.ViewDimension             = D3D10_SRV_DIMENSION_TEXTURE2DARRAY;
+   view.Texture2DArray.MipLevels  = desc.MipLevels;
+   view.Texture2DArray.ArraySize  = 1;
+   for (i = 0; i < count; i++)
+   {
+      d3d10_texture_t *texture = (d3d10_texture_t*)calloc(1, sizeof(*texture));
+      if (!texture)
+         goto end;
+      ids[i] = (uintptr_t)texture;
+      texture->desc    = desc;
+      texture->handle  = array;
+      array->lpVtbl->AddRef(array);
+      texture->sampler = video->samplers[linear ? RARCH_FILTER_LINEAR
+            : RARCH_FILTER_NEAREST][RARCH_WRAP_EDGE];
+      view.Texture2DArray.FirstArraySlice = i;
+      if (FAILED(video->device->lpVtbl->CreateShaderResourceView(video->device,
+                  (D3D10Resource)array, &view, &texture->view)))
+         goto end;
+   }
+   for (i = 0; i < count; i++)
+      video->device->lpVtbl->UpdateSubresource(video->device,
+            (D3D10Resource)array, i * desc.MipLevels, NULL,
+            coverage + i * pixels, size, 0);
+   if (all)
+      video->device->lpVtbl->GenerateMips(video->device, all);
+   ok = true;
+
+end:
+   if (!ok)
+      for (i = 0; i < count; i++)
+         d3d10_gfx_unload_texture_internal(ids[i]);
+   Release(all);
+   Release(array);
+   free(coverage);
+   return ok;
+}
+
 static const video_poke_interface_t d3d10_poke_interface = {
    d3d10_get_flags,
    d3d10_gfx_load_texture,
@@ -7352,7 +7460,8 @@ static const video_poke_interface_t d3d10_poke_interface = {
    NULL, /* present_immediate */
    NULL, /* hw_context_destroyed */
    NULL, /* get_last_present_frame */
-   d3d10_gfx_read_viewport_begin
+   d3d10_gfx_read_viewport_begin,
+   d3d10_load_menu_masks
 };
 
 static void d3d10_gfx_get_poke_interface(void* data, const video_poke_interface_t** iface)

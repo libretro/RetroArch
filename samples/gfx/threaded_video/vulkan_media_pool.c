@@ -196,6 +196,7 @@ static void *upload_copy(void *destination,const void *source,size_t bytes)
    return memmove(destination,source,bytes);
 }
 #define memcpy upload_copy
+#define vulkan_debug_mark_memory(d,m) ((void)0)
 #include "pool_upload.inc"
 #undef memcpy
 static void vkGetPhysicalDeviceFormatProperties(VkPhysicalDevice p,VkFormat f,VkFormatProperties *out)
@@ -587,9 +588,35 @@ static void atlas_run(void)
    puts("PASS Vulkan planar atlas: mapped planes, interleaved input, unsubmitted readers, fences, bounded reuse, RGB demand, oversized pitches and refusal");
 }
 
+static void mask_ranges(void)
+{
+   struct vk_mask_batch batch = {0};
+   struct vk_texture t[3];
+   VkMemoryAllocateInfo alloc = {0};
+   VkDeviceSize offset = 0;
+   unsigned i, id;
+   memset(t, 0, sizeof(t));
+   batch.count = 3;
+   alloc.allocationSize = UINT64_MAX;
+   assert(!vulkan_bind_mask_range(0, &batch, t, &alloc, 256, &offset));
+   alloc.allocationSize = 257;
+   for (i = 0; i < 3; i++)
+   {
+      assert(vulkan_bind_mask_range(0, &batch, &t[i], &alloc, 256, &offset));
+      assert(offset == 512 * i && t[i].memory == batch.memory);
+   }
+   id = ID(batch.memory);
+   vulkan_destroy_texture(0, &t[1]);
+   vulkan_destroy_texture(0, &t[0]);
+   assert(!deleted_memory[id]);
+   vulkan_destroy_texture(0, &t[2]);
+   assert(deleted_memory[id] == 1);
+}
+
 int main(void)
 {
    unsigned i;
+   mask_ranges();
    run(VK_FORMAT_B8G8R8A8_UNORM,false);
    run(VK_FORMAT_R16G16B16A16_SFLOAT,false);
    run(VK_FORMAT_R8G8B8A8_UNORM,true);

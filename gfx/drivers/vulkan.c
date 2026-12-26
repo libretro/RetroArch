@@ -261,6 +261,7 @@ struct vk_texture
 {
    VkDeviceSize memory_size;     /* uint64_t alignment */
    uint64_t planar_draw_serial;
+   unsigned *mask_refs;
 
    struct vk_texture *media_owner;
    struct vk_media_pool *media_pool;
@@ -1968,8 +1969,12 @@ static void vulkan_destroy_texture(
       vkDestroyImage(device, tex->image, NULL);
    if (tex->buffer)
       vkDestroyBuffer(device, tex->buffer, NULL);
-   if (tex->memory)
+   if (tex->memory && (!tex->mask_refs || !--*tex->mask_refs))
+   {
       vkFreeMemory(device, tex->memory, NULL);
+      free(tex->mask_refs);
+   }
+   tex->mask_refs = NULL;
 
 #ifdef VULKAN_DEBUG_TEXTURE_ALLOC
    if (tex->image)
@@ -2696,14 +2701,63 @@ static void vulkan_wait_own_submissions(vk_t *vk)
    vulkan_deferred_cmds_tick(vk);
 }
 
+/* Only immutable masks use this allocation. Every image has a distinct
+ * aligned range and its own mip chain. The upload loop keeps earlier
+ * textures alive until the batch finishes or aborts. */
+struct vk_mask_batch
+{
+   VkDeviceMemory memory;
+   VkDeviceSize stride;
+   unsigned *refs;
+   unsigned count;
+   unsigned type;
+};
+
+static bool vulkan_bind_mask_range(VkDevice device, struct vk_mask_batch *batch,
+      struct vk_texture *tex, const VkMemoryAllocateInfo *alloc,
+      VkDeviceSize alignment, VkDeviceSize *offset)
+{
+   if (batch->count < 2 || !alignment || !alloc->allocationSize)
+      return false;
+   if (!batch->memory)
+   {
+      VkMemoryAllocateInfo pool = *alloc;
+      if (alloc->allocationSize > UINT64_MAX - (alignment - 1))
+         return false;
+      batch->stride = (alloc->allocationSize + alignment - 1) & ~(alignment - 1);
+      if (batch->stride > UINT64_MAX / batch->count)
+         return false;
+      pool.allocationSize = batch->stride * batch->count;
+      batch->refs = (unsigned*)calloc(1, sizeof(unsigned));
+      if (!batch->refs || vkAllocateMemory(device, &pool, NULL, &batch->memory) != VK_SUCCESS)
+      {
+         free(batch->refs);
+         batch->count = 0;
+         return false;
+      }
+      batch->type = alloc->memoryTypeIndex;
+      vulkan_debug_mark_memory(device, batch->memory);
+   }
+   if (batch->type != alloc->memoryTypeIndex || batch->stride < alloc->allocationSize
+         || batch->stride % alignment || *batch->refs >= batch->count)
+      return false;
+   *offset          = batch->stride * (*batch->refs)++;
+   tex->memory      = batch->memory;
+   tex->mask_refs   = batch->refs;
+   tex->memory_size = alloc->allocationSize;
+   tex->memory_type = batch->type;
+   return true;
+}
+
 static struct vk_texture vulkan_create_texture_ex(vk_t *vk,
       struct vk_texture *old,
       unsigned width, unsigned height,
       VkFormat format,
       const void *initial,
       const VkComponentMapping *swizzle,
-      enum vk_texture_type type, bool mipmaps)
+      enum vk_texture_type type, bool mipmaps, struct vk_mask_batch *batch)
 {
+   VkDeviceSize bind_offset = 0;
    unsigned i;
    uint64_t buffer_size_64;
    uint32_t buffer_width;
@@ -3005,7 +3059,8 @@ static struct vk_texture vulkan_create_texture_ex(vk_t *vk,
       tex.memory_size = alloc.allocationSize;
       tex.memory_type = alloc.memoryTypeIndex;
    }
-   else
+   else if (!batch || !vulkan_bind_mask_range(device, batch, &tex,
+            &alloc, mem_reqs.alignment, &bind_offset))
    {
       VkResult res = vkAllocateMemory(device, &alloc, NULL, &tex.memory);
       if (res != VK_SUCCESS)
@@ -3023,7 +3078,7 @@ static struct vk_texture vulkan_create_texture_ex(vk_t *vk,
       tex.memory_type = alloc.memoryTypeIndex;
    }
 
-   if (tex.image && vkBindImageMemory(device, tex.image, tex.memory, 0) != VK_SUCCESS
+   if (tex.image && vkBindImageMemory(device, tex.image, tex.memory, bind_offset) != VK_SUCCESS
          && type == VULKAN_TEXTURE_STATIC)
    {
       vulkan_destroy_texture(device, &tex);
@@ -3163,7 +3218,7 @@ static struct vk_texture vulkan_create_texture_ex(vk_t *vk,
                {
                   struct vk_deferred_staging *keep;
                   struct vk_texture tmp = vulkan_create_texture_ex(vk, NULL,
-                        width, height, format, initial, NULL, VULKAN_TEXTURE_STAGING, false);
+                        width, height, format, initial, NULL, VULKAN_TEXTURE_STAGING, false, NULL);
                   if (     tmp.buffer == VK_NULL_HANDLE
                         || !(keep = vulkan_upload_batch_reserve(vk, &staging)))
                   {
@@ -3326,7 +3381,7 @@ static struct vk_texture vulkan_create_texture(vk_t *vk,
       enum vk_texture_type type)
 {
    return vulkan_create_texture_ex(vk, old, width, height, format,
-         initial, swizzle, type, true);
+         initial, swizzle, type, true, NULL);
 }
 
 #include "../common/vulkan_media_pool.h"
@@ -21651,7 +21706,7 @@ static uintptr_t vulkan_load_texture_internal(vk_t *vk, void *data,
             image->width, image->height,
             tex_fmt, image->pixels, pswz, VULKAN_TEXTURE_STATIC,
             filter_type == TEXTURE_FILTER_MIPMAP_LINEAR ||
-            filter_type == TEXTURE_FILTER_MIPMAP_NEAREST);
+            filter_type == TEXTURE_FILTER_MIPMAP_NEAREST, NULL);
       vulkan_set_texture_filter(texture, filter_type);
    }
 
@@ -24067,6 +24122,7 @@ static bool vulkan_load_menu_masks(void *data, const struct texture_image *image
       VK_COMPONENT_SWIZZLE_ONE, VK_COMPONENT_SWIZZLE_R
    };
    vk_t *vk = (vk_t*)data;
+   struct vk_mask_batch batch = {0};
    uint8_t *coverage;
    unsigned i, size;
    bool mip = filter == TEXTURE_FILTER_MIPMAP_LINEAR
@@ -24082,13 +24138,14 @@ static bool vulkan_load_menu_masks(void *data, const struct texture_image *image
          || !(coverage = gfx_menu_mask_pack(images, count)))
       return false;
    size = images[0].width;
+   batch.count = count;
    for (i = 0; i < count; i++)
    {
       struct vk_texture *texture = (struct vk_texture*)calloc(1, sizeof(*texture));
       if (!texture)
          break;
       *texture = vulkan_create_texture_ex(vk, NULL, size, size, VK_FORMAT_R8_UNORM,
-            coverage + i * size * size, &white, VULKAN_TEXTURE_STATIC, mip);
+            coverage + i * size * size, &white, VULKAN_TEXTURE_STATIC, mip, &batch);
       if (!texture->image)
       {
          free(texture);

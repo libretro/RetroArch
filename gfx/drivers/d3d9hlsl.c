@@ -9727,7 +9727,8 @@ static const video_poke_interface_t d3d9_hlsl_poke_interface = {
 #ifdef _XBOX
    NULL  /* read_viewport_begin */
 #else
-   d3d9_device_read_viewport_begin
+   d3d9_device_read_viewport_begin,
+   d3d9_load_menu_masks
 #endif
 };
 
