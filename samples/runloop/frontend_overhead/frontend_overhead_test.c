@@ -5842,6 +5842,18 @@ static void lane_quit_combo(void)
 #endif
 }
 
+#ifdef HAVE_COMMAND
+static bool lane_command_sent;
+
+/* A command interface with one SCREENSHOT to take */
+static void lane_command_poll(command_t *cmd)
+{
+   if (lane_command_sent)
+      cmd->state[RARCH_SCREENSHOT] = true;
+   lane_command_sent = false;
+}
+#endif
+
 /* A hotkey held through a video driver restart is one press.
  *
  * F toggles fullscreen, which restarts the driver and may replace the
@@ -5940,9 +5952,28 @@ static void lane_restart_hold(void)
          CHECK(BIT256_GET(bits, RETRO_DEVICE_ID_JOYPAD_A) != 0,
                "restart hold: the collection dropped a menu command");
       }
-      input_st->command[0]        = saved;
       input_driver_hold_clear();
       input_st->flags            &= ~INP_FLAG_WAIT_INPUT_RELEASE;
+
+      /* A core may poll again before the frame is out: a command the
+       * first poll took is there for the next collection, and once. */
+      cmd.poll                    = lane_command_poll;
+      memset(cmd.state, 0, sizeof(cmd.state));
+      BIT256_CLEAR_ALL(bits);
+      input_driver_collect_system_input(input_st, config_get_ptr(), &bits);
+      lane_command_sent           = true;
+      input_driver_poll();
+      input_driver_poll();
+      BIT256_CLEAR_ALL(bits);
+      input_driver_collect_system_input(input_st, config_get_ptr(), &bits);
+      CHECK(BIT256_GET(bits, RARCH_SCREENSHOT) != 0,
+            "restart hold: a second poll dropped a command");
+      input_driver_poll();
+      BIT256_CLEAR_ALL(bits);
+      input_driver_collect_system_input(input_st, config_get_ptr(), &bits);
+      CHECK(BIT256_GET(bits, RARCH_SCREENSHOT) == 0,
+            "restart hold: a command stayed pressed after it was seen");
+      input_st->command[0]        = saved;
    }
 #endif
 

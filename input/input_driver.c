@@ -15210,6 +15210,11 @@ void input_pad_connect(unsigned port, input_device_driver_t *driver)
 }
 
 #ifdef HAVE_COMMAND
+/* The presses the command interfaces hold have been collected: the next
+ * poll may drop them. A core can poll more than once a frame, and one
+ * dropped by the second poll was never seen. Frontend thread only. */
+static bool input_command_state_collected;
+
 /* Whether a command interface has @i pressed. A command is a press of
  * one poll and no control anyone has down: what waits for controls to
  * be let go does not wait for it, and holding it back would lose it. */
@@ -20602,16 +20607,22 @@ void input_driver_poll(void)
    command_frame_start();
    /* The interfaces outlive a content load, but the core they would
     * reach does not: what arrives meanwhile waits for it. */
-   for (i = 0; i < ARRAY_SIZE(input_st->command)
-         && !command_interfaces_held(); i++)
+   if (!command_interfaces_held())
    {
-      if (input_st->command[i])
+      bool command_state_drop       = input_command_state_collected;
+      input_command_state_collected = false;
+      for (i = 0; i < ARRAY_SIZE(input_st->command)
+            && !command_interfaces_held(); i++)
       {
-         memset(input_st->command[i]->state,
-                0, sizeof(input_st->command[i]->state));
+         if (input_st->command[i])
+         {
+            if (command_state_drop)
+               memset(input_st->command[i]->state,
+                      0, sizeof(input_st->command[i]->state));
 
-         input_st->command[i]->poll(
-            input_st->command[i]);
+            input_st->command[i]->poll(
+               input_st->command[i]);
+         }
       }
    }
 #endif
@@ -22463,6 +22474,10 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
       if (input_enabler_tap.busy)
          input_enabler_tap_idle(input_st);
    }
+
+#ifdef HAVE_COMMAND
+   input_command_state_collected = true;
+#endif
 }
 
 #if defined(HAVE_MENU) && defined(HAVE_ACCESSIBILITY)
