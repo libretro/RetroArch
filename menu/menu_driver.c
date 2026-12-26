@@ -15255,7 +15255,11 @@ void menu_driver_toggle(
 #ifdef HAVE_OVERLAY
 #ifdef HAVE_GFX_WIDGETS
    if (!on)
+   {
+      if (color_grid.draft == &volume_rgb)
+         color_grid.draft = NULL;
       retro_atomic_store_release_int(&widget_anchor, 0);
+   }
 #endif
    if (!on && overlay_canvas.selection)
       overlay_canvas_close();
