@@ -10046,13 +10046,14 @@ static void lane_paused_repeat_mode(int mode, const char *name)
    unsigned (*last)(void) = lib ? (unsigned (*)(void))dylib_proc(lib, "harness_core_last_pushed") : NULL;
    unsigned (*written)(void) = lib ? (unsigned (*)(void))dylib_proc(lib, "harness_core_last_written") : NULL;
    unsigned (*lent)(void) = lib ? (unsigned (*)(void))dylib_proc(lib, "harness_core_last_lent") : NULL;
+   unsigned (*oversize)(void) = lib ? (unsigned (*)(void))dylib_proc(lib, "harness_core_last_oversize") : NULL;
    thread_video_t *thr;
    unsigned n, out_w, out_h, crop_x, crop_y, i;
    uint64_t zc;
 
-   CHECK(use_fb && last && written && lent,
+   CHECK(use_fb && last && written && lent && oversize,
          "harness core lacks the framebuffer exports");
-   if (!use_fb || !last || !written || !lent)
+   if (!use_fb || !last || !written || !lent || !oversize)
       return;
 
    set_threaded_via_setting(true);
@@ -10071,8 +10072,10 @@ static void lane_paused_repeat_mode(int mode, const char *name)
    use_fb(mode);
    run_frames(8);
    /* The cached frame has to be a loan's: the core's oversize frame,
-    * and one whose loan was declined, are pushed from its own buffer. */
-   for (i = 0; mode && !lent() && i < 64; i++)
+    * and one whose loan was declined, are pushed from its own buffer.
+    * Nor may it be the oversize one from its own: how many frames ran
+    * before this lane hangs on the machine, and that is no 240 rows. */
+   for (i = 0; (oversize() || (mode && !lent())) && i < 64; i++)
       run_frames(1);
    CHECK(!mode || lent(), "%s: no frame pushed from a loan", name);
    video_thread_wait_idle();

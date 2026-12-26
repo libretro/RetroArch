@@ -933,6 +933,9 @@ static unsigned harness_last_pushed;
  * writes it too, so a frame pushed from that buffer earlier now reads
  * this */
 static unsigned harness_last_written;
+/* Whether the oversize frame, or a dupe at its size, came after the
+ * last push at the usual one */
+static unsigned harness_last_oversize;
 /* Whether the last frame pushed was rendered into a loan */
 static unsigned harness_last_lent;
 /* Frames pushed from the core's own buffer after a declined loan */
@@ -941,6 +944,7 @@ RETRO_API void harness_core_stamp(unsigned on)      { harness_stamp = on; }
 RETRO_API unsigned harness_core_last_pushed(void)   { return harness_last_pushed; }
 RETRO_API unsigned harness_core_last_written(void)  { return harness_last_written; }
 RETRO_API unsigned harness_core_last_lent(void)     { return harness_last_lent; }
+RETRO_API unsigned harness_core_last_oversize(void) { return harness_last_oversize; }
 RETRO_API unsigned harness_core_fb_granted(void)   { return harness_fb_granted; }
 RETRO_API unsigned harness_core_fb_uncached(void)  { return harness_fb_uncached; }
 RETRO_API unsigned harness_core_fb_declined_pushes(void) { return harness_fb_declined_pushes; }
@@ -1069,6 +1073,10 @@ void retro_run(void)
       out_w = W - 2 * CROP_X;
       out_h = H - 2 * CROP_Y;
    }
+   if (h != H)
+      harness_last_oversize = 1;
+   else if (runs % 3)
+      harness_last_oversize = 0;
    if (runs % 3 == 0)
       video_cb(NULL, out_w, out_h, pitch);
    else
