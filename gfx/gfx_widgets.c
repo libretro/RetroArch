@@ -2213,14 +2213,14 @@ static void gfx_widgets_frame_state(void *data)
 
    /* Second-pass icon layout: when async widget icons finish loading,
     * detect the transition and recompute icon-dependent layout.
-    * Wait until ALL icons are loaded before flipping the flag —
+    * Wait until all queue icons are loaded before flipping the flag —
     * the layout function checks individual textures (e.g. hourglass)
     * so partial loads produce wrong text offsets. */
    if (!(p_dispwidget->flags & DISPGFX_WIDGET_FLAG_MSG_QUEUE_HAS_ICONS))
    {
       size_t _i;
       bool all_loaded = true;
-      for (_i = 0; _i < MENU_WIDGETS_ICON_LAST; _i++)
+      for (_i = 0; _i < MENU_WIDGETS_ICON_QUEUE_END; _i++)
       {
          if (!GFX_SURFACE_HANDLE(p_dispwidget->gfx_widgets_icons_textures[_i]))
          {
@@ -2683,7 +2683,7 @@ static void gfx_widgets_free(dispgfx_widget_t *p_dispwidget)
 
 /* Reuse the scanline workspace across a batch. As with the menu
  * textures, fall back to disk if rendering or uploading fails. */
-void gfx_widgets_load_monochrome(gfx_surface_t **slots,
+static void gfx_widgets_load_monochrome(gfx_surface_t **slots,
       const char *const *names, size_t count, const char *dir)
 {
    struct gfx_mono_work *work = (struct gfx_mono_work*)malloc(sizeof(*work));
@@ -2735,7 +2735,12 @@ static void gfx_widgets_load_icons(dispgfx_widget_t *p_dispwidget)
 
          "menu_info.png",
 
-         "menu_achievements.png"
+         "menu_achievements.png",
+
+         "menu_volume_med.png",
+         "menu_volume_max.png",
+         "menu_volume_min.png",
+         "menu_volume_mute.png"
       };
 
    p_dispwidget->flags &= ~DISPGFX_WIDGET_FLAG_MSG_QUEUE_HAS_ICONS;
@@ -2784,44 +2789,11 @@ static void gfx_widgets_context_reset(
    video_driver_monitor_reset();
 }
 
-/* The icons, and the widgets that load their own from the assets
- * directory, reloaded on the thread that draws the widgets: none is
- * mid-draw while a slot changes. Under the wrapper an unload is
- * retired behind the frames that may still name the texture. */
-static void gfx_widgets_reload_assets_now(dispgfx_widget_t *p_dispwidget,
-      bool is_threaded, bool fullscreen, const char *dir_assets,
-      const char *font_path)
-{
-   size_t i;
-
-   gfx_widgets_load_icons(p_dispwidget);
-
-   for (i = 0; i < ARRAY_SIZE(widgets); i++)
-   {
-      const gfx_widget_t *widget = widgets[i];
-
-      /* The others hold live state (popups, badges, a screenshot)
-       * that their context_destroy throws away. The load content
-       * animation loads its icon again when it next runs. */
-      if (widget != &gfx_widget_volume)
-         continue;
-      if (widget->context_destroy)
-         widget->context_destroy();
-      if (widget->context_reset)
-         widget->context_reset(is_threaded,
-               p_dispwidget->last_video_dims,
-               fullscreen,
-               dir_assets,
-               (char*)font_path,
-               p_dispwidget->monochrome_png_path,
-               p_dispwidget->gfx_widgets_path);
-   }
-}
-
+/* Reload shared icons on the drawing thread. Leave live widget state
+ * (popups, badges, screenshots and volume timers) intact. */
 void gfx_widgets_reload_assets(void)
 {
    dispgfx_widget_t *p_dispwidget = &dispwidget_st;
-   settings_t *settings           = config_get_ptr();
 
    if (     !p_dispwidget->active
          || !(p_dispwidget->flags & DISPGFX_WIDGET_FLAG_INITED))
@@ -2832,10 +2804,7 @@ void gfx_widgets_reload_assets(void)
       retro_atomic_store_release_int(&widget_assets_reload, 1);
    else
 #endif
-      gfx_widgets_reload_assets_now(p_dispwidget, false,
-            settings->bools.video_fullscreen,
-            settings->paths.directory_assets,
-            settings->paths.path_font);
+      gfx_widgets_load_icons(p_dispwidget);
 
    /* Fonts are rebuilt by the next layout pass, on the thread that
     * drives the widgets, which retires the old ones */
@@ -3262,9 +3231,7 @@ void gfx_widgets_worker_step(void *data,
       retro_atomic_store_release_int(&widget_relayout_done, 1);
    if (     retro_atomic_load_relaxed_int(&widget_assets_reload)
          && retro_atomic_cas_int(&widget_assets_reload, 1, 0))
-      gfx_widgets_reload_assets_now(p_dispwidget, true,
-            video_info->fullscreen, video_info->widget_dir_assets,
-            video_info->widget_path_font);
+      gfx_widgets_load_icons(p_dispwidget);
 
    /* The panels' text, carried with the frame */
    if (status_text_len)

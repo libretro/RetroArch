@@ -32,28 +32,10 @@
 /* Constants */
 #define VOLUME_DURATION 3000
 
-enum gfx_widget_volume_icon
-{
-   ICON_MED = 0,
-   ICON_MAX,
-   ICON_MIN,
-   ICON_MUTE,
-
-   ICON_LAST
-};
-
-static const char* const ICONS_NAMES[ICON_LAST] = {
-   "menu_volume_med.png",
-   "menu_volume_max.png",
-   "menu_volume_min.png",
-   "menu_volume_mute.png",
-};
-
 /* Widget state */
 struct gfx_widget_volume_state
 {
    uintptr_t tag;
-   gfx_surface_t *textures[ICON_LAST];
 
    unsigned widget_width;
    unsigned widget_height;
@@ -92,7 +74,6 @@ static mpsc_stack_t volume_pending;
 
 static gfx_widget_volume_state_t p_w_volume_st = {
    (uintptr_t) &p_w_volume_st,
-   {0},
    0,
    0,
    COLOR_HEX_TO_FLOAT(BG_COLOR_DEFAULT, 1.0f),
@@ -128,12 +109,13 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
       unsigned video_width                 = VIDEO_SCALE_W(video_info->dims);
       unsigned video_height                = VIDEO_SCALE_H(video_info->dims);
 
+      gfx_surface_t *const *icons          = p_dispwidget->gfx_widgets_icons_textures;
       unsigned padding                     = p_dispwidget->simple_widget_padding;
 
       float* backdrop_orig                 = p_dispwidget->backdrop_orig;
 
       uintptr_t volume_icon                = 0;
-      unsigned icon_size                   = GFX_SURFACE_HANDLE(state->textures[ICON_MED]) ? state->widget_height : padding;
+      unsigned icon_size                   = GFX_SURFACE_HANDLE(icons[MENU_WIDGETS_ICON_VOLUME_MED]) ? state->widget_height : padding;
       unsigned text_color                  = COLOR_TEXT_ALPHA(TEXT_COLOR_INFO, (unsigned)(state->text_alpha*255.0f));
       unsigned text_color_db               = COLOR_TEXT_ALPHA(TEXT_COLOR_FAINT, (unsigned)(state->text_alpha*255.0f));
 
@@ -157,13 +139,13 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
          + font_regular->line_descender;
 
       if (state->mute)
-         volume_icon                       = GFX_SURFACE_HANDLE(state->textures[ICON_MUTE]);
+         volume_icon                       = GFX_SURFACE_HANDLE(icons[MENU_WIDGETS_ICON_VOLUME_MUTE]);
       else if (state->percent <= 1.0f)
       {
          if (state->percent <= 0.5f)
-            volume_icon                    = GFX_SURFACE_HANDLE(state->textures[ICON_MIN]);
+            volume_icon                    = GFX_SURFACE_HANDLE(icons[MENU_WIDGETS_ICON_VOLUME_MIN]);
          else
-            volume_icon                    = GFX_SURFACE_HANDLE(state->textures[ICON_MED]);
+            volume_icon                    = GFX_SURFACE_HANDLE(icons[MENU_WIDGETS_ICON_VOLUME_MED]);
 
          bar_background                    = state->bar_background;
          bar_foreground                    = state->bar_normal;
@@ -171,7 +153,7 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
       }
       else if (state->percent > 1.0f && state->percent <= 2.0f)
       {
-         volume_icon                       = GFX_SURFACE_HANDLE(state->textures[ICON_MAX]);
+         volume_icon                       = GFX_SURFACE_HANDLE(icons[MENU_WIDGETS_ICON_VOLUME_MAX]);
 
          bar_background                    = state->bar_normal;
          bar_foreground                    = state->bar_loud;
@@ -179,7 +161,7 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
       }
       else
       {
-         volume_icon                       = GFX_SURFACE_HANDLE(state->textures[ICON_MAX]);
+         volume_icon                       = GFX_SURFACE_HANDLE(icons[MENU_WIDGETS_ICON_VOLUME_MAX]);
 
          bar_background                    = state->bar_loud;
          bar_foreground                    = state->bar_loudest;
@@ -229,7 +211,7 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
 
       if (state->mute)
       {
-         if (!GFX_SURFACE_HANDLE(state->textures[ICON_MUTE]))
+         if (!GFX_SURFACE_HANDLE(icons[MENU_WIDGETS_ICON_VOLUME_MUTE]))
          {
             const char *text  = msg_hash_to_str(MSG_AUDIO_MUTED);
             gfx_widgets_draw_text(font_regular,
@@ -416,28 +398,6 @@ static void gfx_widget_volume_layout(
    }
 }
 
-static void gfx_widget_volume_context_reset(bool is_threaded,
-      unsigned dims, bool fullscreen,
-      const char *dir_assets, char *font_path,
-      char* menu_png_path,
-      char* widgets_png_path)
-{
-   gfx_widgets_load_monochrome(p_w_volume_st.textures, ICONS_NAMES,
-         ICON_LAST, menu_png_path);
-}
-
-static void gfx_widget_volume_context_destroy(void)
-{
-   size_t i;
-   gfx_widget_volume_state_t *state     = &p_w_volume_st;
-
-   for (i = 0; i < ICON_LAST; i++)
-   {
-      gfx_surface_free(state->textures[i]);
-      state->textures[i] = NULL;
-   }
-}
-
 static void gfx_widget_volume_free(void)
 {
    gfx_widget_volume_state_t *state     = &p_w_volume_st;
@@ -462,8 +422,8 @@ static bool gfx_widget_volume_visible(void)
 const gfx_widget_t gfx_widget_volume = {
    NULL, /* init */
    gfx_widget_volume_free,
-   gfx_widget_volume_context_reset,
-   gfx_widget_volume_context_destroy,
+   NULL, /* context_reset */
+   NULL, /* context_destroy */
    gfx_widget_volume_layout,
    gfx_widget_volume_iterate,
    gfx_widget_volume_frame,

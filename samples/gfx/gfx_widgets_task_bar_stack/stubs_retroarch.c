@@ -276,16 +276,57 @@ float gfx_display_get_dpi_scale(gfx_display_t *p_disp, void *settings_data,
 { (void)p_disp; (void)settings_data; (void)dims;
   (void)fullscreen; (void)is_widget; return 1.0f; }
 
-/* --- gfx_surface: no texture is ever made here --- */
+/* Inspect borrowed rasters synchronously without retaining their pixels. */
+#ifdef TEST_VOLUME_WIDGET
+bool stub_capture_icons;
+unsigned stub_icon_count;
+unsigned stub_icon_files;
+unsigned stub_icon_ink[MENU_WIDGETS_ICON_LAST];
+static gfx_surface_t stub_icons[MENU_WIDGETS_ICON_LAST];
+#endif
 gfx_surface_t *gfx_surface_still(gfx_surface_t **slot,
       enum texture_filter_type filter)
-{ (void)slot; (void)filter; return NULL; }
+{
+   (void)filter;
+#ifdef TEST_VOLUME_WIDGET
+   if (stub_capture_icons)
+   {
+      unsigned i;
+      for (i = 0; i < MENU_WIDGETS_ICON_LAST; i++)
+         if (slot == &dispwidget_get_ptr()->gfx_widgets_icons_textures[i])
+            return *slot = &stub_icons[i];
+   }
+#endif
+   (void)slot;
+   return NULL;
+}
 bool gfx_surface_submit_path(gfx_surface_t *s, const char *path,
       bool supports_rgba)
-{ (void)s; (void)path; (void)supports_rgba; return false; }
+{
+#ifdef TEST_VOLUME_WIDGET
+   if (stub_capture_icons)
+      stub_icon_files++;
+#endif
+   (void)s; (void)path; (void)supports_rgba;
+   return false;
+}
 bool gfx_surface_submit_image_now_borrowed(gfx_surface_t *s,
       struct texture_image *img)
-{ (void)s; (void)img; return false; }
+{
+#ifdef TEST_VOLUME_WIDGET
+   if (stub_capture_icons)
+   {
+      unsigned i, ink = 0;
+      for (i = 0; i < img->width * img->height; i++)
+         ink += img->pixels[i] >> 24;
+      stub_icon_ink[s - stub_icons] = ink;
+      stub_icon_count++;
+      return true;
+   }
+#endif
+   (void)s; (void)img;
+   return false;
+}
 bool gfx_surface_submit_buffer(gfx_surface_t *s,
       enum image_type_enum type, const void *buf, size_t len,
       bool supports_rgba)

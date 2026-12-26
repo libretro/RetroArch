@@ -874,6 +874,37 @@ static void test_libretro_message(void)
    gfx_widgets_deinit(false);
 }
 
+static void test_volume_icons(void)
+{
+   extern bool stub_capture_icons;
+   extern unsigned stub_icon_count, stub_icon_files;
+   extern unsigned stub_icon_ink[MENU_WIDGETS_ICON_LAST];
+   stub_capture_icons = true;
+   if (!widgets_up())
+   {
+      CHECK(false, "volume icon init");
+      stub_capture_icons = false;
+      return;
+   }
+   CHECK(stub_icon_count == MENU_WIDGETS_ICON_LAST && !stub_icon_files,
+         "shared icons render without disk assets");
+   CHECK(stub_icon_ink[MENU_WIDGETS_ICON_VOLUME_MUTE] &&
+         stub_icon_ink[MENU_WIDGETS_ICON_VOLUME_MIN] &&
+         stub_icon_ink[MENU_WIDGETS_ICON_VOLUME_MIN] < stub_icon_ink[MENU_WIDGETS_ICON_VOLUME_MED] &&
+         stub_icon_ink[MENU_WIDGETS_ICON_VOLUME_MED] < stub_icon_ink[MENU_WIDGETS_ICON_VOLUME_MAX],
+         "volume icons add waves with gain");
+   gfx_widget_volume_update_and_show(-3.0f, false);
+   pump(1);
+   CHECK(stub_icon_count == MENU_WIDGETS_ICON_LAST, "volume change reuses icons");
+   dispwidget_get_ptr()->active = true;
+   gfx_widgets_reload_assets();
+   dispwidget_get_ptr()->active = false;
+   CHECK(stub_icon_count == 2 * MENU_WIDGETS_ICON_LAST && !stub_icon_files,
+         "asset reload regenerates shared icons once");
+   gfx_widgets_deinit(false);
+   stub_capture_icons = false;
+}
+
 static void test_volume_labels(void)
 {
    extern unsigned stub_timer_starts;
@@ -924,6 +955,7 @@ int main(void)
    test_notification_burst();
    test_generic_message();
    test_libretro_message();
+   test_volume_icons();
    test_volume_labels();
    test_progress_labels(false);
    test_progress_labels(true);
