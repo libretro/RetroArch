@@ -1284,6 +1284,10 @@ typedef struct
    {
       video_frame_held_t held;
       DXGI_FORMAT  format;
+      /* What the device gives a texture for a frame of @format_asked:
+       * not the same where it cannot sample it (d3d12_frame_format) */
+      DXGI_FORMAT  format_asked;
+      DXGI_FORMAT  format_given;
    } upload;
    /* The filter chain's passes reading sensors, counted */
    unsigned            sensor_readers;
@@ -2211,6 +2215,26 @@ static void d3d12_texture_upload_init(D3D12Device device,
    device->lpVtbl->CreateCommittedResource(
          device, &heap_props, D3D12_HEAP_FLAG_NONE, &buffer_desc,
          D3D12_RESOURCE_STATE_GENERIC_READ, NULL, uuidof(ID3D12Resource), (void**)&texture->upload_buffer);
+}
+
+/* The format filter.history[0] has for a software frame of @format, as
+ * d3d12_init_texture() picks it: RGB565 is optional in Direct3D 12. The
+ * device is asked when the frames' format changes, not each frame. */
+static DXGI_FORMAT d3d12_frame_format(d3d12_video_t *d3d12,
+      DXGI_FORMAT format)
+{
+   if (d3d12->upload.format_asked != format)
+   {
+      D3D12_FEATURE_DATA_FORMAT_SUPPORT wanted;
+      wanted.Format   = format;
+      wanted.Support1 = D3D12_FORMAT_SUPPORT1_TEXTURE2D
+         | D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE;
+      wanted.Support2 = D3D12_FORMAT_SUPPORT2_NONE;
+      d3d12->upload.format_given = d3d12_get_closest_match(
+            d3d12->device, &wanted);
+      d3d12->upload.format_asked = format;
+   }
+   return d3d12->upload.format_given;
 }
 
 static void d3d12_init_texture(D3D12Device device, d3d12_texture_t* texture)
@@ -9556,6 +9580,9 @@ static void *d3d12_frame_mem_alloc(void *data, size_t size, uintptr_t *id,
    d3d12_video_t *d3d12 = (d3d12_video_t*)data;
    if (!d3d12 || !d3d12->device || !size)
       return NULL;
+   /* The CPU converts such frames: ordinary memory reads faster */
+   if (d3d12_frame_format(d3d12, d3d12->format) != d3d12->format)
+      return NULL;
    return d3d12_upload_mem_alloc(data, size, id, cached, pitch_align);
 }
 
@@ -13592,7 +13619,8 @@ recording_resize_deferred:;
    if (frame && width && height)
    {
       DXGI_FORMAT source_format = frame == RETRO_HW_FRAME_BUFFER_VALID
-         ? d3d12->hw_render_texture_format : d3d12->format;
+         ? d3d12->hw_render_texture_format
+         : d3d12_frame_format(d3d12, d3d12->format);
       d3d12_texture_t *front = &d3d12->filter.history[0];
       bool history = d3d12->filter.shader_preset
          && d3d12->filter.shader_preset->history_size;
@@ -13804,6 +13832,10 @@ recording_resize_deferred:;
           * pointer partway into the loan with the window's size
           * (beetle-psx does) - the copy takes that window. */
          D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout;
+         /* The GPU copies between like formats only: a frame whose
+          * format the device cannot sample is converted instead. */
+         bool gpu_copies = d3d12_frame_format(d3d12, d3d12->format)
+            == d3d12->format;
          sw_src.buffer = NULL;
          sw_src.frame  = frame;
          sw_src.pitch  = pitch;
@@ -13814,8 +13846,8 @@ recording_resize_deferred:;
                && video_frame_held_is(&d3d12->upload.held, frame,
                   VIDEO_SCALE_PACK(width, height), pitch, video_info))
             sw_kept = true;
-         else if (d3d12_frame_mem_window(d3d12, frame, width, height, pitch,
-                  &slot, &layout, &window))
+         else if (gpu_copies && d3d12_frame_mem_window(d3d12, frame,
+                  width, height, pitch, &slot, &layout, &window))
          {
             /* In one of the threaded wrapper's frame buffers: copied
              * out where the push or the core put it */
@@ -13825,8 +13857,8 @@ recording_resize_deferred:;
             sw_src.window                = window;
             d3d12->frame_mem[slot].fence = d3d12->queue.fenceValue + 1;
          }
-         else if (d3d12_sw_fb_window(d3d12, frame, width, height, pitch,
-                  &slot, &window))
+         else if (gpu_copies && d3d12_sw_fb_window(d3d12, frame,
+                  width, height, pitch, &slot, &window))
          {
             GFX_INSTR_INC(GFX_INSTR_FRAME_LENT_WINDOW);
             sw_src.buffer            = d3d12->sw_fb.buffer[slot];
@@ -17065,6 +17097,10 @@ static bool d3d12_get_current_software_framebuffer(
    unsigned       slot, k;
 
    if (!d3d12 || !fb)
+      return false;
+
+   /* Nothing the GPU could copy out of the loan */
+   if (d3d12_frame_format(d3d12, d3d12->format) != d3d12->format)
       return false;
 
    /* Ensure the lent buffers exist and are sized for the requested
