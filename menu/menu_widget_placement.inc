@@ -1,5 +1,19 @@
 /* Widget placement shares the overlay canvas drawing callbacks and toolbar.
  * Publish only the anchor. The normal widget renderer supplies the live sample. */
+/* A single atomic snapshot keeps the target and position together. */
+#define WIDGET_CORE_MESSAGE_BIT 16
+#define WIDGET_POSITION_MASK 15
+
+int menu_core_message_placement_open(const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx)
+{
+   unsigned pos = config_get_ptr()->uints.widget_core_message_position;
+   widget_latched = true;
+   retro_atomic_store_release_int(&widget_anchor, WIDGET_CORE_MESSAGE_BIT |
+         (pos >= 1 && pos <= 8 ? pos : RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_LEFT));
+   return 0;
+}
+
 int menu_widget_placement_open(const char *path, const char *label,
       unsigned type, size_t idx, size_t entry_idx)
 {
@@ -14,6 +28,12 @@ bool menu_widget_placement_preview(video_frame_info_t *frame)
    int pos = retro_atomic_load_acquire_int(&widget_anchor);
    if (!pos)
       return false;
+   if (pos & WIDGET_CORE_MESSAGE_BIT)
+   {
+      frame->widget_core_message_position = (uint8_t)(pos & WIDGET_POSITION_MASK);
+      frame->widget_core_message_placing = true;
+      return true;
+   }
    frame->widget_volume_position = (uint8_t)pos;
    frame->widget_volume_placing = true;
    return true;
@@ -22,7 +42,7 @@ bool menu_widget_placement_preview(video_frame_info_t *frame)
 static bool widget_placement_draw(void *ctx, unsigned dims,
       menu_grid_rect_t rect, menu_grid_label_t label)
 {
-   int pos = retro_atomic_load_acquire_int(&widget_anchor);
+   int pos = retro_atomic_load_acquire_int(&widget_anchor) & WIDGET_POSITION_MASK;
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    int bar = overlay_canvas_bar(h);
    if (!pos || !w || h <= bar)
@@ -44,7 +64,9 @@ static void widget_placement_input(struct menu_state *menu_st,
    menu_input_pointer_hw_state_t *hw = &menu_st->input_pointer_hw_state;
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    int bar = overlay_canvas_bar(h);
-   int pos = retro_atomic_load_acquire_int(&widget_anchor);
+   int draft = retro_atomic_load_acquire_int(&widget_anchor);
+   int target = draft & WIDGET_CORE_MESSAGE_BIT;
+   int pos = draft & WIDGET_POSITION_MASK;
    int cell = pos <= 4 ? pos - 1 : pos;
    int x = cell % 3, y = cell / 3;
    bool down = menu_st->input_state.pointer.type != MENU_POINTER_DISABLED
@@ -83,9 +105,11 @@ static void widget_placement_input(struct menu_state *menu_st,
          if (action == MENU_ACTION_OK)
          {
             settings_t *s = config_get_ptr();
-            if (s->uints.widget_volume_position != (unsigned)pos)
+            unsigned *setting = target ? &s->uints.widget_core_message_position
+                                       : &s->uints.widget_volume_position;
+            if (*setting != (unsigned)pos)
             {
-               s->uints.widget_volume_position = pos;
+               *setting = pos;
                s->flags |= SETTINGS_FLG_MODIFIED;
             }
          }
@@ -98,5 +122,5 @@ static void widget_placement_input(struct menu_state *menu_st,
    }
    cell = y * 3 + x;
    if (cell != 4)
-      retro_atomic_store_release_int(&widget_anchor, cell < 4 ? cell+1 : cell);
+      retro_atomic_store_release_int(&widget_anchor, target | (cell < 4 ? cell+1 : cell));
 }

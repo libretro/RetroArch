@@ -21,6 +21,7 @@
 #include "gfx_widget_message_gate.h"
 
 #include "../gfx_widgets.h"
+#include "../../msg_hash.h"
 #include "../gfx_animation.h"
 #include "../gfx_display.h"
 
@@ -59,7 +60,7 @@ struct gfx_widget_libretro_message_state
    float bg_x;
    float bg_y_start;
    float bg_y_end;
-   float text_x;
+   unsigned preview_width;
    float text_y_start;
    float text_y_end;
    float alpha;
@@ -90,7 +91,7 @@ static gfx_widget_libretro_message_state_t p_w_libretro_message_st = {
    0.0f,                               /* bg_x */
    0.0f,                               /* bg_y_start */
    0.0f,                               /* bg_y_end */
-   0.0f,                               /* text_x */
+   0,                                  /* preview_width */
    0.0f,                               /* text_y_start */
    0.0f,                               /* text_y_end */
    0.0f,                               /* alpha */
@@ -255,7 +256,7 @@ static void gfx_widget_libretro_message_layout(
    state->bg_x         = (float)state->text_padding * 2.0f;
    state->bg_y_start   = (float)last_video_height + (float)state->frame_width;
    state->bg_y_end     = (float)last_video_height - (float)state->bg_height;
-   state->text_x       = state->bg_x + (float)state->text_padding;
+   state->preview_width = 0;
    state->text_y_start = state->bg_y_start + ((float)state->bg_height * 0.5f) +
          (float)font_msg_queue->line_centre_offset;
    state->text_y_end   = state->bg_y_end + ((float)state->bg_height * 0.5f) +
@@ -375,9 +376,10 @@ static void gfx_widget_libretro_message_frame(void *data, void *user_data)
 {
    gfx_widget_libretro_message_state_t *state = &p_w_libretro_message_st;
 
-   if (state->status != GFX_WIDGET_LIBRETRO_MESSAGE_IDLE)
+   video_frame_info_t *video_info = (video_frame_info_t*)data;
+   bool preview = video_info->widget_core_message_placing;
+   if (preview || (state->current && state->status != GFX_WIDGET_LIBRETRO_MESSAGE_IDLE))
    {
-      video_frame_info_t *video_info         = (video_frame_info_t*)data;
       gfx_display_t *p_disp                  = (gfx_display_t*)video_info->disp_userdata;
       dispgfx_widget_t *p_dispwidget         = (dispgfx_widget_t*)user_data;
 
@@ -388,6 +390,11 @@ static void gfx_widget_libretro_message_frame(void *data, void *user_data)
       gfx_widget_font_data_t *font_msg_queue = &p_dispwidget->gfx_widget_fonts.msg_queue;
       size_t msg_queue_size                  = p_dispwidget->current_msgs_size;
       float *bg_color                        = p_dispwidget->backdrop_orig;
+      unsigned anchor = video_info->widget_core_message_position;
+      const char *text = preview ? msg_hash_to_str(MSG_WIDGET_PREVIEW) : state->current->text;
+      size_t len = preview ? strlen(text) : state->current->len;
+      unsigned width = state->bg_width;
+      float bg_x = state->bg_x;
       float bg_alpha;
       float bg_y;
 
@@ -395,9 +402,17 @@ static void gfx_widget_libretro_message_frame(void *data, void *user_data)
       float text_alpha;
       float text_y;
 
+      if (preview)
+      {
+         if (!state->preview_width)
+            state->preview_width = 2 * state->text_padding +
+                  font_driver_get_message_width(font_msg_queue->font, text, len, 1.0f);
+         width = state->preview_width;
+      }
+
       /* Determine status-dependent opacity/position
        * values */
-      switch (state->status)
+      switch (preview ? GFX_WIDGET_LIBRETRO_MESSAGE_WAIT : state->status)
       {
          case GFX_WIDGET_LIBRETRO_MESSAGE_SLIDE_IN:
             bg_alpha   = DEFAULT_BACKDROP * state->alpha;
@@ -430,6 +445,30 @@ static void gfx_widget_libretro_message_frame(void *data, void *user_data)
             break;
       }
 
+      /* Translate the existing slide animation without changing the queue
+       * or its timers. Bottom left keeps the original margins. */
+      if (anchor && anchor != RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_LEFT)
+      {
+         float room = video_width > width + state->frame_width
+               ? (float)(video_width - width - state->frame_width) : 0.0f;
+         if (anchor == RETRO_VIDEO_SCREEN_ANCHOR_TOP ||
+             anchor == RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM)
+            bg_x = room * 0.5f;
+         else if (anchor == RETRO_VIDEO_SCREEN_ANCHOR_TOP_RIGHT ||
+                  anchor == RETRO_VIDEO_SCREEN_ANCHOR_RIGHT ||
+                  anchor == RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT)
+            bg_x = room > bg_x ? room - bg_x : 0.0f;
+         if (anchor <= RETRO_VIDEO_SCREEN_ANCHOR_RIGHT)
+         {
+            float offset = bg_y - state->bg_y_end;
+            float origin = anchor <= RETRO_VIDEO_SCREEN_ANCHOR_TOP_RIGHT
+                  ? state->frame_width + (preview ? video_height / 12 : 0)
+                  : state->bg_y_end * 0.5f;
+            text_y += origin - offset - bg_y;
+            bg_y = origin - offset;
+         }
+      }
+
       /* Draw background */
       if (bg_alpha > 0.0f)
       {
@@ -444,9 +483,9 @@ static void gfx_widget_libretro_message_frame(void *data, void *user_data)
                p_disp,
                userdata,
                VIDEO_SCALE_PACK(video_width, video_height),
-               state->bg_x,
+               bg_x,
                bg_y,
-               VIDEO_SCALE_PACK(state->bg_width, state->bg_height),
+               VIDEO_SCALE_PACK(width, state->bg_height),
                VIDEO_SCALE_PACK(video_width, video_height),
                bg_color, 
                NULL);
@@ -456,7 +495,7 @@ static void gfx_widget_libretro_message_frame(void *data, void *user_data)
                p_disp,
                userdata,
                VIDEO_SCALE_PACK(video_width, video_height),
-               state->bg_x,
+               bg_x,
                bg_y,
                VIDEO_SCALE_PACK(state->frame_width, state->bg_height),
                VIDEO_SCALE_PACK(video_width, video_height),
@@ -467,9 +506,9 @@ static void gfx_widget_libretro_message_frame(void *data, void *user_data)
                p_disp,
                userdata,
                VIDEO_SCALE_PACK(video_width, video_height),
-               state->bg_x,
+               bg_x,
                bg_y - (float)state->frame_width,
-               VIDEO_SCALE_PACK(state->bg_width + state->frame_width,
+               VIDEO_SCALE_PACK(width + state->frame_width,
                      state->frame_width),
                VIDEO_SCALE_PACK(video_width, video_height),
                state->frame_color,
@@ -479,7 +518,7 @@ static void gfx_widget_libretro_message_frame(void *data, void *user_data)
                p_disp,
                userdata,
                VIDEO_SCALE_PACK(video_width, video_height),
-               state->bg_x + (float)state->bg_width,
+               bg_x + (float)width,
                bg_y,
                VIDEO_SCALE_PACK(state->frame_width, state->bg_height),
                VIDEO_SCALE_PACK(video_width, video_height),
@@ -497,8 +536,8 @@ static void gfx_widget_libretro_message_frame(void *data, void *user_data)
          /* Draw message */
          gfx_widgets_draw_text_len(
                font_msg_queue,
-               state->current->text, state->current->len,
-               state->text_x,
+               text, len,
+               bg_x + state->text_padding,
                text_y,
                VIDEO_SCALE_PACK(video_width, video_height),
                text_color,

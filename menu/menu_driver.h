@@ -1622,6 +1622,7 @@ bool menu_grid_supported(void);
 bool menu_volume_preview(video_frame_info_t *frame);
 #ifdef HAVE_OVERLAY
 bool menu_widget_placement_preview(video_frame_info_t *frame);
+int menu_core_message_placement_open(const char *, const char *, unsigned, size_t, size_t);
 int menu_widget_placement_open(const char *, const char *, unsigned, size_t, size_t);
 #endif
 bool menu_picker_clipboard_shortcut(bool paste);

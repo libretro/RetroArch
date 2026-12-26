@@ -11818,8 +11818,12 @@ static void video_driver_build_info_base(video_frame_info_t *video_info)
 #ifdef HAVE_GFX_WIDGETS
    video_info->widget_volume_preview = false;
    video_info->widget_volume_placing = false;
+   video_info->widget_core_message_placing = false;
    if (video_info->widgets_active)
    {
+      unsigned anchor = settings->uints.widget_core_message_position;
+      video_info->widget_core_message_position = (uint8_t)(anchor >= 1 && anchor <= 8
+            ? anchor : RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_LEFT);
       video_info->widget_volume_position        = settings->uints.widget_volume_position
             <= RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT
             ? (uint8_t)settings->uints.widget_volume_position : 0;
