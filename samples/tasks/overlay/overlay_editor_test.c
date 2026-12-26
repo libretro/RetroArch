@@ -171,6 +171,15 @@ bool overlay_editor_test(const char *dir)
          {
             struct overlay_v2_style source;
             bool applied;
+            REQUIRE(overlay_editor_selection_style(0, NULL, 3, OVERLAY_EDIT_GRADIENT,
+                  OVERLAY_GRADIENT_DOWN_LEFT, 0, modified));
+            REQUIRE(overlay_editor_adjust(0, OVERLAY_EDIT_GRADIENT_STRENGTH, -1));
+            REQUIRE(overlay_editor_store_style(0, 2));
+            REQUIRE(!overlay_editor_store_style(0, 3));
+            REQUIRE(overlay_editor_undo());
+            REQUIRE(overlay_editor_load_style(2, &source));
+            REQUIRE(source.gradient == OVERLAY_GRADIENT_DOWN_LEFT && source.strength == 90);
+            REQUIRE(!overlay_editor_load_style(3, &source));
             REQUIRE(input_overlay_v2_style_parse("@shape/rounded-rect/11223344/aabbccdd/8/60/gradient", &source));
             REQUIRE(overlay_editor_paste_style(0, mask, 3, &source, &applied, modified) && applied);
             REQUIRE(strstr(overlay_editor_art(0), "rounded-rect/11223344/aabbccdd/8/60/gradient"));
@@ -450,11 +459,11 @@ bool overlay_editor_test(const char *dir)
       memcpy(page_text, text, len + 1);
       /* A duplicate's self-link follows the new name, not the source. */
       pending = overlay_editor_qr_read("RAP1|landscape-digital|1.5|||true|||auto\n"
-            "overlay_next,.5,.5,rect,.1,.1\tB@shape/rounded-rect/282828ff/c0c0c0ff/4/30/gradient\tLrainbow\tWlandscape-digital\t]125\n");
+            "overlay_next,.5,.5,rect,.1,.1\tB@shape/rounded-rect/282828ff/c0c0c0ff/4/30/gradient/3/70\tLrainbow\tWlandscape-digital\t]125\n");
       REQUIRE(pending && overlay_editor_qr_insert(pending, 0, 0, NULL));
       overlay_editor_qr_free(pending);
       REQUIRE(overlay_editor_qr_write(text, sizeof(text), 0, NULL, NULL));
-      REQUIRE(strstr(text, "/30/gradient\tLrainbow"));
+      REQUIRE(strstr(text, "/30/gradient/3/70\tLrainbow"));
       REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_RADIUS, value, sizeof(value)), "30%"));
       REQUIRE(strstr(text, "\tWlandscape-qr-13\t]125\n"));
       REQUIRE(overlay_editor_undo());

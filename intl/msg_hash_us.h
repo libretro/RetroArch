@@ -42611,6 +42611,50 @@ MSG_HASH(
    "Paste Style"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_STYLES,
+   "Styles..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_STORE_STYLE,
+   "Save Style..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_LOAD_STYLE,
+   "Apply Style..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SLOT_1,
+   "Style 1"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SLOT_2,
+   "Style 2"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SLOT_3,
+   "Style 3"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_CONFIRM_STYLE,
+   "Replace Saved Style"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SNAPPING,
+   "Snapping..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_STYLE_SAVED,
+   "Style saved."
+   )
+MSG_HASH(
+   MSG_OVERLAY_STYLE_READ_FAILED,
+   "Style empty or unavailable."
+   )
+MSG_HASH(
+   MSG_OVERLAY_STYLE_WRITE_FAILED,
+   "Could not save style."
+   )
+MSG_HASH(
    MSG_OVERLAY_STYLE_COPIED,
    "Style copied."
    )
@@ -42973,7 +43017,11 @@ MSG_HASH(
    )
 MSG_HASH(
    MSG_OVERLAY_EDIT_GRADIENT,
-   "Edge Gradient"
+   "Gradient"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_GRADIENT_STRENGTH,
+   "Intensity"
    )
 MSG_HASH(
    MSG_OVERLAY_EDIT_CUSTOM_COLOR,

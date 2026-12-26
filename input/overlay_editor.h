@@ -13,7 +13,7 @@ enum overlay_editor_property
    OVERLAY_EDIT_LED, OVERLAY_EDIT_LED_COLOR, OVERLAY_EDIT_LED_OPACITY, OVERLAY_EDIT_OPACITY,
    OVERLAY_EDIT_DEPTH, OVERLAY_EDIT_SLIDE, OVERLAY_EDIT_DETENT, OVERLAY_EDIT_DIGITAL_THRESHOLD,
    OVERLAY_EDIT_RADIUS, OVERLAY_EDIT_GRADIENT, OVERLAY_EDIT_PULSE,
-   OVERLAY_EDIT_EFFECT_SPEED
+   OVERLAY_EDIT_EFFECT_SPEED, OVERLAY_EDIT_GRADIENT_STRENGTH
 };
 #define OVERLAY_EDITOR_SHAPES "circle", "square", "rounded-rect", "paddle-left", \
    "paddle-right", "diamond", "hexagon", "octagon", "capsule"
@@ -22,6 +22,8 @@ enum overlay_editor_property
 struct overlay_v2_style;
 /* Optional modified[count] reports changes for selected indices only.
  * Read it only after success. No storage is retained by the editor. */
+bool overlay_editor_store_style(unsigned index, unsigned slot);
+bool overlay_editor_load_style(unsigned slot, struct overlay_v2_style *style);
 bool overlay_editor_paste_style(unsigned index, const bool *marked, unsigned count,
       const struct overlay_v2_style *source, bool *applied, bool *modified);
 bool overlay_editor_selection_style(unsigned index, const bool *marked, unsigned count,

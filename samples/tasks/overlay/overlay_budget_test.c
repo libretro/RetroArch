@@ -265,6 +265,8 @@ unsigned input_config_translate_str_to_bind_id(const char *str)
       return RETRO_DEVICE_ID_JOYPAD_A;
    if (!strcmp(str, "b"))
       return RETRO_DEVICE_ID_JOYPAD_B;
+   if (!strcmp(str, "x")) return RETRO_DEVICE_ID_JOYPAD_X;
+   if (!strcmp(str, "y")) return RETRO_DEVICE_ID_JOYPAD_Y;
    if (!strcmp(str, "l")) return RETRO_DEVICE_ID_JOYPAD_L;
    if (!strcmp(str, "r")) return RETRO_DEVICE_ID_JOYPAD_R;
    if (!strcmp(str, "l2")) return RETRO_DEVICE_ID_JOYPAD_L2;
@@ -468,6 +470,10 @@ static void overlay_cb(retro_task_t *task, void *task_data,
       bool leverless = !strncmp(data->overlay_path, "builtin:leverless", 17);
       bool pro = !strcmp(data->overlay_path, "builtin:leverless-pro");
       bool compact = !strcmp(data->overlay_path, "builtin:leverless-compact");
+      bool split = !strcmp(data->overlay_path, "builtin:leverless-split");
+      bool digital = !strcmp(data->overlay_path, "builtin:arcade-racing-digital");
+      bool left_handed = !strcmp(data->overlay_path, "builtin:gba-left") ||
+            !strcmp(data->overlay_path, "builtin:snes-left");
       bool ws = !strcmp(data->overlay_path, "builtin:wswan");
       bool second = ws || !strcmp(data->overlay_path, "builtin:virtual-boy");
       CHECK(neo ? data->size == 12 && data->image_count == 31 :
@@ -488,7 +494,32 @@ static void overlay_cb(retro_task_t *task, void *task_data,
                CHECK(ol->size >= 13 && d[0].y < d[8].y && d[3].y == d[4].y &&
                      d[5].y > d[4].y && d[6].x > d[5].x && d[6].x < d[compact ? 10 : 11].x &&
                      d[6].y > d[compact ? 10 : 11].y && d[6].range_x > d[5].range_x &&
-                     d[7].x - d[5].x < 2.5f * d[5].range_x, "leverless key bank");
+                     (split ? d[7].x - d[5].x > 3.0f * d[5].range_x :
+                        d[7].x - d[5].x < 2.5f * d[5].range_x), "leverless key bank");
+            }
+            if (left_handed)
+            {
+               const struct overlay_desc *d = ol->descs;
+               CHECK(ol->size >= 12 && d[0].x > 0.5f && d[1].x < d[2].x &&
+                     d[8].x < d[9].x && d[9].x < 0.5f &&
+                     d[ol->size - 2].x < 0.5f && d[ol->size - 1].x > 0.5f,
+                     "left-handed clusters or shoulders reversed");
+            }
+            if (digital)
+            {
+               static const unsigned actions[] = {
+                  RETRO_DEVICE_ID_JOYPAD_B, RETRO_DEVICE_ID_JOYPAD_A,
+                  RETRO_DEVICE_ID_JOYPAD_L, RETRO_DEVICE_ID_JOYPAD_R,
+                  RETRO_DEVICE_ID_JOYPAD_X, RETRO_DEVICE_ID_JOYPAD_Y
+               };
+               CHECK(ol->size == 8 + ARRAY_SIZE(actions) && ol->descs[0].eightway_config,
+                     "digital racing D-pad missing");
+               for (j = 0; j < ARRAY_SIZE(actions); j++)
+               {
+                  const struct overlay_desc *d = ol->descs + 8 + j;
+                  CHECK(d->type == OVERLAY_TYPE_BUTTONS && d->hitbox == OVERLAY_HITBOX_RECT &&
+                        BIT256_GET(d->button_mask, actions[j]), "digital racing binding");
+               }
             }
             for (j = 0; j < ol->size; j++)
             {
@@ -1194,16 +1225,39 @@ static void lane_motion_time(void)
       m.travel = 25000;
       input_overlay_trigger_click(&state, &m, OVERLAY_TYPE_ANALOG_R2);
       CHECK(!BIT256_GET(state.buttons, RETRO_DEVICE_ID_JOYPAD_R2), "trigger release");
-      CHECK(!input_overlay_feedback_changed(&state, &old, released),
+      CHECK(!input_overlay_feedback_changed(&state, &old, released, NULL),
             "trigger release vibrated");
       BIT256_SET(state.buttons, RETRO_DEVICE_ID_JOYPAD_X);
-      CHECK(input_overlay_feedback_changed(&state, &old, released),
+      CHECK(input_overlay_feedback_changed(&state, &old, released, NULL),
             "handbrake click lost on trigger release");
       BIT256_CLEAR_ALL(state.buttons);
       BIT256_SET(state.buttons, 33);
-      CHECK(input_overlay_feedback_changed(&state, &old, released),
+      CHECK(input_overlay_feedback_changed(&state, &old, released, NULL),
             "command lost on trigger release");
       BIT256_CLEAR_ALL(state.buttons);
+      {
+         struct overlay_desc slide;
+         input_bits_t mask;
+         memset(&slide, 0, sizeof(slide));
+         slide.y_hitbox = 0.625f;
+         slide.range_y_hitbox = 0.25f;
+         CHECK(input_overlay_slide_travel(&slide, 0.875f) == 0 &&
+               input_overlay_slide_travel(&slide, 0.625f) == 16383 &&
+               input_overlay_slide_travel(&slide, 0.375f) == 32767 &&
+               input_overlay_slide_travel(&slide, 0.125f) == 32767,
+               "slide ignores adjusted touch bounds");
+         BIT256_CLEAR_ALL(mask);
+         BIT256_SET(mask, RETRO_DEVICE_ID_JOYPAD_A);
+         BIT256_SET(mask, 33);
+         BIT256_SET(old.buttons, RETRO_DEVICE_ID_JOYPAD_A);
+         BIT256_SET(old.buttons, 33);
+         CHECK(!input_overlay_feedback_changed(&state, &old, released, &mask),
+               "slide chord release vibrated");
+         BIT256_SET(state.buttons, 34);
+         CHECK(input_overlay_feedback_changed(&state, &old, released, &mask),
+               "slide release swallowed another click");
+         BIT256_CLEAR_ALL(state.buttons);
+      }
       m.digital_threshold = 100;
       m.travel = 32767;
       input_overlay_trigger_click(&state, &m, OVERLAY_TYPE_ANALOG_L2);
@@ -1354,6 +1408,34 @@ static void lane_shape_style(void)
                a.pixels[8 * 160 + 80] != b.pixels[8 * 160 + 80], "gradient coverage");
          for (i = 0; i < 160 * 64; i++)
             CHECK((a.pixels[i] >> 24) == (b.pixels[i] >> 24), "gradient changed alpha");
+         {
+            unsigned mode;
+            struct overlay_v2_style grad;
+            char ref[80];
+            CHECK(!input_overlay_v2_style_parse("circle/161c32ff/ff7182ff/3/gradient/9/50", &grad)
+                  && !input_overlay_v2_style_parse("circle/161c32ff/ff7182ff/3/gradient/1/101", &grad),
+                  "invalid gradient accepted");
+            for (mode = 1; mode < OVERLAY_GRADIENT_COUNT; mode++)
+            {
+               struct texture_image image = {0};
+               image.supports_rgba = mode & 1;
+               CHECK(input_overlay_v2_style_parse("capsule/161c32ff/ff7182ff/3", &grad), "gradient base");
+               grad.gradient = mode;
+               grad.strength = 70;
+               CHECK(input_overlay_v2_style_format(&grad, ref, sizeof(ref)) &&
+                     input_overlay_v2_style_parse(ref, &grad) &&
+                     grad.gradient == mode && grad.strength == 70, "gradient round trip");
+               CHECK(input_overlay_v2_render_art_sized(&image, ref + 7, 160, 64), "gradient rendering");
+               if (image.pixels)
+               {
+                  for (i = 0; i < 160 * 64; i++)
+                     if ((image.pixels[i] >> 24) != (a.pixels[i] >> 24))
+                        break;
+                  CHECK(i == 160 * 64, "directional gradient changed alpha");
+                  free(image.pixels);
+               }
+            }
+         }
       }
       free(a.pixels);
       free(b.pixels);
@@ -1461,9 +1543,10 @@ int main(void)
    CHECK(loaded_overlays == 12 && loaded_descs == 304 && !images_loaded,
          "built-in controls incomplete or required external images");
    {
-      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20, 36, 32, 30, 32, 40, 30, 40, 34, 22, 20, 28, 34, 22, 24, 28, 26, 24, 28, 32, 34, 32, 30, 34, 34, 26};
+      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20, 36, 32, 30, 32, 40, 30, 40, 34, 22, 20, 28, 34, 22, 24, 28, 26, 24, 28, 32, 34, 32, 30, 34, 34, 26, 30, 28, 24, 28};
       unsigned pad;
-      for (pad = 1; pad < ARRAY_SIZE(overlay_builtin_pads); pad++)
+      CHECK(ARRAY_SIZE(expected) == ARRAY_SIZE(overlay_builtin_pads), "missing built-in counts");
+      for (pad = 1; pad < ARRAY_SIZE(overlay_builtin_pads) && pad < ARRAY_SIZE(expected); pad++)
       {
          loaded_overlays = loaded_descs = images_loaded = 0;
          task_queue_init(false, NULL);

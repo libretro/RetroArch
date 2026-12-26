@@ -170,6 +170,14 @@ static bool overlay_art_hex(const char *s, uint32_t *value)
    return s[8] == '/';
 }
 
+const char *input_overlay_v2_gradient_name(unsigned mode)
+{
+   static const char *const modes[] = {
+      "Off", "Edge", "Radial", "Down", "Up", "Right", "Left", "Down R", "Down L"
+   };
+   return mode < sizeof(modes) / sizeof(*modes) ? modes[mode] : "";
+}
+
 bool input_overlay_v2_style_parse(const char *ref, struct overlay_v2_style *style)
 {
    size_t i, n;
@@ -201,7 +209,8 @@ bool input_overlay_v2_style_parse(const char *ref, struct overlay_v2_style *styl
    if (inverted)
       style->fill = 0xd7d7d7ffu;
    style->stroke = inverted ? 0x3f3f3fffu : 0xc0c0c0ffu;
-   style->gradient = false;
+   style->gradient = OVERLAY_GRADIENT_OFF;
+   style->strength = 100;
    style->radius = OVERLAY_V2_DEFAULT_RADIUS; /* Original corner spans 65 of 240 units. */
    style->width = i == 0 ? 2 : 4;
    if (!suffix)
@@ -224,10 +233,26 @@ bool input_overlay_v2_style_parse(const char *ref, struct overlay_v2_style *styl
       } while (*suffix >= '0' && *suffix <= '9');
       if (!*suffix)
          break;
-      if (!strcmp(suffix, "/gradient"))
+      if (!strncmp(suffix, "/gradient", 9))
       {
-         style->gradient = true;
-         break;
+         unsigned strength = 0;
+         suffix += 9;
+         style->gradient = OVERLAY_GRADIENT_EDGE;
+         if (!*suffix)
+            break;
+         if (*suffix++ != '/' || *suffix < '0' || *suffix >= '0' + OVERLAY_GRADIENT_COUNT)
+            return false;
+         style->gradient = *suffix++ - '0';
+         if (*suffix++ != '/' || *suffix < '1' || *suffix > '9')
+            return false;
+         while (*suffix >= '0' && *suffix <= '9')
+         {
+            strength = strength * 10 + (*suffix++ - '0');
+            if (strength > 100)
+               return false;
+         }
+         style->strength = strength;
+         return !*suffix;
       }
       if (*suffix++ != '/' || percent == &style->radius ||
             strcmp(style->kind, "rounded-rect"))
@@ -261,10 +286,16 @@ bool input_overlay_v2_style_format(const struct overlay_v2_style *style,
       if (n < 0 || (size_t)n >= size)
          return false;
    }
-   if (style->gradient)
+   if (style->gradient >= OVERLAY_GRADIENT_COUNT || style->strength > 100)
+      return false;
+   if (style->gradient || (style->strength && style->strength != 100))
    {
+      unsigned strength = style->strength ? style->strength : 100;
       size -= n;
-      n = snprintf(out + n, size, "/gradient");
+      if (style->gradient == OVERLAY_GRADIENT_EDGE && strength == 100)
+         n = snprintf(out + n, size, "/gradient");
+      else
+         n = snprintf(out + n, size, "/gradient/%u/%u", (unsigned)style->gradient, strength);
       return n >= 0 && (size_t)n < size;
    }
    return true;
@@ -643,15 +674,63 @@ static void overlay_art_legend(const char *text, uint32_t *pixels,
    }
 }
 
+static uint32_t overlay_art_tint(uint32_t pixel, uint32_t ink, unsigned a)
+{
+   unsigned b = 256 - a;
+   return (pixel & 0xff000000u)
+      | ((((pixel & 0xff00ff) * b + (ink & 0xff00ff) * a) >> 8) & 0xff00ff)
+      | ((((pixel & 0xff00) * b + (ink & 0xff00) * a) >> 8) & 0xff00);
+}
+
 /* Fade the stroke into the face from each silhouette edge. Alpha is
  * immutable so all four sweeps can use the destination as their mask. */
-static void overlay_art_gradient(struct texture_image *image, uint32_t stroke)
+static void overlay_art_gradient(struct texture_image *image, const struct overlay_v2_style *style)
 {
+   uint32_t stroke = style->stroke;
    unsigned w = image->width, h = image->height, pass;
    unsigned reach = (w < h ? w : h) / 4 + 1;
    unsigned rs = image->supports_rgba ? 0 : 16;
    uint32_t ink = ((stroke >> 24) << rs) | ((stroke >> 8) & 0xff00)
          | (((stroke >> 8) & 255) << (16 - rs));
+   unsigned peak = (style->strength * 256u + 50) / 100;
+   if (style->gradient != OVERLAY_GRADIENT_EDGE)
+   {
+      unsigned x, y;
+      unsigned wx = w > 1 ? w - 1 : 1, hy = h > 1 ? h - 1 : 1;
+      for (y = 0; y < h; y++)
+      {
+         uint32_t *p = image->pixels + y * w;
+         for (x = 0; x < w; x++)
+         {
+            unsigned a;
+            if (!(p[x] >> 24))
+               continue;
+            switch (style->gradient)
+            {
+               case OVERLAY_GRADIENT_RADIAL:
+               {
+                  float dx = w > 1 ? 2.0f * x / wx - 1 : 0;
+                  float dy = h > 1 ? 2.0f * y / hy - 1 : 0;
+                  float r = sqrtf(dx * dx + dy * dy);
+                  a = r >= 1 ? peak : (unsigned)(r * peak);
+                  break;
+               }
+               case OVERLAY_GRADIENT_UP: a = (hy - y) * peak / hy; break;
+               case OVERLAY_GRADIENT_DOWN: a = y * peak / hy; break;
+               case OVERLAY_GRADIENT_LEFT: a = (wx - x) * peak / wx; break;
+               case OVERLAY_GRADIENT_DOWN_RIGHT:
+                  a = (x * peak / wx + y * peak / hy) / 2;
+                  break;
+               case OVERLAY_GRADIENT_DOWN_LEFT:
+                  a = ((wx - x) * peak / wx + y * peak / hy) / 2;
+                  break;
+               default: a = x * peak / wx; break;
+            }
+            p[x] = overlay_art_tint(p[x], ink, a);
+         }
+      }
+      return;
+   }
    for (pass = 0; pass < 4; pass++)
    {
       unsigned lines = pass < 2 ? h : w;
@@ -669,11 +748,8 @@ static void overlay_art_gradient(struct texture_image *image, uint32_t stroke)
                dist = 0;
             else if (dist < reach)
             {
-               unsigned a = (reach - dist++) * 192 / reach;
-               unsigned b = 256 - a;
-               *p = (*p & 0xff000000u)
-                  | ((((*p & 0xff00ff) * b + (ink & 0xff00ff) * a) >> 8) & 0xff00ff)
-                  | ((((*p & 0xff00) * b + (ink & 0xff00) * a) >> 8) & 0xff00);
+               unsigned a = (reach - dist++) * (peak * 3 / 4) / reach;
+               *p = overlay_art_tint(*p, ink, a);
             }
          }
       }
@@ -925,7 +1001,7 @@ static bool overlay_art_render(struct texture_image *image, const char *name,
       }
    }
    if (style.gradient)
-      overlay_art_gradient(image, style.stroke);
+      overlay_art_gradient(image, &style);
    return true;
 }
 

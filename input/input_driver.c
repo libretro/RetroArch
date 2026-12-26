@@ -6515,8 +6515,7 @@ static bool input_overlay_poll(
                struct overlay_v2_motion *m = &ol->active->motions[i];
                /* Bottom is rest, top is fully depressed. Wait for exclusive
                 * hitbox arbitration before contributing the button mask. */
-               float t = desc->range_y > 0.0f ? 0.5f - y_dist / (2 * desc->range_y) : 0.0f;
-               int16_t travel = (int16_t)(clamp_float(t, 0.0f, 1.0f) * 32767);
+               int16_t travel = input_overlay_slide_travel(desc, y);
                if (travel > m->travel)
                   m->travel = travel;
                break;
@@ -7817,7 +7816,9 @@ INPUT_NOINLINE static void input_poll_overlay(
    int i, j;
    input_overlay_t *ol                      = (input_overlay_t*)ol_data;
    int blocked_touch_idx                    = -1;
-   bool pedal_click                         = false;
+   bool travel_click                        = false;
+   const input_bits_t *slide_released       = NULL;
+   input_bits_t combined_releases;
    uint32_t pedal_released                  = 0;
    uint16_t ptrdev_touch_mask               = 0;
    uint16_t hitbox_touch_mask               = 0;
@@ -8028,13 +8029,32 @@ INPUT_NOINLINE static void input_poll_overlay(
          }
          if (!desc->touch_mask || (ol->flags & INPUT_OVERLAY_BLOCKED))
             m->travel = 0;
-         if (overlay_v2_detent(m) && pedal)
-            pedal_click = true;
+         if (m->threshold)
+         {
+            bool held = m->latched;
+            if (overlay_v2_detent(m))
+               travel_click = true;
+            else if (!pedal && held && !m->latched)
+            {
+               /* Borrow a single released mask. Merge only when several
+                * slide buttons release in the same poll. */
+               if (!slide_released)
+                  slide_released = &desc->button_mask;
+               else
+               {
+                  if (slide_released != &combined_releases)
+                     combined_releases = *slide_released;
+                  bits_or_bits(combined_releases.data, desc->button_mask.data,
+                        ARRAY_SIZE(combined_releases.data));
+                  slide_released = &combined_releases;
+               }
+            }
+         }
          if (m->digital_threshold)
          {
             bool held = m->digital_pressed;
             if (input_overlay_trigger_click(ol_state, m, desc->type))
-               pedal_click = true;
+               travel_click = true;
             if (held && !m->digital_pressed)
                BIT32_SET(pedal_released, desc->type == OVERLAY_TYPE_ANALOG_R2
                      ? RETRO_DEVICE_ID_JOYPAD_R2 : RETRO_DEVICE_ID_JOYPAD_L2);
@@ -8239,9 +8259,9 @@ INPUT_NOINLINE static void input_poll_overlay(
    if (     input->keypress_vibrate
          && settings->bools.vibrate_on_keypress
          && ol_state->touch_count
-         && (pedal_click || (ol_state->touch_count >= old_ol_state->touch_count
+         && (travel_click || (ol_state->touch_count >= old_ol_state->touch_count
                && (osk_state_changed || input_overlay_feedback_changed(
-                     ol_state, old_ol_state, pedal_released)))))
+                     ol_state, old_ol_state, pedal_released, slide_released)))))
       input->keypress_vibrate();
 
    old_hitbox_touch_mask  = hitbox_touch_mask;

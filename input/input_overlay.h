@@ -441,11 +441,35 @@ static INLINE bool input_overlay_trigger_click(input_overlay_state_t *state,
    return clicked;
 }
 
-/* Trigger releases are silent. Preserve simultaneous changes from
- * other controls, including commands in later words. */
-static INLINE bool input_overlay_feedback_changed(input_overlay_state_t *now,
-      input_overlay_state_t *old, uint32_t released)
+/* Slide from the bottom of the configured touch area to the top.
+ * A captured finger can travel beyond the resting hitbox. */
+static INLINE int16_t input_overlay_slide_travel(const struct overlay_desc *desc,
+      float y)
 {
+   float amount;
+   if (!(desc->range_y_hitbox > 0.0f))
+      return 0;
+   amount = (desc->y_hitbox - y) / desc->range_y_hitbox;
+   return amount <= -1.0f ? 0 : amount >= 1.0f ? 32767 :
+         (int16_t)((amount + 1.0f) * 16383.5f);
+}
+
+/* Slide and trigger releases are silent. Preserve simultaneous changes
+ * from other controls, including commands in later words. */
+static INLINE bool input_overlay_feedback_changed(input_overlay_state_t *now,
+      input_overlay_state_t *old, uint32_t released, const input_bits_t *slides)
+{
+   if (slides)
+   {
+      unsigned i;
+      for (i = 0; i < ARRAY_SIZE(now->buttons.data); i++)
+      {
+         uint32_t silent = slides->data[i] | (i ? 0 : released);
+         if ((now->buttons.data[i] ^ old->buttons.data[i]) & ~silent)
+            return true;
+      }
+      return false;
+   }
    if ((now->buttons.data[0] ^ old->buttons.data[0]) & ~released)
       return true;
    return bits_any_different(now->buttons.data + 1, old->buttons.data + 1,

@@ -7,11 +7,21 @@
 
 #define OVERLAY_V2_DEFAULT_RADIUS 27u
 
+enum overlay_gradient_mode
+{
+   OVERLAY_GRADIENT_OFF, OVERLAY_GRADIENT_EDGE, OVERLAY_GRADIENT_RADIAL,
+   OVERLAY_GRADIENT_DOWN, OVERLAY_GRADIENT_UP, OVERLAY_GRADIENT_RIGHT,
+   OVERLAY_GRADIENT_LEFT, OVERLAY_GRADIENT_DOWN_RIGHT,
+   OVERLAY_GRADIENT_DOWN_LEFT, OVERLAY_GRADIENT_COUNT
+};
+
+const char *input_overlay_v2_gradient_name(unsigned mode);
+
 struct overlay_v2_style
 {
    char kind[32];
    uint32_t fill, stroke; /* RRGGBBAA */
-   bool gradient;
+   uint8_t gradient, strength; /* Mode and percent. Zero strength defaults to 100. */
    unsigned radius;      /* Rounded rectangle corner percentage. */
    unsigned width;       /* Stroke as a percentage of the shorter side. */
 };

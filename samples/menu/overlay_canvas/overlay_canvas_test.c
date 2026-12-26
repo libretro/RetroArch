@@ -29,7 +29,7 @@ static enum image_type_enum menu_drop_image_type(const char *src, size_t len)
 }
 #endif
 static enum msg_hash_enums last_message;
-#define runloop_msg_queue_push(msg, ...) ((void)(msg), assert(overlay_editor_busy() || last_message == MSG_OVERLAY_EDIT_TRACED || last_message == MSG_OVERLAY_EDIT_TRACE_FAILED || last_message == MSG_OVERLAY_QR_MISSING_PAGE || (last_message >= MSG_OVERLAY_STYLE_COPIED && last_message <= MSG_OVERLAY_STYLE_TARGET)))
+#define runloop_msg_queue_push(msg, ...) ((void)(msg), assert(overlay_editor_busy() || last_message == MSG_OVERLAY_EDIT_TRACED || last_message == MSG_OVERLAY_EDIT_TRACE_FAILED || last_message == MSG_OVERLAY_QR_MISSING_PAGE || (last_message >= MSG_OVERLAY_STYLE_SAVED && last_message <= MSG_OVERLAY_STYLE_TARGET)))
 static unsigned preview_ticks;
 void input_driver_keypress_vibrate(void) { preview_ticks++; }
 #include "../../../menu/menu_overlay_canvas.inc"
@@ -233,6 +233,11 @@ bool overlay_editor_choose_shape(unsigned index, const char *name)
    return true;
 }
 static unsigned style_pastes;
+bool overlay_editor_store_style(unsigned index, unsigned slot) { return slot < 3; }
+bool overlay_editor_load_style(unsigned slot, struct overlay_v2_style *style)
+{
+   return slot == 1 && input_overlay_v2_style_parse("circle", style);
+}
 bool overlay_editor_paste_style(unsigned index, const bool *marked, unsigned count,
       const struct overlay_v2_style *source, bool *applied, bool *modified)
 {
@@ -304,7 +309,7 @@ bool overlay_editor_arrange(unsigned i, const bool *marked, unsigned count,
 
 bool overlay_editor_adjust(unsigned i, enum overlay_editor_property prop, int delta)
 {
-   if (prop == OVERLAY_EDIT_GRADIENT || prop == OVERLAY_EDIT_PULSE ||
+   if (prop == OVERLAY_EDIT_GRADIENT_STRENGTH || prop == OVERLAY_EDIT_GRADIENT || prop == OVERLAY_EDIT_PULSE ||
          prop == OVERLAY_EDIT_EFFECT_SPEED ||
          prop == OVERLAY_EDIT_OPACITY || prop == OVERLAY_EDIT_DEPTH ||
          prop == OVERLAY_EDIT_RADIUS || prop == OVERLAY_EDIT_STROKE_WIDTH || prop == OVERLAY_EDIT_SHAPE || prop == OVERLAY_EDIT_WIDTH ||
@@ -1002,7 +1007,7 @@ static void check_context_menu(unsigned dims)
    assert(overlay_canvas.context.style && overlay_canvas.context.tools[0] == MSG_OVERLAY_EDIT_SHAPE);
    {
       struct canvas_panel p;
-      unsigned cols = overlay_canvas_gallery_layout(dims, &p);
+      unsigned cols = overlay_canvas_gallery_layout(dims, &p, &overlay_canvas.context);
       unsigned j;
       picked_shape = NULL;
       point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
@@ -1189,13 +1194,23 @@ static void check_tools(unsigned dims, bool touch)
    style_pastes = 0;
    point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
    choose_context_item(dims, MSG_OVERLAY_EDIT_TOOLS);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_STYLES);
    choose_context_item(dims, MSG_OVERLAY_EDIT_COPY_STYLE);
    assert(!overlay_canvas.context.open && *overlay_canvas.copied_style.kind);
    point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
    choose_context_item(dims, MSG_OVERLAY_EDIT_TOOLS);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_STYLES);
    choose_context_item(dims, MSG_OVERLAY_EDIT_PASTE_STYLE);
    assert(!overlay_canvas.context.open && style_pastes == 1);
    assert(last_message == MSG_OVERLAY_STYLE_APPLIED);
+   point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_TOOLS);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_STYLES);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_STORE_STYLE);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_SLOT_2);
+   assert(overlay_canvas.context.open && overlay_canvas.context.focus == 1);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_CONFIRM_STYLE);
+   assert(!overlay_canvas.context.open && last_message == MSG_OVERLAY_STYLE_SAVED);
    overlay_canvas.copied_style.kind[0] = 0;
    menu.overlay_clip_keys = CANVAS_PASTE_STYLE;
    point(&menu, dims, x, y, false, MENU_ACTION_NOOP);
@@ -1255,7 +1270,7 @@ static void check_tools(unsigned dims, bool touch)
       struct canvas_panel panel;
       struct canvas_bank *bank = overlay_canvas.bank;
       overlay_canvas_panel(dims, &overlay_canvas.context, &panel);
-      assert(panel.count == 9 && overlay_canvas.context.tools[4] == MSG_OVERLAY_EDIT_STROKE_WIDTH);
+      assert(panel.count == 10 && overlay_canvas.context.tools[4] == MSG_OVERLAY_EDIT_STROKE_WIDTH);
       choose_context_item(dims, MSG_OVERLAY_EDIT_FILL);
       assert(overlay_canvas.context.gallery && overlay_canvas.context.colors);
       assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
@@ -1267,7 +1282,7 @@ static void check_tools(unsigned dims, bool touch)
          struct canvas_panel swatches;
          int sx, sy;
          choose_context_item(dims, MSG_OVERLAY_EDIT_STROKE);
-         overlay_canvas_gallery_layout(dims, &swatches);
+         overlay_canvas_gallery_layout(dims, &swatches, &overlay_canvas.context);
          menu.input_state.pointer.type = tap ? MENU_POINTER_MOUSE : MENU_POINTER_TOUCHSCREEN;
          sx = swatches.x + swatches.row / 2 + tap * swatches.row;
          sy = swatches.y + swatches.row * 2 + swatches.row / 2;
@@ -1311,14 +1326,14 @@ static void check_tools(unsigned dims, bool touch)
          assert(!c->gallery && picked_color == initial + 0x01000000u);
          choose_context_item(dims, MSG_OVERLAY_EDIT_STROKE);
          menu.input_state.pointer.type = touch ? MENU_POINTER_TOUCHSCREEN : MENU_POINTER_MOUSE;
-         overlay_canvas_gallery_layout(dims, &picker);
+         overlay_canvas_gallery_layout(dims, &picker, &overlay_canvas.context);
          sx = picker.x + picker.w / 4;
          sy = picker.y + 3 * picker.row + picker.row / 2;
          point(&menu, dims, sx, sy, true, MENU_ACTION_NOOP);
          point(&menu, dims, sx, sy, false, MENU_ACTION_NOOP);
          assert(c->custom);
          initial = c->color;
-         overlay_canvas_color_layout(dims, &picker);
+         overlay_canvas_color_layout(dims, &picker, &overlay_canvas.context);
          sx = picker.x + picker.w / 6;
          sy = picker.y + picker.row / 2;
          point(&menu, dims, sx, sy, true, MENU_ACTION_NOOP);
@@ -1337,6 +1352,11 @@ static void check_tools(unsigned dims, bool touch)
          assert(!c->gallery && picked_color == (initial & 0xffffff00u));
       }
       choose_context_item(dims, MSG_OVERLAY_EDIT_GRADIENT);
+      assert(overlay_canvas.context.gallery && overlay_canvas.context.gradients);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);
+      assert(overlay_canvas.bank->draft && overlay_canvas.bank->draft_value == 1);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+      assert(!overlay_canvas.context.gallery && !overlay_canvas.bank->draft);
       assert(overlay_canvas.context.open);
       choose_context_item(dims, MSG_OVERLAY_EDIT_PULSE);
       assert(overlay_canvas.context.open);
@@ -1355,6 +1375,7 @@ static void check_tools(unsigned dims, bool touch)
    point(&menu, dims, x, y, false, MENU_ACTION_CANCEL);
    point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
    choose_context_item(dims, MSG_OVERLAY_EDIT_TOOLS);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_SNAPPING);
    choose_context_item(dims, MSG_OVERLAY_EDIT_GRID);
    point(&menu, dims, x, y, true, MENU_ACTION_NOOP);
    point(&menu, dims, x + view.w * 11 / 100, y, true, MENU_ACTION_NOOP);
@@ -1364,6 +1385,7 @@ static void check_tools(unsigned dims, bool touch)
    assert(overlay_canvas.guide_x < 0);
    point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
    choose_context_item(dims, MSG_OVERLAY_EDIT_TOOLS);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_SNAPPING);
    choose_context_item(dims, MSG_OVERLAY_EDIT_SNAP);
    point(&menu, dims, x + view.w / 10, y, true, MENU_ACTION_NOOP);
    point(&menu, dims, x + 2, y, true, MENU_ACTION_NOOP);
@@ -1539,6 +1561,15 @@ static void check_marquee_move(bool reverse)
    group_y[0] = group_y[1] = group_y[2] = 0.50f;
    menu.input_state.pointer.type = MENU_POINTER_MOUSE;
    assert(menu_overlay_canvas_open(&selected));
+   {
+      struct canvas_view view;
+      float tx = 0.523f, ty = 0.504f;
+      overlay_canvas_view(dims, overlay_editor_aspect(), &view);
+      overlay_canvas.w = overlay_canvas.h = 0.10f;
+      overlay_canvas_snap(&view, 1, &tx, &ty);
+      assert(fabsf(tx - 0.52f) < 0.0001f && overlay_canvas.guide_x == tx);
+      assert(fabsf(ty - 0.50f) < 0.0001f && overlay_canvas.guide_y == ty);
+   }
    point(&menu, dims, x0, y0, false, MENU_ACTION_NOOP);
    point(&menu, dims, x0, y0, true, MENU_ACTION_NOOP);
    point(&menu, dims, x1, y1, true, MENU_ACTION_NOOP);
@@ -1552,6 +1583,7 @@ static void check_marquee_move(bool reverse)
    assert(input_overlay_v2_style_parse("circle", &overlay_canvas.copied_style));
    point(&menu, dims, 120, 216, false, MENU_ACTION_SEARCH);
    choose_context_item(dims, MSG_OVERLAY_EDIT_ARRANGE);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_STYLES);
    choose_context_item(dims, MSG_OVERLAY_EDIT_PASTE_STYLE);
    assert(!overlay_canvas.context.open && style_pastes == 2);
    assert(!overlay_canvas.bank->sprites[0].restyled);
@@ -1580,7 +1612,7 @@ static void check_marquee_move(bool reverse)
    point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
    assert(!strcmp(picked_shape, "rounded-rect"));
    assert(overlay_canvas.context.tools[5] == MSG_OVERLAY_EDIT_RADIUS);
-   assert(overlay_canvas.context.tool_count == 10);
+   assert(overlay_canvas.context.tool_count == 11);
    choose_context_item(dims, MSG_OVERLAY_EDIT_OPACITY);
    assert(style_delta == 1 && overlay_canvas.context.open);
    choose_context_item(dims, MSG_OVERLAY_EDIT_STROKE_WIDTH);

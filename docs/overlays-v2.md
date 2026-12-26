@@ -50,13 +50,21 @@ With normalized coordinates, the descriptor fields are action, center X, center 
 
 ### Appearance
 
-Choose **Edit Button → Copy Style**, then **Edit Button → Paste Style** on another button or **Arrange Selection → Paste Style** on several. This copies fill and stroke colors (including alpha), gradient, supported stroke widths and corner radius between rounded rectangles. The targets keep their shapes, positions, bindings and animations. The style stays available across pages until replaced or RetroArch exits. Copy Style leaves the regular button clipboard alone. With the canvas focused, use **Ctrl+Shift+C** on one button and **Ctrl+Shift+V** on the destination selection. On macOS use Command instead of Ctrl.
+Open **Edit Button > Snapping** to enable **Snap to Controls** or **Snap to Grid**. Drag a single button near a matching center or edge to see an alignment guide. Between two buttons in the same row or column, Snap to Controls also finds the point with equal gaps on each side.
 
-Select several buttons and open **Arrange Selection → Appearance** to change shape, fill color, stroke color, opacity, stroke width, corner radius, edge gradient, color effect or effect speed together. Corner radius requires rounded rectangles throughout the selection. Opacity sets both fill and stroke alpha while preserving each button’s RGB colors. Fill and stroke support swatches and custom colors. Open **Shape** to pick a tile or use Left and Right to cycle. Changing shape preserves each button’s dimensions, colors and binding. A double dash means the values differ. Each adjustment steps from the active button and applies that value to the selection. Undo restores the previous values together. Only options supported by every selected control are shown.
+Open **Edit Button > Styles > Save Style** to store the current appearance in one of three slots. Each slot uses a small `RetroArch-Style-N.rastyle` file in the overlay directory, or beside the configuration file if the directory is unset. Choose **Apply Style** in the same menu on any overlay. Use **Arrange Selection > Styles** to apply a slot to several buttons.
+
+For temporary reuse choose **Copy Style** and then **Paste Style** in the Styles menu. This copies fill and stroke colors (including alpha), gradient, supported stroke widths and corner radius between rounded rectangles. The targets keep their shapes, positions, bindings and animations. The style stays available across pages until replaced or RetroArch exits. Copy Style leaves the regular button clipboard alone. With the canvas focused, use **Ctrl+Shift+C** on one button and **Ctrl+Shift+V** on the destination selection. On macOS use Command instead of Ctrl.
+
+Select several buttons and open **Arrange Selection → Appearance** to change shape, fill color, stroke color, opacity, stroke width, corner radius, gradient, intensity, color effect or effect speed together. Corner radius requires rounded rectangles throughout the selection. Opacity sets both fill and stroke alpha while preserving each button’s RGB colors. Fill and stroke support swatches and custom colors. Open **Shape** to pick a tile or use Left and Right to cycle. Changing shape preserves each button’s dimensions, colors and binding. A double dash means the values differ. Each adjustment steps from the active button and applies that value to the selection. Undo restores the previous values together. Only options supported by every selected control are shown.
 
 Choose **Edit Button → Appearance** and open **Fill Color** or **Stroke Color** with OK or a tap. Select a swatch or use Back to cancel. The checkerboard means transparent. Choose **Custom...** to edit red, green, blue and alpha. Tap **RGB / HSV** or move up from the first slider and press OK to switch between RGB and hue, saturation and value. Hue wraps at 360 degrees. Saturation and value use percentages. Alpha stays on the 0–255 scale in both modes. Drag the sliders or use Up and Down to select a channel and Left and Right to adjust it. The preview shows the color on dark and light backgrounds. Choose **Apply** to commit one edit or **Cancel** to return to the swatches. Left and Right on the color row still cycle through presets.
 
-**Edge Gradient** blends the stroke inward toward the fill without changing transparency. Append `/gradient` after the width or corner radius in a styled reference. **Color Effect** is available when press depth and other animations are inactive. **Pulse** fades the whole button to 45% of its opacity and back. **Rainbow** cycles a tint over the existing colors every six seconds. Use a white or light gray stroke for vivid colors. Gameplay tinting is supported on OpenGL 2/3, Vulkan, Direct3D 10/11/12 and Metal. Other drivers retain the original colors.
+Browse Shape, Fill, Stroke or Gradient to preview changes on the active button. Confirm to apply to the selection or cancel to keep the previous appearance.
+
+**Gradient** blends Fill toward Stroke without changing transparency. Choose Edge, Radial or one of six linear directions and adjust **Intensity** in ten percentage point steps. The original `/gradient` suffix still means full-strength Edge. For other settings append `/gradient/mode/percent` after the width or corner radius. Modes 0 through 8 are Off, Edge, Radial, Down, Up, Right, Left, Down Right and Down Left. For example, `@shape/circle/161c32ff/ff7182ff/3/gradient/3/70` blends downward at 70%.
+
+**Color Effect** is available when press depth and other animations are inactive. **Pulse** fades the whole button to 45% of its opacity and back. **Rainbow** cycles a tint over the existing colors every six seconds. Use a white or light gray stroke for vivid colors. Gameplay tinting is supported on OpenGL 2/3, Vulkan, Direct3D 10/11/12 and Metal. Other drivers retain the original colors.
 
 Generic shapes include `capsule`, `circle`, `ring`, `square`, `rounded-rect`, `paddle-left`, `paddle-right`, `diamond`, `hexagon`, `octagon` and `thumb`. The built-in preset also uses named artwork such as `button_a` and `dpad_up`.
 
@@ -92,7 +100,7 @@ over the animation settings above. Turning depth off restores them.
 To activate a digital button at half travel, use **Slide Up to Press**.
 The bottom of the hitbox is 0% and the top is 100%. Touching above the
 activation point presses immediately. Sliding below 40% releases a button
-set to 50%. Lifting always releases it. Travel measures position, not force.
+set to 50%. Lifting always releases it. Travel follows the adjusted touch area and measures finger position. With keypress vibration enabled on supported devices, crossing the threshold gives tactile feedback even if another finger lifts in the same poll. Releasing the button is silent.
 
 ~~~ini
 overlay0_desc0_press_depth = 10
@@ -133,12 +141,11 @@ action buttons form one bank. Select, Menu and Start sit above it.
 **Leverless Pro** uses wider, curved paddles for those same two inputs.
 **Leverless Compact** uses larger buttons for narrow screens. Its six
 actions are Y, X, R above B, A, L. The original layout remains available
-as **Leverless Arcade Controls**. All four include portrait and landscape
-pages.
+as **Leverless Arcade Controls**. **Leverless Split** separates the two banks on wide screens and keeps Up under the left hand. All five include portrait and landscape pages.
 
 ### Arcade Racing
 
-All four racing presets use horizontal left-stick steering, L2 for braking
+The four analog racing presets use horizontal left-stick steering, L2 for braking
 and R2 for acceleration. **Arcade Racing - Manual** adds two gear buttons
 above the pedals. They send RetroPad L for downshift and R for upshift.
 **Arcade Racing - Rally** keeps both gear buttons and adds a handbrake
@@ -149,6 +156,12 @@ below the pedals on RetroPad X. Change these bindings to match the game. The ori
 to steer. The handlebars turn up to 35 degrees each way and reach full
 steering input with about 19% less thumb travel. Slide up on THROTTLE
 to accelerate and on BRAKE to slow down.
+
+**Arcade Racing - Digital** uses D-pad steering, B to brake, A for gas, L and R to shift down and up, X for the handbrake and Y for boost.
+
+### Left-handed layouts
+
+**Game Boy Advance - Left-Handed** and **SNES - Left-Handed** put the face buttons on the left and D-pad on the right. Button order within each cluster and the physical sides of L and R stay unchanged. Choose these variants manually.
 
 ### Displays
 
