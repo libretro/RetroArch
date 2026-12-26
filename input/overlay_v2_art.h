@@ -31,7 +31,7 @@ struct overlay_v2_style
 {
    char kind[32];
    uint32_t fill, stroke; /* RRGGBBAA */
-   uint8_t finish;
+   uint8_t finish, gloss, illumination; /* Gloss 50 preserves the native finish. */
    uint8_t gradient, strength; /* Mode and percent. Zero strength defaults to 100. */
    unsigned radius;      /* Rounded rectangle corner percentage. */
    unsigned width;       /* Stroke as a percentage of the shorter side. */

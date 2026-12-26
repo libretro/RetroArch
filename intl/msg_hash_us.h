@@ -43016,6 +43016,14 @@ MSG_HASH(
    "Touch Area Width"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_GLOSS,
+   "Gloss"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ILLUMINATION,
+   "Illumination"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_FINISH,
    "Button Style"
    )

@@ -84,6 +84,8 @@ static enum overlay_editor_property overlay_canvas_style_prop(enum msg_hash_enum
       case MSG_OVERLAY_EDIT_WIDTH: return OVERLAY_EDIT_WIDTH;
       case MSG_OVERLAY_EDIT_HEIGHT: return OVERLAY_EDIT_HEIGHT;
       case MSG_OVERLAY_EDIT_GRADIENT_STRENGTH: return OVERLAY_EDIT_GRADIENT_STRENGTH;
+      case MSG_OVERLAY_EDIT_GLOSS: return OVERLAY_EDIT_GLOSS;
+      case MSG_OVERLAY_EDIT_ILLUMINATION: return OVERLAY_EDIT_ILLUMINATION;
       case MSG_OVERLAY_EDIT_FINISH: return OVERLAY_EDIT_FINISH;
       case MSG_OVERLAY_EDIT_GRADIENT: return OVERLAY_EDIT_GRADIENT;
       case MSG_OVERLAY_EDIT_EFFECT_SPEED: return OVERLAY_EDIT_EFFECT_SPEED;
@@ -119,6 +121,8 @@ static unsigned overlay_canvas_shape_rows(enum msg_hash_enums *rows,
    if (appearance)
    {
       rows[n++] = MSG_OVERLAY_EDIT_FINISH;
+      rows[n++] = MSG_OVERLAY_EDIT_GLOSS;
+      rows[n++] = MSG_OVERLAY_EDIT_ILLUMINATION;
       rows[n++] = MSG_OVERLAY_EDIT_GRADIENT;
       rows[n++] = MSG_OVERLAY_EDIT_GRADIENT_STRENGTH;
       if (overlay_editor_can_adjust(index, OVERLAY_EDIT_PULSE))
@@ -256,6 +260,8 @@ static unsigned overlay_canvas_selection_rows(enum msg_hash_enums *rows,
       if (overlay_canvas_all_adjustable(bank, OVERLAY_EDIT_RADIUS))
          rows[n++] = MSG_OVERLAY_EDIT_RADIUS;
       rows[n++] = MSG_OVERLAY_EDIT_FINISH;
+      rows[n++] = MSG_OVERLAY_EDIT_GLOSS;
+      rows[n++] = MSG_OVERLAY_EDIT_ILLUMINATION;
       rows[n++] = MSG_OVERLAY_EDIT_GRADIENT;
       rows[n++] = MSG_OVERLAY_EDIT_GRADIENT_STRENGTH;
    }

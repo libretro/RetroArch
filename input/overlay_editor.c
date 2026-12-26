@@ -1374,6 +1374,11 @@ static uint32_t editor_step_color(uint32_t color, int delta)
 static unsigned editor_style_target(const struct overlay_v2_style *style,
       enum overlay_editor_property prop, int delta)
 {
+   if (prop == OVERLAY_EDIT_GLOSS || prop == OVERLAY_EDIT_ILLUMINATION)
+   {
+      int v = prop == OVERLAY_EDIT_GLOSS ? style->gloss : style->illumination;
+      return MAX(0, MIN(100, v + delta * 10));
+   }
    if (prop == OVERLAY_EDIT_GRADIENT_STRENGTH)
    {
       int strength = style->strength + delta * 10;
@@ -1405,7 +1410,14 @@ static unsigned editor_style_target(const struct overlay_v2_style *style,
 static bool editor_apply_style_target(struct overlay_v2_style *style,
       enum overlay_editor_property prop, unsigned target)
 {
-   if (prop == OVERLAY_EDIT_GRADIENT_STRENGTH)
+   if (prop == OVERLAY_EDIT_GLOSS || prop == OVERLAY_EDIT_ILLUMINATION)
+   {
+      uint8_t *v = prop == OVERLAY_EDIT_GLOSS ? &style->gloss : &style->illumination;
+      if (*v == target)
+         return false;
+      *v = target;
+   }
+   else if (prop == OVERLAY_EDIT_GRADIENT_STRENGTH)
    {
       if (style->strength == target)
          return false;
@@ -1443,7 +1455,8 @@ bool overlay_editor_selection_style(unsigned index, const bool *marked, unsigned
 {
    struct overlay_v2_style style;
    unsigned i, target = 0;
-   bool numeric = prop == OVERLAY_EDIT_GRADIENT_STRENGTH ||
+   bool numeric = prop == OVERLAY_EDIT_GLOSS || prop == OVERLAY_EDIT_ILLUMINATION ||
+         prop == OVERLAY_EDIT_GRADIENT_STRENGTH ||
          prop == OVERLAY_EDIT_RADIUS || prop == OVERLAY_EDIT_STROKE_WIDTH ||
          prop == OVERLAY_EDIT_OPACITY;
    unsigned mode;
@@ -1478,7 +1491,7 @@ bool overlay_editor_selection_style(unsigned index, const bool *marked, unsigned
 
    for (i = 0; i < count; i++)
    {
-      char ref[80], key[64];
+      char ref[96], key[64];
       if (marked ? !marked[i] : i != index)
          continue;
       if (modified)
@@ -1556,7 +1569,7 @@ static bool editor_style_path(char *path, size_t size, unsigned slot)
 bool overlay_editor_store_style(unsigned index, unsigned slot)
 {
    struct overlay_v2_style style;
-   char path[PATH_MAX_LENGTH], ref[80];
+   char path[PATH_MAX_LENGTH], ref[96];
    return editor_doc && index < overlay_editor_count() &&
          editor_style(index, &style) &&
          input_overlay_v2_style_format(&style, ref, sizeof(ref)) &&
@@ -1566,7 +1579,7 @@ bool overlay_editor_store_style(unsigned index, unsigned slot)
 
 bool overlay_editor_load_style(unsigned slot, struct overlay_v2_style *style)
 {
-   char path[PATH_MAX_LENGTH], ref[80];
+   char path[PATH_MAX_LENGTH], ref[96];
    int64_t n;
    RFILE *file;
    if (!editor_style_path(path, sizeof(path), slot) ||
@@ -1594,7 +1607,7 @@ bool overlay_editor_paste_style(unsigned index, const bool *marked, unsigned cou
    for (i = marked ? 0 : index; i < (marked ? count : index + 1); i++)
    {
       struct overlay_v2_style style;
-      char ref[80], key[64];
+      char ref[96], key[64];
       if (marked && !marked[i])
          continue;
       if (modified)
@@ -1627,7 +1640,7 @@ rollback:
 bool overlay_editor_choose_color(unsigned index, enum overlay_editor_property prop, uint32_t color)
 {
    struct overlay_v2_style style;
-   char ref[80], key[64];
+   char ref[96], key[64];
    uint32_t *field;
    if (!editor_doc || editor_saving || editor_gesture || index >= overlay_editor_count()
          || (prop != OVERLAY_EDIT_FILL && prop != OVERLAY_EDIT_STROKE)
@@ -1647,7 +1660,7 @@ bool overlay_editor_choose_color(unsigned index, enum overlay_editor_property pr
 bool overlay_editor_choose_shape(unsigned index, const char *name)
 {
    struct overlay_v2_style style;
-   char ref[80], key[64];
+   char ref[96], key[64];
    unsigned i;
    if (!editor_doc || editor_saving || editor_gesture || !name ||
          index >= overlay_editor_count() || !editor_style(index, &style))
@@ -1698,7 +1711,8 @@ bool overlay_editor_can_adjust(unsigned index, enum overlay_editor_property prop
       return (!*mode || !strcmp(mode, "off") || !strcmp(mode, "pulse") || !strcmp(mode, "rainbow"))
             && !editor_reach(index, "_press_depth", 0.0f);
    }
-   if (prop == OVERLAY_EDIT_FINISH || prop == OVERLAY_EDIT_OPACITY || prop == OVERLAY_EDIT_GRADIENT ||
+   if (prop == OVERLAY_EDIT_GLOSS || prop == OVERLAY_EDIT_ILLUMINATION ||
+         prop == OVERLAY_EDIT_FINISH || prop == OVERLAY_EDIT_OPACITY || prop == OVERLAY_EDIT_GRADIENT ||
          prop == OVERLAY_EDIT_GRADIENT_STRENGTH)
       return editor_style(index, &style);
 
@@ -1723,7 +1737,7 @@ static bool editor_adjust_style(unsigned index, enum overlay_editor_property pro
       int delta, bool *at_limit)
 {
    struct overlay_v2_style style;
-   char ref[80], key[64];
+   char ref[96], key[64];
    unsigned i;
    int count;
    bool generic = editor_style(index, &style);
@@ -1741,7 +1755,8 @@ static bool editor_adjust_style(unsigned index, enum overlay_editor_property pro
       style.fill = style.stroke = (colors[((int)i + delta + count) % count] << 8)
             | (style.fill & 255);
    }
-   else if (prop == OVERLAY_EDIT_GRADIENT_STRENGTH ||
+   else if (prop == OVERLAY_EDIT_GLOSS || prop == OVERLAY_EDIT_ILLUMINATION ||
+         prop == OVERLAY_EDIT_GRADIENT_STRENGTH ||
          prop == OVERLAY_EDIT_LED_OPACITY || prop == OVERLAY_EDIT_OPACITY ||
          prop == OVERLAY_EDIT_RADIUS || prop == OVERLAY_EDIT_STROKE_WIDTH)
    {
@@ -2372,6 +2387,8 @@ static bool editor_fit_keycap(const struct texture_image *img,
       }
    }
    style->finish = OVERLAY_FINISH_FLAT;
+   style->gloss = 50;
+   style->illumination = 0;
    style->gradient = false;
    style->strength = 100;
    strlcpy(style->kind, "keycap", sizeof(style->kind));
@@ -2793,6 +2810,8 @@ static char *editor_fit_shape(const struct texture_image *img)
       strlcpy(style.kind, j < filled ? kinds[j] : "ring", sizeof(style.kind));
       style.fill = j < filled ? style.stroke : 0;
       style.finish = OVERLAY_FINISH_FLAT;
+      style.gloss = 50;
+      style.illumination = 0;
       style.gradient = false;
       style.strength = 100;
       style.radius = OVERLAY_V2_DEFAULT_RADIUS;
@@ -3230,6 +3249,7 @@ const char *overlay_editor_value(unsigned index, enum overlay_editor_property pr
       return buf;
    }
    if (prop == OVERLAY_EDIT_SHAPE || prop == OVERLAY_EDIT_FILL
+         || prop == OVERLAY_EDIT_GLOSS || prop == OVERLAY_EDIT_ILLUMINATION
          || prop == OVERLAY_EDIT_FINISH || prop == OVERLAY_EDIT_RADIUS || prop == OVERLAY_EDIT_GRADIENT
          || prop == OVERLAY_EDIT_GRADIENT_STRENGTH
          || prop == OVERLAY_EDIT_STROKE || prop == OVERLAY_EDIT_STROKE_WIDTH)
@@ -3245,6 +3265,9 @@ const char *overlay_editor_value(unsigned index, enum overlay_editor_property pr
       {
          return input_overlay_v2_gradient_name(style.gradient);
       }
+      else if (prop == OVERLAY_EDIT_GLOSS || prop == OVERLAY_EDIT_ILLUMINATION)
+         snprintf(buf, size, "%u%%", (unsigned)(prop == OVERLAY_EDIT_GLOSS ?
+               style.gloss : style.illumination));
       else if (prop == OVERLAY_EDIT_GRADIENT_STRENGTH)
          snprintf(buf, size, "%u%%", (unsigned)style.strength);
       else if (prop == OVERLAY_EDIT_RADIUS)
@@ -3435,6 +3458,8 @@ bool overlay_editor_adjust_step(unsigned index, enum overlay_editor_property pro
       case OVERLAY_EDIT_FILL:
       case OVERLAY_EDIT_STROKE:
       case OVERLAY_EDIT_FINISH:
+      case OVERLAY_EDIT_GLOSS:
+      case OVERLAY_EDIT_ILLUMINATION:
       case OVERLAY_EDIT_GRADIENT_STRENGTH:
       case OVERLAY_EDIT_GRADIENT:
       case OVERLAY_EDIT_RADIUS:

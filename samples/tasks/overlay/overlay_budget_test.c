@@ -1419,6 +1419,24 @@ static void lane_shape_style(void)
             CHECK(!input_overlay_v2_style_parse("circle/161c32ff/ff7182ff/3/s9", &grad)
                   && !input_overlay_v2_style_parse("circle/161c32ff/ff7182ff/3/s1/s2", &grad),
                   "invalid finish accepted");
+            CHECK(!input_overlay_v2_style_parse("circle/161c32ff/ff7182ff/3/s1.101.30", &grad)
+                  && !input_overlay_v2_style_parse("circle/161c32ff/ff7182ff/3/s1.70.", &grad)
+                  && !input_overlay_v2_style_parse("circle/161c32ff/ff7182ff/3/s1.70.101", &grad),
+                  "invalid lighting accepted");
+            {
+               uint32_t base[32 * 32], lit[32 * 32];
+               CHECK(input_overlay_v2_render_tile(base, "circle/161c32a0/ff7182ff/3/s1") &&
+                     input_overlay_v2_render_tile(lit, "circle/161c32a0/ff7182ff/3/s1.50.0") &&
+                     !memcmp(base, lit, sizeof(base)), "default lighting changed legacy pixels");
+               CHECK(input_overlay_v2_render_tile(lit, "circle/161c32a0/ff7182ff/3/s1.100.0") &&
+                     memcmp(base, lit, sizeof(base)), "missing gloss");
+               CHECK(input_overlay_v2_render_tile(lit, "circle/161c32a0/ff7182ff/3/s1.50.100") &&
+                     lit[16*32+16] > base[16*32+16], "missing illumination");
+               for (i = 0; i < 32 * 32; i++)
+                  if ((lit[i] >> 24) != (base[i] >> 24))
+                     break;
+               CHECK(i == 32 * 32, "lighting changed opacity");
+            }
             for (mode = 1; mode < OVERLAY_FINISH_COUNT; mode++)
             {
                struct texture_image image = {0};

@@ -309,7 +309,8 @@ bool overlay_editor_arrange(unsigned i, const bool *marked, unsigned count,
 
 bool overlay_editor_adjust(unsigned i, enum overlay_editor_property prop, int delta)
 {
-   if (prop == OVERLAY_EDIT_GRADIENT_STRENGTH || prop == OVERLAY_EDIT_GRADIENT || prop == OVERLAY_EDIT_PULSE ||
+   if (prop == OVERLAY_EDIT_GLOSS || prop == OVERLAY_EDIT_ILLUMINATION ||
+         prop == OVERLAY_EDIT_GRADIENT_STRENGTH || prop == OVERLAY_EDIT_GRADIENT || prop == OVERLAY_EDIT_PULSE ||
          prop == OVERLAY_EDIT_EFFECT_SPEED ||
          prop == OVERLAY_EDIT_OPACITY || prop == OVERLAY_EDIT_DEPTH ||
          prop == OVERLAY_EDIT_RADIUS || prop == OVERLAY_EDIT_STROKE_WIDTH || prop == OVERLAY_EDIT_SHAPE || prop == OVERLAY_EDIT_WIDTH ||
@@ -1289,7 +1290,12 @@ static void check_tools(unsigned dims, bool touch)
       struct canvas_panel panel;
       struct canvas_bank *bank = overlay_canvas.bank;
       overlay_canvas_panel(dims, &overlay_canvas.context, &panel);
-      assert(panel.count == 11 && overlay_canvas.context.tools[4] == MSG_OVERLAY_EDIT_STROKE_WIDTH);
+      assert(panel.count == 13 && overlay_canvas.context.tools[4] == MSG_OVERLAY_EDIT_STROKE_WIDTH);
+      choose_context_item(dims, MSG_OVERLAY_EDIT_GLOSS);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_LEFT);
+      assert(style_delta == -1);
+      choose_context_item(dims, MSG_OVERLAY_EDIT_ILLUMINATION);
+      assert(style_delta == 1);
       choose_context_item(dims, MSG_OVERLAY_EDIT_FINISH);
       assert(overlay_canvas.context.finishes && overlay_canvas.context.gallery);
       assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
@@ -1638,7 +1644,7 @@ static void check_marquee_move(bool reverse)
    point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
    assert(!strcmp(picked_shape, "rounded-rect"));
    assert(overlay_canvas.context.tools[5] == MSG_OVERLAY_EDIT_RADIUS);
-   assert(overlay_canvas.context.tool_count == 12);
+   assert(overlay_canvas.context.tool_count == 14);
    choose_context_item(dims, MSG_OVERLAY_EDIT_OPACITY);
    assert(style_delta == 1 && overlay_canvas.context.open);
    choose_context_item(dims, MSG_OVERLAY_EDIT_STROKE_WIDTH);

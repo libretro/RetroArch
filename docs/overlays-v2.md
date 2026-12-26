@@ -64,7 +64,9 @@ Browse Shape, Button Style, Fill, Stroke or Gradient to preview changes on the a
 
 **Button Style** changes the surface while keeping the shape, legend, binding and hitbox. Open the Shape panel or Appearance and choose Button Style. Pick a thumbnail, or use Left and Right on the row to cycle. Use Fill for the face and Stroke for its border. Saved styles include the finish. Glass and Illuminated simulate reflections and light within the original silhouette. Press Depth still scales the complete button.
 
-Flat needs no suffix. Insert `/sN` after the width or corner radius and before any gradient. Values 1 through 8 select Arcade Convex, Arcade Concave, Gamepad, Rubber, Mechanical, Metallic, Glass and Illuminated. For example, `@shape/circle/075bd4ff/073e98ff/4/s1` draws a glossy blue arcade button.
+Under **Appearance**, adjust **Gloss** and **Illumination** in 10% steps. Gloss at 50% keeps the original highlights. Lower values soften reflections on shaded buttons, while higher values add a glint and a rim highlight. Illumination starts at 0% and brightens the face and inner rim without changing opacity. Both settings travel with saved styles.
+
+Flat needs no suffix. Insert `/sN` after the width or corner radius and before any gradient. Values 1 through 8 select Arcade Convex, Arcade Concave, Gamepad, Rubber, Mechanical, Metallic, Glass and Illuminated. For example, `@shape/circle/075bd4ff/073e98ff/4/s1` draws a glossy blue arcade button. Append both percentages to the style code to override the defaults. For example, `/s1.70.30` selects Arcade Convex with 70% gloss and 30% illumination. Use `/s0.50.30` to light a flat button.
 
 **Gradient** blends Fill toward Stroke without changing transparency. Choose Edge, Radial or one of six linear directions and adjust **Intensity** in ten percentage point steps. The original `/gradient` suffix still means full-strength Edge. For other settings append `/gradient/mode/percent` after the width or corner radius. Modes 0 through 8 are Off, Edge, Radial, Down, Up, Right, Left, Down Right and Down Left. For example, `@shape/circle/161c32ff/ff7182ff/3/gradient/3/70` blends downward at 70%.
 

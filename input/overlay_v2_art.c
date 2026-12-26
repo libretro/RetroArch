@@ -194,10 +194,13 @@ bool input_overlay_v2_style_apply(struct overlay_v2_style *target,
    unsigned width = can_change_width ? source->width : target->width;
    unsigned radius = !strcmp(source->kind, "rounded-rect") &&
          !strcmp(target->kind, "rounded-rect") ? source->radius : target->radius;
-   if (target->finish == source->finish && target->fill == source->fill && target->stroke == source->stroke &&
+   if (target->gloss == source->gloss && target->illumination == source->illumination &&
+         target->finish == source->finish && target->fill == source->fill && target->stroke == source->stroke &&
          target->gradient == source->gradient && target->strength == source->strength &&
          target->width == width && target->radius == radius)
       return false;
+   target->gloss = source->gloss;
+   target->illumination = source->illumination;
    target->finish = source->finish;
    target->fill = source->fill;
    target->stroke = source->stroke;
@@ -205,6 +208,23 @@ bool input_overlay_v2_style_apply(struct overlay_v2_style *target,
    target->strength = source->strength;
    target->width = width;
    target->radius = radius;
+   return true;
+}
+
+static bool overlay_art_percent(const char **cursor, uint8_t *out)
+{
+   const char *s = *cursor;
+   unsigned value = 0;
+   if (*s++ != '.' || *s < '0' || *s > '9')
+      return false;
+   do
+   {
+      value = value * 10 + (*s++ - '0');
+      if (value > 100)
+         return false;
+   } while (*s >= '0' && *s <= '9');
+   *out = value;
+   *cursor = s;
    return true;
 }
 
@@ -240,6 +260,8 @@ bool input_overlay_v2_style_parse(const char *ref, struct overlay_v2_style *styl
       style->fill = 0xd7d7d7ffu;
    style->stroke = inverted ? 0x3f3f3fffu : 0xc0c0c0ffu;
    style->finish = OVERLAY_FINISH_FLAT;
+   style->gloss = 50;
+   style->illumination = 0;
    style->gradient = OVERLAY_GRADIENT_OFF;
    style->strength = 100;
    style->radius = OVERLAY_V2_DEFAULT_RADIUS; /* Original corner spans 65 of 240 units. */
@@ -266,10 +288,18 @@ bool input_overlay_v2_style_parse(const char *ref, struct overlay_v2_style *styl
          break;
       if (!strncmp(suffix, "/s", 2))
       {
-         if (suffix[2] < '1' || suffix[2] >= '0' + OVERLAY_FINISH_COUNT)
+         if (suffix[2] < '0' || suffix[2] >= '0' + OVERLAY_FINISH_COUNT)
             return false;
          style->finish = suffix[2] - '0';
          suffix += 3;
+         if (*suffix == '.')
+         {
+            if (!overlay_art_percent(&suffix, &style->gloss) ||
+                  !overlay_art_percent(&suffix, &style->illumination))
+               return false;
+         }
+         else if (!style->finish)
+            return false;
          if (!*suffix)
             break;
          if (strncmp(suffix, "/gradient", 9))
@@ -328,7 +358,7 @@ bool input_overlay_v2_style_format(const struct overlay_v2_style *style,
       if (n < 0 || (size_t)n >= size)
          return false;
    }
-   if (style->finish)
+   if (style->finish || style->gloss != 50 || style->illumination)
    {
       if (style->finish >= OVERLAY_FINISH_COUNT || size - n <= 3)
          return false;
@@ -336,6 +366,17 @@ bool input_overlay_v2_style_format(const struct overlay_v2_style *style,
       out[n++] = 's';
       out[n++] = '0' + style->finish;
       out[n] = 0;
+      if (style->gloss != 50 || style->illumination)
+      {
+         if (style->gloss > 100 || style->illumination > 100)
+            return false;
+         size -= n;
+         out += n;
+         n = snprintf(out, size, ".%u.%u", (unsigned)style->gloss,
+               (unsigned)style->illumination);
+         if (n < 0 || (size_t)n >= size)
+            return false;
+      }
    }
    if (style->gradient >= OVERLAY_GRADIENT_COUNT || style->strength > 100)
       return false;
@@ -747,6 +788,8 @@ static void overlay_art_finish(struct texture_image *image,
    const char *kind = style->kind;
    unsigned x, y, w = image->width, h = image->height;
    float sx = 2.0f / w, sy = 2.0f / h;
+   float gloss = (style->gloss - 50) * 0.02f;
+   float glow = style->illumination * 0.01f;
    bool capsule = !strcmp(kind, "capsule");
    bool paddle = !strncmp(kind, "paddle-", 7);
    bool mirror = !strcmp(kind, "paddle-left");
@@ -802,6 +845,9 @@ static void overlay_art_finish(struct texture_image *image,
                2.8f*(v+0.43f)*(v+0.43f), 8);
          switch (style->finish)
          {
+            case OVERLAY_FINISH_FLAT:
+               shade = 0;
+               break;
             case OVERLAY_FINISH_CONVEX:
             case OVERLAY_FINISH_CONCAVE:
                if (r > 0.76f)
@@ -835,6 +881,14 @@ static void overlay_art_finish(struct texture_image *image,
                shade = 0.49f - 0.84f*r + 0.85f * overlay_cap_band(r-0.8f, 14);
                break;
          }
+         /* Scale reflections separately from the housing shadow. */
+         if (gloss < 0 && shade > 0)
+            shade *= 1 + gloss;
+         else if (gloss > 0)
+            shade += gloss * (0.56f*glint + 0.29f * overlay_cap_band(r-0.86f, 16));
+         if (glow > 0)
+            shade += glow * (0.58f * fmaxf(0, 1-r*r) +
+                  0.32f * overlay_cap_band(r-0.81f, 12));
          p[x] = overlay_art_tint(p[x], shade > 0 ? 0xffffff : 0,
                (unsigned)(fminf(fabsf(shade), 0.88f) * 256));
       }
@@ -1161,7 +1215,7 @@ static bool overlay_art_render(struct texture_image *image, const char *name,
    }
    if (style.gradient)
       overlay_art_gradient(image, &style);
-   if (style.finish)
+   if (style.finish || style.gloss > 50 || style.illumination)
       overlay_art_finish(image, &style);
    return true;
 }

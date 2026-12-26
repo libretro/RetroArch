@@ -245,7 +245,7 @@ static retro_triple_buffer_t canvas_exchange;
  * there is always a free slot, even while the consumer holds a frame. */
 struct canvas_labels
 {
-   char rows[11][80];
+   char rows[13][80];
 };
 static struct canvas_labels canvas_labels_pool[ARRAY_SIZE(canvas_frames) + 1];
 
@@ -1873,7 +1873,7 @@ static void overlay_canvas_preview_choice(bool software)
    struct canvas_bank *bank = overlay_canvas.bank;
    enum msg_hash_enums prop;
    struct overlay_v2_style style;
-   char ref[80];
+   char ref[96];
    uint32_t value;
    unsigned index = *overlay_canvas.selection;
    bool slot = ctx->open && ctx->browsing_styles && ctx->focus + 1 < ctx->tool_count;
