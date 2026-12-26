@@ -217,6 +217,12 @@ bool overlay_editor_resize(unsigned i, float w, float h)
 }
 
 static int style_delta;
+static unsigned matched_touch;
+bool overlay_editor_match_touch(unsigned i)
+{
+   matched_touch++;
+   return true;
+}
 static unsigned bound_option;
 bool overlay_editor_can_bind(unsigned i) { return true; }
 bool overlay_editor_grouped(unsigned i) { return false; }
@@ -242,7 +248,8 @@ bool overlay_editor_arrange(unsigned i, const bool *marked, unsigned count,
 
 bool overlay_editor_adjust(unsigned i, enum overlay_editor_property prop, int delta)
 {
-   if (prop == OVERLAY_EDIT_OPACITY || prop == OVERLAY_EDIT_DEPTH || prop == OVERLAY_EDIT_SHAPE || prop == OVERLAY_EDIT_WIDTH)
+   if (prop == OVERLAY_EDIT_OPACITY || prop == OVERLAY_EDIT_DEPTH || prop == OVERLAY_EDIT_SHAPE || prop == OVERLAY_EDIT_WIDTH ||
+         prop == OVERLAY_EDIT_HIT_WIDTH || prop == OVERLAY_EDIT_HIT_HEIGHT)
    {
       style_delta = delta;
       return true;
@@ -919,6 +926,23 @@ static void check_context_menu(unsigned dims)
    point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
    point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);
    assert(style_delta == 1);
+   {
+      struct canvas_panel panel;
+      unsigned before_match = matched_touch;
+      overlay_canvas_panel(dims, &overlay_canvas.context, &panel);
+      assert(panel.count == 7 && panel.x + panel.w <= (int)VIDEO_SCALE_W(dims));
+      point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_LEFT);
+      assert(style_delta == -1);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);
+      assert(matched_touch == before_match);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+      assert(matched_touch == before_match + 1 && overlay_canvas.context.open);
+      assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+   }
    point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
    assert(!overlay_canvas.context.open && suspended);
    point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);

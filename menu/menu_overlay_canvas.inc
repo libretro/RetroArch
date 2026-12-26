@@ -1034,8 +1034,11 @@ static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx
    {
       if (sheet && ctx->y > 0.5f)
          panel->y = bar;
-      else if (!sheet && ctx->x > 0.5f)
-         panel->x = 0;
+      else if (!sheet)
+      {
+         panel->w = MIN(w, MAX(panel->w, panel->row * 9));
+         panel->x = ctx->x > 0.5f ? 0 : w - panel->w;
+      }
    }
    /* Keep Cancel under the original Discard row even near an edge. */
    panel->count = ctx->confirm_discard || ctx->confirm_page ? 2 : rows;
@@ -1230,7 +1233,7 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
    if (action != MENU_ACTION_NOOP || down || dismiss || accept)
       overlay_canvas.bank->refresh = true;
    if (ctx->style && (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
-         && ctx->focus + 1 < panel.count)
+         && ctx->focus + 1 < panel.count && ctx->tools[ctx->focus] != MSG_OVERLAY_EDIT_MATCH_TOUCH)
       accept = true;
    if (dismiss || accept)
    {
@@ -2287,7 +2290,7 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
             snprintf(prompt, sizeof(prompt), "%.108s  %u%%", msg_hash_to_str(choice), frame->context.travel);
             text = prompt;
          }
-         else if (frame->context.style && i + 1 < panel.count)
+         else if (frame->context.style && i + 1 < panel.count && choice != MSG_OVERLAY_EDIT_MATCH_TOUCH)
             text = frame->page_names[i];
          if (frame->context.bindings && choice == MSG_OVERLAY_EDIT_BINDING)
          {

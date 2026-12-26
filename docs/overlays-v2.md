@@ -13,7 +13,12 @@ right-click it, hold it for half a second, or select it and press RetroPad
 **X** (Search). Choose **Shape** just below **Copy**. Tap the left or right
 half of each row or use the D-pad to cycle shapes and adjust width and
 height independently. The panel opens opposite the button. Changes affect
-the artwork and preserve the binding and touch area. Press Back to close.
+the artwork and preserve the binding and touch area. The cyan outline
+shows the artwork and the yellow outline shows the touch bounds.
+For active buttons, adjust **Touch Area Width** and **Touch Area Height**
+independently or choose **Match Touch Area to Button** to center the touch
+area and match both dimensions in one undoable step. This keeps the
+existing radial or rectangular input shape. Press Back to close.
 
 To move several controls together, drag a rectangle from empty canvas space with a finger or the left mouse button. Release, then drag any highlighted control to move the selection, or press **Delete** to remove all highlighted entries. To duplicate the highlighted controls, press **Ctrl+C**, move the pointer to the destination and press **Ctrl+V**. The copies keep their spacing and are selected together. Use the gamepad D-pad or keyboard arrows to nudge the highlighted controls together. One **Undo Edit** reverses the entire move, deletion or paste. Open **…** again and choose **Redo Edit** in the same spot to reapply it before making another edit. In the parameter list, press Left or Right to adjust a value. With a mouse or touch, use the left half of the screen on that row to step backward and the right half to step forward. Use the property list to select a page or control, adjust position and size, change a binding, or add and remove buttons. To edit touch areas, display routing or animation, edit the saved .cfg or enable **Settings → User Interface → Show Advanced Settings**. For controls with a visible press animation, **… → Test Press** (Start) previews the selected control's press animation without sending game input. Toggle it again to preview release. Use **Save Copy** to keep a separately named preset.
 

@@ -562,6 +562,21 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(x == 0.5f && y == 0.5f);
    REQUIRE(fabsf(w * overlay_editor_aspect() - h) < 0.00001f);
    {
+      float original_w = w, original_h = h;
+      REQUIRE(overlay_editor_resize(added, w * 1.5f, h * 0.75f));
+      REQUIRE(overlay_editor_hitbox(added, &x, &y, &w, &h));
+      REQUIRE(w == original_w && h == original_h);
+      REQUIRE(overlay_editor_match_touch(added));
+      REQUIRE(overlay_editor_hitbox(added, &x, &y, &w, &h));
+      REQUIRE(x == 0.5f && y == 0.5f && fabsf(w - original_w * 1.5f) < 0.00001f &&
+            fabsf(h - original_h * 0.75f) < 0.00001f);
+      REQUIRE(overlay_editor_undo() && overlay_editor_hitbox(added, &x, &y, &w, &h));
+      REQUIRE(w == original_w && h == original_h);
+      REQUIRE(overlay_editor_redo() && overlay_editor_adjust(added, OVERLAY_EDIT_HIT_WIDTH, 1));
+      REQUIRE(overlay_editor_hitbox(added, &x, &y, &w, &h));
+      REQUIRE(w > original_w * 1.5f && fabsf(h - original_h * 0.75f) < 0.00001f);
+   }
+   {
       static const char *const shapes[] = {"square", "rounded-rect",
          "paddle-left", "paddle-right", "diamond"};
       unsigned k;

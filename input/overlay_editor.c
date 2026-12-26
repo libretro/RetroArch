@@ -1088,6 +1088,34 @@ static bool editor_adjust_animation(unsigned index,
    }
 }
 
+/* Replace all directional overrides in one undo step. Layout scale
+ * already applies to both artwork and input, so only copy visual scale. */
+bool overlay_editor_match_touch(unsigned index)
+{
+   static const char *const sides[] = {
+      "_reach_left", "_reach_right", "_reach_up", "_reach_down"
+   };
+   float x, y, w, h, sx, sy;
+   unsigned i;
+   char key[64];
+   if (!editor_doc || editor_saving || editor_gesture ||
+         !overlay_editor_can_bind(index) || overlay_editor_locked(index) ||
+         !overlay_editor_hitbox(index, &x, &y, &w, &h))
+      return false;
+   sx = editor_scale(index, "_visual_scale_x");
+   sy = editor_scale(index, "_visual_scale_y");
+   if (!(sx > 0 && sx <= 400 && sy > 0 && sy <= 400))
+      return false;
+   editor_start_change();
+   for (i = 0; i < ARRAY_SIZE(sides); i++)
+   {
+      editor_key(key, sizeof(key), index, sides[i]);
+      if (!editor_set_number(key, i < 2 ? sx : sy))
+         return false;
+   }
+   return true;
+}
+
 static bool editor_adjust_hit(unsigned i, bool horizontal, int delta)
 {
    const char *low = horizontal ? "_reach_left" : "_reach_up";
@@ -1099,6 +1127,10 @@ static bool editor_adjust_hit(unsigned i, bool horizontal, int delta)
    if (!overlay_editor_bounds(i, false, &x, &y, &w, &h) || !(w > 0 && h > 0))
       return false;
    step = 0.0025f / (horizontal ? w : h) * (delta < 0 ? -1 : 1);
+   /* Do not disable the button when stepping down past minimum size. */
+   if (overlay_editor_locked(i) || !(a + step > 0 || b + step > 0)
+         || a + step > 400 || b + step > 400)
+      return false;
    editor_start_change();
    editor_key(key, sizeof(key), i, low);
    if (!editor_set_number(key, a + step > 0 ? a + step : 0))

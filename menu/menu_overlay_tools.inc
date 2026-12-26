@@ -48,6 +48,8 @@ static enum overlay_editor_property overlay_canvas_style_prop(enum msg_hash_enum
 {
    switch (id)
    {
+      case MSG_OVERLAY_EDIT_HIT_WIDTH: return OVERLAY_EDIT_HIT_WIDTH;
+      case MSG_OVERLAY_EDIT_HIT_HEIGHT: return OVERLAY_EDIT_HIT_HEIGHT;
       case MSG_OVERLAY_EDIT_WIDTH: return OVERLAY_EDIT_WIDTH;
       case MSG_OVERLAY_EDIT_HEIGHT: return OVERLAY_EDIT_HEIGHT;
       case MSG_OVERLAY_EDIT_SHAPE: return OVERLAY_EDIT_SHAPE;
@@ -68,6 +70,8 @@ static void overlay_canvas_style_values(struct canvas_context *ctx, unsigned ind
    {
       char buf[48];
       const char *value;
+      if (ctx->tools[i] == MSG_OVERLAY_EDIT_MATCH_TOUCH)
+         continue;
       if (ctx->tools[i] == MSG_OVERLAY_EDIT_TEST_TRAVEL)
       {
          overlay_editor_feel(index, &ctx->depth, &ctx->threshold, &ctx->digital);
@@ -198,13 +202,24 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
       rows[n++] = MSG_OVERLAY_EDIT_SHAPE;
       if (!overlay_editor_locked(index))
       {
+         float x, y;
          rows[n++] = MSG_OVERLAY_EDIT_WIDTH;
          rows[n++] = MSG_OVERLAY_EDIT_HEIGHT;
+         if (overlay_editor_can_bind(index) && overlay_editor_hitbox(index, &x, &y, &w, &h))
+         {
+            rows[n++] = MSG_OVERLAY_EDIT_HIT_WIDTH;
+            rows[n++] = MSG_OVERLAY_EDIT_HIT_HEIGHT;
+            rows[n++] = MSG_OVERLAY_EDIT_MATCH_TOUCH;
+         }
       }
    }
-   else if (choice == MSG_OVERLAY_EDIT_WIDTH || choice == MSG_OVERLAY_EDIT_HEIGHT)
+   else if (choice == MSG_OVERLAY_EDIT_WIDTH || choice == MSG_OVERLAY_EDIT_HEIGHT ||
+         choice == MSG_OVERLAY_EDIT_HIT_WIDTH || choice == MSG_OVERLAY_EDIT_HIT_HEIGHT ||
+         choice == MSG_OVERLAY_EDIT_MATCH_TOUCH)
    {
-      changed = overlay_editor_adjust(index, overlay_canvas_style_prop(choice), delta);
+      changed = choice == MSG_OVERLAY_EDIT_MATCH_TOUCH
+            ? overlay_editor_match_touch(index)
+            : overlay_editor_adjust(index, overlay_canvas_style_prop(choice), delta);
       ctx->open = true;
       if (changed)
       {
