@@ -67,6 +67,36 @@ void net_http_connection_take_headers(struct http_connection_t *conn, char *head
  * default. */
 void net_http_connection_set_redirects(struct http_connection_t *conn, bool follow);
 
+/**
+ * net_http_connection_set_address:
+ *
+ * Connect to @address, a name or a numeric address, for a caller that
+ * resolves the URL's host by rules of its own. The Host header and the
+ * TLS server name stay the URL's. A redirect to another host leaves it
+ * behind. Such a transfer runs on a connection of its own, neither
+ * taken from the pool nor left in it. NULL: the URL's host again.
+ *
+ * @return false if there was no memory for the copy.
+ **/
+bool net_http_connection_set_address(struct http_connection_t *conn, const char *address);
+
+/* true: the request says HTTP/1.0. */
+void net_http_connection_set_http10(struct http_connection_t *conn, bool http10);
+
+/* Keep the response's head as it is received, for net_http_head(). */
+void net_http_connection_keep_head(struct http_connection_t *conn, bool keep);
+
+/**
+ * net_http_connection_set_cancel:
+ *
+ * The transfer fails, with the stage "cancelled", once @fd can be read:
+ * a socket, or net_wake_read_fd(). That ends net_http_wait() and a
+ * connect at once; a name lookup and a TLS handshake run to their end
+ * first. @fd is borrowed for as long as the transfer runs and never
+ * read. -1: none.
+ **/
+void net_http_connection_set_cancel(struct http_connection_t *conn, int fd);
+
 struct ssl_socket_retro_config;
 
 /**
@@ -371,6 +401,16 @@ const char *net_http_header_value(const char *headers, const char *name);
  * field is absent.
  **/
 const char *net_http_header(struct http_t *state, const char *name);
+
+/**
+ * net_http_head:
+ *
+ * The final response's head byte for byte: the status line, the header
+ * lines and the empty line, without a NUL. Only with
+ * net_http_connection_keep_head(); NULL without, before the headers
+ * arrive and after a transport failure. The handle owns it.
+ **/
+const char *net_http_head(struct http_t *state, size_t *len);
 
 /**
  * net_http_body_is_framed:

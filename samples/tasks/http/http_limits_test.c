@@ -56,6 +56,30 @@ bool socket_connect_with_timeout(int fd, void *addr, int timeout)
    return addr != fail_addr;
 }
 
+/* Only for a transfer that can be cancelled: none here. */
+#ifdef NETWORK_HAVE_POLL
+int socket_poll(struct pollfd *fds, unsigned nfds, int timeout)
+{
+   (void)fds; (void)nfds; (void)timeout;
+   return -1;
+}
+#endif
+bool socket_wait(int fd, bool *rd, bool *wr, int timeout)
+{
+   (void)fd; (void)rd; (void)wr; (void)timeout;
+   return false;
+}
+int socket_connect_begin(int fd, void *addr)
+{
+   (void)fd; (void)addr;
+   return SOCKET_CONNECT_ERROR;
+}
+int socket_connect_step(int fd, void *addr)
+{
+   (void)fd; (void)addr;
+   return SOCKET_CONNECT_ERROR;
+}
+
 static void check(int ok, const char *what)
 {
    printf("[%s] %s\n", ok ? "pass" : "FAIL", what);

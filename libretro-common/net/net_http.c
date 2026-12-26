@@ -197,6 +197,11 @@ typedef struct response
    char *hdr;
    size_t hdr_len;   /* bytes used, final terminator excluded */
    size_t hdr_cap;
+   /* The final response's head as it was received, status line and
+    * empty line included.  Only when it is asked to be kept. */
+   char *head;
+   size_t head_len;
+   size_t head_cap;
    size_t pos;
    size_t len;
    size_t buflen;
@@ -254,7 +259,10 @@ typedef struct request
    net_http_source_t source;
    net_http_source_rewind_t source_rewind;
    void *source_data;
+   /* Where to connect, when that is not domain. */
+   char *address;
    int port;
+   bool http10;
 } request_t;
 
 /* Only one sink can be installed. Keep the span modes together so
@@ -331,6 +339,10 @@ struct http_t
    bool retried;
    /* 3xx responses are handed back as they are, not followed. */
    bool no_redirect;
+   bool keep_head;
+   /* Readable once the transfer is to end; -1 without one.  Borrowed. */
+   int cancel_fd;
+   bool cancellable;
    unsigned redirects;
 
    /* For the stall bound: when the transfer last moved and how far it
@@ -363,9 +375,13 @@ struct http_connection_t
    net_http_source_rewind_t source_rewind;
    void *source_data;
    const struct ssl_socket_retro_config *tls;
+   char *address;
    int port;
+   int cancel_fd;
    bool ssl;
    bool no_redirect;
+   bool http10;
+   bool keep_head;
 };
 
 /* The OS error left by the socket call that just failed, for
@@ -799,6 +815,7 @@ struct http_connection_t *net_http_connection_new(const char *url,
       return NULL;
    if (!(conn = (struct http_connection_t*)calloc(1, sizeof(*conn))))
       return NULL;
+   conn->cancel_fd = -1;
    if (method)
    {
       conn->method = strdup(method);
@@ -1007,6 +1024,7 @@ void net_http_connection_free(struct http_connection_t *conn)
    if (conn->auth)
       free(conn->auth);
 
+   free(conn->address);
    free(conn);
 }
 
@@ -1023,6 +1041,35 @@ void net_http_connection_set_redirects(
       struct http_connection_t *conn, bool follow)
 {
    conn->no_redirect = !follow;
+}
+
+bool net_http_connection_set_address(
+      struct http_connection_t *conn, const char *address)
+{
+   char *copy = NULL;
+   if (address && !(copy = strdup(address)))
+      return false;
+   free(conn->address);
+   conn->address = copy;
+   return true;
+}
+
+void net_http_connection_set_http10(
+      struct http_connection_t *conn, bool http10)
+{
+   conn->http10 = http10;
+}
+
+void net_http_connection_keep_head(
+      struct http_connection_t *conn, bool keep)
+{
+   conn->keep_head = keep;
+}
+
+void net_http_connection_set_cancel(
+      struct http_connection_t *conn, int fd)
+{
+   conn->cancel_fd = fd;
 }
 
 void net_http_connection_set_headers(
@@ -1582,8 +1629,14 @@ struct http_t *net_http_new(struct http_connection_t *conn)
    conn->headers           = NULL;
    state->request.auth     = conn->auth;
    conn->auth              = NULL;
+   state->request.address  = conn->address;
+   conn->address           = NULL;
    state->request.port     = conn->port;
+   state->request.http10   = conn->http10;
    state->no_redirect      = conn->no_redirect;
+   state->keep_head        = conn->keep_head;
+   state->cancel_fd        = conn->cancel_fd;
+   state->cancellable      = conn->cancel_fd >= 0;
 
    state->response.status  = -1;
    state->sink                  = conn->sink;
@@ -1634,6 +1687,79 @@ struct http_t *net_http_new_isolated(struct http_connection_t *conn)
    if (state)
       state->isolated = true;
    return state;
+}
+
+/* The host or address to look up and connect to.  The Host header, the
+ * TLS server name and redirects go by request.domain. */
+static const char *net_http_dial_host(const struct http_t *state)
+{
+   return state->request.address
+      ? state->request.address : state->request.domain;
+}
+
+/* The pool goes by domain and port, which say nothing of a caller's own
+ * address or TLS settings: such a transfer shares no connection. */
+static bool net_http_own_conn(const struct http_t *state)
+{
+   return state->tls || state->request.address;
+}
+
+/* As socket_wait(), ended by the caller's cancel descriptor too. */
+static bool net_http_socket_wait(const struct http_t *state,
+      int fd, bool *rd, bool *wr, int timeout_ms)
+{
+#ifdef NETWORK_HAVE_POLL
+   if (state->cancellable)
+   {
+      struct pollfd fds[2];
+      memset(fds, 0, sizeof(fds));
+      NET_POLL_FD(fd, &fds[0]);
+      NET_POLL_FD(state->cancel_fd, &fds[1]);
+      NET_POLL_EVENT(POLLIN, &fds[1]);
+      if (*rd)
+         NET_POLL_EVENT(POLLIN, &fds[0]);
+      if (*wr)
+         NET_POLL_EVENT(POLLOUT, &fds[0]);
+      if (socket_poll(fds, 2, timeout_ms) < 0)
+         return false;
+      *rd = *rd && NET_POLL_HAS_EVENT(POLLIN, &fds[0]);
+      *wr = *wr && NET_POLL_HAS_EVENT(POLLOUT, &fds[0]);
+      if (fds[1].revents)
+         return *rd = true;
+      return !NET_POLL_HAS_EVENT((POLLERR | POLLNVAL), &fds[0]);
+   }
+#endif
+   return socket_wait(fd, rd, wr, timeout_ms);
+}
+
+static bool net_http_cancelled(const struct http_t *state)
+{
+   bool rd = true;
+   if (!state->cancellable)
+      return false;
+   return !socket_wait(state->cancel_fd, &rd, NULL, 0) || rd;
+}
+
+/* socket_connect_with_timeout(), for as long as the transfer is not
+ * cancelled. */
+static bool net_http_socket_connect(const struct http_t *state,
+      int fd, struct addrinfo *addr, int timeout_ms)
+{
+#ifdef NETWORK_HAVE_POLL
+   if (state->cancellable)
+   {
+      int ret = socket_connect_begin(fd, addr);
+      if (ret == SOCKET_CONNECT_PENDING)
+      {
+         bool rd = false;
+         bool wr = true;
+         net_http_socket_wait(state, fd, &rd, &wr, timeout_ms);
+         ret     = socket_connect_step(fd, addr);
+      }
+      return ret == SOCKET_CONNECT_READY;
+   }
+#endif
+   return socket_connect_with_timeout(fd, addr, timeout_ms);
 }
 
 static struct addrinfo *net_http_resolve_addr(const char *domain, int port)
@@ -1753,15 +1879,15 @@ static bool net_http_new_socket(struct http_t *state)
    {
       if (state->private_addr)
          freeaddrinfo_retro(state->private_addr);
-      state->private_addr = net_http_resolve_addr(state->request.domain, state->request.port);
+      state->private_addr = net_http_resolve_addr(net_http_dial_host(state), state->request.port);
       return net_http_socket_from_addr(state, state->private_addr);
    }
-   entry = net_http_dns_cache_find(state->request.domain, state->request.port);
+   entry = net_http_dns_cache_find(net_http_dial_host(state), state->request.port);
    if (entry)
       return !net_http_dns_entry_valid(entry) || net_http_socket_from_addr(state, entry->addr);
    else
    {
-      entry = net_http_dns_cache_add(state->request.domain, state->request.port, NULL);
+      entry = net_http_dns_cache_add(net_http_dial_host(state), state->request.port, NULL);
       if (!entry)
       {
          net_http_log_transport_state(state, "dns_cache_alloc_failed", -1);
@@ -1802,7 +1928,7 @@ static bool net_http_connect(struct http_t *state)
     * (It used to be pinned with a user count, because another transfer
     * on another thread could run the expiry sweep mid-connect.) */
    dns_entry = state->isolated ? NULL : net_http_dns_cache_find(
-         state->request.domain, state->request.port);
+         net_http_dial_host(state), state->request.port);
    addr = state->isolated ? state->private_addr : (dns_entry ? dns_entry->addr : NULL);
    /* Normally populated by net_http_new_socket() just above, but the
     * entry can expire between the two calls, so this is not the
@@ -1916,10 +2042,10 @@ static bool net_http_connect(struct http_t *state)
    else
 #endif
    {
-      for (next_addr = addr; next_addr && conn->fd >= 0;
+      for (next_addr = addr; next_addr && conn->fd >= 0 && !net_http_cancelled(state);
             conn->fd = net_http_socket_next(&next_addr))
       {
-         if (socket_connect_with_timeout(conn->fd, next_addr, 5000))
+         if (net_http_socket_connect(state, conn->fd, next_addr, 5000))
          {
             conn->connected = true;
             connected = true;
@@ -1927,10 +2053,13 @@ static bool net_http_connect(struct http_t *state)
          }
 
          net_http_note_socket_error(state);
-         net_http_log_transport_state(state, "socket_connect_failed", -1);
+         net_http_log_transport_state(state, net_http_cancelled(state)
+               ? "cancelled" : "socket_connect_failed", -1);
          socket_close(conn->fd);
+         conn->fd = -1;
       }
-      conn->fd    = -1; /* already closed */
+      if (net_http_cancelled(state))
+         net_http_log_transport_state(state, "cancelled", -1);
       net_http_conn_pool_remove(conn);
       state->conn = NULL;
       state->err  = true;
@@ -2075,7 +2204,8 @@ static bool net_http_build_head(struct http_t *state)
    n = net_http_put(h, n, method);
    n = net_http_put(h, n, " /");
    n = net_http_put(h, n, request->path);
-   n = net_http_put(h, n, " HTTP/1.1\r\nHost: ");
+   n = net_http_put(h, n, request->http10
+         ? " HTTP/1.0\r\nHost: " : " HTTP/1.1\r\nHost: ");
    n = net_http_put(h, n, request->domain);
    if (request->port && request->port != 80 && request->port != 443)
       n += (size_t)snprintf(h + n, cap - n, ":%i", request->port);
@@ -2315,6 +2445,7 @@ int net_http_fd(struct http_t *state)
 static void net_http_headers_clear(struct response *response)
 {
    response->hdr_len    = 0;
+   response->head_len   = 0;
    if (response->hdr)
       response->hdr[0]  = '\0';
    response->location   = 0;
@@ -2367,6 +2498,26 @@ static bool net_http_sink_due(const struct response *response)
    return response->buflen - response->pos < NET_HTTP_MIN_RECV_WINDOW;
 }
 
+/* Adds a line, its end included.  NET_HTTP_MAX_HEADER_BYTES bounds it. */
+static bool net_http_head_add(struct response *response,
+      const char *line, size_t len)
+{
+   if (response->head_len + len > response->head_cap)
+   {
+      char  *tmp;
+      size_t want = response->head_cap ? response->head_cap * 2 : 1024;
+      while (want < response->head_len + len)
+         want *= 2;
+      if (!(tmp = (char*)realloc(response->head, want)))
+         return false;
+      response->head     = tmp;
+      response->head_cap = want;
+   }
+   memcpy(response->head + response->head_len, line, len);
+   response->head_len += len;
+   return true;
+}
+
 static ssize_t net_http_receive_header(struct http_t *state, ssize_t len)
 {
    struct response *response = (struct response*)&state->response;
@@ -2389,6 +2540,14 @@ static ssize_t net_http_receive_header(struct http_t *state, ssize_t len)
       if (response->hdr_bytes > NET_HTTP_MAX_HEADER_BYTES)
       {
          net_http_log_transport_state(state, "header_too_large", -1);
+         response->part = P_DONE;
+         state->err     = true;
+         return -1;
+      }
+
+      if (state->keep_head && !net_http_head_add(response, scan,
+               (size_t)(lineend - scan) + 1))
+      {
          response->part = P_DONE;
          state->err     = true;
          return -1;
@@ -3355,14 +3514,20 @@ static bool net_http_redirect(struct http_t *state, const char *location)
 
    /* Credentials go only where the caller sent them: another host or
     * port gets the request without Authorization or Cookie.  Moving
-    * the same host from http onto https keeps them. */
-   if (state->request.headers || state->request.auth)
+    * the same host from http onto https keeps them.  The caller's
+    * address is that host's alone, on any port. */
+   if (state->request.headers || state->request.auth || state->request.address)
    {
       bool same_host = strlen(state->request.domain) == host_len
             && !strncasecmp(new_target, state->request.domain, host_len);
       bool same_port = port == state->request.port
             || (!state->ssl && ssl
                   && state->request.port == 80 && port == 443);
+      if (!same_host)
+      {
+         free(state->request.address);
+         state->request.address = NULL;
+      }
       if (!same_host || !same_port)
       {
          if (state->request.headers)
@@ -3548,10 +3713,10 @@ static bool net_http_wait_dns(struct http_t *state, int timeout_ms)
       int key;
       retro_time_t now;
 
-      if (!net_http_dns_pending(state->request.domain, state->request.port))
+      if (!net_http_dns_pending(net_http_dial_host(state), state->request.port))
          return true;
       key = retro_eventcount_prepare_wait(&dns_cache_ec);
-      if (!net_http_dns_pending(state->request.domain, state->request.port))
+      if (!net_http_dns_pending(net_http_dial_host(state), state->request.port))
       {
          retro_eventcount_cancel_wait(&dns_cache_ec);
          return true;
@@ -3599,7 +3764,7 @@ bool net_http_wait(struct http_t *state, int timeout_ms)
    else
       wr = true;
 
-   if (!socket_wait(state->conn->fd, &rd, &wr, timeout_ms))
+   if (!net_http_socket_wait(state, state->conn->fd, &rd, &wr, timeout_ms))
       return false;
 
    return rd || wr;
@@ -3654,9 +3819,10 @@ bool net_http_update_budget(struct http_t *state,
    if (!state || state->err)
       return true;
 
-   if (net_http_stalled(state))
+   if (net_http_cancelled(state) || net_http_stalled(state))
    {
-      net_http_log_transport_state(state, "stalled", -1);
+      net_http_log_transport_state(state,
+            net_http_cancelled(state) ? "cancelled" : "stalled", -1);
       if (state->conn)
          net_http_conn_pool_remove(state->conn);
       state->conn             = NULL;
@@ -3674,7 +3840,7 @@ bool net_http_update_budget(struct http_t *state,
       /* A replayed request goes out on a connection of its own;
        * the pool is what it is recovering from. One with TLS settings
        * of its own never shares one. */
-      if (!state->isolated && !state->retried && !state->tls)
+      if (!state->isolated && !state->retried && !net_http_own_conn(state))
          state->conn = net_http_conn_pool_find(state->request.domain, state->request.port);
       state->conn_reused = (state->conn != NULL);
       if (!state->conn)
@@ -3920,7 +4086,7 @@ bool net_http_update_budget(struct http_t *state,
       state->conn = NULL;
    }
 
-   if (state->conn && state->tls)
+   if (state->conn && net_http_own_conn(state))
       net_http_conn_pool_remove(state->conn);
    else if (state->conn)
       net_http_conn_pool_release(state->conn);
@@ -4019,6 +4185,14 @@ const char *net_http_header(struct http_t *state, const char *name)
    if (!state || state->response.status < 0 || !state->response.hdr)
       return NULL;
    return net_http_header_value(state->response.hdr, name);
+}
+
+const char *net_http_head(struct http_t *state, size_t *len)
+{
+   bool there = state && state->response.status >= 0 && state->response.head;
+   if (len)
+      *len = there ? state->response.head_len : 0;
+   return there ? state->response.head : NULL;
 }
 
 char *net_http_headers_take(struct http_t *state, bool accept_err)
@@ -4162,6 +4336,8 @@ void net_http_delete(struct http_t *state)
       free(state->response.data);
    if (state->response.owns_headers)
       free(state->response.hdr);
+   free(state->response.head);
+   free(state->request.address);
    free(state->request.target);
    if (state->request.method)
       free(state->request.method);

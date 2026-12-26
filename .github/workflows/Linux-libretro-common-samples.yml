@@ -397,7 +397,8 @@ jobs:
             net_upnp_test
             net_mdns_test
             # net_http: a 3xx handed back unfollowed, a DELETE body's
-            # Content-Length, the caller's Accept-Encoding/User-Agent.
+            # Content-Length, the caller's Accept-Encoding/User-Agent, an
+            # address of the caller's, the kept head, HTTP/1.0, a cancel.
             net_http_options_test
             # socket_poll past FD_SETSIZE sockets.
             socket_poll_test

@@ -1,7 +1,8 @@
 /* net_http request options against a server on the loopback interface:
  * a 3xx handed back unfollowed, a body on a method other than POST/PUT
- * carrying its Content-Length, and the caller's Accept-Encoding and
- * User-Agent standing in for net_http's own. */
+ * carrying its Content-Length, the caller's Accept-Encoding and
+ * User-Agent standing in for net_http's own, an address of the caller's
+ * to connect to, the head as it was sent, HTTP/1.0, and a cancel. */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,8 +18,14 @@ static int fails;
 #define CHECK(cond, what) \
    do { if (!(cond)) { printf("FAIL: %s\n", what); fails++; } } while (0)
 
+static const char interim[] = "HTTP/1.1 100 Continue\r\nX-Early: 1\r\n\r\n";
+static const char odd_head[] =
+   "HTTP/1.1 200  Fine \r\ncontent-LENGTH:3\r\nX-Odd:  a  \nX-Odd: b\r\n\r\n";
+
 struct server
 {
+   unsigned port;
+   int  cancel;
    int  fd;
    int  requests;
    char last[4096]; /* the last request, head and body */
@@ -66,6 +73,31 @@ static void server_thread(void *data)
       }
       req[got] = '\0';
       memcpy(s->last, req, got + 1);
+      if (!strncmp(req, "GET /odd ", 9))
+      {
+         send(c, interim, (int)strlen(interim), 0);
+         send(c, odd_head, (int)strlen(odd_head), 0);
+         send(c, "odd", 3, 0);
+         socket_close(c);
+         continue;
+      }
+      if (!strncmp(req, "GET /silent ", 12))
+      {
+         /* The client waits by now: end that, and see it go. */
+         send(s->cancel, "x", 1, 0);
+         while (recv(c, req, sizeof(req), 0) > 0) { }
+         socket_close(c);
+         continue;
+      }
+      if (!strncmp(req, "GET /away ", 10))
+      {
+         char where[96];
+         snprintf(where, sizeof(where),
+               "Location: http://127.0.0.2:%u/elsewhere\r\n", s->port);
+         respond(c, "302 Found", where, "moved");
+         socket_close(c);
+         continue;
+      }
       if (!strncmp(req, "GET /redirect ", 14))
          respond(c, "302 Found", "Location: /elsewhere\r\n", "moved");
       else if (!strncmp(req, "GET /elsewhere ", 15))
@@ -122,6 +154,151 @@ static int fetch(const char *url, const char *method, const char *headers,
       *resp_headers = net_http_headers_take(http, true);
    net_http_delete(http);
    return status;
+}
+
+/* A connected pair would do, but Winsock has none: a socket connected to
+ * itself can be read once something is sent on it. */
+static int make_cancel(void)
+{
+   struct sockaddr_in addr;
+   socklen_t          alen = sizeof(addr);
+   int                fd   = (int)socket(AF_INET, SOCK_DGRAM, 0);
+   memset(&addr, 0, sizeof(addr));
+   addr.sin_family      = AF_INET;
+   addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+   if (     bind(fd, (struct sockaddr*)&addr, sizeof(addr))
+         || getsockname(fd, (struct sockaddr*)&addr, &alen)
+         || connect(fd, (struct sockaddr*)&addr, sizeof(addr)))
+      return -1;
+   return fd;
+}
+
+struct special
+{
+   const char *address;
+   const char *head;       /* expected */
+   const char *stage;      /* of the failure */
+   int         cancel;
+   bool        http10;
+   bool        isolated;
+};
+
+/* Runs a GET with those options. Returns the status. */
+static int fetch_special(const char *url, struct special *what,
+      char *body, size_t body_len)
+{
+   struct http_connection_t *conn = net_http_connection_new(url, "GET", NULL);
+   struct http_t            *http;
+   uint8_t                  *data;
+   const char               *head;
+   size_t                    len = 0;
+   int                       status;
+   if (!conn)
+      return -2;
+   while (!net_http_connection_iterate(conn)) { }
+   if (!net_http_connection_done(conn))
+      return -2;
+   net_http_connection_set_address(conn, what->address);
+   net_http_connection_set_http10(conn, what->http10);
+   net_http_connection_set_cancel(conn, what->cancel);
+   net_http_connection_keep_head(conn, what->head != NULL);
+   http = what->isolated ? net_http_new_isolated(conn) : net_http_new(conn);
+   net_http_connection_free(conn);
+   while (!net_http_update(http, NULL, NULL))
+      net_http_wait(http, 20000);
+   status      = net_http_status(http);
+   what->stage = net_http_failure(http, NULL);
+   head        = net_http_head(http, &len);
+   if (what->head)
+      CHECK(head && len == strlen(what->head)
+            && !memcmp(head, what->head, len), "the head as it was sent");
+   else
+      CHECK(!head && !len, "no head unless asked for");
+   data    = net_http_data(http, &len, true);
+   body[0] = '\0';
+   if (data && len < body_len)
+   {
+      memcpy(body, data, len);
+      body[len] = '\0';
+   }
+   free(data);
+   net_http_delete(http);
+   return status;
+}
+
+static void cancel_thread(void *data)
+{
+   send(*(int*)data, "x", 1, 0);
+}
+
+static void test_special(struct server *s)
+{
+   struct special what;
+   char           url[128], host[64], body[256];
+   sthread_t     *t;
+   int            fd = make_cancel();
+   int            i;
+
+   CHECK(fd >= 0, "a cancel descriptor");
+   s->cancel = fd;
+   for (i = 0; i < 2; i++)
+   {
+      memset(&what, 0, sizeof(what));
+      what.isolated = i == 1;
+      what.address  = "127.0.0.1";
+      what.cancel   = -1;
+
+      /* 1: another address than the name's, which nothing can resolve */
+      snprintf(url, sizeof(url), "http://name.invalid:%u/item", s->port);
+      snprintf(host, sizeof(host), "\r\nHost: name.invalid:%u\r\n", s->port);
+      CHECK(fetch_special(url, &what, body, sizeof(body)) == 200
+            && !strcmp(body, "ok"), "own address: reached");
+      CHECK(strstr(s->last, host) && strstr(s->last, "GET /item HTTP/1.1\r\n"),
+            "own address: the URL's Host");
+
+      /* 2 and 3: a redirect on the same host keeps to it */
+      snprintf(url, sizeof(url), "http://name.invalid:%u/redirect", s->port);
+      CHECK(fetch_special(url, &what, body, sizeof(body)) == 200
+            && !strcmp(body, "here") && strstr(s->last, host),
+            "own address: same host after a redirect");
+
+      /* 4: and one to another host doesn't */
+      snprintf(url, sizeof(url), "http://name.invalid:%u/away", s->port);
+      CHECK(fetch_special(url, &what, body, sizeof(body)) == -1,
+            "own address: not for another host");
+
+      /* 5: the head, odd as it is, without the interim one */
+      snprintf(url, sizeof(url), "http://name.invalid:%u/odd", s->port);
+      what.head   = odd_head;
+      what.http10 = true;
+      CHECK(fetch_special(url, &what, body, sizeof(body)) == 200
+            && !strcmp(body, "odd"), "kept head: the response");
+      CHECK(!strncmp(s->last, "GET /odd HTTP/1.0\r\n", 19), "HTTP/1.0");
+      what.head   = NULL;
+      what.http10 = false;
+
+      /* 6: a server that cancels instead of answering */
+      snprintf(url, sizeof(url), "http://name.invalid:%u/silent", s->port);
+      what.cancel = fd;
+      CHECK(fetch_special(url, &what, body, sizeof(body)) == -1
+            && what.stage && !strcmp(what.stage, "cancelled"),
+            "cancelled while waiting");
+
+      /* Cancelled for good */
+      CHECK(fetch_special(url, &what, body, sizeof(body)) == -1
+            && what.stage && !strcmp(what.stage, "cancelled"),
+            "cancelled before it starts");
+      recv(fd, body, sizeof(body), 0);
+
+      /* Nothing answers there: a connect ends, too. */
+      what.address = "10.255.255.1";
+      t            = sthread_create(cancel_thread, &fd);
+      CHECK(fetch_special(url, &what, body, sizeof(body)) == -1,
+            "cancelled while connecting");
+      sthread_join(t);
+      recv(fd, body, sizeof(body), 0);
+   }
+   socket_close(fd);
 }
 
 /* Lines of the request head starting with @name, in any case. */
@@ -197,6 +374,7 @@ int main(void)
       return 1;
    }
    port       = ntohs(addr.sin_port);
+   s.port     = port;
    s.requests = 7;
    t          = sthread_create(server_thread, &s);
 
@@ -248,6 +426,12 @@ int main(void)
    CHECK(status == 200 && strstr(s.last, "Content-Length: 8\r\n")
          && strstr(s.last, "\r\n\r\naW1hZ2U="), "owned POST body");
 
+   sthread_join(t);
+
+   /* Those that get to the server */
+   s.requests = 2 * 6;
+   t          = sthread_create(server_thread, &s);
+   test_special(&s);
    sthread_join(t);
    socket_close(s.fd);
    net_http_deinit();
