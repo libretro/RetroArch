@@ -4444,6 +4444,14 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          video_driver_state_t *video_st = video_state_get_ptr();
          struct retro_framebuffer *fb   = (struct retro_framebuffer*)data;
 
+#ifdef HAVE_VIDEO_FILTER
+         /* The driver's memory is the filter's to draw into, and
+          * remade at the filter's size: a core's frame in it would be
+          * gone before the filter read it. Threaded video lends its
+          * own. */
+         if (video_st->state_filter && !video_driver_thread_wrapper_active())
+            return false;
+#endif
          if (
                   video_st->poke
                && video_st->poke->get_current_software_framebuffer
