@@ -1283,6 +1283,160 @@ size_t cpu_features_get_processor_order(unsigned *s, size_t len)
    return cpu_features_processor_order_masked(mask, s, len);
 }
 
+#if (defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)) || defined(__linux__)
+/* The processors behind one last-level cache */
+struct cpu_cache_group
+{
+   uint64_t mask;
+   unsigned cls;   /* the highest class among them */
+   unsigned llc;   /* KiB */
+   unsigned cores; /* physical ones */
+};
+
+static uint64_t cpu_cache_group_pick(const struct cpu_cache_group *groups,
+      unsigned count, unsigned min_cores)
+{
+   const struct cpu_cache_group *best = NULL;
+   unsigned cls = 0;
+   unsigned i;
+
+   if (count < 2)
+      return 0;
+   for (i = 0; i < count; i++)
+      if (groups[i].cls > cls)
+         cls = groups[i].cls;
+   for (i = 0; i < count; i++)
+   {
+      const struct cpu_cache_group *g = &groups[i];
+
+      if (g->cls != cls || g->cores < min_cores)
+         continue;
+      if (     !best
+            || g->llc > best->llc
+            || (g->llc == best->llc && g->cores > best->cores))
+         best = g;
+   }
+   return best ? best->mask : 0;
+}
+
+/* Restricted to the processors in @allowed. Split from the public
+ * function so a test can give it a fixture's. */
+static uint64_t cpu_features_shared_cache_masked(uint64_t allowed,
+      unsigned min_cores)
+{
+   struct cpu_cache_group groups[64];
+   unsigned char klass[CPU_CLASS_MAX_IDS];
+   size_t        n_class = cpu_class_read(klass, sizeof(klass));
+   unsigned      count   = 0;
+   unsigned      i, j;
+
+   memset(groups, 0, sizeof(groups));
+
+#if defined(_WIN32)
+   {
+      DWORD records = 0;
+      DWORD r;
+      SYSTEM_LOGICAL_PROCESSOR_INFORMATION *buf = cpu_win32_slpi(&records);
+
+      if (!buf)
+         return 0;
+      for (r = 0; r < records && count < 64; r++)
+      {
+         uint64_t mask = (uint64_t)buf[r].ProcessorMask & allowed;
+
+         if (     buf[r].Relationship != RelationCache
+               || buf[r].Cache.Level  != 3
+               || !mask)
+            continue;
+         groups[count].mask = mask;
+         groups[count].llc  = (unsigned)(buf[r].Cache.Size / 1024);
+         count++;
+      }
+      for (r = 0; r < records; r++)
+         if (buf[r].Relationship == RelationProcessorCore)
+            for (j = 0; j < count; j++)
+               if (groups[j].mask & (uint64_t)buf[r].ProcessorMask)
+                  groups[j].cores++;
+      free(buf);
+   }
+#else
+   {
+      /* A group is known by the first processor in its cache's list, a
+       * core by the first in its siblings' */
+      unsigned char first_of[64];
+      uint64_t      cores = 0;
+
+      for (i = 0; i < 64; i++)
+      {
+         char     path[512];
+         unsigned first;
+
+         if (!((allowed >> i) & 1))
+            continue;
+         snprintf(path, sizeof(path),
+               CPU_CLASS_SYSFS "/cpu%u/cache/index3/shared_cpu_list", i);
+         first = sysfs_read_uint(path, 64);
+         if (first >= 64)
+            continue;
+         for (j = 0; j < count; j++)
+            if (first_of[j] == first)
+               break;
+         if (j == count)
+         {
+            first_of[count]     = (unsigned char)first;
+            groups[count].llc   = sysfs_read_llc_kib(i);
+            count++;
+         }
+         groups[j].mask |= (uint64_t)1 << i;
+
+         snprintf(path, sizeof(path),
+               CPU_CLASS_SYSFS "/cpu%u/topology/thread_siblings_list", i);
+         first = sysfs_read_uint(path, i);
+         if (first >= 64)
+            first = i;
+         if (!((cores >> first) & 1))
+            groups[j].cores++;
+         cores |= (uint64_t)1 << first;
+      }
+   }
+#endif
+
+   for (i = 0; i < 64 && i < n_class; i++)
+      for (j = 0; j < count; j++)
+         if (((groups[j].mask >> i) & 1) && klass[i] > groups[j].cls)
+            groups[j].cls = klass[i];
+
+   return cpu_cache_group_pick(groups, count, min_cores);
+}
+#endif
+
+uint64_t cpu_features_get_shared_cache_mask(unsigned min_cores)
+{
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+   DWORD_PTR proc = 0, sys = 0;
+
+   if (!GetProcessAffinityMask(GetCurrentProcess(), &proc, &sys) || !proc)
+      return 0;
+   return cpu_features_shared_cache_masked((uint64_t)proc, min_cores);
+#elif defined(__linux__)
+   unsigned long bits[CPU_CLASS_MAX_IDS / (8 * sizeof(unsigned long))];
+   uint64_t      allowed = 0;
+   unsigned      i;
+
+   memset(bits, 0, sizeof(bits));
+   if (syscall(__NR_sched_getaffinity, 0, sizeof(bits), bits) <= 0)
+      return 0;
+   for (i = 0; i < 64; i++)
+      if ((bits[i / (8 * sizeof(unsigned long))]
+               >> (i % (8 * sizeof(unsigned long)))) & 1ul)
+         allowed |= (uint64_t)1 << i;
+   return cpu_features_shared_cache_masked(allowed, min_cores);
+#else
+   (void)min_cores;
+   return 0;
+#endif
+}
+
 unsigned cpu_features_get_core_amount_physical(void)
 {
    unsigned logical = cpu_features_get_core_amount();

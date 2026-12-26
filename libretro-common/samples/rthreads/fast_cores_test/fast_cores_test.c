@@ -150,6 +150,39 @@ static void expect_order(const char *name, unsigned alo, unsigned ahi,
    }
 }
 
+/* shared_cpu_list and size of the level-3 cache behind CPUs [lo,hi]. */
+static void put_llc(unsigned lo, unsigned hi, const char *size)
+{
+   unsigned i;
+   for (i = lo; i <= hi; i++)
+   {
+      char rel[128], text[32];
+      snprintf(text, sizeof(text), "%u-%u\n", lo, hi);
+      snprintf(rel, sizeof(rel), "cpu%u/cache/index3/shared_cpu_list", i);
+      put(rel, text);
+      snprintf(rel, sizeof(rel), "cpu%u/cache/index3/size", i);
+      put(rel, size);
+   }
+}
+
+/* The mask of the shared cache a caller with use for @cores is given. */
+static void expect_cache(const char *name, uint64_t allowed, unsigned cores,
+      uint64_t want)
+{
+   uint64_t got = cpu_features_shared_cache_masked(allowed, cores);
+
+   if (got == want)
+      printf("ok   %-44s cache mask %08lx%08lx\n", name,
+            (unsigned long)(got >> 32), (unsigned long)(got & 0xffffffff));
+   else
+   {
+      printf("FAIL %-44s cache mask %08lx%08lx, want %08lx%08lx\n", name,
+            (unsigned long)(got >> 32), (unsigned long)(got & 0xffffffff),
+            (unsigned long)(want >> 32), (unsigned long)(want & 0xffffffff));
+      fails++;
+   }
+}
+
 /* thread_siblings_list naming only itself, for CPUs [lo,hi]. */
 static void put_smt_single(unsigned lo, unsigned hi)
 {
@@ -373,8 +406,53 @@ int main(void)
       expect_order("x3d, affinity on frequency CCD", 16, 31, want, 4);
    }
 
+   put_llc(0, 15, "98304K\n");
+   put_llc(16, 31, "32768K\n");
+   expect_cache("x3d: the V-cache CCD", 0xffffffff, 6, 0xffff);
+   expect_cache("x3d: 8 cores are enough for 8", 0xffffffff, 8, 0xffff);
+   expect_cache("x3d: no CCD has 9 cores", 0xffffffff, 9, 0);
+   expect_cache("x3d, 4 cores of the V-cache CCD allowed", 0xffff00ff, 6, 0xffff0000u);
+   expect_cache("x3d, affinity on one CCD: no choice", 0xffff0000u, 6, 0);
+   put_llc(0, 15, "32768K\n");
+   expect_cache("two CCDs alike: the first", 0xffffffff, 6, 0xffff);
+
+   /* SMT siblings numbered in the upper half, as most Linux systems do */
+   fresh();
+   for (i = 0; i < 32; i++)
+   {
+      char rel[128], text[32];
+      snprintf(text, sizeof(text), "%u,%u\n", i & 15, (i & 15) + 16);
+      snprintf(rel, sizeof(rel), "cpu%u/topology/thread_siblings_list", i);
+      put(rel, text);
+      snprintf(text, sizeof(text), "%s\n", (i & 8) ? "8-15,24-31" : "0-7,16-23");
+      snprintf(rel, sizeof(rel), "cpu%u/cache/index3/shared_cpu_list", i);
+      put(rel, text);
+      snprintf(rel, sizeof(rel), "cpu%u/cache/index3/size", i);
+      put(rel, (i & 8) ? "98304K\n" : "32768K\n");
+   }
+   expect_cache("x3d, siblings 16 apart, V-cache second", 0xffffffff, 8, 0xff00ff00u);
+   expect_cache("the same, no CCD has 9 cores", 0xffffffff, 9, 0);
+
+   /* 4 big cores and 8 small ones with a cache for each: the big ones are
+    * too few, and the small ones are never taken for them */
+   fresh();
+   put("../../cpu_core/cpus", "0-7\n");
+   put("../../cpu_atom/cpus", "8-23\n");
+   put_smt_pairs(0, 23);
+   put_llc(0, 7, "16384K\n");
+   put_llc(8, 23, "8192K\n");
+   expect_cache("4 big + 8 small, 6 wanted", 0xffffff, 6, 0);
+   expect_cache("4 big + 8 small, 4 wanted", 0xffffff, 4, 0xff);
+
+   /* One cache for all */
+   fresh();
+   put_smt_pairs(0, 15);
+   put_llc(0, 15, "98304K\n");
+   expect_cache("one CCD: no choice", 0xffff, 6, 0);
+
    /* Nothing readable at all. */
    fresh();
+   expect_cache("empty sysfs: no choice", 0xff, 1, 0);
    expect("empty sysfs", 0, 7, NULL);
    expect_topology("empty sysfs: every thread its own fast core", 0, 3, 4, 0);
 
