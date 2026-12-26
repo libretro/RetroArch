@@ -680,7 +680,8 @@ static bool video_thread_spare_take(thread_video_t *thr, int take)
 
 /* Main thread: slot @s's buffer, moved as the spare is; false when it
  * is read by a frame in flight and there is none to move to */
-static bool video_thread_slot_writable(thread_video_t *thr, unsigned s, int take)
+static VIDEO_NOINLINE bool video_thread_slot_writable(thread_video_t *thr,
+      unsigned s, int take)
 {
    int i = video_thread_mem_writable_for(thr, thr->frame.slot[s].mem, take);
    if (i < 0)
