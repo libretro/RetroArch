@@ -1079,6 +1079,32 @@ static void choose_context_item(unsigned dims, enum msg_hash_enums id)
    point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
 }
 
+static void check_color_conversion(void)
+{
+   struct canvas_context c = {0};
+   unsigned r, g, b;
+   for (r = 0; r <= 255; r += 17)
+      for (g = 0; g <= 255; g += 17)
+         for (b = 0; b <= 255; b += 17)
+         {
+            c.color = (r << 24) | (g << 16) | (b << 8) | 127;
+            overlay_canvas_color_sync(&c);
+            assert(overlay_canvas_hsv_rgb(c.hue, c.saturation, c.brightness) ==
+                  (c.color >> 8));
+         }
+   c.hsv = true;
+   c.color = 0x80808060;
+   overlay_canvas_color_sync(&c);
+   overlay_canvas_color_set(&c, 0, 120);
+   assert(c.color == 0x80808060);
+   overlay_canvas_color_set(&c, 1, 100);
+   assert(c.color == 0x00800060);
+   overlay_canvas_color_set(&c, 2, 0);
+   overlay_canvas_color_set(&c, 0, 240);
+   overlay_canvas_color_set(&c, 2, 100);
+   assert(c.color == 0x0000ff60);
+}
+
 static void check_tools(unsigned dims, bool touch)
 {
    unsigned selected = 0, tap;
@@ -1178,6 +1204,19 @@ static void check_tools(unsigned dims, bool touch)
             point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
          point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
          assert(c->custom && c->channel == 0);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_UP);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+         assert(c->hsv && c->channel == 6 && c->color == initial);
+         assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+         point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_LEFT);
+         assert(c->hue == 359 && c->color == initial);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);
+         assert(c->hue == 0 && c->color == initial);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_UP);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+         point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
+         assert(!c->hsv && c->channel == 0 && c->color == initial);
          assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
          point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);
          assert(c->color == initial + 0x01000000u && picked_color == previous);
@@ -1198,6 +1237,11 @@ static void check_tools(unsigned dims, bool touch)
          assert(c->custom);
          initial = c->color;
          overlay_canvas_color_layout(dims, &picker);
+         sx = picker.x + picker.w / 6;
+         sy = picker.y + picker.row / 2;
+         point(&menu, dims, sx, sy, true, MENU_ACTION_NOOP);
+         point(&menu, dims, sx, sy, false, MENU_ACTION_NOOP);
+         assert(c->hsv && c->color == initial);
          sx = picker.x + picker.w / 2;
          sy = picker.y + 4 * picker.row + picker.row / 2;
          point(&menu, dims, sx, sy, true, MENU_ACTION_NOOP);
@@ -1856,6 +1900,7 @@ int main(void)
    check_panel_size();
    check_context_menu(VIDEO_SCALE_PACK(800, 360));
    check_context_menu(VIDEO_SCALE_PACK(360, 800));
+   check_color_conversion();
    check_tools(VIDEO_SCALE_PACK(800, 360), false);
    check_tools(VIDEO_SCALE_PACK(360, 800), true);
    check_pages(VIDEO_SCALE_PACK(800, 360));

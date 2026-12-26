@@ -89,6 +89,8 @@ struct canvas_context
    bool custom;
    unsigned channel;
    uint32_t color, original_color;
+   bool hsv;
+   float hue, saturation, brightness;
    char current_binding[48];
    bool can_fit, fit_portrait, can_pair;
    bool pages, new_page, confirm_page, can_link, linked, transfer;
@@ -1212,6 +1214,78 @@ static unsigned overlay_canvas_gallery_layout(unsigned dims, struct canvas_panel
    return cols;
 }
 
+/* Keep the exact RGBA draft when switching views. Remember hue on
+ * grey and saturation on black so either slider can be set first. */
+static void overlay_canvas_color_sync(struct canvas_context *c)
+{
+   int r = c->color >> 24, g = (c->color >> 16) & 255, b = (c->color >> 8) & 255;
+   int high = MAX(r, MAX(g, b));
+   int range = high - MIN(r, MIN(g, b));
+   c->brightness = high / 255.0f;
+   if (high)
+      c->saturation = (float)range / high;
+   if (range)
+   {
+      float sector = high == r ? (float)(g - b) / range :
+            high == g ? 2 + (float)(b - r) / range : 4 + (float)(r - g) / range;
+      c->hue = 60 * (sector < 0 ? sector + 6 : sector);
+   }
+}
+
+static uint32_t overlay_canvas_hsv_rgb(float hue, float saturation, float brightness)
+{
+   float sector = hue / 60;
+   unsigned i = (unsigned)sector;
+   float fraction = sector - i;
+   unsigned high = (unsigned)(255 * brightness + 0.5f);
+   unsigned low = (unsigned)(255 * brightness * (1 - saturation) + 0.5f);
+   unsigned mid = (unsigned)(255 * brightness *
+         (1 - saturation * ((i & 1) ? fraction : 1 - fraction)) + 0.5f);
+   switch (i)
+   {
+      case 0: return (high << 16) | (mid << 8) | low;
+      case 1: return (mid << 16) | (high << 8) | low;
+      case 2: return (low << 16) | (high << 8) | mid;
+      case 3: return (low << 16) | (mid << 8) | high;
+      case 4: return (mid << 16) | (low << 8) | high;
+      default: return (high << 16) | (low << 8) | mid;
+   }
+}
+
+static unsigned overlay_canvas_color_value(const struct canvas_context *c, unsigned i)
+{
+   if (!c->hsv || i == 3)
+      return (c->color >> (24 - 8 * i)) & 255;
+   if (i == 0)
+      return (unsigned)(c->hue + 0.5f) % 360;
+   return (unsigned)((i == 1 ? c->saturation : c->brightness) * 100 + 0.5f);
+}
+
+static int overlay_canvas_color_max(const struct canvas_context *c, unsigned i)
+{
+   return !c->hsv || i == 3 ? 255 : i == 0 ? 359 : 100;
+}
+
+static void overlay_canvas_color_set(struct canvas_context *c, unsigned i, unsigned value)
+{
+   if (!c->hsv || i == 3)
+   {
+      unsigned shift = 24 - 8 * i;
+      c->color = (c->color & ~(255u << shift)) | (value << shift);
+      if (i != 3)
+         overlay_canvas_color_sync(c);
+      return;
+   }
+   if (!i)
+      c->hue = (float)value;
+   else if (i == 1)
+      c->saturation = value / 100.0f;
+   else
+      c->brightness = value / 100.0f;
+   c->color = (overlay_canvas_hsv_rgb(c->hue, c->saturation, c->brightness) << 8)
+         | (c->color & 255);
+}
+
 /* A draft belongs to the picker. Only Apply writes to the editor. */
 static void overlay_canvas_color_layout(unsigned dims, struct canvas_panel *p)
 {
@@ -1228,10 +1302,12 @@ static enum msg_hash_enums overlay_canvas_color_input(unsigned dims,
 {
    struct canvas_context *ctx = &overlay_canvas.context;
    struct canvas_panel p;
-   unsigned hit = 6;
+   unsigned hit = 7;
    bool accept = action == MENU_ACTION_OK;
    overlay_canvas_color_layout(dims, &p);
-   if (px >= p.x && px < p.x + p.w && py >= p.y + p.row && py < p.y + 6 * p.row)
+   if (px >= p.x && px < p.x + p.w / 3 && py >= p.y && py < p.y + p.row)
+      hit = 6;
+   else if (px >= p.x && px < p.x + p.w && py >= p.y + p.row && py < p.y + 6 * p.row)
    {
       hit = (py - p.y) / p.row - 1;
       if (hit == 4 && px >= p.x + p.w / 2)
@@ -1239,8 +1315,8 @@ static enum msg_hash_enums overlay_canvas_color_input(unsigned dims,
    }
    if (down && !overlay_canvas.pressed)
    {
-      overlay_canvas.choosing = hit < 6;
-      if (hit < 6)
+      overlay_canvas.choosing = hit < 7;
+      if (hit < 7)
          ctx->channel = hit;
       else if (px < p.x || px >= p.x + p.w || py < p.y || py >= p.y + 6 * p.row)
          dismiss = true;
@@ -1254,26 +1330,35 @@ static enum msg_hash_enums overlay_canvas_color_input(unsigned dims,
       }
    }
    else if (action == MENU_ACTION_UP)
-      ctx->channel = ctx->channel >= 4 ? 3 : ctx->channel ? ctx->channel - 1 : 4;
+      ctx->channel = ctx->channel == 6 ? 4 : ctx->channel >= 4 ? 3 :
+            ctx->channel ? ctx->channel - 1 : 6;
    else if (action == MENU_ACTION_DOWN)
-      ctx->channel = ctx->channel >= 4 ? 0 : ctx->channel + 1;
-   else if (hover && !down && hit < 6 && action == MENU_ACTION_NOOP)
+      ctx->channel = ctx->channel == 6 ? 0 : ctx->channel >= 4 ? 6 : ctx->channel + 1;
+   else if (hover && !down && hit < 7 && action == MENU_ACTION_NOOP)
       ctx->channel = hit;
 
-   if (ctx->channel < 4)
+   if (ctx->channel == 6)
    {
-      unsigned shift = 24 - 8 * ctx->channel;
-      int value = (ctx->color >> shift) & 255;
+      if (accept || action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
+         ctx->hsv = !ctx->hsv;
+      accept = false;
+   }
+   else if (ctx->channel < 4)
+   {
+      int limit = overlay_canvas_color_max(ctx, ctx->channel);
+      int old = overlay_canvas_color_value(ctx, ctx->channel);
+      int value = old;
       if (overlay_canvas.choosing)
       {
          int left = p.x + p.w / 4, span = MAX(1, p.w - p.w / 4 - p.w / 16 - 1);
-         value = (MAX(0, MIN(span, px - left)) * 255 + span / 2) / span;
+         value = (MAX(0, MIN(span, px - left)) * limit + span / 2) / span;
       }
-      else if (action == MENU_ACTION_LEFT && value)
-         value--;
-      else if (action == MENU_ACTION_RIGHT && value < 255)
-         value++;
-      ctx->color = (ctx->color & ~(255u << shift)) | ((uint32_t)value << shift);
+      else if (action == MENU_ACTION_LEFT)
+         value = value ? value - 1 : limit == 359 ? limit : 0;
+      else if (action == MENU_ACTION_RIGHT)
+         value = value < limit ? value + 1 : limit == 359 ? 0 : limit;
+      if (value != old)
+         overlay_canvas_color_set(ctx, ctx->channel, value);
       if (accept)
       {
          ctx->channel = 4;
@@ -1346,6 +1431,9 @@ static enum msg_hash_enums overlay_canvas_gallery_input(unsigned dims,
    {
       ctx->custom = true;
       ctx->original_color = ctx->color;
+      ctx->hsv = false;
+      ctx->hue = ctx->saturation = 0;
+      overlay_canvas_color_sync(ctx);
       ctx->channel = 0;
       return MSG_UNKNOWN;
    }
@@ -2349,7 +2437,12 @@ static void overlay_canvas_color_draw(void *ctx, unsigned dims,
    font = MAX(1, MIN(p.w / 16, p.row / 3));
    rect(ctx, dims, p.x, p.y, p.w, p.row * 5, 0xff343c47);
    snprintf(text, sizeof(text), "#%08lX", (unsigned long)c->color);
-   label(ctx, dims, p.x + p.w / 4, p.y + p.row / 2, font, text, 0xffffffff);
+   rect(ctx, dims, p.x, p.y, p.w / 3, p.row,
+         c->channel == 6 ? 0xff48dacc : 0xff24303c);
+   label(ctx, dims, p.x + p.w / 6, p.y + p.row / 2, MAX(1, MIN(font, p.w / 20)),
+         c->hsv ? "HSV / RGB" : "RGB / HSV", c->channel == 6 ? 0xff101418 : 0xff48dacc);
+   label(ctx, dims, p.x + p.w / 2, p.y + p.row / 2, MAX(1, MIN(font, p.w / 20)),
+         text, 0xffffffff);
    /* Composite the draft over both dark and light backgrounds. */
    for (i = 0; i < 2; i++)
    {
@@ -2357,23 +2450,41 @@ static void overlay_canvas_color_draw(void *ctx, unsigned dims,
       uint32_t sample = 0xff000000u;
       for (shift = 0; shift < 24; shift += 8)
          sample |= ((((c->color >> (shift + 8)) & 255) * a + bg * (255 - a) + 127) / 255) << shift;
-      rect(ctx, dims, p.x + p.w / 2 + i * (p.w / 5), p.y + p.row / 8,
-            p.w / 5, p.row * 3 / 4, sample);
+      rect(ctx, dims, p.x + p.w * 2 / 3 + i * (p.w / 6), p.y + p.row / 8,
+            p.w / 6, p.row * 3 / 4, sample);
    }
    for (i = 0; i < 4; i++)
    {
       static const uint32_t colors[] = {0xffff7070, 0xff72ce8c, 0xff65aaff, 0xffffffff};
-      unsigned value = (c->color >> (24 - 8 * i)) & 255;
+      unsigned value = overlay_canvas_color_value(c, i);
+      int limit = overlay_canvas_color_max(c, i);
       int y = p.y + (i + 1) * p.row;
       int thumb = MAX(1, MIN(span, p.row / 10));
-      int offset = ((span - thumb) * value + 127) / 255;
+      int offset = ((span - thumb) * value + limit / 2) / limit;
       if (i == c->channel)
          rect(ctx, dims, p.x, y, p.w, p.row, 0xff506372);
-      snprintf(text, sizeof(text), "%c %u", "RGBA"[i], value);
+      snprintf(text, sizeof(text), "%c %u%s", (c->hsv ? "HSVA" : "RGBA")[i],
+            value, limit == 100 ? "%" : "");
       label(ctx, dims, p.x + p.w / 8, y + p.row / 2, font, text, 0xffffffff);
-      rect(ctx, dims, left, y + p.row * 3 / 8, span, MAX(1, p.row / 4), 0xff19232e);
-      if (offset)
-         rect(ctx, dims, left, y + p.row * 3 / 8, offset, MAX(1, p.row / 4), colors[i]);
+      if (c->hsv && i < 3)
+      {
+         int k, steps = MIN(24, span);
+         for (k = 0; k < steps; k++)
+         {
+            int x = k * span / steps;
+            float t = (float)k / MAX(1, steps - 1);
+            uint32_t rgb = overlay_canvas_hsv_rgb(i ? c->hue : 359 * t,
+                  !i ? 1 : i == 1 ? t : c->saturation, i == 2 ? t : 1);
+            rect(ctx, dims, left + x, y + p.row * 3 / 8, (k + 1) * span / steps - x,
+                  MAX(1, p.row / 4), 0xff000000u | rgb);
+         }
+      }
+      else
+      {
+         rect(ctx, dims, left, y + p.row * 3 / 8, span, MAX(1, p.row / 4), 0xff19232e);
+         if (offset)
+            rect(ctx, dims, left, y + p.row * 3 / 8, offset, MAX(1, p.row / 4), colors[i]);
+      }
       rect(ctx, dims, left + offset, y + p.row / 5, thumb, MAX(1, p.row * 3 / 5),
             i == c->channel ? 0xff48dacc : 0xffffffff);
    }
