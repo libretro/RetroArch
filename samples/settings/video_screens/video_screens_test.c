@@ -6097,6 +6097,9 @@ static unsigned images_test_tex_calls(void)
 static void images_test_frames_begin(void)
 {
    images_test_begin();
+   /* What the stand-in can do is asked of it on the main thread, which
+    * is this one. No driver starts here to publish the answers. */
+   task_queue_init(false, NULL);
    config_get_ptr()->bools.video_windows_enable = false;
    window_test_poke.load_texture   = images_test_tex_load;
    window_test_poke.update_texture = images_test_tex_update;

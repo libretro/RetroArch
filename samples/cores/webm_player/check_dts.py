@@ -72,7 +72,9 @@ with tempfile.TemporaryDirectory() as temporary:
             layout = {1: 'mono', 2: 'stereo', 6: '5.1(side)'}[channels]
             extra = []
             if case == 'gap':
-                extra = ['-af', r'asetnsamples=n=512,aselect=not(between(t\,0.5\,1.0))']
+                # Later timestamps, not dropped sound: FFmpeg 8 closes the gap
+                # aselect leaves.
+                extra = ['-af', r'asetnsamples=n=512,asetpts=PTS+if(gte(T\,0.5)\,0.5/TB\,0)']
             elif case == 'overlap':
                 extra = ['-af', r'asetnsamples=n=512,asetpts=PTS-if(gte(T\,1)\,0.5/TB\,0)']
             subprocess.run([ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i',

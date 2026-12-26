@@ -116,18 +116,18 @@ static void test_icon_mvp(void)
    static gfx_display_ctx_driver_t driver;
    math_matrix_4x4 base = {{1.0f}};
    math_matrix_4x4 zero = {{0}};
-   math_matrix_4x4 *fallback = materialui_icon_mvp(&display, &base);
+   math_matrix_4x4 *fallback = gfx_display_icon_mvp(&display, &base);
    CHECK("missing display driver keeps a zero matrix",
          fallback && !memcmp(fallback, &zero, sizeof(zero)));
    display.dispctx = &driver;
    driver.get_default_mvp = test_icon_default_mvp;
    CHECK("icons borrow the current driver matrix",
-         materialui_icon_mvp(&display, &base) == &base);
+         gfx_display_icon_mvp(&display, &base) == &base);
    CHECK("missing MVP keeps the fallback",
-         materialui_icon_mvp(&display, NULL) == fallback);
+         gfx_display_icon_mvp(&display, NULL) == fallback);
    driver.handles_transform = true;
    CHECK("driver-managed transforms keep the fallback matrix",
-         materialui_icon_mvp(&display, &base) == fallback);
+         gfx_display_icon_mvp(&display, &base) == fallback);
    display.dispctx = NULL;
    driver.handles_transform = false;
 }
