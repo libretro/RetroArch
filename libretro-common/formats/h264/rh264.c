@@ -87,6 +87,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <retro_atomic.h>
+#include <retro_endianness.h>
 #ifdef HAVE_THREADS
 #include <rthreads/rthreads.h>
 #include <rthreads/retro_eventcount.h>
@@ -95,9 +96,6 @@
 
 #include <compat/intrinsics.h>
 
-#if defined(_MSC_VER)
-#include <intrin.h>   /* _byteswap_uint64 */
-#endif
 #if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
 #include <emmintrin.h>
 #define RH264_SSE2 1
@@ -146,21 +144,8 @@ RH264_BITS_INLINE uint32_t rh264_peek(const rh264_bits *b, int n)
    uint64_t acc;
    if (byte + 8 <= b->size)
    {
-#if defined(_MSC_VER)
       memcpy(&acc, b->buf + byte, 8);
-      acc = _byteswap_uint64(acc);
-#elif defined(__GNUC__) && defined(__BYTE_ORDER__) && \
-      (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
-      memcpy(&acc, b->buf + byte, 8);
-#elif defined(__GNUC__)
-      memcpy(&acc, b->buf + byte, 8);
-      acc = __builtin_bswap64(acc);
-#else
-      acc = ((uint64_t)b->buf[byte]   << 56) | ((uint64_t)b->buf[byte+1] << 48)
-          | ((uint64_t)b->buf[byte+2] << 40) | ((uint64_t)b->buf[byte+3] << 32)
-          | ((uint64_t)b->buf[byte+4] << 24) | ((uint64_t)b->buf[byte+5] << 16)
-          | ((uint64_t)b->buf[byte+6] <<  8) |  (uint64_t)b->buf[byte+7];
-#endif
+      acc = swap_if_little64(acc);
    }
    else
    {

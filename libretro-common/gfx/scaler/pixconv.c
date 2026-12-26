@@ -30,21 +30,12 @@
 #include <string.h>
 
 #include <retro_inline.h>
+#include <retro_endianness.h>
 
 #include <gfx/scaler/pixconv.h>
 
 #if _MSC_VER && _MSC_VER <= 1800
 #define SCALER_NO_SIMD
-#endif
-
-/* Byte order, for conv_bgr24_argb8888's word loads.  Unknown hosts get
- * the byte-at-a-time loop, which is right on either order. */
-#if (defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) \
-      || defined(_M_IX86) || defined(_M_X64) || defined(_M_ARM) \
-      || defined(_M_ARM64)
-#define PIXCONV_LITTLE_ENDIAN 1
-#else
-#define PIXCONV_LITTLE_ENDIAN 0
 #endif
 
 #ifdef SCALER_NO_SIMD
@@ -1185,7 +1176,7 @@ void conv_bgr24_argb8888(void *output_, const void *input_,
          res.val[3] = vdup_n_u8(0xffu);
          vst4_u8((uint8_t*)(output + w), res);
       }
-#elif PIXCONV_LITTLE_ENDIAN
+#elif RETRO_IS_LITTLE_ENDIAN
       /* Four pixels are three words on a little-endian host:
        * b0 g0 r0 b1 | g1 r1 b2 g2 | r2 b3 g3 r3. */
       for (; w + 4 <= width; w += 4, inp += 12)

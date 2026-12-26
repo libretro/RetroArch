@@ -156,6 +156,7 @@
 #include <encodings/rzstd.h>
 #include <encodings/xxh64.h>
 #include <retro_atomic.h>
+#include <retro_endianness.h>
 
 /* The decode loops spend much of their time on variable shifts, which
  * BMI2 does in one flagless instruction where baseline x86-64 takes
@@ -272,16 +273,8 @@ static uint32_t rzstd_rd32_safe(const uint8_t *p, size_t len, size_t at)
     * a description is read three times a frame. */
    if (at + 4 <= len)
    {
-#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) \
- && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
       memcpy(&v, p + at, 4);
-      return v;
-#else
-      return  (uint32_t)p[at]
-            | ((uint32_t)p[at + 1] << 8)
-            | ((uint32_t)p[at + 2] << 16)
-            | ((uint32_t)p[at + 3] << 24);
-#endif
+      return retro_le_to_cpu32(v);
    }
 
    for (i = 0; i < 4; i++)
@@ -438,22 +431,6 @@ typedef struct rzstd_rbits
    int            overrun;
 } rzstd_rbits_t;
 
-#if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) \
- && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-#define RZSTD_BIG_ENDIAN 1
-static INLINE uint64_t rzstd_bswap64(uint64_t v)
-{
-   return  ((v & 0x00000000000000ffULL) << 56)
-         | ((v & 0x000000000000ff00ULL) << 40)
-         | ((v & 0x0000000000ff0000ULL) << 24)
-         | ((v & 0x00000000ff000000ULL) <<  8)
-         | ((v & 0x000000ff00000000ULL) >>  8)
-         | ((v & 0x0000ff0000000000ULL) >> 24)
-         | ((v & 0x00ff000000000000ULL) >> 40)
-         | ((v & 0xff00000000000000ULL) >> 56);
-}
-#endif
-
 static INLINE void rzstd_rbits_fill(rzstd_rbits_t *b)
 {
    /* Nothing to do when the buffer is already deep enough. Worth its
@@ -477,9 +454,7 @@ static INLINE void rzstd_rbits_fill(rzstd_rbits_t *b)
       uint64_t v;
 
       memcpy(&v, b->base + b->pos - 8, 8);
-#ifdef RZSTD_BIG_ENDIAN
-      v = rzstd_bswap64(v);
-#endif
+      v = retro_le_to_cpu64(v);
       v      >>= (8 - take) * 8;
       b->pos  -= take;
       b->bits |= v << (64 - b->count - take * 8);
@@ -1447,7 +1422,7 @@ RZSTD_BODY_INLINE int rzstd_huf_decode_body(const rzstd_huf_t *huf, const uint8_
                   {
                      uint64_t w0 = 0, w1 = 0, w2 = 0, w3 = 0;
                      /* where in the word the i-th byte in memory is */
-#ifdef RZSTD_BIG_ENDIAN
+#ifdef MSB_FIRST
 #define RZSTD_LANE(i) (56 - (i) * 8)
 #else
 #define RZSTD_LANE(i) ((i) * 8)

@@ -1596,20 +1596,7 @@ static void rvp9_br_fill(rvp9_br *b)
       int nbytes = shift / 8 + 1;
       uint64_t big;
       memcpy(&big, b->buf, 8);
-#if defined(MSB_FIRST)
-      /* already big-endian in memory */
-#elif defined(__GNUC__)
-      big = __builtin_bswap64(big);
-#else
-      big = ((big & 0x00000000000000FFull) << 56)
-          | ((big & 0x000000000000FF00ull) << 40)
-          | ((big & 0x0000000000FF0000ull) << 24)
-          | ((big & 0x00000000FF000000ull) <<  8)
-          | ((big & 0x000000FF00000000ull) >>  8)
-          | ((big & 0x0000FF0000000000ull) >> 24)
-          | ((big & 0x00FF000000000000ull) >> 40)
-          | ((big & 0xFF00000000000000ull) >> 56);
-#endif
+      big       = swap_if_little64(big);
       big      &= ~0ull << (64 - 8 * nbytes);
       b->value |= big >> (b->count + 8);
       b->buf   += nbytes;

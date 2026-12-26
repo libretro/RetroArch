@@ -134,7 +134,8 @@ echo "== big-endian branches =="
 # header compiles its little-endian code there, so each must include it.
 BE="-U__BYTE_ORDER__ -D__BYTE_ORDER__=__ORDER_BIG_ENDIAN__ -DHAVE_RJPEG"
 BE_TU="libretro-common/formats/webp/rwebp.c libretro-common/formats/vp8/rvp8.c
-  libretro-common/formats/vp9/rvp9.c libretro-common/formats/bmp/rbmp.c
+  libretro-common/formats/vp9/rvp9.c libretro-common/formats/h264/rh264.c
+  libretro-common/formats/bmp/rbmp.c
   libretro-common/formats/bmp/rbmp_encode.c
   libretro-common/formats/jpeg/rjpeg.c libretro-common/formats/png/rpng.c
   libretro-common/formats/tga/rtga.c libretro-common/formats/pdf/rpdf.c
@@ -145,6 +146,7 @@ BE_TU="libretro-common/formats/webp/rwebp.c libretro-common/formats/vp8/rvp8.c
   libretro-common/formats/mp4/rmp4_video.c
   libretro-common/formats/webm/rwebm_audio.c
   libretro-common/encodings/encoding_rlz4.c
+  libretro-common/encodings/encoding_rzstd.c
   libretro-common/audio/audio_mixer.c"
 check "big-endian branches" \
   "$BE -Wdeclaration-after-statement -Werror=declaration-after-statement" $BE_TU

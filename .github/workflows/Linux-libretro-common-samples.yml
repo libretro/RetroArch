@@ -150,6 +150,7 @@ jobs:
             snprintf
             unbase64_test
             crc32_test
+            endianness_test
             # SHA-1/SHA-256 instructions against the scalar rounds; the
             # cross lanes below run the ARM ones.
             sha_hw_test

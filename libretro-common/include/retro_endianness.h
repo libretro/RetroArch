@@ -30,6 +30,7 @@
 #if defined(_MSC_VER) && _MSC_VER > 1200
 #define SWAP16 _byteswap_ushort
 #define SWAP32 _byteswap_ulong
+#define SWAP64 _byteswap_uint64
 #else
 /**
  * Swaps the byte order of a 16-bit unsigned integer.
@@ -63,7 +64,14 @@ static INLINE uint32_t retro_swap16x2(uint32_t value)
    return ((value & 0xff00ff00U) >> 8) | ((value & 0x00ff00ffU) << 8);
 }
 
-#if defined(_MSC_VER) && _MSC_VER <= 1200
+#if defined(_MSC_VER) && _MSC_VER > 1200
+/* SWAP64 is the compiler's, above */
+/* GCC's own is longer than its reading of the one below on PowerPC */
+#elif !defined(__ppc__) && !defined(__powerpc__) \
+   && (defined(__clang__) || (defined(__GNUC__) \
+      && (__GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 3))))
+#define SWAP64 __builtin_bswap64
+#elif defined(_MSC_VER)
 static INLINE uint64_t SWAP64(uint64_t val)
 {
   return
@@ -109,7 +117,8 @@ static INLINE uint64_t SWAP64(uint64_t val)
 /* MSVC can run on _M_ALPHA and _M_IA64 too, but they're both bi-endian; need to find what mode MSVC runs them at */
 #error "unknown platform, can't determine endianness"
 #endif
-#else
+#elif defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) \
+   && defined(__ORDER_LITTLE_ENDIAN__)
 #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
 #ifndef MSB_FIRST
 #define MSB_FIRST 1
@@ -121,6 +130,24 @@ static INLINE uint64_t SWAP64(uint64_t val)
 #else
 #error "Invalid endianness macros"
 #endif
+/* GCC before 4.6 has none of the three, and undefined names compare
+ * equal. What it has is a macro for the byte order or the CPU. */
+#elif defined(__BIG_ENDIAN__) || defined(__MIPSEB__) || defined(__ARMEB__) \
+   || defined(__sparc__) || defined(__s390__) || defined(__hppa__) \
+   || defined(__m68k__) \
+   || (!defined(__LITTLE_ENDIAN__) && (defined(__ppc__) \
+      || defined(__powerpc__) || defined(__PPC__) || defined(__PPU__)))
+#ifndef MSB_FIRST
+#define MSB_FIRST 1
+#endif
+#elif defined(__LITTLE_ENDIAN__) || defined(__i386__) || defined(__x86_64__) \
+   || defined(__MIPSEL__) || defined(__arm__) || defined(__aarch64__) \
+   || defined(__alpha__) || defined(__ia64__)
+#ifndef LSB_FIRST
+#define LSB_FIRST 1
+#endif
+#elif !defined(MSB_FIRST) && !defined(LSB_FIRST)
+#error "unknown byte order: build with -DMSB_FIRST or -DLSB_FIRST"
 #endif
 
 #if defined(MSB_FIRST) && defined(LSB_FIRST)
