@@ -102,6 +102,7 @@ struct canvas_context
    float pedal_x, pedal_y;
    bool latched, digital_pressed, testing_travel;
    bool bindings, multi, style, decrement, gallery, colors;
+   uint8_t label_slot;
    unsigned tile;
    bool custom;
    unsigned channel;
@@ -148,7 +149,6 @@ struct canvas_qr_view
 struct canvas_frame
 {
    struct canvas_context context;
-   char page_names[9][80];
 #ifdef HAVE_RQR
    struct canvas_qr_view qr;
 #endif
@@ -168,7 +168,6 @@ struct canvas_frame
 static struct
 {
    struct canvas_context context;
-   char page_names[9][80];
 #ifdef HAVE_RQR
    struct canvas_qr_view qr;
 #endif
@@ -233,6 +232,26 @@ bool menu_overlay_canvas_key(bool down, unsigned code, bool command, bool shift)
 
 static struct canvas_frame canvas_frames[3];
 static retro_triple_buffer_t canvas_exchange;
+
+/* The producer formats labels only when the panel changes. Each frame
+ * borrows one immutable set by index. With one more set than frames,
+ * there is always a free slot, even while the consumer holds a frame. */
+struct canvas_labels
+{
+   char rows[9][80];
+};
+static struct canvas_labels canvas_labels_pool[ARRAY_SIZE(canvas_frames) + 1];
+
+static struct canvas_labels *overlay_canvas_begin_labels(struct canvas_context *ctx)
+{
+   unsigned i, used = 0;
+   for (i = 0; i < ARRAY_SIZE(canvas_frames); i++)
+      used |= 1u << canvas_frames[i].context.label_slot;
+   for (i = 0; used & (1u << i); i++) {}
+   ctx->label_slot = (uint8_t)i;
+   return &canvas_labels_pool[i];
+}
+
 /* Bit 0 allows a draw. Bit 1 lends the published frames to the single
  * display consumer until it returns, including during a close. */
 static retro_atomic_int_t canvas_visible;
@@ -425,8 +444,6 @@ static void overlay_canvas_publish(void)
          if (p && p->surface && p->surface->inflight)
             bank->refresh = true;
       }
-   if (frame->context.open && (frame->context.pages || frame->context.style))
-      memcpy(frame->page_names, overlay_canvas.page_names, sizeof(frame->page_names));
 #ifdef HAVE_RQR
    if (overlay_canvas.qr.mode == CANVAS_QR_CONFIRM)
       frame->qr = overlay_canvas.qr;
@@ -1112,6 +1129,7 @@ static unsigned overlay_canvas_page_at(const struct canvas_context *ctx, unsigne
 static void overlay_canvas_pages(struct canvas_context *ctx, unsigned first)
 {
    unsigned i;
+   struct canvas_labels *labels = overlay_canvas_begin_labels(ctx);
    ctx->pages = true;
    ctx->page_current = overlay_editor_page_index();
    ctx->page_count = overlay_editor_page_count() - (ctx->picker != MSG_UNKNOWN);
@@ -1144,7 +1162,7 @@ static void overlay_canvas_pages(struct canvas_context *ctx, unsigned first)
             ctx->picker == MSG_OVERLAY_EDIT_PAIR_WITH) ? page == ctx->destination
             : ctx->picker == MSG_UNKNOWN && page == ctx->page_current;
       const char *name = overlay_editor_page_label(page);
-      snprintf(overlay_canvas.page_names[i], sizeof(overlay_canvas.page_names[i]),
+      snprintf(labels->rows[i], sizeof(labels->rows[i]),
             "%s%s%s%u  %s", active ? "> " : "",
             ctx->picker != MSG_UNKNOWN ? msg_hash_to_str(ctx->picker) : "",
             ctx->picker != MSG_UNKNOWN ? " " : "", page + 1,
@@ -2879,7 +2897,7 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
          if (choice == MSG_OVERLAY_EDIT_PAGE || choice == MSG_OVERLAY_EDIT_LINK_TO
                || choice == MSG_OVERLAY_EDIT_PAIR_WITH
                || choice == MSG_OVERLAY_EDIT_COPY_TO || choice == MSG_OVERLAY_EDIT_MOVE_TO)
-            text = frame->page_names[i];
+            text = canvas_labels_pool[frame->context.label_slot].rows[i];
          else if (choice == MSG_OVERLAY_EDIT_CONFIRM_PAGE || choice == MSG_OVERLAY_EDIT_REMOVE_PAGE
                || choice == MSG_OVERLAY_EDIT_DUPLICATE_PAGE || choice == MSG_OVERLAY_EDIT_FOLLOW_PAGE)
          {
@@ -2893,7 +2911,7 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
             text = prompt;
          }
          else if (frame->context.style && i + 1 < panel.count && choice != MSG_OVERLAY_EDIT_MATCH_TOUCH)
-            text = frame->page_names[i];
+            text = canvas_labels_pool[frame->context.label_slot].rows[i];
          if (frame->context.bindings && choice == MSG_OVERLAY_EDIT_BINDING)
          {
             const char *name = overlay_editor_binding_label(frame->context.binding_first + i);

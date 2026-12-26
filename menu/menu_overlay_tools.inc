@@ -110,6 +110,7 @@ static unsigned overlay_canvas_shape_rows(enum msg_hash_enums *rows,
 static void overlay_canvas_style_values(struct canvas_context *ctx, unsigned index)
 {
    unsigned i;
+   struct canvas_labels *labels = overlay_canvas_begin_labels(ctx);
    for (i = 0; i + 1 < ctx->tool_count; i++)
    {
       char buf[48];
@@ -144,7 +145,7 @@ static void overlay_canvas_style_values(struct canvas_context *ctx, unsigned ind
             }
          }
       }
-      snprintf(overlay_canvas.page_names[i], sizeof(overlay_canvas.page_names[i]),
+      snprintf(labels->rows[i], sizeof(labels->rows[i]),
             (ctx->tools[i] == MSG_OVERLAY_EDIT_SHAPE || ctx->tools[i] == MSG_OVERLAY_EDIT_FILL ||
              ctx->tools[i] == MSG_OVERLAY_EDIT_STROKE) ? "%s  %s  ..." : "-  %s  %s  +",
             msg_hash_to_str(ctx->tools[i]), value);

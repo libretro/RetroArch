@@ -1388,10 +1388,23 @@ static void check_pages(unsigned dims)
    choose_context_item(dims, MSG_OVERLAY_EDIT_PAGES);
    assert(ctx->pages && ctx->focus == 0 && ctx->page_count == 12);
    assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
-   choose_context_item(dims, MSG_OVERLAY_EDIT_ROTATION);
-   assert(ctx->page_count == 6 && ctx->rotation_rows[0] == 1);
-   choose_context_item(dims, MSG_OVERLAY_EDIT_MORE_PAGES);
-   assert(ctx->rotation_rows[0] == 11);
+   {
+      /* Hold the displayed page list while the producer navigates. */
+      const struct canvas_frame *front = (const struct canvas_frame*)
+            retro_triple_buffer_front(&canvas_exchange);
+      unsigned slot = front->context.label_slot;
+      const char *first = canvas_labels_pool[slot].rows[0];
+      assert(strstr(first, "> 1  landscape-digital"));
+      point(&menu, dims, 0, 0, false, MENU_ACTION_DOWN);
+      assert(ctx->label_slot == slot);
+      choose_context_item(dims, MSG_OVERLAY_EDIT_ROTATION);
+      assert(ctx->page_count == 6 && ctx->rotation_rows[0] == 1);
+      choose_context_item(dims, MSG_OVERLAY_EDIT_MORE_PAGES);
+      assert(ctx->rotation_rows[0] == 11);
+      assert(ctx->label_slot != slot);
+      assert(strstr(canvas_labels_pool[ctx->label_slot].rows[0], "12  landscape-digital"));
+      assert(strstr(first, "> 1  landscape-digital"));
+   }
    choose_context_item(dims, MSG_OVERLAY_EDIT_PAIR_WITH);
    assert(paired_page == 11 && test_page == 0 && !ctx->open);
    point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
