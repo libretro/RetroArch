@@ -719,6 +719,8 @@ static void webdav_log_http_failure(const char *path,
        _len += strlcpy(report + _len, h, sizeof(report) - _len);
     }
     RARCH_WARN("%s\n", report);
+    if (data->silent)
+       cloud_sync_silent();
     /* The buffer returned by net_http_data() is sized exactly to
      * data->len -- net_http.c shrinks response->data with
      * realloc(p, response->len) on transition to P_DONE.  Writing a
@@ -1294,6 +1296,14 @@ static void webdav_mkdir_cb(retro_task_t *task, void *task_data,
          RARCH_WARN("[webdav] Could not mkdir %s\n", webdav_mkdir_st ? webdav_mkdir_st->url : "<unknown>");
       webdav_mkdir_st->cb(false, webdav_mkdir_st->cb_st);
       free(webdav_mkdir_st);
+      /* What it waited for in vain, they need not each */
+      while (waiters && data && data->silent)
+      {
+         webdav_mkdir_state_t *next = waiters->next;
+         waiters->next              = NULL;
+         webdav_mkdir_cb(NULL, data, waiters, err);
+         waiters                    = next;
+      }
       webdav_mkdir_resume(waiters);
       return;
    }

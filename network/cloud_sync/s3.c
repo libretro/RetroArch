@@ -901,6 +901,8 @@ static void s3_log_http_failure(const char *path,
    else
       RARCH_WARN(S3_PFX "Failed: %s: HTTP %d\n",
             path ? path : "<unknown>", data->status);
+   if (data->silent)
+      cloud_sync_silent();
    for (h = net_http_header_next(data->headers, NULL); h;
          h = net_http_header_next(data->headers, h))
       RARCH_WARN(S3_PFX "%s\n", h);

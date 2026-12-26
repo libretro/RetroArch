@@ -463,8 +463,9 @@ static void test_backup_name_taken(const char *tmp)
 
 /* Files uploaded side by side into one directory: each collection is
  * asked for by one request at a time. With @fail that many of them are
- * answered 500, and one file each fails, no more. */
-static void test_side_by_side(const char *tmp, unsigned fail)
+ * answered 500, and one file each fails, no more; @silent, the first gets
+ * no answer, and none of the files that wait for it asks again. */
+static void test_side_by_side(const char *tmp, unsigned fail, bool silent)
 {
    static stub_request_t queue[64];
    run_t    run[5];
@@ -472,6 +473,7 @@ static void test_side_by_side(const char *tmp, unsigned fail)
    unsigned i, done, puts_seen = 0, mkcols = 0, ok = 0;
 
    start_fresh(&run[0], true);
+   stub_silences = 0;
    stub_queue  = queue;
    stub_queued = 0;
    for (i = 0; i < 5; i++)
@@ -496,6 +498,11 @@ static void test_side_by_side(const char *tmp, unsigned fail)
                   "%s is asked for twice at once", rel(req->url));
          if (mkcols++ < fail)
             resp.status = 500;
+         else if (silent)
+         {
+            resp.status = -1;
+            resp.silent = true;
+         }
       }
       else
          puts_seen++;
@@ -508,6 +515,15 @@ static void test_side_by_side(const char *tmp, unsigned fail)
       ok += run[i].success;
       filestream_close(rfile[i]);
    }
+   if (silent)
+   {
+      CHECK(!ok && mkcols == 1 && !puts_seen && stub_silences
+            && !webdav_state_get_ptr()->mkdirs,
+            "no answer: %u files uploaded, %u MKCOLs, %u PUTs, told %u times",
+            ok, mkcols, puts_seen, stub_silences);
+      return;
+   }
+   CHECK(!stub_silences, "a server that answers is not silent");
    CHECK(ok == 5 - fail && puts_seen == ok && !webdav_state_get_ptr()->mkdirs,
          "%u MKCOLs failed: %u of 5 files uploaded with %u PUTs", fail, ok, puts_seen);
    CHECK(mkcols == fail + (fail < 5 ? 2 : 0), "%u MKCOLs failed: %u sent", fail, mkcols);
@@ -957,9 +973,10 @@ int main(void)
    test_backup_name_taken(tmp);
    test_version_condition(tmp);
    test_list(tmp);
-   test_side_by_side(tmp, 0);
-   test_side_by_side(tmp, 1);
-   test_side_by_side(tmp, 5);
+   test_side_by_side(tmp, 0, false);
+   test_side_by_side(tmp, 0, true);
+   test_side_by_side(tmp, 1, false);
+   test_side_by_side(tmp, 5, false);
    test_requests_that_cannot_start(tmp);
    test_read_hashes(tmp);
 

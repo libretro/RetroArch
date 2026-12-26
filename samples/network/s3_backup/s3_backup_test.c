@@ -188,6 +188,7 @@ static void serve(script_t *script, run_t *run)
          if (script->completes < 2 && script->complete_status[script->completes])
             resp.status = script->complete_status[script->completes];
          resp.lost = resp.status == -1;
+         resp.silent = resp.lost && script->completes;
          script->completes++;
          if (script->complete_body && resp.status == 200)
          {
@@ -648,7 +649,9 @@ static void test_multipart_streamed(const char *big)
          v.refused = false;
          v.known   = true;
          strlcpy(v.etag, "\"v1\"", sizeof(v.etag));
+         stub_silences = 0;
          run_op(false, "saves/big.srm", true, &script, &run, big);
+         CHECK(stub_silences == (c == 3), "multipart: a silent server is told of %u times", stub_silences);
          CHECK(script.completes == (c == 2 ? 1 : 2) && run.calls == 1
                && run.success == (c == 0) && v.refused == (c == 1 || c == 2),
                "multipart: completion %u: asked %u times, %d, refused %d",

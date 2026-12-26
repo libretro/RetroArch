@@ -121,10 +121,14 @@
  * reports no error of its own, so this is the only end such a transfer
  * has.  Only time the caller spends driving the transfer counts: a gap
  * of NET_HTTP_STALL_POLL_GAP between two calls is a caller that was not
- * driving it (a suspended app, a paused queue), not a silent peer. */
+ * driving it (a suspended app, a paused queue), not a silent peer.
+ * A request sent again for that, or to a host that has been silent to all
+ * of them, waits half as long. */
 #ifndef NET_HTTP_STALL_TIMEOUT
 #define NET_HTTP_STALL_TIMEOUT      ((retro_time_t)60 * 1000000)
 #endif
+/* A connect that failed after this long got no answer */
+#define NET_HTTP_CONNECT_SILENT     ((retro_time_t)4 * 1000000)
 #ifndef NET_HTTP_STALL_POLL_GAP
 #define NET_HTTP_STALL_POLL_GAP     ((retro_time_t)1000000)
 #endif
@@ -160,8 +164,19 @@ struct conn_pool_entry
    struct conn_pool_entry *next;
 };
 
-/* Threading model.  The connection pool and the DNS cache belong to the
- * one thread that drives transfers (net_http_new/update/wait/delete);
+/* When something last came from a host on any connection; which of them
+ * goes when there are more is no matter. */
+#define NET_HTTP_HOSTS 4
+struct net_http_host
+{
+   retro_time_t heard_at;
+   retro_time_t silent_at;  /* nothing came for a whole stall bound by
+                             * then, nor since; 0 otherwise */
+   uint32_t     hash;       /* of its name and port, 0: free */
+};
+
+/* Threading model.  The connection pool, the DNS cache and the hosts heard
+ * belong to the one thread that drives transfers (net_http_new/update/wait/delete);
  * all transfers sharing them must be driven from that thread, one call
  * at a time, and net_http_init()/net_http_deinit() run on it or with it
  * stopped.  In RetroArch that is the task queue's worker, or the main
@@ -176,6 +191,7 @@ struct conn_pool_entry
  * replaces the cache lock, the pool lock and the condition variable
  * the resolvers used to broadcast on: nothing here takes a lock. */
 static struct conn_pool_entry *conn_pool = NULL;
+static struct net_http_host net_http_hosts[NET_HTTP_HOSTS];
 
 typedef struct response
 {
@@ -343,6 +359,10 @@ struct http_t
    bool retried;
    /* And once since any connection was; see net_http_retry_fresh(). */
    bool resent;
+   /* A stall sent it again */
+   bool waited;
+   /* The host was: net_http_silent() */
+   bool silent;
    /* 3xx responses are handed back as they are, not followed. */
    bool no_redirect;
    bool keep_head;
@@ -355,6 +375,8 @@ struct http_t
     * had got, and when it was last driven. */
    retro_time_t moved_at;
    retro_time_t polled_at;
+   retro_time_t asked_at;     /* driven first */
+   retro_time_t sent_at;      /* the first byte of the request sent */
    size_t       moved_rx;
    size_t       moved_tx;
    unsigned     moved_stage;
@@ -3648,6 +3670,7 @@ void net_http_deinit(void)
    struct dns_cache_entry *entries = dns_cache;
 
    conn_pool = NULL;
+   memset(net_http_hosts, 0, sizeof(net_http_hosts));
    dns_cache = NULL;
 
    while (conns)
@@ -3803,6 +3826,52 @@ bool net_http_wait(struct http_t *state, int timeout_ms)
    return rd || wr;
 }
 
+/* The host of @state. An isolated transfer has none: the table is the
+ * driving thread's. */
+static struct net_http_host *net_http_host_find(const struct http_t *state)
+{
+   unsigned i;
+   uint32_t hash           = 5381 + (uint32_t)state->request.port;
+   const char *s           = state->request.domain;
+   struct net_http_host *h = NULL;
+   if (state->isolated || !s)
+      return NULL;
+   while (*s)
+      hash = hash * 33 + (uint8_t)*s++;
+   hash   |= 1;
+   for (i = 0; i < NET_HTTP_HOSTS; i++)
+   {
+      if (net_http_hosts[i].hash == hash)
+         return &net_http_hosts[i];
+      if (!h || net_http_hosts[i].heard_at < h->heard_at)
+         h = &net_http_hosts[i];
+   }
+   h->hash      = hash;
+   h->heard_at  = 0;
+   h->silent_at = 0;
+   return h;
+}
+
+static void net_http_host_heard(const struct http_t *state)
+{
+   struct net_http_host *h = net_http_host_find(state);
+   if (!h)
+      return;
+   h->heard_at  = cpu_features_get_time_usec();
+   h->silent_at = 0;
+}
+
+/* Whether nothing came from the host on any connection for @bound, which
+ * is then remembered until something does. */
+static void net_http_host_silent(struct http_t *state, retro_time_t bound)
+{
+   struct net_http_host *h = net_http_host_find(state);
+   retro_time_t now        = cpu_features_get_time_usec();
+   state->silent           = !h || now - h->heard_at >= bound;
+   if (h && state->silent && !h->silent_at)
+      h->silent_at         = now;
+}
+
 /* True when the transfer has moved nothing for NET_HTTP_STALL_TIMEOUT
  * of the time it was driven.  Moving is any change in how far it got:
  * a connection, a byte sent, a byte received, a stage passed. */
@@ -3811,6 +3880,9 @@ static bool net_http_stalled(struct http_t *state)
    retro_time_t now   = cpu_features_get_time_usec();
    size_t       rx    = state->response.flushed + state->response.pos;
    size_t       tx    = state->body_queued + state->out_off;
+   struct net_http_host *host = net_http_host_find(state);
+   retro_time_t bound = (state->waited || (host && host->silent_at))
+      ? NET_HTTP_STALL_TIMEOUT / 2 : NET_HTTP_STALL_TIMEOUT;
    unsigned     stage = (state->conn ? 1u : 0u)
       | ((state->conn && state->conn->connected) ? 2u : 0u)
       | (state->request_sent ? 4u : 0u)
@@ -3819,6 +3891,8 @@ static bool net_http_stalled(struct http_t *state)
       | ((unsigned)state->response.part << 8)
       | (state->redirects               << 12);
 
+   if (!state->asked_at)
+      state->asked_at = now;
    if (now - state->polled_at > NET_HTTP_STALL_POLL_GAP)
       state->moved_at += now - state->polled_at;
    state->polled_at = now;
@@ -3827,13 +3901,26 @@ static bool net_http_stalled(struct http_t *state)
          || tx    != state->moved_tx
          || stage != state->moved_stage)
    {
+      if (tx && !state->moved_tx)
+         state->sent_at  = now;
+      /* What is sent goes as far as the socket's buffer unheard: still
+       * going a while later, it is being taken */
+      if (     tx > state->moved_tx
+            && now - state->sent_at > NET_HTTP_STALL_TIMEOUT / 30)
+         net_http_host_heard(state);
       state->moved_rx    = rx;
       state->moved_tx    = tx;
       state->moved_stage = stage;
       state->moved_at    = now;
       return false;
    }
-   return now - state->moved_at > NET_HTTP_STALL_TIMEOUT;
+   if (now - state->moved_at <= bound)
+      return false;
+   /* Silent before this was even asked: once is enough */
+   if (host && host->silent_at && host->silent_at < state->asked_at)
+      state->resent = true;
+   net_http_host_silent(state, bound);
+   return true;
 }
 
 bool net_http_update(struct http_t *state, size_t* progress, size_t* total)
@@ -3854,8 +3941,25 @@ bool net_http_update_budget(struct http_t *state,
 
    if (net_http_cancelled(state) || net_http_stalled(state))
    {
-      net_http_log_transport_state(state,
-            net_http_cancelled(state) ? "cancelled" : "stalled", -1);
+      bool cancelled = net_http_cancelled(state);
+      bool begun     = state->response.pos
+         || state->response.hdr_bytes != state->response.interim_bytes;
+      net_http_log_transport_state(state, cancelled ? "cancelled"
+            : begun ? "receive_body_stalled" : "stalled", -1);
+      if (!cancelled && state->conn && state->conn->connected)
+      {
+         /* A POST may have been done, on a pooled connection too */
+         if (     !state->resent && !begun
+               && net_http_idempotent(state->request.method)
+               && net_http_retry_fresh(state))
+         {
+            state->resent = true;
+            state->waited = true;
+            state->silent = false;
+            return false;
+         }
+         state->lost      = true;
+      }
       if (state->conn)
          net_http_conn_pool_remove(state->conn);
       state->conn             = NULL;
@@ -3890,8 +3994,14 @@ bool net_http_update_budget(struct http_t *state,
 
    if (!state->conn->connected)
    {
+      retro_time_t from = cpu_features_get_time_usec();
       if (!net_http_connect(state))
+      {
          state->err = true;
+         /* turned away, a host is there */
+         if (cpu_features_get_time_usec() - from >= NET_HTTP_CONNECT_SILENT)
+            net_http_host_silent(state, NET_HTTP_CONNECT_SILENT);
+      }
       state->blocked = !state->err;
       return state->err;
    }
@@ -4043,6 +4153,8 @@ bool net_http_update_budget(struct http_t *state,
             _len = socket_receive_all_nonblocking(state->conn->fd,
                   &state->err,
                   (uint8_t*)response->data + response->pos, window);
+         if (_len > 0 && !drained)
+            net_http_host_heard(state);
 
          if (response->part < P_BODY)
          {
@@ -4396,6 +4508,11 @@ void net_http_delete(struct http_t *state)
 bool net_http_error(struct http_t *state)
 {
    return (state->err || state->response.status < 200 || state->response.status > 299);
+}
+
+bool net_http_silent(const struct http_t *state)
+{
+   return state && state->err && state->silent;
 }
 
 bool net_http_lost(const struct http_t *state)

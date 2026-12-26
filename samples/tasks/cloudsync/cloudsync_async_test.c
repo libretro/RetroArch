@@ -272,6 +272,56 @@ static void reset(void)
    refuse   = false;
 }
 
+/* ---- one that doesn't block ---- */
+
+static char direct_made[8];
+static bool direct_silent;
+
+static void on_direct(void *ud, const char *path, bool success, RFILE *file)
+{
+   (void)ud; (void)path; (void)success; (void)file;
+}
+static bool direct_call(char what, cloud_sync_complete_handler_t cb, void *ud)
+{
+   size_t n = strlen(direct_made);
+   direct_made[n]     = what;
+   direct_made[n + 1] = '\0';
+   if (direct_silent)
+      cloud_sync_silent();
+   cb(ud, NULL, !direct_silent, NULL);
+   return true;
+}
+static bool direct_begin(cloud_sync_complete_handler_t cb, void *ud)
+{
+   (void)cb; (void)ud;
+   return true;
+}
+static bool direct_read(const char *path, const char *file, cloud_sync_version_t *v,
+      cloud_sync_complete_handler_t cb, void *ud)
+{
+   (void)path; (void)file; (void)v;
+   return direct_call('R', cb, ud);
+}
+static bool direct_update(const char *path, RFILE *file, cloud_sync_version_t *v,
+      cloud_sync_complete_handler_t cb, void *ud)
+{
+   (void)path; (void)file; (void)v;
+   return direct_call('U', cb, ud);
+}
+static bool direct_free(const char *path, cloud_sync_version_t *v,
+      cloud_sync_complete_handler_t cb, void *ud)
+{
+   (void)path; (void)v;
+   return direct_call('D', cb, ud);
+}
+static bool direct_list(const char *file, cloud_sync_complete_handler_t cb, void *ud)
+{
+   (void)file;
+   return direct_call('L', cb, ud);
+}
+static cloud_sync_driver_t direct = { direct_begin, NULL, direct_read,
+   direct_update, direct_free, "direct", 0, NULL, direct_list };
+
 int main(void)
 {
    uintptr_t me = sthread_get_current_thread_id();
@@ -412,6 +462,40 @@ int main(void)
    cloud_sync_end(on_done, (void*)4);
    gate_release(1);
    CHECK(wait_results(4), "and ends");
+
+   /* a server that went silent: no more calls for files, and none at all
+    * once the manifest's was one too, until the next sync */
+   {
+      static const struct { const char *path; int silent; const char *made; } c[] = {
+         { "saves/a", 0, "RUDL" }, { "saves/a", 1, "R" }, { "saves/a", 0, "" },
+         { CLOUD_SYNC_SERVER_MANIFEST, 0, "RUD" }, { "saves/a", 0, "" },
+         { CLOUD_SYNC_SERVER_MANIFEST, 1, "R" }, { CLOUD_SYNC_SERVER_MANIFEST, 0, "" },
+         { NULL, 0, "" }, { "saves/a", 0, "RUDL" },
+         { CLOUD_SYNC_SERVER_MANIFEST, 1, "R" }, { CLOUD_SYNC_SERVER_MANIFEST, 0, "" },
+         { "saves/a", 0, "" }
+      };
+      cloud_sync_state_get_ptr()->driver = &direct;
+      cloud_sync_begin(on_done, NULL);
+      for (i = 0; i < (int)(sizeof(c) / sizeof(c[0])); i++)
+      {
+         if (!c[i].path)
+         {
+            cloud_sync_begin(on_done, NULL);
+            continue;
+         }
+         direct_silent = c[i].silent != 0;
+         *direct_made  = '\0';
+         cloud_sync_read(c[i].path, "/l", NULL, on_direct, NULL);
+         cloud_sync_update(c[i].path, upload_file, NULL, on_direct, NULL);
+         cloud_sync_free(c[i].path, NULL, on_direct, NULL);
+         if (strcmp(c[i].path, CLOUD_SYNC_SERVER_MANIFEST))
+            cloud_sync_list("/l", on_direct, NULL);
+         if (strcmp(direct_made, c[i].made))
+            printf("step %d: \"%s\", wanted \"%s\"\n", i, direct_made, c[i].made);
+         CHECK(!strcmp(direct_made, c[i].made), "calls to a silent server");
+      }
+      cloud_sync_state_get_ptr()->driver = &blocking;
+   }
 
    /* exit: the call under way finishes, the rest are dropped */
    reset();

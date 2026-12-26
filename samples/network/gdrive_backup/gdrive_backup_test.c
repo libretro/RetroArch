@@ -1571,6 +1571,7 @@ static void test_lost(const char *tmp)
 #define ID   "200{\"id\":\"NEW\"}"
 #define L    "-1"     /* no answer */
 #define N    "-0"     /* no connection */
+#define Q    "-2"     /* nor anything else from the server for long */
    /* Of the requests: S a search, C the copy, P the content over a file,
     * M a name, N a new file, F a new folder, T a token, G a file's MD5. Of what is done: u
     * an upload, U one by a device that knows of no file there, d a delete,
@@ -1606,10 +1607,18 @@ static void test_lost(const char *tmp)
       { "b",         1, "TTS",     { L, TOK, ONE } },
       { "b",         0, "TT",      { L, L } },
       { "b",         0, "T",       { N } },
+      { "b",         0, "T",       { Q } },
+      { "b",         0, "TS",      { TOK, Q } },
+      { "ua.srm",    0, "S",       { Q } },
+      { "+ua.srm",   0, "SC",      { ONE, Q } },
+      { "ua.srm",    0, "SP",      { ONE, Q } },
+      { "ua.srm",    0, "SN",      { NONE, Q } },
+      { "un/a.srm",  0, "S",       { Q } },
+      { "+da.srm",   0, "SM",      { ONE, Q } },
       { "b",         1, "TTSFS", { L, TOK, NONE, L, ONE } },
       { "b",         0, "TSFSF",   { TOK, NONE, L, NONE, L } }
    };
-   unsigned i, k;
+   unsigned i, k, silent;
    char     asked[32];
    run_t    run;
 
@@ -1626,6 +1635,7 @@ static void test_lost(const char *tmp)
       strlcpy(gdrive_st.folder_id, "ROOT", sizeof(gdrive_st.folder_id));
       stub_has_pending        = false;
       stub_pending.overlapped = false;
+      stub_silences           = silent = 0;
       config_get_ptr()->bools.cloud_sync_destructive = *op != '+';
       if (*op == '+')
          op++;
@@ -1664,6 +1674,8 @@ static void test_lost(const char *tmp)
          {
             resp.status = -1;
             resp.lost   = said[1] == '1';
+            resp.silent = said[1] == '2';
+            silent     += resp.silent;
          }
          else if (said)
          {
@@ -1678,6 +1690,7 @@ static void test_lost(const char *tmp)
       CHECK(run.calls == 1 && run.success == (c[i].ok == 1)
             && v.refused == (c[i].ok == 2) && !stub_pending.overlapped,
             "%u: told %u times, %d, refused %d", i, run.calls, run.success, v.refused);
+      CHECK(stub_silences == silent, "%u: silent %u times, told %u", i, silent, stub_silences);
       if (rfile)
          filestream_close(rfile);
    }
@@ -1690,6 +1703,7 @@ static void test_lost(const char *tmp)
 #undef ID
 #undef L
 #undef N
+#undef Q
 }
 
 /* Answers with @headers, lines each with its NUL */

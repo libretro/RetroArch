@@ -480,6 +480,7 @@ struct xfer
    int done;         /* net_http_update() reported completion */
    int err;
    int lost;
+   int silent;
    int status;
    size_t len;
    uint8_t *data;
@@ -536,7 +537,7 @@ static void xfer_run_url(struct xfer *x, const char *url)
    int64_t deadline = now_ms() + CASE_MS;
    uint8_t *d;
 
-   x->done = x->err = x->lost = 0;
+   x->done = x->err = x->lost = x->silent = 0;
    x->status = -1;
    x->len = 0;
    x->data = NULL;
@@ -599,6 +600,7 @@ static void xfer_run_url(struct xfer *x, const char *url)
       {
          x->err     = 1;
          x->lost    = net_http_lost(h);
+         x->silent  = net_http_silent(h);
          x->headers = net_http_headers_take(h, true);
       }
       d = net_http_data(h, &x->len, true);
@@ -1501,6 +1503,59 @@ static void run_section_stall(void)
    check(a.done && !a.err && body_is_pattern(&a, 8) && ms > STALL_MS,
          "a body slower than the stall bound but never silent that long: succeeds");
    xfer_free(&a);
+
+   /* No answer: sent again, once, and waited for half as long; then the
+    * host is known for it, until something comes from it */
+   {
+      static const struct step s_once[]  = { { NULL, 0, B_NONE, 0 }, { OK_2, 0, B_NONE, 0 } };
+      static const struct step s_never[] = { { NULL, 0, B_NONE, 0 }, { NULL, 0, B_NONE, 0 },
+         { NULL, 0, B_NONE, 0 }, { NULL, 0, B_NONE, 0 }, { OK_2, 0, B_NONE, 0 },
+         { NULL, 0, B_NONE, 0 }, { NULL, 0, B_NONE, 0 } };
+      static const struct step s_pool[]  = { { OK_2, 0, B_NONE, 0 }, { NULL, 0, B_NONE, 0 },
+         { OK_2, 0, B_NONE, 0 } };
+
+      case_begin(s_once, 2, 0);
+      ms = xfer_timed(&a, "/once");
+      check(!a.err && body_is(&a, "ok") && log_count() == 2 && ms >= STALL_MS,
+            "a GET with no answer: sent again, and answered");
+      xfer_free(&a);
+
+      case_begin(s_never, 7, 0);
+      ms = xfer_timed(&a, "/never");
+      check(a.err && a.lost && a.silent && log_count() == 2
+            && ms >= STALL_MS * 3 / 2 && ms < STALL_MS * 2,
+            "a GET never answered: sent twice, then the host is silent");
+      xfer_free(&a);
+      ms = xfer_timed(&a, "/next");
+      check(a.err && a.lost && a.silent && log_count() == 3
+            && ms >= STALL_MS / 2 && ms < STALL_MS,
+            "the next to a silent host: sent once, waited for half as long");
+      xfer_free(&a);
+      a.method = "POST";
+      ms = xfer_timed(&a, "/post");
+      check(a.err && a.silent && log_count() == 4 && ms < STALL_MS, "a POST likewise");
+      xfer_free(&a);
+      a.method = NULL;
+      xfer_run(&a, "/back");
+      check(!a.err && log_count() == 5, "the host is back");
+      xfer_free(&a);
+      ms = xfer_timed(&a, "/again");
+      check(a.err && a.silent && log_count() == 7 && ms >= STALL_MS * 3 / 2,
+            "and is given all of the time again");
+      xfer_free(&a);
+
+      a.method = "POST";
+      case_begin(s_pool, 3, 0);
+      xfer_run(&a, "/first");
+      xfer_free(&a);
+      ms = xfer_timed(&a, "/post");
+      check(a.err && a.lost && log_count() == 2 && ms >= STALL_MS,
+            "a POST with no answer on a pooled connection: not sent again");
+      xfer_free(&a);
+      a.method = NULL;
+      xfer_run(&a, "/clear");
+      xfer_free(&a);
+   }
 
    /* The caller stops driving the transfer for longer than the bound;
     * the reply is waiting when it comes back. */

@@ -114,6 +114,9 @@ typedef struct
     * what was asked for may have been done. Not set for a server that
     * could not be connected to. */
    bool lost;
+   /* It took all of the time there is to wait, in which nothing came from
+    * the server for this request or another */
+   bool silent;
 } http_transfer_data_t;
 
 void *task_push_http_transfer(const char *url, bool mute, const char *type,

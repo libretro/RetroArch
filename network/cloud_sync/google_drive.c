@@ -323,6 +323,8 @@ static void gdrive_log_http_failure(const char *context,
    const char *h;
    RARCH_WARN(GDPFX "Failed: %s: HTTP %d\n", context,
          data ? data->status : -1);
+   if (data && data->silent)
+      cloud_sync_silent();
    if (data)
       for (h = net_http_header_next(data->headers, NULL); h;
             h = net_http_header_next(data->headers, h))

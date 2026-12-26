@@ -373,7 +373,9 @@ static bool task_http_resume(http_handle_t *http, uint8_t flg)
       /* Lost in the body: net_http sees to what is lost before it, and a
        * server that was never there is not asked again */
       const char *stage = net_http_failure(http->handle, NULL);
-      if (http->resumes || !stage || !string_is_equal(stage, "receive_body_failed"))
+      if (     http->resumes || !stage
+            || (   !string_is_equal(stage, "receive_body_failed")
+                && !string_is_equal(stage, "receive_body_stalled")))
          return false;
       validator = NULL;
    }
@@ -650,6 +652,7 @@ task_finished:
          data->headers = net_http_headers_take(http->handle, http->headers_accept_err);
          data->status  = net_http_status(http->handle);
          data->lost    = data->status < 0 && net_http_lost(http->handle);
+         data->silent  = data->status < 0 && net_http_silent(http->handle);
          /* A resumed download that completed delivered the whole
           * file; callers expect the status of a whole response. */
          if (http->resumes && data->status == 206)

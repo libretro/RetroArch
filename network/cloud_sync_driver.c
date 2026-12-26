@@ -470,11 +470,48 @@ void cloud_sync_capture(void)
       driver->cloud_sync_capture();
 }
 
+/* Of a server that went silent, by the driver's word: each call to it
+ * would wait as long as the one before. No more are made in this sync,
+ * for the files at first: it may be one of them that the server cannot
+ * take. The manifest, asked for on its own, tells. */
+enum
+{
+   CLOUD_SYNC_ANSWERS = 0,
+   CLOUD_SYNC_NO_FILES,
+   CLOUD_SYNC_SILENT
+};
+static struct
+{
+   int  state;
+   bool manifest;  /* what was called for last */
+} cloud_sync_server;
+
+void cloud_sync_silent(void)
+{
+   if (cloud_sync_server.state == CLOUD_SYNC_ANSWERS)
+      RARCH_WARN("[CloudSync] The server has gone silent: the rest is left for the next sync.\n");
+   if (cloud_sync_server.manifest)
+      cloud_sync_server.state = CLOUD_SYNC_SILENT;
+   else if (cloud_sync_server.state == CLOUD_SYNC_ANSWERS)
+      cloud_sync_server.state = CLOUD_SYNC_NO_FILES;
+}
+
+/* Whether a call for @path is to be made */
+static bool cloud_sync_asks(const char *path)
+{
+   cloud_sync_server.manifest = path
+      && !strcmp(path, CLOUD_SYNC_SERVER_MANIFEST);
+   return cloud_sync_server.state == CLOUD_SYNC_ANSWERS
+      || (cloud_sync_server.manifest
+            && cloud_sync_server.state == CLOUD_SYNC_NO_FILES);
+}
+
 bool cloud_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
 {
    const cloud_sync_driver_t *driver = cloud_sync_state_get_ptr()->driver;
    if (!driver || !driver->cloud_sync_begin)
       return false;
+   cloud_sync_server.state = CLOUD_SYNC_ANSWERS;
 #ifdef CLOUD_SYNC_ASYNC
    if (CLOUD_SYNC_BLOCKING(driver))
       return cloud_sync_op_push(driver, CLOUD_SYNC_OP_BEGIN,
@@ -524,7 +561,7 @@ bool cloud_sync_read(const char *path, const char *file,
       cloud_sync_complete_handler_t cb, void *user_data)
 {
    const cloud_sync_driver_t *driver = cloud_sync_state_get_ptr()->driver;
-   if (!driver || !driver->cloud_sync_read)
+   if (!driver || !driver->cloud_sync_read || !cloud_sync_asks(path))
       return false;
    version = cloud_sync_version_for(driver, version, true, true);
 #ifdef CLOUD_SYNC_ASYNC
@@ -540,7 +577,7 @@ bool cloud_sync_update(const char *path, RFILE *file,
       cloud_sync_complete_handler_t cb, void *user_data)
 {
    const cloud_sync_driver_t *driver = cloud_sync_state_get_ptr()->driver;
-   if (!driver || !driver->cloud_sync_update)
+   if (!driver || !driver->cloud_sync_update || !cloud_sync_asks(path))
       return false;
    version = cloud_sync_version_for(driver, version, false, true);
 #ifdef CLOUD_SYNC_ASYNC
@@ -555,7 +592,7 @@ bool cloud_sync_list(const char *file,
       cloud_sync_complete_handler_t cb, void *user_data)
 {
    const cloud_sync_driver_t *driver = cloud_sync_state_get_ptr()->driver;
-   if (!driver || !driver->cloud_sync_list)
+   if (!driver || !driver->cloud_sync_list || !cloud_sync_asks(NULL))
       return false;
 #ifdef CLOUD_SYNC_ASYNC
    if (CLOUD_SYNC_BLOCKING(driver))
@@ -569,7 +606,7 @@ bool cloud_sync_free(const char *path, cloud_sync_version_t *version,
       cloud_sync_complete_handler_t cb, void *user_data)
 {
    const cloud_sync_driver_t *driver = cloud_sync_state_get_ptr()->driver;
-   if (!driver || !driver->cloud_sync_free)
+   if (!driver || !driver->cloud_sync_free || !cloud_sync_asks(path))
       return false;
    version = cloud_sync_version_for(driver, version, false, false);
 #ifdef CLOUD_SYNC_ASYNC

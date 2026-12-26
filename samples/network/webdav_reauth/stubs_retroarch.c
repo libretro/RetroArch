@@ -177,3 +177,10 @@ void *task_push_webdav_copy(const char *url, const char *dest,
    (void)url; (void)dest; (void)suppress;
    return stub_record("COPY", headers, cb, user_data);
 }
+
+/* The server is gone, by the driver's word */
+unsigned stub_silences;
+void cloud_sync_silent(void)
+{
+   stub_silences++;
+}

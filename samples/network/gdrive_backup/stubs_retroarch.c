@@ -284,3 +284,10 @@ bool task_queue_push(retro_task_t *task)
    unreachable("task_queue_push");
    return false;
 }
+
+/* The server is gone, by the driver's word */
+unsigned stub_silences;
+void cloud_sync_silent(void)
+{
+   stub_silences++;
+}

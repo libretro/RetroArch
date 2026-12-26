@@ -170,3 +170,10 @@ void *task_push_webdav_copy(const char *url, const char *dest,
    unreachable("task_push_webdav_copy");
    return NULL;
 }
+
+/* The server is gone, by the driver's word */
+unsigned stub_silences;
+void cloud_sync_silent(void)
+{
+   stub_silences++;
+}

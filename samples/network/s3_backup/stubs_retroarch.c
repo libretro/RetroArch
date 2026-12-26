@@ -179,3 +179,10 @@ void *task_push_http_post_transfer_with_headers(const char *url,
    (void)post_data; (void)mute;
    return stub_record(type, url, headers, 0, cb, user_data);
 }
+
+/* The server is gone, by the driver's word */
+unsigned stub_silences;
+void cloud_sync_silent(void)
+{
+   stub_silences++;
+}

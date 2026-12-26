@@ -32,4 +32,7 @@ extern bool           stub_has_pending;
 extern task_http_tap_t stub_tap;
 extern void          *stub_tap_data;
 
+/* Times the driver said that the server is silent */
+extern unsigned stub_silences;
+
 #endif

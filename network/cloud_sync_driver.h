@@ -173,6 +173,10 @@ typedef struct
 
 cloud_sync_driver_state_t *cloud_sync_state_get_ptr(void);
 
+/* For a driver that doesn't block: a call of its own failed for having
+ * waited all there is to wait (http_transfer_data_t::silent). */
+void cloud_sync_silent(void);
+
 extern cloud_sync_driver_t cloud_sync_webdav;
 #ifdef HAVE_SSL
 extern cloud_sync_driver_t cloud_sync_google_drive;

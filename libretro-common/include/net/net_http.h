@@ -345,6 +345,14 @@ const char *net_http_failure(struct http_t *state, int *code);
 bool net_http_lost(const struct http_t *state);
 
 /**
+ * net_http_silent:
+ *
+ * Whether a transfer failed for waiting on a server from which nothing
+ * came in that time, on this connection or another: it is likely gone.
+ **/
+bool net_http_silent(const struct http_t *state);
+
+/**
  * net_http_headers_take:
  * @accept_err : also return them when the transfer failed
  *
