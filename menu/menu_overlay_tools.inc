@@ -477,7 +477,7 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
       bool at_limit;
       bool multi = bank->marked_count > 1;
       changed = multi ? overlay_editor_adjust_effect(index, bank->marked, bank->count,
-            overlay_canvas_style_prop(choice), delta, &at_limit)
+            overlay_canvas_style_prop(choice), delta, &at_limit, bank->modified)
             : overlay_editor_adjust_step(index, overlay_canvas_style_prop(choice), delta, &at_limit);
       if (at_limit)
       {
@@ -491,7 +491,7 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
          unsigned j;
          for (j = multi ? 0 : index; j < (multi ? bank->count : index + 1); j++)
          {
-            if (multi && !bank->marked[j])
+            if (multi && (!bank->marked[j] || !bank->modified[j]))
                continue;
             overlay_canvas_refresh_motion(&bank->sprites[j].motion, j, choice);
          }

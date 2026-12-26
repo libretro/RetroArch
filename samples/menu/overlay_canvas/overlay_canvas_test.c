@@ -310,9 +310,11 @@ bool overlay_editor_adjust(unsigned i, enum overlay_editor_property prop, int de
 
 static unsigned effect_edits;
 bool overlay_editor_adjust_effect(unsigned index, const bool *marked, unsigned count,
-      enum overlay_editor_property prop, int delta, bool *at_limit)
+      enum overlay_editor_property prop, int delta, bool *at_limit, bool *modified)
 {
    assert(count == 3 && marked[index] && marked[0] && marked[1] && !marked[2]);
+   modified[0] = true;
+   modified[1] = false;
    effect_edits++;
    *at_limit = false;
    return overlay_editor_adjust(index, prop, delta);
@@ -1543,8 +1545,10 @@ static void check_marquee_move(bool reverse)
    point(&menu, dims, 120, 216, false, MENU_ACTION_SEARCH);
    choose_context_item(dims, MSG_OVERLAY_EDIT_ARRANGE);
    choose_context_item(dims, MSG_OVERLAY_EDIT_STYLE);
+   overlay_canvas.bank->sprites[1].motion.duration_ms = 777;
    choose_context_item(dims, MSG_OVERLAY_EDIT_PULSE);
    choose_context_item(dims, MSG_OVERLAY_EDIT_EFFECT_SPEED);
+   assert(overlay_canvas.bank->sprites[1].motion.duration_ms == 777);
    assert(effect_edits == 2 && overlay_canvas.context.open);
    choose_context_item(dims, MSG_OVERLAY_EDIT_SHAPE);
    assert(overlay_canvas.context.gallery && !overlay_canvas.context.colors);
