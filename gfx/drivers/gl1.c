@@ -32,6 +32,7 @@
 #include <encodings/utf.h>
 #include <retro_miscellaneous.h>
 #include "../common/hdr_readback.h"
+#include "../common/record_ring.h"
 #include "../common/video_mvp.h"
 #include <formats/image.h>
 #include <string/stdstring.h>
@@ -324,6 +325,20 @@ typedef struct gl1
    hdr_readback_light_t *readback_light;
    /* All set, or none where the GL has them not */
    gl1_later_t later;
+   /* A GPU recording's frames, read into buffers before their swap */
+   struct
+   {
+      record_ring_t ring;
+      struct
+      {
+         void *sync;
+         GLuint pbo;
+         unsigned pbo_dims;
+         unsigned dims;       /* what is visible of vp_dims */
+         unsigned vp_dims;
+      } slot[RECORD_RING_SLOTS];
+      bool active;
+   } record;
 #endif
    GLuint *overlay_tex;
    float *overlay_vertex_coord;
@@ -2184,6 +2199,113 @@ static void gl1_readback(gl1_t *gl1,
 #endif
 }
 
+#ifndef VITA
+static void gl1_record_free(gl1_t *gl1)
+{
+   unsigned i;
+   for (i = 0; i < RECORD_RING_SLOTS; i++)
+   {
+      if (gl1->record.slot[i].sync)
+         gl1->later.DeleteSync(gl1->record.slot[i].sync);
+      if (gl1->record.slot[i].pbo)
+         gl1->later.DeleteBuffers(1, &gl1->record.slot[i].pbo);
+   }
+   memset(&gl1->record, 0, sizeof(gl1->record));
+}
+
+static bool gl1_record_supported(const gl1_t *gl1)
+{
+   return gl1->later.FenceSync && (gl1->flags & GL1_FLAG_SUPPORTS_BGRA);
+}
+
+/* The back buffer, before its swap */
+static void gl1_record_take(gl1_t *gl1,
+      unsigned video_width, unsigned video_height)
+{
+   int slot;
+   unsigned i, dims;
+   unsigned made = 0;
+   unsigned w    = MIN(VIDEO_SCALE_W(gl1->vp.dims), video_width);
+   unsigned h    = MIN(VIDEO_SCALE_H(gl1->vp.dims), video_height);
+   if (!w || !h)
+      return;
+   if (!gl1->record.active)
+   {
+      record_ring_reset(&gl1->record.ring);
+      gl1->record.active = true;
+   }
+   for (i = 0; i < RECORD_RING_SLOTS; i++)
+      if (gl1->record.slot[i].pbo)
+         made |= 1u << i;
+   if ((slot = record_ring_slot(&gl1->record.ring, 0, made)) < 0)
+      return;
+   dims = VIDEO_SCALE_PACK(w, h);
+   if (!gl1->record.slot[slot].pbo)
+      gl1->later.GenBuffers(1, &gl1->record.slot[slot].pbo);
+   gl1->later.BindBuffer(GL_PIXEL_PACK_BUFFER, gl1->record.slot[slot].pbo);
+   if (gl1->record.slot[slot].pbo_dims != dims)
+      gl1->later.BufferData(GL_PIXEL_PACK_BUFFER, (ptrdiff_t)w * h * 4,
+            NULL, GL_STREAM_READ);
+   gl1_readback(gl1, 4, GL_BGRA_EXT, GL_UNSIGNED_INT_8_8_8_8_REV,
+         video_width, video_height, NULL);
+   gl1->later.BindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+   if (gl1->record.slot[slot].sync)
+      gl1->later.DeleteSync(gl1->record.slot[slot].sync);
+   gl1->record.slot[slot].sync     =
+      gl1->later.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+   gl1->record.slot[slot].pbo_dims = dims;
+   gl1->record.slot[slot].dims     = dims;
+   gl1->record.slot[slot].vp_dims  = gl1->vp.dims;
+   record_ring_shown(&gl1->record.ring, slot);
+}
+
+static bool gl1_record_there(gl1_t *gl1, int slot, bool block)
+{
+   GLenum status;
+   if (!gl1->record.slot[slot].sync)
+      return true;
+   /* A tenth of a second at the most: it is asked again */
+   status = gl1->later.ClientWaitSync(gl1->record.slot[slot].sync,
+         GL_SYNC_FLUSH_COMMANDS_BIT, block ? 100000000 : 0);
+   if (status == GL_TIMEOUT_EXPIRED)
+      return false;
+   gl1->later.DeleteSync(gl1->record.slot[slot].sync);
+   gl1->record.slot[slot].sync = NULL;
+   return true;
+}
+
+/* Bottom row first, as BGR24 or with @bgrx as B,G,R,X */
+static bool gl1_record_copy(gl1_t *gl1, int slot, uint8_t *buffer,
+      bool bgrx)
+{
+   const uint8_t *rows;
+   unsigned width  = VIDEO_SCALE_W(gl1->vp.dims);
+   unsigned height = VIDEO_SCALE_H(gl1->vp.dims);
+   unsigned w      = VIDEO_SCALE_W(gl1->record.slot[slot].dims);
+   unsigned h      = VIDEO_SCALE_H(gl1->record.slot[slot].dims);
+   if (gl1->record.slot[slot].vp_dims != gl1->vp.dims)
+      return false;
+   gl1->later.BindBuffer(GL_PIXEL_PACK_BUFFER, gl1->record.slot[slot].pbo);
+   if ((rows = (const uint8_t*)gl1->later.MapBuffer(GL_PIXEL_PACK_BUFFER,
+               GL_READ_ONLY)))
+   {
+      if (bgrx)
+         video_frame_copy_to_bgrx(buffer, width, height, rows,
+               (size_t)w * 4, w, h, false);
+      else
+      {
+         if (w < width || h < height)
+            memset(buffer, 0, (size_t)width * height * 3);
+         conv_argb8888_bgr24(buffer, rows, (int)w, (int)h,
+               (int)width * 3, (int)w * 4);
+      }
+      gl1->later.UnmapBuffer(GL_PIXEL_PACK_BUFFER);
+   }
+   gl1->later.BindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+   return rows != NULL;
+}
+#endif
+
 /* The caller lends its buffer for the duration of the cached redraw. */
 static void gl1_screenshot_readback(gl1_t *gl1,
       unsigned video_width, unsigned video_height)
@@ -3121,6 +3243,9 @@ static bool gl1_frame(void *data, const void *frame,
    bool draw                        = true;
    bool do_swap                     = false;
    bool read_early                  = false;
+#ifndef VITA
+   bool record_now                  = false;
+#endif
    bool kept                        = false;
    gl1_t *gl1                       = (gl1_t*)data;
    unsigned bits                    = gl1->frame_bits;
@@ -3372,6 +3497,20 @@ static bool gl1_frame(void *data, const void *frame,
       }
       do_swap = ui_now || (gl1->flags & GL1_FLAG_UI_PRESENTED);
    }
+
+#ifndef VITA
+   record_now = video_info->gpu_recording && gl1_record_supported(gl1)
+      && !gl1->readback_buffer_screenshot;
+   if (!video_info->gpu_recording && gl1->record.active)
+      gl1_record_free(gl1);
+   /* As below, for a frame that is shown */
+   if (record_now && do_swap && video_info->record_game_only
+         && !gl1->scrgb.active)
+   {
+      gl1_record_take(gl1, video_width, video_height);
+      record_now = false;
+   }
+#endif
 
    /* Record Game Only: a recording's readback takes the core's image
     * before anything is drawn over it. Under scRGB the image only
@@ -3673,7 +3812,10 @@ static bool gl1_frame(void *data, const void *frame,
 
    if (gl1->readback_buffer_screenshot && !read_early)
       gl1_screenshot_readback(gl1, video_width, video_height);
-
+#ifndef VITA
+   if (record_now && do_swap)
+      gl1_record_take(gl1, video_width, video_height);
+#endif
 
    if (do_swap)
    {
@@ -3902,6 +4044,7 @@ static void gl1_free(void *data)
    gl1_views_release(gl1);
 #endif
 #ifndef VITA
+   gl1_record_free(gl1);
    if (gl1->scrgb.program && gl1->scrgb.DeleteProgram)
       gl1->scrgb.DeleteProgram(gl1->scrgb.program);
    if (gl1->scrgb.fbo && gl1->scrgb.DeleteFramebuffers)
@@ -4008,6 +4151,20 @@ static bool gl1_read_viewport_internal(gl1_t *gl1, uint8_t *buffer,
    bool done;
    if (!buffer || gl1->readback_buffer_screenshot)
       return false;
+#ifndef VITA
+   if (gl1->record.active && !gl1->screenshot)
+   {
+      record_ring_t *ring = &gl1->record.ring;
+      int slot            = record_ring_next(ring);
+      if (     slot < 0
+            || !gl1_record_there(gl1, slot,
+                  ring->behind >= RECORD_RING_FULL))
+         return false;
+      done = gl1_record_copy(gl1, slot, buffer, bgrx);
+      record_ring_read(ring, slot);
+      return done;
+   }
+#endif
 
    gl1->readback_dims = gl1->vp.dims;
    gl1->readback_buffer_screenshot = buffer;
@@ -4533,6 +4690,39 @@ static uint32_t gl1_get_flags(void *data)
    return flags;
 }
 
+/* On the wrapper's thread, which has the newest frame that is there */
+static bool gl1_record_read(void *data, uint8_t *buffer, bool bgrx,
+      bool *bottom_up)
+{
+   gl1_t *gl1 = (gl1_t*)data;
+   if (!gl1)
+      return false;
+   *bottom_up = true;
+#ifndef VITA
+   if (gl1_record_supported(gl1))
+   {
+      int i;
+      int slot            = -1;
+      record_ring_t *ring = &gl1->record.ring;
+      if (!gl1->record.active)
+         return false;
+      ring->shown         = false;
+      for (i = 0; i < RECORD_RING_SLOTS; i++)
+         if (     ring->reads[i]
+               && (  slot < 0
+                  || (int)(ring->order[i] - ring->order[slot]) > 0)
+               && gl1_record_there(gl1, i, false))
+            slot = i;
+      if (slot < 0)
+         return false;
+      record_ring_skip(ring, slot);
+      return gl1_record_copy(gl1, slot, buffer, bgrx);
+   }
+#endif
+   /* An older GL waits for its own, but not the main thread */
+   return gl1_read_viewport_internal(gl1, buffer, false, bgrx);
+}
+
 static const video_poke_interface_t gl1_poke_interface = {
    gl1_get_flags,
    gl1_load_texture,
@@ -4598,7 +4788,7 @@ static const video_poke_interface_t gl1_poke_interface = {
    NULL, /* get_device */
    NULL, /* import_texture */
    NULL, /* get_last_present_sync */
-   NULL, /* record_read */
+   gl1_record_read,
    NULL, /* import_movie_frame */
    NULL, /* get_menu_framebuffer */
 #ifdef HAVE_THREADS

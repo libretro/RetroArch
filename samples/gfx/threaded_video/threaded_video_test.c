@@ -17723,7 +17723,7 @@ static bool game_only_read(uint8_t *buf, bool game_only)
    config_get_ptr()->bools.video_record_game_only = game_only;
    /* A driver that reads a frame some frames after it was drawn: one from
     * after the setting, for the frames before it are read first */
-   if (driver && !strcmp(driver, "metal"))
+   if (driver && (!strcmp(driver, "metal") || !strcmp(driver, "gl1")))
    {
       unsigned i, got = 0;
       for (i = 0; i < 64 && got < 8; i++)
@@ -22520,8 +22520,8 @@ int main(int argc, char *argv[])
       lane_lent_window_paused();
    if (     real_driver()
          && (  !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "vulkan")
-            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gl1")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gl")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gl1")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "glcore")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "sdl2")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "sdl3")
@@ -22604,6 +22604,7 @@ int main(int argc, char *argv[])
    if (     real_driver()
          && (  !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "vulkan")
             || !strncmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d", 3)
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gl1")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "glcore")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "sdl2")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "sdl3")
@@ -22614,6 +22615,9 @@ int main(int argc, char *argv[])
       lane_record_format();
    if (     real_driver()
          && (  !strncmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d", 3)
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "vulkan")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gl")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gl1")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "glcore")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "sdl2")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "sdl3")

@@ -36,6 +36,7 @@
 #include "../../verbosity.h"
 
 #include "d3d9_common.h"
+#include "record_ring.h"
 
 #ifdef _XBOX
 #include <xgraphics.h>
@@ -750,24 +751,15 @@ static void d3d9_copy_settle(LPDIRECT3DDEVICE9 dev, d3d9_copy_t *copy)
    d3d9_copy_drop_target(copy);
 }
 
-/* A GPU recording's frames: one copied aside with each frame shown, and
- * each read gives the next of them, none left out. A read with no frame
- * shown since the last gives the last one again. */
-#define D3D9_RECORD_SLOTS 6
-
+/* A GPU recording's frames, each copied aside as it is shown */
 typedef struct d3d9_record
 {
+   record_ring_t ring;
    struct
    {
       d3d9_copy_t copy;
       unsigned vp_dims;
-      unsigned serial;
-      unsigned reads;           /* yet to be made of it */
-   } slot[D3D9_RECORD_SLOTS];
-   unsigned serial;
-   unsigned behind;             /* the reads of all of them */
-   int newest;                  /* -1 before the first */
-   bool shown;                  /* a frame, since the last read */
+   } slot[RECORD_RING_SLOTS];
    bool refused;                /* the device does not do this */
 } d3d9_record_t;
 
@@ -776,7 +768,7 @@ void d3d9_record_free(d3d9_video_t *d3d)
    unsigned i;
    if (!d3d->read_record)
       return;
-   for (i = 0; i < D3D9_RECORD_SLOTS; i++)
+   for (i = 0; i < RECORD_RING_SLOTS; i++)
       d3d9_copy_free(&d3d->read_record->slot[i].copy);
    free(d3d->read_record);
    d3d->read_record = NULL;
@@ -785,39 +777,31 @@ void d3d9_record_free(d3d9_video_t *d3d)
 static void d3d9_record_step(d3d9_video_t *d3d, d3d9_record_t *rec)
 {
    unsigned i;
-   for (i = 0; i < D3D9_RECORD_SLOTS; i++)
+   for (i = 0; i < RECORD_RING_SLOTS; i++)
       if (rec->slot[i].copy.stage == D3D9_COPY_ASIDE)
          d3d9_copy_step(d3d->dev, &rec->slot[i].copy, false);
 }
 
 void d3d9_record_take(d3d9_video_t *d3d)
 {
-   int i;
-   int slot           = -1;
+   unsigned i;
+   int slot;
+   unsigned made      = 0;
    d3d9_record_t *rec = d3d->read_record;
    if (!rec)
    {
       if (!(rec = (d3d9_record_t*)calloc(1, sizeof(*rec))))
          return;
-      rec->newest      = -1;
+      record_ring_reset(&rec->ring);
       d3d->read_record = rec;
    }
    if (rec->refused)
       return;
    d3d9_record_step(d3d, rec);
-   /* Not read yet: this one is shown in its place */
-   if (rec->shown)
-      slot = rec->newest;
-   else
-      for (i = 0; i < D3D9_RECORD_SLOTS; i++)
-      {
-         if (rec->slot[i].reads || i == rec->newest)
-            continue;
-         /* One that has its surfaces before one that has not */
-         if (slot < 0 || (rec->slot[i].copy.rows && !rec->slot[slot].copy.rows))
-            slot = i;
-      }
-   if (slot < 0)
+   for (i = 0; i < RECORD_RING_SLOTS; i++)
+      if (rec->slot[i].copy.rows)
+         made |= 1u << i;
+   if ((slot = record_ring_slot(&rec->ring, 0, made)) < 0)
       return;
    if (!d3d9_copy_put(d3d, &rec->slot[slot].copy))
    {
@@ -826,14 +810,7 @@ void d3d9_record_take(d3d9_video_t *d3d)
    }
    rec->slot[slot].vp_dims = VIDEO_SCALE_PACK(d3d->out_vp.Width,
          d3d->out_vp.Height);
-   if (!rec->shown)
-   {
-      rec->slot[slot].serial = rec->serial++;
-      rec->slot[slot].reads  = 1;
-      rec->behind++;
-      rec->newest            = slot;
-      rec->shown             = true;
-   }
+   record_ring_shown(&rec->ring, slot);
 }
 
 bool d3d9_record_read(d3d9_video_t *d3d, uint8_t *buffer, bool bgrx,
@@ -841,8 +818,7 @@ bool d3d9_record_read(d3d9_video_t *d3d, uint8_t *buffer, bool bgrx,
 {
    D3DLOCKED_RECT lock;
    HRESULT hr;
-   int i;
-   int slot           = -1;
+   int slot;
    bool block;
    d3d9_copy_t *copy;
    d3d9_record_t *rec = d3d->read_record;
@@ -852,23 +828,11 @@ bool d3d9_record_read(d3d9_video_t *d3d, uint8_t *buffer, bool bgrx,
    if (!rec || rec->refused)
       return false;
    *ret               = false;
-   if (rec->newest < 0)
+   if ((slot = record_ring_next(&rec->ring)) < 0)
       return true;
-   if (!rec->shown)
-   {
-      rec->slot[rec->newest].reads++;
-      rec->behind++;
-   }
-   rec->shown         = false;
    d3d9_record_step(d3d, rec);
-   for (i = 0; i < D3D9_RECORD_SLOTS; i++)
-      if (     rec->slot[i].reads
-            && (  slot < 0
-               || (int)(rec->slot[i].serial - rec->slot[slot].serial) < 0))
-         slot = i;
    copy               = &rec->slot[slot].copy;
-   /* The GPU is this far behind: waited for, so that none is lost */
-   block              = rec->behind >= D3D9_RECORD_SLOTS;
+   block              = rec->ring.behind >= RECORD_RING_FULL;
    if (!d3d9_copy_step(d3d->dev, copy, block))
    {
       if (copy->stage != D3D9_COPY_NONE)
@@ -889,8 +853,7 @@ bool d3d9_record_read(d3d9_video_t *d3d, uint8_t *buffer, bool bgrx,
          IDirect3DSurface9_UnlockRect(copy->rows);
       }
    }
-   rec->slot[slot].reads--;
-   rec->behind--;
+   record_ring_read(&rec->ring, slot);
    return true;
 }
 
@@ -917,7 +880,7 @@ void d3d9_reads_settle(d3d9_video_t *d3d)
    for (shot = d3d->read_shots; shot; shot = shot->next)
       d3d9_copy_settle(d3d->dev, &shot->copy);
    if (d3d->read_record)
-      for (i = 0; i < D3D9_RECORD_SLOTS; i++)
+      for (i = 0; i < RECORD_RING_SLOTS; i++)
          d3d9_copy_settle(d3d->dev, &d3d->read_record->slot[i].copy);
 }
 

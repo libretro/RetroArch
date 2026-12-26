@@ -57,6 +57,7 @@
 #include "../video_driver.h"
 #include "../gfx_instrument.h"
 #include "../video_frame_held.h"
+#include "../common/record_ring.h"
 #ifdef HAVE_THREADS
 #include "../video_thread_wrapper.h"
 #endif
@@ -891,17 +892,20 @@ typedef struct vk
 
    struct
    {
+      /* A GPU recording's copies, apart from the swapchain's frames: a
+       * new swapchain counts those from the start again */
       struct
       {
-         uint64_t serial;
+         struct vk_texture staging;
          /* The extent the copy was made at, packed. */
          unsigned dims;
          VkFormat format;
-      } record[VULKAN_MAX_SWAPCHAIN_IMAGES];
-      uint64_t serial;
-      uint64_t consumed;
-      struct scaler_ctx scaler_bgr;
-      struct scaler_ctx scaler_rgb;
+         /* The frame whose fence says it is there, until it is known */
+         unsigned frame;
+         bool busy;
+      } record[RECORD_RING_SLOTS];
+      record_ring_t ring;
+      unsigned record_dims;
       struct vk_texture staging[VULKAN_MAX_SWAPCHAIN_IMAGES];
       /* Extent actually copied by the last vulkan_readback(). May be
        * smaller than the staging texture when the copy region had to be
@@ -9353,6 +9357,52 @@ static void vulkan_init_static_resources(vk_t *vk)
    vulkan_init_quad_ibo(vk, VULKAN_QUAD_IBO_DEFAULT_QUADS);
 }
 
+/* Whether a recording's copy is there, waiting for it with @block */
+static bool vulkan_record_there(vk_t *vk, unsigned slot, bool block)
+{
+   unsigned frame = vk->readback.record[slot].frame;
+   VkFence fence;
+   if (!vk->readback.record[slot].busy)
+      return true;
+   fence = vk->context->swapchain_fences[frame];
+   if (vk->context->swapchain_fences_signalled[frame] && fence)
+   {
+      /* This copy's submission, or a later one in its turn */
+      if ((block
+               ? vkWaitForFences(vk->context->device, 1, &fence, VK_TRUE,
+                     UINT64_MAX)
+               : vkGetFenceStatus(vk->context->device, fence)) != VK_SUCCESS)
+         return false;
+   }
+   else if (frame != vk->context->current_frame_index)
+   {
+      if (!block)
+         return false;
+      vulkan_wait_own_submissions(vk);
+   }
+   /* else acquire has waited for the fence, to draw in this turn again */
+   vk->readback.record[slot].busy = false;
+   return true;
+}
+
+/* Lets go of a recording's copies; without @all, of those the GPU is not
+ * writing yet */
+static void vulkan_record_release(vk_t *vk, bool all)
+{
+   unsigned i;
+   for (i = 0; i < RECORD_RING_SLOTS; i++)
+   {
+      if (!vk->readback.record[i].staging.memory)
+         continue;
+      if (!all && !vulkan_record_there(vk, i, false))
+         continue;
+      vulkan_destroy_texture(vk->context->device,
+            &vk->readback.record[i].staging);
+      vk->readback.record[i].busy = false;
+   }
+   record_ring_reset(&vk->readback.ring);
+}
+
 static void vulkan_deinit_static_resources(vk_t *vk)
 {
    int i;
@@ -9384,6 +9434,7 @@ static void vulkan_deinit_static_resources(vk_t *vk)
          vulkan_destroy_texture(
                vk->context->device,
                &vk->readback.staging[i]);
+   vulkan_record_release(vk, true);
 }
 
 static void vulkan_deinit_menu(vk_t *vk)
@@ -9562,8 +9613,6 @@ static void vulkan_free(void *data)
       video_context_driver_free();
    }
 
-   scaler_ctx_gen_reset(&vk->readback.scaler_bgr);
-   scaler_ctx_gen_reset(&vk->readback.scaler_rgb);
 
    /* Tested against this vk, not unconditionally: a driver teardown
     * that races an init must not clear what the init has already
@@ -9987,48 +10036,14 @@ static void vulkan_init_hw_render(vk_t *vk)
 static void vulkan_init_readback(vk_t *vk, bool video_gpu_record,
       bool recording)
 {
-   unsigned width, height;
-
    if (!(video_gpu_record && recording))
    {
-      vk->flags                       &= ~VK_FLAG_READBACK_STREAMED;
+      vk->flags             &= ~VK_FLAG_READBACK_STREAMED;
       return;
    }
-
-   memset(vk->readback.record, 0, sizeof(vk->readback.record));
-   scaler_ctx_gen_reset(&vk->readback.scaler_bgr);
-   scaler_ctx_gen_reset(&vk->readback.scaler_rgb);
-   vk->flags                          |=  VK_FLAG_READBACK_STREAMED;
-
-   width                               = VIDEO_SCALE_W(vk->vp.dims);
-   height                              = VIDEO_SCALE_H(vk->vp.dims);
-   vk->readback.scaler_bgr.in_width    = width;
-   vk->readback.scaler_bgr.in_height   = height;
-   vk->readback.scaler_bgr.out_width   = width;
-   vk->readback.scaler_bgr.out_height  = height;
-   vk->readback.scaler_bgr.in_fmt      = SCALER_FMT_ARGB8888;
-   vk->readback.scaler_bgr.out_fmt     = SCALER_FMT_BGR24;
-   vk->readback.scaler_bgr.scaler_type = SCALER_TYPE_POINT;
-
-   vk->readback.scaler_rgb.in_width    = width;
-   vk->readback.scaler_rgb.in_height   = height;
-   vk->readback.scaler_rgb.out_width   = width;
-   vk->readback.scaler_rgb.out_height  = height;
-   vk->readback.scaler_rgb.in_fmt      = SCALER_FMT_ABGR8888;
-   vk->readback.scaler_rgb.out_fmt     = SCALER_FMT_BGR24;
-   vk->readback.scaler_rgb.scaler_type = SCALER_TYPE_POINT;
-
-   if (!scaler_ctx_gen_filter(&vk->readback.scaler_bgr))
-   {
-      vk->flags &= ~VK_FLAG_READBACK_STREAMED;
-      RARCH_ERR("[Vulkan] Failed to initialize scaler context.\n");
-   }
-
-   if (!scaler_ctx_gen_filter(&vk->readback.scaler_rgb))
-   {
-      vk->flags &= ~VK_FLAG_READBACK_STREAMED;
-      RARCH_ERR("[Vulkan] Failed to initialize scaler context.\n");
-   }
+   record_ring_reset(&vk->readback.ring);
+   vk->readback.record_dims  = vk->vp.dims;
+   vk->flags                |=  VK_FLAG_READBACK_STREAMED;
 }
 
 #ifdef VULKAN_HDR_SWAPCHAIN
@@ -10570,8 +10585,11 @@ static void vulkan_check_swapchain(vk_t *vk)
       rebuild_all     = (env && env[0] == '1') ? 1 : 0;
    }
 
-   memset(vk->readback.record, 0, sizeof(vk->readback.record));
    vulkan_wait_own_submissions(vk);
+   /* With what the last frames copied for a recording there, and to be
+    * read yet */
+   for (v = 0; v < RECORD_RING_SLOTS; v++)
+      vk->readback.record[v].busy = false;
    /* Queue-idle permits retiring deferred storage; history leases survive
     * swapchain recreation and continue to own their images. */
    vulkan_deferred_textures_flush(vk);
@@ -11412,27 +11430,44 @@ static void vulkan_set_viewport(void *data, unsigned dims,
    vk->tracker.dirty |= VULKAN_DIRTY_DYNAMIC_BIT;
 }
 
-/* The frame fence protects this slot on its next turn. Pending
- * screenshots can request another copy in the same frame and own
- * their staging buffer until the synchronous read finishes. */
+/* A recording's own, which nothing is writing or reading. A screenshot
+ * keeps the staging buffer it was given until its read is done. */
 static bool vulkan_readback_reusable(const struct vk_texture *staging,
-      unsigned dims, VkFormat format, unsigned flags)
+      unsigned dims, VkFormat format, bool record)
 {
-   return (flags & VK_FLAG_READBACK_STREAMED)
-      && !(flags & (VK_FLAG_READBACK_PENDING | VK_FLAG_READBACK_HDR))
+   return record
       && staging->memory && staging->buffer && !staging->mapped
       && staging->dims == dims && staging->format == format;
 }
 
-static void vulkan_readback(vk_t *vk, struct vk_image *readback_image)
+/* Into the recording's next slot with @record, else the frame's own */
+static void vulkan_readback(vk_t *vk, struct vk_image *readback_image,
+      bool record)
 {
    VkBufferImageCopy region;
    struct vk_texture *staging;
    struct video_viewport vp;
    VkMemoryBarrier barrier;
-   unsigned slot = vk->context->current_frame_index;
+   int slot = 0;
 
-   vk->readback.record[slot].serial = 0;
+   if (record)
+   {
+      unsigned i;
+      unsigned busy = 0;
+      unsigned made = 0;
+      for (i = 0; i < RECORD_RING_SLOTS; i++)
+      {
+         if (!vulkan_record_there(vk, i, false))
+            busy |= 1u << i;
+         if (vk->readback.record[i].staging.memory)
+            made |= 1u << i;
+      }
+      if ((slot = record_ring_slot(&vk->readback.ring, busy, made)) < 0)
+         return;
+      staging = &vk->readback.record[slot].staging;
+   }
+   else
+      staging = &vk->readback.staging[vk->context->current_frame_index];
 
    vp.pos                                 = VIDEO_POS_PACK(0, 0);
    vp.dims                                = 0;
@@ -11489,10 +11524,10 @@ static void vulkan_readback(vk_t *vk, struct vk_image *readback_image)
    }
    region.imageExtent.depth               = 1;
 
-   vk->readback.copied_dims               = VIDEO_SCALE_PACK(
-         region.imageExtent.width, region.imageExtent.height);
+   if (!record)
+      vk->readback.copied_dims            = VIDEO_SCALE_PACK(
+            region.imageExtent.width, region.imageExtent.height);
 
-   staging  = &vk->readback.staging[vk->context->current_frame_index];
    {
       /* The staging buffer is a raw byte copy of the source image, so its
        * texel size MUST match the source. For an ordinary (SDR / HDR10)
@@ -11506,7 +11541,7 @@ static void vulkan_readback(vk_t *vk, struct vk_image *readback_image)
       if (vk->flags & VK_FLAG_READBACK_HDR)
          staging_format = vk->context->swapchain_format;
 #endif
-      if (!vulkan_readback_reusable(staging, vk->vp.dims, staging_format, vk->flags))
+      if (!vulkan_readback_reusable(staging, vk->vp.dims, staging_format, record))
          *staging = vulkan_create_texture(vk,
                staging->memory != VK_NULL_HANDLE ? staging : NULL,
                VIDEO_SCALE_W(vk->vp.dims), VIDEO_SCALE_H(vk->vp.dims),
@@ -11515,19 +11550,19 @@ static void vulkan_readback(vk_t *vk, struct vk_image *readback_image)
 
    if (!staging->memory || !staging->buffer)
       return;
-   if (vk->flags & VK_FLAG_READBACK_STREAMED)
+   if (record)
    {
       VkFormat format = vk->context->swapchain_format;
 #ifdef VULKAN_HDR_SWAPCHAIN
-      if (vk->flags & VK_FLAG_READBACK_HDR)
-         format = VK_FORMAT_UNDEFINED;
-      else if (vk->context->flags & VK_CTX_FLAG_HDR_ENABLE)
+      if (vk->context->flags & VK_CTX_FLAG_HDR_ENABLE)
          format = VK_FORMAT_B8G8R8A8_UNORM;
 #endif
       vk->readback.record[slot].dims   = VIDEO_SCALE_PACK(
             region.imageExtent.width, region.imageExtent.height);
       vk->readback.record[slot].format = format;
-      vk->readback.record[slot].serial = ++vk->readback.serial;
+      vk->readback.record[slot].frame  = vk->context->current_frame_index;
+      vk->readback.record[slot].busy   = true;
+      record_ring_shown(&vk->readback.ring, slot);
    }
 
    vkCmdCopyImageToBuffer(vk->cmd, readback_image->image,
@@ -20044,7 +20079,7 @@ pick_views:
                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                VK_PIPELINE_STAGE_TRANSFER_BIT);
 
-         vulkan_readback(vk, backbuffer);
+         vulkan_readback(vk, backbuffer, true);
 
          VULKAN_IMAGE_LAYOUT_TRANSITION(
                vk->cmd,
@@ -20421,8 +20456,7 @@ pick_views:
       if (  (vk->flags & VK_FLAG_READBACK_STREAMED)
           && !(vk->flags & VK_FLAG_GPU_RECORDING))
       {
-         scaler_ctx_gen_reset(&vk->readback.scaler_bgr);
-         scaler_ctx_gen_reset(&vk->readback.scaler_rgb);
+         vulkan_record_release(vk, false);
          vk->flags &= ~VK_FLAG_READBACK_STREAMED;
       }
 
@@ -20498,7 +20532,8 @@ pick_views:
                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                VK_PIPELINE_STAGE_TRANSFER_BIT);
 
-         vulkan_readback(vk, readback_source);
+         vulkan_readback(vk, readback_source,
+               !(vk->flags & VK_FLAG_READBACK_PENDING));
 
 #ifdef HAVE_OPENXR
          if (vk->flags & VK_FLAG_OPEN_XR)
@@ -24051,65 +24086,25 @@ static void vulkan_viewport_info(void *data, struct video_viewport *vp)
    vp->full_dims   = VIDEO_SCALE_PACK(width, height);
 }
 
-static bool vulkan_record_read(void *data, uint8_t *buffer, bool bgrx,
-      bool *bottom_up)
+/* A recording's copy into its buffer: BGR24 bottom up, or with @bgrx
+ * B,G,R,X top down */
+static bool vulkan_record_copy(vk_t *vk, unsigned slot, uint8_t *buffer,
+      bool bgrx, bool *bottom_up)
 {
-   vk_t *vk = (vk_t*)data;
    struct vk_texture *staging;
    const uint8_t *src;
    uint8_t *dst;
    void *mapped = NULL;
-   uint64_t newest;
    size_t pitch;
-   unsigned i, slot = VULKAN_MAX_SWAPCHAIN_IMAGES;
    unsigned width, height, vp_w, vp_h, y;
    VkFormat format;
-
-   if (!vk || !VIDEO_SCALE_W(vk->vp.dims) || !VIDEO_SCALE_H(vk->vp.dims))
-      return false;
-   if (vk->context->flags & VK_CTX_FLAG_INVALID_SWAPCHAIN)
-   {
-      memset(vk->readback.record, 0, sizeof(vk->readback.record));
-      return false;
-   }
-   if (     !(vk->flags & VK_FLAG_READBACK_STREAMED)
-         || (unsigned)vk->readback.scaler_bgr.in_width != VIDEO_SCALE_W(vk->vp.dims)
-         || (unsigned)vk->readback.scaler_bgr.in_height != VIDEO_SCALE_H(vk->vp.dims))
-   {
-      vulkan_init_readback(vk, true,
-            (vk->flags & VK_FLAG_GPU_RECORDING) ? true : false);
-      return false;
-   }
-
-   newest = vk->readback.consumed;
-   for (i = 0; i < vk->context->num_swapchain_images; i++)
-   {
-      VkFence fence = vk->context->swapchain_fences[i];
-      if (vk->readback.record[i].serial <= newest
-            || !vk->readback.staging[i].memory
-            || vk->readback.staging[i].dims != vk->vp.dims)
-         continue;
-      /* Acquire already waited and reset the current slot's fence.
-       * Other submitted slots must be polled before touching memory. */
-      if (vk->context->swapchain_fences_signalled[i])
-      {
-         if (!fence || vkGetFenceStatus(vk->context->device, fence) != VK_SUCCESS)
-            continue;
-      }
-      else if (i != vk->context->current_frame_index)
-         continue;
-      newest = vk->readback.record[i].serial;
-      slot   = i;
-   }
-   if (slot == VULKAN_MAX_SWAPCHAIN_IMAGES)
-      return false;
 
    format = vk->readback.record[slot].format;
    if (format != VK_FORMAT_B8G8R8A8_UNORM
          && format != VK_FORMAT_R8G8B8A8_UNORM
          && format != VK_FORMAT_A8B8G8R8_UNORM_PACK32)
       return false;
-   staging = &vk->readback.staging[slot];
+   staging = &vk->readback.record[slot].staging;
    if (staging->mapped)
       return false;
    if (vkMapMemory(vk->context->device, staging->memory,
@@ -24146,7 +24141,6 @@ static bool vulkan_record_read(void *data, uint8_t *buffer, bool bgrx,
       video_frame_copy_to_bgrx(buffer, vp_w, vp_h, src, staging->stride,
             width, height, format != VK_FORMAT_B8G8R8A8_UNORM);
       vkUnmapMemory(vk->context->device, staging->memory);
-      vk->readback.consumed = newest;
       return true;
    }
    *bottom_up = true;
@@ -24167,8 +24161,44 @@ static bool vulkan_record_read(void *data, uint8_t *buffer, bool bgrx,
       conv_abgr8888_bgr24(dst, src, (int)width, (int)height,
             -(int)pitch, (int)staging->stride);
    vkUnmapMemory(vk->context->device, staging->memory);
-   vk->readback.consumed = newest;
    return true;
+}
+
+/* On the wrapper's thread, which has the newest frame that is there: what
+ * it does not take in time is as good as never shown */
+static bool vulkan_record_read(void *data, uint8_t *buffer, bool bgrx,
+      bool *bottom_up)
+{
+   vk_t *vk = (vk_t*)data;
+   record_ring_t *ring;
+   unsigned i;
+   int slot = -1;
+
+   if (!vk || !VIDEO_SCALE_W(vk->vp.dims) || !VIDEO_SCALE_H(vk->vp.dims))
+      return false;
+   if (vk->context->flags & VK_CTX_FLAG_INVALID_SWAPCHAIN)
+      return false;
+   if (     !(vk->flags & VK_FLAG_READBACK_STREAMED)
+         || vk->readback.record_dims != vk->vp.dims)
+   {
+      vulkan_init_readback(vk, true,
+            (vk->flags & VK_FLAG_GPU_RECORDING) ? true : false);
+      return false;
+   }
+
+   ring        = &vk->readback.ring;
+   ring->shown = false;
+   for (i = 0; i < RECORD_RING_SLOTS; i++)
+      if (     ring->reads[i]
+            && (  slot < 0
+               || (int)(ring->order[i] - ring->order[slot]) > 0)
+            && vulkan_record_there(vk, i, false))
+         slot = (int)i;
+   if (slot < 0)
+      return false;
+   record_ring_skip(ring, slot);
+   return vk->readback.record[slot].staging.dims == vk->vp.dims
+      && vulkan_record_copy(vk, (unsigned)slot, buffer, bgrx, bottom_up);
 }
 
 /* bgrx: write top-down 32-bit BGRX (read_viewport_bgrx) instead of
@@ -24189,8 +24219,7 @@ static bool vulkan_read_viewport_internal(vk_t *vk, uint8_t *buffer,
    /* Lazy init / reinit: (re)initialize streamed readback when recording
     * starts after driver init, or when viewport dimensions change. */
    if (  !(vk->flags & VK_FLAG_READBACK_STREAMED)
-       || (unsigned)vk->readback.scaler_bgr.in_width  != VIDEO_SCALE_W(vk->vp.dims)
-       || (unsigned)vk->readback.scaler_bgr.in_height != VIDEO_SCALE_H(vk->vp.dims))
+       || vk->readback.record_dims != vk->vp.dims)
    {
       if (vk->flags & VK_FLAG_GPU_RECORDING)
       {
@@ -24210,71 +24239,18 @@ static bool vulkan_read_viewport_internal(vk_t *vk, uint8_t *buffer,
 #endif /* VULKAN_HDR_SWAPCHAIN */
    if (vk->flags & VK_FLAG_READBACK_STREAMED)
    {
-      const uint8_t *src     = NULL;
-      struct scaler_ctx *ctx = NULL;
-
-      switch (format)
-      {
-         case VK_FORMAT_R8G8B8A8_UNORM:
-         case VK_FORMAT_A8B8G8R8_UNORM_PACK32:
-            ctx = &vk->readback.scaler_rgb;
-            break;
-
-         case VK_FORMAT_B8G8R8A8_UNORM:
-            ctx = &vk->readback.scaler_bgr;
-            break;
-
-         default:
-            RARCH_ERR("[Vulkan] Unexpected swapchain format. Cannot readback.\n");
-            break;
-      }
-
-      if (ctx)
-      {
-         if (staging->memory == VK_NULL_HANDLE)
-            return false;
-
-         if (!bgrx)
-            buffer += 3 * (VIDEO_SCALE_H(vk->vp.dims) - 1) * VIDEO_SCALE_W(vk->vp.dims);
-         vkMapMemory(vk->context->device, staging->memory,
-               staging->offset, VK_WHOLE_SIZE, 0, (void**)&src);
-
-         if (     (staging->flags & VK_TEX_FLAG_NEED_MANUAL_CACHE_MANAGEMENT)
-               && (staging->memory != VK_NULL_HANDLE))
-         {
-            VkMappedMemoryRange range;
-            range.sType  = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
-            range.pNext  = NULL;
-            range.memory = staging->memory;
-            range.offset = 0;
-            range.size   = VK_WHOLE_SIZE;
-            vkInvalidateMappedMemoryRanges(vk->context->device, 1, &range);
-         }
-
-         if (bgrx)
-         {
-            /* Only the region vulkan_readback() copied is valid. */
-            unsigned vp_w = VIDEO_SCALE_W(vk->vp.dims);
-            unsigned vp_h = VIDEO_SCALE_H(vk->vp.dims);
-            unsigned cp_w = VIDEO_SCALE_W(vk->readback.copied_dims);
-            unsigned cp_h = VIDEO_SCALE_H(vk->readback.copied_dims);
-            if (!cp_w || cp_w > vp_w)
-               cp_w = vp_w;
-            if (!cp_h || cp_h > vp_h)
-               cp_h = vp_h;
-            video_frame_copy_to_bgrx(buffer, vp_w, vp_h,
-                  src, staging->stride, cp_w, cp_h,
-                  format != VK_FORMAT_B8G8R8A8_UNORM);
-         }
-         else
-         {
-            ctx->in_stride  =  (int)staging->stride;
-            ctx->out_stride = -(int)VIDEO_SCALE_W(vk->vp.dims) * 3;
-            scaler_ctx_scale_direct(ctx, buffer, src);
-         }
-
-         vkUnmapMemory(vk->context->device, staging->memory);
-      }
+      bool ret;
+      bool bottom_up;
+      record_ring_t *ring = &vk->readback.ring;
+      int slot            = record_ring_next(ring);
+      if (     slot < 0
+            || !vulkan_record_there(vk, (unsigned)slot,
+                  ring->behind >= RECORD_RING_FULL))
+         return false;
+      ret = vk->readback.record[slot].staging.dims == vk->vp.dims
+         && vulkan_record_copy(vk, (unsigned)slot, buffer, bgrx, &bottom_up);
+      record_ring_read(ring, slot);
+      return ret;
    }
    else
    {
