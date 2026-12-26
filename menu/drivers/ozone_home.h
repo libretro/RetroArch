@@ -43,15 +43,17 @@ static unsigned ozone_home_icon_slot(unsigned id)
 
 /* Small, reusable pixel landscapes for titles with no local art.
  * A white coverage map lets the renderer vary ink per game. */
-static void ozone_home_scenes(ozone_home_t *h, bool rgba, uint32_t *pixels)
+static void ozone_home_scenes(ozone_home_t *h, bool rgba, uint32_t *scratch,
+      menu_icon_batch_t *batch)
 {
    struct texture_image image = {0};
    unsigned scene;
-   if (!pixels)
+   if (!batch && !scratch)
       return;
    for (scene = 0; scene < ARRAY_SIZE(h->scenes); scene++)
    {
       int x, y;
+      uint32_t *pixels = menu_icon_batch_pixels(batch, scratch);
       unsigned seed = 43 + 37 * scene;
       for (y = 0; y < 128; y++)
          for (x = 0; x < 128; x++)
@@ -83,8 +85,9 @@ static void ozone_home_scenes(ozone_home_t *h, bool rgba, uint32_t *pixels)
       image.width = image.height = 128;
       image.pixels = pixels;
       image.supports_rgba = rgba;
-      menu_icon_submit(gfx_surface_still(&h->scenes[scene], TEXTURE_FILTER_NEAREST),
-            &image, 0);
+      menu_icon_batch_submit(batch,
+            gfx_surface_still(&h->scenes[scene], TEXTURE_FILTER_NEAREST),
+            &image, menu_icon_limit(0));
    }
 }
 

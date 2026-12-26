@@ -662,12 +662,14 @@ static void check_core_icons(ozone_handle_t *ozone)
 
 static void check_shared_icons(ozone_handle_t *ozone)
 {
-   gfx_surface_t tab = {0}, play = {0}, other = {0};
+   gfx_surface_t tab = {0}, play = {0}, other = {0}, folder = {0};
    uint32_t *scratch = NULL;
    unsigned i;
    memset(ozone, 0, sizeof(*ozone));
    tab.handle = 1;
    play.inflight = 1;
+   folder.handle = 3;
+   ozone->home.icons[OZ_HOME_LOAD] = &folder;
    other.handle = 2;
    for (i = 0; i < OZONE_ENTRIES_ICONS_TEXTURE_LAST; i++)
       ozone->icons_textures[i] = &other;
@@ -675,15 +677,23 @@ static void check_shared_icons(ozone_handle_t *ozone)
    ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_RUN] = &play;
    for (i = 0; i < 2; i++)
    {
+      ozone->home.icons[OZ_HOME_HISTORY] = &tab;
+      ozone->borrowed_home[OZ_HOME_HISTORY] = true;
+      ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_FOLDER] = NULL;
       ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_HISTORY] = NULL;
       ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_RESUME] = NULL;
       ozone_generate_icons(ozone->icons_textures, OZONE_ENTRIES_ICONS_TEXTURE_LAST,
             false, false, &scratch, ozone);
+      CHECK(ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_FOLDER] == &folder,
+            "entry uses the generated Home folder");
       CHECK(ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_HISTORY] == &tab &&
             ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_RESUME] == &play,
             "built-in shapes reuse sidebar and pending entry uploads");
       ozone_detach_icons(ozone);
-      CHECK(!ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_HISTORY] &&
+      CHECK(!ozone->home.icons[OZ_HOME_HISTORY] &&
+            !ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_FOLDER] &&
+            ozone->home.icons[OZ_HOME_LOAD] == &folder &&
+            !ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_HISTORY] &&
             !ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_RESUME] &&
             ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_RUN] == &play &&
             ozone->tab_textures[OZONE_TAB_TEXTURE_HISTORY] == &tab,

@@ -10,6 +10,14 @@ void menu_icon_layout(unsigned pixels);
 unsigned menu_icon_limit(size_t count);
 void menu_icon_reduce(struct texture_image *image, unsigned limit);
 struct gfx_surface;
+/* A NULL batch uses the single-image path. Each canvas is writable until
+ * submit, and all handles are ready when the batch ends. */
+typedef struct menu_icon_batch menu_icon_batch_t;
+menu_icon_batch_t *menu_icon_batch_begin(unsigned canvas_pixels);
+uint32_t *menu_icon_batch_pixels(menu_icon_batch_t *batch, uint32_t *fallback);
+void menu_icon_batch_submit(menu_icon_batch_t *batch, struct gfx_surface *surface,
+      struct texture_image *image, unsigned limit);
+void menu_icon_batch_end(menu_icon_batch_t *batch);
 bool menu_icon_submit(struct gfx_surface *surface,
       struct texture_image *image, size_t count);
 

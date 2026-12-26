@@ -369,6 +369,11 @@ bool gfx_surface_submit_image_now(gfx_surface_t *s, struct texture_image *img);
 /* Upload before returning. The caller retains the image, including on failure.
  * Fitting it to the driver may change its pixel format in place. */
 bool gfx_surface_submit_image_now_borrowed(gfx_surface_t *s, struct texture_image *img);
+#ifdef HAVE_THREADS
+/* Fresh, distinct stills only. Pixels remain caller-owned through return. */
+unsigned gfx_surface_submit_stills_now(gfx_surface_t *const *slots,
+      struct texture_image *imgs, unsigned count);
+#endif
 
 /* gfx_surface_submit_image for an image the caller keeps: the pixels
  * move to the surface and @img is left without them, for the caller

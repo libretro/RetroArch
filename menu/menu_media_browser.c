@@ -530,6 +530,16 @@ opened:
 
 static struct menu_icon_policy icon_policy = {256, 0, 256, 256};
 
+struct menu_icon_batch
+{
+   struct texture_image images[8];
+   gfx_surface_t *slots[8];
+   unsigned count;
+   unsigned used;
+   unsigned canvas;
+   unsigned capacity;
+};
+
 void menu_icon_configure(void)
 {
    settings_t *settings = config_get_ptr();
@@ -675,6 +685,88 @@ bool menu_icon_submit(gfx_surface_t *surface, struct texture_image *image,
       size_t count)
 {
    return menu_icon_submit_limit(surface, image, menu_icon_limit(count));
+}
+
+menu_icon_batch_t *menu_icon_batch_begin(unsigned canvas_pixels)
+{
+#ifdef HAVE_THREADS
+   /* Pack reduced masks into the prefix. Leave room for the next
+    * full raster, with at most 1 MiB of temporary pixels. */
+   if (canvas_pixels && canvas_pixels <= 256 * 256 && video_driver_thread_wrapper_active())
+   {
+      unsigned capacity = MIN(8 * canvas_pixels, 512 * 512);
+      menu_icon_batch_t *batch = (menu_icon_batch_t*)malloc(sizeof(*batch)
+            + capacity * sizeof(uint32_t));
+      if (batch)
+      {
+         batch->canvas   = canvas_pixels;
+         batch->capacity = capacity;
+         batch->count    = 0;
+         batch->used     = 0;
+         return batch;
+      }
+   }
+#else
+   (void)canvas_pixels;
+#endif
+   return NULL;
+}
+
+static void menu_icon_batch_flush(menu_icon_batch_t *batch)
+{
+#ifdef HAVE_THREADS
+   unsigned i;
+   if (!batch->count)
+      return;
+   if (gfx_surface_submit_stills_now(batch->slots, batch->images,
+            batch->count) != batch->count)
+      for (i = 0; i < batch->count; i++)
+      {
+         struct texture_image *img = &batch->images[i];
+         unsigned side = MAX(img->width, img->height);
+         if (!batch->slots[i]->handle && side > 64)
+            menu_icon_submit_limit(batch->slots[i], img, side / 2);
+      }
+   batch->count = batch->used = 0;
+#else
+   (void)batch;
+#endif
+}
+
+uint32_t *menu_icon_batch_pixels(menu_icon_batch_t *batch, uint32_t *fallback)
+{
+   if (!batch)
+      return fallback;
+   if (batch->count == ARRAY_SIZE(batch->slots)
+         || batch->capacity - batch->used < batch->canvas)
+      menu_icon_batch_flush(batch);
+   return (uint32_t*)(batch + 1) + batch->used;
+}
+
+void menu_icon_batch_submit(menu_icon_batch_t *batch, gfx_surface_t *surface,
+      struct texture_image *image, unsigned limit)
+{
+   if (!surface || surface->inflight)
+      return;
+   /* Replacements retire the previous handle on the caller. */
+   if (!batch || surface->handle)
+   {
+      menu_icon_submit_limit(surface, image, limit);
+      return;
+   }
+   menu_icon_reduce(image, limit);
+   batch->slots[batch->count]    = surface;
+   batch->images[batch->count++] = *image;
+   batch->used += image->width * image->height;
+}
+
+void menu_icon_batch_end(menu_icon_batch_t *batch)
+{
+   if (batch)
+   {
+      menu_icon_batch_flush(batch);
+      free(batch);
+   }
 }
 
 #include "menu_tiles.inc"
@@ -981,13 +1073,16 @@ static uint32_t *menu_tile_icons_build(menu_tile_icon_set_t *icons, bool pixel_g
    /* Pix16 uploads 64-cell masks. Keep only the four largest source
     * rows needed to resolve one output row alongside the upload. */
    size_t pixel_count = pixel_grid ? 64 * 64 + 4 * 256 : 256 * 256;
-   uint32_t *pixels = (uint32_t*)malloc(pixel_count * sizeof(*pixels));
+   uint32_t *scratch = (uint32_t*)malloc(pixel_count * sizeof(*scratch));
+   menu_icon_batch_t *batch;
    unsigned i;
    *theme = menu_tiles_default_theme;
-   if (!pixels)
+   if (!scratch)
       return NULL;
+   batch = menu_icon_batch_begin((unsigned)pixel_count);
    for (i = 0; i < MENU_TILE_ICON_COUNT; i++)
    {
+      uint32_t *pixels = menu_icon_batch_pixels(batch, scratch);
       struct texture_image img = {0};
       bool archive = i == MENU_TILE_ARCHIVE || i == MENU_TILE_ZIPPER;
       unsigned height = archive || !pixel_grid ? 256 : 128;
@@ -1040,10 +1135,11 @@ static uint32_t *menu_tile_icons_build(menu_tile_icon_set_t *icons, bool pixel_g
       for (y = rows; y < img.height; y++)
          memmove(pixels + y * img.width, pixels + (img.height - 1 - y) * img.width,
                img.width * sizeof(*pixels));
-      menu_icon_submit_limit(gfx_surface_still(&icons->surfaces[i],
+      menu_icon_batch_submit(batch, gfx_surface_still(&icons->surfaces[i],
                pixel_grid ? TEXTURE_FILTER_NEAREST : filter), &img,
             icon_policy.grid_limit);
    }
+   menu_icon_batch_end(batch);
    theme->userdata = icons;
    theme->icon_texture = menu_tile_texture;
    theme->play_backplate = GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_PLAY_DISC]);
@@ -1059,7 +1155,7 @@ static uint32_t *menu_tile_icons_build(menu_tile_icon_set_t *icons, bool pixel_g
    theme->sort_icon[1] = GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_DESCENDING]);
    theme->view_icon[0] = GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_GRID]);
    theme->view_icon[1] = GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_LIST]);
-   return pixels;
+   return scratch;
 }
 
 void menu_tile_icons_init(menu_tile_icon_set_t *icons, bool pixel_grid)

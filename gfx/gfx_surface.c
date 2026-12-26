@@ -1784,6 +1784,23 @@ static void gfx_surface_upload_on_caller(void *data)
    batch->done = (unsigned)video_thread_run_blocking(
          gfx_surface_upload_batch, batch);
 }
+
+unsigned gfx_surface_submit_stills_now(gfx_surface_t *const *slots,
+      struct texture_image *imgs, unsigned count)
+{
+   gfx_surface_upload_batch_t batch;
+   unsigned i;
+   if (!slots || !imgs || !count)
+      return 0;
+   for (i = 0; i < count; i++)
+      if (!slots[i] || slots[i]->handle || slots[i]->inflight || slots[i]->num_slots)
+         return 0;
+   batch.slots = slots;
+   batch.imgs  = imgs;
+   batch.count = count;
+   gfx_surface_upload_on_caller(&batch);
+   return batch.done;
+}
 #endif
 
 static unsigned gfx_surface_submit_files_internal(gfx_surface_t *const *slots,

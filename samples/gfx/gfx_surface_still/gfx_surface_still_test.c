@@ -1098,6 +1098,33 @@ int main(void)
    st_canvas_lease();
    st_still_recovery();
 
+   {
+      uint32_t pixels[2] = {0xff123456u, 0xffabcdefu};
+      struct texture_image imgs[2] = {{0}};
+      gfx_surface_t *stills[2];
+      unsigned i, before = st_batches;
+      for (i = 0; i < 2; i++)
+      {
+         stills[i] = gfx_surface_new_still(TEXTURE_FILTER_LINEAR);
+         imgs[i].width = imgs[i].height = 1;
+         imgs[i].pixels = pixels + i;
+      }
+      stills[1]->inflight = 1;
+      CHECK(!gfx_surface_submit_stills_now(stills, imgs, 2)
+            && st_batches == before && !stills[0]->handle,
+            "busy batch must not start");
+      stills[1]->inflight = 0;
+      st_load_fail = 1;
+      CHECK(gfx_surface_submit_stills_now(stills, imgs, 2) == 1
+            && st_batches == before + 1 && !stills[0]->handle && stills[1]->handle
+            && imgs[0].pixels == pixels && imgs[1].pixels == pixels + 1,
+            "one handoff keeps the successful still and both caller buffers");
+      CHECK(!gfx_surface_submit_stills_now(stills, imgs, 2)
+            && st_batches == before + 1, "batch cannot replace live handles");
+      gfx_surface_free(stills[0]);
+      gfx_surface_free(stills[1]);
+   }
+
    /* The immediate caller owns the descriptor and pixels on both paths. */
    {
       uint32_t pixels[4] = {0};
