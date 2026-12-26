@@ -638,6 +638,37 @@ static void test_progress_labels(bool alternative)
    gfx_widgets_deinit(false);
 }
 
+static void test_notification_storage(void)
+{
+   unsigned pass;
+   char text[257];
+   memset(text, 'x', sizeof(text));
+   text[256] = '\0';
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned i;
+      if (!widgets_up())
+      {
+         CHECK(false, "notification storage init");
+         return;
+      }
+      for (i = 0; i < MSG_QUEUE_PENDING_MAX; i++)
+      {
+         disp_widget_msg_t *queued;
+         size_t len = i ? 255 : 256;
+         text[0] = 'A' + i;
+         gfx_widgets_push_notification(text, len, 3000, MESSAGE_QUEUE_CATEGORY_INFO);
+         queued = dispwidget_get_ptr()->msg_queue[i];
+         CHECK(queued && strlen(queued->msg) == len, "bounded notification copy");
+         CHECK(queued && !!(queued->flags & DISPWIDG_FLAG_POOLED) ==
+               (i > 0 && i <= 2 * MSG_QUEUE_ONSCREEN_MAX), "pool and overflow storage");
+      }
+      CHECK(dispwidget_get_ptr()->msg_queue[1]->msg[0] == 'B', "pending text stays owned");
+      pump(4);
+      gfx_widgets_deinit(false);
+   }
+}
+
 static void test_plain_message(bool wrap)
 {
    char text[] = "Alpha Bravo";
@@ -1119,6 +1150,7 @@ static void test_volume_labels(void)
 int main(void)
 {
    task_queue_init(false, NULL);
+   test_notification_storage();
    test_plain_message(false);
    test_plain_message(true);
    test_stack_preview();

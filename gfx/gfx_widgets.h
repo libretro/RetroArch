@@ -140,7 +140,8 @@ enum disp_widget_flags_enum
    /* Was this widget spawned by a task? Sticky for the lifetime of
     * the widget; unlike task_key, which is cleared when the widget is
     * cut loose from its task while still on screen. */
-   DISPWIDG_FLAG_TASK                      = (1 << 12)
+   DISPWIDG_FLAG_TASK                      = (1 << 12),
+   DISPWIDG_FLAG_POOLED                    = (1 << 13)
 };
 
 /* There can only be one message animation at a time to

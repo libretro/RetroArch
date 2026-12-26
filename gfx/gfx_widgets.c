@@ -157,13 +157,6 @@ static void msg_widget_msg_transition_animation_done(void *userdata)
    msg->msg_transition_animation = 0.0f;
 }
 
-/* Forward declaration: msg_queue_free is defined further below
- * (around line 550) but is needed by msg_queue_push for the
- * race-loss rollback path added in the producer-locking fix. */
-static void gfx_widgets_msg_queue_free(
-      dispgfx_widget_t *p_dispwidget,
-      disp_widget_msg_t *msg);
-
 /* The pending ring: one producer (the main thread), one consumer (the
  * widgets' owner), release/acquire on the two cursors, no lock.  Each
  * side reads its own cursor relaxed and the other's with an acquire
@@ -697,6 +690,49 @@ static void gfx_widgets_task_cmds_apply(dispgfx_widget_t *p_dispwidget)
    }
 }
 
+/* One visible stack plus one waiting stack. A slot remains owned until
+ * the consumer has detached all timers, even after leaving the ring. */
+struct gfx_notification_slot
+{
+   disp_widget_msg_t widget;
+   char text[256];
+   retro_atomic_int_t busy;
+};
+
+static struct gfx_notification_slot notification_slots[2 * MSG_QUEUE_ONSCREEN_MAX];
+
+static disp_widget_msg_t *gfx_notification_alloc(size_t len)
+{
+   disp_widget_msg_t *widget;
+   if (len < sizeof(notification_slots[0].text))
+   {
+      unsigned i;
+      for (i = 0; i < ARRAY_SIZE(notification_slots); i++)
+      {
+         struct gfx_notification_slot *slot = &notification_slots[i];
+         /* Only the ring producer claims slots. The ring's release
+          * publishes the claim and payload together to the consumer. */
+         if (retro_atomic_load_acquire_int(&slot->busy))
+            continue;
+         retro_atomic_store_relaxed_int(&slot->busy, 1);
+         widget = &slot->widget;
+         memset(widget, 0, sizeof(*widget));
+         widget->msg = slot->text;
+         widget->flags = DISPWIDG_FLAG_POOLED;
+         return widget;
+      }
+   }
+   if (len >= (size_t)-1 - sizeof(*widget))
+      return NULL;
+   widget = (disp_widget_msg_t*)malloc(sizeof(*widget) + len + 1);
+   if (widget)
+   {
+      memset(widget, 0, sizeof(*widget));
+      widget->msg = (char*)(widget + 1);
+   }
+   return widget;
+}
+
 void gfx_widgets_push_notification(const char *msg, size_t len,
       unsigned duration, enum message_queue_category category)
 {
@@ -711,22 +747,17 @@ void gfx_widgets_push_notification(const char *msg, size_t len,
 
    if (!len && *msg)
       len = strlen(msg);
-   if (len >= (size_t)-1 - sizeof(*msg_widget))
-      return;
-   msg_widget = (disp_widget_msg_t*)malloc(sizeof(*msg_widget) + len + 1);
-   if (!msg_widget)
+   if (!(msg_widget = gfx_notification_alloc(len)))
       return;
 
-   /* Only clear the header, since the text is overwritten. */
-   memset(msg_widget, 0, sizeof(*msg_widget));
-   msg_widget->msg     = (char*)(msg_widget + 1);
    msg_widget->msg_len = len;
-   memcpy(msg_widget->msg, msg, len + 1);
+   memcpy(msg_widget->msg, msg, len);
+   msg_widget->msg[len] = '\0';
    msg_widget->duration = duration;
    msg_widget->alpha    = 1.0f;
    msg_widget->seq      = p_dispwidget->msg_seq;
    /* Default to small single line size and grow when necessary */
-   msg_widget->flags    = DISPWIDG_FLAG_SMALL;
+   msg_widget->flags   |= DISPWIDG_FLAG_SMALL;
 
    if (category == MESSAGE_QUEUE_CATEGORY_WARNING)
       msg_widget->flags |= DISPWIDG_FLAG_CATEGORY_WARNING;
@@ -960,6 +991,17 @@ static void gfx_widgets_msg_queue_move(dispgfx_widget_t *p_dispwidget)
 
 }
 
+static void gfx_widgets_msg_release(disp_widget_msg_t *msg)
+{
+   if (msg->flags & DISPWIDG_FLAG_POOLED)
+   {
+      struct gfx_notification_slot *slot = (struct gfx_notification_slot*)msg;
+      retro_atomic_store_release_int(&slot->busy, 0);
+   }
+   else
+      free(msg);
+}
+
 static void gfx_widgets_msg_queue_free(
       dispgfx_widget_t *p_dispwidget,
       disp_widget_msg_t *msg)
@@ -998,6 +1040,7 @@ static void gfx_widgets_msg_queue_free(
    }
 
    p_dispwidget->flags &= ~DISPGFX_WIDGET_FLAG_MOVING;
+   gfx_widgets_msg_release(msg);
 }
 
 static void gfx_widgets_msg_queue_kill_end(void *userdata)
@@ -1017,9 +1060,6 @@ static void gfx_widgets_msg_queue_kill_end(void *userdata)
 
       /* clean up the item */
       gfx_widgets_msg_queue_free(p_dispwidget, msg);
-
-      /* free the associated memory */
-      free(msg);
    }
 
 }
@@ -2737,7 +2777,6 @@ static void gfx_widgets_free(dispgfx_widget_t *p_dispwidget)
          break;
 
       gfx_widgets_msg_queue_free(p_dispwidget, msg_widget);
-      free(msg_widget);
    }
    gfx_widgets_task_cmds_discard(p_dispwidget);
    gfx_widgets_task_pending_discard(p_dispwidget);
@@ -2752,7 +2791,6 @@ static void gfx_widgets_free(dispgfx_widget_t *p_dispwidget)
          continue;
 
       gfx_widgets_msg_queue_free(p_dispwidget, msg);
-      free(msg);
       p_dispwidget->current_msgs[i] = NULL;
    }
 
