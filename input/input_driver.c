@@ -15209,6 +15209,23 @@ void input_pad_connect(unsigned port, input_device_driver_t *driver)
           port, 0, 0);
 }
 
+#ifdef HAVE_COMMAND
+/* Whether a command interface has @i pressed. A command is a press of
+ * one poll and no control anyone has down: what waits for controls to
+ * be let go does not wait for it, and holding it back would lose it. */
+static bool input_command_presses(const input_driver_state_t *input_st,
+      unsigned i)
+{
+   unsigned j;
+   for (j = 0; j < ARRAY_SIZE(input_st->command); j++)
+      if (input_st->command[j] && input_st->command[j]->state[i])
+         return true;
+   return false;
+}
+#else
+#define input_command_presses(input_st, i) false
+#endif
+
 static bool input_keys_pressed_other_sources(
       input_driver_state_t *input_st,
       unsigned i,
@@ -17551,7 +17568,14 @@ static INPUT_FORCEINLINE void input_keys_pressed(
        * button that stays down (rear-touch triggers, a stuck or
        * remapped key) cannot lock out the rest of the pad. */
       if (input_st->flags & INP_FLAG_WAIT_INPUT_RELEASE)
-         deliver      &= ~(unsigned)input_st->wait_release_mask[port];
+      {
+         unsigned back = held & input_st->wait_release_mask[port];
+         deliver      &= ~back;
+         /* a command's is nobody's held button */
+         for (; back && !kb_blocked; back &= back - 1)
+            if (input_command_presses(input_st, compat_ctz(back)))
+               deliver |= back & (0u - back);
+      }
       p_new_state->data[0] |= deliver;
    }
 
@@ -17750,10 +17774,13 @@ static INPUT_FORCEINLINE void input_keys_pressed(
              * others. */
             /* A captured controller button must not block a new quit
              * press. The runloop's per-control hold still suppresses
-             * a quit key held across a menu/window transition. Bind
-             * capture keeps its blanket wait until it has finished. */
+             * a quit key held across a menu/window transition. Nor is
+             * a command held at all. Bind capture keeps its blanket
+             * wait until it has finished. */
             if ((input_st->flags & INP_FLAG_WAIT_INPUT_RELEASE)
-                  && (i != RARCH_QUIT_KEY || kb_blocked))
+                  && (kb_blocked
+                     || (     i != RARCH_QUIT_KEY
+                           && !input_command_presses(input_st, i))))
             {
 #ifdef HAVE_MENU
                /* kept in the hold's own byte, which the wait is armed
@@ -18799,14 +18826,12 @@ static bool input_driver_hold_take(input_driver_state_t *input_st,
 /* The first frame takes what is down; after that each bit drops out of
  * the hold as it is let go. The hotkey-enable button is never held
  * back: holding it is how other hotkeys are reached. */
-bool input_driver_hold_bits(input_bits_t *bits)
+static bool input_driver_hold_bits_apply(input_driver_state_t *input_st,
+      input_bits_t *bits)
 {
-   input_driver_state_t *input_st = &input_driver_st;
-   bool held                      = false;
+   bool held = false;
    unsigned w, phase, hotkey;
 
-   if (!input_st->held_bits_phase)
-      return false;
    /* The phase, apart from the hotkey's mark beside it. The mark of
     * this frame is kept as the last frame's, which arms the wait once
     * more; one from the frame before, not made again, goes. */
@@ -18864,6 +18889,31 @@ bool input_driver_hold_bits(input_bits_t *bits)
    }
    if (!held)
       input_st->held_bits_phase = (uint8_t)hotkey;
+   return held;
+}
+
+bool input_driver_hold_bits(input_bits_t *bits)
+{
+   input_driver_state_t *input_st = &input_driver_st;
+#ifdef HAVE_COMMAND
+   unsigned i;
+   input_bits_t was;
+#endif
+   bool held;
+
+   if (!input_st->held_bits_phase)
+      return false;
+#ifdef HAVE_COMMAND
+   was  = *bits;
+#endif
+   held = input_driver_hold_bits_apply(input_st, bits);
+#ifdef HAVE_COMMAND
+   /* Not the commands: held back, each one sent in the half second
+    * after a restart was lost, to a window without the focus. */
+   for (i = 0; i < RARCH_BIND_LIST_END; i++)
+      if (BIT256_GET(was, i) && input_command_presses(input_st, i))
+         BIT256_SET_PTR(bits, i);
+#endif
    return held;
 }
 
