@@ -104,7 +104,7 @@ static const struct
    char s_b3e89428[369];
    char s_7af11c30[127];
    char s_91bc1342[405];
-   char s_78cabcca_0[498];
+   MSG_HASH_CHUNK(s_78cabcca_0, 498);
    char s_78cabcca_1[49];
    char s_0e85a0d1[64];
    char s_ff583ef3[483];
@@ -116,7 +116,7 @@ static const struct
    char s_0cd5a7bf[151];
    char s_bd0f864d[131];
    char s_a6f51628[80];
-   char s_8598f359_0[500];
+   MSG_HASH_CHUNK(s_8598f359_0, 500);
    char s_8598f359_1[4];
    char s_5702032d[96];
    char s_131d086f[340];
@@ -130,12 +130,12 @@ static const struct
    char s_86e940b7[139];
 #endif
    char s_3f5ab0a6[169];
-   char s_39308167_0[498];
+   MSG_HASH_CHUNK(s_39308167_0, 498);
    char s_39308167_1[22];
-   char s_60255deb_0[498];
+   MSG_HASH_CHUNK(s_60255deb_0, 498);
    char s_60255deb_1[70];
    char s_f39c636f[463];
-   char s_4c991c18_0[499];
+   MSG_HASH_CHUNK(s_4c991c18_0, 499);
    char s_4c991c18_1[7];
    char s_4b299805[229];
    char s_1bd35af2[40];
@@ -143,7 +143,7 @@ static const struct
    char s_4caab10c[288];
    char s_03580e17[248];
    char s_34c6f6e4[103];
-   char s_4dc69fe8_0[499];
+   MSG_HASH_CHUNK(s_4dc69fe8_0, 499);
    char s_4dc69fe8_1[76];
    char s_a7206ebc[130];
 #ifdef HAVE_LAKKA
@@ -183,14 +183,14 @@ static const struct
    char s_c0a60ee2[238];
    char s_14a6bfe2[415];
    char s_4b0e8809[262];
-   char s_efd6795c_0[498];
+   MSG_HASH_CHUNK(s_efd6795c_0, 498);
    char s_efd6795c_1[135];
    char s_7a7a3d56[328];
    char s_378ad7dc[280];
    char s_95f467be[402];
    char s_49088c17[287];
    char s_ae87ea53[363];
-   char s_9834febe_0[498];
+   MSG_HASH_CHUNK(s_9834febe_0, 498);
    char s_9834febe_1[61];
    char s_93805cc8[399];
    char s_9953f4e2[326];
@@ -1366,7 +1366,7 @@ static const struct
    char s_5633a523[72];
    char s_6d0ae29b[7];
 #ifdef HAVE_QT
-   char s_974d8c3a_0[499];
+   MSG_HASH_CHUNK(s_974d8c3a_0, 499);
    char s_974d8c3a_1[368];
 #endif
    char s_21083aca[13];

@@ -1,4 +1,8 @@
 /* Copyright (C) 2026 The RetroArch team. SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef CINTERFACE
+#define CINTERFACE
+#endif
+#include <compat/win32_guid.h>
 #include "nvenc_d3d12.h"
 #if defined(_WIN32) && !defined(__WINRT__)
 #ifndef COBJMACROS
@@ -228,9 +232,9 @@ static bool nve_slot(nvenc_d3d12_t *e, unsigned i, ID3D12Resource *texture)
    desc.SampleDesc.Count = 1; desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
    if (FAILED(ID3D12Device_CreateCommittedResource(e->device, &heap,
             D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST,
-            NULL, &IID_ID3D12Resource, (void**)&s->output))
+            NULL, RETRO_GUID_REF(IID_ID3D12Resource), (void**)&s->output))
          || FAILED(ID3D12Device_CreateFence(e->device, 0, D3D12_FENCE_FLAG_NONE,
-            &IID_ID3D12Fence, (void**)&s->done))) return false;
+            RETRO_GUID_REF(IID_ID3D12Fence), (void**)&s->done))) return false;
    s->texture = texture;
    ID3D12Resource_AddRef(texture);
    s->input.version = NV_ENC_INPUT_RESOURCE_D3D12_VER;
@@ -286,7 +290,7 @@ nvenc_d3d12_t *nvenc_d3d12_open(const nvenc_d3d12_config_t *c)
             || desc.Height != c->height || desc.DepthOrArraySize != 1 || desc.MipLevels != 1
             || desc.SampleDesc.Count != 1 || desc.Format != dxgi[c->format]) return NULL;
       if (FAILED(ID3D12Resource_GetDevice((ID3D12Resource*)c->textures[i],
-               &IID_ID3D12Device, (void**)&device))) return NULL;
+               RETRO_GUID_REF(IID_ID3D12Device), (void**)&device))) return NULL;
       ID3D12Device_Release(device);
       if (device != c->device) return NULL;
    }
@@ -442,7 +446,7 @@ int nvenc_d3d12_submit(nvenc_d3d12_t *e, unsigned index, uint64_t timestamp,
    if (ready)
    {
       ID3D12Device *device = NULL;
-      if (FAILED(ID3D12Fence_GetDevice((ID3D12Fence*)ready, &IID_ID3D12Device, (void**)&device)))
+      if (FAILED(ID3D12Fence_GetDevice((ID3D12Fence*)ready, RETRO_GUID_REF(IID_ID3D12Device), (void**)&device)))
          return NVENC_D3D12_ERROR;
       ID3D12Device_Release(device);
       if (device != e->device) return NVENC_D3D12_ERROR;

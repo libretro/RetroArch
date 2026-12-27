@@ -2137,7 +2137,7 @@ static const struct rslc_type *rslc_ty_mat(struct rslc_parser *p, unsigned cols,
 static const struct rslc_type *rslc_ty_scalar_of(struct rslc_parser *p,
       const struct rslc_type *t)
 {
-   return rslc_type_basic(p->c, RSLC_TY_SCALAR, t->base, 1, 1);
+   return rslc_type_basic(p->c, RSLC_TY_SCALAR, (enum rslc_base)t->base, 1, 1);
 }
 
 /* Implicit conversion rank: int -> uint -> float.  Returns true when
@@ -2888,7 +2888,7 @@ static bool rslc_p_eval_builtin(struct rslc_parser *p, const struct rslc_node *n
          for (i = 0; i < nc; i++)
          {
             double dd;
-            out->v[i] = rslc_fold_scalar(a[0].type->base, op, a[0].v[i], a[1].v[i],
+            out->v[i] = rslc_fold_scalar((enum rslc_base)a[0].type->base, op, a[0].v[i], a[1].v[i],
                   a[0].d[i], a[1].d[i], &dd, &ok);
          }
          return ok;
@@ -3037,7 +3037,7 @@ static bool rslc_p_eval(struct rslc_parser *p, uint32_t e, struct rslc_cval *out
          nc = na > nb ? na : nb;
          out->type = n->type;
          for (i = 0; i < nc; i++)
-            out->v[i] = rslc_fold_scalar(a.type->base, n->aux,
+            out->v[i] = rslc_fold_scalar((enum rslc_base)a.type->base, n->aux,
                   a.v[na == 1 ? 0 : i], b.v[nb == 1 ? 0 : i],
                   a.d[na == 1 ? 0 : i], b.d[nb == 1 ? 0 : i], &out->d[i], &ok);
          return ok;
@@ -4425,7 +4425,7 @@ static uint32_t rslc_p_postfix_ops(struct rslc_parser *p, uint32_t e)
                }
                aux = (uint16_t)(aux | (k << (2 + 2 * i)));
             }
-            e = rslc_p_mk(p, RSLC_OP_SWIZZLE, rslc_ty_vecn(p, bt->base, cnt), e, 0, 0, aux,
+            e = rslc_p_mk(p, RSLC_OP_SWIZZLE, rslc_ty_vecn(p, (enum rslc_base)bt->base, cnt), e, 0, 0, aux,
                   line, n->prec);
             continue;
          }
@@ -4588,8 +4588,8 @@ static const struct rslc_type *rslc_p_binary_type(struct rslc_parser *p, uint16_
          ? RSLC_BASE_DOUBLE
          : (ta->base == RSLC_BASE_FLOAT || tb->base == RSLC_BASE_FLOAT)
          ? RSLC_BASE_FLOAT : RSLC_BASE_UINT;
-      ca = rslc_type_basic(p->c, ta->kind, base, ta->rows, ta->cols);
-      cb = rslc_type_basic(p->c, tb->kind, base, tb->rows, tb->cols);
+      ca = rslc_type_basic(p->c, (enum rslc_tkind)ta->kind, base, ta->rows, ta->cols);
+      cb = rslc_type_basic(p->c, (enum rslc_tkind)tb->kind, base, tb->rows, tb->cols);
       if (!rslc_ty_converts(ta, ca) || !rslc_ty_converts(tb, cb))
       {
          rslc_err(p->c, "operand types do not convert", NULL, line);

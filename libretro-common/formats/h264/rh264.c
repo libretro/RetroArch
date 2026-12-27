@@ -12287,7 +12287,7 @@ static void rh264_frame_ptrs(rh264_frame *f, const rh264_frame *src)
    f->row_user    = src->row_user;
 }
 
-static const rh264_frame rh264_frame_none;   /* no blocks anywhere */
+static const rh264_frame rh264_frame_none = {0};   /* no blocks anywhere */
 
 /* A frame's own description: everything in rh264_frame but where its
  * blocks live, which the frame the state lands in keeps. Its geometry
@@ -12688,10 +12688,10 @@ size_t rh264_video_save_state(rh264_video *v, void *data, size_t size)
 int rh264_video_load_state(rh264_video *v, const void *data, size_t size)
 {
    rh264_state_io io;
-   struct { rh264_sps sps; rh264_pps pps; } *ps;   /* too big for a frame */
+   struct rh264_saved_sets { rh264_sps sps; rh264_pps pps; } *ps;   /* too big for a frame */
    int k, have_sps, have_pps, nls;
    if (!v || !data || v->hw
-         || !(ps = malloc(sizeof(*ps))))
+         || !(ps = (struct rh264_saved_sets*)malloc(sizeof(*ps))))
       return -1;
    rh264_separate_clear(v);
    /* what was decoding here is dropped, not finished */

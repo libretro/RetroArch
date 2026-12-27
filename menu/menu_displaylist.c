@@ -7532,7 +7532,7 @@ VIDEO_NOINLINE int menu_displaylist_parse_settings_enum(
       bool time_to_exit             = false;
       const char *short_description = setting->short_description;
       const char *name              = setting->name;
-      enum setting_type type        = setting->type;
+      enum setting_type type        = (enum setting_type)setting->type;
       int type_flags                = 0;
 
       switch (parse_type)
@@ -12081,7 +12081,7 @@ static size_t picker_value(menu_rows_t *list, unsigned *w, unsigned type,
 {
    const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
          list->list[i].actiondata;
-   enum msg_hash_enums id = cbs->enum_idx;
+   enum msg_hash_enums id = (enum msg_hash_enums)cbs->enum_idx;
    bool channel = id >= MENU_ENUM_LABEL_VALUE_PICKER_RED && id <= MENU_ENUM_LABEL_VALUE_PICKER_BLUE;
    if (len2)
       strlcpy(s2, path, len2);
@@ -12219,7 +12219,7 @@ static int picker_open(const char *path, const char *label, unsigned type,
                      || cbs->enum_idx == MSG_VOLUME_WIDGET_PARAMETERS;
    if (!volume_editor)
    {
-      picker_target = cbs->enum_idx;
+      picker_target = (enum msg_hash_enums)cbs->enum_idx;
       picker_rgb    = picker_read(picker_target);
    }
    menu_picker_tracks_clear();
@@ -22477,7 +22477,7 @@ static bool menu_displaylist_ctl_internal(
                               bool is_uint       = setting->type == ST_UINT;
                               bool has_repr      = setting->actions->repr != NULL;
                               bool keyboard      = is_uint && menu_displaylist_keyboard_index(setting);
-                              const enum msg_hash_enums setting_id = setting->enum_idx;
+                              const enum msg_hash_enums setting_id = (enum msg_hash_enums)setting->enum_idx;
                               bool direct;
                               unsigned orig_uint = 0;
                               int32_t orig_value;

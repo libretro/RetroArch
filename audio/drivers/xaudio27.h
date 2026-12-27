@@ -20,6 +20,7 @@
 #ifndef XAUDIO2_STRIPPED_H
 #define XAUDIO2_STRIPPED_H
 
+#include <compat/win32_guid.h>
 #include <retro_inline.h>
 #include <retro_environment.h>
 
@@ -311,7 +312,7 @@ STDAPI XAudio2Create(__deref_out IXAudio2** ppXAudio2, UINT32 Flags X2DEFAULT(0)
 static INLINE HRESULT XAudio2Create(IXAudio2 **ppXAudio2, UINT32 flags, XAUDIO2_PROCESSOR proc)
 {
    IXAudio2 *pXAudio2 = NULL;
-   HRESULT hr = CoCreateInstance(&CLSID_XAudio2, NULL, CLSCTX_INPROC_SERVER, &IID_IXAudio2, (void**)&pXAudio2);
+   HRESULT hr = CoCreateInstance(RETRO_GUID_REF(CLSID_XAudio2), NULL, CLSCTX_INPROC_SERVER, RETRO_GUID_REF(IID_IXAudio2), (void**)&pXAudio2);
 
    if (SUCCEEDED(hr))
    {

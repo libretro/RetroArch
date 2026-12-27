@@ -7022,7 +7022,7 @@ static bool rslc_rm_supported(const struct rslc_rm *r, const struct rslc_node *n
 {
    const struct rslc_remap *rm   = r->rm;
    const struct rslc_type  *vec4 = rslc_type_basic(r->c, RSLC_TY_VEC,
-         sampler->base, 4, 1);
+         (enum rslc_base)sampler->base, 4, 1);
    bool lin_ok = rm->colour || !rm->linear
       || rm->wrap == RSLC_REMAP_WRAP_EDGE || rm->wrap == RSLC_REMAP_WRAP_BORDER;
    if (rm->planar)

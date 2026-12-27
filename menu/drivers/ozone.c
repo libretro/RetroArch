@@ -7782,7 +7782,7 @@ static bool ozone_slider_row(menu_rows_t *list, size_t i)
       menu_entry_get_draw(&entry, i, list);
       return menu_shader_slider(&entry);
    }
-   return cbs && cbs->setting && menu_setting_slider_id(cbs->setting->enum_idx);
+   return cbs && cbs->setting && menu_setting_slider_id((enum msg_hash_enums)cbs->setting->enum_idx);
 }
 
 /* Interpolate only the displayed position across a key repeat interval.

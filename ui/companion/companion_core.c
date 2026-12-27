@@ -107,6 +107,32 @@ struct companion_playlist_file
    char *name;
 };
 
+struct companion_opt_row
+{
+   const char *cat;
+   size_t opt;
+   size_t heading;
+};
+
+struct companion_browse_job
+{
+   char dir[PATH_MAX_LENGTH];
+   struct companion_rows *list;
+   uint64_t *size;
+   int64_t  *mtime;
+   /* A search of @dir (as browse_pattern), or NULL. */
+   char *pattern;
+   /* Removed before @dir is listed, or NULL. */
+   char *remove;
+   int gen;
+   /* Stored by the worker, release, after everything above. */
+   retro_atomic_int_t done;
+   bool ok;
+   bool removed;
+};
+
+struct companion_all_ref { uint32_t list, idx; };
+
 struct companion_core
 {
    companion_callbacks_t cb;
@@ -152,7 +178,7 @@ struct companion_core
    bool all_mode;
    playlist_t **all_lists;
    size_t all_n;
-   struct companion_all_ref { uint32_t list, idx; } *all_index;
+   struct companion_all_ref *all_index;
    size_t all_count;
    size_t all_next;
 
@@ -172,22 +198,7 @@ struct companion_core
     * slow directory never stalls the UI: the result lands in iterate().
     * One job at a time; a newer open supersedes it (generation), and
     * the worker abandons a superseded enumeration between entries. */
-   struct companion_browse_job
-   {
-      char dir[PATH_MAX_LENGTH];
-      struct companion_rows *list;
-      uint64_t *size;
-      int64_t  *mtime;
-      /* A search of @dir (as browse_pattern), or NULL. */
-      char *pattern;
-      /* Removed before @dir is listed, or NULL. */
-      char *remove;
-      int gen;
-      /* Stored by the worker, release, after everything above. */
-      retro_atomic_int_t done;
-      bool ok;
-      bool removed;
-   } *browse_job;
+   struct companion_browse_job *browse_job;
    /* Written by the UI thread only; the worker reads it between
     * entries to see whether its job has been superseded. */
    retro_atomic_int_t browse_gen;
@@ -202,12 +213,7 @@ struct companion_core
    /* Core Options rows, laid out from the manager whose serial is
     * opt_serial: an option's index, or a category's key with the
     * options under it naming its row as their heading */
-   struct companion_opt_row
-   {
-      const char *cat;
-      size_t opt;
-      size_t heading;
-   } *opt_rows;
+   struct companion_opt_row *opt_rows;
    size_t opt_rows_count;
    size_t opt_rows_cap;
    /* Keys of the categories shown open, NUL-separated end to end */
@@ -1115,7 +1121,7 @@ size_t companion_core_actions_build(companion_core_t *core,
          continue;
       /* A setting with a value has its own widget in every companion;
        * an action setting (Save Core Overrides) runs from the list */
-      setting = menu_setting_find_enum(cbs->enum_idx);
+      setting = menu_setting_find_enum((enum msg_hash_enums)cbs->enum_idx);
       if (!setting || setting->type == ST_ACTION)
          idx[(*count)++] = (uint8_t)i;
    }
@@ -1202,7 +1208,7 @@ const char *companion_core_action(companion_core_t *core, size_t i,
    if (!cbs)
       return NULL;
    item = &core->actions[core->action_list]->list[idx];
-   k    = companion_core_action_kind(cbs->enum_idx);
+   k    = companion_core_action_kind((enum msg_hash_enums)cbs->enum_idx);
    if (kind)
       *kind = k;
    if (s && len)
@@ -1281,7 +1287,7 @@ bool companion_core_action_run(companion_core_t *core, size_t i,
    const menu_file_list_cbs_t *cbs = companion_core_action_cbs(core, i, &idx);
    if (!cbs)
       return false;
-   switch (companion_core_action_kind(cbs->enum_idx))
+   switch (companion_core_action_kind((enum msg_hash_enums)cbs->enum_idx))
    {
       case COMPANION_ACTION_INFO:
          return false;
@@ -1305,7 +1311,7 @@ bool companion_core_action_run(companion_core_t *core, size_t i,
    item = &core->actions[core->action_list]->list[idx];
    /* An action setting (Save Core Overrides) runs by the setting itself:
     * its list callback runs whatever setting the menu has selected */
-   if (     (setting = menu_setting_find_enum(cbs->enum_idx))
+   if (     (setting = menu_setting_find_enum((enum msg_hash_enums)cbs->enum_idx))
          && setting->type == ST_ACTION)
       return menu_action_handle_setting(setting, item->type,
             MENU_ACTION_OK, false) != -1;

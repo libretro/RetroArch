@@ -280,6 +280,12 @@ typedef struct d3d10_chain
    unsigned             sensor_readers;
 } d3d10_chain_t;
 
+struct d3d10_effect
+{
+   d3d10_shader_t shader;
+   unsigned flags;
+};
+
 typedef struct
 {
    unsigned              cur_mon_id;
@@ -341,11 +347,7 @@ typedef struct
     * alive for as long as queued work uses it. */
    /* The menu effects tried so far, one bit each */
    /* The menu effects, made when installed */
-   struct d3d10_effect
-   {
-      d3d10_shader_t shader;
-      unsigned flags;
-   } effects[16];
+   struct d3d10_effect effects[16];
    unsigned              effect_count;
    d3d10_shader_t        mesh_shader;
    d3d10_shader_t        music_shader;
@@ -7287,7 +7289,7 @@ static bool d3d10_load_menu_masks(void *data, const struct texture_image *images
 {
    d3d10_video_t *video = (d3d10_video_t*)data;
    D3D10_TEXTURE2D_DESC desc = {0};
-   D3D10_SHADER_RESOURCE_VIEW_DESC view = {0};
+   D3D10_SHADER_RESOURCE_VIEW_DESC view = { DXGI_FORMAT_UNKNOWN };
    D3D10Texture2D array = NULL;
    D3D10ShaderResourceView all = NULL;
    UINT support = 0;

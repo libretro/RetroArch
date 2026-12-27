@@ -55,7 +55,7 @@
 #define LIBCO_STACK_ALLOCATION(handle) (handle)
 #endif
 
-#ifdef __cplusplus
+#if defined(__cplusplus) && !defined(CXX_BUILD)
 extern "C" {
 #endif
 
@@ -406,6 +406,6 @@ void co_switch(cothread_t handle)
 }
 #endif
 
-#ifdef __cplusplus
+#if defined(__cplusplus) && !defined(CXX_BUILD)
 }
 #endif

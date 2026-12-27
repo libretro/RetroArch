@@ -7727,7 +7727,7 @@ static VIDEO_NOINLINE const video_windows_frame_t *video_driver_windows_frame(
       uint32_t flags, bool redraw, const video_views_map_t *core,
       retro_time_t now, const video_views_redraw_t *rd)
 {
-   static const video_windows_route_t route_none;
+   static const video_windows_route_t route_none = {0};
    const video_windows_route_t *route;
    unsigned i;
    unsigned forced            = video_st->windows_forced_attached
@@ -8151,7 +8151,7 @@ static VIDEO_NOINLINE const video_views_redraw_t *video_driver_views_redraw(
 static const video_views_redraw_t *video_driver_worker_views(
       video_driver_state_t *video_st, unsigned *dims)
 {
-   static const video_views_redraw_t empty;
+   static const video_views_redraw_t empty = {0};
    const video_views_redraw_t *rd = video_thread_retained_views(dims);
    if (rd)
       return rd;

@@ -285,12 +285,26 @@ CK_FN const char *mh_skip_space(const char *p, const char *e)
    return p;
 }
 
-/* \s*char (\w+)\[(\d+)\];  Returns 0 when the line is not one. */
+/* A char array or a non-final MSG_HASH_CHUNK(name, size) member. */
 CK_FN int mh_member(const char *b, const char *e, char **name,
       unsigned long *size)
 {
    const char *p = mh_skip_space(b, e);
    const char *w, *d;
+   if (mh_starts(p, e, "MSG_HASH_CHUNK("))
+   {
+      const char *end;
+      for (w = p += 15; p < e && CK_IS_WORD(*p); p++);
+      end = p;
+      if (p == w || p >= e || *p++ != ',')
+         return 0;
+      for (d = p = mh_skip_space(p, e); p < e && CK_IS_DIGIT(*p); p++);
+      if (p == d || e - p != 2 || p[0] != ')' || p[1] != ';')
+         return 0;
+      *name = ck_strndup(w, (size_t)(end - w));
+      *size = strtoul(d, NULL, 10);
+      return 1;
+   }
    if (!mh_starts(p, e, "char "))
       return 0;
    for (w = p += 5; p < e && CK_IS_WORD(*p); p++);

@@ -1855,13 +1855,13 @@ ifeq ($(strip $(SDL3_LIBS)),)
    $(warning SDL3_LIBS is not set, falling back to -lSDL3)
    SDL3_LIBS = -lSDL3
 endif
-   DEF_FLAGS += $(SDL3_CFLAGS)
+   DEF_FLAGS += $(filter-out -Dmain=SDL_main,$(SDL3_CFLAGS))
    # RetroArch supplies its own entry point and sets SDL_MAIN_HANDLED
    # (see retroarch.c), so SDL's WinMain shim library (-lSDL3main /
    # -lSDLmain, pulled in automatically by pkg-config --libs on
    # Windows/MSYS2) is both unnecessary and harmful: its WinMain
    # references SDL_main, which no longer exists once main stays main.
-   # Filter it out.
+   # Drop the matching main rename from pkg-config CFLAGS as well.
    LIBS += $(filter-out -lSDL3main -lSDLmain -lSDL_main,$(SDL3_LIBS))
 	DEFINES += -DHAVE_SDL3
    OBJ += input/drivers_joypad/sdl3_joypad.o \
@@ -1884,7 +1884,7 @@ else ifeq ($(HAVE_SDL2), 1)
 	  gfx/common/sdl2_common.o \
 	  gfx/display_servers/dispserv_sdl2.o \
 	  audio/drivers/sdl2_audio.o
-   DEF_FLAGS += $(SDL2_CFLAGS)
+   DEF_FLAGS += $(filter-out -Dmain=SDL_main,$(SDL2_CFLAGS))
    # See the SDL3 note above: drop SDL's WinMain shim lib, we set
    # SDL_MAIN_HANDLED and provide our own entry point.
    LIBS += $(filter-out -lSDL2main -lSDLmain -lSDL_main,$(SDL2_LIBS))
@@ -1892,7 +1892,7 @@ else ifeq ($(HAVE_SDL), 1)
    HAVE_SDL_COMMON = 1
    OBJ += gfx/drivers/sdl_gfx.o \
           audio/drivers/sdl1_audio.o
-   DEF_FLAGS += $(SDL_CFLAGS)
+   DEF_FLAGS += $(filter-out -Dmain=SDL_main,$(SDL_CFLAGS))
    # See the SDL3 note above: drop SDL's WinMain shim lib.
    LIBS += $(filter-out -lSDLmain -lSDL_main,$(SDL_LIBS))
 else ifeq ($(HAVE_SDL_DINGUX), 1)

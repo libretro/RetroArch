@@ -487,14 +487,14 @@ enum rinf_phase
    RINF_DONE
 };
 
-static int rinf_end_phase(int wrap)
+static enum rinf_phase rinf_end_phase(int wrap)
 {
    if (wrap == RINF_WRAP_ZLIB) return RINF_ADLER;
    if (wrap == RINF_WRAP_GZIP) return RINF_GZCRC;
    return RINF_DONE;
 }
 
-static int rinf_start_phase(int wrap)
+static enum rinf_phase rinf_start_phase(int wrap)
 {
    switch (wrap)
    {

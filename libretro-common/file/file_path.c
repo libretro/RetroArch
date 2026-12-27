@@ -405,8 +405,8 @@ size_t fill_pathname(char *s, const char *in_path,
 char *find_last_slash(const char *str)
 {
 #ifdef _WIN32
-   char *s1 = strrchr(str, '/');
-   char *s2 = strrchr(str, '\\');
+   char *s1 = (char*)strrchr(str, '/');
+   char *s2 = (char*)strrchr(str, '\\');
    if (!s1)
       return s2;
    if (!s2)

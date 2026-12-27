@@ -342,7 +342,7 @@ void win32_menubar_rebuild(void);
  * instead of carrying five handlers each. Content-addressed, so
  * repeated builds reuse blocks. Keep spare capacity for builds
  * with additional drivers and platform settings. */
-static const setting_actions_t settings_actions_none;
+static const setting_actions_t settings_actions_none = {0};
 static setting_actions_t settings_actions_pool[512];
 static unsigned settings_actions_pool_n;
 
@@ -1478,7 +1478,7 @@ static size_t setting_get_string_representation_audio_latency(
    if (!setting)
       return 0;
    value   = setting_uint_get(setting);
-   request = menu_setting_latency_request(setting->enum_idx, value);
+   request = menu_setting_latency_request((enum msg_hash_enums)setting->enum_idx, value);
    if (request > value)
       return snprintf(s, len, "%u -> %u", value, request);
    return setting_format_uint(s, len, value);
@@ -1897,7 +1897,7 @@ void setting_generic_handle_change(rarch_setting_t *setting)
 
    if (       setting->cmd_trigger_idx
          && !(setting->flags & SD_FLAG_CMD_TRIGGER_EVENT_TRIGGERED))
-      command_event(setting->cmd_trigger_idx, NULL);
+      command_event((enum event_command)setting->cmd_trigger_idx, NULL);
 }
 
 /* The peak setting, with the display's own value beside it where its
@@ -2331,7 +2331,7 @@ static int setting_action_action_ok(
    if (!setting)
       return -1;
    if (setting->cmd_trigger_idx != CMD_EVENT_NONE)
-      command_event(setting->cmd_trigger_idx, NULL);
+      command_event((enum event_command)setting->cmd_trigger_idx, NULL);
    return 0;
 }
 
@@ -5604,7 +5604,7 @@ static void setting_video_layout_read(rarch_setting_t *setting)
 {
    video_layout_values_t values;
    unsigned pref;
-   if (!setting_video_layout_member(setting->enum_idx, &values, &pref))
+   if (!setting_video_layout_member((enum msg_hash_enums)setting->enum_idx, &values, &pref))
       return;
    video_driver_screen_layout_get(&values);
    video_layout_prefs_take(&setting_video_layout_value, &values, pref);
@@ -5616,7 +5616,7 @@ static void setting_video_layout_change(rarch_setting_t *setting)
 {
    video_layout_values_t values;
    unsigned pref;
-   if (!setting_video_layout_member(setting->enum_idx, &values, &pref))
+   if (!setting_video_layout_member((enum msg_hash_enums)setting->enum_idx, &values, &pref))
       return;
    video_driver_screen_layout_get(&values);
    if (     video_layout_prefs_take(&values, &setting_video_layout_value, pref)
@@ -5630,7 +5630,7 @@ static int setting_video_layout_start(rarch_setting_t *setting)
 {
    unsigned pref;
    if (     !setting
-         || !setting_video_layout_member(setting->enum_idx,
+         || !setting_video_layout_member((enum msg_hash_enums)setting->enum_idx,
             &setting_video_layout_value, &pref))
       return -1;
    video_driver_screen_layout_set(VIDEO_LAYOUT_PREF_BIT(pref), NULL);
@@ -5646,7 +5646,7 @@ static void setting_video_layout_bind(rarch_setting_t *setting)
 {
    setting_actions_t actions;
    unsigned pref;
-   void *member = setting_video_layout_member(setting->enum_idx,
+   void *member = setting_video_layout_member((enum msg_hash_enums)setting->enum_idx,
          &setting_video_layout_value, &pref);
    if (!member)
       return;
@@ -11439,7 +11439,7 @@ enum setting_type menu_setting_get_browser_selection_type(rarch_setting_t *setti
 {
    if (!setting)
       return ST_NONE;
-   return setting->browser_selection_type;
+   return (enum setting_type)setting->browser_selection_type;
 }
 
 static VIDEO_NOINLINE void menu_settings_list_current_add_range(
@@ -12878,7 +12878,7 @@ static unsigned setting_video_screen_bind(rarch_setting_t *setting)
    setting->index_offset = screen;
    video_driver_screen_get(screen, &values);
    setting_video_screen_xr_value = values.xr;
-   member = setting_video_screen_xr_member(setting->enum_idx,
+   member = setting_video_screen_xr_member((enum msg_hash_enums)setting->enum_idx,
          &setting_video_screen_xr_value, &pref);
    if (member && setting->type == ST_BOOL)
       setting->value.target.boolean  = (bool*)member;
@@ -12897,7 +12897,7 @@ static void setting_video_screen_change(rarch_setting_t *setting)
 {
    video_screen_values_t values;
    unsigned pref;
-   void *member = setting_video_screen_xr_member(setting->enum_idx,
+   void *member = setting_video_screen_xr_member((enum msg_hash_enums)setting->enum_idx,
          &values.xr, &pref);
    if (!member)
       return;
@@ -12931,7 +12931,7 @@ static size_t setting_video_screen_repr(rarch_setting_t *setting,
    if (setting->enum_idx == MENU_ENUM_LABEL_VIDEO_SCREEN_SELECTED)
       return video_driver_screen_label(screen, "%u", s, len);
    video_driver_screen_shown_read(screen, &shown);
-   member = setting_video_screen_xr_member(setting->enum_idx,
+   member = setting_video_screen_xr_member((enum msg_hash_enums)setting->enum_idx,
          &shown.values.xr, &pref);
    if (member && setting->type == ST_FLOAT)
       return snprintf(s, len, setting_float_format(setting),
@@ -12998,7 +12998,7 @@ static int setting_video_screen_start(rarch_setting_t *setting)
       setting_video_screen_bind(setting);
       return 0;
    }
-   if (!setting_video_screen_xr_member(setting->enum_idx,
+   if (!setting_video_screen_xr_member((enum msg_hash_enums)setting->enum_idx,
             &setting_video_screen_xr_value, &pref))
       return -1;
    /* This core's choice goes, or the global value is reset */
@@ -13096,7 +13096,7 @@ static enum event_command write_handler_get_cmd(rarch_setting_t *setting)
 
       if (     (flags & SD_FLAG_CMD_TRIGGER_EVENT_TRIGGERED)
             || (flags & SD_FLAG_CMD_APPLY_AUTO))
-         return setting->cmd_trigger_idx;
+         return (enum event_command)setting->cmd_trigger_idx;
    }
    return CMD_EVENT_NONE;
 }
@@ -15302,8 +15302,8 @@ static void settings_list_add_desc(
             CONFIG_BOOL(
                   list, list_info,
                   (bool*)target,
-                  d->name_enum,
-                  d->short_enum,
+                  (enum msg_hash_enums)d->name_enum,
+                  (enum msg_hash_enums)d->short_enum,
                   (eff_def_i != 0),
                   MENU_ENUM_LABEL_VALUE_OFF,
                   MENU_ENUM_LABEL_VALUE_ON,
@@ -15320,8 +15320,8 @@ static void settings_list_add_desc(
             CONFIG_INT(
                   list, list_info,
                   (int*)target,
-                  d->name_enum,
-                  d->short_enum,
+                  (enum msg_hash_enums)d->name_enum,
+                  (enum msg_hash_enums)d->short_enum,
                   d->def_i,
                   group_info,
                   subgroup_info,
@@ -15337,8 +15337,8 @@ static void settings_list_add_desc(
             CONFIG_UINT(
                   list, list_info,
                   (unsigned int*)target,
-                  d->name_enum,
-                  d->short_enum,
+                  (enum msg_hash_enums)d->name_enum,
+                  (enum msg_hash_enums)d->short_enum,
                   (unsigned int)eff_def_i,
                   group_info,
                   subgroup_info,
@@ -15354,8 +15354,8 @@ static void settings_list_add_desc(
             CONFIG_FLOAT(
                   list, list_info,
                   (float*)target,
-                  d->name_enum,
-                  d->short_enum,
+                  (enum msg_hash_enums)d->name_enum,
+                  (enum msg_hash_enums)d->short_enum,
                   d->def_f,
                   (uint16_t)d->def_i,
                   group_info,
@@ -15371,8 +15371,8 @@ static void settings_list_add_desc(
                   list, list_info,
                   (char*)settings + (d->value_offset & SDESC_OFF_MASK),
                   (size_t)d->def_i,
-                  d->name_enum,
-                  d->short_enum,
+                  (enum msg_hash_enums)d->name_enum,
+                  (enum msg_hash_enums)d->short_enum,
                   d->text,
                   group_info,
                   subgroup_info,
@@ -15387,8 +15387,8 @@ static void settings_list_add_desc(
                   list, list_info,
                   (char*)settings + (d->value_offset & SDESC_OFF_MASK),
                   PATH_MAX_LENGTH,
-                  d->name_enum,
-                  d->short_enum,
+                  (enum msg_hash_enums)d->name_enum,
+                  (enum msg_hash_enums)d->short_enum,
                   (d->desc_flags & SDESC_FLG_DEF_SETTINGS)
                         ? (const char*)settings + d->def_i
                         : d->text,
@@ -15405,8 +15405,8 @@ static void settings_list_add_desc(
                   list, list_info,
                   (char*)settings + (d->value_offset & SDESC_OFF_MASK),
                   (size_t)d->def_i,
-                  d->name_enum,
-                  d->short_enum,
+                  (enum msg_hash_enums)d->name_enum,
+                  (enum msg_hash_enums)d->short_enum,
                   d->text,
                   group_info,
                   subgroup_info,
@@ -15419,8 +15419,8 @@ static void settings_list_add_desc(
          case SDESC_ACTION:
             CONFIG_ACTION(
                   list, list_info,
-                  d->name_enum,
-                  d->short_enum,
+                  (enum msg_hash_enums)d->name_enum,
+                  (enum msg_hash_enums)d->short_enum,
                   group_info,
                   subgroup_info,
                   parent_group);
@@ -18425,8 +18425,8 @@ static void settings_build_rewind(
             row->ui_type             = ST_UI_TYPE_SIZE_SPINBOX;
             row->enum_idx            = MENU_ENUM_LABEL_REWIND_BUFFER_SIZE;
             row->enum_value_idx      = MENU_ENUM_LABEL_VALUE_REWIND_BUFFER_SIZE;
-            row->name                = msg_hash_to_str(row->enum_idx);
-            row->short_description   = msg_hash_to_str(row->enum_value_idx);
+            row->name                = msg_hash_to_str((enum msg_hash_enums)row->enum_idx);
+            row->short_description   = msg_hash_to_str((enum msg_hash_enums)row->enum_value_idx);
             row->value.target.sizet  = &settings->sizes.rewind_buffer_size;
             row->data.number.initial.sizet = DEFAULT_REWIND_BUFFER_SIZE;
             row->actions             = &actions;
@@ -23988,7 +23988,7 @@ static settings_lazy_key_t *settings_index_run(settings_lazy_key_t *keys,
       {
          for (r = 0; r < run->count; r++)
             settings_lazy_key_init(--keys, run->base + r,
-                  msg_hash_to_str(run->base + r));
+                  msg_hash_to_str((enum msg_hash_enums)(run->base + r)));
          return keys;
       }
       for (r = 0; r < run->count; r++)

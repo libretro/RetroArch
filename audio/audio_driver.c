@@ -20,6 +20,7 @@
 
 #include <limits.h>
 #include <math.h>
+#include <retro_math.h>
 #include <string.h>
 #include <memalign.h>
 
@@ -6918,7 +6919,7 @@ static INLINE void audio_driver_pause_track(audio_driver_state_t *audio_st,
 static void audio_driver_resume_topup(audio_driver_state_t *audio_st, size_t frames)
 {
    const audio_driver_t *audio = audio_st->current_audio;
-   static const float zeros[1024 * 2];
+   static const float zeros[1024 * 2] = {0};
    size_t fb = audio_driver_dev_frame_bytes(audio_st);
    size_t room;
    size_t limit;
@@ -7665,7 +7666,7 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
       audio_driver_front_make(audio_st, data, frames, view);
       {
          ssize_t  w    = audio->write_raw(audio_st->context_audio_data,
-               data, frames, input_rate, rate_adjust, audio_volume_gain);
+               (const int16_t*)data, frames, input_rate, rate_adjust, audio_volume_gain);
          /* The sink estimate, which this path was not feeding at all:
           * offered went uncounted and sink_update() was never called,
           * so on any driver taking the fast path the estimator sat
@@ -11347,7 +11348,7 @@ static size_t audio_driver_pipe_prime_wait_frames(
 static void audio_driver_pipe_prime_pad(audio_driver_state_t *audio_st,
       size_t frames)
 {
-   static const float pad_zeros[1024 * 2];
+   static const float pad_zeros[1024 * 2] = {0};
    const audio_driver_t *audio = audio_st->current_audio;
    size_t frame_bytes, bytes, room;
    if (     !frames || !audio || !audio->write || !audio->write_avail

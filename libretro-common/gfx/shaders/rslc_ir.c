@@ -2239,7 +2239,7 @@ static uint32_t spv_cast(struct spv_emit *e, uint32_t v, const struct rslc_type 
       return v;
    if (to->base == RSLC_BASE_BOOL)
    {
-      const struct rslc_type *zt = rslc_type_basic(e->c, from->kind, (enum rslc_base)from->base, from->rows, 1);
+      const struct rslc_type *zt = rslc_type_basic(e->c, (enum rslc_tkind)from->kind, (enum rslc_base)from->base, from->rows, 1);
       uint32_t zero = from->base == RSLC_BASE_FLOAT ? spv_const_float(e, 0.0f)
          : from->base == RSLC_BASE_INT ? spv_const_int(e, 0) : spv_const_uint(e, 0);
       if (n > 1)
@@ -3626,7 +3626,7 @@ static uint32_t spv_builtin_node(struct spv_emit *e, const struct rslc_node *n)
          if (!img)
             return 0;
          e->need_imagequery = true;
-         return spv_r1(e, 107 /* OpImageQuerySamples */, tid, img, prec);
+         return spv_r1(e, (enum spv_op)107 /* OpImageQuerySamples */, tid, img, prec);
       }
       case RSLC_BFN_SUBGROUPELECT:
       {
@@ -4187,7 +4187,7 @@ static uint32_t spv_rvalue_impl(struct spv_emit *e, uint32_t node)
                e->member_active[v->block][member] = 1;
                len = spv_id(e);
                w[0] = utid; w[1] = len; w[2] = e->block_var[v->block]; w[3] = member;
-               if (!spv_fn_inst(e, 68 /* OpArrayLength */, w, 4))
+               if (!spv_fn_inst(e, (enum spv_op)68 /* OpArrayLength */, w, 4))
                   return 0;
                return spv_r1(e, SpvOpBitcast, tid, len, 0);
             }

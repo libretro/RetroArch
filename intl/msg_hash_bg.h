@@ -14,10 +14,10 @@
 
 static const struct
 {
-   char s_70c7c198_0[499];
+   MSG_HASH_CHUNK(s_70c7c198_0, 499);
    char s_70c7c198_1[66];
    char s_40f0ecd9[42];
-   char s_99bfa829_0[500];
+   MSG_HASH_CHUNK(s_99bfa829_0, 500);
    char s_99bfa829_1[306];
    char s_24e40f00[416];
    char s_4ad41e20[21];

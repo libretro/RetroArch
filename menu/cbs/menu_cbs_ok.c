@@ -2475,7 +2475,7 @@ static int action_ok_dl_from_map(const char *path,
 
    if (cbs && cbs->enum_idx != MSG_UNKNOWN)
    {
-      int row = ok_dl_find(cbs->enum_idx);
+      int row = ok_dl_find((enum msg_hash_enums)cbs->enum_idx);
       if (row >= 0)
          return generic_action_ok_displaylist_push(path, NULL,
                label, type, idx, entry_idx,
@@ -10746,7 +10746,7 @@ static int menu_cbs_init_bind_ok_compare_label(menu_file_list_cbs_t *cbs,
 
    if (cbs->enum_idx != MSG_UNKNOWN)
    {
-      const char     *str = msg_hash_to_str(cbs->enum_idx);
+      const char     *str = msg_hash_to_str((enum msg_hash_enums)cbs->enum_idx);
 
       if (str)
       {
@@ -11105,14 +11105,14 @@ static int menu_cbs_init_bind_ok_compare_label(menu_file_list_cbs_t *cbs,
          {MENU_ENUM_LABEL_CONTENTLESS_CORES_TAB,               action_ok_push_default},
       };
 
-      if (ok_dl_find(cbs->enum_idx) >= 0)
+      if (ok_dl_find((enum msg_hash_enums)cbs->enum_idx) >= 0)
       {
          BIND_ACTION_OK(cbs, action_ok_dl_from_map);
          return 0;
       }
 
       if ((row = menu_enum_index_find(&ix, ok_list, ARRAY_SIZE(ok_list),
-               menu_cbs_ok_label_row, cbs->enum_idx)) >= 0)
+               menu_cbs_ok_label_row, (enum msg_hash_enums)cbs->enum_idx)) >= 0)
       {
          BIND_ACTION_OK(cbs, ok_list[row].cb);
          return 0;

@@ -415,7 +415,7 @@ static void sample_ping_pong( struct sample *sample ) {
 		return;
 	}
 	loop_end = loop_start + loop_length;
-	new_data = calloc( loop_end + loop_length + 1, sizeof( short ) );
+	new_data = (short*)calloc( loop_end + loop_length + 1, sizeof( short ) );
 	if( new_data ) {
 		memcpy( new_data, sample_data, loop_end * sizeof( short ) );
 		for( idx = 0; idx < loop_length; idx++ ) {
@@ -469,7 +469,7 @@ static struct module* module_load_xm( struct data *data, char *message ) {
 	char ascii[ 16 ], *pattern_data;
 	struct instrument *instrument;
 	struct sample *sample;
-	struct module *module = calloc( 1, sizeof( struct module ) );
+	struct module *module = (struct module*)calloc( 1, sizeof( struct module ) );
 	if( module ) {
 		if( data_u16le( data, 58 ) != 0x0104 ) {
 			strcpy( message, "XM format version must be 0x0104!" );
@@ -505,7 +505,7 @@ static struct module* module_load_xm( struct data *data, char *message ) {
 		module->default_tempo = data_u16le( data, 78 );
 		module->c2_rate = 8363;
 		module->gain = 64;
-		module->default_panning = calloc( module->num_channels, sizeof( unsigned char ) );
+		module->default_panning = (unsigned char*)calloc( module->num_channels, sizeof( unsigned char ) );
 		if( !module->default_panning ) {
 			dispose_module( module );
 			return NULL;
@@ -513,7 +513,7 @@ static struct module* module_load_xm( struct data *data, char *message ) {
 		for( idx = 0; idx < module->num_channels; idx++ ) {
 			module->default_panning[ idx ] = 128;
 		}
-		module->sequence = calloc( module->sequence_len, sizeof( unsigned char ) );
+		module->sequence = (unsigned char*)calloc( module->sequence_len, sizeof( unsigned char ) );
 		if( !module->sequence ) {
 			dispose_module( module );
 			return NULL;
@@ -522,7 +522,7 @@ static struct module* module_load_xm( struct data *data, char *message ) {
 			entry = data_u8( data, 80 + idx );
 			module->sequence[ idx ] = entry < module->num_patterns ? entry : 0;
 		}
-		module->patterns = calloc( module->num_patterns, sizeof( struct pattern ) );
+		module->patterns = (struct pattern*)calloc( module->num_patterns, sizeof( struct pattern ) );
 		if( !module->patterns ) {
 			dispose_module( module );
 			return NULL;
@@ -541,7 +541,7 @@ static struct module* module_load_xm( struct data *data, char *message ) {
 			offset += data_u32le( data, offset );
 			next_offset = offset + pat_data_len;
 			num_notes = num_rows * module->num_channels;
-			pattern_data = calloc( num_notes, 5 );
+			pattern_data = (char*)calloc( num_notes, 5 );
 			if( !pattern_data ) {
 				dispose_module( module );
 				return NULL;
@@ -575,13 +575,13 @@ static struct module* module_load_xm( struct data *data, char *message ) {
 			}
 			offset = next_offset;
 		}
-		module->instruments = calloc( module->num_instruments + 1, sizeof( struct instrument ) );
+		module->instruments = (struct instrument*)calloc( module->num_instruments + 1, sizeof( struct instrument ) );
 		if( !module->instruments ) {
 			dispose_module( module );
 			return NULL;
 		}
 		instrument = &module->instruments[ 0 ];
-		instrument->samples = calloc( 1, sizeof( struct sample ) );
+		instrument->samples = (struct sample*)calloc( 1, sizeof( struct sample ) );
 		if( !instrument->samples ) {
 			dispose_module( module );
 			return NULL;
@@ -591,7 +591,7 @@ static struct module* module_load_xm( struct data *data, char *message ) {
 			data_ascii( data, offset + 4, 22, instrument->name );
 			num_samples = data_u16le( data, offset + 27 );
 			instrument->num_samples = ( num_samples > 0 ) ? num_samples : 1;
-			instrument->samples = calloc( instrument->num_samples, sizeof( struct sample ) );
+			instrument->samples = (struct sample*)calloc( instrument->num_samples, sizeof( struct sample ) );
 			if( !instrument->samples ) {
 				dispose_module( module );
 				return NULL;
@@ -704,7 +704,7 @@ static struct module* module_load_xm( struct data *data, char *message ) {
 				}
 				sample->loop_start = sam_loop_start;
 				sample->loop_length = sam_loop_length;
-				sample->data = calloc( sam_data_samples + 1, sizeof( short ) );
+				sample->data = (short*)calloc( sam_data_samples + 1, sizeof( short ) );
 				if( sample->data ) {
 					if( adpcm ) {
 						/* ADPCM output is absolute PCM; the delta
@@ -751,7 +751,7 @@ static struct module* module_load_s3m( struct data *data, char *message ) {
 	char *pattern_data;
 	struct instrument *instrument;
 	struct sample *sample;
-	struct module *module = calloc( 1, sizeof( struct module ) );
+	struct module *module = (struct module*)calloc( 1, sizeof( struct module ) );
 	if( module ) {
 		data_ascii( data, 0, 28, module->name );
 		module->sequence_len = data_u16le( data, 32 );
@@ -785,7 +785,7 @@ static struct module* module_load_s3m( struct data *data, char *message ) {
 				channel_map[ idx ] = module->num_channels++;
 			}
 		}
-		module->sequence = calloc( module->sequence_len, sizeof( unsigned char ) );
+		module->sequence = (unsigned char*)calloc( module->sequence_len, sizeof( unsigned char ) );
 		if( !module->sequence ){
 			dispose_module( module );
 			return NULL;
@@ -802,14 +802,14 @@ static struct module* module_load_s3m( struct data *data, char *message ) {
 				&& module->sequence[ module->sequence_len - 1 ] >= module->num_patterns ) {
 			module->sequence_len--;
 		}
-		module->instruments = calloc( module->num_instruments + 1, sizeof( struct instrument ) );
+		module->instruments = (struct instrument*)calloc( module->num_instruments + 1, sizeof( struct instrument ) );
 		if( !module->instruments ) {
 			dispose_module( module );
 			return NULL;
 		}
 		instrument = &module->instruments[ 0 ];
 		instrument->num_samples = 1;
-		instrument->samples = calloc( 1, sizeof( struct sample ) );
+		instrument->samples = (struct sample*)calloc( 1, sizeof( struct sample ) );
 		if( !instrument->samples ) {
 			dispose_module( module );
 			return NULL;
@@ -817,7 +817,7 @@ static struct module* module_load_s3m( struct data *data, char *message ) {
 		for( ins = 1; ins <= module->num_instruments; ins++ ) {
 			instrument = &module->instruments[ ins ];
 			instrument->num_samples = 1;
-			instrument->samples = calloc( 1, sizeof( struct sample ) );
+			instrument->samples = (struct sample*)calloc( 1, sizeof( struct sample ) );
 			if( !instrument->samples ) {
 				dispose_module( module );
 				return NULL;
@@ -867,14 +867,14 @@ static struct module* module_load_s3m( struct data *data, char *message ) {
 				sample->rel_note = tune >> FP_SHIFT;
 				sample->fine_tune = ( tune & FP_MASK ) >> ( FP_SHIFT - 7 );
 				frames = sample_length;
-				sample->data = calloc( ( frames + 1 ) * ( stereo ? 2 : 1 ), sizeof( short ) );
+				sample->data = (short*)calloc( ( frames + 1 ) * ( stereo ? 2 : 1 ), sizeof( short ) );
 				if( sample->data ) {
 					if( stereo ) {
 						/* Stored as the whole left block then the
 						   whole right block; interleave to frames.
 						   ADPCM packs both blocks in one stream
 						   after a single table. */
-						scratch = calloc( frames * 2, sizeof( short ) );
+						scratch = (short*)calloc( frames * 2, sizeof( short ) );
 						if( !scratch ) {
 							dispose_module( module );
 							return NULL;
@@ -919,7 +919,7 @@ static struct module* module_load_s3m( struct data *data, char *message ) {
 				}
 			}
 		}
-		module->patterns = calloc( module->num_patterns, sizeof( struct pattern ) );
+		module->patterns = (struct pattern*)calloc( module->num_patterns, sizeof( struct pattern ) );
 		if( !module->patterns ) {
 			dispose_module( module );
 			return NULL;
@@ -927,7 +927,7 @@ static struct module* module_load_s3m( struct data *data, char *message ) {
 		for( idx = 0; idx < module->num_patterns; idx++ ) {
 			module->patterns[ idx ].num_channels = module->num_channels;
 			module->patterns[ idx ].num_rows = 64;
-			pattern_data = calloc( module->num_channels * 64, 5 );
+			pattern_data = (char*)calloc( module->num_channels * 64, 5 );
 			if( !pattern_data ) {
 				dispose_module( module );
 				return NULL;
@@ -983,7 +983,7 @@ static struct module* module_load_s3m( struct data *data, char *message ) {
 			}
 			module_data_idx += 2;
 		}
-		module->default_panning = calloc( module->num_channels, sizeof( unsigned char ) );
+		module->default_panning = (unsigned char*)calloc( module->num_channels, sizeof( unsigned char ) );
 		if( module->default_panning ) {
 			for( chan = 0; chan < 32; chan++ ) {
 				if( channel_map[ chan ] >= 0 ) {
@@ -1257,7 +1257,7 @@ static int it_load_sample( struct data *data, int offset,
 	sample->loop_start = loop_start;
 	sample->loop_length = loop_end - loop_start;
 	sample->stereo = ( short ) stereo;
-	sample->data = calloc( ( ( size_t ) frames + 1 ) * ( stereo ? 2 : 1 ),
+	sample->data = (short*)calloc( ( ( size_t ) frames + 1 ) * ( stereo ? 2 : 1 ),
 		sizeof( short ) );
 	if( !sample->data ) {
 		return -1;
@@ -1282,7 +1282,7 @@ static int it_load_sample( struct data *data, int offset,
 		}
 	} else if( frames > 0 ) {
 		if( stereo ) {
-			scratch = calloc( ( size_t ) frames * 2, sizeof( short ) );
+			scratch = (short*)calloc( ( size_t ) frames * 2, sizeof( short ) );
 			if( !scratch ) {
 				return -1;
 			}
@@ -1345,7 +1345,7 @@ static int it_load_sample( struct data *data, int offset,
 static int it_sample_copy( struct sample *dst, struct sample *src, int frames ) {
 	size_t words = ( ( size_t ) frames + 1 ) * ( src->stereo ? 2 : 1 );
 	*dst = *src;
-	dst->data = calloc( words, sizeof( short ) );
+	dst->data = (short*)calloc( words, sizeof( short ) );
 	if( !dst->data ) {
 		return -1;
 	}
@@ -1615,7 +1615,7 @@ static struct module* module_load_it( struct data *data, char *message ) {
 	char *pattern_data;
 	unsigned char last_mask[ 64 ], last_note[ 64 ], last_ins[ 64 ];
 	unsigned char last_vol[ 64 ], last_fx[ 64 ], last_pm[ 64 ];
-	struct module *module = calloc( 1, sizeof( struct module ) );
+	struct module *module = (struct module*)calloc( 1, sizeof( struct module ) );
 	if( !module ) {
 		return NULL;
 	}
@@ -1653,7 +1653,7 @@ static struct module* module_load_it( struct data *data, char *message ) {
 	   ( it2play ) and OpenMPT. 0 is treated as the default. */
 	module->gain = mv > 0 ? ( mv > 128 ? 128 : mv ) : 64;
 	module->sequence_len = 0;
-	module->sequence = calloc( ord_num > 0 ? ord_num : 1,
+	module->sequence = (unsigned char*)calloc( ord_num > 0 ? ord_num : 1,
 		sizeof( unsigned char ) );
 	if( !module->sequence ) {
 		dispose_module( module );
@@ -1758,7 +1758,7 @@ static struct module* module_load_it( struct data *data, char *message ) {
 			module->gain = 255;
 		}
 	}
-	module->default_panning = calloc( module->num_channels,
+	module->default_panning = (unsigned char*)calloc( module->num_channels,
 		sizeof( unsigned char ) );
 	if( !module->default_panning ) {
 		dispose_module( module );
@@ -1773,7 +1773,7 @@ static struct module* module_load_it( struct data *data, char *message ) {
 	module->it_compat_gxx = ( flags & 0x20 ) ? 1 : 0;
 	it_load_macros( module, data, data_u16le( data, 0x2E ),
 		ofs + ins_num * 4 + smp_num * 4 + pat_num * 4 );
-	module->default_chan_vol = calloc( module->num_channels,
+	module->default_chan_vol = (unsigned char*)calloc( module->num_channels,
 		sizeof( unsigned char ) );
 	for( idx = 0; idx < module->num_channels; idx++ ) {
 		int pan = data_u8( data, 0x40 + idx ) & 0x7F;
@@ -1791,8 +1791,8 @@ static struct module* module_load_it( struct data *data, char *message ) {
 	}
 	/* Samples first: instrument mode copies from them. */
 	if( smp_num > 0 ) {
-		temp_samples = calloc( smp_num, sizeof( struct sample ) );
-		smp_frames = calloc( smp_num, sizeof( int ) );
+		temp_samples = (struct sample*)calloc( smp_num, sizeof( struct sample ) );
+		smp_frames = (int*)calloc( smp_num, sizeof( int ) );
 		if( !temp_samples || !smp_frames ) {
 			goto it_oom;
 		}
@@ -1809,7 +1809,7 @@ static struct module* module_load_it( struct data *data, char *message ) {
 	} else {
 		module->num_instruments = smp_num > 0 ? smp_num : 1;
 	}
-	module->instruments = calloc( module->num_instruments + 1,
+	module->instruments = (struct instrument*)calloc( module->num_instruments + 1,
 		sizeof( struct instrument ) );
 	if( !module->instruments ) {
 		goto it_oom;
@@ -1817,7 +1817,7 @@ static struct module* module_load_it( struct data *data, char *message ) {
 	for( ins = 0; ins <= module->num_instruments; ins++ ) {
 		instrument = &module->instruments[ ins ];
 		instrument->num_samples = 1;
-		instrument->samples = calloc( 1, sizeof( struct sample ) );
+		instrument->samples = (struct sample*)calloc( 1, sizeof( struct sample ) );
 		if( !instrument->samples ) {
 			goto it_oom;
 		}
@@ -1869,7 +1869,7 @@ static struct module* module_load_it( struct data *data, char *message ) {
 			}
 			if( nos > 0 ) {
 				free( instrument->samples );
-				instrument->samples = calloc( nos, sizeof( struct sample ) );
+				instrument->samples = (struct sample*)calloc( nos, sizeof( struct sample ) );
 				if( !instrument->samples ) {
 					instrument->num_samples = 0;
 					goto it_oom;
@@ -1939,7 +1939,7 @@ static struct module* module_load_it( struct data *data, char *message ) {
 		}
 	}
 	/* Patterns. */
-	module->patterns = calloc( module->num_patterns, sizeof( struct pattern ) );
+	module->patterns = (struct pattern*)calloc( module->num_patterns, sizeof( struct pattern ) );
 	if( !module->patterns ) {
 		goto it_oom;
 	}
@@ -1958,7 +1958,7 @@ static struct module* module_load_it( struct data *data, char *message ) {
 		}
 		module->patterns[ pat_ofs_idx ].num_channels = module->num_channels;
 		module->patterns[ pat_ofs_idx ].num_rows = num_rows;
-		pattern_data = calloc( ( size_t ) module->num_channels * num_rows, 5 );
+		pattern_data = (char*)calloc( ( size_t ) module->num_channels * num_rows, 5 );
 		if( !pattern_data ) {
 			goto it_oom;
 		}
@@ -2133,7 +2133,7 @@ static struct module* module_load_mod( struct data *data, char *message ) {
 	char *pattern_data;
 	struct instrument *instrument;
 	struct sample *sample;
-	struct module *module = calloc( 1, sizeof( struct module ) );
+	struct module *module = (struct module*)calloc( 1, sizeof( struct module ) );
 	if( module ) {
 		data_ascii( data, 0, 20, module->name );
 		flt8 = 0;
@@ -2222,7 +2222,7 @@ static struct module* module_load_mod( struct data *data, char *message ) {
 		if( module->restart_pos >= module->sequence_len ) {
 			module->restart_pos = 0;
 		}
-		module->sequence = calloc( 128, sizeof( unsigned char ) );
+		module->sequence = (unsigned char*)calloc( 128, sizeof( unsigned char ) );
 		if( !module->sequence ){
 			dispose_module( module );
 			return NULL;
@@ -2243,7 +2243,7 @@ static struct module* module_load_mod( struct data *data, char *message ) {
 		module->default_gvol = 64;
 		module->default_speed = 6;
 		module->default_tempo = 125;
-		module->default_panning = calloc( module->num_channels, sizeof( unsigned char ) );
+		module->default_panning = (unsigned char*)calloc( module->num_channels, sizeof( unsigned char ) );
 		if( !module->default_panning ) {
 			dispose_module( module );
 			return NULL;
@@ -2254,7 +2254,7 @@ static struct module* module_load_mod( struct data *data, char *message ) {
 				module->default_panning[ idx ] = 204;
 			}
 		}
-		module->patterns = calloc( module->num_patterns, sizeof( struct pattern ) );
+		module->patterns = (struct pattern*)calloc( module->num_patterns, sizeof( struct pattern ) );
 		if( !module->patterns ) {
 			dispose_module( module );
 			return NULL;
@@ -2263,7 +2263,7 @@ static struct module* module_load_mod( struct data *data, char *message ) {
 		for( pat = 0; pat < module->num_patterns; pat++ ) {
 			module->patterns[ pat ].num_channels = module->num_channels;
 			module->patterns[ pat ].num_rows = 64;
-			pattern_data = calloc( 1, pat_data_len );
+			pattern_data = (char*)calloc( 1, pat_data_len );
 			if( !pattern_data ) {
 				dispose_module( module );
 				return NULL;
@@ -2320,14 +2320,14 @@ static struct module* module_load_mod( struct data *data, char *message ) {
 				module_data_idx += 4;
 			}
 		}
-		module->instruments = calloc( module->num_instruments + 1, sizeof( struct instrument ) );
+		module->instruments = (struct instrument*)calloc( module->num_instruments + 1, sizeof( struct instrument ) );
 		if( !module->instruments ) {
 			dispose_module( module );
 			return NULL;
 		}
 		instrument = &module->instruments[ 0 ];
 		instrument->num_samples = 1;
-		instrument->samples = calloc( 1, sizeof( struct sample ) );
+		instrument->samples = (struct sample*)calloc( 1, sizeof( struct sample ) );
 		if( !instrument->samples ) {
 			dispose_module( module );
 			return NULL;
@@ -2335,7 +2335,7 @@ static struct module* module_load_mod( struct data *data, char *message ) {
 		for( ins = 1; ins <= module->num_instruments; ins++ ) {
 			instrument = &module->instruments[ ins ];
 			instrument->num_samples = 1;
-			instrument->samples = calloc( 1, sizeof( struct sample ) );
+			instrument->samples = (struct sample*)calloc( 1, sizeof( struct sample ) );
 			if( !instrument->samples ) {
 				dispose_module( module );
 				return NULL;
@@ -2360,7 +2360,7 @@ static struct module* module_load_mod( struct data *data, char *message ) {
 			}
 			sample->loop_start = loop_start;
 			sample->loop_length = loop_length;
-			sample->data = calloc( sample_length + 1, sizeof( short ) );
+			sample->data = (short*)calloc( sample_length + 1, sizeof( short ) );
 			if( sample->data ) {
 				data_sam_s8( data, module_data_idx, sample_length, sample->data );
 				sample->data[ loop_start + loop_length ] = sample->data[ loop_start ];
@@ -3939,7 +3939,7 @@ static void replay_set_sequence_pos( struct replay *replay, int pos ) {
 	}
 	replay->play_count = (char**)calloc( module->sequence_len, sizeof( char * ) );
 	if( replay->play_count ) {
-		replay->play_count[ 0 ] = calloc( module_init_play_count( module, NULL ), sizeof( char ) );
+		replay->play_count[ 0 ] = (char*)calloc( module_init_play_count( module, NULL ), sizeof( char ) );
 		module_init_play_count( module, replay->play_count );
 	}
 	for( idx = 0; idx < module->num_channels; idx++ ) {
@@ -3970,7 +3970,7 @@ static void dispose_replay( struct replay *replay ) {
 /* Allocate and initialize a replay with the specified sampling rate and interpolation. */
 static struct replay* new_replay( struct module *module, int sample_rate, int interpolation ) {
 	size_t o_chan, o_ghost, o_flt, o_flt_f, len;
-	struct replay *replay = calloc( 1, sizeof( struct replay ) );
+	struct replay *replay = (struct replay*)calloc( 1, sizeof( struct replay ) );
 	if( replay ) {
 		replay->module = module;
 		replay->sample_rate = sample_rate;
@@ -3992,7 +3992,7 @@ static struct replay* new_replay( struct module *module, int sample_rate, int in
 			o_flt_f = REPLAY_ARENA_NEXT( o_flt, flt_frames * sizeof( int ) );
 			len = REPLAY_ARENA_NEXT( o_flt_f, flt_frames * sizeof( float ) );
 		}
-		replay->arena = calloc( 1, len );
+		replay->arena = (unsigned char*)calloc( 1, len );
 		if( replay->arena ) {
 			replay->ramp_buf = ( int * ) replay->arena;
 			replay->channels = ( struct channel * ) ( replay->arena + o_chan );

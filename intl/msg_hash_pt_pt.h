@@ -71,7 +71,7 @@ static const struct
    char s_24e40f00[283];
    char s_a7206ebc[109];
    char s_5fdad539[314];
-   char s_353c64eb_0[500];
+   MSG_HASH_CHUNK(s_353c64eb_0, 500);
    char s_353c64eb_1[150];
    char s_e180f55d[103];
    char s_11aa0e91[63];
@@ -97,7 +97,7 @@ static const struct
    char s_7354d146[199];
    char s_e18c0fd3[37];
    char s_2d9d0a50[265];
-   char s_93805cc8_0[500];
+   MSG_HASH_CHUNK(s_93805cc8_0, 500);
    char s_93805cc8_1[99];
    char s_9953f4e2[266];
    char s_de76d2dc[35];
@@ -508,7 +508,7 @@ static const struct
    char s_e8ae394f[6];
    char s_0e57428f[18];
 #ifdef HAVE_QT
-   char s_974d8c3a_0[500];
+   MSG_HASH_CHUNK(s_974d8c3a_0, 500);
    char s_974d8c3a_1[294];
 #endif
    char s_b71e6907[37];

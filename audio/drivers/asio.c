@@ -1424,7 +1424,7 @@ static void asio_atexit_cleanup(void)
  * with silence draining ahead of the first real audio. */
 static void asio_prime_ring(ra_asio_t *ad)
 {
-   static const char zeros[512]; /* zero-initialised */
+   static const char zeros[512] = {0}; /* zero-initialised */
    size_t left = asio_ring_room(ad) / 2;
    while (left > 0)
    {

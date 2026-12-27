@@ -53,8 +53,8 @@ static openxr_host_kept_t openxr_host_record;
 /* A new session's frame loop holds nothing, whatever the input does:
  * its own copy is cleared and what is published now is passed over,
  * the main thread staying the one writer of the grabs. */
-static const openxr_grabs_t openxr_frame_no_grabs;
-static const openxr_aims_t openxr_frame_no_aims;
+static const openxr_grabs_t openxr_frame_no_grabs = {0};
+static const openxr_aims_t openxr_frame_no_aims = {0};
 
 static openxr_input_hooks_t openxr_frame_input_hooks;
 

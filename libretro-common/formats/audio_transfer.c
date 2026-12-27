@@ -6465,7 +6465,7 @@ bool audio_transfer_start(void *data, enum audio_type_enum type)
             if (!ac->setup || (ac->num_packets
                   && (!ac->packets || !ac->pkt_sizes)))
                return false;      /* no input set                        */
-            ac->handle = raac_open(ac->setup, ac->setup_size);
+            ac->handle = raac_open((const uint8_t*)ac->setup, ac->setup_size);
             if (!ac->handle)
                return false;
          }

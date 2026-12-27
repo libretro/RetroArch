@@ -799,7 +799,7 @@ static const char *menu_entry_resolve(struct menu_row_view *entry, size_t stack_
       const char *option_value      = NULL;
       menu_rows_t *menu_stack       = MENU_LIST_GET(menu_st->entries.list, 0);
 
-      entry->enum_idx               = cbs->enum_idx;
+      entry->enum_idx               = (enum msg_hash_enums)cbs->enum_idx;
 
       if (cbs->setting && cbs->setting->type)
          entry->setting_type        = cbs->setting->type;
@@ -861,7 +861,7 @@ static const char *menu_entry_resolve(struct menu_row_view *entry, size_t stack_
             && cbs->setting->enum_value_idx != MSG_UNKNOWN
             && !(cbs->setting->flags & SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION))
       {
-         display_path = msg_hash_to_str(cbs->setting->enum_value_idx);
+         display_path = msg_hash_to_str((enum msg_hash_enums)cbs->setting->enum_value_idx);
          path_enabled = false;
       }
 
@@ -2966,7 +2966,7 @@ static bool menu_driver_displaylist_push(
    }
 
    if (cbs)
-      enum_idx    = cbs->enum_idx;
+      enum_idx    = (enum msg_hash_enums)cbs->enum_idx;
 
    info.list      = entry_list;
    info.type      = type;
@@ -3342,7 +3342,7 @@ static void menu_cbs_init(
          && menu_cbs_last.state == MENU_CBS_CACHE_READY
          && !strcmp(menu_cbs_last.menu_lbl, menu_lbl);
    if (same_parent && menu_cbs_match(menu_driver_ctx, list,
-            cbs->enum_idx, cbs->setting, label, type, idx))
+            (enum msg_hash_enums)cbs->enum_idx, cbs->setting, label, type, idx))
    {
       menu_cbs_last.idx = idx;
       menu_cbs_copy_binding(cbs);
@@ -7068,7 +7068,7 @@ static void menu_diagram_draw(const struct menu_row_view *entry,
       unsigned unit, uint32_t color, uint32_t idle, menu_grid_rect_t rect)
 {
    const settings_t *settings = config_get_ptr();
-   enum msg_hash_enums id = s->enum_idx;
+   enum msg_hash_enums id = (enum msg_hash_enums)s->enum_idx;
    unsigned first = 0, held, result;
    unsigned pad, i;
    int u = (int)unit;
@@ -10524,7 +10524,7 @@ void menu_entries_get_last_stack(const char **path, const char **label,
          list->list[list->size - 1].actiondata;
 
       if (cbs)
-         *enum_idx = cbs->enum_idx;
+         *enum_idx = (enum msg_hash_enums)cbs->enum_idx;
    }
 }
 
@@ -12340,7 +12340,7 @@ void menu_entries_prepend(menu_rows_t *list,
    list->actiondata_free           = menu_entries_cbs_free;
    cbs->enum_idx                   = enum_idx;
    cbs->checked                    = false;
-   cbs->setting                    = menu_setting_find_enum(cbs->enum_idx);
+   cbs->setting                    = menu_setting_find_enum((enum msg_hash_enums)cbs->enum_idx);
    cbs->data.search                = NULL;
 
    list->list[idx].actiondata      = cbs;
@@ -17448,7 +17448,7 @@ static int generic_menu_iterate(
                      }
                      break;
                   default:
-                     ret = msg_hash_get_help_enum(cbs->enum_idx,
+                     ret = msg_hash_get_help_enum((enum msg_hash_enums)cbs->enum_idx,
                            menu->menu_state_msg, sizeof(menu->menu_state_msg));
 
                      if (string_is_equal(menu->menu_state_msg,

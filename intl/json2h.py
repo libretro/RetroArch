@@ -556,7 +556,8 @@ def pack(text, lang, source=None):
             size = len(cb) + (1 if last else 0)
             name = mnames[key] if len(chunks) == 1 \
                   else '%s_%u' % (mnames[key], ci)
-            members.append(('   char %s[%u];' % (name, size), guard))
+            decl = '   char %s[%u];' if last else '   MSG_HASH_CHUNK(%s, %u);'
+            members.append((decl % (name, size), guard))
             inits.append(('   "%s",' % encode_chunk_lines(cb), guard))
             row_total += size
         if guard:

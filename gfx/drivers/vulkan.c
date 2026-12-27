@@ -528,6 +528,13 @@ enum vulkan_texture_support
    VULKAN_TEXTURE_SUPPORT_SCRGB  = 2
 };
 
+struct vk_frame_mem
+{
+   struct vk_texture tex;
+   int index;
+   bool menu;
+};
+
 typedef struct vk
 {
 #ifdef HAVE_PYROWAVE
@@ -1210,12 +1217,7 @@ typedef struct vk
     * CPU. index is the frame fence the last copy out of one was
     * submitted under, -2 while a menu copy is pending, -1 when retired. Frame-
     * recording thread only. */
-   struct vk_frame_mem
-   {
-      struct vk_texture tex;
-      int index;
-      bool menu;
-   } frame_mem[VK_FRAME_MEM_MAX];
+   struct vk_frame_mem frame_mem[VK_FRAME_MEM_MAX];
 
    struct
    {
@@ -8583,7 +8585,7 @@ static void vulkan_views_own_free(vk_t *vk)
       vk->views.chains.image[i] = NULL;
    }
    for (i = 0; i < vk->views.own.pending_count; i++)
-      vulkan_filter_chain_free_retired(vk->views.own.pending[i].chain);
+      vulkan_filter_chain_free_retired((vulkan_filter_chain_t*)vk->views.own.pending[i].chain);
    vk->views.own.pending_count = 0;
 #ifdef HAVE_OPENXR
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
@@ -8657,20 +8659,20 @@ static void vulkan_views_own_retarget(vk_t *vk,
    for (i = vk->views.own.pending_count; i-- > 0; )
    {
       video_views_own_pending_t *p = &vk->views.own.pending[i];
-      if (vulkan_views_own_writes_hdr(vk, p->chain))
+      if (vulkan_views_own_writes_hdr(vk, (vulkan_filter_chain_t*)p->chain))
       {
          vulkan_views_own_fail(vk, p->slot, p->gen);
          /* never drawn: nothing to wait for */
-         vulkan_filter_chain_free_retired(p->chain);
+         vulkan_filter_chain_free_retired((vulkan_filter_chain_t*)p->chain);
          *p = vk->views.own.pending[--vk->views.own.pending_count];
          continue;
       }
       /* the headset's follow its pick */
       if (p->xr)
          continue;
-      vulkan_filter_chain_update_swapchain_info(p->chain, info);
-      vulkan_views_hdr_semantics(vk, p->chain);
-      vulkan_views_warm_compose(vk, p->chain);
+      vulkan_filter_chain_update_swapchain_info((vulkan_filter_chain_t*)p->chain, info);
+      vulkan_views_hdr_semantics(vk, (vulkan_filter_chain_t*)p->chain);
+      vulkan_views_warm_compose(vk, (vulkan_filter_chain_t*)p->chain);
    }
 }
 
@@ -8821,7 +8823,7 @@ static void vulkan_views_build_chains(vk_t *vk)
       {
          vulkan_views_hdr_semantics(vk,
                (vulkan_filter_chain_t*)vk->views.chains.preset[i]);
-         vulkan_views_warm_compose(vk, vk->views.chains.preset[i]);
+         vulkan_views_warm_compose(vk, (vulkan_filter_chain_t*)vk->views.chains.preset[i]);
       }
    }
 #ifdef HAVE_OPENXR
@@ -11028,7 +11030,7 @@ built:
                &preset_info);
          vulkan_views_hdr_semantics(vk,
                (vulkan_filter_chain_t*)vk->views.chains.preset[v]);
-         vulkan_views_warm_compose(vk, vk->views.chains.preset[v]);
+         vulkan_views_warm_compose(vk, (vulkan_filter_chain_t*)vk->views.chains.preset[v]);
       }
       if (vk->views.chains.stock[v])
       {
@@ -11037,7 +11039,7 @@ built:
                &stock_info);
          vulkan_views_hdr_semantics(vk,
                (vulkan_filter_chain_t*)vk->views.chains.stock[v]);
-         vulkan_views_warm_compose(vk, vk->views.chains.stock[v]);
+         vulkan_views_warm_compose(vk, (vulkan_filter_chain_t*)vk->views.chains.stock[v]);
       }
    }
    for (v = 0; v < RETRO_VIDEO_SCREENS_MAX; v++)
@@ -11048,7 +11050,7 @@ built:
                &preset_info);
          vulkan_views_hdr_semantics(vk,
                (vulkan_filter_chain_t*)vk->views.chains.image[v]);
-         vulkan_views_warm_compose(vk, vk->views.chains.image[v]);
+         vulkan_views_warm_compose(vk, (vulkan_filter_chain_t*)vk->views.chains.image[v]);
       }
    vulkan_views_own_retarget(vk, &stock_info);
 #ifdef HAVE_OPENXR
@@ -16913,8 +16915,8 @@ static void vulkan_windows_free(vk_t *vk)
  * shown, touches off-screen, until a frame draws them */
 static void vulkan_windows_take(vk_t *vk)
 {
-   static const video_views_layout_t no_layout;
-   static const video_views_map_t no_map;
+   static const video_views_layout_t no_layout = {0};
+   static const video_views_map_t no_map = {0};
    unsigned w;
    const gfx_ctx_window_driver_t *ctx = vk->ctx_driver
       ? vk->ctx_driver->windows : NULL;

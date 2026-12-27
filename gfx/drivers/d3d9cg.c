@@ -433,6 +433,19 @@ struct D3D9CGVertex
 #pragma comment(lib, "cgd3d9")
 #endif
 
+struct d3d9_cg_effect_prog
+{
+   CGprogram vprg;
+   CGprogram fprg;
+   CGparameter mvp;
+   CGparameter vtime;
+   CGparameter ftime;
+   CGparameter ribbon;
+   CGparameter voutput;
+   CGparameter foutput;
+   CGparameter alpha;
+};
+
 typedef struct cg_renderchain
 {
    struct d3d9_cg_renderchain chain;
@@ -442,18 +455,7 @@ typedef struct cg_renderchain
    CGcontext cgCtx;
    /* The installed menu effects' programs, in this chain's context,
     * with the parameters they read; by d3d9_cg_effects' index */
-   struct d3d9_cg_effect_prog
-   {
-      CGprogram vprg;
-      CGprogram fprg;
-      CGparameter mvp;
-      CGparameter vtime;
-      CGparameter ftime;
-      CGparameter ribbon;
-      CGparameter voutput;
-      CGparameter foutput;
-      CGparameter alpha;
-   } effects[16];
+   struct d3d9_cg_effect_prog effects[16];
 } cg_renderchain_t;
 
 /* The preset fixes both row counts before any device resources are created. */

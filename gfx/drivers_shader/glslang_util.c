@@ -672,7 +672,7 @@ static bool glslang_read_shader_file_internal(const char *path,
     * kilobytes of stack. On the heap they cost the same per level but
     * unwind with it, and the frame that holds them is a few hundred
     * bytes rather than past what this tree allows. */
-   struct
+   struct glslang_scratch
    {
       char tmp[PATH_MAX_LENGTH];
       char line_suffix[PATH_MAX_LENGTH]; /* precomputed: " \"basename\"" */
@@ -734,7 +734,7 @@ static bool glslang_read_shader_file_internal(const char *path,
       cap_lines = output->num_lines;
    }
 
-   if (!(scratch = (void*)malloc(sizeof(*scratch))))
+   if (!(scratch = (struct glslang_scratch*)malloc(sizeof(*scratch))))
       return false;
 
    tmp         = scratch->tmp;

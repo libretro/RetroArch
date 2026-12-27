@@ -6568,9 +6568,9 @@ static void materialui_compute_entries_box_default(
       {
          const menu_file_list_cbs_t *item = (const menu_file_list_cbs_t*)list->list[i].actiondata;
          unsigned icon = !item ? MUI_TEXTURE_LAST
-               : drivers ? materialui_driver_icon(item->enum_idx)
-               : latency ? materialui_latency_icon(item->enum_idx)
-               : materialui_category_icon(item->enum_idx);
+               : drivers ? materialui_driver_icon((enum msg_hash_enums)item->enum_idx)
+               : latency ? materialui_latency_icon((enum msg_hash_enums)item->enum_idx)
+               : materialui_category_icon((enum msg_hash_enums)item->enum_idx);
          if (icon != MUI_TEXTURE_LAST && GFX_SURFACE_HANDLE(mui->textures.list[icon]))
          {
             node->layout.icon_type = MUI_ICON_TYPE_INTERNAL;
@@ -6607,7 +6607,7 @@ static void materialui_compute_entries_box_default(
       {
          const menu_file_list_cbs_t *item = (const menu_file_list_cbs_t*)list->list[i].actiondata;
          node->layout.choice_list = item && menu_setting_opens_choice_list(item->setting);
-         node->layout.stacked_slider = item && menu_materialui_slider_index(item->enum_idx) >= 0
+         node->layout.stacked_slider = item && menu_materialui_slider_index((enum msg_hash_enums)item->enum_idx) >= 0
                && (usable_width < (int)mui->font_data.list.glyph_width * 44
                   || usable_width < (int)mui->icon_size * 8);
       }
@@ -8106,7 +8106,7 @@ void materialui_popup_slider_changed(struct menu_state *menu_st, rarch_setting_t
    if (!mui || !mui->popup.rows || !menu_st->entries.list)
       return;
    list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
-   if (!materialui_popup_slider_matches(mui, setting->enum_idx, list)
+   if (!materialui_popup_slider_matches(mui, (enum msg_hash_enums)setting->enum_idx, list)
          || !setting->short_description || !*setting->short_description)
       return;
    if (setting->actions->read)
@@ -17953,7 +17953,7 @@ static int materialui_pointer_setting_action(materialui_handle_t *mui,
    mui->reset_setting = MSG_UNKNOWN;
    if (toggle)
    {
-      mui->reset_setting = item->enum_idx;
+      mui->reset_setting = (enum msg_hash_enums)item->enum_idx;
       mui->reset_scroll_y = mui->scroll_y;
    }
    materialui_update_selected_entry(mui);

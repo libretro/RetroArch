@@ -2,18 +2,21 @@
 #ifndef COBJMACROS
 #define COBJMACROS
 #endif
+#ifndef CINTERFACE
+#define CINTERFACE
+#endif
 #include "record_pyrowave_source.h"
 #if defined(_WIN32) && defined(HAVE_D3D11) && !defined(__WINRT__) && !defined(_XBOX)
 #include "record_pyrowave_player_d3d11.h"
 #include "../gfx/common/d3dcompiler_common.h"
 #include <string.h>
-static bool record_pyrowave_source_d11_poll(void *p) { return record_pyrowave_d3d11_poll(p); }
-static bool record_pyrowave_source_d11_idle(void *p) { return record_pyrowave_d3d11_idle(p); }
-static bool record_pyrowave_source_d11_free(void *p) { return record_pyrowave_d3d11_free(p); }
-static uint64_t record_pyrowave_source_d11_retired(void *p) { return record_pyrowave_d3d11_source_retired(p); }
+static bool record_pyrowave_source_d11_poll(void *p) { return record_pyrowave_d3d11_poll((record_pyrowave_d3d11_t*)p); }
+static bool record_pyrowave_source_d11_idle(void *p) { return record_pyrowave_d3d11_idle((record_pyrowave_d3d11_t*)p); }
+static bool record_pyrowave_source_d11_free(void *p) { return record_pyrowave_d3d11_free((record_pyrowave_d3d11_t*)p); }
+static uint64_t record_pyrowave_source_d11_retired(void *p) { return record_pyrowave_d3d11_source_retired((record_pyrowave_d3d11_t*)p); }
 static bool record_pyrowave_source_d11_quiesce(void *p, void *renderer)
-{ (void)renderer; return record_pyrowave_d3d11_quiesce(p); }
-static bool record_pyrowave_source_d11_abandon(void *p) { return record_pyrowave_d3d11_abandon(p); }
+{ (void)renderer; return record_pyrowave_d3d11_quiesce((record_pyrowave_d3d11_t*)p); }
+static bool record_pyrowave_source_d11_abandon(void *p) { return record_pyrowave_d3d11_abandon((record_pyrowave_d3d11_t*)p); }
 static record_pyrowave_d3d11_t *record_pyrowave_source_d11_create(const record_pyrowave_source_config_t *config, bool decode)
 {
    static const char *const names[] = {"color", "dwt", "packet"};
@@ -67,7 +70,7 @@ bool record_pyrowave_source_d3d11_new(record_pyrowave_source_t *source, const re
    return true;
 }
 int record_pyrowave_source_d3d11_push(record_pyrowave_source_t *source, void *view, uint64_t pts, uint64_t duration, uint64_t *ticket)
-{ return record_pyrowave_d3d11_push(source->user, (ID3D11ShaderResourceView*)view, pts, duration, ticket); }
+{ return record_pyrowave_d3d11_push((record_pyrowave_d3d11_t*)source->user, (ID3D11ShaderResourceView*)view, pts, duration, ticket); }
 #else
 bool record_pyrowave_source_d3d11_new(record_pyrowave_source_t *source, const record_pyrowave_source_config_t *config)
 { (void)source; (void)config; return false; }

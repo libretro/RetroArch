@@ -8903,7 +8903,7 @@ static void xmb_draw_context_panel(xmb_handle_t *xmb,
                xmb_draw_icon(userdata, p_disp, p_disp->dispctx, video_info->dims,
                      shadows, false, (int)size, (int)size, arrow,
                      x, y + size * 0.5f, xmb->alpha,
-                     direction ? M_PI_2 : -M_PI_2, 1, color, xmb->shadow_offset, matrix);
+                     direction ? M_PI * 0.5 : -M_PI * 0.5, 1, color, xmb->shadow_offset, matrix);
             else
                xmb_draw_text(shadows, xmb, video_info, direction ? "v" : "^",
                      xmb->use_ps3_layout ? x + size * 0.5f : layout.x + layout.width * 0.5f,
@@ -13949,7 +13949,7 @@ static void xmb_cache_parent_icons(xmb_handle_t *xmb, const menu_rows_t *list,
    {
       const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)list->list[i].actiondata;
       xmb_parent_icon_t *icon = &parent->icons[parent->count++];
-      icon->enum_idx = cbs ? cbs->enum_idx : MSG_UNKNOWN;
+      icon->enum_idx = cbs ? (enum msg_hash_enums)cbs->enum_idx : MSG_UNKNOWN;
       icon->type = list->list[i].type;
    }
 }

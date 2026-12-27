@@ -1155,7 +1155,7 @@ enum msg_hash_enums core_warning_reason(enum core_check_result result)
 bool core_warning_same_core(const struct core_check *warned,
       const struct core_check *now)
 {
-   static const uint8_t none[CORE_SHA256_LEN];
+   static const uint8_t none[CORE_SHA256_LEN] = {0};
    return   memcmp(warned->rec.sha256, none, CORE_SHA256_LEN)
          && !memcmp(warned->rec.sha256, now->rec.sha256, CORE_SHA256_LEN)
          && string_is_equal(warned->rec.name, now->rec.name);

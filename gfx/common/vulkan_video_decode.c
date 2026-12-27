@@ -23,6 +23,10 @@
  * Ready/done timelines cover either export. Closed decoders stay in an
  * atomic graveyard until their work and every reader have finished. */
 
+#ifndef CINTERFACE
+#define CINTERFACE
+#endif
+#include <compat/win32_guid.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -1988,7 +1992,7 @@ bool vulkan_video_decode_win32_fallback_init(const vulkan_context_t *ctx, unsign
       return false;
    create_factory = (HRESULT (WINAPI *)(REFIID, void**))(void (*)(void))
       GetProcAddress(dxgi, "CreateDXGIFactory1");
-   if (create_factory && SUCCEEDED(create_factory(&factory_iid, (void**)&factory)))
+   if (create_factory && SUCCEEDED(create_factory(RETRO_GUID_REF(factory_iid), (void**)&factory)))
    {
       for (index = 0; factory->lpVtbl->EnumAdapters1(factory, index, &adapter) == S_OK; index++)
       {

@@ -25,6 +25,7 @@
  * through an atomic; one let go is released by it, then free again. */
 
 #define COBJMACROS
+#include <compat/win32_guid.h>
 #include <windows.h>
 #include <roapi.h>
 #include <windows.gaming.input.h>
@@ -46,11 +47,40 @@
 /* motors asked for: strong << 8 | weak, with this set until sent */
 #define WGI_DUE     0x10000
 
+#ifdef __cplusplus
+typedef __x_ABI_CWindows_CGaming_CInput_CIGamepad wgi_gamepad_t;
+typedef __x_ABI_CWindows_CGaming_CInput_CIGamepadStatics wgi_statics_t;
+typedef __FIVectorView_1_Windows__CGaming__CInput__CGamepad wgi_list_t;
+typedef ABI::Windows::Gaming::Input::GamepadReading wgi_reading_t;
+typedef ABI::Windows::Gaming::Input::GamepadVibration wgi_vibration_t;
+#define WGI_ID_RELEASE(p) (p)->Release()
+#define WGI_RELEASE(p) (p)->Release()
+#define WGI_PUT_VIBRATION(p, a) (p)->put_Vibration(a)
+#define WGI_GETCURRENTREADING(p, a) (p)->GetCurrentReading(a)
+#define WGI_QUERYINTERFACE(p, a, b) (p)->QueryInterface(a, b)
+#define WGI_STATICS_RELEASE(p) (p)->Release()
+#define WGI_STATICS_GET_GAMEPADS(p, a) (p)->get_Gamepads(a)
+#define WGI_LIST_RELEASE(p) (p)->Release()
+#define WGI_LIST_GET_SIZE(p, a) (p)->get_Size(a)
+#define WGI_LIST_GETAT(p, a, b) (p)->GetAt(a, b)
+#else
 typedef __x_ABI_CWindows_CGaming_CInput_CIGamepad wgi_gamepad_t;
 typedef __x_ABI_CWindows_CGaming_CInput_CIGamepadStatics wgi_statics_t;
 typedef __FIVectorView_1_Windows__CGaming__CInput__CGamepad wgi_list_t;
 typedef __x_ABI_CWindows_CGaming_CInput_CGamepadReading wgi_reading_t;
 typedef __x_ABI_CWindows_CGaming_CInput_CGamepadVibration wgi_vibration_t;
+
+#define WGI_ID_RELEASE IUnknown_Release
+#define WGI_RELEASE __x_ABI_CWindows_CGaming_CInput_CIGamepad_Release
+#define WGI_PUT_VIBRATION __x_ABI_CWindows_CGaming_CInput_CIGamepad_put_Vibration
+#define WGI_GETCURRENTREADING __x_ABI_CWindows_CGaming_CInput_CIGamepad_GetCurrentReading
+#define WGI_QUERYINTERFACE __x_ABI_CWindows_CGaming_CInput_CIGamepad_QueryInterface
+#define WGI_STATICS_RELEASE __x_ABI_CWindows_CGaming_CInput_CIGamepadStatics_Release
+#define WGI_STATICS_GET_GAMEPADS __x_ABI_CWindows_CGaming_CInput_CIGamepadStatics_get_Gamepads
+#define WGI_LIST_RELEASE __FIVectorView_1_Windows__CGaming__CInput__CGamepad_Release
+#define WGI_LIST_GET_SIZE __FIVectorView_1_Windows__CGaming__CInput__CGamepad_get_Size
+#define WGI_LIST_GETAT __FIVectorView_1_Windows__CGaming__CInput__CGamepad_GetAt
+#endif
 
 typedef HRESULT (WINAPI *wgi_mta_usage_t)(HANDLE*);
 typedef HRESULT (WINAPI *wgi_factory_t)(HSTRING, REFIID, void**);
@@ -89,7 +119,7 @@ static void wgi_send(wgi_gamepad_t *pad, int motors)
    v.RightMotor   = (double)(motors & 0xff) / 255.0;
    v.LeftTrigger  = 0.0;
    v.RightTrigger = 0.0;
-   __x_ABI_CWindows_CGaming_CInput_CIGamepad_put_Vibration(pad, v);
+   WGI_PUT_VIBRATION(pad, v);
 }
 
 static void wgi_rumbler(void *data)
@@ -116,8 +146,8 @@ static void wgi_rumbler(void *data)
          {
             if (p->sent)
                wgi_send(p->pad, 0);
-            __x_ABI_CWindows_CGaming_CInput_CIGamepad_Release(p->pad);
-            IUnknown_Release(p->id);
+            WGI_RELEASE(p->pad);
+            WGI_ID_RELEASE(p->id);
             p->pad  = NULL;
             p->id   = NULL;
             p->sent = 0;
@@ -130,7 +160,7 @@ static void wgi_rumbler(void *data)
 }
 
 static HRESULT wgi_factory(wgi_factory_t get, wgi_string_t make,
-      const wchar_t *name, UINT32 len, const GUID *iid, void **out)
+      const wchar_t *name, UINT32 len, REFIID iid, void **out)
 {
    HSTRING_HEADER header;
    HSTRING s;
@@ -162,7 +192,7 @@ bool winusb_wgi_start(void)
          || FAILED(mta_usage(&wgi.mta))
          || FAILED(wgi_factory(get, make, gamepad,
                (UINT32)(sizeof(gamepad) / sizeof(gamepad[0]) - 1),
-               &wgi_iid_statics, (void**)&wgi.statics)))
+               RETRO_GUID_REF(wgi_iid_statics), (void**)&wgi.statics)))
    {
       wgi.statics = NULL;
       FreeLibrary(wgi.combase);
@@ -202,7 +232,7 @@ void winusb_wgi_stop(void)
       CloseHandle(wgi.wake);
    wgi.wake = NULL;
    if (wgi.statics)
-      __x_ABI_CWindows_CGaming_CInput_CIGamepadStatics_Release(wgi.statics);
+      WGI_STATICS_RELEASE(wgi.statics);
    wgi.statics = NULL;
    /* the process's hold on the multithreaded apartment stays: COM is
     * not to be left by a library that did not join it */
@@ -254,10 +284,10 @@ winusb_wgi_pad_t *winusb_wgi_pair(const int16_t *axes, uint16_t buttons)
          break;
    if (slot == WGI_PADS)
       return NULL;
-   if (     FAILED(__x_ABI_CWindows_CGaming_CInput_CIGamepadStatics_get_Gamepads(
+   if (     FAILED(WGI_STATICS_GET_GAMEPADS(
                wgi.statics, &list)) || !list)
       return NULL;
-   __FIVectorView_1_Windows__CGaming__CInput__CGamepad_get_Size(list, &n);
+   WGI_LIST_GET_SIZE(list, &n);
    for (i = 0; i < n; i++)
    {
       wgi_gamepad_t *pad = NULL;
@@ -265,13 +295,13 @@ winusb_wgi_pad_t *winusb_wgi_pair(const int16_t *axes, uint16_t buttons)
       wgi_reading_t r;
       winusb_wgi_look_t look;
 
-      if (     FAILED(__FIVectorView_1_Windows__CGaming__CInput__CGamepad_GetAt(
+      if (     FAILED(WGI_LIST_GETAT(
                   list, i, &pad)) || !pad)
          continue;
-      if (     SUCCEEDED(__x_ABI_CWindows_CGaming_CInput_CIGamepad_QueryInterface(
-                  pad, &wgi_iid_unknown, (void**)&id))
+      if (     SUCCEEDED(WGI_QUERYINTERFACE(
+                  pad, RETRO_GUID_REF(wgi_iid_unknown), (void**)&id))
             && !wgi_taken(id)
-            && SUCCEEDED(__x_ABI_CWindows_CGaming_CInput_CIGamepad_GetCurrentReading(
+            && SUCCEEDED(WGI_GETCURRENTREADING(
                   pad, &r)))
       {
          wgi_look(&r, &look);
@@ -286,18 +316,18 @@ winusb_wgi_pad_t *winusb_wgi_pair(const int16_t *axes, uint16_t buttons)
          }
       }
       if (id)
-         IUnknown_Release(id);
-      __x_ABI_CWindows_CGaming_CInput_CIGamepad_Release(pad);
+         WGI_ID_RELEASE(id);
+      WGI_RELEASE(pad);
    }
-   __FIVectorView_1_Windows__CGaming__CInput__CGamepad_Release(list);
+   WGI_LIST_RELEASE(list);
 
    /* two alike - both at rest, say - are told apart when one moves */
    if (alike != 1)
    {
       if (found)
       {
-         IUnknown_Release(found_id);
-         __x_ABI_CWindows_CGaming_CInput_CIGamepad_Release(found);
+         WGI_ID_RELEASE(found_id);
+         WGI_RELEASE(found);
       }
       return NULL;
    }
@@ -314,7 +344,7 @@ bool winusb_wgi_triggers(winusb_wgi_pad_t *pad, int16_t *left,
 {
    wgi_reading_t r;
    if (     !pad
-         || FAILED(__x_ABI_CWindows_CGaming_CInput_CIGamepad_GetCurrentReading(
+         || FAILED(WGI_GETCURRENTREADING(
                pad->pad, &r)))
       return false;
    *left  = (int16_t)(r.LeftTrigger  * 32767.0);

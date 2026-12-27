@@ -28,6 +28,9 @@
 #include <boolean.h>
 #include <retro_atomic.h>
 #include <time/rtime.h>
+#if defined(_WIN32) || defined(__APPLE__)
+#include <retro_timers.h>
+#endif
 
 #if defined(__linux__) || defined(ANDROID) || defined(__APPLE__) \
  || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__)

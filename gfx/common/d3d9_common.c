@@ -16,6 +16,7 @@
 #define CINTERFACE
 
 #ifdef HAVE_CONFIG_H
+#include <compat/win32_guid.h>
 #include "config.h"
 #endif
 
@@ -443,7 +444,7 @@ void d3d9_present_init(d3d9_video_t *d3d, bool vsync)
          || !settings->bools.video_d3d9ex_present
          || !d3d->dev
          || FAILED(IDirect3DDevice9_QueryInterface(d3d->dev,
-               &d3d9_iid_device_ex, &ex))
+               RETRO_GUID_REF(d3d9_iid_device_ex), &ex))
          || !ex)
       return;
    /* The device holds its own interface for as long as it lives */
@@ -460,7 +461,7 @@ void d3d9_present_init(d3d9_video_t *d3d, bool vsync)
       /* Its present statistics, for d3d9_last_present_time; the
        * device holds its swap chain as it holds itself */
       if (SUCCEEDED(IDirect3DSwapChain9_QueryInterface(chain,
-                  &d3d9_iid_swap_chain_ex, &chain_ex)) && chain_ex)
+                  RETRO_GUID_REF(d3d9_iid_swap_chain_ex), &chain_ex)) && chain_ex)
       {
          ((IUnknown*)chain_ex)->lpVtbl->Release((IUnknown*)chain_ex);
          d3d->chain_ex = (LPDIRECT3DSWAPCHAIN9)chain_ex;

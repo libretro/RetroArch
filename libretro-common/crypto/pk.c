@@ -1378,11 +1378,11 @@ struct ec_curve
 static struct ec_curve ec_p256 = { {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
    { {0}, {0}, {0} }, 0, 0,
    p256_p_be, p256_n_be, p256_b_be, p256_gx_be, p256_gy_be,
-   256 / BN_WORD_BITS, 256, 32, 0 };
+   256 / BN_WORD_BITS, 256, 32, RETRO_ATOMIC_INT_INITIALIZER(0) };
 static struct ec_curve ec_p384 = { {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
    { {0}, {0}, {0} }, 0, 0,
    p384_p_be, p384_n_be, p384_b_be, p384_gx_be, p384_gy_be,
-   384 / BN_WORD_BITS, 384, 48, 0 };
+   384 / BN_WORD_BITS, 384, 48, RETRO_ATOMIC_INT_INITIALIZER(0) };
 
 /* The curve constants are computed on first use. Two threads making
  * their first connections at once both get here; the one that moves

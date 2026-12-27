@@ -16,6 +16,9 @@
 #ifndef COBJMACROS
 #define COBJMACROS
 #endif
+#ifndef CINTERFACE
+#define CINTERFACE
+#endif
 #include <stdlib.h>
 #include <string.h>
 #include <retro_atomic.h>

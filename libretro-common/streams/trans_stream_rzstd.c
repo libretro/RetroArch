@@ -157,7 +157,7 @@ static bool rzstd_decode_trans(void *data, bool flush,
    return true;
 }
 
-const struct trans_stream_backend rzstd_decode_backend;
+extern const struct trans_stream_backend rzstd_decode_backend;
 
 const struct trans_stream_backend rzstd_encode_backend = {
    "rzstd_encode",

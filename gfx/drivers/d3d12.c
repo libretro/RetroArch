@@ -464,6 +464,15 @@ typedef struct ALIGN(16)
    float ribbon[50][4];
 } d3d12_uniform_t;
 
+struct d3d12_pass_desc_cache
+{
+   /* Own the resource so its COM address cannot be recycled. */
+   D3D12Resource srv_resource[SLANG_NUM_BINDINGS];
+   DXGI_FORMAT   srv_format[SLANG_NUM_BINDINGS];
+   UINT          srv_mip_levels[SLANG_NUM_BINDINGS];
+   UINT          srv_mapping[SLANG_NUM_BINDINGS];
+};
+
 typedef struct d3d12_pass
 {
    D3D12PipelineState              pipe;
@@ -518,14 +527,7 @@ typedef struct d3d12_pass
    /* Descriptor cache: avoids recreating SRVs and samplers every
     * frame when the underlying resources have not changed; a cache of
     * the views each texture table holds. */
-   struct d3d12_pass_desc_cache
-   {
-      /* Own the resource so its COM address cannot be recycled. */
-      D3D12Resource srv_resource[SLANG_NUM_BINDINGS];
-      DXGI_FORMAT   srv_format[SLANG_NUM_BINDINGS];
-      UINT          srv_mip_levels[SLANG_NUM_BINDINGS];
-      UINT          srv_mapping[SLANG_NUM_BINDINGS];
-   } desc_cache[D3D12_FRAMES];
+   struct d3d12_pass_desc_cache desc_cache[D3D12_FRAMES];
    bool                            samplers_valid;
 } d3d12_pass_t;
 
@@ -681,6 +683,17 @@ typedef struct d3d12_frame_srv
    D3D12_CPU_DESCRIPTOR_HANDLE cpu;
    D3D12_GPU_DESCRIPTOR_HANDLE gpu;
 } d3d12_frame_srv_t;
+
+struct d3d12_effect
+{
+   D3DBlob vs;
+   D3DBlob ps;
+   D3D12PipelineState pipe;
+   D3D12PipelineState glow;
+   unsigned flags;
+   bool tried;
+   bool glow_tried;
+};
 
 typedef struct
 {
@@ -1161,16 +1174,7 @@ typedef struct
     * pipes, for the target format and for the glow's RGBA16F */
    D3D12_GRAPHICS_PIPELINE_STATE_DESC effect_desc;
    bool                            effect_desc_valid;
-   struct d3d12_effect
-   {
-      D3DBlob vs;
-      D3DBlob ps;
-      D3D12PipelineState pipe;
-      D3D12PipelineState glow;
-      unsigned flags;
-      bool tried;
-      bool glow_tried;
-   }                               effects[16];
+   struct d3d12_effect                               effects[16];
    unsigned                        effect_count;
    /* The target format the effect pipes in pipes[] were made for; they
     * are made again for another (the HDR UI layer is FP16) */
@@ -2397,7 +2401,7 @@ static void d3d12_init_texture_ex(D3D12Device device, d3d12_texture_t* texture,
 
    for (i = 1; i < texture->desc.MipLevels + texture->media_compute; i++)
    {
-      D3D12_UNORDERED_ACCESS_VIEW_DESC desc = { 0 };
+      D3D12_UNORDERED_ACCESS_VIEW_DESC desc = { DXGI_FORMAT_UNKNOWN };
 
       desc.Format                    = texture->desc.Format;
       desc.ViewDimension             = D3D12_UAV_DIMENSION_TEXTURE2D;
@@ -8070,7 +8074,7 @@ static bool d3d12_pyrowave_attach(void *data, void *codec, bool source)
    if (!source)
    for (i = 0; i < countof(d3d12->pyrowave_views); i++)
    {
-      ID3D12Resource *resource = record_pyrowave_d3d12_texture(codec, i);
+      ID3D12Resource *resource = record_pyrowave_d3d12_texture((const record_pyrowave_d3d12_t*)codec, i);
       D3D12_GPU_DESCRIPTOR_HANDLE gpu;
       unsigned k;
       if (!resource) break;
@@ -12924,8 +12928,8 @@ static enum d3d12_window_fit d3d12_window_fit(d3d12_video_t *d3d12,
  * want them */
 static void d3d12_windows_take(d3d12_video_t *d3d12)
 {
-   static const video_views_layout_t no_layout;
-   static const video_views_map_t no_map;
+   static const video_views_layout_t no_layout = {0};
+   static const video_views_map_t no_map = {0};
    unsigned w;
    for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
    {
@@ -13740,7 +13744,7 @@ recording_resize_deferred:;
    if (video_info->recording_pyrowave_receive)
    {
       unsigned dims = 0;
-      pyrowave_image = record_pyrowave_receiver_d3d12_frame(video_info->recording_gpu, cmd,
+      pyrowave_image = (ID3D12Resource*)record_pyrowave_receiver_d3d12_frame(video_info->recording_gpu, cmd,
             d3d12->queue.fence, d3d12->queue.fenceValue + 1, &dims,
             video_info->recording_gpu_capture && !(d3d12->flags & D3D12_ST_FLAG_FRAME_DUPE_LOCK), video_info);
       /* Each new decoder image uses the existing native-input path.
@@ -15509,7 +15513,7 @@ static void d3d12_gfx_viewport_info(void* data, struct video_viewport* vp)
 static void d3d12_menu_mapping(D3D12Device device,
       d3d12_texture_t *texture, bool rgb32)
 {
-   D3D12_SHADER_RESOURCE_VIEW_DESC desc = {0};
+   D3D12_SHADER_RESOURCE_VIEW_DESC desc = { DXGI_FORMAT_UNKNOWN };
 
    if (rgb32 || !texture->handle
          || texture->desc.Format != DXGI_FORMAT_B4G4R4A4_UNORM)

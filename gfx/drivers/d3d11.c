@@ -27,6 +27,7 @@
 #define D3D11_NO_HELPERS
 #endif
 
+#include <compat/win32_guid.h>
 #include <string.h>
 #include <malloc.h>
 #include <limits.h>
@@ -582,6 +583,12 @@ enum d3d11_window_hdr_flags
 #endif
 #endif
 
+struct d3d11_effect
+{
+   d3d11_shader_t shader;
+   unsigned flags;
+};
+
 typedef struct
 {
    unsigned              cur_mon_id;
@@ -856,11 +863,7 @@ typedef struct
     * alive for as long as queued work uses it. */
    /* The menu effects tried so far, one bit each */
    /* The menu effects, made when installed */
-   struct d3d11_effect
-   {
-      d3d11_shader_t shader;
-      unsigned flags;
-   } effects[16];
+   struct d3d11_effect effects[16];
    unsigned              effect_count;
    d3d11_shader_t        mesh_shader;
    d3d11_shader_t        music_shader;
@@ -7256,7 +7259,7 @@ static void d3d11_hw_v2_protect_context(d3d11_video_t *d3d11)
    d3d11_mt_t *mt = NULL;
    d3d11->hw_v2.present_unlocked = false;
    if (     FAILED(d3d11->context->lpVtbl->QueryInterface(d3d11->context,
-               &iid_mt, (void**)&mt))
+               RETRO_GUID_REF(iid_mt), (void**)&mt))
          || !mt)
       return;
    mt->lpVtbl->SetMultithreadProtected(mt, TRUE);
@@ -10949,8 +10952,8 @@ static bool d3d11_window_fit(d3d11_video_t *d3d11, struct d3d11_window *win)
  * want them */
 static void d3d11_windows_take(d3d11_video_t *d3d11)
 {
-   static const video_views_layout_t no_layout;
-   static const video_views_map_t no_map;
+   static const video_views_layout_t no_layout = {0};
+   static const video_views_map_t no_map = {0};
    unsigned w;
    for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
    {
@@ -11562,7 +11565,7 @@ static bool d3d11_gfx_frame_body(
    {
       static D3D11ShaderResourceView const none[D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT] = {NULL};
       context->lpVtbl->PSSetShaderResources(context, 0, D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT, none);
-      pyrowave_view = record_pyrowave_receiver_d3d11_frame(video_info->recording_gpu,
+      pyrowave_view = (D3D11ShaderResourceView)record_pyrowave_receiver_d3d11_frame(video_info->recording_gpu,
             &dims, !(d3d11->flags & D3D11_ST_FLAG_FRAME_DUPE_LOCK), video_info);
       frame = pyrowave_view ? RETRO_HW_FRAME_BUFFER_VALID : NULL;
       width = VIDEO_SCALE_W(dims); height = VIDEO_SCALE_H(dims);
@@ -13647,7 +13650,7 @@ static int d3d11_import_tex(d3d11_video_t *d3d11, d3d11_import_t *imp,
       }
    if (!tex && (imp->num_tex >= D3D11_IMPORT_TEXTURES
          || FAILED(d3d11->device5->lpVtbl->OpenSharedResource1(d3d11->device5,
-               (HANDLE)(uintptr_t)handle, &d3d11_iid_texture2d, (void**)&tex))))
+               (HANDLE)(uintptr_t)handle, RETRO_GUID_REF(d3d11_iid_texture2d), (void**)&tex))))
       return -1;
    tex->lpVtbl->GetDesc(tex, &desc);
    if (desc.Format != (packed ? DXGI_FORMAT_R16G16B16A16_FLOAT : pixfmt == IMAGE_PIXFMT_P010
@@ -13709,7 +13712,7 @@ static ID3D11Fence *d3d11_import_fence(d3d11_video_t *d3d11,
          return imp->fence[i];
    if (     imp->num_fences >= D3D11_IMPORT_FENCES
          || FAILED(d3d11->device5->lpVtbl->OpenSharedFence(d3d11->device5,
-               (HANDLE)(uintptr_t)handle, &d3d11_iid_fence, (void**)&f))
+               (HANDLE)(uintptr_t)handle, RETRO_GUID_REF(d3d11_iid_fence), (void**)&f))
          || !f)
       return NULL;
    imp->fence[imp->num_fences]        = f;
@@ -13968,14 +13971,14 @@ static void d3d11_frame_import_init(d3d11_video_t *d3d11)
 
    if (     d3d11->supportedFeatureLevel < D3D_FEATURE_LEVEL_11_0
          || FAILED(d3d11->device->lpVtbl->QueryInterface(d3d11->device,
-               &d3d11_iid_device5, (void**)&d3d11->device5)))
+               RETRO_GUID_REF(d3d11_iid_device5), (void**)&d3d11->device5)))
    {
       d3d11->device5 = NULL;
       return;
    }
    opt4.ExtendedNV12SharedTextureSupported = FALSE;
    if (     FAILED(d3d11->context->lpVtbl->QueryInterface(d3d11->context,
-               &d3d11_iid_context4, (void**)&d3d11->context4))
+               RETRO_GUID_REF(d3d11_iid_context4), (void**)&d3d11->context4))
          || FAILED(d3d11->device->lpVtbl->CheckFeatureSupport(d3d11->device,
                D3D11_FEATURE_D3D11_OPTIONS4, &opt4, sizeof(opt4)))
          || !opt4.ExtendedNV12SharedTextureSupported
@@ -14818,7 +14821,7 @@ static bool d3d11_load_menu_masks(void *data, const struct texture_image *images
 {
    d3d11_video_t *video = (d3d11_video_t*)data;
    D3D11_TEXTURE2D_DESC desc = {0};
-   D3D11_SHADER_RESOURCE_VIEW_DESC view = {0};
+   D3D11_SHADER_RESOURCE_VIEW_DESC view = { DXGI_FORMAT_UNKNOWN };
    D3D11Texture2D array = NULL;
    D3D11ShaderResourceView all = NULL;
    UINT support = 0;

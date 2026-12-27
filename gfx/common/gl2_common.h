@@ -169,6 +169,20 @@ enum gl2_flags
    GL2_FLAG_FBO_SRGB_DISABLE       = (1 << 30)
 };
 
+#ifdef GL2_EFFECTS
+struct gl2_effect
+{
+#ifdef HAVE_GLSL
+   gl_glsl_effect_t glsl;
+#endif
+#ifdef GL2_EFFECT_CG
+   gl_cg_effect_t cg;
+#endif
+   unsigned flags;
+   bool is_cg;
+};
+#endif
+
 struct gl2
 {
    struct gl_media_shader *media_shader;
@@ -200,17 +214,7 @@ struct gl2
    } mesh_stream[3];
 #ifdef GL2_EFFECTS
    /* The menu effects' programs, as installed: GLSL, or Cg when cg */
-   struct gl2_effect
-   {
-#ifdef HAVE_GLSL
-      gl_glsl_effect_t glsl;
-#endif
-#ifdef GL2_EFFECT_CG
-      gl_cg_effect_t cg;
-#endif
-      unsigned flags;
-      bool is_cg;
-   } effects[16];
+   struct gl2_effect effects[16];
    unsigned effect_count;
 #endif
 #ifdef HAVE_GL_MENU_BLOOM

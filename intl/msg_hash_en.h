@@ -32,7 +32,7 @@ static const struct
 #endif
    char s_7e97e2f6[282];
    char s_5fdad539[273];
-   char s_353c64eb_0[500];
+   MSG_HASH_CHUNK(s_353c64eb_0, 500);
    char s_353c64eb_1[6];
    char s_2d9d0a50[211];
    char s_0e7699a6[201];
@@ -155,7 +155,7 @@ static const struct
    char s_aee9789b[18];
    char s_1c540479[41];
 #ifdef HAVE_QT
-   char s_974d8c3a_0[500];
+   MSG_HASH_CHUNK(s_974d8c3a_0, 500);
    char s_974d8c3a_1[91];
 #endif
    char s_21083aca[14];

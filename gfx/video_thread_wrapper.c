@@ -5478,7 +5478,7 @@ static bool video_thread_frame(void *data, const void *frame_,
 #ifdef HAVE_OZONE
          if (video_info->menu.ozone_color_theme)
             thr->frame.slot[slot].video_info.menu.ozone_color_theme =
-                  memcpy(thr->frame.slot[slot].menu_ozone_color_theme,
+                  (const char*)memcpy(thr->frame.slot[slot].menu_ozone_color_theme,
                         video_info->menu.ozone_color_theme,
                         sizeof(thr->frame.slot[slot].menu_ozone_color_theme));
 #endif

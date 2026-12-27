@@ -17,7 +17,7 @@ static const struct
    char s_54d907f5[21];
    char s_69039805[15];
    char s_37033dd5[213];
-   char s_70c7c198_0[499];
+   MSG_HASH_CHUNK(s_70c7c198_0, 499);
    char s_70c7c198_1[151];
    char s_4081ac3b[20];
    char s_1d921fac[52];
@@ -40,7 +40,7 @@ static const struct
    char s_bdf1165f[50];
    char s_b3e89428[429];
    char s_7af11c30[149];
-   char s_91bc1342_0[500];
+   MSG_HASH_CHUNK(s_91bc1342_0, 500);
    char s_91bc1342_1[27];
    char s_285ad699[51];
    char s_a6f4e7fa[101];
@@ -49,7 +49,7 @@ static const struct
    char s_a6f51628[96];
    char s_8598f359[495];
    char s_5702032d[95];
-   char s_99bfa829_0[499];
+   MSG_HASH_CHUNK(s_99bfa829_0, 499);
    char s_99bfa829_1[317];
    char s_24e40f00[450];
    char s_11aa0e91[85];

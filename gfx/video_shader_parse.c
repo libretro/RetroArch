@@ -2699,7 +2699,11 @@ void video_shader_copy_for_menu(struct video_shader *dst,
       const struct video_shader *src)
 {
    unsigned i;
-   *dst = *src;
+   /* Parameters contain atomics. Copy the plain tail separately. */
+   size_t offset = offsetof(struct video_shader, feedback_pass);
+   for (i = 0; i < GFX_MAX_PARAMETERS; i++)
+      video_shader_param_copy(&dst->parameters[i], &src->parameters[i]);
+   memcpy((char*)dst + offset, (const char*)src + offset, sizeof(*dst) - offset);
    for (i = 0; i < GFX_MAX_SHADERS; i++)
    {
       dst->pass[i].source.string.vertex   = NULL;

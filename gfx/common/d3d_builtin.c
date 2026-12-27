@@ -1,5 +1,9 @@
 /* Built-in shader blobs borrow executable data for the process lifetime. */
 #ifdef HAVE_CONFIG_H
+#ifndef CINTERFACE
+#define CINTERFACE
+#endif
+#include <compat/win32_guid.h>
 #include "../../config.h"
 #endif
 #include "d3d_builtin.h"
@@ -86,7 +90,8 @@ static HRESULT STDMETHODCALLTYPE d3d_builtin_query(ID3DBlob *iface, REFIID iid, 
 {
    if (!out) return E_POINTER;
    *out = NULL;
-   if (memcmp(iid, &IID_IUnknown, sizeof(*iid)) && memcmp(iid, &IID_ID3DBlob, sizeof(*iid)))
+   if (!IsEqualIID(iid, RETRO_GUID_REF(IID_IUnknown))
+         && !IsEqualIID(iid, RETRO_GUID_REF(IID_ID3DBlob)))
       return E_NOINTERFACE;
    *out = iface; d3d_builtin_add_ref(iface);
    return S_OK;

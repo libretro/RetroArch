@@ -1378,7 +1378,7 @@ static const struct
    char s_5633a523[46];
    char s_6d0ae29b[7];
 #ifdef HAVE_QT
-   char s_974d8c3a_0[500];
+   MSG_HASH_CHUNK(s_974d8c3a_0, 500);
    char s_974d8c3a_1[65];
 #endif
    char s_21083aca[13];

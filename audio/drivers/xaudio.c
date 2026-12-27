@@ -21,6 +21,9 @@
 #endif
 #endif
 
+#ifndef CINTERFACE
+#define CINTERFACE
+#endif
 #include <stdint.h>
 #include <stddef.h>
 #include <stdlib.h>

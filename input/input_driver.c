@@ -2530,7 +2530,7 @@ typedef struct
 } input_port_keys_t;
 
 static input_port_keys_t input_port_keys[MAX_USERS];
-static unsigned input_poll_generation;
+static unsigned input_poll_generation = 1;
 
 /* Made again: the list when the binds have changed, what is down when
  * the driver has been polled. */
@@ -19973,7 +19973,6 @@ void input_driver_set_platform_menu_button(bool held)
  *
  * Whether there is a driver to read at all. */
 /* The pointer view is compiled once per poll. */
-static unsigned input_poll_generation = 1;   /* declared above, for the keys */
 
 #ifdef HAVE_OVERLAY
 input_overlay_t *input_driver_editor_overlay(const char *path)

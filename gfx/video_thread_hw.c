@@ -15,6 +15,9 @@
 
 /* See video_thread_hw.h. */
 
+#ifndef CINTERFACE
+#define CINTERFACE
+#endif
 #include <stdlib.h>
 #include <string.h>
 

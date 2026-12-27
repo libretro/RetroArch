@@ -16,6 +16,7 @@
 
 /* Native files, browser image data and OSK text share the window target.
  * The menu thread hit-tests queued payloads. */
+#include <compat/win32_guid.h>
 #include <ole2.h>
 
 #include <vfs/vfs_mtp.h>
@@ -169,7 +170,7 @@ static HRESULT STDMETHODCALLTYPE win32_drop_query(IDropTarget *self,
    if (!out)
       return E_POINTER;
    *out = NULL;
-   if (!IsEqualIID(iid, &unknown) && !IsEqualIID(iid, &target))
+   if (!IsEqualIID(iid, RETRO_GUID_REF(unknown)) && !IsEqualIID(iid, RETRO_GUID_REF(target)))
       return E_NOINTERFACE;
    *out = self;
    return S_OK;

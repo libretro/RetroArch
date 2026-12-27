@@ -332,7 +332,7 @@ int rpyrowave_stream_offer(rpyrowave_stream_t *s, const rpyrowave_stream_record_
       rpyrowave_sequence_t sequence;
       if (!record->serial || record->serial <= s->last_video || record->timestamp < s->last_timestamp
             || !record->duration || record->bytes < 8 || record->bytes > s->config.maximum_frame_bytes
-            || (record->bytes & 3) || rpyrowave_read_sequence(data, 8, &sequence)
+            || (record->bytes & 3) || rpyrowave_read_sequence((const uint8_t*)data, 8, &sequence)
             || sequence.width != s->config.sequence.width || sequence.height != s->config.sequence.height
             || rpyrowave_stream_vui(&sequence) != rpyrowave_stream_vui(&s->config.sequence))
          return RPYROWAVE_STREAM_ERROR;

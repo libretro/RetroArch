@@ -197,6 +197,23 @@ struct gl3_window
 #include "../common/media_history.h"
 #include "../common/gl_media_pool.h"
 
+#if defined(HAVE_SHADERPIPELINE) && defined(HAVE_GLSL)
+struct gl3_glsl_effect
+{
+   gl_glsl_effect_t glsl;
+   unsigned flags;
+};
+#endif
+
+#ifdef HAVE_SHADERPIPELINE
+struct gl3_effect
+{
+   GLuint prog;
+   struct gl3_buffer_locations loc;
+   unsigned flags;
+};
+#endif
+
 typedef struct gl3
 {
    gl_media_pool_t *media_pool;
@@ -430,12 +447,7 @@ typedef struct gl3
        * cross-compiled when installed */
       GLuint ribbon_ubo;
       float effect_params[4];
-      struct gl3_effect
-      {
-         GLuint prog;
-         struct gl3_buffer_locations loc;
-         unsigned flags;
-      } effects[16];
+      struct gl3_effect effects[16];
       unsigned effect_count;
 #endif /* HAVE_SHADERPIPELINE */
       struct gl3_buffer_locations alpha_blend_loc;
@@ -554,11 +566,7 @@ typedef struct gl3
    /* The menu effects made from their GLSL, in the dialect of the
     * context, where they cannot be cross-compiled from SPIR-V: without
     * slang, or when that fails */
-   struct gl3_glsl_effect
-   {
-      gl_glsl_effect_t glsl;
-      unsigned flags;
-   } glsl_effects[16];
+   struct gl3_glsl_effect glsl_effects[16];
    unsigned glsl_effect_count;
 #endif
    GLuint hw_render_texture;
@@ -6513,8 +6521,8 @@ static bool gl3_window_ready(const gl3_t *gl,
  * want them */
 static void gl3_windows_take(gl3_t *gl)
 {
-   static const video_views_layout_t no_layout;
-   static const video_views_map_t no_map;
+   static const video_views_layout_t no_layout = {0};
+   static const video_views_map_t no_map = {0};
    unsigned w;
    const gfx_ctx_window_driver_t *ctx = gl->ctx_driver
       ? gl->ctx_driver->windows : NULL;

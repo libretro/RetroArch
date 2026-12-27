@@ -1,5 +1,8 @@
 /* Copyright (C) 2026 The RetroArch team. SPDX-License-Identifier: GPL-3.0-or-later */
 #ifdef HAVE_CONFIG_H
+#ifndef CINTERFACE
+#define CINTERFACE
+#endif
 #include "../config.h"
 #endif
 #include "record_pyrowave_receiver.h"
@@ -341,10 +344,10 @@ static uintptr_t pyrowave_receiver_control_run(void *data, const video_poke_inte
          if (!c->player_d3d12) result = 0;
          else if (!video_d3d12_pyrowave_attach(data, c->player_d3d12))
          {
-            record_pyrowave_d3d12_free(c->player_d3d12);
+            record_pyrowave_d3d12_free((record_pyrowave_d3d12_t*)c->player_d3d12);
             c->player_d3d12 = NULL; result = 0;
          }
-         else record_pyrowave_d3d12_session_video(c->player_d3d12, &c->input);
+         else record_pyrowave_d3d12_session_video((record_pyrowave_d3d12_t*)c->player_d3d12, &c->input);
       }
       else if (c->control_kind == 1) pyrowave_receiver_render_d3d12(c, NULL, NULL, 0);
       else if (c->control_kind == 3)
@@ -354,7 +357,7 @@ static uintptr_t pyrowave_receiver_control_run(void *data, const video_poke_inte
             video_d3d12_pyrowave_detach(data, c->player_d3d12);
             c->d3d12_detached = true;
          }
-         if (c->d3d12_detached && record_pyrowave_d3d12_abandon(c->player_d3d12))
+         if (c->d3d12_detached && record_pyrowave_d3d12_abandon((record_pyrowave_d3d12_t*)c->player_d3d12))
          {
             c->player_d3d12 = NULL; c->held = false;
             video_d3d12_pyrowave_resume(data);
@@ -369,7 +372,7 @@ static uintptr_t pyrowave_receiver_control_run(void *data, const video_poke_inte
             video_d3d12_pyrowave_detach(data, c->player_d3d12);
             c->d3d12_detached = true;
          }
-         if (!record_pyrowave_d3d12_free(c->player_d3d12)) result = 0;
+         if (!record_pyrowave_d3d12_free((record_pyrowave_d3d12_t*)c->player_d3d12)) result = 0;
          else
          {
             c->player_d3d12 = NULL;
@@ -800,7 +803,7 @@ void *record_pyrowave_receiver_d3d11_frame(void *data, unsigned *dims, bool adva
 static bool pyrowave_receiver_render_d3d12(pyrowave_receiver_client_t *c,
       ID3D12GraphicsCommandList *commands, ID3D12Fence *fence, uint64_t value)
 {
-   record_pyrowave_d3d12_t *player = c->player_d3d12;
+   record_pyrowave_d3d12_t *player = (record_pyrowave_d3d12_t*)c->player_d3d12;
    record_pyrowave_d3d12_image_t next;
    record_gpu_frame_t dropped;
    int result = RECORD_GPU_QUEUE_BUSY;
@@ -905,7 +908,8 @@ void *record_pyrowave_receiver_d3d12_frame(void *context, void *commands, void *
    c->target_time = timing ? timing->recording_gpu_timestamp : 0;
    if (advance || retro_atomic_load_acquire_int(&c->stop))
    {
-      if (!pyrowave_receiver_render_d3d12(c, commands, fence, value)) return NULL;
+      if (!pyrowave_receiver_render_d3d12(c, (ID3D12GraphicsCommandList*)commands,
+               (ID3D12Fence*)fence, value)) return NULL;
    }
    else if (!c->held) return NULL;
    /* The renderer submits every returned image use with this durable

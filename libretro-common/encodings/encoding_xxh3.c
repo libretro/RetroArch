@@ -1262,18 +1262,18 @@ uint64_t xxh3_64_pair(const void *first, size_t first_len,
          path = xxh3_choose();
 #if defined(XXH3_HAVE_AVX512)
       if (path == 4)
-         return xxh3_pair_avx512(first, first_len, second, second_len, seed);
+         return xxh3_pair_avx512((const uint8_t*)first, first_len, (const uint8_t*)second, second_len, seed);
 #endif
 #if defined(XXH3_HAVE_AVX2)
       if (path == 3)
-         return xxh3_pair_avx2(first, first_len, second, second_len, seed);
+         return xxh3_pair_avx2((const uint8_t*)first, first_len, (const uint8_t*)second, second_len, seed);
 #endif
       if (path == 2)
-         return xxh3_pair_sse2(first, first_len, second, second_len, seed);
+         return xxh3_pair_sse2((const uint8_t*)first, first_len, (const uint8_t*)second, second_len, seed);
 #elif defined(XXH3_HAVE_NEON)
       return xxh3_pair_neon(first, first_len, second, second_len, seed);
 #endif
-      return xxh3_pair_scalar(first, first_len, second, second_len, seed);
+      return xxh3_pair_scalar((const uint8_t*)first, first_len, (const uint8_t*)second, second_len, seed);
    }
    xxh3_reset(&state, seed);
    xxh3_update(&state, first, first_len);

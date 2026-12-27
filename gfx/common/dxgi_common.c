@@ -2525,7 +2525,11 @@ bool dxgi_chain_flips_fullscreen(DXGISwapChain swap_chain)
    DXGIOutput output   = NULL;
    DXGIOutput6 output6 = NULL;
    if (     !swap_chain
+#ifdef __cplusplus
+         || FAILED(swap_chain->GetContainingOutput(&output))
+#else
          || FAILED(DXGIGetContainingOutput(swap_chain, &output))
+#endif
          || !output)
       return false;
 #ifdef __cplusplus
@@ -2651,7 +2655,11 @@ bool dxgi_display_hdr_active(HWND hwnd)
       return false;
 #endif
    ret = dxgi_check_display_hdr_support(factory, hwnd);
+#ifdef __cplusplus
+   factory->Release();
+#else
    Release(factory);
+#endif
    return ret;
 }
 

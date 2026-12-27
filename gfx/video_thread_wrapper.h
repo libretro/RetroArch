@@ -472,6 +472,93 @@ typedef struct video_thread_alpha
    unsigned cap;
 } video_thread_alpha_t;
 
+struct video_thread_frame_slot
+{
+   video_thread_movie_t movie;
+   bool movie_control; /* immutable while queued or claimed */
+   uint64_t count;
+   /* When the core handed this frame over, on the main thread's
+    * clock; the latency readout measures from here. */
+   retro_time_t pushed_at;
+   /* When the input this frame was made from was read, on the
+    * same clock; 0 if the poll was not stamped. The input-age
+    * readout measures from here. */
+   retro_time_t input_at;
+   /* Hardware-rendered frame: the HW ring slot it lives in, -1
+    * for a software frame. See hw_ring below. */
+   int hw_slot;
+   /* The push carried no pixels (the core duped): the driver is
+    * given NULL and repeats what it has, never this buffer -
+    * which holds whatever frame was last put in it, an old one. */
+   bool dupe;
+   uint8_t *buffer;
+   int mem; /* buffer's mem[] index */
+   /* Where the frame starts inside buffer: 0 for a copied frame,
+    * and for a lent frame whatever the core pushed, which may sit
+    * past the start (a core that crops by pointer offset). */
+   size_t   offset;
+   unsigned dims;
+   unsigned pitch;
+   char msg[NAME_MAX_LENGTH];
+#ifdef HAVE_OZONE
+   char menu_ozone_color_theme[32];
+#endif
+#ifdef HAVE_MENU
+   /* video_info.menu.msgbox points here when the frame has one */
+   char menu_msgbox[1024];
+#endif
+#ifdef HAVE_GFX_WIDGETS
+   /* The on-screen panels' text for the widgets, which this
+    * thread draws; zero length leaves what they show */
+   uint16_t status_text_idx;
+   uint16_t status_text_len;
+   /* The widget paths this frame was handed, copied for the same
+    * reason the status text is: they are the main thread's, and
+    * it may write them again while this frame is drawn. */
+   char widget_dir_assets[PATH_MAX_LENGTH];
+   char widget_path_font[PATH_MAX_LENGTH];
+   /* And the two the menu's frame() watches for a change */
+   char menu_rgui_theme_preset[PATH_MAX_LENGTH];
+   char menu_dynamic_wallpapers_dir[PATH_MAX_LENGTH];
+#endif
+#ifdef HAVE_VIDEO_FILTER
+   /* A raw core frame for this thread to run the software filter
+    * on: its bytes per pixel, 0 for a frame ready to draw; and
+    * the filter, output buffer and output bytes per pixel it was
+    * staged with, which stay until a later frame retires them */
+   unsigned filter_bpp;
+   unsigned filter_out_bpp;
+   void    *filter;
+   void    *filter_buf;
+#endif
+   /* A frame still in the core's source pixel format, for this
+    * thread to convert before the filter and the driver */
+   unsigned convert;
+   /* Built by the main thread in video_thread_frame() and handed
+    * to the driver's frame call by pointer on the video thread.
+    * video_driver_build_info() reads video_driver_st and
+    * runloop_state, both of which the main thread mutates, so it
+    * must not be called from the worker. */
+   video_frame_info_t video_info;
+   video_views_redraw_t views;
+   bool refused_pixels;
+   /* Textures the frontend released before this frame was handed
+    * over: every frame that could still name one is drawn by the
+    * time this one is, so the video thread frees them once it
+    * has drawn it (video_thread_tex_retire_t). */
+   void *tex_retire;
+   /* The statistics overlay's text for this frame, which the main
+    * thread's buffer will not hold by the time this thread draws:
+    * video_info.stat_text points here. Only copied when there is
+    * text, so a frame without the overlay carries none. */
+   char stat_text[VIDEO_STAT_TEXT_SIZE];
+#ifdef HAVE_VIDEO_WINDOWS
+   /* The screens' windows this frame was handed, for the same
+    * reason: video_info.windows points here when it has them. */
+   video_windows_frame_t windows;
+#endif
+};
+
 typedef struct thread_video
 {
    /* Asynchronous texture uploads, see video_thread_async_post(). */
@@ -943,92 +1030,7 @@ typedef struct thread_video
       bool     hw_token_slots;
       /* Main thread: buffer_size / current bytes per pixel. */
       size_t   pixel_capacity;
-      struct video_thread_frame_slot
-      {
-         video_thread_movie_t movie;
-         bool movie_control; /* immutable while queued or claimed */
-         uint64_t count;
-         /* When the core handed this frame over, on the main thread's
-          * clock; the latency readout measures from here. */
-         retro_time_t pushed_at;
-         /* When the input this frame was made from was read, on the
-          * same clock; 0 if the poll was not stamped. The input-age
-          * readout measures from here. */
-         retro_time_t input_at;
-         /* Hardware-rendered frame: the HW ring slot it lives in, -1
-          * for a software frame. See hw_ring below. */
-         int hw_slot;
-         /* The push carried no pixels (the core duped): the driver is
-          * given NULL and repeats what it has, never this buffer -
-          * which holds whatever frame was last put in it, an old one. */
-         bool dupe;
-         uint8_t *buffer;
-         int mem; /* buffer's mem[] index */
-         /* Where the frame starts inside buffer: 0 for a copied frame,
-          * and for a lent frame whatever the core pushed, which may sit
-          * past the start (a core that crops by pointer offset). */
-         size_t   offset;
-         unsigned dims;
-         unsigned pitch;
-         char msg[NAME_MAX_LENGTH];
-#ifdef HAVE_OZONE
-         char menu_ozone_color_theme[32];
-#endif
-#ifdef HAVE_MENU
-         /* video_info.menu.msgbox points here when the frame has one */
-         char menu_msgbox[1024];
-#endif
-#ifdef HAVE_GFX_WIDGETS
-         /* The on-screen panels' text for the widgets, which this
-          * thread draws; zero length leaves what they show */
-         uint16_t status_text_idx;
-         uint16_t status_text_len;
-         /* The widget paths this frame was handed, copied for the same
-          * reason the status text is: they are the main thread's, and
-          * it may write them again while this frame is drawn. */
-         char widget_dir_assets[PATH_MAX_LENGTH];
-         char widget_path_font[PATH_MAX_LENGTH];
-         /* And the two the menu's frame() watches for a change */
-         char menu_rgui_theme_preset[PATH_MAX_LENGTH];
-         char menu_dynamic_wallpapers_dir[PATH_MAX_LENGTH];
-#endif
-#ifdef HAVE_VIDEO_FILTER
-         /* A raw core frame for this thread to run the software filter
-          * on: its bytes per pixel, 0 for a frame ready to draw; and
-          * the filter, output buffer and output bytes per pixel it was
-          * staged with, which stay until a later frame retires them */
-         unsigned filter_bpp;
-         unsigned filter_out_bpp;
-         void    *filter;
-         void    *filter_buf;
-#endif
-         /* A frame still in the core's source pixel format, for this
-          * thread to convert before the filter and the driver */
-         unsigned convert;
-         /* Built by the main thread in video_thread_frame() and handed
-          * to the driver's frame call by pointer on the video thread.
-          * video_driver_build_info() reads video_driver_st and
-          * runloop_state, both of which the main thread mutates, so it
-          * must not be called from the worker. */
-         video_frame_info_t video_info;
-         video_views_redraw_t views;
-         bool refused_pixels;
-         /* Textures the frontend released before this frame was handed
-          * over: every frame that could still name one is drawn by the
-          * time this one is, so the video thread frees them once it
-          * has drawn it (video_thread_tex_retire_t). */
-         void *tex_retire;
-         /* The statistics overlay's text for this frame, which the main
-          * thread's buffer will not hold by the time this thread draws:
-          * video_info.stat_text points here. Only copied when there is
-          * text, so a frame without the overlay carries none. */
-         char stat_text[VIDEO_STAT_TEXT_SIZE];
-#ifdef HAVE_VIDEO_WINDOWS
-         /* The screens' windows this frame was handed, for the same
-          * reason: video_info.windows points here when it has them. */
-         video_windows_frame_t windows;
-#endif
-      } slot[2];
+      struct video_thread_frame_slot slot[2];
       /* Zero-copy: the slot handed to the core through
        * get_current_software_framebuffer, VIDEO_THREAD_LEND_SPARE for
        * the spare, -1 for none. A lent slot is held free until the core

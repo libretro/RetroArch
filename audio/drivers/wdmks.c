@@ -2736,9 +2736,9 @@ static size_t wdmks_rt_pump_once(wdmks_t *w)
    }
    {
       size_t want;
-      size_t next = wdmks_rt_copy_span(w, w->rt_write, src, first < have ? first : have);
+      size_t next = wdmks_rt_copy_span(w, w->rt_write, (const uint8_t*)src, first < have ? first : have);
       if (have > first)
-         wdmks_rt_copy_span(w, next, wrapped, have - first);
+         wdmks_rt_copy_span(w, next, (const uint8_t*)wrapped, have - first);
       if (w->rt_barrier)
          MemoryBarrier();
       wdmks_rt_commit_write(w, have);

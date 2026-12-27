@@ -208,6 +208,13 @@ struct glsl_planar_state
 };
 #endif
 
+struct glsl_mesh_program
+{
+   GLuint id;
+   GLint mvp, tint, music, view, attr[3];
+   bool failed;
+};
+
 typedef struct glsl_shader_data
 {
    char alias_define[1024];
@@ -230,12 +237,7 @@ typedef struct glsl_shader_data
    size_t   coord_scratch_cap;
    /* gfx_display meshes: made the first time one is drawn, and not
     * tried again once it could not be */
-   struct glsl_mesh_program
-   {
-      GLuint id;
-      GLint mvp, tint, music, view, attr[3];
-      bool failed;
-   } mesh, music_mesh;
+   struct glsl_mesh_program mesh, music_mesh;
    uint8_t plastic_tried;
    struct glsl_in_place in_place;
    /* Private viewer programs, compiled while the preset is loaded. */

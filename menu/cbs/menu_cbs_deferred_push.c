@@ -1157,7 +1157,7 @@ static int menu_cbs_init_bind_deferred_push_compare_label(
 
       if ((row = menu_enum_index_find(&ix, deferred_push_map,
                ARRAY_SIZE(deferred_push_map), menu_cbs_deferred_enum_row,
-               cbs->enum_idx)) >= 0)
+               (enum msg_hash_enums)cbs->enum_idx)) >= 0)
       {
          BIND_ACTION_DEFERRED_PUSH(cbs, deferred_push_map[row].cb);
          return 0;

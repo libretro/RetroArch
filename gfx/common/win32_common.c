@@ -34,6 +34,9 @@
 
 #define IDI_ICON 1
 
+#ifndef CINTERFACE
+#define CINTERFACE
+#endif
 #include <windows.h>
 #ifndef _XBOX
 /* win32_dwm_last_vblank_time() reads the compositor's last vblank

@@ -8766,8 +8766,8 @@ static bool gl2_window_ui_fallback(gl2_t *gl,
  * shown, touches off-screen, until a frame draws them */
 static void gl2_windows_take(gl2_t *gl)
 {
-   static const video_views_layout_t no_layout;
-   static const video_views_map_t no_map;
+   static const video_views_layout_t no_layout = {0};
+   static const video_views_map_t no_map = {0};
    unsigned w;
    const gfx_ctx_window_driver_t *ctx = gl->ctx_driver->windows;
    if (!ctx || !ctx->take)
