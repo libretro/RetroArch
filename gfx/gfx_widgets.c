@@ -1002,7 +1002,7 @@ static void gfx_widgets_msg_queue_move(dispgfx_widget_t *p_dispwidget)
       p_dispwidget->flags |= DISPGFX_WIDGET_FLAG_MOVING;
 }
 
-static void gfx_widgets_msg_release(disp_widget_msg_t *msg)
+void gfx_widgets_msg_release(disp_widget_msg_t *msg)
 {
    if (msg->flags & DISPWIDG_FLAG_POOLED)
    {
