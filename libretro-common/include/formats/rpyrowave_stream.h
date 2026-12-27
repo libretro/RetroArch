@@ -11,6 +11,8 @@ RETRO_BEGIN_DECLS
 #define RPYROWAVE_STREAM_CONFIG_BYTES 64
 #define RPYROWAVE_STREAM_MAX_PAYLOAD 16384
 #define RPYROWAVE_STREAM_FRAGMENT_BYTES 4096
+/* Eight video fragments, each a header and a payload */
+#define RPYROWAVE_STREAM_MAX_SPANS 16
 #define RPYROWAVE_STREAM_MAX_FRAME_BYTES 16777216
 
 enum rpyrowave_stream_kind
@@ -53,11 +55,23 @@ enum rpyrowave_stream_progress
  * io.write: positive byte count, 0 would-block, -1 error. Both must be
  * nonblocking and never exceed the supplied size. Socket ownership stays
  * with the caller. No socket, DNS, threads or clocks are hidden here. */
+typedef struct rpyrowave_stream_span
+{
+   void *data;
+   size_t bytes;
+} rpyrowave_stream_span_t;
+
+/* scatter/gather are optional: NULL, or read/write over up to
+ * RPYROWAVE_STREAM_MAX_SPANS nonempty spans in order, with the same results.
+ * They keep a header and its payload in one call and one packet. gather
+ * never writes to its spans. Zero the struct before filling it in. */
 typedef struct rpyrowave_stream_io
 {
    void *user;
    int (*read)(void*, void*, size_t);
    int (*write)(void*, const void*, size_t);
+   int (*scatter)(void*, const rpyrowave_stream_span_t*, unsigned);
+   int (*gather)(void*, const rpyrowave_stream_span_t*, unsigned);
 } rpyrowave_stream_io_t;
 
 typedef struct rpyrowave_stream_config

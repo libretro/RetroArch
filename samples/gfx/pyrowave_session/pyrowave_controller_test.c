@@ -182,6 +182,7 @@ static test_controller_t *test_controller_new(unsigned receiver_slots)
       p->video.queue = record_gpu_queue_new(i ? receiver_slots : 3);
       p->pcm = record_pyrowave_pcm_new(2, 32, 2);
       CHECK(p->video.queue && p->pcm);
+      memset(&io, 0, sizeof(io));
       io.user = p; io.read = test_controller_read; io.write = test_controller_write;
       binding = test_controller_binding(&p->video);
       p->session = i ? record_pyrowave_session_receiver_new(&io)

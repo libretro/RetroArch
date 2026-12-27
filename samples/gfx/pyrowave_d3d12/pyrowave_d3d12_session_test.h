@@ -70,6 +70,7 @@ static int test_pyrowave_d3d12_session(test_pyrowave_d3d12_t *t)
    {
       test_pyrowave_d12_peer_t *peer = &wire->peers[i];
       peer->input = &wire->wire[i ^ 1]; peer->output = &wire->wire[i];
+      memset(&io, 0, sizeof(io));
       io.user = peer; io.read = test_pyrowave_d12_read; io.write = test_pyrowave_d12_write;
       record_pyrowave_d3d12_session_video(i ? t->receive : t->send, &video);
       peer->session = i ? record_pyrowave_session_receiver_new(&io)

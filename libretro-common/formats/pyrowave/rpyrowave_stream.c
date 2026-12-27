@@ -359,6 +359,13 @@ int rpyrowave_stream_offer(rpyrowave_stream_t *s, const rpyrowave_stream_record_
    return RPYROWAVE_STREAM_PROGRESS;
 }
 
+static void rpyrowave_stream_video_fragment(rpyrowave_stream_header_t *h)
+{
+   h->payload = h->record.bytes - h->offset;
+   if (h->payload > RPYROWAVE_STREAM_FRAGMENT_BYTES) h->payload = RPYROWAVE_STREAM_FRAGMENT_BYTES;
+   h->flags = (!h->offset ? 1U : 0U) | (h->offset + h->payload == h->record.bytes ? 2U : 0U);
+}
+
 static void rpyrowave_stream_select_write(rpyrowave_stream_t *s)
 {
    rpyrowave_stream_header_t *h = &s->outgoing;
@@ -385,13 +392,12 @@ static void rpyrowave_stream_select_write(rpyrowave_stream_t *s)
       {
          h->record = lend->record;
          h->offset = lend->offset;
-         h->payload = lend->record.bytes - lend->offset;
-         if (h->record.kind == RPYROWAVE_STREAM_VIDEO)
+         if (h->record.kind == RPYROWAVE_STREAM_VIDEO) rpyrowave_stream_video_fragment(h);
+         else
          {
-            if (h->payload > RPYROWAVE_STREAM_FRAGMENT_BYTES) h->payload = RPYROWAVE_STREAM_FRAGMENT_BYTES;
-            h->flags = (!h->offset ? 1U : 0U) | (h->offset + h->payload == h->record.bytes ? 2U : 0U);
+            h->payload = lend->record.bytes - lend->offset;
+            h->flags = lend->flags;
          }
-         else h->flags = lend->flags;
          s->write_payload = lend->data + lend->offset;
       }
       else if (s->finishing) h->record.kind = RPYROWAVE_STREAM_END;
@@ -436,30 +442,79 @@ static void rpyrowave_stream_write_complete(rpyrowave_stream_t *s)
    s->outgoing.record.kind = 0;
 }
 
+/* Lists what is left of the selected record. A video fragment brings the rest
+ * of its frame along: those fragments are only selected as their bytes go
+ * out, so audio still passes the ones that did not start. */
+static unsigned rpyrowave_stream_write_spans(rpyrowave_stream_t *s,
+      rpyrowave_stream_span_t *spans, uint8_t *headers)
+{
+   rpyrowave_stream_header_t h = s->outgoing;
+   unsigned count = 0;
+   if (s->write_header_bytes < RPYROWAVE_STREAM_HEADER_BYTES)
+   {
+      spans[count].data = s->write_header + s->write_header_bytes;
+      spans[count++].bytes = RPYROWAVE_STREAM_HEADER_BYTES - s->write_header_bytes;
+   }
+   if (s->write_payload_bytes < h.payload)
+   {
+      spans[count].data = (void*)(s->write_payload + s->write_payload_bytes);
+      spans[count++].bytes = h.payload - s->write_payload_bytes;
+   }
+   if (!s->io.gather || h.record.kind != RPYROWAVE_STREAM_VIDEO || s->audio.active) return count;
+   while (count + 2 <= RPYROWAVE_STREAM_MAX_SPANS && h.offset + h.payload < h.record.bytes)
+   {
+      h.offset += h.payload;
+      rpyrowave_stream_video_fragment(&h);
+      rpyrowave_stream_pack_header(headers, &h);
+      spans[count].data = headers;
+      spans[count++].bytes = RPYROWAVE_STREAM_HEADER_BYTES;
+      spans[count].data = (void*)(s->video.data + h.offset);
+      spans[count++].bytes = h.payload;
+      headers += RPYROWAVE_STREAM_HEADER_BYTES;
+   }
+   return count;
+}
+
 static int rpyrowave_stream_write_step(rpyrowave_stream_t *s)
 {
+   rpyrowave_stream_span_t spans[RPYROWAVE_STREAM_MAX_SPANS];
+   uint8_t headers[RPYROWAVE_STREAM_MAX_SPANS / 2 * RPYROWAVE_STREAM_HEADER_BYTES];
    size_t wanted;
-   const uint8_t *data;
+   size_t left;
+   unsigned count;
+   unsigned i;
    int written;
    rpyrowave_stream_select_write(s);
    if (!s->outgoing.record.kind) return 0;
-   if (s->write_header_bytes < RPYROWAVE_STREAM_HEADER_BYTES)
+   count = rpyrowave_stream_write_spans(s, spans, headers);
+   if (s->io.gather && count > 1)
    {
-      data = s->write_header + s->write_header_bytes;
-      wanted = RPYROWAVE_STREAM_HEADER_BYTES - s->write_header_bytes;
+      for (wanted = 0, i = 0; i < count; i++) wanted += spans[i].bytes;
+      written = s->io.gather(s->io.user, spans, count);
    }
    else
    {
-      data = s->write_payload + s->write_payload_bytes;
-      wanted = s->outgoing.payload - s->write_payload_bytes;
+      wanted = spans[0].bytes;
+      written = s->io.write(s->io.user, spans[0].data, wanted);
    }
-   written = s->io.write(s->io.user, data, wanted);
    if (written < 0 || (size_t)written > wanted) return rpyrowave_stream_fail(s, RPYROWAVE_STREAM_IO_ERROR);
    if (!written) return 0;
-   if (s->write_header_bytes < RPYROWAVE_STREAM_HEADER_BYTES) s->write_header_bytes += written;
-   else s->write_payload_bytes += written;
-   if (s->write_header_bytes == RPYROWAVE_STREAM_HEADER_BYTES && s->write_payload_bytes == s->outgoing.payload)
-      rpyrowave_stream_write_complete(s);
+   for (left = (size_t)written; left; )
+   {
+      size_t part;
+      /* The next fragment comes out as it was listed above */
+      rpyrowave_stream_select_write(s);
+      part = RPYROWAVE_STREAM_HEADER_BYTES - s->write_header_bytes;
+      if (part > left) part = left;
+      s->write_header_bytes += part;
+      left -= part;
+      part = s->outgoing.payload - s->write_payload_bytes;
+      if (part > left) part = left;
+      s->write_payload_bytes += part;
+      left -= part;
+      if (s->write_header_bytes == RPYROWAVE_STREAM_HEADER_BYTES && s->write_payload_bytes == s->outgoing.payload)
+         rpyrowave_stream_write_complete(s);
+   }
    return 1;
 }
 
@@ -580,66 +635,81 @@ static int rpyrowave_stream_read_complete(rpyrowave_stream_t *s)
    return 1;
 }
 
+static int rpyrowave_stream_read_header(rpyrowave_stream_t *s, size_t received)
+{
+   s->read_header_bytes += received;
+   if (s->read_header_bytes < RPYROWAVE_STREAM_HEADER_BYTES) return 1;
+   if (rpyrowave_stream_unpack_header(s->read_header, &s->incoming))
+      return rpyrowave_stream_fail(s, RPYROWAVE_STREAM_BAD_WIRE);
+   if (rpyrowave_stream_receive_header(s) < 0) return -1;
+   return s->incoming.payload ? 1 : rpyrowave_stream_read_complete(s);
+}
+
 static int rpyrowave_stream_read_step(rpyrowave_stream_t *s)
 {
-   uint8_t *data;
+   rpyrowave_stream_span_t spans[2];
    size_t wanted;
+   size_t payload = 0;
    int received;
    if (s->read_header_bytes < RPYROWAVE_STREAM_HEADER_BYTES)
    {
-      data = s->read_header + s->read_header_bytes;
+      spans[0].data = s->read_header + s->read_header_bytes;
       wanted = RPYROWAVE_STREAM_HEADER_BYTES - s->read_header_bytes;
    }
    else
    {
       rpyrowave_stream_lend_t *lend = s->incoming.record.kind == RPYROWAVE_STREAM_VIDEO ? &s->video : &s->audio;
-      wanted = s->incoming.payload - s->read_payload_bytes;
+      payload = wanted = s->incoming.payload - s->read_payload_bytes;
       if (s->incoming.record.kind == RPYROWAVE_STREAM_CONFIG || s->incoming.record.kind == RPYROWAVE_STREAM_REJECT)
-         data = s->control + s->read_payload_bytes;
+         spans[0].data = s->control + s->read_payload_bytes;
       else if (lend->dropped)
       {
-         data = s->discard;
+         spans[0].data = s->discard;
          if (wanted > sizeof(s->discard)) wanted = sizeof(s->discard);
       }
-      else data = (uint8_t*)lend->data + lend->offset + s->read_payload_bytes;
+      else spans[0].data = (uint8_t*)lend->data + lend->offset + s->read_payload_bytes;
    }
-   received = s->io.read(s->io.user, data, wanted);
+   spans[0].bytes = wanted;
+   if (s->io.scatter && payload && payload == wanted)
+   {
+      /* The header in read_header is already unpacked: take the next one */
+      spans[1].data = s->read_header;
+      spans[1].bytes = RPYROWAVE_STREAM_HEADER_BYTES;
+      wanted += RPYROWAVE_STREAM_HEADER_BYTES;
+      received = s->io.scatter(s->io.user, spans, 2);
+   }
+   else received = s->io.read(s->io.user, spans[0].data, wanted);
    if (received == -2) return rpyrowave_stream_fail(s, RPYROWAVE_STREAM_DISCONNECTED);
    if (received < 0 || (size_t)received > wanted) return rpyrowave_stream_fail(s, RPYROWAVE_STREAM_IO_ERROR);
    if (!received) return 0;
-   if (s->read_header_bytes < RPYROWAVE_STREAM_HEADER_BYTES)
-   {
-      s->read_header_bytes += received;
-      if (s->read_header_bytes == RPYROWAVE_STREAM_HEADER_BYTES)
-      {
-         if (rpyrowave_stream_unpack_header(s->read_header, &s->incoming))
-            return rpyrowave_stream_fail(s, RPYROWAVE_STREAM_BAD_WIRE);
-         if (rpyrowave_stream_receive_header(s) < 0) return -1;
-         if (!s->incoming.payload) return rpyrowave_stream_read_complete(s);
-      }
-   }
-   else
+   if (!payload) return rpyrowave_stream_read_header(s, received);
+   if ((size_t)received < payload)
    {
       s->read_payload_bytes += received;
-      if (s->read_payload_bytes == s->incoming.payload) return rpyrowave_stream_read_complete(s);
+      return 1;
    }
-   return 1;
+   if (rpyrowave_stream_read_complete(s) < 0) return -1;
+   received -= (int)payload;
+   return received && s->state < RPYS_DONE ? rpyrowave_stream_read_header(s, received) : 1;
 }
 
 int rpyrowave_stream_pump(rpyrowave_stream_t *s)
 {
    unsigned iteration;
    unsigned progressed = 0;
+   unsigned drained = 0;
    if (!s || s->state == RPYS_FAILED) return RPYROWAVE_STREAM_ERROR;
    if (s->state >= RPYS_DONE) return RPYROWAVE_STREAM_FINISHED;
    for (iteration = 0; iteration < 8; iteration++)
    {
       int written = rpyrowave_stream_write_step(s);
-      int received;
+      int received = 0;
       if (written < 0) return RPYROWAVE_STREAM_ERROR;
       if (s->state >= RPYS_DONE) break;
-      received = rpyrowave_stream_read_step(s);
+      /* Nothing left to read: do not ask again between the writes */
+      if (!drained) received = rpyrowave_stream_read_step(s);
       if (received < 0) return RPYROWAVE_STREAM_ERROR;
+      if (!received) drained = 1;
       if (written || received) progressed = 1;
       if (s->state >= RPYS_DONE || (!written && !received)) break;
    }

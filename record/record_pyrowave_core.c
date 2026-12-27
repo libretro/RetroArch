@@ -886,6 +886,18 @@ static int record_pyrowave_connection_write(void *user, const void *data, size_t
    return c->socket ? c->io.write(c->io.user, data, bytes) : 0;
 }
 
+static int record_pyrowave_connection_scatter(void *user, const rpyrowave_stream_span_t *spans, unsigned count)
+{
+   record_pyrowave_connection_t *c = (record_pyrowave_connection_t*)user;
+   return c->socket ? c->io.scatter(c->io.user, spans, count) : 0;
+}
+
+static int record_pyrowave_connection_gather(void *user, const rpyrowave_stream_span_t *spans, unsigned count)
+{
+   record_pyrowave_connection_t *c = (record_pyrowave_connection_t*)user;
+   return c->socket ? c->io.gather(c->io.user, spans, count) : 0;
+}
+
 record_pyrowave_connection_t *record_pyrowave_connection_new(const void *address, size_t address_bytes,
       bool listen, const rpyrowave_stream_config_t *cfg, uint64_t generation,
       const record_pyrowave_video_t *video, record_pyrowave_pcm_t *pcm)
@@ -896,6 +908,7 @@ record_pyrowave_connection_t *record_pyrowave_connection_new(const void *address
    c->listen = listen;
    c->endpoint = rpyrowave_endpoint_new(address, address_bytes, listen ? 1 : 0);
    io.user = c; io.read = record_pyrowave_connection_read; io.write = record_pyrowave_connection_write;
+   io.scatter = record_pyrowave_connection_scatter; io.gather = record_pyrowave_connection_gather;
    c->session = cfg ? record_pyrowave_session_sender_new(cfg, generation, &io, video, pcm)
       : record_pyrowave_session_receiver_new(&io);
    if (!c->endpoint || !c->session)

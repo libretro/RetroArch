@@ -209,6 +209,7 @@ static void pyrowave_pcm_setup(pyrowave_pcm_peer_t *peers, pyrowave_pcm_wire_t *
       CHECK(peers[i].pcm);
       peers[i].input = &wires[i ^ 1];
       peers[i].output = &wires[i];
+      memset(&io, 0, sizeof(io));
       io.user = &peers[i]; io.read = pyrowave_pcm_read; io.write = pyrowave_pcm_write;
       memset(&callbacks, 0, sizeof(callbacks));
       callbacks.user = &peers[i]; callbacks.acquire = pyrowave_pcm_acquire;
