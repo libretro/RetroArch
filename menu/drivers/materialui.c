@@ -1022,6 +1022,7 @@ typedef struct materialui_handle
    unsigned sublabel_gap;
    unsigned sublabel_padding;
    unsigned settings_hint_width;
+   unsigned settings_target;
    /* Navigation bar parameters
     * Note: layout width and height are convenience
     * variables used when determining usable width/
@@ -4518,11 +4519,26 @@ static const char *materialui_sublabel_view(materialui_handle_t *mui,
    return mui->row_text;
 }
 
-static int materialui_sublabel_columns(const materialui_handle_t *mui, int width)
+static int materialui_sublabel_columns(const materialui_handle_t *mui,
+      const char *text, int width)
 {
    unsigned advance = mui->font_data.hint.glyph_width;
    if (mui->settings_page && !mui->settings_results && mui->word_wrap == word_wrap)
+   {
+      int columns;
+      size_t len = text ? strlen(text) : 0;
       advance = MAX(advance, mui->settings_hint_width);
+      columns = MAX(1, width / (int)advance);
+      /* A proportional line near the estimate can still fit intact. */
+      if (len >= (size_t)columns && len <= (size_t)columns * 2
+            && mui->font_data.hint.font && !memchr(text, '\n', len))
+      {
+         int pixels = font_driver_get_message_width(mui->font_data.hint.font, text, len, 1.0f);
+         if (pixels > 0 && pixels <= width)
+            return (int)len + 1;
+      }
+      return columns;
+   }
    return MAX(1, width / (int)advance);
 }
 
@@ -4565,7 +4581,7 @@ static uint8_t materialui_count_sublabel_lines(
    sublabel_width_max = usable_width - (int)mui->sublabel_padding;
 
    return materialui_count_lines(materialui_sublabel_view(mui, &entry,
-         materialui_sublabel_columns(mui, sublabel_width_max)));
+         materialui_sublabel_columns(mui, entry.sublabel, sublabel_width_max)));
 }
 
 /* Category actions and their visibility switches share the same artwork.
@@ -6291,7 +6307,7 @@ static void materialui_draw_setting_meter(materialui_handle_t *mui,
    {
       unsigned thumb = menu_slider_thumb_width(width);
       unsigned height = MIN((unsigned)row_height / 2, MAX(6u, mui->icon_size / 2));
-      unsigned track = MAX(2u, height / 4);
+      unsigned track = MAX(2u, height / (mui->settings_page ? 5 : 4));
       int gap = MAX(1u, track / 2);
       int mark, active, rest;
       int radius;
@@ -6302,7 +6318,7 @@ static void materialui_draw_setting_meter(materialui_handle_t *mui,
       /* Keep both the handle and its vertical hit area in the owning row. */
       y = MAX(row_top + (int)height / 2,
             MIN(y, row_top + row_height - 1 - (int)height / 2));
-      radius = MIN((int)mui->icon_size / 2,
+      radius = MIN((int)(mui->settings_page ? mui->settings_target : mui->icon_size) / 2,
             MIN(y - row_top, row_top + row_height - 1 - y));
       radius = MIN(radius, MIN(y - (int)disp->header_height,
                   (int)VIDEO_SCALE_H(dims) - (int)VIDEO_SCALE_H(mui->nav_bar_layout_dims) - 1 - y));
@@ -6317,6 +6333,13 @@ static void materialui_draw_setting_meter(materialui_handle_t *mui,
          bool own_blend = !disp->blend_on;
          if (own_blend)
             gfx_display_blend_begin(disp->dispctx, userdata);
+         /* Keep the shared drag centre while narrowing wide Settings handles. */
+         if (mui->settings_page)
+         {
+            unsigned bar = MIN(thumb, 2 * MAX(1U, height / 14));
+            mark += (int)(thumb - bar) / 2;
+            thumb = bar;
+         }
          active = mark - gap;
          rest = mark + (int)thumb + gap;
          if ((entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS)
@@ -6324,6 +6347,16 @@ static void materialui_draw_setting_meter(materialui_handle_t *mui,
          {
             hex32_to_rgba_normalized(color >> 8, ink, alpha);
             accent = ink;
+         }
+         if (radius > 0 && mui->settings_page && menu_slider_pointer_active()
+               && menu_state_get_ptr()->selection_ptr == entry->idx)
+         {
+            unsigned halo = MIN((unsigned)(2 * radius), height + height / 6);
+            float layer[16];
+            hex32_to_rgba_normalized(color >> 8, layer, 0.10f * alpha);
+            materialui_draw_indicator(mui, disp, userdata, dims,
+                  x + mark + (int)thumb / 2 - (int)halo / 2, y - (int)halo / 2,
+                  halo, halo, halo / 2, layer);
          }
          if (active > 0)
             materialui_draw_indicator(mui, disp, userdata, dims, x, y - (int)track / 2,
@@ -6588,9 +6621,14 @@ static void materialui_compute_entries_box_default(
       node->layout.entry_height = node->layout.text_height +
             mui->dip_base_unit_size / 10;
 
-      if (node->layout.stacked_slider)
-         node->layout.entry_height += mui->icon_size;
-      node->layout.entry_height      += mui->dip_base_unit_size / 13;
+      node->layout.entry_height += mui->dip_base_unit_size / 13;
+      if (mui->settings_page && !mui->settings_results)
+      {
+         if (node->layout.stacked_slider)
+            node->layout.entry_height += mui->settings_target;
+         else if (node->layout.entry_height < mui->settings_target)
+            node->layout.entry_height = mui->settings_target;
+      }
       node->layout.y                  = sum;
 
       node->layout.entry_width        = node_entry_width;
@@ -7105,6 +7143,15 @@ static bool materialui_end_scrollbar_drag(materialui_handle_t *mui)
    mui->flags &= ~MUI_FLAG_SCROLLBAR_DRAGGED;
    gfx_thumbnail_set_stream_delay(mui->thumbnail_stream_delay);
    return true;
+}
+
+static bool materialui_setting_pressed(const materialui_handle_t *mui, size_t index)
+{
+   return mui->settings_page && mui->touch_feedback_selection == index
+         && menu_state_get_ptr()->input_state.ptr == index
+         && (mui->pointer.flags & MENU_INP_PTR_FLG_PRESSED)
+         && !(mui->pointer.flags & MENU_INP_PTR_FLG_DRAGGED)
+         && !(mui->flags & MUI_FLAG_SCROLLBAR_DRAGGED);
 }
 
 static void materialui_clear_touch_feedback(materialui_handle_t *mui)
@@ -9462,7 +9509,7 @@ static void materialui_render_default_layout(
        * of the entry gives the illusion of misalignment
        * > Have to offset the label downwards by half a pixel
        *   (rounded up) */
-      int vertical_margin = ((node->entry_height - (node->stacked_slider ? mui->icon_size : 0) - node->text_height) / 2.0f) - (float)mui->sublabel_gap + 1.0f;
+      int vertical_margin = ((node->entry_height - (node->stacked_slider ? mui->settings_target : 0) - node->text_height) / 2.0f) - (float)mui->sublabel_gap + 1.0f;
       int sublabel_width = usable_width - (int)mui->sublabel_padding;
       int sublabel_y;
       const char *sublabel;
@@ -9474,6 +9521,8 @@ static void materialui_render_default_layout(
        *   (needs a little extra padding at the top, since
        *   the line ascender is usually somewhat taller
        *   than the visible text) */
+      if (mui->settings_page && !mui->settings_results)
+         vertical_margin += mui->sublabel_gap / 2;
       label_y      = entry_y + vertical_margin + mui->font_data.list.line_ascender;
       value_icon_y = label_y + (mui->dip_base_unit_size / 60.0f) - (mui->font_data.list.line_ascender / 2.0f) - (mui->icon_size / 2.0f);
       sublabel_y   = entry_y + vertical_margin + mui->font_data.list.line_height + (int)mui->sublabel_gap + mui->font_data.hint.line_ascender;
@@ -9486,8 +9535,13 @@ static void materialui_render_default_layout(
             value_icon_y = entry_y + (node->entry_height - mui->icon_size) * 0.5f;
       }
 
-      sublabel = materialui_sublabel_view(mui, entry,
-            materialui_sublabel_columns(mui, sublabel_width));
+      /* The layout pass already measured single-line Settings descriptions. */
+      if (mui->settings_page && !mui->settings_results
+            && node->text_height == mui->font_data.list.line_height + mui->font_data.hint.line_height)
+         sublabel = entry->sublabel;
+      else
+         sublabel = materialui_sublabel_view(mui, entry,
+               materialui_sublabel_columns(mui, NULL, sublabel_width));
 
       /* Draw sublabel string
        * > Note: We must allow text to be drawn off-screen
@@ -9545,7 +9599,7 @@ static void materialui_render_default_layout(
    {
       /* If we don't have a sublabel, entry label is drawn
        * at the vertical centre of the current node */
-      label_y      = entry_y + ((node->entry_height - (node->stacked_slider ? mui->icon_size : 0)) / 2.0f) + mui->font_data.list.line_centre_offset;
+      label_y      = entry_y + ((node->entry_height - (node->stacked_slider ? mui->settings_target : 0)) / 2.0f) + mui->font_data.list.line_centre_offset;
       value_icon_y = entry_y + (node->entry_height / 2.0f) - (mui->icon_size / 2.0f);
    }
 
@@ -9683,11 +9737,11 @@ static void materialui_render_default_layout(
                   entry_value_width = MAX(entry_value_width, 5 * mui->font_data.list.glyph_width);
                if (node->stacked_slider)
                {
-                  int top = entry_y + (int)node->entry_height - (int)mui->icon_size;
+                  int top = entry_y + (int)node->entry_height - (int)mui->settings_target;
                   meter_drawn = true;
                   materialui_draw_setting_meter(mui, p_disp, userdata, video_dims, entry,
-                        entry_x + entry_margin, top + mui->icon_size / 2, usable_width,
-                        entry_value_color, MENU_METER_THUMB, top, mui->icon_size);
+                        entry_x + entry_margin, top + mui->settings_target / 2, usable_width,
+                        entry_value_color, MENU_METER_THUMB, top, mui->settings_target);
                }
                else if (w >= menu_setting_meter_min_width(entry) && entry_value_width + mui->margin + w
                      < (unsigned)(usable_width - usable_width / 3))
@@ -11174,7 +11228,8 @@ MUI_NOINLINE static void materialui_render_menu_list(
    bool touch_feedback_enabled =
             (!(mui->flags & MUI_FLAG_SCROLLBAR_DRAGGED))
          && (!(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS))
-         && (mui->touch_feedback_alpha >= 0.5f)
+         && (mui->touch_feedback_alpha >= 0.5f
+               || materialui_setting_pressed(mui, menu_st->selection_ptr))
          && (mui->touch_feedback_selection == menu_input->ptr);
    bool entry_value_enabled    =
             (mui->list_view_type == MUI_LIST_VIEW_DEFAULT)
@@ -11499,7 +11554,7 @@ static void materialui_settings_surfaces(materialui_handle_t *mui,
    int inset = mui->margin / 4;
    float tint[16];
    hex32_to_rgba_normalized(mui->colors.list_text >> 8, tint,
-         0.085f * mui->transition_alpha);
+         0.065f * mui->transition_alpha);
    while (i < limit)
    {
       const materialui_node_t *first, *last;
@@ -11518,7 +11573,7 @@ static void materialui_settings_surfaces(materialui_handle_t *mui,
          materialui_draw_indicator(mui, disp, userdata, dims,
                x_offset + (int)first->layout.x + inset,
                (int)(disp->header_height - mui->scroll_y + first->layout.y) + inset,
-               width, height, mui->margin, tint);
+               width, height, mui->margin * 5 / 4, tint);
    }
 }
 
@@ -11563,7 +11618,7 @@ static void materialui_render_selection_highlight(
             && highlight_width > (int)mui->margin && highlight_height > (int)mui->margin)
       {
          int inset = (int)mui->margin / (grouped ? 2 : 4);
-         int vertical = grouped ? inset : inset / 2;
+         int vertical = grouped ? inset * 3 / 4 : inset / 2;
          materialui_draw_indicator(mui, p_disp, userdata, video_dims,
                highlight_x + inset, highlight_y + vertical,
                highlight_width - 2 * inset, highlight_height - 2 * vertical,
@@ -11573,6 +11628,15 @@ static void materialui_render_selection_highlight(
             float ink[16];
             hex32_to_rgba_normalized(mui->colors.list_text_highlighted >> 8,
                   ink, mui->transition_alpha);
+            if (materialui_setting_pressed(mui, selection))
+            {
+               gfx_display_set_alpha(ink, 0.10f * mui->transition_alpha);
+               materialui_draw_indicator(mui, p_disp, userdata, video_dims,
+                     highlight_x + inset, highlight_y + vertical,
+                     highlight_width - 2 * inset, highlight_height - 2 * vertical,
+                     mui->margin * 3 / 4, ink);
+               gfx_display_set_alpha(ink, mui->transition_alpha);
+            }
             materialui_draw_indicator(mui, p_disp, userdata, video_dims,
                   highlight_x + inset + mui->margin / 4,
                   highlight_y + highlight_height / 4, MAX(2U, mui->margin / 8),
@@ -15037,6 +15101,13 @@ static void materialui_layout(materialui_handle_t *mui,
    mui->margin               = VIDEO_PX(mui->dip_base_unit_size / 9);
    mui->icon_size            = VIDEO_PX(mui->dip_base_unit_size / 3);
    menu_icon_layout(mui->icon_size);
+   mui->settings_target = mui->icon_size;
+#if defined(ANDROID) || (defined(HAVE_COCOATOUCH) && !TARGET_OS_TV)
+   /* Keep a 48-unit tap area when the user scales down the artwork. */
+   if (settings->floats.menu_scale_factor > 0.0f && settings->floats.menu_scale_factor < 1.0f)
+      mui->settings_target = VIDEO_PX(mui->dip_base_unit_size /
+            (3.0f * settings->floats.menu_scale_factor));
+#endif
 
    mui->sys_bar_margin       = VIDEO_PX(mui->dip_base_unit_size / 12);
    mui->sys_bar_icon_size    = VIDEO_PX(mui->dip_base_unit_size / 7);
