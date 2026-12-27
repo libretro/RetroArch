@@ -883,6 +883,11 @@ typedef struct vk
    VkRenderPass render_pass;
    VkRenderPass sdr_render_pass;
    VkRenderPass keep_render_pass;
+   /* Preset loads begun and not ended, and the render passes replaced
+    * meanwhile, which their tasks may be building against */
+   unsigned loads_open;
+   unsigned loads_passes_count;
+   VkRenderPass *loads_passes;
    struct video_viewport vp;
    float translate_x;
    float translate_y;
@@ -7749,6 +7754,37 @@ static void vulkan_window_hdr_free(vk_t *vk, struct vk_window *win)
 }
 #endif
 
+/* @pass is made again: gone now, or with a preset load open, whose tasks
+ * may be building against it, once the last of those has ended */
+static void vulkan_render_pass_retire(vk_t *vk, VkRenderPass pass)
+{
+   if (pass != VK_NULL_HANDLE && vk->loads_open)
+   {
+      VkRenderPass *passes = (VkRenderPass*)realloc(vk->loads_passes,
+            (vk->loads_passes_count + 1) * sizeof(*passes));
+      if (passes)
+      {
+         vk->loads_passes                           = passes;
+         vk->loads_passes[vk->loads_passes_count++] = pass;
+         return;
+      }
+   }
+   vkDestroyRenderPass(vk->context->device, pass, NULL);
+}
+
+/* A preset load has ended, all its builds through */
+static void vulkan_load_ended(vk_t *vk)
+{
+   unsigned i;
+   if (--vk->loads_open)
+      return;
+   for (i = 0; i < vk->loads_passes_count; i++)
+      vkDestroyRenderPass(vk->context->device, vk->loads_passes[i], NULL);
+   free(vk->loads_passes);
+   vk->loads_passes       = NULL;
+   vk->loads_passes_count = 0;
+}
+
 #if defined(HAVE_VIDEO_WINDOWS) || defined(HAVE_OPENXR)
 /* The second outputs' and the headset's render passes and their
  * pipelines */
@@ -7786,8 +7822,7 @@ static void vulkan_views_targets_free(vk_t *vk)
             vk->views.targets[i].stock_rect_hdr, NULL);
       vkDestroyPipeline(vk->context->device,
             vk->views.targets[i].stock_rect_blend, NULL);
-      vkDestroyRenderPass(vk->context->device, vk->views.targets[i].pass,
-            NULL);
+      vulkan_render_pass_retire(vk, vk->views.targets[i].pass);
       vkDestroyRenderPass(vk->context->device, vk->views.targets[i].keep,
             NULL);
    }
@@ -7814,9 +7849,9 @@ static void vulkan_deinit_framebuffers(vk_t *vk)
 #endif
    vulkan_deinit_backbuffers(vk);
 
-   vkDestroyRenderPass(vk->context->device, vk->render_pass, NULL);
+   vulkan_render_pass_retire(vk, vk->render_pass);
    vkDestroyRenderPass(vk->context->device, vk->keep_render_pass, NULL);
-   vkDestroyRenderPass(vk->context->device, vk->sdr_render_pass, NULL);
+   vulkan_render_pass_retire(vk, vk->sdr_render_pass);
    vulkan_destroy_hdr_buffer(vk->context->device, &vk->bloom.images[0]);
    vulkan_destroy_hdr_buffer(vk->context->device, &vk->bloom.images[1]);
    vk->bloom.dims = 0;
@@ -7855,7 +7890,7 @@ static void vulkan_deinit_framebuffers(vk_t *vk)
    /* With views.render_pass: outputs made against them are made again */
    vulkan_views_targets_free(vk);
 #endif
-   vkDestroyRenderPass(vk->context->device, vk->views.render_pass, NULL);
+   vulkan_render_pass_retire(vk, vk->views.render_pass);
    vkDestroyRenderPass(vk->context->device, vk->views.ui_render_pass, NULL);
    vkDestroyRenderPass(vk->context->device, vk->views.compose_pass, NULL);
    vk->views.compose_pass = VK_NULL_HANDLE;
@@ -9036,8 +9071,32 @@ static void vulkan_views_publish(vk_t *vk)
    video_driver_views_publish_caps(caps);
 }
 
+/* Where the frame's custom chain @chain draws. Under HDR output one that
+ * does not write the swapchain's own encoding draws into the SDR
+ * offscreen buffer, which the driver encodes: scRGB takes scRGB (RGBA16F)
+ * alone, HDR10 takes PQ in A2B10G10R10 or RGBA16F. */
+static void vulkan_chain_target(vk_t *vk, vulkan_filter_chain_t *chain,
+      struct vulkan_filter_chain_swapchain_info *info)
+{
+   info->vp          = vk->video_vp;
+   info->format      = vk->context->swapchain_format;
+   info->render_pass = vk->render_pass;
+   info->num_indices = vk->context->num_swapchain_images;
+#ifdef VULKAN_HDR_SWAPCHAIN
+   if (     chain
+         && (vk->context->flags & VK_CTX_FLAG_HDR_ENABLE)
+         && !vulkan_chain_emits_hdr16(vk, chain)
+         && (  (vk->context->flags & VK_CTX_FLAG_HDR_SCRGB)
+            || !vulkan_chain_emits_hdr10(vk, chain)))
+      info->render_pass = vk->sdr_render_pass;
+#else
+   (void)chain;
+#endif
+}
+
 static bool vulkan_init_filter_chain_preset(vk_t *vk, const char *shader_path)
 {
+   struct vulkan_filter_chain_swapchain_info target;
    struct vulkan_filter_chain_create_info info;
 
    if (!vk->context)
@@ -9071,6 +9130,10 @@ static bool vulkan_init_filter_chain_preset(vk_t *vk, const char *shader_path)
       return false;
    }
 
+   vulkan_chain_target(vk, vk->filter_chain, &target);
+   if (target.render_pass != info.swapchain.render_pass)
+      vulkan_filter_chain_update_swapchain_info(vk->filter_chain, &target);
+
 #ifdef VULKAN_HDR_SWAPCHAIN
    if (vk->context->flags & VK_CTX_FLAG_HDR_ENABLE)
    {
@@ -9095,35 +9158,15 @@ static bool vulkan_init_filter_chain_preset(vk_t *vk, const char *shader_path)
          else if (emits_hdr10)
          {
             /* Shader outputs HDR10 PQ: filter chain renders to its own
-             * A2B10G10R10 FBO, HDR pipeline converts PQ->scRGB (mode 3).
-             * Rebuild last pass to use SDR render pass for the FBO. */
+             * A2B10G10R10 FBO, HDR pipeline converts PQ->scRGB (mode 3). */
             vulkan_set_hdr_inverse_tonemap(vk, vk->filter_chain, false);
             vulkan_set_hdr10(vk, vk->filter_chain, false);
-            {
-               struct vulkan_filter_chain_swapchain_info sdr_swapchain;
-               sdr_swapchain.vp          = vk->video_vp;
-               sdr_swapchain.format      = vk->context->swapchain_format;
-               sdr_swapchain.render_pass = vk->sdr_render_pass;
-               sdr_swapchain.num_indices = vk->context->num_swapchain_images;
-               vulkan_filter_chain_update_swapchain_info(
-                     vk->filter_chain, &sdr_swapchain);
-            }
          }
          else
          {
-            /* Shader outputs SDR: HDR pipeline converts sRGB->scRGB (mode 2).
-             * Rebuild last pass to use SDR render pass for the offscreen buffer. */
+            /* Shader outputs SDR: HDR pipeline converts sRGB->scRGB (mode 2). */
             vulkan_set_hdr_inverse_tonemap(vk, vk->filter_chain, false);
             vulkan_set_hdr10(vk, vk->filter_chain, false);
-            {
-               struct vulkan_filter_chain_swapchain_info sdr_swapchain;
-               sdr_swapchain.vp          = vk->video_vp;
-               sdr_swapchain.format      = vk->context->swapchain_format;
-               sdr_swapchain.render_pass = vk->sdr_render_pass;
-               sdr_swapchain.num_indices = vk->context->num_swapchain_images;
-               vulkan_filter_chain_update_swapchain_info(
-                     vk->filter_chain, &sdr_swapchain);
-            }
          }
          vk->flags |= VK_FLAG_SHOULD_RESIZE;
       }
@@ -9138,19 +9181,9 @@ static bool vulkan_init_filter_chain_preset(vk_t *vk, const char *shader_path)
          }
          else
          {
-            /* Shader outputs SDR: HDR pipeline converts sRGB->HDR10 PQ.
-             * Rebuild last pass to use SDR render pass for the offscreen buffer. */
+            /* Shader outputs SDR: HDR pipeline converts sRGB->HDR10 PQ. */
             vulkan_set_hdr_inverse_tonemap(vk, vk->filter_chain, true);
             vulkan_set_hdr10(vk, vk->filter_chain, true);
-            {
-               struct vulkan_filter_chain_swapchain_info sdr_swapchain;
-               sdr_swapchain.vp          = vk->video_vp;
-               sdr_swapchain.format      = vk->context->swapchain_format;
-               sdr_swapchain.render_pass = vk->sdr_render_pass;
-               sdr_swapchain.num_indices = vk->context->num_swapchain_images;
-               vulkan_filter_chain_update_swapchain_info(
-                     vk->filter_chain, &sdr_swapchain);
-            }
          }
          vk->flags |= VK_FLAG_SHOULD_RESIZE;
       }
@@ -10958,38 +10991,9 @@ built:
       vulkan_views_compose_reset(vk);
    vk->context->flags              &= ~VK_CTX_FLAG_INVALID_SWAPCHAIN;
 
-   filter_info.vp                   = vk->video_vp;
-   filter_info.format               = vk->context->swapchain_format;
-   filter_info.render_pass          = vk->render_pass;
-   filter_info.num_indices          = vk->context->num_swapchain_images;
-
-#ifdef VULKAN_HDR_SWAPCHAIN
-   /* When rendering through the SDR offscreen buffer, the filter chain's
-    * final pass must use the SDR render pass to match the framebuffer format.
-    * The default filter chain has spirv_hdr_frag built in and renders directly to
-    * the swapchain â€” only custom shader chains need the SDR render pass.
-    * Passthrough (direct to swapchain) when:
-    *   scRGB mode: shader emits RGBA16F (scRGB)
-    *   HDR10 mode: shader emits A2B10G10R10 (HDR10 PQ) or RGBA16F */
-   if ((vk->context->flags & VK_CTX_FLAG_HDR_ENABLE) && vk->filter_chain)
-   {
-      bool emits_hdr10 = vulkan_chain_emits_hdr10(vk, vk->filter_chain);
-      bool emits_hdr16 = vulkan_chain_emits_hdr16(vk, vk->filter_chain);
-
-      if (vk->context->flags & VK_CTX_FLAG_HDR_SCRGB)
-      {
-         /* scRGB: passthrough only when shader writes scRGB (RGBA16F) */
-         if (!emits_hdr16)
-            filter_info.render_pass = vk->sdr_render_pass;
-      }
-      else
-      {
-         /* HDR10: passthrough when shader writes HDR10 PQ (A2B10G10R10 or RGBA16F) */
-         if (!emits_hdr10 && !emits_hdr16)
-            filter_info.render_pass = vk->sdr_render_pass;
-      }
-   }
-#endif
+   /* The default chain has the HDR encode built in and draws straight to
+    * the swapchain. */
+   vulkan_chain_target(vk, vk->filter_chain, &filter_info);
 
    if (
        !vulkan_filter_chain_update_swapchain_info(
@@ -11164,10 +11168,17 @@ typedef struct vulkan_deferred_state
    vulkan_filter_chain_t *old_chain;
    enum glslang_filter_chain_filter filter;
    retro_atomic_int_t     failed;   /* a pass failed: the load ends */
-   /* a screen load's, as begun */
+   /* The target the chain was begun for */
    struct vulkan_filter_chain_swapchain_info target;
    bool image;   /* for an image screen */
    bool xr;      /* for the headset */
+#ifdef VULKAN_HDR_SWAPCHAIN
+   /* As begun: what vulkan_chain_target() would read, for the steps */
+   VkRenderPass sdr_pass;
+   bool hdr;
+   bool hdr_scrgb;
+   bool source_hdr10;
+#endif
 } vulkan_deferred_state_t;
 
 struct vulkan_build_task
@@ -11365,6 +11376,13 @@ static bool vulkan_shader_load_begin(void *data,
       ds->new_chain = vulkan_filter_chain_create_deferred(
             &info, deferred->preset_path, ds->filter,
             &deferred->total_passes);
+      ds->target      = info.swapchain;
+#ifdef VULKAN_HDR_SWAPCHAIN
+      ds->sdr_pass    = vk->sdr_render_pass;
+      ds->hdr         = (vk->context->flags & VK_CTX_FLAG_HDR_ENABLE) != 0;
+      ds->hdr_scrgb   = (vk->context->flags & VK_CTX_FLAG_HDR_SCRGB)  != 0;
+      ds->source_hdr10 = (vk->flags & VK_FLAG_SOURCE_HDR10) != 0;
+#endif
    }
 
    if (!ds->new_chain)
@@ -11394,6 +11412,7 @@ static bool vulkan_shader_load_begin(void *data,
     * step.  So the passes may be built on the task thread. */
    deferred->step_any_thread = true;
    deferred->driver_data     = ds;
+   vk->loads_open++;
    return true;
 }
 
@@ -11428,6 +11447,20 @@ static bool vulkan_shader_load_step(void *data,
          deferred->current_pass = deferred->total_passes;
          return true;
       }
+#ifdef VULKAN_HDR_SWAPCHAIN
+      /* What the preset writes is known with its last shader: the final
+       * pass is built for where it will draw, not built again after. */
+      if (     ds->hdr
+            && !vulkan_filter_chain_emits_hdr16(ds->new_chain)
+            && (  ds->hdr_scrgb
+               || !(  ds->source_hdr10
+                   || vulkan_filter_chain_emits_hdr10(ds->new_chain))))
+      {
+         struct vulkan_filter_chain_swapchain_info sdr = ds->target;
+         sdr.render_pass = ds->sdr_pass;
+         vulkan_filter_chain_retarget_unbuilt(ds->new_chain, pass, &sdr);
+      }
+#endif
       vulkan_deferred_build(deferred, ds, pass);
       /* The LUT files are read here, not in the finalize on the video
        * thread */
@@ -11481,6 +11514,11 @@ static bool vulkan_shader_load_step(void *data,
       vk->filter_chain = ds->new_chain;
       deferred->state  = SHADER_LOAD_DONE;
 
+      /* Nothing, unless the swapchain changed during the load */
+      vulkan_chain_target(vk, vk->filter_chain, &ds->target);
+      vulkan_filter_chain_update_swapchain_info(vk->filter_chain,
+            &ds->target);
+
 #ifdef VULKAN_HDR_SWAPCHAIN
       if (vk->context->flags & VK_CTX_FLAG_HDR_ENABLE)
       {
@@ -11506,27 +11544,6 @@ static bool vulkan_shader_load_step(void *data,
          {
             vulkan_set_hdr_inverse_tonemap(vk, vk->filter_chain, false);
             vulkan_set_hdr10(vk, vk->filter_chain, false);
-
-            if (!emits_hdr16 && !emits_hdr10)
-            {
-               struct vulkan_filter_chain_swapchain_info sdr_swapchain;
-               sdr_swapchain.vp          = vk->video_vp;
-               sdr_swapchain.format      = vk->context->swapchain_format;
-               sdr_swapchain.render_pass = vk->sdr_render_pass;
-               sdr_swapchain.num_indices = vk->context->num_swapchain_images;
-               vulkan_filter_chain_update_swapchain_info(
-                     vk->filter_chain, &sdr_swapchain);
-            }
-            else if (emits_hdr10)
-            {
-               struct vulkan_filter_chain_swapchain_info sdr_swapchain;
-               sdr_swapchain.vp          = vk->video_vp;
-               sdr_swapchain.format      = vk->context->swapchain_format;
-               sdr_swapchain.render_pass = vk->sdr_render_pass;
-               sdr_swapchain.num_indices = vk->context->num_swapchain_images;
-               vulkan_filter_chain_update_swapchain_info(
-                     vk->filter_chain, &sdr_swapchain);
-            }
             vk->flags |= VK_FLAG_SHOULD_RESIZE;
          }
          else /* hdr_mode == 1, HDR10 */
@@ -11540,15 +11557,6 @@ static bool vulkan_shader_load_step(void *data,
             {
                vulkan_set_hdr_inverse_tonemap(vk, vk->filter_chain, true);
                vulkan_set_hdr10(vk, vk->filter_chain, true);
-               {
-                  struct vulkan_filter_chain_swapchain_info sdr_swapchain;
-                  sdr_swapchain.vp          = vk->video_vp;
-                  sdr_swapchain.format      = vk->context->swapchain_format;
-                  sdr_swapchain.render_pass = vk->sdr_render_pass;
-                  sdr_swapchain.num_indices = vk->context->num_swapchain_images;
-                  vulkan_filter_chain_update_swapchain_info(
-                        vk->filter_chain, &sdr_swapchain);
-               }
             }
             vk->flags |= VK_FLAG_SHOULD_RESIZE;
          }
@@ -11568,6 +11576,7 @@ static bool vulkan_shader_load_step(void *data,
    }
 
 cleanup:
+   vulkan_load_ended(vk);
    free(ds);
    deferred->driver_data = NULL;
    return false; /* no more work */

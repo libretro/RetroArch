@@ -1773,6 +1773,47 @@ static void test_build_pipelines(
    slock_free(build_lock);
 }
 
+/* A chain given another target makes its final pass's pipeline again,
+ * against it, and keeps every other */
+static void test_retarget(const struct vulkan_filter_chain_create_info *info)
+{
+   unsigned i;
+   struct vulkan_filter_chain_swapchain_info target = info->swapchain;
+   struct vulkan_filter_chain *chain = slang_chain_new(info);
+   CHECK(chain != NULL, "a chain to retarget");
+   if (!chain)
+      return;
+   vkCreateShaderModule      = mock_create_module;
+   vkDestroyShaderModule     = mock_destroy_module;
+   vkCreateGraphicsPipelines = mock_create_pipelines;
+   vkDestroyPipeline         = mock_destroy_pipeline;
+   chain->alias_initialized  = true;
+   for (i = 0; i < PASSES; i++)
+      chain->passes[i]->pipeline = (VkPipeline)(uintptr_t)(0xa000 + i);
+   chain->passes[PASSES - 1]->final_pass = true;
+   pipelines_made = pipelines_destroyed = modules_made = 0;
+
+   CHECK(vulkan_filter_chain_update_swapchain_info(chain, &target)
+         && !pipelines_made && !pipelines_destroyed,
+         "the same target: %d pipelines made", pipelines_made);
+
+   target.format      = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+   target.render_pass = (VkRenderPass)(uintptr_t)0xb000;
+   CHECK(vulkan_filter_chain_update_swapchain_info(chain, &target),
+         "another target");
+   CHECK(pipelines_made == 1 && pipelines_destroyed == 1
+         && made_against == target.render_pass && !modules_made,
+         "another target: %d pipelines made, %d destroyed", pipelines_made,
+         pipelines_destroyed);
+   for (i = 0; i < PASSES - 1; i++)
+      CHECK(chain->passes[i]->pipeline == (VkPipeline)(uintptr_t)(0xa000 + i),
+            "another target: pass %u was built again", i);
+   CHECK(chain->swapchain_info.render_pass == target.render_pass
+         && chain->swapchain_info.format == target.format,
+         "another target: not kept");
+   slang_chain_free(chain);
+}
+
 int main(void)
 {
    VkPhysicalDeviceMemoryProperties props;
@@ -1855,6 +1896,7 @@ int main(void)
    test_lent_create_failed(&info);
    test_again(&info);
    test_build_pipelines(&info);
+   test_retarget(&info);
    /* No pass here reads sensors: none counted, none borrowed */
    CHECK(!test_sensor_readers && !test_sensor_borrows,
          "sensors: %d readers left, %u borrows", test_sensor_readers,

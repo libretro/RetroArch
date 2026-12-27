@@ -343,6 +343,14 @@ bool vulkan_filter_chain_prepare_pass(
       unsigned pass_index,
       enum glslang_filter_chain_filter filter);
 
+/* Between the two, of the chain's final pass: it will draw into @info's
+ * render pass, not the one the chain was created for. Nothing for any
+ * other pass. The count of images stays. */
+void vulkan_filter_chain_retarget_unbuilt(
+      vulkan_filter_chain_t *chain,
+      unsigned pass_index,
+      const struct vulkan_filter_chain_swapchain_info *info);
+
 /* The prepared pass's modules and pipeline, on any thread, beside the
  * preparation of later passes and the pipelines of others; every one
  * is in before vulkan_filter_chain_finalize(). */

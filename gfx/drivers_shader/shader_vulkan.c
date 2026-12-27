@@ -1994,8 +1994,10 @@ static void slang_chain_notify_sync_index(struct vulkan_filter_chain *chain,
       slang_pass_notify_sync_index(chain->passes[i], index);
 }
 
-/* Compatible render passes retain pipelines, history and feedback. Sync
- * resources grow as needed; viewport-dependent framebuffers resize on draw.
+/* Another target remakes the final pass's pipeline alone: the other
+ * passes draw into their own framebuffers. Pipelines, history and feedback
+ * are kept; sync resources grow as needed; viewport-dependent framebuffers
+ * resize on draw.
  * RETROARCH_VULKAN_REBUILD_ALL=1 forces a full rebuild for comparison. */
 static bool slang_chain_update_swapchain_info(struct vulkan_filter_chain *chain,
       const vulkan_filter_chain_swapchain_info info)
@@ -2011,10 +2013,11 @@ static bool slang_chain_update_swapchain_info(struct vulkan_filter_chain *chain,
 
    if (     !rebuild_all
          && chain->pass_count
-         && chain->alias_initialized
-         && chain->swapchain_info.render_pass == info.render_pass
-         && chain->swapchain_info.format      == info.format)
+         && chain->alias_initialized)
    {
+      bool target_changed =
+            chain->swapchain_info.render_pass != info.render_pass
+         || chain->swapchain_info.format      != info.format;
       for (i = 0; i < chain->pass_count; i++)
          if (chain->passes[i]->pipeline == VK_NULL_HANDLE)
             break;
@@ -2046,8 +2049,21 @@ static bool slang_chain_update_swapchain_info(struct vulkan_filter_chain *chain,
             for (i = 0; i < chain->pass_count; i++)
                chain->passes[i]->sync_index = 0;
          }
+         if (target_changed)
+         {
+            struct slang_pass *last = chain->passes[chain->pass_count - 1];
+            slang_chain_flush(chain);
+            vkDestroyPipeline(last->device, last->pipeline, NULL);
+            last->pipeline              = VK_NULL_HANDLE;
+            last->swapchain_render_pass = info.render_pass;
+            if (!slang_pass_init_pipeline(last))
+               goto rebuild;
+         }
          chain->swapchain_info = info;
-         if (count_changed)
+         if (target_changed)
+            RARCH_DBG("[Vulkan] Shader chain kept: its final pass draws into"
+                  " another target.\n");
+         else if (count_changed)
             RARCH_DBG("[Vulkan] Shader chain kept: the swapchain image count changed.\n");
          else
             RARCH_DBG("[Vulkan] Shader chain kept: the swapchain changed in"
@@ -6393,6 +6409,17 @@ bool vulkan_filter_chain_prepare_pass(
       glslang_filter_chain_filter filter)
 {
    return slang_chain_compile_full_pass(chain, pass_index, filter);
+}
+
+void vulkan_filter_chain_retarget_unbuilt(
+      vulkan_filter_chain_t *chain,
+      unsigned pass_index,
+      const struct vulkan_filter_chain_swapchain_info *info)
+{
+   if (pass_index + 1 != chain->pass_count)
+      return;
+   chain->passes[pass_index]->swapchain_render_pass = info->render_pass;
+   chain->swapchain_info                            = *info;
 }
 
 bool vulkan_filter_chain_build_pipeline(
