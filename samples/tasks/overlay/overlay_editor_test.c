@@ -818,6 +818,12 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(x == 0.2f && y == 0.8f);
    REQUIRE(overlay_editor_hitbox(added, &x, &y, &w, &h));
    REQUIRE(x == 0.2f && y == 0.8f);
+   {
+      float box[4];
+      bool radial;
+      REQUIRE(overlay_editor_lab_box(added, box, &radial));
+      REQUIRE(radial && box[0] == x && box[1] == y && box[2] == w && box[3] == h);
+   }
    REQUIRE(!overlay_editor_add_at(-0.1f, 0.5f, &added));
    REQUIRE(overlay_editor_undo() && overlay_editor_count() == n);
    REQUIRE(overlay_editor_add_at(1.0f, 0.0f, &added));

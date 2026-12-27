@@ -825,6 +825,16 @@ static float editor_reach(unsigned index, const char *suffix, float fallback)
    return *s ? (float)rstrtod(s, NULL) : fallback;
 }
 
+bool overlay_editor_lab_box(unsigned index, float box[4], bool *radial)
+{
+   const char *desc = editor_desc(index, "");
+   const char *shape = editor_component(desc, 3);
+   if (!shape || !strncmp(shape, "none,", 5) || !strncmp(desc, "nul,", 4) || editor_led(index))
+      return false;
+   *radial = !strncmp(shape, "radial,", 7);
+   return overlay_editor_hitbox(index, box, box+1, box+2, box+3);
+}
+
 bool overlay_editor_hitbox(unsigned index, float *cx, float *cy, float *w, float *h)
 {
    float rx, ry, left, right, up, down;

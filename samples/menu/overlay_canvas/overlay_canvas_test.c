@@ -100,6 +100,12 @@ bool overlay_editor_hitbox(unsigned i, float *x, float *y, float *w, float *h)
    return i < control_count;
 }
 
+bool overlay_editor_lab_box(unsigned i, float b[4], bool *radial)
+{
+   *radial = true;
+   return overlay_editor_hitbox(i, b, b+1, b+2, b+3);
+}
+
 bool overlay_editor_place(unsigned i, float x, float y)
 {
    if (marquee_fixture)
@@ -966,6 +972,21 @@ static void check_context_menu(unsigned dims)
 
    edited = true;
    saves = 0;
+   /* Two independent contacts can press and release together. */
+   point(&menu, dims, VIDEO_SCALE_W(dims) / 2, 10, true, MENU_ACTION_NOOP);
+   point(&menu, dims, VIDEO_SCALE_W(dims) / 2, 10, false, MENU_ACTION_NOOP);
+   assert(overlay_canvas_two_touches());
+   overlay_canvas.second_down = true;
+   overlay_canvas.second_pos = VIDEO_POS_PACK(view.x + (int)(view.w * group_x[0]),
+         view.y + (int)(view.h * group_y[0]));
+   point(&menu, dims, x - 40, y, true, MENU_ACTION_NOOP);
+   assert(overlay_canvas.bank->sprites[0].lab_down && overlay_canvas.bank->sprites[1].lab_down);
+   overlay_canvas.second_down = false;
+   point(&menu, dims, x - 40, y, false, MENU_ACTION_NOOP);
+   assert(!overlay_canvas.bank->sprites[0].lab_down && !overlay_canvas.bank->sprites[1].lab_down);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+   assert(!overlay_canvas_two_touches());
+
    /* A held disk press saves in place once, even after the task finishes. */
    x = VIDEO_SCALE_W(dims) * 5 / 8;
    y = view.bar / 2;
@@ -2413,6 +2434,23 @@ int main(void)
    point(&menu, dims, 300, 215, false, MENU_ACTION_NOOP);
    assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
    assert(draws > 100); /* Real raster spans plus handles and hitbox. */
+
+   /* Test a live press, slide outside, release and resume editing. */
+   point(&menu, dims, 300, 15, true, MENU_ACTION_NOOP);
+   point(&menu, dims, 300, 15, false, MENU_ACTION_NOOP);
+   assert(overlay_canvas.lab);
+   point(&menu, dims, 300, 215, true, MENU_ACTION_NOOP);
+   point(&menu, dims, 300, 215, true, MENU_ACTION_LEFT);
+   frame = (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange);
+   assert(frame->lab && frame->selected == frame->count);
+   assert(frame->controls[0].tint && frame->controls[0].scale > 1.0f);
+   point(&menu, dims, 550, 215, true, MENU_ACTION_NOOP);
+   frame = (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange);
+   assert(!frame->controls[0].tint);
+   point(&menu, dims, 550, 215, false, MENU_ACTION_NOOP);
+   point(&menu, dims, 300, 15, true, MENU_ACTION_NOOP);
+   point(&menu, dims, 300, 15, false, MENU_ACTION_NOOP);
+   assert(!overlay_canvas.lab && !begins && selected == 0);
 
    point(&menu, dims, 300, 215, true, MENU_ACTION_NOOP);
    point(&menu, dims, 360, 235, true, MENU_ACTION_NOOP);
