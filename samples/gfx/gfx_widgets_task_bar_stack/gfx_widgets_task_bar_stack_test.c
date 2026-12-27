@@ -1010,6 +1010,81 @@ static void test_notification_burst(void)
    gfx_widgets_deinit(false);
 }
 
+static void achievement_burst(void *data)
+{
+   unsigned i;
+   for (i = 0; i < 500; i++)
+      gfx_widgets_push_achievement((const char*)data, "Details", "12345");
+}
+
+static void test_achievement_queue(void)
+{
+   extern bool stub_reject_animation, stub_reject_timer;
+   extern gfx_timer_ctx_entry_t *stub_capture_timer;
+   extern size_t last_measured_draw_len;
+   gfx_timer_ctx_entry_t timer = {0};
+   char title[] = "Unlock 0";
+   char subtitle[400];
+   unsigned i;
+   if (!widgets_up())
+   {
+      CHECK(false, "achievement widget init");
+      return;
+   }
+   pump(1);
+   memset(subtitle, 'a', sizeof(subtitle) - 1);
+   subtitle[sizeof(subtitle) - 1] = 0;
+   stub_reject_animation = true;
+   stub_capture_timer = &timer;
+   for (i = 0; i < 9; i++)
+   {
+      title[7] = '0' + i;
+      gfx_widgets_push_achievement(title, i == 2 ? subtitle : "Details", "12345");
+   }
+   title[7] = 'X';
+   subtitle[0] = 0;
+   for (i = 0; i < 8; i++)
+   {
+      char expected[] = "Unlock 0";
+      expected[7] = '0' + i;
+      text_record_reset();
+      pump(1);
+      CHECK(y_of(expected) >= 0, "queued unlock keeps FIFO order and caller text");
+      CHECK(last_measured_draw_len == (i == 2 ? sizeof(subtitle) - 1 : 7),
+            "achievement subtitle keeps its original length");
+      CHECK(timer.cb, "rejected slide still starts achievement timer");
+      if (timer.cb)
+         timer.cb(timer.userdata);
+      timer.cb = NULL;
+   }
+   stub_capture_timer = NULL;
+   pump(1);
+   CHECK(!gfx_widget_achievement_popup.visible(), "full ring drops excess unlock");
+   stub_reject_timer = true;
+   gfx_widgets_push_achievement("No timer", "Details", "12345");
+   gfx_widgets_push_achievement("Second", "Details", "12345");
+   pump(3);
+   CHECK(!gfx_widget_achievement_popup.visible(), "failed timers drain without stalling");
+   {
+      char first[] = "First producer";
+      char second[] = "Second producer";
+      sthread_t *writer = sthread_create(achievement_burst, first);
+      CHECK(writer != NULL, "start concurrent unlock producer");
+      achievement_burst(second);
+      pump(4);
+      if (writer)
+         sthread_join(writer);
+      pump(10);
+      CHECK(!gfx_widget_achievement_popup.visible(), "concurrent burst drains and releases slots");
+   }
+   stub_reject_timer = stub_reject_animation = false;
+   gfx_widgets_push_achievement("Active", "Details", "12345");
+   pump(1);
+   CHECK(gfx_widget_achievement_popup.visible(), "new unlock follows rejected timers");
+   gfx_widgets_push_achievement("Pending", "Details", "12345");
+   gfx_widgets_deinit(false);
+}
+
 static void test_screenshot_handoff(void)
 {
    extern unsigned stub_shot_submits, stub_shot_tickers, stub_animation_attempts;
@@ -1389,6 +1464,7 @@ int main(void)
    test_status_length();
    test_progress_priority();
    test_notification_burst();
+   test_achievement_queue();
    test_screenshot_handoff();
    test_rejected_message_animations();
    test_generic_message();

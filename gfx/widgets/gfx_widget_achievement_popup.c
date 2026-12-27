@@ -29,14 +29,6 @@ static mpsc_stack_t gfx_widget_achievement_pending;
 /* Set from any thread: the owner rereads the appearance settings */
 static retro_atomic_int_t gfx_widget_achievement_appearance_dirty;
 
-typedef struct cheevo_popup
-{
-   char* title;
-   char* subtitle;
-   char* badge_name;
-   gfx_surface_t *badge;
-} cheevo_popup;
-
 enum
 {
    ANCHOR_LEFT = 0,
@@ -61,15 +53,63 @@ enum
 struct cheevo_popup_msg
 {
    mpsc_stack_node_t link; /* first: the stack's, from push to drain */
+   gfx_surface_t *badge;
+   size_t title_len;
+   size_t subtitle_len;
    char *title;
    char *subtitle;
    char *badge_name;
-   gfx_surface_t *badge;
 };
+
+/* Short unlocks can move from producer to ring without heap storage.
+ * Long captions and bursts retain their full text in one allocation. */
+struct achievement_slot
+{
+   struct cheevo_popup_msg msg;
+   char text[256];
+   retro_atomic_int_t busy;
+};
+
+static struct achievement_slot achievement_slots[2];
+
+static struct cheevo_popup_msg *achievement_acquire(size_t bytes)
+{
+   struct cheevo_popup_msg *node;
+   unsigned i;
+   if (bytes <= sizeof(achievement_slots[0].text))
+      for (i = 0; i < ARRAY_SIZE(achievement_slots); i++)
+      {
+         struct achievement_slot *slot = &achievement_slots[i];
+         if (retro_atomic_cas_int(&slot->busy, 0, 1))
+         {
+            slot->msg.title = slot->text;
+            return &slot->msg;
+         }
+      }
+   if (bytes > (size_t)-1 - sizeof(*node))
+      return NULL;
+   node = (struct cheevo_popup_msg*)malloc(sizeof(*node) + bytes);
+   if (node)
+      node->title = (char*)(node + 1);
+   return node;
+}
+
+static void achievement_release(struct cheevo_popup_msg *node)
+{
+   unsigned i;
+   gfx_surface_free(node->badge);
+   for (i = 0; i < ARRAY_SIZE(achievement_slots); i++)
+      if (node == &achievement_slots[i].msg)
+      {
+         retro_atomic_store_release_int(&achievement_slots[i].busy, 0);
+         return;
+      }
+   free(node);
+}
 
 struct gfx_widget_achievement_popup_state
 {
-   cheevo_popup queue[CHEEVO_QUEUE_SIZE]; /* ptr alignment */
+   struct cheevo_popup_msg *queue[CHEEVO_QUEUE_SIZE];
    const dispgfx_widget_t* dispwidget_ptr;
    int queue_read_index;
    int queue_write_index;
@@ -85,6 +125,7 @@ struct gfx_widget_achievement_popup_state
    float target_v;         /* Vertical sliding target, 0.0 to 0.5, convert to screen-space before use */
    uint8_t anchor_h;       /* Horizontal anchor */
    uint8_t anchor_v;       /* Vertical anchor */
+   bool advance_pending;
    bool padding_auto;      /* Should we use target h/v or grab pixel values from p_dispwidget? */
 };
 
@@ -120,20 +161,21 @@ static void gfx_widget_achievement_popup_drain_free(void)
    {
       struct cheevo_popup_msg *node = (struct cheevo_popup_msg *)link;
       link = link->next;
-      free(node->title);
-      free(node->subtitle);
-      free(node->badge_name);
-      gfx_surface_free(node->badge);
-      free(node);
+      achievement_release(node);
    }
 }
 
 static void gfx_widget_achievement_popup_free_all(gfx_widget_achievement_popup_state_t* state)
 {
+   uintptr_t tag = (uintptr_t)&state->timer;
+   gfx_animation_kill_widget_by_tag(&tag);
+   tag = (uintptr_t)&state->unfold;
+   gfx_animation_kill_widget_by_tag(&tag);
+   state->advance_pending = false;
    gfx_widget_achievement_popup_drain_free();
    if (state->queue_read_index >= 0)
    {
-      while (state->queue[state->queue_read_index].title)
+      while (state->queue[state->queue_read_index])
          gfx_widget_achievement_popup_free_current(state);
    }
 }
@@ -158,9 +200,9 @@ static void gfx_widget_achievement_popup_frame(void* data, void* userdata)
 {
    gfx_widget_achievement_popup_state_t* state = &p_w_achievement_popup_st;
 
-   /* if there's nothing in the queue, just bail */
-   if (state->queue_read_index < 0
-      || !state->queue[state->queue_read_index].title)
+   struct cheevo_popup_msg *msg;
+   if (state->queue_read_index < 0 ||
+       !(msg = state->queue[state->queue_read_index]))
       return;
 
    {
@@ -176,7 +218,7 @@ static void gfx_widget_achievement_popup_frame(void* data, void* userdata)
       int screen_pos_x            = 0;
       int screen_pos_y            = 0;
       /* Slight additional offset for title/subtitle while unfolding */
-      unsigned text_unfold_offset = ((1.0f - state->unfold) * state->width) * 0.5;
+      int text_unfold_offset      = (int)((1.0f - state->unfold) * state->width * 0.5f);
       /* Whether gfx scissoring should occur, partially hiding popup */
       bool is_folding             = fabs(state->unfold - 1.0f) > 0.01;
 
@@ -224,15 +266,15 @@ static void gfx_widget_achievement_popup_frame(void* data, void* userdata)
       gfx_display_set_alpha(p_dispwidget->backdrop_orig, DEFAULT_BACKDROP);
 
       /* Badge wasn't ready. See if it's become available */
-      if (!state->queue[state->queue_read_index].badge &&
-         state->queue[state->queue_read_index].badge_name)
+      if (!msg->badge &&
+         msg->badge_name)
       {
-         state->queue[state->queue_read_index].badge =
-            rcheevos_get_badge_texture(state->queue[state->queue_read_index].badge_name, false, false);
+         msg->badge =
+            rcheevos_get_badge_texture(msg->badge_name, false, false);
       }
 
       /* Default Badge */
-      if (!state->queue[state->queue_read_index].badge)
+      if (!msg->badge)
       {
          /* Backdrop */
          gfx_display_draw_quad(
@@ -290,7 +332,7 @@ static void gfx_widget_achievement_popup_frame(void* data, void* userdata)
             p_disp,
             VIDEO_SCALE_PACK(video_width, video_height),
             VIDEO_SCALE_PACK(state->height, state->height),
-            GFX_SURFACE_HANDLE(state->queue[state->queue_read_index].badge),
+            GFX_SURFACE_HANDLE(msg->badge),
             screen_pos_x,
             screen_pos_y,
             0.0f, /* rad */
@@ -327,11 +369,11 @@ static void gfx_widget_achievement_popup_frame(void* data, void* userdata)
          NULL);
 
       /* Title */
-      gfx_widgets_draw_text(
+      gfx_widgets_draw_text_len(
          &p_dispwidget->gfx_widget_fonts.regular,
-         state->queue[state->queue_read_index].title,
-         screen_pos_x + state->height - text_unfold_offset
-         + p_dispwidget->simple_widget_padding,
+         msg->title, msg->title_len,
+         screen_pos_x + (int)(state->height + p_dispwidget->simple_widget_padding)
+         - text_unfold_offset,
          screen_pos_y
          + p_dispwidget->gfx_widget_fonts.regular.line_height
          + p_dispwidget->gfx_widget_fonts.regular.line_ascender,
@@ -343,11 +385,11 @@ static void gfx_widget_achievement_popup_frame(void* data, void* userdata)
       /* Subtitle */
 
       /* TODO: is a ticker necessary ? */
-      gfx_widgets_draw_text(
+      gfx_widgets_draw_text_len(
          &p_dispwidget->gfx_widget_fonts.regular,
-         state->queue[state->queue_read_index].subtitle,
-         screen_pos_x + state->height - text_unfold_offset
-         + p_dispwidget->simple_widget_padding,
+         msg->subtitle, msg->subtitle_len,
+         screen_pos_x + (int)(state->height + p_dispwidget->simple_widget_padding)
+         - text_unfold_offset,
          screen_pos_y + state->height
          - p_dispwidget->gfx_widget_fonts.regular.line_height
          - p_dispwidget->gfx_widget_fonts.regular.line_descender,
@@ -373,27 +415,8 @@ static void gfx_widget_achievement_popup_frame(void* data, void* userdata)
 static void gfx_widget_achievement_popup_free_current(
    gfx_widget_achievement_popup_state_t* state)
 {
-   if (state->queue[state->queue_read_index].title)
-   {
-      free(state->queue[state->queue_read_index].title);
-      state->queue[state->queue_read_index].title = NULL;
-   }
-
-   if (state->queue[state->queue_read_index].subtitle)
-   {
-      free(state->queue[state->queue_read_index].subtitle);
-      state->queue[state->queue_read_index].subtitle = NULL;
-   }
-
-   if (state->queue[state->queue_read_index].badge_name)
-   {
-      free(state->queue[state->queue_read_index].badge_name);
-      state->queue[state->queue_read_index].badge_name = NULL;
-   }
-
-   gfx_surface_free(state->queue[state->queue_read_index].badge);
-   state->queue[state->queue_read_index].badge = NULL;
-
+   achievement_release(state->queue[state->queue_read_index]);
+   state->queue[state->queue_read_index] = NULL;
    state->queue_read_index = (state->queue_read_index + 1) % ARRAY_SIZE(state->queue);
 }
 
@@ -401,14 +424,13 @@ static void gfx_widget_achievement_popup_next(void* userdata)
 {
    gfx_widget_achievement_popup_state_t* state = &p_w_achievement_popup_st;
 
-
    if (state->queue_read_index >= 0)
    {
-      if (state->queue[state->queue_read_index].title)
+      if (state->queue[state->queue_read_index])
          gfx_widget_achievement_popup_free_current(state);
 
       /* start the next popup (if present) */
-      if (state->queue[state->queue_read_index].title)
+      if (state->queue[state->queue_read_index])
          gfx_widget_achievement_popup_start(state);
    }
 
@@ -418,19 +440,20 @@ static void gfx_widget_achievement_popup_dismiss(void* userdata)
 {
    gfx_animation_ctx_entry_t entry;
    gfx_widget_achievement_popup_state_t* state = &p_w_achievement_popup_st;
-   const dispgfx_widget_t* p_dispwidget = (const dispgfx_widget_t*)
-      state->dispwidget_ptr;
 
    /* Slide off-screen */
    entry.cb             = gfx_widget_achievement_popup_next;
    entry.duration       = MSG_QUEUE_ANIMATION_DURATION;
    entry.easing_enum    = EASING_OUT_QUAD;
    entry.subject        = &state->slide_v;
-   entry.tag            = p_dispwidget->gfx_widgets_generic_tag;
+   entry.tag            = (uintptr_t)&state->unfold;
    entry.target_value   = 0.0f;
    entry.userdata       = NULL;
 
-   gfx_animation_push_widget(&entry);
+   /* Defer a rejected dismissal to avoid recursively starting every
+    * queued popup when animation storage is exhausted. */
+   if (!gfx_animation_push_widget(&entry))
+      state->advance_pending = true;
 }
 
 static void gfx_widget_achievement_popup_fold(void* userdata)
@@ -438,19 +461,22 @@ static void gfx_widget_achievement_popup_fold(void* userdata)
    gfx_animation_ctx_entry_t anim_fold;
    gfx_animation_ctx_entry_t anim_slide;
    gfx_widget_achievement_popup_state_t* state = &p_w_achievement_popup_st;
-   const dispgfx_widget_t* p_dispwidget = (const dispgfx_widget_t*)
-      state->dispwidget_ptr;
 
    /* Fold */
    anim_fold.cb           = gfx_widget_achievement_popup_dismiss;
    anim_fold.duration     = MSG_QUEUE_ANIMATION_DURATION;
    anim_fold.easing_enum  = EASING_OUT_QUAD;
    anim_fold.subject      = &state->unfold;
-   anim_fold.tag          = p_dispwidget->gfx_widgets_generic_tag;
+   anim_fold.tag          = (uintptr_t)&state->unfold;
    anim_fold.target_value = 0.0f;
    anim_fold.userdata     = NULL;
 
-   gfx_animation_push_widget(&anim_fold);
+   if (!gfx_animation_push_widget(&anim_fold))
+   {
+      state->unfold = state->slide_h = 0.0f;
+      gfx_widget_achievement_popup_dismiss(NULL);
+      return;
+   }
 
    /* Slide horizontal (if required) */
    if (state->anchor_h != ANCHOR_LEFT)
@@ -459,11 +485,12 @@ static void gfx_widget_achievement_popup_fold(void* userdata)
       anim_slide.duration     = MSG_QUEUE_ANIMATION_DURATION;
       anim_slide.easing_enum  = EASING_OUT_QUAD;
       anim_slide.subject      = &state->slide_h;
-      anim_slide.tag          = p_dispwidget->gfx_widgets_generic_tag;
+      anim_slide.tag          = (uintptr_t)&state->unfold;
       anim_slide.target_value = 0.0f;
       anim_slide.userdata     = NULL;
 
-      gfx_animation_push_widget(&anim_slide);
+      if (!gfx_animation_push_widget(&anim_slide))
+         state->slide_h = anim_slide.target_value;
    }
 }
 
@@ -473,19 +500,18 @@ static void gfx_widget_achievement_popup_unfold(void* userdata)
    gfx_animation_ctx_entry_t anim_unfold;
    gfx_animation_ctx_entry_t anim_slide;
    gfx_widget_achievement_popup_state_t* state = &p_w_achievement_popup_st;
-   const dispgfx_widget_t* p_dispwidget = (const dispgfx_widget_t*)
-      state->dispwidget_ptr;
 
    /* Unfold */
    anim_unfold.cb           = NULL;
    anim_unfold.duration     = MSG_QUEUE_ANIMATION_DURATION;
    anim_unfold.easing_enum  = EASING_OUT_QUAD;
    anim_unfold.subject      = &state->unfold;
-   anim_unfold.tag          = p_dispwidget->gfx_widgets_generic_tag;
+   anim_unfold.tag          = (uintptr_t)&state->unfold;
    anim_unfold.target_value = 1.0f;
    anim_unfold.userdata     = NULL;
 
-   gfx_animation_push_widget(&anim_unfold);
+   if (!gfx_animation_push_widget(&anim_unfold))
+      state->unfold = 1.0f;
 
    /* Slide horizontal (if required) */
    if (state->anchor_h != ANCHOR_LEFT)
@@ -494,11 +520,12 @@ static void gfx_widget_achievement_popup_unfold(void* userdata)
       anim_slide.duration     = MSG_QUEUE_ANIMATION_DURATION;
       anim_slide.easing_enum  = EASING_OUT_QUAD;
       anim_slide.subject      = &state->slide_h;
-      anim_slide.tag          = p_dispwidget->gfx_widgets_generic_tag;
+      anim_slide.tag          = (uintptr_t)&state->unfold;
       anim_slide.target_value = 1.0f;
       anim_slide.userdata     = NULL;
 
-      gfx_animation_push_widget(&anim_slide);
+      if (!gfx_animation_push_widget(&anim_slide))
+         state->slide_h = anim_slide.target_value;
    }
 
    /* Wait before folding */
@@ -506,7 +533,11 @@ static void gfx_widget_achievement_popup_unfold(void* userdata)
    timer.duration = MSG_QUEUE_ANIMATION_DURATION + CHEEVO_NOTIFICATION_DURATION;
    timer.userdata = NULL;
 
-   gfx_animation_timer_start_widget(&state->timer, &timer);
+   if (!gfx_animation_timer_start_widget(&state->timer, &timer))
+   {
+      gfx_animation_kill_widget_by_tag(&anim_unfold.tag);
+      state->advance_pending = true;
+   }
 }
 
 static void gfx_widgets_update_cheevos_appearance_state(void)
@@ -552,15 +583,13 @@ static void gfx_widget_achievement_popup_start(
    const dispgfx_widget_t* p_dispwidget = (const dispgfx_widget_t*)
       state->dispwidget_ptr;
 
+   const struct cheevo_popup_msg *msg = state->queue[state->queue_read_index];
+   int title_width = font_driver_get_message_width(
+         p_dispwidget->gfx_widget_fonts.regular.font, msg->title, msg->title_len, 1.0f);
+   int subtitle_width = font_driver_get_message_width(
+         p_dispwidget->gfx_widget_fonts.regular.font, msg->subtitle, msg->subtitle_len, 1.0f);
    state->height = p_dispwidget->gfx_widget_fonts.regular.line_height * 4.0f;
-   state->width = MAX(
-      font_driver_get_message_width(
-         p_dispwidget->gfx_widget_fonts.regular.font,
-         state->queue[state->queue_read_index].title, strlen(state->queue[state->queue_read_index].title), 1.0f),
-      font_driver_get_message_width(
-         p_dispwidget->gfx_widget_fonts.regular.font,
-         state->queue[state->queue_read_index].subtitle, strlen(state->queue[state->queue_read_index].subtitle), 1.0f)
-   );
+   state->width = MAX(0, MAX(title_width, subtitle_width));
    state->width += p_dispwidget->simple_widget_padding * 2;
    state->unfold = 0.0f;
    state->slide_h = 0.0f;
@@ -576,28 +605,46 @@ static void gfx_widget_achievement_popup_start(
    anim_slide.duration = MSG_QUEUE_ANIMATION_DURATION;
    anim_slide.easing_enum = EASING_OUT_QUAD;
    anim_slide.subject = &state->slide_v;
-   anim_slide.tag = p_dispwidget->gfx_widgets_generic_tag;
+   anim_slide.tag = (uintptr_t)&state->unfold;
    anim_slide.target_value = 1.0f;
    anim_slide.userdata = NULL;
 
-   gfx_animation_push_widget(&anim_slide);
+   if (!gfx_animation_push_widget(&anim_slide))
+   {
+      state->slide_v = 1.0f;
+      gfx_widget_achievement_popup_unfold(NULL);
+   }
 }
 
 static void gfx_widgets_push_achievement_state(const char* title, const char* subtitle, const char* badge)
 {
    struct cheevo_popup_msg *node;
 
-   gfx_surface_t *badge_s = rcheevos_get_badge_texture(badge, false, true);
-
-   if (!(node = (struct cheevo_popup_msg *)malloc(sizeof(*node))))
+   gfx_surface_t *badge_s;
+   size_t title_size, subtitle_size, badge_size;
+   if (!title || !subtitle || !badge)
+      return;
+   title_size = strlen(title) + 1;
+   subtitle_size = strlen(subtitle) + 1;
+   if (title_size > (size_t)-1 - subtitle_size)
+      return;
+   badge_s = rcheevos_get_badge_texture(badge, false, true);
+   badge_size = badge_s ? 0 : strlen(badge) + 1;
+   if (badge_size > (size_t)-1 - title_size - subtitle_size ||
+         !(node = achievement_acquire(title_size + subtitle_size + badge_size)))
    {
       gfx_surface_free(badge_s);
       return;
    }
-   node->title      = strdup(title);
-   node->subtitle   = strdup(subtitle);
-   node->badge      = badge_s;
-   node->badge_name = badge_s ? NULL : strdup(badge);
+   node->title_len = title_size - 1;
+   node->subtitle_len = subtitle_size - 1;
+   node->subtitle = node->title + title_size;
+   node->badge = badge_s;
+   node->badge_name = badge_size ? node->subtitle + subtitle_size : NULL;
+   memcpy(node->title, title, title_size);
+   memcpy(node->subtitle, subtitle, subtitle_size);
+   if (badge_size)
+      memcpy(node->badge_name, badge, badge_size);
 
    mpsc_stack_push(&gfx_widget_achievement_pending, &node->link);
 }
@@ -621,6 +668,12 @@ static void gfx_widget_achievement_popup_iterate(void *user_data,
    mpsc_stack_node_t *link =
          mpsc_stack_reverse(mpsc_stack_drain(&gfx_widget_achievement_pending));
 
+   if (state->advance_pending)
+   {
+      state->advance_pending = false;
+      gfx_widget_achievement_popup_next(NULL);
+   }
+
    if (     retro_atomic_load_relaxed_int(
                &gfx_widget_achievement_appearance_dirty)
          && retro_atomic_cas_int(
@@ -630,37 +683,17 @@ static void gfx_widget_achievement_popup_iterate(void *user_data,
    while (link)
    {
       struct cheevo_popup_msg *node = (struct cheevo_popup_msg *)link;
-      int start_notification = 1;
+      bool start_notification;
       link = link->next;
-
       if (state->queue_read_index < 0)
-      {
-         memset(&state->queue, 0, sizeof(state->queue));
          state->queue_read_index = 0;
-      }
-
-      if (state->queue_write_index == state->queue_read_index)
+      if (state->queue[state->queue_write_index])
       {
-         if (state->queue[state->queue_write_index].title)
-         {
-            /* ring full: this popup is dropped whole */
-            free(node->title);
-            free(node->subtitle);
-            free(node->badge_name);
-            gfx_surface_free(node->badge);
-            free(node);
-            continue;
-         }
+         achievement_release(node);
+         continue;
       }
-      else
-         start_notification = 0; /* one is already being displayed */
-
-      state->queue[state->queue_write_index].badge       = node->badge;
-      state->queue[state->queue_write_index].title       = node->title;
-      state->queue[state->queue_write_index].subtitle    = node->subtitle;
-      state->queue[state->queue_write_index].badge_name  = node->badge_name;
-      free(node);
-
+      start_notification = state->queue_read_index == state->queue_write_index;
+      state->queue[state->queue_write_index] = node;
       state->queue_write_index =
             (state->queue_write_index + 1) % ARRAY_SIZE(state->queue);
 
@@ -673,7 +706,7 @@ static bool gfx_widget_achievement_popup_visible(void)
 {
    gfx_widget_achievement_popup_state_t *state = &p_w_achievement_popup_st;
    return state->queue_read_index >= 0
-      && state->queue[state->queue_read_index].title;
+      && state->queue[state->queue_read_index];
 }
 
 const gfx_widget_t gfx_widget_achievement_popup = {

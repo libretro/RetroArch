@@ -486,7 +486,15 @@ STUB_WIDGET(gfx_widget_progress_message);
 #endif
 STUB_WIDGET(gfx_widget_load_content_animation);
 STUB_WIDGET(gfx_widget_camera_pip);
+#ifdef TEST_ACHIEVEMENT_WIDGET
+gfx_surface_t *rcheevos_get_badge_texture(const char *badge, bool locked, bool download)
+{
+   (void)badge; (void)locked; (void)download;
+   return NULL;
+}
+#else
 STUB_WIDGET(gfx_widget_achievement_popup);
+#endif
 STUB_WIDGET(gfx_widget_leaderboard_display);
 STUB_WIDGET(gfx_widget_netplay_chat);
 STUB_WIDGET(gfx_widget_netplay_ping);
