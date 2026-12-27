@@ -17970,6 +17970,24 @@ bool audio_compute_buffer_statistics(audio_statistics_t *stats)
    if (!(AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_CONTROL))
       return false;
 
+   low_water_size  = (unsigned)(audio_st->buffer_size * 3 / 4);
+   high_water_size = (unsigned)(audio_st->buffer_size     / 4);
+
+   /* Skip the initial sample as before. Count both thresholds while
+    * the sample is in hand, giving the low watermark precedence. */
+   for (i = 1; i < samples; i++)
+   {
+      unsigned avail = audio_st->free_samples_buf[i];
+      if (avail >= low_water_size)
+         low_water_count++;
+      else if (avail <= high_water_size)
+         high_water_count++;
+#if !defined(WARPUP) && (!defined(_MSC_VER) || _MSC_VER > 1200)
+      accum            += avail;
+      accum_var        += (uint64_t)avail * avail;
+#endif
+   }
+
 #ifdef WARPUP
    /* uint64 to double not implemented, fair chance
     * signed int64 to double doesn't exist either */
@@ -17980,16 +17998,11 @@ bool audio_compute_buffer_statistics(audio_statistics_t *stats)
     * to double not implemented, use signed __int64 */
    (void)stddev;
 #else
-   for (i = 1; i < samples; i++)
-      accum += audio_st->free_samples_buf[i];
-
    avg = (unsigned)(accum / (samples - 1));
 
-   for (i = 1; i < samples; i++)
-   {
-      int64_t diff = (int64_t)avg - audio_st->free_samples_buf[i];
-      accum_var   += (uint64_t)(diff * diff);
-   }
+   /* Expand the squared differences around the truncated mean.
+    * Unsigned products can wrap and cancel without losing precision. */
+   accum_var -= avg * (2 * accum - (uint64_t)(samples - 1) * avg);
 
    stddev                                = (unsigned)
       sqrt((double)accum_var / (samples - 2));
@@ -17999,17 +18012,6 @@ bool audio_compute_buffer_statistics(audio_statistics_t *stats)
    stats->std_deviation_percentage       = ((float)stddev
          / audio_st->buffer_size)  * 100.0;
 #endif
-
-   low_water_size  = (unsigned)(audio_st->buffer_size * 3 / 4);
-   high_water_size = (unsigned)(audio_st->buffer_size     / 4);
-
-   for (i = 1; i < samples; i++)
-   {
-      if (audio_st->free_samples_buf[i] >= low_water_size)
-         low_water_count++;
-      else if (audio_st->free_samples_buf[i] <= high_water_size)
-         high_water_count++;
-   }
 
    stats->close_to_underrun      = (100.0f * low_water_count)  / (samples - 1);
    stats->close_to_blocking      = (100.0f * high_water_count) / (samples - 1);
