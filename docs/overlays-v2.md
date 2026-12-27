@@ -154,7 +154,9 @@ The same panel offers four per-stick settings in v2 presets.
   recenter setting.
 
 Choose **Test Stick** and drag the thumb to see X and Y percentages.
-The D-pad also lets you step through positions. OK or Back ends the test.
+The white cross shows your input and the teal square shows the output.
+The dotted amber circle marks the deadzone. The D-pad lets you step
+through positions. OK or Back ends the test.
 The preview uses the same recenter zone and elliptical pickup area as gameplay. It shows
 overlay output before any global or core-specific input processing.
 

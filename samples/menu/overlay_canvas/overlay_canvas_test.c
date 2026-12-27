@@ -1371,6 +1371,27 @@ static void check_tools(unsigned dims, bool touch)
    choose_context_item(dims, MSG_OVERLAY_EDIT_ANALOG_SETTINGS);
    choose_context_item(dims, MSG_OVERLAY_EDIT_TEST_STICK);
    assert(overlay_canvas.context.stick_test);
+   {
+      struct canvas_panel p;
+      struct canvas_context *test = &overlay_canvas.context;
+      unsigned portrait_dims = VIDEO_SCALE_PACK(360, 800);
+      int bx, by;
+      overlay_canvas_panel(portrait_dims, test, &p);
+      assert(p.w <= 360 && p.row * p.count <= 400);
+      overlay_canvas_stick_plot(NULL, portrait_dims, paint, label, test, &p);
+      overlay_canvas_panel(dims, test, &p);
+      if (VIDEO_SCALE_W(dims) >= VIDEO_SCALE_H(dims))
+         assert(p.w <= VIDEO_SCALE_W(dims) / 2);
+      else
+         assert(p.row * p.count <= VIDEO_SCALE_H(dims) / 2);
+      assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
+      bx = p.x + p.w / 2;
+      by = p.y + 5 * p.row + p.row / 2;
+      point(&menu, dims, bx, by, true, MENU_ACTION_NOOP);
+      point(&menu, dims, bx, by, false, MENU_ACTION_NOOP);
+      assert(!test->stick_test && test->open);
+      choose_context_item(dims, MSG_OVERLAY_EDIT_TEST_STICK);
+   }
    point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);
    assert(!overlay_canvas.context.stick_out_x);
    point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);
@@ -1386,6 +1407,7 @@ static void check_tools(unsigned dims, bool touch)
       assert(!overlay_canvas.context.stick_out_x);
       point(&menu, dims, px - v.w / 4, py, true, MENU_ACTION_NOOP);
       assert(overlay_canvas.context.stick_out_x < 0);
+      assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
       point(&menu, dims, px, py, false, MENU_ACTION_NOOP);
       assert(!overlay_canvas.context.stick_out_x && !overlay_canvas.context.stick_base_x);
       overlay_canvas.context.stick.floating = false;

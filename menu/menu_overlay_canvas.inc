@@ -1324,6 +1324,17 @@ static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx
    panel->row = MIN(panel->row, (h - bar) / rows);
    height = panel->row * rows;
    panel->w = sheet ? w : MIN(w, MAX(240, MIN(w, h) / 3));
+   if (ctx->stick_test)
+   {
+      /* Keep the plot clear of the stick, including pointer-opened menus. */
+      panel->row = MIN(MAX(44, MIN(w, h) / 16), MIN(w / 5, (h - bar) / 6));
+      panel->row = MIN(panel->row, w >= h ? w / 10 : (h - bar) / 12);
+      panel->w = 5 * panel->row;
+      panel->count = 6;
+      panel->x = ctx->x > 0.5f ? 0 : w - panel->w;
+      panel->y = ctx->y > 0.5f ? bar : h - 6 * panel->row;
+      return;
+   }
    if (ctx->at_pointer)
    {
       int x = VIDEO_POS_X(ctx->anchor);
@@ -1854,6 +1865,8 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
 #endif
       if (!dismiss && choice == MSG_OVERLAY_EDIT_TEST_STICK)
       {
+         float rw, rh;
+         overlay_editor_bounds(*overlay_canvas.selection, false, &ctx->x, &ctx->y, &rw, &rh);
          ctx->stick_test = true;
          ctx->stick_parent = overlay_editor_group_parent(*overlay_canvas.selection);
          return MSG_UNKNOWN;
@@ -2305,7 +2318,15 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       }
       if (ctx->stick_test)
       {
-         overlay_canvas_test_stick(ctx, i, x, y, down, right, action);
+         bool back = right;
+         if (down && !overlay_canvas.pressed)
+         {
+            struct canvas_panel panel;
+            overlay_canvas_panel(dims, ctx, &panel);
+            back |= pointer_x >= panel.x && pointer_x < panel.x + panel.w &&
+                  pointer_y >= panel.y + 5 * panel.row && pointer_y < panel.y + 6 * panel.row;
+         }
+         overlay_canvas_test_stick(ctx, i, x, y, down, back, action);
          overlay_canvas.last_pos = hw->pos;
          overlay_canvas_publish();
          return;
@@ -3050,6 +3071,54 @@ static void overlay_canvas_color_draw(void *ctx, unsigned dims,
          c->channel, 4, MSG_OVERLAY_EDIT_APPLY_COLOR);
 }
 
+/* Plot normalized input and output in the same space. Reuse the frame
+ * snapshot and grid primitives on both software and hardware menus. */
+static void overlay_canvas_stick_plot(void *ctx, unsigned dims,
+      menu_grid_rect_t rect, menu_grid_label_t label,
+      const struct canvas_context *test, const struct canvas_panel *panel)
+{
+   static const float quadrant[][2] = {
+      {1, 0}, {0.92388f, 0.38268f}, {0.70711f, 0.70711f}, {0.38268f, 0.92388f}
+   };
+   int row = panel->row;
+   int cx = panel->x + panel->w / 2, cy = panel->y + 2 * row;
+   int u = MAX(1, row / 24), r = MIN(row * 7 / 4, 2 * row - 4 * u);
+   int x, y;
+   char values[48];
+   if (row < 8)
+      return;
+   rect(ctx, dims, panel->x, panel->y, panel->w, 5 * row, 0xff172028);
+   rect(ctx, dims, cx - r, cy, 2 * r + 1, u, 0xff526575);
+   rect(ctx, dims, cx, cy - r, u, 2 * r + 1, 0xff526575);
+   if (test->stick.deadzone)
+   {
+      unsigned i;
+      float radius = r * test->stick.deadzone * 0.01f;
+      for (i = 0; i < ARRAY_SIZE(quadrant); i++)
+      {
+         int a = (int)(radius * quadrant[i][0] + 0.5f);
+         int b = (int)(radius * quadrant[i][1] + 0.5f);
+         rect(ctx, dims, cx+a-u, cy+b-u, 2*u, 2*u, 0xffedb857);
+         rect(ctx, dims, cx-b-u, cy+a-u, 2*u, 2*u, 0xffedb857);
+         rect(ctx, dims, cx-a-u, cy-b-u, 2*u, 2*u, 0xffedb857);
+         rect(ctx, dims, cx+b-u, cy-a-u, 2*u, 2*u, 0xffedb857);
+      }
+   }
+   x = cx + (int)(r * MAX(-1.0f, MIN(1.0f, test->stick_x)));
+   y = cy + (int)(r * MAX(-1.0f, MIN(1.0f, test->stick_y)));
+   rect(ctx, dims, x - 4*u, y - u, 8*u, 2*u, 0xffffffff);
+   rect(ctx, dims, x - u, y - 4*u, 2*u, 8*u, 0xffffffff);
+   x = cx + (int)(r * test->stick_out_x);
+   y = cy + (int)(r * test->stick_out_y);
+   rect(ctx, dims, x - 2*u, y - 2*u, 4*u, 4*u, 0xff48dacc);
+   snprintf(values, sizeof(values), "X %+d%%   Y %+d%%",
+         (int)(test->stick_out_x * 100), (int)(test->stick_out_y * 100));
+   label(ctx, dims, cx, panel->y + 4 * row + row / 2, row / 3, values, 0xff48dacc);
+   rect(ctx, dims, panel->x, panel->y + 5 * row, panel->w, row, 0xff343c47);
+   label(ctx, dims, cx, panel->y + 5 * row + row / 2, row / 3,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK), 0xffffffff);
+}
+
 static void overlay_canvas_draw(void *ctx, unsigned dims,
       menu_grid_rect_t rect, menu_grid_label_t label, menu_grid_span_t blend)
 {
@@ -3283,6 +3352,11 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
    {
       struct canvas_panel panel;
       overlay_canvas_panel(dims, &frame->context, &panel);
+      if (frame->context.stick_test)
+      {
+         overlay_canvas_stick_plot(ctx, dims, rect, label, &frame->context, &panel);
+         return;
+      }
       for (i = 0; i < panel.count; i++)
       {
          int top = panel.y + i * panel.row;
@@ -3303,17 +3377,7 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
             text = prompt;
          }
          if (choice == MSG_OVERLAY_EDIT_TEST_STICK)
-         {
-            if (frame->context.stick_test)
-            {
-               snprintf(prompt, sizeof(prompt), "X %+d%%   Y %+d%%",
-                     (int)(frame->context.stick_out_x * 100),
-                     (int)(frame->context.stick_out_y * 100));
-               text = prompt;
-            }
-            else
-               text = msg_hash_to_str(choice);
-         }
+            text = msg_hash_to_str(choice);
          else if (choice == MSG_OVERLAY_EDIT_TEST_TOGGLE)
          {
             snprintf(prompt, sizeof(prompt), "%s  %s", msg_hash_to_str(choice),
