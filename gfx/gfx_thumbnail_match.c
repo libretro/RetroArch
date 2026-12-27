@@ -537,6 +537,7 @@ struct gfx_thumbnail_match_index
    unsigned types; /* the types any record has */
    bool finalized;
    bool owns_loose;
+   bool distinct_loose; /* At least one title differs after loose folding. */
    bool borrowed_scratch;
    uint8_t inline_used;
    char inline_text[64]; /* Stable across record growth and sorting. */
@@ -1547,6 +1548,10 @@ bool gfx_thumbnail_match_index_add_types(gfx_thumbnail_match_index_t *idx,
          || !gtm_store_keys(idx, r, p))
       return false;
    gtm_record_metadata(r, p, stem_len, ext, types);
+   /* Both orders break ties by filename. Shared title spans therefore
+    * need neither a pointer array nor a second sort. */
+   if (r->loose_offset || r->ltlen != r->tlen)
+      idx->distinct_loose = true;
 publish:
    *slot        = (uint32_t)(++idx->count);
    idx->types  |= types;
@@ -1675,7 +1680,7 @@ bool gfx_thumbnail_match_index_finalize_step(gfx_thumbnail_match_index_t *idx)
          free(idx->parse);
       /* At full capacity the half-loaded filename table can be an
        * exact fit for the loose order. Sorting overwrites every slot. */
-      if (idx->count > 1 && idx->count == idx->cap
+      if (idx->distinct_loose && idx->count > 1 && idx->count == idx->cap
             && idx->names_cap * sizeof(*idx->names)
                == idx->count * sizeof(*idx->by_loose))
       {
@@ -1698,10 +1703,11 @@ bool gfx_thumbnail_match_index_finalize_step(gfx_thumbnail_match_index_t *idx)
          size_t pool_end = GTM_POOL_BLOCK;
          /* Records cannot grow after sorting starts. Their unused tail
           * is pointer-aligned and outside both merge ranges. */
-         if (idx->count <= (idx->cap - idx->count) * sizeof(*idx->recs)
+         if (idx->distinct_loose
+               && idx->count <= (idx->cap - idx->count) * sizeof(*idx->recs)
                   / sizeof(*idx->by_loose))
             idx->by_loose = (const struct gtm_rec**)(idx->recs + idx->count);
-         else if (!idx->owns_loose)
+         else if (idx->distinct_loose && !idx->owns_loose)
          {
             size_t bytes = idx->count * sizeof(*idx->by_loose);
             /* Listing has ended. Work back from the pointer-aligned
@@ -1748,7 +1754,7 @@ bool gfx_thumbnail_match_index_finalize_step(gfx_thumbnail_match_index_t *idx)
    if (gfx_thumbnail_match_sort_step(&idx->work.sort))
       return true;
    /* The titles are sorted; the loose order points at them. */
-   if (idx->order.filled < idx->count)
+   if (idx->by_loose && idx->order.filled < idx->count)
    {
       size_t i = idx->order.filled;
       size_t end = (idx->count - i > GFX_THUMBNAIL_MATCH_SORT_STEP)
@@ -1761,6 +1767,15 @@ bool gfx_thumbnail_match_index_finalize_step(gfx_thumbnail_match_index_t *idx)
                idx->scratch, idx->count, sizeof(*idx->by_loose),
                gtm_cmp_loose);
       return true;
+   }
+   /* Different folds can still have the same ordering. The ordered
+    * scan then completes without moving any of the initial pointers. */
+   if (idx->by_loose && !idx->work.sort.moved)
+   {
+      if (idx->owns_loose)
+         free((void*)idx->by_loose);
+      idx->owns_loose = false;
+      idx->by_loose = NULL;
    }
    if (!idx->borrowed_scratch)
       free(idx->scratch);
@@ -1831,7 +1846,7 @@ static size_t gtm_first_loose(const gfx_thumbnail_match_index_t *idx,
    while (lo < hi)
    {
       size_t mid = lo + (hi - lo) / 2;
-      const struct gtm_rec *r = idx->by_loose[mid];
+      const struct gtm_rec *r = idx->by_loose ? idx->by_loose[mid] : &idx->recs[mid];
       if (gtm_cmp_span(GTM_LOOSE(r), r->ltlen, t, n) < 0)
          lo = mid + 1;
       else
@@ -1880,11 +1895,11 @@ static enum gfx_thumbnail_match_status gtm_find_loose(
 {
    size_t i;
    *hit = NULL;
-   if (!idx->by_loose || !q->ltlen)
+   if (!q->ltlen)
       return GFX_THUMBNAIL_MATCH_NONE;
    for (i = gtm_first_loose(idx, q->loose, q->ltlen); i < idx->count; i++)
    {
-      const struct gtm_rec *r = idx->by_loose[i];
+      const struct gtm_rec *r = idx->by_loose ? idx->by_loose[i] : &idx->recs[i];
       if (gtm_cmp_span(GTM_LOOSE(r), r->ltlen, q->loose, q->ltlen))
          break;
       if (     r == skip || !(GTM_TYPES(r) & types)
@@ -2106,11 +2121,11 @@ static enum gfx_thumbnail_match_status gtm_find_tagged_loose(
    const struct gtm_rec *first = NULL;
    size_t i;
    *hit = NULL;
-   if (!idx->by_loose || !q->ltlen)
+   if (!q->ltlen)
       return GFX_THUMBNAIL_MATCH_NONE;
    for (i = gtm_first_loose(idx, q->loose, q->ltlen); i < idx->count; i++)
    {
-      const struct gtm_rec *r = idx->by_loose[i];
+      const struct gtm_rec *r = idx->by_loose ? idx->by_loose[i] : &idx->recs[i];
       if (gtm_cmp_span(GTM_LOOSE(r), r->ltlen, q->loose, q->ltlen))
          break;
       if (r == skip || !(GTM_TYPES(r) & types) || !gtm_same_game(r, q))

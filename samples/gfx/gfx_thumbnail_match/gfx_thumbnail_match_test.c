@@ -472,6 +472,36 @@ static void test_name_growth(void)
    gfx_thumbnail_match_index_free(idx);
 }
 
+/* Different keys can have identical order. Binary search must still
+ * compare the loose spans when the pointer array has been released. */
+static void test_shared_order(void)
+{
+   gfx_thumbnail_match_index_t *idx = gfx_thumbnail_match_index_new();
+   const char *found = NULL;
+   unsigned i;
+   if (!idx)
+      goto fail;
+   for (i = 0; i < 32; i++)
+   {
+      char name[32];
+      sprintf(name, "Game Name %02u.png", i);
+      if (!gfx_thumbnail_match_index_add(idx, name))
+         goto fail;
+   }
+   gfx_thumbnail_match_index_finalize(idx);
+   if (!idx->distinct_loose || idx->by_loose || idx->owns_loose
+         || gfx_thumbnail_match_find(idx, "GameName17", &found)
+               != GFX_THUMBNAIL_MATCH_FOUND
+         || !found || strcmp(found, "Game Name 17.png"))
+      goto fail;
+   gfx_thumbnail_match_index_free(idx);
+   return;
+fail:
+   printf("[FAIL] shared loose order lookup\n");
+   failures++;
+   gfx_thumbnail_match_index_free(idx);
+}
+
 static void test_pool_boundary(void)
 {
    gfx_thumbnail_match_index_t *idx = gfx_thumbnail_match_index_new();
@@ -1293,7 +1323,10 @@ static bool check_steps(gfx_thumbnail_match_index_t *idx, const char *what,
       for (i = 0; i < count; i++)
          ref_loose[i] = &idx->recs[i];
       qsort(ref_loose, count, sizeof(*ref_loose), gtm_cmp_loose);
-      if (memcmp(idx->by_loose, ref_loose, count * sizeof(*ref_loose)))
+      for (i = 0; i < count; i++)
+         if ((idx->by_loose ? idx->by_loose[i] : &idx->recs[i]) != ref_loose[i])
+            break;
+      if (i != count)
       {
          printf("[FAIL] %s: loose order differs from qsort\n", what);
          ok = false;
@@ -1429,6 +1462,7 @@ int main(int argc, char **argv)
    test_shared_stems();
    test_stem_hash();
    test_pool_boundary();
+   test_shared_order();
    test_name_growth();
    test_api_regions();
    test_sort();

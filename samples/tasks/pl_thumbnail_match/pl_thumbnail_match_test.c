@@ -4151,7 +4151,7 @@ static gfx_thumbnail_match_index_t *near_full_index(unsigned spare)
    for (i = 0; idx && (i < 2 || i + spare < idx->cap); i++)
    {
       char name[32];
-      snprintf(name, sizeof(name), "Full%u.png", i);
+      snprintf(name, sizeof(name), i == 1 ? "The Full0%u.png" : "Full%u.png", i);
       CHECK(gfx_thumbnail_match_index_add(idx, name), "fill record %u", i);
    }
    return idx;
@@ -4185,7 +4185,7 @@ static void lane_lazy_index(void)
    oom_size = 2 * sizeof(struct gtm_rec);
    CHECK(idx && gfx_thumbnail_match_index_finalize_step(idx)
          && !oom_hits && !idx->parse && idx->scratch == parser
-         && !idx->owns_loose && (void*)idx->by_loose == (void*)(idx->recs + 2)
+         && !idx->owns_loose && !idx->by_loose
          && !gfx_thumbnail_match_index_add(idx, "Three.png"),
          "reuse parser storage and reject additions during sorting");
    oom_size = 0;
