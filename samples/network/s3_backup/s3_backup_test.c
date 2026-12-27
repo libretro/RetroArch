@@ -47,7 +47,7 @@
 #include <streams/file_stream.h>
 
 /* Set to N to fail the driver's Nth allocation from here on, counting
- * malloc and strdup together.  Zero fails none. */
+ * malloc, realloc and strdup together.  Zero fails none. */
 static unsigned fail_alloc = 0;
 
 static bool alloc_fails(void)
@@ -60,12 +60,18 @@ static void *test_malloc(size_t size)
    return alloc_fails() ? NULL : malloc(size);
 }
 
+static void *test_realloc(void *p, size_t size)
+{
+   return alloc_fails() ? NULL : realloc(p, size);
+}
+
 static char *test_strdup(const char *s)
 {
    return alloc_fails() ? NULL : strdup(s);
 }
 
 #define malloc test_malloc
+#define realloc test_realloc
 #define strdup test_strdup
 
 /* Parts of 5 MiB, the least S3 takes, so a multipart upload is 11 MiB
@@ -1581,6 +1587,47 @@ static void test_regions(void)
    }
 }
 
+/* Whichever allocation fails, no request goes without its condition */
+static void test_condition_out_of_memory(const char *tmp)
+{
+   cloud_sync_version_t v;
+   unsigned             i, n, sent = 0, not_sent = 0;
+   run_t                run;
+
+   for (i = 0; i < 3; i++)
+      for (n = 1; n <= 40; n++)
+      {
+         bool   started;
+         RFILE *rfile = i < 2 ? filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ,
+               RETRO_VFS_FILE_ACCESS_HINT_NONE) : NULL;
+         use_endpoint("https://bucket.s3.us-east-1.amazonaws.com/retroarch/");
+         config_get_ptr()->bools.cloud_sync_destructive = true;
+         stub_has_pending = false;
+         memset(&run, 0, sizeof(run));
+         memset(&v, 0, sizeof(v));
+         v.known = true;
+         if (i)
+            strlcpy(v.etag, "\"v1\"", sizeof(v.etag));
+         fail_alloc = n;
+         started    = i < 2 ? s3_update("saves/a.srm", rfile, &v, on_done, &run)
+            : s3_free("saves/a.srm", &v, on_done, &run);
+         fail_alloc = 0;
+         CHECK(started == stub_has_pending && !run.calls, "%u, %u: started %d", i, n, started);
+         if (stub_has_pending)
+         {
+            sent++;
+            CHECK(strstr(stub_pending.headers, i ? "If-Match: \"v1\"\r\n" : "If-None-Match: *\r\n"),
+                  "%u, allocation %u failed: sent without its condition", i, n);
+            answer(200, NULL);
+         }
+         else
+            not_sent++;
+         if (rfile)
+            filestream_close(rfile);
+      }
+   CHECK(sent && not_sent > 3, "%u sent, %u not", sent, not_sent);
+}
+
 int main(void)
 {
    char  tmp[64];
@@ -1607,6 +1654,7 @@ int main(void)
    test_new_is_there(tmp);
    test_no_backup_wanted(tmp);
    test_names_out_of_memory(tmp);
+   test_condition_out_of_memory(tmp);
 
    snprintf(big, sizeof(big), "%s.big", tmp);
    if ((f = fopen(big, "wb")))

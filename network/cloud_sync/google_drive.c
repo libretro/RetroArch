@@ -248,6 +248,8 @@ typedef struct
 typedef struct
 {
    char device_code[512];
+   /* Of a poll's answer, until all of that is known to be there */
+   char refresh_token[2048];
    int interval;
    int polls;
    int max_polls;
@@ -778,18 +780,21 @@ static void gdrive_refresh_cb(retro_task_t *task, void *task_data,
 static GDRIVE_NOINLINE bool gdrive_push_token_refresh(
       retro_task_callback_t cb, void *user_data)
 {
-   char post_data[2304];
+   size_t len;
    settings_t *settings = config_get_ptr();
+   char *post_data      = (char*)malloc(2304);
 
-   snprintf(post_data, sizeof(post_data),
+   if (!post_data)
+      return false;
+   len = snprintf(post_data, 2304,
          "client_id=%s&client_secret=%s"
          "&refresh_token=%s&grant_type=refresh_token",
          gdrive_client_id(), gdrive_client_secret(),
          settings->arrays.google_drive_refresh_token);
 
-   return task_push_http_post_transfer_with_headers(
-         GDRIVE_TOKEN_URL, post_data, true, NULL, NULL,
-         cb, user_data) != NULL;
+   /* Sent from there, and freed after */
+   return task_push_http_post_transfer_owned(GDRIVE_TOKEN_URL, post_data,
+         len, true, cb, user_data) != NULL;
 }
 
 static void gdrive_refresh_then_retry(gdrive_op_fn_t retry_fn,
@@ -1460,12 +1465,12 @@ static bool gdrive_search_file(const char *name,
       retro_task_callback_t cb, void *user_data)
 {
    bool pushed;
-   char url[PATH_MAX_LENGTH + 512];
+   char url[2048];
    size_t pos;
    char *headers;
 
    pos  = strlcpy(url, GDRIVE_API_BASE "/files?q=name='", sizeof(url));
-   pos += gdrive_url_put_name(url + pos, PATH_MAX_LENGTH,
+   pos += gdrive_url_put_name(url + pos, sizeof(url) - pos - 384,
          name, strlen(name));
    snprintf(url + pos, sizeof(url) - pos,
          "'+and+'%s'+in+parents+and+trashed=false"
@@ -1494,7 +1499,6 @@ static void gdrive_poll_cb(retro_task_t *task, void *task_data,
    gdrive_oauth_ctx_t   *ctx  = (gdrive_oauth_ctx_t *)user_data;
    http_transfer_data_t *data = (http_transfer_data_t *)task_data;
    char error_str[256];
-   char refresh_token[2048];
    bool done                  = true;
 
    /* No answer, or the server's own trouble, decides nothing: the user
@@ -1526,14 +1530,14 @@ static void gdrive_poll_cb(retro_task_t *task, void *task_data,
    /* Success - extract tokens. The access token is written where it
     * lives, and only once both are known to be there. */
    else if (gdrive_json_string(data->data, data->len,
-            "refresh_token", refresh_token, sizeof(refresh_token))
+            "refresh_token", ctx->refresh_token, sizeof(ctx->refresh_token))
        && gdrive_json_string(data->data, data->len,
             "access_token", gdrive_st.access_token,
             sizeof(gdrive_st.access_token)))
    {
       settings_t *settings = config_get_ptr();
       strlcpy(settings->arrays.google_drive_refresh_token,
-            refresh_token,
+            ctx->refresh_token,
             sizeof(settings->arrays.google_drive_refresh_token));
       RARCH_LOG(GDPFX "OAuth authorization successful\n");
       ctx->auth_success = true;
@@ -1559,7 +1563,7 @@ static void gdrive_poll_cb(retro_task_t *task, void *task_data,
 static void gdrive_oauth_task_handler(retro_task_t *task)
 {
    gdrive_oauth_ctx_t *ctx = (gdrive_oauth_ctx_t *)task->user_data;
-   char post_data[2048];
+   char post_data[1024];
 
    /* A poll in flight: its callback writes into ctx, which cleanup
     * frees, so nothing ends the task before it lands. */
@@ -2429,7 +2433,7 @@ static bool gdrive_upload_rewind(void *userdata)
 
 static GDRIVE_NOINLINE void gdrive_do_patch(gdrive_cb_state_t *cb_st)
 {
-   char url[2048];
+   char url[512];
    char *headers;
    bool pushed;
    int64_t len;
@@ -2556,7 +2560,9 @@ static GDRIVE_NOINLINE void gdrive_backup_then_patch(
       gdrive_cb_state_t *cb_st)
 {
    char url[512];
-   char json[PATH_MAX_LENGTH + 512];
+   /* An upload has no use for it */
+   char *json = cb_st->file;
+   size_t len = sizeof(cb_st->file);
    size_t pos;
    char *headers;
    struct tm tm_;
@@ -2564,12 +2570,12 @@ static GDRIVE_NOINLINE void gdrive_backup_then_patch(
    const char *name = path_basename(cb_st->path);
 
    rtime_localtime(&cur_time, &tm_);
-   pos  = strlcpy(json, "{\"name\":\"", sizeof(json));
-   pos += gdrive_json_escape_n(json + pos, PATH_MAX_LENGTH,
+   pos  = strlcpy(json, "{\"name\":\"", len);
+   pos += gdrive_json_escape_n(json + pos, len - pos - 320,
          name, strlen(name));
-   pos += strftime(json + pos, sizeof(json) - pos,
+   pos += strftime(json + pos, len - pos,
          "-%y%m%d-%H%M%S", &tm_);
-   snprintf(json + pos, sizeof(json) - pos,
+   snprintf(json + pos, len - pos,
          "\",\"parents\":[\"%s\"]}", cb_st->parent_id);
    snprintf(url, sizeof(url),
          GDRIVE_API_BASE "/files/%s/copy?fields=id,md5Checksum", cb_st->file_id);

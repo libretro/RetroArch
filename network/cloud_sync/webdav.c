@@ -35,7 +35,12 @@
 typedef struct
 {
    char path[PATH_MAX_LENGTH];
+   /* Where a download goes, or the URL a backup does */
    char file[PATH_MAX_LENGTH];
+   /* Of the request being made, for as long as that takes: here and not in
+    * the frames of what makes it */
+   char url[PATH_MAX_LENGTH];
+   char headers[768];
    cloud_sync_complete_handler_t cb;
    void *user_data;
    RFILE *rfile;
@@ -69,6 +74,9 @@ typedef struct
    size_t  base_len;
    char    base[PATH_MAX_LENGTH];
    char    file[PATH_MAX_LENGTH];
+   /* The URL asked for, then each path of the answer */
+   char    scratch[PATH_MAX_LENGTH];
+   char    headers[1024];
    bool    reauthed;
 } webdav_list_state_t;
 
@@ -681,26 +689,29 @@ static size_t webdav_version_condition(const cloud_sync_version_t *v,
 
 /* @auth_header with the condition that the request replaces @v, or
  * removes it (@removes: only a version there is to remove): in @buf where
- * it fits, in *@owned, to be freed, where it does not. */
-static const char *webdav_conditional(const char *auth_header,
+ * it fits, in *@owned, to be freed, where it does not. False when out of
+ * memory: the request is not to be made without it. */
+static bool webdav_conditional(const char **headers, const char *auth_header,
       const cloud_sync_version_t *v, bool removes,
       char *buf, size_t len, char **owned)
 {
    char   condition[200];
    size_t auth_len, cond_len;
 
-   *owned = NULL;
+   *owned   = NULL;
+   *headers = auth_header;
    if (removes && !(v && v->known && v->etag[0]))
-      return auth_header;
+      return true;
    if (!(cond_len = webdav_version_condition(v, condition, sizeof(condition))))
-      return auth_header;
+      return true;
    auth_len = auth_header ? strlen(auth_header) : 0;
    if (     auth_len + cond_len >= len
          && !(buf = *owned = (char*)malloc(auth_len + cond_len + 1)))
-      return auth_header;
+      return false;
    memcpy(buf, auth_header ? auth_header : "", auth_len);
    memcpy(buf + auth_len, condition, cond_len + 1);
-   return buf;
+   *headers = buf;
+   return true;
 }
 
 static void webdav_log_http_failure(const char *path,
@@ -1079,10 +1090,10 @@ static void webdav_read_cb(retro_task_t *task, void *task_data, void *user_data,
 
    if (webdav_retry_auth(data, &webdav_cb_st->reauthed))
    {
-      char            url_encoded[PATH_MAX_LENGTH];
-      const char     *auth_header;
+      const char *auth_header;
+      char       *url_encoded = webdav_cb_st->url;
 
-      if (!webdav_url_for_path(url_encoded, sizeof(url_encoded), webdav_cb_st->path, NULL))
+      if (!webdav_url_for_path(url_encoded, sizeof(webdav_cb_st->url), webdav_cb_st->path, NULL))
       {
          webdav_cb_st->cb(webdav_cb_st->user_data, webdav_cb_st->path, false, NULL);
          free(webdav_cb_st);
@@ -1145,15 +1156,16 @@ static bool webdav_read(const char *path, const char *file,
 {
    void              *t;
    const char        *auth_header;
-   char               url_encoded[PATH_MAX_LENGTH];
+   char              *url_encoded;
    webdav_cb_state_t *webdav_cb_st = (webdav_cb_state_t*)calloc(1, sizeof(webdav_cb_state_t));
 
-   if (!webdav_cb_st || !webdav_url_for_path(url_encoded, sizeof(url_encoded), path, NULL))
+   if (!webdav_cb_st || !webdav_url_for_path(webdav_cb_st->url, sizeof(webdav_cb_st->url), path, NULL))
    {
       free(webdav_cb_st);
       return false;
    }
 
+   url_encoded             = webdav_cb_st->url;
    webdav_cb_st->cb        = cb;
    webdav_cb_st->user_data = user_data;
    webdav_cb_st->version   = version;
@@ -1496,10 +1508,9 @@ static bool webdav_upload_rewind(void *userdata)
 
 static void webdav_do_update(bool success, webdav_cb_state_t *webdav_cb_st)
 {
-   char            url_encoded[PATH_MAX_LENGTH];
-   char            conditional[768];
    int64_t         len;
    const char     *auth_header;
+   char           *url_encoded;
    char           *headers = NULL;
 
    if (!webdav_cb_st)
@@ -1513,7 +1524,8 @@ static void webdav_do_update(bool success, webdav_cb_state_t *webdav_cb_st)
       return;
    }
 
-   if (!webdav_url_for_path(url_encoded, sizeof(url_encoded), webdav_cb_st->path, NULL))
+   url_encoded = webdav_cb_st->url;
+   if (!webdav_url_for_path(url_encoded, sizeof(webdav_cb_st->url), webdav_cb_st->path, NULL))
    {
       webdav_cb_st->cb(webdav_cb_st->user_data, webdav_cb_st->path, false, webdav_cb_st->rfile);
       free(webdav_cb_st);
@@ -1538,9 +1550,9 @@ static void webdav_do_update(bool success, webdav_cb_state_t *webdav_cb_st)
    auth_header = webdav_get_auth_header("PUT", url_encoded);
    /* Replaces the version the caller knows, or none: another device's is
     * refused (412) */
-   auth_header = webdav_conditional(auth_header, webdav_cb_st->version, false,
-         conditional, sizeof(conditional), &headers);
-   if (!task_push_webdav_put_stream(url_encoded,
+   if (     !webdav_conditional(&auth_header, auth_header, webdav_cb_st->version, false,
+            webdav_cb_st->headers, sizeof(webdav_cb_st->headers), &headers)
+         || !task_push_webdav_put_stream(url_encoded,
          webdav_upload_source, webdav_upload_rewind, webdav_cb_st,
          (size_t)len, true, auth_header, webdav_update_cb, webdav_cb_st))
       webdav_update_cb(NULL, NULL, webdav_cb_st, NULL);
@@ -1645,43 +1657,39 @@ static void webdav_update_backup_cb(retro_task_t *task, void *task_data,
    free(webdav_cb_st);
 }
 
+/* The URLs of the request's file and of a backup of it, in its url and
+ * file: the backup's path is written to the one ahead of the other */
+static bool webdav_backup_urls(webdav_cb_state_t *st)
+{
+   return webdav_backup_path(st->url, sizeof(st->url), st->path, st->taken)
+       && webdav_url_for_path(st->file, sizeof(st->file), st->url, NULL)
+       && webdav_url_for_path(st->url, sizeof(st->url), st->path, NULL);
+}
+
 /* COPY, not MOVE: the server keeps its current copy until the PUT
  * replaces it, so an upload that fails after the backup leaves the
  * server as it was rather than without the file. */
 static void webdav_do_update_backup(bool success, webdav_cb_state_t *webdav_cb_st)
 {
    const char *auth_header;
-   /* The backup's path, that as a URL and the file's, in one block: three
-    * paths are more than a frame is to hold */
-   char *dest;
-   char *dest_encoded;
-   char *url_encoded;
 
    if (!webdav_cb_st)
       return;
 
-   dest         = success ? (char*)malloc(3 * PATH_MAX_LENGTH) : NULL;
-   dest_encoded = dest + PATH_MAX_LENGTH;
-   url_encoded  = dest_encoded + PATH_MAX_LENGTH;
-   if (   !dest
-       || !webdav_backup_path(dest, PATH_MAX_LENGTH, webdav_cb_st->path, webdav_cb_st->taken)
-       || !webdav_url_for_path(url_encoded, PATH_MAX_LENGTH, webdav_cb_st->path, NULL)
-       || !webdav_url_for_path(dest_encoded, PATH_MAX_LENGTH, dest, NULL))
+   if (!success || !webdav_backup_urls(webdav_cb_st))
    {
       RARCH_ERR("[webdav] Not uploading %s: the copy on the server could not be backed up.\n",
             webdav_cb_st->path);
       webdav_cb_st->cb(webdav_cb_st->user_data, webdav_cb_st->path, false, webdav_cb_st->rfile);
       free(webdav_cb_st);
-      free(dest);
       return;
    }
 
-   RARCH_DBG("[webdav] COPY %s -> %s\n", url_encoded, dest_encoded);
-   auth_header = webdav_get_auth_header("COPY", url_encoded);
-   if (!task_push_webdav_copy(url_encoded, dest_encoded, true, auth_header,
+   RARCH_DBG("[webdav] COPY %s -> %s\n", webdav_cb_st->url, webdav_cb_st->file);
+   auth_header = webdav_get_auth_header("COPY", webdav_cb_st->url);
+   if (!task_push_webdav_copy(webdav_cb_st->url, webdav_cb_st->file, true, auth_header,
          webdav_update_backup_cb, webdav_cb_st))
       webdav_update_backup_cb(NULL, NULL, webdav_cb_st, NULL);
-   free(dest);
 }
 
 /* The upload with a backup made ahead of it */
@@ -1736,15 +1744,13 @@ static void webdav_trial_cb(retro_task_t *task, void *task_data,
 /* Finds out for webdav_state_t's refuses, then goes on with the upload */
 static void webdav_trial(bool success, webdav_cb_state_t *webdav_cb_st)
 {
-   char                 url_encoded[PATH_MAX_LENGTH];
-   char                 conditional[768];
-   cloud_sync_version_t none;
-   const char          *auth_header;
-   char                *headers = NULL;
-   bool                 sent;
+   char       *url_encoded = webdav_cb_st->url;
+   const char *auth_header;
+   char       *headers     = NULL;
+   bool        sent;
 
    if (     !success || webdav_cb_st->trial == CLOUD_SYNC_TRIAL_DONE
-         || !webdav_url_for_path(url_encoded, sizeof(url_encoded),
+         || !webdav_url_for_path(url_encoded, sizeof(webdav_cb_st->url),
                CLOUD_SYNC_TRIAL_NAME, NULL))
    {
       if (webdav_state_get_ptr()->refuses == CLOUD_SYNC_REFUSES)
@@ -1759,11 +1765,11 @@ static void webdav_trial(bool success, webdav_cb_state_t *webdav_cb_st)
             webdav_trial_cb, webdav_cb_st) != NULL;
    else
    {
-      none.known   = true;
-      none.etag[0] = '\0';
-      auth_header  = webdav_conditional(webdav_get_auth_header("PUT", url_encoded),
-            &none, false, conditional, sizeof(conditional), &headers);
-      sent         = task_push_webdav_put_stream(url_encoded,
+      /* On the upload's own condition, that there is none */
+      sent         = webdav_conditional(&auth_header,
+               webdav_get_auth_header("PUT", url_encoded), webdav_cb_st->version, false,
+               webdav_cb_st->headers, sizeof(webdav_cb_st->headers), &headers)
+         && task_push_webdav_put_stream(url_encoded,
             webdav_trial_source, webdav_trial_rewind, webdav_cb_st, 0, true,
             auth_header, webdav_trial_cb, webdav_cb_st) != NULL;
       free(headers);
@@ -1875,18 +1881,18 @@ static void webdav_delete_cb(retro_task_t *task, void *task_data,
  * it has no URL. */
 static bool webdav_send_delete(webdav_cb_state_t *webdav_cb_st)
 {
-   char        url_encoded[PATH_MAX_LENGTH];
-   char        conditional[768];
-   char       *headers = NULL;
+   char       *url_encoded = webdav_cb_st->url;
+   char       *headers     = NULL;
    const char *auth_header;
 
-   if (!webdav_url_for_path(url_encoded, sizeof(url_encoded), webdav_cb_st->path, NULL))
+   if (!webdav_url_for_path(url_encoded, sizeof(webdav_cb_st->url), webdav_cb_st->path, NULL))
       return false;
 
    RARCH_DBG("[webdav] DELETE %s\n", url_encoded);
-   auth_header = webdav_conditional(webdav_get_auth_header("DELETE", url_encoded),
-         webdav_cb_st->version, true, conditional, sizeof(conditional), &headers);
-   if (!task_push_webdav_delete(url_encoded, true, auth_header, webdav_delete_cb, webdav_cb_st))
+   if (     !webdav_conditional(&auth_header, webdav_get_auth_header("DELETE", url_encoded),
+            webdav_cb_st->version, true, webdav_cb_st->headers,
+            sizeof(webdav_cb_st->headers), &headers)
+         || !task_push_webdav_delete(url_encoded, true, auth_header, webdav_delete_cb, webdav_cb_st))
       webdav_delete_cb(NULL, NULL, webdav_cb_st, NULL);
    free(headers);
    return true;
@@ -1914,13 +1920,10 @@ static void webdav_gone_cb(retro_task_t *task, void *task_data,
 
 static bool webdav_ask_gone(webdav_cb_state_t *webdav_cb_st)
 {
-   bool  ret = false;
-   char *url = (char*)malloc(PATH_MAX_LENGTH);
-   if (url && webdav_url_for_path(url, PATH_MAX_LENGTH, webdav_cb_st->path, NULL))
-      ret = task_push_http_transfer_with_headers(url, true, "HEAD",
+   char *url = webdav_cb_st->url;
+   return webdav_url_for_path(url, sizeof(webdav_cb_st->url), webdav_cb_st->path, NULL)
+       && task_push_http_transfer_with_headers(url, true, "HEAD",
             webdav_get_auth_header("HEAD", url), webdav_gone_cb, webdav_cb_st) != NULL;
-   free(url);
-   return ret;
 }
 
 static void webdav_backup_cb(retro_task_t *task, void *task_data,
@@ -1978,12 +1981,7 @@ static void webdav_backup_cb(retro_task_t *task, void *task_data,
 static void webdav_do_backup(bool success, webdav_cb_state_t *webdav_cb_st)
 {
    const char *auth_header;
-   /* In one block, as webdav_do_update_backup() has them */
-   char           *dest;
-   char           *dest_encoded;
-   char           *url_encoded;
-   char            conditional[768];
-   char           *headers = NULL;
+   char       *headers = NULL;
 
    if (!webdav_cb_st)
       return;
@@ -1996,28 +1994,22 @@ static void webdav_do_backup(bool success, webdav_cb_state_t *webdav_cb_st)
       return;
    }
 
-   dest         = (char*)malloc(3 * PATH_MAX_LENGTH);
-   dest_encoded = dest + PATH_MAX_LENGTH;
-   url_encoded  = dest_encoded + PATH_MAX_LENGTH;
-   if (   !dest
-       || !webdav_backup_path(dest, PATH_MAX_LENGTH, webdav_cb_st->path, webdav_cb_st->taken)
-       || !webdav_url_for_path(url_encoded, PATH_MAX_LENGTH, webdav_cb_st->path, NULL)
-       || !webdav_url_for_path(dest_encoded, PATH_MAX_LENGTH, dest, NULL))
+   if (!webdav_backup_urls(webdav_cb_st))
    {
       webdav_cb_st->cb(webdav_cb_st->user_data, webdav_cb_st->path, false, NULL);
       free(webdav_cb_st);
-      free(dest);
       return;
    }
 
-   RARCH_DBG("[webdav] MOVE %s -> %s\n", url_encoded, dest_encoded);
+   RARCH_DBG("[webdav] MOVE %s -> %s\n", webdav_cb_st->url, webdav_cb_st->file);
    /* Moved away only as the caller knows it */
-   auth_header = webdav_conditional(webdav_get_auth_header("MOVE", url_encoded),
-         webdav_cb_st->version, true, conditional, sizeof(conditional), &headers);
-   if (!task_push_webdav_move(url_encoded, dest_encoded, true, auth_header, webdav_backup_cb, webdav_cb_st))
+   if (     !webdav_conditional(&auth_header, webdav_get_auth_header("MOVE", webdav_cb_st->url),
+            webdav_cb_st->version, true, webdav_cb_st->headers,
+            sizeof(webdav_cb_st->headers), &headers)
+         || !task_push_webdav_move(webdav_cb_st->url, webdav_cb_st->file, true,
+            auth_header, webdav_backup_cb, webdav_cb_st))
       webdav_backup_cb(NULL, NULL, webdav_cb_st, NULL);
    free(headers);
-   free(dest);
 }
 
 static bool webdav_delete(const char *path, cloud_sync_version_t *version,
@@ -2124,7 +2116,7 @@ static struct rxml_node *webdav_xml_find(struct rxml_node *node, const char *nam
  * collection is one more to read. False when the list cannot be whole. */
 static bool webdav_list_entry(webdav_list_state_t *st, struct rxml_node *response)
 {
-   char              rel[PATH_MAX_LENGTH];
+   char             *rel   = st->scratch;
    struct rxml_node *href  = webdav_xml_find(response->children, "href");
    struct rxml_node *etag  = webdav_xml_find(response->children, "getetag");
    const char       *dir   = st->dirs[st->dirs_at];
@@ -2141,7 +2133,7 @@ static bool webdav_list_entry(webdav_list_state_t *st, struct rxml_node *respons
    if ((scheme = strstr(path, "://")) && !memchr(path, '/', scheme - path))
       if (!(path = strchr(scheme + 3, '/')))
          return true;
-   if (net_http_urldecode(rel, sizeof(rel), path) < 0)
+   if (net_http_urldecode(rel, sizeof(st->scratch), path) < 0)
       return false;
    _len = strlen(rel);
    while (_len && (rel[_len - 1] == ' ' || rel[_len - 1] == '\n'
@@ -2160,7 +2152,7 @@ static bool webdav_list_entry(webdav_list_state_t *st, struct rxml_node *respons
    {
       if (rel[_len - 1] != '/')
       {
-         if (_len + 1 >= sizeof(rel))
+         if (_len + 1 >= sizeof(st->scratch))
             return false;
          rel[_len++] = '/';
          rel[_len]   = '\0';
@@ -2256,11 +2248,10 @@ static void webdav_list_next(webdav_list_state_t *st)
       "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
       "<D:propfind xmlns:D=\"DAV:\"><D:prop><D:getetag/><D:resourcetype/></D:prop></D:propfind>";
    static const char depth[] = "Depth: 1\r\n";
-   char        url_encoded[PATH_MAX_LENGTH];
-   char        headers[1024];
+   char       *url_encoded = st->scratch;
    const char *auth_header;
-   char       *owned = NULL;
-   char       *with  = headers;
+   char       *owned       = NULL;
+   char       *with        = st->headers;
    size_t      auth_len;
 
    if (st->dirs_at >= st->dirs_count)
@@ -2268,7 +2259,7 @@ static void webdav_list_next(webdav_list_state_t *st)
       webdav_list_finish(st, true);
       return;
    }
-   if (!webdav_url_for_path(url_encoded, sizeof(url_encoded), st->dirs[st->dirs_at], NULL))
+   if (!webdav_url_for_path(url_encoded, sizeof(st->scratch), st->dirs[st->dirs_at], NULL))
    {
       webdav_list_finish(st, false);
       return;
@@ -2276,7 +2267,7 @@ static void webdav_list_next(webdav_list_state_t *st)
    RARCH_DBG("[webdav] PROPFIND %s\n", url_encoded);
    auth_header = webdav_get_auth_header("PROPFIND", url_encoded);
    auth_len    = auth_header ? strlen(auth_header) : 0;
-   if (     auth_len + sizeof(depth) > sizeof(headers)
+   if (     auth_len + sizeof(depth) > sizeof(st->headers)
          && !(with = owned = (char*)malloc(auth_len + sizeof(depth))))
    {
       webdav_list_finish(st, false);

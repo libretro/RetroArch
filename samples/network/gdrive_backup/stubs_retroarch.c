@@ -217,6 +217,16 @@ void *task_push_http_transfer_with_source(const char *url,
    return req;
 }
 
+void *task_push_http_post_transfer_owned(const char *url, char *body,
+      size_t len, bool mute, retro_task_callback_t cb, void *user_data)
+{
+   void *ret = task_push_http_post_transfer_with_headers(url, body, mute,
+         NULL, NULL, cb, user_data);
+   (void)len;
+   free(body);
+   return ret;
+}
+
 void *task_push_http_post_transfer_with_headers(const char *url,
       const char *post_data, bool mute, const char *type,
       const char *headers, retro_task_callback_t cb, void *user_data)

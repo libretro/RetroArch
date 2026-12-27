@@ -32,7 +32,15 @@
 #include <boolean.h>
 #include <streams/file_stream.h>
 
+/* N: the driver's Nth malloc from here on fails, and 0 none */
+static unsigned fail_alloc;
+static void *test_malloc(size_t size)
+{
+   return fail_alloc && --fail_alloc == 0 ? NULL : malloc(size);
+}
+#define malloc test_malloc
 #include "../../../network/cloud_sync/webdav.c"
+#undef malloc
 
 #include "stubs_retroarch.h"
 
@@ -521,6 +529,75 @@ static void test_new_is_there(const char *tmp)
                "%u: another's is left there", i);
       filestream_close(rfile);
    }
+}
+
+/* A condition that does not go with the credentials for want of memory
+ * keeps the request back */
+static void test_condition_out_of_memory(const char *tmp)
+{
+   cloud_sync_version_t v;
+   unsigned             i, n;
+   run_t                run;
+
+   memset(&v, 0, sizeof(v));
+   memset(v.etag, 'e', sizeof(v.etag) - 1);
+   v.etag[0] = v.etag[sizeof(v.etag) - 2] = '"';
+   for (i = 0; i < 6; i++)
+   {
+      RFILE             *rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      webdav_cb_state_t *st    = (webdav_cb_state_t*)calloc(1, sizeof(*st));
+      start_fresh(&run, true);
+      /* Credentials that there is no room for with a condition, as Digest
+       * ones can be */
+      free(webdav_state_get_ptr()->basic_auth_header);
+      if ((webdav_state_get_ptr()->basic_auth_header = (char*)malloc(sizeof(st->headers))))
+      {
+         memset(webdav_state_get_ptr()->basic_auth_header, 'a', sizeof(st->headers) - 1);
+         webdav_state_get_ptr()->basic_auth_header[sizeof(st->headers) - 1] = '\0';
+      }
+      v.known       = true;
+      st->cb        = on_done;
+      st->user_data = &run;
+      st->version   = &v;
+      st->rfile     = rfile;
+      strlcpy(st->path, "a.srm", sizeof(st->path));
+      fail_alloc    = i & 1;
+      if (i < 2)
+         webdav_do_update(true, st);
+      else if (i < 4)
+         webdav_send_delete(st);
+      else
+         webdav_do_backup(true, st);
+      fail_alloc    = 0;
+      CHECK(stub_has_pending == !(i & 1) && run.calls == (i & 1) && !run.success,
+            "%u: pending %d, called back %u", i, stub_has_pending, run.calls);
+      if (stub_has_pending)
+         reply(204, NULL);
+      filestream_close(rfile);
+      memset(v.etag, 'e', sizeof(v.etag) - 1);
+      v.etag[0] = v.etag[sizeof(v.etag) - 2] = '"';
+   }
+
+   /* The condition itself, with and without the room and the memory */
+   memset(&v, 0, sizeof(v));
+   v.known = true;
+   for (n = 0; n < 2; n++)
+   {
+      char        buf[64], *owned;
+      const char *headers;
+      fail_alloc = 0;
+      CHECK(webdav_conditional(&headers, n ? "A: b\r\n" : NULL, &v, false, buf, sizeof(buf), &owned)
+            && headers == buf && !owned && !strcmp(headers, n ? "A: b\r\nIf-None-Match: *\r\n" : "If-None-Match: *\r\n"), "%u: in place", n);
+      CHECK(webdav_conditional(&headers, "A: b\r\n", &v, false, buf, 8, &owned)
+            && owned && headers == owned && !strcmp(headers, "A: b\r\nIf-None-Match: *\r\n"), "%u: in memory of its own", n);
+      free(owned);
+      fail_alloc = 1;
+      CHECK(!webdav_conditional(&headers, "A: b\r\n", &v, false, buf, 8, &owned) && !owned, "%u: not without it", n);
+      fail_alloc = 0;
+   }
+   free(webdav_state_get_ptr()->basic_auth_header);
+   webdav_state_get_ptr()->basic_auth_header = NULL;
+   start_fresh(&run, false);
 }
 
 /* The request pending gets no answer */
@@ -1294,6 +1371,7 @@ int main(void)
    test_guess(tmp);
    test_new_files(tmp);
    test_new_is_there(tmp);
+   test_condition_out_of_memory(tmp);
    test_backup_name_taken(tmp);
    test_version_condition(tmp);
    test_list(tmp);

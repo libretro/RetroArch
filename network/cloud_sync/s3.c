@@ -1041,7 +1041,12 @@ static bool s3_add_condition_as(char **auth_header,
          || !s3_version_condition(version, condition, sizeof(condition)))
       return false;
    if (!(with = (char*)realloc(*auth_header, auth_len + strlen(condition) + 1)))
+   {
+      /* Not to be sent without it */
+      free(*auth_header);
+      *auth_header = NULL;
       return false;
+   }
    strlcpy(with + auth_len, condition, strlen(condition) + 1);
    *auth_header = with;
    return true;
@@ -1598,7 +1603,7 @@ static bool s3_multipart_fallback_single_put(s3_multipart_state_t *mp_st)
    }
    mp_st->cb_state->conditional = s3_add_condition(&auth_header, mp_st->cb_state->version);
 
-   if (!s3_http_put_async(mp_st->url, auth_header, mp_st->cb_state))
+   if (!auth_header || !s3_http_put_async(mp_st->url, auth_header, mp_st->cb_state))
    {
       free(payload_hash);
       free(auth_header);
@@ -1827,7 +1832,7 @@ static void s3_multipart_complete(s3_multipart_state_t *mp_st)
       mp_st->cb_state->conditional = s3_add_condition(&auth_header,
             mp_st->cb_state->version);
 
-   if (!task_push_http_transfer_with_content(url_with_query, "POST",
+   if (!auth_header || !task_push_http_transfer_with_content(url_with_query, "POST",
             xml_body, xml_len, "application/xml", true, false,
             auth_header, s3_multipart_complete_cb, mp_st))
       goto fail;
@@ -2181,7 +2186,7 @@ static bool s3_read(const char *path, const char *file, cloud_sync_version_t *ve
    RARCH_DBG(S3_PFX "Canonical URI: %s\n", canonical_uri);
 
    /* Perform HTTP GET request asynchronously */
-   if (!s3_http_get_async(url, auth_header, s3_cb_st))
+   if (!auth_header || !s3_http_get_async(url, auth_header, s3_cb_st))
    {
       RARCH_ERR(S3_PFX "Failed to start HTTP GET request\n");
       goto cleanup;
@@ -2315,7 +2320,7 @@ static bool s3_update_upload(const char *path, RFILE *file, cloud_sync_version_t
       s3_cb_st->conditional = s3_add_condition(&auth_header, version);
 
       /* Perform HTTP PUT request */
-      if (!s3_http_put_async(url, auth_header, s3_cb_st))
+      if (!auth_header || !s3_http_put_async(url, auth_header, s3_cb_st))
       {
          RARCH_ERR(S3_PFX "Failed to start HTTP PUT request\n");
          goto cleanup;
@@ -2372,7 +2377,7 @@ static bool s3_delete_object(const char *path, cloud_sync_version_t *version,
       && s3_add_condition(&auth_header, version);
 
    /* Perform HTTP DELETE request */
-   success = s3_http_delete_async(url, auth_header, s3_cb_st);
+   success = auth_header && s3_http_delete_async(url, auth_header, s3_cb_st);
    if (!success)
    {
       RARCH_ERR(S3_PFX "Failed to start HTTP DELETE request\n");
@@ -2620,7 +2625,6 @@ static void s3_trial_cb(retro_task_t *task, void *task_data, void *user_data, co
 /* The request @st->trial is at */
 static bool s3_trial_send(s3_backup_state_t *st)
 {
-   cloud_sync_version_t none;
    bool        ret           = false;
    bool        remove        = st->trial == CLOUD_SYNC_TRIAL_REMOVE;
    char       *auth_header   = NULL;
@@ -2628,8 +2632,6 @@ static bool s3_trial_send(s3_backup_state_t *st)
    char       *url           = s3_object_urls(s3_state_get_ptr(),
          CLOUD_SYNC_TRIAL_NAME, &canonical_uri);
 
-   none.known   = true;
-   none.etag[0] = '\0';
    if (url && (auth_header = s3_build_auth_header(remove ? "DELETE" : "PUT",
                canonical_uri, "", "host;x-amz-content-sha256;x-amz-date",
                S3_EMPTY_PAYLOAD_SHA256, s3_state_get_ptr())))
@@ -2637,7 +2639,8 @@ static bool s3_trial_send(s3_backup_state_t *st)
       if (remove)
          ret = task_push_http_transfer_with_headers(url, true, "DELETE",
                auth_header, s3_trial_cb, st) != NULL;
-      else if (s3_add_condition(&auth_header, &none))
+      /* On the upload's own condition, that there is none */
+      else if (s3_add_condition(&auth_header, st->version))
          ret = task_push_http_transfer_with_content(url, "PUT", NULL, 0,
                "application/octet-stream", true, false, auth_header,
                s3_trial_cb, st) != NULL;
