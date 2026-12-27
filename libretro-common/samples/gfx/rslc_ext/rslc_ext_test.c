@@ -1801,6 +1801,32 @@ int main(int argc, char **argv)
       }
    }
 
+   /* HLSL: the level count of an array, of each base */
+   {
+      static const char fs_levels[] =
+         "#version 450\n"
+         "layout(set = 0, binding = 0) uniform sampler2DArray af;\n"
+         "layout(set = 0, binding = 1) uniform isampler2DArray ai;\n"
+         "layout(location = 0) out vec4 col;\n"
+         "void main() { col = vec4(textureQueryLevels(af) + textureQueryLevels(ai)); }\n";
+      char err[256];
+      struct rslc_opts   o;
+      struct rslc_result r;
+      cur_stage = RSLC_STAGE_FRAGMENT;
+      memset(&r, 0, sizeof(r));
+      CHECK(compile(fs_levels, RSLC_DST_HLSL, 50, &o, &r, err, sizeof(err)));
+      if (err[0])
+         fprintf(stderr, "hlsl levels: %s\n", err);
+      if (r.blob)
+      {
+         CHECK(strstr(r.text, "int rslc_levels(Texture2DArray<float4> t)") != NULL);
+         CHECK(strstr(r.text, "int rslc_levels(Texture2DArray<int4> t)") != NULL);
+         CHECK(strstr(r.text, "rslc_levels(af)") != NULL);
+         CHECK(strstr(r.text, "rslc_levels(ai)") != NULL);
+         rslc_result_free(&r, &o);
+      }
+   }
+
    /* subgroup operations (GroupNonUniform 61, its Arithmetic 63) in a
     * SPIR-V 1.3 module; MSL's simdgroup functions; GLSL's under
     * GL_KHR_shader_subgroup, read back; HLSL refuses */
