@@ -3250,10 +3250,26 @@ static void short_movie_time(void)
 /* Drive the actual widget canvas with pointer edges, including release
  * at (0,0), as reported by some touchscreens. */
 static bool widget_latched, settings_redraw;
-static struct { bool closing; } color_grid;
+static struct { bool closing; unsigned *draft; } color_grid;
 static retro_atomic_int_t widget_anchor;
 static int overlay_canvas_bar(int h) { return MAX(18, h / 12); }
-#include "../../../menu/menu_media_placement.inc"
+#include "../../../settings/widget_defaults.h"
+#include "../../../gfx/gfx_widgets.h"
+const gfx_volume_sample_t gfx_volume_samples[8] = { { "50%", 0.5f } };
+bool menu_grid_open(unsigned *draft)
+{
+   color_grid.draft = draft;
+   return true;
+}
+static void grid_input(struct menu_state *menu_st, enum menu_action action, unsigned dims)
+{
+   if (action == MENU_ACTION_OK)
+      *color_grid.draft = 0x123456;
+   color_grid.draft = NULL;
+}
+static void grid_gpu_rect(void *ctx, unsigned dims, int x, int y,
+      unsigned w, unsigned h, uint32_t argb) {}
+#include "../../../menu/menu_widget_placement.inc"
 
 static void edit_pointer(int x, int y, bool down)
 {
@@ -3281,6 +3297,70 @@ static void edit_icon_span(void *ctx, unsigned dims, int x, int y,
    CHECK((color & 0xffffffu) == 0xffffffu);
    if ((color >> 24) && (color >> 24) < 255)
       (*edges)++;
+}
+
+static void widget_action(enum menu_action action, int x, int y, bool down)
+{
+   test_menu.input_pointer_hw_state.pos = VIDEO_POS_PACK(x, y);
+   test_menu.input_pointer_hw_state.flags = down ? MENU_INP_PTR_FLG_PRESS_SELECT : 0;
+   widget_placement_input(&test_menu, action, VIDEO_SCALE_PACK(640, 480), 0);
+}
+
+static void widget_edits(void)
+{
+   unsigned i;
+   unsigned dims = VIDEO_SCALE_PACK(640, 480);
+   test_menu.input_state.pointer.type = MENU_POINTER_TOUCHSCREEN;
+   test_settings.uints.widget_volume_position = 1;
+   test_settings.uints.widget_volume_height = 80;
+   menu_widget_placement_open(NULL, NULL, 0, 0, 0);
+   widget_action(MENU_ACTION_NOOP, 0, 0, false);
+   widget_action(MENU_ACTION_NOOP, 620, 60, true);
+   widget_action(MENU_ACTION_NOOP, 620, 450, true);
+   widget_action(MENU_ACTION_NOOP, 0, 0, false);
+   CHECK(widget_cursor == 1 && (widget_history[1].style & 15) == 8);
+   CHECK(widget_placement_draw(NULL, dims, edit_rect, edit_label));
+   widget_action(MENU_ACTION_NOOP, 240, 15, true);
+   widget_action(MENU_ACTION_NOOP, 400, 15, true);
+   CHECK(widget_cursor == 0);
+   widget_action(MENU_ACTION_NOOP, 0, 0, false);
+   test_menu.input_state.pointer.type = MENU_POINTER_MOUSE;
+   widget_action(MENU_ACTION_NOOP, 400, 15, true);
+   widget_action(MENU_ACTION_NOOP, 0, 0, false);
+   CHECK(widget_cursor == 1);
+   widget_action(MENU_ACTION_START, 0, 0, false);
+   widget_action(MENU_ACTION_SCROLL_UP, 0, 0, false);
+   CHECK(VOLUME_HEIGHT(retro_atomic_load_acquire_int(&widget_anchor)) == 80);
+   widget_action(MENU_ACTION_OK, 0, 0, false);
+   CHECK(test_settings.uints.widget_volume_position == 8);
+   test_settings.uints.widget_load_title_color = 0xabcdef;
+   menu_load_placement_open(NULL, NULL, 0, 0, 0);
+   widget_action(MENU_ACTION_DOWN, 0, 0, false);
+   widget_action(MENU_ACTION_RIGHT, 0, 0, false);
+   widget_action(MENU_ACTION_OK, 0, 0, false);
+   CHECK(widget_panel_rgb == 0x123456);
+   widget_action(MENU_ACTION_SCROLL_UP, 0, 0, false);
+   CHECK(widget_panel_rgb == 0xabcdef);
+   widget_action(MENU_ACTION_SCROLL_DOWN, 0, 0, false);
+   CHECK(widget_panel_rgb == 0x123456);
+   widget_action(MENU_ACTION_CANCEL, 0, 0, false);
+   CHECK(test_settings.uints.widget_load_title_color == 0xabcdef);
+   menu_notification_placement_open(NULL, NULL, 0, 0, 0);
+   CHECK(!widget_cursor && !widget_last);
+   widget_action(MENU_ACTION_DOWN, 0, 0, false);
+   widget_action(MENU_ACTION_RIGHT, 0, 0, false);
+   CHECK(!widget_cursor);
+   widget_action(MENU_ACTION_CANCEL, 0, 0, false);
+   menu_core_message_placement_open(NULL, NULL, 0, 0, 0);
+   for (i = 0; i < 50; i++)
+      widget_action(MENU_ACTION_RIGHT, 0, 0, false);
+   for (i = 0; i < 50; i++)
+      widget_action(MENU_ACTION_SCROLL_UP, 0, 0, false);
+   CHECK(widget_cursor == widget_first && widget_last - widget_first == 31);
+   widget_action(MENU_ACTION_LEFT, 0, 0, false);
+   CHECK(widget_last == widget_cursor);
+   widget_action(MENU_ACTION_CANCEL, 0, 0, false);
+   test_menu.input_state.pointer.type = MENU_POINTER_DISABLED;
 }
 
 static void edit_context(void)
@@ -3414,6 +3494,7 @@ static void edit_layout(void)
 int main(void)
 {
    edit_context();
+   widget_edits();
    edit_layout();
    short_movie_time();
    statusbars();

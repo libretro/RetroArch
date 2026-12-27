@@ -24,6 +24,67 @@ static bool widget_palette_open(void)
 #define WIDGET_POSITION_MASK 15
 #include "menu_media_placement.inc"
 
+/* Menu-thread history. Only availability crosses to the toolbar.
+ * Keep focus and preview samples independent of persistent edits. */
+#define WIDGET_HISTORY_SIZE 32
+struct widget_revision
+{
+   int style;
+   unsigned panel, system;
+};
+static struct widget_revision widget_history[WIDGET_HISTORY_SIZE];
+static unsigned widget_cursor, widget_first, widget_last;
+static retro_atomic_int_t widget_history_actions;
+static bool widget_dragging;
+
+static void widget_history_record(int draft)
+{
+   struct widget_revision *prev = &widget_history[widget_cursor % WIDGET_HISTORY_SIZE];
+   struct widget_revision current;
+   current.style = draft & 0xffffff;
+   current.panel = widget_panel_rgb;
+   current.system = widget_system_rgb;
+   if (prev->style == current.style && prev->panel == current.panel
+         && prev->system == current.system)
+      return;
+   widget_last = ++widget_cursor;
+   if (widget_last - widget_first >= WIDGET_HISTORY_SIZE)
+      widget_first++;
+   widget_history[widget_cursor % WIDGET_HISTORY_SIZE] = current;
+   retro_atomic_store_release_int(&widget_history_actions, 1);
+}
+
+static void widget_history_begin(int draft)
+{
+   widget_first = widget_cursor = widget_last = 0;
+   widget_history[0].style = draft & 0xffffff;
+   widget_history[0].panel = widget_panel_rgb;
+   widget_history[0].system = widget_system_rgb;
+   widget_dragging = false;
+   widget_latched = true;
+   retro_atomic_store_release_int(&widget_history_actions, 0);
+   retro_atomic_store_release_int(&widget_anchor, draft);
+}
+
+static void widget_history_step(int draft, bool redo)
+{
+   const struct widget_revision *entry;
+   if (redo ? widget_cursor == widget_last : widget_cursor == widget_first)
+      return;
+   if (redo)
+      widget_cursor++;
+   else
+      widget_cursor--;
+   entry = &widget_history[widget_cursor % WIDGET_HISTORY_SIZE];
+   widget_panel_rgb = entry->panel;
+   widget_system_rgb = entry->system;
+   retro_atomic_store_release_int(&widget_panel_swatch, widget_panel_rgb);
+   retro_atomic_store_release_int(&widget_system_swatch, widget_system_rgb);
+   retro_atomic_store_release_int(&widget_anchor, (draft & ~0xffffff) | entry->style);
+   retro_atomic_store_release_int(&widget_history_actions,
+         (widget_cursor != widget_first ? 1 : 0) | (widget_cursor != widget_last ? 2 : 0));
+}
+
 int menu_load_placement_open(const char *path, const char *label,
       unsigned type, size_t idx, size_t entry_idx)
 {
@@ -33,8 +94,7 @@ int menu_load_placement_open(const char *path, const char *label,
    widget_system_rgb = s->uints.widget_load_system_color & 0xffffff;
    retro_atomic_store_release_int(&widget_panel_swatch, widget_panel_rgb);
    retro_atomic_store_release_int(&widget_system_swatch, widget_system_rgb);
-   widget_latched = true;
-   retro_atomic_store_release_int(&widget_anchor, WIDGET_LOAD_BIT |
+   widget_history_begin(WIDGET_LOAD_BIT |
          (pos >= 1 && pos <= 3 ? pos : 2));
    return 0;
 }
@@ -46,8 +106,7 @@ int menu_notification_placement_open(const char *path, const char *label,
    unsigned pos = s->uints.widget_notification_position;
    widget_panel_rgb = s->uints.widget_notification_color & 0xffffff;
    retro_atomic_store_release_int(&widget_panel_swatch, widget_panel_rgb);
-   widget_latched = true;
-   retro_atomic_store_release_int(&widget_anchor, WIDGET_NOTIFICATION_BIT | (1 << 27) |
+   widget_history_begin(WIDGET_NOTIFICATION_BIT | (1 << 27) |
          (pos >= 6 && pos <= 8 ? pos : RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_LEFT));
    return 0;
 }
@@ -59,8 +118,7 @@ int menu_core_message_placement_open(const char *path, const char *label,
    unsigned pos = s->uints.widget_core_message_position;
    widget_panel_rgb = s->uints.widget_core_message_color & 0xffffff;
    retro_atomic_store_release_int(&widget_panel_swatch, widget_panel_rgb);
-   widget_latched = true;
-   retro_atomic_store_release_int(&widget_anchor, WIDGET_CORE_MESSAGE_BIT |
+   widget_history_begin(WIDGET_CORE_MESSAGE_BIT |
          (pos >= 1 && pos <= 8 ? pos : RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_LEFT));
    return 0;
 }
@@ -76,9 +134,8 @@ int menu_widget_placement_open(const char *path, const char *label,
               | ((s->uints.widget_volume_green & 255) << 8)
               | (s->uints.widget_volume_blue & 255);
    retro_atomic_store_release_int(&widget_panel_swatch, widget_panel_rgb);
-   widget_latched = true;
-   retro_atomic_store_release_int(&widget_anchor,
-         WIDGET_STYLE_DRAFT(pos >= 1 && pos <= 8 ? pos : 1, height, rounding, 0));
+   widget_history_begin(WIDGET_STYLE_DRAFT(pos >= 1 && pos <= 8
+         ? pos : 1, height, rounding, 0));
    return 0;
 }
 
@@ -151,6 +208,7 @@ static void widget_placement_reset(int target)
          break;
    }
    retro_atomic_store_release_int(&widget_panel_swatch, widget_panel_rgb);
+   widget_history_record(draft);
    retro_atomic_store_release_int(&widget_anchor, draft);
 }
 
@@ -296,6 +354,7 @@ static bool widget_placement_draw(void *ctx, unsigned dims,
          : (enum msg_hash_enums)(MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_TOP_LEFT + pos - 1);
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    int bar = overlay_canvas_bar(h);
+   int actions;
    if ((!pos && !(draft & MEDIA_PLACEMENT_BIT)) || !w || h <= bar)
       return false;
    rect(ctx, dims, 0, bar, w, h-bar, 0xff10212b);
@@ -316,7 +375,17 @@ static bool widget_placement_draw(void *ctx, unsigned dims,
         : draft & WIDGET_NOTIFICATION_BIT ? MSG_EDIT_NOTIFICATION_STACK
         : draft & WIDGET_CORE_MESSAGE_BIT ? MSG_EDIT_CORE_MESSAGE : MSG_EDIT_VOLUME_WIDGET;
    }
-   label(ctx, dims, w/2, bar/2, MIN(bar/3, MAX(1, w/24)), msg_hash_to_str(name), 0xff48d8cc);
+   actions = (draft & MEDIA_PLACEMENT_BIT) ? 0 : retro_atomic_load_acquire_int(&widget_history_actions);
+   if (!actions)
+      label(ctx, dims, w/2, bar/2, MIN(bar/3, MAX(1, w/24)), msg_hash_to_str(name), 0xff48d8cc);
+   else
+   {
+      int size = MIN(bar/3, MAX(1, w/32));
+      label(ctx, dims, 3*w/8, bar/2, size, msg_hash_to_str(MSG_OVERLAY_EDIT_UNDO),
+            actions & 1 ? 0xffffffff : 0xff92a5af);
+      label(ctx, dims, 5*w/8, bar/2, size, msg_hash_to_str(MSG_OVERLAY_EDIT_REDO),
+            actions & 2 ? 0xffffffff : 0xff92a5af);
+   }
    label(ctx, dims, 7*w/8, bar/2, bar/3,
          msg_hash_to_str(MSG_WIDGET_APPLY), 0xffffffff);
    /* Let menu_grid_draw composite the palette over the completed canvas. */
@@ -341,7 +410,6 @@ static void widget_placement_input(struct menu_state *menu_st,
    int x = cell % 3, y = cell / 3;
    bool down = menu_st->input_state.pointer.type != MENU_POINTER_DISABLED
          && (hw->flags & MENU_INP_PTR_FLG_PRESS_SELECT);
-   static bool dragging;
    if (draft & MEDIA_PLACEMENT_BIT)
    {
       media_placement_input(action, w, h, down, hw->pos, draft, now,
@@ -361,11 +429,24 @@ static void widget_placement_input(struct menu_state *menu_st,
       grid_input(menu_st, action, dims);
       if (!color_grid.draft)
       {
+         widget_history_record(draft);
          if (system_color)
             retro_atomic_store_release_int(&widget_system_swatch, widget_system_rgb);
          else
             retro_atomic_store_release_int(&widget_panel_swatch, widget_panel_rgb);
       }
+      return;
+   }
+   if (!down)
+   {
+      if (widget_dragging)
+         widget_history_record(draft);
+      widget_latched = false;
+      widget_dragging = false;
+   }
+   if (!down && (action == MENU_ACTION_SCROLL_UP || action == MENU_ACTION_SCROLL_DOWN))
+   {
+      widget_history_step(draft, action == MENU_ACTION_SCROLL_DOWN);
       return;
    }
    if (action == MENU_ACTION_START ||
@@ -374,15 +455,10 @@ static void widget_placement_input(struct menu_state *menu_st,
       widget_placement_reset(target);
       return;
    }
-   if (!down)
-   {
-      widget_latched = false;
-      dragging = false;
-   }
    if (down && !widget_latched && w && h > bar)
    {
       int px = VIDEO_POS_X(hw->pos), py = VIDEO_POS_Y(hw->pos);
-      if (!dragging)
+      if (!widget_dragging)
       {
          struct widget_style_panel p = widget_style_panel_layout(w, h, bar, draft);
          if (px >= p.x && px < p.x + p.width && py >= p.y && py < p.y + rows * p.row)
@@ -400,23 +476,29 @@ static void widget_placement_input(struct menu_state *menu_st,
                   : px >= p.x + 3 * p.width / 4 ? MENU_ACTION_RIGHT : MENU_ACTION_NOOP;
          }
       }
-      if (py < bar && !dragging)
+      if (py < bar && !widget_dragging)
       {
          if (px < w/4)
             action = MENU_ACTION_CANCEL;
          else if (px >= 3*w/4)
             action = MENU_ACTION_OK;
+         else
+         {
+            widget_latched = true;
+            widget_history_step(draft, px >= w/2);
+            return;
+         }
       }
       else if (!widget_latched)
       {
-         dragging = true;
+         widget_dragging = true;
          x = MIN(2, MAX(0, px * 3 / w));
          y = MIN(2, MAX(0, (py-bar) * 3 / (h-bar)));
       }
    }
    if (action != MENU_ACTION_OK && action != MENU_ACTION_CANCEL)
    {
-      if (dragging)
+      if (widget_dragging)
       {
          cell = y * 3 + x;
          /* Compact rows always grow upward from the bottom edge. */
@@ -459,7 +541,11 @@ static void widget_placement_input(struct menu_state *menu_st,
       {
          int next = target | WIDGET_STYLE_DRAFT(pos, height, rounding, focus) | (sample << 27);
          if (draft != next)
+         {
+            if (!widget_dragging)
+               widget_history_record(next);
             retro_atomic_store_release_int(&widget_anchor, next);
+         }
       }
       return;
    }
@@ -512,7 +598,7 @@ static void widget_placement_input(struct menu_state *menu_st,
       }
    }
    retro_atomic_store_release_int(&widget_anchor, 0);
-   dragging = false;
+   widget_dragging = false;
    color_grid.closing = true;
    settings_redraw = true;
 }
