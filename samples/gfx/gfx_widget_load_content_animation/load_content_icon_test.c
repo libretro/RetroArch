@@ -128,10 +128,19 @@ bool gfx_surface_wants_rgba(void) { return true; }
 enum texture_filter_type gfx_display_texture_filter(void)
 { return (enum texture_filter_type)0; }
 
-bool gfx_animation_push_widget(gfx_animation_ctx_entry_t *e) { (void)e; return true; }
+static unsigned reject_phases;
+static unsigned attempted_phases;
+static bool accept_phase(void)
+{
+   unsigned bit = 1u << p_w_load_content_animation_st.status;
+   attempted_phases |= bit;
+   return !(reject_phases & bit);
+}
+bool gfx_animation_push_widget(gfx_animation_ctx_entry_t *e)
+{ (void)e; return accept_phase(); }
 bool gfx_animation_kill_widget_by_tag(uintptr_t *t) { (void)t; return true; }
 bool gfx_animation_timer_start_widget(float *t, gfx_timer_ctx_entry_t *e)
-{ (void)t; (void)e; return true; }
+{ (void)t; (void)e; return accept_phase(); }
 int font_driver_get_message_width(void *f, const char *m, size_t l, float s)
 { (void)f; (void)m; (void)s; return (int)l * 8; }
 void gfx_display_blend_begin(gfx_display_ctx_driver_t *d, void *u) { (void)d; (void)u; }
@@ -258,6 +267,32 @@ int main(void)
    CHECK(stills == 1 && string_is_equal(submitted, want),
          "the owner loads the system's icon");
    gfx_widget_load_content_animation_reset();
+
+   /* Reject successive phases. Each skipped phase must hand control
+    * to the next, releasing the record when even fade-out fails. */
+   {
+      unsigned phase;
+      unsigned expected = 0;
+      for (phase = GFX_WIDGET_LOAD_CONTENT_FADE_IN;
+           phase <= GFX_WIDGET_LOAD_CONTENT_FADE_OUT; phase++)
+      {
+         reject_phases = expected;
+         expected |= 1u << phase;
+         attempted_phases = 0;
+         start_and_apply();
+         CHECK(state->current == &load_content_slot, "sequential load reuses record");
+         CHECK(attempted_phases == expected && (unsigned)state->status == phase,
+               "first accepted transition owns the animation");
+         gfx_widget_load_content_animation_reset();
+      }
+      reject_phases = expected;
+      attempted_phases = 0;
+      start_and_apply();
+      CHECK(attempted_phases == expected && !state->current && !state->icon_texture &&
+            state->status == GFX_WIDGET_LOAD_CONTENT_IDLE, "all transitions refused");
+      CHECK(!retro_atomic_load_relaxed_int(&load_content_slot_busy), "failed start releases slot");
+      reject_phases = 0;
+   }
 
    /* The displayed label is shortened only after the icon lookup. */
    {
@@ -443,6 +478,7 @@ int main(void)
       }
       gfx_widget_set_load_content_progress_state(80);
       CHECK(gfx_widget_start_load_content_animation(), "queue replacement");
+      CHECK(load_content_pending != state->current, "replacement owns independent storage");
       gfx_widget_load_content_animation_apply_pending();
       CHECK(state->current && state->progress == -1, "replacement resets progress");
       gfx_widget_set_load_content_progress(73);
@@ -458,6 +494,7 @@ int main(void)
    gfx_widget_set_load_content_progress(42);
    gfx_widget_load_content_animation.free();
    CHECK(!state->current, "teardown releases the active start");
+   CHECK(!retro_atomic_load_relaxed_int(&load_content_slot_busy), "teardown releases slot");
    RMDIR(png);
    RMDIR(root);
 

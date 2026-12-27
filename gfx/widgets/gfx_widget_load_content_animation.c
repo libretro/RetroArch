@@ -177,6 +177,20 @@ static gfx_widget_load_content_animation_state_t p_w_load_content_animation_st =
 
 /* Utilities */
 
+/* Reserve one start record for the common sequential case. Resolve
+ * outside the publication gate, retaining exclusive ownership through
+ * display. Overlapping producers and replacements use separate storage. */
+static struct load_content_start_cmd load_content_slot;
+static retro_atomic_int_t load_content_slot_busy;
+
+static void load_content_release(struct load_content_start_cmd *cmd)
+{
+   if (cmd == &load_content_slot)
+      retro_atomic_store_release_int(&load_content_slot_busy, 0);
+   else
+      free(cmd);
+}
+
 static void gfx_widget_load_content_animation_reset(void)
 {
    gfx_widget_load_content_animation_state_t *state = &p_w_load_content_animation_st;
@@ -198,7 +212,7 @@ static void gfx_widget_load_content_animation_reset(void)
    state->progress_first     = false;
    state->content_name_width = 0;
    state->system_name_width  = 0;
-   free(state->current);
+   load_content_release(state->current);
    state->current = NULL;
 
    gfx_surface_free(state->icon_texture);
@@ -287,8 +301,9 @@ static void gfx_widget_load_content_animation_wait_cb(void *userdata)
    animation_entry.cb           = gfx_widget_load_content_animation_fade_out_cb;
    animation_entry.userdata     = NULL;
 
-   gfx_animation_push_widget(&animation_entry);
    state->status = GFX_WIDGET_LOAD_CONTENT_FADE_OUT;
+   if (!gfx_animation_push_widget(&animation_entry))
+      gfx_widget_load_content_animation_fade_out_cb(NULL);
 }
 
 static void gfx_widget_load_content_animation_slide_cb(void *userdata)
@@ -301,8 +316,9 @@ static void gfx_widget_load_content_animation_slide_cb(void *userdata)
    timer.cb       = gfx_widget_load_content_animation_wait_cb;
    timer.userdata = state;
 
-   gfx_animation_timer_start_widget(&state->timer, &timer);
    state->status = GFX_WIDGET_LOAD_CONTENT_WAIT;
+   if (!gfx_animation_timer_start_widget(&state->timer, &timer))
+      gfx_widget_load_content_animation_wait_cb(state);
 }
 
 static void gfx_widget_load_content_animation_fade_in_cb(void *userdata)
@@ -322,8 +338,9 @@ static void gfx_widget_load_content_animation_fade_in_cb(void *userdata)
    animation_entry.cb           = gfx_widget_load_content_animation_slide_cb;
    animation_entry.userdata     = state;
 
-   gfx_animation_push_widget(&animation_entry);
    state->status = GFX_WIDGET_LOAD_CONTENT_SLIDE;
+   if (!gfx_animation_push_widget(&animation_entry))
+      gfx_widget_load_content_animation_slide_cb(state);
 }
 
 /* Widget interface */
@@ -652,13 +669,14 @@ static bool gfx_widget_start_load_content_animation_resolve(
 bool gfx_widget_start_load_content_animation(void)
 {
    bool resolved;
-   struct load_content_start_cmd *cmd = (struct load_content_start_cmd*)
-      malloc(sizeof(*cmd));
+   struct load_content_start_cmd *cmd =
+         retro_atomic_cas_int(&load_content_slot_busy, 0, 1)
+         ? &load_content_slot : (struct load_content_start_cmd*)malloc(sizeof(*cmd));
    if (!cmd)
       return false;
    resolved      = gfx_widget_start_load_content_animation_resolve(cmd);
    cmd->resolved = resolved;
-   free(load_content_replace(cmd));
+   load_content_release(load_content_replace(cmd));
    return resolved;
 }
 
@@ -683,7 +701,7 @@ static void gfx_widget_load_content_animation_apply_pending(void)
       gfx_widget_load_content_animation_reset();
       if (!cmd->resolved)
       {
-         free(cmd);
+         load_content_release(cmd);
          return;
       }
       state->current = cmd;
@@ -849,8 +867,9 @@ static void gfx_widget_load_content_animation_iterate(void *user_data,
       animation_entry.cb           = gfx_widget_load_content_animation_fade_in_cb;
       animation_entry.userdata     = state;
 
-      gfx_animation_push_widget(&animation_entry);
       state->status = GFX_WIDGET_LOAD_CONTENT_FADE_IN;
+      if (!gfx_animation_push_widget(&animation_entry))
+         gfx_widget_load_content_animation_fade_in_cb(state);
    }
 }
 
@@ -1248,7 +1267,7 @@ static void gfx_widget_load_content_animation_context_destroy(void)
 
 static void gfx_widget_load_content_animation_free(void)
 {
-   free(load_content_replace(NULL));
+   load_content_release(load_content_replace(NULL));
    gfx_widget_load_content_animation_reset();
 }
 
