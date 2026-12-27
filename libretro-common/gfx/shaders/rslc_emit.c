@@ -1613,8 +1613,8 @@ static void pr_msl_builtin(struct rslc_pr *p, const struct rslc_node *n)
       case RSLC_BFN_FWIDTHFINE:
       case RSLC_BFN_FWIDTHCOARSE:  name = "fwidth"; break;
       case RSLC_BFN_BITCOUNT:      name = "popcount"; break;
-      case RSLC_BFN_BITFIELDEXTRACT: name = "extract_bits"; break;
-      case RSLC_BFN_BITFIELDINSERT:  name = "insert_bits"; break;
+      case RSLC_BFN_BITFIELDEXTRACT: name = "rslc_extract_bits"; break;
+      case RSLC_BFN_BITFIELDINSERT:  name = "rslc_insert_bits"; break;
       case RSLC_BFN_BITFIELDREVERSE: name = "reverse_bits"; break;
       case RSLC_BFN_FINDLSB:       name = "rslc_findlsb"; break;
       case RSLC_BFN_FINDMSB:       name = "rslc_findmsb"; break;
@@ -5939,6 +5939,18 @@ static void pr_msl_helpers(struct rslc_pr *p)
       pr_nl(p);
    }
    pr_inverse_helpers(p, RSLC_MSL_FN, " * (1.0f / d); }");
+   /* no bits are 0, and put in change nothing: Metal's own functions are
+    * undefined there on a Mac, and so is all that is computed from them */
+   if (p->hl_uses & (RSLC_HL_BFE_I | RSLC_HL_BFE_U))
+   {
+      pr_s(p, "template<typename T> " RSLC_MSL_FN "T rslc_extract_bits(T v, int o, int n) { return n == 0 ? T(0) : extract_bits(v, uint(o), uint(n)); }");
+      pr_nl(p);
+   }
+   if (p->hl_uses & RSLC_HL_BFI)
+   {
+      pr_s(p, "template<typename T> " RSLC_MSL_FN "T rslc_insert_bits(T v, T w, int o, int n) { return n == 0 ? v : insert_bits(v, w, uint(o), uint(n)); }");
+      pr_nl(p);
+   }
    if (p->hl_uses & RSLC_HL_FINDLSB)
    {
       pr_s(p, "template<typename T> " RSLC_MSL_FN "T rslc_findlsb(T v) { return select(T(ctz(v)), T(-1), v == T(0)); }");
