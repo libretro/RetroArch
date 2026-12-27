@@ -433,6 +433,56 @@ static void manifest_ordered(void)
    }
 }
 
+/* A same-width update stays in the input text. A wider record must
+ * expand that edited text, and a stopped walk must keep the suffix. */
+static void manifest_ordered_changes(void)
+{
+   char text[512];
+   char path[128];
+   unsigned mode;
+   for (mode = 0; mode < 3; mode++)
+   {
+      decompress_manifest_t *m;
+      spec_t first = three[0];
+      spec_t second = three[1];
+      put_three_manifest(text, sizeof(text));
+      m = open_manifest();
+      first.crc ^= 1;
+      out_path(path, sizeof(path), first.name);
+      CHECK(!decompress_manifest_prepare(m, first.name, strlen(first.name),
+               path, first.size, first.crc), "changed first record matched");
+      decompress_manifest_commit(m);
+
+      second.crc ^= 1;
+      if (mode == 2)
+      {
+         second.size = 123;
+         second.size_str = "123";
+      }
+      out_path(path, sizeof(path), second.name);
+      CHECK(!decompress_manifest_prepare(m, second.name, strlen(second.name),
+               path, second.size, second.crc), "changed second record matched");
+      if (!mode)
+         decompress_manifest_abort(m);
+      else
+      {
+         decompress_manifest_commit(m);
+         out_path(path, sizeof(path), three[2].name);
+         CHECK(decompress_manifest_prepare(m, three[2].name,
+                  strlen(three[2].name), path, three[2].size, three[2].crc),
+               "unchanged tail lost after ordered edits");
+      }
+      CHECK(decompress_manifest_save(m, true), "ordered edit save failed");
+      decompress_manifest_free(m);
+
+      strlcpy(text, HEADER, sizeof(text));
+      add_line(text, sizeof(text), &first, MTIME);
+      add_line(text, sizeof(text), mode ? &second : &three[1], MTIME + 1);
+      add_line(text, sizeof(text), &three[2], MTIME + 2);
+      CHECK(manifest_is(text), "ordered edits changed unrelated records");
+   }
+}
+
 static void manifest_prune(void)
 {
    char text[512];
@@ -830,6 +880,7 @@ int main(void)
    run_lane("untouched", manifest_untouched);
    run_lane("pending", manifest_pending);
    run_lane("ordered", manifest_ordered);
+   run_lane("ordered_changes", manifest_ordered_changes);
    run_lane("prune", manifest_prune);
    run_lane("bad_input", manifest_bad_input);
    run_lane("names", manifest_names);

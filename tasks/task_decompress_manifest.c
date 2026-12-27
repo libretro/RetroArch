@@ -102,6 +102,7 @@ struct decompress_manifest
          const char *name;
          ptrdiff_t index;
          size_t slot;
+         size_t fields_at; /* offset of the ordered record in text */
       } loan;
       char output[2 * PATH_MAX_LENGTH];
    } scratch;
@@ -183,25 +184,38 @@ static const char *decompress_manifest_parse_u64(const char *s,
    return s;
 }
 
-/* Writes @v in @base, @min_digits or more; returns the length */
-static size_t decompress_manifest_put_u64(char *s, uint64_t v,
-      unsigned base, size_t min_digits)
+static size_t decompress_manifest_decimal(char *text, uint64_t value)
 {
-   size_t i;
-   size_t n = 0;
    char digits[20];
+   size_t start = sizeof(digits);
 
    do
    {
-      unsigned d  = (unsigned)(v % base);
-      digits[n++] = (char)(d < 10 ? '0' + d : 'a' + d - 10);
-      v          /= base;
-   } while (v);
-   while (n < min_digits)
-      digits[n++] = '0';
-   for (i = 0; i < n; i++)
-      s[i] = digits[n - 1 - i];
-   return n;
+      digits[--start] = (char)('0' + value % 10);
+      value /= 10;
+   } while (value);
+   memcpy(text, digits + start, sizeof(digits) - start);
+   return sizeof(digits) - start;
+}
+
+/* Eight CRC digits, two decimal fields of up to 20 digits and three
+ * spaces. The name and its newline follow these bytes. */
+static size_t decompress_manifest_fields(char *text, uint32_t crc,
+      uint64_t size, int64_t mtime)
+{
+   static const char hex[] = "0123456789abcdef";
+   size_t len;
+   for (len = 0; len < 8; len++)
+   {
+      text[len] = hex[crc >> 28];
+      crc <<= 4;
+   }
+   text[len++] = ' ';
+   len += decompress_manifest_decimal(text + len, size);
+   text[len++] = ' ';
+   len += decompress_manifest_decimal(text + len, (uint64_t)mtime);
+   text[len++] = ' ';
+   return len;
 }
 
 /* @name must live as long as @m */
@@ -447,7 +461,28 @@ void decompress_manifest_commit(decompress_manifest_t *m)
       m->no_mtime = true;
    else if (mtime >= 0)
    {
-      if (m->borrowed)
+      if (m->next_line)
+      {
+         /* The member still occupies the same line. Update the owned
+          * text only after extraction succeeds, without moving any
+          * following record. A width change needs the normal writer. */
+         char fields[51];
+         char *dst = m->text + m->scratch.loan.fields_at;
+         size_t len = decompress_manifest_fields(fields, m->pending_crc,
+               m->pending_size, mtime);
+         if ((size_t)(m->next_line - dst) == len + m->pending_name_len)
+         {
+            memcpy(dst, fields, len);
+            m->dirty = true;
+            return;
+         }
+         idx = (ptrdiff_t)(m->cursor - 1);
+         decompress_manifest_expand(m);
+         if ((size_t)idx >= m->count)
+            return;
+         name = m->scratch.loan.name;
+      }
+      else if (m->borrowed)
       {
          name = m->scratch.loan.name;
          idx  = m->scratch.loan.index;
@@ -559,26 +594,27 @@ static const char *decompress_manifest_ordered(decompress_manifest_t *m,
 {
    const char *p = m->next_line;
    const char *end = m->end;
-   uint64_t value;
+   uint64_t value, old_crc, old_size;
    if (     p == end || *p++ != '\n'
-         || !(p = decompress_manifest_parse_u64(p, end, 16, &value))
-         || value != crc || p == end || *p++ != ' '
-         || !(p = decompress_manifest_parse_u64(p, end, 10, &value))
-         || value != size || p == end || *p++ != ' '
+         || !(p = decompress_manifest_parse_u64(p, end, 16, &old_crc))
+         || old_crc > UINT32_MAX || p == end || *p++ != ' '
+         || !(p = decompress_manifest_parse_u64(p, end, 10, &old_size))
+         || p == end || *p++ != ' '
          || !(p = decompress_manifest_parse_u64(p, end, 10, &value))
          || (value >> 63) || p == end || *p++ != ' '
          || (size_t)(end - p) <= len || p[len] != '\n'
          || memcmp(name, p, len) || strpbrk(name, "\r\n"))
       return NULL;
-   *mtime = (int64_t)value;
+   /* Valid timestamps are nonnegative. A metadata miss still gives
+    * us the record boundaries, without needing a filesystem query. */
+   *mtime = old_crc == crc && old_size == size ? (int64_t)value : -1;
    return p + len;
 }
 
 bool decompress_manifest_prepare(decompress_manifest_t *m, const char *name,
       size_t borrow_len, const char *path, uint64_t size, uint32_t crc)
 {
-   ptrdiff_t idx;
-   bool checked = false;
+   ptrdiff_t idx = -1;
    size_t slot = 0;
 
    if (!m || !name || !path)
@@ -594,28 +630,33 @@ bool decompress_manifest_prepare(decompress_manifest_t *m, const char *name,
             : NULL;
       if (next)
       {
-         if (decompress_manifest_mtime_matches(path, recorded))
-         {
-            m->next_line = next;
-            m->cursor++;
+         const char *fields = m->next_line + 1;
+         m->next_line = next;
+         m->cursor++;
+         if (recorded >= 0 && !m->no_mtime
+               && decompress_manifest_mtime_matches(path, recorded))
             return true;
-         }
-         checked = true;
+         m->scratch.loan.fields_at = (size_t)(fields - m->text);
       }
-      decompress_manifest_expand(m);
+      else
+         decompress_manifest_expand(m);
    }
-   idx = decompress_manifest_find(m, name, &slot);
-   if (idx >= 0)
+   if (!m->next_line)
    {
-      decompress_manifest_line_t *line = &m->lines[idx];
-      line->seen = true;
-      if (     !checked && !m->no_mtime
-            && line->size == size && line->crc == crc
-            && decompress_manifest_mtime_matches(path, line->mtime))
-         return true;
+      idx = decompress_manifest_find(m, name, &slot);
+      if (idx >= 0)
+      {
+         decompress_manifest_line_t *line = &m->lines[idx];
+         line->seen = true;
+         if (     !m->no_mtime
+               && line->size == size && line->crc == crc
+               && decompress_manifest_mtime_matches(path, line->mtime))
+            return true;
+      }
+      if (!borrow_len || borrow_len >= PATH_MAX_LENGTH || strpbrk(name, "\r\n"))
+         return false;
    }
-   if (m->no_mtime || !borrow_len || borrow_len >= PATH_MAX_LENGTH
-         || strpbrk(name, "\r\n"))
+   if (m->no_mtime)
       return false;
 
    m->scratch.loan.index = idx;
@@ -688,6 +729,15 @@ static bool decompress_manifest_write(decompress_manifest_t *m, bool atomic)
    size_t i, len;
    bool ok = true;
 
+   /* An ordered walk with only same-width changes already has the
+    * complete output in the read buffer. */
+   if (m->next_line)
+   {
+      int64_t bytes = (int64_t)(m->end - m->text);
+      return atomic ? filestream_write_file_atomic(m->path, m->text, bytes)
+                    : filestream_write_file(m->path, m->text, bytes);
+   }
+
    len = STRLEN_CONST(DECOMPRESS_MANIFEST_HEADER);
    memcpy(text, DECOMPRESS_MANIFEST_HEADER, len);
    text[len++] = '\n';
@@ -716,13 +766,8 @@ static bool decompress_manifest_write(decompress_manifest_t *m, bool atomic)
          }
          len = 0;
       }
-      len        += decompress_manifest_put_u64(text + len, line->crc, 16, 8);
-      text[len++] = ' ';
-      len        += decompress_manifest_put_u64(text + len, line->size, 10, 1);
-      text[len++] = ' ';
-      len        += decompress_manifest_put_u64(text + len,
-            (uint64_t)line->mtime, 10, 1);
-      text[len++] = ' ';
+      len += decompress_manifest_fields(text + len,
+            line->crc, line->size, line->mtime);
       memcpy(text + len, line->name, name_len);
       len        += name_len;
       text[len++] = '\n';
@@ -759,9 +804,8 @@ bool decompress_manifest_save(decompress_manifest_t *m, bool clean)
       decompress_manifest_load(m);
       decompress_manifest_commit(m);
 
-      if (m->next_line && m->end - m->next_line == 1 && *m->next_line == '\n')
-         return true;
-      decompress_manifest_expand(m);
+      if (m->next_line && (m->end - m->next_line != 1 || *m->next_line != '\n'))
+         decompress_manifest_expand(m);
 
       /* The archive no longer has the members not seen */
       while (kept < m->count && m->lines[kept].seen)
