@@ -455,6 +455,46 @@ static bool check_parity(const char *dir, const char *lane)
    return true;
 }
 
+static bool count_entry(void *ctx, const char *path, int type, const int64_t *key)
+{
+   if (!*path || type == RARCH_DIRECTORY || !key)
+      return false;
+   (*(size_t*)ctx)++;
+   return true;
+}
+
+static bool check_entry_span(void *ctx, const char *path, size_t len,
+      int type, const int64_t *key, size_t offset)
+{
+   const char *ext = path_get_extension(path);
+   if (strlen(path) != len || offset > len || (offset && strcmp(path + offset, ext)))
+      return false;
+   return count_entry(ctx, path, type, key);
+}
+
+static bool check_entry_sinks(const char *dir)
+{
+   size_t counts[4] = {0};
+   unsigned i;
+   for (i = 0; i < 4; i++)
+   {
+      dir_list_iter_t *iter = i & 1
+            ? dir_list_iter_new_entry_spans(dir, "bin", false, false, false,
+                  i >= 2, check_entry_span, &counts[i])
+            : dir_list_iter_new_entries(dir, "bin", false, false, false,
+                  i >= 2, count_entry, &counts[i]);
+      int result;
+      if (!iter)
+         return false;
+      dir_list_iter_collect_stat(iter, false);
+      result = dir_list_iter_step(iter, NULL, NULL);
+      dir_list_iter_free(iter);
+      if (result != 1 || !counts[i] || counts[i] != counts[0])
+         return false;
+   }
+   return true;
+}
+
 /* Compare the progressive representation with independently owned stat
  * keys. The small fixture stays below the preview publication threshold. */
 static bool check_stat_names(const char *dir)
@@ -608,6 +648,14 @@ static bool test_progressive_walk(void)
       borrowed = preview->rows[0].name;
       if (strcmp(borrowed, sizes ? "z_0255.rom" : "z_0000.rom")) goto finish;
       if (sizes && !check_preview_sizes(preview)) goto finish;
+      if (!sizes)
+         for (i = 0; i < preview->size; i++)
+         {
+            const struct menu_dirwalk_entry *row = &preview->rows[i];
+            if (row->has_stat || row->key != sizeof("z_0000.") - 1
+                  || strcmp(row->name + row->key, "rom"))
+               goto finish;
+         }
       if (menu_dirwalk_request(PREVIEW_FIXTURE_PATH, NULL, true, false, false,
                mode, MENU_DIRWALK_TAG_FILEBROWSER_PROGRESSIVE,
                &full) != MENU_DIRWALK_PREVIEW || full != preview) goto finish;
@@ -1282,7 +1330,7 @@ int main(int argc, char *argv[])
       fprintf(stderr, "FAIL playlist rows\n");
       goto out_queue;
    }
-   if (!check_stat_names(small_dir)) goto out_queue;
+   if (!check_entry_sinks(small_dir) || !check_stat_names(small_dir)) goto out_queue;
    if (!check_core_rows(small_dir))
    {
       fprintf(stderr, "FAIL core rows\n");

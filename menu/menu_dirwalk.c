@@ -239,8 +239,8 @@ static bool menu_dirwalk_search_matches(const uint8_t *packed,
    return true;
 }
 
-static bool menu_dirwalk_entry_emit(void *ctx, const char *name, int type,
-      const int64_t *key)
+static bool menu_dirwalk_entry_emit(void *ctx, const char *name, size_t name_len,
+      int type, const int64_t *key, size_t ext_offset)
 {
    struct menu_dirwalk_list *list = (struct menu_dirwalk_list*)ctx;
    struct menu_dirwalk_entry *row;
@@ -275,25 +275,24 @@ static bool menu_dirwalk_entry_emit(void *ctx, const char *name, int type,
    if (!list->strings && !(list->strings = menu_string_store_new_limited(4096, 64 * 1024)))
       return false;
    {
-      size_t len = strlen(name);
       size_t off = key && (uint64_t)*key > UINT32_MAX ? sizeof(*key) : 0;
       char *stored;
-      if (len >= SIZE_MAX - off ||
-            !(stored = menu_string_store_alloc(list->strings, off + len + 1)))
+      if (name_len >= SIZE_MAX - off ||
+            !(stored = menu_string_store_alloc(list->strings, off + name_len + 1)))
          return false;
       if (off)
          memcpy(stored, key, sizeof(*key));
       row->name = stored + off;
-      memcpy(row->name, name, len + 1);
+      memcpy(row->name, name, name_len + 1);
       row->type = type;
       row->prefix = list->prefix;
       row->has_stat = key != NULL;
       row->wide_stat = off != 0;
-      row->key = key ? (uint32_t)*key : 0;
-      if (list->by_extension && type != RARCH_DIRECTORY)
+      row->key = key ? (uint32_t)*key : (uint32_t)ext_offset;
+      if (list->by_extension && !ext_offset && type != RARCH_DIRECTORY)
       {
          const char *ext = path_get_extension(name);
-         row->key = (uint32_t)(*ext ? (size_t)(ext - name) : len);
+         row->key = (uint32_t)(*ext ? (size_t)(ext - name) : name_len);
       }
    }
    list->size++;
@@ -302,7 +301,7 @@ static bool menu_dirwalk_entry_emit(void *ctx, const char *name, int type,
 
 bool menu_dirwalk_list_add(struct menu_dirwalk_list *list, const char *name, int type)
 {
-   return menu_dirwalk_entry_emit(list, name, type, NULL);
+   return menu_dirwalk_entry_emit(list, name, strlen(name), type, NULL, 0);
 }
 
 static int menu_dirwalk_compare(const struct menu_dirwalk_entry *a,
@@ -503,10 +502,11 @@ static void menu_dirwalk_sort_result(struct menu_dirwalk_list *list,
 
 /* A directory picker never shows files. Drop them before growing the
  * row array, storing names or scheduling a sort for the result. */
-static bool menu_dirwalk_directory_emit(void *ctx, const char *name, int type,
-      const int64_t *key)
+static bool menu_dirwalk_directory_emit(void *ctx, const char *name, size_t name_len,
+      int type, const int64_t *key, size_t ext_offset)
 {
-   return type != RARCH_DIRECTORY || menu_dirwalk_entry_emit(ctx, name, type, key);
+   return type != RARCH_DIRECTORY
+      || menu_dirwalk_entry_emit(ctx, name, name_len, type, key, ext_offset);
 }
 
 static dir_list_iter_t *menu_dirwalk_open(const char *dir, const char *ext,
@@ -521,7 +521,7 @@ static dir_list_iter_t *menu_dirwalk_open(const char *dir, const char *ext,
       size_t len = strlen(dir);
       list->prefix = len < (1u << 26) ? (unsigned)len : 0;
    }
-   return dir_list_iter_new_entries(dir, ext, dirs, hidden, compressed,
+   return dir_list_iter_new_entry_spans(dir, ext, dirs, hidden, compressed,
          menu_dirwalk_progressive(tag), tag == MENU_DIRWALK_TAG_DIRECTORIES
             ? menu_dirwalk_directory_emit : menu_dirwalk_entry_emit, list);
 }
