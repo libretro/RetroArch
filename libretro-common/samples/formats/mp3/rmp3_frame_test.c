@@ -2,7 +2,8 @@
  *
  * rmp3dec_decode_s16/_f32 are the frame decoder the pull API runs,
  * handed the caller's buffer. Walked over a file frame by frame they
- * must give the samples rmp3_read_s16/_f32 give, to the bit, and
+ * must give the samples rmp3_read_s16/_f32 give, to the bit;
+ * rmp3dec_decode_s32 must round to what rmp3dec_decode_s16 gives. They
  * account for every byte, also when only part of the next frame
  * follows; junk ahead of a frame is skipped and counted in
  * frame_bytes, a buffer with no whole frame gives frame_bytes 0, and
@@ -200,6 +201,37 @@ static void frame_case(const char *name, const char *args, unsigned want_ch)
       snprintf(label, sizeof(label), "%s: init starts the stream afresh", name);
       check(label, n > 0
             && !memcmp(pcm, ref, (size_t)n * info.channels * sizeof(int16_t)));
+   }
+
+   /* s32 is s16 before its last rounding: within half a step of it, and
+    * with something in the bits below */
+   {
+      int32_t wide[RMP3_MAX_SAMPLES_PER_FRAME];
+      size_t t    = 0;
+      int32_t low = 0;
+      pos  = 0;
+      same = 1;
+      rmp3dec_init(dec);
+      while (same && pos < len)
+      {
+         rmp3dec_frame_info info;
+         int n = rmp3dec_decode_s32(dec, buf + pos, (int)(len - pos), wide, &info);
+         if (info.frame_bytes <= 0)
+            break;
+         pos += (size_t)info.frame_bytes;
+         if (t + (size_t)n * info.channels > ref_n)
+            break;
+         for (k = 0; k < (size_t)n * info.channels; k++, t++)
+         {
+            int32_t off = wide[k] - ref[t] * 4096;
+            low |= off;
+            if (     (off > 2048 && ref[t] != 32767)
+                  || (off < -2048 && ref[t] != -32768))
+               same = 0;
+         }
+      }
+      snprintf(label, sizeof(label), "%s: s32 is s16 with 12 more bits", name);
+      check(label, same && pos == len && t == ref_n && (low & 0xFFF) != 0);
    }
 
    /* the float pipeline, frame by frame against rmp3_read_f32 */

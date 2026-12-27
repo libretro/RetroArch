@@ -1271,6 +1271,22 @@ static int16_t rmp3d_scale_pcm_q(int64_t acc)
    return (int16_t)v;
 }
 
+/* What the pcm of a decode is. The first and the last are of the same
+ * fixed-point synthesis, the latter with more of its bits. */
+#define RMP3_OUT_S16 0
+#define RMP3_OUT_F32 1
+#define RMP3_OUT_S32 2
+#define RMP3_OUT_SIZE(out) ((out) == RMP3_OUT_S16 ? sizeof(int16_t) : 4)
+
+#define RMP3D_S32_BITS 12   /* below a step of 16 bits */
+
+static int32_t rmp3d_scale_s32_q(int64_t acc)
+{
+   const int64_t half = (int64_t)1 << (RMP3D_QBITS - RMP3D_S32_BITS - 1);
+   const int64_t v    = (acc + half) >> (RMP3D_QBITS - RMP3D_S32_BITS);
+   return (v > INT_MAX) ? INT_MAX : ((v < -INT_MAX) ? -INT_MAX : (int32_t)v);
+}
+
 /* This kernel and the IMDCT/DCT-II/synthesis companions below carry
  * their additions, subtractions and negations in uint32_t.  A valid
  * stream cannot overflow them - the format bounds the values so the
@@ -1862,9 +1878,9 @@ static int16_t rmp3d_scale_pcm(float sample)
  * moves the DCT-II and IMDCT to fixed point as well.
  * ----------------------------------------------------------------------- */
 
-static void rmp3d_synth_pair_q(short *pcm, int nch, const int32_t *z)
+static void rmp3d_synth_pair_q(void *pcm, int at, int nch, const int32_t *z, int out)
 {
-    int64_t a;
+    int64_t a, first;
     /* The pair sums and differences wrap unsigned (see the kernel-group
      * comment at rmp3_L3_dct3_9_q) and re-enter signed for the widening
      * multiply. */
@@ -1876,7 +1892,7 @@ static void rmp3d_synth_pair_q(short *pcm, int nch, const int32_t *z)
     a += (int64_t)(int32_t)((uint32_t)z[ 5*64] + (uint32_t)z[ 9*64]) * 6574;
     a += (int64_t)(int32_t)((uint32_t)z[ 8*64] - (uint32_t)z[ 6*64]) * 37489;
     a += (int64_t) z[ 7*64]                                          * 75038;
-    pcm[0] = rmp3d_scale_pcm_q(a);
+    first = a;
 
     z += 2;
     a  = (int64_t)z[14*64] * 104;
@@ -1887,14 +1903,23 @@ static void rmp3d_synth_pair_q(short *pcm, int nch, const int32_t *z)
     a += (int64_t)z[ 4*64] * -45;
     a += (int64_t)z[ 2*64] * 146;
     a += (int64_t)z[ 0*64] * -5;
-    pcm[16*nch] = rmp3d_scale_pcm_q(a);
+    if (out == RMP3_OUT_S32)
+    {
+        ((int32_t *)pcm)[at]          = rmp3d_scale_s32_q(first);
+        ((int32_t *)pcm)[at + 16*nch] = rmp3d_scale_s32_q(a);
+    }
+    else
+    {
+        ((int16_t *)pcm)[at]          = rmp3d_scale_pcm_q(first);
+        ((int16_t *)pcm)[at + 16*nch] = rmp3d_scale_pcm_q(a);
+    }
 }
 
-static void rmp3d_synth_q(const int32_t *xl, short *dstl, int nch, int32_t *lins)
+static void rmp3d_synth_q(const int32_t *xl, void *pcm, int l, int nch, int32_t *lins, int out)
 {
     int i;
     const int32_t *xr = xl + 576*(nch - 1);
-    short *dstr       = dstl + (nch - 1);
+    const int r       = l + (nch - 1);
 
     static const int32_t g_win_q[] = {
         -1,26,-31,208,218,401,-519,2063,2000,4788,-5517,7134,5959,35640,-39336,74992,
@@ -1926,10 +1951,10 @@ static void rmp3d_synth_q(const int32_t *xl, short *dstl, int nch, int32_t *lins
     zlin[4*31 + 2] = xl[1];
     zlin[4*31 + 3] = xr[1];
 
-    rmp3d_synth_pair_q(dstr, nch, lins + 4*15 + 1);
-    rmp3d_synth_pair_q(dstr + 32*nch, nch, lins + 4*15 + 64 + 1);
-    rmp3d_synth_pair_q(dstl, nch, lins + 4*15);
-    rmp3d_synth_pair_q(dstl + 32*nch, nch, lins + 4*15 + 64);
+    rmp3d_synth_pair_q(pcm, r, nch, lins + 4*15 + 1, out);
+    rmp3d_synth_pair_q(pcm, r + 32*nch, nch, lins + 4*15 + 64 + 1, out);
+    rmp3d_synth_pair_q(pcm, l, nch, lins + 4*15, out);
+    rmp3d_synth_pair_q(pcm, l + 32*nch, nch, lins + 4*15 + 64, out);
 
     for (i = 14; i >= 0; i--)
     {
@@ -1987,14 +2012,32 @@ static void rmp3d_synth_q(const int32_t *xl, short *dstl, int nch, int32_t *lins
         RMP3_Q0(0) RMP3_Q2(1) RMP3_Q1(2) RMP3_Q2(3) RMP3_Q1(4) RMP3_Q2(5) RMP3_Q1(6) RMP3_Q2(7)
 #endif
 
-        dstr[(15 - i)*nch] = rmp3d_scale_pcm_q(a[1]);
-        dstr[(17 + i)*nch] = rmp3d_scale_pcm_q(b[1]);
-        dstl[(15 - i)*nch] = rmp3d_scale_pcm_q(a[0]);
-        dstl[(17 + i)*nch] = rmp3d_scale_pcm_q(b[0]);
-        dstr[(47 - i)*nch] = rmp3d_scale_pcm_q(a[3]);
-        dstr[(49 + i)*nch] = rmp3d_scale_pcm_q(b[3]);
-        dstl[(47 - i)*nch] = rmp3d_scale_pcm_q(a[2]);
-        dstl[(49 + i)*nch] = rmp3d_scale_pcm_q(b[2]);
+        if (out == RMP3_OUT_S32)
+        {
+            int32_t *dstl = (int32_t *)pcm + l;
+            int32_t *dstr = (int32_t *)pcm + r;
+            dstr[(15 - i)*nch] = rmp3d_scale_s32_q(a[1]);
+            dstr[(17 + i)*nch] = rmp3d_scale_s32_q(b[1]);
+            dstl[(15 - i)*nch] = rmp3d_scale_s32_q(a[0]);
+            dstl[(17 + i)*nch] = rmp3d_scale_s32_q(b[0]);
+            dstr[(47 - i)*nch] = rmp3d_scale_s32_q(a[3]);
+            dstr[(49 + i)*nch] = rmp3d_scale_s32_q(b[3]);
+            dstl[(47 - i)*nch] = rmp3d_scale_s32_q(a[2]);
+            dstl[(49 + i)*nch] = rmp3d_scale_s32_q(b[2]);
+        }
+        else
+        {
+            int16_t *dstl = (int16_t *)pcm + l;
+            int16_t *dstr = (int16_t *)pcm + r;
+            dstr[(15 - i)*nch] = rmp3d_scale_pcm_q(a[1]);
+            dstr[(17 + i)*nch] = rmp3d_scale_pcm_q(b[1]);
+            dstl[(15 - i)*nch] = rmp3d_scale_pcm_q(a[0]);
+            dstl[(17 + i)*nch] = rmp3d_scale_pcm_q(b[0]);
+            dstr[(47 - i)*nch] = rmp3d_scale_pcm_q(a[3]);
+            dstr[(49 + i)*nch] = rmp3d_scale_pcm_q(b[3]);
+            dstl[(47 - i)*nch] = rmp3d_scale_pcm_q(a[2]);
+            dstl[(49 + i)*nch] = rmp3d_scale_pcm_q(b[2]);
+        }
     }
 }
 
@@ -2385,7 +2428,7 @@ static void rmp3d_synth(float *xl, void *dstl, int nch, float *lins, int f32)
 #endif
 }
 
-static void rmp3d_synth_granule_q(int32_t *qmf_state, int32_t *grbuf, int nbands, int nch, short *pcm, int32_t *lins)
+static void rmp3d_synth_granule_q(int32_t *qmf_state, int32_t *grbuf, int nbands, int nch, void *pcm, int32_t *lins, int out)
 {
     int i;
     for (i = 0; i < nch; i++)
@@ -2394,7 +2437,7 @@ static void rmp3d_synth_granule_q(int32_t *qmf_state, int32_t *grbuf, int nbands
     memcpy(lins, qmf_state, sizeof(int32_t)*15*64);
 
     for (i = 0; i < nbands; i += 2)
-        rmp3d_synth_q(grbuf + i, pcm + 32*nch*i, nch, lins + i*64);
+        rmp3d_synth_q(grbuf + i, pcm, 32*nch*i, nch, lins + i*64, out);
 #ifndef RMP3_NONSTANDARD_BUT_LOGICAL
     if (nch == 1)
     {
@@ -2486,8 +2529,9 @@ static int rmp3d_find_frame(const uint8_t *mp3, int mp3_bytes, int *free_format_
     return i;
 }
 
-static int rmp3dec_decode_frame(rmp3dec *dec, const unsigned char *mp3, int mp3_bytes, void *pcm, rmp3dec_frame_info *info, int f32)
+static int rmp3dec_decode_frame(rmp3dec *dec, const unsigned char *mp3, int mp3_bytes, void *pcm, rmp3dec_frame_info *info, int out)
 {
+   const int f32 = out == RMP3_OUT_F32;
    int i = 0, igr, frame_size = 0, success = 1;
    const uint8_t *hdr;
    rmp3_bs bs_frame[1];
@@ -2542,7 +2586,7 @@ static int rmp3dec_decode_frame(rmp3dec *dec, const unsigned char *mp3, int mp3_
       if (success)
       {
          size_t granule_bytes = (size_t)576*info->channels
-               * (f32 ? sizeof(float) : sizeof(short));
+               * RMP3_OUT_SIZE(out);
          for (igr = 0; igr < (RMP3_HDR_TEST_MPEG1(hdr) ? 2 : 1);
                igr++, pcm = (uint8_t *)pcm + granule_bytes)
          {
@@ -2551,7 +2595,7 @@ static int rmp3dec_decode_frame(rmp3dec *dec, const unsigned char *mp3, int mp3_
             if (f32)
                rmp3d_synth_granule(dec->qmf_state.f, scratch->grbuf.f[0], 18, info->channels, pcm, scratch->syn.f[0], 1);
             else
-               rmp3d_synth_granule_q(dec->qmf_state.q, scratch->grbuf.q[0], 18, info->channels, (short *)pcm, scratch->syn.q[0]);
+               rmp3d_synth_granule_q(dec->qmf_state.q, scratch->grbuf.q[0], 18, info->channels, pcm, scratch->syn.q[0], out);
          }
       }
       rmp3_L3_save_reservoir(dec, scratch);
@@ -2575,11 +2619,11 @@ static int rmp3dec_decode_frame(rmp3dec *dec, const unsigned char *mp3, int mp3_
                 * the granule at the same boundary as Layer III. */
                rmp3d_float_to_q_n(&scratch->grbuf.q[0][0],
                      &scratch->grbuf.f[0][0], 576*2);
-               rmp3d_synth_granule_q(dec->qmf_state.q, scratch->grbuf.q[0], 12, info->channels, (short *)pcm, scratch->syn.q[0]);
+               rmp3d_synth_granule_q(dec->qmf_state.q, scratch->grbuf.q[0], 12, info->channels, pcm, scratch->syn.q[0], out);
             }
             memset(scratch->grbuf.f[0], 0, 576*2*sizeof(float));
             pcm = (uint8_t *)pcm + (size_t)384*info->channels
-                  * (f32 ? sizeof(float) : sizeof(short));
+                  * RMP3_OUT_SIZE(out);
          }
          if (bs_frame->pos > bs_frame->limit)
          {
@@ -3745,7 +3789,7 @@ void rmp3dec_init(rmp3dec *dec)
  * whole, and followed by a matching header when one is in view. Free
  * format, which has no length in its header, is left to the finder. */
 static int rmp3dec_decode_one(rmp3dec *dec, const uint8_t *mp3,
-      int mp3_bytes, void *pcm, rmp3dec_frame_info *info, int f32)
+      int mp3_bytes, void *pcm, rmp3dec_frame_info *info, int out)
 {
    int i;
    memset(info, 0, sizeof(*info));
@@ -3761,14 +3805,14 @@ static int rmp3dec_decode_one(rmp3dec *dec, const uint8_t *mp3,
             (dec->header[0] == 0xff && rmp3_hdr_compare(dec->header, h))
             ? dec->free_format_bytes : 0);
       if (!size)
-         return rmp3dec_decode_frame(dec, mp3, mp3_bytes, pcm, info, f32);
+         return rmp3dec_decode_frame(dec, mp3, mp3_bytes, pcm, info, out);
       size += rmp3_hdr_padding(h);
       if (i + size > mp3_bytes)
          break;
       if (     i + size + RMP3_HDR_SIZE <= mp3_bytes
             && !rmp3_hdr_compare(h, h + size))
          continue;
-      n = rmp3dec_decode_frame(dec, h, size, pcm, info, f32);
+      n = rmp3dec_decode_frame(dec, h, size, pcm, info, out);
       if (info->frame_bytes)
          info->frame_bytes += i;
       return n;
@@ -3784,7 +3828,15 @@ int rmp3dec_decode_s16(rmp3dec *dec, const uint8_t *mp3, int mp3_bytes,
 {
    if (!info)
       return 0;
-   return rmp3dec_decode_one(dec, mp3, mp3_bytes, pcm, info, 0);
+   return rmp3dec_decode_one(dec, mp3, mp3_bytes, pcm, info, RMP3_OUT_S16);
+}
+
+int rmp3dec_decode_s32(rmp3dec *dec, const uint8_t *mp3, int mp3_bytes,
+      int32_t *pcm, rmp3dec_frame_info *info)
+{
+   if (!info)
+      return 0;
+   return rmp3dec_decode_one(dec, mp3, mp3_bytes, pcm, info, RMP3_OUT_S32);
 }
 
 int rmp3dec_decode_f32(rmp3dec *dec, const uint8_t *mp3, int mp3_bytes,
@@ -3792,5 +3844,5 @@ int rmp3dec_decode_f32(rmp3dec *dec, const uint8_t *mp3, int mp3_bytes,
 {
    if (!info)
       return 0;
-   return rmp3dec_decode_one(dec, mp3, mp3_bytes, pcm, info, 1);
+   return rmp3dec_decode_one(dec, mp3, mp3_bytes, pcm, info, RMP3_OUT_F32);
 }

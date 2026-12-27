@@ -83,10 +83,15 @@ typedef struct
  * reservoir from call to call; rmp3dec_init starts it afresh, as at a
  * seek. rmp3dec_decode_s16 synthesises in fixed point,
  * rmp3dec_decode_f32 in float; a decoder keeps to one of the two
- * from rmp3dec_init on. */
+ * from rmp3dec_init on. rmp3dec_decode_s32 is the former without its
+ * last step: samples of the same scale with 12 more bits below, not
+ * clipped (they have room for 8 times what 16 bits hold), and the same
+ * on every build. */
 void rmp3dec_init(rmp3dec *dec);
 int rmp3dec_decode_s16(rmp3dec *dec, const uint8_t *mp3, int mp3_bytes,
       int16_t *pcm, rmp3dec_frame_info *info);
+int rmp3dec_decode_s32(rmp3dec *dec, const uint8_t *mp3, int mp3_bytes,
+      int32_t *pcm, rmp3dec_frame_info *info);
 int rmp3dec_decode_f32(rmp3dec *dec, const uint8_t *mp3, int mp3_bytes,
       float *pcm, rmp3dec_frame_info *info);
 
