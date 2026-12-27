@@ -1436,7 +1436,7 @@ static void pl_thumb_match_resolve(pl_thumb_match_t *m)
    unsigned stem_idx;
    unsigned query_count;
    unsigned type;
-   unsigned types;
+   const char *matches[GFX_THUMBNAIL_MATCH_TYPES];
    pl_thumb_match_entry_t *e;
 
    if (m->pos >= m->entry_count)
@@ -1487,14 +1487,11 @@ static void pl_thumb_match_resolve(pl_thumb_match_t *m)
       pl_thumb_match_fail(m);
       return;
    }
-   types = gfx_thumbnail_match_index_types(m->index);
+   gfx_thumbnail_match_query_find_types(m->index, m->query, matches);
    for (type = 0; type < GFX_THUMBNAIL_RESULT_TYPES; type++)
    {
-      const char *found = NULL;
-      if (     !(types & (1u << type))
-            || gfx_thumbnail_match_query_find(m->index, m->query,
-                  1u << type, &found) != GFX_THUMBNAIL_MATCH_FOUND
-            || !found
+      const char *found = matches[type];
+      if (     !found
             || gfx_thumbnail_match_query_is_exact(m->query, label_idx, found)
             || (stem_idx != label_idx &&
                 gfx_thumbnail_match_query_is_exact(m->query, stem_idx, found)))

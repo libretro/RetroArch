@@ -26,7 +26,8 @@ typedef struct gfx_thumbnail_match_index gfx_thumbnail_match_index_t;
 typedef struct gfx_thumbnail_match_query gfx_thumbnail_match_query_t;
 
 /* The folders a name was listed in, a bit each, up to four. */
-#define GFX_THUMBNAIL_MATCH_ALL_TYPES 0xFu
+#define GFX_THUMBNAIL_MATCH_TYPES 4
+#define GFX_THUMBNAIL_MATCH_ALL_TYPES ((1u << GFX_THUMBNAIL_MATCH_TYPES) - 1u)
 
 enum gfx_thumbnail_match_status
 {
@@ -129,6 +130,11 @@ bool gfx_thumbnail_match_query_is_exact(gfx_thumbnail_match_query_t *q,
 enum gfx_thumbnail_match_status gfx_thumbnail_match_query_find(
       const gfx_thumbnail_match_index_t *idx, gfx_thumbnail_match_query_t *q,
       unsigned types, const char **out);
+/* Write one borrowed name or NULL per type to GFX_THUMBNAIL_MATCH_TYPES
+ * slots, in bit order. */
+void gfx_thumbnail_match_query_find_types(
+      const gfx_thumbnail_match_index_t *idx, gfx_thumbnail_match_query_t *q,
+      const char **out);
 void gfx_thumbnail_match_query_free(gfx_thumbnail_match_query_t *q);
 
 /* The T2 fold of in into out (len bytes, always terminated). Returns the length. */

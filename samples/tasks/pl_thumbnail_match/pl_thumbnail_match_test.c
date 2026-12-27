@@ -4548,6 +4548,7 @@ static void lane_exact_queries(void)
    gfx_thumbnail_match_index_t *idx = gfx_thumbnail_match_index_new();
    if (!idx || !q || !gfx_thumbnail_match_query_set(q, names, 4, true)
          || !gfx_thumbnail_match_index_add_types(idx, "First.png", 1)
+         || !gfx_thumbnail_match_index_add_types(idx, "First (USA).png", 8)
          || !gfx_thumbnail_match_index_add_types(idx, "A_B.v1.png", 2))
    {
       CHECK(false, "exact query fixture");
@@ -4591,6 +4592,21 @@ static void lane_exact_queries(void)
          "parse the deferred stem for another artwork type");
    CHECK(q->parses[1].parsed.query_stem == q->parses[1].stem
          && !strcmp(q->parses[1].stem, "A_B.v1"), "own scrubbed query");
+   {
+      unsigned type;
+      const char *matches[GFX_THUMBNAIL_MATCH_TYPES];
+      gfx_thumbnail_match_query_find_types(idx, q, matches);
+      CHECK(matches[0] && matches[1] && !matches[2] && matches[3],
+            "batch includes exact, fallback, missing and tagged artwork");
+      for (type = 0; type < GFX_THUMBNAIL_MATCH_TYPES; type++)
+      {
+         gfx_thumbnail_match_query_find(idx, q, 1u << type, &found);
+         CHECK(found == matches[type], "batch agrees with independent lookup");
+      }
+      gfx_thumbnail_match_query_find_types(NULL, q, matches);
+      CHECK(!matches[0] && !matches[1] && !matches[2] && !matches[3],
+            "empty index clears previous matches");
+   }
    CHECK(gfx_thumbnail_match_query_set(q, names, 1, true)
          && !gfx_thumbnail_match_query_is_exact(q, 1, "A_B.v1.png"),
          "reset discards old query slots");
