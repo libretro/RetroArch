@@ -23,9 +23,9 @@ def function(name):
 
 
 metal = (root / "gfx/drivers/metal.m").read_text(encoding="utf-8")
-start = metal.index("               if (e->pass[i].semantics.explicit_format)")
-end = metal.index("               /* Method-scope flags", start)
-metal = re.sub(r"\be->", "_engine.", metal[start:end])
+start = metal.index("      if (p->sem[0].explicit_format)")
+end = metal.index("      /* Match RT format picked", start)
+metal = metal[start:end]
 
 fixture = r'''
 #include <assert.h>
@@ -56,17 +56,15 @@ static unsigned metal_policy(struct video_shader *shader,
       enum glslang_format format, bool explicit_format)
 {
    typedef bool BOOL;
-   struct { struct { struct { bool explicit_format; enum glslang_format format; }
-      semantics; } pass[1]; } _engine;
-   unsigned i = 0;
-   BOOL passEmitsHDR10 = false;
-   BOOL passEmitsHDR16 = false;
-   _engine.pass[0].semantics.format = format;
-   _engine.pass[0].semantics.explicit_format = explicit_format;
+   struct { struct { bool explicit_format; enum glslang_format format; }
+      sem[1]; } pass, *p = &pass;
+   struct { BOOL emits_hdr10, emits_hdr16; } load = { false, false }, *ld = &load;
+   pass.sem[0].format          = format;
+   pass.sem[0].explicit_format = explicit_format;
 #define YES true
 #define NO false
 METAL
-   return passEmitsHDR10 ? 1 : (passEmitsHDR16 ? 2 : 0);
+   return load.emits_hdr10 ? 1 : (load.emits_hdr16 ? 2 : 0);
 }
 int main(void)
 {

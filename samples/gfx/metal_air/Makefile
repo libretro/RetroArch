@@ -53,7 +53,11 @@ check: $(TARGET)
 	./$(TARGET)
 
 # For metal_air.py: the objects, and their paths
-objs: $(call sample_objs,$(COMMON:.c=.o))
+THREADED := $(LIBRETRO_COMM_DIR)/queues/task_queue.c \
+            $(LIBRETRO_COMM_DIR)/rthreads/rthreads.c \
+            $(LIBRETRO_COMM_DIR)/rthreads/retro_eventcount.c
+objs: CFLAGS += -DHAVE_THREADS
+objs: $(call sample_objs,$(COMMON:.c=.o) $(THREADED:.c=.o))
 	@echo OBJS: $^
 
 clean:

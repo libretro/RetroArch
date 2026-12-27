@@ -184,3 +184,7 @@ jobs:
       run: |
         python3 samples/gfx/metal_air/run.py --retroarch ./retroarch \
           --output "$RUNNER_TEMP/metal-air"
+
+    - name: A preset given at the start loads beside the frames
+      if: ${{ !cancelled() }}
+      run: samples/gfx/shader_start/run.sh metal

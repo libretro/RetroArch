@@ -443,8 +443,13 @@ jobs:
           ./rh265_lossless_test_volatile
       - name: Retained Metal lease ownership and completion
         run: python3 samples/gfx/metal_frame/run.py --mock
-      - name: Metal pass builder on rslc's binaries, and its way back to source
-        run: python3 samples/gfx/metal_air/metal_air.py
+      - name: Metal's preset loads beside the frames, on rslc's binaries and back to source
+        run: |
+          python3 samples/gfx/metal_air/metal_air.py
+          for sanitizer in address,undefined thread; do
+            make -C samples/gfx/metal_air clean
+            CC=clang SANITIZER=$sanitizer RUNNER="setarch $(uname -m) -R" python3 samples/gfx/metal_air/metal_air.py
+          done
 
   video-thread-state:
     name: The video thread reads its snapshot

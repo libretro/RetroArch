@@ -6,16 +6,19 @@
 # RetroArch also has to end cleanly while the preset is still loading.
 # On glcore the same is held for a core that draws with OpenGL.
 #
-# Run with a retroarch built with the driver and X11 in the repo's root:
-#    run.sh [vulkan|glcore [context driver]]
+# Run with a retroarch built with the driver, and X11 but on macOS, in
+# the repo's root:
+#    run.sh [vulkan|glcore [context driver]|metal]
 set -u
-driver=${1:-vulkan}   # vulkan or glcore
+driver=${1:-vulkan}   # vulkan, glcore or metal
 ctx=${2:-}           # its context driver, or the first that works
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-for t in xvfb-run python3; do
+screen=
+[ "$(uname)" = Darwin ] || screen=xvfb-run
+for t in $screen python3; do
    command -v $t >/dev/null 2>&1 || { echo "no $t" >&2; exit 1; }
 done
 [ -x "$root/retroarch" ] || { echo "no retroarch in $root" >&2; exit 1; }
@@ -58,6 +61,15 @@ for i in range(n):
 open(d + '/test.slangp', 'w').write(preset + 'textures = "LUT"\nLUT = lut.png\n')
 PY
 
+# "$@" on a screen of its own, where there is a virtual one to have
+on_screen() {
+   if [ -n "$screen" ]; then
+      timeout 120 xvfb-run -a -s "-screen 0 1280x960x24" "$@"
+   else
+      perl -e 'alarm 120; exec @ARGV' "$@"
+   fi
+}
+
 play() {  # $1 name, $2 deferred, $3 threaded, $4 frames
    mkdir -p "$work/$1/cache"
    cat > "$work/$1.cfg" <<CFG
@@ -74,11 +86,11 @@ audio_driver = "null"
 input_driver = "null"
 input_joypad_driver = "null"
 menu_driver = "null"
+pause_nonactive = "false"
 config_save_on_exit = "false"
 cache_directory = "$work/$1/cache"
 CFG
-   ( cd "$root" && timeout 120 xvfb-run -a -s "-screen 0 1280x960x24" \
-        ./retroarch --verbose -c "$work/$1.cfg" --set-shader "$work/test.slangp" \
+   ( cd "$root" && on_screen ./retroarch --verbose -c "$work/$1.cfg" --set-shader "$work/test.slangp" \
         --max-frames="$4" --max-frames-ss --max-frames-ss-path="$work/$1.png" \
         -L "$work/shader_start_core.so" ) > "$work/$1.log" 2>&1
 }
