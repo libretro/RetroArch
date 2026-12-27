@@ -3393,7 +3393,8 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
                {
                   int px = (int)(sx + dx*step/16);
                   int py = (int)(sy + dy*step/16);
-                  if (px >= radius && py >= radius && px+radius < w && py+radius < h)
+                  if (px >= radius && py >= radius && px+radius < (int)w
+                        && py+radius < (int)h)
                      rect(ctx, dims, view.x+px-radius, view.y+py-radius,
                            radius*2, radius*2, 0xff777b84);
                }

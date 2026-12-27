@@ -6868,7 +6868,7 @@ static void input_overlay_update_desc_geom(input_overlay_t *ol,
             ol->iface->vertex_rotate(ol->iface_data, desc->image_index-1,
                   desc->mod_x + (desc->mod_w-w+bx+desc->delta_x)*0.5f,
                   desc->mod_y + (desc->mod_h-h+by+desc->delta_y)*0.5f,
-                  w, h, atan2f(dy, dx));
+                  w, h, (float)atan2(dy, dx));
          else
             ol->iface->vertex_geom(ol->iface_data, desc->image_index-1, 0, 0, 0, 0);
       }
