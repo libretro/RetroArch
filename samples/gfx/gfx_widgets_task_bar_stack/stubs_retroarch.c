@@ -440,7 +440,38 @@ void video_coord_array_free(video_coord_array_t *ca) { (void)ca; }
 /* --- the individual widgets --- */
 #define STUB_WIDGET(name) const gfx_widget_t name = { 0 }
 
+#ifndef TEST_SCREENSHOT_WIDGET
 STUB_WIDGET(gfx_widget_screenshot);
+#else
+unsigned stub_shot_submits, stub_shot_tickers;
+gfx_surface_t *stub_shot_next;
+static gfx_surface_t shot_surfaces[2];
+gfx_surface_t *gfx_surface_new_still(enum texture_filter_type filter)
+{
+   (void)filter;
+   stub_shot_next = &shot_surfaces[stub_shot_submits % 2];
+   memset(stub_shot_next, 0, sizeof(*stub_shot_next));
+   return stub_shot_next;
+}
+bool gfx_surface_submit_path_capped(gfx_surface_t *s, const char *path,
+      bool rgba, unsigned cap)
+{
+   (void)rgba; (void)cap;
+   stub_shot_submits++;
+   s->decoding = !strcmp(path, "delayed");
+   return true;
+}
+enum texture_filter_type gfx_display_texture_filter_latched(void)
+{ return gfx_display_texture_filter(); }
+gfx_animation_t *anim_widgets_get_ptr(void)
+{ static gfx_animation_t anim; return &anim; }
+bool gfx_animation_ticker_widget(gfx_animation_ctx_ticker_t *ticker)
+{
+   stub_shot_tickers++;
+   strlcpy(ticker->s, ticker->str, ticker->s_len);
+   return true;
+}
+#endif
 #ifndef TEST_VOLUME_WIDGET
 STUB_WIDGET(gfx_widget_volume);
 #endif

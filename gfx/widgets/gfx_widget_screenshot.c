@@ -29,6 +29,51 @@
 #define SCREENSHOT_DURATION_IN            66
 #define SCREENSHOT_DURATION_OUT           SCREENSHOT_DURATION_IN*10
 
+/* A screenshot or a state slot shown, from any thread, with the
+ * settings it was taken under; applied by the widgets' owner in
+ * iterate() */
+struct screenshot_cmd
+{
+   mpsc_stack_node_t link;  /* first: the stack's, from push to drain */
+   size_t   length;
+   unsigned flash_mode;
+   unsigned show_duration;
+   bool     state_slot;
+   bool     show;           /* the names are to be shown */
+   char     shotname[256];
+   char     filename[256];
+};
+
+static mpsc_stack_t screenshot_pending;
+
+/* Hold captions through asynchronous decode and display. A burst can
+ * still queue more requests than the two ordinary in-flight records. */
+static struct screenshot_cmd screenshot_slots[2];
+static retro_atomic_int_t screenshot_busy[2];
+
+static struct screenshot_cmd *screenshot_acquire(void)
+{
+   unsigned i;
+   for (i = 0; i < 2; i++)
+      if (retro_atomic_cas_int(&screenshot_busy[i], 0, 1))
+         return &screenshot_slots[i];
+   return (struct screenshot_cmd*)malloc(sizeof(struct screenshot_cmd));
+}
+
+static void screenshot_release(struct screenshot_cmd *cmd)
+{
+   unsigned i;
+   if (!cmd)
+      return;
+   for (i = 0; i < 2; i++)
+      if (cmd == &screenshot_slots[i])
+      {
+         retro_atomic_store_release_int(&screenshot_busy[i], 0);
+         return;
+      }
+   free(cmd);
+}
+
 struct gfx_widget_screenshot_state
 {
    gfx_surface_t *texture;
@@ -49,58 +94,29 @@ struct gfx_widget_screenshot_state
    float alpha;
    float timer;         /* float alignment */
 
-   char shotname[256];
-   char shotname_next[256];   /* shown with texture_next */
-   char filename[256];
-   bool loaded;
-   bool state_slot;
-   /* The image is decoding on the task queue: the widget comes up when
-    * it has landed (or failed) */
-   bool pending;
+   struct screenshot_cmd *current;
+   struct screenshot_cmd *next;
 
-   /* The flash-speed and duration settings, latched here on the main
-    * thread at the widget's two entry points. The fadeout and end
-    * animation callbacks fire on the draw thread and must not read
-    * the live settings there; they read these instead. Staleness
-    * across a settings change costs one animation's timing. */
+   /* Flash-only requests need not retain a caption record. */
    retro_atomic_int_t flash_mode;
-   retro_atomic_int_t show_duration;
 };
 
 typedef struct gfx_widget_screenshot_state gfx_widget_screenshot_state_t;
 
-static gfx_widget_screenshot_state_t p_w_screenshot_st = {
-   0,             /* texture */
-   0,             /* texture_next */
-   0,             /* video_height */
-   0,             /* texture_dims */
-   0,             /* dims */
-   0,             /* thumbnail_dims */
-   0,             /* shotname_length */
-   0.0f,          /* scale_factor */
-   0.0f,          /* y */
-   0.0f,          /* alpha */
-   0.0f,          /* timer */
-   {0},           /* shotname */
-   {0},           /* shotname_next */
-   {0},           /* filename */
-   false,         /* loaded */
-   false,         /* state_slot */
-   false          /* pending */
-};
+static gfx_widget_screenshot_state_t p_w_screenshot_st;
 
 /* Animation callback: the draw thread. Settings come from the latch,
  * never live. */
 static void gfx_widget_screenshot_fadeout(void *userdata)
 {
    gfx_animation_ctx_entry_t entry;
-   dispgfx_widget_t *p_dispwidget       = (dispgfx_widget_t*)userdata;
    gfx_widget_screenshot_state_t *state = &p_w_screenshot_st;
+   (void)userdata;
 
    entry.cb             = NULL;
    entry.easing_enum    = EASING_OUT_QUAD;
    entry.subject        = &state->alpha;
-   entry.tag            = p_dispwidget->gfx_widgets_generic_tag;
+   entry.tag            = (uintptr_t)&state->alpha;
    entry.target_value   = 0.0f;
    entry.userdata       = NULL;
 
@@ -115,33 +131,35 @@ static void gfx_widget_screenshot_fadeout(void *userdata)
          break;
    }
 
-   gfx_animation_push_widget(&entry);
+   if (!gfx_animation_push_widget(&entry))
+      state->alpha = 0.0f;
 }
 
 static void gfx_widget_screenshot_dispose(void *userdata)
 {
    gfx_widget_screenshot_state_t *state = &p_w_screenshot_st;
 
-   state->loaded       = false;
-   state->pending      = false;
+   screenshot_release(state->current);
+   screenshot_release(state->next);
+   state->current = NULL;
+   state->next = NULL;
    gfx_surface_free(state->texture);
    gfx_surface_free(state->texture_next);
    state->texture      = NULL;
    state->texture_next = NULL;
 }
 
-static void gfx_widgets_play_screenshot_flash(void *data, unsigned flash_mode)
+static void gfx_widgets_play_screenshot_flash(unsigned flash_mode)
 {
    gfx_animation_ctx_entry_t entry;
-   dispgfx_widget_t *p_dispwidget       = (dispgfx_widget_t*)data;
    gfx_widget_screenshot_state_t *state = &p_w_screenshot_st;
 
    entry.cb             = gfx_widget_screenshot_fadeout;
    entry.easing_enum    = EASING_IN_QUAD;
    entry.subject        = &state->alpha;
-   entry.tag            = p_dispwidget->gfx_widgets_generic_tag;
+   entry.tag            = (uintptr_t)&state->alpha;
    entry.target_value   = 0.5f;
-   entry.userdata       = p_dispwidget;
+   entry.userdata       = NULL;
 
    switch (flash_mode)
    {
@@ -154,35 +172,22 @@ static void gfx_widgets_play_screenshot_flash(void *data, unsigned flash_mode)
          break;
    }
 
-   gfx_animation_push_widget(&entry);
+   if (!gfx_animation_push_widget(&entry))
+      state->alpha = 0.0f;
 }
-
-/* A screenshot or a state slot shown, from any thread, with the
- * settings it was taken under; applied by the widgets' owner in
- * iterate() */
-struct screenshot_cmd
-{
-   mpsc_stack_node_t link;  /* first: the stack's, from push to drain */
-   void    *data;
-   unsigned flash_mode;
-   unsigned show_duration;
-   bool     state_slot;
-   bool     show;           /* the names are to be shown */
-   char     shotname[256];
-   char     filename[256];
-};
-
-static mpsc_stack_t screenshot_pending;
 
 static void gfx_widget_screenshot_push(void *data, bool state_slot,
       const char *shotname, const char *filename)
 {
    settings_t *settings       = config_get_ptr();
-   struct screenshot_cmd *cmd = (struct screenshot_cmd*)
-      malloc(sizeof(*cmd));
+   struct screenshot_cmd *cmd;
+   if (!state_slot && !settings->bools.notification_show_screenshot &&
+         settings->uints.notification_show_screenshot_flash == NOTIFICATION_SHOW_SCREENSHOT_FLASH_OFF)
+      return;
+   cmd = screenshot_acquire();
    if (!cmd)
       return;
-   cmd->data          = data;
+   (void)data;
    cmd->flash_mode    = settings->uints.notification_show_screenshot_flash;
    cmd->show_duration = settings->uints.notification_show_screenshot_duration;
    cmd->state_slot    = state_slot;
@@ -192,39 +197,26 @@ static void gfx_widget_screenshot_push(void *data, bool state_slot,
    cmd->filename[0]   = '\0';
    if (cmd->show)
    {
-      strlcpy(cmd->shotname, shotname, sizeof(cmd->shotname));
+      cmd->length = strlcpy(cmd->shotname, shotname, sizeof(cmd->shotname));
+      if (cmd->length >= sizeof(cmd->shotname))
+      {
+         cmd->length = sizeof(cmd->shotname) - 1;
+         while (cmd->length && ((unsigned char)shotname[cmd->length] & 0xc0) == 0x80)
+            cmd->length--;
+         cmd->shotname[cmd->length] = '\0';
+      }
       strlcpy(cmd->filename, filename, sizeof(cmd->filename));
    }
    mpsc_stack_push(&screenshot_pending, &cmd->link);
 }
 
-static void gfx_widget_screenshot_apply(const struct screenshot_cmd *cmd)
+static void screenshot_cancel_display(void)
 {
-   gfx_widget_screenshot_state_t *state = &p_w_screenshot_st;
-
-   retro_atomic_store_relaxed_int(&state->flash_mode,
-         (int)cmd->flash_mode);
-   retro_atomic_store_relaxed_int(&state->show_duration,
-         (int)cmd->show_duration);
-   state->state_slot = cmd->state_slot;
-
-   if (cmd->state_slot)
-   {
-      if (!cmd->show)
-      {
-         gfx_widget_screenshot_dispose(NULL);
-         return;
-      }
-   }
-   else if (cmd->flash_mode != NOTIFICATION_SHOW_SCREENSHOT_FLASH_OFF)
-      gfx_widgets_play_screenshot_flash(cmd->data, cmd->flash_mode);
-
-   if (cmd->show)
-   {
-      strlcpy(state->filename, cmd->filename, sizeof(state->filename));
-      strlcpy(state->shotname_next, cmd->shotname,
-            sizeof(state->shotname_next));
-   }
+   uintptr_t tag = (uintptr_t)&p_w_screenshot_st.timer;
+   gfx_animation_kill_widget_by_tag(&tag);
+   tag = (uintptr_t)&p_w_screenshot_st.y;
+   gfx_animation_kill_widget_by_tag(&tag);
+   gfx_widget_screenshot_dispose(NULL);
 }
 
 void gfx_widget_state_slot_show(
@@ -247,11 +239,13 @@ static void gfx_widget_screenshot_end(void *userdata)
 {
    gfx_animation_ctx_entry_t entry;
    gfx_widget_screenshot_state_t *state = &p_w_screenshot_st;
-   unsigned duration                    = (unsigned)
-         retro_atomic_load_relaxed_int(&state->show_duration);
+   unsigned duration;
 
    (void)userdata;
+   if (!state->current)
+      return;
 
+   duration             = state->current->show_duration;
    entry.cb             = gfx_widget_screenshot_dispose;
    entry.easing_enum    = EASING_OUT_QUAD;
    entry.subject        = &state->y;
@@ -261,7 +255,7 @@ static void gfx_widget_screenshot_end(void *userdata)
    entry.target_value   = -((float)VIDEO_SCALE_H(state->dims));
    entry.userdata       = NULL;
 
-   if (state->state_slot)
+   if (state->current->state_slot)
    {
       entry.target_value = (float)state->video_height;
       duration           = NOTIFICATION_SHOW_SCREENSHOT_DURATION_FAST;
@@ -282,28 +276,30 @@ static void gfx_widget_screenshot_end(void *userdata)
          break;
    }
 
-   gfx_animation_push_widget(&entry);
+   if (!gfx_animation_push_widget(&entry))
+      gfx_widget_screenshot_dispose(NULL);
+}
+
+static void gfx_widget_screenshot_context_destroy(void)
+{
+   uintptr_t tag = (uintptr_t)&p_w_screenshot_st.alpha;
+   gfx_animation_kill_widget_by_tag(&tag);
+   p_w_screenshot_st.alpha = 0.0f;
+   screenshot_cancel_display();
 }
 
 static void gfx_widget_screenshot_free(void)
 {
-   gfx_widget_screenshot_state_t *state = &p_w_screenshot_st;
    mpsc_stack_node_t *link              = mpsc_stack_drain(&screenshot_pending);
 
    while (link)
    {
       mpsc_stack_node_t *next = link->next;
-      free(link);
+      screenshot_release((struct screenshot_cmd*)link);
       link                    = next;
    }
 
-   state->alpha         = 0.0f;
-   gfx_widget_screenshot_dispose(NULL);
-}
-
-static void gfx_widget_screenshot_context_destroy(void)
-{
-   gfx_widget_screenshot_dispose(NULL);
+   gfx_widget_screenshot_context_destroy();
 }
 
 static void gfx_widget_screenshot_frame(void* data, void *user_data)
@@ -319,18 +315,14 @@ static void gfx_widget_screenshot_frame(void* data, void *user_data)
    dispgfx_widget_t *p_dispwidget       = (dispgfx_widget_t*)user_data;
    gfx_display_t            *p_disp     = (gfx_display_t*)video_info->disp_userdata;
    gfx_widget_screenshot_state_t *state = &p_w_screenshot_st;
-   /* Not cached at init: the instance changes when the threaded
-    * video worker takes the widgets over */
-   gfx_animation_t          *p_anim     = anim_widgets_get_ptr();
    gfx_widget_font_data_t* font_regular = &p_dispwidget->gfx_widget_fonts.regular;
    int padding                          = (VIDEO_SCALE_H(state->dims)
          - (font_regular->line_height * 2.0f)) / 2.0f;
 
    /* Screenshot */
-   if (state->loaded)
+   if (state->current)
    {
-      char shotname[256];
-      gfx_animation_ctx_ticker_t ticker;
+      const struct screenshot_cmd *cmd = state->current;
 
       gfx_display_set_alpha(p_dispwidget->backdrop_orig, DEFAULT_BACKDROP);
 
@@ -388,7 +380,7 @@ static void gfx_widget_screenshot_frame(void* data, void *user_data)
       }
 
       gfx_widgets_draw_text(font_regular,
-            (state->state_slot)
+            (state->current->state_slot)
                   ? msg_hash_to_str(MSG_STATE_SLOT)
                   : msg_hash_to_str(MSG_SCREENSHOT_SAVED),
             VIDEO_SCALE_W(state->thumbnail_dims) + padding,
@@ -398,25 +390,30 @@ static void gfx_widget_screenshot_frame(void* data, void *user_data)
             TEXT_ALIGN_LEFT,
             true);
 
-      ticker.idx        = p_anim->ticker_idx;
-      ticker.len        = state->shotname_length;
-      ticker.s          = shotname;
-      ticker.s_len      = sizeof(shotname);
-      ticker.selected   = true;
-      ticker.str        = state->shotname;
-      ticker.spacer     = NULL;
-
-      gfx_animation_ticker_widget(&ticker);
-
-      gfx_widgets_draw_text(font_regular,
-            shotname,
-            VIDEO_SCALE_W(state->thumbnail_dims) + padding,
-            VIDEO_SCALE_H(state->dims) - padding
-               - font_regular->line_descender + state->y,
-            video_info->dims,
-            TEXT_COLOR_INFO,
-            TEXT_ALIGN_LEFT,
-            true);
+      if (state->shotname_length)
+      {
+         float x = VIDEO_SCALE_W(state->thumbnail_dims) + padding;
+         float y = VIDEO_SCALE_H(state->dims) - padding
+               - font_regular->line_descender + state->y;
+         if (cmd->length <= state->shotname_length)
+            gfx_widgets_draw_text_len(font_regular, cmd->shotname, cmd->length,
+                  x, y, video_info->dims, TEXT_COLOR_INFO, TEXT_ALIGN_LEFT, true);
+         else
+         {
+            char shotname[256];
+            gfx_animation_ctx_ticker_t ticker;
+            ticker.idx        = anim_widgets_get_ptr()->ticker_idx;
+            ticker.len        = state->shotname_length;
+            ticker.s          = shotname;
+            ticker.s_len      = sizeof(shotname);
+            ticker.selected   = true;
+            ticker.str        = cmd->shotname;
+            ticker.spacer     = NULL;
+            gfx_animation_ticker_widget(&ticker);
+            gfx_widgets_draw_text(font_regular, shotname, x, y, video_info->dims,
+                  TEXT_COLOR_INFO, TEXT_ALIGN_LEFT, true);
+         }
+      }
    }
 
    /* Flash effect */
@@ -442,12 +439,13 @@ static void gfx_widget_screenshot_iterate(
       const char *dir_assets, char *font_path,
       bool is_threaded)
 {
-   settings_t *settings = config_get_ptr();
+   struct screenshot_cmd *request = NULL;
    dispgfx_widget_t *p_dispwidget       = (dispgfx_widget_t*)user_data;
    gfx_widget_screenshot_state_t *state = &p_w_screenshot_st;
    gfx_widget_font_data_t* font_regular = &p_dispwidget->gfx_widget_fonts.regular;
    unsigned padding                     = p_dispwidget->simple_widget_padding;
-   unsigned duration                    = settings->uints.notification_show_screenshot_duration;
+   unsigned duration;
+   unsigned flash = NOTIFICATION_SHOW_SCREENSHOT_FLASH_OFF;
    mpsc_stack_node_t *link              =
          mpsc_stack_reverse(mpsc_stack_drain(&screenshot_pending));
 
@@ -455,8 +453,30 @@ static void gfx_widget_screenshot_iterate(
    {
       struct screenshot_cmd *cmd = (struct screenshot_cmd*)link;
       link                       = link->next;
-      gfx_widget_screenshot_apply(cmd);
-      free(cmd);
+      if (!cmd->state_slot && cmd->flash_mode != NOTIFICATION_SHOW_SCREENSHOT_FLASH_OFF)
+         flash = cmd->flash_mode;
+      if (cmd->state_slot && !cmd->show)
+      {
+         screenshot_release(request);
+         request = NULL;
+         screenshot_cancel_display();
+      }
+      if (cmd->show && cmd->filename[0])
+      {
+         screenshot_release(request);
+         request = cmd;
+      }
+      else
+         screenshot_release(cmd);
+   }
+
+   /* Multiple shots drained together share a single visible flash. */
+   if (flash != NOTIFICATION_SHOW_SCREENSHOT_FLASH_OFF)
+   {
+      uintptr_t tag = (uintptr_t)&state->alpha;
+      gfx_animation_kill_widget_by_tag(&tag);
+      retro_atomic_store_relaxed_int(&state->flash_mode, (int)flash);
+      gfx_widgets_play_screenshot_flash(flash);
    }
 
    /* Load the screenshot: on the task queue, not here on the main
@@ -466,10 +486,10 @@ static void gfx_widget_screenshot_iterate(
     * four times that on the longer edge is all a landscape shot as wide
     * as 4:1 (or any portrait one) is drawn at - the rest of a 4K frame
     * would only have been decoded, uploaded and minified away. */
-   if (state->filename[0] != '\0')
+   if (request)
    {
       unsigned box_h = font_regular->line_height * 4
-         * (state->state_slot ? 2 : 1);
+         * (request->state_slot ? 2 : 1);
       uintptr_t tag  = (uintptr_t)&state->timer;
 
       /* The last one's timer must not end this one (and dispose of its
@@ -485,17 +505,17 @@ static void gfx_widget_screenshot_iterate(
       gfx_surface_free(state->texture_next);
       state->texture_next = gfx_surface_new_still(
             gfx_display_texture_filter_latched());
-      state->pending      = true;
+      screenshot_release(state->next);
+      state->next = request;
       /* Nothing queued leaves no decode in hand: the widget comes up
        * below without the image, as a failed decode always has */
-      gfx_surface_submit_path_capped(state->texture_next, state->filename,
+      gfx_surface_submit_path_capped(state->texture_next, request->filename,
             gfx_surface_wants_rgba(), 4 * box_h);
-      state->filename[0]  = '\0';
    }
 
    /* Start its animation once the decode has landed (dims) or failed
     * (no decode in hand, no dims) */
-   if (     state->pending
+   if (     state->next
          && (   !state->texture_next
              ||  state->texture_next->dims
              || !state->texture_next->decoding))
@@ -507,10 +527,11 @@ static void gfx_widget_screenshot_iterate(
       gfx_surface_free(state->texture);
       state->texture      = state->texture_next;
       state->texture_next = NULL;
-      strlcpy(state->shotname, state->shotname_next,
-            sizeof(state->shotname));
-
-      state->pending      = false;
+      screenshot_release(state->current);
+      state->current = state->next;
+      state->next = NULL;
+      duration = state->current->show_duration;
+      state->video_height = VIDEO_SCALE_H(dims);
       state->y            = 0.0f;
       state->texture_dims = state->texture ? state->texture->dims : 0;
 
@@ -536,7 +557,7 @@ static void gfx_widget_screenshot_iterate(
             state->dims, state->texture_dims);
 
       /* State slot is double size and at the bottom */
-      if (state->state_slot)
+      if (state->current->state_slot)
       {
          VIDEO_SCALE_PUT_H(state->dims, VIDEO_SCALE_H(state->dims) * 2);
          state->scale_factor *= 2;
@@ -550,7 +571,8 @@ static void gfx_widget_screenshot_iterate(
             VIDEO_SCALE_H(state->texture_dims) * state->scale_factor);
 
       /* Set image aspect ratio according to core geometry */
-      if (video_st && video_st->av_info.geometry.aspect_ratio > 0)
+      if (video_st && video_st->av_info.geometry.aspect_ratio > 0 &&
+            VIDEO_SCALE_W(state->texture_dims) && VIDEO_SCALE_H(state->texture_dims))
       {
          float thumbnail_aspect = (float)VIDEO_SCALE_W(state->texture_dims)
             / (float)VIDEO_SCALE_H(state->texture_dims);
@@ -561,9 +583,11 @@ static void gfx_widget_screenshot_iterate(
                / (thumbnail_aspect / core_aspect));
       }
 
-      state->shotname_length  = (VIDEO_SCALE_W(dims)
-            - VIDEO_SCALE_W(state->thumbnail_dims) - padding*2)
-            / font_regular->glyph_width;
+      {
+         unsigned used = VIDEO_SCALE_W(state->thumbnail_dims) + padding * 2;
+         state->shotname_length = font_regular->glyph_width && VIDEO_SCALE_W(dims) > used
+               ? (VIDEO_SCALE_W(dims) - used) / font_regular->glyph_width : 0;
+      }
 
       timer.cb                = gfx_widget_screenshot_end;
       timer.userdata          = p_dispwidget;
@@ -585,9 +609,8 @@ static void gfx_widget_screenshot_iterate(
             break;
       }
 
-      gfx_animation_timer_start_widget(&state->timer, &timer);
-
-      state->loaded       = true;
+      if (!gfx_animation_timer_start_widget(&state->timer, &timer))
+         gfx_widget_screenshot_end(NULL);
    }
 }
 
@@ -602,7 +625,7 @@ static bool gfx_widget_screenshot_init(
 static bool gfx_widget_screenshot_visible(void)
 {
    gfx_widget_screenshot_state_t *state = &p_w_screenshot_st;
-   return state->loaded || state->alpha > 0.0f;
+   return state->current || state->alpha > 0.0f;
 }
 
 const gfx_widget_t gfx_widget_screenshot = {

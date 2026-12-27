@@ -27,6 +27,7 @@
 #include <rthreads/rthreads.h>
 #include <string/stdstring.h>
 
+#include "../../../configuration.h"
 #include "../../../gfx/gfx_widgets.h"
 #include "../../../gfx/gfx_display.h"
 #include "../../../gfx/gfx_animation.h"
@@ -1009,6 +1010,88 @@ static void test_notification_burst(void)
    gfx_widgets_deinit(false);
 }
 
+static void test_screenshot_handoff(void)
+{
+   extern unsigned stub_shot_submits, stub_shot_tickers, stub_animation_attempts;
+   settings_t *settings = config_get_ptr();
+   unsigned flash = settings->uints.notification_show_screenshot_flash;
+   bool show = settings->bools.notification_show_screenshot;
+   extern gfx_surface_t *stub_shot_next;
+   extern bool stub_reject_timer, stub_reject_animation;
+   char caption[] = "First slot";
+   char long_name[241];
+   gfx_widget_font_data_t *font = &dispwidget_get_ptr()->gfx_widget_fonts.regular;
+   float old_height;
+   unsigned old_width;
+   if (!widgets_up())
+   {
+      CHECK(false, "screenshot widget init");
+      return;
+   }
+   pump(1);
+   old_height = font->line_height;
+   old_width = font->glyph_width;
+   font->line_height = 24;
+   font->glyph_width = 10;
+   stub_shot_submits = stub_shot_tickers = 0;
+   settings->uints.notification_show_screenshot_flash = NOTIFICATION_SHOW_SCREENSHOT_FLASH_NORMAL;
+   settings->bools.notification_show_screenshot = false;
+   stub_animation_attempts = 0;
+   stub_reject_animation = true;
+   gfx_widget_screenshot_taken(NULL, "One", "unused");
+   gfx_widget_screenshot_taken(NULL, "Two", "unused");
+   pump(1);
+   CHECK(stub_animation_attempts == 1 && !stub_shot_submits && !gfx_widget_screenshot.visible(),
+         "flash-only burst attempts one flash and skips decode");
+   stub_reject_animation = false;
+   settings->uints.notification_show_screenshot_flash = NOTIFICATION_SHOW_SCREENSHOT_FLASH_OFF;
+   settings->bools.notification_show_screenshot = true;
+   gfx_widget_state_slot_show(NULL, "Cancelled", "delayed");
+   gfx_widget_state_slot_show(NULL, NULL, NULL);
+   pump(1);
+   CHECK(!stub_shot_submits && !gfx_widget_screenshot.visible(),
+         "same-frame dismissal cancels pending decode");
+   gfx_widget_state_slot_show(NULL, "Old", "unused");
+   gfx_widget_state_slot_show(NULL, "Older", "unused");
+   gfx_widget_state_slot_show(NULL, caption, "ready");
+   caption[0] = 'X';
+   text_record_reset();
+   pump(1);
+   CHECK(stub_shot_submits == 1 && y_of("First slot") >= 0,
+         "burst retains latest caption independently of caller");
+   gfx_widget_screenshot_taken(NULL, "Next slot", "delayed");
+   text_record_reset();
+   pump(2);
+   CHECK(stub_shot_submits == 2 && y_of("First slot") >= 0 && y_of("Next slot") < 0,
+         "pending slot keeps displayed caption");
+   if (stub_shot_next)
+      stub_shot_next->decoding = false;
+   text_record_reset();
+   pump(1);
+   CHECK(y_of("Next slot") >= 0 && y_of("First slot") < 0 && !stub_shot_tickers,
+         "ready slot swaps caption without short-text ticker");
+   memset(long_name, 'a', sizeof(long_name) - 1);
+   long_name[sizeof(long_name) - 1] = 0;
+   gfx_widget_state_slot_show(NULL, long_name, "ready");
+   pump(1);
+   CHECK(stub_shot_tickers == 1, "long captions still scroll");
+   stub_reject_timer = stub_reject_animation = true;
+   gfx_widget_state_slot_show(NULL, "Rejected", "ready");
+   pump(1);
+   CHECK(!gfx_widget_screenshot.visible(), "refused slide releases displayed slot");
+   stub_reject_timer = stub_reject_animation = false;
+   gfx_widget_state_slot_show(NULL, "Pending", "delayed");
+   pump(1);
+   gfx_widget_state_slot_show(NULL, NULL, NULL);
+   pump(1);
+   CHECK(!gfx_widget_screenshot.visible(), "dismiss while decoding");
+   settings->uints.notification_show_screenshot_flash = flash;
+   settings->bools.notification_show_screenshot = show;
+   font->line_height = old_height;
+   font->glyph_width = old_width;
+   gfx_widgets_deinit(false);
+}
+
 static void test_rejected_message_animations(void)
 {
    extern bool stub_reject_animation, stub_reject_timer;
@@ -1306,6 +1389,7 @@ int main(void)
    test_status_length();
    test_progress_priority();
    test_notification_burst();
+   test_screenshot_handoff();
    test_rejected_message_animations();
    test_generic_message();
    test_libretro_message();
