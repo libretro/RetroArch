@@ -730,6 +730,13 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(fabsf(w * overlay_editor_aspect() - h) < 0.00001f);
    {
       float original_w = w, original_h = h;
+      REQUIRE(overlay_editor_choose_shape(added, "capsule"));
+      REQUIRE(overlay_editor_bounds(added, true, &x, &y, &w, &h));
+      REQUIRE(w == original_w && fabsf(w * overlay_editor_aspect() - 2 * h) < 0.00001f);
+      REQUIRE(overlay_editor_hitbox(added, &x, &y, &w, &h));
+      REQUIRE(w == original_w && h == original_h);
+      REQUIRE(overlay_editor_undo() && overlay_editor_bounds(added, true, &x, &y, &w, &h));
+      REQUIRE(w == original_w && h == original_h);
       REQUIRE(overlay_editor_resize(added, w * 1.5f, h * 0.75f));
       REQUIRE(overlay_editor_hitbox(added, &x, &y, &w, &h));
       REQUIRE(w == original_w && h == original_h);

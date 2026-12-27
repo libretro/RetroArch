@@ -1486,6 +1486,31 @@ static bool editor_apply_style_target(struct overlay_v2_style *style,
    return true;
 }
 
+/* A square capsule is indistinguishable from a circle. Match the gallery
+ * on square artwork, preserving deliberate portrait or landscape sizing. */
+static float editor_capsule_height_scale(unsigned index, const char *kind)
+{
+   float x, y, w, h, aspect;
+   if (strcmp(kind, "capsule") || overlay_editor_locked(index) ||
+         !overlay_editor_bounds(index, true, &x, &y, &w, &h) || h <= 0)
+      return 0;
+   aspect = w * overlay_editor_aspect() / h;
+   return (aspect >= 0.9f && aspect <= 1.1f)
+         ? editor_scale(index, "_visual_scale_y") * aspect * 0.5f : 0;
+}
+
+static bool editor_set_art(unsigned index, const char *ref, float height_scale)
+{
+   char key[64];
+   editor_key(key, sizeof(key), index, "_overlay");
+   if (!editor_set(key, ref))
+      return false;
+   if (!height_scale)
+      return true;
+   editor_key(key, sizeof(key), index, "_visual_scale_y");
+   return editor_set_number(key, height_scale);
+}
+
 static unsigned editor_step_shape(const char *kind, int delta)
 {
    unsigned i, count = ARRAY_SIZE(editor_shapes);
@@ -1537,7 +1562,8 @@ bool overlay_editor_selection_style(unsigned index, const bool *marked, unsigned
 
    for (i = 0; i < count; i++)
    {
-      char ref[96], key[64];
+      char ref[96];
+      float height_scale = 0;
       if (marked ? !marked[i] : i != index)
          continue;
       if (modified)
@@ -1546,7 +1572,8 @@ bool overlay_editor_selection_style(unsigned index, const bool *marked, unsigned
          goto rollback;
       if (prop == OVERLAY_EDIT_SHAPE)
       {
-         if (!strcmp(style.kind, editor_shapes[target]))
+         height_scale = editor_capsule_height_scale(i, editor_shapes[target]);
+         if (!height_scale && !strcmp(style.kind, editor_shapes[target]))
             continue;
          strlcpy(style.kind, editor_shapes[target], sizeof(style.kind));
       }
@@ -1574,8 +1601,7 @@ bool overlay_editor_selection_style(unsigned index, const bool *marked, unsigned
       if (!changed)
          editor_start_change();
       changed = true;
-      editor_key(key, sizeof(key), i, "_overlay");
-      if (!editor_set(key, ref))
+      if (!editor_set_art(i, ref, height_scale))
          return false;
       if (modified)
          modified[i] = true;
@@ -1706,7 +1732,7 @@ bool overlay_editor_choose_color(unsigned index, enum overlay_editor_property pr
 bool overlay_editor_choose_shape(unsigned index, const char *name)
 {
    struct overlay_v2_style style;
-   char ref[96], key[64];
+   char ref[96];
    unsigned i;
    if (!editor_doc || editor_saving || editor_gesture || !name ||
          index >= overlay_editor_count() || !editor_style(index, &style))
@@ -1714,14 +1740,14 @@ bool overlay_editor_choose_shape(unsigned index, const char *name)
    for (i = 0; i < ARRAY_SIZE(editor_shapes); i++)
       if (!strcmp(name, editor_shapes[i]))
       {
-         if (!strcmp(style.kind, name))
+         float height_scale = editor_capsule_height_scale(index, name);
+         if (!height_scale && !strcmp(style.kind, name))
             return true;
          strlcpy(style.kind, name, sizeof(style.kind));
          if (!input_overlay_v2_style_format(&style, ref, sizeof(ref)))
             return false;
-         editor_key(key, sizeof(key), index, "_overlay");
          editor_start_change();
-         return editor_set(key, ref);
+         return editor_set_art(index, ref, height_scale);
       }
    return false;
 }
@@ -1857,8 +1883,9 @@ static bool editor_adjust_style(unsigned index, enum overlay_editor_property pro
    }
    else if (prop == OVERLAY_EDIT_SHAPE)
    {
-      strlcpy(style.kind, editor_shapes[generic ? editor_step_shape(style.kind, delta) : 0],
-            sizeof(style.kind));
+      if (generic)
+         return overlay_editor_choose_shape(index, editor_shapes[editor_step_shape(style.kind, delta)]);
+      strlcpy(style.kind, editor_shapes[0], sizeof(style.kind));
    }
    else if (prop == OVERLAY_EDIT_FINISH)
       style.finish = (style.finish + OVERLAY_FINISH_COUNT + delta) % OVERLAY_FINISH_COUNT;

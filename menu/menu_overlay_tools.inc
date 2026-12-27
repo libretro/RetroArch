@@ -761,7 +761,8 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
                   : overlay_canvas_shape_rows(rows, index, ctx->tools[1] == MSG_OVERLAY_EDIT_FILL);
             rows[count++] = MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL;
             ctx->tool_count = count;
-            /* Capsules require aspect-aware preview dimensions. */
+            /* Choosing a capsule can also resize the artwork. */
+            bank->geometry_revision++;
             bank->planned = false;
          }
          /* Published frames retain their previews. */
