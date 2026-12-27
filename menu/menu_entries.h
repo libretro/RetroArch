@@ -215,6 +215,7 @@ typedef struct menu_file_list_cbs
    unsigned shared_binding : 1;
    unsigned checked : 1;
    unsigned action_ok_full_path : 1;
+   unsigned file_refs : 7; /* shared metadata rows use data.file_value */
    unsigned file_unit : 4; /* 0 = stack/ordinary, 1 = date, 2..8 = B..EiB */
    unsigned file_extension_state : 2; /* enum menu_file_browser_extension_state */
    unsigned file_stem_len : 16; /* bytes in the immutable row path, 0 if uncached */
@@ -281,10 +282,12 @@ unsigned menu_entries_append_dropdown_stored(menu_rows_t *list,
       char *path, const char *label, enum msg_hash_enums id,
       unsigned type, size_t directory_ptr, size_t entry_idx, bool selected);
 
-/* Shared rows must detach for individual hints. owned_path transfers on success. */
+/* Shared rows detach for individual hints. owned_path transfers on success.
+ * A nonzero badge packs the unit into the top four bits and the displayed
+ * size or calendar date into the remaining 28 bits. */
 bool menu_entries_append_file(menu_rows_t *list, const char *path,
       char *owned_path, enum msg_hash_enums id, unsigned type, bool share,
-      unsigned stem_len);
+      unsigned stem_len, unsigned badge);
 
 /* As menu_entries_append(), but a non-empty heap @path is handed to
  * the list rather than copied; on false it stays the caller's. A path

@@ -1178,9 +1178,64 @@ static const char *filebrowser_video_screen_shader_exts(void)
 /* Progressive walks already yield basenames. Archive members must keep
  * their internal paths, including when a staged list replaces a preview.
  * Stored names can transfer directly; transient previews are copied. */
+/* Equal timestamps are adjacent in a date sort. Keep only the last
+ * successful conversion, scoped to this batch and its local time zone. */
+typedef struct menu_filebrowser_date
+{
+   int64_t stamp;
+   uint32_t value;
+} menu_filebrowser_date_t;
+
+/* Consume the walk's existing sort key before the source is released.
+ * Keep dates in local calendar order and sizes in tenths of a binary unit. */
+static unsigned menu_filebrowser_badge(int64_t key,
+      enum menu_dirwalk_sort mode, menu_filebrowser_date_t *last)
+{
+   if (mode == MENU_DIRWALK_SORT_DATE || mode == MENU_DIRWALK_SORT_DATE_DESC)
+   {
+      if (!last->value || last->stamp != key)
+      {
+         time_t t = (time_t)key;
+         struct tm date;
+         /* rtime_localtime returns its output pointer even on failure. */
+         date.tm_mday = 0;
+         if ((int64_t)t != key || !rtime_localtime(&t, &date)
+               || !date.tm_mday || date.tm_year < -1900 || date.tm_year > 8099)
+            return 0;
+         last->stamp = key;
+         last->value = (date.tm_year + 1900) * 10000
+               + (date.tm_mon + 1) * 100 + date.tm_mday;
+      }
+      return (1u << 28) | last->value;
+   }
+   else if (mode == MENU_DIRWALK_SORT_SIZE || mode == MENU_DIRWALK_SORT_SIZE_DESC)
+   {
+      uint64_t scale = 1;
+      unsigned unit = 2, shift = 0, value;
+      if (key < 0)
+         return 0;
+      while (((uint64_t)key >> shift) >= 1024)
+      {
+         shift += 10;
+         unit++;
+      }
+      scale <<= shift;
+      /* Round from the full byte count, including low bits below KiB. */
+      value = (unsigned)((uint64_t)key >> shift) * 10
+            + (unsigned)((((uint64_t)key & (scale - 1)) * 10 + scale / 2) >> shift);
+      if (value == 10240)
+      {
+         value = 10;
+         unit++;
+      }
+      return (unit << 28) | value;
+   }
+   return 0;
+}
+
 static bool filebrowser_append_name(menu_rows_t *info_list,
       const char *file_path, char **adopt, unsigned file_type, bool share,
-      unsigned stem_len)
+      unsigned stem_len, unsigned badge)
 {
    char *buf = adopt ? *adopt : NULL;
    enum msg_hash_enums enum_idx = MSG_UNKNOWN;
@@ -1207,7 +1262,7 @@ static bool filebrowser_append_name(menu_rows_t *info_list,
    }
 
    if (!menu_entries_append_file(info_list, file_path, buf, enum_idx,
-            file_type, share, stem_len))
+            file_type, share, stem_len, badge))
       return false;
    if (buf)
       *adopt = NULL;
@@ -1220,11 +1275,13 @@ static VIDEO_NOINLINE int filebrowser_append_row(menu_rows_t *info_list,
       enum filebrowser_enums filebrowser_type,
       bool builtin_mediaplayer_enable, bool builtin_imageviewer_enable,
       const void *terms, size_t term_count, bool packed, bool browser,
-      bool have_key, unsigned mode)
+      menu_filebrowser_date_t *last, enum menu_dirwalk_sort sort_mode,
+      unsigned mode)
 {
    const char *file_path = elem->name;
    char **adopt = borrow ? &elem->name : NULL;
    unsigned attr = elem->type;
+   unsigned badge = 0;
    bool dir_only_mode;
    enum msg_file_type file_type = FILE_TYPE_NONE;
    bool classify_media;
@@ -1243,7 +1300,7 @@ static VIDEO_NOINLINE int filebrowser_append_row(menu_rows_t *info_list,
       return 0;
 
    if (attr == RARCH_DIRECTORY)
-      return filebrowser_append_name(info_list, file_path, adopt, FILE_TYPE_DIRECTORY, browser, 0) ? 1 : -1;
+      return filebrowser_append_name(info_list, file_path, adopt, FILE_TYPE_DIRECTORY, browser, 0, 0) ? 1 : -1;
 
    /* Classification and duplicate hints can use the same extension scan. */
    classify_media = (builtin_mediaplayer_enable || builtin_imageviewer_enable)
@@ -1253,7 +1310,7 @@ static VIDEO_NOINLINE int filebrowser_append_row(menu_rows_t *info_list,
     * Stat keys share the field and must never be treated as offsets. */
    if (!elem->has_stat && elem->key)
       ext = file_path + elem->key;
-   else if (classify_media || (browser && !have_key
+   else if (classify_media || (browser
             && mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY))
       ext = path_get_extension(file_path);
 
@@ -1313,20 +1370,23 @@ static VIDEO_NOINLINE int filebrowser_append_row(menu_rows_t *info_list,
       }
    }
 
+   if (last && elem->has_stat && menu_entry_is_filename(file_type))
+      badge = menu_filebrowser_badge(menu_dirwalk_stat(elem), sort_mode, last);
+
    /* Reuse the media classifier's extension pointer. A hidden name
     * can share only with another row of the same stem length. Keep
     * dotfiles and ambiguous archive separators on the normal path. */
-   if (browser && !have_key
+   if (browser
          && (mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_NEVER
             || mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY)
          && ext && *ext && ext > file_path + 1
          && !PATH_CHAR_IS_SLASH(ext[-2]) && ext[-2] != '#'
          && (size_t)(ext - file_path - 1) <= UINT16_MAX)
       return filebrowser_append_name(info_list, file_path, adopt, file_type,
-            true, (unsigned)(ext - file_path - 1)) ? 1 : -1;
+            true, (unsigned)(ext - file_path - 1), badge) ? 1 : -1;
    return filebrowser_append_name(info_list, file_path, adopt, file_type,
-         browser && !have_key && mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_ALWAYS,
-         0) ? 1 : -1;
+         browser && mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_ALWAYS,
+         0, badge) ? 1 : -1;
 }
 
 static enum menu_dirwalk_sort menu_filebrowser_sort_mode(const settings_t *settings)
@@ -2316,14 +2376,6 @@ static void menu_filebrowser_row_extension(menu_filebrowser_rows_t *rows, size_t
    }
 }
 
-/* Equal timestamps are adjacent in a date sort. Keep only the last
- * successful conversion, scoped to this batch and its local time zone. */
-typedef struct menu_filebrowser_date
-{
-   int64_t stamp;
-   uint32_t value;
-} menu_filebrowser_date_t;
-
 struct menu_archive_listing
 {
    struct menu_dirwalk_list *list;
@@ -2354,58 +2406,6 @@ static bool menu_filebrowser_has_metadata(enum menu_dirwalk_sort mode)
 {
    return mode == MENU_DIRWALK_SORT_DATE || mode == MENU_DIRWALK_SORT_DATE_DESC
          || mode == MENU_DIRWALK_SORT_SIZE || mode == MENU_DIRWALK_SORT_SIZE_DESC;
-}
-
-/* Consume the walk's existing sort key before the source is released.
- * Keep dates in local calendar order and sizes in tenths of a binary unit. */
-static void menu_filebrowser_sort_value(menu_rows_t *list,
-      int64_t key, enum menu_dirwalk_sort mode, menu_filebrowser_date_t *last)
-{
-   struct menu_row *item = &list->list[list->size - 1];
-   menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)item->actiondata;
-   if (!cbs || !menu_entry_is_filename(item->type))
-      return;
-   if (mode == MENU_DIRWALK_SORT_DATE || mode == MENU_DIRWALK_SORT_DATE_DESC)
-   {
-      if (!last->value || last->stamp != key)
-      {
-         time_t t = (time_t)key;
-         struct tm date;
-         /* rtime_localtime returns its output pointer even on failure. */
-         date.tm_mday = 0;
-         if ((int64_t)t != key || !rtime_localtime(&t, &date)
-               || !date.tm_mday || date.tm_year < -1900 || date.tm_year > 8099)
-            return;
-         last->stamp = key;
-         last->value = (date.tm_year + 1900) * 10000
-               + (date.tm_mon + 1) * 100 + date.tm_mday;
-      }
-      cbs->file_unit = 1;
-      cbs->data.file_value = last->value;
-   }
-   else if (mode == MENU_DIRWALK_SORT_SIZE || mode == MENU_DIRWALK_SORT_SIZE_DESC)
-   {
-      uint64_t scale = 1;
-      unsigned unit = 2, shift = 0, value;
-      if (key < 0)
-         return;
-      while (((uint64_t)key >> shift) >= 1024)
-      {
-         shift += 10;
-         unit++;
-      }
-      scale <<= shift;
-      /* Round from the full byte count, including low bits below KiB. */
-      value = (unsigned)((uint64_t)key >> shift) * 10
-            + (unsigned)((((uint64_t)key & (scale - 1)) * 10 + scale / 2) >> shift);
-      if (value == 10240)
-      {
-         value = 10;
-         unit++;
-      }
-      cbs->file_unit = unit;
-      cbs->data.file_value = value;
-   }
 }
 
 static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
@@ -2443,21 +2443,16 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
    while (rows->index < rows->source_size && n < row_limit)
    {
       int appended;
-      int64_t key;
-      bool have_key;
       struct menu_dirwalk_entry *elem = &rows->source[rows->index];
       if (n && !(n & 15)
             && CPU_FEATURES_MARK_TO_USEC(CPU_FEATURES_MARK() - mark) >= 2000)
          break;
-      have_key = metadata && elem->has_stat;
-      key = have_key ? menu_dirwalk_stat(elem) : 0;
       appended = filebrowser_append_row(&rows->list, elem, rows->source_borrowed,
             rows->type_default, (enum menu_displaylist_ctl_state)rows->type_data,
             rows->browser_type, rows->media, rows->images,
             rows + 1, rows->source_matched ? 0 : rows->search_count, true,
-            rows->extensions, have_key, rows->extension_mode);
-      if (appended > 0 && have_key)
-         menu_filebrowser_sort_value(&rows->list, key, rows->sort_mode, &last_date);
+            rows->extensions, metadata ? &last_date : NULL, rows->sort_mode,
+            rows->extension_mode);
       rows->index++;
       n++;
       if (appended < 0)
@@ -2949,8 +2944,6 @@ static int filebrowser_parse(
 
    for (i = 0; i < list_size; i++)
    {
-      int64_t key;
-      bool have_key;
       if (cached)
       {
          /* The cache key includes the search, filters and viewer settings.
@@ -2958,7 +2951,7 @@ static int filebrowser_parse(
          const menu_cached_file_t *file = &menu_filebrowser_cached_files(cached)[i];
          bool full = file->extension == MENU_FILE_BROWSER_EXTENSION_STATE_FULL;
          if (filebrowser_append_name(info_list, cached->cached_paths[i],
-                  NULL, file->type, full, 0))
+                  NULL, file->type, full, 0, 0))
          {
             size_t idx = info_list->size - 1;
             menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)info_list->list[idx].actiondata;
@@ -2970,14 +2963,12 @@ static int filebrowser_parse(
          }
          continue;
       }
-      have_key = metadata && entries[i].has_stat;
-      key = have_key ? menu_dirwalk_stat(&entries[i]) : 0;
       if (filebrowser_append_row(info_list, &entries[i], source_borrowed,
                type_default, type, filebrowser_type,
                builtin_mediaplayer_enable,
                builtin_imageviewer_enable, search_terms,
                !source_matched && search_terms ? search_terms->size : 0, false,
-               content_browser && settings, have_key,
+               content_browser && settings, metadata ? &last_date : NULL, sort_mode,
                settings ? settings->uints.menu_file_browser_extension_display : 0) > 0)
       {
          count++;
@@ -2987,8 +2978,6 @@ static int filebrowser_parse(
          if (walk_preview && count == 16 && content_browser
                && !info_list->strings && i + 1 < list_size)
             menu_rows_set_strings(info_list, 16 * 16);
-         if (have_key)
-            menu_filebrowser_sort_value(info_list, key, sort_mode, &last_date);
       }
    }
 

@@ -1846,6 +1846,18 @@ int main(int argc, char *argv[])
             return 1;
          fclose(file);
       }
+      /* Cross the seven-bit reference limit, then change only the badge. */
+      for (n = 0; n < 130; n++)
+      {
+         snprintf(extra, sizeof(extra), "%s/group%03u.rom", fixture_dir, n);
+         if (!(file = fopen(extra, "wb")))
+            return 1;
+         if (n == 129)
+            fputc(1, file);
+         fclose(file);
+         if (utime(extra, n == 129 ? &other : &times))
+            return 1;
+      }
       /* Cross the small-table limit with case-insensitive stem pairs. */
       for (n = 0; n < 40; n++)
       {
@@ -1997,7 +2009,29 @@ int main(int argc, char *argv[])
             CHECK(shared_pairs == 20,
                   "name-sorted duplicate pairs keep one binding per pair");
          else if (by_date || pass == 0)
-            CHECK(!shared_pairs, "date and size metadata stay private on duplicate rows");
+         {
+            unsigned grouped = 0, full = 0;
+            bool valid = true;
+            for (i = 0; i < list->size; i++)
+            {
+               const struct menu_row *row = &list->list[i];
+               const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)row->actiondata;
+               bool changed;
+               if (!row->path || strncmp(row->path, "group", 5))
+                  continue;
+               changed = string_is_equal(row->path, "group129.rom");
+               grouped++;
+               if (!cbs || !cbs->shared_binding || !cbs->file_refs
+                     || cbs->file_unit != (by_date ? 1 : 2)
+                     || (by_date ? cbs->data.file_value / 100 != (changed ? 200201 : 200001)
+                                 : cbs->data.file_value != (changed ? 10 : 0)))
+                  valid = false;
+               else if (cbs->file_refs == 127)
+                  full++;
+            }
+            CHECK(valid && grouped == 130 && full == 127,
+                  "equal badges share up to 127 rows and distinct values stay separate");
+         }
          if (pass == 2)
          {
             for (i = 0; i < list->size; i++)
@@ -2039,6 +2073,11 @@ int main(int argc, char *argv[])
          snprintf(extra, sizeof(extra), "%s/Folder%u", fixture_dir, n);
          rmdir(extra);
          snprintf(extra, sizeof(extra), "%s/solo%u.rom", fixture_dir, n);
+         remove(extra);
+      }
+      for (n = 0; n < 130; n++)
+      {
+         snprintf(extra, sizeof(extra), "%s/group%03u.rom", fixture_dir, n);
          remove(extra);
       }
       remove(sample);
