@@ -64,6 +64,7 @@ endif
 
 # Session consoles, as the shipping build has them
 CFLAGS  += -Wall -std=gnu99 -g1 -O1 \
+           -DHAVE_BSV_MOVIE -DHAVE_CHEEVOS \
            -DHAVE_THREADS -DHAVE_RUNAHEAD -DHAVE_DYNAMIC -DHAVE_SCREENSHOTS \
            -I$(REPO_ROOT) \
            -I$(LIBRETRO_COMM_DIR)/include

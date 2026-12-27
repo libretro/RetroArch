@@ -272,10 +272,10 @@ typedef struct save_task_state
     * the background path: SET_SAVE_STATE_IN_BACKGROUND is the core's
     * promise about its own serialize, not about the frontend's replay
     * or achievement state, so the worker serializes only the core and
-    * writes these as captured. */
-   void  *fe_replay;
+    * writes these as captured. Sizes include framing and padding. */
+   uint8_t *fe_replay;
    size_t fe_replay_size;
-   void  *fe_cheevos;
+   uint8_t *fe_cheevos;
    size_t fe_cheevos_size;
    /* Captured at push on the main thread: the load handler's
     * core-readiness poll reads the frame counter through this,
@@ -781,16 +781,6 @@ static void task_save_handler_finished(retro_task_t *task,
          memset((output) + (unaligned_size), 0, _pad);            \
    } while (0)
 
-/* Frontend blocks pre-captured on the main thread; NULL means read
- * them live, which is only the main thread's to do. */
-typedef struct rastate_captured
-{
-   const void *replay;
-   size_t      replay_size;
-   const void *cheevos;
-   size_t      cheevos_size;
-} rastate_captured_t;
-
 #ifdef CORE_SESSION_BUS
 /* A session's link alive: no call into the bus without one */
 static bool content_rastate_has_bus(unsigned consoles)
@@ -840,31 +830,6 @@ static size_t content_get_rastate_size(rastate_size_info_t* size, bool rewind)
    else
       size->replay_size = 0;
 #endif
-   return size->total_size;
-}
-
-/* The worker's sizing: the core live - its serialize is what the
- * core's background request vouches for - and the frontend's blocks
- * from the capture, with no live frontend read on this path at all. */
-static size_t content_get_rastate_size_captured(rastate_size_info_t* size,
-      const rastate_captured_t *captured)
-{
-   size_t info_size = core_serialize_size();
-   if (!info_size)
-      return 0;
-   size->coremem_size = info_size;
-   size->total_size   = 8 + 8 + CONTENT_ALIGN_SIZE(info_size) + 8;
-#ifdef HAVE_CHEEVOS
-   size->cheevos_size = captured->cheevos_size;
-   if (size->cheevos_size > 0)
-      size->total_size += 8 + CONTENT_ALIGN_SIZE(size->cheevos_size);
-#endif
-#ifdef HAVE_BSV_MOVIE
-   size->replay_size = captured->replay_size;
-   if (size->replay_size > 0)
-      size->total_size += 8 + CONTENT_ALIGN_SIZE(size->replay_size);
-#endif
-   (void)captured;
    return size->total_size;
 }
 
@@ -989,52 +954,75 @@ static bool content_write_serialized_state_blocks(void* buffer,
    return true;
 }
 
-/* The worker's writer: the frontend blocks come from the push-time
- * capture and the core serializes live. No live frontend read exists
- * on this path - the split is what the thread audit holds. */
-static bool content_write_serialized_state_captured(void* buffer,
-      rastate_size_info_t* size, const rastate_captured_t *captured)
+/* A background save has up to three spans. The replay, when present,
+ * carries the file and MEM headers, leaving the core a naturally
+ * aligned destination. The last span always carries END. Only the core
+ * is queried on the worker, including its current serialization size. */
+static bool content_serialize_background(save_task_state_t *state)
 {
-   retro_ctx_serialize_info_t serial_info;
-   unsigned char* output = (unsigned char*)buffer;
-
-   memcpy(output, "RASTATE", 7);
-   output[7] = RASTATE_VERSION;
-   output   += 8;
-
-#ifdef HAVE_BSV_MOVIE
-   if (captured->replay && size->replay_size > 0)
-   {
-      content_write_block_header(output,
-            RASTATE_REPLAY_BLOCK, size->replay_size);
-      memcpy(output + 8, captured->replay, size->replay_size);
-      CONTENT_ZERO_PADDING(output + 8, size->replay_size);
-      output += CONTENT_ALIGN_SIZE(size->replay_size) + 8;
-   }
-#endif
-
-   content_write_block_header(output, RASTATE_MEM_BLOCK, size->coremem_size);
-   output += 8;
-   serial_info.size = size->coremem_size;
-   serial_info.data = (void*)output;
-   if (!core_serialize(&serial_info))
+   retro_ctx_serialize_info_t info;
+   size_t len = core_serialize_size();
+   size_t limit = (size_t)-1 >> 1;
+   size_t middle;
+   uint8_t *out;
+   uint8_t *header;
+   if (!len || len > UINT32_MAX || len > limit - 31)
       return false;
-   CONTENT_ZERO_PADDING(output, size->coremem_size);
-   output += CONTENT_ALIGN_SIZE(size->coremem_size);
-
-#ifdef HAVE_CHEEVOS
-   if (captured->cheevos && size->cheevos_size > 0)
+   middle = CONTENT_ALIGN_SIZE(len) + (state->fe_replay ? 0 : 16)
+         + (state->fe_cheevos ? 0 : 8);
+   if (state->fe_replay_size > limit - middle
+         || state->fe_cheevos_size > limit - middle - state->fe_replay_size)
+      return false;
+   if (!(out = (uint8_t*)malloc(middle)))
+      return false;
+   state->data = out;
+   if (state->fe_replay)
+      header = state->fe_replay + state->fe_replay_size - 8;
+   else
    {
-      content_write_block_header(output,
-            RASTATE_CHEEVOS_BLOCK, size->cheevos_size);
-      memcpy(output + 8, captured->cheevos, size->cheevos_size);
-      CONTENT_ZERO_PADDING(output + 8, size->cheevos_size);
-      output += CONTENT_ALIGN_SIZE(size->cheevos_size) + 8;
+      memcpy(out, "RASTATE", 7);
+      out[7] = RASTATE_VERSION;
+      header = out + 8;
+      out += 16;
    }
-#endif
-
-   content_write_block_header(output, RASTATE_END_BLOCK, 0);
+   content_write_block_header(header, RASTATE_MEM_BLOCK, len);
+   info.size = len;
+   info.data = out;
+   if (!core_serialize(&info))
+      return false;
+   CONTENT_ZERO_PADDING(out, len);
+   if (!state->fe_cheevos)
+      content_write_block_header(out + CONTENT_ALIGN_SIZE(len), RASTATE_END_BLOCK, 0);
+   state->size = (ssize_t)(state->fe_replay_size + middle + state->fe_cheevos_size);
    return true;
+}
+
+/* Split only the quanta crossing a span boundary. Keeping the same
+ * logical write size preserves the tick budget and rzip chunk alignment. */
+static bool content_write_save_quantum(save_task_state_t *state, size_t len)
+{
+   size_t pos = (size_t)state->written;
+   size_t end = (size_t)state->size - state->fe_cheevos_size;
+   size_t n;
+   if (pos < state->fe_replay_size)
+   {
+      n = MIN(len, state->fe_replay_size - pos);
+      if (intfstream_write(state->file, state->fe_replay + pos, n) != (int64_t)n)
+         return false;
+      pos += n;
+      len -= n;
+   }
+   if (len && pos < end)
+   {
+      n = MIN(len, end - pos);
+      if (intfstream_write(state->file,
+               (uint8_t*)state->data + (pos - state->fe_replay_size), n) != (int64_t)n)
+         return false;
+      pos += n;
+      len -= n;
+   }
+   return !len || intfstream_write(state->file,
+         state->fe_cheevos + (pos - end), len) == (int64_t)len;
 }
 
 /* The main thread's writer, for a save and for rewind's state alike.
@@ -1215,55 +1203,21 @@ static void task_save_handler(retro_task_t *task)
 {
    uint8_t flg;
    ssize_t remaining;
-   int written              = 0;
+   bool write_ok;
    save_task_state_t *state = (save_task_state_t*)task->state;
 
    /* Serialize before opening, not after.  Opening first meant a
     * failed serialize had already created (and truncated) the target,
     * so the slot was left holding a zero-byte file. */
-   if (!state->data)
+   if (!state->data && !content_serialize_background(state))
    {
-      size_t _len = 0;
-      rastate_size_info_t size;
-      rastate_captured_t captured;
-      captured.replay       = state->fe_replay;
-      captured.replay_size  = state->fe_replay_size;
-      captured.cheevos      = state->fe_cheevos;
-      captured.cheevos_size = state->fe_cheevos_size;
-      state->size = 0;
-      if ((_len = content_get_rastate_size_captured(&size, &captured)) > 0)
-      {
-         if ((state->data = malloc(_len)))
-         {
-            if (!content_write_serialized_state_captured(state->data,
-                     &size, &captured))
-            {
-               free(state->data);
-               state->data = NULL;
-            }
-            else
-               /* size is filled exactly when the sizing call above
-                * succeeded; the other arms leave it at its initial
-                * zero rather than reading it. */
-               state->size = (ssize_t)size.total_size;
-         }
-      }
-
-      /* A failed serialize must be failed here: with data NULL and
-       * size 0, every test below reads as success - remaining is 0,
-       * so written == remaining and written == size - and the
-       * handler reports a COMPLETED save of a zero-byte file, giving
-       * the user a 'state saved' notification and an empty slot. */
-      if (!state->data || state->size <= 0)
-      {
-         RARCH_ERR("[State] Save task could not serialize core state "
-               "for slot %d, path \"%s\".\n",
-               state->state_slot, state->path);
-         task_set_error(task, strdup(
-               msg_hash_to_str(MSG_FAILED_TO_SAVE_STATE_TO)));
-         task_save_handler_finished(task, state);
-         return;
-      }
+      RARCH_ERR("[State] Save task could not serialize core state "
+            "for slot %d, path \"%s\".\n",
+            state->state_slot, state->path);
+      task_set_error(task, strdup(
+            msg_hash_to_str(MSG_FAILED_TO_SAVE_STATE_TO)));
+      task_save_handler_finished(task, state);
+      return;
    }
 
    if (!state->file)
@@ -1315,11 +1269,10 @@ static void task_save_handler(retro_task_t *task)
       do
       {
          remaining = MIN(state->size - state->written, quantum);
-         written   = (int)intfstream_write(state->file,
-               (uint8_t*)state->data + state->written, remaining);
-         if (written != remaining)
+         write_ok = content_write_save_quantum(state, (size_t)remaining);
+         if (!write_ok)
             break;
-         state->written += written;
+         state->written += remaining;
       } while (   state->written < state->size
                && cpu_features_get_time_usec() < deadline);
    }
@@ -1328,7 +1281,7 @@ static void task_save_handler(retro_task_t *task)
 
    flg = task_get_flags(task);
 
-   if (((flg & RETRO_TASK_FLG_CANCELLED) > 0) || written != remaining)
+   if (((flg & RETRO_TASK_FLG_CANCELLED) > 0) || !write_ok)
    {
       char msg[128];
 
@@ -2146,15 +2099,21 @@ static void content_capture_frontend_blocks(save_task_state_t *state)
           && !frame_is_reversed)
       {
          size_t _len = replay_get_serialize_size(input_st);
-         if (_len > 0 && (state->fe_replay = malloc(_len)))
+         if (_len && _len <= ((size_t)-1 >> 1) - 31 && _len <= UINT32_MAX)
          {
-            if (replay_get_serialized_data(input_st, state->fe_replay))
-               state->fe_replay_size = _len;
-            else
+            size_t span = CONTENT_ALIGN_SIZE(_len) + 24;
+            uint8_t *p = (uint8_t*)malloc(span);
+            if (p && replay_get_serialized_data(input_st, p + 16))
             {
-               free(state->fe_replay);
-               state->fe_replay = NULL;
+               memcpy(p, "RASTATE", 7);
+               p[7] = RASTATE_VERSION;
+               content_write_block_header(p + 8, RASTATE_REPLAY_BLOCK, _len);
+               CONTENT_ZERO_PADDING(p + 16, _len);
+               state->fe_replay = p;
+               state->fe_replay_size = span;
             }
+            else
+               free(p);
          }
       }
    }
@@ -2162,15 +2121,20 @@ static void content_capture_frontend_blocks(save_task_state_t *state)
 #ifdef HAVE_CHEEVOS
    {
       size_t _len = rcheevos_get_serialize_size();
-      if (_len > 0 && (state->fe_cheevos = malloc(_len)))
+      if (_len && _len <= ((size_t)-1 >> 1) - 23 && _len <= UINT32_MAX)
       {
-         if (rcheevos_get_serialized_data(state->fe_cheevos))
-            state->fe_cheevos_size = _len;
-         else
+         size_t span = CONTENT_ALIGN_SIZE(_len) + 16;
+         uint8_t *p = (uint8_t*)malloc(span);
+         if (p && rcheevos_get_serialized_data(p + 8))
          {
-            free(state->fe_cheevos);
-            state->fe_cheevos = NULL;
+            content_write_block_header(p, RASTATE_CHEEVOS_BLOCK, _len);
+            CONTENT_ZERO_PADDING(p + 8, _len);
+            content_write_block_header(p + span - 8, RASTATE_END_BLOCK, 0);
+            state->fe_cheevos = p;
+            state->fe_cheevos_size = span;
          }
+         else
+            free(p);
       }
    }
 #endif

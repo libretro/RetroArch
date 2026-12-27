@@ -141,6 +141,8 @@
 #include "../../../msg_hash.h"
 #include "../../../gfx/video_driver.h"
 #include "../../../core_session.h"
+#include "../../../input/input_driver.h"
+#include "../../../cheevos/cheevos.h"
 
 /* Must match tasks/task_save.c.  Duplicated rather than exported: the
  * constants are an implementation detail of the handler and a test
@@ -507,6 +509,49 @@ static void msg_push_stub(retro_task_t *task, const char *msg,
       unsigned prio, unsigned dur, bool flush)
 {
    (void)task; (void)msg; (void)prio; (void)dur; (void)flush;
+}
+
+/* Distinct push-time bytes, changed before the first worker tick. */
+static input_driver_state_t movie_input;
+static size_t movie_len, achievements_len;
+static uint8_t capture_byte;
+
+input_driver_state_t *input_state_get_ptr(void) { return &movie_input; }
+bool movie_stop(input_driver_state_t *st) { (void)st; return true; }
+size_t replay_get_serialize_size(input_driver_state_t *st)
+{
+   (void)st;
+   return movie_len;
+}
+
+bool replay_get_serialized_data(input_driver_state_t *st, void *data)
+{
+   (void)st;
+   memset(data, capture_byte, movie_len);
+   return true;
+}
+
+bool replay_set_serialized_data(input_driver_state_t *st, void *data, size_t len)
+{
+   (void)st;
+   (void)data;
+   (void)len;
+   return true;
+}
+
+bool rcheevos_hardcore_active(void) { return false; }
+size_t rcheevos_get_serialize_size(void) { return achievements_len; }
+bool rcheevos_get_serialized_data(void *data)
+{
+   memset(data, capture_byte + 1, achievements_len);
+   return true;
+}
+
+bool rcheevos_set_serialized_data(const void *data, size_t len)
+{
+   (void)data;
+   (void)len;
+   return true;
 }
 
 static void frontend_reset(void)
@@ -1665,6 +1710,70 @@ static void drain_states(bool threaded)
          "cycles: tasks and both pending counts drain");
 }
 
+/* Compare the complete file with the contiguous foreground writer.
+ * Cross both sides of the core in a single quantum and resume inside
+ * each capture. Only the small core should need storage after push. */
+static void test_background_blocks(bool compressed, bool threaded)
+{
+   const char *path = "sst_bg_blocks.state";
+   unsigned mask;
+   frontend_reset();
+   core_fill(8179);
+   clock_step = TEST_TICK_BUDGET_US;
+   stub_settings.bools.savestate_file_compression = compressed;
+   for (mask = 1; mask <= 3; mask++)
+   {
+      void *expected = NULL;
+      int64_t len = 0;
+      int ticks;
+      movie_len = (mask & 1) ? 2 * TEST_SAVE_STATE_CHUNK + 3 : 0;
+      achievements_len = (mask & 2) ? TEST_SAVE_STATE_CHUNK + 5 : 0;
+      movie_input.bsv_movie_state.flags = movie_len ? BSV_FLAG_MOVIE_RECORDING : 0;
+      capture_byte = 0x31;
+      filestream_delete(path);
+      okf(content_save_state(path, true), "foreground reference accepted");
+      drain_states(threaded);
+      okf(filestream_read_file(path, &expected, &len) && len > 0,
+            "foreground reference readable");
+      filestream_delete(path);
+
+      set_save_state_in_background(true);
+      okf(content_save_state(path, true), "background blocks accepted");
+      capture_byte = 0x77;
+      if (compressed || threaded)
+         drain_states(threaded);
+      else
+      {
+         alloc_count_begin();
+         ticks = pump(1000);
+         alloc_count_end();
+         okf(!big_allocs, "the worker never reallocates the captured payloads");
+         okf(ticks == (len + TEST_SAVE_STATE_CHUNK - 1) / TEST_SAVE_STATE_CHUNK,
+               "crossing a block boundary preserves the tick budget");
+      }
+      okf(expected && !written_into(path, expected, len),
+            compressed ? "rzip matches the foreground state byte for byte"
+                       : "plain file matches the foreground state byte for byte");
+      if (!threaded && mask == 3)
+      {
+         set_save_state_disable_undo(true);
+         okf(content_save_state(path, true), "background overwrite accepted");
+         task_queue_check();
+         okf(tmp_exists(path), "background overwrite paused mid-write");
+         task_queue_reset();
+         pump(1000);
+         okf(expected && !written_into(path, expected, len) && !tmp_exists(path),
+               "cancelling with both captures preserves the existing slot");
+         set_save_state_disable_undo(false);
+      }
+      free(expected);
+      set_save_state_in_background(false);
+   }
+   movie_input.bsv_movie_state.flags = 0;
+   movie_len = achievements_len = 0;
+   filestream_delete(path);
+}
+
 static void failed_conversion_cb(retro_task_t *task, void *task_data,
       void *user_data, const char *error)
 {
@@ -2558,6 +2667,10 @@ static int run_default_lane(void)
    test_serialize_failure();
    test_failed_save_keeps_old();
    test_background_serialize_timing();
+   test_background_blocks(false, false);
+#ifdef HAVE_COMPRESSION
+   test_background_blocks(true, false);
+#endif
    test_open_failure();
    test_truncated_state();
    test_short_file();
@@ -2602,6 +2715,10 @@ static int run_threaded_lane(void)
    task_queue_init(true, msg_push_stub);
 
    test_threaded_roundtrip();
+   test_background_blocks(false, true);
+#ifdef HAVE_COMPRESSION
+   test_background_blocks(true, true);
+#endif
    test_load_waits_for_frames(true);
    test_overwrite_keeps_slot(true);
    test_close_with_pending_load(true);
