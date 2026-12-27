@@ -3148,7 +3148,7 @@ static struct
    const menu_rows_t *list;
    const menu_ctx_driver_t *driver;
    menu_file_list_cbs_t bound;
-   /* One row per stem-length bucket within the current binding run.
+   /* One row per type and stem-length bucket under the same parent.
     * Indices survive row array growth and hint copy-on-write. */
    uint32_t stem_rows[16];
    uint16_t stem_valid;
@@ -3159,6 +3159,11 @@ static struct
    uint8_t parent;
    uint8_t state;
 } menu_cbs_last;
+
+static INLINE unsigned menu_cbs_file_slot(unsigned type, unsigned stem_len)
+{
+   return (stem_len + type * 6u) & 15u;
+}
 
 static bool menu_cbs_match(const menu_ctx_driver_t *menu_driver_ctx,
       const menu_rows_t *list, enum msg_hash_enums enum_idx,
@@ -3198,30 +3203,36 @@ static menu_file_list_cbs_t *menu_cbs_shared_row(
    prev = (menu_file_list_cbs_t*)list->list[list->size - 1].actiondata;
    if (!prev || !prev->shared_binding)
       return NULL;
-   if (prev->file_stem_len != stem_len
+   parent = stack->list[stack->size - 1].label;
+   if (!parent || strcmp(menu_cbs_last.menu_lbl, parent))
+      return NULL;
+   if (menu_cbs_last.type != type || prev->file_stem_len != stem_len
          || prev->file_extension_state == MENU_FILE_BROWSER_EXTENSION_STATE_HINT)
    {
-      unsigned slot = stem_len & 15;
+      unsigned slot = menu_cbs_file_slot(type, stem_len);
       uint32_t row;
-      if (!stem_len || !(menu_cbs_last.stem_valid & (1u << slot)))
+      if (!(menu_cbs_last.stem_valid & (1u << slot)) || !label || *label
+            || (!stem_len && !menu_entry_is_filename(type))
+            || menu_cbs_last.list != list || menu_cbs_last.idx + 1 != list->size
+            || menu_cbs_last.driver != menu_st->driver_ctx)
          return NULL;
       row = menu_cbs_last.stem_rows[slot];
-      if (row >= list->size || list->list[row].type != type)
+      if (row >= list->size || list->list[row].type != type
+            || !list->list[row].label || *list->list[row].label)
          return NULL;
       prev = (menu_file_list_cbs_t*)list->list[row].actiondata;
       if (!prev || !prev->shared_binding || prev->file_stem_len != stem_len
-            || prev->file_extension_state == MENU_FILE_BROWSER_EXTENSION_STATE_HINT)
+            || prev->file_extension_state == MENU_FILE_BROWSER_EXTENSION_STATE_HINT
+            || prev->enum_idx != enum_idx
+            || prev->setting != (enum_idx == MSG_UNKNOWN
+               ? NULL : menu_setting_find_enum(enum_idx)))
          return NULL;
    }
-   parent = stack->list[stack->size - 1].label;
-   /* Neither playlist entries nor option placeholders name settings.
-    * Real settings still run their read callbacks on each lookup. */
-   if (!parent || strcmp(menu_cbs_last.menu_lbl, parent)
-         || !menu_cbs_match(menu_st->driver_ctx, list, enum_idx,
-               enum_idx == MSG_UNKNOWN || enum_idx == MENU_ENUM_LABEL_NO_ITEMS
-                  || enum_idx == MENU_ENUM_LABEL_PLAYLIST_ENTRY
-                  ? NULL : menu_setting_find_enum(enum_idx),
-               label, type, list->size))
+   else if (!menu_cbs_match(menu_st->driver_ctx, list, enum_idx,
+            enum_idx == MSG_UNKNOWN || enum_idx == MENU_ENUM_LABEL_NO_ITEMS
+               || enum_idx == MENU_ENUM_LABEL_PLAYLIST_ENTRY
+               ? NULL : menu_setting_find_enum(enum_idx),
+            label, type, list->size))
       return NULL;
    return prev;
 }
@@ -3259,7 +3270,6 @@ static void menu_cbs_remember(const menu_ctx_driver_t *menu_driver_ctx,
    menu_cbs_last.list     = list;
    menu_cbs_last.driver   = menu_driver_ctx;
    menu_cbs_last.bound    = *cbs;
-   menu_cbs_last.stem_valid = 0;
    menu_cbs_last.idx      = idx;
    menu_cbs_last.type     = type;
 }
@@ -3320,6 +3330,11 @@ static void menu_cbs_init(
       menu_cbs_copy_binding(cbs);
       return;
    }
+
+   /* A type change alone does not invalidate other file bindings. */
+   if (!same_parent || menu_cbs_last.list != list
+         || menu_cbs_last.idx + 1 != idx || menu_cbs_last.driver != menu_driver_ctx)
+      menu_cbs_last.stem_valid = 0;
 
    /* A cache hit already filled every action. Clear recycled pool
     * entries only on a miss, including rows without a menu label. */
@@ -12145,7 +12160,16 @@ static bool menu_entries_append_internal(
       menu_path          = mlist->list[mlist->size - 1].path;
    idx                   = list->size - 1;
    if (shared)
+   {
+      /* The next ordinary append can use the last binding snapshot. */
+      if (menu_cbs_last.type != type || menu_cbs_last.bound.enum_idx != enum_idx
+            || menu_cbs_last.bound.setting != shared->setting)
+      {
+         menu_cbs_last.type = type;
+         menu_cbs_last.bound = *shared;
+      }
       menu_cbs_last.idx = idx;
+   }
 
    /* The menu path is handed to list_insert() by pointer rather than
     * copied.  It is the same string for every entry of a list, so the
@@ -12222,10 +12246,11 @@ static bool menu_entries_append_internal(
       cbs->file_stem_len = stem_len;
       cbs->shared_binding = true;
       cbs->data.binding_refs = 1;
-      if (stem_len && idx < UINT32_MAX && menu_cbs_last.list == list
+      if ((stem_len || menu_entry_is_filename(type)) && idx < UINT32_MAX
+            && menu_cbs_last.list == list
             && menu_cbs_last.idx == idx && menu_cbs_last.state == MENU_CBS_CACHE_READY)
       {
-         unsigned slot = stem_len & 15;
+         unsigned slot = menu_cbs_file_slot(type, stem_len);
          menu_cbs_last.stem_rows[slot] = (uint32_t)idx;
          menu_cbs_last.stem_valid |= 1u << slot;
       }

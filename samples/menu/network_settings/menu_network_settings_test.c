@@ -1068,13 +1068,13 @@ static void zip_le32(FILE *f, unsigned long v)
 static void archive_member_name(char *s, size_t len, unsigned i, unsigned count)
 {
    unsigned k = (unsigned)(((unsigned long)i * 7919u) % count);
-   if (count == 5)
+   if (count == 7)
    {
       /* A and C share a length. D collides with that cache slot. */
       static const char *const stems[] = {
-         "A", "BB", "C", "D0123456789abcdef", "EEE"
+         "A", "B", "C", "D0123456789abcdef", "E", "FFF", "G0123456789abcdef"
       };
-      snprintf(s, len, "Sets/%s.sfc", stems[i]);
+      snprintf(s, len, "Sets/%s.%s", stems[i], i == 1 || i == 4 ? "png" : "sfc");
       return;
    }
    snprintf(s, len, "Sets/%came %05u.sfc", (k & 1) ? 'g' : 'G', k);
@@ -1157,7 +1157,7 @@ static void large_archive_progressive(const char *fixture_dir, bool threaded)
    snprintf(small, sizeof(small), "%s/Small Set.zip", fixture_dir);
    /* No core is loaded: every member counts, whatever its extension. */
    settings->bools.menu_navigation_browser_filter_supported_extensions_enable = false;
-   if (!write_stored_zip(zip, LARGE_ARCHIVE_MEMBERS) || !write_stored_zip(small, 5))
+   if (!write_stored_zip(zip, LARGE_ARCHIVE_MEMBERS) || !write_stored_zip(small, 7))
    {
       CHECK(false, "archive fixtures written");
       return;
@@ -1186,15 +1186,21 @@ static void large_archive_progressive(const char *fixture_dir, bool threaded)
    menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(), settings,
          MENU_ACTION_NOOP, cpu_features_get_time_usec());
    buf = selection_buf();
-   CHECK(buf && buf->size == 5 && !menu_dirwalk_pending()
+   CHECK(buf && buf->size == 7 && !menu_dirwalk_pending()
          && !menu_displaylist_filebrowser_pending(),
          threaded ? "a small archive opens complete in its first frame (threaded queue)"
                   : "a small archive opens complete in its first frame (stepped queue)");
-   if (threaded && buf && buf->size == 5)
+   if (threaded && buf && buf->size == 7)
    {
       CHECK(buf->list[0].actiondata == buf->list[2].actiondata,
             "nonadjacent archive members reuse the same hidden stem binding");
-      for (i = 0; i < 5; i++)
+      CHECK(buf->list[1].type == FILE_TYPE_IMAGEVIEWER
+            && buf->list[1].actiondata != buf->list[0].actiondata
+            && buf->list[1].actiondata == buf->list[4].actiondata,
+            "interleaved images reuse only the viewer binding");
+      CHECK(buf->list[3].actiondata == buf->list[6].actiondata,
+            "a colliding stem length remains reusable across shorter names");
+      for (i = 0; i < 7; i++)
       {
          const menu_file_list_cbs_t *cbs =
                (const menu_file_list_cbs_t*)buf->list[i].actiondata;
