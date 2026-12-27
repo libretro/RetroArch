@@ -1346,16 +1346,13 @@ static void task_cloud_sync_add_own_rows(task_cloud_sync_state_t *sync_state,
       const char *key, const char *hash, const char *version)
 {
    char   was[CLOUD_MANIFEST_WAS_SIZE];
-   size_t idx, _len;
+   size_t idx;
    cloud_manifest_succeed(was,
          cloud_manifest_search(sync_state->server_manifest, key, &idx)
          ? &sync_state->server_manifest->list[idx] : NULL, hash);
    task_cloud_sync_add_server_row(sync_state, key, hash, version,
          *was ? was : NULL, true);
-   /* Its number and the one before are all that is asked of ours */
-   _len = strcspn(was, " ");
-   if (was[_len])
-      was[_len + 1 + strcspn(was + _len + 1, " ")] = '\0';
+   cloud_manifest_own(was);
    task_cloud_sync_add_server_row(sync_state, key, hash, NULL,
          *was && hash ? was : NULL, false);
 }
@@ -2610,8 +2607,19 @@ static void task_cloud_sync_check_server_current(task_cloud_sync_state_t *sync_s
 
    if (string_is_equal(CS_FILE_HASH(server_file), CS_FILE_HASH(current_file)))
    {
+      char was[CLOUD_MANIFEST_WAS_SIZE];
+      was[0] = '\0';
+      /* This device's own, of a sync that was cut off before it said so */
+      if (     server_file->was
+            && task_cloud_sync_journal_has(sync_state, CS_FILE_KEY(server_file),
+               CS_FILE_HASH(server_file)))
+      {
+         strlcpy(was, server_file->was, sizeof(was));
+         cloud_manifest_own(was);
+      }
       task_cloud_sync_add_to_updated_manifest(sync_state, CS_FILE_KEY(current_file), CS_FILE_HASH(current_file), true);
-      task_cloud_sync_add_to_updated_manifest(sync_state, CS_FILE_KEY(current_file), CS_FILE_HASH(current_file), false);
+      task_cloud_sync_add_server_row(sync_state, CS_FILE_KEY(current_file), CS_FILE_HASH(current_file),
+            NULL, *was ? was : NULL, false);
       /* No need to mark need_manifest_uploaded, nothing changed */
       return;
    }
@@ -2637,6 +2645,10 @@ static void task_cloud_sync_check_server_current(task_cloud_sync_state_t *sync_s
    if (server_changed && current_changed)
       task_cloud_sync_resolve_conflict(sync_state, false);
    else if (current_changed)
+      task_cloud_sync_upload_current_file(sync_state);
+   /* Sent by this device, and the server's manifest has forgotten: sent
+    * again, to find what is there now if that is another's */
+   else if (cloud_manifest_undone(local_file->was, server_file))
       task_cloud_sync_upload_current_file(sync_state);
    /* Sent by this device, but the one there took no notice of it: both
     * were synced at the same time */

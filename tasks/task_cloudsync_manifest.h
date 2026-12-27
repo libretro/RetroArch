@@ -98,7 +98,7 @@ static INLINE bool cloud_manifest_append_version(cloud_manifest_t *m,
 
 /* A file's line: how many times it was replaced or deleted since that was
  * first kept, and the start of the hash of each it was before, the last
- * first, "-" for none: "3 0cc175b9 92eb5ffe -". Two devices that replaced
+ * first, "-" for none and "?" for one unknown: "3 0cc175b9 92eb5ffe -". Two devices that replaced
  * the same one at the same time have written the same number after the
  * same file, and what is on the server has not been the other's. Not
  * every server can refuse the second, and this tells. */
@@ -154,6 +154,9 @@ static INLINE void cloud_manifest_succeed(char *s, const struct cloud_file *row,
    if (n == 999999999ul)
       n = 0;
    cloud_manifest_was_name(name, row ? row->hash : NULL);
+   /* Deleted, by a build that does not say what it was */
+   if (row && !n && (!row->hash || !*row->hash))
+      *name = '?';
    len  = (size_t)sprintf(s, "%lu %s", n + 1, name);
    /* All but the oldest */
    for (room = CLOUD_MANIFEST_WAS_FILES - 1; n && room && *files; room--)
@@ -169,9 +172,19 @@ static INLINE void cloud_manifest_succeed(char *s, const struct cloud_file *row,
    s[len] = '\0';
 }
 
+/* Cuts @was down to what this device keeps of its own file's: the number
+ * and the one before */
+static INLINE void cloud_manifest_own(char *was)
+{
+   size_t len = strcspn(was, " ");
+   if (was[len])
+      was[len + 1 + strcspn(was + len + 1, " ")] = '\0';
+}
+
 /* Whether the file of @hash, whose line begins as @mine, was replaced on
  * the server by one whose @theirs says that it came in the same place, or
- * after another that did */
+ * after another that did; or that says all there was since there was none,
+ * and not this */
 static INLINE bool cloud_manifest_skipped(const char *mine, const char *hash,
       const char *theirs)
 {
@@ -182,7 +195,28 @@ static INLINE bool cloud_manifest_skipped(const char *mine, const char *hash,
    size_t        len;
    char          name[9];
 
-   if (!n || m < n || m - n >= CLOUD_MANIFEST_WAS_FILES)
+   if (!n || !m)
+      return false;
+   cloud_manifest_was_name(name, hash);
+   len = strlen(name);
+   if (m <= CLOUD_MANIFEST_WAS_FILES)
+   {
+      const char   *file = files;
+      unsigned long told = 0;
+      bool          none = false;
+      while (*file)
+      {
+         size_t i = strcspn(file, " ");
+         if (i == len && !strncmp(file, name, len))
+            return false;
+         none  = i == 1 && *file == '-';
+         told++;
+         file += i + (file[i] ? 1 : 0);
+      }
+      if (none && told == m)
+         return true;
+   }
+   if (m < n || m - n >= CLOUD_MANIFEST_WAS_FILES)
       return false;
    for (; m > n; m--)
    {
@@ -197,9 +231,29 @@ static INLINE bool cloud_manifest_skipped(const char *mine, const char *hash,
       return false;
    if (!after)
       return true;
-   cloud_manifest_was_name(name, hash);
    len = strlen(name);
    return len != strcspn(after, " ") || strncmp(after, name, len);
+}
+
+/* Whether the server's @row is the very one that this device's file, whose
+ * line begins as @mine, took the place of: the manifest that said so was
+ * itself replaced by one that did not know. One without a line may have
+ * been written since by a build that keeps none, which is taken for that
+ * only where nothing is deleted. */
+static INLINE bool cloud_manifest_undone(const char *mine,
+      const struct cloud_file *row)
+{
+   const char   *my_files = NULL, *files = NULL;
+   unsigned long n = cloud_manifest_was_number(mine, &my_files);
+   unsigned long m = cloud_manifest_was_number(row->was, &files);
+   size_t        len;
+   char          name[9];
+
+   if (!n || m != n - 1 || (!m && *my_files == '-'))
+      return false;
+   cloud_manifest_was_name(name, row->hash);
+   len = strlen(name);
+   return len == strcspn(my_files, " ") && !strncmp(my_files, name, len);
 }
 
 static INLINE void cloud_manifest_free(cloud_manifest_t *m)

@@ -602,6 +602,9 @@ static void answer(task_cloud_sync_fetch_state_t *fetch)
    task_cloud_sync_fetch_cb(fetch, key, true, file);
 }
 
+/* What a sync that was cut off had sent */
+static const struct entry *journaled;
+
 /* Syncs the files under directory/disk as "saves" */
 static void diff(const char *name, const struct entry *on_server,
       const struct entry *on_local, int resolution)
@@ -618,6 +621,8 @@ static void diff(const char *name, const struct entry *on_server,
    if (!unlisted)
       st->server_manifest  = manifest_of(on_server);
    st->local_manifest      = manifest_of(on_local);
+   if (journaled)
+      st->journal          = manifest_of(journaled);
    st->conflict_resolution = resolution;
    strlcpy(st->dir_core_assets, directory, sizeof(st->dir_core_assets));
    retro_atomic_int_init(&st->waiting, 0);
@@ -778,6 +783,14 @@ static void lineage_lanes(void)
       { "5 aaaaaaaa", ONE, "7 11111111 22222222 aaaaaaaa -", true },
       { "5 -",        ONE, "7 - 22222222 - 33333333", true },
       { "5 -",        ONE, "7 - f97c5d29 - 33333333", false },
+      /* all there was since there was none */
+      { "9 aaaaaaaa", ONE, "1 -", true },
+      { "9 aaaaaaaa", ONE, "3 22222222 11111111 -", true },
+      { "9 aaaaaaaa", ONE, "3 22222222 f97c5d29 -", false },
+      { "9 aaaaaaaa", ONE, "4 22222222 11111111 -", false },
+      { "9 aaaaaaaa", ONE, "2 22222222 ?", false },
+      { "1 ?", ONE, "2 22222222 ?", true },
+      { "9 aaaaaaaa", ONE, "2 - 11111111", false },
       /* another count, begun after a build that keeps none */
       { "5 aaaaaaaa", ONE, "5 bbbbbbbb", false },
       { "5 aaaaaaaa", ONE, "1 aaaaaaaa", false },
@@ -793,7 +806,7 @@ static void lineage_lanes(void)
       { "5a", ONE, "5a", false },         { "-5 a", ONE, "-5 a", false },
       { "99999999999999999999 a", ONE, "99999999999999999999 a", false } };
    static const struct { const char *was, *old, *hash, *then; } u[] = {
-      { NULL, NULL, ONE, "1 -" },         { NULL, "", ONE, "1 -" },
+      { NULL, NULL, ONE, "1 -" },         { NULL, "", ONE, "1 ?" },
       { NULL, OLD, ONE, "1 00000000" },   { "3 aa bb", OLD, ONE, "4 00000000 aa bb" },
       { "3 aa bb", OLD, "", "4 00000000 aa bb" }, { "3 aa bb", "", ONE, "4 - aa bb" },
       { "3 aa bb", ONE, ONE, "3 aa bb" }, { NULL, ONE, ONE, "" },
@@ -802,6 +815,17 @@ static void lineage_lanes(void)
       { "3 aa  bb", OLD, ONE, "4 00000000 aa" },
       { "3 aa bbbbbbbbb", OLD, ONE, "4 00000000 aa" },
       { "x", "\"<> ", ONE, "1 -" },       { "x", "ab cd", ONE, "1 ab" } };
+   static const struct { const char *mine, *was, *hash; bool undone; } b[] = {
+      { "5 00000000", "4 a b", OLD, true },  { "5 -", "4 a b", "", true },
+      { "1 00000000", NULL, OLD, true },     { "1 -", NULL, "", false }, { "1 ?", NULL, "", false },
+      { "5 00000000", NULL, OLD, false },    { "5 00000000", "4 a b", ONE, false },
+      { "5 00000000", "6 a 00000000", OLD, false }, { "5 00000000", "3 a", OLD, false },
+      { "5 00000000", "5 a", OLD, false },   { "5 0000", "4 a b", OLD, false },
+      { NULL, "4 a b", OLD, false },         { NULL, NULL, OLD, false },
+      { "0 00000000", NULL, OLD, false } };
+   static const struct entry from[]    = { { "saves/a.srm", ONE, NULL, "" }, { "saves/b.srm", TWO }, { NULL, NULL } };
+   static const struct entry lost_s[]  = { { "saves/a.srm", OLD, NULL, "3 cccccccc" }, { "saves/b.srm", TWO }, { NULL, NULL } };
+   static const struct entry lost_l[]  = { { "saves/a.srm", ONE, NULL, "4 00000000" }, { "saves/b.srm", TWO }, { NULL, NULL } };
    static const struct entry mine[]    = { { "saves/a.srm", ONE, NULL, "5 aaaaaaaa" }, { NULL, NULL } };
    static const struct entry other[]   = { { "saves/a.srm", NEW, NULL, "5 aaaaaaaa bbbbbbbb" }, { NULL, NULL } };
    static const struct entry removed[] = { { "saves/a.srm", "", NULL, "5 aaaaaaaa bbbbbbbb" }, { NULL, NULL } };
@@ -825,6 +849,18 @@ static void lineage_lanes(void)
          fprintf(stderr, "FAIL lineage %u\n", i);
          failures++;
       }
+   for (i = 0; i < sizeof(b) / sizeof(b[0]); i++)
+   {
+      struct cloud_file row;
+      memset(&row, 0, sizeof(row));
+      row.was  = (char*)b[i].was;
+      row.hash = (char*)b[i].hash;
+      if (cloud_manifest_undone(b[i].mine, &row) != b[i].undone)
+      {
+         fprintf(stderr, "FAIL undone %u\n", i);
+         failures++;
+      }
+   }
    for (i = 0; i < sizeof(u) / sizeof(u[0]); i++)
    {
       char              s[CLOUD_MANIFEST_WAS_SIZE];
@@ -858,6 +894,19 @@ static void lineage_lanes(void)
    WANT(sent_s, sent_l, false);
    diff("sent", was, was, 0);
    CHECK(!strcmp(sent, "saves/a.srm "));
+   /* Sent by a sync that was cut off once the server's manifest said so */
+   journaled = sent_l;
+   WANT(sent_s, sent_l, false);
+   diff("sent and cut off", sent_s, was, 0);
+   CHECK(!*sent && !fetches);
+   journaled = NULL;
+   WANT(sent_s, from, false);
+   diff("the same as another's", sent_s, was, 0);
+   CHECK(!*sent && !fetches);
+   /* The manifest that said so is gone: once more */
+   WANT(sent_s, sent_l, false);
+   diff("forgotten", lost_s, lost_l, 0);
+   CHECK(!strcmp(sent, "saves/a.srm ") && !fetches && holds(file, "one"));
    /* and as long as it is there, it is known for this device's */
    WANT(sent_s, sent_l, false);
    diff("in step", sent_s, sent_l, 0);
