@@ -13,6 +13,7 @@
 #include <string/rstrtod.h>
 
 #include "overlay_editor.h"
+#include "overlay_v2_motion.h"
 #include "../led/led_defines.h"
 #include "overlay_v2_art.h"
 #include <compat/posix_string.h>
@@ -1752,6 +1753,38 @@ bool overlay_editor_choose_shape(unsigned index, const char *name)
    return false;
 }
 
+static const struct
+{
+   const char *key;
+   int min, max, initial;
+} editor_stick_fields[] = {
+   { "_stick_deadzone", 0, 50, 0 },
+   { "_stick_sensitivity", 25, 200, 100 },
+   { "_stick_travel", 25, 100, 100 },
+   { "_stick_floating", 0, 1, 0 }
+};
+
+static int editor_stick_value(unsigned index, unsigned field)
+{
+   unsigned long n;
+   if (field == 3)
+      return editor_enabled(index, editor_stick_fields[field].key);
+   n = strtoul(editor_desc(index, editor_stick_fields[field].key), NULL, 10);
+   return n >= (unsigned)editor_stick_fields[field].min &&
+          n <= (unsigned)editor_stick_fields[field].max
+      ? (int)n : editor_stick_fields[field].initial;
+}
+
+void overlay_editor_stick(unsigned index, struct overlay_stick_settings *s, float *saturation)
+{
+   float value = (float)rstrtod(editor_desc(index, "_saturate_pct"), NULL);
+   *saturation = value > 0 ? value : 1.0f;
+   s->deadzone = editor_stick_value(index, 0);
+   s->sensitivity = editor_stick_value(index, 1);
+   s->travel = editor_stick_value(index, 2);
+   s->floating = editor_stick_value(index, 3);
+}
+
 unsigned overlay_editor_detents(unsigned index)
 {
    unsigned long n;
@@ -1784,6 +1817,11 @@ bool overlay_editor_can_adjust(unsigned index, enum overlay_editor_property prop
             !strncmp(editor_desc(rail, ""), "nul,", 4) &&
             !overlay_editor_locked(rail);
    }
+   if (prop >= OVERLAY_EDIT_STICK_DEADZONE && prop <= OVERLAY_EDIT_STICK_FLOATING)
+      return index < overlay_editor_count() && !*editor_desc(index, "_axis") &&
+            editor_enabled(index, "_movable") &&
+            (!strncmp(editor_desc(index, ""), "analog_left,", 12) ||
+             !strncmp(editor_desc(index, ""), "analog_right,", 13));
    if (prop == OVERLAY_EDIT_ANALOG_OUTPUT || prop == OVERLAY_EDIT_TURN_LIMIT ||
          prop == OVERLAY_EDIT_HOLD_POSITION)
    {
@@ -3421,6 +3459,14 @@ const char *overlay_editor_value(unsigned index, enum overlay_editor_property pr
       snprintf(buf, size, "%u", n);
       return buf;
    }
+   if (prop >= OVERLAY_EDIT_STICK_DEADZONE && prop <= OVERLAY_EDIT_STICK_FLOATING)
+   {
+      int n = editor_stick_value(index, prop - OVERLAY_EDIT_STICK_DEADZONE);
+      if (prop == OVERLAY_EDIT_STICK_FLOATING)
+         return n ? "On" : "Off";
+      snprintf(buf, size, "%d%%", n);
+      return buf;
+   }
    if (prop == OVERLAY_EDIT_TRACK_LIGHT)
       return overlay_editor_track_light(index) ? "On" : "Off";
    if (prop == OVERLAY_EDIT_TRACK_WIDTH)
@@ -3679,6 +3725,28 @@ bool overlay_editor_adjust_step(unsigned index, enum overlay_editor_property pro
       return false;
    switch (prop)
    {
+      case OVERLAY_EDIT_STICK_DEADZONE:
+      case OVERLAY_EDIT_STICK_SENSITIVITY:
+      case OVERLAY_EDIT_STICK_TRAVEL:
+      case OVERLAY_EDIT_STICK_FLOATING:
+      {
+         unsigned field = prop - OVERLAY_EDIT_STICK_DEADZONE;
+         char value[16];
+         int old, next;
+         if (!overlay_editor_can_adjust(index, prop))
+            return false;
+         old = editor_stick_value(index, field);
+         next = field == 3 ? !old : old + (delta < 0 ? -5 : 5);
+         if (next < editor_stick_fields[field].min || next > editor_stick_fields[field].max)
+         {
+            *at_limit = true;
+            return false;
+         }
+         snprintf(value, sizeof(value), "%d", next);
+         editor_start_change();
+         return editor_add_field(index, editor_stick_fields[field].key,
+               field == 3 ? (next ? "true" : "false") : value);
+      }
       case OVERLAY_EDIT_TRACK_LIGHT:
          if (!overlay_editor_can_adjust(index, prop))
             return false;

@@ -6271,10 +6271,6 @@ static void input_overlay_get_analog_state(
 {
    float x_val, y_val;
    float x_val_sat, y_val_sat;
-   const int b = base / 2;
-
-   static float x_center[2];
-   static float y_center[2];
 
    /* Anchor steering to touchdown so grabbing off-centre never turns
     * the car. Ignore vertical drift even with stick recentering enabled. */
@@ -6288,7 +6284,7 @@ static void input_overlay_get_analog_state(
 
    if (first_touch)
    {
-      unsigned recenter_zone =  /* [0,100] */
+      unsigned recenter_zone = desc->stick.floating ? 100 : /* [0,100] */
             config_get_ptr()->uints.input_overlay_analog_recenter_zone;
 
       if (recenter_zone != 0)
@@ -6306,25 +6302,26 @@ static void input_overlay_get_analog_state(
          else
             w = (touch_dist - recenter_zone) / touch_dist;
 
-         x_center[b] = x * (1.0f - w) + desc->x_shift * w;
-         y_center[b] = y * (1.0f - w) + desc->y_shift * w;
+         desc->steering_origin = x * (1.0f - w) + desc->x_shift * w;
+         desc->stick_origin_y = y * (1.0f - w) + desc->y_shift * w;
       }
       else
       {
-         x_center[b] = desc->x_shift;
-         y_center[b] = desc->y_shift;
+         desc->steering_origin = desc->x_shift;
+         desc->stick_origin_y = desc->y_shift;
       }
    }
 
-   *x_dist   = x - x_center[b];
-   *y_dist   = y - y_center[b];
+   *x_dist   = x - desc->steering_origin;
+   *y_dist   = y - desc->stick_origin_y;
    x_val     = *x_dist / desc->range_x;
    y_val     = *y_dist / desc->range_y;
    x_val_sat = x_val   / desc->analog_saturate_pct;
    y_val_sat = y_val   / desc->analog_saturate_pct;
 
-   out->analog[base + 0] = clamp_float(x_val_sat, -1.0f, 1.0f) * 32767.0f;
-   out->analog[base + 1] = clamp_float(y_val_sat, -1.0f, 1.0f) * 32767.0f;
+   overlay_stick_response(&desc->stick, &x_val_sat, &y_val_sat);
+   out->analog[base + 0] = x_val_sat * 32767.0f;
+   out->analog[base + 1] = y_val_sat * 32767.0f;
 }
 
 /**
@@ -6481,8 +6478,8 @@ static bool input_overlay_poll(
       use_range_mod = (old_touch_idx != -1)
             && BIT32_GET(desc->old_touch_mask, old_touch_idx);
 
-      /* A second finger crossing the wheel cannot reset its origin. */
-      if ((desc->flags & OVERLAY_DESC_HORIZONTAL)
+      /* A second finger cannot reset a wheel or floating stick origin. */
+      if (((desc->flags & OVERLAY_DESC_HORIZONTAL) || desc->stick.floating)
             && !use_range_mod && (desc->old_touch_mask || desc->touch_mask)
             && (desc->type == OVERLAY_TYPE_ANALOG_LEFT ||
                 desc->type == OVERLAY_TYPE_ANALOG_RIGHT))
@@ -6619,6 +6616,23 @@ static bool input_overlay_poll(
             * ol->active->mod_w;
          desc->delta_y = clamp_float(y_dist, -desc->range_y, desc->range_y)
             * ol->active->mod_h;
+         if (desc->stick.travel)
+         {
+            desc->delta_x *= desc->stick.travel * 0.01f;
+            desc->delta_y *= desc->stick.travel * 0.01f;
+         }
+         if (desc->stick.floating)
+         {
+            float dx = (desc->steering_origin - desc->x_shift) * ol->active->mod_w;
+            float dy = (desc->stick_origin_y - desc->y_shift) * ol->active->mod_h;
+            desc->delta_x += dx;
+            desc->delta_y += dy;
+            if (desc->floating_ring)
+            {
+               desc[-1].delta_x = dx;
+               desc[-1].delta_y = dy;
+            }
+         }
       }
 
       any_hitbox_pressed = true;

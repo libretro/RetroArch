@@ -12,7 +12,8 @@ static const char *const editor_qr_fields[] = {
    "_reach_down", "_anim_trigger", "_anim_ms", "_anim_scale", "_anim_opacity",
    "_range_mod", "_range_mod_exclusive", "_exclusive", "_movable",
    "_saturate_pct", "_led", "_alpha_mod", "_next_target", "_axis", "_rotation_range", "_press_depth", "_travel_threshold",
-   "_digital_threshold", "_effect_speed", "_fader", "_hold_position", "_detents", "_track_light", "_toggle"
+   "_digital_threshold", "_effect_speed", "_fader", "_hold_position", "_detents", "_track_light", "_toggle",
+   "_stick_deadzone", "_stick_sensitivity", "_stick_travel", "_stick_floating"
 };
 
 static bool editor_qr_number(const char *s, double max, bool positive)
@@ -92,6 +93,12 @@ static bool editor_qr_valid(unsigned id, const char *s, bool page)
       case 19:
          /* The built-in analog ring deliberately uses a very high threshold. */
          return editor_qr_number(s, 1000000, false);
+      case 34:
+      case 35:
+      case 36:
+         return !s[strspn(s, "0123456789")] &&
+               editor_qr_number(s, id == 34 ? 50 : id == 35 ? 200 : 100, false) &&
+               (id == 34 || atoi(s) >= 25);
       case 33:
          return !strcmp(s, "switch") || !strcmp(s, "button");
       case 31:
@@ -126,6 +133,7 @@ static bool editor_qr_valid(unsigned id, const char *s, bool page)
       case 29:
       case 30:
       case 32:
+      case 37:
          return !strcmp(s, "true") || !strcmp(s, "false")
                || (page && (!strcmp(s, "0") || !strcmp(s, "1")));
       default:

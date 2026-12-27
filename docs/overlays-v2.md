@@ -140,6 +140,23 @@ release. Both axes use the existing overlay analog recenter setting.
 
 Select the thumb and open **Edit Button** then **Analog Settings** to switch
 between left and right stick output without rebuilding the control.
+The same panel offers four per-stick settings in v2 presets.
+
+- **Deadzone** (`_stick_deadzone`, 0 to 50%, default 0) ignores small movements
+  around the center and rescales the remaining range.
+- **Sensitivity** (`_stick_sensitivity`, 25 to 200%, default 100) changes how
+  far you have to drag for full output.
+- **Thumb Travel** (`_stick_travel`, 25 to 100%, default 100) adjusts how far
+  the artwork moves without changing game input.
+- **Floating Stick** (`_stick_floating`, default false) centers the stick at
+  touchdown inside its pickup area. The grouped ring immediately before the
+  thumb follows it until release. When off, gameplay uses the global
+  recenter setting.
+
+Choose **Test Stick** and drag the thumb to see X and Y percentages.
+The D-pad also lets you step through positions. OK or Back ends the test.
+The preview uses a fixed center unless Floating Stick is enabled. It shows
+overlay output before any global or core-specific input processing.
 
 ### Switches and selectors
 

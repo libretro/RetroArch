@@ -12,6 +12,7 @@
 
 #include "../../../libretro-common/formats/png/rpng_internal.h"
 #include "../../../input/overlay_editor.h"
+#include "../../../input/overlay_v2_motion.h"
 #include "../../../input/overlay_v2_art.h"
 #include "../../../input/overlay_v2_builtin.h"
 #include "../../../input/input_driver.h"
@@ -713,6 +714,33 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(overlay_editor_undo() && overlay_editor_count() == n);
    REQUIRE(overlay_editor_add_control_at(OVERLAY_EDITOR_STICK_RIGHT, 1, 0, &added));
    REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_ANALOG_OUTPUT, value, sizeof(value)), "Right X/Y"));
+   {
+      struct overlay_stick_settings s;
+      float sat, ax, ay;
+      char text[2954];
+      struct editor_clip_control *pending;
+      overlay_editor_stick(added, &s, &sat);
+      REQUIRE(!s.deadzone && !s.floating && s.sensitivity == 100 && s.travel == 100 && sat == 1.75f);
+      REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_STICK_DEADZONE, 1));
+      REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_STICK_SENSITIVITY, 1));
+      REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_STICK_TRAVEL, -1));
+      REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_STICK_FLOATING, 1));
+      overlay_editor_stick(added, &s, &sat);
+      REQUIRE(s.deadzone == 5 && s.floating && s.sensitivity == 105 && s.travel == 95);
+      ax = 0.02f;
+      ay = -0.02f;
+      overlay_stick_response(&s, &ax, &ay);
+      REQUIRE(!ax && !ay);
+      ax = 0.5f;
+      ay = -0.5f;
+      overlay_stick_response(&s, &ax, &ay);
+      REQUIRE(ax > 0.5f && ax == -ay);
+      REQUIRE(overlay_editor_qr_write(text, sizeof(text), added, NULL, NULL));
+      REQUIRE(strstr(text, "	c5	d105	e95	ftrue"));
+      pending = overlay_editor_qr_read(text);
+      REQUIRE(pending);
+      overlay_editor_qr_free(pending);
+   }
    REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_ANALOG_OUTPUT, -1));
    REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_BINDING, value, sizeof(value)), "analog_left"));
    REQUIRE(overlay_editor_undo() && overlay_editor_remove(added));

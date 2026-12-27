@@ -329,6 +329,7 @@ void RARCH_DBG(const char *fmt, ...) { }
 
 static char fixture_dir[256];
 
+static bool check_stick;
 static bool check_capsule;
 static bool check_rim;
 static bool check_secondary;
@@ -353,6 +354,11 @@ static bool write_fixture(const char *path, unsigned overlays,
             "overlay1_rotation_target = missing\noverlay2_rotation_target = landscape\n", f);
    if (check_rim)
       fputs("overlay_format_version = 2\noverlay0_desc1_press_depth = 15\n", f);
+   if (check_stick)
+      fputs("overlay_format_version = 2\noverlay0_desc0_group = stick\noverlay0_desc1_group = stick\n"
+            "overlay0_desc1_movable = true\noverlay0_desc1_stick_floating = true\n"
+            "overlay0_desc1_stick_deadzone = 15\noverlay0_desc1_stick_sensitivity = 150\n"
+            "overlay0_desc1_stick_travel = 75\noverlay0_desc1_saturate_pct = 1.75\n", f);
    if (check_capsule)
       fputs("overlay_format_version = 2\noverlay0_aspect_ratio = 1\n"
             "overlay0_desc0_visual_scale_x = 3\noverlay0_desc1_visual_scale_y = 3\n"
@@ -407,6 +413,8 @@ static bool write_fixture(const char *path, unsigned overlays,
             else
                fprintf(f, "overlay0_desc1 = \"retrok_space , 0.5,0.5,rect,0.1,0.1\"\n");
          }
+         else if (check_stick)
+            fprintf(f, "overlay0_desc%u = \"%s,0.5,0.5,radial,0.1,0.1\"\n", d, d ? "analog_left" : "nul");
          else if (check_capsule && d == 1)
             fprintf(f, "overlay0_desc1 = \"analog_r2,0.5,0.5,rect,0.1,0.1\"\n");
          else if (check_eightway)
@@ -420,6 +428,7 @@ static bool write_fixture(const char *path, unsigned overlays,
                   o, d);
          fprintf(f, "overlay%u_desc%u_overlay = %s\n", o, d,
                check_rim ? "@shape/button_y/282828ce/c0c0c0ff/4/s1" :
+               check_stick ? (d ? "@shape/thumb" : "@shape/ring") :
                check_capsule ? "@shape/capsule/282828ff/40bafaff/4/gradient" :
                check_secondary ? "@shape/ring" : "img.png");
       }
@@ -681,6 +690,15 @@ static void overlay_cb(retro_task_t *task, void *task_data,
          }
          free(whole->pixels);
       }
+   }
+   if (check_stick && data->size == 1 && data->overlays[0].size == 2)
+   {
+      struct overlay_desc *d = data->overlays[0].descs;
+      CHECK(d[1].stick.deadzone == 15 && d[1].stick.sensitivity == 150 &&
+            d[1].stick.travel == 75 && d[1].analog_saturate_pct == 1.75f &&
+            d[1].stick.floating && d[1].floating_ring &&
+            (d[0].flags & OVERLAY_DESC_MOVABLE) && (d[1].flags & OVERLAY_DESC_MOVABLE),
+            "floating stick settings and grouped ring");
    }
    if (check_capsule && data->size == 1)
    {
@@ -1638,6 +1656,10 @@ int main(void)
    run_load(1, 2, 0);
    disable_motion = false;
    check_rim = false;
+   check_stick = true;
+   run_load(1, 2, 0);
+   CHECK(loaded_descs == 2, "stick page missing");
+   check_stick = false;
    check_capsule = true;
    run_load(1, 3, 0);
    check_capsule = false;

@@ -98,6 +98,10 @@ static enum overlay_editor_property overlay_canvas_style_prop(enum msg_hash_enum
       case MSG_OVERLAY_EDIT_ANALOG_OUTPUT: return OVERLAY_EDIT_ANALOG_OUTPUT;
       case MSG_OVERLAY_EDIT_DETENTS: return OVERLAY_EDIT_DETENTS;
       case MSG_OVERLAY_EDIT_TRACK_LIGHT: return OVERLAY_EDIT_TRACK_LIGHT;
+      case MSG_OVERLAY_EDIT_STICK_DEADZONE: return OVERLAY_EDIT_STICK_DEADZONE;
+      case MSG_OVERLAY_EDIT_STICK_SENSITIVITY: return OVERLAY_EDIT_STICK_SENSITIVITY;
+      case MSG_OVERLAY_EDIT_STICK_TRAVEL: return OVERLAY_EDIT_STICK_TRAVEL;
+      case MSG_OVERLAY_EDIT_STICK_FLOATING: return OVERLAY_EDIT_STICK_FLOATING;
       case MSG_OVERLAY_EDIT_TRACK_WIDTH: return OVERLAY_EDIT_TRACK_WIDTH;
       case MSG_OVERLAY_EDIT_TURN_LIMIT: return OVERLAY_EDIT_TURN_LIMIT;
       case MSG_OVERLAY_EDIT_HOLD_POSITION: return OVERLAY_EDIT_HOLD_POSITION;
@@ -164,6 +168,11 @@ static void overlay_canvas_style_values(struct canvas_context *ctx, unsigned ind
       const char *value;
       if (ctx->tools[i] == MSG_OVERLAY_EDIT_MATCH_TOUCH)
          continue;
+      if (ctx->tools[i] == MSG_OVERLAY_EDIT_TEST_STICK)
+      {
+         overlay_editor_stick(index, &ctx->stick, &ctx->stick_saturation);
+         continue;
+      }
       if (ctx->tools[i] == MSG_OVERLAY_EDIT_TEST_TRAVEL)
       {
          overlay_editor_feel(index, &ctx->depth, &ctx->threshold, &ctx->digital);
@@ -449,6 +458,14 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
       ctx->style = true;
       ctx->track_light = overlay_editor_track_light(index);
       rows[n++] = MSG_OVERLAY_EDIT_ANALOG_OUTPUT;
+      if (overlay_editor_can_adjust(index, OVERLAY_EDIT_STICK_DEADZONE))
+      {
+         rows[n++] = MSG_OVERLAY_EDIT_STICK_DEADZONE;
+         rows[n++] = MSG_OVERLAY_EDIT_STICK_SENSITIVITY;
+         rows[n++] = MSG_OVERLAY_EDIT_STICK_TRAVEL;
+         rows[n++] = MSG_OVERLAY_EDIT_STICK_FLOATING;
+         rows[n++] = MSG_OVERLAY_EDIT_TEST_STICK;
+      }
       if (overlay_editor_can_adjust(index, OVERLAY_EDIT_TURN_LIMIT))
          rows[n++] = MSG_OVERLAY_EDIT_TURN_LIMIT;
       if (overlay_editor_can_adjust(index, OVERLAY_EDIT_HOLD_POSITION))
@@ -460,7 +477,8 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
       if (overlay_editor_can_adjust(index, OVERLAY_EDIT_TRACK_LIGHT))
          rows[n++] = MSG_OVERLAY_EDIT_TRACK_LIGHT;
    }
-   else if (choice == MSG_OVERLAY_EDIT_ANALOG_OUTPUT ||
+   else if ((choice >= MSG_OVERLAY_EDIT_STICK_DEADZONE && choice <= MSG_OVERLAY_EDIT_STICK_FLOATING) ||
+         choice == MSG_OVERLAY_EDIT_ANALOG_OUTPUT ||
          choice == MSG_OVERLAY_EDIT_TRACK_WIDTH || choice == MSG_OVERLAY_EDIT_TRACK_LIGHT ||
          choice == MSG_OVERLAY_EDIT_DETENTS ||
          choice == MSG_OVERLAY_EDIT_TURN_LIMIT || choice == MSG_OVERLAY_EDIT_HOLD_POSITION)

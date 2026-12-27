@@ -42907,6 +42907,26 @@ MSG_HASH(
    "Snap Steps"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_STICK_DEADZONE,
+   "Deadzone"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_STICK_SENSITIVITY,
+   "Sensitivity"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_STICK_TRAVEL,
+   "Thumb Travel"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_STICK_FLOATING,
+   "Floating Stick"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_TEST_STICK,
+   "Test Stick"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_TRACK_LIGHT,
    "Track Light"
    )

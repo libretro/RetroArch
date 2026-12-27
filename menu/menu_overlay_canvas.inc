@@ -112,6 +112,11 @@ struct canvas_context
    unsigned travel, depth, threshold, digital, detents;
    float pedal_x, pedal_y, toggle_dx;
    bool toggle_on;
+   bool stick_test, stick_drag;
+   struct overlay_stick_settings stick;
+   float stick_saturation, stick_x, stick_y, stick_dx, stick_dy;
+   float stick_base_x, stick_base_y, stick_out_x, stick_out_y;
+   unsigned stick_parent;
    bool latched, digital_pressed, testing_travel, hold_position, track_light;
    bool bindings, multi, style, decrement, gallery, colors, gradients, finishes;
    bool saving_style, browsing_styles;
@@ -1845,6 +1850,12 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
          return MSG_UNKNOWN;
       }
 #endif
+      if (!dismiss && choice == MSG_OVERLAY_EDIT_TEST_STICK)
+      {
+         ctx->stick_test = true;
+         ctx->stick_parent = overlay_editor_group_parent(*overlay_canvas.selection);
+         return MSG_UNKNOWN;
+      }
       if (!dismiss && choice == MSG_OVERLAY_EDIT_ADD_CONTROL)
       {
          ctx->adding = true;
@@ -2089,6 +2100,62 @@ static void overlay_canvas_preview_choice(bool software)
 
 #include "menu_overlay_tools.inc"
 
+/* Test locally, without driving a core or changing the preset. */
+static void overlay_canvas_test_stick(struct canvas_context *ctx, unsigned index,
+      float x, float y, bool down, bool cancel, enum menu_action action)
+{
+   float cx, cy, w, h;
+   bool stop = cancel || action == MENU_ACTION_CANCEL || action == MENU_ACTION_OK ||
+         action == MENU_ACTION_SEARCH;
+   if (!stop && !down && !ctx->stick_drag && action == MENU_ACTION_NOOP)
+      return;
+   if (!overlay_editor_bounds(index, false, &cx, &cy, &w, &h) || w <= 0 || h <= 0)
+      stop = true;
+   if (!stop && down && !overlay_canvas.pressed)
+   {
+      float bx, by, rw, rh;
+      if (!overlay_editor_hitbox(index, &bx, &by, &rw, &rh) ||
+            fabsf(x - bx) > rw || fabsf(y - by) > rh)
+         stop = true;
+      else
+      {
+         ctx->stick_drag = true;
+         ctx->stick_base_x = ctx->stick.floating ? x - cx : 0;
+         ctx->stick_base_y = ctx->stick.floating ? y - cy : 0;
+      }
+   }
+   if (stop || (ctx->stick_drag && !down))
+   {
+      ctx->stick_drag = false;
+      ctx->stick_test = !stop;
+      ctx->stick_base_x = ctx->stick_base_y = 0;
+      ctx->stick_x = ctx->stick_y = 0;
+   }
+   if (ctx->stick_drag)
+   {
+      ctx->stick_x = (x - cx - ctx->stick_base_x) / (w * ctx->stick_saturation);
+      ctx->stick_y = (y - cy - ctx->stick_base_y) / (h * ctx->stick_saturation);
+   }
+   else if (!stop)
+   {
+      if (action == MENU_ACTION_LEFT)  ctx->stick_x -= 0.1f;
+      if (action == MENU_ACTION_RIGHT) ctx->stick_x += 0.1f;
+      if (action == MENU_ACTION_UP)    ctx->stick_y -= 0.1f;
+      if (action == MENU_ACTION_DOWN)  ctx->stick_y += 0.1f;
+      ctx->stick_x = MAX(-1.0f, MIN(1.0f, ctx->stick_x));
+      ctx->stick_y = MAX(-1.0f, MIN(1.0f, ctx->stick_y));
+   }
+   ctx->stick_out_x = ctx->stick_x;
+   ctx->stick_out_y = ctx->stick_y;
+   overlay_stick_response(&ctx->stick, &ctx->stick_out_x, &ctx->stick_out_y);
+   ctx->stick_dx = stop ? 0 : w * ctx->stick.travel * 0.01f *
+         MAX(-1.0f, MIN(1.0f, ctx->stick_x * ctx->stick_saturation));
+   ctx->stick_dy = stop ? 0 : h * ctx->stick.travel * 0.01f *
+         MAX(-1.0f, MIN(1.0f, ctx->stick_y * ctx->stick_saturation));
+   overlay_canvas.pressed = down;
+   overlay_canvas.bank->refresh = true;
+}
+
 static void overlay_canvas_input(struct menu_state *menu_st,
       enum menu_action action, unsigned dims)
 {
@@ -2224,6 +2291,13 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       {
          overlay_canvas_prepare(menu_st->driver_ctx->set_texture != NULL);
          overlay_canvas_resize_preview(&view, menu_st->driver_ctx->set_texture != NULL);
+      }
+      if (ctx->stick_test)
+      {
+         overlay_canvas_test_stick(ctx, i, x, y, down, right, action);
+         overlay_canvas.last_pos = hw->pos;
+         overlay_canvas_publish();
+         return;
       }
       choice = overlay_canvas_choose(dims, action, down,
             right, menu_st->input_state.pointer.type == MENU_POINTER_MOUSE
@@ -3060,6 +3134,12 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
          uint32_t color = pass ? 0xffedb857 : (selected || c->marked) ? 0xff48dacc : 0xffadb6c0;
          if (rw <= 0.0f || rh <= 0.0f)
             continue;
+         if (pass <= 0 && frame->context.stick_test &&
+               (selected || i == frame->context.stick_parent))
+         {
+            cx += frame->context.stick_base_x + (selected ? frame->context.stick_dx : 0);
+            cy += frame->context.stick_base_y + (selected ? frame->context.stick_dy : 0);
+         }
          if (pass <= 0 && selected && frame->context.open && frame->context.toggle_on)
             cx += frame->context.toggle_dx;
          if (!pass)
@@ -3211,7 +3291,19 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
                   ? frame->context.destination + 1 : frame->context.page_current + 1);
             text = prompt;
          }
-         if (choice == MSG_OVERLAY_EDIT_TEST_TOGGLE)
+         if (choice == MSG_OVERLAY_EDIT_TEST_STICK)
+         {
+            if (frame->context.stick_test)
+            {
+               snprintf(prompt, sizeof(prompt), "X %+d%%   Y %+d%%",
+                     (int)(frame->context.stick_out_x * 100),
+                     (int)(frame->context.stick_out_y * 100));
+               text = prompt;
+            }
+            else
+               text = msg_hash_to_str(choice);
+         }
+         else if (choice == MSG_OVERLAY_EDIT_TEST_TOGGLE)
          {
             snprintf(prompt, sizeof(prompt), "%s  %s", msg_hash_to_str(choice),
                   msg_hash_to_str(frame->context.toggle_on

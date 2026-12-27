@@ -1184,6 +1184,40 @@ static bool task_overlay_load_desc(
             if (config_get_uint(conf, overlay_key, &degrees) && degrees <= 360)
                desc->rotation_range = (uint16_t)degrees;
          }
+         if (!pedal && !(desc->flags & OVERLAY_DESC_HORIZONTAL) && loader->format_version == 2)
+         {
+            unsigned pct;
+            strlcpy_lit(overlay_key + _len, "_stick_deadzone", sizeof(overlay_key) - _len);
+            if (config_get_uint(conf, overlay_key, &pct) && pct <= 50)
+               desc->stick.deadzone = (uint8_t)pct;
+            strlcpy_lit(overlay_key + _len, "_stick_sensitivity", sizeof(overlay_key) - _len);
+            if (config_get_uint(conf, overlay_key, &pct) && pct >= 25 && pct <= 200)
+               desc->stick.sensitivity = (uint8_t)pct;
+            strlcpy_lit(overlay_key + _len, "_stick_travel", sizeof(overlay_key) - _len);
+            if (config_get_uint(conf, overlay_key, &pct) && pct >= 25 && pct <= 100)
+               desc->stick.travel = (uint8_t)pct;
+            strlcpy_lit(overlay_key + _len, "_stick_floating", sizeof(overlay_key) - _len);
+            config_get_bool(conf, overlay_key, &desc->stick.floating);
+            if (desc_idx && desc->stick.floating)
+            {
+               const struct config_entry_list *cap, *ring;
+               strlcpy_lit(overlay_key + _len, "_group", sizeof(overlay_key) - _len);
+               cap = config_get_entry(conf, overlay_key);
+               snprintf(conf_key, sizeof(conf_key), "overlay%u_desc%u_group", ol_idx, desc_idx - 1);
+               ring = config_get_entry(conf, conf_key);
+               if (cap && ring && !string_is_empty(cap->value) && string_is_equal(cap->value, ring->value))
+               {
+                  snprintf(conf_key, sizeof(conf_key), "overlay%u_desc%u_overlay", ol_idx, desc_idx - 1);
+                  ring = config_get_entry(conf, conf_key);
+                  if (ring && ring->value && !strncmp(ring->value, "@shape/ring", 11) &&
+                        (!ring->value[11] || ring->value[11] == '/'))
+                  {
+                     desc->floating_ring = true;
+                     desc[-1].flags |= OVERLAY_DESC_MOVABLE;
+                  }
+               }
+            }
+         }
          if (desc->fader || desc->rotation_range)
          {
             unsigned steps;

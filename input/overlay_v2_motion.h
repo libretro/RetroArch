@@ -1,9 +1,40 @@
 #ifndef INPUT_OVERLAY_V2_MOTION_H
 #define INPUT_OVERLAY_V2_MOTION_H
 
+#include <math.h>
 #include <stdint.h>
 #include <boolean.h>
 #include <retro_inline.h>
+
+/* Zero sensitivity and travel inherit the legacy 100% response. */
+struct overlay_stick_settings
+{
+   uint8_t deadzone, sensitivity, travel;
+   bool floating;
+};
+
+/* Input is relative to the saturation radius. Keep diagonals continuous
+ * through the circular deadzone, then saturate each axis independently. */
+static INLINE void overlay_stick_response(const struct overlay_stick_settings *s,
+      float *x, float *y)
+{
+   float gain = s->sensitivity ? s->sensitivity * 0.01f : 1.0f;
+   if (s->deadzone)
+   {
+      float limit = s->deadzone * 0.01f;
+      float radius = (float)sqrt(*x * *x + *y * *y);
+      if (radius <= limit)
+      {
+         *x = *y = 0;
+         return;
+      }
+      gain *= (radius - limit) / (radius * (1.0f - limit));
+   }
+   *x *= gain;
+   *y *= gain;
+   *x = *x < -1 ? -1 : *x > 1 ? 1 : *x;
+   *y = *y < -1 ? -1 : *y > 1 ? 1 : *y;
+}
 
 /* One page owns an optional array, indexed exactly like its descs.
  * Zero duration leaves a slot unused. Sampled scale and opacity apply

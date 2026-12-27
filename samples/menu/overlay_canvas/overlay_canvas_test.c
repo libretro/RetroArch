@@ -62,6 +62,15 @@ const char *overlay_editor_art(unsigned i)
 }
 unsigned overlay_editor_group_parent(unsigned i) { return i; }
 
+static bool stick_fixture;
+void overlay_editor_stick(unsigned index, struct overlay_stick_settings *s, float *saturation)
+{
+   s->deadzone = 15;
+   s->sensitivity = s->travel = 100;
+   s->floating = true;
+   *saturation = 1.0f;
+}
+
 static bool toggle_fixture;
 bool overlay_editor_is_toggle(unsigned i) { return toggle_fixture; }
 float overlay_editor_switch_offset(unsigned i)
@@ -300,6 +309,8 @@ bool overlay_editor_grouped(unsigned i) { return false; }
 static enum overlay_arrange_action arranged;
 bool overlay_editor_locked(unsigned i) { return false; }
 bool overlay_editor_can_adjust(unsigned i, enum overlay_editor_property prop) {
+   if (prop == OVERLAY_EDIT_STICK_DEADZONE)
+      return stick_fixture;
    if (prop == OVERLAY_EDIT_RADIUS)
       return picked_shape && !strcmp(picked_shape, "rounded-rect");
    return prop != OVERLAY_EDIT_SHAPE || !raster;
@@ -1351,6 +1362,34 @@ static void check_tools(unsigned dims, bool touch)
    choose_context_item(dims, MSG_OVERLAY_EDIT_TRACK_WIDTH);
    choose_context_item(dims, MSG_OVERLAY_EDIT_TRACK_LIGHT);
    assert(overlay_canvas.context.open);
+   point(&menu, dims, x, y, false, MENU_ACTION_CANCEL);
+   stick_fixture = true;
+   point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_TOOLS);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_ANALOG_SETTINGS);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_TEST_STICK);
+   assert(overlay_canvas.context.stick_test);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);
+   assert(!overlay_canvas.context.stick_out_x);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);
+   assert(overlay_canvas.context.stick_out_x > 0);
+   {
+      struct canvas_view v;
+      int px, py;
+      overlay_canvas_view(dims, overlay_editor_aspect(), &v);
+      px = v.x + (int)((center_x + 0.02f) * v.w);
+      py = v.y + (int)(center_y * v.h);
+      point(&menu, dims, px, py, true, MENU_ACTION_NOOP);
+      assert(overlay_canvas.context.stick_drag && overlay_canvas.context.stick_base_x > 0);
+      assert(!overlay_canvas.context.stick_out_x);
+      point(&menu, dims, px - v.w / 4, py, true, MENU_ACTION_NOOP);
+      assert(overlay_canvas.context.stick_out_x < 0);
+      point(&menu, dims, px, py, false, MENU_ACTION_NOOP);
+      assert(!overlay_canvas.context.stick_out_x && !overlay_canvas.context.stick_base_x);
+   }
+   point(&menu, dims, x, y, false, MENU_ACTION_CANCEL);
+   assert(!overlay_canvas.context.stick_test && overlay_canvas.context.open);
+   stick_fixture = false;
    point(&menu, dims, x, y, false, MENU_ACTION_CANCEL);
    point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
    choose_context_item(dims, MSG_OVERLAY_EDIT_TOOLS);

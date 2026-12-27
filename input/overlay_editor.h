@@ -16,8 +16,12 @@ enum overlay_editor_property
    OVERLAY_EDIT_EFFECT_SPEED, OVERLAY_EDIT_GRADIENT_STRENGTH, OVERLAY_EDIT_FINISH,
    OVERLAY_EDIT_GLOSS, OVERLAY_EDIT_ILLUMINATION,
    OVERLAY_EDIT_ANALOG_OUTPUT, OVERLAY_EDIT_TURN_LIMIT, OVERLAY_EDIT_HOLD_POSITION,
-   OVERLAY_EDIT_DETENTS, OVERLAY_EDIT_TRACK_WIDTH, OVERLAY_EDIT_TRACK_LIGHT
+   OVERLAY_EDIT_DETENTS, OVERLAY_EDIT_TRACK_WIDTH, OVERLAY_EDIT_TRACK_LIGHT,
+   OVERLAY_EDIT_STICK_DEADZONE, OVERLAY_EDIT_STICK_SENSITIVITY,
+   OVERLAY_EDIT_STICK_TRAVEL, OVERLAY_EDIT_STICK_FLOATING
 };
+struct overlay_stick_settings;
+void overlay_editor_stick(unsigned index, struct overlay_stick_settings *settings, float *saturation);
 #define OVERLAY_EDITOR_SHAPES "circle", "square", "rounded-rect", "paddle-left", \
    "paddle-right", "diamond", "hexagon", "octagon", "capsule", "knob", "fader-h", "fader-v"
 #define OVERLAY_EDITOR_PALETTE 0x282828ffu, 0xc0c0c0ffu, 0xffffffffu, 0x000000ffu, \

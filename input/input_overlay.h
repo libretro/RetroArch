@@ -294,7 +294,9 @@ struct overlay_desc
    float alpha_mod;
    float range_mod;
    float analog_saturate_pct;
-   float steering_origin;
+   float steering_origin, stick_origin_y;
+   struct overlay_stick_settings stick;
+   bool floating_ring;
    float range_x, range_y;
    /* Authored image half-extents after visual scaling, in page units. */
    float visual_range_x, visual_range_y;
