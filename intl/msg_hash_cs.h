@@ -106,7 +106,7 @@ static const struct
    char s_91bc1342[329];
    char s_78cabcca[467];
    char s_0e85a0d1[46];
-   char s_ff583ef3_0[500];
+   MSG_HASH_CHUNK(s_ff583ef3_0, 500);
    char s_ff583ef3_1[85];
 #ifdef ANDROID
    char s_2bd047ef[390];
@@ -130,7 +130,7 @@ static const struct
 #endif
    char s_3f5ab0a6[157];
    char s_39308167[420];
-   char s_60255deb_0[500];
+   MSG_HASH_CHUNK(s_60255deb_0, 500);
    char s_60255deb_1[23];
    char s_f39c636f[338];
    char s_4c991c18[392];
@@ -154,7 +154,7 @@ static const struct
    char s_7e97e2f6[303];
    char s_9eebc6cc[54];
    char s_5fdad539[289];
-   char s_353c64eb_0[500];
+   MSG_HASH_CHUNK(s_353c64eb_0, 500);
    char s_353c64eb_1[147];
    char s_33a76811[97];
    char s_e180f55d[105];
@@ -187,16 +187,16 @@ static const struct
    char s_c0a60ee2[200];
    char s_14a6bfe2[341];
    char s_4b0e8809[213];
-   char s_efd6795c_0[500];
+   MSG_HASH_CHUNK(s_efd6795c_0, 500);
    char s_efd6795c_1[45];
    char s_7a7a3d56[248];
    char s_378ad7dc[204];
    char s_95f467be[313];
    char s_49088c17[177];
    char s_ae87ea53[309];
-   char s_9834febe_0[500];
+   MSG_HASH_CHUNK(s_9834febe_0, 500);
    char s_9834febe_1[4];
-   char s_93805cc8_0[500];
+   MSG_HASH_CHUNK(s_93805cc8_0, 500);
    char s_93805cc8_1[58];
    char s_9953f4e2[273];
    char s_79e212bd[5];
@@ -1404,7 +1404,7 @@ static const struct
    char s_5633a523[46];
    char s_6d0ae29b[8];
 #ifdef HAVE_QT
-   char s_974d8c3a_0[500];
+   MSG_HASH_CHUNK(s_974d8c3a_0, 500);
    char s_974d8c3a_1[133];
 #endif
    char s_21083aca[13];
@@ -3249,6 +3249,9 @@ static const struct
    char s_583a8462[27];
    char s_3c214e5f[33];
    char s_2ada2134[20];
+   char s_27b8fa24[8];
+   char s_3d981063[11];
+   char s_402cde1f[9];
    char s_00fc26e4[8];
    char s_7c4c8dd7[87];
    char s_45fa49af[69];
@@ -7953,6 +7956,9 @@ static const struct
    "\304\214i\305\241t\304\233n\303\255 polo\305\276ek M3U: ",
    "Kontrola aktu\303\241ln\303\255ch polo\305\276ek: ",
    "Obsah skenov\303\241n\303\255: ",
+   "\304\214ern\303\241",
+   "Oran\305\276ov\303\241",
+   "Fialov\303\241",
    "Pam\304\233\305\245",
    "Varov\303\241n\303\255: Chyb\304\233j\303\255c\303\255 aktiva, pou\305\276ijte online aktualiz"
    "\303\241tor, pokud je k dispozici.",
@@ -8199,7 +8205,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_cs_blob_check[
-      (sizeof(msg_hash_cs_blob) == (155087u
+      (sizeof(msg_hash_cs_blob) == (155115u
 #ifdef ANDROID
        + 390u
 #endif
@@ -8844,6 +8850,7 @@ static const msg_hash_id_t msg_hash_cs_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_DISPLAY_INFO_OUTPUT),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MIDI_OUTPUT),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_OUTPUT_SETTINGS),
+   MSG_HASH_ALIAS(MSG_OVERLAY_EDIT_ANALOG_OUTPUT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_RATE_CONTROL_DELTA,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_RESAMPLER_DRIVER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_RESAMPLER_QUALITY,
@@ -9022,6 +9029,7 @@ static const msg_hash_id_t msg_hash_cs_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CLOUD_SYNC_SYNC_MODE_AUTOMATIC,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_TIMEDATE_MODE_AUTOMATIC),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_ICON_THEME_AUTOMATIC),
+   MSG_HASH_ALIAS(MSG_MEDIA_LAYOUT_AUTO),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CLOUD_SYNC_SYNC_MODE_MANUAL,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_CPU_PERF_MODE_MANUAL),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_TIMEDATE_MODE_MANUAL),
@@ -9216,6 +9224,7 @@ static const msg_hash_id_t msg_hash_cs_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_DLSS_NR_STYLE_DEFAULT),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_DEFAULT),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_PRESET_DEFAULT),
+   MSG_HASH_ALIAS(MSG_MEDIA_LAYOUT_DEFAULT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DOWNLOAD_CORE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DOWNLOAD_CORE_CONTENT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DOWNLOAD_CORE_SYSTEM_FILES,
@@ -9628,6 +9637,7 @@ static const msg_hash_id_t msg_hash_cs_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_BLUE,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_PICKER_BLUE),
+   MSG_HASH_ALIAS(MSG_MEDIA_LAYOUT_BLUE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_BLUE_GREY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_CUTIE_BLUE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_CUTIE_CYAN,
@@ -9664,6 +9674,7 @@ static const msg_hash_id_t msg_hash_cs_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_OZONE_DARK,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_RED,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_PICKER_RED),
+   MSG_HASH_ALIAS(MSG_MEDIA_LAYOUT_RED),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_SOLARIZED_DARK,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_OZONE_COLOR_THEME_SOLARIZED_DARK),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_SOLARIZED_DARK),
@@ -10105,7 +10116,9 @@ static const msg_hash_id_t msg_hash_cs_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ADD_FILES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ADD_FOLDER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_APPLY,
+   MSG_HASH_ALIAS(MSG_OVERLAY_EDIT_APPLY_COLOR),
    MSG_HASH_ALIAS(MSG_OVERLAY_EDIT_TRACE_APPLY),
+   MSG_HASH_ALIAS(MSG_WIDGET_APPLY),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ASSOCIATE_CORE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CANNOT_ADD_TO_ALL_PLAYLISTS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CHOOSE,
@@ -10168,6 +10181,7 @@ static const msg_hash_id_t msg_hash_cs_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_SUGGEST_LOADED_CORE_FIRST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME_CUSTOM,
+   MSG_HASH_ALIAS(MSG_OVERLAY_EDIT_CUSTOM_COLOR),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME_DARK,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_DARK),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME_SYSTEM_DEFAULT,
@@ -10657,8 +10671,10 @@ static const msg_hash_id_t msg_hash_cs_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_ACCURATE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_NEXT_HORIZONTAL,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_HORIZONTAL),
+   MSG_HASH_ALIAS(MSG_MEDIA_LAYOUT_HORIZONTAL),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_NEXT_VERTICAL,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_VERTICAL),
+   MSG_HASH_ALIAS(MSG_MEDIA_LAYOUT_VERTICAL),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_MAX_FRAME_LATENCY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_MAX_SWAPCHAIN_IMAGES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_MESSAGE_BGCOLOR_BLUE,
@@ -12112,6 +12128,9 @@ static const msg_hash_id_t msg_hash_cs_ids[] =
    (msg_hash_id_t)MSG_MANUAL_CONTENT_SCAN_M3U_CLEANUP,
    (msg_hash_id_t)MSG_MANUAL_CONTENT_SCAN_PLAYLIST_CLEANUP,
    (msg_hash_id_t)MSG_MANUAL_CONTENT_SCAN_START,
+   (msg_hash_id_t)MSG_MEDIA_LAYOUT_BLACK,
+   (msg_hash_id_t)MSG_MEDIA_LAYOUT_ORANGE,
+   (msg_hash_id_t)MSG_MEDIA_LAYOUT_PURPLE,
    (msg_hash_id_t)MSG_MEMORY,
    (msg_hash_id_t)MSG_MISSING_ASSETS,
    (msg_hash_id_t)MSG_MOVIE_FILE_IS_NOT_A_VALID_REPLAY_FILE,

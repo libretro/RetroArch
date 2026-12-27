@@ -145,7 +145,7 @@ static void hidpad_xid_packet_handler(void *data, uint8_t *packet,
       /* 0..255 onto 0..32767 */
       device->view.axes[4 + i] = (int16_t)((p << 7) | (p >> 1));
    }
-   pad_view_set_buttons(&device->view, buttons, false);
+   device->view.buttons.data[0] = buttons;
    device->view.axes[0] = hidpad_xid_stick(packet + 12, false);
    device->view.axes[1] = hidpad_xid_stick(packet + 14, true);
    device->view.axes[2] = hidpad_xid_stick(packet + 16, false);

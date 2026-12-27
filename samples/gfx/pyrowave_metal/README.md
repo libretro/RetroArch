@@ -1,8 +1,12 @@
 # PyroWave Metal handover
 
 The reusable Metal compute encoder/decoder and Objective-C runtime host bridge
-are implemented in C89. The independent HLSL kernels are translated to MSL 2.1
-by `tools/pyrowave_shaders.py`. Portable ownership/ABI tests pass on Windows and
+are implemented in C89. The independent HLSL kernels ship as Metal's own binary
+(AIR 2.0: macOS 10.13, iOS and tvOS 11), which `tools/air_kernels.py` makes
+without a Mac, and as MSL 2.1 for the simulators (`tools/pyrowave_shaders.py`).
+`samples/gfx/metal_air_kernels` runs those binaries on the CPU through the
+encoder and decoder below; `native_gpu_test.m` runs both forms on a Mac.
+ Portable ownership/ABI tests pass on Windows and
 Linux. Native Metal compilation and execution have not run in this workspace.
 A Mac was explicitly unavailable; these are the next checks on the Mac handover.
 
@@ -18,8 +22,8 @@ The native executable must return 0 and report numerical encode/decode and
 malformed-body checks passing on a real Metal device. Return 77 means no device
 was available; it is not a GPU validation pass. Repeat with Metal API validation
 and shader validation enabled in Xcode. Preserve compiler output, device/OS
-identity and the native executable's full output. The `pyrowave-metal` job in
-`.github/workflows/MacOS.yml` performs the same build and stores its GPU log;
+identity and the native executable's full output. The `metal-kernels` job in
+`.github/workflows/MacOS-metal-kernels.yml` performs the same build and stores its GPU log;
 a green job with the explicit no-device warning does not establish execution.
 
 Inspect these shipping files when fixing native issues:

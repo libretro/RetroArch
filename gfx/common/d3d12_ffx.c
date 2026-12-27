@@ -305,8 +305,14 @@ bool d3d12_ffx_upscale(d3d12_ffx_t *ffx, ID3D12GraphicsCommandList *cmd,
    d3d12_ffx_input(&d.motion_vectors, &inputs->motion_vectors);
    if (inputs->exposure.image)
       d3d12_ffx_input(&d.exposure, &inputs->exposure);
+   /* What is translucent or has no depth or motion of its own is what FSR
+    * calls reactive: it leans on this frame's color there, where the
+    * transparency and composition mask alone only relaxes its checks */
    if (inputs->transparency_mask.image)
+   {
       d3d12_ffx_input(&d.transparency_and_composition, &inputs->transparency_mask);
+      d.reactive = d.transparency_and_composition;
+   }
    d3d12_ffx_resource(&d.output, ffx->out.texture, ffx->out.format,
          VIDEO_SCALE_W(out_dims), VIDEO_SCALE_H(out_dims),
          FFX_USAGE_UAV, FFX_STATE_UNORDERED_ACCESS);

@@ -22,6 +22,7 @@
 #define rnfs_readdir do_readdir
 #define rnfs_replace_same do_replace_same
 #define rnfs_remove_same do_remove_same
+#define rnfs_place_new do_place_new
 #define rnfs_close do_close
 #define rnfs_close_stat do_close_stat
 
@@ -41,6 +42,7 @@ struct rnfs_dir *do_opendir(struct rnfs_ctx *c, const char *path);
 const struct rnfs_dirent *do_readdir(struct rnfs_ctx *c, struct rnfs_dir *d);
 int do_replace_same(struct rnfs_ctx *c, const char *from, const char *to, const char *keep, const char *lock, const struct rnfs_stat *was);
 int do_remove_same(struct rnfs_ctx *c, const char *path, const char *aside, const char *lock, const struct rnfs_stat *was);
+int do_place_new(struct rnfs_ctx *c, const char *from, const char *to);
 int do_close(struct rnfs_ctx *c, struct rnfs_file *f);
 int do_close_stat(struct rnfs_ctx *c, struct rnfs_file *f, struct rnfs_stat *st);
 
@@ -248,6 +250,20 @@ uint32_t rnfs_get_status(const struct rnfs_ctx *c) { return c->status; }
 int rnfs_connect(struct rnfs_ctx *c, const char *server, const char *export_path)
 {
    (void)server; (void)export_path;
+   fake_nfs.connects++;
+   if (fake_nfs.cut_connects && fake_nfs.cut_connects--)
+   {
+      fake_nfs.unanswered++;
+      return -1;
+   }
+   c->status = RNFS_STATUS_NONE;
+   if (fake_nfs.silent_connects && fake_nfs.silent_connects--)
+   {
+      cloud_sync_wait(5000);
+      return -1;
+   }
+   if (fake_nfs.refuse_connects && fake_nfs.refuse_connects--)
+      return -1;
    return fake_answer(c, 0);
 }
 
@@ -302,6 +318,7 @@ struct rnfs_file *rnfs_open_read(struct rnfs_ctx *c, const char *path,
       struct rnfs_stat *st, const uint8_t **data, size_t *len)
 {
    struct rnfs_file *f = rnfs_open(c, path, RNFS_O_RDONLY);
+   fake_nfs.gets++;
    *data = NULL;
    *len  = 0;
    if (!f)
@@ -723,6 +740,20 @@ void rnfs_closedir(struct rnfs_ctx *c, struct rnfs_dir *d)
 }
 
 #undef rnfs_open
+/* rnfs_link() and rnfs_unlink() in one request, over NFSv4 */
+int rnfs_place_new(struct rnfs_ctx *c, const char *from, const char *to)
+{
+   if (fake_nfs_version != 4 || fake_nfs_no_same)
+      return 1;
+   fake_nfs.places++;
+   if (rnfs_link(c, from, to) != 0)
+      return c->status == RNFS_STATUS_EXIST || c->status == RNFS_STATUS_NONE ? -1 : 1;
+   if (rnfs_unlink(c, from) == 0)
+      return 0;
+   c->status = 0;
+   return 2;
+}
+
 #undef rnfs_open_read
 #undef rnfs_read
 #undef rnfs_write
@@ -738,6 +769,7 @@ void rnfs_closedir(struct rnfs_ctx *c, struct rnfs_dir *d)
 #undef rnfs_readdir
 #undef rnfs_replace_same
 #undef rnfs_remove_same
+#undef rnfs_place_new
 #undef rnfs_close
 #undef rnfs_close_stat
 
@@ -977,6 +1009,18 @@ int rnfs_remove_same(struct rnfs_ctx *c, const char *path, const char *aside, co
 {
    int     link = fake_link(c);
    int r    = link < 0 ? -1 : do_remove_same(c, path, aside, lock, was);
+   if (link)
+   {
+      fake_unanswered(c);
+      return -1;
+   }
+   return r;
+}
+
+int rnfs_place_new(struct rnfs_ctx *c, const char *from, const char *to)
+{
+   int     link = fake_link(c);
+   int r    = link < 0 ? -1 : do_place_new(c, from, to);
    if (link)
    {
       fake_unanswered(c);

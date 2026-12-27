@@ -1,4 +1,5 @@
 CC ?= cc
+EXE ?= $(if $(findstring mingw,$(shell $(CC) -dumpmachine)),.exe)
 RA := ../../..
 CFLAGS += -DHAVE_THREADS -O1 -g1 -std=gnu89 -Wall -Wextra -Werror=declaration-after-statement -I$(RA)/libretro-common/include
 SRC := $(RA)/libretro-common/formats/ac3/rac3_frame.c $(RA)/libretro-common/formats/ac3/rac3_encode.c $(RA)/libretro-common/encodings/encoding_utf.c $(RA)/libretro-common/compat/compat_strl.c device_test.c $(RA)/record/record_gpu_queue.c $(RA)/libretro-common/queues/retro_spsc.c

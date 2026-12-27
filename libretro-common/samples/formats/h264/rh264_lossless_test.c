@@ -923,7 +923,7 @@ static int for_each_nal(const uint8_t *b, size_t n,
    return 0;
 }
 
-typedef struct { uint8_t *out; size_t cap, len; int nslice; const uint8_t *lossy; size_t lossy_len; } mix_t;
+typedef struct { uint8_t *out; size_t cap, len; int nslice; const uint8_t *lossy; size_t lossy_len; int init_qp; } mix_t;
 
 typedef struct { int want, seen; const uint8_t *nal; size_t len; } pick_t;
 
@@ -936,6 +936,27 @@ static int lossy_pick(const uint8_t *nal, size_t len, void *ud)
    return 0;
 }
 
+/* pic_init_qp, which a slice's own is a difference to. It is not
+ * always the stream's qp: 26 with some versions of x264. */
+static int pps_init_qp(const uint8_t *nal, size_t n)
+{
+   uint8_t *rb = (uint8_t*)malloc(n + 8);
+   br_t r;
+   int qp;
+   if (!rb)
+      return -1;
+   memset(rb, 0xff, n + 8);
+   r.b = rb; r.n = unescape(nal, n, rb); r.pos = 8;
+   br_ue(&r); br_ue(&r);             /* pps and sps ids     */
+   br_u(&r, 2);                      /* entropy mode, field order present */
+   br_ue(&r);                        /* slice groups - 1: 0 */
+   br_ue(&r); br_ue(&r);             /* reference counts    */
+   br_u(&r, 3);                      /* weighted prediction */
+   qp = 26 + br_se(&r);
+   free(rb);
+   return qp;
+}
+
 static int mix_emit(const uint8_t *nal, size_t len, void *ud)
 {
    mix_t *m = (mix_t*)ud;
@@ -943,6 +964,8 @@ static int mix_emit(const uint8_t *nal, size_t len, void *ud)
    size_t slen = len, pn;
    unsigned fm = 0;
    uint8_t pat[65536];
+   if ((nal[0] & 31) == 8)
+      m->init_qp = pps_init_qp(nal, len);
    if ((nal[0] & 31) == 5)
    {
       int k = m->nslice++;
@@ -955,7 +978,7 @@ static int mix_emit(const uint8_t *nal, size_t len, void *ud)
          if (!st.nal) return -1;
          src = st.nal; slen = st.len;
       }
-      pn = patch_slice(src, slen, lossy ? 27 : 0, pat, sizeof(pat), &fm);
+      pn = patch_slice(src, slen, (lossy ? 27 : 0) - m->init_qp, pat, sizeof(pat), &fm);
       if (!pn || (lossy && fm == 0) || (!lossy && fm != 0)) return -1;
       src = pat; slen = pn;
    }
@@ -1005,7 +1028,7 @@ static void mixed_case(void)
    }
    m.cap = an * 2 + bn * 2 + 4096;
    m.out = (uint8_t*)malloc(m.cap);
-   m.len = 0; m.nslice = 0; m.lossy = b; m.lossy_len = bn;
+   m.len = 0; m.nslice = 0; m.lossy = b; m.lossy_len = bn; m.init_qp = 26;
    if (!m.out || for_each_nal(a, an, mix_emit, &m) != 0 || m.nslice != 6)
    {
       check("M0 mixed stream assembled (6 slices)", 0);

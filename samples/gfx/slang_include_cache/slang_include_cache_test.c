@@ -7,6 +7,10 @@
  * to - with or without a caller-owned cache, and for the pragmas-only
  * read as for the full one.
  *
+ * Several threads may expand through one cache at once: each is to get
+ * what one alone gets. And a stage's source is what putting its lines
+ * together one by one gives, whatever the files end their lines with.
+ *
  * The sources are served from memory in place of video_shader_parse.c,
  * so nothing here touches the file system. */
 
@@ -17,6 +21,8 @@
 #include <stdint.h>
 
 #include <boolean.h>
+#include <retro_atomic.h>
+#include <rthreads/rthreads.h>
 
 #include "gfx/drivers_shader/glslang_util.h"
 
@@ -39,7 +45,7 @@ struct source
 {
    const char *name;
    const char *text;
-   unsigned    reads;
+   retro_atomic_int_t reads;
 };
 
 static struct source sources[] =
@@ -54,7 +60,29 @@ static struct source sources[] =
      "#include \"leaf.inc\"\n", 0 },
    { "leaf.inc",
      "#pragma parameter LEAF \"Leaf\" 1.0 0.0 2.0 0.1\n"
-     "float leaf() { return LEAF; }\n", 0 }
+     "float leaf() { return LEAF; }\n", 0 },
+   { "stages.slang",
+     "#version 450\r\n"
+     "#pragma name Stages\r\n"
+     "#pragma format R8G8B8A8_SRGB\n"
+     "float com\rmon;\r\n"
+     "#include \"mid.inc\"\n"
+     "\n"
+     "#pragma stage vertex\n"
+     "void main() { v(); }\n"
+     "#pragma parameter P \"P\" 1.0 0.0 1.0\n"
+     "#pragma stage fragment\n"
+     "#pragma stage fragment\n"
+     "#include \"leaf.inc\"\n"
+     "#pragma name \n"
+     "void main() { f(); }", 0 },
+   { "mid.inc",
+     "#include \"leaf.inc\"\n"
+     "#pragma stage vertex\n"
+     "float mid;\n"
+     "#pragma stage fragment\n"
+     "#if 1\n"
+     "#endif\n", 0 }
 };
 
 static struct source *source_find(const char *name)
@@ -78,7 +106,7 @@ bool video_shader_source_read(const char *ident, char **buf, int64_t *len)
    memcpy(*buf, src->text, n + 1);
    if (len)
       *len = (int64_t)n;
-   src->reads++;
+   retro_atomic_fetch_add_int(&src->reads, 1);
    return true;
 }
 
@@ -124,7 +152,7 @@ static void reset_reads(void)
 {
    unsigned i;
    for (i = 0; i < sizeof(sources) / sizeof(sources[0]); i++)
-      sources[i].reads = 0;
+      retro_atomic_int_init(&sources[i].reads, 0);
 }
 
 static void lane_expand(const char *tag, void *cache, unsigned reads)
@@ -138,7 +166,8 @@ static void lane_expand(const char *tag, void *cache, unsigned reads)
    CHECK(count_lines(&out, "float leaf() { return LEAF; }") == 3,
          "each include of the leaf expands to its lines");
    CHECK(count_lines(&out, "void b() {}") == 1, "the root's own lines");
-   CHECK(source_find("leaf.inc")->reads == reads,
+   CHECK((unsigned)retro_atomic_load_acquire_int(
+            &source_find("leaf.inc")->reads) == reads,
          "the leaf is read at most once, and copied after that");
    shader_line_buf_free(&out);
    printf("      %-40s done\n", tag);
@@ -157,10 +186,119 @@ static void lane_pragmas(const char *tag, void *cache, unsigned reads)
          "each include of the leaf gives its pragma");
    CHECK(count_lines(&out, "float leaf() { return LEAF; }") == 0,
          "and nothing else of it");
-   CHECK(source_find("leaf.inc")->reads == reads,
+   CHECK((unsigned)retro_atomic_load_acquire_int(
+            &source_find("leaf.inc")->reads) == reads,
          "the leaf is read at most once, and copied after that");
    shader_line_buf_free(&out);
    printf("      %-40s done\n", tag);
+}
+
+/* The source of @stage, a line at a time. */
+static char *build_by_line(const struct shader_line_buf *lines,
+      const char *stage)
+{
+   size_t i;
+   char   name[64];
+   bool   active = true;
+   char  *out    = (char*)calloc(1, lines->len + 1);
+   sprintf(name, "#pragma stage %s", stage);
+   for (i = 0; out && i < lines->num_lines; i++)
+   {
+      const char *l = shader_line_buf_get(lines, i);
+      if (!strncmp(l, "#pragma stage ", 14))
+         active = !strcmp(l, name);
+      else if (active && strncmp(l, "#pragma name ", 13)
+            && strncmp(l, "#pragma format ", 15))
+         strcat(strcat(out, l), "\n");
+   }
+   return out;
+}
+
+static void lane_stages(void *cache)
+{
+   static const char *const stage[] = { "vertex", "fragment", "neither" };
+   struct shader_line_buf out;
+   unsigned i;
+   CHECK(shader_line_buf_init(&out), "line buffer");
+   CHECK(glslang_read_shader_file_cached("stages.slang", &out, true, false,
+            cache), "the root expands");
+   CHECK(count_lines(&out, "float common;") == 1, "no carriage return is left");
+   for (i = 0; i < 3; i++)
+   {
+      char *got  = glslang_build_stage_source(&out, stage[i]);
+      char *want = build_by_line(&out, stage[i]);
+      CHECK(got && want && !strcmp(got, want), "the stage's lines, in order");
+      free(got);
+      free(want);
+   }
+   shader_line_buf_free(&out);
+   printf("      %-40s done\n", "stage sources");
+}
+
+/* ---- one cache, several threads ---- */
+#define THREADS 4
+#define ROUNDS  200
+
+struct shared
+{
+   void              *cache;
+   char              *want[2];
+   retro_atomic_int_t wrong;
+};
+
+static void shared_thread(void *data)
+{
+   static const char *const root[2] = { "root.slang", "stages.slang" };
+   struct shared *sh = (struct shared*)data;
+   unsigned i;
+   for (i = 0; i < 4; i++)
+   {
+      struct shader_line_buf out;
+      char *got = NULL;
+      if (     !shader_line_buf_init(&out)
+            || !glslang_read_shader_file_cached(root[i & 1], &out, true,
+               false, sh->cache)
+            || !(got = glslang_build_stage_source(&out, "fragment"))
+            || strcmp(got, sh->want[i & 1]))
+         retro_atomic_fetch_add_int(&sh->wrong, 1);
+      free(got);
+      shader_line_buf_free(&out);
+      if (     !shader_line_buf_init(&out)
+            || !glslang_read_shader_pragmas_cached(root[i & 1], &out, sh->cache))
+         retro_atomic_fetch_add_int(&sh->wrong, 1);
+      shader_line_buf_free(&out);
+   }
+}
+
+static void lane_shared(void)
+{
+   static const char *const root[2] = { "root.slang", "stages.slang" };
+   struct shared sh;
+   unsigned i, round;
+   retro_atomic_int_init(&sh.wrong, 0);
+   for (i = 0; i < 2; i++)
+   {
+      struct shader_line_buf out;
+      shader_line_buf_init(&out);
+      CHECK(glslang_read_shader_file(root[i], &out, true, false), "alone");
+      sh.want[i] = build_by_line(&out, "fragment");
+      shader_line_buf_free(&out);
+   }
+   for (round = 0; round < ROUNDS; round++)
+   {
+      sthread_t *thread[THREADS];
+      sh.cache = glslang_include_cache_new();
+      for (i = 0; i < THREADS; i++)
+         thread[i] = sthread_create(shared_thread, &sh);
+      for (i = 0; i < THREADS; i++)
+         sthread_join(thread[i]);
+      glslang_include_cache_free(sh.cache);
+   }
+   CHECK(retro_atomic_load_acquire_int(&sh.wrong) == 0,
+         "each thread gets what one alone gets");
+   free(sh.want[0]);
+   free(sh.want[1]);
+   printf("      %-40s done\n", "one cache, several threads");
 }
 
 int main(void)
@@ -177,10 +315,13 @@ int main(void)
       lane_expand("expand, caller's cache", cache, 1);
       lane_pragmas("pragmas, caller's cache", cache, 0);
       lane_expand("expand again, caller's cache", cache, 0);
+      lane_stages(cache);
       glslang_include_cache_free(cache);
    }
    else
       CHECK(0, "a caller's cache");
+   lane_stages(NULL);
+   lane_shared();
 
    if (failures)
    {

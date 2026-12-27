@@ -36,7 +36,7 @@
 
 #include <gfx/shaders/spirv_words.h>
 
-#define RSLC_INTERN_INITIAL 256u /* slots; power of two */
+#define RSLC_INTERN_INITIAL 1024u /* slots; power of two */
 
 /* Allocator wrappers */
 
@@ -733,11 +733,29 @@ const struct rslc_type *rslc_type_array(struct rslc_ctx *c,
 struct rslc_type *rslc_type_struct(struct rslc_ctx *c, struct rslc_sym *name,
       const struct rslc_field *fields, uint32_t nfields)
 {
-   struct rslc_type *t = rslc_type_add(c, RSLC_TY_STRUCT, RSLC_BASE_VOID, 0, 0, NULL, 0);
-   if (!t)
+   uint32_t          i, end[2];
+   struct rslc_type *t   = rslc_type_add(c, RSLC_TY_STRUCT, RSLC_BASE_VOID, 0, 0, NULL, 0);
+   uint32_t         *off = t ? (uint32_t*)rslc_arena_alloc(c,
+         (nfields ? nfields : 1) * 2 * sizeof(*off)) : NULL;
+   if (!off)
       return NULL;
+   end[0] = end[1] = 0;
+   for (i = 0; i < nfields * 2; i++)
+   {
+      const struct rslc_field *f = &fields[i >> 1];
+      uint32_t fa, fs, fst;
+      rslc_layout_of_type(f->type, (i & 1) != 0, &fa, &fs, &fst);
+      off[i]     = f->offset_p1 ? f->offset_p1 - 1
+         : (end[i & 1] + fa - 1) / fa * fa;
+      end[i & 1] = off[i] + fs;
+   }
+   /* the first of a name is the one a lookup finds */
+   for (i = nfields; i--;)
+      if (fields[i].name)
+         fields[i].name->field = (uint16_t)i;
    t->name    = name;
    t->fields  = fields;
+   t->offsets = off;
    t->nfields = nfields;
    return t;
 }
@@ -1028,25 +1046,6 @@ void rslc_layout_of_type(const struct rslc_type *t, bool std140,
    rslc_layout_of(t, std140, align, size, stride);
 }
 
-/* Offset of field i of a struct under a layout. */
-uint32_t rslc_layout_field_offset(const struct rslc_type *t, uint32_t field,
-      bool std140)
-{
-   uint32_t i, off = 0;
-   for (i = 0; i <= field; i++)
-   {
-      uint32_t fa, fs, fst;
-      rslc_layout_of(t->fields[i].type, std140, &fa, &fs, &fst);
-      off = (off + fa - 1) / fa * fa;
-      if (t->fields[i].offset_p1)
-         off = t->fields[i].offset_p1 - 1;
-      if (i == field)
-         return off;
-      off += fs;
-   }
-   return off;
-}
-
 /* ------------------------------------------------------------------ */
 /* SPIR-V emitter                                                      */
 /* ------------------------------------------------------------------ */
@@ -1256,17 +1255,22 @@ struct spv_tinfo
    uint32_t ptr[10];       /* by storage class */
 };
 
-struct spv_const
+struct spv_xptr
 {
    uint32_t type;   /* type id */
-   uint32_t bits;
+   uint32_t bits;   /* storage class */
    uint32_t id;
 };
 
-struct spv_vconst
+/* The constants made, each once: entries of id, type id and width words
+ * of value one after another, and a hash of them, twice as many slots
+ * as cap, each an entry's place + 1. */
+struct spv_consts
 {
-   uint32_t type, id;
-   uint32_t c[4];
+   uint32_t *v;
+   uint32_t *slots;
+   uint32_t  n, cap;
+   uint32_t  width;
 };
 
 struct spv_var
@@ -1296,17 +1300,15 @@ struct spv_emit
    struct spv_var      *vars;         /* by var id */
    uint32_t            *func_ids;     /* by func id */
    uint32_t            *func_types;
-   struct spv_const    *consts;
-   struct spv_vconst   *vconsts;   /* constant vectors made, by type and components */
-   uint32_t             nvconsts, vconsts_cap;
-   struct spv_const    *xptrs;     /* pointer types to types outside tinfo: type, class, id */
+   struct spv_consts    consts;    /* scalars of 32 bits */
+   struct spv_consts    vconsts;   /* vectors, by component, and doubles */
+   struct spv_xptr     *xptrs;     /* pointer types to types outside tinfo: type, class, id */
    uint32_t             nxptrs, xptrs_cap;
    struct rslc_wbuf     entry_iface;  /* interface ids for OpEntryPoint */
    struct rslc_wbuf     func_vars;    /* OpVariable Function words, hoisted */
    struct rslc_wbuf     fntypes;      /* interned OpTypeFunction: id, n, words[n] */
    struct spv_ctl       ctl[64];
    uint32_t             nctl;
-   uint32_t             nconsts, consts_cap;
    uint32_t             bound;
    uint32_t             ext_id;       /* GLSL.std.450 */
    uint32_t             void_id, bool_id, int_id, uint_id, float_id;
@@ -1441,6 +1443,8 @@ static const struct rslc_type *spv_laid_bool(struct spv_emit *e, const struct rs
    return rslc_type_basic(e->c, (enum rslc_tkind)t->kind, RSLC_BASE_UINT, t->rows, 1);
 }
 
+static uint32_t spv_const_bits(struct spv_emit *e, const struct rslc_type *t, uint32_t bits);
+
 static uint32_t spv_type_laid(struct spv_emit *e, const struct rslc_type *t, bool std140)
 {
    struct spv_tinfo *ti = &e->tinfo[t->id];
@@ -1460,7 +1464,6 @@ static uint32_t spv_type_laid(struct spv_emit *e, const struct rslc_type *t, boo
       uint32_t elem = spv_type_laid(e, t->elem, std140);
       uint32_t len;
       uint32_t a, s, st;
-      struct spv_const *cc;
       uint32_t w[3];
       if (!elem)
          return 0;
@@ -1478,36 +1481,10 @@ static uint32_t spv_type_laid(struct spv_emit *e, const struct rslc_type *t, boo
       }
 #endif
       /* OpConstant for the length, int typed */
-      {
-         uint32_t i;
-         cc = NULL;
-         for (i = 0; i < e->nconsts; i++)
-            if (e->consts[i].type == e->int_id && e->consts[i].bits == t->array_len)
-               cc = &e->consts[i];
-      }
-      if (cc)
-         len = cc->id;
-      else
-      {
-         len = spv_id(e);
-         if (!spv_inst3(e, SPV_SEC_TYPES, SpvOpConstant, e->int_id, len, t->array_len))
-            return 0;
-         if (e->nconsts == e->consts_cap)
-         {
-            uint32_t          ncap = e->consts_cap ? e->consts_cap * 2 : 64;
-            struct spv_const *nv   = (struct spv_const*)rslc_arena_alloc(e->c, ncap * sizeof(*nv));
-            if (!nv)
-               return 0;
-            if (e->nconsts)
-               memcpy(nv, e->consts, e->nconsts * sizeof(*nv));
-            e->consts     = nv;
-            e->consts_cap = ncap;
-         }
-         e->consts[e->nconsts].type = e->int_id;
-         e->consts[e->nconsts].bits = t->array_len;
-         e->consts[e->nconsts].id   = len;
-         e->nconsts++;
-      }
+      len = spv_const_bits(e, rslc_type_basic(e->c, RSLC_TY_SCALAR, RSLC_BASE_INT, 1, 1),
+            t->array_len);
+      if (!len)
+         return 0;
       id = spv_id(e);
       w[0] = id; w[1] = elem; w[2] = len;
       if (!spv_inst(e, SPV_SEC_TYPES, SpvOpTypeArray, w, 3))
@@ -1787,7 +1764,7 @@ static uint32_t spv_ptr(struct spv_emit *e, uint32_t tid, unsigned sc)
       if (e->nxptrs == e->xptrs_cap)
       {
          uint32_t          ncap = e->xptrs_cap ? e->xptrs_cap * 2 : 32;
-         struct spv_const *nv   = (struct spv_const*)rslc_arena_alloc(e->c, ncap * sizeof(*nv));
+         struct spv_xptr  *nv   = (struct spv_xptr*)rslc_arena_alloc(e->c, ncap * sizeof(*nv));
          if (!nv)
             return 0;
          if (e->nxptrs)
@@ -1837,39 +1814,83 @@ static uint32_t spv_ptr_to(struct spv_emit *e, const struct rslc_type *t, unsign
 
 /* ---- constants ---- */
 
+/* The slot of a constant in the hash: its own, or the empty one it
+ * would take. */
+static uint32_t *spv_const_slot(const struct spv_consts *t, uint32_t tid, const uint32_t *val)
+{
+   uint32_t k, mask = t->cap * 2 - 1;
+   uint32_t h       = tid * 0x9e3779b1u;
+   for (k = 0; k < t->width; k++)
+   {
+      h  = (h ^ val[k]) * 0x85ebca6bu;
+      h ^= h >> 15;
+   }
+   for (;; h++)
+   {
+      uint32_t       *slot = &t->slots[h & mask];
+      const uint32_t *v;
+      if (!*slot)
+         return slot;
+      v = t->v + (*slot - 1) * (t->width + 2);
+      if (v[1] != tid)
+         continue;
+      for (k = 0; k < t->width && v[2 + k] == val[k]; k++) { }
+      if (k == t->width)
+         return slot;
+   }
+}
+
+/* The entry of a constant, whose id is 0 when it is new: the caller
+ * then makes it, before asking for another. */
+static uint32_t *spv_const_entry(struct spv_emit *e, struct spv_consts *t,
+      uint32_t tid, const uint32_t *val)
+{
+   uint32_t  k, *v, *slot;
+   uint32_t  size = t->width + 2;
+   if (t->n == t->cap)
+   {
+      uint32_t  ncap = t->cap ? t->cap * 2 : 64;
+      uint32_t *nv   = (uint32_t*)rslc_arena_alloc(e->c, ncap * size * sizeof(*nv));
+      uint32_t *ns   = (uint32_t*)rslc_arena_zalloc(e->c, ncap * 2 * sizeof(*ns));
+      if (!nv || !ns)
+         return NULL;
+      if (t->n)
+         memcpy(nv, t->v, t->n * size * sizeof(*nv));
+      t->v     = nv;
+      t->slots = ns;
+      t->cap   = ncap;
+      for (k = 0; k < t->n; k++)
+         *spv_const_slot(t, nv[k * size + 1], nv + k * size + 2) = k + 1;
+   }
+   slot = spv_const_slot(t, tid, val);
+   if (*slot)
+      return t->v + (*slot - 1) * size;
+   v     = t->v + t->n * size;
+   *slot = ++t->n;
+   v[0]  = 0;
+   v[1]  = tid;
+   for (k = 0; k < t->width; k++)
+      v[2 + k] = val[k];
+   return v;
+}
+
 static uint32_t spv_const_bits(struct spv_emit *e, const struct rslc_type *t, uint32_t bits)
 {
-   uint32_t tid = spv_type(e, t);
-   uint32_t i, id;
-   if (!tid)
+   uint32_t  tid = spv_type(e, t);
+   uint32_t *v   = tid ? spv_const_entry(e, &e->consts, tid, &bits) : NULL;
+   if (!v)
       return 0;
-   for (i = 0; i < e->nconsts; i++)
-      if (e->consts[i].type == tid && e->consts[i].bits == bits)
-         return e->consts[i].id;
-   id = spv_id(e);
+   if (v[0])
+      return v[0];
+   v[0] = spv_id(e);
    if (t->base == RSLC_BASE_BOOL)
    {
-      if (!spv_inst2(e, SPV_SEC_TYPES, bits ? SpvOpConstantTrue : SpvOpConstantFalse, tid, id))
+      if (!spv_inst2(e, SPV_SEC_TYPES, bits ? SpvOpConstantTrue : SpvOpConstantFalse, tid, v[0]))
          return 0;
    }
-   else if (!spv_inst3(e, SPV_SEC_TYPES, SpvOpConstant, tid, id, bits))
+   else if (!spv_inst3(e, SPV_SEC_TYPES, SpvOpConstant, tid, v[0], bits))
       return 0;
-   if (e->nconsts == e->consts_cap)
-   {
-      uint32_t          ncap = e->consts_cap ? e->consts_cap * 2 : 64;
-      struct spv_const *nv   = (struct spv_const*)rslc_arena_alloc(e->c, ncap * sizeof(*nv));
-      if (!nv)
-         return 0;
-      if (e->nconsts)
-         memcpy(nv, e->consts, e->nconsts * sizeof(*nv));
-      e->consts     = nv;
-      e->consts_cap = ncap;
-   }
-   e->consts[e->nconsts].type = tid;
-   e->consts[e->nconsts].bits = bits;
-   e->consts[e->nconsts].id   = id;
-   e->nconsts++;
-   return id;
+   return v[0];
 }
 
 static uint32_t spv_const_int(struct spv_emit *e, int32_t v)
@@ -1893,8 +1914,9 @@ static uint32_t spv_const_float(struct spv_emit *e, float f)
 static uint32_t spv_const_composite(struct spv_emit *e, const struct rslc_type *t,
       const uint32_t *bits, uint32_t *consumed)
 {
-   uint32_t words[20];
-   uint32_t n = 0, id, tid;
+   uint32_t  words[20];
+   uint32_t  n = 0, id, tid;
+   uint32_t *made = NULL;
    *consumed = 0;
    if (t->kind == RSLC_TY_SCALAR)
    {
@@ -1938,34 +1960,20 @@ static uint32_t spv_const_composite(struct spv_emit *e, const struct rslc_type *
    if (t->kind == RSLC_TY_VEC)
    {
       uint32_t i;
-      for (i = 0; i < e->nvconsts; i++)
-         if (e->vconsts[i].type == tid && !memcmp(e->vconsts[i].c, words + 2, n * sizeof(uint32_t)))
-            return e->vconsts[i].id;
+      for (i = n; i < 4; i++)
+         words[2 + i] = 0;
+      if (!(made = spv_const_entry(e, &e->vconsts, tid, words + 2)))
+         return 0;
+      if (made[0])
+         return made[0];
    }
    id = spv_id(e);
    words[0] = tid;
    words[1] = id;
    if (!spv_inst(e, SPV_SEC_TYPES, SpvOpConstantComposite, words, 2 + n))
       return 0;
-   if (t->kind == RSLC_TY_VEC)
-   {
-      if (e->nvconsts == e->vconsts_cap)
-      {
-         uint32_t           ncap = e->vconsts_cap ? e->vconsts_cap * 2 : 32;
-         struct spv_vconst *nv   = (struct spv_vconst*)rslc_arena_alloc(e->c, ncap * sizeof(*nv));
-         if (!nv)
-            return 0;
-         if (e->nvconsts)
-            memcpy(nv, e->vconsts, e->nvconsts * sizeof(*nv));
-         e->vconsts     = nv;
-         e->vconsts_cap = ncap;
-      }
-      e->vconsts[e->nvconsts].type = tid;
-      e->vconsts[e->nvconsts].id   = id;
-      memset(e->vconsts[e->nvconsts].c, 0, sizeof(e->vconsts[e->nvconsts].c));
-      memcpy(e->vconsts[e->nvconsts].c, words + 2, n * sizeof(uint32_t));
-      e->nvconsts++;
-   }
+   if (made)
+      made[0] = id;
    return id;
 }
 
@@ -2239,7 +2247,7 @@ static uint32_t spv_cast(struct spv_emit *e, uint32_t v, const struct rslc_type 
       return v;
    if (to->base == RSLC_BASE_BOOL)
    {
-      const struct rslc_type *zt = rslc_type_basic(e->c, from->kind, (enum rslc_base)from->base, from->rows, 1);
+      const struct rslc_type *zt = rslc_type_basic(e->c, (enum rslc_tkind)from->kind, (enum rslc_base)from->base, from->rows, 1);
       uint32_t zero = from->base == RSLC_BASE_FLOAT ? spv_const_float(e, 0.0f)
          : from->base == RSLC_BASE_INT ? spv_const_int(e, 0) : spv_const_uint(e, 0);
       if (n > 1)
@@ -3626,7 +3634,7 @@ static uint32_t spv_builtin_node(struct spv_emit *e, const struct rslc_node *n)
          if (!img)
             return 0;
          e->need_imagequery = true;
-         return spv_r1(e, 107 /* OpImageQuerySamples */, tid, img, prec);
+         return spv_r1(e, (enum spv_op)107 /* OpImageQuerySamples */, tid, img, prec);
       }
       case RSLC_BFN_SUBGROUPELECT:
       {
@@ -3975,35 +3983,16 @@ static uint32_t spv_rvalue_impl(struct spv_emit *e, uint32_t node)
          if (n->type->base == RSLC_BASE_DOUBLE)
          {
             /* 64 bits, low word first; one constant for each value */
-            uint32_t dt = spv_type(e, n->type), k, id;
-            uint32_t w[4];
-            if (!dt)
+            uint32_t  dt = spv_type(e, n->type);
+            uint32_t  w[6];
+            uint32_t *v;
+            w[0] = dt; w[2] = n->b; w[3] = n->c; w[4] = w[5] = 0;
+            if (!dt || !(v = spv_const_entry(e, &e->vconsts, dt, w + 2)))
                return 0;
-            for (k = 0; k < e->nvconsts; k++)
-               if (e->vconsts[k].type == dt && e->vconsts[k].c[0] == n->b && e->vconsts[k].c[1] == n->c)
-                  return e->vconsts[k].id;
-            id   = spv_id(e);
-            w[0] = dt; w[1] = id; w[2] = n->b; w[3] = n->c;
-            if (!spv_inst(e, SPV_SEC_TYPES, SpvOpConstant, w, 4))
-               return 0;
-            if (e->nvconsts == e->vconsts_cap)
-            {
-               uint32_t           ncap = e->vconsts_cap ? e->vconsts_cap * 2 : 32;
-               struct spv_vconst *nv   = (struct spv_vconst*)rslc_arena_alloc(e->c, ncap * sizeof(*nv));
-               if (!nv)
-                  return 0;
-               if (e->nvconsts)
-                  memcpy(nv, e->vconsts, e->nvconsts * sizeof(*nv));
-               e->vconsts     = nv;
-               e->vconsts_cap = ncap;
-            }
-            memset(&e->vconsts[e->nvconsts], 0, sizeof(e->vconsts[0]));
-            e->vconsts[e->nvconsts].type = dt;
-            e->vconsts[e->nvconsts].id   = id;
-            e->vconsts[e->nvconsts].c[0] = n->b;
-            e->vconsts[e->nvconsts].c[1] = n->c;
-            e->nvconsts++;
-            return id;
+            if (v[0])
+               return v[0];
+            v[0] = w[1] = spv_id(e);
+            return spv_inst(e, SPV_SEC_TYPES, SpvOpConstant, w, 4) ? v[0] : 0;
          }
          return spv_const_bits(e, n->type, n->a);
       case RSLC_OP_VAR:
@@ -4187,7 +4176,7 @@ static uint32_t spv_rvalue_impl(struct spv_emit *e, uint32_t node)
                e->member_active[v->block][member] = 1;
                len = spv_id(e);
                w[0] = utid; w[1] = len; w[2] = e->block_var[v->block]; w[3] = member;
-               if (!spv_fn_inst(e, 68 /* OpArrayLength */, w, 4))
+               if (!spv_fn_inst(e, (enum spv_op)68 /* OpArrayLength */, w, 4))
                   return 0;
                return spv_r1(e, SpvOpBitcast, tid, len, 0);
             }
@@ -5439,6 +5428,8 @@ static bool rslc_emit_spirv(struct rslc_ctx *c, struct rslc_result *result)
    e->bound = 1;
    e->words.grow = spv_grow;
    e->words.user = c;
+   e->consts.width  = 1;
+   e->vconsts.width = 4;
    e->tinfo = (struct spv_tinfo*)rslc_arena_zalloc(c, (c->ntypes + 1 + 64) * sizeof(*e->tinfo));
    e->vars  = (struct spv_var*)rslc_arena_zalloc(c, (pr->nvars + 1) * sizeof(*e->vars));
    e->func_ids   = (uint32_t*)rslc_arena_zalloc(c, (pr->nfuncs + 1) * sizeof(uint32_t));
@@ -5607,6 +5598,10 @@ static bool rslc_emit_spirv(struct rslc_ctx *c, struct rslc_result *result)
       return false;
    if (e->writes_fragdepth
          && !spv_inst2(e, SPV_SEC_ENTRY, SpvOpExecutionMode, main_id, 12u /* DepthReplacing */))
+      return false;
+   if (e->writes_fragdepth && c->prog.depth_mode != RSLC_DEPTH_ANY
+         && !spv_inst2(e, SPV_SEC_ENTRY, SpvOpExecutionMode, main_id,
+            c->prog.depth_mode == RSLC_DEPTH_GREATER ? 14u /* DepthGreater */ : 15u /* DepthLess */))
       return false;
    if (e->writes_stencilref
          && !spv_inst2(e, SPV_SEC_ENTRY, SpvOpExecutionMode, main_id, 5027u /* StencilRefReplacingEXT */))

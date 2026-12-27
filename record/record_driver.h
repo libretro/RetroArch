@@ -104,6 +104,18 @@ struct record_video_data
    unsigned dims;
    int pitch;
    bool is_dupe;
+   /* Its four bytes are R,G,B,X and not the B,G,R,X of a 32-bit one.
+    * Only for a recorder with push_video_lend. */
+   bool rgba;
+};
+
+/* A frame lent to a recorder (push_video_lend). @done is called once,
+ * from any thread, when nothing of the frame will be read any more. */
+struct record_video_lease
+{
+   void (*done)(void *owner, unsigned slot);
+   void *owner;
+   unsigned slot;
 };
 
 struct record_audio_data
@@ -141,6 +153,13 @@ typedef struct record_driver
     * contiguous BGRX frame synchronously, or declines this frame. */
    bool (*push_video_readback)(void *data, unsigned dims, void *video,
          bool (*read_bgrx)(void *, uint8_t *, bool, bool *), bool idle);
+   /* push_video, but of a frame that stays as it is until @lease is
+    * done with, so that it need not be copied. A recorder with this
+    * takes rgba frames, in push_video too. False when it was not
+    * taken, and nothing done about it. */
+   bool (*push_video_lend)(void *data,
+         const struct record_video_data *video_data,
+         const struct record_video_lease *lease);
 } record_driver_t;
 
 

@@ -34,6 +34,9 @@
 
 #define IDI_ICON 1
 
+#ifndef CINTERFACE
+#define CINTERFACE
+#endif
 #include <windows.h>
 #ifndef _XBOX
 /* win32_dwm_last_vblank_time() reads the compositor's last vblank
@@ -1611,6 +1614,13 @@ static LRESULT win32_wnd_proc_route(HWND hwnd,
          if (!keysym && wparam >= 'A' && wparam <= 'Z')
             keysym = MapVirtualKey((UINT)wparam, 0/*MAPVK_VK_TO_VSC*/);
 
+         /* Virtual Delete can arrive with only the extended flag. */
+         if (!keysym && wparam == VK_DELETE)
+         {
+            keysym   = 0x53;
+            extended = true;
+         }
+
          /* NumLock vs Pause correction */
          if (keysym == 0x45 && (wparam == VK_NUMLOCK || wparam == VK_PAUSE))
             extended = !extended;
@@ -1812,6 +1822,18 @@ static void wnd_proc_gdi_paint(gdi_t *gdi)
    unsigned  src_w  = VIDEO_SCALE_W(src_dims);
    unsigned  src_h  = VIDEO_SCALE_H(src_dims);
 
+   /* The last frame was composed at the window's size, bars included */
+   if (gdi->menu_textured_active && gdi->bmp_menu)
+   {
+      HBITMAP old = (HBITMAP)SelectObject(gdi->memDC, gdi->bmp_menu);
+      BitBlt(gdi->winDC, 0, 0,
+            VIDEO_SCALE_W(gdi->menu_surface_dims),
+            VIDEO_SCALE_H(gdi->menu_surface_dims),
+            gdi->memDC, 0, 0, SRCCOPY);
+      SelectObject(gdi->memDC, old);
+      return;
+   }
+
    /* Letterbox / pillarbox bars: paint the four areas outside the
     * viewport rect black before the StretchBlt.  We do this even
     * when the viewport happens to fill the whole window — extra
@@ -1911,6 +1933,11 @@ LRESULT CALLBACK win32_window_proc(HWND hwnd, UINT message,
    else if (message == WM_LBUTTONDOWN && hwnd == win32_text_drop_window &&
          win32_qr_drag(hwnd, wparam, lparam))
       return 0;
+#endif
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+   else if (message == WM_LBUTTONDOWN && hwnd == main_window.hwnd)
+      menu_media_placement_press(VIDEO_POS_PACK((short)LOWORD(lparam),
+            (short)HIWORD(lparam)));
 #endif
 #endif
    if (message == WIN32_WM_TEXT_ENTRY)

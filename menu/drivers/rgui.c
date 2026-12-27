@@ -372,6 +372,9 @@ typedef struct
     * all five at once. upscale_buf is separate: it is sized on demand
     * from the display, not from the menu geometry. */
    uint16_t *fb_arena;
+   /* The block replaced since the last frame was published: a driver may
+    * draw that frame from where it lies until it gets the next one */
+   uint16_t *fb_arena_shown;
 
    frame_buf_t frame_buf;
    frame_buf_t background_buf;
@@ -3781,7 +3784,13 @@ RGUI_NOINLINE static void rgui_media_update(rgui_t *rgui, unsigned dims)
          draw.rect.x = 0;
          draw.rect.y = rgui->font_height_stride + 1;
          draw.rect.w = VIDEO_SCALE_W(dims);
-         draw.rect.h = controls->layout.panel.y - draw.rect.y - 2;
+         if (controls->layout.top)
+         {
+            draw.rect.y = controls->layout.panel.y + controls->layout.panel.h + 2;
+            draw.rect.h = (int)VIDEO_SCALE_H(dims) - draw.rect.y - 2;
+         }
+         else
+            draw.rect.h = controls->layout.panel.y - draw.rect.y - 2;
       }
       else
       {
@@ -6701,8 +6710,9 @@ RGUI_NOINLINE static void rgui_media_subtitle_draw(rgui_t *rgui, unsigned dims)
    unsigned columns, alignment;
    uint16_t color;
    int bottom;
-   gfx_media_subtitle_consume(&rgui->media.subtitle_mailbox,
-         &rgui->media.subtitle_view);
+   const gfx_media_subtitle_view_t *subtitle;
+   gfx_media_receive_slot(&rgui->media.subtitle_mailbox.slots);
+   subtitle = gfx_media_subtitle_current(&rgui->media.subtitle_mailbox);
    if (!rgui->font_width_stride
          || !rgui->font_height_stride || width < 96 || height < 96)
       return;
@@ -6715,15 +6725,15 @@ RGUI_NOINLINE static void rgui_media_subtitle_draw(rgui_t *rgui, unsigned dims)
       target.glyph = rgui_ass_glyph; target.rect = rgui_ass_rect;
       if (menu_media_ass_draw(&rgui->media, &target)) return;
    }
-   if (!rgui->media.subtitle_view.text[0]) return;
-   alignment = rgui->media.subtitle_view.alignment;
-   color = rgui->media.subtitle_view.argb
-      ? argb32_to_pixel_platform_format(rgui->media.subtitle_view.argb)
+   if (!subtitle->text[0]) return;
+   alignment = subtitle->alignment;
+   color = subtitle->argb
+      ? argb32_to_pixel_platform_format(subtitle->argb)
       : rgui->colors.normal_color;
    columns = width * 4 / (5 * rgui->font_width_stride);
    wrapped[0] = '\0';
-   word_wrap(wrapped, sizeof(wrapped), rgui->media.subtitle_view.text,
-         strlen(rgui->media.subtitle_view.text), columns, 100, 8);
+   word_wrap(wrapped, sizeof(wrapped), subtitle->text,
+         strlen(subtitle->text), columns, 100, 8);
    line = wrapped;
    while (*line && count < ARRAY_SIZE(lines))
    {
@@ -6734,12 +6744,16 @@ RGUI_NOINLINE static void rgui_media_subtitle_draw(rgui_t *rgui, unsigned dims)
       *next = '\0';
       line = next + 1;
    }
-   bottom = rgui->media.view.visible ? rgui->media.view.layout.panel.y - 2
+   bottom = menu_media_view(&rgui->media)->visible && !menu_media_view(&rgui->media)->layout.top
+      ? menu_media_view(&rgui->media)->layout.panel.y - 2
       : (int)height - (int)rgui->font_height_stride;
    if (alignment >= 7)
       bottom = (count + 1) * rgui->font_height_stride;
    else if (alignment >= 4)
       bottom = (height + count * rgui->font_height_stride) / 2;
+   if (menu_media_view(&rgui->media)->visible && menu_media_view(&rgui->media)->layout.top)
+      bottom = MAX(bottom, menu_media_view(&rgui->media)->layout.panel.y + menu_media_view(&rgui->media)->layout.panel.h
+            + (int)((count + 1) * rgui->font_height_stride));
    for (i = 0; i < count; i++)
    {
       size_t len = utf8len(lines[i]);
@@ -6778,14 +6792,14 @@ RGUI_NOINLINE static void rgui_media_subtitle_draw(rgui_t *rgui, unsigned dims)
 static bool rgui_media_icon(rgui_t *rgui, unsigned dims, unsigned index,
       enum menu_media_icon icon, const char *label, uint16_t color)
 {
-   const gfx_media_view_t *view = &rgui->media.view;
+   const gfx_media_view_t *view = menu_media_view(&rgui->media);
    const gfx_media_rect_t *button = &view->layout.buttons[index];
    uint32_t *rows;
    int size = MIN(32, MIN(button->w,button->h));
    int left = button->x + (button->w-size)/2;
    int top = button->y + (button->h-size)/2;
    int y;
-   if (icon == MEDIA_ICON_COUNT || size < 12)
+   if (icon == MEDIA_ICON_COUNT || size < 12 || size < (int)rgui->font_height_stride)
       return false;
    if (icon == MEDIA_ICON_BACK || icon == MEDIA_ICON_FORWARD || icon == MEDIA_ICON_AUDIO)
    {
@@ -6848,7 +6862,7 @@ static bool rgui_media_icon(rgui_t *rgui, unsigned dims, unsigned index,
 
 RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
 {
-   gfx_media_view_t *view = &rgui->media.view;
+   const gfx_media_view_t *view;
    gfx_media_rect_t bar;
    unsigned i, width = VIDEO_SCALE_W(dims);
    int64_t position;
@@ -6857,12 +6871,15 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
    size_t limit;
    const char *labels[10];
    char label[64];
-   gfx_media_controls_consume(&rgui->media.mailbox, view);
+   gfx_media_receive_slot(&rgui->media.mailbox.slots);
+   view = menu_media_view(&rgui->media);
    rgui_media_subtitle_draw(rgui, dims);
    if (!view->visible || !view->layout.unit) return;
    bar = view->layout.panel;
-   rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims, bar.x, bar.y, bar.w, bar.h,
-         rgui->colors.shadow_color);
+   if ((menu_media_fill(view->layout.style, true) >> 24) != 0)
+      rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims, bar.x, bar.y, bar.w, bar.h,
+            (view->layout.style & 0xf000) ? argb32_to_pixel_platform_format(menu_media_fill(view->layout.style, true)) :
+            rgui->colors.shadow_color);
    bar = view->layout.timeline;
    if (!view->image)
       rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims, bar.x, bar.y, bar.w, bar.h,
@@ -6889,12 +6906,22 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
       snprintf(caption, sizeof(caption), "%s / %s | A%u %s", elapsed, duration,
             view->audio_track_number, view->audio_language);
    limit = rgui->font_width_stride
-      ? (width - view->layout.timeline.x - 2) / rgui->font_width_stride : 0;
+      ? view->layout.clock.w / rgui->font_width_stride : 0;
    if (limit < sizeof(caption)) caption[limit] = '\0';
-   if (!view->image)
-      rgui_blit_line(rgui, view->layout.timeline.x,
-            view->layout.panel.y + 1, caption, rgui->colors.normal_color,
+   if (!view->image && view->layout.clock.w &&
+         view->layout.clock.y + 1 + rgui->font_height_stride <= VIDEO_SCALE_H(dims))
+      rgui_blit_line(rgui, view->layout.clock.x,
+            view->layout.clock.y + 1, caption, rgui->colors.normal_color,
             rgui->colors.shadow_color);
+   if (!view->image && view->layout.track.w && view->queue_count &&
+         view->layout.track.y + 1 + rgui->font_height_stride <= VIDEO_SCALE_H(dims))
+   {
+      snprintf(caption, sizeof(caption), "%u/%u", view->queue_position, view->queue_count);
+      limit = view->layout.track.w / MAX(1, rgui->font_width_stride);
+      if (limit < sizeof(caption)) caption[limit] = '\0';
+      rgui_blit_line(rgui, view->layout.track.x, view->layout.track.y + 1,
+            caption, rgui->colors.normal_color, rgui->colors.shadow_color);
+   }
    labels[0] = view->playback.paused ? ">" : "||";
    snprintf(seek_back, sizeof(seek_back), "-%u", view->seek_seconds);
    snprintf(seek_forward, sizeof(seek_forward), "+%u", view->seek_seconds);
@@ -6921,21 +6948,25 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
    if (view->shaders)
       labels[view->layout.button_count - 1] =
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SHADER_OPTIONS);
-   for (i = 0; i < view->layout.button_count; i++)
+   for (i = 0; i < GFX_MEDIA_COUNT(view->layout); i++)
    {
+      unsigned action = GFX_MEDIA_BINDING(view->layout, i);
+      unsigned seconds = GFX_MEDIA_INTERVAL(view->layout, i);
+      char jump[8];
+      const char *caption_text = labels[action];
       const gfx_media_rect_t *button = &view->layout.buttons[i];
       bool focused = (view->row_focus && view->focus == i) || view->hover == (int)i;
-      bool enabled = view->pages && (i == 2 || i == 3)
-            ? (view->directions & (i == 2 ? 1u : 2u)) != 0
-            : (view->spread && i+1+view->shaders==view->layout.button_count) || (view->image && i < 2) || (view->chapters && i < 6) || (view->audio_tracks
-            && i + (view->subtitle_tracks ? 2 : 1) + (view->shaders ? 1 : 0)
+      bool enabled = view->pages && (action == 2 || action == 3)
+            ? (view->directions & (action == 2 ? 1u : 2u)) != 0
+            : (view->spread && action+1+view->shaders==view->layout.button_count) || (view->image && action < 2) || (view->chapters && action < 6) || (view->audio_tracks
+            && action + (view->subtitle_tracks ? 2 : 1) + (view->shaders ? 1 : 0)
                == view->layout.button_count)
             || (view->subtitle_tracks
-               && i + 1 + (view->shaders ? 1 : 0) == view->layout.button_count)
-            || (view->shaders && i + 1 == view->layout.button_count)
-            || i == 6 || (view->dvd && i == 3) || (i >= 4
-            ? (view->directions & (i == 4 ? 1u : 2u)) != 0
-            : !i || view->playback.seekable);
+               && action + 1 + (view->shaders ? 1 : 0) == view->layout.button_count)
+            || (view->shaders && action + 1 == view->layout.button_count)
+            || action == 6 || (view->dvd && action == 3) || (action >= 4
+            ? (view->directions & (action == 4 ? 1u : 2u)) != 0
+            : !action || view->playback.seekable);
       size_t columns = rgui->font_width_stride
          ? (size_t)button->w / rgui->font_width_stride : 0;
       enum menu_media_icon icon = menu_media_icon_for(view,i);
@@ -6944,30 +6975,54 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
       uint16_t ink = active ? rgui->colors.bg_dark_color :
             enabled ? rgui->colors.normal_color : rgui->colors.disabled_color;
       int x, y;
+      if (!button->w)
+         continue;
+      if (seconds && (action == MEDIA_SLOT_BACK || action == MEDIA_SLOT_FORWARD))
+      {
+         snprintf(jump, sizeof(jump), "%c%u", action == MEDIA_SLOT_BACK ? '-' : '+', seconds);
+         caption_text = jump;
+      }
       /* Cut to the button, in characters, not bytes */
-      strlcpy(label, labels[i], sizeof(label));
+      strlcpy(label, caption_text, sizeof(label));
       if (utf8len(label) > columns)
          *(char*)utf8skip(label, columns) = '\0';
       x = button->x + (button->w
             - (int)(utf8len(label) * rgui->font_width_stride)) / 2;
       y = button->y + (button->h - (int)VIDEO_SCALE_H(rgui->font_dims)) / 2;
-      rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims, button->x, button->y,
+      if (!focused && !active && (view->layout.style & 0xfff))
+      {
+         uint32_t bg = menu_media_fill(view->layout.style, false);
+         int radius = menu_media_radius(view->layout.style, button);
+         int j;
+         for (j = 0; (bg >> 24) && j < button->h; j++)
+         {
+            int edge = MIN(j, button->h-1-j);
+            int dx = edge < radius ? menu_media_inset(radius, edge) : 0;
+            rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
+                  button->x+dx, button->y+j, button->w-2*dx, 1, argb32_to_pixel_platform_format(bg));
+         }
+      }
+      else
+         rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims, button->x, button->y,
             button->w, button->h, active ? (focused ? rgui->colors.normal_color :
                rgui->colors.hover_color) : focused ? rgui->colors.border_light_color
                : rgui->colors.bg_dark_color);
-      if (rgui_media_icon(rgui,dims,i,icon,labels[i],ink))
+      if (rgui_media_icon(rgui,dims,i,icon,caption_text,ink))
          continue;
-      rgui_blit_line(rgui, x, y, label, ink, active ? 0 : rgui->colors.shadow_color);
+      if (x >= 0 && y >= 0 && y + rgui->font_height_stride <= VIDEO_SCALE_H(dims)
+            && x + utf8len(label)*rgui->font_width_stride <= width)
+         rgui_blit_line(rgui, x, y, label, ink, active ? 0 : rgui->colors.shadow_color);
    }
    if (view->subtitle_tracks)
    {
       char track[160];
       size_t columns = rgui->font_width_stride
-         ? view->layout.timeline.w / rgui->font_width_stride : 0;
-      menu_media_controls_subtitle_caption(&rgui->media.subtitle_view, track, sizeof(track));
+         ? view->layout.panel.w / rgui->font_width_stride : 0;
+      menu_media_controls_subtitle_caption(
+            gfx_media_subtitle_current(&rgui->media.subtitle_mailbox), track, sizeof(track));
       if (utf8len(track) > columns)
          *(char*)utf8skip(track, columns) = '\0';
-      rgui_blit_line(rgui, view->layout.timeline.x,
+      rgui_blit_line(rgui, view->layout.panel.x,
             view->layout.panel.y + 3 * view->layout.unit + view->layout.unit / 2,
             track, rgui->colors.normal_color, rgui->colors.shadow_color);
    }
@@ -6978,7 +7033,8 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
       if (tip)
       {
          int w, x, h = VIDEO_SCALE_H(rgui->font_dims)+6;
-         int y = MAX(0,view->layout.panel.y-h-2);
+         int y = view->layout.top ? view->layout.panel.y + view->layout.panel.h + 2
+               : MAX(0,view->layout.panel.y-h-2);
          size_t columns = (width-12)/rgui->font_width_stride;
          strlcpy(caption,tip,sizeof(caption));
          if (utf8len(caption) > columns)
@@ -7114,15 +7170,23 @@ static void rgui_camera_update(rgui_t *rgui)
       rgui_camera_close(rgui);
       return;
    }
-   if (!rgui->camera_thumbnail.data)
    {
-      unsigned max_dims = rgui->mini_thumbnail_max_dims;
-      if (!VIDEO_SCALE_W(max_dims) || !VIDEO_SCALE_H(max_dims)
-            || !(rgui->camera_thumbnail.data = (uint16_t*)malloc(
-                  VIDEO_SCALE_AREA(max_dims) * sizeof(uint16_t))))
-         return;
-      rgui->camera_thumbnail.max_dims = max_dims;
-      rgui->camera_thumbnail.is_valid = false;
+      unsigned max_dims = menu_camera_preview_fullscreen()
+            ? disp_get_ptr()->framebuf_dims : rgui->mini_thumbnail_max_dims;
+      if (!rgui->camera_thumbnail.data || rgui->camera_thumbnail.max_dims != max_dims)
+      {
+         uint16_t *pixels;
+         if (!VIDEO_SCALE_W(max_dims) || !VIDEO_SCALE_H(max_dims))
+            return;
+         pixels = (uint16_t*)realloc(rgui->camera_thumbnail.data,
+               VIDEO_SCALE_AREA(max_dims) * sizeof(uint16_t));
+         if (!pixels)
+            return;
+         rgui->camera_thumbnail.data = pixels;
+         rgui->camera_thumbnail.max_dims = max_dims;
+         rgui->camera_thumbnail.is_valid = false;
+         rgui->flags |= RGUI_FLAG_FORCE_REDRAW;
+      }
    }
    /* Opened here, and again after the menu closed it */
    if (!camera_state_get_ptr()->preview_on)
@@ -7136,7 +7200,8 @@ static void rgui_camera_update(rgui_t *rgui)
    menu_camera_preview_poll();
 }
 
-static void rgui_set_texture_frame(video_driver_state_t *video_st,
+static void rgui_set_texture_frame(rgui_t *rgui,
+      video_driver_state_t *video_st,
       const void *frame, bool rgb32,
       unsigned dims, float alpha);
 
@@ -7189,7 +7254,7 @@ static bool rgui_frame_loan(rgui_t *rgui, unsigned fb_dims,
 static void rgui_frame_loan_publish(rgui_t *rgui, gfx_display_t *p_disp,
       uint16_t *own)
 {
-   rgui_set_texture_frame(video_state_get_ptr(), rgui->frame_buf.data,
+   rgui_set_texture_frame(rgui, video_state_get_ptr(), rgui->frame_buf.data,
          false, p_disp->framebuf_dims, 1.0f);
    rgui->frame_buf.data   = own;
    rgui->frame_buf.stride = rgui->frame_buf.width;
@@ -7202,7 +7267,11 @@ static void rgui_grid_label(void *ctx, unsigned dims, int x, int y, int height,
 {
    rgui_t *rgui = (rgui_t*)ctx;
    uint16_t color = argb32_to_pixel_platform_format(argb);
-   if (height >= (int)rgui->font_height_stride)
+   int half = ((int)strlen(hex) * (int)rgui->font_width_stride + 1) / 2;
+   int half_h = (rgui->font_height_stride + 1) / 2;
+   if (height >= (int)rgui->font_height_stride &&
+         x >= half && x + half <= (int)VIDEO_SCALE_W(dims) &&
+         y >= half_h && y + half_h <= (int)VIDEO_SCALE_H(dims))
       rgui_blit_line(rgui, x - (int)strlen(hex) * (int)rgui->font_width_stride / 2,
             y - (int)rgui->font_height_stride / 2, hex, color, color);
 }
@@ -7577,8 +7646,8 @@ static void rgui_render(void *data, unsigned dims,
       rgui_media_draw(rgui, p_disp->framebuf_dims);
 
       /* Get thumbnail title */
-      if (!rgui->media.view.statusbars_hidden
-            && (rgui->media.view.external_image
+      if (!menu_media_view(&rgui->media)->statusbars_hidden
+            && (menu_media_view(&rgui->media)->external_image
                || gfx_thumbnail_get_label(menu_st->thumbnail_path_data, &thumbnail_title)
                || is_state_slot))
       {
@@ -7586,7 +7655,7 @@ static void rgui_render(void *data, unsigned dims,
          char *scratch = rgui->render_sublabel_buf;
          size_t capacity = MIN(sizeof(rgui->render_sublabel_buf), NAME_MAX_LENGTH);
          const char *text;
-         if (rgui->media.view.external_image)
+         if (menu_media_view(&rgui->media)->external_image)
             thumbnail_title = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_IMAGE);
          else if (is_state_slot)
          {
@@ -8335,7 +8404,8 @@ static void rgui_render(void *data, unsigned dims,
 
       /* Draw mini thumbnails, if required: the camera preview at the
        * foot, clear of the camera page's few entries */
-      if (rgui->camera_thumbnail.data && rgui->camera_thumbnail.is_valid)
+      if (rgui->camera_thumbnail.data && rgui->camera_thumbnail.is_valid
+            && !menu_camera_preview_fullscreen())
          rgui_render_mini_thumbnail(rgui, &rgui->camera_thumbnail,
                rgui->frame_buf.data, GFX_THUMBNAIL_LEFT,
                p_disp->framebuf_dims,
@@ -8439,6 +8509,24 @@ static void rgui_render(void *data, unsigned dims,
             || (!*rgui->media_requested_path && *rgui->fs_thumbnail.path)
             || rgui->media_gpu.status == GFX_THUMBNAIL_STATUS_MISSING))
       menu_driver_media_startup_ready(menu_driver_media_startup_token());
+   if (menu_camera_preview_fullscreen() && rgui->camera_thumbnail.is_valid)
+   {
+      unsigned w = VIDEO_SCALE_W(p_disp->framebuf_dims);
+      unsigned h = VIDEO_SCALE_H(p_disp->framebuf_dims);
+      unsigned tw = VIDEO_SCALE_W(rgui->camera_thumbnail.dims);
+      unsigned th = VIDEO_SCALE_H(rgui->camera_thumbnail.dims);
+      unsigned y;
+      if (tw <= w && th <= h)
+         for (y = 0; y < h; y++)
+         {
+            uint16_t *dst = rgui->frame_buf.data + y * rgui->frame_buf.stride;
+            unsigned row = y - (h - th) / 2;
+            memset(dst, 0, w * sizeof(*dst));
+            if (row < th)
+               memcpy(dst + (w - tw) / 2, rgui->camera_thumbnail.data + row * tw,
+                     tw * sizeof(*dst));
+         }
+   }
    if (!show_fs_thumbnail)
       rgui_media_gpu_cutout(rgui, p_disp->framebuf_dims);
    if (msgbox && *msgbox)
@@ -8516,7 +8604,7 @@ static void rgui_upscale_buf_free(frame_buf_t *framebuffer)
    framebuffer->data   = NULL;
 }
 
-static void rgui_buffers_free(rgui_t *rgui)
+static void rgui_buffers_release(rgui_t *rgui)
 {
    rgui_framebuffer_reset(&rgui->frame_buf);
    rgui_framebuffer_reset(&rgui->background_buf);
@@ -8527,6 +8615,26 @@ static void rgui_buffers_free(rgui_t *rgui)
    if (rgui->fb_arena)
       memalign_free(rgui->fb_arena);
    rgui->fb_arena = NULL;
+}
+
+/* Ahead of new ones: what may be shown stays until the next frame is
+ * published. With one kept already, this block never was. */
+static void rgui_buffers_replace(rgui_t *rgui)
+{
+   if (!rgui->fb_arena_shown)
+   {
+      rgui->fb_arena_shown = rgui->fb_arena;
+      rgui->fb_arena       = NULL;
+   }
+   rgui_buffers_release(rgui);
+}
+
+static void rgui_buffers_free(rgui_t *rgui)
+{
+   rgui_buffers_release(rgui);
+   if (rgui->fb_arena_shown)
+      memalign_free(rgui->fb_arena_shown);
+   rgui->fb_arena_shown = NULL;
 }
 
 bool rgui_is_video_config_equal(
@@ -8767,7 +8875,7 @@ static bool rgui_set_aspect_ratio(
    aspect_ratio_lock = RGUI_ASPECT_RATIO_LOCK_NONE;
 #endif
 
-   rgui_buffers_free(rgui);
+   rgui_buffers_replace(rgui);
 
    /* Cache new aspect ratio */
    rgui->menu_aspect_ratio = aspect_ratio;
@@ -9346,7 +9454,8 @@ static void rgui_free(void *data)
    rgui->upscale_map_width     = 0;
 }
 
-static void rgui_set_texture_frame(video_driver_state_t *video_st,
+static void rgui_set_texture_frame(rgui_t *rgui,
+      video_driver_state_t *video_st,
       const void *frame, bool rgb32,
       unsigned dims, float alpha)
 {
@@ -9354,6 +9463,12 @@ static void rgui_set_texture_frame(video_driver_state_t *video_st,
          && video_st->poke->set_texture_frame)
       video_st->poke->set_texture_frame(video_st->data,
             frame, rgb32, dims, alpha);
+   /* The driver has let go of what it had before */
+   if (rgui->fb_arena_shown)
+   {
+      memalign_free(rgui->fb_arena_shown);
+      rgui->fb_arena_shown = NULL;
+   }
 }
 
 RGUI_NOINLINE static void rgui_upscale_map(rgui_t *rgui,
@@ -9377,7 +9492,8 @@ static void rgui_set_texture(void *data)
    video_driver_state_t *video_st  = video_state_get_ptr();
    settings_t            *settings = config_get_ptr();
    gfx_display_t          *p_disp  = disp_get_ptr();
-#if defined(DINGUX)
+#if defined(DINGUX) || defined(GEKKO)
+   /* On GEKKO the GPU scales it, from tiles that hold RGUI's own size */
    unsigned internal_upscale_level = RGUI_UPSCALE_NONE;
 #else
    unsigned internal_upscale_level = settings->uints.menu_rgui_internal_upscale_level;
@@ -9388,7 +9504,7 @@ static void rgui_set_texture(void *data)
    {
       memset(rgui->frame_buf.data, 0,
             (size_t)VIDEO_SCALE_AREA(p_disp->framebuf_dims) * sizeof(uint16_t));
-      rgui_set_texture_frame(video_st, rgui->frame_buf.data,
+      rgui_set_texture_frame(rgui, video_st, rgui->frame_buf.data,
             false, p_disp->framebuf_dims, 1.0f);
       rgui->flags   &= ~RGUI_FLAG_FB_LENT;
       p_disp->flags |= GFX_DISP_FLAG_FB_DIRTY;
@@ -9415,7 +9531,7 @@ static void rgui_set_texture(void *data)
    p_disp->flags         &= ~GFX_DISP_FLAG_FB_DIRTY;
 
    if (internal_upscale_level == RGUI_UPSCALE_NONE)
-      rgui_set_texture_frame(video_st, rgui->frame_buf.data,
+      rgui_set_texture_frame(rgui, video_st, rgui->frame_buf.data,
             false, p_disp->framebuf_dims, 1.0f);
    else
    {
@@ -9427,7 +9543,7 @@ static void rgui_set_texture(void *data)
       /* If viewport is currently the same size (or smaller)
        * than the menu framebuffer, no scaling is required */
       if ((VIDEO_SCALE_W(vp.dims) <= fb_width) && (VIDEO_SCALE_H(vp.dims) <= fb_height))
-         rgui_set_texture_frame(video_st, rgui->frame_buf.data,
+         rgui_set_texture_frame(rgui, video_st, rgui->frame_buf.data,
                false, p_disp->framebuf_dims, 1.0f);
       else
       {
@@ -9530,7 +9646,7 @@ static void rgui_set_texture(void *data)
          }
 
          /* Draw upscaled texture */
-         rgui_set_texture_frame(video_st, out_frame,
+         rgui_set_texture_frame(rgui, video_st, out_frame,
             false, VIDEO_SCALE_PACK(out_width, out_height), 1.0f);
       }
    }
@@ -9543,7 +9659,7 @@ upscale_failed:
    configuration_set_uint(settings,
          settings->uints.menu_rgui_internal_upscale_level,
          RGUI_UPSCALE_NONE);
-   rgui_set_texture_frame(video_st, rgui->frame_buf.data,
+   rgui_set_texture_frame(rgui, video_st, rgui->frame_buf.data,
          false, p_disp->framebuf_dims, 1.0f);
 }
 

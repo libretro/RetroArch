@@ -10,13 +10,14 @@ LIBRETRO_COMM_DIR := $(RARCH_DIR)/libretro-common
 SOURCES := \
 	wii_handshake_test.c \
 	$(LIBRETRO_COMM_DIR)/compat/compat_strl.c \
-	$(LIBRETRO_COMM_DIR)/features/features_cpu.c
+	$(LIBRETRO_COMM_DIR)/features/features_cpu.c \
+	$(LIBRETRO_COMM_DIR)/time/rtime.c
 
 OBJS := $(call sample_objs,$(SOURCES:.c=.o))
 
 CFLAGS  += -Wall -std=gnu99 -g1 -O1 -D_GNU_SOURCE -DHAVE_HID \
            -I$(RARCH_DIR) -I$(LIBRETRO_COMM_DIR)/include
-LDFLAGS += -lm
+LDFLAGS += -lpthread -lm
 
 ifneq ($(SANITIZER),)
    CFLAGS  := -fsanitize=$(SANITIZER) -fno-omit-frame-pointer $(CFLAGS)

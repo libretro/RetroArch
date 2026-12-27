@@ -25,6 +25,9 @@
 
 #include <stdint.h>
 #include <math.h>
+#ifdef __MINGW32__
+#include <compat/mingw_math.h>
+#endif
 
 #include <retro_common_api.h>
 

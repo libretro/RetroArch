@@ -14,6 +14,13 @@
 #include <net/net_compat.h>
 #include <net/net_socket.h>
 #include <retro_timers.h>
+#include "../../../input/remote_retropad_sender.h"
+#include "../../../input/remote_retropad_hold.h"
+#include "../../../input/remote_retropad_bar.h"
+/* Let the OS choose a free control port, even when a real receiver runs. */
+static uint16_t test_control_port;
+#define REMOTE_PAD_LAN_PORT test_control_port
+#include "../../../input/remote_retropad_lan.h"
 #include <features/features_cpu.h>
 
 void retro_init(void);
@@ -185,6 +192,244 @@ static unsigned frames_of(int device, int id, int state, unsigned from,
    return n;
 }
 
+/* A separate control socket, a virtual clock, and no broadcast. */
+static void test_toolbar(void)
+{
+   struct remote_bar bar = {0};
+   unsigned chord = (1u << RETRO_DEVICE_ID_JOYPAD_L3) | (1u << RETRO_DEVICE_ID_JOYPAD_R3);
+   int i, orientation;
+   for (orientation = 0; orientation < 2; orientation++)
+   {
+      int w = orientation ? 640 : 1080;
+      int h = orientation ? 1080 : 640;
+      struct remote_bar_rect r = remote_bar_bounds(w, h, 1);
+      CHECK(remote_bar_hit(w, h, 0, w / 2, r.y + 1) == REMOTE_BAR_HANDLE,
+            "collapsed handle");
+      CHECK(!remote_bar_hit(w, h, 1, r.x + 5 * r.w, r.y), "outside toolbar");
+      for (i = 0; i < 5; i++)
+         CHECK(remote_bar_hit(w, h, 1, r.x + i * r.w + r.w / 2,
+               r.y + r.h / 2) == i + 1, "hit toolbar item %d", i);
+   }
+   CHECK(!remote_bar_pointer(&bar, 1, 0, 1)
+         && !remote_bar_pointer(&bar, 1, REMOTE_BAR_EXIT, 2),
+         "gameplay drag stays on pad");
+   remote_bar_pointer(&bar, 0, 0, 3);
+   CHECK(remote_bar_pointer(&bar, 1, REMOTE_BAR_EXIT, 4)
+         && remote_bar_pointer(&bar, 2, 0, 5)
+         && remote_bar_pointer(&bar, 0, 0, 6) && !bar.action,
+         "second finger cancels and consumes toolbar tap");
+   remote_bar_pointer(&bar, 1, REMOTE_BAR_NEXT, 7);
+   remote_bar_pointer(&bar, 1, REMOTE_BAR_AUTO, 8);
+   remote_bar_pointer(&bar, 0, 0, 9);
+   CHECK(!bar.action, "drag cancels tap");
+   remote_bar_pointer(&bar, 1, REMOTE_BAR_NEXT, 10);
+   CHECK(!bar.action, "wait for release");
+   remote_bar_pointer(&bar, 0, 0, 11);
+   CHECK(bar.action == REMOTE_BAR_NEXT, "tap selects next layout");
+   bar.action = 0;
+   remote_bar_keys(&bar, chord, false, 100);
+   CHECK(!bar.navigating, "short chord stays in gameplay");
+   remote_bar_keys(&bar, chord, false, 600100);
+   CHECK(bar.navigating && bar.focus == REMOTE_BAR_NEXT, "open with both sticks");
+   remote_bar_keys(&bar, 1u << RETRO_DEVICE_ID_JOYPAD_RIGHT, false, 600200);
+   remote_bar_keys(&bar, 1u << RETRO_DEVICE_ID_JOYPAD_RIGHT, false, 600300);
+   remote_bar_keys(&bar, 1u << RETRO_DEVICE_ID_JOYPAD_B, true, 600400);
+   CHECK(bar.action == REMOTE_BAR_AUTO, "one step per press, swapped confirm");
+   remote_bar_keys(&bar, 1u << RETRO_DEVICE_ID_JOYPAD_B, true, 4600400);
+   CHECK(!bar.until && !bar.navigating && bar.drain, "timeout waits for release");
+   remote_bar_keys(&bar, 0, true, 4600500);
+   CHECK(!bar.drain, "resume on neutral");
+}
+
+static void test_exit_hold(void)
+{
+   struct remote_pad_hold hold = {0};
+   unsigned i;
+   remote_pad_hold_poll(&hold, 1, false, 0, 0, 0);
+   remote_pad_hold_poll(&hold, 1, false, 0, 0, 1499999);
+   remote_pad_hold_poll(&hold, 0, false, 0, 0, 1500000);
+   CHECK(!hold.leave, "short hold stays in Remote RetroPad");
+
+   for (i = 0; i < 3; i++)
+   {
+      remote_pad_hold_poll(&hold, 1, false, 0, 0, 0);
+      remote_pad_hold_poll(&hold, 1, false, 0, 0, 1500000);
+      remote_pad_hold_poll(&hold, i == 0 ? 2 : 1, i == 1,
+            i == 2 ? 3000 : 0, 0, 1600000);
+      remote_pad_hold_poll(&hold, 1, false, 0, 0, 4000000);
+      remote_pad_hold_poll(&hold, 0, false, 0, 0, 4100000);
+      CHECK(!hold.leave, "extra finger, control or drag cancels until release (%u)", i);
+   }
+
+   remote_pad_hold_poll(&hold, 1, false, 0, 0, 5000000);
+   remote_pad_hold_poll(&hold, 1, false, -100, 100, 6500000);
+   CHECK(hold.notify && !hold.leave, "prompt before release with minor drift");
+   hold.notify = false;
+   remote_pad_hold_poll(&hold, 1, false, 0, 0, 7000000);
+   CHECK(!hold.notify && !hold.leave, "prompt only once");
+   remote_pad_hold_poll(&hold, 0, false, 0, 0, 7100000);
+   CHECK(hold.leave, "exit on release");
+}
+
+static void test_named_discovery(void)
+{
+   struct remote_pad_packet packet = {0};
+   char name[REMOTE_PAD_NAME_SIZE];
+   packet.magic = htonl(REMOTE_PAD_LAN_REPLY);
+   packet.port[2] = htons(55402);
+   packet.port[15] = htons(55415);
+   remote_pad_pack_name(&packet, "");
+   CHECK(packet.magic == htonl(REMOTE_PAD_LAN_REPLY), "unnamed reply stays legacy");
+   remote_pad_pack_name(&packet, "Living Room");
+   CHECK(sizeof(packet) == 40 && packet.magic == htonl(REMOTE_PAD_LAN_NAMED),
+         "fixed size named reply");
+   CHECK(remote_pad_unpack_name(&packet, name) && !strcmp(name, "Living Room")
+         && !packet.port[0] && packet.port[2] == htons(55402)
+         && !packet.port[14] && packet.port[15] == htons(55415),
+         "sparse player list survives name encoding");
+   packet.port[2] = htons(1234);
+   remote_pad_pack_name(&packet, "Test");
+   CHECK(packet.magic == htonl(REMOTE_PAD_LAN_REPLY), "irregular ports keep legacy list");
+   packet.port[0] = htons(65535);
+   packet.port[1] = htons(2);
+   memset(packet.port + 2, 0, REMOTE_PAD_NAME_SIZE);
+   CHECK(!remote_pad_unpack_name(&packet, name), "reject wrapped port");
+   packet.port[0] = htons(55400);
+   memset(packet.port + 2, 'x', REMOTE_PAD_NAME_SIZE);
+   CHECK(!remote_pad_unpack_name(&packet, name), "reject unterminated name");
+   CHECK(!remote_pad_name_valid("bad\nname"), "reject control characters");
+}
+
+static void test_heartbeat(unsigned port)
+{
+   struct remote_pad_link link = {0};
+   struct remote_pad_packet packet;
+   struct sockaddr_in target, from;
+   socklen_t len = sizeof(from);
+   int server = remote_pad_lan_socket(false);
+   link.fd = remote_pad_lan_socket(false);
+   CHECK(server >= 0 && link.fd >= 0, "control sockets");
+   if (server < 0 || link.fd < 0)
+      goto done;
+   if (getsockname(server, (struct sockaddr*)&from, &len) != 0)
+   {
+      CHECK(false, "control socket address");
+      goto done;
+   }
+   test_control_port = ntohs(from.sin_port);
+   memset(&target, 0, sizeof(target));
+   target.sin_family = AF_INET;
+   target.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+   target.sin_port = htons(port);
+   CHECK(!remote_pad_heartbeat(&link, &target, 1000000), "unconfirmed");
+   retro_sleep(5);
+   if (!remote_pad_read(server, &from, &packet))
+   {
+      CHECK(false, "no heartbeat query");
+      goto done;
+   }
+   CHECK(packet.magic == htonl(REMOTE_PAD_LAN_QUERY), "query magic");
+   CHECK(!packet.port[0], "manual layouts omit request");
+   packet.magic = htonl(REMOTE_PAD_LAN_REPLY);
+   packet.port[1] = htons(port + 1);
+   sendto(server, (const char*)&packet, sizeof(packet), 0,
+         (struct sockaddr*)&from, sizeof(from));
+   packet.port[1] = htons(port);
+   packet.ticket++;
+   sendto(server, (const char*)&packet, sizeof(packet), 0,
+         (struct sockaddr*)&from, sizeof(from));
+   retro_sleep(5);
+   CHECK(!remote_pad_heartbeat(&link, &target, 1100000), "wrong player or ticket");
+   packet.ticket--;
+   sendto(server, (const char*)&packet, sizeof(packet), 0,
+         (struct sockaddr*)&from, sizeof(from));
+   retro_sleep(5);
+   CHECK(remote_pad_heartbeat(&link, &target, 1200000) == 1, "acknowledgement");
+   CHECK(!remote_pad_heartbeat(&link, &target, 1300000), "duplicate notice");
+   CHECK(remote_pad_heartbeat(&link, &target, 4700000) == -1, "timeout");
+   retro_sleep(5);
+   CHECK(remote_pad_read(server, &from, &packet), "retry after timeout");
+   packet.magic = htonl(REMOTE_PAD_LAN_REPLY);
+   packet.port[1] = htons(port);
+   sendto(server, (const char*)&packet, sizeof(packet), 0,
+         (struct sockaddr*)&from, sizeof(from));
+   retro_sleep(5);
+   CHECK(remote_pad_heartbeat(&link, &target, 4800000) == 1, "recovery");
+   link.layout_port = target.sin_port;
+   remote_pad_heartbeat(&link, &target, 5800000);
+   retro_sleep(5);
+   CHECK(remote_pad_read(server, &from, &packet), "automatic heartbeat");
+   CHECK(packet.port[0] == target.sin_port && !memcmp(packet.port + 1, "PAD1", 4),
+         "request layout for selected player");
+   packet.magic = htonl(REMOTE_PAD_LAN_LAYOUT);
+   memset(packet.port + 1, 'x', REMOTE_PAD_LAYOUT_SIZE);
+   sendto(server, (const char*)&packet, sizeof(packet), 0,
+         (struct sockaddr*)&from, sizeof(from));
+   retro_sleep(5);
+   remote_pad_heartbeat(&link, &target, 5900000);
+   CHECK(!link.layout_pending && link.last == 4800000, "reject unterminated layout");
+   memcpy(packet.port + 1, "builtin:snes", sizeof("builtin:snes"));
+   sendto(server, (const char*)&packet, sizeof(packet), 0,
+         (struct sockaddr*)&from, sizeof(from));
+   retro_sleep(5);
+   remote_pad_heartbeat(&link, &target, 6000000);
+   CHECK(link.layout_pending && !strcmp(link.layout, "builtin:snes"), "receive layout");
+   link.layout_pending = false;
+   packet.magic = htonl(REMOTE_PAD_LAN_REPLY);
+   memset(packet.port + 1, 0, REMOTE_PAD_LAYOUT_SIZE);
+   sendto(server, (const char*)&packet, sizeof(packet), 0,
+         (struct sockaddr*)&from, sizeof(from));
+   retro_sleep(5);
+   remote_pad_heartbeat(&link, &target, 6100000);
+   CHECK(link.layout_pending && !link.layout[0], "legacy fallback");
+done:
+   if (server >= 0)
+      socket_close(server);
+   if (link.fd >= 0)
+      socket_close(link.fd);
+}
+
+static void test_frontend(unsigned port)
+{
+   struct remote_pad_sender pad;
+   const int16_t axes[4] = {-32768, 32767, -42, 42};
+   char target[32];
+   unsigned i;
+   CHECK(sizeof(struct message) == sizeof(struct remote_message), "wire size");
+   CHECK(!remote_pad_open(&pad, "127.0.0.1:65536"), "port overflow");
+   CHECK(!remote_pad_open(&pad, "127.0.0.1:0"), "zero port");
+   CHECK(!remote_pad_open(&pad, "127.0.0.256"), "bad address");
+   snprintf(target, sizeof(target), "127.0.0.1:%u", port);
+   if (!remote_pad_open(&pad, target))
+   {
+      CHECK(false, "frontend socket");
+      return;
+   }
+   for (i = 0; i <= 40; i++)
+   {
+      unsigned j = 0;
+      struct message m;
+      unsigned expected = (i == 0 || i == 5 || i == 15 || i == 30 || i == 40)
+         ? 20 : 0;
+      if (i == 40)
+         remote_pad_close(&pad);
+      else
+         CHECK(remote_pad_send(&pad, 0xffff, axes), "frontend send");
+      retro_sleep(2);
+      while (recv(fd, (char*)&m, sizeof(m), 0) == sizeof(m))
+      {
+         CHECK(j < 20 && !m.port
+               && m.device == (j < 16 ? RETRO_DEVICE_JOYPAD : RETRO_DEVICE_ANALOG)
+               && m.index == (int)(j < 16 ? 0 : (j - 16) / 2)
+               && m.id == (int)(j < 16 ? j : j & 1)
+               && (int16_t)m.state == (i == 40 ? 0 : j < 16 ? 1 : axes[j-16]),
+               "frame %u control %u", i, j);
+         j++;
+      }
+      CHECK(j == expected, "frame %u: %u packets, want %u", i, j, expected);
+   }
+}
+
 int main(void)
 {
    void *addr = NULL;
@@ -198,8 +443,14 @@ int main(void)
       printf("FAIL net_retropad_repeat_test: no socket on port %u\n", port);
       return 1;
    }
+   freeaddrinfo_retro((struct addrinfo*)addr);
    snprintf(port_text, sizeof(port_text), "%u", port);
 
+   test_toolbar();
+   test_exit_hold();
+   test_named_discovery();
+   test_heartbeat(port);
+   test_frontend(port);
    retro_set_environment(environment);
    retro_set_video_refresh(video);
    retro_set_audio_sample(audio);

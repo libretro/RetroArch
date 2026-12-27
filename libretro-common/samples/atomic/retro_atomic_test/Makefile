@@ -21,7 +21,7 @@ ifeq ($(HAVE_THREADS),1)
    LDFLAGS += -lpthread
    # rthreads.c uses clock_gettime + CLOCK_REALTIME on Linux glibc; on
    # older glibc those live in -lrt.  Harmless on newer glibc.
-   LDFLAGS += -lrt
+   LDFLAGS += $(LIBRT)
 endif
 
 OBJS := $(call sample_objs,$(SOURCES:.c=.o))

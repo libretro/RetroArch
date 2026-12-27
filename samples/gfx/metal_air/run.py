@@ -134,7 +134,7 @@ def picture(preset, threaded, binary):
     # few lines more or less from one run to the next
     keys = dict(video_driver=args.driver, video_scale=2, video_threaded=threaded, video_vsync=False, video_fullscreen=False,
                 video_font_enable=False, menu_enable_widgets=False, video_smooth=False, video_gpu_screenshot=True,
-                video_shader_enable=True, video_hdr_mode=0, input_driver="null", input_joypad_driver="null", audio_driver="null",
+                video_shader_enable=True, video_shader_deferred_loading=False, video_hdr_mode=0, input_driver="null", input_joypad_driver="null", audio_driver="null",
                 menu_driver="null", config_save_on_exit=False, pause_nonactive=False,
                 savefile_directory=base, savestate_directory=base, system_directory=base, screenshot_directory=base)
     config = base / "retroarch.cfg"

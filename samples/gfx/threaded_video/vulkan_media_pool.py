@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory(prefix="vulkan-media-pool-") as directory:
     if sdk.is_dir():
         shutil.copytree(sdk, tmp / "vk_video")
     types = []
-    for name in ("vk_texture", "vk_media_version", "vk_media_pool", "vk_stream_state", "vk_planar_atlas_slot", "vk_planar_atlas"):
+    for name in ("vk_mask_batch", "vk_texture", "vk_media_version", "vk_media_pool", "vk_stream_state", "vk_planar_atlas_slot", "vk_planar_atlas"):
         start = source.index("struct " + name + "\n{")
         types.append(source[start:source.index("\n};", start) + 3])
     driver = (root / "gfx/video_driver.h").read_text(encoding="utf-8")
@@ -44,6 +44,7 @@ with tempfile.TemporaryDirectory(prefix="vulkan-media-pool-") as directory:
     types.append(driver[start:driver.index("\n};", start) + 3])
     (tmp / "pool_types.inc").write_text("\n".join(types) + "\n", encoding="utf-8")
     signatures = (
+        "static bool vulkan_bind_mask_range(",
         "static void vulkan_destroy_texture(",
         "static void vulkan_media_history_retain(",
         "static void vulkan_media_history_release(",

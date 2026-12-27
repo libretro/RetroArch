@@ -67,6 +67,10 @@
 #include "../../record/record_driver.h"
 #include "../../verbosity.h"
 #include "../common/gl2_common.h"
+#ifdef HAVE_THREADS
+#include <queues/task_queue.h>
+#include <rthreads/rthreads.h>
+#endif
 #if defined(_WIN32) && !defined(HAVE_OPENGLES) && !defined(HAVE_PSGL)
 #include <features/features_cpu.h>
 #include "../common/gl2_icon_mip.h"
@@ -413,15 +417,27 @@ typedef struct __GLsync *GLsync;
 #endif
 #endif
 
-#if (!defined(HAVE_OPENGLES) || defined(HAVE_OPENGLES3))
-#ifdef GL_PIXEL_PACK_BUFFER
-#define HAVE_GL_ASYNC_READBACK
+#ifdef GL_RECORD_ASYNC
+/* A GLES 3 build may be given a GLES 2 context */
+static bool gl2_record_supported(const gl2_t *gl)
+{
+#ifdef HAVE_OPENGLES
+   return (gl->flags & GL2_FLAG_HAVE_SYNC) ? true : false;
+#else
+   (void)gl;
+   return true;
 #endif
-#endif
+}
 
-/* Forward declaration for lazy init in read_viewport */
-static bool gl2_init_pbo_readback(gl2_t *gl);
-static void gl2_free_pbo_readback(gl2_t *gl);
+/* The frames from here on are read into buffers for a recording */
+static void gl2_record_start(gl2_t *gl)
+{
+   if ((gl->flags & GL2_FLAG_PBO_READBACK_ENABLE) || !gl2_record_supported(gl))
+      return;
+   gl_record_start(&gl->record);
+   gl->flags |= GL2_FLAG_PBO_READBACK_ENABLE;
+}
+#endif
 
 #if defined(HAVE_PSGL)
 #define gl2_fb_texture_2d(a, b, c, d, e) glFramebufferTexture2DOES(a, b, c, d, e)
@@ -3088,100 +3104,6 @@ static void gl2_renderchain_bind_prev_texture(
    }
 }
 
-#ifdef HAVE_GL_ASYNC_READBACK
-/* bgrx: write 32-bit BGRX (read_viewport_bgrx) instead of BGR24. */
-static bool gl2_read_pbo(gl2_t *gl, uint8_t *buffer, bool bgrx)
-{
-   const uint8_t *ptr = NULL;
-#ifdef HAVE_OPENGLES3
-   size_t num_pixels = VIDEO_SCALE_AREA(gl->vp.dims);
-#endif
-
-   /* Don't readback if we're in menu mode.
-    * We haven't buffered up enough frames yet, come back later. */
-   if (!gl->pbo_readback_valid[gl->pbo_readback_index])
-      return false;
-
-#ifdef GL2_HW_RING_SYNC
-   /* Four frames behind is usually done; when the GPU is further back
-    * than that the frame is left for the next readback rather than
-    * waited on in the map. */
-   if (gl->pbo_readback_sync[gl->pbo_readback_index])
-   {
-      GLsync sync = (GLsync)gl->pbo_readback_sync[gl->pbo_readback_index];
-      GLenum status = glClientWaitSync(sync, 0, 0);
-      if (status != GL_ALREADY_SIGNALED && status != GL_CONDITION_SATISFIED)
-         return false;
-      glDeleteSync(sync);
-      gl->pbo_readback_sync[gl->pbo_readback_index] = NULL;
-   }
-#endif
-
-   gl->pbo_readback_valid[gl->pbo_readback_index] = false;
-   glBindBuffer(GL_PIXEL_PACK_BUFFER,
-         gl->pbo_readback[gl->pbo_readback_index]);
-
-#ifdef HAVE_OPENGLES3
-   /* Slower path, but should work on all implementations at least. */
-   ptr        = (const uint8_t*)glMapBufferRange(GL_PIXEL_PACK_BUFFER,
-         0, num_pixels * sizeof(uint32_t), GL_MAP_READ_BIT);
-
-   if (ptr)
-   {
-      /* Clamp to the region glReadPixels actually wrote
-       * (see gl2_renderchain_readback). */
-      unsigned rb_w = MIN(VIDEO_SCALE_W(gl->vp.dims),
-            VIDEO_SCALE_W(gl->video_dims));
-      unsigned rb_h = MIN(VIDEO_SCALE_H(gl->vp.dims),
-            VIDEO_SCALE_H(gl->video_dims));
-      if (bgrx)
-         video_frame_copy_to_bgrx(buffer, VIDEO_SCALE_W(gl->vp.dims),
-               VIDEO_SCALE_H(gl->vp.dims), ptr, rb_w * 4, rb_w, rb_h, true);
-      else
-         video_frame_convert_rgba_to_bgr(
-               (const void*)ptr,
-               buffer,
-               rb_w * sizeof(uint32_t),
-               rb_w * 3,
-               rb_w,
-               rb_h);
-   }
-#else
-   ptr = (const uint8_t*)glMapBuffer(GL_PIXEL_PACK_BUFFER, GL_READ_ONLY);
-   if (ptr && bgrx)
-   {
-      /* Already BGRA (GL_BGRA readback): rows are copied as-is. */
-      unsigned rb_w = MIN(VIDEO_SCALE_W(gl->vp.dims),
-            VIDEO_SCALE_W(gl->video_dims));
-      unsigned rb_h = MIN(VIDEO_SCALE_H(gl->vp.dims),
-            VIDEO_SCALE_H(gl->video_dims));
-      video_frame_copy_to_bgrx(buffer, VIDEO_SCALE_W(gl->vp.dims),
-            VIDEO_SCALE_H(gl->vp.dims), ptr, rb_w * 4, rb_w, rb_h, false);
-   }
-   else if (ptr)
-   {
-      struct scaler_ctx *ctx = &gl->pbo_readback_scaler;
-      scaler_ctx_scale_direct(ctx, buffer, ptr);
-   }
-#endif
-
-   if (!ptr)
-   {
-      RARCH_ERR("[GL] Failed to map pixel unpack buffer.\n");
-      glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-      return false;
-   }
-
-   if (!glUnmapBuffer(GL_PIXEL_PACK_BUFFER))
-   {
-      glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-      return false;
-   }
-   glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-   return true;
-}
-#endif
-
 static void gl2_capture_viewport(gl2_t *gl);
 
 static bool gl2_renderchain_read_viewport(
@@ -3191,31 +3113,12 @@ static bool gl2_renderchain_read_viewport(
    if (gl->flags & GL2_FLAG_SHARED_CONTEXT_USE)
       gl->ctx_driver->bind_hw_render(gl->ctx_data, false);
 
-#ifdef HAVE_GL_ASYNC_READBACK
-   /* Lazy init / reinit: (re)initialize PBO readback when recording
-    * starts after driver init, or when viewport dimensions change. */
-   if (  !(gl->flags & GL2_FLAG_PBO_READBACK_ENABLE)
-       || (unsigned)gl->pbo_readback_scaler.in_width  != VIDEO_SCALE_W(gl->vp.dims)
-       || (unsigned)gl->pbo_readback_scaler.in_height != VIDEO_SCALE_H(gl->vp.dims))
-   {
-      if (gl->flags & GL2_FLAG_GPU_RECORDING)
-      {
-         /* Tear down old PBO resources before reinitializing */
-         if (gl->flags & GL2_FLAG_PBO_READBACK_ENABLE)
-         {
-            gl2_free_pbo_readback(gl);
-         }
-         gl->flags |= GL2_FLAG_PBO_READBACK_ENABLE;
-         if (gl2_init_pbo_readback(gl))
-            RARCH_LOG("[GL] (Re)initialized async PBO readback for recording.\n");
-      }
-   }
-#endif
-
-#ifdef HAVE_GL_ASYNC_READBACK
+#ifdef GL_RECORD_ASYNC
+   if (gl->flags & GL2_FLAG_GPU_RECORDING)
+      gl2_record_start(gl);
    if (gl->flags & GL2_FLAG_PBO_READBACK_ENABLE)
    {
-      if (!gl2_read_pbo(gl, buffer, bgrx))
+      if (!gl_record_next(&gl->record, gl->vp.dims, buffer, bgrx))
          goto error;
    }
    else
@@ -3496,13 +3399,9 @@ static void gl2_renderchain_copy_frame(
 }
 
 #if !defined(HAVE_OPENGLES2) && !defined(HAVE_PSGL)
-#define gl2_renderchain_bind_pbo(idx) glBindBuffer(GL_PIXEL_PACK_BUFFER, (GLuint)idx)
 #define gl2_renderchain_unbind_pbo()  glBindBuffer(GL_PIXEL_PACK_BUFFER, 0)
-#define gl2_renderchain_init_pbo(size, data) glBufferData(GL_PIXEL_PACK_BUFFER, size, (const GLvoid*)data, GL_STREAM_READ)
 #else
-#define gl2_renderchain_bind_pbo(idx)
 #define gl2_renderchain_unbind_pbo()
-#define gl2_renderchain_init_pbo(size, data)
 #endif
 
 static void gl2_renderchain_readback(
@@ -4070,6 +3969,30 @@ static bool gl_shader_driver_init(video_shader_ctx_init_t *init)
    return true;
 }
 
+#if defined(GL2_VIEWS) && defined(HAVE_THREADS)
+/* Whether a preset can be built beside the frames: it takes a task's
+ * thread and a context driver that makes shared contexts. On the thread
+ * that draws, with the window's context current. */
+static bool gl2_load_ctx_get(gl2_t *gl)
+{
+   const gfx_ctx_driver_t *ctx = gl->ctx_driver;
+   if (gl->load_ctx_ready)
+      return task_queue_is_threaded();
+   if (     gl->load_ctx_refused
+         || !task_queue_is_threaded()
+         || !ctx->shared_context_new
+         || !ctx->shared_context_bind
+         || !ctx->shared_context_free)
+      return false;
+   gl->load_ctx_ready   = ctx->shared_context_new(gl->ctx_data,
+         &gl->load_ctx);
+   gl->load_ctx_refused = !gl->load_ctx_ready;
+   if (gl->load_ctx_refused)
+      RARCH_WARN("[GL] No shared context: presets are built between frames.\n");
+   return gl->load_ctx_ready;
+}
+#endif
+
 static bool gl2_shader_init(gl2_t *gl, const gfx_ctx_driver_t *ctx_driver,
       struct retro_hw_render_callback *hwr
       )
@@ -4087,6 +4010,15 @@ static bool gl2_shader_init(gl2_t *gl, const gfx_ctx_driver_t *ctx_driver,
       RARCH_ERR("[GL] Couldn't find any supported shader backend! Continuing without shaders.\n");
       return true;
    }
+
+#if defined(GL2_VIEWS) && defined(HAVE_THREADS)
+   /* The frontend loads one that is left, beside the frames */
+   if (     gl->video_info.shader_later
+         && shader_path && *shader_path
+         && type == parse_type && type == RARCH_SHADER_GLSL
+         && gl2_load_ctx_get(gl))
+      shader_path = NULL;
+#endif
 
    if (type != parse_type)
    {
@@ -4760,72 +4692,35 @@ static INLINE void gl2_draw_texture(gl2_t *gl)
 }
 #endif
 
-static void gl2_pbo_async_readback(gl2_t *gl);
-
-/* The recording's per-frame async readback, or its teardown once
- * recording has stopped. skip_in_menu: don't read back while the menu
- * is drawn. */
+/* The frame drawn, for the recording, whose buffers go once it has
+ * stopped. skip_in_menu: not while the menu is drawn, for which the
+ * recording has the frame before it again. */
 static void gl2_record_readback(gl2_t *gl, bool skip_in_menu)
 {
+#ifdef GL_RECORD_ASYNC
+   int slot;
    if (!(gl->flags & GL2_FLAG_PBO_READBACK_ENABLE))
       return;
-
    if (!(gl->flags & GL2_FLAG_GPU_RECORDING))
    {
-      gl2_free_pbo_readback(gl);
+      gl_record_free(&gl->record);
       gl->flags &= ~GL2_FLAG_PBO_READBACK_ENABLE;
+      return;
    }
 #ifdef HAVE_MENU
-   else if (skip_in_menu && (gl->flags & GL2_FLAG_MENU_TEXTURE_ENABLE))
-      ;
+   if (skip_in_menu && (gl->flags & GL2_FLAG_MENU_TEXTURE_ENABLE))
+      return;
 #endif
-   else
-      gl2_pbo_async_readback(gl);
-}
-
-static void gl2_pbo_async_readback(gl2_t *gl)
-{
-#ifdef HAVE_OPENGLES
-   GLenum fmt  = GL_RGBA;
-   GLenum type = GL_UNSIGNED_BYTE;
-#else
-   GLenum fmt  = GL_BGRA;
-   GLenum type = GL_UNSIGNED_INT_8_8_8_8_REV;
+   /* What gl2_renderchain_readback() reads */
+   slot = gl_record_bind(&gl->record, VIDEO_SCALE_PACK(
+            MIN(VIDEO_SCALE_W(gl->vp.dims), VIDEO_SCALE_W(gl->video_dims)),
+            MIN(VIDEO_SCALE_H(gl->vp.dims), VIDEO_SCALE_H(gl->video_dims))));
+   if (slot < 0)
+      return;
+   gl2_renderchain_readback(gl, 4, GL_RECORD_FMT, GL_RECORD_TYPE, NULL);
+   gl_record_put(&gl->record, slot, gl->vp.dims,
+         (gl->flags & GL2_FLAG_HAVE_SYNC) ? true : false);
 #endif
-
-#if !defined(HAVE_OPENGLES) && !defined(HAVE_PSGL)
-   /* Resize the destination before issuing a copy at the new extent. */
-   if ((unsigned)gl->pbo_readback_scaler.in_width != VIDEO_SCALE_W(gl->vp.dims)
-         || (unsigned)gl->pbo_readback_scaler.in_height != VIDEO_SCALE_H(gl->vp.dims))
-   {
-      gl2_free_pbo_readback(gl);
-      if (!gl2_init_pbo_readback(gl))
-      {
-         gl->flags &= ~GL2_FLAG_PBO_READBACK_ENABLE;
-         return;
-      }
-   }
-#endif
-
-   gl2_renderchain_bind_pbo(
-         gl->pbo_readback[gl->pbo_readback_index]);
-   gl->pbo_readback_valid[gl->pbo_readback_index] = true;
-
-   gl2_renderchain_readback(gl,
-         gl2_get_alignment(VIDEO_SCALE_W(gl->vp.dims) * sizeof(uint32_t)),
-         fmt, type, NULL);
-   gl2_renderchain_unbind_pbo();
-
-#ifdef GL2_HW_RING_SYNC
-   if (gl->flags & GL2_FLAG_HAVE_SYNC)
-   {
-      if (gl->pbo_readback_sync[gl->pbo_readback_index])
-         glDeleteSync((GLsync)gl->pbo_readback_sync[gl->pbo_readback_index]);
-      gl->pbo_readback_sync[gl->pbo_readback_index] =
-            (void*)glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-   }
-#endif
-   gl->pbo_readback_index = (gl->pbo_readback_index + 1) & 3;
 }
 
 /* GLSL 1.20 scRGB encode: mirror of the glcore / hdr_sm5 SDR branch
@@ -6115,8 +6010,6 @@ static void gl2_views_alpha(gl2_t *gl, unsigned alpha)
 
 static void gl2_views_own_unref(gl2_t *gl, void *data);
 static void *gl2_views_own_ref(void *data);
-static int gl2_views_own_step(gl2_t *gl, void *build,
-      void **tpl_out, bool *drawable);
 static void *gl2_views_image_create(gl2_t *gl, unsigned s);
 
 /* The views compositor, with these calls bound in. A view's chain is
@@ -6152,11 +6045,6 @@ static void *gl2_views_image_create(gl2_t *gl, unsigned s);
 #define VV_OWN_RETIRE(p, c, s, g)       (gl2_views_own_unref(p, c), true)
 #define VV_OWN_FREE(p, c)               gl2_views_own_unref(p, c)
 #define VV_OWN_CLONE(p, t)              gl2_views_own_ref(t)
-#define VV_OWN_HELD(p, t)               gl2_vv_own_named_hold((p)->views.own_named, t)
-#define VV_OWN_BEGIN(p, preset)         ((void)(p), gl_glsl_init_lent_begin(preset))
-#define VV_OWN_STEP(p, b, tpl, ok)      gl2_views_own_step(p, b, tpl, ok)
-#define VV_OWN_CANCEL(p, b)             ((void)(p), gl_glsl_init_lent_cancel(b))
-#define VV_OWN_REFUSED(p)               ((p)->shader != &gl_glsl_backend)
 #define VV_IMAGE_CREATE(p, s, xr)       gl2_views_image_create(p, s)
 #ifdef HAVE_VIDEO_WINDOWS
 #define VV_WINDOWS
@@ -6316,23 +6204,19 @@ static void gl2_views_own_unref(gl2_t *gl, void *data)
    free(own);
 }
 
-/* Advance a stepped lent build; on completion wrap it into an instance
- * of gl2_views_own_t with its passes' targets made as the main preset's
- * are. Does not free @build on failure (VV_OWN_CANCEL frees it). */
-static int gl2_views_own_step(gl2_t *gl, void *build,
-      void **tpl_out, bool *drawable)
+/* A screen's own preset @build, all made, as an instance with its
+ * passes' targets made as the main preset's are; NULL, @build freed,
+ * without the memory */
+static gl2_views_own_t *gl2_views_own_new(gl2_t *gl, void *build)
 {
    bool smooth;
-   gl2_views_own_t *own;
    const struct video_shader *preset;
-   int step = gl_glsl_init_lent_step(build);
-
-   if (step != VV_OWN_STEP_DONE)
-      return step;
-
-   own = (gl2_views_own_t*)calloc(1, sizeof(*own));
+   gl2_views_own_t *own = (gl2_views_own_t*)calloc(1, sizeof(*own));
    if (!own)
-      return VV_OWN_STEP_FAILED;
+   {
+      gl_glsl_backend.deinit(build);
+      return NULL;
+   }
 
    own->shader_data = build;
    own->refs        = 1;
@@ -6354,9 +6238,7 @@ static int gl2_views_own_step(gl2_t *gl, void *build,
    if (preset)
       RARCH_LOG("[GL] Screen preset made: %u passes of \"%s\".\n",
             preset->passes, preset->path);
-   *tpl_out  = own;
-   *drawable = gl2_views_own_ok(gl, own);
-   return VV_OWN_STEP_DONE;
+   return own;
 }
 
 /* View @v drawn through @own next, at @vp_dims, the passes that set no
@@ -8908,8 +8790,8 @@ static bool gl2_window_ui_fallback(gl2_t *gl,
  * shown, touches off-screen, until a frame draws them */
 static void gl2_windows_take(gl2_t *gl)
 {
-   static const video_views_layout_t no_layout;
-   static const video_views_map_t no_map;
+   static const video_views_layout_t no_layout = {0};
+   static const video_views_map_t no_map = {0};
    unsigned w;
    const gfx_ctx_window_driver_t *ctx = gl->ctx_driver->windows;
    if (!ctx || !ctx->take)
@@ -9508,7 +9390,6 @@ static bool gl2_frame(void *data, const void *frame,
       gfx_display_bloom_prepass(gl, video_info->frame_time);
 #endif
 #ifdef GL2_VIEWS
-   /* Before the frame binds what it draws into: a build binds its own */
    if (     gl->views.compose_failed
          && gl->views.compose_output_dims != video_info->dims)
    {
@@ -9524,11 +9405,6 @@ static bool gl2_frame(void *data, const void *frame,
       video_driver_views_without_blends(video_info, video_info->dims);
    views_placed        = gl2_views_placed(video_info);
    views_images_placed = gl2_views_images_placed(video_info);
-   /* A build leaves its own bound: the frame's, as it expects */
-   if (gl2_vv_own_build(gl, &gl->views.own, &video_info->views,
-            gl->views.own_named,
-            video_info->views.num_views && gl2_views_allowed(gl)))
-      gl2_renderchain_bind_backbuffer();
    /* Its image screens drawing stock: none, as no retire is refused */
    gl2_vv_own_take(gl, &gl->views.own, &gl->views.chains,
          &video_info->views, views_placed, views_images_placed);
@@ -10389,10 +10265,10 @@ static void gl2_free(void *data)
 
    scaler_ctx_gen_reset(&gl->scaler);
 
+#ifdef GL_RECORD_ASYNC
    if (gl->flags & GL2_FLAG_PBO_READBACK_ENABLE)
-   {
-      gl2_free_pbo_readback(gl);
-   }
+      gl_record_free(&gl->record);
+#endif
 
 #ifndef HAVE_OPENGLES
    if (gl->flags & GL2_FLAG_CORE_CONTEXT_IN_USE)
@@ -10409,6 +10285,10 @@ static void gl2_free(void *data)
    gl2_renderchain_deinit_hw_render(gl, (gl2_renderchain_data_t*)gl->renderchain_data);
    gl2_deinit_chain(gl);
 
+#if defined(GL2_VIEWS) && defined(HAVE_THREADS)
+   if (gl->load_ctx_ready)
+      gl->ctx_driver->shared_context_free(&gl->load_ctx);
+#endif
    if (gl->ctx_driver && gl->ctx_driver->destroy)
       gl->ctx_driver->destroy(gl->ctx_data);
    video_context_driver_free();
@@ -10614,77 +10494,6 @@ static INLINE void gl2_set_texture_fmts(gl2_t *gl, bool rgb32)
       gl->texture_type    = RARCH_GL_TEXTURE_TYPE16_565;
       gl->texture_fmt     = RARCH_GL_FORMAT16_565;
    }
-#endif
-}
-
-static void gl2_pbo_readback_free_syncs(gl2_t *gl)
-{
-#ifdef GL2_HW_RING_SYNC
-   int i;
-   for (i = 0; i < 4; i++)
-   {
-      if (gl->pbo_readback_sync[i])
-         glDeleteSync((GLsync)gl->pbo_readback_sync[i]);
-      gl->pbo_readback_sync[i] = NULL;
-   }
-#endif
-}
-
-static void gl2_free_pbo_readback(gl2_t *gl)
-{
-   gl2_pbo_readback_free_syncs(gl);
-   glDeleteBuffers(4, gl->pbo_readback);
-   scaler_ctx_gen_reset(&gl->pbo_readback_scaler);
-}
-
-static bool gl2_init_pbo_readback(gl2_t *gl)
-{
-#if !defined(HAVE_OPENGLES2) && !defined(HAVE_PSGL)
-   int i;
-
-   gl->pbo_readback_index = 0;
-   memset(gl->pbo_readback_valid, 0, sizeof(gl->pbo_readback_valid));
-   gl2_pbo_readback_free_syncs(gl);
-   glGenBuffers(4, gl->pbo_readback);
-
-   for (i = 0; i < 4; i++)
-   {
-      gl2_renderchain_bind_pbo(gl->pbo_readback[i]);
-      gl2_renderchain_init_pbo(VIDEO_SCALE_AREA(gl->vp.dims) * sizeof(uint32_t), NULL);
-   }
-   gl2_renderchain_unbind_pbo();
-
-   gl->pbo_readback_scaler.in_width  = VIDEO_SCALE_W(gl->vp.dims);
-   gl->pbo_readback_scaler.in_height = VIDEO_SCALE_H(gl->vp.dims);
-
-#ifndef HAVE_OPENGLES3
-   {
-      struct scaler_ctx *scaler = &gl->pbo_readback_scaler;
-      scaler->in_width          = VIDEO_SCALE_W(gl->vp.dims);
-      scaler->in_height         = VIDEO_SCALE_H(gl->vp.dims);
-      scaler->out_width         = VIDEO_SCALE_W(gl->vp.dims);
-      scaler->out_height        = VIDEO_SCALE_H(gl->vp.dims);
-      scaler->in_stride         = VIDEO_SCALE_W(gl->vp.dims) * sizeof(uint32_t);
-      scaler->out_stride        = VIDEO_SCALE_W(gl->vp.dims) * 3;
-      scaler->in_fmt            = SCALER_FMT_ARGB8888;
-      scaler->out_fmt           = SCALER_FMT_BGR24;
-      scaler->scaler_type       = SCALER_TYPE_POINT;
-
-      if (!scaler_ctx_gen_filter(scaler))
-      {
-         gl->flags             &= ~GL2_FLAG_PBO_READBACK_ENABLE;
-         RARCH_ERR("[GL] Failed to initialize pixel conversion for PBO.\n");
-         glDeleteBuffers(4, gl->pbo_readback);
-         return false;
-      }
-   }
-#endif
-
-   return true;
-#else
-   /* If none of these are bound, we have to assume
-    * we are not going to use PBOs */
-   return false;
 #endif
 }
 
@@ -10909,7 +10718,6 @@ static void *gl2_init(const video_info_t *video)
    unsigned full_x, full_y;
    unsigned shader_info_num;
    settings_t *settings                 = config_get_ptr();
-   bool video_gpu_record                = settings->bools.video_gpu_record;
    bool video_scale_integer             = settings->bools.video_scale_integer;
    int interval                         = 0;
    unsigned mip_level                   = 0;
@@ -10923,7 +10731,6 @@ static void *gl2_init(const video_info_t *video)
    const char *version                  = NULL;
    struct retro_hw_render_callback *hwr = NULL;
    char *error_string                   = NULL;
-   recording_state_t *recording_st      = recording_state_get_ptr();
    gl2_t *gl                            = (gl2_t*)calloc(1, sizeof(gl2_t));
    const gfx_ctx_driver_t *ctx_driver   = NULL;
 
@@ -11409,22 +11216,12 @@ static void *gl2_init(const video_info_t *video)
    }
 
 
-   /* Only bother with PBO readback if we're doing GPU recording.
-    * Check recording_st->enable and not
-    * driver.recording_data, because recording is
-    * not initialized yet.
-    */
-   if (  video_gpu_record
-      && recording_st->enable)
-   {
-      gl->flags |=  GL2_FLAG_PBO_READBACK_ENABLE;
-      if (gl2_init_pbo_readback(gl))
-      {
-         RARCH_LOG("[GL] Async PBO readback enabled.\n");
-      }
-   }
-   else
-      gl->flags &= ~GL2_FLAG_PBO_READBACK_ENABLE;
+#ifdef GL_RECORD_ASYNC
+   /* Enabled is what to ask for: the recording is not initialized yet */
+   if (     settings->bools.video_gpu_record
+         && recording_state_get_ptr()->enable)
+      gl2_record_start(gl);
+#endif
 
    if (!gl_check_error(&error_string))
    {
@@ -11610,49 +11407,14 @@ static void gl2_views_shader_changed(gl2_t *gl)
 }
 #endif
 
-static bool gl2_set_shader(void *data,
-      enum rarch_shader_type type, const char *path)
+#if defined(HAVE_GLSL) || defined(HAVE_CG)
+/* The preset that draws, and the targets of its passes, let go */
+static void gl2_shader_drop(gl2_t *gl)
 {
-#if defined(HAVE_GLSL) || defined(HAVE_CG)
-   unsigned textures;
-   video_shader_ctx_init_t init_data;
-   enum rarch_shader_type fallback;
-   gl2_t *gl                = (gl2_t*)data;
-   settings_t *settings     = config_get_ptr();
-   bool video_scale_integer = settings->bools.video_scale_integer;
-#ifdef HAVE_ODROIDGO2
-   bool video_smooth        = settings->bools.video_ctx_scaling ? false : settings->bools.video_smooth;
-#else
-   bool video_smooth        = settings->bools.video_smooth;
-#endif
-
-   if (!gl)
-      return false;
-
-   if (gl->flags & GL2_FLAG_SHARED_CONTEXT_USE)
-      gl->ctx_driver->bind_hw_render(gl->ctx_data, false);
-
-   fallback = gl2_get_fallback_shader_type(type);
-
-   if (fallback == RARCH_SHADER_NONE)
-   {
-      RARCH_ERR("[GL] No supported shader backend found.\n");
-      goto error;
-   }
-
-#if defined(HAVE_GLSL) || defined(HAVE_CG)
    gl2_media_shader_free(&gl->media_shader);
-#endif
    gl->shader->deinit(gl->shader_data);
-   gl->shader_data = NULL;
+   gl->shader_data            = NULL;
    gl->views.main_shader_data = NULL;
-
-   if (type != fallback)
-   {
-      RARCH_ERR("[GL] %s shader not supported, falling back to stock %s.\n",
-            video_shader_type_to_str(type), video_shader_type_to_str(fallback));
-      path = NULL;
-   }
 
    if (gl->flags & GL2_FLAG_FBO_INITED)
    {
@@ -11661,45 +11423,26 @@ static bool gl2_set_shader(void *data,
 
       glBindTexture(GL_TEXTURE_2D, gl->texture[gl->tex_index]);
    }
+}
 
-   init_data.shader_type             = fallback;
-   init_data.path                    = path;
-   init_data.shader                  = NULL;
-   init_data.data                    = gl;
-   init_data.shader_data             = NULL;
-   init_data.gl.core_context_enabled = false;
-
-   if (!gl_shader_driver_init(&init_data))
-   {
-      init_data.path   = NULL;
-
-      gl_shader_driver_init(&init_data);
-
-      gl->shader       = init_data.shader;
-      gl->shader_data  = init_data.shader_data;
-      gl->views.preset = false;
-      gl->views.main_shader_data = init_data.shader_data;
-#ifdef GL2_VIEWS
-      gl2_views_shader_changed(gl);
-      if (!gl->views.chains.count)
-         retro_atomic_store_release_int(&gl->views.fallback,
-               gl2_views_whole(gl, !gl->views.preset) ? 1 : 0);
-#endif
-
-      RARCH_WARN("[GL] Failed to set multipass shader. Falling back to stock.\n");
-
-      goto error;
-   }
-
-   gl->shader       = init_data.shader;
-   gl->shader_data  = init_data.shader_data;
-   gl->views.preset = path && *path;
-   gl->views.main_shader_data = init_data.shader_data;
-#ifdef GL2_VIEWS
-   gl2_views_shader_changed(gl);
+/* The frame's textures and the passes' targets as the preset now in
+ * place wants them */
+static void gl2_shader_refit(gl2_t *gl)
+{
+   unsigned textures;
+   settings_t *settings     = config_get_ptr();
+   bool video_scale_integer = settings->bools.video_scale_integer;
+#ifdef HAVE_ODROIDGO2
+   bool video_smooth        = settings->bools.video_ctx_scaling ? false : settings->bools.video_smooth;
+#else
+   bool video_smooth        = settings->bools.video_smooth;
 #endif
 
    gl2_update_tex_filter_frame(gl, video_smooth);
+   /* it gives the core's context back, and the framebuffers made here
+    * are this one's */
+   if (gl->flags & GL2_FLAG_SHARED_CONTEXT_USE)
+      gl->ctx_driver->bind_hw_render(gl->ctx_data, false);
 
    {
       unsigned texture_info_id = gl->shader->get_prev_textures(gl->shader_data);
@@ -11751,6 +11494,238 @@ static bool gl2_set_shader(void *data,
 
    /* Apparently need to set viewport for passes when we aren't using FBOs. */
    gl2_set_shader_viewports(gl, video_scale_integer);
+}
+#endif
+
+#ifdef GL2_VIEWS
+/* A GLSL preset built beside the one on screen: by a task in a context
+ * of its own where there is one, a step between frames otherwise */
+typedef struct gl2_load
+{
+   void     *build;    /* a gl_glsl_backend instance */
+#ifdef HAVE_THREADS
+   uintptr_t drawer;   /* the thread that draws, which ends it */
+#endif
+   unsigned  textures; /* the frame's with a hardware core, 0 without */
+   bool      away;
+   bool      failed;
+   bool      refused;  /* a screen's, while no GLSL backend draws */
+} gl2_load_t;
+
+/* Load @d's next pass. The thread is any, so nothing of the driver's is
+ * read. More of the frame's textures than there are means the core's
+ * framebuffers made again, on the thread its context is on. */
+static bool gl2_shader_load_pass(shader_load_deferred_t *d, gl2_load_t *ld)
+{
+   if (!gl_glsl_load_step(ld->build, d->current_pass))
+      return false;
+   if (++d->current_pass == d->total_passes && ld->textures && !d->lent)
+      d->finish_waits = gl_glsl_backend.get_prev_textures(ld->build) + 1
+         > ld->textures;
+   return true;
+}
+
+static bool gl2_shader_load_begin(void *data, shader_load_deferred_t *d)
+{
+   gl2_t *gl = (gl2_t*)data;
+   gl2_load_t *ld;
+
+   if (     !gl || d->type != RARCH_SHADER_GLSL
+         || gl2_get_fallback_shader_type(RARCH_SHADER_GLSL)
+            != RARCH_SHADER_GLSL
+         || !(ld = (gl2_load_t*)calloc(1, sizeof(*ld))))
+      return false;
+
+   if (d->lent && gl->shader != &gl_glsl_backend)
+      ld->refused     = true;
+   else if (!(ld->build = gl_glsl_load_begin(d->preset_path, d->lent)))
+   {
+      free(ld);
+      return false;
+   }
+   else
+      d->total_passes = gl_glsl_load_steps(ld->build);
+   if (gl->flags & GL2_FLAG_HW_RENDER_USE)
+      ld->textures    = gl->textures;
+#ifdef HAVE_THREADS
+   ld->drawer         = sthread_get_current_thread_id();
+   if (!ld->refused)
+   {
+      if (gl->flags & GL2_FLAG_SHARED_CONTEXT_USE)
+         gl->ctx_driver->bind_hw_render(gl->ctx_data, false);
+      ld->away        = gl2_load_ctx_get(gl);
+      if (     (gl->flags & GL2_FLAG_SHARED_CONTEXT_USE)
+            && !gl2_core_context_is_mains(gl))
+         gl->ctx_driver->bind_hw_render(gl->ctx_data, true);
+   }
+   d->step_any_thread = ld->away;
+#endif
+   d->driver_data     = ld;
+   RARCH_LOG("[GL] Deferred: loading \"%s\" %s.\n", d->preset_path,
+         ld->away ? "beside the frames" : "between frames");
+   return true;
+}
+
+/* Load @d's last step, on the thread that draws: its preset in the place
+ * of the one on screen, or a screen's in its slot */
+static bool gl2_shader_load_finalize(gl2_t *gl, shader_load_deferred_t *d,
+      gl2_load_t *ld)
+{
+   void *build = ld->build;
+   ld->build   = NULL;
+   if (d->lent)
+   {
+      gl2_views_own_t *own = gl2_views_own_new(gl, build);
+      return own && gl2_vv_own_finalize(gl, &gl->views.own, own,
+            d->screen_slot, d->screen_gen, gl2_views_own_ok(gl, own));
+   }
+   gl2_shader_drop(gl);
+   gl->shader                 = &gl_glsl_backend;
+   gl->shader_data            = build;
+   gl->views.main_shader_data = build;
+   gl->views.preset           = true;
+   gl2_views_shader_changed(gl);
+   gl2_shader_refit(gl);
+   return true;
+}
+
+static bool gl2_shader_load_step(void *data, shader_load_deferred_t *d)
+{
+   gl2_t *gl      = (gl2_t*)data;
+   gl2_load_t *ld = (gl2_load_t*)d->driver_data;
+   bool more      = false;
+   bool ok        = false;
+
+   if (!gl || !ld)
+   {
+      d->state = SHADER_LOAD_FAILED;
+      return false;
+   }
+
+#ifdef HAVE_THREADS
+   if (     ld->away && d->current_pass < d->total_passes
+         && sthread_get_current_thread_id() != ld->drawer)
+   {
+      const gfx_ctx_driver_t *ctx = gl->ctx_driver;
+      if (!ctx->shared_context_bind(&gl->load_ctx, true))
+      {
+         RARCH_ERR("[GL] Deferred: the shared context could not be bound.\n");
+         ld->failed      = true;
+         d->current_pass = d->total_passes;
+         return true;
+      }
+      /* A failure is left to the last step, on the thread that draws */
+      if ((ld->failed = !gl2_shader_load_pass(d, ld)))
+         d->current_pass = d->total_passes;
+      /* The window's context sees the objects once these are through */
+      if (d->current_pass == d->total_passes)
+         glFinish();
+      ctx->shared_context_bind(&gl->load_ctx, false);
+      return true;
+   }
+#endif
+
+   if (gl->flags & GL2_FLAG_SHARED_CONTEXT_USE)
+      gl->ctx_driver->bind_hw_render(gl->ctx_data, false);
+
+   if (d->state == SHADER_LOAD_COMPILING && !ld->failed)
+   {
+      if (d->current_pass < d->total_passes)
+         more = gl2_shader_load_pass(d, ld);
+      else if (!ld->refused)
+         ok = gl2_shader_load_finalize(gl, d, ld);
+      else if (gl->views.own.report)
+         retro_atomic_store_release_int(
+               &gl->views.own.report->refused[d->screen_slot], d->screen_gen);
+   }
+
+   if (!more)
+   {
+      if (ld->build)
+         gl_glsl_backend.deinit(ld->build);
+      free(ld);
+      d->driver_data = NULL;
+      d->state       = ok ? SHADER_LOAD_DONE : SHADER_LOAD_FAILED;
+   }
+   /* What the frame expects bound; a build binds its own */
+   gl2_renderchain_bind_backbuffer();
+   glBindTexture(GL_TEXTURE_2D, gl->texture[gl->tex_index]);
+   if (     (gl->flags & GL2_FLAG_SHARED_CONTEXT_USE)
+         && !gl2_core_context_is_mains(gl))
+      gl->ctx_driver->bind_hw_render(gl->ctx_data, true);
+   return more;
+}
+#endif
+
+static bool gl2_set_shader(void *data,
+      enum rarch_shader_type type, const char *path)
+{
+#if defined(HAVE_GLSL) || defined(HAVE_CG)
+   video_shader_ctx_init_t init_data;
+   enum rarch_shader_type fallback;
+   gl2_t *gl                = (gl2_t*)data;
+
+   if (!gl)
+      return false;
+
+   if (gl->flags & GL2_FLAG_SHARED_CONTEXT_USE)
+      gl->ctx_driver->bind_hw_render(gl->ctx_data, false);
+
+   fallback = gl2_get_fallback_shader_type(type);
+
+   if (fallback == RARCH_SHADER_NONE)
+   {
+      RARCH_ERR("[GL] No supported shader backend found.\n");
+      goto error;
+   }
+
+   gl2_shader_drop(gl);
+
+   if (type != fallback)
+   {
+      RARCH_ERR("[GL] %s shader not supported, falling back to stock %s.\n",
+            video_shader_type_to_str(type), video_shader_type_to_str(fallback));
+      path = NULL;
+   }
+
+   init_data.shader_type             = fallback;
+   init_data.path                    = path;
+   init_data.shader                  = NULL;
+   init_data.data                    = gl;
+   init_data.shader_data             = NULL;
+   init_data.gl.core_context_enabled = false;
+
+   if (!gl_shader_driver_init(&init_data))
+   {
+      init_data.path   = NULL;
+
+      gl_shader_driver_init(&init_data);
+
+      gl->shader       = init_data.shader;
+      gl->shader_data  = init_data.shader_data;
+      gl->views.preset = false;
+      gl->views.main_shader_data = init_data.shader_data;
+#ifdef GL2_VIEWS
+      gl2_views_shader_changed(gl);
+      if (!gl->views.chains.count)
+         retro_atomic_store_release_int(&gl->views.fallback,
+               gl2_views_whole(gl, !gl->views.preset) ? 1 : 0);
+#endif
+
+      RARCH_WARN("[GL] Failed to set multipass shader. Falling back to stock.\n");
+
+      goto error;
+   }
+
+   gl->shader       = init_data.shader;
+   gl->shader_data  = init_data.shader_data;
+   gl->views.preset = path && *path;
+   gl->views.main_shader_data = init_data.shader_data;
+#ifdef GL2_VIEWS
+   gl2_views_shader_changed(gl);
+#endif
+
+   gl2_shader_refit(gl);
    gl2_bind_core_context(gl, true);
 
    return true;
@@ -11826,29 +11801,19 @@ static bool gl2_read_viewport_bgrx(void *data, uint8_t *buffer,
    return gl2_renderchain_read_viewport(gl, buffer, is_idle, true);
 }
 
-#if defined(HAVE_GL_ASYNC_READBACK) && !defined(HAVE_OPENGLES) && !defined(HAVE_PSGL)
+#ifdef GL_RECORD_ASYNC
+/* On the wrapper's thread, of the frames it has drawn */
 static bool gl2_record_read(void *data, uint8_t *buffer, bool bgrx,
       bool *bottom_up)
 {
    gl2_t *gl = (gl2_t*)data;
-   if (!gl || !VIDEO_SCALE_W(gl->vp.dims) || !VIDEO_SCALE_H(gl->vp.dims))
+   if (     !gl || !(gl->flags & GL2_FLAG_GPU_RECORDING)
+         || !VIDEO_SCALE_W(gl->vp.dims) || !VIDEO_SCALE_H(gl->vp.dims))
       return false;
-   if (     !(gl->flags & GL2_FLAG_PBO_READBACK_ENABLE)
-         || (unsigned)gl->pbo_readback_scaler.in_width != VIDEO_SCALE_W(gl->vp.dims)
-         || (unsigned)gl->pbo_readback_scaler.in_height != VIDEO_SCALE_H(gl->vp.dims))
-   {
-      if (gl->flags & GL2_FLAG_PBO_READBACK_ENABLE)
-      {
-         gl2_free_pbo_readback(gl);
-      }
-      gl->flags |= GL2_FLAG_PBO_READBACK_ENABLE;
-      if (!gl2_init_pbo_readback(gl))
-         gl->flags &= ~GL2_FLAG_PBO_READBACK_ENABLE;
-      return false;
-   }
    /* glReadPixels returns the bottom row first, in either format. */
    *bottom_up = true;
-   return gl2_read_pbo(gl, buffer, bgrx);
+   gl2_record_start(gl);
+   return gl_record_newest(&gl->record, gl->vp.dims, buffer, bgrx);
 }
 #endif
 
@@ -11974,6 +11939,22 @@ static void gl2_overlay_full_screen(void *data, bool enable)
       gl->flags &= ~GL2_FLAG_OVERLAY_FULLSCREEN;
 }
 
+static void gl2_overlay_set_tint(void *data, unsigned image, uint32_t rgb)
+{
+   gl2_t *gl = (gl2_t*)data;
+   unsigned i;
+   GLfloat *color;
+   if (!gl || !gl->overlay_color_coord || image >= gl->overlays)
+      return;
+   color = &gl->overlay_color_coord[image * 16];
+   for (i = 0; i < 16; i += 4)
+   {
+      color[i]     = (rgb >> 16) / 255.0f;
+      color[i + 1] = ((rgb >> 8) & 255) / 255.0f;
+      color[i + 2] = (rgb & 255) / 255.0f;
+   }
+}
+
 static void gl2_overlay_set_alpha(void *data, unsigned image, float mod)
 {
    GLfloat *color;
@@ -12001,6 +11982,7 @@ static const video_overlay_interface_t gl2_overlay_interface = {
    gl2_overlay_set_alpha,
    NULL,
    gl2_overlay_vertex_rotate,
+   gl2_overlay_set_tint,
 };
 
 static void gl2_get_overlay_interface(void *data,
@@ -12760,7 +12742,7 @@ static uint32_t gl2_get_flags(void *data)
    BIT32_SET(flags, GFX_CTX_FLAGS_OVERLAY_BEHIND_MENU_SUPPORTED);
    /* The PBO readback, issued before the UI; under scRGB the image
     * only lands at the final composite */
-#ifdef HAVE_GL_ASYNC_READBACK
+#ifdef GL_RECORD_ASYNC
 #if !defined(HAVE_OPENGLES) && !defined(HAVE_PSGL)
    if (gl && !gl->scrgb.active)
 #endif
@@ -13145,7 +13127,7 @@ static const video_poke_interface_t gl2_poke_interface = {
    NULL, /* import_texture */
 #endif
    NULL, /* get_last_present_sync */
-#if defined(HAVE_GL_ASYNC_READBACK) && !defined(HAVE_OPENGLES) && !defined(HAVE_PSGL)
+#ifdef GL_RECORD_ASYNC
    gl2_record_read,
 #else
    NULL, /* record_read */
@@ -13179,7 +13161,20 @@ static const video_poke_interface_t gl2_poke_interface = {
 };
 
 static void gl2_get_poke_interface(void *data,
-      const video_poke_interface_t **iface)     { *iface = &gl2_poke_interface; }
+      const video_poke_interface_t **iface)
+{
+#if defined(GL_RECORD_ASYNC) && defined(HAVE_OPENGLES)
+   if (data && !gl2_record_supported((const gl2_t*)data))
+   {
+      static video_poke_interface_t gles2_poke;
+      gles2_poke             = gl2_poke_interface;
+      gles2_poke.record_read = NULL;
+      *iface                 = &gles2_poke;
+      return;
+   }
+#endif
+   *iface = &gl2_poke_interface;
+}
 #ifdef HAVE_GFX_WIDGETS
 static bool gl2_gfx_widgets_enabled(void *data) { return true; }
 #endif
@@ -13296,8 +13291,13 @@ video_driver_t video_gl2 = {
 #endif
    gl2_get_poke_interface,
    gl2_wrap_type_to_enum,
+#ifdef GL2_VIEWS
+   gl2_shader_load_begin,
+   gl2_shader_load_step,
+#else
    NULL, /* shader_load_begin */
    NULL, /* shader_load_step */
+#endif
 #ifdef HAVE_GFX_WIDGETS
    gl2_gfx_widgets_enabled,
 #endif
@@ -13311,9 +13311,13 @@ video_driver_t video_gl2 = {
    true, /* max_geometry_in_place */
    true, /* views_images */
 #ifdef GL2_VIEWS
-   1u << RARCH_SHADER_GLSL /* screen_presets */
+   1u << RARCH_SHADER_GLSL, /* screen_presets */
+   0,    /* unpadded_tail_alignment */
+   true  /* shader_loads_away, when its context driver can */
 #else
-   0    /* screen_presets */
+   0,    /* screen_presets */
+   0,    /* unpadded_tail_alignment */
+   false /* shader_loads_away */
 #endif
 };
 

@@ -11,6 +11,37 @@ existing menu. Use Command instead of Ctrl on Apple keyboards.
 | Ctrl+Shift+C | Copy a rendered QR image on image-capable platforms. |
 | Ctrl+Shift+V | Scan an open camera preview for up to ten seconds. |
 
+## Profiles and invitations
+
+Choose **Share via QR** at the bottom of one of these Quick Menu lists.
+Press OK to copy the image on supported platforms. Tap or press Back to
+close the code. On the other device, open the corresponding list and
+choose **Paste QR** or **Scan QR with Camera**.
+
+| List | What the code transfers |
+| --- | --- |
+| Core Options | All option choices, including defaults and hidden options. Both cores must report the same name, keys, choices, defaults and order. |
+| Controls → Port N Controls | One RetroPad button and analog remap table. Choose the destination port on import. Physical controller bindings, keyboard mappings and hotkeys stay local. |
+| Shaders → Shader Parameters | Parameter values for an already loaded shader chain. Load matching passes and parameters first. No shader files, paths or executable code are imported. |
+
+The confirmation shows the change count and up to four examples. Cancel
+is selected initially. Normal save settings still apply. **Undo Last QR
+Import** is available for the latest import in the same menu session,
+on the destination list, while the result is unchanged. A profile and its
+undo snapshot must each fit in one symbol (2,953 bytes maximum).
+
+In **Netplay**, a publicly listed host can share an invitation. Refresh
+the Internet room list on the recipient, then paste or scan the code to
+highlight a unique visible match. Check the listing before joining.
+The code identifies a listing by host nickname, core, game name and game
+CRC. It carries no connection address or password and does not authenticate
+the host. Identical listings cannot be distinguished.
+
+In **System Information**, **Share System Summary via QR** produces plain
+text readable by a phone. It includes RetroArch and core versions, driver
+settings, configured refresh rate, VSync, audio sync and audio latency.
+It omits logs, content paths, usernames and credentials.
+
 On Windows with the native OLE drop target, drag the displayed square
 to a bitmap-aware application to copy its image. Hold Shift when pressing
 the left button to drag Unicode text instead. Escape cancels the drag.

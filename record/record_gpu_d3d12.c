@@ -1,4 +1,8 @@
 /* Copyright (C) 2026 The RetroArch team. SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef CINTERFACE
+#define CINTERFACE
+#endif
+#include <compat/win32_guid.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
@@ -286,7 +290,7 @@ static bool rgc_rgb_new(record_gpu_capture_d3d12_t *c)
       return false;
    result = ID3D12Device_CreateRootSignature(c->device, 0,
          blob->lpVtbl->GetBufferPointer(blob), blob->lpVtbl->GetBufferSize(blob),
-         &IID_ID3D12RootSignature, (void**)&c->rgb_root);
+         RETRO_GUID_REF(IID_ID3D12RootSignature), (void**)&c->rgb_root);
    blob->lpVtbl->Release(blob);
    if (FAILED(result))
       return false;
@@ -294,11 +298,11 @@ static bool rgc_rgb_new(record_gpu_capture_d3d12_t *c)
    heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
    heap.NumDescriptors = c->slots; heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
    if (FAILED(ID3D12Device_CreateDescriptorHeap(c->device, &heap,
-            &IID_ID3D12DescriptorHeap, (void**)&c->rgb_srv)))
+            RETRO_GUID_REF(IID_ID3D12DescriptorHeap), (void**)&c->rgb_srv)))
       return false;
    heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV; heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
    if (FAILED(ID3D12Device_CreateDescriptorHeap(c->device, &heap,
-            &IID_ID3D12DescriptorHeap, (void**)&c->rgb_rtv)))
+            RETRO_GUID_REF(IID_ID3D12DescriptorHeap), (void**)&c->rgb_rtv)))
       return false;
    c->srv_stride = ID3D12Device_GetDescriptorHandleIncrementSize(c->device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
    c->rtv_stride = ID3D12Device_GetDescriptorHandleIncrementSize(c->device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
@@ -327,7 +331,7 @@ static bool rgc_rgb_new(record_gpu_capture_d3d12_t *c)
    pipeline.NumRenderTargets = 1; pipeline.RTVFormats[0] = c->dxgi;
    pipeline.SampleDesc.Count = 1;
    return SUCCEEDED(ID3D12Device_CreateGraphicsPipelineState(c->device, &pipeline,
-            &IID_ID3D12PipelineState, (void**)&c->rgb_pipeline));
+            RETRO_GUID_REF(IID_ID3D12PipelineState), (void**)&c->rgb_pipeline));
 }
 
 static bool rgc_hdr_new(record_gpu_capture_d3d12_t *c)
@@ -372,7 +376,7 @@ static bool rgc_hdr_new(record_gpu_capture_d3d12_t *c)
    if (FAILED(result)) return false;
    result = ID3D12Device_CreateRootSignature(c->device, 0,
          blob->lpVtbl->GetBufferPointer(blob), blob->lpVtbl->GetBufferSize(blob),
-         &IID_ID3D12RootSignature, (void**)&c->hdr_root);
+         RETRO_GUID_REF(IID_ID3D12RootSignature), (void**)&c->hdr_root);
    blob->lpVtbl->Release(blob);
    if (FAILED(result)) return false;
    memset(&heap, 0, sizeof(heap));
@@ -380,14 +384,14 @@ static bool rgc_hdr_new(record_gpu_capture_d3d12_t *c)
    heap.NumDescriptors = c->slots * 3;
    heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
    if (FAILED(ID3D12Device_CreateDescriptorHeap(c->device, &heap,
-               &IID_ID3D12DescriptorHeap, (void**)&c->hdr_heap)))
+               RETRO_GUID_REF(IID_ID3D12DescriptorHeap), (void**)&c->hdr_heap)))
       return false;
    c->srv_stride = ID3D12Device_GetDescriptorHandleIncrementSize(c->device, heap.Type);
    memset(&pipeline, 0, sizeof(pipeline));
    pipeline.pRootSignature = c->hdr_root;
    pipeline.CS.pShaderBytecode = rgh_cs; pipeline.CS.BytecodeLength = sizeof(rgh_cs);
    return SUCCEEDED(ID3D12Device_CreateComputePipelineState(c->device, &pipeline,
-            &IID_ID3D12PipelineState, (void**)&c->hdr_pipeline));
+            RETRO_GUID_REF(IID_ID3D12PipelineState), (void**)&c->hdr_pipeline));
 }
 
 record_gpu_capture_d3d12_t *record_gpu_capture_d3d12_new(
@@ -412,7 +416,7 @@ record_gpu_capture_d3d12_t *record_gpu_capture_d3d12_new(
    get_desc((ID3D12CommandQueue*)command_queue, &qdesc);
    if (qdesc.Type != D3D12_COMMAND_LIST_TYPE_DIRECT
          || FAILED(ID3D12CommandQueue_GetDevice((ID3D12CommandQueue*)command_queue,
-            &IID_ID3D12Device, (void**)&device)))
+            RETRO_GUID_REF(IID_ID3D12Device), (void**)&device)))
       return NULL;
    ID3D12Device_Release(device);
    if (device != config->device)
@@ -431,7 +435,7 @@ record_gpu_capture_d3d12_t *record_gpu_capture_d3d12_new(
       goto fail;
    c->queue = record_gpu_queue_new(c->slots);
    if (!c->queue || FAILED(ID3D12Device_CreateFence(device, 0,
-            D3D12_FENCE_FLAG_NONE, &IID_ID3D12Fence, (void**)&c->ready)))
+            D3D12_FENCE_FLAG_NONE, RETRO_GUID_REF(IID_ID3D12Fence), (void**)&c->ready)))
       goto fail;
    memset(&heap, 0, sizeof(heap)); heap.Type = D3D12_HEAP_TYPE_DEFAULT;
    memset(&desc, 0, sizeof(desc));
@@ -453,10 +457,10 @@ record_gpu_capture_d3d12_t *record_gpu_capture_d3d12_new(
       s->hdr_direct = c->hdr_direct_capable
          && SUCCEEDED(ID3D12Device_CreateCommittedResource(device, &heap,
                D3D12_HEAP_FLAG_NONE, &output, D3D12_RESOURCE_STATE_COMMON,
-               NULL, &IID_ID3D12Resource, (void**)&s->texture));
+               NULL, RETRO_GUID_REF(IID_ID3D12Resource), (void**)&s->texture));
       if (!s->hdr_direct && FAILED(ID3D12Device_CreateCommittedResource(device, &heap,
                D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON,
-               NULL, &IID_ID3D12Resource, (void**)&s->texture)))
+               NULL, RETRO_GUID_REF(IID_ID3D12Resource), (void**)&s->texture)))
          goto fail;
       for (plane = 0; c->hdr && !s->hdr_direct && plane < 2; plane++)
       {
@@ -466,13 +470,13 @@ record_gpu_capture_d3d12_t *record_gpu_capture_d3d12_new(
          planar.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
          if (FAILED(ID3D12Device_CreateCommittedResource(device, &heap,
                      D3D12_HEAP_FLAG_NONE, &planar, D3D12_RESOURCE_STATE_COMMON,
-                     NULL, &IID_ID3D12Resource, (void**)&s->planes[plane])))
+                     NULL, RETRO_GUID_REF(IID_ID3D12Resource), (void**)&s->planes[plane])))
             goto fail;
       }
       if (FAILED(ID3D12Device_CreateCommandAllocator(device, D3D12_COMMAND_LIST_TYPE_DIRECT,
-               &IID_ID3D12CommandAllocator, (void**)&s->allocator))
+               RETRO_GUID_REF(IID_ID3D12CommandAllocator), (void**)&s->allocator))
             || FAILED(ID3D12Device_CreateCommandList(device, 0, D3D12_COMMAND_LIST_TYPE_DIRECT,
-               s->allocator, NULL, &IID_ID3D12GraphicsCommandList, (void**)&s->commands))
+               s->allocator, NULL, RETRO_GUID_REF(IID_ID3D12GraphicsCommandList), (void**)&s->commands))
             || FAILED(ID3D12GraphicsCommandList_Close(s->commands)))
          goto fail;
    }
@@ -668,7 +672,7 @@ int record_gpu_capture_d3d12_push(record_gpu_capture_d3d12_t *c,
          || (!hdr && c->format >= NVENC_D3D12_NV12
             && (x || y || desc.Width != c->width || desc.Height != c->height)))
       return RECORD_GPU_QUEUE_ERROR;
-   if (FAILED(ID3D12Resource_GetDevice(input, &IID_ID3D12Device, (void**)&device)))
+   if (FAILED(ID3D12Resource_GetDevice(input, RETRO_GUID_REF(IID_ID3D12Device), (void**)&device)))
       return RECORD_GPU_QUEUE_ERROR;
    ID3D12Device_Release(device);
    if (device != c->device)
@@ -676,7 +680,7 @@ int record_gpu_capture_d3d12_push(record_gpu_capture_d3d12_t *c,
    if (source_fence)
    {
       if (FAILED(ID3D12Fence_GetDevice((ID3D12Fence*)source_fence,
-               &IID_ID3D12Device, (void**)&device)))
+               RETRO_GUID_REF(IID_ID3D12Device), (void**)&device)))
          return RECORD_GPU_QUEUE_ERROR;
       ID3D12Device_Release(device);
       if (device != c->device || source_fence == c->ready)

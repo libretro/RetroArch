@@ -785,6 +785,82 @@ static int lane_bound(void)
    return rc;
 }
 
+/* Sleeps for @us, on a condition variable of its own */
+static void nap(int64_t us)
+{
+   slock_t *l = slock_new();
+   scond_t *c = scond_new();
+   if (l && c)
+   {
+      slock_lock(l);
+      scond_wait_timeout(c, l, us);
+      slock_unlock(l);
+   }
+   scond_free(c);
+   slock_free(l);
+}
+
+static void nap_thread(void *unused)
+{
+   (void)unused;
+   nap(60000);
+}
+
+static void stale_notifier(void *unused)
+{
+   (void)unused;
+   nap(5000);
+   retro_atomic_store_release_int(&flag, 1);
+   retro_eventcount_notify(&ec);
+}
+
+static bool stale_wait(int64_t us)
+{
+   sthread_t *t;
+   bool ok = true;
+   retro_atomic_store_release_int(&flag, 0);
+   if (!(t = sthread_create(stale_notifier, NULL)))
+      return false;
+   while (ok && !retro_atomic_load_acquire_int(&flag))
+   {
+      int key = retro_eventcount_prepare_wait(&ec);
+      if (retro_atomic_load_acquire_int(&flag))
+         retro_eventcount_cancel_wait(&ec);
+      else
+         ok   = retro_eventcount_commit_wait_timeout(&ec, key, us);
+   }
+   sthread_join(t);
+   return ok;
+}
+
+/* A bounded wait that is notified leaves nothing behind which ends the
+ * thread's next one, once the first one's bound has passed. */
+static int lane_stale(void)
+{
+   int i;
+   int early = 0;
+   if (!retro_eventcount_init(&ec))
+   {
+      fprintf(stderr, "FAIL: stale: eventcount init\n");
+      return 1;
+   }
+   for (i = 0; i < 5; i++)
+   {
+      sthread_t *t;
+      stale_wait(40000);
+      /* past that bound, without a wait on this thread */
+      if ((t = sthread_create(nap_thread, NULL)))
+         sthread_join(t);
+      if (!stale_wait(5000000))
+         early++;
+   }
+   retro_eventcount_free(&ec);
+   printf("  stale      %d of %d waits ended by the one before\n", early, i);
+   if (early)
+      fprintf(stderr, "FAIL: stale: a wait ended by the one before\n");
+   return early != 0;
+}
+
 int main(void)
 {
    sthread_t *wd;
@@ -808,6 +884,7 @@ int main(void)
    EC_LANE(lane_timed_race);
    EC_LANE(lane_crowd);
    EC_LANE(lane_wrap);
+   EC_LANE(lane_stale);
 #undef EC_LANE
 
    retro_atomic_store_release_int(&watchdog_stop, 1);

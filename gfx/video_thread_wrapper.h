@@ -74,6 +74,7 @@ enum thread_cmd
    CMD_OVERLAY_LOAD_TEXTURES,
    CMD_OVERLAY_TEX_GEOM,
    CMD_OVERLAY_VERTEX_GEOM,
+   CMD_OVERLAY_TINT,
    CMD_OVERLAY_FULL_SCREEN,
 
    CMD_POKE_SET_VIDEO_MODE,
@@ -155,6 +156,7 @@ typedef struct thread_packet
          unsigned index;
          float x, y, w, h, radians;
       } rect;
+      struct { unsigned index; uint32_t rgb; } tint;
 
       struct
       {
@@ -403,9 +405,8 @@ enum video_thread_vp_slot
 
 /* frame.lent when the loan is the spare buffer rather than a ring slot */
 #define VIDEO_THREAD_LEND_SPARE 2
-/* Frame buffers the slots and the spare are taken from: the two host
- * buffers init makes, the driver's frame memory, and host buffers made
- * when every other one is in use */
+/* Pool for the two slots and spare, including host fallbacks when
+ * driver buffers are unavailable or still in flight. */
 #define VIDEO_THREAD_FRAME_MEM 8
 /* Driver frame memory taken at once: the slots, the spare, and enough
  * besides for the frames the GPU may still be reading */
@@ -470,6 +471,93 @@ typedef struct video_thread_alpha
    int *applied;
    unsigned cap;
 } video_thread_alpha_t;
+
+struct video_thread_frame_slot
+{
+   video_thread_movie_t movie;
+   bool movie_control; /* immutable while queued or claimed */
+   uint64_t count;
+   /* When the core handed this frame over, on the main thread's
+    * clock; the latency readout measures from here. */
+   retro_time_t pushed_at;
+   /* When the input this frame was made from was read, on the
+    * same clock; 0 if the poll was not stamped. The input-age
+    * readout measures from here. */
+   retro_time_t input_at;
+   /* Hardware-rendered frame: the HW ring slot it lives in, -1
+    * for a software frame. See hw_ring below. */
+   int hw_slot;
+   /* The push carried no pixels (the core duped): the driver is
+    * given NULL and repeats what it has, never this buffer -
+    * which holds whatever frame was last put in it, an old one. */
+   bool dupe;
+   uint8_t *buffer;
+   int mem; /* buffer's mem[] index */
+   /* Where the frame starts inside buffer: 0 for a copied frame,
+    * and for a lent frame whatever the core pushed, which may sit
+    * past the start (a core that crops by pointer offset). */
+   size_t   offset;
+   unsigned dims;
+   unsigned pitch;
+   char msg[NAME_MAX_LENGTH];
+#ifdef HAVE_OZONE
+   char menu_ozone_color_theme[32];
+#endif
+#ifdef HAVE_MENU
+   /* video_info.menu.msgbox points here when the frame has one */
+   char menu_msgbox[1024];
+#endif
+#ifdef HAVE_GFX_WIDGETS
+   /* The on-screen panels' text for the widgets, which this
+    * thread draws; zero length leaves what they show */
+   uint16_t status_text_idx;
+   uint16_t status_text_len;
+   /* The widget paths this frame was handed, copied for the same
+    * reason the status text is: they are the main thread's, and
+    * it may write them again while this frame is drawn. */
+   char widget_dir_assets[PATH_MAX_LENGTH];
+   char widget_path_font[PATH_MAX_LENGTH];
+   /* And the two the menu's frame() watches for a change */
+   char menu_rgui_theme_preset[PATH_MAX_LENGTH];
+   char menu_dynamic_wallpapers_dir[PATH_MAX_LENGTH];
+#endif
+#ifdef HAVE_VIDEO_FILTER
+   /* A raw core frame for this thread to run the software filter
+    * on: its bytes per pixel, 0 for a frame ready to draw; and
+    * the filter, output buffer and output bytes per pixel it was
+    * staged with, which stay until a later frame retires them */
+   unsigned filter_bpp;
+   unsigned filter_out_bpp;
+   void    *filter;
+   void    *filter_buf;
+#endif
+   /* A frame still in the core's source pixel format, for this
+    * thread to convert before the filter and the driver */
+   unsigned convert;
+   /* Built by the main thread in video_thread_frame() and handed
+    * to the driver's frame call by pointer on the video thread.
+    * video_driver_build_info() reads video_driver_st and
+    * runloop_state, both of which the main thread mutates, so it
+    * must not be called from the worker. */
+   video_frame_info_t video_info;
+   video_views_redraw_t views;
+   bool refused_pixels;
+   /* Textures the frontend released before this frame was handed
+    * over: every frame that could still name one is drawn by the
+    * time this one is, so the video thread frees them once it
+    * has drawn it (video_thread_tex_retire_t). */
+   void *tex_retire;
+   /* The statistics overlay's text for this frame, which the main
+    * thread's buffer will not hold by the time this thread draws:
+    * video_info.stat_text points here. Only copied when there is
+    * text, so a frame without the overlay carries none. */
+   char stat_text[VIDEO_STAT_TEXT_SIZE];
+#ifdef HAVE_VIDEO_WINDOWS
+   /* The screens' windows this frame was handed, for the same
+    * reason: video_info.windows points here when it has them. */
+   video_windows_frame_t windows;
+#endif
+};
 
 typedef struct thread_video
 {
@@ -942,92 +1030,7 @@ typedef struct thread_video
       bool     hw_token_slots;
       /* Main thread: buffer_size / current bytes per pixel. */
       size_t   pixel_capacity;
-      struct video_thread_frame_slot
-      {
-         video_thread_movie_t movie;
-         bool movie_control; /* immutable while queued or claimed */
-         uint64_t count;
-         /* When the core handed this frame over, on the main thread's
-          * clock; the latency readout measures from here. */
-         retro_time_t pushed_at;
-         /* When the input this frame was made from was read, on the
-          * same clock; 0 if the poll was not stamped. The input-age
-          * readout measures from here. */
-         retro_time_t input_at;
-         /* Hardware-rendered frame: the HW ring slot it lives in, -1
-          * for a software frame. See hw_ring below. */
-         int hw_slot;
-         /* The push carried no pixels (the core duped): the driver is
-          * given NULL and repeats what it has, never this buffer -
-          * which holds whatever frame was last put in it, an old one. */
-         bool dupe;
-         uint8_t *buffer;
-         int mem; /* buffer's mem[] index */
-         /* Where the frame starts inside buffer: 0 for a copied frame,
-          * and for a lent frame whatever the core pushed, which may sit
-          * past the start (a core that crops by pointer offset). */
-         size_t   offset;
-         unsigned dims;
-         unsigned pitch;
-         char msg[NAME_MAX_LENGTH];
-#ifdef HAVE_OZONE
-         char menu_ozone_color_theme[32];
-#endif
-#ifdef HAVE_MENU
-         /* video_info.menu.msgbox points here when the frame has one */
-         char menu_msgbox[1024];
-#endif
-#ifdef HAVE_GFX_WIDGETS
-         /* The on-screen panels' text for the widgets, which this
-          * thread draws; zero length leaves what they show */
-         uint16_t status_text_idx;
-         uint16_t status_text_len;
-         /* The widget paths this frame was handed, copied for the same
-          * reason the status text is: they are the main thread's, and
-          * it may write them again while this frame is drawn. */
-         char widget_dir_assets[PATH_MAX_LENGTH];
-         char widget_path_font[PATH_MAX_LENGTH];
-         /* And the two the menu's frame() watches for a change */
-         char menu_rgui_theme_preset[PATH_MAX_LENGTH];
-         char menu_dynamic_wallpapers_dir[PATH_MAX_LENGTH];
-#endif
-#ifdef HAVE_VIDEO_FILTER
-         /* A raw core frame for this thread to run the software filter
-          * on: its bytes per pixel, 0 for a frame ready to draw; and
-          * the filter, output buffer and output bytes per pixel it was
-          * staged with, which stay until a later frame retires them */
-         unsigned filter_bpp;
-         unsigned filter_out_bpp;
-         void    *filter;
-         void    *filter_buf;
-#endif
-         /* A frame still in the core's source pixel format, for this
-          * thread to convert before the filter and the driver */
-         unsigned convert;
-         /* Built by the main thread in video_thread_frame() and handed
-          * to the driver's frame call by pointer on the video thread.
-          * video_driver_build_info() reads video_driver_st and
-          * runloop_state, both of which the main thread mutates, so it
-          * must not be called from the worker. */
-         video_frame_info_t video_info;
-         video_views_redraw_t views;
-         bool refused_pixels;
-         /* Textures the frontend released before this frame was handed
-          * over: every frame that could still name one is drawn by the
-          * time this one is, so the video thread frees them once it
-          * has drawn it (video_thread_tex_retire_t). */
-         void *tex_retire;
-         /* The statistics overlay's text for this frame, which the main
-          * thread's buffer will not hold by the time this thread draws:
-          * video_info.stat_text points here. Only copied when there is
-          * text, so a frame without the overlay carries none. */
-         char stat_text[VIDEO_STAT_TEXT_SIZE];
-#ifdef HAVE_VIDEO_WINDOWS
-         /* The screens' windows this frame was handed, for the same
-          * reason: video_info.windows points here when it has them. */
-         video_windows_frame_t windows;
-#endif
-      } slot[2];
+      struct video_thread_frame_slot slot[2];
       /* Zero-copy: the slot handed to the core through
        * get_current_software_framebuffer, VIDEO_THREAD_LEND_SPARE for
        * the spare, -1 for none. A lent slot is held free until the core
@@ -1376,18 +1379,25 @@ void *video_thread_get_menu_framebuffer(unsigned dims, bool rgb32,
  * again. The core's image is then the core's to destroy. */
 void video_thread_invalidate_hw_render_cache(void *data);
 
+struct record_video_data;
+struct record_video_lease;
 /* GPU recording under the wrapper, main thread. The video thread reads
  * back each frame it draws through the driver's poke record_read; this
  * takes the newest since the last call without waiting for one.
- * Returns 1 with *frame set (width * height rows, B,G,R,X with @bgrx,
- * else BGR24) and *bottom_up to their order, 0 when nothing new has
+ * Returns 1 with *vid set (B,G,R,X with @bgrx, else BGR24; with @lend
+ * it may be rgba in place of the first), 0 when nothing new has
  * arrived since a frame was last taken, -1 when there is nothing to
  * record yet, and -2 when the driver has no recording reader, for the
  * caller to use read_viewport(). Starts the readbacks on first use and
  * again at a new output size or format. Viewport changes are scaled and
- * letterboxed by the worker. */
+ * letterboxed by the worker. *vid is good until the next call, or with
+ * @lend for as long as it is lent. */
 int video_thread_record_take(void *data, unsigned dims, bool bgrx,
-      const uint8_t **frame, bool *bottom_up);
+      bool lend, struct record_video_data *vid);
+/* Lends the frame last taken. False when none can be spared: its
+ * recorder is too far behind, and is to copy it. A lent one outlives the
+ * wrapper if it has to. Main thread. */
+bool video_thread_record_lend(void *data, struct record_video_lease *lease);
 /* Whether video_thread_record_take() reads back on the video thread,
  * in either format, rather than returning -2. Main thread. */
 bool video_thread_record_has_reader(void *data);

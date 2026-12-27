@@ -134,7 +134,7 @@ if screenshot.exists(): screenshot.unlink()
 config.write_text('video_driver = "' + args.backend + '"\nvideo_threaded = "' + ('true' if args.threaded else 'false')
     + '"\naudio_driver = "' + args.audio_driver + '"\naudio_volume = "-80"\nvideo_vsync = "true"\nvideo_fullscreen = "false"\n'
     'video_scale = "2"\npause_nonactive = "false"\nvideo_font_enable = "false"\n'
-    'config_save_on_exit = "false"\nvideo_shader_enable = "false"\n'
+    'config_save_on_exit = "false"\nvideo_shader_enable = "false"\nvideo_shader_deferred_loading = "false"\n'
     'video_gpu_screenshot = "true"\nvideo_smooth = "true"\n')
 if args.history_shader:
     preset = output / 'receiver-history.slangp'

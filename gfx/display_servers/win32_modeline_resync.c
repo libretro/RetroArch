@@ -15,6 +15,7 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <compat/win32_guid.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -99,8 +100,8 @@ static LRESULT CALLBACK resync_wnd_proc(HWND hwnd, UINT msg,
                   PDEV_BROADCAST_DEVICEINTERFACE db =
                      (PDEV_BROADCAST_DEVICEINTERFACE)lparam;
                   RARCH_DBG("[Resync] DBT_DEVICEARRIVAL\n");
-                  if (db && IsEqualGUID(&db->dbcc_classguid,
-                           &guid_devinterface_monitor))
+                  if (db && IsEqualGUID(RETRO_GUID_REF(db->dbcc_classguid),
+                           RETRO_GUID_REF(guid_devinterface_monitor)))
                      resync_signal(r, true);
                }
                break;

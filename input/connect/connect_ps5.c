@@ -244,7 +244,7 @@ static void hidpad_ps5_packet_handler(void *data,
    for (i = 0; i < 2; i++)
       device->view.axes[4 + i] = (int16_t)((triggers[i] << 7)
             | (triggers[i] >> 1));
-   pad_view_set_buttons(&device->view, hidpad_ps5_decode(buttons),
+   hidpad_update_buttons(&device->view.buttons, hidpad_ps5_decode(buttons),
          (buttons[2] & 0x01) != 0);
    if (device->view.touchpad && motion_len >= 41)
       sony_pad_touch(&device->view, r + 33, SONY_PAD_TOUCH_H_DS5,
@@ -299,7 +299,7 @@ static const char *hidpad_ps5_get_name(void *data)
 static int32_t hidpad_ps5_button(void *data, uint16_t joykey)
 {
    struct hidpad_ps5_data *device = (struct hidpad_ps5_data*)data;
-   if (!device || joykey > 31)
+   if (!device || joykey >= 256)
       return 0;
    return BIT256_GET(device->view.buttons, joykey) ? 1 : 0;
 }

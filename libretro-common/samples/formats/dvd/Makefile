@@ -1,3 +1,5 @@
+include ../../sample_objdir.mk
+
 .DEFAULT_GOAL := all
 TARGET := rdvd_packet_test$(EXE)
 TARGET_TEST := rdvd_highlight_test$(EXE)
@@ -72,7 +74,7 @@ $(TARGET_TEST5): $(DVD_STREAM_HEADERS) $(DVD_STREAM_SOURCES) rdvd_vfs_test.c ../
 ifneq ($(findstring mingw,$(shell $(CC) -dumpmachine)),)
 VFS_REAL_LIBS :=
 else
-VFS_REAL_LIBS := -lpthread -lrt
+VFS_REAL_LIBS := -lpthread $(LIBRT)
 endif
 VFS_REAL_SOURCES := ../../../formats/lpcm/rlpcm.c ../../../formats/ac3/rac3_frame.c ../../../formats/ac3/rac3_decode.c ../../../rthreads/tpool.c ../../../rthreads/retro_eventcount.c ../../../rthreads/rthreads.c ../../../features/features_cpu.c ../../../compat/fopen_utf8.c ../../../compat/compat_strl.c ../../../encodings/encoding_utf.c ../../../file/file_path.c ../../../file/file_path_io.c ../../../file/retro_dirent.c ../../../streams/file_stream.c ../../../string/rstrtod.c ../../../time/rtime.c ../../../vfs/vfs_implementation.c
 DISC_SOURCES := ../../../formats/dvd/rdvd_keycheck.c ../../../formats/mpeg1/rmpeg1_video.c ../../../formats/dvd/rdvd_css.c ../../../streams/rdvd_disc.c ../../../streams/cdfs_file.c ../../../formats/cdfs/cdfs.c ../../../streams/interface_stream.c ../../../streams/memory_stream.c ../../../string/stdstring.c ../../../lists/string_list.c ../../../compat/compat_posix_string.c ../../../compat/compat_strcasestr.c ../../../encodings/encoding_crc32.c ../../../formats/mpeg1/rmpeg1_ps.c

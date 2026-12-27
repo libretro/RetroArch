@@ -12,7 +12,9 @@ static const char *const editor_qr_fields[] = {
    "_reach_down", "_anim_trigger", "_anim_ms", "_anim_scale", "_anim_opacity",
    "_range_mod", "_range_mod_exclusive", "_exclusive", "_movable",
    "_saturate_pct", "_led", "_alpha_mod", "_next_target", "_axis", "_rotation_range", "_press_depth", "_travel_threshold",
-   "_digital_threshold"
+   "_digital_threshold", "_effect_speed", "_fader", "_hold_position", "_detents", "_track_light", "_toggle",
+   "_stick_deadzone", "_stick_sensitivity", "_stick_travel", "_stick_floating", "_stick_gate",
+   "_stick_spring", "_stick_damping", "_stick_reactive", "_stick_haptics", "_grip_button"
 };
 
 static bool editor_qr_number(const char *s, double max, bool positive)
@@ -92,6 +94,27 @@ static bool editor_qr_valid(unsigned id, const char *s, bool page)
       case 19:
          /* The built-in analog ring deliberately uses a very high threshold. */
          return editor_qr_number(s, 1000000, false);
+      case 39:
+      case 40:
+         return !s[strspn(s, "0123456789")] && editor_qr_number(s, 100, false);
+      case 43:
+         return s[0] >= '0' && s[0] <= '2' && !s[1];
+      case 38:
+         return s[0] >= '0' && s[0] <= '4' && !s[1];
+      case 34:
+      case 35:
+      case 36:
+         return !s[strspn(s, "0123456789")] &&
+               editor_qr_number(s, id == 34 ? 50 : id == 35 ? 200 : 100, false) &&
+               (id == 34 || atoi(s) >= 25);
+      case 33:
+         return !strcmp(s, "switch") || !strcmp(s, "button");
+      case 31:
+         return !s[strspn(s, "0123456789")] && editor_qr_number(s, 24, false)
+               && !(atoi(s) & 1);
+      case 28:
+         return !s[strspn(s, "0123456789")] && editor_qr_number(s, 200, true)
+               && atoi(s) >= 25;
       case 25:
       case 26:
       case 27:
@@ -107,7 +130,7 @@ static bool editor_qr_valid(unsigned id, const char *s, bool page)
          /* The loader stores page names in a 64-byte buffer. */
          return strlen(s) <= 63 && !strchr(s, '\\');
       case 11:
-         return !strcmp(s, "press") || !strcmp(s, "loop") || !strcmp(s, "off");
+         return !strcmp(s, "press") || !strcmp(s, "loop") || !strcmp(s, "pulse") || !strcmp(s, "rainbow") || !strcmp(s, "off");
       case 12:
       case 20:
          return !s[strspn(s, "0123456789")]
@@ -115,6 +138,10 @@ static bool editor_qr_valid(unsigned id, const char *s, bool page)
       case 16:
       case 17:
       case 18:
+      case 29:
+      case 30:
+      case 32:
+      case 37: case 41: case 42:
          return !strcmp(s, "true") || !strcmp(s, "false")
                || (page && (!strcmp(s, "0") || !strcmp(s, "1")));
       default:

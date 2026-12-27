@@ -56,6 +56,8 @@ SDX(SELECT, setting_action_ok_menu_changed_setting_color)
 SDX(SELECT, setting_action_ok_color_rgb)
 #endif
 
+SDX(LEFT, setting_camera_device_left)
+SDX(RIGHT, setting_camera_device_right)
 SDX(LEFT, setting_bool_action_left_with_refresh)
 SDX(LEFT, setting_uint_action_left_with_refresh)
 SDX(LEFT, setting_uint_action_left_default)

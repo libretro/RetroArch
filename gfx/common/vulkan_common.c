@@ -1197,6 +1197,8 @@ static const char *vulkan_device_extensions[]  = {
 };
 
 static const char *vulkan_optional_device_extensions[] = {
+   /* First so devices supplied by cores and Vulkan 1.0 can skip it. */
+   "VK_EXT_external_memory_host",
    "VK_KHR_sampler_mirror_clamp_to_edge",
    "VK_EXT_full_screen_exclusive",
    "VK_KHR_portability_subset",
@@ -1738,8 +1740,8 @@ static VkDevice vulkan_context_create_device_wrapper(
    if (!(vulkan_find_device_extensions(gpu,
          device_extensions, &info.enabledExtensionCount,
          vulkan_device_extensions, ARRAY_SIZE(vulkan_device_extensions),
-         vulkan_optional_device_extensions,
-         vulkan_optional_device_count(vk, false))))
+         vulkan_optional_device_extensions + 1,
+         vulkan_optional_device_count(vk, false) - 1)))
    {
       RARCH_ERR("[Vulkan] Could not find required device extensions.\n");
       free((void*)device_extensions);
@@ -2026,7 +2028,7 @@ static bool vulkan_context_core_makes_device(
 static bool vulkan_context_init_device(gfx_ctx_vulkan_data_t *vk)
 {
    uint32_t queue_count;
-   unsigned i;
+   unsigned i, skip_host = 1;
    const char *enabled_device_extensions[ARRAY_SIZE(vulkan_device_extensions)
       + ARRAY_SIZE(vulkan_optional_device_extensions)
       + ARRAY_SIZE(vulkan_video_device_extensions)
@@ -2375,11 +2377,16 @@ static bool vulkan_context_init_device(gfx_ctx_vulkan_data_t *vk)
          return false;
       }
 
+#if defined(HAVE_THREADS) && defined(VK_EXT_external_memory_host)
+      if (vk->context.instance_api_version >= VK_API_VERSION_1_1
+            && vk->context.gpu_properties.apiVersion >= VK_API_VERSION_1_1)
+         skip_host = 0;
+#endif
       if (!(vulkan_find_device_extensions(vk->context.gpu,
               enabled_device_extensions, &enabled_device_extension_count,
               vulkan_device_extensions, ARRAY_SIZE(vulkan_device_extensions),
-              vulkan_optional_device_extensions,
-         vulkan_optional_device_count(vk, true))))
+              vulkan_optional_device_extensions + skip_host,
+              vulkan_optional_device_count(vk, true) - skip_host)))
       {
           RARCH_ERR("[Vulkan] Could not find required device extensions.\n");
           return false;
@@ -5978,7 +5985,6 @@ bool vulkan_create_swapchain(gfx_ctx_vulkan_data_t *vk,
          vk->context.flags &= ~VK_CTX_FLAG_HAS_ACQUIRED_SWAPCHAIN;
          vk->context.current_swapchain_index = 0;
          vulkan_create_wait_fences(vk);
-         vk->flags &= ~VK_DATA_FLAG_CREATED_NEW_SWAPCHAIN;
 #ifdef VULKAN_HDR_SWAPCHAIN
          video_driver_set_hdr_output_mode(
                vk->context.swapchain_colour_space == VK_COLOR_SPACE_HDR10_ST2084_EXT
@@ -6252,8 +6258,9 @@ dxgi_unavailable:
       }
    }
 
-   /* This flag needs to be cleared otherwise elsewhere it can be perceived as if there's a new swapchain created everytime its being called */
-   vk->flags &= ~VK_DATA_FLAG_CREATED_NEW_SWAPCHAIN;
+   /* CREATED_NEW_SWAPCHAIN stays set: the context's set_resize acquires
+    * the first image by it, and without one the next frame is drawn for
+    * nobody. The next call here settles it anew. */
 
 #ifdef VULKAN_HDR_SWAPCHAIN
    {

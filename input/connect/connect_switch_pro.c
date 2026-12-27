@@ -529,7 +529,7 @@ static void hidpad_switch_pro_full(struct hidpad_switch_pro_data *device,
    hidpad_switch_pro_pair(r + 9, &x, &y);
    device->view.axes[2] = hidpad_switch_pro_scale(device, 2, x, false);
    device->view.axes[3] = hidpad_switch_pro_scale(device, 3, y, true);
-   pad_view_set_buttons(&device->view, b, (r[4] & 0x10) != 0);
+   hidpad_update_buttons(&device->view.buttons, b, (r[4] & 0x10) != 0);
 }
 
 /* The hat's eight ways from up, clockwise, and its rest (8): up 1,
@@ -572,7 +572,7 @@ static void hidpad_switch_pro_simple(struct hidpad_switch_pro_data *device,
       int32_t v = ((int32_t)(r[4 + i * 2] | (r[5 + i * 2] << 8)) - 0x8000) * 2;
       device->view.axes[i] = (int16_t)MAX(-32767, MIN(32767, v));
    }
-   pad_view_set_buttons(&device->view, b, (r[2] & 0x10) != 0);
+   hidpad_update_buttons(&device->view.buttons, b, (r[2] & 0x10) != 0);
 }
 
 /* The strength at which each of the pad's amplitudes, 1 to 99, ends;
@@ -949,7 +949,7 @@ static int32_t hidpad_switch_pro_button(void *data, uint16_t joykey)
 {
    struct hidpad_switch_pro_data *device =
       (struct hidpad_switch_pro_data*)data;
-   if (!device || joykey > 31)
+   if (!device || joykey >= 256)
       return 0;
    return BIT256_GET(device->view.buttons, joykey) ? 1 : 0;
 }

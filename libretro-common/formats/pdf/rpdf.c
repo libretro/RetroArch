@@ -12,6 +12,9 @@
 #include <string.h>
 #include <ctype.h>
 #include <math.h>
+#ifdef __MINGW32__
+#include <compat/mingw_math.h>
+#endif
 
 /* Avoid C99 libm dependencies. If one operand is NaN, keep the other. */
 static double rpdf_fmin(double a, double b)

@@ -17,6 +17,7 @@ functions = next(line for line in source.splitlines()
                  if line.startswith("#define D3D12_FRAME_MAPPING_2101010 ")) + "\n"
 for signature in ("static void d3d12_frame_mapping(",
                   "static unsigned d3d12_frame_bpp(",
+                  "static DXGI_FORMAT d3d12_frame_format(",
                   "static void *d3d12_frame_mem_alloc(",
                   "static bool d3d12_get_current_software_framebuffer("):
     functions += function(signature)
@@ -29,6 +30,10 @@ fixture = r'''
 #include <libretro.h>
 typedef unsigned DXGI_FORMAT;
 typedef unsigned UINT;
+typedef struct { DXGI_FORMAT Format; unsigned Support1, Support2; } D3D12_FEATURE_DATA_FORMAT_SUPPORT;
+#define D3D12_FORMAT_SUPPORT1_TEXTURE2D 1
+#define D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE 2
+#define D3D12_FORMAT_SUPPORT2_NONE 0
 typedef uint64_t UINT64;
 #define DXGI_FORMAT_B5G6R5_UNORM 1
 #define DXGI_FORMAT_B8G8R8X8_UNORM 2
@@ -61,6 +66,7 @@ typedef struct {
    D3D12Device device;
    DXGI_FORMAT format;
    unsigned flags;
+   struct { DXGI_FORMAT format_asked, format_given; } upload;
    struct { D3D12Fence fence; } queue;
    struct {
       struct { size_t Offset; struct { unsigned RowPitch; } Footprint; } layout;
@@ -69,7 +75,16 @@ typedef struct {
       void *mapped[D3D12_SW_FB_SLOTS];
    } sw_fb;
 } d3d12_video_t;
-static unsigned writes, allocated, polls;
+static unsigned writes, allocated, polls, queries;
+static DXGI_FORMAT d3d12_get_closest_match(D3D12Device device,
+      D3D12_FEATURE_DATA_FORMAT_SUPPORT *wanted)
+{
+   assert(device && wanted->Support1 == (D3D12_FORMAT_SUPPORT1_TEXTURE2D
+         | D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE) && !wanted->Support2);
+   queries++;
+   return wanted->Format == DXGI_FORMAT_B5G6R5_UNORM
+      ? DXGI_FORMAT_B8G8R8X8_UNORM : wanted->Format;
+}
 static UINT last_mapping;
 static UINT64 completed;
 static bool available = true;
@@ -143,6 +158,10 @@ int main(void)
    memset(&video,0,sizeof(video));
    memset(&fb,0,sizeof(fb));
    video.device = &device;
+   video.format = DXGI_FORMAT_B5G6R5_UNORM;
+   assert(!d3d12_frame_mem_alloc(&video,256,&id,&cached,&align));
+   assert(!d3d12_get_current_software_framebuffer(&video,&fb));
+   assert(queries == 1 && !allocated);
    video.format = DXGI_FORMAT_R10G10B10A2_UNORM;
    assert(d3d12_frame_mem_alloc(&video,256,&id,&cached,&align) == &video);
    assert(allocated == 1 && id == 7 && cached && align == 256);
@@ -174,6 +193,7 @@ int main(void)
    assert(!d3d12_get_current_software_framebuffer(&video,&fb));
    assert(!d3d12_get_current_software_framebuffer(NULL,&fb));
    assert(!d3d12_get_current_software_framebuffer(&video,NULL));
+   assert(queries == 2);
    puts("PASS: D3D12 raw 10-bit mappings, native reset, SDR/PQ loans and busy-fence fallback");
    return 0;
 }

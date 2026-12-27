@@ -15,7 +15,7 @@ SOURCES := \
 	$(CORE_DIR)/features/features_cpu.c \
 	$(CORE_DIR)/time/rtime.c
 CFLAGS  += -Wall -std=gnu99 -g1 -O1 -DHAVE_THREADS -I$(CORE_DIR)/include
-LDFLAGS += -lpthread $(if $(findstring mingw,$(shell $(CC) -dumpmachine)),,-lrt)
+LDFLAGS += -lpthread $(LIBRT)
 OBJS    := $(call sample_objs,$(SOURCES:.c=.o))
 ifneq ($(SANITIZER),)
    CFLAGS  := -fsanitize=$(SANITIZER) -fno-omit-frame-pointer $(CFLAGS)

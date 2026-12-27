@@ -1,4 +1,4 @@
-/* MinGW runtime math entry points used by the frontend. The SDK hides
+/* MinGW runtime math entry points used by the frontend and libretro-common. The SDK hides
  * their declarations in strict C89, even though the linked runtime supplies
  * them. Implicit int declarations corrupt their floating-point return ABI.
  * Keep the compiler in strict C89 and expose only the required prototypes. */
@@ -13,6 +13,7 @@ extern float __cdecl cosf(float);
 extern float __cdecl expf(float);
 extern float __cdecl fabsf(float);
 extern float __cdecl floorf(float);
+extern double __cdecl hypot(double, double);
 extern long __cdecl lroundf(float);
 extern float __cdecl powf(float, float);
 extern float __cdecl roundf(float);

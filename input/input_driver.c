@@ -197,8 +197,11 @@ static INLINE void input_core_read_gate_set(input_driver_state_t *st)
 #define IS_END_COMPOSITION(c)   ( (c & 0xF0000000) ? 1 : 0)
 
 #if defined(HAVE_NETWORKING) && defined(HAVE_NETWORKGAMEPAD)
+#include "remote_retropad_lan.h"
 struct input_remote
 {
+   retro_time_t discovery_next;
+   int discovery_fd;
    int net_fd[MAX_USERS];
    /* "First Sender Only": the address each user listens to, once a
     * first message has come */
@@ -691,7 +694,6 @@ static float input_null_get_sensor_input(void *data, unsigned port, unsigned id)
 static uint64_t input_null_get_capabilities(void *data) { return 0; }
 static void input_null_grab_mouse(void *data, bool state) { }
 static bool input_null_grab_stdin(void *data) { return false; }
-static void input_null_keypress_vibrate(void) { }
 /* No keyboard: no key is down. With this the frontend knows that every
  * frame instead of asking for each bind. */
 static void input_null_keys_down(void *data, unsigned port,
@@ -709,7 +711,7 @@ static input_driver_t input_null = {
    "null",
    input_null_grab_mouse,
    input_null_grab_stdin,
-   input_null_keypress_vibrate,
+   NULL, /* keypress_vibrate */
    NULL, /* survives_video */
    input_null_keys_down
 };
@@ -1033,6 +1035,49 @@ hid_driver_t *hid_drivers[] = {
    &null_hid,
    NULL,
 };
+#endif
+
+#ifdef HAVE_REMOTE_RETROPAD
+#include "remote_retropad_sender.h"
+
+static struct remote_pad_sender remote_pad;
+static struct remote_pad_link remote_pad_status;
+#ifdef HAVE_OVERLAY
+#include "remote_retropad_hold.h"
+#ifdef HAVE_GFX_WIDGETS
+#include "remote_retropad_bar.h"
+#include "../gfx/gfx_widgets.h"
+#include "../menu/menu_cbs.h"
+static struct remote_bar remote_toolbar;
+
+uint8_t input_remote_pad_bar(void)
+{
+   unsigned focus = remote_toolbar.navigating ? remote_toolbar.focus : remote_toolbar.pressed;
+   unsigned status = remote_pad_status.connected ? REMOTE_BAR_CONNECTED :
+         remote_pad_status.last ? REMOTE_BAR_LOST : REMOTE_BAR_WAITING;
+   return status | (remote_toolbar.until ?
+         REMOTE_BAR_OPEN | (focus << REMOTE_BAR_FOCUS_SHIFT) : 0);
+}
+#endif
+static struct remote_pad_hold remote_pad_exit;
+static const char *remote_pad_auto_path = OVERLAY_V2_BUILTIN_PATH;
+#endif
+static struct remote_pad_link remote_pad_search = { -1 };
+static struct sockaddr_in remote_pad_resume;
+static unsigned remote_pad_found_count;
+static struct
+{
+   char address[32];
+   unsigned player;
+   char name[REMOTE_PAD_NAME_SIZE];
+} remote_pad_results[32];
+static bool remote_pad_active;
+static bool remote_pad_entering;
+
+bool input_remote_pad_active(void)
+{
+   return remote_pad_active;
+}
 #endif
 
 static input_driver_state_t input_driver_st; /* double alignment */
@@ -2485,7 +2530,7 @@ typedef struct
 } input_port_keys_t;
 
 static input_port_keys_t input_port_keys[MAX_USERS];
-static unsigned input_poll_generation;
+static unsigned input_poll_generation = 1;
 
 /* Made again: the list when the binds have changed, what is down when
  * the driver has been polled. */
@@ -4311,6 +4356,8 @@ static bool input_remote_init_network(input_remote_t *handle,
 {
    int fd;
    struct addrinfo *res  = NULL;
+   if (!port || port > 65535u - user)
+      return false;
    port                  = port + user;
 
    if (!network_init())
@@ -4321,18 +4368,18 @@ static bool input_remote_init_network(input_remote_t *handle,
 
    if ((fd = socket_init((void**)&res, port, NULL, SOCKET_TYPE_DATAGRAM, AF_INET)) >= 0)
    {
-      handle->net_fd[user] = fd;
-      handle->port[user]   = port;
-
-      if (socket_nonblock(handle->net_fd[user]))
+      if (socket_nonblock(fd))
       {
-         if (socket_bind(handle->net_fd[user], res))
+         if (socket_bind(fd, res))
          {
+            handle->net_fd[user] = fd;
+            handle->port[user]   = port;
             freeaddrinfo_retro(res);
             return true;
          }
          RARCH_ERR("%s\n", msg_hash_to_str(MSG_FAILED_TO_BIND_SOCKET));
       }
+      socket_close(fd);
    }
 
    if (res)
@@ -4343,8 +4390,13 @@ static bool input_remote_init_network(input_remote_t *handle,
 void input_remote_free(input_remote_t *handle, unsigned max_users)
 {
    int user;
-   for (user = 0; user < (int)max_users; user ++)
-      socket_close(handle->net_fd[user]);
+   (void)max_users;
+   if (handle->discovery_fd >= 0)
+      socket_close(handle->discovery_fd);
+   /* The active user count can change while sockets are open. */
+   for (user = 0; user < MAX_USERS; user++)
+      if (handle->port[user])
+         socket_close(handle->net_fd[user]);
    free(handle);
 }
 
@@ -4359,9 +4411,11 @@ static input_remote_t *input_remote_new(
    if (!handle)
       return NULL;
 
-   for (user = 0; user < (int)max_users; user++)
-   {
+   handle->discovery_fd = -1;
+   for (user = 0; user < MAX_USERS; user++)
       handle->net_fd[user] = -1;
+   for (user = 0; user < MAX_USERS && user < (int)max_users; user++)
+   {
       if (settings->bools.network_remote_enable_user[user])
          if (!input_remote_init_network(handle, port, user))
          {
@@ -4370,6 +4424,12 @@ static input_remote_t *input_remote_new(
          }
    }
 
+   for (user = 0; user < MAX_USERS; user++)
+      if (handle->port[user])
+      {
+         handle->discovery_fd = remote_pad_lan_socket(true);
+         break;
+      }
    return handle;
 }
 
@@ -4414,6 +4474,72 @@ input_remote_t *input_driver_init_remote(
          num_active_users);
 }
 
+#ifdef HAVE_REMOTE_RETROPAD
+/* Change just one listener. Other players keep their held controls
+ * and their first-sender locks. Publish the setting only after bind. */
+bool input_remote_pad_toggle_player(unsigned user)
+{
+   settings_t *settings = config_get_ptr();
+   input_driver_state_t *st = &input_driver_st;
+   input_remote_t *remote = st->remote;
+   unsigned i;
+   bool enable;
+
+   if (user >= MAX_USERS || user >= settings->uints.input_max_users)
+      return false;
+   enable = !remote || !remote->port[user];
+   if (enable)
+   {
+      unsigned port = settings->uints.network_remote_base_port;
+      if (!port || port > 65535u - user)
+         return false;
+      if (!remote && !(remote = input_remote_new(settings, port, 0)))
+         return false;
+      /* A custom player port takes precedence over discovery. */
+      if (port + user == REMOTE_PAD_LAN_PORT && remote->discovery_fd >= 0)
+      {
+         socket_close(remote->discovery_fd);
+         remote->discovery_fd = -1;
+      }
+      if (!input_remote_init_network(remote, port, user))
+      {
+         if (!st->remote)
+            free(remote);
+         return false;
+      }
+      if (remote->discovery_fd < 0)
+         remote->discovery_fd = remote_pad_lan_socket(true);
+      st->remote = remote;
+      /* Previously disabled players must not silently open next launch. */
+      if (!settings->bools.network_remote_enable)
+         memset(settings->bools.network_remote_enable_user, 0,
+               sizeof(settings->bools.network_remote_enable_user));
+   }
+   else
+   {
+      socket_close(remote->net_fd[user]);
+      remote->net_fd[user] = -1;
+      remote->port[user] = 0;
+      remote->heard[user] = remote->sender_known[user] = false;
+      remote->last[user] = 0;
+   }
+   st->remote_st_ptr.buttons[user] = 0;
+   for (i = 0; i < 4; i++)
+      st->remote_st_ptr.analog[i][user] = 0;
+   configuration_set_bool(settings, settings->bools.network_remote_enable_user[user], enable);
+   for (i = 0; i < MAX_USERS; i++)
+      if (remote->port[i])
+         break;
+   configuration_set_bool(settings, settings->bools.network_remote_enable, i < MAX_USERS);
+   if (i == MAX_USERS)
+   {
+      input_remote_free(remote, MAX_USERS);
+      st->remote = NULL;
+   }
+   return true;
+}
+#endif
+
 bool input_remote_info(unsigned user, unsigned *port,
       uint32_t *address, bool *heard)
 {
@@ -4425,6 +4551,77 @@ bool input_remote_info(unsigned user, unsigned *port,
    *address = ntohl(remote->last[user]);
    *heard   = remote->heard[user];
    return true;
+}
+
+#ifdef HAVE_OVERLAY
+static const char *input_remote_system_pad(void)
+{
+   core_info_t *core = NULL;
+   const char *content = path_get(RARCH_PATH_CONTENT);
+   if (content && *content)
+   {
+      core_info_get_current_core(&core);
+      return overlay_builtin_preferred(OVERLAY_V2_BUILTIN_PATH, NULL,
+            core ? core->databases : NULL, path_get_extension(content));
+   }
+   return NULL;
+}
+#endif
+
+/* A query never takes the first-sender lock, counts as input, or
+ * discloses another sender's address. Bound the work independently of
+ * the input queues, and leave occupied first-sender slots out. */
+static void input_remote_answer(input_remote_t *remote, settings_t *settings,
+      unsigned max_users, retro_time_t now)
+{
+   struct sockaddr_in from;
+   struct remote_pad_packet packet;
+   unsigned n, i;
+   int fd = remote->discovery_fd;
+   if (fd < 0 || now < remote->discovery_next || !settings->bools.network_remote_enable)
+      return;
+   remote->discovery_next = now + 50000;
+   for (n = 0; n < 8 && remote_pad_read(fd, &from, &packet); n++)
+   {
+      bool any = false;
+      bool named = !memcmp(packet.port, "NAME", 4);
+#ifdef HAVE_OVERLAY
+      uint16_t requested = !memcmp(packet.port + 1, "PAD1", 4) ? packet.port[0] : 0;
+#endif
+      if (packet.magic != htonl(REMOTE_PAD_LAN_QUERY))
+         continue;
+      packet.magic = htonl(REMOTE_PAD_LAN_REPLY);
+      memset(packet.port, 0, sizeof(packet.port));
+      for (i = 0; i < max_users && i < MAX_USERS && i < REMOTE_PAD_LAN_PLAYERS; i++)
+      {
+         if (!settings->bools.network_remote_enable_user[i] || !remote->port[i]
+               || (settings->bools.network_remote_first_sender
+                  && remote->sender_known[i] && remote->sender[i] != from.sin_addr.s_addr))
+            continue;
+         packet.port[i] = htons(remote->port[i]);
+#ifdef HAVE_OVERLAY
+         if (requested && requested == packet.port[i])
+         {
+            const char *pad = input_remote_system_pad();
+            if (pad && strlen(pad) < REMOTE_PAD_LAYOUT_SIZE)
+            {
+               packet.magic = htonl(REMOTE_PAD_LAN_LAYOUT);
+               memset(packet.port, 0, sizeof(packet.port));
+               packet.port[0] = requested;
+               memcpy(packet.port + 1, pad, strlen(pad));
+               any = true;
+               break;
+            }
+         }
+#endif
+         any = true;
+      }
+      if (any && named && packet.magic == htonl(REMOTE_PAD_LAN_REPLY))
+         remote_pad_pack_name(&packet, settings->arrays.remote_pad_name);
+      if (any)
+         sendto(fd, (const char*)&packet, sizeof(packet), 0,
+               (struct sockaddr*)&from, sizeof(from));
+   }
 }
 
 /* A sender sends one message for each control that changed. All that
@@ -4495,6 +4692,8 @@ static void input_remote_poll(input_driver_state_t *input_st,
          /* a message of any other size is not one of ours */
       }
    }
+   input_remote_answer(input_st->remote, settings, max_users,
+         cpu_features_get_time_usec());
 }
 #endif
 
@@ -4777,7 +4976,7 @@ static int16_t input_state_device(
          {
 #ifdef HAVE_NETWORKGAMEPAD
             /* Don't process binds if input is coming from Remote RetroPad */
-            if (     input_st->remote
+            if (     input_st->remote && !input_remote_pad_active()
                   && INPUT_REMOTE_KEY_PRESSED(input_st, id, port))
                res |= 1;
             else
@@ -4810,8 +5009,8 @@ static int16_t input_state_device(
                    && BIT256_GET(INPUT_OVERLAY_ST(input_st->overlay_ptr)->buttons, id))
                {
 #ifdef HAVE_MENU
-                  bool menu_driver_alive        = (menu_state_get_ptr()->flags &
-                        MENU_ST_FLAG_ALIVE) ? true : false;
+                  bool menu_driver_alive        = !input_remote_pad_active()
+                     && (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE);
 #else
                   bool menu_driver_alive        = false;
 #endif
@@ -4876,7 +5075,8 @@ static int16_t input_state_device(
             if (id == RETRO_DEVICE_ID_ANALOG_Y)
                base += 1;
 #ifdef HAVE_NETWORKGAMEPAD
-            if (     input_st->remote && idx < RETRO_DEVICE_INDEX_ANALOG_BUTTON
+            if (     input_st->remote && !input_remote_pad_active()
+                  && idx < RETRO_DEVICE_INDEX_ANALOG_BUTTON
                   && input_st->remote_st_ptr.analog[base][port])
                res          = input_st->remote_st_ptr.analog[base][port];
             else
@@ -5333,7 +5533,7 @@ static bool input_state_device_mask_plain(
 
 #ifdef HAVE_NETWORKGAMEPAD
    /* the Remote RetroPad answers for a button in place of the binds */
-   if (input_st->remote)
+   if (input_st->remote && !input_remote_pad_active())
       return false;
 #endif
    if (     input_st->hold_btns.frame_enable[port]
@@ -5382,8 +5582,8 @@ static bool input_state_device_mask_plain(
       unsigned held = INPUT_OVERLAY_ST(input_st->overlay_ptr)->buttons.data[0]
          & 0xffff;
 #ifdef HAVE_MENU
-      bool menu_alive = (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE)
-         ? true : false;
+      bool menu_alive = !input_remote_pad_active()
+         && (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE);
 #else
       bool menu_alive = false;
 #endif
@@ -5624,7 +5824,8 @@ static int16_t input_state_internal(
    /* What the menu leaves held as it closes is the core hold's to keep
     * back, control by control; the core's input is not blocked for it. */
    bool input_blocked                      = (input_st->flags & INP_FLAG_BLOCK_LIBRETRO_INPUT) ? true : false;
-   bool input_driver_analog_requested      = input_st->analog_requested[port];
+   bool input_driver_analog_requested      = input_st->analog_requested[port]
+         || input_remote_pad_active();
    bool bitmask_enabled                    = false;
 
    device                                 &= RETRO_DEVICE_MASK;
@@ -6113,6 +6314,12 @@ static bool input_overlay_add_inputs(input_overlay_t *ol,
    for (i = 0; i < ol->active->size; i++)
    {
       overlay_desc_t *desc  = &(ol->active->descs[i]);
+      if (ol->active->motions && (ol->active->motions[i].toggle ||
+               (desc->rotation_range && ol->active->motions[i].hold_position)))
+      {
+         button_pressed |= ol->active->motions[i].latched;
+         continue;
+      }
       button_pressed       |= input_overlay_add_inputs_inner(
             desc, input_st,
             settings,
@@ -6123,25 +6330,6 @@ static bool input_overlay_add_inputs(input_overlay_t *ol,
    }
 
    return button_pressed;
-}
-
-static void input_overlay_get_eightway_slope_limits(
-      const unsigned diagonal_sensitivity,
-      float* low_slope, float* high_slope)
-{
-   /* Sensitivity setting is the relative size of diagonal zones to
-    * cardinal zones. Convert to fraction of 45 deg span (max diagonal).
-    */
-   float f     =  2.0f * diagonal_sensitivity
-             / (100.0f + diagonal_sensitivity);
-
-   float high_angle  /* 67.5 deg max */
-               = (f * (0.375 * M_PI) + (1.0f - f) * (0.25 * M_PI));
-   float low_angle   /* 22.5 deg min */
-               = (f * (0.125 * M_PI) + (1.0f - f) * (0.25 * M_PI));
-
-   *high_slope = tan(high_angle);
-   *low_slope  = tan(low_angle);
 }
 
 /**
@@ -6181,67 +6369,23 @@ static INLINE void input_overlay_get_eightway_state(
       float x_dist, float y_dist)
 {
    uint32_t *data;
-   float abs_x, abs_y;
-
-   x_dist /= desc->range_x;
-   y_dist /= desc->range_y;
-
-   abs_x = fabsf(x_dist);
-   abs_y = fabsf(y_dist);
-
-   /* Compare abs_y against slope * abs_x instead of computing
-    * abs_slope = abs_y / abs_x.  Avoids a division and the
-    * special-case for x_dist == 0 (vertical input). When
-    * abs_x is zero, abs_y > slope_high * 0 is always true
-    * for any nonzero touch, correctly selecting up/down. */
-
-   if (x_dist > 0.0f)
+   unsigned dirs = overlay_vector_dirs(x_dist / desc->range_x, y_dist / desc->range_y,
+         *eightway->slope_low, *eightway->slope_high);
+   switch (dirs)
    {
-      if (y_dist < 0.0f)
-      {
-         /* Q1 */
-         if (abs_y > *eightway->slope_high * abs_x)
-            data = eightway->up.data;
-         else if (abs_y < *eightway->slope_low * abs_x)
-            data = eightway->right.data;
-         else
-            data = eightway->up_right.data;
-      }
-      else
-      {
-         /* Q4 */
-         if (abs_y > *eightway->slope_high * abs_x)
-            data = eightway->down.data;
-         else if (abs_y < *eightway->slope_low * abs_x)
-            data = eightway->right.data;
-         else
-            data = eightway->down_right.data;
-      }
+      case OVERLAY_CONTACT_UP:    data = eightway->up.data; break;
+      case OVERLAY_CONTACT_DOWN:  data = eightway->down.data; break;
+      case OVERLAY_CONTACT_LEFT:  data = eightway->left.data; break;
+      case OVERLAY_CONTACT_RIGHT: data = eightway->right.data; break;
+      case OVERLAY_CONTACT_UP | OVERLAY_CONTACT_RIGHT:
+         data = eightway->up_right.data; break;
+      case OVERLAY_CONTACT_UP | OVERLAY_CONTACT_LEFT:
+         data = eightway->up_left.data; break;
+      case OVERLAY_CONTACT_DOWN | OVERLAY_CONTACT_RIGHT:
+         data = eightway->down_right.data; break;
+      default:
+         data = eightway->down_left.data; break;
    }
-   else
-   {
-      if (y_dist < 0.0f)
-      {
-         /* Q2 */
-         if (abs_y > *eightway->slope_high * abs_x)
-            data = eightway->up.data;
-         else if (abs_y < *eightway->slope_low * abs_x)
-            data = eightway->left.data;
-         else
-            data = eightway->up_left.data;
-      }
-      else
-      {
-         /* Q3 */
-         if (abs_y > *eightway->slope_high * abs_x)
-            data = eightway->down.data;
-         else if (abs_y < *eightway->slope_low * abs_x)
-            data = eightway->left.data;
-         else
-            data = eightway->down_left.data;
-      }
-   }
-
    bits_or_bits(out->data, data, CUSTOM_BINDS_U32_COUNT);
 }
 
@@ -6265,10 +6409,6 @@ static void input_overlay_get_analog_state(
 {
    float x_val, y_val;
    float x_val_sat, y_val_sat;
-   const int b = base / 2;
-
-   static float x_center[2];
-   static float y_center[2];
 
    /* Anchor steering to touchdown so grabbing off-centre never turns
     * the car. Ignore vertical drift even with stick recentering enabled. */
@@ -6281,44 +6421,36 @@ static void input_overlay_get_analog_state(
    }
 
    if (first_touch)
-   {
-      unsigned recenter_zone =  /* [0,100] */
-            config_get_ptr()->uints.input_overlay_analog_recenter_zone;
+      overlay_stick_origin((desc->stick.floating || desc->grip_pressed) ? 100 :
+            config_get_ptr()->uints.input_overlay_analog_recenter_zone,
+            x, y, desc->x_shift, desc->y_shift, desc->range_x, desc->range_y,
+            &desc->steering_origin, &desc->stick_origin_y);
 
-      if (recenter_zone != 0)
-      {
-         float touch_dist, w;
-
-         x_val      = (x - desc->x_shift) / desc->range_x;
-         y_val      = (y - desc->y_shift) / desc->range_y;
-         touch_dist = sqrt((x_val * x_val + y_val * y_val) * 1e4);
-
-         /* Inside zone, recenter to first touch.
-          * Outside zone, recenter to zone perimeter. */
-         if (touch_dist <= recenter_zone || recenter_zone >= 100)
-            w = 0.0f;
-         else
-            w = (touch_dist - recenter_zone) / touch_dist;
-
-         x_center[b] = x * (1.0f - w) + desc->x_shift * w;
-         y_center[b] = y * (1.0f - w) + desc->y_shift * w;
-      }
-      else
-      {
-         x_center[b] = desc->x_shift;
-         y_center[b] = desc->y_shift;
-      }
-   }
-
-   *x_dist   = x - x_center[b];
-   *y_dist   = y - y_center[b];
+   *x_dist   = x - desc->steering_origin;
+   *y_dist   = y - desc->stick_origin_y;
    x_val     = *x_dist / desc->range_x;
    y_val     = *y_dist / desc->range_y;
    x_val_sat = x_val   / desc->analog_saturate_pct;
    y_val_sat = y_val   / desc->analog_saturate_pct;
 
-   out->analog[base + 0] = clamp_float(x_val_sat, -1.0f, 1.0f) * 32767.0f;
-   out->analog[base + 1] = clamp_float(y_val_sat, -1.0f, 1.0f) * 32767.0f;
+   if (desc->stick.gate)
+   {
+      overlay_stick_limit(desc->stick.gate, &x_val, &y_val);
+      *x_dist = x_val * desc->range_x;
+      *y_dist = y_val * desc->range_y;
+   }
+   overlay_stick_response(&desc->stick, &x_val_sat, &y_val_sat);
+   if (desc->stick.reactive || desc->stick.haptics)
+   {
+      desc->stick_level = overlay_stick_level(desc->stick.gate, x_val_sat, y_val_sat);
+      if (first_touch)
+         desc->gate_state = 0;
+      desc->gate_changed = desc->stick.haptics &&
+            overlay_stick_gate_step(&desc->gate_state, desc->stick.gate,
+                  desc->stick_level, x_val_sat, y_val_sat);
+   }
+   out->analog[base + 0] = x_val_sat * 32767.0f;
+   out->analog[base + 1] = y_val_sat * 32767.0f;
 }
 
 /**
@@ -6475,8 +6607,8 @@ static bool input_overlay_poll(
       use_range_mod = (old_touch_idx != -1)
             && BIT32_GET(desc->old_touch_mask, old_touch_idx);
 
-      /* A second finger crossing the wheel cannot reset its origin. */
-      if ((desc->flags & OVERLAY_DESC_HORIZONTAL)
+      /* A second finger cannot reset a wheel or floating stick origin. */
+      if (((desc->flags & OVERLAY_DESC_HORIZONTAL) || desc->stick.floating || desc->grip)
             && !use_range_mod && (desc->old_touch_mask || desc->touch_mask)
             && (desc->type == OVERLAY_TYPE_ANALOG_LEFT ||
                 desc->type == OVERLAY_TYPE_ANALOG_RIGHT))
@@ -6510,13 +6642,14 @@ static bool input_overlay_poll(
       switch (desc->type)
       {
          case OVERLAY_TYPE_BUTTONS:
+            if (ol->active->motions && ol->active->motions[i].toggle)
+               break;
             if (ol->active->motions && ol->active->motions[i].threshold)
             {
                struct overlay_v2_motion *m = &ol->active->motions[i];
                /* Bottom is rest, top is fully depressed. Wait for exclusive
                 * hitbox arbitration before contributing the button mask. */
-               float t = desc->range_y > 0.0f ? 0.5f - y_dist / (2 * desc->range_y) : 0.0f;
-               int16_t travel = (int16_t)(clamp_float(t, 0.0f, 1.0f) * 32767);
+               int16_t travel = input_overlay_slide_travel(desc, y);
                if (travel > m->travel)
                   m->travel = travel;
                break;
@@ -6562,6 +6695,14 @@ static bool input_overlay_poll(
             {
                int16_t travel = input_overlay_pedal(desc, x_dist, y_dist);
                out->triggers[desc->type == OVERLAY_TYPE_ANALOG_R2] = travel;
+               if (desc->detents)
+               {
+                  float position = travel * (2.0f / 32767.0f) - 1.0f;
+                  if (desc->flags & OVERLAY_DESC_INVERT)
+                     position = -position;
+                  x_dist = position * desc->range_x;
+                  y_dist = position * desc->range_y;
+               }
                /* Two pedals may share a binding. Only this pedal's own
                 * touches should drive its appearance and detent. */
                if ((ol->active->flags & OVERLAY_HAS_TRAVEL)
@@ -6572,19 +6713,39 @@ static bool input_overlay_poll(
              * can still see the track endpoints under their thumb. */
             if (desc->flags & OVERLAY_DESC_HORIZONTAL)
             {
-               x_dist = 0.25f * clamp_float(x_dist, -desc->range_x, desc->range_x);
+               x_dist = (desc->fader ? 1.0f : 0.25f) * clamp_float(x_dist, -desc->range_x, desc->range_x);
                y_dist = 0.0f;
             }
             else
             {
                x_dist = 0.0f;
-               y_dist = 0.25f * clamp_float(y_dist, -desc->range_y, desc->range_y);
+               y_dist = (desc->fader ? 1.0f : 0.25f) * clamp_float(y_dist, -desc->range_y, desc->range_y);
             }
             break;
          case OVERLAY_TYPE_ANALOG_RIGHT:
             base = 2;
             /* fall-through */
          default:
+            if (desc->rotation_range && ol->active->motions && ol->active->motions[i].hold_position)
+            {
+               struct overlay_v2_motion *m = &ol->active->motions[i];
+               m->travel = input_overlay_selector(desc, m, x, !use_range_mod);
+               out->analog[base] = m->travel;
+               break;
+            }
+            if (desc->grip && desc->stick.grip_button != OVERLAY_GRIP_OFF)
+            {
+               if (!use_range_mod)
+                  desc->grip_pressed = overlay_grip_hit(x_dist, y_dist,
+                        desc->visual_range_x, desc->visual_range_y);
+               if (desc->grip_pressed)
+               {
+                  unsigned button = desc->stick.grip_button == OVERLAY_GRIP_SHOULDER
+                     ? (base ? RETRO_DEVICE_ID_JOYPAD_R : RETRO_DEVICE_ID_JOYPAD_L)
+                     : (base ? RETRO_DEVICE_ID_JOYPAD_R2 : RETRO_DEVICE_ID_JOYPAD_L2);
+                  BIT256_SET(out->buttons, button);
+               }
+            }
             input_overlay_get_analog_state(
                   out, desc, base, x, y,
                   &x_dist, &y_dist, !use_range_mod);
@@ -6597,6 +6758,23 @@ static bool input_overlay_poll(
             * ol->active->mod_w;
          desc->delta_y = clamp_float(y_dist, -desc->range_y, desc->range_y)
             * ol->active->mod_h;
+         if (desc->stick.travel)
+         {
+            desc->delta_x *= desc->stick.travel * 0.01f;
+            desc->delta_y *= desc->stick.travel * 0.01f;
+         }
+         if (desc->stick.floating)
+         {
+            float dx = (desc->steering_origin - desc->x_shift) * ol->active->mod_w;
+            float dy = (desc->stick_origin_y - desc->y_shift) * ol->active->mod_h;
+            desc->delta_x += dx;
+            desc->delta_y += dy;
+            if (desc->floating_ring)
+            {
+               desc[-1].delta_x = dx;
+               desc[-1].delta_y = dy;
+            }
+         }
       }
 
       any_hitbox_pressed = true;
@@ -6624,6 +6802,55 @@ static void input_overlay_update_desc_geom(input_overlay_t *ol,
    if (!(desc->flags & OVERLAY_DESC_HAS_IMAGE)
          || (!(desc->flags & OVERLAY_DESC_MOVABLE) && !(m && m->duration_ms)))
       return;
+   if (desc->stick.reactive && ol->iface->set_tint)
+   {
+      uint8_t level = desc->touch_mask ? desc->stick_level : 0;
+      if (level != desc->sent_level || (m && m->rainbow))
+      {
+         uint32_t rgb = m && m->rainbow ?
+               overlay_v2_rainbow_rgb(m->phase_us, m->duration_ms) : 0xffffffu;
+         ol->iface->set_tint(ol->iface_data, desc->image_index,
+               overlay_stick_tint(rgb, level));
+         desc->sent_level = level;
+      }
+   }
+   if (desc->shaft && ol->iface->vertex_geom && desc->image_index)
+   {
+      /* The floating socket was submitted immediately before this cap. */
+      float bx = desc->floating_ring ? desc[-1].sent_dx : 0;
+      float by = desc->floating_ring ? desc[-1].sent_dy : 0;
+      if (desc->floating_ring || desc->delta_x != desc->sent_dx ||
+            desc->delta_y != desc->sent_dy)
+      {
+         float dx = desc->mod_w > 0 ? (desc->delta_x-bx)/desc->mod_w : 0;
+         float dy = desc->mod_h > 0 ? (desc->delta_y-by)/desc->mod_h : 0;
+         float length = sqrtf(dx*dx + dy*dy);
+         float w = desc->mod_w * length, h = desc->mod_h * length;
+         if (length > 0 && ol->iface->vertex_rotate)
+            ol->iface->vertex_rotate(ol->iface_data, desc->image_index-1,
+                  desc->mod_x + (desc->mod_w-w+bx+desc->delta_x)*0.5f,
+                  desc->mod_y + (desc->mod_h-h+by+desc->delta_y)*0.5f,
+                  w, h, (float)atan2(dy, dx));
+         else
+            ol->iface->vertex_geom(ol->iface_data, desc->image_index-1, 0, 0, 0, 0);
+      }
+   }
+   if (desc->grip && desc->stick.grip_button != OVERLAY_GRIP_OFF && ol->iface->vertex_geom)
+   {
+      bool lit = desc->touch_mask && desc->grip_pressed && !(ol->flags & INPUT_OVERLAY_BLOCKED);
+      if (lit && (!desc->grip_lit || desc->delta_x != desc->sent_dx ||
+               desc->delta_y != desc->sent_dy || (m && scale != m->sent_scale)))
+      {
+         float w = desc->mod_w * scale, h = desc->mod_h * scale;
+         ol->iface->vertex_geom(ol->iface_data, desc->image_index + 1,
+               desc->mod_x + desc->delta_x + (desc->mod_w-w)*0.5f + OVERLAY_GRIP_LIGHT_X*w,
+               desc->mod_y + desc->delta_y + (desc->mod_h-h)*0.5f + OVERLAY_GRIP_LIGHT_Y*h,
+               OVERLAY_GRIP_LIGHT_SIZE*w, OVERLAY_GRIP_LIGHT_SIZE*h);
+      }
+      else if (!lit && desc->grip_lit)
+         ol->iface->vertex_geom(ol->iface_data, desc->image_index + 1, 0, 0, 0, 0);
+      desc->grip_lit = lit;
+   }
    if (ol->iface->vertex_geom && (desc->delta_x != desc->sent_dx
             || desc->delta_y != desc->sent_dy
             || (m && m->duration_ms && scale != m->sent_scale)))
@@ -6632,6 +6859,20 @@ static void input_overlay_update_desc_geom(input_overlay_t *ol,
       float h = desc->mod_h * scale;
       float x = desc->mod_x + (desc->mod_w - w) * 0.5f;
       float y = desc->mod_y + (desc->mod_h - h) * 0.5f;
+      if (desc->track_light && ol->iface->set_tint &&
+            (desc[-1].flags & OVERLAY_DESC_HAS_IMAGE))
+      {
+         bool horizontal = (desc->flags & OVERLAY_DESC_HORIZONTAL) != 0;
+         float range = horizontal ? desc->range_x * ol->active->mod_w
+               : desc->range_y * ol->active->mod_h;
+         float offset = horizontal ? desc->delta_x : desc->delta_y;
+         if (desc->flags & OVERLAY_DESC_INVERT)
+            offset = -offset;
+         ol->iface->set_tint(ol->iface_data, desc[-1].image_index,
+               overlay_v2_track_tint(range > 0 ? offset / range : 0));
+      }
+      if (m && m->fixed_rim)
+         y += desc->mod_h * overlay_v2_cap_drop(scale);
       if (desc->rotation_range)
       {
          float travel = desc->range_x * ol->active->mod_w;
@@ -7067,12 +7308,38 @@ static void input_overlay_set_vertex_geom(input_overlay_t *ol)
    for (i = 0; i < ol->active->size; i++)
    {
       struct overlay_desc *desc = &ol->active->descs[i];
+      struct overlay_v2_motion *m = ol->active->motions ? &ol->active->motions[i] : NULL;
+      if (m && desc->stick.spring)
+         m->spring.x = m->spring.y = 0;
+      desc->sent_dx = m && m->toggle == 2
+         ? input_overlay_switch_offset(m, desc, ol->active->mod_w) : 0.0f;
       if (desc->flags & OVERLAY_DESC_HAS_IMAGE)
+      {
+         if (desc->stick.reactive && ol->iface->set_tint)
+         {
+            desc->sent_level = 0;
+            ol->iface->set_tint(ol->iface_data, desc->image_index,
+                  overlay_stick_tint(0xffffffu, 0));
+         }
+         if (desc->track_light && ol->iface->set_tint &&
+               (desc[-1].flags & OVERLAY_DESC_HAS_IMAGE))
+            ol->iface->set_tint(ol->iface_data, desc[-1].image_index,
+                  overlay_v2_track_tint(0));
+         if (desc->grip && desc->stick.grip_button != OVERLAY_GRIP_OFF)
+         {
+            desc->grip_lit = false;
+            ol->iface->vertex_geom(ol->iface_data, desc->image_index + 1, 0, 0, 0, 0);
+         }
+         if (desc->shaft && desc->image_index)
+            ol->iface->vertex_geom(ol->iface_data, desc->image_index-1, 0, 0, 0, 0);
+         if (ol->active->motions && ol->active->motions[i].fixed_rim)
+            ol->iface->vertex_geom(ol->iface_data, desc->image_index - 1,
+                  desc->mod_x, desc->mod_y, desc->mod_w, desc->mod_h);
          ol->iface->vertex_geom(ol->iface_data, desc->image_index,
-               desc->mod_x, desc->mod_y, desc->mod_w, desc->mod_h);
-      if (ol->active->motions)
-         ol->active->motions[i].sent_scale = 1.0f;
-      desc->sent_dx = 0.0f;
+               desc->mod_x + desc->sent_dx, desc->mod_y, desc->mod_w, desc->mod_h);
+      }
+      if (m)
+         m->sent_scale = 1.0f;
       desc->sent_dy = 0.0f;
    }
 }
@@ -7817,7 +8084,9 @@ INPUT_NOINLINE static void input_poll_overlay(
    int i, j;
    input_overlay_t *ol                      = (input_overlay_t*)ol_data;
    int blocked_touch_idx                    = -1;
-   bool pedal_click                         = false;
+   bool travel_click                        = false;
+   const input_bits_t *slide_released       = NULL;
+   input_bits_t combined_releases;
    uint32_t pedal_released                  = 0;
    uint16_t ptrdev_touch_mask               = 0;
    uint16_t hitbox_touch_mask               = 0;
@@ -7829,8 +8098,10 @@ INPUT_NOINLINE static void input_poll_overlay(
    input_driver_t *input                    = (input_driver_t*)input_st->current_driver;
    enum overlay_show_input_type
          input_overlay_show_inputs          = (enum overlay_show_input_type)
-               settings->uints.input_overlay_show_inputs;
-   unsigned input_overlay_show_inputs_port  = settings->uints.input_overlay_show_inputs_port;
+               (input_remote_pad_active() ? OVERLAY_SHOW_INPUT_PHYSICAL
+                  : settings->uints.input_overlay_show_inputs);
+   unsigned input_overlay_show_inputs_port  = input_remote_pad_active()
+         ? 0 : settings->uints.input_overlay_show_inputs_port;
    float touch_scale                        = (float)settings->uints.input_touch_scale;
    bool ol_ptr_enable                       = settings->bools.input_overlay_pointer_enable;
    bool osk_state_changed                   = false;
@@ -7911,6 +8182,33 @@ INPUT_NOINLINE static void input_poll_overlay(
             break;
          ol_state->touch[i] = pos;
       }
+#if defined(HAVE_REMOTE_RETROPAD) && defined(HAVE_GFX_WIDGETS)
+      if (remote_pad_active && !remote_pad_entering && gfx_widgets_ready()
+            && (i || remote_toolbar.touched))
+      {
+         unsigned hit = 0;
+         if (i == 1 && (!remote_toolbar.touched || remote_toolbar.captured))
+         {
+            unsigned dims = gfx_widgets_layout_dims(
+                  video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_NOTIFICATIONS),
+                  video_driver_ui_display_aspect());
+            unsigned w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
+            int x = VIDEO_POS_X(ol_state->touch[0]);
+            int y = VIDEO_POS_Y(ol_state->touch[0]);
+            if (device != RARCH_DEVICE_POINTER_SCREEN)
+            {
+               x = input_frame_or_driver(input, input_data, NULL, NULL, NULL, true, 0,
+                     RARCH_DEVICE_POINTER_SCREEN, 0, RETRO_DEVICE_ID_POINTER_X);
+               y = input_frame_or_driver(input, input_data, NULL, NULL, NULL, true, 0,
+                     RARCH_DEVICE_POINTER_SCREEN, 0, RETRO_DEVICE_ID_POINTER_Y);
+            }
+            hit = remote_bar_hit(w, h, remote_toolbar.until != 0,
+                  ((x + 32768u) * w) >> 16, ((y + 32768u) * h) >> 16);
+         }
+         if (remote_bar_pointer(&remote_toolbar, i, hit, runloop_state_get_ptr()->iter_time))
+            i = 0;
+      }
+#endif
       ol_state->touch_count = i;
 
       /* Update lookup table of new to old touch indexes */
@@ -8021,20 +8319,58 @@ INPUT_NOINLINE static void input_poll_overlay(
          struct overlay_desc *desc = &ol->active->descs[d];
          bool pedal = desc->type == OVERLAY_TYPE_ANALOG_L2 ||
                desc->type == OVERLAY_TYPE_ANALOG_R2;
-         if (!m->threshold && !m->digital_threshold && !(pedal && m->depth))
+         if (m->toggle)
+         {
+            if (input_overlay_toggle(m, desc, ol->active->mod_w,
+                     (ol->flags & INPUT_OVERLAY_BLOCKED) != 0))
+               travel_click = true;
+            if (m->latched)
+               bits_or_bits(ol_state->buttons.data, desc->button_mask.data,
+                     ARRAY_SIZE(desc->button_mask.data));
+            continue;
+         }
+         if (m->hold_position && !pedal)
+         {
+            input_overlay_hold_selector(ol_state, desc, m, ol->active->mod_w,
+                  (ol->flags & INPUT_OVERLAY_BLOCKED) != 0);
+            continue;
+         }
+         if (m->hold_position)
+            input_overlay_hold_fader(ol_state, desc, m,
+                  ol->active->mod_w, ol->active->mod_h, (ol->flags & INPUT_OVERLAY_BLOCKED) != 0);
+         else if (!m->threshold && !m->digital_threshold && !(pedal && m->depth))
          {
             m->travel = 0;
             continue;
          }
-         if (!desc->touch_mask || (ol->flags & INPUT_OVERLAY_BLOCKED))
+         else if (!desc->touch_mask || (ol->flags & INPUT_OVERLAY_BLOCKED))
             m->travel = 0;
-         if (overlay_v2_detent(m) && pedal)
-            pedal_click = true;
+         if (m->threshold)
+         {
+            bool held = m->latched;
+            if (overlay_v2_detent(m))
+               travel_click = true;
+            else if (!pedal && held && !m->latched)
+            {
+               /* Borrow a single released mask. Merge only when several
+                * slide buttons release in the same poll. */
+               if (!slide_released)
+                  slide_released = &desc->button_mask;
+               else
+               {
+                  if (slide_released != &combined_releases)
+                     combined_releases = *slide_released;
+                  bits_or_bits(combined_releases.data, desc->button_mask.data,
+                        ARRAY_SIZE(combined_releases.data));
+                  slide_released = &combined_releases;
+               }
+            }
+         }
          if (m->digital_threshold)
          {
             bool held = m->digital_pressed;
             if (input_overlay_trigger_click(ol_state, m, desc->type))
-               pedal_click = true;
+               travel_click = true;
             if (held && !m->digital_pressed)
                BIT32_SET(pedal_released, desc->type == OVERLAY_TYPE_ANALOG_R2
                      ? RETRO_DEVICE_ID_JOYPAD_R2 : RETRO_DEVICE_ID_JOYPAD_L2);
@@ -8198,6 +8534,20 @@ INPUT_NOINLINE static void input_poll_overlay(
       {
          struct overlay_desc *desc = &ol->active->descs[d];
 
+         if (desc->touch_mask && !(ol->flags & INPUT_OVERLAY_BLOCKED)
+               && (desc->gate_changed || (desc->detents &&
+                  input_overlay_step_changed(desc, ol->active->mod_w, ol->active->mod_h))))
+            for (t = 0; t < ol_state->touch_count; t++)
+            {
+               int old_t = old_touch_index_lut[t];
+               if (old_t >= 0 && BIT32_GET(desc->touch_mask, t) &&
+                     BIT32_GET(desc->old_touch_mask, old_t))
+               {
+                  travel_click = true;
+                  break;
+               }
+            }
+
          if (    desc->touch_mask
              || !desc->old_touch_mask
              || !BIT256_GET(desc->button_mask, RARCH_MENU_TOGGLE))
@@ -8222,10 +8572,21 @@ INPUT_NOINLINE static void input_poll_overlay(
       for (d = 0; d < ol->active->size; d++)
       {
          struct overlay_v2_motion *m = &ol->active->motions[d];
-         enum overlay_type type = ol->active->descs[d].type;
+         struct overlay_desc *desc = &ol->active->descs[d];
+         enum overlay_type type = desc->type;
+         if (desc->stick.spring)
+         {
+            float bx = desc->floating_ring ? desc[-1].delta_x : 0;
+            float by = desc->floating_ring ? desc[-1].delta_y : 0;
+            float dx = desc->delta_x - bx, dy = desc->delta_y - by;
+            overlay_stick_spring(&desc->stick, &m->spring, now,
+                  desc->touch_mask != 0, &dx, &dy);
+            desc->delta_x = dx + bx;
+            desc->delta_y = dy + by;
+         }
          if (!m->depth || (!m->threshold && type != OVERLAY_TYPE_ANALOG_L2
                && type != OVERLAY_TYPE_ANALOG_R2))
-            overlay_v2_motion_sample(m, now, ol->active->descs[d].touch_mask != 0);
+            overlay_v2_motion_sample(m, now, m->toggle ? m->latched : ol->active->descs[d].touch_mask != 0);
       }
    }
    if (button_pressed || ol_state->touch_count)
@@ -8239,11 +8600,20 @@ INPUT_NOINLINE static void input_poll_overlay(
    if (     input->keypress_vibrate
          && settings->bools.vibrate_on_keypress
          && ol_state->touch_count
-         && (pedal_click || (ol_state->touch_count >= old_ol_state->touch_count
+         && (travel_click || (ol_state->touch_count >= old_ol_state->touch_count
                && (osk_state_changed || input_overlay_feedback_changed(
-                     ol_state, old_ol_state, pedal_released)))))
+                     ol_state, old_ol_state, pedal_released, slide_released)))))
       input->keypress_vibrate();
 
+#ifdef HAVE_REMOTE_RETROPAD
+   if (remote_pad_active && !remote_pad_entering)
+   {
+      uint32_t pos = ol_state->touch_count ? ol_state->touch[0] : 0;
+      remote_pad_hold_poll(&remote_pad_exit, ol_state->touch_count,
+            hitbox_touch_mask || (ol->flags & INPUT_OVERLAY_BLOCKED),
+            VIDEO_POS_X(pos), VIDEO_POS_Y(pos), runloop_state_get_ptr()->iter_time);
+   }
+#endif
    old_hitbox_touch_mask  = hitbox_touch_mask;
    old_ptrdev_touch_mask  = ptrdev_touch_mask;
    old_blocked_touch_idx  = blocked_touch_idx;
@@ -14477,7 +14847,8 @@ static void input_overlay_enable_(bool enable)
       ? settings->floats.input_osk_overlay_opacity
       : settings->floats.input_overlay_opacity;
    bool auto_rotate               = settings->bools.input_overlay_auto_rotate;
-   bool hide_mouse_cursor         = !settings->bools.input_overlay_show_mouse_cursor
+   bool hide_mouse_cursor         = !input_remote_pad_active()
+         && !settings->bools.input_overlay_show_mouse_cursor
          && settings->bools.video_fullscreen;
 
    if (!ol)
@@ -14660,6 +15031,8 @@ static bool input_overlay_want_hidden(void)
    bool hide            = false;
    if (overlay_editor_suspended)
       return true;
+   if (input_remote_pad_active())
+      return false;
 
 #ifdef HAVE_MENU
    if (settings->bools.input_overlay_hide_in_menu)
@@ -14911,7 +15284,7 @@ static void input_overlay_loaded(retro_task_t *task,
    input_overlay_t      *ol       = NULL;
    input_driver_state_t *input_st = &input_driver_st;
    bool enable_overlay            = !input_overlay_want_hidden()
-         && config_get_ptr()->bools.input_overlay_enable;
+         && (input_remote_pad_active() || config_get_ptr()->bools.input_overlay_enable);
 
    if (!data)
       return;
@@ -14990,7 +15363,7 @@ static void input_overlay_loaded(retro_task_t *task,
    /* Soft-hide when gamepad connected but pointer input enabled */
    {
       settings_t *settings = config_get_ptr();
-      if (enable_overlay
+      if (enable_overlay && !input_remote_pad_active()
             && settings->bools.input_overlay_hide_when_gamepad_connected
             && settings->bools.input_overlay_pointer_enable
             && input_config_get_device_name(0) != NULL)
@@ -15031,6 +15404,11 @@ static const char *input_overlay_path(bool want_osk)
    core_info_t  *core_info                            = NULL;
    const char   *content_path                         = path_get(RARCH_PATH_CONTENT);
 
+#ifdef HAVE_REMOTE_RETROPAD
+   if (input_remote_pad_active())
+      return *settings->paths.remote_pad_overlay
+         ? settings->paths.remote_pad_overlay : remote_pad_auto_path;
+#endif
    if (want_osk)
       return settings->paths.path_osk_overlay;
    /* If the option is set to turn this off, just return default */
@@ -15117,8 +15495,8 @@ void input_overlay_init(void)
    input_driver_state_t *input_st = &input_driver_st;
    input_overlay_t *ol            = input_st->overlay_ptr;
    input_overlay_t *ol_cache      = input_st->overlay_cache_ptr;
-   bool want_osk                  =
-            (input_st->flags & INP_FLAG_KB_LINEFEED_ENABLE)
+   bool want_osk                  = !input_remote_pad_active()
+         && (input_st->flags & INP_FLAG_KB_LINEFEED_ENABLE)
          && *settings->paths.path_osk_overlay;
    const char *path_overlay       = input_overlay_path(want_osk);
    bool want_hidden               = input_overlay_want_hidden();
@@ -15149,13 +15527,14 @@ void input_overlay_init(void)
 
 #ifdef HAVE_MENU
    /* Closing the canvas can also request a reload before menu exit. */
-   if (!want_osk && menu_state_get_ptr()->overlay_reload_pending
+   if (!want_osk && !input_remote_pad_active()
+         && menu_state_get_ptr()->overlay_reload_pending
          && (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE))
       return;
 #endif
 
    /* Cancel if overlays disabled or task already done */
-   if (     !settings->bools.input_overlay_enable
+   if (     (!settings->bools.input_overlay_enable && !input_remote_pad_active())
          || ( want_hidden && overlay_hidden)
          || (!want_hidden && overlay_shown))
       return;
@@ -15197,6 +15576,399 @@ void input_overlay_reload_preset(void)
 
 #endif
 
+#ifdef HAVE_REMOTE_RETROPAD
+static void remote_pad_notice(enum msg_hash_enums id, const char *address)
+{
+   char text[256];
+   if (address)
+      snprintf(text, sizeof(text), msg_hash_to_str(id), address);
+   else
+      strlcpy(text, msg_hash_to_str(id), sizeof(text));
+   RARCH_LOG("[Remote RetroPad] %s\n", text);
+   runloop_msg_queue_push(text, strlen(text), 1, 150, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+}
+
+static void remote_pad_address(char *out, size_t size, uint32_t ip, unsigned port)
+{
+   snprintf(out, size, "%u.%u.%u.%u:%u",
+         (unsigned)(ip >> 24), (unsigned)(ip >> 16) & 255,
+         (unsigned)(ip >> 8) & 255, (unsigned)ip & 255, port);
+}
+
+void input_remote_pad_find_close(void)
+{
+   if (remote_pad_search.fd >= 0)
+      socket_close(remote_pad_search.fd);
+   remote_pad_search.fd = -1;
+   remote_pad_resume.sin_port = 0;
+   remote_pad_found_count = 0;
+}
+
+/* Probe only the explicitly pinned endpoint. Do not send controller
+ * state until that host acknowledges the selected player port. */
+void input_remote_pad_reconnect(void)
+{
+   const char *target = config_get_ptr()->arrays.remote_pad_auto;
+   retro_time_t now;
+   input_remote_pad_find_close();
+   if (!*target || !remote_pad_parse(&remote_pad_resume, target))
+      return;
+   now = cpu_features_get_time_usec();
+   if (remote_pad_resume.sin_port == htons(REMOTE_PAD_LAN_PORT)
+         || (remote_pad_search.fd = remote_pad_lan_socket(false)) < 0
+         || !remote_pad_query(&remote_pad_search, remote_pad_resume.sin_addr.s_addr, now))
+   {
+      input_remote_pad_find_close();
+      return;
+   }
+   remote_pad_search.next = now + 1000000;
+}
+
+bool input_remote_pad_find(void)
+{
+#ifdef SO_BROADCAST
+   int broadcast = 1;
+   retro_time_t now = cpu_features_get_time_usec();
+   input_remote_pad_find_close();
+   menu_driver_request_entries_refresh();
+   if (!network_init() || (remote_pad_search.fd = remote_pad_lan_socket(false)) < 0)
+      return false;
+   if (setsockopt(remote_pad_search.fd, SOL_SOCKET, SO_BROADCAST,
+            (const char*)&broadcast, sizeof(broadcast)) < 0
+         || !remote_pad_query(&remote_pad_search, htonl(0xffffffffu), now))
+   {
+      input_remote_pad_find_close();
+      return false;
+   }
+   remote_pad_search.next = now + 1000000;
+   remote_pad_notice(MSG_REMOTE_PAD_SEARCHING, NULL);
+   return true;
+#else
+   return false;
+#endif
+}
+
+const char *input_remote_pad_found(unsigned index, unsigned *player)
+{
+   if (remote_pad_search.fd >= 0 || index >= remote_pad_found_count)
+      return NULL;
+   *player = remote_pad_results[index].player;
+   return remote_pad_results[index].address;
+}
+
+const char *input_remote_pad_found_name(unsigned index)
+{
+   return index < remote_pad_found_count ? remote_pad_results[index].name : "";
+}
+
+void input_remote_pad_find_poll(retro_time_t now, bool idle)
+{
+   unsigned n, i;
+   int fd = remote_pad_search.fd;
+   struct sockaddr_in from;
+   struct remote_pad_packet packet;
+   const char *label = NULL;
+   if (fd < 0)
+      return;
+   if (remote_pad_resume.sin_port && (!idle || now >= remote_pad_search.next))
+   {
+      input_remote_pad_find_close();
+      return;
+   }
+   menu_entries_get_last_stack(NULL, &label, NULL, NULL, NULL);
+   if (!label || !string_is_equal(label, msg_hash_to_str(MSG_REMOTE_PAD_MENU)))
+   {
+      input_remote_pad_find_close();
+      return;
+   }
+   for (n = 0; n < 8 && remote_pad_read(fd, &from, &packet); n++)
+   {
+      char name[REMOTE_PAD_NAME_SIZE] = {0};
+      if (!remote_pad_resume.sin_port && packet.magic == htonl(REMOTE_PAD_LAN_NAMED)
+            && !remote_pad_unpack_name(&packet, name))
+         continue;
+      if (!remote_pad_reply_matches(&remote_pad_search, &from, &packet))
+         continue;
+      if (remote_pad_resume.sin_port)
+      {
+         if (from.sin_addr.s_addr != remote_pad_resume.sin_addr.s_addr)
+            continue;
+         for (i = 0; i < REMOTE_PAD_LAN_PLAYERS; i++)
+            if (packet.port[i] == remote_pad_resume.sin_port)
+            {
+               char endpoint[32];
+               remote_pad_address(endpoint, sizeof(endpoint),
+                     ntohl(from.sin_addr.s_addr), ntohs(packet.port[i]));
+               input_remote_pad_find_close();
+               input_remote_pad_start(endpoint);
+               return;
+            }
+         continue;
+      }
+      for (i = 0; i < REMOTE_PAD_LAN_PLAYERS; i++)
+      {
+         unsigned j;
+         char address[32];
+         if (!packet.port[i] || remote_pad_found_count == ARRAY_SIZE(remote_pad_results))
+            continue;
+         remote_pad_address(address, sizeof(address),
+               ntohl(from.sin_addr.s_addr), ntohs(packet.port[i]));
+         for (j = 0; j < remote_pad_found_count; j++)
+            if (string_is_equal(address, remote_pad_results[j].address))
+               break;
+         if (j != remote_pad_found_count)
+            continue;
+         strlcpy(remote_pad_results[j].address, address, sizeof(remote_pad_results[j].address));
+         remote_pad_results[j].player = i + 1;
+         strlcpy(remote_pad_results[j].name, name, sizeof(remote_pad_results[j].name));
+         remote_pad_found_count++;
+      }
+   }
+
+   /* Publish the batch once so new rows never move under a tap. */
+   if (now >= remote_pad_search.next)
+   {
+      socket_close(fd);
+      remote_pad_search.fd = -1;
+      if (!remote_pad_found_count)
+         remote_pad_notice(MSG_REMOTE_PAD_NONE, NULL);
+      menu_driver_request_entries_refresh();
+   }
+}
+
+bool input_remote_pad_start(const char *target)
+{
+   if (remote_pad_active || !remote_pad_open(&remote_pad, target))
+      return false;
+   {
+      settings_t *settings = config_get_ptr();
+      char (*recent)[32]   = settings->arrays.remote_pad_recent;
+      char (*names)[REMOTE_PAD_NAME_SIZE] = settings->arrays.remote_pad_names;
+      char name[REMOTE_PAD_NAME_SIZE] = {0};
+      char address[32];
+      unsigned i;
+      remote_pad_address(address, sizeof(address),
+            ntohl(remote_pad.target.sin_addr.s_addr), ntohs(remote_pad.target.sin_port));
+      for (i = 0; i < ARRAY_SIZE(settings->arrays.remote_pad_recent) - 1; i++)
+         if (string_is_equal(address, recent[i]))
+            break;
+      if (string_is_equal(address, recent[i]))
+         strlcpy(name, names[i], sizeof(name));
+      if (i)
+      {
+         memmove(recent + 1, recent, i * sizeof(*recent));
+         memmove(names + 1, names, i * sizeof(*names));
+      }
+      for (i = 0; i < remote_pad_found_count; i++)
+         if (string_is_equal(address, remote_pad_results[i].address))
+         {
+            strlcpy(name, remote_pad_results[i].name, sizeof(name));
+            break;
+         }
+      configuration_set_string(settings, names[0], name);
+      configuration_set_string(settings, recent[0], address);
+      menu_driver_request_entries_refresh();
+   }
+   input_remote_pad_find_close();
+   memset(&remote_pad_status, 0, sizeof(remote_pad_status));
+#ifdef HAVE_OVERLAY
+#ifdef HAVE_GFX_WIDGETS
+   memset(&remote_toolbar, 0, sizeof(remote_toolbar));
+#endif
+   memset(&remote_pad_exit, 0, sizeof(remote_pad_exit));
+   remote_pad_auto_path = OVERLAY_V2_BUILTIN_PATH;
+   if (!*config_get_ptr()->paths.remote_pad_overlay)
+      remote_pad_status.layout_port = remote_pad.target.sin_port;
+#endif
+   remote_pad_status.fd = remote_pad.target.sin_port == htons(REMOTE_PAD_LAN_PORT)
+      ? -1 : remote_pad_lan_socket(false);
+   remote_pad_notice(MSG_REMOTE_PAD_SENDING, config_get_ptr()->arrays.remote_pad_recent[0]);
+   remote_pad_active   = true;
+   remote_pad_entering = true;
+   return true;
+}
+
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+static void remote_bar_apply(settings_t *settings, retro_time_t now)
+{
+   unsigned action = remote_toolbar.action;
+   const char *path = settings->paths.remote_pad_overlay;
+   unsigned count = ARRAY_SIZE(overlay_builtin_pads);
+   const char *name;
+   unsigned i;
+   remote_toolbar.action = 0;
+   remote_toolbar.until = now + 4000000;
+   if (action == REMOTE_BAR_HANDLE)
+      return;
+   if (action == REMOTE_BAR_EXIT || action == REMOTE_BAR_EDIT)
+   {
+      input_remote_pad_stop(true);
+      if (action == REMOTE_BAR_EDIT)
+         generic_action_ok_displaylist_push(remote_pad_auto_path, NULL, "remote_pad_toolbar",
+               MENU_SETTING_ACTION, menu_state_get_ptr()->selection_ptr, 0,
+               ACTION_OK_DL_OVERLAY_EDITOR_LIST);
+      return;
+   }
+   if (action == REMOTE_BAR_AUTO)
+   {
+      configuration_set_string(settings, settings->paths.remote_pad_overlay, "");
+      remote_pad_status.layout_port = remote_pad.target.sin_port;
+      remote_pad_status.next = now;
+      name = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUTO);
+   }
+   else
+   {
+      if (!*path)
+         path = remote_pad_auto_path;
+      for (i = 0; i < count; i++)
+         if (!strcmp(path, overlay_builtin_pads[i].path))
+            break;
+      if (i == count)
+         i = action == REMOTE_BAR_NEXT ? count - 1 : 0;
+      i = (i + (action == REMOTE_BAR_NEXT ? 1 : count - 1)) % count;
+      configuration_set_string(settings, settings->paths.remote_pad_overlay,
+            overlay_builtin_pads[i].path);
+      remote_pad_status.layout_port = 0;
+      remote_pad_status.layout_pending = false;
+      name = overlay_builtin_pads[i].name;
+   }
+   menu_driver_request_entries_refresh();
+   input_overlay_load_generation++;
+   input_overlay_deinit();
+   input_overlay_init();
+   runloop_msg_queue_push(name, strlen(name), 1, 90, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+}
+#endif
+
+/* Once per menu frame, after polling. Never send input from speculative
+ * core reads or from a receiving Network RetroPad. */
+void input_remote_pad_frame(void)
+{
+   input_driver_state_t *st = &input_driver_st;
+   settings_t *settings     = config_get_ptr();
+   int16_t axes[4];
+   uint16_t buttons;
+   unsigned i;
+
+   if (remote_pad_entering)
+   {
+      /* The keyboard that accepted the destination has now closed. */
+#ifdef HAVE_OVERLAY
+      input_overlay_load_generation++;
+      input_overlay_deinit();
+      input_overlay_init();
+#endif
+      remote_pad_entering = false;
+      return;
+   }
+
+#ifdef HAVE_OVERLAY
+   if (remote_pad_exit.leave)
+   {
+      input_remote_pad_stop(true);
+      return;
+   }
+   if (remote_pad_exit.notify)
+   {
+      remote_pad_exit.notify = false;
+      remote_pad_notice(MSG_REMOTE_PAD_RELEASE, NULL);
+   }
+#endif
+
+   buttons = (uint16_t)input_state_internal(st, settings, 0,
+         RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_MASK);
+   buttons &= ~st->core_hold_mask[0];
+   for (i = 0; i < 4; i++)
+      axes[i] = input_state_internal(st, settings, 0,
+            RETRO_DEVICE_ANALOG, i / 2, i & 1);
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+   if (gfx_widgets_ready())
+   {
+      retro_time_t now = runloop_state_get_ptr()->iter_time;
+      remote_bar_keys(&remote_toolbar, buttons,
+            settings->bools.input_menu_swap_ok_cancel_buttons, now);
+      if (remote_toolbar.navigating || remote_toolbar.drain)
+      {
+         buttons = 0;
+         memset(axes, 0, sizeof(axes));
+      }
+      if (remote_toolbar.action)
+      {
+         remote_bar_apply(settings, now);
+         if (!remote_pad_active)
+            return;
+      }
+   }
+#endif
+   if (!remote_pad_send(&remote_pad, buttons, axes))
+   {
+      const char *msg = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETWORK_ERROR);
+      runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+      RARCH_ERR("[Remote RetroPad] UDP send failed.\n");
+      input_remote_pad_stop(true);
+   }
+   else
+   {
+      bool previously_heard = remote_pad_status.last != 0;
+      int change = remote_pad_heartbeat(&remote_pad_status, &remote_pad.target,
+            runloop_state_get_ptr()->iter_time);
+#ifdef HAVE_OVERLAY
+      /* Switch only at rest. Never pass a peer-supplied path to the loader. */
+      if (remote_pad_status.layout_pending && !remote_pad_exit.down && !buttons
+#ifdef HAVE_GFX_WIDGETS
+            && !remote_toolbar.captured
+#endif
+            && !axes[0] && !axes[1] && !axes[2] && !axes[3])
+      {
+         const struct overlay_builtin_pad *pad =
+               overlay_builtin_find(remote_pad_status.layout);
+         const char *path = pad ? pad->path : OVERLAY_V2_BUILTIN_PATH;
+         remote_pad_status.layout_pending = false;
+         if (strcmp(path, remote_pad_auto_path))
+         {
+            RARCH_LOG("[Remote RetroPad] Automatic layout: %s.\n", path);
+            remote_pad_auto_path = path;
+            input_overlay_load_generation++;
+            input_overlay_deinit();
+            input_overlay_init();
+         }
+      }
+#endif
+      /* On recovery, repeat every current value at the next poll.
+       * This also repairs a release lost while the link was down. */
+      if (change > 0 && previously_heard)
+         memset(remote_pad.age, 4, sizeof(remote_pad.age));
+      if (change)
+         remote_pad_notice(change > 0 ? MSG_REMOTE_PAD_CONNECTED : MSG_REMOTE_PAD_LOST,
+               settings->arrays.remote_pad_recent[0]);
+   }
+}
+
+void input_remote_pad_stop(bool restore)
+{
+   if (!remote_pad_active)
+      return;
+   if (remote_pad_status.fd >= 0)
+      socket_close(remote_pad_status.fd);
+   remote_pad_close(&remote_pad);
+   remote_pad_active = false;
+#ifdef HAVE_OVERLAY
+   if (!remote_pad_entering)
+   {
+      input_overlay_load_generation++;
+      input_overlay_deinit();
+      if (restore && !input_overlay_want_hidden())
+         input_overlay_init();
+   }
+#endif
+   if (restore)
+      input_driver_hold_held_input_late();
+}
+#endif
+
 void input_pad_connect(unsigned port, input_device_driver_t *driver)
 {
    if (port >= MAX_USERS || !driver)
@@ -15208,6 +15980,28 @@ void input_pad_connect(unsigned port, input_device_driver_t *driver)
    input_autoconfigure_connect(driver->name(port), NULL, NULL, driver->ident,
           port, 0, 0);
 }
+
+#ifdef HAVE_COMMAND
+/* The presses the command interfaces hold have been collected: the next
+ * poll may drop them. A core can poll more than once a frame, and one
+ * dropped by the second poll was never seen. Frontend thread only. */
+static bool input_command_state_collected;
+
+/* Whether a command interface has @i pressed. A command is a press of
+ * one poll and no control anyone has down: what waits for controls to
+ * be let go does not wait for it, and holding it back would lose it. */
+static bool input_command_presses(const input_driver_state_t *input_st,
+      unsigned i)
+{
+   unsigned j;
+   for (j = 0; j < ARRAY_SIZE(input_st->command); j++)
+      if (input_st->command[j] && input_st->command[j]->state[i])
+         return true;
+   return false;
+}
+#else
+#define input_command_presses(input_st, i) false
+#endif
 
 static bool input_keys_pressed_other_sources(
       input_driver_state_t *input_st,
@@ -17551,7 +18345,14 @@ static INPUT_FORCEINLINE void input_keys_pressed(
        * button that stays down (rear-touch triggers, a stuck or
        * remapped key) cannot lock out the rest of the pad. */
       if (input_st->flags & INP_FLAG_WAIT_INPUT_RELEASE)
-         deliver      &= ~(unsigned)input_st->wait_release_mask[port];
+      {
+         unsigned back = held & input_st->wait_release_mask[port];
+         deliver      &= ~back;
+         /* a command's is nobody's held button */
+         for (; back && !kb_blocked; back &= back - 1)
+            if (input_command_presses(input_st, compat_ctz(back)))
+               deliver |= back & (0u - back);
+      }
       p_new_state->data[0] |= deliver;
    }
 
@@ -17750,10 +18551,13 @@ static INPUT_FORCEINLINE void input_keys_pressed(
              * others. */
             /* A captured controller button must not block a new quit
              * press. The runloop's per-control hold still suppresses
-             * a quit key held across a menu/window transition. Bind
-             * capture keeps its blanket wait until it has finished. */
+             * a quit key held across a menu/window transition. Nor is
+             * a command held at all. Bind capture keeps its blanket
+             * wait until it has finished. */
             if ((input_st->flags & INP_FLAG_WAIT_INPUT_RELEASE)
-                  && (i != RARCH_QUIT_KEY || kb_blocked))
+                  && (kb_blocked
+                     || (     i != RARCH_QUIT_KEY
+                           && !input_command_presses(input_st, i))))
             {
 #ifdef HAVE_MENU
                /* kept in the hold's own byte, which the wait is armed
@@ -18669,6 +19473,14 @@ bool input_driver_libretro_input_blocked(void)
    return (input_driver_st.flags & INP_FLAG_BLOCK_LIBRETRO_INPUT) != 0;
 }
 
+void input_driver_block_libretro_input(bool block)
+{
+   if (block)
+      input_driver_st.flags |=  INP_FLAG_BLOCK_LIBRETRO_INPUT;
+   else
+      input_driver_st.flags &= ~INP_FLAG_BLOCK_LIBRETRO_INPUT;
+}
+
 bool input_driver_hotkey_blocked(void)
 {
    return (input_driver_st.flags & INP_FLAG_BLOCK_HOTKEY) != 0;
@@ -18791,14 +19603,12 @@ static bool input_driver_hold_take(input_driver_state_t *input_st,
 /* The first frame takes what is down; after that each bit drops out of
  * the hold as it is let go. The hotkey-enable button is never held
  * back: holding it is how other hotkeys are reached. */
-bool input_driver_hold_bits(input_bits_t *bits)
+static bool input_driver_hold_bits_apply(input_driver_state_t *input_st,
+      input_bits_t *bits)
 {
-   input_driver_state_t *input_st = &input_driver_st;
-   bool held                      = false;
+   bool held = false;
    unsigned w, phase, hotkey;
 
-   if (!input_st->held_bits_phase)
-      return false;
    /* The phase, apart from the hotkey's mark beside it. The mark of
     * this frame is kept as the last frame's, which arms the wait once
     * more; one from the frame before, not made again, goes. */
@@ -18856,6 +19666,31 @@ bool input_driver_hold_bits(input_bits_t *bits)
    }
    if (!held)
       input_st->held_bits_phase = (uint8_t)hotkey;
+   return held;
+}
+
+bool input_driver_hold_bits(input_bits_t *bits)
+{
+   input_driver_state_t *input_st = &input_driver_st;
+#ifdef HAVE_COMMAND
+   unsigned i;
+   input_bits_t was;
+#endif
+   bool held;
+
+   if (!input_st->held_bits_phase)
+      return false;
+#ifdef HAVE_COMMAND
+   was  = *bits;
+#endif
+   held = input_driver_hold_bits_apply(input_st, bits);
+#ifdef HAVE_COMMAND
+   /* Not the commands: held back, each one sent in the half second
+    * after a restart was lost, to a window without the focus. */
+   for (i = 0; i < RARCH_BIND_LIST_END; i++)
+      if (BIT256_GET(was, i) && input_command_presses(input_st, i))
+         BIT256_SET_PTR(bits, i);
+#endif
    return held;
 }
 
@@ -19096,7 +19931,6 @@ void input_driver_set_platform_menu_button(bool held)
  *
  * Whether there is a driver to read at all. */
 /* The pointer view is compiled once per poll. */
-static unsigned input_poll_generation = 1;   /* declared above, for the keys */
 
 #ifdef HAVE_OVERLAY
 input_overlay_t *input_driver_editor_overlay(const char *path)
@@ -20012,8 +20846,8 @@ void input_driver_poll(void)
       uint16_t turbo_btn_id          = RARCH_TURBO_ENABLE;
       bool kb_blocked                = !!(input_st->flags & INP_FLAG_KB_MAPPING_BLOCKED);
 #ifdef HAVE_MENU
-      bool menu_alive                =
-         (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE) != 0;
+      bool menu_alive                = !input_remote_pad_active()
+         && (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE) != 0;
 #else
       bool menu_alive                = false;
 #endif
@@ -20544,16 +21378,22 @@ void input_driver_poll(void)
    command_frame_start();
    /* The interfaces outlive a content load, but the core they would
     * reach does not: what arrives meanwhile waits for it. */
-   for (i = 0; i < ARRAY_SIZE(input_st->command)
-         && !command_interfaces_held(); i++)
+   if (!command_interfaces_held())
    {
-      if (input_st->command[i])
+      bool command_state_drop       = input_command_state_collected;
+      input_command_state_collected = false;
+      for (i = 0; i < ARRAY_SIZE(input_st->command)
+            && !command_interfaces_held(); i++)
       {
-         memset(input_st->command[i]->state,
-                0, sizeof(input_st->command[i]->state));
+         if (input_st->command[i])
+         {
+            if (command_state_drop)
+               memset(input_st->command[i]->state,
+                      0, sizeof(input_st->command[i]->state));
 
-         input_st->command[i]->poll(
-            input_st->command[i]);
+            input_st->command[i]->poll(
+               input_st->command[i]);
+         }
       }
    }
 #endif
@@ -21926,8 +22766,8 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
    uint32_t guide_ports                = 0;
    bool all_users_control_menu         = settings->bools.input_all_users_control_menu;
    bool display_kb                     = menu_input_dialog_get_display_kb();
-   bool menu_is_alive                  = (menu_state_get_ptr()->flags &
-         MENU_ST_FLAG_ALIVE) ? true : false;
+   bool menu_is_alive                  = !input_remote_pad_active()
+         && (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE);
    bool menu_input_active              = menu_is_alive &&
          !(settings->bools.menu_unified_controls && !display_kb);
 #endif
@@ -21995,6 +22835,13 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
 #ifdef HAVE_MENU
    if (menu_is_alive && !all_users_control_menu)
       menu_users = input_port_sharers(settings, 0);
+#ifdef HAVE_OVERLAY
+   if (menu_is_alive)
+   {
+      struct menu_state *menu = menu_state_get_ptr();
+      memset(menu->overlay_stick_axes, 0, sizeof(menu->overlay_stick_axes));
+   }
+#endif
 #endif
 
    for (port = 0; port < (int)max_users; port++)
@@ -22060,6 +22907,10 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
             for (a = RETRO_DEVICE_ID_ANALOG_X; a <= RETRO_DEVICE_ID_ANALOG_Y; a++)
             {
                int16_t ret = stick_xy[a];
+#ifdef HAVE_OVERLAY
+               if (!port)
+                  guide->overlay_stick_axes[s][a] = ret;
+#endif
 
                if (ret)
                {
@@ -22405,6 +23256,10 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
       if (input_enabler_tap.busy)
          input_enabler_tap_idle(input_st);
    }
+
+#ifdef HAVE_COMMAND
+   input_command_state_collected = true;
+#endif
 }
 
 #if defined(HAVE_MENU) && defined(HAVE_ACCESSIBILITY)
@@ -22988,11 +23843,15 @@ static void input_keyboard_event_now_act(bool down, unsigned code,
          return;
 #endif
 #ifdef HAVE_OVERLAY
+#ifdef HAVE_GFX_WIDGETS
+      if (code == RETROK_DELETE && menu_media_placement_delete(down))
+         return;
+#endif
       if ((code == RETROK_c || code == RETROK_v || code == RETROK_z
                || code == RETROK_y || code == RETROK_t || code == RETROK_r
                || code == RETROK_b)
             && menu_overlay_canvas_key(down, code,
-               !(mod & RETROKMOD_SHIFT) && input_keyboard_command_modifier(mod)))
+               input_keyboard_command_modifier(mod), (mod & RETROKMOD_SHIFT) != 0))
          return;
 #endif
       if (down && (code == RETROK_c || code == RETROK_v)

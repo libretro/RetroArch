@@ -12,8 +12,12 @@
  *    it is empty, while others add tokens one at a time with a
  *    notify_one each.  Every token is taken and every taker gets home:
  *    a wake lost anywhere leaves a taker asleep and the test hung
- *    (the alarm ends it).  Sixteen counters, so buckets hold waiters
+ *    (the watchdog ends it).  Sixteen counters, so buckets hold waiters
  *    on several addresses.
+ *
+ *  - bounded waits: one that is woken comes back well before its bound
+ *    whether the last on the word ran out or was woken, and says it was,
+ *    with the two mixed any way, over one address and over two.
  *
  * Built a second time with ThreadSanitizer in CI.
  *
@@ -23,12 +27,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include <signal.h>
-#include <unistd.h>
 #include <pthread.h>
 #include <sched.h>
 
 #include <retro_atomic.h>
+#include <retro_timers.h>
 #include <rthreads/retro_waitaddr.h>
 
 static int failures;
@@ -322,18 +325,92 @@ static void crowd(void)
       pthread_join(t[i], NULL);
 }
 
+/* A lost wake is a hang, which this ends */
+static void *watchdog(void *unused)
+{
+   (void)unused;
+   retro_sleep(60 * 1000);
+   fprintf(stderr, "FAIL: still running after 60 s: a wake was lost\n");
+   abort();
+   return NULL;
+}
+
+/* --- bounded waits, some that run out and some that are woken --------- */
+
+static retro_atomic_int_t ball, back, idle;
+
+static void *returner(void *arg)
+{
+   int i, n = *(int*)arg;
+   for (i = 0; i < n; i++)
+   {
+      while (retro_atomic_load_acquire_int(&ball) == i)
+         wait_word(&ball, i);
+      if (i % 5 == 4)
+         sched_yield();
+      retro_atomic_store_release_int(&back, i + 1);
+      retro_waitaddr_notify_one(&back);
+   }
+   return NULL;
+}
+
+static void bounded(void)
+{
+   int n = 4000, i;
+   pthread_t t;
+   retro_waitaddr_t w[2];
+
+   retro_atomic_int_init(&ball, 0);
+   retro_atomic_int_init(&back, 0);
+   retro_atomic_int_init(&idle, 0);
+   w[0].addr = &back;
+   w[1].addr = &idle;
+   w[1].old  = 0;
+   CHECK(!pthread_create(&t, NULL, returner, &n));
+
+   for (i = 0; i < n; i++)
+   {
+      double at;
+      w[0].old = (uint32_t)i;
+
+      /* None, one or three that run out first */
+      if (i % 7 == 3 || i % 7 == 5)
+      {
+         int k;
+         for (k = i % 7 == 3 ? 1 : 3; k; k--)
+            CHECK(!retro_waitaddr_wait(w, 1 + (i & 1), 50)
+                  || retro_atomic_load_acquire_int(&back) == i);
+      }
+
+      at = now_ms();
+      retro_atomic_store_release_int(&ball, i + 1);
+      retro_waitaddr_notify_one(&ball);
+      while (retro_atomic_load_acquire_int(&back) == i)
+         CHECK(retro_waitaddr_wait(w, 1 + (i & 1), 20000000)
+               || retro_atomic_load_acquire_int(&back) != i);
+      CHECK(now_ms() - at < 5000.0);
+   }
+
+   pthread_join(t, NULL);
+   printf("retro_waitaddr_test: %d bounded handoffs among waits that ran out\n", n);
+}
+
 int main(void)
 {
-   alarm(60);
+   pthread_t dog;
+   if (!pthread_create(&dog, NULL, watchdog, NULL))
+      pthread_detach(dog);
    alone();
    wakes();
    crowd();
+   bounded();
    token_run();
    retro_waitaddr_free_all();
 
    /* And again after everything was let go of */
    wakes();
    crowd();
+   bounded();
    retro_waitaddr_free_all();
 
    printf("retro_waitaddr_test: %s\n", failures ? "FAIL" : "ok");

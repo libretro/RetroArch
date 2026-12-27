@@ -140,6 +140,7 @@ jobs:
             rslc_ext_build_test
             rslc_plane_test
             rslc_air_test
+            rslc_air_ext_test
             s16_to_float_test
             float_to_s16_test
             float_to_s32_test
@@ -232,6 +233,9 @@ jobs:
             # MP4 writing, read back with rmp4; a step below has FFmpeg
             # decode the files.
             rmp4_mux_test
+            # The start code search the video formats share, against its
+            # definition on every short string.
+            start_code_test
             # MPEG-2 video through rmpeg1_video, on its own fixtures; the
             # step below runs it again over FFmpeg's and the conformance
             # streams.
@@ -389,6 +393,8 @@ jobs:
             rchd_flac_test
             # rchd over MAME 0.139's images, and its diffs
             rchd_write_test
+            # rchd's CD codecs a slice at a time
+            rchd_slice_test
             rvz_test
             ciso_test
             xdvdfs_test
@@ -2182,7 +2188,7 @@ jobs:
     name: task_queue samples under mingw-w64 + Wine
     runs-on: ubuntu-latest
     env:
-      APT_PKGS: build-essential gcc-mingw-w64-x86-64 libz-mingw-w64-dev wine wine64
+      APT_PKGS: build-essential ffmpeg gcc-mingw-w64-x86-64 libz-mingw-w64-dev wine wine64
     timeout-minutes: 15
 
     steps:

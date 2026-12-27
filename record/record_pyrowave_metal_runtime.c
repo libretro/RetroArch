@@ -24,7 +24,7 @@ typedef struct record_pyrowave_metal_range
 enum record_pyrowave_metal_selector
 {
    RPY_MTL_RETAIN, RPY_MTL_RELEASE, RPY_MTL_ALLOC, RPY_MTL_NEW,
-   RPY_MTL_UTF8, RPY_MTL_LANGUAGE, RPY_MTL_LIBRARY, RPY_MTL_FUNCTION,
+   RPY_MTL_UTF8, RPY_MTL_LANGUAGE, RPY_MTL_LIBRARY, RPY_MTL_LIBRARY_DATA, RPY_MTL_FUNCTION,
    RPY_MTL_PIPELINE, RPY_MTL_THREADS, RPY_MTL_STATIC_MEMORY, RPY_MTL_MAX_MEMORY,
    RPY_MTL_BUFFER_LIMIT, RPY_MTL_UNIFIED, RPY_MTL_RESPONDS,
    RPY_MTL_BUFFER, RPY_MTL_CONTENTS, RPY_MTL_MODIFY, RPY_MTL_DESCRIPTOR,
@@ -42,7 +42,8 @@ typedef struct record_pyrowave_metal_runtime
 {
    void *objc_library, *metal_library, *foundation_library;
    void *selectors[RPY_MTL_SELECTORS];
-   void *string_class, *options_class, *descriptor_class, *entry_name;
+   void *string_class, *options_class, *descriptor_class;
+   void *entry_name[2]; /* of source, of a library */
    void *(*get_class)(const char*);
    void *(*get_selector)(const char*);
    void *(*push_pool)(void);
@@ -58,6 +59,8 @@ typedef struct record_pyrowave_metal_runtime
    void *(*new_buffer)(void*, void*, size_t, size_t);
    void (*range_arg)(void*, void*, record_pyrowave_metal_range_t);
    void *(*new_library)(void*, void*, void*, void*, void**);
+   void *(*new_library_data)(void*, void*, void*, void**);
+   void *(*new_data)(const void*, size_t, void*, void*); /* dispatch_data_create */
    void *(*new_pipeline)(void*, void*, void*, void**);
    void *(*new_descriptor)(void*, void*, size_t, size_t, size_t, unsigned char);
    void (*buffer_arg)(void*, void*, void*, size_t, size_t);
@@ -82,7 +85,8 @@ static void record_pyrowave_metal_native_release(void *user, void *object)
 static void record_pyrowave_metal_native_destroy(void *user)
 {
    record_pyrowave_metal_runtime_t *r = (record_pyrowave_metal_runtime_t*)user;
-   record_pyrowave_metal_native_release(r, r->entry_name);
+   record_pyrowave_metal_native_release(r, r->entry_name[0]);
+   record_pyrowave_metal_native_release(r, r->entry_name[1]);
    if (r->foundation_library) dlclose(r->foundation_library);
    if (r->metal_library) dlclose(r->metal_library);
    if (r->objc_library) dlclose(r->objc_library);
@@ -128,20 +132,36 @@ static void *record_pyrowave_metal_native_texture(void *user, void *device, unsi
    return r->object_arg(device, r->selectors[RPY_MTL_TEXTURE], descriptor);
 }
 
-static void *record_pyrowave_metal_native_pipeline(void *user, void *device, const char *source, unsigned threads)
+static void *record_pyrowave_metal_native_pipeline(void *user, void *device, const void *shader, size_t bytes,
+      unsigned threads)
 {
    record_pyrowave_metal_runtime_t *r = (record_pyrowave_metal_runtime_t*)user;
-   void *text = r->object_arg(r->object(r->string_class, r->selectors[RPY_MTL_ALLOC]),
-         r->selectors[RPY_MTL_UTF8], source);
-   void *options = r->object(r->options_class, r->selectors[RPY_MTL_NEW]);
-   void *library;
+   void *library = NULL;
    void *function;
    void *pipeline = NULL;
-   if (!text || !options) goto done;
-   r->number_arg(options, r->selectors[RPY_MTL_LANGUAGE], 131073);
-   library = r->new_library(device, r->selectors[RPY_MTL_LIBRARY], text, options, NULL);
-   if (!library) goto done;
-   function = r->object_arg(library, r->selectors[RPY_MTL_FUNCTION], r->entry_name);
+   const bool air = bytes > 4 && !memcmp(shader, "MTLB", 4);
+   if (air)
+   {
+      /* Metal's own binary. The data is a copy, let go of by the library. */
+      void *data = r->new_data(shader, bytes, NULL, NULL);
+      if (data) library = r->new_library_data(device, r->selectors[RPY_MTL_LIBRARY_DATA], data, NULL);
+      record_pyrowave_metal_native_release(r, data);
+   }
+   else
+   {
+      void *text = r->object_arg(r->object(r->string_class, r->selectors[RPY_MTL_ALLOC]),
+            r->selectors[RPY_MTL_UTF8], shader);
+      void *options = r->object(r->options_class, r->selectors[RPY_MTL_NEW]);
+      if (text && options)
+      {
+         r->number_arg(options, r->selectors[RPY_MTL_LANGUAGE], 131073);
+         library = r->new_library(device, r->selectors[RPY_MTL_LIBRARY], text, options, NULL);
+      }
+      record_pyrowave_metal_native_release(r, text);
+      record_pyrowave_metal_native_release(r, options);
+   }
+   if (!library) return NULL;
+   function = r->object_arg(library, r->selectors[RPY_MTL_FUNCTION], r->entry_name[air ? 1 : 0]);
    if (function) pipeline = r->new_pipeline(device, r->selectors[RPY_MTL_PIPELINE], function, NULL);
    record_pyrowave_metal_native_release(r, function);
    record_pyrowave_metal_native_release(r, library);
@@ -152,9 +172,6 @@ static void *record_pyrowave_metal_native_pipeline(void *user, void *device, con
       record_pyrowave_metal_native_release(r, pipeline);
       pipeline = NULL;
    }
-done:
-   record_pyrowave_metal_native_release(r, text);
-   record_pyrowave_metal_native_release(r, options);
    return pipeline;
 }
 
@@ -271,7 +288,7 @@ bool record_pyrowave_metal_native_api(record_pyrowave_metal_api_t *api, void *de
    static const char *const names[RPY_MTL_SELECTORS] =
    {
       "retain", "release", "alloc", "new", "initWithUTF8String:", "setLanguageVersion:",
-      "newLibraryWithSource:options:error:", "newFunctionWithName:",
+      "newLibraryWithSource:options:error:", "newLibraryWithData:error:", "newFunctionWithName:",
       "newComputePipelineStateWithFunction:error:", "maxTotalThreadsPerThreadgroup",
       "staticThreadgroupMemoryLength", "maxThreadgroupMemoryLength", "maxBufferLength",
       "hasUnifiedMemory", "respondsToSelector:", "newBufferWithLength:options:", "contents",
@@ -285,6 +302,7 @@ bool record_pyrowave_metal_native_api(record_pyrowave_metal_api_t *api, void *de
    };
    record_pyrowave_metal_runtime_t *r;
    void *symbol;
+   void *process;
    void *pool;
    unsigned i;
    if (!api || !device || !queue) return false;
@@ -314,6 +332,7 @@ bool record_pyrowave_metal_native_api(record_pyrowave_metal_api_t *api, void *de
    RPY_MTL_LOAD(new_buffer, "objc_msgSend");
    RPY_MTL_LOAD(range_arg, "objc_msgSend");
    RPY_MTL_LOAD(new_library, "objc_msgSend");
+   RPY_MTL_LOAD(new_library_data, "objc_msgSend");
    RPY_MTL_LOAD(new_pipeline, "objc_msgSend");
    RPY_MTL_LOAD(new_descriptor, "objc_msgSend");
    RPY_MTL_LOAD(buffer_arg, "objc_msgSend");
@@ -321,6 +340,12 @@ bool record_pyrowave_metal_native_api(record_pyrowave_metal_api_t *api, void *de
    RPY_MTL_LOAD(dispatch_arg, "objc_msgSend");
    RPY_MTL_LOAD(copy_arg, "objc_msgSend");
 #undef RPY_MTL_LOAD
+   /* libSystem's, which every process has */
+   process = dlopen(NULL, RTLD_LAZY);
+   symbol  = process ? dlsym(process, "dispatch_data_create") : NULL;
+   if (process) dlclose(process);
+   if (!symbol || sizeof(r->new_data) != sizeof(symbol)) goto error;
+   memcpy(&r->new_data, &symbol, sizeof(symbol));
    for (i = 0; i < RPY_MTL_SELECTORS; i++)
       if (!(r->selectors[i] = r->get_selector(names[i]))) goto error;
    r->string_class = r->get_class("NSString");
@@ -330,14 +355,16 @@ bool record_pyrowave_metal_native_api(record_pyrowave_metal_api_t *api, void *de
          || r->object(queue, r->selectors[RPY_MTL_DEVICE]) != device
          || !r->responds(device, r->selectors[RPY_MTL_RESPONDS], r->selectors[RPY_MTL_BUFFER_LIMIT])) goto error;
    pool = r->push_pool();
-   r->entry_name = r->object_arg(r->object(r->string_class, r->selectors[RPY_MTL_ALLOC]),
+   r->entry_name[0] = r->object_arg(r->object(r->string_class, r->selectors[RPY_MTL_ALLOC]),
          r->selectors[RPY_MTL_UTF8], "rpyrowave_main");
+   r->entry_name[1] = r->object_arg(r->object(r->string_class, r->selectors[RPY_MTL_ALLOC]),
+         r->selectors[RPY_MTL_UTF8], "main0");
 #if TARGET_OS_OSX
    r->managed = !r->responds(device, r->selectors[RPY_MTL_RESPONDS], r->selectors[RPY_MTL_UNIFIED])
       || !r->boolean(device, r->selectors[RPY_MTL_UNIFIED]);
 #endif
    r->pop_pool(pool);
-   if (!r->entry_name) goto error;
+   if (!r->entry_name[0] || !r->entry_name[1]) goto error;
    memset(api, 0, sizeof(*api));
    api->user = r;
    api->retain = record_pyrowave_metal_native_retain;

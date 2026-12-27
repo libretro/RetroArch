@@ -33,6 +33,7 @@
 
 #include "input/input_defines.h"
 #include "gfx/video_defines.h"
+#include "settings/widget_defaults.h"
 #include "led/led_defines.h"
 
 #ifdef HAVE_LAKKA
@@ -340,6 +341,33 @@ typedef struct settings
       unsigned video_fse_negotiation;
       unsigned video_hw_decode;
       unsigned screen_orientation;
+      unsigned widget_tracker_position;
+      unsigned widget_tracker_score_color;
+      unsigned widget_tracker_progress_color;
+      unsigned widget_unlock_title_color;
+      unsigned widget_unlock_name_color;
+      unsigned widget_shot_position;
+      unsigned widget_shot_title_color;
+      unsigned widget_shot_name_color;
+      unsigned widget_load_position;
+      unsigned widget_notification_position;
+      unsigned widget_load_title_color;
+      unsigned widget_load_system_color;
+      unsigned widget_notification_color;
+      unsigned widget_playback_position;
+      unsigned widget_status_position;
+      unsigned widget_playback_color;
+      unsigned widget_status_color;
+      unsigned widget_stats_position;
+      unsigned widget_stats_color;
+      unsigned widget_core_message_position;
+      unsigned widget_core_message_color;
+      unsigned widget_volume_position;
+      unsigned widget_volume_height;
+      unsigned widget_volume_rounding;
+      unsigned widget_volume_red;
+      unsigned widget_volume_green;
+      unsigned widget_volume_blue;
       unsigned video_msg_bgcolor_red;
       unsigned video_msg_bgcolor_green;
       unsigned video_msg_bgcolor_blue;
@@ -381,6 +409,10 @@ typedef struct settings
       unsigned gfx_thumbnail_upscale_threshold;
       unsigned menu_thumbnail_preview_threads;
       unsigned media_player_seek_seconds;
+      unsigned media_player_controls_scale;
+      unsigned media_control_layout[16];
+      unsigned media_control_shortcut[3];
+      unsigned media_control_style;
       unsigned media_player_controls_timeout;
       unsigned media_player_statusbars;
       unsigned media_player_visualizer_resolution;
@@ -1229,6 +1261,7 @@ typedef struct settings
       bool media_player_continuous;
       bool media_player_crt_switch;
       bool media_player_refresh_rate;
+      bool media_player_controls_top;
       bool media_player_statusbars_windowed_hide;
       bool media_player_subtitles;
       bool media_player_visualizer_lod;
@@ -1517,6 +1550,12 @@ typedef struct settings
        * every interface (the historical behaviour); 127.0.0.1 limits
        * it to this machine. */
       char network_cmd_bind_address[NAME_MAX_LENGTH];
+#ifdef HAVE_NETWORKGAMEPAD
+      char remote_pad_recent[3][32];
+      char remote_pad_names[3][28];
+      char remote_pad_name[28];
+      char remote_pad_auto[32];
+#endif
       char mcp_server_bind_address[NAME_MAX_LENGTH];
       char mcp_server_token[NAME_MAX_LENGTH];
       char netplay_mitm_server[NAME_MAX_LENGTH];
@@ -1661,6 +1700,9 @@ typedef struct settings
       char path_cheat_user[PATH_MAX_LENGTH];
       char path_content_database[PATH_MAX_LENGTH];
       char path_overlay[PATH_MAX_LENGTH];
+#if defined(HAVE_NETWORKGAMEPAD) && defined(HAVE_OVERLAY)
+      char remote_pad_overlay[PATH_MAX_LENGTH];
+#endif
       char path_osk_overlay[PATH_MAX_LENGTH];
       char path_record_config[PATH_MAX_LENGTH];
       char path_stream_config[PATH_MAX_LENGTH];

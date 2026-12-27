@@ -59,6 +59,9 @@ typedef struct test_pair
    rpyrowave_stream_config_t config;
 } test_pair_t;
 
+/* Set: the peers also get scatter/gather. Every test runs both ways. */
+static int test_vectored;
+
 typedef struct test_fixture
 {
    uint8_t *bytes;
@@ -109,6 +112,57 @@ static int test_write(void *user, const void *data, size_t bytes)
    w->written += count;
    p->write_budget -= count;
    return (int)count;
+}
+
+/* One call for the whole list, cut short wherever a single call would be */
+static int test_scatter(void *user, const rpyrowave_stream_span_t *spans, unsigned count)
+{
+   test_peer_t *p = (test_peer_t*)user;
+   unsigned reads = p->reads + 1;
+   size_t maximum = p->maximum_io;
+   int total = 0;
+   unsigned i;
+   CHECK(count && count <= RPYROWAVE_STREAM_MAX_SPANS);
+   for (i = 0; i < count; i++)
+   {
+      int received;
+      CHECK(spans[i].data && spans[i].bytes);
+      if (!p->maximum_io) break;
+      received = test_read(user, spans[i].data, spans[i].bytes);
+      if (received <= 0)
+      {
+         if (!total) total = received;
+         break;
+      }
+      total += received;
+      p->maximum_io -= received;
+      if ((size_t)received < spans[i].bytes) break;
+   }
+   p->maximum_io = maximum;
+   p->reads = reads;
+   return total;
+}
+
+static int test_gather(void *user, const rpyrowave_stream_span_t *spans, unsigned count)
+{
+   test_peer_t *p = (test_peer_t*)user;
+   unsigned writes = p->writes + 1;
+   size_t maximum = p->maximum_io;
+   int total = 0;
+   unsigned i;
+   CHECK(count && count <= RPYROWAVE_STREAM_MAX_SPANS);
+   for (i = 0; i < count && p->maximum_io; i++)
+   {
+      int sent;
+      CHECK(spans[i].data && spans[i].bytes);
+      sent = test_write(user, spans[i].data, spans[i].bytes);
+      total += sent;
+      p->maximum_io -= sent;
+      if ((size_t)sent < spans[i].bytes) break;
+   }
+   p->maximum_io = maximum;
+   p->writes = writes;
+   return total;
 }
 
 static int test_acquire(void *user, const rpyrowave_stream_record_t *record, void **data, size_t *capacity)
@@ -243,7 +297,12 @@ static test_pair_t *test_pair_new(const test_fixture_t *fixture, size_t maximum_
       memcpy(p->video, fixture->bytes, fixture->size);
       for (j = 0; j < sizeof(p->audio); j++) p->audio[j] = (uint8_t)(j * 17 + 3);
       p->audio_hash = test_hash(p->audio, sizeof(p->audio));
+      memset(&io, 0, sizeof(io));
       io.user = p; io.read = test_read; io.write = test_write;
+      if (test_vectored)
+      {
+         io.scatter = test_scatter; io.gather = test_gather;
+      }
       test_callbacks(p, &callbacks);
       p->stream = i ? rpyrowave_stream_receiver_new(&io, &callbacks)
          : rpyrowave_stream_sender_new(&pair->config, p->generation, &io, &callbacks);
@@ -367,6 +426,63 @@ static void test_preemption(const test_fixture_t *fixture)
    }
    CHECK(i < 1000 && pair->peer[1].committed[RPYROWAVE_STREAM_AUDIO] == 1);
    test_pair_free(pair);
+}
+
+/* Audio that arrives while a batch is part way through its second fragment
+ * goes out right after that fragment, not after the frame. */
+static void test_preemption_inside(const test_fixture_t *fixture)
+{
+   static const size_t cut[] = { 1, 63, 64, 65 };
+   size_t fragment = 64 + RPYROWAVE_STREAM_FRAGMENT_BYTES;
+   unsigned i;
+   for (i = 0; i < sizeof(cut) / sizeof(cut[0]); i++)
+   {
+      test_pair_t *pair = test_pair_new(fixture, TEST_WIRE_CAPACITY);
+      size_t start;
+      unsigned j;
+      test_handshake(pair, 0);
+      start = pair->wire[0].written;
+      pair->peer[0].write_budget = fragment + cut[i];
+      test_offer_video(pair, fixture->size);
+      CHECK(test_pump(&pair->peer[0]) > 0 && pair->wire[0].written == start + fragment + cut[i]);
+      test_offer_audio(pair, 0);
+      pair->peer[0].write_budget = (size_t)-1;
+      for (j = 0; j < 1000; j++)
+      {
+         CHECK(test_pump(&pair->peer[0]) >= 0 && test_pump(&pair->peer[1]) >= 0);
+         if (pair->peer[1].committed[RPYROWAVE_STREAM_VIDEO]) break;
+      }
+      CHECK(pair->wire[0].bytes[start + fragment + 6] == RPYROWAVE_STREAM_VIDEO);
+      CHECK(pair->wire[0].bytes[start + 2 * fragment + 6] == RPYROWAVE_STREAM_AUDIO);
+      CHECK(j < 1000 && pair->peer[1].committed[RPYROWAVE_STREAM_AUDIO] == 1);
+      test_pair_free(pair);
+   }
+}
+
+/* The bytes on the wire do not depend on how they were handed over */
+static void test_calls(const test_fixture_t *fixture)
+{
+   unsigned fragments = (unsigned)((fixture->size + RPYROWAVE_STREAM_FRAGMENT_BYTES - 1) / RPYROWAVE_STREAM_FRAGMENT_BYTES);
+   uint32_t hash[2];
+   int saved = test_vectored;
+   for (test_vectored = 0; test_vectored < 2; test_vectored++)
+   {
+      test_pair_t *pair = test_pair_new(fixture, TEST_WIRE_CAPACITY);
+      unsigned writes, reads, i;
+      test_handshake(pair, 0);
+      writes = pair->peer[0].writes; reads = pair->peer[1].reads;
+      test_offer_video(pair, fixture->size);
+      for (i = 0; i < 1000 && !pair->peer[0].sent[RPYROWAVE_STREAM_VIDEO]; i++) CHECK(test_pump(&pair->peer[0]) >= 0);
+      for (i = 0; i < 1000 && !pair->peer[1].committed[RPYROWAVE_STREAM_VIDEO]; i++) CHECK(test_pump(&pair->peer[1]) >= 0);
+      CHECK(pair->peer[1].committed[RPYROWAVE_STREAM_VIDEO] == 1);
+      hash[test_vectored] = test_hash(pair->wire[0].bytes, pair->wire[0].written);
+      writes = pair->peer[0].writes - writes; reads = pair->peer[1].reads - reads;
+      if (test_vectored) CHECK(writes == (fragments + 7) / 8 && reads <= fragments + 2);
+      else CHECK(writes == 2 * fragments && reads >= 2 * fragments);
+      test_pair_free(pair);
+   }
+   CHECK(hash[0] == hash[1]);
+   test_vectored = saved;
 }
 
 static void test_cancellation(const test_fixture_t *fixture, unsigned eof)
@@ -661,6 +777,8 @@ static void test_tcp(const test_fixture_t *fixture, unsigned ipv6)
       rpyrowave_stream_callbacks_t callbacks;
       CHECK(!setsockopt(sockets[i], SOL_SOCKET, SO_SNDBUF, (const char*)&send_buffer, sizeof(send_buffer)));
       rpyrowave_socket_io(adapters[i], &io);
+      CHECK(io.scatter && io.gather);
+      if (!test_vectored) io.scatter = io.gather = NULL;
       rpyrowave_stream_free(pair->peer[i].stream);
       memset(pair->peer[i].events, 0, sizeof(pair->peer[i].events));
       test_callbacks(&pair->peer[i], &callbacks);
@@ -713,26 +831,31 @@ int main(void)
    test_fixture_t fixture = test_fixture_new();
    unsigned i;
    test_times();
-   test_config_vector(&fixture);
-   test_audio_gap(&fixture);
-   for (i = 0; i < sizeof(maximum_io) / sizeof(maximum_io[0]); i++) test_roundtrip(&fixture, maximum_io[i], 0);
-   test_roundtrip(&fixture, 7, 1);
-   test_preemption(&fixture);
-   test_cancellation(&fixture, 0);
-   test_cancellation(&fixture, 1);
-   for (i = 0; i < 3; i++) test_bad_wire(&fixture, i);
-   test_bad_sink(&fixture, 0);
-   test_bad_sink(&fixture, 1);
+   test_calls(&fixture);
+   for (test_vectored = 0; test_vectored < 2; test_vectored++)
    {
-      test_pair_t *pair = test_pair_new(&fixture, 7);
-      test_handshake(pair, 123);
-      CHECK(pair->peer[0].reason == 123 && pair->peer[1].reason == 123);
-      test_pair_free(pair);
-   }
+      test_config_vector(&fixture);
+      test_audio_gap(&fixture);
+      for (i = 0; i < sizeof(maximum_io) / sizeof(maximum_io[0]); i++) test_roundtrip(&fixture, maximum_io[i], 0);
+      test_roundtrip(&fixture, 7, 1);
+      test_preemption(&fixture);
+      test_preemption_inside(&fixture);
+      test_cancellation(&fixture, 0);
+      test_cancellation(&fixture, 1);
+      for (i = 0; i < 3; i++) test_bad_wire(&fixture, i);
+      test_bad_sink(&fixture, 0);
+      test_bad_sink(&fixture, 1);
+      {
+         test_pair_t *pair = test_pair_new(&fixture, 7);
+         test_handshake(pair, 123);
+         CHECK(pair->peer[0].reason == 123 && pair->peer[1].reason == 123);
+         test_pair_free(pair);
+      }
 #ifdef RPYROWAVE_STREAM_SOCKET_TEST
-   test_tcp(&fixture, 0);
-   test_tcp(&fixture, 1);
+      test_tcp(&fixture, 0);
+      test_tcp(&fixture, 1);
 #endif
+   }
    free(fixture.bytes);
    puts("PyroWave stream framing, audio timing, direct lends and cancellation PASS");
    return EXIT_SUCCESS;

@@ -2,6 +2,9 @@
 #ifndef COBJMACROS
 #define COBJMACROS
 #endif
+#ifndef CINTERFACE
+#define CINTERFACE
+#endif
 #include "record_pyrowave_source.h"
 #if defined(_WIN32) && defined(HAVE_D3D12) && !defined(__WINRT__) && !defined(_XBOX)
 #include "record_pyrowave_player_d3d12.h"
@@ -10,16 +13,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-static bool record_pyrowave_source_d12_poll(void *user) { return record_pyrowave_d3d12_poll(user); }
-static bool record_pyrowave_source_d12_idle(void *user) { return record_pyrowave_d3d12_idle(user); }
-static uint64_t record_pyrowave_source_d12_retired(void *user) { return record_pyrowave_d3d12_source_retired(user); }
-static bool record_pyrowave_source_d12_free(void *user) { return record_pyrowave_d3d12_free(user); }
+static bool record_pyrowave_source_d12_poll(void *user) { return record_pyrowave_d3d12_poll((record_pyrowave_d3d12_t*)user); }
+static bool record_pyrowave_source_d12_idle(void *user) { return record_pyrowave_d3d12_idle((record_pyrowave_d3d12_t*)user); }
+static uint64_t record_pyrowave_source_d12_retired(void *user) { return record_pyrowave_d3d12_source_retired((record_pyrowave_d3d12_t*)user); }
+static bool record_pyrowave_source_d12_free(void *user) { return record_pyrowave_d3d12_free((record_pyrowave_d3d12_t*)user); }
 
 #if defined(HAVE_PYROWAVE) && defined(HAVE_THREADS) && defined(HAVE_CONFIGFILE)
 static bool record_pyrowave_source_d12_quiesce(void *user, void *renderer)
 { return video_d3d12_pyrowave_quiesce(renderer, user) > 0; }
 static bool record_pyrowave_source_d12_abandon(void *user)
-{ return record_pyrowave_d3d12_abandon(user); }
+{ return record_pyrowave_d3d12_abandon((record_pyrowave_d3d12_t*)user); }
 
 #endif
 
@@ -125,7 +128,7 @@ int record_pyrowave_source_d3d12_push(record_pyrowave_source_t *source,
    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
    ID3D12GraphicsCommandList_ResourceBarrier((ID3D12GraphicsCommandList*)commands, 1, &barrier);
-   result = record_pyrowave_d3d12_push(source->user, (ID3D12GraphicsCommandList*)commands,
+   result = record_pyrowave_d3d12_push((record_pyrowave_d3d12_t*)source->user, (ID3D12GraphicsCommandList*)commands,
          (ID3D12Fence*)fence, value, (ID3D12Resource*)texture, timestamp, duration, ticket);
    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;

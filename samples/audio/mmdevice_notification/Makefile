@@ -11,7 +11,7 @@ CFLAGS += -fsanitize=$(SANITIZER) -fno-omit-frame-pointer
 LDFLAGS += -fsanitize=$(SANITIZER)
 endif
 all: $(TARGET)
-driver_start.inc: extract.py $(ROOT)/audio/drivers/xaudio.c $(ROOT)/audio/drivers/dsound.c
+driver_start.inc: extract.py $(ROOT)/audio/common/mmdevice_common.c
 	$(PYTHON) extract.py
 $(TARGET): mmdevice_notification_test.c driver_start.inc
 	$(CC) $(CFLAGS) -o $@ $< $(LDFLAGS)

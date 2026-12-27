@@ -28,13 +28,14 @@
 #include "../gfx_animation.h"
 #include "../gfx_display.h"
 #include "../../core_info.h"
+#include "../../msg_hash.h"
 #include "../../playlist.h"
 #include "../../paths.h"
 
 #ifdef HAVE_MENU
 #include "../../menu/menu_driver.h"
 #include <compat/strl.h>
-#include <queues/mpsc_stack.h>
+#include <retro_atomic.h>
 #endif
 
 #define LOAD_CONTENT_ANIMATION_FADE_IN_DURATION   466.0f
@@ -54,26 +55,17 @@ enum gfx_widget_load_content_animation_status
    GFX_WIDGET_LOAD_CONTENT_FADE_OUT
 };
 
-/* A start or a progress update from any thread, applied by the
- * widgets' owner in iterate(). A start carries what was resolved for
- * it on the producer's thread, under the names the widget keeps. */
-struct load_content_cmd
-{
-   mpsc_stack_node_t link;  /* first: the stack's, from push to drain */
-   bool   start;
-   int8_t progress;         /* not a start */
-};
-
-/* Progress updates need only the common header. */
 #define LOAD_CONTENT_NAME_SIZE 512
+/* Keep space on both sides so a resize never has to move the title. */
+#define LOAD_PROGRESS_SPACE (sizeof("100%  ") - 1)
+#define LOAD_CONTENT_TITLE(cmd) ((cmd)->title_storage + LOAD_PROGRESS_SPACE)
 struct load_content_start_cmd
 {
-   struct load_content_cmd base;
    size_t content_name_len;
    size_t system_name_len;
    bool   resolved;
    bool   has_icon;
-   char   content_name[LOAD_CONTENT_NAME_SIZE + sizeof("  100%") - 1];
+   char   title_storage[LOAD_CONTENT_NAME_SIZE + 2 * LOAD_PROGRESS_SPACE];
    char   system_name[55]; /* 54 displayed bytes plus terminator */
    size_t icon_file_offset;
    char   icon_path[PATH_MAX_LENGTH];
@@ -88,12 +80,11 @@ struct gfx_widget_load_content_animation_state
    unsigned bg_shadow_height;
    unsigned margin_shadow_width;
    unsigned icon_size;
-   unsigned content_name_color;
-   unsigned system_name_color;
    unsigned content_name_width;
    unsigned system_name_width;
 
    unsigned bg_width;
+   gfx_widget_indicator_label_t preview;
    unsigned bg_height;
 
    float timer;      /* float alignment */
@@ -128,9 +119,10 @@ struct gfx_widget_load_content_animation_state
    struct load_content_start_cmd *current;
 
    /* Layout measures the base name. Drawing includes the optional
-    * percentage suffix, updated by the widget owner on progress changes. */
+    * percentage, updated by the widget owner on progress changes. */
    int8_t progress;
    uint8_t progress_len;
+   bool progress_first;
 };
 
 typedef struct gfx_widget_load_content_animation_state gfx_widget_load_content_animation_state_t;
@@ -142,12 +134,11 @@ static gfx_widget_load_content_animation_state_t p_w_load_content_animation_st =
    0,                                  /* bg_shadow_height */
    0,                                  /* margin_shadow_width */
    0,                                  /* icon_size */
-   0xE0E0E0FF,                         /* content_name_color */
-   0xCFCFCFFF,                         /* system_name_color */
    0,                                  /* content_name_width */
    0,                                  /* system_name_width */
 
    0,                                  /* bg_width */
+   { NULL, 0, 0 },                     /* preview */
    0,                                  /* bg_height */
 
    0.0f,                               /* timer */
@@ -180,10 +171,25 @@ static gfx_widget_load_content_animation_state_t p_w_load_content_animation_st =
 
    NULL,                               /* current */
    -1,                                 /* progress */
-   0                                   /* progress_len */
+   0,                                  /* progress_len */
+   false                               /* progress_first */
 };
 
 /* Utilities */
+
+/* Reserve one start record for the common sequential case. Resolve
+ * outside the publication gate, retaining exclusive ownership through
+ * display. Overlapping producers and replacements use separate storage. */
+static struct load_content_start_cmd load_content_slot;
+static retro_atomic_int_t load_content_slot_busy;
+
+static void load_content_release(struct load_content_start_cmd *cmd)
+{
+   if (cmd == &load_content_slot)
+      retro_atomic_store_release_int(&load_content_slot_busy, 0);
+   else
+      free(cmd);
+}
 
 static void gfx_widget_load_content_animation_reset(void)
 {
@@ -203,9 +209,10 @@ static void gfx_widget_load_content_animation_reset(void)
    state->slide_offset       = 0.0f;
    state->progress           = -1;
    state->progress_len       = 0;
+   state->progress_first     = false;
    state->content_name_width = 0;
    state->system_name_width  = 0;
-   free(state->current);
+   load_content_release(state->current);
    state->current = NULL;
 
    gfx_surface_free(state->icon_texture);
@@ -294,8 +301,9 @@ static void gfx_widget_load_content_animation_wait_cb(void *userdata)
    animation_entry.cb           = gfx_widget_load_content_animation_fade_out_cb;
    animation_entry.userdata     = NULL;
 
-   gfx_animation_push_widget(&animation_entry);
    state->status = GFX_WIDGET_LOAD_CONTENT_FADE_OUT;
+   if (!gfx_animation_push_widget(&animation_entry))
+      gfx_widget_load_content_animation_fade_out_cb(NULL);
 }
 
 static void gfx_widget_load_content_animation_slide_cb(void *userdata)
@@ -308,8 +316,9 @@ static void gfx_widget_load_content_animation_slide_cb(void *userdata)
    timer.cb       = gfx_widget_load_content_animation_wait_cb;
    timer.userdata = state;
 
-   gfx_animation_timer_start_widget(&state->timer, &timer);
    state->status = GFX_WIDGET_LOAD_CONTENT_WAIT;
+   if (!gfx_animation_timer_start_widget(&state->timer, &timer))
+      gfx_widget_load_content_animation_wait_cb(state);
 }
 
 static void gfx_widget_load_content_animation_fade_in_cb(void *userdata)
@@ -329,8 +338,9 @@ static void gfx_widget_load_content_animation_fade_in_cb(void *userdata)
    animation_entry.cb           = gfx_widget_load_content_animation_slide_cb;
    animation_entry.userdata     = state;
 
-   gfx_animation_push_widget(&animation_entry);
    state->status = GFX_WIDGET_LOAD_CONTENT_SLIDE;
+   if (!gfx_animation_push_widget(&animation_entry))
+      gfx_widget_load_content_animation_slide_cb(state);
 }
 
 /* Widget interface */
@@ -342,41 +352,88 @@ static void gfx_widget_load_content_animation_fade_in_cb(void *userdata)
 static void gfx_widget_set_load_content_progress_state(int8_t progress)
 {
    gfx_widget_load_content_animation_state_t *state = &p_w_load_content_animation_st;
-   char *suffix;
+   char *title;
+   char *out;
+   unsigned digits;
 
    if (!state->current)
       return;
-   suffix = state->current->content_name + state->current->content_name_len;
-
    if (progress > 100)
       progress = 100;
    if (progress == state->progress)
       return;
    state->progress = progress;
    state->progress_len = 0;
-   if (progress >= 0 && state->current->content_name_len)
+   title = LOAD_CONTENT_TITLE(state->current);
+   out = title + state->current->content_name_len;
+   *out = '\0';
+   if (progress < 0 || !state->current->content_name_len)
+      return;
+
+   digits = progress == 100 ? 3 : progress >= 10 ? 2 : 1;
+   state->progress_len = (uint8_t)(digits + 3);
+   if (state->progress_first)
+      out = title - state->progress_len;
+   else
    {
-      int written = snprintf(suffix, sizeof("  100%"), "  %d%%", (int)progress);
-      if (written > 0 && (size_t)written < sizeof("  100%"))
-      {
-         state->progress_len = (uint8_t)written;
-         return;
-      }
+      *out++ = ' ';
+      *out++ = ' ';
    }
-   *suffix = '\0';
+   if (digits == 3)
+      *out++ = '1';
+   if (digits >= 2)
+      *out++ = '0' + (progress / 10) % 10;
+   *out++ = '0' + progress % 10;
+   *out++ = '%';
+   if (state->progress_first)
+   {
+      *out++ = ' ';
+      *out = ' ';
+   }
+   else
+      *out = '\0';
 }
 
-static mpsc_stack_t load_content_pending;
+/* Only the last start and the last progress following it can be visible.
+ * Serialize start replacement with the owner's take, never with progress
+ * producers. The progress store orders each start against those producers.
+ * Zero means idle, 1..256 encode the full signed byte range. */
+static struct load_content_start_cmd *load_content_pending;
+static retro_atomic_int_t load_content_busy;
+static retro_atomic_int_t load_content_progress;
 
 void gfx_widget_set_load_content_progress(int8_t progress)
 {
-   struct load_content_cmd *cmd = (struct load_content_cmd*)
-      malloc(sizeof(*cmd));
-   if (!cmd)
-      return;
-   cmd->start    = false;
-   cmd->progress = progress;
-   mpsc_stack_push(&load_content_pending, &cmd->link);
+   retro_atomic_store_release_int(&load_content_progress, progress + 129);
+}
+
+static struct load_content_start_cmd *load_content_replace(
+      struct load_content_start_cmd *cmd)
+{
+   struct load_content_start_cmd *old;
+   while (!retro_atomic_cas_int(&load_content_busy, 0, 1)) {}
+   old = load_content_pending;
+   load_content_pending = cmd;
+   if (cmd)
+      gfx_widget_set_load_content_progress(-1);
+   else
+      retro_atomic_store_release_int(&load_content_progress, 0);
+   retro_atomic_store_release_int(&load_content_busy, 0);
+   return old;
+}
+
+/* Drop an incomplete final character at a byte limit. */
+static size_t load_content_utf8_prefix(const char *text, size_t len)
+{
+   size_t start = len;
+   unsigned char lead;
+   while (start && ((unsigned char)text[start - 1] & 0xc0) == 0x80)
+      start--;
+   if (!start)
+      return 0;
+   lead = (unsigned char)text[--start];
+   return len - start < (lead >= 0xf0 ? 4u : lead >= 0xe0 ? 3u :
+         lead >= 0xc0 ? 2u : 1u) ? start : len;
 }
 
 static bool load_content_icon_available(const struct load_content_start_cmd *cmd)
@@ -406,7 +463,7 @@ static bool gfx_widget_start_load_content_animation_resolve(
    const char *system_name                          = NULL;
    bool has_db_name                                 = false;
 
-   state->content_name[0]   = '\0';
+   LOAD_CONTENT_TITLE(state)[0]   = '\0';
    state->icon_file_offset  = 0;
    state->icon_path[0]      = '\0';
    state->content_name_len  = 0;
@@ -476,7 +533,7 @@ static bool gfx_widget_start_load_content_animation_resolve(
          /* Get entry label */
          if (entry->label && *entry->label)
          {
-            state->content_name_len = strlcpy(state->content_name,
+            state->content_name_len = strlcpy(LOAD_CONTENT_TITLE(state),
                   entry->label, LOAD_CONTENT_NAME_SIZE);
             has_content = true;
          }
@@ -522,13 +579,13 @@ static bool gfx_widget_start_load_content_animation_resolve(
    {
       if (content_path && *content_path)
          state->content_name_len = fill_pathname(
-               state->content_name, path_basename(content_path),
+               LOAD_CONTENT_TITLE(state), path_basename(content_path),
                "", LOAD_CONTENT_NAME_SIZE);
       else if (core_info->display_name && *core_info->display_name)
-         state->content_name_len = strlcpy(state->content_name,
+         state->content_name_len = strlcpy(LOAD_CONTENT_TITLE(state),
                core_info->display_name, LOAD_CONTENT_NAME_SIZE);
       else
-         state->content_name_len = strlcpy_lit(state->content_name,
+         state->content_name_len = strlcpy_lit(LOAD_CONTENT_TITLE(state),
                "RetroArch", LOAD_CONTENT_NAME_SIZE);
    }
 
@@ -588,8 +645,12 @@ static bool gfx_widget_start_load_content_animation_resolve(
    }
 
    /* Copy helpers can return the untruncated source length. */
-   if (state->content_name_len >= LOAD_CONTENT_NAME_SIZE)
-      state->content_name_len = strlen(state->content_name);
+   if (state->content_name_len >= LOAD_CONTENT_NAME_SIZE - 1)
+   {
+      state->content_name_len = load_content_utf8_prefix(LOAD_CONTENT_TITLE(state),
+            strlen(LOAD_CONTENT_TITLE(state)));
+      LOAD_CONTENT_TITLE(state)[state->content_name_len] = '\0';
+   }
 
    /* Keep the unabridged name for icon lookup above. Only the
     * displayed label needs to survive the producer. */
@@ -597,11 +658,9 @@ static bool gfx_widget_start_load_content_animation_resolve(
          sizeof(state->system_name));
    if (state->system_name_len > 54)
    {
-      state->system_name[51]  = '.';
-      state->system_name[52]  = '.';
-      state->system_name[53]  = '.';
-      state->system_name[54]  = '\0';
-      state->system_name_len  = 54;
+      size_t end = load_content_utf8_prefix(state->system_name, 51);
+      memcpy(state->system_name + end, "...", sizeof("..."));
+      state->system_name_len = end + 3;
    }
 
    return true;
@@ -610,47 +669,46 @@ static bool gfx_widget_start_load_content_animation_resolve(
 bool gfx_widget_start_load_content_animation(void)
 {
    bool resolved;
-   struct load_content_start_cmd *cmd = (struct load_content_start_cmd*)
-      malloc(sizeof(*cmd));
+   struct load_content_start_cmd *cmd =
+         retro_atomic_cas_int(&load_content_slot_busy, 0, 1)
+         ? &load_content_slot : (struct load_content_start_cmd*)malloc(sizeof(*cmd));
    if (!cmd)
       return false;
    resolved      = gfx_widget_start_load_content_animation_resolve(cmd);
-   cmd->base.start = true;
    cmd->resolved = resolved;
-   /* The owner may free it from here on */
-   mpsc_stack_push(&load_content_pending, &cmd->base.link);
+   load_content_release(load_content_replace(cmd));
    return resolved;
 }
 
-/* The owner's side: a start resets the widget and takes what was
- * resolved for it; a progress update only takes the value. */
 static void gfx_widget_load_content_animation_apply_pending(void)
 {
    gfx_widget_load_content_animation_state_t *state =
          &p_w_load_content_animation_st;
-   mpsc_stack_node_t *link =
-         mpsc_stack_reverse(mpsc_stack_drain(&load_content_pending));
+   struct load_content_start_cmd *cmd;
+   int progress;
 
-   while (link)
+   /* Never wait on a producer in the frame loop. */
+   if (!retro_atomic_load_relaxed_int(&load_content_progress) ||
+       !retro_atomic_cas_int(&load_content_busy, 0, 1))
+      return;
+   cmd = load_content_pending;
+   load_content_pending = NULL;
+   progress = retro_atomic_exchange_int(&load_content_progress, 0);
+   retro_atomic_store_release_int(&load_content_busy, 0);
+
+   if (cmd)
    {
-      struct load_content_cmd *base = (struct load_content_cmd*)link;
-      link = link->next;
-      if (!base->start)
-         gfx_widget_set_load_content_progress_state(base->progress);
-      else
+      gfx_widget_load_content_animation_reset();
+      if (!cmd->resolved)
       {
-         struct load_content_start_cmd *cmd = (struct load_content_start_cmd*)base;
-         gfx_widget_load_content_animation_reset();
-         if (cmd->resolved)
-         {
-            base->link.next = NULL;
-            state->current  = cmd;
-            state->status   = GFX_WIDGET_LOAD_CONTENT_BEGIN;
-            continue; /* Released by reset, including on replacement. */
-         }
+         load_content_release(cmd);
+         return;
       }
-      free(base);
+      state->current = cmd;
+      state->status  = GFX_WIDGET_LOAD_CONTENT_BEGIN;
    }
+   if (progress)
+      gfx_widget_set_load_content_progress_state((int8_t)(progress - 129));
 }
 
 /* Widget layout() */
@@ -672,7 +730,7 @@ static void gfx_widget_load_content_animation_calculate(
    /* Get overall text width
     * > Uses cached string lengths to avoid per-call strlen() */
    content_name_width = font_driver_get_message_width(
-         font_bold->font, state->current->content_name,
+         font_bold->font, LOAD_CONTENT_TITLE(state->current),
          state->current->content_name_len, 1.0f);
    system_name_width = font_driver_get_message_width(
          font_regular->font, state->current->system_name,
@@ -696,6 +754,22 @@ static void gfx_widget_load_content_animation_calculate(
 
    state->text_x_end = state->icon_x_end +
          (float)(state->icon_size + widget_padding);
+
+   /* Decide once per layout, even if progress arrives after the slide.
+    * Reserve room for all three digits to avoid jumping at 10 or 100. */
+   {
+      int width = font_driver_get_message_width(font_bold->font,
+            "  100%", LOAD_PROGRESS_SPACE, 1.0f);
+      bool first = state->text_x_end + state->content_name_width +
+            MAX(0, width) + widget_padding > last_video_width;
+      if (first != state->progress_first)
+      {
+         int8_t progress = state->progress;
+         state->progress_first = first;
+         state->progress = -1;
+         gfx_widget_set_load_content_progress_state(progress);
+      }
+   }
 }
 
 static void gfx_widget_load_content_animation_layout(
@@ -725,6 +799,7 @@ static void gfx_widget_load_content_animation_layout(
     *   until text strings are set */
 
    /* Background layout */
+   state->preview.text = NULL;
    state->bg_width  = last_video_width;
    state->bg_height = state->icon_size + (widget_padding * 2);
    state->bg_x      = 0.0f;
@@ -792,8 +867,9 @@ static void gfx_widget_load_content_animation_iterate(void *user_data,
       animation_entry.cb           = gfx_widget_load_content_animation_fade_in_cb;
       animation_entry.userdata     = state;
 
-      gfx_animation_push_widget(&animation_entry);
       state->status = GFX_WIDGET_LOAD_CONTENT_FADE_IN;
+      if (!gfx_animation_push_widget(&animation_entry))
+         gfx_widget_load_content_animation_fade_in_cb(state);
    }
 }
 
@@ -818,7 +894,10 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
 {
    gfx_widget_load_content_animation_state_t *state = &p_w_load_content_animation_st;
 
-   if (state->status != GFX_WIDGET_LOAD_CONTENT_IDLE)
+   video_frame_info_t *video_info = (video_frame_info_t*)data;
+   bool preview = video_info->widget_load_placing;
+
+   if (preview || state->status != GFX_WIDGET_LOAD_CONTENT_IDLE)
    {
       float bg_alpha;
       float icon_alpha;
@@ -826,7 +905,9 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
 
       float icon_x;
       float text_x;
-      video_frame_info_t *video_info       = (video_frame_info_t*)data;
+      float dy = 0.0f;
+      const char *sample = NULL;
+      uintptr_t icon;
       dispgfx_widget_t *p_dispwidget       = (dispgfx_widget_t*)user_data;
 
       unsigned video_width                 = VIDEO_SCALE_W(video_info->dims);
@@ -840,18 +921,29 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
       gfx_display_ctx_driver_t *dispctx    = p_disp->dispctx;
 
       float faded[7][16];
-      unsigned content_name_color          = state->content_name_color;
-      unsigned system_name_color           = state->system_name_color;
+      unsigned content_name_color          = video_info->widget_load_title_color << 8;
+      unsigned system_name_color           = video_info->widget_load_system_color << 8;
 
 #ifdef HAVE_MENU
       /* Draw nothing if menu is currently active */
-      if (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE)
+      if (!preview && (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE))
          return;
 #endif
 
       /* Determine status-dependent opacity/position
        * values */
-      switch (state->status)
+      /* Keep the banner, both shadows, the icon and both text baselines
+       * together. Leave the editor toolbar above the top shadow. */
+      if (video_info->widget_load_position == 1 || video_info->widget_load_position == 3)
+      {
+         float travel = state->bg_y - state->bg_shadow_height;
+         if (travel > 0.0f)
+            dy = video_info->widget_load_position == 3 ? travel
+               : (preview ? MIN(travel, video_height / 12.0f) : 0.0f) - travel;
+      }
+      icon = preview ? GFX_SURFACE_HANDLE(p_dispwidget->gfx_widgets_icons_textures[MENU_WIDGETS_ICON_INFO])
+                     : GFX_SURFACE_HANDLE(state->icon_texture);
+      switch (preview ? GFX_WIDGET_LOAD_CONTENT_WAIT : state->status)
       {
          case GFX_WIDGET_LOAD_CONTENT_FADE_IN:
             bg_alpha   = 1.0f;
@@ -899,11 +991,35 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
             break;
       }
 
+      if (preview)
+      {
+         int padding = (int)p_dispwidget->simple_widget_padding;
+         static const char *const titles[] = {
+            "RetroArch", "RetroArch  0%", "RetroArch  25%",
+            "RetroArch  50%", "RetroArch  75%", "RetroArch  100%"
+         };
+         sample = titles[video_info->widget_preview_sample % 6];
+         if (state->preview.text != sample)
+         {
+            int title, subtitle;
+            state->preview.text = sample;
+            state->preview.len = strlen(sample);
+            title = font_driver_get_message_width(font_bold->font, sample, state->preview.len, 1.0f);
+            subtitle = font_driver_get_message_width(font_regular->font, "Libretro", 8, 1.0f);
+            state->preview.width = MAX(title, subtitle);
+         }
+         icon_x = ((int)video_width - state->preview.width - (int)state->icon_size - 3 * padding) / 2;
+         if (icon_x < padding)
+            icon_x = padding;
+         text_x = icon_x + state->icon_size + padding;
+      }
+
       /* Draw background */
       if (bg_alpha > 0.0f)
       {
-         /* > Background underlay */
-         gfx_display_draw_quad(
+         /* Keep the canvas and its controls visible during placement. */
+         if (!preview)
+            gfx_display_draw_quad(
                p_disp,
                userdata,
                VIDEO_SCALE_PACK(video_width, video_height),
@@ -920,7 +1036,7 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
                userdata,
                VIDEO_SCALE_PACK(video_width, video_height),
                state->bg_x,
-               state->bg_shadow_top_y,
+               state->bg_shadow_top_y + dy,
                VIDEO_SCALE_PACK(state->bg_width, state->bg_shadow_height),
                VIDEO_SCALE_PACK(video_width, video_height),
                load_content_tint(state->bg_shadow_top_color, bg_alpha, faded[1]),
@@ -931,7 +1047,7 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
                userdata,
                VIDEO_SCALE_PACK(video_width, video_height),
                state->bg_x,
-               state->bg_shadow_bottom_y,
+               state->bg_shadow_bottom_y + dy,
                VIDEO_SCALE_PACK(state->bg_width, state->bg_shadow_height),
                VIDEO_SCALE_PACK(video_width, video_height),
                load_content_tint(state->bg_shadow_bottom_color, bg_alpha, faded[2]),
@@ -943,7 +1059,7 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
                userdata,
                VIDEO_SCALE_PACK(video_width, video_height),
                state->bg_x,
-               state->bg_y,
+               state->bg_y + dy,
                VIDEO_SCALE_PACK(state->bg_width, state->bg_height),
                VIDEO_SCALE_PACK(video_width, video_height),
                load_content_tint(state->bg_color, bg_alpha, faded[3]),
@@ -955,7 +1071,7 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
       {
          float *icon_color = load_content_tint(state->icon_color, icon_alpha, faded[4]);
 
-         if (GFX_SURFACE_HANDLE(state->icon_texture))
+         if (icon)
          {
             gfx_display_blend_begin(dispctx, userdata);
 
@@ -964,9 +1080,9 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
                   p_disp,
                   VIDEO_SCALE_PACK(video_width, video_height),
                   VIDEO_SCALE_PACK(state->icon_size, state->icon_size),
-                  GFX_SURFACE_HANDLE(state->icon_texture),
+                  icon,
                   icon_x,
-                  state->icon_y,
+                  state->icon_y + dy,
                   0.0f, /* rad */
                   1.0f, /* cos(rad)   = cos(0)  = 1.0f */
                   0.0f, /* sine(rad)  = sine(0) = 0.0f */
@@ -982,7 +1098,7 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
                   userdata,
                   VIDEO_SCALE_PACK(video_width, video_height),
                   icon_x,
-                  state->icon_y,
+                  state->icon_y + dy,
                   VIDEO_SCALE_PACK(state->icon_size, state->icon_size),
                   VIDEO_SCALE_PACK(video_width, video_height),
                   icon_color,
@@ -1004,16 +1120,17 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
          system_name_color  = COLOR_TEXT_ALPHA(system_name_color,
                text_alpha_int);
 
-         /* > Content name, with the read percentage after it while
+         /* > Content name, with the read percentage while
           *   the content is still streaming in */
-         if (state->current->content_name_len > 0)
+         if (preview || state->current->content_name_len > 0)
          {
             gfx_widgets_draw_text_len(
                   font_bold,
-                  state->current->content_name,
-                  state->current->content_name_len + state->progress_len,
+                  preview ? sample : LOAD_CONTENT_TITLE(state->current) -
+                     (state->progress_first ? state->progress_len : 0),
+                  preview ? state->preview.len : state->current->content_name_len + state->progress_len,
                   text_x,
-                  state->content_name_y,
+                  state->content_name_y + dy,
                   VIDEO_SCALE_PACK(video_width, video_height),
                   content_name_color,
                   TEXT_ALIGN_LEFT,
@@ -1022,13 +1139,14 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
          }
 
          /* > System name */
-         if (state->current->system_name_len > 0)
+         if (preview || state->current->system_name_len > 0)
          {
             gfx_widgets_draw_text_len(
                   font_regular,
-                  state->current->system_name, state->current->system_name_len,
+                  preview ? "Libretro" : state->current->system_name,
+                  preview ? 8 : state->current->system_name_len,
                   text_x,
-                  state->system_name_y,
+                  state->system_name_y + dy,
                   VIDEO_SCALE_PACK(video_width, video_height),
                   system_name_color,
                   TEXT_ALIGN_LEFT,
@@ -1053,12 +1171,12 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
              * 'margin' shadows) */
             else
             {
-               if (state->system_name_width > video_width -
+               if (!preview && state->system_name_width > video_width -
                      (unsigned)text_x - state->margin_shadow_width)
                   gfx_widgets_flush_text(VIDEO_SCALE_PACK(video_width,
                         video_height), font_regular);
 
-               if (state->content_name_width > video_width -
+               if (!preview && state->content_name_width > video_width -
                      (unsigned)text_x - state->margin_shadow_width)
                   gfx_widgets_flush_text(VIDEO_SCALE_PACK(video_width,
                         video_height), font_bold);
@@ -1077,7 +1195,7 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
                userdata,
                VIDEO_SCALE_PACK(video_width, video_height),
                state->margin_shadow_left_x,
-               state->bg_y,
+               state->bg_y + dy,
                VIDEO_SCALE_PACK(state->margin_shadow_width, state->bg_height),
                VIDEO_SCALE_PACK(video_width, video_height),
                load_content_tint(state->margin_shadow_left_color, bg_alpha, faded[5]),
@@ -1089,7 +1207,7 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
                userdata,
                VIDEO_SCALE_PACK(video_width, video_height),
                state->margin_shadow_right_x,
-               state->bg_y,
+               state->bg_y + dy,
                VIDEO_SCALE_PACK(state->margin_shadow_width, state->bg_height),
                VIDEO_SCALE_PACK(video_width, video_height),
                load_content_tint(state->margin_shadow_right_color, bg_alpha, faded[6]),
@@ -1149,13 +1267,7 @@ static void gfx_widget_load_content_animation_context_destroy(void)
 
 static void gfx_widget_load_content_animation_free(void)
 {
-   mpsc_stack_node_t *link = mpsc_stack_drain(&load_content_pending);
-   while (link)
-   {
-      mpsc_stack_node_t *next = link->next;
-      free(link);
-      link                    = next;
-   }
+   load_content_release(load_content_replace(NULL));
    gfx_widget_load_content_animation_reset();
 }
 

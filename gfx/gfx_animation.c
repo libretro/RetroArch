@@ -3596,7 +3596,7 @@ void gfx_animation_deinit(void)
    ticker_lcache_flush();
 }
 
-static void gfx_animation_timer_start_in(gfx_animation_t *p_anim,
+static bool gfx_animation_timer_start_in(gfx_animation_t *p_anim,
       float *timer, gfx_timer_ctx_entry_t *timer_entry, bool widget)
 {
    gfx_animation_ctx_entry_t entry;
@@ -3614,7 +3614,7 @@ static void gfx_animation_timer_start_in(gfx_animation_t *p_anim,
    entry.cb             = timer_entry->cb;
    entry.userdata       = timer_entry->userdata;
 
-   gfx_animation_push_in(p_anim, &entry, widget);
+   return gfx_animation_push_in(p_anim, &entry, widget);
 }
 
 void gfx_animation_timer_start(float *timer, gfx_timer_ctx_entry_t *timer_entry)
@@ -3622,8 +3622,8 @@ void gfx_animation_timer_start(float *timer, gfx_timer_ctx_entry_t *timer_entry)
    gfx_animation_timer_start_in(&anim_st, timer, timer_entry, false);
 }
 
-void gfx_animation_timer_start_widget(float *timer,
+bool gfx_animation_timer_start_widget(float *timer,
       gfx_timer_ctx_entry_t *timer_entry)
 {
-   gfx_animation_timer_start_in(anim_widgets, timer, timer_entry, true);
+   return gfx_animation_timer_start_in(anim_widgets, timer, timer_entry, true);
 }

@@ -1517,7 +1517,9 @@ static void run_one(unsigned publishes, double seconds, bool backpressure)
          if (f || n) fixture_failures++;
          if (device_int16 && !native_frames) fixture_failures++;
       }
-      else if (source_float ? (f || !n) : (n || !f)) fixture_failures++;
+      /* A wide PCM source reaches a float sink without the counted
+       * converter: its front pair is scaled as it is gathered. */
+      else if (source_float ? (f || !n) : (n || (!f && channels == 2))) fixture_failures++;
       printf("converted samples: int16-to-float=%u float-to-int16=%u; int16 SRC frames=%u\n",
             (unsigned)f, (unsigned)n, (unsigned)native_frames);
    }

@@ -1,0 +1,70 @@
+#version 450
+/* Copyright (C) 2026 The RetroArch team. SPDX-License-Identifier: GPL-3.0-or-later */
+/* capture_metal.metal in the GLSL rslc makes Metal's binary of
+ * (generate_metal.py): the same operations in the same order, and the same
+ * indices. (An image's format is the texture's own in Metal.) A change to one
+ * is a change to both; samples/gfx/metal_air_kernels holds this one to what
+ * the pixels are. */
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std140, binding = 0) uniform CaptureMetal
+{
+   uvec2 origin, size;
+   uint mode, depth;
+   uvec2 reserved;
+} p;
+layout(rgba32f, binding = 0) readonly uniform image2D image;
+layout(rgba32f, binding = 1) writeonly uniform image2D luma;
+layout(rgba32f, binding = 2) writeonly uniform image2D chroma;
+vec3 capture_pq(vec3 light)
+{
+   vec3 power = pow(clamp(light, 0.0, 1.0), vec3(2610.0 / 16384.0));
+   return pow((3424.0 / 4096.0 + (2413.0 / 128.0) * power)
+         / (1.0 + (2392.0 / 128.0) * power), vec3(2523.0 / 32.0));
+}
+vec3 capture_yuv(uvec2 at)
+{
+   vec3 rgb = imageLoad(image, ivec2(p.origin + min(at, p.size - uvec2(1u)))).rgb;
+   if (p.mode == 2u)
+   {
+      vec3 wide = vec3(dot(rgb, vec3(0.627404, 0.329283, 0.043313)),
+            dot(rgb, vec3(0.069097, 0.919540, 0.011362)),
+            dot(rgb, vec3(0.016391, 0.088013, 0.895595)));
+      rgb = capture_pq(wide * (80.0 / 10000.0));
+   }
+   rgb = clamp(rgb, 0.0, 1.0);
+   float y = dot(rgb, p.mode != 0u ? vec3(0.2627, 0.6780, 0.0593) : vec3(0.2126, 0.7152, 0.0722));
+   return vec3(y, (rgb.b - y) / (p.mode != 0u ? 1.8814 : 1.8556),
+         (rgb.r - y) / (p.mode != 0u ? 1.4746 : 1.5748));
+}
+void main()
+{
+   uvec2 pos = gl_GlobalInvocationID.xy * 2u;
+   if (any(greaterThanEqual(pos, uvec2(imageSize(luma)))))
+      return;
+   vec3 a = capture_yuv(pos), b = capture_yuv(pos + uvec2(1u, 0u));
+   vec3 c = capture_yuv(pos + uvec2(0u, 1u)), d = capture_yuv(pos + uvec2(1u, 1u));
+   float scale = p.depth == 10u ? 876.0 : 219.0;
+   float black = p.depth == 10u ? 64.0 : 16.0;
+   float pack  = p.depth == 10u ? 64.0 / 65535.0 : 1.0 / 255.0;
+   imageStore(luma, ivec2(pos), vec4(round(black + scale * a.x) * pack, 0.0, 0.0, 1.0));
+   imageStore(luma, ivec2(pos + uvec2(1u, 0u)), vec4(round(black + scale * b.x) * pack, 0.0, 0.0, 1.0));
+   imageStore(luma, ivec2(pos + uvec2(0u, 1u)), vec4(round(black + scale * c.x) * pack, 0.0, 0.0, 1.0));
+   imageStore(luma, ivec2(pos + uvec2(1u, 1u)), vec4(round(black + scale * d.x) * pack, 0.0, 0.0, 1.0));
+   /* Encoder pools expose right/bottom extension beyond the active image.
+    * Replicate luma pixels and complete chroma samples into that region. */
+   uvec2 edge = min(pos, p.size - uvec2(2u));
+   if (any(notEqual(edge, pos)))
+   {
+      a = capture_yuv(edge);                  b = capture_yuv(edge + uvec2(1u, 0u));
+      c = capture_yuv(edge + uvec2(0u, 1u));  d = capture_yuv(edge + uvec2(1u, 1u));
+   }
+   uint left = edge.x != 0u ? edge.x - 1u : 0u;
+   vec3 e = capture_yuv(uvec2(left, edge.y));
+   vec3 f = capture_yuv(uvec2(left, edge.y + 1u));
+   vec2 uv = (e.yz + f.yz + 2.0 * (a.yz + c.yz) + b.yz + d.yz) * 0.125;
+   float center = p.depth == 10u ? 512.0 : 128.0;
+   float range  = p.depth == 10u ? 896.0 : 224.0;
+   float top    = p.depth == 10u ? 1023.0 : 255.0;
+   imageStore(chroma, ivec2(gl_GlobalInvocationID.xy),
+         vec4(clamp(round(center + range * uv), 0.0, top) * pack, 0.0, 1.0));
+}

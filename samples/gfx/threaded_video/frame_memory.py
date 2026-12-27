@@ -42,7 +42,7 @@ with tempfile.TemporaryDirectory(prefix='retroarch-frame-memory-') as directory:
     (temp / 'memory.inc').write_text(memory, encoding='utf-8')
     cache = '\n'.join(function(video, name) for name in (
         'frame_cache_hazard_acquire', 'frame_cache_hazard_release', 'frame_cache_hazard_drain',
-        'frame_cache_snapshot', 'frame_cache_store', 'video_driver_cached_frame_read',
+        'frame_cache_snapshot', 'frame_cache_store', 'video_driver_cached_frame_info', 'video_driver_cached_frame_read',
         'video_driver_cached_frame_invalidate', 'video_driver_cached_frame_retire',
         'video_driver_cached_frame_try_retire'))
     (temp / 'cache.inc').write_text(cache, encoding='utf-8')

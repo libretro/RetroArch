@@ -35,6 +35,7 @@ bool core_get_memory(retro_ctx_memory_info_t *info) { (void)info; return false; 
 bool core_get_system_info(struct retro_system_info *info) { (void)info; return false; }
 bool core_set_cheat(retro_ctx_cheat_info_t *info) { (void)info; return true; }
 bool core_reset_cheat(void) { return true; }
+void core_state_changed(void) { }
 bool input_set_rumble_state(unsigned port, enum retro_rumble_effect e,
       uint16_t strength) { (void)port; (void)e; (void)strength; return true; }
 config_file_t *config_file_new_from_path_to_string(const char *p) { (void)p; return NULL; }

@@ -40,7 +40,7 @@ static bool video_thread_is_self(thread_video_t *thr) { return on_video_thread; 
 static struct
 {
    video_frame_memory_t map[VIDEO_THREAD_FRAME_MEM_DRIVER];
-   unsigned allocated, calls, offset;
+   unsigned allocated, calls, offset, limit;
    retro_atomic_int_t exposed[VIDEO_THREAD_FRAME_MEM_DRIVER];
    bool enabled, phase;
 } backend;
@@ -51,7 +51,7 @@ static void *mock_alloc(void *data, size_t size, uintptr_t *id,
    unsigned i = backend.allocated;
    assert(backend.phase && data && size == 512);
    backend.calls++;
-   if (!backend.enabled || i == VIDEO_THREAD_FRAME_MEM_DRIVER)
+   if (!backend.enabled || i == backend.limit)
       return NULL;
    backend.allocated++;
    retro_atomic_int_init(&backend.exposed[i], 0);
@@ -98,6 +98,7 @@ static void init_wrapper(video_thread_private_t *priv)
    unsigned i;
    memset(priv, 0, sizeof(*priv));
    memset(&backend, 0, sizeof(backend));
+   backend.limit = VIDEO_THREAD_FRAME_MEM_DRIVER;
    for (i = 0; i < VIDEO_THREAD_FRAME_MEM; i++)
    {
       retro_atomic_int_init(&thr->frame.mem[i].busy, 0);
@@ -118,6 +119,7 @@ static void init_wrapper(video_thread_private_t *priv)
    thr->frame.buffer_size = 512;
    thr->frame.pixel_capacity = 256;
    thr->frame.spare_mem = thr->frame.lent = -1;
+   retro_atomic_int_init(&thr->frame.stock_loan, 0);
    retro_atomic_int_init(&thr->frame.state, VIDEO_THREAD_RING_MAKE(0, 0, false));
 }
 static void remap_worker(void *data)
@@ -132,6 +134,79 @@ static void remap_worker(void *data)
       }
    video_thread_mem_poll_mapped(&priv->base);
 }
+static void initial_slots(void)
+{
+   static video_thread_private_t priv;
+   thread_video_t *thr = &priv.base;
+   unsigned n, i;
+   for (n = 0; n <= VIDEO_THREAD_FRAME_MEM_DRIVER; n++)
+   {
+      unsigned hosts = 0;
+      init_wrapper(&priv);
+      backend.limit = n;
+      backend.enabled = backend.phase = true;
+      for (i = 0; i < 2; i++)
+      {
+         thr->frame.slot[i].buffer = NULL;
+         thr->frame.mem[i].ptr = NULL;
+         thr->frame.mem[i].size = 0;
+      }
+      video_thread_mem_provision(thr);
+      assert(video_thread_bind_initial_slots(thr));
+      assert(backend.allocated == n);
+      for (i = 0; i < 2; i++)
+      {
+         int m = thr->frame.slot[i].mem;
+         assert(thr->frame.slot[i].buffer);
+         assert(thr->frame.slot[i].buffer == thr->frame.mem[m].ptr);
+         assert(thr->frame.mem[m].size == 512);
+         assert((thr->frame.mem[m].id != 0) == (i < n));
+      }
+      for (i = 0; i < VIDEO_THREAD_FRAME_MEM; i++)
+         if (thr->frame.mem[i].ptr && !thr->frame.mem[i].id)
+            hosts++;
+      assert(hosts == (n < 2 ? 2 - n : 0));
+      if (n == 3)
+      {
+         int first = thr->frame.slot[0].mem;
+         int second = thr->frame.slot[1].mem;
+         int other;
+         thr->frame.mem[first].cached = false;
+         /* A CPU pass must prefer the third, cached mapping. */
+         assert(video_thread_slot_writable(thr, 0, VIDEO_THREAD_TAKE_CACHED));
+         other = thr->frame.slot[0].mem;
+         assert(other != first && other != second && thr->frame.mem[other].id);
+         thr->frame.mem[other].cached = false;
+         assert(video_thread_slot_writable(thr, 0, VIDEO_THREAD_TAKE_CACHED));
+         assert(!thr->frame.mem[thr->frame.slot[0].mem].id);
+         /* An outstanding stock draw protects the first mapping. */
+         retro_atomic_store_release_int(&thr->frame.stock_loan, -(first + 1));
+         assert(video_thread_slot_writable(thr, 0, VIDEO_THREAD_TAKE_DRIVER));
+         assert(thr->frame.slot[0].mem == other);
+         retro_atomic_store_release_int(&thr->frame.stock_loan, 0);
+      }
+      if (n == VIDEO_THREAD_FRAME_MEM_DRIVER)
+      {
+         /* Busy mappings are never reclaimed for a copy. */
+         for (i = 0; i < VIDEO_THREAD_FRAME_MEM; i++)
+            if (thr->frame.mem[i].id)
+               retro_atomic_store_release_int(&thr->frame.mem[i].busy, 1);
+         assert(video_thread_slot_writable(thr, 0, VIDEO_THREAD_TAKE_DRIVER));
+         assert(video_thread_slot_writable(thr, 1, VIDEO_THREAD_TAKE_DRIVER));
+         assert(thr->frame.slot[0].buffer != thr->frame.slot[1].buffer);
+         for (i = 0; i < 2; i++)
+            assert(!thr->frame.mem[thr->frame.slot[i].mem].id);
+      }
+      video_thread_mem_unprovision(thr);
+      for (i = 0; i < VIDEO_THREAD_FRAME_MEM; i++)
+      {
+         assert(!thr->frame.mem[i].id);
+         video_thread_host_free(thr->frame.mem[i].ptr);
+      }
+   }
+   puts("PASS: initial slots use driver memory first and host storage on demand");
+}
+
 static void mappings(void)
 {
    static video_thread_private_t priv;
@@ -277,6 +352,32 @@ static void pinned(void *data, const void *pixels, unsigned dims, size_t pitch)
    assert(!video_driver_cached_frame_try_retire(cache_pixels, sizeof(cache_pixels)));
    assert(*(const unsigned char*)pixels == 0x5a);
    assert(video_driver_cached_frame_try_retire(cache_other, sizeof(cache_other)));
+}
+static void unread(void *data, const void *pixels, unsigned dims, size_t pitch)
+{
+   assert(data && !pixels && !dims && !pitch);
+}
+/* The size outlives the pixels a driver takes back, and nothing outlives
+ * a retire of the whole cache: whoever wants the picture tells the two
+ * apart, and asks the driver for it in the first case only */
+static void taken_back(void)
+{
+   unsigned dims = 0;
+   size_t pitch  = 0;
+   bool pixels   = false;
+   frame_cache_store(cache_pixels, VIDEO_SCALE_PACK(16, 8), 32, false);
+   assert(video_driver_cached_frame_info(&dims, &pitch, &pixels) && pixels);
+   assert(video_driver_cached_frame_try_retire(cache_pixels, sizeof(cache_pixels)));
+   dims = 0;
+   assert(video_driver_cached_frame_info(&dims, &pitch, &pixels) && !pixels);
+   assert(dims == VIDEO_SCALE_PACK(16, 8) && pitch == 32);
+   video_driver_cached_frame_read(cache_pixels, unread);
+   frame_cache_store(RETRO_HW_FRAME_BUFFER_VALID, VIDEO_SCALE_PACK(16, 8), 32, false);
+   pixels = true;
+   assert(video_driver_cached_frame_info(NULL, NULL, &pixels) && !pixels);
+   video_driver_cached_frame_invalidate();
+   assert(!video_driver_cached_frame_info(&dims, &pitch, &pixels) && !pixels && !dims && !pitch);
+   puts("PASS: a frame the driver took back keeps its size, and says it has no pixels");
 }
 static void retirement(void)
 {
@@ -451,6 +552,8 @@ int main(void)
       memset(storage[i], (int)i, 1024);
    }
    retirement();
+   initial_slots();
+   taken_back();
    mappings();
    hardware_tokens();
 #ifdef _WIN32

@@ -8,6 +8,10 @@
 #       shell: bash .github/workflows/scripts/annotated-shell.sh {0}
 #
 # "shell: bash" is a bash with pipefail as well: "-o pipefail {0}" here.
+# A step with a working-directory finds this script from there. MSYS2's is
+# "msys2 .github/workflows/scripts/annotated-shell.sh -o pipefail {0}", and
+# runs this script itself with both: they are the step's, not its own.
+set +e +o pipefail
 dir=$(mktemp -d)
 log=$dir/log
 mkfifo "$dir/out"

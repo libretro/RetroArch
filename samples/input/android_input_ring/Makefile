@@ -12,7 +12,7 @@ SOURCES := android_input_ring_test.c \
 CFLAGS += -Wall -Wextra -std=gnu89 -g1 -O1 -DHAVE_THREADS \
           -I$(LIBRETRO_COMM_DIR)/include -I$(DRIVER_DIR)
 
-ifeq ($(findstring mingw,$(CC)),)
+ifeq ($(findstring mingw,$(shell $(CC) -dumpmachine)),)
 LDLIBS += -lpthread
 endif
 

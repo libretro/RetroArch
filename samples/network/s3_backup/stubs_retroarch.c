@@ -179,3 +179,23 @@ void *task_push_http_post_transfer_with_headers(const char *url,
    (void)post_data; (void)mute;
    return stub_record(type, url, headers, 0, cb, user_data);
 }
+
+/* The server is gone, by the driver's word */
+unsigned stub_silences;
+void cloud_sync_silent(void)
+{
+   stub_silences++;
+}
+/* or failed the call itself */
+unsigned stub_heards;
+void cloud_sync_heard(void)
+{
+   stub_heards++;
+}
+
+/* The server whose silence the user is to know of */
+char stub_watched[256];
+void task_http_watch(const char *url)
+{
+   snprintf(stub_watched, sizeof(stub_watched), "%s", url ? url : "");
+}

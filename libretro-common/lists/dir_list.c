@@ -1099,10 +1099,22 @@ struct dir_list_iter_frame
 
 enum { DIR_LIST_INLINE_FRAMES = 4 };
 
+enum dir_list_sink_kind
+{
+   DIR_LIST_STORE,
+   DIR_LIST_EMIT,
+   DIR_LIST_ENTRY,
+   DIR_LIST_SPAN
+};
+
 struct dir_list_iter
 {
-   dir_list_entry_cb entry_cb;
-   dir_list_emit_t emit;
+   union
+   {
+      dir_list_emit_t emit;
+      dir_list_entry_cb entry;
+      dir_list_entry_span_cb span;
+   } sink;
    void *emit_ctx;
    const char *ext;
    unsigned char *lengths;
@@ -1122,6 +1134,7 @@ struct dir_list_iter
    bool                incomplete;
    bool                borrowed;
    bool                prefix_only;
+   unsigned char       sink_kind;
 };
 
 /* Flat walks only access frame zero. Recursive walks keep their first
@@ -1158,17 +1171,18 @@ static bool dir_list_iter_push(dir_list_iter_t *iter,
 static dir_list_iter_t *dir_list_iter_init(const char *dir, const char *ext,
       bool include_dirs, bool include_hidden, bool include_compressed,
       bool recursive, struct dir_listing *list, dir_list_emit_t emit, void *ctx,
-      bool names_only, dir_list_entry_cb entry_cb, void *local, size_t capacity)
+      bool names_only, dir_list_entry_cb entry_cb,
+      dir_list_entry_span_cb span, void *local, size_t capacity)
 {
    dir_list_iter_t *iter;
    struct RDIR *entry;
    size_t dir_len, ext_bytes, count, base;
-   bool prefix_only = !entry_cb && !emit && !names_only && ext
+   bool prefix_only = !entry_cb && !span && !emit && !names_only && ext
          && !recursive && !include_compressed;
    size_t frames = recursive ? DIR_LIST_INLINE_FRAMES : 1;
    char *storage;
 
-   if (!dir || (!list && !emit && !entry_cb))
+   if (!dir || (!list && !emit && !entry_cb && !span))
       return NULL;
 
    /* Filtered flat walks never inspect a joined path. Keep just the
@@ -1215,8 +1229,21 @@ static dir_list_iter_t *dir_list_iter_init(const char *dir, const char *ext,
       }
    }
 
-   iter->entry_cb           = entry_cb;
-   iter->emit               = emit;
+   if (span)
+   {
+      iter->sink_kind = DIR_LIST_SPAN;
+      iter->sink.span = span;
+   }
+   else if (entry_cb)
+   {
+      iter->sink_kind = DIR_LIST_ENTRY;
+      iter->sink.entry = entry_cb;
+   }
+   else if (emit)
+   {
+      iter->sink_kind = DIR_LIST_EMIT;
+      iter->sink.emit = emit;
+   }
    iter->emit_ctx           = ctx;
    iter->list               = list;
    iter->include_dirs       = include_dirs;
@@ -1264,7 +1291,7 @@ dir_list_iter_t *dir_paths_iter_new(const char *dir, const char *ext,
       bool recursive, struct dir_listing *list)
 {
    return dir_list_iter_init(dir, ext, include_dirs, include_hidden,
-         include_compressed, recursive, list, NULL, NULL, false, NULL, NULL, 0);
+         include_compressed, recursive, list, NULL, NULL, false, NULL, NULL, NULL, 0);
 }
 
 dir_list_iter_t *dir_paths_iter_new_names(const char *dir, const char *ext,
@@ -1272,7 +1299,7 @@ dir_list_iter_t *dir_paths_iter_new_names(const char *dir, const char *ext,
       struct dir_listing *list)
 {
    return dir_list_iter_init(dir, ext, include_dirs, include_hidden,
-         include_compressed, false, list, NULL, NULL, true, NULL, NULL, 0);
+         include_compressed, false, list, NULL, NULL, true, NULL, NULL, NULL, 0);
 }
 
 dir_list_iter_t *dir_list_iter_new_sink(const char *dir, const char *ext,
@@ -1280,7 +1307,7 @@ dir_list_iter_t *dir_list_iter_new_sink(const char *dir, const char *ext,
       dir_list_emit_t emit, void *ctx)
 {
    return dir_list_iter_init(dir, ext, include_dirs, include_hidden,
-         include_compressed, false, NULL, emit, ctx, true, NULL, NULL, 0);
+         include_compressed, false, NULL, emit, ctx, true, NULL, NULL, NULL, 0);
 }
 
 dir_list_iter_t *dir_list_iter_new_path_sink(const char *dir, const char *ext,
@@ -1288,7 +1315,7 @@ dir_list_iter_t *dir_list_iter_new_path_sink(const char *dir, const char *ext,
       dir_list_emit_t emit, void *ctx)
 {
    return dir_list_iter_init(dir, ext, include_dirs, include_hidden,
-         include_compressed, false, NULL, emit, ctx, false, NULL, NULL, 0);
+         include_compressed, false, NULL, emit, ctx, false, NULL, NULL, NULL, 0);
 }
 
 /* Full-path sink with optional recursive descent. */
@@ -1297,7 +1324,7 @@ dir_list_iter_t *dir_list_iter_new_path_walk(const char *dir, const char *ext,
       dir_list_emit_t emit, void *ctx)
 {
    return dir_list_iter_init(dir, ext, include_dirs, include_hidden,
-         include_compressed, recursive, NULL, emit, ctx, false, NULL, NULL, 0);
+         include_compressed, recursive, NULL, emit, ctx, false, NULL, NULL, NULL, 0);
 }
 
 dir_list_iter_t *dir_list_iter_new_entries(const char *dir, const char *ext,
@@ -1305,7 +1332,15 @@ dir_list_iter_t *dir_list_iter_new_entries(const char *dir, const char *ext,
       dir_list_entry_cb emit, void *ctx)
 {
    return dir_list_iter_init(dir, ext, dirs, hidden, compressed, false,
-         NULL, NULL, ctx, names_only, emit, NULL, 0);
+         NULL, NULL, ctx, names_only, emit, NULL, NULL, 0);
+}
+
+dir_list_iter_t *dir_list_iter_new_entry_spans(const char *dir, const char *ext,
+      bool dirs, bool hidden, bool compressed, bool names_only,
+      dir_list_entry_span_cb emit, void *ctx)
+{
+   return dir_list_iter_init(dir, ext, dirs, hidden, compressed, false,
+         NULL, NULL, ctx, names_only, NULL, emit, NULL, 0);
 }
 
 struct dir_list_children
@@ -1385,7 +1420,7 @@ static bool dir_list_collect_children(struct dir_list_children *children,
    slash = len && dir[len - 1] != '/' && dir[len - 1] != '\\';
    children->prefix = len + slash;
    iter = dir_list_iter_init(dir, ext, include_dirs, include_hidden, false,
-         false, NULL, dir_list_save_child, children, true, NULL,
+         false, NULL, dir_list_save_child, children, true, NULL, NULL,
          local.bytes, sizeof(local.bytes));
    if (!iter)
       return false;
@@ -1509,12 +1544,15 @@ void dir_list_sorted_paths_free(dir_list_sorted_paths_t *paths)
 }
 
 static bool dir_list_iter_emit(dir_list_iter_t *iter, const char *path, size_t len,
-      int type)
+      int type, const char *ext, const int64_t *key)
 {
-   if (iter->entry_cb)
-      return iter->entry_cb(iter->emit_ctx, path, type, NULL);
-   if (iter->emit)
-      return iter->emit(iter->emit_ctx, path, type);
+   if (iter->sink_kind == DIR_LIST_SPAN)
+      return iter->sink.span(iter->emit_ctx, path, len, type, key,
+            !ext ? 0 : *ext ? (size_t)(ext - path) : len);
+   if (iter->sink_kind == DIR_LIST_ENTRY)
+      return iter->sink.entry(iter->emit_ctx, path, type, key);
+   if (iter->sink_kind == DIR_LIST_EMIT)
+      return iter->sink.emit(iter->emit_ctx, path, type);
    if (iter->prefix_only)
    {
       size_t prefix = dir_list_iter_frame_at(iter, 0)->dir_len;
@@ -1530,7 +1568,7 @@ static bool dir_list_iter_emit(dir_list_iter_t *iter, const char *path, size_t l
 
 void dir_list_iter_collect_stat(dir_list_iter_t *iter, bool mtime)
 {
-   if (!iter->list && !iter->entry_cb)
+   if (iter->sink_kind == DIR_LIST_EMIT)
       return;
    iter->collect_stat = true;
    iter->collect_mtime = mtime;
@@ -1595,7 +1633,7 @@ int dir_list_iter_step(dir_list_iter_t *iter,
          {
             path[dir_len] = '\0';
             type         = RARCH_DIRECTORY;
-            if (!dir_list_iter_emit(iter, path, dir_len, type))
+            if (!dir_list_iter_emit(iter, path, dir_len, type, NULL, NULL))
                goto fail;
          }
          continue;
@@ -1621,8 +1659,9 @@ int dir_list_iter_step(dir_list_iter_t *iter,
        * list name. Directories still participate in recursive walks. */
       if (filter_first)
       {
-         if (!dir_list_filter_matches(iter->ext, iter->lengths,
-                  path_get_extension(name)) || retro_dirent_is_dir(entry, NULL))
+         ext = path_get_extension(name);
+         if (!dir_list_filter_matches(iter->ext, iter->lengths, ext)
+               || retro_dirent_is_dir(entry, NULL))
             continue;
          matched = true;
          is_dir  = false;
@@ -1656,8 +1695,9 @@ int dir_list_iter_step(dir_list_iter_t *iter,
          if ((_len = dir_list_child_path(path, dir_len, name)) >= PATH_MAX_LENGTH)
             continue;
          candidate = path;
+         ext = NULL; /* The basename pointer is not in the joined path. */
       }
-      else if (iter->list || iter->entry_cb)
+      else if (iter->sink_kind != DIR_LIST_EMIT)
       {
          _len = strlen(name);
          if (_len >= PATH_MAX_LENGTH - dir_len)
@@ -1677,7 +1717,7 @@ int dir_list_iter_step(dir_list_iter_t *iter,
                   && !memcmp(name + name_len - 10, ".framework", 10))
             {
                type = RARCH_PLAIN_FILE;
-               if (!dir_list_iter_emit(iter, candidate, _len, type))
+               if (!dir_list_iter_emit(iter, candidate, _len, type, ext, NULL))
                   goto fail;
                continue;
             }
@@ -1739,20 +1779,16 @@ int dir_list_iter_step(dir_list_iter_t *iter,
          if (retro_dirent_stat(entry, iter->collect_mtime ? NULL : &key,
                   iter->collect_mtime ? &key : NULL))
          {
-            if (iter->entry_cb)
-            {
-               if (!iter->entry_cb(iter->emit_ctx, candidate, type, &key))
-                  goto fail;
-               continue;
-            }
-            if (!dir_list_iter_emit(iter, candidate, _len, type))
+            if (!dir_list_iter_emit(iter, candidate, _len, type, ext, &key))
                goto fail;
+            if (!iter->list)
+               continue;
             iter->list->entries[iter->list->size - 1].has_stat = true;
             iter->list->entries[iter->list->size - 1].stat_value = key;
             continue;
          }
       }
-      if (!dir_list_iter_emit(iter, candidate, _len, type))
+      if (!dir_list_iter_emit(iter, candidate, _len, type, ext, NULL))
          goto fail;
    }
 

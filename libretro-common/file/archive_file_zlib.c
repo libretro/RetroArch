@@ -164,6 +164,7 @@ typedef struct
    size_t   in_have;       /* input in tmpbuf not yet taken */
    /* The whole member, or a ZIP_STREAM_WINDOW of it when streaming */
    uint8_t *decompressed_data;
+   size_t   output_capacity; /* allocation size, never the decoder limit */
    bool     inflating;     /* a DEFLATE member is in progress */
    bool     begun;         /* a streaming bzip2 member's first block is
                               decoded */
@@ -213,8 +214,7 @@ static int64_t zip_read_at(RFILE *f, void *buf, int64_t len, int64_t off)
    }
 }
 
-static void zip_context_free_stream(
-      zip_context_t *zip_context, bool keep_decompressed)
+static void zip_context_free_stream(zip_context_t *zip_context)
 {
    if (zip_context->zstream)
    {
@@ -237,15 +237,12 @@ static void zip_context_free_stream(
       zip_context->tmpbuf     = NULL;
       zip_context->tmpbuf_len = 0;
    }
-   if (zip_context->decompressed_data && !keep_decompressed)
-   {
-      free(zip_context->decompressed_data);
-      zip_context->decompressed_data = NULL;
-   }
+   free(zip_context->decompressed_data);
 }
 
-/* Drops the member in progress, if any. The inflate stream and the
- * read buffer stay for the next member. */
+/* Once the preceding file has been committed or abandoned, its output
+ * window can serve the next member. Keep at most one streaming window.
+ * A caller requesting an owned memory result gets its own exact size. */
 static void zip_context_reset_member(zip_context_t *zip_context)
 {
    if (zip_context->z64)
@@ -273,10 +270,12 @@ static void zip_context_reset_member(zip_context_t *zip_context)
    zip_context->fdoffset  = 0;
    zip_context->csize     = 0;
    zip_context->usize     = 0;
-   if (zip_context->decompressed_data)
+   if (     zip_context->output_capacity > ZIP_STREAM_WINDOW
+         || !zip_context->state->pending_sink)
    {
       free(zip_context->decompressed_data);
       zip_context->decompressed_data = NULL;
+      zip_context->output_capacity   = 0;
    }
 }
 
@@ -290,6 +289,30 @@ static bool zip_reserve_input(uint8_t **buf, size_t *capacity, size_t len)
       return false;
    *capacity = len;
    return true;
+}
+
+static bool zip_context_reserve_output(zip_context_t *ctx)
+{
+   size_t need = ctx->win_len ? ctx->win_len : 1;
+   size_t cap  = ctx->output_capacity;
+   if (need <= cap)
+      return true;
+
+   /* Grow geometrically for gradually increasing member sizes, but
+    * retry with the exact request if the extra space is unavailable. */
+   free(ctx->decompressed_data);
+   if (need <= ZIP_STREAM_WINDOW && need < 2 * cap)
+   {
+      cap = cap > ZIP_STREAM_WINDOW / 2 ? ZIP_STREAM_WINDOW : 2 * cap;
+      if ((ctx->decompressed_data = (uint8_t*)malloc(cap)))
+      {
+         ctx->output_capacity = cap;
+         return true;
+      }
+   }
+   ctx->decompressed_data = (uint8_t*)malloc(need);
+   ctx->output_capacity   = ctx->decompressed_data ? need : 0;
+   return ctx->decompressed_data != NULL;
 }
 
 static bool zip_context_reserve_tmpbuf(zip_context_t *zip_context,
@@ -480,7 +503,7 @@ static bool zlib_stream_decompress_data_to_file_init(
 
    (void)cdata;
 
-   /* free previous data if left unfinished */
+   /* Drop per-member state before binding the next decoder. */
    zip_context_reset_member(zip_context);
 
    if (local > (uint64_t)state->archive_size - 30
@@ -599,8 +622,7 @@ static bool zlib_stream_decompress_data_to_file_init(
       if (     !(zip_context->lz = malloc(sizeof(rlzma_stream_t)))
             || !(zip_context->lz_probs = (uint16_t*)malloc(
                   RLZMA_STREAM_NUM_PROBS(lc, lp) * sizeof(uint16_t)))
-            || !(zip_context->decompressed_data =
-                  (uint8_t*)malloc(zip_context->win_len))
+            || !zip_context_reserve_output(zip_context)
             || rlzma_stream_init((rlzma_stream_t*)zip_context->lz, hdr + 4,
                   zip_context->lz_probs, zip_context->decompressed_data,
                   zip_context->win_len) != RLZMA_OK
@@ -621,10 +643,7 @@ static bool zlib_stream_decompress_data_to_file_init(
             || ZIP_WHOLE_BZIP2(cmode) || ZIP_WHOLE_ZSTD(cmode)))
       return true;
 
-   /* NULL-check the decompressed_data malloc: the iterate step and
-    * the inflate output binding below dereference it. */
-   if (!(zip_context->decompressed_data = (uint8_t*)malloc(
-               zip_context->win_len ? zip_context->win_len : 1)))
+   if (!zip_context_reserve_output(zip_context))
       return false;
 
    if (cmode == ZIP_MODE_DEFLATE64 && zip_context->streaming)
@@ -1359,6 +1378,7 @@ static int zip_file_decompressed(
          decomp_state->size             = size;
          /* We keep the data, prevent its deallocation during free */
          zip_context->decompressed_data = NULL;
+         zip_context->output_capacity   = 0;
          handle.data = NULL;
       }
       else
@@ -1596,6 +1616,7 @@ static int zip_parse_file_init(file_archive_transfer_t *state,
    zip_context->crc               = 0;
    zip_context->out_off           = 0;
    zip_context->decompressed_data = NULL;
+   zip_context->output_capacity   = 0;
    zip_context->inflating         = false;
    zip_context->fdoffset          = 0;
    zip_context->entry_offset      = 0;
@@ -1800,7 +1821,7 @@ static int zip_parse_file_iterate_step(void *context,
 static void zip_parse_file_free(void *context)
 {
    zip_context_t *zip_context = (zip_context_t *)context;
-   zip_context_free_stream(zip_context, false);
+   zip_context_free_stream(zip_context);
    rinflate64_free(zip_context->z64);
 #ifdef ZIP_HAVE_ZSTD
    rzstd_blocks_free((rzstd_blocks_t*)zip_context->zs);

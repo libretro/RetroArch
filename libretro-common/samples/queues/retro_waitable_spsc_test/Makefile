@@ -11,11 +11,12 @@ SOURCES := \
 	$(LIBRETRO_COMM_DIR)/rthreads/retro_eventcount.c \
 	$(LIBRETRO_COMM_DIR)/rthreads/rthreads.c \
 	$(LIBRETRO_COMM_DIR)/compat/compat_strl.c \
+	$(LIBRETRO_COMM_DIR)/time/rtime.c \
 	$(LIBRETRO_COMM_DIR)/features/features_cpu.c
 
 CFLAGS  += -Wall -W -std=gnu99 -g1 -O1 \
            -DHAVE_THREADS -I$(LIBRETRO_COMM_DIR)/include
-LDFLAGS += -lpthread -lrt
+LDFLAGS += -lpthread $(LIBRT)
 
 # SCOND=1 forces the eventcount's condition-variable backend, which is
 # what macOS, the BSDs and the console ports get.

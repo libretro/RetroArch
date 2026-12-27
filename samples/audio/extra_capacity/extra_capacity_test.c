@@ -125,6 +125,29 @@ bool retro_resampler_realloc_hq(void **re, const retro_resampler_t **backend,
 
 static unsigned failures;
 #define CHECK(x) do { if (!(x)) { printf("FAIL %d: %s\n", __LINE__, #x); failures++; } } while (0)
+/* Samples that have to be the same to the bit. The first that differ are
+ * told, once, with what the processor has: which path was taken goes by
+ * that, and the machine that fails is not always one to be tried on. */
+static void check_same(const float *got, const float *want, size_t n, int line)
+{
+   static bool told;
+   size_t i;
+   for (i = 0; i < n; i++)
+      if (memcmp(&got[i], &want[i], sizeof(*got)))
+         break;
+   if (i == n)
+      return;
+   failures++;
+   if (told)
+      printf("FAIL %d: sample %u differs\n", line, (unsigned)i);
+   else
+      printf("FAIL %d: sample %u of %u is %a, not %a (cpu %08lx)\n", line,
+            (unsigned)i, (unsigned)n, (double)got[i], (double)want[i],
+            (unsigned long)cpu_features_get());
+   told = true;
+}
+#define CHECK_SAME(got, want) \
+   check_same(got, want, sizeof(got) / sizeof((got)[0]), __LINE__)
 
 static bool audio_driver_extra_prepare(audio_driver_state_t *audio_st,
       unsigned channels, uint32_t positions, size_t frames, bool is_float, bool int16_path)
@@ -1992,7 +2015,7 @@ static void check_mapped_headphone_spans(void)
    CHECK(audio_upmix_init(&st.upmix, AUDIO_LAYOUT_5POINT1, 48000));
    audio_stage_binaural_f32(&st, actual, 0, 33, &u);
    audio_stage_binaural_f32(&st, actual + 66, 33, frames - 33, &u);
-   CHECK(!memcmp(actual, expected, sizeof(actual)));
+   CHECK_SAME(actual, expected);
    CHECK(st.upmix.lfe_state == speakers[6 * (frames - 1) + 3]);
 }
 
@@ -2034,7 +2057,7 @@ static void check_mapped_headphone_layouts(void)
          CHECK(audio_upmix_init(&st.upmix, AUDIO_LAYOUT_5POINT1, 48000));
          audio_stage_binaural_f32(&st, actual, 0, 31, &u);
          audio_stage_binaural_f32(&st, actual + 62, 31, frames - 31, &u);
-         CHECK(!memcmp(actual, expected, sizeof(actual)));
+         CHECK_SAME(actual, expected);
          CHECK(!memcmp(st.binaural.delay, reference.delay, sizeof(reference.delay)));
          CHECK(st.binaural.at == reference.at);
       }
@@ -2097,7 +2120,7 @@ static void check_virtual_surround_input(void)
       if (u.merge)
          audio_driver_extra_merge_layout_f32(&st, expected, 0, 2, AUDIO_LAYOUT_5POINT1, 6);
       audio_driver_render_surround_f32(&st, actual, 0, 2, &u, AUDIO_LAYOUT_5POINT1, 6);
-      CHECK(!memcmp(actual, expected, sizeof(actual)));
+      CHECK_SAME(actual, expected);
       CHECK(st.upmix.lfe_state == reference.lfe_state);
       direct.extra.read_int16 = st.extra.read_int16;
       direct.extra.channels = st.extra.channels;
@@ -2106,7 +2129,7 @@ static void check_virtual_surround_input(void)
       audio_binaural_process(&st.binaural, ears, expected, 2);
       audio_stage_binaural_f32(&direct, split, 0, 1, &u);
       audio_stage_binaural_f32(&direct, split + 2, 1, 1, &u);
-      CHECK(!memcmp(ears, split, sizeof(ears)));
+      CHECK_SAME(split, ears);
       CHECK(direct.upmix.lfe_state == reference.lfe_state);
    }
 }

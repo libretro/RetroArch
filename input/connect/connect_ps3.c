@@ -163,7 +163,7 @@ static void ds3_update_pad_state(ds3_instance_t *instance,
    for (i = 0; i < 17; i++)
       buttons |= (pressed_keys & (1 << i)) ?
          (1 << button_mapping[i]) : 0;
-   pad_view_set_buttons(&instance->view, buttons, false);
+   instance->view.buttons.data[0] = buttons;
 }
 
 static void ds3_update_analog_state(ds3_instance_t *instance,
@@ -217,7 +217,7 @@ static void ds3_mini_report(ds3_instance_t *instance, const uint8_t *r)
    for (i = 0; i < 8; i++)
       if (r[5] & (1 << i))
          b |= 1u << rest[i];
-   pad_view_set_buttons(&instance->view, b, false);
+   instance->view.buttons.data[0] = b;
 
    instance->view.axes[0] = (int16_t)(r[2] * 257 - 32768);
    instance->view.axes[1] = (int16_t)(r[3] * 257 - 32768);

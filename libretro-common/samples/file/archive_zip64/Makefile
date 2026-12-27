@@ -4,7 +4,8 @@ TARGET := archive_zip64_test
 
 LIBRETRO_COMM_DIR := ../../..
 
-# ZIP64 through the zip backend, mapped with MMAP=1 (the default) and
+# ZIP64 through the zip backend, mapped with MMAP=1 (the default, but
+# not for mingw, which has no mmap) and
 # read through the stream with MMAP=0. The archive past 4 GiB is a
 # sparse file, removed afterwards; where the filesystem cannot hold it
 # that part skips.
@@ -37,7 +38,7 @@ OBJS := $(call sample_objs,$(SOURCES:.c=.o))
 override CPPFLAGS += -DHAVE_COMPRESSION -I$(LIBRETRO_COMM_DIR)/include
 CFLAGS            += -Wall -pedantic -std=gnu99 -g1
 
-MMAP ?= 1
+MMAP ?= $(if $(findstring mingw,$(sample_machine)),0,1)
 ifeq ($(MMAP),1)
    override CPPFLAGS += -DHAVE_MMAP
 endif

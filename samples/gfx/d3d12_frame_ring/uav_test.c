@@ -10,6 +10,7 @@ typedef struct {D3D12_CPU_DESCRIPTOR_HANDLE cpu;D3D12_GPU_DESCRIPTOR_HANDLE gpu;
 typedef struct {unsigned Format,ViewDimension;struct {unsigned MipSlice,PlaneSlice;} Texture2D;} D3D12_UNORDERED_ACCESS_VIEW_DESC;
 typedef void ID3D12Resource;
 #define D3D12_UAV_DIMENSION_TEXTURE2D 1
+#define DXGI_FORMAT_UNKNOWN 0
 typedef struct {
    struct {unsigned Format,MipLevels;} desc;
    unsigned media_compute;

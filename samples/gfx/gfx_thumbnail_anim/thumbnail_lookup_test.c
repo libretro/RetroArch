@@ -23,6 +23,7 @@
 #include <boolean.h>
 #include <compat/strl.h>
 #include <file/file_path.h>
+#include <features/features_cpu.h>
 #include <formats/image.h>
 #include <streams/file_stream.h>
 #include <queues/task_queue.h>
@@ -99,6 +100,89 @@ static int lk_case(gfx_thumbnail_path_data_t *pd,
    }
    printf("[FAIL] lookup: %s: got %s\n", what, pd->right_path);
    return 1;
+}
+
+static int lk_pending_sets(gfx_thumbnail_path_data_t *pd)
+{
+   extern void (*gt_set_cb)(struct texture_image*, int, void*);
+   extern const char *gt_set_paths[2];
+   extern void *gt_set_users[2];
+   extern bool gt_set_capture;
+   gfx_thumbnail_t tiles[4] = {0};
+   unsigned i, pass;
+   int bad = 0;
+   if (cpu_features_get_core_amount() < 2)
+      return 0;
+   lk_file("A longer label for the shared thumbnail group.png", true);
+   task_queue_init(true, NULL);
+   for (pass = 0; pass < 3; pass++)
+   {
+      gt_set_capture = pass == 2;
+      for (i = 0; i < 4; i++)
+      {
+         lk_entry(pd, i == 2 ? "A longer label for the shared thumbnail group"
+               : "Tetris", "/roms/t.nes");
+         gfx_thumbnail_request(pd, GFX_THUMBNAIL_RIGHT, NULL, 0, &tiles[i],
+               (i == 1 || i == 2) ? 128 : 0, false);
+      }
+      if (!pass)
+         gfx_thumbnail_cancel_pending_requests();
+      else
+         gfx_thumbnail_flush_requests();
+      if (gt_set_capture && task_queue_is_threaded() && !gt_set_cb)
+         bad = 1;
+      if (gt_set_cb)
+      {
+         strlcpy(pd->right_path, "reused.png", sizeof(pd->right_path));
+         for (i = 0; i < 2; i++)
+         {
+            if (strcmp(path_basename(gt_set_paths[i]), i
+                     ? "A longer label for the shared thumbnail group.png" : "Tetris.png"))
+               bad = 1;
+            gt_set_cb(NULL, -1, gt_set_users[i]);
+         }
+         gt_set_cb = NULL;
+      }
+      for (i = 0; i < 4; i++)
+      {
+         if (pass && tiles[i].status != GFX_THUMBNAIL_STATUS_MISSING)
+            bad = 1;
+         gfx_thumbnail_reset(&tiles[i]);
+      }
+   }
+   gt_set_capture = false;
+   if (task_queue_is_threaded())
+   {
+      /* The 65th request flushes a full pending frame. Reject the
+       * submitted sets, then cancel the new frame independently. */
+      gfx_thumbnail_t *grid = (gfx_thumbnail_t*)calloc(65, sizeof(*grid));
+      if (grid)
+      {
+         for (i = 0; i < 65; i++)
+         {
+            lk_entry(pd, i % 4 ? "Tetris"
+                  : "A longer label for the shared thumbnail group", "/roms/t.nes");
+            gfx_thumbnail_request(pd, GFX_THUMBNAIL_RIGHT, NULL, 0,
+                  &grid[i], 0, false);
+         }
+         if (grid[0].status != GFX_THUMBNAIL_STATUS_MISSING
+               || grid[63].status != GFX_THUMBNAIL_STATUS_MISSING
+               || grid[64].status != GFX_THUMBNAIL_STATUS_PENDING)
+            bad = 1;
+         gfx_thumbnail_cancel_pending_requests();
+         for (i = 0; i < 65; i++)
+            gfx_thumbnail_reset(&grid[i]);
+         free(grid);
+      }
+      else
+         bad = 1;
+   }
+   task_queue_deinit();
+   lk_file("A longer label for the shared thumbnail group.png", false);
+   lk_entry(pd, "Tetris", "/roms/t.nes");
+   printf("[%s] pending thumbnail cancellation, rejection and split delivery\n",
+         bad ? "FAIL" : "ok");
+   return bad;
 }
 
 int gt_thumbnail_lookup_test(void)
@@ -313,6 +397,7 @@ int gt_thumbnail_lookup_test(void)
          }
          gt_still_capture = 0;
       }
+      bad |= lk_pending_sets(pd);
       lk_entry(pd, "Absent", "/roms/Absent.nes");
       lk_probes = 0;
       gfx_thumbnail_request(pd, GFX_THUMBNAIL_RIGHT, NULL, 0, &th, 0, false);

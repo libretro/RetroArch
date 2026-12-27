@@ -33,6 +33,7 @@ int ra_dxgi_bridge_present(ra_dxgi_bridge_t *b, uint64_t ready,
 #else
 #define CINTERFACE
 #define WIN32_LEAN_AND_MEAN
+#include <compat/win32_guid.h>
 #include <windows.h>
 #include <dxgi1_5.h>
 #include <d3d12.h>
@@ -208,24 +209,24 @@ static int ra_dxgi_bridge_create_buffers(ra_dxgi_bridge_t *b,
       D3D12_RESOURCE_BARRIER barriers[2];
       CHECK(b->device->lpVtbl->CreateCommittedResource(b->device, &heap,
                D3D12_HEAP_FLAG_SHARED, &resource_desc, D3D12_RESOURCE_STATE_COMMON,
-               NULL, &bridge_ID3D12Resource, (void **)&b->shared[i]));
+               NULL, RETRO_GUID_REF(bridge_ID3D12Resource), (void **)&b->shared[i]));
       CHECK(b->device->lpVtbl->CreateSharedHandle(b->device,
                (ID3D12DeviceChild *)b->shared[i], NULL, GENERIC_ALL, NULL,
                &b->resources[i]));
-      CHECK(b->chain->lpVtbl->GetBuffer(b->chain, i, &bridge_ID3D12Resource,
+      CHECK(b->chain->lpVtbl->GetBuffer(b->chain, i, RETRO_GUID_REF(bridge_ID3D12Resource),
                (void **)&b->buffers[i]));
       if (b->allocators[i])
          CHECK(b->allocators[i]->lpVtbl->Reset(b->allocators[i]));
       else
          CHECK(b->device->lpVtbl->CreateCommandAllocator(b->device,
-                  D3D12_COMMAND_LIST_TYPE_DIRECT, &bridge_ID3D12CommandAllocator,
+                  D3D12_COMMAND_LIST_TYPE_DIRECT, RETRO_GUID_REF(bridge_ID3D12CommandAllocator),
                   (void **)&b->allocators[i]));
       if (b->lists[i])
          CHECK(b->lists[i]->lpVtbl->Reset(b->lists[i], b->allocators[i], NULL));
       else
          CHECK(b->device->lpVtbl->CreateCommandList(b->device, 0,
                   D3D12_COMMAND_LIST_TYPE_DIRECT, b->allocators[i], NULL,
-                  &bridge_ID3D12GraphicsCommandList, (void **)&b->lists[i]));
+                  RETRO_GUID_REF(bridge_ID3D12GraphicsCommandList), (void **)&b->lists[i]));
       barriers[0].Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
       barriers[0].Flags                  = D3D12_RESOURCE_BARRIER_FLAG_NONE;
       barriers[0].Transition.pResource   = b->shared[i];
@@ -260,7 +261,7 @@ static int ra_dxgi_output_flips(IDXGIOutput *output)
    UINT support              = 0;
    bridge_output6_t *output6 = NULL;
    if (SUCCEEDED(output->lpVtbl->QueryInterface(output,
-               &bridge_IDXGIOutput6, (void **)&output6)) && output6)
+               RETRO_GUID_REF(bridge_IDXGIOutput6), (void **)&output6)) && output6)
    {
       if (SUCCEEDED(output6->lpVtbl->CheckHardwareCompositionSupport(
                   output6, &support)))
@@ -359,9 +360,9 @@ ra_dxgi_bridge_t *ra_dxgi_bridge_create(HWND window, unsigned width,
       return NULL;
    b = (ra_dxgi_bridge_t *)calloc(1, sizeof(*b));
    if (!b) return NULL;
-   CHECK(create_factory(&bridge_IDXGIFactory2, (void **)&b->factory));
+   CHECK(create_factory(RETRO_GUID_REF(bridge_IDXGIFactory2), (void **)&b->factory));
    if (SUCCEEDED(b->factory->lpVtbl->QueryInterface(b->factory,
-               &bridge_IDXGIFactory5, (void **)&factory5)))
+               RETRO_GUID_REF(bridge_IDXGIFactory5), (void **)&factory5)))
    {
       if (FAILED(factory5->lpVtbl->CheckFeatureSupport(factory5,
                   DXGI_FEATURE_PRESENT_ALLOW_TEARING, &b->tearing,
@@ -392,14 +393,14 @@ ra_dxgi_bridge_t *ra_dxgi_bridge_create(HWND window, unsigned width,
          DROP(adapter);
       }
       CHECK(create_device((IUnknown *)adapter, D3D_FEATURE_LEVEL_11_0,
-               &bridge_ID3D12Device, (void **)&b->device));
+               RETRO_GUID_REF(bridge_ID3D12Device), (void **)&b->device));
       DROP(adapter);
       queue_desc.Type               = D3D12_COMMAND_LIST_TYPE_DIRECT;
       queue_desc.Priority           = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL;
       queue_desc.Flags              = D3D12_COMMAND_QUEUE_FLAG_NONE;
       queue_desc.NodeMask           = 0;
       CHECK(b->device->lpVtbl->CreateCommandQueue(b->device, &queue_desc,
-               &bridge_ID3D12CommandQueue, (void **)&b->queue));
+               RETRO_GUID_REF(bridge_ID3D12CommandQueue), (void **)&b->queue));
       bridge_kept_device = b->device;
       bridge_kept_queue  = b->queue;
       memcpy(bridge_kept_luid, luid, 8);
@@ -424,7 +425,7 @@ ra_dxgi_bridge_t *ra_dxgi_bridge_create(HWND window, unsigned width,
    b->chain_flags = chain_desc.Flags;
    CHECK(b->factory->lpVtbl->CreateSwapChainForHwnd(b->factory,
             (IUnknown *)b->queue, window, &chain_desc, NULL, NULL, &chain));
-   CHECK(chain->lpVtbl->QueryInterface(chain, &bridge_IDXGISwapChain3,
+   CHECK(chain->lpVtbl->QueryInterface(chain, RETRO_GUID_REF(bridge_IDXGISwapChain3),
             (void **)&b->chain));
    DROP(chain);
    CHECK(b->chain->lpVtbl->SetMaximumFrameLatency(b->chain, 1));
@@ -434,9 +435,9 @@ ra_dxgi_bridge_t *ra_dxgi_bridge_create(HWND window, unsigned width,
    CHECK(b->factory->lpVtbl->MakeWindowAssociation(b->factory,
             window, DXGI_MWA_NO_ALT_ENTER));
    CHECK(b->device->lpVtbl->CreateFence(b->device, 0, D3D12_FENCE_FLAG_SHARED,
-            &bridge_ID3D12Fence, (void **)&b->ready));
+            RETRO_GUID_REF(bridge_ID3D12Fence), (void **)&b->ready));
    CHECK(b->device->lpVtbl->CreateFence(b->device, 0, D3D12_FENCE_FLAG_SHARED,
-            &bridge_ID3D12Fence, (void **)&b->done));
+            RETRO_GUID_REF(bridge_ID3D12Fence), (void **)&b->done));
    CHECK(b->device->lpVtbl->CreateSharedHandle(b->device, (ID3D12DeviceChild *)b->ready,
             NULL, GENERIC_ALL, NULL, &b->ready_handle));
    CHECK(b->device->lpVtbl->CreateSharedHandle(b->device, (ID3D12DeviceChild *)b->done,
@@ -597,7 +598,7 @@ void ra_dxgi_bridge_hdr_metadata(ra_dxgi_bridge_t *b, float peak)
    IDXGISwapChain4 *chain = NULL;
    DXGI_HDR_METADATA_HDR10 metadata;
    if (FAILED(b->chain->lpVtbl->QueryInterface(b->chain,
-               &bridge_IDXGISwapChain4, (void **)&chain)))
+               RETRO_GUID_REF(bridge_IDXGISwapChain4), (void **)&chain)))
       return;
    if (peak <= 0.0f) peak = 1000.0f;
    if (peak > 65535.0f) peak = 65535.0f;
@@ -637,7 +638,7 @@ int ra_dxgi_window_flips_fullscreen(HWND window)
       return 0;
    create_factory = (create_factory_t)GetProcAddress(bridge_dxgi_dll, "CreateDXGIFactory1");
    if (     !create_factory
-         || FAILED(create_factory(&bridge_IDXGIFactory1, (void **)&factory))
+         || FAILED(create_factory(RETRO_GUID_REF(bridge_IDXGIFactory1), (void **)&factory))
          || !factory)
       return 0;
    for (a = 0; !found && SUCCEEDED(factory->lpVtbl->EnumAdapters1(

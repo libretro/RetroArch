@@ -118,7 +118,7 @@ static void hidpad_gamecube_pc_decode(
    if (r[1] & 0x20) b |= 1u << RETRO_DEVICE_ID_JOYPAD_RIGHT;
    if (r[1] & 0x40) b |= 1u << RETRO_DEVICE_ID_JOYPAD_DOWN;
    if (r[1] & 0x80) b |= 1u << RETRO_DEVICE_ID_JOYPAD_LEFT;
-   pad_view_set_buttons(&device->view, b, false);
+   device->view.buttons.data[0] = b;
 
    /* each stick right and up high, as the Wii U adapter's */
    raw[0] = r[2];

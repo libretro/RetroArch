@@ -268,7 +268,7 @@ $(TARGET)$(EXE_EXT): $(OBJECTS)
 	$(LD)  $(LINKOUT)$@ $(SHARED) $(OBJECTS) $(LDFLAGS) $(LIBS)
 
 $(INDEX_TEST)$(EXE_EXT): $(INDEX_TEST_OBJECTS)
-	$(LD)  $(LINKOUT)$@ $(SHARED) $(INDEX_TEST_OBJECTS) $(LDFLAGS) $(LIBS)
+	$(LD)  $(LINKOUT)$@ $(SHARED) $(INDEX_TEST_OBJECTS) $(LDFLAGS) $(LIBS) -Wl,--wrap=strdup -Wl,--wrap=malloc -Wl,--wrap=calloc
 
 # Builds its own databases, so it needs nothing but a writable dir.
 # The wraps count the scanner's database walks and parks, slow chosen
@@ -288,10 +288,10 @@ SCAN_TEST_WRAPS := -Wl,--wrap=libretrodb_open -Wl,--wrap=task_queue_park \
 	-Wl,--wrap=task_queue_push \
 	-Wl,--wrap=file_archive_get_file_crc32_and_size \
 	-Wl,--wrap=file_archive_parse_file_iterate \
-	-Wl,--wrap=bin_to_hex_alloc -Wl,--wrap=scan_paths_list_dir \
+	-Wl,--wrap=database_info_list_new_filtered -Wl,--wrap=bin_to_hex_alloc -Wl,--wrap=scan_paths_list_dir \
 	-Wl,--wrap=task_queue_is_threaded \
 	-Wl,--wrap=database_info_list_new_crc \
-	-Wl,--wrap=database_info_list_lookup_crc \
+	-Wl,--wrap=database_info_list_lookup_crc -Wl,--wrap=database_info_list_lookup_crc_buffered \
 	-Wl,--wrap=database_info_index_job_new \
 	-Wl,--wrap=manual_content_scan_sort_disc_first \
 	-Wl,--wrap=database_info_index_job_step \

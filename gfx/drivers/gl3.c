@@ -37,6 +37,7 @@
 #include "../common/gl_nvdec.h"
 #include "../common/rgba16_pack.h"
 #include "../common/spirv_shaders.h"
+#include "../drivers_shader/slang_process.h"
 
 #include <compat/strl.h>
 #include <encodings/utf.h>
@@ -44,10 +45,15 @@
 #include <gfx/video_frame.h>
 #include <glsym/glsym.h>
 #include "../common/gl_capture.h"
+#include "../common/gl_record.h"
 #include <string/stdstring.h>
 #include <retro_math.h>
 #include "../common/video_mvp.h"
 #include <retro_atomic.h>
+#ifdef HAVE_THREADS
+#include <queues/task_queue.h>
+#include <rthreads/rthreads.h>
+#endif
 
 #include "../../configuration.h"
 #include "../../dynamic.h"
@@ -196,6 +202,48 @@ struct gl3_window
 #include "../common/media_history.h"
 #include "../common/gl_media_pool.h"
 
+#if defined(HAVE_SHADERPIPELINE) && defined(HAVE_GLSL)
+struct gl3_glsl_effect
+{
+   gl_glsl_effect_t glsl;
+   unsigned flags;
+};
+#endif
+
+#ifdef HAVE_SHADERPIPELINE
+struct gl3_effect
+{
+   GLuint prog;
+   struct gl3_buffer_locations loc;
+   unsigned flags;
+};
+#endif
+
+/* Render chain for non-Slang shaders only. */
+struct gl3_glsl_chain
+{
+   const shader_backend_t *shader;
+   void *shader_data;
+   unsigned num_fbo_passes;
+   unsigned num_prev_textures;
+   GLuint fbo_feedback;
+   unsigned fbo_feedback_pass;
+   GLuint fbo_feedback_texture;
+   GLuint fbo[GFX_MAX_SHADERS];
+   GLuint fbo_texture[GFX_MAX_SHADERS];
+   struct video_fbo_rect fbo_rect[GFX_MAX_SHADERS];
+   struct gfx_fbo_scale fbo_scale[GFX_MAX_SHADERS];
+   struct video_tex_info tex_info;
+   struct video_tex_info prev_info[GFX_MAX_TEXTURES];
+   struct video_coords coords;
+   const float *vertex_ptr;
+   bool active;
+   bool mipmap_active;
+   bool fp_fbo_supported;
+   bool srgb_fbo_supported;
+   bool force_srgb_disable;
+};
+
 typedef struct gl3
 {
    gl_media_pool_t *media_pool;
@@ -227,6 +275,13 @@ typedef struct gl3
    gl3_filter_chain_t *filter_chain;
    gl3_filter_chain_t *filter_chain_default;
    gl3_filter_chain_t *media_shader_chain;
+#if (defined(HAVE_SLANG) || defined(HAVE_GLSL)) && defined(HAVE_THREADS)
+   /* A context of the window's share group that a preset's passes are
+    * built in, on a task's thread; made with the first preset */
+   gfx_ctx_shared_context_t load_ctx;
+   bool load_ctx_ready;
+   bool load_ctx_refused;
+#endif
    uint64_t media_shader_frame;
    bool media_shader_enabled;
    /* Views: one chain per view for the preset and for the stock
@@ -379,9 +434,8 @@ typedef struct gl3
    float *overlay_tex_coord;
    uint16_t *overlay_color_coord; /* UNORM16 r, g, b, a per vertex */
    GLsync fences[GL_CORE_NUM_FENCES];
-   GLsync pbo_readback_sync[GL_CORE_NUM_PBOS];
+   gl_record_t record;
    struct gl_capture *capture;
-   struct scaler_ctx pbo_readback_scaler;
 
    video_info_t video_info;
    video_viewport_t vp;
@@ -392,32 +446,8 @@ typedef struct gl3
    GLuint menu_texture;
    /* Sampled by a quad drawn with no texture: solid colour */
    GLuint white_texture;
-   GLuint pbo_readback[GL_CORE_NUM_PBOS];
 
-   /* Render chain for non-Slang shaders only. */
-   struct
-   {
-      const shader_backend_t *shader;
-      void *shader_data;
-      unsigned num_fbo_passes;
-      unsigned num_prev_textures;
-      GLuint fbo_feedback;
-      unsigned fbo_feedback_pass;
-      GLuint fbo_feedback_texture;
-      GLuint fbo[GFX_MAX_SHADERS];
-      GLuint fbo_texture[GFX_MAX_SHADERS];
-      struct video_fbo_rect fbo_rect[GFX_MAX_SHADERS];
-      struct gfx_fbo_scale fbo_scale[GFX_MAX_SHADERS];
-      struct video_tex_info tex_info;
-      struct video_tex_info prev_info[GFX_MAX_TEXTURES];
-      struct video_coords coords;
-      const float *vertex_ptr;
-      bool active;
-      bool mipmap_active;
-      bool fp_fbo_supported;
-      bool srgb_fbo_supported;
-      bool force_srgb_disable;
-   } chain;
+   struct gl3_glsl_chain chain;
 
 #ifdef HAVE_SLANG
    struct
@@ -431,12 +461,7 @@ typedef struct gl3
        * cross-compiled when installed */
       GLuint ribbon_ubo;
       float effect_params[4];
-      struct gl3_effect
-      {
-         GLuint prog;
-         struct gl3_buffer_locations loc;
-         unsigned flags;
-      } effects[16];
+      struct gl3_effect effects[16];
       unsigned effect_count;
 #endif /* HAVE_SHADERPIPELINE */
       struct gl3_buffer_locations alpha_blend_loc;
@@ -527,7 +552,6 @@ typedef struct gl3
    video_frame_held_t frame_held;
    unsigned scratch_vbo_index;
    unsigned fence_count;
-   unsigned pbo_readback_index;
    unsigned hw_render_max_dims;
    unsigned menu_texture_dims;
    GLuint unit_quad_vbo;
@@ -556,11 +580,7 @@ typedef struct gl3
    /* The menu effects made from their GLSL, in the dialect of the
     * context, where they cannot be cross-compiled from SPIR-V: without
     * slang, or when that fails */
-   struct gl3_glsl_effect
-   {
-      gl_glsl_effect_t glsl;
-      unsigned flags;
-   } glsl_effects[16];
+   struct gl3_glsl_effect glsl_effects[16];
    unsigned glsl_effect_count;
 #endif
    GLuint hw_render_texture;
@@ -603,7 +623,6 @@ typedef struct gl3
    bool movie_pending;  /* a frame imported since the last draw */
 #endif
 
-   bool pbo_readback_valid[GL_CORE_NUM_PBOS];
    bool menu_texture_rgb32;
    /* What the last frame said the menu filter should be:
     * set_texture_frame() is applied by the video thread in
@@ -2528,122 +2547,35 @@ static void gl3_deinit_fences(gl3_t *gl)
    memset(gl->fences, 0, sizeof(gl->fences));
 }
 
-static bool gl3_init_pbo_readback(gl3_t *gl)
+/* The frames from here on are read into buffers for a recording */
+static void gl3_record_start(gl3_t *gl)
 {
-   int i;
-   struct scaler_ctx *scaler  = NULL;
-
-   glGenBuffers(GL_CORE_NUM_PBOS, gl->pbo_readback);
-
-   for (i = 0; i < GL_CORE_NUM_PBOS; i++)
-   {
-      glBindBuffer(GL_PIXEL_PACK_BUFFER, gl->pbo_readback[i]);
-      glBufferData(GL_PIXEL_PACK_BUFFER,
-            VIDEO_SCALE_AREA(gl->vp.dims) * sizeof(uint32_t),
-            NULL, GL_STREAM_READ);
-   }
-   glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-
-   scaler                    = &gl->pbo_readback_scaler;
-
-   scaler->in_width          = VIDEO_SCALE_W(gl->vp.dims);
-   scaler->in_height         = VIDEO_SCALE_H(gl->vp.dims);
-   scaler->out_width         = VIDEO_SCALE_W(gl->vp.dims);
-   scaler->out_height        = VIDEO_SCALE_H(gl->vp.dims);
-   scaler->in_stride         = VIDEO_SCALE_W(gl->vp.dims) * sizeof(uint32_t);
-   scaler->out_stride        = VIDEO_SCALE_W(gl->vp.dims) * 3;
-#ifdef HAVE_OPENGLES
-   scaler->in_fmt            = SCALER_FMT_ABGR8888; /* RGBA readback */
-#else
-   scaler->in_fmt            = SCALER_FMT_ARGB8888; /* BGRA readback */
-#endif
-   scaler->out_fmt           = SCALER_FMT_BGR24;
-   scaler->scaler_type       = SCALER_TYPE_POINT;
-
-   if (!scaler_ctx_gen_filter(scaler))
-   {
-      gl->flags &= ~GL3_FLAG_PBO_READBACK_ENABLE;
-      RARCH_ERR("[GLCore] Failed to initialize pixel conversion for PBO.\n");
-      glDeleteBuffers(4, gl->pbo_readback);
-      memset(gl->pbo_readback, 0, sizeof(gl->pbo_readback));
-      return false;
-   }
-
-   return true;
+   if (gl->flags & GL3_FLAG_PBO_READBACK_ENABLE)
+      return;
+   gl_record_start(&gl->record);
+   gl->flags |= GL3_FLAG_PBO_READBACK_ENABLE;
 }
 
-static void gl3_deinit_pbo_readback(gl3_t *gl)
-{
-   int i;
-   for (i = 0; i < GL_CORE_NUM_PBOS; i++)
-   {
-      if (gl->pbo_readback_sync[i])
-         glDeleteSync(gl->pbo_readback_sync[i]);
-      if (gl->pbo_readback[i] != 0)
-         glDeleteBuffers(1, &gl->pbo_readback[i]);
-   }
-   memset(gl->pbo_readback_sync, 0, sizeof(gl->pbo_readback_sync));
-   memset(gl->pbo_readback_valid, 0, sizeof(gl->pbo_readback_valid));
-   gl->pbo_readback_index = 0;
-   memset(gl->pbo_readback, 0, sizeof(gl->pbo_readback));
-   scaler_ctx_gen_reset(&gl->pbo_readback_scaler);
-}
-
-static bool gl3_pbo_readback_ready(gl3_t *gl, unsigned index)
-{
-   GLenum status;
-   if (!gl->pbo_readback_sync[index])
-      return false;
-   status = glClientWaitSync(gl->pbo_readback_sync[index], 0, 0);
-   return status == GL_ALREADY_SIGNALED || status == GL_CONDITION_SATISFIED;
-}
-
-static void gl3_pbo_async_readback(gl3_t *gl);
-
-/* The recording's per-frame async readback, or its teardown once
- * recording has stopped. skip_in_menu: don't read back while the menu
- * is drawn. */
+/* The frame drawn, for the recording, whose buffers go once it has
+ * stopped. skip_in_menu: not while the menu is drawn, for which the
+ * recording has the frame before it again. */
 static void gl3_record_readback(gl3_t *gl, bool skip_in_menu)
 {
+   int slot;
    if (!(gl->flags & GL3_FLAG_PBO_READBACK_ENABLE))
       return;
-
    if (!(gl->flags & GL3_FLAG_GPU_RECORDING))
    {
-      gl3_deinit_pbo_readback(gl);
+      gl_record_free(&gl->record);
       gl->flags &= ~GL3_FLAG_PBO_READBACK_ENABLE;
+      return;
    }
 #ifdef HAVE_MENU
-   else if (skip_in_menu && (gl->flags & GL3_FLAG_MENU_TEXTURE_ENABLE))
-      ;
+   if (skip_in_menu && (gl->flags & GL3_FLAG_MENU_TEXTURE_ENABLE))
+      return;
 #endif
-   else
-      gl3_pbo_async_readback(gl);
-}
-
-static void gl3_pbo_async_readback(gl3_t *gl)
-{
-   unsigned index;
-   /* Resize the destination before writing the new viewport extent. */
-   if ((unsigned)gl->pbo_readback_scaler.in_width != VIDEO_SCALE_W(gl->vp.dims)
-         || (unsigned)gl->pbo_readback_scaler.in_height != VIDEO_SCALE_H(gl->vp.dims))
-   {
-      gl3_deinit_pbo_readback(gl);
-      if (!gl3_init_pbo_readback(gl))
-         return;
-   }
-   index = gl->pbo_readback_index;
-   if (gl->pbo_readback_sync[index])
-   {
-      /* Reusing a pending destination can wait inside glReadPixels. */
-      if (!gl3_pbo_readback_ready(gl, index))
-         return;
-      glDeleteSync(gl->pbo_readback_sync[index]);
-      gl->pbo_readback_sync[index] = NULL;
-   }
-   gl->pbo_readback_valid[index] = false;
-   glBindBuffer(GL_PIXEL_PACK_BUFFER,
-         gl->pbo_readback[index]);
+   if ((slot = gl_record_bind(&gl->record, gl->vp.dims)) < 0)
+      return;
    glPixelStorei(GL_PACK_ALIGNMENT, 4);
    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
    /* See the screenshot read-back: under scRGB, recording reads the
@@ -2654,29 +2586,12 @@ static void gl3_pbo_async_readback(gl3_t *gl)
    else
       glReadBuffer(GL_BACK);
 #endif
-   /* Desktop GL reads BGRA, which both the recording's BGRX path and
-    * the BGR24 scaler want; GLES only guarantees RGBA. Keep in sync
-    * with the scaler in gl3_init_pbo_readback(). */
    glReadPixels(VIDEO_POS_X(gl->vp.pos), VIDEO_POS_Y(gl->vp.pos),
-                VIDEO_SCALE_W(gl->vp.dims), VIDEO_SCALE_H(gl->vp.dims),
-#ifdef HAVE_OPENGLES
-                GL_RGBA, GL_UNSIGNED_BYTE,
-#else
-                GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV,
-#endif
-                NULL);
-   gl->pbo_readback_sync[index] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-   gl->pbo_readback_valid[index] = gl->pbo_readback_sync[index] != NULL;
+         VIDEO_SCALE_W(gl->vp.dims), VIDEO_SCALE_H(gl->vp.dims),
+         GL_RECORD_FMT, GL_RECORD_TYPE, NULL);
    if (gl->scrgb.active && gl->scrgb.fbo)
       glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-   glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-   if (!gl->pbo_readback_sync[index])
-   {
-      gl3_deinit_pbo_readback(gl);
-      gl->flags &= ~GL3_FLAG_PBO_READBACK_ENABLE;
-      return;
-   }
-   gl->pbo_readback_index = (index + 1) % GL_CORE_NUM_PBOS;
+   gl_record_put(&gl->record, slot, gl->vp.dims, true);
 }
 
 static void gl3_fence_iterate(gl3_t *gl, unsigned hard_sync_frames)
@@ -2923,6 +2838,27 @@ static void gl3_deinit_hw_render(gl3_t *gl)
    gl->flags &= ~GL3_FLAG_HW_RENDER_ENABLE;
 }
 
+/* @chain's preset and the targets of its passes, let go */
+static void gl3_glsl_chain_drop(struct gl3_glsl_chain *chain)
+{
+   if (chain->shader)
+      chain->shader->deinit(chain->shader_data);
+   if (chain->num_fbo_passes)
+   {
+      glDeleteFramebuffers(chain->num_fbo_passes, chain->fbo);
+      glDeleteTextures(chain->num_fbo_passes, chain->fbo_texture);
+   }
+   if (chain->fbo_feedback)
+      glDeleteFramebuffers(1, &chain->fbo_feedback);
+   if (chain->fbo_feedback_texture)
+      glDeleteTextures(1, &chain->fbo_feedback_texture);
+   chain->shader               = NULL;
+   chain->shader_data          = NULL;
+   chain->num_fbo_passes       = 0;
+   chain->fbo_feedback         = 0;
+   chain->fbo_feedback_texture = 0;
+}
+
 static void gl3_destroy_resources(gl3_t *gl)
 {
    int i;
@@ -2974,31 +2910,7 @@ static void gl3_destroy_resources(gl3_t *gl)
    gl3_media_shader_free(&gl->media_legacy_shader);
 #endif
    gl_media_pool_free(&gl->media_pool);
-   if (gl->chain.shader)
-   {
-      gl->chain.shader->deinit(gl->chain.shader_data);
-      gl->chain.shader      = NULL;
-      gl->chain.shader_data = NULL;
-   }
-
-   if (gl->chain.num_fbo_passes)
-   {
-      glDeleteFramebuffers(gl->chain.num_fbo_passes, gl->chain.fbo);
-      glDeleteTextures(gl->chain.num_fbo_passes, gl->chain.fbo_texture);
-      gl->chain.num_fbo_passes = 0;
-   }
-
-   if (gl->chain.fbo_feedback)
-   {
-      glDeleteFramebuffers(1, &gl->chain.fbo_feedback);
-      gl->chain.fbo_feedback = 0;
-   }
-
-   if (gl->chain.fbo_feedback_texture)
-   {
-      glDeleteTextures(1, &gl->chain.fbo_feedback_texture);
-      gl->chain.fbo_feedback_texture = 0;
-   }
+   gl3_glsl_chain_drop(&gl->chain);
 
    /* Nothing was made on a context that never came up, and on the
     * null context there are no GL entry points to call. */
@@ -3109,7 +3021,8 @@ static void gl3_destroy_resources(gl3_t *gl)
       gl->scrgb.ui_tex = 0;
    }
 #ifdef HAVE_SHADERPIPELINE
-   glDeleteBuffers(1, &gl->pipelines.ribbon_ubo);
+   if (gl->pipelines.ribbon_ubo)
+      glDeleteBuffers(1, &gl->pipelines.ribbon_ubo);
    gl->pipelines.ribbon_ubo = 0;
    {
       unsigned e;
@@ -3133,7 +3046,7 @@ static void gl3_destroy_resources(gl3_t *gl)
    }
 #endif
    gl3_deinit_fences(gl);
-   gl3_deinit_pbo_readback(gl);
+   gl_record_free(&gl->record);
    gl3_deinit_hw_render(gl);
 }
 
@@ -3322,6 +3235,12 @@ static const gfx_ctx_driver_t *gl3_get_context(gl3_t *gl)
          (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT) ? true : false,
          &ctx_data);
 
+   if (!gfx_ctx)
+   {
+      gl->flags &= ~GL3_FLAG_USE_SHARED_CONTEXT;
+      return NULL;
+   }
+
    if (ctx_data)
       gl->ctx_data = ctx_data;
 
@@ -3329,8 +3248,7 @@ static const gfx_ctx_driver_t *gl3_get_context(gl3_t *gl)
     * no shared context asked of it: a hardware core is handed this
     * one - by the ring between the threads under the wrapper, as the
     * driver's own unthreaded. */
-   if (     gfx_ctx
-         && (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
+   if (     (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
          && gfx_ctx->get_flags
          && BIT32_GET(gfx_ctx->get_flags(ctx_data), GFX_CTX_FLAGS_NO_SHARED_CONTEXT))
    {
@@ -4273,7 +4191,9 @@ error:
    return false;
 }
 
-static bool gl3_init_filter_chain_with_path(gl3_t *gl, const char *shader_path)
+/* @later: @shader_path is left for the frontend to load */
+static bool gl3_init_filter_chain_with_path(gl3_t *gl,
+      const char *shader_path, bool later)
 {
    enum rarch_shader_type parse_type = video_shader_parse_type(shader_path);
    enum rarch_shader_type type       = gl3_get_fallback_shader_type(parse_type);
@@ -4329,7 +4249,7 @@ static bool gl3_init_filter_chain_with_path(gl3_t *gl, const char *shader_path)
 
       gl->chain.active = false;
 
-      if (!shader_path || !*shader_path)
+      if (!shader_path || !*shader_path || later)
       {
          RARCH_LOG("[GLCore] Loading stock shader.\n");
          return gl3_init_default_filter_chain(gl);
@@ -4351,7 +4271,7 @@ static bool gl3_init_filter_chain_with_path(gl3_t *gl, const char *shader_path)
       init_data.shader                  = NULL;
       init_data.shader_data             = NULL;
       init_data.data                    = gl;
-      init_data.path                    = shader_path;
+      init_data.path                    = later ? NULL : shader_path;
 
       if (gl3_shader_driver_init(&init_data))
       {
@@ -4376,9 +4296,25 @@ static bool gl3_init_filter_chain_with_path(gl3_t *gl, const char *shader_path)
    }
 }
 
+#if (defined(HAVE_SLANG) || defined(HAVE_GLSL)) && defined(HAVE_THREADS)
+static bool gl3_load_ctx_get(gl3_t *gl);
+#endif
+
 static bool gl3_init_filter_chain(gl3_t *gl)
 {
-   return gl3_init_filter_chain_with_path(gl, video_shader_get_current_shader_preset());
+   const char *path = video_shader_get_current_shader_preset();
+   bool later       = false;
+#if (defined(HAVE_SLANG) || defined(HAVE_GLSL)) && defined(HAVE_THREADS)
+   /* The frontend loads one that is left, beside the frames */
+   if (gl->video_info.shader_later && path && *path)
+   {
+      enum rarch_shader_type type = video_shader_parse_type(path);
+      later = (type == RARCH_SHADER_SLANG || type == RARCH_SHADER_GLSL)
+         && gl3_get_fallback_shader_type(type) == type
+         && gl3_load_ctx_get(gl);
+   }
+#endif
+   return gl3_init_filter_chain_with_path(gl, path, later);
 }
 
 #ifdef GL_DEBUG
@@ -4630,7 +4566,12 @@ static void *gl3_init(const video_info_t *video)
    if (     !gl->ctx_driver->set_video_mode
          || !gl->ctx_driver->set_video_mode(gl->ctx_data, win_dims,
             (video->fullscreen || force_fullscreen)))
+   {
+      /* A context driver that failed has let its contexts go, and the
+       * clean-up must not ask it for the core's */
+      gl->flags &= ~GL3_FLAG_USE_SHARED_CONTEXT;
       goto error;
+   }
 
    /* A context driver that makes its contexts with the window says
     * only now that it could not share */
@@ -4793,17 +4734,8 @@ static void *gl3_init(const video_info_t *video)
    }
 
 
-   if (video_gpu_record
-      && recording_state_get_ptr()->enable)
-   {
-      gl->flags |=  GL3_FLAG_PBO_READBACK_ENABLE;
-      if (gl3_init_pbo_readback(gl))
-      {
-         RARCH_LOG("[GLCore] Async PBO readback enabled.\n");
-      }
-   }
-   else
-      gl->flags &= ~GL3_FLAG_PBO_READBACK_ENABLE;
+   if (video_gpu_record && recording_state_get_ptr()->enable)
+      gl3_record_start(gl);
 
    if (!gl_check_error(&err_string))
    {
@@ -5054,6 +4986,22 @@ static void gl3_overlay_full_screen(void *data, bool enable)
    }
 }
 
+static void gl3_overlay_set_tint(void *data, unsigned image, uint32_t rgb)
+{
+   gl3_t *gl = (gl3_t*)data;
+   unsigned i;
+   uint16_t *color;
+   if (!gl || !gl->overlay_color_coord || image >= gl->overlays)
+      return;
+   color = &gl->overlay_color_coord[image * 16];
+   for (i = 0; i < 16; i += 4)
+   {
+      color[i]     = (rgb >> 16) * 257u;
+      color[i + 1] = ((rgb >> 8) & 255) * 257u;
+      color[i + 2] = (rgb & 255) * 257u;
+   }
+}
+
 static void gl3_overlay_set_alpha(void *data, unsigned image, float mod)
 {
    uint16_t *color = NULL;
@@ -5083,6 +5031,7 @@ static const video_overlay_interface_t gl3_overlay_interface = {
    gl3_overlay_set_alpha,
    NULL,
    gl3_overlay_vertex_rotate,
+   gl3_overlay_set_tint,
 };
 
 static void gl3_get_overlay_interface(void *data,
@@ -5219,6 +5168,10 @@ static void gl3_free(void *data)
    gl_sw_fb_free(gl->frame_mem, &gl->sw_fb);
    gl_frame_mem_destroy(&gl->frame_mem);
 #endif
+#if (defined(HAVE_SLANG) || defined(HAVE_GLSL)) && defined(HAVE_THREADS)
+   if (gl->load_ctx_ready)
+      gl->ctx_driver->shared_context_free(&gl->load_ctx);
+#endif
    if (gl->ctx_driver && gl->ctx_driver->destroy)
       gl->ctx_driver->destroy(gl->ctx_data);
    video_context_driver_free();
@@ -5307,8 +5260,184 @@ static bool gl3_suppress_screensaver(void *data, bool enable)
    return false;
 }
 
-#ifdef HAVE_SLANG
+/* The format of the texture that a frame from memory is written to, and
+ * whether its red and blue are swapped back as it is sampled */
+static GLenum gl3_streamed_format(const gl3_t *gl)
+{
+   if (gl->video_info.source_fp16)
+      return GL_RGBA16F;
+   if (gl->video_info.source_10bit)
+      return GL_RGB10_A2;
+   return gl->video_info.rgb32 ? GL_RGBA8 : GL_RGB565;
+}
+
+static bool gl3_streamed_swapped(const gl3_t *gl)
+{
+   return !gl->video_info.source_fp16
+      && (gl->video_info.rgb32 || gl->video_info.source_10bit);
+}
+
 /* ---- Deferred (per-frame) shader loading for GL Core ---- */
+
+#if (defined(HAVE_SLANG) || defined(HAVE_GLSL)) && defined(HAVE_THREADS)
+/* Whether a preset can be built beside the frames: it takes a task's
+ * thread and a context driver that makes shared contexts. On the thread
+ * that draws, with the window's context current. */
+static bool gl3_load_ctx_get(gl3_t *gl)
+{
+   const gfx_ctx_driver_t *ctx = gl->ctx_driver;
+   if (gl->load_ctx_ready)
+      return task_queue_is_threaded();
+   if (     gl->load_ctx_refused
+         || !task_queue_is_threaded()
+         || !ctx->shared_context_new
+         || !ctx->shared_context_bind
+         || !ctx->shared_context_free)
+      return false;
+   gl->load_ctx_ready   = ctx->shared_context_new(gl->ctx_data,
+         &gl->load_ctx);
+   gl->load_ctx_refused = !gl->load_ctx_ready;
+   if (gl->load_ctx_refused)
+      RARCH_WARN("[GLCore] No shared context: presets are built between frames.\n");
+   return gl->load_ctx_ready;
+}
+#endif
+
+#ifdef HAVE_GLSL
+/* A GLSL preset built beside the one on screen: by a task in a context
+ * of its own where there is one, a step between frames otherwise */
+typedef struct gl3_glsl_load
+{
+   void     *build;    /* a gl_glsl_backend instance */
+#ifdef HAVE_THREADS
+   uintptr_t drawer;   /* the thread that draws, which ends it */
+#endif
+   bool      away;
+   bool      failed;
+   struct gl3_glsl_chain old; /* the one on screen, while its follower
+                               * gets its targets */
+} gl3_glsl_load_t;
+
+static bool gl3_glsl_load_begin(gl3_t *gl, shader_load_deferred_t *d)
+{
+   gl3_glsl_load_t *ld;
+
+   /* A screen's own preset is slang alone here */
+   if (     d->lent
+         || gl3_get_fallback_shader_type(RARCH_SHADER_GLSL)
+            != RARCH_SHADER_GLSL
+         || !(ld = (gl3_glsl_load_t*)calloc(1, sizeof(*ld))))
+      return false;
+   if (!(ld->build = gl_glsl_load_begin(d->preset_path, NULL)))
+   {
+      free(ld);
+      return false;
+   }
+   d->total_passes    = gl_glsl_load_steps(ld->build);
+#ifdef HAVE_THREADS
+   ld->drawer         = sthread_get_current_thread_id();
+   if (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
+      gl->ctx_driver->bind_hw_render(gl->ctx_data, false);
+   ld->away           = gl3_load_ctx_get(gl);
+   if (     (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
+         && !gl3_core_context_is_mains(gl))
+      gl->ctx_driver->bind_hw_render(gl->ctx_data, true);
+   d->step_any_thread = ld->away;
+#endif
+   d->driver_data     = ld;
+   RARCH_LOG("[GLCore] Deferred: loading \"%s\" %s.\n", d->preset_path,
+         ld->away ? "beside the frames" : "between frames");
+   return true;
+}
+
+/* The built preset in the place of the one on screen, which stays when
+ * the new one's targets cannot be made */
+static bool gl3_glsl_load_finalize(gl3_t *gl, gl3_glsl_load_t *ld)
+{
+   ld->old               = gl->chain;
+   gl->chain.shader      = &gl_glsl_backend;
+   gl->chain.shader_data = ld->build;
+   if (!gl3_create_fbo_targets(gl))
+   {
+      gl->chain          = ld->old;
+      return false;
+   }
+   ld->build             = NULL;
+   gl3_media_shader_free(&gl->media_legacy_shader);
+   gl3_glsl_chain_drop(&ld->old);
+#ifdef HAVE_SLANG
+   if (gl->filter_chain)
+      gl3_filter_chain_free(gl->filter_chain);
+   gl->filter_chain      = NULL;
+   gl3_views_set_preset(gl, NULL);
+#else
+   gl3_publish_flags(gl);
+#endif
+   return true;
+}
+
+static bool gl3_glsl_load_step(gl3_t *gl, shader_load_deferred_t *d)
+{
+   gl3_glsl_load_t *ld = (gl3_glsl_load_t*)d->driver_data;
+   bool more           = false;
+   bool ok             = false;
+
+#ifdef HAVE_THREADS
+   if (     ld->away && d->current_pass < d->total_passes
+         && sthread_get_current_thread_id() != ld->drawer)
+   {
+      const gfx_ctx_driver_t *ctx = gl->ctx_driver;
+      if (!ctx->shared_context_bind(&gl->load_ctx, true))
+      {
+         RARCH_ERR("[GLCore] Deferred: the shared context could not be bound.\n");
+         ld->failed      = true;
+         d->current_pass = d->total_passes;
+         return true;
+      }
+      /* A failure is left to the last step, on the thread that draws */
+      if (gl_glsl_load_step(ld->build, d->current_pass))
+         d->current_pass++;
+      else
+      {
+         ld->failed      = true;
+         d->current_pass = d->total_passes;
+      }
+      /* The window's context sees the objects once these are through */
+      if (d->current_pass == d->total_passes)
+         glFinish();
+      ctx->shared_context_bind(&gl->load_ctx, false);
+      return true;
+   }
+#endif
+
+   if (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
+      gl->ctx_driver->bind_hw_render(gl->ctx_data, false);
+
+   if (d->state == SHADER_LOAD_COMPILING && !ld->failed)
+   {
+      if (d->current_pass == d->total_passes)
+         ok = gl3_glsl_load_finalize(gl, ld);
+      else if ((more = gl_glsl_load_step(ld->build, d->current_pass)))
+         d->current_pass++;
+   }
+
+   if (!more)
+   {
+      if (ld->build)
+         gl_glsl_backend.deinit(ld->build);
+      free(ld);
+      d->driver_data = NULL;
+      d->state       = ok ? SHADER_LOAD_DONE : SHADER_LOAD_FAILED;
+   }
+   glBindFramebuffer(GL_FRAMEBUFFER, 0);
+   if (     (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
+         && !gl3_core_context_is_mains(gl))
+      gl->ctx_driver->bind_hw_render(gl->ctx_data, true);
+   return more;
+}
+#endif
+
+#ifdef HAVE_SLANG
 
 typedef struct gl3_deferred_state
 {
@@ -5316,9 +5445,16 @@ typedef struct gl3_deferred_state
    gl3_filter_chain_t *old_chain;   /* previous, kept as fallback */
    gl3_filter_chain_t *media_chain;
    unsigned core_passes, media_passes;
+   unsigned builds;   /* both; built away, as many first draws follow */
    enum glslang_filter_chain_filter filter;
+   struct slang_text_target text;
    bool image;   /* a screen load's chain reads an image screen's picture */
    bool xr;      /* ... or is the headset's, reading its source whole */
+#ifdef HAVE_THREADS
+   uintptr_t drawer;   /* the thread that began it, whose context draws */
+   bool away;    /* its passes are built on another thread */
+   bool failed;  /* one of them was not: the finalizing step ends it */
+#endif
 } gl3_deferred_state_t;
 
 /* Screen load @deferred's chain from its lent preset, made as the views'
@@ -5362,20 +5498,48 @@ static void gl3_views_own_finalize(gl3_t *gl,
    deferred->state = SHADER_LOAD_DONE;
 }
 
-static bool gl3_shader_load_begin(void *data,
+#ifdef HAVE_THREADS
+/* Pass @pass of @deferred on a task's thread. A failure is left to the
+ * finalizing step, on the thread that draws. */
+static void gl3_shader_load_away(gl3_t *gl,
+      shader_load_deferred_t *deferred, gl3_deferred_state_t *ds,
+      unsigned pass)
+{
+   const gfx_ctx_driver_t *ctx = gl->ctx_driver;
+   unsigned step               = pass % ds->builds;
+   bool core                   = step < ds->core_passes;
+   gl3_filter_chain_t *chain   = core ? ds->new_chain : ds->media_chain;
+   unsigned at                 = core ? step : step - ds->core_passes;
+
+   if (!ctx->shared_context_bind(&gl->load_ctx, true))
+   {
+      RARCH_ERR("[GLCore] Deferred: the shared context could not be bound.\n");
+      ds->failed = true;
+      return;
+   }
+   if (pass >= ds->builds)
+      gl3_filter_chain_first_draw_away(chain, at);
+   else if (!gl3_filter_chain_compile_pass_away(chain, at, ds->filter,
+            deferred->include_cache))
+   {
+      RARCH_ERR("[GLCore] Deferred: failed to compile pass %u.\n", pass);
+      ds->failed = true;
+   }
+   /* The window's context sees the objects once these are through */
+   if (ds->failed || pass + 1 == deferred->total_passes)
+      glFinish();
+   ctx->shared_context_bind(&gl->load_ctx, false);
+}
+#endif
+
+static bool gl3_slang_load_begin(gl3_t *gl,
       shader_load_deferred_t *deferred)
 {
-   gl3_t *gl = (gl3_t *)data;
    gl3_deferred_state_t *ds;
 
-   /* Legacy GLSL loads synchronously; its program/target ownership must
-    * also be retired by set_shader when switching back to Slang. A
-    * screen's preset was parsed by the frontend. */
-   if (!gl || (deferred->lent
-            ? deferred->type != RARCH_SHADER_SLANG
-            : (gl->chain.active
-               || video_shader_parse_type(deferred->preset_path)
-               != RARCH_SHADER_SLANG)))
+   if (     deferred->type != RARCH_SHADER_SLANG
+         || gl3_get_fallback_shader_type(RARCH_SHADER_SLANG)
+            != RARCH_SHADER_SLANG)
       return false;
 
    ds = (gl3_deferred_state_t*)calloc(1, sizeof(*ds));
@@ -5440,12 +5604,34 @@ static bool gl3_shader_load_begin(void *data,
       return false;
    }
    deferred->total_passes += ds->media_passes;
+   ds->builds              = deferred->total_passes;
+#ifdef HAVE_THREADS
+   ds->drawer = sthread_get_current_thread_id();
+   ds->away   = gl3_load_ctx_get(gl);
+   if (ds->away)
+   {
+      bool hw     = (gl->flags & GL3_FLAG_HW_RENDER_ENABLE) != 0;
+      GLenum fmt  = hw ? GL_RGBA8 : gl3_streamed_format(gl);
+      bool swap   = !hw && gl3_streamed_swapped(gl);
+      /* WGL's draws to the window itself: not for a task to touch */
+      bool own    = gl->load_ctx.kind != GFX_CTX_SHARED_WGL
+         && !gl->scrgb.active;
+      deferred->total_passes += ds->builds;
+      gl3_filter_chain_set_away_formats(ds->new_chain, fmt, swap, own);
+      if (ds->media_chain)
+         gl3_filter_chain_set_away_formats(ds->media_chain, GL_RGBA8,
+               true, false);
+   }
+   deferred->step_any_thread = ds->away;
+   /* Asks the context once, here: the passes may be built elsewhere */
+   gl3_spirv_binary_supported();
+#endif
+   gl3_filter_chain_text_target(&ds->text);
+   deferred->text = &ds->text;
 
    if (     (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
          && !gl3_core_context_is_mains(gl))
       gl->ctx_driver->bind_hw_render(gl->ctx_data, true);
-
-
 
    RARCH_LOG("[GLCore] Deferred: prepared %u passes for \"%s\".\n",
          deferred->total_passes, deferred->preset_path);
@@ -5454,30 +5640,42 @@ static bool gl3_shader_load_begin(void *data,
    return true;
 }
 
-static bool gl3_shader_load_step(void *data,
+static bool gl3_slang_load_step(gl3_t *gl,
       shader_load_deferred_t *deferred)
 {
-   gl3_t *gl                = (gl3_t *)data;
    gl3_deferred_state_t *ds = (gl3_deferred_state_t*)deferred->driver_data;
    unsigned pass            = deferred->current_pass;
 
-   if (!gl || !ds)
+#ifdef HAVE_THREADS
+   if (     ds->away && pass < deferred->total_passes
+         && sthread_get_current_thread_id() != ds->drawer)
    {
-      deferred->state = SHADER_LOAD_FAILED;
-      return false;
+      if (pass < ds->builds)
+         RARCH_LOG("[GLCore] Deferred: compiling pass %u/%u...\n",
+               pass + 1, ds->builds);
+      gl3_shader_load_away(gl, deferred, ds, pass);
+      deferred->current_pass = ds->failed
+         ? deferred->total_passes : pass + 1;
+      return true;
    }
+#endif
 
    if (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
       gl->ctx_driver->bind_hw_render(gl->ctx_data, false);
 
+   /* This thread's own frames are the first draws */
+   if (pass >= ds->builds)
+      pass = deferred->current_pass = deferred->total_passes;
+
    if (pass < deferred->total_passes)
    {
       RARCH_LOG("[GLCore] Deferred: compiling pass %u/%u...\n",
-            pass + 1, deferred->total_passes);
+            pass + 1, ds->builds);
 
       if (!gl3_filter_chain_compile_pass(
                pass < ds->core_passes ? ds->new_chain : ds->media_chain,
-               pass < ds->core_passes ? pass : pass - ds->core_passes, ds->filter))
+               pass < ds->core_passes ? pass : pass - ds->core_passes, ds->filter,
+               deferred->include_cache))
       {
          RARCH_ERR("[GLCore] Deferred: failed to compile pass %u.\n", pass);
          if (deferred->lent)
@@ -5503,7 +5701,11 @@ static bool gl3_shader_load_step(void *data,
 
    /* Check if this is a cancellation (state was changed externally).
     * Don't try to finalize a partially compiled chain — just clean up. */
-   if (deferred->state != SHADER_LOAD_COMPILING)
+   if (     deferred->state != SHADER_LOAD_COMPILING
+#ifdef HAVE_THREADS
+         || ds->failed
+#endif
+      )
    {
       RARCH_LOG("[GLCore] Deferred: cancelled, cleaning up.\n");
       if (deferred->lent)
@@ -5532,6 +5734,11 @@ static bool gl3_shader_load_step(void *data,
       /* Tear down old chain */
       if (ds->old_chain)
          gl3_filter_chain_free(ds->old_chain);
+#ifdef HAVE_GLSL
+      gl3_media_shader_free(&gl->media_legacy_shader);
+#endif
+      gl3_glsl_chain_drop(&gl->chain);
+      gl->chain.active = false;
 
       /* Swap in the new chain */
       gl->filter_chain = ds->new_chain;
@@ -5563,6 +5770,45 @@ cleanup:
 }
 #endif /* HAVE_SLANG */
 
+#if defined(HAVE_SLANG) || defined(HAVE_GLSL)
+static bool gl3_shader_load_begin(void *data,
+      shader_load_deferred_t *deferred)
+{
+   gl3_t *gl = (gl3_t*)data;
+   if (!gl)
+      return false;
+#ifdef HAVE_GLSL
+   if (deferred->type == RARCH_SHADER_GLSL)
+      return gl3_glsl_load_begin(gl, deferred);
+#endif
+#ifdef HAVE_SLANG
+   return gl3_slang_load_begin(gl, deferred);
+#else
+   return false;
+#endif
+}
+
+static bool gl3_shader_load_step(void *data,
+      shader_load_deferred_t *deferred)
+{
+   gl3_t *gl = (gl3_t*)data;
+   if (!gl || !deferred->driver_data)
+   {
+      deferred->state = SHADER_LOAD_FAILED;
+      return false;
+   }
+#ifdef HAVE_GLSL
+   if (deferred->type == RARCH_SHADER_GLSL)
+      return gl3_glsl_load_step(gl, deferred);
+#endif
+#ifdef HAVE_SLANG
+   return gl3_slang_load_step(gl, deferred);
+#else
+   return false;
+#endif
+}
+#endif
+
 static bool gl3_set_shader(void *data,
       enum rarch_shader_type type, const char *path)
 {
@@ -5593,28 +5839,9 @@ static bool gl3_set_shader(void *data,
 #ifdef HAVE_GLSL
    gl3_media_shader_free(&gl->media_legacy_shader);
 #endif
-   if (gl->chain.shader)
-      gl->chain.shader->deinit(gl->chain.shader_data);
+   gl3_glsl_chain_drop(&gl->chain);
 
-   if (gl->chain.num_fbo_passes)
-   {
-      glDeleteFramebuffers(gl->chain.num_fbo_passes, gl->chain.fbo);
-      glDeleteTextures(gl->chain.num_fbo_passes, gl->chain.fbo_texture);
-   }
-
-   if (gl->chain.fbo_feedback)
-   {
-      glDeleteFramebuffers(1, &gl->chain.fbo_feedback);
-      gl->chain.fbo_feedback = 0;
-   }
-
-   if (gl->chain.fbo_feedback_texture)
-   {
-      glDeleteTextures(1, &gl->chain.fbo_feedback_texture);
-      gl->chain.fbo_feedback_texture = 0;
-   }
-
-   ok = gl3_init_filter_chain_with_path(gl, path);
+   ok = gl3_init_filter_chain_with_path(gl, path, false);
 #ifdef HAVE_SLANG
    if (old)
       gl3_filter_chain_free(old);
@@ -5772,72 +5999,15 @@ static void gl3_capture_viewport(gl3_t *gl)
 static bool gl3_read_viewport_internal(gl3_t *gl, uint8_t *buffer,
       bool is_idle, bool bgrx)
 {
-   size_t num_pixels   = 0;
-
    if (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
       gl->ctx_driver->bind_hw_render(gl->ctx_data, false);
 
-   /* Lazy init / reinit: (re)initialize PBO readback when recording
-    * starts after driver init, or when viewport dimensions change. */
-   if (  !(gl->flags & GL3_FLAG_PBO_READBACK_ENABLE)
-       || (unsigned)gl->pbo_readback_scaler.in_width  != VIDEO_SCALE_W(gl->vp.dims)
-       || (unsigned)gl->pbo_readback_scaler.in_height != VIDEO_SCALE_H(gl->vp.dims))
-   {
-      if (gl->flags & GL3_FLAG_GPU_RECORDING)
-      {
-         /* Tear down old PBO resources before reinitializing */
-         if (gl->flags & GL3_FLAG_PBO_READBACK_ENABLE)
-            gl3_deinit_pbo_readback(gl);
-         gl->flags |= GL3_FLAG_PBO_READBACK_ENABLE;
-         if (gl3_init_pbo_readback(gl))
-            RARCH_LOG("[GLCore] (Re)initialized async PBO readback for recording.\n");
-      }
-   }
-
-   num_pixels = VIDEO_SCALE_AREA(gl->vp.dims);
-
+   if (gl->flags & GL3_FLAG_GPU_RECORDING)
+      gl3_record_start(gl);
    if (gl->flags & GL3_FLAG_PBO_READBACK_ENABLE)
    {
-      const void *ptr = NULL;
-      struct scaler_ctx *ctx = &gl->pbo_readback_scaler;
-
-      /* Don't readback if we're in menu mode.
-       * We haven't buffered up enough frames yet, come back later. */
-      if (!gl->pbo_readback_valid[gl->pbo_readback_index])
+      if (!gl_record_next(&gl->record, gl->vp.dims, buffer, bgrx))
          goto error;
-
-      if (!gl3_pbo_readback_ready(gl, gl->pbo_readback_index))
-         goto error;
-      glDeleteSync(gl->pbo_readback_sync[gl->pbo_readback_index]);
-      gl->pbo_readback_sync[gl->pbo_readback_index] = NULL;
-      gl->pbo_readback_valid[gl->pbo_readback_index] = false;
-      glBindBuffer(GL_PIXEL_PACK_BUFFER, gl->pbo_readback[gl->pbo_readback_index]);
-
-      ptr = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, num_pixels * sizeof(uint32_t), GL_MAP_READ_BIT);
-      if (!ptr)
-      {
-         glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-         goto error;
-      }
-      if (bgrx)
-         video_frame_copy_to_bgrx(buffer, VIDEO_SCALE_W(gl->vp.dims),
-               VIDEO_SCALE_H(gl->vp.dims),
-               (const uint8_t*)ptr, VIDEO_SCALE_W(gl->vp.dims) * 4,
-               VIDEO_SCALE_W(gl->vp.dims), VIDEO_SCALE_H(gl->vp.dims),
-#ifdef HAVE_OPENGLES
-               true
-#else
-               false
-#endif
-               );
-      else
-         scaler_ctx_scale_direct(ctx, buffer, ptr);
-      if (!glUnmapBuffer(GL_PIXEL_PACK_BUFFER))
-      {
-         glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-         goto error;
-      }
-      glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
    }
    else
    {
@@ -5988,12 +6158,7 @@ static void gl3_update_cpu_texture(gl3_t *gl,
       glGenTextures(1, &streamed->tex);
       glBindTexture(GL_TEXTURE_2D, streamed->tex);
       glTexStorage2D(GL_TEXTURE_2D, 1,
-            gl->video_info.source_fp16 ? GL_RGBA16F
-            : gl->video_info.source_10bit
-            ? GL_RGB10_A2
-            : (gl->video_info.rgb32
-               ? GL_RGBA8
-               : GL_RGB565),
+            gl3_streamed_format(gl),
             width, height);
       streamed->dims = dims;
 
@@ -6002,8 +6167,7 @@ static void gl3_update_cpu_texture(gl3_t *gl,
        * type (XRGB8888 vs GL_RGBA/UNSIGNED_BYTE, and XRGB2101010 =
        * A2R10G10B10 vs GL_RGBA/UNSIGNED_INT_2_10_10_10_REV, which places
        * A in 31:30 but R in 9:0), so both want the same view swizzle. */
-      if (!gl->video_info.source_fp16
-            && (gl->video_info.rgb32 || gl->video_info.source_10bit))
+      if (gl3_streamed_swapped(gl))
       {
          glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_BLUE);
          glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_RED);
@@ -6658,8 +6822,8 @@ static bool gl3_window_ready(const gl3_t *gl,
  * want them */
 static void gl3_windows_take(gl3_t *gl)
 {
-   static const video_views_layout_t no_layout;
-   static const video_views_map_t no_map;
+   static const video_views_layout_t no_layout = {0};
+   static const video_views_map_t no_map = {0};
    unsigned w;
    const gfx_ctx_window_driver_t *ctx = gl->ctx_driver
       ? gl->ctx_driver->windows : NULL;
@@ -7335,6 +7499,7 @@ static gl3_filter_chain_t *gl3_views_image_create(gl3_t *gl, unsigned s)
 {
    unsigned i;
    unsigned passes = 0;
+   void *include_cache;
    gl3_filter_chain_t *fc;
    const struct video_shader *preset;
    enum glslang_filter_chain_filter filter = gl->video_info.smooth
@@ -7345,9 +7510,11 @@ static gl3_filter_chain_t *gl3_views_image_create(gl3_t *gl, unsigned s)
    if (!(fc = gl3_filter_chain_create_deferred_lent(preset, filter, false,
                &passes, false)))
       goto error;
+   include_cache = glslang_include_cache_new();
    for (i = 0; i < passes; i++)
-      if (!gl3_filter_chain_compile_pass(fc, i, filter))
+      if (!gl3_filter_chain_compile_pass(fc, i, filter, include_cache))
          break;
+   glslang_include_cache_free(include_cache);
    if (i < passes || !gl3_filter_chain_finalize(fc))
    {
       gl3_filter_chain_free_retired(fc);
@@ -10127,10 +10294,7 @@ static bool gl3_frame(void *data, const void *frame,
    else
    {
       texture.image         = streamed->tex;
-      texture.format        = gl->video_info.source_fp16 ? GL_RGBA16F
-         : gl->video_info.source_10bit
-         ? GL_RGB10_A2
-         : (gl->video_info.rgb32 ? GL_RGBA8 : GL_RGB565);
+      texture.format        = gl3_streamed_format(gl);
       texture.padded_dims   = streamed->dims;
    }
 #ifdef HAVE_GL_PLANAR
@@ -12374,6 +12538,20 @@ static enum video_texture_update gl3_import_texture(void *data, uintptr_t *id,
 }
 #endif
 
+/* On the wrapper's thread, of the frames it has drawn */
+static bool gl3_record_read(void *data, uint8_t *buffer, bool bgrx,
+      bool *bottom_up)
+{
+   gl3_t *gl = (gl3_t*)data;
+   if (     !gl || !(gl->flags & GL3_FLAG_GPU_RECORDING)
+         || !VIDEO_SCALE_W(gl->vp.dims) || !VIDEO_SCALE_H(gl->vp.dims))
+      return false;
+   /* glReadPixels returns the bottom row first, in either format. */
+   *bottom_up = true;
+   gl3_record_start(gl);
+   return gl_record_newest(&gl->record, gl->vp.dims, buffer, bgrx);
+}
+
 static const video_poke_interface_t gl3_poke_interface = {
    gl3_get_flags,
    gl3_load_texture,
@@ -12462,7 +12640,7 @@ static const video_poke_interface_t gl3_poke_interface = {
    NULL, /* import_texture */
 #endif
    NULL, /* get_last_present_sync */
-   NULL, /* record_read */
+   gl3_record_read,
 #ifdef HAVE_GL_PLANAR
    gl3_import_movie_frame,
 #else
@@ -12575,7 +12753,7 @@ video_driver_t video_gl3 = {
 #endif
    gl3_get_poke_interface,
    gl3_wrap_type_to_enum,
-#ifdef HAVE_SLANG
+#if defined(HAVE_SLANG) || defined(HAVE_GLSL)
    gl3_shader_load_begin,
    gl3_shader_load_step,
 #else
@@ -12599,9 +12777,15 @@ video_driver_t video_gl3 = {
    true, /* max_geometry_in_place */
    true, /* views_images */
 #ifdef HAVE_SLANG
-   1u << RARCH_SHADER_SLANG /* screen_presets */
+   1u << RARCH_SHADER_SLANG, /* screen_presets */
 #else
-   0    /* screen_presets */
+   0,   /* screen_presets */
+#endif
+   0,   /* unpadded_tail_alignment */
+#if (defined(HAVE_SLANG) || defined(HAVE_GLSL)) && defined(HAVE_THREADS)
+   true /* shader_loads_away, when its context driver can */
+#else
+   false /* shader_loads_away */
 #endif
 };
 

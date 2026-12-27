@@ -214,6 +214,8 @@ static void test_invalid(char *value, void *ctx)
    assert(!value);
 }
 
+#include "profile.inc"
+
 int main(void)
 {
    static video_frame_info_t info;
@@ -342,6 +344,7 @@ int main(void)
       menu_qr_poll();
       assert(!test_camera.preview_on);
    }
+   profile_test();
    menu_qr_enable(false);
    assert(!menu_qr_key(true, RETROK_k, true, true));
    return 0;

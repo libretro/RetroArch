@@ -340,7 +340,7 @@ bool gfx_animation_push_widget(gfx_animation_ctx_entry_t *entry);
 
 bool gfx_animation_kill_widget_by_tag(uintptr_t *tag);
 
-void gfx_animation_timer_start_widget(float *timer,
+bool gfx_animation_timer_start_widget(float *timer,
       gfx_timer_ctx_entry_t *timer_entry);
 
 bool gfx_animation_ticker_widget(gfx_animation_ctx_ticker_t *ticker);

@@ -1182,7 +1182,7 @@ static const uint8_t *winraw_port_keys(const winraw_input_t *wr,
 {
    /* no key is down on this one: what a port reads whose own keyboard
     * is away while another port has its own */
-   static const uint8_t none[WINRAW_KB_BYTES];
+   static const uint8_t none[WINRAW_KB_BYTES] = {0};
    int idx = input_keyboard_port_choice(port);
    if (!idx)
       return wr->kb_keys;
@@ -1826,7 +1826,23 @@ static void winraw_mice_refresh(winraw_input_t *wr,
       {
          if (new_all[i].hnd == g_mice[j].hnd)
          {
-            new_all[i] = g_mice[j];
+            new_all[i].hnd    = g_mice[j].hnd;
+            new_all[i].pos    = g_mice[j].pos;
+            new_all[i].window = g_mice[j].window;
+            retro_atomic_int_init(&new_all[i].dlt,
+                  retro_atomic_load_relaxed_int(&g_mice[j].dlt));
+            retro_atomic_int_init(&new_all[i].whl,
+                  retro_atomic_load_relaxed_int(&g_mice[j].whl));
+            retro_atomic_int_init(&new_all[i].pos_pending,
+                  retro_atomic_load_relaxed_int(&g_mice[j].pos_pending));
+            retro_atomic_int_init(&new_all[i].abs_pending,
+                  retro_atomic_load_relaxed_int(&g_mice[j].abs_pending));
+            retro_atomic_int_init(&new_all[i].abs_pos,
+                  retro_atomic_load_relaxed_int(&g_mice[j].abs_pos));
+            retro_atomic_int_init(&new_all[i].device,
+                  retro_atomic_load_relaxed_int(&g_mice[j].device));
+            retro_atomic_int_init(&new_all[i].buttons,
+                  retro_atomic_load_relaxed_int(&g_mice[j].buttons));
             break;
          }
       }

@@ -21,6 +21,12 @@ name: CI Linux Vulkan resize
 # before, at swap intervals of 1, 2, 3 and 6: the driver repeats a frame
 # itself above 1, and a repeat is not a frame to the shader. See
 # samples/gfx/vulkan_swap_interval/run.sh.
+#
+# Last, a preset given at the start: the core's frames are drawn while
+# it loads, and the picture it ends in is the one a load inside the
+# driver's start draws. On GLCore too, which builds it in a second GL
+# context, beside a core that has a third. See
+# samples/gfx/shader_start/run.sh.
 
 on:
   push:
@@ -28,25 +34,37 @@ on:
       - master
     paths:
       - 'gfx/drivers/vulkan.c'
+      - 'gfx/drivers/gl3.c'
       - 'gfx/common/vulkan_common.*'
       - 'gfx/drivers_context/x_vk_ctx.c'
+      - 'gfx/drivers_context/x_ctx.c'
+      - 'gfx/drivers_context/xegl_ctx.c'
+      - 'gfx/common/egl_common.*'
       - 'gfx/drivers_shader/shader_vulkan.*'
+      - 'gfx/drivers_shader/shader_gl3.*'
       - 'gfx/video_driver.c'
       - 'gfx/video_thread_wrapper.*'
       - 'samples/gfx/vulkan_resize/**'
       - 'samples/gfx/vulkan_swap_interval/**'
+      - 'samples/gfx/shader_start/**'
       - 'samples/input/windows_wine_smoke/smoke_core.c'
       - '.github/workflows/Linux-vulkan-resize.yml'
   pull_request:
     paths:
       - 'gfx/drivers/vulkan.c'
+      - 'gfx/drivers/gl3.c'
       - 'gfx/common/vulkan_common.*'
       - 'gfx/drivers_context/x_vk_ctx.c'
+      - 'gfx/drivers_context/x_ctx.c'
+      - 'gfx/drivers_context/xegl_ctx.c'
+      - 'gfx/common/egl_common.*'
       - 'gfx/drivers_shader/shader_vulkan.*'
+      - 'gfx/drivers_shader/shader_gl3.*'
       - 'gfx/video_driver.c'
       - 'gfx/video_thread_wrapper.*'
       - 'samples/gfx/vulkan_resize/**'
       - 'samples/gfx/vulkan_swap_interval/**'
+      - 'samples/gfx/shader_start/**'
       - 'samples/input/windows_wine_smoke/smoke_core.c'
       - '.github/workflows/Linux-vulkan-resize.yml'
   workflow_dispatch:
@@ -63,7 +81,7 @@ jobs:
     name: Run retroarch on software Vulkan and resize its window
     runs-on: ubuntu-latest
     env:
-      APT_PKGS: build-essential ccache xvfb xdotool x11-apps python3 libx11-dev libx11-xcb-dev libxcb1-dev libxext-dev libxxf86vm-dev libxinerama-dev libxrandr-dev libxv-dev libudev-dev zlib1g-dev libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers
+      APT_PKGS: build-essential ccache xvfb xdotool x11-apps python3 libx11-dev libx11-xcb-dev libxcb1-dev libxext-dev libxxf86vm-dev libxinerama-dev libxrandr-dev libxv-dev libudev-dev zlib1g-dev libgl-dev libegl-dev libgles-dev libgl1-mesa-dri libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers
     timeout-minutes: 40
 
     steps:
@@ -113,6 +131,7 @@ jobs:
           # (--enable-vulkan makes configure look for the Vulkan
           # loader to link against: libvulkan-dev above)
           ./configure --disable-qt --enable-vulkan --enable-x11 \
+                      --enable-opengl --enable-opengl_core --enable-egl \
                       --disable-wayland --disable-sdl2 --disable-pulse \
                       --disable-alsa --disable-ffmpeg --disable-discord
           make -j$(nproc) CC="ccache gcc" CXX="ccache g++"
@@ -130,6 +149,16 @@ jobs:
         run: |
           set -eu
           timeout 300 samples/gfx/vulkan_swap_interval/run.sh
+
+      - name: A preset given at the start loads beside the frames
+        shell: bash
+        run: |
+          set -eu
+          timeout 600 samples/gfx/shader_start/run.sh vulkan
+          timeout 600 samples/gfx/shader_start/run.sh glcore x
+          timeout 600 samples/gfx/shader_start/run.sh glcore egl_x
+          timeout 600 samples/gfx/shader_start/run.sh gl x
+          timeout 600 samples/gfx/shader_start/run.sh gl egl_x
 
       - name: Save ccache
         # Only master's pushes keep a cache: pull requests restore

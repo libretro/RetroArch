@@ -132,6 +132,43 @@ static void test_write(void)
    free(buf);
 }
 
+/* A failed close consumes the writer. Reopening the same storage
+ * must start with a clean cursor, a truncated file and no stale error. */
+static void test_write_batch(void)
+{
+   struct filestream_write_batch *batch = NULL;
+   RFILE *file;
+   void *buf = NULL;
+   int64_t len = 0;
+
+   file = filestream_open_write_cached(WRITTEN, &batch);
+   CHECK(file != NULL, "batch: first open");
+   if (file)
+   {
+      CHECK(filestream_write(file, payload, sizeof(payload)) == sizeof(payload),
+            "batch: first write");
+      fail_next_close = true;
+      CHECK(filestream_close_write_cached(file, batch) == -1,
+            "batch: close failure reported");
+      fail_next_close = false;
+   }
+
+   file = filestream_open_write_cached(WRITTEN, &batch);
+   CHECK(file != NULL, "batch: reopen");
+   if (file)
+   {
+      CHECK(!filestream_error(file), "batch: clean error state");
+      CHECK(filestream_write(file, "ok", 2) == 2, "batch: second write");
+      CHECK(filestream_close_write_cached(file, batch) == 0,
+            "batch: positive close accepted");
+   }
+   filestream_write_batch_free(batch);
+   CHECK(filestream_read_file(WRITTEN, &buf, &len) == 1
+         && len == 2 && buf && !memcmp(buf, "ok", 2),
+         "batch: second output independent");
+   free(buf);
+}
+
 static void test_failure(void)
 {
    RFILE   *file;
@@ -159,6 +196,7 @@ int main(void)
    test_read();
    test_close();
    test_write();
+   test_write_batch();
    test_failure();
 
    remove(FIXTURE);

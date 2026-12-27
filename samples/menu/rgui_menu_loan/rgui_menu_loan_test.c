@@ -134,9 +134,19 @@ static void *video_driver_get_menu_framebuffer(unsigned dims, bool rgb32,
    return loan_mem;
 }
 
+/* RGUI's blocks: which was let go of last, and how many were */
+static const void *freed;
+static unsigned frees;
+static void memalign_free(void *ptr)
+{
+   freed = ptr;
+   frees++;
+}
+
 /* What the driver was handed */
 static const void *published;
 static unsigned publishes;
+static bool freed_shown;
 static uint16_t shown[W * H];
 
 static void mock_set_texture_frame(void *data, const void *frame,
@@ -146,6 +156,9 @@ static void mock_set_texture_frame(void *data, const void *frame,
    size_t stride = (frame == loan_mem)
       ? loan_pitch / sizeof(uint16_t) : W;
    (void)data; (void)alpha;
+   /* What it has is there until it is handed the next */
+   if (published && published == freed)
+      freed_shown = true;
    published = frame;
    publishes++;
    /* An upscaled frame is not looked at */
@@ -161,10 +174,14 @@ static void mock_set_texture_frame(void *data, const void *frame,
 struct rgui_tag
 {
    uint16_t *upscale_line;
+   uint16_t *fb_arena;
+   uint16_t *fb_arena_shown;
    frame_buf_t frame_buf;
    frame_buf_t background_buf;
    frame_buf_t upscale_buf;
    thumbnail_t fs_thumbnail;
+   thumbnail_t mini_thumbnail;
+   thumbnail_t mini_left_thumbnail;
    uint32_t thumbnail_queue_size;
    char media_requested_path[PATH_MAX_LENGTH];
    struct { unsigned status; } media_gpu;
@@ -455,6 +472,23 @@ int main(void)
    CHECK(published == loan_mem && !memcmp(shown, ref_a, sizeof(ref_a)));
    CHECK(canaries_intact());
    CHECK(own_restored(&rgui, own));
+
+   /* RGUI at another size: what was published is let go of only once the
+    * next frame is, and a block replaced before that at once */
+   loan_offer    = false;
+   compose(&rgui, "", true);
+   CHECK(published == own && !frees);
+   rgui.fb_arena = own;
+   rgui_buffers_replace(&rgui);
+   CHECK(!frees && !rgui.fb_arena && !rgui.frame_buf.data);
+   rgui.fb_arena = ref_b;
+   rgui_buffers_replace(&rgui);
+   CHECK(frees == 1 && freed == ref_b);
+   rgui.fb_arena = ref_ss;
+   rgui_set_texture_frame(&rgui, &video_st, ref_ss, false,
+         display.framebuf_dims, 1.0f);
+   CHECK(published == ref_ss && !freed_shown);
+   CHECK(frees == 2 && freed == own && !rgui.fb_arena_shown);
 
    free(rgui.upscale_buf.data);
    free(rgui.upscale_line);

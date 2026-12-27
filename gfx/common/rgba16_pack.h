@@ -67,6 +67,24 @@ static INLINE uint64_t rgba16_white(float a)
 #endif
 }
 
+/* Overlay tint and visibility are updated independently. */
+static INLINE uint64_t rgba16_with_alpha(uint64_t color, float a)
+{
+   return (color & rgba16_white(0.0f)) | (rgba16_white(a) & ~rgba16_white(0.0f));
+}
+
+static INLINE uint64_t rgba16_with_tint(uint64_t color, uint32_t rgb)
+{
+   uint64_t r = (rgb >> 16) * 257u;
+   uint64_t g = ((rgb >> 8) & 255) * 257u;
+   uint64_t b = (rgb & 255) * 257u;
+#if RETRO_IS_BIG_ENDIAN
+   return (r << 48) | (g << 32) | (b << 16) | (color & 0xffffu);
+#else
+   return r | (g << 16) | (b << 32) | (color & (RGBA16_WHITE << 48));
+#endif
+}
+
 static INLINE uint64_t rgba16_pack(const float *rgba)
 {
 #if defined(RGBA16_PACK_SSE2)

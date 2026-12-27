@@ -23,6 +23,7 @@
  * interface form; samples/gfx/d3d12_upload_heap runs these against a
  * device. */
 
+#include <compat/win32_guid.h>
 #include <string.h>
 
 #include <retro_inline.h>
@@ -84,14 +85,14 @@ static INLINE HRESULT d3d12_create_cpu_write_buffer(ID3D12Device *device,
    *buffer = NULL;
    hr      = device->lpVtbl->CreateCommittedResource(device, &heap,
          D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ,
-         NULL, &IID_ID3D12Resource, (void**)buffer);
+         NULL, RETRO_GUID_REF(IID_ID3D12Resource), (void**)buffer);
    if (FAILED(hr) && type != D3D12_HEAP_TYPE_UPLOAD)
    {
       *buffer   = NULL;
       heap.Type = D3D12_HEAP_TYPE_UPLOAD;
       hr        = device->lpVtbl->CreateCommittedResource(device, &heap,
             D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ,
-            NULL, &IID_ID3D12Resource, (void**)buffer);
+            NULL, RETRO_GUID_REF(IID_ID3D12Resource), (void**)buffer);
    }
    return hr;
 }

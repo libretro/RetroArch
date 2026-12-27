@@ -202,7 +202,9 @@ static int file_archive_parse_file_init(file_archive_transfer_t *state,
    const char *path = file;
    const char *delim = path_get_archive_delim(file);
 
-   state->torrentzip = false;
+   state->write_batch       = NULL;
+   state->pending_temp_heap = NULL;
+   state->torrentzip        = false;
    if (delim)
    {
       size_t len = (size_t)(delim - file);
@@ -305,7 +307,7 @@ static char *file_archive_pending_temp(file_archive_transfer_t *state)
 
 static void file_archive_pending_release(file_archive_transfer_t *state)
 {
-   if (state->pending_temp_heap)
+   if (state->pending_temp_heap && state->type != ARCHIVE_TRANSFER_ITERATE)
    {
       free(state->pending_temp_heap);
       state->pending_temp_heap = NULL;
@@ -319,7 +321,7 @@ static void file_archive_pending_abandon(file_archive_transfer_t *state)
 {
    if (state->pending_sink)
    {
-      filestream_close(state->pending_sink);
+      filestream_close_write_cached(state->pending_sink, state->write_batch);
       filestream_delete(file_archive_pending_temp(state));
       file_archive_pending_release(state);
    }
@@ -450,6 +452,11 @@ deinit_error:
             state->pending_active = false;
             file_archive_pending_abandon(state);
          }
+
+         filestream_write_batch_free(state->write_batch);
+         state->write_batch = NULL;
+         free(state->pending_temp_heap);
+         state->pending_temp_heap = NULL;
 
          if (state->context)
          {
@@ -716,7 +723,7 @@ static int file_archive_pending_commit(file_archive_transfer_t *state)
                   (size_t)state->pending_size);
 
    temp_path = file_archive_pending_temp(state);
-   if (filestream_close(sink) != 0)
+   if (filestream_close_write_cached(sink, state->write_batch) != 0)
       ok = false;
    ret = filestream_finish_atomic_temp(state->pending_path, temp_path, ok);
    if (ret == 1)
@@ -789,10 +796,13 @@ int file_archive_perform_mode_start(const char *path, const char *valid_exts,
     * at init and sizes its buffers for a window, not the member */
    if (!path || !*path || (len = strlen(path)) >= sizeof(state->pending_path))
       return -1;
-   state->pending_temp_heap = NULL;
-   if (len + sizeof(".tmp") > sizeof(state->pending_path) / 2)
+   if (     !state->pending_temp_heap
+         && len + sizeof(".tmp") > sizeof(state->pending_path) / 2)
    {
-      state->pending_temp_heap = (char*)malloc(len + sizeof(".tmp"));
+      /* A walk may see many siblings with the same long prefix. */
+      size_t cap = state->type == ARCHIVE_TRANSFER_ITERATE
+            ? sizeof(state->pending_path) - 1 : len;
+      state->pending_temp_heap = (char*)malloc(cap + sizeof(".tmp"));
       if (!state->pending_temp_heap)
          return -1;
    }
@@ -801,8 +811,9 @@ int file_archive_perform_mode_start(const char *path, const char *valid_exts,
    temp_path = file_archive_pending_temp(state);
    memcpy(temp_path, state->pending_path, len);
    memcpy(temp_path + len, ".tmp", sizeof(".tmp"));
-   state->pending_sink = filestream_open(temp_path,
-         RETRO_VFS_FILE_ACCESS_WRITE, RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
+   /* Standalone backends have no iterator teardown to release a batch. */
+   state->pending_sink = filestream_open_write_cached(temp_path,
+         state->type == ARCHIVE_TRANSFER_ITERATE ? &state->write_batch : NULL);
    if (!state->pending_sink)
       file_archive_pending_release(state);
 

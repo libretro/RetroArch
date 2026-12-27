@@ -37,8 +37,15 @@
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+/* MinGW's HID headers leave C linkage to the file that reads them. */
+#ifdef __cplusplus
+extern "C" {
+#endif
 #include <hidsdi.h>
 #include <hidpi.h>
+#ifdef __cplusplus
+}
+#endif
 #include <setupapi.h>
 
 #include <boolean.h>

@@ -416,8 +416,15 @@ static int gfx_media_button_at(const gfx_media_controls_t *c, int x, int y)
 {
    const gfx_media_rect_t *buttons = c->layout.buttons;
    const gfx_media_rect_t *panel = &c->layout.panel;
-   int count = (int)c->layout.button_count;
+   int count = (int)GFX_MEDIA_COUNT(c->layout);
    int i, bottom;
+   if (c->layout.custom)
+   {
+      for (i = count - 1; i >= 0; i--)
+         if (gfx_media_inside(&buttons[i], x, y))
+            return i;
+      return -1;
+   }
    if (!count || x < buttons[0].x ||
          x >= buttons[count-1].x + buttons[count-1].w)
       return -1;
@@ -448,8 +455,9 @@ static void gfx_media_update_hover(gfx_media_controls_t *c, int x, int y)
    if (c->suppress_hover)
       return;
    c->hover = gfx_media_button_at(c, x, y);
-   if (c->hover < 0 && gfx_media_inside(&c->layout.panel, x, y))
-      c->hover = (int)c->layout.button_count;
+   if (c->hover < 0 && (gfx_media_inside(&c->layout.panel, x, y) ||
+         (c->layout.custom && gfx_media_inside(&c->layout.timeline, x, y))))
+      c->hover = (int)GFX_MEDIA_COUNT(c->layout);
 }
 
 static unsigned gfx_media_base_buttons(const gfx_media_target_t *target)
@@ -468,9 +476,8 @@ static bool gfx_media_has_audio_button(const gfx_media_controls_t *c)
 /* Audio, Subtitles and Shaders are appended in that order. Keep the
  * selected action when an earlier button appears or disappears. */
 static unsigned gfx_media_remap_focus(const gfx_media_controls_t *c,
-      const gfx_media_target_t *target, unsigned count)
+      const gfx_media_target_t *target, unsigned count, unsigned old_end)
 {
-   unsigned old_end = c->layout.button_count;
    unsigned end     = count;
    if (c->focus >= old_end || target->image || c->target.image)
       return 0;
@@ -491,10 +498,188 @@ static unsigned gfx_media_remap_focus(const gfx_media_controls_t *c,
    return c->focus < gfx_media_base_buttons(target) ? c->focus : 0;
 }
 
+/* Both the player and editor write geometry directly into their own layout.
+ * Return whether the previous pointer targets need to be invalidated. */
+static bool gfx_media_build_layout(gfx_media_layout_t *layout,
+      unsigned width, unsigned height, unsigned scale, int count,
+      bool dock, bool image, bool captions, bool shaders, bool top)
+{
+   int unit, gap, outer, bw, i, left, extra = 0;
+   bool layout_changed;
+   unit = (int)height / 24;
+   /* Scale the automatic size before fitting the row. This is the single
+    * geometry source for drawing, subtitle clearance and pointer input. */
+   if (unit < 16) unit = 16;
+   if (unit > 72) unit = 72;
+   if (scale >= 75 && scale <= 200 && scale != 100)
+      unit = (unit * (int)scale + 50) / 100;
+   /* In portrait, height alone can make the gaps wider than the
+    * toolbar. Budget for each button plus the gaps and outer margins. */
+   if (unit > (int)width / (count + 3))
+      unit = (int)width / (count + 3);
+   if (unit < 16) unit = 16;
+   if (unit > (int)height / 6)
+      unit = (int)height / 6;
+   gap = unit / 3;
+   /* Even at the minimum unit, leave most of the width for buttons. */
+   if (gap > (int)width / (4 * (count + 3)))
+      gap = (int)width / (4 * (count + 3));
+   outer = dock ? 0 : gap;
+   /* A resize can move the timeline or put a new button under a
+    * held pointer. Cancel before replacing the original hit boxes. */
+   layout_changed = layout->unit != unit
+         || layout->panel.x != outer
+         || layout->panel.w != (int)width - 2 * outer
+         || layout->top != top
+         || (top ? layout->panel.y != MAX(18, (int)height / 12)
+                 : layout->panel.y + layout->panel.h != (int)height - outer)
+         || layout->button_count != (unsigned)count;
+   layout->unit = unit;
+   layout->panel.x = outer;
+   layout->panel.w = (int)width - 2 * outer;
+   layout->panel.h = image ? unit + 2 * gap
+      : (captions ? 4 : 3) * unit + 3 * gap;
+   /* Leave room for the menu header above a top-aligned toolbar. */
+   layout->top = top;
+   layout->panel.y = top ? MAX(18, (int)height / 12)
+         : (int)height - layout->panel.h - outer;
+   layout->timeline.x = 2 * gap;
+   layout->timeline.y = layout->panel.y + unit + gap;
+   layout->timeline.w = (int)width - 4 * gap;
+   layout->timeline.h = unit / 2;
+   layout->shortcut_count = 0;
+   layout->custom = false;
+   layout->style = 0;
+   layout->clock = layout->timeline;
+   layout->clock.y = layout->panel.y;
+   layout->clock.h = unit;
+   layout->track = layout->clock;
+   layout->track.w /= 4;
+   layout->button_count = (unsigned)count;
+   bw = (layout->panel.w - (count + 1) * gap) / count;
+   if (bw > 3 * unit) bw = 3 * unit;
+   /* The final Shaders label needs more space than transport symbols.
+    * Keep at least a square target for each neighbour when borrowing. */
+   if (shaders && bw >= unit)
+   {
+      int available = layout->panel.w - (count + 1) * gap;
+      int remaining = (available - 4 * unit) / (count > 1 ? count - 1 : 1);
+      if (count > 1 && remaining < bw)
+         bw = remaining > unit ? remaining : unit;
+      extra = available - count * bw;
+      if (extra > 4 * unit - bw)
+         extra = 4 * unit - bw;
+   }
+   left = ((int)width - (count * bw + extra + (count - 1) * gap)) / 2;
+   for (i = 0; i < count; i++)
+   {
+      layout->buttons[i].x = left + i * (bw + gap);
+      layout->buttons[i].y = layout->panel.y
+         + (image ? gap : 2 * unit + gap);
+      layout->buttons[i].w = bw + (i == count - 1 ? extra : 0);
+      layout->buttons[i].h = unit;
+   }
+   return layout_changed;
+}
+
+/* Position is a fraction of available travel. Width and height are
+ * multiples of 5% of the automatic size. Zero preserves automatic layout. */
+void gfx_media_place(gfx_media_rect_t *r, unsigned value, int w, int h)
+{
+   int sx = (value >> 18) & 63, sy = (value >> 24) & 63;
+   if (value & MEDIA_SLOT_HIDDEN)
+      r->w = r->h = 0;
+   else if (sx && sy)
+   {
+      r->w = MIN(w, MAX(6, (r->w * sx + 10) / 20));
+      r->h = MIN(h, MAX(6, (r->h * sy + 10) / 20));
+      r->x = ((w - r->w) * (int)(value & 511) + 255) / 511;
+      r->y = ((h - r->h) * (int)((value >> 9) & 511) + 255) / 511;
+   }
+}
+
+static void gfx_media_customize(gfx_media_layout_t *l,
+      const gfx_media_target_t *t, int w, int h)
+{
+   unsigned i, base = gfx_media_base_buttons(t);
+   unsigned end = l->button_count - !!t->shaders;
+   unsigned char native[MEDIA_SLOT_TIMELINE];
+   if (t->image)
+      return;
+   memset(native, 0xff, sizeof(native));
+   l->style = t->style;
+   for (i = 0; i < l->button_count; i++)
+   {
+      unsigned slot = i < base ? i : i == end ? MEDIA_SLOT_SHADER :
+            t->subtitle_tracks && i + 1 == end ? MEDIA_SLOT_CC : MEDIA_SLOT_AUDIO;
+      native[slot] = (unsigned char)i;
+      if (t->placement[slot])
+      {
+         l->custom = true;
+         gfx_media_place(&l->buttons[i], t->placement[slot], w, h);
+      }
+   }
+   for (i = 0; i < MEDIA_SHORTCUTS; i++)
+   {
+      unsigned value = t->placement[MEDIA_SLOT_SHORTCUT+i];
+      unsigned action = t->shortcut[i] & 15;
+      unsigned seconds = t->shortcut[i] >> 4;
+      gfx_media_rect_t *r = &l->buttons[l->button_count + i];
+      r->w = r->h = 0;
+      l->binding[i] = 0;
+      l->interval[i] = 0;
+      if (!value || (value & MEDIA_SLOT_HIDDEN) || action >= MEDIA_SLOT_TIMELINE ||
+            native[action] == 0xff)
+         continue;
+      /* A duplicate remains usable even if the original is hidden. */
+      r->w = MIN(3*l->unit, (w - l->unit) / 7);
+      r->h = l->unit;
+      r->x = (w-r->w) / 2;
+      r->y = (h-r->h) / 2;
+      gfx_media_place(r, value, w, h);
+      l->binding[i] = native[action];
+      l->interval[i] = (unsigned short)(seconds <= 600 ? seconds : 0);
+      l->shortcut_count = i+1;
+      l->custom = true;
+   }
+   if (t->placement[MEDIA_SLOT_TIMELINE])
+   {
+      l->custom = true;
+      gfx_media_place(&l->timeline, t->placement[MEDIA_SLOT_TIMELINE], w, h);
+   }
+   gfx_media_place(&l->clock, t->placement[MEDIA_SLOT_CLOCK], w, h);
+   if (t->placement[MEDIA_SLOT_TRACK])
+      gfx_media_place(&l->track, t->placement[MEDIA_SLOT_TRACK], w, h);
+   else
+      l->track.w = 0;
+}
+
+bool gfx_media_preview_layout(gfx_media_layout_t *layout, unsigned width,
+      unsigned height, unsigned scale, bool top)
+{
+   if (!layout || width < 96 || height < 96 || width > 65535 || height > 65535)
+      return false;
+   memset(layout, 0, sizeof(*layout));
+   gfx_media_build_layout(layout, width, height, scale, 7, false, false, false, false, top);
+   return true;
+}
+
+void gfx_media_controls_visibility(gfx_media_controls_t *c, int64_t now)
+{
+   if (!c->hide_seconds) c->visible = true;
+   if (c->hide_seconds && !c->playback.paused && !c->playback.seeking && !c->row_focus
+         && !c->dragging && c->hover < 0 && now > c->last_activity
+         && (uint64_t)now - (uint64_t)c->last_activity > (uint64_t)c->hide_seconds * 1000000)
+      c->visible = false;
+   if (c->playback.paused || c->playback.seeking || c->row_focus || c->dragging)
+      c->visible = true;
+}
+
 bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t *target,
       unsigned width, unsigned height, int64_t now)
 {
-   int unit, gap, outer, bw, i, left, count, extra = 0;
+   int count;
+   unsigned old_count;
    bool bars_hidden, layout_changed;
    if (!c) return false;
    bars_hidden = c->statusbars_hidden;
@@ -509,7 +694,9 @@ bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t
    {
       unsigned seek_seconds = c->configured ? c->seek_seconds : 5;
       unsigned hide_seconds = c->configured ? c->hide_seconds : 3;
+      unsigned scale_percent = c->scale_percent;
       gfx_media_controls_reset(c);
+      c->scale_percent = scale_percent;
       c->statusbars_hidden = bars_hidden;
       gfx_media_controls_configure(c, seek_seconds, hide_seconds);
       c->target = *target;
@@ -525,81 +712,39 @@ bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t
    if (target->shaders) count++;
    if (target->image) count = 2 + (target->spread ? 1 : 0) + (target->document_page ? 2 : 0) + (target->chapter ? 2 : 0) + (target->shaders ? 1 : 0);
    if (!count) { gfx_media_controls_reset(c); return false; }
-   unit = (int)height / 24;
-   /* In portrait, height alone can make the gaps wider than the
-    * toolbar. Budget for each button plus the gaps and outer margins. */
-   if (unit > (int)width / (count + 3))
-      unit = (int)width / (count + 3);
-   if (unit < 16) unit = 16;
-   if (unit > 72) unit = 72;
-   gap = unit / 3;
-   /* Even at the minimum unit, leave most of the width for buttons. */
-   if (gap > (int)width / (4 * (count + 3)))
-      gap = (int)width / (4 * (count + 3));
-   outer = (bars_hidden || target->docked) ? 0 : gap;
-   /* A resize can move the timeline or put a new button under a
-    * held pointer. Cancel before replacing the original hit boxes. */
-   layout_changed = c->layout.panel.x != outer
-         || c->layout.panel.w != (int)width - 2 * outer
-         || c->layout.panel.y + c->layout.panel.h != (int)height - outer
-         || c->layout.button_count != (unsigned)count
+   old_count = c->layout.button_count;
+   layout_changed = gfx_media_build_layout(&c->layout, width, height, c->scale_percent,
+         count, bars_hidden || target->docked, target->image,
+         target->subtitle_tracks && !target->compact_captions, !!target->shaders,
+         target->controls_top && !target->image)
          || c->target.subtitle_tracks != target->subtitle_tracks
          || c->target.compact_captions != target->compact_captions
          || !!c->target.shaders != !!target->shaders
          || gfx_media_base_buttons(&c->target) != gfx_media_base_buttons(target);
+   gfx_media_customize(&c->layout, target, width, height);
+   if (memcmp(c->target.placement, target->placement, sizeof(target->placement)) ||
+         memcmp(c->target.shortcut, target->shortcut, sizeof(target->shortcut)))
+      layout_changed = true;
    if (layout_changed)
-      c->focus = gfx_media_remap_focus(c, target, (unsigned)count);
+   {
+      if (c->focus >= old_count && old_count)
+         c->focus = count + (c->focus - old_count);
+      else
+         c->focus = gfx_media_remap_focus(c, target, (unsigned)count, old_count);
+   }
    c->target = *target;
    if (layout_changed && c->held)
       gfx_media_controls_cancel_pointer(c);
    c->pan_width = width;
    c->pan_height = height;
-   c->layout.unit = unit;
-   c->layout.panel.x = outer;
-   c->layout.panel.w = (int)width - 2 * outer;
-   c->layout.panel.h = target->image ? unit + 2 * gap
-      : (target->subtitle_tracks && !target->compact_captions ? 4 : 3) * unit + 3 * gap;
-   c->layout.panel.y = (int)height - c->layout.panel.h - outer;
-   c->layout.timeline.x = 2 * gap;
-   c->layout.timeline.y = c->layout.panel.y + unit + gap;
-   c->layout.timeline.w = (int)width - 4 * gap;
-   c->layout.timeline.h = unit / 2;
-   c->layout.button_count = (unsigned)count;
-   if (c->focus >= (unsigned)count) c->focus = 0;
-   bw = (c->layout.panel.w - (count + 1) * gap) / count;
-   if (bw > 3 * unit) bw = 3 * unit;
-   /* The final Shaders label needs more space than transport symbols.
-    * Keep at least a square target for each neighbour when borrowing. */
-   if (target->shaders && bw >= unit)
-   {
-      int available = c->layout.panel.w - (count + 1) * gap;
-      int remaining = (available - 4 * unit) / (count > 1 ? count - 1 : 1);
-      if (count > 1 && remaining < bw)
-         bw = remaining > unit ? remaining : unit;
-      extra = available - count * bw;
-      if (extra > 4 * unit - bw)
-         extra = 4 * unit - bw;
-   }
-   left = ((int)width - (count * bw + extra + (count - 1) * gap)) / 2;
-   for (i = 0; i < count; i++)
-   {
-      c->layout.buttons[i].x = left + i * (bw + gap);
-      c->layout.buttons[i].y = c->layout.panel.y
-         + (target->image ? gap : 2 * unit + gap);
-      c->layout.buttons[i].w = bw + (i == count - 1 ? extra : 0);
-      c->layout.buttons[i].h = unit;
-   }
+   if (c->focus >= GFX_MEDIA_COUNT(c->layout)) c->focus = 0;
+   if (!c->layout.buttons[c->focus].w)
+      c->row_focus = false;
    /* A visible toolbar can move under a stationary pointer before
     * auto-hide runs. Ignore coordinates from a cancelled gesture. */
    if (layout_changed && c->visible && !c->release_inhibit)
       gfx_media_update_hover(c, c->last_x, c->last_y);
-   if (!c->hide_seconds) c->visible = true;
-   if (c->hide_seconds && !c->playback.paused && !c->playback.seeking && !c->row_focus
-         && !c->dragging && c->hover < 0 && now > c->last_activity
-         && (uint64_t)now - (uint64_t)c->last_activity > (uint64_t)c->hide_seconds * 1000000)
-      c->visible = false;
-   if (c->playback.paused || c->playback.seeking || c->row_focus || c->dragging)
-      c->visible = true;
+   gfx_media_controls_visibility(c, now);
    return true;
 }
 
@@ -614,12 +759,12 @@ static bool gfx_media_button_seek(gfx_media_controls_t *c,
    return true;
 }
 
-static bool gfx_media_button(gfx_media_controls_t *c, unsigned button, int64_t now)
+static bool gfx_media_dispatch(gfx_media_controls_t *c, unsigned button, unsigned seconds, int64_t now)
 {
    int64_t position = c->playback.seek_failed ? c->playback.seek_target_us
       : c->playback.position_us;
    const int64_t maximum = (int64_t)((~(uint64_t)0) >> 1);
-   int64_t step = (int64_t)(c->seek_seconds ? c->seek_seconds : 5) * 1000000;
+   int64_t step = (int64_t)(seconds ? seconds : 5) * 1000000;
    if (c->target.image && button < 2)
    {
       gfx_media_image_zoom_step(c, button != 0);
@@ -697,6 +842,18 @@ static bool gfx_media_button(gfx_media_controls_t *c, unsigned button, int64_t n
    return gfx_media_button_seek(c, position, now);
 }
 
+static bool gfx_media_button(gfx_media_controls_t *c, unsigned button, int64_t now)
+{
+   return gfx_media_dispatch(c, button, c->seek_seconds, now);
+}
+
+static bool gfx_media_activate_slot(gfx_media_controls_t *c, unsigned index, int64_t now)
+{
+   unsigned interval = GFX_MEDIA_INTERVAL(c->layout, index);
+   return gfx_media_dispatch(c, GFX_MEDIA_BINDING(c->layout, index),
+         interval ? interval : c->seek_seconds, now);
+}
+
 unsigned gfx_media_page_directions(unsigned page, unsigned count, bool spread)
 {
    if (page >= count) return 0;
@@ -707,6 +864,9 @@ unsigned gfx_media_page_directions(unsigned page, unsigned count, bool spread)
  * can occupy the same indices as file navigation in smaller layouts. */
 static bool gfx_media_can_focus(const gfx_media_controls_t *c, unsigned index)
 {
+   if (!c->layout.buttons[index].w)
+      return false;
+   index = GFX_MEDIA_BINDING(c->layout, index);
    if (c->target.document_page && (index == 2 || index == 3))
       return (c->target.directions & (index == 2 ? 1u : 2u)) != 0;
    if (!index || index >= gfx_media_base_buttons(&c->target))
@@ -743,7 +903,15 @@ bool gfx_media_controls_action(gfx_media_controls_t *c,
    {
       case GFX_MEDIA_FOCUS:
          if (!gfx_media_can_focus(c, c->focus))
-            c->focus = 0;
+         {
+            unsigned i;
+            for (i = 0; i < GFX_MEDIA_COUNT(c->layout); i++)
+               if (gfx_media_can_focus(c, i))
+                  break;
+            if (i == GFX_MEDIA_COUNT(c->layout))
+               return false;
+            c->focus = i;
+         }
          c->row_focus = true;
          return true;
       case GFX_MEDIA_UNFOCUS: c->row_focus = false; return true;
@@ -751,7 +919,7 @@ bool gfx_media_controls_action(gfx_media_controls_t *c,
       case GFX_MEDIA_NEXT:
          if (c->row_focus)
          {
-            unsigned count = c->layout.button_count;
+            unsigned count = GFX_MEDIA_COUNT(c->layout);
             unsigned step = action == GFX_MEDIA_PREVIOUS ? count - 1 : 1;
             unsigned remaining = count;
             while (remaining--)
@@ -768,7 +936,7 @@ bool gfx_media_controls_action(gfx_media_controls_t *c,
           * play, so only its focused toolbar (Shaders) acts */
          if (c->target.image && !c->row_focus)
             return false;
-         return gfx_media_button(c, c->row_focus ? c->focus : 0, now);
+         return c->row_focus ? gfx_media_activate_slot(c, c->focus, now) : gfx_media_button(c, 0, now);
       case GFX_MEDIA_PLAY:
          return !c->playback.paused || gfx_media_button(c, 0, now);
       case GFX_MEDIA_PAUSE:
@@ -792,6 +960,8 @@ static bool gfx_media_timeline_hit(const gfx_media_controls_t *c, int x, int y)
 {
    gfx_media_rect_t hit = c->layout.timeline;
    int above = hit.h / 2;
+   if (c->layout.custom)
+      return gfx_media_inside(&hit, x, y) && gfx_media_button_at(c, x, y) < 0;
    hit.y -= above;
    hit.h = c->layout.unit + above;
    return !c->target.image && gfx_media_inside(&hit, x, y) &&
@@ -847,7 +1017,7 @@ void gfx_media_controls_pointer(gfx_media_controls_t *c, int x, int y,
    if (c->row_focus && !c->target.image && !pressed && !c->held &&
          !c->release_inhibit && c->last_x >= 0 &&
          (x != c->last_x || y != c->last_y) &&
-         c->hover >= 0 && (unsigned)c->hover < c->layout.button_count)
+         c->hover >= 0 && (unsigned)c->hover < GFX_MEDIA_COUNT(c->layout))
       c->row_focus = false;
    if (pressed && !c->release_inhibit && !c->held)
    {
@@ -863,7 +1033,7 @@ void gfx_media_controls_pointer(gfx_media_controls_t *c, int x, int y,
    if (pressed && c->release_inhibit)
       return;
    if (pressed && !c->held)
-      c->press_target = c->hover >= 0 && c->hover < (int)c->layout.button_count ? c->hover : -1;
+      c->press_target = c->hover >= 0 && c->hover < (int)GFX_MEDIA_COUNT(c->layout) ? c->hover : -1;
    if (pressed && !c->held && c->playback.seekable && c->playback.duration_us > 0
          && gfx_media_timeline_hit(c, x, y))
       c->dragging = true;
@@ -906,7 +1076,7 @@ void gfx_media_controls_release(gfx_media_controls_t *c, int x, int y,
    {
       i = gfx_media_button_at(c, x, y);
       if (i >= 0 && (!c->held || c->press_target == i))
-         gfx_media_button(c, (unsigned)i, now);
+         gfx_media_activate_slot(c, (unsigned)i, now);
    }
    c->held = c->dragging = false;
    c->press_target = -1;
@@ -972,12 +1142,10 @@ void gfx_media_controls_thumbnail_target(gfx_thumbnail_t *thumbnail, gfx_media_t
 
 void gfx_media_controls_publish(const gfx_media_controls_t *c, gfx_media_mailbox_t *m)
 {
-   unsigned slot, i;
+   unsigned slot;
    gfx_media_view_t *v;
    if (!m) return;
-   for (slot = 0; slot < 3; slot++)
-      if (retro_atomic_cas_int(&m->states[slot], 0, 1)) break;
-   if (slot == 3) return;
+   slot = gfx_media_write_slot(&m->slots);
    v = &m->views[slot];
    memset(v, 0, sizeof(*v));
    v->timeline_hover_x = -1;
@@ -993,13 +1161,15 @@ void gfx_media_controls_publish(const gfx_media_controls_t *c, gfx_media_mailbox
       v->playback = c->playback;
       v->drag_us = c->drag_us;
       if (c->visible && !c->held && !c->dragging &&
-            c->hover == (int)c->layout.button_count &&
+            c->hover == (int)GFX_MEDIA_COUNT(c->layout) &&
             c->playback.seekable && c->playback.duration_us > 0 &&
             gfx_media_timeline_hit(c,c->last_x,c->last_y))
       {
          v->timeline_hover_x = c->last_x;
          v->hover_us = gfx_media_drag_position(c,c->last_x);
       }
+      v->queue_position = c->target.queue_position;
+      v->queue_count = c->target.queue_count;
       v->focus = c->focus;
       v->seek_seconds = c->seek_seconds ? c->seek_seconds : 5;
       v->directions = c->target.directions;
@@ -1036,23 +1206,15 @@ void gfx_media_controls_publish(const gfx_media_controls_t *c, gfx_media_mailbox
       v->row_focus = c->row_focus;
       v->dragging = c->dragging;
    }
-   for (i = 0; i < 3; i++)
-      if (i != slot) retro_atomic_cas_int(&m->states[i], 2, 0);
-   retro_atomic_store_release_int(&m->states[slot], 2);
+   gfx_media_publish_slot(&m->slots, slot);
 }
 
 bool gfx_media_controls_consume(gfx_media_mailbox_t *m, gfx_media_view_t *out)
 {
-   unsigned i;
-   if (!m || !out) return false;
-   for (i = 0; i < 3; i++)
-      if (retro_atomic_cas_int(&m->states[i], 2, 3))
-      {
-         *out = m->views[i];
-         retro_atomic_store_release_int(&m->states[i], 0);
-         return true;
-      }
-   return false;
+   if (!m || !out || !gfx_media_receive_slot(&m->slots))
+      return false;
+   *out = m->views[gfx_media_read_slot(&m->slots)];
+   return true;
 }
 #endif
 

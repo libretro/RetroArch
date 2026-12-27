@@ -120,6 +120,18 @@ int64_t filestream_truncate(RFILE *stream, int64_t length);
  */
 RFILE* filestream_open(const char *path, unsigned mode, unsigned hints);
 
+/* Sequential bulk writes, one open file per batch. Start *batch at
+ * NULL. Pair each successful open with filestream_close_write_cached,
+ * including on cancellation. Close consumes the stream even on error.
+ * Only storage survives close, never an open file or unwritten bytes.
+ * Release the batch after the last close, even if an open failed. */
+struct filestream_write_batch;
+RFILE *filestream_open_write_cached(const char *path,
+      struct filestream_write_batch **batch);
+int filestream_close_write_cached(RFILE *file,
+      struct filestream_write_batch *batch);
+void filestream_write_batch_free(struct filestream_write_batch *batch);
+
 /* Offer a borrowed read-only stream to consume. The callback must not
  * close or retain the wrapper. Returning true closes the stream and
  * returns NULL, as does an open error. Returning false requests an

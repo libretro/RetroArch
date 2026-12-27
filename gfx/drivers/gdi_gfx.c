@@ -46,6 +46,7 @@
 #include "../../verbosity.h"
 #include "../../frontend/frontend_driver.h"
 #include "../common/gdi_defines.h"
+#include "../common/cpu_readback.h"
 
 #if defined(_WIN32) && !defined(_XBOX)
 #include "../common/win32_common.h"
@@ -647,89 +648,70 @@ static void gdi_upload_core_frame_to_menu(gdi_t *gdi,
 #endif
 
 #if GDI_HAS_ALPHABLEND
-/* Composite RGUI's RGBA4444 menu_frame onto bmp_menu using
- * source-over alpha blending.
- *
- * RGUI's frame buffer mixes opaque pixels (icons, text, thumbnail
- * panels) with semi-transparent pixels (the chequer background
- * when menu_rgui_transparency is enabled — the platform pixel
- * format function in rgui.c routes gdi to argb32_to_rgba4444,
- * which returns transparency_supported = true).  StretchDIBits
- * with SRCCOPY would discard the alpha and overwrite whatever
- * Step 4b put underneath; this helper preserves it.
- *
- * Strategy: convert the 16-bit RGBA4444 source into a 32-bit BGRA
- * premultiplied scratch DIB section, then AlphaBlend-stretch onto
- * bmp_menu over the existing pixels.  RGUI's frame is small
- * (typically 256x192 to 512x480), so the per-pixel conversion is
- * cheap.  The scratch DIB is allocated per call — caching it on
- * gdi_t is a possible future optimisation but not necessary for
- * correctness, and RGUI doesn't repaint every frame at high
- * resolutions where the cost would matter.
- *
- * Falls back to opaque copy on Win95 (no AlphaBlend) — see the
- * non-GDI_HAS_ALPHABLEND branch below.  Caller must have
- * bmp_menu selected into gdi->memDC. */
-static void gdi_blit_rgui_alpha(gdi_t *gdi,
-      const void *frame_data, unsigned frame_w, unsigned frame_h,
-      unsigned dst_x, unsigned dst_y,
-      unsigned dst_w, unsigned dst_h)
+/* RGUI's RGBA4444 picture as the premultiplied BGRA32 AlphaBlend takes,
+ * made once for each picture RGUI sends and kept for the frames that
+ * draw it again. True when any of it is see-through: RGUI's background
+ * is, with Transparency on. */
+static bool gdi_rgui_translucent(gdi_t *gdi)
 {
-   HBITMAP          scratch_old;
-   BLENDFUNCTION    blend;
-   const uint16_t  *src;
-   uint32_t        *dst;
-   unsigned         x, y;
-   unsigned         stride;
+   const uint16_t *src;
+   uint32_t       *dst;
+   unsigned        x, y, w, h, stride;
+   unsigned        opaque = 0x0F;
 
-   if (!gdi || !gdi->memDC || !frame_data || !frame_w || !frame_h)
-      return;
+   if (!gdi->menu_source || gdi->menu_bits != 16)
+      return false;
+   if (gdi->menu_converted)
+      return gdi->menu_translucent;
 
-   /* Ensure the cached scratch DIB is big enough.  Stride is the
-    * DIB's allocated row width in pixels, which may be larger than
-    * frame_w if a previous frame requested a wider RGUI surface
-    * (we never shrink).  We write into the top-left frame_w x
-    * frame_h sub-rect; the AlphaBlend source extent below is also
-    * frame_w x frame_h, so leftover pixels in the unused tail of
-    * the DIB are ignored. */
-   if (!gdi_ensure_scratch_rgui(gdi, frame_w, frame_h))
-      return;
+   w = VIDEO_SCALE_W(gdi->menu_dims);
+   h = VIDEO_SCALE_H(gdi->menu_dims);
+   if (!gdi_ensure_scratch_rgui(gdi, w, h))
+      return false;
+   /* The DIB never shrinks: a row of it may be longer than one of RGUI's */
    stride = VIDEO_SCALE_W(gdi->scratch_rgui_dims);
+   src    = (const uint16_t*)gdi->menu_source;
+   dst    = gdi->scratch_rgui_pixels;
 
-   /* RGBA4444 → BGRA32 premultiplied.  Layout from
-    * argb32_to_rgba4444:
-    *   bits 12-15: R   bits 8-11: G   bits 4-7: B   bits 0-3: A
-    *
-    * Premultiply means each colour channel times alpha / 255.  In
-    * 4-bit-alpha space that's roughly (c4 * a4 * 17) / 255 where
-    * c4 / a4 are 0..15 and 17 expands 4-bit to 8-bit.  We compute
-    * everything at 8-bit precision after the expand. */
-   src = (const uint16_t *)frame_data;
-   dst = gdi->scratch_rgui_pixels;
-   for (y = 0; y < frame_h; y++)
+   /* R in bits 12-15, then G, B and A */
+   for (y = 0; y < h; y++, src += w, dst += stride)
    {
-      for (x = 0; x < frame_w; x++)
+      for (x = 0; x < w; x++)
       {
-         uint16_t p = src[y * frame_w + x];
-         unsigned r = ((p >> 12) & 0x0F) * 17; /* 0..255 */
+         unsigned p = src[x];
+         unsigned r = (p >> 12)         * 17; /* 0..255 */
          unsigned g = ((p >>  8) & 0x0F) * 17;
          unsigned b = ((p >>  4) & 0x0F) * 17;
          unsigned a = ( p        & 0x0F) * 17;
 
-         if (a == 0)
-         {
-            dst[y * stride + x] = 0;
-            continue;
-         }
+         opaque &= p;
          if (a < 255)
          {
             r = (r * a + 127) / 255;
             g = (g * a + 127) / 255;
             b = (b * a + 127) / 255;
          }
-         dst[y * stride + x] = (a << 24) | (r << 16) | (g << 8) | b;
+         dst[x] = ((uint32_t)a << 24) | (r << 16) | (g << 8) | b;
       }
    }
+   gdi->menu_converted   = true;
+   gdi->menu_translucent = opaque != 0x0F;
+   return gdi->menu_translucent;
+}
+
+/* Blends RGUI's picture over what bmp_menu holds. bmp_menu must be
+ * selected into gdi->memDC. */
+static void gdi_blit_rgui_alpha(gdi_t *gdi,
+      unsigned dst_x, unsigned dst_y,
+      unsigned dst_w, unsigned dst_h)
+{
+   HBITMAP          scratch_old;
+   BLENDFUNCTION    blend;
+
+   /* Opaque pixels are blended the same way */
+   gdi_rgui_translucent(gdi);
+   if (!gdi->menu_converted)
+      return;
 
    if (!gdi->texDC)
       gdi->texDC = CreateCompatibleDC(gdi->winDC);
@@ -742,7 +724,8 @@ static void gdi_blit_rgui_alpha(gdi_t *gdi,
 
    AlphaBlend(gdi->memDC,
          dst_x, dst_y, dst_w, dst_h,
-         gdi->texDC, 0, 0, frame_w, frame_h,
+         gdi->texDC, 0, 0,
+         VIDEO_SCALE_W(gdi->menu_dims), VIDEO_SCALE_H(gdi->menu_dims),
          blend);
 
    SelectObject(gdi->texDC, scratch_old);
@@ -2528,6 +2511,7 @@ static void gdi_views_fill(const struct gdi_views_draw *d,
 static bool gdi_views_target_make(gdi_t *gdi, struct gdi_views_dib *t,
       unsigned dims);
 static bool gdi_views_target_retire(gdi_t *gdi, struct gdi_views_dib *t);
+static void gdi_read_release(gdi_t *gdi);
 
 /* The views compositor, with these calls bound in. GDI takes no preset:
  * every view is drawn straight from the frame, its chain the driver
@@ -2588,6 +2572,14 @@ static bool gdi_views_target_make(gdi_t *gdi, struct gdi_views_dib *t,
    RARCH_WARN("[GDI] Views can't draw into a %ux%u image. "
          "Drawing without it.\n", VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims));
    return false;
+}
+
+static void gdi_read_release(gdi_t *gdi)
+{
+   gdi_views_target_retire(gdi, &gdi->read_image);
+   if (gdi->read_dc)
+      DeleteDC(gdi->read_dc);
+   gdi->read_dc = NULL;
 }
 
 static void gdi_views_release(gdi_t *gdi)
@@ -2879,8 +2871,9 @@ static bool gdi_frame(void *data, const void *frame,
    unsigned bits                    = gdi->frame_bits;
    HWND hwnd                        = win32_get_window();
 #ifdef HAVE_MENU
-   bool menu_is_alive               = (video_info->menu_st_flags & MENU_ST_FLAG_ALIVE)
-      ? true : false;
+   /* Not in a screenshot, which switches it off */
+   bool menu_is_alive               = gdi->menu_enable
+      && (video_info->menu_st_flags & MENU_ST_FLAG_ALIVE);
    bool menu_textured               = false;
 #endif
 #ifdef HAVE_GFX_WIDGETS
@@ -2928,6 +2921,10 @@ static bool gdi_frame(void *data, const void *frame,
 
    if (!frame || !frame_width || !frame_height)
       return true;
+
+   gdi->read_recording = video_info->gpu_recording;
+   if (!gdi->read_recording && gdi->read_dc)
+      gdi_read_release(gdi);
 
    /* --- Step 1: ensure DCs and bitmaps exist BEFORE we run any
     * menu/widget draws.
@@ -3018,19 +3015,24 @@ static bool gdi_frame(void *data, const void *frame,
     * the font driver writes glyphs at window-pixel scale onto a
     * surface only 1/15th that size.
     *
-    * If none of the three triggers fire (just a core running, just
-    * RGUI without widgets), we keep the legacy path: render at
+    * If none of these triggers fire (just a core running, just RGUI
+    * with nothing see-through), we keep the legacy path: render at
     * core size into gdi->bmp and let WM_PAINT's StretchBlt scale
     * the whole image up.  That's the steady-state gameplay path
     * and we don't want to pay the bmp_menu allocation/clear cost
     * for it. */
 #ifdef HAVE_MENU
-   menu_textured = menu_is_alive && gdi->menu_enable && !gdi->menu_source;
+   menu_textured = menu_is_alive && !gdi->menu_source;
 #endif
    {
 #ifdef HAVE_MENU
       if (menu_textured)
          need_bmp_menu = true;
+#if GDI_HAS_ALPHABLEND
+      /* RGUI the game shows through is blended over it */
+      if (menu_is_alive && gdi_rgui_translucent(gdi))
+         need_bmp_menu = true;
+#endif
 #endif
 #ifdef HAVE_GFX_WIDGETS
       if (widgets_active)
@@ -3353,7 +3355,7 @@ static bool gdi_frame(void *data, const void *frame,
 #if GDI_HAS_ALPHABLEND
          if (frame_to_copy == gdi->menu_source && bits == 16)
          {
-            gdi_blit_rgui_alpha(gdi, frame_to_copy, width, height,
+            gdi_blit_rgui_alpha(gdi,
                   VIDEO_POS_X(gdi->vp.pos), VIDEO_POS_Y(gdi->vp.pos), VIDEO_SCALE_W(gdi->vp.dims), VIDEO_SCALE_H(gdi->vp.dims));
          }
          else
@@ -3655,6 +3657,7 @@ static void gdi_free(void *data)
 
    /* Tear down menu surface (DIB section + selection state) before
     * the DC it's selected into goes away. */
+   gdi_read_release(gdi);
    gdi_views_release(gdi);
    gdi_release_menu_surface(gdi);
    gdi_release_brush(gdi);
@@ -3760,6 +3763,7 @@ static void gdi_set_texture_frame(void *data,
       memcpy(gdi->menu_frame, frame, required);
    gdi->menu_source = borrowed ? (const uint8_t*)frame : gdi->menu_frame;
    gdi->menu_dims = dims;
+   gdi->menu_converted = false;
    gdi->menu_pitch  = pitch;
    gdi->menu_bits   = rgb32 ? 32 : 16;
 }
@@ -3934,76 +3938,72 @@ static uint32_t gdi_get_flags(void *data)
 /* The viewport's pixels, bottom row first as BGR24: from the window
  * surface the last frame was composed in, or from the frame's bitmap
  * scaled into the viewport as WM_PAINT draws it */
-static bool gdi_read_viewport(void *data, uint8_t *buffer, bool is_idle)
+/* What the last frame showed in the viewport. A frame GDI stretched is
+ * stretched again into an image of ours, which a recording keeps. */
+static bool gdi_read_rows(gdi_t *gdi, uint8_t *buffer, bool bgrx)
 {
-   unsigned x, y;
-   gdi_t *gdi = (gdi_t*)data;
-   unsigned vx, vy, vw, vh;
+   struct video_viewport vp;
+   HBITMAP old_dst, old_src;
+   unsigned src_dims;
    if (!gdi)
       return false;
-   vx = (VIDEO_POS_X(gdi->vp.pos) > 0) ? (unsigned)VIDEO_POS_X(gdi->vp.pos) : 0;
-   vy = (VIDEO_POS_Y(gdi->vp.pos) > 0) ? (unsigned)VIDEO_POS_Y(gdi->vp.pos) : 0;
-   vw = VIDEO_SCALE_W(gdi->vp.dims);
-   vh = VIDEO_SCALE_H(gdi->vp.dims);
    if (gdi->menu_textured_active && gdi->menu_pixels)
    {
-      unsigned sw = VIDEO_SCALE_W(gdi->menu_surface_dims);
-      unsigned sh = VIDEO_SCALE_H(gdi->menu_surface_dims);
       GdiFlush();
-      for (y = 0; y < vh; y++)
-      {
-         unsigned sy = vy + vh - 1 - y;
-         for (x = 0; x < vw; x++)
-         {
-            unsigned sx = vx + x;
-            uint32_t px = (sy < sh && sx < sw)
-               ? gdi->menu_pixels[(size_t)sy * sw + sx] : 0;
-            *buffer++   = (uint8_t)(px);
-            *buffer++   = (uint8_t)(px >> 8);
-            *buffer++   = (uint8_t)(px >> 16);
-         }
-      }
+      cpu_readback(buffer, &gdi->vp, gdi->menu_pixels,
+            gdi->menu_surface_dims, bgrx);
       return true;
    }
-   if (gdi->bmp && gdi->memDC && vw && vh)
-   {
-      struct gdi_views_dib dib;
-      HDC dc;
-      HBITMAP old_dst, old_src;
-      unsigned src_dims = gdi->bmp_dims ? gdi->bmp_dims : gdi->frame_dims;
-      dib.bmp    = NULL;
-      dib.pixels = NULL;
-      if (     !(dc = CreateCompatibleDC(gdi->winDC))
-            || !gdi_views_target_make(gdi, &dib, VIDEO_SCALE_PACK(vw, vh)))
-      {
-         if (dc)
-            DeleteDC(dc);
-         return false;
-      }
-      old_dst = (HBITMAP)SelectObject(dc, dib.bmp);
-      old_src = (HBITMAP)SelectObject(gdi->memDC, gdi->bmp);
-      SetStretchBltMode(dc, COLORONCOLOR);
-      StretchBlt(dc, 0, 0, (int)vw, (int)vh, gdi->memDC, 0, 0,
-            (int)VIDEO_SCALE_W(src_dims), (int)VIDEO_SCALE_H(src_dims),
-            SRCCOPY);
-      GdiFlush();
-      SelectObject(gdi->memDC, old_src);
-      SelectObject(dc, old_dst);
-      for (y = 0; y < vh; y++)
-      {
-         const uint32_t *row = dib.pixels + (size_t)(vh - 1 - y) * vw;
-         for (x = 0; x < vw; x++)
-         {
-            *buffer++ = (uint8_t)(row[x]);
-            *buffer++ = (uint8_t)(row[x] >> 8);
-            *buffer++ = (uint8_t)(row[x] >> 16);
-         }
-      }
-      gdi_views_target_retire(gdi, &dib);
-      DeleteDC(dc);
-      return true;
-   }
-   return false;
+   if (     !gdi->bmp || !gdi->memDC
+         || !VIDEO_SCALE_W(gdi->vp.dims) || !VIDEO_SCALE_H(gdi->vp.dims))
+      return false;
+   if (gdi->read_image.bmp && gdi->read_dims != gdi->vp.dims)
+      gdi_views_target_retire(gdi, &gdi->read_image);
+   if (     (  !gdi->read_dc
+            && !(gdi->read_dc = CreateCompatibleDC(gdi->winDC)))
+         || (  !gdi->read_image.bmp
+            && !gdi_views_target_make(gdi, &gdi->read_image, gdi->vp.dims)))
+      return false;
+   gdi->read_dims = gdi->vp.dims;
+   vp             = gdi->vp;
+   vp.pos         = 0;
+   src_dims       = gdi->bmp_dims ? gdi->bmp_dims : gdi->frame_dims;
+   old_dst        = (HBITMAP)SelectObject(gdi->read_dc, gdi->read_image.bmp);
+   old_src        = (HBITMAP)SelectObject(gdi->memDC, gdi->bmp);
+   SetStretchBltMode(gdi->read_dc, COLORONCOLOR);
+   StretchBlt(gdi->read_dc, 0, 0, (int)VIDEO_SCALE_W(vp.dims),
+         (int)VIDEO_SCALE_H(vp.dims), gdi->memDC, 0, 0,
+         (int)VIDEO_SCALE_W(src_dims), (int)VIDEO_SCALE_H(src_dims),
+         SRCCOPY);
+   GdiFlush();
+   SelectObject(gdi->memDC, old_src);
+   SelectObject(gdi->read_dc, old_dst);
+   cpu_readback(buffer, &vp, gdi->read_image.pixels, vp.dims, bgrx);
+   if (!gdi->read_recording)
+      gdi_read_release(gdi);
+   return true;
+}
+
+static bool gdi_read_viewport(void *data, uint8_t *buffer, bool is_idle)
+{
+   (void)is_idle;
+   return gdi_read_rows((gdi_t*)data, buffer, false);
+}
+
+static bool gdi_read_viewport_bgrx(void *data, uint8_t *buffer,
+      bool is_idle, bool *bottom_up)
+{
+   (void)is_idle;
+   *bottom_up = false;
+   return gdi_read_rows((gdi_t*)data, buffer, true);
+}
+
+/* On the wrapper's thread, of the frame it has just drawn */
+static bool gdi_record_read(void *data, uint8_t *buffer, bool bgrx,
+      bool *bottom_up)
+{
+   *bottom_up = !bgrx;
+   return gdi_read_rows((gdi_t*)data, buffer, bgrx);
 }
 
 #ifdef HAVE_GFX_WIDGETS
@@ -4094,7 +4094,7 @@ static const video_poke_interface_t gdi_poke_interface = {
    NULL, /* get_device */
    NULL, /* import_texture */
    NULL, /* get_last_present_sync */
-   NULL, /* record_read */
+   gdi_record_read,
    NULL, /* import_movie_frame */
    NULL, /* get_menu_framebuffer */
 #ifdef HAVE_THREADS
@@ -4551,7 +4551,11 @@ video_driver_t video_gdi = {
 #endif
    NULL, /* invalidate_hw_render_cache */
    NULL, /* read_viewport_hdr */
-   &gdi_font
+   &gdi_font,
+#ifdef HAVE_OPENXR
+   NULL, /* set_vr_content_info */
+#endif
+   gdi_read_viewport_bgrx
 };
 
 gfx_display_ctx_driver_t gfx_display_ctx_gdi = {

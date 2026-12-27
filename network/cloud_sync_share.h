@@ -28,6 +28,7 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -39,6 +40,8 @@
 #include <features/features_cpu.h>
 #include <lrc_hash.h>
 #include <streams/file_stream.h>
+
+#include "cloud_sync_driver.h"
 #ifdef HAVE_CRYPTO
 #include <crypto/kdf.h>
 #endif
@@ -63,6 +66,103 @@ typedef struct
    char name[32];
    bool left;                  /* it may be on the share still */
 } cloud_sync_tmp_t;
+
+/* A server that is lost is tried again for this long, a second apart: as
+ * long as cloud_sync_driver.c waits for one. Without a thread for it that
+ * is on the frame loop, and is kept short. */
+#ifndef CLOUD_SYNC_LOST_USEC
+#ifdef HAVE_THREADS
+#define CLOUD_SYNC_LOST_USEC ((retro_time_t)30 * 1000000)
+#else
+#define CLOUD_SYNC_LOST_USEC ((retro_time_t)4 * 1000000)
+#endif
+#define CLOUD_SYNC_LOST_WAIT 1000
+#endif
+
+/* What became of a try to connect */
+enum cloud_sync_lost_how
+{
+   CLOUD_SYNC_LOST_TOLD = 0,  /* the server says no */
+   CLOUD_SYNC_LOST_CUT,       /* it was there, and the connection went */
+   CLOUD_SYNC_LOST_OFF,       /* there was none to be had */
+   CLOUD_SYNC_LOST_SILENT     /* nor an answer */
+};
+
+typedef struct
+{
+   retro_time_t start;
+   retro_time_t from;   /* of this try */
+   unsigned     tries;
+   unsigned     told;   /* of those, by a server that is there */
+   bool         known;  /* there was a connection in this sync */
+} cloud_sync_lost_t;
+
+static INLINE void cloud_sync_lost_init(cloud_sync_lost_t *l, bool known)
+{
+   memset(l, 0, sizeof(*l));
+   l->start = l->from = cpu_features_get_time_usec();
+   l->known = known;
+}
+
+/* Whether the try took so long that it was for want of an answer. @timeout
+ * is a request's, in seconds, 0 for the default. */
+static INLINE bool cloud_sync_lost_silent(const cloud_sync_lost_t *l, unsigned timeout)
+{
+   if (!timeout || timeout > 4)
+      timeout = 4;
+   return cpu_features_get_time_usec() - l->from >= (retro_time_t)timeout * 900000;
+}
+
+static INLINE bool cloud_sync_lost_more(cloud_sync_lost_t *l,
+      enum cloud_sync_lost_how how)
+{
+   l->tries++;
+   if (how == CLOUD_SYNC_LOST_TOLD || how == CLOUD_SYNC_LOST_CUT)
+   {
+      if (++l->told >= (l->known ? 5u : how == CLOUD_SYNC_LOST_CUT ? 3u : 1u))
+         return false;
+   }
+   else if (how == CLOUD_SYNC_LOST_OFF && !l->known && l->tries == 1)
+      return false;
+   return cpu_features_get_time_usec() - l->start < CLOUD_SYNC_LOST_USEC;
+}
+
+/* After a try that failed: waits, and is true, for another. At the start of
+ * a sync one that is off may well be so for good, and is not tried again
+ * unless it was seen there. One that says no is not asked for long: that
+ * may be about the password. Once there is a connection the caller says
+ * so, cloud_sync_server_is(). */
+static INLINE bool cloud_sync_lost_again(cloud_sync_lost_t *l,
+      enum cloud_sync_lost_how how)
+{
+   bool ret = cloud_sync_lost_more(l, how);
+   if (ret)
+   {
+      cloud_sync_server_is(CLOUD_SYNC_SERVER_WAITS);
+      /* one that was cut at the start, at once */
+      if (l->known || l->tries > 1)
+         ret   = cloud_sync_wait(CLOUD_SYNC_LOST_WAIT);
+      l->from  = cpu_features_get_time_usec();
+   }
+   if (!ret)
+      cloud_sync_server_is(how == CLOUD_SYNC_LOST_TOLD
+            ? CLOUD_SYNC_SERVER_OK : CLOUD_SYNC_SERVER_LOST);
+   return ret;
+}
+
+/* A lock was left behind with a connection, asked for at @locked_at: true
+ * when it can be removed. One so old that another device may have it by the
+ * time that is done is waited out, for cloud_sync_lock() to take over. */
+static INLINE bool cloud_sync_lock_left(retro_time_t locked_at)
+{
+   retro_time_t age = cpu_features_get_time_usec() - locked_at;
+   if (age < (retro_time_t)CLOUD_SYNC_LOCK_STALE * 750000)
+      return true;
+   age = (retro_time_t)(CLOUD_SYNC_LOCK_STALE + 1) * 1000000 - age;
+   if (age > 0)
+      cloud_sync_wait((unsigned)(age / 1000));
+   return false;
+}
 
 /* A name for this sync */
 static INLINE void cloud_sync_tmp_init(cloud_sync_tmp_t *t)
@@ -199,6 +299,45 @@ static INLINE int cloud_sync_lock(const cloud_sync_lock_t *l,
       }
    }
    return l->make(path);
+}
+
+/* The lock at @path is this device's, in the local file @note while it is:
+ * a sync that is cut off leaves both. */
+static INLINE void cloud_sync_lock_note(const char *note, const char *path)
+{
+   char   line[PATH_MAX_LENGTH + 24];
+   size_t _len = (size_t)snprintf(line, sizeof(line), "%lu ", (unsigned long)time(NULL));
+   if (strlcpy(line + _len, path, sizeof(line) - _len) < sizeof(line) - _len)
+      filestream_write_file(note, line, (int64_t)strlen(line));
+}
+
+/* The lock an earlier sync noted, into @s, and the note goes. False when
+ * there is none, or one so old that another device can have it by now. */
+static INLINE bool cloud_sync_lock_noted(const char *note, char *s, size_t len)
+{
+   char          line[PATH_MAX_LENGTH + 24];
+   char         *path  = NULL;
+   int64_t       _len  = 0;
+   unsigned long then, now = (unsigned long)time(NULL);
+   RFILE        *f     = filestream_open(note, RETRO_VFS_FILE_ACCESS_READ,
+         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   if (!f)
+      return false;
+   _len = filestream_read(f, line, sizeof(line) - 1);
+   filestream_close(f);
+   filestream_delete(note);
+   line[_len > 0 ? _len : 0] = '\0';
+   then = strtoul(line, &path, 10);
+   if (     path == line || *path++ != ' ' || now < then
+         || now - then >= CLOUD_SYNC_LOCK_STALE * 3 / 4)
+      return false;
+   /* Never a directory that is not a lock */
+   _len = (int64_t)strlen(path);
+   return _len > (int64_t)STRLEN_CONST(CLOUD_SYNC_TMP_SUFFIX)
+      && !strcmp(path + _len - STRLEN_CONST(CLOUD_SYNC_TMP_SUFFIX), CLOUD_SYNC_TMP_SUFFIX)
+      && !strncmp(strrchr(path, '/') ? strrchr(path, '/') + 1 : path,
+            "lock-", STRLEN_CONST("lock-"))
+      && strlcpy(s, path, len) < len;
 }
 
 /* Before the file at @path is made. The note is written once for each

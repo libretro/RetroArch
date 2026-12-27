@@ -57,8 +57,6 @@
    } while (0)
 #endif
 
-extern DWORD IMMNotificationThreadId;
-
 #if defined(__cplusplus) && !defined(CINTERFACE)
 typedef struct IMMNotificationClientVtbl {
     BEGIN_INTERFACE
@@ -191,7 +189,7 @@ static const GUID mmdevice_IID_IAudioClock2 =
 #define _IAudioClient_GetDevicePeriod(This,phnsDefaultDevicePeriod,phnsMinimumDevicePeriod)	( (This)->GetDevicePeriod(phnsDefaultDevicePeriod,phnsMinimumDevicePeriod) )
 #define _IAudioClient_Initialize(This,ShareMode,StreamFlags,hnsBufferDuration,hnsPeriodicity,pFormat,AudioSessionGuid) \
    ( (This)->Initialize(ShareMode,StreamFlags,hnsBufferDuration,hnsPeriodicity,pFormat,AudioSessionGuid))
-#define _IAudioClient_QueryInterface(This,riid,ppv) ( (This)->QueryInterface(riid,ppv) )
+#define _IAudioClient_QueryInterface(This,riid,ppv) ( (This)->QueryInterface(*(riid),ppv) )
 #ifdef __IAudioClient3_INTERFACE_DEFINED__
 #define _IAudioClient3_GetSharedModeEnginePeriod(This,pFormat,pDefault,pFundamental,pMin,pMax) \
    ( (This)->GetSharedModeEnginePeriod(pFormat,pDefault,pFundamental,pMin,pMax) )

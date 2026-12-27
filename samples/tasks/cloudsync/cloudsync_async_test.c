@@ -44,6 +44,7 @@
 #include <retro_timers.h>
 #include <rthreads/rthreads.h>
 #include <features/features_cpu.h>
+#include <compat/strl.h>
 #include <streams/file_stream.h>
 
 #include "../../../network/cloud_sync_driver.h"
@@ -55,6 +56,7 @@ char *char_list_new_special(int type, void *data)
 { (void)type; (void)data; return NULL; }
 void RARCH_ERR(const char *fmt, ...) { (void)fmt; }
 void RARCH_WARN(const char *fmt, ...) { (void)fmt; }
+void RARCH_LOG(const char *fmt, ...) { (void)fmt; }
 void RARCH_LOG_OUTPUT(const char *fmt, ...) { (void)fmt; }
 cloud_sync_driver_t cloud_sync_webdav;
 
@@ -65,6 +67,14 @@ void task_queue_wake(uint32_t ident)
    retro_atomic_store_release_int(&woken, (int)ident);
    retro_atomic_inc_int(&wakes);
 }
+
+/* The transfers are without an answer for a while */
+static bool quiet;
+bool task_http_quiet(void) { return quiet; }
+
+/* As if the queue ran on the main thread, when it is not */
+static bool threaded = true;
+bool task_queue_is_threaded(void) { return threaded; }
 
 static unsigned failures;
 #define CHECK(cond, msg) \
@@ -149,12 +159,20 @@ static void drv_version(cloud_sync_version_t *version, const char *leaves)
    version->known = true;
    strlcpy(version->etag, leaves, sizeof(version->etag));
 }
+static retro_atomic_int_t waited;
 static bool drv_read(const char *path, const char *file,
       cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *ud)
 {
    char what[48];
    snprintf(what, sizeof(what), "read(%s)", file);
    drv_enter(what, path);
+   if (!strcmp(path, "wait"))
+   {
+      retro_atomic_store_release_int(&waited,
+            cloud_sync_wait(20) ? cloud_sync_wait(20000) ? 3 : 2 : 1);
+      cb(ud, path, false, NULL);
+      return true;
+   }
    drv_version(version, "read");
    if (refuse)
       return false;
@@ -270,6 +288,265 @@ static void reset(void)
    memset(seen, 0, sizeof(seen));
    nresults = entered = max_inside = 0;
    refuse   = false;
+}
+
+/* ---- one that tells of a silent server ---- */
+
+/* What becomes of each call made, in turn, the last one of all after it:
+ * o done, s silent, f failed by the server's word, q failed without one,
+ * r refused, n not made */
+static const char *tell_script;
+static char        tell_made[64];  /* the first letter of each path */
+static char        tell_said[64];  /* the paths answered, capital on success */
+static unsigned    tell_wrong;
+static cloud_sync_complete_handler_t tell_late_cb;   /* ~ under way */
+static void       *tell_late_ud;
+static bool        tell_begins;    /* by the script; otherwise it does */
+
+static void on_tell(void *ud, const char *path, bool success, RFILE *file)
+{
+   size_t n = strlen(tell_said);
+   (void)path;
+   if (!ud)
+      return;
+   tell_said[n]     = (char)((*(const char*)ud) - (success ? 'a' - 'A' : 0));
+   tell_said[n + 1] = '\0';
+   if (file)
+      filestream_close(file);
+}
+
+static bool tell_call(const char *path, cloud_sync_version_t *v, RFILE *file,
+      cloud_sync_complete_handler_t cb, void *ud)
+{
+   size_t n    = strlen(tell_made);
+   char   what = *tell_script;
+   if (tell_script[1])
+      tell_script++;
+   tell_made[n]     = path ? *path : 'l';
+   tell_made[n + 1] = '\0';
+   /* each time as it was asked for, whatever the last left */
+   if (v && (!v->known || strcmp(v->etag, "v1") || v->refused))
+      tell_wrong++;
+   if (v)
+   {
+      v->known   = false;
+      *v->etag   = '\0';
+      v->refused = what == 'r';
+   }
+   if (file)
+   {
+      if (filestream_tell(file) != 0)
+         tell_wrong++;
+      filestream_seek(file, 0, RETRO_VFS_SEEK_POSITION_END);
+   }
+   if (what == 'n')
+      return false;
+   if (what == '~')
+   {
+      tell_late_cb = cb;
+      tell_late_ud = ud;
+      return true;
+   }
+   if (what == 's')
+      cloud_sync_silent();
+   else if (what == 'f')
+      cloud_sync_heard();
+   cb(ud, path, what == 'o', file);
+   return true;
+}
+static bool tell_begin(cloud_sync_complete_handler_t cb, void *ud)
+{
+   if (tell_begins)
+      return tell_call("g", NULL, NULL, cb, ud);
+   cb(ud, NULL, true, NULL);
+   return true;
+}
+static bool tell_read(const char *path, const char *file, cloud_sync_version_t *v,
+      cloud_sync_complete_handler_t cb, void *ud)
+{
+   (void)v;
+   if (strcmp(file, "/l"))
+      tell_wrong++;
+   return tell_call(path, NULL, NULL, cb, ud);
+}
+static bool tell_update(const char *path, RFILE *file, cloud_sync_version_t *v,
+      cloud_sync_complete_handler_t cb, void *ud)
+{
+   return tell_call(path, v, file, cb, ud);
+}
+static bool tell_free(const char *path, cloud_sync_version_t *v,
+      cloud_sync_complete_handler_t cb, void *ud)
+{
+   return tell_call(path, v, NULL, cb, ud);
+}
+static bool tell_list(const char *file, cloud_sync_complete_handler_t cb, void *ud)
+{
+   if (strcmp(file, "/l"))
+      tell_wrong++;
+   return tell_call(NULL, NULL, NULL, cb, ud);
+}
+static cloud_sync_driver_t tells = { tell_begin, NULL, tell_read, tell_update,
+   tell_free, "tells", CLOUD_SYNC_DRIVER_FLG_VERSIONS | CLOUD_SYNC_DRIVER_FLG_TELLS,
+   NULL, tell_list };
+
+static void test_silent(void)
+{
+   /* a, d and m are files read, uploaded and the manifest read, b one
+    * deleted, l the list and g the begin, G on the main thread. Those not made are told as failed at
+    * once; what is after a / is called for once the rest is answered. */
+   static const struct { const char *calls, *script, *made, *said; } c[] = {
+      { "a",     "o",      "a",        "A" },
+      { "abdml", "ffqrf",  "abdml",    "abdml" },
+      /* held, and made again when there is an answer */
+      { "a",     "so",     "aa",       "A" },
+      { "d",     "so",     "dd",       "D" },
+      { "l",     "so",     "ll",       "L" },
+      { "a",     "sf",     "aa",       "a" },
+      { "d",     "sr",     "dd",       "d" },
+      { "a",     "sqqo",   "aaaa",     "A" },
+      { "a",     "sn",     "aa",       "a" },
+      /* what comes next waits too, and goes first */
+      { "abd",   "so",     "abad",     "BAD" },
+      { "abd",   "ssso",   "abdabd",   "ABD" },
+      { "abd",   "sfn",    "abad",     "bad" },
+      { "abm",   "so",     "abam",     "BAM" },
+      /* once more after that */
+      { "ab",    "sossoo", "abaaa",    "BA" },
+      /* never: failed, the manifest is asked for yet, and no more */
+      { "a/bm/m", "s",     "+m",       "abmm" },
+      { "a/bm/bdm", "ss~o", "+mm",     "abMbdM" },
+      { "m/am",  "s",      "+",        "mam" },
+      /* a sync that begins; not without a thread */
+      { "g/a",   "o",      "ga",       "GA" },
+      { "g/a",   "sso",    "ggga",     "GA" },
+      { "g",     "sf",     "gg",       "g" },
+      { "g",     "sn",     "gg",       "g" },
+      { "g",     "s",      "+",        "g" },
+      { "G/G",   "so",     "gg",       "gG" }
+   };
+   static const char *const names[] = { "a.srm", "b.srm", CLOUD_SYNC_SERVER_MANIFEST, "d.srm" };
+   char     tmp[] = "/tmp/cloudsync_silent_XXXXXX";
+   int      fd    = mkstemp(tmp);
+   unsigned i;
+
+   if (write(fd, "SAVE", 4) != 4)
+      tell_wrong++;
+   close(fd);
+   cloud_sync_state_get_ptr()->driver = &tells;
+   for (i = 0; i <= sizeof(c) / sizeof(c[0]); i++)
+   {
+      static cloud_sync_version_t v[16];
+      const char *call;
+      unsigned    n = 0, k;
+      char        script[16], *more;
+      bool        waited = false;
+
+      if (i == sizeof(c) / sizeof(c[0]))
+      {
+         /* held as RetroArch is closed: dropped, with its file */
+         tell_script = "s";
+         tell_begins = false;
+         cloud_sync_begin(on_tell, NULL);
+         cloud_sync_update("d.srm", filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ,
+                  RETRO_VFS_FILE_ACCESS_HINT_NONE), NULL, on_tell, (void*)"d");
+         *tell_said = '\0';
+         cloud_sync_deinit(0);
+         retro_sleep(30);
+         cloud_sync_poll(NULL, NULL);
+         CHECK(!*tell_said, "what is held is dropped on exit");
+         break;
+      }
+      *tell_made = *tell_said = '\0';
+      tell_wrong = 0;
+      strlcpy(script, c[i].script, sizeof(script));
+      if ((more = strchr(script, '~')))
+         *more++ = '\0';
+      tell_script = script;
+      tell_begins = *c[i].calls == 'g' || *c[i].calls == 'G';
+      if (!tell_begins)
+         cloud_sync_begin(on_tell, NULL);
+      for (call = c[i].calls; ; call++)
+      {
+         const char *path = *call == 'm' ? names[2] : *call == 'd' ? names[3]
+            : *call == 'b' ? names[1] : names[0];
+         bool made;
+         if (!*call || *call == '/')
+         {
+            for (k = 0; k < 500 && strlen(tell_said) < n; k++)
+            {
+               retro_sleep(1);
+               cloud_sync_poll(NULL, NULL);
+            }
+            if (!*call)
+               break;
+            continue;
+         }
+         if (*call == 'b' || *call == 'd')
+         {
+            memset(&v[n], 0, sizeof(v[n]));
+            v[n].known = true;
+            strlcpy(v[n].etag, "v1", sizeof(v[n].etag));
+         }
+         if (*call == 'm' && more)
+            tell_script = more;
+         threaded = *call != 'G';
+         if (*call == 'g' || *call == 'G')
+            made = cloud_sync_begin(on_tell, (void*)(threaded ? call : "g"));
+         else if (*call == 'l')
+            made = cloud_sync_list("/l", on_tell, (void*)call);
+         else if (*call == 'b')
+            made = cloud_sync_free(path, &v[n], on_tell, (void*)call);
+         else if (*call == 'd')
+         {
+            RFILE *file = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ,
+                  RETRO_VFS_FILE_ACCESS_HINT_NONE);
+            if (!(made = cloud_sync_update(path, file, &v[n], on_tell, (void*)call)))
+               filestream_close(file);
+         }
+         else
+            made = cloud_sync_read(path, "/l", NULL, on_tell, (void*)call);
+         if (!made)
+            on_tell((void*)call, NULL, false, NULL);
+         waited |= cloud_sync_server_status() == CLOUD_SYNC_SERVER_WAITS;
+         n++;
+      }
+      {
+         /* + for any number, of the first call or the manifest's */
+         const char *made = tell_made, *want = c[i].made;
+         if (*want == '+')
+         {
+            CHECK(made[0] == *c[i].calls && made[1] == made[0], "tried again before it is given up");
+            while (*made == *c[i].calls && c[i].made[1])
+               made++;
+            if (!c[i].made[1])
+               made += strlen(made);
+            want++;
+         }
+         if (strcmp(made, want) || strcmp(tell_said, c[i].said) || tell_wrong)
+            printf("case %u: made \"%s\", said \"%s\", %u wrong\n", i, tell_made, tell_said, tell_wrong);
+         CHECK(!strcmp(made, want), "the calls made to a silent server");
+         CHECK(!strcmp(tell_said, c[i].said), "what is told of them");
+         CHECK(!tell_wrong, "made again as asked for at first");
+         CHECK(waited == (*c[i].script == 's' && *c[i].calls != 'G'), "the user is told that it waits");
+         CHECK((cloud_sync_server_status() == CLOUD_SYNC_SERVER_LOST)
+               == (*c[i].made == '+' && !more), "and what for in vain");
+      }
+   }
+   remove(tmp);
+
+   /* no answer for a while, which is for one that is asked */
+   *tell_said  = '\0';
+   tell_begins = false;
+   cloud_sync_begin(on_tell, NULL);
+   tell_script = "~";
+   quiet       = true;
+   CHECK(cloud_sync_server_status() == CLOUD_SYNC_SERVER_OK, "nothing is asked for");
+   cloud_sync_read("a.srm", "/l", NULL, on_tell, (void*)"a");
+   CHECK(cloud_sync_server_status() == CLOUD_SYNC_SERVER_WAITS, "the user is told before it is given up");
+   tell_late_cb(tell_late_ud, "a.srm", true, NULL);
+   CHECK(!strcmp(tell_said, "A") && cloud_sync_server_status() == CLOUD_SYNC_SERVER_OK, "it came");
+   quiet       = false;
+   cloud_sync_state_get_ptr()->driver = &blocking;
 }
 
 int main(void)
@@ -412,6 +689,23 @@ int main(void)
    cloud_sync_end(on_done, (void*)4);
    gate_release(1);
    CHECK(wait_results(4), "and ends");
+
+   test_silent();
+
+   /* exit: a driver between two tries is not waited for */
+   reset();
+   {
+      retro_time_t t0;
+      gate_release(2);
+      cloud_sync_begin(on_done, (void*)1);
+      cloud_sync_read("wait", "/l", NULL, on_done, (void*)2);
+      retro_sleep(200);
+      CHECK(!retro_atomic_load_acquire_int(&waited), "it waits");
+      t0 = cpu_features_get_time_usec();
+      cloud_sync_deinit(5000);
+      CHECK(cpu_features_get_time_usec() - t0 < 1000000, "deinit ends the wait");
+      CHECK(retro_atomic_load_acquire_int(&waited) == 2, "which says so");
+   }
 
    /* exit: the call under way finishes, the rest are dropped */
    reset();

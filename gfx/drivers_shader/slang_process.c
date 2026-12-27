@@ -1347,13 +1347,14 @@ void slang_arena_pool_drop(void)
    }
 }
 
-/* rslc_compile, or rslc_compile_spirv with @words, in a pooled arena
- * when there is one to be had.  A stage the block cannot hold - or
+/* rslc_compile_also (@also may be NULL), or rslc_compile_spirv with
+ * @words, in a pooled arena when there is one to be had.  A stage the block cannot hold - or
  * one that fails - is compiled again on the allocator, whose result
  * and message stand, and the block grows for the stages to come. */
 static bool slang_rslc_run(const char *source, const uint32_t *words,
       size_t len, enum rslc_stage stage, struct rslc_opts *opts,
-      struct rslc_result *res)
+      struct rslc_result *res, const struct rslc_opts *also,
+      struct rslc_result *also_res)
 {
    struct slang_arena *a = slang_arena_take();
    bool ok;
@@ -1363,7 +1364,7 @@ static bool slang_rslc_run(const char *source, const uint32_t *words,
       opts->arena_len = a->len;
       ok = words
          ? rslc_compile_spirv(words, len, stage, opts, res)
-         : rslc_compile(source, len, stage, opts, res);
+         : rslc_compile_also(source, len, stage, opts, res, also, also_res);
       opts->arena     = NULL;
       opts->arena_len = 0;
       if (ok)
@@ -1374,7 +1375,7 @@ static bool slang_rslc_run(const char *source, const uint32_t *words,
    }
    ok = words
       ? rslc_compile_spirv(words, len, stage, opts, res)
-      : rslc_compile(source, len, stage, opts, res);
+      : rslc_compile_also(source, len, stage, opts, res, also, also_res);
    if (a)
    {
       if (ok)
@@ -1389,27 +1390,94 @@ void slang_arena_pool_drop(void) { }
 #endif
 
 #if defined(HAVE_RSLC)
+/* What @t asks rslc for: the stage as text a caller frees, or as
+ * Metal's binary.  @err is 256 bytes, @names lives as long as @opts. */
+static void slang_rslc_text_opts(struct rslc_opts *opts,
+      struct rslc_names *names, char *err,
+      enum glslang_compile_stage stage, const struct slang_text_target *t,
+      const struct rslc_remap *rm)
+{
+   unsigned i = stage == GLSLANG_COMPILE_STAGE_VERTEX ? 0 : 1;
+   memset(opts, 0, sizeof(*opts));
+   memset(names, 0, sizeof(*names));
+   opts->version = t->version;
+   opts->remap   = rm;
+   opts->err     = err;
+   opts->err_cap = 256;
+   err[0]        = '\0';
+   if (t->air)
+   {
+      opts->dst  = RSLC_DST_AIR;
+      return;
+   }
+   opts->text_only       = true;
+   opts->dst             = t->hlsl ? RSLC_DST_HLSL : t->msl ? RSLC_DST_MSL
+      : t->es ? RSLC_DST_GLSL_ES : RSLC_DST_GLSL;
+   if (t->hlsl || t->msl)
+      return;
+   names->attr_prefix    = t->attr_prefix;
+   names->varying_prefix = t->varying_prefix;
+   names->sampler_prefix = t->sampler_prefix;
+   names->ubo_block      = t->ubo_block[i];
+   names->ubo_instance   = t->ubo_instance[i];
+   names->push_block     = t->push_block[i];
+   names->push_instance  = t->push_instance[i];
+   names->flatten        = t->flatten;
+   opts->names           = names;
+}
+
 /* rslc builds the stage in its own arena and returns one blob holding
  * the words and the reflection tables; the output adopts it whole.  On
- * a refusal @err (256 bytes) holds rslc's message. */
+ * a refusal @err (256 bytes) holds rslc's message.  With @t the same
+ * parse also makes what @t asks for, *printed or the blob's air; where
+ * it could not, that is left NULL for slang_rslc_print_stage or
+ * slang_rslc_air_stage to make on its own.  With @rm, a stage it does
+ * not rewrite is no failure: *blob is NULL and *verdict says so. */
 static bool slang_rslc_compile_stage(const char *source,
-      enum glslang_compile_stage stage, struct slang_blob **blob, char *err)
+      enum glslang_compile_stage stage, const struct rslc_remap *rm,
+      const struct slang_text_target *t, struct slang_blob **blob,
+      char **printed, enum rslc_remap_result *verdict, char *err)
 {
-   struct rslc_opts   opts;
-   struct rslc_result res;
+   struct rslc_opts   opts, also;
+   struct rslc_result res, also_res;
+   struct rslc_names  names;
+   char               also_err[256];
 
    memset(&opts, 0, sizeof(opts));
+   memset(&also_res, 0, sizeof(also_res));
    opts.dst     = RSLC_DST_SPIRV;
+   opts.remap   = rm;
    opts.err     = err;
    opts.err_cap = 256;
    err[0]       = '\0';
+   if (t)
+      slang_rslc_text_opts(&also, &names, also_err, stage, t, rm);
 
    if (!slang_rslc_run(source, NULL, strlen(source),
             stage == GLSLANG_COMPILE_STAGE_VERTEX
-            ? RSLC_STAGE_VERTEX : RSLC_STAGE_FRAGMENT, &opts, &res))
+            ? RSLC_STAGE_VERTEX : RSLC_STAGE_FRAGMENT, &opts, &res,
+            t ? &also : NULL, &also_res))
       return false;
-   *blob = slang_blob_adopt_result(&res, &opts);
-   return *blob != NULL;
+   if (verdict)
+      *verdict = res.remap;
+   if (rm && res.remap != RSLC_REMAP_REWRITTEN)
+   {
+      rslc_result_free(&res, &opts);
+      return true;
+   }
+   if (!(*blob = slang_blob_adopt_result(&res, &opts)))
+   {
+      if (also_res.blob)
+         rslc_result_free(&also_res, &also);
+      return false;
+   }
+   if (!also_res.blob)
+      return true;
+   if (t->air)
+      (*blob)->air = slang_blob_adopt_result(&also_res, &also);
+   else
+      *printed     = (char*)also_res.blob;
+   return true;
 }
 #endif
 
@@ -1434,7 +1502,8 @@ static bool slang_rslc_cached_stage_ok(glslang_output *output, bool fragment)
    err[0]       = '\0';
    if (!slang_rslc_run(NULL, fragment ? output->fragment : output->vertex,
             fragment ? output->fragment_len : output->vertex_len,
-            fragment ? RSLC_STAGE_FRAGMENT : RSLC_STAGE_VERTEX, &opts, &res))
+            fragment ? RSLC_STAGE_FRAGMENT : RSLC_STAGE_VERTEX, &opts, &res,
+            NULL, NULL))
    {
       RARCH_WARN("[Slang] Cached SPIR-V refused: %s\n", err);
       return false;
@@ -1456,39 +1525,17 @@ static char *slang_rslc_print_stage(const char *source,
    struct rslc_opts   opts;
    struct rslc_result res;
    struct rslc_names  names;
-   char              *text;
    char               err[256];
 
-   memset(&names, 0, sizeof(names));
-   names.attr_prefix    = t->attr_prefix;
-   names.varying_prefix = t->varying_prefix;
-   names.sampler_prefix = t->sampler_prefix;
-   names.ubo_block      = t->ubo_block[stage == GLSLANG_COMPILE_STAGE_VERTEX ? 0 : 1];
-   names.ubo_instance   = t->ubo_instance[stage == GLSLANG_COMPILE_STAGE_VERTEX ? 0 : 1];
-   names.push_block     = t->push_block[stage == GLSLANG_COMPILE_STAGE_VERTEX ? 0 : 1];
-   names.push_instance  = t->push_instance[stage == GLSLANG_COMPILE_STAGE_VERTEX ? 0 : 1];
-   names.flatten        = t->flatten;
-   memset(&opts, 0, sizeof(opts));
-   opts.dst     = t->hlsl ? RSLC_DST_HLSL : t->msl ? RSLC_DST_MSL
-      : t->es ? RSLC_DST_GLSL_ES : RSLC_DST_GLSL;
-   opts.version = t->version;
-   opts.names   = t->hlsl || t->msl ? NULL : &names;
-   opts.remap   = rm;
-   opts.err     = err;
-   opts.err_cap = sizeof(err);
-   err[0]       = '\0';
+   slang_rslc_text_opts(&opts, &names, err, stage, t, rm);
    if (!slang_rslc_run(source, NULL, strlen(source),
             stage == GLSLANG_COMPILE_STAGE_VERTEX
-            ? RSLC_STAGE_VERTEX : RSLC_STAGE_FRAGMENT, &opts, &res))
+            ? RSLC_STAGE_VERTEX : RSLC_STAGE_FRAGMENT, &opts, &res, NULL, NULL))
    {
       RARCH_WARN("[Slang] No printed stage: %s\n", err);
       return NULL;
    }
-   text = (char*)malloc(res.text_len + 1);
-   if (text)
-      memcpy(text, res.text, res.text_len + 1);
-   rslc_result_free(&res, &opts);
-   return text;
+   return (char*)res.blob;
 }
 
 /* Hangs one stage's .metallib on @blob, its SPIR-V; one already there,
@@ -1499,22 +1546,17 @@ static bool slang_rslc_air_stage(const char *source,
 {
    struct rslc_opts   opts;
    struct rslc_result res;
+   struct rslc_names  names;
    char               err[256];
 
    if (!blob)
       return false;
    if (blob->air)
       return true;
-   memset(&opts, 0, sizeof(opts));
-   opts.dst     = RSLC_DST_AIR;
-   opts.version = t->version;
-   opts.remap   = rm;
-   opts.err     = err;
-   opts.err_cap = sizeof(err);
-   err[0]       = '\0';
+   slang_rslc_text_opts(&opts, &names, err, stage, t, rm);
    if (!slang_rslc_run(source, NULL, strlen(source),
             stage == GLSLANG_COMPILE_STAGE_VERTEX
-            ? RSLC_STAGE_VERTEX : RSLC_STAGE_FRAGMENT, &opts, &res))
+            ? RSLC_STAGE_VERTEX : RSLC_STAGE_FRAGMENT, &opts, &res, NULL, NULL))
    {
       RARCH_WARN("[Slang] No Metal binary for the stage: %s\n", err);
       return false;
@@ -1540,18 +1582,50 @@ bool slang_compile_builtin(const char *source, bool fragment,
       ? GLSLANG_COMPILE_STAGE_FRAGMENT : GLSLANG_COMPILE_STAGE_VERTEX;
    *blob = NULL;
    *text = NULL;
-   if (!slang_rslc_compile_stage(source, stage, blob, err))
+   if (!slang_rslc_compile_stage(source, stage, NULL, t, blob, text, NULL, err))
    {
       RARCH_ERR("[Slang] A built-in %s stage: %s\n",
             fragment ? "fragment" : "vertex", err);
       return false;
    }
-   if (t && !(*text = slang_rslc_print_stage(source, stage, t, NULL)))
+   if (t && !*text
+         && !(*text = slang_rslc_print_stage(source, stage, t, NULL)))
    {
       slang_blob_unref(*blob);
       *blob = NULL;
       return false;
    }
+   return true;
+}
+
+/* What a text is printed for, as a number: the language, its version and
+ * how it is laid out.  Of names there is one set, the GL driver's. */
+static uint32_t slang_text_id(const struct slang_text_target *t)
+{
+   return (uint32_t)(t->version & 0xffffu)
+      | (t->hlsl           ? 1u << 16 : 0)
+      | (t->msl            ? 1u << 17 : 0)
+      | (t->es             ? 1u << 18 : 0)
+      | (t->flatten        ? 1u << 19 : 0)
+      | (t->sampler_prefix ? 1u << 20 : 0)
+      | 1u << 31;
+}
+
+/* The text of both stages, where a compile ahead of this one left it on
+ * their blobs, moved to @output. */
+static bool slang_output_take_text(glslang_output *output,
+      const struct slang_text_target *text)
+{
+   struct slang_blob *vs = output->vertex_blob;
+   struct slang_blob *fs = output->fragment_blob;
+   uint32_t id           = slang_text_id(text);
+   if (     text->air || !vs->text || !fs->text
+         || vs->text_id != id || fs->text_id != id)
+      return false;
+   output->vertex_text   = vs->text;
+   output->fragment_text = fs->text;
+   vs->text              = NULL;
+   fs->text              = NULL;
    return true;
 }
 
@@ -1583,11 +1657,13 @@ static void slang_output_print_text(glslang_output *output,
 #endif
 
 /* Compiles one stage of the pass at @path, whose cache key is @key;
- * *compiler names what produced the words, for the cache entry's key. */
+ * *compiler names what produced the words, for the cache entry's key.
+ * With @text, rslc's stage comes with what @text asks for where the one
+ * parse could make both, *printed or the blob's air. */
 static bool slang_compile_stage(const char *source,
       enum glslang_compile_stage stage,
       struct slang_blob **blob, const char **compiler,
-      const struct slang_text_target *text, bool detached,
+      const struct slang_text_target *text, char **printed, bool detached,
       const char *path, const char *key)
 {
 #if defined(HAVE_GLSLANG)
@@ -1598,8 +1674,9 @@ static bool slang_compile_stage(const char *source,
    (void)path;
    (void)key;
 #endif
-#if !defined(HAVE_RSLC) || !defined(HAVE_GLSLANG)
+#if !defined(HAVE_RSLC)
    (void)text;
+   (void)printed;
 #endif
 #if defined(HAVE_RSLC)
 #if defined(HAVE_GLSLANG)
@@ -1607,7 +1684,8 @@ static bool slang_compile_stage(const char *source,
 #endif
    {
       char err[256];
-      if (slang_rslc_compile_stage(source, stage, blob, err))
+      if (slang_rslc_compile_stage(source, stage, NULL, text, blob,
+               printed, NULL, err))
       {
          *compiler = "rslc";
          return true;
@@ -1683,8 +1761,8 @@ bool glslang_compile_shader_cached(const char *shader_path,
 
 /* The compile of one pass.  Detached, it runs on a thread that is not
  * the chain's: it reads and compiles as the chain's thread would and
- * writes the cache, but neither asks the blob table nor lists in it,
- * prints no text and tells the user nothing; @key_out (33 bytes) gets
+ * writes the cache, but neither asks the blob table nor lists in it, and
+ * tells the user nothing; @key_out (33 bytes) gets
  * the cache key of the compiler that made the stages, under which the
  * chain's thread offers them to the table (slang_blob_offer). */
 static bool slang_compile_pass(const char *shader_path,
@@ -1759,7 +1837,8 @@ static bool slang_compile_pass(const char *shader_path,
          if (!glslang_parse_meta(&lines, &output->meta))
             goto error;
 #if defined(HAVE_RSLC)
-         if (text && !strcmp(used, "rslc"))
+         if (     text && !strcmp(used, "rslc")
+               && !slang_output_take_text(output, text))
             slang_output_print_text(output, vertex_source, fragment_source,
                   text);
 #endif
@@ -1807,7 +1886,8 @@ static bool slang_compile_pass(const char *shader_path,
          goto error;
 
       if (!slang_compile_stage(vertex_source,
-               GLSLANG_COMPILE_STAGE_VERTEX, &blob, &used, text, detached,
+               GLSLANG_COMPILE_STAGE_VERTEX, &blob, &used, text,
+               &output->vertex_text, detached,
                shader_path, cache_filename))
       {
          RARCH_ERR("[Slang] Failed to compile vertex shader stage.\n");
@@ -1820,7 +1900,7 @@ static bool slang_compile_pass(const char *shader_path,
          if (text->air)
             slang_rslc_air_stage(vertex_source, GLSLANG_COMPILE_STAGE_VERTEX,
                   text, NULL, output->vertex_blob);
-         else
+         else if (!output->vertex_text)
             output->vertex_text = slang_rslc_print_stage(vertex_source,
                   GLSLANG_COMPILE_STAGE_VERTEX, text, NULL);
       }
@@ -1831,8 +1911,11 @@ static bool slang_compile_pass(const char *shader_path,
       free(vertex_source);
       vertex_source = NULL;
 
+      /* asked for as the vertex stage has it: both stages or neither */
       if (!slang_compile_stage(fragment_source,
-               GLSLANG_COMPILE_STAGE_FRAGMENT, &blob, &used, text, detached,
+               GLSLANG_COMPILE_STAGE_FRAGMENT, &blob, &used,
+               output->vertex_text || output->vertex_blob->air ? text : NULL,
+               &output->fragment_text, detached,
                shader_path, cache_filename))
       {
          RARCH_ERR("[Slang] Failed to compile fragment shader stage.\n");
@@ -1844,7 +1927,8 @@ static bool slang_compile_pass(const char *shader_path,
             && !strcmp(used, "rslc"))
          slang_rslc_air_stage(fragment_source, GLSLANG_COMPILE_STAGE_FRAGMENT,
                text, NULL, output->fragment_blob);
-      if (text && !strcmp(used, "rslc") && output->vertex_text)
+      if (text && !strcmp(used, "rslc") && output->vertex_text
+            && !output->fragment_text)
          output->fragment_text = slang_rslc_print_stage(fragment_source,
                GLSLANG_COMPILE_STAGE_FRAGMENT, text, NULL);
       if (!output->fragment_text)
@@ -1914,11 +1998,29 @@ bool glslang_compile_shader_text(const char *shader_path,
 }
 
 bool slang_compile_pass_detached(const char *shader_path,
-      glslang_output *output, char *key)
+      glslang_output *output, char *key, void *include_cache,
+      const struct slang_text_target *text)
 {
 #if defined(HAVE_RSLC) || defined(HAVE_GLSLANG)
-   return slang_compile_pass(shader_path, output, NULL, NULL, true, key);
+   if (!slang_compile_pass(shader_path, output, include_cache, text, true,
+            key))
+      return false;
+#if defined(HAVE_RSLC)
+   if (output->vertex_text)
+   {
+      /* nobody else has these blobs yet */
+      output->vertex_blob->text      = output->vertex_text;
+      output->fragment_blob->text    = output->fragment_text;
+      output->vertex_blob->text_id   =
+      output->fragment_blob->text_id = slang_text_id(text);
+      output->vertex_text            = NULL;
+      output->fragment_text          = NULL;
+   }
+#endif
+   return true;
 #else
+   (void)include_cache;
+   (void)text;
    (void)shader_path;
    (void)output;
    (void)key;
@@ -1937,37 +2039,21 @@ static bool slang_remap_stage(const char *source,
       const struct slang_text_target *text, enum rslc_remap_result *verdict,
       struct slang_blob **blob, char **printed)
 {
-   struct rslc_opts   opts;
-   struct rslc_result res;
-   char               err[256];
+   char err[256];
 
-   memset(&opts, 0, sizeof(opts));
-   opts.dst     = RSLC_DST_SPIRV;
-   opts.remap   = rm;
-   opts.err     = err;
-   opts.err_cap = sizeof(err);
-   err[0]       = '\0';
-   if (!slang_rslc_run(source, NULL, strlen(source),
-            stage == GLSLANG_COMPILE_STAGE_VERTEX
-            ? RSLC_STAGE_VERTEX : RSLC_STAGE_FRAGMENT, &opts, &res))
+   /* a stage left as it was keeps its own module and text */
+   if (!slang_rslc_compile_stage(source, stage, rm, text, blob, printed,
+            verdict, err))
    {
       RARCH_WARN("[Slang] Frame rectangle: %s\n", err);
       return false;
    }
-   /* a stage left as it was keeps its own module and text */
-   *verdict = res.remap;
-   if (res.remap != RSLC_REMAP_REWRITTEN)
-   {
-      rslc_result_free(&res, &opts);
+   if (!*blob || !text)
       return true;
-   }
-   if (!(*blob = slang_blob_adopt_result(&res, &opts)))
-      return false;
-   if (text && text->air)
+   if (text->air)
       return slang_rslc_air_stage(source, stage, text, rm, *blob);
-   if (text && !(*printed = slang_rslc_print_stage(source, stage, text, rm)))
-      return false;
-   return true;
+   return *printed
+      || (*printed = slang_rslc_print_stage(source, stage, text, rm));
 }
 
 static bool slang_colour_binding_used(const uint32_t *words, size_t n,
@@ -2124,7 +2210,7 @@ static bool slang_compile_remap_internal(const char *shader_path,
    if (!shader_line_buf_init(&lines))
       return false;
    if (     glslang_read_shader_file_cached(shader_path, &lines, true, false,
-               NULL)
+               text ? text->include_cache : NULL)
          && (vsrc = glslang_build_stage_source(&lines, "vertex"))
          && (fsrc = glslang_build_stage_source(&lines, "fragment"))
          && slang_remap_stage(vsrc, GLSLANG_COMPILE_STAGE_VERTEX, &rm,
@@ -2650,7 +2736,9 @@ static bool slang_process_pass_as(
    text.version = text.air ? semantics_map->air_target : version;
    text.hlsl    = dst_type == RARCH_SHADER_HLSL;
    text.msl     = dst_type == RARCH_SHADER_METAL && !text.air;
-   if (!glslang_compile_shader_text(pass->source.path, &output, NULL,
+   text.include_cache = semantics_map->include_cache;
+   if (!glslang_compile_shader_text(pass->source.path, &output,
+            semantics_map->include_cache,
             text.hlsl || text.msl || text.air ? &text : NULL))
       return false;
 
@@ -4153,7 +4241,7 @@ static struct slang_blob *slang_ingest_stage(const uint32_t *words,
    opts.err     = err;
    opts.err_cap = sizeof(err);
    err[0]       = '\0';
-   if (!slang_rslc_run(NULL, words, n, stage, &opts, &res))
+   if (!slang_rslc_run(NULL, words, n, stage, &opts, &res, NULL, NULL))
    {
       RARCH_ERR("[Slang] %s\n", err);
       return NULL;

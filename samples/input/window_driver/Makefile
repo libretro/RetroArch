@@ -17,9 +17,11 @@ ifneq ($(SANITIZER),)
    LDFLAGS := -fsanitize=$(SANITIZER) $(LDFLAGS)
 endif
 
-MINGW_CC ?= x86_64-w64-mingw32-gcc
+MINGW_CC ?= $(if $(WINDOWS),$(CC),x86_64-w64-mingw32-gcc)
 
-all: $(TARGET) $(TARGET)_sdl1
+# The Linux drivers' variants need a Linux host's compiler
+WINDOWS := $(findstring mingw,$(shell $(CC) -dumpmachine))
+all: $(if $(WINDOWS),$(TARGET).exe,$(TARGET) $(TARGET)_sdl1)
 
 # host: the X11, SDL 3 and Wayland windows and the no-window-system choices
 $(TARGET): $(SOURCES)
@@ -38,7 +40,7 @@ $(TARGET).exe: $(SOURCES)
 
 check: all
 	./$(TARGET)
-	./$(TARGET)_sdl1
+	$(if $(WINDOWS),,./$(TARGET)_sdl1)
 
 # wine goes by several names; the first one found is used
 WINE ?= $(shell for w in wine wine64 /usr/lib/wine/wine64; do \

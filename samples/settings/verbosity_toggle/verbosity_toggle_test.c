@@ -38,6 +38,7 @@
 #include "../../../menu/menu_setting.h"
 #include "../../../msg_hash.h"
 #include "../../../frontend/frontend_driver.h"
+#include "../../sample_fixture.h"
 
 static unsigned failures = 0;
 
@@ -61,7 +62,6 @@ static void press(rarch_setting_t *s)
 int main(int argc, char *argv[])
 {
    char fixture_dir[512];
-   char cmd[700];
    static char cfg_path[640];
    char *rarch_argv[8];
    int rarch_argc = 0;
@@ -71,10 +71,7 @@ int main(int argc, char *argv[])
    (void)argc;
    (void)argv;
 
-   snprintf(fixture_dir, sizeof(fixture_dir),
-         "/tmp/verb_toggle_%ld", (long)getpid());
-   snprintf(cmd, sizeof(cmd), "mkdir -p %s", fixture_dir);
-   if (system(cmd) != 0)
+   if (!sample_fixture_make(fixture_dir, sizeof(fixture_dir), "verb_toggle"))
       return 1;
 
    rarch_argv[rarch_argc++] = (char*)"retroarch";
@@ -150,8 +147,7 @@ int main(int argc, char *argv[])
          "press 3: verbosity snapped back to off");
 
 done:
-   snprintf(cmd, sizeof(cmd), "rm -rf %s", fixture_dir);
-   if (system(cmd) != 0) { /* fixture dir left behind; harmless */ }
+   sample_fixture_remove(fixture_dir);
 
    if (failures)
    {

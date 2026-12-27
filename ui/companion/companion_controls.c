@@ -539,9 +539,9 @@ static size_t controls_settings_of(enum menu_displaylist_ctl_state state,
       const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
          list.list[i].actiondata;
 
-      if (!cbs || !controls_setting_listed(cbs->enum_idx, only, only_count))
+      if (!cbs || !controls_setting_listed((enum msg_hash_enums)cbs->enum_idx, only, only_count))
          continue;
-      if (     (setting = menu_setting_find_enum(cbs->enum_idx))
+      if (     (setting = menu_setting_find_enum((enum msg_hash_enums)cbs->enum_idx))
             && companion_msetting_kind(setting) != COMPANION_MSETTING_NONE)
          out[n++] = setting;
    }

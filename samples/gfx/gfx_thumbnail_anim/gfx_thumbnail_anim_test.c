@@ -373,12 +373,26 @@ static int test_spread_paths(void)
    for (i = 9; i; i--)
    {
       FILE *file;
-      snprintf(path, sizeof(path), "lookup-fixture/spread/page%u.webp", i);
+      snprintf(path, sizeof(path), "lookup-fixture/spread/page%u%s.webp",
+            i, i == 9 ? "-long-final-page" : "");
       if (!(file = fopen(path, "wb")))
          return 1;
       if (fwrite(anim_webp, 1, sizeof(anim_webp), file) != sizeof(anim_webp))
          bad = 1;
       fclose(file);
+      /* Exercise the inline paths and the first directory that uses
+       * shared decode slots, with the longest name sorted last. */
+      if (i >= 7)
+      {
+         reader = gfx_spread_open(NULL, 0, path, false);
+         if (!reader || !gfx_spread_move(reader, 0, &view, &page) || page
+               || view.width != (i == 9 ? 4u : 12u))
+            bad = 1;
+         if (i == 7 && (!gfx_spread_move(reader, 1, &view, &page) || page != 2
+                  || !gfx_spread_move(reader, -1, &view, &page) || page))
+            bad = 1;
+         gfx_spread_close(reader);
+      }
    }
    reader = gfx_spread_open(NULL, 0, "lookup-fixture/spread/page2.webp", false);
    if (!reader || !gfx_spread_move(reader, 0, &view, &page) || page != 1
@@ -463,7 +477,8 @@ static int test_spread_paths(void)
    gfx_spread_close(reader);
    for (i = 1; i <= 9; i++)
    {
-      snprintf(path, sizeof(path), "lookup-fixture/spread/page%u.webp", i);
+      snprintf(path, sizeof(path), "lookup-fixture/spread/page%u%s.webp",
+            i, i == 9 ? "-long-final-page" : "");
       remove(path);
    }
    printf("[%s] spread paths, odd start, Home and last page\n", bad ? "FAIL" : "ok");
@@ -525,25 +540,36 @@ static int test_folder_poster(void)
    fclose(file);
    task_queue_init(true, NULL);
    gt_still_capture = 1;
-   for (pass = 0; pass < 2; pass++)
+   for (pass = 0; pass < 3; pass++)
    {
       reset_thumb(&th);
       gt_still_cb = NULL;
       gfx_thumbnail_request_poster(folder, &th, 192, NULL, NULL);
-      if (pass)
+      if (pass == 1)
          gfx_thumbnail_reset(&th);
       if (!task_queue_wait_timeout(NULL, NULL, 5000000))
          bad = 1;
       /* The scanner is retired. The queued image still owns its path
        * through the tag, while the tile identifies the folder. */
-      if (!pass && (!gt_still_cb || !gt_still_path
+      if (pass != 1 && (!gt_still_cb || !gt_still_path
+               || !(gt_still_flags & TASK_IMAGE_LOAD_BORROW_IMAGES)
+               || !(gt_still_flags & TASK_IMAGE_LOAD_BORROW_PATHS)
                || strcmp(path_basename(gt_still_path), "cover.webp")
                || !gfx_thumbnail_has_file(&th, folder)))
          bad = 1;
-      if (pass && gt_still_cb)
+      if (pass == 1 && gt_still_cb)
          bad = 1;
       if (gt_still_cb)
-         gt_still_cb(NULL, NULL, gt_still_ud, NULL);
+      {
+         struct texture_image *img = gt_still_image(0x7142u, 0);
+         if (pass == 2)
+            gfx_thumbnail_reset(&th);
+         if (!img)
+            bad = 1;
+         gt_still_deliver(img);
+         if ((!pass && !th.texture) || (pass == 2 && th.texture))
+            bad = 1;
+      }
       gfx_thumbnail_reset(&th);
    }
    gt_still_capture = 0;
@@ -568,7 +594,8 @@ static int test_poster_return(const char *path)
    gt_still_cb = NULL;
    gfx_thumbnail_request_poster(path, &th, 192, &duration, NULL);
    gt_still_capture = 0;
-   if (!gt_still_cb || !(img = gt_still_image(0x7142u, 0)))
+   if (!gt_still_cb || !(gt_still_flags & TASK_IMAGE_LOAD_BORROW_IMAGES)
+         || !(img = gt_still_image(0x7142u, 0)))
       return 1;
    gt_still_deliver(img);
    poster = th.anim_surface;

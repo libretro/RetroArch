@@ -1,4 +1,5 @@
 CC ?= cc
+EXE ?= $(if $(findstring mingw,$(shell $(CC) -dumpmachine)),.exe)
 RA := ../../..
 COMMON := $(RA)/libretro-common
 TARGET := pyrowave_session_test$(EXE)

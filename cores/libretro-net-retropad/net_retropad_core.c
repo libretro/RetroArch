@@ -18,6 +18,7 @@
 
 #include <net/net_compat.h>
 #include <net/net_socket.h>
+#include "../../input/remote_retropad.h"
 
 #include <retro_miscellaneous.h>
 #include <retro_timers.h>
@@ -818,24 +819,8 @@ struct descriptor
    int id_min;
    int id_max;
    uint16_t *value;
-   /* frames since each value last changed, up to REPEAT_SETTLED */
+   /* frames since each value last changed, up to REMOTE_PAD_SETTLED */
    uint8_t  *age;
-};
-
-/* A change is sent by UDP, which may lose it, and nothing else would
- * correct the receiver until the control changes again. So it is sent
- * again this many frames after the change, three times. */
-#define REPEAT_1       5
-#define REPEAT_2       15
-#define REPEAT_SETTLED 30
-
-struct remote_joypad_message
-{
-   int port;
-   int device;
-   int index;
-   int id;
-   uint16_t state;
 };
 
 static bool keyboard_state[RETROK_LAST];
@@ -1366,7 +1351,7 @@ void NETRETROPAD_CORE_PREFIX(retro_init)(void)
       descriptors[i]->value   = (uint16_t*)calloc(size, sizeof(uint16_t));
       descriptors[i]->age     = (uint8_t*)malloc(size);
       if (descriptors[i]->age)
-         memset(descriptors[i]->age, REPEAT_SETTLED, size);
+         memset(descriptors[i]->age, REMOTE_PAD_SETTLED, size);
    }
 
    NETRETROPAD_CORE_PREFIX(log_cb)(RETRO_LOG_INFO, "Initialising sockets...\n");
@@ -1522,7 +1507,7 @@ static void retropad_update_input(void)
 
             for (id = desc->id_min; id <= desc->id_max; id++)
             {
-               struct remote_joypad_message msg;
+               struct remote_message msg;
 
                /* Compute offset into array */
                int offset     = DESC_OFFSET(desc, port, index, id);
@@ -1542,11 +1527,7 @@ static void retropad_update_input(void)
                   /* unchanged: nothing to do, unless a change is due
                    * to be sent again (only what is sent at all) */
                   uint8_t *age = desc->age ? &desc->age[offset] : NULL;
-                  if (i > 1 || !age || *age >= REPEAT_SETTLED)
-                     continue;
-                  (*age)++;
-                  if (     *age != REPEAT_1 && *age != REPEAT_2
-                        && *age != REPEAT_SETTLED)
+                  if (i > 1 || !age || !remote_pad_repeat(age))
                      continue;
                }
                else
@@ -1606,6 +1587,7 @@ static void retropad_update_input(void)
                   continue;
 
                /* Otherwise, attempt to send updated state */
+               memset(&msg, 0, sizeof(msg));
                msg.port            = port;
                msg.device          = desc->device;
                msg.index           = index;

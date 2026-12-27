@@ -18,6 +18,7 @@
 #include "gfx/video_driver.h"
 #include "gfx/video_thread_wrapper.h"
 #include "gfx/gfx_surface.h"
+#include "gfx/gfx_menu_mask.h"
 #include <formats/image_yuv_blit.h>
 
 #undef memcpy
@@ -146,6 +147,24 @@ enum video_texture_update video_driver_texture_update(uintptr_t id,
 }
 
 bool video_driver_texture_can_update(void) { return true; }
+static unsigned st_sets;
+static bool st_load_set(const struct texture_image *imgs, unsigned count,
+      enum texture_filter_type filter, uintptr_t *ids)
+{
+   unsigned i;
+   st_sets++;
+   if (st_load_fail || filter != TEXTURE_FILTER_LINEAR || count != 2)
+      return false;
+   for (i = 0; i < count; i++)
+   {
+      st_saw((void*)&imgs[i]);
+      ids[i] = st_next++;
+      st_loads++;
+      st_live++;
+   }
+   return true;
+}
+
 static unsigned st_batches;
 
 uintptr_t video_thread_run_blocking(custom_command_method_t func, void *data)
@@ -1097,6 +1116,68 @@ int main(void)
    st_narrow_upload(true);
    st_canvas_lease();
    st_still_recovery();
+
+   {
+      uint32_t pixels[2] = {0x00ffffffu, 0x7fffffffu};
+      struct texture_image imgs[2] = {{0}};
+      uint8_t *coverage;
+      unsigned i;
+      for (i = 0; i < 2; i++)
+      {
+         imgs[i].width = imgs[i].height = 1;
+         imgs[i].pixels = pixels + i;
+      }
+      coverage = gfx_menu_mask_pack(imgs, 2);
+      CHECK(coverage && coverage[0] == 0 && coverage[1] == 127
+            && pixels[1] == 0x7fffffffu, "pack white coverage in slot order");
+      free(coverage);
+      pixels[0] = 0;
+      coverage = gfx_menu_mask_pack(imgs, 2);
+      CHECK(!coverage, "transparent RGB matters when filtering a mask");
+      free(coverage);
+      imgs[1].height = 2;
+      CHECK(!gfx_menu_mask_size(imgs, 2), "mixed sizes require ordinary loads");
+      imgs[1].height = 1;
+      imgs[1].fp16 = true;
+      CHECK(!gfx_menu_mask_size(imgs, 2), "exclude wide formats");
+   }
+
+   {
+      uint32_t pixels[2] = {0xff123456u, 0xffabcdefu};
+      struct texture_image imgs[2] = {{0}};
+      gfx_surface_t *stills[2];
+      unsigned i, before = st_batches;
+      for (i = 0; i < 2; i++)
+      {
+         stills[i] = gfx_surface_new_still(TEXTURE_FILTER_LINEAR);
+         imgs[i].width = imgs[i].height = 1;
+         imgs[i].pixels = pixels + i;
+      }
+      stills[1]->inflight = 1;
+      CHECK(!gfx_surface_submit_stills_now(stills, imgs, 2, NULL)
+            && st_batches == before && !stills[0]->handle,
+            "busy batch must not start");
+      stills[1]->inflight = 0;
+      st_load_fail = 1;
+      CHECK(gfx_surface_submit_stills_now(stills, imgs, 2, st_load_set) == 1
+            && st_sets == 1
+            && st_batches == before + 1 && !stills[0]->handle && stills[1]->handle
+            && imgs[0].pixels == pixels && imgs[1].pixels == pixels + 1,
+            "one handoff keeps the successful still and both caller buffers");
+      CHECK(!gfx_surface_submit_stills_now(stills, imgs, 2, NULL)
+            && st_batches == before + 1, "batch cannot replace live handles");
+      gfx_surface_free(stills[1]);
+      stills[1] = gfx_surface_new_still(TEXTURE_FILTER_LINEAR);
+      CHECK(gfx_surface_submit_stills_now(stills, imgs, 2, st_load_set) == 2
+            && st_sets == 2 && st_batches == before + 2
+            && stills[0]->handle && stills[1]->handle
+            && stills[0]->handle != stills[1]->handle
+            && stills[0]->dims == VIDEO_SCALE_PACK(1, 1)
+            && stills[1]->texture_filter == TEXTURE_FILTER_LINEAR,
+            "a set yields distinct handles in one handoff");
+      gfx_surface_free(stills[1]);
+      gfx_surface_free(stills[0]);
+   }
 
    /* The immediate caller owns the descriptor and pixels on both paths. */
    {

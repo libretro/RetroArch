@@ -46,7 +46,9 @@
 /* not a tenth of a second */
 #define CLOUD_SYNC_LOCK_TRIES 4
 #define CLOUD_SYNC_LOCK_WAIT  0
-#define SMB_CONNECT_WAIT      0
+/* as with a thread; the clock is this test's */
+#define CLOUD_SYNC_LOST_USEC ((retro_time_t)30 * 1000000)
+#define CLOUD_SYNC_LOST_WAIT 1000
 #include "../../../network/cloud_sync/smb.c"
 
 #include "fake_smb.h"
@@ -62,7 +64,17 @@ void RARCH_DBG(const char *fmt, ...)
 
 /* Without HAVE_CRYPTO a name is made of the clocks */
 static retro_time_t clock_usec = 1000;
+static bool stopping;   /* RetroArch is */
 retro_time_t cpu_features_get_time_usec(void) { return clock_usec++; }
+/* What the user is told, and whether it was that it waits */
+static enum cloud_sync_server server_is;
+static bool server_waited;
+void cloud_sync_server_is(enum cloud_sync_server status)
+{
+   server_is      = status;
+   server_waited |= status == CLOUD_SYNC_SERVER_WAITS;
+}
+bool cloud_sync_wait(unsigned ms) { clock_usec += (retro_time_t)ms * 1000; return !stopping; }
 retro_perf_tick_t cpu_features_get_perf_counter(void) { return 7; }
 
 settings_t *config_get_ptr(void)
@@ -754,6 +766,56 @@ static void stop(void)
    CHECK(d.calls == 1 && d.success, "end");
 }
 
+#ifdef SMB_TEST_PLAIN
+/* A sync that is cut off with a lock on a save leaves a note of it, and the
+ * next one removes the lock; not one another device can have by now */
+static void test_lock_noted(void)
+{
+   static const struct { int age; const char *dir; bool gone; } c[] = {
+      { 0, NULL, true }, { 40, NULL, true }, { 50, NULL, false }, { -30, NULL, false },
+      { 0, "cloud_sync/saves", false }, { 0, "cloud_sync/lock-x", false },
+      { 0, "cloud_sync/saves/0123.rauploading", false } };
+   char     lock[128], path[160], text[200];
+   done_t   d;
+   unsigned i;
+
+   snprintf(path, sizeof(path), "%.*s.lock", (int)(strlen(note) - strlen(".upload")), note);
+   CHECK(cloud_sync_lock_path(lock, sizeof(lock), "cloud_sync/saves/a.srm"), "it fits");
+   for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+   {
+      const char *dir = c[i].dir ? c[i].dir : lock;
+      FILE       *f;
+      start(true);
+      if (!fake_smb_find("cloud_sync/saves"))
+         fake_smb_add_dir("cloud_sync/saves");
+      stop();
+      if (!fake_smb_find(dir))
+         fake_smb_dir_now(dir);
+      if ((f = fopen(path, "wb")))
+      {
+         snprintf(text, sizeof(text), "%lu %s", (unsigned long)time(NULL) - c[i].age, dir);
+         fputs(text, f);
+         fclose(f);
+      }
+      start(false);
+      CHECK(!fake_smb_find(dir) == c[i].gone, "%u: a lock noted %d s ago", i, c[i].age);
+      CHECK(!path_is_valid(path), "%u: and the note", i);
+      if (fake_smb_find(dir) && strcmp(dir, "cloud_sync/saves"))
+         smb2_rmdir(NULL, dir);
+      upload("saves/a.srm", "one", true, &d);
+      CHECK(d.success && !path_is_valid(path), "%u: one that ends leaves none", i);
+      stop();
+   }
+   /* what is noted is what is read */
+   cloud_sync_lock_note(path, lock);
+   CHECK(path_is_valid(path) && cloud_sync_lock_noted(path, text, sizeof(text))
+         && !strcmp(text, lock) && !path_is_valid(path), "noted \"%s\"", text);
+   CHECK(!cloud_sync_lock_noted(path, text, sizeof(text)), "no note");
+   cloud_sync_lock_note(path, lock);
+   CHECK(!cloud_sync_lock_noted(path, text, strlen(lock)), "nor one cut short");
+}
+#endif
+
 /* An upload goes to a file of the sync's own, and one cut off is cleared
  * away by the next sync */
 static void test_own_upload_file(void)
@@ -1052,7 +1114,10 @@ static void test_put(void)
    upload_version = &v;
    upload("saves/a/one.srm", "one", true, &done);
    CHECK(done.success && fake_smb_is("saves/a/one.srm", "one"), "a directory that is not there is made");
-   CHECK(fake_smb.mkdirs == 2, "in %u step(s)", fake_smb.mkdirs);
+   CHECK(fake_smb.mkdirs == 3, "in %u step(s)", fake_smb.mkdirs);
+   memset(&v, 0, sizeof(v));
+   upload("saves/b/one.srm", "one", true, &done);
+   CHECK(done.success && fake_smb_is("saves/b/one.srm", "one") && fake_smb.mkdirs == 4, "one beside it in one");
    fake_smb.stats = 0;
    for (i = 0; i < 4; i++)
    {
@@ -1065,10 +1130,25 @@ static void test_put(void)
       CHECK(v.known && !strncmp(v.etag, v.md5, 32), "its version");
       CHECK(fake_smb.puts == (i != 2 && !fake_smb_no_put), "%u in one message", fake_smb.puts);
       CHECK(fake_smb.stats == (fake_smb_no_put ? 2u : 1u), "upload %u: %u looks", i, fake_smb.stats);
-      /* it is the version that a look finds */
+      /* it is the version that a look finds, one that is enough */
+      fake_smb.stats   = 0;
       CHECK(smb_free("saves/a/two.srm", &v, on_done, &done) && done.success && !v.refused, "the version is that of the file");
+      CHECK(fake_smb.stats == 1, "removed: %u looks", fake_smb.stats);
+      /* and that there is none the rename finds */
+      fake_smb.stats   = 0;
+      memset(&v, 0, sizeof(v));
+      v.known          = true;
+      upload("saves/a/two.srm", text, true, &done);
+      CHECK(done.success && !v.refused && fake_smb_is("saves/a/two.srm", text) && no_temp_files(), "a new one");
+      CHECK(fake_smb.stats == (fake_smb_no_put ? 1u : 0u), "new %u: %u looks", i, fake_smb.stats);
+      memset(&v, 0, sizeof(v));
+      v.known          = true;
+      upload("saves/a/two.srm", "other", true, &done);
+      CHECK(!done.success && v.refused && fake_smb_is("saves/a/two.srm", text) && no_temp_files(), "not over another");
+      memset(&v, 0, sizeof(v));
+      smb_free("saves/a/two.srm", &v, on_done, &done);
    }
-   CHECK(fake_smb.mkdirs == 2, "and not asked for again, %u", fake_smb.mkdirs);
+   CHECK(fake_smb.mkdirs == 4, "and not asked for again, %u", fake_smb.mkdirs);
    CHECK(!fake_smb.truncates, "nor is a new file cut");
    upload_version = NULL;
 
@@ -1307,20 +1387,95 @@ static void test_link_lost(void)
       CHECK(d.calls == 1 && !d.success && !listed_file && !fake_smb.open_dirs, "not all of it");
    }
 #endif
-   /* a server that is not back at once, and one that is not back */
-   for (i = 0; i < 2; i++)
+   /* at the start: cut once it was there, which is tried again, a few
+    * times; refused, which is not, first or after that; and as the
+    * directory is made */
+#ifdef SMB_TEST_PLAIN
+#define SMB_TOLD(i) ((i) == 2 || (i) == 9)
+#else
+#define SMB_TOLD(i) ((i) == 9)
+#endif
+   for (i = 0; i < 10; i++)
+   {
+#ifdef SMB_TEST_PLAIN
+      /* told no and refused is one there, but for one that was let in */
+      if (i == 3 || i == 6 || i == 8)
+         continue;
+#endif
+      static const int cuts[]       = { 1, 3, 0, 1, 0, 0, 0,   0, 1, 0 };
+      static const int silent[]     = { 0, 0, 0, 0, 0, 0, 2, 100, 1, 1 };
+      static const int refused[]    = { 0, 0, 1, 1, 0, 0, 1,   0, 3, 0 };
+      static const unsigned asked[] = { 2, 3, 1, 3, 2, 2, 4,   6, 6, 2 };
+      done_t   d;
+      unsigned was;
+      fresh_share("");
+      memset(&d, 0, sizeof(d));
+      smb_sync_end(on_done, &d);
+      memset(&d, 0, sizeof(d));
+      strcpy(smb_set.server, "server");
+      strcpy(smb_set.share, "share");
+      was                      = fake_smb.connects;
+      fake_smb.requests        = 0;
+      fake_smb.cut_connects    = cuts[i];
+      fake_smb.refuse_connects = refused[i];
+      fake_smb.silent_connects = silent[i];
+      fake_smb.told_connects   = i == 9;
+      fake_smb.drop_at         = i == 4 || i == 5;
+      fake_smb.drop_done       = i == 5;
+      server_is     = CLOUD_SYNC_SERVER_OK;
+      server_waited = false;
+      smb_sync_begin(on_done, &d);
+      CHECK(server_waited == (asked[i] > 1), "begin %u: the user is told that it waits", i);
+      CHECK(server_is == (d.success || SMB_TOLD(i) ? CLOUD_SYNC_SERVER_OK : CLOUD_SYNC_SERVER_LOST),
+            "begin %u: the user is told %d", i, (int)server_is);
+      CHECK(d.calls == 1 && d.success == (i != 1 && i != 2 && i != 7 && i != 9), "begin %u: %d", i, d.success);
+      CHECK(fake_smb.connects - was == asked[i], "begin %u: asked %u times", i, fake_smb.connects - was);
+      CHECK(!smb_st.ctx == !d.success, "begin %u: what is left", i);
+      if (!d.success)
+      {
+         fake_smb.cut_connects = fake_smb.refuse_connects = fake_smb.silent_connects = 0;
+         smb_sync_begin(on_done, &d);
+      }
+   }
+   /* nobody waits any more */
    {
       done_t d;
       fresh_share("");
+      fake_smb.drop_at         = 1;
+      fake_smb.refuse_connects = 100;
+      stopping                 = true;
+      upload("saves/a.srm", "new", false, &d);
+      stopping                 = false;
+      CHECK(d.calls == 1 && !d.success && fake_smb.connects == 1, "closing: %u tries", fake_smb.connects);
+      smb_st.gone              = false;
+   }
+   /* a lock left behind: removed, or waited out */
+   {
+      retro_time_t now = clock_usec += 100 * 1000000;
+      CHECK(cloud_sync_lock_left(now - 44 * 1000000) && clock_usec < now + 100, "a new one is removed");
+      CHECK(!cloud_sync_lock_left(now - 46 * 1000000) && clock_usec > now + 14 * 1000000
+            && clock_usec < now + 16 * 1000000, "an old one is waited out");
+      now = clock_usec;
+      CHECK(!cloud_sync_lock_left(now - 90 * 1000000) && clock_usec < now + 100, "or was");
+   }
+   /* a server that is not back at once, and one that is not back */
+   for (i = 0; i < 2; i++)
+   {
+      done_t   d;
+      unsigned was;
+      fresh_share("");
       fake_smb_add_dir("saves");
       fake_smb.drop_at         = 2;
-      fake_smb.refuse_connects = i ? 100 : SMB_CONNECT_TRIES - 1;
+      fake_smb.refuse_connects = i ? 100 : 20;
       upload("saves/a.srm", "new", false, &d);
       CHECK(d.calls == 1 && d.success == !i, "back in time: %d", d.success);
-      CHECK(fake_smb.connects == SMB_CONNECT_TRIES, "%u tries", fake_smb.connects);
+      CHECK(server_is == (i ? CLOUD_SYNC_SERVER_LOST : CLOUD_SYNC_SERVER_OK),
+            "the user is told %d", (int)server_is);
+      was = fake_smb.connects;
+      CHECK(i ? was > 28 && was < 32 : was == 21, "%u tries", was);
       upload("saves/b.srm", "new", false, &d);
       CHECK(d.calls == 1 && d.success == !i, "and the next");
-      CHECK(fake_smb.connects == SMB_CONNECT_TRIES, "is not tried again: %u", fake_smb.connects);
+      CHECK(fake_smb.connects == was, "is not tried again: %u", fake_smb.connects);
       if (i)
       {
          done_t e;
@@ -1593,12 +1748,15 @@ int main(void)
    strlcpy(config_get_ptr()->paths.directory_core_assets, note_dir,
          sizeof(config_get_ptr()->paths.directory_core_assets));
 
-   for (i = 0; i < 8; i++)
+   /* From 8 on the server is what goes, and a lock is there as it is back */
+   for (i = 0; i < 16; i++)
    {
 #ifdef SMB_TEST_PLAIN
       if (i != 7)
          continue;
       fake_smb_plain_locks = true;
+#else
+      fake_smb_plain_locks = (i & 8) != 0;
 #endif
       fake_smb_no_over = (i & 1) != 0;
       fake_smb_no_copy = (i & 2) != 0;
@@ -1627,6 +1785,9 @@ int main(void)
       test_ahead();
 #endif
       test_lock();
+#ifdef SMB_TEST_PLAIN
+      test_lock_noted();
+#endif
       test_own_upload_file();
    }
 

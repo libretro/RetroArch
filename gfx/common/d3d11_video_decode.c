@@ -37,6 +37,7 @@
 #define COBJMACROS
 #endif
 
+#include <compat/win32_guid.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -325,11 +326,11 @@ static bool d3d11vd_make_device(d3d11vd_dec_t *d)
       return false;
    opt4.ExtendedNV12SharedTextureSupported = FALSE;
    return SUCCEEDED(d->ctx->lpVtbl->QueryInterface(d->ctx,
-            &d3d11vd_iid_context4, (void**)&d->ctx4))
+            RETRO_GUID_REF(d3d11vd_iid_context4), (void**)&d->ctx4))
       && SUCCEEDED(d->dev->lpVtbl->QueryInterface(d->dev,
-            &d3d11vd_iid_video_device, (void**)&d->vdev))
+            RETRO_GUID_REF(d3d11vd_iid_video_device), (void**)&d->vdev))
       && SUCCEEDED(d->ctx->lpVtbl->QueryInterface(d->ctx,
-            &d3d11vd_iid_video_context, (void**)&d->vctx))
+            RETRO_GUID_REF(d3d11vd_iid_video_context), (void**)&d->vctx))
       && SUCCEEDED(d->dev->lpVtbl->CheckFeatureSupport(d->dev,
             D3D11_FEATURE_D3D11_OPTIONS4, &opt4, sizeof(opt4)))
       && opt4.ExtendedNV12SharedTextureSupported;
@@ -406,7 +407,7 @@ static bool d3d11vd_make_dpb_storage(d3d11vd_dec_t *d, unsigned min_targets)
       IDXGIResource1 *res = NULL;
       HRESULT hr;
       if (FAILED(d->dpb->lpVtbl->QueryInterface(d->dpb,
-               &d3d11vd_iid_dxgi_resource1, (void**)&res))) return false;
+               RETRO_GUID_REF(d3d11vd_iid_dxgi_resource1), (void**)&res))) return false;
       hr = res->lpVtbl->CreateSharedHandle(res, NULL,
             DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, NULL, &d->dpb_handle);
       D3D11VD_RELEASE(res);
@@ -487,7 +488,7 @@ static bool d3d11vd_shared_fence(ID3D11Device5 *dev5, ID3D11Fence **f,
       HANDLE *h)
 {
    return SUCCEEDED(dev5->lpVtbl->CreateFence(dev5, 0,
-            D3D11_FENCE_FLAG_SHARED, &d3d11vd_iid_fence, (void**)f))
+            D3D11_FENCE_FLAG_SHARED, RETRO_GUID_REF(d3d11vd_iid_fence), (void**)f))
       && SUCCEEDED((*f)->lpVtbl->CreateSharedHandle(*f, NULL, GENERIC_ALL,
             NULL, h));
 }
@@ -502,7 +503,7 @@ static bool d3d11vd_make_outputs(d3d11vd_dec_t *d)
    bool ok             = false;
    unsigned o;
 
-   if (FAILED(d->dev->lpVtbl->QueryInterface(d->dev, &d3d11vd_iid_device5,
+   if (FAILED(d->dev->lpVtbl->QueryInterface(d->dev, RETRO_GUID_REF(d3d11vd_iid_device5),
          (void**)&dev5)))
       return false;
    desc.Width              = d->visible_w;
@@ -528,7 +529,7 @@ static bool d3d11vd_make_outputs(d3d11vd_dec_t *d)
          if (FAILED(d->dev->lpVtbl->CreateTexture2D(d->dev, &desc, NULL,
                &d->out[o]))) goto end;
          if (FAILED(d->out[o]->lpVtbl->QueryInterface(d->out[o],
-               &d3d11vd_iid_dxgi_resource1, (void**)&res))) goto end;
+               RETRO_GUID_REF(d3d11vd_iid_dxgi_resource1), (void**)&res))) goto end;
          hr = res->lpVtbl->CreateSharedHandle(res, NULL,
                DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, NULL,
                &d->out_handle[o]);
@@ -1437,7 +1438,7 @@ bool d3d11_video_decode_init_formats(void *device, unsigned formats)
    bool ok;
 
    if (     d3d11vd.up || !dev
-         || FAILED(dev->lpVtbl->QueryInterface(dev, &d3d11vd_iid_dxgi_device,
+         || FAILED(dev->lpVtbl->QueryInterface(dev, RETRO_GUID_REF(d3d11vd_iid_dxgi_device),
                (void**)&dxgi)))
       return false;
    dxgi->lpVtbl->GetAdapter(dxgi, &adapter);

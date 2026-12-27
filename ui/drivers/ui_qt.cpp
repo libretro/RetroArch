@@ -5102,7 +5102,7 @@ static enum msg_hash_enums qt_updater_entry_at(const menu_rows_t *list,
    if (cbs)
       for (j = 0; j < ARRAY_SIZE(qt_updater_entries); j++)
          if (cbs->enum_idx == qt_updater_entries[j])
-            return cbs->enum_idx;
+            return static_cast<msg_hash_enums>(cbs->enum_idx);
    return MSG_UNKNOWN;
 }
 

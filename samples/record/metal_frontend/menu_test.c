@@ -39,12 +39,12 @@ static void *dummy_init(const struct record_params *params)
    (void)params;
    return NULL;
 }
-const record_driver_t record_metal = {dummy_init,NULL,NULL,NULL,NULL,"metal", NULL, NULL};
-const record_driver_t record_nvenc = {dummy_init,NULL,NULL,NULL,NULL,"nvenc", NULL, NULL};
-const record_driver_t record_mediacodec = {dummy_init,NULL,NULL,NULL,NULL,"mediacodec", NULL, NULL};
-static const record_driver_t ffmpeg = {dummy_init,NULL,NULL,NULL,NULL,"ffmpeg", NULL, NULL};
-static const record_driver_t avf = {dummy_init,NULL,NULL,NULL,NULL,"avfoundation", NULL, NULL};
-static const record_driver_t wav = {dummy_init,NULL,NULL,NULL,NULL,"wav", NULL, NULL};
+const record_driver_t record_metal = {dummy_init,NULL,NULL,NULL,NULL,"metal", NULL, NULL, NULL};
+const record_driver_t record_nvenc = {dummy_init,NULL,NULL,NULL,NULL,"nvenc", NULL, NULL, NULL};
+const record_driver_t record_mediacodec = {dummy_init,NULL,NULL,NULL,NULL,"mediacodec", NULL, NULL, NULL};
+static const record_driver_t ffmpeg = {dummy_init,NULL,NULL,NULL,NULL,"ffmpeg", NULL, NULL, NULL};
+static const record_driver_t avf = {dummy_init,NULL,NULL,NULL,NULL,"avfoundation", NULL, NULL, NULL};
+static const record_driver_t wav = {dummy_init,NULL,NULL,NULL,NULL,"wav", NULL, NULL, NULL};
 const record_driver_t *record_drivers[] = {
    &record_metal,&record_nvenc,&record_mediacodec,&ffmpeg,&avf,&wav,NULL
 };

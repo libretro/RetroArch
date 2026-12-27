@@ -8,8 +8,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../../../record/record_pyrowave_metal.h"
+#include "pyrowave_compare.h"
+/* the source, of this run's tools, and the binaries that ship */
 #define RPYROWAVE_SHADER_METAL
 #include <rpyrowave_shaders.h>
+#undef RPYROWAVE_SHADER_METAL
+#define RPYROWAVE_SHADER_AIR_MACOS
+#include "../../../libretro-common/formats/pyrowave/shaders/rpyrowave_shaders.h"
 
 static double metal_native_half(uint16_t value)
 {
@@ -20,35 +25,6 @@ static double metal_native_half(uint16_t value)
    return value & 32768 ? -result : result;
 }
 
-static double metal_native_clip(double value)
-{
-   return value < 0.0 ? 0.0 : value > 1.0 ? 1.0 : value;
-}
-
-static double metal_native_sample(const rpyrowave_image_t *image, int x, int y, unsigned component)
-{
-   unsigned shift = component ? 1 : 0;
-   if (x < 0) x = 0;
-   if (y < 0) y = 0;
-   if ((unsigned)x >= image->sequence.width >> shift) x = (int)(image->sequence.width >> shift) - 1;
-   if ((unsigned)y >= image->sequence.height >> shift) y = (int)(image->sequence.height >> shift) - 1;
-   return image->planes[component][y * image->stride + x];
-}
-
-static double metal_native_chroma(const rpyrowave_image_t *image, unsigned x, unsigned y, unsigned component)
-{
-   double cx = x * 0.5 - 0.25;
-   double cy = y * 0.5 - 0.25;
-   int ix = (int)floor(cx);
-   int iy = (int)floor(cy);
-   double wx = cx - ix;
-   double wy = cy - iy;
-   return (1.0 - wy) * ((1.0 - wx) * metal_native_sample(image, ix, iy, component)
-         + wx * metal_native_sample(image, ix + 1, iy, component))
-      + wy * ((1.0 - wx) * metal_native_sample(image, ix, iy + 1, component)
-         + wx * metal_native_sample(image, ix + 1, iy + 1, component));
-}
-
 static int metal_native_compare(const rpyrowave_image_t *image, const void *data, size_t pitch, double *maximum)
 {
    unsigned x;
@@ -57,15 +33,9 @@ static int metal_native_compare(const rpyrowave_image_t *image, const void *data
       for (x = 0; x < image->sequence.width; x++)
       {
          const uint16_t *pixel = (const uint16_t*)((const uint8_t*)data + y * pitch) + x * 4;
-         double luma = metal_native_sample(image, (int)x, (int)y, 0);
-         double cb = metal_native_chroma(image, x, y, 1) - 128.0 / 255.0;
-         double cr = metal_native_chroma(image, x, y, 2) - 128.0 / 255.0;
          double expected[4];
          unsigned component;
-         expected[0] = luma + 1.5748 * cr;
-         expected[2] = luma + 1.8556 * cb;
-         expected[1] = (luma - 0.2126 * expected[0] - 0.0722 * expected[2]) / 0.7152;
-         expected[3] = 1.0;
+         metal_native_expected(image, x, y, expected);
          for (component = 0; component < 4; component++)
          {
             double difference = fabs(metal_native_half(pixel[component]) - metal_native_clip(expected[component]));
@@ -80,50 +50,10 @@ static int metal_native_compare(const rpyrowave_image_t *image, const void *data
    return 1;
 }
 
-static int metal_native_encoder_compare(const rpyrowave_image_t *image, const float *rgb,
-      unsigned stride, double *maximum)
-{
-   unsigned component;
-   for (component = 0; component < 3; component++)
-   {
-      unsigned shift = component ? 1 : 0;
-      unsigned x;
-      unsigned y;
-      for (y = 0; y < image->sequence.height >> shift; y++)
-         for (x = 0; x < image->sequence.width >> shift; x++)
-         {
-            double channels[3] = { 0.0, 0.0, 0.0 };
-            double luma;
-            double expected;
-            double difference;
-            unsigned dx;
-            unsigned dy;
-            unsigned channel;
-            for (dy = 0; dy <= shift; dy++)
-               for (dx = 0; dx <= shift; dx++)
-                  for (channel = 0; channel < 3; channel++)
-                     channels[channel] += rgb[((3 + (y << shift) + dy) * stride
-                           + 2 + (x << shift) + dx) * 4 + channel] / (shift ? 4.0 : 1.0);
-            luma = 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
-            expected = component == 0 ? luma : component == 1
-               ? 128.0 / 255.0 + (channels[2] - luma) / 1.8556
-               : 128.0 / 255.0 + (channels[0] - luma) / 1.5748;
-            difference = fabs(image->planes[component][y * image->stride + x] - metal_native_clip(expected));
-            if (!(difference < 0.003))
-            {
-               fprintf(stderr, "Metal encoded source differs at %u,%u,%u: %.9f\n", x, y, component, difference);
-               return 0;
-            }
-            if (difference > *maximum) *maximum = difference;
-         }
-   }
-   return 1;
-}
-
 #define METAL_NATIVE_CHECK(expr) do { if (!(expr)) { fprintf(stderr, "Native Metal failed line %u: %s\n", \
    (unsigned)__LINE__, #expr); goto end; } } while (0)
 
-static int metal_native_run(id<MTLDevice> device, unsigned width, unsigned height, unsigned count)
+static int metal_native_run(id<MTLDevice> device, bool air, unsigned width, unsigned height, unsigned count)
 {
    static const uint8_t missing_sign[12] = { 1, 0, 3, 0, 128, 0, 0, 0, 1, 0, 0, 255 };
    record_pyrowave_metal_config_t config;
@@ -178,9 +108,12 @@ static int metal_native_run(id<MTLDevice> device, unsigned width, unsigned heigh
       mipmapLevel:0 withBytes:rgb bytesPerRow:texture_width * 4 * sizeof(float)];
    config.device = (__bridge void*)device;
    config.queue = (__bridge void*)queue;
-   config.shaders[0] = rpyrowave_shader_color_metal;
-   config.shaders[1] = rpyrowave_shader_dwt_metal;
-   config.shaders[2] = rpyrowave_shader_packet_metal;
+   config.shaders[0] = air ? (const void*)rpyrowave_shader_color_air : rpyrowave_shader_color_metal;
+   config.shaders[1] = air ? (const void*)rpyrowave_shader_dwt_air : rpyrowave_shader_dwt_metal;
+   config.shaders[2] = air ? (const void*)rpyrowave_shader_packet_air : rpyrowave_shader_packet_metal;
+   config.shader_bytes[0] = air ? sizeof(rpyrowave_shader_color_air) : sizeof(rpyrowave_shader_color_metal) - 1;
+   config.shader_bytes[1] = air ? sizeof(rpyrowave_shader_dwt_air) : sizeof(rpyrowave_shader_dwt_metal) - 1;
+   config.shader_bytes[2] = air ? sizeof(rpyrowave_shader_packet_air) : sizeof(rpyrowave_shader_packet_metal) - 1;
    config.sequence.width = width;
    config.sequence.height = height;
    config.maximum_bytes = 262144;
@@ -271,8 +204,8 @@ static int metal_native_run(id<MTLDevice> device, unsigned width, unsigned heigh
    encoder = NULL;
    METAL_NATIVE_CHECK(record_pyrowave_metal_free(decoder));
    decoder = NULL;
-   printf("Native Metal %ux%u: %u GPU encodes/decodes, malformed-body rejection, source %.9f, RGB %.9f PASS\n",
-         width, height, count, source_maximum, maximum);
+   printf("Native Metal, %s, %ux%u: %u GPU encodes/decodes, malformed-body rejection, source %.9f, RGB %.9f PASS\n",
+         air ? "binary" : "source", width, height, count, source_maximum, maximum);
    success = 1;
 end:
    if (encoder) record_pyrowave_metal_free(encoder);
@@ -293,7 +226,9 @@ int main(void)
          return 77;
       }
       printf("Native Metal device: %s\n", device.name.UTF8String);
-      if (!metal_native_run(device, 130, 98, 12) || !metal_native_run(device, 1920, 1080, 2)) return EXIT_FAILURE;
+      if (!metal_native_run(device, false, 130, 98, 12) || !metal_native_run(device, false, 1920, 1080, 2)
+            || !metal_native_run(device, true, 130, 98, 12) || !metal_native_run(device, true, 1920, 1080, 2))
+         return EXIT_FAILURE;
    }
    return EXIT_SUCCESS;
 }

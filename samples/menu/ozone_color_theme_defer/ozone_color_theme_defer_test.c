@@ -43,6 +43,7 @@
 #include "../../../menu/menu_driver.h"
 #include "../../../gfx/video_driver.h"
 #include "../../../frontend/frontend_driver.h"
+#include "../../sample_fixture.h"
 
 static unsigned failures = 0;
 
@@ -85,7 +86,6 @@ static void one_frame_and_render(void)
 int main(int argc, char *argv[])
 {
    char fixture_dir[512];
-   char cmd[700];
    static char cfg_path[640];
    char *rarch_argv[8];
    int rarch_argc = 0;
@@ -94,10 +94,7 @@ int main(int argc, char *argv[])
    (void)argc;
    (void)argv;
 
-   snprintf(fixture_dir, sizeof(fixture_dir),
-         "/tmp/ozone_theme_%ld", (long)getpid());
-   snprintf(cmd, sizeof(cmd), "mkdir -p %s", fixture_dir);
-   if (system(cmd) != 0)
+   if (!sample_fixture_make(fixture_dir, sizeof(fixture_dir), "ozone_theme"))
       return 1;
 
    rarch_argv[rarch_argc++] = (char*)"retroarch";
@@ -207,8 +204,7 @@ int main(int argc, char *argv[])
             DEFAULT_OZONE_COLOR_THEME),
          "setting drifted after quiescing");
 
-   snprintf(cmd, sizeof(cmd), "rm -rf %s", fixture_dir);
-   if (system(cmd) != 0) { /* fixture dir left behind; harmless */ }
+   sample_fixture_remove(fixture_dir);
 
    if (failures)
    {

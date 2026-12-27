@@ -4,18 +4,42 @@
 #ifndef GFX_MEDIA_CONTROLS_H
 #define GFX_MEDIA_CONTROLS_H
 #include "gfx_thumbnail.h"
-#include <retro_atomic.h>
+#include "gfx_media_slots.h"
 
 struct gfx_anim_preview;
 struct gfx_anim_preview_audio_track;
 
 typedef struct gfx_media_rect { int x, y, w, h; } gfx_media_rect_t;
+/* Stable slots independent of the playback provider's optional actions. */
+enum gfx_media_slot
+{
+   MEDIA_SLOT_PLAY, MEDIA_SLOT_BACK, MEDIA_SLOT_FORWARD, MEDIA_SLOT_STOP,
+   MEDIA_SLOT_PREVIOUS, MEDIA_SLOT_NEXT, MEDIA_SLOT_SETTINGS,
+   MEDIA_SLOT_AUDIO, MEDIA_SLOT_CC, MEDIA_SLOT_SHADER,
+   MEDIA_SLOT_TIMELINE, MEDIA_SLOT_CLOCK, MEDIA_SLOT_TRACK,
+   MEDIA_SLOT_SHORTCUT, MEDIA_SLOT_SHORTCUT_2, MEDIA_SLOT_SHORTCUT_3,
+   MEDIA_SLOT_COUNT
+};
+#define MEDIA_SHORTCUTS (MEDIA_SLOT_COUNT - MEDIA_SLOT_SHORTCUT)
+#define MEDIA_BUTTON_CAPACITY (10 + MEDIA_SHORTCUTS)
+#define MEDIA_SLOT_HIDDEN (1u << 30)
 typedef struct gfx_media_layout
 {
-   gfx_media_rect_t panel, timeline, buttons[10];
+   gfx_media_rect_t panel, timeline, buttons[MEDIA_BUTTON_CAPACITY];
+   gfx_media_rect_t clock, track;
+   unsigned style;
+   bool custom;
    int unit;
-   unsigned button_count;
+   /* Keep native indices stable for the provider's optional actions. */
+   unsigned button_count, shortcut_count;
+   unsigned char binding[MEDIA_SHORTCUTS];
+   unsigned short interval[MEDIA_SHORTCUTS];
+   bool top;
 } gfx_media_layout_t;
+#define GFX_MEDIA_COUNT(l) ((l).button_count + (l).shortcut_count)
+#define GFX_MEDIA_BINDING(l,i) ((i) < (l).button_count ? (i) : (l).binding[(i)-(l).button_count])
+#define GFX_MEDIA_INTERVAL(l,i) ((i) < (l).button_count ? 0u : (l).interval[(i)-(l).button_count])
+
 enum gfx_media_action
 {
    GFX_MEDIA_ACTIVATE, GFX_MEDIA_PREVIOUS, GFX_MEDIA_NEXT,
@@ -54,7 +78,10 @@ typedef struct gfx_media_target
    int audio_track_index;
    unsigned directions;
    bool subtitle_tracks;
-   bool docked, compact_captions;
+   bool docked, compact_captions, controls_top;
+   unsigned placement[MEDIA_SLOT_COUNT], style;
+   unsigned shortcut[MEDIA_SHORTCUTS]; /* Low four bits: action. Remaining bits: seek seconds. */
+   unsigned queue_position, queue_count;
    bool (*dvd_command)(void *user, unsigned buttons);
 } gfx_media_target_t;
 
@@ -70,6 +97,7 @@ typedef struct gfx_media_controls
    bool pan_capture, pan_moved;
    float pan_x, pan_y; /* Fraction of available travel, -1 to +1. */
    unsigned seek_seconds, hide_seconds;
+   unsigned scale_percent; /* Zero uses the original automatic sizing. */
    bool configured, subtitle_requested, subtitle_active, mouse_tip;
    bool suppress_hover;
    bool settings_preview, statusbars_hidden, external_image;
@@ -77,7 +105,6 @@ typedef struct gfx_media_controls
 } gfx_media_controls_t;
 
 /* Value snapshots, including bounded text, cross to a video/render thread.
- * Three bounded slot attempts; a busy producer keeps its previous frame.
  * Single producer and single consumer. Zero-initialize once. Never reset this mailbox while a reader runs. */
 typedef struct gfx_media_view
 {
@@ -89,6 +116,7 @@ typedef struct gfx_media_view
    unsigned focus;
    unsigned seek_seconds;
    unsigned directions;
+   unsigned queue_position, queue_count;
    unsigned audio_track_number;
    int hover;
    bool visible, row_focus, dragging, subtitle_tracks, button_pressed;
@@ -120,7 +148,7 @@ static INLINE float gfx_media_image_scale(const gfx_media_view_t *view)
 typedef struct gfx_media_mailbox
 {
    gfx_media_view_t views[3];
-   retro_atomic_int_t states[3];
+   gfx_media_slots_t slots;
 } gfx_media_mailbox_t;
 RETRO_BEGIN_DECLS
 
@@ -142,6 +170,12 @@ void gfx_media_controls_configure(gfx_media_controls_t *c,
 void gfx_media_controls_cancel(gfx_media_controls_t *c);
 /* Discard a pending release without changing gamepad focus. */
 void gfx_media_controls_cancel_pointer(gfx_media_controls_t *c);
+/* Supply a zero-initialized or previously used layout. */
+void gfx_media_place(gfx_media_rect_t *rect, unsigned value, int width, int height);
+bool gfx_media_preview_layout(gfx_media_layout_t *layout, unsigned width,
+      unsigned height, unsigned scale, bool top);
+/* Reevaluate idle visibility without rebuilding the layout. */
+void gfx_media_controls_visibility(gfx_media_controls_t *c, int64_t now);
 bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t *target,
       unsigned width, unsigned height, int64_t now);
 bool gfx_media_controls_action(gfx_media_controls_t *c,

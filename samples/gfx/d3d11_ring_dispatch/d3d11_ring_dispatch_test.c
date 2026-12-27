@@ -39,6 +39,10 @@ video_driver_state_t *video_state_get_ptr(void) { return &fake_video_st; }
 settings_t *config_get_ptr(void) { return &fake_settings; }
 void video_thread_call_on_waiter(void (*fn)(void*), void *data) { fn(data); }
 void video_thread_main_pump(void) { }
+/* No context driver: D3D11 has none */
+bool video_context_driver_get_flags(gfx_ctx_flags_t *flags) { return false; }
+void video_context_driver_release_current(void) { }
+void video_context_driver_bind_hw_render(bool enable) { }
 void RARCH_LOG(const char *fmt, ...) { (void)fmt; }
 void RARCH_ERR(const char *fmt, ...) { (void)fmt; }
 

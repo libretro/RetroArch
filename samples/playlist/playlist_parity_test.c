@@ -48,6 +48,7 @@
 #include <file/file_path.h>
 
 #include "../../playlist.h"
+#include "../../menu/menu_rows.h"
 #include "../../verbosity.h"
 
 /* ------------------------------------------------------------------ */
@@ -89,6 +90,13 @@ void frontend_driver_detach_console(void) { }
 
 static char fixture_dir[256];
 static unsigned failures = 0;
+static bool count_lookup_malloc;
+static bool deny_lookup_malloc;
+static unsigned denied_lookup_malloc;
+static bool deny_lookup_calloc;
+static unsigned denied_lookup_calloc;
+static unsigned lookup_calloc_calls;
+static unsigned lookup_malloc_calls;
 
 #define CHECK(cond, ...) \
    do { \
@@ -307,6 +315,8 @@ static void lane_json_full(void)
    char path[512];
    playlist_config_t config;
    playlist_t *pl = NULL;
+   playlist_lend_t *original, *edited;
+   struct playlist_entry update = {0};
 
    snprintf(path, sizeof(path), "%s/full.lpl", fixture_dir);
    CHECK(write_whole(path, json_full), "fixture write");
@@ -317,7 +327,26 @@ static void lane_json_full(void)
    if (!pl)
       return;
    check_json_full_contents(pl, "json full");
+   original = playlist_lend(pl);
+   update.label = (char*)"Edited";
+   playlist_update(pl, 0, &update);
+   edited = playlist_lend(pl);
    playlist_free(pl);
+   CHECK(original && original->count == 3 && !original->own
+         && streq(original->rows[0].label, "Game One")
+         && streq(original->rows[0].crc32, "AABBCCDD|crc")
+         && !original->rows[1].label && !original->rows[2].path,
+         "loaded snapshot survives edit and playlist teardown");
+   CHECK(edited && edited->count == 3 && edited->own
+         && streq(edited->rows[0].label, "Edited")
+         && streq(edited->rows[0].core_path, "/cores/core_a.so")
+         && streq(edited->rows[0].db_name, "Nintendo - SNES.lpl"),
+         "edited snapshot keeps both copied and borrowed strings");
+   playlist_lend_free(original);
+   CHECK(edited && edited->count == 3
+         && streq(edited->rows[0].path, "/games/snes/Game One.sfc"),
+         "edited snapshot retains its own reference");
+   playlist_lend_free(edited);
    if (failures == had)
       fprintf(stderr, "[pass] json full-schema lane\n");
 }
@@ -2030,6 +2059,442 @@ done:
       fprintf(stderr, "[pass] dedup pushes resolve each path once and match\n");
 }
 
+static void dedup_release_run(void *userdata)
+{
+   playlist_dedup_free((playlist_dedup_t*)userdata);
+}
+
+/* Shared path IDs must survive either owner's cleanup, entry replacement
+ * and eviction. Include both archive aliasing and separate member paths. */
+static void lane_dedup_id_lifetimes(void)
+{
+   unsigned had = failures;
+   unsigned mode;
+   for (mode = 0; mode < 5; mode++)
+   {
+      playlist_config_t config;
+      playlist_t *pl;
+      playlist_dedup_t *dedup;
+      struct playlist_entry e;
+      char target[512];
+      unsigned i;
+      snprintf(target, sizeof(target), "%s/id_lifetime_%u.lpl", fixture_dir, mode);
+      config_defaults(&config, target);
+      config.capacity = mode == 4 ? 1000 : 3;
+      pl = playlist_init(&config);
+      dedup = playlist_dedup_init();
+      CHECK(pl && dedup, "ID lifetime: setup");
+      if (!pl || !dedup)
+      {
+         playlist_free(pl);
+         playlist_dedup_free(dedup);
+         continue;
+      }
+      playlist_dedup_seed_step(dedup, pl, NULL, NULL);
+      memset(&e, 0, sizeof(e));
+      e.core_path = (char*)"DETECT";
+      e.core_name = (char*)"DETECT";
+      for (i = 0; i < (mode == 1 || mode == 4 ? 1000 : 30); i++)
+      {
+         char path[128];
+         snprintf(path, sizeof(path), i % 3 == 0 ? "/games/shared/%u.zip"
+               : i % 3 == 1 ? "/games/shared/%u.zip#member.bin"
+               : "/games/shared/%u.bin", i);
+         e.path = path;
+         CHECK(!playlist_dedup_check_add(dedup, pl, path, true),
+               "ID lifetime: unique path");
+         CHECK(playlist_push_unchecked_dedup(pl, &e, dedup),
+               "ID lifetime: insert");
+         if (mode == 2)
+            playlist_delete_index(pl, 0);
+      }
+      if (mode == 4)
+      {
+         sthread_t *thread = sthread_create(dedup_release_run, dedup);
+         CHECK(thread != NULL, "ID lifetime: release thread");
+         if (thread)
+         {
+            playlist_free(pl);
+            pl = NULL;
+            sthread_join(thread);
+            dedup = NULL;
+         }
+      }
+      else if (mode == 0)
+      {
+         const struct playlist_entry *entry = NULL;
+         playlist_dedup_free(dedup);
+         dedup = NULL;
+         CHECK(playlist_entry_exists(pl, "/games/shared/29.bin"),
+               "ID lifetime: entry survives index");
+         playlist_get_index(pl, 0, &entry);
+         CHECK(entry && entry->path_id && entry->path_id->real_path,
+               "ID lifetime: retained ID");
+      }
+      else
+      {
+         if (mode == 3)
+         {
+            e.path = (char*)"/games/shared/replaced.bin";
+            playlist_update(pl, 0, &e);
+         }
+         playlist_clear(pl);
+         CHECK(playlist_dedup_check_add(dedup, pl,
+                  "/games/shared/27.zip", false),
+               "ID lifetime: index survives removed entries");
+      }
+      playlist_free(pl);
+      playlist_dedup_free(dedup);
+   }
+   if (failures == had)
+      fprintf(stderr, "[pass] shared path ID lifetimes\n");
+}
+
+void *__real_calloc(size_t count, size_t size);
+
+void *__wrap_calloc(size_t count, size_t size)
+{
+   if (deny_lookup_calloc)
+   {
+      denied_lookup_calloc++;
+      return NULL;
+   }
+   if (count_lookup_malloc)
+      lookup_calloc_calls++;
+   return __real_calloc(count, size);
+}
+
+void *__real_malloc(size_t size);
+
+void *__wrap_malloc(size_t size)
+{
+   if (deny_lookup_malloc)
+   {
+      denied_lookup_malloc++;
+      return NULL;
+   }
+   if (count_lookup_malloc)
+      lookup_malloc_calls++;
+   return __real_malloc(size);
+}
+
+static void lane_path_lookup_views(void)
+{
+   static const char *paths[] = { "/games/views/a.zip",
+      "/games/views/a.zip#x.bin", "/games/views/a.zip#y.bin",
+      "/games/views/ab.zip", "/games/views/ab.zip#x.bin" };
+   unsigned had = failures;
+   unsigned fuzzy, i, j;
+   for (fuzzy = 0; fuzzy < 2; fuzzy++)
+      for (i = 0; i < 5; i++)
+      {
+         playlist_config_t config;
+         playlist_t *pl;
+         playlist_dedup_t *dedup;
+         struct playlist_entry e;
+         char target[512];
+         snprintf(target, sizeof(target), "%s/view_%u_%u.lpl", fixture_dir, fuzzy, i);
+         config_defaults(&config, target);
+         config.fuzzy_archive_match = fuzzy != 0;
+         pl = playlist_init(&config);
+         dedup = playlist_dedup_init();
+         CHECK(pl && dedup, "lookup views: setup");
+         if (!pl || !dedup)
+         {
+            playlist_free(pl);
+            playlist_dedup_free(dedup);
+            continue;
+         }
+         memset(&e, 0, sizeof(e));
+         e.path = (char*)paths[i];
+         e.core_path = (char*)"DETECT";
+         e.core_name = (char*)"DETECT";
+         playlist_dedup_seed_step(dedup, pl, NULL, NULL);
+         CHECK(!playlist_dedup_check_add(dedup, pl, e.path, true),
+               "lookup views: new path");
+         CHECK(playlist_push_unchecked_dedup(pl, &e, dedup),
+               "lookup views: insert view into owned storage");
+         for (j = 0; j < 5; j++)
+         {
+            const struct playlist_entry *found = NULL;
+            bool expected = i == j || (fuzzy && (
+                     (i == 0 && (j == 1 || j == 2))
+                  || (j == 0 && (i == 1 || i == 2))
+                  || (i == 3 && j == 4) || (i == 4 && j == 3)));
+            bool exists, indexed;
+            lookup_malloc_calls = 0;
+            count_lookup_malloc = true;
+            exists = playlist_entry_exists(pl, paths[j]);
+            playlist_get_index_by_path(pl, paths[j], &found);
+            indexed = playlist_dedup_check_add(dedup, pl, paths[j], false);
+            if (expected)
+               indexed = indexed && playlist_dedup_check_add(dedup, pl, paths[j], true);
+            count_lookup_malloc = false;
+            CHECK(lookup_malloc_calls == 0, "lookup views: %u temporary allocations",
+                  lookup_malloc_calls);
+            CHECK(exists == expected,
+                  "lookup views: exists %u/%u/%u", fuzzy, i, j);
+            CHECK((found != NULL) == expected,
+                  "lookup views: get %u/%u/%u", fuzzy, i, j);
+            CHECK(indexed == expected,
+                  "lookup views: index %u/%u/%u", fuzzy, i, j);
+         }
+         {
+            const struct playlist_entry *entry = NULL;
+            playlist_get_index(pl, 0, &entry);
+            lookup_malloc_calls = 0;
+            count_lookup_malloc = true;
+            if (entry)
+               playlist_delete_by_path(pl, entry->path);
+            count_lookup_malloc = false;
+            CHECK(lookup_malloc_calls == 0, "lookup views: delete temporary allocation");
+            CHECK(playlist_size(pl) == 0, "lookup views: delete borrowed entry path");
+         }
+         playlist_dedup_free(dedup);
+         dedup = playlist_dedup_init();
+         CHECK(dedup != NULL, "lookup views: fresh failure index");
+         playlist_dedup_seed_step(dedup, pl, NULL, NULL);
+         e.path = (char*)"/games/views/new.bin";
+         denied_lookup_malloc = 0;
+         deny_lookup_malloc = true;
+         CHECK(!playlist_dedup_check_add(dedup, pl, e.path, true),
+               "lookup views: failed owned ID copy");
+         deny_lookup_malloc = false;
+         CHECK(denied_lookup_malloc != 0, "lookup views: ID allocation denied");
+         CHECK(playlist_push_unchecked_dedup(pl, &e, dedup),
+               "lookup views: fallback push after ID allocation failure");
+         CHECK(playlist_dedup_check_add(dedup, pl, e.path, false),
+               "lookup views: fallback index includes inserted path");
+         playlist_dedup_free(dedup);
+         playlist_free(pl);
+      }
+   if (failures == had)
+      fprintf(stderr, "[pass] temporary path lookup views\n");
+}
+
+static void lane_dedup_id_blocks(void)
+{
+   unsigned had = failures;
+   unsigned i;
+   playlist_config_t config;
+   playlist_t *pl;
+   playlist_dedup_t *dedup, *seeded;
+   struct playlist_entry e;
+   char target[512];
+   snprintf(target, sizeof(target), "%s/id_blocks.lpl", fixture_dir);
+   config_defaults(&config, target);
+   config.capacity = 2048;
+   pl = playlist_init(&config);
+   dedup = playlist_dedup_init();
+   seeded = playlist_dedup_init();
+   CHECK(pl && dedup && seeded, "ID blocks: setup");
+   if (!pl || !dedup || !seeded)
+      goto done;
+   playlist_dedup_seed_step(dedup, pl, NULL, NULL);
+   memset(&e, 0, sizeof(e));
+   e.core_path = (char*)"DETECT";
+   e.core_name = (char*)"DETECT";
+   lookup_malloc_calls = 0;
+   count_lookup_malloc = true;
+   for (i = 0; i < 1000; i++)
+   {
+      char path[128];
+      snprintf(path, sizeof(path), "/games/blocks/%u.zip#member.bin", i);
+      e.path = path;
+      CHECK(!playlist_dedup_check_add(dedup, pl, path, true), "ID blocks: unique");
+      CHECK(playlist_push_unchecked_dedup(pl, &e, dedup), "ID blocks: insert");
+   }
+   count_lookup_malloc = false;
+   CHECK(lookup_malloc_calls < 128, "ID blocks: %u mallocs for 1000 entries",
+         lookup_malloc_calls);
+   e.path = (char*)"/games/blocks/standalone.bin";
+   CHECK(!playlist_dedup_check_add(dedup, pl, e.path, true), "ID blocks: standalone path");
+   CHECK(playlist_push_unchecked(pl, &e), "ID blocks: standalone insert");
+   {
+      char path[PATH_MAX_LENGTH];
+      const struct playlist_entry *entry = NULL;
+      size_t prefix = sizeof(path) - 24;
+      memset(path, 'a', prefix);
+      path[0] = '/';
+      for (i = 8; i < prefix; i += 8)
+         path[i] = '/';
+      strlcpy(path + prefix, "set.zip#member.rom", sizeof(path) - prefix);
+      e.path = path;
+      CHECK(!playlist_dedup_check_add(dedup, pl, path, true), "ID blocks: long path");
+      CHECK(playlist_push_unchecked_dedup(pl, &e, dedup), "ID blocks: long insert");
+      playlist_get_index(pl, 0, &entry);
+      CHECK(entry && entry->path_id && entry->path_id->archive_path
+            && !strchr(entry->path_id->archive_path, '#'),
+            "ID blocks: oversized ID owns its archive prefix");
+      CHECK(playlist_entry_exists(pl, path), "ID blocks: long path lookup");
+   }
+   lookup_malloc_calls = 0;
+   count_lookup_malloc = true;
+   playlist_dedup_seed_step(seeded, pl, NULL, NULL);
+   count_lookup_malloc = false;
+   CHECK(lookup_malloc_calls == 0, "ID blocks: seeding copied %u cached IDs",
+         lookup_malloc_calls);
+   playlist_dedup_free(dedup);
+   dedup = NULL;
+   CHECK(playlist_entry_exists(pl, "/games/blocks/0.zip#member.bin"),
+         "ID blocks: playlist survives original index");
+   playlist_clear(pl);
+   CHECK(playlist_dedup_check_add(seeded, pl,
+            "/games/blocks/999.zip#member.bin", false),
+         "ID blocks: second index survives entries and original index");
+   CHECK(playlist_dedup_check_add(seeded, pl, "/games/blocks/standalone.bin", false),
+         "ID blocks: retained standalone ID survives entry cleanup");
+
+   /* Keep one populated block alive, then deny its successor. */
+   playlist_dedup_free(seeded);
+   seeded = playlist_dedup_init();
+   CHECK(seeded != NULL, "ID blocks: failure index");
+   playlist_dedup_seed_step(seeded, pl, NULL, NULL);
+   e.path = (char*)"/games/blocks/first.bin";
+   CHECK(!playlist_dedup_check_add(seeded, pl, e.path, true), "ID blocks: first");
+   CHECK(playlist_push_unchecked_dedup(pl, &e, seeded), "ID blocks: first insert");
+   denied_lookup_malloc = 0;
+   for (i = 0; i < 1000 && !denied_lookup_malloc; i++)
+   {
+      char path[128];
+      snprintf(path, sizeof(path), "/games/blocks/fill_%u.bin", i);
+      e.path = path;
+      deny_lookup_malloc = true;
+      CHECK(!playlist_dedup_check_add(seeded, pl, path, true), "ID blocks: fill");
+      deny_lookup_malloc = false;
+      CHECK(playlist_push_unchecked_dedup(pl, &e, seeded), "ID blocks: fill insert");
+      CHECK(playlist_dedup_check_add(seeded, pl, path, false),
+            "ID blocks: fallback includes inserted entry");
+   }
+   CHECK(denied_lookup_malloc != 0, "ID blocks: successor allocation denied");
+   playlist_dedup_free(seeded);
+   seeded = NULL;
+   CHECK(playlist_entry_exists(pl, "/games/blocks/first.bin"),
+         "ID blocks: old block survives degradation and index cleanup");
+done:
+   playlist_dedup_free(dedup);
+   playlist_dedup_free(seeded);
+   playlist_free(pl);
+   if (failures == had)
+      fprintf(stderr, "[pass] pooled path IDs, seeding and failed block growth\n");
+}
+
+static void lane_dedup_uncached_seed_blocks(void)
+{
+   unsigned had = failures;
+   playlist_config_t config;
+   playlist_t *pl;
+   playlist_dedup_t *dedup;
+   char target[512];
+   char *doc = big_fixture_doc(1000, "/games");
+   CHECK(doc != NULL, "seed blocks: document");
+   if (!doc)
+      return;
+   snprintf(target, sizeof(target), "%s/seed_blocks.lpl", fixture_dir);
+   CHECK(write_whole(target, doc), "seed blocks: write");
+   free(doc);
+   config_defaults(&config, target);
+   config.capacity = 2048;
+   pl = playlist_init(&config);
+   dedup = playlist_dedup_init();
+   CHECK(pl && dedup, "seed blocks: setup");
+   if (pl && dedup)
+   {
+      lookup_malloc_calls = 0;
+      lookup_calloc_calls = 0;
+      count_lookup_malloc = true;
+      playlist_dedup_seed_step(dedup, pl, NULL, NULL);
+      count_lookup_malloc = false;
+      CHECK(lookup_malloc_calls < 128, "seed blocks: %u mallocs for 1000 uncached IDs",
+            lookup_malloc_calls);
+      CHECK(lookup_calloc_calls == 1, "seed blocks: %u table allocations",
+            lookup_calloc_calls);
+      playlist_clear(pl);
+      CHECK(playlist_dedup_check_add(dedup, pl, "/games/dir000/game00000.bin", false),
+            "seed blocks: index survives source entries");
+   }
+   playlist_dedup_free(dedup);
+   playlist_free(pl);
+   if (failures == had)
+      fprintf(stderr, "[pass] pooled IDs while seeding parsed entries\n");
+}
+
+static void lane_dedup_table_ownership(void)
+{
+   static const char *collisions[] = { "/games/tag/a517c8b817a3748b.bin",
+      "/games/tag/98ea75f203160261.bin" };
+   unsigned had = failures;
+   unsigned i;
+   uint32_t first_hash = 0;
+   playlist_config_t config;
+   playlist_t *pl;
+   playlist_dedup_t *dedup;
+   struct playlist_entry e;
+   char target[512];
+   snprintf(target, sizeof(target), "%s/table_owners.lpl", fixture_dir);
+   config_defaults(&config, target);
+   config.capacity = 1;
+   pl = playlist_init(&config);
+   dedup = playlist_dedup_init();
+   CHECK(pl && dedup, "table owners: setup");
+   if (!pl || !dedup)
+      goto done;
+   playlist_dedup_seed_step(dedup, pl, NULL, NULL);
+   memset(&e, 0, sizeof(e));
+   e.core_path = (char*)"DETECT";
+   e.core_name = (char*)"DETECT";
+   for (i = 0; i < 2; i++)
+   {
+      const struct playlist_entry *entry = NULL;
+      e.path = (char*)collisions[i];
+      CHECK(!playlist_dedup_check_add(dedup, pl, e.path, true),
+            "table owners: distinct paths with matching cached hash bits");
+      CHECK(playlist_push_unchecked_dedup(pl, &e, dedup), "table owners: collision insert");
+      playlist_get_index(pl, 0, &entry);
+      if (entry && entry->path_id)
+      {
+#ifndef _WIN32
+         if (i)
+            CHECK((first_hash ^ entry->path_id->real_path_hash) == (uint32_t)0x80000000,
+                  "table owners: fixture differs only in the ownership bit");
+#endif
+         first_hash = entry->path_id->real_path_hash;
+      }
+   }
+   (void)first_hash;
+   for (i = 0; i < 1100; i++)
+   {
+      char path[128];
+      snprintf(path, sizeof(path), "/games/owners/%u.zip#member.bin", i);
+      e.path = path;
+      CHECK(!playlist_dedup_check_add(dedup, pl, path, true), "table owners: unique");
+      CHECK(playlist_push_unchecked_dedup(pl, &e, dedup), "table owners: insert");
+   }
+   CHECK(playlist_dedup_check_add(dedup, pl, collisions[0], false)
+         && playlist_dedup_check_add(dedup, pl, collisions[1], false),
+         "table owners: both hashes survive rehash and eviction");
+   denied_lookup_calloc = 0;
+   for (i = 0; i < 4096 && !denied_lookup_calloc; i++)
+   {
+      char path[128];
+      snprintf(path, sizeof(path), "/games/owners/grow_%u.zip#member.bin", i);
+      e.path = path;
+      deny_lookup_calloc = true;
+      CHECK(!playlist_dedup_check_add(dedup, pl, path, true), "table owners: grow");
+      deny_lookup_calloc = false;
+      CHECK(playlist_push_unchecked_dedup(pl, &e, dedup), "table owners: fallback push");
+      CHECK(playlist_dedup_check_add(dedup, pl, path, false), "table owners: fallback lookup");
+   }
+   CHECK(denied_lookup_calloc != 0, "table owners: failed table growth");
+   CHECK(!playlist_dedup_check_add(dedup, pl, collisions[0], false),
+         "table owners: degraded lookup uses the remaining entry");
+done:
+   playlist_dedup_free(dedup);
+   playlist_free(pl);
+   if (failures == had)
+      fprintf(stderr, "[pass] table-owned IDs, cached hash collisions and failed growth\n");
+}
+
 static void lane_push_order(void)
 {
    unsigned had = failures;
@@ -2420,6 +2885,93 @@ static void lane_view_metadata(void)
    playlist_free(pl);
 }
 
+/* Bulk strings can be lent directly. A shared store makes later pushes
+ * use individual copies, whose failure must preserve a full playlist
+ * and leave the dedup index answering from the actual entries. */
+static void lane_bulk_strings_and_failed_insert(void)
+{
+   unsigned had = failures;
+   playlist_config_t cfg;
+   playlist_t *pl = NULL;
+   playlist_dedup_t *dedup = NULL;
+   playlist_lend_t *view = NULL;
+   const struct playlist_entry *kept = NULL;
+   struct playlist_entry first, rejected;
+   char path[512];
+
+   snprintf(path, sizeof(path), "%s/bulk_owned.lpl", fixture_dir);
+   config_defaults(&cfg, path);
+   cfg.capacity = 1;
+   pl = playlist_init(&cfg);
+   dedup = playlist_dedup_init();
+   CHECK(pl && dedup, "bulk strings: setup");
+   if (!pl || !dedup)
+      goto done;
+   playlist_dedup_seed_step(dedup, pl, NULL, NULL);
+   memset(&first, 0, sizeof(first));
+   first.path = (char*)"/games/bulk/first.rom";
+   first.label = (char*)"First";
+   first.core_path = first.core_name = (char*)"DETECT";
+   first.db_name = (char*)"Bulk.lpl";
+   first.crc32 = (char*)"00000000|crc";
+
+   deny_strdup = true;
+   CHECK(!playlist_dedup_check_add(dedup, pl, first.path, true),
+         "bulk strings: first entry absent");
+   CHECK(playlist_push_unchecked_dedup(pl, &first, dedup),
+         "bulk strings: stored without individual copies");
+   deny_strdup = false;
+   view = playlist_lend(pl);
+   CHECK(view && view->held && !view->own,
+         "bulk strings: snapshot retains the store directly");
+   if (!view || !view->held || view->own)
+      goto done;
+   CHECK(!menu_string_store_limit_growth(view->held, 4096),
+         "bulk strings: retained storage cannot be changed");
+
+   rejected = first;
+   rejected.path = (char*)"/games/bulk/rejected.rom";
+   rejected.label = (char*)"Rejected";
+   deny_strdup = true;
+   CHECK(!playlist_push(pl, &rejected),
+         "bulk strings: failed ordinary push is refused");
+   deny_strdup = false;
+   playlist_get_index(pl, 0, &kept);
+   CHECK(playlist_size(pl) == 1 && kept && streq(kept->label, "First"),
+         "bulk strings: failed push keeps the full playlist");
+
+   CHECK(!playlist_dedup_check_add(dedup, pl, rejected.path, true),
+         "bulk strings: rejected path begins absent");
+   strdup_allowance = 2;
+   CHECK(!playlist_push_unchecked_dedup(pl, &rejected, dedup),
+         "bulk strings: partially copied batch entry is refused");
+   strdup_allowance = -1;
+   playlist_get_index(pl, 0, &kept);
+   CHECK(playlist_size(pl) == 1 && kept && streq(kept->label, "First"),
+         "bulk strings: partial copy preserves existing data");
+   CHECK(!playlist_dedup_check_add(dedup, pl, rejected.path, false),
+         "bulk strings: failed insertion is absent from dedup");
+   CHECK(playlist_dedup_check_add(dedup, pl, first.path, false),
+         "bulk strings: existing data remains in dedup");
+   CHECK(playlist_push_unchecked_dedup(pl, &rejected, dedup),
+         "bulk strings: retry succeeds through the fallback");
+   playlist_clear(pl);
+   playlist_free(pl);
+   pl = NULL;
+   CHECK(view->count == 1 && streq(view->rows[0].label, "First")
+         && streq(view->rows[0].db_name, "Bulk.lpl")
+         && streq(view->rows[0].crc32, "00000000|crc"),
+         "bulk strings: snapshot outlives mutation, clear and free");
+
+done:
+   deny_strdup = false;
+   strdup_allowance = -1;
+   playlist_dedup_free(dedup);
+   playlist_free(pl);
+   playlist_lend_free(view);
+   if (failures == had)
+      fprintf(stderr, "[pass] bulk strings, retained snapshots and failed insertion\n");
+}
 int main(int argc, char *argv[])
 {
    char cmd[600];
@@ -2473,6 +3025,12 @@ int main(int argc, char *argv[])
    lane_push_starts_without_thumbnail_flags();
    lane_push_order();
    lane_dedup_push();
+   lane_path_lookup_views();
+   lane_dedup_id_blocks();
+   lane_dedup_uncached_seed_blocks();
+   lane_dedup_table_ownership();
+   lane_dedup_id_lifetimes();
+   lane_bulk_strings_and_failed_insert();
    lane_write_steps();
    lane_sort();
    lane_view_metadata();

@@ -1857,7 +1857,7 @@ static int action_bind_sublabel_from_enum(
    const menu_file_list_cbs_t *cbs =
       (const menu_file_list_cbs_t *)menu_rows_get_actiondata_at_offset(list, i);
    if (cbs && cbs->sublabel_enum != MSG_UNKNOWN)
-      strlcpy(s, msg_hash_to_str(cbs->sublabel_enum), len);
+      strlcpy(s, msg_hash_to_str((enum msg_hash_enums)cbs->sublabel_enum), len);
    return 1;
 }
 
@@ -1874,7 +1874,7 @@ const char *menu_cbs_borrow_sublabel(const menu_file_list_cbs_t *cbs,
    }
    if (cbs->action_sublabel == action_bind_sublabel_from_enum
          && cbs->sublabel_enum != MSG_UNKNOWN)
-      return msg_hash_to_str(cbs->sublabel_enum);
+      return msg_hash_to_str((enum msg_hash_enums)cbs->sublabel_enum);
    return NULL;
 }
 
@@ -1894,7 +1894,7 @@ size_t menu_cbs_sublabel_for_enum(enum msg_hash_enums enum_idx,
     * supply, so read it here. This is what went missing for the
     * desktop companions' tooltips when the sublabels became data. */
    if (cbs.sublabel_enum != MSG_UNKNOWN)
-      return strlcpy(s, msg_hash_to_str(cbs.sublabel_enum), len);
+      return strlcpy(s, msg_hash_to_str((enum msg_hash_enums)cbs.sublabel_enum), len);
    if (cbs.action_sublabel && cbs.action_sublabel != action_bind_sublabel_from_enum)
       cbs.action_sublabel(NULL, type, 0, NULL, NULL, s, len);
    return strlen(s);
@@ -2569,6 +2569,12 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
       { MENU_ENUM_LABEL_VIDEO_FONT_ENABLE, MENU_ENUM_SUBLABEL_VIDEO_FONT_ENABLE },
       { MENU_ENUM_LABEL_VIDEO_FONT_PATH, MENU_ENUM_SUBLABEL_VIDEO_FONT_PATH },
       { MENU_ENUM_LABEL_VIDEO_FONT_SIZE, MENU_ENUM_SUBLABEL_VIDEO_FONT_SIZE },
+      { MENU_ENUM_LABEL_WIDGET_VOLUME_POSITION, MENU_ENUM_SUBLABEL_WIDGET_VOLUME_POSITION },
+      { MENU_ENUM_LABEL_WIDGET_VOLUME_HEIGHT, MENU_ENUM_SUBLABEL_WIDGET_VOLUME_HEIGHT },
+      { MENU_ENUM_LABEL_WIDGET_VOLUME_ROUNDING, MENU_ENUM_SUBLABEL_WIDGET_VOLUME_ROUNDING },
+      { MENU_ENUM_LABEL_WIDGET_VOLUME_RED, MENU_ENUM_SUBLABEL_WIDGET_VOLUME_RED },
+      { MENU_ENUM_LABEL_WIDGET_VOLUME_GREEN, MENU_ENUM_SUBLABEL_WIDGET_VOLUME_GREEN },
+      { MENU_ENUM_LABEL_WIDGET_VOLUME_BLUE, MENU_ENUM_SUBLABEL_WIDGET_VOLUME_BLUE },
       { MENU_ENUM_LABEL_VIDEO_MESSAGE_POS_X, MENU_ENUM_SUBLABEL_VIDEO_MESSAGE_POS_X },
       { MENU_ENUM_LABEL_VIDEO_MESSAGE_POS_Y, MENU_ENUM_SUBLABEL_VIDEO_MESSAGE_POS_Y },
       { MENU_ENUM_LABEL_VIDEO_MESSAGE_COLOR_RED, MENU_ENUM_SUBLABEL_VIDEO_MESSAGE_COLOR_RED },

@@ -97,8 +97,9 @@ static int generic_shader_action_parameter_right_internal(unsigned type, const c
     * value, so it is an atomic store. The copy's stable fields (range,
     * step) only change inside set_shader's blocking window. */
    {
-      struct video_shader_parameter param_copy =
-         shader_info.data->parameters[type - offset];
+      struct video_shader_parameter param_copy;
+      video_shader_param_copy(&param_copy,
+            &shader_info.data->parameters[type - offset]);
       ret = generic_shader_action_parameter_right(&param_copy, type,
             label, wraparound);
       video_shader_driver_set_parameter(shader_info.data,

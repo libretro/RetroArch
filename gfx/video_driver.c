@@ -124,7 +124,7 @@ static struct
    bool pending;                /* a reinit asked for and not yet made */
 } video_hdr_poll;
 
-#ifdef HAVE_SLANG
+#if defined(HAVE_SLANG) || defined(HAVE_GLSL)
 /* The main load's start, put off while a screen preset's load had work
  * on another thread: the let go of what was listed before its begin,
  * and its stepper */
@@ -241,7 +241,7 @@ unsigned dxgi_any_display_hdr(void);
 #include "../audio/audio_driver.h"
 #include "../frontend/frontend_driver.h"
 #include "../record/record_driver.h"
-#include "../record/record_driver.h"
+#include "../record/record_fit.h"
 #include "../ui/ui_companion_driver.h"
 #include "../input/input_overlay.h"
 #include "../driver.h"
@@ -259,6 +259,7 @@ unsigned dxgi_any_display_hdr(void);
 #ifdef HAVE_SLANG
 #include "drivers_shader/slang_process.h"
 #include "drivers_shader/slang_blob.h"
+#include "drivers_shader/glslang_util.h"
 #endif
 #ifdef __MACH__
 #include <TargetConditionals.h>
@@ -824,7 +825,8 @@ video_driver_t video_null = {
    false, /* max_geometry_in_place */
    false, /* views_images */
    0, /* screen_presets */
-   1  /* unpadded_tail_alignment: frame() consumes metadata only */
+   1, /* unpadded_tail_alignment: frame() consumes metadata only */
+   false /* shader_loads_away */
 };
 
 /* GL Core needs a shader even for the stock pass. Keep the driver
@@ -1914,6 +1916,9 @@ struct shader_precompile
 {
    struct shader_precompile_pass *pass;
    char                         **path;
+   void                          *include_cache;  /* the tasks' and the steps' */
+   struct slang_text_target       text;           /* with has_text: the driver's */
+   bool                           has_text;
    unsigned                       n;
    retro_atomic_int_t             next;    /* the next pass to take */
    retro_atomic_int_t             refs;
@@ -1935,6 +1940,7 @@ static void shader_precompile_unref(struct shader_precompile *p)
    }
    free(p->pass);
    free(p->path);
+   glslang_include_cache_free(p->include_cache);
    free(p);
    slang_arena_pool_drop();
 }
@@ -1965,7 +1971,7 @@ static void shader_precompile_handler(retro_task_t *task)
        * the time this pass's step runs, and the step takes them */
       retro_atomic_store_release_int(&slot->state, SHADER_PRECOMPILE_FAILED);
    else if (slang_compile_pass_detached(p->path[i], &output,
-            slot->key))
+            slot->key, p->include_cache, p->has_text ? &p->text : NULL))
    {
       slot->vs = slang_blob_ref(output.vertex_blob);
       slot->fs = slang_blob_ref(output.fragment_blob);
@@ -1991,8 +1997,155 @@ static void shader_precompile_cleanup(retro_task_t *task)
    shader_precompile_unref(p);
 }
 
-static bool shader_precompile_pending(const shader_load_deferred_t *d);
+/* Starts the tasks for @shader's passes, reading only their paths;
+ * NULL when the work stays with the chain's thread (no task thread, or
+ * nothing to read).  @text, unless NULL, is printed with each pass. */
+static struct shader_precompile *shader_precompile_start_from(
+      const struct video_shader *shader, const struct slang_text_target *text)
+{
+   struct shader_precompile *p = NULL;
+   retro_task_t *task;
+   unsigned i, tasks, pushed;
 
+   if (     !task_queue_is_threaded()
+         || !shader->passes
+         || !(p = (struct shader_precompile*)calloc(1, sizeof(*p))))
+      return NULL;
+   /* the load's compiles reuse arenas until the last reference goes */
+   slang_arena_pool_hold();
+   p->pass = (struct shader_precompile_pass*)calloc(shader->passes,
+         sizeof(*p->pass));
+   p->path = (char**)calloc(shader->passes, sizeof(*p->path));
+   if (!p->pass || !p->path)
+      goto fail;
+   p->include_cache = glslang_include_cache_new();
+   if (text)
+   {
+      p->text     = *text;
+      p->has_text = true;
+   }
+   for (i = 0; i < shader->passes; i++)
+   {
+      if (!(p->path[i] = strdup(shader->pass[i].source.path)))
+         goto fail;
+      p->n++;
+   }
+   tasks = p->n < SHADER_PRECOMPILE_TASKS
+      ? p->n : SHADER_PRECOMPILE_TASKS;
+   retro_atomic_int_init(&p->next, 0);
+   retro_atomic_int_init(&p->refs, (int)tasks + 1);
+   retro_atomic_int_init(&p->live, (int)tasks);
+   retro_atomic_int_init(&p->stop, 0);
+   retro_atomic_int_init(&p->waker, -1);
+   for (i = 0; i < p->n; i++)
+      retro_atomic_int_init(&p->pass[i].state, SHADER_PRECOMPILE_PENDING);
+
+   for (pushed = 0; pushed < tasks; pushed++)
+   {
+      if (!(task = task_init()))
+         break;
+      task->handler = shader_precompile_handler;
+      task->cleanup = shader_precompile_cleanup;
+      task->state   = p;
+      task->flags  |= RETRO_TASK_FLG_MUTE | RETRO_TASK_FLG_PARALLEL;
+      if (!task_queue_push(task))
+      {
+         /* A refused task is still the caller's: the queue neither runs
+          * nor frees it, so its cleanup never drops the task's
+          * reference. */
+         free(task);
+         break;
+      }
+   }
+   /* the references and the count of the tasks that never went */
+   for (i = pushed; i < tasks; i++)
+   {
+      retro_atomic_fetch_add_int(&p->live, -1);
+      shader_precompile_unref(p);
+   }
+   if (!pushed)
+   {
+      shader_precompile_unref(p);
+      p = NULL;
+   }
+   return p;
+
+fail:
+   retro_atomic_int_init(&p->refs, 1);
+   shader_precompile_unref(p);
+   return NULL;
+}
+
+/* Starts the tasks for @preset_path's passes, parsed here */
+static struct shader_precompile *shader_precompile_start(
+      const char *preset_path, const struct slang_text_target *text)
+{
+   struct video_shader *shader;
+   struct shader_precompile *p = NULL;
+
+   if (!task_queue_is_threaded())
+      return NULL;
+   if (!(shader = (struct video_shader*)calloc(1, sizeof(*shader))))
+      return NULL;
+   if (video_shader_load_preset_into_shader(preset_path, shader))
+      p = shader_precompile_start_from(shader, text);
+   free(shader);
+   return p;
+}
+
+/* The load's side letting go: the task finishes on its next call. */
+static void shader_precompile_stop(shader_load_deferred_t *d)
+{
+   struct shader_precompile *p = (struct shader_precompile*)d->precompile;
+   if (!p)
+      return;
+   retro_atomic_store_release_int(&p->stop, 1);
+   d->include_cache = NULL;
+   shader_precompile_unref(p);
+   d->precompile    = NULL;
+}
+
+/* @p compiles ahead of @d's steps. */
+static void shader_precompile_attach(shader_load_deferred_t *d,
+      struct shader_precompile *p)
+{
+   d->precompile    = p;
+   d->include_cache = p ? p->include_cache : NULL;
+}
+
+/* Whether the step for @d's next pass should wait for the worker. */
+static bool shader_precompile_pending(const shader_load_deferred_t *d)
+{
+   struct shader_precompile *p = (struct shader_precompile*)d->precompile;
+   if (!p || d->current_pass >= p->n)
+      return false;
+   if (retro_atomic_load_acquire_int(&p->pass[d->current_pass].state)
+         != SHADER_PRECOMPILE_PENDING)
+      return false;
+   /* tasks that are all through left the pass to the chain's thread */
+   return retro_atomic_load_acquire_int(&p->live) > 0;
+}
+
+/* Task @ident is woken by the passes that land, none with -1 */
+static void shader_precompile_wakes(shader_load_deferred_t *d, int ident)
+{
+   struct shader_precompile *p = (struct shader_precompile*)d->precompile;
+   if (p)
+      retro_atomic_store_release_int(&p->waker, ident);
+}
+#elif defined(HAVE_GLSL)
+/* GLSL's text is the driver's to compile: nothing goes ahead of a step */
+#define shader_precompile_attach(d, p)     ((void)(d))
+#define shader_precompile_stop(d)          ((void)(d))
+#define shader_precompile_pending(d)       ((void)(d), false)
+#define shader_precompile_wakes(d, ident)  ((void)(d), (void)(ident))
+#define slang_blob_table_claim()           ((void)0)
+#define slang_blob_table_release()         ((void)0)
+#define slang_blob_offers_release()        ((void)0)
+#endif
+
+#if defined(HAVE_SLANG) || defined(HAVE_GLSL)
+#define SHADER_LOAD_STEPPER
 /* The whole step on the task thread, for a driver whose step may run
  * on any thread (shader_load_deferred_t.step_any_thread: the chain it
  * builds is not on screen until the step that finalizes it, and the
@@ -2112,15 +2265,10 @@ static struct shader_stepper *shader_stepper_start(shader_load_deferred_t *d)
    /* beside the compile tasks and anything else: it builds one chain
     * that nothing on screen reads */
    task->flags  |= RETRO_TASK_FLG_MUTE | RETRO_TASK_FLG_PARALLEL;
-   if (d->precompile)
-      retro_atomic_store_release_int(
-            &((struct shader_precompile*)d->precompile)->waker,
-            (int)task->ident);
+   shader_precompile_wakes(d, (int)task->ident);
    if (!task_queue_push(task))
    {
-      if (d->precompile)
-         retro_atomic_store_release_int(
-               &((struct shader_precompile*)d->precompile)->waker, -1);
+      shader_precompile_wakes(d, -1);
       free(task);
       free(st);
       return NULL;
@@ -2157,120 +2305,6 @@ static bool shader_stepper_through(shader_load_deferred_t *d)
    shader_stepper_unref(st);
    d->stepper = NULL;
    return true;
-}
-
-/* Starts the tasks for @shader's passes, reading only their paths;
- * NULL when the work stays with the chain's thread (no task thread, or
- * nothing to read). */
-static struct shader_precompile *shader_precompile_start_from(
-      const struct video_shader *shader)
-{
-   struct shader_precompile *p = NULL;
-   retro_task_t *task;
-   unsigned i, tasks, pushed;
-
-   if (     !task_queue_is_threaded()
-         || !shader->passes
-         || !(p = (struct shader_precompile*)calloc(1, sizeof(*p))))
-      return NULL;
-   /* the load's compiles reuse arenas until the last reference goes */
-   slang_arena_pool_hold();
-   p->pass = (struct shader_precompile_pass*)calloc(shader->passes,
-         sizeof(*p->pass));
-   p->path = (char**)calloc(shader->passes, sizeof(*p->path));
-   if (!p->pass || !p->path)
-      goto fail;
-   for (i = 0; i < shader->passes; i++)
-   {
-      if (!(p->path[i] = strdup(shader->pass[i].source.path)))
-         goto fail;
-      p->n++;
-   }
-   tasks = p->n < SHADER_PRECOMPILE_TASKS
-      ? p->n : SHADER_PRECOMPILE_TASKS;
-   retro_atomic_int_init(&p->next, 0);
-   retro_atomic_int_init(&p->refs, (int)tasks + 1);
-   retro_atomic_int_init(&p->live, (int)tasks);
-   retro_atomic_int_init(&p->stop, 0);
-   retro_atomic_int_init(&p->waker, -1);
-   for (i = 0; i < p->n; i++)
-      retro_atomic_int_init(&p->pass[i].state, SHADER_PRECOMPILE_PENDING);
-
-   for (pushed = 0; pushed < tasks; pushed++)
-   {
-      if (!(task = task_init()))
-         break;
-      task->handler = shader_precompile_handler;
-      task->cleanup = shader_precompile_cleanup;
-      task->state   = p;
-      task->flags  |= RETRO_TASK_FLG_MUTE | RETRO_TASK_FLG_PARALLEL;
-      if (!task_queue_push(task))
-      {
-         /* A refused task is still the caller's: the queue neither runs
-          * nor frees it, so its cleanup never drops the task's
-          * reference. */
-         free(task);
-         break;
-      }
-   }
-   /* the references and the count of the tasks that never went */
-   for (i = pushed; i < tasks; i++)
-   {
-      retro_atomic_fetch_add_int(&p->live, -1);
-      shader_precompile_unref(p);
-   }
-   if (!pushed)
-   {
-      shader_precompile_unref(p);
-      p = NULL;
-   }
-   return p;
-
-fail:
-   retro_atomic_int_init(&p->refs, 1);
-   shader_precompile_unref(p);
-   return NULL;
-}
-
-/* Starts the tasks for @preset_path's passes, parsed here */
-static struct shader_precompile *shader_precompile_start(
-      const char *preset_path)
-{
-   struct video_shader *shader;
-   struct shader_precompile *p = NULL;
-
-   if (!task_queue_is_threaded())
-      return NULL;
-   if (!(shader = (struct video_shader*)calloc(1, sizeof(*shader))))
-      return NULL;
-   if (video_shader_load_preset_into_shader(preset_path, shader))
-      p = shader_precompile_start_from(shader);
-   free(shader);
-   return p;
-}
-
-/* The load's side letting go: the task finishes on its next call. */
-static void shader_precompile_stop(shader_load_deferred_t *d)
-{
-   struct shader_precompile *p = (struct shader_precompile*)d->precompile;
-   if (!p)
-      return;
-   retro_atomic_store_release_int(&p->stop, 1);
-   shader_precompile_unref(p);
-   d->precompile = NULL;
-}
-
-/* Whether the step for @d's next pass should wait for the worker. */
-static bool shader_precompile_pending(const shader_load_deferred_t *d)
-{
-   struct shader_precompile *p = (struct shader_precompile*)d->precompile;
-   if (!p || d->current_pass >= p->n)
-      return false;
-   if (retro_atomic_load_acquire_int(&p->pass[d->current_pass].state)
-         != SHADER_PRECOMPILE_PENDING)
-      return false;
-   /* tasks that are all through left the pass to the chain's thread */
-   return retro_atomic_load_acquire_int(&p->live) > 0;
 }
 #endif
 
@@ -2323,7 +2357,7 @@ static bool shader_builds_running(void *data)
  * the pass it is on */
 static bool shader_load_away(shader_load_deferred_t *d, bool yield)
 {
-#ifdef HAVE_SLANG
+#ifdef SHADER_LOAD_STEPPER
    struct shader_stepper *st = (struct shader_stepper*)d->stepper;
    if (st && shader_stepper_running(st))
    {
@@ -2369,7 +2403,7 @@ static bool video_driver_shader_loads_away(video_driver_state_t *video_st,
 
 void video_driver_shader_deferred_release(shader_load_deferred_t *d)
 {
-#ifdef HAVE_SLANG
+#ifdef SHADER_LOAD_STEPPER
    bool away = video_driver_shader_loads_away(&video_driver_st, d, true);
    if (video_driver_thread_wrapper_active())
    {
@@ -2393,7 +2427,7 @@ void video_driver_shader_deferred_cancel(const char *why)
     * chain built so far goes, the one on screen stays - and this
     * returns once it has; the writes the driver reads are its own
     * thread's, so with threaded video the wrapper makes them there. */
-#ifdef HAVE_SLANG
+#ifdef SHADER_LOAD_STEPPER
    shader_stepper_stop(d);
 #endif
    /* nor the passes the driver's tasks are building */
@@ -2417,7 +2451,7 @@ void video_driver_shader_deferred_cancel(const char *why)
       if (!wrapped)
          video_driver_shader_deferred_release(d);
    }
-#ifdef HAVE_SLANG
+#ifdef SHADER_LOAD_STEPPER
    shader_precompile_stop(d);
    video_driver_shader_stepper_held = false;
 #endif
@@ -2428,9 +2462,10 @@ void video_driver_shader_deferred_cancel(const char *why)
 
 void video_driver_shader_deferred_start(shader_load_deferred_t *d)
 {
-#ifdef HAVE_SLANG
+#ifdef SHADER_LOAD_STEPPER
    /* the compile tasks first: the stepper reads what they publish */
-   d->precompile = shader_precompile_start(d->preset_path);
+   shader_precompile_attach(d, d->type == RARCH_SHADER_SLANG
+      ? shader_precompile_start(d->preset_path, d->text) : NULL);
    /* the release before a begin is the video thread's behind the
     * wrapper: one held for an earlier load that never began is dropped */
    if (video_driver_thread_wrapper_active())
@@ -2477,7 +2512,7 @@ void video_driver_shader_deferred_tick(void)
       return;
    }
 
-#ifdef HAVE_SLANG
+#ifdef SHADER_LOAD_STEPPER
    /* the task thread is stepping the passes: nothing for this thread
     * until it is through, then the finalizing step is this thread's */
    if (d->stepper)
@@ -2534,7 +2569,7 @@ void video_driver_shader_deferred_tick(void)
       /* no more work: the step left d->state DONE or FAILED */
       if (!video_driver_thread_wrapper_active())
          video_driver_shader_deferred_take(d, true);
-#ifdef HAVE_SLANG
+#ifdef SHADER_LOAD_STEPPER
       shader_precompile_stop(d);
       shader_stepper_stop(d);
 #endif
@@ -2633,13 +2668,13 @@ static bool video_driver_screen_load_step(video_driver_state_t *video_st,
 {
    if (retro_atomic_load_acquire_int(&d->busy))
       return false;
-#ifdef HAVE_SLANG
+#ifdef SHADER_LOAD_STEPPER
    if (!shader_stepper_through(d))
       return false;
 #endif
    if (video_driver_shader_loads_away(video_st, d, false))
       return false;
-#ifdef HAVE_SLANG
+#ifdef SHADER_LOAD_STEPPER
    /* The main load has the blob table's turn from its begin to its end;
     * a load left out is asked again next frame */
    if (     d->step_any_thread
@@ -2663,7 +2698,7 @@ static bool video_driver_screen_load_step(video_driver_state_t *video_st,
       return false;
    if (!video_driver_thread_wrapper_active())
       video_driver_shader_deferred_take(d, true);
-#ifdef HAVE_SLANG
+#ifdef SHADER_LOAD_STEPPER
    shader_precompile_stop(d);
 #endif
    return true;
@@ -2677,7 +2712,7 @@ static bool video_driver_screen_load_drop(video_driver_state_t *video_st,
 {
    retro_atomic_store_release_int(&d->cancel, 1);
    shader_load_away(d, true);
-#ifdef HAVE_SLANG
+#ifdef SHADER_LOAD_STEPPER
    if (!shader_stepper_through(d))
       return false;
 #endif
@@ -2697,7 +2732,7 @@ static bool video_driver_screen_load_drop(video_driver_state_t *video_st,
    }
    if (!video_driver_thread_wrapper_active())
       video_driver_shader_deferred_take(d, true);
-#ifdef HAVE_SLANG
+#ifdef SHADER_LOAD_STEPPER
    shader_precompile_stop(d);
 #endif
    free(d);
@@ -2716,7 +2751,7 @@ static void video_driver_screen_load_end(video_driver_state_t *video_st,
       return;
    if (!step)
    {
-#ifdef HAVE_SLANG
+#ifdef SHADER_LOAD_STEPPER
       shader_stepper_stop(d);
 #endif
       if (retro_atomic_load_acquire_int(&d->builds))
@@ -2743,7 +2778,7 @@ static void video_driver_screen_load_end(video_driver_state_t *video_st,
          video_driver_shader_deferred_take(d, true);
       }
    }
-#ifdef HAVE_SLANG
+#ifdef SHADER_LOAD_STEPPER
    shader_precompile_stop(d);
 #endif
    free(d);
@@ -2797,8 +2832,12 @@ static shader_load_deferred_t *video_driver_screen_load_begin(
    }
    if (!video_driver_thread_wrapper_active())
       d->state = SHADER_LOAD_COMPILING;
-#ifdef HAVE_SLANG
-   d->precompile = shader_precompile_start_from(d->lent);
+#ifdef SHADER_LOAD_STEPPER
+   /* the wrapper posted the begin: what text its driver wants is not
+    * known here yet */
+   shader_precompile_attach(d, d->type == RARCH_SHADER_SLANG
+      ? shader_precompile_start_from(d->lent,
+         video_driver_thread_wrapper_active() ? NULL : d->text) : NULL);
 #endif
    return d;
 }
@@ -3017,6 +3056,21 @@ void *video_driver_get_ptr(void)
 }
 
 
+#if defined(HAVE_D3D9) && defined(HAVE_CG)
+/* Either Direct3D 9 driver lends a core its device: d3d9_cg where it is
+ * the one chosen, and where it is the only one */
+static bool video_driver_d3d9_is_cg(void)
+{
+#ifdef HAVE_HLSL
+   settings_t *settings = config_get_ptr();
+   return settings
+      && string_is_equal(settings->arrays.video_driver, "d3d9_cg");
+#else
+   return true;
+#endif
+}
+#endif
+
 video_driver_t *hw_render_context_driver(
       enum retro_hw_context_type type, int major, int minor)
 {
@@ -3053,6 +3107,10 @@ video_driver_t *hw_render_context_driver(
          break;
 #endif
       case RETRO_HW_CONTEXT_D3D9:
+#if defined(HAVE_D3D9) && defined(HAVE_CG)
+         if (video_driver_d3d9_is_cg())
+            return &video_d3d9_cg;
+#endif
 #if defined(HAVE_D3D9) && defined(HAVE_HLSL)
          return &video_d3d9_hlsl;
 #else
@@ -3110,6 +3168,10 @@ const char *hw_render_context_name(
    if (type == RETRO_HW_CONTEXT_VULKAN)
       return "vulkan";
 #endif
+#if defined(HAVE_D3D9) && defined(HAVE_CG)
+   if (type == RETRO_HW_CONTEXT_D3D9 && video_driver_d3d9_is_cg())
+      return "d3d9_cg";
+#endif
 #if defined(HAVE_D3D9) && defined(HAVE_HLSL)
    if (type == RETRO_HW_CONTEXT_D3D9)
       return "d3d9_hlsl";
@@ -3158,6 +3220,10 @@ static enum retro_hw_context_type hw_render_context_type(const char *s)
 #ifdef HAVE_VULKAN
    if (string_is_equal(s, "vulkan"))
       return RETRO_HW_CONTEXT_VULKAN;
+#endif
+#if defined(HAVE_D3D9) && defined(HAVE_CG)
+   if (string_is_equal(s, "d3d9_cg"))
+      return RETRO_HW_CONTEXT_D3D9;
 #endif
 #if defined(HAVE_D3D9) && defined(HAVE_HLSL)
    if (string_is_equal(s, "d3d9_hlsl"))
@@ -4253,6 +4319,9 @@ error:
    return NULL;
 }
 
+/* For a viewport resized while it is recorded, main thread */
+static record_fit_t recording_fit;
+
 void video_driver_gpu_record_deinit(void)
 {
    video_driver_state_t *video_st = &video_driver_st;
@@ -4264,6 +4333,7 @@ void video_driver_gpu_record_deinit(void)
       free(video_st->record_gpu_buffer);
    video_st->record_gpu_buffer = NULL;
    video_st->record_gpu_size   = 0;
+   record_fit_free(&recording_fit);
 }
 
 /* Main thread GPU readback while recording, for perfcnt_enable. */
@@ -4301,6 +4371,7 @@ static void recording_dump_frame(
    ffemu_data.dims     = dims;
    ffemu_data.pitch    = (int)pitch;
    ffemu_data.is_dupe  = false;
+   ffemu_data.rgba    = false;
 
    if (video_st->record_gpu_size)
    {
@@ -4312,8 +4383,8 @@ static void recording_dump_frame(
        * recording was opened for. */
       if (video_st->thread_wrapper_active)
          taken = video_thread_record_take(video_st->data,
-               record_st->gpu_dims, record_st->gpu_bgrx, &gpu_frame,
-               &bottom_up);
+               record_st->gpu_dims, record_st->gpu_bgrx,
+               record_st->driver->push_video_lend != NULL, &ffemu_data);
       if (taken == -1)
          return;
       if (!taken)
@@ -4326,6 +4397,7 @@ static void recording_dump_frame(
 #endif
       {
          struct video_viewport vp;
+         uint8_t *read_to = NULL;
          bool ok;
 
          vp.pos                      = VIDEO_POS_PACK(0, 0);
@@ -4344,8 +4416,10 @@ static void recording_dump_frame(
             return;
          }
 
-         /* User has resized. We kinda have a problem now. */
-         if (vp.dims != record_st->gpu_dims)
+         /* Resized since: scaled to what the recording was opened at */
+         if (     vp.dims != record_st->gpu_dims
+               && !(read_to = record_fit_source(&recording_fit, vp.dims,
+                     record_st->gpu_dims, record_st->gpu_bgrx)))
          {
             const char *_msg =
                msg_hash_to_str(MSG_RECORDING_TERMINATED_DUE_TO_RESIZE);
@@ -4362,7 +4436,32 @@ static void recording_dump_frame(
           * it might take 3-4 times before this returns true. */
          performance_counter_init(record_perf_readback, "record_readback");
          performance_counter_start_plus(perf, record_perf_readback);
-         if (record_st->gpu_bgrx && vid->read_viewport_bgrx
+         /* Read by the encoder where the driver has it */
+         if (     !read_to && record_st->gpu_bgrx
+               && record_st->driver->push_video_lend
+#ifdef HAVE_THREADS
+               && !video_st->thread_wrapper_active
+#endif
+               && video_st->poke && video_st->poke->record_acquire)
+         {
+            struct record_video_lease lease;
+            if (video_st->poke->record_acquire(video_st->data, vp.dims, true,
+                     &ffemu_data, &lease))
+            {
+               performance_counter_stop_plus(perf, record_perf_readback);
+               if (!ffemu_data.data)
+                  return;
+               ffemu_data.dims = vp.dims;
+               if (!record_st->driver->push_video_lend(record_st->data,
+                        &ffemu_data, &lease))
+               {
+                  record_st->driver->push_video(record_st->data, &ffemu_data);
+                  lease.done(lease.owner, lease.slot);
+               }
+               return;
+            }
+         }
+         if (!read_to && record_st->gpu_bgrx && vid->read_viewport_bgrx
                && record_st->driver->push_video_readback
                && record_st->driver->push_video_readback(record_st->data,
                   record_st->gpu_dims, video_st->data,
@@ -4384,38 +4483,54 @@ static void recording_dump_frame(
                return;
             }
          }
+         if (!read_to)
+            read_to = video_st->record_gpu_buffer;
          if (record_st->gpu_bgrx && vid->read_viewport_bgrx)
-         {
-            ok = vid->read_viewport_bgrx(video_st->data,
-                  video_st->record_gpu_buffer, is_idle, &bottom_up);
-         }
+            ok = vid->read_viewport_bgrx(video_st->data, read_to, is_idle,
+                  &bottom_up);
          else
          {
             /* Widen BGR24 in place for a recording opened at 32 bits. */
             ok = vid->read_viewport
-               && vid->read_viewport(
-                     video_st->data, video_st->record_gpu_buffer, is_idle);
+               && vid->read_viewport(video_st->data, read_to, is_idle);
             if (ok && record_st->gpu_bgrx)
-               recording_bgr24_to_bgrx(video_st->record_gpu_buffer,
-                     video_st->record_gpu_buffer,
-                     VIDEO_SCALE_AREA(record_st->gpu_dims));
+               recording_bgr24_to_bgrx(read_to, read_to,
+                     VIDEO_SCALE_AREA(vp.dims));
          }
+         if (ok && read_to != video_st->record_gpu_buffer)
+            record_fit_scale(&recording_fit, video_st->record_gpu_buffer);
          performance_counter_stop_plus(perf, record_perf_readback);
          if (!ok)
             return;
 
+         ffemu_data.dims   = record_st->gpu_dims;
+         ffemu_data.pitch  = (int)(VIDEO_SCALE_W(ffemu_data.dims)
+               * (record_st->gpu_bgrx ? 4 : 3));
+         ffemu_data.data   = gpu_frame;
+         if (bottom_up)
+         {
+            ffemu_data.data  = gpu_frame
+               + (VIDEO_SCALE_H(ffemu_data.dims) - 1) * ffemu_data.pitch;
+            ffemu_data.pitch = -ffemu_data.pitch;
+         }
       }
 
-      ffemu_data.dims   = record_st->gpu_dims;
-      ffemu_data.pitch  = (int)(VIDEO_SCALE_W(ffemu_data.dims)
-            * (record_st->gpu_bgrx ? 4 : 3));
-      ffemu_data.data   = gpu_frame;
-      if (bottom_up)
+#ifdef HAVE_THREADS
+      if (taken == 1 && record_st->driver->push_video_lend)
       {
-         ffemu_data.data  = gpu_frame
-            + (VIDEO_SCALE_H(ffemu_data.dims) - 1) * ffemu_data.pitch;
-         ffemu_data.pitch = -ffemu_data.pitch;
+         struct record_video_lease lease;
+         if (video_thread_record_lend(video_st->data, &lease))
+         {
+            if (!record_st->driver->push_video_lend(record_st->data,
+                     &ffemu_data, &lease))
+            {
+               record_st->driver->push_video(record_st->data, &ffemu_data);
+               lease.done(lease.owner, lease.slot);
+            }
+            return;
+         }
       }
+#endif
    }
    else
       ffemu_data.is_dupe = !data;
@@ -7651,7 +7766,7 @@ static VIDEO_NOINLINE const video_windows_frame_t *video_driver_windows_frame(
       uint32_t flags, bool redraw, const video_views_map_t *core,
       retro_time_t now, const video_views_redraw_t *rd)
 {
-   static const video_windows_route_t route_none;
+   static const video_windows_route_t route_none = {0};
    const video_windows_route_t *route;
    unsigned i;
    unsigned forced            = video_st->windows_forced_attached
@@ -8075,7 +8190,7 @@ static VIDEO_NOINLINE const video_views_redraw_t *video_driver_views_redraw(
 static const video_views_redraw_t *video_driver_worker_views(
       video_driver_state_t *video_st, unsigned *dims)
 {
-   static const video_views_redraw_t empty;
+   static const video_views_redraw_t empty = {0};
    const video_views_redraw_t *rd = video_thread_retained_views(dims);
    if (rd)
       return rd;
@@ -8562,7 +8677,7 @@ bool video_monitor_fps_statistics(double *refresh_rate,
    unsigned i;
    retro_time_t accum             = 0;
    retro_time_t avg               = 0;
-   retro_time_t accum_var         = 0;
+   uint64_t accum_var             = 0;
    unsigned samples               = 0;
    video_driver_state_t *video_st = &video_driver_st;
 
@@ -8578,21 +8693,18 @@ bool video_monitor_fps_statistics(double *refresh_rate,
    /* Measure statistics on frame time (microsecs), *not* FPS. */
    for (i = 0; i < samples; i++)
    {
-      accum += video_st->frame_time_samples[i];
-#if 0
-      RARCH_LOG("[Video] Interval #%u: %d usec / frame.\n",
-            i, (int)frame_time_samples[i]);
-#endif
+      retro_time_t interval = video_st->frame_time_samples[i];
+      accum     += interval;
+      accum_var += (uint64_t)interval * (uint64_t)interval;
    }
 
    avg = accum / samples;
 
-   /* Drop first measurement. It is likely to be bad. */
-   for (i = 0; i < samples; i++)
-   {
-      retro_time_t diff  = video_st->frame_time_samples[i] - avg;
-      accum_var         += diff * diff;
-   }
+   /* Expand sum((interval - avg)^2) to avoid a second ring scan.
+    * Keep the integer mean's remainder in the cross term. Unsigned
+    * arithmetic lets intermediate products wrap and cancel exactly. */
+   accum_var -= (uint64_t)avg * (2 * (uint64_t)accum
+         - (uint64_t)samples * (uint64_t)avg);
 
    *deviation            = sqrt((double)accum_var / (samples - 1)) / avg;
 
@@ -10813,13 +10925,15 @@ bool video_driver_cached_frame_info(
    unsigned    d;
    size_t      p;
 
+   /* A driver that took back the memory it lent the core leaves the
+    * size with no pixels: still a frame, which it alone has */
    if (     frame_cache_snapshot(&data, &d, &p, NULL)
-         && data)
+         && (data || (VIDEO_SCALE_W(d) && VIDEO_SCALE_H(d))))
    {
       if (dims)           *dims           = d;
       if (pitch)          *pitch          = p;
       if (has_cpu_pixels) *has_cpu_pixels =
-         (data != RETRO_HW_FRAME_BUFFER_VALID);
+         (data && data != RETRO_HW_FRAME_BUFFER_VALID);
       return true;
    }
 
@@ -11412,6 +11526,11 @@ static void video_driver_build_info_base(video_frame_info_t *video_info)
    video_info->widgets_active              = false;
 #endif
    /* Answered at the frame call, by whichever thread draws it */
+   video_info->remote_pad_bar = 0;
+#if defined(HAVE_REMOTE_RETROPAD) && defined(HAVE_GFX_WIDGETS) && defined(HAVE_OVERLAY)
+   if (input_remote_pad_active() && p_dispwidget->active)
+      video_info->remote_pad_bar = input_remote_pad_bar();
+#endif
    video_info->widgets_visible             = false;
    video_info->frame_not_consumed          = false;
 #ifdef HAVE_MENU
@@ -11583,6 +11702,13 @@ static void video_driver_build_info_base(video_frame_info_t *video_info)
 
 #ifdef HAVE_MENU
    video_info->menu_st_flags               = menu_st->flags;
+   if (input_remote_pad_active())
+      video_info->menu_st_flags &= ~MENU_ST_FLAG_ALIVE;
+   /* Suppress hidden statistics before sampling and formatting them.
+    * The video worker then has no statistics text to copy either. */
+   if (     (video_info->menu_st_flags & MENU_ST_FLAG_ALIVE)
+         && video_info->statistics_hide_in_menu)
+      video_info->statistics_show = false;
    video_info->overlay_behind_menu         = settings->bools.input_overlay_behind_menu;
    video_info->libretro_running            = (runloop_st->current_core.flags & RETRO_CORE_FLAG_GAME_LOADED) ? true : false;
    if (menu_st->flags & MENU_ST_FLAG_ALIVE)
@@ -11764,6 +11890,63 @@ static void video_driver_build_info_base(video_frame_info_t *video_info)
    video_info->input_poll_time               = input_driver_get_poll_time();
    video_info->disp_userdata                 = disp_get_ptr();
    video_info->widget_display_aspect         = video_driver_ui_display_aspect();
+#ifdef HAVE_GFX_WIDGETS
+   video_info->widget_volume_preview = false;
+   video_info->widget_volume_placing = false;
+   video_info->widget_playback_placing = false;
+   video_info->widget_status_placing = false;
+   video_info->widget_stats_placing = false;
+   video_info->widget_tracker_preview = false;
+#ifdef HAVE_CHEEVOS
+   video_info->widget_tracker_position = settings->uints.widget_tracker_position < 6
+         ? (uint8_t)settings->uints.widget_tracker_position : 5;
+   video_info->widget_tracker_score_color = settings->uints.widget_tracker_score_color;
+   video_info->widget_tracker_progress_color = settings->uints.widget_tracker_progress_color;
+#endif
+   video_info->widget_unlock_preview = 0;
+   video_info->widget_shot_placing = false;
+   video_info->widget_shot_position = settings->uints.widget_shot_position <= 3
+         ? (uint8_t)settings->uints.widget_shot_position : 1;
+   video_info->widget_shot_title_color = settings->uints.widget_shot_title_color & 0xffffff;
+   video_info->widget_shot_name_color = settings->uints.widget_shot_name_color & 0xffffff;
+   video_info->widget_load_placing = false;
+   video_info->widget_notification_placing = false;
+   video_info->widget_core_message_placing = false;
+   if (video_info->widgets_active)
+   {
+      unsigned anchor = settings->uints.widget_core_message_position;
+      unsigned stack_pos = settings->uints.widget_notification_position;
+      unsigned load_pos = settings->uints.widget_load_position;
+      unsigned status = settings->uints.widget_status_position;
+      unsigned corner = settings->uints.widget_playback_position;
+      video_info->widget_playback_position = (uint8_t)(corner == 1 || corner == 6 || corner == 8 ? corner : 3);
+      video_info->widget_playback_color = settings->uints.widget_playback_color & 0xffffff;
+      video_info->widget_status_position = (uint8_t)(status >= 1 && status <= 8 ? status : 3);
+      video_info->widget_status_color = settings->uints.widget_status_color & 0xffffff;
+      video_info->widget_load_position = (uint8_t)(load_pos >= 1 && load_pos <= 3 ? load_pos : 2);
+      video_info->widget_notification_position = (uint8_t)(stack_pos >= 6 && stack_pos <= 8
+            ? stack_pos : RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_LEFT);
+      video_info->widget_load_title_color = settings->uints.widget_load_title_color & 0xffffff;
+      video_info->widget_load_system_color = settings->uints.widget_load_system_color & 0xffffff;
+      video_info->widget_notification_color = settings->uints.widget_notification_color & 0xffffff;
+      video_info->widget_core_message_color = settings->uints.widget_core_message_color & 0xffffff;
+      video_info->widget_core_message_position = (uint8_t)(anchor >= 1 && anchor <= 8
+            ? anchor : RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_LEFT);
+      video_info->widget_volume_position        = settings->uints.widget_volume_position
+            <= RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT
+            ? (uint8_t)settings->uints.widget_volume_position : 0;
+      video_info->widget_volume_height         = (uint8_t)MAX(50u, MIN(settings->uints.widget_volume_height, 150u));
+      video_info->widget_volume_rounding       = (uint8_t)MIN(settings->uints.widget_volume_rounding, 100u);
+      video_info->widget_volume_color          = ((settings->uints.widget_volume_red & 255) << 16)
+            | ((settings->uints.widget_volume_green & 255) << 8)
+            | (settings->uints.widget_volume_blue & 255);
+#ifdef HAVE_MENU
+      if (menu_st->flags & MENU_ST_FLAG_ALIVE)
+         video_info->widget_volume_preview =
+               menu_volume_preview(video_info);
+#endif
+   }
+#endif
 #if defined(HAVE_GFX_WIDGETS) && defined(HAVE_THREADS)
    /* The worker lays the widgets out at this, with the dims and the
     * fullscreen state the main thread would have */
@@ -12342,7 +12525,8 @@ enum gfx_ctx_api video_context_driver_get_api(void)
          return GFX_CTX_NONE;
       if (string_starts_with_size(video_ident, "d3d", STRLEN_CONST("d3d")))
       {
-         if (!strcmp(video_ident, "d3d9_hlsl"))
+         if (     !strcmp(video_ident, "d3d9_hlsl")
+               || !strcmp(video_ident, "d3d9_cg"))
             return GFX_CTX_DIRECT3D9_API;
          else if (!strcmp(video_ident, "d3d10"))
             return GFX_CTX_DIRECT3D10_API;
@@ -12792,6 +12976,7 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
 {
    video_info_t video;
    bool defer_unthreaded_init = false;
+   bool shader_loads_away     = false;
    unsigned scale, width, height;
 #ifdef HAVE_VIDEO_FILTER
    bool frame_rgb32;
@@ -13000,6 +13185,13 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
    video.source_fp16                 =
          (video_driver_pix_fmt == RETRO_PIXEL_FORMAT_SCRGB_RGBA16F);
    video.parent                      = 0;
+#ifdef HAVE_SLANG
+   /* With no task thread the frames would do the compiling. */
+   video.shader_later                = task_queue_is_threaded()
+         && settings->bools.video_shader_deferred_loading;
+#else
+   video.shader_later                = false;
+#endif
 
    if (video.fullscreen)
       video_driver_modify_disp_flags(VIDEO_FLAG_STARTED_FULLSCREEN, 0);
@@ -13157,6 +13349,7 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
 #endif
       video_st->max_geometry_capacity = 0;
       video_st->max_geometry_format = video_st->pix_fmt;
+      shader_loads_away             = driver->shader_loads_away;
       video_st->views_images        = driver->views_images;
       video_st->screen_presets      = driver->screen_presets;
       video_driver_views_refresh_hdr(video_st, settings);
@@ -13215,13 +13408,36 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
     * shaders during init and we must not reload them here
     * (which would tear down and rebuild the filter chain). */
    if (     video_st->current_video->set_shader
-         && !video_st->current_video_context.get_flags)
+         && (  !video_st->current_video_context.get_flags
+            || (video.shader_later && shader_loads_away)))
    {
       const char *shader_preset   = video_shader_get_current_shader_preset();
       if (shader_preset && *shader_preset)
       {
          enum rarch_shader_type type = video_shader_parse_type(shader_preset);
-         video_st->current_video->set_shader(
+         if (     video.shader_later && shader_loads_away
+               && (  (video_st->screen_presets & (1u << type))
+                  /* GLCore's, whose screens' own are slang */
+                  || (  type == RARCH_SHADER_GLSL
+                     && video_st->current_video_context.get_flags
+                     && BIT32_GET(video_st->current_video_context.get_flags(
+                           video_st->context_data),
+                        GFX_CTX_FLAGS_SHADERS_GLSL))
+                  /* Direct3D 9's, which draws no screen's own */
+                  || (  type == RARCH_SHADER_CG
+                     && !video_st->current_video_context.get_flags)))
+         {
+            /* Not one that init() loaded, having no thread to spare; a
+             * GLSL driver's stock picture is a pass without a file */
+            video_shader_ctx_t live = {0};
+            video_shader_driver_get_current_shader(&live);
+            if (!live.data || !*live.data->pass[0].source.path)
+               video_shader_apply_shader(settings, type, shader_preset,
+                     false);
+         }
+         /* a driver with a context tried any other in its init() */
+         else if (!video_st->current_video_context.get_flags)
+            video_st->current_video->set_shader(
                video_st->data, type, shader_preset);
       }
    }
@@ -13622,6 +13838,14 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
    video_info->osd_stat_params.x           = 0.001f;
    video_info->osd_stat_params.y           = 0.970f;
    video_info->osd_stat_params.text_align  = TEXT_ALIGN_LEFT;
+#ifdef HAVE_GFX_WIDGETS
+   if (settings->uints.widget_stats_position == 2 || settings->uints.widget_stats_position == 3)
+   {
+      bool center = settings->uints.widget_stats_position == 2;
+      video_info->osd_stat_params.x = center ? 0.5f : 0.999f;
+      video_info->osd_stat_params.text_align = center ? TEXT_ALIGN_CENTER : TEXT_ALIGN_RIGHT;
+   }
+#endif
    video_info->osd_stat_params.scale       = scale;
    video_info->osd_stat_params.x_scale     = 1.0f;
    video_info->osd_stat_params.full_screen = true;
@@ -13633,6 +13857,15 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
          (int)(settings->floats.video_msg_color_b * 255.0f),
          (int)(settings->floats.video_msg_color_g * 255.0f),
          (int)(settings->floats.video_msg_color_r * 255.0f));
+#ifdef HAVE_GFX_WIDGETS
+   /* The default follows the user's OSD text color. */
+   if (settings->uints.widget_stats_color <= 0xffffff)
+   {
+      unsigned rgb = settings->uints.widget_stats_color;
+      video_info->osd_stat_params.color = COLOR_ABGR(255, rgb & 255,
+            (rgb >> 8) & 255, rgb >> 16);
+   }
+#endif
    video_info->osd_stat_params.color_hp    = NULL;
 
    {
@@ -14030,6 +14263,79 @@ static INLINE size_t video_status_frame_count(char *dst, size_t capacity,
    return len;
 }
 
+/* The clock of the status text. Formatted anew once per minute or half
+ * second and off by default: kept out of the frame's own code. */
+static VIDEO_NOINLINE const char *video_status_time(unsigned time_show,
+      retro_time_t new_time, size_t *len)
+{
+   static char time_text[64];
+   static size_t time_len;
+   static retro_time_t next_time_update;
+   static unsigned time_show_last_format;
+   time_t time_;
+
+   if (   !next_time_update
+       || (new_time >= next_time_update)
+       || time_show != time_show_last_format)
+   {
+      struct tm tm_;
+      retro_time_t time_update_interval = 0;
+
+      time(&time_);
+
+      time_show_last_format = time_show;
+      rtime_localtime(&time_, &tm_);
+
+      switch (time_show)
+      {
+         case TIME_SHOW_HM:
+            time_len = strftime(time_text, sizeof(time_text), "%H:%M", &tm_);
+            time_update_interval = (60 - tm_.tm_sec) * 1000000;
+            break;
+         case TIME_SHOW_HMS:
+            time_len = strftime(time_text, sizeof(time_text), "%H:%M:%S", &tm_);
+            time_update_interval = 500000;
+            break;
+         case TIME_SHOW_HM_AMPM:
+            time_len = strftime_am_pm(time_text, sizeof(time_text), "%I:%M %p", &tm_);
+            time_update_interval = (60 - tm_.tm_sec) * 1000000;
+            break;
+         case TIME_SHOW_HMS_AMPM:
+            time_len = strftime_am_pm(time_text, sizeof(time_text), "%I:%M:%S %p", &tm_);
+            time_update_interval = 500000;
+            break;
+      }
+
+      time_text[sizeof(time_text) - 1] = '\0';
+      if (!time_len)
+         time_text[0] = '\0';
+      next_time_update = new_time + time_update_interval;
+   }
+   *len = time_len;
+   return time_text;
+}
+
+/* The memory figures of the status text, on their tick */
+static VIDEO_NOINLINE size_t video_status_memory(char *mem_text,
+      size_t mem_text_size)
+{
+   /* Both are snapshots of a machine that moves underneath
+    * them, and a platform with no accounting of its own has to
+    * probe for the free figure, so the pair can disagree.
+    * Subtracting unsigned without checking turned any such
+    * disagreement into a number in the trillions of MB. */
+   uint64_t total_memory = mem_stats_total();
+   uint64_t free_memory  = mem_stats_free();
+   uint64_t used_memory  = (total_memory > free_memory)
+                         ? (total_memory - free_memory)
+                         : 0;
+   int written = snprintf(mem_text, mem_text_size, "MEM: %.2f/%.2fMB",
+         used_memory  / (1024.0f * 1024.0f),
+         total_memory / (1024.0f * 1024.0f));
+   return (size_t)written < mem_text_size
+         ? (size_t)written : strlen(mem_text);
+}
+
 /* Keep the stored byte count, even when a long field fills the line.
  * Leave off the separator if there is no room for any following text. */
 static INLINE size_t video_status_append(char *dst, size_t capacity,
@@ -14112,6 +14418,8 @@ static bool video_driver_frame_present(const void *data, unsigned width,
     * FPS window opened; the window counts only what was shown */
    static unsigned fps_dupes_skipped;
    static uint64_t last_memory_count;
+   static size_t fps_memory_len;
+   static char fps_text[16];
    static float last_fps, frame_time;
    /* Initialise 'last_frame_duped' to 'true'
     * to ensure that the first frame is rendered */
@@ -14512,7 +14820,6 @@ static bool video_driver_frame_present(const void *data, unsigned width,
       {
          /* last_fps moves once per fps_update_interval; format it
           * then, not on every frame in between. */
-         static char  fps_text[16];
          static size_t fps_len;
          static float fps_text_val = -1.0f;
          if (last_fps != fps_text_val)
@@ -14521,11 +14828,11 @@ static bool video_driver_frame_present(const void *data, unsigned width,
             fps_len = (size_t)written < sizeof(fps_text)
                   ? (size_t)written : strlen(fps_text);
             fps_text_val = last_fps;
+            fps_memory_len = 0;
          }
-         /* Borrow cached single-field lines. Only compose into the
-          * scratch buffer when another field may follow. */
-         if (video_info.framecount_show || video_info.memory_show
-               || video_info.core_status_msg_show || video_info.time_show)
+         /* Borrow the FPS prefix for the cached FPS + memory line. */
+         if (video_info.framecount_show || video_info.core_status_msg_show
+               || video_info.time_show)
             memcpy(status_text, fps_text, fps_len + 1);
          else
             status_line = fps_text;
@@ -14567,25 +14874,26 @@ static bool video_driver_frame_present(const void *data, unsigned width,
          if (     (video_st->frame_count - last_memory_count) >= memory_update_interval
                || !mem_text[0])
          {
-            /* Both are snapshots of a machine that moves underneath
-             * them, and a platform with no accounting of its own has to
-             * probe for the free figure, so the pair can disagree.
-             * Subtracting unsigned without checking turned any such
-             * disagreement into a number in the trillions of MB. */
-            uint64_t total_memory = mem_stats_total();
-            uint64_t free_memory  = mem_stats_free();
-            uint64_t used_memory  = (total_memory > free_memory)
-                                  ? (total_memory - free_memory)
-                                  : 0;
-            int written = snprintf(mem_text, sizeof(mem_text), "MEM: %.2f/%.2fMB",
-                  used_memory  / (1024.0f * 1024.0f),
-                  total_memory / (1024.0f * 1024.0f));
-            mem_len = (size_t)written < sizeof(mem_text)
-                  ? (size_t)written : strlen(mem_text);
+            mem_len           = video_status_memory(mem_text, sizeof(mem_text));
             last_memory_count = video_st->frame_count;
+            fps_memory_len    = 0;
          }
 
-         if (!_len && !video_info.core_status_msg_show && !video_info.time_show)
+         /* Both fields can stay unchanged for many frames. Invalidate
+          * on either refresh, even while the other field is hidden. */
+         if (status_line == fps_text)
+         {
+            static char combined[sizeof(fps_text) + 4 + sizeof(mem_text)];
+            if (!fps_memory_len)
+            {
+               memcpy(combined, status_line, _len + 1);
+               fps_memory_len = video_status_append(combined,
+                     sizeof(combined), _len, mem_text, mem_len);
+            }
+            status_line = combined;
+            _len        = fps_memory_len;
+         }
+         else if (!_len && !video_info.core_status_msg_show && !video_info.time_show)
          {
             status_line = mem_text;
             _len        = mem_len;
@@ -14669,49 +14977,9 @@ static bool video_driver_frame_present(const void *data, unsigned width,
 
    if (video_info.time_show)
    {
-      static char time_text[64];
-      static size_t time_len;
-      static retro_time_t next_time_update;
-      static unsigned time_show_last_format;
-      time_t time_;
-
-      if (   !next_time_update
-          || (new_time >= next_time_update)
-          || video_info.time_show != time_show_last_format)
-      {
-         struct tm tm_;
-         retro_time_t time_update_interval = 0;
-
-         time(&time_);
-
-         time_show_last_format = video_info.time_show;
-         rtime_localtime(&time_, &tm_);
-
-         switch (video_info.time_show)
-         {
-            case TIME_SHOW_HM:
-               time_len = strftime(time_text, sizeof(time_text), "%H:%M", &tm_);
-               time_update_interval = (60 - tm_.tm_sec) * 1000000;
-               break;
-            case TIME_SHOW_HMS:
-               time_len = strftime(time_text, sizeof(time_text), "%H:%M:%S", &tm_);
-               time_update_interval = 500000;
-               break;
-            case TIME_SHOW_HM_AMPM:
-               time_len = strftime_am_pm(time_text, sizeof(time_text), "%I:%M %p", &tm_);
-               time_update_interval = (60 - tm_.tm_sec) * 1000000;
-               break;
-            case TIME_SHOW_HMS_AMPM:
-               time_len = strftime_am_pm(time_text, sizeof(time_text), "%I:%M:%S %p", &tm_);
-               time_update_interval = 500000;
-               break;
-         }
-
-         time_text[sizeof(time_text) - 1] = '\0';
-         if (!time_len)
-            time_text[0] = '\0';
-         next_time_update = new_time + time_update_interval;
-      }
+      size_t time_len;
+      const char *time_text = video_status_time(video_info.time_show,
+            new_time, &time_len);
 
       if (!_len)
       {

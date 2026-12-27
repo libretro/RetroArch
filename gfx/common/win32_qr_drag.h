@@ -2,6 +2,7 @@
 #ifndef WIN32_QR_DRAG_H
 #define WIN32_QR_DRAG_H
 
+#include <compat/win32_guid.h>
 #include <ole2.h>
 #include <encodings/utf.h>
 #include "../../menu/menu_qr.h"
@@ -19,7 +20,7 @@ static HRESULT STDMETHODCALLTYPE qr_source_query(IDropSource *self,
    if (!out)
       return E_POINTER;
    *out = NULL;
-   if (!IsEqualIID(iid, &unknown) && !IsEqualIID(iid, &source))
+   if (!IsEqualIID(iid, RETRO_GUID_REF(unknown)) && !IsEqualIID(iid, RETRO_GUID_REF(source)))
       return E_NOINTERFACE;
    *out = self;
    self->lpVtbl->AddRef(self);
@@ -100,7 +101,7 @@ static IDataObject *win32_qr_object(unsigned ticket, bool text)
    FORMATETC fmt = {CF_DIB, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
    STGMEDIUM medium = {0};
    IDataObject *data = NULL;
-   if (!create || FAILED(create(NULL, 0, NULL, NULL, &data_iid, (void**)&data)))
+   if (!create || FAILED(create(NULL, 0, NULL, NULL, RETRO_GUID_REF(data_iid), (void**)&data)))
       return NULL;
    if (text)
       fmt.cfFormat = CF_UNICODETEXT;

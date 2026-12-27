@@ -155,6 +155,20 @@ struct video_shader_parameter
    char desc[64];
 };
 
+static INLINE void video_shader_param_copy(struct video_shader_parameter *dst,
+      const struct video_shader_parameter *src)
+{
+   dst->pass = src->pass;
+   retro_atomic_store_relaxed_int(&dst->current_bits,
+         retro_atomic_load_relaxed_int((retro_atomic_int_t*)&src->current_bits));
+   dst->minimum = src->minimum;
+   dst->initial = src->initial;
+   dst->maximum = src->maximum;
+   dst->step    = src->step;
+   memcpy(dst->id, src->id, sizeof(dst->id));
+   memcpy(dst->desc, src->desc, sizeof(dst->desc));
+}
+
 static INLINE float video_shader_param_get(
       const struct video_shader_parameter *p)
 {

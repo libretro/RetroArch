@@ -916,6 +916,9 @@ static const struct
    char s_f250153f[88];
    char s_0e086f97[44];
 #endif
+   char s_27b8fa24[7];
+   char s_3d981063[8];
+   char s_402cde1f[7];
    char s_00fc26e4[8];
    char s_1de3d99f[35];
    char s_dad076ef[60];
@@ -1889,6 +1892,9 @@ static const struct
    "El ficheru de configuraci\303\263n ye incorreutu, nun se pudo atopar APNAME o PASSWORD en: %s",
    "El puntu d'accesu Wi-Fi nun ta n'execuci\303\263n",
 #endif
+   "Prietu",
+   "Naranxa",
+   "Mor\303\241u",
    "Memoria",
    "Nun se pue cambiar el mou de xuegu",
    "Los preseos d'introducci\303\263n solicitaos nun t\303\241n disponibles",
@@ -1918,7 +1924,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_ast_blob_check[
-      (sizeof(msg_hash_ast_blob) == (23973u
+      (sizeof(msg_hash_ast_blob) == (23995u
 #ifdef HAVE_MIST
        + 20u
 #endif
@@ -2055,6 +2061,7 @@ static const msg_hash_id_t msg_hash_ast_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_DISPLAY_INFO_OUTPUT),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MIDI_OUTPUT),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_OUTPUT_SETTINGS),
+   MSG_HASH_ALIAS(MSG_OVERLAY_EDIT_ANALOG_OUTPUT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_SYNC,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_AUDIO_SYNCHRONIZATION_SETTINGS),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SYNCHRONIZATION_SETTINGS),
@@ -2365,6 +2372,7 @@ static const msg_hash_id_t msg_hash_ast_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_VIEW_TYPE_ICONS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_BLUE,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_PICKER_BLUE),
+   MSG_HASH_ALIAS(MSG_MEDIA_LAYOUT_BLUE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_BLUE_GREY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_CUTIE_BLUE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_CUTIE_CYAN,
@@ -2392,6 +2400,7 @@ static const msg_hash_id_t msg_hash_ast_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_GRUVBOX_DARK),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_RED,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_PICKER_RED),
+   MSG_HASH_ALIAS(MSG_MEDIA_LAYOUT_RED),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_YELLOW,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_SHOW_NAV_BAR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_DUAL_ICON,
@@ -2554,7 +2563,9 @@ static const msg_hash_id_t msg_hash_ast_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ADD_FILES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ADD_FOLDER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_APPLY,
+   MSG_HASH_ALIAS(MSG_OVERLAY_EDIT_APPLY_COLOR),
    MSG_HASH_ALIAS(MSG_OVERLAY_EDIT_TRACE_APPLY),
+   MSG_HASH_ALIAS(MSG_WIDGET_APPLY),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CHOOSE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CONFIRM_DELETE_PLAYLIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CONFIRM_DELETE_PLAYLIST_ITEM,
@@ -2594,6 +2605,7 @@ static const msg_hash_id_t msg_hash_ast_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_SUGGEST_LOADED_CORE_FIRST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME_CUSTOM,
+   MSG_HASH_ALIAS(MSG_OVERLAY_EDIT_CUSTOM_COLOR),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME_DARK,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_DARK),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THUMBNAIL_TYPE,
@@ -3087,6 +3099,9 @@ static const msg_hash_id_t msg_hash_ast_ids[] =
    (msg_hash_id_t)MSG_LOCALAP_ERROR_CONFIG_PARSE,
    (msg_hash_id_t)MSG_LOCALAP_NOT_RUNNING,
 #endif
+   (msg_hash_id_t)MSG_MEDIA_LAYOUT_BLACK,
+   (msg_hash_id_t)MSG_MEDIA_LAYOUT_ORANGE,
+   (msg_hash_id_t)MSG_MEDIA_LAYOUT_PURPLE,
    (msg_hash_id_t)MSG_MEMORY,
    (msg_hash_id_t)MSG_NETPLAY_CANNOT_PLAY,
    (msg_hash_id_t)MSG_NETPLAY_CANNOT_PLAY_NOT_AVAILABLE,

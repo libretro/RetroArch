@@ -248,6 +248,11 @@ struct menu_string_store *menu_string_store_new_limited(size_t block_size,
 char *menu_string_store_alloc(struct menu_string_store *strings, size_t size);
 const char *menu_rows_shared_label(menu_rows_t *list, const char *label);
 
+/* Cap shared-block growth when this store has a single owner.
+ * Returns false while retained readers share its blocks. */
+bool menu_string_store_limit_growth(struct menu_string_store *strings,
+      size_t max_block_size);
+
 char *menu_string_store_dup(struct menu_string_store *strings,
       const char *s);
 char *menu_string_store_dup_len(struct menu_string_store *strings,

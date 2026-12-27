@@ -58,6 +58,7 @@
 #include "../../../tasks/task_cloudsync_manifest.h"
 #include <lists/dir_list.h>
 #include <string/stdstring.h>
+#include "../../sample_fixture.h"
 
 /* Stands in for the file-static list in save.c, which
  * path_init_savefile_new() creates at content load and
@@ -229,7 +230,7 @@ static void test_manifest_key_lookup(void)
 static void test_unlistable_directory_is_not_empty(void)
 {
    struct dir_listing *list;
-   char                empty_dir[] = "/tmp/cs_empty_XXXXXX";
+   char                empty_dir[256];
 
    printf("directory listing\n");
 
@@ -246,7 +247,7 @@ static void test_unlistable_directory_is_not_empty(void)
    if (list)
       dir_listing_free(list);
 
-   if (!mkdtemp(empty_dir))
+   if (!sample_fixture_make(empty_dir, sizeof(empty_dir), "cs_empty"))
    {
       printf("  [FAIL] could not create a temporary directory\n");
       failures++;
@@ -261,7 +262,7 @@ static void test_unlistable_directory_is_not_empty(void)
       dir_listing_free(list);
    }
 
-   rmdir(empty_dir);
+   sample_fixture_remove(empty_dir);
 }
 
 int main(void)

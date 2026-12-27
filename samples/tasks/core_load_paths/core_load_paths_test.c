@@ -1940,8 +1940,10 @@ static void mode_clipboard_image(void)
 }
 #endif
 
-#ifdef HAVE_NETWORKGAMEPAD
-static bool pad_runs(void) { return core_is(CORE_TYPE_NETRETROPAD); }
+#ifdef HAVE_VIDEOPROCESSOR
+/* The video processor: it needs no content, and shows its own picture
+ * where there is no capture device */
+static bool builtin_runs(void) { return core_is(CORE_TYPE_VIDEO_PROCESSOR); }
 
 /* Drains the queue: whether it said core is being checked */
 static bool checking_queued(const char *core)
@@ -1958,14 +1960,14 @@ static bool checking_queued(const char *core)
    return found;
 }
 
-static void start_pad(void)
+static void start_builtin(void)
 {
    content_ctx_info_t info;
    info.argc        = 0;
    info.argv        = NULL;
    info.args        = NULL;
    info.environ_get = NULL;
-   CHECK(task_push_start_builtin_core(&info, CORE_TYPE_NETRETROPAD,
+   CHECK(task_push_start_builtin_core(&info, CORE_TYPE_VIDEO_PROCESSOR,
             NULL, NULL), "the built-in core's start was not pushed");
 }
 
@@ -1977,8 +1979,8 @@ static void mode_builtin(void)
    CHECK(task_push_load_contentless_core_from_menu(bad_core), "not started");
    CHECK(wait_for(warning_up, 600), "no Security Warning for the core");
    CHECK(wait_for(is_dummy, 120), "the refused load did not end");
-   start_pad();
-   CHECK(wait_for(pad_runs, 600), "the built-in core did not run");
+   start_builtin();
+   CHECK(wait_for(builtin_runs, 600), "the built-in core did not run");
    CHECK(!warning_up(), "the parked core's warning outlived a built-in core's load");
    if (warning_up())
       core_warning_choose(CORE_WARNING_CANCEL);
@@ -1987,24 +1989,24 @@ static void mode_builtin(void)
       CHECK(!runloop_is_content_switching(), "the ended park ran again");
       pump(1);
    }
-   CHECK(pad_runs(), "the parked core replaced the built-in core");
+   CHECK(builtin_runs(), "the parked core replaced the built-in core");
    /* Load Core's core, never checked, is still named */
    path_set(RARCH_PATH_CORE, nc_core);
    checking_queued(nc_core);
-   start_pad();
+   start_builtin();
    for (i = 0; i < 600 && runloop_is_content_switching(); i++)
    {
       CHECK(!checking_queued(nc_core),
             "a built-in core's load checked another core");
       pump(1);
    }
-   CHECK(wait_for(pad_runs, 60), "the built-in core did not run again");
+   CHECK(wait_for(builtin_runs, 60), "the built-in core did not run again");
    CHECK(task_push_load_contentless_core_from_menu(bad_core), "not started");
    CHECK(wait_for(warning_up, 600), "no Security Warning for the core");
    CHECK(core_warning_choose(CORE_WARNING_LOAD_ONCE), "Load Once not taken");
    CHECK(wait_for(bad_runs, 600), "Load Once did not run the core");
-   start_pad();
-   CHECK(wait_for(pad_runs, 600), "the built-in core did not run");
+   start_builtin();
+   CHECK(wait_for(builtin_runs, 600), "the built-in core did not run");
    CHECK(task_push_load_contentless_core_from_menu(bad_core), "not started");
    CHECK(wait_for(warning_up, 600), "Load Once outlived a built-in core's load");
    CHECK(core_warning_choose(CORE_WARNING_CANCEL), "Cancel not taken");
@@ -2015,13 +2017,13 @@ static void mode_builtin(void)
 static void builtin_first_press(const char *what)
 {
    unsigned i;
-   start_pad();
-   for (i = 0; i < 600 && !pad_runs(); i++)
+   start_builtin();
+   for (i = 0; i < 600 && !builtin_runs(); i++)
    {
       CHECK(!warning_up(), what);
       pump(1);
    }
-   CHECK(pad_runs(), what);
+   CHECK(builtin_runs(), what);
    unload();
 }
 
@@ -2067,12 +2069,12 @@ static void mode_fw_builtin(void)
    content_ctx_info_t info;
    char library[NAME_MAX_LENGTH];
    path_set(RARCH_PATH_CORE, fw_core);
-   start_pad();
+   start_builtin();
    CHECK(!fw_wait_box(600),
          "a built-in core's start asked for the named core's firmware");
    if (fw_box_up())
       fw_answer(MENU_ACTION_OK);
-   CHECK(wait_for(pad_runs, 600), "the built-in core did not run");
+   CHECK(wait_for(builtin_runs, 600), "the built-in core did not run");
 
    /* A Cancel over the built-in core keeps its identity: a trusted core
     * Load Core named before it started is not probed in its place */
@@ -2083,8 +2085,8 @@ static void mode_fw_builtin(void)
    /* Load Core names it, then the built-in core is started */
    path_set(RARCH_PATH_CORE, good_core);
    CHECK(command_event(CMD_EVENT_LOAD_CORE, NULL), "Load Core's probe failed");
-   start_pad();
-   CHECK(wait_for(pad_runs, 600), "the built-in core did not run again");
+   start_builtin();
+   CHECK(wait_for(builtin_runs, 600), "the built-in core did not run again");
    CHECK(same_path(path_get(RARCH_PATH_CORE), good_core),
          "the built-in core's start left another core named");
    fw_record(&fw_ran);
@@ -2099,7 +2101,7 @@ static void mode_fw_builtin(void)
             runloop_state_get_ptr()->system.info.library_name
             ? runloop_state_get_ptr()->system.info.library_name : ""),
          "a cancelled Run over the built-in core renamed it");
-   CHECK(pad_runs(), "the built-in core stopped running");
+   CHECK(builtin_runs(), "the built-in core stopped running");
 }
 #endif
 
@@ -2244,11 +2246,11 @@ static void mode_warn_cancel_restores(void)
    CHECK(warn_lc(bad_core, game), "Load Content was not started");
    warn_cancel("no warning for Load Content");
    warn_check_no_core("Load Content's Cancel left the core named");
-#ifdef HAVE_NETWORKGAMEPAD
-   start_pad();
-   CHECK(wait_for(pad_runs, 600), "the pad did not start");
+#ifdef HAVE_VIDEOPROCESSOR
+   start_builtin();
+   CHECK(wait_for(builtin_runs, 600), "the built-in core did not start");
    CHECK(!*path_get(RARCH_PATH_CORE),
-         "the pad started under the cancelled core's name");
+         "the built-in core started under the cancelled core's name");
    unload();
 #endif
    warn_reset();
@@ -2584,7 +2586,7 @@ static void mode_runahead(void)
 #endif
 
 /* builtin's core saves its options in the config folder */
-#define PAD_OPT_DIR "Remote RetroPad"
+#define BUILTIN_OPT_DIR "V4L2"
 
 /* What RetroArch makes in its config folder, deepest first */
 static const char *const made_dirs[] = {
@@ -2592,7 +2594,7 @@ static const char *const made_dirs[] = {
    "assets", "cht/content_load_harness", "cht",
 #endif
    "autoconfig", "cheats/content_load_harness", "cheats",
-   "config/" PAD_OPT_DIR, "config/remaps", "config", "cores",
+   "config/" BUILTIN_OPT_DIR, "config/remaps", "config", "cores",
    "database/rdb", "database", "downloads",
    "filters/audio", "filters/video", "filters", "logs",
    "overlays/keyboards", "overlays", "playlists", "records",
@@ -2628,7 +2630,7 @@ static bool ra_temp_had;
 static const char *const win_dirs[] = {
    ":\\assets\\wallpapers", ":\\assets", ":\\autoconfig",
    ":\\cheats\\content_load_harness", ":\\cheats",
-   ":\\config\\" PAD_OPT_DIR, ":\\config\\record", ":\\config\\remaps",
+   ":\\config\\" BUILTIN_OPT_DIR, ":\\config\\record", ":\\config\\remaps",
    ":\\config", ":\\cores", ":\\database\\rdb",
    ":\\database", ":\\downloads", ":\\filters\\audio",
    ":\\filters\\video", ":\\filters", ":\\info", ":\\logs",
@@ -2659,10 +2661,10 @@ static void clean_run(void)
       char path[PATH_MAX_LENGTH];
       if (win_had[i])
          continue;
-      if (string_is_equal(win_dirs[i], ":\\config\\" PAD_OPT_DIR))
+      if (string_is_equal(win_dirs[i], ":\\config\\" BUILTIN_OPT_DIR))
       {
          fill_pathname_expand_special(path,
-               ":\\config\\" PAD_OPT_DIR "\\" PAD_OPT_DIR ".opt",
+               ":\\config\\" BUILTIN_OPT_DIR "\\" BUILTIN_OPT_DIR ".opt",
                sizeof(path));
          remove(path);
       }
@@ -2697,7 +2699,7 @@ static void clean_run(void)
    remove_in(ra_cores, "seeded_libretro.info");
    remove_in(ra_dir, CORE_TRUST_FILE_NAME);
    remove_in(ra_dir, CORE_TRUST_FILE_NAME ".testkey");
-   remove_in(ra_dir, "config/" PAD_OPT_DIR "/" PAD_OPT_DIR ".opt");
+   remove_in(ra_dir, "config/" BUILTIN_OPT_DIR "/" BUILTIN_OPT_DIR ".opt");
    for (i = 0; i < sizeof(made_dirs) / sizeof(made_dirs[0]); i++)
    {
       char path[PATH_MAX_LENGTH];
@@ -3945,19 +3947,19 @@ int main(int argc, char *argv[])
          fprintf(stderr, "clipboard-image: not in this build\n");
 #endif
       else if (string_is_equal(mode, "builtin"))
-#ifdef HAVE_NETWORKGAMEPAD
+#ifdef HAVE_VIDEOPROCESSOR
          mode_builtin();
 #else
          fprintf(stderr, "builtin: not in this build\n");
 #endif
       else if (string_is_equal(mode, "builtin-first-press"))
-#ifdef HAVE_NETWORKGAMEPAD
+#ifdef HAVE_VIDEOPROCESSOR
          mode_builtin_first_press();
 #else
          fprintf(stderr, "builtin-first-press: not in this build\n");
 #endif
       else if (string_is_equal(mode, "fw-builtin"))
-#ifdef HAVE_NETWORKGAMEPAD
+#ifdef HAVE_VIDEOPROCESSOR
          mode_fw_builtin();
 #else
          fprintf(stderr, "fw-builtin: not in this build\n");

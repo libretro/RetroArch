@@ -26,6 +26,7 @@
 #ifndef _D3D9_TEX_H
 #define _D3D9_TEX_H
 
+#include <compat/win32_guid.h>
 #include <boolean.h>
 #include <retro_inline.h>
 
@@ -161,7 +162,7 @@ static INLINE bool d3d9_dev_is_ex(LPDIRECT3DDEVICE9 dev)
 {
    void *ex = NULL;
    if (!dev || FAILED(IDirect3DDevice9_QueryInterface(dev,
-               &d3d9_iid_device_ex, &ex)) || !ex)
+               RETRO_GUID_REF(d3d9_iid_device_ex), &ex)) || !ex)
       return false;
    ((IUnknown*)ex)->lpVtbl->Release((IUnknown*)ex);
    return true;
@@ -192,7 +193,7 @@ static INLINE HRESULT d3d9_tex_create(LPDIRECT3DDEVICE9 dev,
       IDirect3DTexture9_Release(tex);
       return hr;
    }
-   hr = IDirect3DTexture9_SetPrivateData(tex, &d3d9_tex_twin_guid,
+   hr = IDirect3DTexture9_SetPrivateData(tex, RETRO_GUID_REF(d3d9_tex_twin_guid),
          (void*)twin, sizeof(IUnknown*), D3DSPD_IUNKNOWN);
    IDirect3DTexture9_Release(twin);
    if (FAILED(hr))
@@ -212,7 +213,7 @@ static INLINE LPDIRECT3DTEXTURE9 d3d9_tex_twin(LPDIRECT3DTEXTURE9 tex)
    DWORD     size = sizeof(twin);
    if (     !tex
          || FAILED(IDirect3DTexture9_GetPrivateData(tex,
-               &d3d9_tex_twin_guid, &twin, &size))
+               RETRO_GUID_REF(d3d9_tex_twin_guid), &twin, &size))
          || !twin)
       return NULL;
    twin->lpVtbl->Release(twin);
@@ -226,7 +227,7 @@ static INLINE void d3d9_tex_release(LPDIRECT3DTEXTURE9 tex)
 {
    IDirect3DTexture9_AddRef(tex);
    if (IDirect3DTexture9_Release(tex) == 1)
-      IDirect3DTexture9_FreePrivateData(tex, &d3d9_tex_twin_guid);
+      IDirect3DTexture9_FreePrivateData(tex, RETRO_GUID_REF(d3d9_tex_twin_guid));
    IDirect3DTexture9_Release(tex);
 }
 

@@ -27,7 +27,7 @@ ifneq ($(SANITIZER),)
    CFLAGS  += -fsanitize=$(SANITIZER) -fno-omit-frame-pointer
    LDFLAGS += -fsanitize=$(SANITIZER)
 endif
-ifneq ($(findstring mingw,$(compiler)),)
+ifneq ($(findstring mingw,$(shell $(compiler) -dumpmachine)),)
    TARGET  := $(TARGET).exe
    LDFLAGS += -lws2_32 -static
 endif

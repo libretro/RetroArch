@@ -94,6 +94,9 @@ typedef struct
    bool connected;
    /* The endpoint has no conditional writes (501): none are asked for */
    bool unconditional;
+   enum cloud_sync_refuses refuses;
+   /* Uploads of this sync that are new to the server */
+   unsigned news;
 } s3_state_t;
 
 typedef struct
@@ -110,6 +113,7 @@ typedef struct
    char *upload_id;
    char **part_etags;
    bool aborting;
+   bool resent;                 /* the request that completes it */
 } s3_multipart_state_t;
 
 /* A listing of the bucket's objects under the sync's prefix, a page at
@@ -900,6 +904,10 @@ static void s3_log_http_failure(const char *path,
    else
       RARCH_WARN(S3_PFX "Failed: %s: HTTP %d\n",
             path ? path : "<unknown>", data->status);
+   if (data->silent)
+      cloud_sync_silent();
+   else if (data->status > 0)
+      cloud_sync_heard();
    for (h = net_http_header_next(data->headers, NULL); h;
          h = net_http_header_next(data->headers, h))
       RARCH_WARN(S3_PFX "%s\n", h);
@@ -1033,7 +1041,12 @@ static bool s3_add_condition_as(char **auth_header,
          || !s3_version_condition(version, condition, sizeof(condition)))
       return false;
    if (!(with = (char*)realloc(*auth_header, auth_len + strlen(condition) + 1)))
+   {
+      /* Not to be sent without it */
+      free(*auth_header);
+      *auth_header = NULL;
       return false;
+   }
    strlcpy(with + auth_len, condition, strlen(condition) + 1);
    *auth_header = with;
    return true;
@@ -1590,7 +1603,7 @@ static bool s3_multipart_fallback_single_put(s3_multipart_state_t *mp_st)
    }
    mp_st->cb_state->conditional = s3_add_condition(&auth_header, mp_st->cb_state->version);
 
-   if (!s3_http_put_async(mp_st->url, auth_header, mp_st->cb_state))
+   if (!auth_header || !s3_http_put_async(mp_st->url, auth_header, mp_st->cb_state))
    {
       free(payload_hash);
       free(auth_header);
@@ -1710,6 +1723,18 @@ static void s3_multipart_complete_cb(retro_task_t *task, void *task_data, void *
    if (!success)
    {
       s3_cb_state_t *st = mp_st->cb_state;
+      /* No answer: once more */
+      if (data && data->lost && !mp_st->resent)
+      {
+         mp_st->resent = true;
+         s3_multipart_complete(mp_st);
+         return;
+      }
+      /* An upload that is no more, with all of its parts sent: this was
+       * asked before, here or by net_http, and it may be the object by
+       * now, which reading that tells */
+      if (st && st->version && data && data->status == 404)
+         st->version->refused = true;
       /* As for an object sent whole: an endpoint without conditional
        * writes is asked again without, another device's object stays */
       if (     st && st->conditional && data
@@ -1807,7 +1832,7 @@ static void s3_multipart_complete(s3_multipart_state_t *mp_st)
       mp_st->cb_state->conditional = s3_add_condition(&auth_header,
             mp_st->cb_state->version);
 
-   if (!task_push_http_transfer_with_content(url_with_query, "POST",
+   if (!auth_header || !task_push_http_transfer_with_content(url_with_query, "POST",
             xml_body, xml_len, "application/xml", true, false,
             auth_header, s3_multipart_complete_cb, mp_st))
       goto fail;
@@ -2044,6 +2069,8 @@ static bool s3_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
 
    if (!string_is_equal(s3_st->url, settings->arrays.s3_url))
       s3_st->unconditional = false;
+   s3_st->refuses = CLOUD_SYNC_REFUSES_UNTRIED;
+   s3_st->news    = 0;
    /* Copy configuration - TODO: Use actual settings when available */
    strlcpy(s3_st->url, settings->arrays.s3_url, sizeof(settings->arrays.s3_url));
    strlcpy(s3_st->access_key_id, settings->arrays.access_key_id, sizeof(settings->arrays.access_key_id));
@@ -2068,6 +2095,7 @@ static bool s3_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
              s3_st->bucket, s3_st->region);
 
    s3_st->connected = true;
+   task_http_watch(s3_st->host);
 
    /* Call completion handler */
    if (cb)
@@ -2158,7 +2186,7 @@ static bool s3_read(const char *path, const char *file, cloud_sync_version_t *ve
    RARCH_DBG(S3_PFX "Canonical URI: %s\n", canonical_uri);
 
    /* Perform HTTP GET request asynchronously */
-   if (!s3_http_get_async(url, auth_header, s3_cb_st))
+   if (!auth_header || !s3_http_get_async(url, auth_header, s3_cb_st))
    {
       RARCH_ERR(S3_PFX "Failed to start HTTP GET request\n");
       goto cleanup;
@@ -2292,7 +2320,7 @@ static bool s3_update_upload(const char *path, RFILE *file, cloud_sync_version_t
       s3_cb_st->conditional = s3_add_condition(&auth_header, version);
 
       /* Perform HTTP PUT request */
-      if (!s3_http_put_async(url, auth_header, s3_cb_st))
+      if (!auth_header || !s3_http_put_async(url, auth_header, s3_cb_st))
       {
          RARCH_ERR(S3_PFX "Failed to start HTTP PUT request\n");
          goto cleanup;
@@ -2349,7 +2377,7 @@ static bool s3_delete_object(const char *path, cloud_sync_version_t *version,
       && s3_add_condition(&auth_header, version);
 
    /* Perform HTTP DELETE request */
-   success = s3_http_delete_async(url, auth_header, s3_cb_st);
+   success = auth_header && s3_http_delete_async(url, auth_header, s3_cb_st);
    if (!success)
    {
       RARCH_ERR(S3_PFX "Failed to start HTTP DELETE request\n");
@@ -2380,6 +2408,8 @@ typedef struct
    cloud_sync_complete_handler_t cb;
    void *user_data;
    bool is_delete;
+   bool asked; /* for the object itself, a copy of it being refused */
+   enum cloud_sync_trial trial;
 } s3_backup_state_t;
 
 static bool s3_wants_backup(const char *path)
@@ -2436,6 +2466,27 @@ static bool s3_copy_source(char *s, size_t len, s3_state_t *s3_st,
    return strlcpy(s, canonical_uri, len) < len;
 }
 
+static void s3_backup_cb(retro_task_t *task, void *task_data, void *user_data, const char *err);
+
+/* Whether there is an object to back up at all */
+static bool s3_backup_ask(s3_backup_state_t *st)
+{
+   bool  ret           = false;
+   char *auth_header   = NULL;
+   char *canonical_uri = NULL;
+   char *url           = s3_object_urls(s3_state_get_ptr(), st->path, &canonical_uri);
+
+   st->asked = true;
+   if (url && (auth_header = s3_build_auth_header("HEAD", canonical_uri, "",
+               "host;x-amz-content-sha256;x-amz-date",
+               S3_EMPTY_PAYLOAD_SHA256, s3_state_get_ptr())))
+      ret = task_push_http_transfer_with_headers(url, true, "HEAD",
+            auth_header, s3_backup_cb, st) != NULL;
+   free(auth_header);
+   free(url);
+   return ret;
+}
+
 static void s3_backup_cb(retro_task_t *task, void *task_data, void *user_data, const char *err)
 {
    s3_backup_state_t    *st   = (s3_backup_state_t*)user_data;
@@ -2449,10 +2500,28 @@ static void s3_backup_cb(retro_task_t *task, void *task_data, void *user_data, c
 
    /* A CopyObject that fails part way can still answer 200, with an
     * <Error> document for a body. */
-   copied  = data && data->status >= 200 && data->status < 300
+   copied  = data && !st->asked && data->status >= 200 && data->status < 300
           && !s3_body_has(data, "<Error>");
    /* 404: nothing on the server yet, so nothing to keep. */
    missing = s3_object_missing(data);
+
+   /* SeaweedFS says of a source that is not there that it is not a name
+    * for one */
+   if (     !missing && !st->asked && data && data->status == 400
+         && s3_backup_ask(st))
+      return;
+
+   /* One that was to be new is there, and stays: not every endpoint heeds
+    * the condition of the PUT */
+   if (     copied && !st->is_delete && st->version && st->version->known
+         && !st->version->etag[0])
+   {
+      st->version->known   = false;
+      st->version->refused = true;
+      st->cb(st->user_data, st->path, false, st->rfile);
+      free(st);
+      return;
+   }
 
    if (copied || missing)
    {
@@ -2551,10 +2620,111 @@ done:
    return ok;
 }
 
+static void s3_trial_cb(retro_task_t *task, void *task_data, void *user_data, const char *err);
+
+/* The request @st->trial is at */
+static bool s3_trial_send(s3_backup_state_t *st)
+{
+   bool        ret           = false;
+   bool        remove        = st->trial == CLOUD_SYNC_TRIAL_REMOVE;
+   char       *auth_header   = NULL;
+   char       *canonical_uri = NULL;
+   char       *url           = s3_object_urls(s3_state_get_ptr(),
+         CLOUD_SYNC_TRIAL_NAME, &canonical_uri);
+
+   if (url && (auth_header = s3_build_auth_header(remove ? "DELETE" : "PUT",
+               canonical_uri, "", "host;x-amz-content-sha256;x-amz-date",
+               S3_EMPTY_PAYLOAD_SHA256, s3_state_get_ptr())))
+   {
+      if (remove)
+         ret = task_push_http_transfer_with_headers(url, true, "DELETE",
+               auth_header, s3_trial_cb, st) != NULL;
+      /* On the upload's own condition, that there is none */
+      else if (s3_add_condition(&auth_header, st->version))
+         ret = task_push_http_transfer_with_content(url, "PUT", NULL, 0,
+               "application/octet-stream", true, false, auth_header,
+               s3_trial_cb, st) != NULL;
+   }
+   free(auth_header);
+   free(url);
+   return ret;
+}
+
+/* Finds out for s3_state_t's refuses, then goes on with the upload */
+static void s3_trial_cb(retro_task_t *task, void *task_data, void *user_data, const char *err)
+{
+   s3_backup_state_t    *st   = (s3_backup_state_t*)user_data;
+   http_transfer_data_t *data = (http_transfer_data_t*)task_data;
+
+   (void)task;
+   (void)err;
+
+   if (!st)
+      return;
+   if (data && st->trial != CLOUD_SYNC_TRIAL_REMOVE)
+   {
+      if (data->status == 412)
+      {
+         /* The one before, or one that was left there */
+         s3_state_get_ptr()->refuses = CLOUD_SYNC_REFUSES;
+         st->trial                   = CLOUD_SYNC_TRIAL_REMOVE;
+      }
+      else if (st->trial == CLOUD_SYNC_TRIAL_FIRST
+            && data->status >= 200 && data->status < 300)
+         st->trial = CLOUD_SYNC_TRIAL_AGAIN;
+      else
+         st->trial = CLOUD_SYNC_TRIAL_REMOVE;
+      if (s3_trial_send(st))
+         return;
+   }
+   if (!(s3_state_get_ptr()->refuses == CLOUD_SYNC_REFUSES
+            ? s3_update_upload(st->path, st->rfile, st->version, st->cb, st->user_data)
+            : s3_backup_then(st->path, st->rfile, st->version, false, st->cb, st->user_data)))
+      st->cb(st->user_data, st->path, false, st->rfile);
+   free(st);
+}
+
+/* Whether @file goes where the caller knows of no object, in one request:
+ * the condition of one sent in parts goes with the last, which is not what
+ * was tried */
+static bool s3_is_new(RFILE *file, const cloud_sync_version_t *version)
+{
+   int64_t size;
+   return version && version->known && !version->etag[0]
+      && !s3_state_get_ptr()->unconditional
+      && file && (size = filestream_get_size(file)) >= 0
+      && (uint64_t)size <= s3_get_multipart_nominal_threshold_bytes();
+}
+
 static bool s3_update(const char *path, RFILE *file, cloud_sync_version_t *version,
       cloud_sync_complete_handler_t cb, void *user_data)
 {
-   if (s3_wants_backup(path))
+   s3_state_t *s3_st = s3_state_get_ptr();
+   bool        keep  = s3_wants_backup(path);
+
+   if (keep && s3_is_new(file, version))
+   {
+      if (s3_st->refuses == CLOUD_SYNC_REFUSES)
+         keep = false;
+      else if (s3_st->refuses == CLOUD_SYNC_REFUSES_UNTRIED
+            && ++s3_st->news > CLOUD_SYNC_TRIAL_AFTER)
+      {
+         s3_backup_state_t *st = (s3_backup_state_t*)calloc(1, sizeof(*st));
+         s3_st->refuses        = CLOUD_SYNC_REFUSES_NOT;
+         if (st)
+         {
+            strlcpy(st->path, path, sizeof(st->path));
+            st->rfile     = file;
+            st->version   = version;
+            st->cb        = cb;
+            st->user_data = user_data;
+            if (s3_trial_send(st))
+               return true;
+            free(st);
+         }
+      }
+   }
+   if (keep)
       return s3_backup_then(path, file, version, false, cb, user_data);
    return s3_update_upload(path, file, version, cb, user_data);
 }
@@ -2810,7 +2980,8 @@ cloud_sync_driver_t cloud_sync_s3 = {
    s3_update,
    s3_free,
    "s3",
-   CLOUD_SYNC_DRIVER_FLG_VERSIONS | CLOUD_SYNC_DRIVER_FLG_HASHES,
+   CLOUD_SYNC_DRIVER_FLG_VERSIONS | CLOUD_SYNC_DRIVER_FLG_HASHES
+      | CLOUD_SYNC_DRIVER_FLG_TELLS,
    NULL,
    s3_list
 };

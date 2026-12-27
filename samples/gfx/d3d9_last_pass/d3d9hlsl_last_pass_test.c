@@ -5,7 +5,12 @@
 #include "../../../gfx/drivers/d3d9hlsl.c"
 #include "d3d9_last_pass_cases.h"
 
+static bool preset_init(d3d9_video_t *d3d, const char *path)
+{
+   return d3d9_hlsl_preset_read(&d3d->shader, path);
+}
+
 int main(void)
 {
-   return run_cases(d3d9_init_multipass);
+   return run_cases(preset_init);
 }

@@ -510,11 +510,6 @@ static void cocoa_vk_gfx_ctx_set_resize_mainthread(void *userdata)
       return;
    }
 
-   if (cocoa_ctx->vk.flags & VK_DATA_FLAG_CREATED_NEW_SWAPCHAIN)
-   {
-      cocoa_ctx->vk.context.flags |= VK_CTX_FLAG_INVALID_SWAPCHAIN;
-      vulkan_acquire_next_image(&cocoa_ctx->vk);
-   }
    cocoa_ctx->vk.flags           &= ~VK_DATA_FLAG_NEED_NEW_SWAPCHAIN;
    args->ok                       = true;
 }
@@ -529,6 +524,12 @@ static bool cocoa_vk_gfx_ctx_set_resize(void *data, unsigned dims)
 
    cocoa_main_thread_sync(cocoa_vk_gfx_ctx_set_resize_mainthread, &args);
 
+   /* Here and not above: the acquire may wait, as every frame's does */
+   if (args.ok && (args.ctx->vk.flags & VK_DATA_FLAG_CREATED_NEW_SWAPCHAIN))
+   {
+      vulkan_acquire_next_image(&args.ctx->vk);
+      args.ctx->vk.context.flags |= VK_CTX_FLAG_INVALID_SWAPCHAIN;
+   }
    return args.ok;
 }
 

@@ -534,7 +534,7 @@ gfx_anim_preview_t *gfx_anim_preview_open_viewer(const char *path,
                   gfx_anim_image_ensure, dt);
             if (stream)
                data_transfer_window_punch(dt, avail,
-                     rpng_apng_stream_media_floor(stream));
+                     rpng_apng_stream_media_floor((const rpng_apng_stream_t*)stream));
             break;
          }
 #endif

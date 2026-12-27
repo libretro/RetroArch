@@ -3155,11 +3155,11 @@ void x11_install_quit_atom(void)
       XSetWMProtocols(g_x11_dpy, g_x11_win, &g_x11_quit_atom, 1);
 #if defined(HAVE_VIDEO_WINDOWS) && defined(HAVE_XCB)
    {
-      static char *names[ARRAY_SIZE(x11_video_window_states)] = {
+      static const char *names[ARRAY_SIZE(x11_video_window_states)] = {
          "_NET_WM_STATE", "_NET_WM_STATE_FULLSCREEN",
          "_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_MAXIMIZED_HORZ",
          "_NET_WM_STATE_HIDDEN" };
-      if (!XInternAtoms(g_x11_dpy, names,
+      if (!XInternAtoms(g_x11_dpy, (char**)names,
                ARRAY_SIZE(x11_video_window_states), False,
                x11_video_window_states))
          x11_video_window_states[0] = None;
@@ -3167,7 +3167,7 @@ void x11_install_quit_atom(void)
 #endif
 #ifdef HAVE_MENU
    {
-      static char *names[X11_DND_ATOM_LAST] = {
+      static const char *names[X11_DND_ATOM_LAST] = {
          "XdndAware", "XdndEnter", "XdndPosition", "XdndStatus",
          "XdndLeave", "XdndDrop", "XdndFinished", "XdndSelection",
          "XdndTypeList", "XdndActionCopy",
@@ -3179,7 +3179,7 @@ void x11_install_quit_atom(void)
          "UTF8_STRING", "text/plain;charset=utf-8", "text/plain" };
       Atom version = 5;
       g_x11_dnd_source = None;
-      if (XInternAtoms(g_x11_dpy, names, X11_DND_ATOM_LAST, False,
+      if (XInternAtoms(g_x11_dpy, (char**)names, X11_DND_ATOM_LAST, False,
                g_x11_dnd_atoms))
          XChangeProperty(g_x11_dpy, g_x11_win,
                g_x11_dnd_atoms[X11_DND_AWARE], XA_ATOM, 32,

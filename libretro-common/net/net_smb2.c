@@ -204,6 +204,7 @@ struct rsmb_ctx
    char    *password;
    char    *domain;
    uint64_t session_id;
+   uint8_t  cut;              /* rsmb_was_cut()'s */
    uint64_t previous;         /* PreviousSessionId: rsmb_set_previous() */
    uint64_t message_id;
    uint32_t tree_id;
@@ -460,6 +461,7 @@ static int rsmb_send_raw(struct rsmb_ctx *c, const uint8_t *msg, size_t len)
    if (!rsmb_transfer(c, nb, 4 + len, true))
    {
       rsmb_err(c, "send failed or timed out");
+      c->cut  |= c->fd >= 0;
       c->phase = RSMB_PHASE_CONNECT;
       rsmb_drop(c);
       return -1;
@@ -475,6 +477,7 @@ static int rsmb_recv_raw(struct rsmb_ctx *c, size_t *len)
    if (!rsmb_transfer(c, nb, 4, false))
    {
       rsmb_err(c, "receive failed or timed out");
+      c->cut  |= c->fd >= 0;
       c->phase = RSMB_PHASE_CONNECT;
       rsmb_drop(c);
       return -1;
@@ -490,6 +493,7 @@ static int rsmb_recv_raw(struct rsmb_ctx *c, size_t *len)
    if (!rsmb_transfer(c, c->rx, n, false))
    {
       rsmb_err(c, "receive failed or timed out");
+      c->cut  |= c->fd >= 0;
       c->phase = RSMB_PHASE_CONNECT;
       rsmb_drop(c);
       return -1;
@@ -753,6 +757,9 @@ static int rsmb_recv_bytes(struct rsmb_ctx *c, uint8_t *dst, size_t len)
    if (len && !rsmb_transfer(c, dst, len, false))
    {
       rsmb_err(c, "receive failed or timed out");
+      c->cut  |= c->fd >= 0;
+      c->phase = RSMB_PHASE_CONNECT;
+      rsmb_drop(c);
       return -1;
    }
    return 0;
@@ -2019,6 +2026,7 @@ void rsmb_set_domain(struct rsmb_ctx *c, const char *domain)     { rsmb_set_str(
 
 void rsmb_set_port(struct rsmb_ctx *c, uint16_t port) { c->port = port; }
 
+int rsmb_was_cut(const struct rsmb_ctx *c) { return c->cut; }
 uint64_t rsmb_get_session(const struct rsmb_ctx *c) { return c->session_id; }
 void rsmb_set_previous(struct rsmb_ctx *c, uint64_t session) { c->previous = session; }
 
@@ -2055,6 +2063,7 @@ int rsmb_connect(struct rsmb_ctx *c, const char *server, const char *share)
       return -1;
    rsmb_disconnect(c);
    strlcpy(c->server, server, sizeof(c->server));
+   c->cut   = 0;
    c->phase = RSMB_PHASE_RESOLVE;
    fd = socket_init((void**)&addr, c->port ? c->port : SMB2_PORT, server, SOCKET_TYPE_STREAM, AF_UNSPEC);
    if (fd < 0 || !addr)
@@ -2233,10 +2242,10 @@ static int rsmb_created(struct rsmb_ctx *c, uint32_t status, size_t rlen)
    return status == STATUS_OBJECT_NAME_COLLISION ? -EEXIST : -1;
 }
 
-/* CREATE; on success fills @fid and @size / @is_dir when wanted. */
+/* CREATE; on success fills @fid and @size / @is_dir / @mtime when wanted. */
 static int rsmb_create(struct rsmb_ctx *c, const char *path,
       uint32_t access, uint32_t disposition, uint32_t options,
-      uint8_t *fid, uint64_t *size, int *is_dir)
+      uint8_t *fid, uint64_t *size, int *is_dir, uint64_t *mtime)
 {
    uint8_t *r;
    size_t   rlen;
@@ -2252,6 +2261,8 @@ static int rsmb_create(struct rsmb_ctx *c, const char *path,
       *size = smb_get64(r + 48);
    if (is_dir)
       *is_dir = (smb_get32(r + 56) & SMB2_FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0;
+   if (mtime)
+      *mtime = smb_get64(r + 24);
    return 0;
 }
 
@@ -2352,7 +2363,7 @@ struct rsmb_file *rsmb_open(struct rsmb_ctx *c, const char *path, int flags)
 
    if (!(f = (struct rsmb_file*)calloc(1, sizeof(*f))))
       return NULL;
-   if (rsmb_create(c, path, access, disp, SMB2_FILE_NON_DIRECTORY_FILE, f->fid, &size, NULL) != 0)
+   if (rsmb_create(c, path, access, disp, SMB2_FILE_NON_DIRECTORY_FILE, f->fid, &size, NULL, NULL) != 0)
    {
       free(f);
       return NULL;
@@ -2408,7 +2419,7 @@ struct rsmb_file *rsmb_open_read(struct rsmb_ctx *c, const char *path,
    f->size    = smb_get64(r + 48);
    st->size   = f->size;
    st->is_dir = 0;
-   rsmb_filetime(st, smb_get64(r + 32));         /* LastWriteTime */
+   rsmb_filetime(st, smb_get64(r + 24));         /* LastWriteTime */
    f->next = c->files;
    if (c->files)
       c->files->prev = f;
@@ -2822,17 +2833,23 @@ int rsmb_close_stat(struct rsmb_ctx *c, struct rsmb_file *f,
 
 /* A CLOSE whose reply is not waited for: a call skips it when it comes, as
  * it does any that is not its own */
-void rsmb_close_later(struct rsmb_ctx *c, struct rsmb_file *f)
+/* Its answer is passed over when it comes */
+static void rsmb_close_fid_later(struct rsmb_ctx *c, const uint8_t *fid)
 {
    uint64_t mid;
    unsigned charge;
-   if (!f)
-      return;
    if (c->credits > 1)
-      rsmb_send_msg(c, rsmb_put_close(rsmb_begin(c, SMB2_CLOSE), f->fid), 0,
+      rsmb_send_msg(c, rsmb_put_close(rsmb_begin(c, SMB2_CLOSE), fid), 0,
             &mid, &charge);
    else
-      rsmb_close_fid(c, f->fid);
+      rsmb_close_fid(c, fid);
+}
+
+void rsmb_close_later(struct rsmb_ctx *c, struct rsmb_file *f)
+{
+   if (!f)
+      return;
+   rsmb_close_fid_later(c, f->fid);
    rsmb_file_unlink(c, f);
    free(f->ra);
    free(f);
@@ -2884,13 +2901,14 @@ int rsmb_stat(struct rsmb_ctx *c, const char *path, struct rsmb_stat *st)
       return rc;
    st->size   = smb_get64(r + 48);
    st->is_dir = (smb_get32(r + 56) & SMB2_FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0;
-   rsmb_filetime(st, smb_get64(r + 32));                  /* LastWriteTime */
+   rsmb_filetime(st, smb_get64(r + 24));                  /* LastWriteTime */
    return 0;
 }
 
 struct rsmb_file *rsmb_mkdir_held(struct rsmb_ctx *c, const char *path,
-      int *error)
+      struct rsmb_stat *st, int *error)
 {
+   uint64_t          mtime = 0;
    struct rsmb_file *f = (struct rsmb_file*)calloc(1, sizeof(*f));
    if (!f)
    {
@@ -2900,7 +2918,7 @@ struct rsmb_file *rsmb_mkdir_held(struct rsmb_ctx *c, const char *path,
    }
    if ((*error = rsmb_create(c, path, SMB2_FILE_READ_ATTRIBUTES | SMB2_DELETE
                | SMB2_SYNCHRONIZE, SMB2_FILE_CREATE, SMB2_FILE_DIRECTORY_FILE
-               | SMB2_FILE_DELETE_ON_CLOSE, f->fid, NULL, NULL)) != 0)
+               | SMB2_FILE_DELETE_ON_CLOSE, f->fid, NULL, NULL, &mtime)) != 0)
    {
       /* one that is on its way out is there, still */
       if (     c->status == STATUS_DELETE_PENDING
@@ -2908,6 +2926,12 @@ struct rsmb_file *rsmb_mkdir_held(struct rsmb_ctx *c, const char *path,
          *error = -EEXIST;
       free(f);
       return NULL;
+   }
+   if (st)
+   {
+      memset(st, 0, sizeof(*st));
+      st->is_dir = 1;
+      rsmb_filetime(st, mtime);
    }
    f->next = c->files;
    if (c->files)
@@ -3187,9 +3211,12 @@ int rsmb_copy(struct rsmb_ctx *c, const char *from, const char *to)
 
    if (ret == 0)
    {
+      /* Ahead of what is waited for: it is to be closed once this is done,
+       * for another to take its place */
+      rsmb_close_fid_later(c, src + 64);
       /* It keeps the date of the first; that it cannot is no matter */
       memset(info, 0, sizeof(info));
-      memcpy(info + 16, src + 32, 8);            /* LastWriteTime */
+      memcpy(info + 16, src + 24, 8);            /* LastWriteTime */
       ch.n = 0;
       rsmb_chain_set_info(c, &ch, dst + 64, 4, info, sizeof(info));
       info[0] = 0;
@@ -3209,9 +3236,9 @@ int rsmb_copy(struct rsmb_ctx *c, const char *from, const char *to)
       /* It answers, so it was the copy that it would not do */
       if (!doomed)
          rsmb_unlink(c, to);
+      rsmb_close_fid(c, src + 64);
       ret = -ENOSYS;
    }
-   rsmb_close_fid(c, src + 64);
    if (ret != 0)
       rsmb_err(c, "copy failed");
    return ret;
@@ -3239,7 +3266,7 @@ struct rsmb_dir *rsmb_opendir(struct rsmb_ctx *c, const char *path)
    if (!d)
       return NULL;
    if (rsmb_create(c, path, SMB2_FILE_LIST_DIRECTORY | SMB2_FILE_READ_ATTRIBUTES | SMB2_SYNCHRONIZE,
-            SMB2_FILE_OPEN, SMB2_FILE_DIRECTORY_FILE, d->fid, NULL, NULL) != 0)
+            SMB2_FILE_OPEN, SMB2_FILE_DIRECTORY_FILE, d->fid, NULL, NULL, NULL) != 0)
    {
       free(d);
       return NULL;

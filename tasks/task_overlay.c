@@ -151,6 +151,7 @@ struct overlay_loader
    overlay_predecoded_t *results;
    unsigned remaining;
    unsigned format_version;
+   unsigned extra_rims;
 
    unsigned size;
    unsigned pos;
@@ -168,6 +169,7 @@ struct overlay_loader
    uint8_t flags;
 };
 
+#ifdef HAVE_COMPRESSION
 /* Normalize an archive member name in place: collapse repeated
  * separators and resolve '.' and '..' segments lexically.
  *
@@ -250,6 +252,7 @@ static void overlay_normalize_member(char *s)
 
    *w = '\0';
 }
+#endif
 
 /* Resolve a relative image path against the overlay config path.
  * When the config is inside an archive (e.g. overlays.zip#dir/cfg),
@@ -585,9 +588,40 @@ static bool task_overlay_load_image_texture(
       struct overlay *overlay,
       struct texture_image *image,
       const char *rel_path, bool copy_path,
-      unsigned *pack_idx)
+      unsigned *pack_idx, const struct overlay_desc *desc,
+      enum overlay_art_layer layer)
 {
-   size_t img_idx = task_overlay_path_find(&loader->image_paths, rel_path);
+   char capsule_key[128];
+   const char *cache_key = rel_path;
+   unsigned w = 0, h = 0;
+   size_t img_idx;
+   if (desc && loader->format_version == 2 && !strncmp(rel_path, "@shape/capsule", 14)
+         && (!rel_path[14] || rel_path[14] == '/'))
+   {
+      double x = (double)desc->visual_range_x * overlay->w * overlay->aspect_ratio;
+      double y = (double)desc->visual_range_y * overlay->h;
+      int len;
+      w = h = 256;
+      if (x > y && y > 0)
+         h = 1 + (unsigned)(255 * y / x);
+      else if (y > x && x > 0)
+         w = 1 + (unsigned)(255 * x / y);
+      len = snprintf(capsule_key, sizeof(capsule_key), "@shape/#%ux%u/%s", w, h, rel_path + 7);
+      if (len < 0 || (size_t)len >= sizeof(capsule_key))
+         return false;
+      cache_key = capsule_key;
+      copy_path = true;
+   }
+   if (layer != OVERLAY_ART_WHOLE)
+   {
+      int len = snprintf(capsule_key, sizeof(capsule_key), "@shape/#%s/%s",
+            layer == OVERLAY_ART_CAP ? "cap" : "rim", rel_path + 7);
+      if (len < 0 || (size_t)len >= sizeof(capsule_key))
+         return false;
+      cache_key = capsule_key;
+      copy_path = true;
+   }
+   img_idx = task_overlay_path_find(&loader->image_paths, cache_key);
 
    /* Load image if unique. Copy existing texture_image if not */
    if (img_idx == SIZE_MAX)
@@ -608,7 +642,7 @@ static bool task_overlay_load_image_texture(
 
       if (loader->format_version == 2 && strncmp(rel_path, "@shape/", 7) == 0)
       {
-         if (!input_overlay_v2_render_art(image, rel_path + 7))
+         if (!input_overlay_v2_render_layer(image, rel_path + 7, w, h, layer))
             return false;
       }
       else if (task_overlay_take_predecoded(loader, rel_path, image, &anim))
@@ -679,7 +713,7 @@ static bool task_overlay_load_image_texture(
       if (count >= UINT_MAX ||
             !RETRO_ARRAY_RESERVE(struct overlay_loaded_image, loader->image_list,
                   loader->images_size, count + 1) ||
-            !task_overlay_path_add(&loader->image_paths, rel_path, copy_path))
+            !task_overlay_path_add(&loader->image_paths, cache_key, copy_path))
       {
          image_texture_free(image);
          free(anim.data);
@@ -726,14 +760,50 @@ static void task_overlay_load_desc_image(
       /* The page array is allocated once, so the unique image list can
        * safely reference this slot for the lifetime of the pack. */
       struct texture_image *image = &overlay->load_images[overlay->load_images_size];
+      struct overlay_v2_motion *m = overlay->motions ? &overlay->motions[desc_idx] : NULL;
+      bool split = m && m->fixed_rim;
+      if (desc->shaft)
+      {
+         if (!task_overlay_load_image_texture(loader, overlay, image,
+                  "@shape/stick-shaft", false, NULL, desc, OVERLAY_ART_WHOLE))
+         {
+            loader->loading_status = OVERLAY_IMAGE_TRANSFER_ERROR;
+            return;
+         }
+         image++;
+      }
+      if (split)
+      {
+         if (!task_overlay_load_image_texture(loader, overlay, image,
+                  ref, true, NULL, desc, OVERLAY_ART_RIM))
+         {
+            loader->loading_status = OVERLAY_IMAGE_TRANSFER_ERROR;
+            return;
+         }
+         image++;
+      }
       if (task_overlay_load_image_texture(loader, overlay, image,
-               ref, ref == image_path, &desc->pack_image_index))
+               ref, ref == image_path, &desc->pack_image_index, desc,
+               split ? OVERLAY_ART_CAP : OVERLAY_ART_WHOLE))
       {
          desc->image_index = overlay->load_images_size - 1;
+         /* The grip light follows the handle, leaving the shaft at index - 1. */
+         if (desc->grip && desc->stick.grip_button != OVERLAY_GRIP_OFF &&
+               !task_overlay_load_image_texture(loader, overlay, image + 1,
+                  "@shape/circle/fff9eaff/fff9eaff/0", false, NULL, desc, OVERLAY_ART_WHOLE))
+         {
+            loader->loading_status = OVERLAY_IMAGE_TRANSFER_ERROR;
+            return;
+         }
          if (loader->format_version == 2 && !strncmp(ref, "@shape/", 7))
             overlay->flags |= OVERLAY_HAS_SHAPES;
          if (OVERLAY_HAS_IMAGE(image))
             desc->flags |= OVERLAY_DESC_HAS_IMAGE;
+      }
+      else if (split || desc->shaft)
+      {
+         loader->loading_status = OVERLAY_IMAGE_TRANSFER_ERROR;
+         return;
       }
       else
          memset(image, 0, sizeof(*image));
@@ -931,6 +1001,7 @@ static bool task_overlay_load_desc(
    /* Every type but a button acts on a press; a button acts only
     * if it binds something other than "nul". */
    bool takes_input            = true;
+   bool pad_only               = true;
    const char *box             = NULL;
    config_file_t *conf         = loader->conf;
 
@@ -1026,6 +1097,8 @@ static bool task_overlay_load_desc(
                   bind_id = input_config_translate_str_to_bind_id(tmp);
                }
             }
+            if (bind_id > RETRO_DEVICE_ID_JOYPAD_R3)
+               pad_only = false;
             BIT256_SET(desc->button_mask, bind_id);
             takes_input = true;
          }
@@ -1098,12 +1171,97 @@ static bool task_overlay_load_desc(
                   (pedal && !strcmp(axis->value, "vertical_invert")))
                desc->flags |= OVERLAY_DESC_INVERT;
          }
+         if (pedal)
+         {
+            strlcpy_lit(overlay_key + _len, "_fader", sizeof(overlay_key) - _len);
+            config_get_bool(conf, overlay_key, &desc->fader);
+            if (desc->fader && desc_idx && loader->format_version == 2)
+            {
+               bool light = false;
+               strlcpy_lit(overlay_key + _len, "_track_light", sizeof(overlay_key) - _len);
+               if (config_get_bool(conf, overlay_key, &light) && light)
+               {
+                  const struct config_entry_list *cap, *rail;
+                  strlcpy_lit(overlay_key + _len, "_group", sizeof(overlay_key) - _len);
+                  cap = config_get_entry(conf, overlay_key);
+                  snprintf(conf_key, sizeof(conf_key), "overlay%u_desc%u_group", ol_idx, desc_idx - 1);
+                  rail = config_get_entry(conf, conf_key);
+                  if (cap && rail && !string_is_empty(cap->value) && string_is_equal(cap->value, rail->value))
+                  {
+                     snprintf(conf_key, sizeof(conf_key), "overlay%u_desc%u", ol_idx, desc_idx - 1);
+                     rail = config_get_entry(conf, conf_key);
+                     desc->track_light = rail && rail->value && !strncmp(rail->value, "nul,", 4);
+                  }
+               }
+            }
+         }
          if (!pedal && (desc->flags & OVERLAY_DESC_HORIZONTAL))
          {
             unsigned degrees;
             strlcpy_lit(overlay_key + _len, "_rotation_range", sizeof(overlay_key) - _len);
             if (config_get_uint(conf, overlay_key, &degrees) && degrees <= 360)
                desc->rotation_range = (uint16_t)degrees;
+         }
+         if (!pedal && !(desc->flags & OVERLAY_DESC_HORIZONTAL) && loader->format_version == 2)
+         {
+            unsigned pct;
+            strlcpy_lit(overlay_key + _len, "_stick_reactive", sizeof(overlay_key) - _len);
+            config_get_bool(conf, overlay_key, &desc->stick.reactive);
+            strlcpy_lit(overlay_key + _len, "_stick_haptics", sizeof(overlay_key) - _len);
+            config_get_bool(conf, overlay_key, &desc->stick.haptics);
+            strlcpy_lit(overlay_key + _len, "_grip_button", sizeof(overlay_key) - _len);
+            if (config_get_uint(conf, overlay_key, &pct) && pct <= OVERLAY_GRIP_OFF)
+               desc->stick.grip_button = (uint8_t)pct;
+            strlcpy_lit(overlay_key + _len, "_stick_spring", sizeof(overlay_key) - _len);
+            if (!(loader->flags & OVERLAY_LOADER_NO_ANIM) &&
+                  config_get_uint(conf, overlay_key, &pct) && pct <= 100)
+               desc->stick.spring = (uint8_t)pct;
+            strlcpy_lit(overlay_key + _len, "_stick_damping", sizeof(overlay_key) - _len);
+            desc->stick.damping = config_get_uint(conf, overlay_key, &pct) && pct <= 100
+                  ? (uint8_t)pct : 65;
+            strlcpy_lit(overlay_key + _len, "_stick_gate", sizeof(overlay_key) - _len);
+            if (config_get_uint(conf, overlay_key, &pct) && pct <= OVERLAY_GATE_EIGHT)
+               desc->stick.gate = (uint8_t)pct;
+            strlcpy_lit(overlay_key + _len, "_stick_deadzone", sizeof(overlay_key) - _len);
+            if (config_get_uint(conf, overlay_key, &pct) && pct <= 50)
+               desc->stick.deadzone = (uint8_t)pct;
+            strlcpy_lit(overlay_key + _len, "_stick_sensitivity", sizeof(overlay_key) - _len);
+            if (config_get_uint(conf, overlay_key, &pct) && pct >= 25 && pct <= 200)
+               desc->stick.sensitivity = (uint8_t)pct;
+            strlcpy_lit(overlay_key + _len, "_stick_travel", sizeof(overlay_key) - _len);
+            if (config_get_uint(conf, overlay_key, &pct) && pct >= 25 && pct <= 100)
+               desc->stick.travel = (uint8_t)pct;
+            strlcpy_lit(overlay_key + _len, "_stick_floating", sizeof(overlay_key) - _len);
+            config_get_bool(conf, overlay_key, &desc->stick.floating);
+            if (desc_idx && desc->stick.floating)
+            {
+               const struct config_entry_list *cap, *ring;
+               strlcpy_lit(overlay_key + _len, "_group", sizeof(overlay_key) - _len);
+               cap = config_get_entry(conf, overlay_key);
+               snprintf(conf_key, sizeof(conf_key), "overlay%u_desc%u_group", ol_idx, desc_idx - 1);
+               ring = config_get_entry(conf, conf_key);
+               if (cap && ring && !string_is_empty(cap->value) && string_is_equal(cap->value, ring->value))
+               {
+                  snprintf(conf_key, sizeof(conf_key), "overlay%u_desc%u_overlay", ol_idx, desc_idx - 1);
+                  ring = config_get_entry(conf, conf_key);
+                  if (ring && ring->value &&
+                        ((!strncmp(ring->value, "@shape/ring", 11) &&
+                          (!ring->value[11] || ring->value[11] == '/')) ||
+                         (!strncmp(ring->value, "@shape/stick-socket", 19) &&
+                          (!ring->value[19] || ring->value[19] == '/'))))
+                  {
+                     desc->floating_ring = true;
+                     desc[-1].flags |= OVERLAY_DESC_MOVABLE;
+                  }
+               }
+            }
+         }
+         if (desc->fader || desc->rotation_range)
+         {
+            unsigned steps;
+            strlcpy_lit(overlay_key + _len, "_detents", sizeof(overlay_key) - _len);
+            if (config_get_uint(conf, overlay_key, &steps) && steps <= 24 && !(steps & 1))
+               desc->detents = (uint8_t)steps;
          }
          if (!pedal && !(desc->flags & OVERLAY_DESC_HORIZONTAL)
                && desc->hitbox != OVERLAY_HITBOX_RADIAL)
@@ -1150,7 +1308,8 @@ static bool task_overlay_load_desc(
    {
       const struct config_entry_list *entry;
       unsigned depth = 0, threshold = 0, digital = 0;
-      bool animate;
+      bool animate, hold = false;
+      unsigned toggle = 0;
       bool pedal = desc->type == OVERLAY_TYPE_ANALOG_L2 ||
             desc->type == OVERLAY_TYPE_ANALOG_R2;
       if (pedal || desc->type == OVERLAY_TYPE_BUTTONS)
@@ -1164,6 +1323,23 @@ static bool task_overlay_load_desc(
                threshold > 90 || BIT256_GET(desc->button_mask, RARCH_OVERLAY_NEXT))
             threshold = 0;
       }
+      if (takes_input && pad_only && desc->type == OVERLAY_TYPE_BUTTONS)
+      {
+         strlcpy_lit(conf_key + _len, "_toggle", sizeof(conf_key) - _len);
+         entry = config_get_entry(conf, conf_key);
+         if (entry && entry->value)
+         {
+            toggle = !strcmp(entry->value, "switch") ? 2 :
+                  !strcmp(entry->value, "button") ? 1 : 0;
+            if (toggle)
+               threshold = 0;
+         }
+      }
+      if (desc->fader || desc->rotation_range)
+      {
+         strlcpy_lit(conf_key + _len, "_hold_position", sizeof(conf_key) - _len);
+         config_get_bool(conf, conf_key, &hold);
+      }
       if (pedal)
       {
          strlcpy_lit(conf_key + _len, "_digital_threshold", sizeof(conf_key) - _len);
@@ -1173,8 +1349,9 @@ static bool task_overlay_load_desc(
       strlcpy_lit(conf_key + _len, "_anim_trigger", sizeof(conf_key) - _len);
       entry = config_get_entry(conf, conf_key);
       animate = entry && entry->value && !(loader->flags & OVERLAY_LOADER_NO_ANIM)
-            && (!strcmp(entry->value, "press") || !strcmp(entry->value, "loop"));
-      if (animate || depth || threshold || digital)
+            && (!strcmp(entry->value, "press") || !strcmp(entry->value, "loop") || !strcmp(entry->value, "pulse")
+                  || !strcmp(entry->value, "rainbow"));
+      if (animate || depth || threshold || digital || hold || toggle || desc->stick.spring)
       {
          struct overlay_v2_motion *m;
          unsigned duration;
@@ -1186,9 +1363,11 @@ static bool task_overlay_load_desc(
          m->depth = (uint8_t)depth;
          m->threshold = (uint8_t)threshold;
          m->digital_threshold = (uint8_t)digital;
-         if (threshold || digital || (pedal && depth))
+         m->hold_position = hold;
+         m->toggle = (uint8_t)toggle;
+         if (threshold || digital || hold || toggle || (pedal && depth))
             input_overlay->flags |= OVERLAY_HAS_TRAVEL;
-         m->loop = !depth && animate && !strcmp(entry->value, "loop");
+         m->loop = !depth && animate && strcmp(entry->value, "press");
          strlcpy_lit(conf_key + _len, "_anim_ms", sizeof(conf_key) - _len);
          m->duration_ms = config_get_uint(conf, conf_key, &duration)
                && duration && duration <= 60000 ? duration : 120;
@@ -1206,6 +1385,16 @@ static bool task_overlay_load_desc(
          }
          else if (!animate)
             m->duration_ms = 0;
+         else if (!strcmp(entry->value, "rainbow") || !strcmp(entry->value, "pulse"))
+         {
+            m->rainbow = !strcmp(entry->value, "rainbow");
+            strlcpy_lit(conf_key + _len, "_effect_speed", sizeof(conf_key) - _len);
+            entry = config_get_entry(conf, conf_key);
+            m->duration_ms = overlay_v2_effect_ms(m->rainbow,
+                  overlay_v2_effect_speed(entry ? entry->value : NULL));
+            m->scale = 1.0f;
+            m->opacity = m->rainbow ? 1.0f : 0.45f;
+         }
          m->visual_scale = m->visual_opacity = m->sent_scale = 1.0f;
       }
       strlcpy_lit(conf_key + _len, "_visual_scale_x", sizeof(conf_key) - _len);
@@ -1238,6 +1427,8 @@ static bool task_overlay_load_desc(
 
    strlcpy_lit(conf_key + _len, "_movable",   sizeof(conf_key) - _len);
    desc->flags    &= ~OVERLAY_DESC_MOVABLE;
+   if (input_overlay->motions && input_overlay->motions[desc_idx].toggle == 2)
+      desc->flags |= OVERLAY_DESC_MOVABLE;
    desc->delta_x   = 0.0f;
    desc->delta_y   = 0.0f;
    if (config_get_bool(conf, conf_key, &tmp_bool)
@@ -1304,6 +1495,38 @@ static bool task_overlay_load_desc(
    desc->mod_y   = desc->y - desc->visual_range_y;
    desc->mod_h   = 2.0f * desc->visual_range_y;
 
+   if (loader->format_version == 2 && (desc->flags & OVERLAY_DESC_MOVABLE)
+         && (desc->type == OVERLAY_TYPE_ANALOG_LEFT || desc->type == OVERLAY_TYPE_ANALOG_RIGHT)
+         && !(desc->flags & OVERLAY_DESC_HORIZONTAL))
+   {
+      const struct config_entry_list *entry;
+      struct overlay_v2_style style;
+      snprintf(conf_key, sizeof(conf_key), "%s_overlay", overlay_desc_key);
+      entry = config_get_entry(conf, conf_key);
+      if (entry && entry->value && !strncmp(entry->value, "@shape/stick-", 13)
+            && input_overlay_v2_style_parse(entry->value, &style))
+      {
+         desc->grip = !strcmp(style.kind, "stick-handle");
+         desc->shaft = desc->grip || !strcmp(style.kind, "stick-ball");
+         if (desc->shaft)
+            loader->extra_rims++;
+         if (desc->grip && desc->stick.grip_button != OVERLAY_GRIP_OFF)
+            loader->extra_rims++;
+      }
+   }
+   if (input_overlay->motions && input_overlay->motions[desc_idx].depth &&
+         desc->type == OVERLAY_TYPE_BUTTONS && takes_input && !desc->led &&
+         !(desc->flags & OVERLAY_DESC_MOVABLE))
+   {
+      const struct config_entry_list *entry;
+      snprintf(conf_key, sizeof(conf_key), "%s_overlay", overlay_desc_key);
+      entry = config_get_entry(conf, conf_key);
+      if (entry && input_overlay_v2_has_rim(entry->value))
+      {
+         input_overlay->motions[desc_idx].fixed_rim = true;
+         loader->extra_rims++;
+      }
+   }
    input_overlay->pos ++;
 
    return true;
@@ -1352,8 +1575,11 @@ static void task_overlay_deferred_loading(retro_task_t *task, void *budget)
                      }
             }
          }
+         loader->extra_rims = 0;
          task_overlay_image_done(&loader->overlays[loader->pos]);
-         loader->loading_status = OVERLAY_IMAGE_TRANSFER_DESC_IMAGE_ITERATE;
+         /* V2 capsule rasterization needs the final visual extents. */
+         loader->loading_status = loader->format_version == 2 ?
+               OVERLAY_IMAGE_TRANSFER_DESC_ITERATE : OVERLAY_IMAGE_TRANSFER_DESC_IMAGE_ITERATE;
          loader->overlays[loader->pos].pos = 0;
          break;
       case OVERLAY_IMAGE_TRANSFER_DESC_IMAGE_ITERATE:
@@ -1362,13 +1588,16 @@ static void task_overlay_deferred_loading(retro_task_t *task, void *budget)
             if (overlay->pos >= overlay->size)
             {
                overlay->pos           = 0;
-               loader->loading_status = OVERLAY_IMAGE_TRANSFER_DESC_ITERATE;
+               loader->loading_status = loader->format_version == 2 ?
+                     OVERLAY_IMAGE_TRANSFER_DESC_DONE : OVERLAY_IMAGE_TRANSFER_DESC_ITERATE;
                break;
             }
 
             task_overlay_load_desc_image(loader,
                   &overlay->descs[overlay->pos], overlay,
                   loader->pos, (unsigned)overlay->pos);
+            if (loader->loading_status == OVERLAY_IMAGE_TRANSFER_ERROR)
+               break;
 
             /* One item is always made, so the loader cannot stall on
              * a window that is already exhausted. */
@@ -1397,8 +1626,36 @@ static void task_overlay_deferred_loading(retro_task_t *task, void *budget)
             }
             else
             {
+               /* Only a background can already be borrowed by the pack.
+                * Resolve the final slot count before publishing any buttons. */
+               if (loader->format_version == 2 && (!overlay->load_images || loader->extra_rims))
+               {
+                  size_t count = overlay->size + overlay->load_images_size;
+                  struct texture_image *slots;
+                  if (count > UINT_MAX - loader->extra_rims ||
+                        !(slots = (struct texture_image*)calloc(count + loader->extra_rims,
+                              sizeof(*slots))))
+                  {
+                     loader->loading_status = OVERLAY_IMAGE_TRANSFER_ERROR;
+                     break;
+                  }
+                  if (overlay->load_images_size)
+                  {
+                     size_t j;
+                     slots[0] = overlay->load_images[0];
+                     for (j = 0; j < loader->images_size.count; j++)
+                        if (loader->image_list[j].image == overlay->load_images)
+                        {
+                           loader->image_list[j].image = slots;
+                           break;
+                        }
+                  }
+                  free(overlay->load_images);
+                  overlay->load_images = slots;
+               }
                overlay->pos       = 0;
-               loader->loading_status = OVERLAY_IMAGE_TRANSFER_DESC_DONE;
+               loader->loading_status = loader->format_version == 2 ?
+                     OVERLAY_IMAGE_TRANSFER_DESC_IMAGE_ITERATE : OVERLAY_IMAGE_TRANSFER_DESC_DONE;
                break;
             }
 
@@ -1515,16 +1772,18 @@ static void task_overlay_deferred_load(retro_task_t *task, void *budget)
       background_ref = task_overlay_image_ref(loader, conf_key, tmp_str, PATH_MAX_LENGTH);
       has_background = background_ref && *background_ref;
 
-      /* Reserve one slot per button and one for the optional background.
+      /* A V2 page without a background can wait for the exact layer count.
        * Keep an empty page independent of calloc(0) behaviour. */
-      texture_img = (struct texture_image*)
-         calloc(overlay->size + (has_background || !overlay->size),
-               sizeof(struct texture_image));
-
-      if (!texture_img)
+      if (loader->format_version != 2 || has_background || !overlay->size)
       {
-         RARCH_ERR("[Overlay] Failed to allocate load_images.\n");
-         goto error;
+         texture_img = (struct texture_image*)
+            calloc(overlay->size + (has_background || !overlay->size),
+                  sizeof(struct texture_image));
+         if (!texture_img)
+         {
+            RARCH_ERR("[Overlay] Failed to allocate load_images.\n");
+            goto error;
+         }
       }
 
       overlay->load_images = texture_img;
@@ -1532,7 +1791,7 @@ static void task_overlay_deferred_load(retro_task_t *task, void *budget)
       if (has_background)
       {
          if (!task_overlay_load_image_texture(loader, overlay, texture_img,
-                  background_ref, background_ref == tmp_str, NULL))
+                  background_ref, background_ref == tmp_str, NULL, NULL, OVERLAY_ART_WHOLE))
          {
             RARCH_ERR("[Overlay] Failed to load image \"%s\" for \"%s\".\n",
                   background_ref, loader->overlay_path);

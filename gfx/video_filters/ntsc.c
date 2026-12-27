@@ -4,6 +4,8 @@
 #include <string.h>
 #include <math.h>
 
+#include <retro_inline.h>
+
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
@@ -16,8 +18,7 @@
 
 #define NTSC_SCALE_X 2
 #define NTSC_SCALE_Y 1
-#define NTSC_MAX_WIDTH 1024
-#define PHASE_MAX 16 // Max phases for Atari 2600
+#define PHASE_MAX 16 /* Max phases for Atari 2600 */
 
 /* Widest decode window, in samples either side (Atari). */
 #define NTSC_MAX_TAPS 8
@@ -25,11 +26,7 @@
 /* Scratch for one worker: the decoded I/Q/Y lines, then the composite
  * line padded by the widest window on each side and its two carrier
  * products. Held per thread rather than on the stack, which on Vita is
- * the 64 KB rthreads asks for. */
-#define NTSC_LINE_INTS     (NTSC_MAX_WIDTH * 2)
-#define NTSC_PAD_INTS      (NTSC_MAX_WIDTH * 2 + 2 * NTSC_MAX_TAPS)
-#define NTSC_SCRATCH_BYTES ((3 * NTSC_LINE_INTS + 3 * NTSC_PAD_INTS) \
-      * sizeof(int))
+ * the 64 KB rthreads asks for, and sized for the widest frame. */
 
 struct softfilter_thread_data {
    void       *out_data;
@@ -50,6 +47,7 @@ struct softfilter_thread_data {
 
 struct filter_data {
    unsigned                        threads;
+   unsigned                        max_width;
    struct softfilter_thread_data  *workers;
    unsigned    in_fmt;
    int         hue_cos, hue_sin;
@@ -59,13 +57,13 @@ struct filter_data {
    int         lut_sin[PHASE_MAX], lut_cos[PHASE_MAX];
 };
 
-static inline void rgb_to_yiq(int r, int g, int b, int *Y, int *I, int *Q) {
+static INLINE void rgb_to_yiq(int r, int g, int b, int *Y, int *I, int *Q) {
     *Y = (  77*r + 150*g +  29*b) >> 8;
     *I = ( 157*r - 132*g -  26*b) >> 8;
     *Q = ( -38*r -  74*g + 112*b) >> 8;
 }
 
-static inline void yiq_to_rgb(int Y, int I, int Q, int *r, int *g, int *b) {
+static INLINE void yiq_to_rgb(int Y, int I, int Q, int *r, int *g, int *b) {
     int rv = Y + ((292*I) >> 8);
     int gv = Y - ((149*I) >> 8) - ((101*Q) >> 8);
     int bv = Y + ((520*Q) >> 8);
@@ -116,7 +114,7 @@ static void ntsc_process_line(const struct filter_data *filt,
    unsigned ow = width * 2;
    int phases = filt->phase_count;
    
-   // C64 uses 2-phase steps per output pixel if sampled at 8 phases
+   /* C64 uses 2-phase steps per output pixel if sampled at 8 phases */
    int phase_step = (filt->c64_mode) ? 2 : 4; 
    int frame_offset = (filt->nes_frame_count % 2) * (phases / 2);
    int line_mult = (filt->pal_mode) ? (phase_step + 1) : phase_step;
@@ -131,13 +129,14 @@ static void ntsc_process_line(const struct filter_data *filt,
    int *cpad  = thr->cpad, *prodI = thr->prodI, *prodQ = thr->prodQ;
    int n      = (int)ow + 2 * taps;
    int ph, j;
+   unsigned x;
 
    /* Encode: Y plus the chroma on the carrier, two samples per pixel,
     * the carrier advancing phase_step per sample. */
    ph = line_phase;
    if (filt->in_fmt == SOFTFILTER_FMT_RGB565) {
       const uint16_t *in = (const uint16_t*)thr->in_data + y * (thr->in_pitch / 2);
-      for (unsigned x = 0; x < width; x++) {
+      for (x = 0; x < width; x++) {
          int r, g, b, Y, I, Q;
          uint16_t p = in[x];
          r = (p >> 11) & 0x1f; g = (p >> 5) & 0x3f; b = p & 0x1f;
@@ -151,7 +150,7 @@ static void ntsc_process_line(const struct filter_data *filt,
       }
    } else {
       const uint32_t *in = (const uint32_t*)thr->in_data + y * (thr->in_pitch / 4);
-      for (unsigned x = 0; x < width; x++) {
+      for (x = 0; x < width; x++) {
          int r, g, b, Y, I, Q;
          uint32_t p = in[x];
          r = (p >> 16) & 0xFF; g = (p >> 8) & 0xFF; b = p & 0xFF;
@@ -194,7 +193,8 @@ static void ntsc_process_line(const struct filter_data *filt,
          break;
    }
 
-   for (unsigned x = 0; x < ow; x++) {
+   for (x = 0; x < ow; x++) {
+      int r, g, b;
       int Y = lineY[x], I = lineI[x], Q = lineQ[x];
       if (filt->sharpness > 0) {
          int x_m1 = (x > 0) ? (int)x - 1 : 0, x_p1 = (x < ow - 1) ? (int)x + 1 : (int)ow - 1;
@@ -207,7 +207,6 @@ static void ntsc_process_line(const struct filter_data *filt,
          int Qr = (I * filt->hue_sin + Q * filt->hue_cos) >> 8;
          I = (Ir * filt->saturation) >> 8; Q = (Qr * filt->saturation) >> 8;
       }
-      int r, g, b;
       yiq_to_rgb(Y, I, Q, &r, &g, &b);
       if (filt->in_fmt == SOFTFILTER_FMT_RGB565)
          ((uint16_t*)dst_ptr)[x] = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3);
@@ -221,7 +220,8 @@ static void ntsc_destroy(void *data);
 static void ntsc_work_cb(void *data, void *thread_data) {
    struct filter_data *filt = (struct filter_data*)data;
    struct softfilter_thread_data *thr = (struct softfilter_thread_data*)thread_data;
-   for (unsigned y = 0; y < thr->height; y++) {
+   unsigned y;
+   for (y = 0; y < thr->height; y++) {
       void *dst = (uint8_t*)thr->out_data + (y * thr->out_pitch);
       ntsc_process_line(filt, thr, y, dst);
    }
@@ -230,9 +230,11 @@ static void ntsc_work_cb(void *data, void *thread_data) {
 static void *ntsc_create(const struct softfilter_config *config,
       unsigned in_fmt, unsigned out_fmt, unsigned max_width, unsigned max_height,
       unsigned threads, softfilter_simd_mask_t simd, void *userdata) {
+   unsigned i;
+   size_t line_ints, pad_ints;
+   float h = 0.0f, s = 1.0f, sh = 0.0f, art = 0.5f, pal = 0.0f, atari = 0.0f, c64 = 0.0f;
    struct filter_data *filt = (struct filter_data*)calloc(1, sizeof(*filt));
    if (!filt) return NULL;
-   float h = 0.0f, s = 1.0f, sh = 0.0f, art = 0.5f, pal = 0.0f, atari = 0.0f, c64 = 0.0f;
    if (config) {
       config->get_float(userdata, "hue", &h, 0.0f);
       config->get_float(userdata, "saturation", &s, 1.0f);
@@ -247,7 +249,7 @@ static void *ntsc_create(const struct softfilter_config *config,
    filt->atari_mode = (atari != 0.0f);
    filt->c64_mode = (c64 != 0.0f);
 
-   // Determine phase count: Atari (16), NES (12), C64/Generic (8)
+   /* Determine phase count: Atari (16), NES (12), C64/Generic (8) */
    if (filt->atari_mode) filt->phase_count = 16;
    else if (filt->c64_mode) filt->phase_count = 8;
    else filt->phase_count = 12;
@@ -258,31 +260,35 @@ static void *ntsc_create(const struct softfilter_config *config,
    filt->sharpness = (int)(sh * 256.0f);
    filt->artifacts = (int)(art * 256.0f);
    filt->huesat_identity = (h == 0.0f && s == 1.0f);
-   for (int i = 0; i < filt->phase_count; i++) {
-      float rad = (float)(2.0 * M_PI * i / filt->phase_count);
+   for (i = 0; i < (unsigned)filt->phase_count; i++) {
+      float rad = (float)(2.0 * M_PI * (int)i / filt->phase_count);
       filt->lut_sin[i] = (int)(sin(rad) * 256.0f);
       filt->lut_cos[i] = (int)(cos(rad) * 256.0f);
    }
-   filt->threads = threads;
+   filt->threads   = threads;
+   filt->max_width = max_width;
+   line_ints       = (size_t)max_width * 2;
+   pad_ints        = line_ints + 2 * NTSC_MAX_TAPS;
    filt->workers = (struct softfilter_thread_data*)calloc(threads, sizeof(struct softfilter_thread_data));
    if (!filt->workers) {
       free(filt);
       return NULL;
    }
-   for (unsigned i = 0; i < threads; i++) {
+   for (i = 0; i < threads; i++) {
       struct softfilter_thread_data *thr = &filt->workers[i];
       /* one block per worker, so the line buffers stay adjacent
        * rather than landing in six allocations */
-      if (!(thr->scratch = calloc(1, NTSC_SCRATCH_BYTES))) {
+      if (!(thr->scratch = calloc(3 * line_ints + 3 * pad_ints,
+                  sizeof(int)))) {
          ntsc_destroy(filt);
          return NULL;
       }
       thr->lineI     = (int*)thr->scratch;
-      thr->lineQ     = thr->lineI + NTSC_LINE_INTS;
-      thr->lineY     = thr->lineQ + NTSC_LINE_INTS;
-      thr->cpad      = thr->lineY + NTSC_LINE_INTS;
-      thr->prodI     = thr->cpad  + NTSC_PAD_INTS;
-      thr->prodQ     = thr->prodI + NTSC_PAD_INTS;
+      thr->lineQ     = thr->lineI + line_ints;
+      thr->lineY     = thr->lineQ + line_ints;
+      thr->cpad      = thr->lineY + line_ints;
+      thr->prodI     = thr->cpad  + pad_ints;
+      thr->prodQ     = thr->prodI + pad_ints;
    }
    return filt;
 }
@@ -291,14 +297,15 @@ static void ntsc_packets(void *data, struct softfilter_work_packet *packets,
       void *output, size_t output_stride, const void *input, unsigned width,
       unsigned height, size_t input_stride) {
    struct filter_data *filt = (struct filter_data*)data;
+   unsigned i;
    filt->nes_frame_count++;
-   for (unsigned i = 0; i < filt->threads; i++) {
+   for (i = 0; i < filt->threads; i++) {
       struct softfilter_thread_data *thr = &filt->workers[i];
       unsigned y_start = (height * i) / filt->threads, y_end = (height * (i + 1)) / filt->threads;
       thr->in_data = (const uint8_t*)input + y_start * input_stride;
       thr->out_data = (uint8_t*)output + y_start * output_stride;
       thr->in_pitch = input_stride; thr->out_pitch = output_stride;
-      thr->width = (width > NTSC_MAX_WIDTH) ? NTSC_MAX_WIDTH : width;
+      thr->width = (width > filt->max_width) ? filt->max_width : width;
       thr->height = y_end - y_start;
       thr->first = (int)y_start;
       packets[i].work = ntsc_work_cb;
@@ -311,7 +318,8 @@ static void ntsc_destroy(void *data) {
    if (!f)
       return;
    if (f->workers) {
-      for (unsigned i = 0; i < f->threads; i++)
+      unsigned i;
+      for (i = 0; i < f->threads; i++)
          free(f->workers[i].scratch);
       free(f->workers);
    }

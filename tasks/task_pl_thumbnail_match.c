@@ -116,9 +116,7 @@ typedef struct pl_thumb_title_block
 /* Pointers borrow from the task's own playlist. */
 typedef struct pl_thumb_match_entry
 {
-   const char *path;
-   const char *label;  /* NULL: the file name stem */
-   const char *crc32;
+   const playlist_lend_row_t *row; /* Retained through the last artwork pass. */
 #ifdef HAVE_LIBRETRODB
    pl_thumb_match_anchor_t anchor; /* a serial borrows crc32 */
 #endif
@@ -522,15 +520,15 @@ static int pl_thumb_match_cache_token(pl_thumb_match_t *m)
    {
       unsigned k = (unsigned)m->member - 1;
       /* Into the table as read: the record takes them as they are */
-      if (!(m->pending.item[k] = gfx_thumbnail_results_keep(m->results, k, str)))
+      if (!(m->pending.item[k] = gfx_thumbnail_results_keep_len(m->results, k, str, _len)))
          return 0;
       m->item_keys |= (uint8_t)(1 << k);
       if (m->item_keys == 0xF && m->item_rec == PL_THUMB_MATCH_NONE)
          m->item_rec = gfx_thumbnail_results_add_kept(m->results, m->pending.item);
    }
    else if (m->member >= 5 && m->item_rec != PL_THUMB_MATCH_NONE)
-      gfx_thumbnail_results_set(m->results, m->item_rec,
-            (unsigned)m->member - 5, str);
+      gfx_thumbnail_results_set_len(m->results, m->item_rec,
+            (unsigned)m->member - 5, str, _len);
    return 0;
 }
 
@@ -675,6 +673,14 @@ static void pl_thumb_match_sort_begin(pl_thumb_match_t *m, void *base,
    /* Neither array grows during its sort. Only separately allocated
     * storage belongs in m->scratch. */
    void *tail = count <= capacity / 2 ? (char*)base + count * size : NULL;
+   /* Both sorts run after the key pass has compacted qualifying entries.
+    * The unused records follow all live anchors and stay unused until
+    * the playlist is dropped. Neither sort outlives that allocation. */
+   if (!tail && count && m->entries && m->lend
+         && m->entry_count < m->lend->count
+         && count * size <= (m->lend->count - m->entry_count)
+               * sizeof(*m->entries))
+      tail = m->entries + m->entry_count;
    gfx_thumbnail_match_sort_begin(&m->sort, base, tail, count, size,
          cmp);
    m->status = status;
@@ -746,22 +752,23 @@ static bool pl_thumb_match_anchor(pl_thumb_match_t *m,
 {
    unsigned i;
    const char *bar;
+   const char *crc32 = e->row->crc32;
    char *ext;
    size_t path_len;
 
-   if (!db_name || !*m->dir_database
+   if (!crc32 || !db_name || !*m->dir_database
          || m->system_art[e->system] == PL_THUMB_ART_MISSING)
       return true;
-   bar = strchr(e->crc32, '|');
+   bar = strchr(crc32, '|');
    /* The cached name already passed the single-database check. */
    if (!bar || (db_name != m->last_db_name && strchr(db_name, '|')))
       return true;
    if (string_is_equal(bar + 1, "crc"))
-      e->anchor.crc = pl_thumb_match_crc(e->crc32, (size_t)(bar - e->crc32));
-   else if (string_is_equal(bar + 1, "serial") && bar > e->crc32)
+      e->anchor.crc = pl_thumb_match_crc(crc32, (size_t)(bar - crc32));
+   else if (string_is_equal(bar + 1, "serial") && bar > crc32)
    {
-      e->anchor.serial     = e->crc32;
-      e->anchor.serial_len = (size_t)(bar - e->crc32);
+      e->anchor.serial     = crc32;
+      e->anchor.serial_len = (size_t)(bar - crc32);
    }
    /* A manual scan writes 00000000 */
    if (!e->anchor.crc && !e->anchor.serial)
@@ -1124,13 +1131,13 @@ static const char *pl_thumb_match_t1(const pl_thumb_match_t *m,
    /* In name order: one name when the first and last agree */
    if (string_is_equal(m->hits[first].name, m->hits[hi - 1].name))
       return m->hits[first].name;
-   if (!e->label)
+   if (string_is_empty(e->row->label))
       return NULL;
    lo = first;
    while (lo < hi)
    {
       size_t mid = lo + (hi - lo) / 2;
-      int r = strcmp(m->hits[mid].name, e->label);
+      int r = strcmp(m->hits[mid].name, e->row->label);
       if (!r)
          return m->hits[mid].name;
       if (r < 0)
@@ -1281,9 +1288,7 @@ resolve_folder:
    }
 system_ready:
    e         = &m->entries[m->entry_count++];
-   e->path   = entry->path;
-   e->label  = string_is_empty(entry->label) ? NULL : entry->label;
-   e->crc32  = entry->crc32 ? entry->crc32 : "";
+   e->row    = entry;
    e->rec    = PL_THUMB_MATCH_NONE;
    e->system = i;
 #ifdef HAVE_LIBRETRODB
@@ -1385,17 +1390,37 @@ static const char *pl_thumb_match_cut(const char *s, char *buf, size_t len)
    return buf;
 }
 
-/* Match fill_pathname's truncation before extension removal. Borrow
- * unmodified names and copy only the stem for ordinary files. */
-static const char *pl_thumb_match_stem(const char *path, char *buf, size_t len)
+/* Borrow the stem through matching. Only overlong basenames need the
+ * menu's truncation before extension removal. */
+static const char *pl_thumb_match_stem_prefix(const char *path, char *buf,
+      size_t size, size_t *len)
 {
-   const char *base = pl_thumb_match_cut(path_basename(path), buf, len);
-   const char *dot  = strrchr(path_basename(base), '.');
-   if (!dot)
+   const char *base = path_basename(path);
+   const char *dot;
+   *len = strlen(base);
+   if (*len >= size)
+   {
+      memcpy(buf, base, size - 1);
+      buf[size - 1] = '\0';
+      base = buf;
+      *len = size - 1;
+   }
+   dot = strrchr(path_basename(base), '.');
+   if (dot)
+      *len = dot - base;
+   return base;
+}
+
+/* Manual artwork selection needs a terminated stem for its notes. */
+static const char *pl_thumb_match_stem(const char *path, char *buf, size_t size)
+{
+   size_t len;
+   const char *base = pl_thumb_match_stem_prefix(path, buf, size, &len);
+   if (!base[len])
       return base;
    if (base != buf)
-      memcpy(buf, base, dot - base);
-   buf[dot - base] = '\0';
+      memcpy(buf, base, len);
+   buf[len] = '\0';
    return buf;
 }
 
@@ -1403,6 +1428,7 @@ static const char *pl_thumb_match_stem(const char *path, char *buf, size_t len)
  * queries are parsed once. */
 static void pl_thumb_match_resolve(pl_thumb_match_t *m)
 {
+   size_t lengths[3], stem_len, label_len;
    const char *queries[3];
    const char *label;
    const char *stem;
@@ -1410,7 +1436,7 @@ static void pl_thumb_match_resolve(pl_thumb_match_t *m)
    unsigned stem_idx;
    unsigned query_count;
    unsigned type;
-   unsigned types;
+   const char *matches[GFX_THUMBNAIL_MATCH_TYPES];
    pl_thumb_match_entry_t *e;
 
    if (m->pos >= m->entry_count)
@@ -1422,56 +1448,67 @@ static void pl_thumb_match_resolve(pl_thumb_match_t *m)
    if (e->system != m->cur_system)
       return;
    /* The file name without its extension, as the menu's label */
-   stem = pl_thumb_match_stem(e->path, m->stem, sizeof(m->stem));
-   label      = e->label
-      ? pl_thumb_match_cut(e->label, m->name, sizeof(m->name)) : stem;
-   /* Share equal queries while preserving the first occurrence and
-    * both exact artwork checks. */
-   if (label != stem && string_is_equal(label, stem))
+   stem = pl_thumb_match_stem_prefix(e->row->path, m->stem,
+         sizeof(m->stem), &stem_len);
+   label = e->row->label;
+   if (string_is_empty(label))
+   {
       label = stem;
+      label_len = stem_len;
+   }
+   else if ((label_len = strlen(label)) >= sizeof(m->name))
+      label_len = sizeof(m->name) - 1;
 #ifdef HAVE_LIBRETRODB
    queries[0] = pl_thumb_match_t1(m, e);
-   if (queries[0] && !string_is_equal(queries[0], label))
-      label_idx = 1;
+   if (queries[0])
+   {
+      lengths[0] = strlen(queries[0]);
+      if (lengths[0] != label_len || memcmp(queries[0], label, label_len))
+         label_idx = 1;
+   }
 #endif
    queries[label_idx] = label;
+   lengths[label_idx] = label_len;
    query_count = label_idx + 1;
-   if (label == stem)
+   if (label_len == stem_len && (label == stem || !memcmp(label, stem, stem_len)))
       stem_idx = label_idx;
-   else if (label_idx && string_is_equal(queries[0], stem))
+   else if (label_idx && lengths[0] == stem_len && !memcmp(queries[0], stem, stem_len))
       stem_idx = 0;
    else
    {
       stem_idx = query_count;
+      lengths[query_count] = stem_len;
       queries[query_count++] = stem;
    }
    if (     (!m->query && !(m->query = gfx_thumbnail_match_query_new()))
-         || !gfx_thumbnail_match_query_set_unique(m->query, queries, query_count,
+         || !gfx_thumbnail_match_query_set_prefixes(m->query, queries, lengths, query_count,
                (m->flags & PL_THUMB_MATCH_FLAG_OTHER_REGIONS) != 0))
    {
       pl_thumb_match_fail(m);
       return;
    }
-   types = gfx_thumbnail_match_index_types(m->index);
+   gfx_thumbnail_match_query_find_types(m->index, m->query, matches);
    for (type = 0; type < GFX_THUMBNAIL_RESULT_TYPES; type++)
    {
-      const char *found = NULL;
-      if (     !(types & (1u << type))
-            || gfx_thumbnail_match_query_find(m->index, m->query,
-                  1u << type, &found) != GFX_THUMBNAIL_MATCH_FOUND
-            || !found
+      const char *found = matches[type];
+      if (     !found
             || gfx_thumbnail_match_query_is_exact(m->query, label_idx, found)
             || (stem_idx != label_idx &&
                 gfx_thumbnail_match_query_is_exact(m->query, stem_idx, found)))
          continue;
-      if (     e->rec == PL_THUMB_MATCH_NONE
-            && (e->rec = gfx_thumbnail_results_add(m->results,
-                  pl_thumb_match_cut(e->path, m->path, sizeof(m->path)),
-                  label, e->crc32, m->systems[e->system]))
-               == PL_THUMB_MATCH_NONE)
+      if (e->rec == PL_THUMB_MATCH_NONE)
       {
-         pl_thumb_match_fail(m);
-         return;
+         size_t path_len = strlen(e->row->path);
+         if (path_len >= sizeof(m->path))
+            path_len = sizeof(m->path) - 1;
+         e->rec = gfx_thumbnail_results_add_prefixes(m->results,
+               e->row->path, path_len, label, label_len,
+               e->row->crc32, m->systems[e->system]);
+         if (e->rec == PL_THUMB_MATCH_NONE)
+         {
+            pl_thumb_match_fail(m);
+            return;
+         }
       }
       if (!gfx_thumbnail_results_set(m->results, e->rec, type, found))
       {

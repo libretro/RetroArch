@@ -153,10 +153,12 @@ struct menu_row_view
 void menu_entry_keep_label(struct menu_row_view *entry,
       char storage[MENU_LABEL_MAX_LENGTH]);
 
+/* Only real message IDs are stored here. MSG_DUMMY forces enum width. */
+typedef char menu_cbs_id_range_check[(MSG_LAST <= 0xffffu) ? 1 : -1];
+
 typedef struct menu_file_list_cbs
 {
    rarch_setting_t *setting;
-   int (*action_iterate)(const char *label, unsigned action);
    int (*action_deferred_push)(menu_displaylist_info_t *info);
    int (*action_select)(struct menu_row_view *entry, size_t idx);
    int (*action_get_title)(const char *path, const char *label,
@@ -207,17 +209,13 @@ typedef struct menu_file_list_cbs
       uint32_t file_value;
       size_t binding_refs; /* shared playlist and dropdown rows */
    } data;
-   enum msg_hash_enums enum_idx;
-   /* When the generic sublabel handler is bound from the data map,
-    * this carries the description enum to look up. */
-   enum msg_hash_enums sublabel_enum;
-   /* When the generic title handler is bound from the data map,
-    * these carry the title enum and formatting variant. */
-   enum msg_hash_enums title_enum;
-   unsigned title_variant : 7;
+   uint16_t enum_idx;
+   /* Description ID for the table-driven sublabel handler. */
+   uint16_t sublabel_enum;
    unsigned shared_binding : 1;
    unsigned checked : 1;
    unsigned action_ok_full_path : 1;
+   unsigned file_refs : 7; /* shared metadata rows use data.file_value */
    unsigned file_unit : 4; /* 0 = stack/ordinary, 1 = date, 2..8 = B..EiB */
    unsigned file_extension_state : 2; /* enum menu_file_browser_extension_state */
    unsigned file_stem_len : 16; /* bytes in the immutable row path, 0 if uncached */
@@ -284,6 +282,13 @@ unsigned menu_entries_append_dropdown_stored(menu_rows_t *list,
       char *path, const char *label, enum msg_hash_enums id,
       unsigned type, size_t directory_ptr, size_t entry_idx, bool selected);
 
+/* Shared rows detach for individual hints. owned_path transfers on success.
+ * A nonzero badge packs the unit into the top four bits and the displayed
+ * size or calendar date into the remaining 28 bits. */
+bool menu_entries_append_file(menu_rows_t *list, const char *path,
+      char *owned_path, enum msg_hash_enums id, unsigned type, bool share,
+      unsigned stem_len, unsigned badge);
+
 /* As menu_entries_append(), but a non-empty heap @path is handed to
  * the list rather than copied; on false it stays the caller's. A path
  * already in the list's own or borrowed string store stays there. */
@@ -301,6 +306,8 @@ menu_search_terms_t *menu_entries_search_get_terms(void);
 
 /* menu_rows_t::actiondata_free hook for menu-owned lists. */
 void menu_entries_cbs_free(void *actiondata);
+
+void menu_entries_file_hint_pair(struct menu_row *item, struct menu_row *first);
 
 /* Convenience function: Appends list of current
  * search terms to specified string */

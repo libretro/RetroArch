@@ -97,13 +97,6 @@ static const thread_elevation_backend_t thread_elevation_rthreads = {
    false
 };
 
-#if defined(RARCH_HAVE_DBUS_RUNTIME) && defined(HAVE_THREADS) && defined(__linux__)
-extern const thread_elevation_backend_t thread_elevation_rtkit;
-#endif
-#if defined(__linux__) && !defined(__ANDROID__) && !defined(_WIN32)
-extern const thread_elevation_backend_t thread_elevation_eevdf;
-#endif
-
 static const thread_elevation_backend_t *thread_elevation_backends[] = {
 #if defined(__linux__) && !defined(__ANDROID__) && !defined(_WIN32)
    &thread_elevation_eevdf,

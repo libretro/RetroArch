@@ -1677,6 +1677,143 @@ static void test_again(const struct vulkan_filter_chain_create_info *info)
    vkBindBufferMemory = mock_bind_buffer_memory;
 }
 
+/* ---- The passes' pipelines built side by side ---- */
+static retro_atomic_int_t build_calls;
+static retro_atomic_int_t build_modules;
+static unsigned  build_fail;    /* the pass that fails, 1-based; 0 none */
+static scond_t  *build_cond;
+static slock_t  *build_lock;
+static unsigned  build_inside;  /* builds that have begun */
+
+static VkResult VKAPI_CALL mock_build_module(VkDevice d,
+      const VkShaderModuleCreateInfo *i, const VkAllocationCallbacks *a,
+      VkShaderModule *out)
+{
+   (void)d; (void)i; (void)a;
+   *out = (VkShaderModule)(uintptr_t)
+      (0x5000 + retro_atomic_fetch_add_int(&build_modules, 1));
+   return VK_SUCCESS;
+}
+
+static void VKAPI_CALL mock_build_module_gone(VkDevice d, VkShaderModule m,
+      const VkAllocationCallbacks *a)
+{
+   (void)d; (void)a;
+   if (m)
+      retro_atomic_fetch_add_int(&build_modules, -1);
+}
+
+/* The handle tells which render pass it was made against. The first
+ * build waits for a second to begin, so one at a time never ends. */
+static VkResult VKAPI_CALL mock_build_pipeline(VkDevice d,
+      VkPipelineCache c, uint32_t n, const VkGraphicsPipelineCreateInfo *i,
+      const VkAllocationCallbacks *a, VkPipeline *out)
+{
+   uintptr_t target = (uintptr_t)i->renderPass;
+   (void)d; (void)c; (void)n; (void)a;
+   retro_atomic_fetch_add_int(&build_calls, 1);
+   slock_lock(build_lock);
+   build_inside++;
+   scond_broadcast(build_cond);
+   while (build_inside < 2)
+      scond_wait(build_cond, build_lock);
+   slock_unlock(build_lock);
+   if (build_fail && target == 0x7000 + build_fail - 1)
+      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+   *out = (VkPipeline)(target + 0x1000);
+   return VK_SUCCESS;
+}
+
+/* Every pass gets one pipeline, against its own target, more than one
+ * at a time; a pass that fails fails the build and leaves no module */
+static void test_build_pipelines(
+      const struct vulkan_filter_chain_create_info *info)
+{
+   unsigned i, k;
+   build_lock                = slock_new();
+   build_cond                = scond_new();
+   vkCreateShaderModule      = mock_build_module;
+   vkDestroyShaderModule     = mock_build_module_gone;
+   vkCreateGraphicsPipelines = mock_build_pipeline;
+   vkDestroyPipeline         = mock_destroy_pipeline;
+
+   for (k = 0; k <= PASSES; k++)
+   {
+      bool built;
+      struct vulkan_filter_chain *chain = slang_chain_new(info);
+      CHECK(chain != NULL, "a chain to build");
+      if (!chain)
+         break;
+      for (i = 0; i < PASSES; i++)
+      {
+         chain->passes[i]->final_pass            = true;
+         chain->passes[i]->swapchain_render_pass =
+            (VkRenderPass)(uintptr_t)(0x7000 + i);
+      }
+      retro_atomic_int_init(&build_calls, 0);
+      retro_atomic_int_init(&build_modules, 0);
+      build_inside = 0;
+      build_fail   = k;
+      built        = slang_chain_build_pipelines(chain);
+      CHECK(built == !k, "pass %u failing: built %d", k, (int)built);
+      if (!k)
+         CHECK(retro_atomic_load_acquire_int(&build_calls) == PASSES,
+               "%d builds for %u passes",
+               retro_atomic_load_acquire_int(&build_calls), PASSES);
+      for (i = 0; !k && i < PASSES; i++)
+         CHECK(chain->passes[i]->pipeline
+               == (VkPipeline)(uintptr_t)(0x8000 + i),
+               "pass %u has another pass's pipeline", i);
+      CHECK(!retro_atomic_load_acquire_int(&build_modules),
+            "pass %u failing: %d shader modules left", k,
+            retro_atomic_load_acquire_int(&build_modules));
+      slang_chain_free(chain);
+   }
+   scond_free(build_cond);
+   slock_free(build_lock);
+}
+
+/* A chain given another target makes its final pass's pipeline again,
+ * against it, and keeps every other */
+static void test_retarget(const struct vulkan_filter_chain_create_info *info)
+{
+   unsigned i;
+   struct vulkan_filter_chain_swapchain_info target = info->swapchain;
+   struct vulkan_filter_chain *chain = slang_chain_new(info);
+   CHECK(chain != NULL, "a chain to retarget");
+   if (!chain)
+      return;
+   vkCreateShaderModule      = mock_create_module;
+   vkDestroyShaderModule     = mock_destroy_module;
+   vkCreateGraphicsPipelines = mock_create_pipelines;
+   vkDestroyPipeline         = mock_destroy_pipeline;
+   chain->alias_initialized  = true;
+   for (i = 0; i < PASSES; i++)
+      chain->passes[i]->pipeline = (VkPipeline)(uintptr_t)(0xa000 + i);
+   chain->passes[PASSES - 1]->final_pass = true;
+   pipelines_made = pipelines_destroyed = modules_made = 0;
+
+   CHECK(vulkan_filter_chain_update_swapchain_info(chain, &target)
+         && !pipelines_made && !pipelines_destroyed,
+         "the same target: %d pipelines made", pipelines_made);
+
+   target.format      = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+   target.render_pass = (VkRenderPass)(uintptr_t)0xb000;
+   CHECK(vulkan_filter_chain_update_swapchain_info(chain, &target),
+         "another target");
+   CHECK(pipelines_made == 1 && pipelines_destroyed == 1
+         && made_against == target.render_pass && !modules_made,
+         "another target: %d pipelines made, %d destroyed", pipelines_made,
+         pipelines_destroyed);
+   for (i = 0; i < PASSES - 1; i++)
+      CHECK(chain->passes[i]->pipeline == (VkPipeline)(uintptr_t)(0xa000 + i),
+            "another target: pass %u was built again", i);
+   CHECK(chain->swapchain_info.render_pass == target.render_pass
+         && chain->swapchain_info.format == target.format,
+         "another target: not kept");
+   slang_chain_free(chain);
+}
+
 int main(void)
 {
    VkPhysicalDeviceMemoryProperties props;
@@ -1758,6 +1895,8 @@ int main(void)
    test_lent_luts(&info);
    test_lent_create_failed(&info);
    test_again(&info);
+   test_build_pipelines(&info);
+   test_retarget(&info);
    /* No pass here reads sensors: none counted, none borrowed */
    CHECK(!test_sensor_readers && !test_sensor_borrows,
          "sensors: %d readers left, %u borrows", test_sensor_readers,

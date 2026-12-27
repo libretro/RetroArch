@@ -49,6 +49,7 @@
 
 #include <boolean.h>
 #include <features/features_cpu.h>
+#include <file/file_path.h>
 #include <queues/task_queue.h>
 #include <string/stdstring.h>
 
@@ -60,6 +61,7 @@
 #include "../../../input/input_overlay.h"
 #include "../../../gfx/overlay_rotation.h"
 #include "../../../tasks/tasks_internal.h"
+#include "../../sample_fixture.h"
 
 static unsigned failures = 0;
 
@@ -263,6 +265,8 @@ unsigned input_config_translate_str_to_bind_id(const char *str)
       return RETRO_DEVICE_ID_JOYPAD_A;
    if (!strcmp(str, "b"))
       return RETRO_DEVICE_ID_JOYPAD_B;
+   if (!strcmp(str, "x")) return RETRO_DEVICE_ID_JOYPAD_X;
+   if (!strcmp(str, "y")) return RETRO_DEVICE_ID_JOYPAD_Y;
    if (!strcmp(str, "l")) return RETRO_DEVICE_ID_JOYPAD_L;
    if (!strcmp(str, "r")) return RETRO_DEVICE_ID_JOYPAD_R;
    if (!strcmp(str, "l2")) return RETRO_DEVICE_ID_JOYPAD_L2;
@@ -325,6 +329,10 @@ void RARCH_DBG(const char *fmt, ...) { }
 
 static char fixture_dir[256];
 
+static bool check_grip, grip_off;
+static bool check_stick;
+static bool check_capsule;
+static bool check_rim;
 static bool check_secondary;
 static bool disable_motion;
 static bool check_eightway;
@@ -345,6 +353,20 @@ static bool write_fixture(const char *path, unsigned overlays,
    if (check_targets)
       fputs("overlay_format_version = 2\noverlay0_rotation_target = portrait\n"
             "overlay1_rotation_target = missing\noverlay2_rotation_target = landscape\n", f);
+   if (check_rim)
+      fputs("overlay_format_version = 2\noverlay0_desc1_press_depth = 15\n", f);
+   if (check_stick)
+      fprintf(f, "overlay_format_version = 2\noverlay0_desc0_group = stick\noverlay0_desc1_group = stick\n"
+            "overlay0_desc1_movable = true\noverlay0_desc1_stick_floating = true\n"
+            "overlay0_desc1_stick_deadzone = 15\noverlay0_desc1_stick_sensitivity = 150\n"
+            "overlay0_desc1_grip_button = %d\noverlay0_desc1_stick_reactive = true\noverlay0_desc1_stick_haptics = true\noverlay0_desc1_stick_spring = 50\noverlay0_desc1_stick_damping = 75\noverlay0_desc1_stick_gate = 2\noverlay0_desc1_stick_travel = 75\noverlay0_desc1_saturate_pct = 1.75\n", grip_off ? OVERLAY_GRIP_OFF : OVERLAY_GRIP_SHOULDER);
+   if (check_capsule)
+      fputs("overlay_format_version = 2\noverlay0_aspect_ratio = 1\n"
+            "overlay0_desc0_visual_scale_x = 3\noverlay0_desc1_visual_scale_y = 3\n"
+            "overlay0_desc2_visual_scale_x = 3\noverlay0_desc0_anim_trigger = pulse\noverlay0_desc2_anim_trigger = rainbow\n"
+            "overlay0_desc1_fader = true\noverlay0_desc1_hold_position = true\noverlay0_desc1_detents = 4\n"
+            "overlay0_desc1_movable = true\noverlay0_desc1_axis = vertical_invert\n"
+            "overlay0_desc0_effect_speed = 200\noverlay0_desc2_effect_speed = 25\n", f);
    if (check_secondary)
       fputs("overlay_format_version = 2\noverlay0_display = secondary\n"
             "overlay0_desc0_visual_scale_x = 1.5\n"
@@ -392,6 +414,10 @@ static bool write_fixture(const char *path, unsigned overlays,
             else
                fprintf(f, "overlay0_desc1 = \"retrok_space , 0.5,0.5,rect,0.1,0.1\"\n");
          }
+         else if (check_stick)
+            fprintf(f, "overlay0_desc%u = \"%s,0.5,0.5,radial,0.1,0.1\"\n", d, d ? "analog_left" : "nul");
+         else if (check_capsule && d == 1)
+            fprintf(f, "overlay0_desc1 = \"analog_r2,0.5,0.5,rect,0.1,0.1\"\n");
          else if (check_eightway)
          {
             fprintf(f, "overlay0_desc0 = \"dpad_area,0.5,0.5,rect,0.1,0.1\"\n");
@@ -402,6 +428,10 @@ static bool write_fixture(const char *path, unsigned overlays,
             fprintf(f, "overlay%u_desc%u = \"a,0.5,0.5,rect,0.1,0.1\"\n",
                   o, d);
          fprintf(f, "overlay%u_desc%u_overlay = %s\n", o, d,
+               check_rim ? "@shape/button_y/282828ce/c0c0c0ff/4/s1" :
+               check_grip ? (d ? "@shape/stick-handle" : "@shape/stick-socket") :
+               check_stick ? (d ? "@shape/thumb" : "@shape/ring") :
+               check_capsule ? "@shape/capsule/282828ff/40bafaff/4/gradient" :
                check_secondary ? "@shape/ring" : "img.png");
       }
    }
@@ -456,11 +486,19 @@ static void overlay_cb(retro_task_t *task, void *task_data,
       unsigned sticks = overlay_builtin_find(data->overlay_path)->sticks;
       bool c_stick = !strcmp(data->overlay_path, "builtin:gamecube") ||
             !strcmp(data->overlay_path, "builtin:3ds");
-      bool leverless = !strcmp(data->overlay_path, "builtin:leverless");
+      bool panel = !strcmp(data->overlay_path, "builtin:control-panel");
+      bool leverless = !strncmp(data->overlay_path, "builtin:leverless", 17);
+      bool pro = !strcmp(data->overlay_path, "builtin:leverless-pro");
+      bool colored = !strcmp(data->overlay_path, "builtin:leverless-arcade-color");
+      bool compact = !strcmp(data->overlay_path, "builtin:leverless-compact");
+      bool split = !strcmp(data->overlay_path, "builtin:leverless-split");
+      bool digital = !strcmp(data->overlay_path, "builtin:arcade-racing-digital");
+      bool left_handed = !strcmp(data->overlay_path, "builtin:gba-left") ||
+            !strcmp(data->overlay_path, "builtin:snes-left");
       bool ws = !strcmp(data->overlay_path, "builtin:wswan");
       bool second = ws || !strcmp(data->overlay_path, "builtin:virtual-boy");
       CHECK(neo ? data->size == 12 && data->image_count == 31 :
-            data->size == 2 && data->image_count == (leverless ? 5 :
+            data->size == 2 && data->image_count == (panel ? 21 : leverless ? (colored ? 11 : pro ? 7 : 5) :
                data->overlays[0].size - (sticks == 2 ? (c_stick ? 2 : 3) : second ? 2 : 1)),
             "built-in pages or shared shape textures missing");
       CHECK(data->size && (data->overlays[0].flags & OVERLAY_HAS_SHAPES)
@@ -471,13 +509,46 @@ static void overlay_cb(retro_task_t *task, void *task_data,
          {
             unsigned j;
             struct overlay *ol = data->overlays + i;
+            if (panel)
+            {
+               const struct overlay_desc *d = ol->descs;
+               CHECK(ol->size == 19 && d[4].rotation_range == 135 && d[6].detents == 12 &&
+                     d[8].track_light && d[10].track_light && d[8].detents == 10 &&
+                     ol->motions && ol->motions[10].hold_position && !ol->motions[8].hold_position,
+                     "control panel analog settings");
+            }
             if (leverless)
             {
                const struct overlay_desc *d = ol->descs;
-               CHECK(ol->size == 15 && d[0].y < d[8].y && d[3].y == d[4].y &&
-                     d[5].y > d[4].y && d[6].x > d[5].x && d[6].x < d[11].x &&
-                     d[6].y > d[11].y && d[6].range_x > d[5].range_x &&
-                     d[7].x - d[5].x < 2.5f * d[5].range_x, "leverless key bank");
+               CHECK(ol->size >= 13 && d[0].y < d[8].y && d[3].y == d[4].y &&
+                     d[5].y > d[4].y && d[6].x > d[5].x && d[6].x < d[compact ? 10 : 11].x &&
+                     d[6].y > d[compact ? 10 : 11].y && d[6].range_x > d[5].range_x &&
+                     (split ? d[7].x - d[5].x > 3.0f * d[5].range_x :
+                        d[7].x - d[5].x < 2.5f * d[5].range_x), "leverless key bank");
+            }
+            if (left_handed)
+            {
+               const struct overlay_desc *d = ol->descs;
+               CHECK(ol->size >= 12 && d[0].x > 0.5f && d[1].x < d[2].x &&
+                     d[8].x < d[9].x && d[9].x < 0.5f &&
+                     d[ol->size - 2].x < 0.5f && d[ol->size - 1].x > 0.5f,
+                     "left-handed clusters or shoulders reversed");
+            }
+            if (digital)
+            {
+               static const unsigned actions[] = {
+                  RETRO_DEVICE_ID_JOYPAD_B, RETRO_DEVICE_ID_JOYPAD_A,
+                  RETRO_DEVICE_ID_JOYPAD_L, RETRO_DEVICE_ID_JOYPAD_R,
+                  RETRO_DEVICE_ID_JOYPAD_X, RETRO_DEVICE_ID_JOYPAD_Y
+               };
+               CHECK(ol->size == 8 + ARRAY_SIZE(actions) && ol->descs[0].eightway_config,
+                     "digital racing D-pad missing");
+               for (j = 0; j < ARRAY_SIZE(actions); j++)
+               {
+                  const struct overlay_desc *d = ol->descs + 8 + j;
+                  CHECK(d->type == OVERLAY_TYPE_BUTTONS && d->hitbox == OVERLAY_HITBOX_RECT &&
+                        BIT256_GET(d->button_mask, actions[j]), "digital racing binding");
+               }
             }
             for (j = 0; j < ol->size; j++)
             {
@@ -485,6 +556,21 @@ static void overlay_cb(retro_task_t *task, void *task_data,
                if (leverless && j >= 3)
                {
                   unsigned k;
+                  if (colored)
+                  {
+                     CHECK(ol->motions && ol->motions[j].fixed_rim &&
+                           d->image_index == 4 + 2 * (j - 3) && ol->load_images_size == 27,
+                           "arcade cap and housing slots");
+                     if (d->image_index && d->image_index < ol->load_images_size)
+                     {
+                        const struct texture_image *cap = &ol->load_images[d->image_index];
+                        const struct texture_image *rim = cap - 1;
+                        unsigned center = (cap->height / 2) * cap->width + cap->width / 2;
+                        unsigned edge = (cap->height / 2) * cap->width + cap->width / 16;
+                        CHECK(cap->pixels[center] && !rim->pixels[center] &&
+                              !cap->pixels[edge] && rim->pixels[edge], "cap and rim coverage");
+                     }
+                  }
                   CHECK(d->type == OVERLAY_TYPE_BUTTONS && d->hitbox == OVERLAY_HITBOX_RADIAL
                         && d->reach_right > 0, "leverless button must take direct input");
                   for (k = 0; k < j; k++)
@@ -578,6 +664,89 @@ static void overlay_cb(retro_task_t *task, void *task_data,
                data->image_list[i].image;
          CHECK(img->pixels != NULL, "empty built-in shape");
          free(img->pixels);
+      }
+   }
+   if (check_rim && data->size == 1)
+   {
+      struct overlay *ol = data->overlays;
+      unsigned expected = disable_motion ? 2 : 4;
+      CHECK(ol->load_images_size == (disable_motion ? 3 : 4) &&
+            data->image_count == expected && data->image_list[0].image == ol->load_images,
+            "layer allocation must retain the background reference");
+      if (data->image_count == expected)
+      {
+         struct texture_image *whole = &ol->load_images[1];
+         if (disable_motion)
+            CHECK(whole->pixels == ol->load_images[2].pixels, "disabled depth duplicated artwork");
+         else
+         {
+            unsigned k;
+            const uint32_t *rim = ol->load_images[2].pixels;
+            const uint32_t *cap = ol->load_images[3].pixels;
+            for (k = 0; k < whole->width * whole->height; k++)
+               if ((rim[k] && cap[k]) || (rim[k] | cap[k]) != whole->pixels[k])
+                  break;
+            CHECK(k == whole->width * whole->height, "layered rest image changed");
+            free(ol->load_images[2].pixels);
+            free(ol->load_images[3].pixels);
+         }
+         free(whole->pixels);
+      }
+   }
+   if (check_stick && data->size == 1 && data->overlays[0].size == 2)
+   {
+      struct overlay_desc *d = data->overlays[0].descs;
+      if (check_grip)
+      {
+         CHECK(d[1].stick.grip_button == (grip_off ? OVERLAY_GRIP_OFF : OVERLAY_GRIP_SHOULDER), "loaded grip binding");
+         CHECK(d[1].shaft && d[1].grip && d[1].image_index == d[0].image_index+2,
+               "shaft inserted behind moving grip");
+         if (grip_off)
+            CHECK(d[1].image_index + 1 == data->overlays[0].load_images_size,
+                  "no indicator for movement-only grip");
+         else
+            CHECK(d[1].image_index + 1 < data->overlays[0].load_images_size &&
+               data->overlays[0].load_images[d[1].image_index + 1].pixels,
+               "indicator loaded above moving grip");
+         CHECK(overlay_grip_hit(0.007f, -0.051f, 0.1f, 0.1f) &&
+               !overlay_grip_hit(0, 0, 0.1f, 0.1f), "grip trigger pickup");
+      }
+      CHECK(d[1].stick.reactive && d[1].stick.haptics, "loaded feedback options");
+      CHECK(d[1].stick.spring == 50 && d[1].stick.damping == 75 &&
+            data->overlays[0].motions, "stick return settings");
+      CHECK(d[1].stick.gate == OVERLAY_GATE_OCTAGON && d[1].stick.deadzone == 15 && d[1].stick.sensitivity == 150 &&
+            d[1].stick.travel == 75 && d[1].analog_saturate_pct == 1.75f &&
+            d[1].stick.floating && d[1].floating_ring &&
+            (d[0].flags & OVERLAY_DESC_MOVABLE) && (d[1].flags & OVERLAY_DESC_MOVABLE),
+            "floating stick settings and grouped ring");
+   }
+   if (check_capsule && data->size == 1)
+   {
+      struct overlay *ol = data->overlays;
+      CHECK(ol->motions && ol->motions[1].hold_position && !ol->motions[1].duration_ms &&
+            (ol->flags & OVERLAY_HAS_TRAVEL) && ol->descs[1].fader,
+            "holding a fader requires no animation");
+      CHECK(ol->descs[1].detents == 4 &&
+            input_overlay_pedal(&ol->descs[1], 0, -0.4f * ol->descs[1].range_y) == 24575 &&
+            input_overlay_pedal(&ol->descs[1], 0, 0.1f * ol->descs[1].range_y) == 16383 &&
+            input_overlay_pedal(&ol->descs[1], 0, ol->descs[1].range_y) == 0 &&
+            input_overlay_pedal(&ol->descs[1], 0, -ol->descs[1].range_y) == 32767,
+            "inverted fader snaps across full travel");
+      CHECK(ol->motions && ol->motions[0].loop && ol->motions[0].duration_ms == 450 &&
+            ol->motions[0].opacity == 0.45f, "pulse preset");
+      CHECK(ol->motions && ol->motions[2].rainbow && ol->motions[2].loop &&
+            !ol->motions[0].rainbow && ol->motions[2].duration_ms == 12000,
+            "rainbow must be independent of other instances of shared art");
+      CHECK(ol->load_images_size == 4, "missing capsule controls");
+      if (ol->load_images_size == 4)
+      {
+         struct texture_image *wide = &ol->load_images[1], *tall = &ol->load_images[2];
+         CHECK(wide->width > wide->height && tall->width < tall->height &&
+               wide->pixels == ol->load_images[3].pixels && wide->pixels != tall->pixels,
+               "capsules must share only matching aspect ratios");
+         if (wide->pixels != tall->pixels)
+            free(tall->pixels);
+         free(wide->pixels);
       }
    }
    if (check_secondary && data->size == 1)
@@ -1163,25 +1332,49 @@ static void lane_motion_time(void)
       m.travel = 25000;
       input_overlay_trigger_click(&state, &m, OVERLAY_TYPE_ANALOG_R2);
       CHECK(!BIT256_GET(state.buttons, RETRO_DEVICE_ID_JOYPAD_R2), "trigger release");
-      CHECK(!input_overlay_feedback_changed(&state, &old, released),
+      CHECK(!input_overlay_feedback_changed(&state, &old, released, NULL),
             "trigger release vibrated");
       BIT256_SET(state.buttons, RETRO_DEVICE_ID_JOYPAD_X);
-      CHECK(input_overlay_feedback_changed(&state, &old, released),
+      CHECK(input_overlay_feedback_changed(&state, &old, released, NULL),
             "handbrake click lost on trigger release");
       BIT256_CLEAR_ALL(state.buttons);
       BIT256_SET(state.buttons, 33);
-      CHECK(input_overlay_feedback_changed(&state, &old, released),
+      CHECK(input_overlay_feedback_changed(&state, &old, released, NULL),
             "command lost on trigger release");
       BIT256_CLEAR_ALL(state.buttons);
+      {
+         struct overlay_desc slide;
+         input_bits_t mask;
+         memset(&slide, 0, sizeof(slide));
+         slide.y_hitbox = 0.625f;
+         slide.range_y_hitbox = 0.25f;
+         CHECK(input_overlay_slide_travel(&slide, 0.875f) == 0 &&
+               input_overlay_slide_travel(&slide, 0.625f) == 16383 &&
+               input_overlay_slide_travel(&slide, 0.375f) == 32767 &&
+               input_overlay_slide_travel(&slide, 0.125f) == 32767,
+               "slide ignores adjusted touch bounds");
+         BIT256_CLEAR_ALL(mask);
+         BIT256_SET(mask, RETRO_DEVICE_ID_JOYPAD_A);
+         BIT256_SET(mask, 33);
+         BIT256_SET(old.buttons, RETRO_DEVICE_ID_JOYPAD_A);
+         BIT256_SET(old.buttons, 33);
+         CHECK(!input_overlay_feedback_changed(&state, &old, released, &mask),
+               "slide chord release vibrated");
+         BIT256_SET(state.buttons, 34);
+         CHECK(input_overlay_feedback_changed(&state, &old, released, &mask),
+               "slide release swallowed another click");
+         BIT256_CLEAR_ALL(state.buttons);
+      }
       m.digital_threshold = 100;
       m.travel = 32767;
       input_overlay_trigger_click(&state, &m, OVERLAY_TYPE_ANALOG_L2);
       CHECK(BIT256_GET(state.buttons, RETRO_DEVICE_ID_JOYPAD_L2), "left trigger full lock");
-      m.latched = true;
+      m.latched = m.toggle_down = true;
+      m.held_travel = 16383;
       m.depth = 15;
       m.visual_scale = 0.85f;
       input_overlay_reset_travel(&page);
-      CHECK(!m.latched && !m.digital_pressed && !m.travel &&
+      CHECK(!m.latched && !m.toggle_down && !m.held_travel && !m.digital_pressed && !m.travel &&
             m.visual_scale == 1.0f && m.digital_threshold == 100,
             "cached page retained a pressed trigger");
       m.travel = 31000;
@@ -1222,6 +1415,14 @@ static void lane_motion_time(void)
    overlay_v2_motion_sample(&m, 0, false);
    overlay_v2_motion_sample(&m, 120000, false);
    CHECK(m.visual_scale == 1.25f, "loop reverse leg");
+   CHECK(overlay_v2_effect_speed("201") == 100 && overlay_v2_effect_speed("25x") == 100 &&
+         overlay_v2_effect_speed(NULL) == 100, "invalid speed");
+   CHECK(overlay_v2_rainbow_rgb(8000000, 12000) == 0x40ff40 &&
+         overlay_v2_rainbow_rgb(2000000, 1500) == 0x4040ff &&
+         overlay_v2_rainbow_rgb(0, 3000) == 0xff4040 &&
+         overlay_v2_rainbow_rgb(2000000, 3000) == 0x40ff40 &&
+         overlay_v2_rainbow_rgb(4000000, 3000) == 0x4040ff &&
+         overlay_v2_rainbow_rgb(5999999, 3000) == 0xff4041, "hue cycle");
    overlay_v2_motion_sample(&m, (int64_t)172800 * 1000000, false);
    CHECK(m.visual_scale == 1.0f, "loop long pause");
 }
@@ -1301,7 +1502,104 @@ static void lane_shape_style(void)
    CHECK(input_overlay_v2_style_parse(ref, &style)
          && input_overlay_v2_style_format(&style, round_trip, sizeof(round_trip))
          && !strcmp(ref, round_trip), "style round trip failed");
-   CHECK(!input_overlay_v2_style_parse("@shape/square/1234", &style)
+   CHECK(style.radius == 27 && !style.gradient, "legacy radius changed");
+   {
+      struct texture_image a = {0}, b = {0};
+      CHECK(input_overlay_v2_render_art_sized(&a, "capsule/161c32ff/ff7182ff/3", 160, 64)
+            && input_overlay_v2_render_art_sized(&b, "capsule/161c32ff/ff7182ff/3/gradient", 160, 64),
+            "capsule rendering failed");
+      if (a.pixels && b.pixels)
+      {
+         CHECK(!a.pixels[0] && a.pixels[3 * 160 + 32] && a.pixels[32 * 160 + 3]
+               && !a.pixels[8 * 160 + 8], "capsule end contour");
+         CHECK(a.pixels[32 * 160 + 80] == b.pixels[32 * 160 + 80] &&
+               a.pixels[8 * 160 + 80] != b.pixels[8 * 160 + 80], "gradient coverage");
+         for (i = 0; i < 160 * 64; i++)
+            CHECK((a.pixels[i] >> 24) == (b.pixels[i] >> 24), "gradient changed alpha");
+         {
+            unsigned mode;
+            struct overlay_v2_style grad;
+            char ref[80];
+            CHECK(!input_overlay_v2_style_parse("circle/161c32ff/ff7182ff/3/gradient/9/50", &grad)
+                  && !input_overlay_v2_style_parse("circle/161c32ff/ff7182ff/3/gradient/1/101", &grad),
+                  "invalid gradient accepted");
+            CHECK(!input_overlay_v2_style_parse("circle/161c32ff/ff7182ff/3/s9", &grad)
+                  && !input_overlay_v2_style_parse("circle/161c32ff/ff7182ff/3/s1/s2", &grad),
+                  "invalid finish accepted");
+            CHECK(!input_overlay_v2_style_parse("circle/161c32ff/ff7182ff/3/s1.101.30", &grad)
+                  && !input_overlay_v2_style_parse("circle/161c32ff/ff7182ff/3/s1.70.", &grad)
+                  && !input_overlay_v2_style_parse("circle/161c32ff/ff7182ff/3/s1.70.101", &grad),
+                  "invalid lighting accepted");
+            {
+               uint32_t base[32 * 32], lit[32 * 32];
+               CHECK(input_overlay_v2_render_tile(base, "circle/161c32a0/ff7182ff/3/s1") &&
+                     input_overlay_v2_render_tile(lit, "circle/161c32a0/ff7182ff/3/s1.50.0") &&
+                     !memcmp(base, lit, sizeof(base)), "default lighting changed legacy pixels");
+               CHECK(input_overlay_v2_render_tile(lit, "circle/161c32a0/ff7182ff/3/s1.100.0") &&
+                     memcmp(base, lit, sizeof(base)), "missing gloss");
+               CHECK(input_overlay_v2_render_tile(lit, "circle/161c32a0/ff7182ff/3/s1.50.100") &&
+                     lit[16*32+16] > base[16*32+16], "missing illumination");
+               for (i = 0; i < 32 * 32; i++)
+                  if ((lit[i] >> 24) != (base[i] >> 24))
+                     break;
+               CHECK(i == 32 * 32, "lighting changed opacity");
+            }
+            for (mode = 1; mode < OVERLAY_FINISH_COUNT; mode++)
+            {
+               struct texture_image image = {0};
+               CHECK(input_overlay_v2_style_parse("capsule/161c32ff/ff7182ff/3", &grad), "finish base");
+               grad.finish = mode;
+               CHECK(input_overlay_v2_style_format(&grad, ref, sizeof(ref)) &&
+                     input_overlay_v2_style_parse(ref, &grad) &&
+                     grad.finish == mode, "finish round trip");
+               CHECK(input_overlay_v2_render_art_sized(&image, ref + 7, 160, 64), "finish rendering");
+               if (image.pixels)
+               {
+                  CHECK(memcmp(image.pixels, a.pixels, 160 * 64 * sizeof(uint32_t)), "finish missing");
+                  for (i = 0; i < 160 * 64; i++)
+                     if ((image.pixels[i] >> 24) != (a.pixels[i] >> 24))
+                        break;
+                  CHECK(i == 160 * 64, "finish changed alpha");
+                  free(image.pixels);
+               }
+            }
+            for (mode = 1; mode < OVERLAY_GRADIENT_COUNT; mode++)
+            {
+               struct texture_image image = {0};
+               image.supports_rgba = mode & 1;
+               CHECK(input_overlay_v2_style_parse("capsule/161c32ff/ff7182ff/3", &grad), "gradient base");
+               grad.gradient = mode;
+               grad.strength = 70;
+               CHECK(input_overlay_v2_style_format(&grad, ref, sizeof(ref)) &&
+                     input_overlay_v2_style_parse(ref, &grad) &&
+                     grad.gradient == mode && grad.strength == 70, "gradient round trip");
+               CHECK(input_overlay_v2_render_art_sized(&image, ref + 7, 160, 64), "gradient rendering");
+               if (image.pixels)
+               {
+                  for (i = 0; i < 160 * 64; i++)
+                     if ((image.pixels[i] >> 24) != (a.pixels[i] >> 24))
+                        break;
+                  CHECK(i == 160 * 64, "directional gradient changed alpha");
+                  free(image.pixels);
+               }
+            }
+         }
+      }
+      free(a.pixels);
+      free(b.pixels);
+      memset(&a, 0, sizeof(a));
+      CHECK(input_overlay_v2_render_art_sized(&a, "capsule", 3100, 3100)
+            && !a.pixels[0] && a.pixels[1550 * 3100 + 1550], "large capsule coverage");
+      free(a.pixels);
+   }
+   style.radius = 75;
+   CHECK(input_overlay_v2_style_format(&style, round_trip, sizeof(round_trip))
+         && input_overlay_v2_style_parse(round_trip, &style) && style.radius == 75,
+         "radius round trip failed");
+   CHECK(!input_overlay_v2_style_parse("rounded-rect/ffffffff/00ff00ff/4/101", &style)
+         && !input_overlay_v2_style_parse("rounded-rect/ffffffff/00ff00ff/4/", &style)
+         && !input_overlay_v2_style_parse("circle/ffffffff/00ff00ff/4/50", &style)
+         && !input_overlay_v2_style_parse("@shape/square/1234", &style)
          && !input_overlay_v2_style_parse("circle/ffffffff/00ff00ff/101", &style),
          "malformed styles accepted");
    for (i = 0; i < 2; i++)
@@ -1325,12 +1623,8 @@ bool overlay_editor_test(const char *dir);
 
 int main(void)
 {
-   char cmd[600];
 
-   snprintf(fixture_dir, sizeof(fixture_dir),
-         "/tmp/overlay_fixture_%ld", (long)getpid());
-   snprintf(cmd, sizeof(cmd), "mkdir -p %s", fixture_dir);
-   if (system(cmd) != 0)
+   if (!sample_fixture_make(fixture_dir, sizeof(fixture_dir), "overlay_fixture"))
    {
       fprintf(stderr, "fixture mkdir failed\n");
       return 1;
@@ -1376,6 +1670,25 @@ int main(void)
    missing_target = false;
    check_targets = false;
 
+   check_rim = true;
+   run_load(1, 2, 0);
+   disable_motion = true;
+   run_load(1, 2, 0);
+   disable_motion = false;
+   check_rim = false;
+   check_stick = true;
+   run_load(1, 2, 0);
+   CHECK(loaded_descs == 2, "stick page missing");
+   check_grip = true;
+   run_load(1, 2, 0);
+   grip_off = true;
+   run_load(1, 2, 0);
+   grip_off = false;
+   check_grip = false;
+   check_stick = false;
+   check_capsule = true;
+   run_load(1, 3, 0);
+   check_capsule = false;
    check_secondary = true;
    run_load(1, 2, 0);
    CHECK(loaded_descs == 2, "secondary page missing");
@@ -1394,9 +1707,10 @@ int main(void)
    CHECK(loaded_overlays == 12 && loaded_descs == 304 && !images_loaded,
          "built-in controls incomplete or required external images");
    {
-      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20, 36, 32, 30, 32, 40, 30, 40, 34, 22, 20, 28, 34, 22, 24, 28, 26, 24, 28, 32, 34, 32, 30};
+      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20, 36, 32, 30, 32, 40, 30, 40, 34, 22, 20, 28, 34, 22, 24, 28, 26, 24, 28, 32, 34, 32, 30, 34, 34, 26, 30, 28, 24, 28, 30, 38};
       unsigned pad;
-      for (pad = 1; pad < ARRAY_SIZE(overlay_builtin_pads); pad++)
+      CHECK(ARRAY_SIZE(expected) == ARRAY_SIZE(overlay_builtin_pads), "missing built-in counts");
+      for (pad = 1; pad < ARRAY_SIZE(overlay_builtin_pads) && pad < ARRAY_SIZE(expected); pad++)
       {
          loaded_overlays = loaded_descs = images_loaded = 0;
          task_queue_init(false, NULL);
@@ -1410,10 +1724,159 @@ int main(void)
       }
    }
    editor_lane = true;
+   {
+      uint8_t state = 0;
+      CHECK(overlay_stick_level(OVERLAY_GATE_CIRCLE, .6f, -.8f) == 255, "circle rim");
+      CHECK(overlay_stick_level(OVERLAY_GATE_OCTAGON, .707f, .707f) == 255, "octagon rim");
+      CHECK(overlay_stick_tint(0xffffffu, 0) == 0x808080u, "idle brightness");
+      CHECK(overlay_stick_tint(0xab1234u, 255) == 0xab1234u, "full brightness preserves hue");
+      CHECK(overlay_stick_gate_step(&state, OVERLAY_GATE_SQUARE, 255, 1, 0), "enter rim");
+      CHECK(!overlay_stick_gate_step(&state, OVERLAY_GATE_SQUARE, 235, .92f, 0), "stay above release threshold");
+      CHECK(!overlay_stick_gate_step(&state, OVERLAY_GATE_SQUARE, 255, 1, 0), "held rim");
+      CHECK(!overlay_stick_gate_step(&state, OVERLAY_GATE_SQUARE, 0, 0, 0), "silent release");
+      CHECK(overlay_stick_gate_step(&state, OVERLAY_GATE_EIGHT, 255, 1, 0), "enter direction");
+      CHECK(!overlay_stick_gate_step(&state, OVERLAY_GATE_EIGHT, 255, 1, 0), "held direction");
+      CHECK(overlay_stick_gate_step(&state, OVERLAY_GATE_EIGHT, 255, 1, -1), "change to diagonal");
+   }
+   {
+      struct overlay_stick_settings s = {0};
+      struct overlay_stick_return state = {0};
+      float x = 1, y = -0.5f;
+      s.spring = 50;
+      overlay_stick_spring(&s, &state, 1000, true, &x, &y);
+      overlay_stick_spring(&s, &state, 85000, false, &x, &y);
+      CHECK(x < 0 && y == -0.5f*x, "light damping overshoots along the release axis");
+      s.damping = 100;
+      overlay_stick_spring(&s, &state, 86000, false, &x, &y);
+      CHECK(x > 0 && x < 1, "critical damping stays on the release side");
+      x = 0;
+      y = 0.75f;
+      overlay_stick_spring(&s, &state, 87000, true, &x, &y);
+      overlay_stick_spring(&s, &state, 97000, false, &x, &y);
+      CHECK(!x && y > 0 && y < 0.75f, "re-grab replaces the previous return");
+      overlay_stick_spring(&s, &state, 1087000, false, &x, &y);
+      CHECK(!x && !y && !state.x && !state.y, "settles exactly at rest");
+   }
+   {
+      float x = 2, y = -1;
+      overlay_stick_limit(OVERLAY_GATE_SQUARE, &x, &y);
+      CHECK(x == 1 && y == -1, "legacy diagonal");
+      x = 2;
+      overlay_stick_limit(OVERLAY_GATE_CIRCLE, &x, &y);
+      CHECK(fabs(x*x+y*y-1) < 0.00001 && x == -2*y, "circle preserves heading");
+      x = 1;
+      y = -0.5f;
+      overlay_stick_limit(OVERLAY_GATE_OCTAGON, &x, &y);
+      CHECK(fabs(x-y-1.414214) < 0.00001 && x == -2*y, "octagon corner");
+      overlay_stick_limit(OVERLAY_GATE_FOUR, &x, &y);
+      CHECK(x == 1 && !y, "four way excludes diagonals");
+      x = -0.6f;
+      y = 0.45f;
+      overlay_stick_limit(OVERLAY_GATE_EIGHT, &x, &y);
+      CHECK(fabs(x+0.75f) < 0.00001 && y == -x, "eight way partial diagonal");
+   }
+   {
+      float ox, oy;
+      overlay_stick_origin(50, 0.65f, 0.9f, 0.5f, 0.5f, 0.25f, 0.5f, &ox, &oy);
+      CHECK(fabsf(ox - 0.575f) < 0.00001f && fabsf(oy - 0.7f) < 0.00001f,
+            "partial recenter follows the elliptical zone perimeter");
+      overlay_stick_origin(50, 0.6f, 0.5f, 0.5f, 0.5f, 0.25f, 0.5f, &ox, &oy);
+      CHECK(ox == 0.6f && oy == 0.5f, "touch inside recenter zone starts neutral");
+      overlay_stick_origin(100, 0.9f, 0.5f, 0.5f, 0.5f, 0.25f, 0.5f, &ox, &oy);
+      CHECK(ox == 0.9f && oy == 0.5f, "floating origin includes extended reach");
+   }
+   {
+      struct overlay_desc cap = {0};
+      struct overlay_v2_motion m = {0};
+      input_overlay_state_t state = {0};
+      cap.range_x = 0.25f;
+      cap.touch_mask = 1;
+      m.toggle = 2;
+      CHECK(input_overlay_toggle(&m, &cap, 1, false) && m.latched &&
+            cap.delta_x > 0, "switch on");
+      cap.touch_mask = 3;
+      CHECK(!input_overlay_toggle(&m, &cap, 1, false) && m.latched,
+            "second finger must not toggle again");
+      cap.touch_mask = 0;
+      CHECK(!input_overlay_toggle(&m, &cap, 1, false) && m.latched,
+            "switch remains on after release");
+      cap.touch_mask = 1;
+      CHECK(input_overlay_toggle(&m, &cap, 1, false) && !m.latched &&
+            cap.delta_x < 0, "switch off");
+      m.toggle = 1;
+      m.latched = true;
+      CHECK(!input_overlay_toggle(&m, &cap, 1, true) && !m.latched &&
+            !input_overlay_toggle(&m, &cap, 1, false), "blocked latch");
+      m.toggle = 0;
+      cap.type = OVERLAY_TYPE_ANALOG_RIGHT;
+      cap.analog_saturate_pct = 1;
+      cap.detents = 4;
+      CHECK(!input_overlay_selector(&cap, &m, 0.5f, true), "selector starts centered");
+      m.travel = input_overlay_selector(&cap, &m, 0.625f, false);
+      input_overlay_hold_selector(&state, &cap, &m, 1, false);
+      cap.touch_mask = 0;
+      state.analog[2] = 0;
+      input_overlay_hold_selector(&state, &cap, &m, 1, false);
+      CHECK(state.analog[2] == 16383 && !state.analog[0] &&
+            input_overlay_selector(&cap, &m, 0.3f, true) == 16383 &&
+            !input_overlay_selector(&cap, &m, 0.175f, false), "selector resumes at stop");
+   }
+   {
+      struct overlay_desc knob = {0};
+      struct overlay_v2_style style;
+      struct texture_image dial = {0};
+      knob.range_x = knob.analog_saturate_pct = 1.0f;
+      knob.detents = 4;
+      knob.flags = OVERLAY_DESC_HORIZONTAL;
+      CHECK(input_overlay_step_changed(&knob, 1, 1) &&
+            !input_overlay_step_changed(&knob, 1, 1), "stable dial stop");
+      knob.delta_x = 0.5f;
+      CHECK(input_overlay_step_changed(&knob, 1, 1) &&
+            !input_overlay_step_changed(&knob, 1, 1), "one click per detent change");
+      CHECK(overlay_v2_track_tint(-1) == 0x373737 &&
+            overlay_v2_track_tint(0) == 0x9b9b9b &&
+            overlay_v2_track_tint(1) == 0xffffff, "rail brightness follows travel");
+      CHECK(!input_overlay_steer(&knob, 0.15f, false) &&
+            input_overlay_steer(&knob, 0.35f, false) == 16383 &&
+            input_overlay_steer(&knob, -0.35f, false) == -16383 &&
+            input_overlay_steer(&knob, 1.2f, false) == 32767,
+            "knob preserves neutral and full lock with detents");
+      CHECK(!input_overlay_v2_style_parse("dial-361-4", &style) &&
+            !input_overlay_v2_style_parse("dial-135-3", &style) &&
+            !input_overlay_v2_style_parse("dial-90-0", &style),
+            "reject malformed dial scales");
+      CHECK(input_overlay_v2_render_layer(&dial, "dial-180-12", 128, 128, OVERLAY_ART_WHOLE) &&
+            dial.pixels[4 * 128 + 64] && dial.pixels[123 * 128 + 64] &&
+            !dial.pixels[64 * 128 + 64], "dial keeps coincident endpoints and open center");
+      free(dial.pixels);
+   }
+   {
+      struct overlay_desc fader = {0};
+      struct overlay_v2_motion motion = {0};
+      input_overlay_state_t state = {0};
+      fader.type = OVERLAY_TYPE_ANALOG_R2;
+      fader.flags = OVERLAY_DESC_INVERT;
+      fader.range_y = 0.25f;
+      fader.touch_mask = 1;
+      motion.travel = 32767;
+      input_overlay_hold_fader(&state, &fader, &motion, 1, 1, false);
+      fader.touch_mask = motion.travel = state.triggers[1] = 0;
+      input_overlay_hold_fader(&state, &fader, &motion, 1, 1, false);
+      CHECK(state.triggers[1] == 32767 && !state.triggers[0] && fader.delta_y == -0.25f,
+            "released vertical fader holds position and output");
+      fader.touch_mask = 1;
+      motion.travel = 8192;
+      input_overlay_hold_fader(&state, &fader, &motion, 1, 1, false);
+      CHECK(state.triggers[1] == 32767 && motion.held_travel == 8192,
+            "lowering fader preserves stronger simultaneous trigger");
+      state.triggers[1] = 0;
+      input_overlay_hold_fader(&state, &fader, &motion, 1, 1, true);
+      CHECK(!motion.held_travel && !state.triggers[1] && fader.delta_y == 0.25f,
+            "blocking input resets held fader");
+   }
    CHECK(overlay_editor_test(fixture_dir), "editor round trip");
    editor_lane = false;
-   snprintf(cmd, sizeof(cmd), "rm -rf %s", fixture_dir);
-   if (system(cmd) != 0) { }
+   sample_fixture_remove(fixture_dir);
 
    if (failures)
    {

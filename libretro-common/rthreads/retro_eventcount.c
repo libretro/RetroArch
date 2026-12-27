@@ -498,6 +498,10 @@ typedef BOOL (WINAPI *ec_set_timer_t)(HANDLE, const LARGE_INTEGER*, LONG,
 #ifndef EC_TIMER_HIGH_RESOLUTION
 #define EC_TIMER_HIGH_RESOLUTION 0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */
 #endif
+/* CREATE_WAITABLE_TIMER_MANUAL_RESET. Setting the timer again has to
+ * clear one that fired with nobody left waiting, and Wine does that for
+ * this kind only. */
+#define EC_TIMER_MANUAL_RESET    0x00000001
 #ifndef EC_TIMER_ALL_ACCESS
 #define EC_TIMER_ALL_ACCESS      0x001F0003 /* TIMER_ALL_ACCESS */
 #endif
@@ -792,7 +796,8 @@ static HANDLE ec_thread_timer(void)
    if (!timer)
    {
       if (!(timer = ec_g.create_timer_ex(NULL, NULL,
-                  EC_TIMER_HIGH_RESOLUTION, EC_TIMER_ALL_ACCESS)))
+                  EC_TIMER_HIGH_RESOLUTION | EC_TIMER_MANUAL_RESET,
+                  EC_TIMER_ALL_ACCESS)))
          return NULL;
       if (!TlsSetValue(ec_g.tls_timer, timer))
       {

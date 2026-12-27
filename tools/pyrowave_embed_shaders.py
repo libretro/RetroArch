@@ -32,7 +32,8 @@ def assets(directory):
     manifest = json.loads((directory / 'manifest.json').read_text(encoding='utf-8'))
     if manifest['version'] != 1: raise ValueError('Unsupported manifest version')
     expected = {stage + suffix for stage in ('color', 'dwt', 'packet')
-                for suffix in ('.spv', '.dxil', '.dxbc', '.comp', '.es.comp', '.metal')}
+                for suffix in ('.spv', '.dxil', '.dxbc', '.comp', '.es.comp', '.metal',
+                               '.macos.metallib', '.ios.metallib')}
     if set(manifest['artifacts']) != expected: raise ValueError('Incomplete shader bundle')
     for name in ('color.hlsl', 'dwt.hlsl', 'packet.hlsl'):
         data = (directory.parent / name).read_bytes().replace(b'\r\n', b'\n')
@@ -47,6 +48,9 @@ def assets(directory):
         if name.endswith('.spv') and (len(data) < 20 or len(data) % 4 or data[:4] != b'\x03\x02\x23\x07'):
             raise ValueError('Invalid SPIR-V: ' + name)
         if name.endswith(('.dxil', '.dxbc')): validate_container(data, name.endswith('.dxil'))
+        if name.endswith('.metallib') and (len(data) < 88 or data[:4] != b'MTLB'
+                or struct.unpack_from('<Q', data, 16)[0] != len(data)):
+            raise ValueError('Invalid Metal library: ' + name)
         if not info['text'] and len(data) % 4: raise ValueError('Unaligned shader binary')
         result.append((info, data))
     return result
@@ -63,7 +67,7 @@ def main():
         lines = ['/* Committed shader data. Regenerate offline with tools/pyrowave_embed_shaders.py. */',
                  '#ifndef RPYROWAVE_EMBEDDED_SHADER_ASSETS_H', '#define RPYROWAVE_EMBEDDED_SHADER_ASSETS_H',
                  '#include <stdint.h>']
-        for language in ('GLSL', 'GLES', 'SPIRV', 'D3D', 'METAL'):
+        for language in ('GLSL', 'GLES', 'SPIRV', 'D3D', 'METAL', 'AIR_MACOS', 'AIR_IOS'):
             lines.append('#ifdef RPYROWAVE_SHADER_' + language)
             for info, data in bundle:
                 if info['language'] != language: continue

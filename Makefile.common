@@ -1855,13 +1855,13 @@ ifeq ($(strip $(SDL3_LIBS)),)
    $(warning SDL3_LIBS is not set, falling back to -lSDL3)
    SDL3_LIBS = -lSDL3
 endif
-   DEF_FLAGS += $(SDL3_CFLAGS)
+   DEF_FLAGS += $(filter-out -Dmain=SDL_main,$(SDL3_CFLAGS))
    # RetroArch supplies its own entry point and sets SDL_MAIN_HANDLED
    # (see retroarch.c), so SDL's WinMain shim library (-lSDL3main /
    # -lSDLmain, pulled in automatically by pkg-config --libs on
    # Windows/MSYS2) is both unnecessary and harmful: its WinMain
    # references SDL_main, which no longer exists once main stays main.
-   # Filter it out.
+   # Drop the matching main rename from pkg-config CFLAGS as well.
    LIBS += $(filter-out -lSDL3main -lSDLmain -lSDL_main,$(SDL3_LIBS))
 	DEFINES += -DHAVE_SDL3
    OBJ += input/drivers_joypad/sdl3_joypad.o \
@@ -1884,7 +1884,7 @@ else ifeq ($(HAVE_SDL2), 1)
 	  gfx/common/sdl2_common.o \
 	  gfx/display_servers/dispserv_sdl2.o \
 	  audio/drivers/sdl2_audio.o
-   DEF_FLAGS += $(SDL2_CFLAGS)
+   DEF_FLAGS += $(filter-out -Dmain=SDL_main,$(SDL2_CFLAGS))
    # See the SDL3 note above: drop SDL's WinMain shim lib, we set
    # SDL_MAIN_HANDLED and provide our own entry point.
    LIBS += $(filter-out -lSDL2main -lSDLmain -lSDL_main,$(SDL2_LIBS))
@@ -1892,7 +1892,7 @@ else ifeq ($(HAVE_SDL), 1)
    HAVE_SDL_COMMON = 1
    OBJ += gfx/drivers/sdl_gfx.o \
           audio/drivers/sdl1_audio.o
-   DEF_FLAGS += $(SDL_CFLAGS)
+   DEF_FLAGS += $(filter-out -Dmain=SDL_main,$(SDL_CFLAGS))
    # See the SDL3 note above: drop SDL's WinMain shim lib.
    LIBS += $(filter-out -lSDLmain -lSDL_main,$(SDL_LIBS))
 else ifeq ($(HAVE_SDL_DINGUX), 1)
@@ -2626,6 +2626,11 @@ ifeq ($(HAVE_RDDS), 1)
    OBJ += $(LIBRETRO_COMM_DIR)/formats/dds/rdds.o
 endif
 
+# Remote RetroPad can exchange a receiver address through the menu.
+# Small builds can still opt out with HAVE_RQR=0.
+ifeq ($(HAVE_NETWORKING)$(HAVE_NETWORKGAMEPAD)$(HAVE_MENU),111)
+   HAVE_RQR ?= 1
+endif
 ifeq ($(HAVE_RQR), 1)
    DEFINES += -DHAVE_RQR
    ifeq ($(HAVE_MENU), 1)
@@ -2788,6 +2793,16 @@ OBJ += $(LIBRETRO_COMM_DIR)/formats/bmp/rbmp_encode.o \
        $(LIBRETRO_COMM_DIR)/formats/data_transfer.o $(LIBRETRO_COMM_DIR)/streams/data_transfer_file.o \
        $(LIBRETRO_COMM_DIR)/memmap/memmap.o \
        $(LIBRETRO_COMM_DIR)/formats/m3u/rm3u.o
+
+ifeq ($(OS), Win32)
+   DEFINES += -DHAVE_DSHOW_CAMERA
+   OBJ += camera/drivers/dshow.o camera/drivers/mf.o
+   LIBS += -lstrmiids -lole32 -loleaut32 -luuid
+   ifeq ($(HAVE_THREADS), 1)
+      OBJ += camera/drivers/ps3eye.o
+      LIBS += -ladvapi32
+   endif
+endif
 
 # Video4Linux 2
 
@@ -3156,10 +3171,6 @@ ifeq ($(HAVE_NETWORKING), 1)
 
    ifeq ($(HAVE_TRANSLATE), 1)
       DEFINES += -DHAVE_TRANSLATE
-   endif
-
-   ifeq ($(HAVE_NETWORKGAMEPAD), 1)
-      OBJ += cores/libretro-net-retropad/net_retropad_core.o
    endif
 endif
 

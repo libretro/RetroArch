@@ -32,6 +32,7 @@
 #include "../../../configuration.h"
 #include "../../../retroarch.h"
 #include "../../../gfx/video_shader_parse.h"
+#include "../../sample_fixture.h"
 
 static unsigned failures = 0;
 
@@ -55,15 +56,12 @@ int main(int argc, char *argv[])
    char child[640];
    char parent[640];
    char slang[640];
-   char cmd[700];
    FILE *f;
 
    (void)argc;
    (void)argv;
 
-   snprintf(dir, sizeof(dir), "/tmp/shader_copy_%ld", (long)getpid());
-   snprintf(cmd, sizeof(cmd), "mkdir -p %s", dir);
-   if (system(cmd) != 0)
+   if (!sample_fixture_make(dir, sizeof(dir), "shader_copy"))
       return 1;
    snprintf(child,  sizeof(child),  "%s/child.slangp",  dir);
    snprintf(parent, sizeof(parent), "%s/parent.slangp", dir);
@@ -172,8 +170,7 @@ int main(int argc, char *argv[])
    CHECK(video_shader_load_preset_into_shader(child, &menu), "Auto reference reload failed");
    CHECK(video_shader_get_hdr_mode(&menu) == -1, "Auto failed to clear inherited ownership");
 
-   snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);
-   if (system(cmd) != 0) { /* fixture dir left behind; harmless */ }
+   sample_fixture_remove(dir);
 
    if (failures)
    {

@@ -220,7 +220,10 @@ def main():
             'network_cmd_enable': 'true', 'network_cmd_port': str(port),
             'menu_show_start_screen': 'false',
             'menu_ignore_missing_assets': 'true',
-            'config_save_on_exit': 'false', 'history_list_enable': 'false',
+            'config_save_on_exit': 'false',
+            # a preset given at the start is up for the first frame
+            'video_shader_deferred_loading': 'false',
+            'history_list_enable': 'false',
             'quit_press_twice': 'false',
             'video_shader_dir': str(presets),
             'screenshot_directory': str(work),

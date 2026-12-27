@@ -50,6 +50,17 @@ S_UINT(media_player_seek_seconds, MEDIA_PLAYER_SEEK_SECONDS,
       setting_action_ok_uint, NULL,
       "Seek Step (Seconds)",
       "How far fullscreen media controls seek forwards or backwards.")
+S_BOOL(media_player_controls_top, MEDIA_PLAYER_CONTROLS_TOP,
+      "media_player_controls_top",
+      false, SD_FLAG_NONE, 0, 0,
+      "Playback Controls at Top",
+      "Place the video playback toolbar near the top of the screen.")
+S_UINT(media_player_controls_scale, MEDIA_PLAYER_CONTROLS_SCALE,
+      "media_player_controls_scale",
+      100, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 75, 200, 5, 0,
+      setting_action_ok_uint, setting_get_string_representation_percentage,
+      "Control Size",
+      "Resize media buttons, the seek bar and their touch targets. Available screen space limits the maximum size.")
 S_UINT(media_player_controls_timeout, MEDIA_PLAYER_CONTROLS_TIMEOUT,
       "media_player_controls_timeout",
       3, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, 60, 1, 0,

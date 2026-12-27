@@ -439,8 +439,8 @@ static void check_unicode_headers(ozone_handle_t *ozone)
          "bounded playlist header splits a UTF-8 character");
    ozone->depth = 2;
    ozone_set_header(ozone);
-   CHECK(strlen(ozone->title_context) == sizeof(ozone->title_context) - 2,
-         "bounded context header splits a UTF-8 character");
+   CHECK(string_is_equal(ozone->title, "Short"),
+         "nested header shows only the current title");
    search->size = 1;
    menu_search_set_term(search, 0, source);
    strlcpy(title, "Title", sizeof(title));
@@ -662,12 +662,14 @@ static void check_core_icons(ozone_handle_t *ozone)
 
 static void check_shared_icons(ozone_handle_t *ozone)
 {
-   gfx_surface_t tab = {0}, play = {0}, other = {0};
+   gfx_surface_t tab = {0}, play = {0}, other = {0}, folder = {0};
    uint32_t *scratch = NULL;
    unsigned i;
    memset(ozone, 0, sizeof(*ozone));
    tab.handle = 1;
    play.inflight = 1;
+   folder.handle = 3;
+   ozone->home.icons[OZ_HOME_LOAD] = &folder;
    other.handle = 2;
    for (i = 0; i < OZONE_ENTRIES_ICONS_TEXTURE_LAST; i++)
       ozone->icons_textures[i] = &other;
@@ -675,15 +677,23 @@ static void check_shared_icons(ozone_handle_t *ozone)
    ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_RUN] = &play;
    for (i = 0; i < 2; i++)
    {
+      ozone->home.icons[OZ_HOME_HISTORY] = &tab;
+      ozone->borrowed_home[OZ_HOME_HISTORY] = true;
+      ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_FOLDER] = NULL;
       ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_HISTORY] = NULL;
       ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_RESUME] = NULL;
       ozone_generate_icons(ozone->icons_textures, OZONE_ENTRIES_ICONS_TEXTURE_LAST,
             false, false, &scratch, ozone);
+      CHECK(ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_FOLDER] == &folder,
+            "entry uses the generated Home folder");
       CHECK(ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_HISTORY] == &tab &&
             ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_RESUME] == &play,
             "built-in shapes reuse sidebar and pending entry uploads");
       ozone_detach_icons(ozone);
-      CHECK(!ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_HISTORY] &&
+      CHECK(!ozone->home.icons[OZ_HOME_HISTORY] &&
+            !ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_FOLDER] &&
+            ozone->home.icons[OZ_HOME_LOAD] == &folder &&
+            !ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_HISTORY] &&
             !ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_RESUME] &&
             ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_RUN] == &play &&
             ozone->tab_textures[OZONE_TAB_TEXTURE_HISTORY] == &tab,
@@ -2396,10 +2406,10 @@ static void check_sidebar_artwork(ozone_handle_t *ozone)
       CHECK(ozone->media.artwork == thumb
             && (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS),
             "open only the selected sidebar image");
-      ozone->media.view.statusbars_hidden = false;
+      ozone->media.mailbox.views[gfx_media_read_slot(&ozone->media.mailbox.slots)].statusbars_hidden = false;
       CHECK(ozone_get_artwork_coverage(ozone, 800, 600) == OZONE_COVERS_LIST,
             "opaque artwork covers the playlist");
-      ozone->media.view.statusbars_hidden = true;
+      ozone->media.mailbox.views[gfx_media_read_slot(&ozone->media.mailbox.slots)].statusbars_hidden = true;
       CHECK(ozone_get_artwork_coverage(ozone, 800, 600) == OZONE_COVERS_SCREEN,
             "hidden bars let opaque artwork replace both menu backgrounds");
       ozone->animations.fullscreen_thumbnail_alpha = 0.99f;
@@ -2408,7 +2418,7 @@ static void check_sidebar_artwork(ozone_handle_t *ozone)
       ozone->animations.fullscreen_thumbnail_alpha = 1.0f;
       CHECK(ozone_get_artwork_coverage(ozone, 800, 0) == OZONE_COVERS_NONE,
             "invalid viewer dimensions keep the underlying list");
-      ozone->media.view.statusbars_hidden = false;
+      ozone->media.mailbox.views[gfx_media_read_slot(&ozone->media.mailbox.slots)].statusbars_hidden = false;
       ozone->footer_labels.random_select.show = true;
       ozone->footer_labels.metadata_override.show = true;
       ozone->footer_labels.cycle_thumbnails.show = true;

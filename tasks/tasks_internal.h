@@ -110,7 +110,20 @@ typedef struct
    char *headers;
    size_t len;
    int status;
+   /* There was a connection, and it was lost before the answer was whole:
+    * what was asked for may have been done. Not set for a server that
+    * could not be connected to. */
+   bool lost;
+   /* It took all of the time there is to wait, in which nothing came from
+    * the server for this request or another */
+   bool silent;
 } http_transfer_data_t;
+
+/* Of the transfers to the server at @url from now on, and to others whose
+ * name ends with its: task_http_quiet() is whether they have waited for so
+ * long that the user is to know. NULL for none. Main thread. */
+void task_http_watch(const char *url);
+bool task_http_quiet(void);
 
 void *task_push_http_transfer(const char *url, bool mute, const char *type,
       retro_task_callback_t cb, void *userdata);
@@ -530,6 +543,9 @@ bool patch_content(
 
 bool task_check_decompress(const char *source_file);
 
+/* On success the callback borrows a decompress_task_data_t and its
+ * source_file until callback return. Do not retain or free either.
+ * On failure or cancellation task_data is NULL. */
 void *task_push_decompress(
       const char *source_file,
       const char *target_dir,
@@ -564,10 +580,13 @@ decompress_manifest_t *decompress_manifest_new(const char *target_dir,
 /* NULL is fine; writes nothing */
 void decompress_manifest_free(decompress_manifest_t *m);
 
-/* True when a line has @name, @size and @crc and path_get_mtime(@path)
- * now returns the line's mtime, or a value 1 second either side of it. */
-bool decompress_manifest_unchanged(decompress_manifest_t *m, const char *name,
-      const char *path, uint64_t size, uint32_t crc);
+/* True when name, size, CRC and mtime (within one second) match.
+ * Pass zero for a lookup only. Otherwise borrow_len is strlen(name):
+ * on a miss keep both strings live until commit, abort or save. Abort
+ * on write failure. A clean save commits the final member. */
+bool decompress_manifest_prepare(decompress_manifest_t *m, const char *name,
+      size_t borrow_len, const char *path, uint64_t size, uint32_t crc);
+void decompress_manifest_commit(decompress_manifest_t *m);
 /* The member now being written to @path; it has no line yet. */
 void decompress_manifest_begin(decompress_manifest_t *m, const char *name,
       const char *path, uint64_t size, uint32_t crc);

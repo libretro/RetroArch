@@ -13,8 +13,8 @@ static uint32_t frame[16 * 16];
 static retro_video_refresh_t video_cb;
 static retro_environment_t   environ_cb;
 
-uint8_t *harness_core_sram(void) { return sram; }
-size_t   harness_core_sram_size(void) { return SRAM_SIZE; }
+RETRO_API uint8_t *harness_core_sram(void) { return sram; }
+RETRO_API size_t   harness_core_sram_size(void) { return SRAM_SIZE; }
 
 void retro_set_environment(retro_environment_t cb)
 {

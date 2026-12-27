@@ -129,6 +129,9 @@ static record_stream_vt_t *vt_stream_new(record_gpu_worker_vt_t *worker,
    p->mux = hevc ? rflv_mux_new_hevc(&mux) : rflv_mux_new(&mux);
    if (!p->mux || (hevc && !rflv_mux_set_color(p->mux, &config->color, config->bit_depth)))
       goto failed;
+   /* From RTMP's 128 bytes to what other senders use, ahead of the first
+    * packet. A session that has a size waiting keeps it. */
+   net_rtmp_session_chunk_size(p->session, NET_RTMP_CHUNK_SIZE);
    return p;
 failed:
    record_vt_packet_free(p->view);

@@ -12,6 +12,51 @@ S_FLOAT_EX(video_font_size, VIDEO_FONT_SIZE,
       DEFAULT_FONT_SIZE, SETTING_FMT_1, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 1.00, 100.00, 1.0, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
       "Notification Size",
       "Specify the font size in points. When widgets are used, this size has effect only to on-screen statistics display.")
+S_UINT_EX(widget_load_position, WIDGET_LOAD_POSITION,
+      "widget_load_position",
+      DEFAULT_WIDGET_LOAD_POSITION, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 1, 3, 1, 0, setting_action_ok_uint, setting_get_string_representation_uint_widget_load_position, NULL, NULL, NULL, NULL, ST_UI_TYPE_UINT_COMBOBOX,
+      "Load Content Position",
+      "Choose where the loading banner appears on the screen.")
+S_UINT_EX(widget_notification_position, WIDGET_NOTIFICATION_POSITION,
+      "widget_notification_position",
+      DEFAULT_WIDGET_NOTIFICATION_POSITION, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 6, 8, 1, 0, setting_action_ok_uint, setting_get_string_representation_uint_widget_volume_position, NULL, NULL, NULL, NULL, ST_UI_TYPE_UINT_COMBOBOX,
+      "Notification Stack Position",
+      "Choose where notifications and compact progress bars appear on the screen.")
+S_UINT_EX(widget_core_message_position, WIDGET_CORE_MESSAGE_POSITION,
+      "widget_core_message_position",
+      DEFAULT_WIDGET_CORE_MESSAGE_POSITION, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 1, 8, 1, 0, setting_action_ok_uint, setting_get_string_representation_uint_widget_volume_position, NULL, NULL, NULL, NULL, ST_UI_TYPE_UINT_COMBOBOX,
+      "Core Message Position",
+      "Choose where core messages appear on the screen.")
+S_UINT_EX(widget_volume_position, WIDGET_VOLUME_POSITION,
+      "widget_volume_position",
+      DEFAULT_WIDGET_VOLUME_POSITION, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 1, 8, 1, 0, setting_action_ok_uint, setting_get_string_representation_uint_widget_volume_position, NULL, NULL, NULL, NULL, ST_UI_TYPE_UINT_COMBOBOX,
+      "Volume Widget Position",
+      "Choose where the volume and mute indicators appear on the screen.")
+S_UINT_EX(widget_volume_height, WIDGET_VOLUME_HEIGHT,
+      "widget_volume_height",
+      DEFAULT_WIDGET_VOLUME_HEIGHT, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 50, 150, 10, 0, setting_action_ok_uint, setting_get_string_representation_percentage, NULL, NULL, NULL, NULL, 0,
+      "Volume Bar Height",
+      "Adjust the thickness of the volume bar as a percentage of its default height.")
+S_UINT_EX(widget_volume_rounding, WIDGET_VOLUME_ROUNDING,
+      "widget_volume_rounding",
+      DEFAULT_WIDGET_VOLUME_ROUNDING, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, 100, 10, 0, setting_action_ok_uint, setting_get_string_representation_percentage, NULL, NULL, NULL, NULL, 0,
+      "Volume Bar Rounding",
+      "Round the ends of the volume bar. Set to 0% for square corners.")
+S_UINT_EX(widget_volume_red, WIDGET_VOLUME_RED,
+      "widget_volume_red",
+      DEFAULT_WIDGET_VOLUME_RED, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, 255, 1, 0, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      "Volume Bar Color (Red)",
+      "Adjust the red component of the normal volume bar.")
+S_UINT_EX(widget_volume_green, WIDGET_VOLUME_GREEN,
+      "widget_volume_green",
+      DEFAULT_WIDGET_VOLUME_GREEN, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, 255, 1, 0, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      "Volume Bar Color (Green)",
+      "Adjust the green component of the normal volume bar.")
+S_UINT_EX(widget_volume_blue, WIDGET_VOLUME_BLUE,
+      "widget_volume_blue",
+      DEFAULT_WIDGET_VOLUME_BLUE, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, 255, 1, 0, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      "Volume Bar Color (Blue)",
+      "Adjust the blue component of the normal volume bar.")
 S_FLOAT_EX(video_msg_pos_x, VIDEO_MESSAGE_POS_X,
       "video_message_pos_x",
       DEFAULT_MESSAGE_POS_OFFSET_X, SETTING_FMT_3, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, 1, 0.01, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,

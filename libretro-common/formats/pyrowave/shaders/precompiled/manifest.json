@@ -28,6 +28,20 @@
       "symbol": "rpyrowave_shader_color_gles",
       "text": true
     },
+    "color.ios.metallib": {
+      "bytes": 24848,
+      "language": "AIR_IOS",
+      "sha256": "af2751226d0df12e9580ba6d24deae276152f58988972e888afc764d7f8f8d5b",
+      "symbol": "rpyrowave_shader_color_air",
+      "text": false
+    },
+    "color.macos.metallib": {
+      "bytes": 24848,
+      "language": "AIR_MACOS",
+      "sha256": "be8c82ea03c16d0c46dbf33833039744ed1fbf1b1407e26a15e1043099ebc698",
+      "symbol": "rpyrowave_shader_color_air",
+      "text": false
+    },
     "color.metal": {
       "bytes": 40178,
       "language": "METAL",
@@ -70,6 +84,20 @@
       "symbol": "rpyrowave_shader_dwt_gles",
       "text": true
     },
+    "dwt.ios.metallib": {
+      "bytes": 5168,
+      "language": "AIR_IOS",
+      "sha256": "493dd2df640bad56431b2054b6fbbe634eae060376cf363ef40745bafee5e5ca",
+      "symbol": "rpyrowave_shader_dwt_air",
+      "text": false
+    },
+    "dwt.macos.metallib": {
+      "bytes": 5168,
+      "language": "AIR_MACOS",
+      "sha256": "97d3f45062d730778b873ab24021698c353d96c347824ed52f7a9cc2debd70d4",
+      "symbol": "rpyrowave_shader_dwt_air",
+      "text": false
+    },
     "dwt.metal": {
       "bytes": 3620,
       "language": "METAL",
@@ -111,6 +139,20 @@
       "sha256": "899ed8cd5f1f8c1880b0349aa96763c4751448bf2b6064e768d762acc3bd968e",
       "symbol": "rpyrowave_shader_packet_gles",
       "text": true
+    },
+    "packet.ios.metallib": {
+      "bytes": 32640,
+      "language": "AIR_IOS",
+      "sha256": "1958e49cb51225d14c353928b89b400af4fefa2f4d49e7ebf0bf6345e861fb11",
+      "symbol": "rpyrowave_shader_packet_air",
+      "text": false
+    },
+    "packet.macos.metallib": {
+      "bytes": 32656,
+      "language": "AIR_MACOS",
+      "sha256": "738b1500ef68a544e11e781dd9fb5bb9abc59a4de58745a880213f79a1038749",
+      "symbol": "rpyrowave_shader_packet_air",
+      "text": false
     },
     "packet.metal": {
       "bytes": 68576,

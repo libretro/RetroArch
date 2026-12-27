@@ -19,7 +19,7 @@ CFLAGS  += -std=gnu89 -Wall -g1 -O1 -flto -ffunction-sections -fdata-sections \
 LDFLAGS += -flto -Wl,--gc-sections -lpthread
 # rthreads.c uses clock_gettime + CLOCK_REALTIME on Linux glibc; on
 # older glibc those live in -lrt.  Harmless on newer glibc.
-LDFLAGS += -lrt
+LDFLAGS += $(LIBRT)
 
 OBJS := $(call sample_objs,$(SOURCES:.c=.o))
 

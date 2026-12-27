@@ -48,6 +48,7 @@
 #include "../../../audio/audio_driver.h"
 #include "../../../gfx/gfx_music_player.h"
 #include "../../../frontend/frontend_driver.h"
+#include "../../sample_fixture.h"
 
 /* A headless sink still opens the real frontend mixer. The stock null
  * driver has no init callback and therefore never starts that mixer. */
@@ -149,7 +150,6 @@ static retro_task_t *make_task(retro_task_handler_t handler,
 int main(int argc, char *argv[])
 {
    char fixture_dir[512];
-   char cmd[700];
    static char cfg_path[640];
    char *rarch_argv[8];
    int rarch_argc  = 0;
@@ -166,10 +166,7 @@ int main(int argc, char *argv[])
       old_order = (mode && strcmp(mode, "old") == 0);
    }
 
-   snprintf(fixture_dir, sizeof(fixture_dir),
-         "/tmp/exit_drain_%ld", (long)getpid());
-   snprintf(cmd, sizeof(cmd), "mkdir -p %s", fixture_dir);
-   if (system(cmd) != 0)
+   if (!sample_fixture_make(fixture_dir, sizeof(fixture_dir), "exit_drain"))
       return 1;
 
    rarch_argv[rarch_argc++] = (char*)"retroarch";
@@ -307,8 +304,7 @@ int main(int argc, char *argv[])
       printf("exit_drain: all lanes passed (drain %ld us)\n",
             (long)drain_us);
 
-   snprintf(cmd, sizeof(cmd), "rm -rf %s", fixture_dir);
-   if (system(cmd) != 0) { /* fixture dir left behind; harmless */ }
+   sample_fixture_remove(fixture_dir);
 
    if (failures)
    {

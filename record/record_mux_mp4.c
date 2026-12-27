@@ -4,6 +4,7 @@
 #include <string.h>
 #include <formats/rav1_sequence.h>
 #include <formats/rac3.h>
+#include <formats/start_code.h>
 
 #define RMP4W_LIMIT (64 * 1024 * 1024)
 #define RMP4W_HEADER 65536
@@ -80,22 +81,14 @@ static void rmp4w_matrix(record_mux_mp4_t *m)
 /* Annex B start codes and trailing_zero_8bits are outside the NAL. */
 static size_t rmp4w_start(const uint8_t *data, size_t size, size_t offset, size_t *length)
 {
-   size_t i;
-   for (i = offset; i + 3 <= size; i++)
-      if (!data[i] && !data[i+1])
-      {
-         if (data[i+2] == 1)
-         {
-            *length = 3;
-            return i;
-         }
-         if (i + 4 <= size && !data[i+2] && data[i+3] == 1)
-         {
-            *length = 4;
-            return i;
-         }
-      }
-   return size;
+   size_t at = start_code_find(data, offset, size);
+   *length   = 3;
+   if (at < size && at > offset && !data[at-1])
+   {
+      *length = 4;
+      at--;
+   }
+   return at;
 }
 static int rmp4w_nal_next(const uint8_t *data, size_t size, size_t *offset, rmp4w_nal_t *nal)
 {

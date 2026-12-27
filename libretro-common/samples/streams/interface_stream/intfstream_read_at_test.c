@@ -278,6 +278,10 @@ static void memory_view_resize(void)
    CHECK(s);
    if (!s)
       return;
+   CHECK(intfstream_read_chunk(s, 0, &p) == 0 && !p);
+   CHECK(intfstream_read_chunk(s, 7, &p) == 7 && p == data);
+   CHECK(intfstream_read_chunk(s, SIZE_MAX, &p) == 93 && p == data + 7);
+   CHECK(!intfstream_read_chunk(s, 1, &p));
    CHECK(intfstream_seek(s, 10, SEEK_SET) == 0);
    CHECK(!intfstream_writable_memory(s, &capacity) && capacity == 0);
    CHECK(!intfstream_reserve_write(s, 1) && intfstream_tell(s) == 10);
@@ -387,6 +391,17 @@ static void crc_budgets(void)
          CHECK(sum == encoding_crc32(0, data, crc_pos));
       }
       CHECK(crc_pos == FILE_BYTES && !intfstream_crc_step(s, &sum, 1));
+      /* Restart the fake reader. The checksum pass already paid for
+       * scratch, and consecutive reads should reuse it. */
+      {
+         const uint8_t *first = NULL;
+         const uint8_t *next = NULL;
+         crc_pos = 0;
+         CHECK(intfstream_read_chunk(s, 997, &first) == 997
+               && first && !memcmp(first, data, 997));
+         CHECK(intfstream_read_chunk(s, 997, &next) == 997
+               && next && next == first && !memcmp(next, data + 997, 997));
+      }
       intfstream_close(s);
       free(s);
    }

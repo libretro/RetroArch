@@ -43,6 +43,7 @@
 
 #include <retro_inline.h>
 #include <formats/rmpeg4_video.h>
+#include <formats/start_code.h>
 #include "rspark.h"
 
 #include "rmpeg4_tables.h"
@@ -3194,13 +3195,15 @@ int rmpeg4_video_flush(rmpeg4_video_t *v, rmpeg4_video_frame_t *out)
 static size_t next_unit(const uint8_t *p, size_t from, size_t len, bool sh)
 {
    size_t i;
+   if (!sh)
+      return start_code_find(p, from, len);
    for (i = from; i + 3 <= len; i++)
    {
       if (p[i] || p[i + 1])
          continue;
       if (p[i + 2] == 1)
          return i;
-      if (sh && ((p[i + 2] & 0xFC) == 0x80 || (p[i + 2] & 0xFC) == 0xFC))
+      if ((p[i + 2] & 0xFC) == 0x80 || (p[i + 2] & 0xFC) == 0xFC)
          return i;
    }
    return len;

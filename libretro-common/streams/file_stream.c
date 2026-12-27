@@ -576,6 +576,57 @@ RFILE* filestream_open(const char *path, unsigned mode, unsigned hints)
    return output;
 }
 
+struct filestream_write_batch
+{
+   RFILE file;
+   void *spare;
+};
+
+RFILE *filestream_open_write_cached(const char *path,
+      struct filestream_write_batch **batch)
+{
+   libretro_vfs_implementation_file *fp;
+   struct filestream_write_batch *b;
+   unsigned hints = RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK;
+   if (!batch || filestream_open_cb || filestream_close_cb)
+      return filestream_open(path, RETRO_VFS_FILE_ACCESS_WRITE, hints);
+
+   if (!(b = *batch))
+   {
+      if (!(b = (struct filestream_write_batch*)malloc(sizeof(*b))))
+         return filestream_open(path, RETRO_VFS_FILE_ACCESS_WRITE, hints);
+      b->spare = NULL;
+      *batch   = b;
+   }
+
+   if (!(fp = retro_vfs_file_open_cached_impl(path,
+               RETRO_VFS_FILE_ACCESS_WRITE, hints, &b->spare)))
+      return NULL;
+   filestream_attach(&b->file, (struct retro_vfs_file_handle*)fp,
+         RETRO_VFS_FILE_ACCESS_WRITE, hints);
+   return &b->file;
+}
+
+int filestream_close_write_cached(RFILE *file,
+      struct filestream_write_batch *batch)
+{
+   if (!batch || file != &batch->file)
+      return filestream_close(file);
+   free(file->rbuf);
+   free(file->pbuf);
+   return retro_vfs_file_close_cached_impl(
+         (libretro_vfs_implementation_file*)file->hfile, &batch->spare);
+}
+
+void filestream_write_batch_free(struct filestream_write_batch *batch)
+{
+   if (batch)
+   {
+      free(batch->spare);
+      free(batch);
+   }
+}
+
 RFILE *filestream_open_read_or_consume(const char *path,
       bool (*consume)(RFILE *file, void *ud), void *ud)
 {

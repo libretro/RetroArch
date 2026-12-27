@@ -74,7 +74,7 @@ static void *send_all(void *arg)
    return NULL;
 }
 
-static void run(const char *title, size_t len, size_t piece, bool term)
+static void run(const char *title, size_t len, size_t piece, bool term, bool eof)
 {
    int fds[2];
    pthread_t tid;
@@ -97,7 +97,7 @@ static void run(const char *title, size_t len, size_t piece, bool term)
    s.piece = piece;
    s.fd    = fds[1];
    pthread_create(&tid, NULL, send_all, &s);
-   got = (unsigned char*)wl_read_pipe_all(fds[0], &got_len, term);
+   got = (unsigned char*)wl_read_pipe_all(fds[0], &got_len, term, eof);
    pthread_join(tid, NULL);
    close(fds[0]);
 
@@ -121,12 +121,14 @@ static void run(const char *title, size_t len, size_t piece, bool term)
 
 int main(void)
 {
-   run("one short write",                  100,         100,          true);
-   run("exactly a pipe's worth",           PIPE_BUF,    PIPE_BUF,     true);
-   run("many small pieces, several growths", 300000,    977,          true);
-   run("pieces larger than a pipe",         200001,     PIPE_BUF * 3, true);
-   run("unterminated",                      50000,      4000,         false);
-   run("a sender that writes nothing",      0,          1,            true);
+   run("one short write",                  100,         100,          true, false);
+   run("exactly a pipe's worth",           PIPE_BUF,    PIPE_BUF,     true, false);
+   run("many small pieces, several growths", 300000,    977,          true, false);
+   run("pieces larger than a pipe",         200001,     PIPE_BUF * 3, true, false);
+   run("unterminated",                      50000,      4000,         false, false);
+   run("read to its end, terminated",       200001,     4000,         true,  true);
+   run("read to its end, as it is",         200001,     977,          false, true);
+   run("a sender that writes nothing",      0,          1,            true, false);
 
    printf("\n%s\n", fails ? "FAILED" : "all checks passed");
    return fails ? 1 : 0;

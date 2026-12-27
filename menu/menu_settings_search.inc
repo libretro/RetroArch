@@ -216,7 +216,7 @@ static bool settings_search_match(settings_search_query_t *query,
             menu_cbs_init_bind_sublabel(&cbs, NULL, NULL, type, 0);
             if (cbs.sublabel_enum == MSG_UNKNOWN)
                return false;
-            help = msg_hash_to_str(cbs.sublabel_enum);
+            help = msg_hash_to_str((enum msg_hash_enums)cbs.sublabel_enum);
          }
          if (!settings_search_contains(help, word, len, number))
             return false;
@@ -344,7 +344,7 @@ unsigned menu_settings_search_build(menu_rows_t *out, settings_t *settings,
       {
          /* Same named group and row types as the Port N Controls page. */
          MENU_DISPLAYLIST_PARSE_SETTINGS(&settings_scan,
-               msg_hash_to_str(queue[page].group->enum_idx), PARSE_NONE, false,
+               msg_hash_to_str((enum msg_hash_enums)queue[page].group->enum_idx), PARSE_NONE, false,
                MENU_SETTINGS_INPUT_BEGIN);
       }
       else

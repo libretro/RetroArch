@@ -2039,7 +2039,9 @@ MENU
 
 #ifdef HAVE_MENU
 #include "../menu/menu_str.c"
+#ifndef GRIFFIN_SPLIT_MENU
 #include "../menu/menu_driver.c"
+#endif
 #include "../menu/menu_timedate.c"
 #include "../libretro-common/formats/subtitle/rsubtitle_vtt.c"
 #include "../libretro-common/formats/subtitle/rsubtitle_ass.c"
@@ -2070,7 +2072,9 @@ MENU
 #include "../menu/cbs/menu_cbs_get_value.c"
 #include "../menu/cbs/menu_cbs_label.c"
 #include "../menu/cbs/menu_cbs_sublabel.c"
+#ifndef GRIFFIN_SPLIT_MENU
 #include "../menu/menu_displaylist.c"
+#endif
 #include "../menu/menu_dirwalk.c"
 #include "../menu/menu_contentless_cores.c"
 #ifdef HAVE_LIBRETRODB
@@ -2101,10 +2105,6 @@ MENU
 
 #ifdef HAVE_MATERIALUI
 #include "../menu/drivers/materialui.c"
-#endif
-
-#ifdef HAVE_NETWORKGAMEPAD
-#include "../cores/libretro-net-retropad/net_retropad_core.c"
 #endif
 
 #if defined(HAVE_NETWORKING)

@@ -94,6 +94,7 @@ LOCAL_MODULE := retroarch-activity
 LOCAL_SRC_FILES  +=	$(RARCH_DIR)/griffin/griffin.c \
 							$(RARCH_DIR)/griffin/griffin_cpp.cpp
 
+HAVE_RQR ?= 1
 ifeq ($(HAVE_RQR),1)
    DEFINES += -DHAVE_RQR
    LOCAL_SRC_FILES += $(RARCH_DIR)/libretro-common/formats/qr/rqr.c \

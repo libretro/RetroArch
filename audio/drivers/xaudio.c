@@ -21,6 +21,9 @@
 #endif
 #endif
 
+#ifndef CINTERFACE
+#define CINTERFACE
+#endif
 #include <stdint.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -87,64 +90,12 @@ enum xa_flags
 
 typedef struct
 {
-#ifdef HAVE_MMDEVICE
+#if defined(HAVE_MMDEVICE) && !defined(_XBOX) && !defined(__WINRT__)
    mmdevice_watch_t watch;
-#ifdef HAVE_THREADS
-   sthread_t *imm_thread;
-#else
-   HANDLE imm_thread;
-#endif
 #endif
    xaudio2_t *xa;
    uint8_t flags;
 } xa_t;
-
-#ifdef HAVE_MMDEVICE
-static void xaudio_imm_stop_thread(xa_t *xa)
-{
-#if !defined(_XBOX) && !defined(__WINRT__)
-   if (!xa->imm_thread)
-      return;
-
-   SetEvent(xa->watch.stop);
-
-#ifdef HAVE_THREADS
-   sthread_join(xa->imm_thread);
-#else
-   WaitForSingleObject(xa->imm_thread, INFINITE);
-   CloseHandle(xa->imm_thread);
-#endif
-
-   CloseHandle(xa->watch.stop);
-   xa->imm_thread = NULL;
-#endif
-}
-
-static bool xaudio_imm_start_thread(xa_t *xa)
-{
-#if !defined(_XBOX) && !defined(__WINRT__)
-   if (!xa->imm_thread)
-   {
-      xa->watch.reinit_request = &audio_state_get_ptr()->reinit_request;
-      xa->watch.stop = CreateEvent(NULL, TRUE, FALSE, NULL);
-      if (!xa->watch.stop)
-         return false;
-#ifdef HAVE_THREADS
-      xa->imm_thread = sthread_create(mmdevice_watch_thread, &xa->watch);
-#else
-      xa->imm_thread = CreateThread(NULL, 0, mmdevice_watch_thread,
-            &xa->watch, 0, NULL);
-#endif
-      if (!xa->imm_thread)
-      {
-         CloseHandle(xa->watch.stop);
-         return false;
-      }
-   }
-#endif
-   return true;
-}
-#endif
 
 struct xaudio2
 {
@@ -568,8 +519,8 @@ static void *xa_init(const char *dev_id, unsigned rate, unsigned latency,
 
    *new_rate = rate;
 
-#ifdef HAVE_MMDEVICE
-   xaudio_imm_start_thread(xa);
+#if defined(HAVE_MMDEVICE) && !defined(_XBOX) && !defined(__WINRT__)
+   mmdevice_watch_start(&xa->watch, &audio_state_get_ptr()->reinit_request);
 #endif
 
    return xa;
@@ -706,8 +657,8 @@ static void xa_free(void *data)
    if (!xa)
       return;
 
-#ifdef HAVE_MMDEVICE
-   xaudio_imm_stop_thread(xa);
+#if defined(HAVE_MMDEVICE) && !defined(_XBOX) && !defined(__WINRT__)
+   mmdevice_watch_stop(&xa->watch);
 #endif
 
    if (xa->xa)

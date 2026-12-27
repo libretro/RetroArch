@@ -4342,8 +4342,10 @@ error:
        * but presumably it's not a commonly used feature */
       f->current_loc = -n2; /* start of first frame is positioned for discard */
       /* we might have to discard samples "from" the next frame too,
-       * if we're lapping a large block then a small at the start? */
-      f->discard_samples_deferred = n - right_end;
+       * if we're lapping a large block then a small at the start?
+       * Not where packets are handed in one at a time: the first may be
+       * from anywhere, and the next one yields what its header says. */
+      f->discard_samples_deferred = f->packet_mode ? 0 : n - right_end;
       f->current_loc_valid = 1;
       f->first_decode = 0;
    }
@@ -4793,6 +4795,7 @@ static int start_decoder_setup(vorb *f)
       if (c->lookup_type > 2) return error(f, RVORBIS_invalid_setup);
       if (c->lookup_type > 0) {
          uint16_t *mults;
+         int expanded = (c->lookup_type == 1);
          c->minimum_value = float32_unpack(get_bits(f, 32));
          c->minimum_q = 0;
          c->delta_value = float32_unpack(get_bits(f, 32));
@@ -4880,6 +4883,7 @@ static int start_decoder_setup(vorb *f)
          else
          {
             c->multiplicands = (rvorbis_codetype *) setup_malloc(f, sizeof(c->multiplicands[0]) * c->lookup_values);
+            if (!c->multiplicands) { setup_temp_free(f,mults,sizeof(mults[0])*c->lookup_values); return error(f, RVORBIS_outofmem); }
 #ifndef RVORBIS_CODEBOOK_FLOATS
             memcpy(c->multiplicands, mults, sizeof(c->multiplicands[0]) * c->lookup_values);
 #else
@@ -4895,13 +4899,22 @@ static int start_decoder_setup(vorb *f)
 skip:;
 
 #ifdef RVORBIS_CODEBOOK_FLOATS
+     /* Each value of a vector is counted from the one before it. The
+      * table is one vector for every code by now, whichever type it was
+      * read as. */
      if (c->lookup_type == 2 && c->sequence_p) {
-        for (j=1; j < (int) c->lookup_values; ++j)
-           c->multiplicands[j] = c->multiplicands[j-1];
+        int vectors = c->sparse && expanded ? c->sorted_entries : c->entries;
+        for (j=0; j < vectors; ++j)
+        {
+           rvorbis_codetype *m = c->multiplicands   + j * c->dimensions;
+           int32_t          *q = c->multiplicands_q + j * c->dimensions;
+           for (k=1; k < c->dimensions; ++k)
+           {
+              m[k] += m[k-1];
+              q[k]  = rvq_coef_q20(m[k]);
+           }
+        }
         c->sequence_p = 0;
-        if (c->multiplicands_q)
-           for (j=1; j < (int) c->lookup_values; ++j)
-              c->multiplicands_q[j] = rvq_coef_q20(c->multiplicands[j]);
      }
 #endif
       }

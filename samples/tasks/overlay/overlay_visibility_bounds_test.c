@@ -387,6 +387,74 @@ static void test_alpha_no_cache(void)
    check(alpha[1] == 2.0f * 0.7f, "a press is still lit");
 }
 
+static uint32_t last_tint;
+static void stub_set_tint(void *data, unsigned image, uint32_t rgb)
+{
+   check(image == 1, "only the animated face receives tint");
+   last_tint = rgb;
+}
+
+static void test_fixed_rim(void)
+{
+   struct overlay_v2_motion motions[IMAGES] = {{0}};
+   unsigned cached;
+   for (cached = 0; cached < 2; cached++)
+   {
+      build(NULL);
+      if (cached)
+         with_cache();
+      page.motions = motions;
+      stub_iface.set_tint = stub_set_tint;
+      motions[1].visual_scale = 0.9f;
+      motions[1].fixed_rim = true;
+      motions[1].duration_ms = 40;
+      motions[1].visual_opacity = 1.0f;
+      descs[1].touch_mask = 1;
+      descs[1].alpha_mod = 1.5f;
+      pass(0.5f, true, 0, NULL);
+      check(last_tint == 0xe6e6e6, "half travel shades the cap");
+      motions[1].visual_scale = 0.8f;
+      pass(0.5f, true, 0, NULL);
+      check(last_tint == 0xcccccc, "full travel deepens cap shadow");
+      motions[1].visual_scale = 1.0f;
+      check(alpha[0] == 0.75f && alpha[1] == alpha[0], "rim matches pressed cap");
+      pass(0.5f, false, 0, NULL);
+      check(last_tint == 0xffffff, "release restores cap lighting");
+      stub_iface.set_tint = NULL;
+      check(alpha[0] == 0.5f && alpha[1] == alpha[0], "rim matches resting cap");
+      motions[1].fixed_rim = false;
+      descs[1].shaft = descs[1].grip = true;
+      pass(0.5f, true, 0, NULL);
+      check(alpha[2] == 0.75f && alpha[2] == alpha[1], "grip light follows pressed handle");
+      descs[1].stick.grip_button = OVERLAY_GRIP_OFF;
+      pass(0.5f, true, 0, NULL);
+      check(alpha[2] == 0.5f, "movement-only grip leaves next image alone");
+   }
+   page.motions = NULL;
+}
+
+static void test_rainbow(void)
+{
+   struct overlay_v2_motion motions[IMAGES] = {{0}};
+   build(NULL);
+   with_cache();
+   page.motions = motions;
+   motions[1].duration_ms = overlay_v2_effect_ms(true, 100);
+   motions[1].rainbow = true;
+   motions[1].visual_opacity = 1.0f;
+   led_map[0] = 1;
+   pass(0.5f, false, 1, led_map);
+   check(alpha[1] == 0.5f, "untinted fallback preserves opacity");
+   stub_iface.set_tint = stub_set_tint;
+   check(!pass(0.5f, false, 1, led_map) && last_tint == 0xff4040,
+         "color updates independently of cached opacity");
+   motions[1].phase_us = 2000000;
+   pass(0.5f, false, 0, led_map);
+   check(last_tint == 0x40ff40 && !alpha[1], "tint leaves LED visibility intact");
+   stub_iface.set_tint = NULL;
+   page.motions = NULL;
+}
+
 int main(void)
 {
    test_led_driver();
@@ -399,6 +467,8 @@ int main(void)
    test_alpha_cache_leds();
    test_pressed_leds();
    test_alpha_no_cache();
+   test_fixed_rim();
+   test_rainbow();
 
    if (failures)
    {

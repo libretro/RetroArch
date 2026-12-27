@@ -95,6 +95,19 @@ def zip_overlay(d):
     return pack + "#test.cfg"
 
 
+def completed_loop(seen):
+    """Sampling can start on any frame. Require a full cycle in order."""
+    steps = 0
+    for a, b in zip(seen, seen[1:]):
+        if b == (a + 1) % len(COLOURS):
+            steps += 1
+            if steps == len(COLOURS):
+                return True
+        else:
+            steps = 0
+    return False
+
+
 def run(retroarch, threaded, animate=True, zipped=False):
     label = "threaded %s%s%s" % ("on" if threaded else "off",
                                  "" if animate else ", animations off",
@@ -126,10 +139,10 @@ def run(retroarch, threaded, animate=True, zipped=False):
         seen  = []
         close = []
         prev  = None
-        end   = time.time() + WATCH_S
-        while time.time() < end:
+        end   = time.monotonic() + WATCH_S
+        while time.monotonic() < end:
             w, h, rows = base.grab(disp, os.path.join(d, "screen.xwd"))
-            now = time.time()
+            now = time.monotonic()
             k = which(rows[int(SQUARE[1] * h)][int(SQUARE[0] * w)])
             if k is not None and (not seen or seen[-1] != k):
                 seen.append(k)
@@ -148,7 +161,7 @@ def run(retroarch, threaded, animate=True, zipped=False):
             if near and b != (a + 1) % len(COLOURS):
                 fails.append("%s: frame %d followed frame %d" % (label, b, a))
                 break
-        if animate and seen.count(0) < 2:
+        if animate and not completed_loop(seen):
             fails.append("%s: the animation never came round again (%s)"
                          % (label, seen))
         print("[%s] %s: frames %s" % ("fail" if fails else "pass", label, seen))

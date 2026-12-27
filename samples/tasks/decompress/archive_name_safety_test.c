@@ -41,10 +41,11 @@
 
 #include <stdio.h>
 #include <stddef.h>
+#include <string.h>
 #include <stdbool.h>
 
 /* =============== verbatim from tasks/task_decompress.c =============== */
-static bool archive_name_is_safe(const char *name)
+static bool archive_name_is_safe(const char *name, size_t *len)
 {
    const char *p;
    const char *seg_start;
@@ -77,6 +78,7 @@ static bool archive_name_is_safe(const char *name)
       }
       p++;
    }
+   *len = (size_t)(p - name);
    return true;
 }
 /* =============== end verbatim copy =============== */
@@ -85,8 +87,9 @@ static int failures = 0;
 
 static void expect(const char *name, bool want)
 {
-   bool got = archive_name_is_safe(name);
-   if (got != want)
+   size_t len = 0;
+   bool got = archive_name_is_safe(name, &len);
+   if (got != want || (got && len != strlen(name)))
    {
       printf("[FAILED] %-32s  expected %s, got %s\n",
             name ? name : "(null)",

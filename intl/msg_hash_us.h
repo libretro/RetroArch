@@ -29796,6 +29796,10 @@ MSG_HASH(
    "Notification Color"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_PICKER_VOLUME,
+   "Volume Bar Color"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_PICKER_BACKGROUND,
    "Notification Background Color"
    )
@@ -29834,6 +29838,262 @@ MSG_HASH(
 MSG_HASH(
    MENU_ENUM_LABEL_VALUE_PICKER_PASTE,
    "Paste Color"
+   )
+MSG_HASH(
+   MSG_WIDGET_TITLE_COLOR,
+   "Title Color"
+   )
+MSG_HASH(
+   MSG_WIDGET_SYSTEM_COLOR,
+   "System Color"
+   )
+MSG_HASH(
+   MSG_EDIT_MEDIA_CONTROLS,
+   "Edit Media Controls"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_SHORTCUT,
+   "Shortcut"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_ACTION,
+   "Action"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_DUPLICATE,
+   "Duplicate"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_EDIT_ITEM,
+   "Edit Element"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_PLAY,
+   "Play / Pause"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_STOP,
+   "Stop / DVD"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_SEEK,
+   "Seek Bar"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_TIME,
+   "Time"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_QUEUE,
+   "Queue Position"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_WIDTH,
+   "Width"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_HEIGHT,
+   "Height"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_HORIZONTAL,
+   "Horizontal"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_VERTICAL,
+   "Vertical"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_MOVE_AS_GROUP,
+   "Move as Group"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_SNAP_TO_GRID,
+   "Snap to Grid"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_BUTTON_COLOR,
+   "Button Color"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_BUTTON_OPACITY,
+   "Button Opacity"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_CORNER_RADIUS,
+   "Corner Radius"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_PANEL_OPACITY,
+   "Panel Opacity"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_RESET_ELEMENT,
+   "Reset Element"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_DEFAULT,
+   "Default"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_BLUE,
+   "Blue"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_TEAL,
+   "Teal"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_PURPLE,
+   "Purple"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_RED,
+   "Red"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_ORANGE,
+   "Orange"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_SLATE,
+   "Slate"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_BLACK,
+   "Black"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_ADD,
+   "+ Add"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_REMOVE,
+   "- Remove"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_BACK,
+   "Back to Preview"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_GROUPED,
+   "Grouped"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_SINGLE,
+   "Independent"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_RESTORE,
+   "Restore"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_AUTO,
+   "Automatic"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_EDIT,
+   "Edit Layout"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_SHOW,
+   "Show Panel"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_DRAG,
+   "Drag Controls / Hide Panel"
+   )
+MSG_HASH(
+   MSG_MEDIA_CONTROL_SIZE,
+   "Control Size"
+   )
+MSG_HASH(
+   MSG_MEDIA_SEEK_STEP,
+   "Seek Step"
+   )
+MSG_HASH(
+   MSG_MEDIA_SHOW_CONTROLS,
+   "Show Controls"
+   )
+MSG_HASH(
+   MSG_MEDIA_HIDE_DELAY,
+   "Auto-Hide"
+   )
+MSG_HASH(
+   MSG_EDIT_TRACKER_WIDGET,
+   "Edit Leaderboard and Progress"
+   )
+MSG_HASH(
+   MSG_WIDGET_SCORE_COLOR,
+   "Score Color"
+   )
+MSG_HASH(
+   MSG_WIDGET_PROGRESS_COLOR,
+   "Progress Color"
+   )
+MSG_HASH(
+   MSG_EDIT_UNLOCK_WIDGET,
+   "Edit Achievement Popup"
+   )
+MSG_HASH(
+   MSG_WIDGET_UNLOCK_NAME_COLOR,
+   "Achievement Name Color"
+   )
+MSG_HASH(
+   MSG_EDIT_SCREENSHOT_WIDGET,
+   "Edit Screenshot Widget"
+   )
+MSG_HASH(
+   MSG_WIDGET_FILENAME_COLOR,
+   "Filename Color"
+   )
+MSG_HASH(
+   MSG_EDIT_LOAD_WIDGET,
+   "Edit Load Content Widget"
+   )
+MSG_HASH(
+   MSG_WIDGET_ROUNDING,
+   "Rounding"
+   )
+MSG_HASH(
+   MSG_WIDGET_CENTER,
+   "Center"
+   )
+MSG_HASH(
+   MSG_EDIT_NOTIFICATION_STACK,
+   "Edit Notification Stack"
+   )
+MSG_HASH(
+   MSG_EDIT_PLAYBACK_WIDGET,
+   "Edit Playback Indicators"
+   )
+MSG_HASH(
+   MSG_EDIT_STATUS_WIDGET,
+   "Edit Framerate / Memory Bar"
+   )
+MSG_HASH(
+   MSG_EDIT_STATS_WIDGET,
+   "Edit Statistics"
+   )
+MSG_HASH(
+   MSG_EDIT_CORE_MESSAGE,
+   "Edit Core Message"
+   )
+MSG_HASH(
+   MSG_EDIT_VOLUME_WIDGET,
+   "Edit Volume Widget"
+   )
+MSG_HASH(
+   MSG_VOLUME_WIDGET_PARAMETERS,
+   "Volume Widget Parameters"
+   )
+MSG_HASH(
+   MSG_WIDGET_APPLY,
+   "Apply"
+   )
+MSG_HASH(
+   MSG_WIDGET_PREVIEW,
+   "Preview"
    )
 MSG_HASH(
    MENU_ENUM_LABEL_VALUE_PICKER_COPIED,
@@ -33502,6 +33762,118 @@ MSG_HASH(
 MSG_HASH( /* An entry of Information > Input Information: the number of a connected keyboard and its name */
    MENU_ENUM_LABEL_VALUE_KEYBOARD_DEVICE_NAME,
    "Keyboard %d: %s"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_MENU,
+   "Remote RetroPad"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_FIND,
+   "Find Nearby Receivers"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_SEARCHING,
+   "Looking for receivers on this network..."
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_NONE,
+   "No receivers found. Enable a player on the receiving device or enter its address."
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_NEARBY,
+   "Player %u on %s"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_SENDING,
+   "Sending input to %s. Receiver unconfirmed."
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_EDIT,
+   "Edit"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_EXIT,
+   "Disconnect"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_RELEASE,
+   "Release to return to the Remote RetroPad menu."
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_CONNECTED,
+   "Remote RetroPad acknowledged by %s"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_LOST,
+   "No reply from %s. Still sending input."
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_ADDRESS,
+   "Enter Receiver Address"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_RECENT,
+   "Reconnect to %s"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_NAME,
+   "Receiver Name (Shared on LAN)"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_NAME_INVALID,
+   "Use up to 27 letters (A-Z), numbers, spaces, dots, underscores or hyphens."
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_AUTO_ON,
+   "Auto-connect to %s on Opening"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_AUTO_OFF,
+   "Turn Off Auto-connect to %s"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_FORGET,
+   "Forget Recent Addresses"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_LAYOUT,
+   "Controller Layout"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_CURRENT,
+   "Use Current Gameplay Layout"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_RECEIVE,
+   "Connect a Remote Controller"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_ENABLE,
+   "Enable Player %u (UDP %u)"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_DISABLE,
+   "Disable Player %u (UDP %u)"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_TRUST,
+   "Only enable players on a trusted network. Anyone who can reach the UDP port can send input."
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_SCAN,
+   "Scan Receiver QR Code"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_SHOW,
+   "Player %u: %s"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_CLOSE,
+   "Select or tap to close the QR code."
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_INVALID,
+   "Enter an IPv4 address with an optional port, for example 192.168.1.20:55400."
    )
 MSG_HASH( /* Information > Input Information: a user's Network RetroPad, with nothing received yet */
    MENU_ENUM_LABEL_VALUE_NETWORK_REMOTE_INFO_WAITING,
@@ -42535,6 +42907,82 @@ MSG_HASH(
    "Appearance..."
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_COPY_STYLE,
+   "Copy Style"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_PASTE_STYLE,
+   "Paste Style"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_STYLES,
+   "Styles..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_STORE_STYLE,
+   "Save Style..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_LOAD_STYLE,
+   "Apply Style..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SLOT_1,
+   "Style 1"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SLOT_2,
+   "Style 2"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SLOT_3,
+   "Style 3"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_CONFIRM_STYLE,
+   "Replace Saved Style"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SNAPPING,
+   "Snapping..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_STYLE_SAVED,
+   "Style saved."
+   )
+MSG_HASH(
+   MSG_OVERLAY_STYLE_READ_FAILED,
+   "Style empty or unavailable."
+   )
+MSG_HASH(
+   MSG_OVERLAY_STYLE_WRITE_FAILED,
+   "Could not save style."
+   )
+MSG_HASH(
+   MSG_OVERLAY_STYLE_COPIED,
+   "Style copied."
+   )
+MSG_HASH(
+   MSG_OVERLAY_STYLE_APPLIED,
+   "Style applied."
+   )
+MSG_HASH(
+   MSG_OVERLAY_STYLE_MATCH,
+   "Style already matches."
+   )
+MSG_HASH(
+   MSG_OVERLAY_STYLE_EMPTY,
+   "Copy a style first."
+   )
+MSG_HASH(
+   MSG_OVERLAY_STYLE_SOURCE,
+   "Select one procedural button to copy its style."
+   )
+MSG_HASH(
+   MSG_OVERLAY_STYLE_TARGET,
+   "Select procedural buttons to apply the style."
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_MORE_BINDS,
    "More Bindings"
    )
@@ -42565,6 +43013,10 @@ MSG_HASH(
 MSG_HASH(
    MSG_OVERLAY_EDIT_DIGITAL_THRESHOLD,
    "Digital Press"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_TEST_TOGGLE,
+   "Test Toggle"
    )
 MSG_HASH(
    MSG_OVERLAY_EDIT_TEST_TRAVEL,
@@ -42747,6 +43199,126 @@ MSG_HASH(
    "Paste"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_ANALOG_SETTINGS,
+   "Analog Settings..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ANALOG_OUTPUT,
+   "Output"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_DETENTS,
+   "Snap Steps"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_STICK_DEADZONE,
+   "Deadzone"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_STICK_SENSITIVITY,
+   "Sensitivity"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_STICK_TRAVEL,
+   "Thumb Travel"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_STICK_SPRING,
+   "Spring Stiffness"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_STICK_REACTIVE,
+   "Reactive Light"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_GRIP_BUTTON,
+   "Grip Button"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_STICK_HAPTICS,
+   "Gate Haptics"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_STICK_DAMPING,
+   "Spring Damping"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_STICK_GATE,
+   "Stick Gate"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_STICK_FLOATING,
+   "Floating Stick"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_TEST_STICK,
+   "Test Stick"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_TRACK_LIGHT,
+   "Track Light"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_TRACK_WIDTH,
+   "Track Width"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_TURN_LIMIT,
+   "Rotation Limit"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_HOLD_POSITION,
+   "Hold Position"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ADD_CONTROL,
+   "Add Control"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ADD_SWITCH,
+   "Toggle Switch"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ADD_LATCH,
+   "Latching Button"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ADD_STICK_LEFT,
+   "Left Analog Stick"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ADD_STICK_RIGHT,
+   "Right Analog Stick"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ADD_TWINS,
+   "Twin Sticks"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ADD_ARCADE_STICK,
+   "Arcade Stick"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ADD_DPAD,
+   "D-Pad"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ADD_SELECTOR,
+   "Rotary Selector"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ADD_KNOB,
+   "Rotary Knob"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ADD_FADER_H,
+   "Horizontal Fader"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ADD_FADER_V,
+   "Vertical Fader"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_ADD_LED,
    "Add LED"
    )
@@ -42761,6 +43333,94 @@ MSG_HASH(
 MSG_HASH(
    MSG_OVERLAY_EDIT_LED_OPACITY,
    "LED Opacity"
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_OPTIONS,
+   "Core Options"
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_PAD,
+   "Port %u Button Remaps"
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_PARAMS,
+   "Shader Parameters"
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_SHARE,
+   "Share via QR"
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_PASTE,
+   "Paste QR"
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_SCAN,
+   "Scan QR with Camera"
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_INVITE,
+   "Share Netplay Invitation via QR"
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_JOIN_PASTE,
+   "Find Room from Pasted QR"
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_JOIN_SCAN,
+   "Find Room with QR Camera Scan"
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_FOUND,
+   "Room selected. Check the host and game before joining."
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_MISSING,
+   "No unique match. Refresh the room list and check lobby filters."
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_DIAG,
+   "Share System Summary via QR"
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_HELP,
+   "OK to copy the QR image. Tap or press Back to close."
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_WAIT,
+   "Waiting for QR input. Back to cancel."
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_ERROR,
+   "Cannot share this profile. Check the active settings and QR size."
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_INVALID,
+   "Incompatible QR. Check the profile type, core or shader chain."
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_CONFIRM,
+   "Apply %u changes to %s?"
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_MORE,
+   "and %u more"
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_SAME,
+   "These settings already match."
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_UNDO,
+   "Undo Last QR Import"
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_CHANGED,
+   "Settings have changed. QR import undo is no longer available."
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_APPLIED,
+   "QR profile applied."
    )
 MSG_HASH(
    MSG_OVERLAY_QR_OPTIONS,
@@ -42870,6 +43530,50 @@ MSG_HASH(
 MSG_HASH(
    MSG_OVERLAY_EDIT_HIT_WIDTH,
    "Touch Area Width"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_GLOSS,
+   "Gloss"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ILLUMINATION,
+   "Illumination"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_FINISH,
+   "Button Style"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_GRADIENT,
+   "Gradient"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_GRADIENT_STRENGTH,
+   "Intensity"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_CUSTOM_COLOR,
+   "Custom..."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_APPLY_COLOR,
+   "Apply"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_EFFECT_SPEED,
+   "Effect Speed"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_PULSE,
+   "Color Effect"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_RADIUS,
+   "Corner Radius"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_MATCH_TOUCH,
+   "Match Touch Area to Button"
    )
 MSG_HASH(
    MSG_OVERLAY_EDIT_HIT_HEIGHT,

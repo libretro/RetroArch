@@ -433,8 +433,8 @@ size_t fill_pathname_aside(char *s, const char *in_path, unsigned n,
 char *find_last_slash(const char *str)
 {
 #ifdef _WIN32
-   char *s1 = strrchr(str, '/');
-   char *s2 = strrchr(str, '\\');
+   char *s1 = (char*)strrchr(str, '/');
+   char *s2 = (char*)strrchr(str, '\\');
    if (!s1)
       return s2;
    if (!s2)
@@ -1048,12 +1048,12 @@ static int path_resolve_lexical_buf(const char *s, char *tmp, size_t cap)
       if (next - p == 2 && p[0] == '.' && p[1] == '.')
       {
          p = next + 1;
-         if (t == 1 || tmp[t - 2] == '/')
+         if (t <= 1 || tmp[t - 2] == '/')
             return 0;
-         t -= 2;
-         while (tmp[t] != '/')
+         /* "a/b://c" is absolute too, with no slash to stop at */
+         t--;
+         while (t && tmp[t - 1] != '/')
             t--;
-         t++;
       }
       else if (next - p == 1 && p[0] == '.')
          p = next + 1;

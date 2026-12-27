@@ -351,13 +351,66 @@ int rlzma_dec_init(rlzma_dec_t *dec, const uint8_t *props)
  * Decode
  * -------------------------------------------------------------------- */
 
+int rlzma_dec_begin(rlzma_dec_t *dec,
+      uint8_t *dst, size_t dst_len,
+      const uint8_t *src, size_t src_len)
+{
+   uint32_t i;
+   uint32_t num_probs;
+
+   if (!dec || !dst || !src)
+      return RLZMA_ERROR_PARAM;
+
+   dec->dst     = dst;
+   dec->dst_len = dst_len;
+   dec->pos     = 0;
+
+   /* Nothing requested is trivially satisfied, whatever the input. */
+   if (dst_len == 0)
+      return RLZMA_OK;
+   /* Positions are compared against 32-bit match distances, so a block
+    * larger than 4 GiB would wrap and defeat those checks. No caller
+    * comes close (CHD hunks are megabytes), but the API takes size_t,
+    * so reject it rather than mis-decode. */
+   if (dst_len > (size_t)0xFFFFFFFFu)
+      return RLZMA_ERROR_PARAM;
+   /* The range coder needs a five-byte prologue. */
+   if (src_len < 5 || src[0] != 0)
+      return RLZMA_ERROR_DATA;
+
+   num_probs = (uint32_t)LITERAL
+      + ((uint32_t)LIT_SIZE << (dec->lc + dec->lp));
+   for (i = 0; i < num_probs + START_OFFSET; i++)
+      dec->probs[i] = BIT_MODEL_TOTAL >> 1;
+
+   dec->code    = ((uint32_t)src[1] << 24)
+                | ((uint32_t)src[2] << 16)
+                | ((uint32_t)src[3] << 8)
+                |  (uint32_t)src[4];
+   dec->range   = 0xFFFFFFFF;
+   dec->src     = src + 5;
+   dec->src_end = src + src_len;
+   dec->state   = 0;
+   for (i = 0; i < 4; i++)
+      dec->rep[i] = 1;
+   return RLZMA_OK;
+}
+
 int rlzma_dec_decode(rlzma_dec_t *dec,
       uint8_t *dst, size_t dst_len,
       const uint8_t *src, size_t src_len)
 {
+   int err = rlzma_dec_begin(dec, dst, dst_len, src, src_len);
+   return (err == RLZMA_OK) ? rlzma_dec_run(dec, dst_len) : err;
+}
+
+int rlzma_dec_run(rlzma_dec_t *dec, size_t upto)
+{
    uint16_t      *probs;
    uint16_t      *probs_is_match;
    uint16_t      *probs_literal;
+   uint8_t       *dst;
+   const uint8_t *src;
    const uint8_t *src_end;
    uint32_t       range;
    uint32_t       code;
@@ -369,26 +422,20 @@ int rlzma_dec_decode(rlzma_dec_t *dec,
    uint32_t       pb_mask;
    uint32_t       lit_mask;
    uint32_t       lc;
-   uint32_t       num_probs;
+   size_t         dst_len;
    size_t         pos;
-   uint32_t       i;
    uint32_t       ttt;
    uint32_t       bound;
 
-   if (!dec || !dst || !src)
+   if (!dec)
       return RLZMA_ERROR_PARAM;
-   /* Nothing requested is trivially satisfied, whatever the input. */
-   if (dst_len == 0)
+
+   dst_len  = dec->dst_len;
+   pos      = dec->pos;
+   if (upto > dst_len)
+      upto  = dst_len;
+   if (pos >= upto)
       return RLZMA_OK;
-   /* Positions are compared against 32-bit match distances, so a block
-    * larger than 4 GiB would wrap and defeat those checks. No caller
-    * comes close (CHD hunks are megabytes), but the API takes size_t,
-    * so reject it rather than mis-decode. */
-   if (dst_len > (size_t)0xFFFFFFFFu)
-      return RLZMA_ERROR_PARAM;
-   /* The range coder needs a five-byte prologue. */
-   if (src_len < 5)
-      return RLZMA_ERROR_DATA;
 
    /* Bias the working pointer so the negative SPEC_POS offset lands
     * inside the array. */
@@ -398,34 +445,24 @@ int rlzma_dec_decode(rlzma_dec_t *dec,
     * reference's hand-written kernels pin them to registers. */
    probs_is_match = probs + IS_MATCH;
    probs_literal  = probs + LITERAL;
-   src_end  = src + src_len;
    lc       = dec->lc;
    pb_mask  = ((uint32_t)1 << dec->pb) - 1;
    /* Selects the low lp bits of the position together with the high lc
     * bits of the previous byte, from one (pos << 8) + prev_byte value. */
    lit_mask = ((uint32_t)0x100 << dec->lp) - ((uint32_t)0x100 >> lc);
 
-   num_probs = (uint32_t)LITERAL + ((uint32_t)LIT_SIZE << (lc + dec->lp));
-   for (i = 0; i < num_probs + START_OFFSET; i++)
-      dec->probs[i] = BIT_MODEL_TOTAL >> 1;
+   dst      = dec->dst;
+   src      = dec->src;
+   src_end  = dec->src_end;
+   range    = dec->range;
+   code     = dec->code;
+   state    = dec->state;
+   rep0     = dec->rep[0];
+   rep1     = dec->rep[1];
+   rep2     = dec->rep[2];
+   rep3     = dec->rep[3];
 
-   if (src[0] != 0)
-      return RLZMA_ERROR_DATA;
-   code  = ((uint32_t)src[1] << 24)
-         | ((uint32_t)src[2] << 16)
-         | ((uint32_t)src[3] << 8)
-         |  (uint32_t)src[4];
-   range = 0xFFFFFFFF;
-   src  += 5;
-
-   state = 0;
-   rep0  = 1;
-   rep1  = 1;
-   rep2  = 1;
-   rep3  = 1;
-   pos   = 0;
-
-   while (pos < dst_len)
+   while (pos < upto)
    {
       uint16_t *prob;
       /* Pre-shifted by 4, matching the reference: this single value
@@ -757,5 +794,14 @@ int rlzma_dec_decode(rlzma_dec_t *dec,
       }
    }
 
+   dec->pos    = pos;
+   dec->src    = src;
+   dec->range  = range;
+   dec->code   = code;
+   dec->state  = state;
+   dec->rep[0] = rep0;
+   dec->rep[1] = rep1;
+   dec->rep[2] = rep2;
+   dec->rep[3] = rep3;
    return RLZMA_OK;
 }

@@ -1,6 +1,10 @@
 /* Read-only MTP via the installed My Computer namespace provider.
  * Use the XP IShellFolder interfaces, never Vista's IShellItem APIs. */
 #define COBJMACROS
+#ifndef CINTERFACE
+#define CINTERFACE
+#endif
+#include <compat/win32_guid.h>
 #include <vfs/vfs_mtp.h>
 #ifdef VFS_HAVE_MTP
 #include <windows.h>
@@ -70,13 +74,13 @@ static IShellFolder *mtp_computer(LPITEMIDLIST *computer)
    HMODULE shell = LoadLibraryA("shell32.dll");
    if (shell)
    {
-      get_desktop_t desktop_fn = (get_desktop_t)(void*)GetProcAddress(shell, "SHGetDesktopFolder");
-      get_location_t location_fn = (get_location_t)(void*)GetProcAddress(shell, "SHGetSpecialFolderLocation");
+      get_desktop_t desktop_fn = (get_desktop_t)GetProcAddress(shell, "SHGetDesktopFolder");
+      get_location_t location_fn = (get_location_t)GetProcAddress(shell, "SHGetSpecialFolderLocation");
       if (desktop_fn && location_fn && SUCCEEDED(desktop_fn(&desktop)))
       {
          if (SUCCEEDED(location_fn(NULL, CSIDL_DRIVES, &pidl)))
          {
-            IShellFolder_BindToObject(desktop, pidl, NULL, &mtp_folder_id, (void**)&folder);
+            IShellFolder_BindToObject(desktop, pidl, NULL, RETRO_GUID_REF(mtp_folder_id), (void**)&folder);
             if (computer)
                *computer = pidl;
             else
@@ -199,7 +203,7 @@ char *vfs_mtp_shell_folder(void *handle)
          entry = mtp_describe(folder, id, used == 6);
          if (entry && entry->folder && used + strlen(entry->name) + 2 <= capacity
                && SUCCEEDED(IShellFolder_BindToObject(folder, id, NULL,
-                     &mtp_folder_id, (void**)&child)))
+                     RETRO_GUID_REF(mtp_folder_id), (void**)&child)))
          {
             if (used > 6)
                path[used++] = '/';
@@ -254,9 +258,9 @@ static int mtp_resolve(const char *path, IShellFolder **folder, IStream **stream
             struct mtp_entry *entry = mtp_describe(parent, id, root);
             bool match = entry && strlen(entry->name) == n && !memcmp(entry->name, part, n);
             if (match && entry->folder)
-               IShellFolder_BindToObject(parent, id, NULL, &mtp_folder_id, (void**)&child);
+               IShellFolder_BindToObject(parent, id, NULL, RETRO_GUID_REF(mtp_folder_id), (void**)&child);
             else if (match && !*next && stream)
-               IShellFolder_BindToStorage(parent, id, NULL, &mtp_stream_id, (void**)stream);
+               IShellFolder_BindToStorage(parent, id, NULL, RETRO_GUID_REF(mtp_stream_id), (void**)stream);
             free(entry);
             CoTaskMemFree(id);
             if (match)
@@ -453,7 +457,9 @@ static DWORD WINAPI mtp_worker(void *arg)
 
 static int64_t mtp_wait(struct vfs_mtp_file *file)
 {
-   HANDLE handles[2] = {file->ready, file->thread};
+   HANDLE handles[2];
+   handles[0] = file->ready;
+   handles[1] = file->thread;
    if (WaitForMultipleObjects(2, handles, FALSE, INFINITE) != WAIT_OBJECT_0 || file->result < 0)
    {
       file->error = true;

@@ -17,7 +17,7 @@ CFLAGS  += -std=gnu99 -Wall -Wextra -Werror -g1 -O0 \
            -I$(REPO_ROOT) \
            -I$(REPO_ROOT)/libretro-common/include
 
-ifeq ($(findstring mingw,$(CC)),)
+ifeq ($(findstring mingw,$(sample_machine)),)
    RUN     := ./$(TARGET)
 else
    TARGET  := $(TARGET).exe

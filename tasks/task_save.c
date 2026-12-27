@@ -20,7 +20,6 @@
 #include <time.h>
 
 #include <compat/strl.h>
-#include <streams/interface_stream.h>
 #include <streams/file_stream.h>
 #include <streams/rzip_stream.h>
 #include <rthreads/rthreads.h>
@@ -73,7 +72,7 @@
   a tick may do.  Tying the two together caps the save/load task
   at SAVE_STATE_CHUNK * tick_rate == ~6MB/s no matter what the
   device can actually do: measured on NVMe, one 100KB
-  intfstream_write costs ~62us out of a 16667us frame, so 99.6%
+  write costs ~62us out of a 16667us frame, so 99.6%
   of every frame's budget sits idle and a 16MB state takes
   164 ticks (2.7s at 60Hz) to write.  The tick budget below is
   what bounds a tick now; the quantum only bounds how long the
@@ -82,17 +81,24 @@
 #define SAVE_STATE_CHUNK 100 * 1024
 #endif
 
-/* The quantum for a compressed save: two whole rzip chunks, so each
- * write is compressed straight from the state, the two chunks across
- * the worker pool, instead of being copied into the stream's buffer
- * and compressed one chunk at a time. What it writes to the device is
- * the compressed size, which for a savestate is well under the
- * uncompressed quantum above. */
+/* The quantum for a compressed state: whole rzip chunks. A load inflates
+ * two straight into the state. A save compresses as many as the stream
+ * has workers for straight from the state, side by side, so the quantum
+ * takes no longer for being larger. What goes to the device is the
+ * compressed size, which for a savestate is well under the uncompressed
+ * quantum above. */
 #ifdef __EMSCRIPTEN__
 /* Already a multiple of the chunk there */
-#define SAVE_STATE_RZIP_CHUNK SAVE_STATE_CHUNK
+#define SAVE_STATE_RZIP_READ_CHUNK  SAVE_STATE_CHUNK
+#define SAVE_STATE_RZIP_WRITE_CHUNK SAVE_STATE_CHUNK
 #else
-#define SAVE_STATE_RZIP_CHUNK (2 * RZIP_DEFAULT_CHUNK_SIZE)
+#define SAVE_STATE_RZIP_READ_CHUNK  (2 * RZIP_DEFAULT_CHUNK_SIZE)
+#ifdef HAVE_COMPRESSION
+#define SAVE_STATE_RZIP_WRITE_CHUNK \
+   ((ssize_t)rzipstream_write_batch() * RZIP_DEFAULT_CHUNK_SIZE)
+#else
+#define SAVE_STATE_RZIP_WRITE_CHUNK SAVE_STATE_RZIP_READ_CHUNK
+#endif
 #endif
 
 /* Wall-clock budget for one save/load tick, in microseconds.
@@ -140,61 +146,93 @@ struct ram_save_state_buf
 
 struct sram_block
 {
-   void *data;
+   union
+   {
+      void *heap;
+      uint8_t bytes[16]; /* small regions such as the RTC */
+   } data;
    size_t size;
    unsigned type;
    unsigned console;
 };
 
-/* Keep private bytes across unserialize, which may replace core memory. */
-static struct sram_block *content_backup_sram(size_t *num_blocks)
+struct sram_backup
 {
+   struct sram_block local[2];
    struct sram_block *blocks;
+   size_t used;
+};
+
+/* Copy each region before the next core call. Unserialize can replace
+ * the memory, so keep only the console and type for the return trip. */
+static void content_backup_sram(struct sram_backup *backup)
+{
    unsigned console;
-   size_t count = 0, used = 0;
+   size_t count = 0;
+   backup->blocks = backup->local;
+   backup->used   = 0;
    if (!savefile_count_console(0) || !config_get_ptr()->bools.block_sram_overwrite)
-      return NULL;
+      return;
 
    RARCH_LOG("[SRAM] %s.\n", msg_hash_to_str(MSG_BLOCKING_SRAM_OVERWRITE));
    for (console = 0; console < RUNLOOP_CONSOLES; console++)
-      count += savefile_count_console(console);
-   if (!(blocks = (struct sram_block*)calloc(count, sizeof(*blocks))))
-      return NULL;
+   {
+      size_t n = savefile_count_console(console);
+      if (n > (size_t)-1 / sizeof(struct sram_block) - count)
+         return;
+      count += n;
+   }
+   if (count > ARRAY_SIZE(backup->local))
+   {
+      backup->blocks = (struct sram_block*)malloc(count * sizeof(struct sram_block));
+      if (!backup->blocks)
+         return;
+   }
    for (console = 0; console < RUNLOOP_CONSOLES; console++)
    {
       size_t i, n = savefile_count_console(console);
-      for (i = 0; i < n; i++)
+      for (i = 0; i < n && backup->used < count; i++)
       {
+         struct sram_block *block = &backup->blocks[backup->used];
          retro_ctx_memory_info_t mem = {0};
          mem.id = savefile_memory_type(console, i);
          core_get_memory_console(console, &mem);
-         if (mem.data && mem.size && (blocks[used].data = malloc(mem.size)))
+         if (!mem.data || !mem.size)
+            continue;
+         if (mem.size <= sizeof(block->data.bytes))
+            memcpy(block->data.bytes, mem.data, mem.size);
+         else
          {
-            memcpy(blocks[used].data, mem.data, mem.size);
-            blocks[used].type    = mem.id;
-            blocks[used].console = console;
-            blocks[used].size    = mem.size;
-            used++;
+            if (!(block->data.heap = malloc(mem.size)))
+               continue;
+            memcpy(block->data.heap, mem.data, mem.size);
          }
+         block->type    = mem.id;
+         block->console = console;
+         block->size    = mem.size;
+         backup->used++;
       }
    }
-   *num_blocks = used;
-   return blocks;
 }
 
-static void content_restore_sram(struct sram_block *blocks, size_t count)
+static void content_restore_sram(struct sram_backup *backup)
 {
    size_t i;
-   for (i = 0; i < count; i++)
+   for (i = 0; i < backup->used; i++)
    {
+      struct sram_block *block = &backup->blocks[i];
+      bool use_local = block->size <= sizeof(block->data.bytes);
       retro_ctx_memory_info_t mem = {0};
-      mem.id = blocks[i].type;
-      core_get_memory_console(blocks[i].console, &mem);
+      mem.id = block->type;
+      core_get_memory_console(block->console, &mem);
       if (mem.data)
-         memcpy(mem.data, blocks[i].data, MIN(mem.size, blocks[i].size));
-      free(blocks[i].data);
+         memcpy(mem.data, use_local ? (void*)block->data.bytes : block->data.heap,
+               MIN(mem.size, block->size));
+      if (!use_local)
+         free(block->data.heap);
    }
-   free(blocks);
+   if (backup->blocks != backup->local)
+      free(backup->blocks);
 }
 
 enum save_task_state_flags
@@ -212,10 +250,14 @@ enum save_task_state_flags
 typedef struct save_task_state
 {
    struct save_task_state *next;
-   intfstream_t *file;
+   RFILE *file;
+#ifdef HAVE_COMPRESSION
+   rzipstream_t *rzip;
+#endif
    void *data;
    void *undo_data;
-   /* A backup load's destination lent by the backup it replaces
+   /* An ordinary load can take the previous load's retired storage.
+    * A backup load's destination is lent by the backup it replaces
     * (spare_size bytes held, spare_capacity allocated); data takes it
     * when large enough, and one not taken goes back still holding
     * that backup */
@@ -233,10 +275,10 @@ typedef struct save_task_state
     * the background path: SET_SAVE_STATE_IN_BACKGROUND is the core's
     * promise about its own serialize, not about the frontend's replay
     * or achievement state, so the worker serializes only the core and
-    * writes these as captured. */
-   void  *fe_replay;
+    * writes these as captured. Sizes include framing and padding. */
+   uint8_t *fe_replay;
    size_t fe_replay_size;
-   void  *fe_cheevos;
+   uint8_t *fe_cheevos;
    size_t fe_cheevos_size;
    /* Captured at push on the main thread: the load handler's
     * core-readiness poll reads the frame counter through this,
@@ -244,7 +286,7 @@ typedef struct save_task_state
     * getter. The read stays a single benign per-tick poll of a
     * monotonic counter. */
    retro_task_callback_t done_cb; /* the caller's */
-   char path[PATH_MAX_LENGTH];
+   char *path; /* owned by the task, directly after this state */
 } save_task_state_t;
 
 typedef save_task_state_t load_task_data_t;
@@ -300,11 +342,22 @@ static save_task_state_t *state_tasks_pending;
 
 static void content_load_and_save_state_cb(retro_task_t *task,
       void *task_data, void *user_data, const char *error);
-static retro_task_t *state_task_new(void)
+static retro_task_t *state_task_new(const char *path)
 {
-   retro_task_t *task = task_init_with_state(sizeof(save_task_state_t));
-   if (task)
-      memset(task->state, 0, sizeof(save_task_state_t));
+   save_task_state_t *state;
+   size_t len = strlen(path);
+   retro_task_t *task;
+
+   if (len >= PATH_MAX_LENGTH)
+      len = PATH_MAX_LENGTH - 1;
+   task = task_init_with_state(sizeof(*state) + len + 1);
+   if (!task)
+      return NULL;
+   state = (save_task_state_t*)task->state;
+   memset(state, 0, sizeof(*state));
+   state->path = (char*)(state + 1);
+   memcpy(state->path, path, len);
+   state->path[len] = '\0';
    return task;
 }
 
@@ -312,13 +365,13 @@ static bool task_push_save_state(const char *path, void *data, size_t len,
       bool autosave, bool first, int slot,
       retro_task_callback_t cb, void *user_data);
 
-/* A lent backup allocation the load did not take is still that
- * backup: it goes back, unless a later one has arrived meanwhile. */
+/* Release unused load scratch. Only a backup task can hold a live
+ * undo file, which goes back unless a newer one arrived meanwhile. */
 static void state_task_return_spare(save_task_state_t *state)
 {
    if (!state->spare)
       return;
-   if (undo_save_buf.data)
+   if (!(state->flags & SAVE_TASK_FLAG_LOAD_TO_BACKUP_BUFF) || undo_save_buf.data)
       free(state->spare);
    else
    {
@@ -529,11 +582,10 @@ bool content_undo_load_state(void)
    bool ret                  = false;
    bool captured             = false;
    bool ramped               = false;
-   size_t num_blocks       = 0;
    void *restore_data        = NULL;
    size_t restore_size       = 0;
    size_t restore_cap        = 0;
-   struct sram_block *blocks = NULL;
+   struct sram_backup backup;
 
    /* The undo buffer holds a state this core produced during this
     * session - its existence outranks (possibly stale) metadata. */
@@ -551,7 +603,7 @@ bool content_undo_load_state(void)
          (unsigned)undo_load_buf.size,
          msg_hash_to_str(MSG_BYTES));
 
-   blocks = content_backup_sram(&num_blocks);
+   content_backup_sram(&backup);
 
    /* The state about to be restored lives in undo_load_buf, and the
     * capture below overwrites undo_load_buf - so the bytes being
@@ -604,7 +656,7 @@ bool content_undo_load_state(void)
       undo_load_buf.capacity = restore_cap;
    }
 
-   content_restore_sram(blocks, num_blocks);
+   content_restore_sram(&backup);
 
    if (!ret)
    {
@@ -644,6 +696,43 @@ bool content_finish_tmp(const char *path, bool ok)
    return ret == 0;
 }
 
+/* Only one backend is open. An ordinary load uses the rzip reader
+ * even for a plain file, while an undo backup always reads raw bytes. */
+static bool state_file_opened(const save_task_state_t *state)
+{
+#ifdef HAVE_COMPRESSION
+   if (state->rzip)
+      return true;
+#endif
+   return state->file != NULL;
+}
+
+static int state_file_close(save_task_state_t *state)
+{
+   int ret;
+#ifdef HAVE_COMPRESSION
+   if (state->rzip)
+   {
+      ret = rzipstream_close(state->rzip);
+      state->rzip = NULL;
+      return ret;
+   }
+#endif
+   ret = filestream_close(state->file);
+   state->file = NULL;
+   return ret;
+}
+
+static int64_t state_file_write(save_task_state_t *state,
+      const void *data, size_t len)
+{
+#ifdef HAVE_COMPRESSION
+   if (state->rzip)
+      return rzipstream_write(state->rzip, data, len);
+#endif
+   return filestream_write(state->file, data, len);
+}
+
 /**
  * task_save_handler_finished:
  * @task : the task to finish
@@ -660,17 +749,15 @@ static void task_save_handler_finished(retro_task_t *task,
 
    /* NULL when the handler failed before the file was opened
     * (serialize failure, or the open itself). */
-   if (state->file)
+   if (state_file_opened(state))
    {
       /* rzip writes its last chunk at close, and a buffered write
        * reports a full disk there, so a failed close is a failed save
        * and the temporary file must not replace the old state. */
-      if (     intfstream_close(state->file) != 0
+      if (     state_file_close(state) != 0
             && !task_get_error(task))
          task_set_error(task, strdup(
                msg_hash_to_str(MSG_FAILED_TO_SAVE_STATE_TO)));
-      free(state->file);
-      state->file = NULL;
    }
 
    flg = task_get_flags(task);
@@ -732,16 +819,6 @@ static void task_save_handler_finished(retro_task_t *task,
          memset((output) + (unaligned_size), 0, _pad);            \
    } while (0)
 
-/* Frontend blocks pre-captured on the main thread; NULL means read
- * them live, which is only the main thread's to do. */
-typedef struct rastate_captured
-{
-   const void *replay;
-   size_t      replay_size;
-   const void *cheevos;
-   size_t      cheevos_size;
-} rastate_captured_t;
-
 #ifdef CORE_SESSION_BUS
 /* A session's link alive: no call into the bus without one */
 static bool content_rastate_has_bus(unsigned consoles)
@@ -794,31 +871,6 @@ static size_t content_get_rastate_size(rastate_size_info_t* size, bool rewind)
    return size->total_size;
 }
 
-/* The worker's sizing: the core live - its serialize is what the
- * core's background request vouches for - and the frontend's blocks
- * from the capture, with no live frontend read on this path at all. */
-static size_t content_get_rastate_size_captured(rastate_size_info_t* size,
-      const rastate_captured_t *captured)
-{
-   size_t info_size = core_serialize_size();
-   if (!info_size)
-      return 0;
-   size->coremem_size = info_size;
-   size->total_size   = 8 + 8 + CONTENT_ALIGN_SIZE(info_size) + 8;
-#ifdef HAVE_CHEEVOS
-   size->cheevos_size = captured->cheevos_size;
-   if (size->cheevos_size > 0)
-      size->total_size += 8 + CONTENT_ALIGN_SIZE(size->cheevos_size);
-#endif
-#ifdef HAVE_BSV_MOVIE
-   size->replay_size = captured->replay_size;
-   if (size->replay_size > 0)
-      size->total_size += 8 + CONTENT_ALIGN_SIZE(size->replay_size);
-#endif
-   (void)captured;
-   return size->total_size;
-}
-
 size_t content_get_serialized_size(void)
 {
    rastate_size_info_t size;
@@ -840,9 +892,13 @@ static void content_write_block_header(unsigned char* output, const char* header
    output[7] = ((len >> 24) & 0xFF);
 }
 
+/* @wrap: the core's state is in its place already. @context: what a rewind
+ * state was saved in, kept in the version byte's high half, which no state
+ * outside the rewind buffer has. */
 static bool content_write_serialized_state_blocks(void* buffer,
                                            rastate_size_info_t* size,
-                                           bool rewind)
+                                           bool rewind, bool wrap,
+                                           int context)
 {
    unsigned k;
    retro_ctx_serialize_info_t serial_info;
@@ -851,6 +907,8 @@ static bool content_write_serialized_state_blocks(void* buffer,
    /* 8-byte identifier "RASTATE1" where 1 is the version */
    memcpy(output, "RASTATE", 7);
    output[7] = RASTATE_VERSION;
+   if (rewind)
+      output[7] |= (unsigned char)(context << 4);
    output   += 8;
   /* Replay block---this has to come before the mem block since its
      contents may prevent the state from loading (e.g., if it's
@@ -886,7 +944,7 @@ static bool content_write_serialized_state_blocks(void* buffer,
    /* important - pass the unaligned size to the core. some fail if it isn't exactly what they're expecting. */
    serial_info.size = size->coremem_size;
    serial_info.data = (void*)output;
-   if (!core_serialize(&serial_info))
+   if (!wrap && !core_serialize(&serial_info))
       return false;
 
    CONTENT_ZERO_PADDING(output, size->coremem_size);
@@ -934,52 +992,75 @@ static bool content_write_serialized_state_blocks(void* buffer,
    return true;
 }
 
-/* The worker's writer: the frontend blocks come from the push-time
- * capture and the core serializes live. No live frontend read exists
- * on this path - the split is what the thread audit holds. */
-static bool content_write_serialized_state_captured(void* buffer,
-      rastate_size_info_t* size, const rastate_captured_t *captured)
+/* A background save has up to three spans. The replay, when present,
+ * carries the file and MEM headers, leaving the core a naturally
+ * aligned destination. The last span always carries END. Only the core
+ * is queried on the worker, including its current serialization size. */
+static bool content_serialize_background(save_task_state_t *state)
 {
-   retro_ctx_serialize_info_t serial_info;
-   unsigned char* output = (unsigned char*)buffer;
-
-   memcpy(output, "RASTATE", 7);
-   output[7] = RASTATE_VERSION;
-   output   += 8;
-
-#ifdef HAVE_BSV_MOVIE
-   if (captured->replay && size->replay_size > 0)
-   {
-      content_write_block_header(output,
-            RASTATE_REPLAY_BLOCK, size->replay_size);
-      memcpy(output + 8, captured->replay, size->replay_size);
-      CONTENT_ZERO_PADDING(output + 8, size->replay_size);
-      output += CONTENT_ALIGN_SIZE(size->replay_size) + 8;
-   }
-#endif
-
-   content_write_block_header(output, RASTATE_MEM_BLOCK, size->coremem_size);
-   output += 8;
-   serial_info.size = size->coremem_size;
-   serial_info.data = (void*)output;
-   if (!core_serialize(&serial_info))
+   retro_ctx_serialize_info_t info;
+   size_t len = core_serialize_size();
+   size_t limit = (size_t)-1 >> 1;
+   size_t middle;
+   uint8_t *out;
+   uint8_t *header;
+   if (!len || len > UINT32_MAX || len > limit - 31)
       return false;
-   CONTENT_ZERO_PADDING(output, size->coremem_size);
-   output += CONTENT_ALIGN_SIZE(size->coremem_size);
-
-#ifdef HAVE_CHEEVOS
-   if (captured->cheevos && size->cheevos_size > 0)
+   middle = CONTENT_ALIGN_SIZE(len) + (state->fe_replay ? 0 : 16)
+         + (state->fe_cheevos ? 0 : 8);
+   if (state->fe_replay_size > limit - middle
+         || state->fe_cheevos_size > limit - middle - state->fe_replay_size)
+      return false;
+   if (!(out = (uint8_t*)malloc(middle)))
+      return false;
+   state->data = out;
+   if (state->fe_replay)
+      header = state->fe_replay + state->fe_replay_size - 8;
+   else
    {
-      content_write_block_header(output,
-            RASTATE_CHEEVOS_BLOCK, size->cheevos_size);
-      memcpy(output + 8, captured->cheevos, size->cheevos_size);
-      CONTENT_ZERO_PADDING(output + 8, size->cheevos_size);
-      output += CONTENT_ALIGN_SIZE(size->cheevos_size) + 8;
+      memcpy(out, "RASTATE", 7);
+      out[7] = RASTATE_VERSION;
+      header = out + 8;
+      out += 16;
    }
-#endif
-
-   content_write_block_header(output, RASTATE_END_BLOCK, 0);
+   content_write_block_header(header, RASTATE_MEM_BLOCK, len);
+   info.size = len;
+   info.data = out;
+   if (!core_serialize(&info))
+      return false;
+   CONTENT_ZERO_PADDING(out, len);
+   if (!state->fe_cheevos)
+      content_write_block_header(out + CONTENT_ALIGN_SIZE(len), RASTATE_END_BLOCK, 0);
+   state->size = (ssize_t)(state->fe_replay_size + middle + state->fe_cheevos_size);
    return true;
+}
+
+/* Split only the quanta crossing a span boundary. Keeping the same
+ * logical write size preserves the tick budget and rzip chunk alignment. */
+static bool content_write_save_quantum(save_task_state_t *state, size_t len)
+{
+   size_t pos = (size_t)state->written;
+   size_t end = (size_t)state->size - state->fe_cheevos_size;
+   size_t n;
+   if (pos < state->fe_replay_size)
+   {
+      n = MIN(len, state->fe_replay_size - pos);
+      if (state_file_write(state, state->fe_replay + pos, n) != (int64_t)n)
+         return false;
+      pos += n;
+      len -= n;
+   }
+   if (len && pos < end)
+   {
+      n = MIN(len, end - pos);
+      if (state_file_write(state,
+               (uint8_t*)state->data + (pos - state->fe_replay_size), n) != (int64_t)n)
+         return false;
+      pos += n;
+      len -= n;
+   }
+   return !len || state_file_write(state,
+         state->fe_cheevos + (pos - end), len) == (int64_t)len;
 }
 
 /* The main thread's writer, for a save and for rewind's state alike.
@@ -993,21 +1074,23 @@ static bool content_write_serialized_state(void* buffer,
                                            rastate_size_info_t* size,
                                            bool rewind)
 {
+   int context      = rewind ? core_savestate_context(false) : 0;
 #ifdef HAVE_MENU
-   input_driver_state_t *input_st = input_state_get_ptr();
    bool ret;
 
    if (     !(menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE)
-         || (input_st->flags & INP_FLAG_BLOCK_LIBRETRO_INPUT))
-      return content_write_serialized_state_blocks(buffer, size, rewind);
+         || input_driver_libretro_input_blocked())
+      return content_write_serialized_state_blocks(buffer, size, rewind,
+            false, context);
 
-   input_st->flags |=  INP_FLAG_BLOCK_LIBRETRO_INPUT;
+   input_driver_block_libretro_input(true);
    ret              = content_write_serialized_state_blocks(buffer, size,
-         rewind);
-   input_st->flags &= ~INP_FLAG_BLOCK_LIBRETRO_INPUT;
+         rewind, false, context);
+   input_driver_block_libretro_input(false);
    return ret;
 #else
-   return content_write_serialized_state_blocks(buffer, size, rewind);
+   return content_write_serialized_state_blocks(buffer, size, rewind,
+         false, context);
 #endif
 }
 
@@ -1032,6 +1115,19 @@ bool content_serialize_state_rewind(void* buffer, size_t buffer_size)
    return content_write_serialized_state(buffer, &size, true);
 }
 
+bool content_wrap_state_rewind(void *buffer, size_t buffer_size,
+      size_t core_size, int context)
+{
+   rastate_size_info_t size;
+   size_t _len = content_get_rastate_size(&size, true);
+   if (     !_len || _len > buffer_size
+         || size.coremem_size != core_size
+         || size.consoles > 1)
+      return false;
+   return content_write_serialized_state_blocks(buffer, &size, true,
+         true, context);
+}
+
 const void *content_rewind_state_core(const void *state, size_t len,
       size_t *core_size)
 {
@@ -1039,7 +1135,7 @@ const void *content_rewind_state_core(const void *state, size_t len,
     * core's block */
    const unsigned char *p = (const unsigned char*)state;
    size_t block_size;
-   if (     !p || len < 16
+   if (     !p || len < CONTENT_REWIND_CORE_OFFSET
          || memcmp(p, "RASTATE", 7)
          || memcmp(p + 8, RASTATE_MEM_BLOCK, 4))
       return NULL;
@@ -1047,10 +1143,10 @@ const void *content_rewind_state_core(const void *state, size_t len,
                          | ((uint32_t)p[14] << 16)
                          | ((uint32_t)p[13] <<  8)
                          |  (uint32_t)p[12]);
-   if (block_size > len - 16)
+   if (block_size > len - CONTENT_REWIND_CORE_OFFSET)
       return NULL;
    *core_size = block_size;
-   return p + 16;
+   return p + CONTENT_REWIND_CORE_OFFSET;
 }
 
 static void *content_get_serialized_data(size_t *serial_size)
@@ -1145,58 +1241,24 @@ static void task_save_handler(retro_task_t *task)
 {
    uint8_t flg;
    ssize_t remaining;
-   int written              = 0;
+   bool write_ok;
    save_task_state_t *state = (save_task_state_t*)task->state;
 
    /* Serialize before opening, not after.  Opening first meant a
     * failed serialize had already created (and truncated) the target,
     * so the slot was left holding a zero-byte file. */
-   if (!state->data)
+   if (!state->data && !content_serialize_background(state))
    {
-      size_t _len = 0;
-      rastate_size_info_t size;
-      rastate_captured_t captured;
-      captured.replay       = state->fe_replay;
-      captured.replay_size  = state->fe_replay_size;
-      captured.cheevos      = state->fe_cheevos;
-      captured.cheevos_size = state->fe_cheevos_size;
-      state->size = 0;
-      if ((_len = content_get_rastate_size_captured(&size, &captured)) > 0)
-      {
-         if ((state->data = malloc(_len)))
-         {
-            if (!content_write_serialized_state_captured(state->data,
-                     &size, &captured))
-            {
-               free(state->data);
-               state->data = NULL;
-            }
-            else
-               /* size is filled exactly when the sizing call above
-                * succeeded; the other arms leave it at its initial
-                * zero rather than reading it. */
-               state->size = (ssize_t)size.total_size;
-         }
-      }
-
-      /* A failed serialize must be failed here: with data NULL and
-       * size 0, every test below reads as success - remaining is 0,
-       * so written == remaining and written == size - and the
-       * handler reports a COMPLETED save of a zero-byte file, giving
-       * the user a 'state saved' notification and an empty slot. */
-      if (!state->data || state->size <= 0)
-      {
-         RARCH_ERR("[State] Save task could not serialize core state "
-               "for slot %d, path \"%s\".\n",
-               state->state_slot, state->path);
-         task_set_error(task, strdup(
-               msg_hash_to_str(MSG_FAILED_TO_SAVE_STATE_TO)));
-         task_save_handler_finished(task, state);
-         return;
-      }
+      RARCH_ERR("[State] Save task could not serialize core state "
+            "for slot %d, path \"%s\".\n",
+            state->state_slot, state->path);
+      task_set_error(task, strdup(
+            msg_hash_to_str(MSG_FAILED_TO_SAVE_STATE_TO)));
+      task_save_handler_finished(task, state);
+      return;
    }
 
-   if (!state->file)
+   if (!state_file_opened(state))
    {
       char tmp_path[PATH_MAX_LENGTH];
 
@@ -1204,17 +1266,18 @@ static void task_save_handler(retro_task_t *task)
        * into place on success or deletes it on failure or cancel.
        * A path too long to take the suffix is refused rather than
        * written in place. */
-      if (!filestream_atomic_temp_name(tmp_path, sizeof(tmp_path), state->path))
-         state->file   = NULL;
-      else if (state->flags & SAVE_TASK_FLAG_COMPRESS_FILES)
-         state->file   = intfstream_open_rzip_file(
-               tmp_path, RETRO_VFS_FILE_ACCESS_WRITE);
-      else
-         state->file   = intfstream_open_file(
-               tmp_path, RETRO_VFS_FILE_ACCESS_WRITE,
-               RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
+      if (filestream_atomic_temp_name(tmp_path, sizeof(tmp_path), state->path))
+      {
+#ifdef HAVE_COMPRESSION
+         if (state->flags & SAVE_TASK_FLAG_COMPRESS_FILES)
+            state->rzip = rzipstream_open(tmp_path, RETRO_VFS_FILE_ACCESS_WRITE);
+         else
+#endif
+            state->file = filestream_open(tmp_path, RETRO_VFS_FILE_ACCESS_WRITE,
+                  RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
+      }
 
-      if (!state->file)
+      if (!state_file_opened(state))
       {
          /* This must fail the task, not bare-return: a task neither
           * errored nor finished is re-entered on the next tick and
@@ -1238,18 +1301,17 @@ static void task_save_handler(retro_task_t *task)
     * device slow enough that one quantum exceeds the budget behaves
     * exactly as it did when a tick was hardcoded to one quantum. */
    {
+      ssize_t quantum       = (state->flags & SAVE_TASK_FLAG_COMPRESS_FILES)
+         ? SAVE_STATE_RZIP_WRITE_CHUNK : SAVE_STATE_CHUNK;
       retro_time_t deadline = cpu_features_get_time_usec()
          + SAVE_STATE_TICK_BUDGET_US;
       do
       {
-         remaining = MIN(state->size - state->written,
-               (state->flags & SAVE_TASK_FLAG_COMPRESS_FILES)
-               ? SAVE_STATE_RZIP_CHUNK : SAVE_STATE_CHUNK);
-         written   = (int)intfstream_write(state->file,
-               (uint8_t*)state->data + state->written, remaining);
-         if (written != remaining)
+         remaining = MIN(state->size - state->written, quantum);
+         write_ok = content_write_save_quantum(state, (size_t)remaining);
+         if (!write_ok)
             break;
-         state->written += written;
+         state->written += remaining;
       } while (   state->written < state->size
                && cpu_features_get_time_usec() < deadline);
    }
@@ -1258,7 +1320,7 @@ static void task_save_handler(retro_task_t *task)
 
    flg = task_get_flags(task);
 
-   if (((flg & RETRO_TASK_FLG_CANCELLED) > 0) || written != remaining)
+   if (((flg & RETRO_TASK_FLG_CANCELLED) > 0) || !write_ok)
    {
       char msg[128];
 
@@ -1334,14 +1396,13 @@ static void task_save_handler(retro_task_t *task)
  **/
 static bool task_push_undo_save_state(const char *path, void *data, size_t len)
 {
-   retro_task_t *task = state_task_new();
+   retro_task_t *task = state_task_new(path);
 
    if (task)
    {
       save_task_state_t *state = (save_task_state_t*)task->state;
       settings_t *settings  = config_get_ptr();
 
-      strlcpy(state->path, path, sizeof(state->path));
       state->data           = data;
       state->size           = len;
       state->flags         |= SAVE_TASK_FLAG_UNDO_SAVE;
@@ -1425,12 +1486,8 @@ static void task_load_handler_finished(retro_task_t *task,
 
    task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
 
-   if (state->file)
-   {
-      intfstream_close(state->file);
-      free(state->file);
-      state->file = NULL;
-   }
+   if (state_file_opened(state))
+      state_file_close(state);
 
    flg = task_get_flags(task);
 
@@ -1453,48 +1510,50 @@ static void task_load_handler(retro_task_t *task)
    ssize_t remaining, bytes_read;
    save_task_state_t *state = (save_task_state_t*)task->state;
 
-   if (!state->file)
+   if (!state_file_opened(state))
    {
-#if defined(HAVE_COMPRESSION)
-      /* The backup a save takes for undo is the file as it is, and an
-       * undo puts it back as it was: nothing to inflate now, nor to
-       * deflate again then */
-      if (state->flags & SAVE_TASK_FLAG_LOAD_TO_BACKUP_BUFF)
-         state->file = intfstream_open_file(state->path,
-               RETRO_VFS_FILE_ACCESS_READ,
-               RETRO_VFS_FILE_ACCESS_HINT_NONE);
-      /* Otherwise always use RZIP interface when reading state
-       * files - this will automatically handle uncompressed
-       * data */
+      int64_t size;
+      size_t capacity;
+#ifdef HAVE_COMPRESSION
+      if (!(state->flags & SAVE_TASK_FLAG_LOAD_TO_BACKUP_BUFF))
+      {
+         if (!(state->rzip = rzipstream_open(state->path, RETRO_VFS_FILE_ACCESS_READ)))
+            goto not_found;
+         size = rzipstream_get_size(state->rzip);
+      }
       else
-         state->file = intfstream_open_rzip_file(state->path,
-               RETRO_VFS_FILE_ACCESS_READ);
-      if (!state->file)
-         goto not_found;
-#else
-      if (!(state->file = intfstream_open_file(state->path,
-                  RETRO_VFS_FILE_ACCESS_READ,
-                  RETRO_VFS_FILE_ACCESS_HINT_NONE)))
-         goto not_found;
 #endif
-
-      if ((state->size = intfstream_get_size(state->file)) < 0)
+      {
+         if (!(state->file = filestream_open(state->path,
+                     RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE)))
+            goto not_found;
+         size = filestream_get_size(state->file);
+      }
+      if (size < 0 || (uint64_t)size > ((size_t)-1 >> 1))
          goto end;
 
-      /* A backup reads into the allocation of the one it replaces
-       * when that is large enough */
-      if (     state->spare
-            && state->spare_capacity >= (size_t)state->size + 1)
+      state->size = (ssize_t)size;
+      capacity = (size_t)size + 1;
+      if (state->spare && state->spare_capacity >= capacity)
       {
          state->data           = state->spare;
          state->capacity       = state->spare_capacity;
          state->spare          = NULL;
          state->spare_capacity = 0;
       }
-      else if ((state->data = malloc(state->size + 1)))
-         state->capacity = (size_t)state->size + 1;
       else
-         goto end;
+      {
+         /* A smaller backup still has to go back to the frame thread.
+          * Ordinary scratch has no live bytes to preserve. */
+         if (state->spare && !(state->flags & SAVE_TASK_FLAG_LOAD_TO_BACKUP_BUFF))
+         {
+            free(state->spare);
+            state->spare = NULL;
+         }
+         if (!(state->data = malloc(capacity)))
+            goto end;
+         state->capacity = capacity;
+      }
    }
 
 #ifdef HAVE_CHEEVOS
@@ -1505,18 +1564,23 @@ static void task_load_handler(retro_task_t *task)
    /* Same budgeted-quanta scheme as the save handler; see the comment
     * on SAVE_STATE_TICK_BUDGET_US. */
    {
+      ssize_t quantum = SAVE_STATE_CHUNK;
       retro_time_t deadline = cpu_features_get_time_usec()
          + SAVE_STATE_TICK_BUDGET_US;
+#ifdef HAVE_COMPRESSION
+      if (state->rzip && rzipstream_is_compressed(state->rzip))
+         quantum = SAVE_STATE_RZIP_READ_CHUNK;
+#endif
       do
       {
-         /* A compressed file in whole chunks, inflated straight
-          * into the state; what is read from the device is the
-          * compressed size */
-         remaining  = MIN(state->size - state->bytes_read,
-               intfstream_is_compressed(state->file)
-               ? SAVE_STATE_RZIP_CHUNK : SAVE_STATE_CHUNK);
-         bytes_read = intfstream_read(state->file,
-               (uint8_t*)state->data + state->bytes_read, remaining);
+         uint8_t *dst = (uint8_t*)state->data + state->bytes_read;
+         remaining = MIN(state->size - state->bytes_read, quantum);
+#ifdef HAVE_COMPRESSION
+         if (state->rzip)
+            bytes_read = rzipstream_read(state->rzip, dst, remaining);
+         else
+#endif
+            bytes_read = filestream_read(state->file, dst, remaining);
          if (bytes_read != remaining)
             break;
          state->bytes_read += bytes_read;
@@ -1896,6 +1960,20 @@ bool content_deserialize_state(const void *s, size_t len)
    return true;
 }
 
+bool content_deserialize_state_rewind(const void *state, size_t len)
+{
+   unsigned char *input = (unsigned char*)state;
+   bool ret;
+   if (     !input || len < 8
+         || memcmp(input, "RASTATE", 7)
+         || (input[7] & 0x0f) != RASTATE_VERSION)
+      return false;
+   core_savestate_context_force(input[7] >> 4);
+   ret = content_load_rastate1(input, len);
+   core_savestate_context_force(-1);
+   return ret;
+}
+
 /**
  * content_load_state_cb:
  * @path      : path that state will be loaded from.
@@ -1909,9 +1987,8 @@ static void content_load_state_apply(retro_task_t *task,
    bool ret;
    load_task_data_t *load_data = (load_task_data_t*)task_data;
    ssize_t _len;
-   size_t num_blocks         = 0;
    void *buf;
-   struct sram_block *blocks   = NULL;
+   struct sram_backup backup;
 
    /* The state is applied below; the load is no longer pending
     * whichever way this callback exits. */
@@ -1956,7 +2033,7 @@ static void content_load_state_apply(retro_task_t *task,
       return;
    }
 
-   blocks = content_backup_sram(&num_blocks);
+   content_backup_sram(&backup);
 
    /* A state load is a discontinuity in the game's own audio, and the work
     * below blocks this thread long enough for the device to run dry. End the
@@ -1973,13 +2050,26 @@ static void content_load_state_apply(retro_task_t *task,
       audio_driver_jump_fade_end(ramped);
    }
 
-   content_restore_sram(blocks, num_blocks);
+   content_restore_sram(&backup);
 
    if (!ret)
       goto error;
 
    if (load_data->done_cb)
       load_data->done_cb(task, load_data->path, user_data, NULL);
+   /* The caller can change the held queue in done_cb. Only hand off
+    * after it returns, before the next task is published to a worker. */
+   if (state_tasks_held_count && state_tasks_held[0]->handler == task_load_handler)
+   {
+      save_task_state_t *next = (save_task_state_t*)state_tasks_held[0]->state;
+      if (!(next->flags & SAVE_TASK_FLAG_LOAD_TO_BACKUP_BUFF) && !next->spare)
+      {
+         next->spare          = buf;
+         next->spare_capacity = load_data->capacity;
+         load_data->data      = NULL;
+         return;
+      }
+   }
    free(buf);
 
    return;
@@ -2064,15 +2154,21 @@ static void content_capture_frontend_blocks(save_task_state_t *state)
           && !frame_is_reversed)
       {
          size_t _len = replay_get_serialize_size(input_st);
-         if (_len > 0 && (state->fe_replay = malloc(_len)))
+         if (_len && _len <= ((size_t)-1 >> 1) - 31 && _len <= UINT32_MAX)
          {
-            if (replay_get_serialized_data(input_st, state->fe_replay))
-               state->fe_replay_size = _len;
-            else
+            size_t span = CONTENT_ALIGN_SIZE(_len) + 24;
+            uint8_t *p = (uint8_t*)malloc(span);
+            if (p && replay_get_serialized_data(input_st, p + 16))
             {
-               free(state->fe_replay);
-               state->fe_replay = NULL;
+               memcpy(p, "RASTATE", 7);
+               p[7] = RASTATE_VERSION;
+               content_write_block_header(p + 8, RASTATE_REPLAY_BLOCK, _len);
+               CONTENT_ZERO_PADDING(p + 16, _len);
+               state->fe_replay = p;
+               state->fe_replay_size = span;
             }
+            else
+               free(p);
          }
       }
    }
@@ -2080,15 +2176,20 @@ static void content_capture_frontend_blocks(save_task_state_t *state)
 #ifdef HAVE_CHEEVOS
    {
       size_t _len = rcheevos_get_serialize_size();
-      if (_len > 0 && (state->fe_cheevos = malloc(_len)))
+      if (_len && _len <= ((size_t)-1 >> 1) - 23 && _len <= UINT32_MAX)
       {
-         if (rcheevos_get_serialized_data(state->fe_cheevos))
-            state->fe_cheevos_size = _len;
-         else
+         size_t span = CONTENT_ALIGN_SIZE(_len) + 16;
+         uint8_t *p = (uint8_t*)malloc(span);
+         if (p && rcheevos_get_serialized_data(p + 8))
          {
-            free(state->fe_cheevos);
-            state->fe_cheevos = NULL;
+            content_write_block_header(p, RASTATE_CHEEVOS_BLOCK, _len);
+            CONTENT_ZERO_PADDING(p + 8, _len);
+            content_write_block_header(p + span - 8, RASTATE_END_BLOCK, 0);
+            state->fe_cheevos = p;
+            state->fe_cheevos_size = span;
          }
+         else
+            free(p);
       }
    }
 #endif
@@ -2108,7 +2209,7 @@ static bool task_push_save_state(const char *path, void *data, size_t len,
       retro_task_callback_t cb, void *user_data)
 {
    settings_t     *settings        = config_get_ptr();
-   retro_task_t *task = state_task_new();
+   retro_task_t *task = state_task_new(path);
    save_task_state_t *state;
 
    if (!task)
@@ -2118,7 +2219,6 @@ static bool task_push_save_state(const char *path, void *data, size_t len,
    }
    state = (save_task_state_t*)task->state;
 
-   strlcpy(state->path, path, sizeof(state->path));
    state->data                   = data;
    state->size                   = len;
 #if defined(HAVE_BSV_MOVIE) || defined(HAVE_CHEEVOS)
@@ -2238,11 +2338,10 @@ static bool task_push_load_and_save_state(const char *path, void *data,
    settings_t        *settings    = config_get_ptr();
    save_task_state_t *state;
 
-   if (!(task = state_task_new()))
+   if (!(task = state_task_new(path)))
       goto error;
    state = (save_task_state_t*)task->state;
 
-   strlcpy(state->path, path, sizeof(state->path));
    if (load_to_backup_buffer)
       state->flags             |= SAVE_TASK_FLAG_LOAD_TO_BACKUP_BUFF;
    state->undo_size             = len;
@@ -2322,10 +2421,11 @@ error:
 bool content_auto_save_state(const char *path)
 {
    size_t _len;
-   int _close_ret;
+   bool written;
+#if defined(HAVE_COMPRESSION) || defined(HAVE_SCREENSHOTS)
    settings_t *settings = config_get_ptr();
+#endif
    void *serial_data    = NULL;
-   intfstream_t *file   = NULL;
    char tmp_path[PATH_MAX_LENGTH];
 
    if (core_session_pending())
@@ -2351,35 +2451,27 @@ bool content_auto_save_state(const char *path)
       return false;
    }
 
-#if defined(HAVE_COMPRESSION)
+#ifdef HAVE_COMPRESSION
    if (settings->bools.savestate_file_compression)
-      file = intfstream_open_rzip_file(tmp_path, RETRO_VFS_FILE_ACCESS_WRITE);
+   {
+      rzipstream_t *file = rzipstream_open(tmp_path, RETRO_VFS_FILE_ACCESS_WRITE);
+      if (!file)
+      {
+         free(serial_data);
+         return false;
+      }
+      written = rzipstream_write(file, serial_data, _len) == (int64_t)_len;
+      if (rzipstream_close(file) != 0)
+         written = false;
+      if (!written)
+         filestream_delete(tmp_path);
+   }
    else
 #endif
-      file = intfstream_open_file(tmp_path, RETRO_VFS_FILE_ACCESS_WRITE,
-                                  RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
-
-   if (!file)
-   {
-      free(serial_data);
-      return false;
-   }
-
-   if (_len != (size_t)intfstream_write(file, serial_data, _len))
-   {
-      intfstream_close(file);
-      free(serial_data);
-      free(file);
-      filestream_delete(tmp_path);
-      return false;
-   }
-
-   /* A failed close (rzip's last chunk, a full disk) is a failed save. */
-   _close_ret = intfstream_close(file);
+      written = filestream_write_file_staged(tmp_path, serial_data, _len);
    free(serial_data);
-   free(file);
 
-   if (!content_finish_tmp(path, _close_ret == 0))
+   if (!written || !content_finish_tmp(path, true))
       return false;
 
 #ifdef HAVE_SCREENSHOTS
@@ -2615,11 +2707,10 @@ bool content_load_state_notify(const char *path,
       goto error;
    }
 
-   if (!(task = state_task_new()))
+   if (!(task = state_task_new(path)))
       goto error;
    state = (save_task_state_t*)task->state;
 
-   strlcpy(state->path, path, sizeof(state->path));
    if (load_to_backup_buffer)
       state->flags             |= SAVE_TASK_FLAG_LOAD_TO_BACKUP_BUFF;
    if (autoload)
@@ -2783,8 +2874,7 @@ bool content_load_state_from_ram(void)
 {
    bool ret                  = false;
    bool ramped               = false;
-   size_t num_blocks         = 0;
-   struct sram_block *blocks = NULL;
+   struct sram_backup backup;
 
    if (!core_info_current_supports_savestate())
    {
@@ -2801,7 +2891,7 @@ bool content_load_state_from_ram(void)
          (unsigned)ram_buf.state_buf.size,
          msg_hash_to_str(MSG_BYTES));
 
-   blocks = content_backup_sram(&num_blocks);
+   content_backup_sram(&backup);
 
    /* Same discontinuity as a load from disk, so the same bracket. See
     * audio_driver_jump_fade_begin(). */
@@ -2814,7 +2904,7 @@ bool content_load_state_from_ram(void)
 
    audio_driver_jump_fade_end(ramped);
 
-   content_restore_sram(blocks, num_blocks);
+   content_restore_sram(&backup);
 
    if (!ret)
    {

@@ -119,6 +119,8 @@ typedef struct xv
    unsigned chroma_v_index;
    unsigned width;
    unsigned height;
+   /* The frame size the images were made for */
+   unsigned asked_dims;
    uint32_t fourcc;
    uint8_t font_y;
    uint8_t font_u;
@@ -128,6 +130,8 @@ typedef struct xv
    bool rgb32;
 
    void *tex_frame;
+   /* The menu is drawn: a screenshot switches it off */
+   bool menu_enable;
    unsigned tex_width;
    unsigned tex_height;
    unsigned tex_pitch;
@@ -141,6 +145,9 @@ typedef struct xv
    size_t views_row_size;
    uint32_t *views_canvas;
    size_t views_canvas_size;
+   /* RGUI's frame when it is not in menu_mem */
+   uint32_t *menu_copy;
+   size_t menu_copy_size;
    uint32_t *menu_scaled;
    size_t menu_scaled_size;
    /* The size it was scaled to, 0 until it is */
@@ -954,9 +961,13 @@ static bool xv_check_resize(xv_t *xv, unsigned width, unsigned height)
    XEvent event;
    if (xv->images_failed)
       return false;
-   if (     (xv->width != (width << 1) || xv->height != (height << 1))
-         && !xv_images_make(xv, width << 1, height << 1))
-      return false;
+   /* By what was asked for: an adaptor may give less */
+   if (!xv->width || xv->asked_dims != VIDEO_SCALE_PACK(width, height))
+   {
+      if (!xv_images_make(xv, width << 1, height << 1))
+         return false;
+      xv->asked_dims = VIDEO_SCALE_PACK(width, height);
+   }
    /* What the server has finished, as it comes */
    while (XCheckTypedEvent(xv->dpy, xv->completion, &event))
    {
@@ -1226,6 +1237,126 @@ static void xv_views_black(xv_t *xv, const video_views_rect_t *cut,
          parity);
 }
 
+/* The menu's texture at @w x @h in menu_scaled, scaled once for each
+ * menu frame and size */
+static bool xv_menu_scale(xv_t *xv, int w, int h)
+{
+   struct scaler_ctx *ctx;
+   if (xv->menu_scaled_dims == VIDEO_SCALE_PACK(w, h))
+      return true;
+   xv->menu_scaled_dims = 0;
+   if (     !xv_grow(&xv->menu_scaled, &xv->menu_scaled_size,
+            (size_t)w * h * sizeof(uint32_t))
+         || !(ctx = video_views_cpu_scaler(&xv->views_cpu,
+               xv->tex_rgb32 ? SCALER_FMT_ARGB8888 : SCALER_FMT_RGBA4444,
+               (w % xv->tex_width || h % xv->tex_height)
+                  ? SCALER_TYPE_BILINEAR : SCALER_TYPE_POINT,
+               (int)xv->tex_width,
+               (int)xv->tex_height, (int)xv->tex_pitch, w, h,
+               w * (int)sizeof(uint32_t))))
+      return false;
+   scaler_ctx_scale_direct(ctx, xv->menu_scaled, xv->tex_frame);
+   if (VIDEO_SCALE_FITS(w, h))
+      xv->menu_scaled_dims = VIDEO_SCALE_PACK(w, h);
+   return true;
+}
+
+#define XV_BLEND(p, val, a) \
+   (p) = (uint8_t)(((val) * (a) + (p) * (255 - (a))) / 255)
+
+/* The menu blended over the whole of a @width x @height frame, by the
+ * image's own pixels, of which there are 2x2 to each of the frame's:
+ * the luma has them all, the chroma one to a pair (packed) or to a
+ * block (planar). */
+static void xv_blend_menu(xv_t *xv, unsigned width, unsigned height)
+{
+   int x, y, i;
+   int w          = (int)width  << 1;
+   int h          = (int)height << 1;
+   unsigned alpha = (unsigned)(xv->tex_alpha * 256.0f);
+   uint8_t *img   = (uint8_t*)xv->image->data;
+   size_t iw      = xv->width;
+   size_t luma    = iw * xv->height;
+   bool planar    = xv->fmt_format == XvPlanar;
+
+   if (!xv->tex_frame || !w || !h || !xv_menu_scale(xv, w, h))
+      return;
+   if (alpha > 256)
+      alpha = 256;
+   for (y = 0; y < h; y++)
+   {
+      const uint32_t *src = xv->menu_scaled + (size_t)y * w;
+      uint8_t *row        = img + (size_t)y * (planar ? iw : iw * 2);
+      /* A planar row of chroma takes the two of the menu it covers */
+      int rows            = !planar ? 1 : (y & 1) ? 0 : 2;
+      for (x = 0; x < w; x += 2, src += 2)
+      {
+         int sy = 0, su = 0, sv = 0;
+         int sum = 0, u = 0, v = 0;
+         /* What was converted last: never 0, which is see-through */
+         uint32_t last = 0;
+         for (i = 0; i < 2; i++)
+         {
+            int a = (int)(((src[i] >> 24) * alpha) >> 8);
+            uint8_t *l = planar ? &row[x + i]
+               : &row[x * 2 + xv->luma_index[i]];
+            if (!a)
+               continue;
+            if (src[i] != last)
+            {
+               XV_RGB_TO_YUV((int)((src[i] >> 16) & 0xff),
+                     (int)((src[i] >> 8) & 0xff), (int)(src[i] & 0xff),
+                     sy, su, sv);
+               last = src[i];
+            }
+            XV_BLEND(*l, sy, a);
+            sum += a;
+            u   += su * a;
+            v   += sv * a;
+         }
+         if (!rows)
+            continue;
+         if (rows == 2)
+         {
+            const uint32_t *next = src + w;
+            for (i = 0; i < 2; i++)
+            {
+               int a = (int)(((next[i] >> 24) * alpha) >> 8);
+               if (!a)
+                  continue;
+               if (next[i] != last)
+               {
+                  XV_RGB_TO_YUV((int)((next[i] >> 16) & 0xff),
+                        (int)((next[i] >> 8) & 0xff), (int)(next[i] & 0xff),
+                        sy, su, sv);
+                  last = next[i];
+               }
+               sum += a;
+               u   += su * a;
+               v   += sv * a;
+            }
+         }
+         if (sum)
+         {
+            int a = sum / (rows * 2);
+            uint8_t *cu, *cv;
+            if (planar)
+            {
+               cu = img + luma + (size_t)(y >> 1) * (iw / 2) + (x >> 1);
+               cv = cu + luma / 4;
+            }
+            else
+            {
+               cu = &row[x * 2 + xv->chroma_u_index];
+               cv = &row[x * 2 + xv->chroma_v_index];
+            }
+            XV_BLEND(*cu, u / sum, a);
+            XV_BLEND(*cv, v / sum, a);
+         }
+      }
+   }
+}
+
 /* The menu's texture scaled over the @w x @h rectangle of the canvas
  * at @x0, @y0 and blended by its alpha into the image, each canvas
  * pixel a 2x2 block of it */
@@ -1233,7 +1364,6 @@ static void xv_views_blend_menu(xv_t *xv, int x0, int y0, int w, int h,
       unsigned cdims)
 {
    int x, y;
-   struct scaler_ctx *ctx;
    unsigned alpha  = (unsigned)(xv->tex_alpha * 256.0f);
    uint8_t *img    = (uint8_t*)xv->image->data;
    size_t iw       = xv->width;
@@ -1247,22 +1377,8 @@ static void xv_views_blend_menu(xv_t *xv, int x0, int y0, int w, int h,
 
    if (!xv->tex_frame || w <= 0 || h <= 0 || cx1 <= cx0 || cy1 <= cy0)
       return;
-   /* Scaled once for each menu frame and size */
-   if (xv->menu_scaled_dims != VIDEO_SCALE_PACK(w, h))
-   {
-      xv->menu_scaled_dims = 0;
-      if (     !xv_grow(&xv->menu_scaled, &xv->menu_scaled_size,
-               (size_t)w * h * sizeof(uint32_t))
-            || !(ctx = video_views_cpu_scaler(&xv->views_cpu,
-                  xv->tex_rgb32 ? SCALER_FMT_ARGB8888 : SCALER_FMT_RGBA4444,
-                  SCALER_TYPE_BILINEAR, (int)xv->tex_width,
-                  (int)xv->tex_height, (int)xv->tex_pitch, w, h,
-                  w * (int)sizeof(uint32_t))))
-         return;
-      scaler_ctx_scale_direct(ctx, xv->menu_scaled, xv->tex_frame);
-      if (VIDEO_SCALE_FITS(w, h))
-         xv->menu_scaled_dims = VIDEO_SCALE_PACK(w, h);
-   }
+   if (!xv_menu_scale(xv, w, h))
+      return;
    if (alpha > 256)
       alpha = 256;
    for (y = cy0; y < cy1; y++)
@@ -1277,17 +1393,16 @@ static void xv_views_blend_menu(xv_t *xv, int x0, int y0, int w, int h,
             continue;
          XV_RGB_TO_YUV((int)((*src >> 16) & 0xff),
                (int)((*src >> 8) & 0xff), (int)(*src & 0xff), sy, su, sv);
-#define XV_BLEND(p, val) (p) = (uint8_t)(((val) * a + (p) * (255 - a)) / 255)
          if (xv->fmt_format == XvPlanar)
          {
             uint8_t *l = img + (size_t)(2 * y) * iw + 2 * x;
             size_t   c = (size_t)y * (iw / 2) + x;
-            XV_BLEND(l[0], sy);
-            XV_BLEND(l[1], sy);
-            XV_BLEND(l[iw], sy);
-            XV_BLEND(l[iw + 1], sy);
-            XV_BLEND(img[luma + c], su);
-            XV_BLEND(img[luma + luma / 4 + c], sv);
+            XV_BLEND(l[0], sy, a);
+            XV_BLEND(l[1], sy, a);
+            XV_BLEND(l[iw], sy, a);
+            XV_BLEND(l[iw + 1], sy, a);
+            XV_BLEND(img[luma + c], su, a);
+            XV_BLEND(img[luma + luma / 4 + c], sv, a);
          }
          else
          {
@@ -1295,13 +1410,12 @@ static void xv_views_blend_menu(xv_t *xv, int x0, int y0, int w, int h,
             uint8_t *m = img + (size_t)(2 * y) * iw * 2 + (size_t)x * 4;
             for (r = 0; r < 2; r++, m += iw * 2)
             {
-               XV_BLEND(m[xv->luma_index[0]], sy);
-               XV_BLEND(m[xv->luma_index[1]], sy);
-               XV_BLEND(m[xv->chroma_u_index], su);
-               XV_BLEND(m[xv->chroma_v_index], sv);
+               XV_BLEND(m[xv->luma_index[0]], sy, a);
+               XV_BLEND(m[xv->luma_index[1]], sy, a);
+               XV_BLEND(m[xv->chroma_u_index], su, a);
+               XV_BLEND(m[xv->chroma_v_index], sv, a);
             }
          }
-#undef XV_BLEND
       }
    }
 }
@@ -1588,7 +1702,8 @@ static bool xv_frame(void *data, const void *frame,
    bool menu_is_alive        = (video_info->menu_st_flags & MENU_ST_FLAG_ALIVE) ? true : false;
 
    menu_driver_frame(menu_is_alive, video_info);
-   menu                      = menu_is_alive && xv->tex_frame;
+   menu                      = menu_is_alive && xv->menu_enable
+      && xv->tex_frame;
 #endif
 
    if (!frame && !menu)
@@ -1629,9 +1744,14 @@ static bool xv_frame(void *data, const void *frame,
    }
    else
    {
-      /* The menu blended over the game's frame, or over black */
-      bool alone = menu && !(frame && width && height);
+      /* The menu blended over the game's frame, or over black: there is
+       * no game when the frame is the 4x4 one that stands in for it */
+      bool alone = menu && !(frame && width && height
+            && (width > 4 || height > 4));
       bool ready, held;
+      bool smaller     = false;
+      unsigned frame_w = 0;
+      unsigned frame_h = 0;
       if (alone)
       {
          width  = xv->tex_width;
@@ -1657,12 +1777,37 @@ static bool xv_frame(void *data, const void *frame,
          video_info->frame_not_consumed = true;
          return true;
       }
+      /* An adaptor's largest image may be smaller than the frame at
+       * twice its size: the frame is then scaled into it */
+      if (width << 1 > xv->width || height << 1 > xv->height)
+      {
+         smaller = true;
+         frame_w = width;
+         frame_h = height;
+         width   = MIN(width,  xv->width  >> 1);
+         height  = MIN(height, xv->height >> 1);
+      }
       /* The views' image is laid out anew when they come back */
       xv->cur->views_last_count = (unsigned)-1;
 
-      if (alone)
+      if (held)
+      {
+         /* Drawn already */
+      }
+      else if (alone)
          xv_views_clear(xv);
-      else if (!held)
+      else if (smaller)
+      {
+         struct retro_video_view v;
+         video_views_rect_t r;
+         memset(&v, 0, sizeof(v));
+         memset(&r, 0, sizeof(r));
+         v.width  = frame_w;
+         v.height = frame_h;
+         r.dims   = VIDEO_SCALE_PACK(width, height);
+         xv_views_place(xv, frame, pitch, rgb32, &v, &r, &r, 0, -1);
+      }
+      else
       {
          if (rgb32)
             xv->render_func32(xv, frame, width, height, pitch);
@@ -1670,8 +1815,7 @@ static bool xv_frame(void *data, const void *frame,
             xv->render_func16(xv, frame, width, height, pitch);
       }
       if (menu && !held)
-         xv_views_blend_menu(xv, 0, 0, (int)width, (int)height,
-               VIDEO_SCALE_PACK(width, height));
+         xv_blend_menu(xv, width, height);
 
       xv_calc_out_rect(xv->keep_aspect, &xv->vp,
             VIDEO_SCALE_W(window), VIDEO_SCALE_H(window));
@@ -1729,6 +1873,7 @@ static void xv_free(void *data)
    free(xv->views_row);
    free(xv->views_canvas);
    free(xv->menu_scaled);
+   free(xv->menu_copy);
    gfx_cpu_menu_memory_destroy(&xv->menu_mem);
 
    if (xv->font)
@@ -1739,13 +1884,12 @@ static void xv_free(void *data)
 
 /* The viewport as the adaptor shows it: the part of the image last put,
  * scaled to it nearest-sampled and taken back to RGB, BGR24 bottom-up */
-static bool xv_read_viewport(void *data, uint8_t *buffer, bool is_idle)
+static bool xv_read_rows(xv_t *xv, uint8_t *buffer, bool bgrx)
 {
    int x, y;
    unsigned vw, vh;
    size_t iw, luma;
    const uint8_t *img;
-   xv_t *xv = (xv_t*)data;
 
    if (     !xv || !xv->images[xv->shown].image
          || !xv->put_width || !xv->put_height)
@@ -1755,9 +1899,11 @@ static bool xv_read_viewport(void *data, uint8_t *buffer, bool is_idle)
    img  = (const uint8_t*)xv->images[xv->shown].image->data;
    iw   = xv->width;
    luma = iw * xv->height;
-   for (y = (int)vh - 1; y >= 0; y--)
+   for (y = 0; y < (int)vh; y++)
    {
-      unsigned sy = (unsigned)(((uint64_t)y * xv->put_height) / vh);
+      /* BGR24 has the bottom row first */
+      unsigned sy = (unsigned)(((uint64_t)(bgrx ? y : (int)vh - 1 - y)
+               * xv->put_height) / vh);
       for (x = 0; x < (int)vw; x++)
       {
          int c, d, e, r, g, b;
@@ -1782,10 +1928,33 @@ static bool xv_read_viewport(void *data, uint8_t *buffer, bool is_idle)
          *buffer++ = (uint8_t)(b < 0 ? 0 : (b > 255 ? 255 : b));
          *buffer++ = (uint8_t)(g < 0 ? 0 : (g > 255 ? 255 : g));
          *buffer++ = (uint8_t)(r < 0 ? 0 : (r > 255 ? 255 : r));
+         if (bgrx)
+            *buffer++ = 0xff;
       }
    }
-   (void)is_idle;
    return true;
+}
+
+static bool xv_read_viewport(void *data, uint8_t *buffer, bool is_idle)
+{
+   (void)is_idle;
+   return xv_read_rows((xv_t*)data, buffer, false);
+}
+
+static bool xv_read_viewport_bgrx(void *data, uint8_t *buffer,
+      bool is_idle, bool *bottom_up)
+{
+   (void)is_idle;
+   *bottom_up = false;
+   return xv_read_rows((xv_t*)data, buffer, true);
+}
+
+/* On the wrapper's thread, of the frame it has just drawn */
+static bool xv_record_read(void *data, uint8_t *buffer, bool bgrx,
+      bool *bottom_up)
+{
+   *bottom_up = !bgrx;
+   return xv_read_rows((xv_t*)data, buffer, bgrx);
 }
 
 static void xv_viewport_info(void *data, struct video_viewport *vp)
@@ -1838,7 +2007,22 @@ static void xv_poke_set_texture_frame(void *data,
       const void *frame, bool rgb32,
       unsigned dims, float alpha)
 {
-   xv_t *xv  = (xv_t*)data;
+   xv_t *xv    = (xv_t*)data;
+   size_t size = (size_t)VIDEO_SCALE_AREA(dims) * (rgb32 ? 4 : 2);
+   if (!xv)
+      return;
+   /* Drawn again until the next one comes, and RGUI may free its own
+    * before that: only what was lent here is drawn from where it lies */
+#ifdef HAVE_THREADS
+   if (frame && !gfx_cpu_menu_memory_holds(&xv->menu_mem, frame))
+#else
+   if (frame)
+#endif
+   {
+      if (xv_grow(&xv->menu_copy, &xv->menu_copy_size, size))
+         memcpy(xv->menu_copy, frame, size);
+      frame = (size <= xv->menu_copy_size) ? xv->menu_copy : NULL;
+   }
    xv->tex_frame = (void*)frame;
    xv->tex_rgb32 = rgb32;
    xv->tex_width = VIDEO_SCALE_W(dims);
@@ -1847,6 +2031,14 @@ static void xv_poke_set_texture_frame(void *data,
    xv->tex_alpha = alpha;
    xv->menu_scaled_dims = 0;
    xv->menu_changed     = true;
+}
+
+static void xv_poke_set_texture_enable(void *data, bool state,
+      bool full_screen)
+{
+   xv_t *xv = (xv_t*)data;
+   if (xv)
+      xv->menu_enable = state;
 }
 
 static video_poke_interface_t xv_video_poke_interface = {
@@ -1868,7 +2060,7 @@ static video_poke_interface_t xv_video_poke_interface = {
    NULL, /* set_aspect_ratio */
    NULL, /* apply_state_changes */
    xv_poke_set_texture_frame,
-   NULL, /* set_texture_enable */
+   xv_poke_set_texture_enable,
    NULL, /* set_osd_msg */
    x11_show_mouse,
    NULL, /* grab_mouse_toggle */
@@ -1914,7 +2106,7 @@ static video_poke_interface_t xv_video_poke_interface = {
    NULL, /* get_device */
    NULL, /* import_texture */
    NULL, /* get_last_present_sync */
-   NULL, /* record_read */
+   xv_record_read,
    NULL, /* import_movie_frame */
    NULL, /* get_menu_framebuffer */
 #ifdef HAVE_THREADS
@@ -1965,6 +2157,13 @@ video_driver_t video_xvideo = {
    NULL, /* shader_load_begin */
    NULL, /* shader_load_step */
 #ifdef HAVE_GFX_WIDGETS
-   NULL  /* gfx_widgets_enabled */
+   NULL, /* gfx_widgets_enabled */
 #endif
+   NULL, /* invalidate_hw_render_cache */
+   NULL, /* read_viewport_hdr */
+   NULL, /* font_backend */
+#ifdef HAVE_OPENXR
+   NULL, /* set_vr_content_info */
+#endif
+   xv_read_viewport_bgrx
 };

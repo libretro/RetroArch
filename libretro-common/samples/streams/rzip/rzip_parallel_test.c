@@ -40,6 +40,10 @@
  *     with sub-chunk tails, matches a single-call write - the pool
  *     persists across calls and parked workers wake for the next run;
  *   - the file reads back to the input;
+ *   - no worker is started that has no chunk, and the pool grows when
+ *     a later write has more;
+ *   - a reader taking the file in pieces of any size, going back to the
+ *     start at any point, and a file cut short anywhere;
  *   - many short pool lifetimes, so the start/park/shutdown edges run
  *     often enough for TSan to see a lost wakeup or a racing free.
  *
@@ -56,6 +60,7 @@
 #include <streams/rzip_stream.h>
 #include <streams/file_stream.h>
 #include <features/features_cpu.h>
+#include <rthreads/rthreads.h>
 
 /* Core count the pool sees; set per case. */
 static unsigned fake_cores = 1;
@@ -63,6 +68,16 @@ static unsigned fake_cores = 1;
 unsigned __wrap_cpu_features_get_core_amount(void)
 {
    return fake_cores;
+}
+
+/* Workers started, counted at their creation */
+static unsigned threads_started;
+
+sthread_t *__real_sthread_create(void (*entry)(void*), void *data);
+sthread_t *__wrap_sthread_create(void (*entry)(void*), void *data)
+{
+   threads_started++;
+   return __real_sthread_create(entry, data);
 }
 
 static int test_fails;
@@ -199,6 +214,138 @@ static bool reads_back(const char *path, const uint8_t *body, size_t len)
    return same;
 }
 
+static void check_workers(const uint8_t *body, size_t len, size_t chunk)
+{
+   static const struct { unsigned cores, batch; } steps[] = {
+      { 1, 2 }, { 2, 2 }, { 4, 2 }, { 6, 4 }, { 8, 6 }, { 12, 8 }, { 64, 8 }
+   };
+   unsigned i;
+   char msg[96];
+   for (i = 0; i < sizeof(steps) / sizeof(steps[0]); i++)
+   {
+      rzipstream_t *s;
+      size_t pos = 0, step;
+      unsigned want;
+      bool ok = true;
+      fake_cores      = steps[i].cores;
+      threads_started = 0;
+      step            = rzipstream_write_batch() * chunk;
+      want            = steps[i].cores < 2 ? 0 : steps[i].batch;
+      s = rzipstream_open("rzip_par.par", RETRO_VFS_FILE_ACCESS_WRITE);
+      while (s && ok && pos < len)
+      {
+         size_t n = len - pos < step ? len - pos : step;
+         ok       = rzipstream_write(s, body + pos, (int64_t)n) == (int64_t)n;
+         pos     += n;
+      }
+      ok = s && rzipstream_close(s) == 0 && ok;
+      sprintf(msg, "%u cores: %u chunks a write, %u workers",
+            steps[i].cores, steps[i].batch, want);
+      CHECK(ok && step == steps[i].batch * chunk && threads_started == want
+            && files_identical("rzip_par.serial", "rzip_par.par"), msg);
+   }
+
+   fake_cores = 8;
+   {
+      rzipstream_t *s = rzipstream_open("rzip_par.par", RETRO_VFS_FILE_ACCESS_WRITE);
+      bool ok;
+      threads_started = 0;
+      ok = s && rzipstream_write(s, body, (int64_t)(2 * chunk)) > 0
+            && threads_started == 2
+            && rzipstream_write(s, body + 2 * chunk, (int64_t)(len - 2 * chunk)) > 0
+            && threads_started == 8;
+      ok = s && rzipstream_close(s) == 0 && ok;
+      CHECK(ok && files_identical("rzip_par.serial", "rzip_par.par"),
+            "a pool of two grows to eight");
+   }
+}
+
+static uint32_t rnd(void)
+{
+   static uint32_t x = 0x2545F491u;
+   x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+   return x;
+}
+
+static void check_reader(const uint8_t *body, size_t len, size_t chunk)
+{
+   uint8_t *out     = (uint8_t*)malloc(len);
+   rzipstream_t *s  = rzipstream_open("rzip_par.serial", RETRO_VFS_FILE_ACCESS_READ);
+   unsigned rewinds = 0, i;
+   size_t pos       = 0;
+   int64_t file_len = 0;
+   uint8_t *file    = slurp("rzip_par.serial", &file_len);
+   bool ok          = s && out && file;
+
+   while (ok && pos < len)
+   {
+      size_t n = 1 + rnd() % ((rnd() & 3) ? 3 * chunk : 100);
+      const uint8_t *span = NULL;
+      int64_t got;
+      if (rewinds < 60 && !(rnd() % 4))
+      {
+         rzipstream_rewind(s);
+         pos = 0;
+         rewinds++;
+         continue;
+      }
+      if (rnd() & 1)
+      {
+         got = rzipstream_view(s, n, &span);
+         ok  = got > 0 && !memcmp(span, body + pos, (size_t)got);
+      }
+      else
+      {
+         got = rzipstream_read(s, out, (int64_t)n);
+         ok  = got == (int64_t)(len - pos < n ? len - pos : n)
+            && !memcmp(out, body + pos, (size_t)got);
+      }
+      pos += (size_t)got;
+   }
+   CHECK(ok && rewinds > 20, "pieces, loans and rewinds read the same bytes");
+   if (s)
+      rzipstream_close(s);
+
+   /* Cut short: an error, and only once the missing part is asked for */
+   for (i = 0, ok = file != NULL; ok && i < 60; i++)
+   {
+      int64_t got, cut = i < 30 ? 21 + (int64_t)i : 21 + rnd() % (file_len - 21);
+      RFILE *f = filestream_open("rzip_par.cut", RETRO_VFS_FILE_ACCESS_WRITE,
+            RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      ok = f && filestream_write(f, file, cut) == cut;
+      if (f)
+         filestream_close(f);
+      if (!(s = rzipstream_open("rzip_par.cut", RETRO_VFS_FILE_ACCESS_READ)))
+         break;
+      for (pos = 0; ok; pos += (size_t)got)
+      {
+         if ((got = rzipstream_read(s, out, (int64_t)chunk)) < 0)
+            break;
+         ok = got > 0 && pos + (size_t)got < len
+               && !memcmp(out, body + pos, (size_t)got);
+      }
+      /* Every chunk that is whole in the file was handed over */
+      {
+         int64_t at = 20;
+         size_t whole = 0;
+         while (at + 4 <= cut)
+         {
+            int64_t n = file[at] | (file[at + 1] << 8) | (file[at + 2] << 16);
+            if (at + 4 + n > cut)
+               break;
+            at += 4 + n;
+            whole++;
+         }
+         ok = ok && pos == whole * chunk;
+      }
+      rzipstream_close(s);
+   }
+   CHECK(ok && i == 60, "a file cut short reads up to the cut, then fails");
+   remove("rzip_par.cut");
+   free(file);
+   free(out);
+}
+
 int main(void)
 {
    /* Default chunk is 128 KiB; 40 chunks keeps every pool width
@@ -212,6 +359,9 @@ int main(void)
    unsigned round;
 
    fill_body(body, len);
+   /* Two chunks that do not compress, larger than what a reader takes */
+   for (w = 0; w < 2 * chunk; w++)
+      body[3 * chunk + w] = (uint8_t)(rnd() >> 13);
 
    for (codec = 0; codec < 2; codec++)
    {
@@ -229,6 +379,8 @@ int main(void)
       }
       CHECK(reads_back("rzip_par.serial", body, len),
             "serial reference reads back");
+      check_workers(body, len, chunk);
+      check_reader(body, len, chunk);
 
       for (w = 0; w < sizeof(widths) / sizeof(widths[0]); w++)
       {

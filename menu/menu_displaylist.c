@@ -256,6 +256,7 @@ static VIDEO_NOINLINE bool menu_row_matches(const char *text, const void *terms,
 {
    const menu_search_terms_t *live = (const menu_search_terms_t*)terms;
    const uint8_t *cursor = (const uint8_t*)terms;
+   size_t text_len = strlen(text);
    size_t i;
    for (i = 0; i < count; i++)
    {
@@ -272,7 +273,7 @@ static VIDEO_NOINLINE bool menu_row_matches(const char *text, const void *terms,
          len = live->term_bytes[i];
          word = live->terms[i];
       }
-      if (len && !compat_strcasestr_len(text, word, len))
+      if (len && !compat_strcasestr_span(text, text_len, word, len))
          return false;
    }
    return true;
@@ -290,6 +291,8 @@ typedef struct menu_filebrowser_rows
    uint32_t *stems;
    menu_rows_t *target;
    size_t stem_cap;
+   size_t stem_start;
+   size_t stem_next;
    size_t index;
    size_t depth;
    size_t selection;
@@ -910,15 +913,13 @@ static void menu_file_browser_stem_insert(uint32_t *stems,
       if ((slot & ~row_mask) == hash
             && menu_file_browser_stems_equal(path, &list->list[row - 1], len))
       {
-         menu_file_list_cbs_t *other =
-               (menu_file_list_cbs_t*)list->list[row - 1].actiondata;
-         cbs->file_extension_state   = MENU_FILE_BROWSER_EXTENSION_STATE_HINT;
-         other->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_HINT;
+         menu_entries_file_hint_pair(&list->list[idx], &list->list[row - 1]);
          return;
       }
       bucket = (bucket + 1) & (cap - 1);
    }
-   cbs->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_HIDDEN;
+   if (cbs->file_extension_state != MENU_FILE_BROWSER_EXTENSION_STATE_HINT)
+      cbs->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_HIDDEN;
    stems[bucket] = hash | (uint32_t)(idx + 1);
 }
 
@@ -952,6 +953,25 @@ static bool menu_file_browser_entry_is_file(
 /* Bound both the stack table and the number of deferred search rows
  * that may need processing in a single frame. */
 #define MENU_FILE_BROWSER_SMALL_ROWS 32
+
+static void menu_file_browser_fill_hints(menu_rows_t *list, size_t last,
+      uint32_t *slots, size_t cap, uint32_t mask)
+{
+   size_t i;
+   for (i = 0; i <= last; i++)
+      if (menu_file_browser_entry_is_file(list, i))
+         menu_file_browser_stem_insert(slots, cap, mask, list, i);
+}
+
+/* Keep the larger stack frame off the common path. Live previews
+ * still need their source rows, so cannot lend them as scratch. */
+static VIDEO_NOINLINE void menu_file_browser_preview_hints(
+      menu_rows_t *list, size_t last, size_t cap, uint32_t mask)
+{
+   uint32_t slots[MENU_FILEBROWSER_ROW_BATCH * 2];
+   memset(slots, 0, cap * sizeof(*slots));
+   menu_file_browser_fill_hints(list, last, slots, cap, mask);
+}
 
 static void menu_file_browser_prepare_extensions(
       menu_rows_t *list, unsigned mode, struct menu_dirwalk_entry **scratch,
@@ -1010,6 +1030,11 @@ static void menu_file_browser_prepare_extensions(
          free(*scratch);
          *scratch = NULL;
       }
+      if (cap <= MENU_FILEBROWSER_ROW_BATCH * 2)
+      {
+         menu_file_browser_preview_hints(list, last, cap, row_mask);
+         return;
+      }
       allocated = (uint32_t*)calloc(cap, sizeof(*stems));
       if (!allocated)
          return;
@@ -1018,11 +1043,7 @@ static void menu_file_browser_prepare_extensions(
    if (!allocated)
       memset(stems, 0, cap * sizeof(*stems));
 
-   for (i = 0; i <= last; i++)
-   {
-      if (menu_file_browser_entry_is_file(list, i))
-         menu_file_browser_stem_insert(stems, cap, row_mask, list, i);
-   }
+   menu_file_browser_fill_hints(list, last, stems, cap, row_mask);
    free(allocated);
 }
 
@@ -1158,8 +1179,64 @@ static const char *filebrowser_video_screen_shader_exts(void)
 /* Progressive walks already yield basenames. Archive members must keep
  * their internal paths, including when a staged list replaces a preview.
  * Stored names can transfer directly; transient previews are copied. */
+/* Equal timestamps are adjacent in a date sort. Keep only the last
+ * successful conversion, scoped to this batch and its local time zone. */
+typedef struct menu_filebrowser_date
+{
+   int64_t stamp;
+   uint32_t value;
+} menu_filebrowser_date_t;
+
+/* Consume the walk's existing sort key before the source is released.
+ * Keep dates in local calendar order and sizes in tenths of a binary unit. */
+static unsigned menu_filebrowser_badge(int64_t key,
+      enum menu_dirwalk_sort mode, menu_filebrowser_date_t *last)
+{
+   if (mode == MENU_DIRWALK_SORT_DATE || mode == MENU_DIRWALK_SORT_DATE_DESC)
+   {
+      if (!last->value || last->stamp != key)
+      {
+         time_t t = (time_t)key;
+         struct tm date;
+         /* rtime_localtime returns its output pointer even on failure. */
+         date.tm_mday = 0;
+         if ((int64_t)t != key || !rtime_localtime(&t, &date)
+               || !date.tm_mday || date.tm_year < -1900 || date.tm_year > 8099)
+            return 0;
+         last->stamp = key;
+         last->value = (date.tm_year + 1900) * 10000
+               + (date.tm_mon + 1) * 100 + date.tm_mday;
+      }
+      return (1u << 28) | last->value;
+   }
+   else if (mode == MENU_DIRWALK_SORT_SIZE || mode == MENU_DIRWALK_SORT_SIZE_DESC)
+   {
+      uint64_t scale = 1;
+      unsigned unit = 2, shift = 0, value;
+      if (key < 0)
+         return 0;
+      while (((uint64_t)key >> shift) >= 1024)
+      {
+         shift += 10;
+         unit++;
+      }
+      scale <<= shift;
+      /* Round from the full byte count, including low bits below KiB. */
+      value = (unsigned)((uint64_t)key >> shift) * 10
+            + (unsigned)((((uint64_t)key & (scale - 1)) * 10 + scale / 2) >> shift);
+      if (value == 10240)
+      {
+         value = 10;
+         unit++;
+      }
+      return (unit << 28) | value;
+   }
+   return 0;
+}
+
 static bool filebrowser_append_name(menu_rows_t *info_list,
-      const char *file_path, char **adopt, unsigned file_type)
+      const char *file_path, char **adopt, unsigned file_type, bool share,
+      unsigned stem_len, unsigned badge)
 {
    char *buf = adopt ? *adopt : NULL;
    enum msg_hash_enums enum_idx = MSG_UNKNOWN;
@@ -1185,25 +1262,27 @@ static bool filebrowser_append_name(menu_rows_t *info_list,
          break;
    }
 
+   if (!menu_entries_append_file(info_list, file_path, buf, enum_idx,
+            file_type, share, stem_len, badge))
+      return false;
    if (buf)
-   {
-      if (!menu_entries_append_owned(info_list, buf, "",
-               enum_idx, file_type, 0, 0, NULL))
-         return false;
       *adopt = NULL;
-      return true;
-   }
-   return menu_entries_append(info_list, file_path, "",
-         enum_idx, file_type, 0, 0, NULL);
+   return true;
 }
 
 static VIDEO_NOINLINE int filebrowser_append_row(menu_rows_t *info_list,
-      const char *file_path, char **adopt, int attr, unsigned type_default,
+      struct menu_dirwalk_entry *elem, bool borrow, unsigned type_default,
       enum menu_displaylist_ctl_state type,
       enum filebrowser_enums filebrowser_type,
       bool builtin_mediaplayer_enable, bool builtin_imageviewer_enable,
-      const void *terms, size_t term_count, bool packed)
+      const void *terms, size_t term_count, bool packed, bool browser,
+      menu_filebrowser_date_t *last, enum menu_dirwalk_sort sort_mode,
+      unsigned mode)
 {
+   const char *file_path = elem->name;
+   char **adopt = borrow ? &elem->name : NULL;
+   unsigned attr = elem->type;
+   unsigned badge = 0;
    bool dir_only_mode;
    enum msg_file_type file_type = FILE_TYPE_NONE;
    bool classify_media;
@@ -1222,13 +1301,18 @@ static VIDEO_NOINLINE int filebrowser_append_row(menu_rows_t *info_list,
       return 0;
 
    if (attr == RARCH_DIRECTORY)
-      return filebrowser_append_name(info_list, file_path, adopt, FILE_TYPE_DIRECTORY) ? 1 : -1;
+      return filebrowser_append_name(info_list, file_path, adopt, FILE_TYPE_DIRECTORY, browser, 0, 0) ? 1 : -1;
 
-   /* Scan for an extension only if it can change the row action. */
+   /* Classification and duplicate hints can use the same extension scan. */
    classify_media = (builtin_mediaplayer_enable || builtin_imageviewer_enable)
          && filebrowser_type != FILEBROWSER_MANUAL_SCAN_DIR
          && filebrowser_type != FILEBROWSER_SELECT_FILE_SESSION;
-   if (classify_media)
+   /* Type sorting already found the extension (or the trailing NUL).
+    * Stat keys share the field and must never be treated as offsets. */
+   if (!elem->has_stat && elem->key)
+      ext = file_path + elem->key;
+   else if (classify_media || (browser
+            && mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY))
       ext = path_get_extension(file_path);
 
    /* Resolve base file type */
@@ -1287,7 +1371,23 @@ static VIDEO_NOINLINE int filebrowser_append_row(menu_rows_t *info_list,
       }
    }
 
-   return filebrowser_append_name(info_list, file_path, adopt, file_type) ? 1 : -1;
+   if (last && elem->has_stat && menu_entry_is_filename(file_type))
+      badge = menu_filebrowser_badge(menu_dirwalk_stat(elem), sort_mode, last);
+
+   /* Reuse the media classifier's extension pointer. A hidden name
+    * can share only with another row of the same stem length. Keep
+    * dotfiles and ambiguous archive separators on the normal path. */
+   if (browser
+         && (mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_NEVER
+            || mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY)
+         && ext && *ext && ext > file_path + 1
+         && !PATH_CHAR_IS_SLASH(ext[-2]) && ext[-2] != '#'
+         && (size_t)(ext - file_path - 1) <= UINT16_MAX)
+      return filebrowser_append_name(info_list, file_path, adopt, file_type,
+            true, (unsigned)(ext - file_path - 1), badge) ? 1 : -1;
+   return filebrowser_append_name(info_list, file_path, adopt, file_type,
+         browser && mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_ALWAYS,
+         0, badge) ? 1 : -1;
 }
 
 static enum menu_dirwalk_sort menu_filebrowser_sort_mode(const settings_t *settings)
@@ -1353,6 +1453,7 @@ static void menu_filebrowser_release_source(menu_filebrowser_rows_t *rows)
       free(rows->stems);
    rows->stems = NULL;
    rows->stem_cap = 0;
+   rows->stem_start = rows->stem_next = 0;
    free(rows->source);
    menu_string_store_release(rows->source_strings);
    rows->source_strings = NULL;
@@ -1394,9 +1495,6 @@ static void menu_filebrowser_rows_reap(void)
          break;
       if (rows->cached_count && !rows->cached_packed)
          free(rows->cached_paths[--rows->cached_count]);
-      else if (rows->source && !rows->source_strings
-            && rows->index < rows->source_size)
-         free(rows->source[rows->index++].name);
       else if (rows->source)
          menu_filebrowser_release_source(rows);
       else if (rows->list.size)
@@ -2279,14 +2377,6 @@ static void menu_filebrowser_row_extension(menu_filebrowser_rows_t *rows, size_t
    }
 }
 
-/* Equal timestamps are adjacent in a date sort. Keep only the last
- * successful conversion, scoped to this batch and its local time zone. */
-typedef struct menu_filebrowser_date
-{
-   int64_t stamp;
-   uint32_t value;
-} menu_filebrowser_date_t;
-
 struct menu_archive_listing
 {
    struct menu_dirwalk_list *list;
@@ -2296,7 +2386,7 @@ struct menu_archive_listing
 static void menu_archive_add_member(const char *name, void *ctx)
 {
    struct menu_archive_listing *listing = (struct menu_archive_listing*)ctx;
-   if (!listing->failed && !menu_dirwalk_list_add(listing->list, name,
+   if (listing->list && !listing->failed && !menu_dirwalk_list_add(listing->list, name,
             RARCH_COMPRESSED_FILE_IN_ARCHIVE))
       listing->failed = true;
 }
@@ -2305,7 +2395,10 @@ static bool menu_archive_read_listing(struct menu_dirwalk_list *list,
       const char *path, const char *exts)
 {
    struct menu_archive_listing listing = {0};
-   listing.list = list;
+   enum filebrowser_enums type = filebrowser_get_type();
+   /* Still validate the archive when no file rows can be shown. */
+   if (type != FILEBROWSER_SELECT_DIR && type != FILEBROWSER_SCAN_DIR)
+      listing.list = list;
    return file_archive_visit_filtered_names(path, exts, menu_archive_add_member, &listing)
          && !listing.failed;
 }
@@ -2316,64 +2409,12 @@ static bool menu_filebrowser_has_metadata(enum menu_dirwalk_sort mode)
          || mode == MENU_DIRWALK_SORT_SIZE || mode == MENU_DIRWALK_SORT_SIZE_DESC;
 }
 
-/* Consume the walk's existing sort key before the source is released.
- * Keep dates in local calendar order and sizes in tenths of a binary unit. */
-static void menu_filebrowser_sort_value(menu_rows_t *list,
-      int64_t key, enum menu_dirwalk_sort mode, menu_filebrowser_date_t *last)
-{
-   struct menu_row *item = &list->list[list->size - 1];
-   menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)item->actiondata;
-   if (!cbs || !menu_entry_is_filename(item->type))
-      return;
-   if (mode == MENU_DIRWALK_SORT_DATE || mode == MENU_DIRWALK_SORT_DATE_DESC)
-   {
-      if (!last->value || last->stamp != key)
-      {
-         time_t t = (time_t)key;
-         struct tm date;
-         /* rtime_localtime returns its output pointer even on failure. */
-         date.tm_mday = 0;
-         if ((int64_t)t != key || !rtime_localtime(&t, &date)
-               || !date.tm_mday || date.tm_year < -1900 || date.tm_year > 8099)
-            return;
-         last->stamp = key;
-         last->value = (date.tm_year + 1900) * 10000
-               + (date.tm_mon + 1) * 100 + date.tm_mday;
-      }
-      cbs->file_unit = 1;
-      cbs->data.file_value = last->value;
-   }
-   else if (mode == MENU_DIRWALK_SORT_SIZE || mode == MENU_DIRWALK_SORT_SIZE_DESC)
-   {
-      uint64_t scale = 1;
-      unsigned unit = 2, shift = 0, value;
-      if (key < 0)
-         return;
-      while (((uint64_t)key >> shift) >= 1024)
-      {
-         shift += 10;
-         unit++;
-      }
-      scale <<= shift;
-      /* Round from the full byte count, including low bits below KiB. */
-      value = (unsigned)((uint64_t)key >> shift) * 10
-            + (unsigned)((((uint64_t)key & (scale - 1)) * 10 + scale / 2) >> shift);
-      if (value == 10240)
-      {
-         value = 10;
-         unit++;
-      }
-      cbs->file_unit = unit;
-      cbs->data.file_value = value;
-   }
-}
-
 static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
 {
    unsigned n = 0;
    menu_filebrowser_date_t last_date = {0};
    bool metadata = rows->extensions && menu_filebrowser_has_metadata(rows->sort_mode);
-   bool defer_hints = rows->extensions && rows->search_count
+   bool defer_hints = rows->extensions && rows->search_count && !rows->source_matched
          && rows->extension_mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY;
    /* Keep smaller listings responsive across several polls. Amortise
     * the wait between polls for very large listings on fast machines. */
@@ -2384,35 +2425,58 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
    if (!rows->index && rows->source_strings
          && (rows->source_matched || !rows->search_count))
       rows->source_borrowed = menu_rows_borrow_strings(&rows->list, rows->source_strings);
+   /* A private staged list can defer hints until the consumed source
+    * prefix holds the whole table. Start by the three-quarter mark so
+    * four hints per input row always catch up before publication. */
+   if (!rows->index && rows->extensions && !defer_hints
+         && rows->extension_mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY)
+   {
+      size_t cap = menu_file_browser_stem_cap(rows->source_size);
+      size_t bytes = cap * sizeof(*rows->stems);
+      size_t start = bytes / sizeof(*rows->source)
+            + (bytes % sizeof(*rows->source) != 0);
+      if (start && start <= rows->source_size - rows->source_size / 4)
+      {
+         rows->stem_start = start;
+         rows->stem_next = rows->list.size;
+      }
+   }
    while (rows->index < rows->source_size && n < row_limit)
    {
       int appended;
-      int64_t key;
-      bool have_key;
       struct menu_dirwalk_entry *elem = &rows->source[rows->index];
       if (n && !(n & 15)
             && CPU_FEATURES_MARK_TO_USEC(CPU_FEATURES_MARK() - mark) >= 2000)
          break;
-      have_key = metadata && elem->has_stat;
-      key = have_key ? elem->key.stat : 0;
-      appended = filebrowser_append_row(&rows->list, elem->name,
-            (!rows->source_strings || rows->source_borrowed) ? &elem->name : NULL,
-            elem->type,
+      appended = filebrowser_append_row(&rows->list, elem, rows->source_borrowed,
             rows->type_default, (enum menu_displaylist_ctl_state)rows->type_data,
             rows->browser_type, rows->media, rows->images,
-            rows + 1, rows->source_matched ? 0 : rows->search_count, true);
-      if (appended > 0 && have_key)
-         menu_filebrowser_sort_value(&rows->list, key, rows->sort_mode, &last_date);
-      if (!rows->source_strings)
-      {
-         free(elem->name);
-         elem->name = NULL;
-      }
+            rows + 1, rows->source_matched ? 0 : rows->search_count, true,
+            rows->extensions, metadata ? &last_date : NULL, rows->sort_mode,
+            rows->extension_mode);
       rows->index++;
       n++;
-      if (appended > 0)
+      if (appended < 0)
       {
+         menu_displaylist_filebrowser_cancel();
+         menu_displaylist_dirwalk_refresh(0);
+         break;
+      }
+      if (appended)
          rows->count++;
+      if (rows->stem_start)
+      {
+         if (rows->index >= rows->stem_start)
+         {
+            unsigned budget = 4;
+            while (rows->stem_next < rows->list.size && budget--)
+               menu_filebrowser_row_extension(rows, rows->stem_next++);
+            if (rows->stem_next == rows->list.size)
+               rows->stem_start = 0;
+         }
+      }
+      else if (appended)
+      {
          /* A small search can resolve hints on the stack at publication.
           * On overflow feed the accepted prefix once, then stream as usual. */
          if (!defer_hints || rows->count > MENU_FILE_BROWSER_SMALL_ROWS + 1)
@@ -2423,12 +2487,6 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
             for (i = rows->list.size - rows->count; i < rows->list.size; i++)
                menu_filebrowser_row_extension(rows, i);
          }
-      }
-      else if (appended < 0)
-      {
-         menu_displaylist_filebrowser_cancel();
-         menu_displaylist_dirwalk_refresh(0);
-         break;
       }
    }
    if (menu_filebrowser_rows != rows || rows->index != rows->source_size)
@@ -2490,9 +2548,6 @@ static int filebrowser_parse(
          && path_is_compressed_file(path);
    bool metadata = !path_is_compressed && menu_filebrowser_has_metadata(sort_mode);
    const menu_search_terms_t *search_terms      = menu_entries_search_get_terms();
-   bool individual_archive_names = (search_terms && search_terms->size)
-         || filebrowser_type == FILEBROWSER_SELECT_DIR
-         || filebrowser_type == FILEBROWSER_SCAN_DIR;
 #if TARGET_OS_IPHONE
    char full_path[PATH_MAX_LENGTH];
    fill_pathname_expand_special(full_path, path, sizeof(full_path));
@@ -2585,10 +2640,9 @@ static int filebrowser_parse(
          if (listed)
          {
             menu_dirwalk_set_refresh_cb(menu_displaylist_dirwalk_refresh);
-            archive_members.individual_names = individual_archive_names;
             walk_status = menu_dirwalk_request_listing(path, archive_exts,
                   archive_sort, MENU_DIRWALK_TAG_FILEBROWSER,
-                  menu_archive_read_listing, &archive_members);
+                  menu_archive_read_listing, &archive_members, search_terms);
             if (walk_status == MENU_DIRWALK_DONE)
             {
                walk_list = &archive_members;
@@ -2635,30 +2689,30 @@ static int filebrowser_parse(
          if (     subsystem
                && (runloop_st->subsystem_current_count > 0)
                && (content_get_subsystem_rom_id() < subsystem->num_roms))
-            walk_status = menu_dirwalk_request_mode(full_path,
+            walk_status = menu_dirwalk_request_search(full_path,
                   filter_ext ? subsystem->roms[content_get_subsystem_rom_id()].valid_extensions : NULL,
                   true, show_hidden_files, true,
                   sort_mode,
-                  walk_tag, &walk_list, false, search_terms);
+                  walk_tag, &walk_list, search_terms);
       }
       else if (filebrowser_type == FILEBROWSER_SELECT_FILE_SESSION)
-         walk_status = menu_dirwalk_request_mode(full_path,
+         walk_status = menu_dirwalk_request_search(full_path,
                filter_ext ? menu_session_setup_supported_exts() : NULL,
                true, show_hidden_files, true,
                MENU_DIRWALK_SORT_DIR_FIRST,
-               walk_tag, &walk_list, false, search_terms);
+               walk_tag, &walk_list, search_terms);
       else if (   type_default == FILE_TYPE_MANUAL_SCAN_DAT
                || type_default == FILE_TYPE_SIDELOAD_CORE)
-         walk_status = menu_dirwalk_request_mode(full_path,
+         walk_status = menu_dirwalk_request_search(full_path,
                exts, true, show_hidden_files, false,
                MENU_DIRWALK_SORT_DIR_FIRST,
-               walk_tag, &walk_list, false, search_terms);
+               walk_tag, &walk_list, search_terms);
       else
-         walk_status = menu_dirwalk_request_mode(full_path,
+         walk_status = menu_dirwalk_request_search(full_path,
                filter_ext ? exts : NULL,
                true, show_hidden_files, true,
                sort_mode,
-               walk_tag, &walk_list, false, search_terms);
+               walk_tag, &walk_list, search_terms);
 
       if (walk_status == MENU_DIRWALK_DONE && walk_list)
          ret = true;
@@ -2756,7 +2810,7 @@ static int filebrowser_parse(
 
    /* An archive with many members shows its first batch and builds the
     * rest in steps, as a large folder does.  The sorted listing goes to
-    * the staged rows, which take its strings over one by one; this
+    * the staged rows, which retain the shared name store. This
     * view borrows its first batch. */
    if (     !cached && path_is_compressed && list_size > MENU_FILEBROWSER_ROW_BATCH * 2
          && (!menu_filebrowser_rows || info_list != &menu_filebrowser_rows->list))
@@ -2771,11 +2825,12 @@ static int filebrowser_parse(
          if (     menu_filebrowser_rows && !menu_filebrowser_rows->requested
                && !menu_filebrowser_rows->source_size)
          {
+            menu_filebrowser_rows->source_matched = source_matched;
             menu_filebrowser_rows->source    = entries;
             menu_filebrowser_rows->source_strings = source_strings;
             /* The archive sort is complete. Both menus can read the
              * same immutable names, even if staging is cancelled. */
-            if (source_strings)
+            if (source_strings && (source_matched || !search_terms || !search_terms->size))
                menu_rows_borrow_strings(info_list, source_strings);
             source_strings = NULL;
             menu_filebrowser_rows->source_size = list_size;
@@ -2890,20 +2945,18 @@ static int filebrowser_parse(
 
    for (i = 0; i < list_size; i++)
    {
-      const char *name;
-      int64_t key;
-      bool have_key;
-      int attr;
       if (cached)
       {
          /* The cache key includes the search, filters and viewer settings.
           * Rebind the saved type without classifying the same path again. */
          const menu_cached_file_t *file = &menu_filebrowser_cached_files(cached)[i];
-         if (filebrowser_append_name(info_list, cached->cached_paths[i], NULL, file->type))
+         bool full = file->extension == MENU_FILE_BROWSER_EXTENSION_STATE_FULL;
+         if (filebrowser_append_name(info_list, cached->cached_paths[i],
+                  NULL, file->type, full, 0, 0))
          {
             size_t idx = info_list->size - 1;
             menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)info_list->list[idx].actiondata;
-            if (cbs)
+            if (!full && cbs)
                cbs->file_extension_state = file->extension;
             if (i == cached->selection)
                cached_row = idx;
@@ -2911,17 +2964,13 @@ static int filebrowser_parse(
          }
          continue;
       }
-      name = entries[i].name;
-      attr = entries[i].type;
-      have_key = metadata && entries[i].has_stat;
-      key = have_key ? entries[i].key.stat : 0;
-      if (filebrowser_append_row(info_list, name,
-               !walk_preview && (!source_strings || source_borrowed)
-                  ? &entries[i].name : NULL, attr,
+      if (filebrowser_append_row(info_list, &entries[i], source_borrowed,
                type_default, type, filebrowser_type,
                builtin_mediaplayer_enable,
                builtin_imageviewer_enable, search_terms,
-               !source_matched && search_terms ? search_terms->size : 0, false) > 0)
+               !source_matched && search_terms ? search_terms->size : 0, false,
+               content_browser && settings, metadata ? &last_date : NULL, sort_mode,
+               settings ? settings->uints.menu_file_browser_extension_display : 0) > 0)
       {
          count++;
          /* Filtered previews grow on demand. Once enough rows survive
@@ -2930,11 +2979,7 @@ static int filebrowser_parse(
          if (walk_preview && count == 16 && content_browser
                && !info_list->strings && i + 1 < list_size)
             menu_rows_set_strings(info_list, 16 * 16);
-         if (have_key)
-            menu_filebrowser_sort_value(info_list, key, sort_mode, &last_date);
       }
-      if (!walk_preview && !source_strings)
-         free(entries[i].name);
    }
 
    if (walk_preview)
@@ -3718,7 +3763,8 @@ static VIDEO_NOINLINE unsigned menu_displaylist_append_installed_cores(
    const char *label = session ? MENU_ENUM_LABEL_DEFERRED_SESSION_CORE_LIST_STR : "";
    enum msg_hash_enums id = session ? MENU_ENUM_LABEL_DEFERRED_SESSION_CORE_LIST
          : MENU_ENUM_LABEL_CORE_MANAGER_ENTRY;
-   unsigned type = session ? FILE_TYPE_CORE : MENU_SETTING_ACTION_CORE_MANAGER_OPTIONS;
+   unsigned type = session ? (unsigned)FILE_TYPE_CORE
+         : (unsigned)MENU_SETTING_ACTION_CORE_MANAGER_OPTIONS;
 
    core_info_get_list(&cores);
    if (!cores || !cores->count)
@@ -3745,19 +3791,9 @@ static VIDEO_NOINLINE unsigned menu_displaylist_append_installed_cores(
       if (session && (!name || !*name))
          name = path_basename_nocompression(core->path);
 
-      if (search && (session || (name && *name)))
-      {
-         size_t j;
-         for (j = 0; j < search->size; j++)
-         {
-            const char *term = search->terms[j];
-            if (*term && !compat_strcasestr_len(name,
-                     term, search->term_bytes[j]))
-               break;
-         }
-         if (j != search->size)
-            continue;
-      }
+      if (search && search->size && (session || (name && *name))
+            && !menu_row_matches(name, search, search->size, false))
+         continue;
 
       /* Rows must survive core list reloads. Pool their owned strings. */
       if (!count && cores->count >= 8)
@@ -5682,6 +5718,24 @@ static VIDEO_NOINLINE unsigned menu_system_info_row(menu_rows_t *list,
    return menu_entries_append_info(list, entry, MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
 }
 
+#ifdef HAVE_RQR
+static unsigned menu_profile_qr_rows(menu_rows_t *list, unsigned profile)
+{
+   static const enum msg_hash_enums labels[] = {
+      MSG_PROFILE_QR_SHARE, MSG_PROFILE_QR_PASTE, MSG_PROFILE_QR_SCAN };
+   unsigned i, count = 0;
+   for (i = 0; i < ARRAY_SIZE(labels); i++)
+      if (menu_entries_append(list, msg_hash_to_str(labels[i]), "", labels[i],
+               MENU_SETTING_QR_SHARE + i, 0, profile, NULL))
+         count++;
+   if (menu_profile_qr_has_undo(profile) &&
+         menu_entries_append(list, msg_hash_to_str(MSG_PROFILE_QR_UNDO), "",
+            MSG_PROFILE_QR_UNDO, MENU_SETTING_QR_UNDO, 0, profile, NULL))
+      count++;
+   return count;
+}
+#endif
+
 static unsigned menu_displaylist_parse_system_info(menu_rows_t *list)
 {
    char entry[NAME_MAX_LENGTH];
@@ -6146,11 +6200,17 @@ static unsigned menu_displaylist_parse_system_info(menu_rows_t *list)
    return count;
 }
 
+/* The index owns its slots. The output rows own the keys. */
+typedef struct menu_playlist_group_slot
+{
+   const char *key;
+} menu_playlist_group_slot_t;
+
 typedef struct menu_playlist_row_ctx
 {
    const char *path_playlist;
    const char *group_filter; /* stack path; staged rows own their snapshot */
-   size_t *group_index;      /* source entry + 1, compared with full keys */
+   menu_playlist_group_slot_t *group_index;
    const void *terms;
    size_t (*sanitization)(char*);
    size_t group_capacity;
@@ -6172,32 +6232,82 @@ static uint32_t menu_playlist_group_hash(const char *key, size_t length)
    return hash;
 }
 
-static bool menu_playlist_group_grow(menu_playlist_row_ctx_t *ctx,
-      playlist_t *playlist)
+static bool menu_playlist_group_grow(menu_playlist_row_ctx_t *ctx)
 {
    size_t i, capacity = ctx->group_capacity ? ctx->group_capacity * 2 : 64;
-   size_t *index;
+   menu_playlist_group_slot_t *index;
    if (capacity < ctx->group_capacity || capacity > (size_t)-1 / sizeof(*index))
       return false;
-   if (!(index = (size_t*)calloc(capacity, sizeof(*index))))
+   if (!(index = (menu_playlist_group_slot_t*)calloc(capacity, sizeof(*index))))
       return false;
    for (i = 0; i < ctx->group_capacity; i++)
-      if (ctx->group_index[i])
+      if (ctx->group_index[i].key)
       {
-         const struct playlist_entry *entry;
-         const char *key;
-         size_t length, slot;
-         playlist_get_index(playlist, ctx->group_index[i] - 1, &entry);
-         key = playlist_entry_group_key(playlist, entry, ctx->group_mode, &length);
-         slot = menu_playlist_group_hash(key, length) & (capacity - 1);
-         while (index[slot])
+         const char *key = ctx->group_index[i].key;
+         size_t slot = menu_playlist_group_hash(key, strlen(key)) & (capacity - 1);
+         while (index[slot].key)
             slot = (slot + 1) & (capacity - 1);
          index[slot] = ctx->group_index[i];
       }
-   free(ctx->group_index);
+   free((void*)ctx->group_index);
    ctx->group_index = index;
    ctx->group_capacity = capacity;
    return true;
+}
+
+static int menu_playlist_append_group(menu_rows_t *info_list,
+      playlist_t *playlist, const struct playlist_entry *entry, size_t i,
+      menu_playlist_row_ctx_t *ctx)
+{
+   size_t length;
+   const char *key = playlist_entry_group_key(playlist, entry,
+         ctx->group_mode, &length);
+   size_t j, slot;
+   const char *owned_key, *title;
+   size_t title_length = length;
+   if (ctx->group_count >= ctx->group_capacity / 2
+         && !menu_playlist_group_grow(ctx))
+      return -1;
+   slot = menu_playlist_group_hash(key, length) & (ctx->group_capacity - 1);
+   while (ctx->group_index[slot].key)
+   {
+      const char *other = ctx->group_index[slot].key;
+      if (!strncmp(key, other, length) && !other[length])
+         return 0;
+      slot = (slot + 1) & (ctx->group_capacity - 1);
+   }
+   /* A folder's identity must survive a playlist edit/refresh.
+    * Copy its borrowed key once into the row's string owner. */
+   owned_key = menu_string_store_dup_len(info_list->strings, key, length);
+   if (!owned_key)
+      return -1;
+   title = owned_key;
+   if (!length)
+      title = msg_hash_to_str(ctx->group_mode == PLAYLIST_VIEW_GROUP_FOLDER
+            ? MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_NO_FOLDER
+            : MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_UNKNOWN);
+   else if (ctx->group_mode == PLAYLIST_VIEW_GROUP_FOLDER)
+   {
+      for (j = 0; j < length; j++)
+         if ((owned_key[j] == '/' || owned_key[j] == '\\') && j + 1 < length)
+            title = owned_key + j + 1;
+   }
+   else if (ctx->group_mode == PLAYLIST_VIEW_GROUP_SYSTEM
+         && length > 4 && !strcmp(owned_key + length - 4, ".lpl"))
+   {
+      title_length -= 4;
+      title = menu_string_store_dup_len(info_list->strings,
+            owned_key, title_length);
+      if (!title)
+         return -1;
+   }
+   if (!menu_entries_append(info_list, title, owned_key,
+            MENU_ENUM_LABEL_PLAYLIST_VIEW_FOLDER, FILE_TYPE_DIRECTORY,
+            0, i, NULL))
+      return -1;
+   ctx->group_index[slot].key = owned_key;
+   ctx->group_count++;
+   return 1;
 }
 
 /* One playlist entry as a menu row: 1 appended, 0 filtered out by the
@@ -6212,6 +6322,23 @@ static int menu_displaylist_playlist_row(menu_rows_t *info_list,
 
    /* Read playlist entry */
    playlist_get_index(playlist, i, &entry);
+
+   /* Only a search needs game titles on the group overview. Inside a
+    * group, reject unrelated games before formatting their titles. */
+   if (ctx->group_mode != PLAYLIST_VIEW_GROUP_NONE)
+   {
+      if (ctx->group_filter)
+      {
+         size_t length;
+         const char *key = playlist_entry_group_key(playlist, entry,
+               ctx->group_mode, &length);
+         if (ctx->group_filter_length != length
+               || memcmp(ctx->group_filter, key, length))
+            return 0;
+      }
+      else if (!ctx->term_count)
+         return menu_playlist_append_group(info_list, playlist, entry, i, ctx);
+   }
 
    if (entry->path && *entry->path)
    {
@@ -6283,72 +6410,8 @@ static int menu_displaylist_playlist_row(menu_rows_t *info_list,
    if (ctx->term_count && !menu_row_matches(lbl, ctx->terms,
             ctx->term_count, ctx->packed))
       return 0;
-   if (ctx->group_mode != PLAYLIST_VIEW_GROUP_NONE)
-   {
-      size_t length;
-      const char *key = playlist_entry_group_key(playlist, entry,
-            ctx->group_mode, &length);
-      if (ctx->group_filter)
-      {
-         if (ctx->group_filter_length != length
-               || memcmp(ctx->group_filter, key, length))
-            return 0;
-      }
-      else
-      {
-         size_t j, slot;
-         const char *owned_key, *title;
-         size_t title_length = length;
-         if (ctx->group_count >= ctx->group_capacity / 2
-               && !menu_playlist_group_grow(ctx, playlist))
-            return -1;
-         slot = menu_playlist_group_hash(key, length) & (ctx->group_capacity - 1);
-         while (ctx->group_index[slot])
-         {
-            size_t other_length;
-            const struct playlist_entry *other;
-            const char *other_key;
-            playlist_get_index(playlist, ctx->group_index[slot] - 1, &other);
-            other_key = playlist_entry_group_key(playlist, other,
-                  ctx->group_mode, &other_length);
-            if (other_length == length && !memcmp(key, other_key, length))
-               return 0;
-            slot = (slot + 1) & (ctx->group_capacity - 1);
-         }
-         /* A folder's identity must survive a playlist edit/refresh.
-          * Copy its borrowed key once into the row's string owner. */
-         owned_key = menu_string_store_dup_len(info_list->strings, key, length);
-         if (!owned_key)
-            return -1;
-         title = owned_key;
-         if (!length)
-            title = msg_hash_to_str(ctx->group_mode == PLAYLIST_VIEW_GROUP_FOLDER
-                  ? MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_NO_FOLDER
-                  : MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_UNKNOWN);
-         else if (ctx->group_mode == PLAYLIST_VIEW_GROUP_FOLDER)
-         {
-            for (j = 0; j < length; j++)
-               if ((owned_key[j] == '/' || owned_key[j] == '\\') && j + 1 < length)
-                  title = owned_key + j + 1;
-         }
-         else if (ctx->group_mode == PLAYLIST_VIEW_GROUP_SYSTEM
-               && length > 4 && !strcmp(owned_key + length - 4, ".lpl"))
-         {
-            title_length -= 4;
-            title = menu_string_store_dup_len(info_list->strings,
-                  owned_key, title_length);
-            if (!title)
-               return -1;
-         }
-         if (!menu_entries_append(info_list, title, owned_key,
-                  MENU_ENUM_LABEL_PLAYLIST_VIEW_FOLDER, FILE_TYPE_DIRECTORY,
-                  0, i, NULL))
-            return -1;
-         ctx->group_index[slot] = i + 1;
-         ctx->group_count++;
-         return 1;
-      }
-   }
+   if (ctx->group_mode != PLAYLIST_VIEW_GROUP_NONE && !ctx->group_filter)
+      return menu_playlist_append_group(info_list, playlist, entry, i, ctx);
    /* A filtered list grows with its matches. At a growth boundary,
     * reserve only the rows still possible if normal growth would
     * exceed that bound. */
@@ -6505,7 +6568,7 @@ typedef struct menu_staged_rows
 } menu_staged_rows_t;
 
 static menu_staged_rows_t *menu_staged_rows;
-static menu_rows_t *menu_staged_rows_retired;
+static menu_staged_rows_t *menu_staged_rows_retired;
 
 static void menu_staged_rows_retire(void)
 {
@@ -6513,29 +6576,25 @@ static void menu_staged_rows_retire(void)
    if (!rows)
       return;
    menu_staged_rows = NULL;
-   /* A list too large to free in a frame goes back a batch a frame. */
+   free((void*)rows->ctx.group_index);
+   /* Keep the original owner until the last batch is reaped. */
    if (!menu_staged_rows_retired && rows->list.size)
    {
-      menu_rows_t *list = (menu_rows_t*)malloc(sizeof(*list));
-      if (list)
-      {
-         *list = rows->list;
-         menu_staged_rows_retired = list;
-         memset(&rows->list, 0, sizeof(rows->list));
-      }
+      menu_staged_rows_retired = rows;
+      return;
    }
    menu_rows_deinitialize(&rows->list);
-   free(rows->ctx.group_index);
    free(rows);
 }
 
 static void menu_staged_rows_reap(void)
 {
-   menu_rows_t *list = menu_staged_rows_retired;
+   menu_rows_t *list;
    retro_perf_tick_t mark;
    unsigned n = 0;
-   if (!list)
+   if (!menu_staged_rows_retired)
       return;
+   list = &menu_staged_rows_retired->list;
    mark = CPU_FEATURES_MARK();
    while (list->size && n++ < MENU_STAGED_ROW_FRAME_MAX)
    {
@@ -6546,7 +6605,7 @@ static void menu_staged_rows_reap(void)
    if (!list->size)
    {
       menu_rows_deinitialize(list);
-      free(list);
+      free(menu_staged_rows_retired);
       menu_staged_rows_retired = NULL;
    }
 }
@@ -6628,8 +6687,8 @@ static int menu_staged_rows_take(menu_rows_t *info_list, uint8_t kind)
       menu_entries_clear(info_list);
       menu_rows_deinitialize(info_list);
       *info_list = rows->list;
-      memset(&rows->list, 0, sizeof(rows->list));
-      menu_staged_rows_retire();
+      menu_staged_rows = NULL;
+      free(rows);
       return count;
    }
    menu_staged_rows_retire();
@@ -6689,11 +6748,18 @@ static unsigned menu_staged_rows_first_batch(menu_staged_rows_t *rows,
    menu_rows_set_strings(info_list, MENU_FILEBROWSER_ROW_BATCH * 64);
    if (!rows->ctx.term_count)
       menu_rows_reserve(info_list, MENU_FILEBROWSER_ROW_BATCH + 1);
+   /* The staged list needs its own rows, but leading nonmatches are
+    * final for this snapshot. Retry failed appends as before. */
    for (i = 0; i < MENU_FILEBROWSER_ROW_BATCH; i++)
-      if (menu_staged_rows_row(rows, info_list, i, &shared_label) > 0)
+   {
+      int result = menu_staged_rows_row(rows, info_list, i, &shared_label);
+      if (result > 0)
          count++;
+      else if (!result && rows->index == i)
+         rows->index++;
+   }
    if (rows->ctx.group_index)
-      memset(rows->ctx.group_index, 0,
+      memset((void*)rows->ctx.group_index, 0,
             rows->ctx.group_capacity * sizeof(*rows->ctx.group_index));
    rows->ctx.group_count = 0;
    if (rows->kind != MENU_STAGED_ROWS_PLAYLIST
@@ -6724,6 +6790,9 @@ static void menu_staged_rows_step(menu_staged_rows_t *rows)
    }
    if (rows->index < rows->size)
       return;
+   /* Only the output rows survive publication. */
+   free((void*)rows->ctx.group_index);
+   rows->ctx.group_index = NULL;
    rows->ready = true;
    menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
                                |  MENU_ST_FLAG_PREVENT_POPULATE;
@@ -6924,8 +6993,12 @@ static int menu_displaylist_parse_playlist(
                   playlist, list_size, reserve,
                   dynamic_name ? path_playlist : NULL, search_terms)))
       {
-         playlist_lend_strings(playlist, &rows->list);
-         playlist_lend_strings(playlist, info_list);
+         /* Group overviews only publish their own keys and titles. */
+         if (ctx.group_mode == PLAYLIST_VIEW_GROUP_NONE || ctx.group_filter)
+         {
+            playlist_lend_strings(playlist, &rows->list);
+            playlist_lend_strings(playlist, info_list);
+         }
          rows->ctx = ctx;
          if (ctx.group_filter)
             rows->ctx.group_filter = rows->stack_path;
@@ -6952,7 +7025,8 @@ static int menu_displaylist_parse_playlist(
 
       /* Generated titles and edited strings still need list storage. */
       menu_rows_set_strings(info_list, reserve * 64);
-      playlist_lend_strings(playlist, info_list);
+      if (ctx.group_mode == PLAYLIST_VIEW_GROUP_NONE || ctx.group_filter)
+         playlist_lend_strings(playlist, info_list);
       if (reserve)
          menu_rows_reserve(info_list, reserve);
       for (i = first_row; i < list_size; i++)
@@ -6960,7 +7034,7 @@ static int menu_displaylist_parse_playlist(
             count++;
       if (view_sort != PLAYLIST_VIEW_SORT_ORIGINAL)
          menu_displaylist_playlist_view_sort_mode(info_list, (size_t)-1, view_sort);
-      free(ctx.group_index);
+      free((void*)ctx.group_index);
    }
    return count;
 }
@@ -7477,7 +7551,7 @@ VIDEO_NOINLINE int menu_displaylist_parse_settings_enum(
       bool time_to_exit             = false;
       const char *short_description = setting->short_description;
       const char *name              = setting->name;
-      enum setting_type type        = setting->type;
+      enum setting_type type        = (enum setting_type)setting->type;
       int type_flags                = 0;
 
       switch (parse_type)
@@ -9043,8 +9117,8 @@ static unsigned menu_displaylist_parse_playlist_files(menu_rows_t *list,
          : MENU_DIRWALK_TAG_ADD_TO_PLAYLIST;
    enum menu_dirwalk_status walk_status;
    enum msg_hash_enums action = MENU_ENUM_LABEL_PL_THUMBNAILS_UPDATER_ENTRY;
-   unsigned item_type = thumbnails ? FILE_TYPE_DOWNLOAD_PL_THUMBNAIL_CONTENT
-         : MENU_SETTING_ACTION;
+   unsigned item_type = thumbnails ? (unsigned)FILE_TYPE_DOWNLOAD_PL_THUMBNAIL_CONTENT
+         : (unsigned)MENU_SETTING_ACTION;
    unsigned count = 0;
    size_t i;
 
@@ -10604,13 +10678,6 @@ bool menu_displaylist_process(menu_displaylist_info_t *info)
             MENU_ENUM_LABEL_START_VIDEO_PROCESSOR,
             MENU_SETTING_ACTION);
 #endif
-#if defined(HAVE_NETWORKING) && defined(HAVE_NETWORKGAMEPAD)
-      menu_displaylist_append_message(info_list,
-            MENU_ENUM_LABEL_VALUE_START_NET_RETROPAD,
-            MENU_ENUM_LABEL_START_NET_RETROPAD_STR,
-            MENU_ENUM_LABEL_START_NET_RETROPAD,
-            MENU_SETTING_ACTION);
-#endif
    }
 
    /* Clear before the refresh clamps: clamping a stale cursor first
@@ -11252,6 +11319,23 @@ static unsigned menu_displaylist_netplay_refresh_rooms(menu_rows_t *list)
          MENU_ENUM_LABEL_NETPLAY_REFRESH_LAN);
 #endif
 
+#ifdef HAVE_RQR
+   if (net_st->host_room.id > 0 && netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_SERVER, NULL))
+   {
+      if (menu_entries_append(list, msg_hash_to_str(MSG_PROFILE_QR_INVITE), "",
+               MSG_PROFILE_QR_INVITE, MENU_SETTING_QR_SHARE, 0, MSG_PROFILE_QR_INVITE, NULL))
+         count++;
+   }
+   else
+   {
+      if (menu_entries_append(list, msg_hash_to_str(MSG_PROFILE_QR_JOIN_PASTE), "",
+               MSG_PROFILE_QR_JOIN_PASTE, MENU_SETTING_QR_PASTE, 0, MSG_PROFILE_QR_INVITE, NULL))
+         count++;
+      if (menu_entries_append(list, msg_hash_to_str(MSG_PROFILE_QR_JOIN_SCAN), "",
+               MSG_PROFILE_QR_JOIN_SCAN, MENU_SETTING_QR_SCAN, 0, MSG_PROFILE_QR_INVITE, NULL))
+         count++;
+   }
+#endif
    core_info_get_list(&coreinfos);
 
    msg_int_nc       = msg_hash_to_str(MSG_INTERNET_NOT_CONNECTABLE);
@@ -11699,6 +11783,70 @@ static VIDEO_NOINLINE unsigned menu_displaylist_parse_build_list(
 static enum msg_hash_enums picker_target;
 static unsigned picker_rgb;
 
+/* Resolve selection and draft on the menu thread. Only the resulting
+ * color and visibility travel to the renderer. */
+bool menu_volume_preview(video_frame_info_t *frame)
+{
+   struct menu_state *menu = menu_state_get_ptr();
+   const menu_rows_t *rows;
+   const menu_file_list_cbs_t *cbs;
+   size_t i = menu->selection_ptr;
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+   if (menu_widget_placement_preview(frame))
+      return frame->widget_volume_placing;
+#endif
+   if (!menu->entries.list)
+      goto inactive;
+   rows = MENU_LIST_GET_SELECTION(menu->entries.list, 0);
+   if (!rows || i >= rows->size)
+      goto inactive;
+   cbs = (const menu_file_list_cbs_t*)rows->list[i].actiondata;
+   if (!cbs)
+      goto inactive;
+   switch (cbs->enum_idx)
+   {
+      case MENU_ENUM_LABEL_WIDGET_VOLUME_POSITION:
+      case MENU_ENUM_LABEL_WIDGET_VOLUME_HEIGHT:
+      case MENU_ENUM_LABEL_WIDGET_VOLUME_ROUNDING:
+      case MENU_ENUM_LABEL_WIDGET_VOLUME_RED:
+      case MENU_ENUM_LABEL_WIDGET_VOLUME_GREEN:
+      case MENU_ENUM_LABEL_WIDGET_VOLUME_BLUE:
+      case MENU_ENUM_LABEL_VALUE_PICKER_VOLUME:
+         break;
+      default:
+         if (cbs->enum_idx >= MENU_ENUM_LABEL_VALUE_PICKER_PALETTE &&
+               cbs->enum_idx <= MENU_ENUM_LABEL_VALUE_PICKER_APPLY &&
+               picker_target == MENU_ENUM_LABEL_VALUE_PICKER_VOLUME)
+         {
+            frame->widget_volume_color = menu_grid_preview(&picker_rgb);
+            break;
+         }
+         goto inactive;
+   }
+
+   /* A permanent sample can obscure the selected row or the footer.
+    * Restart on actual edits or focus changes, not redraws. */
+   if (!menu->volume_preview_until ||
+         menu->volume_preview_row != (unsigned)cbs->enum_idx ||
+         menu->volume_preview_color != frame->widget_volume_color ||
+         menu->volume_preview_position != frame->widget_volume_position ||
+         menu->volume_preview_height != frame->widget_volume_height ||
+         menu->volume_preview_rounding != frame->widget_volume_rounding)
+   {
+      menu->volume_preview_row      = (unsigned)cbs->enum_idx;
+      menu->volume_preview_color    = frame->widget_volume_color;
+      menu->volume_preview_position = frame->widget_volume_position;
+      menu->volume_preview_height   = frame->widget_volume_height;
+      menu->volume_preview_rounding = frame->widget_volume_rounding;
+      menu->volume_preview_until    = menu->current_time_us + 2000000;
+   }
+   return menu->current_time_us < menu->volume_preview_until;
+
+inactive:
+   menu->volume_preview_until = 0;
+   return false;
+}
+
 static unsigned picker_byte(float channel)
 {
    if (!(channel > 0.0f))
@@ -11715,6 +11863,10 @@ static unsigned picker_read(enum msg_hash_enums id)
          return (picker_byte(s->floats.video_msg_color_r) << 16)
               | (picker_byte(s->floats.video_msg_color_g) << 8)
               | picker_byte(s->floats.video_msg_color_b);
+      case MENU_ENUM_LABEL_VALUE_PICKER_VOLUME:
+         return ((s->uints.widget_volume_red & 255) << 16)
+              | ((s->uints.widget_volume_green & 255) << 8)
+              | (s->uints.widget_volume_blue & 255);
       case MENU_ENUM_LABEL_VALUE_PICKER_BACKGROUND:
          return ((s->uints.video_msg_bgcolor_red & 255) << 16)
               | ((s->uints.video_msg_bgcolor_green & 255) << 8)
@@ -11759,6 +11911,11 @@ static int picker_apply(const char *path, const char *label, unsigned type,
          s->floats.video_msg_color_r = r / 255.0f;
          s->floats.video_msg_color_g = g / 255.0f;
          s->floats.video_msg_color_b = b / 255.0f;
+         break;
+      case MENU_ENUM_LABEL_VALUE_PICKER_VOLUME:
+         s->uints.widget_volume_red   = r;
+         s->uints.widget_volume_green = g;
+         s->uints.widget_volume_blue  = b;
          break;
       case MENU_ENUM_LABEL_VALUE_PICKER_BACKGROUND:
          s->uints.video_msg_bgcolor_red   = r;
@@ -11960,7 +12117,7 @@ static size_t picker_value(menu_rows_t *list, unsigned *w, unsigned type,
 {
    const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
          list->list[i].actiondata;
-   enum msg_hash_enums id = cbs->enum_idx;
+   enum msg_hash_enums id = (enum msg_hash_enums)cbs->enum_idx;
    bool channel = id >= MENU_ENUM_LABEL_VALUE_PICKER_RED && id <= MENU_ENUM_LABEL_VALUE_PICKER_BLUE;
    if (len2)
       strlcpy(s2, path, len2);
@@ -11984,6 +12141,51 @@ static bool picker_row(menu_rows_t *list, enum msg_hash_enums id)
       return false;
    switch (id)
    {
+#if defined(HAVE_GFX_WIDGETS) && defined(HAVE_OVERLAY)
+      case MSG_EDIT_MEDIA_CONTROLS:
+         cbs->action_ok = menu_media_placement_open;
+         return true;
+      case MSG_EDIT_TRACKER_WIDGET:
+         cbs->action_ok = menu_tracker_placement_open;
+         return true;
+      case MSG_EDIT_UNLOCK_WIDGET:
+         cbs->action_ok = menu_unlock_placement_open;
+         return true;
+      case MSG_EDIT_SCREENSHOT_WIDGET:
+         cbs->action_ok = menu_shot_placement_open;
+         return true;
+      case MSG_EDIT_LOAD_WIDGET:
+         cbs->action_ok = menu_load_placement_open;
+         return true;
+      case MSG_EDIT_NOTIFICATION_STACK:
+         cbs->action_ok = menu_notification_placement_open;
+         return true;
+      case MSG_EDIT_PLAYBACK_WIDGET:
+         cbs->action_ok = menu_playback_placement_open;
+         return true;
+      case MSG_EDIT_STATUS_WIDGET:
+         cbs->action_ok = menu_status_placement_open;
+         return true;
+      case MSG_EDIT_STATS_WIDGET:
+         cbs->action_ok = menu_stats_placement_open;
+         return true;
+      case MSG_EDIT_CORE_MESSAGE:
+         cbs->action_ok = menu_core_message_placement_open;
+         return true;
+#endif
+      case MSG_EDIT_VOLUME_WIDGET:
+#if defined(HAVE_GFX_WIDGETS) && defined(HAVE_OVERLAY)
+         if (menu_grid_supported())
+         {
+            cbs->action_ok = menu_widget_placement_open;
+            return true;
+         }
+#endif
+         /* Drivers without a canvas retain the parameter list. */
+         /* fall through */
+      case MSG_VOLUME_WIDGET_PARAMETERS:
+         cbs->action_ok = picker_open;
+         return true;
       case MENU_ENUM_LABEL_VALUE_PICKER_APPLY:
          cbs->action_ok = picker_apply;
          return true;
@@ -12011,6 +12213,28 @@ static bool picker_row(menu_rows_t *list, enum msg_hash_enums id)
    }
    return true;
 }
+
+#ifdef HAVE_GFX_WIDGETS
+static int volume_editor_list(menu_displaylist_info_t *info)
+{
+   settings_t *settings = config_get_ptr();
+   menu_rows_t *list = info->list;
+   menu_entries_clear(list);
+   MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list, MENU_ENUM_LABEL_WIDGET_VOLUME_POSITION, PARSE_ONLY_UINT, false);
+   MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list, MENU_ENUM_LABEL_WIDGET_VOLUME_HEIGHT, PARSE_ONLY_UINT, false);
+   MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list, MENU_ENUM_LABEL_WIDGET_VOLUME_ROUNDING, PARSE_ONLY_UINT, false);
+   picker_row(list, MENU_ENUM_LABEL_VALUE_PICKER_VOLUME);
+   info->flags |= MD_FLAG_NEED_REFRESH | MD_FLAG_NEED_PUSH;
+   return menu_displaylist_process(info) ? 0 : -1;
+}
+
+static int volume_editor_title(const char *path, const char *label, unsigned type,
+      char *s, size_t len)
+{
+   strlcpy(s, msg_hash_to_str(MSG_VOLUME_WIDGET_PARAMETERS), len);
+   return 1;
+}
+#endif
 
 static int picker_list(menu_displaylist_info_t *info)
 {
@@ -12045,18 +12269,31 @@ static int picker_open(const char *path, const char *label, unsigned type,
    menu_rows_t *stack = MENU_LIST_GET(lists, 0);
    menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)list->list[idx].actiondata;
    menu_displaylist_info_t info;
-   picker_target = cbs->enum_idx;
-   picker_rgb    = picker_read(picker_target);
+   bool volume_editor = cbs->enum_idx == MSG_EDIT_VOLUME_WIDGET
+                     || cbs->enum_idx == MSG_VOLUME_WIDGET_PARAMETERS;
+   if (!volume_editor)
+   {
+      picker_target = (enum msg_hash_enums)cbs->enum_idx;
+      picker_rgb    = picker_read(picker_target);
+   }
    menu_picker_tracks_clear();
    menu_displaylist_info_init(&info);
    info.list          = stack;
    info.type          = type;
    info.directory_ptr = idx;
-   info.label         = (char*)"color_picker";
+   info.label         = (char*)(volume_editor ? "volume_editor" : "color_picker");
    info.path          = (char*)path;
    if (!menu_displaylist_ctl(DISPLAYLIST_GENERIC, &info, config_get_ptr()))
       return -1;
    cbs = (menu_file_list_cbs_t*)stack->list[stack->size - 1].actiondata;
+#ifdef HAVE_GFX_WIDGETS
+   if (volume_editor)
+   {
+      cbs->action_deferred_push = volume_editor_list;
+      cbs->action_get_title     = volume_editor_title;
+      return menu_displaylist_process(&info) ? 0 : -1;
+   }
+#endif
    cbs->action_deferred_push = picker_list;
    cbs->action_get_title     = picker_title;
    return menu_displaylist_process(&info) ? 0 : -1;
@@ -12070,11 +12307,41 @@ static VIDEO_NOINLINE unsigned menu_displaylist_parse_selective_list(
    unsigned i, count = 0;
    for (i = 0; i < n; i++)
    {
+#if defined(HAVE_GFX_WIDGETS) && defined(HAVE_OVERLAY) && defined(HAVE_SCREENSHOTS)
+      if (!include_everything && rows[i].checked
+            && rows[i].enum_idx == MENU_ENUM_LABEL_NOTIFICATION_SHOW_SCREENSHOT_DURATION
+            && list == MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0)
+            && menu_grid_supported() && picker_row(list, MSG_EDIT_SCREENSHOT_WIDGET))
+         count++;
+#endif
       if (!include_everything && rows[i].checked && i + 2 < n)
       {
          enum msg_hash_enums id = MSG_UNKNOWN;
          switch (rows[i].enum_idx)
          {
+#ifdef HAVE_GFX_WIDGETS
+#ifdef HAVE_OVERLAY
+            case MENU_ENUM_LABEL_WIDGET_LOAD_POSITION:
+               if (menu_grid_supported())
+                  id = MSG_EDIT_LOAD_WIDGET;
+               break;
+            case MENU_ENUM_LABEL_WIDGET_NOTIFICATION_POSITION:
+               if (menu_grid_supported())
+                  id = MSG_EDIT_NOTIFICATION_STACK;
+               break;
+            case MENU_ENUM_LABEL_WIDGET_CORE_MESSAGE_POSITION:
+               if (menu_grid_supported())
+                  id = MSG_EDIT_CORE_MESSAGE;
+               break;
+#endif
+            case MENU_ENUM_LABEL_WIDGET_VOLUME_POSITION:
+               if (i + 5 < n && rows[i+5].enum_idx == MENU_ENUM_LABEL_WIDGET_VOLUME_BLUE)
+                  id = MSG_EDIT_VOLUME_WIDGET;
+               break;
+#endif
+            case MENU_ENUM_LABEL_WIDGET_VOLUME_RED:
+               id = MENU_ENUM_LABEL_VALUE_PICKER_VOLUME;
+               break;
             case MENU_ENUM_LABEL_VIDEO_MESSAGE_COLOR_RED:
                id = MENU_ENUM_LABEL_VALUE_PICKER_NOTIFICATION;
                break;
@@ -12099,11 +12366,18 @@ static VIDEO_NOINLINE unsigned menu_displaylist_parse_selective_list(
                && list == MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0)
                && picker_row(list, id))
          {
-            i += 2;
+            if (id != MSG_EDIT_CORE_MESSAGE && id != MSG_EDIT_NOTIFICATION_STACK
+                  && id != MSG_EDIT_LOAD_WIDGET)
+               i += id == MSG_EDIT_VOLUME_WIDGET ? 5 : 2;
             if (!count)
                menu_displaylist_reserve_settings_rows(list, n - i - 1,
                      settings->bools.menu_show_advanced_settings);
             count++;
+#if defined(HAVE_GFX_WIDGETS) && defined(HAVE_OVERLAY)
+            if (id == MSG_EDIT_VOLUME_WIDGET && settings->bools.menu_show_advanced_settings
+                  && menu_grid_supported() && picker_row(list, MSG_VOLUME_WIDGET_PARAMETERS))
+               count++;
+#endif
             continue;
          }
       }
@@ -12860,6 +13134,163 @@ unsigned menu_displaylist_build_list(
          }
          break;
 #ifdef HAVE_NETWORKING
+#ifdef HAVE_REMOTE_RETROPAD
+      case DISPLAYLIST_REMOTE_PAD_MENU:
+      {
+         char text[NAME_MAX_LENGTH];
+         char endpoint[80];
+         for (i = 0; i < ARRAY_SIZE(settings->arrays.remote_pad_recent); i++)
+         {
+            const char *address = settings->arrays.remote_pad_recent[i];
+            const char *name = settings->arrays.remote_pad_names[i];
+            if (!*address)
+               continue;
+            if (*name)
+               snprintf(endpoint, sizeof(endpoint), "%s (%s)", name, address);
+            snprintf(text, sizeof(text), msg_hash_to_str(MSG_REMOTE_PAD_RECENT),
+                  *name ? endpoint : address);
+            if (menu_entries_append(list, text, "", MSG_REMOTE_PAD_RECENT,
+                     MENU_SETTING_ACTION, 0, i, NULL))
+               count++;
+         }
+         count += menu_entries_append_action(list, MSG_REMOTE_PAD_FIND,
+               "remote_pad_find", MSG_REMOTE_PAD_FIND);
+         for (i = 0; ; i++)
+         {
+            unsigned player;
+            const char *name = input_remote_pad_found_name(i);
+            const char *address = input_remote_pad_found(i, &player);
+            if (!address)
+               break;
+            if (*name)
+               snprintf(endpoint, sizeof(endpoint), "%s (%s)", name, address);
+            snprintf(text, sizeof(text), msg_hash_to_str(MSG_REMOTE_PAD_NEARBY),
+                  player, *name ? endpoint : address);
+            if (menu_entries_append(list, text, "", MSG_REMOTE_PAD_NEARBY,
+                     MENU_SETTING_ACTION, 0, i, NULL))
+               count++;
+         }
+         count += menu_entries_append_action(list, MSG_REMOTE_PAD_ADDRESS,
+               "remote_pad_address", MSG_REMOTE_PAD_ADDRESS);
+#ifdef HAVE_RQR
+         count += menu_entries_append_action(list, MSG_REMOTE_PAD_SCAN,
+               "remote_pad_scan", MSG_REMOTE_PAD_SCAN);
+#endif
+#ifdef HAVE_OVERLAY
+         {
+            const char *path = settings->paths.remote_pad_overlay;
+            const struct overlay_builtin_pad *pad = overlay_builtin_find(
+                  path);
+            snprintf(text, sizeof(text), "%s (%s)", msg_hash_to_str(MSG_REMOTE_PAD_LAYOUT),
+                  !*path ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUTO) :
+                  pad ? pad->name : path_basename(path));
+            if (menu_entries_append(list, text, msg_hash_to_str(MSG_REMOTE_PAD_LAYOUT),
+                     MSG_REMOTE_PAD_LAYOUT, MENU_SETTING_ACTION, 0, 0, NULL))
+               count++;
+            count += menu_entries_append_action(list, MENU_ENUM_LABEL_VALUE_OVERLAY_EDITOR,
+                  "remote_pad_editor", MENU_ENUM_LABEL_OVERLAY_EDITOR);
+            if (input_driver_has_keypress_vibrate())
+               count += menu_displaylist_add_setting(list, settings,
+                     MENU_ENUM_LABEL_VIBRATE_ON_KEYPRESS, PARSE_ONLY_BOOL, false);
+         }
+#endif
+         count += menu_entries_append_action(list, MSG_REMOTE_PAD_RECEIVE,
+               msg_hash_to_str(MSG_REMOTE_PAD_RECEIVE), MSG_REMOTE_PAD_RECEIVE);
+         if (*settings->arrays.remote_pad_auto || *settings->arrays.remote_pad_recent[0])
+         {
+            const char *target = settings->arrays.remote_pad_auto;
+            enum msg_hash_enums id = *target ? MSG_REMOTE_PAD_AUTO_OFF : MSG_REMOTE_PAD_AUTO_ON;
+            snprintf(text, sizeof(text), msg_hash_to_str(id),
+                  *target ? target : settings->arrays.remote_pad_recent[0]);
+            if (menu_entries_append(list, text, "", id, MENU_SETTING_ACTION, 0, 0, NULL))
+               count++;
+            count += menu_entries_append_action(list, MSG_REMOTE_PAD_FORGET,
+                  "remote_pad_forget", MSG_REMOTE_PAD_FORGET);
+         }
+         break;
+      }
+#ifdef HAVE_OVERLAY
+      case DISPLAYLIST_REMOTE_PAD_LAYOUT:
+      {
+         const char *selected = settings->paths.remote_pad_overlay;
+
+         if (*settings->paths.path_overlay)
+            count += menu_entries_append_action(list, MSG_REMOTE_PAD_CURRENT,
+                  "remote_pad_current", MSG_REMOTE_PAD_CURRENT);
+         for (i = 0; i <= ARRAY_SIZE(overlay_builtin_pads); i++)
+            if (menu_entries_append(list, i ? overlay_builtin_pads[i - 1].name :
+                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUTO),
+                     "", MSG_REMOTE_PAD_CURRENT, MENU_SETTING_ACTION, 0, i + 1, NULL))
+            {
+               if (i ? string_is_equal(selected, overlay_builtin_pads[i - 1].path) : !*selected)
+               {
+                  menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
+                        list->list[count].actiondata;
+                  if (cbs)
+                     cbs->checked = true;
+                  menu_st->selection_ptr = count;
+               }
+               count++;
+            }
+         break;
+      }
+#endif
+      case DISPLAYLIST_REMOTE_PAD_RECEIVE:
+      {
+         char text[NAME_MAX_LENGTH];
+#ifdef HAVE_IFINFO
+         net_ifinfo_t interfaces = {0};
+         if (network_init())
+            net_ifinfo_new(&interfaces);
+#endif
+         snprintf(text, sizeof(text), "%s%s%s", msg_hash_to_str(MSG_REMOTE_PAD_NAME),
+               *settings->arrays.remote_pad_name ? "  " : "", settings->arrays.remote_pad_name);
+         if (menu_entries_append(list, text, "", MSG_REMOTE_PAD_NAME, MENU_SETTING_ACTION, 0, 0, NULL))
+            count++;
+         count += menu_entries_append_info(list, msg_hash_to_str(MSG_REMOTE_PAD_TRUST),
+               MENU_ENUM_LABEL_NETWORK_INFO_ENTRY, 0);
+         for (i = 0; i < settings->uints.input_max_users && i < MAX_USERS; i++)
+         {
+            unsigned port = settings->uints.network_remote_base_port + i;
+            uint32_t address;
+            bool heard;
+            bool active = input_remote_info(i, &port, &address, &heard);
+            enum msg_hash_enums id = active ? MSG_REMOTE_PAD_DISABLE : MSG_REMOTE_PAD_ENABLE;
+            snprintf(text, sizeof(text), msg_hash_to_str(id), i + 1, port);
+            if (menu_entries_append(list, text, "", id, MENU_SETTING_ACTION, 0, i, NULL))
+               count++;
+#ifdef HAVE_IFINFO
+            if (active)
+            {
+               size_t j;
+               for (j = 0; j < interfaces.size; j++)
+               {
+                  char endpoint[32];
+                  const char *host = interfaces.entries[j].host;
+                  if (!*host || strchr(host, ':') || !strncmp(host, "127.", 4)
+                        || !strcmp(host, "0.0.0.0"))
+                     continue;
+                  snprintf(endpoint, sizeof(endpoint), "%.15s:%u", host, port);
+                  snprintf(text, sizeof(text), msg_hash_to_str(MSG_REMOTE_PAD_SHOW),
+                        i + 1, endpoint);
+#ifdef HAVE_RQR
+                  strlcat(text, " (QR)", sizeof(text));
+                  if (menu_entries_append(list, text, endpoint, MSG_REMOTE_PAD_SHOW,
+                           MENU_SETTING_ACTION, 0, i, NULL))
+                     count++;
+#else
+                  count += menu_entries_append_info(list, text, MENU_ENUM_LABEL_NETWORK_INFO_ENTRY, i);
+#endif
+               }
+            }
+#endif
+         }
+#ifdef HAVE_IFINFO
+         net_ifinfo_free(&interfaces);
+#endif
+         break;
+      }
+#endif
       case DISPLAYLIST_NETWORK_REMOTE_USERS_LIST:
          count = menu_displaylist_numbered_settings(list, settings,
                MENU_ENUM_LABEL_NETWORK_REMOTE_USER_1_ENABLE,
@@ -13226,6 +13657,11 @@ unsigned menu_displaylist_build_list(
          break;
       case DISPLAYLIST_SYSTEM_INFO:
          count              = menu_displaylist_parse_system_info(list);
+#ifdef HAVE_RQR
+         if (menu_entries_append(list, msg_hash_to_str(MSG_PROFILE_QR_DIAG), "",
+                  MSG_PROFILE_QR_DIAG, MENU_SETTING_QR_SHARE, 0, MSG_PROFILE_QR_DIAG, NULL))
+            count++;
+#endif
          break;
       case DISPLAYLIST_DISPLAY_INFO:
          count              = menu_displaylist_parse_display_info(list);
@@ -15064,6 +15500,16 @@ unsigned menu_displaylist_build_list(
             };
 
 #if defined(HAVE_CHEEVOS) && defined(HAVE_GFX_WIDGETS)
+#ifdef HAVE_OVERLAY
+            if (gfx_widgets && !include_everything && menu_grid_supported()
+                  && list == MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0))
+            {
+               if (picker_row(list, MSG_EDIT_UNLOCK_WIDGET))
+                  count++;
+               if (picker_row(list, MSG_EDIT_TRACKER_WIDGET))
+                  count++;
+            }
+#endif
             for (i = 0; i < ARRAY_SIZE(build_list); i++)
             {
                switch (build_list[i].enum_idx)
@@ -16184,6 +16630,8 @@ unsigned menu_displaylist_build_list(
 #endif
                {MENU_ENUM_LABEL_MEDIA_PLAYER_REFRESH_RATE, PARSE_ONLY_BOOL},
                {MENU_ENUM_LABEL_MEDIA_PLAYER_SEEK_SECONDS, PARSE_ONLY_UINT},
+               {MENU_ENUM_LABEL_MEDIA_PLAYER_CONTROLS_TOP, PARSE_ONLY_BOOL},
+               {MENU_ENUM_LABEL_MEDIA_PLAYER_CONTROLS_SCALE, PARSE_ONLY_UINT},
                {MENU_ENUM_LABEL_MEDIA_PLAYER_CONTROLS_TIMEOUT, PARSE_ONLY_UINT},
                {MENU_ENUM_LABEL_MEDIA_PLAYER_STATUSBARS, PARSE_ONLY_UINT},
                {MENU_ENUM_LABEL_MEDIA_PLAYER_STATUSBARS_WINDOWED_HIDE, PARSE_ONLY_BOOL},
@@ -16194,6 +16642,12 @@ unsigned menu_displaylist_build_list(
             };
             for (i = 0; i < ARRAY_SIZE(build_list); i++)
             {
+#if defined(HAVE_GFX_WIDGETS) && defined(HAVE_OVERLAY)
+               if (build_list[i].enum_idx == MENU_ENUM_LABEL_MEDIA_PLAYER_SEEK_SECONDS
+                     && !include_everything && menu_grid_supported()
+                     && picker_row(list, MSG_EDIT_MEDIA_CONTROLS))
+                  count++;
+#endif
                if (build_list[i].enum_idx == MENU_ENUM_LABEL_MEDIA_PLAYER_STATUSBARS_WINDOWED_HIDE
                      && settings->uints.media_player_statusbars != 0)
                   continue;
@@ -16608,6 +17062,15 @@ unsigned menu_displaylist_build_list(
 #endif
                {MENU_ENUM_LABEL_VIDEO_FONT_PATH,                       PARSE_ONLY_PATH,   false },
                {MENU_ENUM_LABEL_VIDEO_FONT_SIZE,                       PARSE_ONLY_FLOAT,  false },
+               {MENU_ENUM_LABEL_WIDGET_VOLUME_POSITION,                PARSE_ONLY_UINT,   false },
+               {MENU_ENUM_LABEL_WIDGET_VOLUME_HEIGHT,                  PARSE_ONLY_UINT,   false },
+               {MENU_ENUM_LABEL_WIDGET_VOLUME_ROUNDING,                PARSE_ONLY_UINT,   false },
+               {MENU_ENUM_LABEL_WIDGET_VOLUME_RED,                     PARSE_ONLY_UINT,   false },
+               {MENU_ENUM_LABEL_WIDGET_VOLUME_GREEN,                   PARSE_ONLY_UINT,   false },
+               {MENU_ENUM_LABEL_WIDGET_VOLUME_BLUE,                    PARSE_ONLY_UINT,   false },
+               {MENU_ENUM_LABEL_WIDGET_LOAD_POSITION,                  PARSE_ONLY_UINT,   false },
+               {MENU_ENUM_LABEL_WIDGET_NOTIFICATION_POSITION,          PARSE_ONLY_UINT,   false },
+               {MENU_ENUM_LABEL_WIDGET_CORE_MESSAGE_POSITION,          PARSE_ONLY_UINT,   false },
                {MENU_ENUM_LABEL_VIDEO_MESSAGE_POS_X,                   PARSE_ONLY_FLOAT,  false },
                {MENU_ENUM_LABEL_VIDEO_MESSAGE_POS_Y,                   PARSE_ONLY_FLOAT,  false },
                {MENU_ENUM_LABEL_VIDEO_MESSAGE_COLOR_RED,               PARSE_ONLY_FLOAT,  false },
@@ -16628,6 +17091,15 @@ unsigned menu_displaylist_build_list(
                   case MENU_ENUM_LABEL_MENU_WIDGETS_ENABLE:
                      build_list[i].checked = video_font_enable && widgets_supported;
                      break;
+                  case MENU_ENUM_LABEL_WIDGET_LOAD_POSITION:
+                  case MENU_ENUM_LABEL_WIDGET_NOTIFICATION_POSITION:
+                  case MENU_ENUM_LABEL_WIDGET_CORE_MESSAGE_POSITION:
+                  case MENU_ENUM_LABEL_WIDGET_VOLUME_HEIGHT:
+                  case MENU_ENUM_LABEL_WIDGET_VOLUME_ROUNDING:
+                  case MENU_ENUM_LABEL_WIDGET_VOLUME_RED:
+                  case MENU_ENUM_LABEL_WIDGET_VOLUME_GREEN:
+                  case MENU_ENUM_LABEL_WIDGET_VOLUME_BLUE:
+                  case MENU_ENUM_LABEL_WIDGET_VOLUME_POSITION:
                   case MENU_ENUM_LABEL_MENU_WIDGET_SCALE_AUTO:
                      build_list[i].checked = widgets_active;
                      break;
@@ -16773,6 +17245,18 @@ unsigned menu_displaylist_build_list(
 
             count += menu_displaylist_parse_selective_list(list, settings,
                   build_list, ARRAY_SIZE(build_list), include_everything);
+#if defined(HAVE_GFX_WIDGETS) && defined(HAVE_OVERLAY)
+            if (!include_everything && widgets_active && menu_grid_supported()
+                  && list == MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0))
+            {
+               if (picker_row(list, MSG_EDIT_PLAYBACK_WIDGET))
+                  count++;
+               if (picker_row(list, MSG_EDIT_STATUS_WIDGET))
+                  count++;
+               if (video_font_enable && picker_row(list, MSG_EDIT_STATS_WIDGET))
+                  count++;
+            }
+#endif
          }
          break;
       case DISPLAYLIST_CONFIGURATIONS_LIST:
@@ -18718,6 +19202,10 @@ static bool menu_displaylist_ctl_internal(
                               MSG_UNKNOWN, base + retro_id, 0, 0, NULL))
                            count++;
                      }
+#ifdef HAVE_RQR
+                     if (device != RETRO_DEVICE_KEYBOARD && port < MAX_USERS)
+                        count += menu_profile_qr_rows(list, port);
+#endif
                   }
                }
 
@@ -20453,6 +20941,10 @@ static bool menu_displaylist_ctl_internal(
                         }
                      }
                   }
+#ifdef HAVE_RQR
+                  if (!is_category && coreopts && coreopts->size)
+                     count += menu_profile_qr_rows(info->list, MSG_PROFILE_QR_OPTIONS);
+#endif
                }
 
                if (count == 0)
@@ -20853,6 +21345,9 @@ static bool menu_displaylist_ctl_internal(
          case DISPLAYLIST_INPUT_HAPTIC_FEEDBACK_SETTINGS_LIST:
          case DISPLAYLIST_INPUT_SENSOR_SETTINGS_LIST:
          case DISPLAYLIST_NETPLAY_REQUEST_DEVICES_LIST:
+         case DISPLAYLIST_REMOTE_PAD_MENU:
+         case DISPLAYLIST_REMOTE_PAD_RECEIVE:
+         case DISPLAYLIST_REMOTE_PAD_LAYOUT:
          case DISPLAYLIST_NETWORK_REMOTE_USERS_LIST:
          case DISPLAYLIST_PLAYLIST_SETTINGS_LIST:
          case DISPLAYLIST_SUBSYSTEM_SETTINGS_LIST:
@@ -21037,7 +21532,8 @@ static bool menu_displaylist_ctl_internal(
                   MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_CONTENT_FOLDER };
                unsigned current = group ? (unsigned)playlist_get_view_group_mode(playlist)
                      : (unsigned)playlist_get_view_sort_mode(playlist);
-               unsigned i, total = group ? PLAYLIST_VIEW_GROUP_LAST : PLAYLIST_VIEW_SORT_LAST;
+               unsigned i, total = group ? (unsigned)PLAYLIST_VIEW_GROUP_LAST
+                     : (unsigned)PLAYLIST_VIEW_SORT_LAST;
                for (i = 0; i < total; i++)
                   menu_entries_append_dropdown(info->list,
                         msg_hash_to_str(group ? groups[i] : sorts[i]), "",
@@ -21105,6 +21601,10 @@ static bool menu_displaylist_ctl_internal(
                               info->label, MENU_ENUM_LABEL_SHADER_PARAMETERS_ENTRY,
                               base_parameter + i, 0, 0, NULL))
                         count++;
+#ifdef HAVE_RQR
+                  if (list_size && type == DISPLAYLIST_SHADER_PARAMETERS)
+                     count += menu_profile_qr_rows(info->list, MSG_PROFILE_QR_PARAMS);
+#endif
                }
             }
 #endif
@@ -21179,6 +21679,14 @@ static bool menu_displaylist_ctl_internal(
                   }
                }
 
+#ifdef HAVE_REMOTE_RETROPAD
+               if (settings->bools.menu_show_load_core && !settings->bools.kiosk_mode_enable
+                     && (!(flags & RUNLOOP_FLAG_CORE_RUNNING)
+                        || retroarch_ctl(RARCH_CTL_IS_DUMMY_CORE, NULL)))
+                  if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(info->list,
+                           MENU_ENUM_LABEL_START_NET_RETROPAD, PARSE_ACTION, false) == 0)
+                     count++;
+#endif
                if (settings->bools.menu_show_load_content)
                {
                   /* Core not loaded completely, use the data we
@@ -22070,7 +22578,7 @@ static bool menu_displaylist_ctl_internal(
                               bool is_uint       = setting->type == ST_UINT;
                               bool has_repr      = setting->actions->repr != NULL;
                               bool keyboard      = is_uint && menu_displaylist_keyboard_index(setting);
-                              const enum msg_hash_enums setting_id = setting->enum_idx;
+                              const enum msg_hash_enums setting_id = (enum msg_hash_enums)setting->enum_idx;
                               bool direct;
                               unsigned orig_uint = 0;
                               int32_t orig_value;

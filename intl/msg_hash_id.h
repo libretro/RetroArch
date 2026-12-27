@@ -855,6 +855,9 @@ static const struct
    char s_e01973d9[22];
    char s_eebc54d1[11];
    char s_3c214e5f[27];
+   char s_27b8fa24[6];
+   char s_3d981063[7];
+   char s_402cde1f[5];
    char s_030cab12[6];
    char s_f9a13828[23];
    char s_0c53fe6c[58];
@@ -1768,6 +1771,9 @@ static const struct
    "Memuat berkas riwayat",
    "Memindai: ",
    "Memeriksa entri saat ini: ",
+   "Hitam",
+   "Oranye",
+   "Ungu",
    "Lokal",
    "NetPlay telah terputus",
    "Core ini tidak mendukung Netplay antara para pelantar ini",
@@ -1798,7 +1804,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_id_blob_check[
-      (sizeof(msg_hash_id_blob) == (25415u
+      (sizeof(msg_hash_id_blob) == (25433u
 #ifdef HAVE_MIST
        + 10u
 #endif
@@ -1966,6 +1972,7 @@ static const msg_hash_id_t msg_hash_id_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_DISPLAY_INFO_OUTPUT),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MIDI_OUTPUT),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_OUTPUT_SETTINGS),
+   MSG_HASH_ALIAS(MSG_OVERLAY_EDIT_ANALOG_OUTPUT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_RATE_CONTROL_DELTA,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_RESAMPLER_QUALITY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_SYNC,
@@ -2555,6 +2562,7 @@ static const msg_hash_id_t msg_hash_id_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HARD_SYNC_FRAMES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_NEXT_VERTICAL,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_VERTICAL),
+   MSG_HASH_ALIAS(MSG_MEDIA_LAYOUT_VERTICAL),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_MONITOR_INDEX,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_OVERSCAN_CORRECTION_BOTTOM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_OVERSCAN_CORRECTION_TOP,
@@ -2879,6 +2887,9 @@ static const msg_hash_id_t msg_hash_id_ids[] =
    (msg_hash_id_t)MSG_LOADING_HISTORY_FILE,
    (msg_hash_id_t)MSG_MANUAL_CONTENT_SCAN_IN_PROGRESS,
    (msg_hash_id_t)MSG_MANUAL_CONTENT_SCAN_PLAYLIST_CLEANUP,
+   (msg_hash_id_t)MSG_MEDIA_LAYOUT_BLACK,
+   (msg_hash_id_t)MSG_MEDIA_LAYOUT_ORANGE,
+   (msg_hash_id_t)MSG_MEDIA_LAYOUT_PURPLE,
    (msg_hash_id_t)MSG_NATIVE,
    (msg_hash_id_t)MSG_NETPLAY_CLIENT_HANGUP,
    (msg_hash_id_t)MSG_NETPLAY_ENDIAN_DEPENDENT,

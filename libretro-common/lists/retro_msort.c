@@ -100,7 +100,8 @@ static void retro_msort_copy(const retro_msort_t *s, unsigned char *dst,
       size_t d, const unsigned char *src, size_t i)
 {
    if (s->msort_size == sizeof(retro_msort_pair_t))
-      ((retro_msort_pair_t*)dst)[d] = ((const retro_msort_pair_t*)src)[i];
+      memcpy(dst + d * sizeof(retro_msort_pair_t),
+            src + i * sizeof(retro_msort_pair_t), sizeof(retro_msort_pair_t));
    /* Let the compiler inline copies of three-word string list rows. */
    else if (s->msort_size == 3 * sizeof(void*))
       memcpy(dst + d * (3 * sizeof(void*)), src + i * (3 * sizeof(void*)),
@@ -295,4 +296,10 @@ void retro_msort_free(retro_msort_t *s)
       memcpy(s->msort_base, s->msort_scratch,
             s->msort_count * s->msort_size);
    free(s->msort_scratch);
+}
+
+void retro_msort_discard(retro_msort_t *s)
+{
+   if (s)
+      free(s->msort_scratch);
 }

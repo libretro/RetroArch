@@ -4,6 +4,10 @@ NEED_CXX_LINKER?=0
 NEED_GOLD_LINKER?=0
 MISSING_DECLS   =0
 
+ifeq ($(BUILD_CXX), 1)
+   CXX_BUILD = 1
+endif
+
 ifneq ($(C90_BUILD),)
    C89_BUILD=1
 endif
@@ -193,8 +197,11 @@ ifeq ($(HAVE_CXX), 1)
    ifeq ($(CXX_BUILD), 1)
       LINK = $(CXX)
       CFLAGS   := $(CXXFLAGS) -xc++
-      CFLAGS   += -DCXX_BUILD
-      CXXFLAGS += -DCXX_BUILD
+      # retro_atomic.h's plain types, as the C build has: a struct that
+      # holds one is still plain data.
+      CXX_BUILD_DEFINES := -DCXX_BUILD -DRETRO_ATOMIC_FORCE_GCC_NEW
+      CFLAGS   += $(CXX_BUILD_DEFINES)
+      CXXFLAGS += $(CXX_BUILD_DEFINES)
    else ifeq ($(NEED_CXX_LINKER),1)
       LINK = $(CXX)
    else

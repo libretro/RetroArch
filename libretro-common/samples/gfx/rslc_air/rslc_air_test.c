@@ -145,7 +145,16 @@ static const struct stage stages[] =
       "   float e = length(vec2(dFdx(p.x), dFdy(p.y))) * params.OutputSize.x;\n"
       "   vec3 n = normalize(vec3(p, 1.0));\n"
       "   vec3 r = reflect(n, normalize(vec3(0.2, 0.4, 1.0)));\n"
-      "   colour = vec4(abs(cross(n, r)), fract(e + distance(p, w) + gl_FragCoord.x * 0.01));\n}\n" }
+      "   colour = vec4(abs(cross(n, r)), fract(e + distance(p, w) + gl_FragCoord.x * 0.01));\n}\n" },
+   { "depth_fs", RSLC_STAGE_FRAGMENT, FRAG
+      "void main() {\n"
+      "   int  n = int(global.count);\n"
+      "   uint b = floatBitsToUint(uv.x);\n"
+      "   uvec2 t = bitfieldExtract(uvec2(b, ~b), 3, n);\n"
+      "   int  s = bitfieldExtract(int(b), 20, 9) + bitfieldExtract(int(b), n, 0);\n"
+      "   b = bitfieldInsert(t.x, t.y, n, 4) ^ uint(s);\n"
+      "   gl_FragDepth = uv.y;\n"
+      "   colour = vec4(vec3(uvec3(b, b >> 8u, b >> 16u) & 255u) / 255.0, 1.0);\n}\n" }
 };
 #define STAGES (sizeof(stages) / sizeof(stages[0]))
 
@@ -332,7 +341,6 @@ static void test_refusals(void)
 {
    static const struct { const char *src, *word; } bad[] =
    {
-      { FRAG "void main() { gl_FragDepth = 0.5; colour = vec4(1.0); }\n", "gl_FragDepth" },
       { FRAG "void main() { int e; colour = vec4(frexp(uv.x, e)); }\n", "frexp" },
       { FRAG "void main() { colour = textureProjLod(Source, vec3(uv, 1.0), 0.0); }\n",
          "textureProjLod" }

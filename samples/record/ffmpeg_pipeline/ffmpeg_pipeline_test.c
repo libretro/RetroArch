@@ -5,15 +5,14 @@
  * and then decodes the file back with libavcodec and checks that
  * every frame came out in order with the pixels it was given.
  *
- * What it exercises: the three queues between the pushing thread and
- * the encoder thread - attr, video, audio - under real contention
+ * What it exercises: the queues between the pushing thread and
+ * the encoder thread - video descriptors and audio - under real contention
  * (frames are pushed as fast as they are taken), the blocking wait
  * when the queues are full, and the drain after the encoder thread
  * is joined.  A frame out of order, torn, or from the wrong slot
  * fails the pixel check.  Every other frame is pushed with a padded
  * pitch, every other pair has a negative bottom-up pitch, and a
- * PLAIN_RING build has the driver's video ring without
- * its double mapping, so frames across the wrap take the scratch copy.
+ * PLAIN_RING build uses eleven slots to exercise non-power-of-two wrap.
  *
  * A second pass runs in drop mode (allow_frame_drop, the smallest
  * video queue): frames the encoder can't take in time are dropped,
@@ -224,6 +223,14 @@ static bool planar_mismatch, planar_signal_seen;
 int __real_avcodec_send_frame(AVCodecContext *ctx, const AVFrame *frame);
 int __wrap_avcodec_send_frame(AVCodecContext *ctx, const AVFrame *frame)
 {
+   /* Without a reference to take, FFmpeg allocates and copies */
+   if (frame && (!frame->buf[0]
+         || frame->data[0] < frame->buf[0]->data
+         || frame->data[0] >= frame->buf[0]->data + frame->buf[0]->size))
+   {
+      fprintf(stderr, "FAIL: a frame the encoder has to copy\n");
+      exit(1);
+   }
    if (planar_channels && frame && ctx->codec_type == AVMEDIA_TYPE_AUDIO)
    {
       unsigned ch, i;
@@ -319,6 +326,98 @@ void *__wrap_av_malloc(size_t size)
    return __real_av_malloc(size);
 }
 
+/* Frames lent rather than copied: a few buffers that the encoder reads
+ * where they lie. One is written over the moment it is back, so a read
+ * past that is a wrong frame, and none may come back twice. */
+#define LENDS 3
+/* Rows wider than the picture, as a GPU has them */
+#define LEND_W (W + 24)
+static bool lend_frames;
+static uint32_t *lend_buf[LENDS];
+static retro_atomic_int_t lend_free, lend_faults;
+static unsigned lend_made;
+static retro_atomic_int_t lend_back;
+
+static void lend_done(void *owner, unsigned slot)
+{
+   if (     owner != (void*)lend_buf || slot >= LENDS
+         || (retro_atomic_load_acquire_int(&lend_free) & (1 << slot)))
+   {
+      retro_atomic_fetch_add_int(&lend_faults, 1);
+      return;
+   }
+   memset(lend_buf[slot], 0x55, LEND_W * H * sizeof(uint32_t));
+   retro_atomic_fetch_add_int(&lend_back, 1);
+   retro_atomic_fetch_or_int(&lend_free, 1 << slot);
+}
+
+static bool lend_start(void)
+{
+   unsigned i;
+   lend_made = 0;
+   retro_atomic_int_init(&lend_free, (1 << LENDS) - 1);
+   retro_atomic_int_init(&lend_faults, 0);
+   retro_atomic_int_init(&lend_back, 0);
+   for (i = 0; i < LENDS; i++)
+      if (!(lend_buf[i] = (uint32_t*)malloc(LEND_W * H * sizeof(uint32_t) + 64)))
+         return false;
+   return true;
+}
+
+/* False: none free, the frame goes by copy */
+static bool lend_push(void *rec, unsigned n)
+{
+   struct record_video_data vid;
+   struct record_video_lease lease;
+   unsigned slot = 0;
+   bool up       = (n & 2) != 0;
+   int mask      = retro_atomic_load_acquire_int(&lend_free);
+   if (!mask)
+      return false;
+   while (!(mask & (1 << slot)))
+      slot++;
+   retro_atomic_fetch_and_int(&lend_free, ~(1 << slot));
+   paint(lend_buf[slot] + (up ? (H - 1) * LEND_W : 0),
+         up ? -(ptrdiff_t)LEND_W : LEND_W, n);
+   vid.data    = lend_buf[slot] + (up ? (H - 1) * LEND_W : 0);
+   vid.rgba    = (n & 4) != 0;
+   if (vid.rgba)
+   {
+      unsigned i;
+      uint8_t *px = (uint8_t*)lend_buf[slot];
+      for (i = 0; i < LEND_W * H; i++, px += 4)
+      {
+         uint8_t b = px[0];
+         px[0]     = px[2];
+         px[2]     = b;
+      }
+   }
+   vid.dims    = VIDEO_SCALE_PACK(W, H);
+   vid.pitch   = (up ? -4 : 4) * LEND_W;
+   vid.is_dupe = false;
+   lease.done  = lend_done;
+   lease.owner = (void*)lend_buf;
+   lease.slot  = slot;
+   lend_made++;
+   if (!record_ffmpeg.push_video_lend(rec, &vid, &lease))
+      retro_atomic_fetch_add_int(&lend_faults, 1);
+   return true;
+}
+
+static bool lend_end(void)
+{
+   unsigned i;
+   bool ok = !retro_atomic_load_acquire_int(&lend_faults) && lend_made
+      && retro_atomic_load_acquire_int(&lend_back) == (int)lend_made;
+   for (i = 0; i < LENDS; i++)
+      free(lend_buf[i]);
+   if (!ok)
+      fprintf(stderr, "lent frames: %u lent, %d back, %d faults\n", lend_made,
+            retro_atomic_load_acquire_int(&lend_back),
+            retro_atomic_load_acquire_int(&lend_faults));
+   return ok;
+}
+
 static int run(bool drop, bool rotated_dupes)
 {
    struct record_params params;
@@ -326,7 +425,7 @@ static int run(bool drop, bool rotated_dupes)
    struct record_audio_data aud;
    uint32_t *fb  = (uint32_t*)malloc(W * H * sizeof(uint32_t));
    uint32_t *fbp = (uint32_t*)malloc((W + PAD) * H * sizeof(uint32_t));
-   int16_t   pcm[800 * 2];
+   int16_t   pcm[800 * 3];
    void     *rec;
    unsigned  n;
    bool finalized;
@@ -346,9 +445,12 @@ static int run(bool drop, bool rotated_dupes)
    params.video_record_threads       = drop ? 2 : 1;
    params.aspect_ratio               = (float)W / H;
    params.preset                     = RECORD_CONFIG_TYPE_RECORDING_LOSSLESS_QUALITY;
-   /* Force rate conversion so the worker and drain still need scratch. */
+   /* Rate conversion reads the queue in place, but for a block that
+    * wraps: two channels never do, three do. */
    if (fault_mode == 12 || fault_mode == 14)
    {
+      if (fault_mode == 14)
+         params.channels = 3;
       params.samplerate = 47999;
       params.preset = RECORD_CONFIG_TYPE_RECORDING_MED_QUALITY;
    }
@@ -356,8 +458,14 @@ static int run(bool drop, bool rotated_dupes)
    params.allow_frame_drop           = drop;
    params.rotation                   = rotated_dupes ? 2 : 0;
    params.video_fifo_frames          = drop ? 8 : 32;
+#ifdef PLAIN_RING
+   if (!drop)
+      params.video_fifo_frames = 11;
+#endif
 
    remove(OUT);
+   if (lend_frames && !lend_start())
+      return 1;
    rec = record_ffmpeg.init(&params);
    if (!rec)
    {
@@ -394,13 +502,16 @@ static int run(bool drop, bool rotated_dupes)
       }
       vid.dims    = VIDEO_SCALE_PACK(W, H);
       vid.is_dupe = rotated_dupes && n % 3 == 2;
+      vid.rgba    = false;
       if (vid.is_dupe)
          vid.data = NULL;
       if (!fault_mode && !rotated_dupes && !drop && !n
             && !record_ffmpeg.push_video_readback(rec, vid.dims, &n,
                paint_readback, true))
          return 1;
-      if (!fault_mode && !rotated_dupes && !(n & 1))
+      if (lend_frames && !vid.is_dupe)
+         handled = lend_push(rec, n);
+      else if (!fault_mode && !vid.is_dupe && !(n & 1))
          handled = record_ffmpeg.push_video_readback(rec, vid.dims, &n,
                paint_readback, false);
       if (!handled && !record_ffmpeg.push_video(rec, &vid))
@@ -437,16 +548,31 @@ static int run(bool drop, bool rotated_dupes)
    record_ffmpeg.free(rec);
    free(fb);
    free(fbp);
-   if (fault_mode == 13)
+   if (lend_frames)
    {
-      /* No second video scratch allocation after the worker joins. */
-      if (!drain_oom_armed || fault_writes || !finalized
+      if (!lend_end())
+         return 1;
+      printf("[pass] %u of %u frames lent, all of them back\n", lend_made,
+            FRAMES);
+   }
+   if (fault_mode == 12 || fault_mode == 13 || fault_mode == 15)
+   {
+      /* Neither the worker nor the drain needs a frame copy, nor the
+       * drain one of the audio. */
+      if ((fault_mode != 15 && !drain_oom_armed) || fault_writes || !finalized
             || fault_closes != 1 || !fault_closed)
       {
-         fprintf(stderr, "plain-ring drain did not reuse worker video scratch\n");
+         fprintf(stderr, "fault %u: unexpected scratch allocation or finalize failure\n",
+               fault_mode);
          return 1;
       }
       drain_oom_armed = false;
+      if (fault_mode == 12)
+      {
+         remove(OUT);
+         printf("[pass] draining resampled audio allocates nothing\n");
+         return 0;
+      }
    }
    else if (fault_mode)
    {
@@ -774,8 +900,7 @@ static int log_lines_whole(void)
 }
 
 #ifdef PLAIN_RING
-/* The plain-ring lane: the driver asks for a mirrored video ring and
- * gets the plain one, as on a platform without a double mapping. */
+/* Recording must also work without a double mapping. */
 bool __wrap_retro_spsc_init_mirrored(retro_spsc_t *q, size_t min_capacity)
 {
    return retro_spsc_init(q, min_capacity);
@@ -815,7 +940,7 @@ static int planar_recording(unsigned channels)
          pcm[i * channels + ch] = (int16_t)((ch + 1) * 512);
    aud.data = pcm; aud.frames = 800;
    vid.data = pixels; vid.pitch = W * sizeof(uint32_t);
-   vid.dims = VIDEO_SCALE_PACK(W, H); vid.is_dupe = false;
+   vid.dims = VIDEO_SCALE_PACK(W, H); vid.is_dupe = false; vid.rgba = false;
    for (n = 0; n < 20; n++)
       if (!record_ffmpeg.push_video(rec, &vid) || !record_ffmpeg.push_audio(rec, &aud))
       { ok = false; break; }
@@ -839,6 +964,80 @@ int record_finalize_test_run(void);
 int record_audio_growth_test_run(void);
 int record_video_stride_test_run(void);
 
+/* A recording freed with no finalize: its frames come back all the same */
+static int lend_abandoned(void)
+{
+   struct record_params params;
+   void *rec;
+   unsigned n;
+   memset(&params, 0, sizeof(params));
+   params.fps                       = FPS;
+   params.samplerate                = RATE;
+   params.filename                  = OUT;
+   params.audio_resampler           = "sinc";
+   params.out_dims                  = VIDEO_SCALE_PACK(W, H);
+   params.fb_dims                   = VIDEO_SCALE_PACK(W, H);
+   params.channels                  = 2;
+   params.video_record_scale_factor = 1;
+   params.video_stream_scale_factor = 1;
+   params.video_record_threads      = 1;
+   params.aspect_ratio              = (float)W / H;
+   params.preset                    = RECORD_CONFIG_TYPE_RECORDING_LOSSLESS_QUALITY;
+   params.pix_fmt                   = FFEMU_PIX_ARGB8888;
+   params.video_fifo_frames         = 8;
+   if (!lend_start() || !(rec = record_ffmpeg.init(&params)))
+      return 1;
+   for (n = 0; n < LENDS; n++)
+      if (!lend_push(rec, n))
+         break;
+   record_ffmpeg.free(rec);
+   remove(OUT);
+   if (!lend_end())
+      return 1;
+   printf("[pass] an abandoned recording hands its frames back\n");
+   return 0;
+}
+
+/* A codec that takes no interleaved 16-bit samples, at the core's own
+ * rate: its format is not to be replaced once it is resolved. */
+static int planar_codec_opens(void)
+{
+   struct record_params params;
+   void *rec;
+   FILE *f = fopen("planar_codec.cfg", "w");
+   if (!f)
+      return 1;
+   fputs("vcodec = \"libx264rgb\"\nacodec = \"alac\"\n"
+         "format = \"matroska\"\npix_fmt = \"bgr24\"\n", f);
+   fclose(f);
+   memset(&params, 0, sizeof(params));
+   params.fps                       = FPS;
+   params.samplerate                = RATE;
+   params.filename                  = OUT;
+   params.config                    = "planar_codec.cfg";
+   params.audio_resampler           = "sinc";
+   params.out_dims                  = VIDEO_SCALE_PACK(W, H);
+   params.fb_dims                   = VIDEO_SCALE_PACK(W, H);
+   params.channels                  = 2;
+   params.video_record_scale_factor = 1;
+   params.video_stream_scale_factor = 1;
+   params.aspect_ratio              = (float)W / H;
+   params.pix_fmt                   = FFEMU_PIX_ARGB8888;
+   params.video_fifo_frames         = 8;
+   rec = record_ffmpeg.init(&params);
+   if (rec)
+   {
+      record_ffmpeg.finalize(rec);
+      record_ffmpeg.free(rec);
+   }
+   remove("planar_codec.cfg");
+   remove(OUT);
+   if (!rec)
+      return 1;
+   printf("[pass] a planar 16-bit codec opens at the core's rate\n");
+   return 0;
+}
+
 int main(void)
 {
    producer_thread_id = sthread_get_current_thread_id();
@@ -848,6 +1047,11 @@ int main(void)
    if (     geometry() || open_only() || log_lines_whole()
          || run(false, false) || run(true, false) || run(false, true))
       return 1;
+   lend_frames = true;
+   if (     run(false, false) || run(true, false) || run(false, true)
+         || lend_abandoned())
+      return 1;
+   lend_frames = false;
    for (fault_mode = 1; fault_mode <= 15; fault_mode++)
    {
 #ifndef PLAIN_RING
@@ -860,6 +1064,8 @@ int main(void)
          return 1;
    }
    fault_mode = 0;
+   if (planar_codec_opens())
+      return 1;
    if (planar_recording(1) || planar_recording(2)
          || planar_recording(3) || planar_recording(6))
       return 1;

@@ -28,11 +28,11 @@ SOURCES := \
 
 OBJS := $(call sample_objs,$(SOURCES:.c=.o))
 
-ifneq ($(findstring mingw,$(CC)),)
+ifneq ($(findstring mingw,$(sample_machine)),)
    EXE    := .exe
    FAKE   := fake_xess.dll
    LDLIBS :=
-   RUNNER ?= wine
+   RUNNER ?= $(if $(filter Windows_NT,$(OS)),,wine)
 else
    EXE    :=
    FAKE   := libfake_xess.so

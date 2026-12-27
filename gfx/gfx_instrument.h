@@ -97,6 +97,7 @@ enum gfx_instrument_counter
    GFX_INSTR_FRAME_LENT_WINDOW, /* frames read straight out of a loan*/
    GFX_INSTR_FRAME_MEM,         /* frames copied out of the threaded
                                    wrapper's buffer on the GPU      */
+   GFX_INSTR_RECORD_HOST_LEND, /* recording read from imported storage */
    GFX_INSTR_FRAME_KEPT,        /* redraws drawn from the texture
                                    that already holds the frame     */
    /* The threaded wrapper's hardware ring (Vulkan) */

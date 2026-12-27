@@ -46,6 +46,7 @@
 #include "../../../retroarch.h"
 #include "../../../menu/menu_driver.h"
 #include "../../../tasks/tasks_internal.h"
+#include "../../sample_fixture.h"
 
 static unsigned failures = 0;
 
@@ -650,12 +651,8 @@ static void lane_nested_m3u(void)
 
 int main(void)
 {
-   char cmd[600];
 
-   snprintf(fixture_dir, sizeof(fixture_dir),
-         "/tmp/plmanager_fixture_%ld", (long)getpid());
-   snprintf(cmd, sizeof(cmd), "mkdir -p %s", fixture_dir);
-   if (system(cmd) != 0)
+   if (!sample_fixture_make(fixture_dir, sizeof(fixture_dir), "plmanager_fixture"))
    {
       fprintf(stderr, "fixture mkdir failed\n");
       return 1;
@@ -675,8 +672,7 @@ int main(void)
    lane_reset_cores();
    lane_nested_m3u();
 
-   snprintf(cmd, sizeof(cmd), "rm -rf %s", fixture_dir);
-   if (system(cmd) != 0) { }
+   sample_fixture_remove(fixture_dir);
 
    if (failures)
    {

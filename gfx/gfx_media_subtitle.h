@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <boolean.h>
-#include <retro_atomic.h>
+#include "gfx_media_slots.h"
 #include <formats/rsubtitle_ass.h>
 #include <retro_common_api.h>
 
@@ -28,11 +28,19 @@ typedef struct gfx_media_subtitle_view
 typedef struct gfx_media_subtitle_mailbox
 {
    gfx_media_subtitle_view_t views[3];
-   retro_atomic_int_t states[3];
+   gfx_media_slots_t slots;
    retro_atomic_int_t ass_lock;
    rsubtitle_srt_t *ass;
    int64_t ass_time;
 } gfx_media_subtitle_mailbox_t;
+
+/* Reader-owned until the next successful receive. ASS tracks retain
+ * their separate reference-counted lifetime. */
+static INLINE const gfx_media_subtitle_view_t *gfx_media_subtitle_current(
+      const gfx_media_subtitle_mailbox_t *mailbox)
+{
+   return &mailbox->views[gfx_media_read_slot(&mailbox->slots)];
+}
 
 RETRO_BEGIN_DECLS
 
@@ -50,6 +58,10 @@ void gfx_media_subtitle_next(gfx_media_subtitle_t *subtitle);
 void gfx_media_subtitle_suspend(gfx_media_subtitle_t *subtitle);
 bool gfx_media_subtitle_active(const gfx_media_subtitle_t *subtitle);
 const gfx_media_subtitle_view_t *gfx_media_subtitle_view(
+      const gfx_media_subtitle_t *subtitle);
+/* Single producer: call after each changed update, or pass NULL to
+ * retire the loan during a seek. Clock-only updates reuse the last view. */
+void gfx_media_subtitle_publish_current(gfx_media_subtitle_mailbox_t *mailbox,
       const gfx_media_subtitle_t *subtitle);
 void gfx_media_subtitle_publish(gfx_media_subtitle_mailbox_t *mailbox,
       const gfx_media_subtitle_view_t *view);

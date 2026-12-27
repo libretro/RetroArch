@@ -28,7 +28,7 @@ CFLAGS  += -std=gnu99 -Wall -Werror=incompatible-pointer-types \
            -Werror=implicit-function-declaration
 CFLAGS  += -DRARCH_INTERNAL -DHAVE_JACK -DHAVE_DYLIB -DHAVE_THREADS -D_GNU_SOURCE
 
-ifeq ($(findstring mingw,$(CC)),)
+ifeq ($(findstring mingw,$(sample_machine)),)
    LDFLAGS += -lpthread
    RUN     := ./$(TARGET)
 else

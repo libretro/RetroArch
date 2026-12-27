@@ -21,7 +21,7 @@ OBJS := $(call sample_objs,$(SOURCES:.c=.o))
 CFLAGS  += -Wall -pedantic -std=gnu99 -g1 -O0 \
            -DHAVE_THREADS -I$(LIBRETRO_COMM_DIR)/include
 LDFLAGS += -lpthread
-LDFLAGS += -lrt
+LDFLAGS += $(LIBRT)
 
 ifneq ($(SANITIZER),)
    CFLAGS  := -fsanitize=$(SANITIZER) -fno-omit-frame-pointer $(CFLAGS)

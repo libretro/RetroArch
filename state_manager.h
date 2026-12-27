@@ -101,6 +101,12 @@ struct state_manager_rewind_state
     * check_rewind on main, per frame. Release-stored wherever the
     * flag bit changes, acquire-loaded by the reader. */
    retro_atomic_int_t frame_reversed_atomic;
+   /* The core's state as it is now, where run-ahead saved it: the next
+    * push takes that block in place of a serialize. NULL when there is
+    * none, or the core moved on: see core_state_changed(). */
+   struct state_manager_lease *live;
+   size_t live_size;
+   int live_context;
 };
 
 bool state_manager_frame_is_reversed(void);
@@ -176,6 +182,18 @@ bool state_manager_lease_acquire(struct state_manager_pool *pool,
 bool state_manager_push_deferred_lend(
       struct state_manager_rewind_state *rewind_st,
       void *core, size_t core_size, struct state_manager_lease *lease);
+
+/* Room for a core's state in a block a push can take as it is, in place of
+ * what @lease held; NULL when there is none. @context: the savestate
+ * context the core saves in. */
+void *state_manager_live_acquire(
+      struct state_manager_rewind_state *rewind_st,
+      struct state_manager_lease *lease, size_t core_size, int context);
+
+/* The state saved in @lease is the core's own until core_state_changed() */
+void state_manager_live_set(
+      struct state_manager_rewind_state *rewind_st,
+      struct state_manager_lease *lease, size_t core_size);
 
 RETRO_END_DECLS
 

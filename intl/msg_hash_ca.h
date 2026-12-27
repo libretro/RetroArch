@@ -134,7 +134,7 @@ static const struct
 #endif
    char s_3f5ab0a6[156];
    char s_39308167[420];
-   char s_60255deb_0[500];
+   MSG_HASH_CHUNK(s_60255deb_0, 500);
    char s_60255deb_1[5];
    char s_f39c636f[359];
    char s_4c991c18[416];
@@ -161,7 +161,7 @@ static const struct
    char s_7e97e2f6[310];
    char s_9eebc6cc[56];
    char s_5fdad539[356];
-   char s_353c64eb_0[500];
+   MSG_HASH_CHUNK(s_353c64eb_0, 500);
    char s_353c64eb_1[231];
    char s_33a76811[90];
    char s_e180f55d[119];
@@ -194,7 +194,7 @@ static const struct
    char s_c0a60ee2[230];
    char s_14a6bfe2[230];
    char s_4b0e8809[192];
-   char s_efd6795c_0[500];
+   MSG_HASH_CHUNK(s_efd6795c_0, 500);
    char s_efd6795c_1[53];
    char s_7a7a3d56[206];
    char s_378ad7dc[179];
@@ -202,7 +202,7 @@ static const struct
    char s_49088c17[193];
    char s_ae87ea53[198];
    char s_9834febe[501];
-   char s_93805cc8_0[500];
+   MSG_HASH_CHUNK(s_93805cc8_0, 500);
    char s_93805cc8_1[157];
    char s_b495662b[485];
    char s_9953f4e2[290];
@@ -1688,7 +1688,7 @@ static const struct
    char s_5633a523[64];
    char s_6d0ae29b[5];
 #ifdef HAVE_QT
-   char s_974d8c3a_0[500];
+   MSG_HASH_CHUNK(s_974d8c3a_0, 500);
    char s_974d8c3a_1[203];
 #endif
    char s_21083aca[21];
@@ -2553,21 +2553,21 @@ static const struct
    char s_708c69d6[370];
    char s_042502c4[68];
    char s_90ae9a9f[115];
-   char s_81b79d5b_0[500];
+   MSG_HASH_CHUNK(s_81b79d5b_0, 500);
    char s_81b79d5b_1[9];
    char s_c9235dab[60];
-   char s_330be970_0[500];
+   MSG_HASH_CHUNK(s_330be970_0, 500);
    char s_330be970_1[43];
    char s_014d553a[407];
    char s_98b02857[216];
-   char s_81f09bf8_0[500];
+   MSG_HASH_CHUNK(s_81f09bf8_0, 500);
    char s_81f09bf8_1[126];
    char s_6c3c586d[196];
    char s_950e7a66[33];
    char s_ce113b1c[44];
    char s_272471c3[92];
    char s_cb649822[19];
-   char s_f0838a35_0[500];
+   MSG_HASH_CHUNK(s_f0838a35_0, 500);
    char s_f0838a35_1[100];
    char s_95821d83[49];
    char s_bdeebb68[43];
@@ -2578,12 +2578,12 @@ static const struct
    char s_8a24406f[49];
    char s_8c6b0fea[65];
    char s_5977d6d8[52];
-   char s_f46c7b83_0[500];
+   MSG_HASH_CHUNK(s_f46c7b83_0, 500);
    char s_f46c7b83_1[104];
    char s_cb67f2a4[33];
    char s_3c3598a9[51];
    char s_3bac47bd[453];
-   char s_b07cd572_0[500];
+   MSG_HASH_CHUNK(s_b07cd572_0, 500);
    char s_b07cd572_1[70];
    char s_1b3f0b9a[428];
    char s_4b78ee7f[72];
@@ -2862,7 +2862,7 @@ static const struct
    char s_4f2077b6[273];
    char s_5b920f01[98];
    char s_a8576709[228];
-   char s_71b76e1b_0[500];
+   MSG_HASH_CHUNK(s_71b76e1b_0, 500);
    char s_71b76e1b_1[87];
    char s_f96ddf69[100];
    char s_d84f519b[201];
@@ -3739,14 +3739,14 @@ static const struct
 #endif
    char s_ab839b13[131];
    char s_135d20b8[58];
-   char s_62e196a9_0[500];
+   MSG_HASH_CHUNK(s_62e196a9_0, 500);
    char s_62e196a9_1[109];
    char s_5767a1f8[480];
    char s_17663212[175];
    char s_e4aa2e10[65];
    char s_b853a798[101];
    char s_d60aa85f[50];
-   char s_38a84d3c_0[500];
+   MSG_HASH_CHUNK(s_38a84d3c_0, 500);
    char s_38a84d3c_1[18];
    char s_2d09f049[30];
    char s_e670cb8f[65];
@@ -3755,7 +3755,7 @@ static const struct
    char s_fc2d67bb[173];
    char s_43946ee5[97];
    char s_5492b73d[56];
-   char s_15cad80e_0[500];
+   MSG_HASH_CHUNK(s_15cad80e_0, 500);
    char s_15cad80e_1[52];
    char s_01e5fbea[389];
    char s_0653bf6a[472];
@@ -3851,9 +3851,9 @@ static const struct
    char s_3ba8b64d[171];
    char s_2e69508b[424];
    char s_7e96b5ce[49];
-   char s_3547866d_0[500];
+   MSG_HASH_CHUNK(s_3547866d_0, 500);
    char s_3547866d_1[132];
-   char s_d73ccef3_0[500];
+   MSG_HASH_CHUNK(s_d73ccef3_0, 500);
    char s_d73ccef3_1[85];
    char s_81163acd[470];
    char s_ecc9b2c5[370];
@@ -4248,6 +4248,9 @@ static const struct
    char s_3c214e5f[34];
    char s_2ada2134[23];
    char s_d3bcc29d[85];
+   char s_27b8fa24[6];
+   char s_3d981063[8];
+   char s_402cde1f[5];
    char s_00fc26e4[9];
    char s_d66d432f[19];
    char s_15c0f14a[15];
@@ -10015,6 +10018,9 @@ static const struct
    "Comprovant els elements actuals: ",
    "Escanejant contingut: ",
    "El servidor MCP no ha pogut escoltar a %s:%u. Hi ha un altre RetroArch en execuci\303\263?",
+   "Negre",
+   "Taronja",
+   "Lila",
    "Mem\303\262ria",
    "Taxa de continguts",
    "Mostra la taxa",
@@ -10297,7 +10303,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_ca_blob_check[
-      (sizeof(msg_hash_ca_blob) == (233789u
+      (sizeof(msg_hash_ca_blob) == (233808u
 #ifdef ANDROID
        + 281u
 #endif
@@ -11153,6 +11159,7 @@ static const msg_hash_id_t msg_hash_ca_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_DISPLAY_INFO_OUTPUT),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_MIDI_OUTPUT),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_OUTPUT_SETTINGS),
+   MSG_HASH_ALIAS(MSG_OVERLAY_EDIT_ANALOG_OUTPUT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_PIPELINE_FILL_CAP,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_RATE_CONTROL_DELTA,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_RESAMPLER_DRIVER,
@@ -11195,6 +11202,7 @@ static const msg_hash_id_t msg_hash_ca_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SWAP_INTERVAL_AUTO),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_QUALITY_AUTO),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_ICON_THEME_AUTOMATIC),
+   MSG_HASH_ALIAS(MSG_MEDIA_LAYOUT_AUTO),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUTOSAVE_INTERVAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUTO_OVERRIDES_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUTO_REMAPS_ENABLE,
@@ -11250,6 +11258,7 @@ static const msg_hash_id_t msg_hash_ca_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_DRIVER,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_CAMERA_SETTINGS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_PREVIEW,
+   MSG_HASH_ALIAS(MSG_WIDGET_PREVIEW),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CANNOT_ACTIVATE_ACHIEVEMENTS_WITH_THIS_CORE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_CORE_CHEAT_OPTIONS),
@@ -11661,6 +11670,7 @@ static const msg_hash_id_t msg_hash_ca_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_DLSS_NR_STYLE_DEFAULT),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_DEFAULT),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_PRESET_DEFAULT),
+   MSG_HASH_ALIAS(MSG_MEDIA_LAYOUT_DEFAULT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DOWNLOAD_CORE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DOWNLOAD_CORE_CONTENT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DOWNLOAD_CORE_SYSTEM_FILES,
@@ -12163,6 +12173,7 @@ static const msg_hash_id_t msg_hash_ca_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_BLUE,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_PICKER_BLUE),
+   MSG_HASH_ALIAS(MSG_MEDIA_LAYOUT_BLUE),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_CUTIE_ORANGE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_CUTIE_PINK,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_CUTIE_PURPLE,
@@ -12189,6 +12200,7 @@ static const msg_hash_id_t msg_hash_ca_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_NVIDIA_SHIELD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_RED,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_PICKER_RED),
+   MSG_HASH_ALIAS(MSG_MEDIA_LAYOUT_RED),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_SOLARIZED_DARK,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_OZONE_COLOR_THEME_SOLARIZED_DARK),
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_SOLARIZED_DARK),
@@ -12718,7 +12730,9 @@ static const msg_hash_id_t msg_hash_ca_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ADD_FILES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ADD_FOLDER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_APPLY,
+   MSG_HASH_ALIAS(MSG_OVERLAY_EDIT_APPLY_COLOR),
    MSG_HASH_ALIAS(MSG_OVERLAY_EDIT_TRACE_APPLY),
+   MSG_HASH_ALIAS(MSG_WIDGET_APPLY),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ASSOCIATE_CORE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CANNOT_ADD_TO_ALL_PLAYLISTS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CHOOSE,
@@ -12781,6 +12795,7 @@ static const msg_hash_id_t msg_hash_ca_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_SUGGEST_LOADED_CORE_FIRST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME_CUSTOM,
+   MSG_HASH_ALIAS(MSG_OVERLAY_EDIT_CUSTOM_COLOR),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME_DARK,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_DARK),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME_SYSTEM_DEFAULT,
@@ -13397,6 +13412,7 @@ static const msg_hash_id_t msg_hash_ca_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_DLSS_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_DLSS_NR_AUTO_MASK,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_DLSS_NR_INTENSITY,
+   MSG_HASH_ALIAS(MSG_OVERLAY_EDIT_GRADIENT_STRENGTH),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_DLSS_NR_LOCAL_TONE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_DLSS_NR_PRESET,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_DLSS_NR_PRESET_1,
@@ -13462,6 +13478,7 @@ static const msg_hash_id_t msg_hash_ca_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_NEXT_HORIZONTAL,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_HORIZONTAL),
+   MSG_HASH_ALIAS(MSG_MEDIA_LAYOUT_HORIZONTAL),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_MAX_FRAME_LATENCY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_MAX_SWAPCHAIN_IMAGES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_MENU_DISPLAY,
@@ -15453,6 +15470,9 @@ static const msg_hash_id_t msg_hash_ca_ids[] =
    (msg_hash_id_t)MSG_MANUAL_CONTENT_SCAN_PLAYLIST_CLEANUP,
    (msg_hash_id_t)MSG_MANUAL_CONTENT_SCAN_START,
    (msg_hash_id_t)MSG_MCP_SERVER_NOT_LISTENING,
+   (msg_hash_id_t)MSG_MEDIA_LAYOUT_BLACK,
+   (msg_hash_id_t)MSG_MEDIA_LAYOUT_ORANGE,
+   (msg_hash_id_t)MSG_MEDIA_LAYOUT_PURPLE,
    (msg_hash_id_t)MSG_MEMORY,
    (msg_hash_id_t)MSG_MENU_FRAME_RATE_CONTENT,
    (msg_hash_id_t)MSG_MENU_FRAME_RATE_DISPLAY,

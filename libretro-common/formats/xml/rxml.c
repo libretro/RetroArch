@@ -1304,10 +1304,12 @@ static int rxml_parse_document(struct rxml_parser *ps)
    for (;;)
    {
       /* Cursor on the first byte of an element name. */
-      const unsigned char *name = ps->p;
+      const unsigned char *name;
       size_t name_len;
       int fail;
       unsigned char c;
+
+      name = ps->p;
 
       name_len = rxml_scan_name(ps, &ps->p, &fail);
       if (fail)
@@ -1339,7 +1341,9 @@ static int rxml_parse_document(struct rxml_parser *ps)
             if (!rxml_on_elemend(ps))
                return 0;
             ps->names_len -= name_len + 1;
-            goto element_closed;
+            if (ps->level == 0)
+               goto epilog;
+            goto content_loop;
          }
          if (!rxml_is_namestart(c))
             return c ? 0 : -1;
@@ -1507,7 +1511,6 @@ content_loop:
             if (!rxml_on_elemend(ps))
                return 0;
             ps->names_len -= open_len + 1;
-element_closed:
             if (ps->level == 0)
                goto epilog;
             goto content_loop;

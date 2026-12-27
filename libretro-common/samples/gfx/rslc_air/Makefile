@@ -1,6 +1,7 @@
 include ../../sample_objdir.mk
 
 TARGET := rslc_air_test
+TARGET_TEST := rslc_air_ext_test
 
 LIBRETRO_COMM_DIR := ../../..
 
@@ -29,7 +30,7 @@ ifneq ($(SANITIZER),)
    LDFLAGS := -fsanitize=$(SANITIZER) $(LDFLAGS)
 endif
 
-all: $(TARGET)
+all: $(TARGET) $(TARGET_TEST)
 
 # every object sees both headers, so a layout change rebuilds all of them
 $(OBJS): $(LIBRETRO_COMM_DIR)/include/gfx/shaders/rslc.h $(LIBRETRO_COMM_DIR)/gfx/shaders/rslc_share.h
@@ -44,30 +45,40 @@ $(SAMPLE_OBJDIR)/%.o: $$(call sample_src,$$*).c
 $(TARGET): $(OBJS)
 	$(CC) -o $@ $^ $(LDFLAGS) $(LDLIBS)
 
-check: $(TARGET)
+# An emulator's stages (RSLC_EXTENDED), of the same sources built that way
+$(TARGET_TEST): rslc_air_ext_test.c $(filter-out rslc_air_test.c,$(SOURCES)) $(LIBRETRO_COMM_DIR)/include/gfx/shaders/rslc.h $(LIBRETRO_COMM_DIR)/gfx/shaders/rslc_share.h
+	$(CC) $(CFLAGS) -DRSLC_EXTENDED -DRSLC_NO_DXBC -o $@ $(filter %.c,$^) $(LDFLAGS) $(LDLIBS)
+
+check: $(TARGET) $(TARGET_TEST)
 	./$(TARGET)
+	./$(TARGET_TEST)
 
 # Every stage through LLVM's own reader and verifier, where there is one
 OPT ?= $(firstword $(shell command -v opt opt-20 opt-19 opt-18 opt-17 opt-16 opt-15 2>/dev/null))
-check-llvm: $(TARGET)
-	@mkdir -p $(SAMPLE_OBJDIR)/stages
+check-llvm: $(TARGET) $(TARGET_TEST)
+	@mkdir -p $(SAMPLE_OBJDIR)/stages $(SAMPLE_OBJDIR)/ext
 	./$(TARGET) $(SAMPLE_OBJDIR)/stages
+	./$(TARGET_TEST) $(SAMPLE_OBJDIR)/ext
 	@if test -z "$(OPT)"; then echo "SKIP: needs LLVM's opt"; else \
-		python3 verify.py $(OPT) $(SAMPLE_OBJDIR)/stages/*.metallib; \
+		python3 verify.py $(OPT) $(SAMPLE_OBJDIR)/stages/*.metallib $(SAMPLE_OBJDIR)/ext/*.metallib; \
 	fi
 
 # On a Mac: Metal loads each, and draws what it draws from the source
-check-native: $(TARGET)
-	@mkdir -p $(SAMPLE_OBJDIR)/stages
+check-native: $(TARGET) $(TARGET_TEST)
+	@mkdir -p $(SAMPLE_OBJDIR)/stages $(SAMPLE_OBJDIR)/ext
 	./$(TARGET) $(SAMPLE_OBJDIR)/stages
+	./$(TARGET_TEST) $(SAMPLE_OBJDIR)/ext
 	$(CC) -fobjc-arc -Wall -Wextra -o $(SAMPLE_OBJDIR)/air_native air_native.m -framework Foundation -framework Metal
 	$(SAMPLE_OBJDIR)/air_native $(SAMPLE_OBJDIR)/stages || { \
 		for f in $(SAMPLE_OBJDIR)/stages/*.metal; do echo "== $$f, as Apple's compiler has it"; \
 			xcrun metal -std=macos-metal2.0 -S -emit-llvm -o - $$f || break; done; exit 1; }
+	$(SAMPLE_OBJDIR)/air_native $(SAMPLE_OBJDIR)/ext ext || { \
+		for f in $(SAMPLE_OBJDIR)/ext/*.metal; do echo "== $$f, as Apple's compiler has it"; \
+			xcrun metal -std=macos-metal2.3 -S -emit-llvm -o - $$f || break; done; exit 1; }
 
 clean:
 	rm -rf $(SAMPLE_OBJDIR)
-	rm -f $(TARGET) $(OBJS)
+	rm -f $(TARGET) $(TARGET_TEST) $(OBJS)
 
 # How long Metal takes from a pass's bytes to its pipeline, both ways
 time-native: $(TARGET)

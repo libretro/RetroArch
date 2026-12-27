@@ -37,6 +37,7 @@
 #include "../../../retroarch.h"
 #include "../../../runloop.h"
 #include "../../../frontend/frontend_driver.h"
+#include "../../sample_fixture.h"
 
 static unsigned failures = 0;
 
@@ -235,7 +236,6 @@ static void lane_steady_hold_initial_delay(void)
 
 int main(int argc, char *argv[])
 {
-   char cmd[700];
    static char fixture_dir[512];
    static char cfg_path[640];
    char *rarch_argv[8];
@@ -244,10 +244,7 @@ int main(int argc, char *argv[])
 
    (void)argc; (void)argv;
 
-   snprintf(fixture_dir, sizeof(fixture_dir),
-         "/tmp/menu_repeat_%ld", (long)getpid());
-   snprintf(cmd, sizeof(cmd), "mkdir -p %s", fixture_dir);
-   if (system(cmd) != 0)
+   if (!sample_fixture_make(fixture_dir, sizeof(fixture_dir), "menu_repeat"))
       return 1;
 
    rarch_argv[rarch_argc++] = (char*)"retroarch";
@@ -299,8 +296,7 @@ int main(int argc, char *argv[])
    lane_hold_across_stall_repeats();
    lane_steady_hold_initial_delay();
 
-   snprintf(cmd, sizeof(cmd), "rm -rf %s", fixture_dir);
-   if (system(cmd) != 0) { }
+   sample_fixture_remove(fixture_dir);
 
    if (failures)
    {

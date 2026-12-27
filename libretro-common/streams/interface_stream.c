@@ -63,12 +63,12 @@ struct intfstream_internal
          uint64_t size;
       } buffered;
    } u;
-   /* Scratch for intfstream_crc_step() on streams whose bytes are not
+   /* Scratch for sequential reads and CRC on streams whose bytes are not
     * addressable: allocated on the first step, kept for the rest,
     * freed with the stream.  It used to malloc 256 KB per step. */
-   uint8_t *crc_scratch;
+   uint8_t *read_scratch;
    enum intfstream_type type;
-   uint32_t crc_capacity;
+   uint32_t read_capacity;
 };
 
 /* Bound every resident span by the opening length even if the file
@@ -247,11 +247,11 @@ int intfstream_close(intfstream_internal_t *intf)
    if (!intf)
       return -1;
 
-   if (intf->crc_scratch)
+   if (intf->read_scratch)
    {
-      free(intf->crc_scratch);
-      intf->crc_scratch = NULL;
-      intf->crc_capacity = 0;
+      free(intf->read_scratch);
+      intf->read_scratch = NULL;
+      intf->read_capacity = 0;
    }
 
    switch (intf->type)
@@ -300,8 +300,8 @@ void *intfstream_init(intfstream_info_t *info)
       return NULL;
 
    intf->type        = info->type;
-   intf->crc_scratch = NULL;
-   intf->crc_capacity = 0;
+   intf->read_scratch = NULL;
+   intf->read_capacity = 0;
 
    switch (intf->type)
    {
@@ -1067,7 +1067,7 @@ bool intfstream_is_compressed(intfstream_internal_t *intf)
    return false;
 }
 
-#define INTFSTREAM_CRC_MAX (256 * 1024)
+#define INTFSTREAM_CHUNK_MAX (256 * 1024)
 
 /* Only streams without a loan need scratch. Start at the requested
  * quantum and grow geometrically. Let the allocator extend the buffer
@@ -1075,19 +1075,83 @@ bool intfstream_is_compressed(intfstream_internal_t *intf)
 #if defined(__GNUC__)
 __attribute__((noinline))
 #endif
-static size_t intfstream_crc_grow(intfstream_internal_t *intf, size_t want, size_t limit)
+static size_t intfstream_read_grow(intfstream_internal_t *intf, size_t want, size_t limit)
 {
-   size_t cap = intf->crc_capacity * 2;
+   size_t cap = intf->read_capacity * 2;
    uint8_t *scratch;
    if (cap < want)
       cap = want;
    if (cap > limit)
       cap = limit;
-   if (!(scratch = (uint8_t*)realloc(intf->crc_scratch, cap)))
-      return intf->crc_capacity;
-   intf->crc_scratch = scratch;
-   intf->crc_capacity = (uint32_t)cap;
+   if (!(scratch = (uint8_t*)realloc(intf->read_scratch, cap)))
+      return intf->read_capacity;
+   intf->read_scratch = scratch;
+   intf->read_capacity = (uint32_t)cap;
    return want;
+}
+
+/* Keep one copy of the backend dispatch across both CRC entry points. */
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+int64_t intfstream_read_chunk(intfstream_internal_t *intf, size_t max_bytes,
+      const uint8_t **ptr)
+{
+   int64_t n;
+   size_t limit = INTFSTREAM_CHUNK_MAX;
+   size_t step_len;
+
+   if (!intf || !ptr)
+      return -1;
+   *ptr = NULL;
+   if (!max_bytes)
+      return 0;
+
+   if (intf->type == INTFSTREAM_BUFFERED)
+   {
+      uint64_t remaining = intf->u.buffered.size - intf->u.buffered.pos;
+      if (!remaining)
+         return 0;
+      if (limit > remaining)
+         limit = (size_t)remaining;
+   }
+   step_len = max_bytes < limit ? max_bytes : limit;
+
+   /* Wider reads bypass the buffered window. Unlike intfstream_view(),
+    * this call consumes everything lent, including sequential RZIP. */
+   if (intf->type != INTFSTREAM_BUFFERED || step_len <= intf->u.buffered.cap)
+   {
+#ifdef HAVE_COMPRESSION
+      if (intf->type == INTFSTREAM_RZIP)
+      {
+         n = rzipstream_view(intf->u.rzip, step_len, ptr);
+         if (n < 0 && rzipstream_is_compressed(intf->u.rzip))
+            return -1;
+      }
+      else
+#endif
+         n = intfstream_view_internal(intf, step_len, ptr);
+      if (n >= 0)
+         return (n && (!*ptr || (uint64_t)n > step_len)) ? -1 : n;
+   }
+
+   if (step_len > intf->read_capacity)
+   {
+      if (!intf->read_scratch)
+      {
+         if (!(intf->read_scratch = (uint8_t*)malloc(step_len)))
+            return -1;
+         intf->read_capacity = (uint32_t)step_len;
+      }
+      else
+         step_len = intfstream_read_grow(intf, step_len, limit);
+   }
+   n = intfstream_read(intf, intf->read_scratch, step_len);
+   if (n < 0 || (uint64_t)n > step_len)
+      return -1;
+   if (n)
+      *ptr = intf->read_scratch;
+   return n;
 }
 
 /**
@@ -1118,87 +1182,20 @@ static size_t intfstream_crc_grow(intfstream_internal_t *intf, size_t want, size
 int64_t intfstream_crc_step(intfstream_internal_t *intf,
       uint32_t *accumulator, size_t max_bytes)
 {
-   int64_t data_read;
-   /* 256 KB per step instead of a 4 KB stack buffer: CRCing a scanned
-    * multi-gigabyte disc image at 4 KB a call is a quarter of a
-    * million reads per gigabyte, and the call overhead dominates
-    * the checksum. */
-   size_t limit = INTFSTREAM_CRC_MAX;
-   size_t step_len;
-
+   const uint8_t *ptr;
+   int64_t n;
    if (!intf || !accumulator)
       return -1;
-
    if (!max_bytes)
       return 0;
-
-   if (intf->type == INTFSTREAM_BUFFERED)
-   {
-      uint64_t remaining = intf->u.buffered.size - intf->u.buffered.pos;
-      if (!remaining)
-         return 0;
-      if (limit > remaining)
-         limit = (size_t)remaining;
-   }
-
-   step_len = max_bytes < limit ? max_bytes : limit;
-
    if (intf->type == INTFSTREAM_MEMORY)
-   {
-      const uint8_t *ptr;
-      data_read = memstream_view_internal(&intf->u.memory, step_len, &ptr);
-      if (data_read > 0)
-         *accumulator = encoding_crc32(*accumulator, ptr, (size_t)data_read);
-      return data_read;
-   }
-
-   /* A buffered read wider than the window goes straight into scratch.
-    * Smaller reads can borrow the remaining bytes from the window. */
-   if (intf->type != INTFSTREAM_BUFFERED || step_len <= intf->u.buffered.cap)
-   {
-      const uint8_t *ptr = NULL;
-      /* RZIP is sequential. Only borrow here, where the entire loan
-       * is consumed: general view users can seek back unused bytes. */
-#ifdef HAVE_COMPRESSION
-      if (intf->type == INTFSTREAM_RZIP)
-         data_read = rzipstream_view(intf->u.rzip, step_len, &ptr);
-      else
-#endif
-         data_read = intfstream_view_internal(intf, step_len, &ptr);
-      if (data_read >= 0)
-      {
-         if (data_read > 0)
-         {
-            if (!ptr || (uint64_t)data_read > step_len)
-               return -1;
-            *accumulator = encoding_crc32(*accumulator, ptr,
-                  (size_t)data_read);
-         }
-         return data_read;
-      }
-   }
-
-   if (step_len > intf->crc_capacity)
-   {
-      if (!intf->crc_scratch)
-      {
-         if (!(intf->crc_scratch = (uint8_t*)malloc(step_len)))
-            return -1;
-         intf->crc_capacity = (uint32_t)step_len;
-      }
-      else
-         step_len = intfstream_crc_grow(intf, step_len, limit);
-   }
-
-   data_read = intfstream_read(intf, intf->crc_scratch, step_len);
-
-   if (data_read > (int64_t)step_len)
-      return -1;
-   if (data_read > 0)
-      *accumulator = encoding_crc32(*accumulator, intf->crc_scratch,
-            (size_t)data_read);
-
-   return data_read;
+      n = memstream_view_internal(&intf->u.memory,
+            max_bytes < INTFSTREAM_CHUNK_MAX ? max_bytes : INTFSTREAM_CHUNK_MAX, &ptr);
+   else
+      n = intfstream_read_chunk(intf, max_bytes, &ptr);
+   if (n > 0)
+      *accumulator = encoding_crc32(*accumulator, ptr, (size_t)n);
+   return n;
 }
 
 bool intfstream_get_crc(intfstream_internal_t *intf, uint32_t *crc)

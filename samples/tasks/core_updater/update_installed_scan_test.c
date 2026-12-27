@@ -98,6 +98,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#ifdef _WIN32
+#include <direct.h>
+#endif
 #include <unistd.h>
 
 #include <boolean.h>
@@ -333,7 +336,11 @@ static void server_stop(void)
    retro_atomic_store_release_int(&srv_fd, -1);
    if (fd >= 0)
    {
+#ifdef _WIN32
+      shutdown(fd, SD_BOTH);
+#else
       shutdown(fd, SHUT_RDWR);
+#endif
       socket_close(fd);
    }
    if (srv_thread)
@@ -345,7 +352,22 @@ static void server_stop(void)
 
 /* ---------------- fixture ---------------------------------------- */
 
-static char g_dir[] = "/tmp/update_installed_scan_XXXXXX";
+#ifdef _WIN32
+#define SCAN_TEMP_PREFIX "./"
+#else
+#define SCAN_TEMP_PREFIX "/tmp/"
+#endif
+
+static bool scan_make_dir(char *path)
+{
+#ifdef _WIN32
+   return _mktemp_s(path, strlen(path) + 1) == 0 && _mkdir(path) == 0;
+#else
+   return mkdtemp(path) != NULL;
+#endif
+}
+
+static char g_dir[] = SCAN_TEMP_PREFIX "update_installed_scan_XXXXXX";
 /* The first installed core, which the refused-download and CRC
  * cache lanes edit */
 static char g_core_a[PATH_MAX_LENGTH];
@@ -628,6 +650,33 @@ static void run_cache_lane(void)
    cache_run(&hashed, &downloads);
    CHECK(hashed == 0, "a repeat run hashes no unchanged core");
    CHECK(downloads == 0, "unchanged cores are not downloaded");
+
+   /* Force multiple index rebuilds. Duplicate records must leave
+    * the first metadata intact and stale names must be pruned. */
+   if ((f = fopen(g_cache_path, "ab")))
+   {
+      int i;
+      for (i = 0; i < 513; i++)
+         fprintf(f, "12345678 1 1 stale%03d_libretro.so.zip\n", i);
+      fputs("12345678 1 1 scan128_libretro.so.zip", f);
+      fclose(f);
+   }
+   else
+      CHECK(false, "append stale CRC records");
+   cache_run(&hashed, &downloads);
+   CHECK(hashed == 0 && downloads == 0, "first cached duplicate wins");
+   if ((f = fopen(g_cache_path, "rb")))
+   {
+      int lines = 0;
+      int ch;
+      while ((ch = fgetc(f)) != EOF)
+         if (ch == '\n')
+            lines++;
+      fclose(f);
+      CHECK(lines == NUM_INSTALLED + 1, "stale CRC records pruned");
+   }
+   else
+      CHECK(false, "read pruned CRC cache");
 
    /* Same contents, newer mtime */
    stat(g_core_a, &st);
@@ -982,12 +1031,13 @@ static void run_get_list_lane(void)
 
 int main(void)
 {
-   char cmd[128];
+   char path[PATH_MAX_LENGTH];
+   int i;
 
    setvbuf(stdout, NULL, _IOLBF, 0);
    printf("core updater update-installed scan test\n\n");
 
-   if (!mkdtemp(g_dir))
+   if (!scan_make_dir(g_dir))
    {
       printf("SKIP: could not create temp dir\n");
       return 0;
@@ -1005,7 +1055,7 @@ int main(void)
       int mode;
       run_get_list_lane();
       char url[128];
-      char empty_dir[] = "/tmp/update_installed_empty_XXXXXX";
+      char empty_dir[] = SCAN_TEMP_PREFIX "update_installed_empty_XXXXXX";
 
       run_lane(false, false);
       run_lane(false, true);
@@ -1014,7 +1064,7 @@ int main(void)
       run_cache_lane();
 
       snprintf(url, sizeof(url), "http://127.0.0.1:%d", srv_port);
-      if (mkdtemp(empty_dir))
+      if (scan_make_dir(empty_dir))
       {
          status_lane(false, "no installed cores", empty_dir, url, 1);
          status_lane(true,  "no installed cores", empty_dir, url, 1);
@@ -1033,8 +1083,24 @@ int main(void)
 
    net_http_deinit();
    free(srv_body);
-   snprintf(cmd, sizeof(cmd), "rm -rf %s", g_dir);
-   if (system(cmd)) { /* best effort */ }
+   /* Remove only files created by this fixture. */
+   for (i = NUM_ENTRIES / (2 * NUM_INSTALLED); i < NUM_ENTRIES;
+         i += NUM_ENTRIES / NUM_INSTALLED)
+   {
+      char name[64];
+      snprintf(name, sizeof(name), "scan%03d_libretro.so", i);
+      fill_pathname_join_special(path, g_dir, name, sizeof(path));
+      remove(path);
+   }
+   fill_pathname_join_special(path, g_dir, CANCEL_CORE, sizeof(path));
+   remove(path);
+   fill_pathname_join_special(path, g_dir, CANCEL_CORE ".zip", sizeof(path));
+   remove(path);
+   if (*g_cache_path)
+      remove(g_cache_path);
+   fill_pathname_join_special(path, g_dir, "core_backups", sizeof(path));
+   rmdir(path);
+   rmdir(g_dir);
 
    printf("\n%s (%d check%s, %d failure%s)\n",
          failures ? "FAILED" : "PASSED",

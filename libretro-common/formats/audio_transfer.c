@@ -3228,6 +3228,7 @@ static size_t audio_transfer_vorbis_drain(struct audio_transfer_vorbis *v,
    int    ch   = v->channels;
    if (ch <= 0)
       return 0;
+   v->seek_s16 = s16;
    for (;;)
    {
       const uint8_t *pd  = NULL;
@@ -3252,7 +3253,10 @@ static size_t audio_transfer_vorbis_drain(struct audio_transfer_vorbis *v,
       if (rvorbis_packet_pending(v->handle) > 0)
       {
          want = (int)(frames - done);
-         got  = s16
+         if (!out16 && !outf)
+            got = rvorbis_packet_skip(v->handle, want);
+         else
+            got = s16
             ? rvorbis_packet_read_s16(v->handle, ch,
                   out16 + done * (size_t)ch, want * ch)
             : rvorbis_packet_read_float(v->handle, ch,
@@ -6465,7 +6469,7 @@ bool audio_transfer_start(void *data, enum audio_type_enum type)
             if (!ac->setup || (ac->num_packets
                   && (!ac->packets || !ac->pkt_sizes)))
                return false;      /* no input set                        */
-            ac->handle = raac_open(ac->setup, ac->setup_size);
+            ac->handle = raac_open((const uint8_t*)ac->setup, ac->setup_size);
             if (!ac->handle)
                return false;
          }
@@ -9603,11 +9607,6 @@ static bool audio_transfer_vorbis_seek_walk(struct audio_transfer_vorbis *v,
    int64_t        pos = 0;
    int            n, m = 1, i, r;
    int            reached = 0;
-   /* Sink for the frames walked past.  On the stack: this was a
-    * function-local static shared by every context, and a seek on one
-    * mixer voice wrote into it while another was seeking too.  Small
-    * because the loop below iterates. */
-   int16_t        skip[256];
 
    /* Pass 1: where does each packet leave the stream? */
    audio_transfer_vorbis_to_head(v);
@@ -9660,21 +9659,18 @@ static bool audio_transfer_vorbis_seek_walk(struct audio_transfer_vorbis *v,
    for (i = 0; i < m; i++)
       if (audio_transfer_vorbis_pull(v, &pd, &pl, &pad) != 1)
          return false;
-   if (rvorbis_packet_decode(v->handle, pd, pl, 1) < 0)
+   if (rvorbis_packet_decode(v->handle, pd, pl, v->seek_s16) < 0)
       return false;
    v->emitted = pos;
 
    /* Drop the remainder through the ordinary drain, so the frames
-    * counted here are the frames a playthrough emits. */
-   while (v->emitted < target)
+    * counted here are the frames a playthrough emits.  They are passed
+    * over where they were decoded, in the format last read. */
+   if (v->emitted < target)
    {
-      size_t cap  = 2048 / (size_t)v->channels;
-      size_t want = (size_t)(target - v->emitted);
-      if (!cap)
-         return false;
-      if (want > cap)
-         want = cap;
-      if (!audio_transfer_vorbis_drain(v, 1, skip, NULL, want))
+      audio_transfer_vorbis_drain(v, v->seek_s16, NULL, NULL,
+            (size_t)(target - v->emitted));
+      if (v->emitted < target)
          return false;   /* the stream ended before the target */
    }
    return true;

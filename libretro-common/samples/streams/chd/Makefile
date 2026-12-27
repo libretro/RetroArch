@@ -7,6 +7,7 @@ TARGET_TEST3   := chd_map_alloc_test$(EXE)
 TARGET_TEST4   := rchd_hunk_cache_test$(EXE)
 TARGET_TEST5   := rchd_flac_test$(EXE)
 TARGET_TEST6   := rchd_write_test$(EXE)
+TARGET_TEST7   := rchd_slice_test$(EXE)
 .DEFAULT_GOAL  := all
 
 LIBRETRO_COMM_DIR := ../../..
@@ -77,7 +78,7 @@ else
 endif
 
 all: $(TARGET) $(TARGET_TEST) $(TARGET_TEST2) $(TARGET_TEST3) $(TARGET_TEST4) \
-	$(TARGET_TEST5) $(TARGET_TEST6)
+	$(TARGET_TEST5) $(TARGET_TEST6) $(TARGET_TEST7)
 
 %.o: %.c
 	$(CC) -c -o $@ $< $(CFLAGS)
@@ -124,8 +125,12 @@ $(TARGET_TEST5): $(SAMPLE_OBJDIR)/rchd_flac_test.o $(FLAC_OBJS)
 $(TARGET_TEST6): $(SAMPLE_OBJDIR)/rchd_write_test.o $(FLAC_OBJS)
 	$(CC) -o $@ $^ $(LDFLAGS) $(THREADS_LDLIBS)
 
+# rchd's CD codecs a slice at a time
+$(TARGET_TEST7): $(SAMPLE_OBJDIR)/rchd_slice_test.o $(FLAC_OBJS)
+	$(CC) -o $@ $^ $(LDFLAGS) $(THREADS_LDLIBS)
+
 check: $(TARGET) $(TARGET_TEST) $(TARGET_TEST2) $(TARGET_TEST3) $(TARGET_TEST4) \
-		$(TARGET_TEST5) $(TARGET_TEST6)
+		$(TARGET_TEST5) $(TARGET_TEST6) $(TARGET_TEST7)
 	./$(TARGET)
 	./$(TARGET_TEST)
 	./$(TARGET_TEST2)
@@ -133,10 +138,12 @@ check: $(TARGET) $(TARGET_TEST) $(TARGET_TEST2) $(TARGET_TEST3) $(TARGET_TEST4) 
 	./$(TARGET_TEST4)
 	./$(TARGET_TEST5)
 	./$(TARGET_TEST6)
+	./$(TARGET_TEST7)
 
 clean:
 	rm -rf $(SAMPLE_OBJDIR)
 	rm -f $(TARGET) $(TARGET_TEST) $(TARGET_TEST2) $(TARGET_TEST3) \
-	   $(TARGET_TEST4) $(TARGET_TEST5) $(TARGET_TEST6) $(OBJS)
+	   $(TARGET_TEST4) $(TARGET_TEST5) $(TARGET_TEST6) \
+	   $(TARGET_TEST7) $(OBJS)
 
 .PHONY: all check clean

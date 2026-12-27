@@ -20,7 +20,7 @@ static bool media_statusbars_state(menu_media_controls_t *media, bool hidden)
    if (!native_gpu)
    {
       menu_media_controls_frame(media, false);
-      return media->view.statusbars_hidden == hidden;
+      return menu_media_view(media)->statusbars_hidden == hidden;
    }
    return true;
 }

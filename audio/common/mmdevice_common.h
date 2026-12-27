@@ -23,6 +23,9 @@
 
 #include <boolean.h>
 #include <retro_atomic.h>
+#ifdef HAVE_THREADS
+#include <rthreads/rthreads.h>
+#endif
 #include <retro_common_api.h>
 
 RETRO_BEGIN_DECLS
@@ -94,19 +97,25 @@ void *mmdevice_init_device(const char *id, unsigned data_flow);
  **/
 void mmdevice_set_active_device(void *data, unsigned data_flow);
 
+/* The thread that watches for the endpoint in use going away or the
+ * default changing, one per open driver. Zeroed by its owner. */
 typedef struct
 {
+#ifdef HAVE_THREADS
+   sthread_t *thread;
+#else
+   HANDLE thread;
+#endif
    HANDLE stop;
    retro_atomic_int_t *reinit_request;
 } mmdevice_watch_t;
 
-#ifdef HAVE_THREADS
-void mmdevice_watch_thread(void *data);
-void mmdevice_thread(void *data);
-#else
-DWORD CALLBACK mmdevice_watch_thread(PVOID data);
-DWORD CALLBACK mmdevice_thread(PVOID data);
-#endif
+/* @watch is the thread's to read until mmdevice_watch_stop() returns.
+ * @reinit_request is set once a change calls for a new driver. */
+bool mmdevice_watch_start(mmdevice_watch_t *watch,
+      retro_atomic_int_t *reinit_request);
+/* No-op if it is not running. */
+void mmdevice_watch_stop(mmdevice_watch_t *watch);
 
 RETRO_END_DECLS
 

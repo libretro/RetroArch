@@ -81,7 +81,7 @@
 #define PID_8BITDO_ULTIMATE_3  SWAP_IF_BIG(0x202f)
 
 /* The HID owner publishes a slot and retires it before freeing the
- * pad. One word holds admission (bit 0) and readers (increments of 2)
+ * pad. One word holds admission, idle support and readers (increments of 4)
  * so a reader's claim and the owner's close have one atomic order.
  * The slot storage must outlive all attempts to acquire it. */
 struct joypad_connection
@@ -159,6 +159,17 @@ typedef struct pad_connection_interface
    bool        (*set_sensor)(void *device, enum retro_sensor_action action);
    bool        (*sensor)(void *device, unsigned id, float *value);
 } pad_connection_interface_t;
+
+/* For zero-initialized views whose only buttons are the low word
+ * and Home/PS as the menu toggle. Other words stay zero for the
+ * lifetime of the pad. The general setter below still resets all bits. */
+static INLINE void hidpad_update_buttons(input_bits_t *state,
+      uint32_t buttons, bool menu)
+{
+   state->data[0] = buttons;
+   state->data[RARCH_MENU_TOGGLE >> 5] =
+      menu ? UINT32_C(1) << (RARCH_MENU_TOGGLE & 31) : 0;
+}
 
 /* A handler's buttons into its view: the 32 it decodes, and the menu
  * toggle where its home button is down. */

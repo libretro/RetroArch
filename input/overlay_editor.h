@@ -11,8 +11,44 @@ enum overlay_editor_property
    OVERLAY_EDIT_ANIM_MS, OVERLAY_EDIT_ANIM_SCALE, OVERLAY_EDIT_ANIM_OPACITY,
    OVERLAY_EDIT_HIT_WIDTH, OVERLAY_EDIT_HIT_HEIGHT,
    OVERLAY_EDIT_LED, OVERLAY_EDIT_LED_COLOR, OVERLAY_EDIT_LED_OPACITY, OVERLAY_EDIT_OPACITY,
-   OVERLAY_EDIT_DEPTH, OVERLAY_EDIT_SLIDE, OVERLAY_EDIT_DETENT, OVERLAY_EDIT_DIGITAL_THRESHOLD
+   OVERLAY_EDIT_DEPTH, OVERLAY_EDIT_SLIDE, OVERLAY_EDIT_DETENT, OVERLAY_EDIT_DIGITAL_THRESHOLD,
+   OVERLAY_EDIT_RADIUS, OVERLAY_EDIT_GRADIENT, OVERLAY_EDIT_PULSE,
+   OVERLAY_EDIT_EFFECT_SPEED, OVERLAY_EDIT_GRADIENT_STRENGTH, OVERLAY_EDIT_FINISH,
+   OVERLAY_EDIT_GLOSS, OVERLAY_EDIT_ILLUMINATION,
+   OVERLAY_EDIT_ANALOG_OUTPUT, OVERLAY_EDIT_TURN_LIMIT, OVERLAY_EDIT_HOLD_POSITION,
+   OVERLAY_EDIT_DETENTS, OVERLAY_EDIT_TRACK_WIDTH, OVERLAY_EDIT_TRACK_LIGHT,
+   OVERLAY_EDIT_STICK_DEADZONE, OVERLAY_EDIT_STICK_SENSITIVITY,
+   OVERLAY_EDIT_STICK_TRAVEL, OVERLAY_EDIT_STICK_FLOATING, OVERLAY_EDIT_STICK_GATE,
+   OVERLAY_EDIT_STICK_SPRING, OVERLAY_EDIT_STICK_DAMPING,
+   OVERLAY_EDIT_STICK_REACTIVE, OVERLAY_EDIT_STICK_HAPTICS,
+   OVERLAY_EDIT_GRIP_BUTTON
 };
+struct overlay_stick_settings;
+bool overlay_editor_stick_right(unsigned index);
+void overlay_editor_stick(unsigned index, struct overlay_stick_settings *settings, float *saturation);
+#define OVERLAY_EDITOR_SHAPES "circle", "square", "rounded-rect", "paddle-left", \
+   "paddle-right", "diamond", "hexagon", "octagon", "capsule", "knob", "fader-h", "fader-v", \
+   "stick-rings", "stick-dome", "stick-cup", \
+   "stick-grip", "stick-rim", "stick-notched", \
+   "pad-classic", "pad-split", "pad-disc", \
+   "pad-fight", "pad-square", "pad-sectors", \
+   "stick-ball", "stick-socket", "pad-soft", "pad-gloss"
+#define OVERLAY_EDITOR_PALETTE 0x282828ffu, 0xc0c0c0ffu, 0xffffffffu, 0x000000ffu, \
+   0x00000000u, 0xe75d65ffu, 0x559de0ffu, 0x72bc84ffu, 0xe8c05affu
+struct overlay_v2_style;
+/* Optional modified[count] reports changes for selected indices only.
+ * Read it only after success. No storage is retained by the editor. */
+bool overlay_editor_store_style(unsigned index, unsigned slot);
+bool overlay_editor_load_style(unsigned slot, struct overlay_v2_style *style);
+bool overlay_editor_paste_style(unsigned index, const bool *marked, unsigned count,
+      const struct overlay_v2_style *source, bool *applied, bool *modified);
+bool overlay_editor_selection_style(unsigned index, const bool *marked, unsigned count,
+      enum overlay_editor_property prop, uint32_t picked, int delta, bool *modified);
+bool overlay_editor_choose_color(unsigned index, enum overlay_editor_property prop, uint32_t color);
+bool overlay_editor_choose_shape(unsigned index, const char *name);
+#ifdef HAVE_NETWORKGAMEPAD
+void overlay_editor_remote(bool remote, const char *automatic);
+#endif
 bool overlay_editor_open(void);
 bool overlay_editor_busy(void);
 bool overlay_editor_loading(void);
@@ -52,9 +88,31 @@ const char *overlay_editor_value(unsigned index, enum overlay_editor_property pr
       char *buf, size_t size);
 bool overlay_editor_can_adjust(unsigned index, enum overlay_editor_property prop);
 bool overlay_editor_adjust(unsigned index, enum overlay_editor_property prop, int delta);
+/* A saturated step leaves the preview and undo history intact. */
+bool overlay_editor_adjust_effect(unsigned index, const bool *marked, unsigned count,
+      enum overlay_editor_property prop, int delta, bool *at_limit, bool *modified);
+bool overlay_editor_adjust_step(unsigned index, enum overlay_editor_property prop,
+      int delta, bool *at_limit);
 bool overlay_editor_bounds(unsigned index, bool visual, float *cx, float *cy,
       float *half_w, float *half_h);
+bool overlay_editor_is_toggle(unsigned index);
+float overlay_editor_switch_offset(unsigned index);
+bool overlay_editor_match_touch(unsigned index);
+struct overlay_lab_binding
+{
+   /* Visual-only descriptors follow the buttons emitted by an area. */
+   unsigned mask;
+   unsigned directions[4];
+   float bounds[4], low, high;
+   unsigned method;
+   bool area;
+};
+void overlay_editor_lab_binding(unsigned index, struct overlay_lab_binding *binding);
+bool overlay_editor_lab_box(unsigned index, float box[4], bool *radial);
 bool overlay_editor_hitbox(unsigned index, float *cx, float *cy, float *half_w, float *half_h);
+unsigned overlay_editor_detents(unsigned index);
+bool overlay_editor_track_light(unsigned index);
+bool overlay_editor_holds_position(unsigned index);
 void overlay_editor_pedal_offset(unsigned index, float *dx, float *dy);
 void overlay_editor_feel(unsigned index, unsigned *depth, unsigned *threshold,
       unsigned *digital);
@@ -122,6 +180,22 @@ bool overlay_editor_qr_insert(struct editor_clip_control *selection,
       float x, float y, unsigned *index);
 #endif
 bool overlay_editor_paste(float x, float y, unsigned *new_index);
+enum overlay_editor_control
+{
+   OVERLAY_EDITOR_KNOB,
+   OVERLAY_EDITOR_FADER_H,
+   OVERLAY_EDITOR_FADER_V,
+   OVERLAY_EDITOR_SELECTOR,
+   OVERLAY_EDITOR_SWITCH,
+   OVERLAY_EDITOR_LATCH,
+   OVERLAY_EDITOR_STICK_LEFT,
+   OVERLAY_EDITOR_STICK_RIGHT,
+   OVERLAY_EDITOR_DPAD,
+   OVERLAY_EDITOR_ARCADE_STICK,
+   OVERLAY_EDITOR_TWINS
+};
+bool overlay_editor_add_control_at(enum overlay_editor_control kind,
+      float x, float y, unsigned *new_index);
 bool overlay_editor_add_led_at(float x, float y, unsigned *new_index);
 bool overlay_editor_add_at(float x, float y, unsigned *new_index);
 bool overlay_editor_add(unsigned *new_index);

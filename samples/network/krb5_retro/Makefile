@@ -8,7 +8,7 @@ SRC = krb5_test.c $(COMMON)/net/net_krb5.c $(COMMON)/net/net_socket.c $(COMMON)/
       $(COMMON)/string/stdstring.c $(COMMON)/encodings/encoding_utf.c $(COMMON)/streams/file_stream.c \
       $(COMMON)/vfs/vfs_implementation.c $(COMMON)/file/file_path.c $(COMMON)/file/file_path_io.c \
       $(COMMON)/string/rstrtod.c $(COMMON)/compat/fopen_utf8.c
-ifneq (,$(findstring mingw,$(CC))$(findstring MINGW,$(MSYSTEM))$(findstring Windows,$(OS)))
+ifneq (,$(findstring mingw,$(shell $(CC) -dumpmachine))$(findstring MINGW,$(MSYSTEM))$(findstring Windows,$(OS)))
    LDLIBS += -lws2_32 -liphlpapi -lbcrypt
 endif
 krb5_test: $(SRC)

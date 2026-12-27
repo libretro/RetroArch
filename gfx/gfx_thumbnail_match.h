@@ -26,7 +26,8 @@ typedef struct gfx_thumbnail_match_index gfx_thumbnail_match_index_t;
 typedef struct gfx_thumbnail_match_query gfx_thumbnail_match_query_t;
 
 /* The folders a name was listed in, a bit each, up to four. */
-#define GFX_THUMBNAIL_MATCH_ALL_TYPES 0xFu
+#define GFX_THUMBNAIL_MATCH_TYPES 4
+#define GFX_THUMBNAIL_MATCH_ALL_TYPES ((1u << GFX_THUMBNAIL_MATCH_TYPES) - 1u)
 
 enum gfx_thumbnail_match_status
 {
@@ -116,6 +117,11 @@ bool gfx_thumbnail_match_query_set(gfx_thumbnail_match_query_t *q,
 /* Like _set when the caller has already removed duplicate strings. */
 bool gfx_thumbnail_match_query_set_unique(gfx_thumbnail_match_query_t *q,
       const char * const *queries, size_t num_queries, bool other_regions);
+/* Unique prefixes of NUL-terminated strings. Each length must fit its
+ * string. The lengths are consumed immediately, the strings are borrowed. */
+bool gfx_thumbnail_match_query_set_prefixes(gfx_thumbnail_match_query_t *q,
+      const char * const *queries, const size_t *lengths, size_t num_queries,
+      bool other_regions);
 /* Whether an indexed filename matches the scrubbed query at @i
  * followed by a single extension. */
 bool gfx_thumbnail_match_query_is_exact(gfx_thumbnail_match_query_t *q,
@@ -124,6 +130,11 @@ bool gfx_thumbnail_match_query_is_exact(gfx_thumbnail_match_query_t *q,
 enum gfx_thumbnail_match_status gfx_thumbnail_match_query_find(
       const gfx_thumbnail_match_index_t *idx, gfx_thumbnail_match_query_t *q,
       unsigned types, const char **out);
+/* Write one borrowed name or NULL per type to GFX_THUMBNAIL_MATCH_TYPES
+ * slots, in bit order. */
+void gfx_thumbnail_match_query_find_types(
+      const gfx_thumbnail_match_index_t *idx, gfx_thumbnail_match_query_t *q,
+      const char **out);
 void gfx_thumbnail_match_query_free(gfx_thumbnail_match_query_t *q);
 
 /* The T2 fold of in into out (len bytes, always terminated). Returns the length. */

@@ -43,7 +43,7 @@ DSOURCES := vulkan_custom_driver_desktop_test.c \
             $(LIBRETRO_COMM_DIR)/features/features_cpu.c \
             $(LIBRETRO_COMM_DIR)/time/rtime.c
 
-ifneq ($(findstring mingw,$(CC)),)
+ifneq ($(findstring mingw,$(sample_machine)),)
    EXE     := .exe
    FAKE    := fake_icd.dll fake_icd_layer.dll
    DLDLIBS :=
@@ -79,7 +79,7 @@ $(STRICT_OBJS): CFLAGS += $(STRICT_FLAGS)
 DESKTOP_FLAGS := -I$(REPO_ROOT) -I$(REPO_ROOT)/gfx/include \
                  -DHAVE_VULKAN -DHAVE_VULKAN_CUSTOM_DRIVER -DHAVE_DYLIB \
                  -DRARCH_INTERNAL -Wno-long-long
-ifeq ($(findstring mingw,$(CC)),)
+ifeq ($(findstring mingw,$(sample_machine)),)
 DESKTOP_FLAGS += -D_GNU_SOURCE
 endif
 $(DOBJS): CFLAGS += $(DESKTOP_FLAGS)
@@ -106,7 +106,7 @@ $(DTARGET)$(EXE): $(DOBJS)
 
 # Stand-in drivers: no sanitizer, nothing of the test linked in
 FAKE_FLAGS := -std=c89 -pedantic -Wall -Werror -O1 -shared
-ifeq ($(findstring mingw,$(CC)),)
+ifeq ($(findstring mingw,$(sample_machine)),)
 FAKE_FLAGS += -fPIC -fvisibility=hidden
 endif
 

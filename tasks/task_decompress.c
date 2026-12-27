@@ -34,42 +34,10 @@ static int file_decompressed_target_file(const char *name,
    return 0;
 }
 
-/* path_mkdir() for an extraction target, remembering the last
- * directory it confirmed so a run of members in the same directory
- * costs one probe instead of one per member. */
-static bool task_decompress_mkdir(decompress_state_t *dec, const char *dir)
-{
-   if (string_is_equal(dec->last_dir, dir))
-      return true;
-   if (!path_mkdir(dir))
-      return false;
-   strlcpy(dec->last_dir, dir, sizeof(dec->last_dir));
-   return true;
-}
-
-/* task_decompress_mkdir() for the folder of @path, cut off at its last
- * separator in place and put back, as path_basedir() would leave it */
-static bool task_decompress_mkdir_parent(decompress_state_t *dec,
-      char *path)
-{
-   static const char here[] = { '.', PATH_DEFAULT_SLASH_C(), '\0' };
-   bool ok;
-   char saved;
-   char *slash = find_last_slash(path);
-
-   if (!slash)
-      return task_decompress_mkdir(dec, here);
-   saved    = slash[1];
-   slash[1] = '\0';
-   ok       = task_decompress_mkdir(dec, path);
-   slash[1] = saved;
-   return ok;
-}
-
 /* Rejects archive member names that could escape the intended
  * extraction directory ("Zip Slip"). Returns true if the name is
  * safe to concatenate onto a target-directory prefix. */
-static bool archive_name_is_safe(const char *name)
+static bool archive_name_is_safe(const char *name, size_t *len)
 {
    const char *p;
    const char *seg_start;
@@ -102,146 +70,159 @@ static bool archive_name_is_safe(const char *name)
       }
       p++;
    }
+   *len = (size_t)(p - name);
    return true;
 }
 
-static int file_decompressed_subdir(const char *name,
-      const char *valid_exts,
-      const uint8_t *cdata,
-      unsigned cmode, uint64_t csize, uint64_t size,
-      uint32_t crc32, struct archive_extract_userdata *userdata)
+/* The destination prefix is fixed for this task. Pack up to four
+ * confirmed parent suffixes in last_dir, newest last. Equal offsets
+ * represent the extraction root. */
+struct task_decompress_dirs
 {
-   char path[PATH_MAX_LENGTH];
-   size_t _len;
-   /* Reject empty names (strlen-1 OOB) and traversal attempts. */
-   if (!archive_name_is_safe(name))
-      return 1;
-   _len = strlen(name);
+   size_t prefix_len;
+   unsigned offsets[5]; /* offsets[0] stays zero */
+   unsigned count;
+};
 
-   /* Look at last character. Ignore directories, go to next file. */
-   if (name[_len - 1] == '/' || name[_len - 1] == '\\')
-      return 1;
-
-   /* Loop multiple subdirs */
-   if (strchr(userdata->dec->subdir, '|'))
+/* The state is first so task->state remains a decompress_state_t.
+ * The context and all request strings live until the last finder leaves. */
+struct task_decompress_storage
+{
+   decompress_state_t state;
+   struct archive_extract_userdata userdata;
+   /* No further member callbacks run after the iterator finishes. */
+   union
    {
-      const char *subdir = userdata->dec->subdir;
-      bool found         = false;
+      struct task_decompress_dirs dirs;
+      decompress_task_data_t result;
+   } phase;
+};
 
-      while (*subdir)
-      {
-         const char *end = strchr(subdir, '|');
-         size_t len      = end ? (size_t)(end - subdir) : strlen(subdir);
+static bool task_decompress_mkdir_parent(struct task_decompress_storage *storage,
+      char *path)
+{
+   static const char here[] = { '.', PATH_DEFAULT_SLASH_C(), '\0' };
+   struct task_decompress_dirs *dirs = &storage->phase.dirs;
+   char *cache = storage->state.last_dir;
+   char *suffix = path + dirs->prefix_len;
+   char *slash = find_last_slash(path);
+   size_t len, used;
+   unsigned i;
+   bool ok;
+   char saved;
 
-         if (strncmp(name, subdir, len) == 0
-               && (name[len] == '/' || name[len] == '\\' || name[len] == '\0'))
-         {
-            found = true;
-            break;
-         }
-
-         if (end)
-            subdir = end + 1;
-         else
-            break;
-      }
-
-      if (!found)
-         return 1;
-   }
-   else if (strstr(name, userdata->dec->subdir) != name)
-      return 1;
-
-   /* Remove desired subdir from the file path
-    * if not extracting multiple subdirs */
-   if (!strchr(userdata->dec->subdir, '|'))
-      name += strlen(userdata->dec->subdir) + 1;
-
-   fill_pathname_join_special(path,
-         userdata->dec->target_dir, name, sizeof(path));
-
-   /* Make directory */
-   if (task_decompress_mkdir_parent(userdata->dec, path))
+   if (!slash)
+      return path_mkdir(here);
+   if (slash + 1 < suffix)
+      suffix = path; /* truncated destination prefix */
+   len = (size_t)(slash + 1 - suffix);
+   for (i = dirs->count; i; i--)
    {
-      decompress_manifest_t *m = (decompress_manifest_t*)userdata->cb_data;
-
-      if (m && decompress_manifest_unchanged(m, name, path, size, crc32))
-         return 1;
-
-      /* Start the decode rather than driving it to completion here.
-       * Whatever is left is parked in the transfer and finished by
-       * file_archive_parse_file_iterate() on later ticks, one slice
-       * per tick, so a large member no longer holds the frame. */
-      if (file_archive_perform_mode_start(path, valid_exts,
-               cdata, cmode, csize, size, crc32, userdata) != -1)
-      {
-         if (m)
-            decompress_manifest_begin(m, name, path, size, crc32);
-         return 1;
-      }
+      size_t start = dirs->offsets[i - 1];
+      if (dirs->offsets[i] - start == len
+            && !memcmp(cache + start, suffix, len))
+         return true;
    }
 
-   userdata->dec->callback_error = (char*)malloc(CALLBACK_ERROR_SIZE);
-   /* NULL-check: the strlcpy below NULL-derefs on OOM.  The
-    * downstream task_set_error calls (lines 246, 274, 304) accept
-    * NULL, so skipping the error-string population leaves the task
-    * with a NULL error and the user sees no 'Failed to deflate'
-    * message - which is strictly better than segfaulting.  Any
-    * subsequent 'if (dec->callback_error)' downstream is already
-    * NULL-safe. */
-   if (userdata->dec->callback_error)
+   saved    = slash[1];
+   slash[1] = '\0';
+   ok       = path_mkdir(path);
+   slash[1] = saved;
+   if (!ok)
+      return false;
+
+   /* A long suffix can use the whole existing buffer. A miss after
+    * filling it starts a new group without moving any older names. */
+   used = dirs->offsets[dirs->count];
+   if (dirs->count + 1 == ARRAY_SIZE(dirs->offsets)
+         || len > sizeof(storage->state.last_dir) - used)
    {
-      _len  = strlcpy_lit(userdata->dec->callback_error,
-            "Failed to deflate ",
-            CALLBACK_ERROR_SIZE);
-      _len += strlcpy(
-            userdata->dec->callback_error + _len,
-            path,
-            CALLBACK_ERROR_SIZE - _len);
-      userdata->dec->callback_error[  _len] = '.';
-      userdata->dec->callback_error[++_len] = '\n';
-      userdata->dec->callback_error[++_len] = '\0';
+      dirs->count = 0;
+      used = 0;
+   }
+   memcpy(cache + used, suffix, len);
+   dirs->offsets[++dirs->count] = (unsigned)(used + len);
+   return true;
+}
+
+/* A single directory is stripped. A list keeps the matching path
+ * intact so the selected trees remain separate. */
+static const char *task_decompress_filter(const char *name,
+      size_t *name_len, const char *subdir)
+{
+   const char *end = strchr(subdir, '|');
+   if (!end)
+   {
+      size_t len = strlen(subdir);
+      if (len >= *name_len || (name[len] != '/' && name[len] != '\\')
+            || memcmp(name, subdir, len))
+         return NULL;
+      *name_len -= len + 1;
+      return name + len + 1;
    }
 
-   return 0;
+   for (;;)
+   {
+      size_t len = end ? (size_t)(end - subdir) : strlen(subdir);
+      if (len <= *name_len
+            && (name[len] == '/' || name[len] == '\\' || !name[len])
+            && !memcmp(name, subdir, len))
+         return name;
+      if (!end || !end[1])
+         return NULL;
+      subdir = end + 1;
+      end    = strchr(subdir, '|');
+   }
 }
 
 static int file_decompressed(const char *name, const char *valid_exts,
    const uint8_t *cdata, unsigned cmode, uint64_t csize, uint64_t size,
    uint32_t crc32, struct archive_extract_userdata *userdata)
 {
-   char path[PATH_MAX_LENGTH];
    decompress_state_t *dec = userdata->dec;
+   struct task_decompress_storage *storage =
+         (struct task_decompress_storage*)dec;
+   decompress_manifest_t *m = (decompress_manifest_t*)userdata->cb_data;
+   char *path = dec->archive.pending_path;
+   bool truncated;
+   size_t prefix = storage->phase.dirs.prefix_len;
+   size_t len;
    size_t _len;
-   /* Reject empty names (strlen-1 OOB) and traversal attempts. */
-   if (!archive_name_is_safe(name))
+
+   if (!archive_name_is_safe(name, &len))
       return 1;
-   _len = strlen(name);
-   /* Look at last character. Ignore directories, go to next file. */
-   if (name[_len - 1] == '/' || name[_len - 1] == '\\')
+   if (name[len - 1] == '/' || name[len - 1] == '\\')
       return 1;
-   fill_pathname_join_special(path, dec->target_dir, name, sizeof(path));
+   if (dec->subdir && !(name = task_decompress_filter(name, &len, dec->subdir)))
+      return 1;
 
-   /* Make directory */
-   if (task_decompress_mkdir_parent(dec, path))
-   {
-      decompress_manifest_t *m = (decompress_manifest_t*)userdata->cb_data;
+   /* The iterator drains a parked member before dispatching another.
+    * Write only the suffix and let the backend keep this same path. */
+   if (m)
+      decompress_manifest_commit(m);
+   truncated = len >= sizeof(dec->archive.pending_path) - prefix;
+   if (truncated)
+      len = sizeof(dec->archive.pending_path) - prefix - 1;
+   memcpy(path + prefix, name, len);
+   path[prefix + len] = '\0';
 
-      if (m && decompress_manifest_unchanged(m, name, path, size, crc32))
-         return 1;
+   /* A matching member already exists. Only prepare the parent on
+    * a miss. The manifest borrows pending_path through the decode. */
+   if (m && decompress_manifest_prepare(m, truncated ? name : path + prefix,
+            truncated ? 0 : len, path, size, crc32))
+      return 1;
 
-      /* Started, not completed; see the twin in file_archived. */
-      if (file_archive_perform_mode_start(path, valid_exts,
+   if (     task_decompress_mkdir_parent(storage, path)
+         && file_archive_perform_mode_start(path, valid_exts,
                cdata, cmode, csize, size, crc32, userdata) != -1)
-      {
-         if (m)
-            decompress_manifest_begin(m, name, path, size, crc32);
-         return 1;
-      }
+   {
+      if (m && truncated)
+         decompress_manifest_begin(m, name, path, size, crc32);
+      return 1;
    }
+   decompress_manifest_abort(m);
 
    dec->callback_error = (char*)malloc(CALLBACK_ERROR_SIZE);
-   /* NULL-check: see twin in file_archived for reasoning. */
    if (dec->callback_error)
    {
       _len  = strlcpy_lit(dec->callback_error, "Failed to deflate ",
@@ -257,8 +238,9 @@ static int file_decompressed(const char *name, const char *valid_exts,
 }
 
 static void task_decompress_handler_finished(retro_task_t *task,
-      decompress_state_t *dec)
+      struct task_decompress_storage *storage)
 {
+   decompress_state_t *dec = &storage->state;
    uint8_t flg;
    task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
    flg = task_get_flags(task);
@@ -272,28 +254,12 @@ static void task_decompress_handler_finished(retro_task_t *task,
          (decompress_manifest_t*)dec->userdata->cb_data,
          !task_get_error(task));
 
+   /* The callback borrows the same path the finder reads. Neither
+    * the result nor the path needs a separate allocation. */
    if (!task_get_error(task))
    {
-      decompress_task_data_t *data =
-         (decompress_task_data_t*)calloc(1, sizeof(*data));
-
-      /* The completion callback owns 'data' and frees both it and
-       * data->source_file, so it is handed a copy of the path
-       * rather than the state's own buffer: dec->source_file must
-       * stay live until the task is fully retired (see the note
-       * below).  On allocation failure a task error is set instead,
-       * so downstream consumers see a clean error state (a NULL
-       * task_data, which they all check) rather than partial
-       * success. */
-      if (data)
-         data->source_file = strdup(dec->source_file);
-      if (data && data->source_file)
-         task_set_data(task, data);
-      else
-      {
-         free(data);
-         task_set_error(task, strdup("Out of memory"));
-      }
+      storage->phase.result.source_file = dec->source_file;
+      task_set_data(task, &storage->phase.result);
    }
 
    /* Deliberately NOT freeing 'dec' (task->state) here.
@@ -368,15 +334,6 @@ static int task_decompress_iterate(decompress_state_t *dec,
    return ret;
 }
 
-/* The state is first so task->state remains a decompress_state_t.
- * The context and all request strings live until the last finder leaves. */
-struct task_decompress_storage
-{
-   decompress_state_t state;
-   struct archive_extract_userdata userdata;
-   file_archive_file_cb member_cb;
-};
-
 static void task_decompress_handler(retro_task_t *task)
 {
    struct task_decompress_storage *storage =
@@ -386,7 +343,8 @@ static void task_decompress_handler(retro_task_t *task)
    uint8_t flg;
 
    /* The archive iterator initializes userdata->archive_path once. */
-   ret = task_decompress_iterate(dec, storage->member_cb);
+   ret = task_decompress_iterate(dec, dec->target_file
+         ? file_decompressed_target_file : file_decompressed);
 
    task_set_progress(task,
          file_archive_parse_file_progress(&dec->archive));
@@ -402,7 +360,7 @@ static void task_decompress_handler(retro_task_t *task)
       dec->callback_error = NULL;
       file_archive_parse_file_iterate_stop(&dec->archive);
 
-      task_decompress_handler_finished(task, dec);
+      task_decompress_handler_finished(task, storage);
    }
 }
 
@@ -443,18 +401,17 @@ static retro_task_t *task_decompress_alloc(const char *source,
    retro_task_t *task;
    struct task_decompress_storage *storage;
    decompress_state_t *dec;
-   const char *args[4];
-   char *copies[4];
-   size_t lengths[4];
+   const char *args[3];
+   char *copies[3];
+   size_t lengths[3];
    size_t bytes = sizeof(*storage);
    char *dst;
    unsigned i;
 
    args[0] = source;
-   args[1] = dir;
-   args[2] = filter;
-   args[3] = subdir ? subdir : target;
-   for (i = 0; i < 4; i++)
+   args[1] = filter;
+   args[2] = subdir ? subdir : target;
+   for (i = 0; i < ARRAY_SIZE(args); i++)
    {
       size_t len = args[i] ? strlen(args[i]) + 1 : 0;
       if (len > (size_t)-1 - bytes)
@@ -473,7 +430,7 @@ static retro_task_t *task_decompress_alloc(const char *source,
    dec->archive.type = ARCHIVE_TRANSFER_INIT;
 
    dst = (char*)(storage + 1);
-   for (i = 0; i < 4; i++)
+   for (i = 0; i < ARRAY_SIZE(args); i++)
    {
       copies[i] = NULL;
       if (lengths[i])
@@ -484,14 +441,13 @@ static retro_task_t *task_decompress_alloc(const char *source,
       }
    }
    dec->source_file = copies[0];
-   dec->target_dir  = copies[1];
-   dec->valid_ext   = copies[2];
+   dec->valid_ext   = copies[1];
    if (subdir)
-      dec->subdir = copies[3];
+      dec->subdir = copies[2];
    else
-      dec->target_file = copies[3];
-   storage->member_cb = subdir ? file_decompressed_subdir
-         : target ? file_decompressed_target_file : file_decompressed;
+      dec->target_file = copies[2];
+   storage->phase.dirs.prefix_len = fill_pathname_join_special(
+         dec->archive.pending_path, dir, "", sizeof(dec->archive.pending_path));
    return task;
 }
 

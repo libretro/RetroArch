@@ -24,6 +24,7 @@ lifetime = "\n".join(extract(signature) for signature in (
     "static void vulkan_deferred_textures_flush("))
 fixture = r'''
 #include <assert.h>
+#include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
 #include <stdio.h>
@@ -53,6 +54,7 @@ typedef unsigned VkFence;
 #define VK_FORMAT_UNDEFINED 0
 #define VK_IMAGE_LAYOUT_UNDEFINED 0
 struct vk_texture {
+   unsigned *mask_refs;
    unsigned image,view,format,history_view,history_refs,park_frames,levels;
    unsigned memory,buffer,type,flags,memory_type,dims,layout;
    size_t offset,stride,size,memory_size;

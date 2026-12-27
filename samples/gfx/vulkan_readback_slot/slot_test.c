@@ -11,7 +11,6 @@ typedef unsigned VkFence;
 #undef UINT64_MAX
 #define UINT64_MAX UINT64_MAX_VALUE
 typedef unsigned VkFormat;
-enum { VK_FLAG_READBACK_STREAMED=1, VK_FLAG_READBACK_PENDING=2, VK_FLAG_READBACK_HDR=4 };
 struct vk_texture { unsigned memory,buffer,dims; VkFormat format; void *mapped; };
 struct context { unsigned current_frame_index; VkFence swapchain_fences[3]; bool swapchain_fences_signalled[3]; unsigned device; };
 typedef struct { struct context *context; struct { struct vk_texture staging[3]; } readback; } vk_t;
@@ -32,17 +31,14 @@ int main(void)
  struct context c={0,{11,22,33},{false,false,false},0};
  vk_t v;unsigned i;
  struct vk_texture t={1,2,3,4,NULL};
- unsigned stream=VK_FLAG_READBACK_STREAMED;
- assert(vulkan_readback_reusable(&t,3,4,stream));
- assert(!vulkan_readback_reusable(&t,2,4,stream));
- assert(!vulkan_readback_reusable(&t,3,5,stream));
- assert(!vulkan_readback_reusable(&t,3,4,0));
- assert(!vulkan_readback_reusable(&t,3,4,stream|VK_FLAG_READBACK_PENDING));
- assert(!vulkan_readback_reusable(&t,3,4,stream|VK_FLAG_READBACK_HDR));
+ assert(vulkan_readback_reusable(&t,3,4,true));
+ assert(!vulkan_readback_reusable(&t,2,4,true));
+ assert(!vulkan_readback_reusable(&t,3,5,true));
+ assert(!vulkan_readback_reusable(&t,3,4,false));
  t.mapped=&v;
- assert(!vulkan_readback_reusable(&t,3,4,stream));
+ assert(!vulkan_readback_reusable(&t,3,4,true));
  t.mapped=NULL;t.buffer=0;
- assert(!vulkan_readback_reusable(&t,3,4,stream));
+ assert(!vulkan_readback_reusable(&t,3,4,true));
  v.context=&c;active=&v;
  for(i=0;i<3;i++)
  {

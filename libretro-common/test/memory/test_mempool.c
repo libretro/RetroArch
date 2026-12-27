@@ -276,6 +276,43 @@ START_TEST (test_mempool_interleaved_alloc_free)
 }
 END_TEST
 
+START_TEST (test_mempool_partial_chunk_reuse)
+{
+   mempool_t pool;
+   struct mempool_chunk *first;
+   void *a, *b, *c;
+   mempool_init(&pool, 17, 3);
+   a = mempool_alloc(&pool);
+   b = mempool_alloc(&pool);
+   first = pool.chunks;
+   ck_assert_ptr_nonnull(a);
+   ck_assert_ptr_nonnull(b);
+   mempool_free(&pool, a);
+   ck_assert_ptr_eq(mempool_alloc(&pool), a);
+   c = mempool_alloc(&pool);
+   ck_assert_ptr_nonnull(c);
+   ck_assert_ptr_ne(c, a);
+   ck_assert_ptr_ne(c, b);
+   ck_assert_ptr_eq(pool.chunks, first);
+   ck_assert_ptr_nonnull(mempool_alloc(&pool));
+   ck_assert_ptr_ne(pool.chunks, first);
+   mempool_deinit(&pool);
+   ck_assert_ptr_nonnull(mempool_alloc(&pool));
+   ck_assert_ptr_nonnull(pool.chunks);
+   mempool_deinit(&pool);
+}
+END_TEST
+
+START_TEST (test_mempool_stride_overflow)
+{
+   mempool_t pool;
+   mempool_init(&pool, (size_t)-1, 1);
+   ck_assert_ptr_null(mempool_alloc(&pool));
+   ck_assert_uint_eq(pool.live, 0);
+   mempool_deinit(&pool);
+}
+END_TEST
+
 static Suite *mempool_suite(void)
 {
    Suite *s        = suite_create(SUITE_NAME);
@@ -292,6 +329,8 @@ static Suite *mempool_suite(void)
    tcase_add_test(tc_alloc, test_mempool_default_chunk_size);
    tcase_add_test(tc_alloc, test_mempool_interleaved_alloc_free);
 
+   tcase_add_test(tc_alloc, test_mempool_partial_chunk_reuse);
+   tcase_add_test(tc_alloc, test_mempool_stride_overflow);
    suite_add_tcase(s, tc_alloc);
 
    return s;

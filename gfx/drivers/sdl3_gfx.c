@@ -2957,6 +2957,14 @@ static void sdl3_get_overlay_interface(void *data,
 }
 #endif /* HAVE_OVERLAY */
 
+/* On the wrapper's thread, of the frame its texture still holds */
+static bool sdl3_record_read(void *data, uint8_t *buffer, bool bgrx,
+      bool *bottom_up)
+{
+   *bottom_up = !bgrx;
+   return sdl3_gfx_redraw_and_capture((sdl3_video_t*)data, buffer, bgrx);
+}
+
 static video_poke_interface_t sdl3_video_poke_interface = {
    sdl3_get_flags,
    sdl3_load_texture,
@@ -3018,7 +3026,7 @@ static video_poke_interface_t sdl3_video_poke_interface = {
    NULL, /* get_device */
    NULL, /* import_texture */
    NULL, /* get_last_present_sync */
-   NULL, /* record_read */
+   sdl3_record_read,
    NULL, /* import_movie_frame */
    sdl3_get_menu_framebuffer,
 #ifdef HAVE_THREADS

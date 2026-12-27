@@ -55,7 +55,7 @@
 #define LIBCO_STACK_ALLOCATION(handle) (handle)
 #endif
 
-#ifdef __cplusplus
+#if defined(__cplusplus) && !defined(CXX_BUILD)
 extern "C" {
 #endif
 
@@ -192,8 +192,9 @@ static int co_init(void)
 #endif
 
 #ifndef CO_USE_INLINE_ASM
+/* By way of an integer: C89 has no conversion from data to code */
 static void (*const co_swap)(cothread_t, cothread_t) =
-      (void (*)(cothread_t, cothread_t))co_swap_function;
+      (void (*)(cothread_t, cothread_t))(size_t)co_swap_function;
 #ifndef CO_STATIC_CODE
 static retro_atomic_int_t co_ready;
 #endif
@@ -405,6 +406,6 @@ void co_switch(cothread_t handle)
 }
 #endif
 
-#ifdef __cplusplus
+#if defined(__cplusplus) && !defined(CXX_BUILD)
 }
 #endif

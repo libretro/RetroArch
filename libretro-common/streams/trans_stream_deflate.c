@@ -305,8 +305,8 @@ static void inflate_reset(void *data)
    st->in_done  = 0;
 }
 
-const struct trans_stream_backend deflate_deflate_backend;
-const struct trans_stream_backend deflate_inflate_backend;
+extern const struct trans_stream_backend deflate_deflate_backend;
+extern const struct trans_stream_backend deflate_inflate_backend;
 
 const struct trans_stream_backend deflate_deflate_backend = {
    "deflate_deflate",

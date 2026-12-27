@@ -39,6 +39,7 @@
 #include <boolean.h>
 
 #include "pad_motors.h"
+#include "../include/input_pad_view.h"
 #include "../input_defines.h"
 #include "../common/pad_motion.h"
 
@@ -225,7 +226,7 @@ static void hidpad_8bitdo_packet_handler(void *data,
       if (     buttons == r + 8 && len > 10
             && device->model >= EIGHTBITDO_PRO_2)
          b |= (uint32_t)(r[10] & 0x03) << 16;
-      pad_view_set_buttons(&device->view, b, (buttons[1] & 0x10) != 0);
+      hidpad_update_buttons(&device->view.buttons, b, (buttons[1] & 0x10) != 0);
    }
    /* the Ultimate 2 Wireless: its long report is the mode with rumble */
    if (     device->model == EIGHTBITDO_ULTIMATE_2 && !device->rumble
@@ -303,26 +304,7 @@ static bool hidpad_8bitdo_sensor(void *data, unsigned id, float *value)
 static int32_t hidpad_8bitdo_button(void *data, uint16_t joykey)
 {
    struct hidpad_8bitdo_data *device = (struct hidpad_8bitdo_data*)data;
-   unsigned hat_dir;
-
-   if (!device)
-      return 0;
-   if ((hat_dir = GET_HAT_DIR(joykey)))
-   {
-      if (GET_HAT(joykey) != 0)
-         return 0;
-      switch (hat_dir)
-      {
-         case HAT_UP_MASK:    return (device->view.hats & 1) != 0;
-         case HAT_DOWN_MASK:  return (device->view.hats & 2) != 0;
-         case HAT_LEFT_MASK:  return (device->view.hats & 4) != 0;
-         case HAT_RIGHT_MASK: return (device->view.hats & 8) != 0;
-      }
-      return 0;
-   }
-   if (joykey > 31)
-      return 0;
-   return BIT256_GET(device->view.buttons, joykey) ? 1 : 0;
+   return device ? input_pad_view_button(&device->view, joykey) : 0;
 }
 
 static const input_pad_view_t *hidpad_8bitdo_view(void *data)

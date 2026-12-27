@@ -95,6 +95,8 @@ bool core_set_cheat(retro_ctx_cheat_info_t *info)
    return true;
 }
 
+void core_state_changed(void) { }
+
 bool core_reset_cheat(void)
 {
    return true;

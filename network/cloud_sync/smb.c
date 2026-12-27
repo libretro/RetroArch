@@ -62,13 +62,17 @@ static char smb_lock_path[PATH_MAX_LENGTH];
 static bool smb_locked;
 #ifdef SMB2_HAVE_MKDIR_HELD
 static struct smb2fh *smb_lock_held;
+/* What it was as it was made. The server removes it as the connection
+ * goes, but not when it went itself: one that is still this is left over. */
+static struct smb2_stat_64 smb_lock_was;
+static bool smb_lock_known;
 #else
-/* and when, for one that the connection was lost with */
+/* and when it was asked for, for one that the connection was lost with */
 static retro_time_t smb_locked_at;
 static bool smb_lock_left;
+#endif
 /* making it got no answer */
 static bool smb_lock_unsure;
-#endif
 
 /* The paths of an upload or a delete, off the stack */
 static char smb_paths[3][PATH_MAX_LENGTH];
@@ -80,6 +84,9 @@ static struct
    char share[256];
    char subdir[PATH_MAX_LENGTH];
    char note[PATH_MAX_LENGTH];  /* of smb_tmp */
+#ifndef SMB2_HAVE_MKDIR_HELD
+   char lock_note[PATH_MAX_LENGTH];
+#endif
    char user[128];
    char password[128];
    char workgroup[64];
@@ -91,13 +98,6 @@ static struct
 /* More directories than a sync's could hold is a share that leads in
  * circles */
 #define SMB_LIST_DIRS 8192
-
-/* A connection that is lost is made again, in up to so many tries that far
- * apart, in ms, and for no longer than a request may take */
-#define SMB_CONNECT_TRIES 5
-#ifndef SMB_CONNECT_WAIT
-#define SMB_CONNECT_WAIT  1000
-#endif
 
 #ifdef HAVE_RETROSMB
 #define smb_active(ctx) smb2_context_active(ctx)
@@ -135,14 +135,18 @@ static void smb_sync_build_path(char *dest, size_t dest_size,
    }
 }
 
-/* Recursively ensure all directories in `path` exist.
- * Walks each '/'-separated segment, calling smb2_mkdir() for each.
+/* Recursively ensure all directories in `path` exist: the last one, which
+ * is there or has its parent more often than not, and if that will not do
+ * each '/'-separated segment, calling smb2_mkdir() for each.
  * Ignores "already exists" errors. */
 static bool smb_sync_ensure_dir(struct smb2_context *ctx, const char *path)
 {
    char buf[PATH_MAX_LENGTH];
    char *p;
-   int rc;
+   int rc = smb2_mkdir(ctx, path);
+
+   if (rc >= 0 || rc == -EEXIST)
+      return true;
 
    strlcpy(buf, path, sizeof(buf));
 
@@ -224,6 +228,11 @@ static void smb_sync_capture(void)
    fill_pathname_join_special(smb_set.note,
          settings->paths.directory_core_assets, "cloud_sync_smb.upload",
          sizeof(smb_set.note));
+#ifndef SMB2_HAVE_MKDIR_HELD
+   fill_pathname_join_special(smb_set.lock_note,
+         settings->paths.directory_core_assets, "cloud_sync_smb.lock",
+         sizeof(smb_set.lock_note));
+#endif
 }
 
 static int smb_lock_make(const char *path)
@@ -233,16 +242,21 @@ static int smb_lock_make(const char *path)
    /* a probe, or a lock */
    if (!smb_lock_held && path == smb_lock_path)
    {
-      if ((smb_lock_held = smb2_mkdir_held(smb_st.ctx, path, &rc)))
+      smb_lock_held  = smb2_mkdir_held(smb_st.ctx, path, &smb_lock_was, &rc);
+      smb_lock_known = smb_lock_held != NULL;
+      if (smb_lock_held)
          return 1;
    }
    else
       rc = smb2_mkdir(smb_st.ctx, path);
 #else
-   int rc = smb2_mkdir(smb_st.ctx, path);
+   int rc;
+   if (path == smb_lock_path)
+      smb_locked_at = cpu_features_get_time_usec();
+   rc = smb2_mkdir(smb_st.ctx, path);
+#endif
    if (path == smb_lock_path && smb_lost())
       smb_lock_unsure = true;
-#endif
    return rc >= 0 ? 1 : rc == -EEXIST ? -1 : 0;
 }
 
@@ -268,11 +282,8 @@ static const cloud_sync_lock_t smb_lock_dirs = {
 static bool smb_lock(const char *smb_path, char *probe)
 {
    int  rc   = 0;
-   bool ours = false;
-#ifndef SMB2_HAVE_MKDIR_HELD
-   ours            = smb_lock_unsure;
+   bool ours = smb_lock_unsure;
    smb_lock_unsure = false;
-#endif
    if (cloud_sync_lock_path(smb_lock_path, sizeof(smb_lock_path), smb_path))
       rc  = cloud_sync_lock(&smb_lock_dirs, &smb_tmp, smb_lock_path,
             probe, PATH_MAX_LENGTH, ours);
@@ -280,7 +291,8 @@ static bool smb_lock(const char *smb_path, char *probe)
       RARCH_ERR(SMBPFX "Another device is at '%s'\n", smb_path);
    smb_locked = rc > 0;
 #ifndef SMB2_HAVE_MKDIR_HELD
-   smb_locked_at = cpu_features_get_time_usec();
+   if (smb_locked)
+      cloud_sync_lock_note(smb_set.lock_note, smb_lock_path);
 #endif
    return rc >= 0;
 }
@@ -294,6 +306,8 @@ static void smb_unlock(void)
    smb2_close_later(smb_st.ctx, smb_lock_held);
    smb_lock_held = NULL;
 #else
+   /* First: a note without a lock could come to be of another's */
+   filestream_delete(smb_set.lock_note);
    if (!smb_lost())
       smb_lock_remove(smb_lock_path);
    smb_lock_left = smb_lost();
@@ -309,12 +323,14 @@ static void smb_drop_tmp(const char *tmp_path)
 }
 
 /* A connection as the settings have it, or NULL. @previous is the session
- * that was lost, or 0. */
-static struct smb2_context *smb_connect(uint64_t previous)
+ * that was lost, or 0. @how says why there is none. */
+static struct smb2_context *smb_connect(uint64_t previous,
+      const cloud_sync_lost_t *l, enum cloud_sync_lost_how *how)
 {
    int rc;
    const char          *user = *smb_set.user ? smb_set.user : NULL;
    struct smb2_context *ctx  = smb_ctx_new();
+   *how = CLOUD_SYNC_LOST_TOLD;
    if (!ctx)
    {
       RARCH_ERR(SMBPFX "Failed to create SMB context\n");
@@ -343,6 +359,22 @@ static struct smb2_context *smb_connect(uint64_t previous)
    if ((rc = smb2_connect_share(ctx, smb_set.server, smb_set.share, user)) < 0)
    {
       RARCH_ERR(SMBPFX "Connect failed: %s\n", smb2_get_error(ctx));
+#ifdef SMB2_HAVE_WAS_CUT
+      if (smb2_was_cut(ctx))
+         *how = CLOUD_SYNC_LOST_CUT;
+      else if (!smb2_was_told(ctx))
+         *how = CLOUD_SYNC_LOST_OFF;
+#else
+      /* libsmb2 has no other word for a socket it can no longer read: what
+       * a server says, and what connecting does, come with a code */
+      if (rc == -1 && !smb2_get_nterror(ctx))
+         *how = CLOUD_SYNC_LOST_CUT;
+      /* which of the two is not said; it was let in before */
+      else if (l->known)
+         *how = CLOUD_SYNC_LOST_OFF;
+#endif
+      if (cloud_sync_lost_silent(l, smb_set.timeout))
+         *how = CLOUD_SYNC_LOST_SILENT;
       smb_ctx_free(ctx);
       return NULL;
    }
@@ -360,9 +392,9 @@ static bool smb_again(unsigned tries, const cloud_sync_version_t *v)
  * was lost. One that cannot be had is not asked for again in this sync. */
 static bool smb_ready(void)
 {
-   unsigned     tries;
-   retro_time_t start;
-   uint64_t     previous = 0;
+   cloud_sync_lost_t        l;
+   enum cloud_sync_lost_how how;
+   uint64_t                 previous = 0;
    if (!smb_lost())
       return true;
    if (smb_st.gone)
@@ -375,22 +407,28 @@ static bool smb_ready(void)
 #endif
       smb_ctx_free(smb_st.ctx);
    }
-   start = cpu_features_get_time_usec();
-   for (tries = 1; !(smb_st.ctx = smb_connect(previous)); tries++)
+   cloud_sync_lost_init(&l, true);
+   while (!(smb_st.ctx = smb_connect(previous, &l, &how)))
    {
-      if (     tries == SMB_CONNECT_TRIES
-            || cpu_features_get_time_usec() - start
-               >= (retro_time_t)(smb_set.timeout ? smb_set.timeout : 10) * 1000000)
+      if (!cloud_sync_lost_again(&l, how))
       {
          smb_st.gone = true;
          return false;
       }
-      retro_sleep(SMB_CONNECT_WAIT);
    }
-#ifndef SMB2_HAVE_MKDIR_HELD
-   /* unless it is so old that another may have it now */
-   if (smb_lock_left && cpu_features_get_time_usec() - smb_locked_at
-         < (retro_time_t)CLOUD_SYNC_LOCK_STALE / 2 * 1000000)
+   cloud_sync_server_is(CLOUD_SYNC_SERVER_OK);
+#ifdef SMB2_HAVE_MKDIR_HELD
+   if (smb_lock_known)
+   {
+      struct smb2_stat_64 st;
+      if (     smb2_stat(smb_st.ctx, smb_lock_path, &st) >= 0
+            && st.smb2_mtime      == smb_lock_was.smb2_mtime
+            && st.smb2_mtime_nsec == smb_lock_was.smb2_mtime_nsec)
+         smb_lock_remove(smb_lock_path);
+   }
+   smb_lock_known = false;
+#else
+   if (smb_lock_left && cloud_sync_lock_left(smb_locked_at))
       smb_lock_remove(smb_lock_path);
    smb_lock_left = false;
 #endif
@@ -399,8 +437,9 @@ static bool smb_ready(void)
 
 static bool smb_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
 {
-   const char *subdir = smb_set.subdir;
-   struct smb2_context *ctx;
+   const char              *subdir = smb_set.subdir;
+   cloud_sync_lost_t        l;
+   enum cloud_sync_lost_how how;
 
    if (!*smb_set.server || !*smb_set.share)
    {
@@ -409,14 +448,10 @@ static bool smb_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
       return true;
    }
 
-   if (!(ctx = smb_connect(0)))
-   {
-      cb(user_data, NULL, false, NULL);
-      return true;
-   }
-
    smb_st.gone    = false;
-   smb_st.ctx     = ctx;
+#ifdef SMB2_HAVE_MKDIR_HELD
+   smb_lock_known = false;
+#endif
    smb_st.no_copy = false;
 
    /* Build cloud sync subdir: {smb_client_subdir}/cloud_sync */
@@ -434,18 +469,31 @@ static bool smb_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
          strlcpy_lit(smb_st.subdir + _len, "cloud_sync", sz - _len);
    }
 
-   /* Ensure subdir exists */
+   /* Connect, and ensure subdir exists */
+   cloud_sync_lost_init(&l, false);
+   for (;;)
    {
-      if (!smb_sync_ensure_dir(ctx, smb_st.subdir))
+      if ((smb_st.ctx = smb_connect(0, &l, &how)))
       {
+         if (smb_sync_ensure_dir(smb_st.ctx, smb_st.subdir))
+            break;
          RARCH_ERR(SMBPFX "Failed to create subdir '%s'\n", smb_st.subdir);
-         smb2_disconnect_share(ctx);
-         smb_ctx_free(ctx);
+         how = smb_lost() ? CLOUD_SYNC_LOST_CUT : CLOUD_SYNC_LOST_TOLD;
+         if (how == CLOUD_SYNC_LOST_TOLD)
+            smb2_disconnect_share(smb_st.ctx);
+         else if (cloud_sync_lost_silent(&l, smb_set.timeout))
+            how = CLOUD_SYNC_LOST_SILENT;
+         smb_ctx_free(smb_st.ctx);
          smb_st.ctx = NULL;
+      }
+      if (!cloud_sync_lost_again(&l, how))
+      {
          cb(user_data, NULL, false, NULL);
          return true;
       }
+      RARCH_WARN(SMBPFX "Connection lost, connecting again\n");
    }
+   cloud_sync_server_is(CLOUD_SYNC_SERVER_OK);
 
    cloud_sync_tmp_init(&smb_tmp);
    if (cloud_sync_tmp_noted(&smb_tmp, smb_set.note))
@@ -453,6 +501,10 @@ static bool smb_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
       smb_drop_tmp(smb_tmp.path);
       cloud_sync_tmp_settle(&smb_tmp, smb_set.note);
    }
+#ifndef SMB2_HAVE_MKDIR_HELD
+   if (cloud_sync_lock_noted(smb_set.lock_note, smb_lock_path, sizeof(smb_lock_path)))
+      smb_lock_remove(smb_lock_path);
+#endif
 
    RARCH_LOG(SMBPFX "Connected successfully\n");
    cb(user_data, NULL, true, NULL);
@@ -1069,6 +1121,10 @@ static bool smb_update_locked(const char *path, RFILE *rfile,
       return false;
    }
 
+   /* That there is none the rename finds out itself */
+   if (version && version->known && !*version->etag)
+      had_old = false;
+   else
    {
       rc = smb2_stat(smb_st.ctx, smb_path, &st);
       /* The one meant may be where an upload cut off has set it aside */
@@ -1213,6 +1269,11 @@ static bool smb_free_locked(const char *path,
 
    smb_sync_build_path(smb_path, PATH_MAX_LENGTH, smb_st.subdir, path);
 
+   /* What it is once no other device is at it */
+   if (     version && version->known && *version->etag
+         && !smb_lock(smb_path, smb_paths[1]))
+      return false;
+
    /* Check if file exists */
    rc = smb2_stat(smb_st.ctx, smb_path, &st);
    /* What an upload cut off has set aside is this file too: left there,
@@ -1229,19 +1290,6 @@ static bool smb_free_locked(const char *path,
       return false;
    }
 
-   if (version && version->known && *version->etag)
-   {
-      /* What it is once no other device is at it */
-      if (!smb_lock(smb_path, smb_paths[1]))
-         return false;
-      if (     smb_locked
-            && (rc = smb2_stat(smb_st.ctx, smb_path, &st)) < 0)
-      {
-         if (-rc == ENOENT)
-            smb_refuse(version, smb_path);
-         return false;
-      }
-   }
    if (version && version->known && *version->etag
          && (rc = smb_is_version(smb_path, &st, version)) != 1)
    {
@@ -1289,10 +1337,8 @@ static bool smb_update(const char *path, RFILE *rfile,
    for (tries = 0; tries < 2 && smb_ready(); tries++)
    {
       memset(&r, 0, sizeof(r));
-#ifndef SMB2_HAVE_MKDIR_HELD
       if (!tries)
          smb_lock_unsure = false;
-#endif
       ok = smb_update_locked(path, rfile, version, &r);
       smb_unlock();
       if (ok || !smb_lost() || (version && version->refused))
@@ -1315,10 +1361,8 @@ static bool smb_free(const char *path,
    bool     ok = false;
    for (tries = 0; !ok && smb_again(tries, version) && smb_ready(); tries++)
    {
-#ifndef SMB2_HAVE_MKDIR_HELD
       if (!tries)
          smb_lock_unsure = false;
-#endif
       ok = smb_free_locked(path, version);
       smb_unlock();
    }

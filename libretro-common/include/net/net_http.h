@@ -336,6 +336,32 @@ bool net_http_error(struct http_t *state);
 const char *net_http_failure(struct http_t *state, int *code);
 
 /**
+ * net_http_lost:
+ *
+ * Whether a transfer that failed had a connection, which was lost before
+ * the response was whole. What it asked for may have been done. False for
+ * a server that could not be connected to.
+ **/
+bool net_http_lost(const struct http_t *state);
+
+/**
+ * net_http_silent:
+ *
+ * Whether a transfer failed for waiting on a server from which nothing
+ * came in that time, on this connection or another: it is likely gone.
+ **/
+bool net_http_silent(const struct http_t *state);
+
+/**
+ * net_http_quiet:
+ *
+ * Whether the server of @state has let requests, this one or others, wait
+ * for @ms by now without an answer to any. For the thread that drives the
+ * transfer, while it is under way.
+ **/
+bool net_http_quiet(const struct http_t *state, unsigned ms);
+
+/**
  * net_http_headers_take:
  * @accept_err : also return them when the transfer failed
  *

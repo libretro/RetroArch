@@ -83,6 +83,8 @@ def production_guard(model, item):
         return 'defined(D3D_BUILTIN_TEST) || defined(_XBOX360)'
     if item.get('d3d9'):
         return 'defined(D3D_BUILTIN_TEST) || (defined(HAVE_D3D9) && defined(HAVE_HLSL) && !defined(_XBOX))'
+    if item['program'] == 'mask_array':
+        return 'defined(D3D_BUILTIN_TEST) || defined(HAVE_D3D11)'
     if item['raster_fallback']:
         return 'defined(D3D_BUILTIN_TEST)'
     if item['program'] in ('planar11', 'planar11_array'):

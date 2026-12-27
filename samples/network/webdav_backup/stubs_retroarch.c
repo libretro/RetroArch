@@ -172,8 +172,8 @@ void *task_push_http_transfer_with_headers(const char *url, bool mute,
       const char *type, const char *headers,
       retro_task_callback_t cb, void *user_data)
 {
-   (void)mute; (void)type;
-   return stub_record("GET", url, NULL, headers, cb, user_data);
+   (void)mute;
+   return stub_record(type ? type : "GET", url, NULL, headers, cb, user_data);
 }
 
 void *task_push_webdav_move(const char *url, const char *dest,
@@ -190,4 +190,24 @@ void *task_push_webdav_copy(const char *url, const char *dest,
 {
    (void)suppress;
    return stub_record("COPY", url, dest, headers, cb, user_data);
+}
+
+/* The server is gone, by the driver's word */
+unsigned stub_silences;
+void cloud_sync_silent(void)
+{
+   stub_silences++;
+}
+/* or failed the call itself */
+unsigned stub_heards;
+void cloud_sync_heard(void)
+{
+   stub_heards++;
+}
+
+/* The server whose silence the user is to know of */
+char stub_watched[256];
+void task_http_watch(const char *url)
+{
+   snprintf(stub_watched, sizeof(stub_watched), "%s", url ? url : "");
 }

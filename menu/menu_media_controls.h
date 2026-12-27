@@ -16,6 +16,19 @@ enum menu_media_icon
    MEDIA_ICON_AUDIO, MEDIA_ICON_CC, MEDIA_ICON_SHADER, MEDIA_ICON_SPREAD, MEDIA_ICON_COUNT
 };
 
+/* Render-thread storage. No strings borrowed from mailbox slots. */
+struct menu_media_label_cache
+{
+   int64_t tick, duration_us;
+   const font_data_t *font;
+   size_t length, language_offset;
+   uint32_t generation;
+   int width;
+   float scale, fitted_scale;
+   unsigned track, seek_seconds, audio_number;
+   char caption[128], seek_back[16], seek_forward[16], audio[16];
+};
+
 struct texture_image;
 typedef struct menu_media_controls
 {
@@ -36,14 +49,13 @@ typedef struct menu_media_controls
    gfx_media_subtitle_t *subtitle; /* main thread */
    gfx_media_controls_t controls; /* main thread */
    gfx_media_mailbox_t mailbox;
-   gfx_media_view_t view; /* render thread */
+   struct menu_media_label_cache labels;
    bool animate_buttons;
    int64_t button_time;
    unsigned button_count;
-   float highlight[10], press[10];
+   float highlight[MEDIA_BUTTON_CAPACITY], press[MEDIA_BUTTON_CAPACITY];
    struct gfx_surface *icons[MEDIA_ICON_COUNT];
    gfx_media_subtitle_mailbox_t subtitle_mailbox;
-   gfx_media_subtitle_view_t subtitle_view; /* render thread */
    int64_t statusbars_activity; /* main-thread inactivity clock */
    unsigned statusbars_pointer;
    unsigned statusbar_width, statusbar_height; /* reserved only while shown */
@@ -57,6 +69,13 @@ typedef struct menu_media_controls
    bool subtitle_seeking, context_reset; /* main thread */
    bool settings_open, settings_returning, settings_shaders; /* main thread */
 } menu_media_controls_t;
+
+/* Render thread only. The reader owns this slot until the next successful
+ * receive. A zero-initialized mailbox supplies an empty first view. */
+static INLINE const gfx_media_view_t *menu_media_view(const menu_media_controls_t *media)
+{
+   return &media->mailbox.views[gfx_media_read_slot(&media->mailbox.slots)];
+}
 
 bool menu_media_copy_image(menu_media_controls_t *media, struct rpdf *pdf,
       unsigned page, struct gfx_spread_reader *reader, bool clipboard,
@@ -73,8 +92,12 @@ const char *menu_media_tip(const gfx_media_view_t *view, char *time_text,
 void menu_media_icons_init(menu_media_controls_t *media);
 void menu_media_icons_free(menu_media_controls_t *media);
 enum menu_media_icon menu_media_icon_for(const gfx_media_view_t *view, unsigned index);
+uint32_t menu_media_fill(unsigned style, bool panel);
+int menu_media_radius(unsigned style, const gfx_media_rect_t *r);
+int menu_media_inset(int radius, int y);
+double menu_media_icon_distance(unsigned icon, double x, double y);
 double menu_media_wedge(double x, double y, double width, double radius, double slope);
-#ifdef HAVE_RGUI
+#if defined(HAVE_RGUI) || (defined(HAVE_GFX_WIDGETS) && defined(HAVE_OVERLAY))
 void menu_media_icon_rows(enum menu_media_icon icon, unsigned size, uint32_t *rows);
 #endif
 

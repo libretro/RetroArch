@@ -2,6 +2,10 @@
 #ifndef COBJMACROS
 #define COBJMACROS
 #endif
+#ifndef CINTERFACE
+#define CINTERFACE
+#endif
+#include <compat/win32_guid.h>
 #include "record_pyrowave_d3d12.h"
 #include "record_pyrowave_session_internal.h"
 #include <stdlib.h>
@@ -77,7 +81,7 @@ static bool record_pyrowave_d12_buffer_new(record_pyrowave_d3d12_t *c,
    desc.Height = desc.DepthOrArraySize = desc.MipLevels = 1;
    desc.SampleDesc.Count = 1; desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR; desc.Flags = flags;
    if (FAILED(ID3D12Device_CreateCommittedResource(c->device, &heap, D3D12_HEAP_FLAG_NONE,
-               &desc, state, NULL, &IID_ID3D12Resource, (void**)&b->resource))) return false;
+               &desc, state, NULL, RETRO_GUID_REF(IID_ID3D12Resource), (void**)&b->resource))) return false;
    b->bytes = bytes;
    if (type == D3D12_HEAP_TYPE_DEFAULT) return true;
    range.Begin = 0; range.End = type == D3D12_HEAP_TYPE_READBACK ? bytes : 0;
@@ -140,7 +144,7 @@ static bool record_pyrowave_d12_texture_new(record_pyrowave_d3d12_t *c, unsigned
    desc.DepthOrArraySize = desc.MipLevels = 1; desc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
    desc.SampleDesc.Count = 1; desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
    if (FAILED(ID3D12Device_CreateCommittedResource(c->device, &heap, D3D12_HEAP_FLAG_NONE, &desc,
-               RPY_D12_IMAGE_STATE, NULL, &IID_ID3D12Resource, (void**)&c->slots[slot].texture))) return false;
+               RPY_D12_IMAGE_STATE, NULL, RETRO_GUID_REF(IID_ID3D12Resource), (void**)&c->slots[slot].texture))) return false;
    view.Format = desc.Format; view.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
    ID3D12Device_CreateUnorderedAccessView(c->device, c->slots[slot].texture, NULL,
          &view, record_pyrowave_d12_cpu(c, slot * 2 + 1));
@@ -197,13 +201,13 @@ static bool record_pyrowave_d12_pipeline(record_pyrowave_d3d12_t *c,
    }
    result = ID3D12Device_CreateRootSignature(c->device, 0,
          ID3D10Blob_GetBufferPointer(blob), ID3D10Blob_GetBufferSize(blob),
-         &IID_ID3D12RootSignature, (void**)&c->roots[kind]);
+         RETRO_GUID_REF(IID_ID3D12RootSignature), (void**)&c->roots[kind]);
    RPY_D12_RELEASE(blob);
    if (FAILED(result)) return false;
    pipeline.pRootSignature = c->roots[kind];
    pipeline.CS.pShaderBytecode = cfg->shaders[kind]; pipeline.CS.BytecodeLength = cfg->shader_bytes[kind];
    return SUCCEEDED(ID3D12Device_CreateComputePipelineState(c->device, &pipeline,
-            &IID_ID3D12PipelineState, (void**)&c->pipelines[kind]));
+            RETRO_GUID_REF(IID_ID3D12PipelineState), (void**)&c->pipelines[kind]));
 }
 
 static int record_pyrowave_d12_usability(void *user, const rpyrowave_packet_parameters_t *p, unsigned x, unsigned y)
@@ -269,7 +273,7 @@ record_pyrowave_d3d12_t *record_pyrowave_d3d12_new(const record_pyrowave_d3d12_c
             record_pyrowave_d12_usability, c)) goto error;
    memset(&heap, 0, sizeof(heap)); heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
    heap.NumDescriptors = c->count * 2; heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
-   if (FAILED(ID3D12Device_CreateDescriptorHeap(c->device, &heap, &IID_ID3D12DescriptorHeap, (void**)&c->heap))) goto error;
+   if (FAILED(ID3D12Device_CreateDescriptorHeap(c->device, &heap, RETRO_GUID_REF(IID_ID3D12DescriptorHeap), (void**)&c->heap))) goto error;
    /* Older MSVC C headers spell these COM structure returns by value. */
    memcpy(&cpu_start, &c->heap->lpVtbl->GetCPUDescriptorHandleForHeapStart, sizeof(cpu_start));
    memcpy(&gpu_start, &c->heap->lpVtbl->GetGPUDescriptorHandleForHeapStart, sizeof(gpu_start));

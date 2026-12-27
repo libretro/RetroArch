@@ -108,6 +108,14 @@ RetroArch's shaders.
   shader collection drawn from the binary and from source, and the two
   pictures compared).
 
+The recording kernels are binaries in the tree: the GPU capture's
+(`record/shaders/capture_metal_air.h`, of `capture_metal.comp`, by
+`generate_metal.py`) and PyroWave's (`*.metallib` among its precompiled
+shaders, by `tools/air_kernels.py`). The same rslc backend makes them, with a
+C compiler and no Mac. The capture falls back to `capture_metal.metal` where
+the binary is not taken. `samples/gfx/metal_air_kernels` runs the shipped
+bytes on the CPU, with LLVM, and compares every pixel.
+
 ## Consoles
 
 Each console's driver draws with programs in the form its GPU takes,

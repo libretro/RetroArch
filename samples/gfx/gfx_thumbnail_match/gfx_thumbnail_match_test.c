@@ -472,6 +472,36 @@ static void test_name_growth(void)
    gfx_thumbnail_match_index_free(idx);
 }
 
+/* Different keys can have identical order. Binary search must still
+ * compare the loose spans when the pointer array has been released. */
+static void test_shared_order(void)
+{
+   gfx_thumbnail_match_index_t *idx = gfx_thumbnail_match_index_new();
+   const char *found = NULL;
+   unsigned i;
+   if (!idx)
+      goto fail;
+   for (i = 0; i < 32; i++)
+   {
+      char name[32];
+      sprintf(name, "Game Name %02u.png", i);
+      if (!gfx_thumbnail_match_index_add(idx, name))
+         goto fail;
+   }
+   gfx_thumbnail_match_index_finalize(idx);
+   if (!idx->distinct_loose || idx->by_loose || idx->owns_loose
+         || gfx_thumbnail_match_find(idx, "GameName17", &found)
+               != GFX_THUMBNAIL_MATCH_FOUND
+         || !found || strcmp(found, "Game Name 17.png"))
+      goto fail;
+   gfx_thumbnail_match_index_free(idx);
+   return;
+fail:
+   printf("[FAIL] shared loose order lookup\n");
+   failures++;
+   gfx_thumbnail_match_index_free(idx);
+}
+
 static void test_pool_boundary(void)
 {
    gfx_thumbnail_match_index_t *idx = gfx_thumbnail_match_index_new();
@@ -481,14 +511,36 @@ static void test_pool_boundary(void)
    idx->inline_used = sizeof(idx->inline_text) - 2;
    if (!gtm_pool_add(idx, "z", 1) || idx->pool
          || idx->inline_used != sizeof(idx->inline_text)
-         || !gtm_pool_add(idx, "a", 1) || !idx->pool)
+         || !gtm_pool_add(idx, "a", 1) || !idx->pool
+         || idx->pool_capacity != GTM_POOL_FIRST)
       goto fail;
    first = idx->pool;
-   first->used = GTM_POOL_BLOCK - 2;
+   idx->pool_used = idx->pool_capacity - 2;
    if (!gtm_pool_add(idx, "b", 1) || idx->pool != first
-         || first->used != GTM_POOL_BLOCK
+         || idx->pool_used != idx->pool_capacity
          || !gtm_pool_add(idx, "c", 1) || idx->pool->next != first
-         || idx->pool->used != 2)
+         || idx->pool_capacity != 20 * 1024 || idx->pool_used != 2)
+      goto fail;
+   /* The main key fits here alone. Both non-suffix strings must move
+    * with it so the offsets remain valid after the block changes. */
+   {
+      struct gtm_parse parsed;
+      struct gtm_rec rec;
+      static const char stem[] = "Game II (Zulu Soft) (Alpha Soft)";
+      gtm_parse_stem(&parsed, stem, sizeof(stem) - 1);
+      first = idx->pool;
+      idx->pool_used = idx->pool_capacity - parsed.key_len - 1;
+      if (!gtm_store_keys(idx, &rec, &parsed) || idx->pool->next != first
+            || idx->pool_capacity != 40 * 1024
+            || rec.key != (const char*)(idx->pool + 1)
+            || strcmp(rec.key, parsed.key)
+            || strcmp(GTM_LOOSE(&rec), parsed.loose)
+            || strcmp(GTM_IDENT(&rec), gtm_identity_key(&parsed)))
+         goto fail;
+   }
+   idx->pool_used = idx->pool_capacity;
+   if (!gtm_pool_add(idx, "d", 1) || idx->pool_capacity != GTM_POOL_BLOCK
+         || strcmp((const char*)(first + 1), "c"))
       goto fail;
    gfx_thumbnail_match_index_free(idx);
    return;
@@ -539,8 +591,8 @@ static void test_shared_stems(void)
          || idx->count != 257 || GTM_TYPES(idx->recs) != 1
          || GTM_TYPES(&idx->recs[256]) != 6
          || idx->recs[0].key != idx->recs[256].key
-         || idx->recs[0].loose != idx->recs[256].loose
-         || idx->recs[0].ident != idx->recs[256].ident)
+         || GTM_LOOSE(&idx->recs[0]) != GTM_LOOSE(&idx->recs[256])
+         || GTM_IDENT(&idx->recs[0]) != GTM_IDENT(&idx->recs[256]))
       goto fail;
    gfx_thumbnail_match_index_finalize(idx);
    if (gfx_thumbnail_match_find(idx, "Game II (Zulu Soft) (USA)", &found)
@@ -597,12 +649,12 @@ static void test_single(void)
          size_t used = strlen(names[i]) + 1 + p->key_len + 1
                + (shared ? 0 : p->loose_len + 1)
                + (p->ident_len && !suffix ? p->ident_len + 1 : 0);
-         if ((r->key + offset == r->loose) != shared
+         if ((r->key + offset == GTM_LOOSE(r)) != shared
                || (idx->pool != NULL) != (used > sizeof(idx->inline_text))
-               || idx->inline_used + (idx->pool ? idx->pool->used : 0) != used
-               || (suffix && r->ident != r->key + (p->key_len - p->ident_len))
-               || strcmp(r->key, p->key) || strcmp(r->loose, p->loose)
-               || strcmp(r->ident, gtm_identity_key(p)))
+               || idx->inline_used + (idx->pool ? idx->pool_used : 0) != used
+               || (suffix && GTM_IDENT(r) != r->key + (p->key_len - p->ident_len))
+               || strcmp(r->key, p->key) || strcmp(GTM_LOOSE(r), p->loose)
+               || strcmp(GTM_IDENT(r), gtm_identity_key(p)))
          {
             printf("[FAIL] pooled matching keys for %s\n", names[i]);
             failures++;
@@ -1224,8 +1276,8 @@ static bool check_steps(gfx_thumbnail_match_index_t *idx, const char *what,
    }
    for (;;)
    {
-      const char *base = idx->scratch ? idx->work.sort.base : NULL;
-      size_t moved     = idx->scratch ? idx->work.sort.moved : 0;
+      const char *base = idx->sorting ? idx->work.sort.base : NULL;
+      size_t moved     = idx->sorting ? idx->work.sort.moved : 0;
       clock_t t0       = clock();
       bool more        = gfx_thumbnail_match_index_finalize_step(idx);
       clock_t t        = clock() - t0;
@@ -1277,7 +1329,10 @@ static bool check_steps(gfx_thumbnail_match_index_t *idx, const char *what,
       for (i = 0; i < count; i++)
          ref_loose[i] = &idx->recs[i];
       qsort(ref_loose, count, sizeof(*ref_loose), gtm_cmp_loose);
-      if (memcmp(idx->by_loose, ref_loose, count * sizeof(*ref_loose)))
+      for (i = 0; i < count; i++)
+         if ((idx->by_loose ? idx->by_loose[i] : &idx->recs[i]) != ref_loose[i])
+            break;
+      if (i != count)
       {
          printf("[FAIL] %s: loose order differs from qsort\n", what);
          ok = false;
@@ -1413,6 +1468,7 @@ int main(int argc, char **argv)
    test_shared_stems();
    test_stem_hash();
    test_pool_boundary();
+   test_shared_order();
    test_name_growth();
    test_api_regions();
    test_sort();

@@ -12,8 +12,8 @@ root = Path(__file__).resolve().parents[3]
 source = (root / "gfx/drivers/metal.m").read_text(encoding="utf-8")
 header = (root / "gfx/drivers_shader/slang_process.h").read_text(encoding="utf-8")
 semantic_enum = re.search(r"enum slang_semantic\s*\{.*?\};", header, re.S).group()
-start = source.index("            mvp,                              /* MVP */")
-bindings = re.sub(r"\be->", "_engine.", source[start:source.index("\n         }\n      };", start)])
+start = source.index("         mvp,                              /* MVP */")
+bindings = re.sub(r"\be->", "_engine.", source[start:source.index("\n      }\n   };", start)])
 start = source.index("      uint32_t frame_count;", source.index("} texture_t;"))
 fields = source[start:source.index("      pass_semantics_t semantics;", start)]
 state = re.search(r"   e->pass\[i\]\.hdr_mode =.*?"
@@ -36,7 +36,7 @@ assert outcome_call, "metal_context_set_hdr_output_mode publishes no outcome"
 start = source.index("static void metal_context_set_hdr_shader_emits(metal_context_t *context,\n      bool emitsHDR10, bool emitsHDR16)\n{")
 policy = source[source.index("{", start) + 1:source.index("\n}", start)]
 
-aliases = "\n".join(re.findall(r"      semantics_map\.uniforms\[SLANG_SEMANTIC_(?:PAPER_WHITE_ALIAS|PEAK_NITS|MAX_NITS_ALIAS|ENABLE_HDR|PASSTHROUGH)\] =.*?;", source, re.S))
+aliases = "\n".join(re.findall(r"   semantics_map\.uniforms\[SLANG_SEMANTIC_(?:PAPER_WHITE_ALIAS|PEAK_NITS|MAX_NITS_ALIAS|ENABLE_HDR|PASSTHROUGH)\] =.*?;", source, re.S))
 aliases = re.sub(r"\be->", "_engine.", aliases)
 
 fixture = r'''

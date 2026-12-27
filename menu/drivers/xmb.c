@@ -5147,7 +5147,7 @@ static int xmb_drop_side_image(xmb_handle_t *xmb, const struct menu_file_drop *d
    bool right, left;
    unsigned i;
    if (!path || !xmb->fullscreen_thumbnails_available || xmb->show_fullscreen_thumbnails
-         || xmb->show_screensaver || xmb->media.view.settings_preview
+         || xmb->show_screensaver || menu_media_view(&xmb->media)->settings_preview
          || ((xmb->is_quick_menu || xmb->is_state_slot) && *xmb->savestate_thumbnail_file_path)
          || menu_input_dialog_get_display_kb())
       return -1;
@@ -8903,7 +8903,7 @@ static void xmb_draw_context_panel(xmb_handle_t *xmb,
                xmb_draw_icon(userdata, p_disp, p_disp->dispctx, video_info->dims,
                      shadows, false, (int)size, (int)size, arrow,
                      x, y + size * 0.5f, xmb->alpha,
-                     direction ? M_PI_2 : -M_PI_2, 1, color, xmb->shadow_offset, matrix);
+                     direction ? M_PI * 0.5 : -M_PI * 0.5, 1, color, xmb->shadow_offset, matrix);
             else
                xmb_draw_text(shadows, xmb, video_info, direction ? "v" : "^",
                      xmb->use_ps3_layout ? x + size * 0.5f : layout.x + layout.width * 0.5f,
@@ -8996,7 +8996,7 @@ static void xmb_hide_fullscreen_thumbnails(
    gfx_animation_kill_by_tag(&alpha_tag);
 
    /* Restoring the browser bars would shrink the picture during fade-out. */
-   if (animate && xmb->is_file_list && xmb->media.view.statusbars_hidden
+   if (animate && xmb->is_file_list && xmb->media.controls.statusbars_hidden
          && menu_media_selected_is_image(menu_state_get_ptr()))
       animate = false;
 
@@ -10778,7 +10778,7 @@ static float xmb_options_hint_alpha(const xmb_handle_t *xmb,
    retro_time_t now, elapsed;
    if (!xmb->use_ps3_layout || !xmb->is_playlist
          || xmb->context_active || xmb->show_fullscreen_thumbnails
-         || xmb->show_screensaver || xmb->media.view.statusbars_hidden
+         || xmb->show_screensaver || menu_media_view(&xmb->media)->statusbars_hidden
          || !xmb_playlist_options_row(list, selection)
          || xmb_controls_bar(xmb))
       return 0;
@@ -11810,8 +11810,9 @@ XMB_NOINLINE static void xmb_draw_fullscreen_thumbnails(
       gfx_thumbnail_t *left_thumbnail   = &xmb->thumbnails.right;
       int view_width                    = (int)video_width;
       int view_height                   = (int)video_height;
-      int thumbnail_margin              = xmb->media.view.statusbars_hidden ? 0 : (int)xmb->icon_size / 2;
-      int frame_width                   = xmb->media.view.statusbars_hidden ? 0 : (int)xmb->shadow_offset * 2;
+      const gfx_media_view_t *media_view = menu_media_view(&xmb->media);
+      int thumbnail_margin              = media_view->statusbars_hidden ? 0 : (int)xmb->icon_size / 2;
+      int frame_width                   = media_view->statusbars_hidden ? 0 : (int)xmb->shadow_offset * 2;
       uint32_t title_color              = 0xFFFFFF00;
       uint8_t num_thumbnails            = 0;
       float right_thumbnail_draw_width  = 0.0f;
@@ -11841,9 +11842,9 @@ XMB_NOINLINE static void xmb_draw_fullscreen_thumbnails(
       bool menu_ticker_smooth           = ((video_info->menu.flags & VIDEO_MENU_FLAG_TICKER_SMOOTH) ? true : false);
       enum gfx_animation_ticker_type menu_ticker_type
                                         = (enum gfx_animation_ticker_type)video_info->menu.ticker_type;
-      const char *title = xmb->media.view.external_image
+      const char *title = media_view->external_image
          ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_IMAGE) : xmb->fullscreen_thumbnail_label;
-      bool show_header                  = !xmb->media.view.statusbars_hidden && *title;
+      bool show_header                  = !media_view->statusbars_hidden && *title;
       bool show_right_thumbnail         = false;
       bool show_left_thumbnail          = false;
 
@@ -12022,10 +12023,10 @@ XMB_NOINLINE static void xmb_draw_fullscreen_thumbnails(
             NULL);
 
       /* Draw header */
-      if (show_header && !xmb->media.view.statusbars_hidden)
+      if (show_header && !media_view->statusbars_hidden)
       {
          /* Background */
-         if (!xmb->media.view.statusbars_hidden)
+         if (!media_view->statusbars_hidden)
             gfx_display_draw_quad(
                   p_disp,
                   userdata,
@@ -12107,7 +12108,7 @@ XMB_NOINLINE static void xmb_draw_fullscreen_thumbnails(
       if (show_right_thumbnail)
       {
          /* Background */
-         if (!xmb->media.view.statusbars_hidden)
+         if (!media_view->statusbars_hidden)
             gfx_display_draw_quad(
                   p_disp,
                   userdata,
@@ -12126,7 +12127,7 @@ XMB_NOINLINE static void xmb_draw_fullscreen_thumbnails(
                   NULL);
 
          /* Thumbnail */
-         menu_media_draw_thumbnail(&xmb->media.view, false, userdata,
+         menu_media_draw_thumbnail(media_view, false, userdata,
                video_dims,
                right_thumbnail,
                right_thumbnail_x,
@@ -12141,7 +12142,7 @@ XMB_NOINLINE static void xmb_draw_fullscreen_thumbnails(
       if (show_left_thumbnail)
       {
          /* Background */
-         if (!xmb->media.view.statusbars_hidden)
+         if (!media_view->statusbars_hidden)
             gfx_display_draw_quad(
                   p_disp,
                   userdata,
@@ -12160,7 +12161,7 @@ XMB_NOINLINE static void xmb_draw_fullscreen_thumbnails(
                   NULL);
 
          /* Thumbnail */
-         menu_media_draw_thumbnail(&xmb->media.view, false, userdata,
+         menu_media_draw_thumbnail(media_view, false, userdata,
                video_dims,
                left_thumbnail,
                left_thumbnail_x,
@@ -12331,7 +12332,7 @@ static void xmb_draw_settings_backdrop(xmb_handle_t *xmb,
    float distance;
    float alpha;
    if (!video->menu.backdrop_blur || xmb->context_active
-         || xmb->context_closing || xmb->media.view.settings_preview
+         || xmb->context_closing || menu_media_view(&xmb->media)->settings_preview
          || video->menu.msgbox || menu_input_dialog_get_display_kb()
          || *MENU_STATE_TEXT(menu_state_get_ptr()->driver_data)
          || xmb_get_system_tab(xmb, (unsigned)xmb->categories_selection_ptr)
@@ -12957,7 +12958,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
       }
    }
    else if (xmb->fullscreen_thumbnails_available && !xmb->show_fullscreen_thumbnails
-         && !xmb->media.view.settings_preview)
+         && !menu_media_view(&xmb->media)->settings_preview)
    {
       float background_color[16] = {
             0.0f, 0.0f, 0.0f, 1.0f,
@@ -13239,7 +13240,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
    xmb_draw_context_panel(xmb, video_info, shadows_enable, userdata,
          p_disp, selection_buf, selection, mymat);
 
-   if (!xmb->media.view.statusbars_hidden)
+   if (!menu_media_view(&xmb->media)->statusbars_hidden)
    {
       title_header_max_width = xmb_draw_status(xmb, video_info, shadows_enable,
             p_disp, userdata, &status, mymat);
@@ -13377,7 +13378,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
    xmb->media.animate_buttons = true;
    menu_media_controls_draw(&xmb->media, p_disp, userdata,
          video_info->dims, xmb->font2 ? xmb->font2 : xmb->font);
-   if (xmb->media.view.settings_preview)
+   if (menu_media_view(&xmb->media)->settings_preview)
    {
       unsigned preview_width = video_width / 4;
       unsigned preview_height = video_height / 2;
@@ -13948,7 +13949,7 @@ static void xmb_cache_parent_icons(xmb_handle_t *xmb, const menu_rows_t *list,
    {
       const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)list->list[i].actiondata;
       xmb_parent_icon_t *icon = &parent->icons[parent->count++];
-      icon->enum_idx = cbs ? cbs->enum_idx : MSG_UNKNOWN;
+      icon->enum_idx = cbs ? (enum msg_hash_enums)cbs->enum_idx : MSG_UNKNOWN;
       icon->type = list->list[i].type;
    }
 }

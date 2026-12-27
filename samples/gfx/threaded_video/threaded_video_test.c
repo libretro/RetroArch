@@ -1720,6 +1720,15 @@ static void lane_swap_count(void)
             (unsigned long long)(after - before));
       (void)thr;
    }
+
+   /* A restart: the count carries on from before the new driver's first
+    * present. */
+   command_event(CMD_EVENT_REINIT, NULL);
+   before = after;
+   after  = video_thread_swap_count();
+   CHECK(after >= before,
+         "threaded path: swap_count %llu after a restart, %llu before",
+         (unsigned long long)after, (unsigned long long)before);
    set_threaded_via_setting(false);
    command_event(CMD_EVENT_MENU_TOGGLE, NULL);
 
@@ -10881,9 +10890,18 @@ static void lane_threaded_kept_frame(void)
       command_event(CMD_EVENT_PAUSE, NULL);
       run_frames(4);
 #ifdef HAVE_GFX_INSTRUMENT
+      /* Count completed redraws. A slow worker can still be drawing the
+       * warmup frames or coalesce queued redraws before seeing them. */
+      video_thread_wait_idle();
       gfx_instrument_reset();
-#endif
+      for (k = 0; k < 20; k++)
+      {
+         run_frames(1);
+         video_thread_wait_idle();
+      }
+#else
       run_frames(20);
+#endif
 #ifdef HAVE_GFX_INSTRUMENT
       {
          int kept = gfx_instrument_get(GFX_INSTR_FRAME_KEPT);
@@ -11483,8 +11501,9 @@ static void lane_zero_copy_ring_full(void)
       {
          run_frames(10);
          extra += 10;
+         /* Read the worker's draw count only after the batch drains. */
+         video_thread_wait_idle();
       }
-      video_thread_wait_idle();
    }
    use_fb(0);
 
@@ -16763,6 +16782,389 @@ static void record_format_once(bool threaded)
    free(buf);
 }
 
+/* A recording of a viewport that is another size by now, wider or taller
+ * than it: it goes on, the picture whole and black around it. */
+static unsigned reclane_fit_dims, reclane_fit_pushes, reclane_fit_bad;
+static bool     reclane_fit_sides;
+
+static bool reclane_fit_push_video(void *data,
+      const struct record_video_data *v)
+{
+   unsigned x, y;
+   unsigned w    = VIDEO_SCALE_W(reclane_fit_dims);
+   unsigned h    = VIDEO_SCALE_H(reclane_fit_dims);
+   bool sides    = reclane_fit_sides;
+   unsigned lit  = 0;
+   unsigned bars = 0;
+   (void)data;
+   if (v->is_dupe || !v->data)
+      return true;
+   reclane_fit_pushes++;
+   if (v->dims != reclane_fit_dims || (unsigned)abs(v->pitch) != w * 4)
+   {
+      reclane_fit_bad++;
+      return true;
+   }
+   /* Twice too wide or too high: a quarter of it black at either end */
+   for (y = 0; y < h; y++)
+   {
+      const uint8_t *row = (const uint8_t*)v->data + (ptrdiff_t)y * v->pitch;
+      for (x = 0; x < w; x++, row += 4)
+      {
+         unsigned at  = sides ? x : y;
+         unsigned end = sides ? w : h;
+         if (at + 2 < end / 4 || at > end - end / 4 + 1)
+            bars += (row[0] | row[1] | row[2]) != 0;
+         else
+            lit  += (row[0] | row[1] | row[2]) != 0;
+      }
+   }
+   if (bars || !lit)
+      reclane_fit_bad++;
+   return true;
+}
+
+static const record_driver_t reclane_fit_driver = {
+   NULL, NULL, reclane_fit_push_video, reclane_push_audio, NULL, "reclanefit",
+   NULL, NULL
+};
+
+static void record_fit_once(bool threaded, bool sides)
+{
+   struct video_viewport vp;
+   recording_state_t saved;
+   unsigned i;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   recording_state_t *rec_st      = recording_state_get_ptr();
+   size_t saved_size              = video_st->record_gpu_size;
+   uint8_t *saved_buf             = video_st->record_gpu_buffer;
+   const char *mode               = threaded ? "threaded" : "unthreaded";
+   int turn;
+
+   set_threaded_via_setting(threaded);
+   run_frames(4);
+   if (menu_is_up())
+      command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+   run_frames(2);
+   memset(&vp, 0, sizeof(vp));
+   video_driver_get_viewport_info(&vp);
+   turn                        = sides ? 2 : 1;
+   reclane_fit_dims            = VIDEO_SCALE_PACK(
+         VIDEO_SCALE_W(vp.dims) / 2 * turn,
+         VIDEO_SCALE_H(vp.dims) / 2 * (3 - turn));
+   reclane_fit_pushes          = reclane_fit_bad = 0;
+   reclane_fit_sides           = sides;
+   saved                       = *rec_st;
+   rec_st->driver              = &reclane_fit_driver;
+   rec_st->gpu_dims            = reclane_fit_dims;
+   rec_st->gpu_bgrx            = true;
+   rec_st->enable              = true;
+   video_st->record_gpu_size   = VIDEO_SCALE_AREA(reclane_fit_dims) * 4;
+   video_st->record_gpu_buffer = NULL;
+   run_frames(1);
+   rec_st->data                = (void*)&reclane_fit_driver;
+   for (i = 0; i < 32 && rec_st->data; i++)
+   {
+      run_frames(1);
+      /* Exercise the scaler on completed presents even on software GPUs. */
+      if (threaded)
+         video_thread_wait_idle();
+   }
+   CHECK(i == 32 && rec_st->data, "record fit lane (%s): the recording was ended", mode);
+   if (threaded)
+      video_thread_record_stop(video_st->data);
+   free(video_st->record_gpu_buffer);
+   *rec_st                     = saved;
+   video_st->record_gpu_size   = saved_size;
+   video_st->record_gpu_buffer = saved_buf;
+   run_frames(2);
+   CHECK(reclane_fit_pushes > 16 && !reclane_fit_bad,
+         "record fit lane (%s, black %s): %u frames, %u of them wrong", mode,
+         sides ? "at the sides" : "above and below", reclane_fit_pushes,
+         reclane_fit_bad);
+}
+
+static void lane_record_fit(void)
+{
+   unsigned had = failures;
+   record_fit_once(false, false);
+   record_fit_once(false, true);
+   record_fit_once(true, false);
+   record_fit_once(true, true);
+   if (failures == had)
+      fprintf(stderr, "[pass] record fit lane\n");
+}
+
+/* A recorder that reads the wrapper's frames where they lie: one it
+ * holds stays as it was, whatever is drawn after it, also once the
+ * wrapper is gone, and one held for each it can be lent has the rest come
+ * by copy. */
+#define LENDREC_HELD 8
+static struct
+{
+   struct record_video_lease lease;
+   const uint8_t *data;
+   uint32_t sum;
+   int pitch;
+} lendrec_held[LENDREC_HELD];
+static unsigned lendrec_count, lendrec_copied, lendrec_rows;
+
+static uint32_t lendrec_sum(const uint8_t *data, int pitch)
+{
+   unsigned x, y;
+   uint32_t sum = 5381;
+   for (y = 0; y < lendrec_rows; y++, data += pitch)
+      for (x = 0; x < (unsigned)abs(pitch); x++)
+         sum = sum * 33 + data[x];
+   return sum;
+}
+
+static bool lendrec_push_video(void *data, const struct record_video_data *v)
+{
+   (void)data;
+   if (!v->is_dupe && v->data)
+      lendrec_copied++;
+   return true;
+}
+
+static bool lendrec_push_video_lend(void *data,
+      const struct record_video_data *v,
+      const struct record_video_lease *lease)
+{
+   (void)data;
+   if (lendrec_count == LENDREC_HELD)
+      return false;
+   lendrec_held[lendrec_count].lease = *lease;
+   lendrec_held[lendrec_count].data  = (const uint8_t*)v->data;
+   lendrec_held[lendrec_count].pitch = v->pitch;
+   lendrec_held[lendrec_count].sum   = lendrec_sum(
+         (const uint8_t*)v->data, v->pitch);
+   lendrec_count++;
+   return true;
+}
+
+static const record_driver_t lendrec_driver = {
+   NULL, NULL, lendrec_push_video, reclane_push_audio, NULL, "lendrec",
+   NULL, NULL, lendrec_push_video_lend
+};
+
+/* The picture itself, as a recorder that is lent it has it and as one
+ * that is not: the same one, whichever way its rows and bytes lie */
+static uint8_t *lendpic_rows;
+static unsigned lendpic_dims, lendpic_taken, lendpic_lent;
+
+static bool lendpic_push_video(void *data, const struct record_video_data *v)
+{
+   unsigned x, y;
+   uint8_t *out = lendpic_rows;
+   (void)data;
+   if (v->is_dupe || !v->data || v->dims != lendpic_dims)
+      return true;
+   for (y = 0; y < VIDEO_SCALE_H(v->dims); y++)
+   {
+      const uint8_t *in = (const uint8_t*)v->data + (ptrdiff_t)y * v->pitch;
+      for (x = 0; x < VIDEO_SCALE_W(v->dims); x++, in += 4)
+      {
+         *out++ = in[v->rgba ? 2 : 0];
+         *out++ = in[1];
+         *out++ = in[v->rgba ? 0 : 2];
+      }
+   }
+   lendpic_taken++;
+   return true;
+}
+
+static bool lendpic_push_video_lend(void *data,
+      const struct record_video_data *v,
+      const struct record_video_lease *lease)
+{
+   lendpic_push_video(data, v);
+   lendpic_lent++;
+   lease->done(lease->owner, lease->slot);
+   return true;
+}
+
+static const record_driver_t lendpic_copied = {
+   NULL, NULL, lendpic_push_video, reclane_push_audio, NULL, "copied",
+   NULL, NULL, NULL
+};
+
+static const record_driver_t lendpic_lending = {
+   NULL, NULL, lendpic_push_video, reclane_push_audio, NULL, "lent",
+   NULL, NULL, lendpic_push_video_lend
+};
+
+static void record_lend_picture(bool threaded)
+{
+   struct video_viewport vp;
+   recording_state_t saved;
+   size_t saved_size, bytes, i, wrong = 0, lit = 0;
+   int turn;
+   uint8_t *rows                  = NULL;
+   uint8_t *saved_buf;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   recording_state_t *rec_st      = recording_state_get_ptr();
+   dylib_t lib                    = runloop_state_get_ptr()->lib_handle;
+   void (*freeze)(unsigned)       = lib
+      ? (void (*)(unsigned))dylib_proc(lib, "harness_core_freeze") : NULL;
+   if (!freeze)
+      return;
+   set_threaded_via_setting(threaded);
+   freeze(1234);
+   run_frames(6);
+   if (threaded)
+      video_thread_wait_idle();
+   memset(&vp, 0, sizeof(vp));
+   video_driver_get_viewport_info(&vp);
+   bytes        = VIDEO_SCALE_AREA(vp.dims) * 3;
+   lendpic_dims = vp.dims;
+   lendpic_lent = 0;
+   if (!(rows = (uint8_t*)calloc(2, bytes)))
+      return;
+   saved        = *rec_st;
+   saved_size   = video_st->record_gpu_size;
+   saved_buf    = video_st->record_gpu_buffer;
+   for (turn = 0; turn < 2; turn++)
+   {
+      lendpic_rows              = rows + turn * bytes;
+      lendpic_taken             = 0;
+      rec_st->driver            = turn ? &lendpic_lending : &lendpic_copied;
+      rec_st->gpu_dims          = vp.dims;
+      rec_st->gpu_bgrx          = true;
+      rec_st->enable            = true;
+      video_st->record_gpu_size = VIDEO_SCALE_AREA(vp.dims) * 4;
+      video_st->record_gpu_buffer = NULL;
+      run_frames(1);
+      rec_st->data              = (void*)rec_st->driver;
+      for (i = 0; i < 64 && lendpic_taken < 4; i++)
+      {
+         run_frames(1);
+         if (threaded)
+            video_thread_wait_idle();
+      }
+      CHECK(lendpic_taken >= 4, "record lend lane: picture %d: %u frames",
+            turn, lendpic_taken);
+      *rec_st                   = saved;
+      video_st->record_gpu_size = saved_size;
+      if (threaded)
+         video_thread_record_stop(video_st->data);
+      run_frames(3);
+      if (threaded)
+         video_thread_wait_idle();
+      free(video_st->record_gpu_buffer);
+      video_st->record_gpu_buffer = saved_buf;
+   }
+   /* The upper half: a message of an earlier lane's may be fading below */
+   for (i = 0; i < bytes / 2; i++)
+   {
+      if (rows[i] != rows[i + bytes])
+         wrong++;
+      if (rows[i])
+         lit++;
+   }
+   CHECK((lendpic_lent || !threaded) && lit && !wrong,
+         "record lend lane: %u frames lent, %u of %u bytes not as copied",
+         lendpic_lent, (unsigned)wrong, (unsigned)(bytes / 2));
+   free(rows);
+   freeze(0);
+}
+
+static void lendrec_give_back(const char *when)
+{
+   unsigned i;
+   for (i = 0; i < lendrec_count; i++)
+   {
+      CHECK(lendrec_sum(lendrec_held[i].data, lendrec_held[i].pitch)
+            == lendrec_held[i].sum,
+            "record lend lane: lent frame %u was written over (%s)", i, when);
+      lendrec_held[i].lease.done(lendrec_held[i].lease.owner,
+            lendrec_held[i].lease.slot);
+   }
+   lendrec_count = 0;
+}
+
+static void lane_record_lend(void)
+{
+   struct video_viewport vp;
+   unsigned i, most               = 0;
+   unsigned had                   = failures;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   recording_state_t *rec_st      = recording_state_get_ptr();
+   dylib_t lib                    = runloop_state_get_ptr()->lib_handle;
+   void (*stamp)(unsigned)        = lib
+      ? (void (*)(unsigned))dylib_proc(lib, "harness_core_stamp") : NULL;
+   recording_state_t saved;
+   size_t saved_size;
+
+   set_threaded_via_setting(true);
+   run_frames(4);
+   if (menu_is_up())
+      command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+   if (!video_thread_record_has_reader(video_st->data))
+   {
+      fprintf(stderr, "[skip] record lend lane: no recording reader\n");
+      return;
+   }
+   record_lend_picture(false);
+   record_lend_picture(true);
+   /* Each frame another picture */
+   if (stamp)
+      stamp(1);
+   run_frames(3);
+   memset(&vp, 0, sizeof(vp));
+   video_driver_get_viewport_info(&vp);
+   saved                     = *rec_st;
+   saved_size                = video_st->record_gpu_size;
+   lendrec_rows              = VIDEO_SCALE_H(vp.dims);
+   lendrec_count             = lendrec_copied = 0;
+   rec_st->driver            = &lendrec_driver;
+   rec_st->gpu_dims          = vp.dims;
+   rec_st->gpu_bgrx          = true;
+   rec_st->enable            = true;
+   video_st->record_gpu_size = VIDEO_SCALE_AREA(vp.dims) * 4;
+   rec_st->data              = (void*)&lendrec_driver;
+
+#ifdef HAVE_GFX_INSTRUMENT
+   gfx_instrument_reset();
+#endif
+   for (i = 0; i < 90 && !lendrec_copied; i++)
+   {
+      run_frames(1);
+      video_thread_wait_idle();
+   }
+#ifdef HAVE_GFX_INSTRUMENT
+   if (getenv("HARNESS_REQUIRE_RECORD_HOST"))
+      CHECK(gfx_instrument_get(GFX_INSTR_RECORD_HOST_LEND) >= 3,
+            "record lend lane: the driver did not lend its own memory");
+#endif
+   most = lendrec_count;
+   CHECK(most == 3 && lendrec_copied,
+         "record lend lane: %u frames held, %u copied", most, lendrec_copied);
+   run_frames(6);
+   lendrec_give_back("drawing on");
+   /* What came back is lent again */
+   for (i = 0; i < 30 && lendrec_count < 2; i++)
+   {
+      run_frames(1);
+      video_thread_wait_idle();
+   }
+   CHECK(lendrec_count == 2, "record lend lane: %u frames lent again",
+         lendrec_count);
+   *rec_st                   = saved;
+   video_st->record_gpu_size = saved_size;
+   video_thread_record_stop(video_st->data);
+   run_frames(6);
+   /* The wrapper goes with two of its frames held */
+   set_threaded_via_setting(false);
+   run_frames(4);
+   lendrec_give_back("the wrapper gone");
+   if (stamp)
+      stamp(0);
+   run_frames(2);
+   if (failures == had)
+      fprintf(stderr, "[pass] record lend lane\n");
+}
+
 /* A recording stopped while a frame that reads it back is drawing:
  * the stop hands the buffers back to be freed once no frame names
  * them, and does not wait for the frame */
@@ -16919,6 +17321,231 @@ static void record_gpu_stop_in_flight(void)
    run_frames(2);
    if (failures == had)
       fprintf(stderr, "[pass] GPU recording frame leases (drawing, queued, idle)\n");
+}
+
+/* A GPU recording's frames, in the order they were shown: the core stamps
+ * its run into each, eight stripes for its low bits, and every third is a
+ * dupe, which shows the one before it again, with the statistics over
+ * some. A driver that reads a frame
+ * some frames after it was shown leaves none out, and gives none twice,
+ * a device reset or a screenshot in between included. */
+#define RECSEQ_RUNS 90
+static unsigned recseq_dims, recseq_pushes, recseq_bad, recseq_last;
+static int      recseq_step;
+
+static bool recseq_push_video(void *data,
+      const struct record_video_data *v)
+{
+   unsigned i, x, y, got = 0;
+   unsigned width  = VIDEO_SCALE_W(recseq_dims);
+   unsigned height = VIDEO_SCALE_H(recseq_dims);
+   (void)data;
+   if (v->is_dupe || !v->data)
+      return true;
+   /* What most of a stripe is: there may be text over it */
+   for (i = 0; i < 8; i++)
+   {
+      unsigned lit = 0, all = 0;
+      for (y = 0; y < height; y += 8)
+      {
+         const uint8_t *row = (const uint8_t*)v->data
+            + (ptrdiff_t)y * v->pitch;
+         for (x = width * i / 8 + 2; x < width * (i + 1) / 8 - 2; x += 4, all++)
+            if (row[(size_t)x * 4] > 127)
+               lit++;
+      }
+      if (lit * 2 > all)
+         got |= 1u << i;
+   }
+   /* From one to the next: 1 for a new run, 0 for its dupe, then 2 */
+   if (recseq_pushes++)
+   {
+      int step = (int)((got - recseq_last) & 0xff);
+      if (     (recseq_step >= 0 && step != (recseq_step == 1 ? 0
+                  : recseq_step == 0 ? 2 : 1))
+            || step > 2)
+         if (++recseq_bad < 6)
+            fprintf(stderr, "record order lane: frame %u is %d runs on, "
+                  "after %d\n", recseq_pushes, step, recseq_step);
+      recseq_step = step;
+   }
+   recseq_last = got;
+   return true;
+}
+
+static const record_driver_t recseq_driver = {
+   NULL, NULL, recseq_push_video, reclane_push_audio, NULL, "recseq", NULL, NULL
+};
+
+/* The same, of frames read where they lie. Each is held until the second
+ * one after it comes, and is as it was when it goes back; for a while
+ * they are all held, and the rest has to come by copy. */
+static struct
+{
+   struct record_video_lease lease;
+   const uint8_t *data;
+   uint32_t sum;
+   int pitch;
+} recseq_held[RECSEQ_RUNS];
+static unsigned recseq_lent, recseq_back, recseq_copied, recseq_changed;
+static bool     recseq_hold;
+
+static uint32_t recseq_sum(const uint8_t *data, int pitch)
+{
+   unsigned x, y;
+   uint32_t sum = 5381;
+   for (y = 0; y < VIDEO_SCALE_H(recseq_dims); y++, data += pitch)
+      for (x = 0; x < VIDEO_SCALE_W(recseq_dims) * 4; x++)
+         sum = sum * 33 + data[x];
+   return sum;
+}
+
+static void recseq_give_back(unsigned keep)
+{
+   for (; recseq_back + keep < recseq_lent; recseq_back++)
+   {
+      if (recseq_sum(recseq_held[recseq_back].data,
+               recseq_held[recseq_back].pitch) != recseq_held[recseq_back].sum)
+         recseq_changed++;
+      recseq_held[recseq_back].lease.done(recseq_held[recseq_back].lease.owner,
+            recseq_held[recseq_back].lease.slot);
+   }
+}
+
+static bool recseq_push_video_lend(void *data,
+      const struct record_video_data *v,
+      const struct record_video_lease *lease)
+{
+   recseq_push_video(data, v);
+   recseq_held[recseq_lent].lease = *lease;
+   recseq_held[recseq_lent].data  = (const uint8_t*)v->data;
+   recseq_held[recseq_lent].pitch = v->pitch;
+   recseq_held[recseq_lent].sum   = recseq_sum((const uint8_t*)v->data,
+         v->pitch);
+   recseq_lent++;
+   if (!recseq_hold)
+      recseq_give_back(1);
+   return true;
+}
+
+static bool recseq_push_video_copy(void *data,
+      const struct record_video_data *v)
+{
+   if (!v->is_dupe && v->data)
+      recseq_copied++;
+   if (!recseq_hold)
+      recseq_give_back(1);
+   return recseq_push_video(data, v);
+}
+
+static const record_driver_t recseq_lend_driver = {
+   NULL, NULL, recseq_push_video_copy, reclane_push_audio, NULL, "recseqlend",
+   NULL, NULL, recseq_push_video_lend
+};
+
+static void record_order_once(bool lend)
+{
+   struct video_viewport vp;
+   unsigned i, had                = failures;
+   settings_t *settings           = config_get_ptr();
+   bool saved_stats               = settings->bools.video_statistics_show;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   recording_state_t *rec_st      = recording_state_get_ptr();
+   dylib_t lib                    = runloop_state_get_ptr()->lib_handle;
+   void (*stamp)(unsigned)        = lib
+      ? (void (*)(unsigned))dylib_proc(lib, "harness_core_stamp") : NULL;
+   recording_state_t saved;
+   size_t saved_size;
+   uint8_t *saved_buf;
+   uint8_t *buf;
+   size_t area;
+
+   CHECK(stamp != NULL, "record order lane: harness core lacks harness_core_stamp");
+   if (!stamp)
+      return;
+   set_threaded_via_setting(false);
+   run_frames(4);
+   if (menu_is_up())
+      command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+   stamp(1);
+   run_frames(3);
+   memset(&vp, 0, sizeof(vp));
+   video_driver_get_viewport_info(&vp);
+   area = VIDEO_SCALE_AREA(vp.dims);
+   if (!area || !(buf = (uint8_t*)malloc(area * 4)))
+      return;
+   saved                       = *rec_st;
+   saved_size                  = video_st->record_gpu_size;
+   saved_buf                   = video_st->record_gpu_buffer;
+   recseq_dims                 = vp.dims;
+   recseq_pushes               = recseq_bad = 0;
+   recseq_step                 = -1;
+   recseq_lent                 = recseq_back = 0;
+   recseq_copied               = recseq_changed = 0;
+   rec_st->driver              = lend ? &recseq_lend_driver : &recseq_driver;
+   rec_st->gpu_dims            = vp.dims;
+   rec_st->gpu_bgrx            = true;
+   rec_st->enable              = true;
+   video_st->record_gpu_size   = area * 4;
+   video_st->record_gpu_buffer = buf;
+   /* The driver hears of the recording a frame ahead of its first read */
+   run_frames(1);
+   rec_st->data                = (void*)rec_st->driver;
+   for (i = 0; i < RECSEQ_RUNS; i++)
+   {
+      if (i == RECSEQ_RUNS / 3 || i == 2 * RECSEQ_RUNS / 3)
+         video_st->current_video->set_nonblock_state(video_st->data,
+               i == RECSEQ_RUNS / 3, false, 1);
+      /* Comes and goes on a dupe as well as on a frame */
+      settings->bools.video_statistics_show = i % 20 >= 10 && i % 20 < 17;
+      recseq_hold = i >= 20 && i < 28;
+      run_frames(1);
+      /* A screenshot's redraw is not a frame of the recording's, and
+       * takes none from it */
+      if (     (i == RECSEQ_RUNS / 2 || i == RECSEQ_RUNS / 2 + 10)
+            && video_st->poke && video_st->poke->read_viewport_begin)
+      {
+         video_readback_t rb;
+         memset(&rb, 0, sizeof(rb));
+         if (video_st->poke->read_viewport_begin(video_st->data,
+                  &rb, false))
+            rb.release(rb.handle);
+         else
+            CHECK(false, "record order lane: no screenshot");
+      }
+   }
+   *rec_st                     = saved;
+   video_st->record_gpu_size   = saved_size;
+   video_st->record_gpu_buffer = saved_buf;
+   free(buf);
+   recseq_give_back(0);
+   stamp(0);
+   settings->bools.video_statistics_show = saved_stats;
+   run_frames(4);
+   fprintf(stderr, "[baseline] record order lane: %u of %u frames, %u wrong,"
+         " %u lent\n", recseq_pushes, RECSEQ_RUNS, recseq_bad, recseq_lent);
+   CHECK(!recseq_changed, "record order lane: %u lent frames were written over",
+         recseq_changed);
+   if (recseq_lent)
+      CHECK(recseq_copied, "record order lane: all lent while all were held");
+#ifdef HAVE_GFX_INSTRUMENT
+   if (lend && getenv("HARNESS_REQUIRE_RECORD_HOST"))
+      CHECK(recseq_lent > RECSEQ_RUNS / 2,
+            "record order lane: only %u frames lent", recseq_lent);
+#endif
+   CHECK(recseq_pushes + 6 >= RECSEQ_RUNS,
+         "record order lane: only %u of %u frames came", recseq_pushes,
+         RECSEQ_RUNS);
+   CHECK(!recseq_bad, "record order lane: %u frames out of order",
+         recseq_bad);
+   if (failures == had)
+      fprintf(stderr, "[pass] record order lane%s\n", lend ? " (lent)" : "");
+}
+
+static void lane_record_order(void)
+{
+   record_order_once(false);
+   record_order_once(true);
 }
 
 static void lane_record_format(void)
@@ -17596,7 +18223,7 @@ static bool game_only_read(uint8_t *buf, bool game_only)
    config_get_ptr()->bools.video_record_game_only = game_only;
    /* A driver that reads a frame some frames after it was drawn: one from
     * after the setting, for the frames before it are read first */
-   if (driver && !strcmp(driver, "metal"))
+   if (driver && (!strcmp(driver, "metal") || !strcmp(driver, "gl1")))
    {
       unsigned i, got = 0;
       for (i = 0; i < 64 && got < 8; i++)
@@ -22124,6 +22751,14 @@ int main(int argc, char *argv[])
       lane_screenshot_begin();
       goto shutdown;
    }
+   if (getenv("HARNESS_RECORD_ONLY"))
+   {
+      lane_record_format();
+      lane_record_order();
+      lane_record_lend();
+      lane_record_fit();
+      goto shutdown;
+   }
    if (getenv("HARNESS_HDR_MODE"))
    {
       lane_hdr_surface();
@@ -22387,8 +23022,8 @@ int main(int argc, char *argv[])
       lane_lent_window_paused();
    if (     real_driver()
          && (  !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "vulkan")
-            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gl1")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gl")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gl1")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "glcore")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "sdl2")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "sdl3")
@@ -22470,8 +23105,32 @@ int main(int argc, char *argv[])
       lane_screenshot_begin();
    if (     real_driver()
          && (  !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "vulkan")
+            || !strncmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d", 3)
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gl1")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "glcore")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "sdl2")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "sdl3")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "x11")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "xvideo")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gdi")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "metal")))
       lane_record_format();
+   if (     real_driver()
+         && (  !strncmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d", 3)
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "vulkan")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gl")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gl1")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "glcore")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "sdl2")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "sdl3")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "x11")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "xvideo")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gdi")))
+   {
+      lane_record_order();
+      lane_record_lend();
+      lane_record_fit();
+   }
    if (     real_driver()
          && (  !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "gl1")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "metal")))

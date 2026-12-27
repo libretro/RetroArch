@@ -83,6 +83,10 @@ typedef struct thread_elevation_backend
    bool additive;
 } thread_elevation_backend_t;
 
+/* Linux only; rtkit is the brokered one. */
+extern const thread_elevation_backend_t thread_elevation_eevdf;
+extern const thread_elevation_backend_t thread_elevation_rtkit;
+
 /**
  * For TASK_AUDIO: applies every additive backend to the calling thread,
  * then raises it through the first backend that grants it; on Windows

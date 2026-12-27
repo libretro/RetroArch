@@ -50,7 +50,7 @@ static void entry_poke(void)
       co_switch(main_thread);
 }
 
-/* In the child: 0 if the cothread came back, which a guard forbids, 2
+/* In the child: 3 if the cothread came back, which a guard forbids, 2
  * if it could not be made */
 static int child(const char *what)
 {
@@ -72,11 +72,12 @@ static int child(const char *what)
    guard = (unsigned char*)stack;
    co_switch(t);
    printf("FAIL: %s came back: nothing below the stack faulted\n", what);
-   return 0;
+   return 3;
 }
 
-/* 1 if the child died of a fault: a signal, or under a sanitizer, which
- * reports the fault and exits, any status but the child's own */
+/* 1 if the child died of a fault: a signal, or on Windows and under a
+ * sanitizer, which end it with a status of their own, any but the
+ * child's */
 static int died(const char *self, const char *what)
 {
 #ifdef _WIN32
@@ -94,7 +95,8 @@ static int died(const char *self, const char *what)
    GetExitCodeProcess(pi.hProcess, &code);
    CloseHandle(pi.hThread);
    CloseHandle(pi.hProcess);
-   return code == 0xC0000005UL || code == 0xC00000FDUL;
+   /* Wine ends one that overflowed its stack with 0 */
+   return code != 2 && code != 3;
 #else
    int status;
    pid_t pid = fork();
@@ -111,8 +113,8 @@ static int died(const char *self, const char *what)
    if (WIFSIGNALED(status))
       return WTERMSIG(status) == SIGSEGV || WTERMSIG(status) == SIGBUS
          || WTERMSIG(status) == SIGABRT;
-   return WIFEXITED(status) && WEXITSTATUS(status) != 0
-      && WEXITSTATUS(status) != 2;
+   return WIFEXITED(status) && WEXITSTATUS(status) != 2
+      && WEXITSTATUS(status) != 3;
 #endif
 }
 
@@ -149,12 +151,17 @@ int main(int argc, char **argv)
       errors++;
    }
 #endif
-   /* deeper than libco's old 1 MiB: 2 MiB of frames */
+   /* deeper than libco's old 1 MiB: 2 MiB of frames. A Windows thread
+    * has what the program's header says, 1 or 2 MiB unless told */
+#ifdef _WIN32
+   want_depth = (unsigned long)(len / 4 * 3 / FRAME);
+#else
    want_depth = (2UL * 1024 * 1024) / FRAME;
+#endif
    co_switch(t);
    if (reached != 0)
    {
-      printf("FAIL: a 2 MiB recursion on the cothread did not finish\n");
+      printf("FAIL: a deep recursion on the cothread did not finish\n");
       errors++;
    }
    link_cothread_delete(t, stack, len);

@@ -66,10 +66,13 @@ void rglgen_resolve_symbols(rglgen_proc_address_t proc) { (void)proc; }
 
 void video_context_driver_free(void) { }
 bool video_context_driver_get_flags(gfx_ctx_flags_t *flags) { (void)flags; return false; }
+/* The context driver a test's driver finds, and its data */
+const gfx_ctx_driver_t *stub_ctx_driver;
+void *stub_ctx_data;
 const gfx_ctx_driver_t *video_context_driver_init_first(void *data,
       const char *ident, enum gfx_ctx_api api, unsigned major, unsigned minor,
       bool hw_render_ctx, void **ctx_data)
-{ (void)data; (void)ident; (void)api; (void)major; (void)minor; (void)hw_render_ctx; (void)ctx_data; return NULL; }
+{ (void)data; (void)ident; (void)api; (void)major; (void)minor; (void)hw_render_ctx; *ctx_data = stub_ctx_data; return stub_ctx_driver; }
 bool video_context_driver_set(const gfx_ctx_driver_t *data) { (void)data; return false; }
 bool video_context_driver_set_flags(gfx_ctx_flags_t *flags) { (void)flags; return false; }
 bool video_coord_array_append(video_coord_array_t *ca,
@@ -171,14 +174,12 @@ void gl_glsl_in_place_begin(void *shader_data, bool flipped,
       unsigned tex_dims)
 { (void)shader_data; (void)flipped; (void)view_pos; (void)view_dims; (void)frame_h; (void)tex_dims; }
 void gl_glsl_in_place_end(void *shader_data) { (void)shader_data; }
-void *gl_glsl_init_lent(const struct video_shader *lent)
-{ (void)lent; return NULL; }
-void *gl_glsl_init_lent_begin(const struct video_shader *lent)
-{ (void)lent; return NULL; }
-int gl_glsl_init_lent_step(void *data)
-{ (void)data; return -1; }
-void gl_glsl_init_lent_cancel(void *data)
-{ (void)data; }
+void *gl_glsl_load_begin(const char *path, const struct video_shader *lent)
+{ (void)path; (void)lent; return NULL; }
+unsigned gl_glsl_load_steps(const void *data)
+{ (void)data; return 0; }
+bool gl_glsl_load_step(void *data, unsigned step)
+{ (void)data; (void)step; return false; }
 void gl_glsl_set_media_aspect(void *data, float aspect)
 { (void)data; (void)aspect; }
 void gl_glsl_set_viewer_hdr(bool enabled) { (void)enabled; }
@@ -186,3 +187,7 @@ void gl_glsl_set_viewer_hdr(bool enabled) { (void)enabled; }
 struct gl_planar_sample;
 bool gl_glsl_set_media_planar(void *data, const struct gl_planar_sample *sample)
 { (void)data; (void)sample; return false; }
+
+/* presets loaded beside the frames: no tasks here */
+bool task_queue_is_threaded(void) { return false; }
+uintptr_t sthread_get_current_thread_id(void) { return 1; }

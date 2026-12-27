@@ -17,7 +17,8 @@ source = args.source.read_text(encoding='utf-8')
 fragments = []
 for kind, buffer, extra in [('video', 'pixelBuffer', ', int presentationTime'),
                             ('audio', 'sampleBuffer', '')]:
-    start = source.index('static bool avfoundation_record_push_' + kind + '(')
+    submit = 'avfoundation_record_push_video' if kind == 'video' else 'avfoundation_push_pcm'
+    start = source.index('static bool ' + submit + '(')
     end = source.index('\nstatic bool ', start + 1)
     function = source[start:end].rstrip()
     tail = function[function.index('      /* Append'):]

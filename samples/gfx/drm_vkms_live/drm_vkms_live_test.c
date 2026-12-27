@@ -243,6 +243,8 @@ static void expect_screen(struct drm_video *v, const char *what,
 int main(int argc, char **argv)
 {
    static video_info_t info;
+   /* What the frontend passes with every frame: none here repeats one */
+   static video_frame_info_t frame_info;
    struct drm_video *v;
    drmVersionPtr ver;
    unsigned W, H, before, r;
@@ -286,7 +288,7 @@ int main(int argc, char **argv)
    /* A frame as it is */
    before = failures;
    pattern(frame, W, H, W * 4, 1);
-   CHECK(drm_frame(v, frame, VIDEO_SCALE_PACK(W, H), 0, W * 4, NULL, NULL),
+   CHECK(drm_frame(v, frame, VIDEO_SCALE_PACK(W, H), 0, W * 4, NULL, &frame_info),
          "the frame was refused");
    expect_screen(v, "a frame", 0, W, H, 1);
    if (failures == before)
@@ -303,7 +305,7 @@ int main(int argc, char **argv)
       drm_set_rotation(v, r);
       pattern(frame, fw, fh, fw * 4, 10 + r);
       CHECK(drm_frame(v, frame, VIDEO_SCALE_PACK(fw, fh), 0, fw * 4, NULL,
-               NULL), "%s: the frame was refused", what);
+               &frame_info), "%s: the frame was refused", what);
       expect_screen(v, what, r, fw, fh, 10 + r);
       if (failures == before)
          printf("   ok   %u quarter turns, by the %s\n", r,
@@ -311,7 +313,7 @@ int main(int argc, char **argv)
    }
    drm_set_rotation(v, 0);
    pattern(frame, W, H, W * 4, 2);
-   drm_frame(v, frame, VIDEO_SCALE_PACK(W, H), 0, W * 4, NULL, NULL);
+   drm_frame(v, frame, VIDEO_SCALE_PACK(W, H), 0, W * 4, NULL, &frame_info);
    expect_screen(v, "unturned again", 0, W, H, 2);
 
    /* The threaded wrapper's frame memory: scanned out where it lies,
@@ -332,7 +334,7 @@ int main(int argc, char **argv)
          CHECK(drm_frame_mem_ready(v, id[0]), "a new buffer is not ready");
          pattern(mem[0], W, H, pitch, 3);
          CHECK(drm_frame(v, mem[0], VIDEO_SCALE_PACK(W, H), 0,
-                  (unsigned)pitch, NULL, NULL),
+                  (unsigned)pitch, NULL, &frame_info),
                "a frame in frame memory was refused");
          CHECK(v->main_surface->current_page
                && v->main_surface->current_page->buf.map == mem[0],
@@ -348,7 +350,7 @@ int main(int argc, char **argv)
          CHECK(drm_frame_mem_ready(v, id[1]), "the buffer not shown is not ready");
          pattern(mem[1] + pitch * 2, W, H, pitch, 4);
          drm_frame(v, mem[1] + pitch * 2, VIDEO_SCALE_PACK(W, H), 0,
-               (unsigned)pitch, NULL, NULL);
+               (unsigned)pitch, NULL, &frame_info);
          CHECK(v->main_surface->current_page
                && v->main_surface->current_page->buf.map == mem[1] + pitch * 2,
                "a frame inside frame memory was copied");
@@ -356,13 +358,13 @@ int main(int argc, char **argv)
          CHECK(drm_frame_mem_ready(v, id[0]), "a buffer off the screen is not ready");
          pattern(mem[0], W, H, pitch, 5);
          drm_frame(v, mem[0], VIDEO_SCALE_PACK(W, H), 0, (unsigned)pitch,
-               NULL, NULL);
+               NULL, &frame_info);
          expect_screen(v, "frame memory again", 0, W, H, 5);
          /* Freed while shown: kept until a copied frame replaces it */
          drm_frame_mem_free(v, id[1]);
          drm_frame_mem_free(v, id[0]);
          pattern(frame, W, H, W * 4, 9);
-         drm_frame(v, frame, VIDEO_SCALE_PACK(W, H), 0, W * 4, NULL, NULL);
+         drm_frame(v, frame, VIDEO_SCALE_PACK(W, H), 0, W * 4, NULL, &frame_info);
          expect_screen(v, "after frame memory", 0, W, H, 9);
       }
       if (failures == before)
@@ -379,14 +381,14 @@ int main(int argc, char **argv)
       for (f = 0; f < 120; f++)
       {
          pattern(frame, W, H, W * 4, 20 + (f & 7));
-         drm_frame(v, frame, VIDEO_SCALE_PACK(W, H), 0, W * 4, NULL, NULL);
+         drm_frame(v, frame, VIDEO_SCALE_PACK(W, H), 0, W * 4, NULL, &frame_info);
          if (drm.pending)
             shown++;
       }
       CHECK(shown, "no flip went out without waiting");
       drm_set_nonblock_state(v, false, false, 0);
       pattern(frame, W, H, W * 4, 6);
-      drm_frame(v, frame, VIDEO_SCALE_PACK(W, H), 0, W * 4, NULL, NULL);
+      drm_frame(v, frame, VIDEO_SCALE_PACK(W, H), 0, W * 4, NULL, &frame_info);
       CHECK(!drm.pending, "a flip is still on its way with vsync on");
       expect_screen(v, "vsync back on", 0, W, H, 6);
       if (failures == before)
@@ -414,7 +416,7 @@ int main(int argc, char **argv)
       ovi->vertex_geom(v, 0, 0.25f, 0.25f, 0.25f, 0.25f);
       ovi->enable(v, true);
       memset(frame, 0, (size_t)W * H * 4);
-      drm_frame(v, frame, VIDEO_SCALE_PACK(W, H), 0, W * 4, NULL, NULL);
+      drm_frame(v, frame, VIDEO_SCALE_PACK(W, H), 0, W * 4, NULL, &frame_info);
       x0 = W / 4;
       y0 = H / 4;
       s  = capture(&sw, &sh);
@@ -433,7 +435,7 @@ int main(int argc, char **argv)
       }
       ovi->enable(v, false);
       pattern(frame, W, H, W * 4, 7);
-      drm_frame(v, frame, VIDEO_SCALE_PACK(W, H), 0, W * 4, NULL, NULL);
+      drm_frame(v, frame, VIDEO_SCALE_PACK(W, H), 0, W * 4, NULL, &frame_info);
       expect_screen(v, "overlay off", 0, W, H, 7);
       if (failures == before)
          printf("   ok   the input overlay over the frame, and gone again\n");
@@ -460,7 +462,7 @@ int main(int argc, char **argv)
       drv_aspect = 4.0f / 3.0f;
       drm_apply_state_changes(v);
       pattern(frame, 640, 480, 640 * 4, 8);
-      drm_frame(v, frame, VIDEO_SCALE_PACK(640, 480), 0, 640 * 4, NULL, NULL);
+      drm_frame(v, frame, VIDEO_SCALE_PACK(640, 480), 0, 640 * 4, NULL, &frame_info);
       expect_screen(v, "a CRT modeline", 0, 640, 480, 8);
       if (failures == before)
          printf("   ok   a CRT modeline set, and the frame shown at it\n");
@@ -488,7 +490,7 @@ int main(int argc, char **argv)
             f16[(size_t)y * W + x] = (uint16_t)(((x & 31) << 11)
                   | ((y & 63) << 5) | ((x ^ y) & 31));
       CHECK(drm_frame(v, frame, VIDEO_SCALE_PACK(W, H), 0, W * 2, NULL,
-               NULL), "an RGB565 frame was refused");
+               &frame_info), "an RGB565 frame was refused");
       scr = capture(&sw, &sh);
       CHECK(scr, "RGB565: writeback gave nothing back");
       for (y = 0; scr && y < sh; y++)

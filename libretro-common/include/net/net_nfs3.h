@@ -180,6 +180,12 @@ int rnfs_replace_same(struct rnfs_ctx *c, const char *from, const char *to,
       const char *keep, const char *lock, const struct rnfs_stat *was);
 int rnfs_remove_same(struct rnfs_ctx *c, const char *path,
       const char *aside, const char *lock, const struct rnfs_stat *was);
+/* As rnfs_rename() of @from to @to in the same directory, but never
+ * replaces a file: rnfs_link() and rnfs_unlink() in one request (NFSv4).
+ * Returns: 0; 2 when @from could not be removed, and the file has both
+ * names; -1, with a status of RNFS_STATUS_EXIST when @to is taken; or 1
+ * when it is to be done with those two, nothing having been done. */
+int rnfs_place_new(struct rnfs_ctx *c, const char *from, const char *to);
 
 struct rnfs_dir *rnfs_opendir(struct rnfs_ctx *c, const char *path);
 const struct rnfs_dirent *rnfs_readdir(struct rnfs_ctx *c, struct rnfs_dir *d);

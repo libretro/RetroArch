@@ -58,7 +58,7 @@ struct link_net_io
 {
    void *user;
    /* To player to, or LINK_NET_ALL. At once, without waiting for more. */
-   void (*send)(void *user, const void *buf, size_t len, uint16_t to);
+   void (*link_send)(void *user, const void *buf, size_t len, uint16_t to);
    /* Hands link_net_receive all that has arrived, without waiting. */
    void (*poll)(void *user);
    /* Returns once something may have arrived, or after a while; false when

@@ -123,7 +123,8 @@ enum playlist_thumbnail_name_flags
 typedef struct content_playlist playlist_t;
 
 /* Holds all parameters required to uniquely
- * identify a playlist content path */
+ * identify a playlist content path. Internally owned and immutable
+ * after construction, including its strings. */
 typedef struct
 {
    char *real_path;
@@ -341,9 +342,9 @@ typedef struct playlist_lend
  * @playlist           : Playlist handle.
  *
  * Lends the entries' strings to a reader on any thread, so it need not
- * read and parse the file again. Strings read from the file are lent
- * as they are, with a hold on the store they lie in; only strings set
- * since (an update, a history push) are copied. Call on the thread
+ * read and parse the file again. Strings in playlist-owned blocks are
+ * lent with a hold on their store. Strings allocated individually
+ * by an update or a history push are copied. Call on the thread
  * that owns @playlist; the lend stays good whatever happens to the
  * playlist after, freed or changed.
  *
@@ -353,7 +354,7 @@ typedef struct playlist_lend
 playlist_lend_t *playlist_lend(playlist_t *playlist);
 
 struct menu_rows;
-/* Lend only strings from the immutable load store. */
+/* Lend strings from the retained playlist store. */
 void playlist_lend_strings(playlist_t *playlist, struct menu_rows *list);
 
 void playlist_lend_free(playlist_lend_t *lend);
@@ -549,8 +550,11 @@ void playlist_dedup_free(playlist_dedup_t *dedup);
  * playlist_push_unchecked() of the entry whose path (the same string,
  * by pointer) was given to the last playlist_dedup_check_add() on
  * @dedup, found absent and recorded: the path is not resolved again,
- * the record's path ID is copied. Any other entry is pushed as
- * playlist_push_unchecked() pushes it.
+ * the record's path ID is retained. New strings use bounded playlist
+ * blocks while entries fit within capacity and its store has no retained
+ * readers. These strings live
+ * until the playlist and its retained readers release the store.
+ * Any other entry follows playlist_push_unchecked().
  **/
 bool playlist_push_unchecked_dedup(playlist_t *playlist,
       const struct playlist_entry *entry, playlist_dedup_t *dedup);

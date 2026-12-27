@@ -748,6 +748,10 @@ typedef HANDLE (WINAPI *scond_create_timer_ex_t)(LPSECURITY_ATTRIBUTES,
 typedef BOOL (WINAPI *scond_set_timer_t)(HANDLE, const LARGE_INTEGER*, LONG,
       LPVOID, LPVOID, BOOL);
 #define SCOND_TIMER_HIGH_RESOLUTION 0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */
+/* CREATE_WAITABLE_TIMER_MANUAL_RESET. Setting the timer again has to
+ * clear one that fired with nobody left waiting, and Wine does that for
+ * this kind only. */
+#define SCOND_TIMER_MANUAL_RESET    0x00000001
 #define SCOND_TIMER_ALL_ACCESS      0x001F0003 /* TIMER_ALL_ACCESS */
 
 static struct
@@ -3200,7 +3204,8 @@ static HANDLE scond_thread_timer(void)
    if (!timer)
    {
       if (!(timer = scond_g.create_timer_ex(NULL, NULL,
-                  SCOND_TIMER_HIGH_RESOLUTION, SCOND_TIMER_ALL_ACCESS)))
+                  SCOND_TIMER_HIGH_RESOLUTION | SCOND_TIMER_MANUAL_RESET,
+                  SCOND_TIMER_ALL_ACCESS)))
          return NULL;
       if (!TlsSetValue(scond_g.tls_timer, timer))
       {

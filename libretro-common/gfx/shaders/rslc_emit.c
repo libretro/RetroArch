@@ -151,14 +151,28 @@ struct rslc_pr
 
 static void pr_s(struct rslc_pr *p, const char *s)
 {
-   if (p->ok && !rslc_pbuf_puts(p->c, &p->out, s))
+   size_t n = strlen(s);
+   if (!p->ok)
+      return;
+   if (n > p->out.cap - p->out.len && !rslc_pbuf_reserve(p->c, &p->out, n))
+   {
       p->ok = false;
+      return;
+   }
+   memcpy(p->out.data + p->out.len, s, n);
+   p->out.len += n;
 }
 
 static void pr_c(struct rslc_pr *p, char ch)
 {
-   if (p->ok && !rslc_pbuf_putc(p->c, &p->out, ch))
+   if (!p->ok)
+      return;
+   if (p->out.len == p->out.cap && !rslc_pbuf_reserve(p->c, &p->out, 1))
+   {
       p->ok = false;
+      return;
+   }
+   p->out.data[p->out.len++] = (uint8_t)ch;
 }
 
 static void pr_u(struct rslc_pr *p, uint32_t v)
@@ -1184,7 +1198,6 @@ static void pr_hlsl_builtin(struct rslc_pr *p, const struct rslc_node *n)
       case RSLC_BFN_UNPACKSNORM4X8:  name = "rslc_unpackSnorm4x8"; break;
       case RSLC_BFN_PACKHALF2X16:    name = "rslc_packHalf2x16"; break;
       case RSLC_BFN_UNPACKHALF2X16:  name = "rslc_unpackHalf2x16"; break;
-      case RSLC_BFN_TEXTUREQUERYLEVELS: name = "rslc_levels"; break;
       case RSLC_BFN_BITFIELDEXTRACT:
          name = n->type->base == RSLC_BASE_INT ? "rslc_bfe_i" : "rslc_bfe_u";
          break;
@@ -1291,6 +1304,11 @@ static void pr_hlsl_builtin(struct rslc_pr *p, const struct rslc_node *n)
          pr_s(p, ")))");
          return;
       }
+      case RSLC_BFN_TEXTUREQUERYLEVELS:
+         pr_s(p, "rslc_levels(");
+         pr_hl_tex(p, rslc_list_item(p->c, list, 0), false);
+         pr_c(p, ')');
+         return;
       case RSLC_BFN_TEXTURE:
          if (vertex)
             pr_hl_sample(p, list, cnt, "SampleLevel", ", 0.0f");
@@ -1613,8 +1631,8 @@ static void pr_msl_builtin(struct rslc_pr *p, const struct rslc_node *n)
       case RSLC_BFN_FWIDTHFINE:
       case RSLC_BFN_FWIDTHCOARSE:  name = "fwidth"; break;
       case RSLC_BFN_BITCOUNT:      name = "popcount"; break;
-      case RSLC_BFN_BITFIELDEXTRACT: name = "extract_bits"; break;
-      case RSLC_BFN_BITFIELDINSERT:  name = "insert_bits"; break;
+      case RSLC_BFN_BITFIELDEXTRACT: name = "rslc_extract_bits"; break;
+      case RSLC_BFN_BITFIELDINSERT:  name = "rslc_insert_bits"; break;
       case RSLC_BFN_BITFIELDREVERSE: name = "reverse_bits"; break;
       case RSLC_BFN_FINDLSB:       name = "rslc_findlsb"; break;
       case RSLC_BFN_FINDMSB:       name = "rslc_findmsb"; break;
@@ -4629,7 +4647,8 @@ static void pr_io_decl(struct rslc_pr *p, const struct rslc_var *v, bool is_in)
       }
       pr_s(p, ") ");
    }
-   if (!(fragment && !is_in))
+   /* an attribute is not interpolated, and says nothing of it */
+   if (is_in ? p->c->stage != RSLC_STAGE_VERTEX : !fragment)
    {
       if (v->interp == RSLC_INTERP_FLAT || pr_type_is_integer(v->type))
          pr_s(p, "flat ");   /* integer varyings must be flat in both stages */
@@ -4795,6 +4814,15 @@ static bool pr_finish(struct rslc_pr *p, struct rslc_result *result)
    /* the text payload carries its NUL */
    if (!rslc_pbuf_putc(c, &p->out, '\0'))
       return false;
+   if (c->opts->text_only)
+   {
+      memset(result, 0, sizeof(*result));
+      result->blob     = p->out.data;
+      result->blob_len = p->out.len;
+      result->text     = (const char*)p->out.data;
+      result->text_len = p->out.len - 1;
+      return true;
+   }
    text_len = p->out.len - ((struct rslc_blob_hdr*)p->out.data)->payload_off - 1;
    rslc_blob_end(c, &p->out, c->opts->dst, result);
    result->text     = (const char*)(p->out.data + ((struct rslc_blob_hdr*)p->out.data)->payload_off);
@@ -4846,7 +4874,8 @@ static bool pr_glsl(struct rslc_pr *p, struct rslc_result *result)
          pr_nl(p);
          break;
       }
-   if (pr->early_fragment_tests && c->opts->early_z_depth_unchanged
+   if (     ((pr->early_fragment_tests && c->opts->early_z_depth_unchanged)
+            || pr->depth_mode != RSLC_DEPTH_ANY)
          && (p->es || p->version < 420))
    {
       pr_s(p, p->es ? "#extension GL_EXT_conservative_depth : require"
@@ -4936,6 +4965,12 @@ static bool pr_glsl(struct rslc_pr *p, struct rslc_result *result)
       pr_s(p, "layout(early_fragment_tests) in;");
       pr_nl(p);
    }
+   else if (pr->depth_mode != RSLC_DEPTH_ANY)
+   {
+      pr_s(p, pr->depth_mode == RSLC_DEPTH_GREATER ? "layout(depth_greater) out float gl_FragDepth;"
+            : "layout(depth_less) out float gl_FragDepth;");
+      pr_nl(p);
+   }
 #ifdef RSLC_EXTENDED
    if (p->c->stage == RSLC_STAGE_GEOMETRY)
    {
@@ -5011,14 +5046,16 @@ static bool pr_glsl(struct rslc_pr *p, struct rslc_result *result)
 
 /* inverse(): the classical adjugate over the determinant, the same
  * text in HLSL and MSL (transposition commutes with inversion, so the
- * spelling of M is immaterial); @pre is the declaration prefix. */
-static void pr_inverse_helpers(struct rslc_pr *p, const char *pre)
+ * spelling of M is immaterial); @pre is the declaration prefix, and
+ * @over how a matrix is divided by d, which Metal has no operator for. */
+static void pr_inverse_helpers(struct rslc_pr *p, const char *pre, const char *over)
 {
    if (p->hl_uses & RSLC_HL_INV2)
    {
       pr_s(p, pre);
       pr_s(p, "float2x2 rslc_inverse2(float2x2 m) { float d = m[0][0] * m[1][1] - m[0][1] * m[1][0];"
-            " return float2x2(m[1][1], -m[0][1], -m[1][0], m[0][0]) / d; }");
+            " return float2x2(m[1][1], -m[0][1], -m[1][0], m[0][0])");
+      pr_s(p, over);
       pr_nl(p);
    }
    if (p->hl_uses & RSLC_HL_INV3)
@@ -5036,7 +5073,8 @@ static void pr_inverse_helpers(struct rslc_pr *p, const char *pre)
       pr_nl(p);
       pr_s(p, "   float d = m[0][0] * c0.x + m[1][0] * c0.y + m[2][0] * c0.z;");
       pr_nl(p);
-      pr_s(p, "   return float3x3(c0, c1, c2) / d; }");
+      pr_s(p, "   return float3x3(c0, c1, c2)");
+      pr_s(p, over);
       pr_nl(p);
    }
    if (p->hl_uses & RSLC_HL_INV4)
@@ -5072,7 +5110,8 @@ static void pr_inverse_helpers(struct rslc_pr *p, const char *pre)
       pr_nl(p);
       pr_s(p, "   r[3][2] = -m[3][0] * s3 + m[3][1] * s1 - m[3][2] * s0; r[3][3] = m[2][0] * s3 - m[2][1] * s1 + m[2][2] * s0;");
       pr_nl(p);
-      pr_s(p, "   return r / d; }");
+      pr_s(p, "   return r");
+      pr_s(p, over);
       pr_nl(p);
    }
 }
@@ -5128,10 +5167,22 @@ static void pr_hlsl_helpers(struct rslc_pr *p)
 #endif
    if (p->hl_uses & RSLC_HL_LEVELS)
    {
-      pr_s(p, "int rslc_levels(Texture2D<float4> t) { uint2 d; uint l; t.GetDimensions(0u, d.x, d.y, l); return int(l); }");
-      pr_nl(p);
+      /* every base: overloads nothing calls cost nothing */
+      for (k = 0; k < 3; k++)
+      {
+         pr_s(p, "int rslc_levels(Texture2D<");
+         pr_s(p, tex[k]);
+         pr_s(p, "> t) { uint2 d; uint l; t.GetDimensions(0u, d.x, d.y, l); return int(l); }");
+         pr_nl(p);
+#ifdef RSLC_EXTENDED
+         pr_s(p, "int rslc_levels(Texture2DArray<");
+         pr_s(p, tex[k]);
+         pr_s(p, "> t) { uint3 d; uint l; t.GetDimensions(0u, d.x, d.y, d.z, l); return int(l); }");
+         pr_nl(p);
+#endif
+      }
    }
-   pr_inverse_helpers(p, "");
+   pr_inverse_helpers(p, "", " / d; }");
    if (p->hl_uses & RSLC_HL_PACK_UNORM2)
    {
       pr_s(p, "uint rslc_packUnorm2x16(float2 v) { uint2 i = uint2(round(saturate(v) * 65535.0f)); return i.x | (i.y << 16); }");
@@ -5209,7 +5260,10 @@ static void pr_hlsl_semantic(struct rslc_pr *p, const struct rslc_var *v, bool i
       {
          case RSLC_BI_POSITION:
          case RSLC_BI_FRAGCOORD:     pr_s(p, "SV_Position"); return;
-         case RSLC_BI_FRAGDEPTH:     pr_s(p, "SV_Depth"); return;
+         case RSLC_BI_FRAGDEPTH:
+            pr_s(p, p->version < 50 || p->c->prog.depth_mode == RSLC_DEPTH_ANY ? "SV_Depth"
+                  : p->c->prog.depth_mode == RSLC_DEPTH_GREATER ? "SV_DepthGreaterEqual" : "SV_DepthLessEqual");
+            return;
          case RSLC_BI_VERTEXINDEX:   pr_s(p, "SV_VertexID"); return;
          case RSLC_BI_INSTANCEINDEX: pr_s(p, "SV_InstanceID"); return;
          case RSLC_BI_FRONTFACING:   pr_s(p, "SV_IsFrontFace"); return;
@@ -5923,7 +5977,19 @@ static void pr_msl_helpers(struct rslc_pr *p)
       pr_s(p, "); }");
       pr_nl(p);
    }
-   pr_inverse_helpers(p, RSLC_MSL_FN);
+   pr_inverse_helpers(p, RSLC_MSL_FN, " * (1.0f / d); }");
+   /* no bits are 0, and put in change nothing: Metal's own functions are
+    * undefined there on a Mac, and so is all that is computed from them */
+   if (p->hl_uses & (RSLC_HL_BFE_I | RSLC_HL_BFE_U))
+   {
+      pr_s(p, "template<typename T> " RSLC_MSL_FN "T rslc_extract_bits(T v, int o, int n) { return n == 0 ? T(0) : extract_bits(v, uint(o), uint(n)); }");
+      pr_nl(p);
+   }
+   if (p->hl_uses & RSLC_HL_BFI)
+   {
+      pr_s(p, "template<typename T> " RSLC_MSL_FN "T rslc_insert_bits(T v, T w, int o, int n) { return n == 0 ? v : insert_bits(v, w, uint(o), uint(n)); }");
+      pr_nl(p);
+   }
    if (p->hl_uses & RSLC_HL_FINDLSB)
    {
       pr_s(p, "template<typename T> " RSLC_MSL_FN "T rslc_findlsb(T v) { return select(T(ctz(v)), T(-1), v == T(0)); }");
@@ -6231,7 +6297,10 @@ static void pr_msl_io_leaf(struct rslc_pr *p, const struct rslc_var *v,
       {
          case RSLC_BI_POSITION:  pr_s(p, "position"); break;
          case RSLC_BI_POINTSIZE: pr_s(p, "point_size"); break;
-         case RSLC_BI_FRAGDEPTH: pr_s(p, "depth(any)"); break;
+         case RSLC_BI_FRAGDEPTH:
+            pr_s(p, p->c->prog.depth_mode == RSLC_DEPTH_ANY ? "depth(any)"
+                  : p->c->prog.depth_mode == RSLC_DEPTH_GREATER ? "depth(greater)" : "depth(less)");
+            break;
          default: break;
       }
    }
@@ -6760,6 +6829,7 @@ bool rslc_emit_text(struct rslc_ctx *c, struct rslc_result *result)
 {
    struct rslc_pr *p = (struct rslc_pr*)rslc_arena_zalloc(c, sizeof(*p));
    const struct rslc_prog *pr = &c->prog;
+   size_t   hint;
    unsigned k;
 
    if (!p)
@@ -6943,7 +7013,12 @@ bool rslc_emit_text(struct rslc_ctx *c, struct rslc_result *result)
       }
    }
 #endif
-   if (!rslc_blob_begin(c, &p->out, 4096, p->active, p->used))
+   /* most stages print to under four bytes a token */
+   hint = (size_t)c->ntoks * 4;
+   if (hint < 4096)
+      hint = 4096;
+   if (!(c->opts->text_only ? rslc_pbuf_init(c, &p->out, 0, hint)
+            : rslc_blob_begin(c, &p->out, hint, p->active, p->used)))
       return false;
    if (!(p->hlsl ? pr_hlsl(p, result) : p->msl ? pr_msl(p, result) : pr_glsl(p, result)))
    {
@@ -7008,7 +7083,7 @@ static bool rslc_rm_supported(const struct rslc_rm *r, const struct rslc_node *n
 {
    const struct rslc_remap *rm   = r->rm;
    const struct rslc_type  *vec4 = rslc_type_basic(r->c, RSLC_TY_VEC,
-         sampler->base, 4, 1);
+         (enum rslc_base)sampler->base, 4, 1);
    bool lin_ok = rm->colour || !rm->linear
       || rm->wrap == RSLC_REMAP_WRAP_EDGE || rm->wrap == RSLC_REMAP_WRAP_BORDER;
    if (rm->planar)

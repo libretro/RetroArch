@@ -11,6 +11,7 @@ on:
       - '!libretro-common/samples/**'
       - '!.github/workflows/*.yml'
       - 'samples/network/netplay_e2e/**'
+      - 'samples/runahead/rewind_e2e/**'
       - '.github/workflows/Linux-netplay-e2e.yml'
     # ci_paths: end
   pull_request:
@@ -23,6 +24,7 @@ on:
       - '!libretro-common/samples/**'
       - '!.github/workflows/*.yml'
       - 'samples/network/netplay_e2e/**'
+      - 'samples/runahead/rewind_e2e/**'
       - '.github/workflows/Linux-netplay-e2e.yml'
     # ci_paths: end
   workflow_dispatch:
@@ -92,3 +94,12 @@ jobs:
           make -C samples/network/netplay_e2e
           timeout 600 make -C samples/network/netplay_e2e check RETROARCH=$PWD/retroarch
           make -C samples/network/netplay_e2e clean
+
+      - name: Rewind, alone and beside run-ahead
+        shell: bash
+        run: |
+          set -eu
+          # one state saved a frame, loaded as it was saved
+          make -C samples/runahead/rewind_e2e
+          timeout 600 make -C samples/runahead/rewind_e2e check RETROARCH=$PWD/retroarch
+          make -C samples/runahead/rewind_e2e clean

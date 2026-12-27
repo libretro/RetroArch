@@ -258,6 +258,19 @@ struct menu_string_store *menu_string_store_new_limited(size_t block_size,
    return strings;
 }
 
+bool menu_string_store_limit_growth(struct menu_string_store *strings,
+      size_t max_block_size)
+{
+   if (!strings || !max_block_size
+         || retro_atomic_load_acquire_int(&strings->refs) != 1)
+      return false;
+   if (strings->block_size > max_block_size)
+      strings->block_size = max_block_size;
+   if (strings->max_block_size > max_block_size)
+      strings->max_block_size = max_block_size;
+   return true;
+}
+
 char *menu_string_store_dup(struct menu_string_store *strings,
       const char *s)
 {

@@ -13,6 +13,7 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -259,11 +260,12 @@ static const char *gtm_segment_end(const char *s, const char *e, size_t *sep)
 /* "Legend of Zelda, The": the article, with *cut at the comma. */
 static const char *gtm_article(const char *s, const char *e, const char **cut)
 {
-   static const char *const articles[] = { "the", "an", "a" };
+   static const char articles[][4] = { "the", "an", "a" };
+   static const uint8_t lengths[] = { 3, 2, 1 };
    size_t i;
    for (i = 0; i < GTM_COUNT(articles); i++)
    {
-      size_t n = strlen(articles[i]);
+      size_t n = lengths[i];
       const char *c;
       if ((size_t)(e - s) <= n + 2)
          continue;
@@ -354,7 +356,7 @@ static void gtm_fold_title(struct gtm_out *o, const char *s, const char *e,
    const char *cut     = seg_end;
    const char *article = gtm_article(s, seg_end, &cut);
    if (article && !loose)
-      gtm_put(o, article, strlen(article));
+      gtm_put(o, article, (size_t)(seg_end - cut) - 2);
    gtm_fold_segment(o, s, cut, loose, true);
    while (seg_end < e)
    {
@@ -404,6 +406,7 @@ size_t gfx_thumbnail_match_fold(const char *in, char *out, size_t len)
 
 #define GTM_NAME_MAX   1024
 #define GTM_MAX_TAGS   16
+#define GTM_POOL_FIRST 4096
 #define GTM_POOL_BLOCK 65536
 
 #define GTM_STORE  0x01
@@ -433,12 +436,17 @@ enum gtm_tier
    GTM_T3B
 };
 
+#if defined(UINTPTR_MAX) && UINTPTR_MAX > 0xffffffffU
+#define GTM_CACHE_STEM_HASH
+#endif
+
 struct gtm_rec
 {
    const char *name;
    const char *key;   /* T2 fold; the title key is its first tlen bytes */
-   const char *loose; /* T2b fold; the loose title is its first ltlen bytes */
-   const char *ident; /* identity tags, folded, sorted, '\001'-joined */
+   /* Byte offsets from key, including suffixes shared with it. */
+   uint16_t loose_offset;
+   uint16_t ident_offset;
    uint32_t region;
    uint16_t stem_len;
    uint16_t tlen;
@@ -448,15 +456,20 @@ struct gtm_rec
    uint8_t ext_types; /* extension rank, low nibble; type mask, high */
    uint8_t flags;
    uint8_t ntags;
+#ifdef GTM_CACHE_STEM_HASH
+   /* Uses the four bytes of tail padding on 64-bit targets. */
+   uint32_t stem_hash;
+#endif
 };
 
+#define GTM_LOOSE(r) ((r)->key + (r)->loose_offset)
+#define GTM_IDENT(r) ((r)->key + (r)->ident_offset)
 #define GTM_EXT(r)   ((unsigned)((r)->ext_types & 0x0F))
 #define GTM_TYPES(r) ((unsigned)((r)->ext_types >> 4))
 
 struct gtm_pool
 {
    struct gtm_pool *next;
-   size_t used;
 };
 
 /* Both fields are bounded by the 2 KiB tag buffer. */
@@ -512,6 +525,8 @@ struct gfx_thumbnail_match_index
    struct gtm_rec *recs;
    const struct gtm_rec **by_loose;
    struct gtm_pool *pool;
+   uint32_t pool_used;
+   uint32_t pool_capacity;
    struct gtm_parse *parse; /* first supported name until finalize begins */
    void *scratch;
    uint32_t *names; /* record + 1 by name hash, until finalize */
@@ -532,7 +547,9 @@ struct gfx_thumbnail_match_index
    } order;
    unsigned types; /* the types any record has */
    bool finalized;
+   bool sorting; /* The ordered scan may not need scratch. */
    bool owns_loose;
+   bool distinct_loose; /* At least one title differs after loose folding. */
    bool borrowed_scratch;
    uint8_t inline_used;
    char inline_text[64]; /* Stable across record growth and sorting. */
@@ -1177,34 +1194,98 @@ static void gtm_parse_stem(struct gtm_parse *p, const char *s, size_t len)
    gtm_join_identity(p);
 }
 
-static const char *gtm_pool_add(gfx_thumbnail_match_index_t *idx,
-      const char *s, size_t len)
+static char *gtm_pool_reserve(gfx_thumbnail_match_index_t *idx,
+      size_t bytes)
 {
    struct gtm_pool *b = idx->pool;
    char *dst;
-   if (!b || b->used + len >= GTM_POOL_BLOCK)
+   if (bytes > idx->pool_capacity - idx->pool_used)
    {
-      if (!b && len < sizeof(idx->inline_text) - idx->inline_used)
+      uint32_t capacity;
+      if (!b && bytes <= sizeof(idx->inline_text) - idx->inline_used)
       {
          dst = idx->inline_text + idx->inline_used;
-         idx->inline_used += (uint8_t)(len + 1);
-         memcpy(dst, s, len);
-         dst[len] = '\0';
+         idx->inline_used += (uint8_t)bytes;
          return dst;
       }
-      /* Every supported filename and folded key fits in a fresh block. */
-      if (len >= GTM_POOL_BLOCK
-            || !(b = (struct gtm_pool*)malloc(sizeof(*b) + GTM_POOL_BLOCK)))
+      /* Stage the first 64 KiB as 4, 20 and 40 KiB. Keep every block
+       * end pointer-aligned for the sort workspace. */
+      if (!b)
+         capacity = GTM_POOL_FIRST;
+      else if (idx->pool_capacity == GTM_POOL_FIRST)
+         capacity = 20 * 1024;
+      else if (idx->pool_capacity == 20 * 1024)
+         capacity = 40 * 1024;
+      else
+         capacity = GTM_POOL_BLOCK;
+      if (bytes > capacity)
+         capacity = GTM_POOL_BLOCK;
+      if (bytes > capacity
+            || !(b = (struct gtm_pool*)malloc(sizeof(*b) + capacity)))
          return NULL;
-      b->next   = idx->pool;
-      b->used   = 0;
-      idx->pool = b;
+      b->next            = idx->pool;
+      idx->pool          = b;
+      idx->pool_capacity = capacity;
+      idx->pool_used     = 0;
    }
-   dst       = (char*)(b + 1) + b->used;
-   memcpy(dst, s, len);
-   dst[len]  = '\0';
-   b->used  += len + 1;
+   dst = (char*)(b + 1) + idx->pool_used;
+   idx->pool_used += (uint32_t)bytes;
    return dst;
+}
+
+static const char *gtm_pool_add(gfx_thumbnail_match_index_t *idx,
+      const char *s, size_t len)
+{
+   char *dst = gtm_pool_reserve(idx, len + 1);
+   if (dst)
+   {
+      memcpy(dst, s, len);
+      dst[len] = '\0';
+   }
+   return dst;
+}
+
+/* The three bounded parse buffers together fit in one pool block and
+ * in 16-bit offsets. Keep an empty identity at the key terminator. */
+static bool gtm_store_keys(gfx_thumbnail_match_index_t *idx,
+      struct gtm_rec *r, const struct gtm_parse *p)
+{
+   const char *ident = gtm_identity_key(p);
+   size_t bytes = p->key_len + 1;
+   size_t loose = bytes;
+   size_t id = p->key_len;
+   char *key;
+   if (p->loose_len <= p->key_len)
+   {
+      size_t offset = p->key_len - p->loose_len;
+      if ((!offset || p->key[offset - 1] == ' ')
+            && !memcmp(p->loose, p->key + offset, p->loose_len))
+         loose = offset;
+   }
+   if (loose == bytes)
+      bytes += p->loose_len + 1;
+   if (p->ident_len)
+   {
+      if (p->nident == 1 && p->ident_len <= p->key_len
+            && !memcmp(p->key + (p->key_len - p->ident_len), ident, p->ident_len))
+         id -= p->ident_len;
+      else
+      {
+         id = bytes;
+         bytes += p->ident_len + 1;
+      }
+   }
+   if (!(key = gtm_pool_reserve(idx, bytes)))
+      return false;
+   memcpy(key, p->key, p->key_len + 1);
+   if (loose > p->key_len)
+      memcpy(key + loose, p->loose, p->loose_len + 1);
+   if (id > p->key_len)
+      memcpy(key + id, ident, p->ident_len + 1);
+   r->key = key;
+   r->loose_offset = (uint16_t)loose;
+   r->ident_offset = (uint16_t)id;
+   return true;
 }
 
 /* Rank of the extension in gtm_exts, -1 when it is not a thumbnail. */
@@ -1320,7 +1401,7 @@ static int gtm_cmp_loose(const void *pa, const void *pb)
 {
    const struct gtm_rec *a = *(const struct gtm_rec *const*)pa;
    const struct gtm_rec *b = *(const struct gtm_rec *const*)pb;
-   int r = gtm_cmp_span(a->loose, a->ltlen, b->loose, b->ltlen);
+   int r = gtm_cmp_span(GTM_LOOSE(a), a->ltlen, GTM_LOOSE(b), b->ltlen);
    return r ? r : gtm_cmp_name(a, b);
 }
 
@@ -1375,18 +1456,22 @@ static uint32_t *gtm_empty_slot(const gfx_thumbnail_match_index_t *idx,
 
 /* Look up before growing: a duplicate at half load needs no new slot. */
 static uint32_t *gtm_name_slot(gfx_thumbnail_match_index_t *idx,
-      const char *s, size_t len, size_t stem_len, uint32_t *same_stem)
+      const char *s, size_t len, size_t stem_len, uint32_t hash,
+      uint32_t *same_stem)
 {
    size_t i;
    size_t cap = idx->names_cap ? idx->names_cap : GTM_COUNT(idx->order.first_names);
    uint32_t *old = idx->names;
    uint32_t *slots = old ? old : idx->order.first_names;
-   uint32_t hash = gtm_hash(s, stem_len);
    i = hash & (cap - 1);
    while (slots[i])
    {
       const struct gtm_rec *r = &idx->recs[slots[i] - 1];
-      if (r->stem_len == stem_len && !memcmp(r->name, s, stem_len))
+      if (r->stem_len == stem_len
+#ifdef GTM_CACHE_STEM_HASH
+            && r->stem_hash == hash
+#endif
+            && !memcmp(r->name, s, stem_len))
       {
          if (gtm_name_length(r) == len
                && !memcmp(r->name + stem_len, s + stem_len, len - stem_len))
@@ -1400,7 +1485,7 @@ static uint32_t *gtm_name_slot(gfx_thumbnail_match_index_t *idx,
       return &slots[i];
    if (cap > (size_t)-1 / 2)
       return NULL;
-   cap = old ? cap * 2 : 512;
+   cap = !old ? 64 : cap < 512 ? 512 : cap * 2;
    if (!(slots = (uint32_t*)calloc(cap, sizeof(*slots))))
       return NULL;
    idx->names = slots;
@@ -1408,8 +1493,12 @@ static uint32_t *gtm_name_slot(gfx_thumbnail_match_index_t *idx,
    for (i = 0; i < idx->count; i++)
    {
       const struct gtm_rec *r = &idx->recs[i];
-      *gtm_empty_slot(idx, gtm_hash(r->name, r->stem_len)) =
-            (uint32_t)(i + 1);
+#ifdef GTM_CACHE_STEM_HASH
+      uint32_t h = r->stem_hash;
+#else
+      uint32_t h = gtm_hash(r->name, r->stem_len);
+#endif
+      *gtm_empty_slot(idx, h) = (uint32_t)(i + 1);
    }
    free(old);
    return gtm_empty_slot(idx, hash);
@@ -1435,6 +1524,7 @@ bool gfx_thumbnail_match_index_add_types(gfx_thumbnail_match_index_t *idx,
    struct gtm_parse *p;
    struct gtm_rec *r;
    uint32_t *slot;
+   uint32_t hash;
    uint32_t same_stem = 0;
    size_t len;
    size_t stem_len = 0;
@@ -1443,7 +1533,7 @@ bool gfx_thumbnail_match_index_add_types(gfx_thumbnail_match_index_t *idx,
    if (!idx || !name || !types)
       return false;
    p = idx->parse;
-   if (!p && (idx->finalized || idx->scratch))
+   if (!p && (idx->finalized || idx->sorting))
       return false;
    len = strlen(name);
    ext = gtm_ext(name, len, &stem_len);
@@ -1455,7 +1545,8 @@ bool gfx_thumbnail_match_index_add_types(gfx_thumbnail_match_index_t *idx,
          return false;
       idx->parse = p;
    }
-   if (!(slot = gtm_name_slot(idx, name, len, stem_len, &same_stem)))
+   hash = gtm_hash(name, stem_len);
+   if (!(slot = gtm_name_slot(idx, name, len, stem_len, hash, &same_stem)))
       return false;
    /* Listed in another folder already: one record for both */
    if (*slot)
@@ -1467,7 +1558,8 @@ bool gfx_thumbnail_match_index_add_types(gfx_thumbnail_match_index_t *idx,
    }
    if (idx->count == idx->cap)
    {
-      size_t cap           = idx->cap == 1 ? 256 : idx->cap * 2;
+      size_t cap           = idx->cap == 1 ? 32
+            : idx->cap < 256 ? 256 : idx->cap * 2;
       struct gtm_rec *recs = (struct gtm_rec*)realloc(idx->cap == 1 ? NULL : idx->recs,
             cap * sizeof(*recs));
       if (!recs)
@@ -1489,36 +1581,17 @@ bool gfx_thumbnail_match_index_add_types(gfx_thumbnail_match_index_t *idx,
    }
    gtm_parse_stem(p, name, stem_len);
    if (     !(r->name = gtm_pool_add(idx, name, len))
-         || !(r->key  = gtm_pool_add(idx, p->key, p->key_len)))
+         || !gtm_store_keys(idx, r, p))
       return false;
-   /* Dropping a leading article can leave a complete suffix, including
-    * the tags. Keep each order's title length relative to its own key. */
-   r->loose = NULL;
-   if (p->loose_len <= p->key_len)
-   {
-      size_t offset = p->key_len - p->loose_len;
-      if ((!offset || p->key[offset - 1] == ' ')
-            && !memcmp(p->loose, p->key + offset, p->loose_len))
-         r->loose = r->key + offset;
-   }
-   if (!r->loose)
-      r->loose = gtm_pool_add(idx, p->loose, p->loose_len);
-   if (!r->loose)
-      return false;
-   /* A final identity tag often already ends the immutable key.
-    * Check the bytes since later tags or truncation can change the suffix. */
-   r->ident = "";
-   if (p->ident_len)
-   {
-      const char *ident = gtm_identity_key(p);
-      if (p->nident == 1 && p->ident_len <= p->key_len
-            && !memcmp(p->key + (p->key_len - p->ident_len), ident, p->ident_len))
-         r->ident = r->key + (p->key_len - p->ident_len);
-      else if (!(r->ident = gtm_pool_add(idx, ident, p->ident_len)))
-         return false;
-   }
    gtm_record_metadata(r, p, stem_len, ext, types);
+   /* Both orders break ties by filename. Shared title spans therefore
+    * need neither a pointer array nor a second sort. */
+   if (r->loose_offset || r->ltlen != r->tlen)
+      idx->distinct_loose = true;
 publish:
+#ifdef GTM_CACHE_STEM_HASH
+   r->stem_hash = hash;
+#endif
    *slot        = (uint32_t)(++idx->count);
    idx->types  |= types;
    return true;
@@ -1633,9 +1706,7 @@ bool gfx_thumbnail_match_index_finalize_step(gfx_thumbnail_match_index_t *idx)
 {
    if (!idx || idx->finalized)
       return false;
-   /* Sort scratch persists across steps. An empty index may never
-    * have allocated a parser. */
-   if (!idx->scratch)
+   if (!idx->sorting)
    {
       /* Both merge passes can reuse the parser's allocation when
        * the larger record array fits. Transfer ownership to scratch. */
@@ -1646,7 +1717,7 @@ bool gfx_thumbnail_match_index_finalize_step(gfx_thumbnail_match_index_t *idx)
          free(idx->parse);
       /* At full capacity the half-loaded filename table can be an
        * exact fit for the loose order. Sorting overwrites every slot. */
-      if (idx->count > 1 && idx->count == idx->cap
+      if (idx->distinct_loose && idx->count > 1 && idx->count == idx->cap
             && idx->names_cap * sizeof(*idx->names)
                == idx->count * sizeof(*idx->by_loose))
       {
@@ -1666,18 +1737,19 @@ bool gfx_thumbnail_match_index_finalize_step(gfx_thumbnail_match_index_t *idx)
       }
       if (idx->count)
       {
-         size_t pool_end = GTM_POOL_BLOCK;
+         size_t pool_end = idx->pool_capacity;
          /* Records cannot grow after sorting starts. Their unused tail
           * is pointer-aligned and outside both merge ranges. */
-         if (idx->count <= (idx->cap - idx->count) * sizeof(*idx->recs)
+         if (idx->distinct_loose
+               && idx->count <= (idx->cap - idx->count) * sizeof(*idx->recs)
                   / sizeof(*idx->by_loose))
             idx->by_loose = (const struct gtm_rec**)(idx->recs + idx->count);
-         else if (!idx->owns_loose)
+         else if (idx->distinct_loose && !idx->owns_loose)
          {
             size_t bytes = idx->count * sizeof(*idx->by_loose);
             /* Listing has ended. Work back from the pointer-aligned
              * block end since the last string may end on any byte. */
-            if (idx->pool && bytes <= pool_end - idx->pool->used)
+            if (idx->pool && bytes <= pool_end - idx->pool_used)
             {
                pool_end -= bytes;
                idx->by_loose = (const struct gtm_rec**)(void*)(
@@ -1696,13 +1768,11 @@ bool gfx_thumbnail_match_index_finalize_step(gfx_thumbnail_match_index_t *idx)
          if (idx->count && !idx->scratch)
          {
             size_t bytes = idx->count * sizeof(*idx->recs);
-            if (idx->pool && bytes <= pool_end - idx->pool->used)
+            if (idx->pool && bytes <= pool_end - idx->pool_used)
             {
                idx->scratch = (char*)(idx->pool + 1) + pool_end - bytes;
                idx->borrowed_scratch = true;
             }
-            else if (!(idx->scratch = malloc(bytes)))
-               idx->count = 0;
          }
       }
       if (!idx->count)
@@ -1713,13 +1783,30 @@ bool gfx_thumbnail_match_index_finalize_step(gfx_thumbnail_match_index_t *idx)
          idx->finalized = true;
          return false;
       }
+      idx->sorting = true;
       gfx_thumbnail_match_sort_begin(&idx->work.sort, idx->recs, idx->scratch,
             idx->count, sizeof(*idx->recs), gtm_cmp_title);
+   }
+   /* Without reusable space the ordered scan yields at its first
+    * inversion. If only the loose order needs merging, allocate just
+    * the pointer-sized workspace for that pass. */
+   if (!idx->scratch && idx->work.sort.width == 1)
+   {
+      idx->scratch = malloc(idx->count * idx->work.sort.size);
+      if (!idx->scratch)
+      {
+         idx->count = 0;
+         idx->types = 0;
+         idx->sorting = false;
+         idx->finalized = true;
+         return false;
+      }
+      idx->work.sort.dst = (char*)idx->scratch;
    }
    if (gfx_thumbnail_match_sort_step(&idx->work.sort))
       return true;
    /* The titles are sorted; the loose order points at them. */
-   if (idx->order.filled < idx->count)
+   if (idx->by_loose && idx->order.filled < idx->count)
    {
       size_t i = idx->order.filled;
       size_t end = (idx->count - i > GFX_THUMBNAIL_MATCH_SORT_STEP)
@@ -1733,9 +1820,19 @@ bool gfx_thumbnail_match_index_finalize_step(gfx_thumbnail_match_index_t *idx)
                gtm_cmp_loose);
       return true;
    }
+   /* Different folds can still have the same ordering. The ordered
+    * scan then completes without moving any of the initial pointers. */
+   if (idx->by_loose && !idx->work.sort.moved)
+   {
+      if (idx->owns_loose)
+         free((void*)idx->by_loose);
+      idx->owns_loose = false;
+      idx->by_loose = NULL;
+   }
    if (!idx->borrowed_scratch)
       free(idx->scratch);
    idx->scratch   = NULL;
+   idx->sorting   = false;
    idx->finalized = true;
    return false;
 }
@@ -1802,8 +1899,8 @@ static size_t gtm_first_loose(const gfx_thumbnail_match_index_t *idx,
    while (lo < hi)
    {
       size_t mid = lo + (hi - lo) / 2;
-      const struct gtm_rec *r = idx->by_loose[mid];
-      if (gtm_cmp_span(r->loose, r->ltlen, t, n) < 0)
+      const struct gtm_rec *r = idx->by_loose ? idx->by_loose[mid] : &idx->recs[mid];
+      if (gtm_cmp_span(GTM_LOOSE(r), r->ltlen, t, n) < 0)
          lo = mid + 1;
       else
          hi = mid;
@@ -1815,12 +1912,11 @@ static size_t gtm_first_loose(const gfx_thumbnail_match_index_t *idx,
 static const struct gtm_rec *gtm_find_exact(
       const gfx_thumbnail_match_index_t *idx, const struct gtm_parse *q,
       size_t len, unsigned types, const struct gtm_rec *skip,
-      unsigned *tier)
+      unsigned *tier, size_t i)
 {
    const struct gtm_rec *key_hit  = NULL;
    const struct gtm_rec *case_hit = NULL;
-   size_t i;
-   for (i = gtm_first_title(idx, q->key, q->tlen); i < idx->count; i++)
+   for (; i < idx->count; i++)
    {
       const struct gtm_rec *r = &idx->recs[i];
       if (gtm_cmp_span(r->key, r->tlen, q->key, q->tlen))
@@ -1847,19 +1943,18 @@ static const struct gtm_rec *gtm_find_exact(
 /* T2b: same loose key; refused when the hits are different T2 titles. */
 static enum gfx_thumbnail_match_status gtm_find_loose(
       const gfx_thumbnail_match_index_t *idx, const struct gtm_parse *q,
-      unsigned types, const struct gtm_rec *skip, const struct gtm_rec **hit)
+      unsigned types, const struct gtm_rec *skip, const struct gtm_rec **hit, size_t i)
 {
-   size_t i;
    *hit = NULL;
-   if (!idx->by_loose || !q->ltlen)
+   if (!q->ltlen)
       return GFX_THUMBNAIL_MATCH_NONE;
-   for (i = gtm_first_loose(idx, q->loose, q->ltlen); i < idx->count; i++)
+   for (; i < idx->count; i++)
    {
-      const struct gtm_rec *r = idx->by_loose[i];
-      if (gtm_cmp_span(r->loose, r->ltlen, q->loose, q->ltlen))
+      const struct gtm_rec *r = idx->by_loose ? idx->by_loose[i] : &idx->recs[i];
+      if (gtm_cmp_span(GTM_LOOSE(r), r->ltlen, q->loose, q->ltlen))
          break;
       if (     r == skip || !(GTM_TYPES(r) & types)
-            || strcmp(r->loose, q->loose))
+            || strcmp(GTM_LOOSE(r), q->loose))
          continue;
       if (!*hit)
          *hit = r;
@@ -2023,7 +2118,7 @@ static bool gtm_same_game(const struct gtm_rec *r, const struct gtm_parse *q)
    return !(r->flags & GTM_NOTAGS)
       && (r->disc == q->disc || !r->disc || (!q->disc && r->disc == 1)
          || (!q->disc && (q->flags & GTM_GROUP) && !(r->flags & GTM_TAPE)))
-      && !strcmp(r->ident, gtm_identity_key(q));
+      && !strcmp(GTM_IDENT(r), gtm_identity_key(q));
 }
 
 /* Strict: r shares w's region, is World or untagged, or is Europe for a
@@ -2048,13 +2143,12 @@ static bool gtm_region_ok(const struct gtm_rec *r, const struct gtm_want *w)
 static const struct gtm_rec *gtm_find_tagged(
       const gfx_thumbnail_match_index_t *idx, const struct gtm_parse *q,
       const struct gtm_want *want, const struct gtm_want *rank,
-      unsigned types, const struct gtm_rec *skip)
+      unsigned types, const struct gtm_rec *skip, size_t i)
 {
    const struct gtm_rec *best = NULL;
-   size_t i;
    if (!q->tlen)
       return NULL;
-   for (i = gtm_first_title(idx, q->key, q->tlen); i < idx->count; i++)
+   for (; i < idx->count; i++)
    {
       const struct gtm_rec *r = &idx->recs[i];
       if (gtm_cmp_span(r->key, r->tlen, q->key, q->tlen))
@@ -2072,17 +2166,16 @@ static const struct gtm_rec *gtm_find_tagged(
 static enum gfx_thumbnail_match_status gtm_find_tagged_loose(
       const gfx_thumbnail_match_index_t *idx, const struct gtm_parse *q,
       const struct gtm_want *want, const struct gtm_want *rank,
-      unsigned types, const struct gtm_rec *skip, const struct gtm_rec **hit)
+      unsigned types, const struct gtm_rec *skip, const struct gtm_rec **hit, size_t i)
 {
    const struct gtm_rec *first = NULL;
-   size_t i;
    *hit = NULL;
-   if (!idx->by_loose || !q->ltlen)
+   if (!q->ltlen)
       return GFX_THUMBNAIL_MATCH_NONE;
-   for (i = gtm_first_loose(idx, q->loose, q->ltlen); i < idx->count; i++)
+   for (; i < idx->count; i++)
    {
-      const struct gtm_rec *r = idx->by_loose[i];
-      if (gtm_cmp_span(r->loose, r->ltlen, q->loose, q->ltlen))
+      const struct gtm_rec *r = idx->by_loose ? idx->by_loose[i] : &idx->recs[i];
+      if (gtm_cmp_span(GTM_LOOSE(r), r->ltlen, q->loose, q->ltlen))
          break;
       if (r == skip || !(GTM_TYPES(r) & types) || !gtm_same_game(r, q))
          continue;
@@ -2099,6 +2192,13 @@ static enum gfx_thumbnail_match_status gtm_find_tagged_loose(
    return *hit ? GFX_THUMBNAIL_MATCH_FOUND : GFX_THUMBNAIL_MATCH_NONE;
 }
 
+/* Lower bounds depend only on the parsed query and index. */
+struct gtm_positions
+{
+   size_t title;
+   size_t loose;
+};
+
 /* q: @query (len bytes) parsed. types: the folders searched.
  * want: the region T3 and T3b keep to, NULL for any; a query without a
  * region of its own ranks by it.
@@ -2107,7 +2207,8 @@ static enum gfx_thumbnail_match_status gtm_find_parsed(
       const gfx_thumbnail_match_index_t *idx, const struct gtm_parse *q,
       const char *query, size_t len, unsigned types,
       const struct gtm_want *want, const struct gtm_rec **hit,
-      unsigned *tier, const struct gtm_rec *skip)
+      unsigned *tier, const struct gtm_rec *skip,
+      struct gtm_positions *pos)
 {
    struct gtm_want own;
    const struct gtm_want *rank;
@@ -2118,19 +2219,23 @@ static enum gfx_thumbnail_match_status gtm_find_parsed(
    own.region = q->region;
    own.flags  = q->flags;
    rank       = (want && !(q->flags & (GTM_WEST | GTM_EAST))) ? want : &own;
-   if (!(*hit = gtm_find_exact(idx, q, len, types, skip, &t)))
+   if (pos->title == GTM_NONE)
+      pos->title = gtm_first_title(idx, q->key, q->tlen);
+   if (!(*hit = gtm_find_exact(idx, q, len, types, skip, &t, pos->title)))
    {
       t  = GTM_T2B;
-      st = gtm_find_loose(idx, q, types, skip, hit);
+      if (pos->loose == GTM_NONE && q->ltlen)
+         pos->loose = gtm_first_loose(idx, q->loose, q->ltlen);
+      st = gtm_find_loose(idx, q, types, skip, hit, pos->loose);
    }
    if (     !*hit && st != GFX_THUMBNAIL_MATCH_REFUSED
          && !(q->flags & GTM_NOTAGS))
    {
       t = GTM_T3;
-      if (!(*hit = gtm_find_tagged(idx, q, want, rank, types, skip)))
+      if (!(*hit = gtm_find_tagged(idx, q, want, rank, types, skip, pos->title)))
       {
          t  = GTM_T3B;
-         st = gtm_find_tagged_loose(idx, q, want, rank, types, skip, hit);
+         st = gtm_find_tagged_loose(idx, q, want, rank, types, skip, hit, pos->loose);
       }
    }
    if (*hit)
@@ -2147,6 +2252,7 @@ static enum gfx_thumbnail_match_status gtm_find(
 {
    struct gtm_parse *q;
    enum gfx_thumbnail_match_status st = GFX_THUMBNAIL_MATCH_NONE;
+   struct gtm_positions pos = { GTM_NONE, GTM_NONE };
    size_t len, prefix, extra;
    *hit = NULL;
    if (tier)
@@ -2163,7 +2269,7 @@ static enum gfx_thumbnail_match_status gtm_find(
       return st;
    gtm_parse_query_into(q, (char*)(q + 1), query, len, prefix);
    st = gtm_find_parsed(idx, q, query, len, GFX_THUMBNAIL_MATCH_ALL_TYPES,
-         want, hit, tier, skip);
+         want, hit, tier, skip, &pos);
    free(q);
    return st;
 }
@@ -2247,7 +2353,7 @@ static uint16_t gtm_query_length(const char *query)
 
 static bool gtm_query_set(gfx_thumbnail_match_query_t *q,
       const char * const *queries, size_t num_queries, bool other_regions,
-      bool unique, const uint16_t *lengths)
+      bool unique, const size_t *lengths)
 {
    size_t i, j;
    if (!q)
@@ -2265,7 +2371,7 @@ static bool gtm_query_set(gfx_thumbnail_match_query_t *q,
    for (i = 0; i < num_queries; i++)
    {
       size_t len = lengths ? lengths[i] : gtm_query_length(queries[i]);
-      q->lens[i]  = (uint16_t)len;
+      q->lens[i]  = len < GTM_NAME_MAX ? (uint16_t)len : 0;
       q->state[i] = q->lens[i] ? GTM_Q_UNPARSED : GTM_Q_INVALID;
       q->same[i]  = i;
       if (unique || q->state[i] == GTM_Q_INVALID)
@@ -2291,6 +2397,13 @@ bool gfx_thumbnail_match_query_set_unique(gfx_thumbnail_match_query_t *q,
       const char * const *queries, size_t num_queries, bool other_regions)
 {
    return gtm_query_set(q, queries, num_queries, other_regions, true, NULL);
+}
+
+bool gfx_thumbnail_match_query_set_prefixes(gfx_thumbnail_match_query_t *q,
+      const char * const *queries, const size_t *lengths, size_t num_queries,
+      bool other_regions)
+{
+   return gtm_query_set(q, queries, num_queries, other_regions, true, lengths);
 }
 
 bool gfx_thumbnail_match_query_is_exact(gfx_thumbnail_match_query_t *q,
@@ -2377,8 +2490,11 @@ enum gfx_thumbnail_match_status gfx_thumbnail_match_query_find(
       }
       st = GFX_THUMBNAIL_MATCH_NONE;
       if ((p = gtm_query_parse(q, i)))
+      {
+         struct gtm_positions pos = { GTM_NONE, GTM_NONE };
          st = gtm_find_parsed(idx, p, q->queries[i], q->lens[i], types, w,
-               &hit, NULL, NULL);
+               &hit, NULL, NULL, &pos);
+      }
       q->last[i] = (uint8_t)st;
       if (st == GFX_THUMBNAIL_MATCH_FOUND)
          break;
@@ -2386,6 +2502,41 @@ enum gfx_thumbnail_match_status gfx_thumbnail_match_query_find(
    if (out && hit)
       *out = hit->name;
    return st;
+}
+
+void gfx_thumbnail_match_query_find_types(
+      const gfx_thumbnail_match_index_t *idx, gfx_thumbnail_match_query_t *q,
+      const char **out)
+{
+   const struct gtm_want *w;
+   unsigned type, pending;
+   size_t i;
+   for (type = 0; type < GFX_THUMBNAIL_MATCH_TYPES; type++)
+      out[type] = NULL;
+   if (!q || !idx || !idx->finalized || !idx->count || !idx->types)
+      return;
+   pending = idx->types;
+   w = gtm_query_want(q);
+   for (i = 0; pending && i < q->count; i++)
+   {
+      const struct gtm_parse *p;
+      struct gtm_positions pos = { GTM_NONE, GTM_NONE };
+      if (!q->queries[i] || q->same[i] != i || !(p = gtm_query_parse(q, i)))
+         continue;
+      /* Each folder keeps its first hit even if others need a fallback. */
+      for (type = 0; type < GFX_THUMBNAIL_MATCH_TYPES; type++)
+      {
+         const struct gtm_rec *hit = NULL;
+         unsigned bit = 1u << type;
+         if ((pending & bit) && gtm_find_parsed(idx, p, q->queries[i],
+                  q->lens[i], bit, w, &hit, NULL, NULL, &pos)
+               == GFX_THUMBNAIL_MATCH_FOUND)
+         {
+            out[type] = hit->name;
+            pending &= ~bit;
+         }
+      }
+   }
 }
 
 enum gfx_thumbnail_match_status gfx_thumbnail_match_find_first(
@@ -2414,7 +2565,7 @@ static bool gtm_single_fuzzy(const char *name, size_t stem_len, int ext,
    gfx_thumbnail_match_query_t q = {0};
    struct gtm_rec *rec = &idx.work.first;
    struct gtm_parse *p;
-   uint16_t lengths[2] = {0};
+   size_t lengths[2] = {0};
    bool matched;
    /* Reject invalid label and fallback lengths before reserving parses.
     * Reuse the lengths for duplicate detection and query setup. */
@@ -2447,9 +2598,12 @@ static bool gtm_single_fuzzy(const char *name, size_t stem_len, int ext,
    gtm_parse_stem(p, name, stem_len);
    gtm_record_metadata(rec, p, stem_len, ext, 1);
    rec->name     = name;
-   rec->key      = p->key;
-   rec->loose    = p->loose;
-   rec->ident    = gtm_identity_key(p);
+   rec->key = (const char*)p + offsetof(struct gtm_parse, key);
+   rec->loose_offset = offsetof(struct gtm_parse, loose)
+         - offsetof(struct gtm_parse, key);
+   rec->ident_offset = (uint16_t)((p->reordered
+         ? offsetof(struct gtm_parse, ident) : offsetof(struct gtm_parse, tagbuf))
+         - offsetof(struct gtm_parse, key));
    idx.recs      = rec;
    idx.count     = 1;
    idx.types     = 1;

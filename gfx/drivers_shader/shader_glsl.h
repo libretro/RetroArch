@@ -30,14 +30,16 @@ void gl_glsl_set_viewer_hdr(bool enabled);
 struct gl_planar_sample;
 bool gl_glsl_set_media_planar(void *data, const struct gl_planar_sample *sample);
 
-/* A second instance for a screen's own preset @lent, which the main
- * thread parsed and this only reads: no parse, no file watch. Freed
- * through gl_glsl_backend's deinit; NULL, logged, if it can't be made. */
+/* An instance beside the one that draws, made in steps: of the preset at
+ * @path, or a screen's own preset @lent, which the main thread parsed and
+ * this only reads. The begin asks nothing of GL. Steps 0 to
+ * gl_glsl_load_steps() - 1 go in order, in any context that shares its
+ * objects with the one the instance will draw in; one that returns false
+ * ends the load. Freed at any point through gl_glsl_backend's deinit. */
 struct video_shader;
-void *gl_glsl_init_lent(const struct video_shader *lent);
-void *gl_glsl_init_lent_begin(const struct video_shader *lent);
-int gl_glsl_init_lent_step(void *data);
-void gl_glsl_init_lent_cancel(void *data);
+void *gl_glsl_load_begin(const char *path, const struct video_shader *lent);
+unsigned gl_glsl_load_steps(const void *data);
+bool gl_glsl_load_step(void *data, unsigned step);
 
 /* After set_media_source: OriginalAspect for that source, as a screen
  * declared it, in place of its size's; 0 for its size's. */

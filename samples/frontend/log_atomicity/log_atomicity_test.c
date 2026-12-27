@@ -36,6 +36,7 @@
 #include <rthreads/rthreads.h>
 
 #include "../../../verbosity.h"
+#include "../../sample_fixture.h"
 
 static unsigned failures = 0;
 
@@ -54,7 +55,7 @@ static unsigned failures = 0;
 #define SHORT_WIDTH      60
 /* Wider than RARCH_LOG_V's 1024-byte stack line, so these take the
  * exact-sized heap detour. */
-#define LONG_WIDTH       1500
+#define HEAP_WIDTH       1500
 
 typedef struct writer_arg
 {
@@ -66,7 +67,7 @@ typedef struct writer_arg
 static void writer(void *data)
 {
    writer_arg_t *arg = (writer_arg_t*)data;
-   char payload[LONG_WIDTH + 1];
+   char payload[HEAP_WIDTH + 1];
    unsigned i;
 
    memset(payload, arg->ch, arg->width);
@@ -106,6 +107,8 @@ static char classify_line(const char *line, size_t len,
 
 int main(int argc, char *argv[])
 {
+   static char line[4 * HEAP_WIDTH];
+   char dir[400];
    char log_path[512];
    sthread_t *ta;
    sthread_t *tb;
@@ -113,8 +116,6 @@ int main(int argc, char *argv[])
    writer_arg_t b;
    writer_arg_t c;
    FILE *f;
-   char *line       = NULL;
-   size_t line_cap  = 0;
    unsigned count_a = 0;
    unsigned count_b = 0;
    unsigned count_c = 0;
@@ -123,8 +124,9 @@ int main(int argc, char *argv[])
    (void)argc;
    (void)argv;
 
-   snprintf(log_path, sizeof(log_path),
-         "/tmp/log_atomicity_%ld.log", (long)getpid());
+   if (!sample_fixture_make(dir, sizeof(dir), "log_atomicity"))
+      return 1;
+   snprintf(log_path, sizeof(log_path), "%s/log", dir);
 
    verbosity_enable();
    retro_main_log_file_init(log_path, false);
@@ -133,7 +135,7 @@ int main(int argc, char *argv[])
     * crosses into the heap detour. */
    a.ch = 'A'; a.lines = LINES_PER_THREAD; a.width = SHORT_WIDTH;
    b.ch = 'B'; b.lines = LINES_PER_THREAD; b.width = SHORT_WIDTH;
-   c.ch = 'C'; c.lines = LINES_PER_THREAD / 4; c.width = LONG_WIDTH;
+   c.ch = 'C'; c.lines = LINES_PER_THREAD / 4; c.width = HEAP_WIDTH;
 
    ta = sthread_create(writer, &a);
    tb = sthread_create(writer, &b);
@@ -160,13 +162,9 @@ int main(int argc, char *argv[])
       int   found = 0;
       if ((ef = fopen(log_path, "rb")))
       {
-         char   *eline    = NULL;
-         size_t  ecap     = 0;
-         ssize_t elen;
-         while ((elen = getline(&eline, &ecap, ef)) != -1)
-            if (strstr(eline, "flush-lane info line"))
+         while (fgets(line, sizeof(line), ef))
+            if (strstr(line, "flush-lane info line"))
                found = 1;
-         free(eline);
          fclose(ef);
       }
       CHECK(found,
@@ -182,21 +180,21 @@ int main(int argc, char *argv[])
    }
 
    {
-      ssize_t n;
-      while ((n = getline(&line, &line_cap, f)) > 0)
+      while (fgets(line, sizeof(line), f))
       {
+         size_t len = strlen(line);
+         char which;
+
          /* The flush-policy lane's marker line has its own shape. */
          if (strstr(line, "flush-lane info line"))
             continue;
-         size_t len = (size_t)n;
-         char which;
 
          if (len && line[len - 1] == '\n')
             len--;
          if (!len)
             continue;
 
-         which = classify_line(line, len, SHORT_WIDTH, LONG_WIDTH);
+         which = classify_line(line, len, SHORT_WIDTH, HEAP_WIDTH);
          switch (which)
          {
             case 'A': count_a++; break;
@@ -211,9 +209,8 @@ int main(int argc, char *argv[])
          }
       }
    }
-   free(line);
    fclose(f);
-   unlink(log_path);
+   sample_fixture_remove(dir);
 
    CHECK(bad == 0, "%u torn or malformed lines", bad);
    CHECK(count_a == LINES_PER_THREAD + LINES_PER_THREAD / 4,

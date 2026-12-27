@@ -97,6 +97,7 @@ typedef struct { float data[16]; } math_matrix_4x4;
 #define MAT_ELEM_4X4(mat, r, c) ((mat).data[4 * (c) + (r)])
 #include <math.h>
 #include <retro_math.h>
+#include <compat/mingw_math.h>
 #include "gfx/common/video_mvp.h"
 
 struct vk_texture
@@ -376,6 +377,9 @@ typedef struct
          unsigned display[RETRO_VIDEO_VIEWS_MAX];
       } held;
    } windows;
+   unsigned loads_open;
+   unsigned loads_passes_count;
+   VkRenderPass *loads_passes;
 } vk_t;
 
 typedef struct vulkan_openxr vulkan_openxr_t;

@@ -199,22 +199,50 @@ int database_info_build_query_enum(char *s, size_t len,
    return 0;
 }
 
-/*
- * NOTE: Allocates memory, it is the caller's responsibility to free the
- * memory after it is no longer required.
- */
+void bin_to_hex(const uint8_t *data, size_t len, char *out)
+{
+   static const char digits[] = "0123456789ABCDEF";
+   size_t i;
+   for (i = 0; i < len; i++)
+   {
+      *out++ = digits[data[i] >> 4];
+      *out++ = digits[data[i] & 15];
+   }
+   *out = '\0';
+}
+
 char *bin_to_hex_alloc(const uint8_t *data, size_t len)
 {
-   size_t i;
-   char *ret = (char*)malloc(len * 2 + 1);
-
-   if (len && !ret)
+   char *ret;
+   if (len > ((size_t)-1 - 1) / 2)
       return NULL;
-
-   ret[0] = '\0';
-   for (i = 0; i < len; i++)
-      snprintf(ret+i * 2, 3, "%02X", data[i]);
+   ret = (char*)malloc(len * 2 + 1);
+   if (!ret)
+      return NULL;
+   bin_to_hex(data, len, ret);
    return ret;
+}
+
+/* Both DOM text representations own a NUL-terminated buffer. */
+static void database_info_take_string(char **destination,
+      struct rmsgpack_dom_value *value)
+{
+   char *text = value->val.string.buff;
+   if (!text || !*text)
+      return;
+
+   /* Keep the old compact representation of text with embedded NULs. */
+   if (strlen(text) != value->val.string.len)
+      text = strdup(text);
+   else
+   {
+      value->val.string.buff = NULL;
+      value->val.string.len = 0;
+      value->type = RDT_NULL;
+   }
+   if (*destination)
+      free(*destination);
+   *destination = text;
 }
 
 static int database_cursor_iterate(libretrodb_cursor_t *cur,
@@ -256,40 +284,8 @@ static int database_cursor_iterate(libretrodb_cursor_t *cur,
          continue;
       str_len = strlen(str);
 
-      /* Only read the string member when the value actually holds a
-       * string.  string.buff, binary.buff, map.items and array.items
-       * all sit at the same offset in the union, so a field stored
-       * with an unexpected type used to hand the strdup()s below a
-       * pointer to the wrong kind of data - the raw bytes of a binary
-       * field, or the first bytes of a map's pair array - which then
-       * went into the playlist label verbatim.
-       *
-       * The scalar types are harmless in practice (uint_/int_ sit at
-       * offset 0, so buff reads the calloc'd zero and the
-       * "val_string &&" tests below reject it), and the readers
-       * NUL-terminate their buffers, so this is a correctness problem
-       * rather than a memory-safety one - but nothing bounds the walk
-       * over a map's pair array, which is not guaranteed to contain a
-       * zero byte.
-       *
-       * The md5 and sha1 fields already gate on val->type; the string
-       * fields simply never did. */
-      /* Binary counts as well as string.  The readers allocate
-       * len + 1 and write the terminator, so a binary field holding
-       * text is a valid C string - and "serial" is stored that way in
-       * every database shipped: 27056 binary and 0 string in
-       * Sony - PlayStation 2, 26957 and 0 in Sony - PlayStation,
-       * 1949 and 0 in Nintendo - Nintendo Entertainment System.
-       *
-       * Rejecting it, as this did briefly, left db_info->serial NULL,
-       * and the scanner's serial match tests that pointer before it
-       * compares - so every disc system stopped matching while the
-       * crc-based ones carried on working.
-       *
-       * What actually needed excluding is a map or an array: their
-       * items pointer sits at the same offset in the union and the
-       * strdup() walks it looking for a zero byte that need not be
-       * there. */
+      /* Both text representations own a NUL-terminated buffer. Reject
+       * containers before accessing the shared union pointer. */
       val_string = (val->type == RDT_STRING || val->type == RDT_BINARY)
          ? val->val.string.buff
          : NULL;
@@ -333,7 +329,7 @@ static int database_cursor_iterate(libretrodb_cursor_t *cur,
             if (memcmp(str, "name", 4) == 0)
             {
                if (val_string && *val_string)
-                  db_info->name = strdup(val_string);
+                  database_info_take_string(&db_info->name, val);
             }
             else if (memcmp(str, "size", 4) == 0)
                db_info->size = (uint64_t)val->val.uint_;
@@ -342,7 +338,7 @@ static int database_cursor_iterate(libretrodb_cursor_t *cur,
             else if (memcmp(str, "tags", 4) == 0)
             {
                if (val_string && *val_string)
-                  db_info->tags = strdup(val_string);
+                  database_info_take_string(&db_info->tags, val);
             }
             else if (memcmp(str, "sha1", 4) == 0)
             {
@@ -357,17 +353,17 @@ static int database_cursor_iterate(libretrodb_cursor_t *cur,
             if (memcmp(str, "genre", 5) == 0)
             {
                if (val_string && *val_string)
-                  db_info->genre = strdup(val_string);
+                  database_info_take_string(&db_info->genre, val);
             }
             else if (memcmp(str, "score", 5) == 0)
             {
                if (val_string && *val_string)
-                  db_info->score = strdup(val_string);
+                  database_info_take_string(&db_info->score, val);
             }
             else if (memcmp(str, "media", 5) == 0)
             {
                if (val_string && *val_string)
-                  db_info->media = strdup(val_string);
+                  database_info_take_string(&db_info->media, val);
             }
             else if (memcmp(str, "users", 5) == 0)
                db_info->max_users = (unsigned)val->val.uint_;
@@ -377,27 +373,27 @@ static int database_cursor_iterate(libretrodb_cursor_t *cur,
             if (memcmp(str, "serial", 6) == 0)
             {
                if (val_string && *val_string)
-                  db_info->serial = strdup(val_string);
+                  database_info_take_string(&db_info->serial, val);
             }
             else if (memcmp(str, "region", 6) == 0)
             {
                if (val_string && *val_string)
-                  db_info->region = strdup(val_string);
+                  database_info_take_string(&db_info->region, val);
             }
             else if (memcmp(str, "pacing", 6) == 0)
             {
                if (val_string && *val_string)
-                  db_info->pacing = strdup(val_string);
+                  database_info_take_string(&db_info->pacing, val);
             }
             else if (memcmp(str, "visual", 6) == 0)
             {
                if (val_string && *val_string)
-                  db_info->visual = strdup(val_string);
+                  database_info_take_string(&db_info->visual, val);
             }
             else if (memcmp(str, "origin", 6) == 0)
             {
                if (val_string && *val_string)
-                  db_info->origin = strdup(val_string);
+                  database_info_take_string(&db_info->origin, val);
             }
             else if (memcmp(str, "rumble", 6) == 0)
                db_info->rumble_supported = (int)val->val.uint_;
@@ -409,7 +405,7 @@ static int database_cursor_iterate(libretrodb_cursor_t *cur,
             if (memcmp(str, "setting", 7) == 0)
             {
                if (val_string && *val_string)
-                  db_info->setting = strdup(val_string);
+                  database_info_take_string(&db_info->setting, val);
             }
             break;
 
@@ -417,27 +413,27 @@ static int database_cursor_iterate(libretrodb_cursor_t *cur,
             if (memcmp(str, "category", 8) == 0)
             {
                if (val_string && *val_string)
-                  db_info->category = strdup(val_string);
+                  database_info_take_string(&db_info->category, val);
             }
             else if (memcmp(str, "language", 8) == 0)
             {
                if (val_string && *val_string)
-                  db_info->language = strdup(val_string);
+                  database_info_take_string(&db_info->language, val);
             }
             else if (memcmp(str, "controls", 8) == 0)
             {
                if (val_string && *val_string)
-                  db_info->controls = strdup(val_string);
+                  database_info_take_string(&db_info->controls, val);
             }
             else if (memcmp(str, "artstyle", 8) == 0)
             {
                if (val_string && *val_string)
-                  db_info->artstyle = strdup(val_string);
+                  database_info_take_string(&db_info->artstyle, val);
             }
             else if (memcmp(str, "gameplay", 8) == 0)
             {
                if (val_string && *val_string)
-                  db_info->gameplay = strdup(val_string);
+                  database_info_take_string(&db_info->gameplay, val);
             }
             else if (memcmp(str, "rom_name", 8) == 0)
             {
@@ -449,27 +445,27 @@ static int database_cursor_iterate(libretrodb_cursor_t *cur,
             if (memcmp(str, "publisher", 9) == 0)
             {
                if (val_string && *val_string)
-                  db_info->publisher = strdup(val_string);
+                  database_info_take_string(&db_info->publisher, val);
             }
             else if (memcmp(str, "developer", 9) == 0)
             {
                if (val_string && *val_string)
-                  db_info->developer = strdup(val_string);
+                  database_info_take_string(&db_info->developer, val);
             }
             else if (memcmp(str, "narrative", 9) == 0)
             {
                if (val_string && *val_string)
-                  db_info->narrative = strdup(val_string);
+                  database_info_take_string(&db_info->narrative, val);
             }
             else if (memcmp(str, "vehicular", 9) == 0)
             {
                if (val_string && *val_string)
-                  db_info->vehicular = strdup(val_string);
+                  database_info_take_string(&db_info->vehicular, val);
             }
             else if (memcmp(str, "franchise", 9) == 0)
             {
                if (val_string && *val_string)
-                  db_info->franchise = strdup(val_string);
+                  database_info_take_string(&db_info->franchise, val);
             }
             break;
 
@@ -482,32 +478,32 @@ static int database_cursor_iterate(libretrodb_cursor_t *cur,
             if (memcmp(str, "description", 11) == 0)
             {
                if (val_string && *val_string)
-                  db_info->description = strdup(val_string);
+                  database_info_take_string(&db_info->description, val);
             }
             else if (memcmp(str, "perspective", 11) == 0)
             {
                if (val_string && *val_string)
-                  db_info->perspective = strdup(val_string);
+                  database_info_take_string(&db_info->perspective, val);
             }
             else if (memcmp(str, "bbfc_rating", 11) == 0)
             {
                if (val_string && *val_string)
-                  db_info->bbfc_rating = strdup(val_string);
+                  database_info_take_string(&db_info->bbfc_rating, val);
             }
             else if (memcmp(str, "esrb_rating", 11) == 0)
             {
                if (val_string && *val_string)
-                  db_info->esrb_rating = strdup(val_string);
+                  database_info_take_string(&db_info->esrb_rating, val);
             }
             else if (memcmp(str, "cero_rating", 11) == 0)
             {
                if (val_string && *val_string)
-                  db_info->cero_rating = strdup(val_string);
+                  database_info_take_string(&db_info->cero_rating, val);
             }
             else if (memcmp(str, "pegi_rating", 11) == 0)
             {
                if (val_string && *val_string)
-                  db_info->pegi_rating = strdup(val_string);
+                  database_info_take_string(&db_info->pegi_rating, val);
             }
             else if (memcmp(str, "edge_rating", 11) == 0)
                db_info->edge_magazine_rating = (unsigned)val->val.uint_;
@@ -516,7 +512,7 @@ static int database_cursor_iterate(libretrodb_cursor_t *cur,
             else if (memcmp(str, "edge_review", 11) == 0)
             {
                if (val_string && *val_string)
-                  db_info->edge_magazine_review = strdup(val_string);
+                  database_info_take_string(&db_info->edge_magazine_review, val);
             }
             else if (memcmp(str, "releaseyear", 11) == 0)
                db_info->releaseyear = (unsigned)val->val.uint_;
@@ -526,7 +522,7 @@ static int database_cursor_iterate(libretrodb_cursor_t *cur,
             if (memcmp(str, "elspa_rating", 12) == 0)
             {
                if (val_string && *val_string)
-                  db_info->elspa_rating = strdup(val_string);
+                  database_info_take_string(&db_info->elspa_rating, val);
             }
             else if (memcmp(str, "releasemonth", 12) == 0)
                db_info->releasemonth = (unsigned)val->val.uint_;
@@ -540,7 +536,7 @@ static int database_cursor_iterate(libretrodb_cursor_t *cur,
             else if (memcmp(str, "enhancement_hw", 14) == 0)
             {
                if (val_string && *val_string)
-                  db_info->enhancement_hw = strdup(val_string);
+                  database_info_take_string(&db_info->enhancement_hw, val);
             }
             break;
 
@@ -568,9 +564,8 @@ static int database_cursor_iterate(libretrodb_cursor_t *cur,
  * database_cursor_iterate_filtered:
  *
  * Like database_cursor_iterate, but only extracts fields specified
- * by the @fields bitmask. Skips strdup/allocation for unrequested
- * fields, eliminating ~30 unnecessary strdup+free per record when
- * only a few fields are needed (e.g. scanner needs crc+name+serial+size).
+ * by the @fields bitmask. Requested text takes ownership of its DOM
+ * buffer, and unrequested fields are released with the record.
  *
  * @fields: Bitmask of DB_EXTRACT_* flags. 0 = extract all.
  */
@@ -580,12 +575,12 @@ static int database_cursor_iterate(libretrodb_cursor_t *cur,
  * database_info_t through exactly the same code.
  *
  * Returns 0 when the record was a map and was extracted, 1 otherwise.
- * Does not free @item; the caller owns it. */
+ * Takes requested text buffers; the caller releases the remaining DOM. */
 /* One field of a record, @str (@str_len octets) its key, into
  * @db_info if @fields asks for it */
 static void database_info_fill_field(database_info_t *db_info,
       unsigned fields, const char *str, size_t str_len,
-      const struct rmsgpack_dom_value *val)
+      struct rmsgpack_dom_value *val)
 {
    switch (str_len)
    {
@@ -614,16 +609,13 @@ static void database_info_fill_field(database_info_t *db_info,
       case 4:
          if ((fields & DB_EXTRACT_NAME) && memcmp(str, "name", 4) == 0)
          {
-            /* Gate on the stored type: string.buff, binary.buff and
-             * map.items share an offset in the union, so a
-             * mistyped field otherwise strdup()s the wrong kind of
-             * data straight into the playlist label.  Matches the
-             * md5/sha1 handling above. */
+            /* Name and ROM name require strings; serial and region
+             * also accept binary text, as stored by shipped databases. */
             if (val->type == RDT_STRING)
             {
                const char *vs = val->val.string.buff;
                if (vs && *vs)
-                  db_info->name = strdup(vs);
+                  database_info_take_string(&db_info->name, val);
             }
          }
          else if ((fields & DB_EXTRACT_SIZE) && memcmp(str, "size", 4) == 0)
@@ -651,7 +643,7 @@ static void database_info_fill_field(database_info_t *db_info,
             {
                const char *vs = val->val.string.buff;
                if (vs && *vs)
-                  db_info->serial = strdup(vs);
+                  database_info_take_string(&db_info->serial, val);
             }
          }
          else if (   (fields & DB_EXTRACT_REGION)
@@ -661,7 +653,7 @@ static void database_info_fill_field(database_info_t *db_info,
             {
                const char *vs = val->val.string.buff;
                if (vs && *vs)
-                  db_info->region = strdup(vs);
+                  database_info_take_string(&db_info->region, val);
             }
          }
          break;
@@ -674,7 +666,7 @@ static void database_info_fill_field(database_info_t *db_info,
             {
                const char *vs = val->val.string.buff;
                if (vs && *vs)
-                  db_info->rom_name = strdup(vs);
+                  database_info_take_string(&db_info->rom_name, val);
             }
          }
          break;
@@ -1201,9 +1193,10 @@ static size_t db_crc_gather(const database_info_crc_index_t *idx,
    return have;
 }
 
-bool database_info_list_lookup_crc(database_info_list_t *list,
+bool database_info_list_lookup_crc_buffered(database_info_list_t *list,
       database_info_crc_index_t *idx, const char *rdb_path,
-      uint32_t crc, uint32_t archive_crc, unsigned fields)
+      uint32_t crc, uint32_t archive_crc, unsigned fields,
+      database_info_t *buffer, size_t capacity)
 {
    /* Working set for one lookup.  A run longer than this is handed
     * back to the query path rather than truncated - see
@@ -1249,12 +1242,18 @@ bool database_info_list_lookup_crc(database_info_list_t *list,
    if (found > 1)
       qsort(hits, found, sizeof(hits[0]), db_crc_by_offset);
 
-   if (!(items = (database_info_t*)calloc(found, sizeof(*items))))
+   if (buffer && found <= capacity)
+   {
+      items = buffer;
+      memset(items, 0, found * sizeof(*items));
+   }
+   else if (!(items = (database_info_t*)calloc(found, sizeof(*items))))
       return false;
 
    if (!idx->fd && !(idx->fd = db_index_stream_open(idx->rdb_path)))
    {
-      free(items);
+      if (items != buffer)
+         free(items);
       return false;
    }
 
@@ -1266,6 +1265,14 @@ bool database_info_list_lookup_crc(database_info_list_t *list,
    list->list  = items;
    list->count = kept;
    return true;
+}
+
+bool database_info_list_lookup_crc(database_info_list_t *list,
+      database_info_crc_index_t *idx, const char *rdb_path,
+      uint32_t crc, uint32_t archive_crc, unsigned fields)
+{
+   return database_info_list_lookup_crc_buffered(list, idx, rdb_path,
+         crc, archive_crc, fields, NULL, 0);
 }
 
 database_info_list_t *database_info_list_new_crc(
@@ -1817,25 +1824,29 @@ static bool db_record_has_serial(struct rmsgpack_dom_value *item,
    return false;
 }
 
-database_info_list_t *database_info_list_new_serial(
+bool database_info_list_lookup_serial_buffered(database_info_list_t *list,
       database_info_serial_index_t *idx, const char *rdb_path,
-      const char *serial, unsigned fields)
+      const char *serial, unsigned fields,
+      database_info_t *buffer, size_t capacity)
 {
    /* See database_info_list_new_crc(): a run too long to hold goes to
     * the query path rather than being cut short. */
    struct db_serial_entry hits[32];
-   database_info_list_t  *list  = NULL;
    database_info_t       *items = NULL;
    size_t                 serial_len;
    uint32_t               want;
    size_t                 lo, hi, found = 0, i, kept = 0;
 
+   if (!list)
+      return false;
+   list->list = NULL;
+   list->count = 0;
    if (!idx || !serial || !*serial)
-      return NULL;
+      return false;
 
    /* See database_info_list_new_crc(). */
    if (rdb_path && idx->rdb_path && strcmp(rdb_path, idx->rdb_path))
-      return NULL;
+      return false;
 
    serial_len = strlen(serial);
    want       = db_serial_hash((const uint8_t*)serial, serial_len);
@@ -1857,30 +1868,29 @@ database_info_list_t *database_info_list_new_serial(
        * back to the query path rather than truncated.  Placeholder
        * serials shared by hundreds of records do occur. */
       if (found >= sizeof(hits) / sizeof(hits[0]))
-         return NULL;
+         return false;
       hits[found++] = idx->entries[lo++];
    }
 
-   if (!(list = (database_info_list_t*)calloc(1, sizeof(*list))))
-      return NULL;
-
    if (found == 0)
-      return list;
+      return true;
 
    if (found > 1)
       qsort(hits, found, sizeof(hits[0]), db_serial_by_offset);
 
-   if (!(items = (database_info_t*)calloc(found, sizeof(*items))))
+   if (buffer && found <= capacity)
    {
-      free(list);
-      return NULL;
+      items = buffer;
+      memset(items, 0, found * sizeof(*items));
    }
+   else if (!(items = (database_info_t*)calloc(found, sizeof(*items))))
+      return false;
 
    if (!idx->fd && !(idx->fd = db_index_stream_open(idx->rdb_path)))
    {
-      free(items);
-      free(list);
-      return NULL;
+      if (items != buffer)
+         free(items);
+      return false;
    }
 
    for (i = 0; i < found; i++)
@@ -1900,6 +1910,28 @@ database_info_list_t *database_info_list_new_serial(
 
    list->list  = items;
    list->count = kept;
+   return true;
+}
+
+bool database_info_list_lookup_serial(database_info_list_t *list,
+      database_info_serial_index_t *idx, const char *rdb_path,
+      const char *serial, unsigned fields)
+{
+   return database_info_list_lookup_serial_buffered(list, idx, rdb_path,
+         serial, fields, NULL, 0);
+}
+
+database_info_list_t *database_info_list_new_serial(
+      database_info_serial_index_t *idx, const char *rdb_path,
+      const char *serial, unsigned fields)
+{
+   database_info_list_t *list = (database_info_list_t*)malloc(sizeof(*list));
+   if (list && !database_info_list_lookup_serial(list, idx, rdb_path,
+            serial, fields))
+   {
+      free(list);
+      return NULL;
+   }
    return list;
 }
 
@@ -2302,7 +2334,8 @@ void database_info_list_reorder_abort(database_info_list_t *list,
       r->in_cycle = false;
 }
 
-void database_info_list_free(database_info_list_t *database_info_list)
+void database_info_list_free_buffered(database_info_list_t *database_info_list,
+      database_info_t *buffer)
 {
    size_t i;
 
@@ -2312,5 +2345,11 @@ void database_info_list_free(database_info_list_t *database_info_list)
    for (i = 0; i < database_info_list->count; i++)
       database_info_fields_free(&database_info_list->list[i]);
 
-   free(database_info_list->list);
+   if (database_info_list->list != buffer)
+      free(database_info_list->list);
+}
+
+void database_info_list_free(database_info_list_t *database_info_list)
+{
+   database_info_list_free_buffered(database_info_list, NULL);
 }

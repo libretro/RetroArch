@@ -17,4 +17,4 @@ S_ACTION_EX(CAMERA_SETTINGS,
 S_ACTION_EX(CAMERA_PREVIEW,
       "camera_preview", SD_FLAG_NONE, NULL, NULL, 0,
       "Preview",
-      "Show the camera's live picture while this entry is selected. A running core's camera is shown as the core uses it.")
+      "Highlight to preview the camera. Press OK for fullscreen and Back to return. A running core shares its camera.")

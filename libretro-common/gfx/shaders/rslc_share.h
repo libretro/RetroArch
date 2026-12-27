@@ -84,7 +84,8 @@ struct rslc_sym
    uint16_t           kw;
    uint16_t           flags;   /* RSLC_SYM_* */
    uint16_t           bfn;     /* enum rslc_bfn when a builtin function name */
-   uint16_t           pad;
+   uint16_t           field;   /* where the last struct made that has a member
+                                  of this name has it: a guess to check */
 };
 
 #define RSLC_SYM_BUSY     1u   /* macro being expanded: do not re-expand */
@@ -362,6 +363,7 @@ struct rslc_type
 {
    const struct rslc_type  *elem;      /* ARRAY element */
    const struct rslc_field *fields;    /* STRUCT */
+   const uint32_t          *offsets;   /* STRUCT: rslc_layout_field_offset */
    struct rslc_sym         *name;      /* STRUCT */
    struct rslc_type        *next;      /* intern chain */
    struct rslc_type        *hnext;     /* in its bucket of rslc_ctx.type_hash */
@@ -446,6 +448,12 @@ struct rslc_var
    uint32_t                spec;       /* RSLC_EXTENDED: a specialization constant's
                                         * layout(constant_id) plus one; 0 when not one */
 };
+
+/* What layout(depth_*) out float gl_FragDepth promises, against the depth
+ * of the rasterizer */
+#define RSLC_DEPTH_ANY       0
+#define RSLC_DEPTH_GREATER   1   /* that or greater */
+#define RSLC_DEPTH_LESS      2   /* that or less */
 
 /* Builtin variables. */
 #define RSLC_BI_NONE         0
@@ -703,6 +711,7 @@ struct rslc_prog
    uint32_t                noutputs, outputs_cap;
    bool                    has_block[RSLC_MAX_BLOCKS];
    bool                    early_fragment_tests;   /* RSLC_EXTENDED */
+   uint8_t                 depth_mode;             /* RSLC_EXTENDED: RSLC_DEPTH_* */
    bool                    subgroup;   /* RSLC_EXTENDED: calls a subgroup operation */
    /* RSLC_EXTENDED: one past the highest gl_ClipDistance /
     * gl_CullDistance element written, 0 when none is */
@@ -922,8 +931,10 @@ uint32_t rslc_reflect_len(struct rslc_ctx *c);
  * std140 or std430. */
 void rslc_layout_of_type(const struct rslc_type *t, bool std140,
       uint32_t *align, uint32_t *size, uint32_t *stride);
-uint32_t rslc_layout_field_offset(const struct rslc_type *t, uint32_t field,
-      bool std140);
+/* Offset of field i of a struct under a layout, laid out when the type
+ * was made: std430's and std140's, field by field. */
+#define rslc_layout_field_offset(t, i, std140) \
+   ((t)->offsets[(i) * 2u + ((std140) ? 1u : 0u)])
 uint32_t rslc_reflect_write(struct rslc_ctx *c, uint8_t *blob, uint32_t off,
       uint8_t *const active[2], const uint8_t *used);
 bool     rslc_blob_begin(struct rslc_ctx *c, struct rslc_pbuf *pb, size_t payload_hint,

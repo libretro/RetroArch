@@ -17,7 +17,7 @@ typedef struct record_pyrowave_metal_api
    void *(*buffer_data)(void*, void*);
    void (*buffer_flush)(void*, void*, size_t);
    void *(*texture_new)(void*, void*, unsigned, unsigned);
-   void *(*pipeline_new)(void*, void*, const char*, unsigned);
+   void *(*pipeline_new)(void*, void*, const void*, size_t, unsigned);
    bool (*source_valid)(void*, void*, void*, unsigned, unsigned);
    bool (*commands_valid)(void*, void*, void*, void*);
    unsigned (*status)(void*, void*);

@@ -10,7 +10,7 @@
  *                                  with status 200 and the whole file;
  *   200 (resource changed)      -> the file starts over with the new body;
  *   206 from the wrong offset   -> failure, partial file removed;
- *   no Accept-Ranges/validator  -> no resume at all (the old behaviour);
+ *   no Accept-Ranges/validator  -> the whole file is asked for again, once;
  *   drops again and again       -> at most three resumes, then failure.
  *
  * Before resume existed, every interrupted download failed outright and
@@ -602,7 +602,10 @@ int main(void)
    static const struct step s_wrong[] = {
       { S_FULL_DROP, 300000 }, { S_PARTIAL_WRONG, 0 } };
    static const struct step s_bare[] = {
-      { S_FULL_DROP_BARE, 300000 }, { S_PARTIAL, 0 } };
+      { S_FULL_DROP_BARE, 300000 }, { S_FULL_NEW, 0 } };
+   static const struct step s_bare_twice[] = {
+      { S_FULL_DROP_BARE, 300000 }, { S_FULL_DROP_BARE, 200000 },
+      { S_FULL_NEW, 0 } };
    static const struct step s_flaky[] = {
       { S_FULL_DROP, 100000 }, { S_PARTIAL_DROP, 200000 },
       { S_PARTIAL_DROP, 300000 }, { S_PARTIAL_DROP, 400000 },
@@ -718,11 +721,24 @@ int main(void)
          file_matches(1, &ok) < 0 && !path_is_valid(g_temp)
          ? "removed" : "left behind");
 
-   run("no Accept-Ranges, no validator", s_bare, 2);
-   CHECK(g_obs.had_error && nreqs() == 1 && file_matches(1, &ok) < 0
-         && !path_is_valid(g_temp),
-         "no validator: err=%d requests=%d (no resume may be tried)",
-         g_obs.had_error, nreqs());
+   for (g_staged = 0; g_staged < 2; g_staged++)
+   {
+      g_headers = "Authorization: Bearer abc\r\n";
+      run("no Accept-Ranges, no validator", s_bare, 2);
+      len = file_matches(2, &ok);
+      CHECK(!g_obs.had_error && g_obs.status == 200 && nreqs() == 2
+            && len == (long)BODY_LEN && ok && !g_range[1][0] && !g_ifrange[1][0]
+            && !strcmp(g_auth[1], "Bearer abc"),
+            "no validator: err=%d requests=%d len=%ld ok=%d range '%s' (all of "
+            "it again)", g_obs.had_error, nreqs(), len, ok, g_range[1]);
+      remove(g_path);
+      run("no Accept-Ranges, dropped twice", s_bare_twice, 3);
+      CHECK(g_obs.had_error && nreqs() == 2 && file_matches(2, &ok) < 0
+            && !path_is_valid(g_temp),
+            "no validator, twice: err=%d requests=%d", g_obs.had_error, nreqs());
+   }
+   g_staged  = 0;
+   g_headers = NULL;
 
    run("drops on every attempt", s_flaky, 5);
    CHECK(g_obs.had_error && nreqs() == 4 && file_matches(1, &ok) < 0
@@ -746,7 +762,7 @@ int main(void)
          "404 error page: %u bytes to the callback, %ld bytes written to disk",
          (unsigned)g_obs.body_len, g_written);
 
-   run_seeded_fail("existing file, dropped without resume", s_bare, 2, g_port);
+   run_seeded_fail("existing file, dropped without resume", s_bare_twice, 2, g_port);
 
    /* Bound but not listening: a connect is refused */
    dead_fd = socket(AF_INET, SOCK_STREAM, 0);

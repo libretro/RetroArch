@@ -10,7 +10,9 @@
 #include <file/file_path.h>
 #include <queues/task_queue.h>
 
+#include "../../../libretro-common/formats/png/rpng_internal.h"
 #include "../../../input/overlay_editor.h"
+#include "../../../input/overlay_v2_motion.h"
 #include "../../../input/overlay_v2_art.h"
 #include "../../../input/overlay_v2_builtin.h"
 #include "../../../input/input_driver.h"
@@ -47,6 +49,11 @@ bool image_texture_load(struct texture_image *img, const char *path)
    img->pixels[0] = 0x80402010;
    return true;
 }
+#ifdef RPNG_WORKER_POOL
+struct rpng_worker *rpng_swap_worker_pool(struct rpng_worker *worker)
+{ (void)worker; return NULL; }
+void rpng_pool_release(struct rpng_pool *pool) { (void)pool; }
+#endif
 bool rpng_save_image_argb(const char *path, const uint32_t *data,
       unsigned width, unsigned height, unsigned pitch)
 {
@@ -139,6 +146,119 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(overlay_editor_arrange(0, NULL, 3, OVERLAY_ARRANGE_UNGROUP, &first, &total));
       REQUIRE(overlay_editor_group_parent(2) == 2);
       mask[1] = false;
+      {
+         bool limit, modified[3] = {false, false, false};
+         REQUIRE(overlay_editor_selection_style(0, mask, 3, OVERLAY_EDIT_FILL, 0x12345678, 0, NULL));
+         REQUIRE(strstr(overlay_editor_art(0), "/12345678/"));
+         REQUIRE(!strstr(overlay_editor_art(1), "/12345678/"));
+         REQUIRE(strstr(overlay_editor_art(2), "/12345678/"));
+         REQUIRE(overlay_editor_undo());
+         REQUIRE(!strstr(overlay_editor_art(0), "/12345678/"));
+         REQUIRE(!strstr(overlay_editor_art(2), "/12345678/"));
+         REQUIRE(overlay_editor_selection_style(2, mask, 3, OVERLAY_EDIT_STROKE, 0, -1, NULL));
+         REQUIRE(overlay_editor_undo());
+         REQUIRE(overlay_editor_selection_style(0, mask, 3, OVERLAY_EDIT_GRADIENT, 0, 1, NULL));
+         REQUIRE(strstr(overlay_editor_art(0), "/gradient") && strstr(overlay_editor_art(2), "/gradient"));
+         REQUIRE(overlay_editor_undo());
+         REQUIRE(overlay_editor_selection_style(0, mask, 3, OVERLAY_EDIT_OPACITY, 0, -1, NULL));
+         REQUIRE(!strcmp(overlay_editor_value(2, OVERLAY_EDIT_OPACITY, value, sizeof(value)), "90%"));
+         REQUIRE(!strcmp(overlay_editor_value(1, OVERLAY_EDIT_OPACITY, value, sizeof(value)), "100%"));
+         REQUIRE(overlay_editor_undo());
+         REQUIRE(overlay_editor_selection_style(0, mask, 3, OVERLAY_EDIT_STROKE_WIDTH, 0, 1, NULL));
+         REQUIRE(overlay_editor_undo());
+         REQUIRE(overlay_editor_choose_shape(0, "rounded-rect"));
+         REQUIRE(overlay_editor_choose_shape(2, "circle"));
+         REQUIRE(!overlay_editor_selection_style(0, mask, 3, OVERLAY_EDIT_RADIUS, 0, 1, NULL));
+         {
+            struct overlay_v2_style source;
+            bool applied;
+            REQUIRE(overlay_editor_selection_style(0, mask, 3, OVERLAY_EDIT_FINISH,
+                  OVERLAY_FINISH_CONCAVE, 0, modified));
+            REQUIRE(modified[0] && modified[2] && strstr(overlay_editor_art(0), "/s2") &&
+                  strstr(overlay_editor_art(2), "/s2") && !strstr(overlay_editor_art(1), "/s2"));
+            REQUIRE(overlay_editor_undo());
+            REQUIRE(!strstr(overlay_editor_art(0), "/s2") && !strstr(overlay_editor_art(2), "/s2"));
+            REQUIRE(overlay_editor_adjust(0, OVERLAY_EDIT_FINISH, 1));
+            REQUIRE(overlay_editor_selection_style(0, NULL, 3, OVERLAY_EDIT_GRADIENT,
+                  OVERLAY_GRADIENT_DOWN_LEFT, 0, modified));
+            REQUIRE(overlay_editor_adjust(0, OVERLAY_EDIT_GRADIENT_STRENGTH, -1));
+            REQUIRE(overlay_editor_adjust(0, OVERLAY_EDIT_GLOSS, 1));
+            REQUIRE(overlay_editor_selection_style(0, mask, 3, OVERLAY_EDIT_ILLUMINATION,
+                  0, 1, modified));
+            REQUIRE(modified[0] && modified[2]);
+            REQUIRE(overlay_editor_store_style(0, 2));
+            REQUIRE(!overlay_editor_store_style(0, 3));
+            REQUIRE(overlay_editor_undo());
+            REQUIRE(overlay_editor_load_style(2, &source));
+            REQUIRE(source.finish == OVERLAY_FINISH_CONVEX);
+            REQUIRE(source.gloss == 60 && source.illumination == 10);
+            REQUIRE(source.gradient == OVERLAY_GRADIENT_DOWN_LEFT && source.strength == 90);
+            REQUIRE(!overlay_editor_load_style(3, &source));
+            REQUIRE(input_overlay_v2_style_parse("@shape/rounded-rect/11223344/aabbccdd/8/60/gradient", &source));
+            REQUIRE(overlay_editor_paste_style(0, mask, 3, &source, &applied, modified) && applied);
+            REQUIRE(strstr(overlay_editor_art(0), "rounded-rect/11223344/aabbccdd/8/60/gradient"));
+            REQUIRE(strstr(overlay_editor_art(2), "circle/11223344/aabbccdd/8/gradient"));
+            REQUIRE(!strstr(overlay_editor_art(1), "11223344"));
+            REQUIRE(modified[0] && modified[2]);
+            REQUIRE(overlay_editor_paste_style(0, mask, 3, &source, &applied, modified) && !applied);
+            REQUIRE(!modified[0] && !modified[2]);
+            REQUIRE(overlay_editor_undo());
+            REQUIRE(!strstr(overlay_editor_art(0), "11223344"));
+            REQUIRE(!strstr(overlay_editor_art(2), "11223344"));
+            REQUIRE(overlay_editor_paste_style(2, NULL, 3, &source, &applied, modified) && applied);
+            REQUIRE(!strstr(overlay_editor_art(0), "11223344"));
+            REQUIRE(strstr(overlay_editor_art(2), "11223344"));
+            REQUIRE(overlay_editor_undo());
+         }
+         REQUIRE(overlay_editor_choose_color(2, OVERLAY_EDIT_FILL, 0x112233ff));
+         REQUIRE(!overlay_editor_selection_style(0, mask, 3, OVERLAY_EDIT_SHAPE, 999, 0, NULL));
+         REQUIRE(overlay_editor_selection_style(0, mask, 3, OVERLAY_EDIT_SHAPE, 0, 1, NULL));
+         REQUIRE(strstr(overlay_editor_art(0), "@shape/paddle-left/"));
+         REQUIRE(strstr(overlay_editor_art(2), "@shape/paddle-left/112233ff/"));
+         REQUIRE(!strstr(overlay_editor_art(1), "paddle-left"));
+         REQUIRE(overlay_editor_undo());
+         REQUIRE(strstr(overlay_editor_art(0), "@shape/rounded-rect"));
+         REQUIRE(strstr(overlay_editor_art(2), "@shape/circle/112233ff/"));
+         REQUIRE(overlay_editor_selection_style(0, mask, 3, OVERLAY_EDIT_SHAPE, 2, 0, modified));
+         REQUIRE(!modified[0] && modified[2]);
+         REQUIRE(strstr(overlay_editor_art(2), "@shape/rounded-rect/112233ff/"));
+         REQUIRE(overlay_editor_selection_style(0, mask, 3, OVERLAY_EDIT_RADIUS, 0, 1, NULL));
+         REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_RADIUS, value, sizeof(value)), "30%"));
+         REQUIRE(!strcmp(overlay_editor_value(2, OVERLAY_EDIT_RADIUS, value, sizeof(value)), "30%"));
+         REQUIRE(overlay_editor_undo());
+         REQUIRE(!strcmp(overlay_editor_value(2, OVERLAY_EDIT_RADIUS, value, sizeof(value)), "27%"));
+         REQUIRE(overlay_editor_choose_shape(0, "circle"));
+         REQUIRE(overlay_editor_choose_shape(2, "circle"));
+         REQUIRE(overlay_editor_adjust(2, OVERLAY_EDIT_PULSE, -1));
+         REQUIRE(overlay_editor_adjust_effect(0, mask, 3, OVERLAY_EDIT_PULSE, 1, &limit, modified));
+         REQUIRE(modified[0] && modified[2]);
+         REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_PULSE, value, sizeof(value)), "Pulse"));
+         REQUIRE(!strcmp(overlay_editor_value(1, OVERLAY_EDIT_PULSE, value, sizeof(value)), "Off"));
+         REQUIRE(!strcmp(overlay_editor_value(2, OVERLAY_EDIT_PULSE, value, sizeof(value)), "Pulse"));
+         REQUIRE(overlay_editor_undo());
+         REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_PULSE, value, sizeof(value)), "Off"));
+         REQUIRE(!strcmp(overlay_editor_value(2, OVERLAY_EDIT_PULSE, value, sizeof(value)), "Rainbow"));
+         REQUIRE(overlay_editor_adjust_effect(0, mask, 3, OVERLAY_EDIT_PULSE, -1, &limit, modified));
+         REQUIRE(modified[0] && !modified[2]);
+         REQUIRE(overlay_editor_undo());
+         REQUIRE(overlay_editor_adjust_effect(0, mask, 3, OVERLAY_EDIT_EFFECT_SPEED, -1, &limit, modified));
+         REQUIRE(!strcmp(overlay_editor_value(2, OVERLAY_EDIT_EFFECT_SPEED, value, sizeof(value)), "75%"));
+         REQUIRE(overlay_editor_undo());
+         REQUIRE(overlay_editor_adjust(2, OVERLAY_EDIT_PULSE, 1));
+         REQUIRE(overlay_editor_adjust(0, OVERLAY_EDIT_EFFECT_SPEED, -1));
+         REQUIRE(overlay_editor_adjust(0, OVERLAY_EDIT_EFFECT_SPEED, -1));
+         REQUIRE(overlay_editor_adjust(0, OVERLAY_EDIT_EFFECT_SPEED, -1));
+         REQUIRE(overlay_editor_adjust_effect(0, mask, 3, OVERLAY_EDIT_EFFECT_SPEED, -1, &limit, modified));
+         REQUIRE(!modified[0] && modified[2] && !limit);
+         REQUIRE(!overlay_editor_adjust_effect(0, mask, 3, OVERLAY_EDIT_EFFECT_SPEED, -1, &limit, modified));
+         REQUIRE(limit && !modified[0] && !modified[2]);
+         REQUIRE(overlay_editor_undo());
+         REQUIRE(!strcmp(overlay_editor_value(2, OVERLAY_EDIT_EFFECT_SPEED, value, sizeof(value)), "100%"));
+         REQUIRE(overlay_editor_adjust(0, OVERLAY_EDIT_EFFECT_SPEED, 1));
+         REQUIRE(overlay_editor_adjust(0, OVERLAY_EDIT_EFFECT_SPEED, 1));
+         REQUIRE(overlay_editor_adjust_effect(0, mask, 3, OVERLAY_EDIT_EFFECT_SPEED, 1, &limit, modified));
+         REQUIRE(modified[0] && !modified[2]);
+      }
       REQUIRE(overlay_editor_arrange(0, mask, 3, OVERLAY_ARRANGE_FRONT, &first, &total));
       REQUIRE(first == 1 && total == 2);
       REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_BINDING, value, sizeof(value)), "b"));
@@ -147,6 +267,26 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(overlay_editor_undo() && overlay_editor_redo());
       REQUIRE(overlay_editor_arrange(2, NULL, 3, OVERLAY_ARRANGE_BACK, &first, &total));
       REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_BINDING, value, sizeof(value)), "x"));
+      REQUIRE(overlay_editor_choose_color(0, OVERLAY_EDIT_STROKE, 0x40bafaffu));
+      REQUIRE(overlay_editor_adjust(0, OVERLAY_EDIT_GRADIENT, 1));
+      REQUIRE(strstr(overlay_editor_art(0), "/40bafaff/") && strstr(overlay_editor_art(0), "/gradient"));
+      REQUIRE(overlay_editor_adjust(0, OVERLAY_EDIT_PULSE, 1));
+      REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_PULSE, value, sizeof(value)), "Pulse"));
+      REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_EFFECT_SPEED, value, sizeof(value)), "100%"));
+      REQUIRE(overlay_editor_adjust(0, OVERLAY_EDIT_EFFECT_SPEED, 1));
+      REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_EFFECT_SPEED, value, sizeof(value)), "125%"));
+      {
+         unsigned trigger, ms;
+         float scale, opacity;
+         overlay_editor_animation(0, &trigger, &ms, &scale, &opacity);
+         REQUIRE(ms == 720);
+      }
+      REQUIRE(overlay_editor_adjust(0, OVERLAY_EDIT_PULSE, 1));
+      REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_PULSE, value, sizeof(value)), "Rainbow"));
+      REQUIRE(overlay_editor_adjust(0, OVERLAY_EDIT_PULSE, 1));
+      REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_PULSE, value, sizeof(value)), "Off"));
+      REQUIRE(overlay_editor_undo());
+      REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_PULSE, value, sizeof(value)), "Rainbow"));
       REQUIRE(overlay_editor_adjust(0, OVERLAY_EDIT_OPACITY, -1));
       REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_OPACITY, value, sizeof(value)), "90%"));
       REQUIRE(overlay_editor_discard() && overlay_editor_page_index() == 0);
@@ -333,11 +473,13 @@ bool overlay_editor_test(const char *dir)
       memcpy(page_text, text, len + 1);
       /* A duplicate's self-link follows the new name, not the source. */
       pending = overlay_editor_qr_read("RAP1|landscape-digital|1.5|||true|||auto\n"
-            "overlay_next,.5,.5,rect,.1,.1\tB@shape/square\tWlandscape-digital\n");
+            "overlay_next,.5,.5,rect,.1,.1\tB@shape/rounded-rect/282828ff/c0c0c0ff/4/30/s1.70.30/gradient/3/70\tLrainbow\tWlandscape-digital\t]125\n");
       REQUIRE(pending && overlay_editor_qr_insert(pending, 0, 0, NULL));
       overlay_editor_qr_free(pending);
       REQUIRE(overlay_editor_qr_write(text, sizeof(text), 0, NULL, NULL));
-      REQUIRE(strstr(text, "\tWlandscape-qr-13\n"));
+      REQUIRE(strstr(text, "/30/s1.70.30/gradient/3/70\tLrainbow"));
+      REQUIRE(!strcmp(overlay_editor_value(0, OVERLAY_EDIT_RADIUS, value, sizeof(value)), "30%"));
+      REQUIRE(strstr(text, "\tWlandscape-qr-13\t]125\n"));
       REQUIRE(overlay_editor_undo());
       pending = overlay_editor_qr_read("RAP1|portrait-test|0.6|||true|||auto\n"
             "overlay_next,.5,.5,rect,.1,.1\tB@shape/square\tWportrait-test\n");
@@ -530,6 +672,31 @@ bool overlay_editor_test(const char *dir)
                      value, sizeof(value)), "abxy_area"))
             break;
       REQUIRE(area < n);
+      {
+         struct overlay_lab_binding pad, face, visual;
+         unsigned j, found = 0;
+         overlay_editor_lab_binding(0, &pad);
+         overlay_editor_lab_binding(area, &face);
+         REQUIRE(pad.area && face.area);
+         REQUIRE(pad.directions[0] == (1u << RETRO_DEVICE_ID_JOYPAD_UP));
+         REQUIRE(pad.directions[1] == (1u << RETRO_DEVICE_ID_JOYPAD_DOWN));
+         REQUIRE(pad.directions[2] == (1u << RETRO_DEVICE_ID_JOYPAD_LEFT));
+         REQUIRE(pad.directions[3] == (1u << RETRO_DEVICE_ID_JOYPAD_RIGHT));
+         REQUIRE(face.directions[0] == (1u << RETRO_DEVICE_ID_JOYPAD_X));
+         REQUIRE(face.directions[1] == (1u << RETRO_DEVICE_ID_JOYPAD_B));
+         REQUIRE(face.directions[2] == (1u << RETRO_DEVICE_ID_JOYPAD_Y));
+         REQUIRE(face.directions[3] == (1u << RETRO_DEVICE_ID_JOYPAD_A));
+         for (j = 0; j < n; j++)
+         {
+            float box[4];
+            bool radial;
+            overlay_editor_lab_binding(j, &visual);
+            if (*overlay_editor_art(j) && !overlay_editor_lab_box(j, box, &radial))
+               found |= visual.mask;
+         }
+         for (j = 0; j < 4; j++)
+            REQUIRE((found & pad.directions[j]) && (found & face.directions[j]));
+      }
       REQUIRE(overlay_editor_adjust(area, OVERLAY_EDIT_BINDING, -1));
       REQUIRE(!strcmp(overlay_editor_value(area, OVERLAY_EDIT_BINDING,
                   value, sizeof(value)), "nul"));
@@ -537,6 +704,131 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(!strcmp(overlay_editor_value(area, OVERLAY_EDIT_BINDING,
                   value, sizeof(value)), "abxy_area"));
    }
+   REQUIRE(overlay_editor_add_control_at(OVERLAY_EDITOR_SWITCH, 0.5f, 0.5f, &added));
+   REQUIRE(overlay_editor_hitbox(added, &x, &y, &w, &h));
+   REQUIRE(x == 0.5f && overlay_editor_switch_offset(added) == -0.5f * w);
+   REQUIRE(overlay_editor_switch_offset(added - 1) == 0.0f);
+   REQUIRE(overlay_editor_is_toggle(added) && !overlay_editor_is_toggle(added - 1));
+   REQUIRE(added == n + 1 && overlay_editor_group_parent(added) == n);
+   REQUIRE(overlay_editor_undo() && overlay_editor_count() == n);
+   REQUIRE(overlay_editor_add_control_at(OVERLAY_EDITOR_LATCH, 0.5f, 0.5f, &added));
+   REQUIRE(added == n && overlay_editor_count() == n + 1);
+   REQUIRE(overlay_editor_is_toggle(added));
+   REQUIRE(overlay_editor_bind(added, 24)); /* menu_toggle */
+   REQUIRE(!overlay_editor_is_toggle(added));
+   REQUIRE(overlay_editor_undo() && overlay_editor_is_toggle(added));
+   REQUIRE(overlay_editor_remove(added) && overlay_editor_count() == n);
+   REQUIRE(overlay_editor_add_control_at(OVERLAY_EDITOR_SELECTOR, 0.5f, 0.5f, &added));
+   REQUIRE(!strcmp(overlay_editor_art(added - 1), "@shape/dial-135-4"));
+   REQUIRE(overlay_editor_can_adjust(added, OVERLAY_EDIT_HOLD_POSITION));
+   REQUIRE(overlay_editor_undo());
+   REQUIRE(overlay_editor_add_control_at(OVERLAY_EDITOR_TWINS, 0, 1, &added));
+   REQUIRE(added == n + 1 && overlay_editor_count() == n + 9);
+   REQUIRE(overlay_editor_group_parent(added) == n && overlay_editor_group_parent(added+2) == n+2);
+   REQUIRE(!strcmp(overlay_editor_value(added+2, OVERLAY_EDIT_ANALOG_OUTPUT, value, sizeof(value)), "Right X/Y"));
+   REQUIRE(overlay_editor_undo() && overlay_editor_count() == n);
+   REQUIRE(overlay_editor_add_control_at(OVERLAY_EDITOR_TWINS, 0, 1, &added));
+   REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_GRIP_BUTTON, value, sizeof(value)), "L2"));
+   REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_GRIP_BUTTON, 1));
+   REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_GRIP_BUTTON, value, sizeof(value)), "L"));
+   REQUIRE(!strcmp(overlay_editor_value(added+2, OVERLAY_EDIT_GRIP_BUTTON, value, sizeof(value)), "R2"));
+   REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_GRIP_BUTTON, 1));
+   REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_GRIP_BUTTON, value, sizeof(value)), "Off"));
+   REQUIRE(overlay_editor_undo());
+   REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_GRIP_BUTTON, value, sizeof(value)), "L"));
+   while (overlay_editor_count() > n)
+      REQUIRE(overlay_editor_remove(overlay_editor_count() - 1));
+   REQUIRE(overlay_editor_add_control_at(OVERLAY_EDITOR_DPAD, 0.5f, 0.5f, &added));
+   REQUIRE(added == n && overlay_editor_count() == n + 1);
+   REQUIRE(overlay_editor_can_adjust(added, OVERLAY_EDIT_SHAPE));
+   REQUIRE(overlay_editor_choose_shape(added, "pad-square"));
+   REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_BINDING, value, sizeof(value)), "dpad_area"));
+   REQUIRE(overlay_editor_undo() && !strcmp(overlay_editor_art(added), "@shape/pad-classic"));
+   REQUIRE(overlay_editor_remove(added) && overlay_editor_count() == n);
+   REQUIRE(overlay_editor_add_control_at(OVERLAY_EDITOR_ARCADE_STICK, 0.5f, 0.5f, &added));
+   REQUIRE(added == n + 1 && overlay_editor_group_parent(added) == n);
+   REQUIRE(!strcmp(overlay_editor_art(n), "@shape/stick-socket"));
+   REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_ILLUMINATION, 1));
+   REQUIRE(strstr(overlay_editor_art(added), "stick-ball"));
+   REQUIRE(!strcmp(overlay_editor_art(n), "@shape/stick-socket"));
+   REQUIRE(overlay_editor_choose_shape(added, "stick-rim"));
+   REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_ANALOG_OUTPUT, value, sizeof(value)), "Left X/Y"));
+   REQUIRE(overlay_editor_undo());
+   REQUIRE(overlay_editor_remove(added));
+   if (overlay_editor_count() > n)
+      REQUIRE(overlay_editor_remove(n));
+   REQUIRE(overlay_editor_add_control_at(OVERLAY_EDITOR_STICK_LEFT, 0, 1, &added));
+   REQUIRE(added == n + 1 && overlay_editor_group_parent(added) == n);
+   REQUIRE(!strcmp(overlay_editor_art(n), "@shape/ring"));
+   REQUIRE(!strcmp(overlay_editor_art(added), "@shape/thumb"));
+   REQUIRE(overlay_editor_bounds(n, true, &x, &y, &w, &h));
+   REQUIRE(x >= w - 0.00001f && y + h <= 1.00001f);
+   REQUIRE(fabsf(w * overlay_editor_aspect() - h) < 0.00001f);
+   REQUIRE(overlay_editor_hitbox(added, &dx, &dy, &dw, &dh));
+   REQUIRE(x == dx && y == dy && fabsf(w - dw) < 0.00001f && fabsf(h - dh) < 0.00001f);
+   REQUIRE(overlay_editor_can_adjust(added, OVERLAY_EDIT_ANALOG_OUTPUT));
+   REQUIRE(!overlay_editor_can_adjust(added, OVERLAY_EDIT_TURN_LIMIT));
+   REQUIRE(!overlay_editor_can_adjust(added, OVERLAY_EDIT_DETENTS));
+   REQUIRE(!overlay_editor_can_adjust(added, OVERLAY_EDIT_HOLD_POSITION));
+   REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_ANALOG_OUTPUT, value, sizeof(value)), "Left X/Y"));
+   REQUIRE(overlay_editor_undo() && overlay_editor_count() == n);
+   REQUIRE(overlay_editor_add_control_at(OVERLAY_EDITOR_STICK_RIGHT, 1, 0, &added));
+   REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_ANALOG_OUTPUT, value, sizeof(value)), "Right X/Y"));
+   {
+      struct overlay_stick_settings s;
+      float sat, ax, ay;
+      char text[2954];
+      struct editor_clip_control *pending;
+      overlay_editor_stick(added, &s, &sat);
+      REQUIRE(!s.deadzone && !s.floating && s.sensitivity == 100 && s.travel == 100 && sat == 1.75f);
+      REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_STICK_DEADZONE, 1));
+      REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_STICK_SENSITIVITY, 1));
+      REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_STICK_TRAVEL, -1));
+      REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_STICK_FLOATING, 1));
+      overlay_editor_stick(added, &s, &sat);
+      REQUIRE(!s.spring && s.damping == 65 && !s.reactive && !s.haptics);
+      REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_STICK_REACTIVE, 1));
+      REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_STICK_HAPTICS, 1));
+      REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_STICK_SPRING, 1));
+      REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_STICK_DAMPING, -1));
+      overlay_editor_stick(added, &s, &sat);
+      REQUIRE(s.spring == 5 && s.damping == 60 && s.reactive && s.haptics);
+      REQUIRE(s.gate == OVERLAY_GATE_SQUARE);
+      REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_STICK_GATE, -1));
+      REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_STICK_GATE, value, sizeof(value)), "8-Way"));
+      REQUIRE(overlay_editor_undo());
+      REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_STICK_GATE, 1));
+      overlay_editor_stick(added, &s, &sat);
+      REQUIRE(s.gate == OVERLAY_GATE_CIRCLE);
+      REQUIRE(s.deadzone == 5 && s.floating && s.sensitivity == 105 && s.travel == 95);
+      ax = 0.02f;
+      ay = -0.02f;
+      overlay_stick_response(&s, &ax, &ay);
+      REQUIRE(!ax && !ay);
+      ax = 0.5f;
+      ay = -0.5f;
+      overlay_stick_response(&s, &ax, &ay);
+      REQUIRE(ax > 0.5f && ax == -ay);
+      REQUIRE(overlay_editor_qr_write(text, sizeof(text), added, NULL, NULL));
+      REQUIRE(strstr(text, "	c5	d105	e95	ftrue	g1	h5	i60	jtrue	ktrue"));
+      pending = overlay_editor_qr_read(text);
+      REQUIRE(pending);
+      overlay_editor_qr_free(pending);
+   }
+   REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_ANALOG_OUTPUT, -1));
+   REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_BINDING, value, sizeof(value)), "analog_left"));
+   REQUIRE(overlay_editor_undo() && overlay_editor_remove(added));
+   if (overlay_editor_count() > n)
+      REQUIRE(overlay_editor_remove(n));
+   REQUIRE(overlay_editor_count() == n);
+   REQUIRE(overlay_editor_add_control_at(OVERLAY_EDITOR_FADER_H, 0, 1, &added));
+   REQUIRE(added == n + 1 && overlay_editor_group_parent(added) == n);
+   REQUIRE(overlay_editor_bounds(added, false, &x, &y, &w, &h));
+   overlay_editor_pedal_offset(added, &dx, &dy);
+   REQUIRE(dx == w && dy == 0 && x >= w - 0.00001f);
+   REQUIRE(overlay_editor_undo() && overlay_editor_count() == n);
+   REQUIRE(overlay_editor_redo() && overlay_editor_count() == n + 2);
+   REQUIRE(overlay_editor_undo());
    REQUIRE(overlay_editor_add_led_at(0.2f, 0.8f, &added) && added == n);
    REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_LED, value, sizeof(value)), "1"));
    REQUIRE(overlay_editor_bounds(added, true, &x, &y, &w, &h));
@@ -551,6 +843,12 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(x == 0.2f && y == 0.8f);
    REQUIRE(overlay_editor_hitbox(added, &x, &y, &w, &h));
    REQUIRE(x == 0.2f && y == 0.8f);
+   {
+      float box[4];
+      bool radial;
+      REQUIRE(overlay_editor_lab_box(added, box, &radial));
+      REQUIRE(radial && box[0] == x && box[1] == y && box[2] == w && box[3] == h);
+   }
    REQUIRE(!overlay_editor_add_at(-0.1f, 0.5f, &added));
    REQUIRE(overlay_editor_undo() && overlay_editor_count() == n);
    REQUIRE(overlay_editor_add_at(1.0f, 0.0f, &added));
@@ -562,17 +860,72 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(x == 0.5f && y == 0.5f);
    REQUIRE(fabsf(w * overlay_editor_aspect() - h) < 0.00001f);
    {
-      static const char *const shapes[] = {"square", "rounded-rect",
-         "paddle-left", "paddle-right", "diamond"};
+      float original_w = w, original_h = h;
+      REQUIRE(overlay_editor_choose_shape(added, "capsule"));
+      REQUIRE(overlay_editor_bounds(added, true, &x, &y, &w, &h));
+      REQUIRE(w == original_w && fabsf(w * overlay_editor_aspect() - 2 * h) < 0.00001f);
+      REQUIRE(overlay_editor_hitbox(added, &x, &y, &w, &h));
+      REQUIRE(w == original_w && h == original_h);
+      REQUIRE(overlay_editor_undo() && overlay_editor_bounds(added, true, &x, &y, &w, &h));
+      REQUIRE(w == original_w && h == original_h);
+      REQUIRE(overlay_editor_resize(added, w * 1.5f, h * 0.75f));
+      REQUIRE(overlay_editor_hitbox(added, &x, &y, &w, &h));
+      REQUIRE(w == original_w && h == original_h);
+      REQUIRE(overlay_editor_match_touch(added));
+      REQUIRE(overlay_editor_hitbox(added, &x, &y, &w, &h));
+      REQUIRE(x == 0.5f && y == 0.5f && fabsf(w - original_w * 1.5f) < 0.00001f &&
+            fabsf(h - original_h * 0.75f) < 0.00001f);
+      REQUIRE(overlay_editor_undo() && overlay_editor_hitbox(added, &x, &y, &w, &h));
+      REQUIRE(w == original_w && h == original_h);
+      REQUIRE(overlay_editor_redo() && overlay_editor_adjust(added, OVERLAY_EDIT_HIT_WIDTH, 1));
+      REQUIRE(overlay_editor_hitbox(added, &x, &y, &w, &h));
+      REQUIRE(w > original_w * 1.5f && fabsf(h - original_h * 0.75f) < 0.00001f);
+   }
+   {
+      static const char *const shapes[] = {OVERLAY_EDITOR_SHAPES};
       unsigned k;
       for (k = 0; k < ARRAY_SIZE(shapes); k++)
       {
          struct texture_image cap = {0};
-         REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_SHAPE, 1));
+         REQUIRE(overlay_editor_choose_shape(added, shapes[k]));
+         REQUIRE(overlay_editor_can_adjust(added, OVERLAY_EDIT_RADIUS) == !strcmp(shapes[k], "rounded-rect"));
+         if (!strcmp(shapes[k], "rounded-rect"))
+         {
+            bool limit;
+            int direction;
+            for (direction = -1; direction <= 1; direction += 2)
+            {
+               unsigned steps = 0;
+               while (overlay_editor_adjust_step(added, OVERLAY_EDIT_RADIUS, direction, &limit))
+                  REQUIRE(++steps <= 21 && !limit);
+               REQUIRE(limit && !strcmp(overlay_editor_value(added, OVERLAY_EDIT_RADIUS,
+                        value, sizeof(value)), direction < 0 ? "0%" : "100%"));
+               REQUIRE(overlay_editor_undo());
+               REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_RADIUS,
+                        value, sizeof(value)), direction < 0 ? "5%" : "95%"));
+               while (--steps)
+                  REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_RADIUS, -direction));
+               REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_RADIUS,
+                        value, sizeof(value)), "27%"));
+            }
+            REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_RADIUS, 1));
+            REQUIRE(overlay_editor_undo() && overlay_editor_redo());
+            REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_RADIUS, value, sizeof(value)), "30%"));
+         }
          REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_SHAPE, value, sizeof(value)), shapes[k]));
          REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_BINDING, value, sizeof(value)), "a"));
          REQUIRE(input_overlay_v2_render_art(&cap, overlay_editor_art(added)));
-         REQUIRE(cap.pixels[64 * 128 + 64] && !cap.pixels[0]);
+         REQUIRE(!cap.pixels[0]);
+         if (!strcmp(shapes[k], "pad-split"))
+         {
+            unsigned row, col;
+            REQUIRE(!cap.pixels[64 * 128 + 64] && cap.pixels[24 * 128 + 64]);
+            for (row = 0; row < 128; row++)
+               for (col = 0; col < 128; col++)
+                  REQUIRE(cap.pixels[row * 128 + col] == cap.pixels[col * 128 + 127 - row]);
+         }
+         else
+            REQUIRE(cap.pixels[64 * 128 + 64]);
          free(cap.pixels);
       }
    }
@@ -981,17 +1334,39 @@ bool overlay_editor_test(const char *dir)
                sizeof(settings.paths.path_overlay));
          REQUIRE(overlay_editor_open() && overlay_editor_rotation_partner() == 1);
          REQUIRE(overlay_editor_select_page(1) && overlay_editor_rotation_partner() == 0);
-         if (!strcmp(overlay_builtin_pads[pad].path, "builtin:leverless"))
+         if (!strcmp(overlay_builtin_pads[pad].path, "builtin:control-panel"))
+         {
+            REQUIRE(overlay_editor_count() == 19 && overlay_editor_detents(4) == 12);
+            REQUIRE(overlay_editor_track_light(8) && overlay_editor_track_light(10));
+            REQUIRE(!overlay_editor_holds_position(8) && overlay_editor_holds_position(10));
+            REQUIRE(overlay_editor_adjust(8, OVERLAY_EDIT_TRACK_LIGHT, 1));
+            REQUIRE(!overlay_editor_track_light(8) && overlay_editor_track_light(10));
+            REQUIRE(overlay_editor_undo() && overlay_editor_track_light(8));
+            {
+               char text[2954];
+               struct editor_clip_control *panel;
+               REQUIRE(overlay_editor_qr_write_page(text, sizeof(text), &qr_error));
+               panel = overlay_editor_qr_read(text);
+               REQUIRE(panel && overlay_editor_qr_insert(panel, 0, 0, &added));
+               overlay_editor_qr_free(panel);
+               REQUIRE(overlay_editor_track_light(8) && overlay_editor_holds_position(10));
+               REQUIRE(overlay_editor_undo());
+            }
+         }
+         else if (!strncmp(overlay_builtin_pads[pad].path, "builtin:leverless", 17))
          {
             static const char *const keys[] = {"left", "down", "right", "up",
-                  "y", "x", "r", "l", "b", "a", "r2", "l2"};
-            unsigned k;
-            REQUIRE(overlay_editor_count() == 3 + ARRAY_SIZE(keys));
-            for (k = 0; k < ARRAY_SIZE(keys); k++)
+                  "y", "x", "r", "l", "b", "a", "r2", "l2", "l3", "r3"};
+            static const char *const compact[] = {"left", "down", "right", "up",
+                  "y", "x", "r", "b", "a", "l"};
+            unsigned k, count = overlay_builtin_pads[pad].face_count;
+            const char *const *expected = count == ARRAY_SIZE(compact) ? compact : keys;
+            REQUIRE(overlay_editor_count() == 3 + count && count <= ARRAY_SIZE(keys));
+            for (k = 0; k < count; k++)
             {
                REQUIRE(overlay_editor_group_parent(3 + k) == 3 + k);
                REQUIRE(!strcmp(overlay_editor_value(3 + k, OVERLAY_EDIT_BINDING,
-                           value, sizeof(value)), keys[k]));
+                           value, sizeof(value)), expected[k]));
             }
          }
          else
@@ -1214,6 +1589,24 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(overlay_editor_fit_page() && overlay_editor_page_index() == 14);
    REQUIRE(overlay_editor_bounds(1, true, &x, &y, &w, &h));
    REQUIRE(overlay_editor_pair_rotation(12));
+   REQUIRE(overlay_editor_choose_shape(1, "rounded-rect"));
+   REQUIRE(overlay_editor_adjust(1, OVERLAY_EDIT_RADIUS, -1));
+   REQUIRE(overlay_editor_add_control_at(OVERLAY_EDITOR_KNOB, 0.3f, 0.6f, &added));
+   REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_TURN_LIMIT, -1));
+   REQUIRE(strstr(overlay_editor_art(added - 1), "@shape/dial-130-12/"));
+   REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_DETENTS, 1));
+   REQUIRE(strstr(overlay_editor_art(added - 1), "@shape/dial-130-2/"));
+   REQUIRE(overlay_editor_undo() && !overlay_editor_detents(added));
+   REQUIRE(strstr(overlay_editor_art(added - 1), "@shape/dial-130-12/"));
+   REQUIRE(overlay_editor_redo());
+   REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_ANALOG_OUTPUT, 1));
+   REQUIRE(overlay_editor_can_adjust(added, OVERLAY_EDIT_HOLD_POSITION));
+   REQUIRE(overlay_editor_add_control_at(OVERLAY_EDITOR_FADER_V, 0.8f, 0.5f, &added));
+   REQUIRE(!overlay_editor_can_adjust(added, OVERLAY_EDIT_TURN_LIMIT));
+   REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_ANALOG_OUTPUT, -1));
+   REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_TRACK_WIDTH, 1));
+   REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_HOLD_POSITION, 1));
+   REQUIRE(overlay_editor_undo() && overlay_editor_redo());
    ticks = activated;
    REQUIRE(overlay_editor_save());
    for (n = 0; activated == ticks && n < 1000; n++)
@@ -1226,6 +1619,18 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(overlay_editor_open() && overlay_editor_page_count() == 15);
    REQUIRE(overlay_editor_select_page(12) && overlay_editor_rotation_partner() == 14);
    REQUIRE(overlay_editor_select_page(14) && overlay_editor_rotation_partner() == 12);
+   REQUIRE(!strcmp(overlay_editor_value(added - 2, OVERLAY_EDIT_ANALOG_OUTPUT, value, sizeof(value)), "Right X"));
+   REQUIRE(!strcmp(overlay_editor_value(added - 2, OVERLAY_EDIT_TURN_LIMIT, value, sizeof(value)), "130 deg"));
+   REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_ANALOG_OUTPUT, value, sizeof(value)), "L2"));
+   REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_HOLD_POSITION, value, sizeof(value)), "On"));
+   REQUIRE(overlay_editor_detents(added - 2) == 2);
+   REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_TRACK_WIDTH, value, sizeof(value)), "125%"));
+   REQUIRE(strstr(overlay_editor_art(added - 2), "@shape/knob/"));
+   REQUIRE(strstr(overlay_editor_art(added), "@shape/fader-v/"));
+   REQUIRE(overlay_editor_group_parent(added) == added - 1);
+   overlay_editor_pedal_offset(added, &dx, &dy);
+   REQUIRE(dx == 0 && dy < -0.19f);
+   REQUIRE(!strcmp(overlay_editor_value(1, OVERLAY_EDIT_RADIUS, value, sizeof(value)), "25%"));
    REQUIRE(overlay_editor_clear_rotation());
    REQUIRE(overlay_editor_select_page(12) && overlay_editor_rotation_partner() == 13);
    REQUIRE(overlay_editor_select_page(13) && overlay_editor_rotation_partner() == 12);

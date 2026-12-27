@@ -9,7 +9,10 @@
  *   - A/V: every channel lands big-endian after metadata of odd and of
  *     even length, with the sample count moving between hunks;
  *
- * each read into an aligned buffer, into one on an odd byte, and in
+ *   - residuals stored as they are, whose sum leaves 32 bits: damaged
+ *     data gives some samples, and no overflow for a sanitizer to find;
+ *
+ * the others each read into an aligned buffer, into one on an odd byte, and in
  * place, all three giving the same bytes. The FLAC frames are verbatim
  * subframes and the deflate streams stored blocks, which is all a
  * decoder needs to be handed known samples. */
@@ -357,6 +360,52 @@ static void flac(void)
    read_all("flac", expect, FL_HUNKS, FL_HUNK);
 }
 
+/* A hunk of one channel after the other, each a fixed predictor of order 1
+ * with residuals of 31 bits that are all as large as they can be. */
+static void flac_wide(void)
+{
+   static uint8_t blob[FL_HUNK * 3];
+   static uint8_t hunk[FL_HUNK];
+   rchd_writer_t *w = writer(RCHD_CODEC_FLAC, 1, FL_HUNK, 512);
+   rchd_t        *chd;
+   bits_t         b;
+   unsigned       c, i;
+
+   check(w != NULL, "wide: a writer");
+   if (!w)
+      return;
+   memset(blob, 0, sizeof(blob));
+   blob[0] = 'L';
+   b.b     = blob + 1;
+   b.bit   = 0;
+   put(&b, 0x3FFE, 14); put(&b, 0, 2);
+   put(&b, 7, 4); put(&b, 9, 4); put(&b, 1, 4); put(&b, 4, 3); put(&b, 0, 1);
+   put(&b, 0, 8);
+   put(&b, FL_HUNK / 4 - 1, 16);
+   put(&b, crc8(b.b, b.bit >> 3), 8);
+   for (c = 0; c < 2; c++)
+   {
+      put(&b, 9 << 1, 8);                 /* fixed, order 1 */
+      put(&b, 0, 16);
+      put(&b, 0, 2); put(&b, 0, 4);       /* one partition */
+      put(&b, 15, 4); put(&b, 31, 5);     /* stored, in 31 bits */
+      for (i = 1; i < FL_HUNK / 4; i++)
+         put(&b, 0x3FFFFFFF, 31);
+   }
+   b.bit = (b.bit + 7) & ~(size_t)7;
+   put(&b, crc16_flac(b.b, b.bit >> 3), 16);
+
+   check(rchd_write_hunk_coded(w, 0, blob, (uint32_t)(1 + (b.bit >> 3)), 0)
+         == RCHD_OK && rchd_write_finish(w) == RCHD_OK, "wide: written");
+   rchd_write_free(w);
+
+   chd = rchd_new();
+   check(chd && drive(chd, 1) == RCHD_OK
+         && rchd_read_hunk_begin(chd, 0, hunk) == RCHD_OK
+         && drive(chd, 0) == RCHD_OK, "wide: decodes");
+   rchd_free(chd);
+}
+
 /* ---- A/V ---- */
 
 /* A video tree for 272 codes of up to 16 bits, its lengths 5 bits
@@ -449,6 +498,7 @@ int main(void)
    cdzl(27);
    cdfl();
    flac();
+   flac_wide();
    av();
    free(image);
 

@@ -427,10 +427,6 @@ static void runloop_game_ai_think_cb(void *userdata,
 #define SYMBOL_IMAGEVIEWER(x) inst->x = libretro_imageviewer_##x
 #endif
 
-#if defined(HAVE_NETWORKING) && defined(HAVE_NETWORKGAMEPAD)
-#define SYMBOL_NETRETROPAD(x) inst->x = libretro_netretropad_##x
-#endif
-
 #if defined(HAVE_VIDEOPROCESSOR)
 #define SYMBOL_VIDEOPROCESSOR(x) inst->x = libretro_videoprocessor_##x
 #endif
@@ -469,6 +465,9 @@ static void runloop_game_ai_think_cb(void *userdata,
 #endif
 
 static runloop_state_t runloop_state;
+
+/* See core_savestate_context_force() */
+static int savestate_context_forced = -1;
 /* What the memory map's generation is set from: counts on across every
  * map and every core, so no two maps ever share a generation */
 static unsigned runloop_mmap_generation;
@@ -1620,7 +1619,8 @@ static bool dynamic_verify_hw_context(
                return false;
             break;
          case RETRO_HW_CONTEXT_D3D9:
-            if (!(len == 9 && memcmp(video_ident, "d3d9_hlsl", 9) == 0))
+            if (  !(len == 9 && memcmp(video_ident, "d3d9_hlsl", 9) == 0)
+                && !(len == 7 && memcmp(video_ident, "d3d9_cg", 7) == 0))
                return false;
             break;
          default:
@@ -1775,7 +1775,7 @@ static bool dynamic_request_hw_context(enum retro_hw_context_type type,
          RARCH_LOG("[HW] Requesting D3D12 context.\n");
          break;
 #endif
-#if defined(HAVE_D3D9) && defined(HAVE_HLSL)
+#if defined(HAVE_D3D9) && (defined(HAVE_HLSL) || defined(HAVE_CG))
       case RETRO_HW_CONTEXT_D3D9:
          RARCH_LOG("[HW] Requesting D3D9 context.\n");
          break;
@@ -3670,7 +3670,8 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
                *cb = RETRO_HW_CONTEXT_D3D12;
                RARCH_LOG("[Environ] GET_PREFERRED_HW_RENDER: RETRO_HW_CONTEXT_D3D12.\n");
             }
-            else if (memcmp(video_driver_name, "d3d9_hlsl", sizeof("d3d9_hlsl")) == 0)
+            else if (     memcmp(video_driver_name, "d3d9_hlsl", sizeof("d3d9_hlsl")) == 0
+                       || memcmp(video_driver_name, "d3d9_cg", sizeof("d3d9_cg")) == 0)
             {
                *cb = RETRO_HW_CONTEXT_D3D9;
                RARCH_LOG("[Environ] GET_PREFERRED_HW_RENDER: RETRO_HW_CONTEXT_D3D9.\n");
@@ -4442,6 +4443,14 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          video_driver_state_t *video_st = video_state_get_ptr();
          struct retro_framebuffer *fb   = (struct retro_framebuffer*)data;
 
+#ifdef HAVE_VIDEO_FILTER
+         /* The driver's memory is the filter's to draw into, and
+          * remade at the filter's size: a core's frame in it would be
+          * gone before the filter read it. Threaded video lends its
+          * own. */
+         if (video_st->state_filter && !video_driver_thread_wrapper_active())
+            return false;
+#endif
          if (
                   video_st->poke
                && video_st->poke->get_current_software_framebuffer
@@ -4685,7 +4694,9 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          /* Deprecated.
             Use RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT instead. */
          /* TODO/FIXME: Get rid of this ugly hack. */
-         if (runloop_st->flags & RUNLOOP_FLAG_REQUEST_SPECIAL_SAVESTATE)
+         if (savestate_context_forced >= 0
+               ? savestate_context_forced != RETRO_SAVESTATE_CONTEXT_NORMAL
+               : (runloop_st->flags & RUNLOOP_FLAG_REQUEST_SPECIAL_SAVESTATE) != 0)
             result |= RETRO_AV_ENABLE_FAST_SAVESTATES;
 #endif
          if (data)
@@ -4718,41 +4729,7 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
 #endif
       case RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT:
       {
-         int result = RETRO_SAVESTATE_CONTEXT_NORMAL;
-#ifdef HAVE_RUNAHEAD
-         if (serialization_owned_context())
-         {
-            if (data)
-               *(int*)data = RETRO_SAVESTATE_CONTEXT_SAME_INSTANCE_MANAGED;
-            break;
-         }
-#endif
-
-#if defined(HAVE_RUNAHEAD) || defined(HAVE_NETWORKING)
-         if (runloop_st->flags & RUNLOOP_FLAG_REQUEST_SPECIAL_SAVESTATE)
-         {
-#ifdef HAVE_NETWORKING
-            if (netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL))
-               result = RETRO_SAVESTATE_CONTEXT_ROLLBACK_NETPLAY;
-            else
-#endif
-            {
-#ifdef HAVE_RUNAHEAD
-#if defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB)
-               settings_t *settings = config_get_ptr();
-               if (      settings->bools.run_ahead_secondary_instance
-                     && !core_session_pending()
-                     && (runloop_st->flags & RUNLOOP_FLAG_RUNAHEAD_SECONDARY_CORE_AVAILABLE)
-                     && (secondary_core_ensure_exists(runloop_st, settings)
-                         == RUNAHEAD_COPY_READY))
-                  result = RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_BINARY;
-               else
-#endif
-                  result = RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_INSTANCE;
-#endif
-            }
-         }
-#endif
+         int result = core_savestate_context(false);
 
          if (data)
             *(int*)data = result;
@@ -6066,11 +6043,6 @@ bool runloop_init_libretro_symbols(
       case CORE_TYPE_IMAGEVIEWER:
 #ifdef HAVE_IMAGEVIEWER
          CORE_SYMBOLS(SYMBOL_IMAGEVIEWER);
-#endif
-         break;
-      case CORE_TYPE_NETRETROPAD:
-#if defined(HAVE_NETWORKING) && defined(HAVE_NETWORKGAMEPAD)
-         CORE_SYMBOLS(SYMBOL_NETRETROPAD);
 #endif
          break;
       case CORE_TYPE_VIDEO_PROCESSOR:
@@ -9500,7 +9472,7 @@ static enum runloop_state_enum runloop_check_state(
    output_dims = video_driver_get_output_dims();
 
 #ifdef HAVE_OVERLAY
-   if (settings->bools.input_overlay_enable)
+   if (settings->bools.input_overlay_enable || input_remote_pad_active())
    {
       static unsigned last_dims                      = 0;
       bool check_next_rotation                       = true;
@@ -9509,7 +9481,7 @@ static enum runloop_state_enum runloop_check_state(
 
       /* Check whether overlay should be hidden
        * when a gamepad is connected */
-      if (input_overlay_hide_when_gamepad_connected)
+      if (input_overlay_hide_when_gamepad_connected && !input_remote_pad_active())
       {
          static bool last_controller_connected = false;
          bool controller_connected             = (input_config_get_device_name(0) != NULL);
@@ -9572,8 +9544,7 @@ static enum runloop_state_enum runloop_check_state(
          /* Check overlay rotation, if required */
          if (input_overlay_auto_rotate)
             input_overlay_auto_rotate_(output_dims,
-                  settings->bools.input_overlay_enable,
-                  input_st->overlay_ptr);
+                  true, input_st->overlay_ptr);
 
          last_dims = output_dims;
       }
@@ -9695,6 +9666,13 @@ static enum runloop_state_enum runloop_check_state(
 
       quit_key                 = BIT256_GET(current_bits, RARCH_QUIT_KEY);
       trig_quit_key            = quit_key && !old_quit_key;
+#ifdef HAVE_REMOTE_RETROPAD
+      if (trig_quit_key && input_remote_pad_active())
+      {
+         input_remote_pad_stop(true);
+         trig_quit_key = false;
+      }
+#endif
 
       /* The quit controller combination presses the quit hotkey, when
        * it is set and held (input_combos_frame()): like the key, it
@@ -9945,6 +9923,30 @@ static enum runloop_state_enum runloop_check_state(
             menu_old_bits[w]          = cur;
          }
       }
+
+#ifdef HAVE_REMOTE_RETROPAD
+      /* Retain menu pacing and its stack, but give this poll exclusively
+       * to the pad. Send before presentation and never advance a core. */
+      if (input_remote_pad_active())
+      {
+         if (!is_focused || (runloop_st->flags & (RUNLOOP_FLAG_IDLE
+                     | RUNLOOP_FLAG_SHUTDOWN_INITIATED)))
+            input_remote_pad_stop(true);
+         else
+         {
+            menu_st->input_last_time_us = current_time;
+            input_remote_pad_frame();
+#ifdef HAVE_COMMAND
+            command_menu_iterated();
+#endif
+            if (video_st->poke && video_st->poke->set_texture_enable)
+               video_st->poke->set_texture_enable(video_st->data, false, false);
+            video_driver_cached_frame();
+            audio_driver_menu_sample(0);
+            return RUNLOOP_STATE_MENU;
+         }
+      }
+#endif
 
       action                    = (enum menu_action)menu_event(
             settings,
@@ -12538,6 +12540,7 @@ bool core_set_cheat(retro_ctx_cheat_info_t *info)
 #endif
 
    CORE_SESSION_CONSOLE_ENTER(runloop_st, 0);
+   core_state_changed();
    runloop_st->current_core.retro_cheat_set(info->index, info->enabled, info->code);
    CORE_SESSION_CONSOLE_LEAVE(runloop_st, 0);
 
@@ -12582,6 +12585,7 @@ bool core_reset_cheat(void)
 #endif
 
    CORE_SESSION_CONSOLE_ENTER(runloop_st, 0);
+   core_state_changed();
    runloop_st->current_core.retro_cheat_reset();
    CORE_SESSION_CONSOLE_LEAVE(runloop_st, 0);
 
@@ -12657,6 +12661,7 @@ bool core_set_controller_port_device(retro_ctx_controller_info_t *pad)
    }
 #endif
    CORE_SESSION_CONSOLE_ENTER(runloop_st, 0);
+   core_state_changed();
    runloop_st->current_core.retro_set_controller_port_device(pad->port, pad->device);
    CORE_SESSION_CONSOLE_LEAVE(runloop_st, 0);
    return true;
@@ -12789,6 +12794,7 @@ bool core_unserialize(retro_ctx_serialize_info_t *info)
    video_thread_core_context_take();
 #endif
    CORE_SESSION_CONSOLE_ENTER(runloop_st, 0);
+   core_state_changed();
    ok = runloop_st->current_core.retro_unserialize(info->data_const, info->size);
    CORE_SESSION_CONSOLE_MOVED(runloop_st, 0);
    CORE_SESSION_CONSOLE_LEAVE(runloop_st, 0);
@@ -12821,6 +12827,7 @@ bool core_unserialize_special(retro_ctx_serialize_info_t *info)
 
    runloop_st->flags |=  RUNLOOP_FLAG_REQUEST_SPECIAL_SAVESTATE;
    CORE_SESSION_CONSOLE_ENTER(runloop_st, 0);
+   core_state_changed();
    ret = runloop_st->current_core.retro_unserialize(info->data_const, info->size);
    CORE_SESSION_CONSOLE_MOVED(runloop_st, 0);
    CORE_SESSION_CONSOLE_LEAVE(runloop_st, 0);
@@ -12844,6 +12851,57 @@ bool core_serialize(retro_ctx_serialize_info_t *info)
    ok = runloop_st->current_core.retro_serialize(info->data, info->size);
    CORE_SESSION_CONSOLE_LEAVE(runloop_st, 0);
    return ok;
+}
+
+void core_savestate_context_force(int context)
+{
+   savestate_context_forced = context;
+}
+
+int core_savestate_context(bool special)
+{
+#if defined(HAVE_RUNAHEAD) || defined(HAVE_NETWORKING)
+   runloop_state_t *runloop_st = &runloop_state;
+#endif
+#ifdef HAVE_RUNAHEAD
+   if (serialization_owned_context())
+      return RETRO_SAVESTATE_CONTEXT_SAME_INSTANCE_MANAGED;
+#endif
+   if (savestate_context_forced >= 0)
+      return savestate_context_forced;
+#if defined(HAVE_RUNAHEAD) || defined(HAVE_NETWORKING)
+   if (special || (runloop_st->flags & RUNLOOP_FLAG_REQUEST_SPECIAL_SAVESTATE))
+   {
+#ifdef HAVE_NETWORKING
+      if (netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL))
+         return RETRO_SAVESTATE_CONTEXT_ROLLBACK_NETPLAY;
+#endif
+#ifdef HAVE_RUNAHEAD
+#if defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB)
+      {
+         settings_t *settings = config_get_ptr();
+         if (      settings->bools.run_ahead_secondary_instance
+               && !core_session_pending()
+               && (runloop_st->flags & RUNLOOP_FLAG_RUNAHEAD_SECONDARY_CORE_AVAILABLE)
+               && (secondary_core_ensure_exists(runloop_st, settings)
+                   == RUNAHEAD_COPY_READY))
+            return RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_BINARY;
+      }
+#endif
+      return RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_INSTANCE;
+#endif
+   }
+#else
+   (void)special;
+#endif
+   return RETRO_SAVESTATE_CONTEXT_NORMAL;
+}
+
+void core_state_changed(void)
+{
+#ifdef HAVE_REWIND
+   runloop_state.rewind_st.live = NULL;
+#endif
 }
 
 bool core_serialize_special(retro_ctx_serialize_info_t *info)
@@ -12912,6 +12970,7 @@ void core_reset(void)
    video_thread_core_context_take();
 #endif
    CORE_SESSION_CONSOLE_ENTER(runloop_st, 0);
+   core_state_changed();
    runloop_st->current_core.retro_reset();
    CORE_SESSION_CONSOLE_MOVED(runloop_st, 0);
    CORE_SESSION_CONSOLE_LEAVE(runloop_st, 0);
@@ -13068,6 +13127,7 @@ bool core_run(void)
       /* The flags this iteration's checks flipped, fast-forward above
        * all, reach the frame's own audio rather than the next frame's. */
       audio_driver_publish_runloop();
+      core_state_changed();
 #ifdef HAVE_THREADS
       /* One GL context handed between the threads: the core's for the
        * frame, the video thread's between frames. */

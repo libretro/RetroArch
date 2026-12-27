@@ -7502,7 +7502,7 @@ QWidget *AchievementsPage::widget()
       if (cbs->enum_idx == MENU_ENUM_LABEL_CHEEVOS_ENABLE)
          continue;
 
-      m_generalGroup->add(cbs->enum_idx);
+      m_generalGroup->add(static_cast<msg_hash_enums>(cbs->enum_idx));
    }
    menu_rows_free(generalList);
 
@@ -7514,7 +7514,7 @@ QWidget *AchievementsPage::widget()
       menu_file_list_cbs_t* cbs = (menu_file_list_cbs_t*)
          menu_rows_get_actiondata_at_offset(appearanceList, i);
 
-      m_appearanceGroup->add(cbs->enum_idx);
+      m_appearanceGroup->add(static_cast<msg_hash_enums>(cbs->enum_idx));
    }
    menu_rows_free(appearanceList);
 
@@ -7526,7 +7526,7 @@ QWidget *AchievementsPage::widget()
       menu_file_list_cbs_t* cbs = (menu_file_list_cbs_t*)
          menu_rows_get_actiondata_at_offset(visibilityList, i);
 
-      m_visibilityGroup->add(cbs->enum_idx);
+      m_visibilityGroup->add(static_cast<msg_hash_enums>(cbs->enum_idx));
    }
    menu_rows_free(visibilityList);
 
@@ -8050,7 +8050,7 @@ QWidget *HotkeyBindsPage::widget()
       menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
          menu_rows_get_actiondata_at_offset(list, i);
 
-      mainLayout->add(menu_setting_find_enum(cbs->enum_idx));
+      mainLayout->add(menu_setting_find_enum(static_cast<msg_hash_enums>(cbs->enum_idx)));
    }
 
    menu_rows_free(list);
@@ -9146,7 +9146,7 @@ QWidget *ViewsPage::widget()
             break;
          }
 
-         mainMenu->add(cbs->enum_idx);
+         mainMenu->add(static_cast<msg_hash_enums>(cbs->enum_idx));
       }
 
       for (i = tabs_begin; i < list->size; i++)
@@ -9160,7 +9160,7 @@ QWidget *ViewsPage::widget()
             break;
          }
 
-         tabs->add(cbs->enum_idx);
+         tabs->add(static_cast<msg_hash_enums>(cbs->enum_idx));
       }
 
       for (i = status_begin; i < list->size; i++)
@@ -9171,7 +9171,7 @@ QWidget *ViewsPage::widget()
          if (cbs->enum_idx == MENU_ENUM_LABEL_MENU_SHOW_SUBLABELS)
             break;
 
-         status->add(cbs->enum_idx);
+         status->add(static_cast<msg_hash_enums>(cbs->enum_idx));
       }
 
       menu_rows_free(list);
@@ -9188,7 +9188,7 @@ QWidget *ViewsPage::widget()
          menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
             menu_rows_get_actiondata_at_offset(list, i);
 
-         settings->add(cbs->enum_idx);
+         settings->add(static_cast<msg_hash_enums>(cbs->enum_idx));
       }
 
       menu_rows_free(list);
@@ -9275,7 +9275,7 @@ QWidget *AppearancePage::widget()
    {
       menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
          menu_rows_get_actiondata_at_offset(list, i);
-      enum msg_hash_enums entry = cbs->enum_idx;
+      enum msg_hash_enums entry = static_cast<msg_hash_enums>(cbs->enum_idx);
 
       if (qt_setting_list_contains(entry, tickerEntries,
                ARRAY_SIZE(tickerEntries)))
@@ -9510,15 +9510,15 @@ static void qt_settings_group_add_list(SettingsGroup *group,
       if (!cbs)
          continue;
 
-      if (only_count && !qt_setting_list_contains(cbs->enum_idx,
+      if (only_count && !qt_setting_list_contains(static_cast<msg_hash_enums>(cbs->enum_idx),
                only_entries, only_count))
          continue;
 
-      if (qt_setting_list_contains(cbs->enum_idx,
+      if (qt_setting_list_contains(static_cast<msg_hash_enums>(cbs->enum_idx),
                skip_entries, skip_count))
          continue;
 
-      if ((setting = menu_setting_find_enum(cbs->enum_idx)))
+      if ((setting = menu_setting_find_enum(static_cast<msg_hash_enums>(cbs->enum_idx))))
          group->add(setting);
    }
 }

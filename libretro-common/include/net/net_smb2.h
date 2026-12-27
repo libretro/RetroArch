@@ -85,6 +85,9 @@ void rsmb_set_domain(struct rsmb_ctx *c, const char *domain);
  * default of 10. */
 /* TCP port; 0 (the default) means 445. */
 void rsmb_set_port(struct rsmb_ctx *c, uint16_t port);
+/* Whether the connection was there, and then lost: a server that is off or
+ * is not found, and one that said no, may as well not be asked again. */
+int rsmb_was_cut(const struct rsmb_ctx *c);
 /* The session of a context whose connection was lost, for the next one to
  * tell the server at rsmb_connect(): what that has open, and locks others
  * out of, is closed without waiting for the server to miss it. */
@@ -209,9 +212,10 @@ int rsmb_stat(struct rsmb_ctx *c, const char *path, struct rsmb_stat *st);
 int rsmb_unlink(struct rsmb_ctx *c, const char *path);
 int rsmb_mkdir(struct rsmb_ctx *c, const char *path);
 /* A new directory that is there until this is closed, or the connection
- * goes: the server removes it then. NULL with @error as above. */
+ * goes: the server removes it then, unless it is what went. @st, when
+ * wanted, has its date. NULL with @error as above. */
 struct rsmb_file *rsmb_mkdir_held(struct rsmb_ctx *c, const char *path,
-      int *error);
+      struct rsmb_stat *st, int *error);
 /* With @replace a file at @to is replaced, in one step on the server:
  * there is no moment without a file of that name. */
 int rsmb_rename(struct rsmb_ctx *c, const char *from, const char *to,

@@ -138,6 +138,7 @@ enum menu_environ_cb
    MENU_ENVIRON_DROP_HIT_ENTRY,
    MENU_ENVIRON_SET_WALLPAPER,
    MENU_ENVIRON_PASTE_HOME_COVER,
+   MENU_ENVIRON_HOME_LOAD_CONTENT_INDEX,
    MENU_ENVIRON_LAST
 };
 
@@ -746,6 +747,9 @@ enum menu_input_binds_ctl_state
 
 /* A confirm box with named buttons offers at most this many */
 #define MENU_DIALOG_BUTTONS_MAX 3
+
+/* Handled by menu_dialog_confirm() without queuing a runloop command. */
+#define MENU_CONFIRM_QR_PROFILE (~0u)
 
 struct menu_dialog
 {

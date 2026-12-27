@@ -10,6 +10,7 @@
 #include <defines/cocoa_defines.h>
 #include "record_gpu_capture_metal.h"
 #include "shaders/capture_metal.h"
+#include "shaders/capture_metal_air.h"
 #if defined(HAVE_THREADS) && defined(RETRO_ATOMIC_LOCK_FREE)
 struct record_gpu_capture_metal
 {
@@ -20,6 +21,40 @@ struct record_gpu_capture_metal
    retro_atomic_int_t state[16]; /* 0 reusable, 1 GPU, 2 encoder, 3 failed GPU */
    unsigned count, width, height, write_width, write_height, buffer_width, buffer_height, depth, mode;
 };
+/* The kernel, whose reference is the caller's: Metal's own binary of it, or
+ * its source where that is not taken - before macOS 10.13 and iOS 11, in a
+ * simulator - or not wanted (RETROARCH_METAL_AIR=0, as of gfx/drivers/metal.m). */
+static id<MTLComputePipelineState> capture_metal_pipeline(id<MTLDevice> device)
+{
+   const char *want=getenv("RETROARCH_METAL_AIR");
+   id<MTLComputePipelineState> pipeline=nil;
+   unsigned way;
+   for (way=want && want[0]=='0' && !want[1];way<2 && !pipeline;way++)
+   {
+      id<MTLLibrary> library=nil;
+      id<MTLFunction> function;
+      if (!way)
+      {
+         /* the bytes are the program's own: nothing copies or frees them */
+         dispatch_data_t data=dispatch_data_create(record_capture_metal_air,sizeof(record_capture_metal_air),NULL,^{});
+         if (data) library=[device newLibraryWithData:data error:NULL];
+#if !__has_feature(objc_arc)
+         if (data) dispatch_release(data);
+#endif
+      }
+      else
+      {
+         NSString *source=[[NSString alloc] initWithBytes:record_capture_metal_shader
+               length:sizeof(record_capture_metal_shader)-1 encoding:NSUTF8StringEncoding];
+         if (source) library=[device newLibraryWithSource:source options:nil error:NULL];
+         RARCH_RELEASE(source);
+      }
+      function=library?[library newFunctionWithName:way?@"capture_metal":@"main0"]:nil;
+      if (function) pipeline=[device newComputePipelineStateWithFunction:function error:NULL];
+      RARCH_RELEASE(function); RARCH_RELEASE(library);
+   }
+   return pipeline;
+}
 bool record_gpu_capture_metal_free(record_gpu_capture_metal_t *capture)
 {
    unsigned i, plane;
@@ -55,15 +90,10 @@ record_gpu_capture_metal_t *record_gpu_capture_metal_new(void *device_ptr,
    capture->device=(CFTypeRef)RARCH_BRIDGE_RETAINED(device);
    @autoreleasepool
    {
-      NSError *error=nil;
-      NSString *source=[[NSString alloc] initWithBytes:record_capture_metal_shader
-            length:sizeof(record_capture_metal_shader)-1 encoding:NSUTF8StringEncoding];
-      id<MTLLibrary> library=source?[device newLibraryWithSource:source options:nil error:&error]:nil;
-      id<MTLFunction> function=library?[library newFunctionWithName:@"capture_metal"]:nil;
-      id<MTLComputePipelineState> pipeline=function?[device newComputePipelineStateWithFunction:function error:&error]:nil;
+      id<MTLComputePipelineState> pipeline=capture_metal_pipeline(device);
       NSDictionary *usage=@{(__bridge NSString*)kCVMetalTextureUsage:@(MTLTextureUsageShaderWrite)};
       if (pipeline) capture->pipeline=(CFTypeRef)RARCH_BRIDGE_RETAINED(pipeline);
-      RARCH_RELEASE(pipeline); RARCH_RELEASE(function); RARCH_RELEASE(library); RARCH_RELEASE(source);
+      RARCH_RELEASE(pipeline);
       if (!capture->pipeline || CVMetalTextureCacheCreate(NULL,NULL,device,
                (__bridge CFDictionaryRef)usage,&capture->cache)!=kCVReturnSuccess) goto fail;
       for (i=0;i<count;i++)

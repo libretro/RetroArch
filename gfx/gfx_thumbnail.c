@@ -172,25 +172,37 @@ typedef struct gfx_thumbnail_tag
    const char *path;
    unsigned upscale_threshold;
    bool park;                    /* land parked, not uploaded */
-   int64_t *poster_duration;     /* persistent browser slot, poster callback only */
-   uint64_t *poster_bytes;
+   uint8_t index;                /* tag within its allocation */
+   uint8_t refs;                 /* live tags, in the first tag only */
 } gfx_thumbnail_tag_t;
+
+/* Browser posters also report metadata. Keep it out of ordinary still
+ * requests, including tags retained by the parked image cache. */
+typedef struct
+{
+   gfx_thumbnail_tag_t tag;
+   int64_t *duration;
+   uint64_t *bytes;
+   uint64_t file_hash;
+} gfx_poster_tag_t;
 
 /* Queued requests outlive the caller's path. Keep a copy with the tag
  * so cancellation and completion still release both with one free. */
 static gfx_thumbnail_tag_t *gfx_thumbnail_new_tag(const char *path, size_t len,
-      size_t extra)
+      size_t header, size_t extra)
 {
    gfx_thumbnail_tag_t *tag;
    char *copy;
-   if (len > (size_t)-1 - sizeof(*tag) - 1 - extra)
+   if (extra >= (size_t)-1 - header || len >= (size_t)-1 - header - extra)
       return NULL;
-   tag = (gfx_thumbnail_tag_t*)malloc(sizeof(*tag) + len + 1 + extra);
+   tag = (gfx_thumbnail_tag_t*)malloc(header + len + 1 + extra);
    if (!tag)
       return NULL;
-   copy = (char*)(tag + 1);
+   copy = (char*)tag + header;
    memcpy(copy, path, len + 1);
    tag->path = copy;
+   tag->index = 0;
+   tag->refs = 1;
    return tag;
 }
 
@@ -205,6 +217,18 @@ static gfx_thumbnail_tag_t *gfx_thumbnail_new_tag(const char *path, size_t len,
 static void    *gfx_thumb_pending[GFX_THUMB_PENDING_MAX];
 static unsigned gfx_thumb_pending_n;
 
+
+/* A pending group contains an array of tags followed by their paths.
+ * Only the menu thread appends and releases tags. Workers read paths
+ * and list IDs until their respective completion callbacks. */
+static gfx_thumbnail_tag_t *gfx_thumb_group;
+
+static void gfx_thumbnail_release_tag(gfx_thumbnail_tag_t *tag)
+{
+   gfx_thumbnail_tag_t *first = tag - tag->index;
+   if (!--first->refs)
+      free(first);
+}
 
 static gfx_thumbnail_state_t gfx_thumb_st = {0}; /* uint64_t alignment */
 
@@ -1610,14 +1634,13 @@ void gfx_thumbnail_animate_group(gfx_thumbnail_t *first,
       gfx_thumbnail_advance(third, current_time);
 }
 
-/* A queued upload can outlive its task, so the image and tag may
- * have different owners. Immediate uploads borrow both. */
+/* The caller always owns the image descriptor. Queued uploads take
+ * its pixels, immediate uploads borrow them for the duration of the call. */
 enum gfx_still_ownership
 {
-   GFX_STILL_TAKE_BOTH,
+   GFX_STILL_TAKE_TAG,
    GFX_STILL_BORROW_TAG,
-   GFX_STILL_BORROW_IMAGE,
-   GFX_STILL_BORROW_BOTH
+   GFX_STILL_IMMEDIATE
 };
 
 /* Only individual image tasks can lend a video stream. png_probe is
@@ -1626,8 +1649,7 @@ static void gfx_thumbnail_still_landed(retro_task_t *task,
       struct texture_image *img, gfx_thumbnail_tag_t *thumbnail_tag,
       int png_probe, enum gfx_still_ownership ownership)
 {
-   bool immediate = ownership == GFX_STILL_BORROW_BOTH;
-   bool borrowed = ownership == GFX_STILL_BORROW_IMAGE;
+   bool immediate = ownership == GFX_STILL_IMMEDIATE;
    gfx_thumbnail_state_t *p_gfx_thumb = &gfx_thumb_st;
    struct texture_image *src          = NULL;
    bool fade_enabled                  = false;
@@ -1680,8 +1702,6 @@ static void gfx_thumbnail_still_landed(retro_task_t *task,
       GFX_THUMB_STATUS_STORE(&thumbnail_tag->thumbnail->status,
             GFX_THUMBNAIL_STATUS_UNKNOWN);
       thumbnail_tag->thumbnail = NULL;
-      if (!borrowed)
-         free(img);
       return;
    }
 
@@ -1715,18 +1735,15 @@ static void gfx_thumbnail_still_landed(retro_task_t *task,
             gfx_thumbnail_parked_drop(p);
          }
       }
-      else if (s && borrowed)
-         up = gfx_surface_take_image(s, img);
       else if (s)
          up = immediate ? gfx_surface_submit_image_now_borrowed(s, img)
-                        : gfx_surface_submit_image(s, img);
+                        : gfx_surface_take_image(s, img);
 
       if (up)
       {
          thumbnail_tag->thumbnail->dims = dims;
          if (!s->inflight)
             gfx_thumbnail_surface_shown(thumbnail_tag->thumbnail, s, 0, !immediate);
-         img = NULL;
          goto open_anim;
       }
       if (s)
@@ -1796,12 +1813,6 @@ open_anim:
 
 end:
    /* Clean up */
-   if (img && !immediate && !borrowed)
-   {
-      image_texture_free(img);
-      free(img);
-   }
-
    if (thumbnail_tag)
    {
       /* Trigger 'fade in' animation, if required */
@@ -1809,8 +1820,8 @@ end:
          gfx_thumbnail_init_fade(p_gfx_thumb,
                thumbnail_tag->thumbnail);
 
-      if (ownership == GFX_STILL_TAKE_BOTH || borrowed)
-         free(thumbnail_tag);
+      if (ownership == GFX_STILL_TAKE_TAG)
+         gfx_thumbnail_release_tag(thumbnail_tag);
    }
 }
 
@@ -1820,14 +1831,14 @@ static void gfx_thumbnail_handle_upload(
    (void)err;
    gfx_thumbnail_still_landed(task, (struct texture_image*)task_data,
          (gfx_thumbnail_tag_t*)user_data, task_image_png_probe(task),
-         GFX_STILL_BORROW_IMAGE);
+         GFX_STILL_TAKE_TAG);
 }
 
 static void gfx_thumbnail_set_landed(struct texture_image *img,
       int png_probe, void *item_ud)
 {
    gfx_thumbnail_still_landed(NULL, img,
-         (gfx_thumbnail_tag_t*)item_ud, png_probe, GFX_STILL_BORROW_IMAGE);
+         (gfx_thumbnail_tag_t*)item_ud, png_probe, GFX_STILL_TAKE_TAG);
 }
 
 /* How many stills a set takes: the cores the decode can use, where
@@ -1904,23 +1915,45 @@ static bool gfx_thumbnail_push_single(gfx_thumbnail_tag_t *tag)
    return false;
 }
 
-/* The still at @tag's path, decoded on the task queue: held for the
- * frame's set where one can be made, else a task of its own. A video
- * always goes alone - only its task can hand the thumbnail the decoder
- * stream the still came from. False when nothing was queued. */
-static bool gfx_thumbnail_push_still(gfx_thumbnail_tag_t *tag,
-      unsigned upscale_threshold, enum image_type_enum type)
+static gfx_thumbnail_tag_t *gfx_thumbnail_group_tag(const char *path,
+      size_t len, unsigned width)
 {
-   tag->upscale_threshold    = upscale_threshold;
-   if (     !gfx_thumbnail_is_video(type)
-         && gfx_thumbnail_set_width() > 1)
+   gfx_thumbnail_tag_t *first = gfx_thumb_group;
+   gfx_thumbnail_tag_t *tag;
+   size_t bytes, stride;
+   unsigned count;
+
+   /* Parked images keep their own paths beyond the current batch. */
+   if (gfx_thumb_parking || gfx_thumb_pending_n < 2 || len >= 1024)
+      return gfx_thumbnail_new_tag(path, len, sizeof(*tag), 0);
+
+   /* Tags grow forward and paths backward. Shorter paths leave room
+    * for more tags without moving earlier strings or reserving slots. */
+   bytes = len + 1;
+   stride = sizeof(*tag) + bytes;
+   if (first)
    {
-      if (gfx_thumb_pending_n == GFX_THUMB_PENDING_MAX)
-         gfx_thumbnail_flush_requests();
-      gfx_thumb_pending[gfx_thumb_pending_n++] = tag;
-      return true;
+      char *end = (char*)first[first->refs - 1].path;
+      tag = first + first->refs;
+      if ((size_t)(end - (char*)tag) >= stride)
+      {
+         tag->index = first->refs++;
+         memcpy(end - bytes, path, bytes);
+         tag->path = end - bytes;
+         return tag;
+      }
    }
-   return gfx_thumbnail_push_single(tag);
+
+   /* Estimate from the current path and frame, bounded to 1 KiB.
+    * Put the first path at the end of the allocation. */
+   count = MIN(width, gfx_thumb_pending_n);
+   count = MIN(count, (unsigned)(1024 / stride));
+   count = MIN(count, GFX_THUMB_PENDING_MAX - gfx_thumb_pending_n);
+   if (count < 2 || !(tag = gfx_thumbnail_new_tag(path, len,
+            count * stride - bytes, 0)))
+      return gfx_thumbnail_new_tag(path, len, sizeof(*tag), 0);
+   gfx_thumb_group = tag;
+   return tag;
 }
 
 void gfx_thumbnail_flush_requests(void)
@@ -1935,6 +1968,7 @@ void gfx_thumbnail_flush_requests(void)
       gfx_thumbnail_parked_free();
    if (!n)
       return;
+   gfx_thumb_group = NULL;
    gfx_thumb_pending_n = 0;
    width               = gfx_thumbnail_set_width();
    cap                 = gfx_thumbnail_downscale_cap();
@@ -1977,7 +2011,7 @@ void gfx_thumbnail_flush_requests(void)
          for (j = 0; j < count; j++)
             gfx_thumbnail_still_landed(NULL, NULL,
                   (gfx_thumbnail_tag_t*)gfx_thumb_pending[i + j], -1,
-                  GFX_STILL_TAKE_BOTH);
+                  GFX_STILL_TAKE_TAG);
       i += count;
    }
 }
@@ -2047,8 +2081,10 @@ void gfx_thumbnail_cancel_pending_requests(void)
    /* Stills not yet sent are simply not sent; their thumbnails are
     * PENDING under the old generation, which is what
     * gfx_thumbnail_reset_if_orphaned looks for. */
+   gfx_thumb_group = NULL;
    while (gfx_thumb_pending_n)
-      free(gfx_thumb_pending[--gfx_thumb_pending_n]);
+      gfx_thumbnail_release_tag((gfx_thumbnail_tag_t*)
+            gfx_thumb_pending[--gfx_thumb_pending_n]);
 
    /* Bumping the generation only makes the *results* unwanted; the
     * decodes themselves kept running to completion and were then thrown
@@ -2184,7 +2220,7 @@ static void gfx_thumbnail_load_initial_file(const char *path,
    thumbnail->list_id = tag.list_id;
    thumbnail->file_hash = gfx_thumbnail_file_hash(path, NULL);
    GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_PENDING);
-   gfx_thumbnail_still_landed(NULL, &img, &tag, png_probe, GFX_STILL_BORROW_BOTH);
+   gfx_thumbnail_still_landed(NULL, &img, &tag, png_probe, GFX_STILL_IMMEDIATE);
    image_texture_free(&img);
 }
 
@@ -2324,6 +2360,7 @@ void gfx_thumbnail_request(
    {
       gfx_thumbnail_tag_t *thumbnail_tag;
       enum image_type_enum type;
+      unsigned width;
       size_t path_len;
 
       thumbnail->file_hash = gfx_thumbnail_file_hash(
@@ -2348,7 +2385,15 @@ void gfx_thumbnail_request(
                gfx_thumbnail_upscale_threshold))
          goto end;
 
-      if (!(thumbnail_tag = gfx_thumbnail_new_tag(thumbnail_path, path_len, 0)))
+      /* Only a single-image task can pass its video decoder on to
+       * the thumbnail. Flush a full frame before starting a new group. */
+      width = gfx_thumbnail_is_video(type) ? 1 : gfx_thumbnail_set_width();
+      if (width > 1 && gfx_thumb_pending_n == GFX_THUMB_PENDING_MAX)
+         gfx_thumbnail_flush_requests();
+      thumbnail_tag = width > 1
+            ? gfx_thumbnail_group_tag(thumbnail_path, path_len, width)
+            : gfx_thumbnail_new_tag(thumbnail_path, path_len, sizeof(*thumbnail_tag), 0);
+      if (!thumbnail_tag)
          goto end;
 
       /* Configure user data */
@@ -2356,18 +2401,12 @@ void gfx_thumbnail_request(
       thumbnail_tag->list_id   = p_gfx_thumb->list_id;
       thumbnail_tag->park      = gfx_thumb_parking;
       thumbnail_tag->parked    = NULL;
-
-      /* Would like to cancel any existing image load tasks
-       * here, but can't see how to do it... */
-      if (gfx_thumbnail_push_still(thumbnail_tag,
-               gfx_thumbnail_upscale_threshold, type))
+      thumbnail_tag->upscale_threshold = gfx_thumbnail_upscale_threshold;
+      if (width > 1)
+         gfx_thumb_pending[gfx_thumb_pending_n++] = thumbnail_tag;
+      if (width > 1 || gfx_thumbnail_push_single(thumbnail_tag))
       {
-         /* Not thumbnail_tag->list_id: the tag belongs to the
-          * task from the push on, and its callback frees it
-          * when the load completes - on another thread, so a
-          * fast load races this line (heap-use-after-free
-          * under the harness's synchronous stub, where the
-          * callback has already run). */
+         /* A synchronous callback may already have released the tag. */
          thumbnail->list_id = p_gfx_thumb->list_id;
          GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_PENDING);
       }
@@ -2461,6 +2500,7 @@ static void gfx_thumbnail_pdf_pixels(struct texture_image *image)
 /* Use the file-backed readers for formats without a still decoder. */
 typedef struct
 {
+   gfx_poster_tag_t request;
    struct texture_image image;
    int64_t duration;
    uint64_t bytes;
@@ -2532,7 +2572,7 @@ static void gfx_file_poster_load(retro_task_t *task)
       }
    }
 #endif
-   if (tag->poster_bytes && !poster->bytes)
+   if (poster->request.bytes && !poster->bytes)
    {
       int64_t size = path_get_size(tag->path);
       poster->bytes = size > 0 ? (uint64_t)size : 0;
@@ -2553,13 +2593,14 @@ static void gfx_file_poster_done(retro_task_t *task,
       tag->thumbnail = NULL;
    else if (poster && !err)
    {
-      if (tag->poster_bytes) *tag->poster_bytes = poster->bytes;
-      if (tag->poster_duration) *tag->poster_duration = poster->duration;
+      if (poster->request.bytes) *poster->request.bytes = poster->bytes;
+      if (poster->request.duration) *poster->request.duration = poster->duration;
    }
    tag->path = NULL;
-   /* The image is the first member and transfers with its allocation. */
-   gfx_thumbnail_still_landed(NULL, (struct texture_image*)data, tag, -1,
+   gfx_thumbnail_still_landed(NULL, poster ? &poster->image : NULL, tag, -1,
          GFX_STILL_BORROW_TAG);
+   if (poster)
+      image_texture_free(&poster->image);
 }
 
 static bool gfx_file_poster_push(const char *path, size_t len,
@@ -2569,47 +2610,51 @@ static bool gfx_file_poster_push(const char *path, size_t len,
    retro_task_t *task;
    gfx_thumbnail_tag_t *tag;
    gfx_file_poster_t *poster;
-   if (len > (size_t)-1 - sizeof(*tag) - 1
-         || !(task = task_init_with_state(sizeof(*tag) + len + 1)))
+   if (len > (size_t)-1 - sizeof(*poster) - 1
+         || !(task = task_init_with_state(sizeof(*poster) + len + 1)))
       return false;
 
-   /* The queue keeps the tag and path through completion. Only the
-    * image allocation can transfer to the renderer. */
-   tag = (gfx_thumbnail_tag_t*)task->state;
-   memset(tag, 0, sizeof(*tag));
-   memcpy(tag + 1, path, len + 1);
-   tag->path = (const char*)(tag + 1);
+   /* The queue owns the request, descriptor and path through completion. */
+   poster = (gfx_file_poster_t*)task->state;
+   memset(poster, 0, sizeof(*poster));
+   tag = &poster->request.tag;
+   memcpy(poster + 1, path, len + 1);
+   tag->path = (const char*)(poster + 1);
    tag->thumbnail = thumbnail;
    tag->list_id = thumbnail->list_id;
-   tag->poster_duration = duration;
-   tag->poster_bytes = bytes;
-   poster = (gfx_file_poster_t*)calloc(1, sizeof(*poster));
-   if (poster)
-   {
-      poster->type = type;
-      poster->image.supports_rgba = gfx_thumbnail_use_rgba();
-      task->task_data = poster;
-      task->handler = gfx_file_poster_load;
-      task->callback = gfx_file_poster_done;
-      task->user_data = tag;
-      if (task_queue_push(task))
-         return true;
-      free(poster);
-   }
+   poster->request.duration = duration;
+   poster->request.bytes = bytes;
+   poster->type = type;
+   poster->image.supports_rgba = gfx_thumbnail_use_rgba();
+   task->task_data = poster;
+   task->handler = gfx_file_poster_load;
+   task->callback = gfx_file_poster_done;
+   task->user_data = tag;
+   if (task_queue_push(task))
+      return true;
    free(task);
    return false;
 }
 #endif
 
+/* A scan appends the child in place. The slot still identifies the
+ * original folder by the hash computed before the worker started. */
+static bool gfx_poster_current(const gfx_poster_tag_t *request)
+{
+   const gfx_thumbnail_tag_t *tag = &request->tag;
+   gfx_thumbnail_t *thumb = tag->thumbnail;
+   return tag->list_id == gfx_thumb_st.list_id && thumb
+      && thumb->list_id == tag->list_id && request->file_hash
+      && thumb->file_hash == request->file_hash
+      && GFX_THUMB_STATUS_LOAD(&thumb->status) == GFX_THUMBNAIL_STATUS_PENDING;
+}
+
 static void gfx_thumbnail_poster_done(retro_task_t *task,
       void *data, void *userdata, const char *err)
 {
-   gfx_thumbnail_tag_t *tag = (gfx_thumbnail_tag_t*)userdata;
-   /* The original request follows the tag. A folder still identifies
-    * its slot even when tag->path now names the selected child. */
-   const char *request = (const char*)(tag + 1);
-   if (tag->list_id != gfx_thumb_st.list_id
-         || !gfx_thumbnail_has_file(tag->thumbnail, request))
+   gfx_poster_tag_t *request = (gfx_poster_tag_t*)userdata;
+   gfx_thumbnail_tag_t *tag = &request->tag;
+   if (!gfx_poster_current(request))
       tag->thumbnail = NULL;
    else
    {
@@ -2617,8 +2662,8 @@ static void gfx_thumbnail_poster_done(retro_task_t *task,
       size_t length;
       enum image_type_enum type;
       struct data_transfer *transfer;
-      if (tag->poster_bytes)
-         *tag->poster_bytes = task_image_source_size(task);
+      if (request->bytes)
+         *request->bytes = task_image_source_size(task);
 #if defined(HAVE_MENU) && !defined(GFX_MEDIA_ONLY) && (defined(HAVE_OZONE) || defined(HAVE_XMB) || defined(HAVE_MATERIALUI) || defined(HAVE_PIX16))
       if (tag->path && data && !err)
          menu_tiles_media_icon(tag->path, (struct texture_image*)data);
@@ -2626,15 +2671,15 @@ static void gfx_thumbnail_poster_done(retro_task_t *task,
       if (task_image_detach_video_stream(task, &stream, &type,
                &transfer, &buffer, &length))
       {
-         if (tag->poster_duration)
-            *tag->poster_duration = image_transfer_anim_stream_duration_ns(stream, type) / 1000;
+         if (request->duration)
+            *request->duration = image_transfer_anim_stream_duration_ns(stream, type) / 1000;
          image_transfer_anim_stream_free(stream, type);
          data_transfer_free(transfer);
       }
    }
    tag->path = NULL; /* Do not reopen an animation for a grid still. */
    gfx_thumbnail_still_landed(task, (struct texture_image*)data, tag, -1,
-         GFX_STILL_TAKE_BOTH);
+         GFX_STILL_TAKE_TAG);
 }
 
 /* Keep the folder as the slot identity. Resolve a child on the worker
@@ -2645,10 +2690,11 @@ static void gfx_thumbnail_folder_scan(retro_task_t *task)
    struct RDIR *dir = NULL;
    unsigned remaining = 32, best = 0;
    char *child = (char*)task->state;
-   size_t folder_len = (size_t)(child - tag->path) - 1;
+   size_t folder_len;
    size_t prefix = 0;
    if (!(task_get_flags(task) & RETRO_TASK_FLG_CANCELLED))
       dir = retro_opendir(tag->path);
+   folder_len = dir ? strlen(child) : 0;
    while (dir && remaining-- && !(task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
          && retro_readdir(dir))
    {
@@ -2670,7 +2716,7 @@ static void gfx_thumbnail_folder_scan(retro_task_t *task)
       if (rank <= best || retro_dirent_is_dir(dir, NULL))
          continue;
       len = strlen(name);
-      if (folder_len + len + 2 > PATH_MAX_LENGTH)
+      if (folder_len > PATH_MAX_LENGTH - 2 || len > PATH_MAX_LENGTH - 2 - folder_len)
          continue;
       /* Keep the prefix across candidates. A long path spills once,
        * even if a better cover appears later in the scan. */
@@ -2679,14 +2725,11 @@ static void gfx_thumbnail_folder_scan(retro_task_t *task)
          char *large = (char*)malloc(PATH_MAX_LENGTH);
          if (!large)
             break;
+         memcpy(large, child, prefix ? prefix : folder_len + 1);
          child = large;
-         prefix = 0;
       }
       if (!prefix)
-      {
-         memcpy(child, tag->path, folder_len + 1);
          prefix = fill_pathname_slash(child, folder_len + 2);
-      }
       memcpy(child + prefix, name, len + 1);
       best = rank;
       if (best == 3)
@@ -2704,10 +2747,9 @@ static void gfx_thumbnail_folder_done(retro_task_t *task,
    gfx_thumbnail_tag_t *tag = (gfx_thumbnail_tag_t*)userdata;
    bool borrowed = data == task->state;
    bool queued = false;
-   if (tag->list_id == gfx_thumb_st.list_id &&
-         gfx_thumbnail_has_file(tag->thumbnail, tag->path))
+   if (gfx_poster_current((gfx_poster_tag_t*)userdata))
    {
-      unsigned flags = GFX_THUMBNAIL_LOAD_FLAGS;
+      unsigned flags = GFX_THUMBNAIL_LOAD_FLAGS | TASK_IMAGE_LOAD_BORROW_IMAGES;
       /* Keep the inline child for tile artwork. Oversized names are
        * copied by the image task and their scan buffer is freed below. */
       tag->path = borrowed ? (const char*)data : NULL;
@@ -2823,6 +2865,7 @@ void gfx_thumbnail_request_poster(const char *path, gfx_thumbnail_t *thumbnail,
       unsigned image_cap, int64_t *duration_us, uint64_t *bytes)
 {
    gfx_thumbnail_tag_t *tag;
+   gfx_poster_tag_t *request;
    size_t len;
    gfx_thumbnail_reset(thumbnail);
    thumbnail->file_hash = gfx_thumbnail_file_hash(path, &len);
@@ -2842,13 +2885,14 @@ void gfx_thumbnail_request_poster(const char *path, gfx_thumbnail_t *thumbnail,
       }
    }
 #endif
-   /* Keep the folder identity and a writable child path together.
-    * The scan and the subsequent decode share this allocation. */
-   if (!(tag = gfx_thumbnail_new_tag(path, len, !duration_us && !bytes
-            ? MIN(len, PATH_MAX_LENGTH) + NAME_MAX_LENGTH + 1 : 0)))
+   /* Leave room to append the selected child directly to the folder. */
+   if (!(tag = gfx_thumbnail_new_tag(path, len, sizeof(*request),
+            !duration_us && !bytes ? NAME_MAX_LENGTH : 0)))
       return;
-   tag->poster_duration = duration_us;
-   tag->poster_bytes = bytes;
+   request = (gfx_poster_tag_t*)tag;
+   request->file_hash = thumbnail->file_hash;
+   request->duration = duration_us;
+   request->bytes = bytes;
    tag->thumbnail = thumbnail;
    tag->list_id = thumbnail->list_id = gfx_thumb_st.list_id;
    tag->upscale_threshold = 0;
@@ -2860,7 +2904,7 @@ void gfx_thumbnail_request_poster(const char *path, gfx_thumbnail_t *thumbnail,
       retro_task_t *scan = task_queue_is_threaded() ? task_init() : NULL;
       if (scan)
       {
-         scan->state = (char*)(tag + 1) + len + 1;
+         scan->state = request + 1;
          scan->handler = gfx_thumbnail_folder_scan;
          scan->callback = gfx_thumbnail_folder_done;
          scan->user_data = tag;
@@ -2872,7 +2916,8 @@ void gfx_thumbnail_request_poster(const char *path, gfx_thumbnail_t *thumbnail,
       gfx_thumbnail_set_missing(thumbnail);
    }
    else if (!task_push_image_load_ex(tag->path,
-            GFX_THUMBNAIL_LOAD_FLAGS | TASK_IMAGE_LOAD_BORROW_PATHS,
+            GFX_THUMBNAIL_LOAD_FLAGS | TASK_IMAGE_LOAD_BORROW_PATHS
+               | TASK_IMAGE_LOAD_BORROW_IMAGES,
             0, image_cap, gfx_thumbnail_poster_done, tag))
    {
       free(tag);
@@ -3133,6 +3178,7 @@ struct gfx_spread_reader
    char *file_paths;
    char **files;
    unsigned count,start,width,height,first[2];
+   unsigned path_prefix, path_stride;
    double position;
    bool rgba;
    bool dirty[2]; /* Cached rows changed since the last successful draw. */
@@ -3227,7 +3273,7 @@ struct gfx_spread_scan
 {
    struct gfx_spread_reader *reader;
    struct retro_array_size storage;
-   size_t prefix;
+   size_t prefix, longest;
 };
 
 static bool gfx_spread_add_file(void *ctx, const char *name, int type)
@@ -3236,18 +3282,16 @@ static bool gfx_spread_add_file(void *ctx, const char *name, int type)
    struct gfx_spread_reader *r = scan->reader;
    size_t start = scan->storage.count;
    size_t bytes = strlen(name) + 1;
-   size_t total = scan->prefix + bytes;
    (void)type;
-   if (total > PATH_MAX_LENGTH)
+   if (scan->prefix >= PATH_MAX_LENGTH || bytes > PATH_MAX_LENGTH - scan->prefix)
       return true;
-   if (r->count == UINT_MAX || total > SIZE_MAX - start)
+   if (r->count == UINT_MAX || bytes > SIZE_MAX - start)
       return false;
-   if (!RETRO_ARRAY_RESERVE(char, r->file_paths, scan->storage, start + total))
+   if (!RETRO_ARRAY_RESERVE(char, r->file_paths, scan->storage, start + bytes))
       return false;
-   if (start)
-      memmove(r->file_paths + start, r->file_paths, scan->prefix);
-   memcpy(r->file_paths + start + scan->prefix, name, bytes);
-   scan->storage.count += total;
+   memcpy(r->file_paths + start, name, bytes);
+   scan->storage.count += bytes;
+   scan->longest = MAX(scan->longest, bytes);
    r->count++;
    return true;
 }
@@ -3290,6 +3334,7 @@ static bool gfx_spread_list(struct gfx_spread_reader *r, const char *selected,
       dir[scan.prefix++] = '/';
       dir[scan.prefix] = '\0';
    }
+   scan.storage.count = scan.prefix;
    result = dir_list_iter_step(iter, load ? gfx_spread_scan_active : NULL, load);
    dir_list_iter_free(iter);
    if (result <= 0 || !r->count || (load && gfx_spread_cancelled(load)))
@@ -3298,6 +3343,18 @@ static bool gfx_spread_list(struct gfx_spread_reader *r, const char *selected,
    /* Place the aligned index in the path buffer's spare capacity.
     * Grow exactly once if needed, before taking any pointers into it. */
    offset = scan.storage.count;
+   /* One page already has its full path. A pair needs only one extra
+    * prefix. Larger directories share two reusable decode paths. */
+   if (r->count == 2)
+      offset += scan.prefix;
+   else if (r->count > 2 && scan.prefix)
+   {
+      r->path_prefix = (unsigned)scan.prefix;
+      r->path_stride = (unsigned)(scan.prefix + scan.longest);
+      if (offset > SIZE_MAX - 2 * r->path_stride)
+         return false;
+      offset += 2 * r->path_stride;
+   }
    padding = (sizeof(char*) - offset % sizeof(char*)) % sizeof(char*);
    if (padding > SIZE_MAX - offset)
       return false;
@@ -3313,19 +3370,33 @@ static bool gfx_spread_list(struct gfx_spread_reader *r, const char *selected,
       r->file_paths = path;
    }
    r->files = (char**)(r->file_paths + offset);
-   path = r->file_paths;
+   path = r->file_paths + scan.prefix;
    for (i = 0; i < r->count; i++)
    {
-      r->files[i] = path + scan.prefix;
-      path = r->files[i] + strlen(r->files[i]) + 1;
+      r->files[i] = path;
+      path += strlen(path) + 1;
+   }
+   if (r->count == 2 && scan.prefix)
+   {
+      char *second = r->files[1];
+      memmove(second + scan.prefix, second, path - second);
+      memcpy(second, r->file_paths, scan.prefix);
+      r->files[1] += scan.prefix;
+   }
+   else if (r->path_stride)
+   {
+      path = (char*)r->files - 2 * r->path_stride;
+      memcpy(path, r->file_paths, scan.prefix);
+      memcpy(path + r->path_stride, r->file_paths, scan.prefix);
    }
    qsort(r->files, r->count, sizeof(*r->files), gfx_spread_compare_files);
    *page = r->count;
    for (i = 0; i < r->count; i++)
    {
-      r->files[i] -= scan.prefix;
       if (*page == r->count && string_is_equal(name, path_basename(r->files[i])))
          *page = i;
+      if (r->count <= 2)
+         r->files[i] -= scan.prefix;
    }
    return true;
 }
@@ -3357,6 +3428,21 @@ struct gfx_spread_reader *gfx_spread_open(struct rpdf *pdf,unsigned page,const c
    return gfx_spread_open_internal(pdf,page,path,rgba,config_get_ptr()->bools.show_hidden_files,NULL);
 }
 
+/* Both paths remain valid through composition, including fallback
+ * decoding of the first page. Open decoders own their file handles. */
+static const char *gfx_spread_path(struct gfx_spread_reader *r,
+      unsigned page, unsigned side)
+{
+   char *path;
+   if (!r->files || page >= r->count)
+      return NULL;
+   if (!r->path_stride)
+      return r->files[page];
+   path = (char*)r->files - (2 - side) * r->path_stride;
+   memcpy(path + r->path_prefix, r->files[page], strlen(r->files[page]) + 1);
+   return path;
+}
+
 static struct texture_image *gfx_spread_row(struct gfx_spread_reader *r,unsigned row)
 {
    gfx_anim_preview_t *sessions[2]={NULL,NULL};
@@ -3367,8 +3453,9 @@ static struct texture_image *gfx_spread_row(struct gfx_spread_reader *r,unsigned
    image.supports_rgba=r->rgba;
    if (r->first[slot]==first) return &r->rows[slot];
    if (!r->load) gfx_spread_load_init(&local);
-   if (!gfx_thumbnail_compose_view(&image,r->pdf,first,r->files ? r->files[first] : NULL,
-         r->files && first+1<r->count ? r->files[first+1] : NULL,true,&split,r->files ? sessions : NULL,
+   if (!gfx_thumbnail_compose_view(&image, r->pdf, first,
+         gfx_spread_path(r, first, 0), gfx_spread_path(r, first + 1, 1),
+         true, &split, r->files ? sessions : NULL,
          r->load ? r->load : &local, preserve ? &r->view : &r->rows[slot]))
    { image_texture_free(&image); return NULL; }
    if (!split) gfx_anim_preview_close(sessions[1]);
@@ -3899,7 +3986,7 @@ void gfx_thumbnail_request_file_ex(
    /* Load thumbnail */
    if (gfx_thumbnail_unpark(thumbnail, file_path, gfx_thumbnail_upscale_threshold))
       return;
-   if (!(thumbnail_tag = gfx_thumbnail_new_tag(file_path, path_len, 0)))
+   if (!(thumbnail_tag = gfx_thumbnail_new_tag(file_path, path_len, sizeof(*thumbnail_tag), 0)))
       return;
 
    /* Configure user data.

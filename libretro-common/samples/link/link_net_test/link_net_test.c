@@ -279,7 +279,7 @@ static struct result run_node(const struct plan *plan, struct net *n)
    memset(&r, 0, sizeof(r));
    memset(&io, 0, sizeof(io));
    io.user = n;
-   io.send = net_send;
+   io.link_send = net_send;
    io.poll = net_poll;
    io.wait = net_wait;
    io.usec = now_usec;

@@ -81,6 +81,13 @@ enum gfx_widgets_icon
 
    MENU_WIDGETS_ICON_ACHIEVEMENT,
 
+   /* Volume has its own text fallback and never gates queue layout. */
+   MENU_WIDGETS_ICON_QUEUE_END,
+   MENU_WIDGETS_ICON_VOLUME_MED = MENU_WIDGETS_ICON_QUEUE_END,
+   MENU_WIDGETS_ICON_VOLUME_MAX,
+   MENU_WIDGETS_ICON_VOLUME_MIN,
+   MENU_WIDGETS_ICON_VOLUME_MUTE,
+
    MENU_WIDGETS_ICON_LAST
 };
 
@@ -133,7 +140,8 @@ enum disp_widget_flags_enum
    /* Was this widget spawned by a task? Sticky for the lifetime of
     * the widget; unlike task_key, which is cleared when the widget is
     * cut loose from its task while still on screen. */
-   DISPWIDG_FLAG_TASK                      = (1 << 12)
+   DISPWIDG_FLAG_TASK                      = (1 << 12),
+   DISPWIDG_FLAG_POOLED                    = (1 << 13)
 };
 
 /* There can only be one message animation at a time to
@@ -293,6 +301,9 @@ typedef struct dispgfx_widget
    unsigned msg_queue_padding;
    unsigned msg_queue_spacing;
    unsigned msg_queue_rect_start_x;
+   unsigned msg_queue_position;
+   uint32_t msg_queue_text_color;
+   gfx_widget_indicator_label_t queue_preview[4];
    unsigned msg_queue_internal_icon_size;
    unsigned msg_queue_icon_size_x;
    unsigned msg_queue_icon_size_y;
@@ -333,6 +344,7 @@ typedef struct dispgfx_widget
     * (256) bytes long when statistics or core status messages are
     * active.  Zero means the buffer is empty. */
    size_t gfx_widgets_status_text_len;
+   int status_preview_width[3];
    int status_text_width; /* Positive while text and regular font match */
    char assets_pkg_dir[DIR_MAX_LENGTH];
    char xmb_path[PATH_MAX_LENGTH];                /* TODO/FIXME - decouple from XMB */
@@ -409,9 +421,6 @@ struct gfx_widget
 float gfx_widgets_get_thumbnail_scale_factor(
       unsigned dst_dims, unsigned image_dims);
 
-void gfx_widgets_load_monochrome(gfx_surface_t **slots,
-      const char *const *names, size_t count, const char *dir);
-
 void gfx_widgets_draw_icon(
       void *userdata,
       void *data_disp,
@@ -476,6 +485,9 @@ void gfx_widgets_reload_assets(void);
 /* Main thread: move an existing widget to a task with no frontend data. */
 void gfx_widgets_task_transfer(retro_task_t *from, retro_task_t *to);
 
+/* Release storage for a detached plain notification with no active timers. */
+void gfx_widgets_msg_release(disp_widget_msg_t *msg);
+
 /* Copy a NUL-terminated message with its known byte count excluding
  * the terminator. Pass zero to measure after checking queue space. */
 void gfx_widgets_push_notification(const char *msg, size_t len,
@@ -483,6 +495,15 @@ void gfx_widgets_push_notification(const char *msg, size_t len,
 
 void gfx_widgets_msg_queue_push(retro_task_t *task, const char *msg,
       unsigned duration, enum message_queue_category category);
+
+/* Editor-only samples. A zero level represents the muted widget. */
+typedef struct gfx_volume_sample
+{
+   const char *label;
+   float level;
+} gfx_volume_sample_t;
+
+extern const gfx_volume_sample_t gfx_volume_samples[8];
 
 void gfx_widget_volume_update_and_show(float new_volume,
       bool mute);

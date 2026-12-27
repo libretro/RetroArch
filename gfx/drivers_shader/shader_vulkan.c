@@ -28,6 +28,11 @@
 #include <streams/image_texture_file.h>
 #include <string/stdstring.h>
 #include <retro_miscellaneous.h>
+#ifdef HAVE_THREADS
+#include <retro_atomic.h>
+#include <features/features_cpu.h>
+#include <rthreads/rthreads.h>
+#endif
 
 #include "slang_process.h"
 #include "slang_rect.h"
@@ -981,7 +986,6 @@ static void slang_pass_set_shader(struct slang_pass *pass,
       VkShaderStageFlags stage, const uint32_t *spirv, size_t spirv_words);
 static void slang_pass_set_blob(struct slang_pass *pass,
       VkShaderStageFlags stage, struct slang_blob *blob);
-static bool slang_pass_build(struct slang_pass *pass);
 static bool slang_pass_build_layout(struct slang_pass *pass);
 static bool slang_pass_init_pipeline(struct slang_pass *pass);
 static bool slang_pass_init_feedback(struct slang_pass *pass);
@@ -1075,7 +1079,8 @@ struct vulkan_filter_chain
    struct slang_framebuffer **original_history;
    size_t num_history;
    bool require_clear;
-   bool luts_unrecorded;  /* a lent preset's, staged */
+   bool luts_unrecorded;  /* a deferred load's, staged */
+   bool luts_read;        /* vulkan_filter_chain_read_luts() ran */
    /* A frame's final pass was drawn since the passes were built. */
    bool drawn;
    /* See vulkan_filter_chain_create_info. */
@@ -1152,7 +1157,8 @@ static bool slang_chain_check_last_pass(struct vulkan_filter_chain *chain,
 }
 
 static bool slang_chain_compile_full_pass(struct vulkan_filter_chain *chain,
-      unsigned pass_idx, enum glslang_filter_chain_filter default_filter);
+      unsigned pass_idx, enum glslang_filter_chain_filter default_filter,
+      void *include_cache);
 static bool slang_chain_finalize(struct vulkan_filter_chain *chain);
 static bool slang_chain_update_swapchain_info(
       struct vulkan_filter_chain *chain,
@@ -1674,7 +1680,7 @@ static bool vulkan_filter_chain_load_luts(
    return true;
 }
 
-/* The LUTs @read marks that a lent chain has not loaded: made from the
+/* The LUTs @read marks that the chain has not loaded: made from the
  * images vulkan_filter_chain_read_luts() read and staged, for the first
  * frame that draws the chain to record, so its finalize reads no file,
  * submits and waits for nothing */
@@ -1735,7 +1741,7 @@ static bool slang_chain_load_luts(vulkan_filter_chain *chain)
     * than submitting a second upload and waiting for it here. */
    if (chain->common.frame_planar)
       return false;
-   if (chain->common.preset_lent)
+   if (chain->luts_read)
       return slang_chain_stage_luts(chain, read);
 
 
@@ -1989,8 +1995,10 @@ static void slang_chain_notify_sync_index(struct vulkan_filter_chain *chain,
       slang_pass_notify_sync_index(chain->passes[i], index);
 }
 
-/* Compatible render passes retain pipelines, history and feedback. Sync
- * resources grow as needed; viewport-dependent framebuffers resize on draw.
+/* Another target remakes the final pass's pipeline alone: the other
+ * passes draw into their own framebuffers. Pipelines, history and feedback
+ * are kept; sync resources grow as needed; viewport-dependent framebuffers
+ * resize on draw.
  * RETROARCH_VULKAN_REBUILD_ALL=1 forces a full rebuild for comparison. */
 static bool slang_chain_update_swapchain_info(struct vulkan_filter_chain *chain,
       const vulkan_filter_chain_swapchain_info info)
@@ -2006,10 +2014,11 @@ static bool slang_chain_update_swapchain_info(struct vulkan_filter_chain *chain,
 
    if (     !rebuild_all
          && chain->pass_count
-         && chain->alias_initialized
-         && chain->swapchain_info.render_pass == info.render_pass
-         && chain->swapchain_info.format      == info.format)
+         && chain->alias_initialized)
    {
+      bool target_changed =
+            chain->swapchain_info.render_pass != info.render_pass
+         || chain->swapchain_info.format      != info.format;
       for (i = 0; i < chain->pass_count; i++)
          if (chain->passes[i]->pipeline == VK_NULL_HANDLE)
             break;
@@ -2041,8 +2050,21 @@ static bool slang_chain_update_swapchain_info(struct vulkan_filter_chain *chain,
             for (i = 0; i < chain->pass_count; i++)
                chain->passes[i]->sync_index = 0;
          }
+         if (target_changed)
+         {
+            struct slang_pass *last = chain->passes[chain->pass_count - 1];
+            slang_chain_flush(chain);
+            vkDestroyPipeline(last->device, last->pipeline, NULL);
+            last->pipeline              = VK_NULL_HANDLE;
+            last->swapchain_render_pass = info.render_pass;
+            if (!slang_pass_init_pipeline(last))
+               goto rebuild;
+         }
          chain->swapchain_info = info;
-         if (count_changed)
+         if (target_changed)
+            RARCH_DBG("[Vulkan] Shader chain kept: its final pass draws into"
+                  " another target.\n");
+         else if (count_changed)
             RARCH_DBG("[Vulkan] Shader chain kept: the swapchain image count changed.\n");
          else
             RARCH_DBG("[Vulkan] Shader chain kept: the swapchain changed in"
@@ -2655,12 +2677,12 @@ static bool slang_chain_init_feedback(struct vulkan_filter_chain *chain)
       }
       else if (chain->passes[i]->fb_feedback)
       {
-         /* slang_pass_build() no longer deletes fb_feedback, so a pass
+         /* slang_pass_build_layout() keeps fb_feedback, so a pass
           * that stops needing feedback would hold on to a buffer that
           * slang_pass_end_frame() keeps swapping with the live
           * framebuffer, while only the latter is ever resized or
           * re-formatted. Drop it here so the invariant
-          * slang_pass_build() used to guarantee still holds. */
+          * a pass's build once guaranteed still holds. */
          slang_framebuffer_delete(&chain->passes[i]->fb_feedback);
       }
    }
@@ -2891,6 +2913,72 @@ static bool slang_chain_init_ubo(struct vulkan_filter_chain *chain)
    return true;
 }
 
+/* Threads that build a chain's pipelines, the caller's own included.
+ * One on Android, as for the deferred load: untested on its drivers. */
+#if defined(HAVE_THREADS) && !defined(ANDROID)
+#define SLANG_BUILD_THREADS 8
+#endif
+
+#ifdef SLANG_BUILD_THREADS
+struct slang_chain_build
+{
+   struct vulkan_filter_chain *chain;
+   retro_atomic_int_t next;   /* the next pass to take */
+   retro_atomic_int_t failed;
+};
+
+static void slang_chain_build_run(void *data)
+{
+   struct slang_chain_build *b = (struct slang_chain_build*)data;
+   while (!retro_atomic_load_acquire_int(&b->failed))
+   {
+      unsigned i = (unsigned)retro_atomic_fetch_add_int(&b->next, 1);
+      if (i >= b->chain->pass_count)
+         break;
+      if (!slang_pass_init_pipeline(b->chain->passes[i]))
+         retro_atomic_store_release_int(&b->failed, 1);
+   }
+}
+#endif
+
+/* Builds the pipelines of all passes, whose preparation is done. A driver
+ * that has not seen a preset yet compiles each of its shaders here, up to
+ * seconds of work for a large preset, so the passes go side by side. */
+static bool slang_chain_build_pipelines(struct vulkan_filter_chain *chain)
+{
+   unsigned i;
+#ifdef SLANG_BUILD_THREADS
+   struct slang_chain_build b;
+   sthread_t *threads[SLANG_BUILD_THREADS - 1];
+   unsigned started = 0;
+   unsigned wanted  = chain->pass_count > 1
+      ? cpu_features_get_core_amount() : 1;
+
+   if (wanted > chain->pass_count)
+      wanted = chain->pass_count;
+   if (wanted > SLANG_BUILD_THREADS)
+      wanted = SLANG_BUILD_THREADS;
+
+   b.chain = chain;
+   retro_atomic_int_init(&b.next, 0);
+   retro_atomic_int_init(&b.failed, 0);
+
+   /* A thread that does not start leaves its passes to the others */
+   while (started + 1 < wanted
+         && (threads[started] = sthread_create(slang_chain_build_run, &b)))
+      started++;
+   slang_chain_build_run(&b);
+   for (i = 0; i < started; i++)
+      sthread_join(threads[i]);
+   return !retro_atomic_load_acquire_int(&b.failed);
+#else
+   for (i = 0; i < chain->pass_count; i++)
+      if (!slang_pass_init_pipeline(chain->passes[i]))
+         return false;
+   return true;
+#endif
+}
+
 static bool slang_chain_init(struct vulkan_filter_chain *chain)
 {
    unsigned i;
@@ -2910,9 +2998,11 @@ static bool slang_chain_init(struct vulkan_filter_chain *chain)
       source_dims = slang_pass_set_pass_info(chain->passes[i],
             chain->max_input_size_dims, source_dims,
             chain->swapchain_info, chain->pass_info[i]);
-      if (!slang_pass_build(chain->passes[i]))
+      if (!slang_pass_build_layout(chain->passes[i]))
          return false;
    }
+   if (!slang_chain_build_pipelines(chain))
+      return false;
 
    /* require_clear is deliberately not cleared here. A rebuild can land
     * before the first frame has consumed a pending clear (loading a
@@ -2968,7 +3058,7 @@ static bool slang_chain_init_single_pass(struct vulkan_filter_chain *chain,
 
 static bool slang_chain_compile_full_pass(struct vulkan_filter_chain *chain,
       unsigned pass_idx,
-      glslang_filter_chain_filter default_filter)
+      glslang_filter_chain_filter default_filter, void *include_cache)
 {
    size_t j;
    const struct video_shader_pass *pass;
@@ -2997,7 +3087,8 @@ static bool slang_chain_compile_full_pass(struct vulkan_filter_chain *chain,
       ? &shader->pass[pass_idx + 1] : NULL;
 
    /* ---- SPIRV cross-compile (CPU) ---- */
-   if (!glslang_compile_shader(pass->source.path, &output))
+   if (!glslang_compile_shader_cached(pass->source.path, &output,
+            include_cache))
    {
       RARCH_ERR("[Vulkan] Failed to compile shader: \"%s\".\n",
             pass->source.path);
@@ -4416,11 +4507,6 @@ static bool slang_pass_colour_in_place(struct slang_pass *pass)
    (void)pass;
    return false;
 #endif
-}
-
-static bool slang_pass_build(struct slang_pass *pass)
-{
-   return slang_pass_build_layout(pass) && slang_pass_init_pipeline(pass);
 }
 
 /* A fragment stage that can leave a pixel unwritten: OpKill,
@@ -6322,9 +6408,22 @@ vulkan_filter_chain_t *vulkan_filter_chain_create_deferred_lent(
 bool vulkan_filter_chain_prepare_pass(
       vulkan_filter_chain_t *chain,
       unsigned pass_index,
-      glslang_filter_chain_filter filter)
+      glslang_filter_chain_filter filter,
+      void *include_cache)
 {
-   return slang_chain_compile_full_pass(chain, pass_index, filter);
+   return slang_chain_compile_full_pass(chain, pass_index, filter,
+         include_cache);
+}
+
+void vulkan_filter_chain_retarget_unbuilt(
+      vulkan_filter_chain_t *chain,
+      unsigned pass_index,
+      const struct vulkan_filter_chain_swapchain_info *info)
+{
+   if (pass_index + 1 != chain->pass_count)
+      return;
+   chain->passes[pass_index]->swapchain_render_pass = info->render_pass;
+   chain->swapchain_info                            = *info;
 }
 
 bool vulkan_filter_chain_build_pipeline(
@@ -6345,6 +6444,7 @@ bool vulkan_filter_chain_read_luts(vulkan_filter_chain_t *chain)
    struct video_shader *shader = chain->common.shader_preset;
    if (!shader || !chain->common.num_luts)
       return true;
+   chain->luts_read = true;
    memset(read, 0, sizeof(read));
    for (i = 0; i < chain->pass_count; i++)
       slang_reflection_luts_read(&chain->passes[i]->reflection, read,

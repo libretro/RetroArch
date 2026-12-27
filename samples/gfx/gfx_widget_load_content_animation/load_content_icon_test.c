@@ -128,10 +128,19 @@ bool gfx_surface_wants_rgba(void) { return true; }
 enum texture_filter_type gfx_display_texture_filter(void)
 { return (enum texture_filter_type)0; }
 
-bool gfx_animation_push_widget(gfx_animation_ctx_entry_t *e) { (void)e; return true; }
+static unsigned reject_phases;
+static unsigned attempted_phases;
+static bool accept_phase(void)
+{
+   unsigned bit = 1u << p_w_load_content_animation_st.status;
+   attempted_phases |= bit;
+   return !(reject_phases & bit);
+}
+bool gfx_animation_push_widget(gfx_animation_ctx_entry_t *e)
+{ (void)e; return accept_phase(); }
 bool gfx_animation_kill_widget_by_tag(uintptr_t *t) { (void)t; return true; }
-void gfx_animation_timer_start_widget(float *t, gfx_timer_ctx_entry_t *e)
-{ (void)t; (void)e; }
+bool gfx_animation_timer_start_widget(float *t, gfx_timer_ctx_entry_t *e)
+{ (void)t; (void)e; return accept_phase(); }
 int font_driver_get_message_width(void *f, const char *m, size_t l, float s)
 { (void)f; (void)m; (void)s; return (int)l * 8; }
 void gfx_display_blend_begin(gfx_display_ctx_driver_t *d, void *u) { (void)d; (void)u; }
@@ -152,13 +161,29 @@ void gfx_display_draw_quad(gfx_display_t *p, void *d, unsigned vd, int x,
 void gfx_widgets_draw_icon(void *u, void *d, unsigned vd, unsigned id,
       uintptr_t t, float x, float y, float r, float c, float s, float *col)
 { (void)u; (void)d; (void)vd; (void)id; (void)t; (void)x; (void)y; (void)r; (void)c; (void)s; check_tint(col); }
+const char *msg_hash_to_str(enum msg_hash_enums msg)
+{
+   (void)msg;
+   return "Preview";
+}
+static float last_text_y;
+static uint32_t previous_color, last_color;
 static unsigned draws;
+static bool saw_progress;
+static bool saw_prefix;
 void gfx_widgets_draw_text_len(gfx_widget_font_data_t *f, const char *t, size_t len,
       float x, float y, unsigned dims, uint32_t c,
       enum text_alignment a, bool o)
 {
    (void)f; (void)x; (void)y; (void)dims; (void)c; (void)a; (void)o;
    CHECK(len == strlen(t), "draw uses stored byte count");
+   if (!strncmp(t, "100%  xxx", 9))
+      saw_prefix = true;
+   if (!strcmp(t, "RetroArch  100%"))
+      saw_progress = true;
+   previous_color = last_color;
+   last_color = c;
+   last_text_y = y;
    draws++;
 }
 void gfx_widgets_flush_text(unsigned vd, gfx_widget_font_data_t *f)
@@ -243,6 +268,32 @@ int main(void)
          "the owner loads the system's icon");
    gfx_widget_load_content_animation_reset();
 
+   /* Reject successive phases. Each skipped phase must hand control
+    * to the next, releasing the record when even fade-out fails. */
+   {
+      unsigned phase;
+      unsigned expected = 0;
+      for (phase = GFX_WIDGET_LOAD_CONTENT_FADE_IN;
+           phase <= GFX_WIDGET_LOAD_CONTENT_FADE_OUT; phase++)
+      {
+         reject_phases = expected;
+         expected |= 1u << phase;
+         attempted_phases = 0;
+         start_and_apply();
+         CHECK(state->current == &load_content_slot, "sequential load reuses record");
+         CHECK(attempted_phases == expected && (unsigned)state->status == phase,
+               "first accepted transition owns the animation");
+         gfx_widget_load_content_animation_reset();
+      }
+      reject_phases = expected;
+      attempted_phases = 0;
+      start_and_apply();
+      CHECK(attempted_phases == expected && !state->current && !state->icon_texture &&
+            state->status == GFX_WIDGET_LOAD_CONTENT_IDLE, "all transitions refused");
+      CHECK(!retro_atomic_load_relaxed_int(&load_content_slot_busy), "failed start releases slot");
+      reject_phases = 0;
+   }
+
    /* The displayed label is shortened only after the icon lookup. */
    {
       char path[] = "lists/ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz1234.lpl";
@@ -259,6 +310,13 @@ int main(void)
             "long playlist label retains ellipsis");
       gfx_widget_load_content_animation_reset();
       remove(want);
+
+      memcpy(path + 6 + 50, "\xe2\x82\xac", 3);
+      start_and_apply();
+      CHECK(state->current->system_name_len == 53 &&
+            !strcmp(state->current->system_name + 50, "..."),
+            "ellipsis does not split UTF-8");
+      gfx_widget_load_content_animation_reset();
 
       playlist_path = history;
       start_and_apply();
@@ -342,15 +400,26 @@ int main(void)
       memset(title, 'x', sizeof(title) - 1);
       title[sizeof(title) - 1] = 0;
       test_content = title;
+      memcpy(title + 509, "\xe2\x82\xac", 3);
+      start_and_apply();
+      CHECK(state->current->content_name_len == 509 &&
+            strlen(LOAD_CONTENT_TITLE(state->current)) == 509, "title keeps whole characters");
+      gfx_widget_load_content_animation_reset();
+      memset(title + 509, 'x', 3);
+      test_dispwidget.last_video_dims = VIDEO_SCALE_PACK(6000, 720);
       start_and_apply();
       state->p_disp = &display;
       state->status = GFX_WIDGET_LOAD_CONTENT_WAIT;
       info.dims = VIDEO_SCALE_PACK(1280, 720);
+      info.widget_load_title_color = 0xffaa11;
+      info.widget_load_system_color = 0x31aaff;
       CHECK(state->current->content_name_len == 511, "base title is bounded");
       gfx_widget_set_load_content_progress_state(100);
-      CHECK(!strcmp(state->current->content_name + 511, "  100%"), "full suffix");
+      CHECK(!strcmp(LOAD_CONTENT_TITLE(state->current) + 511, "  100%"), "full suffix");
       borrowed = 0;
       gfx_widget_load_content_animation_frame(&info, &test_dispwidget);
+      CHECK(previous_color == 0xffaa11ff && last_color == 0x31aaffff,
+            "independent title and system colors during loading");
       CHECK(borrowed == 7, "steady frame borrows every tint in draw order");
       {
          float scratch[16];
@@ -362,22 +431,70 @@ int main(void)
                "fade preserves gradient and base opacity");
       }
       gfx_widget_set_load_content_progress_state(7);
-      CHECK(!strcmp(state->current->content_name + 511, "  7%"), "shorter suffix");
+      CHECK(!strcmp(LOAD_CONTENT_TITLE(state->current) + 511, "  7%"), "shorter suffix");
       gfx_widget_load_content_animation_frame(&info, &test_dispwidget);
       gfx_widget_set_load_content_progress_state(-1);
-      CHECK(strlen(state->current->content_name) == 511, "hidden suffix restores title");
+      CHECK(strlen(LOAD_CONTENT_TITLE(state->current)) == 511, "hidden suffix restores title");
       gfx_widget_load_content_animation_frame(&info, &test_dispwidget);
       CHECK(draws == 6, "title and system drawn at all three stages");
+      {
+         float top, center;
+         test_dispwidget.last_video_dims = info.dims;
+         gfx_widget_load_content_animation.layout(&test_dispwidget, false, "", NULL);
+         gfx_widget_set_load_content_progress_state(100);
+         gfx_widget_load_content_animation_frame(&info, &test_dispwidget);
+         CHECK(saw_prefix && strlen(LOAD_CONTENT_TITLE(state->current)) == 511,
+               "overflow keeps progress visible before the intact title");
+         test_dispwidget.last_video_dims = VIDEO_SCALE_PACK(6000, 720);
+         gfx_widget_load_content_animation.layout(&test_dispwidget, false, "", NULL);
+         CHECK(!strcmp(LOAD_CONTENT_TITLE(state->current) + 511, "  100%"),
+               "wide resize restores suffix without another progress update");
+         test_dispwidget.last_video_dims = info.dims;
+         gfx_widget_load_content_animation.layout(&test_dispwidget, false, "", NULL);
+         gfx_widget_set_load_content_progress_state(7);
+         CHECK(!strncmp(LOAD_CONTENT_TITLE(state->current) - 4, "7%  x", 5),
+               "short percentage abuts title");
+         gfx_widget_set_load_content_progress_state(-1);
+         info.widget_load_position = 1;
+         gfx_widget_load_content_animation_frame(&info, &test_dispwidget);
+         top = last_text_y;
+         info.widget_load_position = 2;
+         gfx_widget_load_content_animation_frame(&info, &test_dispwidget);
+         center = last_text_y;
+         info.widget_load_position = 3;
+         gfx_widget_load_content_animation_frame(&info, &test_dispwidget);
+         CHECK(top < center && center < last_text_y, "three vertical banner positions");
+         info.widget_load_placing = true;
+         info.widget_preview_sample = 5;
+         info.widget_load_position = 1;
+         gfx_widget_load_content_animation_frame(&info, &test_dispwidget);
+         CHECK(previous_color == 0xffaa11ff && last_color == 0x31aaffff,
+               "preview uses the same title and system colors");
+         CHECK(saw_progress, "preview draws selected percentage");
+         CHECK(last_text_y == top + 60.0f, "top preview clears toolbar");
+         CHECK(state->status == GFX_WIDGET_LOAD_CONTENT_WAIT &&
+               strlen(LOAD_CONTENT_TITLE(state->current)) == 511, "preview preserves live title and phase");
+         info.widget_load_placing = false;
+      }
       gfx_widget_set_load_content_progress_state(80);
       CHECK(gfx_widget_start_load_content_animation(), "queue replacement");
+      CHECK(load_content_pending != state->current, "replacement owns independent storage");
       gfx_widget_load_content_animation_apply_pending();
       CHECK(state->current && state->progress == -1, "replacement resets progress");
+      gfx_widget_set_load_content_progress(73);
+      CHECK(gfx_widget_start_load_content_animation(), "superseded start");
+      gfx_widget_set_load_content_progress(99);
+      CHECK(gfx_widget_start_load_content_animation(), "latest start");
+      gfx_widget_set_load_content_progress(0);
+      gfx_widget_load_content_animation_apply_pending();
+      CHECK(state->current && state->progress == 0, "zero follows latest start");
       CHECK(gfx_widget_start_load_content_animation(), "queue pending start");
    }
 
    gfx_widget_set_load_content_progress(42);
    gfx_widget_load_content_animation.free();
    CHECK(!state->current, "teardown releases the active start");
+   CHECK(!retro_atomic_load_relaxed_int(&load_content_slot_busy), "teardown releases slot");
    RMDIR(png);
    RMDIR(root);
 

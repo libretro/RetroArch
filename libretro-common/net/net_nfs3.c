@@ -261,6 +261,7 @@ struct rnfs_ctx
    unsigned behinds;
    uint32_t behind_slots;           /* the slots in use */
    uint8_t  behind_failed;
+   uint8_t  answered;               /* the call that failed was, with no result */
    unsigned unanswered;             /* rnfs_get_unanswered()'s */
    /* rnfs_put_begin()'s, for rnfs_put_end() */
    uint8_t  no_put;                 /* this server does not */
@@ -757,6 +758,7 @@ static int rnfs_rpc_recv(struct rnfs_ctx *c, int fd, uint32_t *xid_out, struct x
            | ((uint32_t)hdr[2] << 8) | hdr[3];
       if (rlen + frag > c->buf_size)
       {
+         c->answered = 1;
          rnfs_err(c, "reply too large");
          return -1;
       }
@@ -772,7 +774,10 @@ static int rnfs_rpc_recv(struct rnfs_ctx *c, int fd, uint32_t *xid_out, struct x
    }
 
    reply->p = c->rx; reply->end = c->rx + rlen; reply->fail = 0;
-   return rnfs_rpc_reply(c, xid_out, reply);
+   if (rnfs_rpc_reply(c, xid_out, reply) == 0)
+      return 0;
+   c->answered = 1;
+   return -1;
 }
 
 static void rnfs_drop(struct rnfs_ctx *c);
@@ -781,6 +786,7 @@ static int rnfs_rpc(struct rnfs_ctx *c, int fd, uint32_t prog, uint32_t vers,
       uint32_t proc, const uint8_t *args, size_t args_len, struct xdr *reply)
 {
    uint32_t xid, got;
+   c->answered = 0;
    if (rnfs_rpc_send(c, fd, prog, vers, proc, args, args_len, &xid) != 0)
       goto fail;
    do
@@ -794,10 +800,9 @@ fail:
     * arriving late would answer the next call. The next call dials
     * afresh. */
    if (fd == c->fd)
-   {
       rnfs_drop(c);
+   if (!c->answered)
       c->unanswered++;
-   }
    return -1;
 }
 
@@ -985,9 +990,11 @@ static const uint8_t *nfs4_ops_hold(struct rnfs_ctx *c, const uint8_t *ops,
 /* One COMPOUND: @ops is the body after tag / minorversion / numops.
  * The reply is positioned after the tag and numres - and, in a session,
  * after the SEQUENCE result, so callers read their own results the same
- * in every minor version with nfs4_res(). */
-static int nfs4_compound(struct rnfs_ctx *c, const uint8_t *ops, size_t ops_len,
-      unsigned nops, struct xdr *reply)
+ * in every minor version with nfs4_res(). One that is put off is asked
+ * for again if that was by one of the first @until operations: whatever
+ * those after them come after has been done. */
+static int nfs4_compound_until(struct rnfs_ctx *c, const uint8_t *ops,
+      size_t ops_len, unsigned nops, unsigned until, struct xdr *reply)
 {
    /* NFS4ERR_GRACE while the server recovers after a restart and
     * NFS4ERR_DELAY are "ask again shortly", not failures: the request
@@ -1010,6 +1017,7 @@ static int nfs4_compound(struct rnfs_ctx *c, const uint8_t *ops, size_t ops_len,
    }
    for (;;)
    {
+      unsigned numres;
       int      sequenced = nfs4_sequenced(c, ops);
       int      in_place  = ops == nfs4_ops_place(c)
          && sequenced == (c->have_session != 0);
@@ -1038,7 +1046,7 @@ static int nfs4_compound(struct rnfs_ctx *c, const uint8_t *ops, size_t ops_len,
          goto done;
       c->status = xdr_get_u32(reply);   /* overall status */
       xdr_get_opaque(reply, &tl);       /* tag */
-      xdr_get_u32(reply);               /* numres */
+      numres = xdr_get_u32(reply);
       if (sequenced)
          sst = nfs4_sequence_res(reply, c, 0);
 
@@ -1054,7 +1062,8 @@ static int nfs4_compound(struct rnfs_ctx *c, const uint8_t *ops, size_t ops_len,
             goto done;
          continue;
       }
-      if ((c->status == NFS4ERR_GRACE || c->status == NFS4ERR_DELAY) && tries--)
+      if (     (c->status == NFS4ERR_GRACE || c->status == NFS4ERR_DELAY)
+            && numres <= until + (sequenced ? 1 : 0) && tries--)
       {
          nfs4_wait_ms(1000);
          continue;
@@ -1065,6 +1074,12 @@ static int nfs4_compound(struct rnfs_ctx *c, const uint8_t *ops, size_t ops_len,
 done:
    free(held);
    return ret;
+}
+
+static int nfs4_compound(struct rnfs_ctx *c, const uint8_t *ops, size_t ops_len,
+      unsigned nops, struct xdr *reply)
+{
+   return nfs4_compound_until(c, ops, ops_len, nops, nops, reply);
 }
 
 /* Next result: its status, positioned at the body. A reply that
@@ -2090,35 +2105,59 @@ static int nfs4_dirop(struct rnfs_ctx *c, int mkdir, const char *path)
    return 0;
 }
 
-/* RENAME, or LINK of a file under a second name */
-static int nfs4_rename(struct rnfs_ctx *c, const char *from, const char *to,
-      int link)
+/* What nfs4_rename() works in: too much for a console thread's stack */
+struct nfs4_rename_buf
 {
-   struct nfs4_where fw, tw;
-   uint8_t ops[2 * NFS4_WHERE_SIZE + 600];
+   struct nfs4_where from;
+   struct nfs4_where to;
+   uint8_t           ops[2 * NFS4_WHERE_SIZE + 600];
+};
+
+static int nfs4_rename_in(struct rnfs_ctx *c, struct nfs4_rename_buf *b,
+      const char *from, const char *to, int link)
+{
    struct xdr x, r;
-   if (     nfs4_find(c, &fw, from, !link) != 0 || (!link && !fw.last[0])
-         || nfs4_find(c, &tw, to, 1) != 0 || !tw.last[0])
+   if (     nfs4_find(c, &b->from, from, !link) != 0
+         || (!link && !b->from.last[0])
+         || nfs4_find(c, &b->to, to, 1) != 0 || !b->to.last[0])
       return -1;
    /* saved fh = source dir, or the file to link; current fh = target dir */
-   x.p = ops; x.end = ops + sizeof(ops); x.fail = 0;
-   nfs4_put_where(&x, &fw);
+   x.p = b->ops; x.end = b->ops + sizeof(b->ops); x.fail = 0;
+   nfs4_put_where(&x, &b->from);
    xdr_u32(&x, OP_SAVEFH);
-   nfs4_put_where(&x, &tw);
+   nfs4_put_where(&x, &b->to);
    xdr_u32(&x, link ? OP_LINK : OP_RENAME);
    if (!link)
-      xdr_string(&x, fw.last);
-   xdr_string(&x, tw.last);
-   if (x.fail || nfs4_compound(c, ops, (size_t)(x.p - ops), fw.n + tw.n + 4, &r) != 0
-         || nfs4_where_res(c, &r, &fw) != 0)
+      xdr_string(&x, b->from.last);
+   xdr_string(&x, b->to.last);
+   if (     x.fail
+         || nfs4_compound(c, b->ops, (size_t)(x.p - b->ops),
+               b->from.n + b->to.n + 4, &r) != 0
+         || nfs4_where_res(c, &r, &b->from) != 0)
       return -1;
-   if (     nfs4_res(&r) != NFS3_OK || nfs4_where_res(c, &r, &tw) != 0
+   if (     nfs4_res(&r) != NFS3_OK || nfs4_where_res(c, &r, &b->to) != 0
          || nfs4_res(&r) != NFS3_OK)
    {
       rnfs_err(c, link ? "link failed" : "rename failed");
       return -1;
    }
    return 0;
+}
+
+/* RENAME, or LINK of a file under a second name */
+static int nfs4_rename(struct rnfs_ctx *c, const char *from, const char *to,
+      int link)
+{
+   int ret;
+   struct nfs4_rename_buf *b = (struct nfs4_rename_buf*)malloc(sizeof(*b));
+   if (!b)
+   {
+      rnfs_err(c, "out of memory");
+      return -1;
+   }
+   ret = nfs4_rename_in(c, b, from, to, link);
+   free(b);
+   return ret;
 }
 
 static const struct rnfs_fh *rnfs_dcache_get(struct rnfs_ctx *c, const char *key);
@@ -2135,12 +2174,14 @@ static void nfs4_skip_change(struct xdr *r)
 /* As rnfs_replace_same(), or with no @from as rnfs_remove_same(), @keep
  * being its @aside. The names but for @to are in the directory @dir. One
  * COMPOUND: the lock is made, the file looked at (VERIFY, which stops it
- * all when it is another), and once that is done the lock removed. */
-static int nfs4_if_same(struct rnfs_ctx *c, const struct rnfs_fh *dir,
+ * all when it is another), and once that is done the lock removed. @ops
+ * holds NFS4_IF_SAME_SIZE bytes. */
+#define NFS4_IF_SAME_SIZE (4 * (NFS3_FHSIZE + 8) + 6 * 264 + 160)
+static int nfs4_if_same(struct rnfs_ctx *c, uint8_t *ops,
+      const struct rnfs_fh *dir,
       const char *from, const char *name, const char *keep,
       const char *lock, const struct rnfs_stat *was)
 {
-   uint8_t           ops[4 * (NFS3_FHSIZE + 8) + 6 * 264 + 160];
    struct xdr        x, r;
    struct xdr        end;
    unsigned          n      = 7;
@@ -2148,7 +2189,7 @@ static int nfs4_if_same(struct rnfs_ctx *c, const struct rnfs_fh *dir,
    int               ret    = -1;
    int               linked = 0;
 
-   x.p = ops; x.end = ops + sizeof(ops); x.fail = 0;
+   x.p = ops; x.end = ops + NFS4_IF_SAME_SIZE; x.fail = 0;
    nfs4_put_fh(&x, dir);
    nfs4_put_mkdir(&x, lock);
    nfs4_put_fh(&x, dir);
@@ -2184,7 +2225,8 @@ static int nfs4_if_same(struct rnfs_ctx *c, const struct rnfs_fh *dir,
       n++;
    }
    nfs4_put_remove(&x, lock);
-   if (x.fail || nfs4_compound(c, ops, (size_t)(x.p - ops), n, &r) != 0)
+   /* Once the lock is made it is not to be made again */
+   if (x.fail || nfs4_compound_until(c, ops, (size_t)(x.p - ops), n, 2, &r) != 0)
       return -1;
    if (c->status == NFS3_OK)
       return 0;
@@ -2242,16 +2284,53 @@ last:
    if (status == NFS3ERR_NOENT)
       status = NFS3ERR_IO;
 unlock:
-   end.p = ops; end.end = ops + sizeof(ops); end.fail = 0;
+   end.p = ops; end.end = ops + NFS4_IF_SAME_SIZE; end.fail = 0;
    nfs4_put_fh(&end, dir);
    nfs4_put_remove(&end, lock);
    if (linked)
       nfs4_put_remove(&end, keep);
    nfs4_compound(c, ops, (size_t)(end.p - ops), linked ? 3 : 2, &r);
+   if (ret == 1 && (status == NFS4ERR_GRACE || status == NFS4ERR_DELAY))
+      ret    = -1;
    c->status = ret == 0 ? NFS3_OK : status;
    if (ret != 0)
       rnfs_err(c, "not replaced");
    return ret;
+}
+
+/* As rnfs_place_new(), the names being in the directory @dir. @ops as for
+ * nfs4_if_same() */
+static int nfs4_if_none(struct rnfs_ctx *c, uint8_t *ops,
+      const struct rnfs_fh *dir, const char *from, const char *name)
+{
+   struct xdr x, r;
+   unsigned   i;
+
+   x.p = ops; x.end = ops + NFS4_IF_SAME_SIZE; x.fail = 0;
+   nfs4_put_fh(&x, dir);
+   xdr_u32(&x, OP_LOOKUP);
+   xdr_string(&x, from);
+   xdr_u32(&x, OP_SAVEFH);
+   nfs4_put_fh(&x, dir);
+   xdr_u32(&x, OP_LINK);
+   xdr_string(&x, name);
+   nfs4_put_remove(&x, from);
+   /* Once the link is made it is not to be made again */
+   if (x.fail || nfs4_compound_until(c, ops, (size_t)(x.p - ops), 6, 5, &r) != 0)
+      return -1;
+   if (c->status == NFS3_OK)
+      return 0;
+   for (i = 0; i < 5; i++)
+   {
+      if (nfs4_res(&r) == NFS3_OK)
+         continue;
+      rnfs_err(c, "link failed");
+      /* Of the link itself: that there are none is for rnfs_link() to say */
+      return i == 4 && c->status != RNFS_STATUS_EXIST
+         && c->status != NFS4ERR_GRACE && c->status != NFS4ERR_DELAY ? 1 : -1;
+   }
+   c->status = NFS3_OK;
+   return 2;
 }
 
 /* The name of @path in the directory that is the first @dir octets of @to,
@@ -2263,7 +2342,7 @@ static const char *nfs4_beside(const char *path, const char *to, size_t dir)
 }
 
 /* Those with the directory's handle, which is kept: the way there is not
- * asked for with every file */
+ * asked for with every file. With no @was, there is to be none at @to. */
 static int nfs4_same(struct rnfs_ctx *c, const char *from, const char *to,
       const char *keep, const char *lock, const struct rnfs_stat *was)
 {
@@ -2271,35 +2350,59 @@ static int nfs4_same(struct rnfs_ctx *c, const char *from, const char *to,
    const char *slash = strrchr(to, '/');
    size_t      dir   = slash ? (size_t)(slash + 1 - to) : 0;
    const char *name  = nfs4_beside(to, to, dir);
+   unsigned    tries = 15;
    int         again;
+   int         ret;
+   uint8_t    *ops;
 
    /* 11 at most, and a SEQUENCE */
    if (     !name || dir >= sizeof(key) || (c->have_session && c->max_ops < 12)
          || (from && !(from = nfs4_beside(from, to, dir)))
          || (keep && !(keep = nfs4_beside(keep, to, dir)))
-         || !(lock = nfs4_beside(lock, to, dir)))
+         || (was && !(lock = nfs4_beside(lock, to, dir))))
       return 1;
+   if (!(ops = (uint8_t*)malloc(NFS4_IF_SAME_SIZE)))
+   {
+      rnfs_err(c, "out of memory");
+      return -1;
+   }
    memcpy(key, to, dir);
    key[dir] = '\0';
    for (again = 0; ; again++)
    {
       const struct rnfs_fh *known = rnfs_dcache_get(c, key);
       struct rnfs_fh        fh;
-      int                   ret;
       if (known)
          fh = *known;
       else
       {
          if (nfs4_walk(c, key, &fh, NULL, 0, NULL, 0) != 0)
-            return -1;
+         {
+            ret = -1;
+            break;
+         }
          rnfs_dcache_put(c, key, &fh);
       }
-      ret = nfs4_if_same(c, &fh, from, name, keep, lock, was);
+      if (!was)
+         ret = nfs4_if_none(c, ops, &fh, from, name);
+      else
+         ret = nfs4_if_same(c, ops, &fh, from, name, keep, lock, was);
+      /* put off after the lock was made, which is gone again: from the
+       * start, as nfs4_compound() does */
+      while (  was && ret == -1 && tries
+            && (c->status == NFS4ERR_GRACE || c->status == NFS4ERR_DELAY))
+      {
+         tries--;
+         nfs4_wait_ms(1000);
+         ret = nfs4_if_same(c, ops, &fh, from, name, keep, lock, was);
+      }
       if (     ret != -1 || !known || again
             || (c->status != NFS3ERR_STALE && c->status != NFS3ERR_BADHANDLE))
-         return ret;
+         break;
       rnfs_dcache_flush(c);
    }
+   free(ops);
+   return ret;
 }
 
 /* The rest of a READDIR reply at @r: its cookie verifier, then the
@@ -4297,6 +4400,13 @@ int rnfs_replace_same(struct rnfs_ctx *c, const char *from, const char *to,
    if (c->version != 4)
       return 1;
    return rnfs_ready(c) == 0 ? nfs4_same(c, from, to, keep, lock, was) : -1;
+}
+
+int rnfs_place_new(struct rnfs_ctx *c, const char *from, const char *to)
+{
+   if (c->version != 4)
+      return 1;
+   return rnfs_ready(c) == 0 ? nfs4_same(c, from, to, NULL, NULL, NULL) : -1;
 }
 
 int rnfs_remove_same(struct rnfs_ctx *c, const char *path,

@@ -25,7 +25,7 @@ LDFLAGS += -lpthread
 # rthreads.c uses clock_gettime + CLOCK_REALTIME on Linux glibc; on
 # older glibc those live in -lrt.  Harmless on newer glibc.  MinGW has
 # no librt, so it is left out when the compiler targets Windows.
-LDFLAGS += $(if $(findstring mingw,$(shell $(CC) -dumpmachine)),,-lrt)
+LDFLAGS += $(LIBRT)
 
 ifneq ($(SANITIZER),)
    CFLAGS  := -fsanitize=$(SANITIZER) -fno-omit-frame-pointer $(CFLAGS)

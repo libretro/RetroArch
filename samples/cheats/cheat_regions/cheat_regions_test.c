@@ -29,6 +29,7 @@ bool core_get_memory(retro_ctx_memory_info_t *info) { (void)info; return false; 
 bool core_get_system_info(struct retro_system_info *info) { (void)info; return false; }
 bool core_set_cheat(retro_ctx_cheat_info_t *info) { (void)info; return true; }
 bool core_reset_cheat(void) { return true; }
+void core_state_changed(void) { }
 retro_time_t cpu_features_get_time_usec(void) { return 0; }
 /* No SIMD reported: the search scans with its baseline path here;
  * samples/cheats/cheat_search runs the wider ones. */

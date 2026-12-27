@@ -188,11 +188,22 @@ static INLINE raac_v raac_v_mul(raac_v a, raac_v b)
 static INLINE raac_v raac_v_set4(float a, float b, float c, float e)
 { raac_v v; v.f[0] = a; v.f[1] = b; v.f[2] = c; v.f[3] = e; return v; }
 #define RAAC_SET1(x)     raac_v_set4((x), (x), (x), (x))
-#define RAAC_REV(v)      raac_v_set4((v).f[3], (v).f[2], (v).f[1], (v).f[0])
-#define RAAC_ZIPLO(a, b) raac_v_set4((a).f[0], (b).f[0], (a).f[1], (b).f[1])
-#define RAAC_ZIPHI(a, b) raac_v_set4((a).f[2], (b).f[2], (a).f[3], (b).f[3])
-#define RAAC_EVEN(a, b) raac_v_set4((a).f[0], (a).f[2], (b).f[0], (b).f[2])
-#define RAAC_ODD(a, b)  raac_v_set4((a).f[1], (a).f[3], (b).f[1], (b).f[3])
+/* Functions, as C89 has no subscript into what another one returns */
+static INLINE raac_v raac_v_rev(raac_v v)
+{ return raac_v_set4(v.f[3], v.f[2], v.f[1], v.f[0]); }
+static INLINE raac_v raac_v_ziplo(raac_v a, raac_v b)
+{ return raac_v_set4(a.f[0], b.f[0], a.f[1], b.f[1]); }
+static INLINE raac_v raac_v_ziphi(raac_v a, raac_v b)
+{ return raac_v_set4(a.f[2], b.f[2], a.f[3], b.f[3]); }
+static INLINE raac_v raac_v_even(raac_v a, raac_v b)
+{ return raac_v_set4(a.f[0], a.f[2], b.f[0], b.f[2]); }
+static INLINE raac_v raac_v_odd(raac_v a, raac_v b)
+{ return raac_v_set4(a.f[1], a.f[3], b.f[1], b.f[3]); }
+#define RAAC_REV(v)      raac_v_rev(v)
+#define RAAC_ZIPLO(a, b) raac_v_ziplo((a), (b))
+#define RAAC_ZIPHI(a, b) raac_v_ziphi((a), (b))
+#define RAAC_EVEN(a, b)  raac_v_even((a), (b))
+#define RAAC_ODD(a, b)   raac_v_odd((a), (b))
 #endif
 #ifdef RAAC_SBR_TRACE
 #include <stdio.h>

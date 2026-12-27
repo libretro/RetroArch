@@ -93,9 +93,12 @@ static void view_check(const pad_connection_interface_t *ifc, void *dev)
    ifc->get_buttons(dev, &bits);
    if (memcmp(&bits, &v->buttons, sizeof(bits)))
       view_bad++;
-   for (k = 0; k < 32; k++)
+   /* Home/PS is also exposed as the menu toggle above the first word. */
+   for (k = 0; k < 256; k++)
       if (!!ifc->button(dev, (uint16_t)k) != !!BIT256_GET(v->buttons, k))
          view_bad++;
+   if (ifc->button(dev, 256) || ifc->button(dev, NO_BTN))
+      view_bad++;
    for (k = 0; k < INPUT_PAD_VIEW_AXES; k++)
       if (ifc->get_axis(dev, k) != v->axes[k])
          view_bad++;
@@ -3258,6 +3261,14 @@ int main(void)
    stub_hid.set_report   = stub_set_report;
    test_hid_state();
    test_pad_lifetime();
+   {
+      input_bits_t bits;
+      input_bits_t empty;
+      memset(&bits, 0xff, sizeof(bits));
+      BIT256_CLEAR_ALL(empty);
+      pad_connection_ps4.get_buttons(NULL, &bits);
+      CHECK(!memcmp(&bits, &empty, sizeof(bits)), "ps4: stale buttons without a pad");
+   }
    test_ps4();
    test_wiiugca();
    test_xid();

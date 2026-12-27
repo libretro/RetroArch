@@ -20,8 +20,17 @@
 #define RPYROWAVE_SHADER_DXBC_ONLY
 #endif
 #endif
+/* Metal's own binary; source where a device's library is not taken, as
+ * gfx/drivers/metal.m has it. */
 #if defined(HAVE_METAL)
+#include <TargetConditionals.h>
+#if TARGET_OS_SIMULATOR || (defined(TARGET_OS_MACCATALYST) && TARGET_OS_MACCATALYST)
 #define RPYROWAVE_SHADER_METAL
+#elif TARGET_OS_OSX
+#define RPYROWAVE_SHADER_AIR_MACOS
+#else
+#define RPYROWAVE_SHADER_AIR_IOS
+#endif
 #endif
 #include "../libretro-common/formats/pyrowave/shaders/rpyrowave_shaders.h"
 
@@ -51,6 +60,9 @@ static const record_pyrowave_builtin_shader_t record_pyrowave_builtin_shaders[] 
 #ifdef RPYROWAVE_SHADER_METAL
    PYROWAVE_TEXT(color, ".metal", metal), PYROWAVE_TEXT(dwt, ".metal", metal), PYROWAVE_TEXT(packet, ".metal", metal),
 #endif
+#if defined(RPYROWAVE_SHADER_AIR_MACOS) || defined(RPYROWAVE_SHADER_AIR_IOS)
+   PYROWAVE_BINARY(color, ".metal", air), PYROWAVE_BINARY(dwt, ".metal", air), PYROWAVE_BINARY(packet, ".metal", air),
+#endif
    { NULL, NULL, 0 }
 };
 #undef PYROWAVE_TEXT
@@ -60,6 +72,8 @@ static const record_pyrowave_builtin_shader_t record_pyrowave_builtin_shaders[] 
 #undef RPYROWAVE_SHADER_D3D
 #undef RPYROWAVE_SHADER_DXBC_ONLY
 #undef RPYROWAVE_SHADER_METAL
+#undef RPYROWAVE_SHADER_AIR_MACOS
+#undef RPYROWAVE_SHADER_AIR_IOS
 
 static const record_pyrowave_builtin_shader_t *record_pyrowave_builtin_find(const char *name)
 {

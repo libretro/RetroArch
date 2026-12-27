@@ -17,7 +17,8 @@ SOURCES_C := \
 	$(CORE_DIR)/audio/drivers_resampler/cc_resampler.c \
 	$(LIBRETRO_COMM_DIR)/memmap/memalign.c \
 	$(LIBRETRO_COMM_DIR)/compat/compat_strl.c \
-	$(LIBRETRO_COMM_DIR)/features/features_cpu.c
+	$(LIBRETRO_COMM_DIR)/features/features_cpu.c \
+	$(LIBRETRO_COMM_DIR)/time/rtime.c
 
 CFLAGS += -Wall $(INCDIRS) -D_GNU_SOURCE
 LDFLAGS += -lm

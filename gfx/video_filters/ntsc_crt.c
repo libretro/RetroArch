@@ -147,7 +147,8 @@
 
 struct NTSC_SETTINGS {
     const unsigned char *data; /* image data */
-    int format;     /* pix format (one of the CRT_PIX_FORMATs) */
+    size_t pitch;
+    unsigned format; /* softfilter input format */
     int w, h;       /* width and height of image */
     int raw;        /* 0 = scale image to fit monitor, 1 = don't scale */
     int as_color;   /* 0 = monochrome, 1 = full color */
@@ -919,8 +920,7 @@ struct crt_lanes {
 
 /* One frame's encoding parameters, from crt_modulate_begin, for
  * crt_modulate_lines: the active area, levels, filter coefficients,
- * carrier phases and each sample's source column (col) and its byte
- * offset in an RGB row (col3). */
+ * carrier phases and each sample's source column. */
 struct crt_mod_frame {
     int destw, desth;
     int xo, yo;
@@ -929,7 +929,6 @@ struct crt_mod_frame {
     int field_offset;
     int modI[4], modQ[4];
     int col[AV_LEN];
-    int col3[AV_LEN];
 };
 
 /* The encoder's lanes: one source row per lane, converted to Y, I and Q
@@ -941,6 +940,29 @@ struct crt_mod_lanes {
     int *y, *i, *q;
     int *out;
 };
+
+/* The source is lent until all packets finish. */
+static void crt_source_rgb(const unsigned char *row, unsigned x,
+        unsigned format, int *r, int *g, int *b)
+{
+    if (format == SOFTFILTER_FMT_XRGB8888) {
+        uint32_t c;
+        memcpy(&c, row + (size_t)x * 4, sizeof(c));
+        *r = (c >> 16) & 255;
+        *g = (c >> 8) & 255;
+        *b = c & 255;
+    } else {
+        uint16_t c;
+        int red, green, blue;
+        memcpy(&c, row + (size_t)x * 2, sizeof(c));
+        red = c >> 11;
+        green = (c >> 5) & 63;
+        blue = c & 31;
+        *r = (red << 3) | (red >> 2);
+        *g = (green << 2) | (green >> 4);
+        *b = (blue << 3) | (blue >> 2);
+    }
+}
 
 #ifdef CRT_HAVE_LANES
 
@@ -1096,8 +1118,8 @@ static void crt_decode_lanes(struct CRT *v, const int *idx,
     hY  = ADD(hY, SRAI(MUL(SUB(fy, hY), vcY), CRT_MOD_EXP_P)); \
     hI  = ADD(hI, SRAI(MUL(SUB(fi, hI), vcI), CRT_MOD_EXP_P)); \
     hQ  = ADD(hQ, SRAI(MUL(SUB(fq, hQ), vcQ), CRT_MOD_EXP_P)); \
-    ire = ADD(vblack, SRAI(MUL(ADD(ADD(hY, SRAI(MUL(hI, mi[xoff]), 4)), \
-                                   SRAI(MUL(hQ, mq[xoff]), 4)), \
+    ire = ADD(vblack, SRAI(MUL(ADD(ADD(hY, SRAI(MUL(hI, mi), 4)), \
+                                   SRAI(MUL(hQ, mq), 4)), \
                                vwhite), 10)); \
     ire = MIN(MAX(ire, vlo), vhi)
 
@@ -1117,19 +1139,16 @@ static void crt_mod_pass_avx2(const int *ty, const int *ti, const int *tq,
     const __m256i vwhite = _mm256_set1_epi32(white);
     const __m256i vlo = _mm256_setzero_si256();
     const __m256i vhi = _mm256_set1_epi32(110);
-    __m256i mi[4], mq[4];
     __m256i hY = vlo, hI = vlo, hQ = vlo;
-    int x, m;
-    for (m = 0; m < 4; m++) {
-        mi[m] = _mm256_set1_epi32(modI[m]);
-        mq[m] = _mm256_set1_epi32(modQ[m]);
-    }
+    int x;
     for (x = 0; x < destw; x++) {
         size_t c   = (size_t)colc[x] * 8;
         __m256i fy = _mm256_loadu_si256((const __m256i*)(ty + c));
         __m256i fi = _mm256_loadu_si256((const __m256i*)(ti + c));
         __m256i fq = _mm256_loadu_si256((const __m256i*)(tq + c));
         int xoff   = (x + xo) & 3;
+        __m256i mi = _mm256_set1_epi32(modI[xoff]);
+        __m256i mq = _mm256_set1_epi32(modQ[xoff]);
         __m256i ire;
         CRT_MOD_STEP_V(CRT_A2_ADD, CRT_A2_SUB, CRT_A2_MUL, CRT_A2_SRAI,
                 CRT_A2_MIN, CRT_A2_MAX);
@@ -1155,19 +1174,16 @@ static void crt_mod_pass_avx512(const int *ty, const int *ti, const int *tq,
     const __m512i vwhite = _mm512_set1_epi32(white);
     const __m512i vlo = _mm512_setzero_si512();
     const __m512i vhi = _mm512_set1_epi32(110);
-    __m512i mi[4], mq[4];
     __m512i hY = vlo, hI = vlo, hQ = vlo;
-    int x, m;
-    for (m = 0; m < 4; m++) {
-        mi[m] = _mm512_set1_epi32(modI[m]);
-        mq[m] = _mm512_set1_epi32(modQ[m]);
-    }
+    int x;
     for (x = 0; x < destw; x++) {
         size_t c   = (size_t)colc[x] * 16;
         __m512i fy = _mm512_loadu_si512((const void*)(ty + c));
         __m512i fi = _mm512_loadu_si512((const void*)(ti + c));
         __m512i fq = _mm512_loadu_si512((const void*)(tq + c));
         int xoff   = (x + xo) & 3;
+        __m512i mi = _mm512_set1_epi32(modI[xoff]);
+        __m512i mq = _mm512_set1_epi32(modQ[xoff]);
         __m512i ire;
         CRT_MOD_STEP_V(CRT_A5_ADD, CRT_A5_SUB, CRT_A5_MUL, CRT_A5_SRAI,
                 CRT_A5_MIN, CRT_A5_MAX);
@@ -1192,8 +1208,8 @@ static void crt_modulate_lanes(struct CRT *v, const struct NTSC_SETTINGS *s,
         int y            = y0 + k;
         int field_offset = (s->field * s->h + desth) / desth / 2;
         int sy           = (y * s->h) / desth + field_offset;
-        if (sy >= s->h) sy = s->h;
-        rows[k] = s->data + (size_t)sy * s->w * 3;
+        if (sy >= s->h) sy = s->h - 1;
+        rows[k] = s->data + (size_t)sy * s->pitch;
     }
     /* Column by column, so each column's lanes are stored together
      * rather than one value per cache line, lane after lane. */
@@ -1202,8 +1218,8 @@ static void crt_modulate_lanes(struct CRT *v, const struct NTSC_SETTINGS *s,
         int *pi = ml->i + (size_t)x * nl;
         int *pq = ml->q + (size_t)x * nl;
         for (k = 0; k < nl; k++) {
-            const unsigned char *pix = rows[k] + (size_t)x * 3;
-            int rA = pix[0], gA = pix[1], bA = pix[2];
+            int rA, gA, bA;
+            crt_source_rgb(rows[k], x, s->format, &rA, &gA, &bA);
             py[k] = (19595 * rA + 38470 * gA +  7471 * bA) >> 14;
             pi[k] = (39059 * rA - 18022 * gA - 21103 * bA) >> 14;
             pq[k] = (13894 * rA - 34275 * gA + 20382 * bA) >> 14;
@@ -1788,7 +1804,6 @@ crt_modulate_begin(struct CRT *v, struct NTSC_SETTINGS *s,
     int ccburst[CRT_CC_SAMPLES]; /* color phase for burst */
     int sn, cs, n, ph;
     int inv_phase = 0;
-    int bpp;
 
     if (!s->iirs_initialized) {
         init_iir(&iirY, L_FREQ, Y_FREQ);
@@ -1838,11 +1853,6 @@ crt_modulate_begin(struct CRT *v, struct NTSC_SETTINGS *s,
         memset(ccmodQ, 0, sizeof(ccmodQ));
     }
 
-    bpp = crt_bpp4fmt(s->format);
-    if (bpp == 0) {
-        mf->desth = 0;
-        return 0; /* just to be safe */
-    }
     xo = AV_BEG  + s->xoffset + (AV_LEN    - destw) / 2;
     yo = CRT_TOP + s->yoffset + (CRT_LINES - desth) / 2;
 
@@ -1915,11 +1925,7 @@ crt_modulate_begin(struct CRT *v, struct NTSC_SETTINGS *s,
     mf->xo    = xo;
     mf->yo    = yo;
 
-    /* RGB input with 4 samples a cycle, the format the softfilter
-     * wrapper feeds this, leaves the video lines to
-     * crt_modulate_lines; anything else is encoded here. */
-    if (s->format == CRT_PIX_FORMAT_RGB && CRT_CC_SAMPLES == 4
-            && destw <= AV_LEN) {
+    if (CRT_CC_SAMPLES == 4 && destw <= AV_LEN) {
         mf->white = WHITE_LEVEL * v->white_point / 100;
         mf->black = BLACK_LEVEL + v->black_point;
         mf->cY    = iirY.c;
@@ -1932,7 +1938,6 @@ crt_modulate_begin(struct CRT *v, struct NTSC_SETTINGS *s,
         }
         for (x = 0; x < destw; x++) {
             mf->col[x]  = (x * s->w) / destw;
-            mf->col3[x] = mf->col[x] * 3;
         }
         return 1;
     }
@@ -1946,9 +1951,7 @@ crt_modulate_begin(struct CRT *v, struct NTSC_SETTINGS *s,
 
         sy += field_offset;
 
-        if (sy >= s->h) sy = s->h;
-
-        sy *= s->w;
+        if (sy >= s->h) sy = s->h - 1;
 
         reset_iir(&iirY);
         reset_iir(&iirI);
@@ -1957,38 +1960,11 @@ crt_modulate_begin(struct CRT *v, struct NTSC_SETTINGS *s,
         for (x = 0; x < destw; x++) {
             int fy, fi, fq;
             int rA, gA, bA;
-            const unsigned char *pix;
             int ire; /* composite signal */
             int xoff;
 
-            pix = s->data + ((((x * s->w) / destw) + sy) * bpp);
-            switch (s->format) {
-                case CRT_PIX_FORMAT_RGB:
-                case CRT_PIX_FORMAT_RGBA:
-                    rA = pix[0];
-                    gA = pix[1];
-                    bA = pix[2];
-                    break;
-                case CRT_PIX_FORMAT_BGR:
-                case CRT_PIX_FORMAT_BGRA:
-                    rA = pix[2];
-                    gA = pix[1];
-                    bA = pix[0];
-                    break;
-                case CRT_PIX_FORMAT_ARGB:
-                    rA = pix[1];
-                    gA = pix[2];
-                    bA = pix[3];
-                    break;
-                case CRT_PIX_FORMAT_ABGR:
-                    rA = pix[3];
-                    gA = pix[2];
-                    bA = pix[1];
-                    break;
-                default:
-                    rA = gA = bA = 0;
-                    break;
-            }
+            crt_source_rgb(s->data + (size_t)sy * s->pitch,
+                    (x * s->w) / destw, s->format, &rA, &gA, &bA);
 
             /* RGB to YIQ */
             fy = (19595 * rA + 38470 * gA +  7471 * bA) >> 14;
@@ -2029,7 +2005,8 @@ crt_modulate_lines(struct CRT *v, const struct NTSC_SETTINGS *s,
     const int white = mf->white, black = mf->black;
     const int cY    = mf->cY, cI = mf->cI, cQ = mf->cQ;
     const int *modI = mf->modI, *modQ = mf->modQ;
-    const int *col  = mf->col3;
+    const int *col  = mf->col;
+    const unsigned format = s->format;
     int x, y = first;
 #ifdef CRT_HAVE_LANES
     if (ml && ml->n && (unsigned)s->w <= ml->w_cap) {
@@ -2045,17 +2022,17 @@ crt_modulate_lines(struct CRT *v, const struct NTSC_SETTINGS *s,
         int hY = 0, hI = 0, hQ = 0;
         const unsigned char *row;
         signed char *dst;
-        if (sy >= s->h) sy = s->h;
-        row = s->data + (size_t)sy * s->w * 3;
+        if (sy >= s->h) sy = s->h - 1;
+        row = s->data + (size_t)sy * s->pitch;
         dst = &v->analog[xo + (y + yo) * CRT_HRES];
         for (x = 0; x < destw; x++) {
-            const unsigned char *pix = row + col[x];
-            int rA = pix[0], gA = pix[1], bA = pix[2];
-            int fy = (19595 * rA + 38470 * gA +  7471 * bA) >> 14;
-            int fi = (39059 * rA - 18022 * gA - 21103 * bA) >> 14;
-            int fq = (13894 * rA - 34275 * gA + 20382 * bA) >> 14;
+            int rA, gA, bA, fy, fi, fq;
             int xoff = (x + xo) & 3;
             int ire;
+            crt_source_rgb(row, col[x], format, &rA, &gA, &bA);
+            fy = (19595 * rA + 38470 * gA +  7471 * bA) >> 14;
+            fi = (39059 * rA - 18022 * gA - 21103 * bA) >> 14;
+            fq = (13894 * rA - 34275 * gA + 20382 * bA) >> 14;
             hY += EXP_MUL(fy - hY, cY);
             hI += EXP_MUL(fi - hI, cI);
             hQ += EXP_MUL(fq - hQ, cQ);
@@ -2126,11 +2103,6 @@ struct filter_data
     struct CRT          crt;
     struct NTSC_SETTINGS ntsc;
 
-    /* packed-RGB input buffer for crt_modulate (cached across frames) */
-    unsigned char *in_buf;
-    unsigned       in_buf_w;
-    unsigned       in_buf_h;
-
     /* AV_LEN + 1 entries of line scratch per worker */
     struct crt_yiq *scratch;
     /* every worker's lane buffers, one block made at create */
@@ -2157,6 +2129,7 @@ struct filter_data
 
     /* output buffer (XRGB8888) */
     unsigned char *out_buf;
+    size_t         out_capacity;
     unsigned       out_buf_w;
     unsigned       out_buf_h;
 
@@ -2171,40 +2144,6 @@ struct filter_data
     int frame;
     int field;
 };
-
-/* -----------------------------------------------------------------------
- * Helpers: XRGB8888 ↔ RGB packing
- * ----------------------------------------------------------------------- */
-
-/* Convert XRGB8888 source row to a packed RGB byte array for crt_modulate */
-static void xrgb8888_to_rgb(const uint32_t *src, unsigned char *dst,
-                              unsigned w)
-{
-    unsigned x;
-    for (x = 0; x < w; x++) {
-        uint32_t c = src[x];
-        dst[x * 3 + 0] = (c >> 16) & 0xff; /* R */
-        dst[x * 3 + 1] = (c >>  8) & 0xff; /* G */
-        dst[x * 3 + 2] = (c >>  0) & 0xff; /* B */
-    }
-}
-
-static void rgb565_to_rgb(const uint16_t *src, unsigned char *dst,
-                           unsigned w)
-{
-    unsigned x;
-    for (x = 0; x < w; x++) {
-        uint16_t c = src[x];
-        unsigned r = (c >> 11) & 0x1f;
-        unsigned g = (c >>  5) & 0x3f;
-        unsigned b = (c >>  0) & 0x1f;
-        /* Widen to 8 bits with the top bits copied down, so full
-         * scale is 255 and greys stay neutral. */
-        dst[x * 3 + 0] = (unsigned char)((r << 3) | (r >> 2));
-        dst[x * 3 + 1] = (unsigned char)((g << 2) | (g >> 4));
-        dst[x * 3 + 2] = (unsigned char)((b << 3) | (b >> 2));
-    }
-}
 
 /* Convert CRT XRGB output back to RetroArch XRGB8888 scanline */
 static void rgb_to_xrgb8888(const unsigned char *src, uint32_t *dst,
@@ -2333,7 +2272,12 @@ static void *ntsc_crt_create(const struct softfilter_config *config,
     /* Allocate CRT output buffer: RGB (3 bpp) */
     /* Cleared: crt_demodulate does not write every pixel of it, and
      * whatever it leaves is copied to the screen. */
-    out_buf = (unsigned char*)calloc(max_width * max_height, 3);
+    if (!max_width || !max_height || max_width > (size_t)-1 / 3 / max_height) {
+        ntsc_crt_destroy(filt);
+        return NULL;
+    }
+    filt->out_capacity = (size_t)max_width * max_height * 3;
+    out_buf = (unsigned char*)calloc(filt->out_capacity, 1);
     if (!out_buf) { ntsc_crt_destroy(filt); return NULL; }
 
     filt->out_buf   = out_buf;
@@ -2377,7 +2321,6 @@ static void *ntsc_crt_create(const struct softfilter_config *config,
     memset(&filt->ntsc, 0, sizeof(filt->ntsc));
     filt->ntsc.as_color = filt->as_color;
     filt->ntsc.hue      = filt->hue;
-    filt->ntsc.format   = CRT_PIX_FORMAT_RGB;
 
     filt->frame = 0;
     filt->field = 0;
@@ -2389,7 +2332,6 @@ static void ntsc_crt_destroy(void *data)
 {
     struct filter_data *filt = (struct filter_data*)data;
     if (!filt) return;
-    if (filt->in_buf)  free(filt->in_buf);
     if (filt->out_buf) free(filt->out_buf);
     free(filt->scratch);
     free(filt->lane_mem);
@@ -2401,48 +2343,23 @@ static void ntsc_crt_destroy(void *data)
 /* -----------------------------------------------------------------------
  * The actual work callback — called from RetroArch's worker thread
  * ----------------------------------------------------------------------- */
-/* Once a frame, before the workers: convert the input and do the part
- * of encoding that is done once a frame. Returns 0 when the frame
- * cannot be processed, leaving the workers nothing to do. */
+/* Prepare the encoder before dispatch. On failure the workers stay idle. */
 static int ntsc_crt_prepare(struct filter_data *filt, const void *in_data,
         unsigned width, unsigned height, size_t in_pitch, unsigned colfmt)
 {
 
-    /* ---- Convert input to RGB byte-array for crt_modulate ---- */
-    unsigned char *rgb_in;
-    if (filt->in_buf_w != width || filt->in_buf_h != height) {
-        unsigned char *new_buf = (unsigned char*)realloc(filt->in_buf,
-                                                          width * height * 3);
-        if (!new_buf) return 0;
-        filt->in_buf   = new_buf;
-        filt->in_buf_w = width;
-        filt->in_buf_h = height;
-    }
-    rgb_in = filt->in_buf;
-
-    if (colfmt == SOFTFILTER_FMT_XRGB8888) {
-        unsigned y;
-        for (y = 0; y < height; y++) {
-            const uint32_t *row = (const uint32_t*)
-                                  ((const uint8_t*)in_data + y * in_pitch);
-            xrgb8888_to_rgb(row, rgb_in + y * width * 3, width);
-        }
-    } else {
-        unsigned y;
-        for (y = 0; y < height; y++) {
-            const uint16_t *row = (const uint16_t*)
-                                  ((const uint8_t*)in_data + y * in_pitch);
-            rgb565_to_rgb(row, rgb_in + y * width * 3, width);
-        }
-    }
-
-    /* ---- Resize CRT output buffer if needed ---- */
+    if (!width || !height || width > (size_t)-1 / 3 / height)
+        return 0;
     if (filt->out_buf_w != width || filt->out_buf_h != height) {
-        unsigned char *new_buf = (unsigned char*)realloc(filt->out_buf,
-                                                          width * height * 3);
-        if (!new_buf) return 0;
-        memset(new_buf, 0, width * height * 3);
-        filt->out_buf   = new_buf;
+        size_t bytes = (size_t)width * height * 3;
+        if (bytes > filt->out_capacity) {
+            unsigned char *buf = (unsigned char*)realloc(filt->out_buf, bytes);
+            if (!buf) return 0;
+            filt->out_buf = buf;
+            filt->out_capacity = bytes;
+        }
+        /* Field history belongs to the old geometry. */
+        memset(filt->out_buf, 0, bytes);
         filt->out_buf_w = width;
         filt->out_buf_h = height;
         crt_resize(&filt->crt, width, height, CRT_PIX_FORMAT_RGB, filt->out_buf);
@@ -2450,8 +2367,9 @@ static int ntsc_crt_prepare(struct filter_data *filt, const void *in_data,
     filt->crt.out = filt->out_buf;
 
     /* ---- Set up NTSC_SETTINGS for this frame ---- */
-    filt->ntsc.data   = rgb_in;
-    filt->ntsc.format = CRT_PIX_FORMAT_RGB;
+    filt->ntsc.data   = (const unsigned char*)in_data;
+    filt->ntsc.pitch  = in_pitch;
+    filt->ntsc.format = colfmt;
     filt->ntsc.w      = (int)width;
     filt->ntsc.h      = (int)height;
     filt->ntsc.raw    = 0;   /* scale to fit */

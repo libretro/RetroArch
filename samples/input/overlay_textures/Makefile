@@ -30,6 +30,11 @@ SOURCES := \
 CFLAGS  += -Wall -std=gnu99 -g1 -O1 -DHAVE_OVERLAY -DHAVE_RDDS -ffunction-sections \
            -I$(REPO_ROOT) -I$(LIBRETRO_COMM_DIR)/include
 LDFLAGS += -Wl,--gc-sections -lm
+ifneq ($(findstring mingw,$(sample_machine)),)
+   # Its linker wants what the sections it drops refer to
+   CFLAGS  += -flto
+   LDFLAGS += -flto
+endif
 
 # THREADS=1 puts the threaded wrapper's stub in (stubs_retroarch.c) and
 # adds the lanes that decide the race between the posts and the poll.

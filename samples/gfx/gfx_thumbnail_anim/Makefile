@@ -81,7 +81,7 @@ CFLAGS  += -Wall -std=gnu99 -g1 -O1 \
            -I$(REPO_ROOT) \
            -I$(LIBRETRO_COMM_DIR)/include
 
-ifeq ($(findstring mingw,$(CC)),)
+ifeq ($(findstring mingw,$(sample_machine)),)
    CFLAGS  += -DHAVE_MMAP
    LDFLAGS += -lpthread
 endif

@@ -160,6 +160,15 @@ dir_list_iter_t *dir_list_iter_new_entries(const char *dir, const char *ext,
       bool dirs, bool hidden, bool compressed, bool names_only,
       dir_list_entry_cb emit, void *ctx);
 
+/* Like dir_list_iter_new_entries, also lending the byte length without
+ * the NUL and any known extension offset. Zero means unknown, len means
+ * no extension. The path and stat key expire on return. */
+typedef bool (*dir_list_entry_span_cb)(void *ctx, const char *path, size_t len,
+      int type, const int64_t *key, size_t ext_offset);
+dir_list_iter_t *dir_list_iter_new_entry_spans(const char *dir, const char *ext,
+      bool dirs, bool hidden, bool compressed, bool names_only,
+      dir_list_entry_span_cb emit, void *ctx);
+
 /* Visit one directory's files and subdirectories in enumeration order.
  * Close the VFS directory before invoking any callback, so visitors may
  * recurse without holding parent directory handles. The full path is

@@ -11,6 +11,7 @@ SOURCES := autosave_snapshot_test.c $(ROOT)/libretro-common/rthreads/rthreads.c 
            $(ROOT)/libretro-common/file/file_path_io.c \
            $(ROOT)/libretro-common/lists/string_list.c \
            $(ROOT)/libretro-common/string/stdstring.c \
+           $(ROOT)/libretro-common/string/rstrtod.c \
            $(ROOT)/libretro-common/encodings/encoding_utf.c \
            $(ROOT)/libretro-common/compat/compat_strl.c \
            $(ROOT)/libretro-common/compat/fopen_utf8.c
@@ -25,9 +26,6 @@ LDFLAGS += -Wl,--gc-sections -Wl,--wrap=filestream_finish_atomic_temp \
 LDLIBS += -lpthread
 
 # PE linkers retain unrelated external save.c functions without LTO.
-ifneq ($(filter MSYS% MINGW% CYGWIN%,$(shell uname -s)),)
-CFLAGS += -flto
-endif
 
 ifneq ($(SANITIZER),)
 CFLAGS += -fsanitize=$(SANITIZER) -fno-omit-frame-pointer

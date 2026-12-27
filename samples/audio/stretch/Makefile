@@ -11,7 +11,7 @@ ifneq ($(SANITIZER),)
 CFLAGS += -fsanitize=$(SANITIZER) -fno-omit-frame-pointer -g1
 LDFLAGS += -fsanitize=$(SANITIZER)
 endif
-CPU_SOURCES = $(ROOT)/libretro-common/features/features_cpu.c $(ROOT)/libretro-common/compat/compat_strl.c
+CPU_SOURCES = $(ROOT)/libretro-common/features/features_cpu.c $(ROOT)/libretro-common/time/rtime.c $(ROOT)/libretro-common/compat/compat_strl.c
 SOURCES = stretch_test.c $(ROOT)/audio/audio_stretch.c
 # The stretch stage is static in audio/audio_driver.c, which these two
 # tests include; the rest of RetroArch it reaches is stubbed as

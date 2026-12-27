@@ -13,8 +13,12 @@ LIBRETRO_COMM_DIR := $(REPO_ROOT)/libretro-common
 SOURCES := gfx_widgets_task_bar_stack_test.c \
            stubs_retroarch.c \
            $(REPO_ROOT)/gfx/gfx_widgets.c \
+           $(REPO_ROOT)/gfx/widgets/gfx_widget_generic_message.c \
            $(REPO_ROOT)/gfx/widgets/gfx_widget_libretro_message.c \
            $(REPO_ROOT)/gfx/widgets/gfx_widget_progress_message.c \
+           $(REPO_ROOT)/gfx/widgets/gfx_widget_leaderboard_display.c \
+           $(REPO_ROOT)/gfx/widgets/gfx_widget_achievement_popup.c \
+           $(REPO_ROOT)/gfx/widgets/gfx_widget_screenshot.c \
            $(REPO_ROOT)/gfx/widgets/gfx_widget_volume.c \
            $(LIBRETRO_COMM_DIR)/queues/task_queue.c \
            $(LIBRETRO_COMM_DIR)/string/stdstring.c \
@@ -27,7 +31,7 @@ SOURCES := gfx_widgets_task_bar_stack_test.c \
            $(LIBRETRO_COMM_DIR)/time/rtime.c
 
 CFLAGS  += -Wall -std=gnu99 -g1 -O1 \
-           -DTEST_PROGRESS_WIDGET -DTEST_LIBRETRO_WIDGET -DTEST_VOLUME_WIDGET \
+           -DHAVE_CHEEVOS -DTEST_ACHIEVEMENT_WIDGET -DHAVE_SCREENSHOTS -DTEST_SCREENSHOT_WIDGET -DTEST_GENERIC_WIDGET -DTEST_PROGRESS_WIDGET -DTEST_LIBRETRO_WIDGET -DTEST_VOLUME_WIDGET \
            -DHAVE_THREADS -DHAVE_MENU -DHAVE_GFX_WIDGETS \
            -I$(REPO_ROOT) \
            -I$(LIBRETRO_COMM_DIR)/include

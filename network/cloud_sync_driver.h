@@ -16,12 +16,12 @@
 #define __CLOUD_SYNC_DRIVER__H
 
 #include <boolean.h>
-#include <inttypes.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
+#include <retro_common_api.h>
 #include <retro_inline.h>
 #include <streams/file_stream.h>
 
@@ -72,6 +72,30 @@ typedef struct
 
 typedef void (*cloud_sync_complete_handler_t)(void *user_data, const char *path, bool success, RFILE *file);
 
+/* Whether an HTTP server refuses (412) a file sent on condition that it
+ * has none (If-None-Match: *). One that does needs no backup made ahead of
+ * a file that is new to it: there is nothing to replace, or the upload is
+ * refused. Not all do, nor say so, and it is tried: an empty file is sent
+ * twice, among the backups, once there were enough new files in a sync for
+ * that to be worth its requests. */
+enum cloud_sync_refuses
+{
+   CLOUD_SYNC_REFUSES_UNTRIED = 0,
+   CLOUD_SYNC_REFUSES_NOT,    /* or it is being tried */
+   CLOUD_SYNC_REFUSES
+};
+#define CLOUD_SYNC_TRIAL_NAME  "deleted/cloudsync-trial"
+#define CLOUD_SYNC_TRIAL_AFTER 4
+
+/* The requests of it */
+enum cloud_sync_trial
+{
+   CLOUD_SYNC_TRIAL_FIRST = 0,
+   CLOUD_SYNC_TRIAL_AGAIN,
+   CLOUD_SYNC_TRIAL_REMOVE,
+   CLOUD_SYNC_TRIAL_DONE
+};
+
 typedef struct cloud_sync_driver
 {
    bool (*cloud_sync_begin)(cloud_sync_complete_handler_t cb, void *user_data);
@@ -110,6 +134,15 @@ typedef struct cloud_sync_driver
 /* The driver leaves cloud_sync_version_t::md5 on a read and an update, and
  * is handed the version for that and for @have alone when it keeps none. */
 #define CLOUD_SYNC_DRIVER_FLG_HASHES   (1 << 2)
+/* The driver tells of a server gone silent, and calls back on the thread
+ * that called it: cloud_sync_silent(). Its calls may be made again, and
+ * one to begin that has to ask the user something says that the server was
+ * heard before it does: then it is not, and may call back on another. */
+#define CLOUD_SYNC_DRIVER_FLG_TELLS    (1 << 3)
+/* An update to where there is to be no file is refused if there is one,
+ * whatever the server does, unless cloud_sync_destructive is on: the backup
+ * made ahead of it finds the file. */
+#define CLOUD_SYNC_DRIVER_FLG_FINDS    (1 << 4)
 
 /* Whether @name is one a driver gives the copy it keeps of a file,
  * beside it: <name>-<yymmdd-hhmmss>, or that and -2 to
@@ -172,6 +205,34 @@ typedef struct
 } cloud_sync_driver_state_t;
 
 cloud_sync_driver_state_t *cloud_sync_state_get_ptr(void);
+
+/* Whether the driver finds a file in the place of a new one itself
+ * (CLOUD_SYNC_DRIVER_FLG_FINDS): the server need not be asked first. */
+bool cloud_sync_finds(void);
+
+/* For a driver that tells (CLOUD_SYNC_DRIVER_FLG_TELLS), before it calls
+ * back: a call failed for having waited all there is to wait
+ * (http_transfer_data_t::silent), or it failed by the server's word. */
+void cloud_sync_silent(void);
+void cloud_sync_heard(void);
+
+/* For a driver that blocks, in between two tries of its own: waits @ms.
+ * False when RetroArch is closing, and nobody waits for the call. */
+bool cloud_sync_wait(unsigned ms);
+
+/* What there is to tell the user about the server */
+enum cloud_sync_server
+{
+   CLOUD_SYNC_SERVER_OK = 0,
+   CLOUD_SYNC_SERVER_WAITS,   /* it is gone, and the sync waits for it */
+   CLOUD_SYNC_SERVER_LOST     /* it did not come back, or never was there */
+};
+
+/* As it is, or was as the last sync ended. */
+enum cloud_sync_server cloud_sync_server_status(void);
+
+/* For a driver that blocks; for others it follows from what they tell. */
+void cloud_sync_server_is(enum cloud_sync_server status);
 
 extern cloud_sync_driver_t cloud_sync_webdav;
 #ifdef HAVE_SSL

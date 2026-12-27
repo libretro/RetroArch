@@ -108,6 +108,8 @@ enum dx_op
 #define DXO_RESOURCE   7
 #define DXO_CB         8
 #define DXO_ODEPTH     12
+#define DXO_ODEPTH_GE  38      /* shader model 5: no less than the rasterizer's, */
+#define DXO_ODEPTH_LE  39      /* and no more */
 #define DXO_OSTENCILREF 41  /* shader model 5 */
 #define DXO_NULL       13
 #define DXO_UAV        30
@@ -280,6 +282,7 @@ struct dx_emit
    uint32_t          nxtemp;
    uint32_t          nctl;
    uint32_t          sm;         /* 40, 41, 50 */
+   uint32_t          depth_file; /* DXO_ODEPTH or, by its promise, _GE or _LE */
    /* outputs: per signature element, the register its value is kept in
     * until the stage ends; a clip or cull element gathers one register
     * per distance */
@@ -419,6 +422,8 @@ static bool dx_put_opnd(struct dx_emit *e, const struct dx_opnd *o, bool dst, un
    {
       case DXO_NULL:
       case DXO_ODEPTH:
+      case DXO_ODEPTH_GE:
+      case DXO_ODEPTH_LE:
       case DXO_OSTENCILREF:
          dims = 0;
          break;
@@ -441,7 +446,8 @@ static bool dx_put_opnd(struct dx_emit *e, const struct dx_opnd *o, bool dst, un
 
    if (o->file == DXO_NULL || o->n == 0 || o->file == DXO_STREAM)
       tok |= 0;   /* no components: a null destination, a declared register */
-   else if (o->file == DXO_ODEPTH || o->file == DXO_OSTENCILREF || o->file == DXO_THREADIDINGROUPFLAT
+   else if (o->file == DXO_ODEPTH || o->file == DXO_ODEPTH_GE || o->file == DXO_ODEPTH_LE
+         || o->file == DXO_OSTENCILREF || o->file == DXO_THREADIDINGROUPFLAT
          || o->file == DXO_PRIMID)
       tok |= 1;   /* one component */
    else if (o->file == DXO_SAMPLER && o->n != 4)
@@ -509,7 +515,7 @@ static unsigned dx_opnd_len(const struct dx_opnd *o)
       n++;
    switch (o->file)
    {
-      case DXO_NULL: case DXO_ODEPTH: case DXO_OSTENCILREF: case DXO_THREADID: case DXO_GROUPID:
+      case DXO_NULL: case DXO_ODEPTH: case DXO_ODEPTH_GE: case DXO_ODEPTH_LE: case DXO_OSTENCILREF: case DXO_THREADID: case DXO_GROUPID:
       case DXO_THREADIDINGROUP: case DXO_THREADIDINGROUPFLAT: case DXO_GSINSTANCEID: case DXO_PRIMID:
          return n;
       case DXO_CB: case DXO_XTEMP:
@@ -1623,7 +1629,11 @@ static bool dx_interface(struct dx_emit *e)
          case RSLC_BI_FRAGDEPTH:
             dv->home = dx_place_of(DXO_TEMP, dx_temp(e, 1));
             dv->has_home = true;
-            if (!dx_out_add(e, "SV_Depth", 0, RSLC_UNSET, 0, DX_SV_NONE, v->type, 1, dv->home, 0))
+            e->depth_file = e->sm < 50 || e->c->prog.depth_mode == RSLC_DEPTH_ANY ? DXO_ODEPTH
+               : e->c->prog.depth_mode == RSLC_DEPTH_GREATER ? DXO_ODEPTH_GE : DXO_ODEPTH_LE;
+            if (!dx_out_add(e, e->depth_file == DXO_ODEPTH ? "SV_Depth"
+                     : e->depth_file == DXO_ODEPTH_GE ? "SV_DepthGreaterEqual" : "SV_DepthLessEqual",
+                     0, RSLC_UNSET, 0, DX_SV_NONE, v->type, 1, dv->home, 0))
                return false;
             break;
          case RSLC_BI_FRAGSTENCILREF:
@@ -4497,7 +4507,7 @@ static bool dx_write_outputs(struct dx_emit *e)
       struct dx_opnd d;
       if (s->reg == RSLC_UNSET)
       {
-         d = dx_reg(s->name == dx_stencilref ? DXO_OSTENCILREF : DXO_ODEPTH, 0, 1);
+         d = dx_reg(s->name == dx_stencilref ? DXO_OSTENCILREF : e->depth_file, 0, 1);
          if (!dx_mov(e, d, dx_at(&e->oc_home[k], 0, 1)))
             return false;
          continue;
@@ -5041,7 +5051,7 @@ static bool dx_decls(struct dx_emit *e)
       if (s->reg == RSLC_UNSET)
       {
          if (!dx_decl1(e, DX_DCL_OUTPUT, 0,
-                  dx_reg(s->name == dx_stencilref ? DXO_OSTENCILREF : DXO_ODEPTH, 0, 1), true))
+                  dx_reg(s->name == dx_stencilref ? DXO_OSTENCILREF : e->depth_file, 0, 1), true))
             return false;
          continue;
       }

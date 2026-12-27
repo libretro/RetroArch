@@ -19,6 +19,7 @@ on:
       - 'libretro-common/include/net/net_rtmp*'
       - 'libretro-common/formats/flv/**'
       - 'libretro-common/include/formats/rflv_mux.h'
+      - 'libretro-common/include/formats/start_code.h'
       - 'libretro-common/samples/net/rtmp/**'
       - 'libretro-common/samples/formats/flv/**'
       - 'gfx/common/videotoolbox_encode*.h'
@@ -45,6 +46,7 @@ on:
       - 'libretro-common/include/net/net_rtmp*'
       - 'libretro-common/formats/flv/**'
       - 'libretro-common/include/formats/rflv_mux.h'
+      - 'libretro-common/include/formats/start_code.h'
       - 'libretro-common/samples/net/rtmp/**'
       - 'libretro-common/samples/formats/flv/**'
       - 'gfx/common/videotoolbox_encode*.h'
@@ -149,6 +151,14 @@ jobs:
              UBSAN_OPTIONS=print_stacktrace=1 timeout 300 \
              ./ffmpeg_pipeline_test
           echo "[pass] ffmpeg_pipeline_test (plain ring, ASan)"
+
+      - name: WAV recordings read back
+        working-directory: samples/record/wav_record
+        run: |
+          set -eu
+          . "$GITHUB_WORKSPACE/.github/workflows/scripts/wine-server.sh"
+          make clean && make check SANITIZER=address,undefined
+          make clean && LC_ALL=C.UTF-8 make check CC=x86_64-w64-mingw32-gcc EXE=.exe RUNNER=wine LIBS=-lshlwapi
 
       - name: Native overlapped file output
         working-directory: samples/record/file_win32

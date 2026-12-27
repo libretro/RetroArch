@@ -1,6 +1,7 @@
 /* Copyright (C) 2026 The RetroArch team. SPDX-License-Identifier: MIT */
 #include <net/rpyrowave_socket.h>
 #include <stdlib.h>
+#include <string.h>
 #include <limits.h>
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -19,6 +20,7 @@ typedef SOCKET rpyrowave_native_socket_t;
 #include <unistd.h>
 #include <sys/types.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 typedef int rpyrowave_native_socket_t;
@@ -86,6 +88,80 @@ static int rpyrowave_socket_write(void *user, const void *data, size_t bytes)
    return rpyrowave_socket_pending() ? 0 : -1;
 }
 
+#if defined(_WIN32)
+typedef WSABUF rpyrowave_native_span_t;
+#else
+typedef struct iovec rpyrowave_native_span_t;
+#endif
+
+/* Spans are fragments and headers, far below any INT_MAX */
+static int rpyrowave_socket_spans(rpyrowave_native_span_t *native,
+      const rpyrowave_stream_span_t *spans, unsigned count)
+{
+   unsigned i;
+   if (!count || count > RPYROWAVE_STREAM_MAX_SPANS) return 0;
+   for (i = 0; i < count; i++)
+   {
+#if defined(_WIN32)
+      native[i].buf = (char*)spans[i].data;
+      native[i].len = (ULONG)spans[i].bytes;
+#else
+      native[i].iov_base = spans[i].data;
+      native[i].iov_len = spans[i].bytes;
+#endif
+   }
+   return 1;
+}
+
+static int rpyrowave_socket_scatter(void *user, const rpyrowave_stream_span_t *spans, unsigned count)
+{
+   rpyrowave_socket_t *s = (rpyrowave_socket_t*)user;
+   rpyrowave_native_span_t native[RPYROWAVE_STREAM_MAX_SPANS];
+   int received;
+   if (!rpyrowave_socket_spans(native, spans, count)) return -1;
+#if defined(_WIN32)
+   {
+      DWORD bytes = 0;
+      DWORD flags = 0;
+      received = WSARecv(s->handle, native, count, &bytes, &flags, NULL, NULL) ? -1 : (int)bytes;
+   }
+#else
+   received = (int)readv(s->handle, native, (int)count);
+#endif
+   if (received > 0) return received;
+   if (!received) return -2;
+   return rpyrowave_socket_pending() ? 0 : -1;
+}
+
+static int rpyrowave_socket_gather(void *user, const rpyrowave_stream_span_t *spans, unsigned count)
+{
+   rpyrowave_socket_t *s = (rpyrowave_socket_t*)user;
+   rpyrowave_native_span_t native[RPYROWAVE_STREAM_MAX_SPANS];
+   int sent;
+   if (!rpyrowave_socket_spans(native, spans, count)) return -1;
+#if defined(_WIN32)
+   {
+      DWORD bytes = 0;
+      sent = WSASend(s->handle, native, count, &bytes, 0, NULL, NULL) ? -1 : (int)bytes;
+   }
+#else
+   {
+      struct msghdr message;
+      int flags = 0;
+#if defined(MSG_NOSIGNAL)
+      flags = MSG_NOSIGNAL;
+#endif
+      memset(&message, 0, sizeof(message));
+      message.msg_iov = native;
+      message.msg_iovlen = count;
+      sent = (int)sendmsg(s->handle, &message, flags);
+   }
+#endif
+   if (sent > 0) return sent;
+   if (!sent) return -1;
+   return rpyrowave_socket_pending() ? 0 : -1;
+}
+
 static int rpyrowave_socket_configure(rpyrowave_native_socket_t descriptor)
 {
    int enabled = 1;
@@ -138,6 +214,8 @@ void rpyrowave_socket_io(rpyrowave_socket_t *s, rpyrowave_stream_io_t *io)
    io->user = s;
    io->read = s ? rpyrowave_socket_read : NULL;
    io->write = s ? rpyrowave_socket_write : NULL;
+   io->scatter = s ? rpyrowave_socket_scatter : NULL;
+   io->gather = s ? rpyrowave_socket_gather : NULL;
 }
 
 uintptr_t rpyrowave_socket_handle(const rpyrowave_socket_t *s)

@@ -95,8 +95,9 @@ static int shader_action_parameter_left_internal(unsigned type, const char *labe
    /* See menu_cbs_right.c: step a local copy, set through the
     * driver-level setter. */
    {
-      struct video_shader_parameter param_copy =
-         shader_info.data->parameters[type - offset];
+      struct video_shader_parameter param_copy;
+      video_shader_param_copy(&param_copy,
+            &shader_info.data->parameters[type - offset]);
       ret = generic_shader_action_parameter_left(&param_copy, type,
             label, wraparound);
       video_shader_driver_set_parameter(shader_info.data,

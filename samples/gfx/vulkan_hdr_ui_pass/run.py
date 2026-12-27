@@ -41,6 +41,11 @@ Video > HDR's: HDR10 there must make an HDR10 swapchain, Off there an
 SDR one, and its own Brightness must light the brightest pixel of the
 GPU screenshot taken at the last frame.
 
+The shader-later cases leave the preset to the background load. Its
+final pass must be built for the buffer it draws into, not built again
+when the preset goes on screen; when the surface then stops offering
+HDR10 (FAKE_HDR_DROP_AFTER) that pass alone is built again.
+
 usage: run.py --retroarch ./retroarch --log-dir DIR [--only REGEX]
 Needs Xvfb, lavapipe (VK_DRIVER_FILES is set to it when it is found)
 and the Khronos validation layer. Exits 77 when Xvfb is missing.
@@ -105,6 +110,10 @@ DISPLAY = {'video_windows_enable': 'false',
            'video_hdr_main_display': 'ra-e2e',
            'video_hdr_display1_name': 'ra-e2e'}
 
+# The preset loaded beside the frames, and the driver's debug lines.
+LATER = {'video_shader_deferred_loading': 'true', 'frontend_log_level': '0'}
+RETARGET = 'final pass draws into another target'
+
 # name, preset, settings, open the menu, UI drawn, surface, environment,
 # HDR expected. OSD text is off except in the message case, so the menu
 # is the only UI the menu cases draw and the plain case draws none.
@@ -118,6 +127,13 @@ CASES = [
     ('shader-plain', True, {}, False, False, 'hdr10', {}, True),
     ('shader-menu-threaded', True, {'video_threaded': 'true'}, True, True,
      'hdr10', {}, True),
+    ('shader-later', True, LATER, False, False, 'hdr10', {}, True),
+    ('shader-later-threaded', True, dict(LATER, video_threaded='true'),
+     False, False, 'hdr10', {}, True),
+    ('shader-later-scrgb', True, dict(LATER, video_hdr_mode='2'), False,
+     False, 'scrgb', {}, True),
+    ('shader-later-dropped', True, LATER, False, False, 'hdr10',
+     {'FAKE_HDR_DROP_AFTER': '60'}, True),
     ('stock-menu', False, {}, True, True, 'hdr10', {}, True),
     ('hdr10-only-scrgb-menu', True, {'video_hdr_mode': '2'}, True, True,
      'hdr10', {}, True),
@@ -263,6 +279,8 @@ def write_cfg(path, d, settings, preset):
         'confirm_quit': 'false',
         'quit_press_twice': 'false',
         'config_save_on_exit': 'false',
+        # a preset given at the start is up for the first frame
+        'video_shader_deferred_loading': 'false',
         'stdin_cmd_enable': 'true',
         'network_cmd_enable': 'false',
         'history_list_enable': 'false',
@@ -405,6 +423,13 @@ def run_case(exe, d, core, display, name, preset, settings, menu, ui,
             errors.append('the warning that %s fell back to %s logged %d '
                           'times, not once'
                           % (MODE_NAMES[asked], want, warned))
+    if name.startswith('shader-later'):
+        if 'Deferred load complete' not in text:
+            errors.append('the preset was not loaded beside the frames')
+        want_retargets = 1 if 'FAKE_HDR_DROP_AFTER' in case_env else 0
+        if text.count(RETARGET) != want_retargets:
+            errors.append('the final pass was built again %d times, not %d'
+                          % (text.count(RETARGET), want_retargets))
     if 'FAKE_HDR_SUBOPTIMAL_EVERY' in case_env \
             and text.count(layer_line) < 3:
         errors.append('the swapchain was not rebuilt twice')

@@ -147,6 +147,7 @@ static int rh265_rows_ec_ok;
 /* CTB rows decoded side by side at most. */
 
 #include <formats/rh265.h>
+#include <formats/start_code.h>
 #include <formats/rh265_hw.h>
 
 #if defined(_MSC_VER)
@@ -6958,28 +6959,22 @@ int rh265_video_decode(rh265_video *v, const uint8_t *data, size_t len)
                (data[2] == 1 || (data[2] == 0 && len > 3 && data[3] == 1)));
    if (annexb)
    {
-      size_t nal_start = 0, i;
+      size_t nal_start = 0, i = 0;
       int have = 0;
-      i = 0;
-      while (i + 2 < len)
+      while ((i = start_code_find(data, i, len)) < len)
       {
-         if (data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1)
+         if (have)
          {
-            if (have)
-            {
-               size_t end = i;
-               if (end > nal_start && data[end - 1] == 0)
-                  end--;                /* 4-byte start code of the next NAL */
-               ret = rh265_handle_nal(v, data + nal_start, end - nal_start);
-               if (ret < 0)
-                  return ret;
-            }
-            nal_start = i + 3;
-            have = 1;
-            i += 3;
+            size_t end = i;
+            if (end > nal_start && data[end - 1] == 0)
+               end--;                /* 4-byte start code of the next NAL */
+            ret = rh265_handle_nal(v, data + nal_start, end - nal_start);
+            if (ret < 0)
+               return ret;
          }
-         else
-            i++;
+         nal_start = i + 3;
+         have = 1;
+         i += 3;
       }
       if (have && nal_start < len)
       {

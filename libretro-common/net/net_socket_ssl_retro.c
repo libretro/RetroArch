@@ -446,6 +446,20 @@ struct tls_handshake_progress
    uint8_t peer[97];
 };
 
+struct tls_cbc_cache
+{
+   struct aes_ctx a;
+   uint8_t  key[32];
+   unsigned key_len;
+};
+
+struct tls_gcm_cache
+{
+   struct aes_gcm_ctx g;
+   uint8_t  key[32];
+   unsigned key_len;             /* 0: nothing built yet */
+};
+
 struct ssl_state
 {
    uint8_t *rx;             /* raw record buffer */
@@ -480,12 +494,7 @@ struct ssl_state
    uint8_t  swk[32];
    /* AES-GCM key schedules for cwk / swk, built when a key is first
     * used and again only when it changes, not once per record */
-   struct tls_gcm_cache
-   {
-      struct aes_gcm_ctx g;
-      uint8_t  key[32];
-      unsigned key_len;             /* 0: nothing built yet */
-   } wgcm, rgcm;
+   struct tls_gcm_cache wgcm, rgcm;
    uint8_t  civ[12];
    uint8_t  siv[12];
    uint8_t  priv[48];
@@ -555,12 +564,7 @@ struct ssl_state
    /* CBC suites: MAC keys and the AES schedules for cwk / swk */
    uint8_t  cmac[48];
    uint8_t  smac[48];
-   struct tls_cbc_cache
-   {
-      struct aes_ctx a;
-      uint8_t  key[32];
-      unsigned key_len;
-   } wcbc, rcbc;
+   struct tls_cbc_cache wcbc, rcbc;
    struct tls_handshake_progress connect;
    /* The blocking mode this connection last gave its socket: 0 not known,
     * 1 nonblocking, 2 blocking. The socket is the connection's, so it is

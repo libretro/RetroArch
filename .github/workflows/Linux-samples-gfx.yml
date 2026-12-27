@@ -245,7 +245,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      APT_PKGS: build-essential clang libasound2-dev libegl-dev libgl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri glslang-tools spirv-tools spirv-cross gcc-mingw-w64-x86-64 libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers
+      APT_PKGS: build-essential clang libasound2-dev libegl-dev libgl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri glslang-tools spirv-tools spirv-cross gcc-mingw-w64-x86-64 libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers llvm
       EGL_PLATFORM: surfaceless
       LIBGL_ALWAYS_SOFTWARE: '1'
     steps:
@@ -314,6 +314,9 @@ jobs:
           make -C samples/gfx/pyrowave_metal clean check native-compile SANITIZER=address,undefined
           make -C samples/gfx/pyrowave_metal clean check native-compile CC=clang SANITIZER=address,undefined
           make -C samples/gfx/pyrowave_metal clean all CC=x86_64-w64-mingw32-gcc EXE=.exe
+      - name: Metal's binaries of the recording kernels, run on the CPU
+        timeout-minutes: 5
+        run: python3 samples/gfx/metal_air_kernels/run.py
 
   vaapi-hevc-parameters:
     runs-on: ubuntu-latest
@@ -440,8 +443,13 @@ jobs:
           ./rh265_lossless_test_volatile
       - name: Retained Metal lease ownership and completion
         run: python3 samples/gfx/metal_frame/run.py --mock
-      - name: Metal pass builder on rslc's binaries, and its way back to source
-        run: python3 samples/gfx/metal_air/metal_air.py
+      - name: Metal's preset loads beside the frames, on rslc's binaries and back to source
+        run: |
+          python3 samples/gfx/metal_air/metal_air.py
+          for sanitizer in address,undefined thread; do
+            make -C samples/gfx/metal_air clean
+            CC=clang SANITIZER=$sanitizer RUNNER="setarch $(uname -m) -R" python3 samples/gfx/metal_air/metal_air.py
+          done
 
   video-thread-state:
     name: The video thread reads its snapshot
@@ -1352,7 +1360,7 @@ jobs:
           timeout 60 ./vulkan_output_test
           echo "[pass] vulkan_output_test"
 
-      - name: Build and run vulkan_chain_alloc_test (ASan + UBSan)
+      - name: Build and run vulkan_chain_alloc_test (ASan + UBSan, TSan)
         shell: bash
         working-directory: samples/gfx/vulkan_chain_alloc
         run: |
@@ -1365,10 +1373,13 @@ jobs:
           # frame's final pass reads what that pass read, and a chain
           # made to replay keeps one history image more. An offscreen
           # pass draws into an earlier pass's image once nothing reads
-          # that image again this frame, and gives its own back.
+          # that image again this frame, and gives its own back. The
+          # passes' pipelines are built side by side, so TSan runs too.
           make clean SANITIZER=address,undefined && make -j$(nproc) all SANITIZER=address,undefined
           ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
              timeout 60 ./vulkan_chain_alloc_test
+          make clean SANITIZER=thread && make -j$(nproc) all SANITIZER=thread
+          TSAN_OPTIONS=halt_on_error=1 timeout 60 ./vulkan_chain_alloc_test
           make clean
           echo "[pass] vulkan_chain_alloc_test"
 

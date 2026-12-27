@@ -147,6 +147,11 @@ static int fails;
    else { printf("  [FAIL] %s\n", what); fails++; } \
 } while (0)
 
+static bool read_next(gl2_t *gl, uint8_t *out, bool bgrx)
+{
+   return gl2_renderchain_read_viewport(gl, out, true, bgrx);
+}
+
 static struct font_atlas *font_lane_atlas;
 static struct font_atlas *font_lane_get_atlas(void *data)
 {
@@ -159,6 +164,7 @@ int main(void)
    gl2_t    gl;
    uint8_t *out = (uint8_t*)malloc(W * H * 4);
    unsigned i, created;
+   bool     up  = false;
 
    __rglgen_glFenceSync      = fake_fence_sync;
    __rglgen_glClientWaitSync = fake_client_wait_sync;
@@ -177,54 +183,79 @@ int main(void)
                  | GL2_FLAG_GPU_RECORDING;
 
    printf("ring with fences:\n");
-   CHECK(gl2_init_pbo_readback(&gl), "ring initialised");
-   CHECK(!gl2_read_pbo(&gl, out, false) && maps == 0,
+   gl_record_start(&gl.record);
+   CHECK(!read_next(&gl, out, false) && maps == 0,
          "empty ring: no frame, no map");
 
-   for (i = 0; i < 4; i++)
-      gl2_pbo_async_readback(&gl);
-   CHECK(syncs_created == 4, "one fence per issued readback");
-   for (i = 0; i < 4; i++)
-      if (!gl.pbo_readback_sync[i])
+   /* Frame by frame, each asked for as it is shown */
+   for (i = 0; i < RECORD_RING_FULL - 1; i++)
+   {
+      gl2_record_readback(&gl, false);
+      if (read_next(&gl, out, false))
          fails++;
-
-   CHECK(!gl2_read_pbo(&gl, out, false) && maps == 0,
-         "oldest slot's fence pending: no frame, no map");
-   CHECK(gl.pbo_readback_valid[0] && gl.pbo_readback_sync[0],
-         "slot kept for the next readback");
+   }
+   CHECK(syncs_created == RECORD_RING_FULL - 1,
+         "one fence per issued readback");
+   CHECK(maps == 0, "fences pending: no frame, no map");
+   CHECK(gl.record.ring.behind == RECORD_RING_FULL - 1 && !syncs_deleted,
+         "every frame kept for a later read");
 
    sync_signalled[1] = 1;
-   CHECK(gl2_read_pbo(&gl, out, false) && maps == 1,
-         "fence signalled: frame mapped");
-   CHECK(!gl.pbo_readback_sync[0] && syncs_deleted == 1,
-         "read slot's fence deleted");
-   CHECK(!gl.pbo_readback_valid[0], "read slot no longer valid");
+   gl2_record_readback(&gl, false);
+   CHECK(read_next(&gl, out, false) && maps == 1,
+         "fence signalled: the oldest frame mapped");
+   CHECK(!sync_live[1] && syncs_deleted == 1,
+         "read frame's fence deleted");
+   CHECK(!gl.record.ring.reads[0], "read frame let go");
 
-   /* Four more without a read: slot 0 gets a fence, the other three
-    * have theirs replaced. */
+   /* As far behind as it may be: the next is waited for in the map */
+   gl2_record_readback(&gl, false);
+   CHECK(read_next(&gl, out, false) && maps == 2 && !sync_live[2],
+         "a full ring waits for its oldest frame, and loses none");
+
+   /* Shown and never asked for: the last counts, and no buffer that the
+    * GPU has yet to fill is read into again */
    created = syncs_created;
-   for (i = 0; i < 4; i++)
-      gl2_pbo_async_readback(&gl);
-   CHECK(syncs_created == created + 4 && syncs_deleted == 4,
-         "reissued slots replace their pending fence");
-
-   gl2_free_pbo_readback(&gl);
-   CHECK(syncs_deleted == syncs_created, "teardown deletes every fence");
-   for (i = 0; i < 4; i++)
-      if (gl.pbo_readback_sync[i])
+   for (i = 0; i < 3; i++)
+      gl2_record_readback(&gl, false);
+   CHECK(syncs_created <= created + 3
+         && gl.record.ring.behind == RECORD_RING_FULL,
+         "of frames shown between two reads the last one counts");
+   for (i = 1; i <= syncs_created; i++)
+      sync_signalled[i] = 1;
+   for (i = 0; i < RECORD_RING_FULL; i++)
+      if (!read_next(&gl, out, false))
          fails++;
+   CHECK(maps == 2 + RECORD_RING_FULL, "the rest is there, in turn");
+   created = maps;
+   CHECK(read_next(&gl, out, false) && maps == created + 1,
+         "a read with no frame shown since: the last one again");
+
+   gl2_record_readback(&gl, false);
+   gl_record_free(&gl.record);
+   CHECK(syncs_deleted == syncs_created, "teardown deletes every fence");
 
    printf("ring without sync objects:\n");
    gl.flags &= ~GL2_FLAG_HAVE_SYNC;
    created = syncs_created;
    maps    = 0;
-   CHECK(gl2_init_pbo_readback(&gl), "ring initialised");
+   for (i = 0; i < 3; i++)
+   {
+      gl2_record_readback(&gl, false);
+      if (read_next(&gl, out, false))
+         fails++;
+   }
+   CHECK(syncs_created == created && maps == 0,
+         "no fences issued, the frames given time");
+   gl2_record_readback(&gl, false);
+   CHECK(read_next(&gl, out, false) && maps == 1,
+         "the first mapped once three more were shown");
+   gl_record_free(&gl.record);
    for (i = 0; i < 4; i++)
-      gl2_pbo_async_readback(&gl);
-   CHECK(syncs_created == created, "no fences issued");
-   CHECK(gl2_read_pbo(&gl, out, false) && maps == 1,
-         "frame mapped as before");
-   gl2_free_pbo_readback(&gl);
+      gl2_record_readback(&gl, false);
+   CHECK(!gl2_poke_interface.record_read(&gl, out, true, &up) && maps == 1,
+         "the wrapper's reader does not map the frame just drawn");
+   gl_record_free(&gl.record);
 
    /* The recording reader the threaded wrapper calls, through the poke:
     * B,G,R,X rows as the PBO holds them, or BGR24, bottom row first
@@ -245,9 +276,8 @@ int main(void)
             && (gl.flags & GL2_FLAG_PBO_READBACK_ENABLE),
             "first call starts the readbacks, no frame");
 
-      /* A full ring, every fence signalled: the oldest slot is read */
-      for (i = 0; i < 4; i++)
-         gl2_pbo_async_readback(&gl);
+      /* Every fence signalled: the newest frame is read */
+      gl2_record_readback(&gl, false);
       for (i = 1; i <= syncs_created; i++)
          sync_signalled[i] = 1;
       memset(out, 0, W * H * 4);
@@ -262,9 +292,8 @@ int main(void)
          }
       CHECK(!bad, "BGRX rows are the PBO's, as read");
 
-      /* A full ring, every fence signalled: the oldest slot is read */
-      for (i = 0; i < 4; i++)
-         gl2_pbo_async_readback(&gl);
+      /* Every fence signalled: the newest frame is read */
+      gl2_record_readback(&gl, false);
       for (i = 1; i <= syncs_created; i++)
          sync_signalled[i] = 1;
       memset(out, 0, W * H * 4);
@@ -279,41 +308,55 @@ int main(void)
                bad++;
          }
       CHECK(!bad, "BGR24 rows are the PBO's, converted");
-      gl2_free_pbo_readback(&gl);
+      CHECK(!gl2_poke_interface.record_read(&gl, out, false, &bottom_up),
+            "nothing drawn since: no frame");
+      gl_record_free(&gl.record);
    }
 
    printf("failed completion queries:\n");
    for (i = 0; i < 2; i++)
    {
       unsigned n, bad = 0, deleted, id;
-      void *sync;
-      gl.flags |= GL2_FLAG_HAVE_SYNC;
-      CHECK(gl2_init_pbo_readback(&gl), "failure-query ring initialised");
-      for (n = 0; n < 4; n++)
-         gl2_pbo_async_readback(&gl);
-      sync = gl.pbo_readback_sync[gl.pbo_readback_index];
-      id = (unsigned)(uintptr_t)sync;
+      gl2_record_readback(&gl, false);
+      id      = syncs_created;
       deleted = syncs_deleted;
-      maps = 0;
+      maps    = 0;
       forced_wait_result = GL_WAIT_FAILED;
       memset(out, 0xa5, W * H * 4);
-      CHECK(!gl2_read_pbo(&gl, out, i != 0), "failed wait rejects recording frame");
+      CHECK(!read_next(&gl, out, i != 0), "failed wait rejects recording frame");
       for (n = 0; n < W * H * 4; n++)
          if (out[n] != 0xa5)
             bad++;
       CHECK(!maps && !bad, "failed wait neither maps nor changes destination");
-      CHECK(gl.pbo_readback_valid[gl.pbo_readback_index]
-            && gl.pbo_readback_sync[gl.pbo_readback_index] == sync
-            && sync_live[id] && syncs_deleted == deleted,
-            "failed wait retains slot and fence ownership");
+      CHECK(sync_live[id] && syncs_deleted == deleted
+            && gl.record.ring.behind == 1,
+            "failed wait retains frame and fence ownership");
       forced_wait_result = GL_CONDITION_SATISFIED;
-      CHECK(gl2_read_pbo(&gl, out, i != 0) && maps == 1,
+      CHECK(read_next(&gl, out, i != 0) && maps == 1,
             "successful retry maps the retained frame");
       CHECK(syncs_deleted == deleted + 1 && !sync_live[id],
             "successful retry retires the fence once");
       forced_wait_result = 0;
-      gl2_free_pbo_readback(&gl);
+      gl_record_free(&gl.record);
    }
+
+   printf("viewport resized:\n");
+   gl2_record_readback(&gl, false);
+   for (i = 1; i <= syncs_created; i++)
+      sync_signalled[i] = 1;
+   maps          = 0;
+   gl.vp.dims    = VIDEO_SCALE_PACK(W / 2, H / 2);
+   CHECK(!read_next(&gl, out, true) && !maps,
+         "a frame of the old size is not given");
+   gl2_record_readback(&gl, false);
+   for (i = 1; i <= syncs_created; i++)
+      sync_signalled[i] = 1;
+   CHECK(read_next(&gl, out, true) && maps == 1, "one of the new size is");
+   gl.flags     &= ~GL2_FLAG_GPU_RECORDING;
+   gl2_record_readback(&gl, false);
+   CHECK(!(gl.flags & GL2_FLAG_PBO_READBACK_ENABLE),
+         "recording stopped: the buffers go");
+   gl.vp.dims    = VIDEO_SCALE_PACK(W, H);
    CHECK(syncs_deleted == syncs_created, "failure-query teardown retires every fence");
    CHECK(!gl11_finishes, "no glFinish anywhere on the readback path");
 

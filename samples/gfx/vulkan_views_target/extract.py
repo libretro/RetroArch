@@ -29,7 +29,7 @@ def function(source, name):
 
 
 parts = [function(driver, name) for name in
-         ('vulkan_views_retire', 'vulkan_views_free_retired',
+         ('vulkan_render_pass_retire', 'vulkan_views_retire', 'vulkan_views_free_retired',
           'vulkan_views_retire_chain', 'vulkan_window_image_target',
           'vulkan_views_make',
           'vulkan_views_hdr_direct', 'vulkan_views_preset_hdr',

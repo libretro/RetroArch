@@ -114,6 +114,7 @@
 #endif
 #include "../gfx/gfx_thumbnail_results.h"
 #include "../gfx/gfx_thumbnail.h"
+#include "../gfx/gfx_media_controls.h"
 #if defined(HAVE_NETWORKING) && defined(HAVE_THREADS) && !defined(__EMSCRIPTEN__)
 #include "../gfx/gfx_anim_preview.h"
 #include <rthreads/rthreads.h>
@@ -436,6 +437,9 @@ const menu_ctx_driver_t *menu_ctx_drivers[] = {
 
 static struct menu_state menu_driver_state = { 0 };
 static bool menu_pointer_outside_press;
+static gfx_thumbnail_t *menu_camera_thumb;
+static enum camera_preview_state menu_camera_state;
+static bool menu_camera_full;
 static char *menu_media_launch_path;
 static bool menu_media_launch_browsing;
 static bool menu_media_launch_external_image;
@@ -795,7 +799,7 @@ static const char *menu_entry_resolve(struct menu_row_view *entry, size_t stack_
       const char *option_value      = NULL;
       menu_rows_t *menu_stack       = MENU_LIST_GET(menu_st->entries.list, 0);
 
-      entry->enum_idx               = cbs->enum_idx;
+      entry->enum_idx               = (enum msg_hash_enums)cbs->enum_idx;
 
       if (cbs->setting && cbs->setting->type)
          entry->setting_type        = cbs->setting->type;
@@ -857,7 +861,7 @@ static const char *menu_entry_resolve(struct menu_row_view *entry, size_t stack_
             && cbs->setting->enum_value_idx != MSG_UNKNOWN
             && !(cbs->setting->flags & SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION))
       {
-         display_path = msg_hash_to_str(cbs->setting->enum_value_idx);
+         display_path = msg_hash_to_str((enum msg_hash_enums)cbs->setting->enum_value_idx);
          path_enabled = false;
       }
 
@@ -1142,6 +1146,53 @@ static menu_search_terms_t *menu_entries_search_get_terms_alloc(void)
    return NULL;
 }
 
+/* Duplicate detection can revisit an earlier row after its binding
+ * has been shared with unrelated names of the same stem length. */
+static void menu_entries_file_hint(struct menu_row *item, struct menu_row *peer)
+{
+   unsigned refs = peer ? 2 : 1;
+   menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)item->actiondata;
+   if (cbs->file_extension_state == MENU_FILE_BROWSER_EXTENSION_STATE_HINT)
+      return;
+   if (cbs->shared_binding && (cbs->file_unit
+            ? cbs->file_refs > refs : cbs->data.binding_refs > refs))
+   {
+      menu_file_list_cbs_t *copy = menu_cbs_alloc();
+      if (copy)
+      {
+         *copy = *cbs;
+         if (cbs->file_unit)
+         {
+            copy->file_refs = refs;
+            cbs->file_refs -= refs;
+         }
+         else
+         {
+            copy->data.binding_refs = refs;
+            cbs->data.binding_refs -= refs;
+         }
+         if (peer)
+            peer->actiondata = copy;
+         item->actiondata = cbs = copy;
+      }
+      /* On exhaustion show extra hints rather than ambiguous names. */
+   }
+   cbs->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_HINT;
+}
+
+/* Only rows already sharing a binding are known to have identical
+ * actions and displayed metadata. Keep that pair together. */
+void menu_entries_file_hint_pair(struct menu_row *item, struct menu_row *first)
+{
+   if (item->actiondata == first->actiondata)
+      menu_entries_file_hint(item, first);
+   else
+   {
+      menu_entries_file_hint(item, NULL);
+      menu_entries_file_hint(first, NULL);
+   }
+}
+
 /* menu_rows_t::actiondata_free hook for every list the menu owns.
  * menu_file_list_cbs_t owns a further allocation now, so it can no
  * longer be torn down with a plain free(); routing it through the
@@ -1158,7 +1209,7 @@ void menu_entries_cbs_free(void *actiondata)
 
    if (cbs->shared_binding)
    {
-      if (--cbs->data.binding_refs)
+      if (cbs->file_unit ? --cbs->file_refs : --cbs->data.binding_refs)
          return;
    }
    else if (!cbs->file_unit && cbs->data.search)
@@ -2516,7 +2567,11 @@ static uint32_t menu_input_touch_point(gfx_display_t *disp,
    return VIDEO_POS_PACK(x, y);
 }
 
-/* Returns true when multiple contacts should cancel a Tiles press. */
+#ifdef HAVE_OVERLAY
+static bool overlay_canvas_two_touches(void);
+#endif
+
+/* Report a second contact for Tiles or the overlay editor previews. */
 MENU_NOINLINE static bool menu_input_get_touchscreen_hw_state(
       gfx_display_t *p_disp,
       menu_handle_t *menu,
@@ -2672,7 +2727,11 @@ MENU_NOINLINE static bool menu_input_get_touchscreen_hw_state(
 
    /* A second finger cancels the pending Tiles tap. Count contacts
     * on the same display as the first, before either finger lifts. */
-   if ((hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT) && menu_tiles_grid_active())
+   if ((hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT) && (tiles_touch
+#ifdef HAVE_OVERLAY
+         || overlay_canvas_two_touches()
+#endif
+         ))
    {
       uint32_t pos;
 #ifdef HAVE_VIDEO_WINDOWS
@@ -2915,7 +2974,7 @@ static bool menu_driver_displaylist_push(
    }
 
    if (cbs)
-      enum_idx    = cbs->enum_idx;
+      enum_idx    = (enum msg_hash_enums)cbs->enum_idx;
 
    info.list      = entry_list;
    info.type      = type;
@@ -3110,6 +3169,10 @@ static struct
    const menu_rows_t *list;
    const menu_ctx_driver_t *driver;
    menu_file_list_cbs_t bound;
+   /* One row per type and stem-length bucket under the same parent.
+    * Indices survive row array growth and hint copy-on-write. */
+   uint32_t stem_rows[16];
+   uint16_t stem_valid;
    size_t idx;
    unsigned type;
    char menu_lbl[64];
@@ -3117,6 +3180,11 @@ static struct
    uint8_t parent;
    uint8_t state;
 } menu_cbs_last;
+
+static INLINE unsigned menu_cbs_file_slot(unsigned type, unsigned stem_len)
+{
+   return (stem_len + type * 6u) & 15u;
+}
 
 static bool menu_cbs_match(const menu_ctx_driver_t *menu_driver_ctx,
       const menu_rows_t *list, enum msg_hash_enums enum_idx,
@@ -3138,13 +3206,15 @@ static bool menu_cbs_match(const menu_ctx_driver_t *menu_driver_ctx,
    return true;
 }
 
-/* Playlist and unchecked dropdown rows may share a binding.
+/* Browser rows with matching stem lengths and badges can share bindings
+ * like playlist entries and unchecked options.
  * Check before taking a pool block, without advancing the cache on
  * allocation failure. Callers pass no explicit setting. */
 static menu_file_list_cbs_t *menu_cbs_shared_row(
       const struct menu_state *menu_st, const menu_rows_t *stack,
       const menu_rows_t *list, const char *label,
-      enum msg_hash_enums enum_idx, unsigned type)
+      enum msg_hash_enums enum_idx, unsigned type, unsigned stem_len,
+      unsigned badge)
 {
    menu_file_list_cbs_t *prev;
    const char *parent;
@@ -3156,14 +3226,39 @@ static menu_file_list_cbs_t *menu_cbs_shared_row(
    if (!prev || !prev->shared_binding)
       return NULL;
    parent = stack->list[stack->size - 1].label;
-   /* Neither playlist entries nor option placeholders name settings.
-    * Real settings still run their read callbacks on each lookup. */
-   if (!parent || strcmp(menu_cbs_last.menu_lbl, parent)
-         || !menu_cbs_match(menu_st->driver_ctx, list, enum_idx,
-               enum_idx == MSG_UNKNOWN || enum_idx == MENU_ENUM_LABEL_NO_ITEMS
-                  || enum_idx == MENU_ENUM_LABEL_PLAYLIST_ENTRY
-                  ? NULL : menu_setting_find_enum(enum_idx),
-               label, type, list->size))
+   if (!parent || strcmp(menu_cbs_last.menu_lbl, parent))
+      return NULL;
+   if (menu_cbs_last.type != type || prev->file_stem_len != stem_len
+         || prev->file_extension_state == MENU_FILE_BROWSER_EXTENSION_STATE_HINT)
+   {
+      unsigned slot = menu_cbs_file_slot(type, stem_len);
+      uint32_t row;
+      if (!(menu_cbs_last.stem_valid & (1u << slot)) || !label || *label
+            || (!stem_len && !menu_entry_is_filename(type))
+            || menu_cbs_last.list != list || menu_cbs_last.idx + 1 != list->size
+            || menu_cbs_last.driver != menu_st->driver_ctx)
+         return NULL;
+      row = menu_cbs_last.stem_rows[slot];
+      if (row >= list->size || list->list[row].type != type
+            || !list->list[row].label || *list->list[row].label)
+         return NULL;
+      prev = (menu_file_list_cbs_t*)list->list[row].actiondata;
+      if (!prev || !prev->shared_binding || prev->file_stem_len != stem_len
+            || prev->file_extension_state == MENU_FILE_BROWSER_EXTENSION_STATE_HINT
+            || prev->enum_idx != enum_idx
+            || prev->setting != (enum_idx == MSG_UNKNOWN
+               ? NULL : menu_setting_find_enum(enum_idx)))
+         return NULL;
+   }
+   else if (!menu_cbs_match(menu_st->driver_ctx, list, enum_idx,
+            enum_idx == MSG_UNKNOWN || enum_idx == MENU_ENUM_LABEL_NO_ITEMS
+               || enum_idx == MENU_ENUM_LABEL_PLAYLIST_ENTRY
+               ? NULL : menu_setting_find_enum(enum_idx),
+            label, type, list->size))
+      return NULL;
+   if (prev->file_unit != (badge >> 28)
+         || (badge && (prev->file_refs == 127
+               || prev->data.file_value != (badge & 0x0fffffffu))))
       return NULL;
    return prev;
 }
@@ -3171,7 +3266,6 @@ static menu_file_list_cbs_t *menu_cbs_shared_row(
 static void menu_cbs_copy_binding(menu_file_list_cbs_t *cbs)
 {
    const menu_file_list_cbs_t *b = &menu_cbs_last.bound;
-   cbs->action_iterate       = b->action_iterate;
    cbs->action_deferred_push = b->action_deferred_push;
    cbs->action_select        = b->action_select;
    cbs->action_get_title     = b->action_get_title;
@@ -3189,8 +3283,6 @@ static void menu_cbs_copy_binding(menu_file_list_cbs_t *cbs)
    cbs->action_sublabel      = b->action_sublabel;
    cbs->action_get_value     = b->action_get_value;
    cbs->sublabel_enum        = b->sublabel_enum;
-   cbs->title_enum           = b->title_enum;
-   cbs->title_variant        = b->title_variant;
 }
 
 static void menu_cbs_remember(const menu_ctx_driver_t *menu_driver_ctx,
@@ -3258,16 +3350,20 @@ static void menu_cbs_init(
          && menu_cbs_last.state == MENU_CBS_CACHE_READY
          && !strcmp(menu_cbs_last.menu_lbl, menu_lbl);
    if (same_parent && menu_cbs_match(menu_driver_ctx, list,
-            cbs->enum_idx, cbs->setting, label, type, idx))
+            (enum msg_hash_enums)cbs->enum_idx, cbs->setting, label, type, idx))
    {
       menu_cbs_last.idx = idx;
       menu_cbs_copy_binding(cbs);
       return;
    }
 
+   /* A type change alone does not invalidate other file bindings. */
+   if (!same_parent || menu_cbs_last.list != list
+         || menu_cbs_last.idx + 1 != idx || menu_cbs_last.driver != menu_driver_ctx)
+      menu_cbs_last.stem_valid = 0;
+
    /* A cache hit already filled every action. Clear recycled pool
     * entries only on a miss, including rows without a menu label. */
-   cbs->action_iterate             = NULL;
    cbs->action_deferred_push       = NULL;
    cbs->action_select              = NULL;
    cbs->action_get_title           = NULL;
@@ -6234,8 +6330,17 @@ static struct
 
 /* Drivers hit-test rows separately from action dispatch. Keep the
  * release that dismisses the grid out of that frame of list input. */
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+static retro_atomic_int_t widget_anchor;
+static bool widget_latched;
+#endif
+
 bool menu_grid_captures_pointer(void)
 {
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+   if (retro_atomic_load_acquire_int(&widget_anchor))
+      return true;
+#endif
    return color_grid.draft || color_grid.closing
        || picker_tracks.sliding || picker_tracks.released;
 }
@@ -6267,13 +6372,24 @@ static uint32_t grid_color(unsigned cell)
    return palette[cell];
 }
 
+unsigned menu_grid_preview(const unsigned *draft)
+{
+   return color_grid.draft == draft
+         ? grid_color(color_grid.cell) & 0xffffff : *draft;
+}
+
+bool menu_grid_supported(void)
+{
+   const char *driver = menu_driver_ident();
+   return string_is_equal(driver, "glui") || string_is_equal(driver, "ozone")
+       || string_is_equal(driver, "xmb") || string_is_equal(driver, "pix16")
+       || string_is_equal(driver, "rgui");
+}
+
 bool menu_grid_open(unsigned *draft)
 {
    unsigned i, best = ~0u;
-   const char *driver = menu_driver_ident();
-   if (!string_is_equal(driver, "glui") && !string_is_equal(driver, "ozone")
-         && !string_is_equal(driver, "xmb") && !string_is_equal(driver, "pix16")
-         && !string_is_equal(driver, "rgui"))
+   if (!menu_grid_supported())
       return false;
    for (i = 0; i < GRID_COLS * GRID_ROWS; i++)
    {
@@ -6436,36 +6552,9 @@ struct grid_gpu_ctx
 static enum image_type_enum menu_drop_image_type(const char *src, size_t len);
 #endif
 #include "menu_overlay_canvas.inc"
-
-bool menu_overlay_canvas_key(bool down, unsigned code, bool command)
-{
-   struct menu_state *menu = menu_state_get_ptr();
-   unsigned bit;
-   switch (code)
-   {
-      case RETROK_c: bit = CANVAS_COPY; break;
-      case RETROK_v: bit = CANVAS_PASTE; break;
-#ifdef HAVE_RPNG
-      case RETROK_z: bit = CANVAS_UNDO; break;
-      case RETROK_y: bit = CANVAS_REDO; break;
-      case RETROK_t: bit = CANVAS_TRACE; break;
-      case RETROK_r: bit = CANVAS_ROTATE; break;
-      case RETROK_b: bit = CANVAS_BACKGROUND; break;
+#ifdef HAVE_GFX_WIDGETS
+#include "menu_widget_placement.inc"
 #endif
-      default: return false;
-   }
-   if (!down)
-   {
-      menu->overlay_clip_held &= ~bit;
-      return false;
-   }
-   if (!command || !overlay_canvas.selection || overlay_canvas.renaming)
-      return false;
-   if (!(menu->overlay_clip_held & bit))
-      menu->overlay_clip_keys |= bit;
-   menu->overlay_clip_held |= bit;
-   return true;
-}
 #endif
 
 void menu_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
@@ -6476,6 +6565,10 @@ void menu_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
    int x, y, step, pad, gap, width, height, top;
    unsigned i;
 #ifdef HAVE_OVERLAY
+#ifdef HAVE_GFX_WIDGETS
+   if (widget_placement_draw(ctx, dims, rect, label))
+      return;
+#endif
    if (overlay_canvas_try_draw(ctx, dims, rect, label, blend))
       return;
 #endif
@@ -6569,6 +6662,9 @@ void menu_grid_gpu(gfx_display_t *disp, void *userdata, unsigned dims,
    struct grid_gpu_ctx ctx;
    if (!color_grid.draft
 #ifdef HAVE_OVERLAY
+#ifdef HAVE_GFX_WIDGETS
+         && !retro_atomic_load_acquire_int(&widget_anchor)
+#endif
          && !(retro_atomic_load_acquire_int(&canvas_visible) & 1)
 #endif
       )
@@ -6980,7 +7076,7 @@ static void menu_diagram_draw(const struct menu_row_view *entry,
       unsigned unit, uint32_t color, uint32_t idle, menu_grid_rect_t rect)
 {
    const settings_t *settings = config_get_ptr();
-   enum msg_hash_enums id = s->enum_idx;
+   enum msg_hash_enums id = (enum msg_hash_enums)s->enum_idx;
    unsigned first = 0, held, result;
    unsigned pad, i;
    int u = (int)unit;
@@ -9951,20 +10047,10 @@ static void bundle_decompressed(retro_task_t *task,
       void *user_data, const char *err)
 {
    settings_t        *settings = config_get_ptr();
-   decompress_task_data_t *dec = (decompress_task_data_t*)task_data;
-
    if (err)
       RARCH_ERR("[Bundle] %s", err);
-
-   if (dec)
-   {
-      if (!err)
-         command_event(CMD_EVENT_REINIT, NULL);
-
-      /* delete bundle? */
-      free(dec->source_file);
-      free(dec);
-   }
+   else if (task_data)
+      command_event(CMD_EVENT_REINIT, NULL);
 
    configuration_set_uint(settings,
          settings->uints.bundle_assets_extract_last_version,
@@ -10446,7 +10532,7 @@ void menu_entries_get_last_stack(const char **path, const char **label,
          list->list[list->size - 1].actiondata;
 
       if (cbs)
-         *enum_idx = cbs->enum_idx;
+         *enum_idx = (enum msg_hash_enums)cbs->enum_idx;
    }
 }
 
@@ -10776,9 +10862,21 @@ static struct menu_row *menu_load_content_row(size_t i)
    return menu_content_target(i, MENU_ENUM_LABEL_LOAD_CONTENT_LIST);
 }
 
+static size_t menu_content_focus_index(void)
+{
+   struct menu_state *menu = &menu_driver_state;
+   size_t index = menu->selection_ptr;
+#ifdef HAVE_OZONE
+   if ((menu->flags & MENU_ST_FLAG_ALIVE) && menu->driver_ctx == &menu_ctx_ozone)
+      menu->driver_ctx->environ_cb(MENU_ENVIRON_HOME_LOAD_CONTENT_INDEX,
+            &index, menu->userdata);
+#endif
+   return index;
+}
+
 static struct menu_row *menu_selected_load_content(void)
 {
-   return menu_load_content_row(menu_driver_state.selection_ptr);
+   return menu_load_content_row(menu_content_focus_index());
 }
 
 #if defined(HAVE_NETWORKING)
@@ -11015,6 +11113,19 @@ static bool menu_viewer_open_music(const char *path)
          (void*)path, menu_driver_state.userdata) == 0;
 }
 
+/* A browser may offer a still poster alongside the direct movie URL. */
+bool menu_webm_uri(const char *text)
+{
+#if defined(HAVE_NETWORKING) && defined(HAVE_RWEBM)
+   size_t n = strcspn(text, "?#");
+   return n >= 12 && (menu_content_url(text, n)
+         || string_starts_with_case_insensitive(text, "file://"))
+         && string_starts_with_case_insensitive(text + n - 5, ".webm");
+#else
+   return false;
+#endif
+}
+
 bool menu_driver_paste_load_content(void)
 {
    char path[PATH_MAX_LENGTH];
@@ -11085,7 +11196,9 @@ bool menu_driver_paste_load_content(void)
       else
       {
          struct clipboard_image image = {0};
-         if (frontend_clipboard_get_image(&image))
+         bool have_path = menu_driver_read_clipboard_path(path);
+         if ((!have_path || viewer || !menu_webm_uri(path))
+               && frontend_clipboard_get_image(&image))
          {
             struct texture_image texture = {0};
             texture.width  = image.width;
@@ -11102,19 +11215,19 @@ bool menu_driver_paste_load_content(void)
             image_texture_free(&texture);
             return true;
          }
-         if (!menu_driver_read_clipboard_path(path))
+         if (!have_path)
             return true;
       }
    }
    /* Some native clipboard readers pump events while awaiting a reply. */
 #ifdef HAVE_NETWORKING
-   if (viewer && string_starts_with_case_insensitive(path, "file://")
+   if (string_starts_with_case_insensitive(path, "file://")
          && !menu_file_uri_path(path, path))
       return true;
    if (menu_content_url(path, strlen(path)))
    {
       if (viewer ? menu_paste_viewer_active() : menu_selected_load_content() != NULL)
-         menu_request_content_url(path, viewer, menu_driver_state.selection_ptr);
+         menu_request_content_url(path, viewer, menu_content_focus_index());
       return true;
    }
 #endif
@@ -11126,16 +11239,9 @@ bool menu_driver_paste_load_content(void)
    }
    if (!(item = menu_selected_load_content()))
       return true;
-   idx = menu_driver_state.selection_ptr;
-   if (path_is_directory(path))
-   {
-      filebrowser_set_type(FILEBROWSER_SELECT_FILE);
-      generic_action_ok_displaylist_push(item->path, path, MENU_ENUM_LABEL_FAVORITES_STR,
-            FILE_TYPE_DIRECTORY, idx, item->entry_idx, ACTION_OK_DL_CONTENT_LIST);
-   }
-   else
-      menu_load_content_file(path, item->path, item->label, item->type,
-            idx, item->entry_idx, file_reference);
+   idx = menu_content_focus_index();
+   menu_load_content_file(path, item->path, item->label, item->type,
+         idx, item->entry_idx, file_reference);
    return true;
 }
 
@@ -11893,14 +11999,14 @@ static bool menu_entries_append_internal(
       unsigned type,
       size_t directory_ptr,
       size_t entry_idx,
-      rarch_setting_t *setting, bool share_binding);
+      rarch_setting_t *setting, bool share_binding, unsigned stem_len, unsigned badge);
 
 bool menu_entries_append_playlist(menu_rows_t *list,
       const char *title, const char *content_path, size_t entry_idx)
 {
    return menu_entries_append_internal(list, title, NULL, content_path,
          MENU_ENUM_LABEL_PLAYLIST_ENTRY, FILE_TYPE_RPL_ENTRY, 0, entry_idx,
-         NULL, true);
+         NULL, true, 0, 0);
 }
 
 bool menu_entries_append_option(menu_rows_t *list,
@@ -11908,7 +12014,7 @@ bool menu_entries_append_option(menu_rows_t *list,
       size_t directory_ptr, size_t entry_idx, bool selected)
 {
    return menu_entries_append_internal(list, path, NULL, label,
-         MENU_ENUM_LABEL_NO_ITEMS, type, directory_ptr, entry_idx, NULL, !selected);
+         MENU_ENUM_LABEL_NO_ITEMS, type, directory_ptr, entry_idx, NULL, !selected, 0, 0);
 }
 
 bool menu_entries_append(
@@ -11922,7 +12028,7 @@ bool menu_entries_append(
       rarch_setting_t *setting)
 {
    return menu_entries_append_internal(list, path, NULL, label, enum_idx,
-         type, directory_ptr, entry_idx, setting, false);
+         type, directory_ptr, entry_idx, setting, false, 0, 0);
 }
 
 /* Only a canonical name lookup can be reused by Settings search:
@@ -11948,14 +12054,14 @@ unsigned menu_entries_append_action(menu_rows_t *list,
       enum msg_hash_enums value, const char *label, enum msg_hash_enums id)
 {
    return menu_entries_append_internal(list, msg_hash_to_str(value), NULL,
-         label, id, MENU_SETTING_ACTION, 0, 0, NULL, false);
+         label, id, MENU_SETTING_ACTION, 0, 0, NULL, false, 0, 0);
 }
 
 unsigned menu_entries_append_info(menu_rows_t *list, const char *path,
       enum msg_hash_enums id, size_t entry_idx)
 {
    return menu_entries_append_internal(list, path, NULL, "", id,
-         MENU_SETTINGS_CORE_INFO_NONE, 0, entry_idx, NULL, false);
+         MENU_SETTINGS_CORE_INFO_NONE, 0, entry_idx, NULL, false, 0, 0);
 }
 
 /* Keep the option ID separate from its row. Skipped options and failed
@@ -11965,7 +12071,7 @@ static unsigned menu_entries_append_dropdown_path(menu_rows_t *list,
       unsigned type, size_t directory_ptr, size_t entry_idx, bool selected, char *stored)
 {
    if (!menu_entries_append_internal(list, path, stored, label,
-            id, type, directory_ptr, entry_idx, NULL, !selected))
+            id, type, directory_ptr, entry_idx, NULL, !selected, 0, 0))
       return 0;
 
    if (selected)
@@ -11996,6 +12102,14 @@ unsigned menu_entries_append_dropdown_stored(menu_rows_t *list,
          entry_idx, selected, path);
 }
 
+bool menu_entries_append_file(menu_rows_t *list, const char *path,
+      char *owned_path, enum msg_hash_enums id, unsigned type, bool share,
+      unsigned stem_len, unsigned badge)
+{
+   return menu_entries_append_internal(list, path, owned_path, "", id,
+         type, 0, 0, NULL, share, stem_len, badge);
+}
+
 bool menu_entries_append_owned(
       menu_rows_t *list,
       char *path,
@@ -12007,7 +12121,7 @@ bool menu_entries_append_owned(
       rarch_setting_t *setting)
 {
    return menu_entries_append_internal(list, path, path, label, enum_idx,
-         type, directory_ptr, entry_idx, setting, false);
+         type, directory_ptr, entry_idx, setting, false, 0, 0);
 }
 
 static bool menu_entries_append_internal(
@@ -12019,7 +12133,7 @@ static bool menu_entries_append_internal(
       unsigned type,
       size_t directory_ptr,
       size_t entry_idx,
-      rarch_setting_t *setting, bool share_binding)
+      rarch_setting_t *setting, bool share_binding, unsigned stem_len, unsigned badge)
 {
    menu_ctx_list_t list_info;
    menu_file_list_cbs_t *shared = NULL;
@@ -12050,7 +12164,7 @@ static bool menu_entries_append_internal(
    }
 
    if (share_binding)
-      shared = menu_cbs_shared_row(menu_st, mlist, list, label, enum_idx, type);
+      shared = menu_cbs_shared_row(menu_st, mlist, list, label, enum_idx, type, stem_len, badge);
    if (!shared && !(cbs = menu_cbs_alloc()))
       return false;
 
@@ -12072,7 +12186,16 @@ static bool menu_entries_append_internal(
       menu_path          = mlist->list[mlist->size - 1].path;
    idx                   = list->size - 1;
    if (shared)
+   {
+      /* The next ordinary append can use the last binding snapshot. */
+      if (menu_cbs_last.type != type || menu_cbs_last.bound.enum_idx != enum_idx
+            || menu_cbs_last.bound.setting != shared->setting)
+      {
+         menu_cbs_last.type = type;
+         menu_cbs_last.bound = *shared;
+      }
       menu_cbs_last.idx = idx;
+   }
 
    /* The menu path is handed to list_insert() by pointer rather than
     * copied.  It is the same string for every entry of a list, so the
@@ -12117,7 +12240,10 @@ static bool menu_entries_append_internal(
 
    if (shared)
    {
-      shared->data.binding_refs++;
+      if (shared->file_unit)
+         shared->file_refs++;
+      else
+         shared->data.binding_refs++;
       list->list[idx].actiondata = shared;
       return true;
    }
@@ -12142,12 +12268,32 @@ static bool menu_entries_append_internal(
    menu_cbs_init(menu_st, menu_st->driver_ctx,
          list, cbs, path, label, type, idx);
 
-   /* The list entry holds the playlist index or option value.
-    * Checked options and rows with private data keep their own binding. */
-   if (share_binding && !cbs->file_unit && !cbs->data.search && !cbs->checked)
+   /* The upper nibble identifies the unit. Calendar dates and rounded
+    * sizes both fit in the low 28 bits. */
+   if (badge)
    {
+      cbs->file_unit = badge >> 28;
+      cbs->data.file_value = badge & 0x0fffffffu;
+   }
+
+   /* The row keeps its own path, playlist index or option value.
+    * Checked options and rows with private data keep their own binding. */
+   if (share_binding && (badge || !cbs->data.search) && !cbs->checked)
+   {
+      cbs->file_stem_len = stem_len;
       cbs->shared_binding = true;
-      cbs->data.binding_refs = 1;
+      if (badge)
+         cbs->file_refs = 1;
+      else
+         cbs->data.binding_refs = 1;
+      if ((stem_len || menu_entry_is_filename(type)) && idx < UINT32_MAX
+            && menu_cbs_last.list == list
+            && menu_cbs_last.idx == idx && menu_cbs_last.state == MENU_CBS_CACHE_READY)
+      {
+         unsigned slot = menu_cbs_file_slot(type, stem_len);
+         menu_cbs_last.stem_rows[slot] = (uint32_t)idx;
+         menu_cbs_last.stem_valid |= 1u << slot;
+      }
    }
 
    return true;
@@ -12202,7 +12348,7 @@ void menu_entries_prepend(menu_rows_t *list,
    list->actiondata_free           = menu_entries_cbs_free;
    cbs->enum_idx                   = enum_idx;
    cbs->checked                    = false;
-   cbs->setting                    = menu_setting_find_enum(cbs->enum_idx);
+   cbs->setting                    = menu_setting_find_enum((enum msg_hash_enums)cbs->enum_idx);
    cbs->data.search                = NULL;
 
    list->list[idx].actiondata      = cbs;
@@ -12343,6 +12489,20 @@ void menu_driver_frame(bool menu_is_alive, video_frame_info_t *video_info)
          menu_picker_tracks_clear();
       menu_st->driver_ctx->frame(menu_st->userdata, video_info);
       menu_tiles_button(video_info);
+      if (menu_camera_full && menu_camera_thumb)
+      {
+         video_driver_state_t *video_st = video_state_get_ptr();
+         gfx_display_flush_batch(p_disp);
+         if (video_st->current_video && video_st->current_video->set_viewport)
+            video_st->current_video->set_viewport(video_st->data,
+                  video_info->dims, true, false);
+         menu_camera_preview_draw(menu_camera_thumb, video_info->userdata,
+               video_info->dims, 0, 0, video_info->dims);
+         gfx_display_flush_batch(p_disp);
+         if (video_st->current_video && video_st->current_video->set_viewport)
+            video_st->current_video->set_viewport(video_st->data,
+                  video_info->dims, false, true);
+      }
       /* Nothing the menu gathered may still be waiting when the frame
        * it belongs to is over */
       gfx_display_flush_batch(p_disp);
@@ -12406,6 +12566,9 @@ void menu_driver_destroy(
 {
 #ifdef HAVE_OVERLAY
    overlay_canvas_free();
+#ifdef HAVE_GFX_WIDGETS
+   retro_atomic_store_release_int(&widget_anchor, 0);
+#endif
    menu_st->overlay_reload_pending = false;
 #endif
    color_grid.draft = NULL;
@@ -13705,6 +13868,14 @@ unsigned menu_event(
       else if (menu_input->pointer.type == MENU_POINTER_TOUCHSCREEN)
          memcpy(pointer_hw_state, &touchscreen_hw_state, sizeof(menu_input_pointer_hw_state_t));
 
+#ifdef HAVE_OVERLAY
+      overlay_canvas.second_down = multiple_touches && second_touch &&
+            menu_input->pointer.type == MENU_POINTER_TOUCHSCREEN
+            && overlay_canvas_two_touches();
+      overlay_canvas.second_pos = second_touch;
+      if (overlay_canvas.second_down)
+         multiple_touches = false;
+#endif
       if (multiple_touches && menu_input->pointer.type == MENU_POINTER_TOUCHSCREEN &&
             (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT))
       {
@@ -15058,9 +15229,6 @@ MENU_NOINLINE static int menu_input_post_iterate(
 
 /* The camera preview: one thumbnail at a time, which the menu driver
  * shows while Settings > Camera > Preview is selected. */
-static gfx_thumbnail_t *menu_camera_thumb;
-static enum camera_preview_state menu_camera_state;
-
 static void menu_camera_preview_planar(void *user,
       const struct retro_camera_planar_frame *f)
 {
@@ -15087,9 +15255,15 @@ static void menu_camera_preview_raw(void *user, const uint32_t *buf,
 static void menu_camera_preview_end(void *user)
 {
    (void)user;
+   menu_camera_full = false;
    menu_camera_thumb = NULL;
    menu_camera_state = CAMERA_PREVIEW_OFF;
    camera_driver_preview_close();
+}
+
+bool menu_camera_preview_fullscreen(void)
+{
+   return menu_camera_full;
 }
 
 bool menu_camera_preview_selected(void)
@@ -15101,7 +15275,10 @@ bool menu_camera_preview_selected(void)
    if (!list || menu_st->selection_ptr >= list->size)
       return false;
    cbs = (menu_file_list_cbs_t*)list->list[menu_st->selection_ptr].actiondata;
-   return cbs && cbs->enum_idx == MENU_ENUM_LABEL_CAMERA_PREVIEW;
+   if (cbs && cbs->enum_idx == MENU_ENUM_LABEL_CAMERA_PREVIEW)
+      return true;
+   menu_camera_full = false;
+   return false;
 }
 
 enum camera_preview_state menu_camera_preview_frame(gfx_thumbnail_t *thumbnail)
@@ -15125,6 +15302,8 @@ enum camera_preview_state menu_camera_preview_poll(void)
 {
    enum camera_preview_state state = camera_driver_preview_poll();
    enum msg_hash_enums msg         = MSG_UNKNOWN;
+   if (state != CAMERA_PREVIEW_SHARED && state != CAMERA_PREVIEW_OWN)
+      menu_camera_full = false;
    if (state != menu_camera_state)
    {
       switch (state)
@@ -15157,7 +15336,7 @@ bool menu_camera_preview_update(gfx_thumbnail_t *thumbnail)
    if (menu_camera_preview_selected())
    {
       menu_camera_preview_frame(thumbnail);
-      return true;
+      return !menu_camera_full;
    }
    if (thumbnail->status != GFX_THUMBNAIL_STATUS_UNKNOWN)
       gfx_thumbnail_reset(thumbnail);
@@ -15173,21 +15352,122 @@ void menu_camera_preview_draw(gfx_thumbnail_t *thumbnail, void *userdata,
       0.0f, 0.0f, 0.0f, 1.0f,
       0.0f, 0.0f, 0.0f, 1.0f,
    };
+   static const gfx_media_view_t view = {0};
    gfx_display_draw_quad(disp_get_ptr(), userdata, video_dims, x, y, dims,
          video_dims, black, NULL);
-   if (thumbnail->status == GFX_THUMBNAIL_STATUS_AVAILABLE)
+   if (thumbnail->status != GFX_THUMBNAIL_STATUS_AVAILABLE)
+      return;
+   if (menu_camera_full)
+      gfx_thumbnail_draw_media(&view, true, userdata, video_dims,
+            thumbnail, x, y, dims, 1.0f, NULL);
+   else
       gfx_thumbnail_draw(userdata, video_dims, thumbnail, x, y, dims,
             GFX_THUMBNAIL_ALIGN_CENTRE, 1.0f, 1.0f, NULL);
 }
 
 void menu_camera_preview_stop(void)
 {
+   menu_camera_full = false;
    if (menu_camera_thumb)
       gfx_thumbnail_reset(menu_camera_thumb);
    /* A driver's own sink (RGUI) */
    camera_driver_preview_close();
    menu_camera_state = CAMERA_PREVIEW_OFF;
 }
+
+#ifdef HAVE_REMOTE_RETROPAD
+static void remote_pad_address_cb(void *userdata, const char *line)
+{
+   if (line && *line && !input_remote_pad_start(line))
+   {
+      const char *msg = msg_hash_to_str(MSG_REMOTE_PAD_INVALID);
+      runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+   }
+   menu_input_dialog_end();
+}
+
+bool menu_remote_pad_prompt(const char *initial)
+{
+   menu_input_ctx_line_t line = {0};
+   static char prompt[256];
+   snprintf(prompt, sizeof(prompt), "%s (IPv4[:55400])",
+         msg_hash_to_str(MSG_REMOTE_PAD_ADDRESS));
+   line.label         = prompt;
+   line.label_setting = "no_setting";
+   line.cb            = remote_pad_address_cb;
+   if (initial)
+   {
+      line.dialog_type  = MENU_INPUT_DIALOG_TYPE_EDIT;
+      line.initial_text = initial;
+   }
+   return menu_input_dialog_start(&line);
+}
+
+#ifdef HAVE_RQR
+static bool remote_pad_qr_open, remote_pad_qr_pressed;
+static bool remote_pad_scanning;
+
+static size_t remote_pad_qr_write(char *out, size_t size, void *ctx)
+{
+   return strlcpy(out, (const char*)ctx, size);
+}
+
+static void remote_pad_qr_read(char *text, void *ctx)
+{
+   if (text && strlen(text) < 32 && !text[strspn(text, "0123456789.:")])
+      strlcpy((char*)ctx, text, 32);
+}
+
+bool menu_remote_pad_qr(const char *target)
+{
+   if (!menu_qr_open(target ? remote_pad_qr_write : NULL, (void*)target))
+      return false;
+   remote_pad_qr_open = true;
+   remote_pad_qr_pressed = true;
+   remote_pad_scanning = !target;
+   if (remote_pad_scanning)
+      menu_qr_request_paste(true);
+   else
+   {
+      const char *msg = msg_hash_to_str(MSG_REMOTE_PAD_CLOSE);
+      runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+   }
+   return true;
+}
+
+static void remote_pad_qr_close(void)
+{
+   if (remote_pad_qr_open)
+      menu_qr_close();
+   remote_pad_qr_open = false;
+}
+
+static void remote_pad_qr_input(struct menu_state *menu_st, enum menu_action action)
+{
+   char address[32] = {0};
+   unsigned flags = menu_st->input_pointer_hw_state.flags;
+   bool down = (flags & (MENU_INP_PTR_FLG_PRESS_SELECT | MENU_INP_PTR_FLG_PRESS_CANCEL)) != 0;
+   bool cancel = action == MENU_ACTION_CANCEL || action == MENU_ACTION_OK
+         || (down && !remote_pad_qr_pressed) || !menu_qr_active();
+   remote_pad_qr_pressed = down;
+   if (cancel)
+      remote_pad_qr_close();
+   else if (remote_pad_scanning && (menu_qr_consume(remote_pad_qr_read, address)
+            || !menu_qr_scan_pending()))
+   {
+      remote_pad_qr_close();
+      /* A scanned address is only a suggestion. The user submits it. */
+      menu_remote_pad_prompt(*address ? address : NULL);
+   }
+}
+#endif
+#endif
+
+#ifdef HAVE_RQR
+#include "menu_profile_qr.inc"
+#endif
 
 void menu_driver_toggle(
       void *curr_video_data,
@@ -15224,8 +15504,33 @@ void menu_driver_toggle(
    bool video_frame_delay_auto        = false;
 
 #ifdef HAVE_OVERLAY
+#ifdef HAVE_GFX_WIDGETS
+   if (!on)
+   {
+      if (widget_palette_open())
+         color_grid.draft = NULL;
+      retro_atomic_store_release_int(&widget_anchor, 0);
+   }
+#endif
    if (!on && overlay_canvas.selection)
       overlay_canvas_close();
+#endif
+#ifdef HAVE_RQR
+   if (!on)
+   {
+      profile_qr_close();
+      profile_qr_forget();
+   }
+#endif
+#ifdef HAVE_REMOTE_RETROPAD
+   if (!on)
+   {
+#ifdef HAVE_RQR
+      remote_pad_qr_close();
+#endif
+      input_remote_pad_find_close();
+      input_remote_pad_stop(false);
+   }
 #endif
 
    if (settings)
@@ -15496,6 +15801,7 @@ void retroarch_menu_running_finished(bool quit)
 
       /* A hidden menu shows no preview, and keeps no camera open. */
       menu_camera_preview_stop();
+      menu_st->volume_preview_until = 0;
       menu_st->flags &= ~MENU_ST_FLAG_ALIVE;
       menu_driver_drop_accept(false);
       /* Ramp the core's first frames back up. Not when quitting - nothing
@@ -16845,9 +17151,39 @@ static int generic_menu_iterate(
          label                     = list->list[list->size - 1].label;
    }
 
+#ifdef HAVE_RQR
+   if (profile_qr.open)
+   {
+      profile_qr_input(menu_st, action);
+      BIT64_SET(menu->state, MENU_STATE_RENDER_FRAMEBUFFER);
+      BIT64_SET(menu->state, MENU_STATE_BLIT);
+      return 0;
+   }
+#endif
+#if defined(HAVE_REMOTE_RETROPAD) && defined(HAVE_RQR)
+   if (remote_pad_qr_open)
+   {
+      remote_pad_qr_input(menu_st, action);
+      BIT64_SET(menu->state, MENU_STATE_RENDER_FRAMEBUFFER);
+      BIT64_SET(menu->state, MENU_STATE_BLIT);
+      return 0;
+   }
+#endif
 #ifdef HAVE_OVERLAY
    if (!overlay_canvas.selection)
       overlay_canvas_retire();
+#ifdef HAVE_GFX_WIDGETS
+   if (retro_atomic_load_acquire_int(&widget_anchor))
+   {
+      widget_placement_input(menu_st, action, menu_st->driver_ctx->set_texture
+            ? p_disp->framebuf_dims : video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU), current_time);
+      menu_input_set_pointer_visibility(&menu_st->input_pointer_hw_state,
+            &menu_st->input_state, current_time);
+      BIT64_SET(menu->state, MENU_STATE_RENDER_FRAMEBUFFER);
+      BIT64_SET(menu->state, MENU_STATE_BLIT);
+      return 0;
+   }
+#endif
    if (overlay_canvas.selection)
    {
       /* The canvas normally consumes raw pointer input. Let the OSK
@@ -17148,7 +17484,7 @@ static int generic_menu_iterate(
                      }
                      break;
                   default:
-                     ret = msg_hash_get_help_enum(cbs->enum_idx,
+                     ret = msg_hash_get_help_enum((enum msg_hash_enums)cbs->enum_idx,
                            menu->menu_state_msg, sizeof(menu->menu_state_msg));
 
                      if (string_is_equal(menu->menu_state_msg,
@@ -17450,6 +17786,27 @@ bool menu_driver_dismiss_fullscreen(void)
 {
    struct menu_state *menu_st = &menu_driver_state;
    struct menu_row_view entry;
+#ifdef HAVE_RQR
+   if (profile_qr.open)
+   {
+      profile_qr_close();
+      return true;
+   }
+#endif
+#ifdef HAVE_REMOTE_RETROPAD
+#ifdef HAVE_RQR
+   if (remote_pad_qr_open)
+   {
+      remote_pad_qr_close();
+      return true;
+   }
+#endif
+   if (input_remote_pad_active())
+   {
+      input_remote_pad_stop(true);
+      return true;
+   }
+#endif
    /* into a viewer's shader options, or from its pages back to it */
    if (     menu_st->driver_ctx && menu_st->driver_ctx->environ_cb
          && menu_st->driver_ctx->environ_cb(
@@ -17549,6 +17906,19 @@ int generic_menu_entry_action(
    unsigned accessibility_narrator_speech_speed = settings->uints.accessibility_narrator_speech_speed;
    access_state_t *access_st      = access_state_get_ptr();
 #endif
+
+   if (cbs && cbs->enum_idx == MENU_ENUM_LABEL_CAMERA_PREVIEW)
+   {
+      if (action == MENU_ACTION_OK || (menu_camera_full && action == MENU_ACTION_CANCEL))
+      {
+         menu_camera_full = !menu_camera_full && settings->bools.camera_allow
+               && (menu_camera_state == CAMERA_PREVIEW_SHARED
+                  || menu_camera_state == CAMERA_PREVIEW_OWN);
+         return 0;
+      }
+      if (action != MENU_ACTION_NOOP)
+         menu_camera_full = false;
+   }
 
    switch (action)
    {
@@ -19417,12 +19787,12 @@ static void menu_dispatch_entry_drop(struct menu_state *menu, const struct menu_
          else
 #endif
          if (menu_selected_load_content())
-            menu_request_content_url(drop->data, false, menu->selection_ptr);
+            menu_request_content_url(drop->data, false, menu_content_focus_index());
          return;
       }
 #endif
       if (!drop->image_size)
-         menu_entry_drop(menu->selection_ptr, first_path, drop->count);
+         menu_entry_drop(menu_content_focus_index(), first_path, drop->count);
       return;
    }
    if (!menu->entries.list || menu_input_dialog_get_display_kb())
@@ -19528,6 +19898,9 @@ bool menu_driver_iterate(
 {
 #ifdef HAVE_AUDIOMIXER
    gfx_music_player_reap();
+#endif
+#ifdef HAVE_REMOTE_RETROPAD
+   input_remote_pad_find_poll(current_time, action == MENU_ACTION_NOOP);
 #endif
 #ifdef HAVE_RQR
    menu_qr_poll();
@@ -20174,6 +20547,14 @@ void menu_dialog_confirm_clear(struct menu_state *menu_st)
 
 void menu_dialog_confirm(struct menu_state *menu_st)
 {
+#ifdef HAVE_RQR
+   if (menu_st->dialog_st.confirm_cmd == MENU_CONFIRM_QR_PROFILE)
+   {
+      menu_dialog_confirm_reset(menu_st);
+      profile_qr_apply(menu_st);
+      return;
+   }
+#endif
    menu_st->dialog_st.pending_cmd = menu_st->dialog_st.confirm_cmd;
    menu_dialog_confirm_reset(menu_st);
 }

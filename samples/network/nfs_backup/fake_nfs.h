@@ -63,11 +63,17 @@ typedef struct
    int         no_locks;     /* none can be made */
    int         unlocked_change; /* a save was replaced or removed without */
    int         want_lock;    /* and that is looked for */
+   unsigned    gets;         /* files opened to be read */
    unsigned    sames;        /* looked at and changed in one request */
+   unsigned    places;       /* put where there is none in one, likewise */
    unsigned    aheads;       /* pieces sent and not waited for */
    int         ahead_ends;   /* no place for the one after so many */
    int         ahead_fails;  /* so many of them fail, as is told later */
    int         cuts;         /* listings end early, and say so */
+   int         cut_connects; /* so many go once there */
+   int silent_connects; /* get no answer, for 5 seconds */
+   int         refuse_connects;
+   unsigned    connects;
    unsigned    requests;
    unsigned    drop_at;      /* this one gets no answer, ... */
    int         drop_done;    /* ... and is done, or not */
@@ -103,5 +109,8 @@ fake_node_t *fake_nfs_put(const char *path, const char *text);
 fake_node_t *fake_nfs_mkdir_node(const char *path);
 void         fake_nfs_dir_now(const char *path);   /* made at this time */
 unsigned     fake_nfs_count(void);
+
+/* The test's: its clock goes on by @ms */
+bool cloud_sync_wait(unsigned ms);
 
 #endif

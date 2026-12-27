@@ -312,9 +312,6 @@ static INLINE ULONG Release(void* object)
 #endif
 #endif
 
-#if !defined(__cplusplus) || defined(CINTERFACE)
-#ifndef COM_ADDREF_DECLARED
-#define COM_ADDREF_DECLARED
 /* Keep a screenshot read window inside the source surface.
  *
  * read_viewport copies a (w x h) window starting at (x, y) out of a
@@ -341,6 +338,9 @@ static INLINE void dxgi_readback_clamp_window(
       *y = src_h - *h;
 }
 
+#if !defined(__cplusplus) || defined(CINTERFACE)
+#ifndef COM_ADDREF_DECLARED
+#define COM_ADDREF_DECLARED
 static INLINE ULONG AddRef(void* object)
 {
    if (object)

@@ -19,6 +19,7 @@
 #include <string.h>
 
 #include <boolean.h>
+#include <compat/strl.h>
 #include <file/config_file.h>
 
 static unsigned failures = 0;

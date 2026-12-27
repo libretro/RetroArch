@@ -4,3 +4,4 @@
 *.comp text eol=lf
 *.metal text eol=lf
 *.json text eol=lf
+*.metallib binary

@@ -255,6 +255,8 @@ typedef struct video_overlay_interface
    /* Optional clockwise rotation in radians about a square image's centre. */
    void (*vertex_rotate)(void *data, unsigned image,
          float x, float y, float w, float h, float radians);
+   /* Optional per-instance RGB multiplier (0xRRGGBB), independent of alpha. */
+   void (*set_tint)(void *data, unsigned image, uint32_t rgb);
 } video_overlay_interface_t;
 
 typedef struct overlay_eightway_config
@@ -292,7 +294,12 @@ struct overlay_desc
    float alpha_mod;
    float range_mod;
    float analog_saturate_pct;
-   float steering_origin;
+   float steering_origin, stick_origin_y;
+   struct overlay_stick_settings stick;
+   bool floating_ring;
+   bool shaft, grip, grip_pressed, grip_lit;
+   uint8_t stick_level, sent_level, gate_state;
+   bool gate_changed;
    float range_x, range_y;
    /* Authored image half-extents after visual scaling, in page units. */
    float visual_range_x, visual_range_y;
@@ -336,6 +343,10 @@ struct overlay_desc
     * image shows under the overlay LED driver; 0 for none. */
    uint8_t led;
    uint8_t flags;
+   bool fader; /* Follow the full trigger axis instead of quarter travel. */
+   uint8_t detents; /* Equal intervals across full travel, zero for continuous. */
+   bool track_light; /* Paired rail immediately precedes this cap. */
+   uint8_t last_step;
    uint16_t rotation_range; /* degrees at full steering lock */
 };
 
@@ -426,6 +437,30 @@ typedef struct input_overlay_state
    int touch_count;
 } input_overlay_state_t;
 
+/* Run after touch arbitration. A held fader supplies pressure without
+ * inventing a touch or replacing a stronger input on the same trigger. */
+static INLINE void input_overlay_hold_fader(input_overlay_state_t *state,
+      struct overlay_desc *desc, struct overlay_v2_motion *m,
+      float page_w, float page_h, bool blocked)
+{
+   unsigned axis = desc->type == OVERLAY_TYPE_ANALOG_R2;
+   float position;
+   if (blocked)
+      m->held_travel = 0;
+   else if (desc->touch_mask)
+      m->held_travel = m->travel;
+   m->travel = m->held_travel;
+   if (state->triggers[axis] < m->travel)
+      state->triggers[axis] = m->travel;
+   position = m->travel * (2.0f / 32767.0f) - 1.0f;
+   if (desc->flags & OVERLAY_DESC_INVERT)
+      position = -position;
+   if (desc->flags & OVERLAY_DESC_HORIZONTAL)
+      desc->delta_x = position * desc->range_x * page_w;
+   else
+      desc->delta_y = position * desc->range_y * page_h;
+}
+
 /* Add the digital stage to this poll without changing analog pressure
  * or clearing a button contributed by another finger. */
 static INLINE bool input_overlay_trigger_click(input_overlay_state_t *state,
@@ -439,11 +474,35 @@ static INLINE bool input_overlay_trigger_click(input_overlay_state_t *state,
    return clicked;
 }
 
-/* Trigger releases are silent. Preserve simultaneous changes from
- * other controls, including commands in later words. */
-static INLINE bool input_overlay_feedback_changed(input_overlay_state_t *now,
-      input_overlay_state_t *old, uint32_t released)
+/* Slide from the bottom of the configured touch area to the top.
+ * A captured finger can travel beyond the resting hitbox. */
+static INLINE int16_t input_overlay_slide_travel(const struct overlay_desc *desc,
+      float y)
 {
+   float amount;
+   if (!(desc->range_y_hitbox > 0.0f))
+      return 0;
+   amount = (desc->y_hitbox - y) / desc->range_y_hitbox;
+   return amount <= -1.0f ? 0 : amount >= 1.0f ? 32767 :
+         (int16_t)((amount + 1.0f) * 16383.5f);
+}
+
+/* Slide and trigger releases are silent. Preserve simultaneous changes
+ * from other controls, including commands in later words. */
+static INLINE bool input_overlay_feedback_changed(input_overlay_state_t *now,
+      input_overlay_state_t *old, uint32_t released, const input_bits_t *slides)
+{
+   if (slides)
+   {
+      unsigned i;
+      for (i = 0; i < ARRAY_SIZE(now->buttons.data); i++)
+      {
+         uint32_t silent = slides->data[i] | (i ? 0 : released);
+         if ((now->buttons.data[i] ^ old->buttons.data[i]) & ~silent)
+            return true;
+      }
+      return false;
+   }
    if ((now->buttons.data[0] ^ old->buttons.data[0]) & ~released)
       return true;
    return bits_any_different(now->buttons.data + 1, old->buttons.data + 1,
@@ -460,8 +519,13 @@ static INLINE void input_overlay_reset_travel(const struct overlay *page)
    for (i = 0; i < page->size; i++)
    {
       struct overlay_v2_motion *m = &page->motions[i];
-      m->digital_pressed = m->latched = false;
-      m->travel = 0;
+      m->digital_pressed = m->latched = m->toggle_down = false;
+      m->travel = m->held_travel = 0;
+      if (m->toggle)
+      {
+         m->pressed = m->started = false;
+         m->phase_us = 0;
+      }
       if (m->depth)
          m->visual_scale = 1.0f;
    }
@@ -479,7 +543,76 @@ static INLINE int16_t input_overlay_steer(struct overlay_desc *desc,
    v = (x - desc->steering_origin) / travel;
    if (desc->flags & OVERLAY_DESC_INVERT)
       v = -v;
+   if (desc->detents)
+      v = overlay_v2_snap_axis(v, desc->detents);
    return v <= -1.0f ? -32767 : v >= 1.0f ? 32767 : (int16_t)(v * 32767.0f);
+}
+
+/* A selector resumes from its retained stop on a new drag. */
+static INLINE int16_t input_overlay_selector(struct overlay_desc *desc,
+      struct overlay_v2_motion *m, float x, bool first)
+{
+   if (first)
+   {
+      float offset = desc->range_x * desc->analog_saturate_pct * (m->held_travel / 32767.0f);
+      desc->steering_origin = x + ((desc->flags & OVERLAY_DESC_INVERT) ? offset : -offset);
+      return m->held_travel;
+   }
+   return input_overlay_steer(desc, x, false);
+}
+
+static INLINE void input_overlay_hold_selector(input_overlay_state_t *state,
+      struct overlay_desc *desc, struct overlay_v2_motion *m, float page_w, bool blocked)
+{
+   unsigned axis = desc->type == OVERLAY_TYPE_ANALOG_RIGHT ? 2 : 0;
+   if (blocked)
+      m->held_travel = 0;
+   else if (desc->touch_mask)
+      m->held_travel = m->travel;
+   if (!state->analog[axis])
+      state->analog[axis] = m->held_travel;
+   desc->delta_y = 0;
+   desc->delta_x = desc->range_x * page_w * (m->held_travel / 32767.0f);
+}
+
+static INLINE float input_overlay_switch_offset(const struct overlay_v2_motion *m,
+      const struct overlay_desc *desc, float page_w)
+{
+   return desc->range_x * page_w * (m->latched ? 0.5f : -0.5f);
+}
+
+/* Read real touches before show-inputs adds synthetic highlights. */
+static INLINE bool input_overlay_toggle(struct overlay_v2_motion *m,
+      struct overlay_desc *desc, float page_w, bool blocked)
+{
+   bool down = desc->touch_mask != 0;
+   bool click = !blocked && down && !m->toggle_down;
+   if (blocked)
+      m->latched = false;
+   else if (click)
+      m->latched = !m->latched;
+   m->toggle_down = down;
+   if (m->toggle == 2)
+   {
+      desc->delta_x = input_overlay_switch_offset(m, desc, page_w);
+      desc->delta_y = 0;
+   }
+   return click;
+}
+
+/* Use the snapped position after arbitration. A new finger establishes
+ * the starting stop without producing a spurious crossing. */
+static INLINE bool input_overlay_step_changed(struct overlay_desc *desc,
+      float page_w, float page_h)
+{
+   bool horizontal = (desc->flags & OVERLAY_DESC_HORIZONTAL) != 0;
+   float range = horizontal ? desc->range_x * page_w : desc->range_y * page_h;
+   float offset = horizontal ? desc->delta_x : desc->delta_y;
+   unsigned old = desc->last_step;
+   if (!(range > 0) || !(offset >= -range && offset <= range))
+      return false;
+   desc->last_step = (uint8_t)((offset / range + 1.0f) * 0.5f * desc->detents + 0.5f);
+   return old != desc->last_step;
 }
 
 /* A pedal covers the full range from one end of its track to the other.
@@ -495,6 +628,8 @@ static INLINE int16_t input_overlay_pedal(const struct overlay_desc *desc,
    v = (horizontal ? dx : dy) / range;
    if (desc->flags & OVERLAY_DESC_INVERT)
       v = -v;
+   if (desc->detents)
+      v = overlay_v2_snap_axis(v, desc->detents);
    return v <= -1.0f ? 0 : v >= 1.0f ? 32767 : (int16_t)((v + 1.0f) * 16383.5f);
 }
 

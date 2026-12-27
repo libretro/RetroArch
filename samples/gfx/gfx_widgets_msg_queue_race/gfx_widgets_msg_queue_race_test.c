@@ -40,13 +40,7 @@
 
 #define STRESS_ITERS 200000
 
-typedef struct test_msg
-{
-   disp_widget_msg_t widget;   /* what the ring stores a pointer to */
-   uint32_t seq;
-} test_msg_t;
-
-static test_msg_t *pool;
+static disp_widget_msg_t pool[MSG_QUEUE_PENDING_MAX];
 static retro_atomic_int_t producer_done;
 static unsigned pushed;
 static unsigned popped;
@@ -68,10 +62,14 @@ static void producer(void *data)
    (void)data;
    for (i = 0; i < STRESS_ITERS; i++)
    {
-      pool[i].seq = i;
-      /* A full ring refuses; wait for the consumer rather than drop */
-      while (!try_push(&dispwidget_st, &pool[i].widget))
+      char text[16];
+      size_t len = snprintf(text, sizeof(text), "%u", i);
+      /* Retry full-ring refusals, checking the producer-owned sequence. */
+      for (;;)
       {
+         gfx_widgets_push_notification(text, len, 3000, MESSAGE_QUEUE_CATEGORY_INFO);
+         if (dispwidget_st.msg_seq != i)
+            break;
          refused++;
          sthread_yield();
       }
@@ -80,8 +78,6 @@ static void producer(void *data)
    retro_atomic_store_release_int(&producer_done, 1);
 }
 
-/* Takes every pointer the ring holds, checking the sequence; returns
- * false at the first hole */
 static void animation_ends(void *data)
 {
    unsigned i;
@@ -93,21 +89,22 @@ static void animation_ends(void *data)
    }
 }
 
-static bool drain(uint32_t *expect)
+static void drain(uint32_t *expect)
 {
    disp_widget_msg_t *w;
    while ((w = gfx_widgets_pending_pop(&dispwidget_st)))
    {
-      test_msg_t *m = (test_msg_t*)w;
-      if (m->seq != *expect)
+      char text[16];
+      size_t len = snprintf(text, sizeof(text), "%u", *expect);
+      if (w->seq != *expect || w->msg_len != len || strcmp(w->msg, text))
       {
-         printf("FAIL: popped seq %u, expected %u\n", m->seq, *expect);
-         return false;
+         printf("FAIL: popped seq %u, expected %u\n", w->seq, *expect);
+         test_fails++;
       }
+      gfx_widgets_msg_release(w);
       (*expect)++;
       popped++;
    }
-   return true;
 }
 
 static void consumer(void *data)
@@ -116,11 +113,7 @@ static void consumer(void *data)
    (void)data;
    for (;;)
    {
-      if (!drain(&expect))
-      {
-         test_fails++;
-         return;
-      }
+      drain(&expect);
       /* The producer is done: whatever it pushed after this thread's
        * last look is the main thread's to drain, as at deinit */
       if (retro_atomic_load_acquire_int(&producer_done))
@@ -136,22 +129,18 @@ int main(void)
    uint32_t expect;
    unsigned i;
 
-   pool = (test_msg_t*)calloc(STRESS_ITERS, sizeof(*pool));
-   if (!pool)
-      return 1;
-
    retro_atomic_int_init(&dispwidget_st.msg_queue_head, 0);
    retro_atomic_int_init(&dispwidget_st.msg_queue_tail, 0);
    retro_atomic_int_init(&producer_done, 0);
 
    /* Full ring refuses: fill it from this thread, no consumer running */
    for (i = 0; i < MSG_QUEUE_PENDING_MAX; i++)
-      if (!try_push(&dispwidget_st, &pool[i].widget))
+      if (!try_push(&dispwidget_st, &pool[i]))
       {
          printf("FAIL: push %u refused before the ring was full\n", i);
          test_fails++;
       }
-   if (try_push(&dispwidget_st, &pool[0].widget))
+   if (try_push(&dispwidget_st, &pool[0]))
    {
       printf("FAIL: a full ring accepted a push\n");
       test_fails++;
@@ -159,7 +148,7 @@ int main(void)
    for (i = 0; i < MSG_QUEUE_PENDING_MAX; i++)
    {
       disp_widget_msg_t *w = gfx_widgets_pending_pop(&dispwidget_st);
-      if (w != &pool[i].widget)
+      if (w != &pool[i])
       {
          printf("FAIL: pop %u returned the wrong pointer\n", i);
          test_fails++;
@@ -183,8 +172,7 @@ int main(void)
 
    /* Consumer role hands to this thread: drain whatever is left */
    expect = popped;
-   if (!drain(&expect))
-      test_fails++;
+   drain(&expect);
 
    if (popped != STRESS_ITERS)
    {
@@ -210,8 +198,6 @@ int main(void)
    }
    else
       printf("ok:   persisting and the drawing thread's flags do not race\n");
-
-   free(pool);
 
    if (test_fails)
    {

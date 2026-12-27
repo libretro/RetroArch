@@ -99,29 +99,9 @@
  *                                   is freed with VV_OWN_FREE.
  *   VV_OWN_HELD(drv, tally)         with VV_OWN_CLONE: the generations
  *                                   the driver holds besides its chains
- *                                   (chains retired but not yet let go,
- *                                   files it may still build from), held
- *                                   in @tally with own_hold. Undefined:
- *                                   none
- *   VV_OWN_BEGIN(drv, preset)       with VV_OWN_CLONE, begins a stepped
- *                                   build of a slot's template from its
- *                                   lent @preset: build state, or NULL
- *                                   if it can't begin
- *   VV_OWN_STEP(drv, build, tpl_out, drawable_out)
- *                                   advances @build one step:
- *                                   VV_OWN_STEP_IN_PROGRESS (0) to keep
- *                                   going, VV_OWN_STEP_DONE (1) once
- *                                   @build is consumed (setting
- *                                   *@tpl_out and *@drawable_out), or
- *                                   VV_OWN_STEP_FAILED (-1) so
- *                                   own_build cancels @build and fails
- *                                   the generation
- *   VV_OWN_CANCEL(drv, build)       frees an unfinished or failed @build
- *   VV_OWN_REFUSED(drv)             with VV_OWN_BEGIN:
- *                                   true while the driver runs no
- *                                   screen's file, whose slots
- *                                   own_build then refuses. Undefined:
- *                                   never
+ *                                   (chains retired but not yet let go),
+ *                                   held in @tally with own_hold.
+ *                                   Undefined: none
  *   VV_WINDOWS                      defined, with VV_OWN_RETIRE, where
  *                                   screen windows draw views: the
  *                                   views_placed and windows_wanted
@@ -1189,8 +1169,6 @@ static void VV_FN(own_templates)(VV_DRV *drv, video_views_own_t *own,
       }
       tally->count[s] = 0;
    }
-   if (own->build)
-      VV_FN(own_hold)(tally, own->build_slot, own->build_gen);
 }
 
 /* Slot @slot's load of generation @gen built template @tpl: it takes the
@@ -1228,122 +1206,6 @@ static bool VV_FN(own_finalize)(VV_DRV *drv, video_views_own_t *own,
    VV_FN(own_load_failed)(drv, own, tpl, slot, gen);
    return false;
 }
-
-#ifdef VV_OWN_BEGIN
-/* The generations own_build named in @named, held in @tally: for the
- * driver's VV_OWN_HELD */
-static void VV_FN(own_named_hold)(const int *named,
-      video_views_own_tally_t *tally)
-{
-   unsigned s;
-   for (s = 0; s < RETRO_VIDEO_SCREENS_MAX; s++)
-      if (named[s])
-         VV_FN(own_hold)(tally, s, named[s]);
-}
-
-/* Before the frame's take: each slot @map names a file of, of a
- * generation not failed, refused or released, is named in @named (one
- * a slot), for VV_OWN_HELD to hold through the frame's settle, so the
- * table frees no preset a frame may build from; refused while
- * VV_OWN_REFUSED says so; an active stepped build that is stale or no
- * longer drawn is cancelled; otherwise at most one build begins and/or
- * runs one VV_OWN_STEP this frame. True when any build work ran. */
-static bool VV_FN(own_build)(VV_DRV *drv, video_views_own_t *own,
-      const video_views_map_t *map, int *named, bool views)
-{
-   unsigned s;
-   bool did_work                              = false;
-   struct video_screen_shaders_report *report = map->own_report;
-   memset(named, 0, RETRO_VIDEO_SCREENS_MAX * sizeof(*named));
-   if (!report)
-   {
-      if (own->build)
-      {
-         VV_OWN_CANCEL(drv, own->build);
-         own->build      = NULL;
-         own->build_slot = 0;
-         own->build_gen  = 0;
-         did_work        = true;
-      }
-      return did_work;
-   }
-   own->report = report;
-   for (s = 0; s < RETRO_VIDEO_SCREENS_MAX; s++)
-   {
-      int gen = map->own_gen[s];
-      if (     !map->own_preset[s] || gen <= 0
-            || retro_atomic_load_acquire_int(&report->released[s]) >= gen
-            || retro_atomic_load_acquire_int(&report->failed[s])   >= gen
-            || retro_atomic_load_acquire_int(&report->refused[s])  >= gen)
-         continue;
-#ifdef VV_OWN_REFUSED
-      if (VV_OWN_REFUSED(drv))
-      {
-         retro_atomic_store_release_int(&report->refused[s], gen);
-         continue;
-      }
-#endif
-      named[s] = gen;
-   }
-   if (     own->build
-         && (   !views || named[own->build_slot] != own->build_gen
-             || (   own->tpl[own->build_slot]
-                 && own->tpl_gen[own->build_slot] == own->build_gen)))
-   {
-      VV_OWN_CANCEL(drv, own->build);
-      own->build      = NULL;
-      own->build_slot = 0;
-      own->build_gen  = 0;
-      did_work        = true;
-   }
-   if (!own->build && views)
-      for (s = 0; s < RETRO_VIDEO_SCREENS_MAX; s++)
-      {
-         int gen = named[s];
-         if (     !gen
-               || (own->tpl[s] && own->tpl_gen[s] == gen)
-               || (   retro_atomic_load_acquire_int(&report->built[s]) >= gen
-                   && retro_atomic_load_acquire_int(&report->wanted[s]) <= 0))
-            continue;
-         own->build = VV_OWN_BEGIN(drv, map->own_preset[s]);
-         if (!own->build)
-         {
-            VV_FN(own_load_failed)(drv, own, NULL, s, gen);
-            return true;
-         }
-         own->build_slot = s;
-         own->build_gen  = gen;
-         break;
-      }
-   if (own->build)
-   {
-      VV_CHAIN *tpl = NULL;
-      bool drawable = false;
-      unsigned slot = own->build_slot;
-      int gen       = own->build_gen;
-      switch (VV_OWN_STEP(drv, own->build, &tpl, &drawable))
-      {
-         case VV_OWN_STEP_IN_PROGRESS:
-            break;
-         case VV_OWN_STEP_DONE:
-            own->build      = NULL;
-            own->build_slot = 0;
-            own->build_gen  = 0;
-            VV_FN(own_finalize)(drv, own, tpl, slot, gen, tpl && drawable);
-            break;
-         default:
-            VV_OWN_CANCEL(drv, own->build);
-            own->build      = NULL;
-            own->build_slot = 0;
-            own->build_gen  = 0;
-            VV_FN(own_load_failed)(drv, own, NULL, slot, gen);
-            break;
-      }
-      return true;
-   }
-   return did_work;
-}
-#endif
 
 /* After the frame's picks: own_settle, then the slots' templates kept
  * and cloned as own_templates says, then own_release */
@@ -1390,13 +1252,6 @@ static void VV_FN(own_clear)(VV_DRV *drv, video_views_own_t *own,
          VV_OWN_FREE(drv, (VV_CHAIN*)own->tpl[i]);
       own->tpl[i] = NULL;
    }
-#ifdef VV_OWN_CANCEL
-   if (own->build)
-      VV_OWN_CANCEL(drv, own->build);
-#endif
-   own->build      = NULL;
-   own->build_slot = 0;
-   own->build_gen  = 0;
 }
 #endif
 
@@ -1492,10 +1347,6 @@ static bool VV_FN(image_build)(VV_DRV *drv, video_views_own_t *own,
 #undef VV_OWN_FREE
 #undef VV_OWN_CLONE
 #undef VV_OWN_HELD
-#undef VV_OWN_BEGIN
-#undef VV_OWN_STEP
-#undef VV_OWN_CANCEL
-#undef VV_OWN_REFUSED
 #undef VV_WINDOWS
 #undef VV_IMAGE_CREATE
 #undef VV_XR

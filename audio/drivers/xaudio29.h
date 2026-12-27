@@ -720,7 +720,11 @@ XA2_DECLARE_INTERFACE(IXAudio2VoiceCallback)
  **************************************************************************/
 
 /* We're an xaudio2 client */
+#ifdef __cplusplus
+#define XAUDIO2_STDAPI extern "C" __declspec(dllimport) HRESULT __stdcall
+#else
 #define XAUDIO2_STDAPI __declspec(dllimport) HRESULT __stdcall
+#endif
 
 #if (NTDDI_VERSION >= NTDDI_WIN10_RS5) && WINAPI_FAMILY_PARTITION(WINAPI_PARTITION_DESKTOP)
 XAUDIO2_STDAPI XAudio2CreateWithVersionInfo(_Outptr_ IXAudio2** ppXAudio2,

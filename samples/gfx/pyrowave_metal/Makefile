@@ -46,7 +46,8 @@ $(ASSETDIR)/rpyrowave_shaders.h: $(RA)/tools/pyrowave_shaders.py $(RA)/tools/spi
       $(COMMON)/formats/pyrowave/shaders/packet.hlsl
 	$(PYTHON) $(RA)/tools/pyrowave_shaders.py --output $@ --export-msl $(ASSETDIR) --metal-sdk macosx
 
-.native/native_gpu_test.o: native_gpu_test.m $(ASSETDIR)/rpyrowave_shaders.h
+.native/native_gpu_test.o: native_gpu_test.m pyrowave_compare.h $(ASSETDIR)/rpyrowave_shaders.h \
+      $(COMMON)/formats/pyrowave/shaders/rpyrowave_shaders.h
 	@mkdir -p .native
 	$(CC) -O2 -g -std=gnu89 -Wall -Wextra -Werror -Wno-deprecated-declarations \
           -fobjc-arc -fblocks -mmacosx-version-min=10.14 -I$(COMMON)/include -I$(ASSETDIR) -c $< -o $@

@@ -9,7 +9,8 @@
  * with the same output however the input is cut, and passes over a
  * comment header larger than any packet it would gather.  A packet
  * overlaps the last one's tail where that was decoded, in the other
- * half of the channel's store. */
+ * half of the channel's store.  A lookup table of values that count from
+ * one another adds them up along each vector, and only there. */
 
 #include <stdio.h>
 
@@ -171,6 +172,61 @@ static void test_sparse_unused_lookup(void)
          &err, NULL);
    if (v)
       rvorbis_close(v);
+}
+
+/* A sparse book with one code in use of nine, for the pair 2, 1 counted from
+ * one another.  Its table has two values and the lookup three. */
+static void test_sequence(void)
+{
+   const uint32_t one = ((uint32_t)788 << 21) | 1;
+   unsigned char  setup[128];
+   struct bitw    w;
+   int            i;
+   rvorbis       *f = (rvorbis*)calloc(1, sizeof(*f));
+
+   if (!f)
+   {
+      failures++;
+      return;
+   }
+   memset(setup, 0, sizeof(setup));
+   memcpy(setup, "\005vorbis", 7);
+   w.p   = setup;
+   w.bit = 7 * 8;
+   put_bits(&w, 0, 8);                  /* one codebook             */
+   put_bits(&w, 0x564342, 24);
+   put_bits(&w, 2, 16);                 /* 2 dimensions             */
+   put_bits(&w, 9, 24);                 /* 9 entries                */
+   put_bits(&w, 0, 1);                  /* not ordered              */
+   put_bits(&w, 1, 1);                  /* sparse                   */
+   for (i = 0; i < 9; i++)
+   {
+      put_bits(&w, i == 5, 1);          /* the sixth is in use      */
+      if (i == 5)
+         put_bits(&w, 0, 5);            /* 1 bit long               */
+   }
+   put_bits(&w, 1, 4);                  /* lookup type 1            */
+   put_bits(&w, 0, 32);                 /* minimum 0                */
+   put_bits(&w, one, 32);               /* delta 1                  */
+   put_bits(&w, 1, 4);                  /* 2-bit values             */
+   put_bits(&w, 1, 1);                  /* sequence                 */
+   for (i = 0; i < 3; i++)
+      put_bits(&w, (uint32_t)i, 2);
+
+   /* what follows the codebook is not a valid setup */
+   f->channels    = 1;
+   f->packet_mode = 1;
+   rvorbis_feed_packet(f, setup, (uint32_t)sizeof(setup));
+   CHECK(!start_decoder_setup(f));
+   CHECK(f->codebooks && f->codebooks[0].multiplicands
+         && f->codebooks[0].sorted_entries == 1);
+   if (f->codebooks && f->codebooks[0].multiplicands)
+   {
+      CHECK(f->codebooks[0].multiplicands[0] == 2.0f);
+      CHECK(f->codebooks[0].multiplicands[1] == 3.0f);
+      CHECK(f->codebooks[0].multiplicands_q[1] == rvq_coef_q20(3.0f));
+   }
+   rvorbis_close(f);
 }
 
 static const unsigned char mono_id[30] = {
@@ -534,6 +590,7 @@ int main(void)
    test_fixture_decodes();
    test_drain();
    test_sparse_unused_lookup();
+   test_sequence();
    test_lookup_range();
    test_longest_code();
    test_sixteen_submaps();

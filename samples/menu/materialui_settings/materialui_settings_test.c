@@ -594,6 +594,32 @@ int main(void)
    }
    cbs.action_select = tap_result;
    cbs.action_start  = reset_result;
+   mui.scroll_y = 25;
+   mui.content_height = 1000;
+   menu->selection_ptr = 1;
+   dispatched = MENU_ACTION_NOOP;
+   mui.margin = 20;
+   mui.scrollbar.x = 1275;
+   mui.scrollbar.y = 95;
+   mui.scrollbar.width = 5;
+   mui.scrollbar.height = 100;
+   mui.flags |= MUI_FLAG_SCROLLBAR_ACTIVE;
+   materialui_pointer_down(&mui, 1250, 180, 1, &cbs, &entry, 0);
+   if (mui.flags & MUI_FLAG_SCROLLBAR_DRAGGED)
+   {
+      fprintf(stderr, "Scrollbar captured a Settings control\n");
+      return 1;
+   }
+   materialui_pointer_up(&mui, 1250, 180, 1, MENU_INPUT_GESTURE_LONG_PRESS, &cbs, &entry, 0);
+   if (mui.scroll_y != 25 || dispatched != MENU_ACTION_START)
+   {
+      fprintf(stderr, "Reset moved the pressed setting\n");
+      return 1;
+   }
+   mui.flags &= ~MUI_FLAG_SCROLLBAR_ACTIVE;
+   mui.scroll_y = 0;
+   mui.content_height = 0;
+   mui.margin = 0;
    for (device = 0; device < 2; device++)
    {
       mui.pointer.type = menu->input_state.pointer.type =

@@ -44,6 +44,9 @@
 #include "input/overlay_v2_builtin.h"
 #include "command.h"
 #include "configuration.h"
+#ifdef HAVE_DSHOW_CAMERA
+#include "camera/drivers/mf_camera.h"
+#endif
 #include "configuration_baseline.h"
 #include "gfx/video_views.h"
 #include "gfx/video_windows.h"
@@ -137,12 +140,12 @@ static bool config_hdr_displays_held;
  * sizeof(struct)/sizeof(placeholder) over-estimate. */
 #define SETTINGS_BOOL_COUNT_MAX   512
 #define SETTINGS_INT_COUNT_MAX     64
-#define SETTINGS_UINT_COUNT_MAX   320
+#define SETTINGS_UINT_COUNT_MAX   342
 #define SETTINGS_FLOAT_COUNT_MAX  128
 #define SETTINGS_SIZE_COUNT_MAX     8
 /* (three a user: the reserved device, and the keyboard and the mouse
  * a port is pinned to) */
-#define SETTINGS_ARRAY_COUNT_MAX  (96 + 3 * MAX_USERS)
+#define SETTINGS_ARRAY_COUNT_MAX  (99 + 3 * MAX_USERS)
 #define SETTINGS_PATH_COUNT_MAX   128
 
 enum video_driver_enum
@@ -321,6 +324,7 @@ enum camera_driver_enum
    CAMERA_AVFOUNDATION,
    CAMERA_PIPEWIRE,
    CAMERA_FFMPEG,
+   CAMERA_DSHOW,
    CAMERA_NULL
 };
 
@@ -868,6 +872,8 @@ static const enum camera_driver_enum CAMERA_DEFAULT_DRIVER = CAMERA_RWEBCAM;
 static const enum camera_driver_enum CAMERA_DEFAULT_DRIVER = CAMERA_ANDROID;
 #elif defined(HAVE_PIPEWIRE)
 static const enum camera_driver_enum CAMERA_DEFAULT_DRIVER = CAMERA_PIPEWIRE;
+#elif defined(HAVE_DSHOW_CAMERA)
+static const enum camera_driver_enum CAMERA_DEFAULT_DRIVER = CAMERA_DSHOW;
 #elif defined(HAVE_FFMPEG)
 static const enum camera_driver_enum CAMERA_DEFAULT_DRIVER = CAMERA_FFMPEG;
 #elif defined(HAVE_AVF)
@@ -1049,7 +1055,7 @@ struct config_path_setting
 {
    const char *ident;
    char *ptr;
-   char *def;
+   const char *def;
    unsigned path_len; /* bytes at ptr */
    uint8_t flags;
 };
@@ -1936,6 +1942,12 @@ const char *config_get_default_camera(void)
          return "avfoundation";
       case CAMERA_PIPEWIRE:
          return "pipewire";
+      case CAMERA_DSHOW:
+#ifdef HAVE_MF_CAMERA
+         if (camera_mf_available())
+            return "mf";
+#endif
+         return "dshow";
       case CAMERA_FFMPEG:
          return "ffmpeg";
       case CAMERA_NULL:
@@ -2275,6 +2287,16 @@ static struct config_array_setting *populate_settings_array_into(
 #endif
 
 #ifdef HAVE_NETWORKING
+#ifdef HAVE_NETWORKGAMEPAD
+   SETTING_ARRAY("remote_pad_name", settings->arrays.remote_pad_name, true, "", true);
+   SETTING_ARRAY("remote_pad_auto", settings->arrays.remote_pad_auto, true, "", true);
+   SETTING_ARRAY("remote_pad_name_1", settings->arrays.remote_pad_names[0], true, "", true);
+   SETTING_ARRAY("remote_pad_name_2", settings->arrays.remote_pad_names[1], true, "", true);
+   SETTING_ARRAY("remote_pad_name_3", settings->arrays.remote_pad_names[2], true, "", true);
+   SETTING_ARRAY("remote_pad_recent_1", settings->arrays.remote_pad_recent[0], true, "", true);
+   SETTING_ARRAY("remote_pad_recent_2", settings->arrays.remote_pad_recent[1], true, "", true);
+   SETTING_ARRAY("remote_pad_recent_3", settings->arrays.remote_pad_recent[2], true, "", true);
+#endif
    SETTING_ARRAY("network_cmd_bind_address",              settings->arrays.network_cmd_bind_address, false, NULL, true);
    SETTING_ARRAY("mcp_server_bind_address",               settings->arrays.mcp_server_bind_address, false, NULL, true);
    SETTING_ARRAY_SENSITIVE("mcp_server_token",            settings->arrays.mcp_server_token, false, NULL, true);
@@ -2443,6 +2465,9 @@ static struct config_path_setting *populate_settings_path_into(
 #endif /* HAVE_MENU */
 
 #ifdef HAVE_OVERLAY
+#if defined(HAVE_NETWORKGAMEPAD) && defined(HAVE_OVERLAY)
+   SETTING_PATH("remote_pad_overlay", settings->paths.remote_pad_overlay, true, "", true);
+#endif
    SETTING_PATH("input_overlay",                 settings->paths.path_overlay, false, NULL, true);
    SETTING_PATH("input_osk_overlay",             settings->paths.path_osk_overlay, false, NULL, true);
    SETTING_PATH("overlay_directory",             settings->paths.directory_overlay, true, NULL, true);
@@ -4672,6 +4697,26 @@ static struct config_uint_setting *populate_settings_uint_into(
    if (!tmp)
       return NULL;
 
+   SETTING_UINT("media_control_play_layout", &settings->uints.media_control_layout[0], true, 0, false);
+   SETTING_UINT("media_control_rewind_layout", &settings->uints.media_control_layout[1], true, 0, false);
+   SETTING_UINT("media_control_forward_layout", &settings->uints.media_control_layout[2], true, 0, false);
+   SETTING_UINT("media_control_stop_layout", &settings->uints.media_control_layout[3], true, 0, false);
+   SETTING_UINT("media_control_previous_layout", &settings->uints.media_control_layout[4], true, 0, false);
+   SETTING_UINT("media_control_next_layout", &settings->uints.media_control_layout[5], true, 0, false);
+   SETTING_UINT("media_control_settings_layout", &settings->uints.media_control_layout[6], true, 0, false);
+   SETTING_UINT("media_control_audio_layout", &settings->uints.media_control_layout[7], true, 0, false);
+   SETTING_UINT("media_control_subtitles_layout", &settings->uints.media_control_layout[8], true, 0, false);
+   SETTING_UINT("media_control_shaders_layout", &settings->uints.media_control_layout[9], true, 0, false);
+   SETTING_UINT("media_control_timeline_layout", &settings->uints.media_control_layout[10], true, 0, false);
+   SETTING_UINT("media_control_clock_layout", &settings->uints.media_control_layout[11], true, 0, false);
+   SETTING_UINT("media_control_track_layout", &settings->uints.media_control_layout[12], true, 0, false);
+   SETTING_UINT("media_control_shortcut_1_layout", &settings->uints.media_control_layout[13], true, 0, false);
+   SETTING_UINT("media_control_shortcut_1", &settings->uints.media_control_shortcut[0], true, 0, false);
+   SETTING_UINT("media_control_shortcut_2_layout", &settings->uints.media_control_layout[14], true, 0, false);
+   SETTING_UINT("media_control_shortcut_2", &settings->uints.media_control_shortcut[1], true, 0, false);
+   SETTING_UINT("media_control_shortcut_3_layout", &settings->uints.media_control_layout[15], true, 0, false);
+   SETTING_UINT("media_control_shortcut_3", &settings->uints.media_control_shortcut[2], true, 0, false);
+   SETTING_UINT("media_control_style", &settings->uints.media_control_style, true, 0, false);
 #ifdef HAVE_NFSCLIENT
    SETTING_UINT("nfs_timeout",                   &settings->uints.nfs_timeout, true, DEFAULT_NFS_TIMEOUT, false);
    SETTING_UINT("nfs_num_contexts",              &settings->uints.nfs_num_contexts, true, DEFAULT_NFS_NUM_CONTEXTS, false);
@@ -4693,6 +4738,29 @@ static struct config_uint_setting *populate_settings_uint_into(
    SETTING_UINT("menu_shader_pipeline",          &settings->uints.menu_xmb_shader_pipeline, true, DEFAULT_MENU_SHADER_PIPELINE, false);
 #endif
 #endif /* HAVE_MENU */
+
+#ifdef HAVE_GFX_WIDGETS
+#ifdef HAVE_CHEEVOS
+   SETTING_UINT("widget_tracker_position", &settings->uints.widget_tracker_position, true, DEFAULT_WIDGET_TRACKER_POSITION, false);
+   SETTING_UINT("widget_tracker_score_color", &settings->uints.widget_tracker_score_color, true, DEFAULT_WIDGET_TRACKER_COLOR, false);
+   SETTING_UINT("widget_tracker_progress_color", &settings->uints.widget_tracker_progress_color, true, DEFAULT_WIDGET_TRACKER_COLOR, false);
+   SETTING_UINT("widget_unlock_title_color", &settings->uints.widget_unlock_title_color, true, DEFAULT_WIDGET_UNLOCK_TITLE_COLOR, false);
+   SETTING_UINT("widget_unlock_name_color", &settings->uints.widget_unlock_name_color, true, DEFAULT_WIDGET_UNLOCK_NAME_COLOR, false);
+#endif
+   SETTING_UINT("widget_shot_position", &settings->uints.widget_shot_position, true, DEFAULT_WIDGET_SHOT_POSITION, false);
+   SETTING_UINT("widget_shot_title_color", &settings->uints.widget_shot_title_color, true, DEFAULT_WIDGET_SHOT_TITLE_COLOR, false);
+   SETTING_UINT("widget_shot_name_color", &settings->uints.widget_shot_name_color, true, DEFAULT_WIDGET_SHOT_NAME_COLOR, false);
+   SETTING_UINT("widget_load_title_color",       &settings->uints.widget_load_title_color, true, DEFAULT_WIDGET_LOAD_TITLE_COLOR, false);
+   SETTING_UINT("widget_load_system_color",      &settings->uints.widget_load_system_color, true, DEFAULT_WIDGET_LOAD_SYSTEM_COLOR, false);
+   SETTING_UINT("widget_notification_color",     &settings->uints.widget_notification_color, true, DEFAULT_WIDGET_NOTIFICATION_COLOR, false);
+   SETTING_UINT("widget_playback_position", &settings->uints.widget_playback_position, true, DEFAULT_WIDGET_PLAYBACK_POSITION, false);
+   SETTING_UINT("widget_status_position", &settings->uints.widget_status_position, true, DEFAULT_WIDGET_STATUS_POSITION, false);
+   SETTING_UINT("widget_playback_color", &settings->uints.widget_playback_color, true, DEFAULT_WIDGET_PLAYBACK_COLOR, false);
+   SETTING_UINT("widget_status_color", &settings->uints.widget_status_color, true, DEFAULT_WIDGET_STATUS_COLOR, false);
+   SETTING_UINT("widget_stats_position", &settings->uints.widget_stats_position, true, DEFAULT_WIDGET_STATS_POSITION, false);
+   SETTING_UINT("widget_stats_color", &settings->uints.widget_stats_color, true, DEFAULT_WIDGET_STATS_COLOR, false);
+   SETTING_UINT("widget_core_message_color",     &settings->uints.widget_core_message_color, true, DEFAULT_WIDGET_CORE_MESSAGE_COLOR, false);
+#endif
 
    SETTING_UINT("audio_out_rate",                &settings->uints.audio_output_sample_rate, true, DEFAULT_OUTPUT_RATE, false);
    SETTING_UINT("audio_latency",                 &settings->uints.audio_latency, false, 0 /* TODO */, false);

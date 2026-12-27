@@ -206,16 +206,18 @@ int main(int argc, char **argv)
    /* a directory that is there while it is held */
    {
       int error;
-      struct rsmb_file *held = rsmb_mkdir_held(c, "rsmb_held", &error);
+      struct rsmb_stat  made;
+      struct rsmb_file *held = rsmb_mkdir_held(c, "rsmb_held", &made, &error);
       CHECK(held && !error, "made");
-      CHECK(!rsmb_mkdir_held(c, "rsmb_held", &error) && error == -EEXIST, "once");
+      CHECK(!rsmb_mkdir_held(c, "rsmb_held", NULL, &error) && error == -EEXIST, "once");
       CHECK(rsmb_mkdir(c, "rsmb_held") == -EEXIST, "by either name");
       CHECK(rsmb_stat(c, "rsmb_held", &st) == 0 && st.is_dir && st.mtime, "there");
+      CHECK(st.mtime == made.mtime && st.mtime_nsec == made.mtime_nsec, "as it was said to be");
       rsmb_close_later(c, held);
-      held = rsmb_mkdir_held(c, "rsmb_held", &error);
+      held = rsmb_mkdir_held(c, "rsmb_held", NULL, &error);
       CHECK(held && !error, "and free again right after");
       CHECK(rsmb_close(c, held) == 0 && rsmb_stat(c, "rsmb_held", &st) == -ENOENT, "and gone");
-      CHECK(!rsmb_mkdir_held(c, "no_such/rsmb_held", &error) && error == -ENOENT, "nowhere to be");
+      CHECK(!rsmb_mkdir_held(c, "no_such/rsmb_held", NULL, &error) && error == -ENOENT, "nowhere to be");
    }
 
    /* a session that was lost, which the server has not missed: what it
@@ -226,7 +228,7 @@ int main(int argc, char **argv)
       struct rsmb_ctx  *lost = c;
       struct rsmb_file *held;
       int               error;
-      CHECK((held = rsmb_mkdir_held(lost, "rsmb_held", &error)), "held");
+      CHECK((held = rsmb_mkdir_held(lost, "rsmb_held", NULL, &error)), "held");
       for (i = 0; i < 2; i++)
       {
          CHECK((c = rsmb_new()), "another");

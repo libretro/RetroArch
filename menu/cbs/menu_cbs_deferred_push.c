@@ -248,6 +248,9 @@ GENERIC_DEFERRED_PUSH(deferred_push_input_haptic_feedback_settings_list, DISPLAY
 GENERIC_DEFERRED_PUSH(deferred_push_input_sensor_settings_list,         DISPLAYLIST_INPUT_SENSOR_SETTINGS_LIST)
 #ifdef HAVE_NETWORKING
 GENERIC_DEFERRED_PUSH(deferred_push_netplay_request_devices_list,       DISPLAYLIST_NETPLAY_REQUEST_DEVICES_LIST)
+GENERIC_DEFERRED_PUSH(deferred_push_remote_pad_menu, DISPLAYLIST_REMOTE_PAD_MENU)
+GENERIC_DEFERRED_PUSH(deferred_push_remote_pad_layout, DISPLAYLIST_REMOTE_PAD_LAYOUT)
+GENERIC_DEFERRED_PUSH(deferred_push_remote_pad_receive, DISPLAYLIST_REMOTE_PAD_RECEIVE)
 GENERIC_DEFERRED_PUSH(deferred_push_network_remote_users_list,          DISPLAYLIST_NETWORK_REMOTE_USERS_LIST)
 #endif
 GENERIC_DEFERRED_PUSH(deferred_push_ai_service_settings_list,            DISPLAYLIST_AI_SERVICE_SETTINGS_LIST)
@@ -832,6 +835,9 @@ static int menu_cbs_init_bind_deferred_push_compare_label(
       {MENU_ENUM_LABEL_DEFERRED_INPUT_SENSOR_SETTINGS_LIST, deferred_push_input_sensor_settings_list},
 #ifdef HAVE_NETWORKING
       {MENU_ENUM_LABEL_DEFERRED_NETPLAY_REQUEST_DEVICES_LIST, deferred_push_netplay_request_devices_list},
+      {MSG_REMOTE_PAD_MENU, deferred_push_remote_pad_menu},
+      {MSG_REMOTE_PAD_LAYOUT, deferred_push_remote_pad_layout},
+      {MSG_REMOTE_PAD_RECEIVE, deferred_push_remote_pad_receive},
       {MENU_ENUM_LABEL_DEFERRED_NETWORK_REMOTE_USERS_LIST, deferred_push_network_remote_users_list},
 #endif
       {MENU_ENUM_LABEL_DEFERRED_AI_SERVICE_SETTINGS_LIST, deferred_push_ai_service_settings_list},
@@ -1151,7 +1157,7 @@ static int menu_cbs_init_bind_deferred_push_compare_label(
 
       if ((row = menu_enum_index_find(&ix, deferred_push_map,
                ARRAY_SIZE(deferred_push_map), menu_cbs_deferred_enum_row,
-               cbs->enum_idx)) >= 0)
+               (enum msg_hash_enums)cbs->enum_idx)) >= 0)
       {
          BIND_ACTION_DEFERRED_PUSH(cbs, deferred_push_map[row].cb);
          return 0;

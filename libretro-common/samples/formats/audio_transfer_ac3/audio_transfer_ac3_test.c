@@ -60,8 +60,8 @@ static void shape(const char *name, const char *lavfi, unsigned dec_channels, un
    char cmd[1024]; size_t ac3_len = 0, ref_len = 0; uint8_t *ac3; float *ref, *out; void *ctx;
    unsigned ch = 0, rate = 0; size_t n = 0;
    printf("   %s: %u decoded channels handed over as %u\n", name, dec_channels, out_channels);
-   snprintf(cmd, sizeof(cmd), "ffmpeg -hide_banner -loglevel error -y -f lavfi -i '%s' -t 0.5 -c:a %s -b:a 448k /tmp/at_ac3_%s.ac3 && "
-         "ffmpeg -hide_banner -loglevel error -y -i /tmp/at_ac3_%s.ac3 -f f32le -c:a pcm_f32le /tmp/at_ac3_%s.f32", lavfi, !strncmp(name, "eac3", 4) ? "eac3" : "ac3", name, name, name);
+   snprintf(cmd, sizeof(cmd), "ffmpeg -hide_banner -loglevel error -y -f lavfi -i '%s' -t 0.5 -c:a %s -b:a 448k -f %s /tmp/at_ac3_%s.ac3 && "
+         "ffmpeg -hide_banner -loglevel error -y -i /tmp/at_ac3_%s.ac3 -f f32le -c:a pcm_f32le /tmp/at_ac3_%s.f32", lavfi, !strncmp(name, "eac3", 4) ? "eac3" : "ac3", !strncmp(name, "eac3", 4) ? "eac3" : "ac3", name, name, name);
    if (system(cmd) != 0) { CHECK(0, "%s: ffmpeg could not make the streams", name); return; }
    snprintf(cmd, sizeof(cmd), "/tmp/at_ac3_%s.ac3", name); ac3 = read_all(cmd, &ac3_len);
    snprintf(cmd, sizeof(cmd), "/tmp/at_ac3_%s.f32", name); ref = (float*)read_all(cmd, &ref_len);

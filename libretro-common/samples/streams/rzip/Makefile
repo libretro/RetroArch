@@ -126,9 +126,10 @@ $(TARGET_TEST5): $(OBJS_TEST5)
 	$(CC) -o $@ $^ $(LDFLAGS)
 
 # The pool sizes itself from cpu_features_get_core_amount(); the test
-# picks the width, so that one symbol is wrapped for this target only.
+# picks the width and counts the workers, so those two symbols are
+# wrapped for this target only.
 $(TARGET_TEST4): $(OBJS_TEST4)
-	$(CC) -o $@ $^ $(LDFLAGS) -Wl,--wrap=cpu_features_get_core_amount
+	$(CC) -o $@ $^ $(LDFLAGS) -Wl,--wrap=cpu_features_get_core_amount,--wrap=sthread_create
 
 clean:
 	rm -rf $(SAMPLE_OBJDIR)

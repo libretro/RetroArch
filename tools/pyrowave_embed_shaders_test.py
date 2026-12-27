@@ -35,7 +35,7 @@ class Artifacts(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
 
     def test_complete_bundle(self):
-        self.assertEqual(len(assets(self.bundle)), 18)
+        self.assertEqual(len(assets(self.bundle)), 24)
 
     def test_source_edit_requires_recompilation(self):
         with (self.root / 'color.hlsl').open('ab') as source:
@@ -58,6 +58,17 @@ class Artifacts(unittest.TestCase):
         values['artifacts'][path.name]['sha256'] = hashlib.sha256(data).hexdigest()
         manifest.write_text(json.dumps(values))
         with self.assertRaisesRegex(ValueError, 'Invalid Direct3D'):
+            assets(self.bundle)
+
+    def test_cut_metal_library_rejected_even_with_updated_hash(self):
+        path = self.bundle / 'dwt.macos.metallib'
+        data = path.read_bytes()[:-4]
+        path.write_bytes(data)
+        manifest = self.bundle / 'manifest.json'
+        values = json.loads(manifest.read_text())
+        values['artifacts'][path.name].update(sha256=hashlib.sha256(data).hexdigest(), bytes=len(data))
+        manifest.write_text(json.dumps(values))
+        with self.assertRaisesRegex(ValueError, 'Invalid Metal library'):
             assets(self.bundle)
 
 if __name__ == '__main__':

@@ -34,6 +34,7 @@
 
 #include "../video_driver.h"
 #include "../video_frame_held.h"
+#include "gl_record.h"
 #include "gl_common.h"
 #if defined(HAVE_SHADERPIPELINE) && defined(HAVE_GLSL)
 #include "../drivers_shader/shader_glsl.h"
@@ -168,6 +169,20 @@ enum gl2_flags
    GL2_FLAG_FBO_SRGB_DISABLE       = (1 << 30)
 };
 
+#ifdef GL2_EFFECTS
+struct gl2_effect
+{
+#ifdef HAVE_GLSL
+   gl_glsl_effect_t glsl;
+#endif
+#ifdef GL2_EFFECT_CG
+   gl_cg_effect_t cg;
+#endif
+   unsigned flags;
+   bool is_cg;
+};
+#endif
+
 struct gl2
 {
    struct gl_media_shader *media_shader;
@@ -199,17 +214,7 @@ struct gl2
    } mesh_stream[3];
 #ifdef GL2_EFFECTS
    /* The menu effects' programs, as installed: GLSL, or Cg when cg */
-   struct gl2_effect
-   {
-#ifdef HAVE_GLSL
-      gl_glsl_effect_t glsl;
-#endif
-#ifdef GL2_EFFECT_CG
-      gl_cg_effect_t cg;
-#endif
-      unsigned flags;
-      bool is_cg;
-   } effects[16];
+   struct gl2_effect effects[16];
    unsigned effect_count;
 #endif
 #ifdef HAVE_GL_MENU_BLOOM
@@ -220,6 +225,13 @@ struct gl2
    void *renderchain_data;
    void *ctx_data;
    const gfx_ctx_driver_t *ctx_driver;
+#ifdef HAVE_THREADS
+   /* The context presets are built in on a task's thread, made for the
+    * first of them */
+   gfx_ctx_shared_context_t load_ctx;
+   bool load_ctx_ready;
+   bool load_ctx_refused;
+#endif
    void *empty_buf;
    void *conv_buffer;
    struct gl_capture *capture;
@@ -250,7 +262,6 @@ struct gl2
    unsigned retained_dims;
    unsigned retained_light;
    unsigned retained_dark;
-   GLuint pbo_readback[4];
    GLuint texture[GFX_MAX_TEXTURES];
    GLuint hw_render_fbo[GFX_MAX_TEXTURES];
    /* The threaded wrapper's hardware ring: the fence the core's thread
@@ -259,9 +270,7 @@ struct gl2
     * between the two contexts (GL_HW_RING_SYNC_SWAP). */
    GL_HW_RING_SYNC_T hw_ring_sync[3];
    void *hw_ring_done_sync; /* taken ahead of the swap */
-   /* Placed after each PBO readback: a slot is read only once its
-    * fence has signalled, so mapping it never waits on the GPU. */
-   void *pbo_readback_sync[4];
+   gl_record_t record;
 
    uint32_t flags;
    /* The threaded wrapper's hardware ring is driving this driver: set
@@ -285,7 +294,6 @@ struct gl2
    unsigned tex_dims;
    unsigned base_size; /* 2 or 4 */
    unsigned overlays;
-   unsigned pbo_readback_index;
    unsigned last_width[GFX_MAX_TEXTURES];
    unsigned last_height[GFX_MAX_TEXTURES];
 
@@ -296,7 +304,6 @@ struct gl2
    GLenum texture_fmt;
    GLenum wrap_mode;
 
-   struct scaler_ctx pbo_readback_scaler;
    struct video_viewport vp;                          /* int alignment */
    math_matrix_4x4 mvp_rotated, mvp_no_rot;
    const math_matrix_4x4 *mvp;
@@ -330,7 +337,6 @@ struct gl2
    unsigned movie_dims;
    bool movie_pending;  /* a frame imported since the last draw */
 #endif
-   bool pbo_readback_valid[4];
    /* At init: textures take half floats (TEXTURE_GPU_FORMAT_RGBA16F) */
    bool fp16_textures;
    /* At init: planar frames can be drawn into a texture
@@ -399,8 +405,6 @@ struct gl2
       void                 *main_shader_data;
       /* Screens' own presets: built and not yet taken, and each slot's */
       video_views_own_t     own;
-      /* Each slot's generation a frame may build from, held */
-      int                   own_named[RETRO_VIDEO_SCREENS_MAX];
       struct gl2_views_fbo  canvas;
       struct gl2_views_fbo  stack_canvas;
       struct gl2_views_fbo  member;

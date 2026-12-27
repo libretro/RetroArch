@@ -32,7 +32,15 @@
 #include <boolean.h>
 #include <streams/file_stream.h>
 
+/* N: the driver's Nth malloc from here on fails, and 0 none */
+static unsigned fail_alloc;
+static void *test_malloc(size_t size)
+{
+   return fail_alloc && --fail_alloc == 0 ? NULL : malloc(size);
+}
+#define malloc test_malloc
 #include "../../../network/cloud_sync/webdav.c"
+#undef malloc
 
 #include "stubs_retroarch.h"
 
@@ -353,6 +361,392 @@ static void test_delete_already_gone(void)
       }
 }
 
+static void reply(int status, char *headers);
+
+/* nginx's own WebDAV module has no OPTIONS, and says 405 to making a
+ * collection that is there: that is enough to upload with. Where OPTIONS
+ * fails in another way, there is no sync. */
+static void test_no_options(const char *tmp)
+{
+   static const struct { int status; bool ok; } c[] = {
+      { 405, true }, { 501, true }, { 404, false }, { 403, false }, { 500, false }
+   };
+   settings_t *settings = config_get_ptr();
+   unsigned    i;
+   run_t       run;
+
+   strlcpy(settings->arrays.webdav_url, "http://example.invalid/dav/",
+         sizeof(settings->arrays.webdav_url));
+   for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+   {
+      RFILE *rfile;
+      start_fresh(&run, true);
+      CHECK(webdav_sync_begin(on_done, &run), "begin must start");
+      reply(c[i].status, NULL);
+      CHECK(!stub_has_pending && run.calls == 1 && run.success == c[i].ok,
+            "OPTIONS answered %d: %u reports, success %d", c[i].status,
+            run.calls, run.success);
+      if (!c[i].ok)
+         continue;
+      memset(&run, 0, sizeof(run));
+      rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ,
+            RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      CHECK(webdav_update("saves/a.srm", rfile, NULL, on_done, &run), "upload must start");
+      CHECK(stub_has_pending && !strcmp(stub_pending.method, "MKCOL"), "with the collection");
+      reply(405, NULL);
+      CHECK(stub_has_pending && !strcmp(stub_pending.method, "PUT"),
+            "a collection that is there: the upload goes on");
+      reply(201, NULL);
+      CHECK(run.calls == 1 && run.success, "and is done");
+      filestream_close(rfile);
+   }
+   webdav_state_get_ptr()->dav_unsaid = false;
+}
+
+/* What is done with a file the server has is asked for at once. Where that
+ * is refused, whatever with, the collections are made and it is asked for
+ * again: a file is never replaced for a copy that was only not made. */
+static void test_guess(const char *tmp)
+{
+   static const int refusals[] = { 409, 404, 403, 405, 500, 507 };
+   static const struct { bool upload, destructive; const char *first; } op[] = {
+      { true, false, "COPY" }, { true, true, "PUT" }, { false, false, "MOVE" } };
+   cloud_sync_version_t v;
+   unsigned             i, k, known;
+   run_t                run;
+
+   for (k = 0; k < sizeof(op) / sizeof(op[0]); k++)
+   for (known = 0; known < 2; known++)
+   for (i = 0; i <= sizeof(refusals) / sizeof(refusals[0]); i++)
+   {
+      int   says    = i ? refusals[i - 1] : 201;
+      bool  done    = false;
+      RFILE *rfile  = NULL;
+
+      start_fresh(&run, op[k].destructive);
+      webdav_state_get_ptr()->guess_missed = false;
+      webdav_state_get_ptr()->dav_verified = true;
+      memset(&v, 0, sizeof(v));
+      if ((v.known = known != 0))
+         strlcpy(v.etag, "\"v1\"", sizeof(v.etag));
+      if (op[k].upload)
+      {
+         rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+         webdav_update("saves/a.srm", rfile, &v, on_done, &run);
+      }
+      else
+         webdav_delete("saves/a.srm", &v, on_done, &run);
+      CHECK(stub_has_pending && !strcmp(stub_pending.method, op[k].first),
+            "%s first, got %s", op[k].first, stub_pending.method);
+      reply(says, NULL);
+      if (i)
+      {
+         unsigned made = 0;
+         CHECK(!run.calls, "%s %d: not the end of it", op[k].first, says);
+         for (; stub_has_pending && !strcmp(stub_pending.method, "MKCOL") && made < 9; made++)
+            reply(made ? 201 : 405, NULL);
+         CHECK(made && stub_has_pending && !strcmp(stub_pending.method, op[k].first),
+               "%s %d: again after %u collections, got %s", op[k].first, says, made, stub_pending.method);
+         CHECK(webdav_state_get_ptr()->guess_missed, "and the next is not guessed");
+         reply(201, NULL);
+      }
+      if (!strcmp(op[k].first, "COPY"))
+      {
+         CHECK(stub_has_pending && !strcmp(stub_pending.method, "PUT"),
+               "COPY %d: then the upload, got %s", says, stub_pending.method);
+         reply(204, NULL);
+      }
+      done = !stub_has_pending && run.calls == 1 && run.success;
+      CHECK(done, "%s %d: %u reports, success %d", op[k].first, says, run.calls, run.success);
+      if (rfile)
+         filestream_close(rfile);
+   }
+
+   /* a new file's is made, and what says no more than that is taken for it */
+   for (i = 0; i < 3; i++)
+   {
+      RFILE *rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      start_fresh(&run, true);
+      webdav_state_get_ptr()->guess_missed = false;
+      memset(&v, 0, sizeof(v));
+      if ((v.known = i < 2) && i)
+         strlcpy(v.etag, "\"v1\"", sizeof(v.etag));
+      webdav_update("saves/a.srm", rfile, &v, on_done, &run);
+      CHECK(stub_has_pending && !strcmp(stub_pending.method, i ? "PUT" : "MKCOL"),
+            "%u: got %s", i, stub_pending.method);
+      if (i)
+      {
+         reply(i == 1 ? 412 : -1, NULL);
+         CHECK(!stub_has_pending && run.calls == 1 && !run.success
+               && !webdav_state_get_ptr()->guess_missed, "%u: no guess to blame", i);
+      }
+      stub_has_pending = false;
+      filestream_close(rfile);
+      if (!i)
+      {
+         webdav_mkdir_state_t *at = webdav_state_get_ptr()->mkdirs;
+         webdav_state_get_ptr()->mkdirs = NULL;
+         if (at)
+            free(at->cb_st);
+         free(at);
+      }
+   }
+   webdav_state_get_ptr()->guess_missed = false;
+}
+
+/* One that was to be new and is there is found by its backup, and stays */
+static void test_new_is_there(const char *tmp)
+{
+   cloud_sync_version_t v;
+   unsigned             i;
+   run_t                run;
+
+   for (i = 0; i < 3; i++)
+   {
+      RFILE *rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      start_fresh(&run, false);
+      webdav_state_get_ptr()->guess_missed = false;
+      memset(&run, 0, sizeof(run));
+      memset(&v, 0, sizeof(v));
+      v.known = i < 2;
+      if (i == 1)
+         strlcpy(v.etag, "\"v1\"", sizeof(v.etag));
+      CHECK(webdav_update("saves/a.srm", rfile, &v, on_done, &run), "%u: must start", i);
+      while (stub_has_pending && !strcmp(stub_pending.method, "MKCOL"))
+         reply(201, NULL);
+      CHECK(stub_has_pending && !strcmp(stub_pending.method, "COPY"), "%u: backed up first", i);
+      reply(201, NULL);
+      while (stub_has_pending && !strcmp(stub_pending.method, "MKCOL"))
+         reply(201, NULL);
+      if (i)
+      {
+         CHECK(stub_has_pending && !strcmp(stub_pending.method, "PUT") && strcmp(stub_pending.method, "COPY"), "%u: replaced", i);
+         reply(201, NULL);
+         CHECK(!stub_has_pending && run.calls == 1 && run.success && !v.refused, "%u: done", i);
+      }
+      else
+         CHECK(!stub_has_pending && run.calls == 1 && !run.success && v.refused && !v.known,
+               "%u: another's is left there", i);
+      filestream_close(rfile);
+   }
+}
+
+/* A condition that does not go with the credentials for want of memory
+ * keeps the request back */
+static void test_condition_out_of_memory(const char *tmp)
+{
+   cloud_sync_version_t v;
+   unsigned             i, n;
+   run_t                run;
+
+   memset(&v, 0, sizeof(v));
+   memset(v.etag, 'e', sizeof(v.etag) - 1);
+   v.etag[0] = v.etag[sizeof(v.etag) - 2] = '"';
+   for (i = 0; i < 6; i++)
+   {
+      RFILE             *rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      webdav_cb_state_t *st    = (webdav_cb_state_t*)calloc(1, sizeof(*st));
+      start_fresh(&run, true);
+      /* Credentials that there is no room for with a condition, as Digest
+       * ones can be */
+      free(webdav_state_get_ptr()->basic_auth_header);
+      if ((webdav_state_get_ptr()->basic_auth_header = (char*)malloc(sizeof(st->headers))))
+      {
+         memset(webdav_state_get_ptr()->basic_auth_header, 'a', sizeof(st->headers) - 1);
+         webdav_state_get_ptr()->basic_auth_header[sizeof(st->headers) - 1] = '\0';
+      }
+      v.known       = true;
+      st->cb        = on_done;
+      st->user_data = &run;
+      st->version   = &v;
+      st->rfile     = rfile;
+      strlcpy(st->path, "a.srm", sizeof(st->path));
+      fail_alloc    = i & 1;
+      if (i < 2)
+         webdav_do_update(true, st);
+      else if (i < 4)
+         webdav_send_delete(st);
+      else
+         webdav_do_backup(true, st);
+      fail_alloc    = 0;
+      CHECK(stub_has_pending == !(i & 1) && run.calls == (i & 1) && !run.success,
+            "%u: pending %d, called back %u", i, stub_has_pending, run.calls);
+      if (stub_has_pending)
+         reply(204, NULL);
+      filestream_close(rfile);
+      memset(v.etag, 'e', sizeof(v.etag) - 1);
+      v.etag[0] = v.etag[sizeof(v.etag) - 2] = '"';
+   }
+
+   /* The condition itself, with and without the room and the memory */
+   memset(&v, 0, sizeof(v));
+   v.known = true;
+   for (n = 0; n < 2; n++)
+   {
+      char        buf[64], *owned;
+      const char *headers;
+      fail_alloc = 0;
+      CHECK(webdav_conditional(&headers, n ? "A: b\r\n" : NULL, &v, false, buf, sizeof(buf), &owned)
+            && headers == buf && !owned && !strcmp(headers, n ? "A: b\r\nIf-None-Match: *\r\n" : "If-None-Match: *\r\n"), "%u: in place", n);
+      CHECK(webdav_conditional(&headers, "A: b\r\n", &v, false, buf, 8, &owned)
+            && owned && headers == owned && !strcmp(headers, "A: b\r\nIf-None-Match: *\r\n"), "%u: in memory of its own", n);
+      free(owned);
+      fail_alloc = 1;
+      CHECK(!webdav_conditional(&headers, "A: b\r\n", &v, false, buf, 8, &owned) && !owned, "%u: not without it", n);
+      fail_alloc = 0;
+   }
+   free(webdav_state_get_ptr()->basic_auth_header);
+   webdav_state_get_ptr()->basic_auth_header = NULL;
+   start_fresh(&run, false);
+}
+
+/* The request pending gets no answer */
+static void no_answer(void)
+{
+   stub_request_t req = stub_pending;
+   CHECK(stub_has_pending, "a request must be pending");
+   stub_has_pending = false;
+   req.cb(NULL, NULL, req.user_data, NULL);
+}
+
+static bool to_trial(const char *method)
+{
+   return stub_has_pending && !strcmp(stub_pending.method, method)
+       && strstr(stub_pending.url, "/" CLOUD_SYNC_TRIAL_NAME) != NULL;
+}
+
+/* A file that is new to a server is not backed up once that is known to
+ * refuse one it has, which is found out once and by its refusal alone */
+static void test_new_files(const char *tmp)
+{
+   /* What the two uploads of the trial are answered, 0 for not at all */
+   static const struct { int first, again; bool refuses; } c[] = {
+      { 201, 412, true }, { 412, -1, true }, { 200, 412, true },
+      { 201, 201, false }, { 201, 204, false }, { 201, 409, false },
+      { 201, 500, false }, { 201, 0, false }, { 403, -1, false },
+      { 409, -1, false }, { 501, -1, false }, { 0, -1, false } };
+   cloud_sync_version_t v;
+   unsigned             i, n;
+   run_t                run;
+
+   for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+   {
+      start_fresh(&run, false);
+      webdav_state_get_ptr()->dav_verified = true;
+      webdav_state_get_ptr()->guess_missed = false;
+      webdav_state_get_ptr()->refuses      = CLOUD_SYNC_REFUSES_UNTRIED;
+      webdav_state_get_ptr()->news         = 0;
+      /* five that are new, the fifth with the trial, and after it one that
+       * is new, one that is not and one nothing is known of */
+      for (n = 0; n < 8; n++)
+      {
+         bool   keeps = n < 4 || n > 5 || !c[i].refuses;
+         RFILE *rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+         memset(&run, 0, sizeof(run));
+         memset(&v, 0, sizeof(v));
+         v.known = n != 7;
+         if (n == 6)
+            strlcpy(v.etag, "\"v1\"", sizeof(v.etag));
+         CHECK(webdav_update("saves/a.srm", rfile, &v, on_done, &run), "%u, %u: must start", i, n);
+         while (stub_has_pending && !strcmp(stub_pending.method, "MKCOL"))
+            reply(201, NULL);
+         if (n == 4)
+         {
+            CHECK(to_trial("PUT")
+                  && strstr(stub_pending.headers, "If-None-Match: *\r\n"), "%u: tried, got %s %s",
+                  i, stub_pending.method, stub_pending.url);
+            /* Digest credentials that ran out are no answer */
+            if (i < 2)
+            {
+               char challenge[] = "WWW-Authenticate: Digest realm=\"r\", nonce=\"n2\", qop=\"auth\"\0";
+               reply(401, challenge);
+               CHECK(to_trial("PUT") && strstr(stub_pending.headers, "nonce=\"n2\""), "%u: with new ones", i);
+            }
+            if (c[i].first)
+            {
+               reply(c[i].first, NULL);
+               if (c[i].again >= 0)
+               {
+                  CHECK(to_trial("PUT") && strstr(stub_pending.headers, "If-None-Match: *\r\n"), "%u: and again", i);
+                  if (c[i].again)
+                     reply(c[i].again, NULL);
+                  else
+                     no_answer();
+               }
+               if (c[i].again)
+               {
+                  CHECK(to_trial("DELETE") && !strstr(stub_pending.headers, "If-"), "%u: nothing is left, got %s",
+                        i, stub_pending.method);
+                  reply(204, NULL);
+               }
+            }
+            else
+               no_answer();
+         }
+         CHECK(!to_trial("PUT") && !to_trial("DELETE"), "%u, %u: no trial", i, n);
+         while (stub_has_pending && !strcmp(stub_pending.method, "MKCOL"))
+            reply(201, NULL);
+         if (keeps)
+         {
+            CHECK(stub_has_pending && !strcmp(stub_pending.method, "COPY"), "%u, %u: backed up first, got %s", i, n, stub_pending.method);
+            reply(n > 5 ? 201 : 404, NULL);
+         while (stub_has_pending && !strcmp(stub_pending.method, "MKCOL"))
+            reply(201, NULL);
+         }
+         CHECK(stub_has_pending && !strcmp(stub_pending.method, "PUT") && strcmp(stub_pending.method, "COPY")
+               && strstr(stub_pending.url, "/saves/a.srm") && !run.calls
+               && (n > 5 || strstr(stub_pending.headers, "If-None-Match: *\r\n")),
+               "%u, %u: the upload, got %s %s", i, n, stub_pending.method, stub_pending.url);
+         reply(201, NULL);
+         CHECK(!stub_has_pending && run.calls == 1 && run.success, "%u, %u: done", i, n);
+         filestream_close(rfile);
+      }
+   }
+   webdav_state_get_ptr()->refuses = CLOUD_SYNC_REFUSES_UNTRIED;
+   webdav_state_get_ptr()->news    = 0;
+}
+
+/* A server of Go's answers 403 to moving what is not there: the file is
+ * asked for, and only one that is gone is removed */
+static void test_move_forbidden(void)
+{
+   static const struct { int status; bool gone; } c[] = {
+      { 404, true }, { 410, true }, { 200, false }, { 403, false },
+      { 401, false }, { 503, false }
+   };
+   unsigned i;
+   run_t    run;
+
+   for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+   {
+      cloud_sync_version_t v;
+      memset(&v, 0, sizeof(v));
+      start_fresh(&run, false);
+      webdav_state_get_ptr()->dav_verified = true;
+      webdav_state_get_ptr()->guess_missed = true;
+      CHECK(webdav_delete("saves/a.srm", &v, on_done, &run), "delete must start");
+      while (stub_has_pending && strcmp(stub_pending.method, "MOVE"))
+         reply(201, NULL);
+      reply(403, NULL);
+      CHECK(stub_has_pending && !strcmp(stub_pending.method, "HEAD")
+            && strstr(stub_pending.url, "/saves/a.srm") && !run.calls,
+            "a move refused: the file itself is asked for, got %s", stub_pending.method);
+      reply(c[i].status, NULL);
+      CHECK(!stub_has_pending && run.calls == 1 && run.success == c[i].gone,
+            "it is %d: %u reports, success %d", c[i].status, run.calls, run.success);
+   }
+   /* the question cannot start: the move failed */
+   start_fresh(&run, false);
+   webdav_delete("saves/a.srm", NULL, on_done, &run);
+   while (stub_has_pending && strcmp(stub_pending.method, "MOVE"))
+      reply(201, NULL);
+   stub_fail_start = 1;
+   reply(403, NULL);
+   CHECK(!stub_has_pending && run.calls == 1 && !run.success,
+         "nothing asked: %u reports, success %d", run.calls, run.success);
+   stub_fail_start = 0;
+}
+
 /* A request that cannot start is reported, wherever in the sequence it
  * is: unreported, the sync would wait for it for good. */
 static void test_requests_that_cannot_start(const char *tmp)
@@ -463,8 +857,9 @@ static void test_backup_name_taken(const char *tmp)
 
 /* Files uploaded side by side into one directory: each collection is
  * asked for by one request at a time. With @fail that many of them are
- * answered 500, and one file each fails, no more. */
-static void test_side_by_side(const char *tmp, unsigned fail)
+ * answered 500, and one file each fails, no more; @silent, the first gets
+ * no answer, and none of the files that wait for it asks again. */
+static void test_side_by_side(const char *tmp, unsigned fail, bool silent)
 {
    static stub_request_t queue[64];
    run_t    run[5];
@@ -472,6 +867,7 @@ static void test_side_by_side(const char *tmp, unsigned fail)
    unsigned i, done, puts_seen = 0, mkcols = 0, ok = 0;
 
    start_fresh(&run[0], true);
+   stub_silences = stub_heards = 0;
    stub_queue  = queue;
    stub_queued = 0;
    for (i = 0; i < 5; i++)
@@ -496,6 +892,11 @@ static void test_side_by_side(const char *tmp, unsigned fail)
                   "%s is asked for twice at once", rel(req->url));
          if (mkcols++ < fail)
             resp.status = 500;
+         else if (silent)
+         {
+            resp.status = -1;
+            resp.silent = true;
+         }
       }
       else
          puts_seen++;
@@ -508,6 +909,16 @@ static void test_side_by_side(const char *tmp, unsigned fail)
       ok += run[i].success;
       filestream_close(rfile[i]);
    }
+   if (silent)
+   {
+      CHECK(!ok && mkcols == 1 && !puts_seen && stub_silences
+            && !webdav_state_get_ptr()->mkdirs,
+            "no answer: %u files uploaded, %u MKCOLs, %u PUTs, told %u times",
+            ok, mkcols, puts_seen, stub_silences);
+      return;
+   }
+   CHECK(!fail == !stub_heards, "a server that fails a call is heard");
+   CHECK(!stub_silences, "a server that answers is not silent");
    CHECK(ok == 5 - fail && puts_seen == ok && !webdav_state_get_ptr()->mkdirs,
          "%u MKCOLs failed: %u of 5 files uploaded with %u PUTs", fail, ok, puts_seen);
    CHECK(mkcols == fail + (fail < 5 ? 2 : 0), "%u MKCOLs failed: %u sent", fail, mkcols);
@@ -604,7 +1015,9 @@ static void test_version_condition(const char *tmp)
       else
          CHECK(!*v.md5, "case %u: nothing was stored", i);
 
-      /* Another failure is not a refusal */
+      /* Another failure is not a refusal, nor asked for again but for a
+       * guess: test_guess() */
+      webdav_state_get_ptr()->guess_missed = true;
       v.refused = false;
       webdav_update(paths[p], rfile, &v, on_done, &run);
       reply(500, NULL);
@@ -954,17 +1367,24 @@ int main(void)
    test_manifest(tmp);
    test_each_request_reauths(tmp);
    test_delete_already_gone();
+   test_move_forbidden();
+   test_guess(tmp);
+   test_new_files(tmp);
+   test_new_is_there(tmp);
+   test_condition_out_of_memory(tmp);
    test_backup_name_taken(tmp);
    test_version_condition(tmp);
    test_list(tmp);
-   test_side_by_side(tmp, 0);
-   test_side_by_side(tmp, 1);
-   test_side_by_side(tmp, 5);
+   test_side_by_side(tmp, 0, false);
+   test_side_by_side(tmp, 0, true);
+   test_side_by_side(tmp, 1, false);
+   test_side_by_side(tmp, 5, false);
    test_requests_that_cannot_start(tmp);
    test_read_hashes(tmp);
 
    webdav_dirs_free(webdav_st);
    webdav_cleanup_digest();
+   test_no_options(tmp); /* leaves another server */
    remove(tmp);
 
    if (failures)

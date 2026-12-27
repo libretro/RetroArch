@@ -183,8 +183,13 @@ struct net_rtmp_socket
    void *ssl;
 #endif
    size_t offset, size;
+   size_t output_at, output_size;
    int fd;
    uint8_t input[4096];
+   /* What goes out next, a chunk's header with its payload and the chunks
+    * after it: each would be a packet, and through TLS a record, of its
+    * own. As much as one record holds. */
+   uint8_t output[16384];
    bool failed;
 #ifdef HAVE_SSL
    bool tls_pending;
@@ -2058,33 +2063,102 @@ net_rtmp_socket_t *net_rtmp_socket_new_tls(net_rtmp_session_t *session,
 }
 #endif
 
+static void rtmp_socket_fail(net_rtmp_socket_t *s)
+{
+   s->failed = true;
+   net_rtmp_session_cancel(s->session);
+   net_rtmp_session_discard(s->session);
+}
+
+/* Fills an empty output. False once the session has failed. */
+static bool rtmp_socket_fill(net_rtmp_socket_t *s)
+{
+   net_rtmp_span_t span;
+   s->output_at = s->output_size = 0;
+   while (s->output_size < sizeof(s->output))
+   {
+      if (net_rtmp_session_get(s->session, &span))
+      {
+         size_t left = sizeof(s->output) - s->output_size;
+         size_t size = span.size < left ? span.size : left;
+         memcpy(s->output + s->output_size, span.data, size);
+         if (!net_rtmp_session_consume(s->session, size))
+            return false;
+         s->output_size += size;
+      }
+      else if (!net_rtmp_session_step(s->session))
+         break;
+   }
+   return net_rtmp_session_status(s->session, NULL, NULL)
+      != NET_RTMP_SESSION_FAILED;
+}
+
+/* One write of what is there: what it took, 0 when it would block, or -1.
+ * A write that is tried again has the same bytes at the same place, as
+ * TLS wants it. */
+static ssize_t rtmp_socket_write(net_rtmp_socket_t *s)
+{
+   size_t left   = s->output_size - s->output_at;
+   ssize_t count = 0;
+   if (left)
+   {
+#ifdef HAVE_SSL
+      if (s->ssl)
+      {
+         count = ssl_socket_send_all_nonblocking(s->ssl,
+               s->output + s->output_at, left, true);
+         if (count > 0)
+            s->tls_pending = true;
+      }
+      else
+#endif
+         count = socket_send_all_nonblocking(s->fd,
+               s->output + s->output_at, left, true);
+      if (count < 0 || (size_t)count > left)
+         return -1;
+      s->output_at += (size_t)count;
+   }
+   return count;
+}
+
+bool net_rtmp_socket_pending(const net_rtmp_socket_t *s)
+{
+   return s && !s->failed && s->output_at < s->output_size;
+}
+
 int net_rtmp_socket_flush(net_rtmp_socket_t *s)
 {
-   int result = 1;
    if (!s || s->failed)
       return -1;
+   for (;;)
+   {
+      ssize_t count;
 #ifdef HAVE_SSL
-   if (s->ssl && s->tls_pending)
-   {
-      result = ssl_socket_flush_nonblocking(s->ssl);
-      if (result >= 0)
-         s->tls_pending = result == 0;
-   }
+      if (s->ssl && s->tls_pending)
+      {
+         int result = ssl_socket_flush_nonblocking(s->ssl);
+         if (result < 0)
+            break;
+         if (!result)
+            return 0;
+         s->tls_pending = false;
+      }
 #endif
-   if (result < 0)
-   {
-      s->failed = true;
-      net_rtmp_session_cancel(s->session);
-      net_rtmp_session_discard(s->session);
+      if (s->output_at == s->output_size)
+         return 1;
+      if ((count = rtmp_socket_write(s)) < 0)
+         break;
+      if (!count)
+         return 0;
    }
-   return result;
+   rtmp_socket_fail(s);
+   return -1;
 }
 
 int net_rtmp_socket_step(net_rtmp_socket_t *s, uint32_t time)
 {
-   net_rtmp_span_t span;
    ssize_t count;
-   size_t used, limit;
+   size_t used;
    bool error = false, progress;
    if (!s || s->failed)
       return NET_RTMP_SOCKET_ERROR;
@@ -2126,42 +2200,26 @@ int net_rtmp_socket_step(net_rtmp_socket_t *s, uint32_t time)
    if (net_rtmp_session_status(s->session, NULL, NULL) == NET_RTMP_SESSION_FAILED)
       goto failed;
 #ifdef HAVE_SSL
-   if (s->tls_pending)
+   if (s->ssl && s->tls_pending)
    {
-      int result = net_rtmp_socket_flush(s);
+      int result = ssl_socket_flush_nonblocking(s->ssl);
       if (result < 0)
-         return NET_RTMP_SOCKET_ERROR;
+         goto failed;
       if (!result)
          return progress ? NET_RTMP_SOCKET_PROGRESS : NET_RTMP_SOCKET_IDLE;
+      s->tls_pending = false;
       progress = true;
    }
 #endif
-   if (net_rtmp_session_get(s->session, &span))
-   {
-      limit = span.size < 4096 ? span.size : 4096;
-#ifdef HAVE_SSL
-      if (s->ssl)
-         count = ssl_socket_send_all_nonblocking(s->ssl, span.data, limit, true);
-      else
-#endif
-         count = socket_send_all_nonblocking(s->fd, span.data, limit, true);
-      if (count < 0 || (size_t)count > limit
-            || !net_rtmp_session_consume(s->session, (size_t)count))
-         goto failed;
-      if (count)
-      {
-#ifdef HAVE_SSL
-         if (s->ssl)
-            s->tls_pending = true;
-#endif
-         progress = true;
-      }
-   }
+   if (s->output_at == s->output_size && !rtmp_socket_fill(s))
+      goto failed;
+   if ((count = rtmp_socket_write(s)) < 0)
+      goto failed;
+   if (count)
+      progress = true;
    return progress ? NET_RTMP_SOCKET_PROGRESS : NET_RTMP_SOCKET_IDLE;
 failed:
-   s->failed = true;
-   net_rtmp_session_cancel(s->session);
-   net_rtmp_session_discard(s->session);
+   rtmp_socket_fail(s);
    return NET_RTMP_SOCKET_ERROR;
 }
 
@@ -2523,7 +2581,8 @@ enum net_rtmp_client_state net_rtmp_client_step(net_rtmp_client_t *c,
       : state == NET_RTMP_SESSION_DRAINING ? NET_RTMP_CLIENT_DRAINING : NET_RTMP_CLIENT_NEGOTIATING;
    view->read = true;
    view->again = result == NET_RTMP_SOCKET_PROGRESS;
-   view->write = net_rtmp_session_get(c->session, &span);
+   view->write = net_rtmp_socket_pending(c->transport)
+      || net_rtmp_session_get(c->session, &span);
 #if defined(HAVE_SSL) && defined(HAVE_RETROSSL)
    if (c->ssl)
    {

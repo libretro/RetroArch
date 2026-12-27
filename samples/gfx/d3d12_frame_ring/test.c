@@ -162,7 +162,7 @@ typedef struct
    d3d12_media_version_t **media_versions,*media_version;
    unsigned media_version_count;
    bool media_compute;
-   D3D12Resource handle, upload_buffer, upload_buffer2;
+   D3D12Resource handle, mask_heap, upload_buffer, upload_buffer2;
    d3d12_descriptor_heap_t *srv_heap;
    struct { unsigned Width, Height; unsigned short MipLevels; } desc;
    struct { struct { UINT RowPitch; } Footprint; } layout;
@@ -594,7 +594,7 @@ int main(void)
     * its description left for the texture made next; with nothing in
     * flight, at once, as before */
    {
-      static resource_t res[2];
+      static resource_t res[3];
       static d3d12_descriptor_heap_t heap;
       d3d12_texture_t t;
       setup();
@@ -607,6 +607,7 @@ int main(void)
       memset(&t, 0, sizeof(t));
       t.handle            = &res[0];
       t.upload_buffer     = &res[1];
+      t.mask_heap         = &res[2];
       t.srv_heap          = &heap;
       t.desc.Width        = 64;
       t.desc.MipLevels    = 1;
@@ -616,14 +617,15 @@ int main(void)
       d3d12_release_texture(&d3d12, &t);
       assert(retired_texture && retired_fence == d3d12.queue.fenceValue + 1);
       assert(!released && heap.map[3]);
-      assert(!t.handle && !t.upload_buffer && !t.cpu_descriptor[0].ptr);
+      assert(!t.handle && !t.mask_heap && !t.upload_buffer && !t.cpu_descriptor[0].ptr);
       assert(t.desc.Width == 64);
       assert(retired_texture->handle == &res[0]
+            && retired_texture->mask_heap == &res[2]
             && retired_texture->cpu_descriptor[0].ptr == 1030);
       /* its fence passed, it goes for good */
       completed = signalled;
       d3d12_release_texture(NULL, retired_texture);
-      assert(released == 2 && !heap.map[3]);
+      assert(released == 3 && !heap.map[3]);
       free(retired_texture);
       retired_texture = NULL;
       /* nothing in flight: at once */

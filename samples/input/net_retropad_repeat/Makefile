@@ -40,7 +40,7 @@ SOURCES := net_retropad_repeat_test.c \
    $(LRC)/vfs/vfs_implementation.c
 
 LIBS := -lm
-ifneq ($(findstring mingw,$(CC)),)
+ifneq ($(findstring mingw,$(shell $(CC) -dumpmachine)),)
    LIBS += -lws2_32 -liphlpapi
 endif
 ifeq ($(OS),Windows_NT)
@@ -49,7 +49,7 @@ endif
 
 all: $(TARGET)
 
-$(TARGET): $(SOURCES)
+$(TARGET): $(SOURCES) $(REPO_ROOT)/input/remote_retropad.h $(REPO_ROOT)/input/remote_retropad_sender.h $(REPO_ROOT)/input/remote_retropad_lan.h $(REPO_ROOT)/input/remote_retropad_hold.h $(REPO_ROOT)/input/remote_retropad_bar.h
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(SOURCES) $(LIBS)
 
 check: all

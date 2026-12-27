@@ -10,6 +10,21 @@ void menu_icon_layout(unsigned pixels);
 unsigned menu_icon_limit(size_t count);
 void menu_icon_reduce(struct texture_image *image, unsigned limit);
 struct gfx_surface;
+/* A NULL batch uses the single-image path. Each canvas is writable until
+ * submit, and all handles are ready when the batch ends. */
+typedef struct menu_icon_batch menu_icon_batch_t;
+/* Only plain menu sprites may use single-channel mask textures. */
+menu_icon_batch_t *menu_icon_batch_begin(unsigned canvas_pixels, bool parallel,
+      bool sprite_masks);
+uint32_t *menu_icon_batch_pixels(menu_icon_batch_t *batch, uint32_t *fallback);
+void menu_icon_batch_submit(menu_icon_batch_t *batch, struct gfx_surface *surface,
+      struct texture_image *image, unsigned limit);
+/* Renderers write only the supplied canvas and dimensions. A false
+ * return leaves the caller responsible for rendering synchronously. */
+typedef void (*menu_icon_render_t)(struct texture_image *, unsigned, unsigned);
+bool menu_icon_batch_mask(menu_icon_batch_t *batch, struct gfx_surface *surface,
+      menu_icon_render_t render, unsigned shape, unsigned limit, bool rgba);
+void menu_icon_batch_end(menu_icon_batch_t *batch);
 bool menu_icon_submit(struct gfx_surface *surface,
       struct texture_image *image, size_t count);
 
@@ -112,6 +127,7 @@ bool menu_media_open_dvd_file(gfx_thumbnail_t *primary,
 typedef struct menu_media_queue menu_media_queue_t;
 menu_media_queue_t *menu_media_queue_new(struct menu_state *menu_st);
 void menu_media_queue_free(menu_media_queue_t *queue);
+void menu_media_queue_position(const menu_media_queue_t *queue, unsigned *position, unsigned *count);
 unsigned menu_media_queue_directions(const menu_media_queue_t *queue);
 bool menu_media_queue_step(menu_media_queue_t *queue,
       struct menu_state *menu_st, int direction);

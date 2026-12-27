@@ -5,6 +5,7 @@ AGENTS.md
 RetroArch is primarily written in C89. Preserve the existing language and style of the file being edited.
 
 - New C code must be C89-compatible unless the surrounding code explicitly requires otherwise.
+- Write MSVC C code in the C89 subset and keep it valid as both C and C++. Verify that it builds with `BUILD_CXX=1` (the `CXX_BUILD=1` build path).
 - Do not introduce C99/C11 features into C89 code.
 - Existing files written in C++, Objective-C, or another language should remain in that language.
 - Follow the conventions of surrounding code rather than introducing a new style.
@@ -151,6 +152,16 @@ writing the code:
   file, run `tools/ci_local.py which` on it and run the samples it
   lists.
 
+- For Windows driver changes, match the guards on state, calls and
+  cleanup to the implementation included by Griffin. A Windows version
+  check alone can enable desktop APIs on UWP or Xbox. Check UWP imports
+  against the shipped library and declare the exact SDK return type and
+  calling convention when app headers omit a prototype.
+- Build and link the affected UWP Release x64 solution before pushing.
+  Include ANGLE when its path changes. Treat C4013, C4047 and C4018 as
+  failures, including signed conditional expressions compared with
+  unsigned values. Report missing workloads and any substitute checks.
+
 ### Legacy compilers and optimization safety
 
 - Preserve the fallback paths for GCC 2.x and Visual C++ 2005 (VC8).
@@ -170,13 +181,22 @@ writing the code:
 - Before pushing C, C++, header, include fragment or Griffin build changes,
   run `python3 tools/msvc2005_types_check.py --griffin` on Linux or WSL
   with Clang and i686 MinGW installed. Enable the repository pre-commit
-  hook. Check its output for skips and run the scan separately if needed.
+  hook. A passing hook can still print `VC8 Griffin scan skipped`, especially
+  on Windows. In that case run the full command above in WSL on the exact
+  tree being pushed. Check again after rebasing over C or header changes.
+  A skipped scan or a scan that reports errors leaves this check open.
   Report missing tools. A normal MinGW build alone cannot verify VC8.
 - VC8 C4090 also applies when a mutable array of read-only pointers
   (`const char **`) is passed to `void *`. Check allocation macros,
   callbacks, sorting, clearing and cleanup, including error paths. Keep
   a mutable allocation owner separate from the read-only view, wrap
   borrowed pointers in a struct, or clear pointer elements individually.
+  For example, follow `menu_playlist_group_slot_t` in
+  `menu/menu_displaylist.c` for a table of borrowed strings. Each mutable
+  slot holds a `const char *key`. Pass the slot array to `free`, `realloc`
+  or `memset`. Never cast away qualifiers to silence C4090. Before
+  committing, check every use of the table, including growth, first-batch
+  reset, cancellation, retirement, allocation failure and final cleanup.
   Preserve pointee constness and keep C4090 enabled. The Griffin scan
   uses the Windows 2005 make target and checks implicit conversions
   across the translation unit. It cannot cover all VC8 diagnostics.
@@ -431,6 +451,26 @@ source and inspect the matching workflow run steps. Build and run the affected
 regressions with their workflow flags and auxiliary targets, including strict
 C89, sanitizers, cross compilation and GPU validation where applicable.
 A sample's default target is not a substitute for its workflow's commands.
+
+- For libretro-common scratch buffers and inlined helpers, measure the
+  optimized callers with `python3 tools/stack_budget.py` on Linux and
+  both MinGW widths. Check vector tails and chunk boundaries when resizing.
+- Classify every new sample executable, including secondary Makefile
+  targets, in RUN_TARGETS or NORUN_TARGETS. Run it under the same flags
+  as CI for runnable targets. Link isolated share drivers after changing
+  cloud callbacks.
+- For Metal shader changes, run the AIR verifier and compare native
+  rendering with emitted Metal source on a Mac. Include zero-width
+  bitfields and matrix operations when touching those emitters. Report
+  native validation separately from LLVM verification.
+- For bit-exact audio, test split and whole buffers with and without FMA
+  on capable hardware. Compare filter state as well as output samples.
+- In threaded graphics tests, drain queued work before resetting or
+  reading worker counters. Count completed draws for texture reuse tests.
+  Keep synchronization in the harness and preserve the original thresholds.
+- For legacy ports, check math calls against the target C library and
+  size pointer copies from the object being copied. Compile affected
+  shared code with Clang's `-Werror=sizeof-pointer-memaccess`.
 
 Changes to a shared structure, function or ownership contract also require
 updating every source-extracting fixture and isolated backend harness that

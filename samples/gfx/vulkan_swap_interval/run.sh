@@ -167,6 +167,7 @@ input_driver = "x"
 audio_driver = "null"
 pause_nonactive = "false"
 config_save_on_exit = "false"
+video_shader_deferred_loading = "false"
 frontend_log_level = "0"
 CFG
    log=$work/$name.log

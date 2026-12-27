@@ -843,6 +843,25 @@ bool __wrap_database_info_list_lookup_crc(database_info_list_t *list,
    return ok;
 }
 
+bool __real_database_info_list_lookup_crc_buffered(database_info_list_t *list,
+      database_info_crc_index_t *idx, const char *rdb_path,
+      uint32_t crc, uint32_t archive_crc, unsigned fields,
+      database_info_t *buffer, size_t capacity);
+bool __wrap_database_info_list_lookup_crc_buffered(database_info_list_t *list,
+      database_info_crc_index_t *idx, const char *rdb_path,
+      uint32_t crc, uint32_t archive_crc, unsigned fields,
+      database_info_t *buffer, size_t capacity)
+{
+   bool ok;
+   watch_crc_lookup(crc);
+   ok = __real_database_info_list_lookup_crc_buffered(list, idx, rdb_path,
+         crc, archive_crc, fields, buffer, capacity);
+   if (   step_watch && rdb_path && strstr(rdb_path, step_watch)
+       && ok && list->count)
+      step_count(&step_reads);
+   return ok;
+}
+
 database_info_list_t *__real_database_info_list_new_crc(
       database_info_crc_index_t *idx, const char *rdb_path,
       uint32_t crc, uint32_t archive_crc, unsigned fields);
@@ -1096,21 +1115,35 @@ int __wrap_file_archive_parse_file_iterate(file_archive_transfer_t *state,
    return ret;
 }
 
-/* Linked with --wrap: the serial query fails, as on a failed
- * allocation, for the serial hex_fail names, set only between scans. */
+/* Fail the fallback query itself, after its serial has been encoded. */
 static const char        *hex_fail;
 static retro_atomic_int_t hex_fails;
+static retro_atomic_int_t serial_hex_allocations;
 
 char *__real_bin_to_hex_alloc(const uint8_t *data, size_t len);
 char *__wrap_bin_to_hex_alloc(const uint8_t *data, size_t len)
 {
-   if (   hex_fail && len == strlen(hex_fail)
-       && !memcmp(data, hex_fail, len))
-   {
-      retro_atomic_fetch_add_int(&hex_fails, 1);
-      return NULL;
-   }
+   if (hex_fail && len == strlen(hex_fail) && !memcmp(data, hex_fail, len))
+      retro_atomic_fetch_add_int(&serial_hex_allocations, 1);
    return __real_bin_to_hex_alloc(data, len);
+}
+
+database_info_list_t *__real_database_info_list_new_filtered(
+      const char *path, const char *query, unsigned fields);
+database_info_list_t *__wrap_database_info_list_new_filtered(
+      const char *path, const char *query, unsigned fields)
+{
+   if (hex_fail && query)
+   {
+      char encoded[128];
+      bin_to_hex((const uint8_t*)hex_fail, strlen(hex_fail), encoded);
+      if (strstr(query, encoded))
+      {
+         retro_atomic_fetch_add_int(&hex_fails, 1);
+         return NULL;
+      }
+   }
+   return __real_database_info_list_new_filtered(path, query, fields);
 }
 
 size_t __real_fill_pathname_join_delim(char *s, const char *dir,
@@ -10542,6 +10575,7 @@ static void serial_error_lane(const char *root, const char *pl_dir,
    use_queue(threaded);
    use_db(db);
    retro_atomic_store_release_int(&hex_fails, 0);
+   retro_atomic_store_release_int(&serial_hex_allocations, 0);
    hex_fail = "SLUS-00152";
    started  = run_scan(dir) && scan_completed;
    hex_fail = NULL;
@@ -10550,7 +10584,9 @@ static void serial_error_lane(const char *root, const char *pl_dir,
    sprintf(crc, "%08X|crc", (unsigned)cart.crc);
    sprintf(detail, "%d failed queries", fails);
    sprintf(what, "after an error: the next file by its CRC %s", q);
-   check(   started && fails == 1 && file_contains(lpl, "SE Cart")
+   check(   started && fails == 1
+         && !retro_atomic_load_acquire_int(&serial_hex_allocations)
+         && file_contains(lpl, "SE Cart")
          && file_contains(lpl, crc) && !file_contains(lpl, "|serial"),
          what, detail);
    return;
@@ -15125,6 +15161,15 @@ static void smb_down_lane(const char *root, const char *pl_dir,
          goto fixture;
    }
    use_queue(threaded);
+   /* A dead share has no timestamp to give: one request, and the
+    * caller's value untouched. */
+   {
+      int64_t stamp = 123;
+      retro_atomic_store_release_int(&smb_stat_count, 0);
+      check(!path_get_mtime("smb://host/share/x", &stamp) && stamp == 123
+            && retro_atomic_load_acquire_int(&smb_stat_count) == 1,
+            "smb timestamp unavailable on a dead share", q);
+   }
    smb_stat_log = log;
 
    /* A dead server: a refresh-all, then a --scan and a refresh on it. */

@@ -116,6 +116,7 @@
 #include "../../../input/input_driver.h"
 #include "../../../frontend/frontend.h"
 #include "../../../frontend/frontend_driver.h"
+#include "../../sample_fixture.h"
 
 static unsigned failures = 0;
 
@@ -426,11 +427,7 @@ static bool write_text(const char *path, const char *text)
 static bool fixture_make(const char *ident)
 {
    char cfg[1024];
-   const char *tmp = getenv("TMPDIR");
-   snprintf(fixture_dir, sizeof(fixture_dir), "%s/msgbox_layout_%s_%u",
-         tmp ? tmp : "/tmp", ident,
-         (unsigned)(cpu_features_get_time_usec() & 0xffffff));
-   if (!path_mkdir(fixture_dir))
+   if (!sample_fixture_make(fixture_dir, sizeof(fixture_dir), "msgbox_layout"))
       return false;
    fill_pathname_join_special(cfg_path, fixture_dir, "harness.cfg",
          sizeof(cfg_path));
@@ -450,9 +447,7 @@ static bool fixture_make(const char *ident)
 
 static void fixture_remove(void)
 {
-   char cmd[600];
-   snprintf(cmd, sizeof(cmd), "rm -rf \"%s\"", fixture_dir);
-   if (system(cmd) != 0) { /* fixture dir left behind; harmless */ }
+   sample_fixture_remove(fixture_dir);
 }
 
 /* --- frames -------------------------------------------------------- */

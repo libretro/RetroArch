@@ -34,7 +34,7 @@ CXX_SOURCES := $(REPO_ROOT)/gfx/drivers_shader/glslang.cpp
 GLSLANG_LIBS := -lglslang $(foreach l,MachineIndependent OSDependent GenericCodeGen OGLCompiler,\
                    $(if $(wildcard $(addsuffix /lib$(l).*,/usr/lib /usr/lib/$(shell $(CC) -dumpmachine) /usr/local/lib)),-l$(l))) \
                 -lSPIRV -lSPIRV-Tools-opt -lSPIRV-Tools
-ifeq ($(findstring mingw,$(CC)),)
+ifeq ($(findstring mingw,$(sample_machine)),)
    LDLIBS += -lpthread
 endif
 LDLIBS += $(GLSLANG_LIBS)

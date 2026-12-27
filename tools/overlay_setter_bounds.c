@@ -1,8 +1,9 @@
 /* An overlay's per-image setters refuse an image the driver does not
  * hold.
  *
- * video_overlay_interface_t has three setters that take an image index:
- * set_alpha, vertex_geom and tex_geom. The frontend calls them whenever
+ * video_overlay_interface_t has three setters that take an image index,
+ * set_alpha, vertex_geom and tex_geom, and in some drivers vertex_rotate
+ * as well, which vertex_geom is then a call of. The frontend calls them whenever
  * the layout, the opacity or the page changes - not only straight after
  * a load() that worked. With no page loaded the driver's arrays are NULL;
  * after a page with fewer images, or a load that failed half way, the
@@ -187,12 +188,13 @@ struct fns
    size_t n;
 };
 
-/* SETTER: \b(\w+_overlay_(?:set_alpha|vertex_geom|tex_geom))\s*\(
+/* SETTER: \b(\w+_overlay_(?:set_alpha|vertex_geom|vertex_rotate|tex_geom))\s*\(
  * HELPER: \b(\w+_overlay_sprite(?:_map)?|(?:\w+_)?overlay_at)\s*\( */
 static int is_setter(const char *w, const char *r)
 {
    return ((r - w > 18 && ends(w, r, "_overlay_set_alpha"))
          || (r - w > 20 && ends(w, r, "_overlay_vertex_geom"))
+         || (r - w > 22 && ends(w, r, "_overlay_vertex_rotate"))
          || (r - w > 17 && ends(w, r, "_overlay_tex_geom")));
 }
 
@@ -415,19 +417,45 @@ static void check_lock_once(const char *fname, const char *code,
             " (vert_sent)"));
 }
 
+/* @f compares the index itself, or in a helper or another setter that it
+ * hands the index to */
+static int guarded(const struct fn *f, const struct fns *setters,
+      const struct fns *helpers)
+{
+   size_t i;
+   if (bound(f->b, f->e))
+      return 1;
+   for (i = 0; i < helpers->n; i++)
+      if (     calls(f->b, f->e, helpers->v[i].name)
+            && bound(helpers->v[i].b, helpers->v[i].e))
+         return 1;
+   if (setters)
+      for (i = 0; i < setters->n; i++)
+         if (     &setters->v[i] != f
+               && calls(f->b, f->e, setters->v[i].name)
+               && guarded(&setters->v[i], NULL, helpers))
+            return 1;
+   return 0;
+}
+
 static void check_c(const char *name, const char *code, const char *e,
       struct ck_strv *out)
 {
    struct fns setters, helpers;
-   size_t i, h;
+   size_t i, h, n = 0;
 
    functions(code, e, 0, &setters);
    functions(code, e, 1, &helpers);
-   if (setters.n < 3)
+   for (i = 0; i < setters.n; i++)
+   {
+      const char *w = setters.v[i].name;
+      n += !ends(w, w + strlen(w), "_overlay_vertex_rotate");
+   }
+   if (n < 3)
    {
       char tmp[120];
       sprintf(tmp, "found %lu of the 3 setters - the check is not reading"
-            " this driver right", (unsigned long)setters.n);
+            " this driver right", (unsigned long)n);
       ck_strv_push(out, ck_strdup(tmp));
    }
    if (setters.n > 1)
@@ -435,14 +463,8 @@ static void check_c(const char *name, const char *code, const char *e,
    for (i = 0; i < setters.n; i++)
    {
       const struct fn *f = &setters.v[i];
-      int ok = 0;
       /* a driver with nothing to set (a stub) writes nothing */
-      if (body_is_blank(f->b, f->e) || bound(f->b, f->e))
-         continue;
-      for (h = 0; h < helpers.n && !ok; h++)
-         ok = calls(f->b, f->e, helpers.v[h].name)
-            && bound(helpers.v[h].b, helpers.v[h].e);
-      if (!ok)
+      if (!body_is_blank(f->b, f->e) && !guarded(f, &setters, &helpers))
          problem(out, f->name, "() writes image [index] without comparing"
                " the index to the page's count", NULL);
    }

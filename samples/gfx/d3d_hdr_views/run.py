@@ -151,6 +151,8 @@ def write_cfg(d, driver, mode, windows, screens=None, preset=False,
         'pause_nonactive': 'false',
         'confirm_quit': 'false',
         'config_save_on_exit': 'false',
+        # a preset given at the start is up for the first frame
+        'video_shader_deferred_loading': 'false',
         'rgui_show_start_screen': 'false',
         'cheevos_enable': 'false',
         'history_list_enable': 'false',

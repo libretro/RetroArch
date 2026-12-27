@@ -87,9 +87,10 @@ enum dl_const_kind { DL_C_INT = 0, DL_C_FLOAT, DL_C_UNDEF, DL_C_NULL };
 
 struct dl_const
 {
+   int64_t  v;
    uint32_t type;
    uint32_t kind;
-   int64_t  v;
+   uint32_t next;   /* the one before it on its chain of const_heads, + 1 */
 };
 
 struct dl_fn
@@ -183,6 +184,8 @@ struct dl_mod
    struct rslc_pbuf labels;     /* uint32_t: a label's place among the blocks */
    struct rslc_pbuf out;        /* the bitstream's words */
 
+   uint32_t *const_heads;       /* a hash of consts: the newest on each chain, + 1 */
+   uint32_t nconst_heads;       /* a power of two */
    uint32_t nvalues;            /* instruction results so far */
    uint32_t nblocks;            /* blocks begun so far */
    uint32_t nmd;                /* metadata that has a number so far */
@@ -275,23 +278,54 @@ static uint32_t dl_struct(struct dl_mod *d, const char *name, const uint32_t *me
 
 /* --- constants and functions --- */
 
+/* The chain a constant is on. */
+static uint32_t *dl_const_head(struct dl_mod *d, uint32_t type, unsigned kind, int64_t v)
+{
+   uint32_t h = (uint32_t)v ^ (uint32_t)((uint64_t)v >> 32);
+   h = (h ^ (type << 2 | kind) * 0x9e3779b1u) * 0x85ebca6bu;
+   return &d->const_heads[(h ^ h >> 15) & (d->nconst_heads - 1)];
+}
+
 static uint32_t dl_const(struct dl_mod *d, uint32_t type, unsigned kind, int64_t v)
 {
    struct dl_const k;
    uint32_t n = DL_COUNT(d->consts, struct dl_const);
-   uint32_t i = n;
+   uint32_t i, *head;
 
-   /* the newest first: a program's constants come in runs */
-   while (i--)
+   if (n >= d->nconst_heads)
    {
-      const struct dl_const *o = DL_AT(d->consts, struct dl_const, i);
-      if (o->type == type && o->kind == kind && o->v == v)
-         return i | DL_CONST_REF;
+      uint32_t  nheads = d->nconst_heads ? d->nconst_heads * 2 : 256;
+      uint32_t *heads  = (uint32_t*)rslc_arena_zalloc(d->c, nheads * sizeof(*heads));
+      if (!heads)
+      {
+         d->failed = true;
+         return DL_CONST_REF;
+      }
+      d->const_heads  = heads;
+      d->nconst_heads = nheads;
+      for (i = 0; i < n; i++)
+      {
+         struct dl_const *o = DL_AT(d->consts, struct dl_const, i);
+         head    = dl_const_head(d, o->type, o->kind, o->v);
+         o->next = *head;
+         *head   = i + 1;
+      }
    }
+   head = dl_const_head(d, type, kind, v);
+   for (i = *head; i;)
+   {
+      const struct dl_const *o = DL_AT(d->consts, struct dl_const, i - 1);
+      if (o->v == v && o->type == type && o->kind == kind)
+         return (i - 1) | DL_CONST_REF;
+      i = o->next;
+   }
+   k.v    = v;
    k.type = type;
    k.kind = kind;
-   k.v    = v;
+   k.next = *head;
    dl_put(d, &d->consts, &k, sizeof(k));
+   if (!d->failed)
+      *head = n + 1;
    return n | DL_CONST_REF;
 }
 
@@ -1124,6 +1158,8 @@ static void dl_write_module(struct dl_mod *d)
 #define DLO_RESOURCE 7
 #define DLO_CB       8
 #define DLO_ODEPTH   12
+#define DLO_ODEPTH_GE 38
+#define DLO_ODEPTH_LE 39
 #define DLO_NULL     13
 #define DLO_OSTENCILREF 41
 #define DLO_PRIMID   11
@@ -1665,7 +1701,8 @@ static unsigned dl_semantic_kind(const char *name)
       { "sv_rendertargetarrayindex", 4 }, { "sv_viewportarrayindex", 5 },
       { "sv_clipdistance", 6 }, { "sv_culldistance", 7 }, { "sv_primitiveid", 10 },
       { "sv_sampleindex", 12 }, { "sv_isfrontface", 13 }, { "sv_coverage", 14 },
-      { "sv_target", 16 }, { "sv_depth", 17 }, { "sv_stencilref", 20 }
+      { "sv_target", 16 }, { "sv_depth", 17 }, { "sv_depthlessequal", 18 },
+      { "sv_depthgreaterequal", 19 }, { "sv_stencilref", 20 }
    };
    unsigned i, k;
    for (i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++)
@@ -1844,10 +1881,13 @@ static void dl_dst(struct dl_cv *v, const struct dl_opnd *o, unsigned comp, uint
          break;
       }
       case DLO_ODEPTH:
+      case DLO_ODEPTH_GE:
+      case DLO_ODEPTH_LE:
       case DLO_OSTENCILREF:
       {
          /* an output with no register: found by what it is */
-         unsigned i, kind = o->type == DLO_ODEPTH ? 17 : 20;
+         unsigned i, kind = o->type == DLO_ODEPTH ? 17
+            : o->type == DLO_ODEPTH_LE ? 18 : o->type == DLO_ODEPTH_GE ? 19 : 20;
          for (i = 0; i < v->nosig; i++)
             if (v->osig[i].reg == 0xFFFFFFFFu && dl_semantic_kind(v->osig[i].name) == kind)
                break;
@@ -2027,6 +2067,8 @@ static bool dl_prefers_float(const struct dl_cv *v, const struct dl_opnd *dst, u
          e = dl_sig_at(v->osig, v->nosig, dst->idx[0], comp, &id, &col);
          return e && e->comptype == 3;
       case DLO_ODEPTH:
+      case DLO_ODEPTH_GE:
+      case DLO_ODEPTH_LE:
          return true;
       default:
          return false;   /* the stencil reference too: an integer */
@@ -4008,9 +4050,10 @@ bool rslc_dxil_from_dxbc(struct rslc_ctx *c, const uint8_t *dxbc, size_t len, st
    v->prog_end = prog + words;
    for (i = 0; i < v->nosig; i++)
    {
-      if (dl_semantic_kind(v->osig[i].name) == 17)
+      unsigned kind = dl_semantic_kind(v->osig[i].name);
+      if (kind >= 17 && kind <= 19)
          v->writes_depth = true;
-      if (dl_semantic_kind(v->osig[i].name) == 20)
+      if (kind == 20)
          v->writes_stencil = true;
    }
 

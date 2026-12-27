@@ -51,6 +51,18 @@ uint64_t core_serialization_quirks(void);
 bool core_serialize(retro_ctx_serialize_info_t *info);
 bool core_serialize_special(retro_ctx_serialize_info_t *info);
 
+/* The enum retro_savestate_context a core asking now is told; @special as
+ * if within core_serialize_special() */
+int core_savestate_context(bool special);
+
+/* Has a core be told @context until this is called with -1: a state loads
+ * in the context it was saved in */
+void core_savestate_context_force(int context);
+
+/* The core's state is no longer what run-ahead last left it at, so rewind
+ * may not take that state for it */
+void core_state_changed(void);
+
 bool core_unserialize(retro_ctx_serialize_info_t *info);
 bool core_unserialize_special(retro_ctx_serialize_info_t *info);
 

@@ -167,7 +167,7 @@ static bool media_test_subtitle_glyph(void)
    rgui   = (rgui_t*)menu_state_get_ptr()->userdata;
    width  = rgui->frame_buf.width;
    height = rgui->frame_buf.height;
-   top    = rgui->media.view.visible ? rgui->media.view.layout.panel.y - 2
+   top    = menu_media_view(&rgui->media)->visible ? menu_media_view(&rgui->media)->layout.panel.y - 2
       : (int)height - (int)rgui->font_height_stride;
    if (!rgui->frame_buf.data || !rgui->font_width_stride
          || !rgui->font_height_stride || top < (int)rgui->font_height_stride)
@@ -758,11 +758,11 @@ int main(int argc, char **argv)
    }
    media_render(menu_st);
    media_own_frame(menu_st);
-   MEDIA_CHECK("software controls reach the framebuffer", rgui->media.view.visible
+   MEDIA_CHECK("software controls reach the framebuffer", menu_media_view(&rgui->media)->visible
          && display->framebuf_dims && rgui->frame_buf.data
-         && rgui->frame_buf.data[(rgui->media.view.layout.panel.y
-               + rgui->media.view.layout.panel.h - 2) * VIDEO_SCALE_W(display->framebuf_dims)
-            + rgui->media.view.layout.panel.x + rgui->media.view.layout.panel.w - 2]
+         && rgui->frame_buf.data[(menu_media_view(&rgui->media)->layout.panel.y
+               + menu_media_view(&rgui->media)->layout.panel.h - 2) * VIDEO_SCALE_W(display->framebuf_dims)
+            + menu_media_view(&rgui->media)->layout.panel.x + menu_media_view(&rgui->media)->layout.panel.w - 2]
                == rgui->colors.shadow_color);
    selection = (unsigned)menu_st->selection_ptr;
    x = (unsigned)(rgui->media.controls.layout.timeline.x + rgui->media.controls.layout.timeline.w / 2);

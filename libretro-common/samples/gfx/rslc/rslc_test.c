@@ -1310,12 +1310,180 @@ static void test_glsl_flatten(void)
    CHECK(alloc_live == 0);
 }
 
+/* However many constants a stage has, each is made once: scalars and
+ * vectors, asked for again long after they were made. */
+#define MANY 3000
+static void test_many_consts(void)
+{
+   static char        src[MANY * 64 + 512];
+   static uint8_t     seen[MANY + 1];
+   struct rslc_opts   o;
+   struct rslc_result r;
+   char               err[128];
+   size_t             n;
+   unsigned           i, pass, floats = 0, vecs = 0;
+
+   memset(seen, 0, sizeof(seen));
+   n = (size_t)sprintf(src, "#version 450\nlayout(location = 0) out vec4 c;\n"
+         "layout(location = 0) in float a;\nvoid main() { vec2 v = vec2(a);\n");
+   for (pass = 0; pass < 2; pass++)
+      for (i = 0; i < MANY; i++)
+         n += (size_t)sprintf(src + n, "v += a * vec2(%u.0, %u.0);\n", i + 1, MANY - i);
+   n += (size_t)sprintf(src + n, "c = v.xyxy; }\n");
+   opts_default(&o, err, sizeof(err));
+   o.dst = RSLC_DST_SPIRV;
+   CHECK(rslc_compile(src, n, RSLC_STAGE_FRAGMENT, &o, &r));
+   for (i = 5; i < r.spirv_len; i += r.spirv[i] >> 16)
+   {
+      unsigned op = r.spirv[i] & 0xffffu;
+      if (op == 43)        /* OpConstant */
+      {
+         float f;
+         memcpy(&f, &r.spirv[i + 3], sizeof(f));
+         if (f >= 1.0f && f <= (float)MANY)
+         {
+            CHECK(!seen[(unsigned)f]);
+            seen[(unsigned)f] = 1;
+            floats++;
+         }
+      }
+      else if (op == 44)   /* OpConstantComposite */
+         vecs++;
+   }
+   CHECK(floats == MANY && vecs == MANY);
+   rslc_result_free(&r, &o);
+   CHECK(alloc_live == 0);
+}
+
+/* A directive's line is left as a token of it would leave it: the line
+ * an error after it names is right whatever the directive ended in. */
+static void test_skipped_lines(void)
+{
+   static const struct { const char *src, *err; } t[] = {
+      { "#pragma parameter A \"it's // x\" 1.0 /* not\n closed here */ 2\n\n  \t\nx y;\n", "(line 6)" },
+      { "#pragma a \\\n b \\\r\n c\n\r\nx y;\n",                              "(line 6)" },
+      { "#pragma a // b \\\n x y;\nx y;\n",                                   "(line 4)" },
+      { "#pragma \"open\nx y;\n",                                             "(line 3)" },
+      { "#ifndef Q /* a\n */ junk\n#endif junk \\\n more\nx y;\n",             "(line 6)" },
+      { "#line 40 \"f.inc\"\n\n\nx y;\n",                                      "(f.inc:42)" },
+      { "#define N 40\n#line N \"f.inc\"\nx y;\n",                              "(f.inc:40)" },
+      { "const float k = 1.5e+ ;\n",                                          "(line 2)" }
+   };
+   struct rslc_opts   o;
+   struct rslc_result r;
+   char               err[128], src[256];
+   unsigned           i;
+   for (i = 0; i < sizeof(t) / sizeof(t[0]); i++)
+   {
+      opts_default(&o, err, sizeof(err));
+      err[0] = '\0';
+      sprintf(src, "#version 450\n%s", t[i].src);
+      CHECK(!rslc_compile(src, strlen(src), RSLC_STAGE_FRAGMENT, &o, &r));
+      if (!strstr(err, t[i].err))
+         fprintf(stderr, "case %u: %s\n", i, err);
+      CHECK(strstr(err, t[i].err) != NULL);
+   }
+   CHECK(alloc_live == 0);
+}
+
+/* One parse, two results: each what a compile of its own gives, the
+ * text a string that is its whole allocation. A refusal of the second
+ * leaves the first, a refusal of the first leaves neither, and a stage
+ * the remap has nothing to do in prints nothing. */
+static void test_also(void)
+{
+   static const struct { enum rslc_dst dst; unsigned version; } to[] = {
+      { RSLC_DST_HLSL, 40 }, { RSLC_DST_HLSL, 50 }, { RSLC_DST_MSL, 20 },
+      { RSLC_DST_GLSL, 330 }, { RSLC_DST_GLSL_ES, 300 } };
+   static const char src[] =
+      "#version 450\n"
+      "layout(std140, set = 0, binding = 0) uniform UBO\n"
+      "{ mat4 MVP; float a; vec3 b; vec2 c; vec4 d[3]; vec3 s; float e; } g;\n"
+      "layout(push_constant) uniform Push { vec2 p; float q; vec4 r; } h;\n"
+      "layout(location = 0) in vec2 uv;\n"
+      "layout(location = 0) out vec4 col;\n"
+      "layout(set = 0, binding = 2) uniform sampler2D Source;\n"
+      "void main() { float x[2] = float[2](g.a, h.q);\n"
+      "   col = texture(Source, uv + h.p) * g.MVP[1] + vec4(g.b, 1.0) * g.d[1]\n"
+      "      + vec4(g.s, x[1] + g.e) + h.r; }\n";
+   static const char bad[] = "#version 450\nvoid main() { x = 1; }\n";
+   static const char gather[] =
+      "#version 450\n"
+      "layout(location = 0) out vec4 col;\n"
+      "layout(set = 0, binding = 2) uniform sampler2D Source;\n"
+      "void main() { col = textureGather(Source, vec2(0.5), 1); }\n";
+   /* std140 for the uniform block, std430 for the push block */
+   static const uint32_t at[2][7] = {
+      { 0, 64, 80, 96, 112, 160, 172 }, { 0, 8, 16, 0, 0, 0, 0 } };
+   static const char *const names[1] = { "Original" };
+   struct rslc_opts    o, also;
+   struct rslc_result  one, text, a, b;
+   struct rslc_remap   rm;
+   char                err[128], err2[128];
+   unsigned            i, k;
+
+   for (i = 0; i < sizeof(to) / sizeof(to[0]); i++)
+   {
+      opts_default(&o, err, sizeof(err));
+      opts_default(&also, err2, sizeof(err2));
+      also.dst     = to[i].dst;
+      also.version = to[i].version;
+      CHECK(rslc_compile(src, sizeof(src) - 1, RSLC_STAGE_FRAGMENT, &o, &one));
+      CHECK(rslc_compile(src, sizeof(src) - 1, RSLC_STAGE_FRAGMENT, &also, &text));
+      also.text_only = true;
+      CHECK(rslc_compile_also(src, sizeof(src) - 1, RSLC_STAGE_FRAGMENT, &o, &a, &also, &b));
+      CHECK(a.blob_len == one.blob_len && !memcmp(a.blob, one.blob, one.blob_len));
+      CHECK(b.blob && b.text == (const char*)b.blob && !b.refl);
+      CHECK(b.blob_len == b.text_len + 1 && b.text_len == text.text_len);
+      if (b.blob)
+         CHECK(!memcmp(b.text, text.text, text.text_len + 1));
+      for (k = 0; k < 7; k++)
+         CHECK(((const struct rslc_member*)RSLC_STR(a.blob, a.refl->ubo.members))[k].offset
+               == at[0][k]);
+      for (k = 0; k < 3; k++)
+         CHECK(((const struct rslc_member*)RSLC_STR(a.blob, a.refl->push.members))[k].offset
+               == at[1][k]);
+      rslc_result_free(&one, &o);
+      rslc_result_free(&text, &also);
+      rslc_result_free(&a, &o);
+      rslc_result_free(&b, &also);
+      CHECK(alloc_live == 0);
+   }
+
+   opts_default(&o, err, sizeof(err));
+   opts_default(&also, err2, sizeof(err2));
+   also.dst       = RSLC_DST_HLSL;
+   also.version   = 40;
+   also.text_only = true;
+   err[0] = err2[0] = '\0';
+   CHECK(rslc_compile_also(gather, sizeof(gather) - 1, RSLC_STAGE_FRAGMENT, &o, &a, &also, &b));
+   CHECK(a.spirv && !b.blob && !err[0] && strstr(err2, "shader model 4 gathers"));
+   rslc_result_free(&a, &o);
+   err2[0] = '\0';
+   CHECK(!rslc_compile_also(bad, sizeof(bad) - 1, RSLC_STAGE_FRAGMENT, &o, &a, &also, &b));
+   CHECK(err[0] && !b.blob && !err2[0]);
+
+   memset(&rm, 0, sizeof(rm));
+   rm.samplers      = names;
+   rm.sampler_count = 1;
+   rm.rect_name     = "r0";
+   rm.clamp_name    = "r1";
+   rm.texels_name   = "r2";
+   rm.where         = RSLC_REMAP_UBO;
+   o.remap          = &rm;
+   also.version     = 50;
+   CHECK(rslc_compile_also(src, sizeof(src) - 1, RSLC_STAGE_FRAGMENT, &o, &a, &also, &b));
+   CHECK(a.remap == RSLC_REMAP_UNCHANGED && a.spirv && !b.blob && !err2[0]);
+   rslc_result_free(&a, &o);
+   CHECK(alloc_live == 0);
+}
+
 /* The HLSL printer: matrices transposed so cbuffer members overlay
  * std140 and products swap into mul(), the uniform block at b0 and the
  * push block at b1 with packoffsets, Texture2D + SamplerState pairs at
  * the binding, locations as TEXCOORDn / SV_Target, builtins through
  * the wrapper main, aggregate constructors hoisted, GLSL mod kept,
- * and shader model 4's gather limit refused. */
+ * the level count, and shader model 4's gather limit refused. */
 static void test_hlsl(void)
 {
    struct rslc_opts   o;
@@ -1347,6 +1515,18 @@ static void test_hlsl(void)
       "  if (gl_FragCoord.x > 8.0 && vTexCoord == m) discard;\n"
       "  FragColor = vec4(v.xxx, textureGather(Source, vTexCoord, 1).x);\n"
       "}\n";
+   static const char  levels[] =
+      "#version 450\n"
+      "layout(location = 0) out vec4 FragColor;\n"
+      "layout(set = 0, binding = 2) uniform sampler2D Source;\n"
+      "int count(sampler2D s) { return textureQueryLevels(s); }\n"
+      "void main() { FragColor = vec4(count(Source) + textureQueryLevels(Source)); }\n";
+   static const char  levels_int[] =
+      "#version 450\n"
+      "layout(location = 0) out vec4 FragColor;\n"
+      "layout(set = 0, binding = 2) uniform isampler2D SrcI;\n"
+      "layout(set = 0, binding = 3) uniform usampler2D SrcU;\n"
+      "void main() { FragColor = vec4(textureQueryLevels(SrcI) + textureQueryLevels(SrcU)); }\n";
 
    opts_default(&o, err, sizeof(err));
    o.dst     = RSLC_DST_HLSL;
@@ -1389,6 +1569,26 @@ static void test_hlsl(void)
       CHECK(strstr(r.text, "float4 gl_FragCoord : SV_Position;") != NULL);
       CHECK(strstr(r.text, "gl_FragCoord.w = 1.0f / gl_FragCoord.w;") != NULL);
       CHECK(strstr(r.text, "float4 FragColor : SV_Target0;") != NULL);
+      rslc_result_free(&r, &o);
+   }
+
+   /* the level count takes the texture alone, not its state */
+   CHECK(rslc_compile(levels, sizeof(levels) - 1, RSLC_STAGE_FRAGMENT, &o, &r));
+   if (r.text)
+   {
+      CHECK(strstr(r.text, "rslc_levels(s)") != NULL);
+      CHECK(strstr(r.text, "rslc_levels(Source)") != NULL);
+      rslc_result_free(&r, &o);
+   }
+
+   /* and has an overload for each base a sampler can have */
+   CHECK(rslc_compile(levels_int, sizeof(levels_int) - 1, RSLC_STAGE_FRAGMENT, &o, &r));
+   if (r.text)
+   {
+      CHECK(strstr(r.text, "int rslc_levels(Texture2D<int4> t)") != NULL);
+      CHECK(strstr(r.text, "int rslc_levels(Texture2D<uint4> t)") != NULL);
+      CHECK(strstr(r.text, "rslc_levels(SrcI)") != NULL);
+      CHECK(strstr(r.text, "rslc_levels(SrcU)") != NULL);
       rslc_result_free(&r, &o);
    }
 
@@ -2484,6 +2684,9 @@ int main(int argc, char **argv)
    test_glsl();
    test_glsl_reserved();
    test_glsl_flatten();
+   test_many_consts();
+   test_skipped_lines();
+   test_also();
    test_hlsl();
    test_hlsl_scoping();
    test_msl();

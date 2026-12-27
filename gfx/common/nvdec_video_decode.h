@@ -4,6 +4,7 @@
  * worker, never on a renderer or input/presentation thread. */
 #ifndef RETROARCH_NVDEC_VIDEO_DECODE_H
 #define RETROARCH_NVDEC_VIDEO_DECODE_H
+#include <compat/win32_guid.h>
 #include "../../deps/nvdec/dynlink_cuda.h"
 #include "../../deps/nvdec/dynlink_nvcuvid.h"
 
@@ -644,7 +645,7 @@ bool d3d11_video_decode_nvdec_luid(const uint8_t luid[8], bool enable)
    bool ok = false;
    if (!library || !luid) { if (library) FreeLibrary(library); return false; }
    create = (create_factory_t)(void (*)(void))GetProcAddress(library, "CreateDXGIFactory1");
-   if (create && SUCCEEDED(create(&iid_factory1, (void**)&factory)))
+   if (create && SUCCEEDED(create(RETRO_GUID_REF(iid_factory1), (void**)&factory)))
    {
       for (i = 0; i < 32; i++)
       {

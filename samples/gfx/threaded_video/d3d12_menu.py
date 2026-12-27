@@ -33,6 +33,7 @@ typedef struct { size_t Begin, End; } D3D12_RANGE;
 typedef void *D3D12GraphicsCommandList;
 typedef void *D3D12Resource;
 typedef struct { size_t Offset; struct { unsigned RowPitch; } Footprint; } D3D12_PLACED_SUBRESOURCE_FOOTPRINT;
+#define DXGI_FORMAT_UNKNOWN 0
 #define DXGI_FORMAT_B8G8R8A8_UNORM 32
 #define DXGI_FORMAT_B4G4R4A4_UNORM 16
 #define DXGI_FORMAT_EX_A4R4G4B4_UNORM 116

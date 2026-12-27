@@ -42,7 +42,7 @@
 int do_stat(struct smb2_context *smb2, const char *path, struct smb2_stat_64 *st);
 int do_mkdir(struct smb2_context *smb2, const char *path);
 int do_rmdir(struct smb2_context *smb2, const char *path);
-struct smb2fh *do_mkdir_held(struct smb2_context *smb2, const char *path, int *error);
+struct smb2fh *do_mkdir_held(struct smb2_context *smb2, const char *path, struct smb2_stat_64 *st, int *error);
 struct smb2fh *do_open(struct smb2_context *smb2, const char *path, int flags);
 struct smb2fh *do_open_read(struct smb2_context *smb2, const char *path, struct smb2_stat_64 *st, const uint8_t **data, size_t *len, int *error);
 int do_ftruncate(struct smb2_context *smb2, struct smb2fh *fh, uint64_t length);
@@ -215,6 +215,8 @@ int smb2_mkdir(struct smb2_context *smb2, const char *path)
       fake_smb.mkdirs++;
    if (fake_smb_find(path))
       return -EEXIST;
+   if (!fake_parent_ok(path))
+      return -ENOENT;
    {
       fake_node_t *n = fake_smb_add(path, true);
       if (!n)
@@ -241,7 +243,7 @@ int smb2_rmdir(struct smb2_context *smb2, const char *path)
    return 0;
 }
 
-struct smb2fh *smb2_mkdir_held(struct smb2_context *smb2, const char *path, int *error)
+struct smb2fh *smb2_mkdir_held(struct smb2_context *smb2, const char *path, struct smb2_stat_64 *st, int *error)
 {
    struct smb2fh *fh;
    if ((*error = smb2_mkdir(smb2, path)) != 0)
@@ -249,6 +251,10 @@ struct smb2fh *smb2_mkdir_held(struct smb2_context *smb2, const char *path, int 
    fh       = (struct smb2fh*)calloc(1, sizeof(*fh));
    fh->node = fake_smb_find(path);
    fh->node->held = true;
+   memset(st, 0, sizeof(*st));
+   st->smb2_type       = SMB2_TYPE_DIRECTORY;
+   st->smb2_mtime      = fh->node->mtime / 1000000000u;
+   st->smb2_mtime_nsec = fh->node->mtime % 1000000000u;
    fake_smb.open_files++;
    return fh;
 }
@@ -711,10 +717,32 @@ int smb2_get_fd(struct smb2_context *smb2) { (void)smb2; return fake_smb.down ? 
 uint64_t smb2_get_session(struct smb2_context *smb2) { (void)smb2; return 77 + fake_smb.connects; }
 void smb2_set_previous(struct smb2_context *smb2, uint64_t session) { (void)smb2; fake_smb.previous = session; }
 
+static bool fake_cut;
+static bool fake_told;
+int smb2_was_told(struct smb2_context *smb2) { (void)smb2; return fake_told; }
+int smb2_was_cut(struct smb2_context *smb2) { (void)smb2; return fake_cut; }
+int smb2_get_nterror(struct smb2_context *smb2) { (void)smb2; return 0; }
+
 int smb2_connect_share(struct smb2_context *smb2, const char *server,
       const char *share, const char *user)
 {
    fake_smb.connects++;
+   fake_cut = fake_told = false;
+   if (fake_smb.cut_connects && fake_smb.cut_connects--)
+   {
+      fake_cut = true;
+      return -1;
+   }
+   if (fake_smb.silent_connects && fake_smb.silent_connects--)
+   {
+      cloud_sync_wait(5000);
+      return -ETIMEDOUT;
+   }
+   if (fake_smb.told_connects && fake_smb.told_connects--)
+   {
+      fake_told = true;
+      return -EIO;
+   }
    if (fake_smb.refuse_connects && fake_smb.refuse_connects--)
       return -EIO;
    fake_smb.down = false;
@@ -757,10 +785,10 @@ int smb2_rmdir(struct smb2_context *smb2, const char *path)
    return r;
 }
 
-struct smb2fh *smb2_mkdir_held(struct smb2_context *smb2, const char *path, int *error)
+struct smb2fh *smb2_mkdir_held(struct smb2_context *smb2, const char *path, struct smb2_stat_64 *st, int *error)
 {
    int     link = fake_link();
-   struct smb2fh *r    = link < 0 ? NULL : do_mkdir_held(smb2, path, error);
+   struct smb2fh *r    = link < 0 ? NULL : do_mkdir_held(smb2, path, st, error);
    if (link > 0 && r)
    {
       free(r);

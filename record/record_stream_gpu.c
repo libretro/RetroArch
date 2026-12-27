@@ -105,6 +105,9 @@ record_stream_gpu_t *record_stream_gpu_new(void *worker,
    if (!p->mux || (config->video.codec != RECORD_MP4_H264
             && !rflv_mux_set_color(p->mux, &config->stream_color, config->video.bit_depth)))
       goto failed;
+   /* From RTMP's 128 bytes to what other senders use, ahead of the first
+    * packet. A session that has a size waiting keeps it. */
+   net_rtmp_session_chunk_size(p->session, NET_RTMP_CHUNK_SIZE);
    return p;
 failed:
    rflv_mux_free(p->mux);

@@ -27,7 +27,7 @@
  * against a stub frontend.  The core, the settings and the clock are
  * the test's; everything on the I/O path - task_save_handler,
  * task_load_handler, the rastate writer and the rastate block walker,
- * intfstream, the VFS - is production code.
+ * file streams and the VFS - is production code.
  *
  * Why these properties
  * --------------------
@@ -83,7 +83,7 @@
  * What this test does NOT assert
  * ------------------------------
  * Little about compressed (rzip) states: HAVE_COMPRESSION is off for
- * the default binary, so the uncompressed intfstream path is the one
+ * the default binary, so the uncompressed file path is the one
  * under test.  The RZIP=1 build turns it on, runs every lane through
  * rzip with compression off, and adds the one that needs it (13).
  * Nothing about cheevos or replay blocks, which are compiled out.
@@ -141,6 +141,8 @@
 #include "../../../msg_hash.h"
 #include "../../../gfx/video_driver.h"
 #include "../../../core_session.h"
+#include "../../../input/input_driver.h"
+#include "../../../cheevos/cheevos.h"
 
 /* Must match tasks/task_save.c.  Duplicated rather than exported: the
  * constants are an implementation detail of the handler and a test
@@ -178,13 +180,8 @@ retro_time_t cpu_features_get_time_usec(void)
 /* rzip sizes its chunk compressor's pool from this; the rest of
  * features_cpu.c is not linked, the clock above being the test's */
 unsigned cpu_features_get_core_amount(void) { return 2; }
-#endif
-
-/* The other half of not linking features_cpu.c.  intfstream_get_crc()
- * pulls in encoding_crc32.c, which dispatches on this; nothing on the
- * savestate path calls it, and reporting no features keeps the scalar
- * table path if anything ever does. */
 uint64_t cpu_features_get(void) { return 0; }
+#endif
 
 /* -----------------------------------------------------------------
  * Stub core
@@ -228,31 +225,45 @@ size_t core_serialize_size(void) { core_size_calls++; return core_len; }
 #define BIG_ALLOC_BYTES (64 * 1024)
 
 static int big_allocs     = 0;
-static int alloc_count_on = 0;
+static size_t alloc_count_min;
 /* Refuse the combined task and path-carrying state allocation once. */
 static int alloc_fail_at_push = 0;
+
+static size_t refused_state_size;
+static bool count_sram_allocs;
+static unsigned sram_allocs;
+
+extern retro_task_t *__real_task_init_with_state(size_t size);
+
+retro_task_t *__wrap_task_init_with_state(size_t size)
+{
+   if (alloc_fail_at_push)
+   {
+      alloc_fail_at_push = 0;
+      refused_state_size = size;
+      return NULL;
+   }
+   return __real_task_init_with_state(size);
+}
 
 extern void *__real_malloc(size_t n);
 
 void *__wrap_malloc(size_t n)
 {
-   if (alloc_fail_at_push && n >= sizeof(retro_task_t) + PATH_MAX_LENGTH)
-   {
-      alloc_fail_at_push = 0;
-      return NULL;
-   }
-   if (alloc_count_on && n >= BIG_ALLOC_BYTES)
+   if (count_sram_allocs)
+      sram_allocs++;
+   if (alloc_count_min && n >= alloc_count_min)
       big_allocs++;
    return __real_malloc(n);
 }
 
-static void alloc_count_begin(void)
+static void alloc_count_begin(size_t minimum)
 {
-   big_allocs     = 0;
-   alloc_count_on = 1;
+   big_allocs      = 0;
+   alloc_count_min = minimum;
 }
 
-static void alloc_count_end(void) { alloc_count_on = 0; }
+static void alloc_count_end(void) { alloc_count_min = 0; }
 
 /* While set, every calloc() of a path-carrying size fails: what a
  * save or load task allocating its result when it finishes would ask
@@ -264,6 +275,8 @@ extern void *__real_calloc(size_t n, size_t size);
 
 void *__wrap_calloc(size_t n, size_t size)
 {
+   if (count_sram_allocs)
+      sram_allocs++;
    if (calloc_fail_big && size && n >= PATH_MAX_LENGTH / size)
       return NULL;
    return __real_calloc(n, size);
@@ -290,6 +303,8 @@ bool core_serialize(retro_ctx_serialize_info_t *info)
 /* A state load can replace both the address and the size of SRAM. */
 static bool sram_fixture;
 static unsigned sram_bank;
+static bool extra_region;
+static uint8_t large_region[2][8192];
 static uint8_t sram_bytes[2][2][8];
 
 bool core_unserialize(retro_ctx_serialize_info_t *info)
@@ -327,6 +342,15 @@ bool core_unserialize(retro_ctx_serialize_info_t *info)
    return true;
 }
 
+static int savestate_context;
+static int savestate_context_told = -1;
+int core_savestate_context(bool special) { (void)special; return savestate_context; }
+void core_savestate_context_force(int context)
+{
+   if (context >= 0)
+      savestate_context_told = context;
+}
+
 bool core_get_memory(retro_ctx_memory_info_t *info)
 {
    if (info) { info->data = NULL; info->size = 0; }
@@ -340,6 +364,12 @@ bool core_get_memory_console(unsigned console,
    {
       info->data = sram_bytes[sram_bank][console];
       info->size = sram_bank ? 4 : 8;
+      return true;
+   }
+   if (extra_region && !console && info->id == 18)
+   {
+      info->data = large_region[sram_bank];
+      info->size = sizeof(large_region[0]);
       return true;
    }
    return core_get_memory(info);
@@ -412,12 +442,13 @@ video_driver_state_t *video_state_get_ptr(void) { return &stub_video; }
 bool video_driver_cached_frame_is_hw_render(void) { return false; }
 size_t savefile_count_console(unsigned console)
 {
+   if (extra_region && !console)
+      return 2;
    return sram_fixture && console < 2 ? 1 : 0;
 }
 unsigned savefile_memory_type(unsigned console, size_t index)
 {
-   (void)index;
-   return 16 + console;
+   return index ? 18 : 16 + console;
 }
 bool audio_driver_jump_fade_begin(void) { return false; }
 void audio_driver_jump_fade_end(bool ramped) { (void)ramped; }
@@ -473,6 +504,49 @@ static void msg_push_stub(retro_task_t *task, const char *msg,
       unsigned prio, unsigned dur, bool flush)
 {
    (void)task; (void)msg; (void)prio; (void)dur; (void)flush;
+}
+
+/* Distinct push-time bytes, changed before the first worker tick. */
+static input_driver_state_t movie_input;
+static size_t movie_len, achievements_len;
+static uint8_t capture_byte;
+
+input_driver_state_t *input_state_get_ptr(void) { return &movie_input; }
+bool movie_stop(input_driver_state_t *st) { (void)st; return true; }
+size_t replay_get_serialize_size(input_driver_state_t *st)
+{
+   (void)st;
+   return movie_len;
+}
+
+bool replay_get_serialized_data(input_driver_state_t *st, void *data)
+{
+   (void)st;
+   memset(data, capture_byte, movie_len);
+   return true;
+}
+
+bool replay_set_serialized_data(input_driver_state_t *st, void *data, size_t len)
+{
+   (void)st;
+   (void)data;
+   (void)len;
+   return true;
+}
+
+bool rcheevos_hardcore_active(void) { return false; }
+size_t rcheevos_get_serialize_size(void) { return achievements_len; }
+bool rcheevos_get_serialized_data(void *data)
+{
+   memset(data, capture_byte + 1, achievements_len);
+   return true;
+}
+
+bool rcheevos_set_serialized_data(const void *data, size_t len)
+{
+   (void)data;
+   (void)len;
+   return true;
 }
 
 static void frontend_reset(void)
@@ -1107,7 +1181,7 @@ static void test_undo_snapshot_reuses(void)
    content_reset_savestate_backups();
    ser_dest_reset();
 
-   alloc_count_begin();
+   alloc_count_begin(BIG_ALLOC_BYTES);
    for (i = 0; i < 8; i++)
       if (content_save_state("RAM", false))
          taken++;
@@ -1262,7 +1336,7 @@ static void test_undo_allocates_nothing(void)
    memset(core_mem, 0x21, sz);
    content_undo_load_state();
 
-   alloc_count_begin();
+   alloc_count_begin(BIG_ALLOC_BYTES);
    for (i = 0; i < 6; i++)
       if (content_undo_load_state())
          undone++;
@@ -1631,6 +1705,124 @@ static void drain_states(bool threaded)
          "cycles: tasks and both pending counts drain");
 }
 
+/* The second load waits on the frame thread even if a worker has
+ * already finished the first. Its input can take the previous buffer
+ * after application. A larger state must replace it, and an open
+ * failure must never apply the bytes of a previous successful load. */
+static void test_load_handoff(bool threaded, bool compressed)
+{
+   const char *path = "sst_handoff.state";
+   const char *larger = "sst_handoff_extra.state";
+   const char *missing = "sst_handoff_missing.state";
+   struct cycle_result result = {0};
+   unsigned before;
+   int i;
+
+   frontend_reset();
+   content_reset_savestate_backups();
+   set_save_state_disable_undo(true);
+   filestream_delete(missing);
+   stub_settings.bools.savestate_file_compression = compressed;
+   core_fill(3 * TEST_SAVE_STATE_CHUNK + 17);
+   memset(core_mem, 0x37, core_len);
+   okf(content_auto_save_state(path), "handoff: wrote the automatic state");
+   achievements_len = 257;
+   memset(core_mem, 0x69, core_len);
+   okf(content_auto_save_state(larger), "handoff: wrote the larger state");
+   achievements_len = 0;
+   memset(core_mem, 0, core_len);
+   before = core0_unser;
+   /* Exclude smaller VFS and decompressor scratch allocations. */
+   alloc_count_begin(core_len);
+   for (i = 0; i < 4; i++)
+      okf(content_load_state_notify(i < 2 ? path : larger, false, false,
+               cycle_done, &result), "handoff: accepted queued load");
+   drain_states(threaded);
+   alloc_count_end();
+   okf(big_allocs == 2, "handoff: four loads allocate only twice, including growth");
+   okf(result.calls == 4 && !result.errors && core0_unser == before + 4
+         && core_mem[0] == 0x69 && core_mem[core_len - 1] == 0x69,
+         "handoff: all four loads applied in order");
+
+   okf(content_load_state_notify(larger, false, false, cycle_done, &result)
+         && content_load_state_notify(path, false, false, cycle_done, &result)
+         && content_load_state_notify(missing, false, false, cycle_done, &result),
+         "handoff: accepted a smaller state followed by a missing file");
+   drain_states(threaded);
+   okf(result.calls == 7 && result.errors == 1 && core0_unser == before + 6
+         && core_mem[0] == 0x37 && !content_undo_save_state(),
+         "handoff: stale bytes never reach the core or the undo slot");
+
+   set_save_state_disable_undo(false);
+   filestream_delete(path);
+   filestream_delete(larger);
+   content_reset_savestate_backups();
+}
+
+/* Compare the complete file with the contiguous foreground writer.
+ * Cross both sides of the core in a single quantum and resume inside
+ * each capture. Only the small core should need storage after push. */
+static void test_background_blocks(bool compressed, bool threaded)
+{
+   const char *path = "sst_bg_blocks.state";
+   unsigned mask;
+   frontend_reset();
+   core_fill(8179);
+   clock_step = TEST_TICK_BUDGET_US;
+   stub_settings.bools.savestate_file_compression = compressed;
+   for (mask = 1; mask <= 3; mask++)
+   {
+      void *expected = NULL;
+      int64_t len = 0;
+      int ticks;
+      movie_len = (mask & 1) ? 2 * TEST_SAVE_STATE_CHUNK + 3 : 0;
+      achievements_len = (mask & 2) ? TEST_SAVE_STATE_CHUNK + 5 : 0;
+      movie_input.bsv_movie_state.flags = movie_len ? BSV_FLAG_MOVIE_RECORDING : 0;
+      capture_byte = 0x31;
+      filestream_delete(path);
+      okf(content_save_state(path, true), "foreground reference accepted");
+      drain_states(threaded);
+      okf(filestream_read_file(path, &expected, &len) && len > 0,
+            "foreground reference readable");
+      filestream_delete(path);
+
+      set_save_state_in_background(true);
+      okf(content_save_state(path, true), "background blocks accepted");
+      capture_byte = 0x77;
+      if (compressed || threaded)
+         drain_states(threaded);
+      else
+      {
+         alloc_count_begin(BIG_ALLOC_BYTES);
+         ticks = pump(1000);
+         alloc_count_end();
+         okf(!big_allocs, "the worker never reallocates the captured payloads");
+         okf(ticks == (len + TEST_SAVE_STATE_CHUNK - 1) / TEST_SAVE_STATE_CHUNK,
+               "crossing a block boundary preserves the tick budget");
+      }
+      okf(expected && !written_into(path, expected, len),
+            compressed ? "rzip matches the foreground state byte for byte"
+                       : "plain file matches the foreground state byte for byte");
+      if (!threaded && mask == 3)
+      {
+         set_save_state_disable_undo(true);
+         okf(content_save_state(path, true), "background overwrite accepted");
+         task_queue_check();
+         okf(tmp_exists(path), "background overwrite paused mid-write");
+         task_queue_reset();
+         pump(1000);
+         okf(expected && !written_into(path, expected, len) && !tmp_exists(path),
+               "cancelling with both captures preserves the existing slot");
+         set_save_state_disable_undo(false);
+      }
+      free(expected);
+      set_save_state_in_background(false);
+   }
+   movie_input.bsv_movie_state.flags = 0;
+   movie_len = achievements_len = 0;
+   filestream_delete(path);
+}
+
 static void failed_conversion_cb(retro_task_t *task, void *task_data,
       void *user_data, const char *error)
 {
@@ -1662,6 +1854,8 @@ static void test_queued_conversion_failure(void)
    drain_states(false);
    okf(told_calls == 1 && told_error && !alloc_fail_at_push,
          "conversion: the failed transition reports once and clears the injection");
+   okf(refused_state_size < PATH_MAX_LENGTH,
+         "a short state task stores only its actual path");
    okf(!content_state_file_in_use(fixture.path),
          "conversion: the failed transition releases ownership");
    memset(core_mem, 0x88, core_len);
@@ -1909,10 +2103,28 @@ static void test_ram_load_keeps_sram(void)
    memset(sram_bytes[0][1], 0x22, 8);
    memset(sram_bytes[1], 0x33, sizeof(sram_bytes[1]));
    stub_settings.bools.block_sram_overwrite = true;
+   /* Exclude the independent undo snapshot from the allocation count. */
+   set_save_state_disable_undo(true);
+   sram_allocs = 0;
+   count_sram_allocs = true;
    okf(content_load_state_from_ram() && sram_bank == 1
          && !memcmp(sram_bytes[1][0], "\x11\x11\x11\x11\x33\x33\x33\x33", 8)
          && !memcmp(sram_bytes[1][1], "\x22\x22\x22\x22\x33\x33\x33\x33", 8),
          "RAM, SRAM kept: the load leaves each console's SRAM as it was");
+   count_sram_allocs = false;
+   set_save_state_disable_undo(false);
+   okf(!sram_allocs, "two small SRAM regions need no heap storage");
+
+   sram_bank = 0;
+   extra_region = true;
+   memset(large_region[0], 0x59, sizeof(large_region[0]));
+   memset(large_region[1], 0, sizeof(large_region[1]));
+   memset(sram_bytes[1], 0, sizeof(sram_bytes[1]));
+   okf(content_load_state_from_ram() && sram_bank == 1
+         && !memcmp(large_region[0], large_region[1], sizeof(large_region[0]))
+         && sram_bytes[1][0][0] == 0x11 && sram_bytes[1][1][0] == 0x22,
+         "three SRAM regions restore both heap and inline bytes");
+   extra_region = false;
    sram_fixture = false;
    content_reset_savestate_backups();
 }
@@ -1990,7 +2202,7 @@ static void test_state_sized_once(void)
    set_save_state_disable_undo(true);
    taken           = 0;
    core_size_calls = 0;
-   alloc_count_begin();
+   alloc_count_begin(BIG_ALLOC_BYTES);
    for (i = 0; i < 8; i++)
    {
       memset(core_mem, 0x40 + i, core_len);
@@ -2136,7 +2348,7 @@ static void test_backup_ownership(bool threaded)
    memset(core_mem, 0x44, core_len);
    content_save_state(path, true);
    drain_states(threaded);
-   alloc_count_begin();
+   alloc_count_begin(BIG_ALLOC_BYTES);
    for (i = 0; i < 4; i++)
    {
       memset(core_mem, 0x50 + i, core_len);
@@ -2390,6 +2602,34 @@ static void test_session_blocks(void)
    plain     = (uint8_t*)malloc(plain_len);
    content_serialize_state_rewind(plain, plain_len);
 
+   /* A rewind state is loaded in the context it was saved in, is one
+    * whether the core wrote it itself or its state was there already,
+    * and is no state to any other reader */
+   {
+      uint8_t *wrapped  = (uint8_t*)malloc(plain_len);
+      unsigned loads    = core0_unser;
+      savestate_context = 2;
+      session_check(content_serialize_state_rewind(plain, plain_len)
+            && content_deserialize_state_rewind(plain, plain_len)
+            && savestate_context_told == 2 && core0_unser == loads + 1,
+            "rewind state: its context was lost");
+      memset(wrapped, 0xEE, plain_len);
+      memcpy(wrapped + CONTENT_REWIND_CORE_OFFSET,
+            plain + CONTENT_REWIND_CORE_OFFSET, core_len);
+      session_check(content_wrap_state_rewind(wrapped, plain_len, core_len, 2)
+            && !memcmp(wrapped, plain, plain_len),
+            "rewind state: wrapping made another state");
+      session_check(!content_wrap_state_rewind(wrapped, plain_len, core_len - 1, 2)
+            && !content_wrap_state_rewind(wrapped, plain_len - 1, core_len, 2),
+            "rewind state: one of another size was wrapped");
+      session_check(!content_deserialize_state(plain, plain_len),
+            "rewind state: a fast one loaded as an ordinary one");
+      savestate_context = 0;
+      content_serialize_state_rewind(plain, plain_len);
+      core0_unser       = loads;
+      free(wrapped);
+   }
+
    session_pending = 3;
    cut_len = cons2 + 8 + 20;
    if (cut_len > (size_t)written)
@@ -2476,6 +2716,10 @@ static int run_default_lane(void)
    test_serialize_failure();
    test_failed_save_keeps_old();
    test_background_serialize_timing();
+   test_background_blocks(false, false);
+#ifdef HAVE_COMPRESSION
+   test_background_blocks(true, false);
+#endif
    test_open_failure();
    test_truncated_state();
    test_short_file();
@@ -2504,6 +2748,10 @@ static int run_default_lane(void)
    test_undo_save_restores_file(false);
 #endif
    test_backup_ownership(false);
+   test_load_handoff(false, false);
+#ifdef HAVE_COMPRESSION
+   test_load_handoff(false, true);
+#endif
    test_session_blocks();
 
    content_reset_savestate_backups();
@@ -2520,6 +2768,10 @@ static int run_threaded_lane(void)
    task_queue_init(true, msg_push_stub);
 
    test_threaded_roundtrip();
+   test_background_blocks(false, true);
+#ifdef HAVE_COMPRESSION
+   test_background_blocks(true, true);
+#endif
    test_load_waits_for_frames(true);
    test_overwrite_keeps_slot(true);
    test_close_with_pending_load(true);
@@ -2530,6 +2782,10 @@ static int run_threaded_lane(void)
    test_undo_save_restores_file(true);
 #endif
    test_backup_ownership(true);
+   test_load_handoff(true, false);
+#ifdef HAVE_COMPRESSION
+   test_load_handoff(true, true);
+#endif
 
    content_reset_savestate_backups();
    task_queue_deinit();

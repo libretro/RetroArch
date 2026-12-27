@@ -12,6 +12,11 @@ OBJS    := $(call sample_objs,$(SOURCES:.c=.o))
 
 CFLAGS += -Wall -std=gnu99 -g1 -O0 -DHAVE_OPENGL -I$(LRC)/include
 
+ifneq ($(findstring mingw,$(sample_machine)),)
+   # The test's own GL functions, not opengl32's
+   CFLAGS  += -D_GDI32_
+endif
+
 ifneq ($(SANITIZER),)
    CFLAGS  := -fsanitize=$(SANITIZER) -fno-omit-frame-pointer $(CFLAGS)
    LDFLAGS := -fsanitize=$(SANITIZER) $(LDFLAGS)

@@ -261,15 +261,30 @@ int task_image_png_probe(void *t) { (void)t; return -1; }
 bool task_push_image_load(const char *a, bool b, unsigned c, unsigned d,
       void *e, void *f)
 { (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; return false; }
-/* No sets here: the anim lanes ask for no playlist thumbnails */
+/* Hold the middle pair across the failure of both neighbouring
+ * single requests. The task borrows the paths through delivery. */
+typedef void (*gt_set_cb_t)(struct texture_image*, int, void*);
+gt_set_cb_t gt_set_cb;
+const char *gt_set_paths[2];
+void *gt_set_users[2];
+bool gt_set_capture;
+
 bool task_push_image_load_set(const char *const *paths,
       void *const *item_uds, unsigned n, unsigned load_flags,
       unsigned upscale_threshold, unsigned downscale_cap,
-      void *cb, uint64_t tag)
+      gt_set_cb_t cb, uint64_t tag)
 {
-   (void)paths; (void)item_uds; (void)n; (void)load_flags;
-   (void)upscale_threshold; (void)downscale_cap; (void)cb; (void)tag;
-   return false;
+   unsigned i;
+   (void)load_flags; (void)upscale_threshold; (void)downscale_cap; (void)tag;
+   if (!gt_set_capture || gt_set_cb || n != 2)
+      return false;
+   gt_set_cb = cb;
+   for (i = 0; i < n; i++)
+   {
+      gt_set_paths[i] = paths[i];
+      gt_set_users[i] = item_uds[i];
+   }
+   return true;
 }
 bool task_image_set_tag(void *task, uint64_t *tag)
 { (void)task; (void)tag; return false; }

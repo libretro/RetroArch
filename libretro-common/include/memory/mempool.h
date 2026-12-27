@@ -56,6 +56,9 @@ typedef struct mempool
 {
    struct mempool_chunk *chunks;
    union  mempool_node  *free_list;
+   /* Untouched tail of the newest chunk. Returned blocks take priority. */
+   char *cursor;
+   char *end;
    size_t block_size;
    /* Blocks in the next chunk to be taken; doubles per chunk. */
    size_t blocks;

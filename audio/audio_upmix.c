@@ -2652,7 +2652,7 @@ static size_t upmix_pack_quad_avx2(int16_t *out, const float *front,
 static INLINE float upmix_discrete_bass(float state, float coeff, const float *front)
 {
    float m = (front[0] + front[1]) * UPMIX_CENTRE_GAIN;
-   return state + coeff * (m - state);
+   return audio_upmix_bass_step(state, coeff, m);
 }
 
 /* Float stereo and a complete set of discrete speakers to device PCM. */
@@ -2870,7 +2870,7 @@ static INLINE void audio_upmix_float_output(audio_upmix_t *up, float *out,
       if (!extras && !extra_pcm && up->fc >= 0) out[up->fc] = m;
       if (up->lfe >= 0)
       {
-         lfe += a * (m - lfe);
+         lfe = audio_upmix_bass_step(lfe, a, m);
          if (!extras && !extra_pcm)
             out[up->lfe] = lfe;
       }

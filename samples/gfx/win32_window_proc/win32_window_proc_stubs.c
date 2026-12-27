@@ -63,6 +63,7 @@ struct menu_state *menu_state_get_ptr(void)      { return &stub_menu_st; }
 
 /* No drop target is active in the window message trace. */
 bool menu_driver_accepts_drop_text(void) { return false; }
+void menu_media_placement_press(unsigned pos) { }
 bool menu_driver_drop_text(const char *text, size_t len, int x, int y)
 {
    return false;

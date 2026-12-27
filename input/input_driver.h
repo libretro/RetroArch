@@ -401,14 +401,27 @@ typedef struct
    bool autoconfigured;
 } input_device_info_t;
 
-struct remote_message
-{
-   int port;
-   int device;
-   int index;
-   int id;
-   uint16_t state;
-};
+#include "remote_retropad.h"
+
+#if defined(HAVE_MENU) && defined(HAVE_NETWORKING) && defined(HAVE_NETWORKGAMEPAD)
+#define HAVE_REMOTE_RETROPAD
+#if defined(HAVE_GFX_WIDGETS) && defined(HAVE_OVERLAY)
+uint8_t input_remote_pad_bar(void);
+#endif
+bool input_remote_pad_start(const char *target);
+bool input_remote_pad_find(void);
+void input_remote_pad_reconnect(void);
+const char *input_remote_pad_found_name(unsigned index);
+void input_remote_pad_find_close(void);
+void input_remote_pad_find_poll(retro_time_t now, bool idle);
+const char *input_remote_pad_found(unsigned index, unsigned *player);
+bool input_remote_pad_toggle_player(unsigned user);
+bool input_remote_pad_active(void);
+void input_remote_pad_frame(void);
+void input_remote_pad_stop(bool restore);
+#else
+#define input_remote_pad_active() false
+#endif
 
 typedef struct
 {
@@ -1372,6 +1385,7 @@ bool input_driver_waiting_input_release(void);
 void input_driver_set_keyboard_press_cb(input_keyboard_press_t cb,
       void *data);
 bool input_driver_libretro_input_blocked(void);
+void input_driver_block_libretro_input(bool block);
 bool input_driver_hotkey_blocked(void);
 bool input_driver_game_focus_core_requested(void);
 bool input_driver_overlay_alive(void);

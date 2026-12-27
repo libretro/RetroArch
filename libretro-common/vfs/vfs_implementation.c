@@ -611,9 +611,16 @@ static int64_t retro_vfs_fp_settle(FILE *fp)
    return pos;
 }
 
+/* A descriptor is read and seeked on the handle under it, both or
+ * neither: a C runtime (Wine's) remembers that _read() met the end, and
+ * goes on returning 0 after a seek it did not make itself. */
+#if defined(_WIN32) && (!defined(WINAPI_FAMILY) || defined(_CRT_USE_WINAPI_FAMILY_DESKTOP_APP))
+#define VFS_FD_HANDLE 1
+#endif
+
 static int64_t retro_vfs_fd_seek64(int fd, int64_t offset, int whence)
 {
-#if defined(_WIN32) && (!defined(WINAPI_FAMILY) || defined(_CRT_USE_WINAPI_FAMILY_DESKTOP_APP))
+#ifdef VFS_FD_HANDLE
    HANDLE h = (HANDLE)_get_osfhandle(fd);
    LONG   hi;
    DWORD  lo;
@@ -1591,7 +1598,7 @@ static int64_t vfs_stable_size(libretro_vfs_implementation_file *stream,
 
 /* Keep the path alive with the handle, including during failed-open
  * cleanup. Only the handle needs clearing before the path is copied. */
-/* Only scoped readers supply a spare. Its tail always holds at least
+/* Only scoped batches supply a spare. Its tail always holds at least
  * 256 bytes, including when a scheme prefix was stripped before open. */
 static libretro_vfs_implementation_file *vfs_file_alloc(const char *path,
       void **spare)
@@ -3827,6 +3834,10 @@ int64_t retro_vfs_file_read_impl(libretro_vfs_implementation_file *stream,
                ? (size_t)VFS_STDIO_IO_CHUNK_MAX : (size_t)len;
 #if defined(VITA)
          ssize_t _got   = (ssize_t)sceIoRead((SceUID)stream->fd, p, (SceSize)_chunk);
+#elif defined(VFS_FD_HANDLE)
+         DWORD   _did   = 0;
+         ssize_t _got   = ReadFile((HANDLE)_get_osfhandle(stream->fd), p,
+               (DWORD)_chunk, &_did, NULL) ? (ssize_t)_did : -1;
 #else
          ssize_t _got   = read(stream->fd, p, (unsigned)_chunk);
 #if defined(_POSIX_VERSION)
@@ -6131,17 +6142,21 @@ static int vfs_stat_win32_wide(const char *path, size_t trim,
 
 /* One platform ladder serves stat, stat_64, get_mtime and the POSIX
  * fallback of dirent_stat.  @mtime is filled (seconds since the Unix
- * epoch) where the backend reports one, and left untouched otherwise. */
-static int retro_vfs_stat_full(const char *path, int64_t *size, int64_t *mtime)
+ * epoch) where the backend reports one, and left untouched otherwise.
+ * MTP never does, so a timestamp-only request there fails without
+ * contacting the device. */
+static int retro_vfs_stat_full_impl(const char *path, int64_t *size,
+      int64_t *mtime, bool mtime_only)
 {
-   int ret                   = RETRO_VFS_STAT_IS_VALID;
+   int ret = RETRO_VFS_STAT_IS_VALID;
+   (void)mtime_only;
 
    if (!path || !*path)
       return 0;
 
 #ifdef VFS_HAVE_MTP
    if (path_is_mtp(path))
-      return vfs_mtp_stat(path, size);
+      return mtime_only ? 0 : vfs_mtp_stat(path, size);
 #endif
 #ifdef HAVE_SMBCLIENT
    if (path_is_smb(path))
@@ -6320,6 +6335,12 @@ static int retro_vfs_stat_full(const char *path, int64_t *size, int64_t *mtime)
    return ret;
 }
 
+static INLINE int retro_vfs_stat_full(const char *path, int64_t *size,
+      int64_t *mtime)
+{
+   return retro_vfs_stat_full_impl(path, size, mtime, false);
+}
+
 #ifdef HAVE_ZIP_ASSETS
 /* Do not infer absence from access errors or failed path conversions. */
 bool retro_vfs_native_path_missing(const char *path)
@@ -6359,19 +6380,10 @@ int retro_vfs_stat_64_impl(const char *path, int64_t *size)
 
 int retro_vfs_get_mtime_impl(const char *path, int64_t *mtime)
 {
-   int64_t t = 0;
-   int flags;
-   bool got_it;
-
-   if (!mtime)
-      return -1;
-
-   /* A backend with no time for the file leaves @mtime untouched; a
-    * sentinel no real file system reports tells that apart. */
-   t     = INT64_MIN;
-   flags = retro_vfs_stat_full(path, NULL, &t);
-   got_it = (flags != 0) && (t != INT64_MIN);
-   if (!got_it)
+   /* A backend with no time for the file leaves @t untouched */
+   int64_t t = INT64_MIN;
+   if (!mtime || !retro_vfs_stat_full_impl(path, NULL, &t, true)
+         || t == INT64_MIN)
       return -1;
    *mtime = t;
    return 0;

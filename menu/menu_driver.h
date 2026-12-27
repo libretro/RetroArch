@@ -447,8 +447,18 @@ enum menu_settings_type
    MENU_SETTING_ACTION_CONTENTLESS_CORE_RUN,
    MENU_SETTING_ACTION_STATE_SLOT_RUN,
 
+   MENU_SETTING_QR_SHARE,
+   MENU_SETTING_QR_PASTE,
+   MENU_SETTING_QR_SCAN,
+   MENU_SETTING_QR_UNDO,
    MENU_SETTINGS_LAST
 };
+
+#ifdef HAVE_RQR
+bool menu_profile_qr_has_undo(unsigned profile);
+bool menu_profile_qr_open(unsigned type, unsigned profile);
+int menu_profile_qr_confirm(const char *text);
+#endif
 
 struct menu_list
 {
@@ -653,6 +663,12 @@ struct menu_state
 {
    /* Timers */
    retro_time_t current_time_us;
+   retro_time_t volume_preview_until;
+   uint32_t volume_preview_color;
+   unsigned volume_preview_row;
+   uint8_t volume_preview_position;
+   uint8_t volume_preview_height;
+   uint8_t volume_preview_rounding;
    /* Time of the input poll whose state menu_event() reads this
     * frame, and of the poll taken for the next frame. The menu
     * collects its input before polling, so the state it acts on is
@@ -672,7 +688,8 @@ struct menu_state
    uint16_t legend_keys;
    uint16_t legend_sticks[MAX_USERS];
 #ifdef HAVE_OVERLAY
-   uint8_t overlay_clip_keys, overlay_clip_held;
+   uint16_t overlay_clip_keys;
+   uint8_t overlay_clip_held;
    bool overlay_parameter_left; /* Scoped to pointer-up dispatch. */
    bool overlay_canvas_direct; /* Skip the underlying parameter list on Back. */
    bool overlay_canvas_pending; /* Enter once, after the preset loads. */
@@ -797,6 +814,10 @@ struct menu_state
    /* enum menu_timedate_date_order of the host's zone, taken on the main
     * thread when the menu opens and when Lakka's zone changes */
    uint8_t timedate_zone_order;
+#ifdef HAVE_OVERLAY
+   /* Port 1, before the menu turns stick deflection into directions. */
+   int16_t overlay_stick_axes[2][2];
+#endif
 
 };
 
@@ -999,6 +1020,7 @@ typedef void (*menu_grid_rect_t)(void *, unsigned, int, int, unsigned, unsigned,
 typedef void (*menu_grid_span_t)(void *, unsigned, int, int, unsigned, uint32_t);
 typedef void (*menu_grid_label_t)(void *, unsigned, int, int, int, const char *, uint32_t);
 bool menu_grid_open(unsigned *draft);
+unsigned menu_grid_preview(const unsigned *draft);
 bool menu_grid_captures_pointer(void);
 bool menu_settings_take_redraw(void);
 void menu_picker_tracks_clear(void);
@@ -1007,7 +1029,11 @@ void menu_picker_track(const struct menu_row_view *entry, int x, int y,
 bool menu_picker_set_channel(unsigned row, unsigned value);
 #ifdef HAVE_OVERLAY
 bool menu_overlay_canvas_open(unsigned *selection);
-bool menu_overlay_canvas_key(bool down, unsigned code, bool command);
+bool menu_overlay_canvas_key(bool down, unsigned code, bool command, bool shift);
+#ifdef HAVE_GFX_WIDGETS
+bool menu_media_placement_delete(bool down);
+void menu_media_placement_press(unsigned pos);
+#endif
 #endif
 void menu_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style, menu_grid_rect_t rect, menu_grid_label_t label, menu_grid_span_t blend);
 void menu_grid_gpu(gfx_display_t *disp, void *userdata, unsigned dims, enum menu_grid_style style, font_data_t *font);
@@ -1611,6 +1637,22 @@ void menu_picker_drop_begin(void);
 /* Read a single text path into a PATH_MAX_LENGTH buffer. */
 bool menu_driver_read_clipboard_path(char *path);
 bool menu_picker_active(void);
+bool menu_grid_supported(void);
+bool menu_volume_preview(video_frame_info_t *frame);
+#ifdef HAVE_OVERLAY
+bool menu_widget_placement_preview(video_frame_info_t *frame);
+int menu_media_placement_open(const char *, const char *, unsigned, size_t, size_t);
+int menu_tracker_placement_open(const char *, const char *, unsigned, size_t, size_t);
+int menu_unlock_placement_open(const char *, const char *, unsigned, size_t, size_t);
+int menu_shot_placement_open(const char *, const char *, unsigned, size_t, size_t);
+int menu_load_placement_open(const char *, const char *, unsigned, size_t, size_t);
+int menu_notification_placement_open(const char *, const char *, unsigned, size_t, size_t);
+int menu_playback_placement_open(const char *, const char *, unsigned, size_t, size_t);
+int menu_status_placement_open(const char *, const char *, unsigned, size_t, size_t);
+int menu_stats_placement_open(const char *, const char *, unsigned, size_t, size_t);
+int menu_core_message_placement_open(const char *, const char *, unsigned, size_t, size_t);
+int menu_widget_placement_open(const char *, const char *, unsigned, size_t, size_t);
+#endif
 bool menu_picker_clipboard_shortcut(bool paste);
 bool menu_directory_settings_active(void);
 bool menu_path_clipboard_shortcut(bool paste);
@@ -1620,6 +1662,7 @@ bool menu_path_setting_store(rarch_setting_t *setting, const char *path);
 #ifdef HAVE_AUDIOMIXER
 bool menu_mixer_load_slot(unsigned slot, const char *source);
 #endif
+bool menu_webm_uri(const char *text);
 bool menu_driver_paste_load_content(void);
 unsigned menu_http_directory_rows(menu_rows_t *list);
 bool menu_driver_copy_viewer_image(void);
@@ -1648,6 +1691,12 @@ bool menu_driver_fullscreen_viewer(void);
  * and back from its pages, or back to the list it was opened from
  * where it has none. */
 bool menu_driver_dismiss_fullscreen(void);
+#if defined(HAVE_NETWORKING) && defined(HAVE_NETWORKGAMEPAD)
+bool menu_remote_pad_prompt(const char *initial);
+#ifdef HAVE_RQR
+bool menu_remote_pad_qr(const char *target);
+#endif
+#endif
 
 int generic_menu_entry_action(void *userdata, struct menu_row_view *entry, size_t i, enum menu_action action);
 
@@ -2158,6 +2207,7 @@ extern menu_ctx_driver_t menu_ctx_xmb;
  * closes the camera. The state says what, if anything, the thumbnail
  * is receiving. */
 bool menu_camera_preview_selected(void);
+bool menu_camera_preview_fullscreen(void);
 enum camera_preview_state menu_camera_preview_frame(gfx_thumbnail_t *thumbnail);
 void menu_camera_preview_stop(void);
 /* For a driver with a sink of its own (camera_driver_preview_open):

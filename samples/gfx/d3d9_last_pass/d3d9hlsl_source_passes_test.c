@@ -107,7 +107,29 @@ static void check(const char *name, char *got, const char *want)
 
 static char *includes(const char *source)
 {
-   return d3d9_hlsl_preprocess_includes(source, "dir/", 0);
+   preproc_defines_t defines = {0};
+   char *out = d3d9_hlsl_preprocess_includes(&defines, source, "dir/", 0);
+   preproc_defines_free(&defines);
+   return out;
+}
+
+/* Passes compile side by side: one's names are not another's */
+static void check_defines_apart(void)
+{
+   preproc_defines_t a = {0};
+   preproc_defines_t b = {0};
+   char *first  = d3d9_hlsl_preprocess_includes(&a, "#define X 1\n", "dir/", 0);
+   char *second = d3d9_hlsl_preprocess_includes(&b,
+         "#ifdef X\nx\n#else\ny\n#endif\n", "dir/", 0);
+   bool apart   = first && second && strchr(second, 'y') && !strchr(second, 'x')
+      && preproc_is_defined(&a, "X", 1) && !preproc_is_defined(&b, "X", 1);
+   printf("%s two files' names kept apart\n", apart ? "ok  " : "FAIL");
+   if (!apart)
+      failures++;
+   free(first);
+   free(second);
+   preproc_defines_free(&a);
+   preproc_defines_free(&b);
 }
 
 static void check_includes(void)
@@ -243,6 +265,7 @@ static void check_loops(void)
 
 int main(void)
 {
+   check_defines_apart();
    check_includes();
    check_parameters();
    check_semantics();

@@ -23,6 +23,12 @@ int smb2_connect_share(struct smb2_context *smb2, const char *server,
       const char *share, const char *user);
 int smb2_disconnect_share(struct smb2_context *smb2);
 int smb2_get_fd(struct smb2_context *smb2);
+int smb2_get_nterror(struct smb2_context *smb2);
+#ifndef SMB_TEST_PLAIN
+#define SMB2_HAVE_WAS_CUT
+#endif
+int smb2_was_cut(struct smb2_context *smb2);
+int smb2_was_told(struct smb2_context *smb2);
 #ifndef SMB_TEST_PLAIN
 #define SMB2_HAVE_PREVIOUS
 #endif
@@ -68,7 +74,7 @@ int smb2_write_wait(struct smb2_context *smb2);
 #ifndef SMB_TEST_PLAIN
 #define SMB2_HAVE_MKDIR_HELD
 #endif
-struct smb2fh *smb2_mkdir_held(struct smb2_context *smb2, const char *path, int *error);
+struct smb2fh *smb2_mkdir_held(struct smb2_context *smb2, const char *path, struct smb2_stat_64 *st, int *error);
 
 struct smb2dirent
 {

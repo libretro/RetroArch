@@ -73,7 +73,7 @@ all: $(TARGET).exe _nvngx.dll nvngx_dlss.dll Zdir_fsr/amd_fidelityfx_dx12.dll Zd
 
 # (with its file version resource, as the real one has)
 nvngx_dlss.dll: $(FAKE_DLSS) $(FAKE_DLSS:.c=.rc)
-	$(patsubst %gcc,%windres,$(CC)) -o fake_dlss_res.o $(FAKE_DLSS:.c=.rc)
+	$(if $(filter %-gcc,$(CC)),$(CC:gcc=windres),windres) -o fake_dlss_res.o $(FAKE_DLSS:.c=.rc)
 	$(CC) -shared -O1 -Wall -o $@ $< fake_dlss_res.o
 
 _nvngx.dll: fake_ngx.c fake_ngx.h

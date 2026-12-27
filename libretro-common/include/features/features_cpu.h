@@ -255,6 +255,26 @@ unsigned cpu_features_get_core_amount_physical(void);
 size_t cpu_features_get_processor_order(unsigned *s, size_t len);
 
 /**
+ * Name the processors that share one last-level cache, for a caller
+ * whose threads pass much between them: a part made of several dies or
+ * core complexes (two CCDs of a desktop Ryzen) has a cache for each, and
+ * what one thread wrote is several times slower to read from another's.
+ *
+ * Of the caches behind the fast class of cores the largest is taken (the
+ * die with the V-cache of an X3D part), then the one with the most cores,
+ * then the first. Processors outside the calling thread's affinity mask
+ * (on Windows the process's) are left out, and so are those past the 64
+ * a mask has.
+ *
+ * @param min_cores Physical cores the caller has use for. A cache with
+ * fewer is not taken: the threads would be in each other's way.
+ * @return Their affinity mask, as sthread_set_affinity() takes it, or 0
+ * where there is nothing to choose: one cache for all, none wide enough,
+ * or no topology published.
+ */
+uint64_t cpu_features_get_shared_cache_mask(unsigned min_cores);
+
+/**
  * Returns the name of the CPU model.
  *
  * @param[out] name Pointer to a buffer to store the name.

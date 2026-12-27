@@ -62,8 +62,9 @@ static HANDLE output_writer_timer_new(void)
    output_writer_timer_new_t timer_new = kernel32
       ? (output_writer_timer_new_t)GetProcAddress(kernel32,
             "CreateWaitableTimerExW") : NULL;
-   /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS */
-   return timer_new ? timer_new(NULL, NULL, 0x00000002,
+   /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION | _MANUAL_RESET, as Wine
+    * clears only that kind when it is set again; TIMER_ALL_ACCESS */
+   return timer_new ? timer_new(NULL, NULL, 0x00000003,
          STANDARD_RIGHTS_REQUIRED | SYNCHRONIZE | 0x3) : NULL;
 }
 #endif

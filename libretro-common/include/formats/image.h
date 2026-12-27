@@ -534,6 +534,13 @@ bool image_texture_load_window_sink_probe(struct data_transfer *window,
 void image_texture_set_run(unsigned n,
       void (*fn)(unsigned i, void *ud), void *ud);
 
+bool image_texture_set_has_pool(void);
+
+/* Join a small batch on system workers where available, otherwise
+ * run serially. Callbacks must be safe on reused threads. */
+void image_texture_set_run_pooled(unsigned n,
+      void (*fn)(unsigned i, void *ud), void *ud);
+
 /* image_texture_set_run with @thread_done called on each thread of
  * the set's own as it finishes, for state it kept per thread - the
  * data_transfer pool above all, which a thread that exits with it

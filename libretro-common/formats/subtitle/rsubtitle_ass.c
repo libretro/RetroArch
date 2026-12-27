@@ -540,6 +540,12 @@ static void ass_canvas_destroy(void *data)
 int rsubtitle_ass_render(rsubtitle_srt_t *track, int64_t time_us,
       const rsubtitle_ass_target_t *target)
 {
+   return rsubtitle_ass_render_inset(track, time_us, target, 0, 0);
+}
+
+int rsubtitle_ass_render_inset(rsubtitle_srt_t *track, int64_t time_us,
+      const rsubtitle_ass_target_t *target, int top, int bottom)
+{
    struct ass_canvas *c;
    struct ass_workspace *workspace;
    int cached;
@@ -549,6 +555,11 @@ int rsubtitle_ass_render(rsubtitle_srt_t *track, int64_t time_us,
    if (!target || !target->glyph || !target->rect || target->width < 1
          || target->height < 1 || target->width > 65535 || target->height > 65535
          || !rsubtitle_ass_event(track, index, &event)) return 0;
+   if (top < 0 || bottom < 0 || top >= target->height ||
+         bottom >= target->height - top)
+      top = bottom = 0;
+   if (top < target->height/20) top = target->height/20;
+   if (bottom < target->height/20) bottom = target->height/20;
    workspace = rsubtitle_ass_workspace(track);
    cached = retro_atomic_cas_int(&workspace->busy, 0, 1);
    c = cached ? (struct ass_canvas*)workspace->canvas : NULL;
@@ -589,9 +600,18 @@ int rsubtitle_ass_render(rsubtitle_srt_t *track, int64_t time_us,
       row = (c->event.base.alignment - 1)/3;
       if (c->positioned)
          c->y = (int)ass_clamp(c->anchor_y,-65536,65536) - height*(2-row)/2;
-      else if (row == 2) c->y = target->height/20;
-      else if (row == 1) c->y = (target->height-height)/2;
-      else c->y = target->height-target->height/20-height*(1+(int)count);
+      else if (row == 2) c->y = top;
+      else if (row == 1)
+      {
+         c->y = (target->height-height)/2;
+         if (height <= target->height-top-bottom)
+         {
+            if (c->y < top) c->y = top;
+            if (c->y > target->height-bottom-height)
+               c->y = target->height-bottom-height;
+         }
+      }
+      else c->y = target->height-bottom-height*(1+(int)count);
       c->paint = 1;
       ass_layout(c);
       index = rsubtitle_srt_find_from(track, time_us, index+1);

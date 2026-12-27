@@ -28,6 +28,7 @@
 #include <file/archive_mount.h>
 #include <net/net_compat.h>
 #include <streams/file_stream.h>
+#include <retro_atomic.h>
 #include <retro_miscellaneous.h>
 
 #include "task_file_transfer.h"
@@ -96,6 +97,7 @@ struct http_handle
    bool sink_failed;
    bool writing_file;          /* response accepted for this attempt */
    bool error_response;        /* this response is an error, not the file */
+   bool watched;               /* task_http_watch() */
    /* Full URL in the handle's tail storage. The duplicate finder needs
     * the untruncated key until the task retires, even after sink close. */
    char *connection_url;
@@ -343,27 +345,50 @@ static char *task_http_resume_headers(http_handle_t *http,
  * back whole (200) instead of being spliced.  Only for a transport
  * failure mid-body - an HTTP error, a full disk or a cancel is final -
  * on a first response that advertised byte ranges and a strong
- * validator; at most three times, and only after progress. */
+ * validator; at most three times, and only after progress.  Without
+ * those, or before any of the body, the whole file is asked for again,
+ * once. */
 #define TASK_HTTP_MAX_RESUMES 3
 
 static bool task_http_resume(http_handle_t *http, uint8_t flg)
 {
    struct http_connection_t *conn;
+   const char *validator;
    char *headers;
 
    if (     !http->sink_file || http->sink_failed || http->error
          || (flg & RETRO_TASK_FLG_CANCELLED)
          || !http->handle || net_http_status(http->handle) >= 0
-         || (!http->resumes && !http->validator.borrowed) || !http->connection_url
-         || http->resumes >= TASK_HTTP_MAX_RESUMES
-         || http->sink_written <= http->attempt_base
-         || (http->expected_total && http->sink_written >= http->expected_total))
+         || http->error_response || !http->connection_url
+         || http->resumes >= TASK_HTTP_MAX_RESUMES)
       return false;
+
+   validator = http->resumes ? http->validator.owned : http->validator.borrowed;
+   if (validator && http->sink_written)
+   {
+      if (     http->sink_written <= http->attempt_base
+            || (http->expected_total && http->sink_written >= http->expected_total))
+         return false;
+   }
+   else
+   {
+      /* Lost in the body: net_http sees to what is lost before it, and a
+       * server that was never there is not asked again */
+      const char *stage = net_http_failure(http->handle, NULL);
+      if (     http->resumes || !stage
+            || (   !string_is_equal(stage, "receive_body_failed")
+                && !string_is_equal(stage, "receive_body_stalled")))
+         return false;
+      validator = NULL;
+   }
 
    if (!(conn = net_http_connection_new(http->connection_url, "GET", NULL)))
       return false;
-   if (!(headers = task_http_resume_headers(http, http->resumes
-               ? http->validator.owned : http->validator.borrowed)))
+   if (validator)
+      headers = task_http_resume_headers(http, validator);
+   else
+      headers = strdup(http->sink_headers ? http->sink_headers : "");
+   if (!headers)
    {
       net_http_connection_free(conn);
       return false;
@@ -372,8 +397,8 @@ static bool task_http_resume(http_handle_t *http, uint8_t flg)
     * response. Later partial responses need not repeat it. */
    if (!http->resumes)
    {
-      char *copy = strdup(http->validator.borrowed);
-      if (!copy)
+      char *copy = validator ? strdup(validator) : NULL;
+      if (validator && !copy)
       {
          free(headers);
          net_http_connection_free(conn);
@@ -537,11 +562,20 @@ static int task_http_iterate_transfer(retro_task_t *task)
    return 0;
 }
 
+/* How long a server leaves the user without a word */
+#ifndef TASK_HTTP_QUIET_MS
+#define TASK_HTTP_QUIET_MS 10000
+#endif
+
+/* Set on the thread that drives the transfers */
+static retro_atomic_int_t task_http_watch_quiet;
+
 static void task_http_transfer_handler(retro_task_t *task)
 {
    http_transfer_data_t *data = NULL;
    http_handle_t        *http = (http_handle_t*)task->state;
    uint8_t flg                = task_get_flags(task);
+   bool more;
 
    if ((flg & RETRO_TASK_FLG_CANCELLED) > 0 || http->error)
       goto task_finished;
@@ -557,7 +591,11 @@ static void task_http_transfer_handler(retro_task_t *task)
             http->status = HTTP_STATUS_CONNECTION_TRANSFER_PARSE;
          break;
       case HTTP_STATUS_TRANSFER:
-         if (!task_http_iterate_transfer(task))
+         more = task_http_iterate_transfer(task);
+         if (http->watched)
+            retro_atomic_store_release_int(&task_http_watch_quiet,
+                  net_http_quiet(http->handle, TASK_HTTP_QUIET_MS));
+         if (!more)
          {
             if (task_http_resume(http, flg))
                break;
@@ -628,6 +666,8 @@ task_finished:
          data->len     = _len;
          data->headers = net_http_headers_take(http->handle, http->headers_accept_err);
          data->status  = net_http_status(http->handle);
+         data->lost    = data->status < 0 && net_http_lost(http->handle);
+         data->silent  = data->status < 0 && net_http_silent(http->handle);
          /* A resumed download that completed delivered the whole
           * file; callers expect the status of a whole response. */
          if (http->resumes && data->status == 206)
@@ -783,6 +823,50 @@ static retro_task_t *task_http_alloc(const char *url,
 }
 
 /* Keep the shared setup out of the individual GET and POST wrappers. */
+static char               task_http_watch_host[256];
+
+/* The name in @url, of *@len; without a user's, and with a port */
+static const char *task_http_host(const char *url, size_t *len)
+{
+   const char *at;
+   const char *s = strstr(url, "://");
+   s             = s ? s + 3 : url;
+   *len          = strcspn(s, "/?#");
+   while ((at = (const char*)memchr(s, '@', *len)))
+   {
+      *len      -= at + 1 - s;
+      s          = at + 1;
+   }
+   return s;
+}
+
+void task_http_watch(const char *url)
+{
+   size_t      len = 0;
+   const char *s   = url ? task_http_host(url, &len) : NULL;
+   if (len >= sizeof(task_http_watch_host))
+      len = 0;
+   if (len)
+      memcpy(task_http_watch_host, s, len);
+   task_http_watch_host[len] = '\0';
+   retro_atomic_store_release_int(&task_http_watch_quiet, 0);
+}
+
+bool task_http_quiet(void)
+{
+   return retro_atomic_load_acquire_int(&task_http_watch_quiet) != 0;
+}
+
+static bool task_http_is_watched(const char *url)
+{
+   size_t      n, len;
+   const char *s;
+   if (!(n = strlen(task_http_watch_host)))
+      return false;
+   s = task_http_host(url, &len);
+   return len >= n && !memcmp(s + len - n, task_http_watch_host, n);
+}
+
 static TASK_HTTP_NOINLINE void *task_push_http_transfer_generic_titled(
       struct http_connection_t *conn,
       const char *url, bool mute, bool headers_accept_err,
@@ -838,6 +922,7 @@ static TASK_HTTP_NOINLINE void *task_push_http_transfer_generic_titled(
    http->allow_not_modified = allow_not_modified;
    http->tap                = tap;
    http->tap_data           = tap_data;
+   http->watched            = task_http_is_watched(url);
 
    /* Arm the sink before net_http_new() consumes the connection. */
    if (sink_path)
@@ -952,22 +1037,6 @@ void *task_push_http_transfer_no_redirect(const char *url,
          cb, user_data);
 }
 
-/* @a then @b, composed once and handed to @conn */
-static bool task_http_take_headers(struct http_connection_t *conn,
-      const char *a, const char *b)
-{
-   size_t a_len = strlen(a);
-   size_t b_len = strlen(b);
-   char  *h     = (char*)malloc(a_len + b_len + 1);
-
-   if (!h)
-      return false;
-   memcpy(h, a, a_len);
-   memcpy(h + a_len, b, b_len + 1);
-   net_http_connection_take_headers(conn, h);
-   return true;
-}
-
 /* "Destination: @dest" ahead of @headers, composed once */
 static bool task_http_take_destination(struct http_connection_t *conn,
       const char *dest, const char *headers)
@@ -1037,12 +1106,8 @@ void* task_push_webdav_put_stream(const char *url,
    if (!(conn = net_http_connection_new(url, "PUT", NULL)))
       return NULL;
 
-   if (headers && !task_http_take_headers(conn,
-            "Expect: 100-continue\r\n", headers))
-   {
-      net_http_connection_free(conn);
-      return NULL;
-   }
+   if (headers)
+      net_http_connection_set_headers(conn, headers);
 
    net_http_connection_set_content_source(conn, NULL, len,
          source, rewind, source_data);

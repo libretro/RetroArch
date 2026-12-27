@@ -1459,9 +1459,15 @@ int video_screens_test_iterate(void)
    static unsigned applied;
    static unsigned sync_serial;
    static uint64_t sync_target;
+   static uint64_t sync_shown;
    const char *path = getenv("RA_SCREEN_TEST_SCRIPT");
    int result = runloop_iterate();
-   if (sync_serial && video_driver_get_frame_count() >= sync_target)
+   /* Frames the core ran, and as many put on screen: threaded video
+    * replaces most of the first where drawing is slow, and what follows
+    * a sync looks at the screen. */
+   if (     sync_serial
+         && video_driver_get_frame_count() >= sync_target
+         && video_thread_swap_count()      >= sync_shown)
    {
       applied = sync_serial;
       sync_serial = 0;
@@ -1540,6 +1546,7 @@ int video_screens_test_iterate(void)
             {
                sync_serial = serial;
                sync_target = video_driver_get_frame_count() + frames;
+               sync_shown  = video_thread_swap_count() + frames;
                if (!frames)
                {
                   applied = sync_serial;
@@ -6097,6 +6104,9 @@ static unsigned images_test_tex_calls(void)
 static void images_test_frames_begin(void)
 {
    images_test_begin();
+   /* What the stand-in can do is asked of it on the main thread, which
+    * is this one. No driver starts here to publish the answers. */
+   task_queue_init(false, NULL);
    config_get_ptr()->bools.video_windows_enable = false;
    window_test_poke.load_texture   = images_test_tex_load;
    window_test_poke.update_texture = images_test_tex_update;

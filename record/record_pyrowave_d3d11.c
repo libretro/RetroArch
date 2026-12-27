@@ -2,6 +2,9 @@
 #ifndef COBJMACROS
 #define COBJMACROS
 #endif
+#ifndef CINTERFACE
+#define CINTERFACE
+#endif
 #include "record_pyrowave_d3d11.h"
 #include "record_pyrowave_session_internal.h"
 #include <retro_atomic.h>

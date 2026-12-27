@@ -17,6 +17,7 @@
 #define __MENU_DIRWALK_H
 
 #include <stdlib.h>
+#include <string.h>
 #include <boolean.h>
 
 #include <stdint.h>
@@ -149,20 +150,28 @@ bool menu_dirwalk_read_names(const char *dir, bool include_hidden,
       bool horizontal_playlists, struct menu_string_store **strings,
       struct menu_dirwalk_names *out);
 
-/* Names live in the list store or in individual allocations. Preview
+/* Names live in the list store. Preview
  * rows borrow the worker's immutable names until the task completes. */
 struct menu_dirwalk_entry
 {
    char *name;
-   union
-   {
-      int64_t stat;
-      size_t extension;
-   } key;
-   unsigned prefix : 31;
+   uint32_t key; /* extension offset or inline file size/timestamp */
+   unsigned prefix : 26;
+   unsigned wide_stat : 1;
+   unsigned type : 4;
    unsigned has_stat : 1;
-   int type;
 };
+
+/* Only out-of-range keys need extra storage immediately before the name.
+ * Pool addresses need not be aligned. Only call when has_stat is set. */
+static INLINE int64_t menu_dirwalk_stat(const struct menu_dirwalk_entry *row)
+{
+   int64_t key;
+   if (!row->wide_stat)
+      return row->key;
+   memcpy(&key, row->name - sizeof(key), sizeof(key));
+   return key;
+}
 
 struct menu_dirwalk_list
 {
@@ -171,9 +180,8 @@ struct menu_dirwalk_list
    size_t size, capacity;
    unsigned prefix;
    bool by_extension;
-   bool individual_names;
    unsigned preview_skipped;
-   const uint8_t *search; /* packed lengths and bytes following the header */
+   const uint8_t *search; /* packed term lengths and bytes */
 };
 
 void menu_dirwalk_list_free(struct menu_dirwalk_list *list);
@@ -213,15 +221,14 @@ enum menu_dirwalk_status menu_dirwalk_request(
       enum menu_dirwalk_sort sort_mode, unsigned tag,
       struct menu_dirwalk_list **out_list);
 
-/* Like menu_dirwalk_request(), but choose individual name allocations
- * when a filtered consumer will discard most of the result. A pending
- * request retains the ownership mode with which it was started. */
+/* Filter before allocating rows. A pending unfiltered walk remains
+ * usable when search terms are added during enumeration. */
 struct menu_search_terms;
-enum menu_dirwalk_status menu_dirwalk_request_mode(
+enum menu_dirwalk_status menu_dirwalk_request_search(
       const char *dir, const char *ext,
       bool include_dirs, bool include_hidden, bool include_compressed,
       enum menu_dirwalk_sort sort_mode, unsigned tag,
-      struct menu_dirwalk_list **out_list, bool individual_names,
+      struct menu_dirwalk_list **out_list,
       const struct menu_search_terms *search);
 
 /* Read an archive listing into the caller's empty header. Larger
@@ -232,7 +239,7 @@ enum menu_dirwalk_status menu_dirwalk_request_listing(
       const char *dir, const char *ext,
       enum menu_dirwalk_sort sort_mode, unsigned tag,
       bool (*read_list)(struct menu_dirwalk_list*, const char*, const char*),
-      struct menu_dirwalk_list *out);
+      struct menu_dirwalk_list *out, const struct menu_search_terms *search);
 
 /**
  * menu_dirwalk_cancel:

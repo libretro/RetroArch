@@ -205,7 +205,7 @@ static void link_net_put(link_net_t *n, uint64_t v, unsigned bytes)
 static void link_net_flush(link_net_t *n, uint16_t to)
 {
    if (n->out_len && n->on)
-      n->io.send(n->io.user, n->out, n->out_len, to);
+      n->io.link_send(n->io.user, n->out, n->out_len, to);
    n->out_len = 0;
 }
 
@@ -623,7 +623,7 @@ static bool link_net_record_read(link_net_t *n, struct link_net_reader *r, uint1
          for (i = 0; i < 4; i++)
             pong[1 + i] = (unsigned char)(ping >> (i * 8));
          if (!r->bad)
-            n->io.send(n->io.user, pong, sizeof(pong), from);
+            n->io.link_send(n->io.user, pong, sizeof(pong), from);
          break;
       }
       case LINK_NET_PONG:

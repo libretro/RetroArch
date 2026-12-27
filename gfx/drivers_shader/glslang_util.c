@@ -18,6 +18,7 @@
 #include <stdlib.h>
 
 #include <retro_miscellaneous.h>
+#include <retro_atomic.h>
 #include <compat/intrinsics.h>
 #include <compat/strl.h>
 #include <string/stdstring.h>
@@ -236,7 +237,18 @@ static bool shader_line_buf_append_block(struct shader_line_buf *buf,
 static bool shader_line_buf_append(struct shader_line_buf *buf,
       const char *line, size_t line_len)
 {
-   return shader_line_buf_append_batch(buf, &line, &line_len, 1);
+   char *dst;
+   if (     (     buf->len + line_len + 1 + SHADER_LINE_BUF_PROBE_SLACK > buf->cap
+               || buf->num_lines == buf->lines_cap)
+         && !shader_line_buf_reserve(buf, line_len + 1, 1))
+      return false;
+   dst = buf->data + buf->len;
+   buf->line_offsets[buf->num_lines++] = buf->len;
+   memcpy(dst, line, line_len);
+   /* the terminator and the probe slack */
+   memset(dst + line_len, 0, 1 + SHADER_LINE_BUF_PROBE_SLACK);
+   buf->len += line_len + 1;
+   return true;
 }
 
 const char *shader_line_buf_get(const struct shader_line_buf *buf, size_t index)
@@ -398,150 +410,147 @@ static size_t build_line_directive(char *tmp, size_t tmp_size,
  * they are what makes loading a large preset slow.
  *
  * So keep the contents of each file read while expanding one root, and
- * serve repeats from memory.  The cache lives for exactly one
- * glslang_read_shader_file() root call, which also makes it a
- * consistent snapshot: every pass sees the same helper text even if
- * something rewrites it mid-load.  A linear scan is right for the
- * handful of distinct files a preset touches. */
+ * serve repeats from memory.  A caller that expands a whole preset hands
+ * one cache to all of it, which also makes it a consistent snapshot:
+ * every pass sees the same helper text even if something rewrites it
+ * mid-load.
+ *
+ * Several threads may expand through one cache at once: an entry is
+ * whole when it goes on the list and stays there until the cache is
+ * freed, and an expansion is put on its entry once, by whoever makes it
+ * first.  Two that miss the same file at the same time both read it.
+ * Without pointer atomics there is one thread. */
+#ifdef RETRO_ATOMIC_HAS_PTR
+#define slang_include_ptr_t             retro_atomic_ptr_t
+#define slang_include_ptr_load(p)       retro_atomic_load_acquire_ptr(p)
+#define slang_include_ptr_cas(p, o, n)  retro_atomic_cas_ptr(p, o, n)
+#define slang_include_ptr_init(p)       retro_atomic_ptr_init(p, NULL)
+#else
+#define slang_include_ptr_t             void*
+#define slang_include_ptr_load(p)       (*(p))
+#define slang_include_ptr_cas(p, o, n)  (*(p) = (void*)(n), 1)
+#define slang_include_ptr_init(p)       (*(p) = NULL)
+#endif
+
+/* The lines a file expands to when it is included, in the
+ * shader_line_buf layout: the offset of each line, then the
+ * NUL-separated text, in one allocation.  An include expands the same
+ * way wherever it appears - the '#line' directive that returns to the
+ * parent is written by the parent after the recursive call - so one
+ * capture serves every pass that includes it. */
+struct slang_include_run
+{
+   size_t len;
+   size_t lines;
+};
+#define SLANG_RUN_OFFSETS(r) ((size_t*)((r) + 1))
+#define SLANG_RUN_TEXT(r)    ((char*)(SLANG_RUN_OFFSETS(r) + (r)->lines))
+
 struct slang_include_cache_entry
 {
-   char    *path;
-   uint8_t *data;
-   int64_t  len;
-   /* The lines this file expands to when it is included, in the
-    * shader_line_buf layout: NUL-separated text plus the offset of
-    * each line within it.  An include expands the same way wherever
-    * it appears - the '#line' directive that returns to the parent is
-    * written by the parent after the recursive call - so one capture
-    * serves every pass that includes it. */
-   char    *exp_data;
-   size_t  *exp_offsets;
-   size_t   exp_len;
-   size_t   exp_lines;
-   /* The same capture for a pragma-only expansion, which is what a
-    * caller after '#pragma' metadata asks for. */
-   char    *prg_data;
-   size_t  *prg_offsets;
-   size_t   prg_len;
-   size_t   prg_lines;
+   struct slang_include_cache_entry *next;
+   uint8_t             *data;
+   int64_t              len;
+   slang_include_ptr_t  run[2];   /* slang_include_run: the whole expansion,
+                                     and the pragma-only one a caller after
+                                     '#pragma' metadata asks for */
+   uint32_t             hash;     /* of path */
+   bool                 cr;       /* has a carriage return somewhere */
+   char                 path[1];
 };
 
 struct slang_include_cache
 {
-   struct slang_include_cache_entry *entries;
-   size_t num;
-   size_t cap;
+   slang_include_ptr_t head;      /* slang_include_cache_entry */
 };
 
 static void slang_include_cache_free(struct slang_include_cache *cache)
 {
-   size_t i;
-   if (!cache)
-      return;
-   for (i = 0; i < cache->num; i++)
+   struct slang_include_cache_entry *e = (struct slang_include_cache_entry*)
+      slang_include_ptr_load(&cache->head);
+   while (e)
    {
-      free(cache->entries[i].path);
-      free(cache->entries[i].data);
-      free(cache->entries[i].exp_data);
-      free(cache->entries[i].exp_offsets);
-      free(cache->entries[i].prg_data);
-      free(cache->entries[i].prg_offsets);
+      struct slang_include_cache_entry *next = e->next;
+      free(slang_include_ptr_load(&e->run[0]));
+      free(slang_include_ptr_load(&e->run[1]));
+      free(e->data);
+      free(e);
+      e = next;
    }
-   free(cache->entries);
-   cache->entries = NULL;
-   cache->num     = 0;
-   cache->cap     = 0;
 }
 
-static struct slang_include_cache_entry *slang_include_cache_find(
+/* The entry of @path, read now unless it is there; NULL when it cannot
+ * be.  Its bytes are read-only from here: the line scanner works in
+ * spans over them. */
+static struct slang_include_cache_entry *slang_include_cache_get(
       struct slang_include_cache *cache, const char *path)
 {
-   size_t i;
-   if (cache)
-      for (i = 0; i < cache->num; i++)
-         if (string_is_equal(cache->entries[i].path, path))
-            return &cache->entries[i];
-   return NULL;
+   struct slang_include_cache_entry *e, *head;
+   const char *s;
+   size_t      path_len;
+   uint32_t    hash = 2166136261u;
+
+   for (s = path; *s; s++)
+      hash = (hash ^ (uint8_t)*s) * 16777619u;
+   path_len = (size_t)(s - path);
+
+   head = (struct slang_include_cache_entry*)slang_include_ptr_load(&cache->head);
+   for (e = head; e; e = e->next)
+      if (e->hash == hash && !strcmp(e->path, path))
+         return e;
+
+   if (!(e = (struct slang_include_cache_entry*)malloc(sizeof(*e) + path_len)))
+      return NULL;
+   e->data = NULL;
+   e->len  = 0;
+   if (!video_shader_source_read(path, (char**)&e->data, &e->len))
+   {
+      free(e);
+      return NULL;
+   }
+   e->hash = hash;
+   e->cr   = e->len > 0 && memchr(e->data, '\r', (size_t)e->len);
+   slang_include_ptr_init(&e->run[0]);
+   slang_include_ptr_init(&e->run[1]);
+   memcpy(e->path, path, path_len + 1);
+   /* A line ends at a NUL inside it: the rest of it is blank */
+   if (e->len > 0)
+   {
+      uint8_t *p   = e->data;
+      uint8_t *end = e->data + e->len;
+      while ((p = (uint8_t*)memchr(p, '\0', (size_t)(end - p))))
+         while (p < end && *p != '\n')
+            *p++ = ' ';
+   }
+   do
+   {
+      head    = (struct slang_include_cache_entry*)
+         slang_include_ptr_load(&cache->head);
+      e->next = head;
+   } while (!slang_include_ptr_cas(&cache->head, head, e));
+   return e;
 }
 
-/* Look up @path; on a miss read it and record it.
- *
- * The bytes handed back belong to the cache and are read-only to the
- * caller, which is what makes a hit free: the line scanner works in
- * spans and never writes to them.  @owned is set only when the entry
- * could not be recorded - no cache, an empty file, or an allocation
- * failure - and then the caller frees the buffer itself.
- *
- * On any allocation failure the read still succeeds, it just is not
- * remembered, so the cache can never turn a working load into a
- * failing one. */
-static bool slang_include_cache_read(struct slang_include_cache *cache,
-      const char *path, const uint8_t **buf, int64_t *len, bool *owned)
+/* Keeps the lines @buf holds from @line, at @from in its text, on, as
+ * one of @e's runs.  Not kept is only slower, never wrong. */
+static void slang_include_cache_keep(struct slang_include_cache_entry *e,
+      bool pragmas_only, const struct shader_line_buf *buf, size_t from,
+      size_t line)
 {
-   uint8_t *data = NULL;
-   int64_t  n    = 0;
-
-   *owned = false;
-
-   {
-      struct slang_include_cache_entry *hit =
-            slang_include_cache_find(cache, path);
-      if (hit)
-      {
-         *buf = hit->data;
-         *len = hit->len;
-         return true;
-      }
-   }
-
-   if (!video_shader_source_read(path, (char**)&data, &n))
-      return false;
-
-   if (cache && n > 0)
-   {
-      if (cache->num == cache->cap)
-      {
-         size_t new_cap = cache->cap ? cache->cap * 2 : 16;
-         struct slang_include_cache_entry *grown =
-               (struct slang_include_cache_entry*)realloc(cache->entries,
-                     new_cap * sizeof(*grown));
-         if (grown)
-         {
-            cache->entries = grown;
-            cache->cap     = new_cap;
-         }
-      }
-      if (cache->num < cache->cap)
-      {
-         char *path_copy = strdup(path);
-         if (path_copy)
-         {
-            /* Retain the buffer that was just read rather than a
-             * duplicate of it; the caller only ever reads from it. */
-            cache->entries[cache->num].path        = path_copy;
-            cache->entries[cache->num].data        = data;
-            cache->entries[cache->num].len         = n;
-            cache->entries[cache->num].exp_data    = NULL;
-            cache->entries[cache->num].exp_offsets = NULL;
-            cache->entries[cache->num].exp_len     = 0;
-            cache->entries[cache->num].exp_lines   = 0;
-            cache->entries[cache->num].prg_data    = NULL;
-            cache->entries[cache->num].prg_offsets = NULL;
-            cache->entries[cache->num].prg_len     = 0;
-            cache->entries[cache->num].prg_lines   = 0;
-            cache->num++;
-            *buf = data;
-            *len = n;
-            return true;
-         }
-      }
-   }
-
-   /* Not retained, so these bytes are the caller's to free. */
-   *buf   = data;
-   *len   = n;
-   *owned = true;
-   return true;
+   size_t i;
+   size_t lines = buf->num_lines - line;
+   size_t len   = buf->len - from;
+   struct slang_include_run *r = (struct slang_include_run*)
+      malloc(sizeof(*r) + lines * sizeof(size_t) + len);
+   if (!r)
+      return;
+   r->len   = len;
+   r->lines = lines;
+   for (i = 0; i < lines; i++)
+      SLANG_RUN_OFFSETS(r)[i] = buf->line_offsets[line + i] - from;
+   memcpy(SLANG_RUN_TEXT(r), buf->data + from, len);
+   if (!slang_include_ptr_cas(&e->run[pragmas_only ? 1 : 0], NULL, r))
+      free(r);
 }
 
 static bool glslang_read_shader_file_internal(const char *path,
@@ -551,7 +560,9 @@ static bool glslang_read_shader_file_internal(const char *path,
 void *glslang_include_cache_new(void)
 {
    struct slang_include_cache *cache = (struct slang_include_cache*)
-         calloc(1, sizeof(*cache));
+         malloc(sizeof(*cache));
+   if (cache)
+      slang_include_ptr_init(&cache->head);
    return (void*)cache;
 }
 
@@ -583,9 +594,7 @@ bool glslang_read_shader_file(const char *path,
     * root's expansion and is handed that root's cache. */
    struct slang_include_cache cache;
    bool ret;
-   cache.entries = NULL;
-   cache.num     = 0;
-   cache.cap     = 0;
+   slang_include_ptr_init(&cache.head);
    ret = glslang_read_shader_file_internal(path, output, root_file,
          is_optional, &cache, false);
    slang_include_cache_free(&cache);
@@ -601,9 +610,7 @@ bool glslang_read_shader_pragmas_cached(const char *path,
    {
       struct slang_include_cache own;
       bool ret;
-      own.entries = NULL;
-      own.num     = 0;
-      own.cap     = 0;
+      slang_include_ptr_init(&own.head);
       ret = glslang_read_shader_file_internal(path, output, true, false,
             &own, true);
       slang_include_cache_free(&own);
@@ -672,7 +679,7 @@ static bool glslang_read_shader_file_internal(const char *path,
     * kilobytes of stack. On the heap they cost the same per level but
     * unwind with it, and the frame that holds them is a few hundred
     * bytes rather than past what this tree allows. */
-   struct
+   struct glslang_scratch
    {
       char tmp[PATH_MAX_LENGTH];
       char line_suffix[PATH_MAX_LENGTH]; /* precomputed: " \"basename\"" */
@@ -682,9 +689,7 @@ static bool glslang_read_shader_file_internal(const char *path,
    char *line_suffix;
    size_t line_suffix_len = 0;
    const char *basename      = NULL;
-   const uint8_t *buf        = NULL;
-   int64_t buf_len           = 0;
-   bool    buf_owned         = false;
+   struct slang_include_cache_entry *entry;
    bool    ret               = false;
    /* Scratch for the rare line carrying an interior \r; sized to the
     * longest such line seen, not to the file. */
@@ -694,7 +699,6 @@ static bool glslang_read_shader_file_internal(const char *path,
     * can be handed to the cache once it is complete. */
    size_t  cap_len           = 0;
    size_t  cap_lines         = 0;
-   bool    capture           = false;
    bool    nested            = false;
 
    /* Sanity check */
@@ -716,25 +720,24 @@ static bool glslang_read_shader_file_internal(const char *path,
     * their own, and holding a second copy of them costs far more
     * memory than the scan it would save.  A copy needs none of the
     * scratch below, so the cache is asked before it is allocated. */
-   if (!root_file && cache)
+   if (!(entry = slang_include_cache_get(cache, path)))
    {
-      struct slang_include_cache_entry *hit =
-            slang_include_cache_find(cache, path);
-      if (hit)
-      {
-         if (pragmas_only && hit->prg_data)
-            return shader_line_buf_append_block(output, hit->prg_data,
-                  hit->prg_len, hit->prg_offsets, hit->prg_lines);
-         if (!pragmas_only && hit->exp_data)
-            return shader_line_buf_append_block(output, hit->exp_data,
-                  hit->exp_len, hit->exp_offsets, hit->exp_lines);
-      }
-      capture   = true;
+      if (!is_optional)
+         RARCH_ERR("[Slang] Failed to open shader file: \"%s\".\n", path);
+      return false;
+   }
+   if (!root_file)
+   {
+      const struct slang_include_run *run = (const struct slang_include_run*)
+         slang_include_ptr_load(&entry->run[pragmas_only ? 1 : 0]);
+      if (run)
+         return shader_line_buf_append_block(output, SLANG_RUN_TEXT(run),
+               run->len, SLANG_RUN_OFFSETS(run), run->lines);
       cap_len   = output->len;
       cap_lines = output->num_lines;
    }
 
-   if (!(scratch = (void*)malloc(sizeof(*scratch))))
+   if (!(scratch = (struct glslang_scratch*)malloc(sizeof(*scratch))))
       return false;
 
    tmp         = scratch->tmp;
@@ -746,17 +749,7 @@ static bool glslang_read_shader_file_internal(const char *path,
    line_suffix_len = (size_t)snprintf(line_suffix, PATH_MAX_LENGTH,
          " \"%s\"", basename);
 
-   /* Read file contents (served from this root read's cache when the
-    * same file has already been expanded) */
-   if (!slang_include_cache_read(cache, path, &buf, &buf_len, &buf_owned))
-   {
-      if (!is_optional)
-         RARCH_ERR("[Slang] Failed to open shader file: \"%s\".\n", path);
-      free(scratch);
-      return false;
-   }
-
-   if (buf_len <= 0)
+   if (entry->len <= 0)
       goto cleanup;
 
    /* The file is scanned as spans over the buffer, which is never
@@ -773,8 +766,8 @@ static bool glslang_read_shader_file_internal(const char *path,
     * scratch buffer sized to that one line, preserving the previous
     * behaviour of stripping every \r wherever it sits. */
    {
-      const char *cursor    = (const char*)buf;
-      const char *buf_end   = (const char*)buf + buf_len;
+      const char *cursor    = (const char*)entry->data;
+      const char *buf_end   = cursor + entry->len;
       size_t line_idx       = 0;
       size_t line_len       = 0;
       bool first_line       = true;
@@ -801,7 +794,8 @@ static bool glslang_read_shader_file_internal(const char *path,
          line_start   = cursor;
          cur_line_len = (size_t)(raw_end - cursor);
 
-         if ((cr = (const char*)memchr(cursor, '\r', cur_line_len)))
+         if (     entry->cr
+               && (cr = (const char*)memchr(cursor, '\r', cur_line_len)))
          {
             if (cr == raw_end - 1)
                cur_line_len--;       /* trailing CRLF: shorten the span */
@@ -979,59 +973,15 @@ static bool glslang_read_shader_file_internal(const char *path,
 
 cleanup:
    free(scratch);
-   /* Re-find rather than hold a pointer: a nested include may have
-    * grown the entry array out from under one taken above. */
    /* A file that includes others is captured in pragma-only form as
     * well: its run there is a handful of lines rather than the runs of
     * everything beneath it, so the memory that rules the full form out
     * is not at stake. */
-   if (ret && capture && (pragmas_only || !nested))
-   {
-      struct slang_include_cache_entry *e =
-            slang_include_cache_find(cache, path);
-      if (e && !(pragmas_only ? e->prg_data : e->exp_data))
-      {
-         size_t  blk_len   = output->len       - cap_len;
-         size_t  blk_lines = output->num_lines - cap_lines;
-         /* A run can legitimately be empty - a helper with no pragmas
-          * under a pragma-only expansion - and a non-NULL block is
-          * what marks the entry as captured, so always allocate. */
-         char   *blk       = (char*)malloc(blk_len ? blk_len : 1);
-         size_t *offs      = (size_t*)malloc(blk_lines
-               ? blk_lines * sizeof(size_t) : sizeof(size_t));
-         if (blk && offs)
-         {
-            size_t i;
-            memcpy(blk, output->data + cap_len, blk_len);
-            for (i = 0; i < blk_lines; i++)
-               offs[i] = output->line_offsets[cap_lines + i] - cap_len;
-            if (pragmas_only)
-            {
-               e->prg_data    = blk;
-               e->prg_offsets = offs;
-               e->prg_len     = blk_len;
-               e->prg_lines   = blk_lines;
-            }
-            else
-            {
-               e->exp_data    = blk;
-               e->exp_offsets = offs;
-               e->exp_len     = blk_len;
-               e->exp_lines   = blk_lines;
-            }
-         }
-         else
-         {
-            /* Not remembered is only slower, never wrong. */
-            free(blk);
-            free(offs);
-         }
-      }
-   }
+   if (ret && !root_file && (pragmas_only || !nested))
+      slang_include_cache_keep(entry, pragmas_only, output, cap_len,
+            cap_lines);
 
    free(cr_scratch);
-   if (buf_owned)
-      free((void*)buf);
    return ret;
 }
 
@@ -1186,112 +1136,62 @@ unsigned glslang_num_miplevels(unsigned width, unsigned height)
    return compat_highbit_u32((uint32_t)size) + 1u;
 }
 
-/* Grow-buffer used to assemble stage source in C.  Returns false on
- * allocation failure; the buffer is always left in a freeable state. */
-struct stage_source_buf
+/* Lines @from to @to of @lines at @dst, each ended by a newline; where
+ * they end.  They lie one after another in the buffer, a NUL after
+ * each, so a run of them is one copy. */
+static char *stage_source_put(char *dst, const struct shader_line_buf *lines,
+      size_t from, size_t to)
 {
-   char *data;
-   size_t len;
-   size_t cap;
-};
-
-static bool stage_source_append(struct stage_source_buf *buf,
-      const char *s, size_t s_len)
-{
-   if (buf->len + s_len + 1 > buf->cap)
-   {
-      char *grown;
-      size_t new_cap = buf->cap ? buf->cap : 4096;
-      while (buf->len + s_len + 1 > new_cap)
-         new_cap *= 2;
-      grown = (char*)realloc(buf->data, new_cap);
-      if (!grown)
-         return false;
-      buf->data = grown;
-      buf->cap  = new_cap;
-   }
-   memcpy(buf->data + buf->len, s, s_len);
-   buf->len            += s_len;
-   buf->data[buf->len]  = '\0';
-   return true;
-}
-
-static bool stage_source_append_line(struct stage_source_buf *buf,
-      const char *line)
-{
-   if (!stage_source_append(buf, line, strlen(line)))
-      return false;
-   return stage_source_append(buf, "\n", 1);
+   size_t i;
+   size_t at  = lines->line_offsets[from];
+   size_t end = to < lines->num_lines ? lines->line_offsets[to] : lines->len;
+   memcpy(dst, lines->data + at, end - at);
+   for (i = from + 1; i < to; i++)
+      dst[lines->line_offsets[i] - at - 1] = '\n';
+   dst += end - at;
+   dst[-1] = '\n';
+   return dst;
 }
 
 char *glslang_build_stage_source(
       const struct shader_line_buf *lines, const char *stage)
 {
-   size_t i;
-   struct stage_source_buf buf;
-   bool active = true;
+   size_t i, n, from = 0;
+   char  *out, *dst;
+   bool   active = true;
 
-   buf.data = NULL;
-   buf.len  = 0;
-   buf.cap  = 0;
+   if (!lines || !(n = lines->num_lines))
+      return (char*)calloc(1, 1);
 
-   if (!lines || lines->num_lines < 1)
-   {
-      if (!stage_source_append(&buf, "", 0))
-         return NULL;
-      return buf.data;
-   }
-
-   /* Reserve the full preprocessed length up front (lines->len counts
-    * every line plus separators), so assembly never reallocates - the
-    * same exact-fit reservation the std::string implementation made
-    * via str.reserve(lines->len). */
-   buf.data = (char*)malloc(lines->len + 2);
-   if (!buf.data)
+   /* lines->len counts every line and its end: nothing here is longer */
+   if (!(out = (char*)malloc(lines->len + 1)))
       return NULL;
-   buf.cap     = lines->len + 2;
-   buf.data[0] = '\0';
+   dst = out;
 
-   /* Version header (line 0). */
-   if (!stage_source_append_line(&buf, shader_line_buf_get(lines, 0)))
-      goto error;
-
-   for (i = 1; i < lines->num_lines; i++)
+   /* The version header, line 0, is in every stage; lines from @from on
+    * wait to be copied while @active */
+   for (i = 1; i < n; i++)
    {
       const char *line = shader_line_buf_get(lines, i);
-      if (!memcmp(line, "#pragma", sizeof("#pragma")-1))
+      bool        now  = active;
+      if (line[0] != '#' || memcmp(line, "#pragma ", sizeof("#pragma ")-1))
+         continue;
+      if (!memcmp(line, "#pragma stage ", sizeof("#pragma stage ")-1))
       {
-         if (!memcmp(line, "#pragma stage ", sizeof("#pragma stage ")-1))
-         {
-            if (stage && *stage)
-            {
-               char expected[128];
-               size_t _len = strlcpy_lit(expected, "#pragma stage ", sizeof(expected));
-               strlcpy(expected + _len, stage, sizeof(expected) - _len);
-               active = !strcmp(expected, line);
-            }
-         }
-         else if (
-                  !memcmp(line, "#pragma name ", sizeof("#pragma name ")-1)
-               || !memcmp(line, "#pragma format ", sizeof("#pragma format ")-1))
-         {
-            /* Ignore */
-         }
-         else if (active)
-         {
-            if (!stage_source_append_line(&buf, line))
-               goto error;
-         }
+         if (stage && *stage)
+            now = !strcmp(line + sizeof("#pragma stage ")-1, stage);
       }
-      else if (active)
-      {
-         if (!stage_source_append_line(&buf, line))
-            goto error;
-      }
+      else if (memcmp(line, "#pragma name ", sizeof("#pragma name ")-1)
+            && memcmp(line, "#pragma format ", sizeof("#pragma format ")-1))
+         continue;
+      /* this line goes in no stage */
+      if (active && from < i)
+         dst  = stage_source_put(dst, lines, from, i);
+      from    = i + 1;
+      active  = now;
    }
-   return buf.data;
-
-error:
-   free(buf.data);
-   return NULL;
+   if (active && from < n)
+      dst  = stage_source_put(dst, lines, from, n);
+   *dst = '\0';
+   return out;
 }

@@ -87,7 +87,12 @@ class Dav(http.server.BaseHTTPRequestHandler):
 
     def do_COPY(self):
         self.note()
-        self.reply(201)
+        dest = "/" + self.headers["Destination"].split("//", 1)[-1].split("/", 1)[1]
+        with Dav.lock:
+            there = self.path in Dav.files
+            if there:
+                Dav.files[dest] = Dav.files[self.path]
+        self.reply(201 if there else 404)
 
     def do_PROPFIND(self):
         self.note()

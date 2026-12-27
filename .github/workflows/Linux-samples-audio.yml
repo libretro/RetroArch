@@ -1389,10 +1389,16 @@ jobs:
 
       - name: Build and run extra-channel capacity test (ASan + UBSan)
         working-directory: samples/audio/extra_capacity
+        shell: bash ../../../.github/workflows/scripts/annotated-shell.sh {0}
         run: |
           make -j$(nproc) check SANITIZER=address,undefined
           make clean
           make -j$(nproc) check SIMD_MASK=RESAMPLER_SIMD_SSE SANITIZER=address,undefined
+          # Contraction can round the direct and staged bass filters differently.
+          if grep -qw fma /proc/cpuinfo; then
+            make clean
+            make -j$(nproc) check CC="gcc -mfma" SANITIZER=address,undefined
+          fi
 
       - name: Build and run the pipeline fill cap lane (plain)
         shell: bash

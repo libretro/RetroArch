@@ -212,7 +212,8 @@ void input_overlay_alpha_pass(input_overlay_t *ol, float mod,
          const struct overlay_desc *desc = &ol->active->descs[i];
          const struct overlay_v2_motion *m = ol->active->motions
             ? &ol->active->motions[i] : NULL;
-         bool pressed = show_input && desc->touch_mask;
+         bool pressed = show_input && (m && m->toggle
+               ? m->latched : desc->touch_mask != 0);
          float alpha;
          if (     (!pressed && !(m && m->duration_ms))
                || !(desc->flags & OVERLAY_DESC_HAS_IMAGE)
@@ -222,7 +223,30 @@ void input_overlay_alpha_pass(input_overlay_t *ol, float mod,
             continue;
          alpha = pressed && mod > 0.0f ? desc->alpha_mod * opacity : mod;
          if (m && m->duration_ms)
+         {
             alpha *= m->visual_opacity;
+            if (m->rainbow && ol->iface->set_tint)
+               ol->iface->set_tint(ol->iface_data, desc->image_index,
+                     overlay_v2_rainbow_rgb(m->phase_us, m->duration_ms));
+            else if (m->fixed_rim && ol->iface->set_tint)
+               ol->iface->set_tint(ol->iface_data, desc->image_index,
+                     overlay_v2_cap_tint(m->visual_scale));
+         }
+         if (desc->grip && desc->stick.grip_button != OVERLAY_GRIP_OFF &&
+               desc->image_index + 1 < n)
+         {
+            if (want)
+               want[desc->image_index + 1] = alpha;
+            else
+               ol->iface->set_alpha(ol->iface_data, desc->image_index + 1, alpha);
+         }
+         if ((desc->shaft || (m && m->fixed_rim)) && desc->image_index)
+         {
+            if (want)
+               want[desc->image_index - 1] = alpha;
+            else
+               ol->iface->set_alpha(ol->iface_data, desc->image_index - 1, alpha);
+         }
          if (want)
             want[desc->image_index] = alpha;
          else

@@ -15,6 +15,7 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
@@ -54,6 +55,47 @@
 #define WINDOWS_PATH_DELIMITER '\\'
 #define POSIX_PATH_DELIMITER '/'
 
+/* Keep cache construction's path buffer out of lookup callers' frames. */
+#if defined(__GNUC__) && (__GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 3))
+#define PLAYLIST_PATH_ID_NOINLINE __attribute__((noinline))
+#elif defined(_MSC_VER) && _MSC_VER >= 1300
+#define PLAYLIST_PATH_ID_NOINLINE __declspec(noinline)
+#else
+#define PLAYLIST_PATH_ID_NOINLINE
+#endif
+
+/* Immutable IDs own their strings and retain their allocation block. */
+typedef union playlist_path_id_block playlist_path_id_block_t;
+
+typedef struct
+{
+   playlist_path_id_t id;
+   playlist_path_id_block_t *block;
+   retro_atomic_int_t refs;
+} playlist_path_id_storage_t;
+
+union playlist_path_id_block
+{
+   struct
+   {
+      size_t used;
+      retro_atomic_int_t refs;
+   } data;
+   playlist_path_id_storage_t alignment;
+};
+
+typedef struct
+{
+   char padding;
+   playlist_path_id_storage_t value;
+} playlist_path_id_alignment_t;
+
+#define PLAYLIST_PATH_ID_BLOCK_SIZE 4096
+
+/* Full hashes remain in the ID and are verified by the matcher. */
+#define PLAYLIST_DEDUP_SLOT_OWNER ((uint32_t)0x80000000)
+#define PLAYLIST_DEDUP_SLOT_HASH  ((uint32_t)0x7fffffff)
+
 /* Holds all configuration parameters required
  * to repeat a manual content scan for a
  * previously manual-scan-generated playlist */
@@ -79,8 +121,8 @@ enum content_playlist_flags
    CNT_PLAYLIST_FLG_CACHED_EXT = (1 << 3),
    /* read by playlist_parse_begin_header(): no entries, never written */
    CNT_PLAYLIST_FLG_HEADER_ONLY = (1 << 4),
-   /* An entry string was set other than by reading the file: the
-    * entries' strings are no longer all in the store */
+   /* Entry strings may include individual allocations from updates
+    * or ordinary pushes. Ownership checks are then required. */
    CNT_PLAYLIST_FLG_STRINGS_SET = (1 << 5)
 };
 
@@ -98,12 +140,12 @@ struct content_playlist
    size_t entries_len;
    size_t entries_cap;
 
-   /* Entry strings read from the file: copied one after another into
-    * blocks the playlist owns, not a strdup() each. Strings set later
+   /* Entry strings read from the file or added in a scan batch are
+    * copied into blocks owned by the playlist. Strings set later
     * (an update, a rename) are strdup()ed as before, so a long session
     * does not grow it; one replaced is left in its block. Released
     * with the playlist, or by the last playlist_lend() still holding
-    * it. NULL until the first is read. */
+    * it. Created by loading entry strings or adding a batch. */
    struct menu_string_store *strings;
 
    playlist_manual_scan_record_t scan_record; /* ptr alignment */
@@ -346,72 +388,168 @@ static uint32_t playlist_path_hash(const char *path)
    return (hash ? hash : 1);
 }
 
-static void playlist_path_id_free(playlist_path_id_t *path_id)
+static void playlist_path_id_block_free(playlist_path_id_block_t *block)
 {
-   if (   (path_id->archive_path)
-       && (path_id->archive_path != path_id->real_path))
-      free(path_id->archive_path);
-
-   if (path_id->real_path)
-      free(path_id->real_path);
-
-   free(path_id);
+   if (block && retro_atomic_fetch_sub_int(&block->data.refs, 1) == 1)
+      free(block);
 }
 
-static playlist_path_id_t *playlist_path_id_init(const char *path)
+/* The current block holds one reference, each live ID holds another. */
+static playlist_path_id_storage_t *playlist_path_id_alloc(size_t bytes,
+      playlist_path_id_block_t **pool)
 {
-   playlist_path_id_t *path_id  = (playlist_path_id_t*)malloc(sizeof(*path_id));
+   playlist_path_id_storage_t *storage;
+   playlist_path_id_block_t *block = pool ? *pool : NULL;
+   size_t alignment = offsetof(playlist_path_id_alignment_t, value);
+   size_t padding = block
+      ? (alignment - block->data.used % alignment) % alignment : 0;
 
-   if (!path_id)
+   if (!pool || bytes > PLAYLIST_PATH_ID_BLOCK_SIZE)
+   {
+      if (!(storage = (playlist_path_id_storage_t*)malloc(bytes)))
+         return NULL;
+      storage->block = NULL;
+      return storage;
+   }
+
+   if (!block || padding > PLAYLIST_PATH_ID_BLOCK_SIZE - block->data.used
+         || bytes > PLAYLIST_PATH_ID_BLOCK_SIZE - block->data.used - padding)
+   {
+      playlist_path_id_block_t *next = (playlist_path_id_block_t*)malloc(
+            sizeof(*next) + PLAYLIST_PATH_ID_BLOCK_SIZE);
+      if (!next)
+         return NULL;
+      next->data.used = 0;
+      retro_atomic_int_init(&next->data.refs, 1);
+      *pool = next;
+      playlist_path_id_block_free(block);
+      block = next;
+      padding = 0;
+   }
+
+   storage = (playlist_path_id_storage_t*)((char*)(block + 1)
+         + block->data.used + padding);
+   block->data.used += padding + bytes;
+   retro_atomic_fetch_add_int(&block->data.refs, 1);
+   storage->block = block;
+   return storage;
+}
+
+static void playlist_path_id_free(playlist_path_id_t *path_id)
+{
+   playlist_path_id_storage_t *storage = (playlist_path_id_storage_t*)path_id;
+   if (storage && retro_atomic_fetch_sub_int(&storage->refs, 1) == 1)
+   {
+      if (storage->block)
+         playlist_path_id_block_free(storage->block);
+      else
+         free(storage);
+   }
+}
+
+static playlist_path_id_t *playlist_path_id_retain(const playlist_path_id_t *path_id)
+{
+   playlist_path_id_storage_t *storage = (playlist_path_id_storage_t*)path_id;
+   retro_atomic_fetch_add_int(&storage->refs, 1);
+   return &storage->id;
+}
+
+/* A temporary member ID borrows the archive prefix of its real path. */
+static size_t playlist_path_archive_length(const char *path)
+{
+   const char *delim = path_get_archive_delim(path);
+   return delim ? (size_t)(delim - path) : strlen(path);
+}
+
+/* A copy of @src, its strings duplicated rather than resolved again. */
+static playlist_path_id_t *playlist_path_id_dup(const playlist_path_id_t *src,
+      playlist_path_id_block_t **pool)
+{
+   size_t real_bytes = src->real_path ? strlen(src->real_path) + 1 : 0;
+   bool shared_archive = src->archive_path == src->real_path
+      && !src->is_in_archive;
+   size_t archive_bytes = src->archive_path && !shared_archive
+      ? playlist_path_archive_length(src->archive_path) + 1 : 0;
+   playlist_path_id_storage_t *owned;
+   playlist_path_id_t *id;
+   char *storage;
+
+   if (real_bytes > (size_t)-1 - sizeof(*owned)
+         || archive_bytes > (size_t)-1 - sizeof(*owned) - real_bytes)
       return NULL;
+   if (!(owned = playlist_path_id_alloc(
+         sizeof(*owned) + real_bytes + archive_bytes, pool)))
+      return NULL;
+   retro_atomic_int_init(&owned->refs, 1);
+   id = &owned->id;
+   *id = *src;
+   storage = (char*)(owned + 1);
+   id->real_path = NULL;
+   id->archive_path = NULL;
+   if (real_bytes)
+   {
+      id->real_path = storage;
+      memcpy(storage, src->real_path, real_bytes);
+      storage += real_bytes;
+   }
+   if (shared_archive)
+      id->archive_path = id->real_path;
+   else if (archive_bytes)
+   {
+      id->archive_path = storage;
+      memcpy(storage, src->archive_path, archive_bytes - 1);
+      storage[archive_bytes - 1] = '\0';
+   }
+   return id;
+}
 
-   path_id->real_path           = NULL;
-   path_id->archive_path        = NULL;
-   path_id->real_path_hash      = 0;
-   path_id->archive_path_hash   = 0;
-   path_id->is_archive          = false;
-   path_id->is_in_archive       = false;
+/* The view borrows the caller's buffer until the lookup completes. */
+static void playlist_path_id_view(const char *path,
+      playlist_path_id_t *path_id, char *real_path)
+{
+   memset(path_id, 0, sizeof(*path_id));
 
    if (path && *path)
    {
-      char real_path[PATH_MAX_LENGTH];
       const char *archive_delim = NULL;
       /* Get real path */
-      strlcpy(real_path, path, sizeof(real_path));
+      strlcpy(real_path, path, PATH_MAX_LENGTH);
       playlist_resolve_path(PLAYLIST_SAVE, false, real_path,
-            sizeof(real_path));
+            PATH_MAX_LENGTH);
 
-      path_id->real_path      = strdup(real_path);
+      path_id->real_path      = real_path;
       path_id->real_path_hash = playlist_path_hash(real_path);
 
       /* Check archive status */
       path_id->is_archive     = path_is_compressed_file(real_path);
-      archive_delim           = path_get_archive_delim(real_path);
+      archive_delim          = path_get_archive_delim(real_path);
 
-      /* If path refers to a file inside an archive,
-       * extract the path of the parent archive */
       if (archive_delim)
       {
-         char archive_path[PATH_MAX_LENGTH];
-         size_t _len                 = (1 + archive_delim - real_path);
-         if (_len >= PATH_MAX_LENGTH)
-            _len                     = PATH_MAX_LENGTH;
-         strlcpy(archive_path, real_path, _len * sizeof(char));
-
-         path_id->archive_path       = strdup(archive_path);
-         path_id->archive_path_hash  = playlist_path_hash(archive_path);
-         path_id->is_in_archive      = true;
+         size_t archive_len = (size_t)(archive_delim - real_path);
+         char saved = real_path[archive_len];
+         real_path[archive_len] = '\0';
+         path_id->archive_path_hash = playlist_path_hash(real_path);
+         real_path[archive_len] = saved;
+         path_id->archive_path = real_path;
+         path_id->is_in_archive = true;
       }
       else if (path_id->is_archive)
       {
-         path_id->archive_path       = path_id->real_path;
-         path_id->archive_path_hash  = path_id->real_path_hash;
+         path_id->archive_path      = path_id->real_path;
+         path_id->archive_path_hash = path_id->real_path_hash;
       }
    }
-
-   return path_id;
 }
 
+PLAYLIST_PATH_ID_NOINLINE static playlist_path_id_t *playlist_path_id_init(const char *path,
+      playlist_path_id_block_t **pool)
+{
+   playlist_path_id_t path_id;
+   char real_path[PATH_MAX_LENGTH];
+   playlist_path_id_view(path, &path_id, real_path);
+   return playlist_path_id_dup(&path_id, pool);
+}
 /**
  * playlist_path_equal:
  * @real_path           : 'Real' search path, generated by path_resolve_realpath()
@@ -572,12 +710,15 @@ static bool playlist_path_ids_match(const playlist_path_id_t *a,
 
       if (a->archive_path_hash == b->archive_path_hash)
       {
+         size_t a_len = playlist_path_archive_length(a->archive_path);
+         size_t b_len = playlist_path_archive_length(b->archive_path);
+         if (a_len != b_len)
+            return false;
 #ifdef _WIN32
-         /* Handle case-insensitive operating systems*/
-         if (string_is_equal_noncase(a->archive_path, b->archive_path))
+         if (strncasecmp(a->archive_path, b->archive_path, a_len) == 0)
             return true;
 #else
-         if (string_is_equal(a->archive_path, b->archive_path))
+         if (strncmp(a->archive_path, b->archive_path, a_len) == 0)
             return true;
 #endif
       }
@@ -596,7 +737,7 @@ static bool playlist_path_matches_entry(playlist_path_id_t *path_id,
    /* Check whether entry contains a path ID cache */
    if (!entry->path_id)
    {
-      if (!(entry->path_id = playlist_path_id_init(entry->path)))
+      if (!(entry->path_id = playlist_path_id_init(entry->path, NULL)))
          return false;
    }
 
@@ -683,8 +824,9 @@ static void playlist_str_free(const playlist_t *playlist, char *s)
       free(s);
 }
 
-/* A string read from the file: into the store, sized from the file on
- * first use, or strdup()ed when no block can be had */
+/* Copy into the playlist store, with an entry-owned fallback on failure.
+ * Reads size a lazy store from the file. Batch pushes prepare a bounded
+ * store before copying their fields. */
 /* @s[@len] is its terminator */
 static char *playlist_str_read_len(playlist_t *playlist, const char *s,
       size_t len)
@@ -924,7 +1066,8 @@ void playlist_delete_marked(playlist_t *playlist, const uint8_t *marks)
 void playlist_delete_by_path(playlist_t *playlist,
       const char *search_path)
 {
-   playlist_path_id_t *path_id = NULL;
+   playlist_path_id_t path_id;
+   char real_path[PATH_MAX_LENGTH];
    size_t i, write_idx;
    size_t _len;
    bool deleted_any            = false;
@@ -932,8 +1075,7 @@ void playlist_delete_by_path(playlist_t *playlist,
    if (!playlist || (!search_path || !*search_path))
       return;
 
-   if (!(path_id = playlist_path_id_init(search_path)))
-      return;
+   playlist_path_id_view(search_path, &path_id, real_path);
 
    _len = playlist->entries_len;
 
@@ -941,7 +1083,7 @@ void playlist_delete_by_path(playlist_t *playlist,
     * entries and shift non-matching ones down in place */
    for (i = 0, write_idx = 0; i < _len; i++)
    {
-      if (playlist_path_matches_entry(path_id,
+      if (playlist_path_matches_entry(&path_id,
             &playlist->entries[i], &playlist->config))
       {
          /* Free the matching entry */
@@ -961,60 +1103,38 @@ void playlist_delete_by_path(playlist_t *playlist,
       playlist->entries_len = write_idx;
       playlist->flags |= CNT_PLAYLIST_FLG_MOD;
    }
-
-   playlist_path_id_free(path_id);
 }
 
 void playlist_get_index_by_path(playlist_t *playlist,
       const char *search_path,
       const struct playlist_entry **entry)
 {
-   playlist_path_id_t *path_id = NULL;
+   playlist_path_id_t path_id;
+   char real_path[PATH_MAX_LENGTH];
    size_t i, _len;
 
    if (!playlist || !entry || (!search_path || !*search_path))
       return;
 
-   if (!(path_id = playlist_path_id_init(search_path)))
-      return;
+   playlist_path_id_view(search_path, &path_id, real_path);
 
    for (i = 0, _len = playlist->entries_len; i < _len; i++)
    {
-      if (!playlist_path_matches_entry(path_id,
+      if (!playlist_path_matches_entry(&path_id,
             &playlist->entries[i], &playlist->config))
          continue;
 
       *entry = &playlist->entries[i];
       break;
    }
-
-   playlist_path_id_free(path_id);
 }
 
 bool playlist_entry_exists(playlist_t *playlist,
       const char *path)
 {
-   playlist_path_id_t *path_id = NULL;
-   size_t i, _len;
-
-   if (!playlist || (!path || !*path))
-      return false;
-
-   if (!(path_id = playlist_path_id_init(path)))
-      return false;
-
-   for (i = 0, _len = playlist->entries_len; i < _len; i++)
-   {
-      if (playlist_path_matches_entry(path_id,
-            &playlist->entries[i], &playlist->config))
-      {
-         playlist_path_id_free(path_id);
-         return true;
-      }
-   }
-
-   playlist_path_id_free(path_id);
-   return false;
+   const struct playlist_entry *entry = NULL;
+   playlist_get_index_by_path(playlist, path, &entry);
+   return entry != NULL;
 }
 
 /* ============================================================
@@ -1032,28 +1152,25 @@ bool playlist_entry_exists(playlist_t *playlist,
  * and each candidate is verified with playlist_path_ids_match()
  * itself - the index can never change an answer, only the cost.
  *
- * The index owns every path ID it stores (entries are re-derived
- * from the entry path strings during seeding, never borrowed from
- * the entries' lazy caches), so entry deletion and playlist
- * teardown cannot dangle it.  Any allocation failure degrades the
- * index permanently: queries fall back to the linear
+ * The index retains every path ID it stores, independently of
+ * playlist entries. Scan-created IDs use bounded blocks, released
+ * when their last ID and the allocating index have let go.
+ * Any allocation failure degrades the index permanently: queries fall back to the linear
  * playlist_entry_exists() scan and stay correct.
  * ============================================================ */
 
 typedef struct
 {
-   uint32_t hash;
-   playlist_path_id_t *pid;   /* non-owning; NULL = empty slot */
+   uint32_t hash; /* cached low 31 bits, plus the owning-slot marker */
+   playlist_path_id_t *pid;   /* NULL = empty slot */
 } playlist_dedup_slot_t;
 
 struct playlist_dedup
 {
    playlist_dedup_slot_t *table;   /* power-of-two slot count */
+   playlist_path_id_block_t *id_block;
    size_t table_cap;
    size_t table_used;
-   playlist_path_id_t **owned;     /* every stored ID, exactly once */
-   size_t owned_cnt;
-   size_t owned_cap;
    size_t seed_pos;                /* next entry index to seed */
    /* The ID the last playlist_dedup_check_add() stored, and the path
     * it was made from, for playlist_push_unchecked_dedup() */
@@ -1065,23 +1182,32 @@ struct playlist_dedup
 
 static void playlist_dedup_degrade(playlist_dedup_t *dedup)
 {
-   if (dedup->table)
-      free(dedup->table);
+   size_t i;
+   /* Borrowing archive slots may outlive their ID during this loop. */
+   for (i = 0; i < dedup->table_cap; i++)
+      if (dedup->table[i].hash & PLAYLIST_DEDUP_SLOT_OWNER)
+         playlist_path_id_free(dedup->table[i].pid);
+   free(dedup->table);
+   playlist_path_id_block_free(dedup->id_block);
+   dedup->id_block   = NULL;
    dedup->table      = NULL;
    dedup->table_cap  = 0;
    dedup->table_used = 0;
+   dedup->last_added = NULL;
+   dedup->last_path  = NULL;
    dedup->degraded   = true;
 }
 
 /* Places @pid into the table under @hash; assumes capacity headroom
  * was already ensured. */
 static void playlist_dedup_place(playlist_dedup_slot_t *table,
-      size_t cap, uint32_t hash, playlist_path_id_t *pid)
+      size_t cap, uint32_t hash, playlist_path_id_t *pid, bool owner)
 {
    size_t idx = (size_t)hash & (cap - 1);
    while (table[idx].pid)
       idx = (idx + 1) & (cap - 1);
-   table[idx].hash = hash;
+   table[idx].hash = (hash & PLAYLIST_DEDUP_SLOT_HASH)
+      | (owner ? PLAYLIST_DEDUP_SLOT_OWNER : 0);
    table[idx].pid  = pid;
 }
 
@@ -1093,41 +1219,48 @@ static bool playlist_dedup_two_hashes(const playlist_path_id_t *pid)
        && (pid->archive_path_hash != pid->real_path_hash);
 }
 
-/* Ensures room for up to two more slots, growing (or degrading)
- * as required.  Returns false when the index became degraded. */
-static bool playlist_dedup_reserve(playlist_dedup_t *dedup)
+/* Reserve slots at a load of at most 3/4, transferring ID ownership. */
+static bool playlist_dedup_reserve(playlist_dedup_t *dedup, size_t required_slots)
 {
-   playlist_dedup_slot_t *grown = NULL;
-   size_t new_cap;
-   size_t i;
+   size_t new_cap, i;
+   playlist_dedup_slot_t *grown;
 
    if (dedup->degraded)
       return false;
-
-   /* Keep load at or below 3/4 after inserting two slots */
-   if ((dedup->table_used + 2) * 4 <= dedup->table_cap * 3)
+   if (required_slots <= dedup->table_cap - dedup->table_cap / 4)
       return true;
 
-   new_cap = (dedup->table_cap == 0) ? 64 : (dedup->table_cap << 1);
+   new_cap = dedup->table_cap ? dedup->table_cap : 64;
+   while (required_slots > new_cap - new_cap / 4)
+   {
+      if (new_cap > (size_t)-1 / 2)
+         goto error;
+      new_cap *= 2;
+   }
+   if (new_cap > (size_t)-1 / sizeof(*grown))
+      goto error;
    if (!(grown = (playlist_dedup_slot_t*)calloc(new_cap, sizeof(*grown))))
-   {
-      playlist_dedup_degrade(dedup);
-      return false;
-   }
+      goto error;
 
-   for (i = 0; i < dedup->owned_cnt; i++)
+   for (i = 0; i < dedup->table_cap; i++)
    {
-      playlist_path_id_t *pid = dedup->owned[i];
-      playlist_dedup_place(grown, new_cap, pid->real_path_hash, pid);
+      playlist_path_id_t *pid;
+      if (!(dedup->table[i].hash & PLAYLIST_DEDUP_SLOT_OWNER))
+         continue;
+      pid = dedup->table[i].pid;
+      playlist_dedup_place(grown, new_cap, pid->real_path_hash, pid, true);
       if (playlist_dedup_two_hashes(pid))
-         playlist_dedup_place(grown, new_cap, pid->archive_path_hash, pid);
+         playlist_dedup_place(grown, new_cap, pid->archive_path_hash, pid, false);
    }
 
-   if (dedup->table)
-      free(dedup->table);
+   free(dedup->table);
    dedup->table     = grown;
    dedup->table_cap = new_cap;
    return true;
+
+error:
+   playlist_dedup_degrade(dedup);
+   return false;
 }
 
 /* Takes ownership of @pid and indexes it under its hash(es).
@@ -1143,35 +1276,25 @@ static bool playlist_dedup_insert(playlist_dedup_t *dedup,
       return false;
    }
 
-   if (!playlist_dedup_reserve(dedup))
+   if (dedup->table_used > (size_t)-1 - 2)
+   {
+      playlist_dedup_degrade(dedup);
+      playlist_path_id_free(pid);
+      return false;
+   }
+   if (!playlist_dedup_reserve(dedup, dedup->table_used + 2))
    {
       playlist_path_id_free(pid);
       return false;
    }
 
-   if (dedup->owned_cnt == dedup->owned_cap)
-   {
-      size_t new_cap = (dedup->owned_cap == 0) ? 64 : (dedup->owned_cap << 1);
-      playlist_path_id_t **grown = (playlist_path_id_t**)realloc(
-            dedup->owned, new_cap * sizeof(*grown));
-      if (!grown)
-      {
-         playlist_dedup_degrade(dedup);
-         playlist_path_id_free(pid);
-         return false;
-      }
-      dedup->owned     = grown;
-      dedup->owned_cap = new_cap;
-   }
-   dedup->owned[dedup->owned_cnt++] = pid;
-
    playlist_dedup_place(dedup->table, dedup->table_cap,
-         pid->real_path_hash, pid);
+         pid->real_path_hash, pid, true);
    dedup->table_used++;
    if (playlist_dedup_two_hashes(pid))
    {
       playlist_dedup_place(dedup->table, dedup->table_cap,
-            pid->archive_path_hash, pid);
+            pid->archive_path_hash, pid, false);
       dedup->table_used++;
    }
    return true;
@@ -1185,7 +1308,8 @@ static bool playlist_dedup_probe_hash(playlist_dedup_t *dedup,
    size_t idx = (size_t)hash & (dedup->table_cap - 1);
    while (dedup->table[idx].pid)
    {
-      if (   dedup->table[idx].hash == hash
+      if (   (dedup->table[idx].hash & PLAYLIST_DEDUP_SLOT_HASH)
+            == (hash & PLAYLIST_DEDUP_SLOT_HASH)
           && playlist_path_ids_match(probe, dedup->table[idx].pid, config))
          return true;
       idx = (idx + 1) & (dedup->table_cap - 1);
@@ -1228,17 +1352,32 @@ bool playlist_dedup_seed_step(playlist_dedup_t *dedup,
    }
 
    _len = playlist->entries_len;
+   if (!dedup->seed_pos && !dedup->table_cap && _len)
+   {
+      if (_len == (size_t)-1)
+      {
+         playlist_dedup_degrade(dedup);
+         return true;
+      }
+      if (!playlist_dedup_reserve(dedup, _len + 1))
+         return true;
+   }
    while (dedup->seed_pos < _len)
    {
       playlist_path_id_t *pid;
+      struct playlist_entry *entry;
 
       /* Guarantee forward progress: seed at least one entry per
        * call before consulting the budget */
       if (progressed && budget_cb && !budget_cb(userdata))
          return false;
 
-      if (!(pid = playlist_path_id_init(
-            playlist->entries[dedup->seed_pos].path)))
+      entry = &playlist->entries[dedup->seed_pos];
+      if (entry->path_id)
+         pid = playlist_path_id_retain(entry->path_id);
+      else
+         pid = playlist_path_id_init(entry->path, &dedup->id_block);
+      if (!pid)
       {
          playlist_dedup_degrade(dedup);
          return true;
@@ -1258,7 +1397,8 @@ bool playlist_dedup_seed_step(playlist_dedup_t *dedup,
 bool playlist_dedup_check_add(playlist_dedup_t *dedup,
       playlist_t *playlist, const char *path, bool will_add)
 {
-   playlist_path_id_t *path_id = NULL;
+   playlist_path_id_t view;
+   char real_path[PATH_MAX_LENGTH];
    bool found                  = false;
 
    if (!playlist || (!path || !*path))
@@ -1270,13 +1410,17 @@ bool playlist_dedup_check_add(playlist_dedup_t *dedup,
    dedup->last_added = NULL;
    dedup->last_path  = NULL;
 
-   if (!(path_id = playlist_path_id_init(path)))
-      return false;
-
-   found = playlist_dedup_lookup(dedup, path_id, &playlist->config);
+   playlist_path_id_view(path, &view, real_path);
+   found = playlist_dedup_lookup(dedup, &view, &playlist->config);
 
    if (!found && will_add)
    {
+      playlist_path_id_t *path_id = playlist_path_id_dup(&view, &dedup->id_block);
+      if (!path_id)
+      {
+         playlist_dedup_degrade(dedup);
+         return false;
+      }
       /* consumes path_id */
       if (playlist_dedup_insert(dedup, path_id) && !dedup->degraded)
       {
@@ -1284,23 +1428,15 @@ bool playlist_dedup_check_add(playlist_dedup_t *dedup,
          dedup->last_path  = path;
       }
    }
-   else
-      playlist_path_id_free(path_id);
 
    return found;
 }
 
 void playlist_dedup_free(playlist_dedup_t *dedup)
 {
-   size_t i;
    if (!dedup)
       return;
-   for (i = 0; i < dedup->owned_cnt; i++)
-      playlist_path_id_free(dedup->owned[i]);
-   if (dedup->owned)
-      free(dedup->owned);
-   if (dedup->table)
-      free(dedup->table);
+   playlist_dedup_degrade(dedup);
    free(dedup);
 }
 
@@ -1532,7 +1668,7 @@ bool playlist_push_runtime(playlist_t *playlist,
    }
 
    /* Get path ID */
-   if (!(path_id = playlist_path_id_init(entry->path)))
+   if (!(path_id = playlist_path_id_init(entry->path, NULL)))
       goto error;
 
    /* Get 'real' core path */
@@ -1836,7 +1972,7 @@ static bool playlist_push_prepare(playlist_t *playlist,
    }
 
    /* Get path ID, unless the caller has it */
-   if (path_id && !(*path_id = playlist_path_id_init(entry->path)))
+   if (path_id && !(*path_id = playlist_path_id_init(entry->path, NULL)))
       return false;
 
    /* Get 'real' core path */
@@ -1886,74 +2022,63 @@ error:
 static bool playlist_push_new_entry(playlist_t *playlist,
       const struct playlist_entry *entry,
       playlist_path_id_t *path_id,
-      const char *real_core_path, const char *core_name)
+      const char *real_core_path, const char *core_name, bool store_strings)
 {
-   struct subsystem_paths *roms = NULL;
+   struct playlist_entry staged;
+   const char *sources[8];
+   char **destinations[8];
+   size_t i;
+   bool use_store = false;
 
    if (playlist->config.capacity == 0)
       return false;
-
-   if (entry->subsystem_roms && !(roms = subsystem_paths_copy(entry->subsystem_roms)))
+   memset(&staged, 0, sizeof(staged));
+   if (entry->subsystem_roms &&
+         !(staged.subsystem_roms = subsystem_paths_copy(entry->subsystem_roms)))
       return false;
 
-   /* full, the last entry makes way */
+   if (store_strings && playlist->entries_len < playlist->config.capacity)
+   {
+      if (!playlist->strings)
+         playlist->strings = menu_string_store_new_limited(4096, 16384);
+      use_store = menu_string_store_limit_growth(playlist->strings, 16384);
+   }
+
+   sources[0] = path_id->real_path;     destinations[0] = &staged.path;
+   sources[1] = entry->label;          destinations[1] = &staged.label;
+   sources[2] = real_core_path;        destinations[2] = &staged.core_path;
+   sources[3] = core_name;             destinations[3] = &staged.core_name;
+   sources[4] = entry->db_name;        destinations[4] = &staged.db_name;
+   sources[5] = entry->crc32;          destinations[5] = &staged.crc32;
+   sources[6] = entry->subsystem_ident; destinations[6] = &staged.subsystem_ident;
+   sources[7] = entry->subsystem_name;  destinations[7] = &staged.subsystem_name;
+   for (i = 0; i < ARRAY_SIZE(sources); i++)
+   {
+      if (!sources[i] || !*sources[i])
+         continue;
+      *destinations[i] = use_store ? playlist_str_read(playlist, sources[i])
+         : strdup(sources[i]);
+      if (!*destinations[i])
+         goto error;
+   }
+
+   staged.attr = PLAYLIST_ENTRY_SLOT(entry);
+   PLAYLIST_SET_RUNTIME_STATUS(&staged, PLAYLIST_RUNTIME_UNKNOWN);
+   /* Stage all input before row movement or capacity eviction. */
    if (!playlist_entries_push_front(playlist))
-   {
-      free(roms);
-      return false;
-   }
-
-   {
-      playlist->entries[0].path               = NULL;
-      playlist->entries[0].label              = NULL;
-      playlist->entries[0].core_path          = NULL;
-      playlist->entries[0].core_name          = NULL;
-      playlist->entries[0].db_name            = NULL;
-      playlist->entries[0].crc32              = NULL;
-      playlist->entries[0].subsystem_ident    = NULL;
-      playlist->entries[0].subsystem_name     = NULL;
-      playlist->entries[0].runtime_str        = NULL;
-      playlist->entries[0].last_played_str    = NULL;
-      playlist->entries[0].subsystem_roms     = NULL;
-      playlist->entries[0].path_id            = NULL;
-      /* Slot 0 is fresh heap: each packed word is written whole, so
-       * no bit of it - a thumbnail-name flag above all - is left from
-       * before. The new entry has the caller's slot and nothing else. */
-      playlist->entries[0].runtime            = 0;
-      playlist->entries[0].last_played_ymd    = 0;
-      playlist->entries[0].last_played_hms    = 0;
-      playlist->entries[0].attr               = PLAYLIST_ENTRY_SLOT(entry);
-      PLAYLIST_SET_RUNTIME_STATUS(&playlist->entries[0],
-            PLAYLIST_RUNTIME_UNKNOWN);
-
-      /* Set, not read from the file: outside the store */
-      playlist->flags                        |= CNT_PLAYLIST_FLG_STRINGS_SET;
-      if (path_id->real_path && *path_id->real_path)
-         playlist->entries[0].path            = strdup(path_id->real_path);
-      playlist->entries[0].path_id            = path_id;
-
-      if (entry->label && *entry->label)
-         playlist->entries[0].label           = strdup(entry->label);
-      if (*real_core_path)
-         playlist->entries[0].core_path       = strdup(real_core_path);
-      if (core_name && *core_name)
-         playlist->entries[0].core_name       = strdup(core_name);
-      if (entry->db_name && *entry->db_name)
-         playlist->entries[0].db_name         = strdup(entry->db_name);
-      if (entry->crc32 && *entry->crc32)
-         playlist->entries[0].crc32           = strdup(entry->crc32);
-      if (entry->subsystem_ident && *entry->subsystem_ident)
-         playlist->entries[0].subsystem_ident = strdup(entry->subsystem_ident);
-      if (entry->subsystem_name && *entry->subsystem_name)
-         playlist->entries[0].subsystem_name  = strdup(entry->subsystem_name);
-
-      playlist->entries[0].subsystem_roms = roms;
-   }
-
-   playlist->flags   |= CNT_PLAYLIST_FLG_MOD;
+      goto error;
+   staged.path_id = path_id;
+   playlist->entries[0] = staged;
+   if (!use_store)
+      playlist->flags |= CNT_PLAYLIST_FLG_STRINGS_SET;
+   playlist->flags |= CNT_PLAYLIST_FLG_MOD;
    return true;
-}
 
+error:
+   /* path_id still belongs to the caller until the entry is committed. */
+   playlist_free_entry(playlist, &staged);
+   return false;
+}
 bool playlist_push_unchecked(playlist_t *playlist,
       const struct playlist_entry *entry)
 {
@@ -1968,38 +2093,13 @@ bool playlist_push_unchecked(playlist_t *playlist,
       return false;
 
    if (!playlist_push_new_entry(playlist, entry, path_id,
-         real_core_path, core_name))
+         real_core_path, core_name, false))
    {
       playlist_path_id_free(path_id);
       return false;
    }
 
    return true;
-}
-
-/* A copy of @src, its strings duplicated rather than resolved again */
-static playlist_path_id_t *playlist_path_id_dup(const playlist_path_id_t *src)
-{
-   playlist_path_id_t *id = (playlist_path_id_t*)malloc(sizeof(*id));
-   if (!id)
-      return NULL;
-   *id              = *src;
-   id->real_path    = NULL;
-   id->archive_path = NULL;
-   if (src->real_path && !(id->real_path = strdup(src->real_path)))
-      goto fail;
-   if (src->archive_path)
-   {
-      /* An archive's own path is its real path, shared */
-      if (src->archive_path == src->real_path)
-         id->archive_path = id->real_path;
-      else if (!(id->archive_path = strdup(src->archive_path)))
-         goto fail;
-   }
-   return id;
-fail:
-   playlist_path_id_free(id);
-   return NULL;
 }
 
 bool playlist_push_unchecked_dedup(playlist_t *playlist,
@@ -2017,21 +2117,23 @@ bool playlist_push_unchecked_dedup(playlist_t *playlist,
    dedup->last_added = NULL;
    dedup->last_path  = NULL;
 
-   /* The dedup check resolved this path a moment ago: its ID, copied,
-    * is the one playlist_path_id_init() would make again */
+   /* The dedup check already resolved this immutable ID. Retain it
+    * for the entry so either owner can release its reference first. */
    if (!playlist_push_prepare(playlist, entry, NULL,
          real_core_path, sizeof(real_core_path),
          base_path, sizeof(base_path), &core_name))
-      return false;
-   if (!(path_id = playlist_path_id_dup(made)))
-      return false;
+      goto error;
+   path_id = playlist_path_id_retain(made);
    if (!playlist_push_new_entry(playlist, entry, path_id,
-         real_core_path, core_name))
-   {
-      playlist_path_id_free(path_id);
-      return false;
-   }
+         real_core_path, core_name, true))
+      goto error;
    return true;
+
+error:
+   playlist_path_id_free(path_id);
+   /* The index recorded a path that was not committed to the playlist. */
+   playlist_dedup_degrade(dedup);
+   return false;
 }
 
 bool playlist_push(playlist_t *playlist,
@@ -2182,7 +2284,7 @@ bool playlist_push(playlist_t *playlist,
    }
 
    if (!playlist_push_new_entry(playlist, entry, path_id,
-         real_core_path, core_name))
+         real_core_path, core_name, false))
       goto error;
    path_id = NULL;   /* ownership transferred to the new entry */
 
@@ -3069,25 +3171,37 @@ playlist_lend_t *playlist_lend(playlist_t *playlist)
    size_t i;
    const struct menu_string_store *store;
    playlist_lend_t *lend;
-   bool all_stored;
+   size_t count;
 
    if (!playlist)
       return NULL;
-   if (!(lend = (playlist_lend_t*)calloc(1, sizeof(*lend))))
+   count = playlist->entries_len;
+   if (count > ((size_t)-1 - sizeof(*lend)) / sizeof(*lend->rows))
       return NULL;
-   if (     playlist->entries_len
-         && !(lend->rows = (playlist_lend_row_t*)malloc(
-               playlist->entries_len * sizeof(*lend->rows))))
-   {
-      free(lend);
+   lend = (playlist_lend_t*)malloc(sizeof(*lend) + count * sizeof(*lend->rows));
+   if (!lend)
       return NULL;
-   }
-   store      = playlist->strings;
-   all_stored = store && !(playlist->flags & CNT_PLAYLIST_FLG_STRINGS_SET);
-   if (store)
+   lend->count = count;
+   lend->rows  = count ? (playlist_lend_row_t*)(lend + 1) : NULL;
+   lend->own   = NULL;
+   lend->held  = playlist->strings;
+   store       = lend->held;
+   menu_string_store_retain(lend->held);
+
+   /* Unedited loads already own every string in the retained store. */
+   if (store && !(playlist->flags & CNT_PLAYLIST_FLG_STRINGS_SET))
    {
-      menu_string_store_retain(playlist->strings);
-      lend->held = playlist->strings;
+      for (i = 0; i < count; i++)
+      {
+         const struct playlist_entry *entry = &playlist->entries[i];
+         playlist_lend_row_t *row = &lend->rows[i];
+         row->path      = entry->path;
+         row->label     = entry->label;
+         row->crc32     = entry->crc32;
+         row->db_name   = entry->db_name;
+         row->core_path = entry->core_path;
+      }
+      return lend;
    }
    for (i = 0; i < playlist->entries_len; i++)
    {
@@ -3107,8 +3221,9 @@ playlist_lend_t *playlist_lend(playlist_t *playlist)
          const char *s = src[j];
          /* Lent as they are, unless set after load: those may be
           * freed by the next update, so they are copied */
-         if (     s && *s && !all_stored
-               && !menu_string_store_has(store, s))
+         if (s && !*s)
+            s = "";
+         else if (s && !menu_string_store_has(store, s))
          {
             if (     !lend->own
                   && !(lend->own = menu_string_store_new(0)))
@@ -3119,7 +3234,6 @@ playlist_lend_t *playlist_lend(playlist_t *playlist)
          *dst[j] = s;
       }
    }
-   lend->count = playlist->entries_len;
    return lend;
 
 error:
@@ -3133,7 +3247,6 @@ void playlist_lend_free(playlist_lend_t *lend)
       return;
    menu_string_store_release(lend->held);
    menu_string_store_release(lend->own);
-   free(lend->rows);
    free(lend);
 }
 
@@ -4944,7 +5057,7 @@ bool playlist_index_entries_are_equal(
     * (entry B will be handled inside
     * playlist_path_matches_entry()) */
    if (!entry_a->path_id)
-      entry_a->path_id = playlist_path_id_init(entry_a->path);
+      entry_a->path_id = playlist_path_id_init(entry_a->path, NULL);
 
    /* Check content paths match */
    if (!playlist_path_matches_entry(
@@ -5106,7 +5219,7 @@ int playlist_dup_scan_step(playlist_dup_scan_t *scan,
 
       entry = &playlist->entries[i];
       if (!entry->path_id)
-         entry->path_id = playlist_path_id_init(entry->path);
+         entry->path_id = playlist_path_id_init(entry->path, NULL);
       /* No real path matches nothing (playlist_path_ids_match) */
       if (     !entry->path_id
             || !entry->path_id->real_path
