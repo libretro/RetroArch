@@ -329,7 +329,7 @@ void RARCH_DBG(const char *fmt, ...) { }
 
 static char fixture_dir[256];
 
-static bool check_grip;
+static bool check_grip, grip_off;
 static bool check_stick;
 static bool check_capsule;
 static bool check_rim;
@@ -356,10 +356,10 @@ static bool write_fixture(const char *path, unsigned overlays,
    if (check_rim)
       fputs("overlay_format_version = 2\noverlay0_desc1_press_depth = 15\n", f);
    if (check_stick)
-      fputs("overlay_format_version = 2\noverlay0_desc0_group = stick\noverlay0_desc1_group = stick\n"
+      fprintf(f, "overlay_format_version = 2\noverlay0_desc0_group = stick\noverlay0_desc1_group = stick\n"
             "overlay0_desc1_movable = true\noverlay0_desc1_stick_floating = true\n"
             "overlay0_desc1_stick_deadzone = 15\noverlay0_desc1_stick_sensitivity = 150\n"
-            "overlay0_desc1_grip_button = 1\noverlay0_desc1_stick_reactive = true\noverlay0_desc1_stick_haptics = true\noverlay0_desc1_stick_spring = 50\noverlay0_desc1_stick_damping = 75\noverlay0_desc1_stick_gate = 2\noverlay0_desc1_stick_travel = 75\noverlay0_desc1_saturate_pct = 1.75\n", f);
+            "overlay0_desc1_grip_button = %d\noverlay0_desc1_stick_reactive = true\noverlay0_desc1_stick_haptics = true\noverlay0_desc1_stick_spring = 50\noverlay0_desc1_stick_damping = 75\noverlay0_desc1_stick_gate = 2\noverlay0_desc1_stick_travel = 75\noverlay0_desc1_saturate_pct = 1.75\n", grip_off ? OVERLAY_GRIP_OFF : OVERLAY_GRIP_SHOULDER);
    if (check_capsule)
       fputs("overlay_format_version = 2\noverlay0_aspect_ratio = 1\n"
             "overlay0_desc0_visual_scale_x = 3\noverlay0_desc1_visual_scale_y = 3\n"
@@ -698,9 +698,16 @@ static void overlay_cb(retro_task_t *task, void *task_data,
       struct overlay_desc *d = data->overlays[0].descs;
       if (check_grip)
       {
-         CHECK(d[1].stick.grip_button == OVERLAY_GRIP_SHOULDER, "loaded grip binding");
+         CHECK(d[1].stick.grip_button == (grip_off ? OVERLAY_GRIP_OFF : OVERLAY_GRIP_SHOULDER), "loaded grip binding");
          CHECK(d[1].shaft && d[1].grip && d[1].image_index == d[0].image_index+2,
                "shaft inserted behind moving grip");
+         if (grip_off)
+            CHECK(d[1].image_index + 1 == data->overlays[0].load_images_size,
+                  "no indicator for movement-only grip");
+         else
+            CHECK(d[1].image_index + 1 < data->overlays[0].load_images_size &&
+               data->overlays[0].load_images[d[1].image_index + 1].pixels,
+               "indicator loaded above moving grip");
          CHECK(overlay_grip_hit(0.007f, -0.051f, 0.1f, 0.1f) &&
                !overlay_grip_hit(0, 0, 0.1f, 0.1f), "grip trigger pickup");
       }
@@ -1674,6 +1681,9 @@ int main(void)
    CHECK(loaded_descs == 2, "stick page missing");
    check_grip = true;
    run_load(1, 2, 0);
+   grip_off = true;
+   run_load(1, 2, 0);
+   grip_off = false;
    check_grip = false;
    check_stick = false;
    check_capsule = true;

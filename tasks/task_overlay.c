@@ -787,6 +787,14 @@ static void task_overlay_load_desc_image(
                split ? OVERLAY_ART_CAP : OVERLAY_ART_WHOLE))
       {
          desc->image_index = overlay->load_images_size - 1;
+         /* The grip light follows the handle, leaving the shaft at index - 1. */
+         if (desc->grip && desc->stick.grip_button != OVERLAY_GRIP_OFF &&
+               !task_overlay_load_image_texture(loader, overlay, image + 1,
+                  "@shape/circle/fff9eaff/fff9eaff/0", false, NULL, desc, OVERLAY_ART_WHOLE))
+         {
+            loader->loading_status = OVERLAY_IMAGE_TRANSFER_ERROR;
+            return;
+         }
          if (loader->format_version == 2 && !strncmp(ref, "@shape/", 7))
             overlay->flags |= OVERLAY_HAS_SHAPES;
          if (OVERLAY_HAS_IMAGE(image))
@@ -1501,6 +1509,8 @@ static bool task_overlay_load_desc(
          desc->grip = !strcmp(style.kind, "stick-handle");
          desc->shaft = desc->grip || !strcmp(style.kind, "stick-ball");
          if (desc->shaft)
+            loader->extra_rims++;
+         if (desc->grip && desc->stick.grip_button != OVERLAY_GRIP_OFF)
             loader->extra_rims++;
       }
    }

@@ -6898,6 +6898,22 @@ static void input_overlay_update_desc_geom(input_overlay_t *ol,
             ol->iface->vertex_geom(ol->iface_data, desc->image_index-1, 0, 0, 0, 0);
       }
    }
+   if (desc->grip && desc->stick.grip_button != OVERLAY_GRIP_OFF && ol->iface->vertex_geom)
+   {
+      bool lit = desc->touch_mask && desc->grip_pressed && !(ol->flags & INPUT_OVERLAY_BLOCKED);
+      if (lit && (!desc->grip_lit || desc->delta_x != desc->sent_dx ||
+               desc->delta_y != desc->sent_dy || (m && scale != m->sent_scale)))
+      {
+         float w = desc->mod_w * scale, h = desc->mod_h * scale;
+         ol->iface->vertex_geom(ol->iface_data, desc->image_index + 1,
+               desc->mod_x + desc->delta_x + (desc->mod_w-w)*0.5f + OVERLAY_GRIP_LIGHT_X*w,
+               desc->mod_y + desc->delta_y + (desc->mod_h-h)*0.5f + OVERLAY_GRIP_LIGHT_Y*h,
+               OVERLAY_GRIP_LIGHT_SIZE*w, OVERLAY_GRIP_LIGHT_SIZE*h);
+      }
+      else if (!lit && desc->grip_lit)
+         ol->iface->vertex_geom(ol->iface_data, desc->image_index + 1, 0, 0, 0, 0);
+      desc->grip_lit = lit;
+   }
    if (ol->iface->vertex_geom && (desc->delta_x != desc->sent_dx
             || desc->delta_y != desc->sent_dy
             || (m && m->duration_ms && scale != m->sent_scale)))
@@ -7372,6 +7388,11 @@ static void input_overlay_set_vertex_geom(input_overlay_t *ol)
                (desc[-1].flags & OVERLAY_DESC_HAS_IMAGE))
             ol->iface->set_tint(ol->iface_data, desc[-1].image_index,
                   overlay_v2_track_tint(0));
+         if (desc->grip && desc->stick.grip_button != OVERLAY_GRIP_OFF)
+         {
+            desc->grip_lit = false;
+            ol->iface->vertex_geom(ol->iface_data, desc->image_index + 1, 0, 0, 0, 0);
+         }
          if (desc->shaft && desc->image_index)
             ol->iface->vertex_geom(ol->iface_data, desc->image_index-1, 0, 0, 0, 0);
          if (ol->active->motions && ol->active->motions[i].fixed_rim)

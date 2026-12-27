@@ -76,6 +76,11 @@ static INLINE void overlay_stick_spring(const struct overlay_stick_settings *s,
    *y = state->y * (float)weight;
 }
 
+/* Indicator bounds in the moving handle's unit rectangle. */
+#define OVERLAY_GRIP_LIGHT_X 0.486f
+#define OVERLAY_GRIP_LIGHT_Y 0.195f
+#define OVERLAY_GRIP_LIGHT_SIZE 0.10f
+
 /* Only the red inset at touchdown engages the grip trigger. Keep a
  * little finger padding without letting a centered drag fire it. */
 static INLINE bool overlay_grip_hit(float x, float y, float w, float h)

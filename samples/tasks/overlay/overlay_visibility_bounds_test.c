@@ -422,6 +422,13 @@ static void test_fixed_rim(void)
       check(last_tint == 0xffffff, "release restores cap lighting");
       stub_iface.set_tint = NULL;
       check(alpha[0] == 0.5f && alpha[1] == alpha[0], "rim matches resting cap");
+      motions[1].fixed_rim = false;
+      descs[1].shaft = descs[1].grip = true;
+      pass(0.5f, true, 0, NULL);
+      check(alpha[2] == 0.75f && alpha[2] == alpha[1], "grip light follows pressed handle");
+      descs[1].stick.grip_button = OVERLAY_GRIP_OFF;
+      pass(0.5f, true, 0, NULL);
+      check(alpha[2] == 0.5f, "movement-only grip leaves next image alone");
    }
    page.motions = NULL;
 }

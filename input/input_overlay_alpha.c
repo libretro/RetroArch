@@ -232,6 +232,14 @@ void input_overlay_alpha_pass(input_overlay_t *ol, float mod,
                ol->iface->set_tint(ol->iface_data, desc->image_index,
                      overlay_v2_cap_tint(m->visual_scale));
          }
+         if (desc->grip && desc->stick.grip_button != OVERLAY_GRIP_OFF &&
+               desc->image_index + 1 < n)
+         {
+            if (want)
+               want[desc->image_index + 1] = alpha;
+            else
+               ol->iface->set_alpha(ol->iface_data, desc->image_index + 1, alpha);
+         }
          if ((desc->shaft || (m && m->fixed_rim)) && desc->image_index)
          {
             if (want)

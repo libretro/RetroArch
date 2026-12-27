@@ -180,7 +180,8 @@ of the socket. Illumination starts at zero.
 
 Choose **Add Control** then **Twin Sticks** for two independent grips.
 Start a drag on the red inset to hold L2 or R2 while steering. Lift to
-release. Starting elsewhere on the grip gives movement only, even if
+release. A white dot on the inset lights while the button is held.
+Starting elsewhere on the grip gives movement only, even if
 you slide over the inset. Select each grip and open **Edit Button** then
 **Analog Settings** to change **Grip Button** (`_grip_button`). Choose the
 trigger (0, default), shoulder (1, L or R), or Off (2). The binding follows

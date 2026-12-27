@@ -3444,6 +3444,21 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
                   x0, y0, x1-x0, y1-y0);
             if (pass < 0)
                continue;
+            if (selected && frame->context.stick_test && frame->context.grip_pressed)
+            {
+               float radius = OVERLAY_GRIP_LIGHT_SIZE * rw * (w-1);
+               int px = view.x + (int)((cx + (2*OVERLAY_GRIP_LIGHT_X +
+                     OVERLAY_GRIP_LIGHT_SIZE - 1)*rw) * (w-1));
+               int py = view.y + (int)((cy + (2*OVERLAY_GRIP_LIGHT_Y +
+                     OVERLAY_GRIP_LIGHT_SIZE - 1)*rh) * (h-1));
+               int dy;
+               for (dy = -(int)radius; dy <= (int)radius; dy++)
+               {
+                  int dx = (int)sqrtf(radius*radius - dy*dy);
+                  if (px-dx >= x0 && px+dx < x1 && py+dy >= y0 && py+dy < y1)
+                     rect(ctx, dims, px-dx, py+dy, 2*dx+1, 1, 0xfffff9ea);
+               }
+            }
             if (!selected && !c->marked)
                continue;
          }

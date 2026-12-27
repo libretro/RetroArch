@@ -297,7 +297,7 @@ struct overlay_desc
    float steering_origin, stick_origin_y;
    struct overlay_stick_settings stick;
    bool floating_ring;
-   bool shaft, grip, grip_pressed;
+   bool shaft, grip, grip_pressed, grip_lit;
    uint8_t stick_level, sent_level, gate_state;
    bool gate_changed;
    float range_x, range_y;
