@@ -2100,6 +2100,15 @@ release:
     * which stays what says how long one that is away is waited for */
    if (connected)
       socket_keepalive(conn->fd, 5, 6);
+#ifdef TCP_NODELAY
+   /* The head and the body are a write each, and the body is not to be held
+    * back until the head is acknowledged */
+   if (connected)
+   {
+      int one = 1;
+      setsockopt(conn->fd, IPPROTO_TCP, TCP_NODELAY, (const char*)&one, sizeof(one));
+   }
+#endif
    return connected;
 }
 

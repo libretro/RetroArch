@@ -1259,6 +1259,32 @@ static void run_section_lost(void)
       check(!socket_keepalive(-1, 5, 6), "what is no socket cannot");
       close(fd);
    }
+   /* and that a small body does not wait for its head to be acknowledged:
+    * the connection is in the pool, and this process has no other to there */
+   {
+      int fd, found = 0, at_once = 0;
+      case_begin(s_once + 1, 1, 0);
+      a.method = "PROPFIND";
+      xfer_run(&a, "/small");
+      check(!a.err, "a request to look at the connection of");
+      for (fd = 3; fd < 256; fd++)
+      {
+         struct sockaddr_in to;
+         socklen_t          len = sizeof(to);
+         if (     !getpeername(fd, (struct sockaddr*)&to, &len)
+               && to.sin_family == AF_INET && ntohs(to.sin_port) == srv_port)
+         {
+            int on = 0;
+            len    = sizeof(on);
+            found++;
+            if (!getsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, &len) && on)
+               at_once++;
+         }
+      }
+      check(found && found == at_once, "what is sent on a connection goes at once");
+      xfer_free(&a);
+      a.method = NULL;
+   }
 #endif
 }
 
