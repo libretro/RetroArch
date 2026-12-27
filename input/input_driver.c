@@ -1043,6 +1043,8 @@ hid_driver_t *hid_drivers[] = {
 static struct remote_pad_sender remote_pad;
 static struct remote_pad_link remote_pad_status;
 #ifdef HAVE_OVERLAY
+#include "remote_retropad_hold.h"
+static struct remote_pad_hold remote_pad_exit;
 static const char *remote_pad_auto_path = OVERLAY_V2_BUILTIN_PATH;
 #endif
 static struct remote_pad_link remote_pad_search = { -1 };
@@ -8565,6 +8567,15 @@ INPUT_NOINLINE static void input_poll_overlay(
                      ol_state, old_ol_state, pedal_released, slide_released)))))
       input->keypress_vibrate();
 
+#ifdef HAVE_REMOTE_RETROPAD
+   if (remote_pad_active && !remote_pad_entering)
+   {
+      uint32_t pos = ol_state->touch_count ? ol_state->touch[0] : 0;
+      remote_pad_hold_poll(&remote_pad_exit, ol_state->touch_count,
+            hitbox_touch_mask || (ol->flags & INPUT_OVERLAY_BLOCKED),
+            VIDEO_POS_X(pos), VIDEO_POS_Y(pos), runloop_state_get_ptr()->iter_time);
+   }
+#endif
    old_hitbox_touch_mask  = hitbox_touch_mask;
    old_ptrdev_touch_mask  = ptrdev_touch_mask;
    old_blocked_touch_idx  = blocked_touch_idx;
@@ -15658,6 +15669,7 @@ bool input_remote_pad_start(const char *target)
    input_remote_pad_find_close();
    memset(&remote_pad_status, 0, sizeof(remote_pad_status));
 #ifdef HAVE_OVERLAY
+   memset(&remote_pad_exit, 0, sizeof(remote_pad_exit));
    remote_pad_auto_path = OVERLAY_V2_BUILTIN_PATH;
    if (!*config_get_ptr()->paths.remote_pad_overlay)
       remote_pad_status.layout_port = remote_pad.target.sin_port;
@@ -15692,6 +15704,19 @@ void input_remote_pad_frame(void)
       return;
    }
 
+#ifdef HAVE_OVERLAY
+   if (remote_pad_exit.leave)
+   {
+      input_remote_pad_stop(true);
+      return;
+   }
+   if (remote_pad_exit.notify)
+   {
+      remote_pad_exit.notify = false;
+      remote_pad_notice(MSG_REMOTE_PAD_RELEASE, NULL);
+   }
+#endif
+
    buttons = (uint16_t)input_state_internal(st, settings, 0,
          RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_MASK);
    buttons &= ~st->core_hold_mask[0];
@@ -15713,7 +15738,7 @@ void input_remote_pad_frame(void)
             runloop_state_get_ptr()->iter_time);
 #ifdef HAVE_OVERLAY
       /* Switch only at rest. Never pass a peer-supplied path to the loader. */
-      if (remote_pad_status.layout_pending && !buttons
+      if (remote_pad_status.layout_pending && !remote_pad_exit.down && !buttons
             && !axes[0] && !axes[1] && !axes[2] && !axes[3])
       {
          const struct overlay_builtin_pad *pad =

@@ -375,7 +375,7 @@ With no content running, open **Main Menu → Start Remote RetroPad** on both de
 2. On the controller, choose **Find Nearby Receivers**. After a second, choose the player and address that match the receiving device. If a player is locked to another sender, it will not appear.
 3. For QR setup, select the receiver address on the same network as the controller to show its QR code. On the controller, choose **Scan Receiver QR Code**, check the address and submit it. A QR code carries only an address and port.
 4. For manual setup, choose **Enter Receiver Address**. Enter an IPv4 address such as `192.168.1.20` for the default port 55400 or include the port shown for that player, for example `192.168.1.20:55401`. If the camera is unavailable, the address prompt opens instead.
-5. Use Menu Toggle or the quit hotkey to return. Losing focus also ends the session. The last three destinations appear at the top for one-step reconnect. **Forget Recent Addresses** clears them.
+5. Use Menu Toggle or the quit hotkey to return. You can also hold one finger or the mouse button on empty overlay space for 1.5 seconds, then release. Dragging or adding a second finger cancels the gesture. Losing focus also ends the session. The last three destinations appear at the top for one-step reconnect. **Forget Recent Addresses** clears them.
 
 **Connection feedback.** The controller starts sending immediately. A matching reply confirms that the receiver reports the chosen player port as enabled. This does not confirm delivery of individual button presses. The controller checks once per second. After 3.5 seconds without a reply, it reports the interruption and keeps sending. When replies resume it resends all controls, including releases.
 

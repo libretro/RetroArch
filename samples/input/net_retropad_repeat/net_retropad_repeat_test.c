@@ -15,6 +15,7 @@
 #include <net/net_socket.h>
 #include <retro_timers.h>
 #include "../../../input/remote_retropad_sender.h"
+#include "../../../input/remote_retropad_hold.h"
 /* Let the OS choose a free control port, even when a real receiver runs. */
 static uint16_t test_control_port;
 #define REMOTE_PAD_LAN_PORT test_control_port
@@ -191,6 +192,36 @@ static unsigned frames_of(int device, int id, int state, unsigned from,
 }
 
 /* A separate control socket, a virtual clock, and no broadcast. */
+static void test_exit_hold(void)
+{
+   struct remote_pad_hold hold = {0};
+   unsigned i;
+   remote_pad_hold_poll(&hold, 1, false, 0, 0, 0);
+   remote_pad_hold_poll(&hold, 1, false, 0, 0, 1499999);
+   remote_pad_hold_poll(&hold, 0, false, 0, 0, 1500000);
+   CHECK(!hold.leave, "short hold stays in Remote RetroPad");
+
+   for (i = 0; i < 3; i++)
+   {
+      remote_pad_hold_poll(&hold, 1, false, 0, 0, 0);
+      remote_pad_hold_poll(&hold, 1, false, 0, 0, 1500000);
+      remote_pad_hold_poll(&hold, i == 0 ? 2 : 1, i == 1,
+            i == 2 ? 3000 : 0, 0, 1600000);
+      remote_pad_hold_poll(&hold, 1, false, 0, 0, 4000000);
+      remote_pad_hold_poll(&hold, 0, false, 0, 0, 4100000);
+      CHECK(!hold.leave, "extra finger, control or drag cancels until release (%u)", i);
+   }
+
+   remote_pad_hold_poll(&hold, 1, false, 0, 0, 5000000);
+   remote_pad_hold_poll(&hold, 1, false, -100, 100, 6500000);
+   CHECK(hold.notify && !hold.leave, "prompt before release with minor drift");
+   hold.notify = false;
+   remote_pad_hold_poll(&hold, 1, false, 0, 0, 7000000);
+   CHECK(!hold.notify && !hold.leave, "prompt only once");
+   remote_pad_hold_poll(&hold, 0, false, 0, 0, 7100000);
+   CHECK(hold.leave, "exit on release");
+}
+
 static void test_heartbeat(unsigned port)
 {
    struct remote_pad_link link = {0};
@@ -337,6 +368,7 @@ int main(void)
    freeaddrinfo_retro((struct addrinfo*)addr);
    snprintf(port_text, sizeof(port_text), "%u", port);
 
+   test_exit_hold();
    test_heartbeat(port);
    test_frontend(port);
    retro_set_environment(environment);
