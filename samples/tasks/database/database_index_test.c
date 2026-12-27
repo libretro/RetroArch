@@ -49,6 +49,21 @@
 #include "../../../libretro-db/libretrodb.h"
 #include "../../../libretro-db/rmsgpack_dom.h"
 
+static bool track_field_strings;
+static unsigned field_string_copies;
+char *__real_strdup(const char *text);
+
+char *__wrap_strdup(const char *text)
+{
+   if (track_field_strings && (!strncmp(text, "Transfer", 8)
+         || !strcmp(text, "Every Field")
+         || !strcmp(text, "SER-0") || !strcmp(text, "Europe")
+         || !strcmp(text, "every.bin") || !strcmp(text, "Action")
+         || !strcmp(text, "Last Name") || !strcmp(text, "LAST-SERIAL")))
+      field_string_copies++;
+   return __real_strdup(text);
+}
+
 /* The scanner objects this links against expect these; lifted from
  * main.c in this directory, which provides the same set. */
 
@@ -1323,7 +1338,7 @@ static int write_db_fields(const char *path)
    buf_t body;
    int   i;
    memset(&body, 0, sizeof(body));
-   for (i = 0; i < 6; i++)
+   for (i = 0; i < 8; i++)
    {
       uint8_t crc[4];
       uint32_t c = 0xF1E1D000u + (uint32_t)i;
@@ -1378,6 +1393,26 @@ static int write_db_fields(const char *path)
             bfixstr(&body, "size");     bbyte(&body, 0xce); bbyte(&body, 1);
                bbyte(&body, 2); bbyte(&body, 3); bbyte(&body, 4);
             bfixstr(&body, "sha1");     bbin(&body, "\1\2\3", 3);
+            break;
+         case 6: /* indexed extraction keeps the last nonempty value */
+            bfixmap(&body, 9);
+            bfixstr(&body, "crc");      bbin(&body, crc, 4);
+            bfixstr(&body, "name");     bfixstr(&body, "First Name");
+            bfixstr(&body, "name");     bfixstr(&body, "Last Name");
+            bfixstr(&body, "name");     bfixstr(&body, "");
+            bfixstr(&body, "serial");   bbin(&body, "FIRST-SERIAL", 12);
+            bfixstr(&body, "serial");   bbin(&body, "LAST-SERIAL", 11);
+            bfixstr(&body, "region");   bfixstr(&body, "Europe");
+            bfixstr(&body, "region");   bfixstr(&body, "Asia");
+            bfixstr(&body, "genre");    bfixstr(&body, "Action");
+            break;
+         case 7: /* C strings still stop at the first embedded NUL */
+            bfixmap(&body, 4);
+            bfixstr(&body, "crc");      bbin(&body, crc, 4);
+            bfixstr(&body, "name");     bbyte(&body, 0xac);
+               bput(&body, "Label\0unused", 12);
+            bfixstr(&body, "serial");   bbin(&body, "EMBED\0tail", 10);
+            bfixstr(&body, "region");   bbin(&body, "Region\0tail", 11);
             break;
          default: /* the crc alone */
             bfixmap(&body, 1);
@@ -1934,13 +1969,19 @@ int main(int argc, char **argv)
       sprintf(fpath, "%s/fields.rdb", dir);
       if (write_db_fields(fpath) && (fidx = crc_index_new(fpath, 0)))
       {
+         field_string_copies = 0;
+         track_field_strings = true;
          for (m = 0; m < sizeof(masks) / sizeof(*masks); m++)
-            for (i = 0; i < 6; i++)
+            for (i = 0; i < 8; i++)
             {
                char q[64], a[512], b[512];
-               database_info_list_t *x = database_info_list_new_crc(fidx,
-                     fpath, 0xF1E1D000u + i, 0, masks[m]);
+               database_info_list_t *x;
                database_info_list_t *y;
+               /* The query reader keeps first duplicates, checked below. */
+               if (i == 6)
+                  continue;
+               x = database_info_list_new_crc(fidx,
+                     fpath, 0xF1E1D000u + i, 0, masks[m]);
                snprintf(q, sizeof(q), "{'crc':b'%08X'}", 0xF1E1D000u + i);
                y = database_info_list_new_filtered(fpath, q, masks[m]);
                a[0] = b[0] = '\0';
@@ -1957,14 +1998,86 @@ int main(int argc, char **argv)
                if (x) { database_info_list_free(x); free(x); }
                if (y) { database_info_list_free(y); free(y); }
             }
+         {
+            database_info_list_t *all = database_info_list_new(fpath, "{}");
+            check(all && all->count == 8 && all->list[6].name
+                  && !strcmp(all->list[6].name, "First Name")
+                  && all->list[6].serial && !strcmp(all->list[6].serial, "FIRST-SERIAL")
+                  && all->list[7].name && !strcmp(all->list[7].name, "Label")
+                  && all->list[7].serial && !strcmp(all->list[7].serial, "EMBED"),
+                  "transferred strings outlive records", "repeated keys and embedded NULs");
+            if (all) { database_info_list_free(all); free(all); }
+            all = database_info_list_new_crc(fidx, fpath, 0xF1E1D006u, 0,
+                  DB_EXTRACT_SCAN_FIELDS);
+            check(all && all->count == 1 && all->list[0].name
+                  && !strcmp(all->list[0].name, "Last Name")
+                  && all->list[0].serial && !strcmp(all->list[0].serial, "LAST-SERIAL"),
+                  "indexed duplicate fields retain reader order", "last nonempty value");
+            if (all) { database_info_list_free(all); free(all); }
+         }
+         track_field_strings = false;
+         check(field_string_copies == 0, "record text buffers transfer without strdup",
+               "filtered, indexed and full reads");
          database_info_crc_index_free(fidx);
       }
       {
          char detail[64];
          snprintf(detail, sizeof(detail), "%u of %u", same, total);
-         check(total == 24 && same == total, "crc lookup fills as the query",
+         check(total == 28 && same == total, "crc lookup fills as the query",
                detail);
       }
+   }
+
+   {
+      char path[1024], detail[96];
+      database_info_crc_index_t *ci = NULL;
+      database_info_serial_index_t *si = NULL;
+      unsigned i, correct = 0;
+      sprintf(path, "%s/transfer.rdb", dir);
+      if (write_db(path, "Transfer", 0x7A000000u, 1000))
+      {
+         ci = crc_index_new(path, 0);
+         si = serial_index_new(path, 0);
+      }
+      field_string_copies = 0;
+      track_field_strings = true;
+      if (ci && si)
+      {
+         for (i = 0; i < 1000; i++)
+         {
+            char name[64], serial[64];
+            database_info_list_t *crc, *ser;
+            sprintf(name, "Transfer %03u", i);
+            sprintf(serial, "Transfer-%03u", i);
+            crc = database_info_list_new_crc(ci, path, 0x7A000000u + i,
+                  0, DB_EXTRACT_SCAN_FIELDS);
+            ser = database_info_list_new_serial(si, path, serial,
+                  DB_EXTRACT_SCAN_FIELDS);
+            if (crc && ser && crc->count == 1 && ser->count == 1
+                  && crc->list[0].name && ser->list[0].name
+                  && !strcmp(crc->list[0].name, name) && !strcmp(ser->list[0].name, name)
+                  && crc->list[0].serial && ser->list[0].serial
+                  && !strcmp(crc->list[0].serial, serial)
+                  && !strcmp(ser->list[0].serial, serial))
+               correct++;
+            if (crc) { database_info_list_free(crc); free(crc); }
+            if (ser) { database_info_list_free(ser); free(ser); }
+         }
+         {
+            database_info_list_t *all = database_info_list_new_filtered(path,
+                  "{}", DB_EXTRACT_SCAN_FIELDS);
+            if (all && all->count == 1000)
+               correct++;
+            if (all) { database_info_list_free(all); free(all); }
+         }
+      }
+      track_field_strings = false;
+      snprintf(detail, sizeof(detail), "%u results, %u text copies", correct,
+            field_string_copies);
+      check(correct == 1001 && field_string_copies == 0,
+            "1000 records transfer text in each read path", detail);
+      database_info_crc_index_free(ci);
+      database_info_serial_index_free(si);
    }
 
    database_info_crc_index_free(cia);
