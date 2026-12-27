@@ -1037,22 +1037,6 @@ void *task_push_http_transfer_no_redirect(const char *url,
          cb, user_data);
 }
 
-/* @a then @b, composed once and handed to @conn */
-static bool task_http_take_headers(struct http_connection_t *conn,
-      const char *a, const char *b)
-{
-   size_t a_len = strlen(a);
-   size_t b_len = strlen(b);
-   char  *h     = (char*)malloc(a_len + b_len + 1);
-
-   if (!h)
-      return false;
-   memcpy(h, a, a_len);
-   memcpy(h + a_len, b, b_len + 1);
-   net_http_connection_take_headers(conn, h);
-   return true;
-}
-
 /* "Destination: @dest" ahead of @headers, composed once */
 static bool task_http_take_destination(struct http_connection_t *conn,
       const char *dest, const char *headers)
@@ -1122,12 +1106,8 @@ void* task_push_webdav_put_stream(const char *url,
    if (!(conn = net_http_connection_new(url, "PUT", NULL)))
       return NULL;
 
-   if (headers && !task_http_take_headers(conn,
-            "Expect: 100-continue\r\n", headers))
-   {
-      net_http_connection_free(conn);
-      return NULL;
-   }
+   if (headers)
+      net_http_connection_set_headers(conn, headers);
 
    net_http_connection_set_content_source(conn, NULL, len,
          source, rewind, source_data);

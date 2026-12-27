@@ -4,9 +4,10 @@
  * Drives the real task_http.c, net_http.c and task_queue.c against a
  * loopback server that records each request's header block.  A Digest
  * Authorization line carries the request URI, so a long path makes a
- * long header; MOVE and COPY put a Destination line ahead of it and PUT
- * an Expect line.  Every line must reach the server whole, however long
- * the caller's headers and the destination are.
+ * long header; MOVE and COPY put a Destination line ahead of it.  PUT does
+ * not ask to be told to go on, since it does not wait for that.  Every
+ * line must reach the server whole, however long the caller's headers and
+ * the destination are.
  */
 
 #include <stdio.h>
@@ -91,8 +92,6 @@ static void serve_one(int cs, int idx)
 
    if ((cl = strstr(g_head[idx], "\r\nContent-Length: ")))
       clen = strtol(cl + STRLEN_CONST("\r\nContent-Length: "), NULL, 10);
-   if (strstr(g_head[idx], "\r\nExpect: 100-continue\r\n"))
-      send_str(cs, "HTTP/1.1 100 Continue\r\n\r\n");
 
    have = got - (size_t)(end + 4 - req);
    if (clen > 0 && clen < (long)sizeof(g_body[idx]))
@@ -249,7 +248,7 @@ int main(void)
    CHECK(has_line(g_head[1], line), "COPY: Destination cut short");
    CHECK(has_line(g_head[1], auth), "COPY: Authorization cut short");
    CHECK(!strncmp(g_head[2], "PUT ", 4), "PUT: method");
-   CHECK(has_line(g_head[2], "Expect: 100-continue\r\n"), "PUT: Expect");
+   CHECK(!strstr(g_head[2], "Expect:"), "PUT: Expect");
    CHECK(has_line(g_head[2], auth), "PUT: Authorization cut short");
    CHECK(!strcmp(g_body[2], g_put_body), "PUT: body \"%s\"", g_body[2]);
 
