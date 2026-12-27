@@ -393,6 +393,10 @@ With no content running, open **Main Menu → Start Remote RetroPad** on both de
 4. For manual setup, choose **Enter Receiver Address**. Enter an IPv4 address such as `192.168.1.20` for the default port 55400 or include the port shown for that player, for example `192.168.1.20:55401`. If the camera is unavailable, the address prompt opens instead.
 5. Use Menu Toggle or the quit hotkey to return. You can also hold one finger or the mouse button on empty overlay space for 1.5 seconds, then release. Dragging or adding a second finger cancels the gesture. Losing focus also ends the session. The last three destinations appear at the top for one-step reconnect. **Forget Recent Addresses** clears them.
 
+**Receiver names.** Under **Connect a Remote Controller**, set **Receiver Name (Shared on LAN)** to a short label such as Living Room PC. Leave it empty to share no name. Use up to 27 ASCII letters, digits, spaces, dots, underscores or hyphens. Nearby receivers and recent connections show the label alongside the address. Names are provided by peers and do not authenticate them.
+
+**Auto-connect.** After a connection, return to setup and select **Auto-connect to** for the most recent address. Opening Remote RetroPad now checks that exact address and player port for up to one second. A matching acknowledgement starts the controller. Navigating away or choosing another action cancels the check. Older receivers without status support still work through manual reconnect. Selecting another receiver manually keeps the saved target unchanged. Turn auto-connect off before selecting a new target. **Forget Recent Addresses** also clears saved labels and auto-connect. Use this on trusted networks with stable addresses.
+
 **Quick controls.** With graphics widgets and overlays enabled, tap or click the three dots at the top of the controller. The line underneath is amber while unconfirmed, green when acknowledged and red after a timeout. The toolbar collapses after four seconds without interaction.
 
 - Use **<** and **>** to cycle through built-in pads immediately. This saves a fixed selection. **Auto** resumes receiver matching.

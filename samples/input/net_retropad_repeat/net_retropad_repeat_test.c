@@ -271,6 +271,35 @@ static void test_exit_hold(void)
    CHECK(hold.leave, "exit on release");
 }
 
+static void test_named_discovery(void)
+{
+   struct remote_pad_packet packet = {0};
+   char name[REMOTE_PAD_NAME_SIZE];
+   packet.magic = htonl(REMOTE_PAD_LAN_REPLY);
+   packet.port[2] = htons(55402);
+   packet.port[15] = htons(55415);
+   remote_pad_pack_name(&packet, "");
+   CHECK(packet.magic == htonl(REMOTE_PAD_LAN_REPLY), "unnamed reply stays legacy");
+   remote_pad_pack_name(&packet, "Living Room");
+   CHECK(sizeof(packet) == 40 && packet.magic == htonl(REMOTE_PAD_LAN_NAMED),
+         "fixed size named reply");
+   CHECK(remote_pad_unpack_name(&packet, name) && !strcmp(name, "Living Room")
+         && !packet.port[0] && packet.port[2] == htons(55402)
+         && !packet.port[14] && packet.port[15] == htons(55415),
+         "sparse player list survives name encoding");
+   packet.port[2] = htons(1234);
+   remote_pad_pack_name(&packet, "Test");
+   CHECK(packet.magic == htonl(REMOTE_PAD_LAN_REPLY), "irregular ports keep legacy list");
+   packet.port[0] = htons(65535);
+   packet.port[1] = htons(2);
+   memset(packet.port + 2, 0, REMOTE_PAD_NAME_SIZE);
+   CHECK(!remote_pad_unpack_name(&packet, name), "reject wrapped port");
+   packet.port[0] = htons(55400);
+   memset(packet.port + 2, 'x', REMOTE_PAD_NAME_SIZE);
+   CHECK(!remote_pad_unpack_name(&packet, name), "reject unterminated name");
+   CHECK(!remote_pad_name_valid("bad\nname"), "reject control characters");
+}
+
 static void test_heartbeat(unsigned port)
 {
    struct remote_pad_link link = {0};
@@ -419,6 +448,7 @@ int main(void)
 
    test_toolbar();
    test_exit_hold();
+   test_named_discovery();
    test_heartbeat(port);
    test_frontend(port);
    retro_set_environment(environment);

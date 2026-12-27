@@ -61,12 +61,21 @@ def run(exe, directory, config, port, first):
                 page = menu("show")
             assert "Controller Layout (SNES / Super Famicom)" in page, page
             assert "Reconnect to 127.0.0.1:59177" in page, page
+            if first:
+                page = choose(page, "Connect a Remote Controller")
+                page = choose(page, "Receiver Name")
+                menu("type Living Room PC")
+                page = menu("show")
+                assert "Living Room PC" in page, page
+                page = menu("b")
+                page = choose(page, "Auto-connect to 127.0.0.1:59177")
+            assert "Turn Off Auto-connect to 127.0.0.1:59177" in page, page
             if not first:
                 page = choose(page, "Controller Layout")
                 page = choose(page, "Auto")
                 assert "Controller Layout (Auto)" in page, page
                 page = choose(page, "Forget Recent Addresses")
-                assert "Reconnect to" not in page, page
+                assert "Reconnect to" not in page and "Auto-connect" not in page, page
             command("QUIT")
             assert proc.wait(timeout=10) == 0
         finally:
@@ -75,6 +84,8 @@ def run(exe, directory, config, port, first):
                 proc.wait()
         settings = config.read_text(encoding="utf-8-sig")
         assert 'input_overlay = "builtin:neo-retropad"' in settings
+        assert 'remote_pad_name = "Living Room PC"' in settings
+        assert ('remote_pad_auto = "127.0.0.1:59177"' in settings) == first
         assert ('remote_pad_overlay = "builtin:snes"' in settings) == first
 
 

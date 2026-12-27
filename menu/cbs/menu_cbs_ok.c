@@ -2285,6 +2285,10 @@ int generic_action_ok_displaylist_push(
       if (menu_displaylist_process(&info))
       {
          menu_displaylist_info_free(&info);
+#ifdef HAVE_REMOTE_RETROPAD
+         if (action_type == ACTION_OK_DL_REMOTE_PAD_MENU)
+            input_remote_pad_reconnect();
+#endif
          return 0;
       }
    }
@@ -5306,11 +5310,52 @@ static int action_ok_remote_pad_recent(const char *path, const char *label,
    return 0;
 }
 
+static void remote_pad_name_cb(void *userdata, const char *line)
+{
+   settings_t *settings = config_get_ptr();
+   if (line && remote_pad_name_valid(line))
+   {
+      configuration_set_string(settings, settings->arrays.remote_pad_name, line);
+      menu_driver_request_entries_refresh();
+   }
+   else if (line)
+   {
+      const char *msg = msg_hash_to_str(MSG_REMOTE_PAD_NAME_INVALID);
+      runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+   }
+   menu_input_dialog_end();
+}
+
+static int action_ok_remote_pad_name(const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx)
+{
+   menu_input_ctx_line_t line = {0};
+   line.label = msg_hash_to_str(MSG_REMOTE_PAD_NAME);
+   line.label_setting = "no_setting";
+   line.cb = remote_pad_name_cb;
+   line.dialog_type = MENU_INPUT_DIALOG_TYPE_EDIT;
+   line.initial_text = config_get_ptr()->arrays.remote_pad_name;
+   return menu_input_dialog_start(&line) ? 0 : -1;
+}
+
+static int action_ok_remote_pad_auto(const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx)
+{
+   settings_t *settings = config_get_ptr();
+   configuration_set_string(settings, settings->arrays.remote_pad_auto,
+         *settings->arrays.remote_pad_auto ? "" : settings->arrays.remote_pad_recent[0]);
+   menu_driver_request_entries_refresh();
+   return 0;
+}
+
 static int action_ok_remote_pad_forget(const char *path, const char *label,
       unsigned type, size_t idx, size_t entry_idx)
 {
    settings_t *settings = config_get_ptr();
    memset(settings->arrays.remote_pad_recent, 0, sizeof(settings->arrays.remote_pad_recent));
+   memset(settings->arrays.remote_pad_names, 0, sizeof(settings->arrays.remote_pad_names));
+   settings->arrays.remote_pad_auto[0] = 0;
    settings->flags |= SETTINGS_FLG_MODIFIED;
    menu_driver_request_entries_refresh();
    return 0;
@@ -10832,6 +10877,9 @@ static int menu_cbs_init_bind_ok_compare_label(menu_file_list_cbs_t *cbs,
          {MSG_REMOTE_PAD_NEARBY, action_ok_remote_pad_nearby},
          {MSG_REMOTE_PAD_ADDRESS, action_ok_remote_pad_address},
          {MSG_REMOTE_PAD_RECENT,  action_ok_remote_pad_recent},
+         {MSG_REMOTE_PAD_NAME, action_ok_remote_pad_name},
+         {MSG_REMOTE_PAD_AUTO_ON, action_ok_remote_pad_auto},
+         {MSG_REMOTE_PAD_AUTO_OFF, action_ok_remote_pad_auto},
          {MSG_REMOTE_PAD_FORGET,  action_ok_remote_pad_forget},
          {MSG_REMOTE_PAD_ENABLE,  action_ok_remote_pad_player},
          {MSG_REMOTE_PAD_DISABLE, action_ok_remote_pad_player},

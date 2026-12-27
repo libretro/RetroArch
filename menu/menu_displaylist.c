@@ -13077,12 +13077,17 @@ unsigned menu_displaylist_build_list(
       case DISPLAYLIST_REMOTE_PAD_MENU:
       {
          char text[NAME_MAX_LENGTH];
+         char endpoint[80];
          for (i = 0; i < ARRAY_SIZE(settings->arrays.remote_pad_recent); i++)
          {
-            if (!*settings->arrays.remote_pad_recent[i])
+            const char *address = settings->arrays.remote_pad_recent[i];
+            const char *name = settings->arrays.remote_pad_names[i];
+            if (!*address)
                continue;
+            if (*name)
+               snprintf(endpoint, sizeof(endpoint), "%s (%s)", name, address);
             snprintf(text, sizeof(text), msg_hash_to_str(MSG_REMOTE_PAD_RECENT),
-                  settings->arrays.remote_pad_recent[i]);
+                  *name ? endpoint : address);
             if (menu_entries_append(list, text, "", MSG_REMOTE_PAD_RECENT,
                      MENU_SETTING_ACTION, 0, i, NULL))
                count++;
@@ -13092,11 +13097,14 @@ unsigned menu_displaylist_build_list(
          for (i = 0; ; i++)
          {
             unsigned player;
+            const char *name = input_remote_pad_found_name(i);
             const char *address = input_remote_pad_found(i, &player);
             if (!address)
                break;
+            if (*name)
+               snprintf(endpoint, sizeof(endpoint), "%s (%s)", name, address);
             snprintf(text, sizeof(text), msg_hash_to_str(MSG_REMOTE_PAD_NEARBY),
-                  player, address);
+                  player, *name ? endpoint : address);
             if (menu_entries_append(list, text, "", MSG_REMOTE_PAD_NEARBY,
                      MENU_SETTING_ACTION, 0, i, NULL))
                count++;
@@ -13127,9 +13135,17 @@ unsigned menu_displaylist_build_list(
 #endif
          count += menu_entries_append_action(list, MSG_REMOTE_PAD_RECEIVE,
                msg_hash_to_str(MSG_REMOTE_PAD_RECEIVE), MSG_REMOTE_PAD_RECEIVE);
-         if (*settings->arrays.remote_pad_recent[0])
+         if (*settings->arrays.remote_pad_auto || *settings->arrays.remote_pad_recent[0])
+         {
+            const char *target = settings->arrays.remote_pad_auto;
+            enum msg_hash_enums id = *target ? MSG_REMOTE_PAD_AUTO_OFF : MSG_REMOTE_PAD_AUTO_ON;
+            snprintf(text, sizeof(text), msg_hash_to_str(id),
+                  *target ? target : settings->arrays.remote_pad_recent[0]);
+            if (menu_entries_append(list, text, "", id, MENU_SETTING_ACTION, 0, 0, NULL))
+               count++;
             count += menu_entries_append_action(list, MSG_REMOTE_PAD_FORGET,
                   "remote_pad_forget", MSG_REMOTE_PAD_FORGET);
+         }
          break;
       }
 #ifdef HAVE_OVERLAY
@@ -13166,6 +13182,10 @@ unsigned menu_displaylist_build_list(
          if (network_init())
             net_ifinfo_new(&interfaces);
 #endif
+         snprintf(text, sizeof(text), "%s%s%s", msg_hash_to_str(MSG_REMOTE_PAD_NAME),
+               *settings->arrays.remote_pad_name ? "  " : "", settings->arrays.remote_pad_name);
+         if (menu_entries_append(list, text, "", MSG_REMOTE_PAD_NAME, MENU_SETTING_ACTION, 0, 0, NULL))
+            count++;
          count += menu_entries_append_info(list, msg_hash_to_str(MSG_REMOTE_PAD_TRUST),
                MENU_ENUM_LABEL_NETWORK_INFO_ENTRY, 0);
          for (i = 0; i < settings->uints.input_max_users && i < MAX_USERS; i++)

@@ -2288,6 +2288,11 @@ static struct config_array_setting *populate_settings_array_into(
 
 #ifdef HAVE_NETWORKING
 #ifdef HAVE_NETWORKGAMEPAD
+   SETTING_ARRAY("remote_pad_name", settings->arrays.remote_pad_name, true, "", true);
+   SETTING_ARRAY("remote_pad_auto", settings->arrays.remote_pad_auto, true, "", true);
+   SETTING_ARRAY("remote_pad_name_1", settings->arrays.remote_pad_names[0], true, "", true);
+   SETTING_ARRAY("remote_pad_name_2", settings->arrays.remote_pad_names[1], true, "", true);
+   SETTING_ARRAY("remote_pad_name_3", settings->arrays.remote_pad_names[2], true, "", true);
    SETTING_ARRAY("remote_pad_recent_1", settings->arrays.remote_pad_recent[0], true, "", true);
    SETTING_ARRAY("remote_pad_recent_2", settings->arrays.remote_pad_recent[1], true, "", true);
    SETTING_ARRAY("remote_pad_recent_3", settings->arrays.remote_pad_recent[2], true, "", true);

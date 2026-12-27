@@ -33776,6 +33776,22 @@ MSG_HASH(
    "Reconnect to %s"
    )
 MSG_HASH(
+   MSG_REMOTE_PAD_NAME,
+   "Receiver Name (Shared on LAN)"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_NAME_INVALID,
+   "Use up to 27 letters (A-Z), numbers, spaces, dots, underscores or hyphens."
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_AUTO_ON,
+   "Auto-connect to %s on Opening"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_AUTO_OFF,
+   "Turn Off Auto-connect to %s"
+   )
+MSG_HASH(
    MSG_REMOTE_PAD_FORGET,
    "Forget Recent Addresses"
    )

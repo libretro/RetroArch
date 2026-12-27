@@ -19857,7 +19857,7 @@ bool menu_driver_iterate(
    gfx_music_player_reap();
 #endif
 #ifdef HAVE_REMOTE_RETROPAD
-   input_remote_pad_find_poll(current_time);
+   input_remote_pad_find_poll(current_time, action == MENU_ACTION_NOOP);
 #endif
 #ifdef HAVE_RQR
    menu_qr_poll();

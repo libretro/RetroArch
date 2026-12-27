@@ -1538,6 +1538,9 @@ typedef struct settings
       char network_cmd_bind_address[NAME_MAX_LENGTH];
 #ifdef HAVE_NETWORKGAMEPAD
       char remote_pad_recent[3][32];
+      char remote_pad_names[3][28];
+      char remote_pad_name[28];
+      char remote_pad_auto[32];
 #endif
       char mcp_server_bind_address[NAME_MAX_LENGTH];
       char mcp_server_token[NAME_MAX_LENGTH];

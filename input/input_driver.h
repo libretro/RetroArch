@@ -410,8 +410,10 @@ uint8_t input_remote_pad_bar(void);
 #endif
 bool input_remote_pad_start(const char *target);
 bool input_remote_pad_find(void);
+void input_remote_pad_reconnect(void);
+const char *input_remote_pad_found_name(unsigned index);
 void input_remote_pad_find_close(void);
-void input_remote_pad_find_poll(retro_time_t now);
+void input_remote_pad_find_poll(retro_time_t now, bool idle);
 const char *input_remote_pad_found(unsigned index, unsigned *player);
 bool input_remote_pad_toggle_player(unsigned user);
 bool input_remote_pad_active(void);

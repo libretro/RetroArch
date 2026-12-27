@@ -21,6 +21,11 @@
 #define REMOTE_PAD_LAN_LAYOUT 0x52504132u /* RPA2 */
 #define REMOTE_PAD_LAYOUT_SIZE ((REMOTE_PAD_LAN_PLAYERS - 1) * 2)
 
+/* Named discovery uses a base port, a bitmap of visible players and
+ * 28 bytes of display text. No address is taken from the payload. */
+#define REMOTE_PAD_LAN_NAMED 0x52504e31u /* RPN1 */
+#include "remote_retropad.h"
+
 /* Equal sized request and response. Zero means no listener for that
  * player. The peer address always comes from recvfrom, never the payload. */
 struct remote_pad_packet
@@ -29,6 +34,46 @@ struct remote_pad_packet
    uint32_t ticket;
    uint16_t port[REMOTE_PAD_LAN_PLAYERS];
 };
+
+static INLINE void remote_pad_pack_name(struct remote_pad_packet *packet,
+      const char *name)
+{
+   unsigned i, mask = 0, base = 0;
+   if (!*name || !remote_pad_name_valid(name))
+      return;
+   for (i = 0; i < REMOTE_PAD_LAN_PLAYERS; i++)
+      if (packet->port[i])
+      {
+         unsigned port = ntohs(packet->port[i]);
+         if (port <= i || (base && port != base + i))
+            return;
+         base = port - i;
+         mask |= 1u << i;
+      }
+   if (!mask)
+      return;
+   packet->magic = htonl(REMOTE_PAD_LAN_NAMED);
+   packet->port[0] = htons(base);
+   packet->port[1] = htons(mask);
+   memset(packet->port + 2, 0, REMOTE_PAD_NAME_SIZE);
+   memcpy(packet->port + 2, name, strlen(name));
+}
+
+static INLINE bool remote_pad_unpack_name(struct remote_pad_packet *packet, char *name)
+{
+   unsigned i, base = ntohs(packet->port[0]), mask = ntohs(packet->port[1]);
+   if (!base || !mask || !remote_pad_name_valid((const char*)(packet->port + 2)))
+      return false;
+   memcpy(name, packet->port + 2, REMOTE_PAD_NAME_SIZE);
+   for (i = 0; i < REMOTE_PAD_LAN_PLAYERS; i++)
+   {
+      if ((mask & (1u << i)) && base + i > 65535)
+         return false;
+      packet->port[i] = mask & (1u << i) ? htons(base + i) : 0;
+   }
+   packet->magic = htonl(REMOTE_PAD_LAN_REPLY);
+   return true;
+}
 
 struct remote_pad_link
 {
@@ -72,7 +117,9 @@ static INLINE bool remote_pad_query(struct remote_pad_link *link,
    link->ticket = htonl((uint32_t)now);
    packet.magic = htonl(REMOTE_PAD_LAN_QUERY);
    packet.ticket = link->ticket;
-   if (link->layout_port)
+   if (address == htonl(0xffffffffu))
+      memcpy(packet.port, "NAME", 4);
+   else if (link->layout_port)
    {
       packet.port[0] = link->layout_port;
       memcpy(packet.port + 1, "PAD1", 4);

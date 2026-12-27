@@ -17,7 +17,7 @@ struct remote_pad_sender
 };
 
 /* Numeric addresses only. Never block the frontend on DNS. */
-static bool remote_pad_open(struct remote_pad_sender *pad, const char *address)
+static bool remote_pad_parse(struct sockaddr_in *target, const char *address)
 {
    uint32_t ip = 0;
    unsigned i, port = 55400;
@@ -52,11 +52,19 @@ static bool remote_pad_open(struct remote_pad_sender *pad, const char *address)
    if (*address || !port || !ip || (ip >> 24) >= 224 || !network_init())
       return false;
 
+   memset(target, 0, sizeof(*target));
+   target->sin_family      = AF_INET;
+   target->sin_addr.s_addr = htonl(ip);
+   target->sin_port        = htons(port);
+   return true;
+}
+
+static bool remote_pad_open(struct remote_pad_sender *pad, const char *address)
+{
    memset(pad, 0, sizeof(*pad));
+   if (!remote_pad_parse(&pad->target, address))
+      return false;
    memset(pad->age, REMOTE_PAD_SETTLED, sizeof(pad->age));
-   pad->target.sin_family      = AF_INET;
-   pad->target.sin_addr.s_addr = htonl(ip);
-   pad->target.sin_port        = htons(port);
    pad->fd = socket_create("retropad", SOCKET_DOMAIN_INET,
          SOCKET_TYPE_DATAGRAM, SOCKET_PROTOCOL_UDP);
    if (pad->fd < 0)
