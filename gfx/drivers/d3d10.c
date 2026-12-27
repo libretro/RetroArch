@@ -61,6 +61,8 @@
 #include <gfx/scaler/pixconv.h>
 #include <d3d10.h>
 #include "../common/d3dcompiler_common.h"
+#include <queues/task_queue.h>
+#include <retro_atomic.h>
 #include "../common/d3d_builtin.h"
 /* slang_process.h is self-contained - it only defines types and
  * constants used by pass state.  The actual slang_process() call
@@ -3186,15 +3188,25 @@ typedef struct d3d10_deferred_pass
    d3d10_shader_t    shader;
    pass_semantics_t  semantics;
    D3D10Buffer       buffers[SLANG_CBUFFER_MAX];
+   /* handed to the build, which frees them */
+   char             *vs_src;
+   char             *ps_src;
+   char             *path;
 } d3d10_deferred_pass_t;
 
+/* A pass is processed by the step, and its HLSL compiled and its objects
+ * made by a task of its own, several at once. The load and each build
+ * hold a reference. */
 typedef struct d3d10_deferred_state
 {
+   retro_atomic_int_t        refs;
+   retro_atomic_int_t        building;
+   retro_atomic_int_t        failed;   /* a build failed: the load ends */
    struct video_shader      *shader_preset;
    d3d10_deferred_pass_t     passes[GFX_MAX_SHADERS];
    /* A screen's load: the template its passes go into, its lent preset
-    * read through shader_preset, and the LUTs they read, decoded for
-    * the finalize to upload */
+    * read through shader_preset, and the LUTs they read, decoded on
+    * the task thread for the finalize to upload */
    d3d10_chain_t            *tpl;
    struct texture_image      luts[GFX_MAX_TEXTURES];
 } d3d10_deferred_state_t;
@@ -3218,8 +3230,10 @@ static void d3d10_lut_upload(d3d10_video_t *d3d10, d3d10_chain_t *c,
 }
 
 /* The preset's LUTs some pass samples or takes the size of, loaded
- * once every pass is processed; one no pass reads is never decoded. */
-static bool d3d10_load_luts(d3d10_video_t *d3d10)
+ * once every pass is processed; one no pass reads is never decoded.
+ * @decoded: those a deferred load has read already, or NULL. */
+static bool d3d10_load_luts(d3d10_video_t *d3d10,
+      const struct texture_image *decoded)
 {
    unsigned i;
    uint8_t read[GFX_MAX_TEXTURES];
@@ -3234,6 +3248,11 @@ static bool d3d10_load_luts(d3d10_video_t *d3d10)
       struct texture_image image;
       if (!read[i])
          continue;
+      if (decoded && decoded[i].pixels)
+      {
+         d3d10_lut_upload(d3d10, &d3d10->chain, i, &decoded[i]);
+         continue;
+      }
       memset(&image, 0, sizeof(image));
       image.supports_rgba        = true;
 
@@ -3267,6 +3286,9 @@ static bool d3d10_shader_load_begin(void *data,
    ds = (d3d10_deferred_state_t*)calloc(1, sizeof(*ds));
    if (!ds)
       return false;
+   retro_atomic_int_init(&ds->refs, 1);
+   retro_atomic_int_init(&ds->building, 0);
+   retro_atomic_int_init(&ds->failed, 0);
 
    /* A screen's preset was parsed by the frontend */
    if (deferred->lent)
@@ -3305,7 +3327,11 @@ static bool d3d10_shader_load_begin(void *data,
    RARCH_LOG("[D3D10] Deferred: prepared %u passes for \"%s\".\n",
          deferred->total_passes, deferred->preset_path);
 
-   deferred->driver_data = ds;
+   /* A pass is D3DCompile and the device's object creation, both
+    * thread-safe - the device is not made single-threaded; the drawing
+    * is left to the finalizing step. */
+   deferred->step_any_thread = d3d_compiler_load();
+   deferred->driver_data     = ds;
    return true;
 #else
    return false;
@@ -3313,28 +3339,41 @@ static bool d3d10_shader_load_begin(void *data,
 }
 
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
-static void d3d10_deferred_state_free(
-      d3d10_deferred_state_t *ds,
-      unsigned passes_built)
+static void d3d10_deferred_state_unref(d3d10_deferred_state_t *ds)
+{
+   unsigned i;
+
+   if (retro_atomic_fetch_add_int(&ds->refs, -1) != 1)
+      return;
+
+   for (i = 0; i < GFX_MAX_SHADERS; i++)
+   {
+      unsigned j;
+      d3d10_release_shader(&ds->passes[i].shader);
+      free(ds->passes[i].semantics.textures);
+      for (j = 0; j < SLANG_CBUFFER_MAX; j++)
+      {
+         free(ds->passes[i].semantics.cbuffers[j].uniforms);
+         Release(ds->passes[i].buffers[j]);
+      }
+      free(ds->passes[i].vs_src);
+      free(ds->passes[i].ps_src);
+      free(ds->passes[i].path);
+   }
+   free(ds);
+}
+
+/* The load lets go: the LUTs and the preset now, the passes with the
+ * last build. */
+static void d3d10_deferred_state_free(d3d10_deferred_state_t *ds)
 {
    unsigned i;
 
    if (!ds)
       return;
 
-   for (i = 0; i < passes_built; i++)
-   {
-      unsigned j;
-      d3d10_release_shader(&ds->passes[i].shader);
-      free(ds->passes[i].semantics.textures);
-      ds->passes[i].semantics.textures = NULL;
-      for (j = 0; j < SLANG_CBUFFER_MAX; j++)
-      {
-         free(ds->passes[i].semantics.cbuffers[j].uniforms);
-         ds->passes[i].semantics.cbuffers[j].uniforms = NULL;
-         Release(ds->passes[i].buffers[j]);
-      }
-   }
+   /* to the builds not begun: there is no load to build for */
+   retro_atomic_store_release_int(&ds->failed, 1);
 
    if (ds->tpl)
    {
@@ -3353,9 +3392,130 @@ static void d3d10_deferred_state_free(
          free(ds->shader_preset->pass[i].source.string.fragment);
       }
       free(ds->shader_preset);
+      ds->shader_preset = NULL;
    }
 
-   free(ds);
+   d3d10_deferred_state_unref(ds);
+}
+
+/* Pass @i's stages compiled and its objects made, on whichever thread:
+ * everything it reads was written before the handoff and nothing else
+ * writes it until building drops. */
+static void d3d10_deferred_build_pass(D3D10Device device,
+      d3d10_deferred_state_t *ds, unsigned i)
+{
+   static const D3D10_INPUT_ELEMENT_DESC desc[] = {
+      { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0,
+         offsetof(d3d10_vertex_t, position),
+         D3D10_INPUT_PER_VERTEX_DATA, 0 },
+      { "TEXCOORD", 1, DXGI_FORMAT_R32G32_FLOAT, 0,
+         offsetof(d3d10_vertex_t, texcoord),
+         D3D10_INPUT_PER_VERTEX_DATA, 0 },
+   };
+   d3d10_deferred_pass_t *p = &ds->passes[i];
+   char _path[PATH_MAX_LENGTH];
+   size_t _len = strlcpy(_path, p->path ? p->path : "", sizeof(_path));
+   unsigned j;
+
+   strlcpy_lit(_path + _len, ".vs.hlsl", sizeof(_path) - _len);
+   d3d10_init_shader(device, p->vs_src, 0,
+         _path, "main", NULL, NULL, desc, countof(desc),
+         &p->shader);
+
+   strlcpy_lit(_path + _len, ".ps.hlsl", sizeof(_path) - _len);
+   d3d10_init_shader(device, p->ps_src, 0, _path,
+         NULL, "main", NULL, NULL, 0,
+         &p->shader);
+
+   free(p->vs_src);
+   free(p->ps_src);
+   free(p->path);
+   p->vs_src = NULL;
+   p->ps_src = NULL;
+   p->path   = NULL;
+
+   if (!p->shader.vs || !p->shader.ps)
+   {
+      RARCH_ERR("[D3D10] Deferred: failed to compile shader for pass %u.\n", i);
+      retro_atomic_store_release_int(&ds->failed, 1);
+      return;
+   }
+
+   for (j = 0; j < SLANG_CBUFFER_MAX; j++)
+   {
+      D3D10_BUFFER_DESC buf_desc;
+      buf_desc.ByteWidth      = p->semantics.cbuffers[j].size;
+      buf_desc.Usage          = D3D10_USAGE_DYNAMIC;
+      buf_desc.BindFlags      = D3D10_BIND_CONSTANT_BUFFER;
+      buf_desc.CPUAccessFlags = D3D10_CPU_ACCESS_WRITE;
+      buf_desc.MiscFlags      = 0;
+
+      if (!buf_desc.ByteWidth)
+         continue;
+
+      if (FAILED(device->lpVtbl->CreateBuffer(device, &buf_desc, NULL, &p->buffers[j])))
+      {
+         retro_atomic_store_release_int(&ds->failed, 1);
+         return;
+      }
+   }
+}
+
+struct d3d10_build_task
+{
+   D3D10Device             device;  /* one reference */
+   d3d10_deferred_state_t *ds;      /* one reference */
+   unsigned                pass;
+};
+
+static void d3d10_build_task_handler(retro_task_t *task)
+{
+   struct d3d10_build_task *b = (struct d3d10_build_task*)task->state;
+   /* a load that ended needs none of what is still queued */
+   if (!retro_atomic_load_acquire_int(&b->ds->failed))
+      d3d10_deferred_build_pass(b->device, b->ds, b->pass);
+   /* publishes the pass to the step that waits on building */
+   retro_atomic_fetch_add_int(&b->ds->building, -1);
+   d3d10_deferred_state_unref(b->ds);
+   Release(b->device);
+   free(b);
+   task->state = NULL;
+   task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+}
+
+/* Pass @i built beside the frame and the other passes when the task
+ * queue runs on threads; here and now otherwise. */
+static void d3d10_deferred_build(d3d10_video_t *d3d10,
+      d3d10_deferred_state_t *ds, unsigned i)
+{
+   struct d3d10_build_task *b;
+   retro_task_t *task;
+
+   if (     task_queue_is_threaded()
+         && (b = (struct d3d10_build_task*)malloc(sizeof(*b))))
+   {
+      if ((task = task_init()))
+      {
+         b->device = d3d10->device;
+         b->ds     = ds;
+         b->pass   = i;
+         d3d10->device->lpVtbl->AddRef(d3d10->device);
+         retro_atomic_fetch_add_int(&ds->refs, 1);
+         retro_atomic_fetch_add_int(&ds->building, 1);
+         task->handler = d3d10_build_task_handler;
+         task->state   = b;
+         task->flags  |= RETRO_TASK_FLG_MUTE | RETRO_TASK_FLG_PARALLEL;
+         if (task_queue_push(task))
+            return;
+         /* refused: the task is still ours, and the build is too */
+         retro_atomic_fetch_add_int(&ds->building, -1);
+         retro_atomic_fetch_add_int(&ds->refs, -1);
+         b->device->lpVtbl->Release(b->device);
+         free(task);
+      }
+      free(b);
+   }
+   d3d10_deferred_build_pass(d3d10->device, ds, i);
 }
 
 /* The built passes of @ds into @c */
@@ -3381,9 +3541,10 @@ static void d3d10_deferred_install(d3d10_deferred_state_t *ds,
    }
 }
 
-/* The LUTs a screen's passes read, decoded into @ds for its finalize to
+/* The LUTs the passes made for @c read, decoded into @ds for its finalize to
  * upload; false if one can't be */
-static bool d3d10_own_luts_load(d3d10_deferred_state_t *ds)
+static bool d3d10_deferred_luts_read(d3d10_deferred_state_t *ds,
+      const d3d10_chain_t *c)
 {
    unsigned i;
    uint8_t read[GFX_MAX_TEXTURES];
@@ -3391,8 +3552,8 @@ static bool d3d10_own_luts_load(d3d10_deferred_state_t *ds)
    memset(read, 0, sizeof(read));
    for (i = 0; i < preset->passes; i++)
       slang_semantics_luts_read(&ds->passes[i].semantics,
-            &ds->tpl->luts[0].view, &ds->tpl->luts[0].size_data,
-            sizeof(*ds->tpl->luts), preset->luts, read);
+            &c->luts[0].view, &c->luts[0].size_data,
+            sizeof(*c->luts), preset->luts, read);
    for (i = 0; i < preset->luts; i++)
    {
       ds->luts[i].supports_rgba = true;
@@ -3427,6 +3588,18 @@ static bool d3d10_shader_load_step(void *data,
    /* a screen's load builds into its template */
    c = ds->tpl ? ds->tpl : &d3d10->chain;
 
+   /* A build that failed ends the load at the next step, as one that
+    * failed in the step itself does; builds still running let go of the
+    * state when they return. */
+   if (     retro_atomic_load_acquire_int(&ds->failed)
+         && deferred->state == SHADER_LOAD_COMPILING)
+   {
+      d3d10_deferred_state_free(ds);
+      deferred->state       = SHADER_LOAD_FAILED;
+      deferred->driver_data = NULL;
+      return false;
+   }
+
    if (pass < deferred->total_passes)
    {
       d3d10_texture_t *source;
@@ -3440,7 +3613,6 @@ static bool d3d10_shader_load_step(void *data,
          : &c->pass[i - 1].rt;
 
       {
-         unsigned j;
          semantics_map_t semantics_map = {
             {
                { &c->history[0].view, 0,
@@ -3489,83 +3661,34 @@ static bool d3d10_shader_load_step(void *data,
                   &ds->passes[i].semantics)))
          {
             RARCH_ERR("[D3D10] Deferred: failed to process pass %u.\n", i);
-            d3d10_deferred_state_free(ds, pass);
+            d3d10_deferred_state_free(ds);
             deferred->state       = SHADER_LOAD_FAILED;
             deferred->driver_data = NULL;
             return false;
          }
 
-         /* Compile HLSL and create shader objects */
+         /* The HLSL to the build, which compiles it and makes the
+          * pass's objects; a screen's is in its template's lent state */
          {
-            static const D3D10_INPUT_ELEMENT_DESC desc[] = {
-               { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0,
-                  offsetof(d3d10_vertex_t, position),
-                  D3D10_INPUT_PER_VERTEX_DATA, 0 },
-               { "TEXCOORD", 1, DXGI_FORMAT_R32G32_FLOAT, 0,
-                  offsetof(d3d10_vertex_t, texcoord),
-                  D3D10_INPUT_PER_VERTEX_DATA, 0 },
-            };
-            char _path[PATH_MAX_LENGTH];
-            const char *slang_path =
-               ds->shader_preset->pass[i].source.path;
-            /* a screen's HLSL is in its template's lent state */
             char **vs_src = ds->tpl ? &c->lent->vertex[i]
                : &ds->shader_preset->pass[i].source.string.vertex;
             char **ps_src = ds->tpl ? &c->lent->fragment[i]
                : &ds->shader_preset->pass[i].source.string.fragment;
-            size_t _len = strlcpy(_path, slang_path, sizeof(_path));
-
-            strlcpy_lit(_path + _len, ".vs.hlsl", sizeof(_path) - _len);
-            d3d10_init_shader(d3d10->device, *vs_src, 0,
-                  _path, "main", NULL, NULL, desc, countof(desc),
-                  &ds->passes[i].shader);
-
-            strlcpy_lit(_path + _len, ".ps.hlsl", sizeof(_path) - _len);
-            d3d10_init_shader(d3d10->device, *ps_src, 0, _path,
-                  NULL, "main", NULL, NULL, 0,
-                  &ds->passes[i].shader);
-
-            free(*vs_src);
-            free(*ps_src);
+            ds->passes[i].vs_src = *vs_src;
+            ds->passes[i].ps_src = *ps_src;
+            ds->passes[i].path   =
+               strdup(ds->shader_preset->pass[i].source.path);
             *vs_src = NULL;
             *ps_src = NULL;
-
-            if (!ds->passes[i].shader.vs || !ds->passes[i].shader.ps)
-            {
-               RARCH_ERR("[D3D10] Deferred: failed to compile shader"
-                     " for pass %u.\n", i);
-               d3d10_deferred_state_free(ds, pass + 1);
-               deferred->state       = SHADER_LOAD_FAILED;
-               deferred->driver_data = NULL;
-               return false;
-            }
          }
+         d3d10_deferred_build(d3d10, ds, i);
 
-         /* Create cbuffers */
-         for (j = 0; j < SLANG_CBUFFER_MAX; j++)
+         /* the LUTs read here, off the video thread, once every pass has
+          * said which it reads */
+         if (     i == ds->shader_preset->passes - 1
+               && !d3d10_deferred_luts_read(ds, c))
          {
-            D3D10_BUFFER_DESC buf_desc;
-            buf_desc.ByteWidth      =
-               ds->passes[i].semantics.cbuffers[j].size;
-            buf_desc.Usage          = D3D10_USAGE_DYNAMIC;
-            buf_desc.BindFlags      = D3D10_BIND_CONSTANT_BUFFER;
-            buf_desc.CPUAccessFlags = D3D10_CPU_ACCESS_WRITE;
-            buf_desc.MiscFlags      = 0;
-
-            if (!buf_desc.ByteWidth)
-               continue;
-
-            d3d10->device->lpVtbl->CreateBuffer(
-                  d3d10->device, &buf_desc, NULL,
-                  &ds->passes[i].buffers[j]);
-         }
-
-         /* a screen's LUTs read once every pass has said which it
-          * reads, for its finalize only to upload */
-         if (     ds->tpl && i == ds->shader_preset->passes - 1
-               && !d3d10_own_luts_load(ds))
-         {
-            d3d10_deferred_state_free(ds, pass + 1);
+            d3d10_deferred_state_free(ds);
             deferred->state       = SHADER_LOAD_FAILED;
             deferred->driver_data = NULL;
             return false;
@@ -3580,7 +3703,19 @@ static bool d3d10_shader_load_step(void *data,
    if (deferred->state != SHADER_LOAD_COMPILING)
    {
       RARCH_LOG("[D3D10] Deferred: cancelled, cleaning up.\n");
-      d3d10_deferred_state_free(ds, pass);
+      d3d10_deferred_state_free(ds);
+      deferred->state       = SHADER_LOAD_FAILED;
+      deferred->driver_data = NULL;
+      return false;
+   }
+
+   /* Passes still compiling: the chain goes live once they are in */
+   if (retro_atomic_load_acquire_int(&ds->building))
+      return true;
+   /* the last of them may have failed since the check above */
+   if (retro_atomic_load_acquire_int(&ds->failed))
+   {
+      d3d10_deferred_state_free(ds);
       deferred->state       = SHADER_LOAD_FAILED;
       deferred->driver_data = NULL;
       return false;
@@ -3592,7 +3727,7 @@ static bool d3d10_shader_load_step(void *data,
    if (ds->tpl)
    {
       d3d10_own_finalize(d3d10, deferred, ds);
-      d3d10_deferred_state_free(ds, deferred->total_passes);
+      d3d10_deferred_state_free(ds);
       deferred->driver_data = NULL;
       return false;
    }
@@ -3608,10 +3743,10 @@ static bool d3d10_shader_load_step(void *data,
    d3d10_sensor_readers_sync(&d3d10->chain, &d3d10->sensor_readers);
 
    /* The LUTs the installed passes read */
-   if (!d3d10_load_luts(d3d10))
+   if (!d3d10_load_luts(d3d10, ds->luts))
    {
       d3d10_free_shader_preset(d3d10);
-      d3d10_deferred_state_free(ds, deferred->total_passes);
+      d3d10_deferred_state_free(ds);
       deferred->state       = SHADER_LOAD_FAILED;
       deferred->driver_data = NULL;
       return false;
@@ -3622,7 +3757,7 @@ static bool d3d10_shader_load_step(void *data,
    deferred->state = SHADER_LOAD_DONE;
    RARCH_LOG("[D3D10] Deferred: shader loaded successfully.\n");
 
-   free(ds);
+   d3d10_deferred_state_free(ds);
    deferred->driver_data = NULL;
    return false;
 #else
@@ -3768,7 +3903,7 @@ static bool d3d10_gfx_set_shader(void* data,
       }
    }
 
-   if (!d3d10_load_luts(d3d10))
+   if (!d3d10_load_luts(d3d10, NULL))
       goto error;
 
    d3d10->flags                |=  (D3D10_ST_FLAG_INIT_HISTORY
@@ -7537,9 +7672,13 @@ video_driver_t video_d3d10 = {
    false, /* max_geometry_in_place */
    false, /* views_images */
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
-   1u << RARCH_SHADER_SLANG /* screen_presets */
+   1u << RARCH_SHADER_SLANG, /* screen_presets */
+   0,    /* unpadded_tail_alignment */
+   true  /* shader_loads_away */
 #else
-   0    /* screen_presets */
+   0,    /* screen_presets */
+   0,    /* unpadded_tail_alignment */
+   false /* shader_loads_away */
 #endif
 };
 

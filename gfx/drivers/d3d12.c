@@ -5577,6 +5577,9 @@ static void d3d12_deferred_state_free(
    if (!ds)
       return;
 
+   /* to the builds not begun: there is no load to build for */
+   retro_atomic_store_release_int(&ds->failed, 1);
+
    if (ds->tpl)
    {
       d3d12_own_unref(d3d12, ds->tpl);
@@ -5695,7 +5698,9 @@ struct d3d12_build_task
 static void d3d12_build_task_handler(retro_task_t *task)
 {
    struct d3d12_build_task *b = (struct d3d12_build_task*)task->state;
-   d3d12_deferred_build_pass(b->device, b->root, b->heap, b->ds, b->pass);
+   /* a load that ended needs none of what is still queued */
+   if (!retro_atomic_load_acquire_int(&b->ds->failed))
+      d3d12_deferred_build_pass(b->device, b->root, b->heap, b->ds, b->pass);
    /* publishes the pass to the step that waits on building */
    retro_atomic_fetch_add_int(&b->ds->building, -1);
    Release(b->root);
@@ -6112,7 +6117,8 @@ static bool d3d12_shader_load_step(void *data,
    deferred->state = SHADER_LOAD_DONE;
    RARCH_LOG("[D3D12] Deferred: shader loaded successfully.\n");
 
-   d3d12_deferred_state_unref(ds);
+   /* with the decoded LUTs */
+   d3d12_deferred_state_free(d3d12, ds);
    deferred->driver_data = NULL;
    return false;
 #else
