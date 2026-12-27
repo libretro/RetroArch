@@ -13393,6 +13393,12 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
          enum rarch_shader_type type = video_shader_parse_type(shader_preset);
          if (     video.shader_later && shader_loads_away
                && (  (video_st->screen_presets & (1u << type))
+                  /* GLCore's, whose screens' own are slang */
+                  || (  type == RARCH_SHADER_GLSL
+                     && video_st->current_video_context.get_flags
+                     && BIT32_GET(video_st->current_video_context.get_flags(
+                           video_st->context_data),
+                        GFX_CTX_FLAGS_SHADERS_GLSL))
                   /* Direct3D 9's, which draws no screen's own */
                   || (  type == RARCH_SHADER_CG
                      && !video_st->current_video_context.get_flags)))

@@ -147,11 +147,20 @@ for threaded in false true; do
    say "$1threaded video $threaded: ended with $rc while loading" $?
 done
 }
-cases ""
+kinds() {
+   cases "$1"
+   # glcore loads the older presets too
+   if [ "$driver" = glcore ]; then
+      preset=test.glslp
+      cases "$1GLSL, "
+      preset=test.slangp
+   fi
+}
+kinds ""
 # a core that draws in a GL context of its own
 if [ "$driver" = glcore ] || [ "$driver" = gl ]; then
    export SHADER_START_HW="$driver"
-   cases "hardware core, "
+   kinds "hardware core, "
 fi
 if [ $failures != 0 ]; then
    for l in "$work"/*.log; do echo "--- $l"; tail -40 "$l"; done

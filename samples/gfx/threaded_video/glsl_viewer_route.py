@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile the shipping context capability blocks and deferred-load guard."""
+"""Compile the shipping context capability blocks and deferred-load routing."""
 import os
 from pathlib import Path
 import re
@@ -21,8 +21,8 @@ for name in contexts:
 
 source = (root / "gfx/drivers/gl3.c").read_text(encoding="utf-8")
 begin = source.index("static bool gl3_shader_load_begin(")
-end = source.index("   ds = (gl3_deferred_state_t*)calloc", begin)
-guard = source[begin:end] + "   (void)ds; return true;\n}\n"
+end = source.index("static bool gl3_shader_load_step(", begin)
+guard = source[begin:end]
 fixture = r'''
 #include <assert.h>
 #include <boolean.h>
@@ -32,38 +32,33 @@ fixture = r'''
 #define GFX_CTX_FLAGS_SHADERS_GLSL 0
 #define GFX_CTX_FLAGS_SHADERS_SLANG 1
 #define RARCH_SHADER_SLANG 1
+#define RARCH_SHADER_GLSL 2
 static const char *video_driver_get_ident(void) { return "glcore"; }
 #define string_is_equal(a,b) (!strcmp(a,b))
-typedef struct { struct { bool active; } chain; } gl3_t;
-struct video_shader { int passes; };
-typedef struct
-{
-   const char *preset_path;
-   unsigned type;
-   const struct video_shader *lent;
-} shader_load_deferred_t;
-typedef struct { int unused; } gl3_deferred_state_t;
-static int video_shader_parse_type(const char *p)
-{ return !strcmp(p,"test.slangp") ? RARCH_SHADER_SLANG : 0; }
+typedef struct { int unused; } gl3_t;
+typedef struct { unsigned type; } shader_load_deferred_t;
+#ifdef HAVE_GLSL
+static bool gl3_glsl_load_begin(gl3_t *gl, shader_load_deferred_t *d)
+{ (void)gl; return d->type == RARCH_SHADER_GLSL; }
+#endif
+#ifdef HAVE_SLANG
+static bool gl3_slang_load_begin(gl3_t *gl, shader_load_deferred_t *d)
+{ (void)gl; return d->type == RARCH_SHADER_SLANG; }
+#endif
 FUNCTIONS
 int main(void)
 {
-   gl3_t gl = {{false}};
-   struct video_shader preset = {1};
-   shader_load_deferred_t d = {"test.glslp", 0, NULL};
-   assert(!gl3_shader_load_begin(&gl,&d));
-   d.preset_path = "test.slangp";
-   assert(gl3_shader_load_begin(&gl,&d));
-   gl.chain.active = true;
-   assert(!gl3_shader_load_begin(&gl,&d));
-   assert(!gl3_shader_load_begin(NULL,&d));
-   /* A screen's preset routes by its parsed type, beside any chain */
-   d.preset_path = "test.glslp";
+   gl3_t gl = {0};
+   shader_load_deferred_t d;
+   /* Each kind goes to its own loader, where the build has that one */
+   d.type = RARCH_SHADER_GLSL;
+   assert(gl3_shader_load_begin(&gl,&d) == ((EXPECTED & 1) != 0));
    d.type = RARCH_SHADER_SLANG;
-   d.lent = &preset;
-   assert(gl3_shader_load_begin(&gl,&d));
+   assert(gl3_shader_load_begin(&gl,&d) == ((EXPECTED & 2) != 0));
    d.type = 0;
    assert(!gl3_shader_load_begin(&gl,&d));
+   d.type = RARCH_SHADER_SLANG;
+   assert(!gl3_shader_load_begin(NULL,&d));
 CONTEXT_CHECKS
    puts("PASS GLSL/Slang context capabilities and loader routing");
    return 0;

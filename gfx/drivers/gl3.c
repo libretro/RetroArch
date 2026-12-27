@@ -218,6 +218,31 @@ struct gl3_effect
 };
 #endif
 
+/* Render chain for non-Slang shaders only. */
+struct gl3_glsl_chain
+{
+   const shader_backend_t *shader;
+   void *shader_data;
+   unsigned num_fbo_passes;
+   unsigned num_prev_textures;
+   GLuint fbo_feedback;
+   unsigned fbo_feedback_pass;
+   GLuint fbo_feedback_texture;
+   GLuint fbo[GFX_MAX_SHADERS];
+   GLuint fbo_texture[GFX_MAX_SHADERS];
+   struct video_fbo_rect fbo_rect[GFX_MAX_SHADERS];
+   struct gfx_fbo_scale fbo_scale[GFX_MAX_SHADERS];
+   struct video_tex_info tex_info;
+   struct video_tex_info prev_info[GFX_MAX_TEXTURES];
+   struct video_coords coords;
+   const float *vertex_ptr;
+   bool active;
+   bool mipmap_active;
+   bool fp_fbo_supported;
+   bool srgb_fbo_supported;
+   bool force_srgb_disable;
+};
+
 typedef struct gl3
 {
    gl_media_pool_t *media_pool;
@@ -249,7 +274,7 @@ typedef struct gl3
    gl3_filter_chain_t *filter_chain;
    gl3_filter_chain_t *filter_chain_default;
    gl3_filter_chain_t *media_shader_chain;
-#if defined(HAVE_SLANG) && defined(HAVE_THREADS)
+#if (defined(HAVE_SLANG) || defined(HAVE_GLSL)) && defined(HAVE_THREADS)
    /* A context of the window's share group that a preset's passes are
     * built in, on a task's thread; made with the first preset */
    gfx_ctx_shared_context_t load_ctx;
@@ -421,30 +446,7 @@ typedef struct gl3
    /* Sampled by a quad drawn with no texture: solid colour */
    GLuint white_texture;
 
-   /* Render chain for non-Slang shaders only. */
-   struct
-   {
-      const shader_backend_t *shader;
-      void *shader_data;
-      unsigned num_fbo_passes;
-      unsigned num_prev_textures;
-      GLuint fbo_feedback;
-      unsigned fbo_feedback_pass;
-      GLuint fbo_feedback_texture;
-      GLuint fbo[GFX_MAX_SHADERS];
-      GLuint fbo_texture[GFX_MAX_SHADERS];
-      struct video_fbo_rect fbo_rect[GFX_MAX_SHADERS];
-      struct gfx_fbo_scale fbo_scale[GFX_MAX_SHADERS];
-      struct video_tex_info tex_info;
-      struct video_tex_info prev_info[GFX_MAX_TEXTURES];
-      struct video_coords coords;
-      const float *vertex_ptr;
-      bool active;
-      bool mipmap_active;
-      bool fp_fbo_supported;
-      bool srgb_fbo_supported;
-      bool force_srgb_disable;
-   } chain;
+   struct gl3_glsl_chain chain;
 
 #ifdef HAVE_SLANG
    struct
@@ -2835,6 +2837,27 @@ static void gl3_deinit_hw_render(gl3_t *gl)
    gl->flags &= ~GL3_FLAG_HW_RENDER_ENABLE;
 }
 
+/* @chain's preset and the targets of its passes, let go */
+static void gl3_glsl_chain_drop(struct gl3_glsl_chain *chain)
+{
+   if (chain->shader)
+      chain->shader->deinit(chain->shader_data);
+   if (chain->num_fbo_passes)
+   {
+      glDeleteFramebuffers(chain->num_fbo_passes, chain->fbo);
+      glDeleteTextures(chain->num_fbo_passes, chain->fbo_texture);
+   }
+   if (chain->fbo_feedback)
+      glDeleteFramebuffers(1, &chain->fbo_feedback);
+   if (chain->fbo_feedback_texture)
+      glDeleteTextures(1, &chain->fbo_feedback_texture);
+   chain->shader               = NULL;
+   chain->shader_data          = NULL;
+   chain->num_fbo_passes       = 0;
+   chain->fbo_feedback         = 0;
+   chain->fbo_feedback_texture = 0;
+}
+
 static void gl3_destroy_resources(gl3_t *gl)
 {
    int i;
@@ -2886,31 +2909,7 @@ static void gl3_destroy_resources(gl3_t *gl)
    gl3_media_shader_free(&gl->media_legacy_shader);
 #endif
    gl_media_pool_free(&gl->media_pool);
-   if (gl->chain.shader)
-   {
-      gl->chain.shader->deinit(gl->chain.shader_data);
-      gl->chain.shader      = NULL;
-      gl->chain.shader_data = NULL;
-   }
-
-   if (gl->chain.num_fbo_passes)
-   {
-      glDeleteFramebuffers(gl->chain.num_fbo_passes, gl->chain.fbo);
-      glDeleteTextures(gl->chain.num_fbo_passes, gl->chain.fbo_texture);
-      gl->chain.num_fbo_passes = 0;
-   }
-
-   if (gl->chain.fbo_feedback)
-   {
-      glDeleteFramebuffers(1, &gl->chain.fbo_feedback);
-      gl->chain.fbo_feedback = 0;
-   }
-
-   if (gl->chain.fbo_feedback_texture)
-   {
-      glDeleteTextures(1, &gl->chain.fbo_feedback_texture);
-      gl->chain.fbo_feedback_texture = 0;
-   }
+   gl3_glsl_chain_drop(&gl->chain);
 
    /* Nothing was made on a context that never came up, and on the
     * null context there are no GL entry points to call. */
@@ -4271,7 +4270,7 @@ static bool gl3_init_filter_chain_with_path(gl3_t *gl,
       init_data.shader                  = NULL;
       init_data.shader_data             = NULL;
       init_data.data                    = gl;
-      init_data.path                    = shader_path;
+      init_data.path                    = later ? NULL : shader_path;
 
       if (gl3_shader_driver_init(&init_data))
       {
@@ -4296,7 +4295,7 @@ static bool gl3_init_filter_chain_with_path(gl3_t *gl,
    }
 }
 
-#if defined(HAVE_SLANG) && defined(HAVE_THREADS)
+#if (defined(HAVE_SLANG) || defined(HAVE_GLSL)) && defined(HAVE_THREADS)
 static bool gl3_load_ctx_get(gl3_t *gl);
 #endif
 
@@ -4304,11 +4303,15 @@ static bool gl3_init_filter_chain(gl3_t *gl)
 {
    const char *path = video_shader_get_current_shader_preset();
    bool later       = false;
-#if defined(HAVE_SLANG) && defined(HAVE_THREADS)
+#if (defined(HAVE_SLANG) || defined(HAVE_GLSL)) && defined(HAVE_THREADS)
    /* The frontend loads one that is left, beside the frames */
-   later            = gl->video_info.shader_later && path && *path
-      && video_shader_parse_type(path) == RARCH_SHADER_SLANG
-      && gl3_load_ctx_get(gl);
+   if (gl->video_info.shader_later && path && *path)
+   {
+      enum rarch_shader_type type = video_shader_parse_type(path);
+      later = (type == RARCH_SHADER_SLANG || type == RARCH_SHADER_GLSL)
+         && gl3_get_fallback_shader_type(type) == type
+         && gl3_load_ctx_get(gl);
+   }
 #endif
    return gl3_init_filter_chain_with_path(gl, path, later);
 }
@@ -5164,7 +5167,7 @@ static void gl3_free(void *data)
    gl_sw_fb_free(gl->frame_mem, &gl->sw_fb);
    gl_frame_mem_destroy(&gl->frame_mem);
 #endif
-#if defined(HAVE_SLANG) && defined(HAVE_THREADS)
+#if (defined(HAVE_SLANG) || defined(HAVE_GLSL)) && defined(HAVE_THREADS)
    if (gl->load_ctx_ready)
       gl->ctx_driver->shared_context_free(&gl->load_ctx);
 #endif
@@ -5256,8 +5259,167 @@ static bool gl3_suppress_screensaver(void *data, bool enable)
    return false;
 }
 
-#ifdef HAVE_SLANG
 /* ---- Deferred (per-frame) shader loading for GL Core ---- */
+
+#if (defined(HAVE_SLANG) || defined(HAVE_GLSL)) && defined(HAVE_THREADS)
+/* Whether a preset can be built beside the frames: it takes a task's
+ * thread and a context driver that makes shared contexts. On the thread
+ * that draws, with the window's context current. */
+static bool gl3_load_ctx_get(gl3_t *gl)
+{
+   const gfx_ctx_driver_t *ctx = gl->ctx_driver;
+   if (gl->load_ctx_ready)
+      return task_queue_is_threaded();
+   if (     gl->load_ctx_refused
+         || !task_queue_is_threaded()
+         || !ctx->shared_context_new
+         || !ctx->shared_context_bind
+         || !ctx->shared_context_free)
+      return false;
+   gl->load_ctx_ready   = ctx->shared_context_new(gl->ctx_data,
+         &gl->load_ctx);
+   gl->load_ctx_refused = !gl->load_ctx_ready;
+   if (gl->load_ctx_refused)
+      RARCH_WARN("[GLCore] No shared context: presets are built between frames.\n");
+   return gl->load_ctx_ready;
+}
+#endif
+
+#ifdef HAVE_GLSL
+/* A GLSL preset built beside the one on screen: by a task in a context
+ * of its own where there is one, a step between frames otherwise */
+typedef struct gl3_glsl_load
+{
+   void     *build;    /* a gl_glsl_backend instance */
+#ifdef HAVE_THREADS
+   uintptr_t drawer;   /* the thread that draws, which ends it */
+#endif
+   bool      away;
+   bool      failed;
+   struct gl3_glsl_chain old; /* the one on screen, while its follower
+                               * gets its targets */
+} gl3_glsl_load_t;
+
+static bool gl3_glsl_load_begin(gl3_t *gl, shader_load_deferred_t *d)
+{
+   gl3_glsl_load_t *ld;
+
+   /* A screen's own preset is slang alone here */
+   if (     d->lent
+         || gl3_get_fallback_shader_type(RARCH_SHADER_GLSL)
+            != RARCH_SHADER_GLSL
+         || !(ld = (gl3_glsl_load_t*)calloc(1, sizeof(*ld))))
+      return false;
+   if (!(ld->build = gl_glsl_load_begin(d->preset_path, NULL)))
+   {
+      free(ld);
+      return false;
+   }
+   d->total_passes    = gl_glsl_load_steps(ld->build);
+#ifdef HAVE_THREADS
+   ld->drawer         = sthread_get_current_thread_id();
+   if (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
+      gl->ctx_driver->bind_hw_render(gl->ctx_data, false);
+   ld->away           = gl3_load_ctx_get(gl);
+   if (     (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
+         && !gl3_core_context_is_mains(gl))
+      gl->ctx_driver->bind_hw_render(gl->ctx_data, true);
+   d->step_any_thread = ld->away;
+#endif
+   d->driver_data     = ld;
+   RARCH_LOG("[GLCore] Deferred: loading \"%s\" %s.\n", d->preset_path,
+         ld->away ? "beside the frames" : "between frames");
+   return true;
+}
+
+/* The built preset in the place of the one on screen, which stays when
+ * the new one's targets cannot be made */
+static bool gl3_glsl_load_finalize(gl3_t *gl, gl3_glsl_load_t *ld)
+{
+   ld->old               = gl->chain;
+   gl->chain.shader      = &gl_glsl_backend;
+   gl->chain.shader_data = ld->build;
+   if (!gl3_create_fbo_targets(gl))
+   {
+      gl->chain          = ld->old;
+      return false;
+   }
+   ld->build             = NULL;
+   gl3_media_shader_free(&gl->media_legacy_shader);
+   gl3_glsl_chain_drop(&ld->old);
+#ifdef HAVE_SLANG
+   if (gl->filter_chain)
+      gl3_filter_chain_free(gl->filter_chain);
+   gl->filter_chain      = NULL;
+   gl3_views_set_preset(gl, NULL);
+#else
+   gl3_publish_flags(gl);
+#endif
+   return true;
+}
+
+static bool gl3_glsl_load_step(gl3_t *gl, shader_load_deferred_t *d)
+{
+   gl3_glsl_load_t *ld = (gl3_glsl_load_t*)d->driver_data;
+   bool more           = false;
+   bool ok             = false;
+
+#ifdef HAVE_THREADS
+   if (     ld->away && d->current_pass < d->total_passes
+         && sthread_get_current_thread_id() != ld->drawer)
+   {
+      const gfx_ctx_driver_t *ctx = gl->ctx_driver;
+      if (!ctx->shared_context_bind(&gl->load_ctx, true))
+      {
+         RARCH_ERR("[GLCore] Deferred: the shared context could not be bound.\n");
+         ld->failed      = true;
+         d->current_pass = d->total_passes;
+         return true;
+      }
+      /* A failure is left to the last step, on the thread that draws */
+      if (gl_glsl_load_step(ld->build, d->current_pass))
+         d->current_pass++;
+      else
+      {
+         ld->failed      = true;
+         d->current_pass = d->total_passes;
+      }
+      /* The window's context sees the objects once these are through */
+      if (d->current_pass == d->total_passes)
+         glFinish();
+      ctx->shared_context_bind(&gl->load_ctx, false);
+      return true;
+   }
+#endif
+
+   if (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
+      gl->ctx_driver->bind_hw_render(gl->ctx_data, false);
+
+   if (d->state == SHADER_LOAD_COMPILING && !ld->failed)
+   {
+      if (d->current_pass == d->total_passes)
+         ok = gl3_glsl_load_finalize(gl, ld);
+      else if ((more = gl_glsl_load_step(ld->build, d->current_pass)))
+         d->current_pass++;
+   }
+
+   if (!more)
+   {
+      if (ld->build)
+         gl_glsl_backend.deinit(ld->build);
+      free(ld);
+      d->driver_data = NULL;
+      d->state       = ok ? SHADER_LOAD_DONE : SHADER_LOAD_FAILED;
+   }
+   glBindFramebuffer(GL_FRAMEBUFFER, 0);
+   if (     (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
+         && !gl3_core_context_is_mains(gl))
+      gl->ctx_driver->bind_hw_render(gl->ctx_data, true);
+   return more;
+}
+#endif
+
+#ifdef HAVE_SLANG
 
 typedef struct gl3_deferred_state
 {
@@ -5317,28 +5479,6 @@ static void gl3_views_own_finalize(gl3_t *gl,
 }
 
 #ifdef HAVE_THREADS
-/* Whether a preset can be built beside the frames: it takes a task's
- * thread and a context driver that makes shared contexts. On the thread
- * that draws, with the window's context current. */
-static bool gl3_load_ctx_get(gl3_t *gl)
-{
-   const gfx_ctx_driver_t *ctx = gl->ctx_driver;
-   if (gl->load_ctx_ready)
-      return task_queue_is_threaded();
-   if (     gl->load_ctx_refused
-         || !task_queue_is_threaded()
-         || !ctx->shared_context_new
-         || !ctx->shared_context_bind
-         || !ctx->shared_context_free)
-      return false;
-   gl->load_ctx_ready   = ctx->shared_context_new(gl->ctx_data,
-         &gl->load_ctx);
-   gl->load_ctx_refused = !gl->load_ctx_ready;
-   if (gl->load_ctx_refused)
-      RARCH_WARN("[GLCore] No shared context: presets are built between frames.\n");
-   return gl->load_ctx_ready;
-}
-
 /* Pass @pass of @deferred on a task's thread. A failure is left to the
  * finalizing step, on the thread that draws. */
 static void gl3_shader_load_away(gl3_t *gl,
@@ -5371,20 +5511,14 @@ static void gl3_shader_load_away(gl3_t *gl,
 }
 #endif
 
-static bool gl3_shader_load_begin(void *data,
+static bool gl3_slang_load_begin(gl3_t *gl,
       shader_load_deferred_t *deferred)
 {
-   gl3_t *gl = (gl3_t *)data;
    gl3_deferred_state_t *ds;
 
-   /* Legacy GLSL loads synchronously; its program/target ownership must
-    * also be retired by set_shader when switching back to Slang. A
-    * screen's preset was parsed by the frontend. */
-   if (!gl || (deferred->lent
-            ? deferred->type != RARCH_SHADER_SLANG
-            : (gl->chain.active
-               || video_shader_parse_type(deferred->preset_path)
-               != RARCH_SHADER_SLANG)))
+   if (     deferred->type != RARCH_SHADER_SLANG
+         || gl3_get_fallback_shader_type(RARCH_SHADER_SLANG)
+            != RARCH_SHADER_SLANG)
       return false;
 
    ds = (gl3_deferred_state_t*)calloc(1, sizeof(*ds));
@@ -5468,18 +5602,11 @@ static bool gl3_shader_load_begin(void *data,
    return true;
 }
 
-static bool gl3_shader_load_step(void *data,
+static bool gl3_slang_load_step(gl3_t *gl,
       shader_load_deferred_t *deferred)
 {
-   gl3_t *gl                = (gl3_t *)data;
    gl3_deferred_state_t *ds = (gl3_deferred_state_t*)deferred->driver_data;
    unsigned pass            = deferred->current_pass;
-
-   if (!gl || !ds)
-   {
-      deferred->state = SHADER_LOAD_FAILED;
-      return false;
-   }
 
 #ifdef HAVE_THREADS
    if (     ds->away && pass < deferred->total_passes
@@ -5563,6 +5690,11 @@ static bool gl3_shader_load_step(void *data,
       /* Tear down old chain */
       if (ds->old_chain)
          gl3_filter_chain_free(ds->old_chain);
+#ifdef HAVE_GLSL
+      gl3_media_shader_free(&gl->media_legacy_shader);
+#endif
+      gl3_glsl_chain_drop(&gl->chain);
+      gl->chain.active = false;
 
       /* Swap in the new chain */
       gl->filter_chain = ds->new_chain;
@@ -5594,6 +5726,45 @@ cleanup:
 }
 #endif /* HAVE_SLANG */
 
+#if defined(HAVE_SLANG) || defined(HAVE_GLSL)
+static bool gl3_shader_load_begin(void *data,
+      shader_load_deferred_t *deferred)
+{
+   gl3_t *gl = (gl3_t*)data;
+   if (!gl)
+      return false;
+#ifdef HAVE_GLSL
+   if (deferred->type == RARCH_SHADER_GLSL)
+      return gl3_glsl_load_begin(gl, deferred);
+#endif
+#ifdef HAVE_SLANG
+   return gl3_slang_load_begin(gl, deferred);
+#else
+   return false;
+#endif
+}
+
+static bool gl3_shader_load_step(void *data,
+      shader_load_deferred_t *deferred)
+{
+   gl3_t *gl = (gl3_t*)data;
+   if (!gl || !deferred->driver_data)
+   {
+      deferred->state = SHADER_LOAD_FAILED;
+      return false;
+   }
+#ifdef HAVE_GLSL
+   if (deferred->type == RARCH_SHADER_GLSL)
+      return gl3_glsl_load_step(gl, deferred);
+#endif
+#ifdef HAVE_SLANG
+   return gl3_slang_load_step(gl, deferred);
+#else
+   return false;
+#endif
+}
+#endif
+
 static bool gl3_set_shader(void *data,
       enum rarch_shader_type type, const char *path)
 {
@@ -5624,26 +5795,7 @@ static bool gl3_set_shader(void *data,
 #ifdef HAVE_GLSL
    gl3_media_shader_free(&gl->media_legacy_shader);
 #endif
-   if (gl->chain.shader)
-      gl->chain.shader->deinit(gl->chain.shader_data);
-
-   if (gl->chain.num_fbo_passes)
-   {
-      glDeleteFramebuffers(gl->chain.num_fbo_passes, gl->chain.fbo);
-      glDeleteTextures(gl->chain.num_fbo_passes, gl->chain.fbo_texture);
-   }
-
-   if (gl->chain.fbo_feedback)
-   {
-      glDeleteFramebuffers(1, &gl->chain.fbo_feedback);
-      gl->chain.fbo_feedback = 0;
-   }
-
-   if (gl->chain.fbo_feedback_texture)
-   {
-      glDeleteTextures(1, &gl->chain.fbo_feedback_texture);
-      gl->chain.fbo_feedback_texture = 0;
-   }
+   gl3_glsl_chain_drop(&gl->chain);
 
    ok = gl3_init_filter_chain_with_path(gl, path, false);
 #ifdef HAVE_SLANG
@@ -12563,7 +12715,7 @@ video_driver_t video_gl3 = {
 #endif
    gl3_get_poke_interface,
    gl3_wrap_type_to_enum,
-#ifdef HAVE_SLANG
+#if defined(HAVE_SLANG) || defined(HAVE_GLSL)
    gl3_shader_load_begin,
    gl3_shader_load_step,
 #else
@@ -12592,7 +12744,7 @@ video_driver_t video_gl3 = {
    0,   /* screen_presets */
 #endif
    0,   /* unpadded_tail_alignment */
-#if defined(HAVE_SLANG) && defined(HAVE_THREADS)
+#if (defined(HAVE_SLANG) || defined(HAVE_GLSL)) && defined(HAVE_THREADS)
    true /* shader_loads_away, when its context driver can */
 #else
    false /* shader_loads_away */
