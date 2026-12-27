@@ -490,6 +490,22 @@ static void test_pool_boundary(void)
          || !gtm_pool_add(idx, "c", 1) || idx->pool->next != first
          || idx->pool->used != 2)
       goto fail;
+   /* The main key fits here alone. Both non-suffix strings must move
+    * with it so the offsets remain valid after the block changes. */
+   {
+      struct gtm_parse parsed;
+      struct gtm_rec rec;
+      static const char stem[] = "Game II (Zulu Soft) (Alpha Soft)";
+      gtm_parse_stem(&parsed, stem, sizeof(stem) - 1);
+      first = idx->pool;
+      first->used = GTM_POOL_BLOCK - parsed.key_len - 1;
+      if (!gtm_store_keys(idx, &rec, &parsed) || idx->pool->next != first
+            || rec.key != (const char*)(idx->pool + 1)
+            || strcmp(rec.key, parsed.key)
+            || strcmp(GTM_LOOSE(&rec), parsed.loose)
+            || strcmp(GTM_IDENT(&rec), gtm_identity_key(&parsed)))
+         goto fail;
+   }
    gfx_thumbnail_match_index_free(idx);
    return;
 fail:
@@ -539,8 +555,8 @@ static void test_shared_stems(void)
          || idx->count != 257 || GTM_TYPES(idx->recs) != 1
          || GTM_TYPES(&idx->recs[256]) != 6
          || idx->recs[0].key != idx->recs[256].key
-         || idx->recs[0].loose != idx->recs[256].loose
-         || idx->recs[0].ident != idx->recs[256].ident)
+         || GTM_LOOSE(&idx->recs[0]) != GTM_LOOSE(&idx->recs[256])
+         || GTM_IDENT(&idx->recs[0]) != GTM_IDENT(&idx->recs[256]))
       goto fail;
    gfx_thumbnail_match_index_finalize(idx);
    if (gfx_thumbnail_match_find(idx, "Game II (Zulu Soft) (USA)", &found)
@@ -597,12 +613,12 @@ static void test_single(void)
          size_t used = strlen(names[i]) + 1 + p->key_len + 1
                + (shared ? 0 : p->loose_len + 1)
                + (p->ident_len && !suffix ? p->ident_len + 1 : 0);
-         if ((r->key + offset == r->loose) != shared
+         if ((r->key + offset == GTM_LOOSE(r)) != shared
                || (idx->pool != NULL) != (used > sizeof(idx->inline_text))
                || idx->inline_used + (idx->pool ? idx->pool->used : 0) != used
-               || (suffix && r->ident != r->key + (p->key_len - p->ident_len))
-               || strcmp(r->key, p->key) || strcmp(r->loose, p->loose)
-               || strcmp(r->ident, gtm_identity_key(p)))
+               || (suffix && GTM_IDENT(r) != r->key + (p->key_len - p->ident_len))
+               || strcmp(r->key, p->key) || strcmp(GTM_LOOSE(r), p->loose)
+               || strcmp(GTM_IDENT(r), gtm_identity_key(p)))
          {
             printf("[FAIL] pooled matching keys for %s\n", names[i]);
             failures++;
