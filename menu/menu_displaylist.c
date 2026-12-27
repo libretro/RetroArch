@@ -17900,7 +17900,7 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_MATERIALUI_CUTIE_HIGHLIGHT,                   PARSE_ONLY_UINT,   false},
                {MENU_ENUM_LABEL_RGUI_MENU_COLOR_THEME,                        PARSE_ONLY_UINT,   true},
                {MENU_ENUM_LABEL_RGUI_MENU_THEME_PRESET,                       PARSE_ONLY_PATH,   false},
-#ifndef RARCH_MOBILE
+#if !defined(RARCH_MOBILE) && !defined(VITA)
                {MENU_ENUM_LABEL_MENU_PIX16_WIDESCREEN,                        PARSE_ONLY_BOOL,   true},
 #endif
                {MENU_ENUM_LABEL_MENU_PIX16_BOOT_SCREEN,                       PARSE_ONLY_BOOL,   true},

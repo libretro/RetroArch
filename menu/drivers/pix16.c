@@ -2623,10 +2623,14 @@ static void pix16_load_settings(pix16_t *pix)
    /* Do not move the targets under the finger on the first tap. */
    bool touch = (menu->input_state.pointer.flags & MENU_INP_PTR_FLG_PRESSED)
          ? pix->touch_guide : menu_button_touch_only(menu);
+#ifdef VITA
+   pix->wide_cfg = true; /* the panel is 16:9 */
+#else
    pix->wide_cfg = settings && settings->bools.menu_pix16_widescreen;
+#endif
    pix->reduced_motion = settings && settings->bools.menu_pix16_reduced_motion;
    pix->start_enabled = settings && settings->bools.menu_pix16_start_screen;
-#ifdef RARCH_MOBILE
+#if defined(RARCH_MOBILE) || defined(VITA)
    pix->screen_asked = true; /* the display chooses the layout */
 #else
    pix->screen_asked  = settings && settings->bools.menu_pix16_screen_asked;
