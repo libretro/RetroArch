@@ -16,6 +16,7 @@
 #include <retro_timers.h>
 #include "../../../input/remote_retropad_sender.h"
 #include "../../../input/remote_retropad_hold.h"
+#include "../../../input/remote_retropad_bar.h"
 /* Let the OS choose a free control port, even when a real receiver runs. */
 static uint16_t test_control_port;
 #define REMOTE_PAD_LAN_PORT test_control_port
@@ -192,6 +193,54 @@ static unsigned frames_of(int device, int id, int state, unsigned from,
 }
 
 /* A separate control socket, a virtual clock, and no broadcast. */
+static void test_toolbar(void)
+{
+   struct remote_bar bar = {0};
+   unsigned chord = (1u << RETRO_DEVICE_ID_JOYPAD_L3) | (1u << RETRO_DEVICE_ID_JOYPAD_R3);
+   int i, orientation;
+   for (orientation = 0; orientation < 2; orientation++)
+   {
+      int w = orientation ? 640 : 1080;
+      int h = orientation ? 1080 : 640;
+      struct remote_bar_rect r = remote_bar_bounds(w, h, 1);
+      CHECK(remote_bar_hit(w, h, 0, w / 2, r.y + 1) == REMOTE_BAR_HANDLE,
+            "collapsed handle");
+      CHECK(!remote_bar_hit(w, h, 1, r.x + 5 * r.w, r.y), "outside toolbar");
+      for (i = 0; i < 5; i++)
+         CHECK(remote_bar_hit(w, h, 1, r.x + i * r.w + r.w / 2,
+               r.y + r.h / 2) == i + 1, "hit toolbar item %d", i);
+   }
+   CHECK(!remote_bar_pointer(&bar, 1, 0, 1)
+         && !remote_bar_pointer(&bar, 1, REMOTE_BAR_EXIT, 2),
+         "gameplay drag stays on pad");
+   remote_bar_pointer(&bar, 0, 0, 3);
+   CHECK(remote_bar_pointer(&bar, 1, REMOTE_BAR_EXIT, 4)
+         && remote_bar_pointer(&bar, 2, 0, 5)
+         && remote_bar_pointer(&bar, 0, 0, 6) && !bar.action,
+         "second finger cancels and consumes toolbar tap");
+   remote_bar_pointer(&bar, 1, REMOTE_BAR_NEXT, 7);
+   remote_bar_pointer(&bar, 1, REMOTE_BAR_AUTO, 8);
+   remote_bar_pointer(&bar, 0, 0, 9);
+   CHECK(!bar.action, "drag cancels tap");
+   remote_bar_pointer(&bar, 1, REMOTE_BAR_NEXT, 10);
+   CHECK(!bar.action, "wait for release");
+   remote_bar_pointer(&bar, 0, 0, 11);
+   CHECK(bar.action == REMOTE_BAR_NEXT, "tap selects next layout");
+   bar.action = 0;
+   remote_bar_keys(&bar, chord, false, 100);
+   CHECK(!bar.navigating, "short chord stays in gameplay");
+   remote_bar_keys(&bar, chord, false, 600100);
+   CHECK(bar.navigating && bar.focus == REMOTE_BAR_NEXT, "open with both sticks");
+   remote_bar_keys(&bar, 1u << RETRO_DEVICE_ID_JOYPAD_RIGHT, false, 600200);
+   remote_bar_keys(&bar, 1u << RETRO_DEVICE_ID_JOYPAD_RIGHT, false, 600300);
+   remote_bar_keys(&bar, 1u << RETRO_DEVICE_ID_JOYPAD_B, true, 600400);
+   CHECK(bar.action == REMOTE_BAR_AUTO, "one step per press, swapped confirm");
+   remote_bar_keys(&bar, 1u << RETRO_DEVICE_ID_JOYPAD_B, true, 4600400);
+   CHECK(!bar.until && !bar.navigating && bar.drain, "timeout waits for release");
+   remote_bar_keys(&bar, 0, true, 4600500);
+   CHECK(!bar.drain, "resume on neutral");
+}
+
 static void test_exit_hold(void)
 {
    struct remote_pad_hold hold = {0};
@@ -368,6 +417,7 @@ int main(void)
    freeaddrinfo_retro((struct addrinfo*)addr);
    snprintf(port_text, sizeof(port_text), "%u", port);
 
+   test_toolbar();
    test_exit_hold();
    test_heartbeat(port);
    test_frontend(port);

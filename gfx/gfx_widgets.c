@@ -34,6 +34,7 @@
 
 #include "gfx_display.h"
 #include "gfx_widgets.h"
+#include "../input/remote_retropad_bar.h"
 #include "font_driver.h"
 #if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
 #include "common/win32_common.h"
@@ -2289,6 +2290,8 @@ bool gfx_widgets_visible(void *data)
       return false;
 #endif
 
+   if (video_info->remote_pad_bar)
+      return true;
    if (notifications_hidden)
       return false;
    if (video_info->widget_volume_preview || video_info->widget_core_message_placing
@@ -2324,6 +2327,64 @@ bool gfx_widgets_visible(void *data)
       return true;
 
    return false;
+}
+
+static void gfx_widgets_remote_pad(video_frame_info_t *info,
+      gfx_display_t *disp, gfx_widget_font_data_t *font)
+{
+   unsigned state = info->remote_pad_bar;
+   unsigned status = state & REMOTE_BAR_STATUS_MASK;
+   unsigned focus = state >> REMOTE_BAR_FOCUS_SHIFT;
+   bool open = (state & REMOTE_BAR_OPEN) != 0;
+   struct remote_bar_rect r = remote_bar_bounds(VIDEO_SCALE_W(info->dims),
+         VIDEO_SCALE_H(info->dims), open);
+   static float dark[16] = COLOR_HEX_TO_FLOAT(0x101923, 0.94f);
+   static float selected[16] = COLOR_HEX_TO_FLOAT(0x245e86, 1.0f);
+   static float green[16] = COLOR_HEX_TO_FLOAT(0x46dfab, 1.0f);
+   static float amber[16] = COLOR_HEX_TO_FLOAT(0xffbf55, 1.0f);
+   static float red[16] = COLOR_HEX_TO_FLOAT(0xff6868, 1.0f);
+   unsigned i;
+   int line = r.h / 12 + 1;
+   int width = open ? 5 * r.w : r.w;
+   if (r.h < 4)
+      return;
+   gfx_display_draw_quad(disp, info->userdata, info->dims, r.x, r.y,
+         VIDEO_SCALE_PACK(width, r.h), info->dims, dark, NULL);
+   if (open && focus)
+      gfx_display_draw_quad(disp, info->userdata, info->dims,
+            r.x + (focus - 1) * r.w, r.y, VIDEO_SCALE_PACK(r.w, r.h),
+            info->dims, selected, NULL);
+   gfx_display_draw_quad(disp, info->userdata, info->dims, r.x, r.y + r.h - line,
+         VIDEO_SCALE_PACK(width, line), info->dims,
+         status == REMOTE_BAR_CONNECTED ? green :
+         status == REMOTE_BAR_LOST ? red : amber, NULL);
+   if (!open)
+   {
+      static float white[16] = COLOR_HEX_TO_FLOAT(0xe4efff, 1.0f);
+      int dot = r.h / 6 + 1;
+      for (i = 0; i < 3; i++)
+         gfx_display_draw_quad(disp, info->userdata, info->dims,
+               r.x + (r.w - dot) / 2 + ((int)i - 1) * dot * 2,
+               r.y + (r.h - line - dot) / 2, VIDEO_SCALE_PACK(dot, dot),
+               info->dims, white, NULL);
+      return;
+   }
+   for (i = 0; i < 5; i++)
+   {
+      const char *label = i == 0 ? "<" : i == 1 ? ">" :
+            msg_hash_to_str(i == 2 ? MENU_ENUM_LABEL_VALUE_AUTO :
+                  i == 3 ? MSG_REMOTE_PAD_EDIT : MSG_REMOTE_PAD_EXIT);
+      size_t len = strlen(label);
+      int pixels = font_driver_get_message_width(font->font, label, len, 1.0f);
+      float scale = pixels > r.w * 0.88f ? r.w * 0.88f / pixels : 1.0f;
+      if (font->line_height * scale > r.h * 0.65f)
+         scale = r.h * 0.65f / font->line_height;
+      gfx_display_draw_text_len(font->font, label, len,
+            r.x + (i + 0.5f) * r.w, r.y + (r.h - line) * 0.5f
+            + font->line_centre_offset * scale, info->dims,
+            0xffffffff, TEXT_ALIGN_CENTER, scale, false, 0.0f, true);
+      font->usage_count++;
+   }
 }
 
 static void gfx_widgets_frame_state(void *data)
@@ -2386,7 +2447,7 @@ static void gfx_widgets_frame_state(void *data)
       return;
 #endif
    /* If notifications are hidden, draw nothing */
-   if (notifications_hidden)
+   if (notifications_hidden && !video_info->remote_pad_bar)
       return;
 
    if (video_st->current_video && video_st->current_video->set_viewport)
@@ -2414,6 +2475,9 @@ static void gfx_widgets_frame_state(void *data)
    p_dispwidget->gfx_widget_fonts.bold.usage_count                            = 0;
    p_dispwidget->gfx_widget_fonts.msg_queue.raster_block.carr.coords.vertices = 0;
    p_dispwidget->gfx_widget_fonts.msg_queue.usage_count                       = 0;
+
+   if (notifications_hidden)
+      goto remote_controls;
 
 #ifdef HAVE_TRANSLATE
    /* AI Service overlay */
@@ -2676,6 +2740,10 @@ static void gfx_widgets_frame_state(void *data)
       }
 
    }
+
+remote_controls:
+   if (video_info->remote_pad_bar)
+      gfx_widgets_remote_pad(video_info, p_disp, &p_dispwidget->gfx_widget_fonts.regular);
 
    /* Ensure all text is flushed */
    gfx_widgets_flush_text(video_info->dims,

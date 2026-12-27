@@ -1044,6 +1044,21 @@ static struct remote_pad_sender remote_pad;
 static struct remote_pad_link remote_pad_status;
 #ifdef HAVE_OVERLAY
 #include "remote_retropad_hold.h"
+#ifdef HAVE_GFX_WIDGETS
+#include "remote_retropad_bar.h"
+#include "../gfx/gfx_widgets.h"
+#include "../menu/menu_cbs.h"
+static struct remote_bar remote_toolbar;
+
+uint8_t input_remote_pad_bar(void)
+{
+   unsigned focus = remote_toolbar.navigating ? remote_toolbar.focus : remote_toolbar.pressed;
+   unsigned status = remote_pad_status.connected ? REMOTE_BAR_CONNECTED :
+         remote_pad_status.last ? REMOTE_BAR_LOST : REMOTE_BAR_WAITING;
+   return status | (remote_toolbar.until ?
+         REMOTE_BAR_OPEN | (focus << REMOTE_BAR_FOCUS_SHIFT) : 0);
+}
+#endif
 static struct remote_pad_hold remote_pad_exit;
 static const char *remote_pad_auto_path = OVERLAY_V2_BUILTIN_PATH;
 #endif
@@ -8199,6 +8214,33 @@ INPUT_NOINLINE static void input_poll_overlay(
             break;
          ol_state->touch[i] = pos;
       }
+#if defined(HAVE_REMOTE_RETROPAD) && defined(HAVE_GFX_WIDGETS)
+      if (remote_pad_active && !remote_pad_entering && gfx_widgets_ready()
+            && (i || remote_toolbar.touched))
+      {
+         unsigned hit = 0;
+         if (i == 1 && (!remote_toolbar.touched || remote_toolbar.captured))
+         {
+            unsigned dims = gfx_widgets_layout_dims(
+                  video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_NOTIFICATIONS),
+                  video_driver_ui_display_aspect());
+            unsigned w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
+            int x = VIDEO_POS_X(ol_state->touch[0]);
+            int y = VIDEO_POS_Y(ol_state->touch[0]);
+            if (device != RARCH_DEVICE_POINTER_SCREEN)
+            {
+               x = input_frame_or_driver(input, input_data, NULL, NULL, NULL, true, 0,
+                     RARCH_DEVICE_POINTER_SCREEN, 0, RETRO_DEVICE_ID_POINTER_X);
+               y = input_frame_or_driver(input, input_data, NULL, NULL, NULL, true, 0,
+                     RARCH_DEVICE_POINTER_SCREEN, 0, RETRO_DEVICE_ID_POINTER_Y);
+            }
+            hit = remote_bar_hit(w, h, remote_toolbar.until != 0,
+                  ((x + 32768u) * w) >> 16, ((y + 32768u) * h) >> 16);
+         }
+         if (remote_bar_pointer(&remote_toolbar, i, hit, runloop_state_get_ptr()->iter_time))
+            i = 0;
+      }
+#endif
       ol_state->touch_count = i;
 
       /* Update lookup table of new to old touch indexes */
@@ -15697,6 +15739,9 @@ bool input_remote_pad_start(const char *target)
    input_remote_pad_find_close();
    memset(&remote_pad_status, 0, sizeof(remote_pad_status));
 #ifdef HAVE_OVERLAY
+#ifdef HAVE_GFX_WIDGETS
+   memset(&remote_toolbar, 0, sizeof(remote_toolbar));
+#endif
    memset(&remote_pad_exit, 0, sizeof(remote_pad_exit));
    remote_pad_auto_path = OVERLAY_V2_BUILTIN_PATH;
    if (!*config_get_ptr()->paths.remote_pad_overlay)
@@ -15709,6 +15754,59 @@ bool input_remote_pad_start(const char *target)
    remote_pad_entering = true;
    return true;
 }
+
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+static void remote_bar_apply(settings_t *settings, retro_time_t now)
+{
+   unsigned action = remote_toolbar.action;
+   const char *path = settings->paths.remote_pad_overlay;
+   unsigned count = ARRAY_SIZE(overlay_builtin_pads);
+   const char *name;
+   unsigned i;
+   remote_toolbar.action = 0;
+   remote_toolbar.until = now + 4000000;
+   if (action == REMOTE_BAR_HANDLE)
+      return;
+   if (action == REMOTE_BAR_EXIT || action == REMOTE_BAR_EDIT)
+   {
+      input_remote_pad_stop(true);
+      if (action == REMOTE_BAR_EDIT)
+         generic_action_ok_displaylist_push(remote_pad_auto_path, NULL, "remote_pad_toolbar",
+               MENU_SETTING_ACTION, menu_state_get_ptr()->selection_ptr, 0,
+               ACTION_OK_DL_OVERLAY_EDITOR_LIST);
+      return;
+   }
+   if (action == REMOTE_BAR_AUTO)
+   {
+      configuration_set_string(settings, settings->paths.remote_pad_overlay, "");
+      remote_pad_status.layout_port = remote_pad.target.sin_port;
+      remote_pad_status.next = now;
+      name = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUTO);
+   }
+   else
+   {
+      if (!*path)
+         path = remote_pad_auto_path;
+      for (i = 0; i < count; i++)
+         if (!strcmp(path, overlay_builtin_pads[i].path))
+            break;
+      if (i == count)
+         i = action == REMOTE_BAR_NEXT ? count - 1 : 0;
+      i = (i + (action == REMOTE_BAR_NEXT ? 1 : count - 1)) % count;
+      configuration_set_string(settings, settings->paths.remote_pad_overlay,
+            overlay_builtin_pads[i].path);
+      remote_pad_status.layout_port = 0;
+      remote_pad_status.layout_pending = false;
+      name = overlay_builtin_pads[i].name;
+   }
+   menu_driver_request_entries_refresh();
+   input_overlay_load_generation++;
+   input_overlay_deinit();
+   input_overlay_init();
+   runloop_msg_queue_push(name, strlen(name), 1, 90, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+}
+#endif
 
 /* Once per menu frame, after polling. Never send input from speculative
  * core reads or from a receiving Network RetroPad. */
@@ -15751,6 +15849,25 @@ void input_remote_pad_frame(void)
    for (i = 0; i < 4; i++)
       axes[i] = input_state_internal(st, settings, 0,
             RETRO_DEVICE_ANALOG, i / 2, i & 1);
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+   if (gfx_widgets_ready())
+   {
+      retro_time_t now = runloop_state_get_ptr()->iter_time;
+      remote_bar_keys(&remote_toolbar, buttons,
+            settings->bools.input_menu_swap_ok_cancel_buttons, now);
+      if (remote_toolbar.navigating || remote_toolbar.drain)
+      {
+         buttons = 0;
+         memset(axes, 0, sizeof(axes));
+      }
+      if (remote_toolbar.action)
+      {
+         remote_bar_apply(settings, now);
+         if (!remote_pad_active)
+            return;
+      }
+   }
+#endif
    if (!remote_pad_send(&remote_pad, buttons, axes))
    {
       const char *msg = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETWORK_ERROR);
@@ -15767,6 +15884,9 @@ void input_remote_pad_frame(void)
 #ifdef HAVE_OVERLAY
       /* Switch only at rest. Never pass a peer-supplied path to the loader. */
       if (remote_pad_status.layout_pending && !remote_pad_exit.down && !buttons
+#ifdef HAVE_GFX_WIDGETS
+            && !remote_toolbar.captured
+#endif
             && !axes[0] && !axes[1] && !axes[2] && !axes[3])
       {
          const struct overlay_builtin_pad *pad =

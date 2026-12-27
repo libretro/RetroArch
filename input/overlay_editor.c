@@ -33,9 +33,11 @@
 static config_file_t *editor_doc;
 #ifdef HAVE_REMOTE_RETROPAD
 static bool editor_remote;
+static const struct overlay_builtin_pad *editor_automatic;
 
-void overlay_editor_remote(bool remote)
+void overlay_editor_remote(bool remote, const char *automatic)
 {
+   editor_automatic = overlay_builtin_find(automatic);
    if (remote != editor_remote)
    {
       overlay_editor_close();
@@ -568,6 +570,10 @@ bool overlay_editor_open(void)
    if (ol && (ol->flags & INPUT_OVERLAY_IS_OSK))
       ol = NULL;
    path = ol && ol->path ? ol->path : editor_selection_path(editor_remote);
+#ifdef HAVE_REMOTE_RETROPAD
+   if (editor_remote && editor_automatic && (!path || !*path))
+      path = editor_automatic->path;
+#endif
    if (!path || !*path)
       path = OVERLAY_V2_BUILTIN_PATH;
    if (editor_saving || editor_reading || (editor_failed_path && !strcmp(editor_failed_path, path)))

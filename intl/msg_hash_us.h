@@ -33748,6 +33748,14 @@ MSG_HASH(
    "Sending input to %s. Receiver unconfirmed."
    )
 MSG_HASH(
+   MSG_REMOTE_PAD_EDIT,
+   "Edit"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_EXIT,
+   "Disconnect"
+   )
+MSG_HASH(
    MSG_REMOTE_PAD_RELEASE,
    "Release to return to the Remote RetroPad menu."
    )

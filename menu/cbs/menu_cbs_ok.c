@@ -848,7 +848,9 @@ int generic_action_ok_displaylist_push(
          action_type == ACTION_OK_DL_OVERLAY_PARAMETERS_LIST)
    {
 #ifdef HAVE_REMOTE_RETROPAD
-      overlay_editor_remote(string_is_equal(label, "remote_pad_editor"));
+      bool toolbar = string_is_equal(label, "remote_pad_toolbar");
+      overlay_editor_remote(toolbar || string_is_equal(label, "remote_pad_editor"),
+            toolbar ? path : NULL);
 #endif
       menu_st->overlay_canvas_pending = action_type == ACTION_OK_DL_OVERLAY_EDITOR_LIST;
    }

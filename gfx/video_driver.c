@@ -11490,6 +11490,11 @@ static void video_driver_build_info_base(video_frame_info_t *video_info)
    video_info->widgets_active              = false;
 #endif
    /* Answered at the frame call, by whichever thread draws it */
+   video_info->remote_pad_bar = 0;
+#if defined(HAVE_REMOTE_RETROPAD) && defined(HAVE_GFX_WIDGETS) && defined(HAVE_OVERLAY)
+   if (input_remote_pad_active() && p_dispwidget->active)
+      video_info->remote_pad_bar = input_remote_pad_bar();
+#endif
    video_info->widgets_visible             = false;
    video_info->frame_not_consumed          = false;
 #ifdef HAVE_MENU

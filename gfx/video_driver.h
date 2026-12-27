@@ -711,6 +711,7 @@ typedef struct video_frame_info
 #ifdef WIIU
    bool video_wiiu_prefer_drc;
 #endif
+   uint8_t remote_pad_bar;
    bool widgets_active;
    /* The widgets are off and their pass draws only the camera's
     * picture-in-picture (widgets_active is set for it) */

@@ -405,6 +405,9 @@ typedef struct
 
 #if defined(HAVE_MENU) && defined(HAVE_NETWORKING) && defined(HAVE_NETWORKGAMEPAD)
 #define HAVE_REMOTE_RETROPAD
+#if defined(HAVE_GFX_WIDGETS) && defined(HAVE_OVERLAY)
+uint8_t input_remote_pad_bar(void);
+#endif
 bool input_remote_pad_start(const char *target);
 bool input_remote_pad_find(void);
 void input_remote_pad_find_close(void);

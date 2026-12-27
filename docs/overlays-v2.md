@@ -384,6 +384,12 @@ With no content running, open **Main Menu → Start Remote RetroPad** on both de
 4. For manual setup, choose **Enter Receiver Address**. Enter an IPv4 address such as `192.168.1.20` for the default port 55400 or include the port shown for that player, for example `192.168.1.20:55401`. If the camera is unavailable, the address prompt opens instead.
 5. Use Menu Toggle or the quit hotkey to return. You can also hold one finger or the mouse button on empty overlay space for 1.5 seconds, then release. Dragging or adding a second finger cancels the gesture. Losing focus also ends the session. The last three destinations appear at the top for one-step reconnect. **Forget Recent Addresses** clears them.
 
+**Quick controls.** With graphics widgets and overlays enabled, tap or click the three dots at the top of the controller. The line underneath is amber while unconfirmed, green when acknowledged and red after a timeout. The toolbar collapses after four seconds without interaction.
+
+- Use **<** and **>** to cycle through built-in pads immediately. This saves a fixed selection. **Auto** resumes receiver matching.
+- **Edit** disconnects and opens the active layout in the overlay editor. **Disconnect** returns to setup.
+- On a gamepad, hold both stick buttons (L3 and R3) for 0.6 seconds. Their initial presses still reach the game. Use left and right on the D-pad and the usual menu confirm and cancel buttons. Gameplay input pauses during navigation and resumes after release.
+
 **Connection feedback.** The controller starts sending immediately. A matching reply confirms that the receiver reports the chosen player port as enabled. This does not confirm delivery of individual button presses. The controller checks once per second. After 3.5 seconds without a reply, it reports the interruption and keeps sending. When replies resume it resends all controls, including releases.
 
 **Network requirements.** Discovery uses one IPv4 broadcast per search. Discovery and status use UDP 55399 separately from the input ports. A network that blocks broadcasts may still allow direct entry. Older receivers or devices where the status port is unavailable can still receive input and remain unconfirmed. Keep the player ports separate from 55399 to use discovery.
