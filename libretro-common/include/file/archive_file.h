@@ -127,8 +127,10 @@ typedef struct file_archive_transfer
    /* Borrowed during a named CRC lookup. NULL for ordinary walks. */
    const char *crc_target;
    /* Long temporary names only. Short ones occupy the second half
-    * of pending_path. Owned for the lifetime of pending_sink. */
+    * of pending_path until a walk needs a longer one. */
    char *pending_temp_heap;
+   /* Private to this walk. No open file survives a member commit. */
+   struct filestream_write_batch *write_batch;
 } file_archive_transfer_t;
 
 typedef struct

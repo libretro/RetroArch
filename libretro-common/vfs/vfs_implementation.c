@@ -1530,7 +1530,7 @@ static int64_t vfs_stable_size(libretro_vfs_implementation_file *stream,
 
 /* Keep the path alive with the handle, including during failed-open
  * cleanup. Only the handle needs clearing before the path is copied. */
-/* Only scoped readers supply a spare. Its tail always holds at least
+/* Only scoped batches supply a spare. Its tail always holds at least
  * 256 bytes, including when a scheme prefix was stripped before open. */
 static libretro_vfs_implementation_file *vfs_file_alloc(const char *path,
       void **spare)

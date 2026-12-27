@@ -31,7 +31,7 @@
 
 RETRO_BEGIN_DECLS
 
-/* Internal pair for scoped file reads. Start *spare at NULL, free it
+/* Internal pair for scoped file reads and writes. Start *spare at NULL, free it
  * after the batch. Only return handles opened with a non-NULL spare.
  * An escaped handle may instead be closed by the ordinary close. */
 libretro_vfs_implementation_file *retro_vfs_file_open_cached_impl(
