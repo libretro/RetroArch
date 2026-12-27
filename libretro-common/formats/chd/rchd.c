@@ -379,6 +379,24 @@ struct rchd
    /* Only subchannel bytes need storage outside the caller's hunk. */
    uint8_t           *cd_scratch;
 
+   /* A CD hunk that is being decoded, all at once or a slice at a time */
+   struct
+   {
+      const uint8_t *src;
+      uint8_t       *dst;
+      uint32_t       src_len;
+      uint32_t       tag;
+      uint32_t       hunk;
+      uint32_t       frames;
+      uint32_t       base_at;   /* The sectors in src, and their length */
+      uint32_t       base_len;
+      uint32_t       done;      /* Of the sectors, in bytes */
+      size_t         used;      /* Of src, for FLAC */
+      int            active;    /* Between two slices */
+   } cd;
+   uint32_t           slice;
+   uint32_t           cd_skip;
+
 #ifdef HAVE_RCHD_FLAC
    /* The FLAC decoder every FLAC user (cdfl, flac, A/V audio) shares.
     * An image's FLAC streams are headerless with one geometry, so one
@@ -2157,13 +2175,14 @@ static void rchd_ecc_layer(uint8_t *sec, const uint8_t *fwd,
  * rule produces wrong parity for every sector of the other mode, and
  * nothing in an ordinary read notices -- the field is consulted by
  * hardware and by verification tools, not by a reader. */
-static void rchd_cd_rebuild(uint8_t *sec)
+static void rchd_cd_rebuild(uint8_t *sec, int parity)
 {
    uint8_t header[4];
    int     mode2;
 
    memcpy(sec, rchd_cd_sync, RCHD_CD_SYNC_SIZE);
-
+   if (!parity)
+      return;
 
    mode2 = (sec[15] == 2);
    memcpy(header, sec + 12, 4);
@@ -2188,6 +2207,22 @@ static uint8_t *rchd_cd_subcode(rchd_t *chd)
    }
    return chd->cd_scratch;
 }
+
+#ifdef HAVE_RCHD_LZMA
+/* Made on first use like the inflate state: an image that never names the
+ * codec pays nothing, and the ~29 KiB model stays off the stack. */
+static int rchd_lzma_ready(rchd_t *chd)
+{
+   uint8_t props[5];
+
+   if (!chd->lzma
+         && !(chd->lzma = (rlzma_dec_t*)malloc(sizeof(*chd->lzma))))
+      return RCHD_ERROR_MEM;
+   rchd_lzma_props(props, chd->info.hunk_bytes);
+   return (rlzma_dec_init(chd->lzma, props) == RLZMA_OK)
+      ? RCHD_OK : RCHD_ERROR_DATA;
+}
+#endif
 
 #ifdef HAVE_RCHD_FLAC
 /* cdfl is framed differently from the other CD codecs and simply enough
@@ -2218,83 +2253,83 @@ static rflac_t *rchd_cdfl_decoder(rchd_t *chd, uint32_t sector_bytes)
    return rchd_flac_decoder(chd, 2, bs);
 }
 
-static int rchd_decompress_cdfl(rchd_t *chd, const uint8_t *src,
-      uint32_t src_len, uint8_t *dst, uint32_t dst_len)
+static int rchd_cdfl_begin(rchd_t *chd)
 {
-   uint32_t       frames = dst_len / RCHD_CD_FRAME_SIZE;
-   uint32_t       sector_bytes;
-   rflac_t       *d;
-   size_t         used = 0;
-   uint8_t       *subcode;
-   uint32_t       i;
-   int            err;
-   size_t         odd = (size_t)dst & 1;
+   rflac_t *d = rchd_cdfl_decoder(chd, chd->cd.frames * RCHD_CD_SECTOR_SIZE);
 
-   if (!frames || dst_len % RCHD_CD_FRAME_SIZE)
-      return RCHD_ERROR_DATA;
-
-   sector_bytes = frames * RCHD_CD_SECTOR_SIZE;
-
-   if (!(subcode = rchd_cd_subcode(chd)))
+   if (!d)
       return RCHD_ERROR_MEM;
-
-   if (!(d = rchd_cdfl_decoder(chd, sector_bytes)))
-      return RCHD_ERROR_MEM;
-   rflac_set_in(d, src, src_len);
+   rflac_set_in(d, chd->cd.src, chd->cd.src_len);
    rflac_set_eof(d);
+   return RCHD_OK;
+}
 
-   /* The samples are stored most significant byte first where a disc
-    * image holds them least significant byte first, so the hunk holds
-    * them big-endian whatever the host. */
-   for (i = 0; i < frames; i++)
+/* The samples are stored most significant byte first where a disc
+ * image holds them least significant byte first, so the hunk holds
+ * them big-endian whatever the host. */
+static int rchd_cdfl_run(rchd_t *chd, uint32_t upto)
+{
+   while (chd->cd.done < upto)
    {
       /* The subchannel gap leaves room to align 16-bit stores even
        * on an odd destination. Slide back before filling that gap. */
-      uint8_t *to = dst + (size_t)i * RCHD_CD_FRAME_SIZE;
-      if (rchd_flac_run(d, (int16_t*)(void*)(to + odd), RCHD_CD_SECTOR_SIZE / 4,
-               1, &used) != RCHD_CD_SECTOR_SIZE / 4)
+      uint8_t *to = chd->cd.dst + (size_t)(chd->cd.done
+            / RCHD_CD_SECTOR_SIZE) * RCHD_CD_FRAME_SIZE;
+      size_t  odd = (size_t)to & 1;
+
+      if (rchd_flac_run(chd->flac, (int16_t*)(void*)(to + odd),
+               RCHD_CD_SECTOR_SIZE / 4, 1, &chd->cd.used)
+            != RCHD_CD_SECTOR_SIZE / 4)
          return RCHD_ERROR_DATA;
       if (odd)
          memmove(to, to + 1, RCHD_CD_SECTOR_SIZE);
+      chd->cd.done += RCHD_CD_SECTOR_SIZE;
    }
-
-   /* Whatever the FLAC data did not consume is the subchannel. */
-   if (used > src_len)
-      return RCHD_ERROR_DATA;
-   err = rchd_decompress(chd, RCHD_CODEC_ZLIB, src + used,
-         src_len - (uint32_t)used, subcode,
-         frames * RCHD_CD_SUBCODE_SIZE);
-   if (err != RCHD_OK)
-      return err;
-
-   for (i = 0; i < frames; i++)
-   {
-      uint8_t *out = dst + (size_t)i * RCHD_CD_FRAME_SIZE;
-
-      memcpy(out + RCHD_CD_SECTOR_SIZE,
-            subcode + (size_t)i * RCHD_CD_SUBCODE_SIZE,
-            RCHD_CD_SUBCODE_SIZE);
-   }
-
    return RCHD_OK;
 }
 #endif
 
-static int rchd_decompress_cd(rchd_t *chd, uint32_t tag,
+/* The codec for the sectors of the CD codecs that have a bitmap first */
+static uint32_t rchd_cd_base_tag(uint32_t tag)
+{
+   switch (tag)
+   {
+      case RCHD_CODEC_CD_ZLIB: return RCHD_CODEC_ZLIB;
+      case RCHD_CODEC_CD_LZMA: return RCHD_CODEC_LZMA;
+      case RCHD_CODEC_CD_ZSTD: return RCHD_CODEC_ZSTD;
+      default:                 break;
+   }
+   return RCHD_CODEC_NONE;
+}
+
+/* Starts to decode a CD hunk. The blob stays where it is until the last of
+ * it is done. */
+static int rchd_cd_begin(rchd_t *chd, uint32_t tag,
       const uint8_t *src, uint32_t src_len, uint8_t *dst, uint32_t dst_len)
 {
    uint32_t frames  = dst_len / RCHD_CD_FRAME_SIZE;
    uint32_t bitmap  = (frames + 7) / 8;
    uint32_t lenbits = (chd->info.hunk_bytes >= 65536) ? 3 : 2;
    uint32_t base_len;
-   uint32_t base_tag;
-   uint32_t sub_tag;
-   uint8_t *subcode;
-   uint32_t i;
-   int      err;
 
    if (!frames || dst_len % RCHD_CD_FRAME_SIZE)
       return RCHD_ERROR_DATA;
+
+   chd->cd.src      = src;
+   chd->cd.dst      = dst;
+   chd->cd.src_len  = src_len;
+   chd->cd.tag      = tag;
+   chd->cd.frames   = frames;
+   chd->cd.done     = 0;
+   chd->cd.used     = 0;
+
+#ifdef HAVE_RCHD_FLAC
+   if (tag == RCHD_CODEC_CD_FLAC)
+      return rchd_cdfl_begin(chd);
+#endif
+   if (rchd_cd_base_tag(tag) == RCHD_CODEC_NONE)
+      return RCHD_ERROR_UNSUPPORTED;
+
    if ((uint64_t)bitmap + lenbits > (uint64_t)src_len)
       return RCHD_ERROR_DATA;
 
@@ -2302,38 +2337,132 @@ static int rchd_decompress_cd(rchd_t *chd, uint32_t tag,
    if ((uint64_t)bitmap + lenbits + base_len > (uint64_t)src_len)
       return RCHD_ERROR_DATA;
 
-   switch (tag)
+   chd->cd.base_at  = bitmap + lenbits;
+   chd->cd.base_len = base_len;
+   src             += chd->cd.base_at;
+
+   /* The others are decoded in one call, by the first slice. */
+#ifdef HAVE_RCHD_DEFLATE
+   if (tag == RCHD_CODEC_CD_ZLIB && !rchd_find_codec(chd, RCHD_CODEC_ZLIB))
    {
-      case RCHD_CODEC_CD_ZLIB: base_tag = RCHD_CODEC_ZLIB; break;
-      case RCHD_CODEC_CD_LZMA: base_tag = RCHD_CODEC_LZMA; break;
-      case RCHD_CODEC_CD_ZSTD: base_tag = RCHD_CODEC_ZSTD; break;
-      default:                 return RCHD_ERROR_UNSUPPORTED;
+      if (!chd->inflate)
+      {
+         if (!(chd->inflate = rinflate_new(-15)))
+            return RCHD_ERROR_MEM;
+      }
+      else
+         rinflate_reset(chd->inflate, -15);
+      /* Matches reach back into the hunk itself. */
+      rinflate_set_in(chd->inflate, src, base_len);
+      rinflate_set_out(chd->inflate, dst, 0);
+      if (!rinflate_defer_window_until(chd->inflate,
+               frames * RCHD_CD_SECTOR_SIZE))
+         return RCHD_ERROR_DATA;
+   }
+#endif
+#ifdef HAVE_RCHD_LZMA
+   if (tag == RCHD_CODEC_CD_LZMA && !rchd_find_codec(chd, RCHD_CODEC_LZMA))
+   {
+      int err = rchd_lzma_ready(chd);
+      if (err != RCHD_OK)
+         return err;
+      if (rlzma_dec_begin(chd->lzma, dst, frames * RCHD_CD_SECTOR_SIZE,
+               src, base_len) != RLZMA_OK)
+         return RCHD_ERROR_DATA;
+   }
+#endif
+   return RCHD_OK;
+}
+
+/* Decodes the sectors up to there, or some more */
+static int rchd_cd_base_run(rchd_t *chd, uint32_t upto)
+{
+   const uint32_t all = chd->cd.frames * RCHD_CD_SECTOR_SIZE;
+   uint32_t tag       = chd->cd.tag;
+
+#ifdef HAVE_RCHD_FLAC
+   if (tag == RCHD_CODEC_CD_FLAC)
+      return rchd_cdfl_run(chd, upto);
+#endif
+   tag = rchd_cd_base_tag(tag);
+
+   if (!rchd_find_codec(chd, tag))
+   {
+#ifdef HAVE_RCHD_DEFLATE
+      if (tag == RCHD_CODEC_ZLIB)
+      {
+         rinflate_extend_out(chd->inflate, upto);
+         while (chd->cd.done < upto)
+         {
+            size_t rd = 0, wr = 0;
+            int    e  = rinflate_process(chd->inflate, &rd, &wr);
+
+            chd->cd.done += (uint32_t)wr;
+            if (e != RDEFLATE_PROCESS_NEXT || (!rd && !wr))
+               break;
+         }
+         return (chd->cd.done >= upto) ? RCHD_OK : RCHD_ERROR_DATA;
+      }
+#endif
+#ifdef HAVE_RCHD_LZMA
+      if (tag == RCHD_CODEC_LZMA)
+      {
+         if (rlzma_dec_run(chd->lzma, upto) != RLZMA_OK)
+            return RCHD_ERROR_DATA;
+         chd->cd.done = (uint32_t)chd->lzma->pos;
+         return RCHD_OK;
+      }
+#endif
    }
 
-   /* The subchannel stream is DEFLATE for every CD codec except the
-    * Zstandard one, which uses Zstandard for both of its streams.
-    *
-    * The exception is easy to miss and was: three of the four codecs
-    * share the DEFLATE rule, so a corpus without a `cdzs` image
-    * confirms it and generalises wrongly. Every `cdzs` hunk then fails
-    * while every other hunk of the same image decodes, which is what a
-    * mixed-codec image makes visible and a single-codec one would
-    * not. */
-   sub_tag = (tag == RCHD_CODEC_CD_ZSTD) ? RCHD_CODEC_ZSTD
-                                         : RCHD_CODEC_ZLIB;
+   chd->cd.done = all;
+   return rchd_decompress(chd, tag, chd->cd.src + chd->cd.base_at,
+         chd->cd.base_len, chd->cd.dst, all);
+}
 
-   if (!(subcode = rchd_cd_subcode(chd)))
-      return RCHD_ERROR_MEM;
+/* Versions 3 and 4 have a CRC of all of a hunk, so all of it has to be there
+ * for them. */
+static uint32_t rchd_cd_skips(const rchd_t *chd)
+{
+   return (chd->info.version >= 5) ? chd->cd_skip : 0;
+}
 
-   err = rchd_decompress(chd, base_tag, src + bitmap + lenbits, base_len,
-         dst, frames * RCHD_CD_SECTOR_SIZE);
-   if (err != RCHD_OK)
-      return err;
+/* What is left to do once the sectors are there */
+static int rchd_cd_finish(rchd_t *chd)
+{
+   const uint8_t *src    = chd->cd.src;
+   uint8_t       *dst    = chd->cd.dst;
+   const uint32_t frames = chd->cd.frames;
+   const int      flac   = chd->cd.tag == RCHD_CODEC_CD_FLAC;
+   uint8_t       *subcode = NULL;
+   uint32_t       i;
 
+   if (!(rchd_cd_skips(chd) & RCHD_CD_NO_SUBCODE))
    {
-      uint32_t sub_off = bitmap + lenbits + base_len;
-      err = rchd_decompress(chd, sub_tag, src + sub_off,
-            src_len - sub_off, subcode, frames * RCHD_CD_SUBCODE_SIZE);
+      /* The subchannel stream is DEFLATE for every CD codec except the
+       * Zstandard one, which uses Zstandard for both of its streams.
+       *
+       * The exception is easy to miss and was: three of the four codecs
+       * share the DEFLATE rule, so a corpus without a `cdzs` image
+       * confirms it and generalises wrongly. Every `cdzs` hunk then fails
+       * while every other hunk of the same image decodes, which is what a
+       * mixed-codec image makes visible and a single-codec one would
+       * not.
+       *
+       * After FLAC data, it is whatever that did not consume. */
+      const uint32_t tag = (chd->cd.tag == RCHD_CODEC_CD_ZSTD)
+         ? RCHD_CODEC_ZSTD : RCHD_CODEC_ZLIB;
+      const size_t   at  = flac ? chd->cd.used
+         : (size_t)chd->cd.base_at + chd->cd.base_len;
+      int            err;
+
+      if (at > chd->cd.src_len)
+         return RCHD_ERROR_DATA;
+      if (!(subcode = rchd_cd_subcode(chd)))
+         return RCHD_ERROR_MEM;
+      err = rchd_decompress(chd, tag, src + at,
+            chd->cd.src_len - (uint32_t)at, subcode,
+            frames * RCHD_CD_SUBCODE_SIZE);
       if (err != RCHD_OK)
          return err;
    }
@@ -2344,23 +2473,44 @@ static int rchd_decompress_cd(rchd_t *chd, uint32_t tag,
    {
       uint8_t *out = dst + (size_t)i * RCHD_CD_FRAME_SIZE;
 
-      if (i)
+      if (i && !flac)
          memmove(out, dst + (size_t)i * RCHD_CD_SECTOR_SIZE,
                RCHD_CD_SECTOR_SIZE);
-      memcpy(out + RCHD_CD_SECTOR_SIZE,
-            subcode + (size_t)i * RCHD_CD_SUBCODE_SIZE,
-            RCHD_CD_SUBCODE_SIZE);
+      if (subcode)
+         memcpy(out + RCHD_CD_SECTOR_SIZE,
+               subcode + (size_t)i * RCHD_CD_SUBCODE_SIZE,
+               RCHD_CD_SUBCODE_SIZE);
 
       /* A set bit means this frame was stored without its sync pattern
        * and parity. Bit i is the least significant bit of byte i >> 3;
        * the opposite order is the natural guess and is wrong in a way
        * that hides, since a bitmap of 0xff decodes the same either
        * way. */
-      if (src[i >> 3] & (1 << (i & 7)))
-         rchd_cd_rebuild(out);
+      if (!flac && (src[i >> 3] & (1 << (i & 7))))
+         rchd_cd_rebuild(out, !(rchd_cd_skips(chd) & RCHD_CD_NO_PARITY));
    }
 
    return RCHD_OK;
+}
+
+/* Goes on with it for a slice, or to the end without one */
+static int rchd_cd_run(rchd_t *chd, uint32_t slice)
+{
+   const uint32_t all = chd->cd.frames * RCHD_CD_SECTOR_SIZE;
+   uint32_t upto      = all;
+
+   if (chd->cd.done < all)
+   {
+      int err;
+
+      if (slice && slice < all - chd->cd.done)
+         upto = chd->cd.done + slice;
+      if ((err = rchd_cd_base_run(chd, upto)) != RCHD_OK)
+         return err;
+      if (chd->cd.done < all)
+         return RCHD_SLICED;
+   }
+   return rchd_cd_finish(chd);
 }
 
 /* Decompresses one hunk's blob. @src_len is what the map recorded and
@@ -2419,20 +2569,9 @@ static int rchd_decompress(rchd_t *chd, uint32_t tag,
 #ifdef HAVE_RCHD_LZMA
       case RCHD_CODEC_LZMA:
       {
-         uint8_t props[5];
-
-         /* Made on first use like the inflate state: an image that
-          * never names the codec pays nothing, and the ~29 KiB model
-          * stays off the stack. */
-         if (!chd->lzma)
-         {
-            chd->lzma = (rlzma_dec_t*)malloc(sizeof(*chd->lzma));
-            if (!chd->lzma)
-               return RCHD_ERROR_MEM;
-         }
-         rchd_lzma_props(props, chd->info.hunk_bytes);
-         if (rlzma_dec_init(chd->lzma, props) != RLZMA_OK)
-            return RCHD_ERROR_DATA;
+         int err = rchd_lzma_ready(chd);
+         if (err != RCHD_OK)
+            return err;
          if (rlzma_dec_decode(chd->lzma, dst, dst_len,
                src, src_len) != RLZMA_OK)
             return RCHD_ERROR_DATA;
@@ -2511,13 +2650,14 @@ static int rchd_decompress(rchd_t *chd, uint32_t tag,
 
 #ifdef HAVE_RCHD_FLAC
       case RCHD_CODEC_CD_FLAC:
-         return rchd_decompress_cdfl(chd, src, src_len, dst, dst_len);
 #endif
-
       case RCHD_CODEC_CD_ZLIB:
       case RCHD_CODEC_CD_LZMA:
       case RCHD_CODEC_CD_ZSTD:
-         return rchd_decompress_cd(chd, tag, src, src_len, dst, dst_len);
+      {
+         int err = rchd_cd_begin(chd, tag, src, src_len, dst, dst_len);
+         return (err == RCHD_OK) ? rchd_cd_run(chd, 0) : err;
+      }
 
       case RCHD_CODEC_HUFFMAN:
       {
@@ -3062,6 +3202,7 @@ int rchd_read_begin(rchd_t *chd, uint64_t offset, void *dst, size_t len)
    chd->rd_done   = 0;
    chd->rd_offset = offset;
    chd->reading   = 1;
+   chd->cd.active = 0;
    return RCHD_OK;
 }
 
@@ -3087,12 +3228,25 @@ int rchd_read_hunk_begin(rchd_t *chd, uint32_t hunk, void *dst)
    chd->rd_done   = 0;
    chd->rd_offset = (uint64_t)hunk * chd->info.hunk_bytes;
    chd->reading   = 1;
+   chd->cd.active = 0;
    return RCHD_OK;
 }
 
 const uint8_t *rchd_hunk_cache(const rchd_t *chd)
 {
    return chd ? chd->cache : NULL;
+}
+
+void rchd_set_slice(rchd_t *chd, uint32_t bytes)
+{
+   if (chd)
+      chd->slice = bytes;
+}
+
+void rchd_set_cd_skip(rchd_t *chd, uint32_t flags)
+{
+   if (chd)
+      chd->cd_skip = flags;
 }
 
 size_t rchd_read_progress(const rchd_t *chd)
@@ -3118,6 +3272,38 @@ static int rchd_parent_read_begin(rchd_t *chd, uint64_t offset,
          && offset % hb == 0)
       return rchd_read_hunk_begin(p, (uint32_t)(offset / hb), dst);
    return rchd_read_begin(p, offset, dst, hb);
+}
+
+/* Versions 3 and 4 record a CRC-32 per hunk; checking it is the only
+ * integrity signal those images carry. */
+static int rchd_crc_right(const rchd_t *chd, const rchd_map_entry_t *e,
+      const uint8_t *hunk)
+{
+   return chd->info.version < 3 || chd->info.version > 4
+      || e->crc == 0
+      || encoding_crc32(0, hunk, chd->info.hunk_bytes) == e->crc;
+}
+
+/* The codec of a hunk that can be decoded in slices, or 0 */
+static uint32_t rchd_slice_tag(rchd_t *chd, const rchd_map_entry_t *e)
+{
+   uint32_t tag = RCHD_CODEC_NONE;
+
+   if (chd->info.version >= 5)
+   {
+      if (e->type <= RCHD_V5_TYPE_3)
+         tag = chd->info.compressors[e->type];
+   }
+   else if (e->type == RCHD_V34_COMPRESSED)
+      tag = chd->info.compressors[0];
+
+   if (     (     tag == RCHD_CODEC_CD_ZLIB || tag == RCHD_CODEC_CD_LZMA
+#ifdef HAVE_RCHD_FLAC
+               || tag == RCHD_CODEC_CD_FLAC
+#endif
+            ) && !rchd_find_codec(chd, tag))
+      return tag;
+   return 0;
 }
 
 static int rchd_read_step_bytes(rchd_t *chd, rchd_request_t *req)
@@ -3165,6 +3351,7 @@ static int rchd_read_step_bytes(rchd_t *chd, rchd_request_t *req)
          int      whole = (chd->rd_dst && skip == 0
                && avail == chd->info.hunk_bytes);
          uint8_t *into  = whole ? chd->rd_dst + chd->rd_done : chd->cache;
+         uint32_t tag;
          e = &chd->map[src_hunk];
 
          /* The cache names no hunk until this one is built in it: a
@@ -3188,7 +3375,10 @@ static int rchd_read_step_bytes(rchd_t *chd, rchd_request_t *req)
                return err;
             for (;;)
             {
-               err = rchd_read_step(chd->parent, req);
+               /* It is armed anew by each step, so not in slices */
+               do
+                  err = rchd_read_step(chd->parent, req);
+               while (err == RCHD_SLICED);
                if (err == RCHD_PENDING)
                {
                   req->source       = RCHD_SOURCE_PARENT;
@@ -3199,6 +3389,18 @@ static int rchd_read_step_bytes(rchd_t *chd, rchd_request_t *req)
                   return err;
                break;
             }
+         }
+         else if (chd->cd.active && chd->cd.hunk == src_hunk
+               && chd->cd.dst == into)
+         {
+            /* The blob is still there. */
+            if ((err = rchd_cd_run(chd, chd->slice)) == RCHD_SLICED)
+               return err;
+            chd->cd.active = 0;
+            if (err != RCHD_OK)
+               return err;
+            if (!rchd_crc_right(chd, e, into))
+               return RCHD_ERROR_CRC;
          }
          else
          {
@@ -3214,17 +3416,26 @@ static int rchd_read_step_bytes(rchd_t *chd, rchd_request_t *req)
                   return RCHD_PENDING;
             }
 
-            err = rchd_build_hunk(chd, src_hunk, chd->pending,
-                  (uint32_t)need, into);
+            chd->cd.active = 0;
+            if (chd->slice && (tag = rchd_slice_tag(chd, e)))
+            {
+               err = rchd_cd_begin(chd, tag, chd->pending,
+                     (uint32_t)need, into, chd->info.hunk_bytes);
+               if (err == RCHD_OK)
+                  err = rchd_cd_run(chd, chd->slice);
+               if (err == RCHD_SLICED)
+               {
+                  chd->cd.active = 1;
+                  chd->cd.hunk   = src_hunk;
+                  return err;
+               }
+            }
+            else
+               err = rchd_build_hunk(chd, src_hunk, chd->pending,
+                     (uint32_t)need, into);
             if (err != RCHD_OK)
                return err;
-
-            /* Versions 3 and 4 record a CRC-32 per hunk; checking it is
-             * the only integrity signal those images carry. */
-            if (chd->info.version >= 3 && chd->info.version <= 4
-                  && e->crc != 0
-                  && encoding_crc32(0, into, chd->info.hunk_bytes)
-                     != e->crc)
+            if (!rchd_crc_right(chd, e, into))
                return RCHD_ERROR_CRC;
          }
 

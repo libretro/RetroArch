@@ -385,6 +385,8 @@ jobs:
             rchd_flac_test
             # rchd over MAME 0.139's images, and its diffs
             rchd_write_test
+            # rchd's CD codecs a slice at a time
+            rchd_slice_test
             rvz_test
             ciso_test
             xdvdfs_test

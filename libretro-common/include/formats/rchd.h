@@ -97,6 +97,8 @@ RETRO_BEGIN_DECLS
  * described a byte range it needs and will resume once it is fed. */
 #define RCHD_OK                 0
 #define RCHD_PENDING            1
+/* Not an error either: a part of a hunk is decoded. See rchd_set_slice(). */
+#define RCHD_SLICED             2
 #define RCHD_ERROR_DATA       (-1)
 #define RCHD_ERROR_PARAM      (-2)
 #define RCHD_ERROR_MEM        (-3)
@@ -487,9 +489,49 @@ int rchd_read_extent(const rchd_t *chd, uint32_t lba, uint32_t count,
  * large the read is.
  *
  * Returns: RCHD_OK when @dst is complete, RCHD_PENDING when more bytes
- * are needed, or a negative RCHD_ERROR_* code.
+ * are needed, RCHD_SLICED if rchd_set_slice() asked for that, or a
+ * negative RCHD_ERROR_* code.
  */
 int rchd_read_step(rchd_t *chd, rchd_request_t *req);
+
+/**
+ * rchd_set_slice:
+ * @chd        : decoder
+ * @bytes      : about how much of a hunk to decode per rchd_read_step(),
+ *               or 0 for all of it (the default)
+ *
+ * With this, the work of a hunk can be spread over time. After each part but
+ * the last, rchd_read_step() returns RCHD_SLICED, with nothing for the caller
+ * to do but call it again whenever it likes. Input that was lent has to stay
+ * until the read is over. Arming another read drops the one in progress. The
+ * slice may be changed between two steps.
+ *
+ * It is for the CD codecs, except for cdzs. Hunks of any other come in one
+ * piece, and so does what is read from a parent.
+ */
+void rchd_set_slice(rchd_t *chd, uint32_t bytes);
+
+/* What a reader of CD images can do without */
+#define RCHD_CD_NO_PARITY   0x01
+#define RCHD_CD_NO_SUBCODE  0x02
+
+/**
+ * rchd_set_cd_skip:
+ * @flags      : RCHD_CD_NO_*
+ *
+ * The parity of a sector that was stored without it is made from its data, so
+ * it cannot tell or repair anything. With RCHD_CD_NO_PARITY it is left as it
+ * is, which is zero. A sector that was stored with its own still has that.
+ *
+ * Only from version 5 on: the ones before have a CRC of the whole hunk, which
+ * is still checked.
+ *
+ * With RCHD_CD_NO_SUBCODE the 96 bytes after each sector have no defined
+ * value, except in hunks that are not compressed.
+ *
+ * To be set before the first read.
+ */
+void rchd_set_cd_skip(rchd_t *chd, uint32_t flags);
 
 /**
  * rchd_read_progress:
