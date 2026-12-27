@@ -157,7 +157,9 @@ static int file_decompressed(const char *name, const char *valid_exts,
    decompress_state_t *dec = userdata->dec;
    struct task_decompress_storage *storage =
          (struct task_decompress_storage*)dec;
+   decompress_manifest_t *m = (decompress_manifest_t*)userdata->cb_data;
    char *path = dec->archive.pending_path;
+   bool truncated;
    size_t prefix = storage->phase.prefix_len;
    size_t len;
    size_t _len;
@@ -171,7 +173,10 @@ static int file_decompressed(const char *name, const char *valid_exts,
 
    /* The iterator drains a parked member before dispatching another.
     * Write only the suffix and let the backend keep this same path. */
-   if (len >= sizeof(dec->archive.pending_path) - prefix)
+   if (m)
+      decompress_manifest_commit(m);
+   truncated = len >= sizeof(dec->archive.pending_path) - prefix;
+   if (truncated)
       len = sizeof(dec->archive.pending_path) - prefix - 1;
    memcpy(path + prefix, name, len);
    path[prefix + len] = '\0';
@@ -179,19 +184,21 @@ static int file_decompressed(const char *name, const char *valid_exts,
    /* Make directory */
    if (task_decompress_mkdir_parent(dec, path))
    {
-      decompress_manifest_t *m = (decompress_manifest_t*)userdata->cb_data;
-
-      if (m && decompress_manifest_unchanged(m, name, path, size, crc32))
+      /* The archive name itself may expire when this callback returns.
+       * Borrow its copy in pending_path unless the join truncated it. */
+      if (m && decompress_manifest_prepare(m, truncated ? name : path + prefix,
+               truncated ? 0 : len, path, size, crc32))
          return 1;
 
       /* A parked decode resumes on later ticks. */
       if (file_archive_perform_mode_start(path, valid_exts,
                cdata, cmode, csize, size, crc32, userdata) != -1)
       {
-         if (m)
+         if (m && truncated)
             decompress_manifest_begin(m, name, path, size, crc32);
          return 1;
       }
+      decompress_manifest_abort(m);
    }
 
    dec->callback_error = (char*)malloc(CALLBACK_ERROR_SIZE);

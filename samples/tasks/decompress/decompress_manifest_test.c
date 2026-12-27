@@ -174,7 +174,7 @@ static bool ask(decompress_manifest_t *m, const spec_t *f)
 {
    char path[128];
    out_path(path, sizeof(path), f->name);
-   return decompress_manifest_unchanged(m, f->name, path, f->size, f->crc);
+   return decompress_manifest_prepare(m, f->name, 0, path, f->size, f->crc);
 }
 
 static void begin(decompress_manifest_t *m, const spec_t *f)
@@ -351,6 +351,28 @@ static void manifest_pending(void)
    CHECK(manifest_is(text),
          "begin, ask, stop: not exactly the first member's line");
 
+   /* Switch from a borrowed member to a copied member, then abort
+    * another loan. The copy must survive reuse of the path buffer. */
+   {
+      char path[128];
+      clear_manifest();
+      m = open_manifest();
+      out_path(path, sizeof(path), three[0].name);
+      CHECK(!decompress_manifest_prepare(m, three[0].name, strlen(three[0].name),
+               path, three[0].size, three[0].crc), "unexpected first hit");
+      decompress_manifest_commit(m);
+      out_path(path, sizeof(path), three[1].name);
+      decompress_manifest_begin(m, three[1].name, path, three[1].size, three[1].crc);
+      out_path(path, sizeof(path), three[2].name);
+      CHECK(!decompress_manifest_prepare(m, three[2].name, strlen(three[2].name),
+               path, three[2].size, three[2].crc), "unexpected third hit");
+      decompress_manifest_abort(m);
+      CHECK(decompress_manifest_save(m, true), "mixed save failed");
+      decompress_manifest_free(m);
+      add_line(text, sizeof(text), &three[1], MTIME + 1);
+      CHECK(manifest_is(text), "mixed path lifetimes changed the saved lines");
+   }
+
    /* The same name written again replaces its line */
    renewed          = three[0];
    renewed.size     = 13;
@@ -377,6 +399,38 @@ static void manifest_pending(void)
       decompress_manifest_free(m);
    }
    CHECK(!path_is_directory(OUT_DIR "/missing"), "save made the folder");
+}
+
+/* Stop part way through a matching prefix, or finish there after
+ * the archive lost its last member. Only a clean end can prune it. */
+static void manifest_ordered(void)
+{
+   char text[512];
+   char path[128];
+   unsigned clean, i;
+   decompress_manifest_t *m;
+
+   put_three_manifest(text, sizeof(text));
+   for (clean = 0; clean < 2; clean++)
+   {
+      m = open_manifest();
+      for (i = 0; i < 2; i++)
+      {
+         const spec_t *f = &three[i];
+         out_path(path, sizeof(path), f->name);
+         CHECK(decompress_manifest_prepare(m, f->name, strlen(f->name),
+                  path, f->size, f->crc), "ordered prefix missed a line");
+      }
+      CHECK(decompress_manifest_save(m, clean != 0), "prefix save failed");
+      decompress_manifest_free(m);
+      if (clean)
+      {
+         strlcpy(text, HEADER, sizeof(text));
+         add_line(text, sizeof(text), &three[0], MTIME);
+         add_line(text, sizeof(text), &three[1], MTIME + 1);
+      }
+      CHECK(manifest_is(text), "ordered prefix kept the wrong lines");
+   }
 }
 
 static void manifest_prune(void)
@@ -475,7 +529,7 @@ static void manifest_bad_input(void)
    m = open_manifest();
    CHECK(!ask(m, &three[0]), "a line with a NUL in its name matched");
    CHECK(ask(m, &three[1]), "the line after one with a NUL did not match");
-   CHECK(!decompress_manifest_unchanged(m, "f0", path, three[0].size,
+   CHECK(!decompress_manifest_prepare(m, "f0", 0, path, three[0].size,
             three[0].crc), "a name was taken up to its NUL");
    decompress_manifest_free(m);
 
@@ -516,13 +570,13 @@ static void manifest_bad_input(void)
    CHECK(!ask(m, &dup_b), "the second of two lines with one name won");
    CHECK(ask(m, &dup_a), "the first of two lines with one name lost");
    CHECK(!ask(m, &x), "a line with a CRC that is not hex matched");
-   CHECK(!decompress_manifest_unchanged(m, "", path, 12, 0x0000000a),
+   CHECK(!decompress_manifest_prepare(m, "", 0, path, 12, 0x0000000a),
          "a line cut short matched");
-   CHECK(!decompress_manifest_unchanged(m, "", path, 10, 0x0000000b),
+   CHECK(!decompress_manifest_prepare(m, "", 0, path, 10, 0x0000000b),
          "a line with an empty name matched");
-   CHECK(!decompress_manifest_unchanged(m, long_name, path, 3, 0x0000000c),
+   CHECK(!decompress_manifest_prepare(m, long_name, 0, path, 3, 0x0000000c),
          "a 5000-byte line matched");
-   CHECK(!decompress_manifest_unchanged(m, "neg.cht", path, 10, 0x0000000e),
+   CHECK(!decompress_manifest_prepare(m, "neg.cht", 0, path, 10, 0x0000000e),
          "a line with a negative mtime matched");
    CHECK(ask(m, &three[2]), "a good line stopped matching");
    decompress_manifest_free(m);
@@ -568,11 +622,11 @@ static void manifest_names(void)
    m = open_manifest();
    for (i = 0; i < 5; i++)
       CHECK(ask(m, good[i]), "a recorded name did not match");
-   CHECK(!decompress_manifest_unchanged(m, "bad\nname", path, 5, 0x000000b0),
+   CHECK(!decompress_manifest_prepare(m, "bad\nname", 0, path, 5, 0x000000b0),
          "a name holding a newline matched");
-   CHECK(!decompress_manifest_unchanged(m, "bad\rname", path, 5, 0x000000b1),
+   CHECK(!decompress_manifest_prepare(m, "bad\rname", 0, path, 5, 0x000000b1),
          "a name holding a carriage return matched");
-   CHECK(!decompress_manifest_unchanged(m, "bad", path, 5, 0x000000b0),
+   CHECK(!decompress_manifest_prepare(m, "bad", 0, path, 5, 0x000000b0),
          "a name holding a newline was recorded cut");
    decompress_manifest_free(m);
 }
@@ -710,7 +764,7 @@ static void manifest_many(void)
    for (hits = 0, i = N_MANY - 1; i >= 0; i--)
    {
       many_spec(&f, name, sizeof(name), (unsigned)i);
-      if (decompress_manifest_unchanged(m, f.name, path, f.size, f.crc))
+      if (decompress_manifest_prepare(m, f.name, 0, path, f.size, f.crc))
          hits++;
    }
    CHECK(hits == N_MANY, "not every line was found in reverse order");
@@ -721,10 +775,35 @@ static void manifest_many(void)
    for (hits = 0, i = 0; i < N_MANY; i++)
    {
       many_spec(&f, name, sizeof(name), (unsigned)i);
-      if (decompress_manifest_unchanged(m, f.name, path, f.size, f.crc))
+      if (decompress_manifest_prepare(m, f.name, 0, path, f.size, f.crc))
          hits++;
    }
    CHECK(hits == N_MANY, "not every line was found in order");
+   decompress_manifest_free(m);
+
+   /* Reuse the same input buffer after each commit. Walk in order to
+    * update existing lines, then in reverse to exercise map lookups. */
+   m = open_manifest();
+   for (i = 0; i < N_MANY; i++)
+   {
+      decompress_manifest_commit(m);
+      many_spec(&f, name, sizeof(name), (unsigned)i);
+      CHECK(!decompress_manifest_prepare(m, name, strlen(name), path,
+               f.size, f.crc ^ 1), "changed line reported unchanged");
+   }
+   CHECK(decompress_manifest_save(m, true), "saving changed lines failed");
+   decompress_manifest_free(m);
+
+   m = open_manifest();
+   for (hits = 0, i = N_MANY - 1; i >= 0; i--)
+   {
+      many_spec(&f, name, sizeof(name), (unsigned)i);
+      if (decompress_manifest_prepare(m, name, strlen(name), path,
+               f.size, f.crc ^ 1))
+         hits++;
+      decompress_manifest_commit(m);
+   }
+   CHECK(hits == N_MANY, "changed lines lost after ordered update");
    decompress_manifest_free(m);
 }
 
@@ -750,6 +829,7 @@ int main(void)
    run_lane("mtime_slack", manifest_mtime_slack);
    run_lane("untouched", manifest_untouched);
    run_lane("pending", manifest_pending);
+   run_lane("ordered", manifest_ordered);
    run_lane("prune", manifest_prune);
    run_lane("bad_input", manifest_bad_input);
    run_lane("names", manifest_names);

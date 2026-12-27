@@ -580,10 +580,13 @@ decompress_manifest_t *decompress_manifest_new(const char *target_dir,
 /* NULL is fine; writes nothing */
 void decompress_manifest_free(decompress_manifest_t *m);
 
-/* True when a line has @name, @size and @crc and path_get_mtime(@path)
- * now returns the line's mtime, or a value 1 second either side of it. */
-bool decompress_manifest_unchanged(decompress_manifest_t *m, const char *name,
-      const char *path, uint64_t size, uint32_t crc);
+/* True when name, size, CRC and mtime (within one second) match.
+ * Pass zero for a lookup only. Otherwise borrow_len is strlen(name):
+ * on a miss keep both strings live until commit, abort or save. Abort
+ * on write failure. A clean save commits the final member. */
+bool decompress_manifest_prepare(decompress_manifest_t *m, const char *name,
+      size_t borrow_len, const char *path, uint64_t size, uint32_t crc);
+void decompress_manifest_commit(decompress_manifest_t *m);
 /* The member now being written to @path; it has no line yet. */
 void decompress_manifest_begin(decompress_manifest_t *m, const char *name,
       const char *path, uint64_t size, uint32_t crc);
