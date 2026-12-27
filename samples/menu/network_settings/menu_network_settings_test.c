@@ -502,6 +502,7 @@ static void smb_progressive_browser(enum menu_action completion_action,
    bool narrow = search && string_is_equal(search, "z_001");
    bool sparse = search && string_is_equal(search, "_001");
    bool overflow = search && string_is_equal(search, "_00");
+   bool staged = !narrow && !sparse && !overflow;
    size_t preview_size = overflow ? 102 : (narrow || sparse) ? 12 : 258;
    size_t final_size = overflow ? 103 : sparse ? 13 : narrow ? 11
          : PREVIEW_FIXTURE_COUNT + 1 - (search ? 3 : 0); /* README, LICENSE and .bin */
@@ -575,7 +576,8 @@ static void smb_progressive_browser(enum menu_action completion_action,
    buf = selection_buf();
    if (search && string_is_equal(search, "zzz"))
    {
-      CHECK(buf && buf->size == 2 && !buf->strings, "empty preview search skips the string pool");
+      CHECK(buf && buf->size == 2 && menu_dirwalk_preview_active(),
+            "empty filtered preview contains only parent and status");
       goto finish;
    }
    if (!search)
@@ -587,13 +589,8 @@ static void smb_progressive_browser(enum menu_action completion_action,
          if (buf->list[index].type == FILE_TYPE_PLAIN
                && menu_string_store_has(buf->strings, buf->list[index].path))
             pooled++;
-      if (!search || string_is_equal(search, ".rom"))
-         CHECK(pooled == preview_size - 2, "full preview windows pool all filenames");
-      else if (narrow || sparse)
-         CHECK(buf && !buf->strings, "small searches skip the preview string pool");
-      else
-         CHECK(pooled == preview_size - 2 - 16,
-               "broad searches pool preview names after the first 16 matches");
+      CHECK(pooled == preview_size - 2,
+            "worker-filtered previews pool every matching filename");
    }
    CHECK(rows_test_parent_first && buf && buf->size
          && buf->list[0].type == FILE_TYPE_PARENT_DIRECTORY,
@@ -659,8 +656,12 @@ static void smb_progressive_browser(enum menu_action completion_action,
          completion_action, cpu_features_get_time_usec());
    max_inserts = rows_test_inserts;
    buf = selection_buf();
-   CHECK(buf && buf->size == preview_size && menu_displaylist_filebrowser_busy(),
-         "completed SMB traversal starts row construction while retaining the preview");
+   if (staged)
+      CHECK(buf && buf->size == preview_size && menu_displaylist_filebrowser_busy(),
+            "completed SMB traversal starts row construction while retaining the preview");
+   else
+      CHECK(buf && buf->size == final_size && !menu_displaylist_filebrowser_busy(),
+            "small worker-filtered results replace the preview immediately");
    if (cancel_build)
    {
       menu_rows_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
@@ -683,12 +684,13 @@ static void smb_progressive_browser(enum menu_action completion_action,
       if (rows_test_inserts > max_inserts)
          max_inserts = rows_test_inserts;
    }
-   CHECK(max_inserts <= MENU_FILEBROWSER_ROW_FRAME_MAX + 1 && frames > 1,
+   CHECK(max_inserts <= MENU_FILEBROWSER_ROW_FRAME_MAX + 1
+         && (staged ? frames > 1 : frames == 0),
          "SMB row construction yields between bounded batches");
    buf = selection_buf();
    CHECK(buf && buf->size > 1
-         && menu_string_store_has(buf->strings, buf->list[1].path) == !search,
-         "searches joining an unfiltered walk copy only matching names");
+         && menu_string_store_has(buf->strings, buf->list[1].path),
+         "completed menus retain the worker's matching names");
    if (!search)
    {
       for (index = 0; buf && index < buf->size; index++)

@@ -290,6 +290,8 @@ typedef struct menu_filebrowser_rows
    uint32_t *stems;
    menu_rows_t *target;
    size_t stem_cap;
+   size_t stem_start;
+   size_t stem_next;
    size_t index;
    size_t depth;
    size_t selection;
@@ -1389,6 +1391,7 @@ static void menu_filebrowser_release_source(menu_filebrowser_rows_t *rows)
       free(rows->stems);
    rows->stems = NULL;
    rows->stem_cap = 0;
+   rows->stem_start = rows->stem_next = 0;
    free(rows->source);
    menu_string_store_release(rows->source_strings);
    rows->source_strings = NULL;
@@ -2409,7 +2412,7 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
    unsigned n = 0;
    menu_filebrowser_date_t last_date = {0};
    bool metadata = rows->extensions && menu_filebrowser_has_metadata(rows->sort_mode);
-   bool defer_hints = rows->extensions && rows->search_count
+   bool defer_hints = rows->extensions && rows->search_count && !rows->source_matched
          && rows->extension_mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY;
    /* Keep smaller listings responsive across several polls. Amortise
     * the wait between polls for very large listings on fast machines. */
@@ -2420,6 +2423,22 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
    if (!rows->index && rows->source_strings
          && (rows->source_matched || !rows->search_count))
       rows->source_borrowed = menu_rows_borrow_strings(&rows->list, rows->source_strings);
+   /* A private staged list can defer hints until the consumed source
+    * prefix holds the whole table. Start by the three-quarter mark so
+    * four hints per input row always catch up before publication. */
+   if (!rows->index && rows->extensions && !defer_hints
+         && rows->extension_mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY)
+   {
+      size_t cap = menu_file_browser_stem_cap(rows->source_size);
+      size_t bytes = cap * sizeof(*rows->stems);
+      size_t start = bytes / sizeof(*rows->source)
+            + (bytes % sizeof(*rows->source) != 0);
+      if (start && start <= rows->source_size - rows->source_size / 4)
+      {
+         rows->stem_start = start;
+         rows->stem_next = rows->list.size;
+      }
+   }
    while (rows->index < rows->source_size && n < row_limit)
    {
       int appended;
@@ -2440,9 +2459,27 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
          menu_filebrowser_sort_value(&rows->list, key, rows->sort_mode, &last_date);
       rows->index++;
       n++;
-      if (appended > 0)
+      if (appended < 0)
       {
+         menu_displaylist_filebrowser_cancel();
+         menu_displaylist_dirwalk_refresh(0);
+         break;
+      }
+      if (appended)
          rows->count++;
+      if (rows->stem_start)
+      {
+         if (rows->index >= rows->stem_start)
+         {
+            unsigned budget = 4;
+            while (rows->stem_next < rows->list.size && budget--)
+               menu_filebrowser_row_extension(rows, rows->stem_next++);
+            if (rows->stem_next == rows->list.size)
+               rows->stem_start = 0;
+         }
+      }
+      else if (appended)
+      {
          /* A small search can resolve hints on the stack at publication.
           * On overflow feed the accepted prefix once, then stream as usual. */
          if (!defer_hints || rows->count > MENU_FILE_BROWSER_SMALL_ROWS + 1)
@@ -2453,12 +2490,6 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
             for (i = rows->list.size - rows->count; i < rows->list.size; i++)
                menu_filebrowser_row_extension(rows, i);
          }
-      }
-      else if (appended < 0)
-      {
-         menu_displaylist_filebrowser_cancel();
-         menu_displaylist_dirwalk_refresh(0);
-         break;
       }
    }
    if (menu_filebrowser_rows != rows || rows->index != rows->source_size)
