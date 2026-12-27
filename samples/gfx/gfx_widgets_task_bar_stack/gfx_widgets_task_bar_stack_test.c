@@ -1634,6 +1634,37 @@ static void test_volume_icons(void)
    dispwidget_get_ptr()->active = false;
    CHECK(stub_icon_count == 3 * MENU_WIDGETS_ICON_LAST && !stub_icon_files,
          "asset reload regenerates shared icons once");
+   stub_icon_pixels = 0;
+   gfx_widgets_iterate(&s_disp, s_settings, VIDEO_SCALE_PACK(1280, 720), false,
+         "/tmp/nonexistent-assets", NULL, false);
+   gfx_widgets_iterate(&s_disp, s_settings, VIDEO_SCALE_PACK(480, 854), false,
+         "/tmp/nonexistent-assets", NULL, false);
+   gfx_widgets_iterate(&s_disp, s_settings, VIDEO_SCALE_PACK(480, 854), false,
+         "/tmp/nonexistent-assets", NULL, false);
+   CHECK(!stub_icon_pixels, "transient growth does not start an upload batch");
+   {
+      unsigned i;
+      for (i = 0; i < MENU_WIDGETS_ICON_LAST + 2; i++)
+      {
+         unsigned before = stub_icon_count;
+         pump(1);
+         CHECK(stub_icon_count <= before + 1, "resize upgrades at most one icon per frame");
+      }
+   }
+   CHECK(stub_icon_pixels == MENU_WIDGETS_ICON_LAST * 256u * 256u,
+         "growing to full HD upgrades the compact icons");
+   gfx_widgets_iterate(&s_disp, s_settings, VIDEO_SCALE_PACK(640, 480), false,
+         "/tmp/nonexistent-assets", NULL, false);
+   pump(3);
+   CHECK(stub_icon_count == 4 * MENU_WIDGETS_ICON_LAST && !stub_icon_files,
+         "shrinking and restoring the window reuses the larger icons");
+   dispwidget_get_ptr()->active = true;
+   dispwidget_get_ptr()->last_video_dims = VIDEO_SCALE_PACK(640, 480);
+   gfx_widgets_reload_assets();
+   dispwidget_get_ptr()->active = false;
+   pump(2);
+   CHECK(stub_icon_count == 5 * MENU_WIDGETS_ICON_LAST + 1,
+         "teardown interrupts an active upgrade");
    gfx_widgets_deinit(false);
    stub_capture_icons = false;
 }

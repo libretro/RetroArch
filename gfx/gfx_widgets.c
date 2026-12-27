@@ -55,11 +55,48 @@
 #include "../tasks/task_content.h"
 #include "../tasks/tasks_internal.h"
 #include "gfx_surface.h"
+#include "gfx_monochrome.h"
+#include "widget_monochrome.inc"
 
 #define BASE_FONT_SIZE      32.0f
 #define MSG_QUEUE_FONT_SIZE 20.0f
 
 static dispgfx_widget_t dispwidget_st = {0};
+
+/* Owned by the widget thread, including during context teardown. */
+static struct gfx_mono_work *widget_icon_work;
+static unsigned widget_icon_side;
+static unsigned widget_icon_target;
+static unsigned widget_icon_next;
+
+static const char *const gfx_widgets_icons_names[MENU_WIDGETS_ICON_LAST] = {
+   "menu_pause.png",
+   "menu_frameskip.png",
+   "menu_rewind.png",
+   "resume.png",
+
+   "menu_hourglass.png",
+   "menu_check.png",
+   "menu_add.png",
+   "menu_exit.png",
+
+   "menu_info.png",
+
+   "menu_achievements.png",
+
+   "menu_volume_med.png",
+   "menu_volume_max.png",
+   "menu_volume_min.png",
+   "menu_volume_mute.png"
+};
+
+static void gfx_widgets_upgrade_icon(dispgfx_widget_t *p_dispwidget);
+
+static unsigned gfx_widgets_icon_side(unsigned dims)
+{
+   unsigned edge = MIN(VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims));
+   return !edge ? 0 : edge > 900 ? GFX_MONO_SIDE : edge > 480 ? 128 : 64;
+}
 
 /* Set by gfx_widgets_reload_assets() on the thread that asks; taken by
  * the next layout pass on the thread that drives the widgets, which
@@ -1568,6 +1605,15 @@ static INLINE bool gfx_widgets_update_layout(
        retro_atomic_load_acquire_int(&widget_fonts_reload))
    {
       p_dispwidget->last_scale_factor = scale_factor;
+      if (dims != p_dispwidget->last_video_dims && widget_icon_side < GFX_MONO_SIDE)
+      {
+         unsigned side = gfx_widgets_icon_side(dims);
+         if (!widget_icon_work || side > widget_icon_target)
+         {
+            widget_icon_target = MAX(side, widget_icon_side);
+            widget_icon_next   = 0;
+         }
+      }
       p_dispwidget->last_video_dims   = dims;
       widget_fonts_force              = retro_atomic_cas_int(
             &widget_fonts_reload, 1, 0);
@@ -1579,6 +1625,9 @@ static INLINE bool gfx_widgets_update_layout(
       widget_fonts_force              = false;
       return true;
    }
+   /* A stable layout leaves room for one upload. */
+   if (widget_icon_target > widget_icon_side)
+      gfx_widgets_upgrade_icon(p_dispwidget);
    return false;
 }
 
@@ -2932,79 +2981,73 @@ static void gfx_widgets_free(dispgfx_widget_t *p_dispwidget)
          &p_dispwidget->gfx_widget_fonts.msg_queue.raster_block.carr);
 }
 
-#include "gfx_monochrome.h"
-#include "widget_monochrome.inc"
-
-/* Reuse the scanline workspace across a batch. As with the menu
- * textures, fall back to disk if rendering or uploading fails. */
-static void gfx_widgets_load_monochrome(gfx_surface_t **surfaces,
-      const char *const *names, size_t count, const char *dir, unsigned dims)
+static bool gfx_widgets_submit_mono(gfx_surface_t *surface, const char *name,
+      unsigned side, bool rgba)
 {
-   struct gfx_mono_work *work = (struct gfx_mono_work*)malloc(sizeof(*work));
-   bool rgba = gfx_surface_wants_rgba();
-   unsigned edge = MIN(VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims));
-   unsigned side = !edge || edge > 900 ? GFX_MONO_SIDE : edge > 480 ? 128 : 64;
-   size_t i;
-   for (i = 0; i < count; i++)
-   {
-      char path[PATH_MAX_LENGTH];
-      gfx_surface_t *surface = gfx_surface_still(&surfaces[i],
-            gfx_display_texture_filter());
-      unsigned drawn = 0;
-      size_t j;
-      if (!surface)
-         continue;
-      for (j = 0; work && j < ARRAY_SIZE(widget_mono_icons); j++)
-         if (string_is_equal(names[i], widget_mono_name(j)))
-            break;
-      if (work && j < ARRAY_SIZE(widget_mono_icons))
-         drawn = gfx_mono_outline_size(work,
-               widget_mono_points + widget_mono_icons[j].start,
-               widget_mono_icons[j].count, side);
-      if (drawn)
+   size_t j;
+   if (!widget_icon_work)
+      return false;
+   for (j = 0; j < ARRAY_SIZE(widget_mono_icons); j++)
+      if (string_is_equal(name, widget_mono_name(j)))
       {
          struct texture_image img = {0};
+         unsigned drawn = gfx_mono_outline_size(widget_icon_work,
+               widget_mono_points + widget_mono_icons[j].start,
+               widget_mono_icons[j].count, side);
+         if (!drawn)
+            return false;
          img.width = img.height = drawn;
-         img.pixels = work->pixels;
+         img.pixels = widget_icon_work->pixels;
          img.supports_rgba = rgba;
-         if (gfx_surface_submit_image_now_borrowed(surface, &img))
-            continue;
+         return gfx_surface_submit_image_now_borrowed(surface, &img);
       }
-      fill_pathname_join_special(path, dir, names[i], sizeof(path));
-      gfx_surface_submit_path(surface, path, rgba);
+   return false;
+}
+
+static void gfx_widgets_upgrade_icon(dispgfx_widget_t *p_dispwidget)
+{
+   unsigned i = widget_icon_next++;
+   gfx_surface_t *surface = p_dispwidget->gfx_widgets_icons_textures[i];
+   if (!widget_icon_work)
+      widget_icon_work = (struct gfx_mono_work*)malloc(sizeof(*widget_icon_work));
+   /* An unavailable upload leaves the smaller texture in place. */
+   if (surface && widget_icon_work)
+      gfx_widgets_submit_mono(surface, gfx_widgets_icons_names[i],
+            widget_icon_target, gfx_surface_wants_rgba());
+   if (!widget_icon_work || widget_icon_next == MENU_WIDGETS_ICON_LAST)
+   {
+      widget_icon_side = widget_icon_target;
+      free(widget_icon_work);
+      widget_icon_work = NULL;
    }
-   free(work);
 }
 
 static void gfx_widgets_load_icons(dispgfx_widget_t *p_dispwidget, unsigned dims)
 {
-   /* Icons */
-   static const char
-      *gfx_widgets_icons_names[MENU_WIDGETS_ICON_LAST]         = {
-         "menu_pause.png",
-         "menu_frameskip.png",
-         "menu_rewind.png",
-         "resume.png",
-
-         "menu_hourglass.png",
-         "menu_check.png",
-         "menu_add.png",
-         "menu_exit.png",
-
-         "menu_info.png",
-
-         "menu_achievements.png",
-
-         "menu_volume_med.png",
-         "menu_volume_max.png",
-         "menu_volume_min.png",
-         "menu_volume_mute.png"
-      };
-
+   bool rgba = gfx_surface_wants_rgba();
+   size_t i;
    p_dispwidget->flags &= ~DISPGFX_WIDGET_FLAG_MSG_QUEUE_HAS_ICONS;
-   gfx_widgets_load_monochrome(p_dispwidget->gfx_widgets_icons_textures,
-         gfx_widgets_icons_names, MENU_WIDGETS_ICON_LAST,
-         p_dispwidget->monochrome_png_path, dims);
+   widget_icon_side = gfx_widgets_icon_side(dims);
+   if (!widget_icon_side)
+      widget_icon_side = GFX_MONO_SIDE;
+   widget_icon_target = widget_icon_side;
+   if (!widget_icon_work)
+      widget_icon_work = (struct gfx_mono_work*)malloc(sizeof(*widget_icon_work));
+   for (i = 0; i < MENU_WIDGETS_ICON_LAST; i++)
+   {
+      gfx_surface_t *surface = gfx_surface_still(
+            &p_dispwidget->gfx_widgets_icons_textures[i], gfx_display_texture_filter());
+      if (surface && !gfx_widgets_submit_mono(surface, gfx_widgets_icons_names[i],
+               widget_icon_side, rgba))
+      {
+         char path[PATH_MAX_LENGTH];
+         fill_pathname_join_special(path, p_dispwidget->monochrome_png_path,
+               gfx_widgets_icons_names[i], sizeof(path));
+         gfx_surface_submit_path(surface, path, rgba);
+      }
+   }
+   free(widget_icon_work);
+   widget_icon_work = NULL;
 }
 
 /* @layout: lay out here; otherwise the threaded video worker does, and
@@ -3227,6 +3270,9 @@ static void gfx_widgets_font_retire(gfx_widget_font_data_t *font_data)
 static void gfx_widgets_context_destroy(dispgfx_widget_t *p_dispwidget)
 {
    size_t i;
+   free(widget_icon_work);
+   widget_icon_work = NULL;
+   widget_icon_target = widget_icon_side = 0;
 
    for (i = 0; i < ARRAY_SIZE(widgets); i++)
    {
