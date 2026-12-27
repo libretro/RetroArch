@@ -92,6 +92,10 @@ typedef struct
 
 #define PLAYLIST_PATH_ID_BLOCK_SIZE 4096
 
+/* Full hashes remain in the ID and are verified by the matcher. */
+#define PLAYLIST_DEDUP_SLOT_OWNER ((uint32_t)0x80000000)
+#define PLAYLIST_DEDUP_SLOT_HASH  ((uint32_t)0x7fffffff)
+
 /* Holds all configuration parameters required
  * to repeat a manual content scan for a
  * previously manual-scan-generated playlist */
@@ -1157,8 +1161,8 @@ bool playlist_entry_exists(playlist_t *playlist,
 
 typedef struct
 {
-   uint32_t hash;
-   playlist_path_id_t *pid;   /* non-owning; NULL = empty slot */
+   uint32_t hash; /* cached low 31 bits, plus the owning-slot marker */
+   playlist_path_id_t *pid;   /* NULL = empty slot */
 } playlist_dedup_slot_t;
 
 struct playlist_dedup
@@ -1167,9 +1171,6 @@ struct playlist_dedup
    playlist_path_id_block_t *id_block;
    size_t table_cap;
    size_t table_used;
-   playlist_path_id_t **owned;     /* every stored ID, exactly once */
-   size_t owned_cnt;
-   size_t owned_cap;
    size_t seed_pos;                /* next entry index to seed */
    /* The ID the last playlist_dedup_check_add() stored, and the path
     * it was made from, for playlist_push_unchecked_dedup() */
@@ -1181,25 +1182,32 @@ struct playlist_dedup
 
 static void playlist_dedup_degrade(playlist_dedup_t *dedup)
 {
+   size_t i;
+   /* Borrowing archive slots may outlive their ID during this loop. */
+   for (i = 0; i < dedup->table_cap; i++)
+      if (dedup->table[i].hash & PLAYLIST_DEDUP_SLOT_OWNER)
+         playlist_path_id_free(dedup->table[i].pid);
+   free(dedup->table);
    playlist_path_id_block_free(dedup->id_block);
-   dedup->id_block = NULL;
-   if (dedup->table)
-      free(dedup->table);
+   dedup->id_block   = NULL;
    dedup->table      = NULL;
    dedup->table_cap  = 0;
    dedup->table_used = 0;
+   dedup->last_added = NULL;
+   dedup->last_path  = NULL;
    dedup->degraded   = true;
 }
 
 /* Places @pid into the table under @hash; assumes capacity headroom
  * was already ensured. */
 static void playlist_dedup_place(playlist_dedup_slot_t *table,
-      size_t cap, uint32_t hash, playlist_path_id_t *pid)
+      size_t cap, uint32_t hash, playlist_path_id_t *pid, bool owner)
 {
    size_t idx = (size_t)hash & (cap - 1);
    while (table[idx].pid)
       idx = (idx + 1) & (cap - 1);
-   table[idx].hash = hash;
+   table[idx].hash = (hash & PLAYLIST_DEDUP_SLOT_HASH)
+      | (owner ? PLAYLIST_DEDUP_SLOT_OWNER : 0);
    table[idx].pid  = pid;
 }
 
@@ -1211,41 +1219,48 @@ static bool playlist_dedup_two_hashes(const playlist_path_id_t *pid)
        && (pid->archive_path_hash != pid->real_path_hash);
 }
 
-/* Ensures room for up to two more slots, growing (or degrading)
- * as required.  Returns false when the index became degraded. */
-static bool playlist_dedup_reserve(playlist_dedup_t *dedup)
+/* Reserve slots at a load of at most 3/4, transferring ID ownership. */
+static bool playlist_dedup_reserve(playlist_dedup_t *dedup, size_t required_slots)
 {
-   playlist_dedup_slot_t *grown = NULL;
-   size_t new_cap;
-   size_t i;
+   size_t new_cap, i;
+   playlist_dedup_slot_t *grown;
 
    if (dedup->degraded)
       return false;
-
-   /* Keep load at or below 3/4 after inserting two slots */
-   if ((dedup->table_used + 2) * 4 <= dedup->table_cap * 3)
+   if (required_slots <= dedup->table_cap - dedup->table_cap / 4)
       return true;
 
-   new_cap = (dedup->table_cap == 0) ? 64 : (dedup->table_cap << 1);
+   new_cap = dedup->table_cap ? dedup->table_cap : 64;
+   while (required_slots > new_cap - new_cap / 4)
+   {
+      if (new_cap > (size_t)-1 / 2)
+         goto error;
+      new_cap *= 2;
+   }
+   if (new_cap > (size_t)-1 / sizeof(*grown))
+      goto error;
    if (!(grown = (playlist_dedup_slot_t*)calloc(new_cap, sizeof(*grown))))
-   {
-      playlist_dedup_degrade(dedup);
-      return false;
-   }
+      goto error;
 
-   for (i = 0; i < dedup->owned_cnt; i++)
+   for (i = 0; i < dedup->table_cap; i++)
    {
-      playlist_path_id_t *pid = dedup->owned[i];
-      playlist_dedup_place(grown, new_cap, pid->real_path_hash, pid);
+      playlist_path_id_t *pid;
+      if (!(dedup->table[i].hash & PLAYLIST_DEDUP_SLOT_OWNER))
+         continue;
+      pid = dedup->table[i].pid;
+      playlist_dedup_place(grown, new_cap, pid->real_path_hash, pid, true);
       if (playlist_dedup_two_hashes(pid))
-         playlist_dedup_place(grown, new_cap, pid->archive_path_hash, pid);
+         playlist_dedup_place(grown, new_cap, pid->archive_path_hash, pid, false);
    }
 
-   if (dedup->table)
-      free(dedup->table);
+   free(dedup->table);
    dedup->table     = grown;
    dedup->table_cap = new_cap;
    return true;
+
+error:
+   playlist_dedup_degrade(dedup);
+   return false;
 }
 
 /* Takes ownership of @pid and indexes it under its hash(es).
@@ -1261,35 +1276,25 @@ static bool playlist_dedup_insert(playlist_dedup_t *dedup,
       return false;
    }
 
-   if (!playlist_dedup_reserve(dedup))
+   if (dedup->table_used > (size_t)-1 - 2)
+   {
+      playlist_dedup_degrade(dedup);
+      playlist_path_id_free(pid);
+      return false;
+   }
+   if (!playlist_dedup_reserve(dedup, dedup->table_used + 2))
    {
       playlist_path_id_free(pid);
       return false;
    }
 
-   if (dedup->owned_cnt == dedup->owned_cap)
-   {
-      size_t new_cap = (dedup->owned_cap == 0) ? 64 : (dedup->owned_cap << 1);
-      playlist_path_id_t **grown = (playlist_path_id_t**)realloc(
-            dedup->owned, new_cap * sizeof(*grown));
-      if (!grown)
-      {
-         playlist_dedup_degrade(dedup);
-         playlist_path_id_free(pid);
-         return false;
-      }
-      dedup->owned     = grown;
-      dedup->owned_cap = new_cap;
-   }
-   dedup->owned[dedup->owned_cnt++] = pid;
-
    playlist_dedup_place(dedup->table, dedup->table_cap,
-         pid->real_path_hash, pid);
+         pid->real_path_hash, pid, true);
    dedup->table_used++;
    if (playlist_dedup_two_hashes(pid))
    {
       playlist_dedup_place(dedup->table, dedup->table_cap,
-            pid->archive_path_hash, pid);
+            pid->archive_path_hash, pid, false);
       dedup->table_used++;
    }
    return true;
@@ -1303,7 +1308,8 @@ static bool playlist_dedup_probe_hash(playlist_dedup_t *dedup,
    size_t idx = (size_t)hash & (dedup->table_cap - 1);
    while (dedup->table[idx].pid)
    {
-      if (   dedup->table[idx].hash == hash
+      if (   (dedup->table[idx].hash & PLAYLIST_DEDUP_SLOT_HASH)
+            == (hash & PLAYLIST_DEDUP_SLOT_HASH)
           && playlist_path_ids_match(probe, dedup->table[idx].pid, config))
          return true;
       idx = (idx + 1) & (dedup->table_cap - 1);
@@ -1346,6 +1352,16 @@ bool playlist_dedup_seed_step(playlist_dedup_t *dedup,
    }
 
    _len = playlist->entries_len;
+   if (!dedup->seed_pos && !dedup->table_cap && _len)
+   {
+      if (_len == (size_t)-1)
+      {
+         playlist_dedup_degrade(dedup);
+         return true;
+      }
+      if (!playlist_dedup_reserve(dedup, _len + 1))
+         return true;
+   }
    while (dedup->seed_pos < _len)
    {
       playlist_path_id_t *pid;
@@ -1418,16 +1434,9 @@ bool playlist_dedup_check_add(playlist_dedup_t *dedup,
 
 void playlist_dedup_free(playlist_dedup_t *dedup)
 {
-   size_t i;
    if (!dedup)
       return;
-   for (i = 0; i < dedup->owned_cnt; i++)
-      playlist_path_id_free(dedup->owned[i]);
-   playlist_path_id_block_free(dedup->id_block);
-   if (dedup->owned)
-      free(dedup->owned);
-   if (dedup->table)
-      free(dedup->table);
+   playlist_dedup_degrade(dedup);
    free(dedup);
 }
 

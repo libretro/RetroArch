@@ -93,6 +93,9 @@ static unsigned failures = 0;
 static bool count_lookup_malloc;
 static bool deny_lookup_malloc;
 static unsigned denied_lookup_malloc;
+static bool deny_lookup_calloc;
+static unsigned denied_lookup_calloc;
+static unsigned lookup_calloc_calls;
 static unsigned lookup_malloc_calls;
 
 #define CHECK(cond, ...) \
@@ -2147,6 +2150,20 @@ static void lane_dedup_id_lifetimes(void)
       fprintf(stderr, "[pass] shared path ID lifetimes\n");
 }
 
+void *__real_calloc(size_t count, size_t size);
+
+void *__wrap_calloc(size_t count, size_t size)
+{
+   if (deny_lookup_calloc)
+   {
+      denied_lookup_calloc++;
+      return NULL;
+   }
+   if (count_lookup_malloc)
+      lookup_calloc_calls++;
+   return __real_calloc(count, size);
+}
+
 void *__real_malloc(size_t size);
 
 void *__wrap_malloc(size_t size)
@@ -2384,11 +2401,14 @@ static void lane_dedup_uncached_seed_blocks(void)
    if (pl && dedup)
    {
       lookup_malloc_calls = 0;
+      lookup_calloc_calls = 0;
       count_lookup_malloc = true;
       playlist_dedup_seed_step(dedup, pl, NULL, NULL);
       count_lookup_malloc = false;
       CHECK(lookup_malloc_calls < 128, "seed blocks: %u mallocs for 1000 uncached IDs",
             lookup_malloc_calls);
+      CHECK(lookup_calloc_calls == 1, "seed blocks: %u table allocations",
+            lookup_calloc_calls);
       playlist_clear(pl);
       CHECK(playlist_dedup_check_add(dedup, pl, "/games/dir000/game00000.bin", false),
             "seed blocks: index survives source entries");
@@ -2397,6 +2417,82 @@ static void lane_dedup_uncached_seed_blocks(void)
    playlist_free(pl);
    if (failures == had)
       fprintf(stderr, "[pass] pooled IDs while seeding parsed entries\n");
+}
+
+static void lane_dedup_table_ownership(void)
+{
+   static const char *collisions[] = { "/games/tag/a517c8b817a3748b.bin",
+      "/games/tag/98ea75f203160261.bin" };
+   unsigned had = failures;
+   unsigned i;
+   uint32_t first_hash = 0;
+   playlist_config_t config;
+   playlist_t *pl;
+   playlist_dedup_t *dedup;
+   struct playlist_entry e;
+   char target[512];
+   snprintf(target, sizeof(target), "%s/table_owners.lpl", fixture_dir);
+   config_defaults(&config, target);
+   config.capacity = 1;
+   pl = playlist_init(&config);
+   dedup = playlist_dedup_init();
+   CHECK(pl && dedup, "table owners: setup");
+   if (!pl || !dedup)
+      goto done;
+   playlist_dedup_seed_step(dedup, pl, NULL, NULL);
+   memset(&e, 0, sizeof(e));
+   e.core_path = (char*)"DETECT";
+   e.core_name = (char*)"DETECT";
+   for (i = 0; i < 2; i++)
+   {
+      const struct playlist_entry *entry = NULL;
+      e.path = (char*)collisions[i];
+      CHECK(!playlist_dedup_check_add(dedup, pl, e.path, true),
+            "table owners: distinct paths with matching cached hash bits");
+      CHECK(playlist_push_unchecked_dedup(pl, &e, dedup), "table owners: collision insert");
+      playlist_get_index(pl, 0, &entry);
+      if (entry && entry->path_id)
+      {
+#ifndef _WIN32
+         if (i)
+            CHECK((first_hash ^ entry->path_id->real_path_hash) == (uint32_t)0x80000000,
+                  "table owners: fixture differs only in the ownership bit");
+#endif
+         first_hash = entry->path_id->real_path_hash;
+      }
+   }
+   (void)first_hash;
+   for (i = 0; i < 1100; i++)
+   {
+      char path[128];
+      snprintf(path, sizeof(path), "/games/owners/%u.zip#member.bin", i);
+      e.path = path;
+      CHECK(!playlist_dedup_check_add(dedup, pl, path, true), "table owners: unique");
+      CHECK(playlist_push_unchecked_dedup(pl, &e, dedup), "table owners: insert");
+   }
+   CHECK(playlist_dedup_check_add(dedup, pl, collisions[0], false)
+         && playlist_dedup_check_add(dedup, pl, collisions[1], false),
+         "table owners: both hashes survive rehash and eviction");
+   denied_lookup_calloc = 0;
+   for (i = 0; i < 4096 && !denied_lookup_calloc; i++)
+   {
+      char path[128];
+      snprintf(path, sizeof(path), "/games/owners/grow_%u.zip#member.bin", i);
+      e.path = path;
+      deny_lookup_calloc = true;
+      CHECK(!playlist_dedup_check_add(dedup, pl, path, true), "table owners: grow");
+      deny_lookup_calloc = false;
+      CHECK(playlist_push_unchecked_dedup(pl, &e, dedup), "table owners: fallback push");
+      CHECK(playlist_dedup_check_add(dedup, pl, path, false), "table owners: fallback lookup");
+   }
+   CHECK(denied_lookup_calloc != 0, "table owners: failed table growth");
+   CHECK(!playlist_dedup_check_add(dedup, pl, collisions[0], false),
+         "table owners: degraded lookup uses the remaining entry");
+done:
+   playlist_dedup_free(dedup);
+   playlist_free(pl);
+   if (failures == had)
+      fprintf(stderr, "[pass] table-owned IDs, cached hash collisions and failed growth\n");
 }
 
 static void lane_push_order(void)
@@ -2932,6 +3028,7 @@ int main(int argc, char *argv[])
    lane_path_lookup_views();
    lane_dedup_id_blocks();
    lane_dedup_uncached_seed_blocks();
+   lane_dedup_table_ownership();
    lane_dedup_id_lifetimes();
    lane_bulk_strings_and_failed_insert();
    lane_write_steps();
