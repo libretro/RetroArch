@@ -1812,6 +1812,12 @@ static int editor_stick_value(unsigned index, unsigned field)
       ? (int)n : editor_stick_fields[field].initial;
 }
 
+bool overlay_editor_stick_right(unsigned index)
+{
+   return index < overlay_editor_count() &&
+         !strncmp(editor_desc(index, ""), "analog_right,", 13);
+}
+
 void overlay_editor_stick(unsigned index, struct overlay_stick_settings *s, float *saturation)
 {
    float value = (float)rstrtod(editor_desc(index, "_saturate_pct"), NULL);
@@ -3582,7 +3588,7 @@ const char *overlay_editor_value(unsigned index, enum overlay_editor_property pr
       int n = editor_stick_value(index, prop - OVERLAY_EDIT_STICK_DEADZONE);
       if (prop == OVERLAY_EDIT_GRIP_BUTTON)
       {
-         bool right = !strncmp(editor_desc(index, ""), "analog_right,", 13);
+         bool right = overlay_editor_stick_right(index);
          if (n == OVERLAY_GRIP_OFF)
             return "Off";
          if (n == OVERLAY_GRIP_SHOULDER)

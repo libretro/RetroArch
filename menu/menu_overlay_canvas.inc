@@ -118,6 +118,7 @@ struct canvas_context
    bool stick_test, stick_drag, stick_shaft, grip_pressed, paired;
    uint8_t gate_state;
    char grip_label[4];
+   bool stick_right, pad_active;
    struct overlay_stick_return spring;
    struct overlay_stick_settings stick;
    float stick_saturation, stick_x, stick_y, stick_dx, stick_dy;
@@ -459,6 +460,8 @@ static void overlay_canvas_stick_art(struct canvas_context *ctx, unsigned index)
 {
    const char *art = overlay_editor_art(index);
    ctx->spring.x = ctx->spring.y = 0;
+   ctx->stick_right = overlay_editor_stick_right(index);
+   ctx->pad_active = false;
    ctx->grip_pressed = false;
    ctx->grip_label[0] = 0;
    if (art && !strncmp(art, "@shape/stick-handle", 19))
@@ -2259,10 +2262,25 @@ static void overlay_canvas_test_stick(struct canvas_context *ctx, unsigned index
    float cx, cy, w, h;
    bool stop = cancel || action == MENU_ACTION_CANCEL || action == MENU_ACTION_OK ||
          action == MENU_ACTION_SEARCH;
-   if (!stop && !down && !ctx->stick_drag && !ctx->spring.x && !ctx->spring.y && action == MENU_ACTION_NOOP)
+   const struct menu_state *menu = menu_state_get_ptr();
+   const int16_t *axes = menu->overlay_stick_axes[ctx->stick_right ? 1 : 0];
+   unsigned button = ctx->stick.grip_button == OVERLAY_GRIP_SHOULDER
+         ? (ctx->stick_right ? RETRO_DEVICE_ID_JOYPAD_R : RETRO_DEVICE_ID_JOYPAD_L)
+         : (ctx->stick_right ? RETRO_DEVICE_ID_JOYPAD_R2 : RETRO_DEVICE_ID_JOYPAD_L2);
+   bool trigger = ctx->grip_label[0] && ctx->stick.grip_button != OVERLAY_GRIP_OFF &&
+         (menu->legend_held[0] & (1u << button));
+   bool pad = !down && !stop && (axes[0] || axes[1] || trigger);
+   if (!stop && !down && !pad && !ctx->pad_active && !ctx->stick_drag &&
+         !ctx->spring.x && !ctx->spring.y && action == MENU_ACTION_NOOP)
       return;
    if (!overlay_editor_bounds(index, false, &cx, &cy, &w, &h) || w <= 0 || h <= 0)
       stop = true;
+   if (ctx->pad_active && !pad)
+   {
+      ctx->stick_x = ctx->stick_y = 0;
+      ctx->grip_pressed = false;
+   }
+   ctx->pad_active = pad;
    if (!stop && down && fresh)
    {
       float bx, by, rw, rh;
@@ -2299,6 +2317,12 @@ static void overlay_canvas_test_stick(struct canvas_context *ctx, unsigned index
    {
       ctx->stick_x = (x - ctx->stick_origin_x) / (w * ctx->stick_saturation);
       ctx->stick_y = (y - ctx->stick_origin_y) / (h * ctx->stick_saturation);
+   }
+   else if (pad)
+   {
+      ctx->stick_x = MAX(-1.0f, axes[0] / 32767.0f);
+      ctx->stick_y = MAX(-1.0f, axes[1] / 32767.0f);
+      ctx->grip_pressed = trigger;
    }
    else if (!stop)
    {
@@ -2553,6 +2577,12 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       if (ctx->stick_test)
       {
          bool back = right;
+         /* Ignore synthesized menu directions from either stick. */
+         if ((action == MENU_ACTION_UP || action == MENU_ACTION_DOWN ||
+               action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT) &&
+               (menu_st->overlay_stick_axes[0][0] || menu_st->overlay_stick_axes[0][1] ||
+                menu_st->overlay_stick_axes[1][0] || menu_st->overlay_stick_axes[1][1]))
+            action = MENU_ACTION_NOOP;
          if (down && !overlay_canvas.pressed)
          {
             struct canvas_panel panel;

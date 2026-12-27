@@ -241,8 +241,14 @@ The white cross shows your input and the teal square shows the output.
 The dotted amber circle marks the deadzone. The D-pad lets you step
 through positions. Press Info to release a stepped position and preview
 the return. OK or Back ends the test.
-The preview uses the same recenter zone and elliptical pickup area as gameplay. It shows
-overlay output before any global or core-specific input processing.
+Touch uses the same recenter zone and elliptical pickup area as gameplay.
+
+You can also move the physical controller assigned to Port 1. Each preview
+uses its assigned left or right stick, including both at once for Twin Sticks.
+The physical stick must be enabled for menu navigation. Its readings include
+the controller deadzone and sensitivity before the preview applies the
+overlay settings. Press the matching shoulder or trigger to test a grip
+button. A touch drag takes priority on that grip until you lift your finger.
 
 ### Switches and selectors
 

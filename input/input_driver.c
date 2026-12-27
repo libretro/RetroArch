@@ -22898,6 +22898,13 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
 #ifdef HAVE_MENU
    if (menu_is_alive && !all_users_control_menu)
       menu_users = input_port_sharers(settings, 0);
+#ifdef HAVE_OVERLAY
+   if (menu_is_alive)
+   {
+      struct menu_state *menu = menu_state_get_ptr();
+      memset(menu->overlay_stick_axes, 0, sizeof(menu->overlay_stick_axes));
+   }
+#endif
 #endif
 
    for (port = 0; port < (int)max_users; port++)
@@ -22963,6 +22970,10 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
             for (a = RETRO_DEVICE_ID_ANALOG_X; a <= RETRO_DEVICE_ID_ANALOG_Y; a++)
             {
                int16_t ret = stick_xy[a];
+#ifdef HAVE_OVERLAY
+               if (!port)
+                  guide->overlay_stick_axes[s][a] = ret;
+#endif
 
                if (ret)
                {

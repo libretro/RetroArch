@@ -24,6 +24,7 @@ enum overlay_editor_property
    OVERLAY_EDIT_GRIP_BUTTON
 };
 struct overlay_stick_settings;
+bool overlay_editor_stick_right(unsigned index);
 void overlay_editor_stick(unsigned index, struct overlay_stick_settings *settings, float *saturation);
 #define OVERLAY_EDITOR_SHAPES "circle", "square", "rounded-rect", "paddle-left", \
    "paddle-right", "diamond", "hexagon", "octagon", "capsule", "knob", "fader-h", "fader-v", \

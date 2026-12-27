@@ -804,6 +804,10 @@ struct menu_state
    /* enum menu_timedate_date_order of the host's zone, taken on the main
     * thread when the menu opens and when Lakka's zone changes */
    uint8_t timedate_zone_order;
+#ifdef HAVE_OVERLAY
+   /* Port 1, before the menu turns stick deflection into directions. */
+   int16_t overlay_stick_axes[2][2];
+#endif
 
 };
 

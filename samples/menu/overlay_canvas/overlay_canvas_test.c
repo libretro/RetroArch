@@ -65,6 +65,7 @@ unsigned overlay_editor_group_parent(unsigned i) { return i; }
 static settings_t stick_settings;
 settings_t *config_get_ptr(void) { return &stick_settings; }
 static bool stick_fixture, pedal_fixture;
+bool overlay_editor_stick_right(unsigned index) { return index == 1; }
 void overlay_editor_stick(unsigned index, struct overlay_stick_settings *s, float *saturation)
 {
    s->deadzone = 15;
@@ -1450,6 +1451,23 @@ static void check_tools(unsigned dims, bool touch)
       overlay_canvas_stick_art(&overlay_canvas.context, 0);
       overlay_canvas_pair_grip(&overlay_canvas.context, 0);
       assert(overlay_canvas_twin_active());
+      menu.overlay_stick_axes[0][0] = -16384;
+      menu.overlay_stick_axes[1][1] = 24576;
+      menu.legend_held[0] = 1u << RETRO_DEVICE_ID_JOYPAD_R2;
+      overlay_canvas_test_twins(0, 0, 0, false, false, 0, 0, false, MENU_ACTION_NOOP);
+      assert(overlay_canvas.context.stick_out_x < 0 && !overlay_canvas.context.grip_pressed);
+      assert(overlay_canvas.twin.stick_out_y > 0 && overlay_canvas.twin.grip_pressed);
+      overlay_canvas_test_twins(0, group_x[0], group_y[0], true, false,
+            0, 0, false, MENU_ACTION_NOOP);
+      assert(overlay_canvas.context.stick_drag && !overlay_canvas.context.stick_out_x);
+      assert(overlay_canvas.twin.stick_out_y > 0 && overlay_canvas.twin.grip_pressed);
+      overlay_canvas_test_twins(0, 0, 0, false, false, 0, 0, false, MENU_ACTION_NOOP);
+      assert(!overlay_canvas.context.stick_drag && overlay_canvas.context.stick_out_x < 0);
+      memset(menu.overlay_stick_axes, 0, sizeof(menu.overlay_stick_axes));
+      menu.legend_held[0] = 0;
+      overlay_canvas_test_twins(0, 0, 0, false, false, 0, 0, false, MENU_ACTION_NOOP);
+      assert(!overlay_canvas.context.stick_out_x && !overlay_canvas.twin.stick_out_y &&
+            !overlay_canvas.twin.grip_pressed);
       overlay_canvas_test_twins(0, group_x[1], group_y[1]-.07f, true, false,
             0, 0, false, MENU_ACTION_NOOP);
       assert(overlay_canvas.twin.grip_pressed && !overlay_canvas.context.stick_drag);
