@@ -6543,7 +6543,7 @@ typedef struct menu_staged_rows
 } menu_staged_rows_t;
 
 static menu_staged_rows_t *menu_staged_rows;
-static menu_rows_t *menu_staged_rows_retired;
+static menu_staged_rows_t *menu_staged_rows_retired;
 
 static void menu_staged_rows_retire(void)
 {
@@ -6551,29 +6551,25 @@ static void menu_staged_rows_retire(void)
    if (!rows)
       return;
    menu_staged_rows = NULL;
-   /* A list too large to free in a frame goes back a batch a frame. */
+   free(rows->ctx.group_index);
+   /* Keep the original owner until the last batch is reaped. */
    if (!menu_staged_rows_retired && rows->list.size)
    {
-      menu_rows_t *list = (menu_rows_t*)malloc(sizeof(*list));
-      if (list)
-      {
-         *list = rows->list;
-         menu_staged_rows_retired = list;
-         memset(&rows->list, 0, sizeof(rows->list));
-      }
+      menu_staged_rows_retired = rows;
+      return;
    }
    menu_rows_deinitialize(&rows->list);
-   free(rows->ctx.group_index);
    free(rows);
 }
 
 static void menu_staged_rows_reap(void)
 {
-   menu_rows_t *list = menu_staged_rows_retired;
+   menu_rows_t *list;
    retro_perf_tick_t mark;
    unsigned n = 0;
-   if (!list)
+   if (!menu_staged_rows_retired)
       return;
+   list = &menu_staged_rows_retired->list;
    mark = CPU_FEATURES_MARK();
    while (list->size && n++ < MENU_STAGED_ROW_FRAME_MAX)
    {
@@ -6584,7 +6580,7 @@ static void menu_staged_rows_reap(void)
    if (!list->size)
    {
       menu_rows_deinitialize(list);
-      free(list);
+      free(menu_staged_rows_retired);
       menu_staged_rows_retired = NULL;
    }
 }
@@ -6666,8 +6662,8 @@ static int menu_staged_rows_take(menu_rows_t *info_list, uint8_t kind)
       menu_entries_clear(info_list);
       menu_rows_deinitialize(info_list);
       *info_list = rows->list;
-      memset(&rows->list, 0, sizeof(rows->list));
-      menu_staged_rows_retire();
+      menu_staged_rows = NULL;
+      free(rows);
       return count;
    }
    menu_staged_rows_retire();
@@ -6727,9 +6723,16 @@ static unsigned menu_staged_rows_first_batch(menu_staged_rows_t *rows,
    menu_rows_set_strings(info_list, MENU_FILEBROWSER_ROW_BATCH * 64);
    if (!rows->ctx.term_count)
       menu_rows_reserve(info_list, MENU_FILEBROWSER_ROW_BATCH + 1);
+   /* The staged list needs its own rows, but leading nonmatches are
+    * final for this snapshot. Retry failed appends as before. */
    for (i = 0; i < MENU_FILEBROWSER_ROW_BATCH; i++)
-      if (menu_staged_rows_row(rows, info_list, i, &shared_label) > 0)
+   {
+      int result = menu_staged_rows_row(rows, info_list, i, &shared_label);
+      if (result > 0)
          count++;
+      else if (!result && rows->index == i)
+         rows->index++;
+   }
    if (rows->ctx.group_index)
       memset(rows->ctx.group_index, 0,
             rows->ctx.group_capacity * sizeof(*rows->ctx.group_index));
@@ -6762,6 +6765,9 @@ static void menu_staged_rows_step(menu_staged_rows_t *rows)
    }
    if (rows->index < rows->size)
       return;
+   /* Only the output rows survive publication. */
+   free(rows->ctx.group_index);
+   rows->ctx.group_index = NULL;
    rows->ready = true;
    menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
                                |  MENU_ST_FLAG_PREVENT_POPULATE;

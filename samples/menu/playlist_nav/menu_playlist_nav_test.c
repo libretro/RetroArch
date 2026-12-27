@@ -934,6 +934,20 @@ static void lane_search_cancel_restores_selection(unsigned remember)
          (unsigned)full);
    if (failures != had)
       return;
+   /* The entire preview can miss, or its last row can be the only hit.
+    * Both must publish exactly one row with the original source index. */
+   CHECK(search_for("01499"), "open late-match search");
+   CHECK(selection_buf() && selection_buf()->size == 1
+         && selection_buf()->list[0].entry_idx == 1499,
+         "late match lost after an empty preview");
+   press_back();
+   run_until_loaded();
+   CHECK(search_for("00511"), "open preview boundary search");
+   CHECK(selection_buf() && selection_buf()->size == 1
+         && selection_buf()->list[0].entry_idx == 511,
+         "preview boundary match lost or duplicated");
+   press_back();
+   run_until_loaded();
    set_selection(1234);
    strlcpy(before, selected_title(), sizeof(before));
 
