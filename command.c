@@ -7568,6 +7568,9 @@ static void command_scan_states(
             bits[idx >> 5] |= (uint32_t)1 << (idx & 31);
       }
    }
+   /* The state to delete can't be told from part of a listing */
+   if (retro_dirent_error(dir))
+      s = NULL;
    retro_closedir(dir);
 
    if (!savestate_max_keep || !cnt_in_range)
@@ -7827,6 +7830,9 @@ void command_event_replay_prune(const char *path, unsigned max_keep,
       if (idx != slot && idx < min_idx)
          min_idx = idx;
    }
+   /* The lowest slot can't be told from part of a listing */
+   if (retro_dirent_error(dir))
+      min_idx = UINT_MAX;
    retro_closedir(dir);
 
    if (cnt <= max_keep || min_idx == UINT_MAX || name_len >= sizeof(victim))

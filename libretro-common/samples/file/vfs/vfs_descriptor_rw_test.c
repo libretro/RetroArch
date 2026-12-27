@@ -16,7 +16,13 @@
 #include <stdio.h>
 #include <string.h>
 
-#if !defined(_WIN32)
+#if defined(__GLIBC__) && defined(_GNU_SOURCE)
+#include <errno.h>
+#endif
+
+#if defined(_WIN32)
+#include <io.h>
+#else
 #include <sys/stat.h>
 #endif
 
@@ -151,6 +157,83 @@ static void check_path(libretro_vfs_implementation_file *s, const char *what)
 #endif
 }
 
+#if defined(__GLIBC__) && defined(_GNU_SOURCE)
+static ssize_t partial_read_error(void *cookie, char *buf, size_t len)
+{
+   bool *started = (bool*)cookie;
+   if (len && !*started)
+   {
+      *started = true;
+      *buf = 'a';
+      return 1;
+   }
+   errno = EIO;
+   return -1;
+}
+#endif
+
+static void check_buffered_read(void)
+{
+   libretro_vfs_implementation_file stream;
+   char buf[8];
+#if defined(_WIN32)
+   FILE *writer;
+#endif
+   bool can_fail;
+
+   memset(&stream, 0, sizeof(stream));
+   stream.fp = fopen(PATH, "rb");
+   CHECK(stream.fp != NULL, "buffered read: opened");
+   if (stream.fp)
+   {
+      CHECK(fseek(stream.fp, -1, SEEK_END) == 0, "buffered read: near EOF");
+      CHECK(retro_vfs_file_read_impl(&stream, buf, sizeof(buf)) == 1,
+            "buffered read: short read at EOF");
+      CHECK(retro_vfs_file_read_impl(&stream, buf, sizeof(buf)) == 0,
+            "buffered read: clean EOF");
+      fclose(stream.fp);
+   }
+
+#if defined(_WIN32)
+   /* Some CRTs treat fread on a FILE opened for writing as EOF before
+    * trying I/O. Make the read fail at the descriptor instead. */
+   stream.fp = fopen(PATH, "rb");
+   writer = fopen(PATH, "ab");
+   can_fail = stream.fp && writer
+      && _dup2(_fileno(writer), _fileno(stream.fp)) == 0;
+   if (writer)
+      fclose(writer);
+#else
+   stream.fp = fopen(PATH, "wb");
+   can_fail = stream.fp != NULL;
+#endif
+   CHECK(can_fail, "buffered read error: opened a write-only descriptor");
+   if (can_fail)
+   {
+      CHECK(retro_vfs_file_read_impl(&stream, buf, sizeof(buf)) == -1,
+            "buffered read error: write-only read fails");
+      CHECK(retro_vfs_file_read_impl(&stream, buf, 0) == 0,
+            "buffered read error: a zero-length read is still a no-op");
+   }
+   if (stream.fp)
+      fclose(stream.fp);
+#if defined(__GLIBC__) && defined(_GNU_SOURCE)
+   {
+      bool started = false;
+      cookie_io_functions_t funcs = { partial_read_error, NULL, NULL, NULL };
+      stream.fp = fopencookie(&started, "rb", funcs);
+      CHECK(stream.fp != NULL, "buffered read error: opened partial source");
+      if (stream.fp)
+      {
+         CHECK(retro_vfs_file_read_impl(&stream, buf, sizeof(buf)) == -1
+               && started && buf[0] == 'a',
+               "buffered read error: a partial transfer still fails");
+         fclose(stream.fp);
+      }
+   }
+#endif
+}
+
 int main(void)
 {
    libretro_vfs_implementation_file *s;
@@ -274,6 +357,7 @@ int main(void)
 #ifdef VFS_TEST_EINTR
    CHECK(reads >= 2 && writes >= 2, "sequential interruptions exercised");
 #endif
+   check_buffered_read();
    CHECK(remove(PATH) == 0, "cleanup: removed");
 
    if (failures)

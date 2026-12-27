@@ -28,6 +28,7 @@
 #include <time/rtime.h>
 #include <retro_atomic.h>
 #include <retro_inline.h>
+#include <vfs/vfs_implementation.h>
 
 #include "../configuration.h"
 #include "../file_path_special.h"
@@ -711,6 +712,23 @@ static void task_cloud_sync_read_local_manifest(task_cloud_sync_state_t *sync_st
    task_cloud_sync_phase_set(sync_state, CLOUD_SYNC_PHASE_BUILD_CURRENT_MANIFEST);
 }
 
+/* ".old", or ".old2" to ".old99" (retro_vfs_file_rename_impl) */
+static bool task_cloud_sync_is_old_aside(const char *filename)
+{
+   size_t len    = strlen(filename);
+   size_t digits = 0;
+
+   while (digits < len && ISDIGIT((unsigned char)filename[len - 1 - digits]))
+      digits++;
+   if (digits > 2)
+      return false;
+   len -= digits;
+   if (     (digits == 1 && filename[len] < '2')
+         || (digits == 2 && filename[len] < '1'))
+      return false;
+   return string_ends_with_size(filename, ".old", len, STRLEN_CONST(".old"));
+}
+
 /* takes the filename in manifest format, e.g. "config/retroarch.cfg" */
 static bool task_cloud_sync_should_ignore_file(const char *filename)
 {
@@ -738,6 +756,15 @@ static bool task_cloud_sync_should_ignore_file(const char *filename)
    /* a save, state or disk index still being written, or left by one
     * that never finished (filestream_atomic_temp_name) */
    if (string_ends_with(filename, ".tmp"))
+       return true;
+
+   /* the old file an atomic write moved aside, or left by one that
+    * never finished (filestream_finish_atomic) */
+   if (string_ends_with(filename, ".prev"))
+       return true;
+
+   if (     task_cloud_sync_is_old_aside(filename)
+         && retro_vfs_rename_leaves_aside_impl())
        return true;
 
    return false;
@@ -804,13 +831,29 @@ static void task_cloud_sync_walk_key(task_cloud_sync_state_t *sync_state)
          CS_WALK_REL(sync_state), PATH_MAX_LENGTH);
 }
 
+/* Notes the directory at CS_WALK_PATH(sync_state) in unread: what is in
+ * it is left alone on both sides. False when it could not be noted. */
+static bool task_cloud_sync_walk_unread(task_cloud_sync_state_t *sync_state)
+{
+   RARCH_ERR(CSPFX "Could not read \"%s\", leaving what is in it alone.\n",
+         CS_WALK_PATH(sync_state));
+   sync_state->failures = true;
+   task_cloud_sync_walk_key(sync_state);
+   pathname_make_slashes_portable(CS_WALK_ALT(sync_state));
+   return strlcat(CS_WALK_ALT(sync_state), "/", PATH_MAX_LENGTH)
+            < PATH_MAX_LENGTH
+         && cloud_manifest_append(sync_state->unread, NULL,
+               CS_WALK_ALT(sync_state), NULL);
+}
+
 /* One entry of the walk: the next name in the deepest open directory,
  * which adds a file to current_manifest or opens a subdirectory, or
  * the end of that directory. Lists what dir_list_new() lists for the
  * root, recursively, hidden entries included and directories left
- * out; a subdirectory that cannot be opened is noted in unread. False
- * when an entry could not be: a file missing from current_manifest is
- * one the diff takes for deleted. */
+ * out; a subdirectory that cannot be opened, or read to its end, is
+ * noted in unread. False when an entry could not be, or the root's
+ * listing broke off: a file missing from current_manifest is one the
+ * diff takes for deleted. */
 static bool task_cloud_sync_walk_step(task_cloud_sync_state_t *sync_state)
 {
    struct tcs_walk_dir *top  = &sync_state->walk[sync_state->walk_depth - 1];
@@ -821,9 +864,15 @@ static bool task_cloud_sync_walk_step(task_cloud_sync_state_t *sync_state)
 
    if (!retro_readdir(top->dir))
    {
+      bool cut = retro_dirent_error(top->dir);
       retro_closedir(top->dir);
       sync_state->walk_depth--;
-      return true;
+      if (!cut)
+         return true;
+      if (!sync_state->walk_depth)
+         return false;
+      path[top->len] = '\0';
+      return task_cloud_sync_walk_unread(sync_state);
    }
    name = retro_dirent_get_name(top->dir);
    if (     (name[0] == '.' || name[0] == '$')
@@ -847,14 +896,7 @@ static bool task_cloud_sync_walk_step(task_cloud_sync_state_t *sync_state)
    {
       if (task_cloud_sync_walk_push(sync_state, len))
          return true;
-      RARCH_ERR(CSPFX "Could not read \"%s\", leaving what is in it alone.\n", path);
-      sync_state->failures = true;
-      task_cloud_sync_walk_key(sync_state);
-      pathname_make_slashes_portable(CS_WALK_ALT(sync_state));
-      return strlcat(CS_WALK_ALT(sync_state), "/", PATH_MAX_LENGTH)
-               < PATH_MAX_LENGTH
-            && cloud_manifest_append(sync_state->unread, NULL,
-                  CS_WALK_ALT(sync_state), NULL);
+      return task_cloud_sync_walk_unread(sync_state);
    }
 
    task_cloud_sync_walk_key(sync_state);
@@ -1022,9 +1064,11 @@ static bool task_cloud_sync_check_emptied(task_cloud_sync_state_t *sync_state)
       for (i = 0; i < local->size; i++)
       {
          const struct cloud_file *row = &local->list[i];
+         /* an ignored name is never in the listing */
          if (     string_is_empty(row->hash)
                || !task_cloud_sync_key_in_scope(sync_state, row->key)
-               || !string_starts_with(row->key, key))
+               || !string_starts_with(row->key, key)
+               || task_cloud_sync_should_ignore_file(row->key))
             continue;
          while (     s < server->size
                && cloud_manifest_compare(&server->list[s], row) < 0)

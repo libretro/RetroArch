@@ -31,6 +31,7 @@
 #include <string.h>
 
 #include <jni.h>
+#include <streams/file_stream.h>
 #include <vfs/vfs_implementation.h>
 #include <vfs/vfs_implementation_saf.h>
 
@@ -197,6 +198,13 @@ int main(void)
    check(!copy(saf_src, saf_dst2) && env_lookups == 1
          && same_as(data, BACKING "primary_Tree_empty_copy2.bin"),
          "paired stats protect an existing destination before opening");
+   {
+      RFILE *rf = filestream_open(saf_dst,
+            RETRO_VFS_FILE_ACCESS_WRITE | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING,
+            RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      check(rf && filestream_close(rf) == 0,
+            "buffered update-existing open on a SAF document");
+   }
 
    free(saf_src);
    free(saf_dst);

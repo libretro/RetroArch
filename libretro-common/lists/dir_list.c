@@ -818,6 +818,7 @@ struct dir_list_ctx
    bool                include_hidden;
    bool                include_compressed;
    bool                recursive;
+   bool                incomplete; /* a folder's read broke off */
 };
 
 /* Return the stored length, or PATH_MAX_LENGTH if the child cannot
@@ -1062,6 +1063,9 @@ static int dir_list_read_ctx(const char *dir, size_t dir_len,
       }
    }
 
+   if (retro_dirent_error(entry))
+      ctx->incomplete = true;
+
    retro_closedir(entry);
 
    return 0;
@@ -1127,6 +1131,7 @@ struct dir_list_iter
    bool                collect_stat;
    bool                collect_mtime;
    bool                failed;
+   bool                incomplete;
    bool                borrowed;
    bool                prefix_only;
    unsigned char       sink_kind;
@@ -1347,6 +1352,7 @@ struct dir_list_children
    size_t prefix;
    size_t longest;
    size_t count;
+   bool incomplete;
 };
 
 static bool dir_list_save_child(void *ctx, const char *name, int type)
@@ -1419,6 +1425,7 @@ static bool dir_list_collect_children(struct dir_list_children *children,
    if (!iter)
       return false;
    ok = dir_list_iter_step(iter, NULL, NULL) > 0;
+   children->incomplete = dir_list_iter_incomplete(iter);
    dir_list_iter_free(iter);
    if (ok && children->size)
    {
@@ -1452,7 +1459,7 @@ bool dir_list_visit_children(const char *dir, bool include_hidden,
       }
    }
    free(children.rows);
-   return ok;
+   return ok && !children.incomplete;
 }
 
 struct dir_list_sorted_paths
@@ -1615,6 +1622,9 @@ int dir_list_iter_step(dir_list_iter_t *iter,
          /* Level exhausted: close, pop, and perform the parent's
           * pending post-order append of the directory itself (the
           * code after the recursive call in dir_list_read_ctx). */
+         if (retro_dirent_error(entry))
+            iter->incomplete = true;
+
          retro_closedir(entry);
          iter->depth--;
 
@@ -1790,6 +1800,11 @@ fail:
    return -1;
 }
 
+bool dir_list_iter_incomplete(const dir_list_iter_t *iter)
+{
+   return iter && iter->incomplete;
+}
+
 void dir_list_iter_free(dir_list_iter_t *iter)
 {
    size_t i;
@@ -1855,6 +1870,7 @@ bool dir_paths_append(struct dir_listing *list,
    ctx.include_hidden     = include_hidden;
    ctx.include_compressed = include_compressed;
    ctx.recursive          = recursive;
+   ctx.incomplete         = false;
    if (ctx.path)
    {
       size_t len = strlcpy(ctx.path, dir, PATH_MAX_LENGTH);
@@ -1863,7 +1879,8 @@ bool dir_paths_append(struct dir_listing *list,
    else
       ret = dir_list_read_ctx(dir, strlen(dir), &ctx) != -1;
    free(storage);
-   return ret;
+   /* A file missing from such a list may still be there */
+   return ret && !ctx.incomplete;
 }
 
 /**

@@ -34,6 +34,8 @@ on:
       - 'libretro-common/vfs/**'
       - 'libretro-common/include/vfs/**'
       - 'libretro-common/include/streams/file_stream.h'
+      - 'libretro-common/lists/dir_list.c'
+      - 'libretro-common/lists/string_list.c'
       - 'libretro-common/samples/file/vfs/**'
       - 'libretro-common/fastjmp/**'
       - 'libretro-common/include/fastjmp.h'
@@ -45,6 +47,8 @@ on:
       - 'libretro-common/vfs/**'
       - 'libretro-common/include/vfs/**'
       - 'libretro-common/include/streams/file_stream.h'
+      - 'libretro-common/lists/dir_list.c'
+      - 'libretro-common/lists/string_list.c'
       - 'libretro-common/samples/file/vfs/**'
       - 'libretro-common/fastjmp/**'
       - 'libretro-common/include/fastjmp.h'
@@ -110,6 +114,8 @@ jobs:
             ./vfs_readahead_test
             ./vfs_close_result_test
             ./vfs_descriptor_rw_test
+            ./filestream_atomic_test
+            ./vfs_readdir_error_test
           }
           # Mapping on (what the platform actually ships), mapping off
           # with the descriptor path forced (what the consoles have),
@@ -259,6 +265,10 @@ jobs:
           ./vfs_size_contract_test.exe
           # and after positional writes, four threads at once
           ./vfs_positional_size_test.exe
+          # Refused renames keep the old file, a locked target included.
+          ./filestream_atomic_test.exe
+          # A failed FindNextFileW is a read error, not the end.
+          ./vfs_readdir_error_test.exe
           # The same with streams on the C runtime (VFS_WIN32_NO_NATIVE):
           # the stream contract, the path an open takes, large files,
           # offsets from threads, writes.
