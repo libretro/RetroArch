@@ -712,6 +712,15 @@ static void smb_progressive_browser(enum menu_action completion_action,
       CHECK(buf && rows_test_initial_capacity == buf->size
             && buf->capacity == rows_test_initial_capacity,
             "unfiltered SMB rows fit the initial reservation including the parent");
+   if (!search && extension_mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY)
+   {
+      for (index = 1; buf && index < buf->size; index++)
+         if (string_is_equal(buf->list[index].path, "z_0017.rom"))
+            break;
+      CHECK(buf && index + 1 < buf->size && buf->list[index].actiondata
+            && buf->list[index].actiondata == buf->list[index + 1].actiondata,
+            "unique neighbors share callbacks in duplicate-only mode");
+   }
    CHECK(buf && buf->list == rows_test_items,
          "completed SMB menu is published by ownership transfer without copying rows");
    CHECK(selected && buf && menu_st->selection_ptr < buf->size
@@ -1818,6 +1827,10 @@ int main(int argc, char *argv[])
       {
          snprintf(extra, sizeof(extra), "%s/Folder%u", fixture_dir, n);
          CHECK(path_mkdir(extra), "create adjacent browser directories");
+         snprintf(extra, sizeof(extra), "%s/solo%u.rom", fixture_dir, n);
+         if (!(file = fopen(extra, "wb")))
+            return 1;
+         fclose(file);
       }
       /* Cross the small-table limit with case-insensitive stem pairs. */
       for (n = 0; n < 40; n++)
@@ -1963,6 +1976,17 @@ int main(int argc, char *argv[])
                   pooled_matches++;
             }
          CHECK(hints == 40, "completed listing keeps all duplicate stem hints");
+         if (pass == 2)
+         {
+            for (i = 0; i < list->size; i++)
+               if (string_is_equal(list->list[i].path, "solo0.rom"))
+                  break;
+            CHECK(i + 1 < list->size && list->list[i].actiondata
+                  && list->list[i].actiondata == list->list[i + 1].actiondata
+                  && ((menu_file_list_cbs_t*)list->list[i].actiondata)
+                     ->file_extension_state == MENU_FILE_BROWSER_EXTENSION_STATE_HIDDEN,
+                  "hinting same-length pairs leaves unique names hidden and shared");
+         }
          if (pass == 4)
          {
             CHECK(!images && !found, "filtered folder excludes rejected names");
@@ -1992,6 +2016,8 @@ int main(int argc, char *argv[])
       {
          snprintf(extra, sizeof(extra), "%s/Folder%u", fixture_dir, n);
          rmdir(extra);
+         snprintf(extra, sizeof(extra), "%s/solo%u.rom", fixture_dir, n);
+         remove(extra);
       }
       remove(sample);
       remove(image[0]);

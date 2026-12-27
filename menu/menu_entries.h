@@ -281,7 +281,7 @@ unsigned menu_entries_append_dropdown_stored(menu_rows_t *list,
       char *path, const char *label, enum msg_hash_enums id,
       unsigned type, size_t directory_ptr, size_t entry_idx, bool selected);
 
-/* Only share immutable bindings. A non-NULL owned_path transfers on success. */
+/* Shared rows must detach for individual hints. owned_path transfers on success. */
 bool menu_entries_append_file(menu_rows_t *list, const char *path,
       char *owned_path, enum msg_hash_enums id, unsigned type, bool share,
       unsigned stem_len);
@@ -303,6 +303,8 @@ menu_search_terms_t *menu_entries_search_get_terms(void);
 
 /* menu_rows_t::actiondata_free hook for menu-owned lists. */
 void menu_entries_cbs_free(void *actiondata);
+
+void menu_entries_file_hint(struct menu_row *item);
 
 /* Convenience function: Appends list of current
  * search terms to specified string */

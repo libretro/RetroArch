@@ -912,15 +912,14 @@ static void menu_file_browser_stem_insert(uint32_t *stems,
       if ((slot & ~row_mask) == hash
             && menu_file_browser_stems_equal(path, &list->list[row - 1], len))
       {
-         menu_file_list_cbs_t *other =
-               (menu_file_list_cbs_t*)list->list[row - 1].actiondata;
-         cbs->file_extension_state   = MENU_FILE_BROWSER_EXTENSION_STATE_HINT;
-         other->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_HINT;
+         menu_entries_file_hint(&list->list[idx]);
+         menu_entries_file_hint(&list->list[row - 1]);
          return;
       }
       bucket = (bucket + 1) & (cap - 1);
    }
-   cbs->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_HIDDEN;
+   if (cbs->file_extension_state != MENU_FILE_BROWSER_EXTENSION_STATE_HINT)
+      cbs->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_HIDDEN;
    stems[bucket] = hash | (uint32_t)(idx + 1);
 }
 
@@ -1247,7 +1246,7 @@ static VIDEO_NOINLINE int filebrowser_append_row(menu_rows_t *info_list,
    if (attr == RARCH_DIRECTORY)
       return filebrowser_append_name(info_list, file_path, adopt, FILE_TYPE_DIRECTORY, browser, 0) ? 1 : -1;
 
-   /* Scan for an extension only if it can change the row action. */
+   /* Classification and duplicate hints can use the same extension scan. */
    classify_media = (builtin_mediaplayer_enable || builtin_imageviewer_enable)
          && filebrowser_type != FILEBROWSER_MANUAL_SCAN_DIR
          && filebrowser_type != FILEBROWSER_SELECT_FILE_SESSION;
@@ -1255,7 +1254,8 @@ static VIDEO_NOINLINE int filebrowser_append_row(menu_rows_t *info_list,
     * Stat keys share the field and must never be treated as offsets. */
    if (!elem->has_stat && elem->key)
       ext = file_path + elem->key;
-   else if (classify_media)
+   else if (classify_media || (browser && !have_key
+            && mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY))
       ext = path_get_extension(file_path);
 
    /* Resolve base file type */
@@ -1317,7 +1317,9 @@ static VIDEO_NOINLINE int filebrowser_append_row(menu_rows_t *info_list,
    /* Reuse the media classifier's extension pointer. A hidden name
     * can share only with another row of the same stem length. Keep
     * dotfiles and ambiguous archive separators on the normal path. */
-   if (browser && !have_key && mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_NEVER
+   if (browser && !have_key
+         && (mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_NEVER
+            || mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY)
          && ext && *ext && ext > file_path + 1
          && !PATH_CHAR_IS_SLASH(ext[-2]) && ext[-2] != '#'
          && (size_t)(ext - file_path - 1) <= UINT16_MAX)

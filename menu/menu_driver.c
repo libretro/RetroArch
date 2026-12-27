@@ -1142,6 +1142,29 @@ static menu_search_terms_t *menu_entries_search_get_terms_alloc(void)
    return NULL;
 }
 
+/* Duplicate detection can revisit an earlier row after its binding
+ * has been shared with unrelated names of the same stem length. */
+void menu_entries_file_hint(struct menu_row *item)
+{
+   menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)item->actiondata;
+   if (cbs->file_extension_state == MENU_FILE_BROWSER_EXTENSION_STATE_HINT)
+      return;
+   if (cbs->shared_binding && cbs->data.binding_refs > 1)
+   {
+      menu_file_list_cbs_t *copy = menu_cbs_alloc();
+      if (copy)
+      {
+         *copy = *cbs;
+         copy->shared_binding = false;
+         copy->data.search = NULL;
+         cbs->data.binding_refs--;
+         item->actiondata = cbs = copy;
+      }
+      /* On exhaustion show extra hints rather than ambiguous names. */
+   }
+   cbs->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_HINT;
+}
+
 /* menu_rows_t::actiondata_free hook for every list the menu owns.
  * menu_file_list_cbs_t owns a further allocation now, so it can no
  * longer be torn down with a plain free(); routing it through the
@@ -3138,7 +3161,7 @@ static bool menu_cbs_match(const menu_ctx_driver_t *menu_driver_ctx,
    return true;
 }
 
-/* Browser rows with full names and no metadata can share bindings
+/* Browser rows with matching stem lengths and no metadata can share bindings
  * like playlist entries and unchecked options.
  * Check before taking a pool block, without advancing the cache on
  * allocation failure. Callers pass no explicit setting. */
@@ -3154,7 +3177,8 @@ static menu_file_list_cbs_t *menu_cbs_shared_row(
          || menu_cbs_last.state != MENU_CBS_CACHE_READY)
       return NULL;
    prev = (menu_file_list_cbs_t*)list->list[list->size - 1].actiondata;
-   if (!prev || !prev->shared_binding || prev->file_stem_len != stem_len)
+   if (!prev || !prev->shared_binding || prev->file_stem_len != stem_len
+         || prev->file_extension_state == MENU_FILE_BROWSER_EXTENSION_STATE_HINT)
       return NULL;
    parent = stack->list[stack->size - 1].label;
    /* Neither playlist entries nor option placeholders name settings.
