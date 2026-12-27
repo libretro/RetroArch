@@ -5140,8 +5140,20 @@ static void pr_hlsl_helpers(struct rslc_pr *p)
 #endif
    if (p->hl_uses & RSLC_HL_LEVELS)
    {
-      pr_s(p, "int rslc_levels(Texture2D<float4> t) { uint2 d; uint l; t.GetDimensions(0u, d.x, d.y, l); return int(l); }");
-      pr_nl(p);
+      /* every base: overloads nothing calls cost nothing */
+      for (k = 0; k < 3; k++)
+      {
+         pr_s(p, "int rslc_levels(Texture2D<");
+         pr_s(p, tex[k]);
+         pr_s(p, "> t) { uint2 d; uint l; t.GetDimensions(0u, d.x, d.y, l); return int(l); }");
+         pr_nl(p);
+#ifdef RSLC_EXTENDED
+         pr_s(p, "int rslc_levels(Texture2DArray<");
+         pr_s(p, tex[k]);
+         pr_s(p, "> t) { uint3 d; uint l; t.GetDimensions(0u, d.x, d.y, d.z, l); return int(l); }");
+         pr_nl(p);
+#endif
+      }
    }
    pr_inverse_helpers(p, "");
    if (p->hl_uses & RSLC_HL_PACK_UNORM2)

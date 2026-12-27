@@ -1353,6 +1353,12 @@ static void test_hlsl(void)
       "layout(set = 0, binding = 2) uniform sampler2D Source;\n"
       "int count(sampler2D s) { return textureQueryLevels(s); }\n"
       "void main() { FragColor = vec4(count(Source) + textureQueryLevels(Source)); }\n";
+   static const char  levels_int[] =
+      "#version 450\n"
+      "layout(location = 0) out vec4 FragColor;\n"
+      "layout(set = 0, binding = 2) uniform isampler2D SrcI;\n"
+      "layout(set = 0, binding = 3) uniform usampler2D SrcU;\n"
+      "void main() { FragColor = vec4(textureQueryLevels(SrcI) + textureQueryLevels(SrcU)); }\n";
 
    opts_default(&o, err, sizeof(err));
    o.dst     = RSLC_DST_HLSL;
@@ -1404,6 +1410,17 @@ static void test_hlsl(void)
    {
       CHECK(strstr(r.text, "rslc_levels(s)") != NULL);
       CHECK(strstr(r.text, "rslc_levels(Source)") != NULL);
+      rslc_result_free(&r, &o);
+   }
+
+   /* and has an overload for each base a sampler can have */
+   CHECK(rslc_compile(levels_int, sizeof(levels_int) - 1, RSLC_STAGE_FRAGMENT, &o, &r));
+   if (r.text)
+   {
+      CHECK(strstr(r.text, "int rslc_levels(Texture2D<int4> t)") != NULL);
+      CHECK(strstr(r.text, "int rslc_levels(Texture2D<uint4> t)") != NULL);
+      CHECK(strstr(r.text, "rslc_levels(SrcI)") != NULL);
+      CHECK(strstr(r.text, "rslc_levels(SrcU)") != NULL);
       rslc_result_free(&r, &o);
    }
 
