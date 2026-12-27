@@ -105,6 +105,7 @@ static enum overlay_editor_property overlay_canvas_style_prop(enum msg_hash_enum
       case MSG_OVERLAY_EDIT_STICK_DAMPING: return OVERLAY_EDIT_STICK_DAMPING;
       case MSG_OVERLAY_EDIT_STICK_REACTIVE: return OVERLAY_EDIT_STICK_REACTIVE;
       case MSG_OVERLAY_EDIT_STICK_HAPTICS: return OVERLAY_EDIT_STICK_HAPTICS;
+      case MSG_OVERLAY_EDIT_GRIP_BUTTON: return OVERLAY_EDIT_GRIP_BUTTON;
       case MSG_OVERLAY_EDIT_STICK_GATE: return OVERLAY_EDIT_STICK_GATE;
       case MSG_OVERLAY_EDIT_STICK_FLOATING: return OVERLAY_EDIT_STICK_FLOATING;
       case MSG_OVERLAY_EDIT_TRACK_WIDTH: return OVERLAY_EDIT_TRACK_WIDTH;
@@ -474,6 +475,8 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st, unsigned dims
          rows[n++] = MSG_OVERLAY_EDIT_STICK_DAMPING;
          rows[n++] = MSG_OVERLAY_EDIT_STICK_REACTIVE;
          rows[n++] = MSG_OVERLAY_EDIT_STICK_HAPTICS;
+         if (overlay_editor_can_adjust(index, OVERLAY_EDIT_GRIP_BUTTON))
+            rows[n++] = MSG_OVERLAY_EDIT_GRIP_BUTTON;
          rows[n++] = MSG_OVERLAY_EDIT_TEST_STICK;
       }
       if (overlay_editor_can_adjust(index, OVERLAY_EDIT_TURN_LIMIT))
@@ -487,7 +490,7 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st, unsigned dims
       if (overlay_editor_can_adjust(index, OVERLAY_EDIT_TRACK_LIGHT))
          rows[n++] = MSG_OVERLAY_EDIT_TRACK_LIGHT;
    }
-   else if ((choice >= MSG_OVERLAY_EDIT_STICK_DEADZONE && choice <= MSG_OVERLAY_EDIT_STICK_HAPTICS) ||
+   else if ((choice >= MSG_OVERLAY_EDIT_STICK_DEADZONE && choice <= MSG_OVERLAY_EDIT_GRIP_BUTTON) ||
          choice == MSG_OVERLAY_EDIT_ANALOG_OUTPUT ||
          choice == MSG_OVERLAY_EDIT_TRACK_WIDTH || choice == MSG_OVERLAY_EDIT_TRACK_LIGHT ||
          choice == MSG_OVERLAY_EDIT_DETENTS ||

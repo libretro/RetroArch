@@ -43175,6 +43175,10 @@ MSG_HASH(
    "Reactive Light"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_GRIP_BUTTON,
+   "Grip Button"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_STICK_HAPTICS,
    "Gate Haptics"
    )

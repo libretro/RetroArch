@@ -1795,7 +1795,8 @@ static const struct
    { "_stick_spring", 0, 100, 0 },
    { "_stick_damping", 0, 100, 65 },
    { "_stick_reactive", 0, 1, 0 },
-   { "_stick_haptics", 0, 1, 0 }
+   { "_stick_haptics", 0, 1, 0 },
+   { "_grip_button", 0, OVERLAY_GRIP_OFF, OVERLAY_GRIP_TRIGGER }
 };
 
 static int editor_stick_value(unsigned index, unsigned field)
@@ -1824,6 +1825,7 @@ void overlay_editor_stick(unsigned index, struct overlay_stick_settings *s, floa
    s->damping = editor_stick_value(index, 6);
    s->reactive = editor_stick_value(index, 7);
    s->haptics = editor_stick_value(index, 8);
+   s->grip_button = editor_stick_value(index, 9);
 }
 
 unsigned overlay_editor_detents(unsigned index)
@@ -1858,8 +1860,10 @@ bool overlay_editor_can_adjust(unsigned index, enum overlay_editor_property prop
             !strncmp(editor_desc(rail, ""), "nul,", 4) &&
             !overlay_editor_locked(rail);
    }
-   if (prop >= OVERLAY_EDIT_STICK_DEADZONE && prop <= OVERLAY_EDIT_STICK_HAPTICS)
-      return index < overlay_editor_count() && !*editor_desc(index, "_axis") &&
+   if (prop >= OVERLAY_EDIT_STICK_DEADZONE && prop <= OVERLAY_EDIT_GRIP_BUTTON)
+      return index < overlay_editor_count() &&
+            (prop != OVERLAY_EDIT_GRIP_BUTTON ||
+             !strncmp(overlay_editor_art(index), "@shape/stick-handle", 19)) && !*editor_desc(index, "_axis") &&
             editor_enabled(index, "_movable") &&
             (!strncmp(editor_desc(index, ""), "analog_left,", 12) ||
              !strncmp(editor_desc(index, ""), "analog_right,", 13));
@@ -3573,9 +3577,18 @@ const char *overlay_editor_value(unsigned index, enum overlay_editor_property pr
       snprintf(buf, size, "%u", n);
       return buf;
    }
-   if (prop >= OVERLAY_EDIT_STICK_DEADZONE && prop <= OVERLAY_EDIT_STICK_HAPTICS)
+   if (prop >= OVERLAY_EDIT_STICK_DEADZONE && prop <= OVERLAY_EDIT_GRIP_BUTTON)
    {
       int n = editor_stick_value(index, prop - OVERLAY_EDIT_STICK_DEADZONE);
+      if (prop == OVERLAY_EDIT_GRIP_BUTTON)
+      {
+         bool right = !strncmp(editor_desc(index, ""), "analog_right,", 13);
+         if (n == OVERLAY_GRIP_OFF)
+            return "Off";
+         if (n == OVERLAY_GRIP_SHOULDER)
+            return right ? "R" : "L";
+         return right ? "R2" : "L2";
+      }
       if (prop == OVERLAY_EDIT_STICK_GATE)
       {
          static const char *const gates[] = {
@@ -3855,6 +3868,7 @@ bool overlay_editor_adjust_step(unsigned index, enum overlay_editor_property pro
       case OVERLAY_EDIT_STICK_SPRING:
       case OVERLAY_EDIT_STICK_DAMPING:
       case OVERLAY_EDIT_STICK_REACTIVE:
+      case OVERLAY_EDIT_GRIP_BUTTON:
       case OVERLAY_EDIT_STICK_HAPTICS:
       case OVERLAY_EDIT_STICK_GATE:
       case OVERLAY_EDIT_STICK_FLOATING:
@@ -3865,8 +3879,11 @@ bool overlay_editor_adjust_step(unsigned index, enum overlay_editor_property pro
          if (!overlay_editor_can_adjust(index, prop))
             return false;
          old = editor_stick_value(index, field);
-         if (prop == OVERLAY_EDIT_STICK_GATE)
-            next = (old + (delta < 0 ? OVERLAY_GATE_EIGHT : 1)) % (OVERLAY_GATE_EIGHT + 1);
+         if (prop == OVERLAY_EDIT_STICK_GATE || prop == OVERLAY_EDIT_GRIP_BUTTON)
+         {
+            int max_value = editor_stick_fields[field].max;
+            next = (old + (delta < 0 ? max_value : 1)) % (max_value + 1);
+         }
          else
             next = editor_stick_fields[field].max == 1 ? !old : old + (delta < 0 ? -5 : 5);
          if (next < editor_stick_fields[field].min || next > editor_stick_fields[field].max)

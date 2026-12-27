@@ -6791,13 +6791,18 @@ static bool input_overlay_poll(
                out->analog[base] = m->travel;
                break;
             }
-            if (desc->grip)
+            if (desc->grip && desc->stick.grip_button != OVERLAY_GRIP_OFF)
             {
                if (!use_range_mod)
                   desc->grip_pressed = overlay_grip_hit(x_dist, y_dist,
                         desc->visual_range_x, desc->visual_range_y);
                if (desc->grip_pressed)
-                  BIT256_SET(out->buttons, (base ? RETRO_DEVICE_ID_JOYPAD_R2 : RETRO_DEVICE_ID_JOYPAD_L2));
+               {
+                  unsigned button = desc->stick.grip_button == OVERLAY_GRIP_SHOULDER
+                     ? (base ? RETRO_DEVICE_ID_JOYPAD_R : RETRO_DEVICE_ID_JOYPAD_L)
+                     : (base ? RETRO_DEVICE_ID_JOYPAD_R2 : RETRO_DEVICE_ID_JOYPAD_L2);
+                  BIT256_SET(out->buttons, button);
+               }
             }
             input_overlay_get_analog_state(
                   out, desc, base, x, y,

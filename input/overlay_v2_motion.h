@@ -16,6 +16,13 @@ enum overlay_stick_gate
    OVERLAY_GATE_EIGHT
 };
 
+enum overlay_grip_button
+{
+   OVERLAY_GRIP_TRIGGER,
+   OVERLAY_GRIP_SHOULDER,
+   OVERLAY_GRIP_OFF
+};
+
 /* Zero sensitivity and travel inherit the legacy 100% response. */
 struct overlay_stick_settings
 {
@@ -23,6 +30,7 @@ struct overlay_stick_settings
    bool floating;
    uint8_t spring, damping;
    bool reactive, haptics;
+   uint8_t grip_button;
 };
 
 /* Return only the visual displacement. Never feed an overshoot back

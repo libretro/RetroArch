@@ -359,7 +359,7 @@ static bool write_fixture(const char *path, unsigned overlays,
       fputs("overlay_format_version = 2\noverlay0_desc0_group = stick\noverlay0_desc1_group = stick\n"
             "overlay0_desc1_movable = true\noverlay0_desc1_stick_floating = true\n"
             "overlay0_desc1_stick_deadzone = 15\noverlay0_desc1_stick_sensitivity = 150\n"
-            "overlay0_desc1_stick_reactive = true\noverlay0_desc1_stick_haptics = true\noverlay0_desc1_stick_spring = 50\noverlay0_desc1_stick_damping = 75\noverlay0_desc1_stick_gate = 2\noverlay0_desc1_stick_travel = 75\noverlay0_desc1_saturate_pct = 1.75\n", f);
+            "overlay0_desc1_grip_button = 1\noverlay0_desc1_stick_reactive = true\noverlay0_desc1_stick_haptics = true\noverlay0_desc1_stick_spring = 50\noverlay0_desc1_stick_damping = 75\noverlay0_desc1_stick_gate = 2\noverlay0_desc1_stick_travel = 75\noverlay0_desc1_saturate_pct = 1.75\n", f);
    if (check_capsule)
       fputs("overlay_format_version = 2\noverlay0_aspect_ratio = 1\n"
             "overlay0_desc0_visual_scale_x = 3\noverlay0_desc1_visual_scale_y = 3\n"
@@ -698,6 +698,7 @@ static void overlay_cb(retro_task_t *task, void *task_data,
       struct overlay_desc *d = data->overlays[0].descs;
       if (check_grip)
       {
+         CHECK(d[1].stick.grip_button == OVERLAY_GRIP_SHOULDER, "loaded grip binding");
          CHECK(d[1].shaft && d[1].grip && d[1].image_index == d[0].image_index+2,
                "shaft inserted behind moving grip");
          CHECK(overlay_grip_hit(0.007f, -0.051f, 0.1f, 0.1f) &&

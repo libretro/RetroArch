@@ -702,6 +702,17 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(overlay_editor_group_parent(added) == n && overlay_editor_group_parent(added+2) == n+2);
    REQUIRE(!strcmp(overlay_editor_value(added+2, OVERLAY_EDIT_ANALOG_OUTPUT, value, sizeof(value)), "Right X/Y"));
    REQUIRE(overlay_editor_undo() && overlay_editor_count() == n);
+   REQUIRE(overlay_editor_add_control_at(OVERLAY_EDITOR_TWINS, 0, 1, &added));
+   REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_GRIP_BUTTON, value, sizeof(value)), "L2"));
+   REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_GRIP_BUTTON, 1));
+   REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_GRIP_BUTTON, value, sizeof(value)), "L"));
+   REQUIRE(!strcmp(overlay_editor_value(added+2, OVERLAY_EDIT_GRIP_BUTTON, value, sizeof(value)), "R2"));
+   REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_GRIP_BUTTON, 1));
+   REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_GRIP_BUTTON, value, sizeof(value)), "Off"));
+   REQUIRE(overlay_editor_undo());
+   REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_GRIP_BUTTON, value, sizeof(value)), "L"));
+   while (overlay_editor_count() > n)
+      REQUIRE(overlay_editor_remove(overlay_editor_count() - 1));
    REQUIRE(overlay_editor_add_control_at(OVERLAY_EDITOR_DPAD, 0.5f, 0.5f, &added));
    REQUIRE(added == n && overlay_editor_count() == n + 1);
    REQUIRE(overlay_editor_can_adjust(added, OVERLAY_EDIT_SHAPE));

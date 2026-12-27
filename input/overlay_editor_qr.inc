@@ -14,7 +14,7 @@ static const char *const editor_qr_fields[] = {
    "_saturate_pct", "_led", "_alpha_mod", "_next_target", "_axis", "_rotation_range", "_press_depth", "_travel_threshold",
    "_digital_threshold", "_effect_speed", "_fader", "_hold_position", "_detents", "_track_light", "_toggle",
    "_stick_deadzone", "_stick_sensitivity", "_stick_travel", "_stick_floating", "_stick_gate",
-   "_stick_spring", "_stick_damping", "_stick_reactive", "_stick_haptics"
+   "_stick_spring", "_stick_damping", "_stick_reactive", "_stick_haptics", "_grip_button"
 };
 
 static bool editor_qr_number(const char *s, double max, bool positive)
@@ -97,6 +97,8 @@ static bool editor_qr_valid(unsigned id, const char *s, bool page)
       case 39:
       case 40:
          return !s[strspn(s, "0123456789")] && editor_qr_number(s, 100, false);
+      case 43:
+         return s[0] >= '0' && s[0] <= '2' && !s[1];
       case 38:
          return s[0] >= '0' && s[0] <= '4' && !s[1];
       case 34:

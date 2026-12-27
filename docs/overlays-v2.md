@@ -178,6 +178,15 @@ the socket and the ball or twin-stick grip. Drag the ball to send left stick X/Y
 use **Appearance** to change Fill, Gloss or Illumination independently
 of the socket. Illumination starts at zero.
 
+Choose **Add Control** then **Twin Sticks** for two independent grips.
+Start a drag on the red inset to hold L2 or R2 while steering. Lift to
+release. Starting elsewhere on the grip gives movement only, even if
+you slide over the inset. Select each grip and open **Edit Button** then
+**Analog Settings** to change **Grip Button** (`_grip_button`). Choose the
+trigger (0, default), shoulder (1, L or R), or Off (2). The binding follows
+the selected analog output. **Test Stick** shows the held button beside
+the axis values. The separate buttons above the grips keep their bindings.
+
 Select a movable thumb and open **Shape** to switch between concentric
 rings, a dome, a cup, a dotted grip, a grooved rim, a notched cup or a
 ball. The binding and travel settings stay with the control.

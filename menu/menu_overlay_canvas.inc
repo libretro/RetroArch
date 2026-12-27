@@ -105,7 +105,7 @@ static void overlay_canvas_preview_release(struct canvas_preview *p)
 }
 
 #define CANVAS_PAGE_ROWS 5
-#define CANVAS_TOOL_ROWS 17
+#define CANVAS_TOOL_ROWS 18
 struct canvas_context
 {
    enum msg_hash_enums tools[CANVAS_TOOL_ROWS];
@@ -117,6 +117,7 @@ struct canvas_context
    enum msg_hash_enums quick_test;
    bool stick_test, stick_drag, stick_shaft, grip_pressed;
    uint8_t gate_state;
+   char grip_label[4];
    struct overlay_stick_return spring;
    struct overlay_stick_settings stick;
    float stick_saturation, stick_x, stick_y, stick_dx, stick_dy;
@@ -448,6 +449,12 @@ static void overlay_canvas_stick_art(struct canvas_context *ctx, unsigned index)
    const char *art = overlay_editor_art(index);
    ctx->spring.x = ctx->spring.y = 0;
    ctx->grip_pressed = false;
+   if (art && !strncmp(art, "@shape/stick-handle", 19))
+   {
+      char buf[16];
+      snprintf(ctx->grip_label, sizeof(ctx->grip_label), "%.3s",
+            overlay_editor_value(index, OVERLAY_EDIT_GRIP_BUTTON, buf, sizeof(buf)));
+   }
    ctx->stick_shaft = art && (!strncmp(art, "@shape/stick-handle", 19) ||
          !strncmp(art, "@shape/stick-ball", 17));
 }
@@ -2198,7 +2205,7 @@ static void overlay_canvas_test_stick(struct canvas_context *ctx, unsigned index
          else
          {
             ctx->stick_drag = true;
-            ctx->grip_pressed = ctx->stick_shaft &&
+            ctx->grip_pressed = ctx->stick_shaft && ctx->stick.grip_button != OVERLAY_GRIP_OFF &&
                   !strncmp(overlay_editor_art(index), "@shape/stick-handle", 19) &&
                   overlay_grip_hit(x-cx, y-cy, w, h);
             overlay_stick_origin((ctx->stick.floating || ctx->grip_pressed) ? 100 :
@@ -3275,7 +3282,8 @@ static void overlay_canvas_stick_plot(void *ctx, unsigned dims,
    x = cx + (int)(r * test->stick_out_x);
    y = cy + (int)(r * test->stick_out_y);
    rect(ctx, dims, x - 2*u, y - 2*u, 4*u, 4*u, 0xff48dacc);
-   snprintf(values, sizeof(values), test->grip_pressed ? "TRG  X %+d%%  Y %+d%%" : "X %+d%%   Y %+d%%",
+   snprintf(values, sizeof(values), "%s  X %+d%%   Y %+d%%",
+         test->grip_pressed ? test->grip_label : "",
          (int)(test->stick_out_x * 100), (int)(test->stick_out_y * 100));
    label(ctx, dims, cx, panel->y + 4 * row + row / 2, row / 3, values, 0xff48dacc);
    rect(ctx, dims, panel->x, panel->y + 5 * row, panel->w, row, 0xff343c47);

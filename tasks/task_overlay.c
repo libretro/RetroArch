@@ -1201,6 +1201,9 @@ static bool task_overlay_load_desc(
             config_get_bool(conf, overlay_key, &desc->stick.reactive);
             strlcpy_lit(overlay_key + _len, "_stick_haptics", sizeof(overlay_key) - _len);
             config_get_bool(conf, overlay_key, &desc->stick.haptics);
+            strlcpy_lit(overlay_key + _len, "_grip_button", sizeof(overlay_key) - _len);
+            if (config_get_uint(conf, overlay_key, &pct) && pct <= OVERLAY_GRIP_OFF)
+               desc->stick.grip_button = (uint8_t)pct;
             strlcpy_lit(overlay_key + _len, "_stick_spring", sizeof(overlay_key) - _len);
             if (!(loader->flags & OVERLAY_LOADER_NO_ANIM) &&
                   config_get_uint(conf, overlay_key, &pct) && pct <= 100)
