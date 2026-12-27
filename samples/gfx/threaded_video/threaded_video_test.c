@@ -10890,9 +10890,18 @@ static void lane_threaded_kept_frame(void)
       command_event(CMD_EVENT_PAUSE, NULL);
       run_frames(4);
 #ifdef HAVE_GFX_INSTRUMENT
+      /* Count completed redraws. A slow worker can still be drawing the
+       * warmup frames or coalesce queued redraws before seeing them. */
+      video_thread_wait_idle();
       gfx_instrument_reset();
-#endif
+      for (k = 0; k < 20; k++)
+      {
+         run_frames(1);
+         video_thread_wait_idle();
+      }
+#else
       run_frames(20);
+#endif
 #ifdef HAVE_GFX_INSTRUMENT
       {
          int kept = gfx_instrument_get(GFX_INSTR_FRAME_KEPT);
