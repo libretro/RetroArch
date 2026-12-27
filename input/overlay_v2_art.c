@@ -1043,6 +1043,14 @@ static float overlay_cap_unit(float v)
    return v < 0 ? 0 : v > 1 ? 1 : v;
 }
 
+/* Filter small relief details over at least two destination pixels. */
+static float overlay_cap_coverage(float distance, float softness, float scale)
+{
+   float t = overlay_cap_unit(0.5f - 0.5f * distance /
+         (softness * scale > 1 ? softness : 1 / scale));
+   return t*t*(3 - 2*t);
+}
+
 /* Signed distance to a rounded rectangle, given offsets from its edges. */
 static float overlay_cap_box(float x, float y, float corner)
 {
@@ -1142,10 +1150,11 @@ static void overlay_art_cap(struct texture_image *image,
          else if (handle)
          {
             float u = fabsf(x + 0.14f*y);
-            edge = overlay_cap_box(u - (0.32f + 0.13f*ay), ay - 0.96f, 0.17f);
-            tone = 0.32f*overlay_cap_unit(1-20*fabsf(edge+0.12f));
-            if (overlay_cap_box(u-0.16f, fabsf(y+0.51f)-0.22f, 0.05f) < 0)
-               tone = 1;
+            float waist = sqrtf(y*y + 0.04f);
+            float inset = overlay_cap_box(u - 0.16f, fabsf(y+0.51f) - 0.22f, 0.08f);
+            edge = overlay_cap_box(u - (0.30f + 0.15f*waist), ay - 0.96f, 0.20f);
+            tone = 0.28f * overlay_cap_coverage(fabsf(edge+0.12f) - 0.025f, 0.04f, scale);
+            tone += (1-tone) * overlay_cap_coverage(inset, 0.022f, scale);
          }
          else if (ball)
          {
@@ -1157,9 +1166,11 @@ static void overlay_art_cap(struct texture_image *image,
          }
          else if (socket_base)
          {
-            tone = r < 0.59f ? -0.76f : 0.09f + 0.13f*light;
-            if (fabsf(r-0.61f) < 0.025f || fabsf(r-0.87f) < 0.018f)
-               tone += 0.16f + light*0.23f;
+            float lip = overlay_cap_coverage(fabsf(r-0.61f) - 0.022f, 0.022f, scale);
+            float rim_light = overlay_cap_coverage(fabsf(r-0.87f) - 0.016f, 0.018f, scale);
+            tone = -0.76f + (0.85f + 0.13f*light) *
+                  overlay_cap_coverage(0.59f-r, 0.022f, scale);
+            tone += (lip + rim_light) * (0.16f + light*0.23f);
          }
          else if (rings)
             tone += 0.19f + 0.23f * cosf(30*r) - 0.38f*r*r;
@@ -1186,7 +1197,9 @@ static void overlay_art_cap(struct texture_image *image,
             tone -= (0.78f-light*0.4f)*overlay_cap_unit(1+edge/bevel);
          ink = overlay_cap_unit(tone)*(s->stroke & 255);
          fill = (1-overlay_cap_unit(tone))*(s->fill & 255);
-         alpha = (ink+fill)*overlay_cap_unit(0.5f-edge*scale);
+         alpha = (ink+fill) * (handle || socket_base
+               ? overlay_cap_coverage(edge, 0.005f, scale)
+               : overlay_cap_unit(0.5f-edge*scale));
          pixel = (uint32_t)(alpha+0.5f) << 24;
          if (pixel)
             for (k = 0; k < 3; k++)
