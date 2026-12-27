@@ -1375,6 +1375,11 @@ static bool sdl2_gfx_frame(void *data, const void *frame,
 
    if (vid->menu.active)
    {
+#if SDL_VERSION_ATLEAST(2, 0, 12)
+      if (vid->menu.tex)
+         SDL_SetTextureScaleMode(vid->menu.tex, video_info->menu_linear_filter
+               ? SDL_ScaleModeLinear : SDL_ScaleModeNearest);
+#endif
 #ifdef SDL2_VIEWS
       /* Its viewport is the whole target while views draw. */
       if (views || views_ui)

@@ -100,6 +100,8 @@ typedef struct xshm
       enum scaler_pix_fmt fmt;
       float alpha;
       bool enable;
+      /* Menu Linear Filter */
+      bool linear;
       /* Not drawn into the image shown as it is now */
       bool changed;
    } menu;
@@ -481,7 +483,8 @@ static void xshm_draw_menu(xshm_t *xshm, int x0, int y0, int width,
          xshm->menu.scaled_size = size;
       }
       if (!(ctx = video_views_cpu_scaler(&xshm->cpu, xshm->menu.fmt,
-               SCALER_TYPE_BILINEAR, (int)mw, (int)mh, (int)(mw * bpp),
+               xshm->menu.linear ? SCALER_TYPE_BILINEAR : SCALER_TYPE_POINT,
+               (int)mw, (int)mh, (int)(mw * bpp),
                width, height, width * (int)sizeof(uint32_t))))
          return;
       scaler_ctx_scale_direct(ctx, xshm->menu.scaled, xshm->menu.source);
@@ -790,6 +793,13 @@ static bool xshm_frame(void *data, const void *frame,
 
    menu_driver_frame(menu_is_alive, video_info);
 #endif
+
+   if (xshm->menu.linear != video_info->menu_linear_filter)
+   {
+      xshm->menu.linear      = video_info->menu_linear_filter;
+      xshm->menu.scaled_dims = 0;
+      xshm->menu.changed     = true;
+   }
 
    /* The images follow the window's size */
    window = VIDEO_SCALE_PACK(xshm->width, xshm->height);
