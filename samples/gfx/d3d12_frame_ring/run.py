@@ -66,11 +66,10 @@ with tempfile.TemporaryDirectory() as directory:
     hdr_start = hdr.rindex('typedef struct', 0, hdr_end)
     (tmp / 'effect.inc').write_text(source[start:end] + '\n' + hdr[hdr_start:hdr_end] + '\n')
     (tmp / 'ring.inc').write_text(code)
-    init = function('d3d12_init_texture_ex(')
+    init = function('d3d12_init_texture_views(')
     start = init.index('   for (i = 1;')
-    end = init.index('   if (texture->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)', start)
     (tmp / 'uavs.inc').write_text('static void init_uavs(D3D12Device device, d3d12_texture_t *texture)\n{\n   unsigned i;\n'
-                                + init[start:end] + '}\n')
+                                + init[start:].replace('return false;', 'return;').replace('   return true;\n', ''))
     cc = shlex.split(os.environ.get('CC', 'cc'))
     flags = shlex.split(os.environ.get('CFLAGS', '-O1 -g -std=c89 -Wall -Wextra'))
     exe = tmp / ('test.exe' if os.name == 'nt' or 'mingw' in cc[0] else 'test')

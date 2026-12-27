@@ -4263,10 +4263,10 @@ typedef struct d3d11_deferred_state
    bool                      frame_smooth;
    bool                      viewer_colour;
    /* A screen's load: the template its passes go into, its lent preset
-    * read through shader_preset, and the LUTs they read, decoded on
-    * the task thread for the finalize to upload */
+    * read through shader_preset, and the LUTs they read, made on
+    * the task thread for the finalize to install */
    d3d11_chain_t            *tpl;
-   struct texture_image      luts[GFX_MAX_TEXTURES];
+   d3d11_texture_t           luts[GFX_MAX_TEXTURES];
 } d3d11_deferred_state_t;
 
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
@@ -4309,8 +4309,7 @@ static unsigned d3d11_hdr_output_mode(const d3d11_video_t *video)
 }
 
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
-static bool d3d11_load_luts(d3d11_video_t *d3d11,
-      const struct texture_image *decoded);
+static bool d3d11_load_luts(d3d11_video_t *d3d11);
 #endif
 
 static bool d3d11_shader_load_begin(void *data,
@@ -4468,7 +4467,7 @@ static void d3d11_deferred_state_free(d3d11_deferred_state_t *ds)
       ds->shader_preset = NULL;
    }
    for (i = 0; i < GFX_MAX_TEXTURES; i++)
-      image_texture_free(&ds->luts[i]);
+      d3d11_release_texture(&ds->luts[i]);
 
    if (ds->shader_preset)
    {
@@ -4659,9 +4658,95 @@ static void d3d11_deferred_install(d3d11_deferred_state_t *ds,
    }
 }
 
-/* The LUTs the passes made for @c read, decoded into @ds for its finalize to
- * upload; false if one can't be */
-static bool d3d11_deferred_luts_read(d3d11_deferred_state_t *ds,
+/* @lut's file made into the texture @t, all but its smaller levels: on
+ * any thread. False when the file can't be read; a texture the device
+ * won't make is left without a view. */
+static bool d3d11_lut_read(D3D11Device device, d3d11_texture_t *t,
+      const struct video_shader_lut *lut)
+{
+   struct texture_image image;
+   D3D11_SUBRESOURCE_DATA data[16];
+   unsigned i;
+
+   memset(&image, 0, sizeof(image));
+   image.supports_rgba = true;
+   if (!image_texture_load(&image, lut->path))
+   {
+      RARCH_ERR("[D3D11] Failed to load LUT: \"%s\".\n", lut->path);
+      return false;
+   }
+
+   memset(t, 0, sizeof(*t));
+   t->desc.Width            = image.width;
+   t->desc.Height           = image.height;
+   t->desc.MipLevels        = 1;
+   t->desc.ArraySize        = 1;
+   /* sampled, drawn to and mipmapped at every feature level */
+   t->desc.Format           = DXGI_FORMAT_R8G8B8A8_UNORM;
+   t->desc.SampleDesc.Count = 1;
+   t->desc.Usage            = D3D11_USAGE_IMMUTABLE;
+   t->desc.BindFlags        = D3D11_BIND_SHADER_RESOURCE;
+   if (lut->mipmap)
+   {
+      unsigned span       = image.width | image.height;
+      t->desc.Usage       = D3D11_USAGE_DEFAULT;
+      t->desc.BindFlags  |= D3D11_BIND_RENDER_TARGET;
+      t->desc.MiscFlags   = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+      while (span > 1)
+      {
+         span >>= 1;
+         t->desc.MipLevels++;
+      }
+   }
+
+   /* Each level is given something to read: the ones below the first are
+    * generated over it. */
+   for (i = 0; i < countof(data); i++)
+   {
+      data[i].pSysMem          = image.pixels;
+      data[i].SysMemPitch      = image.width * sizeof(uint32_t);
+      data[i].SysMemSlicePitch = 0;
+   }
+
+   if (     t->desc.MipLevels > countof(data)
+         || FAILED(device->lpVtbl->CreateTexture2D(device, &t->desc, data,
+               &t->handle)))
+   {
+      RARCH_ERR("[D3D11] Failed to create LUT texture (%ux%u).\n",
+            image.width, image.height);
+      t->handle = NULL;
+   }
+   else
+   {
+      D3D11_SHADER_RESOURCE_VIEW_DESC view_desc;
+      view_desc.Format                    = t->desc.Format;
+      view_desc.ViewDimension             = D3D_SRV_DIMENSION_TEXTURE2D;
+      view_desc.Texture2D.MostDetailedMip = 0;
+      view_desc.Texture2D.MipLevels       = t->desc.MipLevels;
+      device->lpVtbl->CreateShaderResourceView(device,
+            (D3D11Resource)t->handle, &view_desc, &t->view);
+      t->size_data.x = image.width;
+      t->size_data.y = image.height;
+      t->size_data.z = 1.0f / image.width;
+      t->size_data.w = 1.0f / image.height;
+   }
+   image_texture_free(&image);
+   return true;
+}
+
+/* @c's new LUTs' smaller levels */
+static void d3d11_luts_mipmap(d3d11_video_t *d3d11, d3d11_chain_t *c)
+{
+   unsigned i;
+   for (i = 0; i < c->shader_preset->luts; i++)
+      if (c->luts[i].view && c->luts[i].desc.MipLevels > 1)
+         d3d11->context->lpVtbl->GenerateMips(d3d11->context, c->luts[i].view);
+}
+
+/* The LUTs the passes made for @c read, made into @ds for its finalize to
+ * install; false if one can't be read */
+static bool d3d11_deferred_luts_read(D3D11Device device,
+      d3d11_deferred_state_t *ds,
       const d3d11_chain_t *c)
 {
    unsigned i;
@@ -4673,15 +4758,24 @@ static bool d3d11_deferred_luts_read(d3d11_deferred_state_t *ds,
             &c->luts[0].view, &c->luts[0].size_data,
             sizeof(*c->luts), preset->luts, read);
    for (i = 0; i < preset->luts; i++)
-   {
-      ds->luts[i].supports_rgba = true;
-      if (read[i] && !image_texture_load(&ds->luts[i], preset->lut[i].path))
-      {
-         RARCH_ERR("[D3D11] Failed to load LUT: \"%s\".\n", preset->lut[i].path);
+      if (read[i] && !d3d11_lut_read(device, &ds->luts[i], &preset->lut[i]))
          return false;
-      }
-   }
    return true;
+}
+
+/* The LUTs @ds made, moved into @c's, on the video thread */
+static void d3d11_deferred_luts_install(d3d11_video_t *d3d11,
+      d3d11_deferred_state_t *ds, d3d11_chain_t *c)
+{
+   unsigned i;
+   for (i = 0; i < c->shader_preset->luts; i++)
+   {
+      if (!ds->luts[i].handle)
+         continue;
+      c->luts[i] = ds->luts[i];
+      memset(&ds->luts[i], 0, sizeof(ds->luts[i]));
+   }
+   d3d11_luts_mipmap(d3d11, c);
 }
 
 static void d3d11_own_finalize(d3d11_video_t *d3d11,
@@ -4848,7 +4942,7 @@ static bool d3d11_shader_load_step(void *data,
          /* the LUTs read here, off the video thread, once every pass has
           * said which it reads */
          if (     i == ds->shader_preset->passes - 1
-               && !d3d11_deferred_luts_read(ds,
+               && !d3d11_deferred_luts_read(d3d11->device, ds,
                   ds->tpl ? ds->tpl : &d3d11->chain))
          {
             d3d11_deferred_state_free(ds);
@@ -4913,18 +5007,7 @@ static bool d3d11_shader_load_step(void *data,
    d3d11_deferred_install(ds, &d3d11->chain, deferred->total_passes);
    d3d11_sensor_readers_sync(&d3d11->chain, &d3d11->sensor_readers);
 
-   /* The LUTs the installed passes read */
-   if (!d3d11_load_luts(d3d11, ds->luts))
-   {
-      d3d11_free_shader_preset(d3d11);
-      d3d11->views.shader_active = false;
-      d3d11_views_compose_reset(d3d11);
-      d3d11_views_publish(d3d11);
-      d3d11_deferred_state_free(ds);
-      deferred->state       = SHADER_LOAD_FAILED;
-      deferred->driver_data = NULL;
-      return false;
-   }
+   d3d11_deferred_luts_install(d3d11, ds, &d3d11->chain);
 
 #ifdef HAVE_DXGI_HDR
    if (d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE)
@@ -4952,59 +5035,24 @@ static bool d3d11_shader_load_step(void *data,
 }
 
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
-/* LUT @i of @c's preset made from @image */
-static void d3d11_lut_upload(d3d11_video_t *d3d11, d3d11_chain_t *c,
-      unsigned i, const struct texture_image *image)
-{
-   d3d11_texture_t *t = &c->luts[i];
-   t->desc.Width      = image->width;
-   t->desc.Height     = image->height;
-   t->desc.Format     = DXGI_FORMAT_R8G8B8A8_UNORM;
-   if (c->shader_preset->lut[i].mipmap)
-      t->desc.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
-   d3d11_release_texture(t);
-   d3d11_init_texture(d3d11->device, t);
-   if (t->staging)
-      d3d11_update_texture(d3d11->context, image->width, image->height,
-            0, DXGI_FORMAT_R8G8B8A8_UNORM, image->pixels, t);
-}
-
 /* The preset's LUTs some pass samples or takes the size of, loaded
- * once every pass is processed; one no pass reads is never decoded.
- * @decoded: those a deferred load has read already, or NULL. */
-static bool d3d11_load_luts(d3d11_video_t *d3d11,
-      const struct texture_image *decoded)
+ * once every pass is processed; one no pass reads is never decoded. */
+static bool d3d11_load_luts(d3d11_video_t *d3d11)
 {
    unsigned i;
    uint8_t read[GFX_MAX_TEXTURES];
-   const struct video_shader *preset = d3d11->chain.shader_preset;
+   d3d11_chain_t *c                  = &d3d11->chain;
+   const struct video_shader *preset = c->shader_preset;
    memset(read, 0, sizeof(read));
    for (i = 0; i < preset->passes; i++)
-      slang_semantics_luts_read(&d3d11->chain.pass[i].semantics,
-            &d3d11->chain.luts[0].view, &d3d11->chain.luts[0].size_data,
-            sizeof(*d3d11->chain.luts), preset->luts, read);
+      slang_semantics_luts_read(&c->pass[i].semantics,
+            &c->luts[0].view, &c->luts[0].size_data,
+            sizeof(*c->luts), preset->luts, read);
    for (i = 0; i < preset->luts; i++)
-   {
-      struct texture_image image;
-      if (!read[i])
-         continue;
-      if (decoded && decoded[i].pixels)
-      {
-         d3d11_lut_upload(d3d11, &d3d11->chain, i, &decoded[i]);
-         continue;
-      }
-      memset(&image, 0, sizeof(image));
-      image.supports_rgba        = true;
-
-      if (!image_texture_load(&image, preset->lut[i].path))
-      {
-         RARCH_ERR("[D3D11] Failed to load LUT: \"%s\".\n", preset->lut[i].path);
+      if (     read[i]
+            && !d3d11_lut_read(d3d11->device, &c->luts[i], &preset->lut[i]))
          return false;
-      }
-
-      d3d11_lut_upload(d3d11, &d3d11->chain, i, &image);
-      image_texture_free(&image);
-   }
+   d3d11_luts_mipmap(d3d11, c);
    return true;
 }
 #endif
@@ -5289,7 +5337,7 @@ static bool d3d11_gfx_set_shader(void* data, enum rarch_shader_type type, const 
       d3d11_hdr_apply_preset(d3d11);
 #endif /* HAVE_DXGI_HDR */
 
-   if (!d3d11_load_luts(d3d11, NULL))
+   if (!d3d11_load_luts(d3d11))
       goto error;
 
    d3d11->flags |= D3D11_ST_FLAG_INIT_HISTORY | D3D11_ST_FLAG_RESIZE_RTS;
@@ -9028,7 +9076,6 @@ static d3d11_chain_t *d3d11_chain_clone(d3d11_video_t *d3d11,
    {
       c->luts[i] = src->luts[i];
       d3d11_add_ref(c->luts[i].handle);
-      d3d11_add_ref(c->luts[i].staging);
       d3d11_add_ref(c->luts[i].view);
       d3d11_add_ref(c->luts[i].rt_view);
    }
@@ -9170,21 +9217,6 @@ static bool d3d11_own_writes_hdr(const d3d11_chain_t *c)
       || format == SLANG_FORMAT_A2B10G10R10_UNORM_PACK32;
 }
 
-/* The LUTs @ds decoded, uploaded into @c's and freed */
-static void d3d11_own_luts_upload(d3d11_video_t *d3d11,
-      d3d11_deferred_state_t *ds, d3d11_chain_t *c)
-{
-   unsigned i;
-   for (i = 0; i < c->shader_preset->luts; i++)
-   {
-      struct texture_image *image = &ds->luts[i];
-      if (!image->pixels)
-         continue;
-      d3d11_lut_upload(d3d11, c, i, image);
-      image_texture_free(image);
-   }
-}
-
 /* Screen load @deferred's last step, on the video thread: its passes
  * into the template its slot's views are cloned from, the first clone
  * waiting for the view that wants it; or the generation failed */
@@ -9195,7 +9227,7 @@ static void d3d11_own_finalize(d3d11_video_t *d3d11,
    ds->tpl            = NULL;
    ds->shader_preset  = NULL;
    d3d11_deferred_install(ds, tpl, deferred->total_passes);
-   d3d11_own_luts_upload(d3d11, ds, tpl);
+   d3d11_deferred_luts_install(d3d11, ds, tpl);
    deferred->state    = d3d11_vv_own_finalize(d3d11, &d3d11->views.own, tpl,
          deferred->screen_slot, deferred->screen_gen,
          !d3d11_own_writes_hdr(tpl)) ? SHADER_LOAD_DONE : SHADER_LOAD_FAILED;

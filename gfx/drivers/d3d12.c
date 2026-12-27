@@ -2307,11 +2307,11 @@ static bool d3d12_place_mask(D3D12Device device, d3d12_texture_t *texture,
    return true;
 }
 
-static void d3d12_init_texture_ex(D3D12Device device, d3d12_texture_t* texture,
-      d3d12_mask_batch_t *batch)
+/* @texture's resource, on any thread; its views are made on the video
+ * thread, which has the heap */
+static bool d3d12_init_texture_resource(D3D12Device device,
+      d3d12_texture_t *texture, d3d12_mask_batch_t *batch)
 {
-   int i;
-
    texture->desc.MipLevels = d3d12_mip_levels(
          (unsigned)texture->desc.Width, texture->desc.Height,
          texture->desc.MipLevels);
@@ -2375,9 +2375,21 @@ static void d3d12_init_texture_ex(D3D12Device device, d3d12_texture_t* texture,
                (unsigned)texture->desc.Width,
                (unsigned)texture->desc.Height,
                (unsigned)hr);
-         return;
+         return false;
       }
    }
+
+   texture->size_data.x = texture->desc.Width;
+   texture->size_data.y = texture->desc.Height;
+   texture->size_data.z = 1.0f / texture->desc.Width;
+   texture->size_data.w = 1.0f / texture->desc.Height;
+   return true;
+}
+
+static bool d3d12_init_texture_views(D3D12Device device,
+      d3d12_texture_t *texture)
+{
+   int i;
 
    {
       D3D12_SHADER_RESOURCE_VIEW_DESC desc = { texture->desc.Format };
@@ -2393,7 +2405,7 @@ static void d3d12_init_texture_ex(D3D12Device device, d3d12_texture_t* texture,
 
       texture->cpu_descriptor[0]     = d3d12_descriptor_heap_slot_alloc(texture->srv_heap);
       if (!texture->cpu_descriptor[0].ptr)
-         return;
+         return false;
       device->lpVtbl->CreateShaderResourceView(device, texture->handle, &desc, texture->cpu_descriptor[0]);
       texture->gpu_descriptor[0].ptr = texture->cpu_descriptor[0].ptr - texture->srv_heap->cpu.ptr +
          texture->srv_heap->gpu.ptr;
@@ -2408,22 +2420,27 @@ static void d3d12_init_texture_ex(D3D12Device device, d3d12_texture_t* texture,
       desc.Texture2D.MipSlice        = texture->media_compute ? 0 : i;
 
       texture->cpu_descriptor[i]     = d3d12_descriptor_heap_slot_alloc(texture->srv_heap);
-      if (!texture->cpu_descriptor[i].ptr) return;
+      if (!texture->cpu_descriptor[i].ptr) return false;
       device->lpVtbl->CreateUnorderedAccessView(
             device, (ID3D12Resource*)texture->handle, NULL, &desc, texture->cpu_descriptor[i]);
       texture->gpu_descriptor[i].ptr = texture->cpu_descriptor[i].ptr - texture->srv_heap->cpu.ptr +
          texture->srv_heap->gpu.ptr;
    }
 
+   return true;
+}
+
+static void d3d12_init_texture_ex(D3D12Device device, d3d12_texture_t* texture,
+      d3d12_mask_batch_t *batch)
+{
+   if (     !d3d12_init_texture_resource(device, texture, batch)
+         || !d3d12_init_texture_views(device, texture))
+      return;
+
    if (texture->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)
       device->lpVtbl->CreateRenderTargetView(device, (ID3D12Resource*)texture->handle, NULL, texture->rt_view);
    else if (!texture->media_storage_only)
       d3d12_texture_upload_init(device, texture);
-
-   texture->size_data.x = texture->desc.Width;
-   texture->size_data.y = texture->desc.Height;
-   texture->size_data.z = 1.0f / texture->desc.Width;
-   texture->size_data.w = 1.0f / texture->desc.Height;
 }
 
 static void d3d12_init_texture(D3D12Device device, d3d12_texture_t* texture)
@@ -5319,10 +5336,10 @@ typedef struct d3d12_deferred_state
    bool                   frame_rect;   /* read at begin: the step's thread reads no flags */
    bool                   viewer_colour;
    /* A screen's load: the template its passes go into, its lent preset
-    * read through shader_preset, and the LUTs they read, decoded on
-    * the task thread for the finalize to upload */
+    * read through shader_preset, and the LUTs they read, made on
+    * the task thread for the finalize to install */
    d3d12_filter_chain_t  *tpl;
-   struct texture_image   luts[GFX_MAX_TEXTURES];
+   d3d12_texture_t        luts[GFX_MAX_TEXTURES];
 } d3d12_deferred_state_t;
 
 static unsigned d3d12_hdr_output_mode(const d3d12_video_t *video)
@@ -5337,64 +5354,194 @@ static unsigned d3d12_hdr_output_mode(const d3d12_video_t *video)
    return 0;
 }
 
-#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
-/* LUT @i of @c's preset made from @image; the next frame's command list
- * uploads it */
-static void d3d12_lut_upload(d3d12_video_t *d3d12, d3d12_filter_chain_t *c,
-      unsigned i, const struct texture_image *image)
+/* LUT @t uploaded by @cmd, which is the last to read its buffer */
+static void d3d12_lut_record(d3d12_video_t *d3d12,
+      D3D12GraphicsCommandList cmd, d3d12_texture_t *t)
 {
-   d3d12_texture_t *t = &c->luts[i];
-   t->desc.Width      = image->width;
-   t->desc.Height     = image->height;
-   t->desc.Format     = DXGI_FORMAT_R8G8B8A8_UNORM;
-   t->srv_heap        = &d3d12->desc.srv_heap;
-   if (c->shader_preset->lut[i].mipmap)
-      t->desc.MipLevels = UINT16_MAX;
-   d3d12_release_texture(d3d12, t);
-   d3d12_init_texture(d3d12->device, t);
-   if (t->upload_buffer)
-      d3d12_update_texture(image->width, image->height, 0,
-            DXGI_FORMAT_R8G8B8A8_UNORM, image->pixels, t);
+   struct d3d12_retired r;
+   d3d12_upload_texture(cmd, t, d3d12);
+   r.texture = NULL;
+   r.object  = (IUnknown*)t->upload_buffer;
+   r.chain   = NULL;
+   r.fence   = t->upload_fence;
+   r.slot    = 0;
+   r.gen     = 0;
+   /* kept with the texture where it can't be remembered */
+   if (d3d12_retired_push(d3d12, &r))
+      t->upload_buffer = NULL;
 }
 
-/* The preset's LUTs some pass samples or takes the size of, loaded
- * once every pass is processed; one no pass reads is never decoded.
- * Each is uploaded by the next frame's command list.
- * @decoded: those a deferred load has read already, or NULL. */
-static bool d3d12_load_luts(d3d12_video_t *d3d12,
-      const struct texture_image *decoded)
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
+/* A LUT whose rows are decoded into its upload buffer */
+struct d3d12_lut_rows
+{
+   D3D12Device      device;
+   d3d12_texture_t *texture;
+   uint8_t         *mapped;
+   bool             mipmap;
+};
+
+static void *d3d12_lut_rows_begin(void *user, unsigned width, unsigned height)
+{
+   D3D12_RANGE read_range;
+   struct d3d12_lut_rows *rows = (struct d3d12_lut_rows*)user;
+   d3d12_texture_t *t          = rows->texture;
+
+   t->desc.Width     = width;
+   t->desc.Height    = height;
+   t->desc.Format    = DXGI_FORMAT_R8G8B8A8_UNORM;
+   t->desc.MipLevels = rows->mipmap ? UINT16_MAX : 0;
+   /* typed as asked for on every device, the levels' UAVs too */
+   if (     !d3d12_init_texture_resource(rows->device, t, NULL)
+         || t->desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM)
+      return NULL;
+   d3d12_texture_upload_init(rows->device, t);
+
+   read_range.Begin = 0;
+   read_range.End   = 0;
+   if (     !t->upload_buffer
+         || FAILED(t->upload_buffer->lpVtbl->Map(t->upload_buffer, 0,
+               &read_range, (void**)&rows->mapped)))
+      rows->mapped  = NULL;
+   if (!rows->mapped)
+      return NULL;
+   rows->mapped    += t->layout.Offset;
+   return rows;
+}
+
+static void d3d12_lut_rows_put(void *user, unsigned y, const uint8_t *px)
+{
+   const struct d3d12_lut_rows *rows = (const struct d3d12_lut_rows*)user;
+   memcpy(rows->mapped + (size_t)y * rows->texture->layout.Footprint.RowPitch,
+         px, (size_t)rows->texture->desc.Width * sizeof(uint32_t));
+}
+
+static bool d3d12_lut_rows_finish(void *user, uint32_t **pixels,
+      unsigned *width, unsigned *height)
+{
+   const struct d3d12_lut_rows *rows = (const struct d3d12_lut_rows*)user;
+   *pixels               = NULL;
+   *width                = (unsigned)rows->texture->desc.Width;
+   *height               = rows->texture->desc.Height;
+   rows->texture->dirty  = true;
+   return true;
+}
+
+static void d3d12_lut_rows_release(void *user)
+{
+   struct d3d12_lut_rows *rows = (struct d3d12_lut_rows*)user;
+   rows->texture->upload_buffer->lpVtbl->Unmap(
+         rows->texture->upload_buffer, 0, NULL);
+   rows->mapped                = NULL;
+}
+
+/* @lut's file made into the texture @t, all but its views, and staged for
+ * a command list to upload: on any thread. False when the file can't be
+ * read; a texture the device won't make is left without a handle. */
+static bool d3d12_lut_read(D3D12Device device, d3d12_texture_t *t,
+      const struct video_shader_lut *lut)
+{
+   struct texture_image image;
+   image_texture_request_t req;
+   struct d3d12_lut_rows rows;
+   struct image_row_sink_context ctx;
+
+   memset(t, 0, sizeof(*t));
+   memset(&image, 0, sizeof(image));
+   memset(&req, 0, sizeof(req));
+   req.rgba          = true;
+   rows.device       = device;
+   rows.texture      = t;
+   rows.mapped       = NULL;
+   rows.mipmap       = lut->mipmap;
+   ctx.sink.begin    = NULL;
+   ctx.sink.put      = d3d12_lut_rows_put;
+   ctx.sink.finish   = d3d12_lut_rows_finish;
+   ctx.sink.release  = d3d12_lut_rows_release;
+   ctx.begin_context = d3d12_lut_rows_begin;
+   ctx.user          = &rows;
+
+   if (!image_texture_load_request_sink(&image, lut->path, &req, 1, &ctx.sink))
+   {
+      RARCH_ERR("[D3D12] Failed to load LUT: \"%s\".\n", lut->path);
+      d3d12_release_texture(NULL, t);
+      memset(t, 0, sizeof(*t));
+      return false;
+   }
+
+   /* Decoded whole, by a decoder without rows or for want of the
+    * buffer */
+   if (image.pixels)
+   {
+      d3d12_release_texture(NULL, t);
+      memset(t, 0, sizeof(*t));
+      t->desc.Width     = image.width;
+      t->desc.Height    = image.height;
+      t->desc.Format    = DXGI_FORMAT_R8G8B8A8_UNORM;
+      t->desc.MipLevels = lut->mipmap ? UINT16_MAX : 0;
+      if (d3d12_init_texture_resource(device, t, NULL))
+      {
+         d3d12_texture_upload_init(device, t);
+         d3d12_update_texture(image.width, image.height, 0,
+               DXGI_FORMAT_R8G8B8A8_UNORM, image.pixels, t);
+      }
+   }
+   image_texture_free(&image);
+   return true;
+}
+
+/* @luts, as d3d12_lut_read() made them, moved into @c's; the next frame's
+ * command list uploads them */
+static void d3d12_luts_install(d3d12_video_t *d3d12, d3d12_filter_chain_t *c,
+      d3d12_texture_t *luts)
 {
    unsigned i;
+   for (i = 0; i < c->shader_preset->luts; i++)
+   {
+      d3d12_texture_t *t = &c->luts[i];
+      if (!luts[i].handle)
+         continue;
+      *t          = luts[i];
+      memset(&luts[i], 0, sizeof(luts[i]));
+      t->srv_heap = &d3d12->desc.srv_heap;
+      d3d12_init_texture_views(d3d12->device, t);
+   }
+}
+
+/* The LUTs @read marks made into @luts, false if one can't be read: one
+ * no pass samples or takes the size of is never decoded */
+static bool d3d12_luts_read(D3D12Device device, d3d12_texture_t *luts,
+      const struct video_shader *preset, const uint8_t *read)
+{
+   unsigned i;
+   for (i = 0; i < preset->luts; i++)
+      if (read[i] && !d3d12_lut_read(device, &luts[i], &preset->lut[i]))
+         return false;
+   return true;
+}
+
+/* The preset's LUTs, loaded once every pass is processed */
+static bool d3d12_load_luts(d3d12_video_t *d3d12)
+{
+   unsigned i;
+   bool ret;
    uint8_t read[GFX_MAX_TEXTURES];
-   const struct video_shader *preset = d3d12->filter.shader_preset;
+   d3d12_filter_chain_t *c           = &d3d12->filter;
+   const struct video_shader *preset = c->shader_preset;
+   d3d12_texture_t *luts             = (d3d12_texture_t*)
+      calloc(GFX_MAX_TEXTURES, sizeof(*luts));
+   if (!luts)
+      return false;
    memset(read, 0, sizeof(read));
    for (i = 0; i < preset->passes; i++)
-      slang_semantics_luts_read(&d3d12->filter.pass[i].semantics,
-            &d3d12->filter.luts[0], &d3d12->filter.luts[0].size_data,
-            sizeof(*d3d12->filter.luts), preset->luts, read);
-   for (i = 0; i < preset->luts; i++)
-   {
-      struct texture_image image;
-      if (!read[i])
-         continue;
-      if (decoded && decoded[i].pixels)
-      {
-         d3d12_lut_upload(d3d12, &d3d12->filter, i, &decoded[i]);
-         continue;
-      }
-      memset(&image, 0, sizeof(image));
-      image.supports_rgba        = true;
-
-      if (!image_texture_load(&image, preset->lut[i].path))
-      {
-         RARCH_ERR("[D3D12] Failed to load LUT: \"%s\".\n", preset->lut[i].path);
-         return false;
-      }
-
-      d3d12_lut_upload(d3d12, &d3d12->filter, i, &image);
-      image_texture_free(&image);
-   }
-   return true;
+      slang_semantics_luts_read(&c->pass[i].semantics,
+            &c->luts[0], &c->luts[0].size_data,
+            sizeof(*c->luts), preset->luts, read);
+   ret = d3d12_luts_read(d3d12->device, luts, preset, read);
+   /* on failure the preset's release takes those that were made */
+   d3d12_luts_install(d3d12, c, luts);
+   free(luts);
+   return ret;
 }
 #endif
 
@@ -5587,7 +5734,7 @@ static void d3d12_deferred_state_free(
       ds->shader_preset = NULL;
    }
    for (i = 0; i < GFX_MAX_TEXTURES; i++)
-      image_texture_free(&ds->luts[i]);
+      d3d12_release_texture(NULL, &ds->luts[i]);
 
    if (ds->shader_preset)
    {
@@ -5801,9 +5948,10 @@ static void d3d12_deferred_install(d3d12_deferred_state_t *ds,
    }
 }
 
-/* The LUTs the passes made for @c read, decoded into @ds for its finalize to
- * upload; false if one can't be */
-static bool d3d12_deferred_luts_read(d3d12_deferred_state_t *ds,
+/* The LUTs the passes made for @c read, made into @ds for its finalize to
+ * install; false if one can't be read */
+static bool d3d12_deferred_luts_read(D3D12Device device,
+      d3d12_deferred_state_t *ds,
       const d3d12_filter_chain_t *c)
 {
    unsigned i;
@@ -5814,16 +5962,7 @@ static bool d3d12_deferred_luts_read(d3d12_deferred_state_t *ds,
       slang_semantics_luts_read(&ds->passes[i].semantics,
             &c->luts[0], &c->luts[0].size_data,
             sizeof(*c->luts), preset->luts, read);
-   for (i = 0; i < preset->luts; i++)
-   {
-      ds->luts[i].supports_rgba = true;
-      if (read[i] && !image_texture_load(&ds->luts[i], preset->lut[i].path))
-      {
-         RARCH_ERR("[D3D12] Failed to load LUT: \"%s\".\n", preset->lut[i].path);
-         return false;
-      }
-   }
-   return true;
+   return d3d12_luts_read(device, ds->luts, preset, read);
 }
 
 static void d3d12_own_finalize(d3d12_video_t *d3d12,
@@ -5992,7 +6131,7 @@ static bool d3d12_shader_load_step(void *data,
          /* the LUTs read here, off the video thread, once every pass has
           * said which it reads */
          if (     ds->passes[i].last
-               && !d3d12_deferred_luts_read(ds, c))
+               && !d3d12_deferred_luts_read(d3d12->device, ds, c))
          {
             d3d12_deferred_state_free(d3d12, ds);
             deferred->state       = SHADER_LOAD_FAILED;
@@ -6046,10 +6185,7 @@ static bool d3d12_shader_load_step(void *data,
       return false;
    }
 
-   {
-      D3D12Fence fence = d3d12->queue.fence;
-      d3d12_queue_drain(d3d12);
-   }
+   d3d12_queue_drain(d3d12);
    d3d12_free_shader_preset(d3d12);
 
    /* Install preset */
@@ -6097,15 +6233,7 @@ static bool d3d12_shader_load_step(void *data,
       d3d12_sensor_readers_sync(&d3d12->filter, &d3d12->sensor_readers);
    }
 
-   /* The LUTs the installed passes read */
-   if (!d3d12_load_luts(d3d12, ds->luts))
-   {
-      d3d12_free_shader_preset(d3d12);
-      d3d12_deferred_state_free(d3d12, ds);
-      deferred->state       = SHADER_LOAD_FAILED;
-      deferred->driver_data = NULL;
-      return false;
-   }
+   d3d12_luts_install(d3d12, &d3d12->filter, ds->luts);
 
 #ifdef HAVE_DXGI_HDR
    if (d3d12->flags & D3D12_ST_FLAG_HDR_ENABLE)
@@ -6372,7 +6500,7 @@ static bool d3d12_gfx_set_shader(void* data, enum rarch_shader_type type, const 
       d3d12_hdr_apply_preset(d3d12);
 #endif /* HAVE_DXGI_HDR */
 
-   if (!d3d12_load_luts(d3d12, NULL))
+   if (!d3d12_load_luts(d3d12))
       goto error;
 
    d3d12->flags |= D3D12_ST_FLAG_INIT_HISTORY | D3D12_ST_FLAG_RESIZE_RTS;
@@ -11630,22 +11758,6 @@ static bool d3d12_own_writes_hdr(const d3d12_filter_chain_t *c)
       || format == SLANG_FORMAT_A2B10G10R10_UNORM_PACK32;
 }
 
-/* The LUTs @ds decoded, made into @c's and freed; the next frame's
- * command list uploads them (d3d12_own_luts_record) */
-static void d3d12_own_luts_upload(d3d12_video_t *d3d12,
-      d3d12_deferred_state_t *ds, d3d12_filter_chain_t *c)
-{
-   unsigned i;
-   for (i = 0; i < c->shader_preset->luts; i++)
-   {
-      struct texture_image *image = &ds->luts[i];
-      if (!image->pixels)
-         continue;
-      d3d12_lut_upload(d3d12, c, i, image);
-      image_texture_free(image);
-   }
-}
-
 /* The slots' templates' LUTs not yet uploaded, into this frame's list
  * ahead of the views' draws */
 static void d3d12_own_luts_record(d3d12_video_t *d3d12)
@@ -11657,7 +11769,7 @@ static void d3d12_own_luts_record(d3d12_video_t *d3d12)
          (d3d12_filter_chain_t*)d3d12->views.own.tpl[s];
       for (i = 0; c && i < c->shader_preset->luts; i++)
          if (c->luts[i].dirty)
-            d3d12_upload_texture(d3d12->queue.cmd, &c->luts[i], d3d12);
+            d3d12_lut_record(d3d12, d3d12->queue.cmd, &c->luts[i]);
    }
 }
 
@@ -11671,7 +11783,7 @@ static void d3d12_own_finalize(d3d12_video_t *d3d12,
    ds->tpl                   = NULL;
    ds->shader_preset         = NULL;
    d3d12_deferred_install(ds, tpl, deferred->total_passes);
-   d3d12_own_luts_upload(d3d12, ds, tpl);
+   d3d12_luts_install(d3d12, tpl, ds->luts);
    deferred->state           = d3d12_vv_own_finalize(d3d12,
          &d3d12->views.own, tpl, deferred->screen_slot, deferred->screen_gen,
          !d3d12_own_writes_hdr(tpl) && d3d12_own_samplers(d3d12, tpl))
@@ -13897,8 +14009,7 @@ recording_resize_deferred:;
          /* the loaded LUTs, an unread one has nothing to upload */
          for (i = 0; i < d3d12->filter.shader_preset->luts; i++)
             if (d3d12->filter.luts[i].dirty)
-               d3d12_upload_texture(cmd, &d3d12->filter.luts[i],
-                     d3d12);
+               d3d12_lut_record(d3d12, cmd, &d3d12->filter.luts[i]);
 
 #ifdef D3D12_ROLLING_SCANLINE_SIMULATION
          /* Rolling scanline subframes draw each pass in bands over
