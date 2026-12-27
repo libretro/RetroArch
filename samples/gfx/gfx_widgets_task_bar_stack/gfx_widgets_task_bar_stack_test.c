@@ -1598,8 +1598,9 @@ static void test_libretro_message(void)
 static void test_volume_icons(void)
 {
    extern bool stub_capture_icons;
-   extern unsigned stub_icon_count, stub_icon_files;
+   extern unsigned stub_icon_count, stub_icon_files, stub_icon_pixels;
    extern unsigned stub_icon_ink[MENU_WIDGETS_ICON_LAST];
+   stub_icon_pixels = 0;
    stub_capture_icons = true;
    if (!widgets_up())
    {
@@ -1614,13 +1615,24 @@ static void test_volume_icons(void)
          stub_icon_ink[MENU_WIDGETS_ICON_VOLUME_MIN] < stub_icon_ink[MENU_WIDGETS_ICON_VOLUME_MED] &&
          stub_icon_ink[MENU_WIDGETS_ICON_VOLUME_MED] < stub_icon_ink[MENU_WIDGETS_ICON_VOLUME_MAX],
          "volume icons add waves with gain");
+   CHECK(stub_icon_pixels == MENU_WIDGETS_ICON_LAST * 256u * 256u,
+         "full HD keeps native icon resolution");
    gfx_widget_volume_update_and_show(-3.0f, false);
    pump(1);
    CHECK(stub_icon_count == MENU_WIDGETS_ICON_LAST, "volume change reuses icons");
    dispwidget_get_ptr()->active = true;
+   stub_icon_pixels = 0;
+   dispwidget_get_ptr()->last_video_dims = VIDEO_SCALE_PACK(1280, 720);
    gfx_widgets_reload_assets();
+   CHECK(stub_icon_pixels == MENU_WIDGETS_ICON_LAST * 128u * 128u,
+         "720p uses half-size icon uploads");
+   stub_icon_pixels = 0;
+   dispwidget_get_ptr()->last_video_dims = VIDEO_SCALE_PACK(480, 854);
+   gfx_widgets_reload_assets();
+   CHECK(stub_icon_pixels == MENU_WIDGETS_ICON_LAST * 64u * 64u,
+         "portrait icon size follows the short edge");
    dispwidget_get_ptr()->active = false;
-   CHECK(stub_icon_count == 2 * MENU_WIDGETS_ICON_LAST && !stub_icon_files,
+   CHECK(stub_icon_count == 3 * MENU_WIDGETS_ICON_LAST && !stub_icon_files,
          "asset reload regenerates shared icons once");
    gfx_widgets_deinit(false);
    stub_capture_icons = false;

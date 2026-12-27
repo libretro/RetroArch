@@ -2937,30 +2937,34 @@ static void gfx_widgets_free(dispgfx_widget_t *p_dispwidget)
 
 /* Reuse the scanline workspace across a batch. As with the menu
  * textures, fall back to disk if rendering or uploading fails. */
-static void gfx_widgets_load_monochrome(gfx_surface_t **slots,
-      const char *const *names, size_t count, const char *dir)
+static void gfx_widgets_load_monochrome(gfx_surface_t **surfaces,
+      const char *const *names, size_t count, const char *dir, unsigned dims)
 {
    struct gfx_mono_work *work = (struct gfx_mono_work*)malloc(sizeof(*work));
    bool rgba = gfx_surface_wants_rgba();
+   unsigned edge = MIN(VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims));
+   unsigned side = !edge || edge > 900 ? GFX_MONO_SIDE : edge > 480 ? 128 : 64;
    size_t i;
    for (i = 0; i < count; i++)
    {
       char path[PATH_MAX_LENGTH];
-      gfx_surface_t *surface = gfx_surface_still(&slots[i],
+      gfx_surface_t *surface = gfx_surface_still(&surfaces[i],
             gfx_display_texture_filter());
+      unsigned drawn = 0;
       size_t j;
       if (!surface)
          continue;
       for (j = 0; work && j < ARRAY_SIZE(widget_mono_icons); j++)
          if (string_is_equal(names[i], widget_mono_name(j)))
             break;
-      if (work && j < ARRAY_SIZE(widget_mono_icons)
-            && gfx_mono_outline(work,
+      if (work && j < ARRAY_SIZE(widget_mono_icons))
+         drawn = gfx_mono_outline_size(work,
                widget_mono_points + widget_mono_icons[j].start,
-               widget_mono_icons[j].count))
+               widget_mono_icons[j].count, side);
+      if (drawn)
       {
          struct texture_image img = {0};
-         img.width = img.height = GFX_MONO_SIDE;
+         img.width = img.height = drawn;
          img.pixels = work->pixels;
          img.supports_rgba = rgba;
          if (gfx_surface_submit_image_now_borrowed(surface, &img))
@@ -2972,7 +2976,7 @@ static void gfx_widgets_load_monochrome(gfx_surface_t **slots,
    free(work);
 }
 
-static void gfx_widgets_load_icons(dispgfx_widget_t *p_dispwidget)
+static void gfx_widgets_load_icons(dispgfx_widget_t *p_dispwidget, unsigned dims)
 {
    /* Icons */
    static const char
@@ -3000,7 +3004,7 @@ static void gfx_widgets_load_icons(dispgfx_widget_t *p_dispwidget)
    p_dispwidget->flags &= ~DISPGFX_WIDGET_FLAG_MSG_QUEUE_HAS_ICONS;
    gfx_widgets_load_monochrome(p_dispwidget->gfx_widgets_icons_textures,
          gfx_widgets_icons_names, MENU_WIDGETS_ICON_LAST,
-         p_dispwidget->monochrome_png_path);
+         p_dispwidget->monochrome_png_path, dims);
 }
 
 /* @layout: lay out here; otherwise the threaded video worker does, and
@@ -3015,7 +3019,7 @@ static void gfx_widgets_context_reset(
 {
    size_t i;
 
-   gfx_widgets_load_icons(p_dispwidget);
+   gfx_widgets_load_icons(p_dispwidget, dims);
 
    for (i = 0; i < ARRAY_SIZE(widgets); i++)
    {
@@ -3058,7 +3062,7 @@ void gfx_widgets_reload_assets(void)
       retro_atomic_store_release_int(&widget_assets_reload, 1);
    else
 #endif
-      gfx_widgets_load_icons(p_dispwidget);
+      gfx_widgets_load_icons(p_dispwidget, p_dispwidget->last_video_dims);
 
    /* Fonts are rebuilt by the next layout pass, on the thread that
     * drives the widgets, which retires the old ones */
@@ -3485,7 +3489,7 @@ void gfx_widgets_worker_step(void *data,
       retro_atomic_store_release_int(&widget_relayout_done, 1);
    if (     retro_atomic_load_relaxed_int(&widget_assets_reload)
          && retro_atomic_cas_int(&widget_assets_reload, 1, 0))
-      gfx_widgets_load_icons(p_dispwidget);
+      gfx_widgets_load_icons(p_dispwidget, p_dispwidget->last_video_dims);
 
    /* The panels' text, carried with the frame */
    if (status_text_len)
