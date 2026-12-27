@@ -953,6 +953,25 @@ static bool menu_file_browser_entry_is_file(
  * that may need processing in a single frame. */
 #define MENU_FILE_BROWSER_SMALL_ROWS 32
 
+static void menu_file_browser_fill_hints(menu_rows_t *list, size_t last,
+      uint32_t *slots, size_t cap, uint32_t mask)
+{
+   size_t i;
+   for (i = 0; i <= last; i++)
+      if (menu_file_browser_entry_is_file(list, i))
+         menu_file_browser_stem_insert(slots, cap, mask, list, i);
+}
+
+/* Keep the larger stack frame off the common path. Live previews
+ * still need their source rows, so cannot lend them as scratch. */
+static VIDEO_NOINLINE void menu_file_browser_preview_hints(
+      menu_rows_t *list, size_t last, size_t cap, uint32_t mask)
+{
+   uint32_t slots[MENU_FILEBROWSER_ROW_BATCH * 2];
+   memset(slots, 0, cap * sizeof(*slots));
+   menu_file_browser_fill_hints(list, last, slots, cap, mask);
+}
+
 static void menu_file_browser_prepare_extensions(
       menu_rows_t *list, unsigned mode, struct menu_dirwalk_entry **scratch,
       size_t scratch_bytes)
@@ -1010,6 +1029,11 @@ static void menu_file_browser_prepare_extensions(
          free(*scratch);
          *scratch = NULL;
       }
+      if (cap <= MENU_FILEBROWSER_ROW_BATCH * 2)
+      {
+         menu_file_browser_preview_hints(list, last, cap, row_mask);
+         return;
+      }
       allocated = (uint32_t*)calloc(cap, sizeof(*stems));
       if (!allocated)
          return;
@@ -1018,11 +1042,7 @@ static void menu_file_browser_prepare_extensions(
    if (!allocated)
       memset(stems, 0, cap * sizeof(*stems));
 
-   for (i = 0; i <= last; i++)
-   {
-      if (menu_file_browser_entry_is_file(list, i))
-         menu_file_browser_stem_insert(stems, cap, row_mask, list, i);
-   }
+   menu_file_browser_fill_hints(list, last, stems, cap, row_mask);
    free(allocated);
 }
 
@@ -1195,13 +1215,16 @@ static bool filebrowser_append_name(menu_rows_t *info_list,
 }
 
 static VIDEO_NOINLINE int filebrowser_append_row(menu_rows_t *info_list,
-      const char *file_path, char **adopt, int attr, unsigned type_default,
+      struct menu_dirwalk_entry *elem, bool borrow, unsigned type_default,
       enum menu_displaylist_ctl_state type,
       enum filebrowser_enums filebrowser_type,
       bool builtin_mediaplayer_enable, bool builtin_imageviewer_enable,
       const void *terms, size_t term_count, bool packed, bool browser,
       bool have_key, unsigned mode)
 {
+   const char *file_path = elem->name;
+   char **adopt = borrow ? &elem->name : NULL;
+   unsigned attr = elem->type;
    bool dir_only_mode;
    enum msg_file_type file_type = FILE_TYPE_NONE;
    bool classify_media;
@@ -1226,7 +1249,11 @@ static VIDEO_NOINLINE int filebrowser_append_row(menu_rows_t *info_list,
    classify_media = (builtin_mediaplayer_enable || builtin_imageviewer_enable)
          && filebrowser_type != FILEBROWSER_MANUAL_SCAN_DIR
          && filebrowser_type != FILEBROWSER_SELECT_FILE_SESSION;
-   if (classify_media)
+   /* Type sorting already found the extension (or the trailing NUL).
+    * Stat keys share the field and must never be treated as offsets. */
+   if (!elem->has_stat && elem->key)
+      ext = file_path + elem->key;
+   else if (classify_media)
       ext = path_get_extension(file_path);
 
    /* Resolve base file type */
@@ -2404,9 +2431,7 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
          break;
       have_key = metadata && elem->has_stat;
       key = have_key ? menu_dirwalk_stat(elem) : 0;
-      appended = filebrowser_append_row(&rows->list, elem->name,
-            rows->source_borrowed ? &elem->name : NULL,
-            elem->type,
+      appended = filebrowser_append_row(&rows->list, elem, rows->source_borrowed,
             rows->type_default, (enum menu_displaylist_ctl_state)rows->type_data,
             rows->browser_type, rows->media, rows->images,
             rows + 1, rows->source_matched ? 0 : rows->search_count, true,
@@ -2892,10 +2917,8 @@ static int filebrowser_parse(
 
    for (i = 0; i < list_size; i++)
    {
-      const char *name;
       int64_t key;
       bool have_key;
-      int attr;
       if (cached)
       {
          /* The cache key includes the search, filters and viewer settings.
@@ -2915,13 +2938,9 @@ static int filebrowser_parse(
          }
          continue;
       }
-      name = entries[i].name;
-      attr = entries[i].type;
       have_key = metadata && entries[i].has_stat;
       key = have_key ? menu_dirwalk_stat(&entries[i]) : 0;
-      if (filebrowser_append_row(info_list, name,
-               source_borrowed
-                  ? &entries[i].name : NULL, attr,
+      if (filebrowser_append_row(info_list, &entries[i], source_borrowed,
                type_default, type, filebrowser_type,
                builtin_mediaplayer_enable,
                builtin_imageviewer_enable, search_terms,

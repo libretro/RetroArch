@@ -1842,7 +1842,8 @@ int main(int argc, char *argv[])
          settings->bools.multimedia_builtin_imageviewer_enable = pass >= 2;
          settings->bools.menu_file_browser_descending = pass == 3;
          settings->uints.menu_file_browser_sort = pass == 0 ? MENU_BROWSER_SORT_SIZE
-               : by_date ? MENU_BROWSER_SORT_DATE : MENU_BROWSER_SORT_NAME;
+               : by_date ? MENU_BROWSER_SORT_DATE
+               : pass == 2 ? MENU_BROWSER_SORT_TYPE : MENU_BROWSER_SORT_NAME;
          CHECK(!generic_action_ok_displaylist_push(NULL, fixture_dir,
                MENU_ENUM_LABEL_FAVORITES_STR, FILE_TYPE_DIRECTORY, 0, 0,
                ACTION_OK_DL_CONTENT_LIST), "open local file browser");
