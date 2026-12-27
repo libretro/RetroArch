@@ -76,7 +76,6 @@ static const Register sensor_qvga[] = {
     {0x2c, 0x78}, {0x65, 0x2f},
 };
 
-using win_camera::symbol;
 
 struct Devices
 {
@@ -90,12 +89,12 @@ struct Devices
 
    bool init()
    {
-      lib = win_camera::system_library(L"cfgmgr32.dll");
-      return lib && symbol(lib, "CM_Get_Device_ID_ListW", ids)
-         && symbol(lib, "CM_Locate_DevNodeW", locate)
-         && symbol(lib, "CM_Get_DevNode_Registry_PropertyW", property)
-         && symbol(lib, "CM_Open_DevNode_Key", key)
-         && symbol(lib, "CM_Get_Device_Interface_ListW", paths)
+      lib = win_camera_system_library(L"cfgmgr32.dll");
+      return lib && win_camera_symbol(lib, "CM_Get_Device_ID_ListW", ids)
+         && win_camera_symbol(lib, "CM_Locate_DevNodeW", locate)
+         && win_camera_symbol(lib, "CM_Get_DevNode_Registry_PropertyW", property)
+         && win_camera_symbol(lib, "CM_Open_DevNode_Key", key)
+         && win_camera_symbol(lib, "CM_Get_Device_Interface_ListW", paths)
          && ids(hardware, list, 4096, CM_GETIDLIST_FILTER_ENUMERATOR) == CR_SUCCESS;
    }
 
@@ -136,7 +135,7 @@ struct Devices
    }
 };
 
-static bool discover(WCHAR *selected, HANDLE *file, win_camera::DeviceStep *step)
+static bool discover(WCHAR *selected, HANDLE *file, win_camera_step_t *step)
 {
    Devices *d = (Devices*)calloc(1, sizeof(Devices));
    if (!d)
@@ -150,7 +149,7 @@ static bool discover(WCHAR *selected, HANDLE *file, win_camera::DeviceStep *step
             continue;
          if (step)
          {
-            step->add(id);
+            win_camera_step_add(step, id);
             found = true;
             continue;
          }
@@ -184,15 +183,15 @@ struct Usb
 
    bool open(WCHAR *selected)
    {
-      lib = win_camera::system_library(L"winusb.dll");
-      return lib && symbol(lib, "WinUsb_Initialize", initialize)
-         && symbol(lib, "WinUsb_Free", release)
-         && symbol(lib, "WinUsb_ControlTransfer", control)
-         && symbol(lib, "WinUsb_ReadPipe", read)
-         && symbol(lib, "WinUsb_AbortPipe", abort_pipe)
-         && symbol(lib, "WinUsb_ResetPipe", reset)
-         && symbol(lib, "WinUsb_SetPipePolicy", policy)
-         && symbol(lib, "WinUsb_GetOverlappedResult", result)
+      lib = win_camera_system_library(L"winusb.dll");
+      return lib && win_camera_symbol(lib, "WinUsb_Initialize", initialize)
+         && win_camera_symbol(lib, "WinUsb_Free", release)
+         && win_camera_symbol(lib, "WinUsb_ControlTransfer", control)
+         && win_camera_symbol(lib, "WinUsb_ReadPipe", read)
+         && win_camera_symbol(lib, "WinUsb_AbortPipe", abort_pipe)
+         && win_camera_symbol(lib, "WinUsb_ResetPipe", reset)
+         && win_camera_symbol(lib, "WinUsb_SetPipePolicy", policy)
+         && win_camera_symbol(lib, "WinUsb_GetOverlappedResult", result)
          && discover(selected, &file, NULL)
          && initialize(file, &device);
    }
@@ -587,8 +586,9 @@ static bool poll(void *data, retro_camera_frame_raw_framebuffer_t raw,
 bool camera_ps3eye_step(char *device, size_t size, bool next)
 {
    WCHAR selected[1] = {};
-   win_camera::DeviceStep step(device, next);
-   return ps3eye::discover(selected, NULL, &step) && step.apply(device, size);
+   win_camera_step_t step;
+   win_camera_step_init(&step, device, next, false);
+   return ps3eye::discover(selected, NULL, &step) && win_camera_step_apply(&step, device, size);
 }
 
 camera_driver_t camera_ps3eye = {

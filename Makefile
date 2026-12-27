@@ -4,6 +4,10 @@ NEED_CXX_LINKER?=0
 NEED_GOLD_LINKER?=0
 MISSING_DECLS   =0
 
+ifeq ($(BUILD_CXX), 1)
+   CXX_BUILD = 1
+endif
+
 ifneq ($(C90_BUILD),)
    C89_BUILD=1
 endif

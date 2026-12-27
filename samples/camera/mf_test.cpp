@@ -5,10 +5,8 @@
 #ifndef HAVE_THREADS
 #define HAVE_THREADS 1
 #endif
-#include "../../camera/drivers/mf_camera.cpp"
+#include "../../camera/drivers/mf.c"
 #include <assert.h>
-
-using namespace mf_camera;
 
 static unsigned frames;
 static bool movie;
@@ -49,48 +47,49 @@ static void RETRO_CALLCONV rgb(const uint32_t *p, unsigned w,
    frames++;
 }
 
-static void synthetic(Api &api)
+static void synthetic(mf_api_t &api)
 {
-   Camera cam = {};
-   Ref<IMFMediaType> type;
-   assert(SUCCEEDED(api.media_type(&type.p)));
-   assert(SUCCEEDED(type->SetUINT64(MF_MT_FRAME_SIZE, ((UINT64)2 << 32) | 2)));
-   assert(SUCCEEDED(type->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709)));
+   mf_camera_t cam = {};
+   IMFMediaType *type = NULL;
+   assert(SUCCEEDED(api.media_type(&type)));
+   assert(SUCCEEDED(type->lpVtbl->SetUINT64(type, MF_MT_FRAME_SIZE, ((UINT64)2 << 32) | 2)));
+   assert(SUCCEEDED(type->lpVtbl->SetUINT32(type, MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709)));
    cam.thread = GetCurrentThread();
    cam.planar = true;
-   assert(SUCCEEDED(type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12)));
-   assert(cam.prepare(type.p));
+   assert(SUCCEEDED(type->lpVtbl->SetGUID(type, MF_MT_SUBTYPE, MFVideoFormat_NV12)));
+   assert(mf_prepare(&cam, type));
    BYTE padded[] = {1,2,0,0,3,4,0,0,50,90,0,0};
    DWORD length = 11;
-   cam.publish(padded, 4, &length);
-   assert(!poll(&cam, rgb, NULL, planes));
+   mf_publish(&cam, padded, 4, &length);
+   assert(!mf_poll(&cam, rgb, NULL, planes));
    length++;
    for (BYTE i = 1; i <= 10; i++)
    {
       padded[0] = i;
-      cam.publish(padded, 4, &length);
+      mf_publish(&cam, padded, 4, &length);
    }
-   assert(!poll(&cam, rgb, NULL, NULL));
-   assert(poll(&cam, rgb, NULL, planes));
-   assert(!poll(&cam, rgb, NULL, planes));
+   assert(!mf_poll(&cam, rgb, NULL, NULL));
+   assert(mf_poll(&cam, rgb, NULL, planes));
+   assert(!mf_poll(&cam, rgb, NULL, planes));
    free(cam.storage);
    cam.storage = NULL;
-   assert(SUCCEEDED(type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_YUY2)));
-   assert(cam.prepare(type.p));
+   assert(SUCCEEDED(type->lpVtbl->SetGUID(type, MF_MT_SUBTYPE, MFVideoFormat_YUY2)));
+   assert(mf_prepare(&cam, type));
    BYTE packed[] = {10,40,2,80,3,60,4,100};
-   cam.publish(packed, 4, NULL);
-   assert(poll(&cam, rgb, NULL, planes));
+   mf_publish(&cam, packed, 4, NULL);
+   assert(mf_poll(&cam, rgb, NULL, planes));
    free(cam.storage);
    cam.storage = NULL;
    cam.planar = false;
-   assert(SUCCEEDED(type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32)));
-   assert(cam.prepare(type.p));
+   assert(SUCCEEDED(type->lpVtbl->SetGUID(type, MF_MT_SUBTYPE, MFVideoFormat_RGB32)));
+   assert(mf_prepare(&cam, type));
    uint32_t bottom_up[] = {1,2,3,4};
    length = sizeof(bottom_up);
-   cam.publish((BYTE*)bottom_up, -8, &length);
-   assert(poll(&cam, rgb, NULL, planes));
+   mf_publish(&cam, (BYTE*)bottom_up, -8, &length);
+   assert(mf_poll(&cam, rgb, NULL, planes));
    free(cam.storage);
    cam.storage = NULL;
+   WIN_CAMERA_RELEASE(type);
    assert(frames == 3);
 }
 
@@ -100,9 +99,9 @@ static bool borrowed;
 
 static DWORD WINAPI offer(void *data)
 {
-   Camera *cam = (Camera*)data;
+   mf_camera_t *cam = (mf_camera_t*)data;
    DWORD length = sizeof(loan_bytes);
-   cam->deliver(loan_bytes, 4, &length, advance);
+   mf_deliver(cam, loan_bytes, 4, &length, advance);
    return 0;
 }
 
@@ -115,58 +114,63 @@ static void RETRO_CALLCONV take_loan(const retro_camera_planar_frame *f)
    borrowed = true;
 }
 
-static void loan_test(Api &api)
+static void loan_test(mf_api_t &api)
 {
-   Camera *cam = (Camera*)init(NULL, 6, 0);
-   Ref<IMFMediaType> type;
-   assert(cam && SUCCEEDED(api.media_type(&type.p)));
-   assert(SUCCEEDED(type->SetUINT64(MF_MT_FRAME_SIZE, ((UINT64)2 << 32) | 2)));
-   assert(SUCCEEDED(type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12)));
-   assert(cam->prepare(type.p));
+   mf_camera_t *cam = (mf_camera_t*)mf_init(NULL, 6, 0);
+   IMFMediaType *type = NULL;
+   assert(cam && SUCCEEDED(api.media_type(&type)));
+   assert(SUCCEEDED(type->lpVtbl->SetUINT64(type, MF_MT_FRAME_SIZE, ((UINT64)2 << 32) | 2)));
+   assert(SUCCEEDED(type->lpVtbl->SetGUID(type, MF_MT_SUBTYPE, MFVideoFormat_NV12)));
+   assert(mf_prepare(cam, type));
    BYTE *storage = cam->storage;
    cam->connected = true;
-   assert(cam->prepare(type.p) && storage == cam->storage);
-   assert(SUCCEEDED(type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_YUY2)));
-   assert(!cam->prepare(type.p) && storage == cam->storage);
+   assert(mf_prepare(cam, type) && storage == cam->storage);
+   assert(SUCCEEDED(type->lpVtbl->SetGUID(type, MF_MT_SUBTYPE, MFVideoFormat_YUY2)));
+   assert(!mf_prepare(cam, type) && storage == cam->storage);
    advance = CreateEvent(NULL, TRUE, FALSE, NULL);
    cam->thread = CreateThread(NULL, 0, offer, cam, 0, NULL);
    assert(cam->thread);
    while (WaitForSingleObject(cam->thread, 1) == WAIT_TIMEOUT)
-      if (poll(cam, NULL, NULL, take_loan))
+      if (mf_poll(cam, NULL, NULL, take_loan))
          break;
    assert(borrowed);
    assert(WaitForSingleObject(cam->thread, 1000) == WAIT_OBJECT_0);
-   assert(!poll(cam, NULL, NULL, take_loan));
+   assert(!mf_poll(cam, NULL, NULL, take_loan));
    ResetEvent(advance);
    offer(cam);
    assert(cam->copying);
    const BYTE *copied = (const BYTE*)retro_triple_buffer_take(&cam->frames);
    assert(copied && copied != loan_bytes && copied[3] == 4 && copied[5] == 90);
+   WIN_CAMERA_RELEASE(type);
    CloseHandle(advance);
-   destroy(cam);
+   mf_destroy(cam);
 }
 
-static void read_file(Api &api, const WCHAR *path, bool planar, bool cancel)
+static void read_file(mf_api_t &api, const WCHAR *path, bool planar, bool cancel)
 {
-   Camera cam = {};
-   Ref<IMFAttributes> attrs;
-   Ref<Completion> done;
-   Ref<IMFSourceReader> reader;
+   mf_camera_t cam = {};
+   IMFAttributes *attrs = NULL;
+   mf_completion_t *done;
+   IMFSourceReader *reader = NULL;
    HRESULT (WINAPI *from_url)(LPCWSTR, IMFAttributes*, IMFSourceReader**) = NULL;
-   assert(symbol(api.rw, "MFCreateSourceReaderFromURL", from_url));
-   done.p = new(malloc(sizeof(Completion))) Completion;
-   assert(SUCCEEDED(api.attributes(&attrs.p, 1)));
-   assert(SUCCEEDED(attrs->SetUnknown(MF_SOURCE_READER_ASYNC_CALLBACK, done.p)));
-   assert(SUCCEEDED(from_url(path, attrs.p, &reader.p)));
+   assert(win_camera_symbol(api.rw, "MFCreateSourceReaderFromURL", from_url));
+   done = mf_completion_create();
+   assert(done && done->event);
+   assert(SUCCEEDED(api.attributes(&attrs, 1)));
+   assert(SUCCEEDED(attrs->lpVtbl->SetUnknown(attrs, MF_SOURCE_READER_ASYNC_CALLBACK, (IUnknown*)&done->iface)));
+   assert(SUCCEEDED(from_url(path, attrs, &reader)));
    cam.thread = GetCurrentThread();
    cam.planar = planar;
    cam.started = CreateEvent(NULL, FALSE, FALSE, NULL);
    cam.quit = CreateEvent(NULL, TRUE, cancel, NULL);
-   cam.stream(api, reader.p, done.p);
+   mf_stream(&cam, &api, reader, done);
    assert(WaitForSingleObject(cam.started, 0) == WAIT_OBJECT_0);
    if (!cancel)
-      assert(poll(&cam, rgb, NULL, planes));
-   assert(!poll(&cam, rgb, NULL, planes));
+      assert(mf_poll(&cam, rgb, NULL, planes));
+   assert(!mf_poll(&cam, rgb, NULL, planes));
+   WIN_CAMERA_RELEASE(reader);
+   WIN_CAMERA_RELEASE(attrs);
+   mf_release(&done->iface);
    CloseHandle(cam.started);
    CloseHandle(cam.quit);
    free(cam.storage);
@@ -176,14 +180,14 @@ static void read_file(Api &api, const WCHAR *path, bool planar, bool cancel)
 int main(int argc, char **argv)
 {
    assert(camera_mf_available());
-   assert(!init(NULL, 1u << RETRO_CAMERA_BUFFER_OPENGL_TEXTURE, 0));
-   Camera *cam = (Camera*)init("video=Missing test camera", 6, 0);
+   assert(!mf_init(NULL, 1u << RETRO_CAMERA_BUFFER_OPENGL_TEXTURE, 0));
+   mf_camera_t *cam = (mf_camera_t*)mf_init("video=Missing test camera", 6, 0);
    assert(cam && !wcscmp(cam->name, L"Missing test camera"));
-   assert(!start(cam) && !start(cam));
-   destroy(cam);
+   assert(!mf_start(cam) && !mf_start(cam));
+   mf_destroy(cam);
    assert(SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED)));
-   Api api;
-   assert(api.load() && SUCCEEDED(api.startup(MF_VERSION, MFSTARTUP_FULL)));
+   mf_api_t api;
+   assert(mf_load(&api) && SUCCEEDED(api.startup(MF_VERSION, MFSTARTUP_FULL)));
    synthetic(api);
    loan_test(api);
    if (argc > 1)
@@ -197,6 +201,7 @@ int main(int argc, char **argv)
       assert(frames == 5);
    }
    api.shutdown();
+   mf_unload(&api);
    CoUninitialize();
    return 0;
 }

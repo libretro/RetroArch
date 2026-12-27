@@ -5,6 +5,7 @@ AGENTS.md
 RetroArch is primarily written in C89. Preserve the existing language and style of the file being edited.
 
 - New C code must be C89-compatible unless the surrounding code explicitly requires otherwise.
+- Write MSVC C code in the C89 subset and keep it valid as both C and C++. Verify that it builds with `BUILD_CXX=1` (the `CXX_BUILD=1` build path).
 - Do not introduce C99/C11 features into C89 code.
 - Existing files written in C++, Objective-C, or another language should remain in that language.
 - Follow the conventions of surrounding code rather than introducing a new style.

@@ -1001,8 +1001,12 @@
   </ItemGroup>
   <Import Project="..\RetroArch.BuiltinShaders.targets" />
   <ItemGroup>
-    <ClCompile Include="..\..\..\camera\drivers\dshow.cpp" />
-    <ClCompile Include="..\..\..\camera\drivers\mf_camera.cpp" />
+    <ClCompile Include="..\..\..\camera\drivers\dshow.c">
+      <CompileAs>CompileAsC</CompileAs>
+    </ClCompile>
+    <ClCompile Include="..\..\..\camera\drivers\mf.c">
+      <CompileAs>CompileAsC</CompileAs>
+    </ClCompile>
     <ClCompile Include="..\..\..\camera\drivers\ps3eye.cpp" />
     <ClCompile Include="..\..\..\griffin\griffin.c">
       <PreprocessorDefinitions>HAVE_DSHOW_CAMERA;%(PreprocessorDefinitions)</PreprocessorDefinitions>
