@@ -1425,6 +1425,18 @@ static void check_tools(unsigned dims, bool touch)
    assert(!overlay_canvas.context.stick_out_x);
    point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);
    assert(overlay_canvas.context.stick_out_x > 0);
+   overlay_canvas.context.stick.spring = 50;
+   overlay_canvas.context.stick.damping = 100;
+   point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_INFO);
+   assert(!overlay_canvas.context.stick_out_x && overlay_canvas.context.stick_dx > 0);
+   {
+      unsigned tick;
+      for (tick = 0; tick < 6; tick++)
+         point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+      assert(!overlay_canvas.context.stick_dx);
+   }
+   overlay_canvas.context.stick.spring = 0;
    {
       struct canvas_view v;
       int px, py;

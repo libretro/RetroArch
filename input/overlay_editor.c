@@ -1785,7 +1785,9 @@ static const struct
    { "_stick_sensitivity", 25, 200, 100 },
    { "_stick_travel", 25, 100, 100 },
    { "_stick_floating", 0, 1, 0 },
-   { "_stick_gate", 0, OVERLAY_GATE_EIGHT, OVERLAY_GATE_SQUARE }
+   { "_stick_gate", 0, OVERLAY_GATE_EIGHT, OVERLAY_GATE_SQUARE },
+   { "_stick_spring", 0, 100, 0 },
+   { "_stick_damping", 0, 100, 65 }
 };
 
 static int editor_stick_value(unsigned index, unsigned field)
@@ -1793,6 +1795,8 @@ static int editor_stick_value(unsigned index, unsigned field)
    unsigned long n;
    if (field == 3)
       return editor_enabled(index, editor_stick_fields[field].key);
+   if (!*editor_desc(index, editor_stick_fields[field].key))
+      return editor_stick_fields[field].initial;
    n = strtoul(editor_desc(index, editor_stick_fields[field].key), NULL, 10);
    return n >= (unsigned)editor_stick_fields[field].min &&
           n <= (unsigned)editor_stick_fields[field].max
@@ -1808,6 +1812,8 @@ void overlay_editor_stick(unsigned index, struct overlay_stick_settings *s, floa
    s->travel = editor_stick_value(index, 2);
    s->floating = editor_stick_value(index, 3);
    s->gate = editor_stick_value(index, 4);
+   s->spring = editor_stick_value(index, 5);
+   s->damping = editor_stick_value(index, 6);
 }
 
 unsigned overlay_editor_detents(unsigned index)
@@ -1842,7 +1848,7 @@ bool overlay_editor_can_adjust(unsigned index, enum overlay_editor_property prop
             !strncmp(editor_desc(rail, ""), "nul,", 4) &&
             !overlay_editor_locked(rail);
    }
-   if (prop >= OVERLAY_EDIT_STICK_DEADZONE && prop <= OVERLAY_EDIT_STICK_GATE)
+   if (prop >= OVERLAY_EDIT_STICK_DEADZONE && prop <= OVERLAY_EDIT_STICK_DAMPING)
       return index < overlay_editor_count() && !*editor_desc(index, "_axis") &&
             editor_enabled(index, "_movable") &&
             (!strncmp(editor_desc(index, ""), "analog_left,", 12) ||
@@ -3557,7 +3563,7 @@ const char *overlay_editor_value(unsigned index, enum overlay_editor_property pr
       snprintf(buf, size, "%u", n);
       return buf;
    }
-   if (prop >= OVERLAY_EDIT_STICK_DEADZONE && prop <= OVERLAY_EDIT_STICK_GATE)
+   if (prop >= OVERLAY_EDIT_STICK_DEADZONE && prop <= OVERLAY_EDIT_STICK_DAMPING)
    {
       int n = editor_stick_value(index, prop - OVERLAY_EDIT_STICK_DEADZONE);
       if (prop == OVERLAY_EDIT_STICK_GATE)
@@ -3567,6 +3573,8 @@ const char *overlay_editor_value(unsigned index, enum overlay_editor_property pr
          };
          return gates[n];
       }
+      if (prop == OVERLAY_EDIT_STICK_SPRING && !n)
+         return "Off";
       if (prop == OVERLAY_EDIT_STICK_FLOATING)
          return n ? "On" : "Off";
       snprintf(buf, size, "%d%%", n);
@@ -3833,6 +3841,8 @@ bool overlay_editor_adjust_step(unsigned index, enum overlay_editor_property pro
       case OVERLAY_EDIT_STICK_DEADZONE:
       case OVERLAY_EDIT_STICK_SENSITIVITY:
       case OVERLAY_EDIT_STICK_TRAVEL:
+      case OVERLAY_EDIT_STICK_SPRING:
+      case OVERLAY_EDIT_STICK_DAMPING:
       case OVERLAY_EDIT_STICK_GATE:
       case OVERLAY_EDIT_STICK_FLOATING:
       {

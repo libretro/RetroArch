@@ -43155,6 +43155,14 @@ MSG_HASH(
    "Thumb Travel"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_STICK_SPRING,
+   "Spring Stiffness"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_STICK_DAMPING,
+   "Spring Damping"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_STICK_GATE,
    "Stick Gate"
    )

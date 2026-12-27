@@ -1197,6 +1197,13 @@ static bool task_overlay_load_desc(
          if (!pedal && !(desc->flags & OVERLAY_DESC_HORIZONTAL) && loader->format_version == 2)
          {
             unsigned pct;
+            strlcpy_lit(overlay_key + _len, "_stick_spring", sizeof(overlay_key) - _len);
+            if (!(loader->flags & OVERLAY_LOADER_NO_ANIM) &&
+                  config_get_uint(conf, overlay_key, &pct) && pct <= 100)
+               desc->stick.spring = (uint8_t)pct;
+            strlcpy_lit(overlay_key + _len, "_stick_damping", sizeof(overlay_key) - _len);
+            desc->stick.damping = config_get_uint(conf, overlay_key, &pct) && pct <= 100
+                  ? (uint8_t)pct : 65;
             strlcpy_lit(overlay_key + _len, "_stick_gate", sizeof(overlay_key) - _len);
             if (config_get_uint(conf, overlay_key, &pct) && pct <= OVERLAY_GATE_EIGHT)
                desc->stick.gate = (uint8_t)pct;
@@ -1329,7 +1336,7 @@ static bool task_overlay_load_desc(
       animate = entry && entry->value && !(loader->flags & OVERLAY_LOADER_NO_ANIM)
             && (!strcmp(entry->value, "press") || !strcmp(entry->value, "loop") || !strcmp(entry->value, "pulse")
                   || !strcmp(entry->value, "rainbow"));
-      if (animate || depth || threshold || digital || hold || toggle)
+      if (animate || depth || threshold || digital || hold || toggle || desc->stick.spring)
       {
          struct overlay_v2_motion *m;
          unsigned duration;

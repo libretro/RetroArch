@@ -115,6 +115,7 @@ struct canvas_context
    bool toggle_on;
    enum msg_hash_enums quick_test;
    bool stick_test, stick_drag, stick_shaft, grip_pressed;
+   struct overlay_stick_return spring;
    struct overlay_stick_settings stick;
    float stick_saturation, stick_x, stick_y, stick_dx, stick_dy;
    float stick_origin_x, stick_origin_y;
@@ -443,6 +444,7 @@ static void overlay_canvas_test_layers(struct canvas_bank *bank,
 static void overlay_canvas_stick_art(struct canvas_context *ctx, unsigned index)
 {
    const char *art = overlay_editor_art(index);
+   ctx->spring.x = ctx->spring.y = 0;
    ctx->grip_pressed = false;
    ctx->stick_shaft = art && (!strncmp(art, "@shape/stick-handle", 19) ||
          !strncmp(art, "@shape/stick-ball", 17));
@@ -2168,7 +2170,7 @@ static void overlay_canvas_test_stick(struct canvas_context *ctx, unsigned index
    float cx, cy, w, h;
    bool stop = cancel || action == MENU_ACTION_CANCEL || action == MENU_ACTION_OK ||
          action == MENU_ACTION_SEARCH;
-   if (!stop && !down && !ctx->stick_drag && action == MENU_ACTION_NOOP)
+   if (!stop && !down && !ctx->stick_drag && !ctx->spring.x && !ctx->spring.y && action == MENU_ACTION_NOOP)
       return;
    if (!overlay_editor_bounds(index, false, &cx, &cy, &w, &h) || w <= 0 || h <= 0)
       stop = true;
@@ -2197,7 +2199,7 @@ static void overlay_canvas_test_stick(struct canvas_context *ctx, unsigned index
          }
       }
    }
-   if (stop || (ctx->stick_drag && !down))
+   if (stop || (ctx->stick_drag && !down) || (!down && action == MENU_ACTION_INFO))
    {
       ctx->stick_drag = ctx->grip_pressed = false;
       ctx->stick_test = !stop;
@@ -2226,6 +2228,9 @@ static void overlay_canvas_test_stick(struct canvas_context *ctx, unsigned index
    overlay_stick_limit(ctx->stick.gate, &ctx->stick_dx, &ctx->stick_dy);
    ctx->stick_dx *= stop ? 0 : w * ctx->stick.travel * 0.01f;
    ctx->stick_dy *= stop ? 0 : h * ctx->stick.travel * 0.01f;
+   if (!stop && ctx->stick.spring)
+      overlay_stick_spring(&ctx->stick, &ctx->spring, cpu_features_get_time_usec(),
+            ctx->stick_drag || ctx->stick_x || ctx->stick_y, &ctx->stick_dx, &ctx->stick_dy);
    overlay_canvas.pressed = down;
    overlay_canvas.bank->refresh = true;
 }

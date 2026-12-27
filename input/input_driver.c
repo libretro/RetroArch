@@ -7273,6 +7273,8 @@ static void input_overlay_set_vertex_geom(input_overlay_t *ol)
    {
       struct overlay_desc *desc = &ol->active->descs[i];
       struct overlay_v2_motion *m = ol->active->motions ? &ol->active->motions[i] : NULL;
+      if (m && desc->stick.spring)
+         m->spring.x = m->spring.y = 0;
       desc->sent_dx = m && m->toggle == 2
          ? input_overlay_switch_offset(m, desc, ol->active->mod_w) : 0.0f;
       if (desc->flags & OVERLAY_DESC_HAS_IMAGE)
@@ -8495,7 +8497,18 @@ INPUT_NOINLINE static void input_poll_overlay(
       for (d = 0; d < ol->active->size; d++)
       {
          struct overlay_v2_motion *m = &ol->active->motions[d];
-         enum overlay_type type = ol->active->descs[d].type;
+         struct overlay_desc *desc = &ol->active->descs[d];
+         enum overlay_type type = desc->type;
+         if (desc->stick.spring)
+         {
+            float bx = desc->floating_ring ? desc[-1].delta_x : 0;
+            float by = desc->floating_ring ? desc[-1].delta_y : 0;
+            float dx = desc->delta_x - bx, dy = desc->delta_y - by;
+            overlay_stick_spring(&desc->stick, &m->spring, now,
+                  desc->touch_mask != 0, &dx, &dy);
+            desc->delta_x = dx + bx;
+            desc->delta_y = dy + by;
+         }
          if (!m->depth || (!m->threshold && type != OVERLAY_TYPE_ANALOG_L2
                && type != OVERLAY_TYPE_ANALOG_R2))
             overlay_v2_motion_sample(m, now, m->toggle ? m->latched : ol->active->descs[d].touch_mask != 0);

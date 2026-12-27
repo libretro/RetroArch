@@ -359,7 +359,7 @@ static bool write_fixture(const char *path, unsigned overlays,
       fputs("overlay_format_version = 2\noverlay0_desc0_group = stick\noverlay0_desc1_group = stick\n"
             "overlay0_desc1_movable = true\noverlay0_desc1_stick_floating = true\n"
             "overlay0_desc1_stick_deadzone = 15\noverlay0_desc1_stick_sensitivity = 150\n"
-            "overlay0_desc1_stick_gate = 2\noverlay0_desc1_stick_travel = 75\noverlay0_desc1_saturate_pct = 1.75\n", f);
+            "overlay0_desc1_stick_spring = 50\noverlay0_desc1_stick_damping = 75\noverlay0_desc1_stick_gate = 2\noverlay0_desc1_stick_travel = 75\noverlay0_desc1_saturate_pct = 1.75\n", f);
    if (check_capsule)
       fputs("overlay_format_version = 2\noverlay0_aspect_ratio = 1\n"
             "overlay0_desc0_visual_scale_x = 3\noverlay0_desc1_visual_scale_y = 3\n"
@@ -703,6 +703,8 @@ static void overlay_cb(retro_task_t *task, void *task_data,
          CHECK(overlay_grip_hit(0.007f, -0.051f, 0.1f, 0.1f) &&
                !overlay_grip_hit(0, 0, 0.1f, 0.1f), "grip trigger pickup");
       }
+      CHECK(d[1].stick.spring == 50 && d[1].stick.damping == 75 &&
+            data->overlays[0].motions, "stick return settings");
       CHECK(d[1].stick.gate == OVERLAY_GATE_OCTAGON && d[1].stick.deadzone == 15 && d[1].stick.sensitivity == 150 &&
             d[1].stick.travel == 75 && d[1].analog_saturate_pct == 1.75f &&
             d[1].stick.floating && d[1].floating_ring &&
@@ -1710,6 +1712,25 @@ int main(void)
       }
    }
    editor_lane = true;
+   {
+      struct overlay_stick_settings s = {0};
+      struct overlay_stick_return state = {0};
+      float x = 1, y = -0.5f;
+      s.spring = 50;
+      overlay_stick_spring(&s, &state, 1000, true, &x, &y);
+      overlay_stick_spring(&s, &state, 85000, false, &x, &y);
+      CHECK(x < 0 && y == -0.5f*x, "light damping overshoots along the release axis");
+      s.damping = 100;
+      overlay_stick_spring(&s, &state, 86000, false, &x, &y);
+      CHECK(x > 0 && x < 1, "critical damping stays on the release side");
+      x = 0;
+      y = 0.75f;
+      overlay_stick_spring(&s, &state, 87000, true, &x, &y);
+      overlay_stick_spring(&s, &state, 97000, false, &x, &y);
+      CHECK(!x && y > 0 && y < 0.75f, "re-grab replaces the previous return");
+      overlay_stick_spring(&s, &state, 1087000, false, &x, &y);
+      CHECK(!x && !y && !state.x && !state.y, "settles exactly at rest");
+   }
    {
       float x = 2, y = -1;
       overlay_stick_limit(OVERLAY_GATE_SQUARE, &x, &y);

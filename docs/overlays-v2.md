@@ -190,7 +190,7 @@ release. Both axes use the existing overlay analog recenter setting.
 
 Select the thumb and open **Edit Button** then **Analog Settings** to switch
 between left and right stick output without rebuilding the control.
-The same panel offers five per-stick settings in v2 presets.
+The same panel offers seven per-stick settings in v2 presets.
 
 - **Deadzone** (`_stick_deadzone`, 0 to 50%, default 0) ignores small movements
   around the center and rescales the remaining range.
@@ -209,11 +209,18 @@ The same panel offers five per-stick settings in v2 presets.
   4-Way (3) selects the dominant axis, with horizontal winning ties.
   8-Way (4) snaps to the nearest cardinal or diagonal direction.
   Both directional gates still respond to partial deflection.
+- **Spring Stiffness** (`_stick_spring`, 0 to 100%) controls how quickly the
+  cap returns on release. Zero (default) returns instantly. Higher values
+  make the spring faster. Game input always returns to neutral immediately.
+- **Spring Damping** (`_stick_damping`, default 65%) controls bounce.
+  Lower values allow more overshoot. At 100% the cap settles without
+  crossing the center. A new touch interrupts the return immediately.
 
 Choose **Test Stick** and drag the thumb to see X and Y percentages.
 The white cross shows your input and the teal square shows the output.
 The dotted amber circle marks the deadzone. The D-pad lets you step
-through positions. OK or Back ends the test.
+through positions. Press Info to release a stepped position and preview
+the return. OK or Back ends the test.
 The preview uses the same recenter zone and elliptical pickup area as gameplay. It shows
 overlay output before any global or core-specific input processing.
 

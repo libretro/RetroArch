@@ -21,7 +21,51 @@ struct overlay_stick_settings
 {
    uint8_t deadzone, sensitivity, travel, gate;
    bool floating;
+   uint8_t spring, damping;
 };
+
+/* Return only the visual displacement. Never feed an overshoot back
+ * into an axis, trigger or gate. Sample the damped oscillator directly
+ * from the last held position so the path is independent of poll rate. */
+struct overlay_stick_return
+{
+   int64_t held_us;
+   float x, y;
+};
+
+static INLINE void overlay_stick_spring(const struct overlay_stick_settings *s,
+      struct overlay_stick_return *state, int64_t now, bool held,
+      float *x, float *y)
+{
+   double phase, ratio, envelope, weight;
+   if (held)
+   {
+      state->x = *x;
+      state->y = *y;
+      state->held_us = now;
+      return;
+   }
+   if (!state->x && !state->y)
+      return;
+   phase = (now - state->held_us) * 0.000001 * (15.0 + s->spring * 0.45);
+   ratio = 0.25 + 0.0075 * s->damping;
+   if (!s->spring || phase < 0 || phase * ratio >= 9)
+   {
+      state->x = state->y = *x = *y = 0;
+      return;
+   }
+   envelope = exp(-ratio * phase);
+   if (ratio >= 1)
+      weight = envelope * (1 + phase);
+   else
+   {
+      double frequency = sqrt(1 - ratio * ratio);
+      weight = envelope * (cos(phase * frequency) +
+            ratio * sin(phase * frequency) / frequency);
+   }
+   *x = state->x * (float)weight;
+   *y = state->y * (float)weight;
+}
 
 /* Only the red inset at touchdown engages the grip trigger. Keep a
  * little finger padding without letting a centered drag fire it. */
@@ -152,6 +196,7 @@ struct overlay_v2_motion
    uint8_t toggle; /* 1: push-on/push-off, 2: sliding switch */
    bool toggle_down;
    int16_t travel, held_travel;
+   struct overlay_stick_return spring;
 };
 
 /* Even interval counts keep both endpoints and the neutral position. */
