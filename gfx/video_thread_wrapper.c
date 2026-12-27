@@ -5831,7 +5831,9 @@ static bool video_thread_shader_load_step(void *data,
       return false;
 
    retro_atomic_store_release_int(&deferred->busy, 1);
-   pkt = video_thread_defer_begin(thr, &head, &tail);
+   pkt = deferred->finish_waits
+         && deferred->current_pass >= deferred->total_passes
+      ? NULL : video_thread_defer_begin(thr, &head, &tail);
    if (!pkt)
       pkt = &fallback;
    pkt->type   = CMD_SHADER_LOAD_STEP;
@@ -5841,7 +5843,8 @@ static bool video_thread_shader_load_step(void *data,
       video_thread_defer_commit(thr, head, tail);
       return true;
    }
-   /* no thread to post to: run it the waiting way, as set_shader does */
+   /* no room to post it, or it needs this thread: run it the waiting
+    * way, as set_shader does */
    video_thread_send_and_wait_user_to_thread(thr, pkt);
    return pkt->data.b;
 }

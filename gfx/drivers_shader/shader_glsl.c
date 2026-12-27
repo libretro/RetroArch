@@ -255,7 +255,6 @@ typedef struct glsl_shader_data
    /* shader is a screen's own preset, lent: only read. Its passes' text
     * is kept in lent_source. */
    bool lent;
-   unsigned build_pass;
    char *lent_source[GFX_MAX_SHADERS];
 } glsl_shader_data_t;
 
@@ -1388,6 +1387,27 @@ static bool gl_glsl_build(glsl_shader_data_t *glsl, bool stock)
    return gl_glsl_build_finalize(glsl);
 }
 
+/* The preset, or the lone shader, at @path into @shader, which is zeroed */
+static bool gl_glsl_parse(struct video_shader *shader, const char *path)
+{
+   bool is_preset = false;
+   bool ret       = true;
+
+   if (video_shader_get_type_from_ext(path_get_extension(path), &is_preset)
+         != RARCH_SHADER_GLSL)
+      return false;
+   if (is_preset)
+      ret = video_shader_load_preset_into_shader(path, shader);
+   else
+   {
+      strlcpy(shader->pass[0].source.path, path,
+            sizeof(shader->pass[0].source.path));
+      shader->passes = 1;
+   }
+   shader->flags |= SHDR_FLAG_MODERN;
+   return ret;
+}
+
 static void *gl_glsl_init(void *data, const char *path)
 {
    bool shader_support        = false;
@@ -1438,23 +1458,7 @@ static void *gl_glsl_init(void *data, const char *path)
 
       if (path && *path)
       {
-         bool ret = false;
-
-         if (is_preset)
-         {
-            ret = video_shader_load_preset_into_shader(path, glsl->shader);
-            glsl->shader->flags |= SHDR_FLAG_MODERN;
-         }
-         else
-         {
-            strlcpy(glsl->shader->pass[0].source.path, path,
-                  sizeof(glsl->shader->pass[0].source.path));
-            glsl->shader->passes = 1;
-            glsl->shader->flags |= SHDR_FLAG_MODERN;
-            ret = true;
-         }
-
-         if (!ret)
+         if (!gl_glsl_parse(glsl->shader, path))
          {
             RARCH_ERR("[GLSL] Failed to parse GLSL shader.\n");
             goto error;
@@ -1502,58 +1506,44 @@ error:
    return NULL;
 }
 
-void *gl_glsl_init_lent_begin(const struct video_shader *lent)
+void *gl_glsl_load_begin(const char *path, const struct video_shader *lent)
 {
    glsl_shader_data_t *glsl;
-   if (!lent || lent->passes > GFX_MAX_SHADERS)
+   if (lent ? lent->passes > GFX_MAX_SHADERS : (!path || !*path))
       return NULL;
-   glsl = (glsl_shader_data_t*)calloc(1, sizeof(glsl_shader_data_t));
-   if (!glsl)
+   if (!(glsl = (glsl_shader_data_t*)calloc(1, sizeof(*glsl))))
       return NULL;
-   /* Only read, through the field the main preset's instance writes */
-   glsl->shader = (struct video_shader*)lent;
-   glsl->lent   = true;
-   if (gl_glsl_build_begin(glsl))
+   if (lent)
+   {
+      /* Only read, through the field the main preset's instance writes */
+      glsl->shader = (struct video_shader*)lent;
+      glsl->lent   = true;
       return glsl;
-   gl_glsl_deinit(glsl);
+   }
+   if (     (glsl->shader = (struct video_shader*)
+               calloc(1, sizeof(*glsl->shader)))
+         && gl_glsl_parse(glsl->shader, path))
+      return glsl;
+   free(glsl->shader);
+   free(glsl);
    return NULL;
 }
 
-int gl_glsl_init_lent_step(void *data)
+unsigned gl_glsl_load_steps(const void *data)
+{
+   /* The stock program before the passes; LUTs, uniforms and variants
+    * after them */
+   return ((const glsl_shader_data_t*)data)->shader->passes + 2;
+}
+
+bool gl_glsl_load_step(void *data, unsigned step)
 {
    glsl_shader_data_t *glsl = (glsl_shader_data_t*)data;
-   if (!glsl || !glsl->shader || glsl->build_pass > glsl->shader->passes)
-      return -1;
-   if (glsl->build_pass < glsl->shader->passes)
-   {
-      if (!gl_glsl_compile_pass(glsl, glsl->build_pass))
-         return -1;
-      glsl->build_pass++;
-      return 0;
-   }
-   if (!gl_glsl_build_finalize(glsl))
-      return -1;
-   glsl->build_pass++;
-   return 1;
-}
-
-void gl_glsl_init_lent_cancel(void *data)
-{
-   gl_glsl_deinit(data);
-}
-
-void *gl_glsl_init_lent(const struct video_shader *lent)
-{
-   void *data = gl_glsl_init_lent_begin(lent);
-   int step;
-   if (!data)
-      return NULL;
-   while ((step = gl_glsl_init_lent_step(data)) == 0)
-      ;
-   if (step > 0)
-      return data;
-   gl_glsl_init_lent_cancel(data);
-   return NULL;
+   if (!step)
+      return gl_glsl_build_begin(glsl);
+   if (step <= glsl->shader->passes)
+      return gl_glsl_compile_pass(glsl, step - 1);
+   return gl_glsl_build_finalize(glsl);
 }
 
 static void gl_glsl_set_uniform_parameter(

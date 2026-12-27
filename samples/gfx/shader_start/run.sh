@@ -4,13 +4,15 @@
 # goes on screen by itself, and the picture is then the one that a load
 # inside the driver's start draws (video_shader_deferred_loading off).
 # RetroArch also has to end cleanly while the preset is still loading.
-# On glcore the same is held for a core that draws with OpenGL.
+# On glcore and gl the same is held for a core that draws with OpenGL.
 #
 # Run with a retroarch built with the driver, and X11 but on macOS, in
 # the repo's root:
-#    run.sh [vulkan|glcore [context driver]|metal]
+#    run.sh [vulkan|glcore [context driver]|gl [context driver]|metal]
 set -u
-driver=${1:-vulkan}   # vulkan, glcore or metal
+driver=${1:-vulkan}   # vulkan, glcore, gl or metal
+preset=test.slangp
+[ "$driver" = gl ] && preset=test.glslp
 ctx=${2:-}           # its context driver, or the first that works
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
@@ -59,6 +61,30 @@ for i in range(n):
         'texture(LUT, vec2(c.r, 0.5)).rgb' if last else 'c * %.2f + 0.01' % (0.99 - i * 0.01)))
     preset += 'shader%d = pass%d.slang\nfilter_linear%d = false\n' % (i, i, i)
 open(d + '/test.slangp', 'w').write(preset + 'textures = "LUT"\nLUT = lut.png\n')
+# and the same in GLSL
+src = '''#if defined(VERTEX)
+attribute vec4 VertexCoord;
+attribute vec4 TexCoord;
+varying vec2 vTexCoord;
+uniform mat4 MVPMatrix;
+void main() { gl_Position = MVPMatrix * VertexCoord; vTexCoord = TexCoord.xy; }
+#elif defined(FRAGMENT)
+#ifdef GL_ES
+precision mediump float;
+#endif
+varying vec2 vTexCoord;
+uniform sampler2D Texture;
+%s
+void main() { vec3 c = texture2D(Texture, vTexCoord).rgb; gl_FragColor = vec4(%s, 1.0); }
+#endif
+'''
+for i in range(n):
+    last = i == n - 1
+    open('%s/pass%d.glsl' % (d, i), 'w').write(src % (
+        'uniform sampler2D LUT;' if last else '',
+        'texture2D(LUT, vec2(c.r, 0.5)).rgb' if last else 'c * %.2f + 0.01' % (0.99 - i * 0.01)))
+    preset = preset.replace('pass%d.slang' % i, 'pass%d.glsl' % i)
+open(d + '/test.glslp', 'w').write(preset + 'textures = "LUT"\nLUT = lut.png\n')
 PY
 
 # "$@" on a screen of its own, where there is a virtual one to have
@@ -90,7 +116,7 @@ pause_nonactive = "false"
 config_save_on_exit = "false"
 cache_directory = "$work/$1/cache"
 CFG
-   ( cd "$root" && on_screen ./retroarch --verbose -c "$work/$1.cfg" --set-shader "$work/test.slangp" \
+   ( cd "$root" && on_screen ./retroarch --verbose -c "$work/$1.cfg" --set-shader "$work/$preset" \
         --max-frames="$4" --max-frames-ss --max-frames-ss-path="$work/$1.png" \
         -L "$work/shader_start_core.so" ) > "$work/$1.log" 2>&1
 }
@@ -123,8 +149,8 @@ done
 }
 cases ""
 # a core that draws in a GL context of its own
-if [ "$driver" = glcore ]; then
-   export SHADER_START_HW=1
+if [ "$driver" = glcore ] || [ "$driver" = gl ]; then
+   export SHADER_START_HW="$driver"
    cases "hardware core, "
 fi
 if [ $failures != 0 ]; then

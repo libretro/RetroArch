@@ -157,6 +157,8 @@ jobs:
           timeout 600 samples/gfx/shader_start/run.sh vulkan
           timeout 600 samples/gfx/shader_start/run.sh glcore x
           timeout 600 samples/gfx/shader_start/run.sh glcore egl_x
+          timeout 600 samples/gfx/shader_start/run.sh gl x
+          timeout 600 samples/gfx/shader_start/run.sh gl egl_x
 
       - name: Save ccache
         # Only master's pushes keep a cache: pull requests restore

@@ -1733,6 +1733,9 @@ typedef struct shader_load_deferred
     * finalizing one, since the chain is not on screen before that and
     * a pass's objects are made at device level. */
    bool                   step_any_thread;
+   /* Set by the driver's steps: the finalizing one hands work to the
+    * thread that posts it (video_thread_call_on_waiter), which waits. */
+   bool                   finish_waits;
    const struct video_shader *lent; /* a screen's preset: begin builds from it and parses nothing */
    unsigned               screen_slot;  /* with lent: the slot the result belongs to */
    int                    screen_gen;   /* with lent: the generation it builds */

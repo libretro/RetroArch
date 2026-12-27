@@ -124,7 +124,7 @@ static struct
    bool pending;                /* a reinit asked for and not yet made */
 } video_hdr_poll;
 
-#ifdef HAVE_SLANG
+#if defined(HAVE_SLANG) || defined(HAVE_GLSL)
 /* The main load's start, put off while a screen preset's load had work
  * on another thread: the let go of what was listed before its begin,
  * and its stepper */
@@ -1992,8 +1992,141 @@ static void shader_precompile_cleanup(retro_task_t *task)
    shader_precompile_unref(p);
 }
 
-static bool shader_precompile_pending(const shader_load_deferred_t *d);
+/* Starts the tasks for @shader's passes, reading only their paths;
+ * NULL when the work stays with the chain's thread (no task thread, or
+ * nothing to read). */
+static struct shader_precompile *shader_precompile_start_from(
+      const struct video_shader *shader)
+{
+   struct shader_precompile *p = NULL;
+   retro_task_t *task;
+   unsigned i, tasks, pushed;
 
+   if (     !task_queue_is_threaded()
+         || !shader->passes
+         || !(p = (struct shader_precompile*)calloc(1, sizeof(*p))))
+      return NULL;
+   /* the load's compiles reuse arenas until the last reference goes */
+   slang_arena_pool_hold();
+   p->pass = (struct shader_precompile_pass*)calloc(shader->passes,
+         sizeof(*p->pass));
+   p->path = (char**)calloc(shader->passes, sizeof(*p->path));
+   if (!p->pass || !p->path)
+      goto fail;
+   for (i = 0; i < shader->passes; i++)
+   {
+      if (!(p->path[i] = strdup(shader->pass[i].source.path)))
+         goto fail;
+      p->n++;
+   }
+   tasks = p->n < SHADER_PRECOMPILE_TASKS
+      ? p->n : SHADER_PRECOMPILE_TASKS;
+   retro_atomic_int_init(&p->next, 0);
+   retro_atomic_int_init(&p->refs, (int)tasks + 1);
+   retro_atomic_int_init(&p->live, (int)tasks);
+   retro_atomic_int_init(&p->stop, 0);
+   retro_atomic_int_init(&p->waker, -1);
+   for (i = 0; i < p->n; i++)
+      retro_atomic_int_init(&p->pass[i].state, SHADER_PRECOMPILE_PENDING);
+
+   for (pushed = 0; pushed < tasks; pushed++)
+   {
+      if (!(task = task_init()))
+         break;
+      task->handler = shader_precompile_handler;
+      task->cleanup = shader_precompile_cleanup;
+      task->state   = p;
+      task->flags  |= RETRO_TASK_FLG_MUTE | RETRO_TASK_FLG_PARALLEL;
+      if (!task_queue_push(task))
+      {
+         /* A refused task is still the caller's: the queue neither runs
+          * nor frees it, so its cleanup never drops the task's
+          * reference. */
+         free(task);
+         break;
+      }
+   }
+   /* the references and the count of the tasks that never went */
+   for (i = pushed; i < tasks; i++)
+   {
+      retro_atomic_fetch_add_int(&p->live, -1);
+      shader_precompile_unref(p);
+   }
+   if (!pushed)
+   {
+      shader_precompile_unref(p);
+      p = NULL;
+   }
+   return p;
+
+fail:
+   retro_atomic_int_init(&p->refs, 1);
+   shader_precompile_unref(p);
+   return NULL;
+}
+
+/* Starts the tasks for @preset_path's passes, parsed here */
+static struct shader_precompile *shader_precompile_start(
+      const char *preset_path)
+{
+   struct video_shader *shader;
+   struct shader_precompile *p = NULL;
+
+   if (!task_queue_is_threaded())
+      return NULL;
+   if (!(shader = (struct video_shader*)calloc(1, sizeof(*shader))))
+      return NULL;
+   if (video_shader_load_preset_into_shader(preset_path, shader))
+      p = shader_precompile_start_from(shader);
+   free(shader);
+   return p;
+}
+
+/* The load's side letting go: the task finishes on its next call. */
+static void shader_precompile_stop(shader_load_deferred_t *d)
+{
+   struct shader_precompile *p = (struct shader_precompile*)d->precompile;
+   if (!p)
+      return;
+   retro_atomic_store_release_int(&p->stop, 1);
+   shader_precompile_unref(p);
+   d->precompile = NULL;
+}
+
+/* Whether the step for @d's next pass should wait for the worker. */
+static bool shader_precompile_pending(const shader_load_deferred_t *d)
+{
+   struct shader_precompile *p = (struct shader_precompile*)d->precompile;
+   if (!p || d->current_pass >= p->n)
+      return false;
+   if (retro_atomic_load_acquire_int(&p->pass[d->current_pass].state)
+         != SHADER_PRECOMPILE_PENDING)
+      return false;
+   /* tasks that are all through left the pass to the chain's thread */
+   return retro_atomic_load_acquire_int(&p->live) > 0;
+}
+
+/* Task @ident is woken by the passes that land, none with -1 */
+static void shader_precompile_wakes(shader_load_deferred_t *d, int ident)
+{
+   struct shader_precompile *p = (struct shader_precompile*)d->precompile;
+   if (p)
+      retro_atomic_store_release_int(&p->waker, ident);
+}
+#elif defined(HAVE_GLSL)
+/* GLSL's text is the driver's to compile: nothing goes ahead of a step */
+#define shader_precompile_start(path)      NULL
+#define shader_precompile_start_from(from) NULL
+#define shader_precompile_stop(d)          ((void)(d))
+#define shader_precompile_pending(d)       ((void)(d), false)
+#define shader_precompile_wakes(d, ident)  ((void)(d), (void)(ident))
+#define slang_blob_table_claim()           ((void)0)
+#define slang_blob_table_release()         ((void)0)
+#define slang_blob_offers_release()        ((void)0)
+#endif
+
+#if defined(HAVE_SLANG) || defined(HAVE_GLSL)
+#define SHADER_LOAD_STEPPER
 /* The whole step on the task thread, for a driver whose step may run
  * on any thread (shader_load_deferred_t.step_any_thread: the chain it
  * builds is not on screen until the step that finalizes it, and the
@@ -2113,15 +2246,10 @@ static struct shader_stepper *shader_stepper_start(shader_load_deferred_t *d)
    /* beside the compile tasks and anything else: it builds one chain
     * that nothing on screen reads */
    task->flags  |= RETRO_TASK_FLG_MUTE | RETRO_TASK_FLG_PARALLEL;
-   if (d->precompile)
-      retro_atomic_store_release_int(
-            &((struct shader_precompile*)d->precompile)->waker,
-            (int)task->ident);
+   shader_precompile_wakes(d, (int)task->ident);
    if (!task_queue_push(task))
    {
-      if (d->precompile)
-         retro_atomic_store_release_int(
-               &((struct shader_precompile*)d->precompile)->waker, -1);
+      shader_precompile_wakes(d, -1);
       free(task);
       free(st);
       return NULL;
@@ -2158,120 +2286,6 @@ static bool shader_stepper_through(shader_load_deferred_t *d)
    shader_stepper_unref(st);
    d->stepper = NULL;
    return true;
-}
-
-/* Starts the tasks for @shader's passes, reading only their paths;
- * NULL when the work stays with the chain's thread (no task thread, or
- * nothing to read). */
-static struct shader_precompile *shader_precompile_start_from(
-      const struct video_shader *shader)
-{
-   struct shader_precompile *p = NULL;
-   retro_task_t *task;
-   unsigned i, tasks, pushed;
-
-   if (     !task_queue_is_threaded()
-         || !shader->passes
-         || !(p = (struct shader_precompile*)calloc(1, sizeof(*p))))
-      return NULL;
-   /* the load's compiles reuse arenas until the last reference goes */
-   slang_arena_pool_hold();
-   p->pass = (struct shader_precompile_pass*)calloc(shader->passes,
-         sizeof(*p->pass));
-   p->path = (char**)calloc(shader->passes, sizeof(*p->path));
-   if (!p->pass || !p->path)
-      goto fail;
-   for (i = 0; i < shader->passes; i++)
-   {
-      if (!(p->path[i] = strdup(shader->pass[i].source.path)))
-         goto fail;
-      p->n++;
-   }
-   tasks = p->n < SHADER_PRECOMPILE_TASKS
-      ? p->n : SHADER_PRECOMPILE_TASKS;
-   retro_atomic_int_init(&p->next, 0);
-   retro_atomic_int_init(&p->refs, (int)tasks + 1);
-   retro_atomic_int_init(&p->live, (int)tasks);
-   retro_atomic_int_init(&p->stop, 0);
-   retro_atomic_int_init(&p->waker, -1);
-   for (i = 0; i < p->n; i++)
-      retro_atomic_int_init(&p->pass[i].state, SHADER_PRECOMPILE_PENDING);
-
-   for (pushed = 0; pushed < tasks; pushed++)
-   {
-      if (!(task = task_init()))
-         break;
-      task->handler = shader_precompile_handler;
-      task->cleanup = shader_precompile_cleanup;
-      task->state   = p;
-      task->flags  |= RETRO_TASK_FLG_MUTE | RETRO_TASK_FLG_PARALLEL;
-      if (!task_queue_push(task))
-      {
-         /* A refused task is still the caller's: the queue neither runs
-          * nor frees it, so its cleanup never drops the task's
-          * reference. */
-         free(task);
-         break;
-      }
-   }
-   /* the references and the count of the tasks that never went */
-   for (i = pushed; i < tasks; i++)
-   {
-      retro_atomic_fetch_add_int(&p->live, -1);
-      shader_precompile_unref(p);
-   }
-   if (!pushed)
-   {
-      shader_precompile_unref(p);
-      p = NULL;
-   }
-   return p;
-
-fail:
-   retro_atomic_int_init(&p->refs, 1);
-   shader_precompile_unref(p);
-   return NULL;
-}
-
-/* Starts the tasks for @preset_path's passes, parsed here */
-static struct shader_precompile *shader_precompile_start(
-      const char *preset_path)
-{
-   struct video_shader *shader;
-   struct shader_precompile *p = NULL;
-
-   if (!task_queue_is_threaded())
-      return NULL;
-   if (!(shader = (struct video_shader*)calloc(1, sizeof(*shader))))
-      return NULL;
-   if (video_shader_load_preset_into_shader(preset_path, shader))
-      p = shader_precompile_start_from(shader);
-   free(shader);
-   return p;
-}
-
-/* The load's side letting go: the task finishes on its next call. */
-static void shader_precompile_stop(shader_load_deferred_t *d)
-{
-   struct shader_precompile *p = (struct shader_precompile*)d->precompile;
-   if (!p)
-      return;
-   retro_atomic_store_release_int(&p->stop, 1);
-   shader_precompile_unref(p);
-   d->precompile = NULL;
-}
-
-/* Whether the step for @d's next pass should wait for the worker. */
-static bool shader_precompile_pending(const shader_load_deferred_t *d)
-{
-   struct shader_precompile *p = (struct shader_precompile*)d->precompile;
-   if (!p || d->current_pass >= p->n)
-      return false;
-   if (retro_atomic_load_acquire_int(&p->pass[d->current_pass].state)
-         != SHADER_PRECOMPILE_PENDING)
-      return false;
-   /* tasks that are all through left the pass to the chain's thread */
-   return retro_atomic_load_acquire_int(&p->live) > 0;
 }
 #endif
 
@@ -2324,7 +2338,7 @@ static bool shader_builds_running(void *data)
  * the pass it is on */
 static bool shader_load_away(shader_load_deferred_t *d, bool yield)
 {
-#ifdef HAVE_SLANG
+#ifdef SHADER_LOAD_STEPPER
    struct shader_stepper *st = (struct shader_stepper*)d->stepper;
    if (st && shader_stepper_running(st))
    {
@@ -2370,7 +2384,7 @@ static bool video_driver_shader_loads_away(video_driver_state_t *video_st,
 
 void video_driver_shader_deferred_release(shader_load_deferred_t *d)
 {
-#ifdef HAVE_SLANG
+#ifdef SHADER_LOAD_STEPPER
    bool away = video_driver_shader_loads_away(&video_driver_st, d, true);
    if (video_driver_thread_wrapper_active())
    {
@@ -2394,7 +2408,7 @@ void video_driver_shader_deferred_cancel(const char *why)
     * chain built so far goes, the one on screen stays - and this
     * returns once it has; the writes the driver reads are its own
     * thread's, so with threaded video the wrapper makes them there. */
-#ifdef HAVE_SLANG
+#ifdef SHADER_LOAD_STEPPER
    shader_stepper_stop(d);
 #endif
    /* nor the passes the driver's tasks are building */
@@ -2418,7 +2432,7 @@ void video_driver_shader_deferred_cancel(const char *why)
       if (!wrapped)
          video_driver_shader_deferred_release(d);
    }
-#ifdef HAVE_SLANG
+#ifdef SHADER_LOAD_STEPPER
    shader_precompile_stop(d);
    video_driver_shader_stepper_held = false;
 #endif
@@ -2429,9 +2443,10 @@ void video_driver_shader_deferred_cancel(const char *why)
 
 void video_driver_shader_deferred_start(shader_load_deferred_t *d)
 {
-#ifdef HAVE_SLANG
+#ifdef SHADER_LOAD_STEPPER
    /* the compile tasks first: the stepper reads what they publish */
-   d->precompile = shader_precompile_start(d->preset_path);
+   d->precompile = d->type == RARCH_SHADER_SLANG
+      ? shader_precompile_start(d->preset_path) : NULL;
    /* the release before a begin is the video thread's behind the
     * wrapper: one held for an earlier load that never began is dropped */
    if (video_driver_thread_wrapper_active())
@@ -2478,7 +2493,7 @@ void video_driver_shader_deferred_tick(void)
       return;
    }
 
-#ifdef HAVE_SLANG
+#ifdef SHADER_LOAD_STEPPER
    /* the task thread is stepping the passes: nothing for this thread
     * until it is through, then the finalizing step is this thread's */
    if (d->stepper)
@@ -2535,7 +2550,7 @@ void video_driver_shader_deferred_tick(void)
       /* no more work: the step left d->state DONE or FAILED */
       if (!video_driver_thread_wrapper_active())
          video_driver_shader_deferred_take(d, true);
-#ifdef HAVE_SLANG
+#ifdef SHADER_LOAD_STEPPER
       shader_precompile_stop(d);
       shader_stepper_stop(d);
 #endif
@@ -2634,13 +2649,13 @@ static bool video_driver_screen_load_step(video_driver_state_t *video_st,
 {
    if (retro_atomic_load_acquire_int(&d->busy))
       return false;
-#ifdef HAVE_SLANG
+#ifdef SHADER_LOAD_STEPPER
    if (!shader_stepper_through(d))
       return false;
 #endif
    if (video_driver_shader_loads_away(video_st, d, false))
       return false;
-#ifdef HAVE_SLANG
+#ifdef SHADER_LOAD_STEPPER
    /* The main load has the blob table's turn from its begin to its end;
     * a load left out is asked again next frame */
    if (     d->step_any_thread
@@ -2664,7 +2679,7 @@ static bool video_driver_screen_load_step(video_driver_state_t *video_st,
       return false;
    if (!video_driver_thread_wrapper_active())
       video_driver_shader_deferred_take(d, true);
-#ifdef HAVE_SLANG
+#ifdef SHADER_LOAD_STEPPER
    shader_precompile_stop(d);
 #endif
    return true;
@@ -2678,7 +2693,7 @@ static bool video_driver_screen_load_drop(video_driver_state_t *video_st,
 {
    retro_atomic_store_release_int(&d->cancel, 1);
    shader_load_away(d, true);
-#ifdef HAVE_SLANG
+#ifdef SHADER_LOAD_STEPPER
    if (!shader_stepper_through(d))
       return false;
 #endif
@@ -2698,7 +2713,7 @@ static bool video_driver_screen_load_drop(video_driver_state_t *video_st,
    }
    if (!video_driver_thread_wrapper_active())
       video_driver_shader_deferred_take(d, true);
-#ifdef HAVE_SLANG
+#ifdef SHADER_LOAD_STEPPER
    shader_precompile_stop(d);
 #endif
    free(d);
@@ -2717,7 +2732,7 @@ static void video_driver_screen_load_end(video_driver_state_t *video_st,
       return;
    if (!step)
    {
-#ifdef HAVE_SLANG
+#ifdef SHADER_LOAD_STEPPER
       shader_stepper_stop(d);
 #endif
       if (retro_atomic_load_acquire_int(&d->builds))
@@ -2744,7 +2759,7 @@ static void video_driver_screen_load_end(video_driver_state_t *video_st,
          video_driver_shader_deferred_take(d, true);
       }
    }
-#ifdef HAVE_SLANG
+#ifdef SHADER_LOAD_STEPPER
    shader_precompile_stop(d);
 #endif
    free(d);
@@ -2798,8 +2813,9 @@ static shader_load_deferred_t *video_driver_screen_load_begin(
    }
    if (!video_driver_thread_wrapper_active())
       d->state = SHADER_LOAD_COMPILING;
-#ifdef HAVE_SLANG
-   d->precompile = shader_precompile_start_from(d->lent);
+#ifdef SHADER_LOAD_STEPPER
+   d->precompile = d->type == RARCH_SHADER_SLANG
+      ? shader_precompile_start_from(d->lent) : NULL;
 #endif
    return d;
 }
@@ -13376,12 +13392,13 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
       {
          enum rarch_shader_type type = video_shader_parse_type(shader_preset);
          if (     video.shader_later && shader_loads_away
-               && type == RARCH_SHADER_SLANG)
+               && (video_st->screen_presets & (1u << type)))
          {
-            /* Not one that init() loaded, having no thread to spare */
+            /* Not one that init() loaded, having no thread to spare; a
+             * GLSL driver's stock picture is a pass without a file */
             video_shader_ctx_t live = {0};
             video_shader_driver_get_current_shader(&live);
-            if (!live.data)
+            if (!live.data || !*live.data->pass[0].source.path)
                video_shader_apply_shader(settings, type, shader_preset,
                      false);
          }

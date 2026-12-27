@@ -1,7 +1,8 @@
 /* A core for run.sh: a steady picture, 60 frames a second, and a line
- * on stdout as each frame begins. With SHADER_START_HW set the picture
- * is drawn by OpenGL, in a context of the core's own: a colour, and
- * another in one corner. */
+ * on stdout as each frame begins. With SHADER_START_HW set ("gl" for the
+ * gl driver's kind of context, else glcore's) the picture is drawn by
+ * OpenGL, in a context of the core's own: a colour, and another in one
+ * corner. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -119,9 +120,13 @@ bool retro_load_game(const struct retro_game_info *game)
    (void)game;
    if (!getenv("SHADER_START_HW"))
       return true;
-   hw.context_type       = RETRO_HW_CONTEXT_OPENGL_CORE;
-   hw.version_major      = 3;
-   hw.version_minor      = 2;
+   hw.context_type       = strcmp(getenv("SHADER_START_HW"), "gl")
+         ? RETRO_HW_CONTEXT_OPENGL_CORE : RETRO_HW_CONTEXT_OPENGL;
+   if (hw.context_type == RETRO_HW_CONTEXT_OPENGL_CORE)
+   {
+      hw.version_major   = 3;
+      hw.version_minor   = 2;
+   }
    hw.bottom_left_origin = true;
    hw.context_reset      = hw_reset;
    hw.context_destroy    = hw_destroy;

@@ -67,6 +67,10 @@
 #include "../../record/record_driver.h"
 #include "../../verbosity.h"
 #include "../common/gl2_common.h"
+#ifdef HAVE_THREADS
+#include <queues/task_queue.h>
+#include <rthreads/rthreads.h>
+#endif
 #if defined(_WIN32) && !defined(HAVE_OPENGLES) && !defined(HAVE_PSGL)
 #include <features/features_cpu.h>
 #include "../common/gl2_icon_mip.h"
@@ -3965,6 +3969,30 @@ static bool gl_shader_driver_init(video_shader_ctx_init_t *init)
    return true;
 }
 
+#if defined(GL2_VIEWS) && defined(HAVE_THREADS)
+/* Whether a preset can be built beside the frames: it takes a task's
+ * thread and a context driver that makes shared contexts. On the thread
+ * that draws, with the window's context current. */
+static bool gl2_load_ctx_get(gl2_t *gl)
+{
+   const gfx_ctx_driver_t *ctx = gl->ctx_driver;
+   if (gl->load_ctx_ready)
+      return task_queue_is_threaded();
+   if (     gl->load_ctx_refused
+         || !task_queue_is_threaded()
+         || !ctx->shared_context_new
+         || !ctx->shared_context_bind
+         || !ctx->shared_context_free)
+      return false;
+   gl->load_ctx_ready   = ctx->shared_context_new(gl->ctx_data,
+         &gl->load_ctx);
+   gl->load_ctx_refused = !gl->load_ctx_ready;
+   if (gl->load_ctx_refused)
+      RARCH_WARN("[GL] No shared context: presets are built between frames.\n");
+   return gl->load_ctx_ready;
+}
+#endif
+
 static bool gl2_shader_init(gl2_t *gl, const gfx_ctx_driver_t *ctx_driver,
       struct retro_hw_render_callback *hwr
       )
@@ -3982,6 +4010,15 @@ static bool gl2_shader_init(gl2_t *gl, const gfx_ctx_driver_t *ctx_driver,
       RARCH_ERR("[GL] Couldn't find any supported shader backend! Continuing without shaders.\n");
       return true;
    }
+
+#if defined(GL2_VIEWS) && defined(HAVE_THREADS)
+   /* The frontend loads one that is left, beside the frames */
+   if (     gl->video_info.shader_later
+         && shader_path && *shader_path
+         && type == parse_type && type == RARCH_SHADER_GLSL
+         && gl2_load_ctx_get(gl))
+      shader_path = NULL;
+#endif
 
    if (type != parse_type)
    {
@@ -5973,8 +6010,6 @@ static void gl2_views_alpha(gl2_t *gl, unsigned alpha)
 
 static void gl2_views_own_unref(gl2_t *gl, void *data);
 static void *gl2_views_own_ref(void *data);
-static int gl2_views_own_step(gl2_t *gl, void *build,
-      void **tpl_out, bool *drawable);
 static void *gl2_views_image_create(gl2_t *gl, unsigned s);
 
 /* The views compositor, with these calls bound in. A view's chain is
@@ -6010,11 +6045,6 @@ static void *gl2_views_image_create(gl2_t *gl, unsigned s);
 #define VV_OWN_RETIRE(p, c, s, g)       (gl2_views_own_unref(p, c), true)
 #define VV_OWN_FREE(p, c)               gl2_views_own_unref(p, c)
 #define VV_OWN_CLONE(p, t)              gl2_views_own_ref(t)
-#define VV_OWN_HELD(p, t)               gl2_vv_own_named_hold((p)->views.own_named, t)
-#define VV_OWN_BEGIN(p, preset)         ((void)(p), gl_glsl_init_lent_begin(preset))
-#define VV_OWN_STEP(p, b, tpl, ok)      gl2_views_own_step(p, b, tpl, ok)
-#define VV_OWN_CANCEL(p, b)             ((void)(p), gl_glsl_init_lent_cancel(b))
-#define VV_OWN_REFUSED(p)               ((p)->shader != &gl_glsl_backend)
 #define VV_IMAGE_CREATE(p, s, xr)       gl2_views_image_create(p, s)
 #ifdef HAVE_VIDEO_WINDOWS
 #define VV_WINDOWS
@@ -6174,23 +6204,19 @@ static void gl2_views_own_unref(gl2_t *gl, void *data)
    free(own);
 }
 
-/* Advance a stepped lent build; on completion wrap it into an instance
- * of gl2_views_own_t with its passes' targets made as the main preset's
- * are. Does not free @build on failure (VV_OWN_CANCEL frees it). */
-static int gl2_views_own_step(gl2_t *gl, void *build,
-      void **tpl_out, bool *drawable)
+/* A screen's own preset @build, all made, as an instance with its
+ * passes' targets made as the main preset's are; NULL, @build freed,
+ * without the memory */
+static gl2_views_own_t *gl2_views_own_new(gl2_t *gl, void *build)
 {
    bool smooth;
-   gl2_views_own_t *own;
    const struct video_shader *preset;
-   int step = gl_glsl_init_lent_step(build);
-
-   if (step != VV_OWN_STEP_DONE)
-      return step;
-
-   own = (gl2_views_own_t*)calloc(1, sizeof(*own));
+   gl2_views_own_t *own = (gl2_views_own_t*)calloc(1, sizeof(*own));
    if (!own)
-      return VV_OWN_STEP_FAILED;
+   {
+      gl_glsl_backend.deinit(build);
+      return NULL;
+   }
 
    own->shader_data = build;
    own->refs        = 1;
@@ -6212,9 +6238,7 @@ static int gl2_views_own_step(gl2_t *gl, void *build,
    if (preset)
       RARCH_LOG("[GL] Screen preset made: %u passes of \"%s\".\n",
             preset->passes, preset->path);
-   *tpl_out  = own;
-   *drawable = gl2_views_own_ok(gl, own);
-   return VV_OWN_STEP_DONE;
+   return own;
 }
 
 /* View @v drawn through @own next, at @vp_dims, the passes that set no
@@ -9366,7 +9390,6 @@ static bool gl2_frame(void *data, const void *frame,
       gfx_display_bloom_prepass(gl, video_info->frame_time);
 #endif
 #ifdef GL2_VIEWS
-   /* Before the frame binds what it draws into: a build binds its own */
    if (     gl->views.compose_failed
          && gl->views.compose_output_dims != video_info->dims)
    {
@@ -9382,11 +9405,6 @@ static bool gl2_frame(void *data, const void *frame,
       video_driver_views_without_blends(video_info, video_info->dims);
    views_placed        = gl2_views_placed(video_info);
    views_images_placed = gl2_views_images_placed(video_info);
-   /* A build leaves its own bound: the frame's, as it expects */
-   if (gl2_vv_own_build(gl, &gl->views.own, &video_info->views,
-            gl->views.own_named,
-            video_info->views.num_views && gl2_views_allowed(gl)))
-      gl2_renderchain_bind_backbuffer();
    /* Its image screens drawing stock: none, as no retire is refused */
    gl2_vv_own_take(gl, &gl->views.own, &gl->views.chains,
          &video_info->views, views_placed, views_images_placed);
@@ -10267,6 +10285,10 @@ static void gl2_free(void *data)
    gl2_renderchain_deinit_hw_render(gl, (gl2_renderchain_data_t*)gl->renderchain_data);
    gl2_deinit_chain(gl);
 
+#if defined(GL2_VIEWS) && defined(HAVE_THREADS)
+   if (gl->load_ctx_ready)
+      gl->ctx_driver->shared_context_free(&gl->load_ctx);
+#endif
    if (gl->ctx_driver && gl->ctx_driver->destroy)
       gl->ctx_driver->destroy(gl->ctx_data);
    video_context_driver_free();
@@ -11385,49 +11407,14 @@ static void gl2_views_shader_changed(gl2_t *gl)
 }
 #endif
 
-static bool gl2_set_shader(void *data,
-      enum rarch_shader_type type, const char *path)
+#if defined(HAVE_GLSL) || defined(HAVE_CG)
+/* The preset that draws, and the targets of its passes, let go */
+static void gl2_shader_drop(gl2_t *gl)
 {
-#if defined(HAVE_GLSL) || defined(HAVE_CG)
-   unsigned textures;
-   video_shader_ctx_init_t init_data;
-   enum rarch_shader_type fallback;
-   gl2_t *gl                = (gl2_t*)data;
-   settings_t *settings     = config_get_ptr();
-   bool video_scale_integer = settings->bools.video_scale_integer;
-#ifdef HAVE_ODROIDGO2
-   bool video_smooth        = settings->bools.video_ctx_scaling ? false : settings->bools.video_smooth;
-#else
-   bool video_smooth        = settings->bools.video_smooth;
-#endif
-
-   if (!gl)
-      return false;
-
-   if (gl->flags & GL2_FLAG_SHARED_CONTEXT_USE)
-      gl->ctx_driver->bind_hw_render(gl->ctx_data, false);
-
-   fallback = gl2_get_fallback_shader_type(type);
-
-   if (fallback == RARCH_SHADER_NONE)
-   {
-      RARCH_ERR("[GL] No supported shader backend found.\n");
-      goto error;
-   }
-
-#if defined(HAVE_GLSL) || defined(HAVE_CG)
    gl2_media_shader_free(&gl->media_shader);
-#endif
    gl->shader->deinit(gl->shader_data);
-   gl->shader_data = NULL;
+   gl->shader_data            = NULL;
    gl->views.main_shader_data = NULL;
-
-   if (type != fallback)
-   {
-      RARCH_ERR("[GL] %s shader not supported, falling back to stock %s.\n",
-            video_shader_type_to_str(type), video_shader_type_to_str(fallback));
-      path = NULL;
-   }
 
    if (gl->flags & GL2_FLAG_FBO_INITED)
    {
@@ -11436,45 +11423,26 @@ static bool gl2_set_shader(void *data,
 
       glBindTexture(GL_TEXTURE_2D, gl->texture[gl->tex_index]);
    }
+}
 
-   init_data.shader_type             = fallback;
-   init_data.path                    = path;
-   init_data.shader                  = NULL;
-   init_data.data                    = gl;
-   init_data.shader_data             = NULL;
-   init_data.gl.core_context_enabled = false;
-
-   if (!gl_shader_driver_init(&init_data))
-   {
-      init_data.path   = NULL;
-
-      gl_shader_driver_init(&init_data);
-
-      gl->shader       = init_data.shader;
-      gl->shader_data  = init_data.shader_data;
-      gl->views.preset = false;
-      gl->views.main_shader_data = init_data.shader_data;
-#ifdef GL2_VIEWS
-      gl2_views_shader_changed(gl);
-      if (!gl->views.chains.count)
-         retro_atomic_store_release_int(&gl->views.fallback,
-               gl2_views_whole(gl, !gl->views.preset) ? 1 : 0);
-#endif
-
-      RARCH_WARN("[GL] Failed to set multipass shader. Falling back to stock.\n");
-
-      goto error;
-   }
-
-   gl->shader       = init_data.shader;
-   gl->shader_data  = init_data.shader_data;
-   gl->views.preset = path && *path;
-   gl->views.main_shader_data = init_data.shader_data;
-#ifdef GL2_VIEWS
-   gl2_views_shader_changed(gl);
+/* The frame's textures and the passes' targets as the preset now in
+ * place wants them */
+static void gl2_shader_refit(gl2_t *gl)
+{
+   unsigned textures;
+   settings_t *settings     = config_get_ptr();
+   bool video_scale_integer = settings->bools.video_scale_integer;
+#ifdef HAVE_ODROIDGO2
+   bool video_smooth        = settings->bools.video_ctx_scaling ? false : settings->bools.video_smooth;
+#else
+   bool video_smooth        = settings->bools.video_smooth;
 #endif
 
    gl2_update_tex_filter_frame(gl, video_smooth);
+   /* it gives the core's context back, and the framebuffers made here
+    * are this one's */
+   if (gl->flags & GL2_FLAG_SHARED_CONTEXT_USE)
+      gl->ctx_driver->bind_hw_render(gl->ctx_data, false);
 
    {
       unsigned texture_info_id = gl->shader->get_prev_textures(gl->shader_data);
@@ -11526,6 +11494,238 @@ static bool gl2_set_shader(void *data,
 
    /* Apparently need to set viewport for passes when we aren't using FBOs. */
    gl2_set_shader_viewports(gl, video_scale_integer);
+}
+#endif
+
+#ifdef GL2_VIEWS
+/* A GLSL preset built beside the one on screen: by a task in a context
+ * of its own where there is one, a step between frames otherwise */
+typedef struct gl2_load
+{
+   void     *build;    /* a gl_glsl_backend instance */
+#ifdef HAVE_THREADS
+   uintptr_t drawer;   /* the thread that draws, which ends it */
+#endif
+   unsigned  textures; /* the frame's with a hardware core, 0 without */
+   bool      away;
+   bool      failed;
+   bool      refused;  /* a screen's, while no GLSL backend draws */
+} gl2_load_t;
+
+/* Load @d's next pass. The thread is any, so nothing of the driver's is
+ * read. More of the frame's textures than there are means the core's
+ * framebuffers made again, on the thread its context is on. */
+static bool gl2_shader_load_pass(shader_load_deferred_t *d, gl2_load_t *ld)
+{
+   if (!gl_glsl_load_step(ld->build, d->current_pass))
+      return false;
+   if (++d->current_pass == d->total_passes && ld->textures && !d->lent)
+      d->finish_waits = gl_glsl_backend.get_prev_textures(ld->build) + 1
+         > ld->textures;
+   return true;
+}
+
+static bool gl2_shader_load_begin(void *data, shader_load_deferred_t *d)
+{
+   gl2_t *gl = (gl2_t*)data;
+   gl2_load_t *ld;
+
+   if (     !gl || d->type != RARCH_SHADER_GLSL
+         || gl2_get_fallback_shader_type(RARCH_SHADER_GLSL)
+            != RARCH_SHADER_GLSL
+         || !(ld = (gl2_load_t*)calloc(1, sizeof(*ld))))
+      return false;
+
+   if (d->lent && gl->shader != &gl_glsl_backend)
+      ld->refused     = true;
+   else if (!(ld->build = gl_glsl_load_begin(d->preset_path, d->lent)))
+   {
+      free(ld);
+      return false;
+   }
+   else
+      d->total_passes = gl_glsl_load_steps(ld->build);
+   if (gl->flags & GL2_FLAG_HW_RENDER_USE)
+      ld->textures    = gl->textures;
+#ifdef HAVE_THREADS
+   ld->drawer         = sthread_get_current_thread_id();
+   if (!ld->refused)
+   {
+      if (gl->flags & GL2_FLAG_SHARED_CONTEXT_USE)
+         gl->ctx_driver->bind_hw_render(gl->ctx_data, false);
+      ld->away        = gl2_load_ctx_get(gl);
+      if (     (gl->flags & GL2_FLAG_SHARED_CONTEXT_USE)
+            && !gl2_core_context_is_mains(gl))
+         gl->ctx_driver->bind_hw_render(gl->ctx_data, true);
+   }
+   d->step_any_thread = ld->away;
+#endif
+   d->driver_data     = ld;
+   RARCH_LOG("[GL] Deferred: loading \"%s\" %s.\n", d->preset_path,
+         ld->away ? "beside the frames" : "between frames");
+   return true;
+}
+
+/* Load @d's last step, on the thread that draws: its preset in the place
+ * of the one on screen, or a screen's in its slot */
+static bool gl2_shader_load_finalize(gl2_t *gl, shader_load_deferred_t *d,
+      gl2_load_t *ld)
+{
+   void *build = ld->build;
+   ld->build   = NULL;
+   if (d->lent)
+   {
+      gl2_views_own_t *own = gl2_views_own_new(gl, build);
+      return own && gl2_vv_own_finalize(gl, &gl->views.own, own,
+            d->screen_slot, d->screen_gen, gl2_views_own_ok(gl, own));
+   }
+   gl2_shader_drop(gl);
+   gl->shader                 = &gl_glsl_backend;
+   gl->shader_data            = build;
+   gl->views.main_shader_data = build;
+   gl->views.preset           = true;
+   gl2_views_shader_changed(gl);
+   gl2_shader_refit(gl);
+   return true;
+}
+
+static bool gl2_shader_load_step(void *data, shader_load_deferred_t *d)
+{
+   gl2_t *gl      = (gl2_t*)data;
+   gl2_load_t *ld = (gl2_load_t*)d->driver_data;
+   bool more      = false;
+   bool ok        = false;
+
+   if (!gl || !ld)
+   {
+      d->state = SHADER_LOAD_FAILED;
+      return false;
+   }
+
+#ifdef HAVE_THREADS
+   if (     ld->away && d->current_pass < d->total_passes
+         && sthread_get_current_thread_id() != ld->drawer)
+   {
+      const gfx_ctx_driver_t *ctx = gl->ctx_driver;
+      if (!ctx->shared_context_bind(&gl->load_ctx, true))
+      {
+         RARCH_ERR("[GL] Deferred: the shared context could not be bound.\n");
+         ld->failed      = true;
+         d->current_pass = d->total_passes;
+         return true;
+      }
+      /* A failure is left to the last step, on the thread that draws */
+      if ((ld->failed = !gl2_shader_load_pass(d, ld)))
+         d->current_pass = d->total_passes;
+      /* The window's context sees the objects once these are through */
+      if (d->current_pass == d->total_passes)
+         glFinish();
+      ctx->shared_context_bind(&gl->load_ctx, false);
+      return true;
+   }
+#endif
+
+   if (gl->flags & GL2_FLAG_SHARED_CONTEXT_USE)
+      gl->ctx_driver->bind_hw_render(gl->ctx_data, false);
+
+   if (d->state == SHADER_LOAD_COMPILING && !ld->failed)
+   {
+      if (d->current_pass < d->total_passes)
+         more = gl2_shader_load_pass(d, ld);
+      else if (!ld->refused)
+         ok = gl2_shader_load_finalize(gl, d, ld);
+      else if (gl->views.own.report)
+         retro_atomic_store_release_int(
+               &gl->views.own.report->refused[d->screen_slot], d->screen_gen);
+   }
+
+   if (!more)
+   {
+      if (ld->build)
+         gl_glsl_backend.deinit(ld->build);
+      free(ld);
+      d->driver_data = NULL;
+      d->state       = ok ? SHADER_LOAD_DONE : SHADER_LOAD_FAILED;
+   }
+   /* What the frame expects bound; a build binds its own */
+   gl2_renderchain_bind_backbuffer();
+   glBindTexture(GL_TEXTURE_2D, gl->texture[gl->tex_index]);
+   if (     (gl->flags & GL2_FLAG_SHARED_CONTEXT_USE)
+         && !gl2_core_context_is_mains(gl))
+      gl->ctx_driver->bind_hw_render(gl->ctx_data, true);
+   return more;
+}
+#endif
+
+static bool gl2_set_shader(void *data,
+      enum rarch_shader_type type, const char *path)
+{
+#if defined(HAVE_GLSL) || defined(HAVE_CG)
+   video_shader_ctx_init_t init_data;
+   enum rarch_shader_type fallback;
+   gl2_t *gl                = (gl2_t*)data;
+
+   if (!gl)
+      return false;
+
+   if (gl->flags & GL2_FLAG_SHARED_CONTEXT_USE)
+      gl->ctx_driver->bind_hw_render(gl->ctx_data, false);
+
+   fallback = gl2_get_fallback_shader_type(type);
+
+   if (fallback == RARCH_SHADER_NONE)
+   {
+      RARCH_ERR("[GL] No supported shader backend found.\n");
+      goto error;
+   }
+
+   gl2_shader_drop(gl);
+
+   if (type != fallback)
+   {
+      RARCH_ERR("[GL] %s shader not supported, falling back to stock %s.\n",
+            video_shader_type_to_str(type), video_shader_type_to_str(fallback));
+      path = NULL;
+   }
+
+   init_data.shader_type             = fallback;
+   init_data.path                    = path;
+   init_data.shader                  = NULL;
+   init_data.data                    = gl;
+   init_data.shader_data             = NULL;
+   init_data.gl.core_context_enabled = false;
+
+   if (!gl_shader_driver_init(&init_data))
+   {
+      init_data.path   = NULL;
+
+      gl_shader_driver_init(&init_data);
+
+      gl->shader       = init_data.shader;
+      gl->shader_data  = init_data.shader_data;
+      gl->views.preset = false;
+      gl->views.main_shader_data = init_data.shader_data;
+#ifdef GL2_VIEWS
+      gl2_views_shader_changed(gl);
+      if (!gl->views.chains.count)
+         retro_atomic_store_release_int(&gl->views.fallback,
+               gl2_views_whole(gl, !gl->views.preset) ? 1 : 0);
+#endif
+
+      RARCH_WARN("[GL] Failed to set multipass shader. Falling back to stock.\n");
+
+      goto error;
+   }
+
+   gl->shader       = init_data.shader;
+   gl->shader_data  = init_data.shader_data;
+   gl->views.preset = path && *path;
+   gl->views.main_shader_data = init_data.shader_data;
+#ifdef GL2_VIEWS
+   gl2_views_shader_changed(gl);
+#endif
+
+   gl2_shader_refit(gl);
    gl2_bind_core_context(gl, true);
 
    return true;
@@ -13091,8 +13291,13 @@ video_driver_t video_gl2 = {
 #endif
    gl2_get_poke_interface,
    gl2_wrap_type_to_enum,
+#ifdef GL2_VIEWS
+   gl2_shader_load_begin,
+   gl2_shader_load_step,
+#else
    NULL, /* shader_load_begin */
    NULL, /* shader_load_step */
+#endif
 #ifdef HAVE_GFX_WIDGETS
    gl2_gfx_widgets_enabled,
 #endif
@@ -13106,9 +13311,13 @@ video_driver_t video_gl2 = {
    true, /* max_geometry_in_place */
    true, /* views_images */
 #ifdef GL2_VIEWS
-   1u << RARCH_SHADER_GLSL /* screen_presets */
+   1u << RARCH_SHADER_GLSL, /* screen_presets */
+   0,    /* unpadded_tail_alignment */
+   true  /* shader_loads_away, when its context driver can */
 #else
-   0    /* screen_presets */
+   0,    /* screen_presets */
+   0,    /* unpadded_tail_alignment */
+   false /* shader_loads_away */
 #endif
 };
 
