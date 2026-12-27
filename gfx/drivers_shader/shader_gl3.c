@@ -993,6 +993,9 @@ struct gl3_common_resources
     * them there, sampling as the first pass samples. */
    bool frame_rect;
    bool viewer_colour;
+   /* what a pass read again for its remap expands its includes through:
+    * the preset's, while its passes are compiled; NULL otherwise */
+   void *include_cache;
    float viewer_colour_rows[12];
    bool frame_linear;
    enum slang_rect_wrap frame_wrap;
@@ -1637,6 +1640,7 @@ static void gl3_pass_read_frame_in_place(struct gl3_pass *pass)
                pass->fragment_shader, pass->num_fragment_shader,
                pass->pass_number == 0, pass->common->frame_linear,
                pass->common->frame_wrap, print ? &text : NULL,
+               pass->common->include_cache,
                &res, &vb, &fb, &vt, &ft))
    {
       pass->frame_copy = res == SLANG_RECT_UNSUPPORTED;
@@ -1697,6 +1701,7 @@ static bool gl3_pass_colour_in_place(struct gl3_pass *pass)
             pass->vertex_shader, pass->num_vertex_shader,
             pass->fragment_shader, pass->num_fragment_shader,
             pass->pass_number == 0, print ? &text : NULL,
+            pass->common->include_cache,
             &result, &vb, &fb, &vt, &ft)) return false;
    if (result == SLANG_RECT_UNSUPPORTED) return false;
    if (vb)
@@ -5430,8 +5435,7 @@ gl3_filter_chain_t *gl3_filter_chain_create_from_preset(
       gl3_chain_set_pass_info(chain, i, pass_info);
       glslang_output_free(&output);
    }
-   glslang_include_cache_free(include_cache);
-   }   /* include cache scope: freed here, and on any early return above */
+   }
 
    if (last_pass_is_fbo)
    {
@@ -5466,10 +5470,17 @@ gl3_filter_chain_t *gl3_filter_chain_create_from_preset(
    gl3_chain_set_shader_preset(chain, shader);
    shader = NULL;   /* the chain owns it now */
 
-   if (!gl3_chain_init(chain))
    {
-      gl3_chain_free(chain);
-      return NULL;
+      bool ok;
+      chain->common.include_cache = include_cache;
+      ok = gl3_chain_init(chain);
+      chain->common.include_cache = NULL;
+      glslang_include_cache_free(include_cache);
+      if (!ok)
+      {
+         gl3_chain_free(chain);
+         return NULL;
+      }
    }
 
    return chain;
@@ -5623,8 +5634,12 @@ bool gl3_filter_chain_compile_pass(
       unsigned pass_index,
       glslang_filter_chain_filter filter, void *include_cache)
 {
-   return gl3_chain_compile_full_pass(chain, pass_index, filter,
+   bool ok;
+   chain->common.include_cache = include_cache;
+   ok = gl3_chain_compile_full_pass(chain, pass_index, filter,
          include_cache);
+   chain->common.include_cache = NULL;
+   return ok;
 }
 
 /* A small texture in the place of what @writer draws, or of the frame
@@ -5809,7 +5824,7 @@ bool gl3_filter_chain_compile_pass_away(
    bool ok;
    chain->common.away_passes = chain->passes;
    chain->common.away_count  = pass_index;
-   ok = gl3_chain_compile_full_pass(chain, pass_index, filter,
+   ok = gl3_filter_chain_compile_pass(chain, pass_index, filter,
          include_cache);
    chain->common.away_passes = NULL;
    chain->common.away_count  = 0;

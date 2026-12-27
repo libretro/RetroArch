@@ -37,11 +37,11 @@ bool test_colour_refused;
 bool slang_compile_colour(const char *path,
       const uint32_t *vs, size_t vs_words,
       const uint32_t *fs, size_t fs_words, bool source,
-      const void *target, int *verdict,
+      const void *target, void *include_cache, int *verdict,
       struct slang_blob **vb, struct slang_blob **fb, char **vt, char **ft)
 {
    (void)path; (void)vs; (void)vs_words; (void)fs; (void)fs_words;
-   (void)source; (void)target;
+   (void)source; (void)target; (void)include_cache;
    test_colour_compiles++;
    *verdict = test_colour_refused ? 2 : 0;
    *vb = *fb = NULL;

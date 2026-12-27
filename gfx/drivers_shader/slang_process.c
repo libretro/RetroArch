@@ -2056,6 +2056,43 @@ static bool slang_remap_stage(const char *source,
       || (*printed = slang_rslc_print_stage(source, stage, text, rm));
 }
 
+/* Whether a stage as compiled holds a sampler @rm remaps, going by the
+ * names in the module: one that holds none comes out of the remap as it
+ * went in. A module that names nothing may hold one. */
+static bool slang_remap_reads(const uint32_t *words, size_t n,
+      const struct rslc_remap *rm)
+{
+   size_t at    = 5;
+   bool   named = false;
+   while (at < n)
+   {
+      unsigned count = words[at] >> 16;
+      unsigned op    = words[at] & 0xffffu;
+      if (!count || count > n - at)
+         return true;
+      if (op == 54) /* OpFunction: the names are behind */
+         break;
+      if (op == 5 && count > 2) /* OpName */
+      {
+         char name[32];
+         size_t i;
+         size_t len = (count - 2) * 4;
+         named      = true;
+         if (len > sizeof(name))
+            len = sizeof(name);
+         for (i = 0; i < len; i++)
+            name[i] = (char)(words[at + 2 + i / 4] >> (8 * (i & 3)));
+         name[len - 1] = '\0';
+         for (i = 0; i < rm->sampler_count; i++)
+            if (     *name == *rm->samplers[i]
+                  && !strcmp(name, rm->samplers[i]))
+               return true;
+      }
+      at += count;
+   }
+   return !named;
+}
+
 static bool slang_colour_binding_used(const uint32_t *words, size_t n,
       unsigned binding)
 {
@@ -2102,7 +2139,7 @@ static bool slang_compile_remap_internal(const char *shader_path,
       const uint32_t *vs, size_t vs_words,
       const uint32_t *fs, size_t fs_words,
       bool source, bool linear, enum slang_rect_wrap wrap, bool colour, bool planar,
-      const struct slang_text_target *text,
+      const struct slang_text_target *text, void *include_cache,
       enum slang_rect_result *verdict,
       struct slang_blob **vs_out, struct slang_blob **fs_out,
       char **vs_text, char **fs_text)
@@ -2118,6 +2155,7 @@ static bool slang_compile_remap_internal(const char *shader_path,
    char                   *ft    = NULL;
    char                   *vsrc  = NULL;
    char                   *fsrc  = NULL;
+   bool                    vs_reads, fs_reads;
    bool                    ok    = false;
 
    *verdict = SLANG_RECT_UNSUPPORTED;
@@ -2127,10 +2165,6 @@ static bool slang_compile_remap_internal(const char *shader_path,
       *vs_text = NULL;
    if (fs_text)
       *fs_text = NULL;
-   /* where the members go, as the SPIR-V rewrite would put them */
-   if (!(colour ? slang_colour_place_pass(vs, vs_words, fs, fs_words, &place)
-         : slang_rect_place_pass(vs, vs_words, fs, fs_words, &place)))
-      return true;
 
    memset(&rm, 0, sizeof(rm));
    rm.samplers      = slang_frame_names;
@@ -2138,11 +2172,6 @@ static bool slang_compile_remap_internal(const char *shader_path,
    rm.rect_name     = SLANG_RECT_NAME_RECT;
    rm.clamp_name    = SLANG_RECT_NAME_CLAMP;
    rm.texels_name   = SLANG_RECT_NAME_TEXELS;
-   rm.where         = place.where == SLANG_RECT_UBO
-      ? RSLC_REMAP_UBO : RSLC_REMAP_PUSH;
-   rm.set           = place.set;
-   rm.binding       = place.binding;
-   rm.offset        = place.offset;
    rm.wrap          = (enum rslc_remap_wrap)wrap;
    rm.linear        = linear;
    rm.colour        = colour && !planar;
@@ -2207,17 +2236,43 @@ static bool slang_compile_remap_internal(const char *shader_path,
       rm.sampler_count = source ? 3 : 2;
    }
 
+   /* only a stage that reads the frame is compiled again: most passes
+    * have one at most, and later ones often none */
+   vs_reads = slang_remap_reads(vs, vs_words, &rm);
+   fs_reads = slang_remap_reads(fs, fs_words, &rm);
+   if (!vs_reads && !fs_reads)
+   {
+      *verdict = SLANG_RECT_UNCHANGED;
+      return true;
+   }
+
+   /* where the members go, as the SPIR-V rewrite would put them */
+   if (!(colour ? slang_colour_place_pass(vs, vs_words, fs, fs_words, &place)
+         : slang_rect_place_pass(vs, vs_words, fs, fs_words, &place)))
+      return true;
+   rm.where   = place.where == SLANG_RECT_UBO
+      ? RSLC_REMAP_UBO : RSLC_REMAP_PUSH;
+   rm.set     = place.set;
+   rm.binding = place.binding;
+   rm.offset  = place.offset;
+   if (!vs_reads)
+      vres = RSLC_REMAP_UNCHANGED;
+   if (!fs_reads)
+      fres = RSLC_REMAP_UNCHANGED;
+
    if (!shader_line_buf_init(&lines))
       return false;
    if (     glslang_read_shader_file_cached(shader_path, &lines, true, false,
-               text ? text->include_cache : NULL)
-         && (vsrc = glslang_build_stage_source(&lines, "vertex"))
-         && (fsrc = glslang_build_stage_source(&lines, "fragment"))
-         && slang_remap_stage(vsrc, GLSLANG_COMPILE_STAGE_VERTEX, &rm,
-               text, &vres, &vb, &vt)
-         && (   vres == RSLC_REMAP_UNSUPPORTED
-             || slang_remap_stage(fsrc, GLSLANG_COMPILE_STAGE_FRAGMENT, &rm,
-                  text, &fres, &fb, &ft)))
+               include_cache)
+         && (  !vs_reads
+             || (  (vsrc = glslang_build_stage_source(&lines, "vertex"))
+                 && slang_remap_stage(vsrc, GLSLANG_COMPILE_STAGE_VERTEX,
+                      &rm, text, &vres, &vb, &vt)))
+         && (  !fs_reads
+             || vres == RSLC_REMAP_UNSUPPORTED
+             || (  (fsrc = glslang_build_stage_source(&lines, "fragment"))
+                 && slang_remap_stage(fsrc, GLSLANG_COMPILE_STAGE_FRAGMENT,
+                      &rm, text, &fres, &fb, &ft))))
    {
       ok = true;
       if (vres == RSLC_REMAP_UNSUPPORTED || fres == RSLC_REMAP_UNSUPPORTED)
@@ -2253,40 +2308,40 @@ bool slang_compile_remapped(const char *shader_path,
       const uint32_t *vs, size_t vs_words,
       const uint32_t *fs, size_t fs_words,
       bool source, bool linear, enum slang_rect_wrap wrap,
-      const struct slang_text_target *text,
+      const struct slang_text_target *text, void *include_cache,
       enum slang_rect_result *verdict,
       struct slang_blob **vs_out, struct slang_blob **fs_out,
       char **vs_text, char **fs_text)
 {
    return slang_compile_remap_internal(shader_path, vs, vs_words, fs, fs_words,
-         source, linear, wrap, false, false, text, verdict, vs_out, fs_out,
+         source, linear, wrap, false, false, text, include_cache, verdict, vs_out, fs_out,
          vs_text, fs_text);
 }
 
 bool slang_compile_colour(const char *shader_path,
       const uint32_t *vs, size_t vs_words,
       const uint32_t *fs, size_t fs_words, bool source,
-      const struct slang_text_target *text,
+      const struct slang_text_target *text, void *include_cache,
       enum slang_rect_result *verdict,
       struct slang_blob **vs_out, struct slang_blob **fs_out,
       char **vs_text, char **fs_text)
 {
    return slang_compile_remap_internal(shader_path, vs, vs_words, fs, fs_words,
-         source, false, SLANG_RECT_WRAP_EDGE, true, false, text, verdict,
-         vs_out, fs_out, vs_text, fs_text);
+         source, false, SLANG_RECT_WRAP_EDGE, true, false, text, include_cache,
+         verdict, vs_out, fs_out, vs_text, fs_text);
 }
 
 bool slang_compile_planar(const char *shader_path,
       const uint32_t *vs, size_t vs_words,
       const uint32_t *fs, size_t fs_words, bool source, bool linear,
-      const struct slang_text_target *text,
+      const struct slang_text_target *text, void *include_cache,
       enum slang_rect_result *verdict,
       struct slang_blob **vs_out, struct slang_blob **fs_out,
       char **vs_text, char **fs_text)
 {
    return slang_compile_remap_internal(shader_path, vs, vs_words, fs, fs_words,
-         source, linear, SLANG_RECT_WRAP_EDGE, true, true, text, verdict,
-         vs_out, fs_out, vs_text, fs_text);
+         source, linear, SLANG_RECT_WRAP_EDGE, true, true, text, include_cache,
+         verdict, vs_out, fs_out, vs_text, fs_text);
 }
 
 #endif
@@ -2736,7 +2791,6 @@ static bool slang_process_pass_as(
    text.version = text.air ? semantics_map->air_target : version;
    text.hlsl    = dst_type == RARCH_SHADER_HLSL;
    text.msl     = dst_type == RARCH_SHADER_METAL && !text.air;
-   text.include_cache = semantics_map->include_cache;
    if (!glslang_compile_shader_text(pass->source.path, &output,
             semantics_map->include_cache,
             text.hlsl || text.msl || text.air ? &text : NULL))
@@ -2766,7 +2820,7 @@ static bool slang_process_pass_as(
       enum slang_rect_result result;
       if (!slang_compile_colour(pass->source.path, output.vertex, output.vertex_len,
                output.fragment, output.fragment_len, pass_number == 0, &text,
-               &result, &vb, &fb, &vt, &ft)
+               semantics_map->include_cache, &result, &vb, &fb, &vt, &ft)
             || result == SLANG_RECT_UNSUPPORTED)
       {
          if (text.air)
@@ -2832,7 +2886,8 @@ static bool slang_process_pass_as(
                   output.vertex, output.vertex_len,
                   output.fragment, output.fragment_len,
                   pass_number == 0, filter == RARCH_FILTER_LINEAR, wrap,
-                  &text, &res, &vb, &fb, &vt, &ft))
+                  &text, semantics_map->include_cache,
+                  &res, &vb, &fb, &vt, &ft))
       {
          if (vb)
          {

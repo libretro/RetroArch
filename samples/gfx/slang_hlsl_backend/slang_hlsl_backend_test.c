@@ -839,7 +839,7 @@ static void check_viewer_colour(void)
    glslang_output_init(&output);
    CHECK(glslang_compile_shader("stock.slang", &output), "compile viewer source");
    CHECK(slang_compile_colour("stock.slang", output.vertex, output.vertex_len,
-            output.fragment, output.fragment_len, true, NULL,
+            output.fragment, output.fragment_len, true, NULL, NULL,
             &result, &vb, &fb, NULL, NULL), "compile fused viewer stages");
    CHECK(result == SLANG_RECT_REWRITTEN && fb && fb->refl,
          "fused viewer reflection is missing");
@@ -847,7 +847,7 @@ static void check_viewer_colour(void)
    slang_blob_unref(fb);
    vb = fb = NULL;
    CHECK(slang_compile_colour("stock.slang", output.vertex, output.vertex_len,
-            output.fragment, output.fragment_len, false, NULL,
+            output.fragment, output.fragment_len, false, NULL, NULL,
             &result, &vb, &fb, NULL, NULL), "compile later viewer pass");
    CHECK(result == SLANG_RECT_UNCHANGED && !vb && !fb,
          "later pass Source must not be converted twice");
@@ -858,7 +858,7 @@ static void check_viewer_colour(void)
    CHECK(glslang_compile_shader("full-push.slang", &output), "compile full push block");
    vb = fb = NULL;
    CHECK(slang_compile_colour("full-push.slang", output.vertex, output.vertex_len,
-            output.fragment, output.fragment_len, true, NULL,
+            output.fragment, output.fragment_len, true, NULL, NULL,
             &result, &vb, &fb, NULL, NULL), "place colour uniforms outside full push block");
    CHECK(result == SLANG_RECT_REWRITTEN && !vb && fb && fb->refl
          && fb->refl->ubo.binding == 2 && fb->refl->ubo.size == 48,

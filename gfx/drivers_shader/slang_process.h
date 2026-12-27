@@ -407,9 +407,6 @@ struct slang_text_target
    /* GLSL: each block one array of vec4 named as its block, as glcore's
     * own pipelines upload them (rslc_names.flatten) */
    bool        flatten;
-   /* what a pass read again to be printed otherwise (slang_compile_remapped)
-    * expands its includes through; may be NULL */
-   void       *include_cache;
 };
 
 /* What slang_process() writes into its preset, kept here instead for a
@@ -485,12 +482,14 @@ bool slang_compile_builtin(const char *source, bool fragment,
  * pass's own source: placed from @vs, @fs, the stages as compiled, it
  * hands back the stages it rewrote with their tables and, for @text,
  * their text; a stage left as it was comes back NULL. *verdict as
- * slang_rect_remap_pass() says. False when rslc cannot do it: the
- * caller rewrites the SPIR-V. */
+ * slang_rect_remap_pass() says. A pass whose stages read no frame is
+ * UNCHANGED from @vs, @fs alone, its source not opened; one that is
+ * read again expands its includes through @include_cache, which may be
+ * NULL. False when rslc cannot do it: the caller rewrites the SPIR-V. */
 bool slang_compile_colour(const char *shader_path,
       const uint32_t *vs, size_t vs_words,
       const uint32_t *fs, size_t fs_words, bool source,
-      const struct slang_text_target *text,
+      const struct slang_text_target *text, void *include_cache,
       enum slang_rect_result *verdict,
       struct slang_blob **vs_out, struct slang_blob **fs_out,
       char **vs_text, char **fs_text);
@@ -499,7 +498,7 @@ bool slang_compile_colour(const char *shader_path,
 bool slang_compile_planar(const char *shader_path,
       const uint32_t *vs, size_t vs_words,
       const uint32_t *fs, size_t fs_words, bool source, bool linear,
-      const struct slang_text_target *text,
+      const struct slang_text_target *text, void *include_cache,
       enum slang_rect_result *verdict,
       struct slang_blob **vs_out, struct slang_blob **fs_out,
       char **vs_text, char **fs_text);
@@ -508,7 +507,7 @@ bool slang_compile_remapped(const char *shader_path,
       const uint32_t *vs, size_t vs_words,
       const uint32_t *fs, size_t fs_words,
       bool source, bool linear, enum slang_rect_wrap wrap,
-      const struct slang_text_target *text,
+      const struct slang_text_target *text, void *include_cache,
       enum slang_rect_result *verdict,
       struct slang_blob **vs_out, struct slang_blob **fs_out,
       char **vs_text, char **fs_text);

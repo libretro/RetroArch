@@ -820,6 +820,9 @@ struct CommonResources
     * them there. */
    bool frame_rect;
    bool viewer_colour;
+   /* what a pass read again for its remap expands its includes through:
+    * the preset's, while its passes are compiled; NULL otherwise */
+   void *include_cache;
    bool frame_planar;
    float viewer_colour_rows[12];
    bool frame_linear;
@@ -4435,7 +4438,8 @@ static void slang_pass_read_frame_in_place(struct slang_pass *pass)
                pass->vertex_shader, pass->num_vertex_shader,
                pass->fragment_shader, pass->num_fragment_shader,
                pass->pass_number == 0, pass->common->frame_linear,
-               pass->common->frame_wrap, NULL, &res, &vb, &fb, NULL, NULL))
+               pass->common->frame_wrap, NULL,
+               pass->common->include_cache, &res, &vb, &fb, NULL, NULL))
    {
       pass->frame_copy = res == SLANG_RECT_UNSUPPORTED;
       if (vb)
@@ -4472,7 +4476,8 @@ static bool slang_pass_planar_in_place(struct slang_pass *pass)
             pass->vertex_shader, pass->num_vertex_shader,
             pass->fragment_shader, pass->num_fragment_shader,
             pass->pass_number == 0, pass->common->frame_linear,
-            NULL, &result, &vb, &fb, NULL, NULL)) return false;
+            NULL, pass->common->include_cache,
+            &result, &vb, &fb, NULL, NULL)) return false;
    if (result == SLANG_RECT_UNSUPPORTED) return false;
    if (vb) slang_pass_set_blob(pass, VK_SHADER_STAGE_VERTEX_BIT, vb);
    if (fb) slang_pass_set_blob(pass, VK_SHADER_STAGE_FRAGMENT_BIT, fb);
@@ -4496,7 +4501,8 @@ static bool slang_pass_colour_in_place(struct slang_pass *pass)
    if (!slang_compile_colour(preset->pass[pass->pass_number].source.path,
             pass->vertex_shader, pass->num_vertex_shader,
             pass->fragment_shader, pass->num_fragment_shader,
-            pass->pass_number == 0, NULL, &result, &vb, &fb, NULL, NULL))
+            pass->pass_number == 0, NULL, pass->common->include_cache,
+            &result, &vb, &fb, NULL, NULL))
       return false;
    if (result == SLANG_RECT_UNSUPPORTED) return false;
    if (vb) slang_pass_set_blob(pass, VK_SHADER_STAGE_VERTEX_BIT, vb);
@@ -6217,9 +6223,7 @@ vulkan_filter_chain_t *vulkan_filter_chain_create_from_preset(
       slang_chain_set_pass_info(chain, i, pass_info);
       glslang_output_free(&output);
    }
-   glslang_include_cache_free(include_cache);
-   include_cache = NULL;
-   }   /* include cache scope: freed just above, and on any error exit */
+   }
 
    if (last_pass_is_fbo)
    {
@@ -6256,8 +6260,12 @@ vulkan_filter_chain_t *vulkan_filter_chain_create_from_preset(
    slang_chain_set_shader_preset(chain, shader);
    shader = NULL; /* owned by the chain now */
 
+   chain->common.include_cache = include_cache;
    if (!slang_chain_init(chain))
       goto error;
+   chain->common.include_cache = NULL;
+   glslang_include_cache_free(include_cache);
+   include_cache = NULL;
 
    glslang_output_free(&output);
    return chain;
@@ -6411,8 +6419,12 @@ bool vulkan_filter_chain_prepare_pass(
       glslang_filter_chain_filter filter,
       void *include_cache)
 {
-   return slang_chain_compile_full_pass(chain, pass_index, filter,
+   bool ok;
+   chain->common.include_cache = include_cache;
+   ok = slang_chain_compile_full_pass(chain, pass_index, filter,
          include_cache);
+   chain->common.include_cache = NULL;
+   return ok;
 }
 
 void vulkan_filter_chain_retarget_unbuilt(
