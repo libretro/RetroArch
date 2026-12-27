@@ -283,32 +283,43 @@ static INLINE void cloud_manifest_sort(cloud_manifest_t *m)
       qsort(m->list, m->size, sizeof(*m->list), cloud_manifest_compare);
 }
 
-/* The entry whose key is @needle, as cloud_manifest_compare() has it. One
- * that only contains it is another file's: "a.state1" is not "a.state". */
+/* The first entry of the sorted @m whose key is not before @needle */
+static INLINE size_t cloud_manifest_place(const cloud_manifest_t *m,
+      const char *needle)
+{
+   size_t from = 0, to = m->size;
+   while (from < to)
+   {
+      size_t at = from + (to - from) / 2;
+      if (m->list[at].key && strcasecmp(m->list[at].key, needle) < 0)
+         from = at + 1;
+      else
+         to = at;
+   }
+   return from;
+}
+
+/* The entry of the sorted @m whose key is @needle, as
+ * cloud_manifest_compare() has it. One that only contains it is another
+ * file's: "a.state1" is not "a.state". */
 static INLINE bool cloud_manifest_search(const cloud_manifest_t *m,
       const char *needle, size_t *idx)
 {
    size_t i;
    if (!m || !needle)
       return false;
-   for (i = 0; i < m->size; i++)
-      if (m->list[i].key && !strcasecmp(m->list[i].key, needle))
-      {
-         *idx = i;
-         return true;
-      }
-   return false;
+   i = cloud_manifest_place(m, needle);
+   if (i >= m->size || !m->list[i].key || strcasecmp(m->list[i].key, needle))
+      return false;
+   *idx = i;
+   return true;
 }
 
-/* The same in a sorted manifest */
+/* The same, as the entry */
 static INLINE struct cloud_file *cloud_manifest_find(const cloud_manifest_t *m,
       const char *needle)
 {
-   struct cloud_file key;
-   if (!m || !m->size || !needle)
-      return NULL;
-   key.key = (char*)needle;
-   return (struct cloud_file*)bsearch(&key, m->list, m->size,
-         sizeof(*m->list), cloud_manifest_compare);
+   size_t i;
+   return cloud_manifest_search(m, needle, &i) ? &m->list[i] : NULL;
 }
 #endif

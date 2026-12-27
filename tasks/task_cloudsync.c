@@ -192,6 +192,7 @@ typedef struct
    /* CS_JOURNAL_FILENAME's lines, and it while they are added to. The task
     * thread's, or a callback's while it waits for the manifest. */
    cloud_manifest_t *journal;
+   size_t journal_was;        /* so many are of before, and sorted */
    RFILE *journal_file;
    uint8_t manifest_tries;
    bool need_manifest_uploaded;
@@ -566,21 +567,29 @@ static void task_cloud_sync_journal_read(task_cloud_sync_state_t *sync_state)
       }
    }
    free(buf);
+   if (sync_state->journal)
+   {
+      cloud_manifest_sort(sync_state->journal);
+      sync_state->journal_was = sync_state->journal->size;
+   }
 }
 
 /* Whether the server's file at @key with this @hash, or none without, is
- * there of this device's doing */
+ * there of an earlier sync's doing on this device */
 static bool task_cloud_sync_journal_has(const task_cloud_sync_state_t *sync_state,
       const char *key, const char *hash)
 {
-   size_t i;
-   if (!sync_state->journal || !key)
+   cloud_manifest_t was;
+   size_t           i;
+   if (!sync_state->journal || !sync_state->journal_was || !key)
       return false;
    if (string_is_empty(hash))
       hash = CS_JOURNAL_GONE;
-   for (i = 0; i < sync_state->journal->size; i++)
-      if (     string_is_equal(sync_state->journal->list[i].hash, hash)
-            && !strcasecmp(sync_state->journal->list[i].key, key))
+   was      = *sync_state->journal;
+   was.size = sync_state->journal_was;
+   for (     i = cloud_manifest_place(&was, key);
+             i < was.size && !strcasecmp(was.list[i].key, key); i++)
+      if (string_is_equal(was.list[i].hash, hash))
          return true;
    return false;
 }
@@ -635,6 +644,9 @@ static void task_cloud_sync_journal_settle(task_cloud_sync_state_t *sync_state)
    if (     !sync_state->journal
          || !(path = task_cloud_sync_journal_path(sync_state)))
       return;
+   /* This sync's are among them now */
+   cloud_manifest_sort(sync_state->journal);
+   sync_state->journal_was = sync_state->journal->size;
    for (i = 0; i < sync_state->journal->size; i++)
    {
       const struct cloud_file *item = &sync_state->journal->list[i];
@@ -3416,12 +3428,13 @@ static bool task_cloud_sync_merge_manifest(task_cloud_sync_state_t *sync_state)
    list[2] = sync_state->updated_server_manifest;
    for (i = 0; i < 3; i++)
       cloud_manifest_sort(list[i]);
+   cloud_manifest_sort(sync_state->updated_local_manifest);
 
    for (;;)
    {
-      const struct cloud_file *row[3];
-      const struct cloud_file *first = NULL;
-      const struct cloud_file *keep;
+      struct cloud_file *row[3];
+      struct cloud_file *first = NULL;
+      struct cloud_file *keep;
       const char              *version;
       const char              *was;
 
@@ -3453,8 +3466,10 @@ static bool task_cloud_sync_merge_manifest(task_cloud_sync_state_t *sync_state)
             sync_state->conflicts = true;
             if (cloud_manifest_search(local, first->key, &i))
             {
+               /* in place: the list stays sorted */
                struct cloud_file row_gone = local->list[i];
-               local->list[i]             = local->list[local->size - 1];
+               memmove(&local->list[i], &local->list[i + 1],
+                     (local->size - 1 - i) * sizeof(*local->list));
                local->list[local->size - 1] = row_gone;
                cloud_manifest_pop(local);
             }
@@ -3469,7 +3484,19 @@ static bool task_cloud_sync_merge_manifest(task_cloud_sync_state_t *sync_state)
       was = keep ? keep->was : NULL;
       if (keep && keep == row[1] && !was && row[2] && task_cloud_sync_same_row(row[1], row[2]))
          was = row[2]->was;
-      if (     keep
+      /* As this sync has it: handed over, that list goes */
+      if (keep && keep == row[2] && version == keep->version)
+      {
+         struct cloud_file *into = cloud_manifest_push(merged);
+         if (!into)
+         {
+            cloud_manifest_free(merged);
+            return false;
+         }
+         *into = *keep;
+         memset(keep, 0, sizeof(*keep));
+      }
+      else if (     keep
             && (  !cloud_manifest_append_version(merged, keep->key, keep->hash, version)
                || (was && !(merged->list[merged->size - 1].was = strdup(was)))))
       {

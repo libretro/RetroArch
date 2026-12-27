@@ -622,7 +622,10 @@ static void diff(const char *name, const struct entry *on_server,
       st->server_manifest  = manifest_of(on_server);
    st->local_manifest      = manifest_of(on_local);
    if (journaled)
+   {
       st->journal          = manifest_of(journaled);
+      st->journal_was      = st->journal->size;
+   }
    st->conflict_resolution = resolution;
    strlcpy(st->dir_core_assets, directory, sizeof(st->dir_core_assets));
    retro_atomic_int_init(&st->waiting, 0);
@@ -1079,6 +1082,65 @@ static void unlisted_lanes(void)
 
 /* Another device replaces the manifest while this one syncs: a.srm and
  * b.srm are here, and a.srm changed since both were synced */
+/* A first sync has rows in the order the uploads ended in: every one that
+ * another device was first with is found, and the rest are as they were */
+static void merge_lanes(void)
+{
+   static const struct entry now[]  = { { "saves/b.srm", NEW, NULL, "1 -" },
+      { "saves/D.srm", NEW }, { "saves/a.srm", NEW }, { NULL, NULL } };
+   static const struct entry ours[] = { { "saves/e.srm", ONE, "\"e\"", "1 -" },
+      { "saves/d.srm", ONE }, { "saves/a.srm", ONE }, { "saves/c.srm", TWO, "\"c\"" },
+      { "saves/b.srm", ONE }, { NULL, NULL } };
+   static const struct entry srv[]  = { { "saves/a.srm", NEW, NULL, "" },
+      { "saves/b.srm", NEW, NULL, "1 -" }, { "saves/c.srm", TWO, "\"c\"", "" },
+      { "saves/D.srm", NEW, NULL, "" }, { "saves/e.srm", ONE, "\"e\"", "1 -" }, { NULL, NULL } };
+   static const struct entry left[] = { { "saves/c.srm", TWO, "\"c\"" },
+      { "saves/e.srm", ONE, "\"e\"" }, { NULL, NULL } };
+   task_cloud_sync_state_t st;
+   unsigned                i;
+
+   memset(&st, 0, sizeof(st));
+   st.server_now              = manifest_of(now);
+   st.updated_server_manifest = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
+   st.updated_local_manifest  = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
+   for (i = 0; ours[i].key; i++)
+   {
+      cloud_manifest_append_version(st.updated_server_manifest, ours[i].key, ours[i].hash, ours[i].version);
+      if (ours[i].was)
+         st.updated_server_manifest->list[i].was = strdup(ours[i].was);
+      cloud_manifest_append_version(st.updated_local_manifest, ours[i].key, ours[i].hash, ours[i].version);
+   }
+   CHECK(task_cloud_sync_merge_manifest(&st) && st.conflicts);
+   check_manifest("merged, the server's", st.updated_server_manifest, srv);
+   check_manifest("merged, ours", st.updated_local_manifest, left);
+   cloud_manifest_free(st.server_now);
+   cloud_manifest_free(st.updated_server_manifest);
+   cloud_manifest_free(st.updated_local_manifest);
+}
+
+/* A journal has more than one line for a file, in any order */
+static void journal_lanes(void)
+{
+   static const struct entry lines[] = { { "saves/c.srm", ONE }, { "saves/a.srm", TWO },
+      { "saves/B.srm", "-" }, { "saves/a.srm", ONE }, { "saves/a.srm", "-" }, { NULL, NULL } };
+   task_cloud_sync_state_t st;
+   memset(&st, 0, sizeof(st));
+   CHECK(!task_cloud_sync_journal_has(&st, "saves/a.srm", ONE));
+   st.journal     = manifest_of(lines);
+   st.journal_was = st.journal->size;
+   CHECK(task_cloud_sync_journal_has(&st, "saves/a.srm", ONE));
+   CHECK(task_cloud_sync_journal_has(&st, "saves/A.srm", TWO));
+   CHECK(task_cloud_sync_journal_has(&st, "saves/a.srm", NULL));
+   CHECK(task_cloud_sync_journal_has(&st, "saves/b.srm", ""));
+   CHECK(task_cloud_sync_journal_has(&st, "saves/c.srm", ONE));
+   CHECK(!task_cloud_sync_journal_has(&st, "saves/c.srm", TWO));
+   CHECK(!task_cloud_sync_journal_has(&st, "saves/a.srm", NEW));
+   CHECK(!task_cloud_sync_journal_has(&st, "saves/a", ONE));
+   CHECK(!task_cloud_sync_journal_has(&st, "saves/d.srm", ONE));
+   CHECK(!task_cloud_sync_journal_has(&st, NULL, ONE));
+   cloud_manifest_free(st.journal);
+}
+
 static void overlap_lanes(void)
 {
 #define ROW(k, h) "{\"path\":\"saves/" k "\",\"hash\":\"" h "\"}"
@@ -2032,6 +2094,8 @@ int main(void)
    emptied_lanes();
    unlisted_lanes();
    overlap_lanes();
+   merge_lanes();
+   journal_lanes();
    version_lanes();
    delete_lanes();
    list_lanes();
