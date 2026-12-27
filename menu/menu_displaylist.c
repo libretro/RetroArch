@@ -6230,7 +6230,7 @@ static bool menu_playlist_group_grow(menu_playlist_row_ctx_t *ctx)
             slot = (slot + 1) & (capacity - 1);
          index[slot] = ctx->group_index[i];
       }
-   free(ctx->group_index);
+   free((void*)ctx->group_index);
    ctx->group_index = index;
    ctx->group_capacity = capacity;
    return true;
@@ -6557,7 +6557,7 @@ static void menu_staged_rows_retire(void)
    if (!rows)
       return;
    menu_staged_rows = NULL;
-   free(rows->ctx.group_index);
+   free((void*)rows->ctx.group_index);
    /* Keep the original owner until the last batch is reaped. */
    if (!menu_staged_rows_retired && rows->list.size)
    {
@@ -6740,7 +6740,7 @@ static unsigned menu_staged_rows_first_batch(menu_staged_rows_t *rows,
          rows->index++;
    }
    if (rows->ctx.group_index)
-      memset(rows->ctx.group_index, 0,
+      memset((void*)rows->ctx.group_index, 0,
             rows->ctx.group_capacity * sizeof(*rows->ctx.group_index));
    rows->ctx.group_count = 0;
    if (rows->kind != MENU_STAGED_ROWS_PLAYLIST
@@ -6772,7 +6772,7 @@ static void menu_staged_rows_step(menu_staged_rows_t *rows)
    if (rows->index < rows->size)
       return;
    /* Only the output rows survive publication. */
-   free(rows->ctx.group_index);
+   free((void*)rows->ctx.group_index);
    rows->ctx.group_index = NULL;
    rows->ready = true;
    menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
@@ -7015,7 +7015,7 @@ static int menu_displaylist_parse_playlist(
             count++;
       if (view_sort != PLAYLIST_VIEW_SORT_ORIGINAL)
          menu_displaylist_playlist_view_sort_mode(info_list, (size_t)-1, view_sort);
-      free(ctx.group_index);
+      free((void*)ctx.group_index);
    }
    return count;
 }
