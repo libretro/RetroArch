@@ -813,6 +813,8 @@ static void overlay_art_finish(struct texture_image *image,
    float sx = 2.0f / w, sy = 2.0f / h;
    float gloss = (style->gloss - 50) * 0.02f;
    float glow = style->illumination * 0.01f;
+   bool knob = !strcmp(kind, "knob");
+   float detail = MIN(1.0f, MAX(0.0f, (MIN(w, h) - 64.0f) / 96.0f));
    bool capsule = !strcmp(kind, "capsule");
    bool paddle = !strncmp(kind, "paddle-", 7);
    bool mirror = !strcmp(kind, "paddle-left");
@@ -872,6 +874,11 @@ static void overlay_art_finish(struct texture_image *image,
             p[x] = 0;
             continue;
          }
+         /* The painted indicator sits on top of the machined face. */
+         if (knob && (style->finish == OVERLAY_FINISH_KEY ||
+               style->finish == OVERLAY_FINISH_METAL) &&
+               a <= 0.0625f && v >= -0.766f && v <= -0.148f)
+            continue;
          light = -0.36f*u - 0.74f*v;
          glint = overlay_cap_band((u+0.29f)*(u+0.29f) +
                2.8f*(v+0.43f)*(v+0.43f), 8);
@@ -898,10 +905,35 @@ static void overlay_art_finish(struct texture_image *image,
                shade = light * 0.13f - 0.24f*r*r + 0.065f;
                break;
             case OVERLAY_FINISH_KEY:
+               if (knob)
+               {
+                  /* A continuous lip, recessed channel and outer shoulder. */
+                  shade = light * (r < 0.68f ? 0.12f : 0.54f) - 0.12f*r
+                        + (0.32f + 0.29f*light) * overlay_cap_band(r-0.665f, 27)
+                        - 0.89f * overlay_cap_band(r-0.695f, 21)
+                        + (0.18f - 0.15f*light) * overlay_cap_band(r-0.725f, 30);
+                  break;
+               }
                shade = r < 0.68f ? light * 0.08f :
                      light * 0.57f - 0.22f + 0.24f * overlay_cap_band(r-0.7f, 20);
                break;
             case OVERLAY_FINISH_METAL:
+               if (knob)
+               {
+                  /* Paired cuts and highlights follow the turning radius.
+                   * Fade fine tooling below the resolution of the cap. */
+                  float phase = r * 15;
+                  float t = phase - floorf(phase);
+                  float cut = overlay_cap_band(t-0.42f, 3.2f);
+                  float ridge = overlay_cap_band(t-0.67f, 3.5f);
+                  shade = 0.14f + 0.37f * (u*u-v*v) / (0.015f+u*u+v*v);
+                  if (r < 0.79f)
+                     shade += detail * (0.21f*ridge - 0.31f*cut);
+                  shade += 0.32f * overlay_cap_band(r-0.787f, 36)
+                        - 0.83f * overlay_cap_band(r-0.815f, 20)
+                        + 0.22f * overlay_cap_band(r-0.851f, 38);
+                  break;
+               }
                shade = 0.09f + 0.42f * (u*u-v*v) / (0.01f+u*u+v*v)
                      + 0.055f * cosf(r * 104) - 0.47f * overlay_cap_band(r-0.82f, 14);
                break;
