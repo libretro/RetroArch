@@ -12160,6 +12160,9 @@ static bool picker_row(menu_rows_t *list, enum msg_hash_enums id)
       case MSG_EDIT_NOTIFICATION_STACK:
          cbs->action_ok = menu_notification_placement_open;
          return true;
+      case MSG_EDIT_PLAYBACK_WIDGET:
+         cbs->action_ok = menu_playback_placement_open;
+         return true;
       case MSG_EDIT_STATUS_WIDGET:
          cbs->action_ok = menu_status_placement_open;
          return true;
@@ -17246,6 +17249,8 @@ unsigned menu_displaylist_build_list(
             if (!include_everything && widgets_active && menu_grid_supported()
                   && list == MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0))
             {
+               if (picker_row(list, MSG_EDIT_PLAYBACK_WIDGET))
+                  count++;
                if (picker_row(list, MSG_EDIT_STATUS_WIDGET))
                   count++;
                if (video_font_enable && picker_row(list, MSG_EDIT_STATS_WIDGET))

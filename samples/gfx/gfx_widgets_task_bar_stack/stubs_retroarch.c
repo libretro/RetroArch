@@ -90,6 +90,12 @@ unsigned pause_measures;
 bool alternate_pause_label;
 const char *msg_hash_to_str(enum msg_hash_enums msg)
 {
+   if (msg == MSG_REWINDING)
+      return "Rewind";
+   if (msg == MSG_FAST_FORWARD)
+      return "Fast forward";
+   if (msg == MSG_SLOW_MOTION)
+      return "Slow motion";
    if (msg == MSG_PAUSED)
       return alternate_pause_label ? "Pause" : paused_label;
    return msg == MSG_ERROR ? "Long translated error" : "stub message";

@@ -866,6 +866,40 @@ static void test_status_length(void)
       text_record_reset();
       gfx_widgets_frame(&info);
       CHECK(y_of("Paused") == y_of(label), "short centered bar leaves pause at top");
+      info.widget_playback_position = 6;
+      info.widget_status_position = 6;
+      info.widget_playback_color = 0x123456;
+      text_record_reset();
+      gfx_widgets_frame(&info);
+      CHECK(y_of("Paused") == y_of(label) - 30, "bottom indicator clears status");
+      CHECK(last_measured_color == 0x123456ff, "playback text tint");
+      info.fps_show = false;
+      info.widget_playback_placing = true;
+      {
+         static const char *const modes[] = { "Paused", "Fast forward", "Rewind", "Slow motion" };
+         unsigned mode;
+         for (mode = 0; mode < 4; mode++)
+         {
+            info.widget_preview_sample = mode;
+            text_record_reset();
+            gfx_widgets_frame(&info);
+            CHECK(text_record_count() == 1 && y_of(modes[mode]) > 540 &&
+                  text_record_x(0) < 960, "playback preview overrides live pause");
+         }
+      }
+      info.widget_playback_placing = false;
+      info.widget_preview_sample = 0;
+      info.video_st_flags |= VIDEO_FLAG_WIDGETS_FASTMOTION;
+      text_record_reset();
+      gfx_widgets_frame(&info);
+      CHECK(text_record_count() == 2 && text_record_x(0) < text_record_x(1),
+            "left playback indicators grow inward");
+      info.widget_playback_position = 3;
+      text_record_reset();
+      gfx_widgets_frame(&info);
+      CHECK(text_record_count() == 2 && text_record_x(0) > text_record_x(1),
+            "right playback indicators grow inward");
+      info.video_st_flags = VIDEO_FLAG_WIDGETS_PAUSED;
       widgets->simple_widget_height = saved_height;
    }
    info.widget_status_position = 7;

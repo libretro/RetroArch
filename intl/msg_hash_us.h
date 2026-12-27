@@ -30064,6 +30064,10 @@ MSG_HASH(
    "Edit Notification Stack"
    )
 MSG_HASH(
+   MSG_EDIT_PLAYBACK_WIDGET,
+   "Edit Playback Indicators"
+   )
+MSG_HASH(
    MSG_EDIT_STATUS_WIDGET,
    "Edit Framerate / Memory Bar"
    )

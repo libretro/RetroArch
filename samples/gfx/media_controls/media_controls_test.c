@@ -3347,6 +3347,28 @@ static void widget_edits(void)
    CHECK(test_settings.uints.widget_load_title_color == 0xabcdef);
    {
       static video_frame_info_t panel;
+      test_settings.uints.widget_playback_position = 3;
+      test_settings.uints.widget_playback_color = 0x112233;
+      menu_playback_placement_open(NULL, NULL, 0, 0, 0);
+      widget_action(MENU_ACTION_RIGHT, 0, 0, false);
+      CHECK(menu_widget_placement_preview(&panel) && panel.widget_playback_placing);
+      CHECK(panel.widget_playback_position == 6 && panel.widget_playback_color == 0x112233);
+      CHECK(!panel.widget_load_placing && !panel.video_st_flags);
+      widget_action(MENU_ACTION_DOWN, 0, 0, false);
+      for (i = 1; i <= 4; i++)
+      {
+         widget_action(MENU_ACTION_RIGHT, 0, 0, false);
+         CHECK(menu_widget_placement_preview(&panel) && panel.widget_preview_sample == i % 4);
+      }
+      widget_action(MENU_ACTION_NOOP, 620, 450, true);
+      widget_action(MENU_ACTION_NOOP, 620, 450, false);
+      CHECK(menu_widget_placement_preview(&panel) && panel.widget_playback_position == 8);
+      widget_action(MENU_ACTION_OK, 0, 0, false);
+      CHECK(test_settings.uints.widget_playback_position == 8);
+      menu_playback_placement_open(NULL, NULL, 0, 0, 0);
+      widget_action(MENU_ACTION_RIGHT, 0, 0, false);
+      widget_action(MENU_ACTION_CANCEL, 0, 0, false);
+      CHECK(test_settings.uints.widget_playback_position == 8);
       test_settings.uints.widget_status_position = 3;
       test_settings.uints.widget_stats_position = 1;
       menu_status_placement_open(NULL, NULL, 0, 0, 0);

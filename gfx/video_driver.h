@@ -769,7 +769,9 @@ typedef struct video_frame_info
    uint8_t widget_load_position;
    bool widget_notification_placing;
    uint8_t widget_notification_position;
+   uint8_t widget_playback_position;
    uint8_t widget_status_position;
+   bool widget_playback_placing;
    bool widget_status_placing;
    uint8_t widget_stats_position;
    bool widget_stats_placing;
@@ -779,6 +781,7 @@ typedef struct video_frame_info
    uint8_t widget_volume_height;
    uint8_t widget_volume_rounding;
    uint8_t widget_preview_sample;
+   uint32_t widget_playback_color;
    uint32_t widget_status_color;
    uint32_t widget_stats_color;
    uint32_t widget_load_title_color;

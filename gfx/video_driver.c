@@ -11853,6 +11853,7 @@ static void video_driver_build_info_base(video_frame_info_t *video_info)
 #ifdef HAVE_GFX_WIDGETS
    video_info->widget_volume_preview = false;
    video_info->widget_volume_placing = false;
+   video_info->widget_playback_placing = false;
    video_info->widget_status_placing = false;
    video_info->widget_stats_placing = false;
    video_info->widget_tracker_preview = false;
@@ -11877,6 +11878,9 @@ static void video_driver_build_info_base(video_frame_info_t *video_info)
       unsigned stack_pos = settings->uints.widget_notification_position;
       unsigned load_pos = settings->uints.widget_load_position;
       unsigned status = settings->uints.widget_status_position;
+      unsigned corner = settings->uints.widget_playback_position;
+      video_info->widget_playback_position = (uint8_t)(corner == 1 || corner == 6 || corner == 8 ? corner : 3);
+      video_info->widget_playback_color = settings->uints.widget_playback_color & 0xffffff;
       video_info->widget_status_position = (uint8_t)(status >= 1 && status <= 8 ? status : 3);
       video_info->widget_status_color = settings->uints.widget_status_color & 0xffffff;
       video_info->widget_load_position = (uint8_t)(load_pos >= 1 && load_pos <= 3 ? load_pos : 2);
