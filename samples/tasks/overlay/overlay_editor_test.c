@@ -861,7 +861,13 @@ bool overlay_editor_test(const char *dir)
          REQUIRE(input_overlay_v2_render_art(&cap, overlay_editor_art(added)));
          REQUIRE(!cap.pixels[0]);
          if (!strcmp(shapes[k], "pad-split"))
+         {
+            unsigned row, col;
             REQUIRE(!cap.pixels[64 * 128 + 64] && cap.pixels[24 * 128 + 64]);
+            for (row = 0; row < 128; row++)
+               for (col = 0; col < 128; col++)
+                  REQUIRE(cap.pixels[row * 128 + col] == cap.pixels[col * 128 + 127 - row]);
+         }
          else
             REQUIRE(cap.pixels[64 * 128 + 64]);
          free(cap.pixels);

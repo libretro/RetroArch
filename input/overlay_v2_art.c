@@ -1086,13 +1086,25 @@ static void overlay_art_cap(struct texture_image *image,
          float ink, alpha, fill;
          unsigned k;
          uint32_t pixel;
-         if (pad)
+         if (split)
+         {
+            /* Light each key in its own frame. Round the tip and blend
+             * the diagonal into the sides at a constant bevel width. */
+            float body = overlay_cap_box(hi - 0.94f, lo - 0.32f, 0.14f);
+            float tip = (sqrtf(lo*lo + 0.0064f) + 0.085f - hi) * 0.707107f;
+            float blend = overlay_cap_unit(1 - fabsf(body - tip) / 0.09f);
+            float depth;
+            edge = (body > tip ? body : tip) + 0.0225f*blend*blend;
+            depth = -edge / bevel;
+            light = 0;
+            tone = 0.12f + 0.13f*hi - 0.65f*lo*lo
+                  + 0.30f*overlay_cap_unit(1 - fabsf(depth - 0.84f)*1.6f);
+         }
+         else if (pad)
          {
             float arm = overlay_cap_box(hi - (fight ? 0.61f : gloss ? 0.82f : 0.94f),
                   lo - (fight ? 0.22f : 0.33f), classic ? 0.055f : 0.13f);
-            if (split && arm < lo + 0.12f - hi)
-               arm = lo + 0.12f - hi;
-            if (classic || split || soft)
+            if (classic || soft)
                edge = arm;
             if (square)
             {
