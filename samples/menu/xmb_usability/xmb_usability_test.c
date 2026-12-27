@@ -3258,7 +3258,7 @@ static void xmb_test_options_hint(xmb_handle_t *xmb, menu_rows_t *list)
    xmb->context_active = false;
    xmb->show_fullscreen_thumbnails = false;
    xmb->show_screensaver = false;
-   xmb->media.view.statusbars_hidden = false;
+   xmb->media.mailbox.views[gfx_media_read_slot(&xmb->media.mailbox.slots)].statusbars_hidden = false;
    xmb->action_bar_last_activity = 1000000;
    list->list[0].type = FILE_TYPE_RPL_ENTRY;
    CHECK(xmb_test_options_hint_alpha(xmb, list, 0, 1000000) == 1,
@@ -4874,9 +4874,9 @@ static void xmb_test_settings_backdrop(void)
    handle.context_active = true;
    xmb_draw_settings_backdrop(&handle, &video, NULL, display);
    handle.context_active = false;
-   handle.media.view.settings_preview = true;
+   handle.media.mailbox.views[gfx_media_read_slot(&handle.media.mailbox.slots)].settings_preview = true;
    xmb_draw_settings_backdrop(&handle, &video, NULL, display);
-   handle.media.view.settings_preview = false;
+   handle.media.mailbox.views[gfx_media_read_slot(&handle.media.mailbox.slots)].settings_preview = false;
    handle.tabs[0] = XMB_SYSTEM_TAB_MAIN;
    xmb_draw_settings_backdrop(&handle, &video, NULL, display);
    handle.categories_selection_ptr = 1;

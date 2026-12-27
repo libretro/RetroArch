@@ -3118,7 +3118,7 @@ int main(int argc,char **argv)
    if(failures)goto media_test_done;
 #ifdef TEST_MATERIALUI
    {
-      bool hidden = viewer->media.view.statusbars_hidden;
+      bool hidden = viewer->media.mailbox.views[gfx_media_read_slot(&viewer->media.mailbox.slots)].statusbars_hidden;
       if (getenv("MEDIA_TEST_SETTINGS"))
       {
          /* A context reset can discard the texture while Settings is open. */
@@ -3128,11 +3128,11 @@ int main(int argc,char **argv)
          CHECK("settings return requests unloaded browser media",
                viewer->browser_thumbnail->status != GFX_THUMBNAIL_STATUS_UNKNOWN);
       }
-      viewer->media.view.statusbars_hidden = false;
+      viewer->media.mailbox.views[gfx_media_read_slot(&viewer->media.mailbox.slots)].statusbars_hidden = false;
       materialui_render_fullscreen_thumbnails(viewer, disp_get_ptr(), NULL,
             VIDEO_SCALE_PACK(32, 0), 32, menu_st->selection_ptr);
       CHECK("a collapsed viewport keeps the movie viewer open", test_showing(viewer));
-      viewer->media.view.statusbars_hidden = hidden;
+      viewer->media.mailbox.views[gfx_media_read_slot(&viewer->media.mailbox.slots)].statusbars_hidden = hidden;
       if (!test_showing(viewer)) goto media_test_done;
    }
 #endif

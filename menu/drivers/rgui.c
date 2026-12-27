@@ -6740,15 +6740,15 @@ RGUI_NOINLINE static void rgui_media_subtitle_draw(rgui_t *rgui, unsigned dims)
       *next = '\0';
       line = next + 1;
    }
-   bottom = rgui->media.view.visible && !rgui->media.view.layout.top
-      ? rgui->media.view.layout.panel.y - 2
+   bottom = menu_media_view(&rgui->media)->visible && !menu_media_view(&rgui->media)->layout.top
+      ? menu_media_view(&rgui->media)->layout.panel.y - 2
       : (int)height - (int)rgui->font_height_stride;
    if (alignment >= 7)
       bottom = (count + 1) * rgui->font_height_stride;
    else if (alignment >= 4)
       bottom = (height + count * rgui->font_height_stride) / 2;
-   if (rgui->media.view.visible && rgui->media.view.layout.top)
-      bottom = MAX(bottom, rgui->media.view.layout.panel.y + rgui->media.view.layout.panel.h
+   if (menu_media_view(&rgui->media)->visible && menu_media_view(&rgui->media)->layout.top)
+      bottom = MAX(bottom, menu_media_view(&rgui->media)->layout.panel.y + menu_media_view(&rgui->media)->layout.panel.h
             + (int)((count + 1) * rgui->font_height_stride));
    for (i = 0; i < count; i++)
    {
@@ -6788,7 +6788,7 @@ RGUI_NOINLINE static void rgui_media_subtitle_draw(rgui_t *rgui, unsigned dims)
 static bool rgui_media_icon(rgui_t *rgui, unsigned dims, unsigned index,
       enum menu_media_icon icon, const char *label, uint16_t color)
 {
-   const gfx_media_view_t *view = &rgui->media.view;
+   const gfx_media_view_t *view = menu_media_view(&rgui->media);
    const gfx_media_rect_t *button = &view->layout.buttons[index];
    uint32_t *rows;
    int size = MIN(32, MIN(button->w,button->h));
@@ -6858,7 +6858,7 @@ static bool rgui_media_icon(rgui_t *rgui, unsigned dims, unsigned index,
 
 RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
 {
-   gfx_media_view_t *view = &rgui->media.view;
+   const gfx_media_view_t *view;
    gfx_media_rect_t bar;
    unsigned i, width = VIDEO_SCALE_W(dims);
    int64_t position;
@@ -6867,7 +6867,8 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
    size_t limit;
    const char *labels[10];
    char label[64];
-   gfx_media_controls_consume(&rgui->media.mailbox, view);
+   gfx_media_receive_slot(&rgui->media.mailbox.slots);
+   view = menu_media_view(&rgui->media);
    rgui_media_subtitle_draw(rgui, dims);
    if (!view->visible || !view->layout.unit) return;
    bar = view->layout.panel;
@@ -7631,8 +7632,8 @@ static void rgui_render(void *data, unsigned dims,
       rgui_media_draw(rgui, p_disp->framebuf_dims);
 
       /* Get thumbnail title */
-      if (!rgui->media.view.statusbars_hidden
-            && (rgui->media.view.external_image
+      if (!menu_media_view(&rgui->media)->statusbars_hidden
+            && (menu_media_view(&rgui->media)->external_image
                || gfx_thumbnail_get_label(menu_st->thumbnail_path_data, &thumbnail_title)
                || is_state_slot))
       {
@@ -7640,7 +7641,7 @@ static void rgui_render(void *data, unsigned dims,
          char *scratch = rgui->render_sublabel_buf;
          size_t capacity = MIN(sizeof(rgui->render_sublabel_buf), NAME_MAX_LENGTH);
          const char *text;
-         if (rgui->media.view.external_image)
+         if (menu_media_view(&rgui->media)->external_image)
             thumbnail_title = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_IMAGE);
          else if (is_state_slot)
          {

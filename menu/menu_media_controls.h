@@ -49,7 +49,6 @@ typedef struct menu_media_controls
    gfx_media_subtitle_t *subtitle; /* main thread */
    gfx_media_controls_t controls; /* main thread */
    gfx_media_mailbox_t mailbox;
-   gfx_media_view_t view; /* render thread */
    struct menu_media_label_cache labels;
    bool animate_buttons;
    int64_t button_time;
@@ -71,6 +70,13 @@ typedef struct menu_media_controls
    bool subtitle_seeking, context_reset; /* main thread */
    bool settings_open, settings_returning, settings_shaders; /* main thread */
 } menu_media_controls_t;
+
+/* Render thread only. The reader owns this slot until the next successful
+ * receive. A zero-initialized mailbox supplies an empty first view. */
+static INLINE const gfx_media_view_t *menu_media_view(const menu_media_controls_t *media)
+{
+   return &media->mailbox.views[gfx_media_read_slot(&media->mailbox.slots)];
+}
 
 bool menu_media_copy_image(menu_media_controls_t *media, struct rpdf *pdf,
       unsigned page, struct gfx_spread_reader *reader, bool clipboard,

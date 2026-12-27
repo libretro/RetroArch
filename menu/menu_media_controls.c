@@ -1069,9 +1069,9 @@ int menu_media_ass_draw(menu_media_controls_t *media, rsubtitle_ass_target_t *ta
    rsubtitle_srt_t *track = gfx_media_subtitle_acquire(&media->subtitle_mailbox, &time_us);
    int drawn;
    if (!track) return 0;
-   if (media->view.visible && media->view.layout.panel.h > 0)
+   if (menu_media_view(media)->visible && menu_media_view(media)->layout.panel.h > 0)
    {
-      const gfx_media_layout_t *layout = &media->view.layout;
+      const gfx_media_layout_t *layout = &menu_media_view(media)->layout;
       int pad = layout->unit / 4;
       int top = layout->top ? layout->panel.y + layout->panel.h + pad : 0;
       int bottom = layout->top ? 0 : target->height - layout->panel.y + pad;
@@ -1132,14 +1132,14 @@ static void menu_media_subtitle_draw(menu_media_controls_t *media,
       *next = '\0';
       line = next + 1;
    }
-   bottom = media->view.visible && !media->view.layout.top ? media->view.layout.panel.y - line_height / 2
+   bottom = menu_media_view(media)->visible && !menu_media_view(media)->layout.top ? menu_media_view(media)->layout.panel.y - line_height / 2
       : height - line_height;
    if (alignment >= 7)
       bottom = ((int)count + 1) * line_height;
    else if (alignment >= 4)
       bottom = (height + (int)count * line_height) / 2;
-   if (media->view.visible && media->view.layout.top)
-      bottom = MAX(bottom, media->view.layout.panel.y + media->view.layout.panel.h
+   if (menu_media_view(media)->visible && menu_media_view(media)->layout.top)
+      bottom = MAX(bottom, menu_media_view(media)->layout.panel.y + menu_media_view(media)->layout.panel.h
             + ((int)count + 1) * line_height);
    for (i = 0; i < count; i++)
    {
@@ -1177,9 +1177,9 @@ void menu_media_controls_frame(menu_media_controls_t *media, bool retained_pictu
    /* Keep the toolbar and zoom with the outgoing texture. The mailbox
     * replaces pending snapshots, so the first replacement frame gets
     * the latest layout without retaining any input callbacks. */
-   if (retained_picture && media->view.image)
+   if (retained_picture && menu_media_view(media)->image)
       return;
-   gfx_media_controls_consume(&media->mailbox, &media->view);
+   gfx_media_receive_slot(&media->mailbox.slots);
 }
 
 /* Keep localized labels inside the same bounds as their hit targets. */
@@ -1472,7 +1472,7 @@ static bool menu_media_draw_icon(menu_media_controls_t *media, gfx_display_t *di
       void *userdata, unsigned dims, const font_data_t *font, unsigned index,
       enum menu_media_icon icon, bool enabled, bool active, const char *label)
 {
-   const gfx_media_view_t *view = &media->view;
+   const gfx_media_view_t *view = menu_media_view(media);
    const gfx_media_rect_t *button = &view->layout.buttons[index];
    int size = MIN(button->w,button->h);
    int x = button->x + (button->w-size)/2;
@@ -1577,7 +1577,7 @@ static void menu_media_draw_counter(menu_media_controls_t *media,
       const font_data_t *font, unsigned dims, float scale, int64_t position)
 {
    struct menu_media_label_cache *cache = &media->labels;
-   const gfx_media_view_t *view = &media->view;
+   const gfx_media_view_t *view = menu_media_view(media);
    int64_t duration = view->playback.duration_us;
    int64_t tick = menu_media_time_tick(position, duration);
    int width = view->layout.clock.w;
@@ -1638,7 +1638,7 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
    int64_t position;
    float step = 0.0f;
    float scale;
-   view = &media->view;
+   view = menu_media_view(media);
    menu_media_subtitle_draw(media, display, userdata, dims, font);
    if (media->animate_buttons && view->visible && view->layout.unit)
    {

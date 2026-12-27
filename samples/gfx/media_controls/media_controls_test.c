@@ -732,7 +732,7 @@ static void menu_transport(void)
    menu_media_controls_draw(m, &test_display, NULL, VIDEO_SCALE_PACK(640,480), &font);
    drawing = false;
    /* Seven text buttons, playback time and the timeline hover time. */
-   CHECK(m->view.mouse_tip && quads >= 9 && captions == 9);
+   CHECK(menu_media_view(m)->mouse_tip && quads >= 9 && captions == 9);
    old_quads = quads;
    menu_media_controls_cancel(m);
    CHECK(!menu_media_controls_release(m, (unsigned)x, (unsigned)y, 1013));
@@ -1965,7 +1965,8 @@ static void audio_toolbar(bool shaders)
    CHECK(menu != NULL);
    if (menu)
    {
-      menu->view = view;
+      gfx_media_view_t *preview = &menu->mailbox.views[gfx_media_read_slot(&menu->mailbox.slots)];
+      *preview = view;
       menu->subtitle_view.discovering = true;
       memset(&font, 0, sizeof(font));
       font.size = 20.0f;
@@ -1979,30 +1980,30 @@ static void audio_toolbar(bool shaders)
          unsigned dims = VIDEO_SCALE_PACK(640, 480);
          test_counter = menu->labels.caption;
          counter_measures = 0;
-         menu->view.playback.duration_us = 60000000;
-         menu->view.dragging = false;
+         preview->playback.duration_us = 60000000;
+         preview->dragging = false;
          for (frame = 0; frame < 60; frame++)
          {
-            menu->view.playback.position_us = 2000000 + frame * 16000;
+            preview->playback.position_us = 2000000 + frame * 16000;
             menu_media_controls_draw(menu, &test_display, NULL, dims, &font);
          }
          CHECK(counter_measures == 1);
          CHECK(!strcmp(test_counter, "0:00:02 / 0:01:00 | A1 eng"));
-         menu->view.dragging = true;
-         menu->view.drag_us = 3000000;
+         preview->dragging = true;
+         preview->drag_us = 3000000;
          menu_media_controls_draw(menu, &test_display, NULL, dims, &font);
          CHECK(!strcmp(test_counter, "0:00:03 / 0:01:00 | A1 eng"));
-         strcpy(menu->view.audio_language, "fra");
+         strcpy(preview->audio_language, "fra");
          menu_media_controls_draw(menu, &test_display, NULL, dims, &font);
          CHECK(strstr(test_counter, "A1 fra") != NULL);
          test_generation++;
          menu_media_controls_draw(menu, &test_display, NULL, dims, &font);
          CHECK(counter_measures == 4);
-         menu->view.playback.duration_us = 500000;
-         menu->view.drag_us = 0;
+         preview->playback.duration_us = 500000;
+         preview->drag_us = 0;
          menu_media_controls_draw(menu, &test_display, NULL, dims, &font);
          CHECK(strstr(test_counter, "0:00:00.000 / 0:00:00.500") != NULL);
-         menu->view.drag_us = 1;
+         preview->drag_us = 1;
          menu_media_controls_draw(menu, &test_display, NULL, dims, &font);
          CHECK(strstr(test_counter, "0:00:00.001 / 0:00:00.500") != NULL);
          test_counter = NULL;
@@ -2259,7 +2260,7 @@ static void subtitles_without_transport(void)
    menu_media_controls_frame(media, false);
    menu_media_controls_draw(media, &test_display, NULL, VIDEO_SCALE_PACK(640, 480), &font);
    drawing = false;
-   CHECK(!media->view.visible && captions == before + 2);
+   CHECK(!menu_media_view(media)->visible && captions == before + 2);
    strcpy(view.text, "Styled sign");
    view.alignment = 9;
    view.argb = 0xff112233U;
@@ -2273,6 +2274,7 @@ static void subtitles_without_transport(void)
          "[Events]\nFormat: Start,End,Text\n"
          "Dialogue: 0:00:00.00,0:00:02.00,{\\an7\\pos(100,40)\\fs20\\c&HFF&}@\n"
          "Dialogue: 0:00:02.00,0:00:04.00,{\\an8}A";
+      gfx_media_view_t *preview = &media->mailbox.views[gfx_media_read_slot(&media->mailbox.slots)];
       int caption_y = -1;
       rsubtitle_ass_target_t target;
       char *input = (char*)malloc(sizeof(script));
@@ -2298,11 +2300,11 @@ static void subtitles_without_transport(void)
       gfx_media_subtitle_publish(&media->subtitle_mailbox, &view);
       rsubtitle_srt_free(view.ass);
       view.ass = NULL;
-      CHECK(gfx_media_preview_layout(&media->view.layout, 640, 480, 150, true));
-      media->view.visible = true;
+      CHECK(gfx_media_preview_layout(&preview->layout, 640, 480, 150, true));
+      preview->visible = true;
       CHECK(menu_media_ass_draw(media, &target));
-      CHECK(caption_y >= media->view.layout.panel.y + media->view.layout.panel.h);
-      media->view.visible = false;
+      CHECK(caption_y >= preview->layout.panel.y + preview->layout.panel.h);
+      preview->visible = false;
       CHECK(menu_media_ass_draw(media, &target));
       CHECK(caption_y == 24);
    }
@@ -3001,8 +3003,8 @@ static void picture_shaders(void)
          menu_media_controls_thumbnail(media, primary, secondary, true,
                640, 480, &mouse, 5500000);
          menu_media_controls_frame(media, false);
-         CHECK(media->view.visible && media->view.mouse_tip && media->view.hover == 2);
-         CHECK(menu_media_tip_label(&media->view, 2) == MENU_ENUM_LABEL_VALUE_MEDIA_MULTI_VIEW);
+         CHECK(menu_media_view(media)->visible && menu_media_view(media)->mouse_tip && menu_media_view(media)->hover == 2);
+         CHECK(menu_media_tip_label(menu_media_view(media), 2) == MENU_ENUM_LABEL_VALUE_MEDIA_MULTI_VIEW);
          mouse.pos = VIDEO_POS_PACK(0, 0);
          menu_media_controls_thumbnail(media, primary, secondary, true,
                640, 480, &mouse, 5500001);
@@ -3085,7 +3087,7 @@ static void statusbars(void)
    CHECK(!menu_media_controls_update(m, &target, 640, 480, NULL, 3000099));
    CHECK(menu_media_controls_update(m, &target, 640, 480, NULL, 3000100));
    menu_media_controls_frame(m, false);
-   CHECK(m->view.statusbars_hidden && !m->view.visible);
+   CHECK(menu_media_view(m)->statusbars_hidden && !menu_media_view(m)->visible);
    /* Image navigation must not wake hidden bars, with or without a
     * shader toolbar target. These keys still belong to file navigation. */
    for (kind = 0; kind < 2; kind++)
@@ -3161,13 +3163,18 @@ static void statusbars(void)
    m->controls.layout.button_count = 4;
    gfx_media_controls_publish(&m->controls, &m->mailbox);
    menu_media_controls_frame(m, false);
-   gfx_media_controls_publish(NULL, &m->mailbox);
-   menu_media_controls_frame(m, true);
-   CHECK(m->view.image && m->view.visible && m->view.layout.button_count == 4);
+   {
+      const gfx_media_view_t *held = menu_media_view(m);
+      CHECK(held == &m->mailbox.views[gfx_media_read_slot(&m->mailbox.slots)]);
+      gfx_media_controls_publish(NULL, &m->mailbox);
+      menu_media_controls_frame(m, true);
+      CHECK(menu_media_view(m) == held);
+      CHECK(held->image && held->visible && held->layout.button_count == 4);
+   }
    m->controls.layout.button_count = 3;
    gfx_media_controls_publish(&m->controls, &m->mailbox);
    menu_media_controls_frame(m, false);
-   CHECK(m->view.image && m->view.layout.button_count == 3);
+   CHECK(menu_media_view(m)->image && menu_media_view(m)->layout.button_count == 3);
    menu_media_controls_cancel(m);
    /* Movies and music use the same policy even while paused. */
    for (kind = 0; kind < 2; kind++)
@@ -3187,7 +3194,7 @@ static void statusbars(void)
       menu_media_controls_update(m, &target, 640, 480, NULL, 103000000);
       CHECK(m->controls.statusbars_hidden && m->controls.visible);
       menu_media_controls_frame(m, false);
-      CHECK(m->view.statusbars_hidden && m->view.playback.paused);
+      CHECK(menu_media_view(m)->statusbars_hidden && menu_media_view(m)->playback.paused);
       /* Movie/music transport navigation keeps its normal wake behavior. */
       menu_media_controls_action(m, MENU_ACTION_RIGHT, 103000001);
       menu_media_controls_update(m, &target, 640, 480, NULL, 103000001);

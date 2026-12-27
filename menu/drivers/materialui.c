@@ -3168,7 +3168,7 @@ static const char *materialui_header_title(const materialui_handle_t *mui)
 {
    if (!(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS))
       return mui->popup.rows ? mui->popup.title : mui->menu_title;
-   if (mui->media.view.external_image)
+   if (menu_media_view(&mui->media)->external_image)
       return msg_hash_to_str(MENU_ENUM_LABEL_VALUE_IMAGE);
    return *mui->browser_path ? materialui_browser_name(mui) : mui->fullscreen_thumbnail_label;
 }
@@ -12686,7 +12686,8 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
    int startup_token = menu_driver_media_startup_token();
    /* Gallery padding separates framed artwork. Standalone media can
     * use the entire area below the viewer header. */
-   unsigned margin = (*mui->browser_path || mui->media.view.statusbars_hidden)
+   const gfx_media_view_t *media_view = menu_media_view(&mui->media);
+   unsigned margin = (*mui->browser_path || media_view->statusbars_hidden)
          ? 0 : mui->margin;
    bool viewer_open = (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS) != 0;
    bool still_open = viewer_open && *mui->browser_path
@@ -12694,7 +12695,7 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
          && !image_type_is_movie(mui->browser_name_type);
    /* Overlay the viewer header so revealing it cannot resize or
     * reposition the image, including while paging between files. */
-   if (*mui->browser_path || mui->media.view.statusbars_hidden)
+   if (*mui->browser_path || media_view->statusbars_hidden)
       header_height = 0;
    if (startup_token
          && (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
@@ -12736,9 +12737,9 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
             video_dims, video_dims, backdrop, NULL);
 
       /* Get dimensions of list view */
-      view_width  = (int)video_width - (mui->media.view.statusbars_hidden
+      view_width  = (int)video_width - (media_view->statusbars_hidden
             ? 0 : (int)VIDEO_SCALE_W(materialui_visible_nav_dims(mui)));
-      view_height = (int)video_height - (mui->media.view.statusbars_hidden
+      view_height = (int)video_height - (media_view->statusbars_hidden
             ? 0 : (int)VIDEO_SCALE_H(materialui_visible_nav_dims(mui))) - (int)header_height;
 
       /* Sanity check: Return immediately if this is a view
@@ -12908,7 +12909,7 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
       if (show_primary_thumbnail)
       {
          /* Background */
-         if (!*mui->browser_path && !mui->media.view.statusbars_hidden)
+         if (!*mui->browser_path && !media_view->statusbars_hidden)
             gfx_display_draw_quad(
                   p_disp,
                   userdata,
@@ -12928,12 +12929,12 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
 
          /* Thumbnail */
          if (still_open)
-            menu_media_draw_thumbnail(&mui->media.view, true, userdata, video_dims, primary_thumbnail,
+            menu_media_draw_thumbnail(media_view, true, userdata, video_dims, primary_thumbnail,
                   primary_thumbnail_x, primary_thumbnail_y,
                   VIDEO_SCALE_PACK((unsigned)thumbnail_box_width, (unsigned)thumbnail_box_height),
                    1.0f, NULL);
          else
-            menu_media_draw_thumbnail(&mui->media.view, false, userdata,
+            menu_media_draw_thumbnail(media_view, false, userdata,
                   video_dims,
                   primary_thumbnail,
                   primary_thumbnail_x,
@@ -12948,7 +12949,7 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
       if (show_secondary_thumbnail)
       {
          /* Background */
-         if (!*mui->browser_path && !mui->media.view.statusbars_hidden)
+         if (!*mui->browser_path && !media_view->statusbars_hidden)
             gfx_display_draw_quad(
                   p_disp,
                   userdata,
@@ -12967,7 +12968,7 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
                   NULL);
 
          /* Thumbnail */
-         menu_media_draw_thumbnail(&mui->media.view, false, userdata,
+         menu_media_draw_thumbnail(media_view, false, userdata,
                video_dims,
                secondary_thumbnail,
                secondary_thumbnail_x,
@@ -13300,7 +13301,7 @@ static void materialui_draw_media_timeline(void *driver, gfx_display_t *disp,
 static void materialui_draw_media_tip(materialui_handle_t *mui,
       gfx_display_t *disp, video_frame_info_t *info)
 {
-   const gfx_media_view_t *view = &mui->media.view;
+   const gfx_media_view_t *view = menu_media_view(&mui->media);
    const font_data_t *font = mui->font_data.hint.font;
    enum msg_hash_enums label;
    const char *text;
@@ -13387,7 +13388,7 @@ static bool materialui_draw_media_button(void *driver, gfx_display_t *disp,
       bool primary, bool paused, bool focused, bool enabled)
 {
    materialui_handle_t *mui = (materialui_handle_t*)driver;
-   const gfx_media_view_t *view = &mui->media.view;
+   const gfx_media_view_t *view = menu_media_view(&mui->media);
    unsigned index = (unsigned)(button - view->layout.buttons);
    bool selected = focused && view->row_focus && view->focus == index;
    bool pressed = enabled && view->button_pressed && view->hover == (int)index;
@@ -13771,7 +13772,7 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
    {
       uintptr_t tex_list[MUI_FRAME_TEXTURE_COUNT];
       uintptr_t tex_bg = libretro_running ? 0 : GFX_SURFACE_HANDLE(mui->textures.bg);
-      bool show_bars = !mui->media.view.statusbars_hidden;
+      bool show_bars = !menu_media_view(&mui->media)->statusbars_hidden;
       unsigned nav_dims = show_bars ? materialui_visible_nav_dims(mui) : 0;
 
       /* Unset navigation tabs also index slot zero (the pointer). */
@@ -13957,20 +13958,20 @@ draw_viewer:
     *   of text */
    materialui_render_fullscreen_thumbnails(mui, p_disp, userdata,
          video_info->dims, header_height, selection);
-   if (!mui->media.view.visible || mui->media.view.image ||
-         !mui->media.view.playback.seekable || mui->media.view.playback.duration_us <= 0)
+   if (!menu_media_view(&mui->media)->visible || menu_media_view(&mui->media)->image ||
+         !menu_media_view(&mui->media)->playback.seekable || menu_media_view(&mui->media)->playback.duration_us <= 0)
       mui->scrub_progress = 0.0f;
-   if (mui->media_button_count && (!mui->media.view.visible ||
-         mui->media_button_count != GFX_MEDIA_COUNT(mui->media.view.layout)))
+   if (mui->media_button_count && (!menu_media_view(&mui->media)->visible ||
+         mui->media_button_count != GFX_MEDIA_COUNT(menu_media_view(&mui->media)->layout)))
       memset(mui->media_buttons, 0, sizeof(mui->media_buttons));
-   mui->media_button_count = mui->media.view.visible
-         ? GFX_MEDIA_COUNT(mui->media.view.layout) : 0;
+   mui->media_button_count = menu_media_view(&mui->media)->visible
+         ? GFX_MEDIA_COUNT(menu_media_view(&mui->media)->layout) : 0;
    menu_media_controls_draw_custom(&mui->media, p_disp, userdata,
          video_info->dims, mui->font_data.hint.font,
          materialui_draw_media_button,
          materialui_draw_media_timeline, mui);
    materialui_draw_media_tip(mui,p_disp,video_info);
-   if (mui->media.view.settings_preview)
+   if (menu_media_view(&mui->media)->settings_preview)
    {
       unsigned column = materialui_settings_preview_width(mui, video_width);
       unsigned height = materialui_list_view_height(mui, video_height, header_height);
@@ -14011,7 +14012,7 @@ draw_viewer:
    }
 
    /* Draw title + system bar */
-   if (mui->media.view.statusbars_hidden && mui->artwork_position_until
+   if (menu_media_view(&mui->media)->statusbars_hidden && mui->artwork_position_until
          && *mui->entry_index_str)
    {
       if (menu_driver_get_current_time() >= mui->artwork_position_until)

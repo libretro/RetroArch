@@ -1294,7 +1294,7 @@ int main(int argc, char *argv[])
       ozone->footer_labels.more.width = 80;
       ozone->more_count = 1;
       ozone->more_open = false;
-      ozone->media.view.statusbars_hidden = true;
+      ozone->media.mailbox.views[gfx_media_read_slot(&ozone->media.mailbox.slots)].statusbars_hidden = true;
       ozone->flags2 |= OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS
             | OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS;
       menu_st->input_state.pointer.y_accel = 3.0f;

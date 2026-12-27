@@ -13138,7 +13138,7 @@ static bool pix16_media_frame(pix16_t *pix, video_frame_info_t *info,
       video->current_video->set_viewport(video->data, dims, true, false);
    gfx_display_blend_begin(display->dispctx, info->userdata);
    pix16_media_quad(display, info->userdata, dims, 0, h, 0.0f);
-   bars = !pix->media.view.statusbars_hidden;
+   bars = !menu_media_view(&pix->media)->statusbars_hidden;
    bar = bars ? h / 20 : 0;
    if (view->available && view->texture)
    {
@@ -13146,7 +13146,7 @@ static bool pix16_media_frame(pix16_t *pix, video_frame_info_t *info,
       image.texture = view->texture; image.dims = view->dims;
       image.flags = view->flags; image.alpha = 1.0f;
       retro_atomic_store_release_int(&image.status, GFX_THUMBNAIL_STATUS_AVAILABLE);
-      menu_media_draw_thumbnail(&pix->media.view, false, info->userdata, dims, &image, 0, (float)bar,
+      menu_media_draw_thumbnail(menu_media_view(&pix->media), false, info->userdata, dims, &image, 0, (float)bar,
             VIDEO_SCALE_PACK(w, h - 2 * bar), 1.0f, NULL);
       menu_driver_media_startup_ready(menu_driver_media_startup_token());
    }
@@ -13159,7 +13159,7 @@ static bool pix16_media_frame(pix16_t *pix, video_frame_info_t *info,
       pix16_media_quad(display, info->userdata, dims, 0, bar, 0.12f);
       pix16_media_quad(display, info->userdata, dims, (int)(h - bar), bar, 0.12f);
       if (font)
-         gfx_display_draw_text(font, pix->media.view.external_image
+         gfx_display_draw_text(font, menu_media_view(&pix->media)->external_image
                ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_IMAGE) : view->title,
                (float)bar, bar * 0.8f, dims, 0xffffffffU,
                TEXT_ALIGN_LEFT, bar * 0.65f / font->size,

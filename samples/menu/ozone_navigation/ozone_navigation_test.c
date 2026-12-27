@@ -2406,10 +2406,10 @@ static void check_sidebar_artwork(ozone_handle_t *ozone)
       CHECK(ozone->media.artwork == thumb
             && (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS),
             "open only the selected sidebar image");
-      ozone->media.view.statusbars_hidden = false;
+      ozone->media.mailbox.views[gfx_media_read_slot(&ozone->media.mailbox.slots)].statusbars_hidden = false;
       CHECK(ozone_get_artwork_coverage(ozone, 800, 600) == OZONE_COVERS_LIST,
             "opaque artwork covers the playlist");
-      ozone->media.view.statusbars_hidden = true;
+      ozone->media.mailbox.views[gfx_media_read_slot(&ozone->media.mailbox.slots)].statusbars_hidden = true;
       CHECK(ozone_get_artwork_coverage(ozone, 800, 600) == OZONE_COVERS_SCREEN,
             "hidden bars let opaque artwork replace both menu backgrounds");
       ozone->animations.fullscreen_thumbnail_alpha = 0.99f;
@@ -2418,7 +2418,7 @@ static void check_sidebar_artwork(ozone_handle_t *ozone)
       ozone->animations.fullscreen_thumbnail_alpha = 1.0f;
       CHECK(ozone_get_artwork_coverage(ozone, 800, 0) == OZONE_COVERS_NONE,
             "invalid viewer dimensions keep the underlying list");
-      ozone->media.view.statusbars_hidden = false;
+      ozone->media.mailbox.views[gfx_media_read_slot(&ozone->media.mailbox.slots)].statusbars_hidden = false;
       ozone->footer_labels.random_select.show = true;
       ozone->footer_labels.metadata_override.show = true;
       ozone->footer_labels.cycle_thumbnails.show = true;

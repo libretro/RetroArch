@@ -67,7 +67,7 @@ static bool media_test_audio_tracks(menu_media_controls_t *media,
       printf("audio selector pass %u: old=%d new=%d position=%ld/%ld paused=%u seeking=%u failed=%u view=%u/%u\n",
             pass, previous, media->controls.target.audio_track_index, (long)before.position_us,
             (long)after.position_us, after.paused, after.seeking, after.seek_failed,
-            media->view.audio_tracks, media->view.audio_track_number);
+            menu_media_view(media)->audio_tracks, menu_media_view(media)->audio_track_number);
       if (getenv("MEDIA_TEST_GPU") && getenv("MEDIA_TEST_CAPTURE_DIR"))
       {
          uint32_t hash;
@@ -78,13 +78,13 @@ static bool media_test_audio_tracks(menu_media_controls_t *media,
             || before.position_us != after.position_us
             || media->controls.target.audio_track_index < 0
             || media->controls.target.audio_track_index == previous
-            || !media->view.audio_tracks || !media->view.audio_track_number)
+            || !menu_media_view(media)->audio_tracks || !menu_media_view(media)->audio_track_number)
          return media_audio_failure(__LINE__);
       for (i = 0; i < target.audio_track_count; i++)
          if (target.audio_tracks[i].info.index == media->controls.target.audio_track_index)
             break;
-      if (i == target.audio_track_count || media->view.audio_track_number != i + 1
-            || strcmp(media->view.audio_language, target.audio_tracks[i].language))
+      if (i == target.audio_track_count || menu_media_view(media)->audio_track_number != i + 1
+            || strcmp(menu_media_view(media)->audio_language, target.audio_tracks[i].language))
          return media_audio_failure(__LINE__);
    }
    return true;
