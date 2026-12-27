@@ -4324,6 +4324,8 @@ static bool input_remote_init_network(input_remote_t *handle,
 {
    int fd;
    struct addrinfo *res  = NULL;
+   if (!port || port > 65535u - user)
+      return false;
    port                  = port + user;
 
    if (!network_init())
@@ -4334,18 +4336,18 @@ static bool input_remote_init_network(input_remote_t *handle,
 
    if ((fd = socket_init((void**)&res, port, NULL, SOCKET_TYPE_DATAGRAM, AF_INET)) >= 0)
    {
-      handle->net_fd[user] = fd;
-      handle->port[user]   = port;
-
-      if (socket_nonblock(handle->net_fd[user]))
+      if (socket_nonblock(fd))
       {
-         if (socket_bind(handle->net_fd[user], res))
+         if (socket_bind(fd, res))
          {
+            handle->net_fd[user] = fd;
+            handle->port[user]   = port;
             freeaddrinfo_retro(res);
             return true;
          }
          RARCH_ERR("%s\n", msg_hash_to_str(MSG_FAILED_TO_BIND_SOCKET));
       }
+      socket_close(fd);
    }
 
    if (res)
@@ -4356,8 +4358,11 @@ static bool input_remote_init_network(input_remote_t *handle,
 void input_remote_free(input_remote_t *handle, unsigned max_users)
 {
    int user;
-   for (user = 0; user < (int)max_users; user ++)
-      socket_close(handle->net_fd[user]);
+   (void)max_users;
+   /* The active user count can change while sockets are open. */
+   for (user = 0; user < MAX_USERS; user++)
+      if (handle->port[user])
+         socket_close(handle->net_fd[user]);
    free(handle);
 }
 
@@ -4372,9 +4377,10 @@ static input_remote_t *input_remote_new(
    if (!handle)
       return NULL;
 
-   for (user = 0; user < (int)max_users; user++)
-   {
+   for (user = 0; user < MAX_USERS; user++)
       handle->net_fd[user] = -1;
+   for (user = 0; user < MAX_USERS && user < (int)max_users; user++)
+   {
       if (settings->bools.network_remote_enable_user[user])
          if (!input_remote_init_network(handle, port, user))
          {
@@ -4426,6 +4432,64 @@ input_remote_t *input_driver_init_remote(
          settings->uints.network_remote_base_port,
          num_active_users);
 }
+
+#ifdef HAVE_REMOTE_RETROPAD
+/* Change just one listener. Other players keep their held controls
+ * and their first-sender locks. Publish the setting only after bind. */
+bool input_remote_pad_toggle_player(unsigned user)
+{
+   settings_t *settings = config_get_ptr();
+   input_driver_state_t *st = &input_driver_st;
+   input_remote_t *remote = st->remote;
+   unsigned i;
+   bool enable;
+
+   if (user >= MAX_USERS || user >= settings->uints.input_max_users)
+      return false;
+   enable = !remote || !remote->port[user];
+   if (enable)
+   {
+      unsigned port = settings->uints.network_remote_base_port;
+      if (!port || port > 65535u - user)
+         return false;
+      if (!remote && !(remote = input_remote_new(settings, port, 0)))
+         return false;
+      if (!input_remote_init_network(remote, port, user))
+      {
+         if (!st->remote)
+            free(remote);
+         return false;
+      }
+      st->remote = remote;
+      /* Previously disabled players must not silently open next launch. */
+      if (!settings->bools.network_remote_enable)
+         memset(settings->bools.network_remote_enable_user, 0,
+               sizeof(settings->bools.network_remote_enable_user));
+   }
+   else
+   {
+      socket_close(remote->net_fd[user]);
+      remote->net_fd[user] = -1;
+      remote->port[user] = 0;
+      remote->heard[user] = remote->sender_known[user] = false;
+      remote->last[user] = 0;
+   }
+   st->remote_st_ptr.buttons[user] = 0;
+   for (i = 0; i < 4; i++)
+      st->remote_st_ptr.analog[i][user] = 0;
+   configuration_set_bool(settings, settings->bools.network_remote_enable_user[user], enable);
+   for (i = 0; i < MAX_USERS; i++)
+      if (remote->port[i])
+         break;
+   configuration_set_bool(settings, settings->bools.network_remote_enable, i < MAX_USERS);
+   if (i == MAX_USERS)
+   {
+      free(remote);
+      st->remote = NULL;
+   }
+   return true;
+}
+#endif
 
 bool input_remote_info(unsigned user, unsigned *port,
       uint32_t *address, bool *heard)
@@ -15141,9 +15205,11 @@ static const char *input_overlay_path(bool want_osk)
    core_info_t  *core_info                            = NULL;
    const char   *content_path                         = path_get(RARCH_PATH_CONTENT);
 
+#ifdef HAVE_REMOTE_RETROPAD
    if (input_remote_pad_active())
-      return *settings->paths.path_overlay
-         ? settings->paths.path_overlay : OVERLAY_V2_BUILTIN_PATH;
+      return *settings->paths.remote_pad_overlay
+         ? settings->paths.remote_pad_overlay : OVERLAY_V2_BUILTIN_PATH;
+#endif
    if (want_osk)
       return settings->paths.path_osk_overlay;
    /* If the option is set to turn this off, just return default */
@@ -15316,6 +15382,24 @@ bool input_remote_pad_start(const char *target)
 {
    if (remote_pad_active || !remote_pad_open(&remote_pad, target))
       return false;
+   {
+      settings_t *settings = config_get_ptr();
+      char (*recent)[32]   = settings->arrays.remote_pad_recent;
+      char address[32];
+      unsigned i;
+      uint32_t ip = ntohl(remote_pad.target.sin_addr.s_addr);
+      snprintf(address, sizeof(address), "%u.%u.%u.%u:%u",
+            (unsigned)(ip >> 24), (unsigned)(ip >> 16) & 255,
+            (unsigned)(ip >> 8) & 255, (unsigned)ip & 255,
+            (unsigned)ntohs(remote_pad.target.sin_port));
+      for (i = 0; i < ARRAY_SIZE(settings->arrays.remote_pad_recent) - 1; i++)
+         if (string_is_equal(address, recent[i]))
+            break;
+      if (i)
+         memmove(recent + 1, recent, i * sizeof(*recent));
+      configuration_set_string(settings, recent[0], address);
+      menu_driver_request_entries_refresh();
+   }
    remote_pad_active   = true;
    remote_pad_entering = true;
    return true;

@@ -174,6 +174,19 @@ void menu_qr_request_paste(bool camera)
       retro_atomic_cas_int(&qr_pending, 0, camera ? QR_CAMERA : QR_PASTE);
 }
 
+/* Let an address prompt take over as soon as the camera is unavailable
+ * or times out. A result awaiting consumption still owns the session. */
+bool menu_qr_scan_pending(void)
+{
+   bool pending;
+   if (!retro_atomic_cas_int(&qr_busy, 0, 1))
+      return true;
+   pending = session.until || session.decoded
+      || retro_atomic_load_acquire_int(&qr_pending) == QR_CAMERA;
+   retro_atomic_store_release_int(&qr_busy, 0);
+   return pending;
+}
+
 void menu_qr_request_copy_image(void)
 {
    if (menu_qr_active())

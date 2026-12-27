@@ -18,6 +18,7 @@ bool menu_qr_open(size_t (*write_text)(char *, size_t, void *), void *ctx);
 void menu_qr_close(void);
 bool menu_qr_consume(void (*receive)(char *, void *), void *ctx);
 void menu_qr_request_paste(bool camera);
+bool menu_qr_scan_pending(void);
 void menu_qr_request_copy_image(void);
 void menu_qr_draw(struct video_frame_info *info);
 

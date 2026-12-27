@@ -67,6 +67,7 @@
 #include "../../core.h"
 #include "../../configuration.h"
 #include "../../input/overlay_v2_builtin.h"
+#include "../../input/overlay_editor.h"
 #include "../../core_info.h"
 #include "../../core_session.h"
 #include "../../audio/audio_driver.h"
@@ -381,6 +382,12 @@ static enum msg_hash_enums action_ok_dl_to_enum(unsigned lbl)
          return MENU_ENUM_LABEL_DEFERRED_INPUT_SENSOR_SETTINGS_LIST;
       case ACTION_OK_DL_NETPLAY_REQUEST_DEVICES_LIST:
          return MENU_ENUM_LABEL_DEFERRED_NETPLAY_REQUEST_DEVICES_LIST;
+      case ACTION_OK_DL_REMOTE_PAD_MENU:
+         return MSG_REMOTE_PAD_MENU;
+      case ACTION_OK_DL_REMOTE_PAD_LAYOUT:
+         return MSG_REMOTE_PAD_LAYOUT;
+      case ACTION_OK_DL_REMOTE_PAD_RECEIVE:
+         return MSG_REMOTE_PAD_RECEIVE;
       case ACTION_OK_DL_NETWORK_REMOTE_USERS_LIST:
          return MENU_ENUM_LABEL_DEFERRED_NETWORK_REMOTE_USERS_LIST;
       case ACTION_OK_DL_LATENCY_SETTINGS_LIST:
@@ -835,7 +842,12 @@ int generic_action_ok_displaylist_push(
 #ifdef HAVE_OVERLAY
    if (action_type == ACTION_OK_DL_OVERLAY_EDITOR_LIST ||
          action_type == ACTION_OK_DL_OVERLAY_PARAMETERS_LIST)
+   {
+#ifdef HAVE_REMOTE_RETROPAD
+      overlay_editor_remote(string_is_equal(label, "remote_pad_editor"));
+#endif
       menu_st->overlay_canvas_pending = action_type == ACTION_OK_DL_OVERLAY_EDITOR_LIST;
+   }
 #endif
    switch (action_type)
    {
@@ -2098,6 +2110,9 @@ int generic_action_ok_displaylist_push(
       case ACTION_OK_DL_INPUT_HAPTIC_FEEDBACK_SETTINGS_LIST:
       case ACTION_OK_DL_INPUT_SENSOR_SETTINGS_LIST:
       case ACTION_OK_DL_NETPLAY_REQUEST_DEVICES_LIST:
+      case ACTION_OK_DL_REMOTE_PAD_MENU:
+      case ACTION_OK_DL_REMOTE_PAD_LAYOUT:
+      case ACTION_OK_DL_REMOTE_PAD_RECEIVE:
       case ACTION_OK_DL_NETWORK_REMOTE_USERS_LIST:
       case ACTION_OK_DL_LATENCY_SETTINGS_LIST:
       case ACTION_OK_DL_DRIVER_SETTINGS_LIST:
@@ -2311,6 +2326,9 @@ static const ok_dl_map_t ok_dl_map[] = {
    { MENU_ENUM_LABEL_INPUT_SENSOR_SETTINGS, ACTION_OK_DL_INPUT_SENSOR_SETTINGS_LIST },
 #ifdef HAVE_NETWORKING
    { MENU_ENUM_LABEL_NETPLAY_REQUEST_DEVICES, ACTION_OK_DL_NETPLAY_REQUEST_DEVICES_LIST },
+   { MENU_ENUM_LABEL_START_NET_RETROPAD, ACTION_OK_DL_REMOTE_PAD_MENU },
+   { MSG_REMOTE_PAD_LAYOUT, ACTION_OK_DL_REMOTE_PAD_LAYOUT },
+   { MSG_REMOTE_PAD_RECEIVE, ACTION_OK_DL_REMOTE_PAD_RECEIVE },
    { MENU_ENUM_LABEL_NETWORK_REMOTE_USERS, ACTION_OK_DL_NETWORK_REMOTE_USERS_LIST },
 #endif
    { MENU_ENUM_LABEL_DRIVER_SETTINGS, ACTION_OK_DL_DRIVER_SETTINGS_LIST },
@@ -5241,29 +5259,83 @@ static int action_ok_load_core_deferred(const char *path,
 }
 
 #ifdef HAVE_REMOTE_RETROPAD
-static void remote_pad_address_cb(void *userdata, const char *line)
+static int action_ok_remote_pad_address(const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx)
 {
-   if (line && *line && !input_remote_pad_start(line))
-   {
-      const char *msg = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETWORK_ERROR);
-      runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
-            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
-   }
-   menu_input_dialog_end();
+   return menu_remote_pad_prompt(NULL) ? 0 : -1;
 }
 
-static int action_ok_start_net_retropad(const char *path,
-      const char *label, unsigned type, size_t idx, size_t entry_idx)
+static void remote_pad_network_error(void)
 {
-   menu_input_ctx_line_t line = {0};
-   static char prompt[256];
-   snprintf(prompt, sizeof(prompt), "%s (IPv4[:55400])",
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_START_NET_RETROPAD));
-   line.label         = prompt;
-   line.label_setting = "no_setting";
-   line.cb            = remote_pad_address_cb;
-   return menu_input_dialog_start(&line) ? 0 : -1;
+   const char *msg = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETWORK_ERROR);
+   runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
 }
+
+static int action_ok_remote_pad_recent(const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx)
+{
+   settings_t *settings = config_get_ptr();
+   if (entry_idx < ARRAY_SIZE(settings->arrays.remote_pad_recent)
+         && !input_remote_pad_start(settings->arrays.remote_pad_recent[entry_idx]))
+      remote_pad_network_error();
+   return 0;
+}
+
+static int action_ok_remote_pad_forget(const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx)
+{
+   settings_t *settings = config_get_ptr();
+   memset(settings->arrays.remote_pad_recent, 0, sizeof(settings->arrays.remote_pad_recent));
+   settings->flags |= SETTINGS_FLG_MODIFIED;
+   menu_driver_request_entries_refresh();
+   return 0;
+}
+
+static int action_ok_remote_pad_player(const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx)
+{
+   if (!input_remote_pad_toggle_player((unsigned)entry_idx))
+      remote_pad_network_error();
+   menu_driver_request_entries_refresh();
+   return 0;
+}
+
+#ifdef HAVE_OVERLAY
+static int action_ok_remote_pad_layout(const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx)
+{
+   settings_t *settings = config_get_ptr();
+   if (entry_idx <= ARRAY_SIZE(overlay_builtin_pads))
+   {
+      struct menu_state *menu_st = menu_state_get_ptr();
+      const char *preset = entry_idx ? overlay_builtin_pads[entry_idx - 1].path
+         : settings->paths.path_overlay;
+      configuration_set_string(settings, settings->paths.remote_pad_overlay, preset);
+      menu_entries_pop_stack(&menu_st->selection_ptr, 0, true);
+      menu_driver_request_entries_refresh();
+   }
+   return 0;
+}
+#endif
+
+#ifdef HAVE_RQR
+static int action_ok_remote_pad_scan(const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx)
+{
+   if (!menu_remote_pad_qr(NULL))
+      menu_remote_pad_prompt(NULL);
+   return 0;
+}
+
+static int action_ok_remote_pad_show(const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx)
+{
+   if (!menu_remote_pad_qr(label))
+      remote_pad_network_error();
+   return 0;
+}
+#endif
 #endif
 
 DEFAULT_ACTION_OK_START_BUILTIN_CORE(action_ok_start_video_processor_core, CORE_TYPE_VIDEO_PROCESSOR)
@@ -10732,7 +10804,18 @@ static int menu_cbs_init_bind_ok_compare_label(menu_file_list_cbs_t *cbs,
          {MENU_ENUM_LABEL_CORE_LIST_UNLOAD,                    action_ok_unload_core},
          {MENU_ENUM_LABEL_START_CORE,                          action_ok_start_core},
 #ifdef HAVE_REMOTE_RETROPAD
-         {MENU_ENUM_LABEL_START_NET_RETROPAD,                  action_ok_start_net_retropad},
+         {MSG_REMOTE_PAD_ADDRESS, action_ok_remote_pad_address},
+         {MSG_REMOTE_PAD_RECENT,  action_ok_remote_pad_recent},
+         {MSG_REMOTE_PAD_FORGET,  action_ok_remote_pad_forget},
+         {MSG_REMOTE_PAD_ENABLE,  action_ok_remote_pad_player},
+         {MSG_REMOTE_PAD_DISABLE, action_ok_remote_pad_player},
+#ifdef HAVE_OVERLAY
+         {MSG_REMOTE_PAD_CURRENT, action_ok_remote_pad_layout},
+#endif
+#ifdef HAVE_RQR
+         {MSG_REMOTE_PAD_SCAN, action_ok_remote_pad_scan},
+         {MSG_REMOTE_PAD_SHOW, action_ok_remote_pad_show},
+#endif
 #endif
          {MENU_ENUM_LABEL_START_VIDEO_PROCESSOR,               action_ok_start_video_processor_core},
          {MENU_ENUM_LABEL_OPEN_ARCHIVE_DETECT_CORE,            action_ok_open_archive_detect_core},

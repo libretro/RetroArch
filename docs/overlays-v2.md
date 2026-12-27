@@ -351,8 +351,13 @@ Set `overlay0_display = "secondary"` to request secondary-display presentation f
 
 ## Remote RetroPad
 
-On the receiving device, enable Network RetroPad and the player you want to control. On the sending device, with no content running, choose **Main Menu → Start Remote RetroPad**. Enter the receiver's IPv4 address, for example `192.168.1.20`. The default UDP port is 55400. Append a port to select a different listening player, for example `192.168.1.20:55401` for player two with the default base port.
+With no content running, open **Main Menu → Start Remote RetroPad** on both devices.
 
-The sender uses the selected on-screen overlay even when gameplay overlays are disabled. An empty preset selects the built-in Neo RetroPad. Use **Edit Overlay** to customize the controls before starting. Keep a Menu Toggle button on touch-only layouts. Touch, mouse clicks and mapped player-one controls send RetroPad buttons and both sticks. Menu Toggle, the quit hotkey or loss of focus ends the session and sends releases.
+1. On the receiver, choose **Connect a Remote Controller** and enable a player. This opens its UDP port immediately. Use a trusted network because anyone who can reach the port can send input. Disable the player here to close its port.
+2. Select the receiver address on the same network as the controller to show its QR code. On the controller, choose **Scan Receiver QR Code**, check the address and submit it. A QR code carries only an address and port.
+3. For manual setup, choose **Enter Receiver Address**. Enter an IPv4 address such as `192.168.1.20` for the default port 55400 or include the port shown for that player, for example `192.168.1.20:55401`. If the camera is unavailable, the address prompt opens instead.
+4. Use Menu Toggle or the quit hotkey to return. Losing focus also ends the session. The last three destinations appear at the top for one-step reconnect. **Forget Recent Addresses** clears them. UDP does not confirm that a receiver is online.
 
-The frontend needs networking and Network Gamepad support. The standalone `retropad_libretro` core remains available for input diagnostics and `.ratst` files.
+**Controller Layout** selects a built-in pad or starts from the current gameplay layout. **Edit Overlay** opens the same editor with the remote selection. Saving a shared gameplay preset from here makes a copy. Remote RetroPad defaults to Neo-Retropad and works even when gameplay overlays are disabled. Keep a Menu Toggle button on touch-only layouts.
+
+The frontend needs networking and Network Gamepad support. QR actions require QR support (`HAVE_RQR`), and listing local addresses requires interface information (`HAVE_IFINFO`). The standalone `retropad_libretro` core remains available for input diagnostics and `.ratst` files.

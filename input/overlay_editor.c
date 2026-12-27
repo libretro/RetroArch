@@ -31,6 +31,29 @@
 /* Main-thread document. During a save the worker borrows it exclusively
  * until its completion callback. No serialization or pixel copy on edits. */
 static config_file_t *editor_doc;
+#ifdef HAVE_REMOTE_RETROPAD
+static bool editor_remote;
+
+void overlay_editor_remote(bool remote)
+{
+   if (remote != editor_remote)
+   {
+      overlay_editor_close();
+      editor_remote = remote;
+   }
+}
+#else
+#define editor_remote false
+#endif
+
+static const char *editor_selection_path(bool remote)
+{
+#ifdef HAVE_REMOTE_RETROPAD
+   if (remote)
+      return config_get_ptr()->paths.remote_pad_overlay;
+#endif
+   return config_overlay_path();
+}
 static unsigned editor_page, editor_pages;
 static unsigned *editor_source_dims;
 static unsigned editor_source_pages, editor_return_page;
@@ -78,7 +101,7 @@ static char editor_origin[PATH_MAX_LENGTH];
 struct overlay_editor_write
 {
    config_file_t *doc;
-   bool copy, written;
+   bool copy, written, remote;
    char *selection;
    char path[PATH_MAX_LENGTH];
 };
@@ -540,11 +563,11 @@ static void editor_queue_open(const char *path)
 
 bool overlay_editor_open(void)
 {
-   input_overlay_t *ol = input_driver_editor_overlay(NULL);
+   input_overlay_t *ol = editor_remote ? NULL : input_driver_editor_overlay(NULL);
    const char *path;
    if (ol && (ol->flags & INPUT_OVERLAY_IS_OSK))
       ol = NULL;
-   path = ol && ol->path ? ol->path : config_overlay_path();
+   path = ol && ol->path ? ol->path : editor_selection_path(editor_remote);
    if (!path || !*path)
       path = OVERLAY_V2_BUILTIN_PATH;
    if (editor_saving || editor_reading || (editor_failed_path && !strcmp(editor_failed_path, path)))
@@ -3982,8 +4005,16 @@ bool overlay_editor_adjust_step(unsigned index, enum overlay_editor_property pro
    }
 }
 
-static void editor_activate(const char *path)
+static void editor_activate(const char *path, bool remote)
 {
+#ifdef HAVE_REMOTE_RETROPAD
+   if (remote)
+   {
+      settings_t *settings = config_get_ptr();
+      configuration_set_string(settings, settings->paths.remote_pad_overlay, path);
+      return;
+   }
+#endif
    config_set_overlay_path(path);
    retroarch_override_setting_set(RARCH_OVERRIDE_SETTING_OVERLAY_PRESET, NULL);
    input_overlay_reload_preset();
@@ -3998,7 +4029,7 @@ bool overlay_editor_reset(void)
    editor_doc = defaults;
    config_get_uint(editor_doc, "overlays", &editor_pages);
    strlcpy(editor_origin, OVERLAY_V2_BUILTIN_PATH, sizeof(editor_origin));
-   editor_activate(editor_origin);
+   editor_activate(editor_origin, editor_remote);
    return true;
 }
 
@@ -4060,8 +4091,8 @@ static void editor_written(retro_task_t *task, void *data, void *user_data,
       editor_release_assets(NULL);
 #endif
       strlcpy(editor_origin, save->path, sizeof(editor_origin));
-      if (!strcmp(config_overlay_path(), save->selection))
-         editor_activate(editor_origin);
+      if (!strcmp(editor_selection_path(save->remote), save->selection))
+         editor_activate(editor_origin, save->remote);
    }
 #ifdef HAVE_MENU
    menu_driver_request_entries_refresh();
@@ -4078,6 +4109,10 @@ static bool editor_queue_save(bool copy)
    if (!editor_doc || editor_saving
          || !(save = (struct overlay_editor_write*)calloc(1, sizeof(*save))))
       return false;
+   /* A remote preset can start from the gameplay file. Never overwrite it. */
+   save->remote = editor_remote;
+   if (editor_remote && !strcmp(editor_origin, config_overlay_path()))
+      copy = true;
    if ((pad = overlay_builtin_find(editor_origin)))
    {
       const char *filename = pad->filename;
@@ -4099,7 +4134,7 @@ static bool editor_queue_save(bool copy)
    }
    else
       strlcpy(save->path, editor_origin, sizeof(save->path));
-   save->selection = strdup(config_overlay_path());
+   save->selection = strdup(editor_selection_path(save->remote));
    if (!save->selection || !*save->path || !(task = task_init()))
    {
       free(save->selection);

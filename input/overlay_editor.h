@@ -42,6 +42,9 @@ bool overlay_editor_selection_style(unsigned index, const bool *marked, unsigned
       enum overlay_editor_property prop, uint32_t picked, int delta, bool *modified);
 bool overlay_editor_choose_color(unsigned index, enum overlay_editor_property prop, uint32_t color);
 bool overlay_editor_choose_shape(unsigned index, const char *name);
+#ifdef HAVE_NETWORKGAMEPAD
+void overlay_editor_remote(bool remote);
+#endif
 bool overlay_editor_open(void);
 bool overlay_editor_busy(void);
 bool overlay_editor_loading(void);

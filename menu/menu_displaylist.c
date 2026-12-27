@@ -13067,6 +13067,125 @@ unsigned menu_displaylist_build_list(
          }
          break;
 #ifdef HAVE_NETWORKING
+#ifdef HAVE_REMOTE_RETROPAD
+      case DISPLAYLIST_REMOTE_PAD_MENU:
+      {
+         char text[NAME_MAX_LENGTH];
+         for (i = 0; i < ARRAY_SIZE(settings->arrays.remote_pad_recent); i++)
+         {
+            if (!*settings->arrays.remote_pad_recent[i])
+               continue;
+            snprintf(text, sizeof(text), msg_hash_to_str(MSG_REMOTE_PAD_RECENT),
+                  settings->arrays.remote_pad_recent[i]);
+            if (menu_entries_append(list, text, "", MSG_REMOTE_PAD_RECENT,
+                     MENU_SETTING_ACTION, 0, i, NULL))
+               count++;
+         }
+         count += menu_entries_append_action(list, MSG_REMOTE_PAD_ADDRESS,
+               "remote_pad_address", MSG_REMOTE_PAD_ADDRESS);
+#ifdef HAVE_RQR
+         count += menu_entries_append_action(list, MSG_REMOTE_PAD_SCAN,
+               "remote_pad_scan", MSG_REMOTE_PAD_SCAN);
+#endif
+#ifdef HAVE_OVERLAY
+         {
+            const char *path = settings->paths.remote_pad_overlay;
+            const struct overlay_builtin_pad *pad = overlay_builtin_find(
+                  *path ? path : OVERLAY_V2_BUILTIN_PATH);
+            snprintf(text, sizeof(text), "%s (%s)", msg_hash_to_str(MSG_REMOTE_PAD_LAYOUT),
+                  pad ? pad->name : path_basename(path));
+            if (menu_entries_append(list, text, msg_hash_to_str(MSG_REMOTE_PAD_LAYOUT),
+                     MSG_REMOTE_PAD_LAYOUT, MENU_SETTING_ACTION, 0, 0, NULL))
+               count++;
+            count += menu_entries_append_action(list, MENU_ENUM_LABEL_VALUE_OVERLAY_EDITOR,
+                  "remote_pad_editor", MENU_ENUM_LABEL_OVERLAY_EDITOR);
+         }
+#endif
+         count += menu_entries_append_action(list, MSG_REMOTE_PAD_RECEIVE,
+               msg_hash_to_str(MSG_REMOTE_PAD_RECEIVE), MSG_REMOTE_PAD_RECEIVE);
+         if (*settings->arrays.remote_pad_recent[0])
+            count += menu_entries_append_action(list, MSG_REMOTE_PAD_FORGET,
+                  "remote_pad_forget", MSG_REMOTE_PAD_FORGET);
+         break;
+      }
+#ifdef HAVE_OVERLAY
+      case DISPLAYLIST_REMOTE_PAD_LAYOUT:
+      {
+         const char *selected = settings->paths.remote_pad_overlay;
+         if (!*selected)
+            selected = OVERLAY_V2_BUILTIN_PATH;
+         if (*settings->paths.path_overlay)
+            count += menu_entries_append_action(list, MSG_REMOTE_PAD_CURRENT,
+                  "remote_pad_current", MSG_REMOTE_PAD_CURRENT);
+         for (i = 0; i < ARRAY_SIZE(overlay_builtin_pads); i++)
+            if (menu_entries_append(list, overlay_builtin_pads[i].name,
+                     "", MSG_REMOTE_PAD_CURRENT, MENU_SETTING_ACTION, 0, i + 1, NULL))
+            {
+               if (string_is_equal(selected, overlay_builtin_pads[i].path))
+               {
+                  menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
+                        list->list[count].actiondata;
+                  if (cbs)
+                     cbs->checked = true;
+                  menu_st->selection_ptr = count;
+               }
+               count++;
+            }
+         break;
+      }
+#endif
+      case DISPLAYLIST_REMOTE_PAD_RECEIVE:
+      {
+         char text[NAME_MAX_LENGTH];
+#ifdef HAVE_IFINFO
+         net_ifinfo_t interfaces = {0};
+         if (network_init())
+            net_ifinfo_new(&interfaces);
+#endif
+         count += menu_entries_append_info(list, msg_hash_to_str(MSG_REMOTE_PAD_TRUST),
+               MENU_ENUM_LABEL_NETWORK_INFO_ENTRY, 0);
+         for (i = 0; i < settings->uints.input_max_users && i < MAX_USERS; i++)
+         {
+            unsigned port = settings->uints.network_remote_base_port + i;
+            uint32_t address;
+            bool heard;
+            bool active = input_remote_info(i, &port, &address, &heard);
+            enum msg_hash_enums id = active ? MSG_REMOTE_PAD_DISABLE : MSG_REMOTE_PAD_ENABLE;
+            snprintf(text, sizeof(text), msg_hash_to_str(id), i + 1, port);
+            if (menu_entries_append(list, text, "", id, MENU_SETTING_ACTION, 0, i, NULL))
+               count++;
+#ifdef HAVE_IFINFO
+            if (active)
+            {
+               size_t j;
+               for (j = 0; j < interfaces.size; j++)
+               {
+                  char endpoint[32];
+                  const char *host = interfaces.entries[j].host;
+                  if (!*host || strchr(host, ':') || !strncmp(host, "127.", 4)
+                        || !strcmp(host, "0.0.0.0"))
+                     continue;
+                  snprintf(endpoint, sizeof(endpoint), "%.15s:%u", host, port);
+                  snprintf(text, sizeof(text), msg_hash_to_str(MSG_REMOTE_PAD_SHOW),
+                        i + 1, endpoint);
+#ifdef HAVE_RQR
+                  strlcat(text, " (QR)", sizeof(text));
+                  if (menu_entries_append(list, text, endpoint, MSG_REMOTE_PAD_SHOW,
+                           MENU_SETTING_ACTION, 0, i, NULL))
+                     count++;
+#else
+                  count += menu_entries_append_info(list, text, MENU_ENUM_LABEL_NETWORK_INFO_ENTRY, i);
+#endif
+               }
+            }
+#endif
+         }
+#ifdef HAVE_IFINFO
+         net_ifinfo_free(&interfaces);
+#endif
+         break;
+      }
+#endif
       case DISPLAYLIST_NETWORK_REMOTE_USERS_LIST:
          count = menu_displaylist_numbered_settings(list, settings,
                MENU_ENUM_LABEL_NETWORK_REMOTE_USER_1_ENABLE,
@@ -21086,6 +21205,9 @@ static bool menu_displaylist_ctl_internal(
          case DISPLAYLIST_INPUT_HAPTIC_FEEDBACK_SETTINGS_LIST:
          case DISPLAYLIST_INPUT_SENSOR_SETTINGS_LIST:
          case DISPLAYLIST_NETPLAY_REQUEST_DEVICES_LIST:
+         case DISPLAYLIST_REMOTE_PAD_MENU:
+         case DISPLAYLIST_REMOTE_PAD_RECEIVE:
+         case DISPLAYLIST_REMOTE_PAD_LAYOUT:
          case DISPLAYLIST_NETWORK_REMOTE_USERS_LIST:
          case DISPLAYLIST_PLAYLIST_SETTINGS_LIST:
          case DISPLAYLIST_SUBSYSTEM_SETTINGS_LIST:

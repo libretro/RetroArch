@@ -1671,6 +1671,12 @@ bool menu_driver_fullscreen_viewer(void);
  * and back from its pages, or back to the list it was opened from
  * where it has none. */
 bool menu_driver_dismiss_fullscreen(void);
+#if defined(HAVE_NETWORKING) && defined(HAVE_NETWORKGAMEPAD)
+bool menu_remote_pad_prompt(const char *initial);
+#ifdef HAVE_RQR
+bool menu_remote_pad_qr(const char *target);
+#endif
+#endif
 
 int generic_menu_entry_action(void *userdata, struct menu_row_view *entry, size_t i, enum menu_action action);
 

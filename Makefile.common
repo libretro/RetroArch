@@ -2626,6 +2626,11 @@ ifeq ($(HAVE_RDDS), 1)
    OBJ += $(LIBRETRO_COMM_DIR)/formats/dds/rdds.o
 endif
 
+# Remote RetroPad can exchange a receiver address through the menu.
+# Small builds can still opt out with HAVE_RQR=0.
+ifeq ($(HAVE_NETWORKING)$(HAVE_NETWORKGAMEPAD)$(HAVE_MENU),111)
+   HAVE_RQR ?= 1
+endif
 ifeq ($(HAVE_RQR), 1)
    DEFINES += -DHAVE_RQR
    ifeq ($(HAVE_MENU), 1)

@@ -142,7 +142,7 @@ static bool config_hdr_displays_held;
 #define SETTINGS_SIZE_COUNT_MAX     8
 /* (three a user: the reserved device, and the keyboard and the mouse
  * a port is pinned to) */
-#define SETTINGS_ARRAY_COUNT_MAX  (96 + 3 * MAX_USERS)
+#define SETTINGS_ARRAY_COUNT_MAX  (99 + 3 * MAX_USERS)
 #define SETTINGS_PATH_COUNT_MAX   128
 
 enum video_driver_enum
@@ -2275,6 +2275,11 @@ static struct config_array_setting *populate_settings_array_into(
 #endif
 
 #ifdef HAVE_NETWORKING
+#ifdef HAVE_NETWORKGAMEPAD
+   SETTING_ARRAY("remote_pad_recent_1", settings->arrays.remote_pad_recent[0], true, "", true);
+   SETTING_ARRAY("remote_pad_recent_2", settings->arrays.remote_pad_recent[1], true, "", true);
+   SETTING_ARRAY("remote_pad_recent_3", settings->arrays.remote_pad_recent[2], true, "", true);
+#endif
    SETTING_ARRAY("network_cmd_bind_address",              settings->arrays.network_cmd_bind_address, false, NULL, true);
    SETTING_ARRAY("mcp_server_bind_address",               settings->arrays.mcp_server_bind_address, false, NULL, true);
    SETTING_ARRAY_SENSITIVE("mcp_server_token",            settings->arrays.mcp_server_token, false, NULL, true);
@@ -2443,6 +2448,9 @@ static struct config_path_setting *populate_settings_path_into(
 #endif /* HAVE_MENU */
 
 #ifdef HAVE_OVERLAY
+#if defined(HAVE_NETWORKGAMEPAD) && defined(HAVE_OVERLAY)
+   SETTING_PATH("remote_pad_overlay", settings->paths.remote_pad_overlay, true, "", true);
+#endif
    SETTING_PATH("input_overlay",                 settings->paths.path_overlay, false, NULL, true);
    SETTING_PATH("input_osk_overlay",             settings->paths.path_osk_overlay, false, NULL, true);
    SETTING_PATH("overlay_directory",             settings->paths.directory_overlay, true, NULL, true);

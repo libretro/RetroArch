@@ -15326,6 +15326,96 @@ void menu_camera_preview_stop(void)
    menu_camera_state = CAMERA_PREVIEW_OFF;
 }
 
+#ifdef HAVE_REMOTE_RETROPAD
+static void remote_pad_address_cb(void *userdata, const char *line)
+{
+   if (line && *line && !input_remote_pad_start(line))
+   {
+      const char *msg = msg_hash_to_str(MSG_REMOTE_PAD_INVALID);
+      runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+   }
+   menu_input_dialog_end();
+}
+
+bool menu_remote_pad_prompt(const char *initial)
+{
+   menu_input_ctx_line_t line = {0};
+   static char prompt[256];
+   snprintf(prompt, sizeof(prompt), "%s (IPv4[:55400])",
+         msg_hash_to_str(MSG_REMOTE_PAD_ADDRESS));
+   line.label         = prompt;
+   line.label_setting = "no_setting";
+   line.cb            = remote_pad_address_cb;
+   if (initial)
+   {
+      line.dialog_type  = MENU_INPUT_DIALOG_TYPE_EDIT;
+      line.initial_text = initial;
+   }
+   return menu_input_dialog_start(&line);
+}
+
+#ifdef HAVE_RQR
+static bool remote_pad_qr_open, remote_pad_qr_pressed;
+static bool remote_pad_scanning;
+
+static size_t remote_pad_qr_write(char *out, size_t size, void *ctx)
+{
+   return strlcpy(out, (const char*)ctx, size);
+}
+
+static void remote_pad_qr_read(char *text, void *ctx)
+{
+   if (text && strlen(text) < 32 && !text[strspn(text, "0123456789.:")])
+      strlcpy((char*)ctx, text, 32);
+}
+
+bool menu_remote_pad_qr(const char *target)
+{
+   if (!menu_qr_open(target ? remote_pad_qr_write : NULL, (void*)target))
+      return false;
+   remote_pad_qr_open = true;
+   remote_pad_qr_pressed = true;
+   remote_pad_scanning = !target;
+   if (remote_pad_scanning)
+      menu_qr_request_paste(true);
+   else
+   {
+      const char *msg = msg_hash_to_str(MSG_REMOTE_PAD_CLOSE);
+      runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+   }
+   return true;
+}
+
+static void remote_pad_qr_close(void)
+{
+   if (remote_pad_qr_open)
+      menu_qr_close();
+   remote_pad_qr_open = false;
+}
+
+static void remote_pad_qr_input(struct menu_state *menu_st, enum menu_action action)
+{
+   char address[32] = {0};
+   unsigned flags = menu_st->input_pointer_hw_state.flags;
+   bool down = (flags & (MENU_INP_PTR_FLG_PRESS_SELECT | MENU_INP_PTR_FLG_PRESS_CANCEL)) != 0;
+   bool cancel = action == MENU_ACTION_CANCEL || action == MENU_ACTION_OK
+         || (down && !remote_pad_qr_pressed) || !menu_qr_active();
+   remote_pad_qr_pressed = down;
+   if (cancel)
+      remote_pad_qr_close();
+   else if (remote_pad_scanning && (menu_qr_consume(remote_pad_qr_read, address)
+            || !menu_qr_scan_pending()))
+   {
+      remote_pad_qr_close();
+      /* A scanned address is only a suggestion. The user submits it. */
+      menu_remote_pad_prompt(*address ? address : NULL);
+   }
+}
+#endif
+#endif
+
 void menu_driver_toggle(
       void *curr_video_data,
       void *video_driver_data,
@@ -15374,7 +15464,12 @@ void menu_driver_toggle(
 #endif
 #ifdef HAVE_REMOTE_RETROPAD
    if (!on)
+   {
+#ifdef HAVE_RQR
+      remote_pad_qr_close();
+#endif
       input_remote_pad_stop(false);
+   }
 #endif
 
    if (settings)
@@ -16995,6 +17090,15 @@ static int generic_menu_iterate(
          label                     = list->list[list->size - 1].label;
    }
 
+#if defined(HAVE_REMOTE_RETROPAD) && defined(HAVE_RQR)
+   if (remote_pad_qr_open)
+   {
+      remote_pad_qr_input(menu_st, action);
+      BIT64_SET(menu->state, MENU_STATE_RENDER_FRAMEBUFFER);
+      BIT64_SET(menu->state, MENU_STATE_BLIT);
+      return 0;
+   }
+#endif
 #ifdef HAVE_OVERLAY
    if (!overlay_canvas.selection)
       overlay_canvas_retire();
@@ -17613,6 +17717,13 @@ bool menu_driver_dismiss_fullscreen(void)
    struct menu_state *menu_st = &menu_driver_state;
    struct menu_row_view entry;
 #ifdef HAVE_REMOTE_RETROPAD
+#ifdef HAVE_RQR
+   if (remote_pad_qr_open)
+   {
+      remote_pad_qr_close();
+      return true;
+   }
+#endif
    if (input_remote_pad_active())
    {
       input_remote_pad_stop(true);

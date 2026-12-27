@@ -33723,6 +33723,62 @@ MSG_HASH( /* An entry of Information > Input Information: the number of a connec
    MENU_ENUM_LABEL_VALUE_KEYBOARD_DEVICE_NAME,
    "Keyboard %d: %s"
    )
+MSG_HASH(
+   MSG_REMOTE_PAD_MENU,
+   "Remote RetroPad"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_ADDRESS,
+   "Enter Receiver Address"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_RECENT,
+   "Reconnect to %s"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_FORGET,
+   "Forget Recent Addresses"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_LAYOUT,
+   "Controller Layout"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_CURRENT,
+   "Use Current Gameplay Layout"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_RECEIVE,
+   "Connect a Remote Controller"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_ENABLE,
+   "Enable Player %u (UDP %u)"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_DISABLE,
+   "Disable Player %u (UDP %u)"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_TRUST,
+   "Only enable players on a trusted network. Anyone who can reach the UDP port can send input."
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_SCAN,
+   "Scan Receiver QR Code"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_SHOW,
+   "Player %u: %s"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_CLOSE,
+   "Select or tap to close the QR code."
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_INVALID,
+   "Enter an IPv4 address with an optional port, for example 192.168.1.20:55400."
+   )
 MSG_HASH( /* Information > Input Information: a user's Network RetroPad, with nothing received yet */
    MENU_ENUM_LABEL_VALUE_NETWORK_REMOTE_INFO_WAITING,
    "Network RetroPad %u: port %u, no device yet"

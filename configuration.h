@@ -1536,6 +1536,9 @@ typedef struct settings
        * every interface (the historical behaviour); 127.0.0.1 limits
        * it to this machine. */
       char network_cmd_bind_address[NAME_MAX_LENGTH];
+#ifdef HAVE_NETWORKGAMEPAD
+      char remote_pad_recent[3][32];
+#endif
       char mcp_server_bind_address[NAME_MAX_LENGTH];
       char mcp_server_token[NAME_MAX_LENGTH];
       char netplay_mitm_server[NAME_MAX_LENGTH];
@@ -1680,6 +1683,9 @@ typedef struct settings
       char path_cheat_user[PATH_MAX_LENGTH];
       char path_content_database[PATH_MAX_LENGTH];
       char path_overlay[PATH_MAX_LENGTH];
+#if defined(HAVE_NETWORKGAMEPAD) && defined(HAVE_OVERLAY)
+      char remote_pad_overlay[PATH_MAX_LENGTH];
+#endif
       char path_osk_overlay[PATH_MAX_LENGTH];
       char path_record_config[PATH_MAX_LENGTH];
       char path_stream_config[PATH_MAX_LENGTH];
