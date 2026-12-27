@@ -586,6 +586,11 @@
  * sees the content's own frame rate. Off: every repeat is presented. */
 #define DEFAULT_VIDEO_SKIP_DUPE_FRAMES false
 
+/* Vulkan, and OpenGL on Wayland, with vsync: wait for the display for
+ * about one refresh only, and skip the frame when it is late. Off: wait
+ * for as long as it takes. */
+#define DEFAULT_VIDEO_SKIP_LATE_FRAMES false
+
 /* The Direct3D 9 drivers on a Direct3D9Ex device: a window presented
  * through the flip model, and the frame latency settings honoured.
  * Off: the discard swap effect and the runtime's own queue, as before. */

@@ -480,9 +480,9 @@ static VkResult vulkan_emulated_mailbox_acquire_next_image(
    return res;
 }
 
-static VkResult vulkan_emulated_mailbox_acquire_next_image_blocking(
+static VkResult vulkan_emulated_mailbox_acquire_next_image_timed(
       struct vulkan_emulated_mailbox *mailbox,
-      unsigned *index)
+      unsigned *index, int64_t timeout_us)
 {
    VkResult res = VK_SUCCESS;
    cpu_features_bound_t bound;
@@ -492,7 +492,7 @@ static VkResult vulkan_emulated_mailbox_acquire_next_image_blocking(
    /* One bound for the whole wait, not one per iteration: a wake
     * that is not the answer would otherwise re-arm the full timeout,
     * and enough of them would be a bound on nothing. */
-   cpu_features_bound_begin(&bound, mailbox->timeout_us);
+   cpu_features_bound_begin(&bound, timeout_us);
    for (;;)
    {
       retro_time_t left;
@@ -518,6 +518,18 @@ static VkResult vulkan_emulated_mailbox_acquire_next_image_blocking(
    mailbox->has_pending_request = false;
    retro_atomic_store_release_int(&mailbox->acquired, 0);
 
+   return res;
+}
+
+/* Vsync, but a late image costs a frame shown rather than a core frame. */
+static VkResult vulkan_bounded_acquire_next_image(gfx_ctx_vulkan_data_t *vk)
+{
+   VkResult res = vulkan_emulated_mailbox_acquire_next_image_timed(
+         &vk->mailbox, &vk->context.current_swapchain_index,
+         video_driver_late_wait_begin(&vk->late));
+   if (res == VK_TIMEOUT)
+      video_driver_late_wait_skip(&vk->late);
+   video_driver_late_wait_end(&vk->late, res == VK_TIMEOUT);
    return res;
 }
 
@@ -5024,6 +5036,8 @@ retry:
        * MAILBOX would do. */
       if (vk->mailbox.swapchain == VK_NULL_HANDLE)
          err   = VK_ERROR_OUT_OF_DATE_KHR;
+      else if (vk->late.period_us)
+         err   = vulkan_bounded_acquire_next_image(vk);
       else
          err   = vulkan_emulated_mailbox_acquire_next_image(
                &vk->mailbox, &vk->context.current_swapchain_index);
@@ -5334,9 +5348,22 @@ bool vulkan_create_swapchain(gfx_ctx_vulkan_data_t *vk,
             adaptive_vsync ? -1 : 1);
       swap_interval  =  (adaptive_vsync) ? -1 : 1;
       vk->flags     |=  VK_DATA_FLAG_EMULATING_MAILBOX;
+      video_driver_late_wait_set(&vk->late, false);
+   }
+   else if ((swap_interval != 0)
+         && (vk->flags & VK_DATA_FLAG_EMULATE_MAILBOX)
+         && vsync
+         && ss->skip_late_frames)
+   {
+      if (video_driver_late_wait_set(&vk->late, true))
+         RARCH_LOG("[Vulkan] Skipping late frames with vsync.\n");
+      vk->flags     |=  VK_DATA_FLAG_EMULATING_MAILBOX;
    }
    else
+   {
       vk->flags     &= ~VK_DATA_FLAG_EMULATING_MAILBOX;
+      video_driver_late_wait_set(&vk->late, false);
+   }
 
    /* Resolve the present mode before deciding whether a new swapchain
     * is needed at all.  A swap_interval change only matters to the
@@ -5469,9 +5496,10 @@ bool vulkan_create_swapchain(gfx_ctx_vulkan_data_t *vk,
           * acquired an image, so block until we have acquired. */
          if (! (vk->context.flags & VK_CTX_FLAG_HAS_ACQUIRED_SWAPCHAIN))
             if (vk->mailbox.swapchain != VK_NULL_HANDLE)
-               res = vulkan_emulated_mailbox_acquire_next_image_blocking(
+               res = vulkan_emulated_mailbox_acquire_next_image_timed(
                      &vk->mailbox,
-                     &vk->context.current_swapchain_index);
+                     &vk->context.current_swapchain_index,
+                     vk->mailbox.timeout_us);
 
          vulkan_emulated_mailbox_deinit(&vk->mailbox);
 
@@ -6300,6 +6328,7 @@ static void vulkan_swapchain_settings_init(vulkan_swapchain_settings_t *ss)
    ss->adaptive_vsync      = settings->bools.video_adaptive_vsync;
    ss->windowed_fullscreen = settings->bools.video_windowed_fullscreen;
    ss->dxgi_present        = settings->bools.video_dxgi_present;
+   ss->skip_late_frames    = settings->bools.video_skip_late_frames;
 }
 
 #ifdef HAVE_OPENXR
@@ -6901,6 +6930,10 @@ void vulkan_context_destroy(gfx_ctx_vulkan_data_t *vk,
    if (vk->flags & VK_DATA_FLAG_DROP_CONTEXT)
       video_st_flags &= ~VIDEO_FLAG_CACHE_CONTEXT;
    kept_untold = (video_st_flags & VIDEO_FLAG_CACHE_CONTEXT) != 0;
+   if (vk->late.skipped)
+      RARCH_LOG("[Vulkan] Late frames skipped: %u.\n",
+            vk->late.skipped);
+   vk->late.skipped               = 0;
 
    if (vk->context.device)
    {

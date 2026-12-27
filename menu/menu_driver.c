@@ -4762,6 +4762,7 @@ unsigned menu_settings_group(const menu_rows_t *list, size_t i)
       case MENU_ENUM_LABEL_VIDEO_D3D9EX_PRESENT:
       case MENU_ENUM_LABEL_VIDEO_WAITABLE_SWAPCHAINS:
       case MENU_ENUM_LABEL_VIDEO_SKIP_DUPE_FRAMES:
+      case MENU_ENUM_LABEL_VIDEO_SKIP_LATE_FRAMES:
       case MENU_ENUM_LABEL_VIDEO_MAX_FRAME_LATENCY:
       case MENU_ENUM_LABEL_VIDEO_MAX_SWAPCHAIN_IMAGES:
          return 117;
@@ -7835,6 +7836,26 @@ static void menu_diagram_draw(const struct menu_row_view *entry,
                rect(ctx, dims, left + (i ? (i == 3 ? 4 : 2) : 1) * u,
                      y, u, u, color);
          }
+      }
+      return;
+   }
+   if (id == MENU_ENUM_LABEL_VIDEO_SKIP_LATE_FRAMES)
+   {
+      /* Pictures shown above the core's frames. A late display costs
+       * the picture alone, or with the setting off the core frame too. */
+      for (i = 0; i < 4; i++)
+      {
+         int left  = x + ((int)i * 8 - 15) * u;
+         bool late = i == 2;
+         if (late)
+            rect(ctx, dims, left + u, y - u, 4 * u, u, idle);
+         else
+            menu_diagram_frame(ctx, dims, left, y - 3 * u,
+                  6 * u, 4 * u, u, color, rect);
+         if (late && !value)
+            rect(ctx, dims, left + u, y + 2 * u, 4 * u, u, idle);
+         else
+            rect(ctx, dims, left, y + 2 * u, 6 * u, 2 * u, color);
       }
       return;
    }
