@@ -131,6 +131,16 @@ five-percent steps and Confirm to switch between full and released.
 Movable pedals follow their configured axis during the preview.
 Testing leaves the preset and game inputs unchanged.
 
+### Analog sticks
+
+Choose **Add Control** and select **Left Analog Stick** or **Right Analog Stick**.
+Each stick groups a stationary ring with a movable thumb. Touch anywhere
+inside the ring and drag in any direction. The thumb returns to center on
+release. Both axes use the existing overlay analog recenter setting.
+
+Select the thumb and open **Edit Button** then **Analog Settings** to switch
+between left and right stick output without rebuilding the control.
+
 ### Switches and selectors
 
 In **Add Control**, choose **Toggle Switch** for a sliding indicator or

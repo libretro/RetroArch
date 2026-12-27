@@ -1280,6 +1280,7 @@ static void overlay_canvas_pages(struct canvas_context *ctx, unsigned first)
 }
 
 static const enum msg_hash_enums canvas_add_controls[] = {
+   MSG_OVERLAY_EDIT_ADD_STICK_LEFT, MSG_OVERLAY_EDIT_ADD_STICK_RIGHT,
    MSG_OVERLAY_EDIT_ADD_KNOB, MSG_OVERLAY_EDIT_ADD_FADER_H,
    MSG_OVERLAY_EDIT_ADD_FADER_V, MSG_OVERLAY_EDIT_ADD_LED,
    MSG_OVERLAY_EDIT_ADD_SWITCH, MSG_OVERLAY_EDIT_ADD_LATCH,
@@ -2348,6 +2349,8 @@ static void overlay_canvas_input(struct menu_state *menu_st,
             enum overlay_editor_control kind;
             switch (choice)
             {
+               case MSG_OVERLAY_EDIT_ADD_STICK_LEFT: kind = OVERLAY_EDITOR_STICK_LEFT; break;
+               case MSG_OVERLAY_EDIT_ADD_STICK_RIGHT: kind = OVERLAY_EDITOR_STICK_RIGHT; break;
                case MSG_OVERLAY_EDIT_ADD_KNOB: kind = OVERLAY_EDITOR_KNOB; break;
                case MSG_OVERLAY_EDIT_ADD_SELECTOR: kind = OVERLAY_EDITOR_SELECTOR; break;
                case MSG_OVERLAY_EDIT_ADD_SWITCH: kind = OVERLAY_EDITOR_SWITCH; break;

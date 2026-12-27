@@ -160,7 +160,9 @@ enum overlay_editor_control
    OVERLAY_EDITOR_FADER_V,
    OVERLAY_EDITOR_SELECTOR,
    OVERLAY_EDITOR_SWITCH,
-   OVERLAY_EDITOR_LATCH
+   OVERLAY_EDITOR_LATCH,
+   OVERLAY_EDITOR_STICK_LEFT,
+   OVERLAY_EDITOR_STICK_RIGHT
 };
 bool overlay_editor_add_control_at(enum overlay_editor_control kind,
       float x, float y, unsigned *new_index);

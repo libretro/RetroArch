@@ -1831,9 +1831,11 @@ static void check_marquee_delete(bool all)
       point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
       point(&menu, dims, 0, 0, false, MENU_ACTION_SEARCH);
       choose_context_item(dims, MSG_OVERLAY_EDIT_ADD_CONTROL);
-      assert(overlay_canvas_choice(&overlay_canvas.context, 1) == MSG_OVERLAY_EDIT_ADD_FADER_H);
-      assert(overlay_canvas_choice(&overlay_canvas.context, 2) == MSG_OVERLAY_EDIT_ADD_FADER_V);
-      assert(overlay_canvas_choice(&overlay_canvas.context, 3) == MSG_OVERLAY_EDIT_ADD_LED);
+      assert(overlay_canvas_choice(&overlay_canvas.context, 0) == MSG_OVERLAY_EDIT_ADD_STICK_LEFT);
+      assert(overlay_canvas_choice(&overlay_canvas.context, 1) == MSG_OVERLAY_EDIT_ADD_STICK_RIGHT);
+      assert(overlay_canvas_choice(&overlay_canvas.context, 3) == MSG_OVERLAY_EDIT_ADD_FADER_H);
+      assert(overlay_canvas_choice(&overlay_canvas.context, 4) == MSG_OVERLAY_EDIT_ADD_FADER_V);
+      assert(overlay_canvas_choice(&overlay_canvas.context, 5) == MSG_OVERLAY_EDIT_ADD_LED);
       choose_context_item(dims, MSG_OVERLAY_EDIT_ADD_KNOB);
       assert(control_count == 2 && selected == 1 && !overlay_canvas.context.open);
    }

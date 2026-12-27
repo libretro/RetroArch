@@ -1794,8 +1794,11 @@ bool overlay_editor_can_adjust(unsigned index, enum overlay_editor_property prop
       if (!strncmp(desc, "analog_l2,", 10) || !strncmp(desc, "analog_r2,", 10))
          return prop == OVERLAY_EDIT_ANALOG_OUTPUT ||
                (prop == OVERLAY_EDIT_HOLD_POSITION && editor_enabled(index, "_fader"));
-      return (!strncmp(desc, "analog_left,", 12) || !strncmp(desc, "analog_right,", 13)) &&
-            !strncmp(editor_desc(index, "_axis"), "horizontal", 10) &&
+      if (strncmp(desc, "analog_left,", 12) && strncmp(desc, "analog_right,", 13))
+         return false;
+      if (!*editor_desc(index, "_axis"))
+         return prop == OVERLAY_EDIT_ANALOG_OUTPUT && editor_enabled(index, "_movable");
+      return !strncmp(editor_desc(index, "_axis"), "horizontal", 10) &&
             *editor_desc(index, "_rotation_range");
    }
    if (prop == OVERLAY_EDIT_DEPTH || prop == OVERLAY_EDIT_SLIDE ||
@@ -3036,8 +3039,12 @@ bool overlay_editor_add_control_at(enum overlay_editor_control kind,
       { "analog_r2", "@shape/rounded-rect", "@shape/fader-v/23252aff/ffffffff/3/s5", 0.075f, 0.20f },
       { "analog_left", "@shape/dial-135-4", "@shape/knob/252b34ff/ffb34aff/3/s5", 0.115f, 0.115f },
       { "a", "@shape/capsule/202734ff/8293a5ff/3", "@shape/circle/18c590ff/89ffdaff/3/s4", 0.13f, 0.065f },
-      { "a", NULL, "@shape/circle/da344aff/ff818aff/4/s1", 0.075f, 0.075f }
+      { "a", NULL, "@shape/circle/da344aff/ff818aff/4/s1", 0.075f, 0.075f },
+      { "analog_left", "@shape/ring", "@shape/thumb", 0.08f, 0.08f },
+      { "analog_right", "@shape/ring", "@shape/thumb", 0.08f, 0.08f }
    };
+   bool stick = kind == OVERLAY_EDITOR_STICK_LEFT || kind == OVERLAY_EDITOR_STICK_RIGHT;
+   float margin = stick ? 1.75f : 1.0f;
    bool knob = kind == OVERLAY_EDITOR_KNOB || kind == OVERLAY_EDITOR_SELECTOR;
    bool horiz = kind == OVERLAY_EDITOR_FADER_H;
    bool latch = kind == OVERLAY_EDITOR_LATCH;
@@ -3055,13 +3062,14 @@ bool overlay_editor_add_control_at(enum overlay_editor_control kind,
    w = sx * controls[kind].w;
    h = sy * controls[kind].h;
    {
-      float margin = knob ? 1.25f : 1.0f;
       unsigned id = n;
+      if (knob)
+         margin = 1.25f;
       x = MAX(w * margin, MIN(1.0f - w * margin, x));
       y = MAX(h * margin, MIN(1.0f - h * margin, y));
       do
       {
-         snprintf(group, sizeof(group), "%s_%u", knob ? "dial" : rocker ? "switch" : "fader", id++);
+         snprintf(group, sizeof(group), "%s_%u", stick ? "stick" : knob ? "dial" : rocker ? "switch" : "fader", id++);
          for (i = 0; i < n && strcmp(group, editor_desc(i, "_group")); i++) {}
       } while (i < n);
    }
@@ -3070,12 +3078,12 @@ bool overlay_editor_add_control_at(enum overlay_editor_control kind,
    for (i = n; i <= cap; i++)
    {
       bool rail = i != cap;
-      float rw = rail && knob ? w * 1.25f : rail && !horiz && !rocker ? sx * 0.008f : w;
-      float rh = rail && knob ? h * 1.25f : rail && horiz ? sy * 0.008f : h;
+      float rw = rail && (knob || stick) ? w * margin : rail && !horiz && !rocker ? sx * 0.008f : w;
+      float rh = rail && (knob || stick) ? h * margin : rail && horiz ? sy * 0.008f : h;
       snprintf(value, sizeof(value), "%s,0.%07u,0.%07u,%s,0.%07u,0.%07u",
             rail ? "nul" : controls[kind].binding,
             (unsigned)(x * 10000000.0 + 0.5), (unsigned)(y * 10000000.0 + 0.5),
-            knob || latch ? "radial" : "rect", (unsigned)(rw * 10000000.0 + 0.5),
+            knob || latch || stick ? "radial" : "rect", (unsigned)(rw * 10000000.0 + 0.5),
             (unsigned)(rh * 10000000.0 + 0.5));
       if (!editor_add_field(i, "", value) ||
             !editor_add_field(i, "_normalized", "true") ||
@@ -3094,6 +3102,18 @@ bool overlay_editor_add_control_at(enum overlay_editor_control kind,
       if (!editor_add_field(cap, "_toggle", "switch") ||
             !editor_add_field(cap, "_visual_scale_x", "0.44") ||
             !editor_add_field(cap, "_visual_scale_y", "0.88"))
+         return false;
+   }
+   else if (stick)
+   {
+      /* Match the built-in thumb's pickup radius and full deflection.
+       * The decorative ring never competes for the same touch. */
+      if (!editor_add_field(cap, "_movable", "true") ||
+            !editor_add_field(cap, "_reach_x", "1.75") ||
+            !editor_add_field(cap, "_reach_y", "1.75") ||
+            !editor_add_field(cap, "_saturate_pct", "1.75") ||
+            !editor_add_field(cap, "_range_mod", "4") ||
+            !editor_add_field(cap, "_range_mod_exclusive", "true"))
          return false;
    }
    else if (!editor_add_field(cap, "_movable", "true") ||
@@ -3414,6 +3434,8 @@ const char *overlay_editor_value(unsigned index, enum overlay_editor_property pr
       const char *desc = editor_desc(index, "");
       if (!strncmp(desc, "analog_l2,", 10)) return "L2";
       if (!strncmp(desc, "analog_r2,", 10)) return "R2";
+      if (!*editor_desc(index, "_axis"))
+         return !strncmp(desc, "analog_left,", 12) ? "Left X/Y" : "Right X/Y";
       return !strncmp(desc, "analog_left,", 12) ? "Left X" : "Right X";
    }
    if (prop == OVERLAY_EDIT_TURN_LIMIT)

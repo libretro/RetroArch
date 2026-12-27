@@ -42935,6 +42935,14 @@ MSG_HASH(
    "Latching Button"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_ADD_STICK_LEFT,
+   "Left Analog Stick"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ADD_STICK_RIGHT,
+   "Right Analog Stick"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_ADD_SELECTOR,
    "Rotary Selector"
    )
