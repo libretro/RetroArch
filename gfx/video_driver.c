@@ -8677,7 +8677,7 @@ bool video_monitor_fps_statistics(double *refresh_rate,
    unsigned i;
    retro_time_t accum             = 0;
    retro_time_t avg               = 0;
-   retro_time_t accum_var         = 0;
+   uint64_t accum_var             = 0;
    unsigned samples               = 0;
    video_driver_state_t *video_st = &video_driver_st;
 
@@ -8693,21 +8693,18 @@ bool video_monitor_fps_statistics(double *refresh_rate,
    /* Measure statistics on frame time (microsecs), *not* FPS. */
    for (i = 0; i < samples; i++)
    {
-      accum += video_st->frame_time_samples[i];
-#if 0
-      RARCH_LOG("[Video] Interval #%u: %d usec / frame.\n",
-            i, (int)frame_time_samples[i]);
-#endif
+      retro_time_t interval = video_st->frame_time_samples[i];
+      accum     += interval;
+      accum_var += (uint64_t)interval * (uint64_t)interval;
    }
 
    avg = accum / samples;
 
-   /* Drop first measurement. It is likely to be bad. */
-   for (i = 0; i < samples; i++)
-   {
-      retro_time_t diff  = video_st->frame_time_samples[i] - avg;
-      accum_var         += diff * diff;
-   }
+   /* Expand sum((interval - avg)^2) to avoid a second ring scan.
+    * Keep the integer mean's remainder in the cross term. Unsigned
+    * arithmetic lets intermediate products wrap and cancel exactly. */
+   accum_var -= (uint64_t)avg * (2 * (uint64_t)accum
+         - (uint64_t)samples * (uint64_t)avg);
 
    *deviation            = sqrt((double)accum_var / (samples - 1)) / avg;
 
