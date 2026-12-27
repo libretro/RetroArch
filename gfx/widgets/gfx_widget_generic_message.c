@@ -360,8 +360,7 @@ void gfx_widget_set_generic_message(
    size_t len = 0;
    if (!msg || !*msg)
       return;
-   while (len < sizeof(generic_messages[0]) - 1 && msg[len])
-      len++;
+   len = widget_message_length(msg, sizeof(generic_messages[0]) - 1);
 
    widget_message_acquire(&generic_message_gate);
    old = generic_pending_fixed;
@@ -404,8 +403,7 @@ void gfx_widget_set_generic_message_fixed(const char *prefix,
    char *dst;
    if (!prefix || !*prefix)
       return;
-   while (name && len < PATH_MAX_LENGTH - 1 && name[len])
-      len++;
+   len = widget_message_length(name, PATH_MAX_LENGTH - 1);
    cmd = (struct generic_message_fixed_cmd*)malloc(sizeof(*cmd) + len + 1);
    if (!cmd)
       return;
@@ -433,8 +431,7 @@ void gfx_widget_set_generic_message_progress(const char *label)
 {
    size_t len = 0;
    char *dst;
-   while (label && len < sizeof(generic_labels[0]) - 1 && label[len])
-      len++;
+   len = widget_message_length(label, sizeof(generic_labels[0]) - 1);
 
    widget_message_acquire(&generic_message_gate);
    dst = generic_labels[p_w_generic_message_st.progress == generic_labels[0]];

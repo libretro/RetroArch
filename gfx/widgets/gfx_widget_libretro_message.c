@@ -221,8 +221,7 @@ void gfx_widget_set_libretro_message(
    size_t len = 0;
    if (!msg || !*msg)
       return;
-   while (len < sizeof(cmd->text) - 1 && msg[len])
-      len++;
+   len = widget_message_length(msg, sizeof(cmd->text) - 1);
    widget_message_acquire(&libretro_message_gate);
    cmd = &libretro_messages[libretro_write_slot];
    cmd->duration = duration;

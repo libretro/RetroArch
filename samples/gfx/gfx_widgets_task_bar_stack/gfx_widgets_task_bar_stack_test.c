@@ -66,8 +66,8 @@ static bool widgets_up(void)
 static uint8_t stack_position, stack_count;
 static uint8_t volume_position, volume_height = 100, volume_rounding;
 static unsigned volume_color = ICON_COLOR_BLUE;
-static bool capture_tasks;
-static unsigned task_quads, task_empty, task_faded;
+static bool capture_quads;
+static unsigned quad_count, empty_quads, faded_quads, last_quad_width;
 static bool capture_bar, volume_preview;
 static uint8_t volume_sample;
 static unsigned bar_draws, bar_overlap;
@@ -76,13 +76,14 @@ static unsigned bar_pixels[96][384];
 void test_volume_quad(int x, int y, unsigned w, unsigned h, const float *color)
 {
    unsigned i, j, rgb;
-   if (capture_tasks)
+   if (capture_quads)
    {
-      task_quads++;
+      quad_count++;
+      last_quad_width = w;
       if (!w || !h)
-         task_empty++;
+         empty_quads++;
       if (color[3] == 0.5f && color[15] == 0.5f)
-         task_faded++;
+         faded_quads++;
    }
    if (!capture_bar || h == 96)
       return;
@@ -247,18 +248,18 @@ static void test_two_concurrent_task_bars(bool reject)
       disp_widget_msg_t *second = dispwidget_get_ptr()->current_msgs[1];
       first->task_progress = 0;
       second->task_progress = 100;
-      capture_tasks = true;
-      task_quads = task_empty = task_faded = 0;
+      capture_quads = true;
+      quad_count = empty_quads = faded_quads = 0;
       text_record_reset();
       pump(1);
-      CHECK(task_quads == 2 && !task_empty, "one solid quad per endpoint");
+      CHECK(quad_count == 2 && !empty_quads, "one solid quad per endpoint");
       CHECK(y_of("0%") >= 0 && y_of("100%") >= 0, "endpoint labels remain visible");
       second->alpha = 0.5f;
-      task_quads = 0;
+      quad_count = 0;
       pump(1);
-      CHECK(task_quads == 3 && task_faded == 2, "fading full bar retains both layers");
+      CHECK(quad_count == 3 && faded_quads == 2, "fading full bar retains both layers");
       second->alpha = 1.0f;
-      capture_tasks = false;
+      capture_quads = false;
    }
    if (reject && dispwidget_get_ptr()->current_msgs_size == 2)
    {
@@ -860,6 +861,30 @@ static void progress_burst(void *data)
             100, priority, (int8_t)(i % 101));
 }
 
+static void check_progress_layout(unsigned width, unsigned quads, unsigned fill)
+{
+   video_frame_info_t info = {0};
+   dispgfx_widget_t *widgets = dispwidget_get_ptr();
+   unsigned dims = widgets->last_video_dims;
+   unsigned padding = widgets->simple_widget_padding;
+   float height = widgets->gfx_widget_fonts.regular.line_height;
+   info.disp_userdata = &s_disp;
+   info.dims = widgets->last_video_dims = VIDEO_SCALE_PACK(width, 120);
+   widgets->simple_widget_padding = 10;
+   widgets->gfx_widget_fonts.regular.line_height = 20;
+   gfx_widget_progress_message.layout(widgets, false, NULL, NULL);
+   quad_count = empty_quads = last_quad_width = 0;
+   capture_quads = true;
+   gfx_widget_progress_message.frame(&info, widgets);
+   capture_quads = false;
+   CHECK(quad_count == quads && !empty_quads && last_quad_width == fill,
+         "progress geometry fits after resize");
+   widgets->last_video_dims = dims;
+   widgets->simple_widget_padding = padding;
+   widgets->gfx_widget_fonts.regular.line_height = height;
+   gfx_widget_progress_message.layout(widgets, false, NULL, NULL);
+}
+
 static void test_progress_priority(void)
 {
    extern unsigned stub_timer_starts;
@@ -884,6 +909,10 @@ static void test_progress_priority(void)
    pump(1);
    CHECK(y_of("Winner") >= 0 && stub_timer_starts == 1,
          "latest highest priority wins with one timer");
+   check_progress_layout(224, 3, 80);
+   check_progress_layout(124, 3, 40);
+   check_progress_layout(22, 2, 2);
+   check_progress_layout(16, 1, 16);
    gfx_widget_set_progress_message("Blocked", 100, 1, 80);
    text_record_reset();
    pump(1);
@@ -901,10 +930,26 @@ static void test_progress_priority(void)
    stub_capture_fade = NULL;
    if (fade.cb)
       fade.cb(fade.userdata);
+   {
+      extern bool stub_reject_animation;
+      memcpy(label + 254, "\xe2\x82\xac", 3);
+      timer.cb = NULL;
+      stub_capture_timer = &timer;
+      gfx_widget_set_progress_message(label, 100, 1, 100);
+      pump(1);
+      stub_capture_timer = NULL;
+      CHECK(last_measured_draw_len == 254, "progress text drops incomplete UTF-8");
+      check_progress_layout(224, 3, 200);
+      stub_reject_animation = true;
+      if (timer.cb)
+         timer.cb(timer.userdata);
+      stub_reject_animation = false;
+   }
    gfx_widget_set_progress_message("After fade", 100, 0, 0);
    text_record_reset();
    pump(1);
-   CHECK(y_of("After fade") >= 0, "fade releases active priority");
+   CHECK(y_of("After fade") >= 0, "rejected fade releases active priority");
+   check_progress_layout(224, 2, 204);
    {
       unsigned high = 3, low = 1;
       sthread_t *writer = sthread_create(progress_burst, &high);

@@ -44,6 +44,7 @@ struct gfx_widget_progress_message_state
    unsigned bar_bg_width;
    unsigned bar_bg_height;
 
+   unsigned bar_width;
    unsigned bar_max_width;
    unsigned bar_height;
 
@@ -73,6 +74,7 @@ static gfx_widget_progress_message_state_t p_w_progress_message_st = {
    0,                                  /* bar_bg_width */
    0,                                  /* bar_bg_height */
 
+   0,                                  /* bar_width */
    0,                                  /* bar_max_width */
    0,                                  /* bar_height */
 
@@ -122,7 +124,17 @@ static void gfx_widget_progress_message_fadeout(void *userdata)
    animation_entry.cb           = gfx_widget_progress_message_fadeout_cb;
    animation_entry.userdata     = state;
 
-   gfx_animation_push_widget(&animation_entry);
+   if (!gfx_animation_push_widget(&animation_entry))
+      gfx_widget_progress_message_fadeout_cb(state);
+}
+
+/* Only a new command or a layout change affects the fill width.
+ * Negative progress uses the full disabled track. */
+static void progress_message_update_width(gfx_widget_progress_message_state_t *state)
+{
+   int progress = state->current->progress;
+   state->bar_width = (progress < 0 || progress >= 100)
+         ? state->bar_max_width : (state->bar_max_width * progress + 50) / 100;
 }
 
 /* Widget interface */
@@ -150,6 +162,7 @@ static void gfx_widget_set_progress_message_state(
    state->alpha  = 1.0f;
 
    state->current = cmd;
+   progress_message_update_width(state);
 }
 
 /* One slot for the displayed message and one for the next frame's
@@ -168,8 +181,7 @@ void gfx_widget_set_progress_message(
    size_t len = 0;
    if (!message || !*message)
       return;
-   while (len < sizeof(cmd->text) - 1 && message[len])
-      len++;
+   len = widget_message_length(message, sizeof(cmd->text) - 1);
 
    status = widget_message_acquire(&progress_status);
    cmd = &progress_slots[progress_write_slot];
@@ -212,6 +224,7 @@ static void gfx_widget_progress_message_layout(
       bool is_threaded, const char *dir_assets, char *font_path)
 {
    float bar_padding;
+   unsigned inset;
    dispgfx_widget_t *p_dispwidget             = (dispgfx_widget_t*)data;
    gfx_widget_progress_message_state_t *state = &p_w_progress_message_st;
    unsigned last_video_width                  = VIDEO_SCALE_W(p_dispwidget->last_video_dims);
@@ -223,7 +236,7 @@ static void gfx_widget_progress_message_layout(
    state->widget_width                        = last_video_width;
    state->widget_height                       = (unsigned)(((float)font_regular->line_height * 3.3f) + 0.5f);
    state->widget_x                            = 0.0f;
-   state->widget_y                            = (float)(last_video_height - state->widget_height);
+   state->widget_y                            = (float)last_video_height - state->widget_height;
 
    /* Text layout */
    state->text_x                              = (float)last_video_width / 2.0f;
@@ -231,7 +244,8 @@ static void gfx_widget_progress_message_layout(
          font_regular->line_height + font_regular->line_centre_offset);
 
    /* Progress bar layout */
-   state->bar_bg_width                        = last_video_width - (2 * widget_padding);
+   state->bar_bg_width                        = last_video_width > 2 * widget_padding
+         ? last_video_width - 2 * widget_padding : 0;
    state->bar_bg_height                       = (unsigned)(((float)font_regular->line_height * 0.7f) + 0.5f);
    state->bar_bg_x                            = (float)widget_padding;
    state->bar_bg_y                            = (float)last_video_height -
@@ -240,10 +254,14 @@ static void gfx_widget_progress_message_layout(
          ((float)state->bar_bg_height * 0.5f);
 
    state->bar_height                          = (unsigned)(((float)font_regular->line_height * 0.5f) + 0.5f);
-   bar_padding                                = (float)(state->bar_bg_height - state->bar_height) * 0.5f;
-   state->bar_max_width                       = state->bar_bg_width - (unsigned)((bar_padding * 2.0f) + 0.5f);
+   inset                                      = state->bar_bg_height - state->bar_height;
+   bar_padding                                = (float)inset * 0.5f;
+   state->bar_max_width                       = state->bar_bg_width > inset
+         ? state->bar_bg_width - inset : 0;
    state->bar_x                               = state->bar_bg_x + bar_padding;
    state->bar_y                               = state->bar_bg_y + bar_padding;
+   if (state->current)
+      progress_message_update_width(state);
 }
 
 /* Widget frame() */
@@ -257,8 +275,6 @@ static void gfx_widget_progress_message_frame(void *data, void *user_data)
       video_frame_info_t *video_info       = (video_frame_info_t*)data;
       dispgfx_widget_t *p_dispwidget       = (dispgfx_widget_t*)user_data;
 
-      unsigned video_width                 = VIDEO_SCALE_W(video_info->dims);
-      unsigned video_height                = VIDEO_SCALE_H(video_info->dims);
       void *userdata                       = video_info->userdata;
       gfx_display_t *p_disp                = (gfx_display_t*)video_info->disp_userdata;
 
@@ -267,59 +283,39 @@ static void gfx_widget_progress_message_frame(void *data, void *user_data)
 
       gfx_widget_font_data_t *font_regular = &p_dispwidget->gfx_widget_fonts.regular;
       size_t msg_queue_size                = p_dispwidget->current_msgs_size;
-      unsigned bar_width                   = state->bar_max_width;
-      float *bar_color                     = state->bar_disabled_color;
-
       /* Draw backdrop */
       gfx_display_set_alpha(backdrop_color, state->alpha * DEFAULT_BACKDROP);
 
       gfx_display_draw_quad(
             p_disp,
             userdata,
-            VIDEO_SCALE_PACK(video_width, video_height),
+            video_info->dims,
             state->widget_x,
             state->widget_y,
             VIDEO_SCALE_PACK(state->widget_width, state->widget_height),
-            VIDEO_SCALE_PACK(video_width, video_height),
+            video_info->dims,
             backdrop_color,
             NULL);
 
-      /* Draw progress bar background */
-      gfx_display_set_alpha(state->bar_bg_color, state->alpha);
-
-      gfx_display_draw_quad(
-            p_disp,
-            userdata,
-            VIDEO_SCALE_PACK(video_width, video_height),
-            state->bar_bg_x,
-            state->bar_bg_y,
-            VIDEO_SCALE_PACK(state->bar_bg_width, state->bar_bg_height),
-            VIDEO_SCALE_PACK(video_width, video_height),
-            state->bar_bg_color,
-            NULL);
-
-      /* Draw progress bar */
-      if (state->current->progress >= 0)
+      if (state->bar_bg_width && state->bar_bg_height)
       {
-         bar_width = (unsigned)((((float)state->current->progress / 100.0f) * (float)state->bar_max_width) + 0.5f);
-         if (bar_width > state->bar_max_width)
-            bar_width = state->bar_max_width;
-
-         bar_color = state->bar_color;
+         gfx_display_set_alpha(state->bar_bg_color, state->alpha);
+         gfx_display_draw_quad(p_disp, userdata, video_info->dims,
+               state->bar_bg_x, state->bar_bg_y,
+               VIDEO_SCALE_PACK(state->bar_bg_width, state->bar_bg_height),
+               video_info->dims, state->bar_bg_color, NULL);
       }
 
-      gfx_display_set_alpha(bar_color, state->alpha);
-
-      gfx_display_draw_quad(
-            p_disp,
-            userdata,
-            VIDEO_SCALE_PACK(video_width, video_height),
-            state->bar_x,
-            state->bar_y,
-            VIDEO_SCALE_PACK(bar_width, state->bar_height),
-            VIDEO_SCALE_PACK(video_width, video_height),
-            bar_color,
-            NULL);
+      if (state->bar_width && state->bar_height)
+      {
+         float *bar_color = state->current->progress < 0
+               ? state->bar_disabled_color : state->bar_color;
+         gfx_display_set_alpha(bar_color, state->alpha);
+         gfx_display_draw_quad(p_disp, userdata, video_info->dims,
+               state->bar_x, state->bar_y,
+               VIDEO_SCALE_PACK(state->bar_width, state->bar_height),
+               video_info->dims, bar_color, NULL);
+      }
 
       /* Draw message text */
       gfx_widgets_draw_text_len(
@@ -327,7 +323,7 @@ static void gfx_widget_progress_message_frame(void *data, void *user_data)
             state->current->text, state->current->len,
             state->text_x,
             state->text_y,
-            VIDEO_SCALE_PACK(video_width, video_height),
+            video_info->dims,
             text_color,
             TEXT_ALIGN_CENTER,
             true);
@@ -335,8 +331,7 @@ static void gfx_widget_progress_message_frame(void *data, void *user_data)
       /* If the message queue is active, must flush the
        * text here to avoid overlaps */
       if (msg_queue_size > 0)
-         gfx_widgets_flush_text(VIDEO_SCALE_PACK(video_width,
-               video_height), font_regular);
+         gfx_widgets_flush_text(video_info->dims, font_regular);
    }
 }
 

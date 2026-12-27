@@ -1,7 +1,23 @@
 #ifndef GFX_WIDGET_MESSAGE_GATE_H
 #define GFX_WIDGET_MESSAGE_GATE_H
 
+#include <stddef.h>
 #include <retro_atomic.h>
+
+/* Bound the producer scan before taking the gate. If the first excluded
+ * byte continues a UTF-8 character, omit its partial prefix too. */
+static size_t widget_message_length(const char *text, size_t limit)
+{
+   size_t len = 0;
+   if (!text)
+      return 0;
+   while (len < limit && text[len])
+      len++;
+   if (len == limit)
+      while (len && ((unsigned char)text[len] & 0xc0) == 0x80)
+         len--;
+   return len;
+}
 
 /* Multiple writers, one widget owner. Hold only while updating bounded
  * pending data or swapping slots. Never allocate, draw or call callbacks
