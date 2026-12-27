@@ -960,6 +960,10 @@ static void test_restore_round_trip(void)
    CHECK(st.completed,
          "restore did not retire within 32 ticks; the 2MiB current-core "
          "CRC must span at least eight ticks and then reach the restore loop");
+   /* The 100 KiB transfer budget straddles 128 KiB decoded chunks.
+    * Spending a whole tick on each short tail takes 22 here. */
+   CHECK(st.ticks <= 20, "restore spent a tick on a short chunk tail (%ld ticks)",
+         st.ticks);
    printf("    %ld ticks (current-core CRC requires at least %lu)\n",
          st.ticks, (unsigned long)(current_core_size / CORE_BACKUP_CRC_QUANTUM));
 

@@ -178,6 +178,12 @@ static void check_views(const char *path, const uint8_t *data, size_t len)
             "small CRC steps");
       CHECK(intfstream_get_crc(fd, &crc) && crc == expected && !intfstream_tell(fd),
             "whole CRC after loans");
+      CHECK(intfstream_read_chunk(fd, chunk - 3, &span) == (int64_t)chunk - 3
+            && !memcmp(span, data, chunk - 3), "consume partial decoded chunk");
+      CHECK(intfstream_read_chunk(fd, 100, &span) == 3
+            && !memcmp(span, data + chunk - 3, 3), "consume remaining decoded bytes");
+      CHECK(intfstream_read_chunk(fd, 23, &span) == 23
+            && !memcmp(span, data + chunk, 23), "resume in next decoded chunk");
       intfstream_close(fd);
       free(fd);
    }
