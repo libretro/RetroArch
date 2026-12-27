@@ -14,7 +14,7 @@ RUN=${RUNNER:-}
 EXE=${EXE:-}
 PORT=20449
 D=$(mktemp -d); chmod 755 $D; mkdir -p $D/export $D/run; chmod 777 $D/export
-make -s vfs_threads_test nfs_idle_test nfs_sparse_test >/dev/null 2>&1 || true
+make -s vfs_threads_test nfs_idle_test nfs_sparse_test replace_test >/dev/null 2>&1 || true
 stop() {
    kill $(cat $D/run/g.pid 2>/dev/null) 2>/dev/null || pkill -x ganesha.nfsd 2>/dev/null || true
    i=0; while pgrep -x ganesha.nfsd >/dev/null 2>&1 && [ $i -lt 30 ]; do sleep 0.2; i=$((i + 1)); done
@@ -69,6 +69,14 @@ EOF
    # pipelined reads with read-ahead on: one session slot per READ
    if [ -x ./vfs_threads_test$EXE ] && $RUN ./vfs_threads_test$EXE 127.0.0.1 /export $PORT 0 4 > $D/res 2>&1; then
       echo "ok:   concurrent threads through the nfs:// (v4.$want) backend"
+   else
+      echo "FAIL: 4.[$minors]: $(cat $D/res)"; exit 1
+   fi
+   # a save replaced on the export, whole through every cut of the
+   # connection; its relay listens on the port after the server's
+   rm -rf $D/export/*
+   if [ -x ./replace_test$EXE ] && $RUN ./replace_test$EXE 127.0.0.1 /export $PORT 0 4 > $D/res 2>&1; then
+      echo "ok:   a save replaced on the export (v4.$want), and across cut connections"
    else
       echo "FAIL: 4.[$minors]: $(cat $D/res)"; exit 1
    fi

@@ -123,7 +123,9 @@ enum content_playlist_flags
    CNT_PLAYLIST_FLG_HEADER_ONLY = (1 << 4),
    /* Entry strings may include individual allocations from updates
     * or ordinary pushes. Ownership checks are then required. */
-   CNT_PLAYLIST_FLG_STRINGS_SET = (1 << 5)
+   CNT_PLAYLIST_FLG_STRINGS_SET = (1 << 5),
+   /* on a share, and not known to be read whole: never written */
+   CNT_PLAYLIST_FLG_UNREAD = (1 << 6)
 };
 
 struct content_playlist
@@ -2882,7 +2884,7 @@ playlist_write_t *playlist_write_begin(playlist_t *playlist)
 
    if (   !*playlist->config.path
        /* a header alone would replace the file's entries with none */
-       || (playlist->flags & CNT_PLAYLIST_FLG_HEADER_ONLY)
+       || (playlist->flags & (CNT_PLAYLIST_FLG_HEADER_ONLY | CNT_PLAYLIST_FLG_UNREAD))
        || !( (playlist->flags & CNT_PLAYLIST_FLG_MOD)
 #if defined(HAVE_COMPRESSION)
           || (pl_compressed != playlist->config.compress)
@@ -3813,7 +3815,34 @@ struct playlist_parse
    bool res;
    bool autofix_scan_done;
    bool header_only;
+   bool ended;                            /* the parser's last read got nothing */
 };
+
+static int playlist_parse_read(void *buf, int len, void *user)
+{
+   playlist_parse_t *p = (playlist_parse_t*)user;
+   int got             = (int)intfstream_read(p->file, buf, len);
+   p->ended            = got <= 0;
+   return got;
+}
+
+/* After a read that got nothing: on a share it may have broken off, and
+ * what was read must not take the place of the rest */
+static void playlist_parse_check_end(playlist_parse_t *p)
+{
+   int64_t size;
+   if (!path_is_share(p->playlist->config.path))
+      return;
+   /* A share that did not tell the size at the open has it as 0 */
+   if (!(size = intfstream_get_size(p->file)))
+      size = path_get_size(p->playlist->config.path);
+   if (intfstream_tell(p->file) != size)
+   {
+      RARCH_WARN("[Playlist] \"%s\" was not read whole, and is left as it is.\n",
+            p->playlist->config.path);
+      p->playlist->flags |= CNT_PLAYLIST_FLG_UNREAD;
+   }
+}
 
 static void playlist_parse_close_io(playlist_parse_t *p)
 {
@@ -4022,6 +4051,9 @@ static int playlist_parse_step_json(playlist_parse_t *p,
 
 stopped:
    context = p->context;   /* the moved block below reads context.flags */
+   /* Between two tokens a failed read passes for the end */
+   if (p->ended)
+      playlist_parse_check_end(p);
    if (stop != RJSON_DONE)
       {
          if (context.flags & JSON_CTX_FLG_OOM)
@@ -4099,7 +4131,9 @@ static int playlist_parse_step_old(playlist_parse_t *p,
 
       /* If a 'full set' of lines were read, then this
        * is a valid playlist entry */
-      if (lines_read >= PLAYLIST_ENTRIES)
+      if (lines_read < PLAYLIST_ENTRIES)
+         playlist_parse_check_end(p);
+      else
       {
          struct playlist_entry* entry;
 
@@ -4444,6 +4478,15 @@ static playlist_parse_t *playlist_parse_begin_ex(
       /* Records -1, exactly as the stat did for a missing file, so
        * a later reuse check compares like with like. */
       playlist->file_size = path_get_size(playlist->config.path);
+      /* An empty file does not open either, and has nothing to keep */
+      if (     path_is_share(playlist->config.path)
+            && playlist->file_size != 0
+            && path_presence(playlist->config.path) != 0)
+      {
+         RARCH_WARN("[Playlist] \"%s\" could not be read, and is left as it is.\n",
+               playlist->config.path);
+         playlist->flags |= CNT_PLAYLIST_FLG_UNREAD;
+      }
       playlist_parse_enter_autofix(p);
       return p;
    }
@@ -4478,6 +4521,7 @@ static playlist_parse_t *playlist_parse_begin_ex(
       if ((test_char = intfstream_getc(p->file)) == EOF)
       {
          /* Empty file: an empty playlist, successfully. */
+         playlist_parse_check_end(p);
          playlist_parse_enter_autofix(p);
          return p;
       }
@@ -4495,7 +4539,8 @@ static playlist_parse_t *playlist_parse_begin_ex(
    {
       p->context.playlist = playlist;
 
-      if (!(p->parser = rjson_open_intfstream(p->file)))
+      if (!(p->parser = rjson_open_user(playlist_parse_read, p,
+                  rjson_stream_io_size(intfstream_get_size(p->file)))))
       {
          RARCH_ERR("[Playlist] Failed to create JSON parser.\n");
          playlist_parse_enter_autofix(p);

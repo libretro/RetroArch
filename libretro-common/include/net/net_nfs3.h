@@ -226,6 +226,8 @@ uint32_t rnfs_get_status(const struct rnfs_ctx *c);
  * connected to again: whether that was so in between two looks. */
 unsigned rnfs_get_unanswered(const struct rnfs_ctx *c);
 int rnfs_get_fd(const struct rnfs_ctx *c);
+/* The last dial or call had no answer in time. */
+int rnfs_timed_out(const struct rnfs_ctx *c);
 /* The export as rnfs_connect() was given it. */
 const char *rnfs_get_export(const struct rnfs_ctx *c);
 

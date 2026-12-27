@@ -205,6 +205,7 @@ struct rsmb_ctx
    char    *domain;
    uint64_t session_id;
    uint8_t  cut;              /* rsmb_was_cut()'s */
+   uint8_t  timed_out;        /* rsmb_timed_out()'s */
    uint64_t previous;         /* PreviousSessionId: rsmb_set_previous() */
    uint64_t message_id;
    uint32_t tree_id;
@@ -283,6 +284,30 @@ static uint64_t smb_get64(const uint8_t *p)
 static void rsmb_err(struct rsmb_ctx *c, const char *msg)
 {
    strlcpy(c->error, msg, sizeof(c->error));
+}
+
+/* The octets of a path's name in a request */
+#define RSMB_NAME_MAX 2048
+
+/* Whether rsmb_utf16() has room for all of @path: cut, it would name
+ * another file */
+static bool rsmb_name_fits(struct rsmb_ctx *c, const char *path)
+{
+   size_t n = 0;
+   while (*path == '/' || *path == '\\')
+      path++;
+   while (*path)
+   {
+      uint32_t cp = utf8_walk(&path);
+      if (!cp)
+         break;
+      n += cp >= 0x10000 ? 4 : 2;
+   }
+   if (n <= RSMB_NAME_MAX)
+      return true;
+   rsmb_err(c, "name too long");
+   c->status = 0;
+   return false;
 }
 
 /* UTF-8 to UTF-16LE; returns octets written, or 0 for empty. Path
@@ -406,7 +431,7 @@ static bool rsmb_cancelled(struct rsmb_ctx *c)
 
 /* Only cancellable operations use short waits. Keep the existing transport
  * path for streams and other callers without a cancellation callback. */
-static bool rsmb_transfer(struct rsmb_ctx *c, void *data, size_t len, bool send)
+static bool rsmb_transfer_once(struct rsmb_ctx *c, void *data, size_t len, bool send)
 {
    uint8_t *p = (uint8_t*)data;
    retro_time_t deadline;
@@ -444,6 +469,22 @@ static bool rsmb_transfer(struct rsmb_ctx *c, void *data, size_t len, bool send)
          return false;
    }
    return true;
+}
+
+/* Notes a wait of the whole timeout: the caller hangs up, and one that
+ * dials again would wait as long. */
+static bool rsmb_transfer(struct rsmb_ctx *c, void *data, size_t len, bool send)
+{
+   bool ready = true;
+   if (rsmb_transfer_once(c, data, len, send))
+      return true;
+   /* One that was closed or refused has that to tell; one that was waited
+    * for in vain has nothing */
+   if (     c->fd >= 0
+         && socket_wait(c->fd, send ? NULL : &ready, send ? &ready : NULL, 0)
+         && !ready)
+      c->timed_out = 1;
+   return false;
 }
 
 /* Sends one NetBIOS-framed message. @msg lives in c->tx, which keeps
@@ -2063,7 +2104,8 @@ int rsmb_connect(struct rsmb_ctx *c, const char *server, const char *share)
       return -1;
    rsmb_disconnect(c);
    strlcpy(c->server, server, sizeof(c->server));
-   c->cut   = 0;
+   c->cut       = 0;
+   c->timed_out = 0;
    c->phase = RSMB_PHASE_RESOLVE;
    fd = socket_init((void**)&addr, c->port ? c->port : SMB2_PORT, server, SOCKET_TYPE_STREAM, AF_UNSPEC);
    if (fd < 0 || !addr)
@@ -2201,6 +2243,7 @@ unsigned    rsmb_get_sign_alg(const struct rsmb_ctx *c)
    return c->dialect == DIALECT_311 ? c->sign_alg : SIGN_AES_CMAC;
 }
 int         rsmb_get_fd(const struct rsmb_ctx *c)     { return c->fd; }
+int         rsmb_timed_out(const struct rsmb_ctx *c)  { return c->timed_out; }
 
 /* ---- files -------------------------------------------------------- */
 
@@ -2221,7 +2264,7 @@ static size_t rsmb_put_create(uint8_t *b, const char *path,
    smb_put32(b + 36, disposition);
    smb_put32(b + 40, options);
    smb_put16(b + 44, SMB2_HDR_SIZE + 56);
-   nlen = rsmb_utf16(path, b + 56, 2048, 1);
+   nlen = rsmb_utf16(path, b + 56, RSMB_NAME_MAX, 1);
    smb_put16(b + 46, (unsigned)nlen);
    if (!nlen)
       b[56] = 0;                             /* empty name: the share root */
@@ -2251,6 +2294,8 @@ static int rsmb_create(struct rsmb_ctx *c, const char *path,
    size_t   rlen;
    int      ret;
 
+   if (!rsmb_name_fits(c, path))
+      return -1;
    if (rsmb_call(c, rsmb_put_create(rsmb_begin(c, SMB2_CREATE), path,
                access, disposition, options), &r, &rlen, 0) != 0)
       return -1;
@@ -2335,6 +2380,8 @@ static int rsmb_touch(struct rsmb_ctx *c, const char *path, uint32_t access,
 {
    struct rsmb_chain ch;
    int               ret;
+   if (!rsmb_name_fits(c, path))
+      return -1;
    rsmb_chain_create(c, &ch, path, access, disposition, options, reply);
    rsmb_chain_close(c, &ch, NULL);
    if (rsmb_chain_run(c, &ch) != 0)
@@ -2392,6 +2439,8 @@ struct rsmb_file *rsmb_open_read(struct rsmb_ctx *c, const char *path,
       rsmb_err(c, "out of memory");
       goto done;
    }
+   if (!rsmb_name_fits(c, path))
+      goto done;
    /* as much as there are credits for beside the CREATE, and room for its
     * reply in the same frame */
    if (n > SMB2_MAX_IO && c->credits - 1 < (int)((n + SMB2_MAX_IO - 1) / SMB2_MAX_IO))
@@ -2945,7 +2994,7 @@ uint8_t *rsmb_put_begin(struct rsmb_ctx *c, const char *path, size_t len)
 {
    struct rsmb_chain *ch = &c->put;
    uint8_t           *b  = NULL;
-   if (len > RSMB_PUT_MAX || len > c->max_write)
+   if (len > RSMB_PUT_MAX || len > c->max_write || !rsmb_name_fits(c, path))
       return NULL;
    c->put_len = len;
    rsmb_chain_create(c, ch, path, SMB2_FILE_READ_ATTRIBUTES | SMB2_SYNCHRONIZE
@@ -3040,6 +3089,8 @@ int rsmb_rename(struct rsmb_ctx *c, const char *from, const char *to,
    struct rsmb_chain ch;
    int               ret;
 
+   if (!rsmb_name_fits(c, from) || !rsmb_name_fits(c, to))
+      return -1;
    while (*to == '/' || *to == '\\')
       to++;
    do
@@ -3051,7 +3102,7 @@ int rsmb_rename(struct rsmb_ctx *c, const char *from, const char *to,
       b    = rsmb_chain_add(c, &ch, SMB2_SET_INFO, 16, NULL, 0);
       memset(b + 32, 0, 20);
       b[32] = replace ? 1 : 0;                   /* ReplaceIfExists */
-      nlen = rsmb_utf16(to, b + 52, 2048, 1);
+      nlen = rsmb_utf16(to, b + 52, RSMB_NAME_MAX, 1);
       smb_put32(b + 48, (uint32_t)nlen);
       ch.op[1].body = rsmb_put_set_info(b, RSMB_RELATED,
             10 /* FileRenameInformation */, 20 + nlen);
@@ -3150,6 +3201,8 @@ int rsmb_copy(struct rsmb_ctx *c, const char *from, const char *to)
    uint32_t          sum      = 0;
    int               ret, doomed;
 
+   if (!rsmb_name_fits(c, from) || !rsmb_name_fits(c, to))
+      return -1;
    /* The file, and a key to it for the other one's request */
    do
    {
