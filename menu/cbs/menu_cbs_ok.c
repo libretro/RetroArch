@@ -5240,7 +5240,32 @@ static int action_ok_load_core_deferred(const char *path,
    return 0;
 }
 
-DEFAULT_ACTION_OK_START_BUILTIN_CORE(action_ok_start_net_retropad_core, CORE_TYPE_NETRETROPAD)
+#ifdef HAVE_REMOTE_RETROPAD
+static void remote_pad_address_cb(void *userdata, const char *line)
+{
+   if (line && *line && !input_remote_pad_start(line))
+   {
+      const char *msg = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETWORK_ERROR);
+      runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+   }
+   menu_input_dialog_end();
+}
+
+static int action_ok_start_net_retropad(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   menu_input_ctx_line_t line = {0};
+   static char prompt[256];
+   snprintf(prompt, sizeof(prompt), "%s (IPv4[:55400])",
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_START_NET_RETROPAD));
+   line.label         = prompt;
+   line.label_setting = "no_setting";
+   line.cb            = remote_pad_address_cb;
+   return menu_input_dialog_start(&line) ? 0 : -1;
+}
+#endif
+
 DEFAULT_ACTION_OK_START_BUILTIN_CORE(action_ok_start_video_processor_core, CORE_TYPE_VIDEO_PROCESSOR)
 
 #if defined(HAVE_FFMPEG_CORE) || defined(HAVE_MPV) || defined(HAVE_WEBMPLAYER)
@@ -10706,7 +10731,9 @@ static int menu_cbs_init_bind_ok_compare_label(menu_file_list_cbs_t *cbs,
          {MENU_ENUM_LABEL_FILE_BROWSER_CORE_SELECT_FROM_COLLECTION_CURRENT_CORE,action_ok_core_deferred_set},
          {MENU_ENUM_LABEL_CORE_LIST_UNLOAD,                    action_ok_unload_core},
          {MENU_ENUM_LABEL_START_CORE,                          action_ok_start_core},
-         {MENU_ENUM_LABEL_START_NET_RETROPAD,                  action_ok_start_net_retropad_core},
+#ifdef HAVE_REMOTE_RETROPAD
+         {MENU_ENUM_LABEL_START_NET_RETROPAD,                  action_ok_start_net_retropad},
+#endif
          {MENU_ENUM_LABEL_START_VIDEO_PROCESSOR,               action_ok_start_video_processor_core},
          {MENU_ENUM_LABEL_OPEN_ARCHIVE_DETECT_CORE,            action_ok_open_archive_detect_core},
          {MENU_ENUM_LABEL_OPEN_ARCHIVE,                        action_ok_open_archive},

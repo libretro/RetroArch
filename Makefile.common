@@ -3157,10 +3157,6 @@ ifeq ($(HAVE_NETWORKING), 1)
    ifeq ($(HAVE_TRANSLATE), 1)
       DEFINES += -DHAVE_TRANSLATE
    endif
-
-   ifeq ($(HAVE_NETWORKGAMEPAD), 1)
-      OBJ += cores/libretro-net-retropad/net_retropad_core.o
-   endif
 endif
 
 ifneq ($(findstring FPGA,$(OS)),)

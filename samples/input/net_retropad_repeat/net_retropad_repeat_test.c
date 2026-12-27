@@ -14,6 +14,7 @@
 #include <net/net_compat.h>
 #include <net/net_socket.h>
 #include <retro_timers.h>
+#include "../../../input/remote_retropad_sender.h"
 #include <features/features_cpu.h>
 
 void retro_init(void);
@@ -185,6 +186,47 @@ static unsigned frames_of(int device, int id, int state, unsigned from,
    return n;
 }
 
+static void test_frontend(unsigned port)
+{
+   struct remote_pad_sender pad;
+   const int16_t axes[4] = {-32768, 32767, -42, 42};
+   char target[32];
+   unsigned i;
+   CHECK(sizeof(struct message) == sizeof(struct remote_message), "wire size");
+   CHECK(!remote_pad_open(&pad, "127.0.0.1:65536"), "port overflow");
+   CHECK(!remote_pad_open(&pad, "127.0.0.1:0"), "zero port");
+   CHECK(!remote_pad_open(&pad, "127.0.0.256"), "bad address");
+   snprintf(target, sizeof(target), "127.0.0.1:%u", port);
+   if (!remote_pad_open(&pad, target))
+   {
+      CHECK(false, "frontend socket");
+      return;
+   }
+   for (i = 0; i <= 40; i++)
+   {
+      unsigned j = 0;
+      struct message m;
+      unsigned expected = (i == 0 || i == 5 || i == 15 || i == 30 || i == 40)
+         ? 20 : 0;
+      if (i == 40)
+         remote_pad_close(&pad);
+      else
+         CHECK(remote_pad_send(&pad, 0xffff, axes), "frontend send");
+      retro_sleep(2);
+      while (recv(fd, (char*)&m, sizeof(m), 0) == sizeof(m))
+      {
+         CHECK(j < 20 && !m.port
+               && m.device == (j < 16 ? RETRO_DEVICE_JOYPAD : RETRO_DEVICE_ANALOG)
+               && m.index == (int)(j < 16 ? 0 : (j - 16) / 2)
+               && m.id == (int)(j < 16 ? j : j & 1)
+               && (int16_t)m.state == (i == 40 ? 0 : j < 16 ? 1 : axes[j-16]),
+               "frame %u control %u", i, j);
+         j++;
+      }
+      CHECK(j == expected, "frame %u: %u packets, want %u", i, j, expected);
+   }
+}
+
 int main(void)
 {
    void *addr = NULL;
@@ -201,6 +243,7 @@ int main(void)
    freeaddrinfo_retro((struct addrinfo*)addr);
    snprintf(port_text, sizeof(port_text), "%u", port);
 
+   test_frontend(port);
    retro_set_environment(environment);
    retro_set_video_refresh(video);
    retro_set_audio_sample(audio);

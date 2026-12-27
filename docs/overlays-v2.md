@@ -320,3 +320,11 @@ to accelerate and on BRAKE to slow down.
 ### Displays
 
 Set `overlay0_display = "secondary"` to request secondary-display presentation for page 0. The setting is per page. Output placement and direct touchscreen input depend on the platform and video driver. Use `primary` to keep that page on the primary display or `auto` to follow the frontend preference. Omitting the key also selects automatic routing.
+
+## Remote RetroPad
+
+On the receiving device, enable Network RetroPad and the player you want to control. On the sending device, with no content running, choose **Main Menu → Start Remote RetroPad**. Enter the receiver's IPv4 address, for example `192.168.1.20`. The default UDP port is 55400. Append a port to select a different listening player, for example `192.168.1.20:55401` for player two with the default base port.
+
+The sender uses the selected on-screen overlay even when gameplay overlays are disabled. An empty preset selects the built-in Neo RetroPad. Use **Edit Overlay** to customize the controls before starting. Keep a Menu Toggle button on touch-only layouts. Touch, mouse clicks and mapped player-one controls send RetroPad buttons and both sticks. Menu Toggle, the quit hotkey or loss of focus ends the session and sends releases.
+
+The frontend needs networking and Network Gamepad support. The standalone `retropad_libretro` core remains available for input diagnostics and `.ratst` files.

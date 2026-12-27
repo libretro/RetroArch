@@ -7609,6 +7609,9 @@ void main_exit(void *args)
 #endif
    settings_t     *settings     = config_get_ptr();
 
+#ifdef HAVE_REMOTE_RETROPAD
+   input_remote_pad_stop(false);
+#endif
    retroarch_drain_tasks_for_exit();
 #if defined(HAVE_MENU) && defined(HAVE_OVERLAY)
    overlay_editor_close();
@@ -8886,12 +8889,7 @@ static void retroarch_parse_input_libretro_path(
          return;
       }
 #endif
-      if (!memcmp(path, "netretropad", STRLEN_CONST("netretropad")))
-      {
-         runloop_set_current_core_type(CORE_TYPE_NETRETROPAD, true);
-         return;
-      }
-      else if (!memcmp(path, "videoprocessor", STRLEN_CONST("videoprocessor")))
+      if (!memcmp(path, "videoprocessor", STRLEN_CONST("videoprocessor")))
       {
          runloop_set_current_core_type(CORE_TYPE_VIDEO_PROCESSOR, true);
          return;

@@ -427,10 +427,6 @@ static void runloop_game_ai_think_cb(void *userdata,
 #define SYMBOL_IMAGEVIEWER(x) inst->x = libretro_imageviewer_##x
 #endif
 
-#if defined(HAVE_NETWORKING) && defined(HAVE_NETWORKGAMEPAD)
-#define SYMBOL_NETRETROPAD(x) inst->x = libretro_netretropad_##x
-#endif
-
 #if defined(HAVE_VIDEOPROCESSOR)
 #define SYMBOL_VIDEOPROCESSOR(x) inst->x = libretro_videoprocessor_##x
 #endif
@@ -6049,11 +6045,6 @@ bool runloop_init_libretro_symbols(
          CORE_SYMBOLS(SYMBOL_IMAGEVIEWER);
 #endif
          break;
-      case CORE_TYPE_NETRETROPAD:
-#if defined(HAVE_NETWORKING) && defined(HAVE_NETWORKGAMEPAD)
-         CORE_SYMBOLS(SYMBOL_NETRETROPAD);
-#endif
-         break;
       case CORE_TYPE_VIDEO_PROCESSOR:
 #if defined(HAVE_VIDEOPROCESSOR)
          CORE_SYMBOLS(SYMBOL_VIDEOPROCESSOR);
@@ -9481,7 +9472,7 @@ static enum runloop_state_enum runloop_check_state(
    output_dims = video_driver_get_output_dims();
 
 #ifdef HAVE_OVERLAY
-   if (settings->bools.input_overlay_enable)
+   if (settings->bools.input_overlay_enable || input_remote_pad_active())
    {
       static unsigned last_dims                      = 0;
       bool check_next_rotation                       = true;
@@ -9490,7 +9481,7 @@ static enum runloop_state_enum runloop_check_state(
 
       /* Check whether overlay should be hidden
        * when a gamepad is connected */
-      if (input_overlay_hide_when_gamepad_connected)
+      if (input_overlay_hide_when_gamepad_connected && !input_remote_pad_active())
       {
          static bool last_controller_connected = false;
          bool controller_connected             = (input_config_get_device_name(0) != NULL);
@@ -9553,8 +9544,7 @@ static enum runloop_state_enum runloop_check_state(
          /* Check overlay rotation, if required */
          if (input_overlay_auto_rotate)
             input_overlay_auto_rotate_(output_dims,
-                  settings->bools.input_overlay_enable,
-                  input_st->overlay_ptr);
+                  true, input_st->overlay_ptr);
 
          last_dims = output_dims;
       }
@@ -9676,6 +9666,13 @@ static enum runloop_state_enum runloop_check_state(
 
       quit_key                 = BIT256_GET(current_bits, RARCH_QUIT_KEY);
       trig_quit_key            = quit_key && !old_quit_key;
+#ifdef HAVE_REMOTE_RETROPAD
+      if (trig_quit_key && input_remote_pad_active())
+      {
+         input_remote_pad_stop(true);
+         trig_quit_key = false;
+      }
+#endif
 
       /* The quit controller combination presses the quit hotkey, when
        * it is set and held (input_combos_frame()): like the key, it
@@ -9926,6 +9923,30 @@ static enum runloop_state_enum runloop_check_state(
             menu_old_bits[w]          = cur;
          }
       }
+
+#ifdef HAVE_REMOTE_RETROPAD
+      /* Retain menu pacing and its stack, but give this poll exclusively
+       * to the pad. Send before presentation and never advance a core. */
+      if (input_remote_pad_active())
+      {
+         if (!is_focused || (runloop_st->flags & (RUNLOOP_FLAG_IDLE
+                     | RUNLOOP_FLAG_SHUTDOWN_INITIATED)))
+            input_remote_pad_stop(true);
+         else
+         {
+            menu_st->input_last_time_us = current_time;
+            input_remote_pad_frame();
+#ifdef HAVE_COMMAND
+            command_menu_iterated();
+#endif
+            if (video_st->poke && video_st->poke->set_texture_enable)
+               video_st->poke->set_texture_enable(video_st->data, false, false);
+            video_driver_cached_frame();
+            audio_driver_menu_sample(0);
+            return RUNLOOP_STATE_MENU;
+         }
+      }
+#endif
 
       action                    = (enum menu_action)menu_event(
             settings,

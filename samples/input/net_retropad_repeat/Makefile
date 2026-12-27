@@ -49,7 +49,7 @@ endif
 
 all: $(TARGET)
 
-$(TARGET): $(SOURCES)
+$(TARGET): $(SOURCES) $(REPO_ROOT)/input/remote_retropad.h $(REPO_ROOT)/input/remote_retropad_sender.h
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(SOURCES) $(LIBS)
 
 check: all

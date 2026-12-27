@@ -401,14 +401,17 @@ typedef struct
    bool autoconfigured;
 } input_device_info_t;
 
-struct remote_message
-{
-   int port;
-   int device;
-   int index;
-   int id;
-   uint16_t state;
-};
+#include "remote_retropad.h"
+
+#if defined(HAVE_MENU) && defined(HAVE_NETWORKING) && defined(HAVE_NETWORKGAMEPAD)
+#define HAVE_REMOTE_RETROPAD
+bool input_remote_pad_start(const char *target);
+bool input_remote_pad_active(void);
+void input_remote_pad_frame(void);
+void input_remote_pad_stop(bool restore);
+#else
+#define input_remote_pad_active() false
+#endif
 
 typedef struct
 {

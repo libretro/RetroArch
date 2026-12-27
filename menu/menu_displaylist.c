@@ -10653,13 +10653,6 @@ bool menu_displaylist_process(menu_displaylist_info_t *info)
             MENU_ENUM_LABEL_START_VIDEO_PROCESSOR,
             MENU_SETTING_ACTION);
 #endif
-#if defined(HAVE_NETWORKING) && defined(HAVE_NETWORKGAMEPAD)
-      menu_displaylist_append_message(info_list,
-            MENU_ENUM_LABEL_VALUE_START_NET_RETROPAD,
-            MENU_ENUM_LABEL_START_NET_RETROPAD_STR,
-            MENU_ENUM_LABEL_START_NET_RETROPAD,
-            MENU_SETTING_ACTION);
-#endif
    }
 
    /* Clear before the refresh clamps: clamping a stale cursor first
@@ -21419,6 +21412,14 @@ static bool menu_displaylist_ctl_internal(
                   }
                }
 
+#ifdef HAVE_REMOTE_RETROPAD
+               if (settings->bools.menu_show_load_core && !settings->bools.kiosk_mode_enable
+                     && (!(flags & RUNLOOP_FLAG_CORE_RUNNING)
+                        || retroarch_ctl(RARCH_CTL_IS_DUMMY_CORE, NULL)))
+                  if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(info->list,
+                           MENU_ENUM_LABEL_START_NET_RETROPAD, PARSE_ACTION, false) == 0)
+                     count++;
+#endif
                if (settings->bools.menu_show_load_content)
                {
                   /* Core not loaded completely, use the data we

@@ -15372,6 +15372,10 @@ void menu_driver_toggle(
    if (!on && overlay_canvas.selection)
       overlay_canvas_close();
 #endif
+#ifdef HAVE_REMOTE_RETROPAD
+   if (!on)
+      input_remote_pad_stop(false);
+#endif
 
    if (settings)
    {
@@ -17608,6 +17612,13 @@ bool menu_driver_dismiss_fullscreen(void)
 {
    struct menu_state *menu_st = &menu_driver_state;
    struct menu_row_view entry;
+#ifdef HAVE_REMOTE_RETROPAD
+   if (input_remote_pad_active())
+   {
+      input_remote_pad_stop(true);
+      return true;
+   }
+#endif
    /* into a viewer's shader options, or from its pages back to it */
    if (     menu_st->driver_ctx && menu_st->driver_ctx->environ_cb
          && menu_st->driver_ctx->environ_cb(

@@ -2107,10 +2107,6 @@ MENU
 #include "../menu/drivers/materialui.c"
 #endif
 
-#ifdef HAVE_NETWORKGAMEPAD
-#include "../cores/libretro-net-retropad/net_retropad_core.c"
-#endif
-
 #if defined(HAVE_NETWORKING)
 #include "../libretro-common/net/net_http_parse.c"
 #endif

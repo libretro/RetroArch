@@ -11661,6 +11661,8 @@ static void video_driver_build_info_base(video_frame_info_t *video_info)
 
 #ifdef HAVE_MENU
    video_info->menu_st_flags               = menu_st->flags;
+   if (input_remote_pad_active())
+      video_info->menu_st_flags &= ~MENU_ST_FLAG_ALIVE;
    video_info->overlay_behind_menu         = settings->bools.input_overlay_behind_menu;
    video_info->libretro_running            = (runloop_st->current_core.flags & RETRO_CORE_FLAG_GAME_LOADED) ? true : false;
    if (menu_st->flags & MENU_ST_FLAG_ALIVE)

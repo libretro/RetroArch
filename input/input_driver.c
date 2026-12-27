@@ -1035,6 +1035,19 @@ hid_driver_t *hid_drivers[] = {
 };
 #endif
 
+#ifdef HAVE_REMOTE_RETROPAD
+#include "remote_retropad_sender.h"
+
+static struct remote_pad_sender remote_pad;
+static bool remote_pad_active;
+static bool remote_pad_entering;
+
+bool input_remote_pad_active(void)
+{
+   return remote_pad_active;
+}
+#endif
+
 static input_driver_state_t input_driver_st; /* double alignment */
 
 /* --- The snapshot bridge ------------------------------------------------
@@ -4777,7 +4790,7 @@ static int16_t input_state_device(
          {
 #ifdef HAVE_NETWORKGAMEPAD
             /* Don't process binds if input is coming from Remote RetroPad */
-            if (     input_st->remote
+            if (     input_st->remote && !input_remote_pad_active()
                   && INPUT_REMOTE_KEY_PRESSED(input_st, id, port))
                res |= 1;
             else
@@ -4810,8 +4823,8 @@ static int16_t input_state_device(
                    && BIT256_GET(INPUT_OVERLAY_ST(input_st->overlay_ptr)->buttons, id))
                {
 #ifdef HAVE_MENU
-                  bool menu_driver_alive        = (menu_state_get_ptr()->flags &
-                        MENU_ST_FLAG_ALIVE) ? true : false;
+                  bool menu_driver_alive        = !input_remote_pad_active()
+                     && (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE);
 #else
                   bool menu_driver_alive        = false;
 #endif
@@ -4876,7 +4889,8 @@ static int16_t input_state_device(
             if (id == RETRO_DEVICE_ID_ANALOG_Y)
                base += 1;
 #ifdef HAVE_NETWORKGAMEPAD
-            if (     input_st->remote && idx < RETRO_DEVICE_INDEX_ANALOG_BUTTON
+            if (     input_st->remote && !input_remote_pad_active()
+                  && idx < RETRO_DEVICE_INDEX_ANALOG_BUTTON
                   && input_st->remote_st_ptr.analog[base][port])
                res          = input_st->remote_st_ptr.analog[base][port];
             else
@@ -5333,7 +5347,7 @@ static bool input_state_device_mask_plain(
 
 #ifdef HAVE_NETWORKGAMEPAD
    /* the Remote RetroPad answers for a button in place of the binds */
-   if (input_st->remote)
+   if (input_st->remote && !input_remote_pad_active())
       return false;
 #endif
    if (     input_st->hold_btns.frame_enable[port]
@@ -5382,8 +5396,8 @@ static bool input_state_device_mask_plain(
       unsigned held = INPUT_OVERLAY_ST(input_st->overlay_ptr)->buttons.data[0]
          & 0xffff;
 #ifdef HAVE_MENU
-      bool menu_alive = (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE)
-         ? true : false;
+      bool menu_alive = !input_remote_pad_active()
+         && (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE);
 #else
       bool menu_alive = false;
 #endif
@@ -5624,7 +5638,8 @@ static int16_t input_state_internal(
    /* What the menu leaves held as it closes is the core hold's to keep
     * back, control by control; the core's input is not blocked for it. */
    bool input_blocked                      = (input_st->flags & INP_FLAG_BLOCK_LIBRETRO_INPUT) ? true : false;
-   bool input_driver_analog_requested      = input_st->analog_requested[port];
+   bool input_driver_analog_requested      = input_st->analog_requested[port]
+         || input_remote_pad_active();
    bool bitmask_enabled                    = false;
 
    device                                 &= RETRO_DEVICE_MASK;
@@ -7868,8 +7883,10 @@ INPUT_NOINLINE static void input_poll_overlay(
    input_driver_t *input                    = (input_driver_t*)input_st->current_driver;
    enum overlay_show_input_type
          input_overlay_show_inputs          = (enum overlay_show_input_type)
-               settings->uints.input_overlay_show_inputs;
-   unsigned input_overlay_show_inputs_port  = settings->uints.input_overlay_show_inputs_port;
+               (input_remote_pad_active() ? OVERLAY_SHOW_INPUT_PHYSICAL
+                  : settings->uints.input_overlay_show_inputs);
+   unsigned input_overlay_show_inputs_port  = input_remote_pad_active()
+         ? 0 : settings->uints.input_overlay_show_inputs_port;
    float touch_scale                        = (float)settings->uints.input_touch_scale;
    bool ol_ptr_enable                       = settings->bools.input_overlay_pointer_enable;
    bool osk_state_changed                   = false;
@@ -14567,7 +14584,8 @@ static void input_overlay_enable_(bool enable)
       ? settings->floats.input_osk_overlay_opacity
       : settings->floats.input_overlay_opacity;
    bool auto_rotate               = settings->bools.input_overlay_auto_rotate;
-   bool hide_mouse_cursor         = !settings->bools.input_overlay_show_mouse_cursor
+   bool hide_mouse_cursor         = !input_remote_pad_active()
+         && !settings->bools.input_overlay_show_mouse_cursor
          && settings->bools.video_fullscreen;
 
    if (!ol)
@@ -14750,6 +14768,8 @@ static bool input_overlay_want_hidden(void)
    bool hide            = false;
    if (overlay_editor_suspended)
       return true;
+   if (input_remote_pad_active())
+      return false;
 
 #ifdef HAVE_MENU
    if (settings->bools.input_overlay_hide_in_menu)
@@ -15001,7 +15021,7 @@ static void input_overlay_loaded(retro_task_t *task,
    input_overlay_t      *ol       = NULL;
    input_driver_state_t *input_st = &input_driver_st;
    bool enable_overlay            = !input_overlay_want_hidden()
-         && config_get_ptr()->bools.input_overlay_enable;
+         && (input_remote_pad_active() || config_get_ptr()->bools.input_overlay_enable);
 
    if (!data)
       return;
@@ -15080,7 +15100,7 @@ static void input_overlay_loaded(retro_task_t *task,
    /* Soft-hide when gamepad connected but pointer input enabled */
    {
       settings_t *settings = config_get_ptr();
-      if (enable_overlay
+      if (enable_overlay && !input_remote_pad_active()
             && settings->bools.input_overlay_hide_when_gamepad_connected
             && settings->bools.input_overlay_pointer_enable
             && input_config_get_device_name(0) != NULL)
@@ -15121,6 +15141,9 @@ static const char *input_overlay_path(bool want_osk)
    core_info_t  *core_info                            = NULL;
    const char   *content_path                         = path_get(RARCH_PATH_CONTENT);
 
+   if (input_remote_pad_active())
+      return *settings->paths.path_overlay
+         ? settings->paths.path_overlay : OVERLAY_V2_BUILTIN_PATH;
    if (want_osk)
       return settings->paths.path_osk_overlay;
    /* If the option is set to turn this off, just return default */
@@ -15207,8 +15230,8 @@ void input_overlay_init(void)
    input_driver_state_t *input_st = &input_driver_st;
    input_overlay_t *ol            = input_st->overlay_ptr;
    input_overlay_t *ol_cache      = input_st->overlay_cache_ptr;
-   bool want_osk                  =
-            (input_st->flags & INP_FLAG_KB_LINEFEED_ENABLE)
+   bool want_osk                  = !input_remote_pad_active()
+         && (input_st->flags & INP_FLAG_KB_LINEFEED_ENABLE)
          && *settings->paths.path_osk_overlay;
    const char *path_overlay       = input_overlay_path(want_osk);
    bool want_hidden               = input_overlay_want_hidden();
@@ -15239,13 +15262,14 @@ void input_overlay_init(void)
 
 #ifdef HAVE_MENU
    /* Closing the canvas can also request a reload before menu exit. */
-   if (!want_osk && menu_state_get_ptr()->overlay_reload_pending
+   if (!want_osk && !input_remote_pad_active()
+         && menu_state_get_ptr()->overlay_reload_pending
          && (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE))
       return;
 #endif
 
    /* Cancel if overlays disabled or task already done */
-   if (     !settings->bools.input_overlay_enable
+   if (     (!settings->bools.input_overlay_enable && !input_remote_pad_active())
          || ( want_hidden && overlay_hidden)
          || (!want_hidden && overlay_shown))
       return;
@@ -15285,6 +15309,74 @@ void input_overlay_reload_preset(void)
    input_overlay_init();
 }
 
+#endif
+
+#ifdef HAVE_REMOTE_RETROPAD
+bool input_remote_pad_start(const char *target)
+{
+   if (remote_pad_active || !remote_pad_open(&remote_pad, target))
+      return false;
+   remote_pad_active   = true;
+   remote_pad_entering = true;
+   return true;
+}
+
+/* Once per menu frame, after polling. Never send input from speculative
+ * core reads or from a receiving Network RetroPad. */
+void input_remote_pad_frame(void)
+{
+   input_driver_state_t *st = &input_driver_st;
+   settings_t *settings     = config_get_ptr();
+   int16_t axes[4];
+   uint16_t buttons;
+   unsigned i;
+
+   if (remote_pad_entering)
+   {
+      /* The keyboard that accepted the destination has now closed. */
+#ifdef HAVE_OVERLAY
+      input_overlay_load_generation++;
+      input_overlay_deinit();
+      input_overlay_init();
+#endif
+      remote_pad_entering = false;
+      return;
+   }
+
+   buttons = (uint16_t)input_state_internal(st, settings, 0,
+         RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_MASK);
+   buttons &= ~st->core_hold_mask[0];
+   for (i = 0; i < 4; i++)
+      axes[i] = input_state_internal(st, settings, 0,
+            RETRO_DEVICE_ANALOG, i / 2, i & 1);
+   if (!remote_pad_send(&remote_pad, buttons, axes))
+   {
+      const char *msg = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETWORK_ERROR);
+      runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+      RARCH_ERR("[Remote RetroPad] UDP send failed.\n");
+      input_remote_pad_stop(true);
+   }
+}
+
+void input_remote_pad_stop(bool restore)
+{
+   if (!remote_pad_active)
+      return;
+   remote_pad_close(&remote_pad);
+   remote_pad_active = false;
+#ifdef HAVE_OVERLAY
+   if (!remote_pad_entering)
+   {
+      input_overlay_load_generation++;
+      input_overlay_deinit();
+      if (restore && !input_overlay_want_hidden())
+         input_overlay_init();
+   }
+#endif
+   if (restore)
+      input_driver_hold_held_input_late();
+}
 #endif
 
 void input_pad_connect(unsigned port, input_device_driver_t *driver)
@@ -20165,8 +20257,8 @@ void input_driver_poll(void)
       uint16_t turbo_btn_id          = RARCH_TURBO_ENABLE;
       bool kb_blocked                = !!(input_st->flags & INP_FLAG_KB_MAPPING_BLOCKED);
 #ifdef HAVE_MENU
-      bool menu_alive                =
-         (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE) != 0;
+      bool menu_alive                = !input_remote_pad_active()
+         && (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE) != 0;
 #else
       bool menu_alive                = false;
 #endif
@@ -22085,8 +22177,8 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
    uint32_t guide_ports                = 0;
    bool all_users_control_menu         = settings->bools.input_all_users_control_menu;
    bool display_kb                     = menu_input_dialog_get_display_kb();
-   bool menu_is_alive                  = (menu_state_get_ptr()->flags &
-         MENU_ST_FLAG_ALIVE) ? true : false;
+   bool menu_is_alive                  = !input_remote_pad_active()
+         && (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE);
    bool menu_input_active              = menu_is_alive &&
          !(settings->bools.menu_unified_controls && !display_kb);
 #endif
