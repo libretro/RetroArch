@@ -1597,7 +1597,7 @@ static void test_libretro_message(void)
 
 static void test_volume_icons(void)
 {
-   extern bool stub_capture_icons;
+   extern bool stub_capture_icons, stub_decline_pause;
    extern unsigned stub_icon_count, stub_icon_files, stub_icon_pixels;
    extern unsigned stub_icon_ink[MENU_WIDGETS_ICON_LAST];
    stub_icon_pixels = 0;
@@ -1642,6 +1642,7 @@ static void test_volume_icons(void)
    gfx_widgets_iterate(&s_disp, s_settings, VIDEO_SCALE_PACK(480, 854), false,
          "/tmp/nonexistent-assets", NULL, false);
    CHECK(!stub_icon_pixels, "transient growth does not start an upload batch");
+   stub_decline_pause = true;
    {
       unsigned i;
       for (i = 0; i < MENU_WIDGETS_ICON_LAST + 2; i++)
@@ -1651,8 +1652,15 @@ static void test_volume_icons(void)
          CHECK(stub_icon_count <= before + 1, "resize upgrades at most one icon per frame");
       }
    }
+   stub_decline_pause = false;
+   pump(3);
+   CHECK(stub_icon_pixels == (MENU_WIDGETS_ICON_LAST - 1) * 256u * 256u &&
+         !stub_icon_files, "declined upgrade waits for a new layout");
+   gfx_widgets_iterate(&s_disp, s_settings, VIDEO_SCALE_PACK(1920, 1081), false,
+         "/tmp/nonexistent-assets", NULL, false);
+   pump(MENU_WIDGETS_ICON_LAST + 2);
    CHECK(stub_icon_pixels == MENU_WIDGETS_ICON_LAST * 256u * 256u,
-         "growing to full HD upgrades the compact icons");
+         "next resize retries only the declined icon");
    gfx_widgets_iterate(&s_disp, s_settings, VIDEO_SCALE_PACK(640, 480), false,
          "/tmp/nonexistent-assets", NULL, false);
    pump(3);

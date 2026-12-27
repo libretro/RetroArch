@@ -308,6 +308,7 @@ float gfx_display_get_dpi_scale(gfx_display_t *p_disp, void *settings_data,
 bool stub_capture_icons;
 unsigned stub_icon_count;
 unsigned stub_icon_pixels;
+bool stub_decline_pause;
 unsigned stub_icon_files;
 unsigned stub_icon_ink[MENU_WIDGETS_ICON_LAST];
 static gfx_surface_t stub_icons[MENU_WIDGETS_ICON_LAST];
@@ -345,6 +346,8 @@ bool gfx_surface_submit_image_now_borrowed(gfx_surface_t *s,
    if (stub_capture_icons)
    {
       unsigned i, ink = 0;
+      if (stub_decline_pause && s == &stub_icons[MENU_WIDGETS_ICON_PAUSED])
+         return false;
       for (i = 0; i < img->width * img->height; i++)
          ink += img->pixels[i] >> 24;
       stub_icon_ink[s - stub_icons] = ink;
