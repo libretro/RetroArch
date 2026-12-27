@@ -131,6 +131,19 @@ five-percent steps and Confirm to switch between full and released.
 Movable pedals follow their configured axis during the preview.
 Testing leaves the preset and game inputs unchanged.
 
+### Switches and selectors
+
+In **Add Control**, choose **Toggle Switch** for a sliding indicator or
+**Latching Button** for a push button. Tap once to hold RetroPad A and
+again to release it. Change the binding to another digital RetroPad button
+in the editor. The preset field is `_toggle = switch` or `_toggle = button`.
+Hotkeys cannot latch.
+
+**Rotary Selector** drives left stick X. Drag horizontally to choose one of
+five positions. Lift your finger to keep the value, then drag again from
+the same stop. Adjust **Snap Steps** and **Hold Position** under **Analog
+Settings**. Leaving the overlay page clears switches and held analog values.
+
 ### Knobs and faders
 
 Try the built-in **Control Panel** preset in portrait or landscape. The

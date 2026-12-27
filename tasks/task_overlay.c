@@ -983,6 +983,7 @@ static bool task_overlay_load_desc(
    /* Every type but a button acts on a press; a button acts only
     * if it binds something other than "nul". */
    bool takes_input            = true;
+   bool pad_only               = true;
    const char *box             = NULL;
    config_file_t *conf         = loader->conf;
 
@@ -1078,6 +1079,8 @@ static bool task_overlay_load_desc(
                   bind_id = input_config_translate_str_to_bind_id(tmp);
                }
             }
+            if (bind_id > RETRO_DEVICE_ID_JOYPAD_R3)
+               pad_only = false;
             BIT256_SET(desc->button_mask, bind_id);
             takes_input = true;
          }
@@ -1234,6 +1237,7 @@ static bool task_overlay_load_desc(
       const struct config_entry_list *entry;
       unsigned depth = 0, threshold = 0, digital = 0;
       bool animate, hold = false;
+      unsigned toggle = 0;
       bool pedal = desc->type == OVERLAY_TYPE_ANALOG_L2 ||
             desc->type == OVERLAY_TYPE_ANALOG_R2;
       if (pedal || desc->type == OVERLAY_TYPE_BUTTONS)
@@ -1247,13 +1251,25 @@ static bool task_overlay_load_desc(
                threshold > 90 || BIT256_GET(desc->button_mask, RARCH_OVERLAY_NEXT))
             threshold = 0;
       }
+      if (takes_input && pad_only && desc->type == OVERLAY_TYPE_BUTTONS)
+      {
+         strlcpy_lit(conf_key + _len, "_toggle", sizeof(conf_key) - _len);
+         entry = config_get_entry(conf, conf_key);
+         if (entry && entry->value)
+         {
+            toggle = !strcmp(entry->value, "switch") ? 2 :
+                  !strcmp(entry->value, "button") ? 1 : 0;
+            if (toggle)
+               threshold = 0;
+         }
+      }
+      if (desc->fader || desc->rotation_range)
+      {
+         strlcpy_lit(conf_key + _len, "_hold_position", sizeof(conf_key) - _len);
+         config_get_bool(conf, conf_key, &hold);
+      }
       if (pedal)
       {
-         if (desc->fader)
-         {
-            strlcpy_lit(conf_key + _len, "_hold_position", sizeof(conf_key) - _len);
-            config_get_bool(conf, conf_key, &hold);
-         }
          strlcpy_lit(conf_key + _len, "_digital_threshold", sizeof(conf_key) - _len);
          if (!config_get_uint(conf, conf_key, &digital) || digital < 20 || digital > 100)
             digital = 0;
@@ -1263,7 +1279,7 @@ static bool task_overlay_load_desc(
       animate = entry && entry->value && !(loader->flags & OVERLAY_LOADER_NO_ANIM)
             && (!strcmp(entry->value, "press") || !strcmp(entry->value, "loop") || !strcmp(entry->value, "pulse")
                   || !strcmp(entry->value, "rainbow"));
-      if (animate || depth || threshold || digital || hold)
+      if (animate || depth || threshold || digital || hold || toggle)
       {
          struct overlay_v2_motion *m;
          unsigned duration;
@@ -1276,7 +1292,8 @@ static bool task_overlay_load_desc(
          m->threshold = (uint8_t)threshold;
          m->digital_threshold = (uint8_t)digital;
          m->hold_position = hold;
-         if (threshold || digital || hold || (pedal && depth))
+         m->toggle = (uint8_t)toggle;
+         if (threshold || digital || hold || toggle || (pedal && depth))
             input_overlay->flags |= OVERLAY_HAS_TRAVEL;
          m->loop = !depth && animate && strcmp(entry->value, "press");
          strlcpy_lit(conf_key + _len, "_anim_ms", sizeof(conf_key) - _len);
@@ -1338,6 +1355,8 @@ static bool task_overlay_load_desc(
 
    strlcpy_lit(conf_key + _len, "_movable",   sizeof(conf_key) - _len);
    desc->flags    &= ~OVERLAY_DESC_MOVABLE;
+   if (input_overlay->motions && input_overlay->motions[desc_idx].toggle == 2)
+      desc->flags |= OVERLAY_DESC_MOVABLE;
    desc->delta_x   = 0.0f;
    desc->delta_y   = 0.0f;
    if (config_get_bool(conf, conf_key, &tmp_bool)

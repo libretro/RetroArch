@@ -42923,6 +42923,18 @@ MSG_HASH(
    "Add Control"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_ADD_SWITCH,
+   "Toggle Switch"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ADD_LATCH,
+   "Latching Button"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ADD_SELECTOR,
+   "Rotary Selector"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_ADD_KNOB,
    "Rotary Knob"
    )

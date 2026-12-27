@@ -514,8 +514,13 @@ static INLINE void input_overlay_reset_travel(const struct overlay *page)
    for (i = 0; i < page->size; i++)
    {
       struct overlay_v2_motion *m = &page->motions[i];
-      m->digital_pressed = m->latched = false;
-      m->travel = 0;
+      m->digital_pressed = m->latched = m->toggle_down = false;
+      m->travel = m->held_travel = 0;
+      if (m->toggle)
+      {
+         m->pressed = m->started = false;
+         m->phase_us = 0;
+      }
       if (m->depth)
          m->visual_scale = 1.0f;
    }
@@ -536,6 +541,52 @@ static INLINE int16_t input_overlay_steer(struct overlay_desc *desc,
    if (desc->detents)
       v = overlay_v2_snap_axis(v, desc->detents);
    return v <= -1.0f ? -32767 : v >= 1.0f ? 32767 : (int16_t)(v * 32767.0f);
+}
+
+/* A selector resumes from its retained stop on a new drag. */
+static INLINE int16_t input_overlay_selector(struct overlay_desc *desc,
+      struct overlay_v2_motion *m, float x, bool first)
+{
+   if (first)
+   {
+      float offset = desc->range_x * desc->analog_saturate_pct * (m->held_travel / 32767.0f);
+      desc->steering_origin = x + ((desc->flags & OVERLAY_DESC_INVERT) ? offset : -offset);
+      return m->held_travel;
+   }
+   return input_overlay_steer(desc, x, false);
+}
+
+static INLINE void input_overlay_hold_selector(input_overlay_state_t *state,
+      struct overlay_desc *desc, struct overlay_v2_motion *m, float page_w, bool blocked)
+{
+   unsigned axis = desc->type == OVERLAY_TYPE_ANALOG_RIGHT ? 2 : 0;
+   if (blocked)
+      m->held_travel = 0;
+   else if (desc->touch_mask)
+      m->held_travel = m->travel;
+   if (!state->analog[axis])
+      state->analog[axis] = m->held_travel;
+   desc->delta_y = 0;
+   desc->delta_x = desc->range_x * page_w * (m->held_travel / 32767.0f);
+}
+
+/* Read real touches before show-inputs adds synthetic highlights. */
+static INLINE bool input_overlay_toggle(struct overlay_v2_motion *m,
+      struct overlay_desc *desc, float page_w, bool blocked)
+{
+   bool down = desc->touch_mask != 0;
+   bool click = !blocked && down && !m->toggle_down;
+   if (blocked)
+      m->latched = false;
+   else if (click)
+      m->latched = !m->latched;
+   m->toggle_down = down;
+   if (m->toggle == 2)
+   {
+      desc->delta_x = desc->range_x * page_w * (m->latched ? 0.5f : -0.5f);
+      desc->delta_y = 0;
+   }
+   return click;
 }
 
 /* Use the snapped position after arbitration. A new finger establishes

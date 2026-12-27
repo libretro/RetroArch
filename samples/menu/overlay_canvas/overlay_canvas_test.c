@@ -172,7 +172,7 @@ bool overlay_editor_add_at(float x, float y, unsigned *index)
    return overlay_editor_place(*index, x, y);
 }
 
-bool overlay_editor_add_analog_at(enum overlay_editor_analog kind,
+bool overlay_editor_add_control_at(enum overlay_editor_control kind,
       float x, float y, unsigned *index)
 {
    assert(kind == OVERLAY_EDITOR_KNOB);

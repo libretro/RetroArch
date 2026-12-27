@@ -1331,11 +1331,12 @@ static void lane_motion_time(void)
       m.travel = 32767;
       input_overlay_trigger_click(&state, &m, OVERLAY_TYPE_ANALOG_L2);
       CHECK(BIT256_GET(state.buttons, RETRO_DEVICE_ID_JOYPAD_L2), "left trigger full lock");
-      m.latched = true;
+      m.latched = m.toggle_down = true;
+      m.held_travel = 16383;
       m.depth = 15;
       m.visual_scale = 0.85f;
       input_overlay_reset_travel(&page);
-      CHECK(!m.latched && !m.digital_pressed && !m.travel &&
+      CHECK(!m.latched && !m.toggle_down && !m.held_travel && !m.digital_pressed && !m.travel &&
             m.visual_scale == 1.0f && m.digital_threshold == 100,
             "cached page retained a pressed trigger");
       m.travel = 31000;
@@ -1675,6 +1676,42 @@ int main(void)
       }
    }
    editor_lane = true;
+   {
+      struct overlay_desc cap = {0};
+      struct overlay_v2_motion m = {0};
+      input_overlay_state_t state = {0};
+      cap.range_x = 0.25f;
+      cap.touch_mask = 1;
+      m.toggle = 2;
+      CHECK(input_overlay_toggle(&m, &cap, 1, false) && m.latched &&
+            cap.delta_x > 0, "switch on");
+      cap.touch_mask = 3;
+      CHECK(!input_overlay_toggle(&m, &cap, 1, false) && m.latched,
+            "second finger must not toggle again");
+      cap.touch_mask = 0;
+      CHECK(!input_overlay_toggle(&m, &cap, 1, false) && m.latched,
+            "switch remains on after release");
+      cap.touch_mask = 1;
+      CHECK(input_overlay_toggle(&m, &cap, 1, false) && !m.latched &&
+            cap.delta_x < 0, "switch off");
+      m.toggle = 1;
+      m.latched = true;
+      CHECK(!input_overlay_toggle(&m, &cap, 1, true) && !m.latched &&
+            !input_overlay_toggle(&m, &cap, 1, false), "blocked latch");
+      m.toggle = 0;
+      cap.type = OVERLAY_TYPE_ANALOG_RIGHT;
+      cap.analog_saturate_pct = 1;
+      cap.detents = 4;
+      CHECK(!input_overlay_selector(&cap, &m, 0.5f, true), "selector starts centered");
+      m.travel = input_overlay_selector(&cap, &m, 0.625f, false);
+      input_overlay_hold_selector(&state, &cap, &m, 1, false);
+      cap.touch_mask = 0;
+      state.analog[2] = 0;
+      input_overlay_hold_selector(&state, &cap, &m, 1, false);
+      CHECK(state.analog[2] == 16383 && !state.analog[0] &&
+            input_overlay_selector(&cap, &m, 0.3f, true) == 16383 &&
+            !input_overlay_selector(&cap, &m, 0.175f, false), "selector resumes at stop");
+   }
    {
       struct overlay_desc knob = {0};
       struct overlay_v2_style style;

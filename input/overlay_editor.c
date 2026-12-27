@@ -1732,7 +1732,7 @@ bool overlay_editor_can_adjust(unsigned index, enum overlay_editor_property prop
    if (prop == OVERLAY_EDIT_TRACK_WIDTH || prop == OVERLAY_EDIT_TRACK_LIGHT)
    {
       unsigned rail;
-      if (!overlay_editor_can_adjust(index, OVERLAY_EDIT_HOLD_POSITION))
+      if (!editor_enabled(index, "_fader") || !overlay_editor_can_adjust(index, OVERLAY_EDIT_HOLD_POSITION))
          return false;
       rail = overlay_editor_group_parent(index);
       return rail != index && (prop != OVERLAY_EDIT_TRACK_LIGHT || rail + 1 == index) &&
@@ -1749,8 +1749,7 @@ bool overlay_editor_can_adjust(unsigned index, enum overlay_editor_property prop
       if (!strncmp(desc, "analog_l2,", 10) || !strncmp(desc, "analog_r2,", 10))
          return prop == OVERLAY_EDIT_ANALOG_OUTPUT ||
                (prop == OVERLAY_EDIT_HOLD_POSITION && editor_enabled(index, "_fader"));
-      return prop != OVERLAY_EDIT_HOLD_POSITION &&
-            (!strncmp(desc, "analog_left,", 12) || !strncmp(desc, "analog_right,", 13)) &&
+      return (!strncmp(desc, "analog_left,", 12) || !strncmp(desc, "analog_right,", 13)) &&
             !strncmp(editor_desc(index, "_axis"), "horizontal", 10) &&
             *editor_desc(index, "_rotation_range");
    }
@@ -1759,7 +1758,7 @@ bool overlay_editor_can_adjust(unsigned index, enum overlay_editor_property prop
    {
       const char *desc;
       bool pedal;
-      if (!overlay_editor_can_bind(index))
+      if (!overlay_editor_can_bind(index) || *editor_desc(index, "_toggle"))
          return false;
       desc = editor_desc(index, "");
       pedal = !strncmp(desc, "analog_l2,", 10) || !strncmp(desc, "analog_r2,", 10);
@@ -2978,23 +2977,37 @@ static bool editor_add_field(unsigned index, const char *suffix, const char *val
    return editor_set(key, value);
 }
 
-bool overlay_editor_add_analog_at(enum overlay_editor_analog kind,
+bool overlay_editor_add_control_at(enum overlay_editor_control kind,
       float x, float y, unsigned *new_index)
 {
-   bool knob = kind == OVERLAY_EDITOR_KNOB;
+   static const struct
+   {
+      const char *binding, *base, *face;
+      float w, h;
+   } controls[] = {
+      { "analog_left", "@shape/dial-135-12", "@shape/knob/23252aff/ffffffff/3/s6", 0.115f, 0.115f },
+      { "analog_l2", "@shape/rounded-rect", "@shape/fader-h/23252aff/ffffffff/3/s5", 0.20f, 0.075f },
+      { "analog_r2", "@shape/rounded-rect", "@shape/fader-v/23252aff/ffffffff/3/s5", 0.075f, 0.20f },
+      { "analog_left", "@shape/dial-135-4", "@shape/knob/252b34ff/ffb34aff/3/s5", 0.115f, 0.115f },
+      { "a", "@shape/capsule/202734ff/8293a5ff/3", "@shape/circle/18c590ff/89ffdaff/3/s4", 0.13f, 0.065f },
+      { "a", NULL, "@shape/circle/da344aff/ff818aff/4/s1", 0.075f, 0.075f }
+   };
+   bool knob = kind == OVERLAY_EDITOR_KNOB || kind == OVERLAY_EDITOR_SELECTOR;
    bool horiz = kind == OVERLAY_EDITOR_FADER_H;
-   unsigned n = overlay_editor_count(), i, cap = n + 1;
+   bool latch = kind == OVERLAY_EDITOR_LATCH;
+   bool rocker = kind == OVERLAY_EDITOR_SWITCH;
+   unsigned n = overlay_editor_count(), i, cap = n + !latch;
    char group[32], key[64], value[96];
    float aspect, sx, sy, w, h;
    if (!editor_doc || editor_saving || editor_gesture || !new_index ||
-         (unsigned)kind > OVERLAY_EDITOR_FADER_V || cap >= 65535 ||
+         (unsigned)kind >= ARRAY_SIZE(controls) || n >= 65535 || cap >= 65535 ||
          !(x >= 0 && x <= 1 && y >= 0 && y <= 1))
       return false;
    aspect = overlay_editor_aspect();
    sx = 1.0f / MAX(1.0f, aspect);
    sy = MIN(1.0f, aspect);
-   w = sx * (knob ? 0.115f : horiz ? 0.20f : 0.075f);
-   h = sy * (knob ? 0.115f : horiz ? 0.075f : 0.20f);
+   w = sx * controls[kind].w;
+   h = sy * controls[kind].h;
    {
       float margin = knob ? 1.25f : 1.0f;
       unsigned id = n;
@@ -3002,7 +3015,7 @@ bool overlay_editor_add_analog_at(enum overlay_editor_analog kind,
       y = MAX(h * margin, MIN(1.0f - h * margin, y));
       do
       {
-         snprintf(group, sizeof(group), "%s_%u", knob ? "dial" : "fader", id++);
+         snprintf(group, sizeof(group), "%s_%u", knob ? "dial" : rocker ? "switch" : "fader", id++);
          for (i = 0; i < n && strcmp(group, editor_desc(i, "_group")); i++) {}
       } while (i < n);
    }
@@ -3011,24 +3024,36 @@ bool overlay_editor_add_analog_at(enum overlay_editor_analog kind,
    for (i = n; i <= cap; i++)
    {
       bool rail = i != cap;
-      float rw = rail && knob ? w * 1.25f : rail && !horiz ? sx * 0.008f : w;
+      float rw = rail && knob ? w * 1.25f : rail && !horiz && !rocker ? sx * 0.008f : w;
       float rh = rail && knob ? h * 1.25f : rail && horiz ? sy * 0.008f : h;
       snprintf(value, sizeof(value), "%s,0.%07u,0.%07u,%s,0.%07u,0.%07u",
-            rail ? "nul" : knob ? "analog_left" : horiz ? "analog_l2" : "analog_r2",
+            rail ? "nul" : controls[kind].binding,
             (unsigned)(x * 10000000.0 + 0.5), (unsigned)(y * 10000000.0 + 0.5),
-            knob ? "radial" : "rect", (unsigned)(rw * 10000000.0 + 0.5),
+            knob || latch ? "radial" : "rect", (unsigned)(rw * 10000000.0 + 0.5),
             (unsigned)(rh * 10000000.0 + 0.5));
       if (!editor_add_field(i, "", value) ||
             !editor_add_field(i, "_normalized", "true") ||
-            !editor_add_field(i, "_group", group) ||
-            !editor_add_field(i, "_overlay", rail && knob ? "@shape/dial-135-12" :
-                  rail ? "@shape/rounded-rect" :
-                  knob ? "@shape/knob/23252aff/ffffffff/3/s6" :
-                  horiz ? "@shape/fader-h/23252aff/ffffffff/3/s5" :
-                          "@shape/fader-v/23252aff/ffffffff/3/s5"))
+            (!latch && !editor_add_field(i, "_group", group)) ||
+            !editor_add_field(i, "_overlay", rail ? controls[kind].base : controls[kind].face))
          return false;
    }
-   if (!editor_add_field(cap, "_movable", "true") ||
+   if (latch)
+   {
+      if (!editor_add_field(cap, "_toggle", "button") ||
+            !editor_add_field(cap, "_press_depth", "16"))
+         return false;
+   }
+   else if (rocker)
+   {
+      if (!editor_add_field(cap, "_toggle", "switch") ||
+            !editor_add_field(cap, "_visual_scale_x", "0.44") ||
+            !editor_add_field(cap, "_visual_scale_y", "0.88"))
+         return false;
+   }
+   else if (!editor_add_field(cap, "_movable", "true") ||
+         (kind == OVERLAY_EDITOR_SELECTOR &&
+          (!editor_add_field(cap, "_hold_position", "true") ||
+           !editor_add_field(cap, "_detents", "4"))) ||
          !editor_add_field(cap, "_axis", knob || horiz ? "horizontal" : "vertical_invert") ||
          !editor_add_field(cap, "_range_mod", "4") ||
          !editor_add_field(cap, "_range_mod_exclusive", "true") ||

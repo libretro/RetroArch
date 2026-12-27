@@ -678,7 +678,17 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(!strcmp(overlay_editor_value(area, OVERLAY_EDIT_BINDING,
                   value, sizeof(value)), "abxy_area"));
    }
-   REQUIRE(overlay_editor_add_analog_at(OVERLAY_EDITOR_FADER_H, 0, 1, &added));
+   REQUIRE(overlay_editor_add_control_at(OVERLAY_EDITOR_SWITCH, 0.5f, 0.5f, &added));
+   REQUIRE(added == n + 1 && overlay_editor_group_parent(added) == n);
+   REQUIRE(overlay_editor_undo() && overlay_editor_count() == n);
+   REQUIRE(overlay_editor_add_control_at(OVERLAY_EDITOR_LATCH, 0.5f, 0.5f, &added));
+   REQUIRE(added == n && overlay_editor_count() == n + 1);
+   REQUIRE(overlay_editor_undo());
+   REQUIRE(overlay_editor_add_control_at(OVERLAY_EDITOR_SELECTOR, 0.5f, 0.5f, &added));
+   REQUIRE(!strcmp(overlay_editor_art(added - 1), "@shape/dial-135-4"));
+   REQUIRE(overlay_editor_can_adjust(added, OVERLAY_EDIT_HOLD_POSITION));
+   REQUIRE(overlay_editor_undo());
+   REQUIRE(overlay_editor_add_control_at(OVERLAY_EDITOR_FADER_H, 0, 1, &added));
    REQUIRE(added == n + 1 && overlay_editor_group_parent(added) == n);
    REQUIRE(overlay_editor_bounds(added, false, &x, &y, &w, &h));
    overlay_editor_pedal_offset(added, &dx, &dy);
@@ -1425,7 +1435,7 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(overlay_editor_pair_rotation(12));
    REQUIRE(overlay_editor_choose_shape(1, "rounded-rect"));
    REQUIRE(overlay_editor_adjust(1, OVERLAY_EDIT_RADIUS, -1));
-   REQUIRE(overlay_editor_add_analog_at(OVERLAY_EDITOR_KNOB, 0.3f, 0.6f, &added));
+   REQUIRE(overlay_editor_add_control_at(OVERLAY_EDITOR_KNOB, 0.3f, 0.6f, &added));
    REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_TURN_LIMIT, -1));
    REQUIRE(strstr(overlay_editor_art(added - 1), "@shape/dial-130-12/"));
    REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_DETENTS, 1));
@@ -1434,8 +1444,8 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(strstr(overlay_editor_art(added - 1), "@shape/dial-130-12/"));
    REQUIRE(overlay_editor_redo());
    REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_ANALOG_OUTPUT, 1));
-   REQUIRE(!overlay_editor_can_adjust(added, OVERLAY_EDIT_HOLD_POSITION));
-   REQUIRE(overlay_editor_add_analog_at(OVERLAY_EDITOR_FADER_V, 0.8f, 0.5f, &added));
+   REQUIRE(overlay_editor_can_adjust(added, OVERLAY_EDIT_HOLD_POSITION));
+   REQUIRE(overlay_editor_add_control_at(OVERLAY_EDITOR_FADER_V, 0.8f, 0.5f, &added));
    REQUIRE(!overlay_editor_can_adjust(added, OVERLAY_EDIT_TURN_LIMIT));
    REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_ANALOG_OUTPUT, -1));
    REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_TRACK_WIDTH, 1));

@@ -1273,6 +1273,8 @@ static void overlay_canvas_pages(struct canvas_context *ctx, unsigned first)
 static const enum msg_hash_enums canvas_add_controls[] = {
    MSG_OVERLAY_EDIT_ADD_KNOB, MSG_OVERLAY_EDIT_ADD_FADER_H,
    MSG_OVERLAY_EDIT_ADD_FADER_V, MSG_OVERLAY_EDIT_ADD_LED,
+   MSG_OVERLAY_EDIT_ADD_SWITCH, MSG_OVERLAY_EDIT_ADD_LATCH,
+   MSG_OVERLAY_EDIT_ADD_SELECTOR,
    MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL
 };
 
@@ -2320,9 +2322,20 @@ static void overlay_canvas_input(struct menu_state *menu_st,
          else if (choice == MSG_OVERLAY_EDIT_ADD_LED)
             ok = overlay_editor_add_led_at(x, y, &added);
          else
-            ok = overlay_editor_add_analog_at(choice == MSG_OVERLAY_EDIT_ADD_KNOB
-                  ? OVERLAY_EDITOR_KNOB : choice == MSG_OVERLAY_EDIT_ADD_FADER_H
-                  ? OVERLAY_EDITOR_FADER_H : OVERLAY_EDITOR_FADER_V, x, y, &added);
+         {
+            enum overlay_editor_control kind;
+            switch (choice)
+            {
+               case MSG_OVERLAY_EDIT_ADD_KNOB: kind = OVERLAY_EDITOR_KNOB; break;
+               case MSG_OVERLAY_EDIT_ADD_SELECTOR: kind = OVERLAY_EDITOR_SELECTOR; break;
+               case MSG_OVERLAY_EDIT_ADD_SWITCH: kind = OVERLAY_EDITOR_SWITCH; break;
+               case MSG_OVERLAY_EDIT_ADD_LATCH: kind = OVERLAY_EDITOR_LATCH; break;
+               case MSG_OVERLAY_EDIT_ADD_FADER_H: kind = OVERLAY_EDITOR_FADER_H; break;
+               case MSG_OVERLAY_EDIT_ADD_FADER_V: kind = OVERLAY_EDITOR_FADER_V; break;
+               default: return;
+            }
+            ok = overlay_editor_add_control_at(kind, x, y, &added);
+         }
          if (ok)
          {
             overlay_canvas_inserted(menu_st, added, false);

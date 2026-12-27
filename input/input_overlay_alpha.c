@@ -212,7 +212,8 @@ void input_overlay_alpha_pass(input_overlay_t *ol, float mod,
          const struct overlay_desc *desc = &ol->active->descs[i];
          const struct overlay_v2_motion *m = ol->active->motions
             ? &ol->active->motions[i] : NULL;
-         bool pressed = show_input && desc->touch_mask;
+         bool pressed = show_input && (m && m->toggle
+               ? m->latched : desc->touch_mask != 0);
          float alpha;
          if (     (!pressed && !(m && m->duration_ms))
                || !(desc->flags & OVERLAY_DESC_HAS_IMAGE)

@@ -23,6 +23,8 @@ struct overlay_v2_motion
    bool fixed_rim; /* The stationary housing immediately precedes the cap. */
    uint8_t depth, threshold;
    bool hold_position;
+   uint8_t toggle; /* 1: push-on/push-off, 2: sliding switch */
+   bool toggle_down;
    int16_t travel, held_travel;
 };
 

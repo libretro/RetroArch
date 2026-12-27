@@ -6113,6 +6113,12 @@ static bool input_overlay_add_inputs(input_overlay_t *ol,
    for (i = 0; i < ol->active->size; i++)
    {
       overlay_desc_t *desc  = &(ol->active->descs[i]);
+      if (ol->active->motions && (ol->active->motions[i].toggle ||
+               (desc->rotation_range && ol->active->motions[i].hold_position)))
+      {
+         button_pressed |= ol->active->motions[i].latched;
+         continue;
+      }
       button_pressed       |= input_overlay_add_inputs_inner(
             desc, input_st,
             settings,
@@ -6510,6 +6516,8 @@ static bool input_overlay_poll(
       switch (desc->type)
       {
          case OVERLAY_TYPE_BUTTONS:
+            if (ol->active->motions && ol->active->motions[i].toggle)
+               break;
             if (ol->active->motions && ol->active->motions[i].threshold)
             {
                struct overlay_v2_motion *m = &ol->active->motions[i];
@@ -6592,6 +6600,13 @@ static bool input_overlay_poll(
             base = 2;
             /* fall-through */
          default:
+            if (desc->rotation_range && ol->active->motions && ol->active->motions[i].hold_position)
+            {
+               struct overlay_v2_motion *m = &ol->active->motions[i];
+               m->travel = input_overlay_selector(desc, m, x, !use_range_mod);
+               out->analog[base] = m->travel;
+               break;
+            }
             input_overlay_get_analog_state(
                   out, desc, base, x, y,
                   &x_dist, &y_dist, !use_range_mod);
@@ -8053,6 +8068,22 @@ INPUT_NOINLINE static void input_poll_overlay(
          struct overlay_desc *desc = &ol->active->descs[d];
          bool pedal = desc->type == OVERLAY_TYPE_ANALOG_L2 ||
                desc->type == OVERLAY_TYPE_ANALOG_R2;
+         if (m->toggle)
+         {
+            if (input_overlay_toggle(m, desc, ol->active->mod_w,
+                     (ol->flags & INPUT_OVERLAY_BLOCKED) != 0))
+               travel_click = true;
+            if (m->latched)
+               bits_or_bits(ol_state->buttons.data, desc->button_mask.data,
+                     ARRAY_SIZE(desc->button_mask.data));
+            continue;
+         }
+         if (m->hold_position && !pedal)
+         {
+            input_overlay_hold_selector(ol_state, desc, m, ol->active->mod_w,
+                  (ol->flags & INPUT_OVERLAY_BLOCKED) != 0);
+            continue;
+         }
          if (m->hold_position)
             input_overlay_hold_fader(ol_state, desc, m,
                   ol->active->mod_w, ol->active->mod_h, (ol->flags & INPUT_OVERLAY_BLOCKED) != 0);
@@ -8292,7 +8323,7 @@ INPUT_NOINLINE static void input_poll_overlay(
          enum overlay_type type = ol->active->descs[d].type;
          if (!m->depth || (!m->threshold && type != OVERLAY_TYPE_ANALOG_L2
                && type != OVERLAY_TYPE_ANALOG_R2))
-            overlay_v2_motion_sample(m, now, ol->active->descs[d].touch_mask != 0);
+            overlay_v2_motion_sample(m, now, m->toggle ? m->latched : ol->active->descs[d].touch_mask != 0);
       }
    }
    if (button_pressed || ol_state->touch_count)
