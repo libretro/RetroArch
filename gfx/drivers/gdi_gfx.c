@@ -648,89 +648,70 @@ static void gdi_upload_core_frame_to_menu(gdi_t *gdi,
 #endif
 
 #if GDI_HAS_ALPHABLEND
-/* Composite RGUI's RGBA4444 menu_frame onto bmp_menu using
- * source-over alpha blending.
- *
- * RGUI's frame buffer mixes opaque pixels (icons, text, thumbnail
- * panels) with semi-transparent pixels (the chequer background
- * when menu_rgui_transparency is enabled — the platform pixel
- * format function in rgui.c routes gdi to argb32_to_rgba4444,
- * which returns transparency_supported = true).  StretchDIBits
- * with SRCCOPY would discard the alpha and overwrite whatever
- * Step 4b put underneath; this helper preserves it.
- *
- * Strategy: convert the 16-bit RGBA4444 source into a 32-bit BGRA
- * premultiplied scratch DIB section, then AlphaBlend-stretch onto
- * bmp_menu over the existing pixels.  RGUI's frame is small
- * (typically 256x192 to 512x480), so the per-pixel conversion is
- * cheap.  The scratch DIB is allocated per call — caching it on
- * gdi_t is a possible future optimisation but not necessary for
- * correctness, and RGUI doesn't repaint every frame at high
- * resolutions where the cost would matter.
- *
- * Falls back to opaque copy on Win95 (no AlphaBlend) — see the
- * non-GDI_HAS_ALPHABLEND branch below.  Caller must have
- * bmp_menu selected into gdi->memDC. */
-static void gdi_blit_rgui_alpha(gdi_t *gdi,
-      const void *frame_data, unsigned frame_w, unsigned frame_h,
-      unsigned dst_x, unsigned dst_y,
-      unsigned dst_w, unsigned dst_h)
+/* RGUI's RGBA4444 picture as the premultiplied BGRA32 AlphaBlend takes,
+ * made once for each picture RGUI sends and kept for the frames that
+ * draw it again. True when any of it is see-through: RGUI's background
+ * is, with Transparency on. */
+static bool gdi_rgui_translucent(gdi_t *gdi)
 {
-   HBITMAP          scratch_old;
-   BLENDFUNCTION    blend;
-   const uint16_t  *src;
-   uint32_t        *dst;
-   unsigned         x, y;
-   unsigned         stride;
+   const uint16_t *src;
+   uint32_t       *dst;
+   unsigned        x, y, w, h, stride;
+   unsigned        opaque = 0x0F;
 
-   if (!gdi || !gdi->memDC || !frame_data || !frame_w || !frame_h)
-      return;
+   if (!gdi->menu_source || gdi->menu_bits != 16)
+      return false;
+   if (gdi->menu_converted)
+      return gdi->menu_translucent;
 
-   /* Ensure the cached scratch DIB is big enough.  Stride is the
-    * DIB's allocated row width in pixels, which may be larger than
-    * frame_w if a previous frame requested a wider RGUI surface
-    * (we never shrink).  We write into the top-left frame_w x
-    * frame_h sub-rect; the AlphaBlend source extent below is also
-    * frame_w x frame_h, so leftover pixels in the unused tail of
-    * the DIB are ignored. */
-   if (!gdi_ensure_scratch_rgui(gdi, frame_w, frame_h))
-      return;
+   w = VIDEO_SCALE_W(gdi->menu_dims);
+   h = VIDEO_SCALE_H(gdi->menu_dims);
+   if (!gdi_ensure_scratch_rgui(gdi, w, h))
+      return false;
+   /* The DIB never shrinks: a row of it may be longer than one of RGUI's */
    stride = VIDEO_SCALE_W(gdi->scratch_rgui_dims);
+   src    = (const uint16_t*)gdi->menu_source;
+   dst    = gdi->scratch_rgui_pixels;
 
-   /* RGBA4444 → BGRA32 premultiplied.  Layout from
-    * argb32_to_rgba4444:
-    *   bits 12-15: R   bits 8-11: G   bits 4-7: B   bits 0-3: A
-    *
-    * Premultiply means each colour channel times alpha / 255.  In
-    * 4-bit-alpha space that's roughly (c4 * a4 * 17) / 255 where
-    * c4 / a4 are 0..15 and 17 expands 4-bit to 8-bit.  We compute
-    * everything at 8-bit precision after the expand. */
-   src = (const uint16_t *)frame_data;
-   dst = gdi->scratch_rgui_pixels;
-   for (y = 0; y < frame_h; y++)
+   /* R in bits 12-15, then G, B and A */
+   for (y = 0; y < h; y++, src += w, dst += stride)
    {
-      for (x = 0; x < frame_w; x++)
+      for (x = 0; x < w; x++)
       {
-         uint16_t p = src[y * frame_w + x];
-         unsigned r = ((p >> 12) & 0x0F) * 17; /* 0..255 */
+         unsigned p = src[x];
+         unsigned r = (p >> 12)         * 17; /* 0..255 */
          unsigned g = ((p >>  8) & 0x0F) * 17;
          unsigned b = ((p >>  4) & 0x0F) * 17;
          unsigned a = ( p        & 0x0F) * 17;
 
-         if (a == 0)
-         {
-            dst[y * stride + x] = 0;
-            continue;
-         }
+         opaque &= p;
          if (a < 255)
          {
             r = (r * a + 127) / 255;
             g = (g * a + 127) / 255;
             b = (b * a + 127) / 255;
          }
-         dst[y * stride + x] = (a << 24) | (r << 16) | (g << 8) | b;
+         dst[x] = ((uint32_t)a << 24) | (r << 16) | (g << 8) | b;
       }
    }
+   gdi->menu_converted   = true;
+   gdi->menu_translucent = opaque != 0x0F;
+   return gdi->menu_translucent;
+}
+
+/* Blends RGUI's picture over what bmp_menu holds. bmp_menu must be
+ * selected into gdi->memDC. */
+static void gdi_blit_rgui_alpha(gdi_t *gdi,
+      unsigned dst_x, unsigned dst_y,
+      unsigned dst_w, unsigned dst_h)
+{
+   HBITMAP          scratch_old;
+   BLENDFUNCTION    blend;
+
+   /* Opaque pixels are blended the same way */
+   gdi_rgui_translucent(gdi);
+   if (!gdi->menu_converted)
+      return;
 
    if (!gdi->texDC)
       gdi->texDC = CreateCompatibleDC(gdi->winDC);
@@ -743,7 +724,8 @@ static void gdi_blit_rgui_alpha(gdi_t *gdi,
 
    AlphaBlend(gdi->memDC,
          dst_x, dst_y, dst_w, dst_h,
-         gdi->texDC, 0, 0, frame_w, frame_h,
+         gdi->texDC, 0, 0,
+         VIDEO_SCALE_W(gdi->menu_dims), VIDEO_SCALE_H(gdi->menu_dims),
          blend);
 
    SelectObject(gdi->texDC, scratch_old);
@@ -3033,8 +3015,8 @@ static bool gdi_frame(void *data, const void *frame,
     * the font driver writes glyphs at window-pixel scale onto a
     * surface only 1/15th that size.
     *
-    * If none of the three triggers fire (just a core running, just
-    * RGUI without widgets), we keep the legacy path: render at
+    * If none of these triggers fire (just a core running, just RGUI
+    * with nothing see-through), we keep the legacy path: render at
     * core size into gdi->bmp and let WM_PAINT's StretchBlt scale
     * the whole image up.  That's the steady-state gameplay path
     * and we don't want to pay the bmp_menu allocation/clear cost
@@ -3046,6 +3028,11 @@ static bool gdi_frame(void *data, const void *frame,
 #ifdef HAVE_MENU
       if (menu_textured)
          need_bmp_menu = true;
+#if GDI_HAS_ALPHABLEND
+      /* RGUI the game shows through is blended over it */
+      if (menu_is_alive && gdi_rgui_translucent(gdi))
+         need_bmp_menu = true;
+#endif
 #endif
 #ifdef HAVE_GFX_WIDGETS
       if (widgets_active)
@@ -3368,7 +3355,7 @@ static bool gdi_frame(void *data, const void *frame,
 #if GDI_HAS_ALPHABLEND
          if (frame_to_copy == gdi->menu_source && bits == 16)
          {
-            gdi_blit_rgui_alpha(gdi, frame_to_copy, width, height,
+            gdi_blit_rgui_alpha(gdi,
                   VIDEO_POS_X(gdi->vp.pos), VIDEO_POS_Y(gdi->vp.pos), VIDEO_SCALE_W(gdi->vp.dims), VIDEO_SCALE_H(gdi->vp.dims));
          }
          else
@@ -3776,6 +3763,7 @@ static void gdi_set_texture_frame(void *data,
       memcpy(gdi->menu_frame, frame, required);
    gdi->menu_source = borrowed ? (const uint8_t*)frame : gdi->menu_frame;
    gdi->menu_dims = dims;
+   gdi->menu_converted = false;
    gdi->menu_pitch  = pitch;
    gdi->menu_bits   = rgb32 ? 32 : 16;
 }

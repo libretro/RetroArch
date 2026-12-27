@@ -142,6 +142,10 @@ typedef struct gdi
    HBITMAP   scratch_rgui_bmp;
    uint32_t *scratch_rgui_pixels;
    unsigned  scratch_rgui_dims;
+   /* scratch_rgui holds menu_source as it is now */
+   bool      menu_converted;
+   /* and some of it is see-through */
+   bool      menu_translucent;
 
    unsigned frame_dims;
    unsigned screen_dims;

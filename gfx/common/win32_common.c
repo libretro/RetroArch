@@ -1812,6 +1812,18 @@ static void wnd_proc_gdi_paint(gdi_t *gdi)
    unsigned  src_w  = VIDEO_SCALE_W(src_dims);
    unsigned  src_h  = VIDEO_SCALE_H(src_dims);
 
+   /* The last frame was composed at the window's size, bars included */
+   if (gdi->menu_textured_active && gdi->bmp_menu)
+   {
+      HBITMAP old = (HBITMAP)SelectObject(gdi->memDC, gdi->bmp_menu);
+      BitBlt(gdi->winDC, 0, 0,
+            VIDEO_SCALE_W(gdi->menu_surface_dims),
+            VIDEO_SCALE_H(gdi->menu_surface_dims),
+            gdi->memDC, 0, 0, SRCCOPY);
+      SelectObject(gdi->memDC, old);
+      return;
+   }
+
    /* Letterbox / pillarbox bars: paint the four areas outside the
     * viewport rect black before the StretchBlt.  We do this even
     * when the viewport happens to fill the whole window — extra
