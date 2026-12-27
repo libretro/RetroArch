@@ -222,9 +222,6 @@ static unsigned gfx_thumb_pending_n;
  * Only the menu thread appends and releases tags. Workers read paths
  * and list IDs until their respective completion callbacks. */
 static gfx_thumbnail_tag_t *gfx_thumb_group;
-static char *gfx_thumb_next_path;
-static size_t gfx_thumb_path_room;
-static unsigned gfx_thumb_group_size;
 
 static void gfx_thumbnail_release_tag(gfx_thumbnail_tag_t *tag)
 {
@@ -1921,37 +1918,41 @@ static bool gfx_thumbnail_push_single(gfx_thumbnail_tag_t *tag)
 static gfx_thumbnail_tag_t *gfx_thumbnail_group_tag(const char *path,
       size_t len, unsigned width)
 {
+   gfx_thumbnail_tag_t *first = gfx_thumb_group;
    gfx_thumbnail_tag_t *tag;
-   /* Start with exact-size singles. Grow subsequent groups with the
-    * number already queued, up to one decode set or 1 KiB. A parked
-    * image can outlive the entire batch and always owns its tag. */
-   if (gfx_thumb_parking || gfx_thumb_pending_n < 2 || len >= 512)
+   size_t bytes, stride;
+   unsigned count;
+
+   /* Parked images keep their own paths beyond the current batch. */
+   if (gfx_thumb_parking || gfx_thumb_pending_n < 2 || len >= 1024)
       return gfx_thumbnail_new_tag(path, len, sizeof(*tag), 0);
-   if (!gfx_thumb_group || gfx_thumb_group->refs == gfx_thumb_group_size
-         || len >= gfx_thumb_path_room)
+
+   /* Tags grow forward and paths backward. Shorter paths leave room
+    * for more tags without moving earlier strings or reserving slots. */
+   bytes = len + 1;
+   stride = sizeof(*tag) + bytes;
+   if (first)
    {
-      size_t bytes = len + 1;
-      unsigned count = MIN(width, gfx_thumb_pending_n);
-      count = MIN(count, (unsigned)(1024 / (sizeof(*tag) + bytes)));
-      count = MIN(count, GFX_THUMB_PENDING_MAX - gfx_thumb_pending_n);
-      if (count < 2)
-         return gfx_thumbnail_new_tag(path, len, sizeof(*tag), 0);
-      tag = gfx_thumbnail_new_tag(path, len, count * sizeof(*tag),
-            (count - 1) * bytes);
-      if (!tag)
-         return gfx_thumbnail_new_tag(path, len, sizeof(*tag), 0);
-      gfx_thumb_group = tag;
-      gfx_thumb_group_size = count;
-      gfx_thumb_next_path = (char*)(tag + count) + bytes;
-      gfx_thumb_path_room = (count - 1) * bytes;
-      return tag;
+      char *end = (char*)first[first->refs - 1].path;
+      tag = first + first->refs;
+      if ((size_t)(end - (char*)tag) >= stride)
+      {
+         tag->index = first->refs++;
+         memcpy(end - bytes, path, bytes);
+         tag->path = end - bytes;
+         return tag;
+      }
    }
-   tag = gfx_thumb_group + gfx_thumb_group->refs;
-   tag->index = gfx_thumb_group->refs++;
-   tag->path = gfx_thumb_next_path;
-   memcpy(gfx_thumb_next_path, path, len + 1);
-   gfx_thumb_next_path += len + 1;
-   gfx_thumb_path_room -= len + 1;
+
+   /* Estimate from the current path and frame, bounded to 1 KiB.
+    * Put the first path at the end of the allocation. */
+   count = MIN(width, gfx_thumb_pending_n);
+   count = MIN(count, (unsigned)(1024 / stride));
+   count = MIN(count, GFX_THUMB_PENDING_MAX - gfx_thumb_pending_n);
+   if (count < 2 || !(tag = gfx_thumbnail_new_tag(path, len,
+            count * stride - bytes, 0)))
+      return gfx_thumbnail_new_tag(path, len, sizeof(*tag), 0);
+   gfx_thumb_group = tag;
    return tag;
 }
 

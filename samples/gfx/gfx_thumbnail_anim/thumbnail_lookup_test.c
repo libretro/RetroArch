@@ -113,13 +113,18 @@ static int lk_pending_sets(gfx_thumbnail_path_data_t *pd)
    int bad = 0;
    if (cpu_features_get_core_amount() < 2)
       return 0;
+   lk_file("A longer label for the shared thumbnail group.png", true);
    task_queue_init(true, NULL);
    for (pass = 0; pass < 3; pass++)
    {
       gt_set_capture = pass == 2;
       for (i = 0; i < 4; i++)
+      {
+         lk_entry(pd, i == 2 ? "A longer label for the shared thumbnail group"
+               : "Tetris", "/roms/t.nes");
          gfx_thumbnail_request(pd, GFX_THUMBNAIL_RIGHT, NULL, 0, &tiles[i],
                (i == 1 || i == 2) ? 128 : 0, false);
+      }
       if (!pass)
          gfx_thumbnail_cancel_pending_requests();
       else
@@ -131,7 +136,8 @@ static int lk_pending_sets(gfx_thumbnail_path_data_t *pd)
          strlcpy(pd->right_path, "reused.png", sizeof(pd->right_path));
          for (i = 0; i < 2; i++)
          {
-            if (strcmp(path_basename(gt_set_paths[i]), "Tetris.png"))
+            if (strcmp(path_basename(gt_set_paths[i]), i
+                     ? "A longer label for the shared thumbnail group.png" : "Tetris.png"))
                bad = 1;
             gt_set_cb(NULL, -1, gt_set_users[i]);
          }
@@ -153,8 +159,12 @@ static int lk_pending_sets(gfx_thumbnail_path_data_t *pd)
       if (grid)
       {
          for (i = 0; i < 65; i++)
+         {
+            lk_entry(pd, i % 4 ? "Tetris"
+                  : "A longer label for the shared thumbnail group", "/roms/t.nes");
             gfx_thumbnail_request(pd, GFX_THUMBNAIL_RIGHT, NULL, 0,
                   &grid[i], 0, false);
+         }
          if (grid[0].status != GFX_THUMBNAIL_STATUS_MISSING
                || grid[63].status != GFX_THUMBNAIL_STATUS_MISSING
                || grid[64].status != GFX_THUMBNAIL_STATUS_PENDING)
@@ -168,6 +178,8 @@ static int lk_pending_sets(gfx_thumbnail_path_data_t *pd)
          bad = 1;
    }
    task_queue_deinit();
+   lk_file("A longer label for the shared thumbnail group.png", false);
+   lk_entry(pd, "Tetris", "/roms/t.nes");
    printf("[%s] pending thumbnail cancellation, rejection and split delivery\n",
          bad ? "FAIL" : "ok");
    return bad;
