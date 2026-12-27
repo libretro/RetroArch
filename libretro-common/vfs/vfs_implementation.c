@@ -6006,35 +6006,36 @@ static int vfs_stat_win32_wide(const char *path, size_t trim,
 #endif
 
 /* One platform ladder serves stat, stat_64, get_mtime and the POSIX
- * fallback of dirent_stat.  @mtime is filled (seconds since the Unix
- * epoch) where the platform reports one; the SMB and SAF backends do
- * not carry it through their stat helpers yet, so it is left untouched
- * there and callers treat -1 from get_mtime as "unavailable". */
-static int retro_vfs_stat_full(const char *path, int64_t *size, int64_t *mtime)
+ * fallback of dirent_stat. The virtual path helpers below report flags
+ * and size only. A timestamp-only request can fail without contacting
+ * the backend. A directory entry may still need flags without size. */
+static int retro_vfs_stat_full_impl(const char *path, int64_t *size,
+      int64_t *mtime, bool mtime_only)
 {
-   int ret                   = RETRO_VFS_STAT_IS_VALID;
+   int ret = RETRO_VFS_STAT_IS_VALID;
+   (void)mtime_only;
 
    if (!path || !*path)
       return 0;
 
 #ifdef VFS_HAVE_MTP
    if (path_is_mtp(path))
-      return vfs_mtp_stat(path, size);
+      return mtime_only ? 0 : vfs_mtp_stat(path, size);
 #endif
 #ifdef HAVE_SMBCLIENT
    if (path_is_smb(path))
-      return retro_vfs_stat_smb(path, size);
+      return mtime_only ? 0 : retro_vfs_stat_smb(path, size);
 #endif
 #ifdef HAVE_NFSCLIENT
    if (path_is_nfs(path))
-      return retro_vfs_stat_nfs(path, size);
+      return mtime_only ? 0 : retro_vfs_stat_nfs(path, size);
 #endif
 
 #if defined(ANDROID) && defined(HAVE_SAF)
    if (path_is_saf(path))
    {
       struct retro_vfs_saf_path_buffer saf_buf;
-      if (!retro_vfs_path_buffer_saf(&saf_buf, path))
+      if (mtime_only || !retro_vfs_path_buffer_saf(&saf_buf, path))
          return 0;
       ret = retro_vfs_stat_saf(saf_buf.view.tree, saf_buf.view.path, size);
       retro_vfs_path_buffer_free_saf(&saf_buf);
@@ -6198,6 +6199,12 @@ static int retro_vfs_stat_full(const char *path, int64_t *size, int64_t *mtime)
    return ret;
 }
 
+static INLINE int retro_vfs_stat_full(const char *path, int64_t *size,
+      int64_t *mtime)
+{
+   return retro_vfs_stat_full_impl(path, size, mtime, false);
+}
+
 #ifdef HAVE_ZIP_ASSETS
 /* Do not infer absence from access errors or failed path conversions. */
 bool retro_vfs_native_path_missing(const char *path)
@@ -6237,20 +6244,9 @@ int retro_vfs_stat_64_impl(const char *path, int64_t *size)
 
 int retro_vfs_get_mtime_impl(const char *path, int64_t *mtime)
 {
-   int64_t t = 0;
-   int flags;
-   bool got_it;
-
-   if (!mtime)
-      return -1;
-
-   /* The SMB/SAF stat helpers leave @mtime untouched; a sentinel that
-    * no real file system reports tells those cases apart from a genuine
-    * timestamp. */
-   t     = INT64_MIN;
-   flags = retro_vfs_stat_full(path, NULL, &t);
-   got_it = (flags != 0) && (t != INT64_MIN);
-   if (!got_it)
+   int64_t t = INT64_MIN;
+   if (!mtime || !retro_vfs_stat_full_impl(path, NULL, &t, true)
+         || t == INT64_MIN)
       return -1;
    *mtime = t;
    return 0;

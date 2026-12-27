@@ -15095,6 +15095,15 @@ static void smb_down_lane(const char *root, const char *pl_dir,
          goto fixture;
    }
    use_queue(threaded);
+   /* An SMB path stat cannot return a timestamp. Even a dead share
+    * must cost no request and leave the caller's value untouched. */
+   {
+      int64_t stamp = 123;
+      retro_atomic_store_release_int(&smb_stat_count, 0);
+      check(!path_get_mtime("smb://host/share/x", &stamp) && stamp == 123
+            && retro_atomic_load_acquire_int(&smb_stat_count) == 0,
+            "smb timestamp unavailable without a stat", q);
+   }
    smb_stat_log = log;
 
    /* A dead server: a refresh-all, then a --scan and a refresh on it. */
