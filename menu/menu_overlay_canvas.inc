@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "../configuration.h"
 #include "../input/overlay_editor.h"
 #include "../input/overlay_v2_art.h"
 #include "../input/overlay_v2_motion.h"
@@ -115,6 +116,7 @@ struct canvas_context
    bool stick_test, stick_drag;
    struct overlay_stick_settings stick;
    float stick_saturation, stick_x, stick_y, stick_dx, stick_dy;
+   float stick_origin_x, stick_origin_y;
    float stick_base_x, stick_base_y, stick_out_x, stick_out_y;
    unsigned stick_parent;
    bool latched, digital_pressed, testing_travel, hold_position, track_light;
@@ -2115,13 +2117,22 @@ static void overlay_canvas_test_stick(struct canvas_context *ctx, unsigned index
    {
       float bx, by, rw, rh;
       if (!overlay_editor_hitbox(index, &bx, &by, &rw, &rh) ||
-            fabsf(x - bx) > rw || fabsf(y - by) > rh)
+            rw <= 0 || rh <= 0)
          stop = true;
       else
       {
-         ctx->stick_drag = true;
-         ctx->stick_base_x = ctx->stick.floating ? x - cx : 0;
-         ctx->stick_base_y = ctx->stick.floating ? y - cy : 0;
+         float dx = (x - bx) / rw, dy = (y - by) / rh;
+         if (dx * dx + dy * dy > 1.0f)
+            stop = true;
+         else
+         {
+            ctx->stick_drag = true;
+            overlay_stick_origin(ctx->stick.floating ? 100 :
+                  config_get_ptr()->uints.input_overlay_analog_recenter_zone,
+                  x, y, cx, cy, w, h, &ctx->stick_origin_x, &ctx->stick_origin_y);
+            ctx->stick_base_x = ctx->stick.floating ? x - cx : 0;
+            ctx->stick_base_y = ctx->stick.floating ? y - cy : 0;
+         }
       }
    }
    if (stop || (ctx->stick_drag && !down))
@@ -2133,8 +2144,8 @@ static void overlay_canvas_test_stick(struct canvas_context *ctx, unsigned index
    }
    if (ctx->stick_drag)
    {
-      ctx->stick_x = (x - cx - ctx->stick_base_x) / (w * ctx->stick_saturation);
-      ctx->stick_y = (y - cy - ctx->stick_base_y) / (h * ctx->stick_saturation);
+      ctx->stick_x = (x - ctx->stick_origin_x) / (w * ctx->stick_saturation);
+      ctx->stick_y = (y - ctx->stick_origin_y) / (h * ctx->stick_saturation);
    }
    else if (!stop)
    {

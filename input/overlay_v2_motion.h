@@ -13,6 +13,34 @@ struct overlay_stick_settings
    bool floating;
 };
 
+/* A full recenter zone follows touchdown even beyond the nominal
+ * radius, since the pickup area can extend past the thumb artwork. */
+static INLINE void overlay_stick_origin(unsigned zone, float x, float y,
+      float cx, float cy, float w, float h, float *ox, float *oy)
+{
+   if (!zone || w <= 0 || h <= 0)
+   {
+      *ox = cx;
+      *oy = cy;
+      return;
+   }
+   if (zone < 100)
+   {
+      float dx = (x - cx) / w;
+      float dy = (y - cy) / h;
+      float distance_sq = (dx * dx + dy * dy) * 10000.0f;
+      if (distance_sq > zone * zone)
+      {
+         float fraction = zone / (float)sqrt(distance_sq);
+         *ox = cx + (x - cx) * fraction;
+         *oy = cy + (y - cy) * fraction;
+         return;
+      }
+   }
+   *ox = x;
+   *oy = y;
+}
+
 /* Input is relative to the saturation radius. Keep diagonals continuous
  * through the circular deadzone, then saturate each axis independently. */
 static INLINE void overlay_stick_response(const struct overlay_stick_settings *s,

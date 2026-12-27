@@ -1699,6 +1699,16 @@ int main(void)
    }
    editor_lane = true;
    {
+      float ox, oy;
+      overlay_stick_origin(50, 0.65f, 0.9f, 0.5f, 0.5f, 0.25f, 0.5f, &ox, &oy);
+      CHECK(fabsf(ox - 0.575f) < 0.00001f && fabsf(oy - 0.7f) < 0.00001f,
+            "partial recenter follows the elliptical zone perimeter");
+      overlay_stick_origin(50, 0.6f, 0.5f, 0.5f, 0.5f, 0.25f, 0.5f, &ox, &oy);
+      CHECK(ox == 0.6f && oy == 0.5f, "touch inside recenter zone starts neutral");
+      overlay_stick_origin(100, 0.9f, 0.5f, 0.5f, 0.5f, 0.25f, 0.5f, &ox, &oy);
+      CHECK(ox == 0.9f && oy == 0.5f, "floating origin includes extended reach");
+   }
+   {
       struct overlay_desc cap = {0};
       struct overlay_v2_motion m = {0};
       input_overlay_state_t state = {0};

@@ -6283,34 +6283,10 @@ static void input_overlay_get_analog_state(
    }
 
    if (first_touch)
-   {
-      unsigned recenter_zone = desc->stick.floating ? 100 : /* [0,100] */
-            config_get_ptr()->uints.input_overlay_analog_recenter_zone;
-
-      if (recenter_zone != 0)
-      {
-         float touch_dist, w;
-
-         x_val      = (x - desc->x_shift) / desc->range_x;
-         y_val      = (y - desc->y_shift) / desc->range_y;
-         touch_dist = sqrt((x_val * x_val + y_val * y_val) * 1e4);
-
-         /* Inside zone, recenter to first touch.
-          * Outside zone, recenter to zone perimeter. */
-         if (touch_dist <= recenter_zone || recenter_zone >= 100)
-            w = 0.0f;
-         else
-            w = (touch_dist - recenter_zone) / touch_dist;
-
-         desc->steering_origin = x * (1.0f - w) + desc->x_shift * w;
-         desc->stick_origin_y = y * (1.0f - w) + desc->y_shift * w;
-      }
-      else
-      {
-         desc->steering_origin = desc->x_shift;
-         desc->stick_origin_y = desc->y_shift;
-      }
-   }
+      overlay_stick_origin(desc->stick.floating ? 100 :
+            config_get_ptr()->uints.input_overlay_analog_recenter_zone,
+            x, y, desc->x_shift, desc->y_shift, desc->range_x, desc->range_y,
+            &desc->steering_origin, &desc->stick_origin_y);
 
    *x_dist   = x - desc->steering_origin;
    *y_dist   = y - desc->stick_origin_y;

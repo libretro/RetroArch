@@ -62,6 +62,8 @@ const char *overlay_editor_art(unsigned i)
 }
 unsigned overlay_editor_group_parent(unsigned i) { return i; }
 
+static settings_t stick_settings;
+settings_t *config_get_ptr(void) { return &stick_settings; }
 static bool stick_fixture;
 void overlay_editor_stick(unsigned index, struct overlay_stick_settings *s, float *saturation)
 {
@@ -1386,6 +1388,21 @@ static void check_tools(unsigned dims, bool touch)
       assert(overlay_canvas.context.stick_out_x < 0);
       point(&menu, dims, px, py, false, MENU_ACTION_NOOP);
       assert(!overlay_canvas.context.stick_out_x && !overlay_canvas.context.stick_base_x);
+      overlay_canvas.context.stick.floating = false;
+      stick_settings.uints.input_overlay_analog_recenter_zone = 100;
+      point(&menu, dims, px, py, true, MENU_ACTION_NOOP);
+      assert(!overlay_canvas.context.stick_out_x && !overlay_canvas.context.stick_base_x);
+      point(&menu, dims, px, py, false, MENU_ACTION_NOOP);
+      stick_settings.uints.input_overlay_analog_recenter_zone = 0;
+      px = v.x + (int)((center_x + 0.09f) * v.w);
+      point(&menu, dims, px, py, true, MENU_ACTION_NOOP);
+      assert(overlay_canvas.context.stick_out_x > 0);
+      point(&menu, dims, px, py, false, MENU_ACTION_NOOP);
+      py = v.y + (int)((center_y + 0.09f) * v.h);
+      point(&menu, dims, px, py, true, MENU_ACTION_NOOP);
+      assert(!overlay_canvas.context.stick_test && !overlay_canvas.context.stick_drag);
+      point(&menu, dims, px, py, false, MENU_ACTION_NOOP);
+      choose_context_item(dims, MSG_OVERLAY_EDIT_TEST_STICK);
    }
    point(&menu, dims, x, y, false, MENU_ACTION_CANCEL);
    assert(!overlay_canvas.context.stick_test && overlay_canvas.context.open);
