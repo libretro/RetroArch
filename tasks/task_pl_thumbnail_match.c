@@ -1390,17 +1390,37 @@ static const char *pl_thumb_match_cut(const char *s, char *buf, size_t len)
    return buf;
 }
 
-/* Match fill_pathname's truncation before extension removal. Borrow
- * unmodified names and copy only the stem for ordinary files. */
-static const char *pl_thumb_match_stem(const char *path, char *buf, size_t len)
+/* Borrow the stem through matching. Only overlong basenames need the
+ * menu's truncation before extension removal. */
+static const char *pl_thumb_match_stem_prefix(const char *path, char *buf,
+      size_t size, size_t *len)
 {
-   const char *base = pl_thumb_match_cut(path_basename(path), buf, len);
-   const char *dot  = strrchr(path_basename(base), '.');
-   if (!dot)
+   const char *base = path_basename(path);
+   const char *dot;
+   *len = strlen(base);
+   if (*len >= size)
+   {
+      memcpy(buf, base, size - 1);
+      buf[size - 1] = '\0';
+      base = buf;
+      *len = size - 1;
+   }
+   dot = strrchr(path_basename(base), '.');
+   if (dot)
+      *len = dot - base;
+   return base;
+}
+
+/* Manual artwork selection needs a terminated stem for its notes. */
+static const char *pl_thumb_match_stem(const char *path, char *buf, size_t size)
+{
+   size_t len;
+   const char *base = pl_thumb_match_stem_prefix(path, buf, size, &len);
+   if (!base[len])
       return base;
    if (base != buf)
-      memcpy(buf, base, dot - base);
-   buf[dot - base] = '\0';
+      memcpy(buf, base, len);
+   buf[len] = '\0';
    return buf;
 }
 
@@ -1408,6 +1428,7 @@ static const char *pl_thumb_match_stem(const char *path, char *buf, size_t len)
  * queries are parsed once. */
 static void pl_thumb_match_resolve(pl_thumb_match_t *m)
 {
+   size_t lengths[3], stem_len, label_len;
    const char *queries[3];
    const char *label;
    const char *stem;
@@ -1427,31 +1448,40 @@ static void pl_thumb_match_resolve(pl_thumb_match_t *m)
    if (e->system != m->cur_system)
       return;
    /* The file name without its extension, as the menu's label */
-   stem = pl_thumb_match_stem(e->row->path, m->stem, sizeof(m->stem));
-   label      = !string_is_empty(e->row->label)
-      ? pl_thumb_match_cut(e->row->label, m->name, sizeof(m->name)) : stem;
-   /* Share equal queries while preserving the first occurrence and
-    * both exact artwork checks. */
-   if (label != stem && string_is_equal(label, stem))
+   stem = pl_thumb_match_stem_prefix(e->row->path, m->stem,
+         sizeof(m->stem), &stem_len);
+   label = e->row->label;
+   if (string_is_empty(label))
+   {
       label = stem;
+      label_len = stem_len;
+   }
+   else if ((label_len = strlen(label)) >= sizeof(m->name))
+      label_len = sizeof(m->name) - 1;
 #ifdef HAVE_LIBRETRODB
    queries[0] = pl_thumb_match_t1(m, e);
-   if (queries[0] && !string_is_equal(queries[0], label))
-      label_idx = 1;
+   if (queries[0])
+   {
+      lengths[0] = strlen(queries[0]);
+      if (lengths[0] != label_len || memcmp(queries[0], label, label_len))
+         label_idx = 1;
+   }
 #endif
    queries[label_idx] = label;
+   lengths[label_idx] = label_len;
    query_count = label_idx + 1;
-   if (label == stem)
+   if (label_len == stem_len && (label == stem || !memcmp(label, stem, stem_len)))
       stem_idx = label_idx;
-   else if (label_idx && string_is_equal(queries[0], stem))
+   else if (label_idx && lengths[0] == stem_len && !memcmp(queries[0], stem, stem_len))
       stem_idx = 0;
    else
    {
       stem_idx = query_count;
+      lengths[query_count] = stem_len;
       queries[query_count++] = stem;
    }
    if (     (!m->query && !(m->query = gfx_thumbnail_match_query_new()))
-         || !gfx_thumbnail_match_query_set_unique(m->query, queries, query_count,
+         || !gfx_thumbnail_match_query_set_prefixes(m->query, queries, lengths, query_count,
                (m->flags & PL_THUMB_MATCH_FLAG_OTHER_REGIONS) != 0))
    {
       pl_thumb_match_fail(m);
@@ -1469,14 +1499,19 @@ static void pl_thumb_match_resolve(pl_thumb_match_t *m)
             || (stem_idx != label_idx &&
                 gfx_thumbnail_match_query_is_exact(m->query, stem_idx, found)))
          continue;
-      if (     e->rec == PL_THUMB_MATCH_NONE
-            && (e->rec = gfx_thumbnail_results_add(m->results,
-                  pl_thumb_match_cut(e->row->path, m->path, sizeof(m->path)),
-                  label, e->row->crc32 ? e->row->crc32 : "", m->systems[e->system]))
-               == PL_THUMB_MATCH_NONE)
+      if (e->rec == PL_THUMB_MATCH_NONE)
       {
-         pl_thumb_match_fail(m);
-         return;
+         size_t path_len = strlen(e->row->path);
+         if (path_len >= sizeof(m->path))
+            path_len = sizeof(m->path) - 1;
+         e->rec = gfx_thumbnail_results_add_prefixes(m->results,
+               e->row->path, path_len, label, label_len,
+               e->row->crc32, m->systems[e->system]);
+         if (e->rec == PL_THUMB_MATCH_NONE)
+         {
+            pl_thumb_match_fail(m);
+            return;
+         }
       }
       if (!gfx_thumbnail_results_set(m->results, e->rec, type, found))
       {

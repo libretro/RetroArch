@@ -116,6 +116,11 @@ bool gfx_thumbnail_match_query_set(gfx_thumbnail_match_query_t *q,
 /* Like _set when the caller has already removed duplicate strings. */
 bool gfx_thumbnail_match_query_set_unique(gfx_thumbnail_match_query_t *q,
       const char * const *queries, size_t num_queries, bool other_regions);
+/* Unique prefixes of NUL-terminated strings. Each length must fit its
+ * string. The lengths are consumed immediately, the strings are borrowed. */
+bool gfx_thumbnail_match_query_set_prefixes(gfx_thumbnail_match_query_t *q,
+      const char * const *queries, const size_t *lengths, size_t num_queries,
+      bool other_regions);
 /* Whether an indexed filename matches the scrubbed query at @i
  * followed by a single extension. */
 bool gfx_thumbnail_match_query_is_exact(gfx_thumbnail_match_query_t *q,

@@ -233,7 +233,8 @@ static const char *gfx_thumb_results_intern(gfx_thumbnail_results_t *t,
       t->blocks = b;
    }
    out = b->data + b->used;
-   memcpy(out, s, bytes);
+   memcpy(out, s, bytes - 1);
+   out[bytes - 1] = '\0';
    b->used += bytes;
    return out;
 }
@@ -335,6 +336,14 @@ size_t gfx_thumbnail_results_add(gfx_thumbnail_results_t *t,
       const char *content_path, const char *label,
       const char *crc32, const char *system)
 {
+   return gfx_thumbnail_results_add_prefixes(t, content_path, (size_t)-1,
+         label, (size_t)-1, crc32, system);
+}
+
+size_t gfx_thumbnail_results_add_prefixes(gfx_thumbnail_results_t *t,
+      const char *content_path, size_t path_len, const char *label,
+      size_t label_len, const char *crc32, const char *system)
+{
    unsigned i;
    gfx_thumb_result_t *rec;
    const gfx_thumb_result_t *prev;
@@ -346,8 +355,8 @@ size_t gfx_thumbnail_results_add(gfx_thumbnail_results_t *t,
       return (size_t)-1;
    rec  = &t->recs[t->count];
    prev = t->count ? rec - 1 : NULL;
-   if (     !(rec->key[0] = gfx_thumb_results_intern(t, content_path, (size_t)-1))
-         || !(rec->key[1] = gfx_thumb_results_intern(t, label, (size_t)-1))
+   if (     !(rec->key[0] = gfx_thumb_results_intern(t, content_path, path_len))
+         || !(rec->key[1] = gfx_thumb_results_intern(t, label, label_len))
          || !(rec->key[2] = gfx_thumb_results_reuse(t, crc32 ? crc32 : "",
                prev ? prev->key[2] : NULL, (size_t)-1))
          || !(rec->key[3] = gfx_thumb_results_reuse(t, system,

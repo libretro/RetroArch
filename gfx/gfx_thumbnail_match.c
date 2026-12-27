@@ -260,11 +260,12 @@ static const char *gtm_segment_end(const char *s, const char *e, size_t *sep)
 /* "Legend of Zelda, The": the article, with *cut at the comma. */
 static const char *gtm_article(const char *s, const char *e, const char **cut)
 {
-   static const char *const articles[] = { "the", "an", "a" };
+   static const char articles[][4] = { "the", "an", "a" };
+   static const uint8_t lengths[] = { 3, 2, 1 };
    size_t i;
    for (i = 0; i < GTM_COUNT(articles); i++)
    {
-      size_t n = strlen(articles[i]);
+      size_t n = lengths[i];
       const char *c;
       if ((size_t)(e - s) <= n + 2)
          continue;
@@ -355,7 +356,7 @@ static void gtm_fold_title(struct gtm_out *o, const char *s, const char *e,
    const char *cut     = seg_end;
    const char *article = gtm_article(s, seg_end, &cut);
    if (article && !loose)
-      gtm_put(o, article, strlen(article));
+      gtm_put(o, article, (size_t)(seg_end - cut) - 2);
    gtm_fold_segment(o, s, cut, loose, true);
    while (seg_end < e)
    {
@@ -2343,7 +2344,7 @@ static uint16_t gtm_query_length(const char *query)
 
 static bool gtm_query_set(gfx_thumbnail_match_query_t *q,
       const char * const *queries, size_t num_queries, bool other_regions,
-      bool unique, const uint16_t *lengths)
+      bool unique, const size_t *lengths)
 {
    size_t i, j;
    if (!q)
@@ -2361,7 +2362,7 @@ static bool gtm_query_set(gfx_thumbnail_match_query_t *q,
    for (i = 0; i < num_queries; i++)
    {
       size_t len = lengths ? lengths[i] : gtm_query_length(queries[i]);
-      q->lens[i]  = (uint16_t)len;
+      q->lens[i]  = len < GTM_NAME_MAX ? (uint16_t)len : 0;
       q->state[i] = q->lens[i] ? GTM_Q_UNPARSED : GTM_Q_INVALID;
       q->same[i]  = i;
       if (unique || q->state[i] == GTM_Q_INVALID)
@@ -2387,6 +2388,13 @@ bool gfx_thumbnail_match_query_set_unique(gfx_thumbnail_match_query_t *q,
       const char * const *queries, size_t num_queries, bool other_regions)
 {
    return gtm_query_set(q, queries, num_queries, other_regions, true, NULL);
+}
+
+bool gfx_thumbnail_match_query_set_prefixes(gfx_thumbnail_match_query_t *q,
+      const char * const *queries, const size_t *lengths, size_t num_queries,
+      bool other_regions)
+{
+   return gtm_query_set(q, queries, num_queries, other_regions, true, lengths);
 }
 
 bool gfx_thumbnail_match_query_is_exact(gfx_thumbnail_match_query_t *q,
@@ -2510,7 +2518,7 @@ static bool gtm_single_fuzzy(const char *name, size_t stem_len, int ext,
    gfx_thumbnail_match_query_t q = {0};
    struct gtm_rec *rec = &idx.work.first;
    struct gtm_parse *p;
-   uint16_t lengths[2] = {0};
+   size_t lengths[2] = {0};
    bool matched;
    /* Reject invalid label and fallback lengths before reserving parses.
     * Reuse the lengths for duplicate detection and query setup. */

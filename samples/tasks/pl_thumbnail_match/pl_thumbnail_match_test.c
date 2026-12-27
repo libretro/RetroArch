@@ -99,12 +99,13 @@ static int counted_scan_step(libretrodb_scan_t *scan, unsigned max_records,
 static bool fail_adds;
 static bool fail_sets;
 static size_t failing_results_add(gfx_thumbnail_results_t *t,
-      const char *content_path, const char *label, const char *crc32,
-      const char *system)
+      const char *content_path, size_t path_len, const char *label,
+      size_t label_len, const char *crc32, const char *system)
 {
    if (fail_adds)
       return (size_t)-1;
-   return gfx_thumbnail_results_add(t, content_path, label, crc32, system);
+   return gfx_thumbnail_results_add_prefixes(t, content_path, path_len,
+         label, label_len, crc32, system);
 }
 static bool failing_results_set(gfx_thumbnail_results_t *t, size_t rec,
       unsigned type, const char *name)
@@ -115,13 +116,13 @@ static bool failing_results_set(gfx_thumbnail_results_t *t, size_t rec,
 }
 #define encoding_crc32 counted_crc32
 #define libretrodb_scan_step counted_scan_step
-#define gfx_thumbnail_results_add failing_results_add
+#define gfx_thumbnail_results_add_prefixes failing_results_add
 #define gfx_thumbnail_results_set failing_results_set
 #define malloc oom_malloc
 #include "../../../tasks/task_pl_thumbnail_match.c"
 #undef malloc
 #undef gfx_thumbnail_results_set
-#undef gfx_thumbnail_results_add
+#undef gfx_thumbnail_results_add_prefixes
 #undef libretrodb_scan_step
 #undef encoding_crc32
 
@@ -4424,6 +4425,39 @@ static void lane_query_cut(void)
          "one byte holds only the terminator");
 }
 
+static void lane_borrowed_stem(void)
+{
+   pl_thumb_match_t *m = (pl_thumb_match_t*)calloc(1, sizeof(*m));
+   playlist_lend_row_t row = {0};
+   pl_thumb_match_entry_t entry = {0};
+   char *systems[] = { (char*)"Sys" };
+   const char *found;
+   CHECK(m != NULL, "allocate stem matcher");
+   if (!m)
+      return;
+   row.path = "roms/Game.zip";
+   entry.row = &row;
+   entry.rec = PL_THUMB_MATCH_NONE;
+   m->entries = &entry;
+   m->entry_count = 1;
+   m->systems = systems;
+   m->index = gfx_thumbnail_match_index_new();
+   m->results = gfx_thumbnail_results_new();
+   CHECK(m->index && m->results
+         && gfx_thumbnail_match_index_add_types(m->index, "Game (USA).png", 1),
+         "borrowed stem fixture");
+   gfx_thumbnail_match_index_finalize(m->index);
+   pl_thumb_match_resolve(m);
+   found = gfx_thumbnail_results_find(m->results, row.path, "Game", "Sys", 0);
+   CHECK(found && !strcmp(found, "Game (USA).png")
+         && m->query && m->query->parses[0].parsed.query_stem == row.path + 5
+         && !m->stem[0], "borrow filename and store only its stem");
+   gfx_thumbnail_match_query_free(m->query);
+   gfx_thumbnail_match_index_free(m->index);
+   gfx_thumbnail_results_free(m->results);
+   free(m);
+}
+
 static void lane_query_slots(void)
 {
    pl_thumb_match_t *m = (pl_thumb_match_t*)calloc(1, sizeof(*m));
@@ -4905,6 +4939,7 @@ int main(void)
    lane_folder_paths();
    lane_exact_queries();
    lane_query_cut();
+   lane_borrowed_stem();
    lane_query_slots();
    lane_lazy_index();
    lane_inline_notes();

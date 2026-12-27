@@ -79,6 +79,10 @@ void gfx_thumbnail_results_free(gfx_thumbnail_results_t *t);
 size_t gfx_thumbnail_results_add(gfx_thumbnail_results_t *t,
       const char *content_path, const char *label,
       const char *crc32, const char *system);
+/* Copy only the indicated path and label bytes. The table terminates both. */
+size_t gfx_thumbnail_results_add_prefixes(gfx_thumbnail_results_t *t,
+      const char *content_path, size_t path_len, const char *label,
+      size_t label_len, const char *crc32, const char *system);
 /* A key string (0 content path .. 3 system) copied into @t for the
  * next _add_kept; a crc32 or system equal to the last record's is
  * shared. Borrowed from @t; NULL on OOM or once a sort has begun. */
