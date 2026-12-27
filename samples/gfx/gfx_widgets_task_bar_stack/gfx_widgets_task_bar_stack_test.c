@@ -66,6 +66,8 @@ static bool widgets_up(void)
 static uint8_t stack_position, stack_count;
 static uint8_t volume_position, volume_height = 100, volume_rounding;
 static unsigned volume_color = ICON_COLOR_BLUE;
+static bool capture_tasks;
+static unsigned task_quads, task_empty, task_faded;
 static bool capture_bar, volume_preview;
 static uint8_t volume_sample;
 static unsigned bar_draws, bar_overlap;
@@ -74,6 +76,14 @@ static unsigned bar_pixels[96][384];
 void test_volume_quad(int x, int y, unsigned w, unsigned h, const float *color)
 {
    unsigned i, j, rgb;
+   if (capture_tasks)
+   {
+      task_quads++;
+      if (!w || !h)
+         task_empty++;
+      if (color[3] == 0.5f && color[15] == 0.5f)
+         task_faded++;
+   }
    if (!capture_bar || h == 96)
       return;
    bar_draws++;
@@ -231,6 +241,25 @@ static void test_two_concurrent_task_bars(bool reject)
          "both task bars stack on screen without overlapping text");
    for (i = 0; i < text_record_count(); i++)
       CHECK(text_record_x(i) >= 0 && text_record_x(i) < 1920, "task text inside viewport");
+   if (dispwidget_get_ptr()->current_msgs_size == 2)
+   {
+      disp_widget_msg_t *first = dispwidget_get_ptr()->current_msgs[0];
+      disp_widget_msg_t *second = dispwidget_get_ptr()->current_msgs[1];
+      first->task_progress = 0;
+      second->task_progress = 100;
+      capture_tasks = true;
+      task_quads = task_empty = task_faded = 0;
+      text_record_reset();
+      pump(1);
+      CHECK(task_quads == 2 && !task_empty, "one solid quad per endpoint");
+      CHECK(y_of("0%") >= 0 && y_of("100%") >= 0, "endpoint labels remain visible");
+      second->alpha = 0.5f;
+      task_quads = 0;
+      pump(1);
+      CHECK(task_quads == 3 && task_faded == 2, "fading full bar retains both layers");
+      second->alpha = 1.0f;
+      capture_tasks = false;
+   }
    if (reject && dispwidget_get_ptr()->current_msgs_size == 2)
    {
       dispwidget_get_ptr()->current_msgs[0]->flags |= DISPWIDG_FLAG_EXPIRED;
