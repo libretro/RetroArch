@@ -1832,12 +1832,57 @@ bool command_menu(command_t *cmd, const char *arg)
 #endif
 }
 
+/* @arg past its leading spaces into @s, its trailing ones dropped: a
+ * word or a name, or "" for none. False where it does not fit. */
+static bool command_arg_name(const char *arg, char *s, size_t len)
+{
+   size_t n;
+   while (arg && *arg == ' ')
+      arg++;
+   if ((n = strlcpy(s, arg ? arg : "", len)) >= len)
+      return false;
+   for (; n && s[n - 1] == ' '; n--)
+      s[n - 1] = '\0';
+   return true;
+}
+
+/* Changing the disc calls the core, so this runs from the reply's main
+ * thread task. The core may have closed since it was asked for. */
+static bool command_disk_start(struct command_reply *r)
+{
+   disk_control_interface_t *disk =
+      &runloop_state_get_ptr()->system.disk_control;
+   const char *error              = NULL;
+   bool        quiet              = false;
+
+   if (!disk_control_enabled(disk))
+      error = "this core has no disk control";
+   else if (r->event == CMD_EVENT_DISK_EJECT_TOGGLE)
+   {
+      bool out = disk_control_get_eject_state(disk);
+      if (command_event(r->event, &quiet))
+         snprintf(r->ok, sizeof(r->ok), "DISK eject %s",
+               out ? "inserted" : "ejected");
+      else
+         error = out ? "the core would not insert the disc"
+                     : "the core would not eject the disc";
+   }
+   else if (command_event(r->event, &quiet))
+      snprintf(r->ok, sizeof(r->ok), "DISK %s %u of %u",
+            r->event == CMD_EVENT_DISK_NEXT ? "next" : "prev",
+            disk_control_get_image_index(disk) + 1,
+            disk_control_get_num_images(disk));
+   else
+      error = "the core would not change the disc";
+   command_reply_done(NULL, NULL, r, error);
+   return true;
+}
+
 /* DISK <eject|next|prev>
  *
- * Acts on the disc at once and answers with where it left it, rather
- * than pressing the hotkey for it: a hotkey is read only while the
- * content runs, so one pressed while paused - which is how a client
- * that steps frames leaves it - did nothing and said "pressed". */
+ * Answers with where it left the disc, rather than pressing the hotkey
+ * for it: a hotkey is read only while the content runs, and a client
+ * that steps frames leaves it paused. */
 bool command_disk(command_t *cmd, const char *arg)
 {
    static const struct { const char *word; enum event_command event; }
@@ -1846,64 +1891,23 @@ bool command_disk(command_t *cmd, const char *arg)
       { "next",  CMD_EVENT_DISK_NEXT },
       { "prev",  CMD_EVENT_DISK_PREV }
    };
-   char   reply[64];
-   size_t i, n;
-   int    _len;
-   const char *rest;
-   bool   quiet                      = false;
-   disk_control_interface_t *disk    =
-      &runloop_state_get_ptr()->system.disk_control;
+   char   word[8];
+   size_t i;
 
-   if (!disk_control_enabled(disk))
-   {
-      command_reply_error(cmd, "DISK", "this core has no disk control");
-      return false;
-   }
-   while (arg && *arg == ' ')
-      arg++;
-   if (!arg)
-      arg = "";
-   for (rest = arg; *rest && *rest != ' '; rest++)
-      ;
-   n = (size_t)(rest - arg);
-   while (*rest == ' ')
-      rest++;
-   for (i = 0; i < ARRAY_SIZE(choices); i++)
-      if (n && !strncmp(arg, choices[i].word, n) && !choices[i].word[n])
-         break;
-   if (i == ARRAY_SIZE(choices))
-   {
-      command_reply_error(cmd, "DISK", "one of %s", COMMAND_DISK_ACTIONS);
-      return false;
-   }
-   if (*rest)
-   {
-      command_reply_error(cmd, "DISK", "nothing after %s", choices[i].word);
-      return false;
-   }
-   if (i == 0)
-   {
-      bool was = disk_control_get_eject_state(disk);
-      command_event(choices[i].event, &quiet);
-      if (disk_control_get_eject_state(disk) == was)
-      {
-         command_reply_error(cmd, "DISK", "the core would not %s the disc",
-               was ? "insert" : "eject");
-         return false;
-      }
-      _len = snprintf(reply, sizeof(reply), "DISK eject %s\n",
-            was ? "inserted" : "ejected");
-   }
-   else
-   {
-      command_event(choices[i].event, &quiet);
-      _len = snprintf(reply, sizeof(reply), "DISK %s %u of %u\n",
-            choices[i].word,
-            disk_control_get_image_index(disk) + 1,
-            disk_control_get_num_images(disk));
-   }
-   cmd->replier(cmd, reply, (size_t)_len);
-   return true;
+   if (command_arg_name(arg, word, sizeof(word)))
+      for (i = 0; i < ARRAY_SIZE(choices); i++)
+         if (string_is_equal(word, choices[i].word))
+         {
+            struct command_reply *r = command_reply_new("DISK");
+            if (r)
+            {
+               r->event = choices[i].event;
+               r->start = command_disk_start;
+            }
+            return command_reply_push(cmd, r);
+         }
+   command_reply_error(cmd, "DISK", "one of %s", COMMAND_DISK_ACTIONS);
+   return false;
 }
 
 bool command_reinit(command_t *cmd, const char *arg)
@@ -2325,20 +2329,6 @@ static size_t command_name_len(const char *s)
             && s[n] != '_' && s[n] != '-' && s[n] != '.')
          return 0;
    return n;
-}
-
-/* @arg past its leading spaces into @s, its trailing ones dropped: a
- * name, or "" for none. False where it does not fit. */
-static bool command_arg_name(const char *arg, char *s, size_t len)
-{
-   size_t n;
-   while (arg && *arg == ' ')
-      arg++;
-   if ((n = strlcpy(s, arg ? arg : "", len)) >= len)
-      return false;
-   for (; n && s[n - 1] == ' '; n--)
-      s[n - 1] = '\0';
-   return true;
 }
 
 /* A checkpoint name: a letter, then letters, digits, "_", "-" and "."

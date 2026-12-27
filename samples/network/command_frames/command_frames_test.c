@@ -141,13 +141,27 @@ static void udp_line(const char *line, char *out, size_t cap)
 static bool     test_disk_ejected;
 static bool     test_disk_stuck;
 static unsigned test_disk_index;
+/* a command can arrive from the core's own input poll, where the core
+ * is not to be called: these refuse it there */
+static bool     test_in_command;
 static bool test_disk_set_eject(bool ejected)
-{ if (test_disk_stuck) return false; test_disk_ejected=ejected; return true; }
+{ if (test_disk_stuck || test_in_command) return false; test_disk_ejected=ejected; return true; }
 static bool test_disk_get_eject(void) { return test_disk_ejected; }
 static unsigned test_disk_get_index(void) { return test_disk_index; }
 static bool test_disk_set_index(unsigned index)
-{ if (!test_disk_ejected) return false; test_disk_index=index; return true; }
+{ if (test_disk_stuck || test_in_command) return false; test_disk_index=index; return true; }
 static unsigned test_disk_get_num(void) { return 3; }
+/* DISK @arg, and what it answers once its task has run */
+static const char *test_disk(command_t *cmd, const char *arg)
+{
+   unsigned i;
+   reply[0]=0; cmd->error=false;
+   test_in_command=true;
+   command_disk(cmd,arg);
+   test_in_command=false;
+   for (i=0;i<8 && !reply[0];i++) { runloop_iterate(); task_queue_check(); }
+   return reply;
+}
 
 int main(int argc, char **argv)
 {
@@ -411,12 +425,10 @@ int main(int argc, char **argv)
          && !strncmp(reply,"CORE ERROR no core at",21));
    cmd.error=false;
    /* this core has no disks */
-   reply[0]=0;
-   CHECK(!command_disk(&cmd,"next")
-         && !strcmp(reply,"DISK ERROR this core has no disk control"));
-   cmd.error=false;
-   /* with a disc drive, DISK acts at once and says where it left the
-    * disc - paused too, where the hotkey it used to press was never
+   CHECK(!strcmp(test_disk(&cmd,"next"),"DISK ERROR this core has no disk control")
+         && cmd.error);
+   /* with a disc drive, DISK says where it left the disc
+    * - paused too, where the hotkey it used to press was never
     * read and it answered "pressed" all the same */
    {
       struct retro_disk_control_callback dcb;
@@ -432,31 +444,25 @@ int main(int argc, char **argv)
       if (!was_paused)
          command_event(CMD_EVENT_PAUSE,NULL);
       CHECK(runloop_state_get_ptr()->flags & RUNLOOP_FLAG_PAUSED);
-      reply[0]=0;
-      CHECK(command_disk(&cmd,"eject") && !strcmp(reply,"DISK eject ejected\n")
-            && test_disk_ejected);
-      reply[0]=0;
-      CHECK(command_disk(&cmd,"next") && !strcmp(reply,"DISK next 2 of 3\n")
-            && test_disk_index == 1);
-      reply[0]=0;
-      CHECK(command_disk(&cmd,"prev") && !strcmp(reply,"DISK prev 1 of 3\n")
-            && test_disk_index == 0);
-      reply[0]=0;
-      CHECK(command_disk(&cmd,"eject") && !strcmp(reply,"DISK eject inserted\n")
-            && !test_disk_ejected);
+      CHECK(!strcmp(test_disk(&cmd,"eject"),"DISK eject ejected") && test_disk_ejected);
+      CHECK(!strcmp(test_disk(&cmd,"next"),"DISK next 2 of 3") && test_disk_index == 1);
+      CHECK(!strcmp(test_disk(&cmd," prev "),"DISK prev 1 of 3") && test_disk_index == 0);
+      CHECK(!strcmp(test_disk(&cmd,"eject"),"DISK eject inserted") && !test_disk_ejected);
       /* a core that refuses is an error, not a press */
       test_disk_stuck=true;
-      reply[0]=0;
-      CHECK(!command_disk(&cmd,"eject")
-            && !strcmp(reply,"DISK ERROR the core would not eject the disc"));
-      test_disk_stuck=false; cmd.error=false;
-      reply[0]=0;
-      CHECK(!command_disk(&cmd,"spin")
-            && !strcmp(reply,"DISK ERROR one of eject|next|prev"));
-      cmd.error=false;
-      reply[0]=0;
-      CHECK(!command_disk(&cmd,"eject now")
-            && !strcmp(reply,"DISK ERROR nothing after eject"));
+      CHECK(!strcmp(test_disk(&cmd,"eject"),"DISK ERROR the core would not eject the disc")
+            && cmd.error);
+      CHECK(!strcmp(test_disk(&cmd,"next"),"DISK ERROR the core would not change the disc")
+            && cmd.error);
+      test_disk_ejected=true;
+      CHECK(!strcmp(test_disk(&cmd,"prev"),"DISK prev 1 of 3"));
+      test_disk_index=1;
+      CHECK(!strcmp(test_disk(&cmd,"prev"),"DISK ERROR the core would not change the disc"));
+      CHECK(!strcmp(test_disk(&cmd,"eject"),"DISK ERROR the core would not insert the disc"));
+      test_disk_stuck=false;
+      CHECK(!strcmp(test_disk(&cmd,"spin"),"DISK ERROR one of eject|next|prev"));
+      CHECK(!strcmp(test_disk(&cmd,"eject now"),"DISK ERROR one of eject|next|prev"));
+      CHECK(!strcmp(test_disk(&cmd,""),"DISK ERROR one of eject|next|prev"));
       cmd.error=false;
       memset(&dcb,0,sizeof(dcb));
       disk_control_set_callback(disk,&dcb);

@@ -6749,6 +6749,7 @@ bool command_event(enum event_command cmd, void *data)
             {
                bool *show_msg = (bool*)data;
                bool verbose   = true;
+               bool success;
 
                if (show_msg)
                   verbose     = *show_msg;
@@ -6756,11 +6757,12 @@ bool command_event(enum event_command cmd, void *data)
                if (!settings->bools.notification_show_disk_control)
                   verbose     = false;
 
-               disk_control_set_index_next(&sys_info->disk_control, verbose);
+               success = disk_control_set_index_next(&sys_info->disk_control, verbose);
 #ifdef HAVE_MENU
                menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
                                | MENU_ST_FLAG_PREVENT_POPULATE;
 #endif
+               return success;
             }
             else
             {
@@ -6781,6 +6783,7 @@ bool command_event(enum event_command cmd, void *data)
             {
                bool *show_msg = (bool*)data;
                bool verbose   = true;
+               bool success;
 
                if (show_msg)
                   verbose     = *show_msg;
@@ -6788,11 +6791,12 @@ bool command_event(enum event_command cmd, void *data)
                if (!settings->bools.notification_show_disk_control)
                   verbose     = false;
 
-               disk_control_set_index_prev(&sys_info->disk_control, verbose);
+               success = disk_control_set_index_prev(&sys_info->disk_control, verbose);
 #ifdef HAVE_MENU
                menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
                                | MENU_ST_FLAG_PREVENT_POPULATE;
 #endif
+               return success;
             }
             else
             {

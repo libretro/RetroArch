@@ -304,9 +304,9 @@ The disc is the exception, as a disc swap is part of playing a game.
 `DISK` is one tool taking a choice - `DISK next` - rather than a tool
 per hotkey, and it does not press them: a hotkey is read only while the
 content runs, and a client that steps frames leaves it paused. It acts
-on the disc at once and answers with where it left it - `DISK eject
-ejected` or `inserted`, `DISK next 2 of 3` - or with `DISK ERROR the
-core would not eject the disc`.
+on the disc between frames and answers with where it left it - `DISK
+eject ejected` or `inserted`, `DISK next 2 of 3` - or with `DISK ERROR
+the core would not eject the disc`, or `change` it.
 `REINIT`, `STATE`, `REPLAY`, `CORE`, `INPUT`, `OPTION` and
 `CORE_OPTION` stand for their families likewise: `STATE load 3` is
 `LOAD_STATE_SLOT 3`, `REPLAY seek 600` is `SEEK_REPLAY 600`, `CORE load
