@@ -1043,6 +1043,9 @@ hid_driver_t *hid_drivers[] = {
 
 static struct remote_pad_sender remote_pad;
 static struct remote_pad_link remote_pad_status;
+#ifdef HAVE_OVERLAY
+static const char *remote_pad_auto_path = OVERLAY_V2_BUILTIN_PATH;
+#endif
 static struct remote_pad_link remote_pad_search = { -1 };
 static unsigned remote_pad_found_count;
 static struct
@@ -4532,6 +4535,21 @@ bool input_remote_info(unsigned user, unsigned *port,
    return true;
 }
 
+#ifdef HAVE_OVERLAY
+static const char *input_remote_system_pad(void)
+{
+   core_info_t *core = NULL;
+   const char *content = path_get(RARCH_PATH_CONTENT);
+   if (content && *content)
+   {
+      core_info_get_current_core(&core);
+      return overlay_builtin_preferred(OVERLAY_V2_BUILTIN_PATH, NULL,
+            core ? core->databases : NULL, path_get_extension(content));
+   }
+   return NULL;
+}
+#endif
+
 /* A query never takes the first-sender lock, counts as input, or
  * discloses another sender's address. Bound the work independently of
  * the input queues, and leave occupied first-sender slots out. */
@@ -4548,6 +4566,9 @@ static void input_remote_answer(input_remote_t *remote, settings_t *settings,
    for (n = 0; n < 8 && remote_pad_read(fd, &from, &packet); n++)
    {
       bool any = false;
+#ifdef HAVE_OVERLAY
+      uint16_t requested = !memcmp(packet.port + 1, "PAD1", 4) ? packet.port[0] : 0;
+#endif
       if (packet.magic != htonl(REMOTE_PAD_LAN_QUERY))
          continue;
       packet.magic = htonl(REMOTE_PAD_LAN_REPLY);
@@ -4559,6 +4580,21 @@ static void input_remote_answer(input_remote_t *remote, settings_t *settings,
                   && remote->sender_known[i] && remote->sender[i] != from.sin_addr.s_addr))
             continue;
          packet.port[i] = htons(remote->port[i]);
+#ifdef HAVE_OVERLAY
+         if (requested && requested == packet.port[i])
+         {
+            const char *pad = input_remote_system_pad();
+            if (pad && strlen(pad) < REMOTE_PAD_LAYOUT_SIZE)
+            {
+               packet.magic = htonl(REMOTE_PAD_LAN_LAYOUT);
+               memset(packet.port, 0, sizeof(packet.port));
+               packet.port[0] = requested;
+               memcpy(packet.port + 1, pad, strlen(pad));
+               any = true;
+               break;
+            }
+         }
+#endif
          any = true;
       }
       if (any)
@@ -15323,7 +15359,7 @@ static const char *input_overlay_path(bool want_osk)
 #ifdef HAVE_REMOTE_RETROPAD
    if (input_remote_pad_active())
       return *settings->paths.remote_pad_overlay
-         ? settings->paths.remote_pad_overlay : OVERLAY_V2_BUILTIN_PATH;
+         ? settings->paths.remote_pad_overlay : remote_pad_auto_path;
 #endif
    if (want_osk)
       return settings->paths.path_osk_overlay;
@@ -15622,6 +15658,11 @@ bool input_remote_pad_start(const char *target)
    }
    input_remote_pad_find_close();
    memset(&remote_pad_status, 0, sizeof(remote_pad_status));
+#ifdef HAVE_OVERLAY
+   remote_pad_auto_path = OVERLAY_V2_BUILTIN_PATH;
+   if (!*config_get_ptr()->paths.remote_pad_overlay)
+      remote_pad_status.layout_port = remote_pad.target.sin_port;
+#endif
    remote_pad_status.fd = remote_pad.target.sin_port == htons(REMOTE_PAD_LAN_PORT)
       ? -1 : remote_pad_lan_socket(false);
    remote_pad_notice(MSG_REMOTE_PAD_SENDING, config_get_ptr()->arrays.remote_pad_recent[0]);
@@ -15671,6 +15712,25 @@ void input_remote_pad_frame(void)
       bool previously_heard = remote_pad_status.last != 0;
       int change = remote_pad_heartbeat(&remote_pad_status, &remote_pad.target,
             runloop_state_get_ptr()->iter_time);
+#ifdef HAVE_OVERLAY
+      /* Switch only at rest. Never pass a peer-supplied path to the loader. */
+      if (remote_pad_status.layout_pending && !buttons
+            && !axes[0] && !axes[1] && !axes[2] && !axes[3])
+      {
+         const struct overlay_builtin_pad *pad =
+               overlay_builtin_find(remote_pad_status.layout);
+         const char *path = pad ? pad->path : OVERLAY_V2_BUILTIN_PATH;
+         remote_pad_status.layout_pending = false;
+         if (strcmp(path, remote_pad_auto_path))
+         {
+            RARCH_LOG("[Remote RetroPad] Automatic layout: %s.\n", path);
+            remote_pad_auto_path = path;
+            input_overlay_load_generation++;
+            input_overlay_deinit();
+            input_overlay_init();
+         }
+      }
+#endif
       /* On recovery, repeat every current value at the next poll.
        * This also repairs a release lost while the link was down. */
       if (change > 0 && previously_heard)

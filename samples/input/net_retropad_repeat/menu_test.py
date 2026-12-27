@@ -45,6 +45,7 @@ def run(exe, directory, config, port, first):
                 page = menu("b")
             page = choose(page, "Start Remote RetroPad")
             if first:
+                assert "Controller Layout (Auto)" in page, page
                 page = choose(page, "Controller Layout")
                 page = choose(page, "SNES / Super Famicom")
                 page = choose(page, "Edit Overlay")
@@ -59,6 +60,9 @@ def run(exe, directory, config, port, first):
             assert "Controller Layout (SNES / Super Famicom)" in page, page
             assert "Reconnect to 127.0.0.1:59177" in page, page
             if not first:
+                page = choose(page, "Controller Layout")
+                page = choose(page, "Auto")
+                assert "Controller Layout (Auto)" in page, page
                 page = choose(page, "Forget Recent Addresses")
                 assert "Reconnect to" not in page, page
             command("QUIT")
@@ -69,7 +73,7 @@ def run(exe, directory, config, port, first):
                 proc.wait()
         settings = config.read_text(encoding="utf-8-sig")
         assert 'input_overlay = "builtin:neo-retropad"' in settings
-        assert 'remote_pad_overlay = "builtin:snes"' in settings
+        assert ('remote_pad_overlay = "builtin:snes"' in settings) == first
 
 
 def main():

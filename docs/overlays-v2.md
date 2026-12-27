@@ -381,6 +381,8 @@ With no content running, open **Main Menu → Start Remote RetroPad** on both de
 
 **Network requirements.** Discovery uses one IPv4 broadcast per search. Discovery and status use UDP 55399 separately from the input ports. A network that blocks broadcasts may still allow direct entry. Older receivers or devices where the status port is unavailable can still receive input and remain unconfirmed. Keep the player ports separate from 55399 to use discovery.
 
-**Controller Layout** selects a built-in pad or starts from the current gameplay layout. **Edit Overlay** opens the same editor with the remote selection. Saving a shared gameplay preset from here makes a copy. Remote RetroPad defaults to Neo-Retropad and works even when gameplay overlays are disabled. Keep a Menu Toggle button on touch-only layouts.
+**Controller Layout** defaults to **Auto**. The receiver suggests a built-in pad based on its core databases and content extension. Only the preset identifier travels back, with no game name or file path. The controller starts with Neo-Retropad and switches when buttons and axes are released. Older receivers and unknown systems use Neo-Retropad. Select a specific pad or the current gameplay layout to keep it fixed. Gameplay overlays can stay disabled.
+
+**Edit Overlay** opens the remote selection (Neo-Retropad in Auto). Saving a shared gameplay preset from here makes a copy. Keep a Menu Toggle button on touch-only layouts.
 
 The frontend needs networking and Network Gamepad support. QR actions require QR support (`HAVE_RQR`), and listing local addresses requires interface information (`HAVE_IFINFO`). The standalone `retropad_libretro` core remains available for input diagnostics and `.ratst` files.

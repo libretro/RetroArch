@@ -5328,11 +5328,11 @@ static int action_ok_remote_pad_layout(const char *path, const char *label,
       unsigned type, size_t idx, size_t entry_idx)
 {
    settings_t *settings = config_get_ptr();
-   if (entry_idx <= ARRAY_SIZE(overlay_builtin_pads))
+   if (entry_idx <= ARRAY_SIZE(overlay_builtin_pads) + 1)
    {
       struct menu_state *menu_st = menu_state_get_ptr();
-      const char *preset = entry_idx ? overlay_builtin_pads[entry_idx - 1].path
-         : settings->paths.path_overlay;
+      const char *preset = !entry_idx ? settings->paths.path_overlay :
+         entry_idx == 1 ? "" : overlay_builtin_pads[entry_idx - 2].path;
       configuration_set_string(settings, settings->paths.remote_pad_overlay, preset);
       menu_entries_pop_stack(&menu_st->selection_ptr, 0, true);
       menu_driver_request_entries_refresh();

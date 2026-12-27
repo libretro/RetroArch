@@ -220,6 +220,7 @@ static void test_heartbeat(unsigned port)
       goto done;
    }
    CHECK(packet.magic == htonl(REMOTE_PAD_LAN_QUERY), "query magic");
+   CHECK(!packet.port[0], "manual layouts omit request");
    packet.magic = htonl(REMOTE_PAD_LAN_REPLY);
    packet.port[1] = htons(port + 1);
    sendto(server, (const char*)&packet, sizeof(packet), 0,
@@ -245,6 +246,33 @@ static void test_heartbeat(unsigned port)
          (struct sockaddr*)&from, sizeof(from));
    retro_sleep(5);
    CHECK(remote_pad_heartbeat(&link, &target, 4800000) == 1, "recovery");
+   link.layout_port = target.sin_port;
+   remote_pad_heartbeat(&link, &target, 5800000);
+   retro_sleep(5);
+   CHECK(remote_pad_read(server, &from, &packet), "automatic heartbeat");
+   CHECK(packet.port[0] == target.sin_port && !memcmp(packet.port + 1, "PAD1", 4),
+         "request layout for selected player");
+   packet.magic = htonl(REMOTE_PAD_LAN_LAYOUT);
+   memset(packet.port + 1, 'x', REMOTE_PAD_LAYOUT_SIZE);
+   sendto(server, (const char*)&packet, sizeof(packet), 0,
+         (struct sockaddr*)&from, sizeof(from));
+   retro_sleep(5);
+   remote_pad_heartbeat(&link, &target, 5900000);
+   CHECK(!link.layout_pending && link.last == 4800000, "reject unterminated layout");
+   memcpy(packet.port + 1, "builtin:snes", sizeof("builtin:snes"));
+   sendto(server, (const char*)&packet, sizeof(packet), 0,
+         (struct sockaddr*)&from, sizeof(from));
+   retro_sleep(5);
+   remote_pad_heartbeat(&link, &target, 6000000);
+   CHECK(link.layout_pending && !strcmp(link.layout, "builtin:snes"), "receive layout");
+   link.layout_pending = false;
+   packet.magic = htonl(REMOTE_PAD_LAN_REPLY);
+   memset(packet.port + 1, 0, REMOTE_PAD_LAYOUT_SIZE);
+   sendto(server, (const char*)&packet, sizeof(packet), 0,
+         (struct sockaddr*)&from, sizeof(from));
+   retro_sleep(5);
+   remote_pad_heartbeat(&link, &target, 6100000);
+   CHECK(link.layout_pending && !link.layout[0], "legacy fallback");
 done:
    if (server >= 0)
       socket_close(server);

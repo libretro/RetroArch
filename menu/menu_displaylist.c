@@ -13105,8 +13105,9 @@ unsigned menu_displaylist_build_list(
          {
             const char *path = settings->paths.remote_pad_overlay;
             const struct overlay_builtin_pad *pad = overlay_builtin_find(
-                  *path ? path : OVERLAY_V2_BUILTIN_PATH);
+                  path);
             snprintf(text, sizeof(text), "%s (%s)", msg_hash_to_str(MSG_REMOTE_PAD_LAYOUT),
+                  !*path ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUTO) :
                   pad ? pad->name : path_basename(path));
             if (menu_entries_append(list, text, msg_hash_to_str(MSG_REMOTE_PAD_LAYOUT),
                      MSG_REMOTE_PAD_LAYOUT, MENU_SETTING_ACTION, 0, 0, NULL))
@@ -13126,16 +13127,16 @@ unsigned menu_displaylist_build_list(
       case DISPLAYLIST_REMOTE_PAD_LAYOUT:
       {
          const char *selected = settings->paths.remote_pad_overlay;
-         if (!*selected)
-            selected = OVERLAY_V2_BUILTIN_PATH;
+
          if (*settings->paths.path_overlay)
             count += menu_entries_append_action(list, MSG_REMOTE_PAD_CURRENT,
                   "remote_pad_current", MSG_REMOTE_PAD_CURRENT);
-         for (i = 0; i < ARRAY_SIZE(overlay_builtin_pads); i++)
-            if (menu_entries_append(list, overlay_builtin_pads[i].name,
+         for (i = 0; i <= ARRAY_SIZE(overlay_builtin_pads); i++)
+            if (menu_entries_append(list, i ? overlay_builtin_pads[i - 1].name :
+                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUTO),
                      "", MSG_REMOTE_PAD_CURRENT, MENU_SETTING_ACTION, 0, i + 1, NULL))
             {
-               if (string_is_equal(selected, overlay_builtin_pads[i].path))
+               if (i ? string_is_equal(selected, overlay_builtin_pads[i - 1].path) : !*selected)
                {
                   menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
                         list->list[count].actiondata;
