@@ -397,7 +397,7 @@ int retro_vfs_stat_smb(const char *path, int64_t *size, int64_t *mtime)
 
 int retro_vfs_presence_smb(const char *path)
 {
-   return retro_vfs_stat_smb(path, NULL) ? 1 : -1;
+   return retro_vfs_stat_smb(path, NULL, NULL) ? 1 : -1;
 }
 
 /* What smb_url_check() and smb_url_failure() answer, and how often
