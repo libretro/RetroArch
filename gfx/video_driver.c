@@ -13806,8 +13806,6 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
 {
    struct retro_system_av_info *av_info   = &video_st->av_info;
    audio_driver_state_t *audio_st         = audio_state_get_ptr();
-   audio_statistics_t audio_stats;
-   double stddev                          = 0.0;
    /* The driver's name, not the wrapper's under threaded video. */
    const char *video_ident                = video_driver_get_ident();
    const void *cache_data                 = NULL;
@@ -13825,14 +13823,6 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
    else
       scale                               = 1.00f;
 
-   audio_stats.samples                    = 0;
-   audio_stats.average_buffer_saturation  = 0.0f;
-   audio_stats.std_deviation_percentage   = 0.0f;
-   audio_stats.close_to_underrun          = 0.0f;
-   audio_stats.close_to_blocking          = 0.0f;
-
-   audio_compute_buffer_statistics(&audio_stats);
-   video_monitor_fps_statistics(NULL, &stddev, NULL);
    frame_cache_peek(&cache_data, &cache_dims, &cache_pitch);
 
    video_info->osd_stat_params.x           = 0.001f;
@@ -13920,8 +13910,12 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
       /* Frame times are not sampled under threaded video, so there
        * is no deviation to show. */
       if (!VIDEO_DRIVER_IS_THREADED_INTERNAL(video_st))
+      {
+         double stddev = 0.0;
+         video_monitor_fps_statistics(NULL, &stddev, NULL);
          __len = video_driver_stat_appendf(video_st->stat_text, __len,
                " -Deviation:%6.2f %%\n", 100.0f * stddev);
+      }
 
       __len = video_driver_stat_appendf(video_st->stat_text, __len,
             " Frames:  %8" PRIu64"\n", video_st->frame_count);
@@ -14070,7 +14064,10 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
          }
       }
 
-      if (audio_st->rate_control_delta)
+      if (audio_st->rate_control_delta && __len < VIDEO_STAT_TEXT_SIZE - 1)
+      {
+         audio_statistics_t audio_stats = {0};
+         audio_compute_buffer_statistics(&audio_stats);
          __len = video_driver_stat_appendf(video_st->stat_text, __len,
                " Saturation:%6.2f %%\n"
                " Deviation: %6.2f %%\n"
@@ -14083,6 +14080,7 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
                audio_stats.close_to_underrun,
                audio_stats.close_to_blocking,
                audio_stats.samples);
+      }
 
       /* Periods the device played silence for want of audio, from
        * the driver's own count where it keeps one: the number that
@@ -14092,9 +14090,8 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
          __len = video_driver_stat_appendf(video_st->stat_text, __len,
                " -Dropped:%8u\n", (unsigned)audio_driver_get_underruns());
 
-      __len = video_driver_stat_appendf(video_st->stat_text, __len, "LATENCY\n");
-
       __len = video_driver_stat_appendf(video_st->stat_text, __len,
+            "LATENCY\n"
             " Core:       %5.2f ms\n",
             runloop_st->core_run_time / 1000.0f);
 
@@ -14190,12 +14187,10 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
       {
          static const char *const grants[] = {
             NULL, "-", "no", "high", "MMCSS" };
-         char sched[112];
          unsigned g = (unsigned)audio_driver_get_thread_grant();
-         if (thread_elevation_status(sched, sizeof(sched),
-                  g < ARRAY_SIZE(grants) ? grants[g] : NULL))
-            __len = video_driver_stat_appendf(video_st->stat_text, __len,
-                  "%s", sched);
+         __len += thread_elevation_status(video_st->stat_text + __len,
+               VIDEO_STAT_TEXT_SIZE - __len,
+               g < ARRAY_SIZE(grants) ? grants[g] : NULL);
       }
 #endif
 
