@@ -172,6 +172,8 @@ typedef struct gfx_thumbnail_tag
    const char *path;
    unsigned upscale_threshold;
    bool park;                    /* land parked, not uploaded */
+   uint8_t index;                /* tag within its allocation */
+   uint8_t refs;                 /* live tags, in the first tag only */
 } gfx_thumbnail_tag_t;
 
 /* Browser posters also report metadata. Keep it out of ordinary still
@@ -199,6 +201,8 @@ static gfx_thumbnail_tag_t *gfx_thumbnail_new_tag(const char *path, size_t len,
    copy = (char*)tag + header;
    memcpy(copy, path, len + 1);
    tag->path = copy;
+   tag->index = 0;
+   tag->refs = 1;
    return tag;
 }
 
@@ -213,6 +217,21 @@ static gfx_thumbnail_tag_t *gfx_thumbnail_new_tag(const char *path, size_t len,
 static void    *gfx_thumb_pending[GFX_THUMB_PENDING_MAX];
 static unsigned gfx_thumb_pending_n;
 
+
+/* A pending group contains an array of tags followed by their paths.
+ * Only the menu thread appends and releases tags. Workers read paths
+ * and list IDs until their respective completion callbacks. */
+static gfx_thumbnail_tag_t *gfx_thumb_group;
+static char *gfx_thumb_next_path;
+static size_t gfx_thumb_path_room;
+static unsigned gfx_thumb_group_size;
+
+static void gfx_thumbnail_release_tag(gfx_thumbnail_tag_t *tag)
+{
+   gfx_thumbnail_tag_t *first = tag - tag->index;
+   if (!--first->refs)
+      free(first);
+}
 
 static gfx_thumbnail_state_t gfx_thumb_st = {0}; /* uint64_t alignment */
 
@@ -1805,7 +1824,7 @@ end:
                thumbnail_tag->thumbnail);
 
       if (ownership == GFX_STILL_TAKE_TAG)
-         free(thumbnail_tag);
+         gfx_thumbnail_release_tag(thumbnail_tag);
    }
 }
 
@@ -1899,23 +1918,41 @@ static bool gfx_thumbnail_push_single(gfx_thumbnail_tag_t *tag)
    return false;
 }
 
-/* The still at @tag's path, decoded on the task queue: held for the
- * frame's set where one can be made, else a task of its own. A video
- * always goes alone - only its task can hand the thumbnail the decoder
- * stream the still came from. False when nothing was queued. */
-static bool gfx_thumbnail_push_still(gfx_thumbnail_tag_t *tag,
-      unsigned upscale_threshold, enum image_type_enum type)
+static gfx_thumbnail_tag_t *gfx_thumbnail_group_tag(const char *path,
+      size_t len, unsigned width)
 {
-   tag->upscale_threshold    = upscale_threshold;
-   if (     !gfx_thumbnail_is_video(type)
-         && gfx_thumbnail_set_width() > 1)
+   gfx_thumbnail_tag_t *tag;
+   /* Start with exact-size singles. Grow subsequent groups with the
+    * number already queued, up to one decode set or 1 KiB. A parked
+    * image can outlive the entire batch and always owns its tag. */
+   if (gfx_thumb_parking || gfx_thumb_pending_n < 2 || len >= 512)
+      return gfx_thumbnail_new_tag(path, len, sizeof(*tag), 0);
+   if (!gfx_thumb_group || gfx_thumb_group->refs == gfx_thumb_group_size
+         || len >= gfx_thumb_path_room)
    {
-      if (gfx_thumb_pending_n == GFX_THUMB_PENDING_MAX)
-         gfx_thumbnail_flush_requests();
-      gfx_thumb_pending[gfx_thumb_pending_n++] = tag;
-      return true;
+      size_t bytes = len + 1;
+      unsigned count = MIN(width, gfx_thumb_pending_n);
+      count = MIN(count, (unsigned)(1024 / (sizeof(*tag) + bytes)));
+      count = MIN(count, GFX_THUMB_PENDING_MAX - gfx_thumb_pending_n);
+      if (count < 2)
+         return gfx_thumbnail_new_tag(path, len, sizeof(*tag), 0);
+      tag = gfx_thumbnail_new_tag(path, len, count * sizeof(*tag),
+            (count - 1) * bytes);
+      if (!tag)
+         return gfx_thumbnail_new_tag(path, len, sizeof(*tag), 0);
+      gfx_thumb_group = tag;
+      gfx_thumb_group_size = count;
+      gfx_thumb_next_path = (char*)(tag + count) + bytes;
+      gfx_thumb_path_room = (count - 1) * bytes;
+      return tag;
    }
-   return gfx_thumbnail_push_single(tag);
+   tag = gfx_thumb_group + gfx_thumb_group->refs;
+   tag->index = gfx_thumb_group->refs++;
+   tag->path = gfx_thumb_next_path;
+   memcpy(gfx_thumb_next_path, path, len + 1);
+   gfx_thumb_next_path += len + 1;
+   gfx_thumb_path_room -= len + 1;
+   return tag;
 }
 
 void gfx_thumbnail_flush_requests(void)
@@ -1930,6 +1967,7 @@ void gfx_thumbnail_flush_requests(void)
       gfx_thumbnail_parked_free();
    if (!n)
       return;
+   gfx_thumb_group = NULL;
    gfx_thumb_pending_n = 0;
    width               = gfx_thumbnail_set_width();
    cap                 = gfx_thumbnail_downscale_cap();
@@ -2042,8 +2080,10 @@ void gfx_thumbnail_cancel_pending_requests(void)
    /* Stills not yet sent are simply not sent; their thumbnails are
     * PENDING under the old generation, which is what
     * gfx_thumbnail_reset_if_orphaned looks for. */
+   gfx_thumb_group = NULL;
    while (gfx_thumb_pending_n)
-      free(gfx_thumb_pending[--gfx_thumb_pending_n]);
+      gfx_thumbnail_release_tag((gfx_thumbnail_tag_t*)
+            gfx_thumb_pending[--gfx_thumb_pending_n]);
 
    /* Bumping the generation only makes the *results* unwanted; the
     * decodes themselves kept running to completion and were then thrown
@@ -2319,6 +2359,7 @@ void gfx_thumbnail_request(
    {
       gfx_thumbnail_tag_t *thumbnail_tag;
       enum image_type_enum type;
+      unsigned width;
       size_t path_len;
 
       thumbnail->file_hash = gfx_thumbnail_file_hash(
@@ -2343,7 +2384,15 @@ void gfx_thumbnail_request(
                gfx_thumbnail_upscale_threshold))
          goto end;
 
-      if (!(thumbnail_tag = gfx_thumbnail_new_tag(thumbnail_path, path_len, sizeof(*thumbnail_tag), 0)))
+      /* Only a single-image task can pass its video decoder on to
+       * the thumbnail. Flush a full frame before starting a new group. */
+      width = gfx_thumbnail_is_video(type) ? 1 : gfx_thumbnail_set_width();
+      if (width > 1 && gfx_thumb_pending_n == GFX_THUMB_PENDING_MAX)
+         gfx_thumbnail_flush_requests();
+      thumbnail_tag = width > 1
+            ? gfx_thumbnail_group_tag(thumbnail_path, path_len, width)
+            : gfx_thumbnail_new_tag(thumbnail_path, path_len, sizeof(*thumbnail_tag), 0);
+      if (!thumbnail_tag)
          goto end;
 
       /* Configure user data */
@@ -2351,18 +2400,12 @@ void gfx_thumbnail_request(
       thumbnail_tag->list_id   = p_gfx_thumb->list_id;
       thumbnail_tag->park      = gfx_thumb_parking;
       thumbnail_tag->parked    = NULL;
-
-      /* Would like to cancel any existing image load tasks
-       * here, but can't see how to do it... */
-      if (gfx_thumbnail_push_still(thumbnail_tag,
-               gfx_thumbnail_upscale_threshold, type))
+      thumbnail_tag->upscale_threshold = gfx_thumbnail_upscale_threshold;
+      if (width > 1)
+         gfx_thumb_pending[gfx_thumb_pending_n++] = thumbnail_tag;
+      if (width > 1 || gfx_thumbnail_push_single(thumbnail_tag))
       {
-         /* Not thumbnail_tag->list_id: the tag belongs to the
-          * task from the push on, and its callback frees it
-          * when the load completes - on another thread, so a
-          * fast load races this line (heap-use-after-free
-          * under the harness's synchronous stub, where the
-          * callback has already run). */
+         /* A synchronous callback may already have released the tag. */
          thumbnail->list_id = p_gfx_thumb->list_id;
          GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_PENDING);
       }
