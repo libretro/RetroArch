@@ -30020,6 +30020,18 @@ MSG_HASH(
    "Auto-Hide"
    )
 MSG_HASH(
+   MSG_EDIT_TRACKER_WIDGET,
+   "Edit Leaderboard and Progress"
+   )
+MSG_HASH(
+   MSG_WIDGET_SCORE_COLOR,
+   "Score Color"
+   )
+MSG_HASH(
+   MSG_WIDGET_PROGRESS_COLOR,
+   "Progress Color"
+   )
+MSG_HASH(
    MSG_EDIT_UNLOCK_WIDGET,
    "Edit Achievement Popup"
    )

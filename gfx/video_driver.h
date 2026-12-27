@@ -754,6 +754,10 @@ typedef struct video_frame_info
    bool menu_linear_filter;
    bool widget_volume_preview;
    bool widget_volume_placing;
+   bool widget_tracker_preview;
+   uint8_t widget_tracker_position;
+   uint32_t widget_tracker_score_color;
+   uint32_t widget_tracker_progress_color;
    uint8_t widget_unlock_preview; /* One-based anchor, zero during gameplay. */
    uint32_t widget_unlock_title_color;
    uint32_t widget_unlock_name_color;

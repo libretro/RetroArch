@@ -106,6 +106,8 @@ void test_volume_quad(int x, int y, unsigned w, unsigned h, const float *color)
       }
 }
 
+static bool tracker_preview;
+static unsigned tracker_position = 5;
 static unsigned unlock_preview;
 static unsigned shot_position;
 static bool shot_preview;
@@ -124,6 +126,10 @@ static void pump(int frames)
       memset(&video_info, 0, sizeof(video_info));
       video_info.disp_userdata    = &s_disp;
       video_info.widgets_userdata = dispwidget_get_ptr();
+      video_info.widget_tracker_preview = tracker_preview;
+      video_info.widget_tracker_position = tracker_position;
+      video_info.widget_tracker_score_color = 0x179abc;
+      video_info.widget_tracker_progress_color = 0x987654;
       video_info.widget_unlock_preview = unlock_preview;
       video_info.widget_unlock_title_color = 0x123456;
       video_info.widget_unlock_name_color = 0xabcdef;
@@ -1084,6 +1090,35 @@ static void test_leaderboard_updates(void)
    text_record_reset();
    pump(1);
    CHECK(y_of("1/10") >= 0, "progress owns producer text");
+   gfx_widgets_set_leaderboard_display(12, "456");
+   tracker_preview = true;
+   for (tracker_position = 0; tracker_position < 6; tracker_position++)
+   {
+      float score, progress_y;
+      text_record_reset();
+      pump(1);
+      score = y_of("01:23.45");
+      progress_y = y_of("7/10");
+      CHECK(score >= 0 && progress_y >= 0 && text_record_count() == 2,
+            "tracker preview hides live rows");
+      CHECK(tracker_position < 3 ? score >= 90 && score < progress_y
+            : score > progress_y && score < 1080, "tracker stack grows inward");
+      CHECK((unsigned)(text_record_x(0) / 640) == tracker_position % 3,
+            "tracker preview column");
+      CHECK(last_measured_color == 0x987654ff, "preview progress color");
+   }
+   tracker_position = 5;
+   i = score_measures;
+   gfx_widget_leaderboard_display.layout(dispwidget_get_ptr(), false, NULL, NULL);
+   text_record_reset();
+   pump(1);
+   CHECK(score_measures == i + 1 && y_of("01:23.45") >= 0,
+         "tracker preview refreshes its measurements on layout");
+   tracker_preview = false;
+   text_record_reset();
+   pump(1);
+   CHECK(y_of("456") > y_of("1/10") && y_of("1/10") >= 0, "live rows survive preview");
+   gfx_widgets_clear_leaderboard_displays();
    stub_badge_pending = true;
    gfx_widget_set_achievement_progress("54321", "2/10");
    text_record_reset();

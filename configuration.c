@@ -4741,6 +4741,9 @@ static struct config_uint_setting *populate_settings_uint_into(
 
 #ifdef HAVE_GFX_WIDGETS
 #ifdef HAVE_CHEEVOS
+   SETTING_UINT("widget_tracker_position", &settings->uints.widget_tracker_position, true, DEFAULT_WIDGET_TRACKER_POSITION, false);
+   SETTING_UINT("widget_tracker_score_color", &settings->uints.widget_tracker_score_color, true, DEFAULT_WIDGET_TRACKER_COLOR, false);
+   SETTING_UINT("widget_tracker_progress_color", &settings->uints.widget_tracker_progress_color, true, DEFAULT_WIDGET_TRACKER_COLOR, false);
    SETTING_UINT("widget_unlock_title_color", &settings->uints.widget_unlock_title_color, true, DEFAULT_WIDGET_UNLOCK_TITLE_COLOR, false);
    SETTING_UINT("widget_unlock_name_color", &settings->uints.widget_unlock_name_color, true, DEFAULT_WIDGET_UNLOCK_NAME_COLOR, false);
 #endif

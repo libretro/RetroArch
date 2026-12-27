@@ -341,6 +341,9 @@ typedef struct settings
       unsigned video_fse_negotiation;
       unsigned video_hw_decode;
       unsigned screen_orientation;
+      unsigned widget_tracker_position;
+      unsigned widget_tracker_score_color;
+      unsigned widget_tracker_progress_color;
       unsigned widget_unlock_title_color;
       unsigned widget_unlock_name_color;
       unsigned widget_shot_position;
