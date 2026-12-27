@@ -13392,7 +13392,10 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
       {
          enum rarch_shader_type type = video_shader_parse_type(shader_preset);
          if (     video.shader_later && shader_loads_away
-               && (video_st->screen_presets & (1u << type)))
+               && (  (video_st->screen_presets & (1u << type))
+                  /* Direct3D 9's, which draws no screen's own */
+                  || (  type == RARCH_SHADER_CG
+                     && !video_st->current_video_context.get_flags)))
          {
             /* Not one that init() loaded, having no thread to spare; a
              * GLSL driver's stock picture is a pass without a file */

@@ -155,6 +155,9 @@ typedef struct d3d9_video
 {
    overlay_t *menu;
    void *renderchain_data;
+   /* d3d9_hlsl: the preset's programs and lookup textures between two
+    * chains (d3d9_hlsl_made_t) */
+   void *preset_made;
 
    char *shader_path;
    overlay_t *overlays;
@@ -205,6 +208,8 @@ typedef struct d3d9_video
    bool should_resize;
    bool quitting;
    bool needs_restore;
+   /* The preset set is not the one the chain was made for */
+   bool preset_changed;
    bool overlays_enabled;
    /* overlays[].tex are the overlay pack's (load_textures) */
    bool overlays_borrowed;
