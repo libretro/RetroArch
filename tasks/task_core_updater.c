@@ -188,10 +188,11 @@ typedef struct core_updater_download_handle
    char *remote_filename;
    char *remote_core_path;
    char *local_core_path;
-   /* Ordinary downloads own just download_path. Staged installs keep
-    * the directory, archive and extracted core in a single block. */
-   char *staging_dir; /* owns both paths below when staged */
+   /* One block, owned by staging_dir when staged, download_path
+    * otherwise. The HTTP callback borrows the prepared output_dir. */
+   char *staging_dir;
    char *download_path;
+   char *output_dir;
    char *staged_core_path;
    char *display_name;
    retro_task_t *http_task;
@@ -1124,7 +1125,6 @@ void cb_http_task_core_updater_download(
    http_transfer_data_t *data                      = (http_transfer_data_t*)task_data;
    core_updater_download_handle_t *download_handle =
          (core_updater_download_handle_t*)user_data;
-   char output_dir[DIR_MAX_LENGTH];
 
    if (!download_handle)
       return;
@@ -1150,11 +1150,6 @@ void cb_http_task_core_updater_download(
       goto finish;
    }
 
-   /* Recomputed for the decompress call below; the directory itself
-    * was created before the transfer started. */
-   strlcpy(output_dir, download_handle->download_path, sizeof(output_dir));
-   path_basedir_wrapper(output_dir);
-
 #if defined(HAVE_COMPRESSION)
    /* Decompress core file, if required
     * NOTE: If core is compressed and platform
@@ -1168,7 +1163,7 @@ void cb_http_task_core_updater_download(
        * which it may outrun; a failed push runs no callback */
       retro_atomic_fetch_add_int(&download_handle->refs, 1);
       if (!(download_handle->decompress_task = (retro_task_t*)task_push_decompress(
-            download_handle->download_path, output_dir,
+            download_handle->download_path, download_handle->output_dir,
             NULL, NULL, NULL,
             cb_decompress_task_core_updater_download,
             (void*)download_handle,
@@ -1225,18 +1220,18 @@ static unsigned core_updater_staging_remove(const char *dir)
    size_t root_len;
    unsigned steps   = 0;
    unsigned removed = 0;
-   char *path       = NULL;
+   char local_path[384];
+   char *path       = local_path;
    const char *name = path_basename(dir);
    if (     !name
          || name[0] != '.'
          || !string_ends_with(name, CORE_UPDATER_STAGING_EXT)
-         || !(path = (char*)malloc(PATH_MAX_LENGTH)))
+         || (root_len = strlen(dir)) >= PATH_MAX_LENGTH)
       return 0;
-   if ((root_len = strlcpy(path, dir, PATH_MAX_LENGTH)) >= PATH_MAX_LENGTH)
-   {
-      free(path);
+   if (root_len >= sizeof(local_path)
+         && !(path = (char*)malloc(PATH_MAX_LENGTH)))
       return 0;
-   }
+   memcpy(path, dir, root_len + 1);
    while (steps++ < CORE_UPDATER_STAGING_STEPS)
    {
       char *slash;
@@ -1251,13 +1246,23 @@ static unsigned core_updater_staging_remove(const char *dir)
                && retro_readdir(rdir))
          {
             const char *entry = retro_dirent_get_name(rdir);
+            size_t entry_len;
             if (     !entry
                   || string_is_equal(entry, ".")
                   || string_is_equal(entry, "..")
-                  || _len + 1 + strlen(entry) >= PATH_MAX_LENGTH)
+                  || (entry_len = strlen(entry)) >= PATH_MAX_LENGTH - _len - 1)
                continue;
+            if (path == local_path && _len + 1 + entry_len >= sizeof(local_path))
+            {
+               if (!(path = (char*)malloc(PATH_MAX_LENGTH)))
+               {
+                  retro_closedir(rdir);
+                  return removed;
+               }
+               memcpy(path, local_path, _len);
+            }
             path[_len] = PATH_DEFAULT_SLASH_C();
-            strlcpy(path + _len + 1, entry, PATH_MAX_LENGTH - _len - 1);
+            memcpy(path + _len + 1, entry, entry_len + 1);
             if (retro_dirent_is_dir(rdir, NULL))
                down = true;
             else
@@ -1285,7 +1290,8 @@ static unsigned core_updater_staging_remove(const char *dir)
          break;
       *slash = '\0';
    }
-   free(path);
+   if (path != local_path)
+      free(path);
    return removed;
 }
 
@@ -1371,77 +1377,71 @@ static void core_updater_download_handle_release(
 static bool core_updater_download_stage(
       core_updater_download_handle_t *download_handle, bool any_folder)
 {
-   bool staged = false;
-   char *buf   = (char*)malloc(3 * PATH_MAX_LENGTH);
-   char *member;
-   char *installed;
-   char *staging;
+   const char *filename = download_handle->remote_filename;
+   const char *dir      = download_handle->path_dir_libretro;
+   const char *local    = download_handle->local_core_path;
+   size_t dir_len       = strlen(dir);
+   size_t file_len      = strlen(filename);
+   size_t local_len     = strlen(local);
+   size_t member_len, dir_cap, path_cap, bytes;
+   char *staging, *archive, *core;
 
-   if (!buf)
+   if (dir_len >= PATH_MAX_LENGTH || file_len >= PATH_MAX_LENGTH
+         || local_len >= PATH_MAX_LENGTH)
       return false;
-   member    = buf;
-   installed = buf +     PATH_MAX_LENGTH;
-   staging   = buf + 2 * PATH_MAX_LENGTH;
 
-   strlcpy(member, download_handle->remote_filename, PATH_MAX_LENGTH);
-   if (path_is_compressed_file(member))
-      path_remove_extension(member);
-   fill_pathname_join_special(installed,
-         download_handle->path_dir_libretro, member, PATH_MAX_LENGTH);
-   strlcpy(staging, download_handle->path_dir_libretro, PATH_MAX_LENGTH);
+   /* Allow for a linked parent and the separator, leading dot,
+    * staging suffix and terminator. Build directly in the final
+    * slots, reusing the archive slot for the member until the last
+    * join. No path is published until all joins fit. */
+   dir_cap = (any_folder && local_len > dir_len ? local_len : dir_len)
+         + file_len + 2 + sizeof(CORE_UPDATER_STAGING_EXT);
+   path_cap = dir_cap + file_len + 1;
+   bytes = dir_cap + 3 * path_cap;
+#ifdef HAVE_CORE_SIGNATURES
+   /* Until START_TRANSFER the last slot can hold the .sig path. */
+   bytes += STRLEN_CONST(".sig");
+#endif
+   if (!(staging = (char*)malloc(bytes)))
+      return false;
+   archive = staging + dir_cap;
+   core    = archive + path_cap;
 
-   if (     any_folder
-         && !string_is_equal(installed, download_handle->local_core_path)
-         && string_is_equal(path_basename_nocompression(
-               download_handle->local_core_path), member))
+   memcpy(archive, filename, file_len + 1);
+   if (path_is_compressed_file(archive))
+      path_remove_extension(archive);
+   member_len = strlen(archive);
+   fill_pathname_join_special(core, dir, archive, path_cap);
+   if (!string_is_equal(core, local))
    {
-      fill_pathname_parent_dir(staging, download_handle->local_core_path,
-            PATH_MAX_LENGTH);
-      strlcpy(installed, download_handle->local_core_path, PATH_MAX_LENGTH);
+      if (!any_folder ||
+          !string_is_equal(path_basename_nocompression(local), archive))
+         goto error;
+      fill_pathname_parent_dir(staging, local, dir_cap);
+      dir = staging;
    }
 
-   if (string_is_equal(installed, download_handle->local_core_path))
-   {
-      char *paths;
-      size_t dir_size, download_size, core_size;
-      size_t _len;
+   core[0] = '.';
+   memcpy(core + 1, archive, member_len);
+   memcpy(core + 1 + member_len, CORE_UPDATER_STAGING_EXT,
+         sizeof(CORE_UPDATER_STAGING_EXT));
+   if (     fill_pathname_join_special(staging, dir, core, dir_cap)
+                  >= PATH_MAX_LENGTH
+         || fill_pathname_join_special(core, staging, archive, path_cap)
+                  >= PATH_MAX_LENGTH
+         || fill_pathname_join_special(archive, staging, filename, path_cap)
+                  >= PATH_MAX_LENGTH)
+      goto error;
 
-      /* .<member>.staging, beside the installed core ('installed' is
-       * free again as scratch) */
-      installed[0] = '.';
-      _len  = 1 + strlcpy(installed + 1, member, PATH_MAX_LENGTH - 1);
-      if (_len >= PATH_MAX_LENGTH)
-      {
-         free(buf);
-         return false;
-      }
-      strlcpy(installed + _len, CORE_UPDATER_STAGING_EXT,
-            PATH_MAX_LENGTH - _len);
-      fill_pathname_join_special(staging, staging, installed,
-            PATH_MAX_LENGTH);
-      fill_pathname_join_special(installed, staging, member,
-            PATH_MAX_LENGTH);
-      /* The member name is now part of installed. Reuse its buffer
-       * for the archive, then retain only the three finished paths. */
-      fill_pathname_join_special(member, staging,
-            download_handle->remote_filename, PATH_MAX_LENGTH);
-      dir_size      = strlen(staging) + 1;
-      download_size = strlen(member) + 1;
-      core_size     = strlen(installed) + 1;
-      if ((paths = (char*)malloc(dir_size + download_size + core_size)))
-      {
-         download_handle->staging_dir          = paths;
-         download_handle->download_path = paths + dir_size;
-         download_handle->staged_core_path     = paths + dir_size + download_size;
-         memcpy(paths, staging, dir_size);
-         memcpy(download_handle->download_path, member, download_size);
-         memcpy(download_handle->staged_core_path, installed, core_size);
-         staged = true;
-      }
-   }
+   download_handle->staging_dir      = staging;
+   download_handle->download_path    = archive;
+   download_handle->staged_core_path = core;
+   download_handle->output_dir       = core + path_cap;
+   return true;
 
-   free(buf);
-   return staged;
+error:
+   free(staging);
+   return false;
 }
 
 #ifdef HAVE_CORE_SIGNATURES
@@ -1764,15 +1764,21 @@ static void task_core_updater_download_handler(retro_task_t *task)
 #ifdef HAVE_CORE_SIGNATURES
       case CORE_UPDATER_DOWNLOAD_START_SIG:
          {
-            char *sig_path = NULL;
-            char *url      = NULL;
+            char *sig_path = download_handle->output_dir;
+            char *url;
+            size_t core_len;
 
             /* What an interrupted run left would be placed, or refused:
              * a call's worth a tick */
             if (     core_updater_staging_remove(download_handle->staging_dir)
                   && path_is_directory(download_handle->staging_dir))
                break; /* resume next tick */
-            sig_path = core_sig_path(download_handle->staged_core_path);
+            /* The HTTP task copies both its sink path and title at
+             * push. Only START_TRANSFER reuses this slot, after the
+             * signature request has completed. */
+            core_len = strlen(download_handle->staged_core_path);
+            memcpy(sig_path, download_handle->staged_core_path, core_len);
+            memcpy(sig_path + core_len, ".sig", sizeof(".sig"));
             url      = core_updater_sig_url(
                   download_handle->remote_core_path,
                   download_handle->remote_filename);
@@ -1781,9 +1787,7 @@ static void task_core_updater_download_handler(retro_task_t *task)
             retro_atomic_store_release_int(&download_handle->sig_state,
                   CORE_UPDATER_SIG_FAILED);
             download_handle->status = CORE_UPDATER_DOWNLOAD_WAIT_SIG;
-            if (     url
-                  && sig_path
-                  && path_mkdir(download_handle->staging_dir))
+            if (url && path_mkdir(download_handle->staging_dir))
             {
                retro_atomic_store_release_int(&download_handle->sig_state,
                      CORE_UPDATER_SIG_PENDING);
@@ -1798,7 +1802,6 @@ static void task_core_updater_download_handler(retro_task_t *task)
                         CORE_UPDATER_SIG_FAILED);
                }
             }
-            free(sig_path);
             free(url);
          }
          break;
@@ -1928,7 +1931,6 @@ static void task_core_updater_download_handler(retro_task_t *task)
             size_t _len;
             size_t _tlen;
             char task_title[128];
-            char output_dir[DIR_MAX_LENGTH];
             char http_title[NAME_MAX_LENGTH];
 
             /* The callback's handle reference keeps this path live
@@ -1938,23 +1940,38 @@ static void task_core_updater_download_handler(retro_task_t *task)
             {
                size_t capacity = strlen(download_handle->path_dir_libretro)
                      + strlen(download_handle->remote_filename) + 2;
-               if (capacity > PATH_MAX_LENGTH)
-                  capacity = PATH_MAX_LENGTH;
-               if (!(download_handle->download_path = (char*)malloc(capacity)))
-                  goto task_finished;
-               fill_pathname_join_special(download_handle->download_path,
-                     download_handle->path_dir_libretro,
-                     download_handle->remote_filename, capacity);
+               char *path;
+               if (capacity > PATH_MAX_LENGTH + 1
+                     || !(path = (char*)malloc(2 * capacity + 1)))
+               {
+                  download_handle->status = CORE_UPDATER_DOWNLOAD_ERROR;
+                  break;
+               }
+               if (fill_pathname_join_special(path,
+                        download_handle->path_dir_libretro,
+                        download_handle->remote_filename, capacity)
+                     >= PATH_MAX_LENGTH)
+               {
+                  free(path);
+                  download_handle->status = CORE_UPDATER_DOWNLOAD_ERROR;
+                  break;
+               }
+               download_handle->download_path = path;
+               download_handle->output_dir    = path + capacity;
             }
 
             /* The body is streamed straight to download_handle->download_path as it
              * arrives, so every check that gates the write has to
              * happen before the transfer starts rather than after
              * it. */
-            strlcpy(output_dir, download_handle->download_path, sizeof(output_dir));
-            path_basedir_wrapper(output_dir);
+            /* The block reserves a second path, including room for
+             * "./" when there is no directory component. Prepare it
+             * once before publishing the handle to the HTTP task. */
+            memcpy(download_handle->output_dir, download_handle->download_path,
+                  strlen(download_handle->download_path) + 1);
+            path_basedir_wrapper(download_handle->output_dir);
 
-            if (!path_mkdir(output_dir))
+            if (!path_mkdir(download_handle->output_dir))
             {
                RARCH_ERR("[Core Updater] Download of \"%s\" failed: %s.\n",
                      download_handle->download_path,
