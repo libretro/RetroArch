@@ -164,6 +164,9 @@ typedef struct
     * A pass it cannot make comes back as MSL, both stages together. */
    bool          air;
    unsigned      air_target;
+   /* Expands '#include' directives through this one where it is not NULL
+    * (glslang_include_cache_new) */
+   void         *include_cache;
 } semantics_map_t;
 
 typedef struct
@@ -404,6 +407,9 @@ struct slang_text_target
    /* GLSL: each block one array of vec4 named as its block, as glcore's
     * own pipelines upload them (rslc_names.flatten) */
    bool        flatten;
+   /* what a pass read again to be printed otherwise (slang_compile_remapped)
+    * expands its includes through; may be NULL */
+   void       *include_cache;
 };
 
 /* What slang_process() writes into its preset, kept here instead for a
@@ -510,12 +516,16 @@ bool slang_compile_remapped(const char *shader_path,
 
 /* The compile of one pass on a thread that is not the chain's: it
  * reads, compiles and writes the cache as the chain's thread would,
- * but asks and tells the blob table nothing and prints no text.  @key
- * (33 bytes) gets the cache key of the compiler that made the stages.
- * The chain's thread then offers the output's blobs under it
- * (slang_blob_offer) and its own compile of the pass takes them. */
+ * but asks and tells the blob table nothing.  @key (33 bytes) gets the
+ * cache key of the compiler that made the stages.  What @text asks for,
+ * unless it is NULL, is left on the blobs: the source as slang_blob.text,
+ * Metal's binary as slang_blob.air.
+ * The chain's thread then offers the output's blobs under the key
+ * (slang_blob_offer) and its own compile of the pass takes them, text
+ * and all.  @include_cache may be NULL, or one other threads use too. */
 bool slang_compile_pass_detached(const char *shader_path,
-      glslang_output *output, char *key);
+      glslang_output *output, char *key, void *include_cache,
+      const struct slang_text_target *text);
 
 /* Lists @vs and @fs under @key for the passes to come, holding one
  * reference to each until the chain has taken them or the offers ring

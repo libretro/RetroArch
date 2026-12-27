@@ -1709,6 +1709,8 @@ enum shader_load_state
  * thread.  With it, a step runs on the video thread between frames
  * while busy is set, and the main thread reads nothing else of this
  * while it is: the clear of busy is what publishes the step's writes. */
+struct slang_text_target;
+
 typedef struct shader_load_deferred
 {
    enum shader_load_state state;
@@ -1733,6 +1735,13 @@ typedef struct shader_load_deferred
     * finalizing one, since the chain is not on screen before that and
     * a pass's objects are made at device level. */
    bool                   step_any_thread;
+   /* Set by the driver's begin, in what it keeps for the load: the source
+    * text its steps will want of a slang pass, printed ahead with it. */
+   const struct slang_text_target *text;
+   /* The files the load's passes include, read once for all of them, for
+    * the driver's steps to compile with (glslang_include_cache_new); NULL
+    * where nothing compiles ahead.  The tasks compiling ahead share it. */
+   void                  *include_cache;
    /* Set by the driver's steps: the finalizing one hands work to the
     * thread that posts it (video_thread_call_on_waiter), which waits. */
    bool                   finish_waits;

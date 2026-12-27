@@ -259,6 +259,7 @@ unsigned dxgi_any_display_hdr(void);
 #ifdef HAVE_SLANG
 #include "drivers_shader/slang_process.h"
 #include "drivers_shader/slang_blob.h"
+#include "drivers_shader/glslang_util.h"
 #endif
 #ifdef __MACH__
 #include <TargetConditionals.h>
@@ -1915,6 +1916,9 @@ struct shader_precompile
 {
    struct shader_precompile_pass *pass;
    char                         **path;
+   void                          *include_cache;  /* the tasks' and the steps' */
+   struct slang_text_target       text;           /* with has_text: the driver's */
+   bool                           has_text;
    unsigned                       n;
    retro_atomic_int_t             next;    /* the next pass to take */
    retro_atomic_int_t             refs;
@@ -1936,6 +1940,7 @@ static void shader_precompile_unref(struct shader_precompile *p)
    }
    free(p->pass);
    free(p->path);
+   glslang_include_cache_free(p->include_cache);
    free(p);
    slang_arena_pool_drop();
 }
@@ -1966,7 +1971,7 @@ static void shader_precompile_handler(retro_task_t *task)
        * the time this pass's step runs, and the step takes them */
       retro_atomic_store_release_int(&slot->state, SHADER_PRECOMPILE_FAILED);
    else if (slang_compile_pass_detached(p->path[i], &output,
-            slot->key))
+            slot->key, p->include_cache, p->has_text ? &p->text : NULL))
    {
       slot->vs = slang_blob_ref(output.vertex_blob);
       slot->fs = slang_blob_ref(output.fragment_blob);
@@ -1994,9 +1999,9 @@ static void shader_precompile_cleanup(retro_task_t *task)
 
 /* Starts the tasks for @shader's passes, reading only their paths;
  * NULL when the work stays with the chain's thread (no task thread, or
- * nothing to read). */
+ * nothing to read).  @text, unless NULL, is printed with each pass. */
 static struct shader_precompile *shader_precompile_start_from(
-      const struct video_shader *shader)
+      const struct video_shader *shader, const struct slang_text_target *text)
 {
    struct shader_precompile *p = NULL;
    retro_task_t *task;
@@ -2013,6 +2018,12 @@ static struct shader_precompile *shader_precompile_start_from(
    p->path = (char**)calloc(shader->passes, sizeof(*p->path));
    if (!p->pass || !p->path)
       goto fail;
+   p->include_cache = glslang_include_cache_new();
+   if (text)
+   {
+      p->text     = *text;
+      p->has_text = true;
+   }
    for (i = 0; i < shader->passes; i++)
    {
       if (!(p->path[i] = strdup(shader->pass[i].source.path)))
@@ -2067,7 +2078,7 @@ fail:
 
 /* Starts the tasks for @preset_path's passes, parsed here */
 static struct shader_precompile *shader_precompile_start(
-      const char *preset_path)
+      const char *preset_path, const struct slang_text_target *text)
 {
    struct video_shader *shader;
    struct shader_precompile *p = NULL;
@@ -2077,7 +2088,7 @@ static struct shader_precompile *shader_precompile_start(
    if (!(shader = (struct video_shader*)calloc(1, sizeof(*shader))))
       return NULL;
    if (video_shader_load_preset_into_shader(preset_path, shader))
-      p = shader_precompile_start_from(shader);
+      p = shader_precompile_start_from(shader, text);
    free(shader);
    return p;
 }
@@ -2089,8 +2100,17 @@ static void shader_precompile_stop(shader_load_deferred_t *d)
    if (!p)
       return;
    retro_atomic_store_release_int(&p->stop, 1);
+   d->include_cache = NULL;
    shader_precompile_unref(p);
-   d->precompile = NULL;
+   d->precompile    = NULL;
+}
+
+/* @p compiles ahead of @d's steps. */
+static void shader_precompile_attach(shader_load_deferred_t *d,
+      struct shader_precompile *p)
+{
+   d->precompile    = p;
+   d->include_cache = p ? p->include_cache : NULL;
 }
 
 /* Whether the step for @d's next pass should wait for the worker. */
@@ -2115,8 +2135,7 @@ static void shader_precompile_wakes(shader_load_deferred_t *d, int ident)
 }
 #elif defined(HAVE_GLSL)
 /* GLSL's text is the driver's to compile: nothing goes ahead of a step */
-#define shader_precompile_start(path)      NULL
-#define shader_precompile_start_from(from) NULL
+#define shader_precompile_attach(d, p)     ((void)(d))
 #define shader_precompile_stop(d)          ((void)(d))
 #define shader_precompile_pending(d)       ((void)(d), false)
 #define shader_precompile_wakes(d, ident)  ((void)(d), (void)(ident))
@@ -2445,8 +2464,8 @@ void video_driver_shader_deferred_start(shader_load_deferred_t *d)
 {
 #ifdef SHADER_LOAD_STEPPER
    /* the compile tasks first: the stepper reads what they publish */
-   d->precompile = d->type == RARCH_SHADER_SLANG
-      ? shader_precompile_start(d->preset_path) : NULL;
+   shader_precompile_attach(d, d->type == RARCH_SHADER_SLANG
+      ? shader_precompile_start(d->preset_path, d->text) : NULL);
    /* the release before a begin is the video thread's behind the
     * wrapper: one held for an earlier load that never began is dropped */
    if (video_driver_thread_wrapper_active())
@@ -2814,8 +2833,11 @@ static shader_load_deferred_t *video_driver_screen_load_begin(
    if (!video_driver_thread_wrapper_active())
       d->state = SHADER_LOAD_COMPILING;
 #ifdef SHADER_LOAD_STEPPER
-   d->precompile = d->type == RARCH_SHADER_SLANG
-      ? shader_precompile_start_from(d->lent) : NULL;
+   /* the wrapper posted the begin: what text its driver wants is not
+    * known here yet */
+   shader_precompile_attach(d, d->type == RARCH_SHADER_SLANG
+      ? shader_precompile_start_from(d->lent,
+         video_driver_thread_wrapper_active() ? NULL : d->text) : NULL);
 #endif
    return d;
 }

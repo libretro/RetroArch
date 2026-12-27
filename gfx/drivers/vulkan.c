@@ -8995,6 +8995,7 @@ static vulkan_filter_chain_t *vulkan_views_image_create(vk_t *vk, unsigned s,
 {
    unsigned i;
    unsigned passes = 0;
+   void *include_cache;
    vulkan_filter_chain_t *fc;
    struct vulkan_filter_chain_create_info info;
    const struct video_shader *preset;
@@ -9013,10 +9014,12 @@ static vulkan_filter_chain_t *vulkan_views_image_create(vk_t *vk, unsigned s,
    if (!(fc = vulkan_filter_chain_create_deferred_lent(&info, preset, filter,
                &passes)))
       goto error;
+   include_cache = glslang_include_cache_new();
    for (i = 0; i < passes; i++)
-      if (     !vulkan_filter_chain_prepare_pass(fc, i, filter)
+      if (     !vulkan_filter_chain_prepare_pass(fc, i, filter, include_cache)
             || !vulkan_filter_chain_build_pipeline(fc, i))
          break;
+   glslang_include_cache_free(include_cache);
    if (     i < passes
          || !vulkan_filter_chain_read_luts(fc)
          || !vulkan_filter_chain_finalize(fc))
@@ -11437,7 +11440,7 @@ static bool vulkan_shader_load_step(void *data,
 
       if (     retro_atomic_load_acquire_int(&ds->failed)
             || !vulkan_filter_chain_prepare_pass(
-               ds->new_chain, pass, ds->filter))
+               ds->new_chain, pass, ds->filter, deferred->include_cache))
       {
          if (!retro_atomic_load_acquire_int(&ds->failed))
             RARCH_ERR("[Vulkan] Deferred: failed to compile pass %u.\n", pass);

@@ -9553,6 +9553,8 @@ typedef struct metal_load
    __unsafe_unretained id<MTLDevice> device;
    struct video_shader *shader;  /* the load's, or NULL for a screen's */
    metal_view_chain_t  *tpl;     /* a screen's: the template it builds */
+   void                *include_cache;   /* the step's load's */
+   struct slang_text_target text; /* what the steps want of a pass */
    bool                 here;    /* no tasks: its caller waits for it */
    BOOL                 emits_hdr10;
    BOOL                 emits_hdr16;
@@ -9932,6 +9934,7 @@ static bool metal_load_process_pass(metal_main_view_t *view, metal_load_t *ld,
       char **text = lent ? &lent->vertex[i]
          : &owned->pass[i].source.string.vertex;
       semantics_map.viewer_colour = variant != 0;
+      semantics_map.include_cache = ld->include_cache;
 #ifdef METAL_HAVE_AIR
       semantics_map.air        = metal_air_wanted();
       semantics_map.air_target = METAL_AIR_TARGET;
@@ -10132,6 +10135,16 @@ static metal_load_t *metal_load_new(metal_main_view_t *view,
       metal_load_end(ld);
       return NULL;
    }
+#ifdef METAL_HAVE_AIR
+   ld->text.air     = metal_air_wanted();
+#endif
+   ld->text.msl     = !ld->text.air;
+   ld->text.version = metal_msl_version();
+#ifdef METAL_HAVE_AIR
+   if (ld->text.air)
+      ld->text.version = METAL_AIR_TARGET;
+#endif
+   d->text         = &ld->text;
    d->total_passes = shader->passes;
    d->driver_data  = ld;
    return ld;
@@ -10192,6 +10205,7 @@ static bool metal_load_step(metal_main_view_t *view, metal_views_t *vs,
    metal_load_t *ld                 = (metal_load_t *)d->driver_data;
    engine_t *e                      = ld->tpl ? &ld->tpl->engine : &view->engine;
    const struct video_shader *preset = ld->tpl ? d->lent : ld->shader;
+   ld->include_cache                 = d->include_cache;
 
    /* A build failed, or the load is cancelled; builds still running let
     * go of the load when they return */
@@ -10261,9 +10275,11 @@ static bool metal_main_view_set_shader(metal_main_view_t *view,
       strlcpy(d->preset_path, path, sizeof(d->preset_path));
       if ((ld = metal_load_new(view, d)))
       {
-         ld->here = true;
-         d->state = SHADER_LOAD_COMPILING;
+         ld->here         = true;
+         d->state         = SHADER_LOAD_COMPILING;
+         d->include_cache = glslang_include_cache_new();
          while (metal_load_step(view, vs, d));
+         glslang_include_cache_free(d->include_cache);
          ret      = d->state == SHADER_LOAD_DONE;
       }
       free(d);

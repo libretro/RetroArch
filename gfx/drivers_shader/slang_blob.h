@@ -51,6 +51,10 @@ struct slang_blob
    size_t                     nwords;
    struct slang_blob         *air;      /* the stage as Metal's binary, one
                                            reference; NULL unless asked for */
+   char                      *text;     /* malloc'd source printed ahead of the
+                                           pass that asks for it, which takes
+                                           it; NULL otherwise */
+   uint32_t                   text_id;  /* what it was printed for */
    retro_atomic_int_t         refs;
    char                       key[32];  /* the pass key it is listed under */
    bool                       fragment;

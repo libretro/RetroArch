@@ -1157,7 +1157,8 @@ static bool slang_chain_check_last_pass(struct vulkan_filter_chain *chain,
 }
 
 static bool slang_chain_compile_full_pass(struct vulkan_filter_chain *chain,
-      unsigned pass_idx, enum glslang_filter_chain_filter default_filter);
+      unsigned pass_idx, enum glslang_filter_chain_filter default_filter,
+      void *include_cache);
 static bool slang_chain_finalize(struct vulkan_filter_chain *chain);
 static bool slang_chain_update_swapchain_info(
       struct vulkan_filter_chain *chain,
@@ -3057,7 +3058,7 @@ static bool slang_chain_init_single_pass(struct vulkan_filter_chain *chain,
 
 static bool slang_chain_compile_full_pass(struct vulkan_filter_chain *chain,
       unsigned pass_idx,
-      glslang_filter_chain_filter default_filter)
+      glslang_filter_chain_filter default_filter, void *include_cache)
 {
    size_t j;
    const struct video_shader_pass *pass;
@@ -3086,7 +3087,8 @@ static bool slang_chain_compile_full_pass(struct vulkan_filter_chain *chain,
       ? &shader->pass[pass_idx + 1] : NULL;
 
    /* ---- SPIRV cross-compile (CPU) ---- */
-   if (!glslang_compile_shader(pass->source.path, &output))
+   if (!glslang_compile_shader_cached(pass->source.path, &output,
+            include_cache))
    {
       RARCH_ERR("[Vulkan] Failed to compile shader: \"%s\".\n",
             pass->source.path);
@@ -6406,9 +6408,11 @@ vulkan_filter_chain_t *vulkan_filter_chain_create_deferred_lent(
 bool vulkan_filter_chain_prepare_pass(
       vulkan_filter_chain_t *chain,
       unsigned pass_index,
-      glslang_filter_chain_filter filter)
+      glslang_filter_chain_filter filter,
+      void *include_cache)
 {
-   return slang_chain_compile_full_pass(chain, pass_index, filter);
+   return slang_chain_compile_full_pass(chain, pass_index, filter,
+         include_cache);
 }
 
 void vulkan_filter_chain_retarget_unbuilt(

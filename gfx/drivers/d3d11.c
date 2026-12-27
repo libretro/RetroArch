@@ -4256,6 +4256,7 @@ typedef struct d3d11_deferred_state
    retro_atomic_int_t        failed;   /* a build failed: the load ends */
    struct video_shader      *shader_preset;
    d3d11_deferred_pass_t     passes[GFX_MAX_SHADERS];
+   struct slang_text_target  text;     /* what the steps want of a pass */
    unsigned                  shader_model;
    enum d3d11_feature_level_hint feat_level_hint;
    /* read at begin: the step's thread reads no driver state */
@@ -4377,6 +4378,9 @@ static bool d3d11_shader_load_begin(void *data,
     * So the passes may be built on the task thread, and their builds
     * several at once, with the compiler loaded here first. */
    deferred->step_any_thread = d3d_compiler_load();
+   ds->text.hlsl             = true;
+   ds->text.version          = ds->shader_model;
+   deferred->text            = &ds->text;
    ds->frame_rect            = (d3d11->flags & D3D11_ST_FLAG_HW_IFACE_ENABLE) != 0;
    /* A template's clones sample by their views' Filters: a nearest one
     * reads the frame rewritten for smooth too, but under border wrap
@@ -4889,6 +4893,7 @@ static bool d3d11_shader_load_step(void *data,
             &c->pass[i].swap_count;
          d3d11_frame_rect_semantics(c, &semantics_map, ds->frame_rect,
                ds->frame_smooth);
+         semantics_map.include_cache = deferred->include_cache;
          if (!(ds->tpl
                   ? slang_process_lent(ds->shader_preset, c->lent, i,
                      RARCH_SHADER_HLSL, ds->shader_model, &semantics_map,
@@ -5061,7 +5066,8 @@ static bool d3d11_load_luts(d3d11_video_t *d3d11)
 /* Pass @i of the preset built: its stages processed and compiled, its
  * buffers made. */
 static bool d3d11_pass_build(d3d11_video_t *d3d11, unsigned i,
-      unsigned shader_model, enum d3d11_feature_level_hint feat_level_hint)
+      unsigned shader_model, enum d3d11_feature_level_hint feat_level_hint,
+      void *include_cache)
 {
    int j;
    d3d11_texture_t *source = i ? &d3d11->chain.pass[i - 1].rt
@@ -5138,6 +5144,7 @@ static bool d3d11_pass_build(d3d11_video_t *d3d11, unsigned i,
    d3d11_frame_rect_semantics(&d3d11->chain, &semantics_map,
          (d3d11->flags & D3D11_ST_FLAG_HW_IFACE_ENABLE) != 0,
          d3d11->chain.frame_rect.smooth);
+   semantics_map.include_cache = include_cache;
    if (!slang_process(
             d3d11->chain.shader_preset, i, RARCH_SHADER_HLSL, shader_model,
             &semantics_map,
@@ -5257,7 +5264,7 @@ static void d3d11_frame_rect_rebuild(d3d11_video_t *d3d11)
       if (!sem->frame_unspec || sem->frame_smooth == d3d11->chain.frame_rect.smooth)
          continue;
       d3d11_pass_release_programs(&d3d11->chain.pass[i]);
-      if (!d3d11_pass_build(d3d11, i, shader_model, hint))
+      if (!d3d11_pass_build(d3d11, i, shader_model, hint, NULL))
       {
          /* Built as it was, which it was before. */
          bool smooth               = d3d11->chain.frame_rect.smooth;
@@ -5265,7 +5272,7 @@ static void d3d11_frame_rect_rebuild(d3d11_video_t *d3d11)
                "setting.\n", i);
          d3d11_pass_release_programs(&d3d11->chain.pass[i]);
          d3d11->chain.frame_rect.smooth  = !smooth;
-         d3d11_pass_build(d3d11, i, shader_model, hint);
+         d3d11_pass_build(d3d11, i, shader_model, hint, NULL);
          d3d11->chain.frame_rect.smooth  = smooth;
       }
    }
@@ -5279,6 +5286,7 @@ static bool d3d11_gfx_set_shader(void* data, enum rarch_shader_type type, const 
    enum d3d11_feature_level_hint feat_level_hint;
    unsigned         i;
    unsigned         shader_model;
+   void*            include_cache;
    d3d11_video_t*   d3d11  = (d3d11_video_t*)data;
 
    if (!d3d11)
@@ -5327,9 +5335,14 @@ static bool d3d11_gfx_set_shader(void* data, enum rarch_shader_type type, const 
          || !video_shader_check_hdr_output(d3d11->chain.shader_preset, d3d11_hdr_output_mode(d3d11)))
       goto error;
 
+   include_cache = glslang_include_cache_new();
    for (i = 0; i < d3d11->chain.shader_preset->passes; i++)
-      if (!d3d11_pass_build(d3d11, i, shader_model, feat_level_hint))
-         goto error;
+      if (!d3d11_pass_build(d3d11, i, shader_model, feat_level_hint,
+               include_cache))
+         break;
+   glslang_include_cache_free(include_cache);
+   if (i < d3d11->chain.shader_preset->passes)
+      goto error;
    d3d11_sensor_readers_sync(&d3d11->chain, &d3d11->sensor_readers);
 
 #ifdef HAVE_DXGI_HDR

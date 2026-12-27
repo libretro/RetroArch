@@ -37,6 +37,7 @@
 #include "../common/gl_nvdec.h"
 #include "../common/rgba16_pack.h"
 #include "../common/spirv_shaders.h"
+#include "../drivers_shader/slang_process.h"
 
 #include <compat/strl.h>
 #include <encodings/utf.h>
@@ -5428,6 +5429,7 @@ typedef struct gl3_deferred_state
    gl3_filter_chain_t *media_chain;
    unsigned core_passes, media_passes;
    enum glslang_filter_chain_filter filter;
+   struct slang_text_target text;
    bool image;   /* a screen load's chain reads an image screen's picture */
    bool xr;      /* ... or is the headset's, reading its source whole */
 #ifdef HAVE_THREADS
@@ -5498,7 +5500,8 @@ static void gl3_shader_load_away(gl3_t *gl,
       ds->failed = true;
       return;
    }
-   if (     !gl3_filter_chain_compile_pass_away(chain, at, ds->filter)
+   if (     !gl3_filter_chain_compile_pass_away(chain, at, ds->filter,
+            deferred->include_cache)
          || (last && !gl3_filter_chain_load_luts_away(chain)))
    {
       RARCH_ERR("[GLCore] Deferred: failed to compile pass %u.\n", pass);
@@ -5590,6 +5593,8 @@ static bool gl3_slang_load_begin(gl3_t *gl,
    /* Asks the context once, here: the passes may be built elsewhere */
    gl3_spirv_binary_supported();
 #endif
+   gl3_filter_chain_text_target(&ds->text);
+   deferred->text = &ds->text;
 
    if (     (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
          && !gl3_core_context_is_mains(gl))
@@ -5631,7 +5636,8 @@ static bool gl3_slang_load_step(gl3_t *gl,
 
       if (!gl3_filter_chain_compile_pass(
                pass < ds->core_passes ? ds->new_chain : ds->media_chain,
-               pass < ds->core_passes ? pass : pass - ds->core_passes, ds->filter))
+               pass < ds->core_passes ? pass : pass - ds->core_passes, ds->filter,
+               deferred->include_cache))
       {
          RARCH_ERR("[GLCore] Deferred: failed to compile pass %u.\n", pass);
          if (deferred->lent)
@@ -7461,6 +7467,7 @@ static gl3_filter_chain_t *gl3_views_image_create(gl3_t *gl, unsigned s)
 {
    unsigned i;
    unsigned passes = 0;
+   void *include_cache;
    gl3_filter_chain_t *fc;
    const struct video_shader *preset;
    enum glslang_filter_chain_filter filter = gl->video_info.smooth
@@ -7471,9 +7478,11 @@ static gl3_filter_chain_t *gl3_views_image_create(gl3_t *gl, unsigned s)
    if (!(fc = gl3_filter_chain_create_deferred_lent(preset, filter, false,
                &passes, false)))
       goto error;
+   include_cache = glslang_include_cache_new();
    for (i = 0; i < passes; i++)
-      if (!gl3_filter_chain_compile_pass(fc, i, filter))
+      if (!gl3_filter_chain_compile_pass(fc, i, filter, include_cache))
          break;
+   glslang_include_cache_free(include_cache);
    if (i < passes || !gl3_filter_chain_finalize(fc))
    {
       gl3_filter_chain_free_retired(fc);

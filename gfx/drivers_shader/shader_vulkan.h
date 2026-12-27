@@ -341,7 +341,8 @@ vulkan_filter_chain_t *vulkan_filter_chain_create_deferred_lent(
 bool vulkan_filter_chain_prepare_pass(
       vulkan_filter_chain_t *chain,
       unsigned pass_index,
-      enum glslang_filter_chain_filter filter);
+      enum glslang_filter_chain_filter filter,
+      void *include_cache);
 
 /* Between the two, of the chain's final pass: it will draw into @info's
  * render pass, not the one the chain was created for. Nothing for any

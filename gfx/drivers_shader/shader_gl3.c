@@ -3419,7 +3419,7 @@ static bool gl3_chain_check_last_pass(struct gl3_filter_chain *chain,
 }
 
 static bool gl3_chain_compile_full_pass(struct gl3_filter_chain *chain, unsigned pass_idx,
-      glslang_filter_chain_filter default_filter);
+      glslang_filter_chain_filter default_filter, void *include_cache);
 static bool gl3_chain_init_alias_early(struct gl3_filter_chain *chain);
 static bool gl3_chain_finalize(struct gl3_filter_chain *chain);
 static bool gl3_chain_load_luts(struct gl3_filter_chain *chain);
@@ -4413,7 +4413,7 @@ static bool gl3_chain_init_single_pass(struct gl3_filter_chain *chain, unsigned 
 }
 
 static bool gl3_chain_compile_full_pass(struct gl3_filter_chain *chain, unsigned pass_idx,
-      glslang_filter_chain_filter default_filter)
+      glslang_filter_chain_filter default_filter, void *include_cache)
 {
    size_t j;
    glslang_output output;
@@ -4446,7 +4446,8 @@ static bool gl3_chain_compile_full_pass(struct gl3_filter_chain *chain, unsigned
 
    /* ---- SPIRV cross-compile (CPU) ---- */
    gl3_text_target(&text);
-   if (!glslang_compile_shader_text(pass->source.path, &output, NULL, &text))
+   if (!glslang_compile_shader_text(pass->source.path, &output, include_cache,
+            &text))
    {
       RARCH_ERR("[GLCore] Failed to compile shader: \"%s\".\n",
             pass->source.path);
@@ -5610,23 +5611,30 @@ gl3_filter_chain_t *gl3_filter_chain_create_deferred_lent(
 bool gl3_filter_chain_compile_pass(
       gl3_filter_chain_t *chain,
       unsigned pass_index,
-      glslang_filter_chain_filter filter)
+      glslang_filter_chain_filter filter, void *include_cache)
 {
-   return gl3_chain_compile_full_pass(chain, pass_index, filter);
+   return gl3_chain_compile_full_pass(chain, pass_index, filter,
+         include_cache);
 }
 
 bool gl3_filter_chain_compile_pass_away(
       gl3_filter_chain_t *chain,
       unsigned pass_index,
-      glslang_filter_chain_filter filter)
+      glslang_filter_chain_filter filter, void *include_cache)
 {
    bool ok;
    chain->common.away_passes = chain->passes;
    chain->common.away_count  = pass_index;
-   ok = gl3_chain_compile_full_pass(chain, pass_index, filter);
+   ok = gl3_chain_compile_full_pass(chain, pass_index, filter,
+         include_cache);
    chain->common.away_passes = NULL;
    chain->common.away_count  = 0;
    return ok;
+}
+
+void gl3_filter_chain_text_target(struct slang_text_target *text)
+{
+   gl3_text_target(text);
 }
 
 bool gl3_filter_chain_load_luts_away(gl3_filter_chain_t *chain)

@@ -281,7 +281,8 @@ gl3_filter_chain_t *gl3_filter_chain_create_deferred_lent(
 bool gl3_filter_chain_compile_pass(
       gl3_filter_chain_t *chain,
       unsigned pass_index,
-      enum glslang_filter_chain_filter filter);
+      enum glslang_filter_chain_filter filter,
+      void *include_cache);
 
 /* The same on a thread that does not draw, with a context current that
  * shares the window's objects. The finalize is still the drawing
@@ -289,7 +290,14 @@ bool gl3_filter_chain_compile_pass(
 bool gl3_filter_chain_compile_pass_away(
       gl3_filter_chain_t *chain,
       unsigned pass_index,
-      enum glslang_filter_chain_filter filter);
+      enum glslang_filter_chain_filter filter,
+      void *include_cache);
+
+struct slang_text_target;
+
+/* What the two ask the compiler to print of a pass, for a compile ahead
+ * of them (shader_load_deferred_t.text). With a context current. */
+void gl3_filter_chain_text_target(struct slang_text_target *text);
 
 /* The LUTs its passes read, once all are compiled: on that thread too,
  * so that the finalize has none to load. */

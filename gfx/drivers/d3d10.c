@@ -3204,6 +3204,7 @@ typedef struct d3d10_deferred_state
    retro_atomic_int_t        failed;   /* a build failed: the load ends */
    struct video_shader      *shader_preset;
    d3d10_deferred_pass_t     passes[GFX_MAX_SHADERS];
+   struct slang_text_target  text;     /* what the steps want of a pass */
    /* A screen's load: the template its passes go into, its lent preset
     * read through shader_preset, and the LUTs they read, made on
     * the task thread for the finalize to install */
@@ -3381,6 +3382,9 @@ static bool d3d10_shader_load_begin(void *data,
     * thread-safe - the device is not made single-threaded; the drawing
     * is left to the finalizing step. */
    deferred->step_any_thread = d3d_compiler_load();
+   ds->text.hlsl             = true;
+   ds->text.version          = 40;
+   deferred->text            = &ds->text;
    deferred->driver_data     = ds;
    return true;
 #else
@@ -3711,6 +3715,7 @@ static bool d3d10_shader_load_step(void *data,
 
          semantics_map.uniforms[SLANG_SEMANTIC_SWAP_COUNT] =
                &c->pass[i].swap_count;
+         semantics_map.include_cache = deferred->include_cache;
          if (!(ds->tpl
                   ? slang_process_lent(ds->shader_preset, c->lent, i,
                      RARCH_SHADER_HLSL, 40, &semantics_map,
@@ -3823,6 +3828,7 @@ static bool d3d10_gfx_set_shader(void* data,
 {
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
    unsigned         i;
+   void*            include_cache = NULL;
    d3d10_texture_t* source = NULL;
    d3d10_video_t*   d3d10  = (d3d10_video_t*)data;
 
@@ -3847,6 +3853,7 @@ static bool d3d10_gfx_set_shader(void* data,
          || !video_shader_check_hdr_output(d3d10->chain.shader_preset, 0))
       goto error;
 
+   include_cache = glslang_include_cache_new();
    source = &d3d10->chain.history[0];
    for (i = 0; i < d3d10->chain.shader_preset->passes; source = &d3d10->chain.pass[i++].rt)
    {
@@ -3897,6 +3904,7 @@ static bool d3d10_gfx_set_shader(void* data,
 
       semantics_map.uniforms[SLANG_SEMANTIC_SWAP_COUNT] =
             &d3d10->chain.pass[i].swap_count;
+      semantics_map.include_cache = include_cache;
       if (!slang_process(
                d3d10->chain.shader_preset, i, RARCH_SHADER_HLSL,
                40, &semantics_map,
@@ -3954,6 +3962,8 @@ static bool d3d10_gfx_set_shader(void* data,
                NULL, &d3d10->chain.pass[i].buffers[j]);
       }
    }
+   glslang_include_cache_free(include_cache);
+   include_cache = NULL;
 
    if (!d3d10_load_luts(d3d10))
       goto error;
@@ -3965,6 +3975,7 @@ static bool d3d10_gfx_set_shader(void* data,
    return true;
 
 error:
+   glslang_include_cache_free(include_cache);
    d3d10_free_shader_preset(d3d10);
 #endif
 

@@ -4251,6 +4251,7 @@ bool video_shader_apply_shader(
       d->type            = (unsigned)type;
       d->current_pass    = 0;
       d->step_any_thread = false;
+      d->text            = NULL;
       d->finish_waits    = false;
       strlcpy(d->preset_path, preset_path, sizeof(d->preset_path));
 

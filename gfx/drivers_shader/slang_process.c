@@ -1598,6 +1598,37 @@ bool slang_compile_builtin(const char *source, bool fragment,
    return true;
 }
 
+/* What a text is printed for, as a number: the language, its version and
+ * how it is laid out.  Of names there is one set, the GL driver's. */
+static uint32_t slang_text_id(const struct slang_text_target *t)
+{
+   return (uint32_t)(t->version & 0xffffu)
+      | (t->hlsl           ? 1u << 16 : 0)
+      | (t->msl            ? 1u << 17 : 0)
+      | (t->es             ? 1u << 18 : 0)
+      | (t->flatten        ? 1u << 19 : 0)
+      | (t->sampler_prefix ? 1u << 20 : 0)
+      | 1u << 31;
+}
+
+/* The text of both stages, where a compile ahead of this one left it on
+ * their blobs, moved to @output. */
+static bool slang_output_take_text(glslang_output *output,
+      const struct slang_text_target *text)
+{
+   struct slang_blob *vs = output->vertex_blob;
+   struct slang_blob *fs = output->fragment_blob;
+   uint32_t id           = slang_text_id(text);
+   if (     text->air || !vs->text || !fs->text
+         || vs->text_id != id || fs->text_id != id)
+      return false;
+   output->vertex_text   = vs->text;
+   output->fragment_text = fs->text;
+   vs->text              = NULL;
+   fs->text              = NULL;
+   return true;
+}
+
 /* Prints both stages of @output for @text, or neither: the driver takes
  * one path for a pass. */
 static void slang_output_print_text(glslang_output *output,
@@ -1730,8 +1761,8 @@ bool glslang_compile_shader_cached(const char *shader_path,
 
 /* The compile of one pass.  Detached, it runs on a thread that is not
  * the chain's: it reads and compiles as the chain's thread would and
- * writes the cache, but neither asks the blob table nor lists in it,
- * prints no text and tells the user nothing; @key_out (33 bytes) gets
+ * writes the cache, but neither asks the blob table nor lists in it, and
+ * tells the user nothing; @key_out (33 bytes) gets
  * the cache key of the compiler that made the stages, under which the
  * chain's thread offers them to the table (slang_blob_offer). */
 static bool slang_compile_pass(const char *shader_path,
@@ -1806,7 +1837,8 @@ static bool slang_compile_pass(const char *shader_path,
          if (!glslang_parse_meta(&lines, &output->meta))
             goto error;
 #if defined(HAVE_RSLC)
-         if (text && !strcmp(used, "rslc"))
+         if (     text && !strcmp(used, "rslc")
+               && !slang_output_take_text(output, text))
             slang_output_print_text(output, vertex_source, fragment_source,
                   text);
 #endif
@@ -1966,11 +1998,29 @@ bool glslang_compile_shader_text(const char *shader_path,
 }
 
 bool slang_compile_pass_detached(const char *shader_path,
-      glslang_output *output, char *key)
+      glslang_output *output, char *key, void *include_cache,
+      const struct slang_text_target *text)
 {
 #if defined(HAVE_RSLC) || defined(HAVE_GLSLANG)
-   return slang_compile_pass(shader_path, output, NULL, NULL, true, key);
+   if (!slang_compile_pass(shader_path, output, include_cache, text, true,
+            key))
+      return false;
+#if defined(HAVE_RSLC)
+   if (output->vertex_text)
+   {
+      /* nobody else has these blobs yet */
+      output->vertex_blob->text      = output->vertex_text;
+      output->fragment_blob->text    = output->fragment_text;
+      output->vertex_blob->text_id   =
+      output->fragment_blob->text_id = slang_text_id(text);
+      output->vertex_text            = NULL;
+      output->fragment_text          = NULL;
+   }
+#endif
+   return true;
 #else
+   (void)include_cache;
+   (void)text;
    (void)shader_path;
    (void)output;
    (void)key;
@@ -2160,7 +2210,7 @@ static bool slang_compile_remap_internal(const char *shader_path,
    if (!shader_line_buf_init(&lines))
       return false;
    if (     glslang_read_shader_file_cached(shader_path, &lines, true, false,
-               NULL)
+               text ? text->include_cache : NULL)
          && (vsrc = glslang_build_stage_source(&lines, "vertex"))
          && (fsrc = glslang_build_stage_source(&lines, "fragment"))
          && slang_remap_stage(vsrc, GLSLANG_COMPILE_STAGE_VERTEX, &rm,
@@ -2686,7 +2736,9 @@ static bool slang_process_pass_as(
    text.version = text.air ? semantics_map->air_target : version;
    text.hlsl    = dst_type == RARCH_SHADER_HLSL;
    text.msl     = dst_type == RARCH_SHADER_METAL && !text.air;
-   if (!glslang_compile_shader_text(pass->source.path, &output, NULL,
+   text.include_cache = semantics_map->include_cache;
+   if (!glslang_compile_shader_text(pass->source.path, &output,
+            semantics_map->include_cache,
             text.hlsl || text.msl || text.air ? &text : NULL))
       return false;
 
