@@ -13355,7 +13355,14 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
          enum rarch_shader_type type = video_shader_parse_type(shader_preset);
          if (     video.shader_later && shader_loads_away
                && type == RARCH_SHADER_SLANG)
-            video_shader_apply_shader(settings, type, shader_preset, false);
+         {
+            /* Not one that init() loaded, having no thread to spare */
+            video_shader_ctx_t live = {0};
+            video_shader_driver_get_current_shader(&live);
+            if (!live.data)
+               video_shader_apply_shader(settings, type, shader_preset,
+                     false);
+         }
          /* a driver with a context tried any other in its init() */
          else if (!video_st->current_video_context.get_flags)
             video_st->current_video->set_shader(

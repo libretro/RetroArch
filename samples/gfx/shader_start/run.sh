@@ -4,9 +4,13 @@
 # goes on screen by itself, and the picture is then the one that a load
 # inside the driver's start draws (video_shader_deferred_loading off).
 # RetroArch also has to end cleanly while the preset is still loading.
+# On glcore the same is held for a core that draws with OpenGL.
 #
-# Run with a retroarch built with Vulkan and X11 in the repo's root.
+# Run with a retroarch built with the driver and X11 in the repo's root:
+#    run.sh [vulkan|glcore [context driver]]
 set -u
+driver=${1:-vulkan}   # vulkan or glcore
+ctx=${2:-}           # its context driver, or the first that works
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
 work=$(mktemp -d)
@@ -57,7 +61,8 @@ PY
 play() {  # $1 name, $2 deferred, $3 threaded, $4 frames
    mkdir -p "$work/$1/cache"
    cat > "$work/$1.cfg" <<CFG
-video_driver = "vulkan"
+video_driver = "$driver"
+video_context_driver = "$ctx"
 video_threaded = "$3"
 video_vsync = "false"
 video_fullscreen = "false"
@@ -86,24 +91,32 @@ say() {
       echo "[FAIL] $1"; failures=$((failures + 1)); fi
 }
 
+cases() {  # $1: what the lines are headed with
 play sync false false 60; rc=$?
 [ $rc = 0 ] && [ -s "$work/sync.png" ] && [ -z "$(line sync 'Deferred load')" ]
-say "loaded at the start: ended with $rc" $?
+say "$1loaded at the start: ended with $rc" $?
 for threaded in false true; do
    name=later_$threaded
    play $name true $threaded 600; rc=$?
    first=$(line $name 'shader_start frame 0$')
    ready=$(line $name 'Deferred load complete')
    [ $rc = 0 ] && [ -n "$first" ] && [ -n "$ready" ] && [ "$first" -lt "$ready" ]
-   say "threaded video $threaded: frame 0 at line ${first:-none}, the preset ready at line ${ready:-none}, ended with $rc" $?
+   say "$1threaded video $threaded: frame 0 at line ${first:-none}, the preset ready at line ${ready:-none}, ended with $rc" $?
    cmp -s "$work/sync.png" "$work/$name.png"
-   say "threaded video $threaded: the picture of a load at the start" $?
+   say "$1threaded video $threaded: the picture of a load at the start" $?
    play end_$threaded true $threaded 1; rc=$?
    [ $rc = 0 ]
-   say "threaded video $threaded: ended with $rc while loading" $?
+   say "$1threaded video $threaded: ended with $rc while loading" $?
 done
+}
+cases ""
+# a core that draws in a GL context of its own
+if [ "$driver" = glcore ]; then
+   export SHADER_START_HW=1
+   cases "hardware core, "
+fi
 if [ $failures != 0 ]; then
    for l in "$work"/*.log; do echo "--- $l"; tail -40 "$l"; done
    exit 1
 fi
-echo "vulkan_shader_start: OK"
+echo "shader_start: $driver $ctx OK"

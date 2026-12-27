@@ -49,6 +49,10 @@
 #include <retro_math.h>
 #include "../common/video_mvp.h"
 #include <retro_atomic.h>
+#ifdef HAVE_THREADS
+#include <queues/task_queue.h>
+#include <rthreads/rthreads.h>
+#endif
 
 #include "../../configuration.h"
 #include "../../dynamic.h"
@@ -245,6 +249,13 @@ typedef struct gl3
    gl3_filter_chain_t *filter_chain;
    gl3_filter_chain_t *filter_chain_default;
    gl3_filter_chain_t *media_shader_chain;
+#if defined(HAVE_SLANG) && defined(HAVE_THREADS)
+   /* A context of the window's share group that a preset's passes are
+    * built in, on a task's thread; made with the first preset */
+   gfx_ctx_shared_context_t load_ctx;
+   bool load_ctx_ready;
+   bool load_ctx_refused;
+#endif
    uint64_t media_shader_frame;
    bool media_shader_enabled;
    /* Views: one chain per view for the preset and for the stock
@@ -4180,7 +4191,9 @@ error:
    return false;
 }
 
-static bool gl3_init_filter_chain_with_path(gl3_t *gl, const char *shader_path)
+/* @later: @shader_path is left for the frontend to load */
+static bool gl3_init_filter_chain_with_path(gl3_t *gl,
+      const char *shader_path, bool later)
 {
    enum rarch_shader_type parse_type = video_shader_parse_type(shader_path);
    enum rarch_shader_type type       = gl3_get_fallback_shader_type(parse_type);
@@ -4236,7 +4249,7 @@ static bool gl3_init_filter_chain_with_path(gl3_t *gl, const char *shader_path)
 
       gl->chain.active = false;
 
-      if (!shader_path || !*shader_path)
+      if (!shader_path || !*shader_path || later)
       {
          RARCH_LOG("[GLCore] Loading stock shader.\n");
          return gl3_init_default_filter_chain(gl);
@@ -4283,9 +4296,21 @@ static bool gl3_init_filter_chain_with_path(gl3_t *gl, const char *shader_path)
    }
 }
 
+#if defined(HAVE_SLANG) && defined(HAVE_THREADS)
+static bool gl3_load_ctx_get(gl3_t *gl);
+#endif
+
 static bool gl3_init_filter_chain(gl3_t *gl)
 {
-   return gl3_init_filter_chain_with_path(gl, video_shader_get_current_shader_preset());
+   const char *path = video_shader_get_current_shader_preset();
+   bool later       = false;
+#if defined(HAVE_SLANG) && defined(HAVE_THREADS)
+   /* The frontend loads one that is left, beside the frames */
+   later            = gl->video_info.shader_later && path && *path
+      && video_shader_parse_type(path) == RARCH_SHADER_SLANG
+      && gl3_load_ctx_get(gl);
+#endif
+   return gl3_init_filter_chain_with_path(gl, path, later);
 }
 
 #ifdef GL_DEBUG
@@ -5139,6 +5164,10 @@ static void gl3_free(void *data)
    gl_sw_fb_free(gl->frame_mem, &gl->sw_fb);
    gl_frame_mem_destroy(&gl->frame_mem);
 #endif
+#if defined(HAVE_SLANG) && defined(HAVE_THREADS)
+   if (gl->load_ctx_ready)
+      gl->ctx_driver->shared_context_free(&gl->load_ctx);
+#endif
    if (gl->ctx_driver && gl->ctx_driver->destroy)
       gl->ctx_driver->destroy(gl->ctx_data);
    video_context_driver_free();
@@ -5239,6 +5268,11 @@ typedef struct gl3_deferred_state
    enum glslang_filter_chain_filter filter;
    bool image;   /* a screen load's chain reads an image screen's picture */
    bool xr;      /* ... or is the headset's, reading its source whole */
+#ifdef HAVE_THREADS
+   uintptr_t drawer;   /* the thread that began it, whose context draws */
+   bool away;    /* its passes are built on another thread */
+   bool failed;  /* one of them was not: the finalizing step ends it */
+#endif
 } gl3_deferred_state_t;
 
 /* Screen load @deferred's chain from its lent preset, made as the views'
@@ -5281,6 +5315,61 @@ static void gl3_views_own_finalize(gl3_t *gl,
          ds->filter == GLSLANG_FILTER_CHAIN_NEAREST, ds->image, ds->xr);
    deferred->state = SHADER_LOAD_DONE;
 }
+
+#ifdef HAVE_THREADS
+/* Whether a preset can be built beside the frames: it takes a task's
+ * thread and a context driver that makes shared contexts. On the thread
+ * that draws, with the window's context current. */
+static bool gl3_load_ctx_get(gl3_t *gl)
+{
+   const gfx_ctx_driver_t *ctx = gl->ctx_driver;
+   if (gl->load_ctx_ready)
+      return task_queue_is_threaded();
+   if (     gl->load_ctx_refused
+         || !task_queue_is_threaded()
+         || !ctx->shared_context_new
+         || !ctx->shared_context_bind
+         || !ctx->shared_context_free)
+      return false;
+   gl->load_ctx_ready   = ctx->shared_context_new(gl->ctx_data,
+         &gl->load_ctx);
+   gl->load_ctx_refused = !gl->load_ctx_ready;
+   if (gl->load_ctx_refused)
+      RARCH_WARN("[GLCore] No shared context: presets are built between frames.\n");
+   return gl->load_ctx_ready;
+}
+
+/* Pass @pass of @deferred on a task's thread. A failure is left to the
+ * finalizing step, on the thread that draws. */
+static void gl3_shader_load_away(gl3_t *gl,
+      shader_load_deferred_t *deferred, gl3_deferred_state_t *ds,
+      unsigned pass)
+{
+   const gfx_ctx_driver_t *ctx = gl->ctx_driver;
+   bool core                   = pass < ds->core_passes;
+   gl3_filter_chain_t *chain   = core ? ds->new_chain : ds->media_chain;
+   unsigned at                 = core ? pass : pass - ds->core_passes;
+   bool last                   = at + 1
+      == (core ? ds->core_passes : ds->media_passes);
+
+   if (!ctx->shared_context_bind(&gl->load_ctx, true))
+   {
+      RARCH_ERR("[GLCore] Deferred: the shared context could not be bound.\n");
+      ds->failed = true;
+      return;
+   }
+   if (     !gl3_filter_chain_compile_pass_away(chain, at, ds->filter)
+         || (last && !gl3_filter_chain_load_luts_away(chain)))
+   {
+      RARCH_ERR("[GLCore] Deferred: failed to compile pass %u.\n", pass);
+      ds->failed = true;
+   }
+   /* The window's context sees the objects once these are through */
+   if (ds->failed || pass + 1 == deferred->total_passes)
+      glFinish();
+   ctx->shared_context_bind(&gl->load_ctx, false);
+}
+#endif
 
 static bool gl3_shader_load_begin(void *data,
       shader_load_deferred_t *deferred)
@@ -5360,12 +5449,17 @@ static bool gl3_shader_load_begin(void *data,
       return false;
    }
    deferred->total_passes += ds->media_passes;
+#ifdef HAVE_THREADS
+   ds->drawer = sthread_get_current_thread_id();
+   ds->away   = gl3_load_ctx_get(gl);
+   deferred->step_any_thread = ds->away;
+   /* Asks the context once, here: the passes may be built elsewhere */
+   gl3_spirv_binary_supported();
+#endif
 
    if (     (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
          && !gl3_core_context_is_mains(gl))
       gl->ctx_driver->bind_hw_render(gl->ctx_data, true);
-
-
 
    RARCH_LOG("[GLCore] Deferred: prepared %u passes for \"%s\".\n",
          deferred->total_passes, deferred->preset_path);
@@ -5386,6 +5480,19 @@ static bool gl3_shader_load_step(void *data,
       deferred->state = SHADER_LOAD_FAILED;
       return false;
    }
+
+#ifdef HAVE_THREADS
+   if (     ds->away && pass < deferred->total_passes
+         && sthread_get_current_thread_id() != ds->drawer)
+   {
+      RARCH_LOG("[GLCore] Deferred: compiling pass %u/%u...\n",
+            pass + 1, deferred->total_passes);
+      gl3_shader_load_away(gl, deferred, ds, pass);
+      deferred->current_pass = ds->failed
+         ? deferred->total_passes : pass + 1;
+      return true;
+   }
+#endif
 
    if (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
       gl->ctx_driver->bind_hw_render(gl->ctx_data, false);
@@ -5423,7 +5530,11 @@ static bool gl3_shader_load_step(void *data,
 
    /* Check if this is a cancellation (state was changed externally).
     * Don't try to finalize a partially compiled chain — just clean up. */
-   if (deferred->state != SHADER_LOAD_COMPILING)
+   if (     deferred->state != SHADER_LOAD_COMPILING
+#ifdef HAVE_THREADS
+         || ds->failed
+#endif
+      )
    {
       RARCH_LOG("[GLCore] Deferred: cancelled, cleaning up.\n");
       if (deferred->lent)
@@ -5534,7 +5645,7 @@ static bool gl3_set_shader(void *data,
       gl->chain.fbo_feedback_texture = 0;
    }
 
-   ok = gl3_init_filter_chain_with_path(gl, path);
+   ok = gl3_init_filter_chain_with_path(gl, path, false);
 #ifdef HAVE_SLANG
    if (old)
       gl3_filter_chain_free(old);
@@ -12476,9 +12587,15 @@ video_driver_t video_gl3 = {
    true, /* max_geometry_in_place */
    true, /* views_images */
 #ifdef HAVE_SLANG
-   1u << RARCH_SHADER_SLANG /* screen_presets */
+   1u << RARCH_SHADER_SLANG, /* screen_presets */
 #else
-   0    /* screen_presets */
+   0,   /* screen_presets */
+#endif
+   0,   /* unpadded_tail_alignment */
+#if defined(HAVE_SLANG) && defined(HAVE_THREADS)
+   true /* shader_loads_away, when its context driver can */
+#else
+   false /* shader_loads_away */
 #endif
 };
 

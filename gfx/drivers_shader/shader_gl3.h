@@ -283,6 +283,18 @@ bool gl3_filter_chain_compile_pass(
       unsigned pass_index,
       enum glslang_filter_chain_filter filter);
 
+/* The same on a thread that does not draw, with a context current that
+ * shares the window's objects. The finalize is still the drawing
+ * thread's, once these passes' GL commands have finished. */
+bool gl3_filter_chain_compile_pass_away(
+      gl3_filter_chain_t *chain,
+      unsigned pass_index,
+      enum glslang_filter_chain_filter filter);
+
+/* The LUTs its passes read, once all are compiled: on that thread too,
+ * so that the finalize has none to load. */
+bool gl3_filter_chain_load_luts_away(gl3_filter_chain_t *chain);
+
 /**
  * gl3_filter_chain_finalize:
  *

@@ -962,6 +962,14 @@ struct gl3_common_resources
    /* shader_preset is lent: read only, never freed here */
    bool preset_lent;
 
+   /* While passes are built on another thread, in a context of the
+    * window's share group: the chain's passes so far. Such a build
+    * makes no framebuffer, which contexts do not share, and stays off
+    * the list of programs, which is the drawing thread's; the finalize
+    * does both. NULL otherwise. */
+   struct gl3_pass **away_passes;
+   unsigned away_count;
+
    GLuint quad_program;
    GLuint quad_vbo;
    /* The quad of a copy out of part of a texture, written each copy */
@@ -1079,8 +1087,21 @@ struct gl3_framebuffer
 
 static void gl3_framebuffer_build(struct gl3_framebuffer *fb);
 
+/* The target's name, unless it has one: on the thread that draws */
+static void gl3_framebuffer_name(struct gl3_framebuffer *fb)
+{
+   if (fb->framebuffer)
+      return;
+   glGenFramebuffers(1, &fb->framebuffer);
+
+   /* Need to bind to create */
+   glBindFramebuffer(GL_FRAMEBUFFER, fb->framebuffer);
+   glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+
 /* Returns NULL rather than a half-built object; the caller owns the
- * result and releases it with gl3_framebuffer_delete. */
+ * result and releases it with gl3_framebuffer_delete. It has no name
+ * yet (gl3_framebuffer_name). */
 static struct gl3_framebuffer *gl3_framebuffer_new(GLenum format_,
       unsigned max_levels_)
 {
@@ -1093,12 +1114,6 @@ static struct gl3_framebuffer *gl3_framebuffer_new(GLenum format_,
    fb->size_dims   = VIDEO_SCALE_PACK(1, 1);
    fb->format      = format_;
    fb->max_levels  = max_levels_;
-
-   glGenFramebuffers(1, &fb->framebuffer);
-
-   /* Need to bind to create */
-   glBindFramebuffer(GL_FRAMEBUFFER, fb->framebuffer);
-   glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
    if (fb->format == 0)
       fb->format = GL_RGBA8;
@@ -1120,6 +1135,7 @@ static void gl3_framebuffer_build(struct gl3_framebuffer *fb)
 {
    GLenum status;
 
+   gl3_framebuffer_name(fb);
    glBindFramebuffer(GL_FRAMEBUFFER, fb->framebuffer);
    if (fb->image != 0)
    {
@@ -2071,6 +2087,7 @@ struct gl3_program
    GLuint               id;
    unsigned             refs;
    bool                 spirv_binary;
+   bool                 listed;
 };
 
 static struct
@@ -2110,6 +2127,7 @@ static void gl3_program_list(struct gl3_program *p)
       gl3_programs.cap = cap;
    }
    gl3_programs.v[gl3_programs.n++] = p;
+   p->listed                        = true;
 }
 
 static void gl3_program_unref(struct gl3_program *p)
@@ -2117,14 +2135,14 @@ static void gl3_program_unref(struct gl3_program *p)
    size_t i;
    if (!p || --p->refs)
       return;
-   for (i = 0; i < gl3_programs.n; i++)
+   for (i = 0; p->listed && i < gl3_programs.n; i++)
    {
       if (gl3_programs.v[i] != p)
          continue;
       gl3_programs.v[i] = gl3_programs.v[--gl3_programs.n];
       break;
    }
-   if (!gl3_programs.n)
+   if (p->listed && !gl3_programs.n)
    {
       free(gl3_programs.v);
       gl3_programs.v   = NULL;
@@ -2136,17 +2154,35 @@ static void gl3_program_unref(struct gl3_program *p)
    free(p);
 }
 
+/* As above, among the passes of the chain being built away */
+static struct gl3_program *gl3_program_find_away(const struct gl3_pass *pass)
+{
+   unsigned i;
+   for (i = 0; i < pass->common->away_count; i++)
+   {
+      struct gl3_program *p = pass->common->away_passes[i]->program;
+      if (     !p || p->vertex != pass->vertex_blob
+            || p->fragment != pass->fragment_blob)
+         continue;
+      p->refs++;
+      return p;
+   }
+   return NULL;
+}
+
 /* Links the pass's two stages, or takes the program a pass that binds
  * the same two blobs already linked. */
 static bool gl3_pass_link(struct gl3_pass *pass)
 {
    struct gl3_program *p;
+   bool away = pass->common->away_passes != NULL;
 
    gl3_program_unref(pass->program);
    pass->program  = NULL;
    pass->pipeline = 0;
 
-   if ((p = gl3_program_find(pass->vertex_blob, pass->fragment_blob)))
+   if ((p = away ? gl3_program_find_away(pass)
+            : gl3_program_find(pass->vertex_blob, pass->fragment_blob)))
    {
       pass->program      = p;
       pass->pipeline     = p->id;
@@ -2222,7 +2258,8 @@ static bool gl3_pass_link(struct gl3_pass *pass)
 
    p->vertex          = slang_blob_ref(pass->vertex_blob);
    p->fragment        = slang_blob_ref(pass->fragment_blob);
-   gl3_program_list(p);
+   if (!away)
+      gl3_program_list(p);
 
    pass->program      = p;
    pass->pipeline     = p->id;
@@ -3098,7 +3135,7 @@ static void gl3_pass_build_commands(struct gl3_pass *pass,
    size_dims        = gl3_pass_get_output_size(pass,
          original->texture.dims, source->texture.dims);
 
-   /* gl3_framebuffer_new() only reserves the name; nothing is attached
+   /* gl3_framebuffer_new() makes no GL object; nothing is attached
     * until a set_size. Build an unbuilt one even at the 1x1 seed size. */
    if (     fb
          && (  !fb->complete
@@ -4662,6 +4699,16 @@ static bool gl3_chain_init_alias_early(struct gl3_filter_chain *chain)
 
 static bool gl3_chain_finalize(struct gl3_filter_chain *chain)
 {
+   unsigned i;
+
+   /* What a build away left for this thread */
+   for (i = 0; i < chain->num_passes; i++)
+   {
+      struct gl3_program *p = chain->passes[i]->program;
+      if (p && !p->listed)
+         gl3_program_list(p);
+   }
+
    /* init_alias may have been called early for deferred loading;
     * skip it if already done. */
    if (!chain->alias_initialized)
@@ -5566,6 +5613,25 @@ bool gl3_filter_chain_compile_pass(
       glslang_filter_chain_filter filter)
 {
    return gl3_chain_compile_full_pass(chain, pass_index, filter);
+}
+
+bool gl3_filter_chain_compile_pass_away(
+      gl3_filter_chain_t *chain,
+      unsigned pass_index,
+      glslang_filter_chain_filter filter)
+{
+   bool ok;
+   chain->common.away_passes = chain->passes;
+   chain->common.away_count  = pass_index;
+   ok = gl3_chain_compile_full_pass(chain, pass_index, filter);
+   chain->common.away_passes = NULL;
+   chain->common.away_count  = 0;
+   return ok;
+}
+
+bool gl3_filter_chain_load_luts_away(gl3_filter_chain_t *chain)
+{
+   return gl3_chain_load_luts(chain);
 }
 
 bool gl3_filter_chain_finalize(gl3_filter_chain_t *chain)
