@@ -762,6 +762,16 @@ static void task_overlay_load_desc_image(
       struct texture_image *image = &overlay->load_images[overlay->load_images_size];
       struct overlay_v2_motion *m = overlay->motions ? &overlay->motions[desc_idx] : NULL;
       bool split = m && m->fixed_rim;
+      if (desc->shaft)
+      {
+         if (!task_overlay_load_image_texture(loader, overlay, image,
+                  "@shape/stick-shaft", false, NULL, desc, OVERLAY_ART_WHOLE))
+         {
+            loader->loading_status = OVERLAY_IMAGE_TRANSFER_ERROR;
+            return;
+         }
+         image++;
+      }
       if (split)
       {
          if (!task_overlay_load_image_texture(loader, overlay, image,
@@ -782,7 +792,7 @@ static void task_overlay_load_desc_image(
          if (OVERLAY_HAS_IMAGE(image))
             desc->flags |= OVERLAY_DESC_HAS_IMAGE;
       }
-      else if (split)
+      else if (split || desc->shaft)
       {
          loader->loading_status = OVERLAY_IMAGE_TRANSFER_ERROR;
          return;
@@ -1209,8 +1219,11 @@ static bool task_overlay_load_desc(
                {
                   snprintf(conf_key, sizeof(conf_key), "overlay%u_desc%u_overlay", ol_idx, desc_idx - 1);
                   ring = config_get_entry(conf, conf_key);
-                  if (ring && ring->value && !strncmp(ring->value, "@shape/ring", 11) &&
-                        (!ring->value[11] || ring->value[11] == '/'))
+                  if (ring && ring->value &&
+                        ((!strncmp(ring->value, "@shape/ring", 11) &&
+                          (!ring->value[11] || ring->value[11] == '/')) ||
+                         (!strncmp(ring->value, "@shape/stick-socket", 19) &&
+                          (!ring->value[19] || ring->value[19] == '/'))))
                   {
                      desc->floating_ring = true;
                      desc[-1].flags |= OVERLAY_DESC_MOVABLE;
@@ -1457,6 +1470,23 @@ static bool task_overlay_load_desc(
    desc->mod_y   = desc->y - desc->visual_range_y;
    desc->mod_h   = 2.0f * desc->visual_range_y;
 
+   if (loader->format_version == 2 && (desc->flags & OVERLAY_DESC_MOVABLE)
+         && (desc->type == OVERLAY_TYPE_ANALOG_LEFT || desc->type == OVERLAY_TYPE_ANALOG_RIGHT)
+         && !(desc->flags & OVERLAY_DESC_HORIZONTAL))
+   {
+      const struct config_entry_list *entry;
+      struct overlay_v2_style style;
+      snprintf(conf_key, sizeof(conf_key), "%s_overlay", overlay_desc_key);
+      entry = config_get_entry(conf, conf_key);
+      if (entry && entry->value && !strncmp(entry->value, "@shape/stick-", 13)
+            && input_overlay_v2_style_parse(entry->value, &style))
+      {
+         desc->grip = !strcmp(style.kind, "stick-handle");
+         desc->shaft = desc->grip || !strcmp(style.kind, "stick-ball");
+         if (desc->shaft)
+            loader->extra_rims++;
+      }
+   }
    if (input_overlay->motions && input_overlay->motions[desc_idx].depth &&
          desc->type == OVERLAY_TYPE_BUTTONS && takes_input && !desc->led &&
          !(desc->flags & OVERLAY_DESC_MOVABLE))

@@ -297,6 +297,7 @@ struct overlay_desc
    float steering_origin, stick_origin_y;
    struct overlay_stick_settings stick;
    bool floating_ring;
+   bool shaft, grip, grip_pressed;
    float range_x, range_y;
    /* Authored image half-extents after visual scaling, in page units. */
    float visual_range_x, visual_range_y;

@@ -13,6 +13,17 @@ struct overlay_stick_settings
    bool floating;
 };
 
+/* Only the red inset at touchdown engages the grip trigger. Keep a
+ * little finger padding without letting a centered drag fire it. */
+static INLINE bool overlay_grip_hit(float x, float y, float w, float h)
+{
+   if (w <= 0 || h <= 0)
+      return false;
+   x /= w;
+   y /= h;
+   return fabs(x + 0.14f*y) <= 0.24f && fabs(y + 0.51f) <= 0.28f;
+}
+
 /* A full recenter zone follows touchdown even beyond the nominal
  * radius, since the pickup area can extend past the thumb artwork. */
 static INLINE void overlay_stick_origin(unsigned zone, float x, float y,

@@ -329,6 +329,7 @@ void RARCH_DBG(const char *fmt, ...) { }
 
 static char fixture_dir[256];
 
+static bool check_grip;
 static bool check_stick;
 static bool check_capsule;
 static bool check_rim;
@@ -428,6 +429,7 @@ static bool write_fixture(const char *path, unsigned overlays,
                   o, d);
          fprintf(f, "overlay%u_desc%u_overlay = %s\n", o, d,
                check_rim ? "@shape/button_y/282828ce/c0c0c0ff/4/s1" :
+               check_grip ? (d ? "@shape/stick-handle" : "@shape/stick-socket") :
                check_stick ? (d ? "@shape/thumb" : "@shape/ring") :
                check_capsule ? "@shape/capsule/282828ff/40bafaff/4/gradient" :
                check_secondary ? "@shape/ring" : "img.png");
@@ -694,6 +696,13 @@ static void overlay_cb(retro_task_t *task, void *task_data,
    if (check_stick && data->size == 1 && data->overlays[0].size == 2)
    {
       struct overlay_desc *d = data->overlays[0].descs;
+      if (check_grip)
+      {
+         CHECK(d[1].shaft && d[1].grip && d[1].image_index == d[0].image_index+2,
+               "shaft inserted behind moving grip");
+         CHECK(overlay_grip_hit(0.007f, -0.051f, 0.1f, 0.1f) &&
+               !overlay_grip_hit(0, 0, 0.1f, 0.1f), "grip trigger pickup");
+      }
       CHECK(d[1].stick.deadzone == 15 && d[1].stick.sensitivity == 150 &&
             d[1].stick.travel == 75 && d[1].analog_saturate_pct == 1.75f &&
             d[1].stick.floating && d[1].floating_ring &&
@@ -1659,6 +1668,9 @@ int main(void)
    check_stick = true;
    run_load(1, 2, 0);
    CHECK(loaded_descs == 2, "stick page missing");
+   check_grip = true;
+   run_load(1, 2, 0);
+   check_grip = false;
    check_stick = false;
    check_capsule = true;
    run_load(1, 3, 0);

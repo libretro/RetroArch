@@ -163,14 +163,18 @@ in an empty area first to avoid overlapping bindings.
 **Add Control** then **Twin Sticks** inserts both analog grips and their
 sockets together. Each grip moves independently. The red triggers above
 the sticks send L2/R2 and the inner buttons send L/R. The center button
-sends A. These five targets stay put during movement so another finger
+sends A. Start a drag on the red inset of a grip to hold L2 (left
+analog output) or R2 (right analog output) while steering. Release to
+stop firing. Start at the center to steer alone. **Test Stick** displays
+TRG during an inset drag. These five separate button targets stay put during movement so another finger
 can press them. Remap them for your core. Undo immediately after insertion
 removes the whole set.
 
 ### Analog sticks
 
 Choose **Add Control** then **Arcade Stick** for a red ball on a fixed
-socket. Drag the ball to send left stick X/Y input. Select the ball and
+socket. On drivers with overlay rotation, the shaft pivots between
+the socket and the ball or twin-stick grip. Drag the ball to send left stick X/Y input. Select the ball and
 use **Appearance** to change Fill, Gloss or Illumination independently
 of the socket. Illumination starts at zero.
 

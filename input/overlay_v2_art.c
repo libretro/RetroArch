@@ -151,7 +151,7 @@ static const char *const primitives[] = {
    "stick-grip", "stick-rim", "stick-notched",
    "pad-classic", "pad-split", "pad-disc",
    "pad-fight", "pad-square", "pad-sectors",
-   "stick-ball", "stick-socket", "pad-soft", "pad-gloss", "stick-handle"
+   "stick-ball", "stick-socket", "pad-soft", "pad-gloss", "stick-handle", "stick-shaft"
 };
 
 static bool overlay_art_hex(const char *s, uint32_t *value)
@@ -1067,7 +1067,7 @@ static void overlay_art_cap(struct texture_image *image,
 {
    bool pad = !strncmp(s->kind, "pad-", 4);
    const char *name = s->kind + (pad ? 4 : 6);
-   bool handle = !strcmp(name, "handle");
+   bool handle = !strcmp(name, "handle"), shaft = !strcmp(name, "shaft");
    bool ball = !strcmp(name, "ball"), socket_base = !strcmp(name, "socket");
    bool soft = !strcmp(name, "soft"), gloss = !strcmp(name, "gloss");
    bool split = !strcmp(name, "split"), classic = !strcmp(name, "classic");
@@ -1114,17 +1114,36 @@ static void overlay_art_cap(struct texture_image *image,
                   lo - (fight ? 0.22f : 0.33f), classic ? 0.055f : 0.13f);
             if (classic || soft)
                edge = arm;
-            if (square)
+            if (square || sectors)
             {
-               edge = overlay_cap_box(hi - 0.94f, lo - 0.94f, 0.52f);
-               arm = overlay_cap_box(fabsf(hi - 0.65f) - 0.16f, lo - 0.062f, 0.04f);
+               float key = sectors
+                     ? overlay_cap_box(fabsf(hi-0.545f)-0.335f, lo-0.175f, 0.175f)
+                     : overlay_cap_box(fabsf(hi-0.65f)-0.16f, lo-0.067f, 0.054f);
+               float face = sectors ? 0.48f + 0.14f*hi : 0.68f;
+               float inset = sectors ? 0.032f : 0.024f;
+               if (square)
+               {
+                  float along = (hi+lo)*0.707107f;
+                  float across = (hi-lo)*0.707107f;
+                  float arrow = across - (0.84f-along)*0.58f;
+                  float back = 0.61f-along;
+                  edge = overlay_cap_box(hi-0.94f, lo-0.94f, 0.52f);
+                  tone += (-0.68f-tone)*overlay_cap_coverage(
+                        arrow > back ? arrow : back, 0.007f, scale);
+                  tone += (0.56f + light - 7*r*r - tone) *
+                        overlay_cap_coverage(r-0.35f, 0.014f, scale);
+               }
+               else
+               {
+                  float slot = overlay_cap_box(fabsf(hi-0.66f)-0.095f, lo-0.021f, 0.02f);
+                  tone += 0.19f - 0.37f*light;
+                  face -= 1.15f*overlay_cap_coverage(slot, 0.008f, scale);
+               }
+               tone += (-0.53f-tone)*overlay_cap_coverage(key-inset, 0.009f, scale);
+               tone += (face-tone)*overlay_cap_coverage(key, 0.012f, scale);
+               tone += 0.31f*overlay_cap_coverage(fabsf(key+0.021f)-0.009f, 0.012f, scale);
             }
-            if (sectors)
-            {
-               arm = overlay_cap_box(fabsf(hi - 0.56f) - 0.39f, lo - 0.21f, 0.19f);
-               tone += 0.32f - 0.52f * light;
-            }
-            if (arm < 0)
+            else if (arm < 0)
             {
                tone += 0.12f + (0.32f + light * 0.5f) *
                      overlay_cap_unit(1 - fabsf(arm + 0.055f) * 24);
@@ -1138,14 +1157,13 @@ static void overlay_art_cap(struct texture_image *image,
                tone = 0.94f;
             if (gloss)
                tone += arm < 0 ? 0.36f*overlay_cap_unit(1-5*y*y-2*x*x) : -0.5f;
-            if (square && r < 0.35f)
-               tone = 0.54f + light - 7*r*r;
             if (classic && r < 0.16f)
                tone = 0.12f - light * 2;
-            if (square && hi + lo > 0.86f && hi + lo < 1.15f && hi-lo < (1.15f-hi-lo)*0.55f)
-               tone = -0.45f;
-            if (sectors && lo < 0.017f && hi > 0.62f && hi < 0.79f)
-               tone = -0.6f;
+         }
+         else if (shaft)
+         {
+            edge = overlay_cap_box(ax-0.98f, ay-0.18f, 0.17f);
+            tone = 0.18f + 0.67f*overlay_cap_unit(1-10*fabsf(y+0.045f));
          }
          else if (handle)
          {
@@ -1173,7 +1191,16 @@ static void overlay_art_cap(struct texture_image *image,
             tone += (lip + rim_light) * (0.16f + light*0.23f);
          }
          else if (rings)
-            tone += 0.19f + 0.23f * cosf(30*r) - 0.38f*r*r;
+         {
+            /* Four recessed grooves with a narrow raised inner lip. */
+            float d = r - 0.2f*floorf(5*r + 0.5f);
+            tone += 0.19f - 0.19f*r*r;
+            if (r > 0.10f && r < 0.90f)
+            {
+               tone -= 0.77f*overlay_cap_coverage(fabsf(d)-0.018f, 0.012f, scale);
+               tone += 0.38f*overlay_cap_coverage(fabsf(d+0.039f)-0.011f, 0.012f, scale);
+            }
+         }
          else if (dome)
             tone += 0.46f - 0.78f*r*r + light*0.25f;
          else if (grip)

@@ -114,7 +114,7 @@ struct canvas_context
    float pedal_x, pedal_y, toggle_dx;
    bool toggle_on;
    enum msg_hash_enums quick_test;
-   bool stick_test, stick_drag;
+   bool stick_test, stick_drag, stick_shaft, grip_pressed;
    struct overlay_stick_settings stick;
    float stick_saturation, stick_x, stick_y, stick_dx, stick_dy;
    float stick_origin_x, stick_origin_y;
@@ -439,6 +439,14 @@ static void overlay_canvas_invalidate_preview(struct canvas_sprite *sprite)
 
 static void overlay_canvas_test_layers(struct canvas_bank *bank,
       struct canvas_frame *frame);
+
+static void overlay_canvas_stick_art(struct canvas_context *ctx, unsigned index)
+{
+   const char *art = overlay_editor_art(index);
+   ctx->grip_pressed = false;
+   ctx->stick_shaft = art && (!strncmp(art, "@shape/stick-handle", 19) ||
+         !strncmp(art, "@shape/stick-ball", 17));
+}
 
 static unsigned overlay_canvas_gallery_count(const struct canvas_context *ctx)
 {
@@ -1904,6 +1912,7 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
          float rw, rh;
          overlay_editor_bounds(*overlay_canvas.selection, false, &ctx->x, &ctx->y, &rw, &rh);
          ctx->stick_test = true;
+         overlay_canvas_stick_art(ctx, *overlay_canvas.selection);
          ctx->stick_parent = overlay_editor_group_parent(*overlay_canvas.selection);
          return MSG_UNKNOWN;
       }
@@ -2177,7 +2186,10 @@ static void overlay_canvas_test_stick(struct canvas_context *ctx, unsigned index
          else
          {
             ctx->stick_drag = true;
-            overlay_stick_origin(ctx->stick.floating ? 100 :
+            ctx->grip_pressed = ctx->stick_shaft &&
+                  !strncmp(overlay_editor_art(index), "@shape/stick-handle", 19) &&
+                  overlay_grip_hit(x-cx, y-cy, w, h);
+            overlay_stick_origin((ctx->stick.floating || ctx->grip_pressed) ? 100 :
                   config_get_ptr()->uints.input_overlay_analog_recenter_zone,
                   x, y, cx, cy, w, h, &ctx->stick_origin_x, &ctx->stick_origin_y);
             ctx->stick_base_x = ctx->stick.floating ? x - cx : 0;
@@ -2187,7 +2199,7 @@ static void overlay_canvas_test_stick(struct canvas_context *ctx, unsigned index
    }
    if (stop || (ctx->stick_drag && !down))
    {
-      ctx->stick_drag = false;
+      ctx->stick_drag = ctx->grip_pressed = false;
       ctx->stick_test = !stop;
       ctx->stick_base_x = ctx->stick_base_y = 0;
       ctx->stick_x = ctx->stick_y = 0;
@@ -2246,6 +2258,7 @@ static void overlay_canvas_quick_test(unsigned index, enum msg_hash_enums test)
    if (test == MSG_OVERLAY_EDIT_TEST_STICK)
    {
       overlay_editor_stick(index, &ctx->stick, &ctx->stick_saturation);
+      overlay_canvas_stick_art(ctx, index);
       ctx->stick_parent = overlay_editor_group_parent(index);
       ctx->stick_test = true;
    }
@@ -3221,7 +3234,7 @@ static void overlay_canvas_stick_plot(void *ctx, unsigned dims,
    x = cx + (int)(r * test->stick_out_x);
    y = cy + (int)(r * test->stick_out_y);
    rect(ctx, dims, x - 2*u, y - 2*u, 4*u, 4*u, 0xff48dacc);
-   snprintf(values, sizeof(values), "X %+d%%   Y %+d%%",
+   snprintf(values, sizeof(values), test->grip_pressed ? "TRG  X %+d%%  Y %+d%%" : "X %+d%%   Y %+d%%",
          (int)(test->stick_out_x * 100), (int)(test->stick_out_y * 100));
    label(ctx, dims, cx, panel->y + 4 * row + row / 2, row / 3, values, 0xff48dacc);
    rect(ctx, dims, panel->x, panel->y + 5 * row, panel->w, row, 0xff343c47);
@@ -3327,6 +3340,23 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
          if (pass <= 0 && frame->context.stick_test &&
                (selected || i == frame->context.stick_parent))
          {
+            if (selected && !pass && frame->context.stick_shaft)
+            {
+               float dx = frame->context.stick_dx * (w-1);
+               float dy = frame->context.stick_dy * (h-1);
+               float sx = (cx + frame->context.stick_base_x) * (w-1);
+               float sy = (cy + frame->context.stick_base_y) * (h-1);
+               int radius = (int)(sqrtf(dx*dx + dy*dy)*0.09f);
+               int step;
+               for (step = 0; radius && step <= 16; step++)
+               {
+                  int px = (int)(sx + dx*step/16);
+                  int py = (int)(sy + dy*step/16);
+                  if (px >= radius && py >= radius && px+radius < w && py+radius < h)
+                     rect(ctx, dims, view.x+px-radius, view.y+py-radius,
+                           radius*2, radius*2, 0xff777b84);
+               }
+            }
             cx += frame->context.stick_base_x + (selected ? frame->context.stick_dx : 0);
             cy += frame->context.stick_base_y + (selected ? frame->context.stick_dy : 0);
          }

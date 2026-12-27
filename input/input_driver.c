@@ -6362,7 +6362,7 @@ static void input_overlay_get_analog_state(
    }
 
    if (first_touch)
-      overlay_stick_origin(desc->stick.floating ? 100 :
+      overlay_stick_origin((desc->stick.floating || desc->grip_pressed) ? 100 :
             config_get_ptr()->uints.input_overlay_analog_recenter_zone,
             x, y, desc->x_shift, desc->y_shift, desc->range_x, desc->range_y,
             &desc->steering_origin, &desc->stick_origin_y);
@@ -6534,7 +6534,7 @@ static bool input_overlay_poll(
             && BIT32_GET(desc->old_touch_mask, old_touch_idx);
 
       /* A second finger cannot reset a wheel or floating stick origin. */
-      if (((desc->flags & OVERLAY_DESC_HORIZONTAL) || desc->stick.floating)
+      if (((desc->flags & OVERLAY_DESC_HORIZONTAL) || desc->stick.floating || desc->grip)
             && !use_range_mod && (desc->old_touch_mask || desc->touch_mask)
             && (desc->type == OVERLAY_TYPE_ANALOG_LEFT ||
                 desc->type == OVERLAY_TYPE_ANALOG_RIGHT))
@@ -6659,6 +6659,14 @@ static bool input_overlay_poll(
                out->analog[base] = m->travel;
                break;
             }
+            if (desc->grip)
+            {
+               if (!use_range_mod)
+                  desc->grip_pressed = overlay_grip_hit(x_dist, y_dist,
+                        desc->visual_range_x, desc->visual_range_y);
+               if (desc->grip_pressed)
+                  BIT256_SET(out->buttons, (base ? RETRO_DEVICE_ID_JOYPAD_R2 : RETRO_DEVICE_ID_JOYPAD_L2));
+            }
             input_overlay_get_analog_state(
                   out, desc, base, x, y,
                   &x_dist, &y_dist, !use_range_mod);
@@ -6715,6 +6723,27 @@ static void input_overlay_update_desc_geom(input_overlay_t *ol,
    if (!(desc->flags & OVERLAY_DESC_HAS_IMAGE)
          || (!(desc->flags & OVERLAY_DESC_MOVABLE) && !(m && m->duration_ms)))
       return;
+   if (desc->shaft && ol->iface->vertex_geom && desc->image_index)
+   {
+      /* The floating socket was submitted immediately before this cap. */
+      float bx = desc->floating_ring ? desc[-1].sent_dx : 0;
+      float by = desc->floating_ring ? desc[-1].sent_dy : 0;
+      if (desc->floating_ring || desc->delta_x != desc->sent_dx ||
+            desc->delta_y != desc->sent_dy)
+      {
+         float dx = desc->mod_w > 0 ? (desc->delta_x-bx)/desc->mod_w : 0;
+         float dy = desc->mod_h > 0 ? (desc->delta_y-by)/desc->mod_h : 0;
+         float length = sqrtf(dx*dx + dy*dy);
+         float w = desc->mod_w * length, h = desc->mod_h * length;
+         if (length > 0 && ol->iface->vertex_rotate)
+            ol->iface->vertex_rotate(ol->iface_data, desc->image_index-1,
+                  desc->mod_x + (desc->mod_w-w+bx+desc->delta_x)*0.5f,
+                  desc->mod_y + (desc->mod_h-h+by+desc->delta_y)*0.5f,
+                  w, h, atan2f(dy, dx));
+         else
+            ol->iface->vertex_geom(ol->iface_data, desc->image_index-1, 0, 0, 0, 0);
+      }
+   }
    if (ol->iface->vertex_geom && (desc->delta_x != desc->sent_dx
             || desc->delta_y != desc->sent_dy
             || (m && m->duration_ms && scale != m->sent_scale)))
@@ -7181,6 +7210,8 @@ static void input_overlay_set_vertex_geom(input_overlay_t *ol)
                (desc[-1].flags & OVERLAY_DESC_HAS_IMAGE))
             ol->iface->set_tint(ol->iface_data, desc[-1].image_index,
                   overlay_v2_track_tint(0));
+         if (desc->shaft && desc->image_index)
+            ol->iface->vertex_geom(ol->iface_data, desc->image_index-1, 0, 0, 0, 0);
          if (ol->active->motions && ol->active->motions[i].fixed_rim)
             ol->iface->vertex_geom(ol->iface_data, desc->image_index - 1,
                   desc->mod_x, desc->mod_y, desc->mod_w, desc->mod_h);
