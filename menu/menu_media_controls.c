@@ -79,19 +79,13 @@ bool menu_media_copy_thumbnail(menu_media_controls_t *media, const struct textur
 }
 #endif
 
-/* Single menu writer and video reader. Each owns one slot and exchanges
- * it with the middle slot. Only the writer sets the pending bit, so a
- * newer mode can supersede an unread one without touching the reader. */
-#define MENU_MEDIA_MODE_PENDING 4
 struct menu_media_mode
 {
    unsigned dims;
    float hz;
 };
 static struct menu_media_mode menu_media_modes[3];
-static retro_atomic_int_t menu_media_middle;
-static unsigned menu_media_writer = 1;
-static unsigned menu_media_reader = 2;
+static gfx_media_slots_t menu_media_slots;
 static menu_media_controls_t *menu_media_display_owner;
 static const void *menu_media_display_identity;
 static struct menu_media_mode menu_media_source;
@@ -99,14 +93,14 @@ static unsigned menu_media_num, menu_media_den;
 
 static void menu_media_set_mode(unsigned dims, float hz)
 {
-   unsigned slot = menu_media_writer;
+   unsigned slot;
    if (dims == menu_media_source.dims && hz == menu_media_source.hz)
       return;
    menu_media_source.dims = dims;
    menu_media_source.hz   = hz;
+   slot = gfx_media_write_slot(&menu_media_slots);
    menu_media_modes[slot] = menu_media_source;
-   menu_media_writer = retro_atomic_exchange_int(&menu_media_middle,
-         (int)slot | MENU_MEDIA_MODE_PENDING) & ~MENU_MEDIA_MODE_PENDING;
+   gfx_media_publish_slot(&menu_media_slots, slot);
 }
 
 static void menu_media_display_publish(menu_media_controls_t *media, bool clear)
@@ -161,10 +155,8 @@ static void menu_media_display_publish(menu_media_controls_t *media, bool clear)
 bool menu_media_controls_display(unsigned *dims, float *hz)
 {
    const struct menu_media_mode *mode;
-   if (retro_atomic_load_acquire_int(&menu_media_middle) & MENU_MEDIA_MODE_PENDING)
-      menu_media_reader = retro_atomic_exchange_int(&menu_media_middle,
-            (int)menu_media_reader) & ~MENU_MEDIA_MODE_PENDING;
-   mode = &menu_media_modes[menu_media_reader];
+   gfx_media_receive_slot(&menu_media_slots);
+   mode = &menu_media_modes[gfx_media_read_slot(&menu_media_slots)];
    if (dims) *dims = mode->dims;
    if (hz) *hz = mode->hz;
    return mode->dims != 0;

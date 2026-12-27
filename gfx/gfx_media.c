@@ -1142,12 +1142,10 @@ void gfx_media_controls_thumbnail_target(gfx_thumbnail_t *thumbnail, gfx_media_t
 
 void gfx_media_controls_publish(const gfx_media_controls_t *c, gfx_media_mailbox_t *m)
 {
-   unsigned slot, i;
+   unsigned slot;
    gfx_media_view_t *v;
    if (!m) return;
-   for (slot = 0; slot < 3; slot++)
-      if (retro_atomic_cas_int(&m->states[slot], 0, 1)) break;
-   if (slot == 3) return;
+   slot = gfx_media_write_slot(&m->slots);
    v = &m->views[slot];
    memset(v, 0, sizeof(*v));
    v->timeline_hover_x = -1;
@@ -1208,23 +1206,15 @@ void gfx_media_controls_publish(const gfx_media_controls_t *c, gfx_media_mailbox
       v->row_focus = c->row_focus;
       v->dragging = c->dragging;
    }
-   for (i = 0; i < 3; i++)
-      if (i != slot) retro_atomic_cas_int(&m->states[i], 2, 0);
-   retro_atomic_store_release_int(&m->states[slot], 2);
+   gfx_media_publish_slot(&m->slots, slot);
 }
 
 bool gfx_media_controls_consume(gfx_media_mailbox_t *m, gfx_media_view_t *out)
 {
-   unsigned i;
-   if (!m || !out) return false;
-   for (i = 0; i < 3; i++)
-      if (retro_atomic_cas_int(&m->states[i], 2, 3))
-      {
-         *out = m->views[i];
-         retro_atomic_store_release_int(&m->states[i], 0);
-         return true;
-      }
-   return false;
+   if (!m || !out || !gfx_media_receive_slot(&m->slots))
+      return false;
+   *out = m->views[gfx_media_read_slot(&m->slots)];
+   return true;
 }
 #endif
 

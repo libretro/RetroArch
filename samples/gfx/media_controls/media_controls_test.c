@@ -1069,14 +1069,17 @@ static void mailbox_reader(void *user)
 {
    mailbox_test_t *t = (mailbox_test_t*)user;
    gfx_media_view_t v;
+   int64_t previous = 0;
    do
    {
       if (gfx_media_controls_consume(&t->mailbox, &v))
       {
-         if (v.playback.duration_us != v.playback.position_us + 12345
+         if (v.playback.position_us <= previous
+               || v.playback.duration_us != v.playback.position_us + 12345
                || v.drag_us != v.playback.position_us + 17
                || v.layout.panel.x != (int)v.playback.position_us)
             retro_atomic_store_release_int(&t->bad, 1);
+         previous = v.playback.position_us;
          retro_atomic_fetch_add_int(&t->seen, 1);
       }
    } while (!retro_atomic_load_acquire_int(&t->done));
@@ -1104,6 +1107,25 @@ static void mailbox_races(void)
    sthread_join(thread);
    CHECK(!retro_atomic_load_acquire_int(&t->bad));
    CHECK(retro_atomic_load_acquire_int(&t->seen) > 0);
+   {
+      gfx_media_view_t view;
+      const gfx_media_view_t *held;
+      c.playback.position_us = 50001;
+      gfx_media_controls_publish(&c, &t->mailbox);
+      CHECK(gfx_media_controls_consume(&t->mailbox, &view));
+      held = &t->mailbox.views[gfx_media_read_slot(&t->mailbox.slots)];
+      CHECK(!gfx_media_controls_consume(&t->mailbox, &view));
+      for (i = 50002; i <= 50100; i++)
+      {
+         c.playback.position_us = i;
+         gfx_media_controls_publish(&c, &t->mailbox);
+         CHECK(held->playback.position_us == 50001);
+      }
+      CHECK(gfx_media_controls_consume(&t->mailbox, &view));
+      CHECK(view.playback.position_us == 50100);
+      CHECK(!gfx_media_controls_consume(&t->mailbox, &view));
+      CHECK(view.playback.position_us == 50100);
+   }
    free(t);
 }
 #endif
