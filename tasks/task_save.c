@@ -147,61 +147,93 @@ struct ram_save_state_buf
 
 struct sram_block
 {
-   void *data;
+   union
+   {
+      void *heap;
+      uint8_t bytes[16]; /* small regions such as the RTC */
+   } data;
    size_t size;
    unsigned type;
    unsigned console;
 };
 
-/* Keep private bytes across unserialize, which may replace core memory. */
-static struct sram_block *content_backup_sram(size_t *num_blocks)
+struct sram_backup
 {
+   struct sram_block local[2];
    struct sram_block *blocks;
+   size_t used;
+};
+
+/* Copy each region before the next core call. Unserialize can replace
+ * the memory, so keep only the console and type for the return trip. */
+static void content_backup_sram(struct sram_backup *backup)
+{
    unsigned console;
-   size_t count = 0, used = 0;
+   size_t count = 0;
+   backup->blocks = backup->local;
+   backup->used   = 0;
    if (!savefile_count_console(0) || !config_get_ptr()->bools.block_sram_overwrite)
-      return NULL;
+      return;
 
    RARCH_LOG("[SRAM] %s.\n", msg_hash_to_str(MSG_BLOCKING_SRAM_OVERWRITE));
    for (console = 0; console < RUNLOOP_CONSOLES; console++)
-      count += savefile_count_console(console);
-   if (!(blocks = (struct sram_block*)calloc(count, sizeof(*blocks))))
-      return NULL;
+   {
+      size_t n = savefile_count_console(console);
+      if (n > (size_t)-1 / sizeof(struct sram_block) - count)
+         return;
+      count += n;
+   }
+   if (count > ARRAY_SIZE(backup->local))
+   {
+      backup->blocks = (struct sram_block*)malloc(count * sizeof(struct sram_block));
+      if (!backup->blocks)
+         return;
+   }
    for (console = 0; console < RUNLOOP_CONSOLES; console++)
    {
       size_t i, n = savefile_count_console(console);
-      for (i = 0; i < n; i++)
+      for (i = 0; i < n && backup->used < count; i++)
       {
+         struct sram_block *block = &backup->blocks[backup->used];
          retro_ctx_memory_info_t mem = {0};
          mem.id = savefile_memory_type(console, i);
          core_get_memory_console(console, &mem);
-         if (mem.data && mem.size && (blocks[used].data = malloc(mem.size)))
+         if (!mem.data || !mem.size)
+            continue;
+         if (mem.size <= sizeof(block->data.bytes))
+            memcpy(block->data.bytes, mem.data, mem.size);
+         else
          {
-            memcpy(blocks[used].data, mem.data, mem.size);
-            blocks[used].type    = mem.id;
-            blocks[used].console = console;
-            blocks[used].size    = mem.size;
-            used++;
+            if (!(block->data.heap = malloc(mem.size)))
+               continue;
+            memcpy(block->data.heap, mem.data, mem.size);
          }
+         block->type    = mem.id;
+         block->console = console;
+         block->size    = mem.size;
+         backup->used++;
       }
    }
-   *num_blocks = used;
-   return blocks;
 }
 
-static void content_restore_sram(struct sram_block *blocks, size_t count)
+static void content_restore_sram(struct sram_backup *backup)
 {
    size_t i;
-   for (i = 0; i < count; i++)
+   for (i = 0; i < backup->used; i++)
    {
+      struct sram_block *block = &backup->blocks[i];
+      bool use_local = block->size <= sizeof(block->data.bytes);
       retro_ctx_memory_info_t mem = {0};
-      mem.id = blocks[i].type;
-      core_get_memory_console(blocks[i].console, &mem);
+      mem.id = block->type;
+      core_get_memory_console(block->console, &mem);
       if (mem.data)
-         memcpy(mem.data, blocks[i].data, MIN(mem.size, blocks[i].size));
-      free(blocks[i].data);
+         memcpy(mem.data, use_local ? (void*)block->data.bytes : block->data.heap,
+               MIN(mem.size, block->size));
+      if (!use_local)
+         free(block->data.heap);
    }
-   free(blocks);
+   if (backup->blocks != backup->local)
+      free(backup->blocks);
 }
 
 enum save_task_state_flags
@@ -251,7 +283,7 @@ typedef struct save_task_state
     * getter. The read stays a single benign per-tick poll of a
     * monotonic counter. */
    retro_task_callback_t done_cb; /* the caller's */
-   char path[PATH_MAX_LENGTH];
+   char *path; /* owned by the task, directly after this state */
 } save_task_state_t;
 
 typedef save_task_state_t load_task_data_t;
@@ -307,11 +339,22 @@ static save_task_state_t *state_tasks_pending;
 
 static void content_load_and_save_state_cb(retro_task_t *task,
       void *task_data, void *user_data, const char *error);
-static retro_task_t *state_task_new(void)
+static retro_task_t *state_task_new(const char *path)
 {
-   retro_task_t *task = task_init_with_state(sizeof(save_task_state_t));
-   if (task)
-      memset(task->state, 0, sizeof(save_task_state_t));
+   save_task_state_t *state;
+   size_t len = strlen(path);
+   retro_task_t *task;
+
+   if (len >= PATH_MAX_LENGTH)
+      len = PATH_MAX_LENGTH - 1;
+   task = task_init_with_state(sizeof(*state) + len + 1);
+   if (!task)
+      return NULL;
+   state = (save_task_state_t*)task->state;
+   memset(state, 0, sizeof(*state));
+   state->path = (char*)(state + 1);
+   memcpy(state->path, path, len);
+   state->path[len] = '\0';
    return task;
 }
 
@@ -536,11 +579,10 @@ bool content_undo_load_state(void)
    bool ret                  = false;
    bool captured             = false;
    bool ramped               = false;
-   size_t num_blocks       = 0;
    void *restore_data        = NULL;
    size_t restore_size       = 0;
    size_t restore_cap        = 0;
-   struct sram_block *blocks = NULL;
+   struct sram_backup backup;
 
    /* The undo buffer holds a state this core produced during this
     * session - its existence outranks (possibly stale) metadata. */
@@ -558,7 +600,7 @@ bool content_undo_load_state(void)
          (unsigned)undo_load_buf.size,
          msg_hash_to_str(MSG_BYTES));
 
-   blocks = content_backup_sram(&num_blocks);
+   content_backup_sram(&backup);
 
    /* The state about to be restored lives in undo_load_buf, and the
     * capture below overwrites undo_load_buf - so the bytes being
@@ -611,7 +653,7 @@ bool content_undo_load_state(void)
       undo_load_buf.capacity = restore_cap;
    }
 
-   content_restore_sram(blocks, num_blocks);
+   content_restore_sram(&backup);
 
    if (!ret)
    {
@@ -1362,14 +1404,13 @@ static void task_save_handler(retro_task_t *task)
  **/
 static bool task_push_undo_save_state(const char *path, void *data, size_t len)
 {
-   retro_task_t *task = state_task_new();
+   retro_task_t *task = state_task_new(path);
 
    if (task)
    {
       save_task_state_t *state = (save_task_state_t*)task->state;
       settings_t *settings  = config_get_ptr();
 
-      strlcpy(state->path, path, sizeof(state->path));
       state->data           = data;
       state->size           = len;
       state->flags         |= SAVE_TASK_FLAG_UNDO_SAVE;
@@ -1951,9 +1992,8 @@ static void content_load_state_apply(retro_task_t *task,
    bool ret;
    load_task_data_t *load_data = (load_task_data_t*)task_data;
    ssize_t _len;
-   size_t num_blocks         = 0;
    void *buf;
-   struct sram_block *blocks   = NULL;
+   struct sram_backup backup;
 
    /* The state is applied below; the load is no longer pending
     * whichever way this callback exits. */
@@ -1998,7 +2038,7 @@ static void content_load_state_apply(retro_task_t *task,
       return;
    }
 
-   blocks = content_backup_sram(&num_blocks);
+   content_backup_sram(&backup);
 
    /* A state load is a discontinuity in the game's own audio, and the work
     * below blocks this thread long enough for the device to run dry. End the
@@ -2015,7 +2055,7 @@ static void content_load_state_apply(retro_task_t *task,
       audio_driver_jump_fade_end(ramped);
    }
 
-   content_restore_sram(blocks, num_blocks);
+   content_restore_sram(&backup);
 
    if (!ret)
       goto error;
@@ -2150,7 +2190,7 @@ static bool task_push_save_state(const char *path, void *data, size_t len,
       retro_task_callback_t cb, void *user_data)
 {
    settings_t     *settings        = config_get_ptr();
-   retro_task_t *task = state_task_new();
+   retro_task_t *task = state_task_new(path);
    save_task_state_t *state;
 
    if (!task)
@@ -2160,7 +2200,6 @@ static bool task_push_save_state(const char *path, void *data, size_t len,
    }
    state = (save_task_state_t*)task->state;
 
-   strlcpy(state->path, path, sizeof(state->path));
    state->data                   = data;
    state->size                   = len;
 #if defined(HAVE_BSV_MOVIE) || defined(HAVE_CHEEVOS)
@@ -2280,11 +2319,10 @@ static bool task_push_load_and_save_state(const char *path, void *data,
    settings_t        *settings    = config_get_ptr();
    save_task_state_t *state;
 
-   if (!(task = state_task_new()))
+   if (!(task = state_task_new(path)))
       goto error;
    state = (save_task_state_t*)task->state;
 
-   strlcpy(state->path, path, sizeof(state->path));
    if (load_to_backup_buffer)
       state->flags             |= SAVE_TASK_FLAG_LOAD_TO_BACKUP_BUFF;
    state->undo_size             = len;
@@ -2657,11 +2695,10 @@ bool content_load_state_notify(const char *path,
       goto error;
    }
 
-   if (!(task = state_task_new()))
+   if (!(task = state_task_new(path)))
       goto error;
    state = (save_task_state_t*)task->state;
 
-   strlcpy(state->path, path, sizeof(state->path));
    if (load_to_backup_buffer)
       state->flags             |= SAVE_TASK_FLAG_LOAD_TO_BACKUP_BUFF;
    if (autoload)
@@ -2825,8 +2862,7 @@ bool content_load_state_from_ram(void)
 {
    bool ret                  = false;
    bool ramped               = false;
-   size_t num_blocks         = 0;
-   struct sram_block *blocks = NULL;
+   struct sram_backup backup;
 
    if (!core_info_current_supports_savestate())
    {
@@ -2843,7 +2879,7 @@ bool content_load_state_from_ram(void)
          (unsigned)ram_buf.state_buf.size,
          msg_hash_to_str(MSG_BYTES));
 
-   blocks = content_backup_sram(&num_blocks);
+   content_backup_sram(&backup);
 
    /* Same discontinuity as a load from disk, so the same bracket. See
     * audio_driver_jump_fade_begin(). */
@@ -2856,7 +2892,7 @@ bool content_load_state_from_ram(void)
 
    audio_driver_jump_fade_end(ramped);
 
-   content_restore_sram(blocks, num_blocks);
+   content_restore_sram(&backup);
 
    if (!ret)
    {

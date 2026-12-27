@@ -75,6 +75,7 @@ CFLAGS  += -Wall -std=gnu99 -g1 -O1 \
 # kernel hands back the same region on the next request.
 # --wrap=calloc so a lane can fail the allocations a finishing task
 # would make, to show the notified caller is told regardless.
+LDFLAGS += -Wl,--wrap=task_init_with_state
 LDFLAGS += -Wl,--wrap=malloc -Wl,--wrap=calloc -lpthread -lm
 
 # Extra flags for the caller; CFLAGS= on the command line would replace

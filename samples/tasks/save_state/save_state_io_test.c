@@ -232,15 +232,29 @@ static int alloc_count_on = 0;
 /* Refuse the combined task and path-carrying state allocation once. */
 static int alloc_fail_at_push = 0;
 
+static size_t refused_state_size;
+static bool count_sram_allocs;
+static unsigned sram_allocs;
+
+extern retro_task_t *__real_task_init_with_state(size_t size);
+
+retro_task_t *__wrap_task_init_with_state(size_t size)
+{
+   if (alloc_fail_at_push)
+   {
+      alloc_fail_at_push = 0;
+      refused_state_size = size;
+      return NULL;
+   }
+   return __real_task_init_with_state(size);
+}
+
 extern void *__real_malloc(size_t n);
 
 void *__wrap_malloc(size_t n)
 {
-   if (alloc_fail_at_push && n >= sizeof(retro_task_t) + PATH_MAX_LENGTH)
-   {
-      alloc_fail_at_push = 0;
-      return NULL;
-   }
+   if (count_sram_allocs)
+      sram_allocs++;
    if (alloc_count_on && n >= BIG_ALLOC_BYTES)
       big_allocs++;
    return __real_malloc(n);
@@ -264,6 +278,8 @@ extern void *__real_calloc(size_t n, size_t size);
 
 void *__wrap_calloc(size_t n, size_t size)
 {
+   if (count_sram_allocs)
+      sram_allocs++;
    if (calloc_fail_big && size && n >= PATH_MAX_LENGTH / size)
       return NULL;
    return __real_calloc(n, size);
@@ -290,6 +306,8 @@ bool core_serialize(retro_ctx_serialize_info_t *info)
 /* A state load can replace both the address and the size of SRAM. */
 static bool sram_fixture;
 static unsigned sram_bank;
+static bool extra_region;
+static uint8_t large_region[2][8192];
 static uint8_t sram_bytes[2][2][8];
 
 bool core_unserialize(retro_ctx_serialize_info_t *info)
@@ -349,6 +367,12 @@ bool core_get_memory_console(unsigned console,
    {
       info->data = sram_bytes[sram_bank][console];
       info->size = sram_bank ? 4 : 8;
+      return true;
+   }
+   if (extra_region && !console && info->id == 18)
+   {
+      info->data = large_region[sram_bank];
+      info->size = sizeof(large_region[0]);
       return true;
    }
    return core_get_memory(info);
@@ -421,12 +445,13 @@ video_driver_state_t *video_state_get_ptr(void) { return &stub_video; }
 bool video_driver_cached_frame_is_hw_render(void) { return false; }
 size_t savefile_count_console(unsigned console)
 {
+   if (extra_region && !console)
+      return 2;
    return sram_fixture && console < 2 ? 1 : 0;
 }
 unsigned savefile_memory_type(unsigned console, size_t index)
 {
-   (void)index;
-   return 16 + console;
+   return index ? 18 : 16 + console;
 }
 bool audio_driver_jump_fade_begin(void) { return false; }
 void audio_driver_jump_fade_end(bool ramped) { (void)ramped; }
@@ -1671,6 +1696,8 @@ static void test_queued_conversion_failure(void)
    drain_states(false);
    okf(told_calls == 1 && told_error && !alloc_fail_at_push,
          "conversion: the failed transition reports once and clears the injection");
+   okf(refused_state_size < PATH_MAX_LENGTH,
+         "a short state task stores only its actual path");
    okf(!content_state_file_in_use(fixture.path),
          "conversion: the failed transition releases ownership");
    memset(core_mem, 0x88, core_len);
@@ -1918,10 +1945,28 @@ static void test_ram_load_keeps_sram(void)
    memset(sram_bytes[0][1], 0x22, 8);
    memset(sram_bytes[1], 0x33, sizeof(sram_bytes[1]));
    stub_settings.bools.block_sram_overwrite = true;
+   /* Exclude the independent undo snapshot from the allocation count. */
+   set_save_state_disable_undo(true);
+   sram_allocs = 0;
+   count_sram_allocs = true;
    okf(content_load_state_from_ram() && sram_bank == 1
          && !memcmp(sram_bytes[1][0], "\x11\x11\x11\x11\x33\x33\x33\x33", 8)
          && !memcmp(sram_bytes[1][1], "\x22\x22\x22\x22\x33\x33\x33\x33", 8),
          "RAM, SRAM kept: the load leaves each console's SRAM as it was");
+   count_sram_allocs = false;
+   set_save_state_disable_undo(false);
+   okf(!sram_allocs, "two small SRAM regions need no heap storage");
+
+   sram_bank = 0;
+   extra_region = true;
+   memset(large_region[0], 0x59, sizeof(large_region[0]));
+   memset(large_region[1], 0, sizeof(large_region[1]));
+   memset(sram_bytes[1], 0, sizeof(sram_bytes[1]));
+   okf(content_load_state_from_ram() && sram_bank == 1
+         && !memcmp(large_region[0], large_region[1], sizeof(large_region[0]))
+         && sram_bytes[1][0][0] == 0x11 && sram_bytes[1][1][0] == 0x22,
+         "three SRAM regions restore both heap and inline bytes");
+   extra_region = false;
    sram_fixture = false;
    content_reset_savestate_backups();
 }
