@@ -1686,9 +1686,10 @@ static bool task_cloud_sync_hash_current(task_cloud_sync_state_t *sync_state,
 /* Returns false when the local file is still where it was, which leaves
  * the caller holding a file it must not replace or remove: non-destructive
  * mode promises a local copy of anything it displaces, and without the
- * backup there is nothing to fall back on. */
+ * backup there is nothing to fall back on. Where it is now is put in
+ * @kept, if not NULL, to be freed. */
 static bool task_cloud_sync_backup_file(struct cloud_file *file,
-      const char *dir_core_assets)
+      const char *dir_core_assets, char **kept)
 {
    struct tm   tm_;
    size_t      len;
@@ -1746,8 +1747,29 @@ static bool task_cloud_sync_backup_file(struct cloud_file *file,
    else
       ok = true;
 
-   free(new_dir);
+   if (ok && kept)
+   {
+      memmove(new_dir, new_path, strlen(new_path) + 1);
+      *kept = new_dir;
+   }
+   else
+      free(new_dir);
    return ok;
+}
+
+/* Puts the backup @kept back at @path, as what was to take its place did
+ * not: no game is to find its save gone until the next sync. */
+static void task_cloud_sync_restore_file(const char *kept, const char *path)
+{
+   if (filestream_rename(kept, path) == 0)
+      return;
+   if (filestream_copy(kept, path) == 0)
+      filestream_delete(kept);
+   else
+   {
+      filestream_delete(path);
+      RARCH_ERR(CSPFX "Could not put \"%s\" back, it is in \"%s\".\n", path, kept);
+   }
 }
 
 /**
@@ -1849,6 +1871,7 @@ static bool task_cloud_sync_fetch_commit(
    task_cloud_sync_state_t *sync_state = fetch_state->sync_state;
    const char *server_hash = CS_FILE_HASH(fetch_state->server_file);
    const char *tmp         = fetch_state->fetching;
+   char       *kept        = NULL;
 
    if (content_savefile_is_live(fetch_state->local))
    {
@@ -1862,7 +1885,7 @@ static bool task_cloud_sync_fetch_commit(
       struct cloud_file local_file = {0};
       local_file.key  = (char*)key;
       local_file.path = fetch_state->local;
-      if (!task_cloud_sync_backup_file(&local_file, sync_state->dir_core_assets))
+      if (!task_cloud_sync_backup_file(&local_file, sync_state->dir_core_assets, &kept))
       {
          filestream_delete(tmp);
          task_cloud_sync_carry_manifests_forward(sync_state, key, server_hash);
@@ -1874,7 +1897,10 @@ static bool task_cloud_sync_fetch_commit(
    {
       RARCH_WARN(CSPFX "Could not move the download of \"%s\" into place.\n", key);
       filestream_delete(tmp);
-      /* Backed up and so gone, it must not look deleted by the player */
+      if (kept)
+         task_cloud_sync_restore_file(kept, fetch_state->local);
+      free(kept);
+      /* Where it is gone, it must not look deleted by the player */
       if (path_is_valid(fetch_state->local))
          task_cloud_sync_keep_records(sync_state, key);
       else
@@ -1882,6 +1908,7 @@ static bool task_cloud_sync_fetch_commit(
       sync_state->failures = true;
       return false;
    }
+   free(kept);
    return true;
 }
 
@@ -2666,7 +2693,7 @@ static bool task_cloud_sync_delete_current_file(task_cloud_sync_state_t *sync_st
 
    if (cloud_sync_destructive
          ? (filestream_delete(item->path) != 0)
-         : !task_cloud_sync_backup_file(item, sync_state->dir_core_assets))
+         : !task_cloud_sync_backup_file(item, sync_state->dir_core_assets, NULL))
    {
       RARCH_ERR(CSPFX "Keeping \"%s\", the local file could not be removed.\n",
             CS_FILE_KEY(item));
@@ -3385,11 +3412,10 @@ static RFILE *task_cloud_sync_write_updated_manifest(cloud_manifest_t *manifest,
 
    rjsonwriter_raw(writer, "\n]\n", 3);
 
-   /* rjsonwriter_free() performs the final flush, so its result is what
-    * says whether the manifest was written completely.  Without it a
-    * short write - a full disk, an I/O error - was reported as a
-    * successful manifest, and the caller went on to upload it. */
-   if (!rjsonwriter_free(writer))
+   /* What the writer has left goes to the stream, and what that has to
+    * the file: only then has a full disk said so, and an incomplete
+    * manifest is neither to be uploaded nor to replace another. */
+   if (!rjsonwriter_free(writer) || filestream_flush(file) != 0)
    {
       RARCH_ERR(CSPFX "Failed to write \"%s\".\n", path);
       filestream_close(file);
@@ -3451,8 +3477,8 @@ static void task_cloud_sync_commit_local_manifest(task_cloud_sync_state_t *sync_
    if ((file = task_cloud_sync_write_updated_manifest(
                sync_state->updated_local_manifest, tmp_path)))
    {
-      filestream_close(file);
-      if (filestream_rename(tmp_path, manifest_path) == 0)
+      if (     filestream_close(file) == 0
+            && filestream_rename(tmp_path, manifest_path) == 0)
       {
          task_cloud_sync_journal_settle(sync_state);
          free(manifest_path);

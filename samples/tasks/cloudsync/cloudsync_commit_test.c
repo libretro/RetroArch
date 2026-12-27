@@ -39,10 +39,15 @@ static char *test_strdup(const char *s)
 /* Whether a rename into the backup directory fails as one across
  * volumes does, or out of a SAF tree on Android. */
 static int across_volumes;
+/* Whether a download cannot be moved into place */
+static bool no_swap;
 #include <streams/file_stream.h>
 static int test_rename(const char *old_path, const char *new_path)
 {
-   if (across_volumes && strstr(new_path, "cloud_backups"))
+   if (across_volumes && (strstr(new_path, "cloud_backups")
+            || strstr(old_path, "cloud_backups")))
+      return -1;
+   if (no_swap && strstr(old_path, ".rafetching"))
       return -1;
    return filestream_rename(old_path, new_path);
 }
@@ -74,11 +79,21 @@ static int64_t test_read(RFILE *f, void *s, int64_t len)
 {
    return f == no_read_file ? -1 : filestream_read(f, s, len);
 }
+/* A file that what is written to it does not fit, as its flush or only its
+ * close finds */
+static const char *no_flush, *no_close;
+static int test_flush(RFILE *f)
+{
+   const char *path = filestream_get_path(f);
+   return no_flush && path && strstr(path, no_flush) ? -1 : filestream_flush(f);
+}
 static int test_close(RFILE *f)
 {
+   const char *path = filestream_get_path(f);
+   bool        fails = no_close && path && strstr(path, no_close);
    if (f == no_read_file)
       no_read_file = NULL;
-   return filestream_close(f);
+   return filestream_close(f) != 0 || fails ? -1 : 0;
 }
 
 #include <compat/strl.h>
@@ -93,6 +108,7 @@ static int test_close(RFILE *f)
 #define filestream_view test_view
 #define filestream_read test_read
 #define filestream_close test_close
+#define filestream_flush test_flush
 #define filestream_rename test_rename
 #include "../../../tasks/task_cloudsync.c"
 #undef filestream_rename
@@ -105,6 +121,7 @@ static int test_close(RFILE *f)
 #undef filestream_view
 #undef filestream_read
 #undef filestream_close
+#undef filestream_flush
 
 static const char *directory = "cloudsync_commit_test_files";
 static char local_path[128], fetching_path[160];
@@ -392,8 +409,8 @@ static void lane(bool threaded, bool deletion, bool owned, bool destructive)
    struct tcs_root root = { "saves", NULL };
    retired = 0;
    live = 0;
-   expect_old = owned;
-   expect_failure = 0;
+   expect_old = owned || no_swap;
+   expect_failure = no_swap;
    retro_atomic_store_relaxed_int(&off_main, 0);
    retro_atomic_store_relaxed_int(&ownership_checks, 0);
    CHECK(filestream_write_file(local_path, "old", 3));
@@ -1383,6 +1400,46 @@ static bool no_fetching_left(void)
    return ok;
 }
 
+/* A local manifest there is no room for does not take the place of the one
+ * there is, nor is a server's sent */
+static void full_disk_lanes(void)
+{
+   static const struct entry rows[] = { { "saves/a.srm", ONE }, { NULL, NULL } };
+   static const char was[]          = "[{\"path\":\"saves/b.srm\",\"hash\":\"" TWO "\"}]";
+   char                      path[160], tmp[168];
+   unsigned                  i;
+
+   snprintf(path, sizeof(path), "%s/manifest.local", directory);
+   snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+   for (i = 0; i < 3; i++)
+   {
+      char                    *text = NULL;
+      int64_t                  len  = 0;
+      RFILE                   *f;
+      task_cloud_sync_state_t *st   = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
+      strlcpy(st->dir_core_assets, directory, sizeof(st->dir_core_assets));
+      st->updated_local_manifest = manifest_of(rows);
+      CHECK(filestream_write_file(path, was, strlen(was)));
+      no_flush = i == 1 ? "manifest." : NULL;
+      no_close = i == 2 ? "manifest." : NULL;
+      task_cloud_sync_commit_local_manifest(st);
+      CHECK(st->failures == (i > 0));
+      CHECK(filestream_read_file(path, (void**)&text, &len) && text
+            && (i ? !strcmp(text, was) : strstr(text, ONE) != NULL));
+      CHECK(!path_is_valid(tmp));
+      free(text);
+      f = task_cloud_sync_write_updated_manifest(st->updated_local_manifest, tmp);
+      CHECK((f != NULL) == (i != 1));
+      no_flush = no_close = NULL;
+      if (f)
+         filestream_close(f);
+      filestream_delete(tmp);
+      filestream_delete(path);
+      cloud_manifest_free(st->updated_local_manifest);
+      free(st);
+   }
+}
+
 /* Whichever allocation of a sync fails: what it writes of a file is what
  * was there, or what it has done, with the version of that; and nothing at
  * all rather than less */
@@ -2172,7 +2229,7 @@ static void backup_names_lane(void)
       char text[4];
       snprintf(text, sizeof(text), "%03u", i);
       CHECK(filestream_write_file(local_path, text, 3));
-      made += task_cloud_sync_backup_file(&file, directory);
+      made += task_cloud_sync_backup_file(&file, directory, NULL);
       CHECK(!path_is_valid(local_path));
    }
    CHECK(made == 6);
@@ -2275,7 +2332,13 @@ int main(void)
       lane(t != 0, false, true, false);
       lane(t != 0, true, true, false);
       lane(t != 0, true, false, false);
+      /* The save is where it was, and in no backup */
+      no_swap = true;
+      lane(t != 0, false, false, false);
+      lane(t != 0, false, false, true);
       across_volumes = 1;
+      lane(t != 0, false, false, false);
+      no_swap = false;
       lane(t != 0, false, false, false);
       lane(t != 0, true, false, false);
       across_volumes = 0;
@@ -2287,6 +2350,7 @@ int main(void)
    diff_lanes();
    lineage_lanes();
    emptied_lanes();
+   full_disk_lanes();
    memory_lanes();
    unlisted_lanes();
    overlap_lanes();
