@@ -21,18 +21,16 @@ TARGET := save_state_io_test
 # unthreaded, so its tick-count assertions are unaffected: the pacing
 # protocol is identical either way and the locks only serialise it.
 #
-# HAVE_COMPRESSION stays undefined, so the plain intfstream path is
+# HAVE_COMPRESSION stays undefined, so the plain file path is
 # the one under test; the rzip path wraps the same handler loop.  RZIP=1
 # below is the build with it.
 REPO_ROOT         := ../../..
 LIBRETRO_COMM_DIR := $(REPO_ROOT)/libretro-common
 
-SOURCES := save_state_io_test.c \
-           $(REPO_ROOT)/tasks/task_save.c \
+SOURCES := $(REPO_ROOT)/tasks/task_save.c \
            $(LIBRETRO_COMM_DIR)/compat/compat_strl.c \
            $(LIBRETRO_COMM_DIR)/compat/compat_strldup.c \
            $(LIBRETRO_COMM_DIR)/compat/fopen_utf8.c \
-           $(LIBRETRO_COMM_DIR)/encodings/encoding_crc32.c \
            $(LIBRETRO_COMM_DIR)/encodings/encoding_utf.c \
            $(LIBRETRO_COMM_DIR)/file/file_path.c \
            $(LIBRETRO_COMM_DIR)/file/file_path_io.c \
@@ -42,8 +40,6 @@ SOURCES := save_state_io_test.c \
            $(LIBRETRO_COMM_DIR)/rthreads/retro_eventcount.c \
            $(LIBRETRO_COMM_DIR)/streams/file_stream.c \
            $(LIBRETRO_COMM_DIR)/string/rstrtod.c \
-           $(LIBRETRO_COMM_DIR)/streams/interface_stream.c \
-           $(LIBRETRO_COMM_DIR)/streams/memory_stream.c \
            $(LIBRETRO_COMM_DIR)/string/stdstring.c \
            $(LIBRETRO_COMM_DIR)/time/rtime.c \
            $(LIBRETRO_COMM_DIR)/vfs/vfs_implementation.c
@@ -54,7 +50,8 @@ SOURCES := save_state_io_test.c \
 ifeq ($(RZIP),1)
 TARGET        := save_state_io_test_rzip
 SAMPLE_OBJDIR := obj_rzip
-SOURCES += $(LIBRETRO_COMM_DIR)/streams/rzip_stream.c \
+SOURCES += $(LIBRETRO_COMM_DIR)/encodings/encoding_crc32.c \
+           $(LIBRETRO_COMM_DIR)/streams/rzip_stream.c \
            $(LIBRETRO_COMM_DIR)/streams/trans_stream.c \
            $(LIBRETRO_COMM_DIR)/streams/trans_stream_pipe.c \
            $(LIBRETRO_COMM_DIR)/streams/trans_stream_deflate.c \
@@ -83,7 +80,8 @@ LDFLAGS += -Wl,--wrap=malloc -Wl,--wrap=calloc -lpthread -lm
 # everything set above instead of adding to it.
 CFLAGS += $(EXTRA_CFLAGS)
 
-OBJS := $(call sample_objs,$(SOURCES:.c=.o))
+# The test stubs also depend on HAVE_COMPRESSION.
+OBJS := $(SAMPLE_OBJDIR)/save_state_io_test.o $(call sample_objs,$(SOURCES:.c=.o))
 
 ifneq ($(SANITIZER),)
    CFLAGS  := -fsanitize=$(SANITIZER) -fno-omit-frame-pointer $(CFLAGS)
@@ -91,9 +89,6 @@ ifneq ($(SANITIZER),)
 endif
 
 all: $(TARGET)
-
-%.o: %.c
-	$(CC) -c -o $@ $< $(CFLAGS)
 
 $(SAMPLE_OBJDIR)/%.o: $$(call sample_src,$$*).c
 	@mkdir -p $(@D)
@@ -104,7 +99,7 @@ $(TARGET): $(OBJS)
 
 # ASan and TSan are mutually exclusive, hence separate passes.  Leak
 # detection is strict: the handler owns the serialized buffer and the
-# intfstream, and the terminals this oracle drives (completed, failed
+# stream, and the terminals this oracle drives (completed, failed
 # serialize, failed open, short file) are exactly the ones where an
 # early return could drop either.
 sweep:

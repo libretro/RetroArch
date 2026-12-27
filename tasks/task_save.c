@@ -20,7 +20,6 @@
 #include <time.h>
 
 #include <compat/strl.h>
-#include <streams/interface_stream.h>
 #include <streams/file_stream.h>
 #include <streams/rzip_stream.h>
 #include <rthreads/rthreads.h>
@@ -73,7 +72,7 @@
   a tick may do.  Tying the two together caps the save/load task
   at SAVE_STATE_CHUNK * tick_rate == ~6MB/s no matter what the
   device can actually do: measured on NVMe, one 100KB
-  intfstream_write costs ~62us out of a 16667us frame, so 99.6%
+  write costs ~62us out of a 16667us frame, so 99.6%
   of every frame's budget sits idle and a 16MB state takes
   164 ticks (2.7s at 60Hz) to write.  The tick budget below is
   what bounds a tick now; the quantum only bounds how long the
@@ -251,10 +250,14 @@ enum save_task_state_flags
 typedef struct save_task_state
 {
    struct save_task_state *next;
-   intfstream_t *file;
+   RFILE *file;
+#ifdef HAVE_COMPRESSION
+   rzipstream_t *rzip;
+#endif
    void *data;
    void *undo_data;
-   /* A backup load's destination lent by the backup it replaces
+   /* An ordinary load can take the previous load's retired storage.
+    * A backup load's destination is lent by the backup it replaces
     * (spare_size bytes held, spare_capacity allocated); data takes it
     * when large enough, and one not taken goes back still holding
     * that backup */
@@ -362,13 +365,13 @@ static bool task_push_save_state(const char *path, void *data, size_t len,
       bool autosave, bool first, int slot,
       retro_task_callback_t cb, void *user_data);
 
-/* A lent backup allocation the load did not take is still that
- * backup: it goes back, unless a later one has arrived meanwhile. */
+/* Release unused load scratch. Only a backup task can hold a live
+ * undo file, which goes back unless a newer one arrived meanwhile. */
 static void state_task_return_spare(save_task_state_t *state)
 {
    if (!state->spare)
       return;
-   if (undo_save_buf.data)
+   if (!(state->flags & SAVE_TASK_FLAG_LOAD_TO_BACKUP_BUFF) || undo_save_buf.data)
       free(state->spare);
    else
    {
@@ -693,6 +696,43 @@ bool content_finish_tmp(const char *path, bool ok)
    return ret == 0;
 }
 
+/* Only one backend is open. An ordinary load uses the rzip reader
+ * even for a plain file, while an undo backup always reads raw bytes. */
+static bool state_file_opened(const save_task_state_t *state)
+{
+#ifdef HAVE_COMPRESSION
+   if (state->rzip)
+      return true;
+#endif
+   return state->file != NULL;
+}
+
+static int state_file_close(save_task_state_t *state)
+{
+   int ret;
+#ifdef HAVE_COMPRESSION
+   if (state->rzip)
+   {
+      ret = rzipstream_close(state->rzip);
+      state->rzip = NULL;
+      return ret;
+   }
+#endif
+   ret = filestream_close(state->file);
+   state->file = NULL;
+   return ret;
+}
+
+static int64_t state_file_write(save_task_state_t *state,
+      const void *data, size_t len)
+{
+#ifdef HAVE_COMPRESSION
+   if (state->rzip)
+      return rzipstream_write(state->rzip, data, len);
+#endif
+   return filestream_write(state->file, data, len);
+}
+
 /**
  * task_save_handler_finished:
  * @task : the task to finish
@@ -709,17 +749,15 @@ static void task_save_handler_finished(retro_task_t *task,
 
    /* NULL when the handler failed before the file was opened
     * (serialize failure, or the open itself). */
-   if (state->file)
+   if (state_file_opened(state))
    {
       /* rzip writes its last chunk at close, and a buffered write
        * reports a full disk there, so a failed close is a failed save
        * and the temporary file must not replace the old state. */
-      if (     intfstream_close(state->file) != 0
+      if (     state_file_close(state) != 0
             && !task_get_error(task))
          task_set_error(task, strdup(
                msg_hash_to_str(MSG_FAILED_TO_SAVE_STATE_TO)));
-      free(state->file);
-      state->file = NULL;
    }
 
    flg = task_get_flags(task);
@@ -1007,7 +1045,7 @@ static bool content_write_save_quantum(save_task_state_t *state, size_t len)
    if (pos < state->fe_replay_size)
    {
       n = MIN(len, state->fe_replay_size - pos);
-      if (intfstream_write(state->file, state->fe_replay + pos, n) != (int64_t)n)
+      if (state_file_write(state, state->fe_replay + pos, n) != (int64_t)n)
          return false;
       pos += n;
       len -= n;
@@ -1015,13 +1053,13 @@ static bool content_write_save_quantum(save_task_state_t *state, size_t len)
    if (len && pos < end)
    {
       n = MIN(len, end - pos);
-      if (intfstream_write(state->file,
+      if (state_file_write(state,
                (uint8_t*)state->data + (pos - state->fe_replay_size), n) != (int64_t)n)
          return false;
       pos += n;
       len -= n;
    }
-   return !len || intfstream_write(state->file,
+   return !len || state_file_write(state,
          state->fe_cheevos + (pos - end), len) == (int64_t)len;
 }
 
@@ -1220,7 +1258,7 @@ static void task_save_handler(retro_task_t *task)
       return;
    }
 
-   if (!state->file)
+   if (!state_file_opened(state))
    {
       char tmp_path[PATH_MAX_LENGTH];
 
@@ -1228,17 +1266,18 @@ static void task_save_handler(retro_task_t *task)
        * into place on success or deletes it on failure or cancel.
        * A path too long to take the suffix is refused rather than
        * written in place. */
-      if (!filestream_atomic_temp_name(tmp_path, sizeof(tmp_path), state->path))
-         state->file   = NULL;
-      else if (state->flags & SAVE_TASK_FLAG_COMPRESS_FILES)
-         state->file   = intfstream_open_rzip_file(
-               tmp_path, RETRO_VFS_FILE_ACCESS_WRITE);
-      else
-         state->file   = intfstream_open_file(
-               tmp_path, RETRO_VFS_FILE_ACCESS_WRITE,
-               RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
+      if (filestream_atomic_temp_name(tmp_path, sizeof(tmp_path), state->path))
+      {
+#ifdef HAVE_COMPRESSION
+         if (state->flags & SAVE_TASK_FLAG_COMPRESS_FILES)
+            state->rzip = rzipstream_open(tmp_path, RETRO_VFS_FILE_ACCESS_WRITE);
+         else
+#endif
+            state->file = filestream_open(tmp_path, RETRO_VFS_FILE_ACCESS_WRITE,
+                  RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
+      }
 
-      if (!state->file)
+      if (!state_file_opened(state))
       {
          /* This must fail the task, not bare-return: a task neither
           * errored nor finished is re-entered on the next tick and
@@ -1447,12 +1486,8 @@ static void task_load_handler_finished(retro_task_t *task,
 
    task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
 
-   if (state->file)
-   {
-      intfstream_close(state->file);
-      free(state->file);
-      state->file = NULL;
-   }
+   if (state_file_opened(state))
+      state_file_close(state);
 
    flg = task_get_flags(task);
 
@@ -1475,48 +1510,50 @@ static void task_load_handler(retro_task_t *task)
    ssize_t remaining, bytes_read;
    save_task_state_t *state = (save_task_state_t*)task->state;
 
-   if (!state->file)
+   if (!state_file_opened(state))
    {
-#if defined(HAVE_COMPRESSION)
-      /* The backup a save takes for undo is the file as it is, and an
-       * undo puts it back as it was: nothing to inflate now, nor to
-       * deflate again then */
-      if (state->flags & SAVE_TASK_FLAG_LOAD_TO_BACKUP_BUFF)
-         state->file = intfstream_open_file(state->path,
-               RETRO_VFS_FILE_ACCESS_READ,
-               RETRO_VFS_FILE_ACCESS_HINT_NONE);
-      /* Otherwise always use RZIP interface when reading state
-       * files - this will automatically handle uncompressed
-       * data */
+      int64_t size;
+      size_t capacity;
+#ifdef HAVE_COMPRESSION
+      if (!(state->flags & SAVE_TASK_FLAG_LOAD_TO_BACKUP_BUFF))
+      {
+         if (!(state->rzip = rzipstream_open(state->path, RETRO_VFS_FILE_ACCESS_READ)))
+            goto not_found;
+         size = rzipstream_get_size(state->rzip);
+      }
       else
-         state->file = intfstream_open_rzip_file(state->path,
-               RETRO_VFS_FILE_ACCESS_READ);
-      if (!state->file)
-         goto not_found;
-#else
-      if (!(state->file = intfstream_open_file(state->path,
-                  RETRO_VFS_FILE_ACCESS_READ,
-                  RETRO_VFS_FILE_ACCESS_HINT_NONE)))
-         goto not_found;
 #endif
-
-      if ((state->size = intfstream_get_size(state->file)) < 0)
+      {
+         if (!(state->file = filestream_open(state->path,
+                     RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE)))
+            goto not_found;
+         size = filestream_get_size(state->file);
+      }
+      if (size < 0 || (uint64_t)size > ((size_t)-1 >> 1))
          goto end;
 
-      /* A backup reads into the allocation of the one it replaces
-       * when that is large enough */
-      if (     state->spare
-            && state->spare_capacity >= (size_t)state->size + 1)
+      state->size = (ssize_t)size;
+      capacity = (size_t)size + 1;
+      if (state->spare && state->spare_capacity >= capacity)
       {
          state->data           = state->spare;
          state->capacity       = state->spare_capacity;
          state->spare          = NULL;
          state->spare_capacity = 0;
       }
-      else if ((state->data = malloc(state->size + 1)))
-         state->capacity = (size_t)state->size + 1;
       else
-         goto end;
+      {
+         /* A smaller backup still has to go back to the frame thread.
+          * Ordinary scratch has no live bytes to preserve. */
+         if (state->spare && !(state->flags & SAVE_TASK_FLAG_LOAD_TO_BACKUP_BUFF))
+         {
+            free(state->spare);
+            state->spare = NULL;
+         }
+         if (!(state->data = malloc(capacity)))
+            goto end;
+         state->capacity = capacity;
+      }
    }
 
 #ifdef HAVE_CHEEVOS
@@ -1527,18 +1564,23 @@ static void task_load_handler(retro_task_t *task)
    /* Same budgeted-quanta scheme as the save handler; see the comment
     * on SAVE_STATE_TICK_BUDGET_US. */
    {
+      ssize_t quantum = SAVE_STATE_CHUNK;
       retro_time_t deadline = cpu_features_get_time_usec()
          + SAVE_STATE_TICK_BUDGET_US;
+#ifdef HAVE_COMPRESSION
+      if (state->rzip && rzipstream_is_compressed(state->rzip))
+         quantum = SAVE_STATE_RZIP_READ_CHUNK;
+#endif
       do
       {
-         /* A compressed file in whole chunks, inflated straight
-          * into the state; what is read from the device is the
-          * compressed size */
-         remaining  = MIN(state->size - state->bytes_read,
-               intfstream_is_compressed(state->file)
-               ? SAVE_STATE_RZIP_READ_CHUNK : SAVE_STATE_CHUNK);
-         bytes_read = intfstream_read(state->file,
-               (uint8_t*)state->data + state->bytes_read, remaining);
+         uint8_t *dst = (uint8_t*)state->data + state->bytes_read;
+         remaining = MIN(state->size - state->bytes_read, quantum);
+#ifdef HAVE_COMPRESSION
+         if (state->rzip)
+            bytes_read = rzipstream_read(state->rzip, dst, remaining);
+         else
+#endif
+            bytes_read = filestream_read(state->file, dst, remaining);
          if (bytes_read != remaining)
             break;
          state->bytes_read += bytes_read;
@@ -2015,6 +2057,19 @@ static void content_load_state_apply(retro_task_t *task,
 
    if (load_data->done_cb)
       load_data->done_cb(task, load_data->path, user_data, NULL);
+   /* The caller can change the held queue in done_cb. Only hand off
+    * after it returns, before the next task is published to a worker. */
+   if (state_tasks_held_count && state_tasks_held[0]->handler == task_load_handler)
+   {
+      save_task_state_t *next = (save_task_state_t*)state_tasks_held[0]->state;
+      if (!(next->flags & SAVE_TASK_FLAG_LOAD_TO_BACKUP_BUFF) && !next->spare)
+      {
+         next->spare          = buf;
+         next->spare_capacity = load_data->capacity;
+         load_data->data      = NULL;
+         return;
+      }
+   }
    free(buf);
 
    return;
@@ -2366,10 +2421,11 @@ error:
 bool content_auto_save_state(const char *path)
 {
    size_t _len;
-   int _close_ret;
+   bool written;
+#if defined(HAVE_COMPRESSION) || defined(HAVE_SCREENSHOTS)
    settings_t *settings = config_get_ptr();
+#endif
    void *serial_data    = NULL;
-   intfstream_t *file   = NULL;
    char tmp_path[PATH_MAX_LENGTH];
 
    if (core_session_pending())
@@ -2395,35 +2451,27 @@ bool content_auto_save_state(const char *path)
       return false;
    }
 
-#if defined(HAVE_COMPRESSION)
+#ifdef HAVE_COMPRESSION
    if (settings->bools.savestate_file_compression)
-      file = intfstream_open_rzip_file(tmp_path, RETRO_VFS_FILE_ACCESS_WRITE);
+   {
+      rzipstream_t *file = rzipstream_open(tmp_path, RETRO_VFS_FILE_ACCESS_WRITE);
+      if (!file)
+      {
+         free(serial_data);
+         return false;
+      }
+      written = rzipstream_write(file, serial_data, _len) == (int64_t)_len;
+      if (rzipstream_close(file) != 0)
+         written = false;
+      if (!written)
+         filestream_delete(tmp_path);
+   }
    else
 #endif
-      file = intfstream_open_file(tmp_path, RETRO_VFS_FILE_ACCESS_WRITE,
-                                  RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
-
-   if (!file)
-   {
-      free(serial_data);
-      return false;
-   }
-
-   if (_len != (size_t)intfstream_write(file, serial_data, _len))
-   {
-      intfstream_close(file);
-      free(serial_data);
-      free(file);
-      filestream_delete(tmp_path);
-      return false;
-   }
-
-   /* A failed close (rzip's last chunk, a full disk) is a failed save. */
-   _close_ret = intfstream_close(file);
+      written = filestream_write_file_staged(tmp_path, serial_data, _len);
    free(serial_data);
-   free(file);
 
-   if (!content_finish_tmp(path, _close_ret == 0))
+   if (!written || !content_finish_tmp(path, true))
       return false;
 
 #ifdef HAVE_SCREENSHOTS

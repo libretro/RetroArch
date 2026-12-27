@@ -27,7 +27,7 @@
  * against a stub frontend.  The core, the settings and the clock are
  * the test's; everything on the I/O path - task_save_handler,
  * task_load_handler, the rastate writer and the rastate block walker,
- * intfstream, the VFS - is production code.
+ * file streams and the VFS - is production code.
  *
  * Why these properties
  * --------------------
@@ -83,7 +83,7 @@
  * What this test does NOT assert
  * ------------------------------
  * Little about compressed (rzip) states: HAVE_COMPRESSION is off for
- * the default binary, so the uncompressed intfstream path is the one
+ * the default binary, so the uncompressed file path is the one
  * under test.  The RZIP=1 build turns it on, runs every lane through
  * rzip with compression off, and adds the one that needs it (13).
  * Nothing about cheevos or replay blocks, which are compiled out.
@@ -180,13 +180,8 @@ retro_time_t cpu_features_get_time_usec(void)
 /* rzip sizes its chunk compressor's pool from this; the rest of
  * features_cpu.c is not linked, the clock above being the test's */
 unsigned cpu_features_get_core_amount(void) { return 2; }
-#endif
-
-/* The other half of not linking features_cpu.c.  intfstream_get_crc()
- * pulls in encoding_crc32.c, which dispatches on this; nothing on the
- * savestate path calls it, and reporting no features keeps the scalar
- * table path if anything ever does. */
 uint64_t cpu_features_get(void) { return 0; }
+#endif
 
 /* -----------------------------------------------------------------
  * Stub core
@@ -230,7 +225,7 @@ size_t core_serialize_size(void) { core_size_calls++; return core_len; }
 #define BIG_ALLOC_BYTES (64 * 1024)
 
 static int big_allocs     = 0;
-static int alloc_count_on = 0;
+static size_t alloc_count_min;
 /* Refuse the combined task and path-carrying state allocation once. */
 static int alloc_fail_at_push = 0;
 
@@ -257,18 +252,18 @@ void *__wrap_malloc(size_t n)
 {
    if (count_sram_allocs)
       sram_allocs++;
-   if (alloc_count_on && n >= BIG_ALLOC_BYTES)
+   if (alloc_count_min && n >= alloc_count_min)
       big_allocs++;
    return __real_malloc(n);
 }
 
-static void alloc_count_begin(void)
+static void alloc_count_begin(size_t minimum)
 {
-   big_allocs     = 0;
-   alloc_count_on = 1;
+   big_allocs      = 0;
+   alloc_count_min = minimum;
 }
 
-static void alloc_count_end(void) { alloc_count_on = 0; }
+static void alloc_count_end(void) { alloc_count_min = 0; }
 
 /* While set, every calloc() of a path-carrying size fails: what a
  * save or load task allocating its result when it finishes would ask
@@ -1186,7 +1181,7 @@ static void test_undo_snapshot_reuses(void)
    content_reset_savestate_backups();
    ser_dest_reset();
 
-   alloc_count_begin();
+   alloc_count_begin(BIG_ALLOC_BYTES);
    for (i = 0; i < 8; i++)
       if (content_save_state("RAM", false))
          taken++;
@@ -1341,7 +1336,7 @@ static void test_undo_allocates_nothing(void)
    memset(core_mem, 0x21, sz);
    content_undo_load_state();
 
-   alloc_count_begin();
+   alloc_count_begin(BIG_ALLOC_BYTES);
    for (i = 0; i < 6; i++)
       if (content_undo_load_state())
          undone++;
@@ -1710,6 +1705,60 @@ static void drain_states(bool threaded)
          "cycles: tasks and both pending counts drain");
 }
 
+/* The second load waits on the frame thread even if a worker has
+ * already finished the first. Its input can take the previous buffer
+ * after application. A larger state must replace it, and an open
+ * failure must never apply the bytes of a previous successful load. */
+static void test_load_handoff(bool threaded, bool compressed)
+{
+   const char *path = "sst_handoff.state";
+   const char *larger = "sst_handoff_extra.state";
+   const char *missing = "sst_handoff_missing.state";
+   struct cycle_result result = {0};
+   unsigned before;
+   int i;
+
+   frontend_reset();
+   content_reset_savestate_backups();
+   set_save_state_disable_undo(true);
+   filestream_delete(missing);
+   stub_settings.bools.savestate_file_compression = compressed;
+   core_fill(3 * TEST_SAVE_STATE_CHUNK + 17);
+   memset(core_mem, 0x37, core_len);
+   okf(content_auto_save_state(path), "handoff: wrote the automatic state");
+   achievements_len = 257;
+   memset(core_mem, 0x69, core_len);
+   okf(content_auto_save_state(larger), "handoff: wrote the larger state");
+   achievements_len = 0;
+   memset(core_mem, 0, core_len);
+   before = core0_unser;
+   /* Exclude smaller VFS and decompressor scratch allocations. */
+   alloc_count_begin(core_len);
+   for (i = 0; i < 4; i++)
+      okf(content_load_state_notify(i < 2 ? path : larger, false, false,
+               cycle_done, &result), "handoff: accepted queued load");
+   drain_states(threaded);
+   alloc_count_end();
+   okf(big_allocs == 2, "handoff: four loads allocate only twice, including growth");
+   okf(result.calls == 4 && !result.errors && core0_unser == before + 4
+         && core_mem[0] == 0x69 && core_mem[core_len - 1] == 0x69,
+         "handoff: all four loads applied in order");
+
+   okf(content_load_state_notify(larger, false, false, cycle_done, &result)
+         && content_load_state_notify(path, false, false, cycle_done, &result)
+         && content_load_state_notify(missing, false, false, cycle_done, &result),
+         "handoff: accepted a smaller state followed by a missing file");
+   drain_states(threaded);
+   okf(result.calls == 7 && result.errors == 1 && core0_unser == before + 6
+         && core_mem[0] == 0x37 && !content_undo_save_state(),
+         "handoff: stale bytes never reach the core or the undo slot");
+
+   set_save_state_disable_undo(false);
+   filestream_delete(path);
+   filestream_delete(larger);
+   content_reset_savestate_backups();
+}
+
 /* Compare the complete file with the contiguous foreground writer.
  * Cross both sides of the core in a single quantum and resume inside
  * each capture. Only the small core should need storage after push. */
@@ -1744,7 +1793,7 @@ static void test_background_blocks(bool compressed, bool threaded)
          drain_states(threaded);
       else
       {
-         alloc_count_begin();
+         alloc_count_begin(BIG_ALLOC_BYTES);
          ticks = pump(1000);
          alloc_count_end();
          okf(!big_allocs, "the worker never reallocates the captured payloads");
@@ -2153,7 +2202,7 @@ static void test_state_sized_once(void)
    set_save_state_disable_undo(true);
    taken           = 0;
    core_size_calls = 0;
-   alloc_count_begin();
+   alloc_count_begin(BIG_ALLOC_BYTES);
    for (i = 0; i < 8; i++)
    {
       memset(core_mem, 0x40 + i, core_len);
@@ -2299,7 +2348,7 @@ static void test_backup_ownership(bool threaded)
    memset(core_mem, 0x44, core_len);
    content_save_state(path, true);
    drain_states(threaded);
-   alloc_count_begin();
+   alloc_count_begin(BIG_ALLOC_BYTES);
    for (i = 0; i < 4; i++)
    {
       memset(core_mem, 0x50 + i, core_len);
@@ -2699,6 +2748,10 @@ static int run_default_lane(void)
    test_undo_save_restores_file(false);
 #endif
    test_backup_ownership(false);
+   test_load_handoff(false, false);
+#ifdef HAVE_COMPRESSION
+   test_load_handoff(false, true);
+#endif
    test_session_blocks();
 
    content_reset_savestate_backups();
@@ -2729,6 +2782,10 @@ static int run_threaded_lane(void)
    test_undo_save_restores_file(true);
 #endif
    test_backup_ownership(true);
+   test_load_handoff(true, false);
+#ifdef HAVE_COMPRESSION
+   test_load_handoff(true, true);
+#endif
 
    content_reset_savestate_backups();
    task_queue_deinit();
