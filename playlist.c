@@ -54,6 +54,15 @@
 #define WINDOWS_PATH_DELIMITER '\\'
 #define POSIX_PATH_DELIMITER '/'
 
+/* Keep cache construction's path buffer out of lookup callers' frames. */
+#if defined(__GNUC__) && (__GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 3))
+#define PLAYLIST_PATH_ID_NOINLINE __attribute__((noinline))
+#elif defined(_MSC_VER) && _MSC_VER >= 1300
+#define PLAYLIST_PATH_ID_NOINLINE __declspec(noinline)
+#else
+#define PLAYLIST_PATH_ID_NOINLINE
+#endif
+
 /* Holds all configuration parameters required
  * to repeat a manual content scan for a
  * previously manual-scan-generated playlist */
@@ -369,13 +378,21 @@ static playlist_path_id_t *playlist_path_id_retain(const playlist_path_id_t *pat
    return &storage->id;
 }
 
+/* A temporary member ID borrows the archive prefix of its real path. */
+static size_t playlist_path_archive_length(const char *path)
+{
+   const char *delim = path_get_archive_delim(path);
+   return delim ? (size_t)(delim - path) : strlen(path);
+}
+
 /* A copy of @src, its strings duplicated rather than resolved again. */
 static playlist_path_id_t *playlist_path_id_dup(const playlist_path_id_t *src)
 {
    size_t real_bytes = src->real_path ? strlen(src->real_path) + 1 : 0;
-   bool shared_archive = src->archive_path == src->real_path;
+   bool shared_archive = src->archive_path == src->real_path
+      && !src->is_in_archive;
    size_t archive_bytes = src->archive_path && !shared_archive
-      ? strlen(src->archive_path) + 1 : 0;
+      ? playlist_path_archive_length(src->archive_path) + 1 : 0;
    playlist_path_id_storage_t *owned;
    playlist_path_id_t *id;
    char *storage;
@@ -403,55 +420,56 @@ static playlist_path_id_t *playlist_path_id_dup(const playlist_path_id_t *src)
    else if (archive_bytes)
    {
       id->archive_path = storage;
-      memcpy(storage, src->archive_path, archive_bytes);
+      memcpy(storage, src->archive_path, archive_bytes - 1);
+      storage[archive_bytes - 1] = '\0';
    }
    return id;
 }
 
-static playlist_path_id_t *playlist_path_id_init(const char *path)
+/* The view borrows the caller's buffer until the lookup completes. */
+static void playlist_path_id_view(const char *path,
+      playlist_path_id_t *path_id, char *real_path)
 {
-   playlist_path_id_t path_id;
-   memset(&path_id, 0, sizeof(path_id));
+   memset(path_id, 0, sizeof(*path_id));
 
    if (path && *path)
    {
-      char real_path[PATH_MAX_LENGTH];
-      char archive_path[PATH_MAX_LENGTH];
       const char *archive_delim = NULL;
       /* Get real path */
-      strlcpy(real_path, path, sizeof(real_path));
+      strlcpy(real_path, path, PATH_MAX_LENGTH);
       playlist_resolve_path(PLAYLIST_SAVE, false, real_path,
-            sizeof(real_path));
+            PATH_MAX_LENGTH);
 
-      path_id.real_path      = real_path;
-      path_id.real_path_hash = playlist_path_hash(real_path);
+      path_id->real_path      = real_path;
+      path_id->real_path_hash = playlist_path_hash(real_path);
 
       /* Check archive status */
-      path_id.is_archive     = path_is_compressed_file(real_path);
+      path_id->is_archive     = path_is_compressed_file(real_path);
       archive_delim          = path_get_archive_delim(real_path);
 
-      /* If path refers to a file inside an archive,
-       * extract the path of the parent archive */
       if (archive_delim)
       {
-         size_t _len              = (1 + archive_delim - real_path);
-         if (_len >= PATH_MAX_LENGTH)
-            _len                  = PATH_MAX_LENGTH;
-         strlcpy(archive_path, real_path, _len * sizeof(char));
-
-         path_id.archive_path      = archive_path;
-         path_id.archive_path_hash = playlist_path_hash(archive_path);
-         path_id.is_in_archive     = true;
+         size_t archive_len = (size_t)(archive_delim - real_path);
+         char saved = real_path[archive_len];
+         real_path[archive_len] = '\0';
+         path_id->archive_path_hash = playlist_path_hash(real_path);
+         real_path[archive_len] = saved;
+         path_id->archive_path = real_path;
+         path_id->is_in_archive = true;
       }
-      else if (path_id.is_archive)
+      else if (path_id->is_archive)
       {
-         path_id.archive_path      = path_id.real_path;
-         path_id.archive_path_hash = path_id.real_path_hash;
+         path_id->archive_path      = path_id->real_path;
+         path_id->archive_path_hash = path_id->real_path_hash;
       }
-
-      return playlist_path_id_dup(&path_id);
    }
+}
 
+PLAYLIST_PATH_ID_NOINLINE static playlist_path_id_t *playlist_path_id_init(const char *path)
+{
+   playlist_path_id_t path_id;
+   char real_path[PATH_MAX_LENGTH];
+   playlist_path_id_view(path, &path_id, real_path);
    return playlist_path_id_dup(&path_id);
 }
 /**
@@ -614,12 +632,15 @@ static bool playlist_path_ids_match(const playlist_path_id_t *a,
 
       if (a->archive_path_hash == b->archive_path_hash)
       {
+         size_t a_len = playlist_path_archive_length(a->archive_path);
+         size_t b_len = playlist_path_archive_length(b->archive_path);
+         if (a_len != b_len)
+            return false;
 #ifdef _WIN32
-         /* Handle case-insensitive operating systems*/
-         if (string_is_equal_noncase(a->archive_path, b->archive_path))
+         if (strncasecmp(a->archive_path, b->archive_path, a_len) == 0)
             return true;
 #else
-         if (string_is_equal(a->archive_path, b->archive_path))
+         if (strncmp(a->archive_path, b->archive_path, a_len) == 0)
             return true;
 #endif
       }
@@ -967,7 +988,8 @@ void playlist_delete_marked(playlist_t *playlist, const uint8_t *marks)
 void playlist_delete_by_path(playlist_t *playlist,
       const char *search_path)
 {
-   playlist_path_id_t *path_id = NULL;
+   playlist_path_id_t path_id;
+   char real_path[PATH_MAX_LENGTH];
    size_t i, write_idx;
    size_t _len;
    bool deleted_any            = false;
@@ -975,8 +997,7 @@ void playlist_delete_by_path(playlist_t *playlist,
    if (!playlist || (!search_path || !*search_path))
       return;
 
-   if (!(path_id = playlist_path_id_init(search_path)))
-      return;
+   playlist_path_id_view(search_path, &path_id, real_path);
 
    _len = playlist->entries_len;
 
@@ -984,7 +1005,7 @@ void playlist_delete_by_path(playlist_t *playlist,
     * entries and shift non-matching ones down in place */
    for (i = 0, write_idx = 0; i < _len; i++)
    {
-      if (playlist_path_matches_entry(path_id,
+      if (playlist_path_matches_entry(&path_id,
             &playlist->entries[i], &playlist->config))
       {
          /* Free the matching entry */
@@ -1004,60 +1025,38 @@ void playlist_delete_by_path(playlist_t *playlist,
       playlist->entries_len = write_idx;
       playlist->flags |= CNT_PLAYLIST_FLG_MOD;
    }
-
-   playlist_path_id_free(path_id);
 }
 
 void playlist_get_index_by_path(playlist_t *playlist,
       const char *search_path,
       const struct playlist_entry **entry)
 {
-   playlist_path_id_t *path_id = NULL;
+   playlist_path_id_t path_id;
+   char real_path[PATH_MAX_LENGTH];
    size_t i, _len;
 
    if (!playlist || !entry || (!search_path || !*search_path))
       return;
 
-   if (!(path_id = playlist_path_id_init(search_path)))
-      return;
+   playlist_path_id_view(search_path, &path_id, real_path);
 
    for (i = 0, _len = playlist->entries_len; i < _len; i++)
    {
-      if (!playlist_path_matches_entry(path_id,
+      if (!playlist_path_matches_entry(&path_id,
             &playlist->entries[i], &playlist->config))
          continue;
 
       *entry = &playlist->entries[i];
       break;
    }
-
-   playlist_path_id_free(path_id);
 }
 
 bool playlist_entry_exists(playlist_t *playlist,
       const char *path)
 {
-   playlist_path_id_t *path_id = NULL;
-   size_t i, _len;
-
-   if (!playlist || (!path || !*path))
-      return false;
-
-   if (!(path_id = playlist_path_id_init(path)))
-      return false;
-
-   for (i = 0, _len = playlist->entries_len; i < _len; i++)
-   {
-      if (playlist_path_matches_entry(path_id,
-            &playlist->entries[i], &playlist->config))
-      {
-         playlist_path_id_free(path_id);
-         return true;
-      }
-   }
-
-   playlist_path_id_free(path_id);
-   return false;
+   const struct playlist_entry *entry = NULL;
+   playlist_get_index_by_path(playlist, path, &entry);
+   return entry != NULL;
 }
 
 /* ============================================================
@@ -1301,7 +1300,8 @@ bool playlist_dedup_seed_step(playlist_dedup_t *dedup,
 bool playlist_dedup_check_add(playlist_dedup_t *dedup,
       playlist_t *playlist, const char *path, bool will_add)
 {
-   playlist_path_id_t *path_id = NULL;
+   playlist_path_id_t view;
+   char real_path[PATH_MAX_LENGTH];
    bool found                  = false;
 
    if (!playlist || (!path || !*path))
@@ -1313,13 +1313,17 @@ bool playlist_dedup_check_add(playlist_dedup_t *dedup,
    dedup->last_added = NULL;
    dedup->last_path  = NULL;
 
-   if (!(path_id = playlist_path_id_init(path)))
-      return false;
-
-   found = playlist_dedup_lookup(dedup, path_id, &playlist->config);
+   playlist_path_id_view(path, &view, real_path);
+   found = playlist_dedup_lookup(dedup, &view, &playlist->config);
 
    if (!found && will_add)
    {
+      playlist_path_id_t *path_id = playlist_path_id_dup(&view);
+      if (!path_id)
+      {
+         playlist_dedup_degrade(dedup);
+         return false;
+      }
       /* consumes path_id */
       if (playlist_dedup_insert(dedup, path_id) && !dedup->degraded)
       {
@@ -1327,8 +1331,6 @@ bool playlist_dedup_check_add(playlist_dedup_t *dedup,
          dedup->last_path  = path;
       }
    }
-   else
-      playlist_path_id_free(path_id);
 
    return found;
 }

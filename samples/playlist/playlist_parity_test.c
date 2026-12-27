@@ -90,6 +90,9 @@ void frontend_driver_detach_console(void) { }
 
 static char fixture_dir[256];
 static unsigned failures = 0;
+static bool count_lookup_malloc;
+static bool deny_lookup_malloc;
+static unsigned lookup_malloc_calls;
 
 #define CHECK(cond, ...) \
    do { \
@@ -2143,6 +2146,105 @@ static void lane_dedup_id_lifetimes(void)
       fprintf(stderr, "[pass] shared path ID lifetimes\n");
 }
 
+void *__real_malloc(size_t size);
+
+void *__wrap_malloc(size_t size)
+{
+   if (deny_lookup_malloc)
+      return NULL;
+   if (count_lookup_malloc)
+      lookup_malloc_calls++;
+   return __real_malloc(size);
+}
+
+static void lane_path_lookup_views(void)
+{
+   static const char *paths[] = { "/games/views/a.zip",
+      "/games/views/a.zip#x.bin", "/games/views/a.zip#y.bin",
+      "/games/views/ab.zip", "/games/views/ab.zip#x.bin" };
+   unsigned had = failures;
+   unsigned fuzzy, i, j;
+   for (fuzzy = 0; fuzzy < 2; fuzzy++)
+      for (i = 0; i < 5; i++)
+      {
+         playlist_config_t config;
+         playlist_t *pl;
+         playlist_dedup_t *dedup;
+         struct playlist_entry e;
+         char target[512];
+         snprintf(target, sizeof(target), "%s/view_%u_%u.lpl", fixture_dir, fuzzy, i);
+         config_defaults(&config, target);
+         config.fuzzy_archive_match = fuzzy != 0;
+         pl = playlist_init(&config);
+         dedup = playlist_dedup_init();
+         CHECK(pl && dedup, "lookup views: setup");
+         if (!pl || !dedup)
+         {
+            playlist_free(pl);
+            playlist_dedup_free(dedup);
+            continue;
+         }
+         memset(&e, 0, sizeof(e));
+         e.path = (char*)paths[i];
+         e.core_path = (char*)"DETECT";
+         e.core_name = (char*)"DETECT";
+         playlist_dedup_seed_step(dedup, pl, NULL, NULL);
+         CHECK(!playlist_dedup_check_add(dedup, pl, e.path, true),
+               "lookup views: new path");
+         CHECK(playlist_push_unchecked_dedup(pl, &e, dedup),
+               "lookup views: insert view into owned storage");
+         for (j = 0; j < 5; j++)
+         {
+            const struct playlist_entry *found = NULL;
+            bool expected = i == j || (fuzzy && (
+                     (i == 0 && (j == 1 || j == 2))
+                  || (j == 0 && (i == 1 || i == 2))
+                  || (i == 3 && j == 4) || (i == 4 && j == 3)));
+            bool exists, indexed;
+            lookup_malloc_calls = 0;
+            count_lookup_malloc = true;
+            exists = playlist_entry_exists(pl, paths[j]);
+            playlist_get_index_by_path(pl, paths[j], &found);
+            indexed = playlist_dedup_check_add(dedup, pl, paths[j], false);
+            if (expected)
+               indexed = indexed && playlist_dedup_check_add(dedup, pl, paths[j], true);
+            count_lookup_malloc = false;
+            CHECK(lookup_malloc_calls == 0, "lookup views: %u temporary allocations",
+                  lookup_malloc_calls);
+            CHECK(exists == expected,
+                  "lookup views: exists %u/%u/%u", fuzzy, i, j);
+            CHECK((found != NULL) == expected,
+                  "lookup views: get %u/%u/%u", fuzzy, i, j);
+            CHECK(indexed == expected,
+                  "lookup views: index %u/%u/%u", fuzzy, i, j);
+         }
+         {
+            const struct playlist_entry *entry = NULL;
+            playlist_get_index(pl, 0, &entry);
+            lookup_malloc_calls = 0;
+            count_lookup_malloc = true;
+            if (entry)
+               playlist_delete_by_path(pl, entry->path);
+            count_lookup_malloc = false;
+            CHECK(lookup_malloc_calls == 0, "lookup views: delete temporary allocation");
+            CHECK(playlist_size(pl) == 0, "lookup views: delete borrowed entry path");
+         }
+         e.path = (char*)"/games/views/new.bin";
+         deny_lookup_malloc = true;
+         CHECK(!playlist_dedup_check_add(dedup, pl, e.path, true),
+               "lookup views: failed owned ID copy");
+         deny_lookup_malloc = false;
+         CHECK(playlist_push_unchecked_dedup(pl, &e, dedup),
+               "lookup views: fallback push after ID allocation failure");
+         CHECK(playlist_dedup_check_add(dedup, pl, e.path, false),
+               "lookup views: fallback index includes inserted path");
+         playlist_dedup_free(dedup);
+         playlist_free(pl);
+      }
+   if (failures == had)
+      fprintf(stderr, "[pass] temporary path lookup views\n");
+}
+
 static void lane_push_order(void)
 {
    unsigned had = failures;
@@ -2673,6 +2775,7 @@ int main(int argc, char *argv[])
    lane_push_starts_without_thumbnail_flags();
    lane_push_order();
    lane_dedup_push();
+   lane_path_lookup_views();
    lane_dedup_id_lifetimes();
    lane_bulk_strings_and_failed_insert();
    lane_write_steps();
