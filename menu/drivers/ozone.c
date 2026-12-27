@@ -7785,6 +7785,16 @@ static bool ozone_slider_row(menu_rows_t *list, size_t i)
    return cbs && cbs->setting && menu_setting_slider_id((enum msg_hash_enums)cbs->setting->enum_idx);
 }
 
+/* Keep Left in the settings pane when the row can adjust its value.
+ * Sliders may also be backed by shader parameters without a setting. */
+static bool ozone_row_handles_left(menu_rows_t *list, size_t i)
+{
+   const menu_file_list_cbs_t *cbs = list && i < list->size
+         ? (const menu_file_list_cbs_t*)list->list[i].actiondata : NULL;
+   return (cbs && cbs->setting && cbs->setting->actions
+         && cbs->setting->actions->left) || ozone_slider_row(list, i);
+}
+
 /* Interpolate only the displayed position across a key repeat interval.
  * Sample the previous segment before retargeting on rapid reversals. */
 static float ozone_shader_thumb(ozone_handle_t *ozone, unsigned type, float value)
@@ -12788,7 +12798,7 @@ static int ozone_menu_entry_action(
       ozone->wheel_notches = 0;
       ozone->entries_coasting = p->coasting = false;
       if (action == MENU_ACTION_CANCEL || (action == MENU_ACTION_LEFT &&
-               (p->focus || !ozone_slider_row(MENU_LIST_GET_SELECTION(menu_st->entries.list, 0), i))))
+               (p->focus || !ozone_row_handles_left(MENU_LIST_GET_SELECTION(menu_st->entries.list, 0), i))))
       {
          ozone->flags &= ~OZONE_FLAG_CURSOR_MODE;
          if (action == MENU_ACTION_LEFT && p->focus)
