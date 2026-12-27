@@ -452,6 +452,26 @@ regressions with their workflow flags and auxiliary targets, including strict
 C89, sanitizers, cross compilation and GPU validation where applicable.
 A sample's default target is not a substitute for its workflow's commands.
 
+- For libretro-common scratch buffers and inlined helpers, measure the
+  optimized callers with `python3 tools/stack_budget.py` on Linux and
+  both MinGW widths. Check vector tails and chunk boundaries when resizing.
+- Classify every new sample executable, including secondary Makefile
+  targets, in RUN_TARGETS or NORUN_TARGETS. Run it under the same flags
+  as CI for runnable targets. Link isolated share drivers after changing
+  cloud callbacks.
+- For Metal shader changes, run the AIR verifier and compare native
+  rendering with emitted Metal source on a Mac. Include zero-width
+  bitfields and matrix operations when touching those emitters. Report
+  native validation separately from LLVM verification.
+- For bit-exact audio, test split and whole buffers with and without FMA
+  on capable hardware. Compare filter state as well as output samples.
+- In threaded graphics tests, drain queued work before resetting or
+  reading worker counters. Count completed draws for texture reuse tests.
+  Keep synchronization in the harness and preserve the original thresholds.
+- For legacy ports, check math calls against the target C library and
+  size pointer copies from the object being copied. Compile affected
+  shared code with Clang's `-Werror=sizeof-pointer-memaccess`.
+
 Changes to a shared structure, function or ownership contract also require
 updating every source-extracting fixture and isolated backend harness that
 consumes it. Search those consumers explicitly. Report platform or dependency
