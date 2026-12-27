@@ -2567,7 +2567,11 @@ static uint32_t menu_input_touch_point(gfx_display_t *disp,
    return VIDEO_POS_PACK(x, y);
 }
 
-/* Returns true when multiple contacts should cancel a Tiles press. */
+#ifdef HAVE_OVERLAY
+static bool overlay_canvas_twin_active(void);
+#endif
+
+/* Report a second contact for Tiles or the twin-stick preview. */
 MENU_NOINLINE static bool menu_input_get_touchscreen_hw_state(
       gfx_display_t *p_disp,
       menu_handle_t *menu,
@@ -2723,7 +2727,11 @@ MENU_NOINLINE static bool menu_input_get_touchscreen_hw_state(
 
    /* A second finger cancels the pending Tiles tap. Count contacts
     * on the same display as the first, before either finger lifts. */
-   if ((hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT) && menu_tiles_grid_active())
+   if ((hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT) && (tiles_touch
+#ifdef HAVE_OVERLAY
+         || overlay_canvas_twin_active()
+#endif
+         ))
    {
       uint32_t pos;
 #ifdef HAVE_VIDEO_WINDOWS
@@ -13860,6 +13868,13 @@ unsigned menu_event(
       else if (menu_input->pointer.type == MENU_POINTER_TOUCHSCREEN)
          memcpy(pointer_hw_state, &touchscreen_hw_state, sizeof(menu_input_pointer_hw_state_t));
 
+#ifdef HAVE_OVERLAY
+      overlay_canvas.second_down = multiple_touches && second_touch &&
+            menu_input->pointer.type == MENU_POINTER_TOUCHSCREEN && overlay_canvas_twin_active();
+      overlay_canvas.second_pos = second_touch;
+      if (overlay_canvas.second_down)
+         multiple_touches = false;
+#endif
       if (multiple_touches && menu_input->pointer.type == MENU_POINTER_TOUCHSCREEN &&
             (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT))
       {

@@ -115,7 +115,7 @@ struct canvas_context
    float pedal_x, pedal_y, toggle_dx;
    bool toggle_on;
    enum msg_hash_enums quick_test;
-   bool stick_test, stick_drag, stick_shaft, grip_pressed;
+   bool stick_test, stick_drag, stick_shaft, grip_pressed, paired;
    uint8_t gate_state;
    char grip_label[4];
    struct overlay_stick_return spring;
@@ -174,7 +174,8 @@ struct canvas_qr_view
 
 struct canvas_frame
 {
-   struct canvas_context context;
+   struct canvas_context context, twin;
+   unsigned twin_index;
 #ifdef HAVE_RQR
    struct canvas_qr_view qr;
 #endif
@@ -194,10 +195,14 @@ struct canvas_frame
 
 static struct
 {
-   struct canvas_context context;
+   struct canvas_context context, twin;
+   unsigned twin_index;
 #ifdef HAVE_RQR
    struct canvas_qr_view qr;
 #endif
+   bool second_down;
+   uint32_t second_pos;
+   float last_grip_x[2], last_grip_y[2];
    struct canvas_preview *comparison;
    char *candidate;
 #ifdef HAVE_RQR
@@ -444,11 +449,18 @@ static void overlay_canvas_invalidate_preview(struct canvas_sprite *sprite)
 static void overlay_canvas_test_layers(struct canvas_bank *bank,
       struct canvas_frame *frame);
 
+static bool overlay_canvas_twin_active(void)
+{
+   return overlay_canvas.bank && overlay_canvas.context.open &&
+         overlay_canvas.context.stick_test && overlay_canvas.twin.stick_test;
+}
+
 static void overlay_canvas_stick_art(struct canvas_context *ctx, unsigned index)
 {
    const char *art = overlay_editor_art(index);
    ctx->spring.x = ctx->spring.y = 0;
    ctx->grip_pressed = false;
+   ctx->grip_label[0] = 0;
    if (art && !strncmp(art, "@shape/stick-handle", 19))
    {
       char buf[16];
@@ -457,6 +469,43 @@ static void overlay_canvas_stick_art(struct canvas_context *ctx, unsigned index)
    }
    ctx->stick_shaft = art && (!strncmp(art, "@shape/stick-handle", 19) ||
          !strncmp(art, "@shape/stick-ball", 17));
+}
+
+/* Pair with the closest other handle, even after moving or copying a group. */
+static void overlay_canvas_pair_grip(struct canvas_context *ctx, unsigned index)
+{
+   struct canvas_context *other = &overlay_canvas.twin;
+   float best = 0;
+   unsigned j;
+   ctx->paired = false;
+   memset(other, 0, sizeof(*other));
+   if (!ctx->grip_label[0])
+      return;
+   for (j = 0; j < overlay_canvas.bank->count; j++)
+   {
+      float x, y, w, h, dist;
+      if (j == index || strncmp(overlay_editor_art(j), "@shape/stick-handle", 19) ||
+            !overlay_editor_can_adjust(j, OVERLAY_EDIT_STICK_DEADZONE) ||
+            !overlay_editor_bounds(j, false, &x, &y, &w, &h))
+         continue;
+      dist = (x-ctx->x)*(x-ctx->x) + (y-ctx->y)*(y-ctx->y);
+      if (!other->stick_test || dist < best)
+      {
+         other->stick_test = true;
+         other->x = x;
+         other->y = y;
+         best = dist;
+         overlay_canvas.twin_index = j;
+      }
+   }
+   if (other->stick_test)
+   {
+      ctx->paired = true;
+      j = overlay_canvas.twin_index;
+      overlay_editor_stick(j, &other->stick, &other->stick_saturation);
+      overlay_canvas_stick_art(other, j);
+      other->stick_parent = overlay_editor_group_parent(j);
+   }
 }
 
 static unsigned overlay_canvas_gallery_count(const struct canvas_context *ctx)
@@ -509,6 +558,12 @@ static void overlay_canvas_publish(void)
    frame->geometry_revision = bank->geometry_revision;
    frame->aspect = overlay_editor_aspect();
    frame->context = overlay_canvas.context;
+   frame->twin_index = bank->count;
+   if (overlay_canvas_twin_active())
+   {
+      frame->twin_index = overlay_canvas.twin_index;
+      frame->twin = overlay_canvas.twin;
+   }
    /* The frame already retains the entire bank. Borrow the immutable
     * gallery images and snapshot only completed texture handles. */
    if (frame->context.open && frame->context.gallery && !frame->context.colors && !frame->context.gradients)
@@ -641,6 +696,13 @@ static void overlay_canvas_publish(void)
       frame->controls[selected - 1].tint = overlay_v2_track_tint(
             overlay_canvas_travel_panel(&frame->context) && frame->context.testing_travel
             ? frame->context.travel * 0.02f - 1.0f : 0.0f);
+   if (frame->twin_index < frame->count && frame->twin.stick.reactive)
+   {
+      uint32_t rgb = frame->controls[frame->twin_index].tint;
+      frame->controls[frame->twin_index].tint = overlay_stick_tint(rgb ? rgb : 0xffffffu,
+            overlay_stick_level(frame->twin.stick.gate,
+               frame->twin.stick_out_x, frame->twin.stick_out_y));
+   }
    if (frame->context.stick_test && frame->context.stick.reactive &&
          selected < frame->count)
    {
@@ -1376,6 +1438,15 @@ static void overlay_canvas_panel(unsigned dims, const struct canvas_context *ctx
       /* Keep the plot clear of the stick, including pointer-opened menus. */
       panel->row = MIN(MAX(44, MIN(w, h) / 16), MIN(w / 5, (h - bar) / 6));
       panel->row = MIN(panel->row, w >= h ? w / 10 : (h - bar) / 12);
+      if (ctx->paired)
+      {
+         panel->row = MIN(panel->row, MIN(w / 16, (h - bar) / 16));
+         panel->w = 10 * panel->row;
+         panel->count = 6;
+         panel->x = (w - panel->w) / 2;
+         panel->y = bar;
+         return;
+      }
       panel->w = 5 * panel->row;
       panel->count = 6;
       panel->x = ctx->x > 0.5f ? 0 : w - panel->w;
@@ -1932,6 +2003,7 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
          overlay_editor_bounds(*overlay_canvas.selection, false, &ctx->x, &ctx->y, &rw, &rh);
          ctx->stick_test = true;
          overlay_canvas_stick_art(ctx, *overlay_canvas.selection);
+         overlay_canvas_pair_grip(ctx, *overlay_canvas.selection);
          ctx->stick_parent = overlay_editor_group_parent(*overlay_canvas.selection);
          return MSG_UNKNOWN;
       }
@@ -2182,7 +2254,7 @@ static void overlay_canvas_preview_choice(bool software)
 
 /* Test locally, without driving a core or changing the preset. */
 static void overlay_canvas_test_stick(struct canvas_context *ctx, unsigned index,
-      float x, float y, bool down, bool cancel, enum menu_action action)
+      float x, float y, bool down, bool fresh, bool cancel, enum menu_action action)
 {
    float cx, cy, w, h;
    bool stop = cancel || action == MENU_ACTION_CANCEL || action == MENU_ACTION_OK ||
@@ -2191,7 +2263,7 @@ static void overlay_canvas_test_stick(struct canvas_context *ctx, unsigned index
       return;
    if (!overlay_editor_bounds(index, false, &cx, &cy, &w, &h) || w <= 0 || h <= 0)
       stop = true;
-   if (!stop && down && !overlay_canvas.pressed)
+   if (!stop && down && fresh)
    {
       float bx, by, rw, rh;
       if (!overlay_editor_hitbox(index, &bx, &by, &rw, &rh) ||
@@ -2252,8 +2324,48 @@ static void overlay_canvas_test_stick(struct canvas_context *ctx, unsigned index
    if (!stop && ctx->stick.spring)
       overlay_stick_spring(&ctx->stick, &ctx->spring, cpu_features_get_time_usec(),
             ctx->stick_drag || ctx->stick_x || ctx->stick_y, &ctx->stick_dx, &ctx->stick_dy);
-   overlay_canvas.pressed = down;
    overlay_canvas.bank->refresh = true;
+}
+
+/* Touch indices may compact when either hand lifts. Match remaining
+ * contacts to the previous positions before applying the stick response. */
+static float overlay_canvas_grip_distance(unsigned hand, float x, float y)
+{
+   const struct canvas_context *c = hand ? &overlay_canvas.twin : &overlay_canvas.context;
+   float dx = x - (c->stick_drag ? overlay_canvas.last_grip_x[hand] : c->x);
+   float dy = y - (c->stick_drag ? overlay_canvas.last_grip_y[hand] : c->y);
+   return dx*dx + dy*dy;
+}
+
+static void overlay_canvas_test_twins(unsigned index, float x, float y,
+      bool down, bool second, float x2, float y2, bool back, enum menu_action action)
+{
+   struct canvas_context *main_ctx = &overlay_canvas.context;
+   struct canvas_context *other = &overlay_canvas.twin;
+   bool swap = false;
+   unsigned hand;
+   if (down && second)
+      swap = overlay_canvas_grip_distance(1,x,y) + overlay_canvas_grip_distance(0,x2,y2)
+           < overlay_canvas_grip_distance(0,x,y) + overlay_canvas_grip_distance(1,x2,y2);
+   else if (down)
+      swap = main_ctx->stick_drag != other->stick_drag ? other->stick_drag :
+            overlay_canvas_grip_distance(1,x,y) < overlay_canvas_grip_distance(0,x,y);
+   for (hand = 0; hand < 2; hand++)
+   {
+      struct canvas_context *c = hand ? other : main_ctx;
+      bool use_second = hand != (unsigned)swap;
+      bool held = down && (!use_second || second);
+      float px = use_second ? x2 : x;
+      float py = use_second ? y2 : y;
+      overlay_canvas_test_stick(c, hand ? overlay_canvas.twin_index : index,
+            px, py, held, !c->stick_drag, back, hand ? MENU_ACTION_NOOP : action);
+      if (held && c->stick_drag)
+      {
+         overlay_canvas.last_grip_x[hand] = px;
+         overlay_canvas.last_grip_y[hand] = py;
+      }
+   }
+   main_ctx->stick_test = main_ctx->stick_test && other->stick_test;
 }
 
 /* Start and the context menu share the same control-specific preview. */
@@ -2286,6 +2398,7 @@ static void overlay_canvas_quick_test(unsigned index, enum msg_hash_enums test)
    {
       overlay_editor_stick(index, &ctx->stick, &ctx->stick_saturation);
       overlay_canvas_stick_art(ctx, index);
+      overlay_canvas_pair_grip(ctx, index);
       ctx->stick_parent = overlay_editor_group_parent(index);
       ctx->stick_test = true;
    }
@@ -2447,7 +2560,19 @@ static void overlay_canvas_input(struct menu_state *menu_st,
             back |= pointer_x >= panel.x && pointer_x < panel.x + panel.w &&
                   pointer_y >= panel.y + 5 * panel.row && pointer_y < panel.y + 6 * panel.row;
          }
-         overlay_canvas_test_stick(ctx, i, x, y, down, back || action == MENU_ACTION_START, action);
+         if (overlay_canvas_twin_active() &&
+               !(down && overlay_canvas.pressed && !ctx->stick_drag && !overlay_canvas.twin.stick_drag))
+         {
+            uint32_t pos = overlay_canvas.second_pos;
+            overlay_canvas_test_twins(i, x, y, down, touch && overlay_canvas.second_down,
+                  ((int)VIDEO_POS_X(pos) - view.x) / (float)view.w,
+                  ((int)VIDEO_POS_Y(pos) - view.y) / (float)view.h,
+                  back || action == MENU_ACTION_START, action);
+         }
+         else
+            overlay_canvas_test_stick(ctx, i, x, y, down, !overlay_canvas.pressed,
+                  back || action == MENU_ACTION_START, action);
+         overlay_canvas.pressed = down;
          if (!ctx->stick_test && ctx->tool_count == 2 && ctx->tools[0] == MSG_OVERLAY_EDIT_TEST_STICK)
             ctx->open = false;
          overlay_canvas.last_pos = hw->pos;
@@ -3375,6 +3500,10 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
    {
       const struct canvas_control *c = &frame->controls[i];
       bool selected = i == frame->selected;
+      bool twin = frame->twin_index < n &&
+            (i == frame->twin_index || i == frame->twin.stick_parent);
+      bool handle = twin ? i == frame->twin_index : selected;
+      const struct canvas_context *stick = twin ? &frame->twin : &frame->context;
       bool split = selected && (frame->rim.texture || frame->rim.software) &&
             (frame->cap.texture || frame->cap.software);
       int pass;
@@ -3386,15 +3515,15 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
          uint32_t color = pass ? 0xffedb857 : (selected || c->marked) ? 0xff48dacc : 0xffadb6c0;
          if (rw <= 0.0f || rh <= 0.0f)
             continue;
-         if (pass <= 0 && frame->context.stick_test &&
-               (selected || i == frame->context.stick_parent))
+         if (pass <= 0 && stick->stick_test &&
+               (handle || i == stick->stick_parent))
          {
-            if (selected && !pass && frame->context.stick_shaft)
+            if (handle && !pass && stick->stick_shaft)
             {
-               float dx = frame->context.stick_dx * (w-1);
-               float dy = frame->context.stick_dy * (h-1);
-               float sx = (cx + frame->context.stick_base_x) * (w-1);
-               float sy = (cy + frame->context.stick_base_y) * (h-1);
+               float dx = stick->stick_dx * (w-1);
+               float dy = stick->stick_dy * (h-1);
+               float sx = (cx + stick->stick_base_x) * (w-1);
+               float sy = (cy + stick->stick_base_y) * (h-1);
                int radius = (int)(sqrtf(dx*dx + dy*dy)*0.09f);
                int step;
                for (step = 0; radius && step <= 16; step++)
@@ -3407,8 +3536,8 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
                            radius*2, radius*2, 0xff777b84);
                }
             }
-            cx += frame->context.stick_base_x + (selected ? frame->context.stick_dx : 0);
-            cy += frame->context.stick_base_y + (selected ? frame->context.stick_dy : 0);
+            cx += stick->stick_base_x + (handle ? stick->stick_dx : 0);
+            cy += stick->stick_base_y + (handle ? stick->stick_dy : 0);
          }
          if (pass <= 0 && selected && frame->context.open && frame->context.toggle_on)
             cx += frame->context.toggle_dx;
@@ -3444,7 +3573,7 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
                   x0, y0, x1-x0, y1-y0);
             if (pass < 0)
                continue;
-            if (selected && frame->context.stick_test && frame->context.grip_pressed)
+            if (handle && stick->stick_test && stick->grip_pressed)
             {
                float radius = OVERLAY_GRIP_LIGHT_SIZE * rw * (w-1);
                int px = view.x + (int)((cx + (2*OVERLAY_GRIP_LIGHT_X +
@@ -3572,7 +3701,18 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
       overlay_canvas_panel(dims, &frame->context, &panel);
       if (frame->context.stick_test)
       {
-         overlay_canvas_stick_plot(ctx, dims, rect, label, &frame->context, &panel);
+         if (frame->twin_index < frame->count)
+         {
+            bool left = frame->context.x <= frame->twin.x;
+            panel.w /= 2;
+            overlay_canvas_stick_plot(ctx, dims, rect, label,
+                  left ? &frame->context : &frame->twin, &panel);
+            panel.x += panel.w;
+            overlay_canvas_stick_plot(ctx, dims, rect, label,
+                  left ? &frame->twin : &frame->context, &panel);
+         }
+         else
+            overlay_canvas_stick_plot(ctx, dims, rect, label, &frame->context, &panel);
          return;
       }
       for (i = 0; i < panel.count; i++)

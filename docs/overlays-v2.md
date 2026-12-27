@@ -186,7 +186,10 @@ you slide over the inset. Select each grip and open **Edit Button** then
 **Analog Settings** to change **Grip Button** (`_grip_button`). Choose the
 trigger (0, default), shoulder (1, L or R), or Off (2). The binding follows
 the selected analog output. **Test Stick** shows the held button beside
-the axis values. The separate buttons above the grips keep their bindings.
+the axis values. On a touchscreen, open **Test Stick** on either grip and
+drag both at once. The editor pairs the nearest other grip and shows the
+two plots in left-to-right order. Lift either finger to release just that
+grip. The separate buttons above the grips keep their bindings.
 
 Select a movable thumb and open **Shape** to switch between concentric
 rings, a dome, a cup, a dotted grip, a grooved rim, a notched cup or a

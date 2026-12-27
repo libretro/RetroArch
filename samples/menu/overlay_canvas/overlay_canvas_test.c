@@ -1438,6 +1438,43 @@ static void check_tools(unsigned dims, bool touch)
    }
    overlay_canvas.context.stick.spring = 0;
    {
+      struct canvas_context saved = overlay_canvas.context;
+      unsigned old_count = control_count;
+      const char *old0 = edited_art[0], *old1 = edited_art[1];
+      unsigned bank_count = overlay_canvas.bank->count;
+      control_count = overlay_canvas.bank->count = 2;
+      marquee_fixture = true;
+      edited_art[0] = edited_art[1] = "@shape/stick-handle";
+      overlay_canvas.context.x = group_x[0];
+      overlay_canvas.context.y = group_y[0];
+      overlay_canvas_stick_art(&overlay_canvas.context, 0);
+      overlay_canvas_pair_grip(&overlay_canvas.context, 0);
+      assert(overlay_canvas_twin_active());
+      overlay_canvas_test_twins(0, group_x[1], group_y[1]-.07f, true, false,
+            0, 0, false, MENU_ACTION_NOOP);
+      assert(overlay_canvas.twin.grip_pressed && !overlay_canvas.context.stick_drag);
+      overlay_canvas_test_twins(0, group_x[1]+.06f, group_y[1], true, true,
+            group_x[0], group_y[0], false, MENU_ACTION_NOOP);
+      assert(overlay_canvas.twin.stick_out_x > 0 && overlay_canvas.context.stick_drag);
+      overlay_canvas_test_twins(0, group_x[0]-.05f, group_y[0], true, false,
+            0, 0, false, MENU_ACTION_NOOP);
+      assert(!overlay_canvas.twin.grip_pressed && overlay_canvas.context.stick_out_x < 0);
+      overlay_canvas_test_twins(0, group_x[0], group_y[0], true, true,
+            group_x[1], group_y[1]-.07f, false, MENU_ACTION_NOOP);
+      overlay_canvas_test_twins(0, group_x[1], group_y[1]-.02f, true, false,
+            0, 0, false, MENU_ACTION_NOOP);
+      assert(!overlay_canvas.context.stick_drag && overlay_canvas.twin.grip_pressed &&
+            overlay_canvas.twin.stick_out_y > 0);
+      overlay_canvas_test_twins(0, 0, 0, false, false, 0, 0, true, MENU_ACTION_NOOP);
+      assert(!overlay_canvas_twin_active());
+      edited_art[0] = old0;
+      edited_art[1] = old1;
+      control_count = old_count;
+      overlay_canvas.bank->count = bank_count;
+      marquee_fixture = false;
+      overlay_canvas.context = saved;
+   }
+   {
       struct canvas_view v;
       int px, py;
       overlay_canvas_view(dims, overlay_editor_aspect(), &v);
