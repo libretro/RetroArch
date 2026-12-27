@@ -2695,7 +2695,7 @@ static core_crc_cache_entry_t *core_crc_cache_get(core_crc_cache_t *cache,
       const char *name, int64_t size, int64_t mtime, uint32_t crc)
 {
    core_crc_cache_entry_t *entry;
-   uint32_t *slots;
+   uint32_t *slots = NULL;
    size_t hash, mask, pos;
 
    /* Small collections fit in the task and cost less to scan. */
