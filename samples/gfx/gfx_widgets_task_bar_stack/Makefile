@@ -16,6 +16,7 @@ SOURCES := gfx_widgets_task_bar_stack_test.c \
            $(REPO_ROOT)/gfx/widgets/gfx_widget_generic_message.c \
            $(REPO_ROOT)/gfx/widgets/gfx_widget_libretro_message.c \
            $(REPO_ROOT)/gfx/widgets/gfx_widget_progress_message.c \
+           $(REPO_ROOT)/gfx/widgets/gfx_widget_leaderboard_display.c \
            $(REPO_ROOT)/gfx/widgets/gfx_widget_achievement_popup.c \
            $(REPO_ROOT)/gfx/widgets/gfx_widget_screenshot.c \
            $(REPO_ROOT)/gfx/widgets/gfx_widget_volume.c \

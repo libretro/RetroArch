@@ -1010,6 +1010,64 @@ static void test_notification_burst(void)
    gfx_widgets_deinit(false);
 }
 
+static void test_leaderboard_updates(void)
+{
+   extern bool stub_badge_pending;
+   extern unsigned leaderboard_measures;
+   video_frame_info_t info = {0};
+   char progress[] = "1/10";
+   unsigned i;
+   if (!widgets_up())
+   {
+      CHECK(false, "leaderboard widget init");
+      return;
+   }
+   pump(1);
+   gfx_widget_set_achievement_progress("12345", progress);
+   progress[0] = 'X';
+   text_record_reset();
+   pump(1);
+   CHECK(y_of("1/10") >= 0, "progress owns producer text");
+   stub_badge_pending = true;
+   gfx_widget_set_achievement_progress("54321", "2/10");
+   text_record_reset();
+   pump(1);
+   CHECK(y_of("1/10") >= 0 && y_of("2/10") < 0, "pending badge keeps visible caption");
+   stub_badge_pending = false;
+   text_record_reset();
+   pump(1);
+   CHECK(y_of("2/10") >= 0, "badge resolution commits waiting caption");
+
+   /* Publish the replacement after iterate but before the old frame expires. */
+   gfx_widget_set_achievement_progress("54321", "3/10");
+   info.disp_userdata = &s_disp;
+   info.dims = VIDEO_SCALE_PACK(1920, 1080);
+   info.frame_time = 3000000;
+   gfx_widget_leaderboard_display.frame(&info, dispwidget_get_ptr());
+   text_record_reset();
+   pump(1);
+   CHECK(y_of("3/10") >= 0, "expiry cannot hide a newer pending update");
+   for (i = 0; i < 32; i++)
+      gfx_widget_set_achievement_progress("54321", "Burst");
+   gfx_widget_set_achievement_progress(NULL, NULL);
+   pump(1);
+   CHECK(!gfx_widget_leaderboard_display.visible(), "burst followed by clear");
+
+   leaderboard_measures = 0;
+   gfx_widget_set_cheevos_set_loading(true);
+   text_record_reset();
+   pump(130);
+   CHECK(y_of("RA ") >= 0 && y_of("RA ...") >= 0 && leaderboard_measures == 1,
+         "loading dots share the full label width");
+   gfx_widget_set_cheevos_disconnect(true);
+   pump(3);
+   CHECK(y_of("! RA !") >= 0 && leaderboard_measures == 2, "disconnect width cached");
+   gfx_widget_leaderboard_display.layout(dispwidget_get_ptr(), false, NULL, NULL);
+   pump(2);
+   CHECK(leaderboard_measures == 3, "layout invalidates status width");
+   gfx_widgets_deinit(false);
+}
+
 static void achievement_burst(void *data)
 {
    unsigned i;
@@ -1464,6 +1522,7 @@ int main(void)
    test_status_length();
    test_progress_priority();
    test_notification_burst();
+   test_leaderboard_updates();
    test_achievement_queue();
    test_screenshot_handoff();
    test_rejected_message_animations();

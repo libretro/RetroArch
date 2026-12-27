@@ -99,6 +99,7 @@ unsigned *msg_hash_get_uint(enum msg_hash_action type)
 { static unsigned v; (void)type; return &v; }
 
 /* --- font metrics --- */
+unsigned leaderboard_measures;
 unsigned status_measures;
 unsigned superseded_measures;
 size_t last_measured_draw_len;
@@ -109,6 +110,8 @@ int font_driver_get_message_width(void *font_data, const char *msg,
    (void)font_data;
    if (!msg)
       return 0;
+   if (!strcmp(msg, "RA ...") || !strcmp(msg, "! RA !"))
+      leaderboard_measures++;
    if (!strcmp(msg, "Older"))
       superseded_measures++;
    if (msg == paused_label || !strcmp(msg, "Pause"))
@@ -495,7 +498,17 @@ gfx_surface_t *rcheevos_get_badge_texture(const char *badge, bool locked, bool d
 #else
 STUB_WIDGET(gfx_widget_achievement_popup);
 #endif
+#ifdef TEST_ACHIEVEMENT_WIDGET
+bool stub_badge_pending;
+gfx_surface_t *rcheevos_get_badge_texture_ex(const char *badge, bool locked,
+      bool download, bool *pending)
+{
+   *pending = stub_badge_pending;
+   return rcheevos_get_badge_texture(badge, locked, download);
+}
+#else
 STUB_WIDGET(gfx_widget_leaderboard_display);
+#endif
 STUB_WIDGET(gfx_widget_netplay_chat);
 STUB_WIDGET(gfx_widget_netplay_ping);
 
