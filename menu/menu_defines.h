@@ -748,6 +748,9 @@ enum menu_input_binds_ctl_state
 /* A confirm box with named buttons offers at most this many */
 #define MENU_DIALOG_BUTTONS_MAX 3
 
+/* Handled by menu_dialog_confirm() without queuing a runloop command. */
+#define MENU_CONFIRM_QR_PROFILE (~0u)
+
 struct menu_dialog
 {
    const char           *confirm_text; /* borrowed until the dialog closes */

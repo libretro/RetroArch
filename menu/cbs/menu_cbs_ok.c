@@ -7288,7 +7288,7 @@ error:
 int menu_profile_qr_confirm(const char *text)
 {
    struct menu_state *st = menu_state_get_ptr();
-   menu_dialog_confirm_set(st, MSG_PROFILE_QR_CONFIRM, CMD_EVENT_APPLY_QR_PROFILE);
+   menu_dialog_confirm_set(st, MSG_PROFILE_QR_CONFIRM, MENU_CONFIRM_QR_PROFILE);
    st->dialog_st.confirm_text = text;
    st->dialog_st.button_highlight = 0;
    return action_ok_dialog_init(st);

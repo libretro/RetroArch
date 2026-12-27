@@ -20548,7 +20548,7 @@ void menu_dialog_confirm_clear(struct menu_state *menu_st)
 void menu_dialog_confirm(struct menu_state *menu_st)
 {
 #ifdef HAVE_RQR
-   if (menu_st->dialog_st.confirm_cmd == CMD_EVENT_APPLY_QR_PROFILE)
+   if (menu_st->dialog_st.confirm_cmd == MENU_CONFIRM_QR_PROFILE)
    {
       menu_dialog_confirm_reset(menu_st);
       profile_qr_apply(menu_st);
