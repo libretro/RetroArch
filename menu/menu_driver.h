@@ -1016,6 +1016,9 @@ bool menu_picker_set_channel(unsigned row, unsigned value);
 #ifdef HAVE_OVERLAY
 bool menu_overlay_canvas_open(unsigned *selection);
 bool menu_overlay_canvas_key(bool down, unsigned code, bool command, bool shift);
+#ifdef HAVE_GFX_WIDGETS
+bool menu_media_placement_delete(bool down);
+#endif
 #endif
 void menu_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style, menu_grid_rect_t rect, menu_grid_label_t label, menu_grid_span_t blend);
 void menu_grid_gpu(gfx_display_t *disp, void *userdata, unsigned dims, enum menu_grid_style style, font_data_t *font);

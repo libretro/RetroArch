@@ -1611,6 +1611,13 @@ static LRESULT win32_wnd_proc_route(HWND hwnd,
          if (!keysym && wparam >= 'A' && wparam <= 'Z')
             keysym = MapVirtualKey((UINT)wparam, 0/*MAPVK_VK_TO_VSC*/);
 
+         /* Virtual Delete can arrive with only the extended flag. */
+         if (!keysym && wparam == VK_DELETE)
+         {
+            keysym   = 0x53;
+            extended = true;
+         }
+
          /* NumLock vs Pause correction */
          if (keysym == 0x45 && (wparam == VK_NUMLOCK || wparam == VK_PAUSE))
             extended = !extended;

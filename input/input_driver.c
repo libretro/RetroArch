@@ -23151,6 +23151,10 @@ static void input_keyboard_event_now_act(bool down, unsigned code,
          return;
 #endif
 #ifdef HAVE_OVERLAY
+#ifdef HAVE_GFX_WIDGETS
+      if (code == RETROK_DELETE && menu_media_placement_delete(down))
+         return;
+#endif
       if ((code == RETROK_c || code == RETROK_v || code == RETROK_z
                || code == RETROK_y || code == RETROK_t || code == RETROK_r
                || code == RETROK_b)

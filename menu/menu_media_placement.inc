@@ -137,6 +137,22 @@ static bool media_demo_update(int w, int h, int scale, int seek, int timeout, bo
 
 #include "menu_media_arrange.inc"
 
+/* A quick press and release can both arrive between two menu polls.
+ * Keep the edge for the menu thread, retaining polling for drivers
+ * without keyboard events. Ignore key repeats until release. */
+static bool media_delete_pending, media_delete_key_down;
+
+bool menu_media_placement_delete(bool down)
+{
+   if (!(retro_atomic_load_acquire_int(&widget_anchor) & MEDIA_PLACEMENT_BIT))
+      return false;
+   if (down && !media_delete_key_down &&
+         (retro_atomic_load_acquire_int(&media_edit_view) & MEDIA_EDIT_ACTIVE))
+      media_delete_pending = true;
+   media_delete_key_down = down;
+   return true;
+}
+
 int menu_media_placement_open(const char *path, const char *label,
       unsigned type, size_t idx, size_t entry_idx)
 {
@@ -146,6 +162,7 @@ int menu_media_placement_open(const char *path, const char *label,
    unsigned timeout = s->uints.media_player_controls_timeout;
    gfx_media_controls_reset(&media_demo);
    media_edit_open(s);
+   media_delete_pending = media_delete_key_down = false;
    demo_position = MEDIA_DEMO_DURATION_US / 2;
    demo_track = 0;
    demo_paused = true;
@@ -167,7 +184,9 @@ static void media_placement_input(enum menu_action action, int w, int h,
    bool top = MEDIA_TOP(draft);
    bool ready = media_demo_update(w, h, scale, seek, timeout, top, now);
    int first = media_settings_y(&media_demo.layout, h, row, ready);
-   if (media_edit_input(&action, w, h, down, pos, first, row, &focus, ready, right, del))
+   del = del || media_delete_pending;
+   media_delete_pending = false;
+   if (media_edit_input(&action, w, h, down, pos, first, row, &focus, ready, mouse, right, del))
    {
       media_demo.visible = true;
       media_demo_publish();

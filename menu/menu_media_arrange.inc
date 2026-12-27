@@ -364,7 +364,7 @@ static bool media_edit_context(enum menu_action *action, int w, int h,
 }
 
 static bool media_edit_input(enum menu_action *action, int w, int h, bool down,
-      unsigned pos, int first, int row, int *focus, bool ready, bool right, bool del)
+      unsigned pos, int first, int row, int *focus, bool ready, bool mouse, bool right, bool del)
 {
    int state = retro_atomic_load_acquire_int(&media_edit_view);
    int x = VIDEO_POS_X(pos), y = VIDEO_POS_Y(pos);
@@ -402,12 +402,12 @@ static bool media_edit_input(enum menu_action *action, int w, int h, bool down,
    }
    if (state & MEDIA_EDIT_DRAG)
    {
-      if (down)
-      {
-         if (x != media_gesture.x || y != media_gesture.y)
-            media_edit_move(state, x, y, w, h);
-      }
-      else
+      /* A mouse can move and release between two frame samples.
+       * Touch release coordinates may instead reset to (0,0). */
+      if ((down || (mouse && x >= 0 && x < w && y >= 0 && y < h)) &&
+            (x != media_gesture.x || y != media_gesture.y))
+         media_edit_move(state, x, y, w, h);
+      if (!down)
       {
          widget_latched = false;
          retro_atomic_store_release_int(&media_edit_view, state & ~MEDIA_EDIT_DRAG);
