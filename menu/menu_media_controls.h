@@ -16,6 +16,19 @@ enum menu_media_icon
    MEDIA_ICON_AUDIO, MEDIA_ICON_CC, MEDIA_ICON_SHADER, MEDIA_ICON_SPREAD, MEDIA_ICON_COUNT
 };
 
+/* Render-thread storage. No strings borrowed from mailbox slots. */
+struct menu_media_label_cache
+{
+   int64_t tick, duration_us;
+   const font_data_t *font;
+   size_t length, language_offset;
+   uint32_t generation;
+   int width;
+   float scale, fitted_scale;
+   unsigned track, seek_seconds, audio_number;
+   char caption[128], seek_back[16], seek_forward[16], audio[16];
+};
+
 struct texture_image;
 typedef struct menu_media_controls
 {
@@ -37,6 +50,7 @@ typedef struct menu_media_controls
    gfx_media_controls_t controls; /* main thread */
    gfx_media_mailbox_t mailbox;
    gfx_media_view_t view; /* render thread */
+   struct menu_media_label_cache labels;
    bool animate_buttons;
    int64_t button_time;
    unsigned button_count;

@@ -957,25 +957,28 @@ bool menu_media_timeline_thumb(const gfx_media_view_t *view, int progress,
    return true;
 }
 
+static int64_t menu_media_time_tick(int64_t us, int64_t duration_us)
+{
+   if (us <= 0)
+      return 0;
+   if (duration_us > 0 && duration_us < 1000000)
+   {
+      if (us > duration_us)
+         us = duration_us;
+      return us < 1000 ? 1 : us / 1000;
+   }
+   return us / 1000000;
+}
+
 void menu_media_controls_time(char *out, size_t size, int64_t us,
       int64_t duration_us)
 {
-   uint64_t seconds = us > 0 ? (uint64_t)us / 1000000 : 0;
-   /* Keep the counter and seek tips at the same precision throughout
-    * a short clip, including when the playhead is at zero. */
+   int64_t tick = menu_media_time_tick(us, duration_us);
    if (duration_us > 0 && duration_us < 1000000)
-   {
-      unsigned ms;
-      if (us > duration_us)
-         us = duration_us;
-      ms = us > 0 ? (unsigned)(us / 1000) : 0;
-      if (us > 0 && !ms)
-         ms = 1;
-      snprintf(out, size, "0:00:00.%03u", ms);
-      return;
-   }
-   snprintf(out, size, "%u:%02u:%02u", (unsigned)(seconds / 3600),
-         (unsigned)((seconds / 60) % 60), (unsigned)(seconds % 60));
+      snprintf(out, size, "0:00:00.%03u", (unsigned)tick);
+   else
+      snprintf(out, size, "%u:%02u:%02u", (unsigned)(tick / 3600),
+            (unsigned)((tick / 60) % 60), (unsigned)(tick % 60));
 }
 
 struct menu_ass_context
@@ -1518,6 +1521,58 @@ void menu_media_controls_draw(menu_media_controls_t *media,
    menu_media_controls_draw_custom(media, display, userdata, dims, font, NULL, NULL, NULL);
 }
 
+static void menu_media_draw_counter(menu_media_controls_t *media,
+      const font_data_t *font, unsigned dims, float scale, int64_t position)
+{
+   struct menu_media_label_cache *cache = &media->labels;
+   const gfx_media_view_t *view = &media->view;
+   int64_t duration = view->playback.duration_us;
+   int64_t tick = menu_media_time_tick(position, duration);
+   int width = view->layout.timeline.w;
+   uint32_t generation = font_driver_get_generation();
+   char *text = cache->caption;
+   bool changed = !cache->length || tick != cache->tick
+         || duration != cache->duration_us || cache->track != view->audio_track_number
+         || (cache->track && strcmp(text + cache->language_offset, view->audio_language));
+
+   if (changed)
+   {
+      /* Two times (16 bytes each), separators, track and 63-byte language
+       * fit in the caption. Build directly in its final storage. */
+      size_t len;
+      cache->tick        = tick;
+      cache->duration_us = duration;
+      cache->track       = view->audio_track_number;
+      menu_media_controls_time(text, sizeof(cache->caption), position, duration);
+      len = strlen(text);
+      memcpy(text + len, " / ", 3);
+      len += 3;
+      menu_media_controls_time(text + len, sizeof(cache->caption) - len, duration, duration);
+      len += strlen(text + len);
+      if (cache->track)
+      {
+         snprintf(text + len, sizeof(cache->caption) - len, " | A%u ", cache->track);
+         len += strlen(text + len);
+         cache->language_offset = len;
+         strlcpy(text + len, view->audio_language, sizeof(cache->caption) - len);
+         len += strlen(text + len);
+      }
+      cache->length = len;
+   }
+   if (changed || cache->font != font || cache->generation != generation
+         || cache->width != width || cache->scale != scale)
+   {
+      cache->font         = font;
+      cache->generation   = generation;
+      cache->width        = width;
+      cache->scale        = scale;
+      cache->fitted_scale = menu_media_fit_text(font, text, scale, width);
+   }
+   gfx_display_draw_text_len(font, text, cache->length, (float)view->layout.timeline.x,
+         (float)(view->layout.panel.y + view->layout.unit), dims,
+         0xffffffffU, TEXT_ALIGN_LEFT, cache->fitted_scale, false, 0.0f, false);
+}
+
 void menu_media_controls_draw_custom(menu_media_controls_t *media,
       gfx_display_t *display, void *userdata, unsigned dims,
       const font_data_t *font, menu_media_button_t draw_button,
@@ -1525,8 +1580,7 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
 {
    const gfx_media_view_t *view;
    gfx_media_rect_t bar;
-   char elapsed[24], duration[24], caption[128];
-   char seek_back[16], seek_forward[16], audio_label[16];
+   struct menu_media_label_cache *cache = &media->labels;
    const char *labels[10];
    unsigned i;
    int64_t position;
@@ -1575,23 +1629,18 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
    }
    if (!font || font->size <= 0.0f) return;
    scale = view->layout.unit * 0.75f / font->size;
-   menu_media_controls_time(elapsed, sizeof(elapsed), position, view->playback.duration_us);
-   menu_media_controls_time(duration, sizeof(duration), view->playback.duration_us,
-         view->playback.duration_us);
-   snprintf(caption, sizeof(caption), "%s / %s", elapsed, duration);
-   if (view->audio_track_number)
-      snprintf(caption, sizeof(caption), "%s / %s | A%u %s", elapsed, duration,
-            view->audio_track_number, view->audio_language);
    if (!view->image && view->layout.timeline.w > 0)
-      gfx_display_draw_text(font, caption, (float)view->layout.timeline.x,
-         (float)(view->layout.panel.y + view->layout.unit), dims,
-         0xffffffffU, TEXT_ALIGN_LEFT,
-         menu_media_fit_text(font, caption, scale, view->layout.timeline.w),
-         false, 0.0f, false);
+      menu_media_draw_counter(media, font, dims, scale, position);
    labels[0] = view->playback.paused ? ">" : "||";
-   snprintf(seek_back, sizeof(seek_back), "-%u", view->seek_seconds);
-   snprintf(seek_forward, sizeof(seek_forward), "+%u", view->seek_seconds);
-   labels[1] = seek_back; labels[2] = seek_forward; labels[3] = view->dvd ? "DVD" : "[]";
+   if (!view->image && (!cache->seek_back[0] || cache->seek_seconds != view->seek_seconds))
+   {
+      cache->seek_seconds = view->seek_seconds;
+      snprintf(cache->seek_back, sizeof(cache->seek_back), "-%u", cache->seek_seconds);
+      snprintf(cache->seek_forward, sizeof(cache->seek_forward), "+%u", cache->seek_seconds);
+   }
+   labels[1] = cache->seek_back;
+   labels[2] = cache->seek_forward;
+   labels[3] = view->dvd ? "DVD" : "[]";
    labels[4] = "|<";
    labels[5] = ">|";
    labels[6] = "...";
@@ -1604,8 +1653,12 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
    }
    if (view->audio_tracks)
    {
-      snprintf(audio_label, sizeof(audio_label), "A%u", view->audio_track_number);
-      labels[view->layout.button_count - (view->subtitle_tracks ? 2 : 1) - (view->shaders ? 1 : 0)] = audio_label;
+      if (!cache->audio[0] || cache->audio_number != view->audio_track_number)
+      {
+         cache->audio_number = view->audio_track_number;
+         snprintf(cache->audio, sizeof(cache->audio), "A%u", cache->audio_number);
+      }
+      labels[view->layout.button_count - (view->subtitle_tracks ? 2 : 1) - (view->shaders ? 1 : 0)] = cache->audio;
    }
    if (view->subtitle_tracks)
       labels[view->layout.button_count - 1 - (view->shaders ? 1 : 0)] = "CC";
@@ -1690,6 +1743,7 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
    }
    if (!draw_button)
    {
+      char elapsed[24];
       int center;
       const char *tip = menu_media_tip(view,elapsed,sizeof(elapsed),&center);
       if (tip)

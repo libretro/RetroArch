@@ -495,11 +495,17 @@ rsubtitle_srt_t *task_subtitle_take(task_subtitle_request_t *request)
 void task_subtitle_release(task_subtitle_request_t *request)
 { if (request) abort(); }
 
+static uint32_t test_generation;
+static unsigned counter_measures;
+static const char *test_counter;
+
+uint32_t font_driver_get_generation(void) { return test_generation; }
+
 int font_driver_get_message_width(void *font, const char *text,
       size_t length, float scale)
 {
    (void)font;
-   (void)text;
+   if (text == test_counter) counter_measures++;
    return (int)(length * 8 * scale);
 }
 
@@ -539,6 +545,16 @@ void gfx_display_draw_text(const font_data_t *font, const char *text,
    CHECK(x >= 0.0f && x <= VIDEO_SCALE_W(dims));
    CHECK(y >= 0.0f && y <= VIDEO_SCALE_H(dims));
    captions++;
+}
+
+void gfx_display_draw_text_len(const font_data_t *font, const char *text,
+      size_t len, float x, float y, unsigned dims, uint32_t color,
+      enum text_alignment align, float scale, bool shadows,
+      float offset, bool outside)
+{
+   CHECK(len == strlen(text));
+   gfx_display_draw_text(font, text, x, y, dims, color, align, scale,
+         shadows, offset, outside);
 }
 
 static void explicit_playback(void)
@@ -1849,6 +1865,39 @@ static void audio_toolbar(bool shaders)
       menu_media_controls_draw(menu, &test_display, NULL, VIDEO_SCALE_PACK(640, 480), &font);
       drawing = false;
       CHECK(audio_captions == 3);
+      {
+         unsigned frame;
+         unsigned dims = VIDEO_SCALE_PACK(640, 480);
+         test_counter = menu->labels.caption;
+         counter_measures = 0;
+         menu->view.playback.duration_us = 60000000;
+         menu->view.dragging = false;
+         for (frame = 0; frame < 60; frame++)
+         {
+            menu->view.playback.position_us = 2000000 + frame * 16000;
+            menu_media_controls_draw(menu, &test_display, NULL, dims, &font);
+         }
+         CHECK(counter_measures == 1);
+         CHECK(!strcmp(test_counter, "0:00:02 / 0:01:00 | A1 eng"));
+         menu->view.dragging = true;
+         menu->view.drag_us = 3000000;
+         menu_media_controls_draw(menu, &test_display, NULL, dims, &font);
+         CHECK(!strcmp(test_counter, "0:00:03 / 0:01:00 | A1 eng"));
+         strcpy(menu->view.audio_language, "fra");
+         menu_media_controls_draw(menu, &test_display, NULL, dims, &font);
+         CHECK(strstr(test_counter, "A1 fra") != NULL);
+         test_generation++;
+         menu_media_controls_draw(menu, &test_display, NULL, dims, &font);
+         CHECK(counter_measures == 4);
+         menu->view.playback.duration_us = 500000;
+         menu->view.drag_us = 0;
+         menu_media_controls_draw(menu, &test_display, NULL, dims, &font);
+         CHECK(strstr(test_counter, "0:00:00.000 / 0:00:00.500") != NULL);
+         menu->view.drag_us = 1;
+         menu_media_controls_draw(menu, &test_display, NULL, dims, &font);
+         CHECK(strstr(test_counter, "0:00:00.001 / 0:00:00.500") != NULL);
+         test_counter = NULL;
+      }
       free(menu);
    }
    if (shaders)
