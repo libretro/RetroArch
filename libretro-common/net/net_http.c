@@ -2095,6 +2095,11 @@ static bool net_http_connect(struct http_t *state)
       goto release;
    }
 release:
+   /* A server that was restarted while a request waits is heard of, and it
+    * can be sent again; 10 of these are longer than NET_HTTP_STALL_TIMEOUT,
+    * which stays what says how long one that is away is waited for */
+   if (connected)
+      socket_keepalive(conn->fd, 5, 6);
    return connected;
 }
 

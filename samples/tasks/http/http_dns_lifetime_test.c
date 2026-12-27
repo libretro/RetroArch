@@ -41,6 +41,12 @@ int socket_poll(struct pollfd *fds, unsigned nfds, int timeout)
    return -1;
 }
 #endif
+bool socket_keepalive(int fd, unsigned idle, unsigned interval)
+{
+   (void)fd; (void)idle; (void)interval;
+   return true;
+}
+
 bool socket_wait(int fd, bool *rd, bool *wr, int timeout)
 {
    (void)fd; (void)rd; (void)wr; (void)timeout;

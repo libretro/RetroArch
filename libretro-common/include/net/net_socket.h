@@ -79,6 +79,21 @@ bool socket_set_block(int fd, bool block);
 /* TODO: all callers should be converted to socket_set_block() */
 bool socket_nonblock(int fd);
 
+/**
+ * socket_keepalive:
+ * @idle     : seconds without traffic before the peer is asked
+ * @interval : and from then on, every so many
+ *
+ * Has the system ask the peer of a TCP connection whether it still knows
+ * of it. One that was restarted, or lost the connection otherwise, says so,
+ * and the socket fails; without it a side that only waits never finds out.
+ * One that is there, however busy, answers by itself. A peer that cannot be
+ * reached is given up on after 10 of them.
+ *
+ * Returns: false where that cannot be set for a socket.
+ **/
+bool socket_keepalive(int fd, unsigned idle, unsigned interval);
+
 int socket_select(int nfds, fd_set *readfds, fd_set *writefds,
       fd_set *errorfds, struct timeval *timeout);
 

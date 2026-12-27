@@ -29,6 +29,7 @@
 #include <arpa/inet.h>
 
 #include <net/net_http.h>
+#include <net/net_socket.h>
 #include <net/net_compat.h>
 #include <features/features_cpu.h>
 
@@ -1191,6 +1192,21 @@ static void run_section_lost(void)
    xfer_run(&a, "/put");
    check(a.done && a.err && log_count() == 1, "a PUT that cannot be rewound: an error");
    xfer_free(&a);
+
+#ifdef __linux__
+   /* what tells a waiting request that its server was restarted */
+   {
+      int on = 0, idle = 0;
+      socklen_t len = sizeof(on);
+      int fd        = socket(AF_INET, SOCK_STREAM, 0);
+      check(socket_keepalive(fd, 5, 6)
+            && !getsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &on, &len) && on
+            && !getsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, &len) && idle == 5,
+            "a connection can be kept an eye on");
+      check(!socket_keepalive(-1, 5, 6), "what is no socket cannot");
+      close(fd);
+   }
+#endif
 }
 
 /* ---- A5: scheme check ---- */

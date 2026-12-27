@@ -184,6 +184,53 @@ bool socket_receive_all_blocking_with_timeout(int fd,
 }
 #endif
 
+/* The time to the first one goes by two names. What has neither has at
+ * most the option without the times, and those are hours. */
+#if defined(TCP_KEEPIDLE)
+#define SOCKET_KEEPIDLE TCP_KEEPIDLE
+#elif defined(__APPLE__) && defined(TCP_KEEPALIVE)
+#define SOCKET_KEEPIDLE TCP_KEEPALIVE
+#endif
+
+bool socket_keepalive(int fd, unsigned idle, unsigned interval)
+{
+#if defined(_WIN32) && !defined(_XBOX) && defined(_WSAIOW) && defined(IOC_VENDOR)
+   /* SIO_KEEPALIVE_VALS and its struct tcp_keepalive, which not every SDK
+    * has a mstcpip.h for; the socket options are only in Windows 10 */
+   struct
+   {
+      u_long onoff;
+      u_long time;       /* in ms */
+      u_long interval;
+   } vals;
+   DWORD out     = 0;
+   vals.onoff    = 1;
+   vals.time     = idle * 1000;
+   vals.interval = interval * 1000;
+   return WSAIoctl((SOCKET)fd, _WSAIOW(IOC_VENDOR, 4), &vals, sizeof(vals),
+         NULL, 0, &out, NULL, NULL) == 0;
+#elif !defined(_WIN32) && defined(SOCKET_KEEPIDLE) && defined(TCP_KEEPINTVL) \
+   && defined(TCP_KEEPCNT)
+   int on    = 1;
+   int first = (int)idle;
+   int then  = (int)interval;
+   int count = 10;
+   return setsockopt(fd, IPPROTO_TCP, SOCKET_KEEPIDLE,
+               (const char*)&first, sizeof(first)) == 0
+       && setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL,
+               (const char*)&then, sizeof(then)) == 0
+       && setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT,
+               (const char*)&count, sizeof(count)) == 0
+       && setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE,
+               (const char*)&on, sizeof(on)) == 0;
+#else
+   (void)fd;
+   (void)idle;
+   (void)interval;
+   return false;
+#endif
+}
+
 bool socket_set_block(int fd, bool block)
 {
 #if defined(_WIN32)
