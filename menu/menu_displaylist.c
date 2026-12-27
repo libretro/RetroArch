@@ -13114,6 +13114,9 @@ unsigned menu_displaylist_build_list(
                count++;
             count += menu_entries_append_action(list, MENU_ENUM_LABEL_VALUE_OVERLAY_EDITOR,
                   "remote_pad_editor", MENU_ENUM_LABEL_OVERLAY_EDITOR);
+            if (input_driver_has_keypress_vibrate())
+               count += menu_displaylist_add_setting(list, settings,
+                     MENU_ENUM_LABEL_VIBRATE_ON_KEYPRESS, PARSE_ONLY_BOOL, false);
          }
 #endif
          count += menu_entries_append_action(list, MSG_REMOTE_PAD_RECEIVE,

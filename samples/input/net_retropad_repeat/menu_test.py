@@ -44,6 +44,8 @@ def run(exe, directory, config, port, first):
             if "MESSAGE " in page:
                 page = menu("b")
             page = choose(page, "Start Remote RetroPad")
+            # The null input driver cannot provide touch feedback.
+            assert "Vibrate on Key Press" not in page, page
             if first:
                 assert "Controller Layout (Auto)" in page, page
                 page = choose(page, "Controller Layout")

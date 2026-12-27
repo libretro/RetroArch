@@ -383,6 +383,8 @@ With no content running, open **Main Menu → Start Remote RetroPad** on both de
 
 **Controller Layout** defaults to **Auto**. The receiver suggests a built-in pad based on its core databases and content extension. Only the preset identifier travels back, with no game name or file path. The controller starts with Neo-Retropad and switches when buttons and axes are released. Older receivers and unknown systems use Neo-Retropad. Select a specific pad or the current gameplay layout to keep it fixed. Gameplay overlays can stay disabled.
 
+**Vibrate on Key Press** appears on input drivers that support touch feedback. This is the same setting as in Settings > Input > Haptic Feedback/Vibration. Changing it also affects gameplay. Feedback happens locally without waiting for the receiver.
+
 **Edit Overlay** opens the remote selection (Neo-Retropad in Auto). Saving a shared gameplay preset from here makes a copy. Keep a Menu Toggle button on touch-only layouts.
 
 The frontend needs networking and Network Gamepad support. QR actions require QR support (`HAVE_RQR`), and listing local addresses requires interface information (`HAVE_IFINFO`). The standalone `retropad_libretro` core remains available for input diagnostics and `.ratst` files.
