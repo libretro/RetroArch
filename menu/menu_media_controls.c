@@ -79,11 +79,35 @@ bool menu_media_copy_thumbnail(menu_media_controls_t *media, const struct textur
 }
 #endif
 
-static gfx_media_mailbox_t menu_media_display_mailbox;
-static gfx_media_view_t menu_media_display_view;
+/* Single menu writer and video reader. Each owns one slot and exchanges
+ * it with the middle slot. Only the writer sets the pending bit, so a
+ * newer mode can supersede an unread one without touching the reader. */
+#define MENU_MEDIA_MODE_PENDING 4
+struct menu_media_mode
+{
+   unsigned dims;
+   float hz;
+};
+static struct menu_media_mode menu_media_modes[3];
+static retro_atomic_int_t menu_media_middle;
+static unsigned menu_media_writer = 1;
+static unsigned menu_media_reader = 2;
 static menu_media_controls_t *menu_media_display_owner;
 static const void *menu_media_display_identity;
-static gfx_media_playback_state_t menu_media_display_source_state;
+static struct menu_media_mode menu_media_source;
+static unsigned menu_media_num, menu_media_den;
+
+static void menu_media_set_mode(unsigned dims, float hz)
+{
+   unsigned slot = menu_media_writer;
+   if (dims == menu_media_source.dims && hz == menu_media_source.hz)
+      return;
+   menu_media_source.dims = dims;
+   menu_media_source.hz   = hz;
+   menu_media_modes[slot] = menu_media_source;
+   menu_media_writer = retro_atomic_exchange_int(&menu_media_middle,
+         (int)slot | MENU_MEDIA_MODE_PENDING) & ~MENU_MEDIA_MODE_PENDING;
+}
 
 static void menu_media_display_publish(menu_media_controls_t *media, bool clear)
 {
@@ -93,50 +117,57 @@ static void menu_media_display_publish(menu_media_controls_t *media, bool clear)
    if (!clear && (settings->bools.media_player_crt_switch || desktop)
          && (media->controls.target.user || media->queue))
    {
-      gfx_media_controls_t request;
       const gfx_media_playback_state_t *state = &media->controls.playback;
       unsigned dims;
-      float hz, previous_hz;
+      float hz;
+      bool reset = false;
       if (menu_media_display_owner != media
             || (!media->queue
                && (menu_media_display_identity != media->controls.target.identity
-                  || menu_media_display_source_state.dims != state->dims))
+                  || menu_media_source.dims != state->dims))
             || state->seek_failed || state->cadence_unstable)
       {
          video_display_server_media_refresh(0, 0);
-         memset(&menu_media_display_source_state, 0,
-               sizeof(menu_media_display_source_state));
+         reset = true;
       }
       menu_media_display_owner = media;
       menu_media_display_identity = media->controls.target.identity;
       if (gfx_media_display_source(state, &dims, &hz)
-            && (!gfx_media_display_source(&menu_media_display_source_state,
-                  NULL, &previous_hz)
-               || dims != menu_media_display_source_state.dims
-               || hz < previous_hz * 0.9991f || hz > previous_hz * 1.0009f))
-         menu_media_display_source_state = *state;
+            && (reset || dims != menu_media_source.dims
+               || hz < menu_media_source.hz * 0.9991f
+               || hz > menu_media_source.hz * 1.0009f))
+      {
+         menu_media_num = state->cadence_num;
+         menu_media_den = state->cadence_den;
+         menu_media_set_mode(dims, hz);
+      }
+      else if (reset)
+      {
+         menu_media_num = menu_media_den = 0;
+         menu_media_set_mode(0, 0.0f);
+      }
       video_display_server_media_refresh(
-            desktop ? menu_media_display_source_state.cadence_num : 0,
-            desktop ? menu_media_display_source_state.cadence_den : 0);
-      memset(&request, 0, sizeof(request));
-      request.target.user = media;
-      request.playback = menu_media_display_source_state;
-      gfx_media_controls_publish(&request, &menu_media_display_mailbox);
+            desktop ? menu_media_num : 0, desktop ? menu_media_den : 0);
    }
    else if (menu_media_display_owner == media)
    {
       video_display_server_media_refresh(0, 0);
       menu_media_display_owner = NULL;
       menu_media_display_identity = NULL;
-      gfx_media_controls_publish(NULL, &menu_media_display_mailbox);
+      menu_media_set_mode(0, 0.0f);
    }
 }
 
 bool menu_media_controls_display(unsigned *dims, float *hz)
 {
-   gfx_media_controls_consume(&menu_media_display_mailbox,
-         &menu_media_display_view);
-   return gfx_media_display_source(&menu_media_display_view.playback, dims, hz);
+   const struct menu_media_mode *mode;
+   if (retro_atomic_load_acquire_int(&menu_media_middle) & MENU_MEDIA_MODE_PENDING)
+      menu_media_reader = retro_atomic_exchange_int(&menu_media_middle,
+            (int)menu_media_reader) & ~MENU_MEDIA_MODE_PENDING;
+   mode = &menu_media_modes[menu_media_reader];
+   if (dims) *dims = mode->dims;
+   if (hz) *hz = mode->hz;
+   return mode->dims != 0;
 }
 
 bool menu_media_controls_continuous(menu_media_controls_t *media, bool shown)

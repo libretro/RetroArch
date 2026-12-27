@@ -1653,8 +1653,25 @@ static void display_races(void)
       CHECK(!retro_atomic_load_acquire_int(&t->bad)
             && retro_atomic_load_acquire_int(&t->seen));
    }
-   test_settings.bools.media_player_crt_switch = false;
-   menu_media_controls_cancel(&media);
+   /* Supersede unread updates, then keep reading the current mode. */
+   {
+      unsigned dims;
+      float hz;
+      for (i = 30; i <= 60; i++)
+      {
+         player.state.cadence_num = i;
+         player.state.dims = VIDEO_SCALE_PACK(i, 240);
+         menu_media_controls_update(&media, &target, 640, 480, NULL, 20000 + i);
+      }
+      CHECK(menu_media_controls_display(&dims, &hz)
+            && dims == VIDEO_SCALE_PACK(60, 240) && hz == 60.0f);
+      CHECK(menu_media_controls_display(NULL, NULL));
+      player.state.cadence_num = 50;
+      menu_media_controls_update(&media, &target, 640, 480, NULL, 20061);
+      test_settings.bools.media_player_crt_switch = false;
+      menu_media_controls_cancel(&media);
+      CHECK(!menu_media_controls_display(&dims, &hz) && !dims && hz == 0.0f);
+   }
    free(t);
 }
 #endif
