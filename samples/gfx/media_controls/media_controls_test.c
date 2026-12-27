@@ -3295,8 +3295,12 @@ static void edit_context(void)
    CHECK(!(state & MEDIA_EDIT_POPUP) && MEDIA_EDIT_SLOT(state) == MEDIA_SLOT_SHORTCUT);
    CHECK(media_edit_binding(MEDIA_SLOT_SHORTCUT) == MEDIA_SLOT_FORWARD);
    source = media_demo.layout.buttons[7];
-   edit_pointer(source.x+3, source.y+3, true);
+   /* The first mouse poll already sees the destination. */
+   menu_media_placement_press(VIDEO_POS_PACK(source.x+3, source.y+3));
    draft = retro_atomic_load_acquire_int(&widget_anchor);
+   media_placement_input(MENU_ACTION_NOOP, 640, 480, true,
+         VIDEO_POS_PACK(45, 80), draft, 1234, true, false, false);
+   CHECK(retro_atomic_load_acquire_int(&media_edit_view) & MEDIA_EDIT_DRAG);
    media_placement_input(MENU_ACTION_NOOP, 640, 480, false,
          VIDEO_POS_PACK(45, 80), draft, 1234, true, false, false);
    edit_pointer(0, 0, false);

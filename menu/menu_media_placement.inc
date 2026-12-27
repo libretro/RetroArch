@@ -141,6 +141,14 @@ static bool media_demo_update(int w, int h, int scale, int seek, int timeout, bo
  * Keep the edge for the menu thread, retaining polling for drivers
  * without keyboard events. Ignore key repeats until release. */
 static bool media_delete_pending, media_delete_key_down;
+static retro_atomic_int_t media_press_pos;
+
+void menu_media_placement_press(unsigned pos)
+{
+   if ((retro_atomic_load_acquire_int(&widget_anchor) & MEDIA_PLACEMENT_BIT) &&
+         (retro_atomic_load_acquire_int(&media_edit_view) & MEDIA_EDIT_ACTIVE))
+      retro_atomic_store_release_int(&media_press_pos, (int)pos);
+}
 
 bool menu_media_placement_delete(bool down)
 {
@@ -162,6 +170,7 @@ int menu_media_placement_open(const char *path, const char *label,
    unsigned timeout = s->uints.media_player_controls_timeout;
    gfx_media_controls_reset(&media_demo);
    media_edit_open(s);
+   retro_atomic_store_release_int(&media_press_pos, -1);
    media_delete_pending = media_delete_key_down = false;
    demo_position = MEDIA_DEMO_DURATION_US / 2;
    demo_track = 0;
@@ -184,6 +193,13 @@ static void media_placement_input(enum menu_action action, int w, int h,
    bool top = MEDIA_TOP(draft);
    bool ready = media_demo_update(w, h, scale, seek, timeout, top, now);
    int first = media_settings_y(&media_demo.layout, h, row, ready);
+   /* A fast drag may already be outside its target at the first poll.
+    * Only use the press point for that poll, never for a later click. */
+   int press = retro_atomic_exchange_int(&media_press_pos, -1);
+   if (mouse && down && !widget_latched && press != -1 &&
+         VIDEO_POS_X(press) >= 0 && VIDEO_POS_X(press) < w &&
+         VIDEO_POS_Y(press) >= 0 && VIDEO_POS_Y(press) < h)
+      pos = (unsigned)press;
    del = del || media_delete_pending;
    media_delete_pending = false;
    if (media_edit_input(&action, w, h, down, pos, first, row, &focus, ready, mouse, right, del))

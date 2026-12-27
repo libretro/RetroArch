@@ -1018,6 +1018,7 @@ bool menu_overlay_canvas_open(unsigned *selection);
 bool menu_overlay_canvas_key(bool down, unsigned code, bool command, bool shift);
 #ifdef HAVE_GFX_WIDGETS
 bool menu_media_placement_delete(bool down);
+void menu_media_placement_press(unsigned pos);
 #endif
 #endif
 void menu_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style, menu_grid_rect_t rect, menu_grid_label_t label, menu_grid_span_t blend);

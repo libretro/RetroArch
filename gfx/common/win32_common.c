@@ -1931,6 +1931,11 @@ LRESULT CALLBACK win32_window_proc(HWND hwnd, UINT message,
          win32_qr_drag(hwnd, wparam, lparam))
       return 0;
 #endif
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+   else if (message == WM_LBUTTONDOWN && hwnd == main_window.hwnd)
+      menu_media_placement_press(VIDEO_POS_PACK((short)LOWORD(lparam),
+            (short)HIWORD(lparam)));
+#endif
 #endif
    if (message == WIN32_WM_TEXT_ENTRY)
    {
