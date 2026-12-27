@@ -3345,6 +3345,40 @@ static void widget_edits(void)
    CHECK(widget_panel_rgb == 0x123456);
    widget_action(MENU_ACTION_CANCEL, 0, 0, false);
    CHECK(test_settings.uints.widget_load_title_color == 0xabcdef);
+   test_settings.uints.cheevos_appearance_anchor = 0;
+   test_settings.uints.widget_unlock_title_color = 0x112233;
+   test_settings.uints.widget_unlock_name_color = 0x445566;
+   menu_unlock_placement_open(NULL, NULL, 0, 0, 0);
+   for (i = 0; i < 6; i++)
+   {
+      static video_frame_info_t frame;
+      CHECK(menu_widget_placement_preview(&frame));
+      CHECK(frame.widget_unlock_preview == i + 1);
+      CHECK(frame.widget_unlock_title_color == 0x112233 && frame.widget_unlock_name_color == 0x445566);
+      CHECK(widget_placement_draw(NULL, dims, edit_rect, edit_label));
+      widget_action(MENU_ACTION_RIGHT, 0, 0, false);
+   }
+   widget_action(MENU_ACTION_NOOP, 620, 465, true);
+   widget_action(MENU_ACTION_NOOP, 0, 0, false);
+   widget_action(MENU_ACTION_START, 0, 0, false);
+   widget_action(MENU_ACTION_SCROLL_UP, 0, 0, false);
+   widget_action(MENU_ACTION_OK, 0, 0, false);
+   CHECK(test_settings.uints.cheevos_appearance_anchor == 5);
+   CHECK(test_settings.uints.widget_unlock_title_color == 0x112233);
+   menu_unlock_placement_open(NULL, NULL, 0, 0, 0);
+   widget_action(MENU_ACTION_DOWN, 0, 0, false);
+   widget_action(MENU_ACTION_RIGHT, 0, 0, false);
+   widget_action(MENU_ACTION_OK, 0, 0, false);
+   widget_action(MENU_ACTION_CANCEL, 0, 0, false);
+   CHECK(test_settings.uints.widget_unlock_title_color == 0x112233);
+   menu_unlock_placement_open(NULL, NULL, 0, 0, 0);
+   widget_action(MENU_ACTION_DOWN, 0, 0, false);
+   widget_action(MENU_ACTION_DOWN, 0, 0, false);
+   widget_action(MENU_ACTION_RIGHT, 0, 0, false);
+   widget_action(MENU_ACTION_OK, 0, 0, false);
+   widget_action(MENU_ACTION_OK, 0, 0, false);
+   CHECK(test_settings.uints.widget_unlock_title_color == 0x112233);
+   CHECK(test_settings.uints.widget_unlock_name_color == 0x123456);
    test_settings.uints.widget_shot_position = 1;
    test_settings.uints.widget_shot_title_color = 0x334455;
    test_settings.uints.widget_shot_name_color = 0xffffff;

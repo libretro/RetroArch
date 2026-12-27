@@ -4740,6 +4740,10 @@ static struct config_uint_setting *populate_settings_uint_into(
 #endif /* HAVE_MENU */
 
 #ifdef HAVE_GFX_WIDGETS
+#ifdef HAVE_CHEEVOS
+   SETTING_UINT("widget_unlock_title_color", &settings->uints.widget_unlock_title_color, true, DEFAULT_WIDGET_UNLOCK_TITLE_COLOR, false);
+   SETTING_UINT("widget_unlock_name_color", &settings->uints.widget_unlock_name_color, true, DEFAULT_WIDGET_UNLOCK_NAME_COLOR, false);
+#endif
    SETTING_UINT("widget_shot_position", &settings->uints.widget_shot_position, true, DEFAULT_WIDGET_SHOT_POSITION, false);
    SETTING_UINT("widget_shot_title_color", &settings->uints.widget_shot_title_color, true, DEFAULT_WIDGET_SHOT_TITLE_COLOR, false);
    SETTING_UINT("widget_shot_name_color", &settings->uints.widget_shot_name_color, true, DEFAULT_WIDGET_SHOT_NAME_COLOR, false);

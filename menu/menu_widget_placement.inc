@@ -12,15 +12,18 @@ static bool widget_palette_open(void)
    return color_grid.draft == &widget_panel_rgb || color_grid.draft == &widget_system_rgb;
 }
 
-#define WIDGET_TARGET_MASK 0xf0
+/* Rounding is 0..100, leaving bit 23 free for another target. */
+#define WIDGET_UNLOCK_BIT (1 << 23)
+#define WIDGET_TARGET_MASK (0xf0 | WIDGET_UNLOCK_BIT)
 #define VOLUME_HEIGHT(d) (((d) >> 8) & 255)
-#define VOLUME_ROUNDING(d) (((d) >> 16) & 255)
+#define VOLUME_ROUNDING(d) (((d) >> 16) & 127)
 #define WIDGET_FOCUS(d) (((d) >> 24) & 7)
 #define WIDGET_SAMPLE(d) (((d) >> 27) & 7)
 #define WIDGET_STYLE_DRAFT(p,h,r,f) ((p) | ((h) << 8) | ((r) << 16) | ((f) << 24))
 #define WIDGET_SHOT_BIT 128
 #define WIDGET_LOAD_BIT 64
 #define WIDGET_BANNER_BITS (WIDGET_LOAD_BIT | WIDGET_SHOT_BIT)
+#define WIDGET_TWO_COLORS (WIDGET_BANNER_BITS | WIDGET_UNLOCK_BIT)
 #define WIDGET_NOTIFICATION_BIT 32
 #define WIDGET_CORE_MESSAGE_BIT 16
 #define WIDGET_POSITION_MASK 15
@@ -85,6 +88,26 @@ static void widget_history_step(int draft, bool redo)
    retro_atomic_store_release_int(&widget_anchor, (draft & ~0xffffff) | entry->style);
    retro_atomic_store_release_int(&widget_history_actions,
          (widget_cursor != widget_first ? 1 : 0) | (widget_cursor != widget_last ? 2 : 0));
+}
+
+/* The canvas numbers its perimeter 1..8. Achievements use two rows
+ * of three, with no middle-left or middle-right anchors. */
+static int widget_unlock_position(unsigned anchor)
+{
+   return anchor < 3 ? anchor + 1 : anchor < 6 ? anchor + 3 : 1;
+}
+
+int menu_unlock_placement_open(const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx)
+{
+   settings_t *s = config_get_ptr();
+   widget_panel_rgb = s->uints.widget_unlock_title_color & 0xffffff;
+   widget_system_rgb = s->uints.widget_unlock_name_color & 0xffffff;
+   retro_atomic_store_release_int(&widget_panel_swatch, widget_panel_rgb);
+   retro_atomic_store_release_int(&widget_system_swatch, widget_system_rgb);
+   widget_history_begin(WIDGET_UNLOCK_BIT |
+         widget_unlock_position(s->uints.cheevos_appearance_anchor));
+   return 0;
 }
 
 int menu_shot_placement_open(const char *path, const char *label,
@@ -162,6 +185,14 @@ bool menu_widget_placement_preview(video_frame_info_t *frame)
       return false;
    if ((pos & MEDIA_PLACEMENT_BIT) || widget_palette_open())
       return true;
+   if (pos & WIDGET_UNLOCK_BIT)
+   {
+      int cell = pos & WIDGET_POSITION_MASK;
+      frame->widget_unlock_preview = (uint8_t)(cell <= 3 ? cell : cell - 2);
+      frame->widget_unlock_title_color = widget_panel_rgb;
+      frame->widget_unlock_name_color = widget_system_rgb;
+      return true;
+   }
    if (pos & WIDGET_SHOT_BIT)
    {
       frame->widget_shot_title_color = widget_panel_rgb;
@@ -209,6 +240,12 @@ static void widget_placement_reset(int target)
    int draft;
    switch (target)
    {
+      case WIDGET_UNLOCK_BIT:
+         draft = target | 1;
+         widget_panel_rgb = DEFAULT_WIDGET_UNLOCK_TITLE_COLOR;
+         widget_system_rgb = DEFAULT_WIDGET_UNLOCK_NAME_COLOR;
+         retro_atomic_store_release_int(&widget_system_swatch, widget_system_rgb);
+         break;
       case WIDGET_SHOT_BIT:
          draft = target | DEFAULT_WIDGET_SHOT_POSITION;
          widget_panel_rgb = DEFAULT_WIDGET_SHOT_TITLE_COLOR;
@@ -246,14 +283,14 @@ static int widget_panel_rows(int draft)
 {
    if (draft & WIDGET_LOAD_BIT)
       return 5;
-   if (draft & (WIDGET_NOTIFICATION_BIT | WIDGET_SHOT_BIT))
+   if (draft & (WIDGET_NOTIFICATION_BIT | WIDGET_SHOT_BIT | WIDGET_UNLOCK_BIT))
       return 4;
    return draft & WIDGET_CORE_MESSAGE_BIT ? 3 : 6;
 }
 
 static bool widget_panel_palette(int draft, int row, int rows)
 {
-   return (draft & WIDGET_BANNER_BITS) ? (row == 1 || row == 2) : row == rows - 2;
+   return (draft & WIDGET_TWO_COLORS) ? (row == 1 || row == 2) : row == rows - 2;
 }
 
 struct widget_style_panel
@@ -284,6 +321,8 @@ static struct widget_style_panel widget_style_panel_layout(int w, int h, int bar
     * the opposite edge and below the centered sample. */
    if (loading)
       p.y = pos == 3 ? bar : h - rows * p.row;
+   if (draft & WIDGET_UNLOCK_BIT)
+      p.y = pos >= 6 ? bar : h - rows * p.row;
    return p;
 }
 
@@ -315,8 +354,9 @@ static void widget_style_panel_draw(void *ctx, unsigned dims, menu_grid_rect_t r
       }
       text = !i ? position
             : preview ? msg_hash_to_str(MSG_WIDGET_PREVIEW)
-            : draft & WIDGET_BANNER_BITS ? msg_hash_to_str(i == 1
-               ? MSG_WIDGET_TITLE_COLOR : draft & WIDGET_SHOT_BIT
+            : draft & WIDGET_TWO_COLORS ? msg_hash_to_str(i == 1
+               ? MSG_WIDGET_TITLE_COLOR : draft & WIDGET_UNLOCK_BIT
+               ? MSG_WIDGET_UNLOCK_NAME_COLOR : draft & WIDGET_SHOT_BIT
                ? MSG_WIDGET_FILENAME_COLOR : MSG_WIDGET_SYSTEM_COLOR)
             : palette ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PICKER_PALETTE)
             : msg_hash_to_str(i == 1 ? MSG_OVERLAY_EDIT_HEIGHT : MSG_WIDGET_ROUNDING);
@@ -330,7 +370,7 @@ static void widget_style_panel_draw(void *ctx, unsigned dims, menu_grid_rect_t r
          int sy = mid - sh / 2;
          rect(ctx, dims, sx-1, sy-1, sw+2, sh+2, ink);
          rect(ctx, dims, sx, sy, sw, sh, 0xff000000u |
-               (unsigned)retro_atomic_load_acquire_int((draft & WIDGET_BANNER_BITS) && i == 2
+               (unsigned)retro_atomic_load_acquire_int((draft & WIDGET_TWO_COLORS) && i == 2
                   ? &widget_system_swatch : &widget_panel_swatch));
       }
       else if (stack_preview)
@@ -402,7 +442,8 @@ static bool widget_placement_draw(void *ctx, unsigned dims,
    else
    {
       widget_style_panel_draw(ctx, dims, rect, label, draft, msg_hash_to_str(name));
-      name = draft & WIDGET_SHOT_BIT ? MSG_EDIT_SCREENSHOT_WIDGET
+      name = draft & WIDGET_UNLOCK_BIT ? MSG_EDIT_UNLOCK_WIDGET
+        : draft & WIDGET_SHOT_BIT ? MSG_EDIT_SCREENSHOT_WIDGET
         : draft & WIDGET_LOAD_BIT ? MSG_EDIT_LOAD_WIDGET
         : draft & WIDGET_NOTIFICATION_BIT ? MSG_EDIT_NOTIFICATION_STACK
         : draft & WIDGET_CORE_MESSAGE_BIT ? MSG_EDIT_CORE_MESSAGE : MSG_EDIT_VOLUME_WIDGET;
@@ -536,6 +577,8 @@ static void widget_placement_input(struct menu_state *menu_st,
          /* Compact rows always grow upward from the bottom edge. */
          if (target & WIDGET_BANNER_BITS)
             pos = y + 1;
+         else if (target == WIDGET_UNLOCK_BIT)
+            pos = x + (VIDEO_POS_Y(hw->pos) < (h + bar) / 2 ? 1 : 6);
          else if (target == WIDGET_NOTIFICATION_BIT)
             pos = RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_LEFT + x;
          else if (cell != 4)
@@ -551,13 +594,15 @@ static void widget_placement_input(struct menu_state *menu_st,
             return;
          if (!focus && (target & WIDGET_BANNER_BITS))
             pos = (pos + step + 2) % 3 + 1;
+         else if (!focus && target == WIDGET_UNLOCK_BIT)
+            pos = widget_unlock_position(((pos <= 3 ? pos - 1 : pos - 3) + step + 6) % 6);
          else if (!focus && target == WIDGET_NOTIFICATION_BIT)
             pos = RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_LEFT + (x + step + 3) % 3;
          else if (!focus)
             pos = (pos + step + 7) % 8 + 1;
          else if (target == WIDGET_LOAD_BIT && focus == 3)
             sample = (sample + step + 6) % 6;
-         else if (target & WIDGET_BANNER_BITS)
+         else if (target & WIDGET_TWO_COLORS)
             menu_grid_open(focus == 1 ? &widget_panel_rgb : &widget_system_rgb);
          else if (focus == rows - 2)
             menu_grid_open(&widget_panel_rgb);
@@ -584,7 +629,9 @@ static void widget_placement_input(struct menu_state *menu_st,
    if (action == MENU_ACTION_OK)
    {
       settings_t *s = config_get_ptr();
-      unsigned *setting = target == WIDGET_SHOT_BIT
+      unsigned *setting = target == WIDGET_UNLOCK_BIT
+            ? &s->uints.cheevos_appearance_anchor
+            : target == WIDGET_SHOT_BIT
             ? &s->uints.widget_shot_position
             : target == WIDGET_LOAD_BIT
             ? &s->uints.widget_load_position
@@ -593,7 +640,9 @@ static void widget_placement_input(struct menu_state *menu_st,
             : target == WIDGET_CORE_MESSAGE_BIT
             ? &s->uints.widget_core_message_position
             : &s->uints.widget_volume_position;
-      unsigned *color = target == WIDGET_SHOT_BIT
+      unsigned *color = target == WIDGET_UNLOCK_BIT
+            ? &s->uints.widget_unlock_title_color
+            : target == WIDGET_SHOT_BIT
             ? &s->uints.widget_shot_title_color
             : target == WIDGET_LOAD_BIT
             ? &s->uints.widget_load_title_color
@@ -601,6 +650,17 @@ static void widget_placement_input(struct menu_state *menu_st,
             ? &s->uints.widget_notification_color
             : target == WIDGET_CORE_MESSAGE_BIT
             ? &s->uints.widget_core_message_color : NULL;
+      if (target == WIDGET_UNLOCK_BIT)
+      {
+         pos -= pos <= 3 ? 1 : 3;
+         if (s->uints.widget_unlock_name_color != widget_system_rgb)
+         {
+            s->uints.widget_unlock_name_color = widget_system_rgb;
+            s->flags |= SETTINGS_FLG_MODIFIED;
+         }
+         if (*setting != (unsigned)pos)
+            menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+      }
       if (target == WIDGET_SHOT_BIT && s->uints.widget_shot_name_color != widget_system_rgb)
       {
          s->uints.widget_shot_name_color = widget_system_rgb;
@@ -637,6 +697,10 @@ static void widget_placement_input(struct menu_state *menu_st,
          *setting = pos;
          s->flags |= SETTINGS_FLG_MODIFIED;
       }
+#ifdef HAVE_CHEEVOS
+      if (target == WIDGET_UNLOCK_BIT)
+         gfx_widgets_update_cheevos_appearance();
+#endif
    }
    retro_atomic_store_release_int(&widget_anchor, 0);
    widget_dragging = false;

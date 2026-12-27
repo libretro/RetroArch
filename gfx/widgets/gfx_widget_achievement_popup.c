@@ -113,6 +113,7 @@ struct gfx_widget_achievement_popup_state
    const dispgfx_widget_t* dispwidget_ptr;
    int queue_read_index;
    int queue_write_index;
+   uint32_t title_color, name_color;
    unsigned width;         /* Width of popup (in pixels), set in _start (length of strings) */
    unsigned height;        /* Height of popup (in pixels), set in _start (4 x line height) */
    float timer;            /* For delay of CHEEVO_NOTIFICATION_DURATION before starting _fold */
@@ -196,17 +197,65 @@ static void gfx_widget_achievement_popup_context_destroy(void)
    gfx_widget_achievement_popup_free_all(state);
 }
 
+static void achievement_appearance(gfx_widget_achievement_popup_state_t *state,
+      const settings_t *settings, unsigned anchor);
+
+/* Draw-thread only. Neither the sample nor its clock enters the live queue. */
+static const char unlock_sample_name[] = "First Steps";
+static struct
+{
+   gfx_widget_achievement_popup_state_t state;
+   const char *title;
+   size_t length;
+   const void *font;
+   uint32_t generation;
+   int width;
+} unlock_sample;
+
+static void achievement_preview(const video_frame_info_t *info,
+      const dispgfx_widget_t *widgets)
+{
+   gfx_widget_achievement_popup_state_t *state = &unlock_sample.state;
+   const gfx_widget_font_data_t *font = &widgets->gfx_widget_fonts.regular;
+   const char *title = msg_hash_to_str(MSG_ACHIEVEMENT_UNLOCKED);
+   uint32_t generation = font_driver_get_generation();
+   if (unlock_sample.title != title || unlock_sample.font != font->font
+         || unlock_sample.generation != generation)
+   {
+      int heading, name;
+      unlock_sample.title = title;
+      unlock_sample.length = strlen(title);
+      unlock_sample.font = font->font;
+      unlock_sample.generation = generation;
+      heading = font_driver_get_message_width(font->font, title, unlock_sample.length, 1.0f);
+      name = font_driver_get_message_width(font->font, unlock_sample_name,
+            sizeof(unlock_sample_name) - 1, 1.0f);
+      unlock_sample.width = MAX(0, MAX(heading, name));
+   }
+   state->width = unlock_sample.width + 2 * widgets->simple_widget_padding;
+   state->height = font->line_height * 4.0f;
+   state->unfold = state->slide_h = state->slide_v = 1.0f;
+   achievement_appearance(state, config_get_ptr(), info->widget_unlock_preview - 1);
+   state->title_color = (info->widget_unlock_title_color << 8) | 255;
+   state->name_color = (info->widget_unlock_name_color << 8) | 255;
+}
+
 static void gfx_widget_achievement_popup_frame(void* data, void* userdata)
 {
    gfx_widget_achievement_popup_state_t* state = &p_w_achievement_popup_st;
 
-   struct cheevo_popup_msg *msg;
-   if (state->queue_read_index < 0 ||
-       !(msg = state->queue[state->queue_read_index]))
+   const video_frame_info_t* video_info = (const video_frame_info_t*)data;
+   struct cheevo_popup_msg *msg = NULL;
+   if (video_info->widget_unlock_preview)
+   {
+      achievement_preview(video_info, (const dispgfx_widget_t*)userdata);
+      state = &unlock_sample.state;
+   }
+   else if (state->queue_read_index < 0 ||
+         !(msg = state->queue[state->queue_read_index]))
       return;
 
    {
-      const video_frame_info_t* video_info = (const video_frame_info_t*)data;
       const unsigned video_width           = VIDEO_SCALE_W(video_info->dims);
       const unsigned video_height          = VIDEO_SCALE_H(video_info->dims);
       gfx_display_t* p_disp                = (gfx_display_t*)video_info->disp_userdata;
@@ -232,6 +281,19 @@ static void gfx_widget_achievement_popup_frame(void* data, void* userdata)
       {
          screen_padding_x = state->target_h * video_width;
          screen_padding_y = state->target_v * video_height;
+      }
+
+      if (!msg)
+      {
+         unsigned toolbar = MAX(18u, video_height / 12);
+         if (video_width <= state->height || video_height < toolbar + state->height)
+            return;
+         state->width = MIN(state->width, video_width - state->height);
+         screen_padding_x = MIN(screen_padding_x, video_width - state->height - state->width);
+         if (state->anchor_v == ANCHOR_TOP)
+            screen_padding_y = MIN(MAX(screen_padding_y, toolbar), video_height - state->height);
+         else
+            screen_padding_y = MIN(screen_padding_y, video_height - toolbar - state->height);
       }
 
       /* Initial horizontal position, then apply animated offset */
@@ -266,7 +328,7 @@ static void gfx_widget_achievement_popup_frame(void* data, void* userdata)
       gfx_display_set_alpha(p_dispwidget->backdrop_orig, DEFAULT_BACKDROP);
 
       /* Badge wasn't ready. See if it's become available */
-      if (!msg->badge &&
+      if (msg && !msg->badge &&
          msg->badge_name)
       {
          msg->badge =
@@ -274,7 +336,7 @@ static void gfx_widget_achievement_popup_frame(void* data, void* userdata)
       }
 
       /* Default Badge */
-      if (!msg->badge)
+      if (!msg || !msg->badge)
       {
          /* Backdrop */
          gfx_display_draw_quad(
@@ -371,14 +433,15 @@ static void gfx_widget_achievement_popup_frame(void* data, void* userdata)
       /* Title */
       gfx_widgets_draw_text_len(
          &p_dispwidget->gfx_widget_fonts.regular,
-         msg->title, msg->title_len,
+         msg ? msg->title : unlock_sample.title,
+         msg ? msg->title_len : unlock_sample.length,
          screen_pos_x + (int)(state->height + p_dispwidget->simple_widget_padding)
          - text_unfold_offset,
          screen_pos_y
          + p_dispwidget->gfx_widget_fonts.regular.line_height
          + p_dispwidget->gfx_widget_fonts.regular.line_ascender,
          VIDEO_SCALE_PACK(video_width, video_height),
-         TEXT_COLOR_FAINT,
+         state->title_color,
          TEXT_ALIGN_LEFT,
          true);
 
@@ -387,14 +450,15 @@ static void gfx_widget_achievement_popup_frame(void* data, void* userdata)
       /* TODO: is a ticker necessary ? */
       gfx_widgets_draw_text_len(
          &p_dispwidget->gfx_widget_fonts.regular,
-         msg->subtitle, msg->subtitle_len,
+         msg ? msg->subtitle : unlock_sample_name,
+         msg ? msg->subtitle_len : sizeof(unlock_sample_name) - 1,
          screen_pos_x + (int)(state->height + p_dispwidget->simple_widget_padding)
          - text_unfold_offset,
          screen_pos_y + state->height
          - p_dispwidget->gfx_widget_fonts.regular.line_height
          - p_dispwidget->gfx_widget_fonts.regular.line_descender,
          VIDEO_SCALE_PACK(video_width, video_height),
-         TEXT_COLOR_INFO,
+         state->name_color,
          TEXT_ALIGN_LEFT,
          true);
 
@@ -540,14 +604,12 @@ static void gfx_widget_achievement_popup_unfold(void* userdata)
    }
 }
 
-static void gfx_widgets_update_cheevos_appearance_state(void)
+static void achievement_appearance(gfx_widget_achievement_popup_state_t *state,
+      const settings_t *settings, unsigned anchor)
 {
-   gfx_widget_achievement_popup_state_t* state = &p_w_achievement_popup_st;
-   const settings_t* settings = config_get_ptr();
    const float target_h = settings->floats.cheevos_appearance_padding_h;
    const float target_v = settings->floats.cheevos_appearance_padding_v;
    const bool autopadding = settings->bools.cheevos_appearance_padding_auto;
-   const unsigned anchor = settings->uints.cheevos_appearance_anchor;
 
    state->target_h = target_h;
    state->target_v = target_v;
@@ -568,6 +630,15 @@ static void gfx_widgets_update_cheevos_appearance_state(void)
       state->anchor_v = ANCHOR_BOTTOM;
    else
       state->anchor_v = ANCHOR_TOP;
+}
+
+static void gfx_widgets_update_cheevos_appearance_state(void)
+{
+   const settings_t *settings = config_get_ptr();
+   gfx_widget_achievement_popup_state_t *state = &p_w_achievement_popup_st;
+   achievement_appearance(state, settings, settings->uints.cheevos_appearance_anchor);
+   state->title_color = (settings->uints.widget_unlock_title_color << 8) | 255;
+   state->name_color = (settings->uints.widget_unlock_name_color << 8) | 255;
 }
 
 void gfx_widgets_update_cheevos_appearance(void)

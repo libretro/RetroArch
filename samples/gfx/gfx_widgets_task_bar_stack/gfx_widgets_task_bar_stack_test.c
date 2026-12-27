@@ -106,6 +106,7 @@ void test_volume_quad(int x, int y, unsigned w, unsigned h, const float *color)
       }
 }
 
+static unsigned unlock_preview;
 static unsigned shot_position;
 static bool shot_preview;
 
@@ -123,6 +124,9 @@ static void pump(int frames)
       memset(&video_info, 0, sizeof(video_info));
       video_info.disp_userdata    = &s_disp;
       video_info.widgets_userdata = dispwidget_get_ptr();
+      video_info.widget_unlock_preview = unlock_preview;
+      video_info.widget_unlock_title_color = 0x123456;
+      video_info.widget_unlock_name_color = 0xabcdef;
       video_info.widget_shot_placing = shot_preview;
       video_info.widget_shot_position = shot_position;
       video_info.widget_shot_title_color = 0x888888;
@@ -1097,6 +1101,26 @@ static void test_achievement_queue(void)
       return;
    }
    pump(1);
+   for (unlock_preview = 1; unlock_preview <= 6; unlock_preview++)
+   {
+      int n;
+      float y;
+      text_record_reset();
+      pump(1);
+      y = y_of("First Steps");
+      CHECK(unlock_preview <= 3 ? y >= 90 && y < 540 : y >= 540 && y <= 1080,
+            "achievement preview respects toolbar and top/bottom setting");
+      for (n = 0; n < text_record_count(); n++)
+         if (string_is_equal(text_record_text(n), "First Steps"))
+         {
+            float x = text_record_x(n);
+            CHECK(x >= 0 && x < 1920 && (int)(x / 640) == (int)((unlock_preview - 1) % 3),
+                  "achievement preview follows horizontal anchor");
+         }
+      CHECK(last_measured_color == 0xabcdefff, "achievement preview name color");
+      CHECK(!gfx_widget_achievement_popup.visible(), "preview does not enqueue unlocks");
+   }
+   unlock_preview = 0;
    memset(subtitle, 'a', sizeof(subtitle) - 1);
    subtitle[sizeof(subtitle) - 1] = 0;
    stub_reject_animation = true;
@@ -1117,6 +1141,17 @@ static void test_achievement_queue(void)
       CHECK(y_of(expected) >= 0, "queued unlock keeps FIFO order and caller text");
       CHECK(last_measured_draw_len == (i == 2 ? sizeof(subtitle) - 1 : 7),
             "achievement subtitle keeps its original length");
+      if (!i)
+      {
+         unlock_preview = 4;
+         text_record_reset();
+         pump(1);
+         CHECK(y_of("First Steps") >= 0 && y_of(expected) < 0, "preview masks live unlock");
+         unlock_preview = 0;
+         text_record_reset();
+         pump(1);
+         CHECK(y_of(expected) >= 0, "preview preserves live unlock");
+      }
       CHECK(timer.cb, "rejected slide still starts achievement timer");
       if (timer.cb)
          timer.cb(timer.userdata);

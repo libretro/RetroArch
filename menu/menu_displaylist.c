@@ -12145,6 +12145,9 @@ static bool picker_row(menu_rows_t *list, enum msg_hash_enums id)
       case MSG_EDIT_MEDIA_CONTROLS:
          cbs->action_ok = menu_media_placement_open;
          return true;
+      case MSG_EDIT_UNLOCK_WIDGET:
+         cbs->action_ok = menu_unlock_placement_open;
+         return true;
       case MSG_EDIT_SCREENSHOT_WIDGET:
          cbs->action_ok = menu_shot_placement_open;
          return true;
@@ -15485,6 +15488,12 @@ unsigned menu_displaylist_build_list(
             };
 
 #if defined(HAVE_CHEEVOS) && defined(HAVE_GFX_WIDGETS)
+#ifdef HAVE_OVERLAY
+            if (gfx_widgets && !include_everything && menu_grid_supported()
+                  && list == MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0)
+                  && picker_row(list, MSG_EDIT_UNLOCK_WIDGET))
+               count++;
+#endif
             for (i = 0; i < ARRAY_SIZE(build_list); i++)
             {
                switch (build_list[i].enum_idx)

@@ -30020,6 +30020,14 @@ MSG_HASH(
    "Auto-Hide"
    )
 MSG_HASH(
+   MSG_EDIT_UNLOCK_WIDGET,
+   "Edit Achievement Popup"
+   )
+MSG_HASH(
+   MSG_WIDGET_UNLOCK_NAME_COLOR,
+   "Achievement Name Color"
+   )
+MSG_HASH(
    MSG_EDIT_SCREENSHOT_WIDGET,
    "Edit Screenshot Widget"
    )
