@@ -216,12 +216,18 @@ static bool media_edit_can_duplicate(int slot)
          && !(media_edit_get(slot) & MEDIA_SLOT_HIDDEN) && media_edit_spare() >= 0;
 }
 
+static bool media_popup_add(int slot)
+{
+   return slot >= MEDIA_SLOT_SHORTCUT &&
+         (!media_edit_get(slot) || (media_edit_get(slot) & MEDIA_SLOT_HIDDEN));
+}
+
 static gfx_media_rect_t media_popup_box(int w, int h, int row, int slot)
 {
    unsigned pos = retro_atomic_load_acquire_int(&media_popup_pos);
    gfx_media_rect_t r;
    r.w = 6*row;
-   r.h = (media_edit_can_duplicate(slot) ? 4 : 3)*row;
+   r.h = (media_popup_add(slot) ? 1 : media_edit_can_duplicate(slot) ? 4 : 3)*row;
    r.x = MAX(0, MIN(w-r.w, (int)VIDEO_POS_X(pos)));
    r.y = MAX(overlay_canvas_bar(h), MIN(h-r.h, (int)VIDEO_POS_Y(pos)));
    return r;
@@ -242,7 +248,7 @@ static void media_popup_draw(void *ctx, unsigned dims, menu_grid_rect_t rect,
       rect(ctx, dims, r.x, r.y+i*row, r.w, row,
             selected ? 0xff48d8cc : 0xff1d384b);
       label(ctx, dims, r.x+r.w/2, r.y+i*row+row/2, row/3,
-            msg_hash_to_str(names[item]), selected ? 0xff10212b : 0xffffffff);
+            msg_hash_to_str(r.h == row ? MSG_MEDIA_LAYOUT_ADD : names[item]), selected ? 0xff10212b : 0xffffffff);
    }
 }
 
@@ -279,6 +285,8 @@ static bool media_edit_context(enum menu_action *action, int w, int h,
                   (hit < 0 || i < MEDIA_SLOT_TIMELINE || i >= MEDIA_SLOT_SHORTCUT))
                hit = i;
          }
+         if (hit < 0 && x >= 0 && x < w && y < h)
+            hit = media_edit_spare();
       }
       state = MEDIA_EDIT_CLOSE(state);
       if (hit >= 0)
@@ -292,7 +300,8 @@ static bool media_edit_context(enum menu_action *action, int w, int h,
       retro_atomic_store_release_int(&media_edit_view, state);
       return true;
    }
-   if (remove && (state & MEDIA_EDIT_ACTIVE) && *action != MENU_ACTION_CANCEL)
+   if (remove && (state & MEDIA_EDIT_ACTIVE) && !media_popup_add(slot)
+         && *action != MENU_ACTION_CANCEL)
       item = 3;
    else if (state & MEDIA_EDIT_POPUP)
    {
@@ -313,7 +322,7 @@ static bool media_edit_context(enum menu_action *action, int w, int h,
       if (*action == MENU_ACTION_UP || *action == MENU_ACTION_DOWN)
          choice = (choice + (*action == MENU_ACTION_UP ? rows-1 : 1)) % rows;
       if (*action == MENU_ACTION_OK)
-         item = choice && rows == 3 ? choice+1 : choice;
+         item = rows == 1 ? 4 : choice && rows == 3 ? choice+1 : choice;
       else
       {
          state = MEDIA_EDIT_CLOSE(state);
@@ -326,7 +335,21 @@ static bool media_edit_context(enum menu_action *action, int w, int h,
    else
       return false;
    state = MEDIA_EDIT_CLOSE(state) & ~(MEDIA_EDIT_DRAG | 240);
-   if (item == 3)
+   if (item == 4)
+   {
+      unsigned origin = retro_atomic_load_acquire_int(&media_popup_pos);
+      unsigned size = media_edit_get(slot) & 0x3ffc0000;
+      gfx_media_layout_t base;
+      gfx_media_rect_t r;
+      gfx_media_preview_layout(&base, w, h, media_demo.scale_percent, media_demo.layout.top);
+      if (!size)
+         size = (20 << 18) | (20 << 24);
+      r = media_edit_rect(&base, slot, size, w, h);
+      r.x = VIDEO_POS_X(origin) - r.w/2;
+      r.y = MAX(overlay_canvas_bar(h), VIDEO_POS_Y(origin) - r.h/2);
+      retro_atomic_store_release_int(&media_slots[slot], media_edit_pack(r, size, w, h));
+   }
+   else if (item == 3)
    {
       retro_atomic_store_release_int(&media_slots[slot], media_edit_get(slot) | MEDIA_SLOT_HIDDEN);
       state &= ~(1 << (11+slot));
@@ -356,7 +379,7 @@ static bool media_edit_context(enum menu_action *action, int w, int h,
    }
    if (slot >= MEDIA_SLOT_SHORTCUT)
       state |= MP_ACTION << 4;
-   if (item <= 1)
+   if (item <= 1 || item == 4)
       state &= ~MEDIA_EDIT_CLEAR;
    *focus = item == 3 ? 3 : 1;
    retro_atomic_store_release_int(&media_edit_view, state);

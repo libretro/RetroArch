@@ -3336,7 +3336,23 @@ static void edit_context(void)
    edit_pointer(popup.x+5, popup.y+popup.h-5, true);
    edit_pointer(0, 0, false);
    CHECK(!media_demo.layout.buttons[7].w && media_demo.layout.buttons[2].w);
+   /* Add on empty canvas. The popup shifts inward at the right edge,
+    * but the shortcut belongs at the original pointer position. */
+   media_placement_input(MENU_ACTION_CANCEL, 640, 480, false,
+         VIDEO_POS_PACK(540, 90), draft, 1234, true, true, false);
+   state = retro_atomic_load_acquire_int(&media_edit_view);
+   CHECK((state & MEDIA_EDIT_POPUP) && MEDIA_EDIT_SLOT(state) == MEDIA_SLOT_SHORTCUT_2);
+   popup = media_popup_box(640, 480, 32, MEDIA_EDIT_SLOT(state));
+   CHECK(popup.h == 32 && popup.x < 540);
+   media_placement_draw(NULL, VIDEO_SCALE_PACK(640,480), edit_rect, edit_label, draft);
+   edit_pointer(0, 0, false);
+   edit_pointer(popup.x+5, popup.y+5, true);
+   edit_pointer(0, 0, false);
+   source = media_demo.layout.buttons[media_demo.layout.button_count+1];
+   CHECK(source.w && abs(source.x+source.w/2-540) <= 1 && abs(source.y+source.h/2-90) <= 1);
+   CHECK(MEDIA_EDIT_PROP(retro_atomic_load_acquire_int(&media_edit_view)) == MP_ACTION);
    edit_pointer(10, 15, true);
+   CHECK(!test_settings.uints.media_control_layout[MEDIA_SLOT_SHORTCUT_2]);
    CHECK(!test_settings.uints.media_control_layout[MEDIA_SLOT_SHORTCUT]);
    CHECK(!menu_media_placement_delete(true));
 }
