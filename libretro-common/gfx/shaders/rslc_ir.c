@@ -36,7 +36,7 @@
 
 #include <gfx/shaders/spirv_words.h>
 
-#define RSLC_INTERN_INITIAL 256u /* slots; power of two */
+#define RSLC_INTERN_INITIAL 1024u /* slots; power of two */
 
 /* Allocator wrappers */
 
@@ -749,6 +749,10 @@ struct rslc_type *rslc_type_struct(struct rslc_ctx *c, struct rslc_sym *name,
          : (end[i & 1] + fa - 1) / fa * fa;
       end[i & 1] = off[i] + fs;
    }
+   /* the first of a name is the one a lookup finds */
+   for (i = nfields; i--;)
+      if (fields[i].name)
+         fields[i].name->field = (uint16_t)i;
    t->name    = name;
    t->fields  = fields;
    t->offsets = off;

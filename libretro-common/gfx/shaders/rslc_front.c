@@ -355,50 +355,55 @@ static bool rslc_lex_next(struct rslc_lex *l, struct rslc_tok *t)
    {
       /* GLSL numbers, not C pp-numbers: "1.0.xxx" is a literal and a
        * swizzle. */
-      if (ch == '0' && (rslc_lex_at(l, 1) == 'x' || rslc_lex_at(l, 1) == 'X'))
+      const char *s   = l->src + start;
+      const char *end = l->src + l->len;
+      if (ch == '0' && s + 1 < end && (s[1] == 'x' || s[1] == 'X'))
       {
-         l->pos += 2;
-         while (rslc_is_ident(rslc_lex_at(l, 0)))
-            l->pos++;
+         s += 2;
+         while (s < end && rslc_is_ident(*s))
+            s++;
       }
       else
       {
          bool dot = false;
-         while (rslc_is_digit(rslc_lex_at(l, 0)))
-            l->pos++;
-         if (rslc_lex_at(l, 0) == '.')
+         while (s < end && rslc_is_digit(*s))
+            s++;
+         if (s < end && *s == '.')
          {
             dot = true;
-            l->pos++;
-            while (rslc_is_digit(rslc_lex_at(l, 0)))
-               l->pos++;
+            do
+               s++;
+            while (s < end && rslc_is_digit(*s));
          }
-         if (rslc_lex_at(l, 0) == 'e' || rslc_lex_at(l, 0) == 'E')
+         if (s < end && (*s == 'e' || *s == 'E'))
          {
-            size_t save = l->pos;
-            l->pos++;
-            if (rslc_lex_at(l, 0) == '+' || rslc_lex_at(l, 0) == '-')
-               l->pos++;
-            if (rslc_is_digit(rslc_lex_at(l, 0)))
+            const char *e = s + 1;
+            if (e < end && (*e == '+' || *e == '-'))
+               e++;
+            if (e < end && rslc_is_digit(*e))
             {
                dot = true;
-               while (rslc_is_digit(rslc_lex_at(l, 0)))
-                  l->pos++;
+               do
+                  e++;
+               while (e < end && rslc_is_digit(*e));
+               s   = e;
             }
-            else
-               l->pos = save;
          }
-         if (dot)
+         if (s < end)
          {
-            if (rslc_lex_at(l, 0) == 'f' || rslc_lex_at(l, 0) == 'F')
-               l->pos++;
-            else if ((rslc_lex_at(l, 0) == 'l' || rslc_lex_at(l, 0) == 'L')
-                  && (rslc_lex_at(l, 1) == 'f' || rslc_lex_at(l, 1) == 'F'))
-               l->pos += 2;
+            if (!dot)
+            {
+               if (*s == 'u' || *s == 'U')
+                  s++;
+            }
+            else if (*s == 'f' || *s == 'F')
+               s++;
+            else if ((*s == 'l' || *s == 'L') && s + 1 < end
+                  && (s[1] == 'f' || s[1] == 'F'))
+               s += 2;
          }
-         else if (rslc_lex_at(l, 0) == 'u' || rslc_lex_at(l, 0) == 'U')
-            l->pos++;
       }
+      l->pos = (size_t)(s - l->src);
       rslc_tok_set(t, RSLC_TK_NUMBER, (uint32_t)start, (uint32_t)(l->pos - start));
       return true;
    }
@@ -653,15 +658,13 @@ static bool rslc_tok_is_eol(const struct rslc_tok *t)
 #define RSLC_TXT(pp, t) rslc_tok_text((pp)->c, (t))
 #define RSLC_SYM(pp, t) rslc_tok_sym((pp)->c, (t))
 
-/* An inactive branch's text, from the start of a line to the next line
- * that begins with '#' (or the end): what lexing it would have skipped,
- * without making a token of it. Whitespace and comments are skipped by
+/* The rest of the line and the newline that ends it, without making a
+ * token of any of it. Whitespace and comments are skipped by
  * rslc_lex_skip, as for a token, so line counts, splices and comments
  * come out as they would; a string is stepped over whole, as the lexer
  * takes it; anything else is one character at a time, with nothing
- * hashed or interned. Stops with the lexer where it would have read the
- * '#' (or EOF): at the start of its line, the BOL flag as it was. */
-static void rslc_pp_skip_inactive(struct rslc_lex *l)
+ * hashed or interned. */
+static void rslc_lex_skip_line(struct rslc_lex *l)
 {
    for (;;)
    {
@@ -670,35 +673,63 @@ static void rslc_pp_skip_inactive(struct rslc_lex *l)
       rslc_lex_skip(l, &space);
       if (l->pos >= l->len)
          return;
-      ch = l->src[l->pos];
+      ch = l->src[l->pos++];
       if (ch == '\n')
       {
-         l->pos++;
          l->line++;
          l->bol = true;
-         continue;
-      }
-      if (ch == '#' && l->bol)
          return;
+      }
       l->bol = false;
       if (ch == '"')
       {
-         l->pos++;
          while (l->pos < l->len && l->src[l->pos] != '"' && l->src[l->pos] != '\n')
             l->pos++;
          if (l->pos < l->len && l->src[l->pos] == '"')
             l->pos++;
          continue;
       }
-      /* The rest of the line up to what can change how it reads (a
-       * newline, a comment, a splice, a string): with the line under
-       * way, nothing else in it matters */
-      for (l->pos++; l->pos < l->len; l->pos++)
+      /* The rest up to what can change how it reads (a newline, a
+       * comment, a splice, a string): with the line under way, nothing
+       * else in it matters */
+      while (l->pos < l->len && !(RSLC_CH(l->src[l->pos]) & RSLC_CH_LINE_STOP))
+         l->pos++;
+   }
+}
+
+/* An inactive branch's text, from the start of a line to the next line
+ * that begins with '#' (or the end). Stops with the lexer where it would
+ * have read the '#' (or EOF): at the start of its line, the BOL flag as
+ * it was. */
+static void rslc_pp_skip_inactive(struct rslc_lex *l)
+{
+   for (;;)
+   {
+      bool space;
+      rslc_lex_skip(l, &space);
+      if (l->pos >= l->len || l->src[l->pos] == '#')
+         return;
+      rslc_lex_skip_line(l);
+   }
+}
+
+/* The newlines up to the next line with something on it, and the
+ * whitespace of the empty lines between. That line's own indentation
+ * stays, for the token after it to say it follows space. */
+static void rslc_lex_skip_newlines(struct rslc_lex *l)
+{
+   size_t pos = l->pos;
+   for (; pos < l->len; pos++)
+   {
+      char ch = l->src[pos];
+      if (ch == '\n')
       {
-         ch = l->src[l->pos];
-         if (RSLC_CH(ch) & RSLC_CH_LINE_STOP)
-            break;
+         l->pos = pos + 1;
+         l->line++;
+         l->bol = true;
       }
+      else if (!(RSLC_CH(ch) & RSLC_CH_SPACE))
+         return;
    }
 }
 
@@ -706,6 +737,11 @@ static void rslc_pp_skip_inactive(struct rslc_lex *l)
 static bool rslc_pp_skip_line(struct rslc_pp *pp)
 {
    struct rslc_tok t;
+   if (!pp->nsrc && !pp->has_peek)
+   {
+      rslc_lex_skip_line(&pp->lex);
+      return true;
+   }
    do
    {
       if (!rslc_pp_raw(pp, &t))
@@ -1440,7 +1476,11 @@ static bool rslc_pp_line_directive(struct rslc_pp *pp, uint32_t line)
    rslc_scratch_mark(pp->c, &mark);
    if (!rslc_pp_read_line(pp, &raw, true))
       return false;
-   if (!rslc_pp_expand_list(pp, raw.v, raw.n, &ex))
+   /* a number and a string, as an include leaves it, is as it reads */
+   ex = raw;
+   if (     !(raw.n == 2 && raw.v[0].kind == RSLC_TK_NUMBER
+            && raw.v[1].kind == RSLC_TK_STRING)
+         && !rslc_pp_expand_list(pp, raw.v, raw.n, &ex))
       return false;
    if (ex.n < 1 || ex.v[0].kind != RSLC_TK_NUMBER
          || !rslc_pp_number(RSLC_TXT(pp, &ex.v[0]), ex.v[0].len, &n))
@@ -1740,8 +1780,13 @@ bool rslc_pp_run(struct rslc_ctx *c, const char *src, size_t len)
        * its next directive without being lexed: a stage that includes a
        * long library and switches most of it off (an emulator's
        * decompiled programs) spent most of its compile there */
-      if (!rslc_pp_active(pp) && pp->nsrc == 0 && !pp->has_peek && pp->lex.bol)
-         rslc_pp_skip_inactive(&pp->lex);
+      if (pp->nsrc == 0 && !pp->has_peek)
+      {
+         if (rslc_pp_active(pp))
+            rslc_lex_skip_newlines(&pp->lex);
+         else if (pp->lex.bol)
+            rslc_pp_skip_inactive(&pp->lex);
+      }
       if (!rslc_pp_raw(pp, &t))
          return false;
       if (t.kind == RSLC_TK_EOF)
@@ -1832,6 +1877,7 @@ struct rslc_decl
    struct rslc_sym  *sym;
    struct rslc_decl *shadow;
    struct rslc_decl *next;    /* within the scope */
+   struct rslc_scope *scope;
    void             *ptr;
    uint8_t           kind;
    uint8_t           member;   /* RSLC_DK_IOMEMBER: the field */
@@ -2016,21 +2062,17 @@ static struct rslc_decl *rslc_p_bind(struct rslc_parser *p, struct rslc_sym *sym
    d->kind   = (uint8_t)kind;
    d->ptr    = ptr;
    d->shadow = sym->decl;
+   d->scope  = p->scope;
    d->next   = p->scope->decls;
    p->scope->decls = d;
    sym->decl = d;
    return d;
 }
 
-/* Is sym already declared in the current scope (not an outer one)? */
-static struct rslc_decl *rslc_p_find_here(struct rslc_parser *p, struct rslc_sym *sym)
-{
-   struct rslc_decl *d;
-   for (d = p->scope->decls; d; d = d->next)
-      if (d->sym == sym)
-         return d;
-   return NULL;
-}
+/* Is sym already declared in the current scope (not an outer one)?  The
+ * innermost visible declaration is then the current scope's. */
+#define rslc_p_find_here(p, sym) \
+   ((sym)->decl && (sym)->decl->scope == (p)->scope)
 
 /* ---- program tables ---- */
 
@@ -4370,10 +4412,11 @@ static uint32_t rslc_p_postfix_ops(struct rslc_parser *p, uint32_t e)
          if (bt->kind == RSLC_TY_STRUCT)
          {
             struct rslc_sym *fs = rslc_tok_sym(p->c, ft);
-            uint32_t i;
-            for (i = 0; i < bt->nfields; i++)
-               if (bt->fields[i].name == fs)
-                  break;
+            uint32_t i = fs->field;
+            if (i >= bt->nfields || bt->fields[i].name != fs)
+               for (i = 0; i < bt->nfields; i++)
+                  if (bt->fields[i].name == fs)
+                     break;
             if (i == bt->nfields)
             {
                rslc_err(p->c, "no such field ", fs->str, line);
@@ -7771,7 +7814,8 @@ uint32_t rslc_b_swizzle(struct rslc_builder *b, uint32_t e, const char *s)
          return rslc_b_fail(b, "bad swizzle ", s);
       aux = (uint16_t)(aux | (k << (2 + 2 * i)));
    }
-   return rslc_p_mk(b->p, RSLC_OP_SWIZZLE, rslc_ty_vecn(b->p, bt->base, cnt), e, 0, 0, aux,
+   return rslc_p_mk(b->p, RSLC_OP_SWIZZLE, rslc_ty_vecn(b->p, (enum rslc_base)bt->base, cnt),
+         e, 0, 0, aux,
          b->line, rslc_b_node(b, e)->prec);
 }
 

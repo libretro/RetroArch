@@ -84,7 +84,8 @@ struct rslc_sym
    uint16_t           kw;
    uint16_t           flags;   /* RSLC_SYM_* */
    uint16_t           bfn;     /* enum rslc_bfn when a builtin function name */
-   uint16_t           pad;
+   uint16_t           field;   /* where the last struct made that has a member
+                                  of this name has it: a guess to check */
 };
 
 #define RSLC_SYM_BUSY     1u   /* macro being expanded: do not re-expand */
