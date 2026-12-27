@@ -135,14 +135,18 @@ static void smb_sync_build_path(char *dest, size_t dest_size,
    }
 }
 
-/* Recursively ensure all directories in `path` exist.
- * Walks each '/'-separated segment, calling smb2_mkdir() for each.
+/* Recursively ensure all directories in `path` exist: the last one, which
+ * is there or has its parent more often than not, and if that will not do
+ * each '/'-separated segment, calling smb2_mkdir() for each.
  * Ignores "already exists" errors. */
 static bool smb_sync_ensure_dir(struct smb2_context *ctx, const char *path)
 {
    char buf[PATH_MAX_LENGTH];
    char *p;
-   int rc;
+   int rc = smb2_mkdir(ctx, path);
+
+   if (rc >= 0 || rc == -EEXIST)
+      return true;
 
    strlcpy(buf, path, sizeof(buf));
 
@@ -1117,6 +1121,10 @@ static bool smb_update_locked(const char *path, RFILE *rfile,
       return false;
    }
 
+   /* That there is none the rename finds out itself */
+   if (version && version->known && !*version->etag)
+      had_old = false;
+   else
    {
       rc = smb2_stat(smb_st.ctx, smb_path, &st);
       /* The one meant may be where an upload cut off has set it aside */
@@ -1261,6 +1269,11 @@ static bool smb_free_locked(const char *path,
 
    smb_sync_build_path(smb_path, PATH_MAX_LENGTH, smb_st.subdir, path);
 
+   /* What it is once no other device is at it */
+   if (     version && version->known && *version->etag
+         && !smb_lock(smb_path, smb_paths[1]))
+      return false;
+
    /* Check if file exists */
    rc = smb2_stat(smb_st.ctx, smb_path, &st);
    /* What an upload cut off has set aside is this file too: left there,
@@ -1277,19 +1290,6 @@ static bool smb_free_locked(const char *path,
       return false;
    }
 
-   if (version && version->known && *version->etag)
-   {
-      /* What it is once no other device is at it */
-      if (!smb_lock(smb_path, smb_paths[1]))
-         return false;
-      if (     smb_locked
-            && (rc = smb2_stat(smb_st.ctx, smb_path, &st)) < 0)
-      {
-         if (-rc == ENOENT)
-            smb_refuse(version, smb_path);
-         return false;
-      }
-   }
    if (version && version->known && *version->etag
          && (rc = smb_is_version(smb_path, &st, version)) != 1)
    {

@@ -1114,7 +1114,10 @@ static void test_put(void)
    upload_version = &v;
    upload("saves/a/one.srm", "one", true, &done);
    CHECK(done.success && fake_smb_is("saves/a/one.srm", "one"), "a directory that is not there is made");
-   CHECK(fake_smb.mkdirs == 2, "in %u step(s)", fake_smb.mkdirs);
+   CHECK(fake_smb.mkdirs == 3, "in %u step(s)", fake_smb.mkdirs);
+   memset(&v, 0, sizeof(v));
+   upload("saves/b/one.srm", "one", true, &done);
+   CHECK(done.success && fake_smb_is("saves/b/one.srm", "one") && fake_smb.mkdirs == 4, "one beside it in one");
    fake_smb.stats = 0;
    for (i = 0; i < 4; i++)
    {
@@ -1127,10 +1130,25 @@ static void test_put(void)
       CHECK(v.known && !strncmp(v.etag, v.md5, 32), "its version");
       CHECK(fake_smb.puts == (i != 2 && !fake_smb_no_put), "%u in one message", fake_smb.puts);
       CHECK(fake_smb.stats == (fake_smb_no_put ? 2u : 1u), "upload %u: %u looks", i, fake_smb.stats);
-      /* it is the version that a look finds */
+      /* it is the version that a look finds, one that is enough */
+      fake_smb.stats   = 0;
       CHECK(smb_free("saves/a/two.srm", &v, on_done, &done) && done.success && !v.refused, "the version is that of the file");
+      CHECK(fake_smb.stats == 1, "removed: %u looks", fake_smb.stats);
+      /* and that there is none the rename finds */
+      fake_smb.stats   = 0;
+      memset(&v, 0, sizeof(v));
+      v.known          = true;
+      upload("saves/a/two.srm", text, true, &done);
+      CHECK(done.success && !v.refused && fake_smb_is("saves/a/two.srm", text) && no_temp_files(), "a new one");
+      CHECK(fake_smb.stats == (fake_smb_no_put ? 1u : 0u), "new %u: %u looks", i, fake_smb.stats);
+      memset(&v, 0, sizeof(v));
+      v.known          = true;
+      upload("saves/a/two.srm", "other", true, &done);
+      CHECK(!done.success && v.refused && fake_smb_is("saves/a/two.srm", text) && no_temp_files(), "not over another");
+      memset(&v, 0, sizeof(v));
+      smb_free("saves/a/two.srm", &v, on_done, &done);
    }
-   CHECK(fake_smb.mkdirs == 2, "and not asked for again, %u", fake_smb.mkdirs);
+   CHECK(fake_smb.mkdirs == 4, "and not asked for again, %u", fake_smb.mkdirs);
    CHECK(!fake_smb.truncates, "nor is a new file cut");
    upload_version = NULL;
 

@@ -215,6 +215,8 @@ int smb2_mkdir(struct smb2_context *smb2, const char *path)
       fake_smb.mkdirs++;
    if (fake_smb_find(path))
       return -EEXIST;
+   if (!fake_parent_ok(path))
+      return -ENOENT;
    {
       fake_node_t *n = fake_smb_add(path, true);
       if (!n)

@@ -2832,17 +2832,23 @@ int rsmb_close_stat(struct rsmb_ctx *c, struct rsmb_file *f,
 
 /* A CLOSE whose reply is not waited for: a call skips it when it comes, as
  * it does any that is not its own */
-void rsmb_close_later(struct rsmb_ctx *c, struct rsmb_file *f)
+/* Its answer is passed over when it comes */
+static void rsmb_close_fid_later(struct rsmb_ctx *c, const uint8_t *fid)
 {
    uint64_t mid;
    unsigned charge;
-   if (!f)
-      return;
    if (c->credits > 1)
-      rsmb_send_msg(c, rsmb_put_close(rsmb_begin(c, SMB2_CLOSE), f->fid), 0,
+      rsmb_send_msg(c, rsmb_put_close(rsmb_begin(c, SMB2_CLOSE), fid), 0,
             &mid, &charge);
    else
-      rsmb_close_fid(c, f->fid);
+      rsmb_close_fid(c, fid);
+}
+
+void rsmb_close_later(struct rsmb_ctx *c, struct rsmb_file *f)
+{
+   if (!f)
+      return;
+   rsmb_close_fid_later(c, f->fid);
    rsmb_file_unlink(c, f);
    free(f->ra);
    free(f);
@@ -3204,6 +3210,9 @@ int rsmb_copy(struct rsmb_ctx *c, const char *from, const char *to)
 
    if (ret == 0)
    {
+      /* Ahead of what is waited for: it is to be closed once this is done,
+       * for another to take its place */
+      rsmb_close_fid_later(c, src + 64);
       /* It keeps the date of the first; that it cannot is no matter */
       memset(info, 0, sizeof(info));
       memcpy(info + 16, src + 24, 8);            /* LastWriteTime */
@@ -3226,9 +3235,9 @@ int rsmb_copy(struct rsmb_ctx *c, const char *from, const char *to)
       /* It answers, so it was the copy that it would not do */
       if (!doomed)
          rsmb_unlink(c, to);
+      rsmb_close_fid(c, src + 64);
       ret = -ENOSYS;
    }
-   rsmb_close_fid(c, src + 64);
    if (ret != 0)
       rsmb_err(c, "copy failed");
    return ret;
