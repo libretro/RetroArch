@@ -113,6 +113,7 @@ struct canvas_context
    unsigned travel, depth, threshold, digital, detents;
    float pedal_x, pedal_y, toggle_dx;
    bool toggle_on;
+   enum msg_hash_enums quick_test;
    bool stick_test, stick_drag;
    struct overlay_stick_settings stick;
    float stick_saturation, stick_x, stick_y, stick_dx, stick_dy;
@@ -183,6 +184,7 @@ struct canvas_frame
    float aspect;
    float box[4];
    bool pressed, light, marquee, multi;
+   char test_binding[48];
    float guide_x, guide_y;
 };
 
@@ -444,6 +446,12 @@ static unsigned overlay_canvas_gallery_count(const struct canvas_context *ctx)
          ? ARRAY_SIZE(canvas_palette) : CANVAS_SHAPE_COUNT;
 }
 
+static bool overlay_canvas_travel_panel(const struct canvas_context *ctx)
+{
+   return ctx->tool_count && (ctx->tools[0] == MSG_OVERLAY_EDIT_DEPTH ||
+         ctx->tools[0] == MSG_OVERLAY_EDIT_TEST_TRAVEL);
+}
+
 static void overlay_canvas_publish(void)
 {
    struct canvas_bank *bank = overlay_canvas.bank;
@@ -510,10 +518,21 @@ static void overlay_canvas_publish(void)
    frame->comparison.software = NULL;
    frame->comparison.opacity = 1.0f;
    overlay_canvas_publish_preview(&frame->comparison, overlay_canvas.comparison, bank);
-   frame->pressed = overlay_canvas.test_press;
    frame->light = overlay_canvas.light;
    frame->count = bank->count;
    selected = bank->empty_box ? bank->count : *overlay_canvas.selection;
+   if (overlay_canvas.test_press && selected < bank->count)
+   {
+      if (!frame->pressed || geometry_changed || frame->selected != selected)
+      {
+         frame->test_binding[0] = 0;
+         overlay_editor_value(selected, OVERLAY_EDIT_BINDING,
+               frame->test_binding, sizeof(frame->test_binding));
+      }
+   }
+   else
+      frame->test_binding[0] = 0;
+   frame->pressed = overlay_canvas.test_press;
    if (selected < bank->count && (geometry_changed || frame->selected != selected))
    {
       float *v = frame->hitbox;
@@ -542,7 +561,7 @@ static void overlay_canvas_publish(void)
          if (frame->context.open && frame->context.toggle_on && i == frame->selected)
             c->scale = 1.0f - frame->context.depth * 0.01f;
          else if (frame->context.open && frame->context.tool_count &&
-               frame->context.tools[0] == MSG_OVERLAY_EDIT_DEPTH && i == frame->selected)
+               overlay_canvas_travel_panel(&frame->context) && i == frame->selected)
             c->scale = 1.0f - frame->context.travel * frame->context.depth * 0.0001f;
          else if (!overlay_canvas.comparison && motion->duration_ms)
          {
@@ -598,10 +617,10 @@ static void overlay_canvas_publish(void)
    }
    if (frame->context.open && frame->context.tool_count && frame->context.track_light &&
          selected && selected < frame->count &&
-         (frame->context.tools[0] == MSG_OVERLAY_EDIT_DEPTH ||
+         (overlay_canvas_travel_panel(&frame->context) ||
           frame->context.tools[0] == MSG_OVERLAY_EDIT_ANALOG_OUTPUT))
       frame->controls[selected - 1].tint = overlay_v2_track_tint(
-            frame->context.tools[0] == MSG_OVERLAY_EDIT_DEPTH && frame->context.testing_travel
+            overlay_canvas_travel_panel(&frame->context) && frame->context.testing_travel
             ? frame->context.travel * 0.02f - 1.0f : 0.0f);
    overlay_canvas_test_layers(bank, frame);
    retro_triple_buffer_publish(&canvas_exchange);
@@ -1962,7 +1981,8 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
       }
       ctx->browsing_styles = false;
       ctx->open = false;
-      if (!dismiss && choice != MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL)
+      if (!dismiss && choice != MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL &&
+            choice != MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK)
          return choice;
    }
    return MSG_UNKNOWN;
@@ -2195,6 +2215,50 @@ static void overlay_canvas_test_stick(struct canvas_context *ctx, unsigned index
    overlay_canvas.bank->refresh = true;
 }
 
+/* Start and the context menu share the same control-specific preview. */
+static enum msg_hash_enums overlay_canvas_test_action(unsigned index)
+{
+   if (overlay_editor_is_toggle(index))
+      return MSG_OVERLAY_EDIT_TEST_TOGGLE;
+   if (overlay_editor_can_adjust(index, OVERLAY_EDIT_STICK_DEADZONE))
+      return MSG_OVERLAY_EDIT_TEST_STICK;
+   if (overlay_editor_can_adjust(index, OVERLAY_EDIT_DIGITAL_THRESHOLD))
+      return MSG_OVERLAY_EDIT_TEST_TRAVEL;
+   return MSG_OVERLAY_EDIT_TEST;
+}
+
+static void overlay_canvas_quick_test(unsigned index, enum msg_hash_enums test)
+{
+   struct canvas_context *ctx = &overlay_canvas.context;
+   float w, h;
+   overlay_canvas_stop_drag();
+   overlay_canvas.test_press = false;
+   overlay_canvas.choosing = false;
+   memset(ctx, 0, sizeof(*ctx));
+   ctx->open = ctx->target = true;
+   ctx->tools[0] = test;
+   ctx->tools[1] = MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK;
+   ctx->tool_count = 2;
+   ctx->quick_test = test;
+   overlay_editor_bounds(index, false, &ctx->x, &ctx->y, &w, &h);
+   if (test == MSG_OVERLAY_EDIT_TEST_STICK)
+   {
+      overlay_editor_stick(index, &ctx->stick, &ctx->stick_saturation);
+      ctx->stick_parent = overlay_editor_group_parent(index);
+      ctx->stick_test = true;
+   }
+   else if (test == MSG_OVERLAY_EDIT_TEST_TRAVEL)
+      overlay_canvas_style_values(ctx, index);
+   else
+   {
+      ctx->toggle_dx = -2.0f * overlay_editor_switch_offset(index);
+      overlay_editor_feel(index, &ctx->depth, &ctx->threshold, &ctx->digital);
+      ctx->toggle_on = true;
+   }
+   overlay_canvas.bank->refresh = true;
+   overlay_canvas_publish();
+}
+
 static void overlay_canvas_input(struct menu_state *menu_st,
       enum menu_action action, unsigned dims)
 {
@@ -2341,11 +2405,16 @@ static void overlay_canvas_input(struct menu_state *menu_st,
             back |= pointer_x >= panel.x && pointer_x < panel.x + panel.w &&
                   pointer_y >= panel.y + 5 * panel.row && pointer_y < panel.y + 6 * panel.row;
          }
-         overlay_canvas_test_stick(ctx, i, x, y, down, back, action);
+         overlay_canvas_test_stick(ctx, i, x, y, down, back || action == MENU_ACTION_START, action);
+         if (!ctx->stick_test && ctx->tool_count == 2 && ctx->tools[0] == MSG_OVERLAY_EDIT_TEST_STICK)
+            ctx->open = false;
          overlay_canvas.last_pos = hw->pos;
          overlay_canvas_publish();
          return;
       }
+      if (action == MENU_ACTION_START && ctx->tool_count == 2 &&
+            ctx->tools[0] == ctx->quick_test)
+         action = MENU_ACTION_CANCEL;
       choice = overlay_canvas_choose(dims, action, down,
             right, menu_st->input_state.pointer.type == MENU_POINTER_MOUSE
             && hw->pos != overlay_canvas.last_pos, pointer_x, pointer_y);
@@ -2586,6 +2655,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       ctx->history = ctx->redo || overlay_editor_can_undo();
       ctx->discard = overlay_editor_can_discard();
       ctx->preview = overlay_canvas.test_press;
+      ctx->quick_test = MSG_OVERLAY_EDIT_TEST;
 #ifdef HAVE_RPNG
       ctx->trace = false;
       if (ctx->target && overlay_canvas.bank->marked_count < 2
@@ -2599,6 +2669,15 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       if (ctx->target && *overlay_canvas.selection < n)
       {
          unsigned index = *overlay_canvas.selection;
+         if (!ctx->multi)
+            ctx->quick_test = overlay_canvas_test_action(index);
+         ctx->preview |= ctx->quick_test != MSG_OVERLAY_EDIT_TEST;
+         if (!ctx->multi && !ctx->preview)
+         {
+            char binding[48] = {0};
+            overlay_editor_value(index, OVERLAY_EDIT_BINDING, binding, sizeof(binding));
+            ctx->preview = *binding && strcmp(binding, "nul");
+         }
          if (index < overlay_canvas.bank->prepared)
          {
             const struct overlay_v2_motion *motion = &overlay_canvas.bank->sprites[index].motion;
@@ -2659,6 +2738,16 @@ static void overlay_canvas_input(struct menu_state *menu_st,
    }
    if (action == MENU_ACTION_START)
    {
+      if (i < n && !overlay_canvas.bank->empty_box && overlay_canvas.bank->marked_count < 2)
+      {
+         enum msg_hash_enums test = overlay_canvas_test_action(i);
+         if (test != MSG_OVERLAY_EDIT_TEST)
+         {
+            overlay_canvas.pressed = down;
+            overlay_canvas_quick_test(i, test);
+            return;
+         }
+      }
       overlay_canvas.bank->refresh = true;
       overlay_canvas.test_press = !overlay_canvas.test_press;
       overlay_canvas.pressed = down;
@@ -3240,7 +3329,7 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
          if (!pass)
          {
             if (selected && frame->context.open && frame->context.testing_travel &&
-                  frame->context.tool_count && frame->context.tools[0] == MSG_OVERLAY_EDIT_DEPTH)
+                  frame->context.tool_count && overlay_canvas_travel_panel(&frame->context))
             {
                float position = frame->context.travel * 0.02f - 1.0f;
                cx += frame->context.pedal_x * position;
@@ -3281,6 +3370,19 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
             unsigned grip = MIN((unsigned)bar / 2, MAX(4u, (unsigned)MIN(x1-x0,y1-y0) / 4));
             rect(ctx, dims, x1-grip, y1-grip, grip, grip, color);
          }
+      }
+   }
+   if (frame->pressed && !frame->context.open && *frame->test_binding &&
+         strcmp(frame->test_binding, "nul"))
+   {
+      int width = MIN(view.w, MAX(1, bar * 4));
+      int size = MIN(bar / 3, (int)(width / (strlen(frame->test_binding) + 1)));
+      if (size > 0 && view.h >= bar)
+      {
+         int left = view.x + (view.w - width) / 2;
+         rect(ctx, dims, left, view.y, width, bar, 0xff48dacc);
+         label(ctx, dims, left + width / 2, view.y + bar / 2,
+               size, frame->test_binding, 0xff101418);
       }
    }
    if (frame->guide_x >= 0)
@@ -3391,7 +3493,9 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
                   ? frame->context.destination + 1 : frame->context.page_current + 1);
             text = prompt;
          }
-         if (choice == MSG_OVERLAY_EDIT_TEST_STICK)
+         if (choice == MSG_OVERLAY_EDIT_TEST)
+            text = msg_hash_to_str(frame->context.quick_test);
+         else if (choice == MSG_OVERLAY_EDIT_TEST_STICK)
             text = msg_hash_to_str(choice);
          else if (choice == MSG_OVERLAY_EDIT_TEST_TOGGLE)
          {

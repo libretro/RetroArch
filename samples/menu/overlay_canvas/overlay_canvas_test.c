@@ -64,7 +64,7 @@ unsigned overlay_editor_group_parent(unsigned i) { return i; }
 
 static settings_t stick_settings;
 settings_t *config_get_ptr(void) { return &stick_settings; }
-static bool stick_fixture;
+static bool stick_fixture, pedal_fixture;
 void overlay_editor_stick(unsigned index, struct overlay_stick_settings *s, float *saturation)
 {
    s->deadzone = 15;
@@ -311,6 +311,8 @@ bool overlay_editor_grouped(unsigned i) { return false; }
 static enum overlay_arrange_action arranged;
 bool overlay_editor_locked(unsigned i) { return false; }
 bool overlay_editor_can_adjust(unsigned i, enum overlay_editor_property prop) {
+   if (prop == OVERLAY_EDIT_DIGITAL_THRESHOLD)
+      return pedal_fixture;
    if (prop == OVERLAY_EDIT_STICK_DEADZONE)
       return stick_fixture;
    if (prop == OVERLAY_EDIT_RADIUS)
@@ -995,7 +997,7 @@ static void check_context_menu(unsigned dims)
 
    overlay_canvas.bank->sprites[selected].motion.duration_ms = 0;
    point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
-   assert(overlay_canvas.context.target && !overlay_canvas.context.preview);
+   assert(overlay_canvas.context.target && overlay_canvas.context.preview);
    point(&menu, dims, x, y, false, MENU_ACTION_CANCEL);
 
    /* A second tap in the same spot must never confirm discard. */
@@ -1296,6 +1298,10 @@ static void check_tools(unsigned dims, bool touch)
    menu.overlay_clip_keys = 0;
    menu_overlay_canvas_key(false, RETROK_v, false, false);
    toggle_fixture = true;
+   point(&menu, dims, x, y, false, MENU_ACTION_START);
+   assert(overlay_canvas.context.open && overlay_canvas.context.toggle_on);
+   point(&menu, dims, x, y, false, MENU_ACTION_START);
+   assert(!overlay_canvas.context.open && !overlay_canvas.context.toggle_on);
    point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
    choose_context_item(dims, MSG_OVERLAY_EDIT_TOOLS);
    choose_context_item(dims, MSG_OVERLAY_EDIT_TEST_TOGGLE);
@@ -1322,8 +1328,18 @@ static void check_tools(unsigned dims, bool touch)
    point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
    assert(!overlay_canvas.context.toggle_on);
    toggle_fixture = false;
+   pedal_fixture = true;
+   point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
+   assert(overlay_canvas.context.quick_test == MSG_OVERLAY_EDIT_TEST_TRAVEL);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_TEST);
+   assert(overlay_canvas.context.tools[0] == MSG_OVERLAY_EDIT_TEST_TRAVEL);
+   point(&menu, dims, x, y, false, MENU_ACTION_RIGHT);
+   assert(overlay_canvas.context.travel == 5);
+   point(&menu, dims, x, y, false, MENU_ACTION_CANCEL);
+   assert(!overlay_canvas.context.open);
    point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
    choose_context_item(dims, MSG_OVERLAY_EDIT_TOOLS);
+   pedal_fixture = true;
    choose_context_item(dims, MSG_OVERLAY_EDIT_FEEL);
    assert(overlay_canvas.context.tools[0] == MSG_OVERLAY_EDIT_DEPTH);
    point(&menu, dims, x, y, false, MENU_ACTION_RIGHT);
@@ -1360,6 +1376,7 @@ static void check_tools(unsigned dims, bool touch)
       point(&menu, dims, mid, row, false, MENU_ACTION_RIGHT);
       assert(overlay_canvas.context.travel == 75);
       hold_preview = false;
+      pedal_fixture = false;
    }
    point(&menu, dims, x, y, false, MENU_ACTION_CANCEL);
    point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
@@ -1374,6 +1391,10 @@ static void check_tools(unsigned dims, bool touch)
    assert(overlay_canvas.context.open);
    point(&menu, dims, x, y, false, MENU_ACTION_CANCEL);
    stick_fixture = true;
+   point(&menu, dims, x, y, false, MENU_ACTION_START);
+   assert(overlay_canvas.context.open && overlay_canvas.context.stick_test);
+   point(&menu, dims, x, y, false, MENU_ACTION_START);
+   assert(!overlay_canvas.context.open && !overlay_canvas.context.stick_test);
    point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
    choose_context_item(dims, MSG_OVERLAY_EDIT_TOOLS);
    choose_context_item(dims, MSG_OVERLAY_EDIT_ANALOG_SETTINGS);
@@ -2337,6 +2358,7 @@ int main(void)
    point(&menu, dims, 360, 235, false, MENU_ACTION_NOOP);
    frame = (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange);
    assert(frame->controls[0].scale > 1.0f && frame->controls[0].opacity < 1.0f);
+   assert(!strcmp(frame->test_binding, "a"));
    assert(frame->hitbox[2] == 0.1f);
 
    point(&menu, dims, 0, 0, false, MENU_ACTION_INFO);

@@ -23,7 +23,7 @@ independently or choose **Match Touch Area to Button** to center the touch
 area and match both dimensions in one undoable step. This keeps the
 existing radial or rectangular input shape. Press Back to close.
 
-To move several controls together, drag a rectangle from empty canvas space with a finger or the left mouse button. Release, then drag any highlighted control to move the selection, or press **Delete** to remove all highlighted entries. To duplicate the highlighted controls, press **Ctrl+C**, move the pointer to the destination and press **Ctrl+V**. The copies keep their spacing and are selected together. Use the gamepad D-pad or keyboard arrows to nudge the highlighted controls together. One **Undo Edit** reverses the entire move, deletion or paste. Open **…** again and choose **Redo Edit** in the same spot to reapply it before making another edit. In the parameter list, press Left or Right to adjust a value. With a mouse or touch, use the left half of the screen on that row to step backward and the right half to step forward. Use the property list to select a page or control, adjust position and size, change a binding, or add and remove buttons. To edit touch areas, display routing or animation, edit the saved .cfg or enable **Settings → User Interface → Show Advanced Settings**. For controls with a visible press animation, **… → Test Press** (Start) previews the selected control's press animation without sending game input. Toggle it again to preview release. Use **Save Copy** to keep a separately named preset.
+To move several controls together, drag a rectangle from empty canvas space with a finger or the left mouse button. Release, then drag any highlighted control to move the selection, or press **Delete** to remove all highlighted entries. To duplicate the highlighted controls, press **Ctrl+C**, move the pointer to the destination and press **Ctrl+V**. The copies keep their spacing and are selected together. Use the gamepad D-pad or keyboard arrows to nudge the highlighted controls together. One **Undo Edit** reverses the entire move, deletion or paste. Open **…** again and choose **Redo Edit** in the same spot to reapply it before making another edit. In the parameter list, press Left or Right to adjust a value. With a mouse or touch, use the left half of the screen on that row to step backward and the right half to step forward. Use the property list to select a page or control, adjust position and size, change a binding, or add and remove buttons. To edit touch areas, display routing or animation, edit the saved .cfg or enable **Settings → User Interface → Show Advanced Settings**. For ordinary buttons, **… → Test Press** (Start) shows the binding and previews any press animation without sending game input. Toggle it again to preview release. Use **Save Copy** to keep a separately named preset.
 
 ## File format
 
@@ -130,6 +130,24 @@ the threshold. Release to reset. With a gamepad, use Left and Right for
 five-percent steps and Confirm to switch between full and released.
 Movable pedals follow their configured axis during the preview.
 Testing leaves the preset and game inputs unchanged.
+
+### Testing a control on the canvas
+
+Select one control and press RetroPad **Start**, or open **...** and choose
+the test for that control. Right-click or hold a finger on the control for
+half a second to open the same menu.
+
+- **Test Press** shows the assigned input and any press animation. Repeat
+  the action to release it.
+- **Test Stick** lets you drag the thumb or use the D-pad.
+- **Test Toggle** starts in the on position. Tap the test row or press OK
+  to flip the switch.
+- **Test Travel** lets you scrub the row or use Left and Right for pedals
+  and faders.
+
+Press Start again to end a shortcut test. These previews leave the preset
+unchanged and send no input to the game. To check a core's response,
+save the preset and resume the game.
 
 ### Analog sticks
 
