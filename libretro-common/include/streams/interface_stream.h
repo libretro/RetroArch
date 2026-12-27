@@ -163,6 +163,10 @@ int64_t intfstream_read_chunk(intfstream_internal_t *intf, size_t max_bytes,
 
 int intfstream_eof(intfstream_internal_t *intf);
 
+/* Returns the stream's recorded error indicator, without I/O.
+ * Streams without an error indicator return zero. */
+int intfstream_error(intfstream_internal_t *intf);
+
 void intfstream_putc(intfstream_internal_t *intf, int c);
 
 int intfstream_close(intfstream_internal_t *intf);

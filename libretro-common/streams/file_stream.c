@@ -1877,8 +1877,8 @@ void filestream_rewind(RFILE *stream)
 {
    if (!stream)
       return;
-   filestream_seek(stream, 0L, RETRO_VFS_SEEK_POSITION_START);
    stream->err_flag = false;
+   filestream_seek(stream, 0L, RETRO_VFS_SEEK_POSITION_START);
 }
 
 /* Keep the write state on failure so a retry (including a view

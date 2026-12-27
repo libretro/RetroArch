@@ -92,10 +92,15 @@ static uint8_t *packed;
 static uint8_t loan[2 * RZIP_DEFAULT_CHUNK_SIZE];
 static size_t packed_len, cursor, limit, loan_bytes, read_bytes;
 static bool stall;
+static bool fail_at_end;
+static unsigned fixture_reads;
 
 static int64_t RETRO_CALLCONV read_piece(struct retro_vfs_file_handle *f,
       void *dst, uint64_t len)
 {
+   fixture_reads++;
+   if (cursor == packed_len && fail_at_end)
+      return -1;
    if (loan_bytes && stall)
       return 0;
    if (len > 997)
@@ -155,6 +160,8 @@ static void check_views(const char *path, const uint8_t *data, size_t len)
             "zero length loan");
       CHECK(rzipstream_view(st, chunk - 3, &span) == (int64_t)chunk - 3
             && !memcmp(span, data, chunk - 3), "partial loan");
+      CHECK(!rzipstream_error(st) && !memcmp(span, data, chunk - 3),
+            "status query leaves the loan intact");
       CHECK(rzipstream_view(st, UINT64_MAX, &span) == 3
             && !memcmp(span, data + chunk - 3, 3), "loan stops at chunk end");
       CHECK(rzipstream_read(st, buf, sizeof(buf)) == sizeof(buf)
@@ -221,8 +228,10 @@ static void check_rewind(const char *path, const uint8_t *data)
    reject_seek = true;
    rzipstream_rewind(st);
    CHECK(rzipstream_getc(st) == EOF, "failed rewind stops reads");
+   CHECK(rzipstream_error(st), "compressed rewind failure is visible");
    reject_seek = false;
    rzipstream_rewind(st);
+   CHECK(!rzipstream_error(st), "compressed rewind clears the failure");
    CHECK(rzipstream_getc(st) == data[0], "retry failed rewind");
    rzipstream_close(st);
 }
@@ -485,6 +494,7 @@ static void check_lines(const char *path, bool raw)
          && !memcmp(line, src + 2 * chunk, 13) && !line[13], "unterminated tail");
    CHECK(!rzipstream_gets(st, line, len) && rzipstream_getc(st) == EOF,
          "line EOF");
+   CHECK(!rzipstream_error(st), "clean line EOF is not an error");
    rzipstream_rewind(st);
    CHECK(rzipstream_getc(st) == 'a' && rzipstream_tell(st) == 1, "rewind lines");
    if (!raw)
@@ -498,7 +508,7 @@ static void check_lines(const char *path, bool raw)
       st = rzipstream_open(path, RETRO_VFS_FILE_ACCESS_READ);
       CHECK(st && rzipstream_read(st, line, 2 * chunk - 1) == (int64_t)(2 * chunk - 1)
             && rzipstream_getc(st) == '\n' && !rzipstream_gets(st, line, len)
-            && !line[0], "truncated last chunk");
+            && !line[0] && rzipstream_error(st), "truncated last chunk");
    }
 done:
    if (st)
@@ -506,6 +516,61 @@ done:
    filestream_delete(path);
    free(line);
    free(src);
+}
+
+/* The two endings return identical data through the transparent wrapper. */
+static void check_raw_status(const char *path)
+{
+   static uint8_t text[] = "first\nlast";
+   intfstream_t *s;
+   char line[16];
+   unsigned fail;
+
+   packed = text;
+   packed_len = sizeof(text) - 1;
+   cursor = 0;
+   s = intfstream_open_rzip_file(path, RETRO_VFS_FILE_ACCESS_READ);
+   CHECK(s && !intfstream_is_compressed(s), "open transparent status fixture");
+   if (!s)
+      return;
+   for (fail = 0; fail < 2; fail++)
+   {
+      unsigned reads, seeks;
+      size_t pos;
+      fail_at_end = false;
+      intfstream_rewind(s);
+      CHECK(!intfstream_error(s), "raw status after rewind");
+      CHECK(intfstream_gets(s, line, sizeof(line)) && !strcmp(line, "first\n"),
+            "raw first line");
+      fail_at_end = fail != 0;
+      CHECK(intfstream_gets(s, line, sizeof(line)) && !strcmp(line, "last"),
+            "raw last line");
+      CHECK(!intfstream_gets(s, line, sizeof(line)), "raw line stop");
+      reads = fixture_reads;
+      seeks = fixture_seeks;
+      pos = cursor;
+      CHECK((intfstream_error(s) != 0) == fail_at_end
+            && (intfstream_error(s) != 0) == fail_at_end
+            && fixture_reads == reads && fixture_seeks == seeks && cursor == pos,
+            "raw terminal status without I/O (%u)", fail);
+   }
+   fail_at_end = false;
+   intfstream_rewind(s);
+   CHECK(!intfstream_error(s), "raw rewind clears the read failure");
+   CHECK(intfstream_gets(s, line, sizeof(line)) && !strcmp(line, "first\n"),
+         "raw first line after recovery");
+   reject_seek = true;
+   intfstream_rewind(s);
+   CHECK(intfstream_error(s) && intfstream_tell(s) == 6,
+         "transparent rewind reports failure at the old cursor");
+   reject_seek = false;
+   intfstream_rewind(s);
+   CHECK(!intfstream_error(s) && intfstream_tell(s) == 0,
+         "transparent rewind clears the error on success");
+   CHECK(intfstream_gets(s, line, sizeof(line)) && !strcmp(line, "first\n"),
+         "transparent rewind retries from the start");
+   intfstream_close(s);
+   free(s);
 }
 
 static void check_printf(const char *path)
@@ -866,6 +931,7 @@ int main(void)
       packed_len = n;
       filestream_vfs_init(&info);
       CHECK(read_back(pr, data, n, &rr) && cursor == n, "short raw reads");
+      check_raw_status(pr);
       info.iface = NULL;
       filestream_vfs_init(&info);
    }

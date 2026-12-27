@@ -61,6 +61,7 @@ struct intfstream_internal
          uint64_t hi;   /* one past the last resident byte */
          uint64_t pos;  /* logical read position */
          uint64_t size;
+         bool     error;
       } buffered;
    } u;
    /* Scratch for sequential reads and CRC on streams whose bytes are not
@@ -90,12 +91,18 @@ static INLINE bool intfstream_buffered_fill(intfstream_internal_t *intf, uint64_
    {
       if (filestream_seek(intf->u.buffered.fp, (int64_t)pos,
                RETRO_VFS_SEEK_POSITION_START) < 0)
+      {
+         intf->u.buffered.error = true;
          return false;
+      }
       got = filestream_read(intf->u.buffered.fp, intf->u.buffered.buf,
             (int64_t)want);
    }
    if (got <= 0 || (uint64_t)got > want)
+   {
+      intf->u.buffered.error = true;
       return false;
+   }
 
    intf->u.buffered.lo = pos;
    intf->u.buffered.hi = pos + (uint64_t)got;
@@ -455,11 +462,17 @@ static int64_t intfstream_buffered_read_miss(intfstream_internal_t *intf,
       {
          if (filestream_seek(intf->u.buffered.fp, (int64_t)at,
                   RETRO_VFS_SEEK_POSITION_START) < 0)
+         {
+            intf->u.buffered.error = true;
             return -1;
+         }
          got = filestream_read(intf->u.buffered.fp, dst, (int64_t)len);
       }
       if (got <= 0 || (uint64_t)got > len)
+      {
+         intf->u.buffered.error = true;
          return -1;
+      }
       /* Keep the window intact for backward seeks. */
       intf->u.buffered.pos = at + (uint64_t)got;
       return (int64_t)prefix + got;
@@ -950,6 +963,27 @@ int intfstream_eof(intfstream_internal_t *intf)
    return -1;
 }
 
+int intfstream_error(intfstream_internal_t *intf)
+{
+   if (intf)
+      switch (intf->type)
+      {
+         case INTFSTREAM_FILE:
+            return filestream_error(intf->u.file);
+         case INTFSTREAM_BUFFERED:
+            return intf->u.buffered.error ? 1 : 0;
+         case INTFSTREAM_RZIP:
+#if defined(HAVE_COMPRESSION)
+            return rzipstream_error(intf->u.rzip);
+#else
+            break;
+#endif
+         default:
+            break;
+      }
+   return 0;
+}
+
 void intfstream_rewind(intfstream_internal_t *intf)
 {
    switch (intf->type)
@@ -966,7 +1000,8 @@ void intfstream_rewind(intfstream_internal_t *intf)
 #endif
          break;
       case INTFSTREAM_BUFFERED:
-         intf->u.buffered.pos = 0;
+         intf->u.buffered.pos   = 0;
+         intf->u.buffered.error = false;
          return;
       case INTFSTREAM_RZIP:
 #if defined(HAVE_COMPRESSION)
