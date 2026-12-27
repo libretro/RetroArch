@@ -141,7 +141,7 @@ static bool read_back(LPDIRECT3DDEVICE9 dev, LPDIRECT3DTEXTURE9 tex,
 {
    D3DLOCKED_RECT lr;
    unsigned y;
-   if (!d3d9_tex_twin(tex))
+   if (!d3d9_dev_is_ex(dev))
    {
       /* A managed texture: the runtime's copy is what it uploads */
       if (FAILED(IDirect3DTexture9_LockRect(tex, 0, &lr, NULL,
@@ -280,6 +280,35 @@ static void run(HWND w, bool ex)
                VIDEO_SCALE_PACK(200, 100));
          CHECK(holds(dev, tex, 3, 0, 0, 160, 90, true),
                "a frame written into the loan reaches the GPU");
+      }
+   }
+
+   {
+      /* A lookup texture, filled from where it was decoded */
+      d3d9_tex_lend_t lend;
+      LPDIRECT3DTEXTURE9 over;
+      write_frame(own, TEX_W * 4, 6, TEX_W, TEX_H);
+      over = d3d9_tex_create_over(dev, TEX_W, TEX_H, D3DFMT_X8R8G8B8, own,
+            &lend);
+      if (!ex)
+         CHECK(!over && !lend.over && !lend.sent,
+               "a texture over pixels is left to the copy");
+      else
+      {
+         unsigned polls = 0;
+         CHECK(over && lend.over && lend.sent && !d3d9_tex_twin(over),
+               "a texture is made over pixels, with no twin");
+         while (!d3d9_tex_lend_done(&lend) && polls < 10000000)
+            polls++;
+         CHECK(!lend.over && !lend.sent,
+               "the pixels are let go once the GPU has them");
+         memset(own, 0, sizeof(own));
+         if (over)
+         {
+            CHECK(holds(dev, over, 6, 0, 0, TEX_W, TEX_H, true),
+                  "and the texture keeps what they were");
+            d3d9_tex_release(over);
+         }
       }
    }
 

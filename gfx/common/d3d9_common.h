@@ -158,6 +158,8 @@ typedef struct d3d9_video
    /* d3d9_hlsl: the preset's programs and lookup textures between two
     * chains (d3d9_hlsl_made_t) */
    void *preset_made;
+   /* and the decoded textures the GPU still reads (d3d9_hlsl_lend_t) */
+   void *preset_lends;
 
    char *shader_path;
    overlay_t *overlays;

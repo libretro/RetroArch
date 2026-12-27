@@ -164,7 +164,70 @@ typedef struct d3d9_hlsl_renderchain
 #endif
 } d3d9_hlsl_renderchain_t;
 
-static INLINE bool d3d9_hlsl_renderchain_add_lut(d3d9_hlsl_renderchain_t *chain,
+#ifndef _XBOX
+/* A lookup texture's decoded image, kept until the GPU has read it */
+typedef struct d3d9_hlsl_lend
+{
+   struct d3d9_hlsl_lend *next;
+   d3d9_tex_lend_t        lend;
+   struct texture_image   image;
+} d3d9_hlsl_lend_t;
+
+/* Frees the images the GPU is through with, or with @gone, the device
+ * having gone, all */
+static void d3d9_hlsl_lends_collect(d3d9_video_t *d3d, bool gone)
+{
+   d3d9_hlsl_lend_t *l;
+   d3d9_hlsl_lend_t *kept = NULL;
+   d3d9_hlsl_lend_t *next = (d3d9_hlsl_lend_t*)d3d->preset_lends;
+   while ((l = next))
+   {
+      next = l->next;
+      if (gone || d3d9_tex_lend_done(&l->lend))
+      {
+         image_texture_free(&l->image);
+         free(l);
+         continue;
+      }
+      l->next = kept;
+      kept    = l;
+   }
+   d3d->preset_lends = kept;
+}
+
+/* Before a reset or the device's end: the images alone outlive it */
+static void d3d9_hlsl_lends_drop(d3d9_video_t *d3d)
+{
+   d3d9_hlsl_lend_t *l;
+   for (l = (d3d9_hlsl_lend_t*)d3d->preset_lends; l; l = l->next)
+      d3d9_tex_lend_drop(&l->lend);
+}
+
+/* @image as a texture the GPU fills from where it was decoded; NULL, the
+ * image still the caller's, where the device can't */
+static LPDIRECT3DTEXTURE9 d3d9_hlsl_lut_lend(d3d9_video_t *d3d,
+      struct texture_image *image)
+{
+   LPDIRECT3DTEXTURE9 tex;
+   d3d9_hlsl_lend_t *l = (d3d9_hlsl_lend_t*)malloc(sizeof(*l));
+   if (!l)
+      return NULL;
+   if (!(tex = d3d9_tex_create_over(d3d->dev, image->width, image->height,
+               D3D9_ARGB8888_FORMAT, image->pixels, &l->lend)))
+   {
+      free(l);
+      return NULL;
+   }
+   l->image          = *image;
+   l->next           = (d3d9_hlsl_lend_t*)d3d->preset_lends;
+   d3d->preset_lends = l;
+   memset(image, 0, sizeof(*image));
+   return tex;
+}
+#endif
+
+static INLINE bool d3d9_hlsl_renderchain_add_lut(d3d9_video_t *d3d,
+      d3d9_hlsl_renderchain_t *chain,
       const char *id, const char *path, bool smooth,
       LPDIRECT3DTEXTURE9 *made, struct texture_image *made_image)
 {
@@ -196,20 +259,23 @@ static INLINE bool d3d9_hlsl_renderchain_add_lut(d3d9_hlsl_renderchain_t *chain,
       return false;
    }
 
-   lut = NULL;
-   d3d9_tex_create(chain->dev,
-         image.width, image.height, 1,
-         0, D3D9_ARGB8888_FORMAT,
-         (LPDIRECT3DTEXTURE9*)&lut);
-
+#ifndef _XBOX
+   lut = d3d9_hlsl_lut_lend(d3d, &image);
+#endif
    if (!lut)
    {
-      image_texture_free(&image);
-      return false;
-   }
-
-   {
       D3DLOCKED_RECT lr;
+      d3d9_tex_create(chain->dev,
+            image.width, image.height, 1,
+            0, D3D9_ARGB8888_FORMAT,
+            (LPDIRECT3DTEXTURE9*)&lut);
+
+      if (!lut)
+      {
+         image_texture_free(&image);
+         return false;
+      }
+
       if (SUCCEEDED(d3d9_tex_lock(lut, 0, &lr, NULL, 0)))
       {
          unsigned y;
@@ -7310,6 +7376,7 @@ static void d3d9_hlsl_deinitialize(d3d9_video_t *d3d)
 {
 #ifndef _XBOX
    d3d9_reads_settle(d3d);
+   d3d9_hlsl_lends_drop(d3d);
 #endif
    d3d9_read_surface_free(d3d);
    d3d9_tex_unbind_all(d3d->dev);
@@ -7639,7 +7706,7 @@ static bool d3d9_hlsl_init_chain(d3d9_video_t *d3d,
       for (i = 0; i < d3d->shader.luts; i++)
       {
          if (!d3d9_hlsl_renderchain_add_lut(
-                  chain,
+                  d3d, chain,
                   d3d->shader.lut[i].id,
                   d3d->shader.lut[i].path,
                   d3d->shader.lut[i].filter == RARCH_FILTER_UNSPEC
@@ -8778,6 +8845,9 @@ static void d3d9_hlsl_free(void *data)
 
    IDirect3DDevice9_Release(d3d->dev);
    IDirect3D9_Release(d3d->d3d9);
+#ifndef _XBOX
+   d3d9_hlsl_lends_collect(d3d, true);
+#endif
 #ifdef D3D9_VIEWS
    /* Frame memory left over, the device that read it gone */
    {
@@ -8856,6 +8926,10 @@ static bool d3d9_hlsl_frame_body(void *data, const void *frame,
    bool views_ui                       = false;
 #endif
 
+#ifndef _XBOX
+   if (d3d->preset_lends)
+      d3d9_hlsl_lends_collect(d3d, false);
+#endif
    d3d->read_recording = video_info->gpu_recording;
    if (!d3d->read_recording && d3d->read_surface)
       d3d9_read_surface_free(d3d);

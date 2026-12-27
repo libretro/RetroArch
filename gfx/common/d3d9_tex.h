@@ -266,6 +266,65 @@ static INLINE void d3d9_tex_unlock(LPDIRECT3DTEXTURE9 tex, UINT level,
    }
 }
 
+/* What the GPU reads a texture's pixels through, until it has them */
+typedef struct d3d9_tex_lend
+{
+   LPDIRECT3DTEXTURE9 over;   /* system memory, made over the pixels */
+   LPDIRECT3DQUERY9   sent;
+} d3d9_tex_lend_t;
+
+static INLINE void d3d9_tex_lend_drop(d3d9_tex_lend_t *lend)
+{
+   if (lend->over)
+      IDirect3DTexture9_Release(lend->over);
+   if (lend->sent)
+      IDirect3DQuery9_Release(lend->sent);
+   lend->over = NULL;
+   lend->sent = NULL;
+}
+
+/* Whether the GPU is through with @lend's pixels; never waits */
+static INLINE bool d3d9_tex_lend_done(d3d9_tex_lend_t *lend)
+{
+   if (     lend->sent
+         && IDirect3DQuery9_GetData(lend->sent, NULL, 0, D3DGETDATA_FLUSH)
+            == S_FALSE)
+      return false;
+   d3d9_tex_lend_drop(lend);
+   return true;
+}
+
+/* A texture the CPU never writes again, of tightly packed 32-bit @pixels
+ * the GPU reads where they lie: they stay as they are until @lend is
+ * done. NULL where the device can't, and the caller copies them. */
+static INLINE LPDIRECT3DTEXTURE9 d3d9_tex_create_over(LPDIRECT3DDEVICE9 dev,
+      UINT width, UINT height, D3DFORMAT fmt, void *pixels,
+      d3d9_tex_lend_t *lend)
+{
+   LPDIRECT3DTEXTURE9 tex = NULL;
+   HANDLE at              = (HANDLE)pixels;
+
+   lend->over             = NULL;
+   lend->sent             = NULL;
+   if (!d3d9_dev_is_ex(dev))
+      return NULL;
+   if (     SUCCEEDED(IDirect3DDevice9_CreateQuery(dev,
+               D3DQUERYTYPE_EVENT, &lend->sent))
+         && SUCCEEDED(IDirect3DDevice9_CreateTexture(dev, width, height, 1,
+               0, fmt, D3DPOOL_SYSTEMMEM, &lend->over, &at))
+         && SUCCEEDED(IDirect3DDevice9_CreateTexture(dev, width, height, 1,
+               0, fmt, D3DPOOL_DEFAULT, &tex, NULL))
+         && SUCCEEDED(IDirect3DDevice9_UpdateTexture(dev,
+               (IDirect3DBaseTexture9*)lend->over,
+               (IDirect3DBaseTexture9*)tex))
+         && SUCCEEDED(IDirect3DQuery9_Issue(lend->sent, D3DISSUE_END)))
+      return tex;
+   if (tex)
+      IDirect3DTexture9_Release(tex);
+   d3d9_tex_lend_drop(lend);
+   return NULL;
+}
+
 /* A vertex buffer the CPU rewrites whole now and then: managed before
  * Ex, dynamic there, and locked with what its kind takes */
 static INLINE HRESULT d3d9_vbuf_create(LPDIRECT3DDEVICE9 dev, UINT length,
