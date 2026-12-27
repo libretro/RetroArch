@@ -307,7 +307,7 @@ int main(int argc, char **argv)
       for (i = 0; i < sizeof(fragments) / sizeof(fragments[0]); i++)
       {
          id<MTLBuffer> out[2];
-         unsigned off = 0;
+         unsigned off = 0, first = 0;
          float worst  = 0;
          BOOL ok      = YES;
          for (k = 0; k < 2; k++)
@@ -334,7 +334,8 @@ int main(int argc, char **argv)
                   d       = e > d || e != e ? (e == e ? e : 9.0f) : d;
                   drawn  |= a[4 * k + c] != 0;
                }
-               off  += d > 0.002f;
+               if (d > 0.002f && !off++)
+                  first = k;
                worst = d > worst ? d : worst;
             }
             /* two compilers may round apart where a value is cut in two */
@@ -342,6 +343,13 @@ int main(int argc, char **argv)
          }
          printf("%s %s: %u of %u pixels apart, at most %g\n", ok ? "ok  " : "FAIL", fragments[i], off,
                SIDE * SIDE, worst);
+         if (!ok && off)
+         {
+            const float *a = (const float*)out[0].contents + 4 * first;
+            const float *b = (const float*)out[1].contents + 4 * first;
+            printf("FAIL %s: at %u,%u the source has %g %g %g %g, the AIR %g %g %g %g\n", fragments[i],
+                  first % SIDE, first / SIDE, a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]);
+         }
          bad += !ok;
       }
       return bad != 0;

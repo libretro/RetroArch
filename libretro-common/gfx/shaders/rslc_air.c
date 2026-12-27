@@ -2869,11 +2869,13 @@ static uint32_t air_bitfield(struct air_emit *e, const struct rslc_node *n, cons
       x = air_bin(e, AIR_XOR, air_bin(e, AIR_SHL, x, s), air_csplat(e, air_ci(e, 0xFFFFFFFFu), t));
       return air_bin(e, AIR_OR, air_bin(e, AIR_AND, a[0], x), y);
    }
+   /* of no bits, wherever they are: by shifts it would be one of 32,
+    * which is no value at all, and what is made of that is none either */
+   if (k1 && !cnt.v[0])
+      return air_null(e, t);
    if (k0 && k1)
    {
       uint32_t o = off.v[0], c = cnt.v[0];
-      if (!c)
-         return air_null(e, t);
       if (o < 32 && c <= 32 - o)
       {
          x = a[0];
