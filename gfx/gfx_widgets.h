@@ -344,7 +344,7 @@ typedef struct dispgfx_widget
     * (256) bytes long when statistics or core status messages are
     * active.  Zero means the buffer is empty. */
    size_t gfx_widgets_status_text_len;
-   int status_preview_width;
+   int status_preview_width[3];
    int status_text_width; /* Positive while text and regular font match */
    char assets_pkg_dir[DIR_MAX_LENGTH];
    char xmb_path[PATH_MAX_LENGTH];                /* TODO/FIXME - decouple from XMB */

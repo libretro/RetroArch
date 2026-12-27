@@ -249,6 +249,7 @@ bool menu_widget_placement_preview(video_frame_info_t *frame)
    {
       frame->widget_status_position = (uint8_t)(pos & WIDGET_POSITION_MASK);
       frame->widget_status_color = widget_panel_rgb;
+      frame->widget_preview_sample = (uint8_t)WIDGET_SAMPLE(pos);
       frame->widget_status_placing = true;
       frame->statistics_show = false;
       return true;
@@ -378,6 +379,8 @@ static void widget_placement_reset(int target)
 
 static int widget_panel_rows(int draft)
 {
+   if ((draft & WIDGET_TARGET_MASK) == WIDGET_STATUS_TARGET)
+      return 4;
    if ((draft & WIDGET_CORE_MESSAGE_BIT) && !(draft & WIDGET_UNLOCK_BIT))
       return 3;
    if (draft & WIDGET_LOAD_BIT)
@@ -442,7 +445,8 @@ static void widget_style_panel_draw(void *ctx, unsigned dims, menu_grid_rect_t r
       bool palette = widget_panel_palette(draft, i, rows);
       bool stack_preview = i == 1 && (draft & WIDGET_TARGET_MASK) == WIDGET_NOTIFICATION_BIT;
       bool load_preview = i == 3 && (draft & WIDGET_LOAD_BIT);
-      bool preview = stack_preview || load_preview || (i == 3 && rows == 6);
+      bool status_preview = i == 1 && (draft & WIDGET_TARGET_MASK) == WIDGET_STATUS_TARGET;
+      bool preview = status_preview || stack_preview || load_preview || (i == 3 && rows == 6);
       bool numeric = i && !palette && !preview;
       bool active = WIDGET_FOCUS(draft) == i;
       uint32_t ink = active ? 0xff10212b : 0xffffffff;
@@ -475,6 +479,12 @@ static void widget_style_panel_draw(void *ctx, unsigned dims, menu_grid_rect_t r
          rect(ctx, dims, sx, sy, sw, sh, 0xff000000u |
                (unsigned)retro_atomic_load_acquire_int((draft & WIDGET_TWO_COLORS) && i == 2
                   ? &widget_system_swatch : &widget_panel_swatch));
+      }
+      else if (status_preview)
+      {
+         static const char *const fields[] = { "FPS+MEM", "FPS", "MEM" };
+         label(ctx, dims, p.x + p.width * 69 / 100, mid, size,
+               fields[WIDGET_SAMPLE(draft) % 3], ink);
       }
       else if (stack_preview)
       {
@@ -714,6 +724,8 @@ static void widget_placement_input(struct menu_state *menu_st,
             menu_grid_open(focus == 1 ? &widget_panel_rgb : &widget_system_rgb);
          else if (focus == rows - 2)
             menu_grid_open(&widget_panel_rgb);
+         else if (target == WIDGET_STATUS_TARGET)
+            sample = (sample + step + 3) % 3;
          else if (target == WIDGET_NOTIFICATION_BIT)
             sample = (sample + step + 4) % 4;
          else if (focus == 3)

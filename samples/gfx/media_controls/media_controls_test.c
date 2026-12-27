@@ -3354,6 +3354,11 @@ static void widget_edits(void)
       CHECK(menu_widget_placement_preview(&panel));
       CHECK(panel.widget_status_placing && !panel.widget_notification_placing);
       CHECK(panel.widget_status_position == 4 && !panel.fps_show && !panel.memory_show);
+      widget_action(MENU_ACTION_DOWN, 0, 0, false);
+      widget_action(MENU_ACTION_LEFT, 0, 0, false);
+      CHECK(menu_widget_placement_preview(&panel) && panel.widget_preview_sample == 2);
+      widget_action(MENU_ACTION_RIGHT, 0, 0, false);
+      CHECK(menu_widget_placement_preview(&panel) && panel.widget_preview_sample == 0);
       widget_action(MENU_ACTION_OK, 0, 0, false);
       CHECK(test_settings.uints.widget_status_position == 4);
       menu_stats_placement_open(NULL, NULL, 0, 0, 0);

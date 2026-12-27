@@ -853,12 +853,38 @@ static void test_status_length(void)
    gfx_widgets_frame(&info);
    CHECK(pause_measures == 1, "pause label reuses width");
    CHECK(status_measures == 1, "unchanged panel reuses width");
+   {
+      int saved_width = widgets->status_text_width;
+      unsigned saved_height = widgets->simple_widget_height;
+      widgets->simple_widget_height = 30;
+      info.widget_status_position = 2;
+      widgets->status_text_width = 1918 - 2 * widgets->simple_widget_padding;
+      text_record_reset();
+      gfx_widgets_frame(&info);
+      CHECK(y_of("Paused") > y_of(label), "wide centered bar clears pause label");
+      widgets->status_text_width = saved_width;
+      text_record_reset();
+      gfx_widgets_frame(&info);
+      CHECK(y_of("Paused") == y_of(label), "short centered bar leaves pause at top");
+      widgets->simple_widget_height = saved_height;
+   }
    info.widget_status_position = 7;
    info.widget_status_placing = true;
    info.fps_show = false;
    text_record_reset();
    gfx_widgets_frame(&info);
-   CHECK(y_of("FPS: 60.00 | MEM: 128 MB") > 540, "status sample at bottom");
+   CHECK(y_of("FPS:  60.00 || MEM: 128.00/4096.00MB") > 540, "status sample at bottom");
+   info.widget_preview_sample = 1;
+   text_record_reset();
+   gfx_widgets_frame(&info);
+   CHECK(y_of("FPS:  60.00") > 540, "FPS-only preview");
+   info.widget_preview_sample = 2;
+   text_record_reset();
+   gfx_widgets_frame(&info);
+   CHECK(y_of("MEM: 128.00/4096.00MB") > 540, "memory-only preview");
+   CHECK(widgets->status_preview_width[0] > widgets->status_preview_width[2] &&
+         widgets->status_preview_width[2] > widgets->status_preview_width[1],
+         "each preview has its own measured width");
    info.widget_status_placing = false;
    /* The recording font has no line metrics of its own. */
    saved_line_height = widgets->gfx_widget_fonts.regular.line_height;
