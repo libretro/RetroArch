@@ -1288,9 +1288,9 @@ size_t cpu_features_get_processor_order(unsigned *s, size_t len)
 struct cpu_cache_group
 {
    uint64_t mask;
-   unsigned cls;   /* the highest class among them */
-   unsigned llc;   /* KiB */
-   unsigned cores; /* physical ones */
+   unsigned llc;        /* KiB */
+   unsigned char cls;   /* the highest class among them */
+   unsigned char cores; /* physical ones, 64 at most */
 };
 
 static uint64_t cpu_cache_group_pick(const struct cpu_cache_group *groups,
