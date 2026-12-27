@@ -2506,6 +2506,18 @@ static void s3_backup_cb(retro_task_t *task, void *task_data, void *user_data, c
          && s3_backup_ask(st))
       return;
 
+   /* One that was to be new is there, and stays: not every endpoint heeds
+    * the condition of the PUT */
+   if (     copied && !st->is_delete && st->version && st->version->known
+         && !st->version->etag[0])
+   {
+      st->version->known   = false;
+      st->version->refused = true;
+      st->cb(st->user_data, st->path, false, st->rfile);
+      free(st);
+      return;
+   }
+
    if (copied || missing)
    {
       bool started = st->is_delete

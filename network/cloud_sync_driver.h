@@ -139,6 +139,10 @@ typedef struct cloud_sync_driver
  * one to begin that has to ask the user something says that the server was
  * heard before it does: then it is not, and may call back on another. */
 #define CLOUD_SYNC_DRIVER_FLG_TELLS    (1 << 3)
+/* An update to where there is to be no file is refused if there is one,
+ * whatever the server does, unless cloud_sync_destructive is on: the backup
+ * made ahead of it finds the file. */
+#define CLOUD_SYNC_DRIVER_FLG_FINDS    (1 << 4)
 
 /* Whether @name is one a driver gives the copy it keeps of a file,
  * beside it: <name>-<yymmdd-hhmmss>, or that and -2 to
@@ -201,6 +205,10 @@ typedef struct
 } cloud_sync_driver_state_t;
 
 cloud_sync_driver_state_t *cloud_sync_state_get_ptr(void);
+
+/* Whether the driver finds a file in the place of a new one itself
+ * (CLOUD_SYNC_DRIVER_FLG_FINDS): the server need not be asked first. */
+bool cloud_sync_finds(void);
 
 /* For a driver that tells (CLOUD_SYNC_DRIVER_FLG_TELLS), before it calls
  * back: a call failed for having waited all there is to wait

@@ -1615,6 +1615,18 @@ static void webdav_update_backup_cb(retro_task_t *task, void *task_data,
       return;
    }
 
+   /* One that was to be new is there, and stays: not every server heeds
+    * the condition of the PUT */
+   if (     copied && webdav_cb_st->version && webdav_cb_st->version->known
+         && !webdav_cb_st->version->etag[0])
+   {
+      webdav_cb_st->version->known   = false;
+      webdav_cb_st->version->refused = true;
+      webdav_cb_st->cb(webdav_cb_st->user_data, webdav_cb_st->path, false, webdav_cb_st->rfile);
+      free(webdav_cb_st);
+      return;
+   }
+
    /* 404: nothing on the server yet, so nothing to keep. */
    if (copied || (data && data->status == 404))
    {
@@ -2322,7 +2334,7 @@ cloud_sync_driver_t cloud_sync_webdav = {
    webdav_delete,
    "webdav", /* ident */
    CLOUD_SYNC_DRIVER_FLG_VERSIONS | CLOUD_SYNC_DRIVER_FLG_HASHES
-      | CLOUD_SYNC_DRIVER_FLG_TELLS,
+      | CLOUD_SYNC_DRIVER_FLG_TELLS | CLOUD_SYNC_DRIVER_FLG_FINDS,
    NULL,
    webdav_list
 };

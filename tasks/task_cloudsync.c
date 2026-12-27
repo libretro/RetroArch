@@ -1094,8 +1094,12 @@ static void task_cloud_sync_diff_begin(task_cloud_sync_state_t *sync_state)
  * before. False when out of memory. */
 static bool task_cloud_sync_find_list(task_cloud_sync_state_t *sync_state)
 {
-   size_t i;
+   size_t i, idx;
    cloud_manifest_t *find;
+   /* The upload of one never synced finds what is in its place by itself,
+    * for a conflict that is not to be settled in this sync */
+   bool finds = !sync_state->destructive && !sync_state->conflict_resolution
+      && cloud_sync_finds();
 
    if (     !(sync_state->server_manifest = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t)))
          || !(sync_state->find = find     = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t))))
@@ -1112,9 +1116,14 @@ static bool task_cloud_sync_find_list(task_cloud_sync_state_t *sync_state)
    /* Without one, a row with a hash, any hash, is one to look for; the
     * one this device last had is what the server is most likely to have */
    for (i = 0; !sync_state->listed && i < sync_state->current_manifest->size; i++)
-      if (!cloud_manifest_append(find, NULL,
-               sync_state->current_manifest->list[i].key, "-"))
+   {
+      const char *key = sync_state->current_manifest->list[i].key;
+      if (finds && !(sync_state->local_manifest
+               && cloud_manifest_search(sync_state->local_manifest, key, &idx)))
+         continue;
+      if (!cloud_manifest_append(find, NULL, key, "-"))
          return false;
+   }
    for (i = 0; sync_state->local_manifest && i < sync_state->local_manifest->size; i++)
       if (!cloud_manifest_append(find, NULL,
                sync_state->local_manifest->list[i].key,

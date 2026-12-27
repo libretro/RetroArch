@@ -425,6 +425,39 @@ static void answer(int status, const char *body)
    req.cb(NULL, &resp, req.user_data, NULL);
 }
 
+/* One that was to be new and is there is found by its backup, and stays */
+static void test_new_is_there(const char *tmp)
+{
+   cloud_sync_version_t v;
+   unsigned             i;
+   run_t                run;
+
+   for (i = 0; i < 3; i++)
+   {
+      RFILE *rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      use_endpoint("https://bucket.s3.us-east-1.amazonaws.com/retroarch/");
+      config_get_ptr()->bools.cloud_sync_destructive = false;
+      memset(&run, 0, sizeof(run));
+      memset(&v, 0, sizeof(v));
+      v.known = i < 2;
+      if (i == 1)
+         strlcpy(v.etag, "\"v1\"", sizeof(v.etag));
+      CHECK(s3_update("saves/a.srm", rfile, &v, on_done, &run), "%u: must start", i);
+      CHECK(stub_has_pending && is_copy(&stub_pending), "%u: backed up first", i);
+      answer(201, NULL);
+      if (i)
+      {
+         CHECK(stub_has_pending && !strcmp(stub_pending.method, "PUT") && !is_copy(&stub_pending), "%u: replaced", i);
+         answer(201, NULL);
+         CHECK(!stub_has_pending && run.calls == 1 && run.success && !v.refused, "%u: done", i);
+      }
+      else
+         CHECK(!stub_has_pending && run.calls == 1 && !run.success && v.refused && !v.known,
+               "%u: another's is left there", i);
+      filestream_close(rfile);
+   }
+}
+
 /* The request pending gets no answer */
 static void no_answer(void)
 {
@@ -502,7 +535,7 @@ static void test_new_files(const char *tmp)
          if (keeps)
          {
             CHECK(stub_has_pending && is_copy(&stub_pending), "%u, %u: backed up first, got %s", i, n, stub_pending.method);
-            answer(201, NULL);
+            answer(n > 5 ? 201 : 404, NULL);
          }
          CHECK(stub_has_pending && !strcmp(stub_pending.method, "PUT") && !is_copy(&stub_pending)
                && strstr(stub_pending.url, "/saves/a.srm") && !run.calls
@@ -1571,6 +1604,7 @@ int main(void)
    test_copy_fails(tmp);
    test_missing_or_failed(tmp);
    test_new_files(tmp);
+   test_new_is_there(tmp);
    test_no_backup_wanted(tmp);
    test_names_out_of_memory(tmp);
 

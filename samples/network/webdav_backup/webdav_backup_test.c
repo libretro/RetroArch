@@ -486,6 +486,43 @@ static void test_guess(const char *tmp)
    webdav_state_get_ptr()->guess_missed = false;
 }
 
+/* One that was to be new and is there is found by its backup, and stays */
+static void test_new_is_there(const char *tmp)
+{
+   cloud_sync_version_t v;
+   unsigned             i;
+   run_t                run;
+
+   for (i = 0; i < 3; i++)
+   {
+      RFILE *rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      start_fresh(&run, false);
+      webdav_state_get_ptr()->guess_missed = false;
+      memset(&run, 0, sizeof(run));
+      memset(&v, 0, sizeof(v));
+      v.known = i < 2;
+      if (i == 1)
+         strlcpy(v.etag, "\"v1\"", sizeof(v.etag));
+      CHECK(webdav_update("saves/a.srm", rfile, &v, on_done, &run), "%u: must start", i);
+      while (stub_has_pending && !strcmp(stub_pending.method, "MKCOL"))
+         reply(201, NULL);
+      CHECK(stub_has_pending && !strcmp(stub_pending.method, "COPY"), "%u: backed up first", i);
+      reply(201, NULL);
+      while (stub_has_pending && !strcmp(stub_pending.method, "MKCOL"))
+         reply(201, NULL);
+      if (i)
+      {
+         CHECK(stub_has_pending && !strcmp(stub_pending.method, "PUT") && strcmp(stub_pending.method, "COPY"), "%u: replaced", i);
+         reply(201, NULL);
+         CHECK(!stub_has_pending && run.calls == 1 && run.success && !v.refused, "%u: done", i);
+      }
+      else
+         CHECK(!stub_has_pending && run.calls == 1 && !run.success && v.refused && !v.known,
+               "%u: another's is left there", i);
+      filestream_close(rfile);
+   }
+}
+
 /* The request pending gets no answer */
 static void no_answer(void)
 {
@@ -575,7 +612,7 @@ static void test_new_files(const char *tmp)
          if (keeps)
          {
             CHECK(stub_has_pending && !strcmp(stub_pending.method, "COPY"), "%u, %u: backed up first, got %s", i, n, stub_pending.method);
-            reply(201, NULL);
+            reply(n > 5 ? 201 : 404, NULL);
          while (stub_has_pending && !strcmp(stub_pending.method, "MKCOL"))
             reply(201, NULL);
          }
@@ -1256,6 +1293,7 @@ int main(void)
    test_move_forbidden();
    test_guess(tmp);
    test_new_files(tmp);
+   test_new_is_there(tmp);
    test_backup_name_taken(tmp);
    test_version_condition(tmp);
    test_list(tmp);

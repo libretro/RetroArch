@@ -268,6 +268,9 @@ static cloud_sync_complete_handler_t list_cb;
 static void *list_ud;
 static char  list_file[256];
 static unsigned list_wait;
+/* Whether an upload finds what is in its place, and the setting it needs */
+static bool finds, destructive;
+bool cloud_sync_finds(void) { return finds; }
 bool cloud_sync_list(const char *file, cloud_sync_complete_handler_t cb, void *ud)
 {
    if (!listing)
@@ -627,6 +630,7 @@ static void diff(const char *name, const struct entry *on_server,
       st->journal_was      = st->journal->size;
    }
    st->conflict_resolution = resolution;
+   st->destructive         = destructive;
    strlcpy(st->dir_core_assets, directory, sizeof(st->dir_core_assets));
    retro_atomic_int_init(&st->waiting, 0);
    retro_atomic_int_init(&st->phase, CLOUD_SYNC_PHASE_BUILD_CURRENT_MANIFEST);
@@ -1018,6 +1022,22 @@ static void unlisted_lanes(void)
    WANT(both, both, false);
    diff("unlisted, empty", NULL, none, 0);
    CHECK(!strcmp(sent, "saves/a.srm saves/sub/b.srm ") && fetches == 2 && !*deleted);
+
+   /* An upload that finds what is in its place is enough for what was
+    * never synced, with backups on and no conflict to settle */
+   finds = true;
+   diff("unlisted, found by the upload", NULL, none, 0);
+   CHECK(!strcmp(sent, "saves/a.srm saves/sub/b.srm ") && !fetches);
+   diff("unlisted, synced before", NULL, both, 0);
+   CHECK(!strcmp(sent, "saves/a.srm saves/sub/b.srm ") && fetches == 2);
+   diff("unlisted, one synced before", NULL, b_only, 0);
+   CHECK(!strcmp(sent, "saves/a.srm saves/sub/b.srm ") && fetches == 1);
+   diff("unlisted, to settle", NULL, none, 2);
+   CHECK(!strcmp(sent, "saves/a.srm saves/sub/b.srm ") && fetches == 2);
+   destructive = true;
+   diff("unlisted, no backups", NULL, none, 0);
+   CHECK(!strcmp(sent, "saves/a.srm saves/sub/b.srm ") && fetches == 2);
+   finds = destructive = false;
 
    unlisted = same_a;
    diff("unlisted, has one of ours", NULL, none, 0);
