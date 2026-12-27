@@ -1068,9 +1068,13 @@ static void zip_le32(FILE *f, unsigned long v)
 static void archive_member_name(char *s, size_t len, unsigned i, unsigned count)
 {
    unsigned k = (unsigned)(((unsigned long)i * 7919u) % count);
-   if (count == 3)
+   if (count == 5)
    {
-      snprintf(s, len, "Sets/%.*s.sfc", (int)i + 1, "ABC");
+      /* A and C share a length. D collides with that cache slot. */
+      static const char *const stems[] = {
+         "A", "BB", "C", "D0123456789abcdef", "EEE"
+      };
+      snprintf(s, len, "Sets/%s.sfc", stems[i]);
       return;
    }
    snprintf(s, len, "Sets/%came %05u.sfc", (k & 1) ? 'g' : 'G', k);
@@ -1153,7 +1157,7 @@ static void large_archive_progressive(const char *fixture_dir, bool threaded)
    snprintf(small, sizeof(small), "%s/Small Set.zip", fixture_dir);
    /* No core is loaded: every member counts, whatever its extension. */
    settings->bools.menu_navigation_browser_filter_supported_extensions_enable = false;
-   if (!write_stored_zip(zip, LARGE_ARCHIVE_MEMBERS) || !write_stored_zip(small, 3))
+   if (!write_stored_zip(zip, LARGE_ARCHIVE_MEMBERS) || !write_stored_zip(small, 5))
    {
       CHECK(false, "archive fixtures written");
       return;
@@ -1182,18 +1186,22 @@ static void large_archive_progressive(const char *fixture_dir, bool threaded)
    menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(), settings,
          MENU_ACTION_NOOP, cpu_features_get_time_usec());
    buf = selection_buf();
-   CHECK(buf && buf->size == 3 && !menu_dirwalk_pending()
+   CHECK(buf && buf->size == 5 && !menu_dirwalk_pending()
          && !menu_displaylist_filebrowser_pending(),
          threaded ? "a small archive opens complete in its first frame (threaded queue)"
                   : "a small archive opens complete in its first frame (stepped queue)");
-   if (threaded && buf && buf->size == 3)
-      for (i = 0; i < 3; i++)
+   if (threaded && buf && buf->size == 5)
+   {
+      CHECK(buf->list[0].actiondata == buf->list[2].actiondata,
+            "nonadjacent archive members reuse the same hidden stem binding");
+      for (i = 0; i < 5; i++)
       {
          const menu_file_list_cbs_t *cbs =
                (const menu_file_list_cbs_t*)buf->list[i].actiondata;
          CHECK(cbs && cbs->file_stem_len == strlen(buf->list[i].path) - 4,
                "different hidden stem lengths stay independent");
       }
+   }
    while (stack && stack->size > depth)
       menu_rows_pop(stack, NULL);
 

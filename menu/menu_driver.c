@@ -3148,6 +3148,10 @@ static struct
    const menu_rows_t *list;
    const menu_ctx_driver_t *driver;
    menu_file_list_cbs_t bound;
+   /* One row per stem-length bucket within the current binding run.
+    * Indices survive row array growth and hint copy-on-write. */
+   uint32_t stem_rows[16];
+   uint16_t stem_valid;
    size_t idx;
    unsigned type;
    char menu_lbl[64];
@@ -3192,9 +3196,23 @@ static menu_file_list_cbs_t *menu_cbs_shared_row(
          || menu_cbs_last.state != MENU_CBS_CACHE_READY)
       return NULL;
    prev = (menu_file_list_cbs_t*)list->list[list->size - 1].actiondata;
-   if (!prev || !prev->shared_binding || prev->file_stem_len != stem_len
-         || prev->file_extension_state == MENU_FILE_BROWSER_EXTENSION_STATE_HINT)
+   if (!prev || !prev->shared_binding)
       return NULL;
+   if (prev->file_stem_len != stem_len
+         || prev->file_extension_state == MENU_FILE_BROWSER_EXTENSION_STATE_HINT)
+   {
+      unsigned slot = stem_len & 15;
+      uint32_t row;
+      if (!stem_len || !(menu_cbs_last.stem_valid & (1u << slot)))
+         return NULL;
+      row = menu_cbs_last.stem_rows[slot];
+      if (row >= list->size || list->list[row].type != type)
+         return NULL;
+      prev = (menu_file_list_cbs_t*)list->list[row].actiondata;
+      if (!prev || !prev->shared_binding || prev->file_stem_len != stem_len
+            || prev->file_extension_state == MENU_FILE_BROWSER_EXTENSION_STATE_HINT)
+         return NULL;
+   }
    parent = stack->list[stack->size - 1].label;
    /* Neither playlist entries nor option placeholders name settings.
     * Real settings still run their read callbacks on each lookup. */
@@ -3241,6 +3259,7 @@ static void menu_cbs_remember(const menu_ctx_driver_t *menu_driver_ctx,
    menu_cbs_last.list     = list;
    menu_cbs_last.driver   = menu_driver_ctx;
    menu_cbs_last.bound    = *cbs;
+   menu_cbs_last.stem_valid = 0;
    menu_cbs_last.idx      = idx;
    menu_cbs_last.type     = type;
 }
@@ -12203,6 +12222,13 @@ static bool menu_entries_append_internal(
       cbs->file_stem_len = stem_len;
       cbs->shared_binding = true;
       cbs->data.binding_refs = 1;
+      if (stem_len && idx < UINT32_MAX && menu_cbs_last.list == list
+            && menu_cbs_last.idx == idx && menu_cbs_last.state == MENU_CBS_CACHE_READY)
+      {
+         unsigned slot = stem_len & 15;
+         menu_cbs_last.stem_rows[slot] = (uint32_t)idx;
+         menu_cbs_last.stem_valid |= 1u << slot;
+      }
    }
 
    return true;
