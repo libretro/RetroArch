@@ -7132,6 +7132,14 @@ bool rslc_compile(const char *glsl, size_t len,
       enum rslc_stage stage,
       const struct rslc_opts *opts, struct rslc_result *result)
 {
+   return rslc_compile_also(glsl, len, stage, opts, result, NULL, NULL);
+}
+
+bool rslc_compile_also(const char *glsl, size_t len,
+      enum rslc_stage stage,
+      const struct rslc_opts *opts, struct rslc_result *result,
+      const struct rslc_opts *also, struct rslc_result *also_result)
+{
    struct rslc_ctx c;
    bool            ok;
 
@@ -7151,6 +7159,25 @@ bool rslc_compile(const char *glsl, size_t len,
       ok = rslc_emit_dst(&c, result);
    if (ok)
       result->remap = c.remap;
+   if (also)
+   {
+      memset(also_result, 0, sizeof(*also_result));
+      if (ok && (!opts->remap || c.remap == RSLC_REMAP_REWRITTEN))
+      {
+         /* the emitters only read the IR: the second starts where the
+          * first did.  The allocator stays the one the arena is from */
+         struct rslc_opts second = *also;
+         second.alloc            = opts->alloc;
+         second.free_fn          = opts->free_fn;
+         second.ud               = opts->ud;
+         c.opts                  = &second;
+         if (!RSLC_DST_KNOWN(second.dst))
+            rslc_err(&c, "unknown destination", NULL, 0);
+         else if (rslc_emit_dst(&c, also_result))
+            also_result->remap   = c.remap;
+         c.opts                  = opts;
+      }
+   }
 #ifdef RSLC_SPV_TRACE
    fprintf(stderr, "emit: arena used %lu held %lu scratch used %lu held %lu\n",
          (unsigned long)c.arena.used, (unsigned long)c.arena.held,

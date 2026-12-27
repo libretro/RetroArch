@@ -151,14 +151,28 @@ struct rslc_pr
 
 static void pr_s(struct rslc_pr *p, const char *s)
 {
-   if (p->ok && !rslc_pbuf_puts(p->c, &p->out, s))
+   size_t n = strlen(s);
+   if (!p->ok)
+      return;
+   if (n > p->out.cap - p->out.len && !rslc_pbuf_reserve(p->c, &p->out, n))
+   {
       p->ok = false;
+      return;
+   }
+   memcpy(p->out.data + p->out.len, s, n);
+   p->out.len += n;
 }
 
 static void pr_c(struct rslc_pr *p, char ch)
 {
-   if (p->ok && !rslc_pbuf_putc(p->c, &p->out, ch))
+   if (!p->ok)
+      return;
+   if (p->out.len == p->out.cap && !rslc_pbuf_reserve(p->c, &p->out, 1))
+   {
       p->ok = false;
+      return;
+   }
+   p->out.data[p->out.len++] = (uint8_t)ch;
 }
 
 static void pr_u(struct rslc_pr *p, uint32_t v)
@@ -4800,6 +4814,15 @@ static bool pr_finish(struct rslc_pr *p, struct rslc_result *result)
    /* the text payload carries its NUL */
    if (!rslc_pbuf_putc(c, &p->out, '\0'))
       return false;
+   if (c->opts->text_only)
+   {
+      memset(result, 0, sizeof(*result));
+      result->blob     = p->out.data;
+      result->blob_len = p->out.len;
+      result->text     = (const char*)p->out.data;
+      result->text_len = p->out.len - 1;
+      return true;
+   }
    text_len = p->out.len - ((struct rslc_blob_hdr*)p->out.data)->payload_off - 1;
    rslc_blob_end(c, &p->out, c->opts->dst, result);
    result->text     = (const char*)(p->out.data + ((struct rslc_blob_hdr*)p->out.data)->payload_off);
@@ -6806,6 +6829,7 @@ bool rslc_emit_text(struct rslc_ctx *c, struct rslc_result *result)
 {
    struct rslc_pr *p = (struct rslc_pr*)rslc_arena_zalloc(c, sizeof(*p));
    const struct rslc_prog *pr = &c->prog;
+   size_t   hint;
    unsigned k;
 
    if (!p)
@@ -6989,7 +7013,12 @@ bool rslc_emit_text(struct rslc_ctx *c, struct rslc_result *result)
       }
    }
 #endif
-   if (!rslc_blob_begin(c, &p->out, 4096, p->active, p->used))
+   /* most stages print to under four bytes a token */
+   hint = (size_t)c->ntoks * 4;
+   if (hint < 4096)
+      hint = 4096;
+   if (!(c->opts->text_only ? rslc_pbuf_init(c, &p->out, 0, hint)
+            : rslc_blob_begin(c, &p->out, hint, p->active, p->used)))
       return false;
    if (!(p->hlsl ? pr_hlsl(p, result) : p->msl ? pr_msl(p, result) : pr_glsl(p, result)))
    {
