@@ -550,7 +550,7 @@ void playlist_dedup_free(playlist_dedup_t *dedup);
  * playlist_push_unchecked() of the entry whose path (the same string,
  * by pointer) was given to the last playlist_dedup_check_add() on
  * @dedup, found absent and recorded: the path is not resolved again,
- * the record's path ID is copied. New strings use bounded playlist
+ * the record's path ID is retained. New strings use bounded playlist
  * blocks while entries fit within capacity and its store has no retained
  * readers. These strings live
  * until the playlist and its retained readers release the store.

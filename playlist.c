@@ -15,6 +15,7 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
@@ -62,6 +63,34 @@
 #else
 #define PLAYLIST_PATH_ID_NOINLINE
 #endif
+
+/* Immutable IDs own their strings and retain their allocation block. */
+typedef union playlist_path_id_block playlist_path_id_block_t;
+
+typedef struct
+{
+   playlist_path_id_t id;
+   playlist_path_id_block_t *block;
+   retro_atomic_int_t refs;
+} playlist_path_id_storage_t;
+
+union playlist_path_id_block
+{
+   struct
+   {
+      size_t used;
+      retro_atomic_int_t refs;
+   } data;
+   playlist_path_id_storage_t alignment;
+};
+
+typedef struct
+{
+   char padding;
+   playlist_path_id_storage_t value;
+} playlist_path_id_alignment_t;
+
+#define PLAYLIST_PATH_ID_BLOCK_SIZE 4096
 
 /* Holds all configuration parameters required
  * to repeat a manual content scan for a
@@ -355,20 +384,63 @@ static uint32_t playlist_path_hash(const char *path)
    return (hash ? hash : 1);
 }
 
-/* IDs are immutable after construction. The dedup index and playlist
- * entries may retain the same ID and release it independently. Keep the
- * reference count private so the public ID layout stays unchanged. */
-typedef struct
+static void playlist_path_id_block_free(playlist_path_id_block_t *block)
 {
-   playlist_path_id_t id;
-   retro_atomic_int_t refs;
-} playlist_path_id_storage_t;
+   if (block && retro_atomic_fetch_sub_int(&block->data.refs, 1) == 1)
+      free(block);
+}
+
+/* The current block holds one reference, each live ID holds another. */
+static playlist_path_id_storage_t *playlist_path_id_alloc(size_t bytes,
+      playlist_path_id_block_t **pool)
+{
+   playlist_path_id_storage_t *storage;
+   playlist_path_id_block_t *block = pool ? *pool : NULL;
+   size_t alignment = offsetof(playlist_path_id_alignment_t, value);
+   size_t padding = block
+      ? (alignment - block->data.used % alignment) % alignment : 0;
+
+   if (!pool || bytes > PLAYLIST_PATH_ID_BLOCK_SIZE)
+   {
+      if (!(storage = (playlist_path_id_storage_t*)malloc(bytes)))
+         return NULL;
+      storage->block = NULL;
+      return storage;
+   }
+
+   if (!block || padding > PLAYLIST_PATH_ID_BLOCK_SIZE - block->data.used
+         || bytes > PLAYLIST_PATH_ID_BLOCK_SIZE - block->data.used - padding)
+   {
+      playlist_path_id_block_t *next = (playlist_path_id_block_t*)malloc(
+            sizeof(*next) + PLAYLIST_PATH_ID_BLOCK_SIZE);
+      if (!next)
+         return NULL;
+      next->data.used = 0;
+      retro_atomic_int_init(&next->data.refs, 1);
+      *pool = next;
+      playlist_path_id_block_free(block);
+      block = next;
+      padding = 0;
+   }
+
+   storage = (playlist_path_id_storage_t*)((char*)(block + 1)
+         + block->data.used + padding);
+   block->data.used += padding + bytes;
+   retro_atomic_fetch_add_int(&block->data.refs, 1);
+   storage->block = block;
+   return storage;
+}
 
 static void playlist_path_id_free(playlist_path_id_t *path_id)
 {
    playlist_path_id_storage_t *storage = (playlist_path_id_storage_t*)path_id;
    if (storage && retro_atomic_fetch_sub_int(&storage->refs, 1) == 1)
-      free(storage);
+   {
+      if (storage->block)
+         playlist_path_id_block_free(storage->block);
+      else
+         free(storage);
+   }
 }
 
 static playlist_path_id_t *playlist_path_id_retain(const playlist_path_id_t *path_id)
@@ -386,7 +458,8 @@ static size_t playlist_path_archive_length(const char *path)
 }
 
 /* A copy of @src, its strings duplicated rather than resolved again. */
-static playlist_path_id_t *playlist_path_id_dup(const playlist_path_id_t *src)
+static playlist_path_id_t *playlist_path_id_dup(const playlist_path_id_t *src,
+      playlist_path_id_block_t **pool)
 {
    size_t real_bytes = src->real_path ? strlen(src->real_path) + 1 : 0;
    bool shared_archive = src->archive_path == src->real_path
@@ -400,8 +473,8 @@ static playlist_path_id_t *playlist_path_id_dup(const playlist_path_id_t *src)
    if (real_bytes > (size_t)-1 - sizeof(*owned)
          || archive_bytes > (size_t)-1 - sizeof(*owned) - real_bytes)
       return NULL;
-   if (!(owned = (playlist_path_id_storage_t*)malloc(
-         sizeof(*owned) + real_bytes + archive_bytes)))
+   if (!(owned = playlist_path_id_alloc(
+         sizeof(*owned) + real_bytes + archive_bytes, pool)))
       return NULL;
    retro_atomic_int_init(&owned->refs, 1);
    id = &owned->id;
@@ -465,12 +538,13 @@ static void playlist_path_id_view(const char *path,
    }
 }
 
-PLAYLIST_PATH_ID_NOINLINE static playlist_path_id_t *playlist_path_id_init(const char *path)
+PLAYLIST_PATH_ID_NOINLINE static playlist_path_id_t *playlist_path_id_init(const char *path,
+      playlist_path_id_block_t **pool)
 {
    playlist_path_id_t path_id;
    char real_path[PATH_MAX_LENGTH];
    playlist_path_id_view(path, &path_id, real_path);
-   return playlist_path_id_dup(&path_id);
+   return playlist_path_id_dup(&path_id, pool);
 }
 /**
  * playlist_path_equal:
@@ -659,7 +733,7 @@ static bool playlist_path_matches_entry(playlist_path_id_t *path_id,
    /* Check whether entry contains a path ID cache */
    if (!entry->path_id)
    {
-      if (!(entry->path_id = playlist_path_id_init(entry->path)))
+      if (!(entry->path_id = playlist_path_id_init(entry->path, NULL)))
          return false;
    }
 
@@ -1074,11 +1148,10 @@ bool playlist_entry_exists(playlist_t *playlist,
  * and each candidate is verified with playlist_path_ids_match()
  * itself - the index can never change an answer, only the cost.
  *
- * The index owns every path ID it stores (entries are re-derived
- * from the entry path strings during seeding, never borrowed from
- * the entries' lazy caches), so entry deletion and playlist
- * teardown cannot dangle it.  Any allocation failure degrades the
- * index permanently: queries fall back to the linear
+ * The index retains every path ID it stores, independently of
+ * playlist entries. Scan-created IDs use bounded blocks, released
+ * when their last ID and the allocating index have let go.
+ * Any allocation failure degrades the index permanently: queries fall back to the linear
  * playlist_entry_exists() scan and stay correct.
  * ============================================================ */
 
@@ -1091,6 +1164,7 @@ typedef struct
 struct playlist_dedup
 {
    playlist_dedup_slot_t *table;   /* power-of-two slot count */
+   playlist_path_id_block_t *id_block;
    size_t table_cap;
    size_t table_used;
    playlist_path_id_t **owned;     /* every stored ID, exactly once */
@@ -1107,6 +1181,8 @@ struct playlist_dedup
 
 static void playlist_dedup_degrade(playlist_dedup_t *dedup)
 {
+   playlist_path_id_block_free(dedup->id_block);
+   dedup->id_block = NULL;
    if (dedup->table)
       free(dedup->table);
    dedup->table      = NULL;
@@ -1273,14 +1349,19 @@ bool playlist_dedup_seed_step(playlist_dedup_t *dedup,
    while (dedup->seed_pos < _len)
    {
       playlist_path_id_t *pid;
+      struct playlist_entry *entry;
 
       /* Guarantee forward progress: seed at least one entry per
        * call before consulting the budget */
       if (progressed && budget_cb && !budget_cb(userdata))
          return false;
 
-      if (!(pid = playlist_path_id_init(
-            playlist->entries[dedup->seed_pos].path)))
+      entry = &playlist->entries[dedup->seed_pos];
+      if (entry->path_id)
+         pid = playlist_path_id_retain(entry->path_id);
+      else
+         pid = playlist_path_id_init(entry->path, &dedup->id_block);
+      if (!pid)
       {
          playlist_dedup_degrade(dedup);
          return true;
@@ -1318,7 +1399,7 @@ bool playlist_dedup_check_add(playlist_dedup_t *dedup,
 
    if (!found && will_add)
    {
-      playlist_path_id_t *path_id = playlist_path_id_dup(&view);
+      playlist_path_id_t *path_id = playlist_path_id_dup(&view, &dedup->id_block);
       if (!path_id)
       {
          playlist_dedup_degrade(dedup);
@@ -1342,6 +1423,7 @@ void playlist_dedup_free(playlist_dedup_t *dedup)
       return;
    for (i = 0; i < dedup->owned_cnt; i++)
       playlist_path_id_free(dedup->owned[i]);
+   playlist_path_id_block_free(dedup->id_block);
    if (dedup->owned)
       free(dedup->owned);
    if (dedup->table)
@@ -1577,7 +1659,7 @@ bool playlist_push_runtime(playlist_t *playlist,
    }
 
    /* Get path ID */
-   if (!(path_id = playlist_path_id_init(entry->path)))
+   if (!(path_id = playlist_path_id_init(entry->path, NULL)))
       goto error;
 
    /* Get 'real' core path */
@@ -1881,7 +1963,7 @@ static bool playlist_push_prepare(playlist_t *playlist,
    }
 
    /* Get path ID, unless the caller has it */
-   if (path_id && !(*path_id = playlist_path_id_init(entry->path)))
+   if (path_id && !(*path_id = playlist_path_id_init(entry->path, NULL)))
       return false;
 
    /* Get 'real' core path */
@@ -4966,7 +5048,7 @@ bool playlist_index_entries_are_equal(
     * (entry B will be handled inside
     * playlist_path_matches_entry()) */
    if (!entry_a->path_id)
-      entry_a->path_id = playlist_path_id_init(entry_a->path);
+      entry_a->path_id = playlist_path_id_init(entry_a->path, NULL);
 
    /* Check content paths match */
    if (!playlist_path_matches_entry(
@@ -5128,7 +5210,7 @@ int playlist_dup_scan_step(playlist_dup_scan_t *scan,
 
       entry = &playlist->entries[i];
       if (!entry->path_id)
-         entry->path_id = playlist_path_id_init(entry->path);
+         entry->path_id = playlist_path_id_init(entry->path, NULL);
       /* No real path matches nothing (playlist_path_ids_match) */
       if (     !entry->path_id
             || !entry->path_id->real_path
