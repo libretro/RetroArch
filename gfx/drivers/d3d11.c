@@ -4414,11 +4414,20 @@ static bool d3d11_process_viewer(struct video_shader *preset, unsigned i,
    return slang_process(preset, i, RARCH_SHADER_HLSL, model, map, sem);
 }
 
+/* The stages of a pass that reads the frame, for a viewer's; a vertex
+ * stage no different from the pass's own, @same_vs, is that one. */
 static bool d3d11_compile_viewer(D3D11Device device, const char *vs,
       const char *ps, const char *path, d3d11_shader_t *out,
-      d3d11_shader_t *original, enum d3d11_feature_level_hint hint)
+      d3d11_shader_t *original, bool same_vs,
+      enum d3d11_feature_level_hint hint)
 {
-   d3d11_init_shader(device, vs, 0, path, "main", NULL, NULL, NULL, 0, out, hint);
+   if (same_vs && original->vs)
+   {
+      out->vs = original->vs;
+      out->vs->lpVtbl->AddRef(out->vs);
+   }
+   else
+      d3d11_init_shader(device, vs, 0, path, "main", NULL, NULL, NULL, 0, out, hint);
    d3d11_init_shader(device, ps, 0, path, NULL, "main", NULL, NULL, 0, out, hint);
    out->layout = original->layout;
    if (out->layout) out->layout->lpVtbl->AddRef(out->layout);
@@ -4518,6 +4527,7 @@ static void d3d11_deferred_build_pass(D3D11Device device,
 
    if (p->viewer_vs_src && !d3d11_compile_viewer(device, p->viewer_vs_src,
             p->viewer_ps_src, p->path, &p->viewer_shader, &p->shader,
+            p->vs_src && !strcmp(p->viewer_vs_src, p->vs_src),
             ds->feat_level_hint))
       retro_atomic_store_release_int(&ds->failed, 1);
    free(p->viewer_vs_src);
@@ -4927,7 +4937,7 @@ static bool d3d11_shader_load_step(void *data,
             ds->shader_preset->pass[i].source.string.fragment = NULL;
          }
          ds->passes[i].path   = strdup(ds->shader_preset->pass[i].source.path);
-         if (ds->viewer_colour)
+         if (ds->viewer_colour && ds->passes[i].semantics.reads_frame)
          {
             if (!d3d11_process_viewer(ds->shader_preset, i, ds->shader_model,
                      &semantics_map, c->pass[i].viewer_colour_rows,
@@ -5186,7 +5196,8 @@ static bool d3d11_pass_build(d3d11_video_t *d3d11, unsigned i,
    }
 
 #if defined(HAVE_RSLC) && defined(HAVE_DXGI_HDR)
-   if (d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE)
+   if (     (d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE)
+         && d3d11->chain.pass[i].semantics.reads_frame)
    {
       bool built;
       if (!d3d11_process_viewer(d3d11->chain.shader_preset, i, shader_model,
@@ -5197,7 +5208,7 @@ static bool d3d11_pass_build(d3d11_video_t *d3d11, unsigned i,
             d3d11->chain.shader_preset->pass[i].source.string.fragment,
             d3d11->chain.shader_preset->pass[i].source.path,
             &d3d11->chain.pass[i].viewer_shader, &d3d11->chain.pass[i].shader,
-            feat_level_hint);
+            false, feat_level_hint);
       free(d3d11->chain.shader_preset->pass[i].source.string.vertex);
       free(d3d11->chain.shader_preset->pass[i].source.string.fragment);
       d3d11->chain.shader_preset->pass[i].source.string.vertex = NULL;
@@ -15163,6 +15174,19 @@ video_driver_t video_d3d11 = {
 #ifdef HAVE_SLANG
 #include "../common/hdr_viewer_colour.h"
 
+#ifdef HAVE_DXGI_HDR
+/* Whether each pass that reads the frame has its viewer's stages; one
+ * that does not draws with its own */
+static bool d3d11_viewer_built(const d3d11_chain_t *c)
+{
+   unsigned i;
+   for (i = 0; i < c->shader_preset->passes; i++)
+      if (!c->pass[i].viewer_shader.ps && c->pass[i].semantics.reads_frame)
+         return false;
+   return true;
+}
+#endif
+
 static bool gfx_display_d3d11_media_shader_draw(void *data, uintptr_t image,
       unsigned source_dims, unsigned video_dims, unsigned pos, unsigned dims)
 {
@@ -15185,7 +15209,7 @@ static bool gfx_display_d3d11_media_shader_draw(void *data, uintptr_t image,
 #ifdef HAVE_DXGI_HDR
    if ((video->flags & D3D11_ST_FLAG_HDR_ENABLE)
          && texture->desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT
-         && !video->chain.pass[0].viewer_shader.ps) return false;
+         && !d3d11_viewer_built(&video->chain)) return false;
 #endif
    if (!video->media_shader_chain && !video->media_shader_attempted)
    {

@@ -9030,9 +9030,18 @@ static unsigned metal_main_view_viewer_output_mode(metal_main_view_t *view)
       : format == SLANG_FORMAT_R16G16B16A16_SFLOAT ? 2 : 0;
 }
 
+/* Whether each pass that reads the frame has its viewer's pipeline; one
+ * that does not draws with its own */
 static BOOL metal_main_view_has_viewer_shader(metal_main_view_t *view)
 {
-   return view->shader && view->shader->passes && view->engine.pass[0]._viewerState != nil;
+   unsigned i;
+   if (!view->shader || !view->shader->passes)
+      return NO;
+   for (i = 0; i < view->shader->passes; i++)
+      if (     view->engine.pass[i]._viewerState == nil
+            && view->engine.pass[i].semantics.reads_frame)
+         return NO;
+   return YES;
 }
 
 /* A view's chain: the main chain's pipelines and lookup textures,
@@ -9958,6 +9967,9 @@ static bool metal_load_process_pass(metal_main_view_t *view, metal_load_t *ld,
          : &owned->pass[i].source.string.fragment;
       p->src[variant][1] = *text;
       *text              = NULL;
+      /* the viewer's would be this one again */
+      if (!p->sem[variant].reads_frame)
+         p->variants = 1;
    }
 
    /* Pipeline colour-attachment format must match the render target

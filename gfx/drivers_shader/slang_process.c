@@ -2051,6 +2051,54 @@ bool slang_compile_pass_detached(const char *shader_path,
 static const char *const slang_frame_names[3] = {
    "Original", "OriginalHistory0", "Source" };
 
+/* The frame's samplers and its history's, Source last: the first
+ * pass's is the frame too */
+static const char *const slang_colour_names[] = {
+   "OriginalHistory0", "OriginalHistory1", "OriginalHistory2",
+   "OriginalHistory3", "OriginalHistory4", "OriginalHistory5",
+   "OriginalHistory6", "OriginalHistory7", "OriginalHistory8",
+   "OriginalHistory9", "OriginalHistory10", "OriginalHistory11",
+   "OriginalHistory12", "OriginalHistory13", "OriginalHistory14",
+   "OriginalHistory15", "OriginalHistory16", "OriginalHistory17",
+   "OriginalHistory18", "OriginalHistory19", "OriginalHistory20",
+   "OriginalHistory21", "OriginalHistory22", "OriginalHistory23",
+   "OriginalHistory24", "OriginalHistory25", "OriginalHistory26",
+   "OriginalHistory27", "OriginalHistory28", "OriginalHistory29",
+   "OriginalHistory30", "OriginalHistory31", "OriginalHistory32",
+   "OriginalHistory33", "OriginalHistory34", "OriginalHistory35",
+   "OriginalHistory36", "OriginalHistory37", "OriginalHistory38",
+   "OriginalHistory39", "OriginalHistory40", "OriginalHistory41",
+   "OriginalHistory42", "OriginalHistory43", "OriginalHistory44",
+   "OriginalHistory45", "OriginalHistory46", "OriginalHistory47",
+   "OriginalHistory48", "OriginalHistory49", "OriginalHistory50",
+   "OriginalHistory51", "OriginalHistory52", "OriginalHistory53",
+   "OriginalHistory54", "OriginalHistory55", "OriginalHistory56",
+   "OriginalHistory57", "OriginalHistory58", "OriginalHistory59",
+   "OriginalHistory60", "OriginalHistory61", "OriginalHistory62",
+   "OriginalHistory63", "OriginalHistory64", "OriginalHistory65",
+   "OriginalHistory66", "OriginalHistory67", "OriginalHistory68",
+   "OriginalHistory69", "OriginalHistory70", "OriginalHistory71",
+   "OriginalHistory72", "OriginalHistory73", "OriginalHistory74",
+   "OriginalHistory75", "OriginalHistory76", "OriginalHistory77",
+   "OriginalHistory78", "OriginalHistory79", "OriginalHistory80",
+   "OriginalHistory81", "OriginalHistory82", "OriginalHistory83",
+   "OriginalHistory84", "OriginalHistory85", "OriginalHistory86",
+   "OriginalHistory87", "OriginalHistory88", "OriginalHistory89",
+   "OriginalHistory90", "OriginalHistory91", "OriginalHistory92",
+   "OriginalHistory93", "OriginalHistory94", "OriginalHistory95",
+   "OriginalHistory96", "OriginalHistory97", "OriginalHistory98",
+   "OriginalHistory99", "OriginalHistory100", "OriginalHistory101",
+   "OriginalHistory102", "OriginalHistory103", "OriginalHistory104",
+   "OriginalHistory105", "OriginalHistory106", "OriginalHistory107",
+   "OriginalHistory108", "OriginalHistory109", "OriginalHistory110",
+   "OriginalHistory111", "OriginalHistory112", "OriginalHistory113",
+   "OriginalHistory114", "OriginalHistory115", "OriginalHistory116",
+   "OriginalHistory117", "OriginalHistory118", "OriginalHistory119",
+   "OriginalHistory120", "OriginalHistory121", "OriginalHistory122",
+   "OriginalHistory123", "OriginalHistory124", "OriginalHistory125",
+   "OriginalHistory126", "OriginalHistory127", "Original",
+   "Source" };
+
 /* One stage of a pass compiled with @rm: when rewritten, its blob and,
  * for @text, its text; false when rslc cannot. */
 static bool slang_remap_stage(const char *source,
@@ -2079,11 +2127,11 @@ static bool slang_remap_stage(const char *source,
    return true;
 }
 
-/* Whether a stage as compiled holds a sampler @rm remaps, going by the
- * names in the module: one that holds none comes out of the remap as it
- * went in. A module that names nothing may hold one. */
-static bool slang_remap_reads(const uint32_t *words, size_t n,
-      const struct rslc_remap *rm)
+/* Whether a stage as compiled holds one of @samplers, going by the
+ * names in the module: one that holds none comes out of a remap of them
+ * as it went in. A module that names nothing may hold one. */
+static bool slang_stage_samples(const uint32_t *words, size_t n,
+      const char *const *samplers, unsigned count_samplers)
 {
    size_t at    = 5;
    bool   named = false;
@@ -2106,9 +2154,8 @@ static bool slang_remap_reads(const uint32_t *words, size_t n,
          for (i = 0; i < len; i++)
             name[i] = (char)(words[at + 2 + i / 4] >> (8 * (i & 3)));
          name[len - 1] = '\0';
-         for (i = 0; i < rm->sampler_count; i++)
-            if (     *name == *rm->samplers[i]
-                  && !strcmp(name, rm->samplers[i]))
+         for (i = 0; i < count_samplers; i++)
+            if (*name == *samplers[i] && !strcmp(name, samplers[i]))
                return true;
       }
       at += count;
@@ -2201,52 +2248,7 @@ static bool slang_compile_remap_internal(const char *shader_path,
    rm.planar        = planar;
    if (colour)
    {
-      static const char *const names[] = {
-         "OriginalHistory0", "OriginalHistory1", "OriginalHistory2",
-         "OriginalHistory3", "OriginalHistory4", "OriginalHistory5",
-         "OriginalHistory6", "OriginalHistory7", "OriginalHistory8",
-         "OriginalHistory9", "OriginalHistory10", "OriginalHistory11",
-         "OriginalHistory12", "OriginalHistory13", "OriginalHistory14",
-         "OriginalHistory15", "OriginalHistory16", "OriginalHistory17",
-         "OriginalHistory18", "OriginalHistory19", "OriginalHistory20",
-         "OriginalHistory21", "OriginalHistory22", "OriginalHistory23",
-         "OriginalHistory24", "OriginalHistory25", "OriginalHistory26",
-         "OriginalHistory27", "OriginalHistory28", "OriginalHistory29",
-         "OriginalHistory30", "OriginalHistory31", "OriginalHistory32",
-         "OriginalHistory33", "OriginalHistory34", "OriginalHistory35",
-         "OriginalHistory36", "OriginalHistory37", "OriginalHistory38",
-         "OriginalHistory39", "OriginalHistory40", "OriginalHistory41",
-         "OriginalHistory42", "OriginalHistory43", "OriginalHistory44",
-         "OriginalHistory45", "OriginalHistory46", "OriginalHistory47",
-         "OriginalHistory48", "OriginalHistory49", "OriginalHistory50",
-         "OriginalHistory51", "OriginalHistory52", "OriginalHistory53",
-         "OriginalHistory54", "OriginalHistory55", "OriginalHistory56",
-         "OriginalHistory57", "OriginalHistory58", "OriginalHistory59",
-         "OriginalHistory60", "OriginalHistory61", "OriginalHistory62",
-         "OriginalHistory63", "OriginalHistory64", "OriginalHistory65",
-         "OriginalHistory66", "OriginalHistory67", "OriginalHistory68",
-         "OriginalHistory69", "OriginalHistory70", "OriginalHistory71",
-         "OriginalHistory72", "OriginalHistory73", "OriginalHistory74",
-         "OriginalHistory75", "OriginalHistory76", "OriginalHistory77",
-         "OriginalHistory78", "OriginalHistory79", "OriginalHistory80",
-         "OriginalHistory81", "OriginalHistory82", "OriginalHistory83",
-         "OriginalHistory84", "OriginalHistory85", "OriginalHistory86",
-         "OriginalHistory87", "OriginalHistory88", "OriginalHistory89",
-         "OriginalHistory90", "OriginalHistory91", "OriginalHistory92",
-         "OriginalHistory93", "OriginalHistory94", "OriginalHistory95",
-         "OriginalHistory96", "OriginalHistory97", "OriginalHistory98",
-         "OriginalHistory99", "OriginalHistory100", "OriginalHistory101",
-         "OriginalHistory102", "OriginalHistory103", "OriginalHistory104",
-         "OriginalHistory105", "OriginalHistory106", "OriginalHistory107",
-         "OriginalHistory108", "OriginalHistory109", "OriginalHistory110",
-         "OriginalHistory111", "OriginalHistory112", "OriginalHistory113",
-         "OriginalHistory114", "OriginalHistory115", "OriginalHistory116",
-         "OriginalHistory117", "OriginalHistory118", "OriginalHistory119",
-         "OriginalHistory120", "OriginalHistory121", "OriginalHistory122",
-         "OriginalHistory123", "OriginalHistory124", "OriginalHistory125",
-         "OriginalHistory126", "OriginalHistory127", "Original",
-         "Source" };
-      rm.samplers = names;
+      rm.samplers = slang_colour_names;
       rm.sampler_count = source ? 130 : 129;
       rm.rect_name = "RARCH_ViewerColour0";
       rm.clamp_name = "RARCH_ViewerColour1";
@@ -2261,8 +2263,8 @@ static bool slang_compile_remap_internal(const char *shader_path,
 
    /* only a stage that reads the frame is compiled again: most passes
     * have one at most, and later ones often none */
-   vs_reads = slang_remap_reads(vs, vs_words, &rm);
-   fs_reads = slang_remap_reads(fs, fs_words, &rm);
+   vs_reads = slang_stage_samples(vs, vs_words, rm.samplers, rm.sampler_count);
+   fs_reads = slang_stage_samples(fs, fs_words, rm.samplers, rm.sampler_count);
    if (!vs_reads && !fs_reads)
    {
       *verdict = SLANG_RECT_UNCHANGED;
@@ -2834,6 +2836,18 @@ static bool slang_process_pass_as(
       else
          strlcpy(pass->alias, output.meta.name, sizeof(pass->alias) - 1);
    }
+
+   out->reads_frame = true;
+#ifdef HAVE_RSLC
+   {
+      unsigned samplers = pass_number == 0 ? 130 : 129;
+      out->reads_frame  =
+            slang_stage_samples(output.vertex, output.vertex_len,
+               slang_colour_names, samplers)
+         || slang_stage_samples(output.fragment, output.fragment_len,
+               slang_colour_names, samplers);
+   }
+#endif
 
    if (semantics_map->viewer_colour)
    {

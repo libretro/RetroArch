@@ -217,6 +217,10 @@ typedef struct
    /* The pass reads the frame wherever it lies in its texture, through
     * the rect semantics, or does not read it: see semantics_map_t. */
    bool                frame_in_place;
+   /* A stage samples the frame or its history. One that does not is made
+    * the same for semantics_map_t.viewer_colour: a driver need not have
+    * it made twice. */
+   bool                reads_frame;
    /* It was rewritten for an unspecified filter, as frame_smooth was
     * then: built again when that changes. */
    bool                frame_unspec;

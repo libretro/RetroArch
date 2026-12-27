@@ -5657,8 +5657,10 @@ static bool d3d12_process_viewer(struct video_shader *preset, unsigned i,
    return slang_process(preset, i, RARCH_SHADER_HLSL, 50, map, sem);
 }
 
+/* The pipeline of a pass that reads the frame, for a viewer's; @vs is
+ * not compiled where @vs_code is its code already. */
 static bool d3d12_compile_viewer(D3D12Device device, D3D12RootSignature root,
-      const char *vs, const char *ps, const char *path,
+      const char *vs, D3DBlob vs_code, const char *ps, const char *path,
       const pass_semantics_t *sem, D3D12PipelineState *out)
 {
    static const D3D12_INPUT_ELEMENT_DESC input[] = {
@@ -5669,7 +5671,7 @@ static bool d3d12_compile_viewer(D3D12Device device, D3D12RootSignature root,
    };
    D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = { root };
    D3DBlob vc = NULL, pc = NULL;
-   if (d3d_compile(vs, 0, path, "main", "vs_5_0", &vc)
+   if (     (vs_code || d3d_compile(vs, 0, path, "main", "vs_5_0", &vc))
          && d3d_compile(ps, 0, path, "main", "ps_5_0", &pc))
    {
       desc.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
@@ -5677,7 +5679,7 @@ static bool d3d12_compile_viewer(D3D12Device device, D3D12RootSignature root,
       desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
       desc.InputLayout.pInputElementDescs = input;
       desc.InputLayout.NumElements = countof(input);
-      d3d12_init_pipeline(device, vc, pc, NULL, &desc, out);
+      d3d12_init_pipeline(device, vs_code ? vs_code : vc, pc, NULL, &desc, out);
    }
    Release(vc);
    Release(pc);
@@ -5799,7 +5801,9 @@ static void d3d12_deferred_build_pass(D3D12Device device,
    }
 
    if (p->viewer_vs_src && !d3d12_compile_viewer(device, root,
-            p->viewer_vs_src, p->viewer_ps_src, p->path,
+            p->viewer_vs_src,
+            p->vs_src && !strcmp(p->viewer_vs_src, p->vs_src) ? vs_code : NULL,
+            p->viewer_ps_src, p->path,
             &p->viewer_semantics, &p->viewer_pipe))
       retro_atomic_store_release_int(&ds->failed, 1);
    free(p->viewer_vs_src);
@@ -6115,7 +6119,7 @@ static bool d3d12_shader_load_step(void *data,
             ds->shader_preset->pass[i].source.string.fragment = NULL;
          }
          ds->passes[i].path   = strdup(ds->shader_preset->pass[i].source.path);
-         if (ds->viewer_colour)
+         if (ds->viewer_colour && ds->passes[i].semantics.reads_frame)
          {
             if (!d3d12_process_viewer(ds->shader_preset, i, &semantics_map,
                      d3d12->filter.pass[i].viewer_colour_rows,
@@ -6472,14 +6476,15 @@ static bool d3d12_gfx_set_shader(void* data, enum rarch_shader_type type, const 
       }
 
 #if defined(HAVE_RSLC) && defined(HAVE_DXGI_HDR)
-      if (d3d12->flags & D3D12_ST_FLAG_HDR_ENABLE)
+      if (     (d3d12->flags & D3D12_ST_FLAG_HDR_ENABLE)
+            && d3d12->filter.pass[i].semantics.reads_frame)
       {
          bool built;
          if (!d3d12_process_viewer(d3d12->filter.shader_preset, i,
                   &semantics_map, d3d12->filter.pass[i].viewer_colour_rows,
                   &d3d12->filter.pass[i].viewer_semantics)) goto error;
          built = d3d12_compile_viewer(d3d12->device, d3d12->desc.sl_rootSignature,
-               d3d12->filter.shader_preset->pass[i].source.string.vertex,
+               d3d12->filter.shader_preset->pass[i].source.string.vertex, NULL,
                d3d12->filter.shader_preset->pass[i].source.string.fragment,
                d3d12->filter.shader_preset->pass[i].source.path,
                &d3d12->filter.pass[i].viewer_semantics, &d3d12->filter.pass[i].viewer_pipe);
@@ -18302,6 +18307,19 @@ static void d3d12_media_read_history(d3d12_video_t *video,
             d3d12_media_read_texture(video, &chain->history[i]);
 }
 
+#ifdef HAVE_DXGI_HDR
+/* Whether each pass that reads the frame has its viewer's pipeline; one
+ * that does not draws with its own */
+static bool d3d12_viewer_built(const d3d12_filter_chain_t *c)
+{
+   unsigned i;
+   for (i = 0; i < c->shader_preset->passes; i++)
+      if (!c->pass[i].viewer_pipe && c->pass[i].semantics.reads_frame)
+         return false;
+   return true;
+}
+#endif
+
 static bool gfx_display_d3d12_media_shader_draw(void *data, uintptr_t image,
       unsigned source_dims, unsigned video_dims, unsigned pos, unsigned dims)
 {
@@ -18324,7 +18342,7 @@ static bool gfx_display_d3d12_media_shader_draw(void *data, uintptr_t image,
 #ifdef HAVE_DXGI_HDR
    hdr = (video->flags & D3D12_ST_FLAG_HDR_ENABLE) != 0;
    if (hdr && texture->desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT
-         && !video->filter.pass[0].viewer_pipe) return false;
+         && !d3d12_viewer_built(&video->filter)) return false;
 #endif
    if (!hdr && !d3d12_views_init(video)) return false;
    if (texture->dirty) d3d12_upload_texture(video->queue.cmd, texture, video);
