@@ -750,6 +750,13 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_STICK_TRAVEL, -1));
       REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_STICK_FLOATING, 1));
       overlay_editor_stick(added, &s, &sat);
+      REQUIRE(s.gate == OVERLAY_GATE_SQUARE);
+      REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_STICK_GATE, -1));
+      REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_STICK_GATE, value, sizeof(value)), "8-Way"));
+      REQUIRE(overlay_editor_undo());
+      REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_STICK_GATE, 1));
+      overlay_editor_stick(added, &s, &sat);
+      REQUIRE(s.gate == OVERLAY_GATE_CIRCLE);
       REQUIRE(s.deadzone == 5 && s.floating && s.sensitivity == 105 && s.travel == 95);
       ax = 0.02f;
       ay = -0.02f;
@@ -760,7 +767,7 @@ bool overlay_editor_test(const char *dir)
       overlay_stick_response(&s, &ax, &ay);
       REQUIRE(ax > 0.5f && ax == -ay);
       REQUIRE(overlay_editor_qr_write(text, sizeof(text), added, NULL, NULL));
-      REQUIRE(strstr(text, "	c5	d105	e95	ftrue"));
+      REQUIRE(strstr(text, "	c5	d105	e95	ftrue	g1"));
       pending = overlay_editor_qr_read(text);
       REQUIRE(pending);
       overlay_editor_qr_free(pending);

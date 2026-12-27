@@ -1197,6 +1197,9 @@ static bool task_overlay_load_desc(
          if (!pedal && !(desc->flags & OVERLAY_DESC_HORIZONTAL) && loader->format_version == 2)
          {
             unsigned pct;
+            strlcpy_lit(overlay_key + _len, "_stick_gate", sizeof(overlay_key) - _len);
+            if (config_get_uint(conf, overlay_key, &pct) && pct <= OVERLAY_GATE_EIGHT)
+               desc->stick.gate = (uint8_t)pct;
             strlcpy_lit(overlay_key + _len, "_stick_deadzone", sizeof(overlay_key) - _len);
             if (config_get_uint(conf, overlay_key, &pct) && pct <= 50)
                desc->stick.deadzone = (uint8_t)pct;

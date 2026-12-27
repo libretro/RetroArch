@@ -2221,10 +2221,11 @@ static void overlay_canvas_test_stick(struct canvas_context *ctx, unsigned index
    ctx->stick_out_x = ctx->stick_x;
    ctx->stick_out_y = ctx->stick_y;
    overlay_stick_response(&ctx->stick, &ctx->stick_out_x, &ctx->stick_out_y);
-   ctx->stick_dx = stop ? 0 : w * ctx->stick.travel * 0.01f *
-         MAX(-1.0f, MIN(1.0f, ctx->stick_x * ctx->stick_saturation));
-   ctx->stick_dy = stop ? 0 : h * ctx->stick.travel * 0.01f *
-         MAX(-1.0f, MIN(1.0f, ctx->stick_y * ctx->stick_saturation));
+   ctx->stick_dx = ctx->stick_x * ctx->stick_saturation;
+   ctx->stick_dy = ctx->stick_y * ctx->stick_saturation;
+   overlay_stick_limit(ctx->stick.gate, &ctx->stick_dx, &ctx->stick_dy);
+   ctx->stick_dx *= stop ? 0 : w * ctx->stick.travel * 0.01f;
+   ctx->stick_dy *= stop ? 0 : h * ctx->stick.travel * 0.01f;
    overlay_canvas.pressed = down;
    overlay_canvas.bank->refresh = true;
 }
@@ -3213,6 +3214,27 @@ static void overlay_canvas_stick_plot(void *ctx, unsigned dims,
    rect(ctx, dims, panel->x, panel->y, panel->w, 5 * row, 0xff172028);
    rect(ctx, dims, cx - r, cy, 2 * r + 1, u, 0xff526575);
    rect(ctx, dims, cx, cy - r, u, 2 * r + 1, 0xff526575);
+   /* Sample the same limit as gameplay for the gate outline or stops. */
+   if (test->stick.gate)
+   {
+      unsigned i;
+      for (i = 0; i < ARRAY_SIZE(quadrant); i++)
+      {
+         float gx = 2*quadrant[i][0], gy = 2*quadrant[i][1];
+         int a, b;
+         if (test->stick.gate == OVERLAY_GATE_FOUR && i)
+            continue;
+         if (test->stick.gate == OVERLAY_GATE_EIGHT && (i & 1))
+            continue;
+         overlay_stick_limit(test->stick.gate, &gx, &gy);
+         a = (int)(r*gx + 0.5f);
+         b = (int)(r*gy + 0.5f);
+         rect(ctx, dims, cx+a-u, cy+b-u, 2*u, 2*u, 0xff92a8bd);
+         rect(ctx, dims, cx-b-u, cy+a-u, 2*u, 2*u, 0xff92a8bd);
+         rect(ctx, dims, cx-a-u, cy-b-u, 2*u, 2*u, 0xff92a8bd);
+         rect(ctx, dims, cx+b-u, cy-a-u, 2*u, 2*u, 0xff92a8bd);
+      }
+   }
    if (test->stick.deadzone)
    {
       unsigned i;

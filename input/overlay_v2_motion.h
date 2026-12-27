@@ -6,10 +6,20 @@
 #include <boolean.h>
 #include <retro_inline.h>
 
+/* Stable preset values. Zero retains independent axis saturation. */
+enum overlay_stick_gate
+{
+   OVERLAY_GATE_SQUARE,
+   OVERLAY_GATE_CIRCLE,
+   OVERLAY_GATE_OCTAGON,
+   OVERLAY_GATE_FOUR,
+   OVERLAY_GATE_EIGHT
+};
+
 /* Zero sensitivity and travel inherit the legacy 100% response. */
 struct overlay_stick_settings
 {
-   uint8_t deadzone, sensitivity, travel;
+   uint8_t deadzone, sensitivity, travel, gate;
    bool floating;
 };
 
@@ -52,8 +62,55 @@ static INLINE void overlay_stick_origin(unsigned zone, float x, float y,
    *oy = y;
 }
 
+/* Apply the same gate to normalized physical travel and game output.
+ * Octagon clips the corners while eight-way snaps the heading. */
+static INLINE void overlay_stick_limit(unsigned gate, float *x, float *y)
+{
+   if (gate)
+   {
+      float ax = (float)fabs(*x), ay = (float)fabs(*y);
+      float major = ax > ay ? ax : ay;
+      if (gate == OVERLAY_GATE_CIRCLE || gate == OVERLAY_GATE_OCTAGON)
+      {
+         float extent = gate == OVERLAY_GATE_CIRCLE
+               ? (float)sqrt(ax*ax + ay*ay) : (ax+ay)*0.70710678f;
+         if (extent < major)
+            extent = major;
+         if (extent > 1)
+         {
+            *x /= extent;
+            *y /= extent;
+         }
+         return;
+      }
+      if (gate == OVERLAY_GATE_FOUR || gate == OVERLAY_GATE_EIGHT)
+      {
+         float radius = (float)sqrt(ax*ax + ay*ay);
+         float value = radius > 1 ? 1 : radius;
+         if (gate == OVERLAY_GATE_EIGHT && (ax < ay ? ax : ay) > major*0.41421356f)
+         {
+            *x = *x < 0 ? -value : value;
+            *y = *y < 0 ? -value : value;
+         }
+         else if (ax >= ay)
+         {
+            *x = *x < 0 ? -value : value;
+            *y = 0;
+         }
+         else
+         {
+            *x = 0;
+            *y = *y < 0 ? -value : value;
+         }
+         return;
+      }
+   }
+   *x = *x < -1 ? -1 : *x > 1 ? 1 : *x;
+   *y = *y < -1 ? -1 : *y > 1 ? 1 : *y;
+}
+
 /* Input is relative to the saturation radius. Keep diagonals continuous
- * through the circular deadzone, then saturate each axis independently. */
+ * through the circular deadzone, then apply the gate. */
 static INLINE void overlay_stick_response(const struct overlay_stick_settings *s,
       float *x, float *y)
 {
@@ -71,8 +128,7 @@ static INLINE void overlay_stick_response(const struct overlay_stick_settings *s
    }
    *x *= gain;
    *y *= gain;
-   *x = *x < -1 ? -1 : *x > 1 ? 1 : *x;
-   *y = *y < -1 ? -1 : *y > 1 ? 1 : *y;
+   overlay_stick_limit(s->gate, x, y);
 }
 
 /* One page owns an optional array, indexed exactly like its descs.

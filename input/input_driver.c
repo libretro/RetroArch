@@ -6439,6 +6439,12 @@ static void input_overlay_get_analog_state(
    x_val_sat = x_val   / desc->analog_saturate_pct;
    y_val_sat = y_val   / desc->analog_saturate_pct;
 
+   if (desc->stick.gate)
+   {
+      overlay_stick_limit(desc->stick.gate, &x_val, &y_val);
+      *x_dist = x_val * desc->range_x;
+      *y_dist = y_val * desc->range_y;
+   }
    overlay_stick_response(&desc->stick, &x_val_sat, &y_val_sat);
    out->analog[base + 0] = x_val_sat * 32767.0f;
    out->analog[base + 1] = y_val_sat * 32767.0f;

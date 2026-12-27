@@ -359,7 +359,7 @@ static bool write_fixture(const char *path, unsigned overlays,
       fputs("overlay_format_version = 2\noverlay0_desc0_group = stick\noverlay0_desc1_group = stick\n"
             "overlay0_desc1_movable = true\noverlay0_desc1_stick_floating = true\n"
             "overlay0_desc1_stick_deadzone = 15\noverlay0_desc1_stick_sensitivity = 150\n"
-            "overlay0_desc1_stick_travel = 75\noverlay0_desc1_saturate_pct = 1.75\n", f);
+            "overlay0_desc1_stick_gate = 2\noverlay0_desc1_stick_travel = 75\noverlay0_desc1_saturate_pct = 1.75\n", f);
    if (check_capsule)
       fputs("overlay_format_version = 2\noverlay0_aspect_ratio = 1\n"
             "overlay0_desc0_visual_scale_x = 3\noverlay0_desc1_visual_scale_y = 3\n"
@@ -703,7 +703,7 @@ static void overlay_cb(retro_task_t *task, void *task_data,
          CHECK(overlay_grip_hit(0.007f, -0.051f, 0.1f, 0.1f) &&
                !overlay_grip_hit(0, 0, 0.1f, 0.1f), "grip trigger pickup");
       }
-      CHECK(d[1].stick.deadzone == 15 && d[1].stick.sensitivity == 150 &&
+      CHECK(d[1].stick.gate == OVERLAY_GATE_OCTAGON && d[1].stick.deadzone == 15 && d[1].stick.sensitivity == 150 &&
             d[1].stick.travel == 75 && d[1].analog_saturate_pct == 1.75f &&
             d[1].stick.floating && d[1].floating_ring &&
             (d[0].flags & OVERLAY_DESC_MOVABLE) && (d[1].flags & OVERLAY_DESC_MOVABLE),
@@ -1710,6 +1710,24 @@ int main(void)
       }
    }
    editor_lane = true;
+   {
+      float x = 2, y = -1;
+      overlay_stick_limit(OVERLAY_GATE_SQUARE, &x, &y);
+      CHECK(x == 1 && y == -1, "legacy diagonal");
+      x = 2;
+      overlay_stick_limit(OVERLAY_GATE_CIRCLE, &x, &y);
+      CHECK(fabs(x*x+y*y-1) < 0.00001 && x == -2*y, "circle preserves heading");
+      x = 1;
+      y = -0.5f;
+      overlay_stick_limit(OVERLAY_GATE_OCTAGON, &x, &y);
+      CHECK(fabs(x-y-1.414214) < 0.00001 && x == -2*y, "octagon corner");
+      overlay_stick_limit(OVERLAY_GATE_FOUR, &x, &y);
+      CHECK(x == 1 && !y, "four way excludes diagonals");
+      x = -0.6f;
+      y = 0.45f;
+      overlay_stick_limit(OVERLAY_GATE_EIGHT, &x, &y);
+      CHECK(fabs(x+0.75f) < 0.00001 && y == -x, "eight way partial diagonal");
+   }
    {
       float ox, oy;
       overlay_stick_origin(50, 0.65f, 0.9f, 0.5f, 0.5f, 0.25f, 0.5f, &ox, &oy);

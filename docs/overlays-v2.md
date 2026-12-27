@@ -190,7 +190,7 @@ release. Both axes use the existing overlay analog recenter setting.
 
 Select the thumb and open **Edit Button** then **Analog Settings** to switch
 between left and right stick output without rebuilding the control.
-The same panel offers four per-stick settings in v2 presets.
+The same panel offers five per-stick settings in v2 presets.
 
 - **Deadzone** (`_stick_deadzone`, 0 to 50%, default 0) ignores small movements
   around the center and rescales the remaining range.
@@ -202,6 +202,13 @@ The same panel offers four per-stick settings in v2 presets.
   touchdown inside its pickup area. The grouped ring immediately before the
   thumb follows it until release. When off, gameplay uses the global
   recenter setting.
+
+- **Stick Gate** (`_stick_gate`) limits both movement and analog output.
+  Square (0, default) saturates each axis independently. Circle (1)
+  preserves heading within a unit radius. Octagon (2) clips the corners.
+  4-Way (3) selects the dominant axis, with horizontal winning ties.
+  8-Way (4) snaps to the nearest cardinal or diagonal direction.
+  Both directional gates still respond to partial deflection.
 
 Choose **Test Stick** and drag the thumb to see X and Y percentages.
 The white cross shows your input and the teal square shows the output.

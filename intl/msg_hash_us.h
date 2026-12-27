@@ -43155,6 +43155,10 @@ MSG_HASH(
    "Thumb Travel"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_STICK_GATE,
+   "Stick Gate"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_STICK_FLOATING,
    "Floating Stick"
    )

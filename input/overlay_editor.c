@@ -1784,7 +1784,8 @@ static const struct
    { "_stick_deadzone", 0, 50, 0 },
    { "_stick_sensitivity", 25, 200, 100 },
    { "_stick_travel", 25, 100, 100 },
-   { "_stick_floating", 0, 1, 0 }
+   { "_stick_floating", 0, 1, 0 },
+   { "_stick_gate", 0, OVERLAY_GATE_EIGHT, OVERLAY_GATE_SQUARE }
 };
 
 static int editor_stick_value(unsigned index, unsigned field)
@@ -1806,6 +1807,7 @@ void overlay_editor_stick(unsigned index, struct overlay_stick_settings *s, floa
    s->sensitivity = editor_stick_value(index, 1);
    s->travel = editor_stick_value(index, 2);
    s->floating = editor_stick_value(index, 3);
+   s->gate = editor_stick_value(index, 4);
 }
 
 unsigned overlay_editor_detents(unsigned index)
@@ -1840,7 +1842,7 @@ bool overlay_editor_can_adjust(unsigned index, enum overlay_editor_property prop
             !strncmp(editor_desc(rail, ""), "nul,", 4) &&
             !overlay_editor_locked(rail);
    }
-   if (prop >= OVERLAY_EDIT_STICK_DEADZONE && prop <= OVERLAY_EDIT_STICK_FLOATING)
+   if (prop >= OVERLAY_EDIT_STICK_DEADZONE && prop <= OVERLAY_EDIT_STICK_GATE)
       return index < overlay_editor_count() && !*editor_desc(index, "_axis") &&
             editor_enabled(index, "_movable") &&
             (!strncmp(editor_desc(index, ""), "analog_left,", 12) ||
@@ -3555,9 +3557,16 @@ const char *overlay_editor_value(unsigned index, enum overlay_editor_property pr
       snprintf(buf, size, "%u", n);
       return buf;
    }
-   if (prop >= OVERLAY_EDIT_STICK_DEADZONE && prop <= OVERLAY_EDIT_STICK_FLOATING)
+   if (prop >= OVERLAY_EDIT_STICK_DEADZONE && prop <= OVERLAY_EDIT_STICK_GATE)
    {
       int n = editor_stick_value(index, prop - OVERLAY_EDIT_STICK_DEADZONE);
+      if (prop == OVERLAY_EDIT_STICK_GATE)
+      {
+         static const char *const gates[] = {
+            "Square", "Circle", "Octagon", "4-Way", "8-Way"
+         };
+         return gates[n];
+      }
       if (prop == OVERLAY_EDIT_STICK_FLOATING)
          return n ? "On" : "Off";
       snprintf(buf, size, "%d%%", n);
@@ -3824,6 +3833,7 @@ bool overlay_editor_adjust_step(unsigned index, enum overlay_editor_property pro
       case OVERLAY_EDIT_STICK_DEADZONE:
       case OVERLAY_EDIT_STICK_SENSITIVITY:
       case OVERLAY_EDIT_STICK_TRAVEL:
+      case OVERLAY_EDIT_STICK_GATE:
       case OVERLAY_EDIT_STICK_FLOATING:
       {
          unsigned field = prop - OVERLAY_EDIT_STICK_DEADZONE;
@@ -3832,7 +3842,10 @@ bool overlay_editor_adjust_step(unsigned index, enum overlay_editor_property pro
          if (!overlay_editor_can_adjust(index, prop))
             return false;
          old = editor_stick_value(index, field);
-         next = field == 3 ? !old : old + (delta < 0 ? -5 : 5);
+         if (prop == OVERLAY_EDIT_STICK_GATE)
+            next = (old + (delta < 0 ? OVERLAY_GATE_EIGHT : 1)) % (OVERLAY_GATE_EIGHT + 1);
+         else
+            next = field == 3 ? !old : old + (delta < 0 ? -5 : 5);
          if (next < editor_stick_fields[field].min || next > editor_stick_fields[field].max)
          {
             *at_limit = true;
