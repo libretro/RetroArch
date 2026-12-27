@@ -47,6 +47,8 @@ typedef struct
    /* Set once this request has been retried with fresh credentials;
     * see webdav_retry_auth(). */
    bool reauthed;
+   /* The collection it goes to is taken to be there: webdav_guess() */
+   bool guessed;
 } webdav_cb_state_t;
 
 /* A walk of the server's collections for the files it has */
@@ -121,6 +123,8 @@ typedef struct
    bool dav_verified;
    /* It has no OPTIONS to say so with, as nginx's own WebDAV module */
    bool dav_unsaid;
+   /* A collection taken to be there was not */
+   bool guess_missed;
 } webdav_state_t;
 
 static webdav_state_t webdav_driver_st;
@@ -969,6 +973,7 @@ static bool webdav_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
    webdav_dirs_free(webdav_st);
    webdav_st->dav_verified = false;
    webdav_st->dav_unsaid   = false;
+   webdav_st->guess_missed = false;
 
    /* URL/username/password may have changed, redo auth check */
    free(webdav_st->basic_auth_header);
@@ -1381,6 +1386,47 @@ static void webdav_ensure_dir(const char *dir, webdav_mkdir_cb_t cb,
    webdav_mkdir_cb(NULL, &data, webdav_mkdir_st, NULL);
 }
 
+/* A file the server has is in a collection, and most likely has one among
+ * the backups: what is done with it is asked for without making those
+ * first, a request each. */
+static bool webdav_guess(const webdav_cb_state_t *webdav_cb_st)
+{
+   const cloud_sync_version_t *v = webdav_cb_st->version;
+   return v && (!v->known || v->etag[0])
+      && !webdav_state_get_ptr()->guess_missed;
+}
+
+/* Whether it has to be asked for again, the collections made. A server
+ * without them need not say 409: what it says of anything else is not to
+ * be believed either. */
+static bool webdav_guess_missed(webdav_cb_state_t *webdav_cb_st,
+      const http_transfer_data_t *data)
+{
+   if (     !webdav_cb_st->guessed || !data || data->status < 400
+         || data->status == 401 || data->status == 412)
+      return false;
+   webdav_cb_st->guessed                = false;
+   webdav_cb_st->reauthed               = false;
+   webdav_state_get_ptr()->guess_missed = true;
+   return true;
+}
+
+/* @cb once the collection of @webdav_cb_st's file is there, or the one
+ * for its backup */
+static void webdav_ensure_dir_of(webdav_cb_state_t *webdav_cb_st, bool backup,
+      webdav_mkdir_cb_t cb)
+{
+   char   dir[DIR_MAX_LENGTH];
+   size_t _len = backup ? strlcpy_lit(dir, "deleted/", sizeof(dir)) : 0;
+   if (!backup && !strchr(webdav_cb_st->path, '/'))
+   {
+      cb(true, webdav_cb_st);
+      return;
+   }
+   fill_pathname_basedir(dir + _len, webdav_cb_st->path, sizeof(dir) - _len);
+   webdav_ensure_dir(dir, cb, webdav_cb_st);
+}
+
 static void webdav_do_update(bool success, webdav_cb_state_t *webdav_cb_st);
 
 static void webdav_update_cb(retro_task_t *task, void *task_data,
@@ -1393,6 +1439,12 @@ static void webdav_update_cb(retro_task_t *task, void *task_data,
    if (!webdav_cb_st)
    {
       RARCH_WARN("[webdav] Missing cb data in update?\n");
+      return;
+   }
+
+   if (webdav_guess_missed(webdav_cb_st, data))
+   {
+      webdav_ensure_dir_of(webdav_cb_st, false, webdav_do_update);
       return;
    }
 
@@ -1523,15 +1575,10 @@ static bool webdav_next_backup(webdav_cb_state_t *webdav_cb_st,
 /* The upload itself: create the file's collection if needed, then PUT. */
 static void webdav_update_upload(webdav_cb_state_t *webdav_cb_st)
 {
-   char dir[DIR_MAX_LENGTH];
-
-   if (strchr(webdav_cb_st->path, '/'))
-   {
-      fill_pathname_basedir(dir, webdav_cb_st->path, sizeof(dir));
-      webdav_ensure_dir(dir, webdav_do_update, webdav_cb_st);
-   }
-   else
+   if (webdav_cb_st->guessed)
       webdav_do_update(true, webdav_cb_st);
+   else
+      webdav_ensure_dir_of(webdav_cb_st, false, webdav_do_update);
 }
 
 static void webdav_do_update_backup(bool success, webdav_cb_state_t *webdav_cb_st);
@@ -1555,12 +1602,18 @@ static void webdav_update_backup_cb(retro_task_t *task, void *task_data,
       webdav_do_update_backup(true, webdav_cb_st);
       return;
    }
+   if (webdav_guess_missed(webdav_cb_st, data))
+   {
+      webdav_ensure_dir_of(webdav_cb_st, true, webdav_do_update_backup);
+      return;
+   }
 
    /* 404: nothing on the server yet, so nothing to keep. */
    if (copied || (data && data->status == 404))
    {
-      /* The PUT is a request of its own. */
+      /* The PUT is a request of its own, and to where the file is */
       webdav_cb_st->reauthed = false;
+      webdav_cb_st->guessed  = copied;
       webdav_update_upload(webdav_cb_st);
       return;
    }
@@ -1627,6 +1680,7 @@ static bool webdav_update(const char *path, RFILE *rfile,
    strlcpy(webdav_cb_st->path, path, sizeof(webdav_cb_st->path));
    webdav_cb_st->rfile   = rfile;
    webdav_cb_st->version = version;
+   webdav_cb_st->guessed = webdav_guess(webdav_cb_st);
 
    /* With destructive sync off, a delete keeps the server's copy in
     * deleted/, and so does an upload that replaces it: otherwise the
@@ -1637,10 +1691,10 @@ static bool webdav_update(const char *path, RFILE *rfile,
    if (   !settings->bools.cloud_sync_destructive
        && !string_is_equal(path, CLOUD_SYNC_SERVER_MANIFEST))
    {
-      char   dir[DIR_MAX_LENGTH];
-      size_t _len = strlcpy_lit(dir, "deleted/", sizeof(dir));
-      fill_pathname_basedir(dir + _len, path, sizeof(dir) - _len);
-      webdav_ensure_dir(dir, webdav_do_update_backup, webdav_cb_st);
+      if (webdav_cb_st->guessed)
+         webdav_do_update_backup(true, webdav_cb_st);
+      else
+         webdav_ensure_dir_of(webdav_cb_st, true, webdav_do_update_backup);
    }
    else
       webdav_update_upload(webdav_cb_st);
@@ -1767,6 +1821,12 @@ static void webdav_backup_cb(retro_task_t *task, void *task_data,
       return;
    }
 
+   if (webdav_guess_missed(webdav_cb_st, data))
+   {
+      webdav_ensure_dir_of(webdav_cb_st, true, webdav_do_backup);
+      return;
+   }
+
    /* 412 is a backup name that is taken, or with a version named, a file
     * that is not that version: one more name tells which */
    if (     !(     webdav_cb_st->taken && webdav_cb_st->version
@@ -1873,10 +1933,10 @@ static bool webdav_delete(const char *path, cloud_sync_version_t *version,
    }
    else
    {
-      char dir[DIR_MAX_LENGTH];
-      size_t _len = strlcpy_lit(dir, "deleted/", sizeof(dir));
-      fill_pathname_basedir(dir + _len, path, sizeof(dir) - _len);
-      webdav_ensure_dir(dir, webdav_do_backup, webdav_cb_st);
+      if ((webdav_cb_st->guessed = webdav_guess(webdav_cb_st)))
+         webdav_do_backup(true, webdav_cb_st);
+      else
+         webdav_ensure_dir_of(webdav_cb_st, true, webdav_do_backup);
    }
 
    return true;

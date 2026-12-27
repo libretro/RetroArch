@@ -395,6 +395,97 @@ static void test_no_options(const char *tmp)
    webdav_state_get_ptr()->dav_unsaid = false;
 }
 
+/* What is done with a file the server has is asked for at once. Where that
+ * is refused, whatever with, the collections are made and it is asked for
+ * again: a file is never replaced for a copy that was only not made. */
+static void test_guess(const char *tmp)
+{
+   static const int refusals[] = { 409, 404, 403, 405, 500, 507 };
+   static const struct { bool upload, destructive; const char *first; } op[] = {
+      { true, false, "COPY" }, { true, true, "PUT" }, { false, false, "MOVE" } };
+   cloud_sync_version_t v;
+   unsigned             i, k, known;
+   run_t                run;
+
+   for (k = 0; k < sizeof(op) / sizeof(op[0]); k++)
+   for (known = 0; known < 2; known++)
+   for (i = 0; i <= sizeof(refusals) / sizeof(refusals[0]); i++)
+   {
+      int   says    = i ? refusals[i - 1] : 201;
+      bool  done    = false;
+      RFILE *rfile  = NULL;
+
+      start_fresh(&run, op[k].destructive);
+      webdav_state_get_ptr()->guess_missed = false;
+      webdav_state_get_ptr()->dav_verified = true;
+      memset(&v, 0, sizeof(v));
+      if ((v.known = known != 0))
+         strlcpy(v.etag, "\"v1\"", sizeof(v.etag));
+      if (op[k].upload)
+      {
+         rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+         webdav_update("saves/a.srm", rfile, &v, on_done, &run);
+      }
+      else
+         webdav_delete("saves/a.srm", &v, on_done, &run);
+      CHECK(stub_has_pending && !strcmp(stub_pending.method, op[k].first),
+            "%s first, got %s", op[k].first, stub_pending.method);
+      reply(says, NULL);
+      if (i)
+      {
+         unsigned made = 0;
+         CHECK(!run.calls, "%s %d: not the end of it", op[k].first, says);
+         for (; stub_has_pending && !strcmp(stub_pending.method, "MKCOL") && made < 9; made++)
+            reply(made ? 201 : 405, NULL);
+         CHECK(made && stub_has_pending && !strcmp(stub_pending.method, op[k].first),
+               "%s %d: again after %u collections, got %s", op[k].first, says, made, stub_pending.method);
+         CHECK(webdav_state_get_ptr()->guess_missed, "and the next is not guessed");
+         reply(201, NULL);
+      }
+      if (!strcmp(op[k].first, "COPY"))
+      {
+         CHECK(stub_has_pending && !strcmp(stub_pending.method, "PUT"),
+               "COPY %d: then the upload, got %s", says, stub_pending.method);
+         reply(204, NULL);
+      }
+      done = !stub_has_pending && run.calls == 1 && run.success;
+      CHECK(done, "%s %d: %u reports, success %d", op[k].first, says, run.calls, run.success);
+      if (rfile)
+         filestream_close(rfile);
+   }
+
+   /* a new file's is made, and what says no more than that is taken for it */
+   for (i = 0; i < 3; i++)
+   {
+      RFILE *rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      start_fresh(&run, true);
+      webdav_state_get_ptr()->guess_missed = false;
+      memset(&v, 0, sizeof(v));
+      if ((v.known = i < 2) && i)
+         strlcpy(v.etag, "\"v1\"", sizeof(v.etag));
+      webdav_update("saves/a.srm", rfile, &v, on_done, &run);
+      CHECK(stub_has_pending && !strcmp(stub_pending.method, i ? "PUT" : "MKCOL"),
+            "%u: got %s", i, stub_pending.method);
+      if (i)
+      {
+         reply(i == 1 ? 412 : -1, NULL);
+         CHECK(!stub_has_pending && run.calls == 1 && !run.success
+               && !webdav_state_get_ptr()->guess_missed, "%u: no guess to blame", i);
+      }
+      stub_has_pending = false;
+      filestream_close(rfile);
+      if (!i)
+      {
+         webdav_mkdir_state_t *at = webdav_state_get_ptr()->mkdirs;
+         webdav_state_get_ptr()->mkdirs = NULL;
+         if (at)
+            free(at->cb_st);
+         free(at);
+      }
+   }
+   webdav_state_get_ptr()->guess_missed = false;
+}
+
 /* A server of Go's answers 403 to moving what is not there: the file is
  * asked for, and only one that is gone is removed */
 static void test_move_forbidden(void)
@@ -412,6 +503,7 @@ static void test_move_forbidden(void)
       memset(&v, 0, sizeof(v));
       start_fresh(&run, false);
       webdav_state_get_ptr()->dav_verified = true;
+      webdav_state_get_ptr()->guess_missed = true;
       CHECK(webdav_delete("saves/a.srm", &v, on_done, &run), "delete must start");
       while (stub_has_pending && strcmp(stub_pending.method, "MOVE"))
          reply(201, NULL);
@@ -703,7 +795,9 @@ static void test_version_condition(const char *tmp)
       else
          CHECK(!*v.md5, "case %u: nothing was stored", i);
 
-      /* Another failure is not a refusal */
+      /* Another failure is not a refusal, nor asked for again but for a
+       * guess: test_guess() */
+      webdav_state_get_ptr()->guess_missed = true;
       v.refused = false;
       webdav_update(paths[p], rfile, &v, on_done, &run);
       reply(500, NULL);
@@ -1054,6 +1148,7 @@ int main(void)
    test_each_request_reauths(tmp);
    test_delete_already_gone();
    test_move_forbidden();
+   test_guess(tmp);
    test_backup_name_taken(tmp);
    test_version_condition(tmp);
    test_list(tmp);
