@@ -3133,6 +3133,7 @@ struct gfx_spread_reader
    char *file_paths;
    char **files;
    unsigned count,start,width,height,first[2];
+   unsigned path_prefix, path_stride;
    double position;
    bool rgba;
    bool dirty[2]; /* Cached rows changed since the last successful draw. */
@@ -3227,7 +3228,7 @@ struct gfx_spread_scan
 {
    struct gfx_spread_reader *reader;
    struct retro_array_size storage;
-   size_t prefix;
+   size_t prefix, longest;
 };
 
 static bool gfx_spread_add_file(void *ctx, const char *name, int type)
@@ -3236,18 +3237,16 @@ static bool gfx_spread_add_file(void *ctx, const char *name, int type)
    struct gfx_spread_reader *r = scan->reader;
    size_t start = scan->storage.count;
    size_t bytes = strlen(name) + 1;
-   size_t total = scan->prefix + bytes;
    (void)type;
-   if (total > PATH_MAX_LENGTH)
+   if (scan->prefix >= PATH_MAX_LENGTH || bytes > PATH_MAX_LENGTH - scan->prefix)
       return true;
-   if (r->count == UINT_MAX || total > SIZE_MAX - start)
+   if (r->count == UINT_MAX || bytes > SIZE_MAX - start)
       return false;
-   if (!RETRO_ARRAY_RESERVE(char, r->file_paths, scan->storage, start + total))
+   if (!RETRO_ARRAY_RESERVE(char, r->file_paths, scan->storage, start + bytes))
       return false;
-   if (start)
-      memmove(r->file_paths + start, r->file_paths, scan->prefix);
-   memcpy(r->file_paths + start + scan->prefix, name, bytes);
-   scan->storage.count += total;
+   memcpy(r->file_paths + start, name, bytes);
+   scan->storage.count += bytes;
+   scan->longest = MAX(scan->longest, bytes);
    r->count++;
    return true;
 }
@@ -3290,6 +3289,7 @@ static bool gfx_spread_list(struct gfx_spread_reader *r, const char *selected,
       dir[scan.prefix++] = '/';
       dir[scan.prefix] = '\0';
    }
+   scan.storage.count = scan.prefix;
    result = dir_list_iter_step(iter, load ? gfx_spread_scan_active : NULL, load);
    dir_list_iter_free(iter);
    if (result <= 0 || !r->count || (load && gfx_spread_cancelled(load)))
@@ -3298,6 +3298,18 @@ static bool gfx_spread_list(struct gfx_spread_reader *r, const char *selected,
    /* Place the aligned index in the path buffer's spare capacity.
     * Grow exactly once if needed, before taking any pointers into it. */
    offset = scan.storage.count;
+   /* One page already has its full path. A pair needs only one extra
+    * prefix. Larger directories share two reusable decode paths. */
+   if (r->count == 2)
+      offset += scan.prefix;
+   else if (r->count > 2 && scan.prefix)
+   {
+      r->path_prefix = (unsigned)scan.prefix;
+      r->path_stride = (unsigned)(scan.prefix + scan.longest);
+      if (offset > SIZE_MAX - 2 * r->path_stride)
+         return false;
+      offset += 2 * r->path_stride;
+   }
    padding = (sizeof(char*) - offset % sizeof(char*)) % sizeof(char*);
    if (padding > SIZE_MAX - offset)
       return false;
@@ -3313,19 +3325,33 @@ static bool gfx_spread_list(struct gfx_spread_reader *r, const char *selected,
       r->file_paths = path;
    }
    r->files = (char**)(r->file_paths + offset);
-   path = r->file_paths;
+   path = r->file_paths + scan.prefix;
    for (i = 0; i < r->count; i++)
    {
-      r->files[i] = path + scan.prefix;
-      path = r->files[i] + strlen(r->files[i]) + 1;
+      r->files[i] = path;
+      path += strlen(path) + 1;
+   }
+   if (r->count == 2 && scan.prefix)
+   {
+      char *second = r->files[1];
+      memmove(second + scan.prefix, second, path - second);
+      memcpy(second, r->file_paths, scan.prefix);
+      r->files[1] += scan.prefix;
+   }
+   else if (r->path_stride)
+   {
+      path = (char*)r->files - 2 * r->path_stride;
+      memcpy(path, r->file_paths, scan.prefix);
+      memcpy(path + r->path_stride, r->file_paths, scan.prefix);
    }
    qsort(r->files, r->count, sizeof(*r->files), gfx_spread_compare_files);
    *page = r->count;
    for (i = 0; i < r->count; i++)
    {
-      r->files[i] -= scan.prefix;
       if (*page == r->count && string_is_equal(name, path_basename(r->files[i])))
          *page = i;
+      if (r->count <= 2)
+         r->files[i] -= scan.prefix;
    }
    return true;
 }
@@ -3357,6 +3383,21 @@ struct gfx_spread_reader *gfx_spread_open(struct rpdf *pdf,unsigned page,const c
    return gfx_spread_open_internal(pdf,page,path,rgba,config_get_ptr()->bools.show_hidden_files,NULL);
 }
 
+/* Both paths remain valid through composition, including fallback
+ * decoding of the first page. Open decoders own their file handles. */
+static const char *gfx_spread_path(struct gfx_spread_reader *r,
+      unsigned page, unsigned side)
+{
+   char *path;
+   if (!r->files || page >= r->count)
+      return NULL;
+   if (!r->path_stride)
+      return r->files[page];
+   path = (char*)r->files - (2 - side) * r->path_stride;
+   memcpy(path + r->path_prefix, r->files[page], strlen(r->files[page]) + 1);
+   return path;
+}
+
 static struct texture_image *gfx_spread_row(struct gfx_spread_reader *r,unsigned row)
 {
    gfx_anim_preview_t *sessions[2]={NULL,NULL};
@@ -3367,8 +3408,9 @@ static struct texture_image *gfx_spread_row(struct gfx_spread_reader *r,unsigned
    image.supports_rgba=r->rgba;
    if (r->first[slot]==first) return &r->rows[slot];
    if (!r->load) gfx_spread_load_init(&local);
-   if (!gfx_thumbnail_compose_view(&image,r->pdf,first,r->files ? r->files[first] : NULL,
-         r->files && first+1<r->count ? r->files[first+1] : NULL,true,&split,r->files ? sessions : NULL,
+   if (!gfx_thumbnail_compose_view(&image, r->pdf, first,
+         gfx_spread_path(r, first, 0), gfx_spread_path(r, first + 1, 1),
+         true, &split, r->files ? sessions : NULL,
          r->load ? r->load : &local, preserve ? &r->view : &r->rows[slot]))
    { image_texture_free(&image); return NULL; }
    if (!split) gfx_anim_preview_close(sessions[1]);

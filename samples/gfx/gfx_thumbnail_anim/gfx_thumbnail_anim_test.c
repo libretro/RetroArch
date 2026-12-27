@@ -373,12 +373,26 @@ static int test_spread_paths(void)
    for (i = 9; i; i--)
    {
       FILE *file;
-      snprintf(path, sizeof(path), "lookup-fixture/spread/page%u.webp", i);
+      snprintf(path, sizeof(path), "lookup-fixture/spread/page%u%s.webp",
+            i, i == 9 ? "-long-final-page" : "");
       if (!(file = fopen(path, "wb")))
          return 1;
       if (fwrite(anim_webp, 1, sizeof(anim_webp), file) != sizeof(anim_webp))
          bad = 1;
       fclose(file);
+      /* Exercise the inline paths and the first directory that uses
+       * shared decode slots, with the longest name sorted last. */
+      if (i >= 7)
+      {
+         reader = gfx_spread_open(NULL, 0, path, false);
+         if (!reader || !gfx_spread_move(reader, 0, &view, &page) || page
+               || view.width != (i == 9 ? 4u : 12u))
+            bad = 1;
+         if (i == 7 && (!gfx_spread_move(reader, 1, &view, &page) || page != 2
+                  || !gfx_spread_move(reader, -1, &view, &page) || page))
+            bad = 1;
+         gfx_spread_close(reader);
+      }
    }
    reader = gfx_spread_open(NULL, 0, "lookup-fixture/spread/page2.webp", false);
    if (!reader || !gfx_spread_move(reader, 0, &view, &page) || page != 1
@@ -463,7 +477,8 @@ static int test_spread_paths(void)
    gfx_spread_close(reader);
    for (i = 1; i <= 9; i++)
    {
-      snprintf(path, sizeof(path), "lookup-fixture/spread/page%u.webp", i);
+      snprintf(path, sizeof(path), "lookup-fixture/spread/page%u%s.webp",
+            i, i == 9 ? "-long-final-page" : "");
       remove(path);
    }
    printf("[%s] spread paths, odd start, Home and last page\n", bad ? "FAIL" : "ok");
