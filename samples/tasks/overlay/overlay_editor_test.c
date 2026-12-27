@@ -750,11 +750,13 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_STICK_TRAVEL, -1));
       REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_STICK_FLOATING, 1));
       overlay_editor_stick(added, &s, &sat);
-      REQUIRE(!s.spring && s.damping == 65);
+      REQUIRE(!s.spring && s.damping == 65 && !s.reactive && !s.haptics);
+      REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_STICK_REACTIVE, 1));
+      REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_STICK_HAPTICS, 1));
       REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_STICK_SPRING, 1));
       REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_STICK_DAMPING, -1));
       overlay_editor_stick(added, &s, &sat);
-      REQUIRE(s.spring == 5 && s.damping == 60);
+      REQUIRE(s.spring == 5 && s.damping == 60 && s.reactive && s.haptics);
       REQUIRE(s.gate == OVERLAY_GATE_SQUARE);
       REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_STICK_GATE, -1));
       REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_STICK_GATE, value, sizeof(value)), "8-Way"));
@@ -772,7 +774,7 @@ bool overlay_editor_test(const char *dir)
       overlay_stick_response(&s, &ax, &ay);
       REQUIRE(ax > 0.5f && ax == -ay);
       REQUIRE(overlay_editor_qr_write(text, sizeof(text), added, NULL, NULL));
-      REQUIRE(strstr(text, "	c5	d105	e95	ftrue	g1	h5	i60"));
+      REQUIRE(strstr(text, "	c5	d105	e95	ftrue	g1	h5	i60	jtrue	ktrue"));
       pending = overlay_editor_qr_read(text);
       REQUIRE(pending);
       overlay_editor_qr_free(pending);

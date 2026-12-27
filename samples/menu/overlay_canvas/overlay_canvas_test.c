@@ -1446,11 +1446,17 @@ static void check_tools(unsigned dims, bool touch)
       point(&menu, dims, px, py, true, MENU_ACTION_NOOP);
       assert(overlay_canvas.context.stick_drag && overlay_canvas.context.stick_base_x > 0);
       assert(!overlay_canvas.context.stick_out_x);
+      preview_ticks = 0;
+      overlay_canvas.context.stick.haptics = true;
+      overlay_canvas.context.stick.reactive = true;
       point(&menu, dims, px - v.w / 4, py, true, MENU_ACTION_NOOP);
       assert(overlay_canvas.context.stick_out_x < 0);
+      point(&menu, dims, px - v.w / 4, py, true, MENU_ACTION_NOOP);
+      assert(preview_ticks == 1);
       assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
       point(&menu, dims, px, py, false, MENU_ACTION_NOOP);
       assert(!overlay_canvas.context.stick_out_x && !overlay_canvas.context.stick_base_x);
+      assert(preview_ticks == 1);
       overlay_canvas.context.stick.floating = false;
       stick_settings.uints.input_overlay_analog_recenter_zone = 100;
       point(&menu, dims, px, py, true, MENU_ACTION_NOOP);

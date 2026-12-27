@@ -359,7 +359,7 @@ static bool write_fixture(const char *path, unsigned overlays,
       fputs("overlay_format_version = 2\noverlay0_desc0_group = stick\noverlay0_desc1_group = stick\n"
             "overlay0_desc1_movable = true\noverlay0_desc1_stick_floating = true\n"
             "overlay0_desc1_stick_deadzone = 15\noverlay0_desc1_stick_sensitivity = 150\n"
-            "overlay0_desc1_stick_spring = 50\noverlay0_desc1_stick_damping = 75\noverlay0_desc1_stick_gate = 2\noverlay0_desc1_stick_travel = 75\noverlay0_desc1_saturate_pct = 1.75\n", f);
+            "overlay0_desc1_stick_reactive = true\noverlay0_desc1_stick_haptics = true\noverlay0_desc1_stick_spring = 50\noverlay0_desc1_stick_damping = 75\noverlay0_desc1_stick_gate = 2\noverlay0_desc1_stick_travel = 75\noverlay0_desc1_saturate_pct = 1.75\n", f);
    if (check_capsule)
       fputs("overlay_format_version = 2\noverlay0_aspect_ratio = 1\n"
             "overlay0_desc0_visual_scale_x = 3\noverlay0_desc1_visual_scale_y = 3\n"
@@ -703,6 +703,7 @@ static void overlay_cb(retro_task_t *task, void *task_data,
          CHECK(overlay_grip_hit(0.007f, -0.051f, 0.1f, 0.1f) &&
                !overlay_grip_hit(0, 0, 0.1f, 0.1f), "grip trigger pickup");
       }
+      CHECK(d[1].stick.reactive && d[1].stick.haptics, "loaded feedback options");
       CHECK(d[1].stick.spring == 50 && d[1].stick.damping == 75 &&
             data->overlays[0].motions, "stick return settings");
       CHECK(d[1].stick.gate == OVERLAY_GATE_OCTAGON && d[1].stick.deadzone == 15 && d[1].stick.sensitivity == 150 &&
@@ -1712,6 +1713,20 @@ int main(void)
       }
    }
    editor_lane = true;
+   {
+      uint8_t state = 0;
+      CHECK(overlay_stick_level(OVERLAY_GATE_CIRCLE, .6f, -.8f) == 255, "circle rim");
+      CHECK(overlay_stick_level(OVERLAY_GATE_OCTAGON, .707f, .707f) == 255, "octagon rim");
+      CHECK(overlay_stick_tint(0xffffffu, 0) == 0x808080u, "idle brightness");
+      CHECK(overlay_stick_tint(0xab1234u, 255) == 0xab1234u, "full brightness preserves hue");
+      CHECK(overlay_stick_gate_step(&state, OVERLAY_GATE_SQUARE, 255, 1, 0), "enter rim");
+      CHECK(!overlay_stick_gate_step(&state, OVERLAY_GATE_SQUARE, 235, .92f, 0), "stay above release threshold");
+      CHECK(!overlay_stick_gate_step(&state, OVERLAY_GATE_SQUARE, 255, 1, 0), "held rim");
+      CHECK(!overlay_stick_gate_step(&state, OVERLAY_GATE_SQUARE, 0, 0, 0), "silent release");
+      CHECK(overlay_stick_gate_step(&state, OVERLAY_GATE_EIGHT, 255, 1, 0), "enter direction");
+      CHECK(!overlay_stick_gate_step(&state, OVERLAY_GATE_EIGHT, 255, 1, 0), "held direction");
+      CHECK(overlay_stick_gate_step(&state, OVERLAY_GATE_EIGHT, 255, 1, -1), "change to diagonal");
+   }
    {
       struct overlay_stick_settings s = {0};
       struct overlay_stick_return state = {0};

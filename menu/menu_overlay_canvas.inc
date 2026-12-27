@@ -105,9 +105,10 @@ static void overlay_canvas_preview_release(struct canvas_preview *p)
 }
 
 #define CANVAS_PAGE_ROWS 5
+#define CANVAS_TOOL_ROWS 17
 struct canvas_context
 {
-   enum msg_hash_enums tools[14];
+   enum msg_hash_enums tools[CANVAS_TOOL_ROWS];
    unsigned tool_count, binding_first;
    bool adding;
    unsigned travel, depth, threshold, digital, detents;
@@ -115,6 +116,7 @@ struct canvas_context
    bool toggle_on;
    enum msg_hash_enums quick_test;
    bool stick_test, stick_drag, stick_shaft, grip_pressed;
+   uint8_t gate_state;
    struct overlay_stick_return spring;
    struct overlay_stick_settings stick;
    float stick_saturation, stick_x, stick_y, stick_dx, stick_dy;
@@ -262,7 +264,7 @@ static retro_triple_buffer_t canvas_exchange;
  * there is always a free slot, even while the consumer holds a frame. */
 struct canvas_labels
 {
-   char rows[13][80];
+   char rows[CANVAS_TOOL_ROWS - 1][80];
 };
 static struct canvas_labels canvas_labels_pool[ARRAY_SIZE(canvas_frames) + 1];
 
@@ -632,6 +634,14 @@ static void overlay_canvas_publish(void)
       frame->controls[selected - 1].tint = overlay_v2_track_tint(
             overlay_canvas_travel_panel(&frame->context) && frame->context.testing_travel
             ? frame->context.travel * 0.02f - 1.0f : 0.0f);
+   if (frame->context.stick_test && frame->context.stick.reactive &&
+         selected < frame->count)
+   {
+      uint32_t rgb = frame->controls[selected].tint;
+      frame->controls[selected].tint = overlay_stick_tint(rgb ? rgb : 0xffffffu,
+            overlay_stick_level(frame->context.stick.gate,
+               frame->context.stick_out_x, frame->context.stick_out_y));
+   }
    overlay_canvas_test_layers(bank, frame);
    retro_triple_buffer_publish(&canvas_exchange);
    retro_atomic_fetch_or_int(&canvas_visible, 1);
@@ -2223,6 +2233,10 @@ static void overlay_canvas_test_stick(struct canvas_context *ctx, unsigned index
    ctx->stick_out_x = ctx->stick_x;
    ctx->stick_out_y = ctx->stick_y;
    overlay_stick_response(&ctx->stick, &ctx->stick_out_x, &ctx->stick_out_y);
+   if (ctx->stick.haptics && overlay_stick_gate_step(&ctx->gate_state,
+            ctx->stick.gate, overlay_stick_level(ctx->stick.gate,
+               ctx->stick_out_x, ctx->stick_out_y), ctx->stick_out_x, ctx->stick_out_y))
+      input_driver_keypress_vibrate();
    ctx->stick_dx = ctx->stick_x * ctx->stick_saturation;
    ctx->stick_dy = ctx->stick_y * ctx->stick_saturation;
    overlay_stick_limit(ctx->stick.gate, &ctx->stick_dx, &ctx->stick_dy);

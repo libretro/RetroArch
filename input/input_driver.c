@@ -6483,6 +6483,15 @@ static void input_overlay_get_analog_state(
       *y_dist = y_val * desc->range_y;
    }
    overlay_stick_response(&desc->stick, &x_val_sat, &y_val_sat);
+   if (desc->stick.reactive || desc->stick.haptics)
+   {
+      desc->stick_level = overlay_stick_level(desc->stick.gate, x_val_sat, y_val_sat);
+      if (first_touch)
+         desc->gate_state = 0;
+      desc->gate_changed = desc->stick.haptics &&
+            overlay_stick_gate_step(&desc->gate_state, desc->stick.gate,
+                  desc->stick_level, x_val_sat, y_val_sat);
+   }
    out->analog[base + 0] = x_val_sat * 32767.0f;
    out->analog[base + 1] = y_val_sat * 32767.0f;
 }
@@ -6831,6 +6840,18 @@ static void input_overlay_update_desc_geom(input_overlay_t *ol,
    if (!(desc->flags & OVERLAY_DESC_HAS_IMAGE)
          || (!(desc->flags & OVERLAY_DESC_MOVABLE) && !(m && m->duration_ms)))
       return;
+   if (desc->stick.reactive && ol->iface->set_tint)
+   {
+      uint8_t level = desc->touch_mask ? desc->stick_level : 0;
+      if (level != desc->sent_level || (m && m->rainbow))
+      {
+         uint32_t rgb = m && m->rainbow ?
+               overlay_v2_rainbow_rgb(m->phase_us, m->duration_ms) : 0xffffffu;
+         ol->iface->set_tint(ol->iface_data, desc->image_index,
+               overlay_stick_tint(rgb, level));
+         desc->sent_level = level;
+      }
+   }
    if (desc->shaft && ol->iface->vertex_geom && desc->image_index)
    {
       /* The floating socket was submitted immediately before this cap. */
@@ -7316,6 +7337,12 @@ static void input_overlay_set_vertex_geom(input_overlay_t *ol)
          ? input_overlay_switch_offset(m, desc, ol->active->mod_w) : 0.0f;
       if (desc->flags & OVERLAY_DESC_HAS_IMAGE)
       {
+         if (desc->stick.reactive && ol->iface->set_tint)
+         {
+            desc->sent_level = 0;
+            ol->iface->set_tint(ol->iface_data, desc->image_index,
+                  overlay_stick_tint(0xffffffu, 0));
+         }
          if (desc->track_light && ol->iface->set_tint &&
                (desc[-1].flags & OVERLAY_DESC_HAS_IMAGE))
             ol->iface->set_tint(ol->iface_data, desc[-1].image_index,
@@ -8497,8 +8524,9 @@ INPUT_NOINLINE static void input_poll_overlay(
       {
          struct overlay_desc *desc = &ol->active->descs[d];
 
-         if (desc->detents && desc->touch_mask && !(ol->flags & INPUT_OVERLAY_BLOCKED)
-               && input_overlay_step_changed(desc, ol->active->mod_w, ol->active->mod_h))
+         if (desc->touch_mask && !(ol->flags & INPUT_OVERLAY_BLOCKED)
+               && (desc->gate_changed || (desc->detents &&
+                  input_overlay_step_changed(desc, ol->active->mod_w, ol->active->mod_h))))
             for (t = 0; t < ol_state->touch_count; t++)
             {
                int old_t = old_touch_index_lut[t];

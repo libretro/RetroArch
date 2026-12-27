@@ -22,6 +22,7 @@ struct overlay_stick_settings
    uint8_t deadzone, sensitivity, travel, gate;
    bool floating;
    uint8_t spring, damping;
+   bool reactive, haptics;
 };
 
 /* Return only the visual displacement. Never feed an overshoot back
@@ -205,6 +206,39 @@ static INLINE float overlay_v2_snap_axis(float v, unsigned intervals)
    if (!intervals || !(v > -1.0f && v < 1.0f))
       return v;
    return (int)((v + 1.0f) * 0.5f * intervals + 0.5f) * 2.0f / intervals - 1.0f;
+}
+
+/* Distance to the selected boundary, using the final, gated axes. */
+static INLINE uint8_t overlay_stick_level(unsigned gate, float x, float y)
+{
+   float ax = (float)fabs(x), ay = (float)fabs(y);
+   float extent = ax > ay ? ax : ay;
+   if (gate == OVERLAY_GATE_CIRCLE)
+      extent = (float)sqrt(x*x + y*y);
+   else if (gate == OVERLAY_GATE_OCTAGON && (ax+ay)*0.70710678f > extent)
+      extent = (ax+ay)*0.70710678f;
+   return extent >= 1 ? 255 : (uint8_t)(extent * 255 + 0.5f);
+}
+
+static INLINE uint32_t overlay_stick_tint(uint32_t rgb, unsigned level)
+{
+   unsigned light = 128 + level / 2;
+   return (((rgb >> 16) * light / 255) << 16)
+        | ((((rgb >> 8) & 255) * light / 255) << 8)
+        | ((rgb & 255) * light / 255);
+}
+
+/* Separate entry and release thresholds keep a held contact quiet. */
+static INLINE bool overlay_stick_gate_step(uint8_t *state, unsigned gate,
+      unsigned level, float x, float y)
+{
+   uint8_t old = *state;
+   if (gate == OVERLAY_GATE_FOUR || gate == OVERLAY_GATE_EIGHT)
+      *state = level < (old ? 64 : 90) ? 0 :
+            (uint8_t)(5 + (x > 0) - (x < 0) + 3*((y > 0) - (y < 0)));
+   else
+      *state = level >= (old ? 217 : 250);
+   return *state && old != *state;
 }
 
 /* Multiply the rail's own color, preserving alpha and the cap texture. */

@@ -43163,6 +43163,14 @@ MSG_HASH(
    "Spring Stiffness"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_STICK_REACTIVE,
+   "Reactive Light"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_STICK_HAPTICS,
+   "Gate Haptics"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_STICK_DAMPING,
    "Spring Damping"
    )

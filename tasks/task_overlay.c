@@ -1197,6 +1197,10 @@ static bool task_overlay_load_desc(
          if (!pedal && !(desc->flags & OVERLAY_DESC_HORIZONTAL) && loader->format_version == 2)
          {
             unsigned pct;
+            strlcpy_lit(overlay_key + _len, "_stick_reactive", sizeof(overlay_key) - _len);
+            config_get_bool(conf, overlay_key, &desc->stick.reactive);
+            strlcpy_lit(overlay_key + _len, "_stick_haptics", sizeof(overlay_key) - _len);
+            config_get_bool(conf, overlay_key, &desc->stick.haptics);
             strlcpy_lit(overlay_key + _len, "_stick_spring", sizeof(overlay_key) - _len);
             if (!(loader->flags & OVERLAY_LOADER_NO_ANIM) &&
                   config_get_uint(conf, overlay_key, &pct) && pct <= 100)

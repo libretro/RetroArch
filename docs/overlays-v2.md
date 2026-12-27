@@ -190,7 +190,7 @@ release. Both axes use the existing overlay analog recenter setting.
 
 Select the thumb and open **Edit Button** then **Analog Settings** to switch
 between left and right stick output without rebuilding the control.
-The same panel offers seven per-stick settings in v2 presets.
+The same panel offers nine per-stick settings in v2 presets.
 
 - **Deadzone** (`_stick_deadzone`, 0 to 50%, default 0) ignores small movements
   around the center and rescales the remaining range.
@@ -215,6 +215,13 @@ The same panel offers seven per-stick settings in v2 presets.
 - **Spring Damping** (`_stick_damping`, default 65%) controls bounce.
   Lower values allow more overshoot. At 100% the cap settles without
   crossing the center. A new touch interrupts the return immediately.
+- **Reactive Light** (`_stick_reactive`, off by default) dims the cap or
+  ball to half brightness at rest and restores its full color at the gate.
+  This requires overlay tint support.
+- **Gate Haptics** (`_stick_haptics`, off by default) pulses as you drag
+  to the rim of a square, circle or octagon. With 4-Way or 8-Way, it pulses
+  when you engage or change direction. Holding still and releasing are silent.
+  This requires a vibration-capable input driver and keypress vibration enabled.
 
 Choose **Test Stick** and drag the thumb to see X and Y percentages.
 The white cross shows your input and the teal square shows the output.

@@ -298,6 +298,8 @@ struct overlay_desc
    struct overlay_stick_settings stick;
    bool floating_ring;
    bool shaft, grip, grip_pressed;
+   uint8_t stick_level, sent_level, gate_state;
+   bool gate_changed;
    float range_x, range_y;
    /* Authored image half-extents after visual scaling, in page units. */
    float visual_range_x, visual_range_y;
