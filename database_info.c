@@ -1187,9 +1187,10 @@ static size_t db_crc_gather(const database_info_crc_index_t *idx,
    return have;
 }
 
-bool database_info_list_lookup_crc(database_info_list_t *list,
+bool database_info_list_lookup_crc_buffered(database_info_list_t *list,
       database_info_crc_index_t *idx, const char *rdb_path,
-      uint32_t crc, uint32_t archive_crc, unsigned fields)
+      uint32_t crc, uint32_t archive_crc, unsigned fields,
+      database_info_t *buffer, size_t capacity)
 {
    /* Working set for one lookup.  A run longer than this is handed
     * back to the query path rather than truncated - see
@@ -1235,12 +1236,18 @@ bool database_info_list_lookup_crc(database_info_list_t *list,
    if (found > 1)
       qsort(hits, found, sizeof(hits[0]), db_crc_by_offset);
 
-   if (!(items = (database_info_t*)calloc(found, sizeof(*items))))
+   if (buffer && found <= capacity)
+   {
+      items = buffer;
+      memset(items, 0, found * sizeof(*items));
+   }
+   else if (!(items = (database_info_t*)calloc(found, sizeof(*items))))
       return false;
 
    if (!idx->fd && !(idx->fd = db_index_stream_open(idx->rdb_path)))
    {
-      free(items);
+      if (items != buffer)
+         free(items);
       return false;
    }
 
@@ -1252,6 +1259,14 @@ bool database_info_list_lookup_crc(database_info_list_t *list,
    list->list  = items;
    list->count = kept;
    return true;
+}
+
+bool database_info_list_lookup_crc(database_info_list_t *list,
+      database_info_crc_index_t *idx, const char *rdb_path,
+      uint32_t crc, uint32_t archive_crc, unsigned fields)
+{
+   return database_info_list_lookup_crc_buffered(list, idx, rdb_path,
+         crc, archive_crc, fields, NULL, 0);
 }
 
 database_info_list_t *database_info_list_new_crc(
@@ -1803,9 +1818,10 @@ static bool db_record_has_serial(struct rmsgpack_dom_value *item,
    return false;
 }
 
-bool database_info_list_lookup_serial(database_info_list_t *list,
+bool database_info_list_lookup_serial_buffered(database_info_list_t *list,
       database_info_serial_index_t *idx, const char *rdb_path,
-      const char *serial, unsigned fields)
+      const char *serial, unsigned fields,
+      database_info_t *buffer, size_t capacity)
 {
    /* See database_info_list_new_crc(): a run too long to hold goes to
     * the query path rather than being cut short. */
@@ -1856,12 +1872,18 @@ bool database_info_list_lookup_serial(database_info_list_t *list,
    if (found > 1)
       qsort(hits, found, sizeof(hits[0]), db_serial_by_offset);
 
-   if (!(items = (database_info_t*)calloc(found, sizeof(*items))))
+   if (buffer && found <= capacity)
+   {
+      items = buffer;
+      memset(items, 0, found * sizeof(*items));
+   }
+   else if (!(items = (database_info_t*)calloc(found, sizeof(*items))))
       return false;
 
    if (!idx->fd && !(idx->fd = db_index_stream_open(idx->rdb_path)))
    {
-      free(items);
+      if (items != buffer)
+         free(items);
       return false;
    }
 
@@ -1883,6 +1905,14 @@ bool database_info_list_lookup_serial(database_info_list_t *list,
    list->list  = items;
    list->count = kept;
    return true;
+}
+
+bool database_info_list_lookup_serial(database_info_list_t *list,
+      database_info_serial_index_t *idx, const char *rdb_path,
+      const char *serial, unsigned fields)
+{
+   return database_info_list_lookup_serial_buffered(list, idx, rdb_path,
+         serial, fields, NULL, 0);
 }
 
 database_info_list_t *database_info_list_new_serial(
@@ -2298,7 +2328,8 @@ void database_info_list_reorder_abort(database_info_list_t *list,
       r->in_cycle = false;
 }
 
-void database_info_list_free(database_info_list_t *database_info_list)
+void database_info_list_free_buffered(database_info_list_t *database_info_list,
+      database_info_t *buffer)
 {
    size_t i;
 
@@ -2308,5 +2339,11 @@ void database_info_list_free(database_info_list_t *database_info_list)
    for (i = 0; i < database_info_list->count; i++)
       database_info_fields_free(&database_info_list->list[i]);
 
-   free(database_info_list->list);
+   if (database_info_list->list != buffer)
+      free(database_info_list->list);
+}
+
+void database_info_list_free(database_info_list_t *database_info_list)
+{
+   database_info_list_free_buffered(database_info_list, NULL);
 }

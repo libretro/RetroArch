@@ -54,6 +54,8 @@ static unsigned field_string_copies;
 static bool count_result_headers;
 static unsigned result_header_allocations;
 static bool deny_result_items;
+static bool count_result_items;
+static unsigned result_item_allocations;
 void *__real_malloc(size_t size);
 void *__real_calloc(size_t count, size_t size);
 
@@ -66,8 +68,10 @@ void *__wrap_malloc(size_t size)
 
 void *__wrap_calloc(size_t count, size_t size)
 {
-   if (deny_result_items && count == 1 && size == sizeof(database_info_t))
+   if (deny_result_items && size == sizeof(database_info_t))
       return NULL;
+   if (count_result_items && size == sizeof(database_info_t))
+      result_item_allocations++;
    if (count_result_headers && count * size == sizeof(database_info_list_t))
       result_header_allocations++;
    return __real_calloc(count, size);
@@ -1574,6 +1578,126 @@ int main(int argc, char **argv)
             correct, legacy_allocations, caller_allocations);
       check(correct == 2000 && legacy_allocations == 2000 && caller_allocations == 0,
             "lookup containers allocate only when requested", detail);
+   }
+
+   {
+      struct
+      {
+         uint32_t before;
+         database_info_t row;
+         uint32_t after;
+      } guarded;
+      database_info_list_t result;
+      bool ok;
+      memset(&guarded, 0xa5, sizeof(guarded));
+      deny_result_items = true;
+      ok = database_info_list_lookup_crc_buffered(&result, cia, path_a,
+            0x1005, 0, DB_EXTRACT_SCAN_FIELDS, &guarded.row, 1);
+      deny_result_items = false;
+      check(ok && result.count == 1 && result.list == &guarded.row
+            && result.list[0].name && !strcmp(result.list[0].name, "Alpha 005"),
+            "buffered CRC hit without row allocation", "caller storage");
+      database_info_list_free_buffered(&result, &guarded.row);
+      deny_result_items = true;
+      ok = database_info_list_lookup_serial_buffered(&result, sia, path_a,
+            "Alpha-012", DB_EXTRACT_SCAN_FIELDS, &guarded.row, 1);
+      deny_result_items = false;
+      check(ok && result.count == 1 && result.list == &guarded.row
+            && result.list[0].serial && !strcmp(result.list[0].serial, "Alpha-012"),
+            "buffered serial hit without row allocation", "caller storage");
+      database_info_list_free_buffered(&result, &guarded.row);
+      ok = database_info_list_lookup_crc_buffered(&result, cia, path_a,
+            0x1005, 0x1006, DB_EXTRACT_SCAN_FIELDS, &guarded.row, 1);
+      check(ok && result.count == 2 && result.list != &guarded.row
+            && result.list[0].name && !strcmp(result.list[0].name, "Alpha 005")
+            && result.list[1].name && !strcmp(result.list[1].name, "Alpha 006"),
+            "buffered CRC grows to owned rows", "both records in file order");
+      database_info_list_free_buffered(&result, &guarded.row);
+      deny_result_items = true;
+      ok = database_info_list_lookup_crc_buffered(&result, cia, path_a,
+            0x1005, 0x1006, DB_EXTRACT_SCAN_FIELDS, &guarded.row, 1);
+      deny_result_items = false;
+      check(!ok && !result.list && !result.count,
+            "buffered CRC allocation failure", "query fallback, unused buffer");
+      check(guarded.before == (uint32_t)0xa5a5a5a5
+            && guarded.after == (uint32_t)0xa5a5a5a5,
+            "buffered lookup stays within capacity", "row guards unchanged");
+   }
+   {
+      unsigned i, correct = 0, owned, buffered;
+      char detail[96];
+      result_item_allocations = 0;
+      count_result_items = true;
+      for (i = 0; i < 1000; i++)
+      {
+         database_info_list_t crc, ser;
+         bool a = database_info_list_lookup_crc(&crc, cia, path_a,
+               0x1005, 0, DB_EXTRACT_SCAN_FIELDS);
+         bool b = database_info_list_lookup_serial(&ser, sia, path_a,
+               "Alpha-012", DB_EXTRACT_SCAN_FIELDS);
+         if (a && b && crc.count == 1 && ser.count == 1)
+            correct++;
+         database_info_list_free(&crc);
+         database_info_list_free(&ser);
+      }
+      count_result_items = false;
+      owned = result_item_allocations;
+      result_item_allocations = 0;
+      count_result_items = true;
+      for (i = 0; i < 1000; i++)
+      {
+         database_info_list_t crc, ser;
+         database_info_t crc_row, ser_row;
+         bool a = database_info_list_lookup_crc_buffered(&crc, cia, path_a,
+               0x1005, 0, DB_EXTRACT_SCAN_FIELDS, &crc_row, 1);
+         bool b = database_info_list_lookup_serial_buffered(&ser, sia, path_a,
+               "Alpha-012", DB_EXTRACT_SCAN_FIELDS, &ser_row, 1);
+         if (a && b && crc.count == 1 && ser.count == 1
+               && crc.list == &crc_row && ser.list == &ser_row)
+            correct++;
+         database_info_list_free_buffered(&crc, &crc_row);
+         database_info_list_free_buffered(&ser, &ser_row);
+      }
+      count_result_items = false;
+      buffered = result_item_allocations;
+      snprintf(detail, sizeof(detail), "%u results, %u owned vs %u buffered allocations",
+            correct, owned, buffered);
+      check(correct == 2000 && owned == 2000 && buffered == 0,
+            "single hits use caller-owned records", detail);
+   }
+   {
+      char path[1024];
+      buf_t body;
+      database_info_serial_index_t *idx;
+      unsigned i;
+      memset(&body, 0, sizeof(body));
+      for (i = 0; i < 2; i++)
+      {
+         bfixmap(&body, 2);
+         bfixstr(&body, "name"); bfixstr(&body, i ? "Second" : "First");
+         bfixstr(&body, "serial"); bbin(&body, "SHARED", 6);
+      }
+      sprintf(path, "%s/buffered_serial.rdb", dir);
+      idx = write_rdb(path, &body) ? serial_index_new(path, 0) : NULL;
+      check(idx != NULL, "buffered serial fixture", "two records share one serial");
+      if (idx)
+      {
+         database_info_list_t result;
+         database_info_t rows[2];
+         bool ok = database_info_list_lookup_serial_buffered(&result, idx, path,
+               "SHARED", DB_EXTRACT_SCAN_FIELDS, rows, 1);
+         check(ok && result.count == 2 && result.list != rows,
+               "buffered serial grows to owned rows", "no truncation");
+         database_info_list_free_buffered(&result, rows);
+         ok = database_info_list_lookup_serial_buffered(&result, idx, path,
+               "SHARED", DB_EXTRACT_SCAN_FIELDS, rows, 2);
+         check(ok && result.count == 2 && result.list == rows
+               && rows[0].name && !strcmp(rows[0].name, "First")
+               && rows[1].name && !strcmp(rows[1].name, "Second"),
+               "buffered serial uses full caller capacity", "file order");
+         database_info_list_free_buffered(&result, rows);
+      }
+      database_info_serial_index_free(idx);
    }
 
    /* Correct pairing resolves. */

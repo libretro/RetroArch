@@ -498,6 +498,7 @@ typedef struct database_state_handle
 {
    database_info_list_t *info;
    database_info_list_t indexed_info; /* survives task yields */
+   database_info_t indexed_record;
    struct scan_paths *list;
    uint8_t *buf;
    size_t list_index;
@@ -962,13 +963,16 @@ static void task_database_result_clear(database_state_handle_t *state)
 {
    if (!state->info)
       return;
-   database_info_list_free(state->info);
-   if (state->info != &state->indexed_info)
-      free(state->info);
-   else
+   if (state->info == &state->indexed_info)
    {
+      database_info_list_free_buffered(state->info, &state->indexed_record);
       state->indexed_info.list = NULL;
       state->indexed_info.count = 0;
+   }
+   else
+   {
+      database_info_list_free(state->info);
+      free(state->info);
    }
    state->info = NULL;
 }
@@ -3981,6 +3985,7 @@ static enum scan_verdict task_database_iterate_every(
    for (; k < m->count; k++)
    {
       database_info_list_t  indexed;
+      database_info_t       record;
       scan_member_t        *mb    = &m->list[k];
       database_info_list_t *hits  = NULL;
       bool                  query = false;
@@ -4014,8 +4019,9 @@ static enum scan_verdict task_database_iterate_every(
           && !task_database_member_gate(_db, db_state, i, mb, &first_claim))
          continue;
       if (   db_state->crc_index[i]
-          && database_info_list_lookup_crc(&indexed, db_state->crc_index[i],
-               rdb, mb->crc, 0, DB_EXTRACT_SCAN_FIELDS | DB_EXTRACT_ROM_NAME))
+          && database_info_list_lookup_crc_buffered(&indexed, db_state->crc_index[i],
+               rdb, mb->crc, 0, DB_EXTRACT_SCAN_FIELDS | DB_EXTRACT_ROM_NAME,
+               &record, 1))
       {
          /* A clean index miss owns no records and needs no cleanup. */
          if (!indexed.list)
@@ -4043,9 +4049,13 @@ static enum scan_verdict task_database_iterate_every(
             }
             n++;
          }
-         database_info_list_free(hits);
          if (query)
+         {
+            database_info_list_free(hits);
             free(hits);
+         }
+         else
+            database_info_list_free_buffered(hits, &record);
       }
       /* A query walks the database: one a step. */
       if (query || n == SCAN_MEMBER_HITS)
@@ -4239,12 +4249,16 @@ static enum scan_verdict task_database_iterate_setfp(
       task_database_setfp_keep(db_state, i, fi);
    }
 
-   if (   !(fi = db_state->setfp_index[i])
-       || !(hits = database_info_list_new_crc(fi,
-            db_state->list->rows[i].path,
-            db_state->members->set_fp, 0,
-            DB_EXTRACT_SCAN_FIELDS | DB_EXTRACT_ROM_NAME)))
+   if (!(fi = db_state->setfp_index[i]))
       return database_info_list_iterate_next(db_state);
+   task_database_result_clear(db_state);
+   if (!database_info_list_lookup_crc_buffered(&db_state->indexed_info, fi,
+            db_state->list->rows[i].path, db_state->members->set_fp, 0,
+            DB_EXTRACT_SCAN_FIELDS | DB_EXTRACT_ROM_NAME,
+            &db_state->indexed_record, 1))
+      return database_info_list_iterate_next(db_state);
+   hits = &db_state->indexed_info;
+   db_state->info = hits;
 
    for (k = 0; k < hits->count; k++)
       if (hits->list[k].crc32)
@@ -4266,14 +4280,8 @@ static enum scan_verdict task_database_iterate_setfp(
          break;
       }
    if (k == hits->count || sized > 1)
-   {
-      database_info_list_free(hits);
-      free(hits);
       return database_info_list_iterate_next(db_state);
-   }
 
-   task_database_result_clear(db_state);
-   db_state->info        = hits;
    db_state->entry_index = k;
    return database_info_list_iterate_found_match(_db, db_state, db, NULL);
 }
@@ -4553,11 +4561,12 @@ static enum scan_verdict task_database_iterate_crc_lookup(
          if (db_state->crc_index[db_state->list_index])
          {
             task_database_result_clear(db_state);
-            if (database_info_list_lookup_crc(&db_state->indexed_info,
+            if (database_info_list_lookup_crc_buffered(&db_state->indexed_info,
                      db_state->crc_index[db_state->list_index], rdb,
                      crc, (   db_state->crc_pass == DB_CRC_PASS_BOTH
                            && db_state->whole_done)
-                     ? db_state->archive_crc : 0, DB_EXTRACT_SCAN_FIELDS))
+                     ? db_state->archive_crc : 0, DB_EXTRACT_SCAN_FIELDS,
+                     &db_state->indexed_record, 1))
                hits = &db_state->indexed_info;
          }
       }
@@ -4938,10 +4947,11 @@ static int task_database_iterate_serial_lookup(
                && !db_state->wiiu)
          {
             task_database_result_clear(db_state);
-            if (database_info_list_lookup_serial(&db_state->indexed_info,
+            if (database_info_list_lookup_serial_buffered(&db_state->indexed_info,
                      db_state->serial_index[db_state->list_index], rdb,
                      db_state->serial, DB_EXTRACT_SCAN_FIELDS
-                     | (db_state->regions ? DB_EXTRACT_REGION : 0)))
+                     | (db_state->regions ? DB_EXTRACT_REGION : 0),
+                     &db_state->indexed_record, 1))
                hits = &db_state->indexed_info;
          }
       }

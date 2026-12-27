@@ -247,6 +247,22 @@ bool database_info_list_lookup_serial(database_info_list_t *list,
       database_info_serial_index_t *idx, const char *rdb_path,
       const char *serial, unsigned fields);
 
+/* Same lookup/fallback rules as above. Pass an unused list and row buffer;
+ * capacity counts records. Results use the buffer when candidates fit,
+ * otherwise own allocated rows. The buffer must outlive the result.
+ * Release either form with database_info_list_free_buffered(), passing
+ * the same buffer. */
+bool database_info_list_lookup_crc_buffered(database_info_list_t *list,
+      database_info_crc_index_t *idx, const char *rdb_path,
+      uint32_t crc, uint32_t archive_crc, unsigned fields,
+      database_info_t *buffer, size_t capacity);
+bool database_info_list_lookup_serial_buffered(database_info_list_t *list,
+      database_info_serial_index_t *idx, const char *rdb_path,
+      const char *serial, unsigned fields,
+      database_info_t *buffer, size_t capacity);
+void database_info_list_free_buffered(database_info_list_t *list,
+      database_info_t *buffer);
+
 /* What database_info_index_job_new() builds. */
 enum database_info_index_want
 {
