@@ -140,6 +140,7 @@ jobs:
             rslc_ext_build_test
             rslc_plane_test
             rslc_air_test
+            rslc_air_ext_test
             s16_to_float_test
             float_to_s16_test
             float_to_s32_test
