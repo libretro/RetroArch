@@ -7284,6 +7284,24 @@ error:
 #pragma optimize("", on)
 #endif
 
+#ifdef HAVE_RQR
+int menu_profile_qr_confirm(const char *text)
+{
+   struct menu_state *st = menu_state_get_ptr();
+   menu_dialog_confirm_set(st, MSG_PROFILE_QR_CONFIRM, CMD_EVENT_APPLY_QR_PROFILE);
+   st->dialog_st.confirm_text = text;
+   st->dialog_st.button_highlight = 0;
+   return action_ok_dialog_init(st);
+}
+
+static int action_ok_profile_qr(const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx)
+{
+   menu_profile_qr_open(type, (unsigned)entry_idx);
+   return 0;
+}
+#endif
+
 int action_delete_savestate(const char *path, const char *label, unsigned type, size_t idx)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
@@ -11970,6 +11988,13 @@ int menu_cbs_init_bind_ok(menu_file_list_cbs_t *cbs,
 
    BIND_ACTION_OK(cbs, action_ok_lookup_setting);
    cbs->action_ok_full_path = false;
+#ifdef HAVE_RQR
+   if (type >= MENU_SETTING_QR_SHARE && type <= MENU_SETTING_QR_UNDO)
+   {
+      BIND_ACTION_OK(cbs, action_ok_profile_qr);
+      return 0;
+   }
+#endif
 
    if (     string_is_equal(menu_label,
                MENU_ENUM_LABEL_DEFERRED_MANUAL_CONTENT_SCAN_DIR_LIST_STR)

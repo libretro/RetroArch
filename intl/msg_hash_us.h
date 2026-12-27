@@ -43303,6 +43303,94 @@ MSG_HASH(
    "LED Opacity"
    )
 MSG_HASH(
+   MSG_PROFILE_QR_OPTIONS,
+   "Core Options"
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_PAD,
+   "Port %u Button Remaps"
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_PARAMS,
+   "Shader Parameters"
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_SHARE,
+   "Share via QR"
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_PASTE,
+   "Paste QR"
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_SCAN,
+   "Scan QR with Camera"
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_INVITE,
+   "Share Netplay Invitation via QR"
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_JOIN_PASTE,
+   "Find Room from Pasted QR"
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_JOIN_SCAN,
+   "Find Room with QR Camera Scan"
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_FOUND,
+   "Room selected. Check the host and game before joining."
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_MISSING,
+   "No unique match. Refresh the room list and check lobby filters."
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_DIAG,
+   "Share System Summary via QR"
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_HELP,
+   "OK to copy the QR image. Tap or press Back to close."
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_WAIT,
+   "Waiting for QR input. Back to cancel."
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_ERROR,
+   "Cannot share this profile. Check the active settings and QR size."
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_INVALID,
+   "Incompatible QR. Check the profile type, core or shader chain."
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_CONFIRM,
+   "Apply %u changes to %s?"
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_MORE,
+   "and %u more"
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_SAME,
+   "These settings already match."
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_UNDO,
+   "Undo Last QR Import"
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_CHANGED,
+   "Settings have changed. QR import undo is no longer available."
+   )
+MSG_HASH(
+   MSG_PROFILE_QR_APPLIED,
+   "QR profile applied."
+   )
+MSG_HASH(
    MSG_OVERLAY_QR_OPTIONS,
    "QR Code..."
    )

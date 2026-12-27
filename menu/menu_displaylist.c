@@ -5717,6 +5717,24 @@ static VIDEO_NOINLINE unsigned menu_system_info_row(menu_rows_t *list,
    return menu_entries_append_info(list, entry, MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
 }
 
+#ifdef HAVE_RQR
+static unsigned menu_profile_qr_rows(menu_rows_t *list, unsigned profile)
+{
+   static const enum msg_hash_enums labels[] = {
+      MSG_PROFILE_QR_SHARE, MSG_PROFILE_QR_PASTE, MSG_PROFILE_QR_SCAN };
+   unsigned i, count = 0;
+   for (i = 0; i < ARRAY_SIZE(labels); i++)
+      if (menu_entries_append(list, msg_hash_to_str(labels[i]), "", labels[i],
+               MENU_SETTING_QR_SHARE + i, 0, profile, NULL))
+         count++;
+   if (menu_profile_qr_has_undo(profile) &&
+         menu_entries_append(list, msg_hash_to_str(MSG_PROFILE_QR_UNDO), "",
+            MSG_PROFILE_QR_UNDO, MENU_SETTING_QR_UNDO, 0, profile, NULL))
+      count++;
+   return count;
+}
+#endif
+
 static unsigned menu_displaylist_parse_system_info(menu_rows_t *list)
 {
    char entry[NAME_MAX_LENGTH];
@@ -11300,6 +11318,23 @@ static unsigned menu_displaylist_netplay_refresh_rooms(menu_rows_t *list)
          MENU_ENUM_LABEL_NETPLAY_REFRESH_LAN);
 #endif
 
+#ifdef HAVE_RQR
+   if (net_st->host_room.id > 0 && netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_SERVER, NULL))
+   {
+      if (menu_entries_append(list, msg_hash_to_str(MSG_PROFILE_QR_INVITE), "",
+               MSG_PROFILE_QR_INVITE, MENU_SETTING_QR_SHARE, 0, MSG_PROFILE_QR_INVITE, NULL))
+         count++;
+   }
+   else
+   {
+      if (menu_entries_append(list, msg_hash_to_str(MSG_PROFILE_QR_JOIN_PASTE), "",
+               MSG_PROFILE_QR_JOIN_PASTE, MENU_SETTING_QR_PASTE, 0, MSG_PROFILE_QR_INVITE, NULL))
+         count++;
+      if (menu_entries_append(list, msg_hash_to_str(MSG_PROFILE_QR_JOIN_SCAN), "",
+               MSG_PROFILE_QR_JOIN_SCAN, MENU_SETTING_QR_SCAN, 0, MSG_PROFILE_QR_INVITE, NULL))
+         count++;
+   }
+#endif
    core_info_get_list(&coreinfos);
 
    msg_int_nc       = msg_hash_to_str(MSG_INTERNET_NOT_CONNECTABLE);
@@ -13606,6 +13641,11 @@ unsigned menu_displaylist_build_list(
          break;
       case DISPLAYLIST_SYSTEM_INFO:
          count              = menu_displaylist_parse_system_info(list);
+#ifdef HAVE_RQR
+         if (menu_entries_append(list, msg_hash_to_str(MSG_PROFILE_QR_DIAG), "",
+                  MSG_PROFILE_QR_DIAG, MENU_SETTING_QR_SHARE, 0, MSG_PROFILE_QR_DIAG, NULL))
+            count++;
+#endif
          break;
       case DISPLAYLIST_DISPLAY_INFO:
          count              = menu_displaylist_parse_display_info(list);
@@ -19124,6 +19164,10 @@ static bool menu_displaylist_ctl_internal(
                               MSG_UNKNOWN, base + retro_id, 0, 0, NULL))
                            count++;
                      }
+#ifdef HAVE_RQR
+                     if (device != RETRO_DEVICE_KEYBOARD && port < MAX_USERS)
+                        count += menu_profile_qr_rows(list, port);
+#endif
                   }
                }
 
@@ -20859,6 +20903,10 @@ static bool menu_displaylist_ctl_internal(
                         }
                      }
                   }
+#ifdef HAVE_RQR
+                  if (!is_category && coreopts && coreopts->size)
+                     count += menu_profile_qr_rows(info->list, MSG_PROFILE_QR_OPTIONS);
+#endif
                }
 
                if (count == 0)
@@ -21514,6 +21562,10 @@ static bool menu_displaylist_ctl_internal(
                               info->label, MENU_ENUM_LABEL_SHADER_PARAMETERS_ENTRY,
                               base_parameter + i, 0, 0, NULL))
                         count++;
+#ifdef HAVE_RQR
+                  if (list_size && type == DISPLAYLIST_SHADER_PARAMETERS)
+                     count += menu_profile_qr_rows(info->list, MSG_PROFILE_QR_PARAMS);
+#endif
                }
             }
 #endif

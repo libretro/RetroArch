@@ -179,10 +179,11 @@ void menu_qr_request_paste(bool camera)
 bool menu_qr_scan_pending(void)
 {
    bool pending;
+   int request;
    if (!retro_atomic_cas_int(&qr_busy, 0, 1))
       return true;
-   pending = session.until || session.decoded
-      || retro_atomic_load_acquire_int(&qr_pending) == QR_CAMERA;
+   request = retro_atomic_load_acquire_int(&qr_pending);
+   pending = session.until || session.decoded || request == QR_CAMERA || request == QR_PASTE;
    retro_atomic_store_release_int(&qr_busy, 0);
    return pending;
 }

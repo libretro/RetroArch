@@ -447,8 +447,18 @@ enum menu_settings_type
    MENU_SETTING_ACTION_CONTENTLESS_CORE_RUN,
    MENU_SETTING_ACTION_STATE_SLOT_RUN,
 
+   MENU_SETTING_QR_SHARE,
+   MENU_SETTING_QR_PASTE,
+   MENU_SETTING_QR_SCAN,
+   MENU_SETTING_QR_UNDO,
    MENU_SETTINGS_LAST
 };
+
+#ifdef HAVE_RQR
+bool menu_profile_qr_has_undo(unsigned profile);
+bool menu_profile_qr_open(unsigned type, unsigned profile);
+int menu_profile_qr_confirm(const char *text);
+#endif
 
 struct menu_list
 {

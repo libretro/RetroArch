@@ -336,7 +336,8 @@ enum event_command
    CMD_EVENT_MICROPHONE_REINIT,
 #endif
    /* Add a playlist entry to another playlist. */
-   CMD_EVENT_ADD_TO_PLAYLIST
+   CMD_EVENT_ADD_TO_PLAYLIST,
+   CMD_EVENT_APPLY_QR_PROFILE
 };
 
 enum cmd_source_t

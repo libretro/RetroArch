@@ -15465,6 +15465,10 @@ static void remote_pad_qr_input(struct menu_state *menu_st, enum menu_action act
 #endif
 #endif
 
+#ifdef HAVE_RQR
+#include "menu_profile_qr.inc"
+#endif
+
 void menu_driver_toggle(
       void *curr_video_data,
       void *video_driver_data,
@@ -15510,6 +15514,13 @@ void menu_driver_toggle(
 #endif
    if (!on && overlay_canvas.selection)
       overlay_canvas_close();
+#endif
+#ifdef HAVE_RQR
+   if (!on)
+   {
+      profile_qr_close();
+      profile_qr_forget();
+   }
 #endif
 #ifdef HAVE_REMOTE_RETROPAD
    if (!on)
@@ -17140,6 +17151,15 @@ static int generic_menu_iterate(
          label                     = list->list[list->size - 1].label;
    }
 
+#ifdef HAVE_RQR
+   if (profile_qr.open)
+   {
+      profile_qr_input(menu_st, action);
+      BIT64_SET(menu->state, MENU_STATE_RENDER_FRAMEBUFFER);
+      BIT64_SET(menu->state, MENU_STATE_BLIT);
+      return 0;
+   }
+#endif
 #if defined(HAVE_REMOTE_RETROPAD) && defined(HAVE_RQR)
    if (remote_pad_qr_open)
    {
@@ -17766,6 +17786,13 @@ bool menu_driver_dismiss_fullscreen(void)
 {
    struct menu_state *menu_st = &menu_driver_state;
    struct menu_row_view entry;
+#ifdef HAVE_RQR
+   if (profile_qr.open)
+   {
+      profile_qr_close();
+      return true;
+   }
+#endif
 #ifdef HAVE_REMOTE_RETROPAD
 #ifdef HAVE_RQR
    if (remote_pad_qr_open)
@@ -20520,6 +20547,14 @@ void menu_dialog_confirm_clear(struct menu_state *menu_st)
 
 void menu_dialog_confirm(struct menu_state *menu_st)
 {
+#ifdef HAVE_RQR
+   if (menu_st->dialog_st.confirm_cmd == CMD_EVENT_APPLY_QR_PROFILE)
+   {
+      menu_dialog_confirm_reset(menu_st);
+      profile_qr_apply(menu_st);
+      return;
+   }
+#endif
    menu_st->dialog_st.pending_cmd = menu_st->dialog_st.confirm_cmd;
    menu_dialog_confirm_reset(menu_st);
 }
