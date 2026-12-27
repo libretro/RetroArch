@@ -14394,6 +14394,8 @@ static bool video_driver_frame_present(const void *data, unsigned width,
     * FPS window opened; the window counts only what was shown */
    static unsigned fps_dupes_skipped;
    static uint64_t last_memory_count;
+   static size_t fps_memory_len;
+   static char fps_text[16];
    static float last_fps, frame_time;
    /* Initialise 'last_frame_duped' to 'true'
     * to ensure that the first frame is rendered */
@@ -14794,7 +14796,6 @@ static bool video_driver_frame_present(const void *data, unsigned width,
       {
          /* last_fps moves once per fps_update_interval; format it
           * then, not on every frame in between. */
-         static char  fps_text[16];
          static size_t fps_len;
          static float fps_text_val = -1.0f;
          if (last_fps != fps_text_val)
@@ -14803,11 +14804,11 @@ static bool video_driver_frame_present(const void *data, unsigned width,
             fps_len = (size_t)written < sizeof(fps_text)
                   ? (size_t)written : strlen(fps_text);
             fps_text_val = last_fps;
+            fps_memory_len = 0;
          }
-         /* Borrow cached single-field lines. Only compose into the
-          * scratch buffer when another field may follow. */
-         if (video_info.framecount_show || video_info.memory_show
-               || video_info.core_status_msg_show || video_info.time_show)
+         /* Borrow the FPS prefix for the cached FPS + memory line. */
+         if (video_info.framecount_show || video_info.core_status_msg_show
+               || video_info.time_show)
             memcpy(status_text, fps_text, fps_len + 1);
          else
             status_line = fps_text;
@@ -14851,9 +14852,24 @@ static bool video_driver_frame_present(const void *data, unsigned width,
          {
             mem_len           = video_status_memory(mem_text, sizeof(mem_text));
             last_memory_count = video_st->frame_count;
+            fps_memory_len    = 0;
          }
 
-         if (!_len && !video_info.core_status_msg_show && !video_info.time_show)
+         /* Both fields can stay unchanged for many frames. Invalidate
+          * on either refresh, even while the other field is hidden. */
+         if (status_line == fps_text)
+         {
+            static char combined[sizeof(fps_text) + 4 + sizeof(mem_text)];
+            if (!fps_memory_len)
+            {
+               memcpy(combined, status_line, _len + 1);
+               fps_memory_len = video_status_append(combined,
+                     sizeof(combined), _len, mem_text, mem_len);
+            }
+            status_line = combined;
+            _len        = fps_memory_len;
+         }
+         else if (!_len && !video_info.core_status_msg_show && !video_info.time_show)
          {
             status_line = mem_text;
             _len        = mem_len;
