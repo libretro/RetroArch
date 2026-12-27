@@ -219,7 +219,8 @@ static void test_windows(void)
 /* Pages that end in a long block ahead of a short one have decoded past
  * their granule by then: a seek that starts from one lands where it was
  * asked to all the same. */
-static void test_blocks(int s16)
+static void test_blocks(int s16, const unsigned char *file, size_t len,
+      const char *what)
 {
    size_t   size  = s16 ? sizeof(int16_t) : sizeof(float);
    unsigned ch    = 0, rate = 0;
@@ -234,7 +235,7 @@ static void test_blocks(int s16)
       return;
    }
    audio_transfer_set_buffer_ptr(a, AUDIO_TYPE_VORBIS,
-         (void*)vorbis_blocks_fixture, sizeof(vorbis_blocks_fixture));
+         (void*)file, len);
    if (audio_transfer_start(a, AUDIO_TYPE_VORBIS))
       audio_transfer_info(a, AUDIO_TYPE_VORBIS, &ch, &rate, &total);
    ref = (unsigned char*)calloc((size_t)total + 1, size);
@@ -242,7 +243,7 @@ static void test_blocks(int s16)
    if (     !ref || !out || total != 16000
          || read_frames(a, s16, ref, (size_t)total) != (size_t)total)
    {
-      fprintf(stderr, "FAIL: blocks: playthrough\n");
+      fprintf(stderr, "FAIL: %s: playthrough\n", what);
       failures++;
       total = 0;
    }
@@ -258,13 +259,58 @@ static void test_blocks(int s16)
    }
    if (wrong)
    {
-      fprintf(stderr, "FAIL: blocks: %d %s seeks off the playthrough\n",
-            wrong, s16 ? "s16" : "f32");
+      fprintf(stderr, "FAIL: %s: %d %s seeks off the playthrough\n",
+            what, wrong, s16 ? "s16" : "f32");
       failures++;
    }
    free(ref);
    free(out);
    audio_transfer_free(a, AUDIO_TYPE_VORBIS);
+}
+
+/* With another stream among its pages, a file is read by the packet, and a
+ * seek decodes and drops what comes before the frame it is asked for: more
+ * of it at once than there was room for, with long blocks. */
+static void test_multiplexed(void)
+{
+   const unsigned char *in   = vorbis_blocks_fixture;
+   size_t               head = 27 + (size_t)in[26], i;
+   unsigned char       *file = (unsigned char*)malloc(
+         sizeof(vorbis_blocks_fixture) + 29);
+   unsigned char       *page;
+   uint32_t             crc  = 0;
+
+   if (!file)
+   {
+      failures++;
+      return;
+   }
+   for (i = 0; i < in[26]; i++)
+      head += in[27 + i];
+   memcpy(file, in, head);
+   /* one page of one byte, first and last of a stream of its own */
+   page     = file + head;
+   memset(page, 0, 29);
+   memcpy(page, "OggS", 4);
+   page[5]  = 2 | 4;
+   memcpy(page + 14, in + 14, 4);
+   page[14] = (unsigned char)(page[14] ^ 1);
+   page[26] = 1;
+   page[27] = 1;
+   page[28] = 'x';
+   for (i = 0; i < 29; i++)
+   {
+      int bit;
+      crc ^= (uint32_t)page[i] << 24;
+      for (bit = 0; bit < 8; bit++)
+         crc = (crc << 1) ^ ((crc & 0x80000000U) ? 0x04c11db7U : 0);
+   }
+   for (i = 0; i < 4; i++)
+      page[22 + i] = (unsigned char)(crc >> (8 * i));
+   memcpy(page + 29, in + head, sizeof(vorbis_blocks_fixture) - head);
+   test_blocks(1, file, sizeof(vorbis_blocks_fixture) + 29, "multiplexed");
+   test_blocks(0, file, sizeof(vorbis_blocks_fixture) + 29, "multiplexed");
+   free(file);
 }
 
 int main(void)
@@ -273,8 +319,11 @@ int main(void)
    test_pipeline(1);
    test_restart();
    test_pipeline(0);
-   test_blocks(1);
-   test_blocks(0);
+   test_blocks(1, vorbis_blocks_fixture, sizeof(vorbis_blocks_fixture),
+         "blocks");
+   test_blocks(0, vorbis_blocks_fixture, sizeof(vorbis_blocks_fixture),
+         "blocks");
+   test_multiplexed();
    printf("audio_transfer_vorbis_seek: %s (%d failures)\n",
          failures ? "FAIL" : "PASS", failures);
    return failures ? 1 : 0;

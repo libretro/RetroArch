@@ -4342,8 +4342,10 @@ error:
        * but presumably it's not a commonly used feature */
       f->current_loc = -n2; /* start of first frame is positioned for discard */
       /* we might have to discard samples "from" the next frame too,
-       * if we're lapping a large block then a small at the start? */
-      f->discard_samples_deferred = n - right_end;
+       * if we're lapping a large block then a small at the start?
+       * Not where packets are handed in one at a time: the first may be
+       * from anywhere, and the next one yields what its header says. */
+      f->discard_samples_deferred = f->packet_mode ? 0 : n - right_end;
       f->current_loc_valid = 1;
       f->first_decode = 0;
    }
