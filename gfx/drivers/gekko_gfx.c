@@ -89,6 +89,7 @@ typedef struct gekko_video
    gk_gx_tex_t           frame_tex;
    gk_gx_tex_t           menu_tex;
    const uint16_t       *menu_data;
+   unsigned              menu_dims;
 #ifdef HAVE_OVERLAY
    struct gekko_overlay *overlay;
    unsigned              overlays;
@@ -549,12 +550,13 @@ static void draw_menu(gekko_video_t *gx, const float (*rects)[4],
 {
    unsigned i;
    static const float u[4] = { 0, 1, 1, 0 }, v[4] = { 0, 0, 1, 1 };
-   gfx_display_t *p_disp = disp_get_ptr();
-   unsigned w = VIDEO_SCALE_W(p_disp->framebuf_dims) & ~3u;
-   unsigned h = VIDEO_SCALE_H(p_disp->framebuf_dims) & ~3u;
+   /* As it was published: RGUI may be at another size already */
+   unsigned w = MIN(VIDEO_SCALE_W(gx->menu_dims), MENU_MAX_WIDTH)  & ~3u;
+   unsigned h = MIN(VIDEO_SCALE_H(gx->menu_dims), MENU_MAX_HEIGHT) & ~3u;
    if (!w || !h)
       return;
-   tile16(gx->menu_data, g_menu_tiles, w, h, (unsigned)p_disp->framebuf_pitch);
+   tile16(gx->menu_data, g_menu_tiles, w, h,
+         VIDEO_SCALE_W(gx->menu_dims) * 2);
    gk_dcache_flush(g_menu_tiles, (size_t)w * h * 2);
    gk_gx_invalidate_tex();
    gk_gx_tex_init(&gx->menu_tex, g_menu_tiles, w, h, GK_GX_TF_RGB5A3,
@@ -933,7 +935,10 @@ static void gekko_set_texture_frame(void *data, const void *frame,
 {
    gekko_video_t *gx = (gekko_video_t*)data;
    if (gx)
+   {
       gx->menu_data = (const uint16_t*)frame;
+      gx->menu_dims = dims;
+   }
 }
 
 static void gekko_set_texture_enable(void *data, bool enable,

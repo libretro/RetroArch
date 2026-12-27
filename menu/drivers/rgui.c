@@ -372,6 +372,9 @@ typedef struct
     * all five at once. upscale_buf is separate: it is sized on demand
     * from the display, not from the menu geometry. */
    uint16_t *fb_arena;
+   /* The block replaced since the last frame was published: a driver may
+    * draw that frame from where it lies until it gets the next one */
+   uint16_t *fb_arena_shown;
 
    frame_buf_t frame_buf;
    frame_buf_t background_buf;
@@ -7189,7 +7192,8 @@ static void rgui_camera_update(rgui_t *rgui)
    menu_camera_preview_poll();
 }
 
-static void rgui_set_texture_frame(video_driver_state_t *video_st,
+static void rgui_set_texture_frame(rgui_t *rgui,
+      video_driver_state_t *video_st,
       const void *frame, bool rgb32,
       unsigned dims, float alpha);
 
@@ -7242,7 +7246,7 @@ static bool rgui_frame_loan(rgui_t *rgui, unsigned fb_dims,
 static void rgui_frame_loan_publish(rgui_t *rgui, gfx_display_t *p_disp,
       uint16_t *own)
 {
-   rgui_set_texture_frame(video_state_get_ptr(), rgui->frame_buf.data,
+   rgui_set_texture_frame(rgui, video_state_get_ptr(), rgui->frame_buf.data,
          false, p_disp->framebuf_dims, 1.0f);
    rgui->frame_buf.data   = own;
    rgui->frame_buf.stride = rgui->frame_buf.width;
@@ -8573,7 +8577,7 @@ static void rgui_upscale_buf_free(frame_buf_t *framebuffer)
    framebuffer->data   = NULL;
 }
 
-static void rgui_buffers_free(rgui_t *rgui)
+static void rgui_buffers_release(rgui_t *rgui)
 {
    rgui_framebuffer_reset(&rgui->frame_buf);
    rgui_framebuffer_reset(&rgui->background_buf);
@@ -8584,6 +8588,26 @@ static void rgui_buffers_free(rgui_t *rgui)
    if (rgui->fb_arena)
       memalign_free(rgui->fb_arena);
    rgui->fb_arena = NULL;
+}
+
+/* Ahead of new ones: what may be shown stays until the next frame is
+ * published. With one kept already, this block never was. */
+static void rgui_buffers_replace(rgui_t *rgui)
+{
+   if (!rgui->fb_arena_shown)
+   {
+      rgui->fb_arena_shown = rgui->fb_arena;
+      rgui->fb_arena       = NULL;
+   }
+   rgui_buffers_release(rgui);
+}
+
+static void rgui_buffers_free(rgui_t *rgui)
+{
+   rgui_buffers_release(rgui);
+   if (rgui->fb_arena_shown)
+      memalign_free(rgui->fb_arena_shown);
+   rgui->fb_arena_shown = NULL;
 }
 
 bool rgui_is_video_config_equal(
@@ -8824,7 +8848,7 @@ static bool rgui_set_aspect_ratio(
    aspect_ratio_lock = RGUI_ASPECT_RATIO_LOCK_NONE;
 #endif
 
-   rgui_buffers_free(rgui);
+   rgui_buffers_replace(rgui);
 
    /* Cache new aspect ratio */
    rgui->menu_aspect_ratio = aspect_ratio;
@@ -9403,7 +9427,8 @@ static void rgui_free(void *data)
    rgui->upscale_map_width     = 0;
 }
 
-static void rgui_set_texture_frame(video_driver_state_t *video_st,
+static void rgui_set_texture_frame(rgui_t *rgui,
+      video_driver_state_t *video_st,
       const void *frame, bool rgb32,
       unsigned dims, float alpha)
 {
@@ -9411,6 +9436,12 @@ static void rgui_set_texture_frame(video_driver_state_t *video_st,
          && video_st->poke->set_texture_frame)
       video_st->poke->set_texture_frame(video_st->data,
             frame, rgb32, dims, alpha);
+   /* The driver has let go of what it had before */
+   if (rgui->fb_arena_shown)
+   {
+      memalign_free(rgui->fb_arena_shown);
+      rgui->fb_arena_shown = NULL;
+   }
 }
 
 RGUI_NOINLINE static void rgui_upscale_map(rgui_t *rgui,
@@ -9434,7 +9465,8 @@ static void rgui_set_texture(void *data)
    video_driver_state_t *video_st  = video_state_get_ptr();
    settings_t            *settings = config_get_ptr();
    gfx_display_t          *p_disp  = disp_get_ptr();
-#if defined(DINGUX)
+#if defined(DINGUX) || defined(GEKKO)
+   /* On GEKKO the GPU scales it, from tiles that hold RGUI's own size */
    unsigned internal_upscale_level = RGUI_UPSCALE_NONE;
 #else
    unsigned internal_upscale_level = settings->uints.menu_rgui_internal_upscale_level;
@@ -9445,7 +9477,7 @@ static void rgui_set_texture(void *data)
    {
       memset(rgui->frame_buf.data, 0,
             (size_t)VIDEO_SCALE_AREA(p_disp->framebuf_dims) * sizeof(uint16_t));
-      rgui_set_texture_frame(video_st, rgui->frame_buf.data,
+      rgui_set_texture_frame(rgui, video_st, rgui->frame_buf.data,
             false, p_disp->framebuf_dims, 1.0f);
       rgui->flags   &= ~RGUI_FLAG_FB_LENT;
       p_disp->flags |= GFX_DISP_FLAG_FB_DIRTY;
@@ -9472,7 +9504,7 @@ static void rgui_set_texture(void *data)
    p_disp->flags         &= ~GFX_DISP_FLAG_FB_DIRTY;
 
    if (internal_upscale_level == RGUI_UPSCALE_NONE)
-      rgui_set_texture_frame(video_st, rgui->frame_buf.data,
+      rgui_set_texture_frame(rgui, video_st, rgui->frame_buf.data,
             false, p_disp->framebuf_dims, 1.0f);
    else
    {
@@ -9484,7 +9516,7 @@ static void rgui_set_texture(void *data)
       /* If viewport is currently the same size (or smaller)
        * than the menu framebuffer, no scaling is required */
       if ((VIDEO_SCALE_W(vp.dims) <= fb_width) && (VIDEO_SCALE_H(vp.dims) <= fb_height))
-         rgui_set_texture_frame(video_st, rgui->frame_buf.data,
+         rgui_set_texture_frame(rgui, video_st, rgui->frame_buf.data,
                false, p_disp->framebuf_dims, 1.0f);
       else
       {
@@ -9587,7 +9619,7 @@ static void rgui_set_texture(void *data)
          }
 
          /* Draw upscaled texture */
-         rgui_set_texture_frame(video_st, out_frame,
+         rgui_set_texture_frame(rgui, video_st, out_frame,
             false, VIDEO_SCALE_PACK(out_width, out_height), 1.0f);
       }
    }
@@ -9600,7 +9632,7 @@ upscale_failed:
    configuration_set_uint(settings,
          settings->uints.menu_rgui_internal_upscale_level,
          RGUI_UPSCALE_NONE);
-   rgui_set_texture_frame(video_st, rgui->frame_buf.data,
+   rgui_set_texture_frame(rgui, video_st, rgui->frame_buf.data,
          false, p_disp->framebuf_dims, 1.0f);
 }
 

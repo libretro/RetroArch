@@ -110,6 +110,9 @@ typedef struct gx_video
    video_viewport_t vp;
    void *framebuf[2];
    uint32_t *menu_data; /* FIXME: Should be const uint16_t*. */
+   unsigned menu_dims;
+   /* What menu_tex was last made for */
+   unsigned menu_tex_dims;
 #ifdef HAVE_OVERLAY
    struct gx_overlay_data *overlay;
 #endif
@@ -554,12 +557,20 @@ static void setup_video_mode(gx_video_t *gx)
          gx_modes_dims(gx_display_server_current_id()), true);
 }
 
+static void init_menu_texture(gx_video_t *gx, unsigned width,
+      unsigned height, unsigned g_filter)
+{
+   GX_InitTexObj(&menu_tex.obj, menu_tex.data, width, height,
+         GX_TF_RGB5A3, GX_CLAMP, GX_CLAMP, GX_FALSE);
+   GX_InitTexObjFilterMode(&menu_tex.obj, g_filter, g_filter);
+   gx->menu_tex_dims = VIDEO_SCALE_PACK(width, height);
+}
+
 static void init_texture(gx_video_t *gx, unsigned width, unsigned height,
       unsigned g_filter)
 {
    unsigned fb_width, fb_height;
    GXTexObj *fb_ptr   	   = (GXTexObj*)&g_tex.obj;
-   GXTexObj *menu_ptr 	   = (GXTexObj*)&menu_tex.obj;
    gfx_display_t *p_disp   = disp_get_ptr();
 
    if (!gx)
@@ -579,9 +590,7 @@ static void init_texture(gx_video_t *gx, unsigned width, unsigned height,
          : GX_TF_RGB565,
          GX_CLAMP, GX_CLAMP, GX_FALSE);
    GX_InitTexObjFilterMode(fb_ptr, g_filter, g_filter);
-   GX_InitTexObj(menu_ptr, menu_tex.data, fb_width, fb_height,
-         GX_TF_RGB5A3, GX_CLAMP, GX_CLAMP, GX_FALSE);
-   GX_InitTexObjFilterMode(menu_ptr, g_filter, g_filter);
+   init_menu_texture(gx, fb_width, fb_height, g_filter);
    GX_InvalidateTexAll();
 }
 
@@ -1093,7 +1102,10 @@ static void gx_set_texture_frame(void *data, const void *frame,
 {
    gx_video_t *gx = (gx_video_t*)data;
    if (gx)
+   {
       gx->menu_data = (uint32_t*)frame;
+      gx->menu_dims = dims;
+   }
 }
 
 static void gx_set_texture_enable(void *data, bool enable, bool full_screen)
@@ -1765,10 +1777,16 @@ static bool gx_frame(void *data, const void *frame,
 
    if (gx->menu_texture_enable && gx->menu_data)
    {
-      gfx_display_t *p_disp   = disp_get_ptr();
-      unsigned fb_width       = VIDEO_SCALE_W(p_disp->framebuf_dims);
-      unsigned fb_height      = VIDEO_SCALE_H(p_disp->framebuf_dims);
-      unsigned fb_pitch       = p_disp->framebuf_pitch;
+      /* As it was published: RGUI may be at another size already */
+      unsigned fb_width       = MIN(VIDEO_SCALE_W(gx->menu_dims),
+            GX_MENU_TEX_MAX_WIDTH)  & ~3u;
+      unsigned fb_height      = MIN(VIDEO_SCALE_H(gx->menu_dims),
+            GX_MENU_TEX_MAX_HEIGHT) & ~3u;
+      unsigned fb_pitch       = VIDEO_SCALE_W(gx->menu_dims) * 2;
+
+      if (gx->menu_tex_dims != VIDEO_SCALE_PACK(fb_width, fb_height))
+         init_menu_texture(gx, fb_width, fb_height,
+               video_smooth ? GX_LINEAR : GX_NEAR);
 
       convert_texture16(
             gx->menu_data,
