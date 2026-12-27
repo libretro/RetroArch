@@ -531,6 +531,12 @@ static void mcp_schema_rows(rjsonwriter_t *w, const struct cmd_rows *rows,
                "it ended.\"");
       MCP_RAW(w, "}");
    }
+   if (rows->error)
+   {
+      MCP_RAW(w, ",");
+      rjsonwriter_add_string(w, rows->error);
+      MCP_RAW(w, ":{\"type\":\"string\"}");
+   }
    /* the lines that are not rows, as mcp_structured answers them */
    for (tr = rows->trailers; tr && tr->word; tr++)
    {
@@ -1208,7 +1214,8 @@ static const char *mcp_record_fields(rjsonwriter_t *w,
       p += name_len + 1;
    for (col = rows->columns; col && col->name && p < end; col++, i++)
    {
-      const char *stop = end;
+      const char *stop  = end;
+      const char *field = col->name;
       if (col[1].name && nseps)
       {
          char sep = rows->seps[i < nseps ? i : nseps - 1];
@@ -1216,10 +1223,16 @@ static const char *mcp_record_fields(rjsonwriter_t *w,
          if (q)
             stop = q;
       }
+      if (     rows->error && !col[1].name && (size_t)(stop - p) > 3
+            && !strncmp(p, "-1 ", 3))
+      {
+         field = rows->error;
+         p    += 3;
+      }
       if (!first)
          MCP_RAW(w, ",");
       first = false;
-      rjsonwriter_add_string(w, col->name);
+      rjsonwriter_add_string(w, field);
       MCP_RAW(w, ":");
       rjsonwriter_add_string_len(w, p, (int)(stop - p));
       p = stop < end ? stop + 1 : end;

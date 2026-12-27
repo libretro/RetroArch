@@ -154,9 +154,10 @@ bytes in all: a line for each, in the order asked, each with its own
 the first range's, and `ranges` gives every one, the first too, as
 `{"address", "bytes"}` with `truncated` and `read` where cut short.
 Where nothing maps one of them its line says so, as a single range's
-does - `READ_CORE_MEMORY 20000 -1 no descriptor for address`, its
-`bytes` over MCP - and the others still answer. Where nothing maps any
-of them, the first one's line alone is the answer, and an error.
+does - `READ_CORE_MEMORY 20000 -1 no descriptor for address` - and the
+others still answer; over MCP it has `error` with the reason in place
+of `bytes`. Where nothing maps any of them, the first one's line alone
+is the answer, and an error.
 
 `READ_CORE_MEMORY 80000000 16|on` follows each range that was read with
 the region its first byte came from, `REGION 7e0000`, the start

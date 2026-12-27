@@ -659,6 +659,9 @@ struct cmd_rows
    /* The reply may carry a "PREVIOUS ..." line: how a queued STEPS no
     * reply has told of ended. */
    bool                      previous;
+   /* Set, for a record: the field given in place of the last column
+    * where that reads "-1 <why>". */
+   const char               *error;
 };
 
 /* A command with its own handler; @arg_desc names the argument, or
@@ -1329,8 +1332,7 @@ static const struct cmd_column cmd_cols_status[] = {
 static const struct cmd_rows cmd_rows_status    = { cmd_cols_status, NULL, 0, 1, " ," };
 static const struct cmd_column cmd_cols_read[] = {
    { "address", "Where the bytes were read, in hexadecimal." },
-   { "bytes", "The bytes, in hexadecimal, separated by spaces; -1 "
-      "and why where nothing maps it." },
+   { "bytes", "The bytes, in hexadecimal, separated by spaces." },
    { NULL }
 };
 static const struct cmd_trailer cmd_trailers_read[] = {
@@ -1340,7 +1342,7 @@ static const struct cmd_trailer cmd_trailers_read[] = {
    { "SPACE", NULL, "space", "Its address space.", false, true },
    { NULL }
 };
-static const struct cmd_rows cmd_rows_read      = { cmd_cols_read, cmd_trailers_read, 0, 0, " ", "ranges" };
+static const struct cmd_rows cmd_rows_read      = { cmd_cols_read, cmd_trailers_read, 0, 1, " ", "ranges", false, "error" };
 /* "DUMP_CORE_MEMORY 1000 /shots/ram.bin", then "WROTE 32" */
 static const struct cmd_column cmd_cols_dump[] = {
    { "address", "Where the bytes were read, in hexadecimal." },

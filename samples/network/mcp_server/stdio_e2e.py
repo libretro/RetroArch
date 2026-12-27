@@ -709,7 +709,8 @@ rs = sc.get('ranges') or [{}, {}, {}]
 check('a range nothing maps says so, and the rest answer: %s' % sc,
       not msg['result']['isError'] and len(rs) == 3
       and rs[0].get('bytes') == '00 01'
-      and rs[1].get('bytes', '').startswith('-1 ')
+      and 'bytes' not in rs[1]
+      and rs[1].get('error', '').startswith('no descriptor')
       and 'region' not in rs[1] and rs[2].get('bytes') == '10')
 msg, t, _ = call(2901, 'READ_CORE_MEMORY', {'address': '20000', 'bytes': 1,
                                              'more': '30000 1'})

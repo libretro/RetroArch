@@ -316,10 +316,10 @@ static bool act_readt(command_t *cmd, const char *arg)
    cmd->replier(cmd, READT_TEXT, sizeof(READT_TEXT) - 1);
    return true;
 }
-/* a read of several ranges, the second cut short */
+/* a read of several ranges, the second cut short, the last unmapped */
 #define READM_TEXT "READM 1000 AA 0F\nREGION 1000\n" \
                    "READM 101e 1E 1F\nTRUNCATED 2\nREGION 1010\nSPACE ram\n" \
-                   "READM 1010 10\n"
+                   "READM 1010 10\nREADM 20000 -1 no descriptor\n"
 static bool act_readm(command_t *cmd, const char *arg)
 {
    (void)arg;
@@ -1419,7 +1419,8 @@ int main(void)
                "{\"address\":\"101e\",\"bytes\":\"1E 1F\","
                "\"truncated\":true,\"read\":2,\"region\":\"1010\","
                "\"space\":\"ram\"},"
-               "{\"address\":\"1010\",\"bytes\":\"10\"}]}"));
+               "{\"address\":\"1010\",\"bytes\":\"10\"},"
+               "{\"address\":\"20000\",\"error\":\"no descriptor\"}]}"));
    lend_given = false;
    st = post(cmd, PORT_OPEN, NULL, call("READL", NULL), out, sizeof(out), NULL);
    check("a reply written in the room lent is answered whole",
