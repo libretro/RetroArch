@@ -34,38 +34,6 @@ static int file_decompressed_target_file(const char *name,
    return 0;
 }
 
-/* path_mkdir() for an extraction target, remembering the last
- * directory it confirmed so a run of members in the same directory
- * costs one probe instead of one per member. */
-static bool task_decompress_mkdir(decompress_state_t *dec, const char *dir)
-{
-   if (string_is_equal(dec->last_dir, dir))
-      return true;
-   if (!path_mkdir(dir))
-      return false;
-   strlcpy(dec->last_dir, dir, sizeof(dec->last_dir));
-   return true;
-}
-
-/* task_decompress_mkdir() for the folder of @path, cut off at its last
- * separator in place and put back, as path_basedir() would leave it */
-static bool task_decompress_mkdir_parent(decompress_state_t *dec,
-      char *path)
-{
-   static const char here[] = { '.', PATH_DEFAULT_SLASH_C(), '\0' };
-   bool ok;
-   char saved;
-   char *slash = find_last_slash(path);
-
-   if (!slash)
-      return task_decompress_mkdir(dec, here);
-   saved    = slash[1];
-   slash[1] = '\0';
-   ok       = task_decompress_mkdir(dec, path);
-   slash[1] = saved;
-   return ok;
-}
-
 /* Rejects archive member names that could escape the intended
  * extraction directory ("Zip Slip"). Returns true if the name is
  * safe to concatenate onto a target-directory prefix. */
@@ -106,6 +74,16 @@ static bool archive_name_is_safe(const char *name, size_t *len)
    return true;
 }
 
+/* The destination prefix is fixed for this task. Pack up to four
+ * confirmed parent suffixes in last_dir, newest last. Equal offsets
+ * represent the extraction root. */
+struct task_decompress_dirs
+{
+   size_t prefix_len;
+   unsigned offsets[5]; /* offsets[0] stays zero */
+   unsigned count;
+};
+
 /* The state is first so task->state remains a decompress_state_t.
  * The context and all request strings live until the last finder leaves. */
 struct task_decompress_storage
@@ -115,10 +93,57 @@ struct task_decompress_storage
    /* No further member callbacks run after the iterator finishes. */
    union
    {
-      size_t prefix_len;
+      struct task_decompress_dirs dirs;
       decompress_task_data_t result;
    } phase;
 };
+
+static bool task_decompress_mkdir_parent(struct task_decompress_storage *storage,
+      char *path)
+{
+   static const char here[] = { '.', PATH_DEFAULT_SLASH_C(), '\0' };
+   struct task_decompress_dirs *dirs = &storage->phase.dirs;
+   char *cache = storage->state.last_dir;
+   char *suffix = path + dirs->prefix_len;
+   char *slash = find_last_slash(path);
+   size_t len, used;
+   unsigned i;
+   bool ok;
+   char saved;
+
+   if (!slash)
+      return path_mkdir(here);
+   if (slash + 1 < suffix)
+      suffix = path; /* truncated destination prefix */
+   len = (size_t)(slash + 1 - suffix);
+   for (i = dirs->count; i; i--)
+   {
+      size_t start = dirs->offsets[i - 1];
+      if (dirs->offsets[i] - start == len
+            && !memcmp(cache + start, suffix, len))
+         return true;
+   }
+
+   saved    = slash[1];
+   slash[1] = '\0';
+   ok       = path_mkdir(path);
+   slash[1] = saved;
+   if (!ok)
+      return false;
+
+   /* A long suffix can use the whole existing buffer. A miss after
+    * filling it starts a new group without moving any older names. */
+   used = dirs->offsets[dirs->count];
+   if (dirs->count + 1 == ARRAY_SIZE(dirs->offsets)
+         || len > sizeof(storage->state.last_dir) - used)
+   {
+      dirs->count = 0;
+      used = 0;
+   }
+   memcpy(cache + used, suffix, len);
+   dirs->offsets[++dirs->count] = (unsigned)(used + len);
+   return true;
+}
 
 /* A single directory is stripped. A list keeps the matching path
  * intact so the selected trees remain separate. */
@@ -160,7 +185,7 @@ static int file_decompressed(const char *name, const char *valid_exts,
    decompress_manifest_t *m = (decompress_manifest_t*)userdata->cb_data;
    char *path = dec->archive.pending_path;
    bool truncated;
-   size_t prefix = storage->phase.prefix_len;
+   size_t prefix = storage->phase.dirs.prefix_len;
    size_t len;
    size_t _len;
 
@@ -181,25 +206,21 @@ static int file_decompressed(const char *name, const char *valid_exts,
    memcpy(path + prefix, name, len);
    path[prefix + len] = '\0';
 
-   /* Make directory */
-   if (task_decompress_mkdir_parent(dec, path))
-   {
-      /* The archive name itself may expire when this callback returns.
-       * Borrow its copy in pending_path unless the join truncated it. */
-      if (m && decompress_manifest_prepare(m, truncated ? name : path + prefix,
-               truncated ? 0 : len, path, size, crc32))
-         return 1;
+   /* A matching member already exists. Only prepare the parent on
+    * a miss. The manifest borrows pending_path through the decode. */
+   if (m && decompress_manifest_prepare(m, truncated ? name : path + prefix,
+            truncated ? 0 : len, path, size, crc32))
+      return 1;
 
-      /* A parked decode resumes on later ticks. */
-      if (file_archive_perform_mode_start(path, valid_exts,
+   if (     task_decompress_mkdir_parent(storage, path)
+         && file_archive_perform_mode_start(path, valid_exts,
                cdata, cmode, csize, size, crc32, userdata) != -1)
-      {
-         if (m && truncated)
-            decompress_manifest_begin(m, name, path, size, crc32);
-         return 1;
-      }
-      decompress_manifest_abort(m);
+   {
+      if (m && truncated)
+         decompress_manifest_begin(m, name, path, size, crc32);
+      return 1;
    }
+   decompress_manifest_abort(m);
 
    dec->callback_error = (char*)malloc(CALLBACK_ERROR_SIZE);
    if (dec->callback_error)
@@ -425,7 +446,7 @@ static retro_task_t *task_decompress_alloc(const char *source,
       dec->subdir = copies[2];
    else
       dec->target_file = copies[2];
-   storage->phase.prefix_len = fill_pathname_join_special(
+   storage->phase.dirs.prefix_len = fill_pathname_join_special(
          dec->archive.pending_path, dir, "", sizeof(dec->archive.pending_path));
    return task;
 }

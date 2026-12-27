@@ -111,6 +111,17 @@ int64_t __wrap_retro_vfs_file_write_impl(void *stream, const void *s,
    return __real_retro_vfs_file_write_impl(stream, s, len);
 }
 
+/* The fixture alternates between the root, a/ and b/c/. */
+static unsigned parent_calls;
+static bool fail_parent;
+
+bool __real_path_mkdir(const char *dir);
+bool __wrap_path_mkdir(const char *dir)
+{
+   parent_calls++;
+   return !fail_parent && __real_path_mkdir(dir);
+}
+
 /* With fail_mtime, a folder that has no mtimes (SMB, NFS, SAF) */
 static unsigned mtime_calls;
 static bool     fail_mtime;
@@ -753,6 +764,7 @@ static unsigned run_extract(retro_time_t step, const char *subdir,
 
    reset_writes();
    mtime_calls = 0;
+   parent_calls = 0;
 
    task_queue_init(false, NULL);
 
@@ -836,6 +848,17 @@ static void lane_skip(unsigned n_a)
    snprintf(mtmp, sizeof(mtmp), "%s.tmp", mpath);
    opt_in = true;
 
+   /* A manifest miss can lend the name before the parent is ready.
+    * Refusing that parent must abandon the loan before retirement. */
+   clear_outputs();
+   fail_parent = true;
+   full_run();
+   fail_parent = false;
+   CHECK(done && !done_ok && parent_calls == 1,
+         "skip_parent: a refused parent did not fail extraction");
+   CHECK(!member_writes && !manifest_lines(),
+         "skip_parent: a refused member was written or recorded");
+
    /* repeat: a second run writes nothing, bounded window or not */
    {
       int progress;
@@ -843,6 +866,8 @@ static void lane_skip(unsigned n_a)
       clear_outputs();
       full_run();
       progress = last_progress;
+      printf("[parents] first: %u calls\n", parent_calls);
+      CHECK(parent_calls == 3, "skip_repeat: expected one call per parent");
       CHECK(done_ok, "skip_repeat: the first run reported an error");
       CHECK(count_written() == n_members,
             "skip_repeat: the first run did not write every member");
@@ -854,6 +879,8 @@ static void lane_skip(unsigned n_a)
       checks = full_run();
       printf("[skip]    repeat: %u member writes, %u manifest writes,"
             " %u checks\n", member_writes, manifest_writes, checks);
+      printf("[parents] repeat: %u calls\n", parent_calls);
+      CHECK(parent_calls == 0, "skip_repeat: unchanged members checked parents");
       CHECK(done_ok, "skip_repeat: the second run reported an error");
       CHECK(member_writes == 0, "skip_repeat: the second run wrote members");
       CHECK(manifest_writes == 0,
@@ -870,6 +897,7 @@ static void lane_skip(unsigned n_a)
             "skip_repeat: an exhausted window stalled on skipped members");
       CHECK(member_writes == 0,
             "skip_repeat: the exhausted-window run wrote members");
+      CHECK(parent_calls == 0, "skip_repeat: parked repeat checked parents");
       CHECK(count_matching(false) == n_members,
             "skip_repeat: contents differ from the archive");
    }
