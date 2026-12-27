@@ -80,6 +80,9 @@ const camera_driver_t *camera_drivers[] = {
 #ifdef HAVE_FFMPEG_CAMERA
    &camera_ffmpeg,
 #endif
+#ifdef HAVE_DSHOW_CAMERA
+   &camera_dshow,
+#endif
    &camera_null,
    NULL,
 };

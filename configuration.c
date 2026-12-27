@@ -321,6 +321,7 @@ enum camera_driver_enum
    CAMERA_AVFOUNDATION,
    CAMERA_PIPEWIRE,
    CAMERA_FFMPEG,
+   CAMERA_DSHOW,
    CAMERA_NULL
 };
 
@@ -872,6 +873,8 @@ static const enum camera_driver_enum CAMERA_DEFAULT_DRIVER = CAMERA_PIPEWIRE;
 static const enum camera_driver_enum CAMERA_DEFAULT_DRIVER = CAMERA_FFMPEG;
 #elif defined(HAVE_AVF)
 static const enum camera_driver_enum CAMERA_DEFAULT_DRIVER = CAMERA_AVFOUNDATION;
+#elif defined(HAVE_DSHOW_CAMERA)
+static const enum camera_driver_enum CAMERA_DEFAULT_DRIVER = CAMERA_DSHOW;
 #else
 static const enum camera_driver_enum CAMERA_DEFAULT_DRIVER = CAMERA_NULL;
 #endif
@@ -1936,6 +1939,8 @@ const char *config_get_default_camera(void)
          return "avfoundation";
       case CAMERA_PIPEWIRE:
          return "pipewire";
+      case CAMERA_DSHOW:
+         return "dshow";
       case CAMERA_FFMPEG:
          return "ffmpeg";
       case CAMERA_NULL:

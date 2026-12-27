@@ -2794,6 +2794,15 @@ OBJ += $(LIBRETRO_COMM_DIR)/formats/bmp/rbmp_encode.o \
        $(LIBRETRO_COMM_DIR)/memmap/memmap.o \
        $(LIBRETRO_COMM_DIR)/formats/m3u/rm3u.o
 
+ifeq ($(OS), Win32)
+   ifeq ($(HAVE_CXX), 1)
+      DEFINES += -DHAVE_DSHOW_CAMERA
+      OBJ += camera/drivers/dshow.o
+      $(OBJDIR)/camera/drivers/dshow.o: CXXFLAGS += -fno-exceptions -fno-rtti
+      LIBS += -lstrmiids -lole32 -loleaut32 -luuid
+   endif
+endif
+
 # Video4Linux 2
 
 ifeq ($(HAVE_V4L2),1)
