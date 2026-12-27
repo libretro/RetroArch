@@ -321,7 +321,7 @@ commands sent by name answer as they always have. `DISK` is refused on
 a core with no disk control. A word
 the tool does not take is invalid params naming the ones it does; on
 the line interfaces it is `STATE ERROR one of
-save|load|checkpoint|rollback|rewind`, and so is
+save|load|checkpoint|rollback|checkpoints|forget|rewind`, and so is
 anything after a word that takes nothing. `REPLAY`'s slot or frame is its `number` parameter.
 
 `SAVE_FILES` and `LOAD_FILES` are not tools: the core writes its save
