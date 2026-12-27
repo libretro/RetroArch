@@ -13414,13 +13414,15 @@ static bool materialui_draw_media_button(void *driver, gfx_display_t *disp,
          ? GFX_SURFACE_HANDLE(mui->textures.browser_icons[MUI_MEDIA_CAPTIONS])
          : GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_SHADERS]));
    float fill[16], ink[16];
-   unsigned base = accent ? 0x69E1DD : 0x292929;
+   uint32_t custom = menu_media_fill(view->layout.style, false);
+   unsigned base = (view->layout.style & 7) ? custom & 0xffffff :
+         accent ? 0x69E1DD : 0x292929;
    unsigned active = accent ? 0xFFFFFF : 0x0D7373;
    if (!enabled)
       highlight = 0.0f;
    if (selected)
       base = enabled ? active : 0x374242;
-   hex32_to_rgba_normalized(base, fill, 1.0f);
+   hex32_to_rgba_normalized(base, fill, selected ? 1.0f : (custom >> 24)/255.0f);
    if (highlight > 0.0f && !selected)
    {
       unsigned i;
@@ -13442,6 +13444,7 @@ static bool materialui_draw_media_button(void *driver, gfx_display_t *disp,
    materialui_draw_indicator(mui, disp, userdata, dims,
          button->x + inset, button->y + inset,
          button->w - 2*inset, button->h - 2*inset,
+         (view->layout.style & 0xf00) ? MAX(0, menu_media_radius(view->layout.style, button) - inset) :
          (size - 2*inset) * MUI_CORNER / MUI_MASK_SIZE, fill);
    if (!accent)
    {

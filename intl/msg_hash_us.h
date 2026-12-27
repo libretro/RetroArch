@@ -29852,6 +29852,142 @@ MSG_HASH(
    "Edit Media Controls"
    )
 MSG_HASH(
+   MSG_MEDIA_LAYOUT_PLAY,
+   "Play / Pause"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_STOP,
+   "Stop / DVD"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_SEEK,
+   "Seek Bar"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_TIME,
+   "Time"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_QUEUE,
+   "Queue Position"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_WIDTH,
+   "Width"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_HEIGHT,
+   "Height"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_HORIZONTAL,
+   "Horizontal"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_VERTICAL,
+   "Vertical"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_MOVE_AS_GROUP,
+   "Move as Group"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_SNAP_TO_GRID,
+   "Snap to Grid"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_BUTTON_COLOR,
+   "Button Color"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_BUTTON_OPACITY,
+   "Button Opacity"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_CORNER_RADIUS,
+   "Corner Radius"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_PANEL_OPACITY,
+   "Panel Opacity"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_RESET_ELEMENT,
+   "Reset Element"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_DEFAULT,
+   "Default"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_BLUE,
+   "Blue"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_TEAL,
+   "Teal"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_PURPLE,
+   "Purple"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_RED,
+   "Red"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_ORANGE,
+   "Orange"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_SLATE,
+   "Slate"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_BLACK,
+   "Black"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_ADD,
+   "+ Add"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_REMOVE,
+   "- Remove"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_BACK,
+   "Back to Preview"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_GROUPED,
+   "Grouped"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_SINGLE,
+   "Independent"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_RESTORE,
+   "Restore"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_AUTO,
+   "Automatic"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_EDIT,
+   "Edit Layout"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_SHOW,
+   "Show Panel"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_DRAG,
+   "Drag Controls / Hide Panel"
+   )
+MSG_HASH(
    MSG_MEDIA_CONTROL_SIZE,
    "Control Size"
    )

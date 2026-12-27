@@ -301,8 +301,10 @@ static bool widget_placement_draw(void *ctx, unsigned dims,
          msg_hash_to_str(MSG_OVERLAY_EDIT_TRACE_CANCEL), 0xffffffff);
    if (draft & MEDIA_PLACEMENT_BIT)
    {
+      int edit = retro_atomic_load_acquire_int(&media_edit_view);
       media_placement_draw(ctx, dims, rect, label, draft);
-      name = MSG_EDIT_MEDIA_CONTROLS;
+      name = (edit & MEDIA_EDIT_CLEAR) ? MSG_MEDIA_LAYOUT_SHOW :
+            (edit & MEDIA_EDIT_ACTIVE) ? MSG_MEDIA_LAYOUT_DRAG : MSG_EDIT_MEDIA_CONTROLS;
    }
    else
    {

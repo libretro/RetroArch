@@ -127,6 +127,7 @@ bool menu_media_open_dvd_file(gfx_thumbnail_t *primary,
 typedef struct menu_media_queue menu_media_queue_t;
 menu_media_queue_t *menu_media_queue_new(struct menu_state *menu_st);
 void menu_media_queue_free(menu_media_queue_t *queue);
+void menu_media_queue_position(const menu_media_queue_t *queue, unsigned *position, unsigned *count);
 unsigned menu_media_queue_directions(const menu_media_queue_t *queue);
 bool menu_media_queue_step(menu_media_queue_t *queue,
       struct menu_state *menu_st, int direction);

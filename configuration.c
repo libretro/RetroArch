@@ -137,7 +137,7 @@ static bool config_hdr_displays_held;
  * sizeof(struct)/sizeof(placeholder) over-estimate. */
 #define SETTINGS_BOOL_COUNT_MAX   512
 #define SETTINGS_INT_COUNT_MAX     64
-#define SETTINGS_UINT_COUNT_MAX   320
+#define SETTINGS_UINT_COUNT_MAX   336
 #define SETTINGS_FLOAT_COUNT_MAX  128
 #define SETTINGS_SIZE_COUNT_MAX     8
 /* (three a user: the reserved device, and the keyboard and the mouse
@@ -4672,6 +4672,20 @@ static struct config_uint_setting *populate_settings_uint_into(
    if (!tmp)
       return NULL;
 
+   SETTING_UINT("media_control_play_layout", &settings->uints.media_control_layout[0], true, 0, false);
+   SETTING_UINT("media_control_rewind_layout", &settings->uints.media_control_layout[1], true, 0, false);
+   SETTING_UINT("media_control_forward_layout", &settings->uints.media_control_layout[2], true, 0, false);
+   SETTING_UINT("media_control_stop_layout", &settings->uints.media_control_layout[3], true, 0, false);
+   SETTING_UINT("media_control_previous_layout", &settings->uints.media_control_layout[4], true, 0, false);
+   SETTING_UINT("media_control_next_layout", &settings->uints.media_control_layout[5], true, 0, false);
+   SETTING_UINT("media_control_settings_layout", &settings->uints.media_control_layout[6], true, 0, false);
+   SETTING_UINT("media_control_audio_layout", &settings->uints.media_control_layout[7], true, 0, false);
+   SETTING_UINT("media_control_subtitles_layout", &settings->uints.media_control_layout[8], true, 0, false);
+   SETTING_UINT("media_control_shaders_layout", &settings->uints.media_control_layout[9], true, 0, false);
+   SETTING_UINT("media_control_timeline_layout", &settings->uints.media_control_layout[10], true, 0, false);
+   SETTING_UINT("media_control_clock_layout", &settings->uints.media_control_layout[11], true, 0, false);
+   SETTING_UINT("media_control_track_layout", &settings->uints.media_control_layout[12], true, 0, false);
+   SETTING_UINT("media_control_style", &settings->uints.media_control_style, true, 0, false);
 #ifdef HAVE_NFSCLIENT
    SETTING_UINT("nfs_timeout",                   &settings->uints.nfs_timeout, true, DEFAULT_NFS_TIMEOUT, false);
    SETTING_UINT("nfs_num_contexts",              &settings->uints.nfs_num_contexts, true, DEFAULT_NFS_NUM_CONTEXTS, false);

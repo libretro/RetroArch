@@ -39,6 +39,7 @@ LDFLAGS += -fsanitize=$(SANITIZER)
 endif
 LDFLAGS += -lm
 all: $(TARGET)
+$(TARGET): ../../../menu/menu_media_placement.inc ../../../menu/menu_media_arrange.inc
 $(TARGET): $(SOURCES) ../../../gfx/gfx_media_controls.h \
            $(LRC)/formats/subtitle/rsubtitle_ass_internal.h \
            $(LRC)/formats/subtitle/rsubtitle_ass_workspace.h \

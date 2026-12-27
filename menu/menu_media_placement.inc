@@ -93,12 +93,14 @@ static int media_row_height(int w, int h)
 static int media_settings_y(const gfx_media_layout_t *layout, int h, int row, bool ready)
 {
    int y = (overlay_canvas_bar(h) + h - 5*row) / 2;
-   if (!ready)
+   if (!ready || layout->panel.h + overlay_canvas_bar(h) + 6*row > h-layout->panel.x)
       return MAX(overlay_canvas_bar(h), y);
    if (layout->top)
       return MAX(y, layout->panel.y + layout->panel.h + row/2);
    return MIN(y, layout->panel.y - 5*row - row/2);
 }
+
+static void media_edit_target(gfx_media_target_t *target);
 
 static bool media_demo_update(int w, int h, int scale, int seek, int timeout, bool top, int64_t now)
 {
@@ -114,8 +116,10 @@ static bool media_demo_update(int w, int h, int scale, int seek, int timeout, bo
       target.settings = media_demo_options;
    }
    target.controls_top = top;
+   media_edit_target(&target);
    gfx_media_controls_configure(&media_demo, seek, timeout);
-   if (media_demo.layout.top != top || media_demo.pan_width != w || media_demo.pan_height != h
+   if (memcmp(target.placement, media_demo.target.placement, sizeof(target.placement)) ||
+         media_demo.layout.top != top || media_demo.pan_width != w || media_demo.pan_height != h
          || media_demo.scale_percent != (unsigned)scale)
    {
       media_demo.scale_percent = scale;
@@ -127,9 +131,10 @@ static bool media_demo_update(int w, int h, int scale, int seek, int timeout, bo
       media_demo_state(NULL, now, &media_demo.playback);
       gfx_media_controls_visibility(&media_demo, now);
    }
-   return media_demo.layout.panel.h + overlay_canvas_bar(h) + 6*media_row_height(w,h)
-         <= h - media_demo.layout.panel.x;
+   return media_demo.layout.unit > 0;
 }
+
+#include "menu_media_arrange.inc"
 
 int menu_media_placement_open(const char *path, const char *label,
       unsigned type, size_t idx, size_t entry_idx)
@@ -139,6 +144,7 @@ int menu_media_placement_open(const char *path, const char *label,
    unsigned seek = s->uints.media_player_seek_seconds;
    unsigned timeout = s->uints.media_player_controls_timeout;
    gfx_media_controls_reset(&media_demo);
+   media_edit_open(s);
    demo_position = MEDIA_DEMO_DURATION_US / 2;
    demo_track = 0;
    demo_paused = true;
@@ -160,6 +166,15 @@ static void media_placement_input(enum menu_action action, int w, int h,
    bool top = MEDIA_TOP(draft);
    bool ready = media_demo_update(w, h, scale, seek, timeout, top, now);
    int first = media_settings_y(&media_demo.layout, h, row, ready);
+   if (media_edit_input(&action, w, h, down, pos, first, row, &focus, ready))
+   {
+      media_demo.visible = true;
+      media_demo_publish();
+      retro_atomic_store_release_int(&widget_anchor, MEDIA_DRAFT(scale, seek, timeout, focus, top));
+      return;
+   }
+   if (ready && (retro_atomic_load_acquire_int(&media_edit_view) & MEDIA_EDIT_CLEAR))
+      first = h;
    if (action != MENU_ACTION_NOOP)
    {
       media_demo.visible = true;
@@ -200,8 +215,8 @@ static void media_placement_input(enum menu_action action, int w, int h,
          media_demo.last_activity = now;
       }
       if (ready && (media_demo.held ||
-            (!widget_latched && y >= media_demo.layout.panel.y
-             && y < media_demo.layout.panel.y + media_demo.layout.panel.h)))
+            (!widget_latched && y >= bar &&
+             !(y >= first && y < first+5*row && x >= w/2-4*row && x < w/2+4*row))))
       {
          widget_latched = true;
          media_demo.row_focus = false;
@@ -249,6 +264,7 @@ static void media_placement_input(enum menu_action action, int w, int h,
    }
    if (action == MENU_ACTION_START || (action == MENU_ACTION_OK && focus == 4))
    {
+      media_edit_reset();
       scale = 100;
       seek = 5;
       timeout = 3;
@@ -258,6 +274,8 @@ static void media_placement_input(enum menu_action action, int w, int h,
    else if (action == MENU_ACTION_OK || action == MENU_ACTION_CANCEL)
    {
       settings_t *s = config_get_ptr();
+      if (action == MENU_ACTION_OK)
+         media_edit_apply(s);
       if (action == MENU_ACTION_OK && (s->uints.media_player_controls_scale != (unsigned)scale
             || s->uints.media_player_seek_seconds != (unsigned)seek
             || s->uints.media_player_controls_timeout != (unsigned)timeout
@@ -302,37 +320,19 @@ static void media_placement_draw(void *ctx, unsigned dims,
 {
    static const enum msg_hash_enums names[] = {
       MSG_MEDIA_CONTROL_SIZE, MSG_MEDIA_SEEK_STEP, MSG_MEDIA_HIDE_DELAY, MSG_RESET };
-   static const enum menu_media_icon icons[] = {
-      MEDIA_ICON_PLAY, MEDIA_ICON_BACK, MEDIA_ICON_FORWARD, MEDIA_ICON_STOP,
-      MEDIA_ICON_PREVIOUS, MEDIA_ICON_NEXT, MEDIA_ICON_SETTINGS };
-   /* Render-thread only. Regenerate masks only when the glyph size changes. */
-   static uint32_t masks[7][24];
-   static int cached, last_scale;
-   static bool cached_paused;
-   static unsigned last_dims;
-   static gfx_media_layout_t layout;
+   gfx_media_layout_t layout;
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
-   int bar = overlay_canvas_bar(h), row = media_row_height(w, h);
+   int row = media_row_height(w, h);
    bool top = MEDIA_TOP(draft);
-   int first;
-   bool ready;
-   int i, side, n;
+   int i, first;
    int view = retro_atomic_load_acquire_int(&media_demo_view);
-   unsigned ticks = view & 65535;
-   unsigned seconds = ticks / MEDIA_DEMO_TICKS_PER_SECOND;
-   bool paused = (view & (1 << 18)) != 0;
-   char clock_text[32];
-   gfx_media_rect_t *r;
-   if (last_dims != dims || last_scale != MEDIA_SCALE(draft) || layout.top != top)
-   {
-      if (gfx_media_preview_layout(&layout, w, h, MEDIA_SCALE(draft), top))
-      {
-         last_dims = dims;
-         last_scale = MEDIA_SCALE(draft);
-      }
-   }
-   ready = last_dims == dims && layout.panel.h + bar + 6*row <= h - layout.panel.x;
+   bool ready = gfx_media_preview_layout(&layout, w, h, MEDIA_SCALE(draft), top);
+   int edit = retro_atomic_load_acquire_int(&media_edit_view);
    first = media_settings_y(&layout, h, row, ready);
+   if (ready)
+      media_edit_draw(ctx, dims, rect, label, draft, view, &layout, edit);
+   if (ready && (edit & (MEDIA_EDIT_DRAG | MEDIA_EDIT_CLEAR)))
+      return;
    for (i = 0; i < 5; i++)
    {
       char text[128];
@@ -344,7 +344,23 @@ static void media_placement_draw(void *ctx, unsigned dims,
             : names[i == 4 ? 3 : i]);
       rect(ctx, dims, w/2-4*row, y, 8*row, row,
             i == MEDIA_ROW(draft) ? 0xff48d8cc : 0xff354f61);
-      if (i == 3)
+      if (edit & MEDIA_EDIT_ACTIVE)
+      {
+         media_edit_label(text, sizeof(text), i, edit);
+         name = text;
+         if (i < 3)
+         {
+            label(ctx, dims, w/2-3*row, y+row/2, row/2, "<", ink);
+            label(ctx, dims, w/2+3*row, y+row/2, row/2, ">", ink);
+         }
+      }
+      else if (i == 4 && ready)
+      {
+         label(ctx, dims, w/2-2*row, y+row/2, row/3, msg_hash_to_str(MSG_MEDIA_LAYOUT_EDIT), ink);
+         label(ctx, dims, w/2+2*row, y+row/2, row/3, name, ink);
+         continue;
+      }
+      else if (i == 3)
       {
          label(ctx, dims, w/2-3*row, y+row/2, row/2, "<", ink);
          label(ctx, dims, w/2+3*row, y+row/2, row/2, ">", ink);
@@ -362,83 +378,5 @@ static void media_placement_draw(void *ctx, unsigned dims,
          label(ctx, dims, w/2+3*row, y+row/2, row/2, "+", ink);
       }
       label(ctx, dims, w/2, y+row/2, row/3, name, ink);
-   }
-   if (!ready)
-      return;
-   if (view & MEDIA_DEMO_HIDDEN)
-   {
-      int mid = layout.panel.y + layout.panel.h/2;
-      label(ctx, dims, w/2, mid, MIN(row/3, layout.unit),
-            msg_hash_to_str(MSG_MEDIA_SHOW_CONTROLS), 0xff48d8cc);
-      return;
-   }
-   r = &layout.panel;
-   rect(ctx, dims, r->x, r->y, r->w, r->h, 0xff060f14);
-   snprintf(clock_text, sizeof(clock_text), "%d/3    %02u:%02u / %02d:00",
-         1+((view >> 16) & 3), seconds/60, seconds%60, MEDIA_DEMO_MINUTES);
-   label(ctx, dims, w/2, r->y + layout.unit/2, MIN(w/14, layout.unit/2), clock_text, 0xffffffff);
-   r = &layout.timeline;
-   rect(ctx, dims, r->x, r->y, r->w, r->h, 0xff354f61);
-   if (ticks)
-      rect(ctx, dims, r->x, r->y, MAX(1u, r->w*ticks/MEDIA_DEMO_TICKS), r->h, 0xff48d8cc);
-   side = MIN(layout.buttons[0].w, layout.unit)*3/4;
-   n = MIN(side, 24);
-   if (n <= 0)
-      return;
-   if (cached != n || cached_paused != paused)
-   {
-      menu_media_icon_rows(paused ? MEDIA_ICON_PLAY : MEDIA_ICON_PAUSE, n, masks[0]);
-      cached_paused = paused;
-      if (cached != n)
-         for (i = 1; i < 7; i++)
-            menu_media_icon_rows(icons[i], n, masks[i]);
-      cached = n;
-   }
-   for (i = 0; i < 7; i++)
-   {
-      int y, end, left;
-      r = &layout.buttons[i];
-      rect(ctx, dims, r->x, r->y, r->w, r->h,
-            (view >> 19) == i+1 ? 0xff087972 : 0xff354f61);
-      left = r->x + (r->w-side)/2;
-      if (i == 1 || i == 2)
-      {
-         int seek = MEDIA_SEEK(draft);
-         int digits = seek >= 100 ? 3 : seek >= 10 ? 2 : 1;
-         int size = MAX(1, MIN(side*3/4, r->w/(digits+1)));
-         int gap = MAX(1, side/8);
-         int space = size*digits + gap;
-         char text[8];
-         if (side + space > r->w)
-         {
-            /* As in playback, use a signed label on narrow buttons. */
-            snprintf(text, sizeof(text), "%+d", i == 1 ? -seek : seek);
-            label(ctx, dims, r->x+r->w/2, r->y+r->h/2, size, text, 0xffffffff);
-            continue;
-         }
-         snprintf(text, sizeof(text), "%d", seek);
-         left += i == 1 ? -space/2 : space/2;
-         label(ctx, dims, i == 1 ? left+side+gap+size*digits/2
-               : left-gap-size*digits/2, r->y+r->h/2, size, text, 0xffffffff);
-      }
-      /* Coalesce equal scanlines before submitting rectangles. */
-      for (y = 0; y < n; y = end)
-      {
-         uint32_t bits = masks[i][y];
-         int x = 0;
-         end = y + 1;
-         while (end < n && masks[i][end] == bits)
-            end++;
-         while (bits)
-         {
-            int start;
-            while (!(bits & 1)) { bits >>= 1; x++; }
-            start = x;
-            while (bits & 1) { bits >>= 1; x++; }
-            rect(ctx, dims, left + start*side/n,
-                  r->y + (r->h-side)/2 + y*side/n,
-                  x*side/n - start*side/n, end*side/n - y*side/n, 0xffffffff);
-         }
-      }
    }
 }

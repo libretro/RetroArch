@@ -1768,6 +1768,22 @@ static void audio_toolbar(bool shaders)
       CHECK(controls.layout.top && controls.layout.panel.y == 40);
       CHECK(!memcmp(preview.buttons, controls.layout.buttons, 7 * sizeof(preview.buttons[0])));
       CHECK(controls.layout.timeline.y == preview.timeline.y);
+      target.placement[MEDIA_SLOT_PLAY] = (20u << 24) | (10u << 18) | 511u;
+      target.placement[MEDIA_SLOT_BACK] = MEDIA_SLOT_HIDDEN;
+      target.placement[MEDIA_SLOT_TIMELINE] = (20u << 24) | (10u << 18) | (511u << 9);
+      CHECK(gfx_media_controls_update(&controls, &target, 640, 480, 1));
+      CHECK(controls.layout.buttons[0].x + controls.layout.buttons[0].w == 640);
+      CHECK(!controls.layout.buttons[1].w && !controls.layout.buttons[1].h);
+      CHECK(controls.layout.timeline.y + controls.layout.timeline.h == 480);
+      gfx_media_controls_pointer(&controls, 639, 10, false, true, 1);
+      CHECK(controls.hover == 0);
+      player.state.duration_us = 60000000;
+      CHECK(gfx_media_controls_update(&controls, &target, 640, 480, 1));
+      gfx_media_controls_pointer(&controls, 10, 479, true, true, 1);
+      player.state.duration_us = 0;
+      CHECK(controls.dragging);
+      gfx_media_controls_cancel_pointer(&controls);
+      memset(target.placement, 0, sizeof(target.placement));
       target.controls_top = false;
       controls.scale_percent = 100;
    }
@@ -3130,8 +3146,77 @@ static void short_movie_time(void)
    CHECK(!strcmp(text, "0:00:00"));
 }
 
+/* Drive the actual widget canvas with pointer edges, including release
+ * at (0,0), as reported by some touchscreens. */
+static bool widget_latched, settings_redraw;
+static struct { bool closing; } color_grid;
+static retro_atomic_int_t widget_anchor;
+static int overlay_canvas_bar(int h) { return MAX(18, h / 12); }
+#include "../../../menu/menu_media_placement.inc"
+
+static void edit_pointer(int x, int y, bool down)
+{
+   int draft = retro_atomic_load_acquire_int(&widget_anchor);
+   media_placement_input(MENU_ACTION_NOOP, 640, 480, down,
+         VIDEO_POS_PACK(x,y), draft, 1234, false);
+}
+
+static void edit_rect(void *ctx, unsigned dims, int x, int y,
+      unsigned w, unsigned h, uint32_t color)
+{
+   CHECK(x >= 0 && y >= 0 && x + w <= 640 && y + h <= 480);
+}
+
+static void edit_label(void *ctx, unsigned dims, int x, int y,
+      int size, const char *text, uint32_t color)
+{
+   CHECK(text && x >= 0 && x < 640 && y >= 0 && y < 480);
+}
+
+static void edit_layout(void)
+{
+   int pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      gfx_media_rect_t play;
+      int first;
+      menu_media_placement_open(NULL, NULL, 0, 0, 0);
+      edit_pointer(0, 0, false);
+      first = media_settings_y(&media_demo.layout, 480, 32, true);
+      play = media_demo.layout.buttons[0];
+      edit_pointer(250, first+144, true);
+      edit_pointer(0, 0, false);
+      CHECK(retro_atomic_load_acquire_int(&media_edit_view) & MEDIA_EDIT_ACTIVE);
+      edit_pointer(play.x+5, play.y+5, true);
+      edit_pointer(45, 80, true);
+      edit_pointer(0, 0, false);
+      CHECK(media_edit_get(0) && !test_settings.uints.media_control_layout[0]);
+      edit_pointer(420, first+80, true);
+      edit_pointer(0, 0, false);
+      CHECK(media_demo.layout.buttons[0].w > play.w);
+      play = media_demo.layout.buttons[0];
+      edit_pointer(play.x+play.w-1, play.y+play.h-1, true);
+      edit_pointer(play.x+play.w+20, play.y+play.h+10, true);
+      edit_pointer(0, 0, false);
+      CHECK(media_demo.layout.buttons[0].w > play.w && media_demo.layout.buttons[0].h > play.h);
+      edit_pointer(320, first+112, true);
+      edit_pointer(0, 0, false);
+      CHECK(!media_demo.layout.buttons[0].w);
+      edit_pointer(320, first+112, true);
+      edit_pointer(0, 0, false);
+      CHECK(media_demo.layout.buttons[0].w > play.w);
+      media_placement_draw(NULL, VIDEO_SCALE_PACK(640,480), edit_rect,
+            edit_label, retro_atomic_load_acquire_int(&widget_anchor));
+      edit_pointer(pass ? 610 : 10, 15, true);
+      CHECK(!retro_atomic_load_acquire_int(&widget_anchor));
+      CHECK(!!test_settings.uints.media_control_layout[0] == !!pass);
+   }
+   memset(&test_settings, 0, sizeof(test_settings));
+}
+
 int main(void)
 {
+   edit_layout();
    short_movie_time();
    statusbars();
    still_thumbnail_navigation();

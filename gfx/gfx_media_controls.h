@@ -10,9 +10,21 @@ struct gfx_anim_preview;
 struct gfx_anim_preview_audio_track;
 
 typedef struct gfx_media_rect { int x, y, w, h; } gfx_media_rect_t;
+/* Stable slots independent of the playback provider's optional actions. */
+enum gfx_media_slot
+{
+   MEDIA_SLOT_PLAY, MEDIA_SLOT_BACK, MEDIA_SLOT_FORWARD, MEDIA_SLOT_STOP,
+   MEDIA_SLOT_PREVIOUS, MEDIA_SLOT_NEXT, MEDIA_SLOT_SETTINGS,
+   MEDIA_SLOT_AUDIO, MEDIA_SLOT_CC, MEDIA_SLOT_SHADER,
+   MEDIA_SLOT_TIMELINE, MEDIA_SLOT_CLOCK, MEDIA_SLOT_TRACK, MEDIA_SLOT_COUNT
+};
+#define MEDIA_SLOT_HIDDEN (1u << 30)
 typedef struct gfx_media_layout
 {
    gfx_media_rect_t panel, timeline, buttons[10];
+   gfx_media_rect_t clock, track;
+   unsigned style;
+   bool custom;
    int unit;
    unsigned button_count;
    bool top;
@@ -56,6 +68,8 @@ typedef struct gfx_media_target
    unsigned directions;
    bool subtitle_tracks;
    bool docked, compact_captions, controls_top;
+   unsigned placement[MEDIA_SLOT_COUNT], style;
+   unsigned queue_position, queue_count;
    bool (*dvd_command)(void *user, unsigned buttons);
 } gfx_media_target_t;
 
@@ -91,6 +105,7 @@ typedef struct gfx_media_view
    unsigned focus;
    unsigned seek_seconds;
    unsigned directions;
+   unsigned queue_position, queue_count;
    unsigned audio_track_number;
    int hover;
    bool visible, row_focus, dragging, subtitle_tracks, button_pressed;
@@ -145,6 +160,7 @@ void gfx_media_controls_cancel(gfx_media_controls_t *c);
 /* Discard a pending release without changing gamepad focus. */
 void gfx_media_controls_cancel_pointer(gfx_media_controls_t *c);
 /* Supply a zero-initialized or previously used layout. */
+void gfx_media_place(gfx_media_rect_t *rect, unsigned value, int width, int height);
 bool gfx_media_preview_layout(gfx_media_layout_t *layout, unsigned width,
       unsigned height, unsigned scale, bool top);
 /* Reevaluate idle visibility without rebuilding the layout. */

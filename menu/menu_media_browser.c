@@ -205,6 +205,13 @@ failed:
    return NULL;
 }
 
+void menu_media_queue_position(const menu_media_queue_t *queue,
+      unsigned *position, unsigned *count)
+{
+   *position = queue ? (unsigned)queue->position + 1 : 0;
+   *count = queue ? (unsigned)queue->count : 0;
+}
+
 unsigned menu_media_queue_directions(const menu_media_queue_t *queue)
 {
    if (!queue)

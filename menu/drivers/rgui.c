@@ -6795,7 +6795,7 @@ static bool rgui_media_icon(rgui_t *rgui, unsigned dims, unsigned index,
    int left = button->x + (button->w-size)/2;
    int top = button->y + (button->h-size)/2;
    int y;
-   if (icon == MEDIA_ICON_COUNT || size < 12)
+   if (icon == MEDIA_ICON_COUNT || size < 12 || size < (int)rgui->font_height_stride)
       return false;
    if (icon == MEDIA_ICON_BACK || icon == MEDIA_ICON_FORWARD || icon == MEDIA_ICON_AUDIO)
    {
@@ -6871,8 +6871,10 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
    rgui_media_subtitle_draw(rgui, dims);
    if (!view->visible || !view->layout.unit) return;
    bar = view->layout.panel;
-   rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims, bar.x, bar.y, bar.w, bar.h,
-         rgui->colors.shadow_color);
+   if ((menu_media_fill(view->layout.style, true) >> 24) != 0)
+      rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims, bar.x, bar.y, bar.w, bar.h,
+            (view->layout.style & 0xf000) ? argb32_to_pixel_platform_format(menu_media_fill(view->layout.style, true)) :
+            rgui->colors.shadow_color);
    bar = view->layout.timeline;
    if (!view->image)
       rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims, bar.x, bar.y, bar.w, bar.h,
@@ -6899,12 +6901,22 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
       snprintf(caption, sizeof(caption), "%s / %s | A%u %s", elapsed, duration,
             view->audio_track_number, view->audio_language);
    limit = rgui->font_width_stride
-      ? (width - view->layout.timeline.x - 2) / rgui->font_width_stride : 0;
+      ? view->layout.clock.w / rgui->font_width_stride : 0;
    if (limit < sizeof(caption)) caption[limit] = '\0';
-   if (!view->image)
-      rgui_blit_line(rgui, view->layout.timeline.x,
-            view->layout.panel.y + 1, caption, rgui->colors.normal_color,
+   if (!view->image && view->layout.clock.w &&
+         view->layout.clock.y + 1 + rgui->font_height_stride <= VIDEO_SCALE_H(dims))
+      rgui_blit_line(rgui, view->layout.clock.x,
+            view->layout.clock.y + 1, caption, rgui->colors.normal_color,
             rgui->colors.shadow_color);
+   if (!view->image && view->layout.track.w && view->queue_count &&
+         view->layout.track.y + 1 + rgui->font_height_stride <= VIDEO_SCALE_H(dims))
+   {
+      snprintf(caption, sizeof(caption), "%u/%u", view->queue_position, view->queue_count);
+      limit = view->layout.track.w / MAX(1, rgui->font_width_stride);
+      if (limit < sizeof(caption)) caption[limit] = '\0';
+      rgui_blit_line(rgui, view->layout.track.x, view->layout.track.y + 1,
+            caption, rgui->colors.normal_color, rgui->colors.shadow_color);
+   }
    labels[0] = view->playback.paused ? ">" : "||";
    snprintf(seek_back, sizeof(seek_back), "-%u", view->seek_seconds);
    snprintf(seek_forward, sizeof(seek_forward), "+%u", view->seek_seconds);
@@ -6954,6 +6966,8 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
       uint16_t ink = active ? rgui->colors.bg_dark_color :
             enabled ? rgui->colors.normal_color : rgui->colors.disabled_color;
       int x, y;
+      if (!button->w)
+         continue;
       /* Cut to the button, in characters, not bytes */
       strlcpy(label, labels[i], sizeof(label));
       if (utf8len(label) > columns)
@@ -6961,23 +6975,39 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
       x = button->x + (button->w
             - (int)(utf8len(label) * rgui->font_width_stride)) / 2;
       y = button->y + (button->h - (int)VIDEO_SCALE_H(rgui->font_dims)) / 2;
-      rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims, button->x, button->y,
+      if (!focused && !active && (view->layout.style & 0xfff))
+      {
+         uint32_t bg = menu_media_fill(view->layout.style, false);
+         int radius = menu_media_radius(view->layout.style, button);
+         int j;
+         for (j = 0; (bg >> 24) && j < button->h; j++)
+         {
+            int edge = MIN(j, button->h-1-j);
+            int dx = edge < radius ? menu_media_inset(radius, edge) : 0;
+            rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
+                  button->x+dx, button->y+j, button->w-2*dx, 1, argb32_to_pixel_platform_format(bg));
+         }
+      }
+      else
+         rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims, button->x, button->y,
             button->w, button->h, active ? (focused ? rgui->colors.normal_color :
                rgui->colors.hover_color) : focused ? rgui->colors.border_light_color
                : rgui->colors.bg_dark_color);
       if (rgui_media_icon(rgui,dims,i,icon,labels[i],ink))
          continue;
-      rgui_blit_line(rgui, x, y, label, ink, active ? 0 : rgui->colors.shadow_color);
+      if (x >= 0 && y >= 0 && y + rgui->font_height_stride <= VIDEO_SCALE_H(dims)
+            && x + utf8len(label)*rgui->font_width_stride <= width)
+         rgui_blit_line(rgui, x, y, label, ink, active ? 0 : rgui->colors.shadow_color);
    }
    if (view->subtitle_tracks)
    {
       char track[160];
       size_t columns = rgui->font_width_stride
-         ? view->layout.timeline.w / rgui->font_width_stride : 0;
+         ? view->layout.panel.w / rgui->font_width_stride : 0;
       menu_media_controls_subtitle_caption(&rgui->media.subtitle_view, track, sizeof(track));
       if (utf8len(track) > columns)
          *(char*)utf8skip(track, columns) = '\0';
-      rgui_blit_line(rgui, view->layout.timeline.x,
+      rgui_blit_line(rgui, view->layout.panel.x,
             view->layout.panel.y + 3 * view->layout.unit + view->layout.unit / 2,
             track, rgui->colors.normal_color, rgui->colors.shadow_color);
    }
@@ -7213,7 +7243,11 @@ static void rgui_grid_label(void *ctx, unsigned dims, int x, int y, int height,
 {
    rgui_t *rgui = (rgui_t*)ctx;
    uint16_t color = argb32_to_pixel_platform_format(argb);
-   if (height >= (int)rgui->font_height_stride)
+   int half = ((int)strlen(hex) * (int)rgui->font_width_stride + 1) / 2;
+   int half_h = (rgui->font_height_stride + 1) / 2;
+   if (height >= (int)rgui->font_height_stride &&
+         x >= half && x + half <= (int)VIDEO_SCALE_W(dims) &&
+         y >= half_h && y + half_h <= (int)VIDEO_SCALE_H(dims))
       rgui_blit_line(rgui, x - (int)strlen(hex) * (int)rgui->font_width_stride / 2,
             y - (int)rgui->font_height_stride / 2, hex, color, color);
 }
