@@ -98,6 +98,11 @@ void rzipstream_set_write_codec(enum rzip_codec codec);
 enum rzip_codec rzipstream_get_write_codec(void);
 bool rzipstream_codec_available(enum rzip_codec codec);
 
+/* How many chunks of RZIP_DEFAULT_CHUNK_SIZE to give one rzipstream_write()
+ * when a large file is written in steps: they are compressed side by side,
+ * so the step takes about as long as with one. At least 2. */
+unsigned rzipstream_write_batch(void);
+
 rzipstream_t* rzipstream_open(const char *path, unsigned mode);
 
 /* File Read */

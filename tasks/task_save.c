@@ -82,17 +82,24 @@
 #define SAVE_STATE_CHUNK 100 * 1024
 #endif
 
-/* The quantum for a compressed save: two whole rzip chunks, so each
- * write is compressed straight from the state, the two chunks across
- * the worker pool, instead of being copied into the stream's buffer
- * and compressed one chunk at a time. What it writes to the device is
- * the compressed size, which for a savestate is well under the
- * uncompressed quantum above. */
+/* The quantum for a compressed state: whole rzip chunks. A load inflates
+ * two straight into the state. A save compresses as many as the stream
+ * has workers for straight from the state, side by side, so the quantum
+ * takes no longer for being larger. What goes to the device is the
+ * compressed size, which for a savestate is well under the uncompressed
+ * quantum above. */
 #ifdef __EMSCRIPTEN__
 /* Already a multiple of the chunk there */
-#define SAVE_STATE_RZIP_CHUNK SAVE_STATE_CHUNK
+#define SAVE_STATE_RZIP_READ_CHUNK  SAVE_STATE_CHUNK
+#define SAVE_STATE_RZIP_WRITE_CHUNK SAVE_STATE_CHUNK
 #else
-#define SAVE_STATE_RZIP_CHUNK (2 * RZIP_DEFAULT_CHUNK_SIZE)
+#define SAVE_STATE_RZIP_READ_CHUNK  (2 * RZIP_DEFAULT_CHUNK_SIZE)
+#ifdef HAVE_COMPRESSION
+#define SAVE_STATE_RZIP_WRITE_CHUNK \
+   ((ssize_t)rzipstream_write_batch() * RZIP_DEFAULT_CHUNK_SIZE)
+#else
+#define SAVE_STATE_RZIP_WRITE_CHUNK SAVE_STATE_RZIP_READ_CHUNK
+#endif
 #endif
 
 /* Wall-clock budget for one save/load tick, in microseconds.
@@ -1259,13 +1266,13 @@ static void task_save_handler(retro_task_t *task)
     * device slow enough that one quantum exceeds the budget behaves
     * exactly as it did when a tick was hardcoded to one quantum. */
    {
+      ssize_t quantum       = (state->flags & SAVE_TASK_FLAG_COMPRESS_FILES)
+         ? SAVE_STATE_RZIP_WRITE_CHUNK : SAVE_STATE_CHUNK;
       retro_time_t deadline = cpu_features_get_time_usec()
          + SAVE_STATE_TICK_BUDGET_US;
       do
       {
-         remaining = MIN(state->size - state->written,
-               (state->flags & SAVE_TASK_FLAG_COMPRESS_FILES)
-               ? SAVE_STATE_RZIP_CHUNK : SAVE_STATE_CHUNK);
+         remaining = MIN(state->size - state->written, quantum);
          written   = (int)intfstream_write(state->file,
                (uint8_t*)state->data + state->written, remaining);
          if (written != remaining)
@@ -1535,7 +1542,7 @@ static void task_load_handler(retro_task_t *task)
           * compressed size */
          remaining  = MIN(state->size - state->bytes_read,
                intfstream_is_compressed(state->file)
-               ? SAVE_STATE_RZIP_CHUNK : SAVE_STATE_CHUNK);
+               ? SAVE_STATE_RZIP_READ_CHUNK : SAVE_STATE_CHUNK);
          bytes_read = intfstream_read(state->file,
                (uint8_t*)state->data + state->bytes_read, remaining);
          if (bytes_read != remaining)
