@@ -1611,6 +1611,56 @@ static void test_lock(void)
    end();
 }
 
+/* A sync that is cut off with a lock on a save leaves a note of it, and the
+ * next one removes the lock; not one another device can have by now */
+static void test_lock_noted(void)
+{
+   static const struct { int age; const char *dir; bool gone; } c[] = {
+      { 0, NULL, true }, { 40, NULL, true }, { 50, NULL, false }, { -30, NULL, false },
+      { 0, "cloud_sync/saves", false }, { 0, "cloud_sync/lock-x", false },
+      { 0, "cloud_sync/saves/0123.rauploading", false } };
+   char     lock[128], path[160], text[200];
+   done_t   d;
+   unsigned i;
+
+   snprintf(path, sizeof(path), "%.*s.lock", (int)(strlen(note) - strlen(".upload")), note);
+   CHECK(cloud_sync_lock_path(lock, sizeof(lock), "cloud_sync/saves/a.srm"), "it fits");
+   for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+   {
+      const char *held = c[i].dir ? c[i].dir : lock;
+      FILE       *f;
+      begin("");
+      if (!fake_nfs_find("cloud_sync"))
+         fake_nfs_mkdir_node("cloud_sync");
+      if (!fake_nfs_find("cloud_sync/saves"))
+         fake_nfs_mkdir_node("cloud_sync/saves");
+      finish();
+      if (!fake_nfs_find(held))
+         fake_nfs_dir_now(held);
+      if ((f = fopen(path, "wb")))
+      {
+         snprintf(text, sizeof(text), "%lu %s", (unsigned long)time(NULL) - c[i].age, held);
+         fputs(text, f);
+         fclose(f);
+      }
+      start();
+      CHECK(!fake_nfs_find(held) == c[i].gone, "%u: a lock noted %d s ago", i, c[i].age);
+      CHECK(!path_is_valid(path), "%u: and the note", i);
+      if (fake_nfs_find(held) && strcmp(held, "cloud_sync/saves"))
+         rnfs_rmdir(nfs_st.ctx, held);
+      upload("saves/a.srm", "one", true, &d);
+      CHECK(d.success && !path_is_valid(path), "%u: one that ends leaves none", i);
+      end();
+   }
+   /* what is noted is what is read */
+   cloud_sync_lock_note(path, lock);
+   CHECK(path_is_valid(path) && cloud_sync_lock_noted(path, text, sizeof(text))
+         && !strcmp(text, lock) && !path_is_valid(path), "noted \"%s\"", text);
+   CHECK(!cloud_sync_lock_noted(path, text, sizeof(text)), "no note");
+   cloud_sync_lock_note(path, lock);
+   CHECK(!cloud_sync_lock_noted(path, text, strlen(lock)), "nor one cut short");
+}
+
 /* An upload is hashed as it goes */
 static void test_upload_hashed(void)
 {
@@ -1709,6 +1759,7 @@ int main(void)
       test_link_lost();
       test_lock_ours();
       test_lock();
+      test_lock_noted();
    }
 
    remove(note);

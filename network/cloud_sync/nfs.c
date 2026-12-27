@@ -84,6 +84,7 @@ static struct
    char export_path[PATH_MAX_LENGTH];
    char subdir[PATH_MAX_LENGTH];
    char note[PATH_MAX_LENGTH];      /* of an upload under way */
+   char lock_note[PATH_MAX_LENGTH]; /* and of a lock */
    unsigned timeout;
    unsigned port;
    unsigned mount_port;
@@ -112,6 +113,9 @@ static void nfs_sync_capture(void)
    fill_pathname_join_special(nfs_set.note,
          settings->paths.directory_core_assets, "cloud_sync_nfs.upload",
          sizeof(nfs_set.note));
+   fill_pathname_join_special(nfs_set.lock_note,
+         settings->paths.directory_core_assets, "cloud_sync_nfs.lock",
+         sizeof(nfs_set.lock_note));
 }
 
 /* A request got no answer: true when the server gives one again. One that
@@ -410,6 +414,8 @@ static bool nfs_sync_begin(cloud_sync_complete_handler_t cb,
       nfs_drop_tmp(ctx, s, s->upload.path);
       cloud_sync_tmp_settle(&s->upload, nfs_set.note);
    }
+   if (cloud_sync_lock_noted(nfs_set.lock_note, s->lock, sizeof(s->lock)))
+      rnfs_rmdir(ctx, s->lock);
 
    nfs_st.ctx = ctx;
    nfs_st.s   = s;
@@ -544,14 +550,19 @@ static bool nfs_lock(nfs_sync_scratch_t *s)
       return false;
    if (rc < 0)
       RARCH_ERR(NFSPFX "Another device is at '%s'\n", s->remote);
-   s->locked = rc > 0;
+   if ((s->locked = rc > 0))
+      cloud_sync_lock_note(nfs_set.lock_note, s->lock);
    return rc >= 0;
 }
 
 static void nfs_unlock(nfs_sync_scratch_t *s)
 {
    if (s->locked)
+   {
+      /* First: a note without a lock could come to be of another's */
+      filestream_delete(nfs_set.lock_note);
       nfs_lock_remove(s->lock);
+   }
    s->locked = false;
 }
 

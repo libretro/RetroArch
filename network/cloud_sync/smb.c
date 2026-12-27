@@ -84,6 +84,9 @@ static struct
    char share[256];
    char subdir[PATH_MAX_LENGTH];
    char note[PATH_MAX_LENGTH];  /* of smb_tmp */
+#ifndef SMB2_HAVE_MKDIR_HELD
+   char lock_note[PATH_MAX_LENGTH];
+#endif
    char user[128];
    char password[128];
    char workgroup[64];
@@ -221,6 +224,11 @@ static void smb_sync_capture(void)
    fill_pathname_join_special(smb_set.note,
          settings->paths.directory_core_assets, "cloud_sync_smb.upload",
          sizeof(smb_set.note));
+#ifndef SMB2_HAVE_MKDIR_HELD
+   fill_pathname_join_special(smb_set.lock_note,
+         settings->paths.directory_core_assets, "cloud_sync_smb.lock",
+         sizeof(smb_set.lock_note));
+#endif
 }
 
 static int smb_lock_make(const char *path)
@@ -278,6 +286,10 @@ static bool smb_lock(const char *smb_path, char *probe)
    if (rc < 0)
       RARCH_ERR(SMBPFX "Another device is at '%s'\n", smb_path);
    smb_locked = rc > 0;
+#ifndef SMB2_HAVE_MKDIR_HELD
+   if (smb_locked)
+      cloud_sync_lock_note(smb_set.lock_note, smb_lock_path);
+#endif
    return rc >= 0;
 }
 
@@ -290,6 +302,8 @@ static void smb_unlock(void)
    smb2_close_later(smb_st.ctx, smb_lock_held);
    smb_lock_held = NULL;
 #else
+   /* First: a note without a lock could come to be of another's */
+   filestream_delete(smb_set.lock_note);
    if (!smb_lost())
       smb_lock_remove(smb_lock_path);
    smb_lock_left = smb_lost();
@@ -483,6 +497,10 @@ static bool smb_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
       smb_drop_tmp(smb_tmp.path);
       cloud_sync_tmp_settle(&smb_tmp, smb_set.note);
    }
+#ifndef SMB2_HAVE_MKDIR_HELD
+   if (cloud_sync_lock_noted(smb_set.lock_note, smb_lock_path, sizeof(smb_lock_path)))
+      smb_lock_remove(smb_lock_path);
+#endif
 
    RARCH_LOG(SMBPFX "Connected successfully\n");
    cb(user_data, NULL, true, NULL);

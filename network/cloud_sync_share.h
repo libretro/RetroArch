@@ -28,6 +28,7 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -298,6 +299,45 @@ static INLINE int cloud_sync_lock(const cloud_sync_lock_t *l,
       }
    }
    return l->make(path);
+}
+
+/* The lock at @path is this device's, in the local file @note while it is:
+ * a sync that is cut off leaves both. */
+static INLINE void cloud_sync_lock_note(const char *note, const char *path)
+{
+   char   line[PATH_MAX_LENGTH + 24];
+   size_t _len = (size_t)snprintf(line, sizeof(line), "%lu ", (unsigned long)time(NULL));
+   if (strlcpy(line + _len, path, sizeof(line) - _len) < sizeof(line) - _len)
+      filestream_write_file(note, line, (int64_t)strlen(line));
+}
+
+/* The lock an earlier sync noted, into @s, and the note goes. False when
+ * there is none, or one so old that another device can have it by now. */
+static INLINE bool cloud_sync_lock_noted(const char *note, char *s, size_t len)
+{
+   char          line[PATH_MAX_LENGTH + 24];
+   char         *path  = NULL;
+   int64_t       _len  = 0;
+   unsigned long then, now = (unsigned long)time(NULL);
+   RFILE        *f     = filestream_open(note, RETRO_VFS_FILE_ACCESS_READ,
+         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   if (!f)
+      return false;
+   _len = filestream_read(f, line, sizeof(line) - 1);
+   filestream_close(f);
+   filestream_delete(note);
+   line[_len > 0 ? _len : 0] = '\0';
+   then = strtoul(line, &path, 10);
+   if (     path == line || *path++ != ' ' || now < then
+         || now - then >= CLOUD_SYNC_LOCK_STALE * 3 / 4)
+      return false;
+   /* Never a directory that is not a lock */
+   _len = (int64_t)strlen(path);
+   return _len > (int64_t)STRLEN_CONST(CLOUD_SYNC_TMP_SUFFIX)
+      && !strcmp(path + _len - STRLEN_CONST(CLOUD_SYNC_TMP_SUFFIX), CLOUD_SYNC_TMP_SUFFIX)
+      && !strncmp(strrchr(path, '/') ? strrchr(path, '/') + 1 : path,
+            "lock-", STRLEN_CONST("lock-"))
+      && strlcpy(s, path, len) < len;
 }
 
 /* Before the file at @path is made. The note is written once for each
