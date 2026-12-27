@@ -1148,6 +1148,11 @@ static void video_driver_layout_params(const video_layout_values_t *layout,
  * to a value it gave before. */
 #define VIDEO_WINDOW_GENERATION_LAST (INT_MAX - 0xffff)
 
+/* Window failures keep the retry count above the pending screen bits. */
+#define VIDEO_WINDOWS_FAILED_TAG(count) ((int)(((count) & 0x7fffffu) << 8))
+/* A close reserves the low bit of each screen's edit tag. */
+#define VIDEO_WINDOWS_CLOSE_TAG(edit) ((int)(((edit) & 0x3fffffffu) << 1))
+
 unsigned video_driver_window_generation(void)
 {
    video_driver_state_t *video_st = &video_driver_st;
@@ -1163,12 +1168,17 @@ void video_driver_restore_windows(void)
 {
    unsigned i;
    video_driver_state_t *video_st   = &video_driver_st;
-   video_st->windows_forced_attached = 0;
    video_st->windows_closed_attached = 0;
    video_st->windows_restore++;
-   video_st->windows_retry++;
+   video_driver_retry_windows();
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+   {
       video_st->windows_edit[i]++;
+      retro_atomic_store_relaxed_int(&video_st->windows_close_edit[i],
+            VIDEO_WINDOWS_CLOSE_TAG(video_st->windows_edit[i]));
+   }
+   retro_atomic_store_release_int(&video_st->windows_close_restore,
+         (int)(video_st->windows_restore & INT_MAX));
 }
 
 void video_driver_retry_windows(void)
@@ -1176,6 +1186,8 @@ void video_driver_retry_windows(void)
    video_driver_state_t *video_st   = &video_driver_st;
    video_st->windows_forced_attached = 0;
    video_st->windows_retry++;
+   retro_atomic_store_release_int(&video_st->windows_failed,
+         VIDEO_WINDOWS_FAILED_TAG(video_st->windows_retry));
 }
 
 void video_driver_edit_window(unsigned screen)
@@ -1184,6 +1196,8 @@ void video_driver_edit_window(unsigned screen)
    if (screen >= RETRO_VIDEO_VIEWS_MAX)
       return;
    video_st->windows_edit[screen]++;
+   retro_atomic_store_relaxed_int(&video_st->windows_close_edit[screen],
+         VIDEO_WINDOWS_CLOSE_TAG(video_st->windows_edit[screen]));
    video_st->windows_closed_attached &= ~(1u << screen);
    video_driver_retry_windows();
 }
@@ -1234,6 +1248,32 @@ const video_window_display_t *video_driver_published_window_displays(
    return box->last ? box->slot[box->last - 1] : NULL;
 }
 
+#ifdef HAVE_THREADS
+/* Desktop backends may number by enumeration order, so an id alone
+ * need not identify a monitor. Changes to HDR or the main window's
+ * position do not change which output an ordinal names. */
+static bool video_window_ordinals_same(const video_window_displays_t *box,
+      unsigned pub, unsigned last)
+{
+   unsigned i;
+   if (     box->count[pub] != box->count[last]
+         || box->pending[pub] != box->pending[last])
+      return false;
+   for (i = 0; i < box->count[pub]; i++)
+   {
+      const video_window_display_t *a = &box->slot[pub][i];
+      const video_window_display_t *b = &box->slot[last][i];
+      if (     a->ordinal != b->ordinal
+            || a->id != b->id
+            || a->monitor != b->monitor
+            || (!a->name[0] && (a->monitor || (!a->id && !a->is_default)))
+            || strncmp(a->name, b->name, sizeof(a->name)))
+         return false;
+   }
+   return true;
+}
+#endif
+
 void video_driver_publish_lent_window_displays(unsigned count,
       bool pending)
 {
@@ -1242,6 +1282,18 @@ void video_driver_publish_lent_window_displays(unsigned count,
    box->count[pub]   = count < VIDEO_WINDOW_DISPLAYS_MAX
       ? count : VIDEO_WINDOW_DISPLAYS_MAX;
    box->pending[pub] = pending;
+#ifdef HAVE_THREADS
+   {
+      int gen = retro_atomic_load_relaxed_int(&box->latest_ordinal_gen);
+      if (!box->last || !video_window_ordinals_same(box, pub, box->last - 1))
+      {
+         gen = gen == INT_MAX ? 1 : gen + 1;
+         /* Invalidate the old targets before the app takes the list. */
+         retro_atomic_store_release_int(&box->latest_ordinal_gen, gen);
+      }
+      box->ordinal_gen[pub] = gen;
+   }
+#endif
    video_window_slot_publish(&box->published, &box->next, &box->last);
 }
 
@@ -1411,46 +1463,42 @@ unsigned video_driver_window_displays_taken(void)
    return video_hdr_poll.displays;
 }
 
-/* windows_failed and windows_closed: the screens in the low byte, the
- * retry or restore count of the frames they went in above it */
-#define VIDEO_WINDOWS_FAILED_TAG(count) ((int)(((count) & 0x7fffffu) << 8))
 /* windows_ui_display for a desktop screen window's UI: past any
  * display ordinal */
 #define VIDEO_WINDOWS_UI_WINDOW_KEY(w) (0x100u + (w))
 
-static void video_driver_windows_word(retro_atomic_int_t *word,
-      unsigned screens, unsigned count)
+void video_driver_attach_windows(unsigned screens, unsigned retry)
 {
-   int tag = VIDEO_WINDOWS_FAILED_TAG(count);
-   int was, now;
+   retro_atomic_int_t *word = &video_driver_st.windows_failed;
+   int tag = VIDEO_WINDOWS_FAILED_TAG(retry);
+   int was;
    if (!(screens &= 0xffu))
       return;
-   /* A later count's screens replace an earlier one's */
+   /* A rejected or retained old frame cannot replace current feedback. */
    do
    {
       was = retro_atomic_load_acquire_int(word);
-      now = (((was & ~0xff) == tag) ? was : tag) | (int)screens;
-   } while (!retro_atomic_cas_int(word, was, now));
-}
-
-void video_driver_attach_windows(unsigned screens, unsigned retry)
-{
-   video_driver_windows_word(&video_driver_st.windows_failed, screens,
-         retry);
+      if ((was & ~0xff) != tag)
+         return;
+   } while (!retro_atomic_cas_int(word, was, was | (int)screens));
 }
 
 void video_driver_close_windows(const video_windows_frame_t *frame,
       unsigned screens)
 {
    unsigned i;
-   /* Before the word: the fold reads them after taking it */
+   if (retro_atomic_load_acquire_int(&video_driver_st.windows_close_restore)
+         != (int)(frame->restore & INT_MAX))
+      return;
+   /* Only the current edit can post. A close already pending for it
+    * needs no second report. */
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
       if (screens & (1u << i))
-         retro_atomic_store_release_int(
-               &video_driver_st.windows_closed_edit[i],
-               VIDEO_WINDOWS_FAILED_TAG(frame->settings[i].edit));
-   video_driver_windows_word(&video_driver_st.windows_closed, screens,
-         frame->restore);
+      {
+         int tag = VIDEO_WINDOWS_CLOSE_TAG(frame->settings[i].edit);
+         retro_atomic_cas_int(&video_driver_st.windows_close_edit[i],
+               tag, tag | 1);
+      }
 }
 
 void video_driver_publish_window_layout(unsigned window,
@@ -5952,7 +6000,7 @@ static uintptr_t video_driver_windows_logo_texture(bool want)
 #ifdef HAVE_THREADS
 static void video_driver_movie_blocks_free(void);
 static void video_driver_views_core_publish(video_driver_state_t *video_st,
-      const video_views_layout_settings_t *settings);
+      const video_views_layout_settings_t *settings, bool windows);
 #endif
 
 /* What the driver up answered the main thread last: bit 0 whether it
@@ -6110,7 +6158,7 @@ void video_driver_free_internal(void)
    /* The windows' copies of views_core follow its generation */
    video_st->views_core_gen++;
 #ifdef HAVE_THREADS
-   video_driver_views_core_publish(video_st, NULL);
+   video_driver_views_core_publish(video_st, NULL, false);
 #endif
 #ifdef HAVE_VIDEO_WINDOWS
    video_driver_window_layouts_clear(video_st);
@@ -6583,7 +6631,7 @@ void video_driver_clear_views(void)
    }
 #ifdef HAVE_THREADS
    /* Withdraw the redraw's texture references before retiring them. */
-   video_driver_views_core_publish(video_st, NULL);
+   video_driver_views_core_publish(video_st, NULL, false);
 #endif
    video_screen_images_clear();
    video_st->headset_view     = VIDEO_HEADSET_VIEW_IMMERSIVE;
@@ -8208,7 +8256,14 @@ static void video_driver_windows_asked(video_driver_state_t *video_st,
 static void video_driver_windows_route_publish(video_driver_state_t *video_st)
 {
    video_windows_routes_t *box = &video_st->windows_routes;
-   box->slot[box->next]        = video_st->windows_route;
+   const video_windows_route_t *route = &video_st->windows_route;
+#ifdef HAVE_THREADS
+   if (     !box->last
+         || memcmp(route, &box->slot[box->last - 1],
+            VIDEO_WINDOWS_ROUTE_FRAME_BYTES))
+      box->frame_gen++;
+#endif
+   box->slot[box->next] = *route;
    video_window_slot_publish(&box->published, &box->next, &box->last);
 }
 
@@ -8382,16 +8437,18 @@ static const char *video_driver_screen_route(const video_views_map_t *core,
  * frame's stack has no room to spare. */
 static VIDEO_NOINLINE video_windows_frame_t *video_driver_windows_frame(
       video_driver_state_t *video_st, settings_t *settings,
-      uint32_t flags, bool redraw, const video_views_map_t *core,
+      uint32_t flags, bool enabled, bool redraw, const video_views_map_t *core,
       retro_time_t now, const video_views_redraw_t *rd)
 {
    static const video_windows_route_t route_none = {0};
-   const video_windows_route_t *route;
+   const video_windows_route_t *route = &video_st->windows_route;
+   const video_windows_route_t *live  = route;
+#ifdef HAVE_THREADS
+   video_windows_route_t retained_route;
+#endif
    unsigned i;
-   unsigned forced            = video_st->windows_forced_attached
-                              | video_st->windows_closed_attached;
    video_windows_frame_t *out = &video_st->windows;
-   if (     !settings->bools.video_windows_enable
+   if (     !enabled
          || !BIT32_GET(flags, GFX_CTX_FLAGS_VIDEO_WINDOWS)
          || (!redraw && video_driver_window_displays_pending(video_st)))
    {
@@ -8433,12 +8490,30 @@ static VIDEO_NOINLINE video_windows_frame_t *video_driver_windows_frame(
 #endif
       return NULL;
    }
-   if (!redraw)
-      video_driver_windows_bounds_take(video_st, settings);
-#ifdef HAVE_THREADS
    if (redraw)
+   {
+      video_windows_routes_t *box = &video_st->windows_routes;
+      video_window_slot_take(&box->published, &box->held);
+      live = box->held ? &box->slot[box->held - 1] : &route_none;
+      route = live;
+#ifdef HAVE_THREADS
+      /* Both the held route and the live HDR table must use the
+       * platform's current ordinal mapping. */
+      if (live->ordinal_gen != retro_atomic_load_acquire_int(
+               &video_st->window_displays.latest_ordinal_gen))
+         return NULL;
+      if (rd->threaded)
+      {
+         memcpy(&retained_route, rd->window_route, sizeof(rd->window_route));
+         if (retained_route.ordinal_gen != live->ordinal_gen)
+            return NULL;
+         route = &retained_route;
+      }
       out = &video_st->windows_redraw;
 #endif
+   }
+   else
+      video_driver_windows_bounds_take(video_st, settings);
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
    {
       const char *display            = rd
@@ -8457,7 +8532,18 @@ static VIDEO_NOINLINE video_windows_frame_t *video_driver_windows_frame(
       w->fullscreen = v->window_fullscreen;
       w->pos_set    = v->window_pos_set;
       w->both       = string_is_equal(display, VIDEO_WINDOW_DISPLAY_BOTH);
-      w->edit       = redraw ? 0 : video_st->windows_edit[i];
+      w->edit       = 0;
+      if (!redraw)
+      {
+         w->edit = video_st->windows_edit[i];
+         if (retro_atomic_load_relaxed_int(&video_st->windows_close_edit[i]) & 1)
+         {
+            /* Only the app thread changes the tag or clears a close. */
+            retro_atomic_store_relaxed_int(&video_st->windows_close_edit[i],
+                  VIDEO_WINDOWS_CLOSE_TAG(w->edit));
+            video_st->windows_closed_attached |= 1u << i;
+         }
+      }
    }
    /* Taken again only when it changed; a redraw's from the copy its
     * views came from */
@@ -8473,10 +8559,6 @@ static VIDEO_NOINLINE video_windows_frame_t *video_driver_windows_frame(
    memset(out->window_ui, 0, sizeof(out->window_ui));
    if (redraw)
    {
-      video_windows_routes_t *box = &video_st->windows_routes;
-      video_window_slot_take(&box->published, &box->held);
-      /* Read in place: held until this thread's next take */
-      route = box->held ? &box->slot[box->held - 1] : &route_none;
       /* An edit waits for the frame laid out with it */
       for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
          out->settings[i].edit = route->edit[i];
@@ -8499,7 +8581,6 @@ static VIDEO_NOINLINE video_windows_frame_t *video_driver_windows_frame(
        * published in */
       video_windows_route_t *placed = &video_st->windows_route;
       bool changed                  = true;
-      route        = placed;
       out->serial++;
       /* Read once, so placement and the UI agree */
       in.shown     = video_driver_window_shown(VIDEO_WINDOWS_PRESENTATION,
@@ -8510,27 +8591,10 @@ static VIDEO_NOINLINE video_windows_frame_t *video_driver_windows_frame(
       in.menu_open =
          (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE) != 0;
 #endif
-      {
-         /* Not those of frames laid out before the last retry, or
-          * closes from before the last restore or their screen's last
-          * edit */
-         int failed = retro_atomic_exchange_int(&video_st->windows_failed, 0);
-         int closed = retro_atomic_exchange_int(&video_st->windows_closed, 0);
-         if (     (failed & ~0xff)
-               == VIDEO_WINDOWS_FAILED_TAG(video_st->windows_retry))
-            video_st->windows_forced_attached |= (unsigned)failed & 0xffu;
-         if (     (closed & ~0xff)
-               == VIDEO_WINDOWS_FAILED_TAG(video_st->windows_restore))
-            for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
-               if (     (closed & (1 << i))
-                     && retro_atomic_load_acquire_int(
-                           &video_st->windows_closed_edit[i])
-                     == VIDEO_WINDOWS_FAILED_TAG(video_st->windows_edit[i]))
-                  video_st->windows_closed_attached |= 1u << i;
-      }
+      video_st->windows_forced_attached |= 0xffu
+         & (unsigned)retro_atomic_exchange_int(&video_st->windows_failed,
+               VIDEO_WINDOWS_FAILED_TAG(video_st->windows_retry));
       list   = video_driver_held_window_displays(video_st, &count);
-      forced = video_st->windows_forced_attached
-             | video_st->windows_closed_attached;
       if (list && !list[0].monitor)
          changed = video_driver_windows_place(video_st, settings, list,
                count, &in, placed);
@@ -8570,6 +8634,26 @@ static VIDEO_NOINLINE video_windows_frame_t *video_driver_windows_frame(
             placed->edit[i] = video_st->windows_edit[i];
             changed         = true;
          }
+      {
+         int ordinal_gen = 0;
+         unsigned forced = video_st->windows_forced_attached
+                         | video_st->windows_closed_attached;
+#ifdef HAVE_THREADS
+         const video_window_displays_t *displays = &video_st->window_displays;
+         if (displays->held)
+            ordinal_gen = displays->ordinal_gen[displays->held - 1];
+#endif
+         if (     placed->retry != video_st->windows_retry
+               || placed->restore != video_st->windows_restore
+               || placed->forced != forced || placed->ordinal_gen != ordinal_gen)
+         {
+            placed->retry       = video_st->windows_retry;
+            placed->restore     = video_st->windows_restore;
+            placed->forced      = forced;
+            placed->ordinal_gen = ordinal_gen;
+            changed             = true;
+         }
+      }
       /* Resolved again only for a new list or an HDR setting moved */
       video_driver_hdr_settings_look(settings);
       if (     video_hdr_poll.windows_gen      != video_hdr_poll.gen
@@ -8595,9 +8679,7 @@ static VIDEO_NOINLINE video_windows_frame_t *video_driver_windows_frame(
                || memcmp(placed, &box->slot[box->last - 1],
                   sizeof(*placed))))
       {
-         box->slot[box->next] = *placed;
-         video_window_slot_publish(&box->published, &box->next,
-               &box->last);
+         video_driver_windows_route_publish(video_st);
 #ifdef ANDROID
          /* Not while a display's Presentation is kept or a move is
           * pending, nor with no own display, when the route is empty */
@@ -8609,10 +8691,10 @@ static VIDEO_NOINLINE video_windows_frame_t *video_driver_windows_frame(
 #endif
       }
    }
-   out->restore     = video_st->windows_restore;
-   out->retry       = video_st->windows_retry;
+   out->restore     = route->restore;
+   out->retry       = route->retry;
    video_windows_plan(&out->core, out->settings, true, true,
-         forced, (route->own || route->monitors) ? route : NULL,
+         route->forced, (route->own || route->monitors) ? route : NULL,
          &out->plan);
    /* Each own window on its monitor */
    if (route->monitors)
@@ -8626,10 +8708,10 @@ static VIDEO_NOINLINE video_windows_frame_t *video_driver_windows_frame(
    if (route->display)
       out->layout   = route->layout;
    out->monitors    = route->monitors;
-   out->monitors_present = route->present;
+   out->monitors_present = live->present;
    out->window_keep = route->keep ? 1u << VIDEO_WINDOWS_PRESENTATION : 0;
    out->logo        = route->logo;
-   out->hdr         = route->hdr;
+   out->hdr         = live->hdr;
    /* Read as the screens' settings are, above */
    video_driver_hdr_resolve(settings, NULL, &out->hdr_unlisted);
 #ifdef HAVE_GFX_WIDGETS
@@ -8725,7 +8807,7 @@ static VIDEO_NOINLINE const video_views_map_t *video_driver_views_split(
 /* Main thread: what the redraw reads, when it changes */
 static VIDEO_NOINLINE void video_driver_views_core_publish(
       video_driver_state_t *video_st,
-      const video_views_layout_settings_t *settings)
+      const video_views_layout_settings_t *settings, bool windows)
 {
    video_views_redraw_t *pub = &video_st->views_published;
    bool changed = false;
@@ -8745,12 +8827,33 @@ static VIDEO_NOINLINE void video_driver_views_core_publish(
       changed = true;
    }
 #ifdef HAVE_VIDEO_WINDOWS
+   if (settings)
+   {
+      bool active = windows && video_st->thread_wrapper_active;
+      if (active != pub->windows_active)
+      {
+         pub->windows_active = active;
+         changed = true;
+      }
+      if (active)
+      {
+         video_windows_routes_t *box = &video_st->windows_routes;
+         if (box->frame_gen != box->frame_published)
+         {
+            memcpy(pub->window_route, &video_st->windows_route,
+                  sizeof(pub->window_route));
+            box->frame_published = box->frame_gen;
+            changed = true;
+         }
+      }
+   }
    if (memcmp(pub->resolved, video_st->screens_resolved, sizeof(pub->resolved)))
    {
       memcpy(pub->resolved, video_st->screens_resolved, sizeof(pub->resolved));
       changed = true;
    }
 #else
+   (void)windows;
    /* Without window routing only headset placement survives layout. */
    {
       unsigned s;
@@ -9020,7 +9123,11 @@ static VIDEO_NOINLINE void video_driver_views_frame(
    }
 #endif
 #ifdef HAVE_VIDEO_WINDOWS
-   windows     = settings->bools.video_windows_enable;
+   windows =
+#ifdef HAVE_THREADS
+      rd && rd->threaded ? rd->windows_active :
+#endif
+      settings->bools.video_windows_enable;
 #endif
    /* A skipped refresh can replace the software cache without
     * advancing the driver's texture or its accepted map. */
@@ -9167,8 +9274,8 @@ static VIDEO_NOINLINE void video_driver_views_frame(
    }
    /* With or without views: it also places the menu and decides the
     * idle logo */
-   f = video_driver_windows_frame(video_st, settings, flags.flags, redraw,
-         laid, now, rd);
+   f = video_driver_windows_frame(video_st, settings, flags.flags, windows,
+         redraw, laid, now, rd);
    /* With no screen windows the overlay is in the main window */
    if (!f && !redraw)
       video_driver_set_overlay_on_touch_screen(false);
@@ -9274,7 +9381,8 @@ static VIDEO_NOINLINE void video_driver_views_frame(
    video_st->views_fallback = presented
       && BIT32_GET(flags.flags, GFX_CTX_FLAGS_VIDEO_VIEWS_FALLBACK);
 #ifdef HAVE_THREADS
-   video_driver_views_core_publish(video_st, &video_info->views_settings);
+   video_driver_views_core_publish(video_st, &video_info->views_settings,
+         f != NULL);
 #endif
    /* The menu's rows: this frame's arrangement; a kept map's as last
     * published, until a frame arranges again; with no map, the values'

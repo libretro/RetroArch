@@ -2128,6 +2128,10 @@ typedef struct video_window_displays
    unsigned last;                 /* the publisher's: slot + 1 */
    unsigned held;                 /* the app thread's: slot + 1 */
    bool pending[3];               /* no list yet, one is coming */
+#ifdef HAVE_THREADS
+   int ordinal_gen[3];
+   retro_atomic_int_t latest_ordinal_gen; /* invalidates a retained route */
+#endif
 } video_window_displays_t;
 
 /* The app thread's route for a redraw, which may run on the video
@@ -2139,6 +2143,10 @@ typedef struct video_windows_routes
    unsigned next;                 /* the app thread's: slot to fill */
    unsigned last;                 /* the app thread's: slot + 1 */
    unsigned held;                 /* the redraw's: slot + 1 */
+#ifdef HAVE_THREADS
+   unsigned frame_gen;            /* app thread: retained part changed */
+   unsigned frame_published;      /* frame_gen in views_published */
+#endif
 } video_windows_routes_t;
 
 /* App thread: the last frame's display key, layout slot and cache stamps.
@@ -2186,6 +2194,8 @@ typedef struct video_views_redraw
    unsigned serial;
 #ifdef HAVE_VIDEO_WINDOWS
    video_screen_values_t resolved[RETRO_VIDEO_VIEWS_MAX];
+   unsigned char window_route[VIDEO_WINDOWS_ROUTE_FRAME_BYTES];
+   bool windows_active;
 #else
    video_screen_xr_t xr[RETRO_VIDEO_VIEWS_MAX];
 #endif
@@ -2763,13 +2773,11 @@ typedef struct
    /* The last video_driver_window_generation(); never reset, so a
     * replacement window never reuses one. */
    retro_atomic_int_t window_generation;
-   /* Screens video_driver_attach_windows() and
-    * video_driver_close_windows() sent back, for the next frame */
+   /* Retry tag with pending failures in the low byte. */
    retro_atomic_int_t windows_failed;
-   retro_atomic_int_t windows_closed;
-   /* Each screen's edit count in the frame of its last close, as a
-    * VIDEO_WINDOWS_FAILED_TAG() */
-   retro_atomic_int_t windows_closed_edit[RETRO_VIDEO_VIEWS_MAX];
+   retro_atomic_int_t windows_close_restore;
+   /* The app reserves each edit tag; the renderer can mark it closed. */
+   retro_atomic_int_t windows_close_edit[RETRO_VIDEO_VIEWS_MAX];
    unsigned windows_forced_attached;
    unsigned windows_closed_attached;
    unsigned windows_restore;

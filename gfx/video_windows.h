@@ -16,6 +16,7 @@
 #ifndef __VIDEO_WINDOWS_H
 #define __VIDEO_WINDOWS_H
 
+#include <stddef.h>
 #include <retro_inline.h>
 
 #include "video_views.h"
@@ -494,12 +495,11 @@ enum video_windows_reason
  * ordinal */
 typedef struct video_windows_route
 {
+   /* Through layout: the part that must stay with a retained frame. */
    /* Each screen's display; 0 for an Off one or one past the content */
    unsigned target[RETRO_VIDEO_VIEWS_MAX];
    /* Each screen's edit count: the edits it was worked out with */
    unsigned edit[RETRO_VIDEO_VIEWS_MAX];
-   /* The menu's display, open or not */
-   unsigned menu;
    /* RetroArch's display, the list's own; 0 when nothing is routed */
    unsigned own;
    /* The Presentation's display, 0 for none */
@@ -509,38 +509,50 @@ typedef struct video_windows_route
    /* A bit a screen: those shown in the main window; with @screens,
     * those shown in both (Both) */
    unsigned main_screens;
-   /* A bit a screen: those set to Both */
-   unsigned both;
    /* VIDEO_WINDOW_UI_BIT()s: the layers drawn in the Presentation's
     * window; the menu's counted as if open */
    unsigned ui;
    /* A display whose Presentation stays up with its last image, 0 for
     * none */
    unsigned keep;
-   /* The display RetroArch is to move onto, this frame only; 0 for
-    * none */
-   unsigned move;
-   /* That move's number, which a failure of it names */
-   unsigned move_seq;
-   /* A bit per listed ordinal (bit 0 = ordinal 1) */
-   unsigned present;
    /* With @monitors: the screen window @ui's layers go to, 0 for none
     * (video_windows_overlay_window()) */
    unsigned ui_window;
    /* Screens whose Display names a listed monitor */
    unsigned named;
-   video_windows_hdr_t hdr;
-   /* @display's layout, all zero without one. Its swap stays unset: the
-    * map has the pairs. */
-   video_layout_values_t layout;
+   /* Window lifecycle counts and attached screens for these targets */
+   unsigned retry;
+   unsigned restore;
+   unsigned forced;
+   /* The ordinal mapping the targets were resolved in */
+   int ordinal_gen;
    /* The main window has nothing to show: the idle logo */
    bool logo;
    /* From video_windows_resolve(): @screens are those with a window of
     * their own, @target their monitors */
    bool monitors;
+   /* @display's layout, all zero without one. Its swap stays unset: the
+    * map has the pairs. */
+   video_layout_values_t layout;
+
+   /* Live display state, within the same ordinal mapping. */
+   unsigned present; /* bit 0 = ordinal 1 */
+   video_windows_hdr_t hdr;
+
+   /* The menu's display, open or not */
+   unsigned menu;
+   /* A bit a screen: those set to Both */
+   unsigned both;
+   /* The display RetroArch is to move onto, this frame only; 0 for
+    * none */
+   unsigned move;
+   /* That move's number, which a failure of it names */
+   unsigned move_seq;
    /* A video_windows_reason: why the main window is on its display */
    uint8_t reason;
 } video_windows_route_t;
+
+#define VIDEO_WINDOWS_ROUTE_FRAME_BYTES offsetof(video_windows_route_t, present)
 
 #define VIDEO_WINDOWS_ORDINAL_BIT(o) \
    (((o) && (o) <= 32) ? 1u << ((o) - 1) : 0u)

@@ -3335,23 +3335,56 @@ static void test_window_displays(void)
    CHECK(window_test_seen.plan.separate_mask == 2u);
    /* One from a frame that carries the edit holds */
    video_driver_close_windows(&window_test_seen, 2u);
+   before = window_test_seen;
+   before.restore--;
+   before.settings[1].edit--;
+   video_driver_close_windows(&before, 2u);
    window_test_run();
    CHECK(video_state_get_ptr()->windows_closed_attached == 2u);
    CHECK(window_test_seen.plan.main_mask == 3u);
-   /* An edit of Game Screen 1 leaves Game Screen 2's close */
-   video_driver_restore_windows();
-   window_test_run();
-   video_driver_close_windows(&window_test_seen, 3u);
-   video_driver_edit_window(0);
-   window_test_run();
-   CHECK(video_state_get_ptr()->windows_closed_attached == 2u);
-   CHECK(window_test_seen.plan.main_mask == 3u);
+   /* A close from the refused frame and one from the retained frame
+    * can both reach the app before it folds either. */
+   for (i = 0; i < 2; i++)
+   {
+      video_driver_edit_window(1);
+      window_test_run();
+      before = window_test_seen;
+      video_driver_edit_window(1);
+      window_test_run();
+      CHECK(before.restore == window_test_seen.restore);
+      CHECK(before.settings[1].edit + 1 == window_test_seen.settings[1].edit);
+      if (i)
+         video_driver_close_windows(&before, 2u);
+      video_driver_close_windows(&window_test_seen, 2u);
+      if (!i)
+         video_driver_close_windows(&before, 2u);
+      video_driver_edit_window(0);
+      window_test_run();
+      CHECK(video_state_get_ptr()->windows_closed_attached == 2u);
+      CHECK(window_test_seen.plan.main_mask == 3u);
+   }
+   /* An edit of Game Screen 1 leaves Game Screen 2's close, whether
+    * it precedes the report for both screens or follows it. */
+   for (i = 0; i < 2; i++)
+   {
+      video_driver_restore_windows();
+      window_test_run();
+      if (i)
+         video_driver_edit_window(0);
+      video_driver_close_windows(&window_test_seen, 3u);
+      if (!i)
+         video_driver_edit_window(0);
+      window_test_run();
+      CHECK(video_state_get_ptr()->windows_closed_attached == 2u);
+      CHECK(window_test_seen.plan.main_mask == 3u);
+   }
    video_driver_restore_windows();
    window_test_run();
    CHECK(window_test_seen.plan.separate_mask == 2u);
 
    /* The renderer could not make it: attached until the next list */
    video_driver_attach_windows(2u, window_test_seen.retry);
+   video_driver_attach_windows(2u, window_test_seen.retry - 1);
    window_test_run();
    CHECK(window_test_seen.plan.main_mask == 3u);
    CHECK(window_test_seen.window_screens[1] == 0u);
@@ -18636,8 +18669,7 @@ static void test_window_redraw_edit(void)
       CHECK(held.update == 2u);
       CHECK(held.made[1].pos == VIDEO_POS_PACK(10, 20));
 
-      /* Reopened by a redraw on the old route: moved by the frame with
-       * the edit */
+      /* Only the frame with the edit can reopen the window. */
       video_driver_close_windows(&window_test_seen,
             window_test_seen.window_screens[1]);
       held.closed_edit[1] = window_test_seen.settings[1].edit;
@@ -18650,7 +18682,7 @@ static void test_window_redraw_edit(void)
       settings->bools.video_screen_window_pos_set[1] = false;
       video_driver_edit_window(1);
       window_test_redraw(threaded, data);
-      CHECK(redraw_bits(redraw_made(&held, "redraw")) == 1);
+      CHECK(!redraw_made(&held, "redraw"));
       CHECK(held.made[1].monitor == 2);
       monitors[0].own = false;
       monitors[1].own = true;
@@ -19756,7 +19788,8 @@ static void test_layout_placed_redraw(void)
 
 /* @count screens side by side, the last emphasised, with none that says
  * which it trades with */
-static void layout_pair_map(unsigned count)
+static void layout_pair_map_packed(unsigned count, unsigned emphasis,
+      unsigned stride)
 {
    static struct retro_video_view views[5];
    static struct retro_video_screen screens[5];
@@ -19766,7 +19799,7 @@ static void layout_pair_map(unsigned count)
    memset(screens, 0, sizeof(screens));
    for (i = 0; i < count; i++)
    {
-      views[i].x       = i;
+      views[i].x       = i * stride;
       views[i].width   = 1;
       views[i].height  = 2;
       views[i].screen  = i;
@@ -19774,7 +19807,7 @@ static void layout_pair_map(unsigned count)
       screens[i].show  = RETRO_VIDEO_SCREEN_SHOW_SHOWN;
       screens[i].order = i + 1;
    }
-   screens[count - 1].flags = RETRO_VIDEO_SCREEN_FLAG_EMPHASIS;
+   screens[emphasis].flags = RETRO_VIDEO_SCREEN_FLAG_EMPHASIS;
    memset(&map, 0, sizeof(map));
    map.views       = views;
    map.num_views   = count;
@@ -19784,6 +19817,11 @@ static void layout_pair_map(unsigned count)
    memset(&video_state_get_ptr()->views_emphasis, 0,
          sizeof(video_state_get_ptr()->views_emphasis));
    CHECK(video_driver_set_views(&map));
+}
+
+static void layout_pair_map(unsigned count)
+{
+   layout_pair_map_packed(count, count - 1, 1);
 }
 
 /* layout_placed_begin() with three of them, Swap Screens on, Vertical for
@@ -19814,6 +19852,225 @@ static void layout_pair_end(void)
       settings->arrays.video_screen_display[i][0] = '\0';
    swap_test_set(false);
    layout_placed_end();
+}
+
+#ifdef HAVE_THREADS
+static bool layout_retained_refuse;
+static bool layout_retained_repeat;
+static bool layout_retained_fail_window;
+static unsigned layout_retained_dims;
+
+static bool layout_retained_frame(void *data, const void *frame,
+      unsigned dims, uint64_t count, unsigned pitch, const char *msg,
+      video_frame_info_t *info)
+{
+   CHECK(video_thread_is_video_thread());
+   layout_retained_repeat = info->frame_repeat;
+   layout_retained_dims = info->dims;
+   info->frame_not_consumed = layout_retained_refuse;
+   if (layout_retained_fail_window && info->windows)
+      video_driver_attach_windows(
+            info->windows->window_places[VIDEO_WINDOWS_PRESENTATION],
+            info->windows->retry);
+   return window_test_frame(data, frame, dims, count, pitch, msg, info);
+}
+
+static void layout_retained_displays(bool monitors, bool reordered)
+{
+   video_window_display_t displays[3];
+   unsigned i;
+   window_test_display(&displays[0], 1, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         true, "Built-in Screen");
+   window_test_display(&displays[1], 2, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         false, reordered ? "HDMI Screen" : "DP Screen");
+   window_test_display(&displays[2], 3, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         false, reordered ? "DP Screen" : "HDMI Screen");
+   displays[1].id = reordered && !monitors ? 2 : 1;
+   displays[2].id = reordered && !monitors ? 1 : 2;
+   for (i = 0; i < ARRAY_SIZE(displays); i++)
+      displays[i].monitor = monitors;
+   video_driver_publish_window_displays(displays, ARRAY_SIZE(displays));
+}
+
+static bool layout_retained_read(void *data, uint8_t *buffer, bool idle)
+{
+   (void)data;
+   (void)buffer;
+   (void)idle;
+   video_driver_cached_frame();
+   return true;
+}
+
+static void layout_retained_expect(unsigned display, unsigned main_layout,
+      unsigned placed_layout, unsigned pair, unsigned emphasis,
+      unsigned screens)
+{
+   CHECK(window_test_handed);
+   CHECK(window_test_seen.display == display);
+   CHECK(window_test_seen.layout.layout == placed_layout);
+   CHECK(window_test_settings.screen_layout == main_layout);
+   CHECK(window_test_seen_views.swap == pair);
+   CHECK(window_test_seen.core.swap == pair);
+   CHECK(window_test_seen.core.emphasis == emphasis);
+   CHECK(window_test_seen.plan.main_mask == (7u & ~screens));
+   CHECK(window_test_seen.window_screens[VIDEO_WINDOWS_PRESENTATION] == screens);
+}
+#endif
+
+static void test_layout_worker_retained(void)
+{
+#ifdef HAVE_THREADS
+   static video_driver_t driver;
+   static uint32_t pixels[8 * 2];
+   uint8_t buffer[3];
+   const video_driver_t *threaded = NULL;
+   void *data = NULL;
+   video_info_t info;
+   unsigned frames;
+   unsigned serial;
+   unsigned retry, restore;
+   const unsigned resized = VIDEO_SCALE_PACK(640, 480);
+   unsigned core_flags = runloop_state_get_ptr()->current_core.flags;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   static const char *const dp[] = {"Built-in Screen", "DP Screen", "DP Screen"};
+   static const char *const hdmi[] = {"Built-in Screen", "HDMI Screen", "HDMI Screen"};
+   memset(&driver, 0, sizeof(driver));
+   memset(&info, 0, sizeof(info));
+   driver.init          = snapshot_init;
+   driver.frame         = layout_retained_frame;
+   driver.free          = snapshot_free;
+   driver.viewport_info = redraw_viewport;
+   driver.read_viewport = layout_retained_read;
+   driver.ident         = "layout_retained";
+   info.input_scale     = 1;
+   info.rgb32           = true;
+   layout_pair_begin();
+   layout_retained_displays(false, false);
+   layout_pair_displays(dp, 3);
+   layout_display_set("DP Screen", VIDEO_SCREEN_LAYOUT_VERTICAL);
+   layout_pair_map_packed(3, 1, 1);
+   if (video_init_thread(&threaded, &data, &driver, info))
+   {
+      video_st->current_video = (video_driver_t*)threaded;
+      video_st->data          = data;
+      runloop_state_get_ptr()->current_core.flags |= RETRO_CORE_FLAG_INITED;
+      video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+      video_thread_wait_idle();
+      serial = window_test_seen.serial;
+      retry = window_test_seen.retry;
+      restore = window_test_seen.restore;
+      layout_retained_expect(2, VIDEO_SCREEN_LAYOUT_VERTICAL,
+            VIDEO_SCREEN_LAYOUT_VERTICAL, LAYOUT_PAIR_VERTICAL, 2u, 5u);
+
+      /* The producer publishes a new frame with different packing.
+       * The backend refuses it, so the worker still holds the first. */
+      layout_pair_map_packed(3, 2, 2);
+      layout_pair_displays(hdmi, 3);
+      layout_display_set("Built-in Screen", VIDEO_SCREEN_LAYOUT_HORIZONTAL);
+      layout_display_set("HDMI Screen", VIDEO_SCREEN_LAYOUT_HYBRID);
+      hdr_window_slot(0, "DP Screen", 2, 365.0f, 145.0f);
+      video_driver_edit_window(1);
+      video_driver_restore_windows();
+      layout_retained_displays(false, false);
+      layout_retained_refuse = true;
+      video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+      video_thread_wait_idle();
+      layout_retained_refuse = false;
+      layout_retained_expect(3, VIDEO_SCREEN_LAYOUT_HORIZONTAL,
+            VIDEO_SCREEN_LAYOUT_HYBRID, LAYOUT_PAIR_HYBRID(2), 4u, 3u);
+
+      frames = window_test_frames;
+      video_driver_set_output_dims(resized);
+      CHECK(threaded->read_viewport(data, buffer, false));
+      CHECK(window_test_frames == frames + 1);
+      layout_retained_expect(2, VIDEO_SCREEN_LAYOUT_VERTICAL,
+            VIDEO_SCREEN_LAYOUT_VERTICAL, LAYOUT_PAIR_VERTICAL, 2u, 5u);
+      CHECK(window_test_seen.serial == serial);
+      CHECK(window_test_seen.retry == retry);
+      CHECK(window_test_seen.restore == restore);
+      CHECK(layout_retained_dims == resized);
+      CHECK(hdr_values_are(video_windows_hdr_values(&window_test_seen, 2),
+               2, 365.0f, 145.0f));
+
+      /* The queued NULL refresh describes the refused packing. */
+      frames = window_test_frames;
+      layout_retained_fail_window = true;
+      video_driver_frame(NULL, 8, 2, 0);
+      video_thread_wait_idle();
+      layout_retained_fail_window = false;
+      CHECK(window_test_frames == frames + 1 && layout_retained_repeat);
+      layout_retained_expect(2, VIDEO_SCREEN_LAYOUT_VERTICAL,
+            VIDEO_SCREEN_LAYOUT_VERTICAL, LAYOUT_PAIR_VERTICAL, 2u, 5u);
+      CHECK(window_test_seen.serial == serial);
+      CHECK(window_test_seen.retry == retry);
+      CHECK(window_test_seen.restore == restore);
+      CHECK(layout_retained_dims == resized);
+      CHECK(hdr_values_are(video_windows_hdr_values(&window_test_seen, 2),
+               2, 365.0f, 145.0f));
+
+      video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+      video_thread_wait_idle();
+      CHECK(!video_st->windows_forced_attached);
+      CHECK(threaded->read_viewport(data, buffer, false));
+      layout_retained_expect(3, VIDEO_SCREEN_LAYOUT_HORIZONTAL,
+            VIDEO_SCREEN_LAYOUT_HYBRID, LAYOUT_PAIR_HYBRID(2), 4u, 3u);
+
+      /* A placed-layout change alone must replace the retained route
+       * even when the main settings, packing and pair stay the same. */
+      layout_display_set("HDMI Screen", VIDEO_SCREEN_LAYOUT_VERTICAL);
+      video_driver_frame(NULL, 8, 2, 0);
+      video_thread_wait_idle();
+      serial = window_test_seen.core_gen;
+      layout_display_set("HDMI Screen", VIDEO_SCREEN_LAYOUT_HORIZONTAL);
+      video_driver_frame(NULL, 8, 2, 0);
+      video_thread_wait_idle();
+      CHECK(threaded->read_viewport(data, buffer, false));
+      layout_retained_expect(3, VIDEO_SCREEN_LAYOUT_HORIZONTAL,
+            VIDEO_SCREEN_LAYOUT_HORIZONTAL, LAYOUT_PAIR_VERTICAL, 4u, 5u);
+      CHECK(window_test_seen.core_gen == serial);
+
+      /* The ordinal that used to name HDMI now names DP. A retained
+       * Presentation must not target it even before the app takes the
+       * list, or after it takes the list but the worker refuses its frame. */
+      hdr_window_slot(1, "HDMI Screen", 1, 280.0f, 155.0f);
+      layout_retained_displays(false, true);
+      CHECK(threaded->read_viewport(data, buffer, false));
+      CHECK(!window_test_handed);
+      CHECK(window_test_seen_views.swap == LAYOUT_PAIR_VERTICAL);
+      layout_retained_refuse = true;
+      video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+      video_thread_wait_idle();
+      layout_retained_refuse = false;
+      CHECK(threaded->read_viewport(data, buffer, false));
+      CHECK(!window_test_handed);
+      video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+      video_thread_wait_idle();
+      CHECK(threaded->read_viewport(data, buffer, false));
+      layout_retained_expect(2, VIDEO_SCREEN_LAYOUT_HORIZONTAL,
+            VIDEO_SCREEN_LAYOUT_HORIZONTAL, LAYOUT_PAIR_VERTICAL, 4u, 5u);
+      CHECK(hdr_values_are(video_windows_hdr_values(&window_test_seen, 2),
+               1, 280.0f, 155.0f));
+
+      /* Desktop ordinals also index both the requested monitor and the
+       * live presence bits. A reuse cannot validate the old request. */
+      layout_retained_displays(true, false);
+      video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+      video_thread_wait_idle();
+      CHECK(window_test_handed && window_test_seen.monitors);
+      CHECK(window_test_seen.settings[1].monitor == 3);
+      CHECK(window_test_seen.monitors_present == 7u);
+      layout_retained_displays(true, true);
+      CHECK(threaded->read_viewport(data, buffer, false));
+      CHECK(!window_test_handed);
+      threaded->free(data);
+      video_st->current_video = &window_test_driver;
+      video_st->data          = &window_test_driver;
+      runloop_state_get_ptr()->current_core.flags = core_flags;
+   }
+   else
+      CHECK(false);
+   layout_pair_end();
+#endif
 }
 
 /* The last frame trades @pair, in the main window's views and in the
@@ -23022,6 +23279,7 @@ int main(int argc, char **argv)
    test_layout_placed_default();
    test_layout_placed_no_compare();
    test_layout_placed_redraw();
+   test_layout_worker_retained();
    test_layout_display_move();
    test_layout_display_after_poll();
    test_layout_display_log_after_frame();
