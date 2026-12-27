@@ -6561,6 +6561,14 @@ static bool input_overlay_poll(
             {
                int16_t travel = input_overlay_pedal(desc, x_dist, y_dist);
                out->triggers[desc->type == OVERLAY_TYPE_ANALOG_R2] = travel;
+               if (desc->detents)
+               {
+                  float position = travel * (2.0f / 32767.0f) - 1.0f;
+                  if (desc->flags & OVERLAY_DESC_INVERT)
+                     position = -position;
+                  x_dist = position * desc->range_x;
+                  y_dist = position * desc->range_y;
+               }
                /* Two pedals may share a binding. Only this pedal's own
                 * touches should drive its appearance and detent. */
                if ((ol->active->flags & OVERLAY_HAS_TRAVEL)

@@ -317,7 +317,8 @@ bool overlay_editor_arrange(unsigned i, const bool *marked, unsigned count,
 bool overlay_editor_adjust(unsigned i, enum overlay_editor_property prop, int delta)
 {
    if (prop == OVERLAY_EDIT_ANALOG_OUTPUT || prop == OVERLAY_EDIT_TURN_LIMIT ||
-         prop == OVERLAY_EDIT_HOLD_POSITION)
+         prop == OVERLAY_EDIT_HOLD_POSITION || prop == OVERLAY_EDIT_TRACK_WIDTH ||
+         prop == OVERLAY_EDIT_DETENTS)
       return true;
    if (prop == OVERLAY_EDIT_GLOSS || prop == OVERLAY_EDIT_ILLUMINATION ||
          prop == OVERLAY_EDIT_GRADIENT_STRENGTH || prop == OVERLAY_EDIT_GRADIENT || prop == OVERLAY_EDIT_PULSE ||
@@ -355,6 +356,7 @@ bool overlay_editor_adjust_step(unsigned index, enum overlay_editor_property pro
 }
 
 static bool hold_preview;
+unsigned overlay_editor_detents(unsigned i) { return hold_preview ? 4 : 0; }
 bool overlay_editor_holds_position(unsigned index) { return hold_preview; }
 
 void overlay_editor_pedal_offset(unsigned index, float *dx, float *dy)
@@ -1299,6 +1301,8 @@ static void check_tools(unsigned dims, bool touch)
       point(&menu, dims, mid, row, true, MENU_ACTION_NOOP);
       point(&menu, dims, mid, row, false, MENU_ACTION_NOOP);
       assert(overlay_canvas.context.testing_travel && overlay_canvas.context.travel == 50);
+      point(&menu, dims, mid, row, false, MENU_ACTION_RIGHT);
+      assert(overlay_canvas.context.travel == 75);
       hold_preview = false;
    }
    point(&menu, dims, x, y, false, MENU_ACTION_CANCEL);
@@ -1308,6 +1312,8 @@ static void check_tools(unsigned dims, bool touch)
    choose_context_item(dims, MSG_OVERLAY_EDIT_ANALOG_OUTPUT);
    choose_context_item(dims, MSG_OVERLAY_EDIT_TURN_LIMIT);
    choose_context_item(dims, MSG_OVERLAY_EDIT_HOLD_POSITION);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_DETENTS);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_TRACK_WIDTH);
    assert(overlay_canvas.context.open);
    point(&menu, dims, x, y, false, MENU_ACTION_CANCEL);
    point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);

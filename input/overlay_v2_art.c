@@ -229,11 +229,32 @@ static bool overlay_art_percent(const char **cursor, uint8_t *out)
    return true;
 }
 
+/* A separate stationary dial surrounds the rotating pointer. Keep
+ * both numbers in the artwork key so differing sweeps never alias. */
+static bool overlay_art_dial(const char *s, size_t n, unsigned *angle, unsigned *steps)
+{
+   size_t i = 5;
+   unsigned a = 0, count = 0;
+   if (n < 8 || n > 11 || strncmp(s, "dial-", 5))
+      return false;
+   while (i < n && s[i] >= '0' && s[i] <= '9')
+      a = a * 10 + (s[i++] - '0');
+   if (!a || a > 360 || i >= n || s[i++] != '-')
+      return false;
+   while (i < n && s[i] >= '0' && s[i] <= '9')
+      count = count * 10 + (s[i++] - '0');
+   if (i != n || count < 2 || count > 24 || (count & 1))
+      return false;
+   *angle = a;
+   *steps = count;
+   return true;
+}
+
 bool input_overlay_v2_style_parse(const char *ref, struct overlay_v2_style *style)
 {
    size_t i, n;
    const char *suffix;
-   unsigned *percent;
+   unsigned *percent, sweep, steps;
    bool inverted = false;
    if (!ref || !style)
       return false;
@@ -244,7 +265,8 @@ bool input_overlay_v2_style_parse(const char *ref, struct overlay_v2_style *styl
    for (i = 0; i < sizeof(primitives) / sizeof(primitives[0]); i++)
       if (strlen(primitives[i]) == n && !strncmp(primitives[i], ref, n))
          break;
-   if (i == sizeof(primitives) / sizeof(primitives[0]))
+   if (i == sizeof(primitives) / sizeof(primitives[0]) &&
+         !overlay_art_dial(ref, n, &sweep, &steps))
    {
       size_t j;
       for (j = 0; j < sizeof(controls) / sizeof(controls[0]); j++)
@@ -1041,6 +1063,36 @@ static bool overlay_art_render(struct texture_image *image, const char *name,
       const uint16_t *recipe = overlay_art_edges(contour_points, art->contours,
             image->pixels, width, height, 0);
       overlay_art_edges(contour_points, recipe, image->pixels, width, height, 16);
+   }
+   else if (!strncmp(style.kind, "dial-", 5))
+   {
+      unsigned sweep = 0, steps = 0, j;
+      overlay_art_dial(style.kind, strlen(style.kind), &sweep, &steps);
+      /* A sweep past a full turn revisits the same marks. */
+      for (j = 0; j <= steps; j++)
+      {
+         unsigned prior;
+         float a = ((2.0f * j / steps) - 1.0f) * sweep * 0.017453293f;
+         float dx = sinf(a), dy = -cosf(a);
+         float half = MIN(30.0f, 20.0f * sweep / steps);
+         int px[4], py[4];
+         unsigned k;
+         for (prior = 0; prior < j; prior++)
+            if (!((j - prior) * sweep % (180 * steps)))
+               break;
+         if (prior < j)
+            continue;
+         for (k = 0; k < 4; k++)
+         {
+            float r = k < 2 ? (j && j < steps && 2*j != steps ? 1790 : 1620) : 1990;
+            float side = k == 0 || k == 3 ? -half : half;
+            px[k] = (int)(2048.5f + dx * r - dy * side);
+            py[k] = (int)(2048.5f + dy * r + dx * side);
+         }
+         for (k = 0; k < 4; k++)
+            overlay_art_edge(image->pixels, width, height, 16, 4,
+                  px[k], py[k], px[(k+1)%4], py[(k+1)%4]);
+      }
    }
    else if (!strcmp(style.kind, "capsule"))
    {

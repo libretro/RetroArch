@@ -339,6 +339,7 @@ struct overlay_desc
    uint8_t led;
    uint8_t flags;
    bool fader; /* Follow the full trigger axis instead of quarter travel. */
+   uint8_t detents; /* Equal intervals across full travel, zero for continuous. */
    uint16_t rotation_range; /* degrees at full steering lock */
 };
 
@@ -530,6 +531,8 @@ static INLINE int16_t input_overlay_steer(struct overlay_desc *desc,
    v = (x - desc->steering_origin) / travel;
    if (desc->flags & OVERLAY_DESC_INVERT)
       v = -v;
+   if (desc->detents)
+      v = overlay_v2_snap_axis(v, desc->detents);
    return v <= -1.0f ? -32767 : v >= 1.0f ? 32767 : (int16_t)(v * 32767.0f);
 }
 
@@ -546,6 +549,8 @@ static INLINE int16_t input_overlay_pedal(const struct overlay_desc *desc,
    v = (horizontal ? dx : dy) / range;
    if (desc->flags & OVERLAY_DESC_INVERT)
       v = -v;
+   if (desc->detents)
+      v = overlay_v2_snap_axis(v, desc->detents);
    return v <= -1.0f ? 0 : v >= 1.0f ? 32767 : (int16_t)((v + 1.0f) * 16383.5f);
 }
 

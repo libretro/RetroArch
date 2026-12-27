@@ -145,6 +145,18 @@ left and right stick X on a knob, or L2 and R2 on a fader. **Rotation Limit**
 adjusts the knob's angle on each side in five-degree steps from 5 to 360.
 It changes the visual sweep without changing stick sensitivity.
 
+**Snap Steps** divides the full travel into 2 to 24 equal intervals in
+increments of two. Four steps give five positions including both endpoints
+and the midpoint. Off keeps movement continuous. New knobs include a
+stationary scale that follows the rotation limit and step count. With
+snapping off, the scale shows twelve intervals. A sweep beyond one full
+turn can put several stops at the same angle.
+
+On a grouped fader, **Track Width** adjusts the rail from 25% to 400%
+without changing the cap or input range. Select the rail itself to edit
+its colors. In a manifest, `_detents = 4` enables four intervals and
+`@shape/dial-135-4` draws a matching scale on a separate stationary layer.
+
 **Hold Position** defaults to off. Turn it on to keep the fader's last value
 when you lift your finger. Drag back to the minimum to release the trigger.
 The held value also drives Digital Press if enabled. **Button Feel → Test

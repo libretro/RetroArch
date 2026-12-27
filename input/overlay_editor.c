@@ -1698,10 +1698,37 @@ bool overlay_editor_choose_shape(unsigned index, const char *name)
    return false;
 }
 
+unsigned overlay_editor_detents(unsigned index)
+{
+   unsigned long n;
+   if (index >= overlay_editor_count())
+      return 0;
+   n = strtoul(editor_desc(index, "_detents"), NULL, 10);
+   return n <= 24 && !(n & 1) ? (unsigned)n : 0;
+}
+
+static const char *editor_track_scale(unsigned index)
+{
+   return !strncmp(editor_desc(index, "_axis"), "horizontal", 10)
+         ? "_visual_scale_y" : "_visual_scale_x";
+}
+
 bool overlay_editor_can_adjust(unsigned index, enum overlay_editor_property prop)
 {
    struct overlay_v2_style style;
    unsigned i;
+   if (prop == OVERLAY_EDIT_DETENTS)
+      return overlay_editor_can_adjust(index, OVERLAY_EDIT_TURN_LIMIT) ||
+            overlay_editor_can_adjust(index, OVERLAY_EDIT_HOLD_POSITION);
+   if (prop == OVERLAY_EDIT_TRACK_WIDTH)
+   {
+      unsigned rail;
+      if (!overlay_editor_can_adjust(index, OVERLAY_EDIT_HOLD_POSITION))
+         return false;
+      rail = overlay_editor_group_parent(index);
+      return rail != index && !strncmp(editor_desc(rail, ""), "nul,", 4) &&
+            !overlay_editor_locked(rail);
+   }
    if (prop == OVERLAY_EDIT_ANALOG_OUTPUT || prop == OVERLAY_EDIT_TURN_LIMIT ||
          prop == OVERLAY_EDIT_HOLD_POSITION)
    {
@@ -2946,7 +2973,7 @@ bool overlay_editor_add_analog_at(enum overlay_editor_analog kind,
 {
    bool knob = kind == OVERLAY_EDITOR_KNOB;
    bool horiz = kind == OVERLAY_EDITOR_FADER_H;
-   unsigned n = overlay_editor_count(), i, cap = n + !knob;
+   unsigned n = overlay_editor_count(), i, cap = n + 1;
    char group[32], key[64], value[96];
    float aspect, sx, sy, w, h;
    if (!editor_doc || editor_saving || editor_gesture || !new_index ||
@@ -2958,24 +2985,24 @@ bool overlay_editor_add_analog_at(enum overlay_editor_analog kind,
    sy = MIN(1.0f, aspect);
    w = sx * (knob ? 0.115f : horiz ? 0.20f : 0.075f);
    h = sy * (knob ? 0.115f : horiz ? 0.075f : 0.20f);
-   x = MAX(w, MIN(1.0f - w, x));
-   y = MAX(h, MIN(1.0f - h, y));
-   if (!knob)
    {
+      float margin = knob ? 1.25f : 1.0f;
       unsigned id = n;
+      x = MAX(w * margin, MIN(1.0f - w * margin, x));
+      y = MAX(h * margin, MIN(1.0f - h * margin, y));
       do
       {
-         snprintf(group, sizeof(group), "fader_%u", id++);
+         snprintf(group, sizeof(group), "%s_%u", knob ? "dial" : "fader", id++);
          for (i = 0; i < n && strcmp(group, editor_desc(i, "_group")); i++) {}
       } while (i < n);
    }
-   /* Draw the rail behind the cap. Both belong to one undo transaction. */
+   /* Draw the stationary scale or rail behind the moving control. */
    editor_start_change();
    for (i = n; i <= cap; i++)
    {
       bool rail = i != cap;
-      float rw = rail && !horiz ? sx * 0.008f : w;
-      float rh = rail && horiz ? sy * 0.008f : h;
+      float rw = rail && knob ? w * 1.25f : rail && !horiz ? sx * 0.008f : w;
+      float rh = rail && knob ? h * 1.25f : rail && horiz ? sy * 0.008f : h;
       snprintf(value, sizeof(value), "%s,0.%07u,0.%07u,%s,0.%07u,0.%07u",
             rail ? "nul" : knob ? "analog_left" : horiz ? "analog_l2" : "analog_r2",
             (unsigned)(x * 10000000.0 + 0.5), (unsigned)(y * 10000000.0 + 0.5),
@@ -2983,8 +3010,9 @@ bool overlay_editor_add_analog_at(enum overlay_editor_analog kind,
             (unsigned)(rh * 10000000.0 + 0.5));
       if (!editor_add_field(i, "", value) ||
             !editor_add_field(i, "_normalized", "true") ||
-            (!knob && !editor_add_field(i, "_group", group)) ||
-            !editor_add_field(i, "_overlay", rail ? "@shape/rounded-rect" :
+            !editor_add_field(i, "_group", group) ||
+            !editor_add_field(i, "_overlay", rail && knob ? "@shape/dial-135-12" :
+                  rail ? "@shape/rounded-rect" :
                   knob ? "@shape/knob/23252aff/ffffffff/3/s6" :
                   horiz ? "@shape/fader-h/23252aff/ffffffff/3/s5" :
                           "@shape/fader-v/23252aff/ffffffff/3/s5"))
@@ -3284,6 +3312,20 @@ const char *overlay_editor_value(unsigned index, enum overlay_editor_property pr
    float x, y, w, h;
    if (!editor_doc || editor_saving)
       return "";
+   if (prop == OVERLAY_EDIT_DETENTS)
+   {
+      unsigned n = overlay_editor_detents(index);
+      if (!n)
+         return "Off";
+      snprintf(buf, size, "%u", n);
+      return buf;
+   }
+   if (prop == OVERLAY_EDIT_TRACK_WIDTH)
+   {
+      float scale = editor_scale(overlay_editor_group_parent(index), editor_track_scale(index));
+      snprintf(buf, size, "%.0f%%", scale * 100.0f);
+      return buf;
+   }
    if (prop == OVERLAY_EDIT_ANALOG_OUTPUT)
    {
       const char *desc = editor_desc(index, "");
@@ -3490,6 +3532,23 @@ bool overlay_editor_adjust_effect(unsigned index, const bool *marked, unsigned c
    return changed;
 }
 
+static bool editor_update_dial(unsigned index, unsigned sweep, unsigned steps)
+{
+   unsigned ring = overlay_editor_group_parent(index);
+   struct overlay_v2_style style;
+   char ref[96];
+   if (ring == index || strncmp(editor_desc(ring, ""), "nul,", 4) ||
+         !editor_style(ring, &style) || strncmp(style.kind, "dial-", 5))
+      return true;
+   snprintf(style.kind, sizeof(style.kind), "dial-%u-%u", sweep, steps ? steps : 12);
+   if (!input_overlay_v2_style_format(&style, ref, sizeof(ref)))
+   {
+      editor_clear_changes(&editor_previous, true);
+      return false;
+   }
+   return editor_add_field(ring, "_overlay", ref);
+}
+
 bool overlay_editor_adjust_step(unsigned index, enum overlay_editor_property prop,
       int delta, bool *at_limit)
 {
@@ -3515,6 +3574,43 @@ bool overlay_editor_adjust_step(unsigned index, enum overlay_editor_property pro
       return false;
    switch (prop)
    {
+      case OVERLAY_EDIT_TRACK_WIDTH:
+      {
+         unsigned rail;
+         float scale, next;
+         if (!overlay_editor_can_adjust(index, prop))
+            return false;
+         rail = overlay_editor_group_parent(index);
+         scale = editor_scale(rail, editor_track_scale(index));
+         next = MAX(0.25f, MIN(4.0f, scale + (delta < 0 ? -0.25f : 0.25f)));
+         if (next == scale)
+         {
+            *at_limit = true;
+            return false;
+         }
+         editor_start_change();
+         editor_key(key, sizeof(key), rail, editor_track_scale(index));
+         return editor_set_number(key, next);
+      }
+      case OVERLAY_EDIT_DETENTS:
+      {
+         unsigned old = overlay_editor_detents(index);
+         unsigned next = delta < 0 ? (old ? old - 2 : 0) : MIN(24u, old + 2);
+         char value[8];
+         if (!overlay_editor_can_adjust(index, prop))
+            return false;
+         if (old == next)
+         {
+            *at_limit = true;
+            return false;
+         }
+         snprintf(value, sizeof(value), "%u", next);
+         editor_start_change();
+         if (!editor_add_field(index, "_detents", value))
+            return false;
+         return !overlay_editor_can_adjust(index, OVERLAY_EDIT_TURN_LIMIT) ||
+               editor_update_dial(index, (unsigned)strtoul(editor_desc(index, "_rotation_range"), NULL, 10), next);
+      }
       case OVERLAY_EDIT_ANALOG_OUTPUT:
       case OVERLAY_EDIT_HOLD_POSITION:
       case OVERLAY_EDIT_TURN_LIMIT:
@@ -3533,7 +3629,8 @@ bool overlay_editor_adjust_step(unsigned index, enum overlay_editor_property pro
             }
             snprintf(value, sizeof(value), "%d", next);
             editor_start_change();
-            return editor_add_field(index, "_rotation_range", value);
+            return editor_add_field(index, "_rotation_range", value) &&
+                  editor_update_dial(index, next, overlay_editor_detents(index));
          }
          editor_start_change();
          if (prop == OVERLAY_EDIT_HOLD_POSITION)

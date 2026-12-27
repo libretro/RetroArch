@@ -12,7 +12,7 @@ static const char *const editor_qr_fields[] = {
    "_reach_down", "_anim_trigger", "_anim_ms", "_anim_scale", "_anim_opacity",
    "_range_mod", "_range_mod_exclusive", "_exclusive", "_movable",
    "_saturate_pct", "_led", "_alpha_mod", "_next_target", "_axis", "_rotation_range", "_press_depth", "_travel_threshold",
-   "_digital_threshold", "_effect_speed", "_fader", "_hold_position"
+   "_digital_threshold", "_effect_speed", "_fader", "_hold_position", "_detents"
 };
 
 static bool editor_qr_number(const char *s, double max, bool positive)
@@ -92,6 +92,9 @@ static bool editor_qr_valid(unsigned id, const char *s, bool page)
       case 19:
          /* The built-in analog ring deliberately uses a very high threshold. */
          return editor_qr_number(s, 1000000, false);
+      case 31:
+         return !s[strspn(s, "0123456789")] && editor_qr_number(s, 24, false)
+               && !(atoi(s) & 1);
       case 28:
          return !s[strspn(s, "0123456789")] && editor_qr_number(s, 200, true)
                && atoi(s) >= 25;

@@ -1162,6 +1162,13 @@ static bool task_overlay_load_desc(
             if (config_get_uint(conf, overlay_key, &degrees) && degrees <= 360)
                desc->rotation_range = (uint16_t)degrees;
          }
+         if (desc->fader || desc->rotation_range)
+         {
+            unsigned steps;
+            strlcpy_lit(overlay_key + _len, "_detents", sizeof(overlay_key) - _len);
+            if (config_get_uint(conf, overlay_key, &steps) && steps <= 24 && !(steps & 1))
+               desc->detents = (uint8_t)steps;
+         }
          if (!pedal && !(desc->flags & OVERLAY_DESC_HORIZONTAL)
                && desc->hitbox != OVERLAY_HITBOX_RADIAL)
          {

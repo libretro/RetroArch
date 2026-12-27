@@ -42899,6 +42899,14 @@ MSG_HASH(
    "Output"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_DETENTS,
+   "Snap Steps"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_TRACK_WIDTH,
+   "Track Width"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_TURN_LIMIT,
    "Rotation Limit"
    )

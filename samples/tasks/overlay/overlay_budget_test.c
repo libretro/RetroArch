@@ -357,7 +357,7 @@ static bool write_fixture(const char *path, unsigned overlays,
       fputs("overlay_format_version = 2\noverlay0_aspect_ratio = 1\n"
             "overlay0_desc0_visual_scale_x = 3\noverlay0_desc1_visual_scale_y = 3\n"
             "overlay0_desc2_visual_scale_x = 3\noverlay0_desc0_anim_trigger = pulse\noverlay0_desc2_anim_trigger = rainbow\n"
-            "overlay0_desc1_fader = true\noverlay0_desc1_hold_position = true\n"
+            "overlay0_desc1_fader = true\noverlay0_desc1_hold_position = true\noverlay0_desc1_detents = 4\n"
             "overlay0_desc1_movable = true\noverlay0_desc1_axis = vertical_invert\n"
             "overlay0_desc0_effect_speed = 200\noverlay0_desc2_effect_speed = 25\n", f);
    if (check_secondary)
@@ -679,6 +679,12 @@ static void overlay_cb(retro_task_t *task, void *task_data,
       CHECK(ol->motions && ol->motions[1].hold_position && !ol->motions[1].duration_ms &&
             (ol->flags & OVERLAY_HAS_TRAVEL) && ol->descs[1].fader,
             "holding a fader requires no animation");
+      CHECK(ol->descs[1].detents == 4 &&
+            input_overlay_pedal(&ol->descs[1], 0, -0.4f * ol->descs[1].range_y) == 24575 &&
+            input_overlay_pedal(&ol->descs[1], 0, 0.1f * ol->descs[1].range_y) == 16383 &&
+            input_overlay_pedal(&ol->descs[1], 0, ol->descs[1].range_y) == 0 &&
+            input_overlay_pedal(&ol->descs[1], 0, -ol->descs[1].range_y) == 32767,
+            "inverted fader snaps across full travel");
       CHECK(ol->motions && ol->motions[0].loop && ol->motions[0].duration_ms == 450 &&
             ol->motions[0].opacity == 0.45f, "pulse preset");
       CHECK(ol->motions && ol->motions[2].rainbow && ol->motions[2].loop &&
@@ -1660,6 +1666,26 @@ int main(void)
       }
    }
    editor_lane = true;
+   {
+      struct overlay_desc knob = {0};
+      struct overlay_v2_style style;
+      struct texture_image dial = {0};
+      knob.range_x = knob.analog_saturate_pct = 1.0f;
+      knob.detents = 4;
+      CHECK(!input_overlay_steer(&knob, 0.15f, false) &&
+            input_overlay_steer(&knob, 0.35f, false) == 16383 &&
+            input_overlay_steer(&knob, -0.35f, false) == -16383 &&
+            input_overlay_steer(&knob, 1.2f, false) == 32767,
+            "knob preserves neutral and full lock with detents");
+      CHECK(!input_overlay_v2_style_parse("dial-361-4", &style) &&
+            !input_overlay_v2_style_parse("dial-135-3", &style) &&
+            !input_overlay_v2_style_parse("dial-90-0", &style),
+            "reject malformed dial scales");
+      CHECK(input_overlay_v2_render_layer(&dial, "dial-180-12", 128, 128, OVERLAY_ART_WHOLE) &&
+            dial.pixels[4 * 128 + 64] && dial.pixels[123 * 128 + 64] &&
+            !dial.pixels[64 * 128 + 64], "dial keeps coincident endpoints and open center");
+      free(dial.pixels);
+   }
    {
       struct overlay_desc fader = {0};
       struct overlay_v2_motion motion = {0};

@@ -26,6 +26,14 @@ struct overlay_v2_motion
    int16_t travel, held_travel;
 };
 
+/* Even interval counts keep both endpoints and the neutral position. */
+static INLINE float overlay_v2_snap_axis(float v, unsigned intervals)
+{
+   if (!intervals || !(v > -1.0f && v < 1.0f))
+      return v;
+   return (int)((v + 1.0f) * 0.5f * intervals + 0.5f) * 2.0f / intervals - 1.0f;
+}
+
 /* The cap sinks towards the lower lip and receives less light.
  * Drop is a fraction of the full, unscaled button height. */
 static INLINE float overlay_v2_cap_drop(float scale)

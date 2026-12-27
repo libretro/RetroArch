@@ -96,6 +96,8 @@ static enum overlay_editor_property overlay_canvas_style_prop(enum msg_hash_enum
       case MSG_OVERLAY_EDIT_STROKE_WIDTH: return OVERLAY_EDIT_STROKE_WIDTH;
       case MSG_OVERLAY_EDIT_STROKE: return OVERLAY_EDIT_STROKE;
       case MSG_OVERLAY_EDIT_ANALOG_OUTPUT: return OVERLAY_EDIT_ANALOG_OUTPUT;
+      case MSG_OVERLAY_EDIT_DETENTS: return OVERLAY_EDIT_DETENTS;
+      case MSG_OVERLAY_EDIT_TRACK_WIDTH: return OVERLAY_EDIT_TRACK_WIDTH;
       case MSG_OVERLAY_EDIT_TURN_LIMIT: return OVERLAY_EDIT_TURN_LIMIT;
       case MSG_OVERLAY_EDIT_HOLD_POSITION: return OVERLAY_EDIT_HOLD_POSITION;
       case MSG_OVERLAY_EDIT_DEPTH: return OVERLAY_EDIT_DEPTH;
@@ -165,6 +167,7 @@ static void overlay_canvas_style_values(struct canvas_context *ctx, unsigned ind
       {
          overlay_editor_feel(index, &ctx->depth, &ctx->threshold, &ctx->digital);
          overlay_editor_pedal_offset(index, &ctx->pedal_x, &ctx->pedal_y);
+         ctx->detents = overlay_editor_detents(index);
          ctx->hold_position = overlay_editor_holds_position(index);
          ctx->testing_travel = ctx->hold_position;
          ctx->digital_pressed = false;
@@ -441,12 +444,30 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
          rows[n++] = MSG_OVERLAY_EDIT_TURN_LIMIT;
       if (overlay_editor_can_adjust(index, OVERLAY_EDIT_HOLD_POSITION))
          rows[n++] = MSG_OVERLAY_EDIT_HOLD_POSITION;
+      if (overlay_editor_can_adjust(index, OVERLAY_EDIT_DETENTS))
+         rows[n++] = MSG_OVERLAY_EDIT_DETENTS;
+      if (overlay_editor_can_adjust(index, OVERLAY_EDIT_TRACK_WIDTH))
+         rows[n++] = MSG_OVERLAY_EDIT_TRACK_WIDTH;
    }
    else if (choice == MSG_OVERLAY_EDIT_ANALOG_OUTPUT ||
+         choice == MSG_OVERLAY_EDIT_TRACK_WIDTH || choice == MSG_OVERLAY_EDIT_DETENTS ||
          choice == MSG_OVERLAY_EDIT_TURN_LIMIT || choice == MSG_OVERLAY_EDIT_HOLD_POSITION)
    {
       bool at_limit;
       changed = overlay_editor_adjust_step(index, overlay_canvas_style_prop(choice), delta, &at_limit);
+      if (changed && choice == MSG_OVERLAY_EDIT_TRACK_WIDTH)
+         bank->geometry_revision++;
+      if (changed && (choice == MSG_OVERLAY_EDIT_TURN_LIMIT || choice == MSG_OVERLAY_EDIT_DETENTS))
+      {
+         unsigned ring = overlay_editor_group_parent(index);
+         if (ring < bank->count && ring != index &&
+               !strncmp(overlay_editor_art(ring), "@shape/dial-", 12))
+         {
+            bank->sprites[ring].restyled = true;
+            overlay_canvas_invalidate_preview(&bank->sprites[ring]);
+            bank->next_preview = MIN(ring, bank->next_preview);
+         }
+      }
       if (changed || at_limit)
       {
          ctx->open = bank->refresh = true;

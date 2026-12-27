@@ -1408,11 +1408,18 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(overlay_editor_adjust(1, OVERLAY_EDIT_RADIUS, -1));
    REQUIRE(overlay_editor_add_analog_at(OVERLAY_EDITOR_KNOB, 0.3f, 0.6f, &added));
    REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_TURN_LIMIT, -1));
+   REQUIRE(strstr(overlay_editor_art(added - 1), "@shape/dial-130-12/"));
+   REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_DETENTS, 1));
+   REQUIRE(strstr(overlay_editor_art(added - 1), "@shape/dial-130-2/"));
+   REQUIRE(overlay_editor_undo() && !overlay_editor_detents(added));
+   REQUIRE(strstr(overlay_editor_art(added - 1), "@shape/dial-130-12/"));
+   REQUIRE(overlay_editor_redo());
    REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_ANALOG_OUTPUT, 1));
    REQUIRE(!overlay_editor_can_adjust(added, OVERLAY_EDIT_HOLD_POSITION));
    REQUIRE(overlay_editor_add_analog_at(OVERLAY_EDITOR_FADER_V, 0.8f, 0.5f, &added));
    REQUIRE(!overlay_editor_can_adjust(added, OVERLAY_EDIT_TURN_LIMIT));
    REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_ANALOG_OUTPUT, -1));
+   REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_TRACK_WIDTH, 1));
    REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_HOLD_POSITION, 1));
    REQUIRE(overlay_editor_undo() && overlay_editor_redo());
    ticks = activated;
@@ -1431,6 +1438,8 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(!strcmp(overlay_editor_value(added - 2, OVERLAY_EDIT_TURN_LIMIT, value, sizeof(value)), "130 deg"));
    REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_ANALOG_OUTPUT, value, sizeof(value)), "L2"));
    REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_HOLD_POSITION, value, sizeof(value)), "On"));
+   REQUIRE(overlay_editor_detents(added - 2) == 2);
+   REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_TRACK_WIDTH, value, sizeof(value)), "125%"));
    REQUIRE(strstr(overlay_editor_art(added - 2), "@shape/knob/"));
    REQUIRE(strstr(overlay_editor_art(added), "@shape/fader-v/"));
    REQUIRE(overlay_editor_group_parent(added) == added - 1);

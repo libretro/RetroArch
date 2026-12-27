@@ -109,7 +109,7 @@ struct canvas_context
    enum msg_hash_enums tools[14];
    unsigned tool_count, binding_first;
    bool adding;
-   unsigned travel, depth, threshold, digital;
+   unsigned travel, depth, threshold, digital, detents;
    float pedal_x, pedal_y;
    bool latched, digital_pressed, testing_travel, hold_position;
    bool bindings, multi, style, decrement, gallery, colors, gradients, finishes;
@@ -1762,6 +1762,17 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
          value = MIN(value + 5, 100u);
       else
          value = value ? 0 : 100;
+      if (ctx->detents)
+      {
+         unsigned step = (ctx->travel * ctx->detents + 50) / 100;
+         if (action == MENU_ACTION_LEFT && step)
+            step--;
+         else if (action == MENU_ACTION_RIGHT && step < ctx->detents)
+            step++;
+         else
+            step = (value * ctx->detents + 50) / 100;
+         value = (step * 100 + ctx->detents / 2) / ctx->detents;
+      }
       {
          int16_t travel = (int16_t)(value * 32767 / 100);
          bool tick = overlay_v2_crossed(ctx->threshold, travel, &ctx->latched);
