@@ -2187,6 +2187,7 @@ extern menu_ctx_driver_t menu_ctx_xmb;
  * closes the camera. The state says what, if anything, the thumbnail
  * is receiving. */
 bool menu_camera_preview_selected(void);
+bool menu_camera_preview_fullscreen(void);
 enum camera_preview_state menu_camera_preview_frame(gfx_thumbnail_t *thumbnail);
 void menu_camera_preview_stop(void);
 /* For a driver with a sink of its own (camera_driver_preview_open):

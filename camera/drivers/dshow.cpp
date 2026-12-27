@@ -9,6 +9,7 @@
 #include <gfx/scaler/pixconv.h>
 #include <formats/image_yuv_blit.h>
 #include "../camera_driver.h"
+#include "windows_camera.h"
 
 #ifdef _MSC_VER
 #pragma comment(lib, "strmiids.lib")
@@ -78,7 +79,8 @@ bool matches(IMoniker *moniker, const WCHAR *name)
    return false;
 }
 
-bool find_camera(const WCHAR *name, IBaseFilter **source)
+bool find_camera(const WCHAR *name, IBaseFilter **source,
+      win_camera::DeviceStep *step = NULL, IMoniker **identity = NULL)
 {
    Ref<ICreateDevEnum> devices;
    Ref<IEnumMoniker> list;
@@ -91,9 +93,29 @@ bool find_camera(const WCHAR *name, IBaseFilter **source)
       Ref<IMoniker> item;
       if (list->Next(1, &item.p, NULL) != S_OK)
          return false;
-      if (matches(item.p, name))
-         return SUCCEEDED(item->BindToObject(NULL, NULL, IID_IBaseFilter,
-                  (void**)source));
+      if (step)
+      {
+         Ref<IPropertyBag> bag;
+         VARIANT value;
+         VariantInit(&value);
+         if (SUCCEEDED(item->BindToStorage(NULL, NULL, IID_IPropertyBag, (void**)&bag.p))
+               && SUCCEEDED(bag->Read(L"FriendlyName", &value, NULL))
+               && value.vt == VT_BSTR)
+            step->add(value.bstrVal);
+         VariantClear(&value);
+      }
+      else if (identity && *identity ? item->IsEqual(*identity) == S_OK
+            : matches(item.p, name))
+      {
+         if (FAILED(item->BindToObject(NULL, NULL, IID_IBaseFilter, (void**)source)))
+            return false;
+         if (identity && !*identity)
+         {
+            *identity = item.p;
+            item->AddRef();
+         }
+         return true;
+      }
    }
 }
 
@@ -209,10 +231,11 @@ struct Camera : Callback
    bool raw, planar, use_planes, running;
    HANDLE thread, started, quit;
    Layout layout;
+   LONG received;
    retro_triple_buffer_t frames;
    BYTE *storage;
 
-   Camera() : name(NULL), running(false), thread(NULL), storage(NULL)
+   Camera() : name(NULL), running(false), thread(NULL), received(0), storage(NULL)
    {
       started = CreateEvent(NULL, FALSE, FALSE, NULL);
       quit    = CreateEvent(NULL, TRUE, FALSE, NULL);
@@ -299,7 +322,16 @@ struct Camera : Callback
          }
       }
       retro_triple_buffer_publish(&frames);
+      InterlockedExchange(&received, 1);
       return S_OK;
+   }
+
+   bool reconnect(const AM_MEDIA_TYPE &type)
+   {
+      Layout next;
+      return next.read(type) && next.format == layout.format
+            && next.w == layout.w && next.h == layout.h
+            && next.stride == layout.stride;
    }
 
    bool capture(IBaseFilter *source)
@@ -334,7 +366,7 @@ struct Camera : Callback
       AM_MEDIA_TYPE connected = {};
       if (FAILED(grabber->GetConnectedMediaType(&connected)))
          return false;
-      bool ok = prepare(connected);
+      bool ok = running ? reconnect(connected) : prepare(connected);
       clear_type(&connected);
       if (!ok || FAILED(grabber->SetCallback(this, 1)))
          return false;
@@ -344,9 +376,15 @@ struct Camera : Callback
       ok = SUCCEEDED(control->Run());
       if (ok)
       {
-         running = true;
-         SetEvent(started);
-         WaitForSingleObject(quit, INFINITE);
+         if (!running)
+         {
+            running = true;
+            SetEvent(started);
+         }
+         /* A disconnected source may never report an error. */
+         while (WaitForSingleObject(quit, 3000) == WAIT_TIMEOUT
+               && InterlockedExchange(&received, 0))
+         { }
       }
       control->Stop();
       grabber->SetCallback(NULL, 1);
@@ -359,9 +397,13 @@ struct Camera : Callback
       if (SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED)))
       {
          {
-            Ref<IBaseFilter> source;
-            if (find_camera(cam->name, &source.p))
-               cam->capture(source.p);
+            Ref<IMoniker> identity;
+            do
+            {
+               Ref<IBaseFilter> source;
+               if (find_camera(cam->name, &source.p, NULL, &identity.p))
+                  cam->capture(source.p);
+            } while (cam->running && WaitForSingleObject(cam->quit, 1000) == WAIT_TIMEOUT);
          }
          CoUninitialize();
       }
@@ -462,6 +504,18 @@ bool dshow_poll(void *data, retro_camera_frame_raw_framebuffer_t raw,
       raw((const uint32_t*)reader, w, h, w * 4);
    return true;
 }
+}
+
+bool camera_dshow_step(char *device, size_t size, bool next, bool ffmpeg)
+{
+   win_camera::DeviceStep step(device, next, ffmpeg);
+   HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+   if (FAILED(hr) && hr != RPC_E_CHANGED_MODE)
+      return false;
+   dshow_camera::find_camera(NULL, NULL, &step);
+   if (SUCCEEDED(hr))
+      CoUninitialize();
+   return step.apply(device, size);
 }
 
 camera_driver_t camera_dshow = {

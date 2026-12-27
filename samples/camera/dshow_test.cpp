@@ -36,6 +36,22 @@ static void RETRO_CALLCONV odd_rgb(const retro_camera_planar_frame *f)
 
 int main()
 {
+   char name[64] = {};
+   win_camera::DeviceStep step(name, true);
+   step.add(L"First");
+   step.add(L"Second");
+   assert(step.apply(name, sizeof(name)) && !strcmp(name, "First"));
+   win_camera::DeviceStep next(name, true, true);
+   next.add(L"First");
+   next.add(L"Second");
+   assert(next.apply(name, sizeof(name)) && !strcmp(name, "video=Second"));
+   win_camera::DeviceStep prev(name, false);
+   prev.add(L"First");
+   prev.add(L"Second");
+   assert(prev.apply(name, sizeof(name)) && !strcmp(name, "First"));
+   win_camera::DeviceStep back(name, false);
+   back.add(L"First");
+   assert(back.apply(name, sizeof(name)) && !*name);
    unsigned raw = 1u << RETRO_CAMERA_BUFFER_RAW_FRAMEBUFFER;
    unsigned planar = 1u << RETRO_CAMERA_BUFFER_PLANAR;
    assert(!dshow_init(NULL, 1u << RETRO_CAMERA_BUFFER_OPENGL_TEXTURE, 0));
@@ -53,6 +69,10 @@ int main()
    info.bmiHeader.biHeight = 2;
    info.bmiHeader.biSizeImage = 12;
    assert(cam->prepare(type));
+   assert(cam->reconnect(type));
+   info.bmiHeader.biWidth = 6;
+   assert(!cam->reconnect(type));
+   info.bmiHeader.biWidth = 2;
    cam->running = true;
    BYTE padded[] = {1,2,0,0,3,4,0,0,50,90,0,0};
    cam->BufferCB(0, padded, 11);

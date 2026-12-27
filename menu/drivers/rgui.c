@@ -7170,15 +7170,23 @@ static void rgui_camera_update(rgui_t *rgui)
       rgui_camera_close(rgui);
       return;
    }
-   if (!rgui->camera_thumbnail.data)
    {
-      unsigned max_dims = rgui->mini_thumbnail_max_dims;
-      if (!VIDEO_SCALE_W(max_dims) || !VIDEO_SCALE_H(max_dims)
-            || !(rgui->camera_thumbnail.data = (uint16_t*)malloc(
-                  VIDEO_SCALE_AREA(max_dims) * sizeof(uint16_t))))
-         return;
-      rgui->camera_thumbnail.max_dims = max_dims;
-      rgui->camera_thumbnail.is_valid = false;
+      unsigned max_dims = menu_camera_preview_fullscreen()
+            ? disp_get_ptr()->framebuf_dims : rgui->mini_thumbnail_max_dims;
+      if (!rgui->camera_thumbnail.data || rgui->camera_thumbnail.max_dims != max_dims)
+      {
+         uint16_t *pixels;
+         if (!VIDEO_SCALE_W(max_dims) || !VIDEO_SCALE_H(max_dims))
+            return;
+         pixels = (uint16_t*)realloc(rgui->camera_thumbnail.data,
+               VIDEO_SCALE_AREA(max_dims) * sizeof(uint16_t));
+         if (!pixels)
+            return;
+         rgui->camera_thumbnail.data = pixels;
+         rgui->camera_thumbnail.max_dims = max_dims;
+         rgui->camera_thumbnail.is_valid = false;
+         rgui->flags |= RGUI_FLAG_FORCE_REDRAW;
+      }
    }
    /* Opened here, and again after the menu closed it */
    if (!camera_state_get_ptr()->preview_on)
@@ -8396,7 +8404,8 @@ static void rgui_render(void *data, unsigned dims,
 
       /* Draw mini thumbnails, if required: the camera preview at the
        * foot, clear of the camera page's few entries */
-      if (rgui->camera_thumbnail.data && rgui->camera_thumbnail.is_valid)
+      if (rgui->camera_thumbnail.data && rgui->camera_thumbnail.is_valid
+            && !menu_camera_preview_fullscreen())
          rgui_render_mini_thumbnail(rgui, &rgui->camera_thumbnail,
                rgui->frame_buf.data, GFX_THUMBNAIL_LEFT,
                p_disp->framebuf_dims,
@@ -8500,6 +8509,24 @@ static void rgui_render(void *data, unsigned dims,
             || (!*rgui->media_requested_path && *rgui->fs_thumbnail.path)
             || rgui->media_gpu.status == GFX_THUMBNAIL_STATUS_MISSING))
       menu_driver_media_startup_ready(menu_driver_media_startup_token());
+   if (menu_camera_preview_fullscreen() && rgui->camera_thumbnail.is_valid)
+   {
+      unsigned w = VIDEO_SCALE_W(p_disp->framebuf_dims);
+      unsigned h = VIDEO_SCALE_H(p_disp->framebuf_dims);
+      unsigned tw = VIDEO_SCALE_W(rgui->camera_thumbnail.dims);
+      unsigned th = VIDEO_SCALE_H(rgui->camera_thumbnail.dims);
+      unsigned y;
+      if (tw <= w && th <= h)
+         for (y = 0; y < h; y++)
+         {
+            uint16_t *dst = rgui->frame_buf.data + y * rgui->frame_buf.stride;
+            unsigned row = y - (h - th) / 2;
+            memset(dst, 0, w * sizeof(*dst));
+            if (row < th)
+               memcpy(dst + (w - tw) / 2, rgui->camera_thumbnail.data + row * tw,
+                     tw * sizeof(*dst));
+         }
+   }
    if (!show_fs_thumbnail)
       rgui_media_gpu_cutout(rgui, p_disp->framebuf_dims);
    if (msgbox && *msgbox)

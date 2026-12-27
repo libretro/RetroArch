@@ -14,9 +14,9 @@ S_BOOL(camera_allow, CAMERA_ALLOW,
 #ifndef SETTINGS_DEF_CONFIG_PASS
 S_STRING(camera_device, CAMERA_DEVICE,
       "camera_device",
-      "", SD_FLAG_ALLOW_INPUT, 0, NULL, NULL, setting_generic_action_start_default, NULL, NULL, NULL, ST_UI_TYPE_STRING_LINE_EDIT,
+      "", SD_FLAG_ALLOW_INPUT, 0, NULL, NULL, setting_generic_action_start_default, NULL, setting_camera_device_left, setting_camera_device_right, ST_UI_TYPE_STRING_LINE_EDIT,
       "Device",
-      "Override the default camera device the camera driver uses. This is driver dependent; leave empty for the default.")
+      "Use Left/Right to cycle available Windows cameras or OK to enter a device name. Leave empty for the default.")
 #endif
 /* The configuration row lives under defined(HAVE_GFX_WIDGETS), which
  * draws the picture; other passes are unaffected. */

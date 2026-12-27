@@ -82,6 +82,9 @@
 #include "../frontend/frontend_driver.h"
 
 #include "../camera/camera_driver.h"
+#ifdef HAVE_DSHOW_CAMERA
+#include "../camera/drivers/windows_camera.h"
+#endif
 #include "../gfx/gfx_animation.h"
 #include "../gfx/gfx_thumbnail_results.h"
 #ifdef HAVE_GFX_WIDGETS
@@ -9381,6 +9384,42 @@ static int setting_uint_action_left_custom_vp_height(
    VIDEO_SCALE_PUT_H(custom->dims, height);
 
    return 0;
+}
+
+static int setting_camera_device_step(rarch_setting_t *setting, bool next)
+{
+#ifdef HAVE_DSHOW_CAMERA
+   const char *driver = config_get_ptr()->arrays.camera_driver;
+   char *device = setting->value.target.string;
+#ifdef HAVE_MF_CAMERA
+   if (string_is_equal(driver, "mf"))
+      camera_mf_step(device, setting->size, next);
+   else
+#endif
+#ifdef HAVE_THREADS
+   if (string_is_equal(driver, "ps3eye"))
+      camera_ps3eye_step(device, setting->size, next);
+   else
+#endif
+   if (string_is_equal(driver, "dshow") || string_is_equal(driver, "ffmpeg"))
+      camera_dshow_step(device, setting->size, next, string_is_equal(driver, "ffmpeg"));
+#else
+   (void)setting;
+   (void)next;
+#endif
+   return 0;
+}
+
+static int setting_camera_device_left(rarch_setting_t *setting,
+      size_t idx, bool wraparound)
+{
+   return setting_camera_device_step(setting, false);
+}
+
+static int setting_camera_device_right(rarch_setting_t *setting,
+      size_t idx, bool wraparound)
+{
+   return setting_camera_device_step(setting, true);
 }
 
 #if !defined(RARCH_CONSOLE)

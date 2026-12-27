@@ -1605,10 +1605,19 @@ static void camera_settings(void)
             menu_driver_frame(true, video_info);
             CHECK(st->preview.planar && st->preview.raw,
                   "the driver's sink takes planes and raw frames");
+            generic_menu_entry_action(NULL, NULL, preview, MENU_ACTION_OK);
+            menu_driver_frame(true, video_info);
+            CHECK(menu_camera_preview_fullscreen() && st->preview_on,
+                  "OK enlarges the selected live camera");
+            generic_menu_entry_action(NULL, NULL, preview, MENU_ACTION_CANCEL);
+            CHECK(!menu_camera_preview_fullscreen() && st->preview_on
+                  && menu_st->selection_ptr == preview,
+                  "Back restores the preview without closing the camera");
+            generic_menu_entry_action(NULL, NULL, preview, MENU_ACTION_OK);
          }
          menu_st->selection_ptr = 0;
          menu_driver_frame(true, video_info);
-         CHECK(!st->preview_on && !st->preview_data,
+         CHECK(!st->preview_on && !st->preview_data && !menu_camera_preview_fullscreen(),
                "and closes it when the entry is left");
          menu_st->selection_ptr = preview;
          menu_driver_frame(true, video_info);

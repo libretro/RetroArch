@@ -74,12 +74,14 @@ static void synthetic(Api &api)
    assert(poll(&cam, rgb, NULL, planes));
    assert(!poll(&cam, rgb, NULL, planes));
    free(cam.storage);
+   cam.storage = NULL;
    assert(SUCCEEDED(type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_YUY2)));
    assert(cam.prepare(type.p));
    BYTE packed[] = {10,40,2,80,3,60,4,100};
    cam.publish(packed, 4, NULL);
    assert(poll(&cam, rgb, NULL, planes));
    free(cam.storage);
+   cam.storage = NULL;
    cam.planar = false;
    assert(SUCCEEDED(type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32)));
    assert(cam.prepare(type.p));
@@ -88,7 +90,60 @@ static void synthetic(Api &api)
    cam.publish((BYTE*)bottom_up, -8, &length);
    assert(poll(&cam, rgb, NULL, planes));
    free(cam.storage);
+   cam.storage = NULL;
    assert(frames == 3);
+}
+
+static BYTE loan_bytes[] = {1,2,0,0,3,4,0,0,50,90,0,0};
+static HANDLE advance;
+static bool borrowed;
+
+static DWORD WINAPI offer(void *data)
+{
+   Camera *cam = (Camera*)data;
+   DWORD length = sizeof(loan_bytes);
+   cam->deliver(loan_bytes, 4, &length, advance);
+   return 0;
+}
+
+static void RETRO_CALLCONV take_loan(const retro_camera_planar_frame *f)
+{
+   assert(f->planes[0] == loan_bytes && f->strides[0] == 4);
+   assert(f->planes[1] == loan_bytes + 8 && f->planes[2] == loan_bytes + 9);
+   SetEvent(advance);
+   assert(f->planes[2][0] == 90);
+   borrowed = true;
+}
+
+static void loan_test(Api &api)
+{
+   Camera *cam = (Camera*)init(NULL, 6, 0);
+   Ref<IMFMediaType> type;
+   assert(cam && SUCCEEDED(api.media_type(&type.p)));
+   assert(SUCCEEDED(type->SetUINT64(MF_MT_FRAME_SIZE, ((UINT64)2 << 32) | 2)));
+   assert(SUCCEEDED(type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12)));
+   assert(cam->prepare(type.p));
+   BYTE *storage = cam->storage;
+   cam->connected = true;
+   assert(cam->prepare(type.p) && storage == cam->storage);
+   assert(SUCCEEDED(type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_YUY2)));
+   assert(!cam->prepare(type.p) && storage == cam->storage);
+   advance = CreateEvent(NULL, TRUE, FALSE, NULL);
+   cam->thread = CreateThread(NULL, 0, offer, cam, 0, NULL);
+   assert(cam->thread);
+   while (WaitForSingleObject(cam->thread, 1) == WAIT_TIMEOUT)
+      if (poll(cam, NULL, NULL, take_loan))
+         break;
+   assert(borrowed);
+   assert(WaitForSingleObject(cam->thread, 1000) == WAIT_OBJECT_0);
+   assert(!poll(cam, NULL, NULL, take_loan));
+   ResetEvent(advance);
+   offer(cam);
+   assert(cam->copying);
+   const BYTE *copied = (const BYTE*)retro_triple_buffer_take(&cam->frames);
+   assert(copied && copied != loan_bytes && copied[3] == 4 && copied[5] == 90);
+   CloseHandle(advance);
+   destroy(cam);
 }
 
 static void read_file(Api &api, const WCHAR *path, bool planar, bool cancel)
@@ -115,6 +170,7 @@ static void read_file(Api &api, const WCHAR *path, bool planar, bool cancel)
    CloseHandle(cam.started);
    CloseHandle(cam.quit);
    free(cam.storage);
+   cam.storage = NULL;
 }
 
 int main(int argc, char **argv)
@@ -129,6 +185,7 @@ int main(int argc, char **argv)
    Api api;
    assert(api.load() && SUCCEEDED(api.startup(MF_VERSION, MFSTARTUP_FULL)));
    synthetic(api);
+   loan_test(api);
    if (argc > 1)
    {
       WCHAR path[MAX_PATH];

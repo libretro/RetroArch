@@ -19,6 +19,7 @@
 #include <gfx/scaler/pixconv.h>
 #include <queues/retro_triple_buffer.h>
 #include "../camera_driver.h"
+#include "windows_camera.h"
 
 namespace mf_camera {
 
@@ -35,25 +36,8 @@ private:
    Ref& operator=(const Ref&);
 };
 
-static HMODULE system_library(const WCHAR *name)
-{
-   WCHAR path[MAX_PATH + 32];
-   UINT n = GetSystemDirectoryW(path, MAX_PATH);
-   if (!n || n >= MAX_PATH || wcslen(name) >= 31)
-      return NULL;
-   path[n++] = L'\\';
-   wcscpy(path + n, name);
-   return LoadLibraryW(path);
-}
-
-template<class T> bool symbol(HMODULE lib, const char *name, T &dest)
-{
-   FARPROC f = GetProcAddress(lib, name);
-   if (!f || sizeof(f) != sizeof(dest))
-      return false;
-   memcpy(&dest, &f, sizeof(f));
-   return true;
-}
+using win_camera::symbol;
+using win_camera::system_library;
 
 struct Api
 {
@@ -98,7 +82,8 @@ static bool matches(IMFActivate *device, const WCHAR *name, REFGUID key)
    return match;
 }
 
-static bool open_device(Api &api, const WCHAR *name, IMFMediaSource **source)
+static bool open_device(Api &api, const WCHAR *name, IMFMediaSource **source,
+      win_camera::DeviceStep *step = NULL, WCHAR **identity = NULL)
 {
    Ref<IMFAttributes> attrs;
    IMFActivate **devices = NULL;
@@ -112,16 +97,33 @@ static bool open_device(Api &api, const WCHAR *name, IMFMediaSource **source)
    for (UINT32 i = 0; i < count; i++)
    {
       IMFActivate *d = devices[i];
-      if (!selected && (!name || matches(d, name, MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME)
+      if (step)
+      {
+         WCHAR *friendly = NULL;
+         UINT32 length;
+         if (SUCCEEDED(d->GetAllocatedString(MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME,
+                  &friendly, &length)))
+         {
+            step->add(friendly);
+            CoTaskMemFree(friendly);
+         }
+      }
+      else if (!selected && (!name || matches(d, name, MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME)
             || matches(d, name, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK)))
       {
          selected = true;
-         d->ActivateObject(__uuidof(IMFMediaSource), (void**)source);
+         if (SUCCEEDED(d->ActivateObject(__uuidof(IMFMediaSource), (void**)source))
+               && identity && !*identity)
+         {
+            UINT32 length;
+            d->GetAllocatedString(MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK,
+                  identity, &length);
+         }
       }
       d->Release();
    }
    CoTaskMemFree(devices);
-   return *source != NULL;
+   return source && *source != NULL;
 }
 
 /* Exactly one asynchronous request in flight. The callback never touches
@@ -134,7 +136,7 @@ struct Completion : IMFSourceReaderCallback
    HRESULT status;
    DWORD flags;
 
-   Completion() : refs(1), event(CreateEvent(NULL, FALSE, FALSE, NULL)),
+   Completion() : refs(1), event(CreateEvent(NULL, TRUE, FALSE, NULL)),
          sample(NULL), status(E_FAIL), flags(0) {}
    ~Completion()
    {
@@ -254,7 +256,12 @@ static bool choose_mode(Api &api, IMFSourceReader *reader, unsigned dims)
 struct Camera
 {
    WCHAR *name;
-   HANDLE thread, started, quit;
+   HANDLE thread, started, quit, returned;
+   WCHAR *identity;
+   bool connected, copying, in_callback, stop_pending, free_pending;
+   LONG offered;
+   const BYTE *loan;
+   unsigned loan_pitch;
    unsigned dims, w, h, flags;
    bool planar;
    GUID format;
@@ -265,6 +272,17 @@ struct Camera
    bool prepare(IMFMediaType *type)
    {
       UINT32 value;
+      if (connected)
+      {
+         unsigned width, height;
+         GUID subtype;
+         if (!dimensions(type, width, height) || width != w || height != h
+               || FAILED(type->GetGUID(MF_MT_SUBTYPE, &subtype)) || subtype != format)
+            return false;
+         if (SUCCEEDED(type->GetUINT32(MF_MT_DEFAULT_STRIDE, &value)))
+            stride = (LONG)value;
+         return true;
+      }
       if (!dimensions(type, w, h) || FAILED(type->GetGUID(MF_MT_SUBTYPE, &format))
             || (format != MFVideoFormat_NV12 && format != MFVideoFormat_YUY2
                && format != MFVideoFormat_RGB32))
@@ -283,6 +301,7 @@ struct Camera
             ? (LONG)value : (LONG)row_bytes();
       size_t pixels = w * h;
       size_t bytes = planar ? pixels + pixels / 2 : pixels * 4;
+      free(storage);
       storage = (BYTE*)malloc(3 * bytes);
       if (!storage)
          return false;
@@ -345,7 +364,41 @@ struct Camera
       retro_triple_buffer_publish(&frames);
    }
 
-   void receive(IMFSample *sample)
+   /* The next read is already in flight. Lend a locked system-memory
+    * surface until the callback returns or a newer sample arrives.
+    * Only the worker touches COM. A single-buffer device may need its
+    * buffer back before it can complete another read. */
+   void deliver(const BYTE *data, LONG pitch, const DWORD *length, HANDLE next)
+   {
+      unsigned rows = format == MFVideoFormat_NV12 ? h + h / 2 : h;
+      if (!copying && returned && next && data && pitch > 0 && pitch <= 65536
+            && (unsigned)pitch >= row_bytes()
+            && (!length || *length >= rows * (unsigned)pitch)
+            && ((planar && format == MFVideoFormat_NV12)
+               || (!planar && format == MFVideoFormat_RGB32 && !(pitch & 3)
+                  && !((uintptr_t)data & 3))))
+      {
+         HANDLE events[] = {quit, returned, next};
+         ResetEvent(returned);
+         loan = data;
+         loan_pitch = pitch;
+         InterlockedExchange(&offered, 1);
+         DWORD wake = WaitForMultipleObjects(3, events, FALSE, 100);
+         if (InterlockedCompareExchange(&offered, 0, 1) == 2)
+         {
+            /* The callback owns the bytes even across cancellation. */
+            WaitForSingleObject(returned, INFINITE);
+            InterlockedExchange(&offered, 0);
+            return;
+         }
+         if (wake != WAIT_TIMEOUT)
+            return;
+         copying = true;
+      }
+      publish(data, pitch, length);
+   }
+
+   void receive(IMFSample *sample, HANDLE next)
    {
       Ref<IMFMediaBuffer> buffer;
       Ref<IMF2DBuffer> surface;
@@ -365,12 +418,12 @@ struct Camera
       if (SUCCEEDED(buffer->QueryInterface(__uuidof(IMF2DBuffer), (void**)&surface.p))
             && SUCCEEDED(surface->Lock2D(&data, &pitch)))
       {
-         publish(data, pitch, NULL);
+         deliver(data, pitch, NULL, next);
          surface->Unlock2D();
       }
       else if (SUCCEEDED(buffer->Lock(&data, NULL, &length)))
       {
-         publish(data, stride, &length);
+         deliver(data, stride, &length, next);
          buffer->Unlock();
       }
    }
@@ -383,15 +436,17 @@ struct Camera
             || !prepare(type.p))
          return;
       HANDLE events[] = {quit, done->event};
-      bool first = true;
-      while (SUCCEEDED(reader->ReadSample(video, 0, NULL, NULL, NULL, NULL)))
+      if (FAILED(reader->ReadSample(video, 0, NULL, NULL, NULL, NULL)))
+         return;
+      if (!connected)
       {
-         if (first)
-         {
-            SetEvent(started);
-            first = false;
-         }
-         if (WaitForMultipleObjects(2, events, FALSE, INFINITE) != WAIT_OBJECT_0 + 1)
+         connected = true;
+         SetEvent(started);
+      }
+      for (;;)
+      {
+         /* A removed or suspended source can leave a read pending. */
+         if (WaitForMultipleObjects(2, events, FALSE, 5000) != WAIT_OBJECT_0 + 1)
          {
             reader->Flush(video);
             break;
@@ -403,8 +458,11 @@ struct Camera
          if (FAILED(done->status) || (done->flags & (MF_SOURCE_READERF_ERROR
                | MF_SOURCE_READERF_ENDOFSTREAM | MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED)))
             break;
+         ResetEvent(done->event);
+         if (FAILED(reader->ReadSample(video, 0, NULL, NULL, NULL, NULL)))
+            break;
          if (sample.p)
-            receive(sample.p);
+            receive(sample.p, done->event);
       }
    }
 
@@ -433,7 +491,7 @@ struct Camera
          return;
       {
          Ref<IMFMediaSource> source;
-         if (open_device(api, name, &source.p))
+         if (open_device(api, identity ? identity : name, &source.p, NULL, &identity))
          {
             capture(api, source.p);
             source->Shutdown();
@@ -446,7 +504,14 @@ struct Camera
    {
       if (SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED)))
       {
-         ((Camera*)data)->session();
+         Camera *cam = (Camera*)data;
+         do
+         {
+            cam->session();
+         } while (cam->connected && cam->identity
+               && WaitForSingleObject(cam->quit, 1000) == WAIT_TIMEOUT);
+         CoTaskMemFree(cam->identity);
+         cam->identity = NULL;
          CoUninitialize();
       }
       return 0;
@@ -459,9 +524,16 @@ static void stop(void *data)
    if (cam->thread)
    {
       SetEvent(cam->quit);
+      if (cam->in_callback)
+      {
+         cam->stop_pending = true;
+         return;
+      }
+      cam->stop_pending = false;
       WaitForSingleObject(cam->thread, INFINITE);
       CloseHandle(cam->thread);
       cam->thread = NULL;
+      cam->connected = cam->copying = false;
       free(cam->storage);
       cam->storage = NULL;
    }
@@ -471,6 +543,12 @@ static void destroy(void *data)
 {
    Camera *cam = (Camera*)data;
    stop(cam);
+   if (cam->in_callback)
+   {
+      cam->free_pending = true;
+      return;
+   }
+   if (cam->returned) CloseHandle(cam->returned);
    if (cam->started) CloseHandle(cam->started);
    if (cam->quit) CloseHandle(cam->quit);
    free(cam->name);
@@ -489,6 +567,7 @@ static void *init(const char *device, uint64_t caps, unsigned dims)
    Camera *cam = new(memory) Camera();
    cam->dims = dims;
    cam->planar = (caps & (1u << RETRO_CAMERA_BUFFER_PLANAR)) != 0;
+   cam->returned = CreateEvent(NULL, TRUE, FALSE, NULL);
    cam->started = CreateEvent(NULL, FALSE, FALSE, NULL);
    cam->quit = CreateEvent(NULL, TRUE, FALSE, NULL);
    if (device && *device)
@@ -531,11 +610,15 @@ static bool poll(void *data, retro_camera_frame_raw_framebuffer_t raw,
       retro_camera_frame_opengl_texture_t, retro_camera_frame_planar_t planar)
 {
    Camera *cam = (Camera*)data;
-   if (!cam->thread || (cam->planar ? !planar : !raw))
+   if (!cam->thread || cam->in_callback || (cam->planar ? !planar : !raw))
       return false;
-   const BYTE *buf = (const BYTE*)retro_triple_buffer_take(&cam->frames);
+   bool borrowed = InterlockedCompareExchange(&cam->offered, 2, 1) == 1;
+   const BYTE *buf = borrowed ? cam->loan :
+         (const BYTE*)retro_triple_buffer_take(&cam->frames);
+   unsigned pitch = borrowed ? cam->loan_pitch : cam->w * (cam->planar ? 1 : 4);
    if (!buf)
       return false;
+   cam->in_callback = true;
    if (cam->planar)
    {
       retro_camera_planar_frame f = {};
@@ -543,16 +626,40 @@ static bool poll(void *data, retro_camera_frame_raw_framebuffer_t raw,
       f.height = cam->h;
       f.flags = cam->flags;
       f.planes[0] = buf;
-      f.planes[1] = buf + cam->w * cam->h;
+      f.planes[1] = buf + pitch * cam->h;
       f.planes[2] = f.planes[1] + 1;
-      f.strides[0] = f.strides[1] = f.strides[2] = cam->w;
+      f.strides[0] = f.strides[1] = f.strides[2] = pitch;
       f.chroma_step = 2;
       planar(&f);
    }
    else
-      raw((const uint32_t*)buf, cam->w, cam->h, cam->w * 4);
+      raw((const uint32_t*)buf, cam->w, cam->h, pitch);
+   if (borrowed)
+      SetEvent(cam->returned);
+   cam->in_callback = false;
+   if (cam->free_pending)
+      destroy(cam);
+   else if (cam->stop_pending)
+      stop(cam);
    return true;
 }
+}
+
+bool camera_mf_step(char *device, size_t size, bool next)
+{
+   win_camera::DeviceStep step(device, next);
+   mf_camera::Api api;
+   HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+   if (FAILED(hr) && hr != RPC_E_CHANGED_MODE)
+      return false;
+   if (api.load() && SUCCEEDED(api.startup(MF_VERSION, MFSTARTUP_FULL)))
+   {
+      mf_camera::open_device(api, NULL, NULL, &step);
+      api.shutdown();
+   }
+   if (SUCCEEDED(hr))
+      CoUninitialize();
+   return step.apply(device, size);
 }
 
 bool camera_mf_available(void)

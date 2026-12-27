@@ -114,6 +114,7 @@
 #endif
 #include "../gfx/gfx_thumbnail_results.h"
 #include "../gfx/gfx_thumbnail.h"
+#include "../gfx/gfx_media_controls.h"
 #if defined(HAVE_NETWORKING) && defined(HAVE_THREADS) && !defined(__EMSCRIPTEN__)
 #include "../gfx/gfx_anim_preview.h"
 #include <rthreads/rthreads.h>
@@ -436,6 +437,9 @@ const menu_ctx_driver_t *menu_ctx_drivers[] = {
 
 static struct menu_state menu_driver_state = { 0 };
 static bool menu_pointer_outside_press;
+static gfx_thumbnail_t *menu_camera_thumb;
+static enum camera_preview_state menu_camera_state;
+static bool menu_camera_full;
 static char *menu_media_launch_path;
 static bool menu_media_launch_browsing;
 static bool menu_media_launch_external_image;
@@ -12477,6 +12481,20 @@ void menu_driver_frame(bool menu_is_alive, video_frame_info_t *video_info)
          menu_picker_tracks_clear();
       menu_st->driver_ctx->frame(menu_st->userdata, video_info);
       menu_tiles_button(video_info);
+      if (menu_camera_full && menu_camera_thumb)
+      {
+         video_driver_state_t *video_st = video_state_get_ptr();
+         gfx_display_flush_batch(p_disp);
+         if (video_st->current_video && video_st->current_video->set_viewport)
+            video_st->current_video->set_viewport(video_st->data,
+                  video_info->dims, true, false);
+         menu_camera_preview_draw(menu_camera_thumb, video_info->userdata,
+               video_info->dims, 0, 0, video_info->dims);
+         gfx_display_flush_batch(p_disp);
+         if (video_st->current_video && video_st->current_video->set_viewport)
+            video_st->current_video->set_viewport(video_st->data,
+                  video_info->dims, false, true);
+      }
       /* Nothing the menu gathered may still be waiting when the frame
        * it belongs to is over */
       gfx_display_flush_batch(p_disp);
@@ -15195,9 +15213,6 @@ MENU_NOINLINE static int menu_input_post_iterate(
 
 /* The camera preview: one thumbnail at a time, which the menu driver
  * shows while Settings > Camera > Preview is selected. */
-static gfx_thumbnail_t *menu_camera_thumb;
-static enum camera_preview_state menu_camera_state;
-
 static void menu_camera_preview_planar(void *user,
       const struct retro_camera_planar_frame *f)
 {
@@ -15224,9 +15239,15 @@ static void menu_camera_preview_raw(void *user, const uint32_t *buf,
 static void menu_camera_preview_end(void *user)
 {
    (void)user;
+   menu_camera_full = false;
    menu_camera_thumb = NULL;
    menu_camera_state = CAMERA_PREVIEW_OFF;
    camera_driver_preview_close();
+}
+
+bool menu_camera_preview_fullscreen(void)
+{
+   return menu_camera_full;
 }
 
 bool menu_camera_preview_selected(void)
@@ -15238,7 +15259,10 @@ bool menu_camera_preview_selected(void)
    if (!list || menu_st->selection_ptr >= list->size)
       return false;
    cbs = (menu_file_list_cbs_t*)list->list[menu_st->selection_ptr].actiondata;
-   return cbs && cbs->enum_idx == MENU_ENUM_LABEL_CAMERA_PREVIEW;
+   if (cbs && cbs->enum_idx == MENU_ENUM_LABEL_CAMERA_PREVIEW)
+      return true;
+   menu_camera_full = false;
+   return false;
 }
 
 enum camera_preview_state menu_camera_preview_frame(gfx_thumbnail_t *thumbnail)
@@ -15262,6 +15286,8 @@ enum camera_preview_state menu_camera_preview_poll(void)
 {
    enum camera_preview_state state = camera_driver_preview_poll();
    enum msg_hash_enums msg         = MSG_UNKNOWN;
+   if (state != CAMERA_PREVIEW_SHARED && state != CAMERA_PREVIEW_OWN)
+      menu_camera_full = false;
    if (state != menu_camera_state)
    {
       switch (state)
@@ -15294,7 +15320,7 @@ bool menu_camera_preview_update(gfx_thumbnail_t *thumbnail)
    if (menu_camera_preview_selected())
    {
       menu_camera_preview_frame(thumbnail);
-      return true;
+      return !menu_camera_full;
    }
    if (thumbnail->status != GFX_THUMBNAIL_STATUS_UNKNOWN)
       gfx_thumbnail_reset(thumbnail);
@@ -15310,15 +15336,22 @@ void menu_camera_preview_draw(gfx_thumbnail_t *thumbnail, void *userdata,
       0.0f, 0.0f, 0.0f, 1.0f,
       0.0f, 0.0f, 0.0f, 1.0f,
    };
+   static const gfx_media_view_t view = {0};
    gfx_display_draw_quad(disp_get_ptr(), userdata, video_dims, x, y, dims,
          video_dims, black, NULL);
-   if (thumbnail->status == GFX_THUMBNAIL_STATUS_AVAILABLE)
+   if (thumbnail->status != GFX_THUMBNAIL_STATUS_AVAILABLE)
+      return;
+   if (menu_camera_full)
+      gfx_thumbnail_draw_media(&view, true, userdata, video_dims,
+            thumbnail, x, y, dims, 1.0f, NULL);
+   else
       gfx_thumbnail_draw(userdata, video_dims, thumbnail, x, y, dims,
             GFX_THUMBNAIL_ALIGN_CENTRE, 1.0f, 1.0f, NULL);
 }
 
 void menu_camera_preview_stop(void)
 {
+   menu_camera_full = false;
    if (menu_camera_thumb)
       gfx_thumbnail_reset(menu_camera_thumb);
    /* A driver's own sink (RGUI) */
@@ -17830,6 +17863,19 @@ int generic_menu_entry_action(
    unsigned accessibility_narrator_speech_speed = settings->uints.accessibility_narrator_speech_speed;
    access_state_t *access_st      = access_state_get_ptr();
 #endif
+
+   if (cbs && cbs->enum_idx == MENU_ENUM_LABEL_CAMERA_PREVIEW)
+   {
+      if (action == MENU_ACTION_OK || (menu_camera_full && action == MENU_ACTION_CANCEL))
+      {
+         menu_camera_full = !menu_camera_full && settings->bools.camera_allow
+               && (menu_camera_state == CAMERA_PREVIEW_SHARED
+                  || menu_camera_state == CAMERA_PREVIEW_OWN);
+         return 0;
+      }
+      if (action != MENU_ACTION_NOOP)
+         menu_camera_full = false;
+   }
 
    switch (action)
    {

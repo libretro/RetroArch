@@ -127,6 +127,7 @@ extern camera_driver_t camera_avfoundation;
 extern camera_driver_t camera_ffmpeg;
 extern camera_driver_t camera_dshow;
 extern camera_driver_t camera_mf;
+extern camera_driver_t camera_ps3eye;
 
 /**
  * config_get_camera_driver_options:

@@ -2798,6 +2798,11 @@ ifeq ($(OS), Win32)
    ifeq ($(HAVE_CXX), 1)
       DEFINES += -DHAVE_DSHOW_CAMERA
       OBJ += camera/drivers/dshow.o camera/drivers/mf_camera.o
+      ifeq ($(HAVE_THREADS), 1)
+         OBJ += camera/drivers/ps3eye.o
+         $(OBJDIR)/camera/drivers/ps3eye.o: CXXFLAGS += -fno-exceptions -fno-rtti
+         LIBS += -ladvapi32
+      endif
       $(OBJDIR)/camera/drivers/mf_camera.o: CXXFLAGS += -fno-exceptions -fno-rtti
       $(OBJDIR)/camera/drivers/dshow.o: CXXFLAGS += -fno-exceptions -fno-rtti
       LIBS += -lstrmiids -lole32 -loleaut32 -luuid
