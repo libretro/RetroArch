@@ -75,7 +75,12 @@ char *compat_strcasestr(const char *haystack, const char *needle)
  * memchr rather than two. */
 char *compat_strcasestr_len(const char *haystack, const char *needle, size_t nlen)
 {
-   size_t      hlen = strlen(haystack);
+   return compat_strcasestr_span(haystack, strlen(haystack), needle, nlen);
+}
+
+char *compat_strcasestr_span(const char *haystack, size_t hlen,
+      const char *needle, size_t nlen)
+{
    const char *end;
    const char *a;
    const char *b;

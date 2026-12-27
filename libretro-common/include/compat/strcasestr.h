@@ -60,6 +60,10 @@ char *compat_strcasestr(const char *haystack, const char *needle);
  * The needle need not have a trailing NUL. */
 char *compat_strcasestr_len(const char *haystack, const char *needle, size_t nlen);
 
+/* Neither input needs a trailing NUL. */
+char *compat_strcasestr_span(const char *haystack, size_t hlen,
+      const char *needle, size_t nlen);
+
 RETRO_END_DECLS
 
 #endif

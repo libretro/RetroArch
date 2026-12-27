@@ -256,6 +256,7 @@ static VIDEO_NOINLINE bool menu_row_matches(const char *text, const void *terms,
 {
    const menu_search_terms_t *live = (const menu_search_terms_t*)terms;
    const uint8_t *cursor = (const uint8_t*)terms;
+   size_t text_len = strlen(text);
    size_t i;
    for (i = 0; i < count; i++)
    {
@@ -272,7 +273,7 @@ static VIDEO_NOINLINE bool menu_row_matches(const char *text, const void *terms,
          len = live->term_bytes[i];
          word = live->terms[i];
       }
-      if (len && !compat_strcasestr_len(text, word, len))
+      if (len && !compat_strcasestr_span(text, text_len, word, len))
          return false;
    }
    return true;
@@ -3789,19 +3790,9 @@ static VIDEO_NOINLINE unsigned menu_displaylist_append_installed_cores(
       if (session && (!name || !*name))
          name = path_basename_nocompression(core->path);
 
-      if (search && (session || (name && *name)))
-      {
-         size_t j;
-         for (j = 0; j < search->size; j++)
-         {
-            const char *term = search->terms[j];
-            if (*term && !compat_strcasestr_len(name,
-                     term, search->term_bytes[j]))
-               break;
-         }
-         if (j != search->size)
-            continue;
-      }
+      if (search && search->size && (session || (name && *name))
+            && !menu_row_matches(name, search, search->size, false))
+         continue;
 
       /* Rows must survive core list reloads. Pool their owned strings. */
       if (!count && cores->count >= 8)

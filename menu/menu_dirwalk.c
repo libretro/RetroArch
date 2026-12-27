@@ -251,7 +251,7 @@ static bool menu_dirwalk_entry_emit(void *ctx, const char *name, size_t name_len
       while (count--)
       {
          unsigned len = *term++;
-         if (len && !compat_strcasestr_len(name, (const char*)term, len))
+         if (len && !compat_strcasestr_span(name, name_len, (const char*)term, len))
          {
             /* Preserve the original preview window even for sparse hits. */
             if (list->size + list->preview_skipped < MENU_DIRWALK_PREVIEW_ENTRIES)
