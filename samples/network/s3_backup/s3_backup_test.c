@@ -95,6 +95,8 @@ typedef struct
 {
    const char *copy_body;
    int         copy_status;
+   /* what HEAD answers: a copy with a 400 asks for the object */
+   int         head_status;
    /* nonzero: what CreateMultipartUpload answers, -1 a transport error */
    int         initiate_status;
    /* what CompleteMultipartUpload answers, each time it is asked */
@@ -208,6 +210,8 @@ static void serve(script_t *script, run_t *run)
             resp.len  = strlen(script->copy_body);
          }
       }
+      else if (!strcmp(req.method, "HEAD"))
+         resp.status = script->head_status;
       else if (!strcmp(req.method, "DELETE"))
          resp.status = 204;
       req.cb(NULL, &resp, req.user_data, NULL);
@@ -374,6 +378,36 @@ static void test_nothing_to_keep(const char *tmp)
    run_op(true, "saves/a.srm", false, &script, &run, tmp);
    CHECK(find(&run, false, "DELETE") >= 0 && run.calls == 1 && run.success,
          "delete: 404 on the copy must still delete");
+}
+
+/* SeaweedFS calls a source that is not there a bad name for one: only
+ * where the object is not there is there nothing to keep */
+static void test_copy_source_refused(const char *tmp)
+{
+   static const char body[] = "<Error><Code>InvalidArgument</Code><Message>Copy "
+      "Source must mention the source bucket and key: sourcebucket/sourcekey."
+      "</Message></Error>";
+   static const int  head[] = { 404, 200, 403, 400, 503 };
+   unsigned i, is_delete;
+   run_t    run;
+
+   use_endpoint("https://bucket.s3.us-east-1.amazonaws.com/retroarch/");
+   for (i = 0; i < 2 * sizeof(head) / sizeof(head[0]); i++)
+   {
+      script_t script    = {body, 400};
+      bool     want;
+      is_delete          = i & 1;
+      script.head_status = head[i / 2];
+      want               = script.head_status == 404;
+      run_op(is_delete != 0, "saves/a.srm", false, &script, &run, tmp);
+      CHECK(find(&run, false, "HEAD") == 1 && strstr(run.req[1].url, "/saves/a.srm")
+            && strstr(run.req[1].headers, "Authorization: AWS4-HMAC-SHA256"),
+            "a copy refused with 400: the object is asked for, signed");
+      CHECK((find(&run, false, is_delete ? "DELETE" : "PUT") == 2) == want
+            && run.steps == (want ? 3u : 2u) && run.calls == 1 && run.success == want,
+            "%s, the object being %d: %u requests, success %d",
+            is_delete ? "delete" : "update", script.head_status, run.steps, run.success);
+   }
 }
 
 /* Answers the one request pending with @status and @body */
@@ -1417,6 +1451,7 @@ int main(void)
    test_update_path_style(tmp);
    test_delete(tmp);
    test_nothing_to_keep(tmp);
+   test_copy_source_refused(tmp);
    test_backup_names_differ();
    test_copy_fails(tmp);
    test_missing_or_failed(tmp);

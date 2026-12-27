@@ -172,8 +172,8 @@ void *task_push_http_transfer_with_headers(const char *url, bool mute,
       const char *type, const char *headers,
       retro_task_callback_t cb, void *user_data)
 {
-   (void)mute; (void)type;
-   return stub_record("GET", url, NULL, headers, cb, user_data);
+   (void)mute;
+   return stub_record(type ? type : "GET", url, NULL, headers, cb, user_data);
 }
 
 void *task_push_webdav_move(const char *url, const char *dest,

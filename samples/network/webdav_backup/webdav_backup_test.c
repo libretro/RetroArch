@@ -353,6 +353,88 @@ static void test_delete_already_gone(void)
       }
 }
 
+static void reply(int status, char *headers);
+
+/* nginx's own WebDAV module has no OPTIONS, and says 405 to making a
+ * collection that is there: that is enough to upload with. Where OPTIONS
+ * fails in another way, there is no sync. */
+static void test_no_options(const char *tmp)
+{
+   static const struct { int status; bool ok; } c[] = {
+      { 405, true }, { 501, true }, { 404, false }, { 403, false }, { 500, false }
+   };
+   settings_t *settings = config_get_ptr();
+   unsigned    i;
+   run_t       run;
+
+   strlcpy(settings->arrays.webdav_url, "http://example.invalid/dav/",
+         sizeof(settings->arrays.webdav_url));
+   for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+   {
+      RFILE *rfile;
+      start_fresh(&run, true);
+      CHECK(webdav_sync_begin(on_done, &run), "begin must start");
+      reply(c[i].status, NULL);
+      CHECK(!stub_has_pending && run.calls == 1 && run.success == c[i].ok,
+            "OPTIONS answered %d: %u reports, success %d", c[i].status,
+            run.calls, run.success);
+      if (!c[i].ok)
+         continue;
+      memset(&run, 0, sizeof(run));
+      rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ,
+            RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      CHECK(webdav_update("saves/a.srm", rfile, NULL, on_done, &run), "upload must start");
+      CHECK(stub_has_pending && !strcmp(stub_pending.method, "MKCOL"), "with the collection");
+      reply(405, NULL);
+      CHECK(stub_has_pending && !strcmp(stub_pending.method, "PUT"),
+            "a collection that is there: the upload goes on");
+      reply(201, NULL);
+      CHECK(run.calls == 1 && run.success, "and is done");
+      filestream_close(rfile);
+   }
+   webdav_state_get_ptr()->dav_unsaid = false;
+}
+
+/* A server of Go's answers 403 to moving what is not there: the file is
+ * asked for, and only one that is gone is removed */
+static void test_move_forbidden(void)
+{
+   static const struct { int status; bool gone; } c[] = {
+      { 404, true }, { 410, true }, { 200, false }, { 403, false },
+      { 401, false }, { 503, false }
+   };
+   unsigned i;
+   run_t    run;
+
+   for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+   {
+      cloud_sync_version_t v;
+      memset(&v, 0, sizeof(v));
+      start_fresh(&run, false);
+      webdav_state_get_ptr()->dav_verified = true;
+      CHECK(webdav_delete("saves/a.srm", &v, on_done, &run), "delete must start");
+      while (stub_has_pending && strcmp(stub_pending.method, "MOVE"))
+         reply(201, NULL);
+      reply(403, NULL);
+      CHECK(stub_has_pending && !strcmp(stub_pending.method, "HEAD")
+            && strstr(stub_pending.url, "/saves/a.srm") && !run.calls,
+            "a move refused: the file itself is asked for, got %s", stub_pending.method);
+      reply(c[i].status, NULL);
+      CHECK(!stub_has_pending && run.calls == 1 && run.success == c[i].gone,
+            "it is %d: %u reports, success %d", c[i].status, run.calls, run.success);
+   }
+   /* the question cannot start: the move failed */
+   start_fresh(&run, false);
+   webdav_delete("saves/a.srm", NULL, on_done, &run);
+   while (stub_has_pending && strcmp(stub_pending.method, "MOVE"))
+      reply(201, NULL);
+   stub_fail_start = 1;
+   reply(403, NULL);
+   CHECK(!stub_has_pending && run.calls == 1 && !run.success,
+         "nothing asked: %u reports, success %d", run.calls, run.success);
+   stub_fail_start = 0;
+}
+
 /* A request that cannot start is reported, wherever in the sequence it
  * is: unreported, the sync would wait for it for good. */
 static void test_requests_that_cannot_start(const char *tmp)
@@ -971,6 +1053,7 @@ int main(void)
    test_manifest(tmp);
    test_each_request_reauths(tmp);
    test_delete_already_gone();
+   test_move_forbidden();
    test_backup_name_taken(tmp);
    test_version_condition(tmp);
    test_list(tmp);
@@ -983,6 +1066,7 @@ int main(void)
 
    webdav_dirs_free(webdav_st);
    webdav_cleanup_digest();
+   test_no_options(tmp); /* leaves another server */
    remove(tmp);
 
    if (failures)

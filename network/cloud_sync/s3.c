@@ -2398,6 +2398,7 @@ typedef struct
    cloud_sync_complete_handler_t cb;
    void *user_data;
    bool is_delete;
+   bool asked; /* for the object itself, a copy of it being refused */
 } s3_backup_state_t;
 
 static bool s3_wants_backup(const char *path)
@@ -2454,6 +2455,27 @@ static bool s3_copy_source(char *s, size_t len, s3_state_t *s3_st,
    return strlcpy(s, canonical_uri, len) < len;
 }
 
+static void s3_backup_cb(retro_task_t *task, void *task_data, void *user_data, const char *err);
+
+/* Whether there is an object to back up at all */
+static bool s3_backup_ask(s3_backup_state_t *st)
+{
+   bool  ret           = false;
+   char *auth_header   = NULL;
+   char *canonical_uri = NULL;
+   char *url           = s3_object_urls(s3_state_get_ptr(), st->path, &canonical_uri);
+
+   st->asked = true;
+   if (url && (auth_header = s3_build_auth_header("HEAD", canonical_uri, "",
+               "host;x-amz-content-sha256;x-amz-date",
+               S3_EMPTY_PAYLOAD_SHA256, s3_state_get_ptr())))
+      ret = task_push_http_transfer_with_headers(url, true, "HEAD",
+            auth_header, s3_backup_cb, st) != NULL;
+   free(auth_header);
+   free(url);
+   return ret;
+}
+
 static void s3_backup_cb(retro_task_t *task, void *task_data, void *user_data, const char *err)
 {
    s3_backup_state_t    *st   = (s3_backup_state_t*)user_data;
@@ -2467,10 +2489,16 @@ static void s3_backup_cb(retro_task_t *task, void *task_data, void *user_data, c
 
    /* A CopyObject that fails part way can still answer 200, with an
     * <Error> document for a body. */
-   copied  = data && data->status >= 200 && data->status < 300
+   copied  = data && !st->asked && data->status >= 200 && data->status < 300
           && !s3_body_has(data, "<Error>");
    /* 404: nothing on the server yet, so nothing to keep. */
    missing = s3_object_missing(data);
+
+   /* SeaweedFS says of a source that is not there that it is not a name
+    * for one */
+   if (     !missing && !st->asked && data && data->status == 400
+         && s3_backup_ask(st))
+      return;
 
    if (copied || missing)
    {

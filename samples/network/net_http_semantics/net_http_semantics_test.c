@@ -1161,6 +1161,59 @@ static void run_section_lost(void)
    check(a.done && a.err && a.lost && log_count() == 1, "lost in the body: not sent again");
    xfer_free(&a);
 
+   /* An answer cut short: what is its own to be asked twice, is. A GET is
+    * its caller's to resume. */
+   {
+      static const struct step s_cut[] = {
+         { "HTTP/1.1 200 OK\r\nX-Cut: 1\r\nContent-Length: 9\r\n\r\npart", 0, B_NONE, 1 },
+         { OK_2, 0, B_NONE, 0 } };
+      static const struct step s_chunk[] = {
+         { "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n9\r\npart", 0, B_NONE, 1 },
+         { "HTTP/1.1 201 Created\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n", 0, B_NONE, 0 } };
+      static const struct step s_cuts[] = {
+         { "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\npart", 0, B_NONE, 1 },
+         { "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\npart", 0, B_NONE, 1 },
+         { OK_2, 0, B_NONE, 0 } };
+      static const struct step s_mixed[] = {
+         { "", 0, B_NONE, 1 },
+         { "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\npart", 0, B_NONE, 1 },
+         { OK_2, 0, B_NONE, 0 } };
+
+      for (i = 2; i < sizeof(twice_is_once) / sizeof(*twice_is_once); i++)
+      {
+         a.method = twice_is_once[i];
+         case_begin(s_cut, 2, 0);
+         xfer_run(&a, "/cut");
+         snprintf(what, sizeof(what), "%s, its answer cut in the body: sent once more", a.method);
+         check(!a.err && a.status == 200 && body_is(&a, "ok") && log_count() == 2, what);
+         xfer_free(&a);
+      }
+      a.method = "PUT";
+      case_begin(s_line, 2, 0);
+      xfer_run(&a, "/line");
+      check(!a.err && body_is(&a, "ok") && log_count() == 2, "PUT, after the status line: likewise");
+      xfer_free(&a);
+      case_begin(s_chunk, 2, 0);
+      xfer_run(&a, "/chunk");
+      check(!a.err && a.status == 201 && body_is(&a, "ok") && log_count() == 2,
+            "PUT, in a chunk: likewise, and only the second answer is seen");
+      xfer_free(&a);
+      case_begin(s_cuts, 3, 0);
+      xfer_run(&a, "/cuts");
+      check(a.err && a.lost && a.status == -1 && log_count() == 2, "cut twice: an error, not sent again");
+      xfer_free(&a);
+      case_begin(s_mixed, 3, 0);
+      xfer_run(&a, "/mixed");
+      check(a.err && a.lost && log_count() == 2, "lost, then cut: an error, not sent again");
+      xfer_free(&a);
+      a.method = "POST";
+      case_begin(s_cut, 2, 0);
+      xfer_run(&a, "/post");
+      check(a.err && a.lost && log_count() == 1, "POST: not sent again");
+      xfer_free(&a);
+      a.method = NULL;
+   }
+
    xfer_run_url(&a, "http://127.0.0.1:1/");
    check(a.done && a.err && !a.lost, "a server that is not there: an error, and nothing lost");
    xfer_free(&a);

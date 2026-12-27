@@ -2115,12 +2115,14 @@ release:
  * is lost with no byte of a response may have brought the request there.
  * One whose method makes doing it twice the same as once (RFC 9110
  * 9.2.2, RFC 4918) is sent once more all the same; a POST or a PATCH is
- * not.  Nothing is retried once any response byte has been seen.
+ * not.  Nothing is retried here once any response byte has been seen:
+ * net_http_retry_cut().
  *
  * @return true if the request has been rearmed and net_http_update()
  * should keep going, false if the failure stands.
  **/
 static void net_http_send_reset(struct http_t *state);
+static void net_http_response_clear(struct response *response);
 
 static bool net_http_idempotent(const char *method)
 {
@@ -2177,6 +2179,25 @@ static bool net_http_retry_fresh(struct http_t *state)
    state->response.pos    = 0;
    state->response.len    = 0;
    state->response.status = -1;
+   return true;
+}
+
+/* An answer whose rest is never to come. What was asked for with one of
+ * these is done, but whether it went well can be said in the body: a copy
+ * on S3 that fails is a 200. Asked once more, it is answered whole. A GET
+ * is its caller's, who may have been handed a part. */
+static bool net_http_retry_cut(struct http_t *state)
+{
+   if (     state->resent
+         || state->sink.kind != NET_HTTP_SINK_NONE
+         || !state->request.method
+         || string_is_equal(state->request.method, "GET")
+         || !net_http_idempotent(state->request.method))
+      return false;
+   net_http_response_clear(&state->response);
+   if (!net_http_retry_fresh(state))
+      return false;
+   state->resent = true;
    return true;
 }
 
@@ -2511,6 +2532,19 @@ static void net_http_headers_clear(struct response *response)
    response->conn_close = false;
    response->keep_alive = false;
    response->http10     = false;
+}
+
+/* Nothing of an answer yet */
+static void net_http_response_clear(struct response *response)
+{
+   response->pos           = 0;
+   response->len           = 0;
+   response->flushed       = 0;
+   response->content_len   = 0;
+   response->hdr_bytes     = 0;
+   response->interim_bytes = 0;
+   response->bodytype      = T_FULL;
+   net_http_headers_clear(response);
 }
 
 /* Does the comma-separated header value @v list @tok?  Members are
@@ -3620,15 +3654,8 @@ static bool net_http_redirect(struct http_t *state, const char *location)
       return true;
    }
    state->response.data      = tmp;
-   state->response.pos         = 0;
-   state->response.len         = 0;
-   state->response.flushed     = 0;
-   state->response.content_len = 0;
-   state->response.hdr_bytes   = 0;
-   state->response.interim_bytes = 0;
-   state->response.bodytype    = T_FULL;
    /* after this, assume location is invalid */
-   net_http_headers_clear(&state->response);
+   net_http_response_clear(&state->response);
    /* keep going */
    return false;
 
@@ -3963,9 +3990,9 @@ bool net_http_update_budget(struct http_t *state,
       if (!cancelled && state->conn && state->conn->connected)
       {
          /* A POST may have been done, on a pooled connection too */
-         if (     !state->resent && !begun
+         if (     !state->resent
                && net_http_idempotent(state->request.method)
-               && net_http_retry_fresh(state))
+               && (begun ? net_http_retry_cut(state) : net_http_retry_fresh(state)))
          {
             state->resent = true;
             state->waited = true;
@@ -4176,7 +4203,7 @@ bool net_http_update_budget(struct http_t *state,
             {
                net_http_log_transport_state(state,
                      "receive_header_failed", _len);
-               if (net_http_retry_fresh(state))
+               if (net_http_retry_fresh(state) || net_http_retry_cut(state))
                   return false;
                net_http_conn_pool_remove(state->conn);
                state->conn      = NULL;
@@ -4197,6 +4224,8 @@ bool net_http_update_budget(struct http_t *state,
             {
                net_http_log_transport_state(state,
                      "receive_body_failed", _len);
+               if (_len < 0 && net_http_retry_cut(state))
+                  return false;
                state->lost      = true;
                net_http_conn_pool_remove(state->conn);
                state->conn      = NULL;
