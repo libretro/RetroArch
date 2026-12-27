@@ -2241,10 +2241,10 @@ static int rsmb_created(struct rsmb_ctx *c, uint32_t status, size_t rlen)
    return status == STATUS_OBJECT_NAME_COLLISION ? -EEXIST : -1;
 }
 
-/* CREATE; on success fills @fid and @size / @is_dir when wanted. */
+/* CREATE; on success fills @fid and @size / @is_dir / @mtime when wanted. */
 static int rsmb_create(struct rsmb_ctx *c, const char *path,
       uint32_t access, uint32_t disposition, uint32_t options,
-      uint8_t *fid, uint64_t *size, int *is_dir)
+      uint8_t *fid, uint64_t *size, int *is_dir, uint64_t *mtime)
 {
    uint8_t *r;
    size_t   rlen;
@@ -2260,6 +2260,8 @@ static int rsmb_create(struct rsmb_ctx *c, const char *path,
       *size = smb_get64(r + 48);
    if (is_dir)
       *is_dir = (smb_get32(r + 56) & SMB2_FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0;
+   if (mtime)
+      *mtime = smb_get64(r + 24);
    return 0;
 }
 
@@ -2360,7 +2362,7 @@ struct rsmb_file *rsmb_open(struct rsmb_ctx *c, const char *path, int flags)
 
    if (!(f = (struct rsmb_file*)calloc(1, sizeof(*f))))
       return NULL;
-   if (rsmb_create(c, path, access, disp, SMB2_FILE_NON_DIRECTORY_FILE, f->fid, &size, NULL) != 0)
+   if (rsmb_create(c, path, access, disp, SMB2_FILE_NON_DIRECTORY_FILE, f->fid, &size, NULL, NULL) != 0)
    {
       free(f);
       return NULL;
@@ -2897,8 +2899,9 @@ int rsmb_stat(struct rsmb_ctx *c, const char *path, struct rsmb_stat *st)
 }
 
 struct rsmb_file *rsmb_mkdir_held(struct rsmb_ctx *c, const char *path,
-      int *error)
+      struct rsmb_stat *st, int *error)
 {
+   uint64_t          mtime = 0;
    struct rsmb_file *f = (struct rsmb_file*)calloc(1, sizeof(*f));
    if (!f)
    {
@@ -2908,7 +2911,7 @@ struct rsmb_file *rsmb_mkdir_held(struct rsmb_ctx *c, const char *path,
    }
    if ((*error = rsmb_create(c, path, SMB2_FILE_READ_ATTRIBUTES | SMB2_DELETE
                | SMB2_SYNCHRONIZE, SMB2_FILE_CREATE, SMB2_FILE_DIRECTORY_FILE
-               | SMB2_FILE_DELETE_ON_CLOSE, f->fid, NULL, NULL)) != 0)
+               | SMB2_FILE_DELETE_ON_CLOSE, f->fid, NULL, NULL, &mtime)) != 0)
    {
       /* one that is on its way out is there, still */
       if (     c->status == STATUS_DELETE_PENDING
@@ -2916,6 +2919,12 @@ struct rsmb_file *rsmb_mkdir_held(struct rsmb_ctx *c, const char *path,
          *error = -EEXIST;
       free(f);
       return NULL;
+   }
+   if (st)
+   {
+      memset(st, 0, sizeof(*st));
+      st->is_dir = 1;
+      rsmb_filetime(st, mtime);
    }
    f->next = c->files;
    if (c->files)
@@ -3247,7 +3256,7 @@ struct rsmb_dir *rsmb_opendir(struct rsmb_ctx *c, const char *path)
    if (!d)
       return NULL;
    if (rsmb_create(c, path, SMB2_FILE_LIST_DIRECTORY | SMB2_FILE_READ_ATTRIBUTES | SMB2_SYNCHRONIZE,
-            SMB2_FILE_OPEN, SMB2_FILE_DIRECTORY_FILE, d->fid, NULL, NULL) != 0)
+            SMB2_FILE_OPEN, SMB2_FILE_DIRECTORY_FILE, d->fid, NULL, NULL, NULL) != 0)
    {
       free(d);
       return NULL;

@@ -990,9 +990,11 @@ static const uint8_t *nfs4_ops_hold(struct rnfs_ctx *c, const uint8_t *ops,
 /* One COMPOUND: @ops is the body after tag / minorversion / numops.
  * The reply is positioned after the tag and numres - and, in a session,
  * after the SEQUENCE result, so callers read their own results the same
- * in every minor version with nfs4_res(). */
-static int nfs4_compound(struct rnfs_ctx *c, const uint8_t *ops, size_t ops_len,
-      unsigned nops, struct xdr *reply)
+ * in every minor version with nfs4_res(). One that is put off is asked
+ * for again if that was by one of the first @until operations: whatever
+ * those after them come after has been done. */
+static int nfs4_compound_until(struct rnfs_ctx *c, const uint8_t *ops,
+      size_t ops_len, unsigned nops, unsigned until, struct xdr *reply)
 {
    /* NFS4ERR_GRACE while the server recovers after a restart and
     * NFS4ERR_DELAY are "ask again shortly", not failures: the request
@@ -1015,6 +1017,7 @@ static int nfs4_compound(struct rnfs_ctx *c, const uint8_t *ops, size_t ops_len,
    }
    for (;;)
    {
+      unsigned numres;
       int      sequenced = nfs4_sequenced(c, ops);
       int      in_place  = ops == nfs4_ops_place(c)
          && sequenced == (c->have_session != 0);
@@ -1043,7 +1046,7 @@ static int nfs4_compound(struct rnfs_ctx *c, const uint8_t *ops, size_t ops_len,
          goto done;
       c->status = xdr_get_u32(reply);   /* overall status */
       xdr_get_opaque(reply, &tl);       /* tag */
-      xdr_get_u32(reply);               /* numres */
+      numres = xdr_get_u32(reply);
       if (sequenced)
          sst = nfs4_sequence_res(reply, c, 0);
 
@@ -1059,7 +1062,8 @@ static int nfs4_compound(struct rnfs_ctx *c, const uint8_t *ops, size_t ops_len,
             goto done;
          continue;
       }
-      if ((c->status == NFS4ERR_GRACE || c->status == NFS4ERR_DELAY) && tries--)
+      if (     (c->status == NFS4ERR_GRACE || c->status == NFS4ERR_DELAY)
+            && numres <= until + (sequenced ? 1 : 0) && tries--)
       {
          nfs4_wait_ms(1000);
          continue;
@@ -1070,6 +1074,12 @@ static int nfs4_compound(struct rnfs_ctx *c, const uint8_t *ops, size_t ops_len,
 done:
    free(held);
    return ret;
+}
+
+static int nfs4_compound(struct rnfs_ctx *c, const uint8_t *ops, size_t ops_len,
+      unsigned nops, struct xdr *reply)
+{
+   return nfs4_compound_until(c, ops, ops_len, nops, nops, reply);
 }
 
 /* Next result: its status, positioned at the body. A reply that
@@ -2215,7 +2225,8 @@ static int nfs4_if_same(struct rnfs_ctx *c, uint8_t *ops,
       n++;
    }
    nfs4_put_remove(&x, lock);
-   if (x.fail || nfs4_compound(c, ops, (size_t)(x.p - ops), n, &r) != 0)
+   /* Once the lock is made it is not to be made again */
+   if (x.fail || nfs4_compound_until(c, ops, (size_t)(x.p - ops), n, 2, &r) != 0)
       return -1;
    if (c->status == NFS3_OK)
       return 0;
@@ -2279,6 +2290,8 @@ unlock:
    if (linked)
       nfs4_put_remove(&end, keep);
    nfs4_compound(c, ops, (size_t)(end.p - ops), linked ? 3 : 2, &r);
+   if (ret == 1 && (status == NFS4ERR_GRACE || status == NFS4ERR_DELAY))
+      ret    = -1;
    c->status = ret == 0 ? NFS3_OK : status;
    if (ret != 0)
       rnfs_err(c, "not replaced");
@@ -2302,6 +2315,7 @@ static int nfs4_same(struct rnfs_ctx *c, const char *from, const char *to,
    const char *slash = strrchr(to, '/');
    size_t      dir   = slash ? (size_t)(slash + 1 - to) : 0;
    const char *name  = nfs4_beside(to, to, dir);
+   unsigned    tries = 15;
    int         again;
    int         ret;
    uint8_t    *ops;
@@ -2335,6 +2349,15 @@ static int nfs4_same(struct rnfs_ctx *c, const char *from, const char *to,
          rnfs_dcache_put(c, key, &fh);
       }
       ret = nfs4_if_same(c, ops, &fh, from, name, keep, lock, was);
+      /* put off after the lock was made, which is gone again: from the
+       * start, as nfs4_compound() does */
+      while (  ret == -1 && tries
+            && (c->status == NFS4ERR_GRACE || c->status == NFS4ERR_DELAY))
+      {
+         tries--;
+         nfs4_wait_ms(1000);
+         ret = nfs4_if_same(c, ops, &fh, from, name, keep, lock, was);
+      }
       if (     ret != -1 || !known || again
             || (c->status != NFS3ERR_STALE && c->status != NFS3ERR_BADHANDLE))
          break;

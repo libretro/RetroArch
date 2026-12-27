@@ -42,7 +42,7 @@
 int do_stat(struct smb2_context *smb2, const char *path, struct smb2_stat_64 *st);
 int do_mkdir(struct smb2_context *smb2, const char *path);
 int do_rmdir(struct smb2_context *smb2, const char *path);
-struct smb2fh *do_mkdir_held(struct smb2_context *smb2, const char *path, int *error);
+struct smb2fh *do_mkdir_held(struct smb2_context *smb2, const char *path, struct smb2_stat_64 *st, int *error);
 struct smb2fh *do_open(struct smb2_context *smb2, const char *path, int flags);
 struct smb2fh *do_open_read(struct smb2_context *smb2, const char *path, struct smb2_stat_64 *st, const uint8_t **data, size_t *len, int *error);
 int do_ftruncate(struct smb2_context *smb2, struct smb2fh *fh, uint64_t length);
@@ -241,7 +241,7 @@ int smb2_rmdir(struct smb2_context *smb2, const char *path)
    return 0;
 }
 
-struct smb2fh *smb2_mkdir_held(struct smb2_context *smb2, const char *path, int *error)
+struct smb2fh *smb2_mkdir_held(struct smb2_context *smb2, const char *path, struct smb2_stat_64 *st, int *error)
 {
    struct smb2fh *fh;
    if ((*error = smb2_mkdir(smb2, path)) != 0)
@@ -249,6 +249,10 @@ struct smb2fh *smb2_mkdir_held(struct smb2_context *smb2, const char *path, int 
    fh       = (struct smb2fh*)calloc(1, sizeof(*fh));
    fh->node = fake_smb_find(path);
    fh->node->held = true;
+   memset(st, 0, sizeof(*st));
+   st->smb2_type       = SMB2_TYPE_DIRECTORY;
+   st->smb2_mtime      = fh->node->mtime / 1000000000u;
+   st->smb2_mtime_nsec = fh->node->mtime % 1000000000u;
    fake_smb.open_files++;
    return fh;
 }
@@ -779,10 +783,10 @@ int smb2_rmdir(struct smb2_context *smb2, const char *path)
    return r;
 }
 
-struct smb2fh *smb2_mkdir_held(struct smb2_context *smb2, const char *path, int *error)
+struct smb2fh *smb2_mkdir_held(struct smb2_context *smb2, const char *path, struct smb2_stat_64 *st, int *error)
 {
    int     link = fake_link();
-   struct smb2fh *r    = link < 0 ? NULL : do_mkdir_held(smb2, path, error);
+   struct smb2fh *r    = link < 0 ? NULL : do_mkdir_held(smb2, path, st, error);
    if (link > 0 && r)
    {
       free(r);

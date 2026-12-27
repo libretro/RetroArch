@@ -62,13 +62,17 @@ static char smb_lock_path[PATH_MAX_LENGTH];
 static bool smb_locked;
 #ifdef SMB2_HAVE_MKDIR_HELD
 static struct smb2fh *smb_lock_held;
+/* What it was as it was made. The server removes it as the connection
+ * goes, but not when it went itself: one that is still this is left over. */
+static struct smb2_stat_64 smb_lock_was;
+static bool smb_lock_known;
 #else
 /* and when it was asked for, for one that the connection was lost with */
 static retro_time_t smb_locked_at;
 static bool smb_lock_left;
+#endif
 /* making it got no answer */
 static bool smb_lock_unsure;
-#endif
 
 /* The paths of an upload or a delete, off the stack */
 static char smb_paths[3][PATH_MAX_LENGTH];
@@ -226,7 +230,9 @@ static int smb_lock_make(const char *path)
    /* a probe, or a lock */
    if (!smb_lock_held && path == smb_lock_path)
    {
-      if ((smb_lock_held = smb2_mkdir_held(smb_st.ctx, path, &rc)))
+      smb_lock_held  = smb2_mkdir_held(smb_st.ctx, path, &smb_lock_was, &rc);
+      smb_lock_known = smb_lock_held != NULL;
+      if (smb_lock_held)
          return 1;
    }
    else
@@ -236,9 +242,9 @@ static int smb_lock_make(const char *path)
    if (path == smb_lock_path)
       smb_locked_at = cpu_features_get_time_usec();
    rc = smb2_mkdir(smb_st.ctx, path);
+#endif
    if (path == smb_lock_path && smb_lost())
       smb_lock_unsure = true;
-#endif
    return rc >= 0 ? 1 : rc == -EEXIST ? -1 : 0;
 }
 
@@ -264,11 +270,8 @@ static const cloud_sync_lock_t smb_lock_dirs = {
 static bool smb_lock(const char *smb_path, char *probe)
 {
    int  rc   = 0;
-   bool ours = false;
-#ifndef SMB2_HAVE_MKDIR_HELD
-   ours            = smb_lock_unsure;
+   bool ours = smb_lock_unsure;
    smb_lock_unsure = false;
-#endif
    if (cloud_sync_lock_path(smb_lock_path, sizeof(smb_lock_path), smb_path))
       rc  = cloud_sync_lock(&smb_lock_dirs, &smb_tmp, smb_lock_path,
             probe, PATH_MAX_LENGTH, ours);
@@ -396,7 +399,17 @@ static bool smb_ready(void)
       }
    }
    cloud_sync_server_is(CLOUD_SYNC_SERVER_OK);
-#ifndef SMB2_HAVE_MKDIR_HELD
+#ifdef SMB2_HAVE_MKDIR_HELD
+   if (smb_lock_known)
+   {
+      struct smb2_stat_64 st;
+      if (     smb2_stat(smb_st.ctx, smb_lock_path, &st) >= 0
+            && st.smb2_mtime      == smb_lock_was.smb2_mtime
+            && st.smb2_mtime_nsec == smb_lock_was.smb2_mtime_nsec)
+         smb_lock_remove(smb_lock_path);
+   }
+   smb_lock_known = false;
+#else
    if (smb_lock_left && cloud_sync_lock_left(smb_locked_at))
       smb_lock_remove(smb_lock_path);
    smb_lock_left = false;
@@ -418,6 +431,9 @@ static bool smb_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
    }
 
    smb_st.gone    = false;
+#ifdef SMB2_HAVE_MKDIR_HELD
+   smb_lock_known = false;
+#endif
    smb_st.no_copy = false;
 
    /* Build cloud sync subdir: {smb_client_subdir}/cloud_sync */
@@ -1303,10 +1319,8 @@ static bool smb_update(const char *path, RFILE *rfile,
    for (tries = 0; tries < 2 && smb_ready(); tries++)
    {
       memset(&r, 0, sizeof(r));
-#ifndef SMB2_HAVE_MKDIR_HELD
       if (!tries)
          smb_lock_unsure = false;
-#endif
       ok = smb_update_locked(path, rfile, version, &r);
       smb_unlock();
       if (ok || !smb_lost() || (version && version->refused))
@@ -1329,10 +1343,8 @@ static bool smb_free(const char *path,
    bool     ok = false;
    for (tries = 0; !ok && smb_again(tries, version) && smb_ready(); tries++)
    {
-#ifndef SMB2_HAVE_MKDIR_HELD
       if (!tries)
          smb_lock_unsure = false;
-#endif
       ok = smb_free_locked(path, version);
       smb_unlock();
    }

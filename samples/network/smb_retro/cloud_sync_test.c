@@ -37,6 +37,14 @@ settings_t *config_get_ptr(void)
    return &settings;
 }
 
+/* cloud_sync_driver.c's, for one that nobody stops */
+bool cloud_sync_wait(unsigned ms)
+{
+   retro_sleep(ms);
+   return true;
+}
+void cloud_sync_server_is(enum cloud_sync_server status) { (void)status; }
+
 static char url[512];
 static int  sync_bad, stat_bad;
 

@@ -1680,12 +1680,15 @@ int main(void)
    strlcpy(config_get_ptr()->paths.directory_core_assets, note_dir,
          sizeof(config_get_ptr()->paths.directory_core_assets));
 
-   for (i = 0; i < 8; i++)
+   /* From 8 on the server is what goes, and a lock is there as it is back */
+   for (i = 0; i < 16; i++)
    {
 #ifdef SMB_TEST_PLAIN
       if (i != 7)
          continue;
       fake_smb_plain_locks = true;
+#else
+      fake_smb_plain_locks = (i & 8) != 0;
 #endif
       fake_smb_no_over = (i & 1) != 0;
       fake_smb_no_copy = (i & 2) != 0;

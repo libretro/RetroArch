@@ -74,7 +74,7 @@ int smb2_write_wait(struct smb2_context *smb2);
 #ifndef SMB_TEST_PLAIN
 #define SMB2_HAVE_MKDIR_HELD
 #endif
-struct smb2fh *smb2_mkdir_held(struct smb2_context *smb2, const char *path, int *error);
+struct smb2fh *smb2_mkdir_held(struct smb2_context *smb2, const char *path, struct smb2_stat_64 *st, int *error);
 
 struct smb2dirent
 {
