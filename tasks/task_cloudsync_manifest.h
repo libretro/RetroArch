@@ -27,6 +27,8 @@ typedef struct cloud_manifest
    size_t capacity;
    /* The member being parsed: a CLOUD_MANIFEST_MEMBER_* */
    unsigned char parsing;
+   /* It is not all there for want of memory */
+   bool no_memory;
 } cloud_manifest_t;
 
 enum

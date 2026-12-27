@@ -11,11 +11,29 @@
 
 /* The sync's own allocations off the content thread */
 static retro_atomic_int_t worker_allocs;
+/* N: the sync's Nth allocation from here on fails, and 0 none */
+static unsigned fail_alloc, fail_in_diff;
+static bool alloc_fails(void)
+{
+   return fail_alloc && --fail_alloc == 0;
+}
 static void *test_malloc(size_t size)
 {
    if (!task_is_on_main_thread())
       retro_atomic_inc_int(&worker_allocs);
-   return malloc(size);
+   return alloc_fails() ? NULL : malloc(size);
+}
+static void *test_calloc(size_t n, size_t size)
+{
+   return alloc_fails() ? NULL : calloc(n, size);
+}
+static void *test_realloc(void *p, size_t size)
+{
+   return alloc_fails() ? NULL : realloc(p, size);
+}
+static char *test_strdup(const char *s)
+{
+   return alloc_fails() ? NULL : strdup(s);
 }
 
 /* Whether a rename into the backup directory fails as one across
@@ -63,7 +81,13 @@ static int test_close(RFILE *f)
    return filestream_close(f);
 }
 
+#include <compat/strl.h>
+#include <compat/posix_string.h>
+#undef strdup
 #define malloc test_malloc
+#define calloc test_calloc
+#define realloc test_realloc
+#define strdup test_strdup
 #define retro_opendir_include_hidden test_opendir
 #define filestream_open test_open
 #define filestream_view test_view
@@ -73,6 +97,9 @@ static int test_close(RFILE *f)
 #include "../../../tasks/task_cloudsync.c"
 #undef filestream_rename
 #undef malloc
+#undef calloc
+#undef realloc
+#undef strdup
 #undef retro_opendir_include_hidden
 #undef filestream_open
 #undef filestream_view
@@ -201,6 +228,9 @@ static const char *upload_md5;
 static unsigned refusals;
 /* The file each read said its caller has */
 static char haves[256];
+/* A sync that is short of memory: what it wrote is looked at instead */
+static bool short_of_memory;
+static void took_manifest(RFILE *file);
 bool cloud_sync_update(const char *path, RFILE *file,
       cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *ud)
 {
@@ -237,6 +267,8 @@ bool cloud_sync_update(const char *path, RFILE *file,
    {
       asked_for(manifest_asked, sizeof(manifest_asked), NULL, version);
       manifest_writes++;
+      if (short_of_memory)
+         took_manifest(file);
       beside_at_manifest = count_beside();
    }
    cb(ud, path, server == SERVER_OK, file);
@@ -497,6 +529,10 @@ struct entry { const char *key, *hash, *version, *was; };
 static struct entry want_server[8], want_local[8];
 static bool want_failure;
 
+/* What such a sync wrote */
+static cloud_manifest_t *wrote_server, *wrote_local;
+static unsigned fail_left;
+
 static void check_manifest(const char *name, cloud_manifest_t *m,
       const struct entry *want)
 {
@@ -524,10 +560,35 @@ static void check_manifest(const char *name, cloud_manifest_t *m,
       }
 }
 
+static void took_manifest(RFILE *file)
+{
+   unsigned left = fail_alloc;
+   fail_alloc    = 0;
+   cloud_manifest_free(wrote_server);
+   filestream_seek(file, 0, SEEK_SET);
+   wrote_server  = task_cloud_sync_create_manifest(file, NULL);
+   fail_alloc    = left;
+}
+
 static void diff_done(retro_task_t *task, void *data, void *ud, const char *error)
 {
    task_cloud_sync_state_t *st = (task_cloud_sync_state_t*)task->state;
    (void)data;
+   if (short_of_memory)
+   {
+      char   path[160];
+      RFILE *f;
+      fail_left  = fail_alloc;
+      fail_alloc = 0;
+      snprintf(path, sizeof(path), "%s/manifest.local", directory);
+      if ((f = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE)))
+      {
+         wrote_local = task_cloud_sync_create_manifest(f, NULL);
+         filestream_close(f);
+      }
+      retired++;
+      return;
+   }
    CHECK((error != NULL) == want_failure);
    task_cloud_sync_fold_manifest_adds(st);
    if (st->updated_server_manifest)
@@ -648,6 +709,7 @@ static void diff(const char *name, const struct entry *on_server,
    task_cloud_sync_task_setup(task, st, "Cloud Sync");
    task_queue_init(false, NULL);
    task_queue_push(task);
+   fail_alloc              = fail_in_diff;
    for (i = 0; i < 2000 && !retired; i++)
    {
       task_queue_check();
@@ -1321,6 +1383,110 @@ static bool no_fetching_left(void)
    return ok;
 }
 
+/* Whichever allocation of a sync fails: what it writes of a file is what
+ * was there, or what it has done, with the version of that; and nothing at
+ * all rather than less */
+static void memory_lanes(void)
+{
+   static const struct entry before[] = {
+      { "saves/a.srm", OLD, "\"a1\"", "2 aaaaaaaa -" },
+      { "saves/b.srm", TWO, "\"b1\"", "3 bbbbbbbb" },
+      { "saves/c.srm", NEW, "\"c1\"", "1 -" },
+      { "saves/d.srm", "", NULL, "2 dddddddd -" }, { NULL, NULL } };
+   static const struct entry had[]    = {
+      { "saves/a.srm", OLD, NULL, "2 aaaaaaaa" },
+      { "saves/b.srm", TWO, NULL, "3 bbbbbbbb" },
+      { "saves/c.srm", NEW, NULL, "1 -" },
+      { "saves/d.srm", "" }, { NULL, NULL } };
+   unsigned n, wrote = 0, wrote_not = 0;
+   size_t   i;
+
+   /* a is changed, b as it was, c deleted and e new */
+   put("a.srm", "one");
+   put("b.srm", "two");
+   put("e.srm", "one");
+   server          = SERVER_OK;
+   upload_tag      = "\"new\"";
+   short_of_memory = true;
+   for (n = 0; n < 400; n++)
+   {
+      char     path[160];
+      unsigned left;
+      wrote_server = wrote_local = NULL;
+      fail_in_diff = n;
+      diff("short of memory", before, had, 0);
+      left         = fail_left;
+      fail_in_diff = 0;
+      if (wrote_server)
+      {
+         wrote++;
+         for (i = 0; before[i].key; i++)
+         {
+            const struct cloud_file *row = cloud_manifest_find(wrote_server, before[i].key);
+            const char *hash = row && row->hash ? row->hash : "";
+            bool        same = !strcmp(hash, before[i].hash);
+            CHECK(row != NULL);
+            CHECK(!row || (row->was && *row->was));
+            CHECK(!row || !*hash || (row->version
+                     && !strcmp(row->version, same ? before[i].version : "\"new\"")));
+            if (!row || !row->was || (*hash && !row->version))
+               fprintf(stderr, "allocation %u: %s\n", n, before[i].key);
+         }
+         if (strstr(sent, "e.srm"))
+            CHECK(cloud_manifest_find(wrote_server, "saves/e.srm") != NULL);
+         CHECK(wrote_local != NULL || n);
+      }
+      else
+      {
+         wrote_not++;
+         /* and then neither */
+         CHECK(!wrote_local);
+      }
+      for (i = 0; wrote_local && had[i].key; i++)
+         CHECK(cloud_manifest_find(wrote_local, had[i].key) != NULL);
+      cloud_manifest_free(wrote_server);
+      cloud_manifest_free(wrote_local);
+      snprintf(path, sizeof(path), "%s/cloudsync.journal", directory);
+      filestream_delete(path);
+      if (n && left)
+         break;
+   }
+   CHECK(n > 40 && n < 400 && wrote > 5 && wrote_not > 5);
+   printf("short of memory: %u allocations, manifests written %u times\n", n, wrote);
+   short_of_memory = false;
+   upload_tag      = NULL;
+   wrote_server    = wrote_local = NULL;
+
+   /* A local manifest that there is no memory to read is kept, and one that
+    * is none is not */
+   for (n = 0; n < 12; n++)
+   {
+      static const char good[] = "[{\"path\":\"saves/a.srm\",\"hash\":\"" ONE "\"},"
+         "{\"path\":\"saves/b.srm\",\"hash\":\"" TWO "\"}]";
+      task_cloud_sync_state_t *st = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
+      const char *text            = n < 11 ? good : "[{\"path\":\"saves/a.srm\",";
+      char        path[160];
+      strlcpy(st->dir_core_assets, directory, sizeof(st->dir_core_assets));
+      snprintf(path, sizeof(path), "%s/manifest.local", directory);
+      CHECK(filestream_write_file(path, text, strlen(text)));
+      fail_alloc = n < 11 ? n : 0;
+      task_cloud_sync_read_local_manifest(st);
+      fail_alloc = 0;
+      CHECK(path_is_valid(path) == (n < 11));
+      CHECK(n < 11 ? (st->local_manifest ? st->local_manifest->size == 2 && !st->fatal_error
+               : st->fatal_error && st->failures
+                 && task_cloud_sync_phase_get(st) == CLOUD_SYNC_PHASE_END)
+            : !st->local_manifest && !st->fatal_error);
+      CHECK((n > 0 && n < 7) == (n < 11 && !st->local_manifest));
+      filestream_delete(path);
+      cloud_manifest_free(st->local_manifest);
+      free(st);
+   }
+   put("a.srm", NULL);
+   put("b.srm", NULL);
+   put("e.srm", NULL);
+}
+
 /* Each upload names the version it replaces, and a refused one is settled
  * by what the server has */
 static void version_lanes(void)
@@ -1558,7 +1724,7 @@ static void version_lanes(void)
          free(text);
       }
       f = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
-      m = f ? task_cloud_sync_create_manifest(f) : NULL;
+      m = f ? task_cloud_sync_create_manifest(f, NULL) : NULL;
       if (f)
          filestream_close(f);
       CHECK(m && m->size == 3);
@@ -2121,6 +2287,7 @@ int main(void)
    diff_lanes();
    lineage_lanes();
    emptied_lanes();
+   memory_lanes();
    unlisted_lanes();
    overlap_lanes();
    merge_lanes();

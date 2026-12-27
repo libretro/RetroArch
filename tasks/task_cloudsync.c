@@ -120,6 +120,9 @@ typedef struct
    /* Set, by the callbacks too, when the server did not answer whether
     * it has a file; see task_cloud_sync_find_server_files(). */
    retro_atomic_int_t find_failed;
+   /* A row for the updated manifests, or a part of one, was lost for want
+    * of memory: neither is to be written */
+   retro_atomic_int_t rows_lost;
    /* Manifest present on the server (may be modified by other clients)*/
    cloud_manifest_t *server_manifest;
    size_t server_idx;
@@ -376,8 +379,13 @@ static bool tcs_string_handler(void *ctx, const char *s, size_t len)
    struct cloud_file *item;
    char **field;
    char *copy;
-   if (!list->size || !(copy = strdup(s)))
+   if (!list->size)
       return false;
+   if (!(copy = strdup(s)))
+   {
+      list->no_memory = true;
+      return false;
+   }
    item = &list->list[list->size - 1];
    field = list->parsing == CLOUD_MANIFEST_MEMBER_KEY     ? &item->key
          : list->parsing == CLOUD_MANIFEST_MEMBER_VERSION ? &item->version
@@ -392,7 +400,10 @@ static bool tcs_start_object_handler(void *ctx)
 {
    cloud_manifest_t *list = (cloud_manifest_t *)ctx;
    list->parsing = CLOUD_MANIFEST_MEMBER_HASH;
-   return cloud_manifest_push(list) != NULL;
+   if (cloud_manifest_push(list))
+      return true;
+   list->no_memory = true;
+   return false;
 }
 
 static bool tcs_end_object_handler(void *ctx)
@@ -409,12 +420,16 @@ static bool tcs_end_object_handler(void *ctx)
    return true;
 }
 
-static cloud_manifest_t *task_cloud_sync_create_manifest(RFILE *file)
+/* NULL when it cannot be read; @broken, if not NULL, is whether that is for
+ * what is in the file, rather than for want of memory or a failed read */
+static cloud_manifest_t *task_cloud_sync_create_manifest(RFILE *file, bool *broken)
 {
    cloud_manifest_t    *list         = NULL;
    rjson_t        *json         = NULL;
    enum rjson_type parse_result = RJSON_ERROR;
 
+   if (broken)
+      *broken = false;
    if (!(list = (cloud_manifest_t *)calloc(1, sizeof(cloud_manifest_t))))
       return NULL;
 
@@ -441,7 +456,11 @@ static cloud_manifest_t *task_cloud_sync_create_manifest(RFILE *file)
       RARCH_ERR(CSPFX "Invalid manifest at line %u, column %u: %s\n",
             (unsigned)rjson_get_source_line(json),
             (unsigned)rjson_get_source_column(json),
-            string_is_empty(error) ? "invalid structure" : error);
+            list->no_memory ? "out of memory"
+            : string_is_empty(error) ? "invalid structure" : error);
+      if (broken)
+         *broken = !list->no_memory && !filestream_error(file)
+            && !string_is_equal(error, "out of memory");
       rjson_free(json);
       cloud_manifest_free(list);
       return NULL;
@@ -492,7 +511,7 @@ static void task_cloud_sync_manifest_handler(void *user_data, const char *path,
    /* it is valid for there not to be a server manifest */
    if (file)
    {
-      sync_state->server_manifest = task_cloud_sync_create_manifest(file);
+      sync_state->server_manifest = task_cloud_sync_create_manifest(file, NULL);
       filestream_close(file);
       if (!sync_state->server_manifest)
       {
@@ -691,8 +710,9 @@ static void task_cloud_sync_read_local_manifest(task_cloud_sync_state_t *sync_st
       }
       else
       {
+         bool broken;
          RARCH_WARN(CSPFX "Opened local manifest.\n");
-         sync_state->local_manifest = task_cloud_sync_create_manifest(rfile);
+         sync_state->local_manifest = task_cloud_sync_create_manifest(rfile, &broken);
          filestream_close(rfile);
          /* The local manifest is rewritten in place, so an interrupted
           * write can leave it empty or truncated. Treating that as fatal
@@ -700,10 +720,18 @@ static void task_cloud_sync_read_local_manifest(task_cloud_sync_state_t *sync_st
           * Drop it and continue as a first sync instead: files that
           * differ between local and server become conflicts rather
           * than being overwritten. */
-         if (!sync_state->local_manifest)
+         if (!sync_state->local_manifest && broken)
          {
             RARCH_WARN(CSPFX "Discarding invalid local manifest.\n");
             filestream_delete(manifest_path);
+         }
+         /* Not one that may well be read the next time */
+         else if (!sync_state->local_manifest)
+         {
+            sync_state->failures    = true;
+            sync_state->fatal_error = "Cannot read local manifest";
+            task_cloud_sync_phase_set(sync_state, CLOUD_SYNC_PHASE_END);
+            return;
          }
       }
    }
@@ -1197,6 +1225,7 @@ static void task_cloud_sync_build_current_manifest(
             || !(sync_state->unread                  = (cloud_manifest_t *)calloc(1, sizeof(cloud_manifest_t)))
             || !(sync_state->walk_bufs               = (char*)malloc(4 * PATH_MAX_LENGTH)))
       {
+         sync_state->failures = true;
          task_cloud_sync_phase_set(sync_state, CLOUD_SYNC_PHASE_END);
          return;
       }
@@ -1299,6 +1328,16 @@ static void task_cloud_sync_update_progress(retro_task_t *task)
 	   task_set_progress(task, 100);
 }
 
+/* The manifests would no longer say what was done, and another device take
+ * a file that is not in the server's for one the server is to have: they
+ * stay as they are (task_cloud_sync_update_manifests()), as after a sync
+ * that was cut off, and the journal has what this one did. */
+static void task_cloud_sync_row_lost(task_cloud_sync_state_t *sync_state)
+{
+   sync_state->failures = true;
+   retro_atomic_store_release_int(&sync_state->rows_lost, 1);
+}
+
 /* Adds @key to the updated server manifest, with its @version there: an
  * empty one where the file was written or read and the server named none,
  * NULL where it was neither and has the version it had
@@ -1331,8 +1370,7 @@ static void task_cloud_sync_add_server_row(task_cloud_sync_state_t *sync_state,
    }
    if (!add)
    {
-      /* The entry is lost: the manifests no longer say what was done */
-      sync_state->failures = true;
+      task_cloud_sync_row_lost(sync_state);
       return;
    }
    add->server = server;
@@ -1367,7 +1405,7 @@ static void task_cloud_sync_fold_manifest_adds(task_cloud_sync_state_t *sync_sta
       }
       else
       {
-         sync_state->failures = true;
+         task_cloud_sync_row_lost(sync_state);
          free(add->key);
          free(add->hash);
          free(add->version);
@@ -1389,7 +1427,7 @@ static void task_cloud_sync_add_server_row(task_cloud_sync_state_t *sync_state,
    list = server ? sync_state->updated_server_manifest : sync_state->updated_local_manifest;
    if (     !cloud_manifest_append_version(list, key, hash, version)
          || (was && !(list->list[list->size - 1].was = strdup(was))))
-      sync_state->failures = true;
+      task_cloud_sync_row_lost(sync_state);
 #ifdef HAVE_THREADS
    slock_unlock(tcs_manifest_lock);
 #endif
@@ -1431,14 +1469,15 @@ static const char *task_cloud_sync_version_name(const cloud_sync_version_t *v)
 /* The rows of the updated @now for files this sync neither wrote nor read
  * have the versions @was had for them, as long as it has the same file.
  * They have its line too, the server's in any case: one found to be
- * another than its manifest said took the same place. */
-static void task_cloud_sync_inherit_from(cloud_manifest_t *was,
+ * another than its manifest said took the same place. False when out of
+ * memory. */
+static bool task_cloud_sync_inherit_from(cloud_manifest_t *was,
       cloud_manifest_t *now, bool server)
 {
    size_t i, j = 0;
 
    if (!was || !now)
-      return;
+      return true;
    cloud_manifest_sort(was);
    cloud_manifest_sort(now);
    for (i = 0; i < now->size; i++)
@@ -1451,11 +1490,14 @@ static void task_cloud_sync_inherit_from(cloud_manifest_t *was,
       if (c)
          continue;
       same = row->hash && string_is_equal(row->hash, was->list[j].hash);
-      if (server && same && !row->version && was->list[j].version)
-         row->version = strdup(was->list[j].version);
-      if ((server || same) && !row->was && was->list[j].was)
-         row->was     = strdup(was->list[j].was);
+      if (     server && same && !row->version && was->list[j].version
+            && !(row->version = strdup(was->list[j].version)))
+         return false;
+      if (     (server || same) && !row->was && was->list[j].was
+            && !(row->was     = strdup(was->list[j].was)))
+         return false;
    }
+   return true;
 }
 
 /* Once, with nothing in flight */
@@ -1464,10 +1506,11 @@ static void task_cloud_sync_inherit_versions(task_cloud_sync_state_t *sync_state
    if (sync_state->versions_inherited)
       return;
    sync_state->versions_inherited = true;
-   task_cloud_sync_inherit_from(sync_state->server_manifest,
-         sync_state->updated_server_manifest, true);
-   task_cloud_sync_inherit_from(sync_state->local_manifest,
-         sync_state->updated_local_manifest, false);
+   if (     !task_cloud_sync_inherit_from(sync_state->server_manifest,
+               sync_state->updated_server_manifest, true)
+         || !task_cloud_sync_inherit_from(sync_state->local_manifest,
+               sync_state->updated_local_manifest, false))
+      task_cloud_sync_row_lost(sync_state);
 }
 
 /* Records for @key what the two manifests hold for it now, for a file this
@@ -3434,7 +3477,7 @@ static void task_cloud_sync_manifest_again_cb(void *user_data, const char *path,
    if (!sync_state)
       return;
    if (success && file && filestream_get_size(file) > 0
-         && !(sync_state->server_now = task_cloud_sync_create_manifest(file)))
+         && !(sync_state->server_now = task_cloud_sync_create_manifest(file, NULL)))
       success = false;
    if (file)
       filestream_close(file);
@@ -3587,6 +3630,13 @@ static void task_cloud_sync_update_manifests(task_cloud_sync_state_t *sync_state
     * read from here on, so they take what was added to them. */
    task_cloud_sync_fold_manifest_adds(sync_state);
    task_cloud_sync_inherit_versions(sync_state);
+
+   if (retro_atomic_load_acquire_int(&sync_state->rows_lost))
+   {
+      RARCH_ERR(CSPFX "Out of memory, not replacing the manifests.\n");
+      task_cloud_sync_phase_set(sync_state, CLOUD_SYNC_PHASE_END);
+      return;
+   }
 
    if (sync_state->need_manifest_uploaded)
    {
@@ -4019,6 +4069,7 @@ static bool task_push_cloud_sync_with_mode(int conflict_resolution,
     * C++11 backend) - initialize it explicitly. */
    retro_atomic_int_init(&sync_state->waiting, 0);
    retro_atomic_int_init(&sync_state->find_failed, 0);
+   retro_atomic_int_init(&sync_state->rows_lost, 0);
    retro_atomic_int_init(&sync_state->phase, (int)CLOUD_SYNC_PHASE_BEGIN);
 
    task_cloud_sync_phase_set(sync_state, CLOUD_SYNC_PHASE_BEGIN);
