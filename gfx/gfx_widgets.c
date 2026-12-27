@@ -1608,7 +1608,9 @@ static INLINE bool gfx_widgets_update_layout(
       if (dims != p_dispwidget->last_video_dims)
       {
          unsigned side = gfx_widgets_icon_side(dims);
-         if (!widget_icon_work || side > widget_icon_target)
+         /* Retarget unfinished uploads in either direction. Already large
+          * enough icons are skipped by the upload pass. */
+         if (!widget_icon_work || side != widget_icon_target)
          {
             widget_icon_target = side;
             widget_icon_next   = 0;

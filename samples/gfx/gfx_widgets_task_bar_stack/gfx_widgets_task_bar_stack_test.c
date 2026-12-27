@@ -1672,7 +1672,23 @@ static void test_volume_icons(void)
    dispwidget_get_ptr()->active = false;
    pump(2);
    CHECK(stub_icon_count == 5 * MENU_WIDGETS_ICON_LAST + 1,
-         "teardown interrupts an active upgrade");
+         "first full-size icon uploaded");
+   stub_icon_pixels = 0;
+   gfx_widgets_iterate(&s_disp, s_settings, VIDEO_SCALE_PACK(1280, 720), false,
+         "/tmp/nonexistent-assets", NULL, false);
+   gfx_widgets_iterate(&s_disp, s_settings, VIDEO_SCALE_PACK(1280, 720), false,
+         "/tmp/nonexistent-assets", NULL, false);
+   CHECK(stub_icon_pixels == 128u * 128u,
+         "unfinished batch follows the smaller window");
+   gfx_widgets_iterate(&s_disp, s_settings, VIDEO_SCALE_PACK(640, 480), false,
+         "/tmp/nonexistent-assets", NULL, false);
+   gfx_widgets_iterate(&s_disp, s_settings, VIDEO_SCALE_PACK(640, 480), false,
+         "/tmp/nonexistent-assets", NULL, false);
+   CHECK(stub_icon_pixels == 128u * 128u,
+         "returning to compact size cancels outstanding uploads");
+   pump(2);
+   CHECK(stub_icon_pixels == 128u * 128u + 256u * 256u,
+         "growth resumes one upload at a time before teardown");
    gfx_widgets_deinit(false);
    stub_capture_icons = false;
 }
