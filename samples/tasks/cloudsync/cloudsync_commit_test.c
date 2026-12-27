@@ -489,7 +489,7 @@ static void park_lane(void)
 
 /* ---- whole diffs: what is on disk against the two manifests ---- */
 
-struct entry { const char *key, *hash, *version; };
+struct entry { const char *key, *hash, *version, *was; };
 
 static struct entry want_server[8], want_local[8];
 static bool want_failure;
@@ -510,11 +510,13 @@ static void check_manifest(const char *name, cloud_manifest_t *m,
       if (i >= n || strcmp(m->list[i].key, want[i].key)
             || strcmp(m->list[i].hash ? m->list[i].hash : "", want[i].hash)
             || strcmp(m->list[i].version ? m->list[i].version : "",
-               want[i].version ? want[i].version : ""))
+               want[i].version ? want[i].version : "")
+            || (want[i].was && strcmp(m->list[i].was ? m->list[i].was : "", want[i].was)))
       {
-         fprintf(stderr, "FAIL %s: has %s \"%s\" version %s\n", name, m->list[i].key,
+         fprintf(stderr, "FAIL %s: has %s \"%s\" version %s was %s\n", name, m->list[i].key,
                m->list[i].hash ? m->list[i].hash : "",
-               m->list[i].version ? m->list[i].version : "");
+               m->list[i].version ? m->list[i].version : "",
+               m->list[i].was ? m->list[i].was : "(none)");
          failures++;
       }
 }
@@ -537,7 +539,11 @@ static cloud_manifest_t *manifest_of(const struct entry *e)
 {
    cloud_manifest_t *m = (cloud_manifest_t*)calloc(1, sizeof(*m));
    for (; e->key; e++)
+   {
       cloud_manifest_append_version(m, e->key, *e->hash ? e->hash : NULL, e->version);
+      if (e->was)
+         m->list[m->size - 1].was = strdup(e->was);
+   }
    cloud_manifest_sort(m);
    return m;
 }
@@ -755,6 +761,122 @@ static void diff_lanes(void)
       CHECK(!*sent && !strcmp(deleted, "saves/a.srm "));
    }
    put("sub/b.srm", NULL);
+}
+
+/* Two devices that sent the same save at the same time, to a server that
+ * took both: the one whose file was replaced has to find out */
+static void lineage_lanes(void)
+{
+   static const struct { const char *mine, *hash, *theirs; bool skipped; } t[] = {
+      /* in the same place */
+      { "5 aaaaaaaa", ONE, "5 aaaaaaaa bbbbbbbb", true },
+      { "1 -",        ONE, "1 -",                 true },
+      /* after it, and after another in its place */
+      { "5 aaaaaaaa", ONE, "6 f97c5d29 aaaaaaaa", false },
+      { "5 aaaaaaaa", ONE, "7 11111111 f97c5d29 aaaaaaaa", false },
+      { "5 aaaaaaaa", ONE, "6 22222222 aaaaaaaa", true },
+      { "5 aaaaaaaa", ONE, "7 11111111 22222222 aaaaaaaa -", true },
+      { "5 -",        ONE, "7 - 22222222 - 33333333", true },
+      { "5 -",        ONE, "7 - f97c5d29 - 33333333", false },
+      /* another count, begun after a build that keeps none */
+      { "5 aaaaaaaa", ONE, "5 bbbbbbbb", false },
+      { "5 aaaaaaaa", ONE, "1 aaaaaaaa", false },
+      { "1 aaaaaaaa", ONE, "2 22222222 bbbbbbbb", false },
+      /* too long ago to tell */
+      { "1 a", ONE, "8 h g f e d c b a", true },
+      { "1 a", ONE, "9 i h g f e d c b", false },
+      { "1 a", ONE, "3 b", false },
+      /* nothing kept, or nothing sensible */
+      { NULL, ONE, "5 aaaaaaaa", false }, { "5 aaaaaaaa", ONE, NULL, false },
+      { "", ONE, "", false },             { "0 a", ONE, "0 a", false },
+      { "5", ONE, "5", false },           { "5 ", ONE, "5 ", false },
+      { "5a", ONE, "5a", false },         { "-5 a", ONE, "-5 a", false },
+      { "99999999999999999999 a", ONE, "99999999999999999999 a", false } };
+   static const struct { const char *was, *old, *hash, *then; } u[] = {
+      { NULL, NULL, ONE, "1 -" },         { NULL, "", ONE, "1 -" },
+      { NULL, OLD, ONE, "1 00000000" },   { "3 aa bb", OLD, ONE, "4 00000000 aa bb" },
+      { "3 aa bb", OLD, "", "4 00000000 aa bb" }, { "3 aa bb", "", ONE, "4 - aa bb" },
+      { "3 aa bb", ONE, ONE, "3 aa bb" }, { NULL, ONE, ONE, "" },
+      { "8 h g f e d c b a", OLD, ONE, "9 00000000 h g f e d c b" },
+      { "999999999 a", OLD, ONE, "1 00000000" },
+      { "3 aa  bb", OLD, ONE, "4 00000000 aa" },
+      { "3 aa bbbbbbbbb", OLD, ONE, "4 00000000 aa" },
+      { "x", "\"<> ", ONE, "1 -" },       { "x", "ab cd", ONE, "1 ab" } };
+   static const struct entry mine[]    = { { "saves/a.srm", ONE, NULL, "5 aaaaaaaa" }, { NULL, NULL } };
+   static const struct entry other[]   = { { "saves/a.srm", NEW, NULL, "5 aaaaaaaa bbbbbbbb" }, { NULL, NULL } };
+   static const struct entry removed[] = { { "saves/a.srm", "", NULL, "5 aaaaaaaa bbbbbbbb" }, { NULL, NULL } };
+   static const struct entry after[]   = { { "saves/a.srm", NEW, "\"n\"", "6 f97c5d29 aaaaaaaa" }, { NULL, NULL } };
+   static const struct entry fetched[] = { { "saves/a.srm", NEW, NULL, "" }, { NULL, NULL } };
+   static const struct entry was[]     = { { "saves/a.srm", OLD, NULL, "3 cccccccc" }, { "saves/b.srm", TWO }, { NULL, NULL } };
+   static const struct entry sent_s[]  = { { "saves/a.srm", ONE, NULL, "4 00000000 cccccccc" }, { "saves/b.srm", TWO }, { NULL, NULL } };
+   static const struct entry sent_l[]  = { { "saves/a.srm", ONE, NULL, "4 00000000" }, { "saves/b.srm", TWO }, { NULL, NULL } };
+   static const struct entry gone_s[]  = { { "saves/a.srm", "", NULL, "4 00000000 cccccccc" }, { "saves/b.srm", TWO }, { NULL, NULL } };
+   static const struct entry gone_l[]  = { { "saves/a.srm", "", NULL, "" }, { "saves/b.srm", TWO }, { NULL, NULL } };
+   static const struct entry none[]    = { { NULL, NULL } };
+   static const struct stored newer[]  = { { "saves/a.srm", "new", "\"n\"" }, { NULL } };
+   char     file[160];
+   unsigned i;
+
+   snprintf(file, sizeof(file), "%s/disk/a.srm", directory);
+
+   for (i = 0; i < sizeof(t) / sizeof(t[0]); i++)
+      if (cloud_manifest_skipped(t[i].mine, t[i].hash, t[i].theirs) != t[i].skipped)
+      {
+         fprintf(stderr, "FAIL lineage %u\n", i);
+         failures++;
+      }
+   for (i = 0; i < sizeof(u) / sizeof(u[0]); i++)
+   {
+      char              s[CLOUD_MANIFEST_WAS_SIZE];
+      struct cloud_file row;
+      memset(&row, 0, sizeof(row));
+      row.was  = (char*)u[i].was;
+      row.hash = (char*)u[i].old;
+      cloud_manifest_succeed(s, i ? &row : NULL, u[i].hash);
+      if (strcmp(s, u[i].then))
+      {
+         fprintf(stderr, "FAIL successor %u: %s\n", i, s);
+         failures++;
+      }
+   }
+
+   server = SERVER_OK;
+   put("a.srm", "one");
+   WANT(other, none, true);
+   diff("skipped", other, mine, 0);
+   CHECK(!*sent && !*deleted && !fetches && holds(file, "one"));
+   WANT(removed, none, true);
+   diff("skipped by a delete", removed, mine, 0);
+   CHECK(!*sent && !*deleted && !fetches && holds(file, "one"));
+   served = newer;
+   WANT(after, fetched, false);
+   diff("replaced", after, mine, 0);
+   CHECK(!*sent && holds(file, "new"));
+   served = NULL;
+   put("a.srm", "one");
+   put("b.srm", "two");
+   WANT(sent_s, sent_l, false);
+   diff("sent", was, was, 0);
+   CHECK(!strcmp(sent, "saves/a.srm "));
+   /* and as long as it is there, it is known for this device's */
+   WANT(sent_s, sent_l, false);
+   diff("in step", sent_s, sent_l, 0);
+   CHECK(!*sent);
+   put("a.srm", NULL);
+   WANT(gone_s, gone_l, false);
+   diff("removed", was, was, 0);
+   CHECK(!strcmp(deleted, "saves/a.srm "));
+   put("b.srm", NULL);
+   {
+      char                path[160];
+      struct dir_listing *backups;
+      snprintf(path, sizeof(path), "%s/cloud_backups/saves", directory);
+      backups = dir_paths_new(path, NULL, false, false, true, true);
+      CHECK(backups && backups->size == 1 && holds(backups->entries[0].name, "one"));
+      if (backups && backups->size)
+         filestream_delete(backups->entries[0].name);
+      dir_listing_free(backups);
+   }
 }
 
 /* A card that is not mounted: the directory is there and empty, or holds
@@ -1274,6 +1396,8 @@ static void version_lanes(void)
       CHECK(cloud_manifest_append_version(m, "saves/a.srm", ONE, "\"a\\1\""));
       CHECK(cloud_manifest_append_version(m, "saves/b.srm", NULL, "\"b1\""));
       CHECK(cloud_manifest_append_version(m, "saves/c.srm", TWO, ""));
+      m->list[0].was = strdup("2 aaaaaaaa -");
+      m->list[1].was = strdup("3 bbbbbbbb");
       f = task_cloud_sync_write_updated_manifest(m, path);
       CHECK(f != NULL);
       if (f)
@@ -1285,6 +1409,12 @@ static void version_lanes(void)
          const char *etag = strstr(text, "\"etag\"");
          const char *hash = strstr(text, "\"hash\"");
          CHECK(etag && hash && etag < hash && !strstr(etag + 1, "\"etag\""));
+         {
+            const char *line = strstr(text, "\"was\"");
+            CHECK(line && line < hash);
+            line = line ? strstr(line + 1, "\"was\"") : NULL;
+            CHECK(line && (hash = strstr(line, "\"hash\"")) && strstr(line, "}") > hash);
+         }
          free(text);
       }
       f = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
@@ -1297,6 +1427,8 @@ static void version_lanes(void)
          CHECK(!strcmp(m->list[0].hash, ONE) && !strcmp(m->list[0].version, "\"a\\1\""));
          CHECK(string_is_empty(m->list[1].hash) && !m->list[1].version);
          CHECK(!strcmp(m->list[2].hash, TWO) && !m->list[2].version);
+         CHECK(m->list[0].was && !strcmp(m->list[0].was, "2 aaaaaaaa -"));
+         CHECK(m->list[1].was && !strcmp(m->list[1].was, "3 bbbbbbbb") && !m->list[2].was);
       }
       cloud_manifest_free(m);
       filestream_delete(path);
@@ -1847,6 +1979,7 @@ int main(void)
    backup_names_lane();
    across_volumes = 0;
    diff_lanes();
+   lineage_lanes();
    emptied_lanes();
    unlisted_lanes();
    overlap_lanes();
