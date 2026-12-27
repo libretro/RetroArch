@@ -5019,14 +5019,16 @@ static bool pr_glsl(struct rslc_pr *p, struct rslc_result *result)
 
 /* inverse(): the classical adjugate over the determinant, the same
  * text in HLSL and MSL (transposition commutes with inversion, so the
- * spelling of M is immaterial); @pre is the declaration prefix. */
-static void pr_inverse_helpers(struct rslc_pr *p, const char *pre)
+ * spelling of M is immaterial); @pre is the declaration prefix, and
+ * @over how a matrix is divided by d, which Metal has no operator for. */
+static void pr_inverse_helpers(struct rslc_pr *p, const char *pre, const char *over)
 {
    if (p->hl_uses & RSLC_HL_INV2)
    {
       pr_s(p, pre);
       pr_s(p, "float2x2 rslc_inverse2(float2x2 m) { float d = m[0][0] * m[1][1] - m[0][1] * m[1][0];"
-            " return float2x2(m[1][1], -m[0][1], -m[1][0], m[0][0]) / d; }");
+            " return float2x2(m[1][1], -m[0][1], -m[1][0], m[0][0])");
+      pr_s(p, over);
       pr_nl(p);
    }
    if (p->hl_uses & RSLC_HL_INV3)
@@ -5044,7 +5046,8 @@ static void pr_inverse_helpers(struct rslc_pr *p, const char *pre)
       pr_nl(p);
       pr_s(p, "   float d = m[0][0] * c0.x + m[1][0] * c0.y + m[2][0] * c0.z;");
       pr_nl(p);
-      pr_s(p, "   return float3x3(c0, c1, c2) / d; }");
+      pr_s(p, "   return float3x3(c0, c1, c2)");
+      pr_s(p, over);
       pr_nl(p);
    }
    if (p->hl_uses & RSLC_HL_INV4)
@@ -5080,7 +5083,8 @@ static void pr_inverse_helpers(struct rslc_pr *p, const char *pre)
       pr_nl(p);
       pr_s(p, "   r[3][2] = -m[3][0] * s3 + m[3][1] * s1 - m[3][2] * s0; r[3][3] = m[2][0] * s3 - m[2][1] * s1 + m[2][2] * s0;");
       pr_nl(p);
-      pr_s(p, "   return r / d; }");
+      pr_s(p, "   return r");
+      pr_s(p, over);
       pr_nl(p);
    }
 }
@@ -5139,7 +5143,7 @@ static void pr_hlsl_helpers(struct rslc_pr *p)
       pr_s(p, "int rslc_levels(Texture2D<float4> t) { uint2 d; uint l; t.GetDimensions(0u, d.x, d.y, l); return int(l); }");
       pr_nl(p);
    }
-   pr_inverse_helpers(p, "");
+   pr_inverse_helpers(p, "", " / d; }");
    if (p->hl_uses & RSLC_HL_PACK_UNORM2)
    {
       pr_s(p, "uint rslc_packUnorm2x16(float2 v) { uint2 i = uint2(round(saturate(v) * 65535.0f)); return i.x | (i.y << 16); }");
@@ -5934,7 +5938,7 @@ static void pr_msl_helpers(struct rslc_pr *p)
       pr_s(p, "); }");
       pr_nl(p);
    }
-   pr_inverse_helpers(p, RSLC_MSL_FN);
+   pr_inverse_helpers(p, RSLC_MSL_FN, " * (1.0f / d); }");
    if (p->hl_uses & RSLC_HL_FINDLSB)
    {
       pr_s(p, "template<typename T> " RSLC_MSL_FN "T rslc_findlsb(T v) { return select(T(ctz(v)), T(-1), v == T(0)); }");
