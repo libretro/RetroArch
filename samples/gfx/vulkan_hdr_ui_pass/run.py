@@ -263,6 +263,8 @@ def write_cfg(path, d, settings, preset):
         'confirm_quit': 'false',
         'quit_press_twice': 'false',
         'config_save_on_exit': 'false',
+        # a preset given at the start is up for the first frame
+        'video_shader_deferred_loading': 'false',
         'stdin_cmd_enable': 'true',
         'network_cmd_enable': 'false',
         'history_list_enable': 'false',

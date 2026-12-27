@@ -61,6 +61,7 @@ run_ra() {
       echo 'video_gpu_screenshot = "true"'
       echo 'video_waitable_swapchains = "false"'
       echo 'config_save_on_exit = "false"'
+      echo 'video_shader_deferred_loading = "false"'
       echo 'global_core_options = "true"'
       echo "core_options_path = \"$(winpath "$d/opts.cfg")\""
       echo "log_dir = \"$(winpath "$d")\""

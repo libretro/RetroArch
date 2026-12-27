@@ -824,7 +824,8 @@ video_driver_t video_null = {
    false, /* max_geometry_in_place */
    false, /* views_images */
    0, /* screen_presets */
-   1  /* unpadded_tail_alignment: frame() consumes metadata only */
+   1, /* unpadded_tail_alignment: frame() consumes metadata only */
+   false /* shader_loads_away */
 };
 
 /* GL Core needs a shader even for the stock pass. Keep the driver
@@ -12913,6 +12914,7 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
 {
    video_info_t video;
    bool defer_unthreaded_init = false;
+   bool shader_loads_away     = false;
    unsigned scale, width, height;
 #ifdef HAVE_VIDEO_FILTER
    bool frame_rgb32;
@@ -13121,6 +13123,13 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
    video.source_fp16                 =
          (video_driver_pix_fmt == RETRO_PIXEL_FORMAT_SCRGB_RGBA16F);
    video.parent                      = 0;
+#ifdef HAVE_SLANG
+   /* With no task thread the frames would do the compiling. */
+   video.shader_later                = task_queue_is_threaded()
+         && settings->bools.video_shader_deferred_loading;
+#else
+   video.shader_later                = false;
+#endif
 
    if (video.fullscreen)
       video_driver_modify_disp_flags(VIDEO_FLAG_STARTED_FULLSCREEN, 0);
@@ -13278,6 +13287,7 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
 #endif
       video_st->max_geometry_capacity = 0;
       video_st->max_geometry_format = video_st->pix_fmt;
+      shader_loads_away             = driver->shader_loads_away;
       video_st->views_images        = driver->views_images;
       video_st->screen_presets      = driver->screen_presets;
       video_driver_views_refresh_hdr(video_st, settings);
@@ -13336,13 +13346,19 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
     * shaders during init and we must not reload them here
     * (which would tear down and rebuild the filter chain). */
    if (     video_st->current_video->set_shader
-         && !video_st->current_video_context.get_flags)
+         && (  !video_st->current_video_context.get_flags
+            || (video.shader_later && shader_loads_away)))
    {
       const char *shader_preset   = video_shader_get_current_shader_preset();
       if (shader_preset && *shader_preset)
       {
          enum rarch_shader_type type = video_shader_parse_type(shader_preset);
-         video_st->current_video->set_shader(
+         if (     video.shader_later && shader_loads_away
+               && type == RARCH_SHADER_SLANG)
+            video_shader_apply_shader(settings, type, shader_preset, false);
+         /* a driver with a context tried any other in its init() */
+         else if (!video_st->current_video_context.get_flags)
+            video_st->current_video->set_shader(
                video_st->data, type, shader_preset);
       }
    }

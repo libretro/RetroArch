@@ -5359,8 +5359,10 @@ static void d3d12_lut_upload(d3d12_video_t *d3d12, d3d12_filter_chain_t *c,
 
 /* The preset's LUTs some pass samples or takes the size of, loaded
  * once every pass is processed; one no pass reads is never decoded.
- * Each is uploaded by the next frame's command list. */
-static bool d3d12_load_luts(d3d12_video_t *d3d12)
+ * Each is uploaded by the next frame's command list.
+ * @decoded: those a deferred load has read already, or NULL. */
+static bool d3d12_load_luts(d3d12_video_t *d3d12,
+      const struct texture_image *decoded)
 {
    unsigned i;
    uint8_t read[GFX_MAX_TEXTURES];
@@ -5375,6 +5377,11 @@ static bool d3d12_load_luts(d3d12_video_t *d3d12)
       struct texture_image image;
       if (!read[i])
          continue;
+      if (decoded && decoded[i].pixels)
+      {
+         d3d12_lut_upload(d3d12, &d3d12->filter, i, &decoded[i]);
+         continue;
+      }
       memset(&image, 0, sizeof(image));
       image.supports_rgba        = true;
 
@@ -5789,9 +5796,10 @@ static void d3d12_deferred_install(d3d12_deferred_state_t *ds,
    }
 }
 
-/* The LUTs a screen's passes read, decoded into @ds for its finalize to
+/* The LUTs the passes made for @c read, decoded into @ds for its finalize to
  * upload; false if one can't be */
-static bool d3d12_own_luts_load(d3d12_deferred_state_t *ds)
+static bool d3d12_deferred_luts_read(d3d12_deferred_state_t *ds,
+      const d3d12_filter_chain_t *c)
 {
    unsigned i;
    uint8_t read[GFX_MAX_TEXTURES];
@@ -5799,8 +5807,8 @@ static bool d3d12_own_luts_load(d3d12_deferred_state_t *ds)
    memset(read, 0, sizeof(read));
    for (i = 0; i < preset->passes; i++)
       slang_semantics_luts_read(&ds->passes[i].semantics,
-            &ds->tpl->luts[0], &ds->tpl->luts[0].size_data,
-            sizeof(*ds->tpl->luts), preset->luts, read);
+            &c->luts[0], &c->luts[0].size_data,
+            sizeof(*c->luts), preset->luts, read);
    for (i = 0; i < preset->luts; i++)
    {
       ds->luts[i].supports_rgba = true;
@@ -5976,10 +5984,10 @@ static bool d3d12_shader_load_step(void *data,
          }
          ds->passes[i].last = i + 1 == deferred->total_passes;
          d3d12_deferred_build(d3d12, ds, i);
-         /* a screen's LUTs read here, off the video thread, once every
-          * pass has said which it reads */
-         if (     ds->tpl && ds->passes[i].last
-               && !d3d12_own_luts_load(ds))
+         /* the LUTs read here, off the video thread, once every pass has
+          * said which it reads */
+         if (     ds->passes[i].last
+               && !d3d12_deferred_luts_read(ds, c))
          {
             d3d12_deferred_state_free(d3d12, ds);
             deferred->state       = SHADER_LOAD_FAILED;
@@ -6085,7 +6093,7 @@ static bool d3d12_shader_load_step(void *data,
    }
 
    /* The LUTs the installed passes read */
-   if (!d3d12_load_luts(d3d12))
+   if (!d3d12_load_luts(d3d12, ds->luts))
    {
       d3d12_free_shader_preset(d3d12);
       d3d12_deferred_state_free(d3d12, ds);
@@ -6358,7 +6366,7 @@ static bool d3d12_gfx_set_shader(void* data, enum rarch_shader_type type, const 
       d3d12_hdr_apply_preset(d3d12);
 #endif /* HAVE_DXGI_HDR */
 
-   if (!d3d12_load_luts(d3d12))
+   if (!d3d12_load_luts(d3d12, NULL))
       goto error;
 
    d3d12->flags |= D3D12_ST_FLAG_INIT_HISTORY | D3D12_ST_FLAG_RESIZE_RTS;
@@ -18140,9 +18148,13 @@ video_driver_t video_d3d12 = {
    true, /* max_geometry_in_place */
    false, /* views_images */
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
-   1u << RARCH_SHADER_SLANG /* screen_presets */
+   1u << RARCH_SHADER_SLANG, /* screen_presets */
+   0,    /* unpadded_tail_alignment */
+   true  /* shader_loads_away */
 #else
-   0    /* screen_presets */
+   0,    /* screen_presets */
+   0,    /* unpadded_tail_alignment */
+   false /* shader_loads_away */
 #endif
 };
 

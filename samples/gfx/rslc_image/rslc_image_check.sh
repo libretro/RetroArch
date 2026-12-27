@@ -127,7 +127,7 @@ cache_directory = "$(wp "$out/cache_$2")"
 video_shader_dir = "$(wp "$(dirname "$1")")"
 video_threaded = "$threaded"
 video_shader_delay = "$([ $late = 1 ] && echo 50 || echo 0)"
-video_shader_deferred_loading = "true"
+video_shader_deferred_loading = "$([ $late = 1 ] && echo true || echo false)"
 config_save_on_exit = "false"
 EOF
    # retroarch.exe sends --verbose to the console it attaches to, not to

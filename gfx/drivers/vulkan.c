@@ -9168,7 +9168,9 @@ static bool vulkan_init_filter_chain(vk_t *vk)
    const char     *shader_path = video_shader_get_current_shader_preset();
    enum rarch_shader_type type = video_shader_parse_type(shader_path);
 
-   if (!shader_path || !*shader_path)
+   /* One left for later is the frontend's to load, beside the frames */
+   if (     !shader_path || !*shader_path
+         || (vk->video.shader_later && type == RARCH_SHADER_SLANG))
    {
       RARCH_LOG("[Vulkan] Loading stock shader.\n");
 
@@ -11427,10 +11429,9 @@ static bool vulkan_shader_load_step(void *data,
          return true;
       }
       vulkan_deferred_build(deferred, ds, pass);
-      /* A screen preset's LUT files are read here, not in its finalize
-       * on the video thread */
-      if (     deferred->lent
-            && pass + 1 == deferred->total_passes
+      /* The LUT files are read here, not in the finalize on the video
+       * thread */
+      if (     pass + 1 == deferred->total_passes
             && !vulkan_filter_chain_read_luts(ds->new_chain))
          retro_atomic_store_release_int(&ds->failed, 1);
 
@@ -25793,7 +25794,9 @@ video_driver_t video_vulkan = {
    vulkan_read_viewport_bgrx,
    true, /* max_geometry_in_place */
    true, /* views_images */
-   1u << RARCH_SHADER_SLANG /* screen_presets */
+   1u << RARCH_SHADER_SLANG, /* screen_presets */
+   0,    /* unpadded_tail_alignment */
+   true  /* shader_loads_away */
 };
 
 #include "../common/hdr_viewer_colour.h"

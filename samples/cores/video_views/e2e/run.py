@@ -3262,6 +3262,8 @@ def write_cfg(path, d, driver, settings, port):
         'confirm_quit': 'false',
         'quit_press_twice': 'false',
         'config_save_on_exit': 'false',
+        # a preset given at the start is up for the first frame
+        'video_shader_deferred_loading': 'false',
         # A first run offers the missing downloads in a dialog over the
         # menu, which then holds the menu's input.
         'rgui_show_start_screen': 'false',

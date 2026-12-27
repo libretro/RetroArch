@@ -4309,7 +4309,8 @@ static unsigned d3d11_hdr_output_mode(const d3d11_video_t *video)
 }
 
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
-static bool d3d11_load_luts(d3d11_video_t *d3d11);
+static bool d3d11_load_luts(d3d11_video_t *d3d11,
+      const struct texture_image *decoded);
 #endif
 
 static bool d3d11_shader_load_begin(void *data,
@@ -4653,9 +4654,10 @@ static void d3d11_deferred_install(d3d11_deferred_state_t *ds,
    }
 }
 
-/* The LUTs a screen's passes read, decoded into @ds for its finalize to
+/* The LUTs the passes made for @c read, decoded into @ds for its finalize to
  * upload; false if one can't be */
-static bool d3d11_own_luts_load(d3d11_deferred_state_t *ds)
+static bool d3d11_deferred_luts_read(d3d11_deferred_state_t *ds,
+      const d3d11_chain_t *c)
 {
    unsigned i;
    uint8_t read[GFX_MAX_TEXTURES];
@@ -4663,8 +4665,8 @@ static bool d3d11_own_luts_load(d3d11_deferred_state_t *ds)
    memset(read, 0, sizeof(read));
    for (i = 0; i < preset->passes; i++)
       slang_semantics_luts_read(&ds->passes[i].semantics,
-            &ds->tpl->luts[0].view, &ds->tpl->luts[0].size_data,
-            sizeof(*ds->tpl->luts), preset->luts, read);
+            &c->luts[0].view, &c->luts[0].size_data,
+            sizeof(*c->luts), preset->luts, read);
    for (i = 0; i < preset->luts; i++)
    {
       ds->luts[i].supports_rgba = true;
@@ -4838,10 +4840,11 @@ static bool d3d11_shader_load_step(void *data,
             ds->shader_preset->pass[i].source.string.fragment = NULL;
          }
          d3d11_deferred_build(d3d11, ds, i);
-         /* a screen's LUTs read here, off the video thread, once every
-          * pass has said which it reads */
-         if (     ds->tpl && i == ds->shader_preset->passes - 1
-               && !d3d11_own_luts_load(ds))
+         /* the LUTs read here, off the video thread, once every pass has
+          * said which it reads */
+         if (     i == ds->shader_preset->passes - 1
+               && !d3d11_deferred_luts_read(ds,
+                  ds->tpl ? ds->tpl : &d3d11->chain))
          {
             d3d11_deferred_state_free(ds);
             deferred->state       = SHADER_LOAD_FAILED;
@@ -4906,7 +4909,7 @@ static bool d3d11_shader_load_step(void *data,
    d3d11_sensor_readers_sync(&d3d11->chain, &d3d11->sensor_readers);
 
    /* The LUTs the installed passes read */
-   if (!d3d11_load_luts(d3d11))
+   if (!d3d11_load_luts(d3d11, ds->luts))
    {
       d3d11_free_shader_preset(d3d11);
       d3d11->views.shader_active = false;
@@ -4961,8 +4964,10 @@ static void d3d11_lut_upload(d3d11_video_t *d3d11, d3d11_chain_t *c,
 }
 
 /* The preset's LUTs some pass samples or takes the size of, loaded
- * once every pass is processed; one no pass reads is never decoded. */
-static bool d3d11_load_luts(d3d11_video_t *d3d11)
+ * once every pass is processed; one no pass reads is never decoded.
+ * @decoded: those a deferred load has read already, or NULL. */
+static bool d3d11_load_luts(d3d11_video_t *d3d11,
+      const struct texture_image *decoded)
 {
    unsigned i;
    uint8_t read[GFX_MAX_TEXTURES];
@@ -4977,6 +4982,11 @@ static bool d3d11_load_luts(d3d11_video_t *d3d11)
       struct texture_image image;
       if (!read[i])
          continue;
+      if (decoded && decoded[i].pixels)
+      {
+         d3d11_lut_upload(d3d11, &d3d11->chain, i, &decoded[i]);
+         continue;
+      }
       memset(&image, 0, sizeof(image));
       image.supports_rgba        = true;
 
@@ -5273,7 +5283,7 @@ static bool d3d11_gfx_set_shader(void* data, enum rarch_shader_type type, const 
       d3d11_hdr_apply_preset(d3d11);
 #endif /* HAVE_DXGI_HDR */
 
-   if (!d3d11_load_luts(d3d11))
+   if (!d3d11_load_luts(d3d11, NULL))
       goto error;
 
    d3d11->flags |= D3D11_ST_FLAG_INIT_HISTORY | D3D11_ST_FLAG_RESIZE_RTS;
@@ -15089,9 +15099,13 @@ video_driver_t video_d3d11 = {
    true, /* max_geometry_in_place */
    true, /* views_images */
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
-   1u << RARCH_SHADER_SLANG /* screen_presets */
+   1u << RARCH_SHADER_SLANG, /* screen_presets */
+   0,    /* unpadded_tail_alignment */
+   true  /* shader_loads_away */
 #else
-   0    /* screen_presets */
+   0,    /* screen_presets */
+   0,    /* unpadded_tail_alignment */
+   false /* shader_loads_away */
 #endif
 };
 

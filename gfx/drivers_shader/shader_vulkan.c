@@ -1079,7 +1079,8 @@ struct vulkan_filter_chain
    struct slang_framebuffer **original_history;
    size_t num_history;
    bool require_clear;
-   bool luts_unrecorded;  /* a lent preset's, staged */
+   bool luts_unrecorded;  /* a deferred load's, staged */
+   bool luts_read;        /* vulkan_filter_chain_read_luts() ran */
    /* A frame's final pass was drawn since the passes were built. */
    bool drawn;
    /* See vulkan_filter_chain_create_info. */
@@ -1678,7 +1679,7 @@ static bool vulkan_filter_chain_load_luts(
    return true;
 }
 
-/* The LUTs @read marks that a lent chain has not loaded: made from the
+/* The LUTs @read marks that the chain has not loaded: made from the
  * images vulkan_filter_chain_read_luts() read and staged, for the first
  * frame that draws the chain to record, so its finalize reads no file,
  * submits and waits for nothing */
@@ -1739,7 +1740,7 @@ static bool slang_chain_load_luts(vulkan_filter_chain *chain)
     * than submitting a second upload and waiting for it here. */
    if (chain->common.frame_planar)
       return false;
-   if (chain->common.preset_lent)
+   if (chain->luts_read)
       return slang_chain_stage_luts(chain, read);
 
 
@@ -6412,6 +6413,7 @@ bool vulkan_filter_chain_read_luts(vulkan_filter_chain_t *chain)
    struct video_shader *shader = chain->common.shader_preset;
    if (!shader || !chain->common.num_luts)
       return true;
+   chain->luts_read = true;
    memset(read, 0, sizeof(read));
    for (i = 0; i < chain->pass_count; i++)
       slang_reflection_luts_read(&chain->passes[i]->reflection, read,

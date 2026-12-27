@@ -482,6 +482,11 @@ typedef struct video_info
    bool force_aspect;
 
    bool font_enable;
+
+   /* A driver whose shader_loads_away is set starts with its stock
+    * picture: the frontend loads the preset beside the frames, so
+    * neither init() nor a frame waits on it. */
+   bool shader_later;
 } video_info_t;
 
 /* What the menu drivers read from the settings while they draw. The
@@ -1867,6 +1872,9 @@ typedef struct video_driver
     * Zero requires packing; otherwise this is the required power-of-two
     * byte alignment of the source address and pitch. */
    unsigned char unpadded_tail_alignment;
+   /* shader_load_step() leaves a preset's compiling to other threads,
+    * and init() leaves the preset to it when the info says so */
+   bool shader_loads_away;
 } video_driver_t;
 
 #ifdef HAVE_OPENXR
