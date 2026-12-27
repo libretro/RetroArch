@@ -73,6 +73,7 @@ extern "C" {
  */
 
 WINGDIAPI_UWP HGLRC WINAPI wglCreateContext(HDC);
+WINGDIAPI_UWP HGLRC WINAPI wglGetCurrentContext(void);
 WINGDIAPI_UWP BOOL  WINAPI wglDeleteContext(HGLRC);
 WINGDIAPI_UWP BOOL  WINAPI wglMakeCurrent(HDC, HGLRC);
 WINGDIAPI_UWP BOOL APIENTRY wglSwapBuffers(HDC hdc);

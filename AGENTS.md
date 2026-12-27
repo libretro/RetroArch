@@ -152,6 +152,16 @@ writing the code:
   file, run `tools/ci_local.py which` on it and run the samples it
   lists.
 
+- For Windows driver changes, match the guards on state, calls and
+  cleanup to the implementation included by Griffin. A Windows version
+  check alone can enable desktop APIs on UWP or Xbox. Check UWP imports
+  against the shipped library and declare the exact SDK return type and
+  calling convention when app headers omit a prototype.
+- Build and link the affected UWP Release x64 solution before pushing.
+  Include ANGLE when its path changes. Treat C4013, C4047 and C4018 as
+  failures, including signed conditional expressions compared with
+  unsigned values. Report missing workloads and any substitute checks.
+
 ### Legacy compilers and optimization safety
 
 - Preserve the fallback paths for GCC 2.x and Visual C++ 2005 (VC8).

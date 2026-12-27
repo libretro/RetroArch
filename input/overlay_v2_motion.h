@@ -247,10 +247,10 @@ static INLINE bool overlay_stick_gate_step(uint8_t *state, unsigned gate,
 {
    uint8_t old = *state;
    if (gate == OVERLAY_GATE_FOUR || gate == OVERLAY_GATE_EIGHT)
-      *state = level < (old ? 64 : 90) ? 0 :
+      *state = level < (old ? 64u : 90u) ? 0 :
             (uint8_t)(5 + (x > 0) - (x < 0) + 3*((y > 0) - (y < 0)));
    else
-      *state = level >= (old ? 217 : 250);
+      *state = level >= (old ? 217u : 250u);
    return *state && old != *state;
 }
 

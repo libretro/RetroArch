@@ -90,7 +90,7 @@ enum xa_flags
 
 typedef struct
 {
-#ifdef HAVE_MMDEVICE
+#if defined(HAVE_MMDEVICE) && !defined(_XBOX) && !defined(__WINRT__)
    mmdevice_watch_t watch;
 #endif
    xaudio2_t *xa;
@@ -519,7 +519,7 @@ static void *xa_init(const char *dev_id, unsigned rate, unsigned latency,
 
    *new_rate = rate;
 
-#ifdef HAVE_MMDEVICE
+#if defined(HAVE_MMDEVICE) && !defined(_XBOX) && !defined(__WINRT__)
    mmdevice_watch_start(&xa->watch, &audio_state_get_ptr()->reinit_request);
 #endif
 
@@ -657,7 +657,7 @@ static void xa_free(void *data)
    if (!xa)
       return;
 
-#ifdef HAVE_MMDEVICE
+#if defined(HAVE_MMDEVICE) && !defined(_XBOX) && !defined(__WINRT__)
    mmdevice_watch_stop(&xa->watch);
 #endif
 
