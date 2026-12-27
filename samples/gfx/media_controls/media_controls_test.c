@@ -3274,10 +3274,23 @@ static void edit_label(void *ctx, unsigned dims, int x, int y,
    CHECK(text && x >= 0 && x < 640 && y >= 0 && y < 480);
 }
 
+static void edit_icon_span(void *ctx, unsigned dims, int x, int y,
+      unsigned w, unsigned h, uint32_t color)
+{
+   unsigned *edges = (unsigned*)ctx;
+   CHECK((color & 0xffffffu) == 0xffffffu);
+   if ((color >> 24) && (color >> 24) < 255)
+      (*edges)++;
+}
+
 static void edit_context(void)
 {
    gfx_media_rect_t source, popup;
    int state, draft;
+   unsigned edges = 0;
+   media_edit_icon(&edges, VIDEO_SCALE_PACK(640,480), edit_icon_span,
+         0, 0, 54, MEDIA_ICON_PLAY, 0x00a62c42, true);
+   CHECK(edges > 0);
    menu_media_placement_open(NULL, NULL, 0, 0, 0);
    edit_pointer(0, 0, false);
    source = media_demo.layout.buttons[2];
@@ -3287,7 +3300,7 @@ static void edit_context(void)
    state = retro_atomic_load_acquire_int(&media_edit_view);
    CHECK((state & MEDIA_EDIT_POPUP) && MEDIA_EDIT_SLOT(state) == 2);
    popup = media_popup_box(640, 480, 32, 2);
-   media_placement_draw(NULL, VIDEO_SCALE_PACK(640,480), edit_rect, edit_label, draft);
+   media_placement_draw(NULL, VIDEO_SCALE_PACK(640,480), edit_rect, edit_label, draft, false);
    edit_pointer(0, 0, false);
    edit_pointer(popup.x+5, popup.y+40, true);
    edit_pointer(0, 0, false);
@@ -3344,7 +3357,7 @@ static void edit_context(void)
    CHECK((state & MEDIA_EDIT_POPUP) && MEDIA_EDIT_SLOT(state) == MEDIA_SLOT_SHORTCUT_2);
    popup = media_popup_box(640, 480, 32, MEDIA_EDIT_SLOT(state));
    CHECK(popup.h == 32 && popup.x < 540);
-   media_placement_draw(NULL, VIDEO_SCALE_PACK(640,480), edit_rect, edit_label, draft);
+   media_placement_draw(NULL, VIDEO_SCALE_PACK(640,480), edit_rect, edit_label, draft, false);
    edit_pointer(0, 0, false);
    edit_pointer(popup.x+5, popup.y+5, true);
    edit_pointer(0, 0, false);
@@ -3390,7 +3403,7 @@ static void edit_layout(void)
       edit_pointer(0, 0, false);
       CHECK(media_demo.layout.buttons[0].w > play.w);
       media_placement_draw(NULL, VIDEO_SCALE_PACK(640,480), edit_rect,
-            edit_label, retro_atomic_load_acquire_int(&widget_anchor));
+            edit_label, retro_atomic_load_acquire_int(&widget_anchor), true);
       edit_pointer(pass ? 610 : 10, 15, true);
       CHECK(!retro_atomic_load_acquire_int(&widget_anchor));
       CHECK(!!test_settings.uints.media_control_layout[0] == !!pass);

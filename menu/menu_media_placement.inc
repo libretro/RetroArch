@@ -352,7 +352,7 @@ static void media_placement_input(enum menu_action action, int w, int h,
 }
 
 static void media_placement_draw(void *ctx, unsigned dims,
-      menu_grid_rect_t rect, menu_grid_label_t label, int draft)
+      menu_grid_rect_t rect, menu_grid_label_t label, int draft, bool blend)
 {
    static const enum msg_hash_enums names[] = {
       MSG_MEDIA_CONTROL_SIZE, MSG_MEDIA_SEEK_STEP, MSG_MEDIA_HIDE_DELAY, MSG_RESET };
@@ -366,7 +366,7 @@ static void media_placement_draw(void *ctx, unsigned dims,
    int edit = retro_atomic_load_acquire_int(&media_edit_view);
    first = media_settings_y(&layout, h, row, ready);
    if (ready)
-      media_edit_draw(ctx, dims, rect, label, draft, view, &layout, edit);
+      media_edit_draw(ctx, dims, rect, label, draft, view, &layout, edit, blend);
    if (ready && (edit & MEDIA_EDIT_POPUP))
    {
       media_popup_draw(ctx, dims, rect, label, edit, row);

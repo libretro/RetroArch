@@ -662,7 +662,7 @@ static void media_edit_label(char *text, size_t len, int row, int state)
 /* Rasterize the same signed distances as the playback textures.
  * Merge adjacent pixels with equal coverage into horizontal spans. */
 static void media_edit_icon(void *ctx, unsigned dims, menu_grid_rect_t rect,
-      int left, int top, int side, unsigned icon, uint32_t bg)
+      int left, int top, int side, unsigned icon, uint32_t bg, bool blend)
 {
    int y;
    double step = 96.0 / side;
@@ -679,9 +679,15 @@ static void media_edit_icon(void *ctx, unsigned dims, menu_grid_rect_t rect,
             continue;
          if (prev)
          {
-            unsigned k = 255-prev;
-            uint32_t color = 0xff000000u | ((prev + ((bg>>16)&255)*k/255)<<16)
-                  | ((prev + ((bg>>8)&255)*k/255)<<8) | (prev + (bg&255)*k/255);
+            /* Let the GPU blend white coverage over the actual canvas.
+             * Software grids overwrite pixels and need the final RGB. */
+            uint32_t color = (prev << 24) | 0xffffffu;
+            if (!blend)
+            {
+               unsigned k = 255-prev;
+               color = 0xff000000u | ((prev + ((bg>>16)&255)*k/255)<<16)
+                     | ((prev + ((bg>>8)&255)*k/255)<<8) | (prev + (bg&255)*k/255);
+            }
             rect(ctx, dims, left+start, top+y, x-start, 1, color);
          }
          start = x;
@@ -691,7 +697,7 @@ static void media_edit_icon(void *ctx, unsigned dims, menu_grid_rect_t rect,
 }
 
 static void media_edit_draw(void *ctx, unsigned dims, menu_grid_rect_t rect,
-      menu_grid_label_t label, int draft, int view, const gfx_media_layout_t *l, int state)
+      menu_grid_label_t label, int draft, int view, const gfx_media_layout_t *l, int state, bool blend)
 {
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    int i, seconds = (view & 65535) / MEDIA_DEMO_TICKS_PER_SECOND;
@@ -767,7 +773,7 @@ static void media_edit_draw(void *ctx, unsigned dims, menu_grid_rect_t rect,
             }
          }
          if (side)
-            media_edit_icon(ctx, dims, rect, cx-side/2, cy-side/2, side, icon, bg);
+            media_edit_icon(ctx, dims, rect, cx-side/2, cy-side/2, side, icon, bg, blend);
       }
       if ((state & MEDIA_EDIT_ACTIVE) && (item == MEDIA_EDIT_SLOT(state) ||
             (MEDIA_EDIT_GROUP(state) & (1 << item))))

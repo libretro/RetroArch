@@ -281,6 +281,9 @@ static void widget_style_panel_draw(void *ctx, unsigned dims, menu_grid_rect_t r
    }
 }
 
+static void grid_gpu_rect(void *ctx, unsigned dims, int x, int y,
+      unsigned w, unsigned h, uint32_t argb);
+
 static bool widget_placement_draw(void *ctx, unsigned dims,
       menu_grid_rect_t rect, menu_grid_label_t label)
 {
@@ -302,7 +305,7 @@ static bool widget_placement_draw(void *ctx, unsigned dims,
    if (draft & MEDIA_PLACEMENT_BIT)
    {
       int edit = retro_atomic_load_acquire_int(&media_edit_view);
-      media_placement_draw(ctx, dims, rect, label, draft);
+      media_placement_draw(ctx, dims, rect, label, draft, rect == grid_gpu_rect);
       name = (edit & MEDIA_EDIT_CLEAR) ? MSG_MEDIA_LAYOUT_SHOW :
             (edit & MEDIA_EDIT_ACTIVE) ? MSG_MEDIA_LAYOUT_DRAG : MSG_EDIT_MEDIA_CONTROLS;
    }
