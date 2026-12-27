@@ -2052,6 +2052,97 @@ done:
       fprintf(stderr, "[pass] dedup pushes resolve each path once and match\n");
 }
 
+static void dedup_release_run(void *userdata)
+{
+   playlist_dedup_free((playlist_dedup_t*)userdata);
+}
+
+/* Shared path IDs must survive either owner's cleanup, entry replacement
+ * and eviction. Include both archive aliasing and separate member paths. */
+static void lane_dedup_id_lifetimes(void)
+{
+   unsigned had = failures;
+   unsigned mode;
+   for (mode = 0; mode < 5; mode++)
+   {
+      playlist_config_t config;
+      playlist_t *pl;
+      playlist_dedup_t *dedup;
+      struct playlist_entry e;
+      char target[512];
+      unsigned i;
+      snprintf(target, sizeof(target), "%s/id_lifetime_%u.lpl", fixture_dir, mode);
+      config_defaults(&config, target);
+      config.capacity = mode == 4 ? 1000 : 3;
+      pl = playlist_init(&config);
+      dedup = playlist_dedup_init();
+      CHECK(pl && dedup, "ID lifetime: setup");
+      if (!pl || !dedup)
+      {
+         playlist_free(pl);
+         playlist_dedup_free(dedup);
+         continue;
+      }
+      playlist_dedup_seed_step(dedup, pl, NULL, NULL);
+      memset(&e, 0, sizeof(e));
+      e.core_path = (char*)"DETECT";
+      e.core_name = (char*)"DETECT";
+      for (i = 0; i < (mode == 4 ? 1000 : 30); i++)
+      {
+         char path[128];
+         snprintf(path, sizeof(path), i % 3 == 0 ? "/games/shared/%u.zip"
+               : i % 3 == 1 ? "/games/shared/%u.zip#member.bin"
+               : "/games/shared/%u.bin", i);
+         e.path = path;
+         CHECK(!playlist_dedup_check_add(dedup, pl, path, true),
+               "ID lifetime: unique path");
+         CHECK(playlist_push_unchecked_dedup(pl, &e, dedup),
+               "ID lifetime: insert");
+         if (mode == 2)
+            playlist_delete_index(pl, 0);
+      }
+      if (mode == 4)
+      {
+         sthread_t *thread = sthread_create(dedup_release_run, dedup);
+         CHECK(thread != NULL, "ID lifetime: release thread");
+         if (thread)
+         {
+            playlist_free(pl);
+            pl = NULL;
+            sthread_join(thread);
+            dedup = NULL;
+         }
+      }
+      else if (mode == 0)
+      {
+         const struct playlist_entry *entry = NULL;
+         playlist_dedup_free(dedup);
+         dedup = NULL;
+         CHECK(playlist_entry_exists(pl, "/games/shared/29.bin"),
+               "ID lifetime: entry survives index");
+         playlist_get_index(pl, 0, &entry);
+         CHECK(entry && entry->path_id && entry->path_id->real_path,
+               "ID lifetime: retained ID");
+      }
+      else
+      {
+         if (mode == 3)
+         {
+            e.path = (char*)"/games/shared/replaced.bin";
+            playlist_update(pl, 0, &e);
+         }
+         playlist_clear(pl);
+         CHECK(playlist_dedup_check_add(dedup, pl,
+                  "/games/shared/27.zip", false),
+               "ID lifetime: index survives removed entries");
+      }
+      playlist_free(pl);
+      playlist_dedup_free(dedup);
+   }
+   if (failures == had)
+      fprintf(stderr, "[pass] shared path ID lifetimes\n");
+}
+
 static void lane_push_order(void)
 {
    unsigned had = failures;
@@ -2582,6 +2673,7 @@ int main(int argc, char *argv[])
    lane_push_starts_without_thumbnail_flags();
    lane_push_order();
    lane_dedup_push();
+   lane_dedup_id_lifetimes();
    lane_bulk_strings_and_failed_insert();
    lane_write_steps();
    lane_sort();

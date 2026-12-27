@@ -346,11 +346,27 @@ static uint32_t playlist_path_hash(const char *path)
    return (hash ? hash : 1);
 }
 
-/* Each path ID owns its strings in tail storage. A bare archive's
- * archive_path aliases real_path, including in cloned IDs. */
+/* IDs are immutable after construction. The dedup index and playlist
+ * entries may retain the same ID and release it independently. Keep the
+ * reference count private so the public ID layout stays unchanged. */
+typedef struct
+{
+   playlist_path_id_t id;
+   retro_atomic_int_t refs;
+} playlist_path_id_storage_t;
+
 static void playlist_path_id_free(playlist_path_id_t *path_id)
 {
-   free(path_id);
+   playlist_path_id_storage_t *storage = (playlist_path_id_storage_t*)path_id;
+   if (storage && retro_atomic_fetch_sub_int(&storage->refs, 1) == 1)
+      free(storage);
+}
+
+static playlist_path_id_t *playlist_path_id_retain(const playlist_path_id_t *path_id)
+{
+   playlist_path_id_storage_t *storage = (playlist_path_id_storage_t*)path_id;
+   retro_atomic_fetch_add_int(&storage->refs, 1);
+   return &storage->id;
 }
 
 /* A copy of @src, its strings duplicated rather than resolved again. */
@@ -360,16 +376,20 @@ static playlist_path_id_t *playlist_path_id_dup(const playlist_path_id_t *src)
    bool shared_archive = src->archive_path == src->real_path;
    size_t archive_bytes = src->archive_path && !shared_archive
       ? strlen(src->archive_path) + 1 : 0;
+   playlist_path_id_storage_t *owned;
    playlist_path_id_t *id;
    char *storage;
 
-   if (real_bytes > (size_t)-1 - sizeof(*id)
-         || archive_bytes > (size_t)-1 - sizeof(*id) - real_bytes)
+   if (real_bytes > (size_t)-1 - sizeof(*owned)
+         || archive_bytes > (size_t)-1 - sizeof(*owned) - real_bytes)
       return NULL;
-   if (!(id = (playlist_path_id_t*)malloc(sizeof(*id) + real_bytes + archive_bytes)))
+   if (!(owned = (playlist_path_id_storage_t*)malloc(
+         sizeof(*owned) + real_bytes + archive_bytes)))
       return NULL;
+   retro_atomic_int_init(&owned->refs, 1);
+   id = &owned->id;
    *id = *src;
-   storage = (char*)(id + 1);
+   storage = (char*)(owned + 1);
    id->real_path = NULL;
    id->archive_path = NULL;
    if (real_bytes)
@@ -2004,14 +2024,13 @@ bool playlist_push_unchecked_dedup(playlist_t *playlist,
    dedup->last_added = NULL;
    dedup->last_path  = NULL;
 
-   /* The dedup check resolved this path a moment ago: its ID, copied,
-    * is the one playlist_path_id_init() would make again */
+   /* The dedup check already resolved this immutable ID. Retain it
+    * for the entry so either owner can release its reference first. */
    if (!playlist_push_prepare(playlist, entry, NULL,
          real_core_path, sizeof(real_core_path),
          base_path, sizeof(base_path), &core_name))
       goto error;
-   if (!(path_id = playlist_path_id_dup(made)))
-      goto error;
+   path_id = playlist_path_id_retain(made);
    if (!playlist_push_new_entry(playlist, entry, path_id,
          real_core_path, core_name, true))
       goto error;

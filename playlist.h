@@ -123,7 +123,8 @@ enum playlist_thumbnail_name_flags
 typedef struct content_playlist playlist_t;
 
 /* Holds all parameters required to uniquely
- * identify a playlist content path */
+ * identify a playlist content path. Internally owned and immutable
+ * after construction, including its strings. */
 typedef struct
 {
    char *real_path;
