@@ -6185,7 +6185,7 @@ typedef struct menu_playlist_row_ctx
 {
    const char *path_playlist;
    const char *group_filter; /* stack path; staged rows own their snapshot */
-   size_t *group_index;      /* source entry + 1, compared with full keys */
+   const char **group_index; /* Full keys owned by the output rows. */
    const void *terms;
    size_t (*sanitization)(char*);
    size_t group_capacity;
@@ -6207,24 +6207,19 @@ static uint32_t menu_playlist_group_hash(const char *key, size_t length)
    return hash;
 }
 
-static bool menu_playlist_group_grow(menu_playlist_row_ctx_t *ctx,
-      playlist_t *playlist)
+static bool menu_playlist_group_grow(menu_playlist_row_ctx_t *ctx)
 {
    size_t i, capacity = ctx->group_capacity ? ctx->group_capacity * 2 : 64;
-   size_t *index;
+   const char **index;
    if (capacity < ctx->group_capacity || capacity > (size_t)-1 / sizeof(*index))
       return false;
-   if (!(index = (size_t*)calloc(capacity, sizeof(*index))))
+   if (!(index = (const char**)calloc(capacity, sizeof(*index))))
       return false;
    for (i = 0; i < ctx->group_capacity; i++)
       if (ctx->group_index[i])
       {
-         const struct playlist_entry *entry;
-         const char *key;
-         size_t length, slot;
-         playlist_get_index(playlist, ctx->group_index[i] - 1, &entry);
-         key = playlist_entry_group_key(playlist, entry, ctx->group_mode, &length);
-         slot = menu_playlist_group_hash(key, length) & (capacity - 1);
+         const char *key = ctx->group_index[i];
+         size_t slot = menu_playlist_group_hash(key, strlen(key)) & (capacity - 1);
          while (index[slot])
             slot = (slot + 1) & (capacity - 1);
          index[slot] = ctx->group_index[i];
@@ -6233,6 +6228,61 @@ static bool menu_playlist_group_grow(menu_playlist_row_ctx_t *ctx,
    ctx->group_index = index;
    ctx->group_capacity = capacity;
    return true;
+}
+
+static int menu_playlist_append_group(menu_rows_t *info_list,
+      playlist_t *playlist, const struct playlist_entry *entry, size_t i,
+      menu_playlist_row_ctx_t *ctx)
+{
+   size_t length;
+   const char *key = playlist_entry_group_key(playlist, entry,
+         ctx->group_mode, &length);
+   size_t j, slot;
+   const char *owned_key, *title;
+   size_t title_length = length;
+   if (ctx->group_count >= ctx->group_capacity / 2
+         && !menu_playlist_group_grow(ctx))
+      return -1;
+   slot = menu_playlist_group_hash(key, length) & (ctx->group_capacity - 1);
+   while (ctx->group_index[slot])
+   {
+      const char *other = ctx->group_index[slot];
+      if (!strncmp(key, other, length) && !other[length])
+         return 0;
+      slot = (slot + 1) & (ctx->group_capacity - 1);
+   }
+   /* A folder's identity must survive a playlist edit/refresh.
+    * Copy its borrowed key once into the row's string owner. */
+   owned_key = menu_string_store_dup_len(info_list->strings, key, length);
+   if (!owned_key)
+      return -1;
+   title = owned_key;
+   if (!length)
+      title = msg_hash_to_str(ctx->group_mode == PLAYLIST_VIEW_GROUP_FOLDER
+            ? MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_NO_FOLDER
+            : MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_UNKNOWN);
+   else if (ctx->group_mode == PLAYLIST_VIEW_GROUP_FOLDER)
+   {
+      for (j = 0; j < length; j++)
+         if ((owned_key[j] == '/' || owned_key[j] == '\\') && j + 1 < length)
+            title = owned_key + j + 1;
+   }
+   else if (ctx->group_mode == PLAYLIST_VIEW_GROUP_SYSTEM
+         && length > 4 && !strcmp(owned_key + length - 4, ".lpl"))
+   {
+      title_length -= 4;
+      title = menu_string_store_dup_len(info_list->strings,
+            owned_key, title_length);
+      if (!title)
+         return -1;
+   }
+   if (!menu_entries_append(info_list, title, owned_key,
+            MENU_ENUM_LABEL_PLAYLIST_VIEW_FOLDER, FILE_TYPE_DIRECTORY,
+            0, i, NULL))
+      return -1;
+   ctx->group_index[slot] = owned_key;
+   ctx->group_count++;
+   return 1;
 }
 
 /* One playlist entry as a menu row: 1 appended, 0 filtered out by the
@@ -6247,6 +6297,23 @@ static int menu_displaylist_playlist_row(menu_rows_t *info_list,
 
    /* Read playlist entry */
    playlist_get_index(playlist, i, &entry);
+
+   /* Only a search needs game titles on the group overview. Inside a
+    * group, reject unrelated games before formatting their titles. */
+   if (ctx->group_mode != PLAYLIST_VIEW_GROUP_NONE)
+   {
+      if (ctx->group_filter)
+      {
+         size_t length;
+         const char *key = playlist_entry_group_key(playlist, entry,
+               ctx->group_mode, &length);
+         if (ctx->group_filter_length != length
+               || memcmp(ctx->group_filter, key, length))
+            return 0;
+      }
+      else if (!ctx->term_count)
+         return menu_playlist_append_group(info_list, playlist, entry, i, ctx);
+   }
 
    if (entry->path && *entry->path)
    {
@@ -6318,72 +6385,8 @@ static int menu_displaylist_playlist_row(menu_rows_t *info_list,
    if (ctx->term_count && !menu_row_matches(lbl, ctx->terms,
             ctx->term_count, ctx->packed))
       return 0;
-   if (ctx->group_mode != PLAYLIST_VIEW_GROUP_NONE)
-   {
-      size_t length;
-      const char *key = playlist_entry_group_key(playlist, entry,
-            ctx->group_mode, &length);
-      if (ctx->group_filter)
-      {
-         if (ctx->group_filter_length != length
-               || memcmp(ctx->group_filter, key, length))
-            return 0;
-      }
-      else
-      {
-         size_t j, slot;
-         const char *owned_key, *title;
-         size_t title_length = length;
-         if (ctx->group_count >= ctx->group_capacity / 2
-               && !menu_playlist_group_grow(ctx, playlist))
-            return -1;
-         slot = menu_playlist_group_hash(key, length) & (ctx->group_capacity - 1);
-         while (ctx->group_index[slot])
-         {
-            size_t other_length;
-            const struct playlist_entry *other;
-            const char *other_key;
-            playlist_get_index(playlist, ctx->group_index[slot] - 1, &other);
-            other_key = playlist_entry_group_key(playlist, other,
-                  ctx->group_mode, &other_length);
-            if (other_length == length && !memcmp(key, other_key, length))
-               return 0;
-            slot = (slot + 1) & (ctx->group_capacity - 1);
-         }
-         /* A folder's identity must survive a playlist edit/refresh.
-          * Copy its borrowed key once into the row's string owner. */
-         owned_key = menu_string_store_dup_len(info_list->strings, key, length);
-         if (!owned_key)
-            return -1;
-         title = owned_key;
-         if (!length)
-            title = msg_hash_to_str(ctx->group_mode == PLAYLIST_VIEW_GROUP_FOLDER
-                  ? MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_NO_FOLDER
-                  : MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_UNKNOWN);
-         else if (ctx->group_mode == PLAYLIST_VIEW_GROUP_FOLDER)
-         {
-            for (j = 0; j < length; j++)
-               if ((owned_key[j] == '/' || owned_key[j] == '\\') && j + 1 < length)
-                  title = owned_key + j + 1;
-         }
-         else if (ctx->group_mode == PLAYLIST_VIEW_GROUP_SYSTEM
-               && length > 4 && !strcmp(owned_key + length - 4, ".lpl"))
-         {
-            title_length -= 4;
-            title = menu_string_store_dup_len(info_list->strings,
-                  owned_key, title_length);
-            if (!title)
-               return -1;
-         }
-         if (!menu_entries_append(info_list, title, owned_key,
-                  MENU_ENUM_LABEL_PLAYLIST_VIEW_FOLDER, FILE_TYPE_DIRECTORY,
-                  0, i, NULL))
-            return -1;
-         ctx->group_index[slot] = i + 1;
-         ctx->group_count++;
-         return 1;
-      }
-   }
+   if (ctx->group_mode != PLAYLIST_VIEW_GROUP_NONE && !ctx->group_filter)
+      return menu_playlist_append_group(info_list, playlist, entry, i, ctx);
    /* A filtered list grows with its matches. At a growth boundary,
     * reserve only the rows still possible if normal growth would
     * exceed that bound. */
@@ -6959,8 +6962,12 @@ static int menu_displaylist_parse_playlist(
                   playlist, list_size, reserve,
                   dynamic_name ? path_playlist : NULL, search_terms)))
       {
-         playlist_lend_strings(playlist, &rows->list);
-         playlist_lend_strings(playlist, info_list);
+         /* Group overviews only publish their own keys and titles. */
+         if (ctx.group_mode == PLAYLIST_VIEW_GROUP_NONE || ctx.group_filter)
+         {
+            playlist_lend_strings(playlist, &rows->list);
+            playlist_lend_strings(playlist, info_list);
+         }
          rows->ctx = ctx;
          if (ctx.group_filter)
             rows->ctx.group_filter = rows->stack_path;
@@ -6987,7 +6994,8 @@ static int menu_displaylist_parse_playlist(
 
       /* Generated titles and edited strings still need list storage. */
       menu_rows_set_strings(info_list, reserve * 64);
-      playlist_lend_strings(playlist, info_list);
+      if (ctx.group_mode == PLAYLIST_VIEW_GROUP_NONE || ctx.group_filter)
+         playlist_lend_strings(playlist, info_list);
       if (reserve)
          menu_rows_reserve(info_list, reserve);
       for (i = first_row; i < list_size; i++)
