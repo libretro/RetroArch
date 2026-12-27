@@ -987,6 +987,7 @@
   <Import Project="..\RetroArch.BuiltinShaders.targets" />
   <ItemGroup>
     <ClCompile Include="..\..\..\camera\drivers\dshow.cpp" />
+    <ClCompile Include="..\..\..\camera\drivers\mf_camera.cpp" />
     <ClCompile Include="..\..\..\griffin\griffin.c">
       <PreprocessorDefinitions>HAVE_DSHOW_CAMERA;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <CompileAs>CompileAsC</CompileAs>

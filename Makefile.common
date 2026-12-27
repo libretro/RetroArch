@@ -2797,7 +2797,8 @@ OBJ += $(LIBRETRO_COMM_DIR)/formats/bmp/rbmp_encode.o \
 ifeq ($(OS), Win32)
    ifeq ($(HAVE_CXX), 1)
       DEFINES += -DHAVE_DSHOW_CAMERA
-      OBJ += camera/drivers/dshow.o
+      OBJ += camera/drivers/dshow.o camera/drivers/mf_camera.o
+      $(OBJDIR)/camera/drivers/mf_camera.o: CXXFLAGS += -fno-exceptions -fno-rtti
       $(OBJDIR)/camera/drivers/dshow.o: CXXFLAGS += -fno-exceptions -fno-rtti
       LIBS += -lstrmiids -lole32 -loleaut32 -luuid
    endif

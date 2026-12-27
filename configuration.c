@@ -44,6 +44,9 @@
 #include "input/overlay_v2_builtin.h"
 #include "command.h"
 #include "configuration.h"
+#ifdef HAVE_DSHOW_CAMERA
+#include "camera/drivers/mf_camera.h"
+#endif
 #include "configuration_baseline.h"
 #include "gfx/video_views.h"
 #include "gfx/video_windows.h"
@@ -869,12 +872,12 @@ static const enum camera_driver_enum CAMERA_DEFAULT_DRIVER = CAMERA_RWEBCAM;
 static const enum camera_driver_enum CAMERA_DEFAULT_DRIVER = CAMERA_ANDROID;
 #elif defined(HAVE_PIPEWIRE)
 static const enum camera_driver_enum CAMERA_DEFAULT_DRIVER = CAMERA_PIPEWIRE;
+#elif defined(HAVE_DSHOW_CAMERA)
+static const enum camera_driver_enum CAMERA_DEFAULT_DRIVER = CAMERA_DSHOW;
 #elif defined(HAVE_FFMPEG)
 static const enum camera_driver_enum CAMERA_DEFAULT_DRIVER = CAMERA_FFMPEG;
 #elif defined(HAVE_AVF)
 static const enum camera_driver_enum CAMERA_DEFAULT_DRIVER = CAMERA_AVFOUNDATION;
-#elif defined(HAVE_DSHOW_CAMERA)
-static const enum camera_driver_enum CAMERA_DEFAULT_DRIVER = CAMERA_DSHOW;
 #else
 static const enum camera_driver_enum CAMERA_DEFAULT_DRIVER = CAMERA_NULL;
 #endif
@@ -1940,6 +1943,10 @@ const char *config_get_default_camera(void)
       case CAMERA_PIPEWIRE:
          return "pipewire";
       case CAMERA_DSHOW:
+#ifdef HAVE_MF_CAMERA
+         if (camera_mf_available())
+            return "mf";
+#endif
          return "dshow";
       case CAMERA_FFMPEG:
          return "ffmpeg";

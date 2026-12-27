@@ -28,6 +28,9 @@
 #include "../verbosity.h"
 
 #include "camera_driver.h"
+#ifdef HAVE_DSHOW_CAMERA
+#include "drivers/mf_camera.h"
+#endif
 #if defined(HAVE_MENU) && defined(HAVE_RQR)
 #include "../menu/menu_qr.h"
 #endif
@@ -82,6 +85,9 @@ const camera_driver_t *camera_drivers[] = {
 #endif
 #ifdef HAVE_DSHOW_CAMERA
    &camera_dshow,
+#ifdef HAVE_MF_CAMERA
+   &camera_mf,
+#endif
 #endif
    &camera_null,
    NULL,
