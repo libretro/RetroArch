@@ -94,6 +94,9 @@ typedef struct
    bool connected;
    /* The endpoint has no conditional writes (501): none are asked for */
    bool unconditional;
+   enum cloud_sync_refuses refuses;
+   /* Uploads of this sync that are new to the server */
+   unsigned news;
 } s3_state_t;
 
 typedef struct
@@ -2061,6 +2064,8 @@ static bool s3_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
 
    if (!string_is_equal(s3_st->url, settings->arrays.s3_url))
       s3_st->unconditional = false;
+   s3_st->refuses = CLOUD_SYNC_REFUSES_UNTRIED;
+   s3_st->news    = 0;
    /* Copy configuration - TODO: Use actual settings when available */
    strlcpy(s3_st->url, settings->arrays.s3_url, sizeof(settings->arrays.s3_url));
    strlcpy(s3_st->access_key_id, settings->arrays.access_key_id, sizeof(settings->arrays.access_key_id));
@@ -2399,6 +2404,7 @@ typedef struct
    void *user_data;
    bool is_delete;
    bool asked; /* for the object itself, a copy of it being refused */
+   enum cloud_sync_trial trial;
 } s3_backup_state_t;
 
 static bool s3_wants_backup(const char *path)
@@ -2597,10 +2603,113 @@ done:
    return ok;
 }
 
+static void s3_trial_cb(retro_task_t *task, void *task_data, void *user_data, const char *err);
+
+/* The request @st->trial is at */
+static bool s3_trial_send(s3_backup_state_t *st)
+{
+   cloud_sync_version_t none;
+   bool        ret           = false;
+   bool        remove        = st->trial == CLOUD_SYNC_TRIAL_REMOVE;
+   char       *auth_header   = NULL;
+   char       *canonical_uri = NULL;
+   char       *url           = s3_object_urls(s3_state_get_ptr(),
+         CLOUD_SYNC_TRIAL_NAME, &canonical_uri);
+
+   none.known   = true;
+   none.etag[0] = '\0';
+   if (url && (auth_header = s3_build_auth_header(remove ? "DELETE" : "PUT",
+               canonical_uri, "", "host;x-amz-content-sha256;x-amz-date",
+               S3_EMPTY_PAYLOAD_SHA256, s3_state_get_ptr())))
+   {
+      if (remove)
+         ret = task_push_http_transfer_with_headers(url, true, "DELETE",
+               auth_header, s3_trial_cb, st) != NULL;
+      else if (s3_add_condition(&auth_header, &none))
+         ret = task_push_http_transfer_with_content(url, "PUT", NULL, 0,
+               "application/octet-stream", true, false, auth_header,
+               s3_trial_cb, st) != NULL;
+   }
+   free(auth_header);
+   free(url);
+   return ret;
+}
+
+/* Finds out for s3_state_t's refuses, then goes on with the upload */
+static void s3_trial_cb(retro_task_t *task, void *task_data, void *user_data, const char *err)
+{
+   s3_backup_state_t    *st   = (s3_backup_state_t*)user_data;
+   http_transfer_data_t *data = (http_transfer_data_t*)task_data;
+
+   (void)task;
+   (void)err;
+
+   if (!st)
+      return;
+   if (data && st->trial != CLOUD_SYNC_TRIAL_REMOVE)
+   {
+      if (data->status == 412)
+      {
+         /* The one before, or one that was left there */
+         s3_state_get_ptr()->refuses = CLOUD_SYNC_REFUSES;
+         st->trial                   = CLOUD_SYNC_TRIAL_REMOVE;
+      }
+      else if (st->trial == CLOUD_SYNC_TRIAL_FIRST
+            && data->status >= 200 && data->status < 300)
+         st->trial = CLOUD_SYNC_TRIAL_AGAIN;
+      else
+         st->trial = CLOUD_SYNC_TRIAL_REMOVE;
+      if (s3_trial_send(st))
+         return;
+   }
+   if (!(s3_state_get_ptr()->refuses == CLOUD_SYNC_REFUSES
+            ? s3_update_upload(st->path, st->rfile, st->version, st->cb, st->user_data)
+            : s3_backup_then(st->path, st->rfile, st->version, false, st->cb, st->user_data)))
+      st->cb(st->user_data, st->path, false, st->rfile);
+   free(st);
+}
+
+/* Whether @file goes where the caller knows of no object, in one request:
+ * the condition of one sent in parts goes with the last, which is not what
+ * was tried */
+static bool s3_is_new(RFILE *file, const cloud_sync_version_t *version)
+{
+   int64_t size;
+   return version && version->known && !version->etag[0]
+      && !s3_state_get_ptr()->unconditional
+      && file && (size = filestream_get_size(file)) >= 0
+      && (uint64_t)size <= s3_get_multipart_nominal_threshold_bytes();
+}
+
 static bool s3_update(const char *path, RFILE *file, cloud_sync_version_t *version,
       cloud_sync_complete_handler_t cb, void *user_data)
 {
-   if (s3_wants_backup(path))
+   s3_state_t *s3_st = s3_state_get_ptr();
+   bool        keep  = s3_wants_backup(path);
+
+   if (keep && s3_is_new(file, version))
+   {
+      if (s3_st->refuses == CLOUD_SYNC_REFUSES)
+         keep = false;
+      else if (s3_st->refuses == CLOUD_SYNC_REFUSES_UNTRIED
+            && ++s3_st->news > CLOUD_SYNC_TRIAL_AFTER)
+      {
+         s3_backup_state_t *st = (s3_backup_state_t*)calloc(1, sizeof(*st));
+         s3_st->refuses        = CLOUD_SYNC_REFUSES_NOT;
+         if (st)
+         {
+            strlcpy(st->path, path, sizeof(st->path));
+            st->rfile     = file;
+            st->version   = version;
+            st->cb        = cb;
+            st->user_data = user_data;
+            if (s3_trial_send(st))
+               return true;
+            free(st);
+         }
+      }
+   }
+   if (keep)
       return s3_backup_then(path, file, version, false, cb, user_data);
    return s3_update_upload(path, file, version, cb, user_data);
 }

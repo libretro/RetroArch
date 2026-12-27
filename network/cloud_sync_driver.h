@@ -72,6 +72,30 @@ typedef struct
 
 typedef void (*cloud_sync_complete_handler_t)(void *user_data, const char *path, bool success, RFILE *file);
 
+/* Whether an HTTP server refuses (412) a file sent on condition that it
+ * has none (If-None-Match: *). One that does needs no backup made ahead of
+ * a file that is new to it: there is nothing to replace, or the upload is
+ * refused. Not all do, nor say so, and it is tried: an empty file is sent
+ * twice, among the backups, once there were enough new files in a sync for
+ * that to be worth its requests. */
+enum cloud_sync_refuses
+{
+   CLOUD_SYNC_REFUSES_UNTRIED = 0,
+   CLOUD_SYNC_REFUSES_NOT,    /* or it is being tried */
+   CLOUD_SYNC_REFUSES
+};
+#define CLOUD_SYNC_TRIAL_NAME  "deleted/cloudsync-trial"
+#define CLOUD_SYNC_TRIAL_AFTER 4
+
+/* The requests of it */
+enum cloud_sync_trial
+{
+   CLOUD_SYNC_TRIAL_FIRST = 0,
+   CLOUD_SYNC_TRIAL_AGAIN,
+   CLOUD_SYNC_TRIAL_REMOVE,
+   CLOUD_SYNC_TRIAL_DONE
+};
+
 typedef struct cloud_sync_driver
 {
    bool (*cloud_sync_begin)(cloud_sync_complete_handler_t cb, void *user_data);

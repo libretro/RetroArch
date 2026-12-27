@@ -425,6 +425,97 @@ static void answer(int status, const char *body)
    req.cb(NULL, &resp, req.user_data, NULL);
 }
 
+/* The request pending gets no answer */
+static void no_answer(void)
+{
+   stub_request_t req = stub_pending;
+   CHECK(stub_has_pending, "a request must be pending");
+   stub_has_pending = false;
+   req.cb(NULL, NULL, req.user_data, NULL);
+}
+
+static bool to_trial(const char *method)
+{
+   return stub_has_pending && !strcmp(stub_pending.method, method)
+       && strstr(stub_pending.url, "/" CLOUD_SYNC_TRIAL_NAME) != NULL;
+}
+
+/* A file that is new to a server is not backed up once that is known to
+ * refuse one it has, which is found out once and by its refusal alone */
+static void test_new_files(const char *tmp)
+{
+   /* What the two uploads of the trial are answered, 0 for not at all */
+   static const struct { int first, again; bool refuses; } c[] = {
+      { 201, 412, true }, { 412, -1, true }, { 200, 412, true },
+      { 201, 201, false }, { 201, 204, false }, { 201, 409, false },
+      { 201, 500, false }, { 201, 0, false }, { 403, -1, false },
+      { 409, -1, false }, { 501, -1, false }, { 0, -1, false } };
+   cloud_sync_version_t v;
+   unsigned             i, n;
+   run_t                run;
+
+   for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+   {
+      use_endpoint("https://bucket.s3.us-east-1.amazonaws.com/retroarch/");
+      config_get_ptr()->bools.cloud_sync_destructive = false;
+      stub_has_pending        = false;
+      stub_pending.overlapped = false;
+      /* five that are new, the fifth with the trial, and after it one that
+       * is new, one that is not and one nothing is known of */
+      for (n = 0; n < 8; n++)
+      {
+         bool   keeps = n < 4 || n > 5 || !c[i].refuses;
+         RFILE *rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+         memset(&run, 0, sizeof(run));
+         memset(&v, 0, sizeof(v));
+         v.known = n != 7;
+         if (n == 6)
+            strlcpy(v.etag, "\"v1\"", sizeof(v.etag));
+         CHECK(s3_update("saves/a.srm", rfile, &v, on_done, &run), "%u, %u: must start", i, n);
+         if (n == 4)
+         {
+            CHECK(to_trial("PUT") && !stub_pending.body_len
+                  && strstr(stub_pending.headers, "If-None-Match: *\r\n"), "%u: tried, got %s %s",
+                  i, stub_pending.method, stub_pending.url);
+            if (c[i].first)
+            {
+               answer(c[i].first, NULL);
+               if (c[i].again >= 0)
+               {
+                  CHECK(to_trial("PUT") && strstr(stub_pending.headers, "If-None-Match: *\r\n"), "%u: and again", i);
+                  if (c[i].again)
+                     answer(c[i].again, NULL);
+                  else
+                     no_answer();
+               }
+               if (c[i].again)
+               {
+                  CHECK(to_trial("DELETE") && !strstr(stub_pending.headers, "If-"), "%u: nothing is left, got %s",
+                        i, stub_pending.method);
+                  answer(204, NULL);
+               }
+            }
+            else
+               no_answer();
+         }
+         CHECK(!to_trial("PUT") && !to_trial("DELETE"), "%u, %u: no trial", i, n);
+         if (keeps)
+         {
+            CHECK(stub_has_pending && is_copy(&stub_pending), "%u, %u: backed up first, got %s", i, n, stub_pending.method);
+            answer(201, NULL);
+         }
+         CHECK(stub_has_pending && !strcmp(stub_pending.method, "PUT") && !is_copy(&stub_pending)
+               && strstr(stub_pending.url, "/saves/a.srm") && !run.calls
+               && (n > 5 || strstr(stub_pending.headers, "If-None-Match: *\r\n")),
+               "%u, %u: the upload, got %s %s", i, n, stub_pending.method, stub_pending.url);
+         answer(201, NULL);
+         CHECK(!stub_has_pending && run.calls == 1 && run.success, "%u, %u: done", i, n);
+         filestream_close(rfile);
+      }
+   }
+   use_endpoint("https://bucket.s3.us-east-1.amazonaws.com/retroarch/");
+}
+
 /* What counts as "no such object": for a read, success with no file, on
  * which cloud sync takes the server for empty; for a delete, done. */
 static void test_missing_or_failed(const char *tmp)
@@ -716,6 +807,30 @@ static void test_multipart_streamed(const char *big)
             "multipart fallback: the single PUT names the version");
       run_version = NULL;
    }
+}
+
+/* One sent in parts is backed up all the same: it is the last request that
+ * has the condition */
+static void test_new_in_parts(const char *big)
+{
+   cloud_sync_version_t v;
+   run_t                run;
+   RFILE               *rfile = filestream_open(big, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+
+   use_endpoint("https://bucket.s3.us-east-1.amazonaws.com/retroarch/");
+   config_get_ptr()->bools.cloud_sync_destructive = false;
+   s3_state_get_ptr()->refuses = CLOUD_SYNC_REFUSES;
+   memset(&run, 0, sizeof(run));
+   memset(&v, 0, sizeof(v));
+   v.known = true;
+   CHECK(s3_update("saves/big.srm", rfile, &v, on_done, &run), "must start");
+   CHECK(stub_has_pending && is_copy(&stub_pending), "backed up first, got %s %s",
+         stub_pending.method, stub_pending.url);
+   answer(500, NULL);
+   CHECK(!stub_has_pending && run.calls == 1 && !run.success, "and not sent without");
+   if (rfile)
+      filestream_close(rfile);
+   use_endpoint("https://bucket.s3.us-east-1.amazonaws.com/retroarch/");
 }
 
 /* An upload of nothing still goes up, with the empty payload hash */
@@ -1455,6 +1570,7 @@ int main(void)
    test_backup_names_differ();
    test_copy_fails(tmp);
    test_missing_or_failed(tmp);
+   test_new_files(tmp);
    test_no_backup_wanted(tmp);
    test_names_out_of_memory(tmp);
 
@@ -1467,6 +1583,7 @@ int main(void)
       fclose(f);
    }
    test_multipart_streamed(big);
+   test_new_in_parts(big);
    remove(big);
 
    snprintf(big, sizeof(big), "%s.empty", tmp);

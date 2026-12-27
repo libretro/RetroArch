@@ -49,6 +49,8 @@ typedef struct
    bool reauthed;
    /* The collection it goes to is taken to be there: webdav_guess() */
    bool guessed;
+   /* Where it has got to with trying the server: webdav_trial() */
+   enum cloud_sync_trial trial;
 } webdav_cb_state_t;
 
 /* A walk of the server's collections for the files it has */
@@ -125,6 +127,9 @@ typedef struct
    bool dav_unsaid;
    /* A collection taken to be there was not */
    bool guess_missed;
+   enum cloud_sync_refuses refuses;
+   /* Uploads of this sync that are new to the server */
+   unsigned news;
 } webdav_state_t;
 
 static webdav_state_t webdav_driver_st;
@@ -974,6 +979,8 @@ static bool webdav_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
    webdav_st->dav_verified = false;
    webdav_st->dav_unsaid   = false;
    webdav_st->guess_missed = false;
+   webdav_st->refuses      = CLOUD_SYNC_REFUSES_UNTRIED;
+   webdav_st->news         = 0;
 
    /* URL/username/password may have changed, redo auth check */
    free(webdav_st->basic_auth_header);
@@ -1665,6 +1672,94 @@ static void webdav_do_update_backup(bool success, webdav_cb_state_t *webdav_cb_s
    free(dest);
 }
 
+/* The upload with a backup made ahead of it */
+static void webdav_update_kept(webdav_cb_state_t *webdav_cb_st)
+{
+   if (webdav_cb_st->guessed)
+      webdav_do_update_backup(true, webdav_cb_st);
+   else
+      webdav_ensure_dir_of(webdav_cb_st, true, webdav_do_update_backup);
+}
+
+static int64_t webdav_trial_source(void *userdata, void *buf, size_t len)
+{
+   return 0;
+}
+
+static bool webdav_trial_rewind(void *userdata)
+{
+   return true;
+}
+
+static void webdav_trial(bool success, webdav_cb_state_t *webdav_cb_st);
+
+static void webdav_trial_cb(retro_task_t *task, void *task_data,
+      void *user_data, const char *err)
+{
+   webdav_cb_state_t    *webdav_cb_st = (webdav_cb_state_t *)user_data;
+   http_transfer_data_t *data         = (http_transfer_data_t*)task_data;
+
+   if (!webdav_cb_st)
+      return;
+   if (!webdav_retry_auth(data, &webdav_cb_st->reauthed))
+   {
+      webdav_cb_st->reauthed = false;
+      if (!data || webdav_cb_st->trial == CLOUD_SYNC_TRIAL_REMOVE)
+         webdav_cb_st->trial = CLOUD_SYNC_TRIAL_DONE;
+      else if (data->status == 412)
+      {
+         /* The one before, or one that was left there */
+         webdav_state_get_ptr()->refuses = CLOUD_SYNC_REFUSES;
+         webdav_cb_st->trial             = CLOUD_SYNC_TRIAL_REMOVE;
+      }
+      else if (webdav_cb_st->trial == CLOUD_SYNC_TRIAL_FIRST
+            && data->status >= 200 && data->status < 300)
+         webdav_cb_st->trial = CLOUD_SYNC_TRIAL_AGAIN;
+      else
+         webdav_cb_st->trial = CLOUD_SYNC_TRIAL_REMOVE;
+   }
+   webdav_trial(true, webdav_cb_st);
+}
+
+/* Finds out for webdav_state_t's refuses, then goes on with the upload */
+static void webdav_trial(bool success, webdav_cb_state_t *webdav_cb_st)
+{
+   char                 url_encoded[PATH_MAX_LENGTH];
+   char                 conditional[768];
+   cloud_sync_version_t none;
+   const char          *auth_header;
+   char                *headers = NULL;
+   bool                 sent;
+
+   if (     !success || webdav_cb_st->trial == CLOUD_SYNC_TRIAL_DONE
+         || !webdav_url_for_path(url_encoded, sizeof(url_encoded),
+               CLOUD_SYNC_TRIAL_NAME, NULL))
+   {
+      if (webdav_state_get_ptr()->refuses == CLOUD_SYNC_REFUSES)
+         webdav_update_upload(webdav_cb_st);
+      else
+         webdav_update_kept(webdav_cb_st);
+      return;
+   }
+   if (webdav_cb_st->trial == CLOUD_SYNC_TRIAL_REMOVE)
+      sent = task_push_webdav_delete(url_encoded, true,
+            webdav_get_auth_header("DELETE", url_encoded),
+            webdav_trial_cb, webdav_cb_st) != NULL;
+   else
+   {
+      none.known   = true;
+      none.etag[0] = '\0';
+      auth_header  = webdav_conditional(webdav_get_auth_header("PUT", url_encoded),
+            &none, false, conditional, sizeof(conditional), &headers);
+      sent         = task_push_webdav_put_stream(url_encoded,
+            webdav_trial_source, webdav_trial_rewind, webdav_cb_st, 0, true,
+            auth_header, webdav_trial_cb, webdav_cb_st) != NULL;
+      free(headers);
+   }
+   if (!sent)
+      webdav_trial_cb(NULL, NULL, webdav_cb_st, NULL);
+}
+
 static bool webdav_update(const char *path, RFILE *rfile,
       cloud_sync_version_t *version,
       cloud_sync_complete_handler_t cb, void *user_data)
@@ -1691,10 +1786,19 @@ static bool webdav_update(const char *path, RFILE *rfile,
    if (   !settings->bools.cloud_sync_destructive
        && !string_is_equal(path, CLOUD_SYNC_SERVER_MANIFEST))
    {
-      if (webdav_cb_st->guessed)
-         webdav_do_update_backup(true, webdav_cb_st);
+      webdav_state_t *webdav_st = webdav_state_get_ptr();
+      bool            is_new    = version && version->known && !version->etag[0];
+
+      if (is_new && webdav_st->refuses == CLOUD_SYNC_REFUSES)
+         webdav_update_upload(webdav_cb_st);
+      else if (is_new && webdav_st->refuses == CLOUD_SYNC_REFUSES_UNTRIED
+            && ++webdav_st->news > CLOUD_SYNC_TRIAL_AFTER)
+      {
+         webdav_st->refuses = CLOUD_SYNC_REFUSES_NOT;
+         webdav_ensure_dir("deleted/", webdav_trial, webdav_cb_st);
+      }
       else
-         webdav_ensure_dir_of(webdav_cb_st, true, webdav_do_update_backup);
+         webdav_update_kept(webdav_cb_st);
    }
    else
       webdav_update_upload(webdav_cb_st);
