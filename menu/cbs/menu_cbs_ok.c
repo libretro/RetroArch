@@ -839,6 +839,10 @@ int generic_action_ok_displaylist_push(
 
    menu_entries_get_last_stack(&menu_path, &menu_label, NULL, NULL, NULL);
 
+#ifdef HAVE_REMOTE_RETROPAD
+   if (action_type == ACTION_OK_DL_REMOTE_PAD_MENU)
+      input_remote_pad_find_close();
+#endif
 #ifdef HAVE_OVERLAY
    if (action_type == ACTION_OK_DL_OVERLAY_EDITOR_LIST ||
          action_type == ACTION_OK_DL_OVERLAY_PARAMETERS_LIST)
@@ -5270,6 +5274,24 @@ static void remote_pad_network_error(void)
    const char *msg = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETWORK_ERROR);
    runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
          MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+}
+
+static int action_ok_remote_pad_find(const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx)
+{
+   if (!input_remote_pad_find())
+      remote_pad_network_error();
+   return 0;
+}
+
+static int action_ok_remote_pad_nearby(const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx)
+{
+   unsigned player;
+   const char *address = input_remote_pad_found((unsigned)entry_idx, &player);
+   if (!address || !input_remote_pad_start(address))
+      remote_pad_network_error();
+   return 0;
 }
 
 static int action_ok_remote_pad_recent(const char *path, const char *label,
@@ -10804,6 +10826,8 @@ static int menu_cbs_init_bind_ok_compare_label(menu_file_list_cbs_t *cbs,
          {MENU_ENUM_LABEL_CORE_LIST_UNLOAD,                    action_ok_unload_core},
          {MENU_ENUM_LABEL_START_CORE,                          action_ok_start_core},
 #ifdef HAVE_REMOTE_RETROPAD
+         {MSG_REMOTE_PAD_FIND, action_ok_remote_pad_find},
+         {MSG_REMOTE_PAD_NEARBY, action_ok_remote_pad_nearby},
          {MSG_REMOTE_PAD_ADDRESS, action_ok_remote_pad_address},
          {MSG_REMOTE_PAD_RECENT,  action_ok_remote_pad_recent},
          {MSG_REMOTE_PAD_FORGET,  action_ok_remote_pad_forget},

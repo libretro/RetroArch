@@ -7610,6 +7610,7 @@ void main_exit(void *args)
    settings_t     *settings     = config_get_ptr();
 
 #ifdef HAVE_REMOTE_RETROPAD
+   input_remote_pad_find_close();
    input_remote_pad_stop(false);
 #endif
    retroarch_drain_tasks_for_exit();

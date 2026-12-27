@@ -406,6 +406,10 @@ typedef struct
 #if defined(HAVE_MENU) && defined(HAVE_NETWORKING) && defined(HAVE_NETWORKGAMEPAD)
 #define HAVE_REMOTE_RETROPAD
 bool input_remote_pad_start(const char *target);
+bool input_remote_pad_find(void);
+void input_remote_pad_find_close(void);
+void input_remote_pad_find_poll(retro_time_t now);
+const char *input_remote_pad_found(unsigned index, unsigned *player);
 bool input_remote_pad_toggle_player(unsigned user);
 bool input_remote_pad_active(void);
 void input_remote_pad_frame(void);

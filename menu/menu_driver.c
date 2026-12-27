@@ -15468,6 +15468,7 @@ void menu_driver_toggle(
 #ifdef HAVE_RQR
       remote_pad_qr_close();
 #endif
+      input_remote_pad_find_close();
       input_remote_pad_stop(false);
    }
 #endif
@@ -19808,6 +19809,9 @@ bool menu_driver_iterate(
 {
 #ifdef HAVE_AUDIOMIXER
    gfx_music_player_reap();
+#endif
+#ifdef HAVE_REMOTE_RETROPAD
+   input_remote_pad_find_poll(current_time);
 #endif
 #ifdef HAVE_RQR
    menu_qr_poll();

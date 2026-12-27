@@ -358,9 +358,14 @@ Set `overlay0_display = "secondary"` to request secondary-display presentation f
 With no content running, open **Main Menu → Start Remote RetroPad** on both devices.
 
 1. On the receiver, choose **Connect a Remote Controller** and enable a player. This opens its UDP port immediately. Use a trusted network because anyone who can reach the port can send input. Disable the player here to close its port.
-2. Select the receiver address on the same network as the controller to show its QR code. On the controller, choose **Scan Receiver QR Code**, check the address and submit it. A QR code carries only an address and port.
-3. For manual setup, choose **Enter Receiver Address**. Enter an IPv4 address such as `192.168.1.20` for the default port 55400 or include the port shown for that player, for example `192.168.1.20:55401`. If the camera is unavailable, the address prompt opens instead.
-4. Use Menu Toggle or the quit hotkey to return. Losing focus also ends the session. The last three destinations appear at the top for one-step reconnect. **Forget Recent Addresses** clears them. UDP does not confirm that a receiver is online.
+2. On the controller, choose **Find Nearby Receivers**. After a second, choose the player and address that match the receiving device. If a player is locked to another sender, it will not appear.
+3. For QR setup, select the receiver address on the same network as the controller to show its QR code. On the controller, choose **Scan Receiver QR Code**, check the address and submit it. A QR code carries only an address and port.
+4. For manual setup, choose **Enter Receiver Address**. Enter an IPv4 address such as `192.168.1.20` for the default port 55400 or include the port shown for that player, for example `192.168.1.20:55401`. If the camera is unavailable, the address prompt opens instead.
+5. Use Menu Toggle or the quit hotkey to return. Losing focus also ends the session. The last three destinations appear at the top for one-step reconnect. **Forget Recent Addresses** clears them.
+
+**Connection feedback.** The controller starts sending immediately. A matching reply confirms that the receiver reports the chosen player port as enabled. This does not confirm delivery of individual button presses. The controller checks once per second. After 3.5 seconds without a reply, it reports the interruption and keeps sending. When replies resume it resends all controls, including releases.
+
+**Network requirements.** Discovery uses one IPv4 broadcast per search. Discovery and status use UDP 55399 separately from the input ports. A network that blocks broadcasts may still allow direct entry. Older receivers or devices where the status port is unavailable can still receive input and remain unconfirmed. Keep the player ports separate from 55399 to use discovery.
 
 **Controller Layout** selects a built-in pad or starts from the current gameplay layout. **Edit Overlay** opens the same editor with the remote selection. Saving a shared gameplay preset from here makes a copy. Remote RetroPad defaults to Neo-Retropad and works even when gameplay overlays are disabled. Keep a Menu Toggle button on touch-only layouts.
 

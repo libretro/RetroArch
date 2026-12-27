@@ -197,8 +197,11 @@ static INLINE void input_core_read_gate_set(input_driver_state_t *st)
 #define IS_END_COMPOSITION(c)   ( (c & 0xF0000000) ? 1 : 0)
 
 #if defined(HAVE_NETWORKING) && defined(HAVE_NETWORKGAMEPAD)
+#include "remote_retropad_lan.h"
 struct input_remote
 {
+   retro_time_t discovery_next;
+   int discovery_fd;
    int net_fd[MAX_USERS];
    /* "First Sender Only": the address each user listens to, once a
     * first message has come */
@@ -1039,6 +1042,14 @@ hid_driver_t *hid_drivers[] = {
 #include "remote_retropad_sender.h"
 
 static struct remote_pad_sender remote_pad;
+static struct remote_pad_link remote_pad_status;
+static struct remote_pad_link remote_pad_search = { -1 };
+static unsigned remote_pad_found_count;
+static struct
+{
+   char address[32];
+   unsigned player;
+} remote_pad_results[32];
 static bool remote_pad_active;
 static bool remote_pad_entering;
 
@@ -4359,6 +4370,8 @@ void input_remote_free(input_remote_t *handle, unsigned max_users)
 {
    int user;
    (void)max_users;
+   if (handle->discovery_fd >= 0)
+      socket_close(handle->discovery_fd);
    /* The active user count can change while sockets are open. */
    for (user = 0; user < MAX_USERS; user++)
       if (handle->port[user])
@@ -4377,6 +4390,7 @@ static input_remote_t *input_remote_new(
    if (!handle)
       return NULL;
 
+   handle->discovery_fd = -1;
    for (user = 0; user < MAX_USERS; user++)
       handle->net_fd[user] = -1;
    for (user = 0; user < MAX_USERS && user < (int)max_users; user++)
@@ -4389,6 +4403,12 @@ static input_remote_t *input_remote_new(
          }
    }
 
+   for (user = 0; user < MAX_USERS; user++)
+      if (handle->port[user])
+      {
+         handle->discovery_fd = remote_pad_lan_socket(true);
+         break;
+      }
    return handle;
 }
 
@@ -4454,12 +4474,20 @@ bool input_remote_pad_toggle_player(unsigned user)
          return false;
       if (!remote && !(remote = input_remote_new(settings, port, 0)))
          return false;
+      /* A custom player port takes precedence over discovery. */
+      if (port + user == REMOTE_PAD_LAN_PORT && remote->discovery_fd >= 0)
+      {
+         socket_close(remote->discovery_fd);
+         remote->discovery_fd = -1;
+      }
       if (!input_remote_init_network(remote, port, user))
       {
          if (!st->remote)
             free(remote);
          return false;
       }
+      if (remote->discovery_fd < 0)
+         remote->discovery_fd = remote_pad_lan_socket(true);
       st->remote = remote;
       /* Previously disabled players must not silently open next launch. */
       if (!settings->bools.network_remote_enable)
@@ -4484,7 +4512,7 @@ bool input_remote_pad_toggle_player(unsigned user)
    configuration_set_bool(settings, settings->bools.network_remote_enable, i < MAX_USERS);
    if (i == MAX_USERS)
    {
-      free(remote);
+      input_remote_free(remote, MAX_USERS);
       st->remote = NULL;
    }
    return true;
@@ -4502,6 +4530,41 @@ bool input_remote_info(unsigned user, unsigned *port,
    *address = ntohl(remote->last[user]);
    *heard   = remote->heard[user];
    return true;
+}
+
+/* A query never takes the first-sender lock, counts as input, or
+ * discloses another sender's address. Bound the work independently of
+ * the input queues, and leave occupied first-sender slots out. */
+static void input_remote_answer(input_remote_t *remote, settings_t *settings,
+      unsigned max_users, retro_time_t now)
+{
+   struct sockaddr_in from;
+   struct remote_pad_packet packet;
+   unsigned n, i;
+   int fd = remote->discovery_fd;
+   if (fd < 0 || now < remote->discovery_next || !settings->bools.network_remote_enable)
+      return;
+   remote->discovery_next = now + 50000;
+   for (n = 0; n < 8 && remote_pad_read(fd, &from, &packet); n++)
+   {
+      bool any = false;
+      if (packet.magic != htonl(REMOTE_PAD_LAN_QUERY))
+         continue;
+      packet.magic = htonl(REMOTE_PAD_LAN_REPLY);
+      memset(packet.port, 0, sizeof(packet.port));
+      for (i = 0; i < max_users && i < MAX_USERS && i < REMOTE_PAD_LAN_PLAYERS; i++)
+      {
+         if (!settings->bools.network_remote_enable_user[i] || !remote->port[i]
+               || (settings->bools.network_remote_first_sender
+                  && remote->sender_known[i] && remote->sender[i] != from.sin_addr.s_addr))
+            continue;
+         packet.port[i] = htons(remote->port[i]);
+         any = true;
+      }
+      if (any)
+         sendto(fd, (const char*)&packet, sizeof(packet), 0,
+               (struct sockaddr*)&from, sizeof(from));
+   }
 }
 
 /* A sender sends one message for each control that changed. All that
@@ -4572,6 +4635,8 @@ static void input_remote_poll(input_driver_state_t *input_st,
          /* a message of any other size is not one of ours */
       }
    }
+   input_remote_answer(input_st->remote, settings, max_users,
+         cpu_features_get_time_usec());
 }
 #endif
 
@@ -15409,6 +15474,114 @@ void input_overlay_reload_preset(void)
 #endif
 
 #ifdef HAVE_REMOTE_RETROPAD
+static void remote_pad_notice(enum msg_hash_enums id, const char *address)
+{
+   char text[256];
+   if (address)
+      snprintf(text, sizeof(text), msg_hash_to_str(id), address);
+   else
+      strlcpy(text, msg_hash_to_str(id), sizeof(text));
+   RARCH_LOG("[Remote RetroPad] %s\n", text);
+   runloop_msg_queue_push(text, strlen(text), 1, 150, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+}
+
+static void remote_pad_address(char *out, size_t size, uint32_t ip, unsigned port)
+{
+   snprintf(out, size, "%u.%u.%u.%u:%u",
+         (unsigned)(ip >> 24), (unsigned)(ip >> 16) & 255,
+         (unsigned)(ip >> 8) & 255, (unsigned)ip & 255, port);
+}
+
+void input_remote_pad_find_close(void)
+{
+   if (remote_pad_search.fd >= 0)
+      socket_close(remote_pad_search.fd);
+   remote_pad_search.fd = -1;
+   remote_pad_found_count = 0;
+}
+
+bool input_remote_pad_find(void)
+{
+#ifdef SO_BROADCAST
+   int broadcast = 1;
+   retro_time_t now = cpu_features_get_time_usec();
+   input_remote_pad_find_close();
+   menu_driver_request_entries_refresh();
+   if (!network_init() || (remote_pad_search.fd = remote_pad_lan_socket(false)) < 0)
+      return false;
+   if (setsockopt(remote_pad_search.fd, SOL_SOCKET, SO_BROADCAST,
+            (const char*)&broadcast, sizeof(broadcast)) < 0
+         || !remote_pad_query(&remote_pad_search, htonl(0xffffffffu), now))
+   {
+      input_remote_pad_find_close();
+      return false;
+   }
+   remote_pad_search.next = now + 1000000;
+   remote_pad_notice(MSG_REMOTE_PAD_SEARCHING, NULL);
+   return true;
+#else
+   return false;
+#endif
+}
+
+const char *input_remote_pad_found(unsigned index, unsigned *player)
+{
+   if (remote_pad_search.fd >= 0 || index >= remote_pad_found_count)
+      return NULL;
+   *player = remote_pad_results[index].player;
+   return remote_pad_results[index].address;
+}
+
+void input_remote_pad_find_poll(retro_time_t now)
+{
+   unsigned n, i;
+   int fd = remote_pad_search.fd;
+   struct sockaddr_in from;
+   struct remote_pad_packet packet;
+   const char *label = NULL;
+   if (fd < 0)
+      return;
+   menu_entries_get_last_stack(NULL, &label, NULL, NULL, NULL);
+   if (!label || !string_is_equal(label, msg_hash_to_str(MSG_REMOTE_PAD_MENU)))
+   {
+      input_remote_pad_find_close();
+      return;
+   }
+   for (n = 0; n < 8 && remote_pad_read(fd, &from, &packet); n++)
+   {
+      if (!remote_pad_reply_matches(&remote_pad_search, &from, &packet))
+         continue;
+      for (i = 0; i < REMOTE_PAD_LAN_PLAYERS; i++)
+      {
+         unsigned j;
+         char address[32];
+         if (!packet.port[i] || remote_pad_found_count == ARRAY_SIZE(remote_pad_results))
+            continue;
+         remote_pad_address(address, sizeof(address),
+               ntohl(from.sin_addr.s_addr), ntohs(packet.port[i]));
+         for (j = 0; j < remote_pad_found_count; j++)
+            if (string_is_equal(address, remote_pad_results[j].address))
+               break;
+         if (j != remote_pad_found_count)
+            continue;
+         strlcpy(remote_pad_results[j].address, address, sizeof(remote_pad_results[j].address));
+         remote_pad_results[j].player = i + 1;
+         remote_pad_found_count++;
+      }
+   }
+
+   /* Publish the batch once so new rows never move under a tap. */
+   if (now >= remote_pad_search.next)
+   {
+      socket_close(fd);
+      remote_pad_search.fd = -1;
+      if (!remote_pad_found_count)
+         remote_pad_notice(MSG_REMOTE_PAD_NONE, NULL);
+      menu_driver_request_entries_refresh();
+   }
+}
+
 bool input_remote_pad_start(const char *target)
 {
    if (remote_pad_active || !remote_pad_open(&remote_pad, target))
@@ -15418,11 +15591,8 @@ bool input_remote_pad_start(const char *target)
       char (*recent)[32]   = settings->arrays.remote_pad_recent;
       char address[32];
       unsigned i;
-      uint32_t ip = ntohl(remote_pad.target.sin_addr.s_addr);
-      snprintf(address, sizeof(address), "%u.%u.%u.%u:%u",
-            (unsigned)(ip >> 24), (unsigned)(ip >> 16) & 255,
-            (unsigned)(ip >> 8) & 255, (unsigned)ip & 255,
-            (unsigned)ntohs(remote_pad.target.sin_port));
+      remote_pad_address(address, sizeof(address),
+            ntohl(remote_pad.target.sin_addr.s_addr), ntohs(remote_pad.target.sin_port));
       for (i = 0; i < ARRAY_SIZE(settings->arrays.remote_pad_recent) - 1; i++)
          if (string_is_equal(address, recent[i]))
             break;
@@ -15431,6 +15601,11 @@ bool input_remote_pad_start(const char *target)
       configuration_set_string(settings, recent[0], address);
       menu_driver_request_entries_refresh();
    }
+   input_remote_pad_find_close();
+   memset(&remote_pad_status, 0, sizeof(remote_pad_status));
+   remote_pad_status.fd = remote_pad.target.sin_port == htons(REMOTE_PAD_LAN_PORT)
+      ? -1 : remote_pad_lan_socket(false);
+   remote_pad_notice(MSG_REMOTE_PAD_SENDING, config_get_ptr()->arrays.remote_pad_recent[0]);
    remote_pad_active   = true;
    remote_pad_entering = true;
    return true;
@@ -15472,12 +15647,27 @@ void input_remote_pad_frame(void)
       RARCH_ERR("[Remote RetroPad] UDP send failed.\n");
       input_remote_pad_stop(true);
    }
+   else
+   {
+      bool previously_heard = remote_pad_status.last != 0;
+      int change = remote_pad_heartbeat(&remote_pad_status, &remote_pad.target,
+            runloop_state_get_ptr()->iter_time);
+      /* On recovery, repeat every current value at the next poll.
+       * This also repairs a release lost while the link was down. */
+      if (change > 0 && previously_heard)
+         memset(remote_pad.age, 4, sizeof(remote_pad.age));
+      if (change)
+         remote_pad_notice(change > 0 ? MSG_REMOTE_PAD_CONNECTED : MSG_REMOTE_PAD_LOST,
+               settings->arrays.remote_pad_recent[0]);
+   }
 }
 
 void input_remote_pad_stop(bool restore)
 {
    if (!remote_pad_active)
       return;
+   if (remote_pad_status.fd >= 0)
+      socket_close(remote_pad_status.fd);
    remote_pad_close(&remote_pad);
    remote_pad_active = false;
 #ifdef HAVE_OVERLAY

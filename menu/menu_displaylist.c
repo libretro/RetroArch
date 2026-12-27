@@ -13081,6 +13081,20 @@ unsigned menu_displaylist_build_list(
                      MENU_SETTING_ACTION, 0, i, NULL))
                count++;
          }
+         count += menu_entries_append_action(list, MSG_REMOTE_PAD_FIND,
+               "remote_pad_find", MSG_REMOTE_PAD_FIND);
+         for (i = 0; ; i++)
+         {
+            unsigned player;
+            const char *address = input_remote_pad_found(i, &player);
+            if (!address)
+               break;
+            snprintf(text, sizeof(text), msg_hash_to_str(MSG_REMOTE_PAD_NEARBY),
+                  player, address);
+            if (menu_entries_append(list, text, "", MSG_REMOTE_PAD_NEARBY,
+                     MENU_SETTING_ACTION, 0, i, NULL))
+               count++;
+         }
          count += menu_entries_append_action(list, MSG_REMOTE_PAD_ADDRESS,
                "remote_pad_address", MSG_REMOTE_PAD_ADDRESS);
 #ifdef HAVE_RQR

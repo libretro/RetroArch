@@ -33728,6 +33728,34 @@ MSG_HASH(
    "Remote RetroPad"
    )
 MSG_HASH(
+   MSG_REMOTE_PAD_FIND,
+   "Find Nearby Receivers"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_SEARCHING,
+   "Looking for receivers on this network..."
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_NONE,
+   "No receivers found. Enable a player on the receiving device or enter its address."
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_NEARBY,
+   "Player %u on %s"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_SENDING,
+   "Sending input to %s. Receiver unconfirmed."
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_CONNECTED,
+   "Remote RetroPad acknowledged by %s"
+   )
+MSG_HASH(
+   MSG_REMOTE_PAD_LOST,
+   "No reply from %s. Still sending input."
+   )
+MSG_HASH(
    MSG_REMOTE_PAD_ADDRESS,
    "Enter Receiver Address"
    )

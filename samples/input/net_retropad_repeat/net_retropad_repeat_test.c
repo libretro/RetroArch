@@ -15,6 +15,10 @@
 #include <net/net_socket.h>
 #include <retro_timers.h>
 #include "../../../input/remote_retropad_sender.h"
+/* Let the OS choose a free control port, even when a real receiver runs. */
+static uint16_t test_control_port;
+#define REMOTE_PAD_LAN_PORT test_control_port
+#include "../../../input/remote_retropad_lan.h"
 #include <features/features_cpu.h>
 
 void retro_init(void);
@@ -186,6 +190,68 @@ static unsigned frames_of(int device, int id, int state, unsigned from,
    return n;
 }
 
+/* A separate control socket, a virtual clock, and no broadcast. */
+static void test_heartbeat(unsigned port)
+{
+   struct remote_pad_link link = {0};
+   struct remote_pad_packet packet;
+   struct sockaddr_in target, from;
+   socklen_t len = sizeof(from);
+   int server = remote_pad_lan_socket(false);
+   link.fd = remote_pad_lan_socket(false);
+   CHECK(server >= 0 && link.fd >= 0, "control sockets");
+   if (server < 0 || link.fd < 0)
+      goto done;
+   if (getsockname(server, (struct sockaddr*)&from, &len) != 0)
+   {
+      CHECK(false, "control socket address");
+      goto done;
+   }
+   test_control_port = ntohs(from.sin_port);
+   memset(&target, 0, sizeof(target));
+   target.sin_family = AF_INET;
+   target.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+   target.sin_port = htons(port);
+   CHECK(!remote_pad_heartbeat(&link, &target, 1000000), "unconfirmed");
+   retro_sleep(5);
+   if (!remote_pad_read(server, &from, &packet))
+   {
+      CHECK(false, "no heartbeat query");
+      goto done;
+   }
+   CHECK(packet.magic == htonl(REMOTE_PAD_LAN_QUERY), "query magic");
+   packet.magic = htonl(REMOTE_PAD_LAN_REPLY);
+   packet.port[1] = htons(port + 1);
+   sendto(server, (const char*)&packet, sizeof(packet), 0,
+         (struct sockaddr*)&from, sizeof(from));
+   packet.port[1] = htons(port);
+   packet.ticket++;
+   sendto(server, (const char*)&packet, sizeof(packet), 0,
+         (struct sockaddr*)&from, sizeof(from));
+   retro_sleep(5);
+   CHECK(!remote_pad_heartbeat(&link, &target, 1100000), "wrong player or ticket");
+   packet.ticket--;
+   sendto(server, (const char*)&packet, sizeof(packet), 0,
+         (struct sockaddr*)&from, sizeof(from));
+   retro_sleep(5);
+   CHECK(remote_pad_heartbeat(&link, &target, 1200000) == 1, "acknowledgement");
+   CHECK(!remote_pad_heartbeat(&link, &target, 1300000), "duplicate notice");
+   CHECK(remote_pad_heartbeat(&link, &target, 4700000) == -1, "timeout");
+   retro_sleep(5);
+   CHECK(remote_pad_read(server, &from, &packet), "retry after timeout");
+   packet.magic = htonl(REMOTE_PAD_LAN_REPLY);
+   packet.port[1] = htons(port);
+   sendto(server, (const char*)&packet, sizeof(packet), 0,
+         (struct sockaddr*)&from, sizeof(from));
+   retro_sleep(5);
+   CHECK(remote_pad_heartbeat(&link, &target, 4800000) == 1, "recovery");
+done:
+   if (server >= 0)
+      socket_close(server);
+   if (link.fd >= 0)
+      socket_close(link.fd);
+}
+
 static void test_frontend(unsigned port)
 {
    struct remote_pad_sender pad;
@@ -243,6 +309,7 @@ int main(void)
    freeaddrinfo_retro((struct addrinfo*)addr);
    snprintf(port_text, sizeof(port_text), "%u", port);
 
+   test_heartbeat(port);
    test_frontend(port);
    retro_set_environment(environment);
    retro_set_video_refresh(video);
