@@ -6181,11 +6181,17 @@ static unsigned menu_displaylist_parse_system_info(menu_rows_t *list)
    return count;
 }
 
+/* The index owns its slots. The output rows own the keys. */
+typedef struct menu_playlist_group_slot
+{
+   const char *key;
+} menu_playlist_group_slot_t;
+
 typedef struct menu_playlist_row_ctx
 {
    const char *path_playlist;
    const char *group_filter; /* stack path; staged rows own their snapshot */
-   const char **group_index; /* Full keys owned by the output rows. */
+   menu_playlist_group_slot_t *group_index;
    const void *terms;
    size_t (*sanitization)(char*);
    size_t group_capacity;
@@ -6210,17 +6216,17 @@ static uint32_t menu_playlist_group_hash(const char *key, size_t length)
 static bool menu_playlist_group_grow(menu_playlist_row_ctx_t *ctx)
 {
    size_t i, capacity = ctx->group_capacity ? ctx->group_capacity * 2 : 64;
-   const char **index;
+   menu_playlist_group_slot_t *index;
    if (capacity < ctx->group_capacity || capacity > (size_t)-1 / sizeof(*index))
       return false;
-   if (!(index = (const char**)calloc(capacity, sizeof(*index))))
+   if (!(index = (menu_playlist_group_slot_t*)calloc(capacity, sizeof(*index))))
       return false;
    for (i = 0; i < ctx->group_capacity; i++)
-      if (ctx->group_index[i])
+      if (ctx->group_index[i].key)
       {
-         const char *key = ctx->group_index[i];
+         const char *key = ctx->group_index[i].key;
          size_t slot = menu_playlist_group_hash(key, strlen(key)) & (capacity - 1);
-         while (index[slot])
+         while (index[slot].key)
             slot = (slot + 1) & (capacity - 1);
          index[slot] = ctx->group_index[i];
       }
@@ -6244,9 +6250,9 @@ static int menu_playlist_append_group(menu_rows_t *info_list,
          && !menu_playlist_group_grow(ctx))
       return -1;
    slot = menu_playlist_group_hash(key, length) & (ctx->group_capacity - 1);
-   while (ctx->group_index[slot])
+   while (ctx->group_index[slot].key)
    {
-      const char *other = ctx->group_index[slot];
+      const char *other = ctx->group_index[slot].key;
       if (!strncmp(key, other, length) && !other[length])
          return 0;
       slot = (slot + 1) & (ctx->group_capacity - 1);
@@ -6280,7 +6286,7 @@ static int menu_playlist_append_group(menu_rows_t *info_list,
             MENU_ENUM_LABEL_PLAYLIST_VIEW_FOLDER, FILE_TYPE_DIRECTORY,
             0, i, NULL))
       return -1;
-   ctx->group_index[slot] = owned_key;
+   ctx->group_index[slot].key = owned_key;
    ctx->group_count++;
    return 1;
 }
