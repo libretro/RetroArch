@@ -3895,9 +3895,11 @@ static void lane_hit_ranges(void)
 {
    pl_thumb_match_t m = {0};
    pl_thumb_match_entry_t e = {0};
+   playlist_lend_row_t row = {0};
    pl_thumb_match_anchor_t keys[3] = {0};
    pl_thumb_match_hit_t hits[6];
    size_t i;
+   e.row = &row;
    keys[0].crc = 2;
    keys[1].crc = 4;
    keys[2].crc = 6;
@@ -3924,11 +3926,11 @@ static void lane_hit_ranges(void)
    e.anchor = keys[1];
    for (i = 1; i < 5; i++)
    {
-      e.label = hits[i].name;
-      CHECK(string_is_equal(pl_thumb_match_t1(&m, &e), e.label),
+      row.label = hits[i].name;
+      CHECK(string_is_equal(pl_thumb_match_t1(&m, &e), row.label),
             "match label inside duplicate range");
    }
-   e.label = "D";
+   row.label = "D";
    CHECK(!pl_thumb_match_t1(&m, &e), "exclude next anchor's title");
    m.hit_count = 3;
    hits[1].name = "B";
@@ -3955,6 +3957,7 @@ static void lane_repeated_database(void)
    pl_thumb_match_t *m = (pl_thumb_match_t*)calloc(1, sizeof(*m));
    playlist_lend_t lend = {0};
    pl_thumb_match_entry_t entries[9] = {0};
+   playlist_lend_row_t rows[9] = {0};
    static char long_name[PATH_MAX_LENGTH], expected[PATH_MAX_LENGTH];
    char repeated[] = "MAME 2003.lpl";
    const char *keys[] = { "00000001|crc", "ABC|serial", "00000001|crc",
@@ -3974,20 +3977,24 @@ static void lane_repeated_database(void)
    strlcpy(m->dir_database, "db.v1", sizeof(m->dir_database));
    for (i = 0; i < lend.count; i++)
    {
-      entries[i].crc32 = i < ARRAY_SIZE(keys) ? keys[i] : "12345678|crc";
+      entries[i].row = &rows[i];
+      rows[i].crc32 = i < ARRAY_SIZE(keys) ? keys[i] : "12345678|crc";
       m->path[0] = '\0';
       if (i == 4)
       {
          pl_thumb_match_entry_t duplicate = {0};
+         playlist_lend_row_t extra = {0};
          oom_hits = 0;
          oom_size = lend.count * sizeof(*m->want);
-         duplicate.crc32 = "ABC|serial";
+         duplicate.row = &extra;
+         extra.crc32 = "ABC|serial";
          CHECK(pl_thumb_match_anchor(m, &duplicate, repeated)
                && duplicate.anchor.serial_len == 3 && !oom_hits
                && m->want_count == 4 && m->want == m->pending.anchors,
                "repeated serial keeps its row without promoting the lookup list");
          memset(&duplicate, 0, sizeof(duplicate));
-         duplicate.crc32 = keys[0];
+         duplicate.row = &extra;
+         extra.crc32 = keys[0];
          CHECK(pl_thumb_match_anchor(m, &duplicate, repeated)
                && duplicate.anchor.crc == 1 && !oom_hits && m->want_count == 4,
                "repeated CRC shares lookup only within the same database");
@@ -4075,9 +4082,11 @@ static void lane_repeated_database(void)
          "long first database keeps full path in owned storage");
    /* Collect distinct keys before creating a tie to test sort stability. */
    memset(entries, 0, 3 * sizeof(*entries));
-   entries[0].crc32 = "00000001|crc";
-   entries[1].crc32 = "00000002|crc";
-   entries[2].crc32 = "00000003|crc";
+   for (i = 0; i < 3; i++)
+      entries[i].row = &rows[i];
+   rows[0].crc32 = "00000001|crc";
+   rows[1].crc32 = "00000002|crc";
+   rows[2].crc32 = "00000003|crc";
    for (i = 0; i < 3; i++)
       CHECK(pl_thumb_match_anchor(m, &entries[i], long_name), "inline anchor");
    entries[8].anchor.crc = 3;
@@ -4354,6 +4363,7 @@ static void lane_query_slots(void)
 {
    pl_thumb_match_t *m = (pl_thumb_match_t*)calloc(1, sizeof(*m));
    pl_thumb_match_entry_t entries[4] = {0};
+   playlist_lend_row_t rows[4] = {0};
 #ifdef HAVE_LIBRETRODB
    pl_thumb_match_hit_t hit = {0};
 #endif
@@ -4364,13 +4374,16 @@ static void lane_query_slots(void)
    m->entries = entries;
    m->entry_count = 4;
    for (i = 0; i < m->entry_count; i++)
-      entries[i].path = "roms/Game.zip";
-   entries[1].label = entries[2].label = "Title";
+   {
+      entries[i].row = &rows[i];
+      rows[i].path = "roms/Game.zip";
+   }
+   rows[1].label = rows[2].label = "Title";
    pl_thumb_match_resolve(m);
    CHECK(m->query && m->query->count == 1 && m->query->cap == 1
          && m->query->lens[0] == 4, "filename alone reserves one parse");
    m->pos = 0;
-   entries[0].label = "Game";
+   rows[0].label = "Game";
 #ifdef HAVE_LIBRETRODB
    hit.name = "Game";
    entries[0].anchor.crc = 1;
@@ -4400,13 +4413,13 @@ static void lane_query_slots(void)
    m->results = gfx_thumbnail_results_new();
    CHECK(m->index && m->results
          && gfx_thumbnail_match_index_add_types(m->index, "Game.png", 1)
-         && gfx_thumbnail_results_add(m->results, entries[2].path, "Title", "", "Sys") == 0,
+         && gfx_thumbnail_results_add(m->results, rows[2].path, "Title", "", "Sys") == 0,
          "exact database title fixture");
    gfx_thumbnail_match_index_finalize(m->index);
    pl_thumb_match_resolve(m);
    CHECK(m->query && m->query->count == 2 && m->query->cap == 2
          && m->query->lens[0] == 4 && m->query->lens[1] == 5
-         && !gfx_thumbnail_results_find(m->results, entries[2].path, "Title", "Sys", 0),
+         && !gfx_thumbnail_results_find(m->results, rows[2].path, "Title", "Sys", 0),
          "database title doubles as exact filename ahead of distinct label");
    gfx_thumbnail_match_index_free(m->index);
    gfx_thumbnail_results_free(m->results);

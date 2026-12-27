@@ -308,6 +308,8 @@ static void lane_json_full(void)
    char path[512];
    playlist_config_t config;
    playlist_t *pl = NULL;
+   playlist_lend_t *original, *edited;
+   struct playlist_entry update = {0};
 
    snprintf(path, sizeof(path), "%s/full.lpl", fixture_dir);
    CHECK(write_whole(path, json_full), "fixture write");
@@ -318,7 +320,26 @@ static void lane_json_full(void)
    if (!pl)
       return;
    check_json_full_contents(pl, "json full");
+   original = playlist_lend(pl);
+   update.label = (char*)"Edited";
+   playlist_update(pl, 0, &update);
+   edited = playlist_lend(pl);
    playlist_free(pl);
+   CHECK(original && original->count == 3 && !original->own
+         && streq(original->rows[0].label, "Game One")
+         && streq(original->rows[0].crc32, "AABBCCDD|crc")
+         && !original->rows[1].label && !original->rows[2].path,
+         "loaded snapshot survives edit and playlist teardown");
+   CHECK(edited && edited->count == 3 && edited->own
+         && streq(edited->rows[0].label, "Edited")
+         && streq(edited->rows[0].core_path, "/cores/core_a.so")
+         && streq(edited->rows[0].db_name, "Nintendo - SNES.lpl"),
+         "edited snapshot keeps both copied and borrowed strings");
+   playlist_lend_free(original);
+   CHECK(edited && edited->count == 3
+         && streq(edited->rows[0].path, "/games/snes/Game One.sfc"),
+         "edited snapshot retains its own reference");
+   playlist_lend_free(edited);
    if (failures == had)
       fprintf(stderr, "[pass] json full-schema lane\n");
 }

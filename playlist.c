@@ -3059,25 +3059,37 @@ playlist_lend_t *playlist_lend(playlist_t *playlist)
    size_t i;
    const struct menu_string_store *store;
    playlist_lend_t *lend;
-   bool all_stored;
+   size_t count;
 
    if (!playlist)
       return NULL;
-   if (!(lend = (playlist_lend_t*)calloc(1, sizeof(*lend))))
+   count = playlist->entries_len;
+   if (count > ((size_t)-1 - sizeof(*lend)) / sizeof(*lend->rows))
       return NULL;
-   if (     playlist->entries_len
-         && !(lend->rows = (playlist_lend_row_t*)malloc(
-               playlist->entries_len * sizeof(*lend->rows))))
-   {
-      free(lend);
+   lend = (playlist_lend_t*)malloc(sizeof(*lend) + count * sizeof(*lend->rows));
+   if (!lend)
       return NULL;
-   }
-   store      = playlist->strings;
-   all_stored = store && !(playlist->flags & CNT_PLAYLIST_FLG_STRINGS_SET);
-   if (store)
+   lend->count = count;
+   lend->rows  = count ? (playlist_lend_row_t*)(lend + 1) : NULL;
+   lend->own   = NULL;
+   lend->held  = playlist->strings;
+   store       = lend->held;
+   menu_string_store_retain(lend->held);
+
+   /* Unedited loads already own every string in the retained store. */
+   if (store && !(playlist->flags & CNT_PLAYLIST_FLG_STRINGS_SET))
    {
-      menu_string_store_retain(playlist->strings);
-      lend->held = playlist->strings;
+      for (i = 0; i < count; i++)
+      {
+         const struct playlist_entry *entry = &playlist->entries[i];
+         playlist_lend_row_t *row = &lend->rows[i];
+         row->path      = entry->path;
+         row->label     = entry->label;
+         row->crc32     = entry->crc32;
+         row->db_name   = entry->db_name;
+         row->core_path = entry->core_path;
+      }
+      return lend;
    }
    for (i = 0; i < playlist->entries_len; i++)
    {
@@ -3097,8 +3109,9 @@ playlist_lend_t *playlist_lend(playlist_t *playlist)
          const char *s = src[j];
          /* Lent as they are, unless set after load: those may be
           * freed by the next update, so they are copied */
-         if (     s && *s && !all_stored
-               && !menu_string_store_has(store, s))
+         if (s && !*s)
+            s = "";
+         else if (s && !menu_string_store_has(store, s))
          {
             if (     !lend->own
                   && !(lend->own = menu_string_store_new(0)))
@@ -3109,7 +3122,6 @@ playlist_lend_t *playlist_lend(playlist_t *playlist)
          *dst[j] = s;
       }
    }
-   lend->count = playlist->entries_len;
    return lend;
 
 error:
@@ -3123,7 +3135,6 @@ void playlist_lend_free(playlist_lend_t *lend)
       return;
    menu_string_store_release(lend->held);
    menu_string_store_release(lend->own);
-   free(lend->rows);
    free(lend);
 }
 

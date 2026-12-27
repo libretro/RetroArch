@@ -116,9 +116,7 @@ typedef struct pl_thumb_title_block
 /* Pointers borrow from the task's own playlist. */
 typedef struct pl_thumb_match_entry
 {
-   const char *path;
-   const char *label;  /* NULL: the file name stem */
-   const char *crc32;
+   const playlist_lend_row_t *row; /* Retained through the last artwork pass. */
 #ifdef HAVE_LIBRETRODB
    pl_thumb_match_anchor_t anchor; /* a serial borrows crc32 */
 #endif
@@ -746,22 +744,23 @@ static bool pl_thumb_match_anchor(pl_thumb_match_t *m,
 {
    unsigned i;
    const char *bar;
+   const char *crc32 = e->row->crc32;
    char *ext;
    size_t path_len;
 
-   if (!db_name || !*m->dir_database
+   if (!crc32 || !db_name || !*m->dir_database
          || m->system_art[e->system] == PL_THUMB_ART_MISSING)
       return true;
-   bar = strchr(e->crc32, '|');
+   bar = strchr(crc32, '|');
    /* The cached name already passed the single-database check. */
    if (!bar || (db_name != m->last_db_name && strchr(db_name, '|')))
       return true;
    if (string_is_equal(bar + 1, "crc"))
-      e->anchor.crc = pl_thumb_match_crc(e->crc32, (size_t)(bar - e->crc32));
-   else if (string_is_equal(bar + 1, "serial") && bar > e->crc32)
+      e->anchor.crc = pl_thumb_match_crc(crc32, (size_t)(bar - crc32));
+   else if (string_is_equal(bar + 1, "serial") && bar > crc32)
    {
-      e->anchor.serial     = e->crc32;
-      e->anchor.serial_len = (size_t)(bar - e->crc32);
+      e->anchor.serial     = crc32;
+      e->anchor.serial_len = (size_t)(bar - crc32);
    }
    /* A manual scan writes 00000000 */
    if (!e->anchor.crc && !e->anchor.serial)
@@ -1124,13 +1123,13 @@ static const char *pl_thumb_match_t1(const pl_thumb_match_t *m,
    /* In name order: one name when the first and last agree */
    if (string_is_equal(m->hits[first].name, m->hits[hi - 1].name))
       return m->hits[first].name;
-   if (!e->label)
+   if (string_is_empty(e->row->label))
       return NULL;
    lo = first;
    while (lo < hi)
    {
       size_t mid = lo + (hi - lo) / 2;
-      int r = strcmp(m->hits[mid].name, e->label);
+      int r = strcmp(m->hits[mid].name, e->row->label);
       if (!r)
          return m->hits[mid].name;
       if (r < 0)
@@ -1281,9 +1280,7 @@ resolve_folder:
    }
 system_ready:
    e         = &m->entries[m->entry_count++];
-   e->path   = entry->path;
-   e->label  = string_is_empty(entry->label) ? NULL : entry->label;
-   e->crc32  = entry->crc32 ? entry->crc32 : "";
+   e->row    = entry;
    e->rec    = PL_THUMB_MATCH_NONE;
    e->system = i;
 #ifdef HAVE_LIBRETRODB
@@ -1422,9 +1419,9 @@ static void pl_thumb_match_resolve(pl_thumb_match_t *m)
    if (e->system != m->cur_system)
       return;
    /* The file name without its extension, as the menu's label */
-   stem = pl_thumb_match_stem(e->path, m->stem, sizeof(m->stem));
-   label      = e->label
-      ? pl_thumb_match_cut(e->label, m->name, sizeof(m->name)) : stem;
+   stem = pl_thumb_match_stem(e->row->path, m->stem, sizeof(m->stem));
+   label      = !string_is_empty(e->row->label)
+      ? pl_thumb_match_cut(e->row->label, m->name, sizeof(m->name)) : stem;
    /* Share equal queries while preserving the first occurrence and
     * both exact artwork checks. */
    if (label != stem && string_is_equal(label, stem))
@@ -1466,8 +1463,8 @@ static void pl_thumb_match_resolve(pl_thumb_match_t *m)
          continue;
       if (     e->rec == PL_THUMB_MATCH_NONE
             && (e->rec = gfx_thumbnail_results_add(m->results,
-                  pl_thumb_match_cut(e->path, m->path, sizeof(m->path)),
-                  label, e->crc32, m->systems[e->system]))
+                  pl_thumb_match_cut(e->row->path, m->path, sizeof(m->path)),
+                  label, e->row->crc32 ? e->row->crc32 : "", m->systems[e->system]))
                == PL_THUMB_MATCH_NONE)
       {
          pl_thumb_match_fail(m);
