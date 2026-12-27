@@ -661,19 +661,21 @@ static void test_pixels_yuv420(void)
    static uint32_t px[MW * MH];
    static uint32_t big[OW * OH];
    static uint8_t got[3][OW * OH], want[3][OW * OH];
-   static const int widths[] = { 1, 5, 31, 128, 129, 256, 257, 300 };
+   static const int widths[] = {
+      1, 5, 31, 63, 64, 65, 127, 128, 129, 191, 192, 193, 255, 256, 257, 300
+   };
    int n, x, y;
    fill_random(in, sizeof(in), 99);
-   for (n = 0; n < 3 * MS * MH * 2 * 2 * 8; n++)
+   for (n = 0; n < 3 * MS * MH * 2 * 2 * 16; n++)
    {
       uint8_t *g[3], *r[3];
       int strides[3];
-      int width        = widths[n & 7];
-      int nv12         = (n >> 3) & 1;
-      int up           = (n >> 4) & 1;
-      int bpp          = 2 + (n >> 5) % 3;
-      int height       = 1 + (n >> 5) / 3 % MH;
-      int scale        = 1 + (n >> 5) / 3 / MH;
+      int width        = widths[n & 15];
+      int nv12         = (n >> 4) & 1;
+      int up           = (n >> 5) & 1;
+      int bpp          = 2 + (n >> 6) % 3;
+      int height       = 1 + (n >> 6) / 3 % MH;
+      int scale        = 1 + (n >> 6) / 3 / MH;
       int stride       = MW * 4 + 6;
       const uint8_t *s = in + (up ? (height - 1) * stride : 0);
       if (up)

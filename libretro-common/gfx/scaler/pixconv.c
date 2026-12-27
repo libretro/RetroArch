@@ -2089,8 +2089,8 @@ void conv_argb8888_yuv420(uint8_t *const *planes, const int *strides,
    }
 }
 
-/* Pixels in a line */
-#define PIXCONV_YUV_LINE 256
+/* Keep both output rows and the inlined widening scratch under 2 KiB. */
+#define PIXCONV_YUV_LINE 128
 
 /* @count pixels of a row to 32 bits, twice each with @twice. Up to a
  * vector is written past them, never past a line. */
@@ -2098,7 +2098,7 @@ static void pixconv_yuv420_widen(uint32_t *out, const uint8_t *in,
       int count, int bpp, int twice)
 {
    int i = 0;
-   uint32_t row[PIXCONV_YUV_LINE];
+   uint32_t row[PIXCONV_YUV_LINE / 2]; /* Only used for doubled pixels. */
    uint32_t *px = twice ? row : out;
    if (bpp == 2)
       conv_rgb565_argb8888(px, in, count, 1, count * 4, count * 2);
