@@ -11685,6 +11685,11 @@ static void video_driver_build_info_base(video_frame_info_t *video_info)
    video_info->menu_st_flags               = menu_st->flags;
    if (input_remote_pad_active())
       video_info->menu_st_flags &= ~MENU_ST_FLAG_ALIVE;
+   /* Suppress hidden statistics before sampling and formatting them.
+    * The video worker then has no statistics text to copy either. */
+   if (     (video_info->menu_st_flags & MENU_ST_FLAG_ALIVE)
+         && video_info->statistics_hide_in_menu)
+      video_info->statistics_show = false;
    video_info->overlay_behind_menu         = settings->bools.input_overlay_behind_menu;
    video_info->libretro_running            = (runloop_st->current_core.flags & RETRO_CORE_FLAG_GAME_LOADED) ? true : false;
    if (menu_st->flags & MENU_ST_FLAG_ALIVE)
