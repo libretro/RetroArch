@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "../configuration.h"
 #include "../input/overlay_editor.h"
+#include "../input/common/overlay_contact.h"
 #include "../input/overlay_v2_art.h"
 #include "../input/overlay_v2_motion.h"
 #include <queues/retro_triple_buffer.h>
@@ -32,6 +33,7 @@ struct canvas_sprite
    unsigned owner;
    /* Snapshot input geometry once on entering Lab, including custom reach. */
    float lab_box[4];
+   struct overlay_lab_binding lab_binding;
    bool lab_radial, lab_down;
    /* The zeroed sprite array doubles as a chained artwork index during
     * preparation. Sizing starts only after the last lookup on this page. */
@@ -2469,6 +2471,26 @@ static bool overlay_canvas_lab_hit(const struct canvas_sprite *sprite, float x, 
          : fabsf(dx) <= 1.0f && fabsf(dy) <= 1.0f;
 }
 
+static unsigned overlay_canvas_lab_buttons(const struct canvas_sprite *sprite, float x, float y)
+{
+   const struct overlay_lab_binding *binding = &sprite->lab_binding;
+   const float *b = binding->bounds;
+   unsigned dirs = 0, buttons = 0, i;
+   if (!overlay_canvas_lab_hit(sprite, x, y))
+      return 0;
+   x = (x - b[0]) / b[2];
+   y = (y - b[1]) / b[3];
+   if (binding->method != OVERLAY_CONTACT_METHOD_AREA)
+      dirs = overlay_vector_dirs(x, y, binding->low, binding->high);
+   /* Menu pointers report the contact centre only. */
+   if (binding->method != OVERLAY_CONTACT_METHOD_VECTOR)
+      dirs |= overlay_contact_fourway(x, y);
+   for (i = 0; i < 4; i++)
+      if (dirs & (1u << i))
+         buttons |= binding->directions[i];
+   return buttons;
+}
+
 static void overlay_canvas_input(struct menu_state *menu_st,
       enum menu_action action, unsigned dims)
 {
@@ -2605,7 +2627,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       uint32_t pos = overlay_canvas.second_pos;
       float sx = ((int)VIDEO_POS_X(pos) - view.x) / (float)view.w;
       float sy = ((int)VIDEO_POS_Y(pos) - view.y) / (float)view.h;
-      unsigned j;
+      unsigned j, buttons = 0;
       if (tool == 3)
       {
          overlay_canvas.pressed = true;
@@ -2629,15 +2651,30 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       for (j = 0; j < n; j++)
       {
          struct canvas_sprite *sprite = &bank->sprites[j];
-         bool hit;
          if (toggle && overlay_canvas.lab)
          {
             float *b = sprite->lab_box;
+            overlay_editor_lab_binding(j, &sprite->lab_binding);
             if (!overlay_editor_lab_box(j, b, &sprite->lab_radial))
                b[2] = 0;
          }
-         hit = !toggle && ((down && overlay_canvas_lab_hit(sprite, x, y)) ||
+         else if (!toggle && sprite->lab_binding.area)
+         {
+            if (down)
+               buttons |= overlay_canvas_lab_buttons(sprite, x, y);
+            if (touch && overlay_canvas.second_down)
+               buttons |= overlay_canvas_lab_buttons(sprite, sx, sy);
+         }
+      }
+      /* Artwork may precede the area that drives it. */
+      for (j = 0; j < n; j++)
+      {
+         struct canvas_sprite *sprite = &bank->sprites[j];
+         unsigned mask = sprite->lab_binding.mask;
+         bool hit = !toggle && ((down && overlay_canvas_lab_hit(sprite, x, y)) ||
                (touch && overlay_canvas.second_down && overlay_canvas_lab_hit(sprite, sx, sy)));
+         if (sprite->lab_box[2] <= 0 && mask)
+            hit = (buttons & mask) == mask;
          if (hit != sprite->lab_down)
             bank->refresh = true;
          sprite->lab_down = hit;

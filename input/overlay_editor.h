@@ -98,6 +98,16 @@ bool overlay_editor_bounds(unsigned index, bool visual, float *cx, float *cy,
 bool overlay_editor_is_toggle(unsigned index);
 float overlay_editor_switch_offset(unsigned index);
 bool overlay_editor_match_touch(unsigned index);
+struct overlay_lab_binding
+{
+   /* Visual-only descriptors follow the buttons emitted by an area. */
+   unsigned mask;
+   unsigned directions[4];
+   float bounds[4], low, high;
+   unsigned method;
+   bool area;
+};
+void overlay_editor_lab_binding(unsigned index, struct overlay_lab_binding *binding);
 bool overlay_editor_lab_box(unsigned index, float box[4], bool *radial);
 bool overlay_editor_hitbox(unsigned index, float *cx, float *cy, float *half_w, float *half_h);
 unsigned overlay_editor_detents(unsigned index);

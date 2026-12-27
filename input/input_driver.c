@@ -6332,25 +6332,6 @@ static bool input_overlay_add_inputs(input_overlay_t *ol,
    return button_pressed;
 }
 
-static void input_overlay_get_eightway_slope_limits(
-      const unsigned diagonal_sensitivity,
-      float* low_slope, float* high_slope)
-{
-   /* Sensitivity setting is the relative size of diagonal zones to
-    * cardinal zones. Convert to fraction of 45 deg span (max diagonal).
-    */
-   float f     =  2.0f * diagonal_sensitivity
-             / (100.0f + diagonal_sensitivity);
-
-   float high_angle  /* 67.5 deg max */
-               = (f * (0.375 * M_PI) + (1.0f - f) * (0.25 * M_PI));
-   float low_angle   /* 22.5 deg min */
-               = (f * (0.125 * M_PI) + (1.0f - f) * (0.25 * M_PI));
-
-   *high_slope = tan(high_angle);
-   *low_slope  = tan(low_angle);
-}
-
 /**
  * input_overlay_set_eightway_diagonal_sensitivity:
  *
@@ -6388,67 +6369,23 @@ static INLINE void input_overlay_get_eightway_state(
       float x_dist, float y_dist)
 {
    uint32_t *data;
-   float abs_x, abs_y;
-
-   x_dist /= desc->range_x;
-   y_dist /= desc->range_y;
-
-   abs_x = fabsf(x_dist);
-   abs_y = fabsf(y_dist);
-
-   /* Compare abs_y against slope * abs_x instead of computing
-    * abs_slope = abs_y / abs_x.  Avoids a division and the
-    * special-case for x_dist == 0 (vertical input). When
-    * abs_x is zero, abs_y > slope_high * 0 is always true
-    * for any nonzero touch, correctly selecting up/down. */
-
-   if (x_dist > 0.0f)
+   unsigned dirs = overlay_vector_dirs(x_dist / desc->range_x, y_dist / desc->range_y,
+         *eightway->slope_low, *eightway->slope_high);
+   switch (dirs)
    {
-      if (y_dist < 0.0f)
-      {
-         /* Q1 */
-         if (abs_y > *eightway->slope_high * abs_x)
-            data = eightway->up.data;
-         else if (abs_y < *eightway->slope_low * abs_x)
-            data = eightway->right.data;
-         else
-            data = eightway->up_right.data;
-      }
-      else
-      {
-         /* Q4 */
-         if (abs_y > *eightway->slope_high * abs_x)
-            data = eightway->down.data;
-         else if (abs_y < *eightway->slope_low * abs_x)
-            data = eightway->right.data;
-         else
-            data = eightway->down_right.data;
-      }
+      case OVERLAY_CONTACT_UP:    data = eightway->up.data; break;
+      case OVERLAY_CONTACT_DOWN:  data = eightway->down.data; break;
+      case OVERLAY_CONTACT_LEFT:  data = eightway->left.data; break;
+      case OVERLAY_CONTACT_RIGHT: data = eightway->right.data; break;
+      case OVERLAY_CONTACT_UP | OVERLAY_CONTACT_RIGHT:
+         data = eightway->up_right.data; break;
+      case OVERLAY_CONTACT_UP | OVERLAY_CONTACT_LEFT:
+         data = eightway->up_left.data; break;
+      case OVERLAY_CONTACT_DOWN | OVERLAY_CONTACT_RIGHT:
+         data = eightway->down_right.data; break;
+      default:
+         data = eightway->down_left.data; break;
    }
-   else
-   {
-      if (y_dist < 0.0f)
-      {
-         /* Q2 */
-         if (abs_y > *eightway->slope_high * abs_x)
-            data = eightway->up.data;
-         else if (abs_y < *eightway->slope_low * abs_x)
-            data = eightway->left.data;
-         else
-            data = eightway->up_left.data;
-      }
-      else
-      {
-         /* Q3 */
-         if (abs_y > *eightway->slope_high * abs_x)
-            data = eightway->down.data;
-         else if (abs_y < *eightway->slope_low * abs_x)
-            data = eightway->left.data;
-         else
-            data = eightway->down_left.data;
-      }
-   }
-
    bits_or_bits(out->data, data, CUSTOM_BINDS_U32_COUNT);
 }
 

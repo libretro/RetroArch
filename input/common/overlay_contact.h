@@ -20,6 +20,7 @@
 
 #include <boolean.h>
 #include <retro_inline.h>
+#include <retro_math.h>
 
 /* A finger's contact on an overlay's D-pad or face-button area: the
  * ellipse the touchscreen reports, not one point. Each tip of its two
@@ -35,6 +36,39 @@ enum overlay_contact_dir
    OVERLAY_CONTACT_LEFT  = 1 << 2,
    OVERLAY_CONTACT_RIGHT = 1 << 3
 };
+
+static INLINE void input_overlay_get_eightway_slope_limits(
+      const unsigned diagonal_sensitivity,
+      float* low_slope, float* high_slope)
+{
+   /* Sensitivity setting is the relative size of diagonal zones to
+    * cardinal zones. Convert to fraction of 45 deg span (max diagonal).
+    */
+   float f     =  2.0f * diagonal_sensitivity
+             / (100.0f + diagonal_sensitivity);
+
+   float high_angle  /* 67.5 deg max */
+               = (f * (0.375 * M_PI) + (1.0f - f) * (0.25 * M_PI));
+   float low_angle   /* 22.5 deg min */
+               = (f * (0.125 * M_PI) + (1.0f - f) * (0.25 * M_PI));
+
+   *high_slope = tan(high_angle);
+   *low_slope  = tan(low_angle);
+}
+
+/* Gameplay and the editor take the same normalized vector. A point
+ * exactly on a slope boundary belongs to both directions. */
+static INLINE unsigned overlay_vector_dirs(float x, float y, float low, float high)
+{
+   unsigned horiz = x > 0 ? OVERLAY_CONTACT_RIGHT : OVERLAY_CONTACT_LEFT;
+   unsigned vert  = y < 0 ? OVERLAY_CONTACT_UP : OVERLAY_CONTACT_DOWN;
+   float ax = fabsf(x), ay = fabsf(y);
+   if (ay > high * ax)
+      return vert;
+   if (ay < low * ax)
+      return horiz;
+   return horiz | vert;
+}
 
 /* How a D-pad or face-button area reads a touch */
 enum overlay_contact_method

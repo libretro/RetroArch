@@ -13,6 +13,7 @@
 #include <string/rstrtod.h>
 
 #include "overlay_editor.h"
+#include "common/overlay_contact.h"
 #include "overlay_v2_motion.h"
 #include "../led/led_defines.h"
 #include "overlay_v2_art.h"
@@ -823,6 +824,60 @@ static float editor_reach(unsigned index, const char *suffix, float fallback)
 {
    const char *s = editor_desc(index, suffix);
    return *s ? (float)rstrtod(s, NULL) : fallback;
+}
+
+static unsigned editor_lab_mask(const char *desc)
+{
+   static const char *const names[] = {
+      "b", "y", "select", "start", "up", "down", "left", "right",
+      "a", "x", "l", "r", "l2", "r2", "l3", "r3"
+   };
+   unsigned mask = 0;
+   for (;;)
+   {
+      unsigned i;
+      size_t len = strcspn(desc, "|,");
+      for (i = 0; i < ARRAY_SIZE(names); i++)
+         if (strlen(names[i]) == len && !strncmp(desc, names[i], len))
+            break;
+      if (i == ARRAY_SIZE(names))
+         return 0;
+      mask |= 1u << i;
+      if (desc[len] != '|')
+         return mask;
+      desc += len + 1;
+   }
+}
+
+void overlay_editor_lab_binding(unsigned index, struct overlay_lab_binding *binding)
+{
+   const char *desc = editor_desc(index, "");
+   bool abxy = !strncmp(desc, "abxy_area,", 10);
+   memset(binding, 0, sizeof(*binding));
+   if (abxy || !strncmp(desc, "dpad_area,", 10))
+   {
+      static const char *const keys[] = { "_up", "_down", "_left", "_right" };
+      static const char *const face[] = { "x", "b", "y", "a" };
+      const settings_t *settings = config_get_ptr();
+      float *b = binding->bounds;
+      unsigned i;
+      if (!overlay_editor_bounds(index, false, b, b+1, b+2, b+3) || b[2] <= 0 || b[3] <= 0)
+         return;
+      binding->area = true;
+      binding->method = abxy ? settings->uints.input_overlay_abxy_method
+            : settings->uints.input_overlay_dpad_method;
+      input_overlay_get_eightway_slope_limits(abxy
+            ? settings->uints.input_overlay_abxy_diagonal_sensitivity
+            : settings->uints.input_overlay_dpad_diagonal_sensitivity,
+            &binding->low, &binding->high);
+      for (i = 0; i < 4; i++)
+      {
+         const char *value = editor_desc(index, keys[i]);
+         binding->directions[i] = editor_lab_mask(*value ? value : abxy ? face[i] : keys[i]+1);
+      }
+   }
+   else
+      binding->mask = editor_lab_mask(desc);
 }
 
 bool overlay_editor_lab_box(unsigned index, float box[4], bool *radial)

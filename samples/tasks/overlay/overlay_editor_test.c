@@ -672,6 +672,31 @@ bool overlay_editor_test(const char *dir)
                      value, sizeof(value)), "abxy_area"))
             break;
       REQUIRE(area < n);
+      {
+         struct overlay_lab_binding pad, face, visual;
+         unsigned j, found = 0;
+         overlay_editor_lab_binding(0, &pad);
+         overlay_editor_lab_binding(area, &face);
+         REQUIRE(pad.area && face.area);
+         REQUIRE(pad.directions[0] == (1u << RETRO_DEVICE_ID_JOYPAD_UP));
+         REQUIRE(pad.directions[1] == (1u << RETRO_DEVICE_ID_JOYPAD_DOWN));
+         REQUIRE(pad.directions[2] == (1u << RETRO_DEVICE_ID_JOYPAD_LEFT));
+         REQUIRE(pad.directions[3] == (1u << RETRO_DEVICE_ID_JOYPAD_RIGHT));
+         REQUIRE(face.directions[0] == (1u << RETRO_DEVICE_ID_JOYPAD_X));
+         REQUIRE(face.directions[1] == (1u << RETRO_DEVICE_ID_JOYPAD_B));
+         REQUIRE(face.directions[2] == (1u << RETRO_DEVICE_ID_JOYPAD_Y));
+         REQUIRE(face.directions[3] == (1u << RETRO_DEVICE_ID_JOYPAD_A));
+         for (j = 0; j < n; j++)
+         {
+            float box[4];
+            bool radial;
+            overlay_editor_lab_binding(j, &visual);
+            if (*overlay_editor_art(j) && !overlay_editor_lab_box(j, box, &radial))
+               found |= visual.mask;
+         }
+         for (j = 0; j < 4; j++)
+            REQUIRE((found & pad.directions[j]) && (found & face.directions[j]));
+      }
       REQUIRE(overlay_editor_adjust(area, OVERLAY_EDIT_BINDING, -1));
       REQUIRE(!strcmp(overlay_editor_value(area, OVERLAY_EDIT_BINDING,
                   value, sizeof(value)), "nul"));

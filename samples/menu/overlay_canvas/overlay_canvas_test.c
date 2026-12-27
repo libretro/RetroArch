@@ -100,8 +100,37 @@ bool overlay_editor_hitbox(unsigned i, float *x, float *y, float *w, float *h)
    return i < control_count;
 }
 
+static bool lab_fixture;
+
+void overlay_editor_lab_binding(unsigned i, struct overlay_lab_binding *binding)
+{
+   memset(binding, 0, sizeof(*binding));
+   if (!lab_fixture)
+      return;
+   if (i < 3)
+      binding->mask = 1u << i;
+   else
+   {
+      binding->area = true;
+      binding->bounds[0] = i == 3 ? 0.25f : 0.75f;
+      binding->bounds[1] = 0.5f;
+      binding->bounds[2] = binding->bounds[3] = 0.2f;
+      binding->directions[0] = 1;
+      binding->directions[3] = i == 3 ? 2 : 4;
+      input_overlay_get_eightway_slope_limits(80, &binding->low, &binding->high);
+   }
+}
+
 bool overlay_editor_lab_box(unsigned i, float b[4], bool *radial)
 {
+   if (lab_fixture)
+   {
+      *radial = false;
+      b[0] = i == 3 ? 0.25f : 0.75f;
+      b[1] = 0.5f;
+      b[2] = b[3] = 0.25f;
+      return i >= 3;
+   }
    *radial = true;
    return overlay_editor_hitbox(i, b, b+1, b+2, b+3);
 }
@@ -2429,6 +2458,30 @@ int main(void)
 #ifdef HAVE_RPNG
    check_image_input(dims);
 #endif
+   /* Non-interactive artwork precedes both shared input areas. */
+   lab_fixture = true;
+   control_count = 5;
+   menu.input_state.pointer.type = MENU_POINTER_TOUCHSCREEN;
+   assert(menu_overlay_canvas_open(&selected));
+   point(&menu, dims, 300, 15, false, MENU_ACTION_NOOP);
+   point(&menu, dims, 300, 15, true, MENU_ACTION_NOOP);
+   point(&menu, dims, 300, 15, false, MENU_ACTION_NOOP);
+   overlay_canvas.second_down = true;
+   overlay_canvas.second_pos = VIDEO_POS_PACK(510, 216);
+   point(&menu, dims, 210, 180, true, MENU_ACTION_NOOP);
+   frame = (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange);
+   assert(frame->controls[0].tint && frame->controls[1].tint && frame->controls[2].tint);
+   overlay_canvas.second_down = false;
+   point(&menu, dims, 150, 180, true, MENU_ACTION_NOOP);
+   frame = (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange);
+   assert(frame->controls[0].tint && !frame->controls[1].tint && !frame->controls[2].tint);
+   point(&menu, dims, 150, 180, false, MENU_ACTION_NOOP);
+   frame = (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange);
+   assert(!frame->controls[0].tint);
+   overlay_canvas_close();
+   lab_fixture = false;
+   control_count = 1;
+   menu.input_state.pointer.type = MENU_POINTER_MOUSE;
    menu_overlay_canvas_open(&selected);
    assert(suspended);
    point(&menu, dims, 300, 215, false, MENU_ACTION_NOOP);
