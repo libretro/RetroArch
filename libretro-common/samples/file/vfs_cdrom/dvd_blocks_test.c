@@ -141,8 +141,13 @@ static int drive_command(unsigned char *cmd, void *buf, size_t len)
    {
       CHECK(((uintptr_t)buf & 4095) == 0);
       if (buf == direct_buffer) saw_direct = 1;
-      CHECK(len == 2352);
-      memset(dst, cmd[5], len);
+      {
+         const unsigned first = (cmd[3] * 60 + cmd[4]) * 75 + cmd[5];
+         const unsigned end   = (cmd[6] * 60 + cmd[7]) * 75 + cmd[8];
+         CHECK(end > first && end - first <= 27 && len == (end - first) * 2352);
+         for (i = 0; i < len; i++)
+            dst[i] = (unsigned char)((first + i / 2352) % 75);
+      }
       return 0;
    }
    if (cmd[0] == 0x55)
@@ -313,8 +318,14 @@ static int drive_fclose(FILE *file)
 
 static size_t staging_limit, staging_max;
 static unsigned staging_allocations;
+/* What the drive is asked for one by one is checked without the memory of
+ * what has been read of a disc, which there may be no room for; test_cache()
+ * has it. */
+static bool cache_room;
 static void *tracked_alloc(size_t align, size_t bytes)
 {
+   if (bytes >= (size_t)1 << 24)
+      return cache_room ? memalign_alloc(align, bytes) : NULL;
    staging_allocations++;
    if (bytes > staging_max) staging_max = bytes;
    if (staging_limit && bytes > staging_limit) return NULL;
@@ -646,6 +657,114 @@ static void test_linux_probe(void)
 }
 #endif
 
+/* Several files on a drive know together what has been read of its disc */
+static void test_cache(unsigned char *buf)
+{
+   libretro_vfs_implementation_file *a, *b;
+   unsigned before, dvd, toc, i;
+   sector_size = 2048;
+   cache_room  = true;
+   for (dvd = 0; dvd < 2; dvd++)
+   {
+      const char *path     = dvd ? "cdrom://" IMAGE_PATH : BIN_A;
+      const unsigned slot  = dvd ? 32 * 2048 : 27 * 2352;
+      const unsigned bytes = 5000;
+      toc = toc_reads;
+      a   = retro_vfs_file_open_impl(path, RETRO_VFS_FILE_ACCESS_READ, 0);
+      CHECK(dvd || toc_reads - toc > 1);
+      toc = toc_reads;
+      b   = retro_vfs_file_open_impl(path, RETRO_VFS_FILE_ACCESS_READ, 0);
+      CHECK(dvd || toc_reads - toc == 1);
+      CHECK(a && b && a->cdrom->cache && a->cdrom->cache == b->cdrom->cache);
+      if (!a || !b)
+         return;
+      CHECK(retro_vfs_file_size_impl(a) == retro_vfs_file_size_impl(b));
+
+      /* one command for all that is asked of a block, by either, and none
+       * for what is there: a block's end and the next one's begin are two */
+      before = calls;
+      for (i = 0; i + bytes <= slot; i += bytes)
+      {
+         unsigned j;
+         CHECK(retro_vfs_file_seek_impl((i / bytes) & 1 ? a : b, i,
+                  RETRO_VFS_SEEK_POSITION_START) == 0);
+         CHECK(retro_vfs_file_read_impl((i / bytes) & 1 ? a : b, buf + 1, bytes)
+               == bytes);
+         for (j = 0; j < bytes; j++)
+            CHECK(buf[j + 1] == (unsigned char)(dvd ? i + j : (i + j) / 2352));
+      }
+      CHECK(calls == before + 1);
+      CHECK(retro_vfs_file_seek_impl(a, slot - 100,
+               RETRO_VFS_SEEK_POSITION_START) == 0);
+      CHECK(retro_vfs_file_read_impl(a, buf, 200) == 200);
+      CHECK(calls == before + 2);
+      for (i = 0; i < 200; i++)
+         CHECK(buf[i] == (unsigned char)(dvd ? slot - 100 + i
+                  : (slot - 100 + i) / 2352));
+
+      /* a whole block goes to where it is wanted */
+      CHECK(retro_vfs_file_seek_impl(b, 3 * (int64_t)slot,
+               RETRO_VFS_SEEK_POSITION_START) == 0);
+      before = calls; direct_buffer = buf; saw_direct = 0;
+      CHECK(retro_vfs_file_read_impl(b, buf, slot) == slot);
+      CHECK(calls == before + 1 && saw_direct);
+      for (i = 0; i < slot; i++)
+         CHECK(buf[i] == (unsigned char)(dvd ? i : (81 + i / 2352) % 75));
+
+      /* what can not be read by the block is tried by itself */
+      CHECK(retro_vfs_file_seek_impl(a, 5 * (int64_t)slot,
+               RETRO_VFS_SEEK_POSITION_START) == 0);
+      before = calls; fail_at = (int)calls + 1;
+      CHECK(retro_vfs_file_read_impl(a, buf, 100) == 100);
+      CHECK(calls == before + 2 && !a->cdrom->media_changed);
+      fail_at = 0;
+
+      /* the last block is not whole */
+      CHECK(retro_vfs_file_seek_impl(a, -10, RETRO_VFS_SEEK_POSITION_END) == 0);
+      CHECK(retro_vfs_file_read_impl(a, buf, 100) == 10);
+
+      /* another disc: one of them is told, and none reads what was there */
+      error_key = 6; error_asc = 0x28;
+      CHECK(retro_vfs_file_seek_impl(a, 7 * (int64_t)slot,
+               RETRO_VFS_SEEK_POSITION_START) == 0);
+      before = calls; fail_at = (int)calls + 1;
+      CHECK(retro_vfs_file_read_impl(a, buf, 100) == -1);
+      CHECK(calls == before + 1 && a->cdrom->media_changed);
+      fail_at = 0;
+      CHECK(retro_vfs_file_seek_impl(b, 0, RETRO_VFS_SEEK_POSITION_START) == 0);
+      CHECK(retro_vfs_file_read_impl(b, buf, 100) == -1);
+      CHECK(calls == before + 1 && b->cdrom->media_changed);
+      error_key = 5; error_asc = 0;
+      CHECK(retro_vfs_file_close_impl(a) == 0);
+
+      /* one opened now is on its own, until nothing is left of the old */
+      a = retro_vfs_file_open_impl(path, RETRO_VFS_FILE_ACCESS_READ, 0);
+      CHECK(a && !a->cdrom->cache);
+      if (a)
+      {
+         CHECK(retro_vfs_file_read_impl(a, buf, 100) == 100);
+         CHECK(retro_vfs_file_close_impl(a) == 0);
+      }
+      CHECK(retro_vfs_file_close_impl(b) == 0);
+
+      /* and so when it is a query that is told */
+      a = retro_vfs_file_open_impl(path, RETRO_VFS_FILE_ACCESS_READ, 0);
+      b = retro_vfs_file_open_impl(DEVICE_A, RETRO_VFS_FILE_ACCESS_READ, 0);
+      CHECK(a && b && a->cdrom->cache);
+      if (a && b)
+      {
+         CHECK(retro_vfs_file_read_impl(a, buf, 100) == 100);
+         error_key = 6; error_asc = 0x28; fail_at = (int)calls + 1;
+         CHECK(!cdrom_is_media_inserted(b));
+         error_key = 5; error_asc = 0; fail_at = 0;
+         CHECK(retro_vfs_file_read_impl(a, buf, 100) == -1);
+         CHECK(retro_vfs_file_close_impl(a) == 0);
+         CHECK(retro_vfs_file_close_impl(b) == 0);
+      }
+   }
+   cache_room = false;
+}
+
 int main(void)
 {
    libretro_vfs_implementation_file stream;
@@ -879,6 +998,7 @@ int main(void)
    test_content_path();
    test_css_transport();
    test_media_change(buf);
+   test_cache(buf);
 #if defined(_WIN32)
    test_enumeration();
 #endif

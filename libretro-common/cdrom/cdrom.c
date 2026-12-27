@@ -37,6 +37,7 @@
 #include <retro_endianness.h>
 #include <retro_miscellaneous.h>
 #include <vfs/vfs_implementation.h>
+#include <vfs/vfs_implementation_cdrom.h>
 #include <vfs/vfs_implementation_file.h>
 #include <retro_dirent.h>
 #include <string/stdstring.h>
@@ -781,14 +782,14 @@ void cdrom_macos_close(void *plugin, void *mmc, int fd)
 
 /* Preserve bound geometry until close, but never reuse it after an observed
  * medium change/removal or device reset. Probes without geometry may retry.
- * This is local to the handle, not a cross-handle media generation. */
+ * A drive tells it once, to whoever asks next: what is kept of the disc for
+ * the drive's other handles is given up too. */
 static bool cdrom_observe_media_change(libretro_vfs_implementation_file *stream,
       const unsigned char *sense)
 {
    unsigned key, asc;
    unsigned response = sense[0] & 0x7f;
-   if (!stream || !stream->cdrom || (!stream->cdrom->logical_blocks
-            && (!stream->cdrom->toc || !stream->cdrom->toc->num_tracks)))
+   if (!stream || !stream->cdrom)
       return false;
    if ((response == 0x70 || response == 0x71) && sense[7] >= 5)
    {
@@ -804,6 +805,10 @@ static bool cdrom_observe_media_change(libretro_vfs_implementation_file *stream,
       return false;
    if (!((key == 6 && (asc == 0x28 || asc == 0x29))
             || (key == 2 && asc == 0x3a)))
+      return false;
+   retro_vfs_cdrom_disc_changed(stream->cdrom->drive);
+   if (!stream->cdrom->logical_blocks
+         && (!stream->cdrom->toc || !stream->cdrom->toc->num_tracks))
       return false;
    stream->cdrom->media_changed = true;
    stream->cdrom->last_frame_valid = false;
@@ -1736,7 +1741,8 @@ static int cdrom_transfer_blocks(libretro_vfs_implementation_file *stream,
    int rv;
    if (!stream || !s)
       return 1;
-   if (stream->cdrom && stream->cdrom->media_changed && cdb[0] == 0x28)
+   if (stream->cdrom && stream->cdrom->media_changed
+         && (cdb[0] == 0x28 || cdb[0] == 0xB9))
       return 1;
 #if defined(__linux__) && !defined(ANDROID)
    if (!stream->fp)
@@ -2096,6 +2102,25 @@ int cdrom_read_blocks(libretro_vfs_implementation_file *stream,
    if (bounce)
       memalign_free(bounce);
    return rv;
+}
+
+int cdrom_read_frames(libretro_vfs_implementation_file *stream,
+      unsigned lba, unsigned count, void *s)
+{
+   /* MMC Command: READ CD MSF */
+   unsigned char cdb[] = {0xB9, 0, 0, 0, 0, 0, 0, 0, 0, 0xF8, 0, 0};
+   if (!stream || !s || !count || count > CDROM_FRAMES_MAX
+         || lba >= 256 * 60 * 75 - count)
+      return 1;
+   cdrom_lba_to_msf(lba, &cdb[3], &cdb[4], &cdb[5]);
+#ifdef __APPLE__
+   return cdrom_read(stream, NULL, cdb[3], cdb[4], cdb[5], s,
+         (size_t)count * 2352, 0);
+#else
+   cdrom_lba_to_msf(lba + count, &cdb[6], &cdb[7], &cdb[8]);
+   return cdrom_transfer_blocks(stream, s, (size_t)count * 2352,
+         cdb, sizeof(cdb));
+#endif
 }
 
 int cdrom_read(libretro_vfs_implementation_file *stream,

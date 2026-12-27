@@ -39,6 +39,10 @@ void retro_vfs_file_open_cdrom(
       libretro_vfs_implementation_file *stream,
       const char *path, unsigned mode, unsigned hints);
 
+/* A drive has said that its disc has been changed or taken out: what is kept of
+ * it is not used any more, and the files open on it can not be read. */
+void retro_vfs_cdrom_disc_changed(char drive);
+
 int retro_vfs_file_close_cdrom(libretro_vfs_implementation_file *stream);
 
 int64_t retro_vfs_file_tell_cdrom(libretro_vfs_implementation_file *stream);

@@ -48,6 +48,8 @@ typedef struct
    int64_t byte_pos;
    uint64_t disc_bytes; /* cooked 2048-byte image; zero for CD paths */
    struct cdrom_toc *toc;
+   struct cdrom_cache *cache; /* the drive's, shared by its handles; or NULL */
+   struct cdrom_ahead *ahead; /* what reads an audio track before it is played */
    char *cue_buf;
    size_t cue_len;
    unsigned cur_lba;

@@ -85,6 +85,14 @@ int cdrom_get_inquiry(libretro_vfs_implementation_file *stream, char *s, size_t 
  * partly filled and must be discarded; VFS leaves the position unchanged. */
 int cdrom_read(libretro_vfs_implementation_file *stream, cdrom_group_timeouts_t *timeouts, unsigned char min, unsigned char sec, unsigned char frame, void *s, size_t len, size_t skip);
 
+/* Reads count raw 2352-byte sectors from absolute MSF frame lba (device LBA
+ * + 150), CDROM_FRAMES_MAX at most, by one command; s should be aligned to
+ * 4096. All of them have to be of one track. Returns 0 only for all of it:
+ * there are no retries here, cdrom_read() is what tries again. */
+#define CDROM_FRAMES_MAX 27
+int cdrom_read_frames(libretro_vfs_implementation_file *stream,
+      unsigned lba, unsigned count, void *s);
+
 /* Cooked optical-disc access (DVD uses 2048-byte logical blocks).
  * Supported transports: Linux SG_IO and Windows SCSI pass-through.
  * Capacity is a block count, including the last LBA.  Returns 0 on
