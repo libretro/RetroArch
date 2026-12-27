@@ -520,15 +520,15 @@ static int pl_thumb_match_cache_token(pl_thumb_match_t *m)
    {
       unsigned k = (unsigned)m->member - 1;
       /* Into the table as read: the record takes them as they are */
-      if (!(m->pending.item[k] = gfx_thumbnail_results_keep(m->results, k, str)))
+      if (!(m->pending.item[k] = gfx_thumbnail_results_keep_len(m->results, k, str, _len)))
          return 0;
       m->item_keys |= (uint8_t)(1 << k);
       if (m->item_keys == 0xF && m->item_rec == PL_THUMB_MATCH_NONE)
          m->item_rec = gfx_thumbnail_results_add_kept(m->results, m->pending.item);
    }
    else if (m->member >= 5 && m->item_rec != PL_THUMB_MATCH_NONE)
-      gfx_thumbnail_results_set(m->results, m->item_rec,
-            (unsigned)m->member - 5, str);
+      gfx_thumbnail_results_set_len(m->results, m->item_rec,
+            (unsigned)m->member - 5, str, _len);
    return 0;
 }
 

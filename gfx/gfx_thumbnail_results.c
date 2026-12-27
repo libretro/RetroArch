@@ -54,6 +54,7 @@ struct gfx_thumbnail_results
    gfx_thumbnail_match_sort_t sort;
    size_t count;
    size_t capacity;
+   bool inline_notes;
    bool sorted;
    bool sorting; /* Includes the ordered scan before scratch is needed. */
 };
@@ -208,16 +209,17 @@ bool gfx_thumbnail_name_allowed(const char *name, bool allow_non_png)
    return false;
 }
 
+/* Only callers without a known length need to scan the string. */
 static const char *gfx_thumb_results_intern(gfx_thumbnail_results_t *t,
-      const char *s)
+      const char *s, size_t len)
 {
-   size_t _len                  = strlen(s) + 1;
    gfx_thumb_results_block_t *b = t->blocks;
-
-   if (!b || b->size - b->used < _len)
+   size_t bytes = (len == (size_t)-1 ? strlen(s) : len) + 1;
+   char *out;
+   if (!b || b->size - b->used < bytes)
    {
-      size_t size = (_len > GFX_THUMB_RESULTS_BLOCK)
-         ? _len : GFX_THUMB_RESULTS_BLOCK;
+      size_t size = (bytes > GFX_THUMB_RESULTS_BLOCK)
+         ? bytes : GFX_THUMB_RESULTS_BLOCK;
       if (!(b = (gfx_thumb_results_block_t*)malloc(sizeof(*b))))
          return NULL;
       if (!(b->data = (char*)malloc(size)))
@@ -230,17 +232,18 @@ static const char *gfx_thumb_results_intern(gfx_thumbnail_results_t *t,
       b->next   = t->blocks;
       t->blocks = b;
    }
-   memcpy(b->data + b->used, s, _len);
-   b->used += _len;
-   return b->data + b->used - _len;
+   out = b->data + b->used;
+   memcpy(out, s, bytes);
+   b->used += bytes;
+   return out;
 }
 
 static const char *gfx_thumb_results_reuse(gfx_thumbnail_results_t *t,
-      const char *s, const char *prev)
+      const char *s, const char *prev, size_t len)
 {
    if (prev && string_is_equal(prev, s))
       return prev;
-   return gfx_thumb_results_intern(t, s);
+   return gfx_thumb_results_intern(t, s, len);
 }
 
 /* Content path, label and system; the crc32 (key[2]) is not compared. */
@@ -267,20 +270,65 @@ gfx_thumbnail_results_t *gfx_thumbnail_results_new(void)
    return (gfx_thumbnail_results_t*)calloc(1, sizeof(gfx_thumbnail_results_t));
 }
 
+/* Notes often hold only one override. Keep their first few records and
+ * strings in the same allocation, growing into normal blocks as needed. */
+typedef struct gfx_thumb_notes
+{
+   gfx_thumbnail_results_t table;
+   gfx_thumb_results_block_t block;
+   gfx_thumb_result_t records[8];
+   char data[1024];
+} gfx_thumb_notes_t;
+
+static gfx_thumbnail_results_t *gfx_thumb_notes_new(void)
+{
+   gfx_thumb_notes_t *notes = (gfx_thumb_notes_t*)malloc(sizeof(*notes));
+   if (!notes)
+      return NULL;
+   memset(&notes->table, 0, sizeof(notes->table));
+   notes->block.next = NULL;
+   notes->block.data = notes->data;
+   notes->block.used = 0;
+   notes->block.size = sizeof(notes->data);
+   notes->table.inline_notes = true;
+   notes->table.blocks = &notes->block;
+   notes->table.recs = notes->records;
+   notes->table.capacity = sizeof(notes->records) / sizeof(*notes->records);
+   return &notes->table;
+}
+
 void gfx_thumbnail_results_free(gfx_thumbnail_results_t *t)
 {
    gfx_thumb_results_block_t *b;
    if (!t)
       return;
-   while ((b = t->blocks))
+   while ((b = t->blocks) && (!t->inline_notes || b != &((gfx_thumb_notes_t*)t)->block))
    {
       t->blocks = b->next;
       free(b->data);
       free(b);
    }
-   free(t->recs);
+   if (!t->inline_notes || t->recs != ((gfx_thumb_notes_t*)t)->records)
+      free(t->recs);
    free(t->scratch);
    free(t);
+}
+
+static bool gfx_thumb_results_grow(gfx_thumbnail_results_t *t)
+{
+   bool promote = t->inline_notes && t->recs == ((gfx_thumb_notes_t*)t)->records;
+   size_t cap = t->capacity < 64 ? 64 : t->capacity * 2;
+   gfx_thumb_result_t *recs;
+   if (cap <= t->capacity || cap > (size_t)-1 / sizeof(*recs))
+      return false;
+   recs = (gfx_thumb_result_t*)realloc(promote ? NULL : t->recs, cap * sizeof(*recs));
+   if (!recs)
+      return false;
+   if (promote)
+      memcpy(recs, t->recs, t->count * sizeof(*recs));
+   t->recs     = recs;
+   t->capacity = cap;
+   return true;
 }
 
 size_t gfx_thumbnail_results_add(gfx_thumbnail_results_t *t,
@@ -294,24 +342,16 @@ size_t gfx_thumbnail_results_add(gfx_thumbnail_results_t *t,
    if (     !t || t->sorted || t->sorting
          || !content_path || !label || !system)
       return (size_t)-1;
-   if (t->count == t->capacity)
-   {
-      size_t cap               = t->capacity ? t->capacity * 2 : 64;
-      gfx_thumb_result_t *recs = (gfx_thumb_result_t*)
-         realloc(t->recs, cap * sizeof(*recs));
-      if (!recs)
-         return (size_t)-1;
-      t->recs     = recs;
-      t->capacity = cap;
-   }
+   if (t->count == t->capacity && !gfx_thumb_results_grow(t))
+      return (size_t)-1;
    rec  = &t->recs[t->count];
    prev = t->count ? rec - 1 : NULL;
-   if (     !(rec->key[0] = gfx_thumb_results_intern(t, content_path))
-         || !(rec->key[1] = gfx_thumb_results_intern(t, label))
+   if (     !(rec->key[0] = gfx_thumb_results_intern(t, content_path, (size_t)-1))
+         || !(rec->key[1] = gfx_thumb_results_intern(t, label, (size_t)-1))
          || !(rec->key[2] = gfx_thumb_results_reuse(t, crc32 ? crc32 : "",
-               prev ? prev->key[2] : NULL))
+               prev ? prev->key[2] : NULL, (size_t)-1))
          || !(rec->key[3] = gfx_thumb_results_reuse(t, system,
-               prev ? prev->key[3] : NULL)))
+               prev ? prev->key[3] : NULL, (size_t)-1)))
       return (size_t)-1;
    for (i = 0; i < GFX_THUMBNAIL_RESULT_TYPES; i++)
       rec->names[i] = NULL;
@@ -321,14 +361,20 @@ size_t gfx_thumbnail_results_add(gfx_thumbnail_results_t *t,
 const char *gfx_thumbnail_results_keep(gfx_thumbnail_results_t *t,
       unsigned key, const char *s)
 {
+   return gfx_thumbnail_results_keep_len(t, key, s, (size_t)-1);
+}
+
+const char *gfx_thumbnail_results_keep_len(gfx_thumbnail_results_t *t,
+      unsigned key, const char *s, size_t len)
+{
    const gfx_thumb_result_t *prev;
    if (!t || t->sorted || t->sorting || key >= 4 || !s)
       return NULL;
    prev = t->count ? &t->recs[t->count - 1] : NULL;
    /* A crc32 or system is mostly the last record's */
    if (key >= 2)
-      return gfx_thumb_results_reuse(t, s, prev ? prev->key[key] : NULL);
-   return gfx_thumb_results_intern(t, s);
+      return gfx_thumb_results_reuse(t, s, prev ? prev->key[key] : NULL, len);
+   return gfx_thumb_results_intern(t, s, len);
 }
 
 size_t gfx_thumbnail_results_add_kept(gfx_thumbnail_results_t *t,
@@ -340,16 +386,8 @@ size_t gfx_thumbnail_results_add_kept(gfx_thumbnail_results_t *t,
    if (     !t || t->sorted || t->sorting
          || !key[0] || !key[1] || !key[2] || !key[3])
       return (size_t)-1;
-   if (t->count == t->capacity)
-   {
-      size_t cap               = t->capacity ? t->capacity * 2 : 64;
-      gfx_thumb_result_t *recs = (gfx_thumb_result_t*)
-         realloc(t->recs, cap * sizeof(*recs));
-      if (!recs)
-         return (size_t)-1;
-      t->recs     = recs;
-      t->capacity = cap;
-   }
+   if (t->count == t->capacity && !gfx_thumb_results_grow(t))
+      return (size_t)-1;
    rec = &t->recs[t->count];
    for (i = 0; i < 4; i++)
       rec->key[i] = key[i];
@@ -360,6 +398,12 @@ size_t gfx_thumbnail_results_add_kept(gfx_thumbnail_results_t *t,
 
 bool gfx_thumbnail_results_set(gfx_thumbnail_results_t *t, size_t rec,
       unsigned type, const char *name)
+{
+   return gfx_thumbnail_results_set_len(t, rec, type, name, (size_t)-1);
+}
+
+bool gfx_thumbnail_results_set_len(gfx_thumbnail_results_t *t, size_t rec,
+      unsigned type, const char *name, size_t len)
 {
    const char **names;
    unsigned i;
@@ -375,7 +419,7 @@ bool gfx_thumbnail_results_set(gfx_thumbnail_results_t *t, size_t rec,
          names[type] = names[i];
          return true;
       }
-   return (names[type] = gfx_thumb_results_intern(t, name)) != NULL;
+   return (names[type] = gfx_thumb_results_intern(t, name, len)) != NULL;
 }
 
 bool gfx_thumbnail_results_sort_step(gfx_thumbnail_results_t *t)
@@ -795,7 +839,7 @@ bool gfx_thumbnail_results_note_types(const char *playlist_path,
    if (     !slot || !content_path || !label || !system || !name
          || !types || types >> GFX_THUMBNAIL_RESULT_TYPES)
       return false;
-   if (!slot->notes && !(slot->notes = gfx_thumbnail_results_new()))
+   if (!slot->notes && !(slot->notes = gfx_thumb_notes_new()))
       return false;
    n      = slot->notes;
    if (n->sorting)
@@ -819,7 +863,7 @@ bool gfx_thumbnail_results_note_types(const char *playlist_path,
    else if ((rec = gfx_thumbnail_results_add(n, content_path, label,
          "", system)) == (size_t)-1)
       return false;
-   if (!stored && !(stored = gfx_thumb_results_intern(n, name)))
+   if (!stored && !(stored = gfx_thumb_results_intern(n, name, (size_t)-1)))
       return false;
    for (type = 0; type < GFX_THUMBNAIL_RESULT_TYPES; type++)
       if (types & (1u << type))

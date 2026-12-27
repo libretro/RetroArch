@@ -371,6 +371,36 @@ static gfx_thumbnail_results_t *stepped_table(size_t n)
    return t;
 }
 
+static void lane_inline_notes(void)
+{
+   gfx_thumbnail_results_t *t = gfx_thumb_notes_new();
+   char large[2048];
+   const char *path;
+   unsigned i;
+   CHECK(t != NULL, "allocate compact notes");
+   if (!t)
+      return;
+   for (i = 0; i < 8; i++)
+      CHECK(gfx_thumbnail_results_add(t, "Game.zip", "Game", "", "Sys") == i,
+            "fill inline notes");
+   path = t->recs[0].key[0];
+   memset(large, 'x', sizeof(large) - 1);
+   large[sizeof(large) - 1] = '\0';
+   oom_hits = 0;
+   oom_size = GFX_THUMB_RESULTS_BLOCK;
+   CHECK(!gfx_thumbnail_results_set(t, 0, 0, large) && oom_hits == 1,
+         "failed string growth leaves inline notes in place");
+   oom_size = 0;
+   CHECK(gfx_thumbnail_results_set(t, 0, 0, large), "retry string growth");
+   for (; i < 65; i++)
+      CHECK(gfx_thumbnail_results_add(t, "Other.zip", "Other", "", "Sys") == i,
+            "grow past inline and heap records");
+   CHECK(t->recs[0].key[0] == path && string_is_equal(path, "Game.zip")
+         && string_is_equal(t->recs[0].names[0], large),
+         "inline and spilled strings survive record growth");
+   gfx_thumbnail_results_free(t);
+}
+
 static void lane_lazy_results_sort(void)
 {
    unsigned pass;
@@ -4842,6 +4872,7 @@ int main(void)
    lane_query_cut();
    lane_query_slots();
    lane_lazy_index();
+   lane_inline_notes();
    lane_lazy_results_sort();
    lane_query_growth();
    lane_history_system();
