@@ -1425,6 +1425,7 @@ static void gfx_widgets_layout(
 
    /* Recorded here rather than at the call sites, so context reset
     * and the in-place rebuild cannot disagree on what is loaded. */
+   p_dispwidget->status_preview_width = 0;
    p_dispwidget->status_text_width = 0;
    memset(p_dispwidget->queue_preview, 0, sizeof(p_dispwidget->queue_preview));
    memset(p_dispwidget->indicator_labels, 0, sizeof(p_dispwidget->indicator_labels));
@@ -2295,6 +2296,7 @@ bool gfx_widgets_visible(void *data)
    if (notifications_hidden)
       return false;
    if (video_info->widget_volume_preview || video_info->widget_core_message_placing
+         || video_info->widget_status_placing || video_info->widget_stats_placing
          || video_info->widget_tracker_preview
          || video_info->widget_unlock_preview
          || video_info->widget_shot_placing
@@ -2404,6 +2406,7 @@ static void gfx_widgets_frame_state(void *data)
    bool core_status_msg_show        = video_info->core_status_msg_show;
    bool time_show                   = video_info->time_show;
    bool onscreen_panels             = fps_show || framecount_show || memory_show || core_status_msg_show || time_show;
+   int indicator_y                  = 0;
    void *userdata                   = video_info->userdata;
    unsigned output_dims             = video_info->dims;
    unsigned layout_dims             = gfx_widgets_layout_dims(output_dims,
@@ -2580,15 +2583,45 @@ static void gfx_widgets_frame_state(void *data)
 #endif
 
    /* On-Screen Panels (FPS, framecount, memory, core status message, time) */
-   if (onscreen_panels)
+   if (video_info->widget_stats_placing)
+   {
+      static const struct { const char *text; size_t len; } lines[] = {
+         { "Video: 1920 x 1080", sizeof("Video: 1920 x 1080") - 1 },
+         { "FPS: 60.00", sizeof("FPS: 60.00") - 1 },
+         { "Audio: 48000 Hz", sizeof("Audio: 48000 Hz") - 1 }
+      };
+      unsigned i, anchor = video_info->widget_stats_position;
+      unsigned rgb = video_info->widget_stats_color;
+      int x = anchor == 2 ? video_width / 2 : anchor == 3 ? video_width - 4 : 4;
+      int y = VIDEO_SCALE_H(layout_dims) / 8;
+      for (i = 0; i < ARRAY_SIZE(lines); i++)
+      {
+         y += p_dispwidget->gfx_widget_fonts.regular.line_height;
+         gfx_widgets_draw_text_len(&p_dispwidget->gfx_widget_fonts.regular,
+               lines[i].text, lines[i].len, x, y, video_info->dims,
+               (rgb << 8) | 255, anchor == 2 ? TEXT_ALIGN_CENTER :
+               anchor == 3 ? TEXT_ALIGN_RIGHT : TEXT_ALIGN_LEFT, true);
+      }
+   }
+   else if (onscreen_panels || video_info->widget_status_placing)
    {
       const char *txt;
       size_t      txt_len;
       int         txt_width;
       int         total_width;
       int         status_txt_x;
+      int         left, top;
+      int         anchor = video_info->widget_status_position;
+      int         room_y = (int)VIDEO_SCALE_H(layout_dims) - p_dispwidget->simple_widget_height;
+      bool        preview = video_info->widget_status_placing;
 
-      if (*p_dispwidget->gfx_widgets_status_text == '\0')
+      if (preview)
+      {
+         static const char sample[] = "FPS: 60.00 | MEM: 128 MB";
+         txt = sample;
+         txt_len = sizeof(sample) - 1;
+      }
+      else if (!*p_dispwidget->gfx_widgets_status_text)
       {
          /* Rare fallback when no panel content is set this frame. */
          txt     = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE);
@@ -2603,21 +2636,32 @@ static void gfx_widgets_frame_state(void *data)
          txt_len = p_dispwidget->gfx_widgets_status_text_len;
       }
 
-      txt_width = p_dispwidget->status_text_width;
+      txt_width = preview ? p_dispwidget->status_preview_width : p_dispwidget->status_text_width;
       if (txt_width <= 0)
       {
          txt_width = font_driver_get_message_width(
                p_dispwidget->gfx_widget_fonts.regular.font,
                txt, txt_len, 1.0f);
          /* The translated fallback may change independently. */
-         if (txt == p_dispwidget->gfx_widgets_status_text)
+         if (preview)
+            p_dispwidget->status_preview_width = txt_width;
+         else if (txt == p_dispwidget->gfx_widgets_status_text)
             p_dispwidget->status_text_width = txt_width;
       }
       total_width  = txt_width
          + p_dispwidget->simple_widget_padding * 2;
 
-      status_txt_x = top_right_x_advance
-         - p_dispwidget->simple_widget_padding - txt_width;
+      left = top_right_x_advance - total_width;
+      if (anchor == 1 || anchor == 4 || anchor == 6)
+         left = 0;
+      else if (anchor == 2 || anchor == 7)
+         left /= 2;
+      top = anchor >= 6 ? room_y : anchor >= 4 ? room_y / 2 : 0;
+      if (preview && !top)
+         top = VIDEO_SCALE_H(layout_dims) / 8;
+      if (!top && left + total_width >= top_right_x_advance)
+         indicator_y = p_dispwidget->simple_widget_height;
+      status_txt_x = left + p_dispwidget->simple_widget_padding;
       /* Ensure that left hand side of text does
        * not bleed off the edge of the screen */
       if (status_txt_x < 0)
@@ -2629,8 +2673,7 @@ static void gfx_widgets_frame_state(void *data)
             p_disp,
             userdata,
             video_info->dims,
-            top_right_x_advance - total_width,
-            0,
+            left, top,
             VIDEO_SCALE_PACK(total_width, p_dispwidget->simple_widget_height),
             video_info->dims,
             p_dispwidget->backdrop_orig,
@@ -2640,9 +2683,10 @@ static void gfx_widgets_frame_state(void *data)
       gfx_widgets_draw_text_len(&p_dispwidget->gfx_widget_fonts.regular,
             txt, txt_len,
             status_txt_x,
-            p_dispwidget->simple_widget_height / 2.0f
+            top + p_dispwidget->simple_widget_height / 2.0f
             + p_dispwidget->gfx_widget_fonts.regular.line_centre_offset,
-            video_info->dims, TEXT_COLOR_INFO, TEXT_ALIGN_LEFT, true);
+            video_info->dims, (video_info->widget_status_color << 8) | 255,
+            TEXT_ALIGN_LEFT, true);
    }
 
    /* Indicators */
@@ -2654,7 +2698,7 @@ static void gfx_widgets_frame_state(void *data)
             userdata,
             video_info->dims,
             MENU_WIDGETS_ICON_PAUSED,
-            (onscreen_panels ? p_dispwidget->simple_widget_height : 0),
+            indicator_y,
             top_right_x_advance,
             MSG_PAUSED);
 
@@ -2666,7 +2710,7 @@ static void gfx_widgets_frame_state(void *data)
             userdata,
             video_info->dims,
             MENU_WIDGETS_ICON_FAST_FORWARD,
-            (onscreen_panels ? p_dispwidget->simple_widget_height : 0),
+            indicator_y,
             top_right_x_advance,
             MSG_FAST_FORWARD);
 
@@ -2678,7 +2722,7 @@ static void gfx_widgets_frame_state(void *data)
             userdata,
             video_info->dims,
             MENU_WIDGETS_ICON_REWIND,
-            (onscreen_panels ? p_dispwidget->simple_widget_height : 0),
+            indicator_y,
             top_right_x_advance,
             MSG_REWINDING);
 
@@ -2691,7 +2735,7 @@ static void gfx_widgets_frame_state(void *data)
             userdata,
             video_info->dims,
             MENU_WIDGETS_ICON_SLOW_MOTION,
-            (onscreen_panels ? p_dispwidget->simple_widget_height : 0),
+            indicator_y,
             top_right_x_advance,
             MSG_SLOW_MOTION);
       (void)top_right_x_advance;

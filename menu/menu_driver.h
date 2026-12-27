@@ -1647,6 +1647,8 @@ int menu_unlock_placement_open(const char *, const char *, unsigned, size_t, siz
 int menu_shot_placement_open(const char *, const char *, unsigned, size_t, size_t);
 int menu_load_placement_open(const char *, const char *, unsigned, size_t, size_t);
 int menu_notification_placement_open(const char *, const char *, unsigned, size_t, size_t);
+int menu_status_placement_open(const char *, const char *, unsigned, size_t, size_t);
+int menu_stats_placement_open(const char *, const char *, unsigned, size_t, size_t);
 int menu_core_message_placement_open(const char *, const char *, unsigned, size_t, size_t);
 int menu_widget_placement_open(const char *, const char *, unsigned, size_t, size_t);
 #endif

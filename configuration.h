@@ -354,6 +354,10 @@ typedef struct settings
       unsigned widget_load_title_color;
       unsigned widget_load_system_color;
       unsigned widget_notification_color;
+      unsigned widget_status_position;
+      unsigned widget_status_color;
+      unsigned widget_stats_position;
+      unsigned widget_stats_color;
       unsigned widget_core_message_position;
       unsigned widget_core_message_color;
       unsigned widget_volume_position;

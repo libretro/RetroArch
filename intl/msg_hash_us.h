@@ -30064,6 +30064,14 @@ MSG_HASH(
    "Edit Notification Stack"
    )
 MSG_HASH(
+   MSG_EDIT_STATUS_WIDGET,
+   "Edit Framerate / Memory Bar"
+   )
+MSG_HASH(
+   MSG_EDIT_STATS_WIDGET,
+   "Edit Statistics"
+   )
+MSG_HASH(
    MSG_EDIT_CORE_MESSAGE,
    "Edit Core Message"
    )

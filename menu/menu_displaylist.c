@@ -12160,6 +12160,12 @@ static bool picker_row(menu_rows_t *list, enum msg_hash_enums id)
       case MSG_EDIT_NOTIFICATION_STACK:
          cbs->action_ok = menu_notification_placement_open;
          return true;
+      case MSG_EDIT_STATUS_WIDGET:
+         cbs->action_ok = menu_status_placement_open;
+         return true;
+      case MSG_EDIT_STATS_WIDGET:
+         cbs->action_ok = menu_stats_placement_open;
+         return true;
       case MSG_EDIT_CORE_MESSAGE:
          cbs->action_ok = menu_core_message_placement_open;
          return true;
@@ -17236,6 +17242,16 @@ unsigned menu_displaylist_build_list(
 
             count += menu_displaylist_parse_selective_list(list, settings,
                   build_list, ARRAY_SIZE(build_list), include_everything);
+#if defined(HAVE_GFX_WIDGETS) && defined(HAVE_OVERLAY)
+            if (!include_everything && widgets_active && menu_grid_supported()
+                  && list == MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0))
+            {
+               if (picker_row(list, MSG_EDIT_STATUS_WIDGET))
+                  count++;
+               if (video_font_enable && picker_row(list, MSG_EDIT_STATS_WIDGET))
+                  count++;
+            }
+#endif
          }
          break;
       case DISPLAYLIST_CONFIGURATIONS_LIST:

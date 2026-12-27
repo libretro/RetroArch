@@ -11853,6 +11853,8 @@ static void video_driver_build_info_base(video_frame_info_t *video_info)
 #ifdef HAVE_GFX_WIDGETS
    video_info->widget_volume_preview = false;
    video_info->widget_volume_placing = false;
+   video_info->widget_status_placing = false;
+   video_info->widget_stats_placing = false;
    video_info->widget_tracker_preview = false;
 #ifdef HAVE_CHEEVOS
    video_info->widget_tracker_position = settings->uints.widget_tracker_position < 6
@@ -11874,6 +11876,9 @@ static void video_driver_build_info_base(video_frame_info_t *video_info)
       unsigned anchor = settings->uints.widget_core_message_position;
       unsigned stack_pos = settings->uints.widget_notification_position;
       unsigned load_pos = settings->uints.widget_load_position;
+      unsigned status = settings->uints.widget_status_position;
+      video_info->widget_status_position = (uint8_t)(status >= 1 && status <= 8 ? status : 3);
+      video_info->widget_status_color = settings->uints.widget_status_color & 0xffffff;
       video_info->widget_load_position = (uint8_t)(load_pos >= 1 && load_pos <= 3 ? load_pos : 2);
       video_info->widget_notification_position = (uint8_t)(stack_pos >= 6 && stack_pos <= 8
             ? stack_pos : RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_LEFT);
@@ -13779,6 +13784,14 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
    video_info->osd_stat_params.x           = 0.001f;
    video_info->osd_stat_params.y           = 0.970f;
    video_info->osd_stat_params.text_align  = TEXT_ALIGN_LEFT;
+#ifdef HAVE_GFX_WIDGETS
+   if (settings->uints.widget_stats_position == 2 || settings->uints.widget_stats_position == 3)
+   {
+      bool center = settings->uints.widget_stats_position == 2;
+      video_info->osd_stat_params.x = center ? 0.5f : 0.999f;
+      video_info->osd_stat_params.text_align = center ? TEXT_ALIGN_CENTER : TEXT_ALIGN_RIGHT;
+   }
+#endif
    video_info->osd_stat_params.scale       = scale;
    video_info->osd_stat_params.x_scale     = 1.0f;
    video_info->osd_stat_params.full_screen = true;
@@ -13790,6 +13803,15 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
          (int)(settings->floats.video_msg_color_b * 255.0f),
          (int)(settings->floats.video_msg_color_g * 255.0f),
          (int)(settings->floats.video_msg_color_r * 255.0f));
+#ifdef HAVE_GFX_WIDGETS
+   /* The default follows the user's OSD text color. */
+   if (settings->uints.widget_stats_color <= 0xffffff)
+   {
+      unsigned rgb = settings->uints.widget_stats_color;
+      video_info->osd_stat_params.color = COLOR_ABGR(255, rgb & 255,
+            (rgb >> 8) & 255, rgb >> 16);
+   }
+#endif
    video_info->osd_stat_params.color_hp    = NULL;
 
    {

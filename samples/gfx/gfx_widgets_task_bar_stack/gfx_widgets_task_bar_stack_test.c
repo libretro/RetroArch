@@ -826,6 +826,7 @@ static void test_status_length(void)
    dispgfx_widget_t *widgets;
    extern unsigned borrowed_pause_draws;
    extern unsigned status_measures, pause_measures;
+   float saved_line_height;
    extern bool alternate_pause_label;
    const char label[] = "60 FPS";
    if (!widgets_up())
@@ -852,6 +853,26 @@ static void test_status_length(void)
    gfx_widgets_frame(&info);
    CHECK(pause_measures == 1, "pause label reuses width");
    CHECK(status_measures == 1, "unchanged panel reuses width");
+   info.widget_status_position = 7;
+   info.widget_status_placing = true;
+   info.fps_show = false;
+   text_record_reset();
+   gfx_widgets_frame(&info);
+   CHECK(y_of("FPS: 60.00 | MEM: 128 MB") > 540, "status sample at bottom");
+   info.widget_status_placing = false;
+   /* The recording font has no line metrics of its own. */
+   saved_line_height = widgets->gfx_widget_fonts.regular.line_height;
+   widgets->gfx_widget_fonts.regular.line_height = 24;
+   info.widget_stats_placing = true;
+   text_record_reset();
+   gfx_widgets_frame(&info);
+   CHECK(y_of("Audio: 48000 Hz") > y_of("Video: 1920 x 1080"), "statistics lines");
+   widgets->gfx_widget_fonts.regular.line_height = saved_line_height;
+   info.widget_stats_placing = false;
+   info.fps_show = true;
+   text_record_reset();
+   gfx_widgets_frame(&info);
+   CHECK(y_of(label) > 540 && status_measures == 1, "live status cache survives preview");
    gfx_widgets_update_status(widgets, "59 FPS", sizeof(label) - 1);
    gfx_widgets_frame(&info);
    CHECK(status_measures == 2, "same-length edit refreshes width");

@@ -4753,6 +4753,10 @@ static struct config_uint_setting *populate_settings_uint_into(
    SETTING_UINT("widget_load_title_color",       &settings->uints.widget_load_title_color, true, DEFAULT_WIDGET_LOAD_TITLE_COLOR, false);
    SETTING_UINT("widget_load_system_color",      &settings->uints.widget_load_system_color, true, DEFAULT_WIDGET_LOAD_SYSTEM_COLOR, false);
    SETTING_UINT("widget_notification_color",     &settings->uints.widget_notification_color, true, DEFAULT_WIDGET_NOTIFICATION_COLOR, false);
+   SETTING_UINT("widget_status_position", &settings->uints.widget_status_position, true, DEFAULT_WIDGET_STATUS_POSITION, false);
+   SETTING_UINT("widget_status_color", &settings->uints.widget_status_color, true, DEFAULT_WIDGET_STATUS_COLOR, false);
+   SETTING_UINT("widget_stats_position", &settings->uints.widget_stats_position, true, DEFAULT_WIDGET_STATS_POSITION, false);
+   SETTING_UINT("widget_stats_color", &settings->uints.widget_stats_color, true, DEFAULT_WIDGET_STATS_COLOR, false);
    SETTING_UINT("widget_core_message_color",     &settings->uints.widget_core_message_color, true, DEFAULT_WIDGET_CORE_MESSAGE_COLOR, false);
 #endif
 

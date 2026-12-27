@@ -3345,6 +3345,25 @@ static void widget_edits(void)
    CHECK(widget_panel_rgb == 0x123456);
    widget_action(MENU_ACTION_CANCEL, 0, 0, false);
    CHECK(test_settings.uints.widget_load_title_color == 0xabcdef);
+   {
+      static video_frame_info_t panel;
+      test_settings.uints.widget_status_position = 3;
+      test_settings.uints.widget_stats_position = 1;
+      menu_status_placement_open(NULL, NULL, 0, 0, 0);
+      widget_action(MENU_ACTION_RIGHT, 0, 0, false);
+      CHECK(menu_widget_placement_preview(&panel));
+      CHECK(panel.widget_status_placing && !panel.widget_notification_placing);
+      CHECK(panel.widget_status_position == 4 && !panel.fps_show && !panel.memory_show);
+      widget_action(MENU_ACTION_OK, 0, 0, false);
+      CHECK(test_settings.uints.widget_status_position == 4);
+      menu_stats_placement_open(NULL, NULL, 0, 0, 0);
+      widget_action(MENU_ACTION_LEFT, 0, 0, false);
+      CHECK(menu_widget_placement_preview(&panel));
+      CHECK(panel.widget_stats_placing && !panel.widget_shot_placing);
+      CHECK(panel.widget_stats_position == 3);
+      widget_action(MENU_ACTION_CANCEL, 0, 0, false);
+      CHECK(test_settings.uints.widget_stats_position == 1);
+   }
    test_settings.uints.widget_tracker_position = 5;
    test_settings.uints.widget_tracker_score_color = 0xabcdef;
    test_settings.uints.widget_tracker_progress_color = 0x654321;
