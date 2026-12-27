@@ -149,7 +149,35 @@ Press Start again to end a shortcut test. These previews leave the preset
 unchanged and send no input to the game. To check a core's response,
 save the preset and resume the game.
 
+### D-pads
+
+Choose **Add Control** then **D-Pad**. The Shape gallery opens with a
+classic cross selected. Choose a split cross, raised disc, fighting pad,
+rounded square, segmented disc, soft cross or glossy cross. All eight use
+a single `dpad_area` with the same directional input and diagonals.
+For a preset with four separate direction graphics, add the new control
+in an empty area first to avoid overlapping bindings.
+
+### Twin Sticks
+
+**Add Control** then **Twin Sticks** inserts both analog grips and their
+sockets together. Each grip moves independently. The red triggers above
+the sticks send L2/R2 and the inner buttons send L/R. The center button
+sends A. These five targets stay put during movement so another finger
+can press them. Remap them for your core. Undo immediately after insertion
+removes the whole set.
+
 ### Analog sticks
+
+Choose **Add Control** then **Arcade Stick** for a red ball on a fixed
+socket. Drag the ball to send left stick X/Y input. Select the ball and
+use **Appearance** to change Fill, Gloss or Illumination independently
+of the socket. Illumination starts at zero.
+
+Select a movable thumb and open **Shape** to switch between concentric
+rings, a dome, a cup, a dotted grip, a grooved rim, a notched cup or a
+ball. The binding and travel settings stay with the control.
+
 
 Choose **Add Control** and select **Left Analog Stick** or **Right Analog Stick**.
 Each stick groups a stationary ring with a movable thumb. Touch anywhere

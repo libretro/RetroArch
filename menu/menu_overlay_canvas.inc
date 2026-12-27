@@ -22,8 +22,8 @@ enum overlay_canvas_shortcut
 static const char *const canvas_shapes[] = {OVERLAY_EDITOR_SHAPES};
 #define CANVAS_SHAPE_COUNT ARRAY_SIZE(canvas_shapes)
 static const uint32_t canvas_palette[] = {OVERLAY_EDITOR_PALETTE};
-/* The shape gallery has an extra row. Other galleries share a 3x3 grid. */
-typedef char canvas_gallery_size_check[(CANVAS_SHAPE_COUNT == 12 &&
+/* Shapes use seven columns in landscape and four in portrait. Other galleries share a 3x3 grid. */
+typedef char canvas_gallery_size_check[(CANVAS_SHAPE_COUNT == 28 &&
       OVERLAY_FINISH_COUNT == 9 && OVERLAY_GRADIENT_COUNT == 9 && ARRAY_SIZE(canvas_palette) == 9) ? 1 : -1];
 
 struct canvas_sprite
@@ -1310,7 +1310,8 @@ static const enum msg_hash_enums canvas_add_controls[] = {
    MSG_OVERLAY_EDIT_ADD_KNOB, MSG_OVERLAY_EDIT_ADD_FADER_H,
    MSG_OVERLAY_EDIT_ADD_FADER_V, MSG_OVERLAY_EDIT_ADD_LED,
    MSG_OVERLAY_EDIT_ADD_SWITCH, MSG_OVERLAY_EDIT_ADD_LATCH,
-   MSG_OVERLAY_EDIT_ADD_SELECTOR,
+   MSG_OVERLAY_EDIT_ADD_SELECTOR, MSG_OVERLAY_EDIT_ADD_DPAD,
+   MSG_OVERLAY_EDIT_ADD_ARCADE_STICK, MSG_OVERLAY_EDIT_ADD_TWINS,
    MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL
 };
 
@@ -1523,7 +1524,8 @@ static unsigned overlay_canvas_gallery_layout(unsigned dims, struct canvas_panel
 {
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    int top = overlay_canvas_bar(h);
-   unsigned cols = 3;
+   unsigned cols = overlay_canvas_gallery_count(ctx) == CANVAS_SHAPE_COUNT
+         ? (w > h ? 7 : 4) : 3;
    p->count = overlay_canvas_gallery_count(ctx) / cols;
    p->row = MAX(1, MIN(w / (int)cols, (h - top) / (int)(p->count + 1)));
    p->row = MIN(p->row, MAX(84, MIN(w,h) / 5));
@@ -1537,7 +1539,7 @@ static int overlay_canvas_tile_side(const struct canvas_panel *p)
    return MAX(1, p->row * 2 / 3);
 }
 
-/* Rasterize once at display size. Bound the bank's twelve retained
+/* Rasterize once at display size. Bound the bank's retained
  * textures on very large displays and keep small previews legible. */
 static unsigned overlay_canvas_shape_resolution(unsigned dims,
       const struct canvas_context *ctx)
@@ -2539,6 +2541,9 @@ static void overlay_canvas_input(struct menu_state *menu_st,
             enum overlay_editor_control kind;
             switch (choice)
             {
+               case MSG_OVERLAY_EDIT_ADD_TWINS: kind = OVERLAY_EDITOR_TWINS; break;
+               case MSG_OVERLAY_EDIT_ADD_ARCADE_STICK: kind = OVERLAY_EDITOR_ARCADE_STICK; break;
+               case MSG_OVERLAY_EDIT_ADD_DPAD: kind = OVERLAY_EDITOR_DPAD; break;
                case MSG_OVERLAY_EDIT_ADD_STICK_LEFT: kind = OVERLAY_EDITOR_STICK_LEFT; break;
                case MSG_OVERLAY_EDIT_ADD_STICK_RIGHT: kind = OVERLAY_EDITOR_STICK_RIGHT; break;
                case MSG_OVERLAY_EDIT_ADD_KNOB: kind = OVERLAY_EDITOR_KNOB; break;
@@ -2554,7 +2559,8 @@ static void overlay_canvas_input(struct menu_state *menu_st,
          if (ok)
          {
             overlay_canvas_inserted(menu_st, added, false);
-            if (choice == MSG_OVERLAY_EDIT_ADD && overlay_canvas.bank &&
+            if ((choice == MSG_OVERLAY_EDIT_ADD || choice == MSG_OVERLAY_EDIT_ADD_DPAD) &&
+                  overlay_canvas.bank &&
                   added < overlay_canvas.bank->count)
             {
                memset(ctx, 0, sizeof(*ctx));

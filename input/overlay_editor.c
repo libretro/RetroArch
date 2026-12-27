@@ -3064,6 +3064,76 @@ static bool editor_add_field(unsigned index, const char *suffix, const char *val
    return editor_set(key, value);
 }
 
+static bool editor_add_stick_fields(unsigned cap)
+{
+   if (!editor_add_field(cap, "_movable", "true") ||
+         !editor_add_field(cap, "_reach_x", "1.75") ||
+         !editor_add_field(cap, "_reach_y", "1.75") ||
+         !editor_add_field(cap, "_saturate_pct", "1.75") ||
+         !editor_add_field(cap, "_range_mod", "4") ||
+         !editor_add_field(cap, "_range_mod_exclusive", "true"))
+      return false;
+   return true;
+}
+
+/* Keep the trigger targets fixed and outside both sticks' pickup areas.
+ * Publish the descriptor count once so Undo removes the complete pair. */
+static bool editor_add_twins(unsigned n, float x, float y, unsigned *index)
+{
+   static const struct
+   {
+      const char *binding, *art;
+      float dx, dy, radius;
+   } parts[] = {
+      { "nul", "@shape/stick-socket", -0.29f, 0, 0.14f },
+      { "analog_left", "@shape/stick-handle/141922ff/ee392bff/4", -0.29f, 0, 0.08f },
+      { "nul", "@shape/stick-socket", 0.29f, 0, 0.14f },
+      { "analog_right", "@shape/stick-handle/141922ff/ee392bff/4", 0.29f, 0, 0.08f },
+      { "l2", "@shape/rounded-rect/dc302aff/ff7866ff/3/s5", -0.36f, -0.23f, 0.06f },
+      { "l", "@shape/circle/242a31ff/8492acff/3/s1", -0.22f, -0.23f, 0.06f },
+      { "r", "@shape/circle/242a31ff/8492acff/3/s1", 0.22f, -0.23f, 0.06f },
+      { "r2", "@shape/rounded-rect/dc302aff/ff7866ff/3/s5", 0.36f, -0.23f, 0.06f },
+      { "a", "@shape/circle/dc302aff/ff7866ff/3/s1", 0, 0, 0.06f }
+   };
+   char key[64], value[96], group[32];
+   unsigned i, id = n;
+   float aspect = overlay_editor_aspect();
+   float sx = 1 / MAX(1.0f, aspect), sy = MIN(1.0f, aspect);
+   if (n > 65535 - ARRAY_SIZE(parts))
+      return false;
+   x = MAX(0.44f*sx, MIN(x, 1-0.44f*sx));
+   y = MAX(0.30f*sy, MIN(y, 1-0.15f*sy));
+   editor_start_change();
+   for (i = 0; i < ARRAY_SIZE(parts); i++)
+   {
+      unsigned j = n+i;
+      if (i == 0 || i == 2)
+      {
+         unsigned k;
+         do
+         {
+            snprintf(group, sizeof(group), "twin_%u", id++);
+            for (k = 0; k < n && strcmp(group, editor_desc(k, "_group")); k++) {}
+         } while (k < n);
+      }
+      snprintf(value, sizeof(value), "%s,0.%07u,0.%07u,radial,0.%07u,0.%07u",
+            parts[i].binding, (unsigned)((x+parts[i].dx*sx)*10000000 + 0.5),
+            (unsigned)((y+parts[i].dy*sy)*10000000 + 0.5),
+            (unsigned)(parts[i].radius*sx*10000000 + 0.5),
+            (unsigned)(parts[i].radius*sy*10000000 + 0.5));
+      if (!editor_add_field(j, "", value) ||
+          !editor_add_field(j, "_normalized", "true") ||
+          !editor_add_field(j, "_overlay", parts[i].art) ||
+          (i < 4 && !editor_add_field(j, "_group", group)) ||
+          ((i == 1 || i == 3) && !editor_add_stick_fields(j)))
+         return false;
+   }
+   snprintf(key, sizeof(key), "overlay%u_descs", editor_page);
+   snprintf(value, sizeof(value), "%u", n + (unsigned)ARRAY_SIZE(parts));
+   *index = n+1;
+   return editor_set(key, value);
+}
+
 bool overlay_editor_add_control_at(enum overlay_editor_control kind,
       float x, float y, unsigned *new_index)
 {
@@ -3079,20 +3149,27 @@ bool overlay_editor_add_control_at(enum overlay_editor_control kind,
       { "a", "@shape/capsule/202734ff/8293a5ff/3", "@shape/circle/18c590ff/89ffdaff/3/s4", 0.13f, 0.065f },
       { "a", NULL, "@shape/circle/da344aff/ff818aff/4/s1", 0.075f, 0.075f },
       { "analog_left", "@shape/ring", "@shape/thumb", 0.08f, 0.08f },
-      { "analog_right", "@shape/ring", "@shape/thumb", 0.08f, 0.08f }
+      { "analog_right", "@shape/ring", "@shape/thumb", 0.08f, 0.08f },
+      { "dpad_area", NULL, "@shape/pad-classic", 0.16f, 0.16f },
+      { "analog_left", "@shape/stick-socket", "@shape/stick-ball/d41424ff/ffffffff/4", 0.08f, 0.08f }
    };
-   bool stick = kind == OVERLAY_EDITOR_STICK_LEFT || kind == OVERLAY_EDITOR_STICK_RIGHT;
+   bool stick = kind == OVERLAY_EDITOR_STICK_LEFT || kind == OVERLAY_EDITOR_STICK_RIGHT
+         || kind == OVERLAY_EDITOR_ARCADE_STICK;
    float margin = stick ? 1.75f : 1.0f;
    bool knob = kind == OVERLAY_EDITOR_KNOB || kind == OVERLAY_EDITOR_SELECTOR;
    bool horiz = kind == OVERLAY_EDITOR_FADER_H;
    bool latch = kind == OVERLAY_EDITOR_LATCH;
    bool rocker = kind == OVERLAY_EDITOR_SWITCH;
-   unsigned n = overlay_editor_count(), i, cap = n + !latch;
+   unsigned n = overlay_editor_count(), i, cap = n + (!latch && kind != OVERLAY_EDITOR_DPAD);
    char group[32], key[64], value[96];
    float aspect, sx, sy, w, h;
    if (!editor_doc || editor_saving || editor_gesture || !new_index ||
-         (unsigned)kind >= ARRAY_SIZE(controls) || n >= 65535 || cap >= 65535 ||
+         n >= 65535 || cap >= 65535 ||
          !(x >= 0 && x <= 1 && y >= 0 && y <= 1))
+      return false;
+   if (kind == OVERLAY_EDITOR_TWINS)
+      return editor_add_twins(n, x, y, new_index);
+   if ((unsigned)kind >= ARRAY_SIZE(controls))
       return false;
    aspect = overlay_editor_aspect();
    sx = 1.0f / MAX(1.0f, aspect);
@@ -3125,7 +3202,7 @@ bool overlay_editor_add_control_at(enum overlay_editor_control kind,
             (unsigned)(rh * 10000000.0 + 0.5));
       if (!editor_add_field(i, "", value) ||
             !editor_add_field(i, "_normalized", "true") ||
-            (!latch && !editor_add_field(i, "_group", group)) ||
+            (cap != n && !editor_add_field(i, "_group", group)) ||
             !editor_add_field(i, "_overlay", rail ? controls[kind].base : controls[kind].face))
          return false;
    }
@@ -3146,15 +3223,11 @@ bool overlay_editor_add_control_at(enum overlay_editor_control kind,
    {
       /* Match the built-in thumb's pickup radius and full deflection.
        * The decorative ring never competes for the same touch. */
-      if (!editor_add_field(cap, "_movable", "true") ||
-            !editor_add_field(cap, "_reach_x", "1.75") ||
-            !editor_add_field(cap, "_reach_y", "1.75") ||
-            !editor_add_field(cap, "_saturate_pct", "1.75") ||
-            !editor_add_field(cap, "_range_mod", "4") ||
-            !editor_add_field(cap, "_range_mod_exclusive", "true"))
+      if (!editor_add_stick_fields(cap))
          return false;
    }
-   else if (!editor_add_field(cap, "_movable", "true") ||
+   else if (kind != OVERLAY_EDITOR_DPAD &&
+         (!editor_add_field(cap, "_movable", "true") ||
          (kind == OVERLAY_EDITOR_SELECTOR &&
           (!editor_add_field(cap, "_hold_position", "true") ||
            !editor_add_field(cap, "_detents", "4"))) ||
@@ -3163,7 +3236,7 @@ bool overlay_editor_add_control_at(enum overlay_editor_control kind,
          !editor_add_field(cap, "_range_mod_exclusive", "true") ||
          (knob ? !editor_add_field(cap, "_rotation_range", "135") :
           (!editor_add_field(cap, "_fader", "true") ||
-           !editor_add_field(cap, horiz ? "_visual_scale_x" : "_visual_scale_y", "0.18"))))
+           !editor_add_field(cap, horiz ? "_visual_scale_x" : "_visual_scale_y", "0.18")))))
       return false;
    snprintf(key, sizeof(key), "overlay%u_descs", editor_page);
    snprintf(value, sizeof(value), "%u", cap + 1);

@@ -43115,6 +43115,18 @@ MSG_HASH(
    "Right Analog Stick"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_ADD_TWINS,
+   "Twin Sticks"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ADD_ARCADE_STICK,
+   "Arcade Stick"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ADD_DPAD,
+   "D-Pad"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_ADD_SELECTOR,
    "Rotary Selector"
    )

@@ -146,7 +146,12 @@ static const char *const primitives[] = {
    "paddle-left", "paddle-right", "diamond", "hexagon", "octagon", "capsule",
    "handlebar", "label_THROTTLE",
    "wheel", "label_GAS", "label_BRAKE", "label_GEAR_DOWN", "label_GEAR_UP",
-   "label_HANDBRAKE", "knob", "fader-h", "fader-v"
+   "label_HANDBRAKE", "knob", "fader-h", "fader-v",
+   "stick-rings", "stick-dome", "stick-cup",
+   "stick-grip", "stick-rim", "stick-notched",
+   "pad-classic", "pad-split", "pad-disc",
+   "pad-fight", "pad-square", "pad-sectors",
+   "stick-ball", "stick-socket", "pad-soft", "pad-gloss", "stick-handle"
 };
 
 static bool overlay_art_hex(const char *s, uint32_t *value)
@@ -1033,6 +1038,158 @@ static void overlay_art_gradient(struct texture_image *image, const struct overl
    }
 }
 
+static float overlay_cap_unit(float v)
+{
+   return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+/* Signed distance to a rounded rectangle, given offsets from its edges. */
+static float overlay_cap_box(float x, float y, float corner)
+{
+   float a = x + corner, b = y + corner;
+   if (a <= 0 || b <= 0)
+      return x > y ? x : y;
+   return (float)sqrt(a*a + b*b) - corner;
+}
+
+/* Fold into one octant for identical relief on all four arms. Shade
+ * straight-alpha pixels directly in the destination, including borrowed tiles. */
+static void overlay_art_cap(struct texture_image *image,
+      const struct overlay_v2_style *s, unsigned width, unsigned height)
+{
+   bool pad = !strncmp(s->kind, "pad-", 4);
+   const char *name = s->kind + (pad ? 4 : 6);
+   bool handle = !strcmp(name, "handle");
+   bool ball = !strcmp(name, "ball"), socket_base = !strcmp(name, "socket");
+   bool soft = !strcmp(name, "soft"), gloss = !strcmp(name, "gloss");
+   bool split = !strcmp(name, "split"), classic = !strcmp(name, "classic");
+   bool fight = !strcmp(name, "fight"), square = !strcmp(name, "square");
+   bool sectors = !strcmp(name, "sectors"), rings = !strcmp(name, "rings");
+   bool dome = !strcmp(name, "dome"), grip = !strcmp(name, "grip");
+   bool rim = !strcmp(name, "rim"), notched = !strcmp(name, "notched");
+   float scale = (width < height ? width : height) * 0.5f;
+   float bevel = 0.025f + 0.015f*s->width;
+   unsigned row, col;
+   image->width = width;
+   image->height = height;
+   image->pix10 = false;
+   for (row = 0; row < height; row++)
+   {
+      float y = (2.0f * row + 1) / height - 1;
+      for (col = 0; col < width; col++)
+      {
+         float x = (2.0f * col + 1) / width - 1;
+         float ax = fabsf(x), ay = fabsf(y);
+         float hi = ax > ay ? ax : ay, lo = ax > ay ? ay : ax;
+         float r = sqrtf(x*x + y*y), light = -0.45f*x - 0.8f*y;
+         float edge = r - 0.96f, tone = 0.15f + light * 0.14f;
+         float ink, alpha, fill;
+         unsigned k;
+         uint32_t pixel;
+         if (pad)
+         {
+            float arm = overlay_cap_box(hi - (fight ? 0.61f : gloss ? 0.82f : 0.94f),
+                  lo - (fight ? 0.22f : 0.33f), classic ? 0.055f : 0.13f);
+            if (split && arm < lo + 0.12f - hi)
+               arm = lo + 0.12f - hi;
+            if (classic || split || soft)
+               edge = arm;
+            if (square)
+            {
+               edge = overlay_cap_box(hi - 0.94f, lo - 0.94f, 0.52f);
+               arm = overlay_cap_box(fabsf(hi - 0.65f) - 0.16f, lo - 0.062f, 0.04f);
+            }
+            if (sectors)
+            {
+               arm = overlay_cap_box(fabsf(hi - 0.56f) - 0.39f, lo - 0.21f, 0.19f);
+               tone += 0.32f - 0.52f * light;
+            }
+            if (arm < 0)
+            {
+               tone += 0.12f + (0.32f + light * 0.5f) *
+                     overlay_cap_unit(1 - fabsf(arm + 0.055f) * 24);
+               if (arm > -0.025f)
+                  tone -= 0.56f;
+            }
+            else if (arm < 0.033f)
+               tone -= 0.55f;
+            if ((classic || fight) && hi > (fight ? 0.72f : 0.56f)
+                  && lo < ((fight ? 0.86f : 0.76f) - hi) * 0.8f)
+               tone = 0.94f;
+            if (gloss)
+               tone += arm < 0 ? 0.36f*overlay_cap_unit(1-5*y*y-2*x*x) : -0.5f;
+            if (square && r < 0.35f)
+               tone = 0.54f + light - 7*r*r;
+            if (classic && r < 0.16f)
+               tone = 0.12f - light * 2;
+            if (square && hi + lo > 0.86f && hi + lo < 1.15f && hi-lo < (1.15f-hi-lo)*0.55f)
+               tone = -0.45f;
+            if (sectors && lo < 0.017f && hi > 0.62f && hi < 0.79f)
+               tone = -0.6f;
+         }
+         else if (handle)
+         {
+            float u = fabsf(x + 0.14f*y);
+            edge = overlay_cap_box(u - (0.32f + 0.13f*ay), ay - 0.96f, 0.17f);
+            tone = 0.32f*overlay_cap_unit(1-20*fabsf(edge+0.12f));
+            if (overlay_cap_box(u-0.16f, fabsf(y+0.51f)-0.22f, 0.05f) < 0)
+               tone = 1;
+         }
+         else if (ball)
+         {
+            float u = x + 0.31f, v = y + 0.45f;
+            float spot = overlay_cap_unit(1 - 14*u*u - 29*v*v);
+            float sheen = overlay_cap_unit(1 - 2*u*u - 3*v*v);
+            tone = 0.35f*light - 0.38f*r*r + 0.36f*sheen
+                  + 0.62f*spot*spot + 0.4f*overlay_cap_unit((r-0.8f)*9);
+         }
+         else if (socket_base)
+         {
+            tone = r < 0.59f ? -0.76f : 0.09f + 0.13f*light;
+            if (fabsf(r-0.61f) < 0.025f || fabsf(r-0.87f) < 0.018f)
+               tone += 0.16f + light*0.23f;
+         }
+         else if (rings)
+            tone += 0.19f + 0.23f * cosf(30*r) - 0.38f*r*r;
+         else if (dome)
+            tone += 0.46f - 0.78f*r*r + light*0.25f;
+         else if (grip)
+         {
+            float u = x*9 - floorf(x*9) - 0.5f;
+            float v = y*9 - floorf(y*9) - 0.5f;
+            if (r < 0.84f)
+               tone += (0.32f - v) * overlay_cap_unit(2 - 16*(u*u+v*v));
+         }
+         else if (r < 0.68f)
+         {
+            tone += rim ? 0.22f + light*0.32f : -0.39f*light;
+            if (notched && lo < 0.019f && hi > 0.32f)
+               tone = -0.65f;
+         }
+         else if (rim)
+            tone += 0.17f + 0.19f*cosf(r*112);
+         else
+            tone += (0.32f+light*0.34f)*overlay_cap_unit(1-fabsf(r-0.8f)*8);
+         if (edge > -bevel)
+            tone -= (0.78f-light*0.4f)*overlay_cap_unit(1+edge/bevel);
+         ink = overlay_cap_unit(tone)*(s->stroke & 255);
+         fill = (1-overlay_cap_unit(tone))*(s->fill & 255);
+         alpha = (ink+fill)*overlay_cap_unit(0.5f-edge*scale);
+         pixel = (uint32_t)(alpha+0.5f) << 24;
+         if (pixel)
+            for (k = 0; k < 3; k++)
+            {
+               unsigned shift = 24 - k*8;
+               float c = (ink*((s->stroke >> shift)&255) +
+                     fill*((s->fill >> shift)&255))/(ink+fill);
+               pixel |= (uint32_t)(c*overlay_cap_unit(1+tone)+0.5f)
+                     << (image->supports_rgba ? k*8 : 16-k*8);
+            }
+         image->pixels[row*width+col] = pixel;
+      }
+   }
+}
+
 static bool overlay_art_render(struct texture_image *image, const char *name,
       unsigned width, unsigned height, uint32_t *tile, enum overlay_art_layer layer)
 {
@@ -1090,6 +1247,11 @@ static bool overlay_art_render(struct texture_image *image, const char *name,
    image->pixels = tile ? tile : (uint32_t*)calloc(width * height, sizeof(*image->pixels));
    if (!image->pixels)
       return false;
+   if (!strncmp(style.kind, "stick-", 6) || !strncmp(style.kind, "pad-", 4))
+   {
+      overlay_art_cap(image, &style, width, height);
+      goto effects;
+   }
    if (art)
    {
       const uint16_t *recipe = overlay_art_edges(contour_points, art->contours,
@@ -1327,6 +1489,7 @@ static bool overlay_art_render(struct texture_image *image, const char *name,
          }
       }
    }
+effects:
    if (style.gradient)
       overlay_art_gradient(image, &style);
    if (style.finish || style.gloss > 50 || style.illumination)

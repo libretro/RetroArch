@@ -697,6 +697,30 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(!strcmp(overlay_editor_art(added - 1), "@shape/dial-135-4"));
    REQUIRE(overlay_editor_can_adjust(added, OVERLAY_EDIT_HOLD_POSITION));
    REQUIRE(overlay_editor_undo());
+   REQUIRE(overlay_editor_add_control_at(OVERLAY_EDITOR_TWINS, 0, 1, &added));
+   REQUIRE(added == n + 1 && overlay_editor_count() == n + 9);
+   REQUIRE(overlay_editor_group_parent(added) == n && overlay_editor_group_parent(added+2) == n+2);
+   REQUIRE(!strcmp(overlay_editor_value(added+2, OVERLAY_EDIT_ANALOG_OUTPUT, value, sizeof(value)), "Right X/Y"));
+   REQUIRE(overlay_editor_undo() && overlay_editor_count() == n);
+   REQUIRE(overlay_editor_add_control_at(OVERLAY_EDITOR_DPAD, 0.5f, 0.5f, &added));
+   REQUIRE(added == n && overlay_editor_count() == n + 1);
+   REQUIRE(overlay_editor_can_adjust(added, OVERLAY_EDIT_SHAPE));
+   REQUIRE(overlay_editor_choose_shape(added, "pad-square"));
+   REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_BINDING, value, sizeof(value)), "dpad_area"));
+   REQUIRE(overlay_editor_undo() && !strcmp(overlay_editor_art(added), "@shape/pad-classic"));
+   REQUIRE(overlay_editor_remove(added) && overlay_editor_count() == n);
+   REQUIRE(overlay_editor_add_control_at(OVERLAY_EDITOR_ARCADE_STICK, 0.5f, 0.5f, &added));
+   REQUIRE(added == n + 1 && overlay_editor_group_parent(added) == n);
+   REQUIRE(!strcmp(overlay_editor_art(n), "@shape/stick-socket"));
+   REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_ILLUMINATION, 1));
+   REQUIRE(strstr(overlay_editor_art(added), "stick-ball"));
+   REQUIRE(!strcmp(overlay_editor_art(n), "@shape/stick-socket"));
+   REQUIRE(overlay_editor_choose_shape(added, "stick-rim"));
+   REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_ANALOG_OUTPUT, value, sizeof(value)), "Left X/Y"));
+   REQUIRE(overlay_editor_undo());
+   REQUIRE(overlay_editor_remove(added));
+   if (overlay_editor_count() > n)
+      REQUIRE(overlay_editor_remove(n));
    REQUIRE(overlay_editor_add_control_at(OVERLAY_EDITOR_STICK_LEFT, 0, 1, &added));
    REQUIRE(added == n + 1 && overlay_editor_group_parent(added) == n);
    REQUIRE(!strcmp(overlay_editor_art(n), "@shape/ring"));
@@ -835,7 +859,11 @@ bool overlay_editor_test(const char *dir)
          REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_SHAPE, value, sizeof(value)), shapes[k]));
          REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_BINDING, value, sizeof(value)), "a"));
          REQUIRE(input_overlay_v2_render_art(&cap, overlay_editor_art(added)));
-         REQUIRE(cap.pixels[64 * 128 + 64] && !cap.pixels[0]);
+         REQUIRE(!cap.pixels[0]);
+         if (!strcmp(shapes[k], "pad-split"))
+            REQUIRE(!cap.pixels[64 * 128 + 64] && cap.pixels[24 * 128 + 64]);
+         else
+            REQUIRE(cap.pixels[64 * 128 + 64]);
          free(cap.pixels);
       }
    }

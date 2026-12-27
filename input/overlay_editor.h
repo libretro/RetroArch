@@ -23,7 +23,12 @@ enum overlay_editor_property
 struct overlay_stick_settings;
 void overlay_editor_stick(unsigned index, struct overlay_stick_settings *settings, float *saturation);
 #define OVERLAY_EDITOR_SHAPES "circle", "square", "rounded-rect", "paddle-left", \
-   "paddle-right", "diamond", "hexagon", "octagon", "capsule", "knob", "fader-h", "fader-v"
+   "paddle-right", "diamond", "hexagon", "octagon", "capsule", "knob", "fader-h", "fader-v", \
+   "stick-rings", "stick-dome", "stick-cup", \
+   "stick-grip", "stick-rim", "stick-notched", \
+   "pad-classic", "pad-split", "pad-disc", \
+   "pad-fight", "pad-square", "pad-sectors", \
+   "stick-ball", "stick-socket", "pad-soft", "pad-gloss"
 #define OVERLAY_EDITOR_PALETTE 0x282828ffu, 0xc0c0c0ffu, 0xffffffffu, 0x000000ffu, \
    0x00000000u, 0xe75d65ffu, 0x559de0ffu, 0x72bc84ffu, 0xe8c05affu
 struct overlay_v2_style;
@@ -166,7 +171,10 @@ enum overlay_editor_control
    OVERLAY_EDITOR_SWITCH,
    OVERLAY_EDITOR_LATCH,
    OVERLAY_EDITOR_STICK_LEFT,
-   OVERLAY_EDITOR_STICK_RIGHT
+   OVERLAY_EDITOR_STICK_RIGHT,
+   OVERLAY_EDITOR_DPAD,
+   OVERLAY_EDITOR_ARCADE_STICK,
+   OVERLAY_EDITOR_TWINS
 };
 bool overlay_editor_add_control_at(enum overlay_editor_control kind,
       float x, float y, unsigned *new_index);
