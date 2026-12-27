@@ -377,6 +377,9 @@ typedef struct
          unsigned display[RETRO_VIDEO_VIEWS_MAX];
       } held;
    } windows;
+   unsigned loads_open;
+   unsigned loads_passes_count;
+   VkRenderPass *loads_passes;
 } vk_t;
 
 typedef struct vulkan_openxr vulkan_openxr_t;
