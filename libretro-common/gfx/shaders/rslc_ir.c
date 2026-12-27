@@ -733,11 +733,25 @@ const struct rslc_type *rslc_type_array(struct rslc_ctx *c,
 struct rslc_type *rslc_type_struct(struct rslc_ctx *c, struct rslc_sym *name,
       const struct rslc_field *fields, uint32_t nfields)
 {
-   struct rslc_type *t = rslc_type_add(c, RSLC_TY_STRUCT, RSLC_BASE_VOID, 0, 0, NULL, 0);
-   if (!t)
+   uint32_t          i, end[2];
+   struct rslc_type *t   = rslc_type_add(c, RSLC_TY_STRUCT, RSLC_BASE_VOID, 0, 0, NULL, 0);
+   uint32_t         *off = t ? (uint32_t*)rslc_arena_alloc(c,
+         (nfields ? nfields : 1) * 2 * sizeof(*off)) : NULL;
+   if (!off)
       return NULL;
+   end[0] = end[1] = 0;
+   for (i = 0; i < nfields * 2; i++)
+   {
+      const struct rslc_field *f = &fields[i >> 1];
+      uint32_t fa, fs, fst;
+      rslc_layout_of_type(f->type, (i & 1) != 0, &fa, &fs, &fst);
+      off[i]     = f->offset_p1 ? f->offset_p1 - 1
+         : (end[i & 1] + fa - 1) / fa * fa;
+      end[i & 1] = off[i] + fs;
+   }
    t->name    = name;
    t->fields  = fields;
+   t->offsets = off;
    t->nfields = nfields;
    return t;
 }
@@ -1026,25 +1040,6 @@ void rslc_layout_of_type(const struct rslc_type *t, bool std140,
       uint32_t *align, uint32_t *size, uint32_t *stride)
 {
    rslc_layout_of(t, std140, align, size, stride);
-}
-
-/* Offset of field i of a struct under a layout. */
-uint32_t rslc_layout_field_offset(const struct rslc_type *t, uint32_t field,
-      bool std140)
-{
-   uint32_t i, off = 0;
-   for (i = 0; i <= field; i++)
-   {
-      uint32_t fa, fs, fst;
-      rslc_layout_of(t->fields[i].type, std140, &fa, &fs, &fst);
-      off = (off + fa - 1) / fa * fa;
-      if (t->fields[i].offset_p1)
-         off = t->fields[i].offset_p1 - 1;
-      if (i == field)
-         return off;
-      off += fs;
-   }
-   return off;
 }
 
 /* ------------------------------------------------------------------ */

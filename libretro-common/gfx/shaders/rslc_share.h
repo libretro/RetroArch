@@ -362,6 +362,7 @@ struct rslc_type
 {
    const struct rslc_type  *elem;      /* ARRAY element */
    const struct rslc_field *fields;    /* STRUCT */
+   const uint32_t          *offsets;   /* STRUCT: rslc_layout_field_offset */
    struct rslc_sym         *name;      /* STRUCT */
    struct rslc_type        *next;      /* intern chain */
    struct rslc_type        *hnext;     /* in its bucket of rslc_ctx.type_hash */
@@ -929,8 +930,10 @@ uint32_t rslc_reflect_len(struct rslc_ctx *c);
  * std140 or std430. */
 void rslc_layout_of_type(const struct rslc_type *t, bool std140,
       uint32_t *align, uint32_t *size, uint32_t *stride);
-uint32_t rslc_layout_field_offset(const struct rslc_type *t, uint32_t field,
-      bool std140);
+/* Offset of field i of a struct under a layout, laid out when the type
+ * was made: std430's and std140's, field by field. */
+#define rslc_layout_field_offset(t, i, std140) \
+   ((t)->offsets[(i) * 2u + ((std140) ? 1u : 0u)])
 uint32_t rslc_reflect_write(struct rslc_ctx *c, uint8_t *blob, uint32_t off,
       uint8_t *const active[2], const uint8_t *used);
 bool     rslc_blob_begin(struct rslc_ctx *c, struct rslc_pbuf *pb, size_t payload_hint,
