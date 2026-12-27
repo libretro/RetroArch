@@ -4681,6 +4681,52 @@ static void lane_lazy_crc_sort(void)
    oom_size = 0;
 }
 
+static void lane_spare_entries(void)
+{
+   pl_thumb_match_t m = {0};
+   const pl_thumb_match_anchor_t *want[8];
+   const char *title = "Title";
+   size_t i, cap;
+   m.lend = (playlist_lend_t*)calloc(1, sizeof(*m.lend));
+   m.entries = (pl_thumb_match_entry_t*)calloc(12, sizeof(*m.entries));
+   if (!m.lend || !m.entries)
+   {
+      CHECK(false, "allocate spare entry fixture");
+      pl_thumb_match_drop_playlist(&m);
+      return;
+   }
+   m.lend->count = 12;
+   m.entry_count = 8;
+   for (i = 0; i < 8; i++)
+   {
+      m.entries[i].anchor.crc = (uint32_t)(8 - i);
+      want[i] = &m.entries[i].anchor;
+   }
+   pl_thumb_match_sort_begin(&m, want, 8, 8, sizeof(*want),
+         pl_thumb_match_want_cmp, PL_THUMB_MATCH_WANT_SORT);
+   CHECK(m.sort.dst == (char*)(m.entries + 8), "key sort uses spare entries");
+   while (m.status == PL_THUMB_MATCH_WANT_SORT)
+      pl_thumb_match_want_sort(&m);
+   CHECK(want[0]->crc == 1 && want[7]->crc == 8, "sorted anchors remain intact");
+
+   cap = 4 * sizeof(*m.entries) / sizeof(*m.hits);
+   for (i = 0; i <= cap; i++)
+      CHECK(pl_thumb_match_add_hit(&m, title, 5, &title, want[7 - i % 8]),
+            "collect hits for spare entry sort");
+   pl_thumb_match_sort_begin(&m, m.hits, cap + 1, cap + 1, sizeof(*m.hits),
+         pl_thumb_match_hit_cmp, PL_THUMB_MATCH_HIT_SORT);
+   CHECK(!m.sort.dst, "one hit too many requires separate scratch");
+   pl_thumb_match_sort_begin(&m, m.hits, cap, cap, sizeof(*m.hits),
+         pl_thumb_match_hit_cmp, PL_THUMB_MATCH_HIT_SORT);
+   CHECK(m.sort.dst == (char*)(m.entries + 8), "hit sort reuses exact-fit entry tail");
+   while (m.status == PL_THUMB_MATCH_HIT_SORT)
+      pl_thumb_match_hit_sort(&m);
+   CHECK(m.hits[0].anchor == want[0] && m.hits[cap - 1].anchor == want[7]
+         && want[0]->crc == 1 && want[7]->crc == 8,
+         "borrowed hit sort preserves anchors");
+   pl_thumb_match_drop_playlist(&m);
+}
+
 static void lane_borrow_hit_anchor(void)
 {
    pl_thumb_match_t m;
@@ -4786,6 +4832,7 @@ int main(void)
    lane_playlist_crc();
    lane_hit_ranges();
    lane_lazy_crc_sort();
+   lane_spare_entries();
    lane_borrow_hit_anchor();
    lane_cancel_hit_merge();
 #endif

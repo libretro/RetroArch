@@ -673,6 +673,14 @@ static void pl_thumb_match_sort_begin(pl_thumb_match_t *m, void *base,
    /* Neither array grows during its sort. Only separately allocated
     * storage belongs in m->scratch. */
    void *tail = count <= capacity / 2 ? (char*)base + count * size : NULL;
+   /* Both sorts run after the key pass has compacted qualifying entries.
+    * The unused records follow all live anchors and stay unused until
+    * the playlist is dropped. Neither sort outlives that allocation. */
+   if (!tail && count && m->entries && m->lend
+         && m->entry_count < m->lend->count
+         && count * size <= (m->lend->count - m->entry_count)
+               * sizeof(*m->entries))
+      tail = m->entries + m->entry_count;
    gfx_thumbnail_match_sort_begin(&m->sort, base, tail, count, size,
          cmp);
    m->status = status;
