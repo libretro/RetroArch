@@ -324,7 +324,8 @@ static void gfx_widget_screenshot_frame(void* data, void *user_data)
       bool slot = !preview && cmd->state_slot;
       int height = VIDEO_SCALE_H(video_info->dims);
       int width = VIDEO_SCALE_W(video_info->dims);
-      int box_h = preview ? (int)(font_regular->line_height * 4) : VIDEO_SCALE_H(state->dims);
+      int box_h = preview ? (int)(font_regular->line_height * 4)
+            : (int)VIDEO_SCALE_H(state->dims);
       int padding = (box_h - font_regular->line_height * 2.0f) / 2.0f;
       unsigned box = preview ? VIDEO_SCALE_PACK(width, box_h) : state->dims;
       unsigned thumb = state->thumbnail_dims;

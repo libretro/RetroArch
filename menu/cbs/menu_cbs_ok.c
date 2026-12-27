@@ -7634,8 +7634,8 @@ static int action_ok_add_selected_content(enum event_command event,
       }
       else
       {
-         incoming.core_path = FILE_PATH_DETECT;
-         incoming.core_name = FILE_PATH_DETECT;
+         incoming.core_path = (char*)FILE_PATH_DETECT;
+         incoming.core_name = (char*)FILE_PATH_DETECT;
       }
 
       incoming.crc32   = entry->crc32;

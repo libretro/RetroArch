@@ -28,6 +28,14 @@
 #include <compat/win32_guid.h>
 #include <windows.h>
 #include <roapi.h>
+#if defined(__cplusplus) && defined(__MINGW32__)
+/* MinGW's windows.devices.power.h names this enum without the
+ * namespace it is in. */
+#include <windows.system.power.h>
+namespace ABI { namespace Windows { namespace Devices { namespace Power {
+using ABI::Windows::System::Power::BatteryStatus;
+} } } }
+#endif
 #include <windows.gaming.input.h>
 
 #include <boolean.h>

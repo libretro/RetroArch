@@ -2099,7 +2099,8 @@ int record_gpu_renderer_vulkan_finish(record_gpu_renderer_vulkan_t *r, bool quie
       {
          result = r->counter(r->pool->device, r->pool->ready, &value);
          if (result != VK_SUCCESS)
-            return result == VK_ERROR_DEVICE_LOST ? RECORD_VKR_DEVICE_LOST : RECORD_GPU_QUEUE_ERROR;
+            return result == VK_ERROR_DEVICE_LOST ? (int)RECORD_VKR_DEVICE_LOST
+                  : (int)RECORD_GPU_QUEUE_ERROR;
          if (value < required)
             return RECORD_GPU_QUEUE_BUSY;
       }

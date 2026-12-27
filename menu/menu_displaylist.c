@@ -3763,7 +3763,8 @@ static VIDEO_NOINLINE unsigned menu_displaylist_append_installed_cores(
    const char *label = session ? MENU_ENUM_LABEL_DEFERRED_SESSION_CORE_LIST_STR : "";
    enum msg_hash_enums id = session ? MENU_ENUM_LABEL_DEFERRED_SESSION_CORE_LIST
          : MENU_ENUM_LABEL_CORE_MANAGER_ENTRY;
-   unsigned type = session ? FILE_TYPE_CORE : MENU_SETTING_ACTION_CORE_MANAGER_OPTIONS;
+   unsigned type = session ? (unsigned)FILE_TYPE_CORE
+         : (unsigned)MENU_SETTING_ACTION_CORE_MANAGER_OPTIONS;
 
    core_info_get_list(&cores);
    if (!cores || !cores->count)
@@ -9116,8 +9117,8 @@ static unsigned menu_displaylist_parse_playlist_files(menu_rows_t *list,
          : MENU_DIRWALK_TAG_ADD_TO_PLAYLIST;
    enum menu_dirwalk_status walk_status;
    enum msg_hash_enums action = MENU_ENUM_LABEL_PL_THUMBNAILS_UPDATER_ENTRY;
-   unsigned item_type = thumbnails ? FILE_TYPE_DOWNLOAD_PL_THUMBNAIL_CONTENT
-         : MENU_SETTING_ACTION;
+   unsigned item_type = thumbnails ? (unsigned)FILE_TYPE_DOWNLOAD_PL_THUMBNAIL_CONTENT
+         : (unsigned)MENU_SETTING_ACTION;
    unsigned count = 0;
    size_t i;
 
@@ -21494,7 +21495,8 @@ static bool menu_displaylist_ctl_internal(
                   MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_CONTENT_FOLDER };
                unsigned current = group ? (unsigned)playlist_get_view_group_mode(playlist)
                      : (unsigned)playlist_get_view_sort_mode(playlist);
-               unsigned i, total = group ? PLAYLIST_VIEW_GROUP_LAST : PLAYLIST_VIEW_SORT_LAST;
+               unsigned i, total = group ? (unsigned)PLAYLIST_VIEW_GROUP_LAST
+                     : (unsigned)PLAYLIST_VIEW_SORT_LAST;
                for (i = 0; i < total; i++)
                   menu_entries_append_dropdown(info->list,
                         msg_hash_to_str(group ? groups[i] : sorts[i]), "",

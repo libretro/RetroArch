@@ -1572,7 +1572,7 @@ bool overlay_editor_selection_style(unsigned index, const bool *marked, unsigned
          prop == OVERLAY_EDIT_OPACITY;
    unsigned mode;
    bool finish = prop == OVERLAY_EDIT_FINISH;
-   unsigned modes = finish ? OVERLAY_FINISH_COUNT : OVERLAY_GRADIENT_COUNT;
+   unsigned modes = finish ? (unsigned)OVERLAY_FINISH_COUNT : (unsigned)OVERLAY_GRADIENT_COUNT;
    bool changed = false;
    if (!editor_doc || editor_saving || editor_gesture ||
          count != overlay_editor_count() || index >= count ||

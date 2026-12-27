@@ -128,9 +128,6 @@ const thread_elevation_backend_t *thread_elevation_backends[] = {
    &be_self, &be_slow, &be_misplaced, &be_grant, &be_hint, NULL
 };
 
-/* The real EEVDF backend, on whatever kernel this runs on */
-extern const thread_elevation_backend_t thread_elevation_eevdf;
-
 static void reset(void)
 {
    memset(&calls, 0, sizeof(calls));

@@ -187,7 +187,7 @@ static char *scan_results_database_name(scan_results_t *sr, const char *name)
    }
    entry = (char*)(block + 1) + block->capacity - block->available;
    block->available -= record_size;
-   memcpy(entry, &sr->databases[bucket], sizeof(entry));
+   memcpy(entry, &sr->databases[bucket], sizeof(sr->databases[bucket]));
    memcpy(entry + sizeof(entry), name, bytes);
    sr->databases[bucket] = entry;
    return entry + sizeof(entry);

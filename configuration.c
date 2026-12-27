@@ -1055,7 +1055,7 @@ struct config_path_setting
 {
    const char *ident;
    char *ptr;
-   char *def;
+   const char *def;
    unsigned path_len; /* bytes at ptr */
    uint8_t flags;
 };
