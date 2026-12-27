@@ -1803,25 +1803,28 @@ static bool db_record_has_serial(struct rmsgpack_dom_value *item,
    return false;
 }
 
-database_info_list_t *database_info_list_new_serial(
+bool database_info_list_lookup_serial(database_info_list_t *list,
       database_info_serial_index_t *idx, const char *rdb_path,
       const char *serial, unsigned fields)
 {
    /* See database_info_list_new_crc(): a run too long to hold goes to
     * the query path rather than being cut short. */
    struct db_serial_entry hits[32];
-   database_info_list_t  *list  = NULL;
    database_info_t       *items = NULL;
    size_t                 serial_len;
    uint32_t               want;
    size_t                 lo, hi, found = 0, i, kept = 0;
 
+   if (!list)
+      return false;
+   list->list = NULL;
+   list->count = 0;
    if (!idx || !serial || !*serial)
-      return NULL;
+      return false;
 
    /* See database_info_list_new_crc(). */
    if (rdb_path && idx->rdb_path && strcmp(rdb_path, idx->rdb_path))
-      return NULL;
+      return false;
 
    serial_len = strlen(serial);
    want       = db_serial_hash((const uint8_t*)serial, serial_len);
@@ -1843,30 +1846,23 @@ database_info_list_t *database_info_list_new_serial(
        * back to the query path rather than truncated.  Placeholder
        * serials shared by hundreds of records do occur. */
       if (found >= sizeof(hits) / sizeof(hits[0]))
-         return NULL;
+         return false;
       hits[found++] = idx->entries[lo++];
    }
 
-   if (!(list = (database_info_list_t*)calloc(1, sizeof(*list))))
-      return NULL;
-
    if (found == 0)
-      return list;
+      return true;
 
    if (found > 1)
       qsort(hits, found, sizeof(hits[0]), db_serial_by_offset);
 
    if (!(items = (database_info_t*)calloc(found, sizeof(*items))))
-   {
-      free(list);
-      return NULL;
-   }
+      return false;
 
    if (!idx->fd && !(idx->fd = db_index_stream_open(idx->rdb_path)))
    {
       free(items);
-      free(list);
-      return NULL;
+      return false;
    }
 
    for (i = 0; i < found; i++)
@@ -1886,6 +1882,20 @@ database_info_list_t *database_info_list_new_serial(
 
    list->list  = items;
    list->count = kept;
+   return true;
+}
+
+database_info_list_t *database_info_list_new_serial(
+      database_info_serial_index_t *idx, const char *rdb_path,
+      const char *serial, unsigned fields)
+{
+   database_info_list_t *list = (database_info_list_t*)malloc(sizeof(*list));
+   if (list && !database_info_list_lookup_serial(list, idx, rdb_path,
+            serial, fields))
+   {
+      free(list);
+      return NULL;
+   }
    return list;
 }
 

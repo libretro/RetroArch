@@ -268,7 +268,7 @@ $(TARGET)$(EXE_EXT): $(OBJECTS)
 	$(LD)  $(LINKOUT)$@ $(SHARED) $(OBJECTS) $(LDFLAGS) $(LIBS)
 
 $(INDEX_TEST)$(EXE_EXT): $(INDEX_TEST_OBJECTS)
-	$(LD)  $(LINKOUT)$@ $(SHARED) $(INDEX_TEST_OBJECTS) $(LDFLAGS) $(LIBS) -Wl,--wrap=strdup
+	$(LD)  $(LINKOUT)$@ $(SHARED) $(INDEX_TEST_OBJECTS) $(LDFLAGS) $(LIBS) -Wl,--wrap=strdup -Wl,--wrap=malloc -Wl,--wrap=calloc
 
 # Builds its own databases, so it needs nothing but a writable dir.
 # The wraps count the scanner's database walks and parks, slow chosen

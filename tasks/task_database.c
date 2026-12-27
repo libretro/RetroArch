@@ -497,6 +497,7 @@ typedef struct scan_members
 typedef struct database_state_handle
 {
    database_info_list_t *info;
+   database_info_list_t indexed_info; /* survives task yields */
    struct scan_paths *list;
    uint8_t *buf;
    size_t list_index;
@@ -956,6 +957,21 @@ static void increase_content_list_index(manual_scan_handle_t *manual_scan)
 }
 
 #ifdef HAVE_LIBRETRODB
+
+static void task_database_result_clear(database_state_handle_t *state)
+{
+   if (!state->info)
+      return;
+   database_info_list_free(state->info);
+   if (state->info != &state->indexed_info)
+      free(state->info);
+   else
+   {
+      state->indexed_info.list = NULL;
+      state->indexed_info.count = 0;
+   }
+   state->info = NULL;
+}
 
 static const char *database_info_get_current_name(
       database_state_handle_t *handle)
@@ -3275,8 +3291,7 @@ static int database_info_list_iterate_new(
 
    if (db_state->info)
    {
-      database_info_list_free(db_state->info);
-      free(db_state->info);
+      task_database_result_clear(db_state);
    }
    /* the records' regions only for a title that says its own */
    db_state->info = database_info_list_new_filtered(
@@ -3422,8 +3437,7 @@ static enum scan_verdict task_database_matched(manual_scan_handle_t *_db,
       scan_readers_whole_ahead(_db,
             db_state->crc_pass == DB_CRC_PASS_WHOLE);
 #endif
-   database_info_list_free(db_state->info);
-   free(db_state->info);
+   task_database_result_clear(db_state);
 
    db_state->info         = NULL;
    task_database_crc_reset(db_state);
@@ -3530,8 +3544,7 @@ static enum scan_verdict database_info_list_iterate_next(
    db_state->list_index++;
    db_state->entry_index = 0;
 
-   database_info_list_free(db_state->info);
-   free(db_state->info);
+   task_database_result_clear(db_state);
    db_state->info        = NULL;
 
    return SCAN_VERDICT_CONTINUE;
@@ -3767,8 +3780,7 @@ static bool task_database_skip_unclaimed(database_state_handle_t *db_state,
 static enum scan_verdict task_database_pass_begin(
       database_state_handle_t *db_state, enum db_crc_pass pass)
 {
-   database_info_list_free(db_state->info);
-   free(db_state->info);
+   task_database_result_clear(db_state);
    db_state->info        = NULL;
    db_state->list_index  = 0;
    db_state->entry_index = 0;
@@ -4127,8 +4139,7 @@ static enum scan_verdict task_database_archive_end(
 static enum scan_verdict task_database_whole_pass(
       database_state_handle_t *db_state, const char *name)
 {
-   database_info_list_free(db_state->info);
-   free(db_state->info);
+   task_database_result_clear(db_state);
    db_state->info        = NULL;
    db_state->list_index  = 0;
    db_state->entry_index = 0;
@@ -4261,8 +4272,7 @@ static enum scan_verdict task_database_iterate_setfp(
       return database_info_list_iterate_next(db_state);
    }
 
-   database_info_list_free(db_state->info);
-   free(db_state->info);
+   task_database_result_clear(db_state);
    db_state->info        = hits;
    db_state->entry_index = k;
    return database_info_list_iterate_found_match(_db, db_state, db, NULL);
@@ -4541,22 +4551,19 @@ static enum scan_verdict task_database_iterate_crc_lookup(
          }
 
          if (db_state->crc_index[db_state->list_index])
-            hits = database_info_list_new_crc(
-                  db_state->crc_index[db_state->list_index], rdb,
-                  crc, (   db_state->crc_pass == DB_CRC_PASS_BOTH
-                        && db_state->whole_done)
-                  ? db_state->archive_crc : 0, DB_EXTRACT_SCAN_FIELDS);
+         {
+            task_database_result_clear(db_state);
+            if (database_info_list_lookup_crc(&db_state->indexed_info,
+                     db_state->crc_index[db_state->list_index], rdb,
+                     crc, (   db_state->crc_pass == DB_CRC_PASS_BOTH
+                           && db_state->whole_done)
+                     ? db_state->archive_crc : 0, DB_EXTRACT_SCAN_FIELDS))
+               hits = &db_state->indexed_info;
+         }
       }
 
       if (hits)
-      {
-         if (db_state->info)
-         {
-            database_info_list_free(db_state->info);
-            free(db_state->info);
-         }
          db_state->info = hits;
-      }
       else if (   db_state->crc_pass == DB_CRC_PASS_BOTH
                && db_state->whole_done)
       {
@@ -4641,13 +4648,7 @@ static enum scan_verdict task_database_iterate_crc_lookup(
    if (db_state->list_index < db_state->list->size)
       return SCAN_VERDICT_CONTINUE;
 
-   database_info_list_free(db_state->info);
-
-   if (db_state->info)
-   {
-      free(db_state->info);
-      db_state->info = NULL;
-   }
+   task_database_result_clear(db_state);
 
    return SCAN_VERDICT_NO_DB_MATCH;
 }
@@ -4935,19 +4936,18 @@ static int task_database_iterate_serial_lookup(
           * stem */
          if (     db_state->serial_index[db_state->list_index]
                && !db_state->wiiu)
-            hits = database_info_list_new_serial(
-                  db_state->serial_index[db_state->list_index], rdb,
-                  db_state->serial, DB_EXTRACT_SCAN_FIELDS
-                  | (db_state->regions ? DB_EXTRACT_REGION : 0));
+         {
+            task_database_result_clear(db_state);
+            if (database_info_list_lookup_serial(&db_state->indexed_info,
+                     db_state->serial_index[db_state->list_index], rdb,
+                     db_state->serial, DB_EXTRACT_SCAN_FIELDS
+                     | (db_state->regions ? DB_EXTRACT_REGION : 0)))
+               hits = &db_state->indexed_info;
+         }
       }
 
       if (hits)
       {
-         if (db_state->info)
-         {
-            database_info_list_free(db_state->info);
-            free(db_state->info);
-         }
          db_state->info = hits;
          goto serial_query_done;
       }
@@ -5155,8 +5155,7 @@ serial_query_done:
    if (db_state->list_index < db_state->list->size)
       return SCAN_VERDICT_CONTINUE;
 
-   database_info_list_free(db_state->info);
-   free(db_state->info);
+   task_database_result_clear(db_state);
    db_state->info = NULL;
    return SCAN_VERDICT_NO_DB_MATCH;
 }
@@ -5859,16 +5858,8 @@ static void manual_scan_release_resources(manual_scan_handle_t *manual_scan)
             scan_paths_free(dbstate->list);
             dbstate->list = NULL;
          }
-         /* db_state->info is only released along the iterate paths,
-          * so cancelling a scan while a database query result was
-          * live leaked the whole database_info_list_t - every
-          * strdup'd field of every matched record. */
-         if (dbstate->info)
-         {
-            database_info_list_free(dbstate->info);
-            free(dbstate->info);
-            dbstate->info = NULL;
-         }
+         /* A cancelled task may still hold an indexed or queried result. */
+         task_database_result_clear(dbstate);
          if (dbstate->crc_index)
          {
             size_t ci;

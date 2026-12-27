@@ -241,6 +241,12 @@ database_info_list_t *database_info_list_new_serial(
       database_info_serial_index_t *idx, const char *rdb_path,
       const char *serial, unsigned fields);
 
+/* Caller-owned serial result, with the same lifetime and fallback rules
+ * as database_info_list_lookup_crc(). */
+bool database_info_list_lookup_serial(database_info_list_t *list,
+      database_info_serial_index_t *idx, const char *rdb_path,
+      const char *serial, unsigned fields);
+
 /* What database_info_index_job_new() builds. */
 enum database_info_index_want
 {

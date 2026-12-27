@@ -51,6 +51,28 @@
 
 static bool track_field_strings;
 static unsigned field_string_copies;
+static bool count_result_headers;
+static unsigned result_header_allocations;
+static bool deny_result_items;
+void *__real_malloc(size_t size);
+void *__real_calloc(size_t count, size_t size);
+
+void *__wrap_malloc(size_t size)
+{
+   if (count_result_headers && size == sizeof(database_info_list_t))
+      result_header_allocations++;
+   return __real_malloc(size);
+}
+
+void *__wrap_calloc(size_t count, size_t size)
+{
+   if (deny_result_items && count == 1 && size == sizeof(database_info_t))
+      return NULL;
+   if (count_result_headers && count * size == sizeof(database_info_list_t))
+      result_header_allocations++;
+   return __real_calloc(count, size);
+}
+
 char *__real_strdup(const char *text);
 
 char *__wrap_strdup(const char *text)
@@ -1485,6 +1507,73 @@ int main(int argc, char **argv)
             && !strcmp(result.list[0].name, "Alpha 005"),
             "caller-owned CRC hit", "Alpha 005");
       database_info_list_free(&result);
+   }
+
+   {
+      database_info_list_t result;
+      bool ok = database_info_list_lookup_serial(&result, sia, path_a,
+            "Alpha-012", DB_EXTRACT_SCAN_FIELDS);
+      check(ok && result.count == 1 && result.list[0].name
+            && !strcmp(result.list[0].name, "Alpha 012"),
+            "caller-owned serial hit", "Alpha 012");
+      database_info_list_free(&result);
+      check(database_info_list_lookup_serial(&result, sia, path_a,
+               "not-in-database", DB_EXTRACT_SCAN_FIELDS)
+            && !result.list && !result.count,
+            "caller-owned serial miss", "empty result");
+      check(!database_info_list_lookup_serial(&result, sia, path_b,
+               "Alpha-012", DB_EXTRACT_SCAN_FIELDS)
+            && !result.list && !result.count,
+            "caller-owned serial mismatch", "query fallback");
+      check(!database_info_list_lookup_serial(&result, NULL, path_a,
+               "Alpha-012", DB_EXTRACT_SCAN_FIELDS)
+            && !result.list && !result.count,
+            "caller-owned serial missing index", "query fallback");
+      deny_result_items = true;
+      ok = database_info_list_lookup_serial(&result, sia, path_a,
+            "Alpha-012", DB_EXTRACT_SCAN_FIELDS);
+      deny_result_items = false;
+      check(!ok && !result.list && !result.count,
+            "caller-owned serial allocation failure", "query fallback");
+   }
+   {
+      unsigned i, correct = 0, legacy_allocations, caller_allocations;
+      char detail[96];
+      result_header_allocations = 0;
+      count_result_headers = true;
+      for (i = 0; i < 1000; i++)
+      {
+         database_info_list_t *crc = database_info_list_new_crc(cia, path_a,
+               0x77777777u, 0, DB_EXTRACT_SCAN_FIELDS);
+         database_info_list_t *ser = database_info_list_new_serial(sia, path_a,
+               "not-in-database", DB_EXTRACT_SCAN_FIELDS);
+         if (crc && ser && !crc->count && !ser->count)
+            correct++;
+         if (crc) { database_info_list_free(crc); free(crc); }
+         if (ser) { database_info_list_free(ser); free(ser); }
+      }
+      count_result_headers = false;
+      legacy_allocations = result_header_allocations;
+      result_header_allocations = 0;
+      count_result_headers = true;
+      for (i = 0; i < 1000; i++)
+      {
+         database_info_list_t crc, ser;
+         bool crc_ok = database_info_list_lookup_crc(&crc, cia, path_a,
+               0x77777777u, 0, DB_EXTRACT_SCAN_FIELDS);
+         bool ser_ok = database_info_list_lookup_serial(&ser, sia, path_a,
+               "not-in-database", DB_EXTRACT_SCAN_FIELDS);
+         if (crc_ok && ser_ok && !crc.count && !ser.count)
+            correct++;
+         database_info_list_free(&crc);
+         database_info_list_free(&ser);
+      }
+      count_result_headers = false;
+      caller_allocations = result_header_allocations;
+      snprintf(detail, sizeof(detail), "%u results, %u owned vs %u caller-owned allocations",
+            correct, legacy_allocations, caller_allocations);
+      check(correct == 2000 && legacy_allocations == 2000 && caller_allocations == 0,
+            "lookup containers allocate only when requested", detail);
    }
 
    /* Correct pairing resolves. */
