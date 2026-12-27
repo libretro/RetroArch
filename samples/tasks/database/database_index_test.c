@@ -49,6 +49,8 @@
 #include "../../../libretro-db/libretrodb.h"
 #include "../../../libretro-db/rmsgpack_dom.h"
 
+static bool count_crc_payloads;
+static unsigned crc_payload_allocations;
 static bool track_field_strings;
 static unsigned field_string_copies;
 static bool count_result_headers;
@@ -61,6 +63,8 @@ void *__real_calloc(size_t count, size_t size);
 
 void *__wrap_malloc(size_t size)
 {
+   if (count_crc_payloads && size == 5)
+      crc_payload_allocations++;
    if (count_result_headers && size == sizeof(database_info_list_t))
       result_header_allocations++;
    return __real_malloc(size);
@@ -1460,6 +1464,84 @@ static void fields_line(const database_info_t *r, char *out, size_t len)
          r->analog_supported, r->rumble_supported, r->coop_supported);
 }
 
+static void crc_payload_test(const char *dir)
+{
+   buf_t body;
+   char path[1024], detail[96];
+   database_info_crc_index_t *idx;
+   database_info_list_t result;
+   database_info_t row;
+   uint8_t bytes[300];
+   unsigned i, correct = 0;
+   static const uint32_t want[] = { 0x7f, 0x1234, 0x89abcdefu,
+      0, 0, 0, 0xF1A00006u, 0xF1A00007u, 0x7f, 0 };
+   memset(&body, 0, sizeof(body));
+   memset(bytes, 0xab, sizeof(bytes));
+   for (i = 0; i < 10; i++)
+   {
+      uint32_t key = 0xF1A00000u + i;
+      uint8_t crc[4];
+      crc[0] = (uint8_t)(key >> 24); crc[1] = (uint8_t)(key >> 16);
+      crc[2] = (uint8_t)(key >> 8); crc[3] = (uint8_t)key;
+      bfixmap(&body, i == 8 ? 3 : 2);
+      bfixstr(&body, "crc"); bbin(&body, crc, 4);
+      bfixstr(&body, "crc");
+      switch (i)
+      {
+         case 0: bbin(&body, "\177", 1); break;
+         case 1: bbin(&body, "\022\064", 2); break;
+         case 2: bbin(&body, "\211\253\315\357", 4); break;
+         case 3: bbin(&body, "", 0); break;
+         case 4: bbin(&body, bytes, 3); break;
+         case 5: bbin(&body, bytes, 5); break;
+         case 6: bfixstr(&body, "wrong type"); break;
+         case 7:
+            bfixmap(&body, 1); bfixstr(&body, "nested"); buint8(&body, 1);
+            break;
+         case 8:
+            bbin(&body, "\177", 1);
+            bfixstr(&body, "crc"); buint8(&body, 1);
+            break;
+         default:
+            bbyte(&body, 0xc5); bbyte(&body, 1); bbyte(&body, 44);
+            bput(&body, bytes, sizeof(bytes));
+            break;
+      }
+   }
+   sprintf(path, "%s/crc_payload.rdb", dir);
+   idx = write_rdb(path, &body) ? crc_index_new(path, 0) : NULL;
+   if (idx)
+   {
+      for (i = 0; i < 10; i++)
+      {
+         if (database_info_list_lookup_crc_buffered(&result, idx, path,
+                  0xF1A00000u + i, 0, DB_EXTRACT_CRC, &row, 1))
+         {
+            if (result.count == 1 && row.crc32 == want[i])
+               correct++;
+            database_info_list_free_buffered(&result, &row);
+         }
+      }
+      crc_payload_allocations = 0;
+      count_crc_payloads = true;
+      for (i = 0; i < 1000; i++)
+         if (database_info_list_lookup_crc_buffered(&result, idx, path,
+                  0xF1A00002u, 0, DB_EXTRACT_CRC, &row, 1))
+         {
+            if (result.count == 1 && row.crc32 == want[2])
+               correct++;
+            database_info_list_free_buffered(&result, &row);
+         }
+      count_crc_payloads = false;
+      database_info_crc_index_free(idx);
+   }
+   check(correct == 1010, "CRC payload types and duplicate fields",
+         "1/2/4 bytes, invalid lengths, nonbinary and nested values");
+   sprintf(detail, "1000 lookups, %u temporary CRC allocations", crc_payload_allocations);
+   check(correct == 1010 && !crc_payload_allocations,
+         "indexed CRC payloads use caller storage", detail);
+}
+
 static void hex_encoding_test(void)
 {
    uint8_t input[256];
@@ -1501,6 +1583,7 @@ int main(int argc, char **argv)
    printf("database index pairing test (dir: %s)\n\n", dir);
 
    hex_encoding_test();
+   crc_payload_test(dir);
 
    sprintf(path_a, "%s/index_pair_a.rdb", dir);
    sprintf(path_b, "%s/index_pair_b.rdb", dir);

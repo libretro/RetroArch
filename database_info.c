@@ -874,6 +874,24 @@ static int db_index_fill_take(void *ud, const char *key, size_t key_len,
 {
    db_index_fill_t *f = (db_index_fill_t*)ud;
    struct rmsgpack_dom_value val;
+   if (key_len == 3 && !memcmp(key, "crc", 3))
+   {
+      uint8_t bytes[4];
+      uint64_t len = ~(uint64_t)0;
+      uint32_t crc = 0;
+      size_t i;
+      if (rmsgpack_reader_bin(rd, bytes, sizeof(bytes), &len) < 0)
+         return -1;
+      /* Wrong types leave a previous field intact. Binary lengths
+       * other than 1, 2 and 4 replace it with zero, as the DOM did. */
+      if (len == ~(uint64_t)0)
+         return 0;
+      if (len == 1 || len == 2 || len == 4)
+         for (i = 0; i < (size_t)len; i++)
+            crc = (crc << 8) | bytes[i];
+      f->db_info->crc32 = crc;
+      return 0;
+   }
    if (rmsgpack_dom_read_from(rd, &val) < 0)
       return -1;
    database_info_fill_field(f->db_info, f->fields, key, key_len, &val);

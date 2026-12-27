@@ -97,6 +97,8 @@ int rmsgpack_reader_read(rmsgpack_reader_t *rd,
  * @cap octets into @dst, NUL-terminated; an unsigned integer. 0 with
  * the value read, 1 with it stepped over when it is anything else or
  * longer, -1 on a read error. */
+/* For binary values, *len receives their length even when they exceed
+ * cap. It is unchanged for other types, and unspecified on read errors. */
 int rmsgpack_reader_bin(rmsgpack_reader_t *rd, void *dst, size_t cap,
       uint64_t *len);
 int rmsgpack_reader_str(rmsgpack_reader_t *rd, char *dst, size_t cap,

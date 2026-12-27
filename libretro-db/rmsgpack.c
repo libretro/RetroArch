@@ -1054,11 +1054,11 @@ int rmsgpack_reader_bin(rmsgpack_reader_t *rd, void *dst, size_t cap,
       return rmsgpack_src_skip_typed(rd, type, 1) < 0 ? -1 : 1;
    if (rmsgpack_src_uint(rd, &n, (size_t)1 << (type - _MPF_BIN8)) == -1)
       return -1;
+   *len = n;
    if (n > cap)
       return rmsgpack_src_skip(rd, n) < 0 ? -1 : 1;
    if (n > rmsgpack_src_left(rd) || rmsgpack_src_read(rd, dst, (size_t)n) == -1)
       return -1;
-   *len = n;
    return 0;
 }
 
