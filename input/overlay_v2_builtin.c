@@ -427,6 +427,26 @@ static const struct pad_control pad_leverless_compact[] = {
 #undef DIRECTION_CAP
 #undef ACTION_CAP
 
+/* Each dial/rail precedes its moving control, as in the canvas. */
+static const struct pad_control pad_panel[] = {
+   { "nul",          "dial-135-12",               -205, -146, 115, 115 },
+   { "analog_left",  "knob/23252aff/ffffffff/3/s6", -205, -146, 92, 92 },
+   { "nul",          "dial-135-12",                205, -146, 115, 115 },
+   { "analog_right", "knob/23252aff/ffffffff/3/s6", 205, -146, 92, 92 },
+   { "nul",       "rounded-rect/26deffff/26deffff/0", -405, 40, 10, 205 },
+   { "analog_l2", "fader-v/202734ff/26deffff/4/s5",   -405, 40, 68, 205 },
+   { "nul",       "rounded-rect/ffae38ff/ffae38ff/0",  405, 40, 10, 205 },
+   { "analog_r2", "fader-v/202734ff/ffae38ff/4/s5",    405, 40, 68, 205 },
+   { "l",  "round_L1/242832ff/ffffffff/4/s5",  -216,  56, 64, 64 },
+   { "y",  "button_y/1458c8ff/ffffffff/4/s1",   -72,  56, 64, 64 },
+   { "x",  "button_x/b92737ff/ffffffff/4/s1",    72,  56, 64, 64 },
+   { "r",  "round_R1/242832ff/ffffffff/4/s5",   216,  56, 64, 64 },
+   { "l3", "round_L3/242832ff/ffffffff/4/s5",  -216, 204, 64, 64 },
+   { "b",  "button_b/127755ff/ffffffff/4/s1",   -72, 204, 64, 64 },
+   { "a",  "button_a/c07912ff/ffffffff/4/s1",    72, 204, 64, 64 },
+   { "r3", "round_R3/242832ff/ffffffff/4/s5",   216, 204, 64, 64 }
+};
+
 /* Keep the lower corners clear for two thumbs. The rim and spokes
  * turn around the stationary hub. */
 static const struct pad_control pad_racing[] = {
@@ -517,7 +537,9 @@ const struct overlay_builtin_pad overlay_builtin_pads[] = {
    BUILTIN_PAD("snes-left", "SNES - Left-Handed", "SNES-Left",
          pad_center, pad_snes, 0),
    BUILTIN_PAD_N("leverless-arcade-color", "Leverless Arcade - Color", "Leverless-Arcade-Color",
-         pad_center, pad_leverless, 12, 0)
+         pad_center, pad_leverless, 12, 0),
+   BUILTIN_PAD("control-panel", "Control Panel", "Control-Panel",
+         pad_center, pad_panel, 0)
 };
 #undef BUILTIN_PAD
 #undef BUILTIN_PAD_N
@@ -651,12 +673,13 @@ config_file_t *overlay_builtin_load(const char *path)
    const struct overlay_builtin_pad *pad = overlay_builtin_find(path);
    bool bike = pad && !strcmp(pad->path, "builtin:arcade-racing-bike");
    bool leverless = pad && (pad->face == pad_leverless || pad->face == pad_leverless_compact);
+   bool panel = pad && pad->face == pad_panel;
    bool paddles = leverless && !strcmp(pad->path, "builtin:leverless-pro");
    bool colored = leverless && !strcmp(pad->path, "builtin:leverless-arcade-color");
    bool split = leverless && !strcmp(pad->path, "builtin:leverless-split");
    bool left_handed = pad && (!strcmp(pad->path, "builtin:gba-left") ||
          !strcmp(pad->path, "builtin:snes-left"));
-   const unsigned directions = leverless ? 0 : sizeof(pad_dpad) / sizeof(*pad_dpad);
+   const unsigned directions = (leverless || panel) ? 0 : sizeof(pad_dpad) / sizeof(*pad_dpad);
    const struct pad_control *primary;
    unsigned common, stick_start;
    unsigned page, count;
@@ -696,7 +719,7 @@ config_file_t *overlay_builtin_load(const char *path)
                pad_sticks + (i - stick_start);
          bool secondary = (pad->face == pad_ws || pad->face == pad_vb)
                && i >= common && i < common + directions;
-         float size = leverless && i >= common ? bank_scale : 1.0f;
+         float size = (leverless || panel) && i >= common ? bank_scale : 1.0f;
          float x = c->x * size, y = height - (pad->sticks ? 510 : 370) + c->y * size;
          float half_w = c->w;
          if (paddles && i >= common + 12)
@@ -704,7 +727,7 @@ config_file_t *overlay_builtin_load(const char *path)
          if (pad->face == pad_racing && i < directions)
             y -= 395;
          /* Negative face-cluster offsets anchor controls to the left edge. */
-         if (leverless)
+         if (leverless || panel)
          {
             x += width / 2;
             y = height - (page ? 400 : 500) + (i < common ? (page ? -295 : -385) : c->y * size);
@@ -734,7 +757,8 @@ config_file_t *overlay_builtin_load(const char *path)
          snprintf(key, sizeof(key), "overlay%u_desc%u", page, i);
          snprintf(value, sizeof(value), "%s,%.6f,%.6f,%s,%.6f,%.6f",
                c->bind, x / width, y / height,
-               i < directions || secondary || (pad->face == pad_racing && i >= common + 2) || c->w >= 2 * c->h || (c->shape && !strncmp(c->shape, "label_", 6))
+               i < directions || secondary || (panel && i >= common + 4 && i < common + 8) ||
+               (pad->face == pad_racing && i >= common + 2) || c->w >= 2 * c->h || (c->shape && !strncmp(c->shape, "label_", 6))
                   ? "rect" : "radial",
                half_w * size / width, c->h * size / height);
          config_set_string(conf, key, value);
@@ -769,6 +793,50 @@ config_file_t *overlay_builtin_load(const char *path)
             }
             snprintf(value, sizeof(value), "@shape/%s", shape);
             config_set_string(conf, key, value);
+         }
+         if (panel && i >= common)
+         {
+            unsigned part = i - common;
+            if (part >= 8)
+            {
+               snprintf(key, sizeof(key), "overlay%u_desc%u_press_depth", page, i);
+               config_set_uint(conf, key, 8);
+               continue;
+            }
+            snprintf(key, sizeof(key), "overlay%u_desc%u_group", page, i);
+            config_set_string(conf, key, pad_panel[part | 1].bind);
+            if (!(part & 1))
+               continue;
+            snprintf(key, sizeof(key), "overlay%u_desc%u_axis", page, i);
+            config_set_string(conf, key, part < 4 ? "horizontal" : "vertical_invert");
+            snprintf(key, sizeof(key), "overlay%u_desc%u_movable", page, i);
+            config_set_string(conf, key, "true");
+            snprintf(key, sizeof(key), "overlay%u_desc%u_range_mod", page, i);
+            config_set_float(conf, key, 4.0f);
+            snprintf(key, sizeof(key), "overlay%u_desc%u_range_mod_exclusive", page, i);
+            config_set_string(conf, key, "true");
+            snprintf(key, sizeof(key), "overlay%u_desc%u_detents", page, i);
+            config_set_uint(conf, key, part < 4 ? 12 : 10);
+            if (part < 4)
+            {
+               snprintf(key, sizeof(key), "overlay%u_desc%u_rotation_range", page, i);
+               config_set_uint(conf, key, 135);
+            }
+            else
+            {
+               snprintf(key, sizeof(key), "overlay%u_desc%u_fader", page, i);
+               config_set_string(conf, key, "true");
+               snprintf(key, sizeof(key), "overlay%u_desc%u_track_light", page, i);
+               config_set_string(conf, key, "true");
+               snprintf(key, sizeof(key), "overlay%u_desc%u_visual_scale_y", page, i);
+               config_set_float(conf, key, 0.18f);
+               if (part == 7)
+               {
+                  snprintf(key, sizeof(key), "overlay%u_desc%u_hold_position", page, i);
+                  config_set_string(conf, key, "true");
+               }
+            }
+            continue;
          }
          if (!strncmp(c->bind, "analog_", 7))
          {

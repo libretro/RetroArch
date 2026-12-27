@@ -111,7 +111,7 @@ struct canvas_context
    bool adding;
    unsigned travel, depth, threshold, digital, detents;
    float pedal_x, pedal_y;
-   bool latched, digital_pressed, testing_travel, hold_position;
+   bool latched, digital_pressed, testing_travel, hold_position, track_light;
    bool bindings, multi, style, decrement, gallery, colors, gradients, finishes;
    bool saving_style, browsing_styles;
    unsigned style_slot;
@@ -584,6 +584,13 @@ static void overlay_canvas_publish(void)
             memset(v, 0, sizeof(c->bounds));
       }
    }
+   if (frame->context.open && frame->context.tool_count && frame->context.track_light &&
+         selected && selected < frame->count &&
+         (frame->context.tools[0] == MSG_OVERLAY_EDIT_DEPTH ||
+          frame->context.tools[0] == MSG_OVERLAY_EDIT_ANALOG_OUTPUT))
+      frame->controls[selected - 1].tint = overlay_v2_track_tint(
+            frame->context.tools[0] == MSG_OVERLAY_EDIT_DEPTH && frame->context.testing_travel
+            ? frame->context.travel * 0.02f - 1.0f : 0.0f);
    overlay_canvas_test_layers(bank, frame);
    retro_triple_buffer_publish(&canvas_exchange);
    retro_atomic_fetch_or_int(&canvas_visible, 1);
@@ -1776,7 +1783,8 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
       {
          int16_t travel = (int16_t)(value * 32767 / 100);
          bool tick = overlay_v2_crossed(ctx->threshold, travel, &ctx->latched);
-         if (overlay_v2_crossed(ctx->digital, travel, &ctx->digital_pressed) || tick)
+         if (overlay_v2_crossed(ctx->digital, travel, &ctx->digital_pressed) || tick ||
+               (ctx->detents && value != ctx->travel && (down || !overlay_canvas.choosing)))
             input_driver_keypress_vibrate();
       }
       ctx->testing_travel = ctx->hold_position || (overlay_canvas.choosing ? down : value != 0);

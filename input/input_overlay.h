@@ -340,6 +340,8 @@ struct overlay_desc
    uint8_t flags;
    bool fader; /* Follow the full trigger axis instead of quarter travel. */
    uint8_t detents; /* Equal intervals across full travel, zero for continuous. */
+   bool track_light; /* Paired rail immediately precedes this cap. */
+   uint8_t last_step;
    uint16_t rotation_range; /* degrees at full steering lock */
 };
 
@@ -534,6 +536,21 @@ static INLINE int16_t input_overlay_steer(struct overlay_desc *desc,
    if (desc->detents)
       v = overlay_v2_snap_axis(v, desc->detents);
    return v <= -1.0f ? -32767 : v >= 1.0f ? 32767 : (int16_t)(v * 32767.0f);
+}
+
+/* Use the snapped position after arbitration. A new finger establishes
+ * the starting stop without producing a spurious crossing. */
+static INLINE bool input_overlay_step_changed(struct overlay_desc *desc,
+      float page_w, float page_h)
+{
+   bool horizontal = (desc->flags & OVERLAY_DESC_HORIZONTAL) != 0;
+   float range = horizontal ? desc->range_x * page_w : desc->range_y * page_h;
+   float offset = horizontal ? desc->delta_x : desc->delta_y;
+   unsigned old = desc->last_step;
+   if (!(range > 0) || !(offset >= -range && offset <= range))
+      return false;
+   desc->last_step = (uint8_t)((offset / range + 1.0f) * 0.5f * desc->detents + 0.5f);
+   return old != desc->last_step;
 }
 
 /* A pedal covers the full range from one end of its track to the other.

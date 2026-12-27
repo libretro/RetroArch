@@ -12,7 +12,7 @@ static const char *const editor_qr_fields[] = {
    "_reach_down", "_anim_trigger", "_anim_ms", "_anim_scale", "_anim_opacity",
    "_range_mod", "_range_mod_exclusive", "_exclusive", "_movable",
    "_saturate_pct", "_led", "_alpha_mod", "_next_target", "_axis", "_rotation_range", "_press_depth", "_travel_threshold",
-   "_digital_threshold", "_effect_speed", "_fader", "_hold_position", "_detents"
+   "_digital_threshold", "_effect_speed", "_fader", "_hold_position", "_detents", "_track_light"
 };
 
 static bool editor_qr_number(const char *s, double max, bool positive)
@@ -123,6 +123,7 @@ static bool editor_qr_valid(unsigned id, const char *s, bool page)
       case 18:
       case 29:
       case 30:
+      case 32:
          return !strcmp(s, "true") || !strcmp(s, "false")
                || (page && (!strcmp(s, "0") || !strcmp(s, "1")));
       default:

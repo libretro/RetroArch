@@ -475,6 +475,7 @@ static void overlay_cb(retro_task_t *task, void *task_data,
       unsigned sticks = overlay_builtin_find(data->overlay_path)->sticks;
       bool c_stick = !strcmp(data->overlay_path, "builtin:gamecube") ||
             !strcmp(data->overlay_path, "builtin:3ds");
+      bool panel = !strcmp(data->overlay_path, "builtin:control-panel");
       bool leverless = !strncmp(data->overlay_path, "builtin:leverless", 17);
       bool pro = !strcmp(data->overlay_path, "builtin:leverless-pro");
       bool colored = !strcmp(data->overlay_path, "builtin:leverless-arcade-color");
@@ -486,7 +487,7 @@ static void overlay_cb(retro_task_t *task, void *task_data,
       bool ws = !strcmp(data->overlay_path, "builtin:wswan");
       bool second = ws || !strcmp(data->overlay_path, "builtin:virtual-boy");
       CHECK(neo ? data->size == 12 && data->image_count == 31 :
-            data->size == 2 && data->image_count == (leverless ? (colored ? 11 : pro ? 7 : 5) :
+            data->size == 2 && data->image_count == (panel ? 21 : leverless ? (colored ? 11 : pro ? 7 : 5) :
                data->overlays[0].size - (sticks == 2 ? (c_stick ? 2 : 3) : second ? 2 : 1)),
             "built-in pages or shared shape textures missing");
       CHECK(data->size && (data->overlays[0].flags & OVERLAY_HAS_SHAPES)
@@ -497,6 +498,14 @@ static void overlay_cb(retro_task_t *task, void *task_data,
          {
             unsigned j;
             struct overlay *ol = data->overlays + i;
+            if (panel)
+            {
+               const struct overlay_desc *d = ol->descs;
+               CHECK(ol->size == 19 && d[4].rotation_range == 135 && d[6].detents == 12 &&
+                     d[8].track_light && d[10].track_light && d[8].detents == 10 &&
+                     ol->motions && ol->motions[10].hold_position && !ol->motions[8].hold_position,
+                     "control panel analog settings");
+            }
             if (leverless)
             {
                const struct overlay_desc *d = ol->descs;
@@ -1649,7 +1658,7 @@ int main(void)
    CHECK(loaded_overlays == 12 && loaded_descs == 304 && !images_loaded,
          "built-in controls incomplete or required external images");
    {
-      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20, 36, 32, 30, 32, 40, 30, 40, 34, 22, 20, 28, 34, 22, 24, 28, 26, 24, 28, 32, 34, 32, 30, 34, 34, 26, 30, 28, 24, 28, 30};
+      static const unsigned expected[] = {304, 20, 28, 28, 28, 28, 20, 44, 44, 24, 20, 18, 20, 18, 20, 36, 32, 30, 32, 40, 30, 40, 34, 22, 20, 28, 34, 22, 24, 28, 26, 24, 28, 32, 34, 32, 30, 34, 34, 26, 30, 28, 24, 28, 30, 38};
       unsigned pad;
       CHECK(ARRAY_SIZE(expected) == ARRAY_SIZE(overlay_builtin_pads), "missing built-in counts");
       for (pad = 1; pad < ARRAY_SIZE(overlay_builtin_pads) && pad < ARRAY_SIZE(expected); pad++)
@@ -1672,6 +1681,15 @@ int main(void)
       struct texture_image dial = {0};
       knob.range_x = knob.analog_saturate_pct = 1.0f;
       knob.detents = 4;
+      knob.flags = OVERLAY_DESC_HORIZONTAL;
+      CHECK(input_overlay_step_changed(&knob, 1, 1) &&
+            !input_overlay_step_changed(&knob, 1, 1), "stable dial stop");
+      knob.delta_x = 0.5f;
+      CHECK(input_overlay_step_changed(&knob, 1, 1) &&
+            !input_overlay_step_changed(&knob, 1, 1), "one click per detent change");
+      CHECK(overlay_v2_track_tint(-1) == 0x373737 &&
+            overlay_v2_track_tint(0) == 0x9b9b9b &&
+            overlay_v2_track_tint(1) == 0xffffff, "rail brightness follows travel");
       CHECK(!input_overlay_steer(&knob, 0.15f, false) &&
             input_overlay_steer(&knob, 0.35f, false) == 16383 &&
             input_overlay_steer(&knob, -0.35f, false) == -16383 &&

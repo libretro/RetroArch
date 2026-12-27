@@ -142,7 +142,7 @@ static const char *const primitives[] = {
    "label_LEFT_UP", "label_LEFT_DOWN", "label_RIGHT_UP", "label_RIGHT_DOWN", "label_FIRE", "label_BOOST", "label_TRIG",
    "label_X1", "label_X2", "label_X3", "label_X4",
    "label_Y1", "label_Y2", "label_Y3", "label_Y4", "label_POWER", "label_SHAKE",
-   "round_L1", "round_R1", "round_L2", "round_R2",
+   "round_L1", "round_R1", "round_L2", "round_R2", "round_L3", "round_R3",
    "paddle-left", "paddle-right", "diamond", "hexagon", "octagon", "capsule",
    "handlebar", "label_THROTTLE",
    "wheel", "label_GAS", "label_BRAKE", "label_GEAR_DOWN", "label_GEAR_UP",

@@ -318,7 +318,7 @@ bool overlay_editor_adjust(unsigned i, enum overlay_editor_property prop, int de
 {
    if (prop == OVERLAY_EDIT_ANALOG_OUTPUT || prop == OVERLAY_EDIT_TURN_LIMIT ||
          prop == OVERLAY_EDIT_HOLD_POSITION || prop == OVERLAY_EDIT_TRACK_WIDTH ||
-         prop == OVERLAY_EDIT_DETENTS)
+         prop == OVERLAY_EDIT_DETENTS || prop == OVERLAY_EDIT_TRACK_LIGHT)
       return true;
    if (prop == OVERLAY_EDIT_GLOSS || prop == OVERLAY_EDIT_ILLUMINATION ||
          prop == OVERLAY_EDIT_GRADIENT_STRENGTH || prop == OVERLAY_EDIT_GRADIENT || prop == OVERLAY_EDIT_PULSE ||
@@ -356,6 +356,7 @@ bool overlay_editor_adjust_step(unsigned index, enum overlay_editor_property pro
 }
 
 static bool hold_preview;
+bool overlay_editor_track_light(unsigned i) { return hold_preview; }
 unsigned overlay_editor_detents(unsigned i) { return hold_preview ? 4 : 0; }
 bool overlay_editor_holds_position(unsigned index) { return hold_preview; }
 
@@ -1314,6 +1315,7 @@ static void check_tools(unsigned dims, bool touch)
    choose_context_item(dims, MSG_OVERLAY_EDIT_HOLD_POSITION);
    choose_context_item(dims, MSG_OVERLAY_EDIT_DETENTS);
    choose_context_item(dims, MSG_OVERLAY_EDIT_TRACK_WIDTH);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_TRACK_LIGHT);
    assert(overlay_canvas.context.open);
    point(&menu, dims, x, y, false, MENU_ACTION_CANCEL);
    point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);

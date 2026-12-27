@@ -977,6 +977,15 @@ static bool editor_enabled(unsigned index, const char *suffix)
    return config_get_bool(editor_doc, key, &enabled) && enabled;
 }
 
+bool overlay_editor_track_light(unsigned index)
+{
+   return index && index < overlay_editor_count() &&
+         editor_enabled(index, "_track_light") && editor_enabled(index, "_fader") &&
+         !strncmp(editor_desc(index - 1, ""), "nul,", 4) &&
+         *editor_desc(index, "_group") &&
+         !strcmp(editor_desc(index, "_group"), editor_desc(index - 1, "_group"));
+}
+
 bool overlay_editor_holds_position(unsigned index)
 {
    return overlay_editor_can_adjust(index, OVERLAY_EDIT_HOLD_POSITION) &&
@@ -1720,13 +1729,14 @@ bool overlay_editor_can_adjust(unsigned index, enum overlay_editor_property prop
    if (prop == OVERLAY_EDIT_DETENTS)
       return overlay_editor_can_adjust(index, OVERLAY_EDIT_TURN_LIMIT) ||
             overlay_editor_can_adjust(index, OVERLAY_EDIT_HOLD_POSITION);
-   if (prop == OVERLAY_EDIT_TRACK_WIDTH)
+   if (prop == OVERLAY_EDIT_TRACK_WIDTH || prop == OVERLAY_EDIT_TRACK_LIGHT)
    {
       unsigned rail;
       if (!overlay_editor_can_adjust(index, OVERLAY_EDIT_HOLD_POSITION))
          return false;
       rail = overlay_editor_group_parent(index);
-      return rail != index && !strncmp(editor_desc(rail, ""), "nul,", 4) &&
+      return rail != index && (prop != OVERLAY_EDIT_TRACK_LIGHT || rail + 1 == index) &&
+            !strncmp(editor_desc(rail, ""), "nul,", 4) &&
             !overlay_editor_locked(rail);
    }
    if (prop == OVERLAY_EDIT_ANALOG_OUTPUT || prop == OVERLAY_EDIT_TURN_LIMIT ||
@@ -3320,6 +3330,8 @@ const char *overlay_editor_value(unsigned index, enum overlay_editor_property pr
       snprintf(buf, size, "%u", n);
       return buf;
    }
+   if (prop == OVERLAY_EDIT_TRACK_LIGHT)
+      return overlay_editor_track_light(index) ? "On" : "Off";
    if (prop == OVERLAY_EDIT_TRACK_WIDTH)
    {
       float scale = editor_scale(overlay_editor_group_parent(index), editor_track_scale(index));
@@ -3574,6 +3586,12 @@ bool overlay_editor_adjust_step(unsigned index, enum overlay_editor_property pro
       return false;
    switch (prop)
    {
+      case OVERLAY_EDIT_TRACK_LIGHT:
+         if (!overlay_editor_can_adjust(index, prop))
+            return false;
+         editor_start_change();
+         return editor_add_field(index, "_track_light",
+               overlay_editor_track_light(index) ? "false" : "true");
       case OVERLAY_EDIT_TRACK_WIDTH:
       {
          unsigned rail;

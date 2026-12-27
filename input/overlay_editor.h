@@ -16,7 +16,7 @@ enum overlay_editor_property
    OVERLAY_EDIT_EFFECT_SPEED, OVERLAY_EDIT_GRADIENT_STRENGTH, OVERLAY_EDIT_FINISH,
    OVERLAY_EDIT_GLOSS, OVERLAY_EDIT_ILLUMINATION,
    OVERLAY_EDIT_ANALOG_OUTPUT, OVERLAY_EDIT_TURN_LIMIT, OVERLAY_EDIT_HOLD_POSITION,
-   OVERLAY_EDIT_DETENTS, OVERLAY_EDIT_TRACK_WIDTH
+   OVERLAY_EDIT_DETENTS, OVERLAY_EDIT_TRACK_WIDTH, OVERLAY_EDIT_TRACK_LIGHT
 };
 #define OVERLAY_EDITOR_SHAPES "circle", "square", "rounded-rect", "paddle-left", \
    "paddle-right", "diamond", "hexagon", "octagon", "capsule", "knob", "fader-h", "fader-v"
@@ -82,6 +82,7 @@ bool overlay_editor_bounds(unsigned index, bool visual, float *cx, float *cy,
 bool overlay_editor_match_touch(unsigned index);
 bool overlay_editor_hitbox(unsigned index, float *cx, float *cy, float *half_w, float *half_h);
 unsigned overlay_editor_detents(unsigned index);
+bool overlay_editor_track_light(unsigned index);
 bool overlay_editor_holds_position(unsigned index);
 void overlay_editor_pedal_offset(unsigned index, float *dx, float *dy);
 void overlay_editor_feel(unsigned index, unsigned *depth, unsigned *threshold,

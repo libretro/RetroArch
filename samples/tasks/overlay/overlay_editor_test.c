@@ -1168,7 +1168,26 @@ bool overlay_editor_test(const char *dir)
                sizeof(settings.paths.path_overlay));
          REQUIRE(overlay_editor_open() && overlay_editor_rotation_partner() == 1);
          REQUIRE(overlay_editor_select_page(1) && overlay_editor_rotation_partner() == 0);
-         if (!strncmp(overlay_builtin_pads[pad].path, "builtin:leverless", 17))
+         if (!strcmp(overlay_builtin_pads[pad].path, "builtin:control-panel"))
+         {
+            REQUIRE(overlay_editor_count() == 19 && overlay_editor_detents(4) == 12);
+            REQUIRE(overlay_editor_track_light(8) && overlay_editor_track_light(10));
+            REQUIRE(!overlay_editor_holds_position(8) && overlay_editor_holds_position(10));
+            REQUIRE(overlay_editor_adjust(8, OVERLAY_EDIT_TRACK_LIGHT, 1));
+            REQUIRE(!overlay_editor_track_light(8) && overlay_editor_track_light(10));
+            REQUIRE(overlay_editor_undo() && overlay_editor_track_light(8));
+            {
+               char text[2954];
+               struct editor_clip_control *panel;
+               REQUIRE(overlay_editor_qr_write_page(text, sizeof(text), &qr_error));
+               panel = overlay_editor_qr_read(text);
+               REQUIRE(panel && overlay_editor_qr_insert(panel, 0, 0, &added));
+               overlay_editor_qr_free(panel);
+               REQUIRE(overlay_editor_track_light(8) && overlay_editor_holds_position(10));
+               REQUIRE(overlay_editor_undo());
+            }
+         }
+         else if (!strncmp(overlay_builtin_pads[pad].path, "builtin:leverless", 17))
          {
             static const char *const keys[] = {"left", "down", "right", "up",
                   "y", "x", "r", "l", "b", "a", "r2", "l2", "l3", "r3"};

@@ -6639,6 +6639,18 @@ static void input_overlay_update_desc_geom(input_overlay_t *ol,
       float h = desc->mod_h * scale;
       float x = desc->mod_x + (desc->mod_w - w) * 0.5f;
       float y = desc->mod_y + (desc->mod_h - h) * 0.5f;
+      if (desc->track_light && ol->iface->set_tint &&
+            (desc[-1].flags & OVERLAY_DESC_HAS_IMAGE))
+      {
+         bool horizontal = (desc->flags & OVERLAY_DESC_HORIZONTAL) != 0;
+         float range = horizontal ? desc->range_x * ol->active->mod_w
+               : desc->range_y * ol->active->mod_h;
+         float offset = horizontal ? desc->delta_x : desc->delta_y;
+         if (desc->flags & OVERLAY_DESC_INVERT)
+            offset = -offset;
+         ol->iface->set_tint(ol->iface_data, desc[-1].image_index,
+               overlay_v2_track_tint(range > 0 ? offset / range : 0));
+      }
       if (m && m->fixed_rim)
          y += desc->mod_h * overlay_v2_cap_drop(scale);
       if (desc->rotation_range)
@@ -7078,6 +7090,10 @@ static void input_overlay_set_vertex_geom(input_overlay_t *ol)
       struct overlay_desc *desc = &ol->active->descs[i];
       if (desc->flags & OVERLAY_DESC_HAS_IMAGE)
       {
+         if (desc->track_light && ol->iface->set_tint &&
+               (desc[-1].flags & OVERLAY_DESC_HAS_IMAGE))
+            ol->iface->set_tint(ol->iface_data, desc[-1].image_index,
+                  overlay_v2_track_tint(0));
          if (ol->active->motions && ol->active->motions[i].fixed_rim)
             ol->iface->vertex_geom(ol->iface_data, desc->image_index - 1,
                   desc->mod_x, desc->mod_y, desc->mod_w, desc->mod_h);
@@ -8235,6 +8251,19 @@ INPUT_NOINLINE static void input_poll_overlay(
       for (d = 0; d < (int)ol->active->size; d++)
       {
          struct overlay_desc *desc = &ol->active->descs[d];
+
+         if (desc->detents && desc->touch_mask && !(ol->flags & INPUT_OVERLAY_BLOCKED)
+               && input_overlay_step_changed(desc, ol->active->mod_w, ol->active->mod_h))
+            for (t = 0; t < ol_state->touch_count; t++)
+            {
+               int old_t = old_touch_index_lut[t];
+               if (old_t >= 0 && BIT32_GET(desc->touch_mask, t) &&
+                     BIT32_GET(desc->old_touch_mask, old_t))
+               {
+                  travel_click = true;
+                  break;
+               }
+            }
 
          if (    desc->touch_mask
              || !desc->old_touch_mask

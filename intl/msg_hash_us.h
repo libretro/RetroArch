@@ -42903,6 +42903,10 @@ MSG_HASH(
    "Snap Steps"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_TRACK_LIGHT,
+   "Track Light"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_TRACK_WIDTH,
    "Track Width"
    )

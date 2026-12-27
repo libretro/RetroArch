@@ -133,6 +133,11 @@ Testing leaves the preset and game inputs unchanged.
 
 ### Knobs and faders
 
+Try the built-in **Control Panel** preset in portrait or landscape. The
+two knobs drive left and right stick X. The cyan L2 fader springs back
+when released. The amber R2 fader holds its last value. Drag it to the
+bottom to release R2. The eight buttons operate L, Y, X, R, L3, B, A and R3.
+
 Open the canvas menu and choose **Add Control**. **Rotary Knob** turns
 up to 135 degrees in either direction with a horizontal drag (left stick X).
 **Horizontal Fader** controls L2, increasing to the right. **Vertical Fader**
@@ -147,13 +152,19 @@ It changes the visual sweep without changing stick sensitivity.
 
 **Snap Steps** divides the full travel into 2 to 24 equal intervals in
 increments of two. Four steps give five positions including both endpoints
-and the midpoint. Off keeps movement continuous. New knobs include a
+and the midpoint. With keypress vibration enabled on a supported device,
+moving to a different stop produces a tactile click. Several crossings
+in one input poll share one click. Off keeps movement continuous. New knobs include a
 stationary scale that follows the rotation limit and step count. With
 snapping off, the scale shows twelve intervals. A sweep beyond one full
 turn can put several stops at the same angle.
 
 On a grouped fader, **Track Width** adjusts the rail from 25% to 400%
-without changing the cap or input range. Select the rail itself to edit
+without changing the cap or input range. **Track Light** brightens the
+rail as the trigger value increases on drivers with overlay tint support.
+Use **Button Feel → Test Travel** to preview it. In a manifest, set
+`_track_light = true` on a fader that immediately follows a decorative
+`nul` rail in the same group. Select the rail itself to edit
 its colors. In a manifest, `_detents = 4` enables four intervals and
 `@shape/dial-135-4` draws a matching scale on a separate stationary layer.
 

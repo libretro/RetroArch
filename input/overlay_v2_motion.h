@@ -34,6 +34,14 @@ static INLINE float overlay_v2_snap_axis(float v, unsigned intervals)
    return (int)((v + 1.0f) * 0.5f * intervals + 0.5f) * 2.0f / intervals - 1.0f;
 }
 
+/* Multiply the rail's own color, preserving alpha and the cap texture. */
+static INLINE uint32_t overlay_v2_track_tint(float position)
+{
+   unsigned light = position <= -1.0f ? 55 : position >= 1.0f ? 255 :
+         (unsigned)(155.5f + 100.0f * position);
+   return light * 0x010101u;
+}
+
 /* The cap sinks towards the lower lip and receives less light.
  * Drop is a fraction of the full, unscaled button height. */
 static INLINE float overlay_v2_cap_drop(float scale)

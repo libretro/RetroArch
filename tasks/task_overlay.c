@@ -1154,6 +1154,25 @@ static bool task_overlay_load_desc(
          {
             strlcpy_lit(overlay_key + _len, "_fader", sizeof(overlay_key) - _len);
             config_get_bool(conf, overlay_key, &desc->fader);
+            if (desc->fader && desc_idx && loader->format_version == 2)
+            {
+               bool light = false;
+               strlcpy_lit(overlay_key + _len, "_track_light", sizeof(overlay_key) - _len);
+               if (config_get_bool(conf, overlay_key, &light) && light)
+               {
+                  const struct config_entry_list *cap, *rail;
+                  strlcpy_lit(overlay_key + _len, "_group", sizeof(overlay_key) - _len);
+                  cap = config_get_entry(conf, overlay_key);
+                  snprintf(conf_key, sizeof(conf_key), "overlay%u_desc%u_group", ol_idx, desc_idx - 1);
+                  rail = config_get_entry(conf, conf_key);
+                  if (cap && rail && !string_is_empty(cap->value) && string_is_equal(cap->value, rail->value))
+                  {
+                     snprintf(conf_key, sizeof(conf_key), "overlay%u_desc%u", ol_idx, desc_idx - 1);
+                     rail = config_get_entry(conf, conf_key);
+                     desc->track_light = rail && rail->value && !strncmp(rail->value, "nul,", 4);
+                  }
+               }
+            }
          }
          if (!pedal && (desc->flags & OVERLAY_DESC_HORIZONTAL))
          {
