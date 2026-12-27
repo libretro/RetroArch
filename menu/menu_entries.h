@@ -304,7 +304,7 @@ menu_search_terms_t *menu_entries_search_get_terms(void);
 /* menu_rows_t::actiondata_free hook for menu-owned lists. */
 void menu_entries_cbs_free(void *actiondata);
 
-void menu_entries_file_hint(struct menu_row *item);
+void menu_entries_file_hint_pair(struct menu_row *item, struct menu_row *first);
 
 /* Convenience function: Appends list of current
  * search terms to specified string */

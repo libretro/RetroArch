@@ -1850,6 +1850,7 @@ int main(int argc, char *argv[])
          size_t i;
          bool found = false;
          unsigned images = 0, image_date = 0, hints = 0, pooled_matches = 0;
+         unsigned shared_pairs = 0;
          bool by_date = pass == 1 || pass == 3;
          unsigned expected = pass == 0 ? FILE_TYPE_PLAIN
                : pass == 1 ? FILE_TYPE_IMAGE : FILE_TYPE_IMAGEVIEWER;
@@ -1972,10 +1973,17 @@ int main(int argc, char *argv[])
                      (const menu_file_list_cbs_t*)list->list[i].actiondata;
                if (cbs && cbs->file_extension_state == MENU_FILE_BROWSER_EXTENSION_STATE_HINT)
                   hints++;
+               if (cbs && i && list->list[i - 1].actiondata == cbs)
+                  shared_pairs++;
                if (pass == 4 && menu_string_store_has(list->strings, list->list[i].path))
                   pooled_matches++;
             }
          CHECK(hints == 40, "completed listing keeps all duplicate stem hints");
+         if (pass == 4)
+            CHECK(shared_pairs == 20,
+                  "name-sorted duplicate pairs keep one binding per pair");
+         else if (by_date || pass == 0)
+            CHECK(!shared_pairs, "date and size metadata stay private on duplicate rows");
          if (pass == 2)
          {
             for (i = 0; i < list->size; i++)

@@ -1144,25 +1144,40 @@ static menu_search_terms_t *menu_entries_search_get_terms_alloc(void)
 
 /* Duplicate detection can revisit an earlier row after its binding
  * has been shared with unrelated names of the same stem length. */
-void menu_entries_file_hint(struct menu_row *item)
+static void menu_entries_file_hint(struct menu_row *item, struct menu_row *peer)
 {
+   unsigned refs = peer ? 2 : 1;
    menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)item->actiondata;
    if (cbs->file_extension_state == MENU_FILE_BROWSER_EXTENSION_STATE_HINT)
       return;
-   if (cbs->shared_binding && cbs->data.binding_refs > 1)
+   if (cbs->shared_binding && cbs->data.binding_refs > refs)
    {
       menu_file_list_cbs_t *copy = menu_cbs_alloc();
       if (copy)
       {
          *copy = *cbs;
-         copy->shared_binding = false;
-         copy->data.search = NULL;
-         cbs->data.binding_refs--;
+         copy->data.binding_refs = refs;
+         cbs->data.binding_refs -= refs;
+         if (peer)
+            peer->actiondata = copy;
          item->actiondata = cbs = copy;
       }
       /* On exhaustion show extra hints rather than ambiguous names. */
    }
    cbs->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_HINT;
+}
+
+/* Only rows already sharing a binding are known to have identical
+ * actions and no private metadata. Keep that pair together. */
+void menu_entries_file_hint_pair(struct menu_row *item, struct menu_row *first)
+{
+   if (item->actiondata == first->actiondata)
+      menu_entries_file_hint(item, first);
+   else
+   {
+      menu_entries_file_hint(item, NULL);
+      menu_entries_file_hint(first, NULL);
+   }
 }
 
 /* menu_rows_t::actiondata_free hook for every list the menu owns.

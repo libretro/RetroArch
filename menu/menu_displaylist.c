@@ -912,8 +912,7 @@ static void menu_file_browser_stem_insert(uint32_t *stems,
       if ((slot & ~row_mask) == hash
             && menu_file_browser_stems_equal(path, &list->list[row - 1], len))
       {
-         menu_entries_file_hint(&list->list[idx]);
-         menu_entries_file_hint(&list->list[row - 1]);
+         menu_entries_file_hint_pair(&list->list[idx], &list->list[row - 1]);
          return;
       }
       bucket = (bucket + 1) & (cap - 1);
