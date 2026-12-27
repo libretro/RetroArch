@@ -3264,9 +3264,13 @@ static uint32_t rflac__decode_samples_with_residual__unencoded(rflac_bs* bs,
       }
 
       if (rflac__use_64_bit_prediction(bitsPerSample, lpcOrder, lpcPrecision))
-         pSamplesOut[i] += rflac__calculate_prediction_64(lpcOrder, lpcShift, coefficients, pSamplesOut + i);
+         pSamplesOut[i] = (int32_t)((uint32_t)pSamplesOut[i]
+               + (uint32_t)rflac__calculate_prediction_64(lpcOrder,
+                  lpcShift, coefficients, pSamplesOut + i));
       else
-         pSamplesOut[i] += rflac__calculate_prediction_32(lpcOrder, lpcShift, coefficients, pSamplesOut + i);
+         pSamplesOut[i] = (int32_t)((uint32_t)pSamplesOut[i]
+               + (uint32_t)rflac__calculate_prediction_32(lpcOrder,
+                  lpcShift, coefficients, pSamplesOut + i));
    }
 
    return 1;
