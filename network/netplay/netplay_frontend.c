@@ -978,6 +978,8 @@ static void netplay_send_cmd_netpacket(netplay_t *netplay, size_t conn_i,
 static void RETRO_CALLCONV netplay_netpacket_send_cb(int flags,
       const void* buf, size_t len, uint16_t client_id);
 static void RETRO_CALLCONV netplay_netpacket_poll_receive_cb(void);
+static const uint8_t *netplay_recv_taken(const struct socket_buffer *sbuf,
+      size_t len, void *wrapped);
 
 /*
  * netplay_init_socket_buffer
@@ -2165,26 +2167,13 @@ static bool netplay_handshake_pre_sync(netplay_t *netplay,
 
    if (local_sram_size && local_sram_size == remote_sram_size)
    {
-      void *sram_buf = malloc(remote_sram_size);
+      const uint8_t *sram;
 
-      if (!sram_buf)
-         return false;
-
-      /* We cannot use the RECV macro here as we need to ALWAYS free sram_buf. */
-      recvd = netplay_recv(&connection->recv_packet_buffer, connection->fd,
-         sram_buf, remote_sram_size);
-      if (recvd < 0)
+      RECV(NULL, remote_sram_size)
       {
-         free(sram_buf);
          RARCH_ERR("[Netplay] %s\n",
             msg_hash_to_str(MSG_FAILED_TO_RECEIVE_SRAM_DATA_FROM_HOST));
          return false;
-      }
-      if (recvd < (ssize_t)remote_sram_size)
-      {
-         free(sram_buf);
-         netplay_recv_reset(&connection->recv_packet_buffer);
-         return true;
       }
 
       mem_info.id = RETRO_MEMORY_SAVE_RAM;
@@ -2192,30 +2181,23 @@ static bool netplay_handshake_pre_sync(netplay_t *netplay,
       autosave_lock();
 #endif
       core_get_memory(&mem_info);
-      memcpy(mem_info.data, sram_buf, local_sram_size);
+      sram = netplay_recv_taken(&connection->recv_packet_buffer,
+            local_sram_size, mem_info.data);
+      if (sram != (const uint8_t*)mem_info.data)
+         memcpy(mem_info.data, sram, local_sram_size);
 #ifdef HAVE_THREADS
       autosave_unlock();
 #endif
-
-      free(sram_buf);
    }
    else if (remote_sram_size)
    {
       /* We can't load this, but we still need to get rid of the data */
-      unsigned char sram_buf[1024];
-
-      do
+      RECV(NULL, remote_sram_size)
       {
-         RECV(sram_buf,
-               (remote_sram_size > sizeof(sram_buf)) ?
-                  sizeof(sram_buf) : remote_sram_size)
-         {
-            RARCH_ERR("[Netplay] %s\n",
-               msg_hash_to_str(MSG_FAILED_TO_RECEIVE_SRAM_DATA_FROM_HOST));
-            return false;
-         }
-         remote_sram_size -= recvd;
-      } while (remote_sram_size);
+         RARCH_ERR("[Netplay] %s\n",
+            msg_hash_to_str(MSG_FAILED_TO_RECEIVE_SRAM_DATA_FROM_HOST));
+         return false;
+      }
    }
 
    /* We're ready! */
@@ -2973,6 +2955,7 @@ static uint32_t netplay_expected_input_size(netplay_t *netplay,
    return ret;
 }
 
+/* ===== BEGIN netplay socket buffer ===== */
 static size_t buf_used(struct socket_buffer *sbuf)
 {
    if (sbuf->end < sbuf->start)
@@ -3059,6 +3042,25 @@ bool netplay_send(
       int sockfd, const void *buf,
       size_t len)
 {
+   /* A savestate goes out from where it is. Only what the socket has no
+    * room for yet is copied. */
+   if (len >= NETPLAY_DIRECT_SEND)
+   {
+      if (!netplay_send_flush(sbuf, sockfd, false))
+         return false;
+
+      if (!buf_used(sbuf))
+      {
+         ssize_t sent = socket_send_all_nonblocking(sockfd, buf, len, true);
+
+         if (sent < 0)
+            return false;
+         if (!(len -= sent))
+            return true;
+         buf = (const unsigned char*)buf + sent;
+      }
+   }
+
    if (buf_remaining(sbuf) < len)
    {
       /* Need to force a blocking send */
@@ -3174,21 +3176,35 @@ bool netplay_send_flush(struct socket_buffer *sbuf, int sockfd, bool block)
    return true;
 }
 
+static void netplay_recv_copy(const struct socket_buffer *sbuf,
+      size_t from, void *buf, size_t len)
+{
+   size_t chunk = sbuf->bufsz - from;
+   if (chunk > len)
+      chunk = len;
+   memcpy(buf, sbuf->data + from, chunk);
+   if (len > chunk)
+      memcpy((unsigned char*)buf + chunk, sbuf->data, len - chunk);
+}
+
 /**
  * netplay_recv
  *
- * Receive buffered or fresh data.
+ * Receive buffered or fresh data. With a NULL buf the data is taken but
+ * not copied, see netplay_recv_taken.
  *
- * Returns number of bytes returned, which may be short, 0, or -1 on error.
+ * Returns len, less if that much has not arrived (buf is then untouched
+ * and nothing is taken), or -1 on error.
  */
 ssize_t netplay_recv(struct socket_buffer *sbuf, int sockfd,
       void *buf, size_t len)
 {
    ssize_t recvd;
+   size_t unread, taken;
    bool err = false;
 
    if (buf_unread(sbuf) >= len || !buf_remaining(sbuf))
-      goto copy;
+      goto take;
 
    /* Receive whatever we can into the buffer */
    if (sbuf->end >= sbuf->start)
@@ -3231,47 +3247,38 @@ ssize_t netplay_recv(struct socket_buffer *sbuf, int sockfd,
       sbuf->end += recvd;
    }
 
-   /* Now copy it into the reader */
-copy:
-   if (sbuf->end >= sbuf->read || (sbuf->bufsz - sbuf->read) >= len)
-   {
-      size_t unread = buf_unread(sbuf);
+take:
+   /* A short read starts over once more has arrived, so nothing is copied
+    * for it: a savestate takes many polls to come in. */
+   if ((unread = buf_unread(sbuf)) < len)
+      return (ssize_t)unread;
 
-      if (len <= unread)
-      {
-         memcpy(buf, sbuf->data + sbuf->read, len);
-         sbuf->read += len;
-         if (sbuf->read >= sbuf->bufsz)
-            sbuf->read = 0;
-         recvd = len;
-      }
-      else if (unread > 0)
-      {
-         memcpy(buf, sbuf->data + sbuf->read, unread);
-         sbuf->read += unread;
-         if (sbuf->read >= sbuf->bufsz)
-            sbuf->read = 0;
-         recvd = unread;
-      }
-      else
-         recvd = 0;
-   }
-   else
-   {
-      /* Our read goes around the edge */
-      size_t chunka = sbuf->bufsz - sbuf->read;
-      size_t chunkb = ((len - chunka) > sbuf->end) ? sbuf->end :
-         (len - chunka);
+   taken       = sbuf->read;
+   sbuf->read += len;
+   if (sbuf->read >= sbuf->bufsz)
+      sbuf->read -= sbuf->bufsz;
+   if (buf && len)
+      netplay_recv_copy(sbuf, taken, buf, len);
 
-      memcpy(buf, sbuf->data + sbuf->read, chunka);
-      if (chunkb > 0)
-         memcpy((unsigned char*)buf + chunka, sbuf->data, chunkb);
+   return (ssize_t)len;
+}
 
-      sbuf->read = chunkb;
-      recvd      = chunka + chunkb;
-   }
-
-   return recvd;
+/**
+ * netplay_recv_taken
+ *
+ * The last len bytes that netplay_recv took, where they lie in the buffer.
+ * Good until the buffer is flushed, resized or received into. If they go
+ * around the edge they are put together in wrapped, which has room for len.
+ */
+static const uint8_t *netplay_recv_taken(const struct socket_buffer *sbuf,
+      size_t len, void *wrapped)
+{
+   if (sbuf->read >= len)
+      return sbuf->data + (sbuf->read - len);
+   if (!sbuf->read)
+      return sbuf->data + (sbuf->bufsz - len);
+   netplay_recv_copy(sbuf, sbuf->bufsz - (len - sbuf->read), wrapped, len);
+   return (const uint8_t*)wrapped;
 }
 
 /**
@@ -3294,7 +3301,12 @@ void netplay_recv_reset(struct socket_buffer *sbuf)
 void netplay_recv_flush(struct socket_buffer *sbuf)
 {
    sbuf->start = sbuf->read;
+
+   /* Nothing left: begin at the front, so what comes next stays whole */
+   if (sbuf->start == sbuf->end)
+      sbuf->start = sbuf->read = sbuf->end = 0;
 }
+/* ===== END netplay socket buffer ===== */
 
 static bool netplay_full(netplay_t *netplay, int fd)
 {
@@ -6251,13 +6263,9 @@ static bool netplay_get_cmd(netplay_t *netplay,
             {
                if (frame_num < netplay->read_frame_count[client_num])
                {
-                  uint32_t buf;
                   /* We already had this, so ignore the new transmission */
-                  for (; input_size; input_size--)
-                  {
-                     RECV(&buf, sizeof(uint32_t))
-                        return false;
-                  }
+                  RECV(NULL, input_size * sizeof(uint32_t))
+                     return false;
                   break;
                }
                else if (frame_num > netplay->read_frame_count[client_num])
@@ -6946,7 +6954,7 @@ static bool netplay_get_cmd(netplay_t *netplay,
                netplay->zbuffer_size = need;
             }
 
-            RECV(netplay->zbuffer, state_size_raw)
+            RECV(NULL, state_size_raw)
                return false;
 
             switch (connection->compression_supported)
@@ -6968,7 +6976,8 @@ static bool netplay_get_cmd(netplay_t *netplay,
 
             ctrans->decompression_backend->set_in(
                ctrans->decompression_stream,
-               netplay->zbuffer, state_size_raw);
+               netplay_recv_taken(&connection->recv_packet_buffer,
+                     state_size_raw, netplay->zbuffer), state_size_raw);
             ctrans->decompression_backend->set_out(
                ctrans->decompression_stream,
                (uint8_t*)netplay->buffer[load_ptr].state, state_size);
@@ -7475,14 +7484,8 @@ static bool netplay_get_cmd(netplay_t *netplay,
 
       default:
          {
-            unsigned char buf[1024];
-
-            while (cmd_size)
-            {
-               RECV(buf, (cmd_size > sizeof(buf)) ? sizeof(buf) : cmd_size)
-                  return false;
-               cmd_size -= recvd;
-            }
+            RECV(NULL, cmd_size)
+               return false;
 
             RARCH_WARN("[Netplay] %s\n",
                msg_hash_to_str(MSG_UNKNOWN_NETPLAY_COMMAND_RECEIVED));
@@ -8473,11 +8476,12 @@ static void netplay_send_savestate(netplay_t *netplay,
    bool has_legacy_connection = false;
    NETPLAY_ASSERT_MODUS(NETPLAY_MODUS_INPUT_FRAME_SYNC);
 
-   /* Compress it */
+   /* Compress it, behind the header so that both go out as one */
    z->compression_backend->set_in(z->compression_stream,
       (const uint8_t*)serial_info->data_const, (uint32_t)serial_info->size);
    z->compression_backend->set_out(z->compression_stream,
-      netplay->zbuffer, (uint32_t)netplay->zbuffer_size);
+      netplay->zbuffer + sizeof(header),
+      (uint32_t)(netplay->zbuffer_size - sizeof(header)));
    if (!z->compression_backend->trans(z->compression_stream, true, &rd,
          &wn, NULL))
    {
@@ -8492,6 +8496,7 @@ static void netplay_send_savestate(netplay_t *netplay,
    header[1] = htonl(wn + 2*sizeof(uint32_t));
    header[2] = htonl(netplay->run_frame_count);
    header[3] = htonl((uint32_t)serial_info->size);
+   memcpy(netplay->zbuffer, header, sizeof(header));
 
    for (i = 0; i < netplay->connections_size; i++)
    {
@@ -8511,10 +8516,8 @@ static void netplay_send_savestate(netplay_t *netplay,
             ||  (connection->compression_supported != cx))
             continue;
 
-         if (  !netplay_send(&connection->send_packet_buffer,
-                 connection->fd, header, sizeof(header))
-            || !netplay_send(&connection->send_packet_buffer,
-                 connection->fd, netplay->zbuffer, wn))
+         if (!netplay_send(&connection->send_packet_buffer,
+                 connection->fd, netplay->zbuffer, sizeof(header) + wn))
             netplay_hangup(netplay, connection);
       }
       else

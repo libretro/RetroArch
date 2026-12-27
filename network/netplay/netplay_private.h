@@ -748,6 +748,10 @@ int16_t input_state_net(unsigned port, unsigned device,
  * NETPLAY-BUF.C
  **************************************************************/
 
+/* From this many bytes on, netplay_send offers the data to the socket
+ * before it queues any of it */
+#define NETPLAY_DIRECT_SEND 16384
+
 /**
  * netplay_send
  *
@@ -771,9 +775,11 @@ bool netplay_send_flush(struct socket_buffer *sbuf,
 /**
  * netplay_recv
  *
- * Receive buffered or fresh data.
+ * Receive buffered or fresh data. With a NULL buf the data is taken but
+ * not copied.
  *
- * Returns number of bytes returned, which may be short, 0, or -1 on error.
+ * Returns len, less if that much has not arrived (buf is then untouched
+ * and nothing is taken), or -1 on error.
  */
 ssize_t netplay_recv(struct socket_buffer *sbuf, int sockfd,
       void *buf, size_t len);
