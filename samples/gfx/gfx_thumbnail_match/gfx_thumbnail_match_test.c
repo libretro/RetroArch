@@ -511,14 +511,15 @@ static void test_pool_boundary(void)
    idx->inline_used = sizeof(idx->inline_text) - 2;
    if (!gtm_pool_add(idx, "z", 1) || idx->pool
          || idx->inline_used != sizeof(idx->inline_text)
-         || !gtm_pool_add(idx, "a", 1) || !idx->pool)
+         || !gtm_pool_add(idx, "a", 1) || !idx->pool
+         || idx->pool_capacity != GTM_POOL_FIRST)
       goto fail;
    first = idx->pool;
-   first->used = GTM_POOL_BLOCK - 2;
+   idx->pool_used = idx->pool_capacity - 2;
    if (!gtm_pool_add(idx, "b", 1) || idx->pool != first
-         || first->used != GTM_POOL_BLOCK
+         || idx->pool_used != idx->pool_capacity
          || !gtm_pool_add(idx, "c", 1) || idx->pool->next != first
-         || idx->pool->used != 2)
+         || idx->pool_capacity != 20 * 1024 || idx->pool_used != 2)
       goto fail;
    /* The main key fits here alone. Both non-suffix strings must move
     * with it so the offsets remain valid after the block changes. */
@@ -528,14 +529,19 @@ static void test_pool_boundary(void)
       static const char stem[] = "Game II (Zulu Soft) (Alpha Soft)";
       gtm_parse_stem(&parsed, stem, sizeof(stem) - 1);
       first = idx->pool;
-      first->used = GTM_POOL_BLOCK - parsed.key_len - 1;
+      idx->pool_used = idx->pool_capacity - parsed.key_len - 1;
       if (!gtm_store_keys(idx, &rec, &parsed) || idx->pool->next != first
+            || idx->pool_capacity != 40 * 1024
             || rec.key != (const char*)(idx->pool + 1)
             || strcmp(rec.key, parsed.key)
             || strcmp(GTM_LOOSE(&rec), parsed.loose)
             || strcmp(GTM_IDENT(&rec), gtm_identity_key(&parsed)))
          goto fail;
    }
+   idx->pool_used = idx->pool_capacity;
+   if (!gtm_pool_add(idx, "d", 1) || idx->pool_capacity != GTM_POOL_BLOCK
+         || strcmp((const char*)(first + 1), "c"))
+      goto fail;
    gfx_thumbnail_match_index_free(idx);
    return;
 fail:
@@ -645,7 +651,7 @@ static void test_single(void)
                + (p->ident_len && !suffix ? p->ident_len + 1 : 0);
          if ((r->key + offset == GTM_LOOSE(r)) != shared
                || (idx->pool != NULL) != (used > sizeof(idx->inline_text))
-               || idx->inline_used + (idx->pool ? idx->pool->used : 0) != used
+               || idx->inline_used + (idx->pool ? idx->pool_used : 0) != used
                || (suffix && GTM_IDENT(r) != r->key + (p->key_len - p->ident_len))
                || strcmp(r->key, p->key) || strcmp(GTM_LOOSE(r), p->loose)
                || strcmp(GTM_IDENT(r), gtm_identity_key(p)))

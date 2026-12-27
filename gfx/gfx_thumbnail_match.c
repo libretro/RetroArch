@@ -405,6 +405,7 @@ size_t gfx_thumbnail_match_fold(const char *in, char *out, size_t len)
 
 #define GTM_NAME_MAX   1024
 #define GTM_MAX_TAGS   16
+#define GTM_POOL_FIRST 4096
 #define GTM_POOL_BLOCK 65536
 
 #define GTM_STORE  0x01
@@ -468,7 +469,6 @@ struct gtm_rec
 struct gtm_pool
 {
    struct gtm_pool *next;
-   size_t used;
 };
 
 /* Both fields are bounded by the 2 KiB tag buffer. */
@@ -524,6 +524,8 @@ struct gfx_thumbnail_match_index
    struct gtm_rec *recs;
    const struct gtm_rec **by_loose;
    struct gtm_pool *pool;
+   uint32_t pool_used;
+   uint32_t pool_capacity;
    struct gtm_parse *parse; /* first supported name until finalize begins */
    void *scratch;
    uint32_t *names; /* record + 1 by name hash, until finalize */
@@ -1196,24 +1198,37 @@ static char *gtm_pool_reserve(gfx_thumbnail_match_index_t *idx,
 {
    struct gtm_pool *b = idx->pool;
    char *dst;
-   if (!b || b->used + bytes > GTM_POOL_BLOCK)
+   if (bytes > idx->pool_capacity - idx->pool_used)
    {
+      uint32_t capacity;
       if (!b && bytes <= sizeof(idx->inline_text) - idx->inline_used)
       {
          dst = idx->inline_text + idx->inline_used;
          idx->inline_used += (uint8_t)bytes;
          return dst;
       }
-      /* Every supported filename and folded key fits in a fresh block. */
-      if (bytes > GTM_POOL_BLOCK
-            || !(b = (struct gtm_pool*)malloc(sizeof(*b) + GTM_POOL_BLOCK)))
+      /* Stage the first 64 KiB as 4, 20 and 40 KiB. Keep every block
+       * end pointer-aligned for the sort workspace. */
+      if (!b)
+         capacity = GTM_POOL_FIRST;
+      else if (idx->pool_capacity == GTM_POOL_FIRST)
+         capacity = 20 * 1024;
+      else if (idx->pool_capacity == 20 * 1024)
+         capacity = 40 * 1024;
+      else
+         capacity = GTM_POOL_BLOCK;
+      if (bytes > capacity)
+         capacity = GTM_POOL_BLOCK;
+      if (bytes > capacity
+            || !(b = (struct gtm_pool*)malloc(sizeof(*b) + capacity)))
          return NULL;
-      b->next   = idx->pool;
-      b->used   = 0;
-      idx->pool = b;
+      b->next            = idx->pool;
+      idx->pool          = b;
+      idx->pool_capacity = capacity;
+      idx->pool_used     = 0;
    }
-   dst       = (char*)(b + 1) + b->used;
-   b->used  += bytes;
+   dst = (char*)(b + 1) + idx->pool_used;
+   idx->pool_used += (uint32_t)bytes;
    return dst;
 }
 
@@ -1721,7 +1736,7 @@ bool gfx_thumbnail_match_index_finalize_step(gfx_thumbnail_match_index_t *idx)
       }
       if (idx->count)
       {
-         size_t pool_end = GTM_POOL_BLOCK;
+         size_t pool_end = idx->pool_capacity;
          /* Records cannot grow after sorting starts. Their unused tail
           * is pointer-aligned and outside both merge ranges. */
          if (idx->distinct_loose
@@ -1733,7 +1748,7 @@ bool gfx_thumbnail_match_index_finalize_step(gfx_thumbnail_match_index_t *idx)
             size_t bytes = idx->count * sizeof(*idx->by_loose);
             /* Listing has ended. Work back from the pointer-aligned
              * block end since the last string may end on any byte. */
-            if (idx->pool && bytes <= pool_end - idx->pool->used)
+            if (idx->pool && bytes <= pool_end - idx->pool_used)
             {
                pool_end -= bytes;
                idx->by_loose = (const struct gtm_rec**)(void*)(
@@ -1752,7 +1767,7 @@ bool gfx_thumbnail_match_index_finalize_step(gfx_thumbnail_match_index_t *idx)
          if (idx->count && !idx->scratch)
          {
             size_t bytes = idx->count * sizeof(*idx->recs);
-            if (idx->pool && bytes <= pool_end - idx->pool->used)
+            if (idx->pool && bytes <= pool_end - idx->pool_used)
             {
                idx->scratch = (char*)(idx->pool + 1) + pool_end - bytes;
                idx->borrowed_scratch = true;

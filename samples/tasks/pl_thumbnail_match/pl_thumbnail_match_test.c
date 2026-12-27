@@ -1937,7 +1937,7 @@ static void lane_download_note(void)
    gfx_thumbnail_results_set_other_regions(true);
    gfx_thumbnail_results_open("/p/dl.lpl");
    oom_hits = 0;
-   oom_size = sizeof(struct gtm_pool) + GTM_POOL_BLOCK;
+   oom_size = sizeof(struct gtm_pool) + GTM_POOL_FIRST;
    counted_size = sizeof(struct gtm_parse)
          + 2 * (sizeof(struct gtm_query_slot) + sizeof(size_t)
                + sizeof(uint16_t) + 2);
@@ -3486,7 +3486,7 @@ static void lane_engine_oom(void)
    gfx_thumbnail_results_deinit();
    oom_hits  = 0;
    leftovers = 0;
-   oom_size  = sizeof(struct gtm_pool) + GTM_POOL_BLOCK;
+   oom_size  = sizeof(struct gtm_pool) + GTM_POOL_FIRST;
    push("");
    run(ONE_ITEM);
    oom_size = 0;
@@ -4201,7 +4201,7 @@ static void lane_lazy_index(void)
    oom_hits = 0;
    oom_size = (limit + 1) * sizeof(struct gtm_rec);
    if (idx && idx->pool)
-      idx->pool->used = GTM_POOL_BLOCK - oom_size + 1;
+      idx->pool_used = idx->pool_capacity;
    CHECK(idx && gfx_thumbnail_match_index_finalize_step(idx)
          && idx->sorting && !idx->scratch && !oom_hits
          && !gfx_thumbnail_match_index_add(idx, "Late.png")
@@ -4229,7 +4229,7 @@ static void lane_lazy_index(void)
             CHECK(idx && gfx_thumbnail_match_index_add(idx, "The Alpha.png"),
                   "add final article");
          if (idx && idx->pool)
-            idx->pool->used = GTM_POOL_BLOCK;
+            idx->pool_used = idx->pool_capacity;
          oom_hits = counted_allocations = 0;
          oom_size = (300 + pass) * sizeof(struct gtm_rec);
          counted_size = (300 + pass) * sizeof(const struct gtm_rec*);
@@ -4249,10 +4249,10 @@ static void lane_lazy_index(void)
    oom_hits = 0;
    oom_size = i * sizeof(struct gtm_rec);
    if (idx && idx->pool)
-      idx->pool->used = GTM_POOL_BLOCK - oom_size - i * sizeof(*idx->by_loose);
+      idx->pool_used = idx->pool_capacity - oom_size - i * sizeof(*idx->by_loose);
    CHECK(idx && gfx_thumbnail_match_index_finalize_step(idx)
          && !oom_hits && idx->borrowed_scratch && !idx->owns_loose
-         && idx->scratch == (char*)(idx->pool + 1) + idx->pool->used
+         && idx->scratch == (char*)(idx->pool + 1) + idx->pool_used
          && (char*)idx->scratch + oom_size == (char*)idx->by_loose,
          "both sort buffers fit exactly in the pool tail");
    gfx_thumbnail_match_index_finalize(idx);
@@ -4270,12 +4270,12 @@ static void lane_lazy_index(void)
    idx = near_full_index(1);
    oom_hits = 0;
    oom_size = i * sizeof(const struct gtm_rec*);
-   if (idx && idx->pool && idx->pool->used <= GTM_POOL_BLOCK - oom_size)
-      idx->pool->used = GTM_POOL_BLOCK - oom_size;
+   if (idx && idx->pool && idx->pool_used <= idx->pool_capacity - oom_size)
+      idx->pool_used = idx->pool_capacity - oom_size;
    gfx_thumbnail_match_index_finalize(idx);
    CHECK(idx && !oom_hits && idx->finalized && idx->count == i
          && idx->pool && !idx->owns_loose
-         && (void*)idx->by_loose == (char*)(idx->pool + 1) + idx->pool->used
+         && (void*)idx->by_loose == (char*)(idx->pool + 1) + idx->pool_used
          && !strcmp(idx->by_loose[0]->name, "Full0.png"),
          "loose order fits exactly in the string pool tail");
    oom_size = 0;
@@ -4285,7 +4285,7 @@ static void lane_lazy_index(void)
    oom_hits = 0;
    oom_size = i * sizeof(const struct gtm_rec*);
    if (idx && idx->pool)
-      idx->pool->used = GTM_POOL_BLOCK - oom_size + 1;
+      idx->pool_used = idx->pool_capacity - oom_size + 1;
    CHECK(idx && !gfx_thumbnail_match_index_finalize_step(idx)
          && oom_hits == 1 && idx->finalized && !idx->count && !idx->scratch,
          "loose order allocation fails when pool is one byte short");
@@ -4298,7 +4298,7 @@ static void lane_lazy_index(void)
    oom_size = i * sizeof(const struct gtm_rec*);
    name_table = idx ? idx->names : NULL;
    if (idx && idx->pool)
-      idx->pool->used = GTM_POOL_BLOCK;
+      idx->pool_used = idx->pool_capacity;
    if (sizeof(const struct gtm_rec*) == 2 * sizeof(uint32_t))
    {
       gfx_thumbnail_match_index_finalize(idx);
