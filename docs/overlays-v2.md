@@ -139,6 +139,10 @@ again to release it. Change the binding to another digital RetroPad button
 in the editor. The preset field is `_toggle = switch` or `_toggle = button`.
 Hotkeys cannot latch.
 
+Choose **Edit Button > Test Toggle** to preview a switch or latching button.
+Tap the row or press OK to toggle. Left selects off and Right selects on.
+Closing the menu clears the preview without changing the preset.
+
 **Rotary Selector** drives left stick X. Drag horizontally to choose one of
 five positions. Lift your finger to keep the value, then drag again from
 the same stop. Adjust **Snap Steps** and **Hold Position** under **Analog

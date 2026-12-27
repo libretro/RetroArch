@@ -389,7 +389,13 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
             rows[n++] = MSG_OVERLAY_EDIT_BINDING;
          if (can_style)
             rows[n++] = MSG_OVERLAY_EDIT_STYLE;
-         if (overlay_editor_can_adjust(index, OVERLAY_EDIT_DEPTH))
+         if (overlay_editor_is_toggle(index))
+         {
+            rows[n++] = MSG_OVERLAY_EDIT_TEST_TOGGLE;
+            ctx->toggle_dx = -2.0f * overlay_editor_switch_offset(index);
+            overlay_editor_feel(index, &ctx->depth, &ctx->threshold, &ctx->digital);
+         }
+         else if (overlay_editor_can_adjust(index, OVERLAY_EDIT_DEPTH))
             rows[n++] = MSG_OVERLAY_EDIT_FEEL;
       }
       if (can_style)

@@ -110,7 +110,8 @@ struct canvas_context
    unsigned tool_count, binding_first;
    bool adding;
    unsigned travel, depth, threshold, digital, detents;
-   float pedal_x, pedal_y;
+   float pedal_x, pedal_y, toggle_dx;
+   bool toggle_on;
    bool latched, digital_pressed, testing_travel, hold_position, track_light;
    bool bindings, multi, style, decrement, gallery, colors, gradients, finishes;
    bool saving_style, browsing_styles;
@@ -531,7 +532,9 @@ static void overlay_canvas_publish(void)
       {
          const struct canvas_sprite *sprite = &bank->sprites[bank->sprites[i].owner];
          struct overlay_v2_motion *motion = &bank->sprites[i].motion;
-         if (frame->context.open && frame->context.tool_count &&
+         if (frame->context.open && frame->context.toggle_on && i == frame->selected)
+            c->scale = 1.0f - frame->context.depth * 0.01f;
+         else if (frame->context.open && frame->context.tool_count &&
                frame->context.tools[0] == MSG_OVERLAY_EDIT_DEPTH && i == frame->selected)
             c->scale = 1.0f - frame->context.travel * frame->context.depth * 0.0001f;
          else if (!overlay_canvas.comparison && motion->duration_ms)
@@ -1813,6 +1816,19 @@ static enum msg_hash_enums overlay_canvas_choose(unsigned dims, enum menu_action
    overlay_canvas.pressed = down;
    if (action != MENU_ACTION_NOOP || down || dismiss || accept)
       overlay_canvas.bank->refresh = true;
+   /* Preview the two stable states without editing or sending game input. */
+   if (!dismiss && ctx->tool_count && ctx->tools[ctx->focus] == MSG_OVERLAY_EDIT_TEST_TOGGLE &&
+         (accept || action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT))
+   {
+      bool on = accept ? !ctx->toggle_on : action == MENU_ACTION_RIGHT;
+      if (on != ctx->toggle_on)
+         input_driver_keypress_vibrate();
+      ctx->toggle_on = on;
+      overlay_canvas.choosing = false;
+      return MSG_UNKNOWN;
+   }
+   if (dismiss || accept)
+      ctx->toggle_on = false;
    if (ctx->style && (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
          && ctx->focus + 1 < panel.count && ctx->tools[ctx->focus] != MSG_OVERLAY_EDIT_MATCH_TOUCH)
       accept = true;
@@ -3041,6 +3057,8 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
          uint32_t color = pass ? 0xffedb857 : (selected || c->marked) ? 0xff48dacc : 0xffadb6c0;
          if (rw <= 0.0f || rh <= 0.0f)
             continue;
+         if (pass <= 0 && selected && frame->context.open && frame->context.toggle_on)
+            cx += frame->context.toggle_dx;
          if (!pass)
          {
             if (selected && frame->context.open && frame->context.testing_travel &&
@@ -3190,7 +3208,14 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
                   ? frame->context.destination + 1 : frame->context.page_current + 1);
             text = prompt;
          }
-         if (choice == MSG_OVERLAY_EDIT_TEST_TRAVEL)
+         if (choice == MSG_OVERLAY_EDIT_TEST_TOGGLE)
+         {
+            snprintf(prompt, sizeof(prompt), "%s  %s", msg_hash_to_str(choice),
+                  msg_hash_to_str(frame->context.toggle_on
+                     ? MENU_ENUM_LABEL_VALUE_ON : MENU_ENUM_LABEL_VALUE_OFF));
+            text = prompt;
+         }
+         else if (choice == MSG_OVERLAY_EDIT_TEST_TRAVEL)
          {
             snprintf(prompt, sizeof(prompt), "%.108s  %u%%", msg_hash_to_str(choice), frame->context.travel);
             text = prompt;

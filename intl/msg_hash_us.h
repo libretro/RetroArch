@@ -42711,6 +42711,10 @@ MSG_HASH(
    "Digital Press"
    )
 MSG_HASH(
+   MSG_OVERLAY_EDIT_TEST_TOGGLE,
+   "Test Toggle"
+   )
+MSG_HASH(
    MSG_OVERLAY_EDIT_TEST_TRAVEL,
    "Test Travel"
    )

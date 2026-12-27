@@ -682,11 +682,16 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(overlay_editor_hitbox(added, &x, &y, &w, &h));
    REQUIRE(x == 0.5f && overlay_editor_switch_offset(added) == -0.5f * w);
    REQUIRE(overlay_editor_switch_offset(added - 1) == 0.0f);
+   REQUIRE(overlay_editor_is_toggle(added) && !overlay_editor_is_toggle(added - 1));
    REQUIRE(added == n + 1 && overlay_editor_group_parent(added) == n);
    REQUIRE(overlay_editor_undo() && overlay_editor_count() == n);
    REQUIRE(overlay_editor_add_control_at(OVERLAY_EDITOR_LATCH, 0.5f, 0.5f, &added));
    REQUIRE(added == n && overlay_editor_count() == n + 1);
-   REQUIRE(overlay_editor_undo());
+   REQUIRE(overlay_editor_is_toggle(added));
+   REQUIRE(overlay_editor_bind(added, 24)); /* menu_toggle */
+   REQUIRE(!overlay_editor_is_toggle(added));
+   REQUIRE(overlay_editor_undo() && overlay_editor_is_toggle(added));
+   REQUIRE(overlay_editor_remove(added) && overlay_editor_count() == n);
    REQUIRE(overlay_editor_add_control_at(OVERLAY_EDITOR_SELECTOR, 0.5f, 0.5f, &added));
    REQUIRE(!strcmp(overlay_editor_art(added - 1), "@shape/dial-135-4"));
    REQUIRE(overlay_editor_can_adjust(added, OVERLAY_EDIT_HOLD_POSITION));

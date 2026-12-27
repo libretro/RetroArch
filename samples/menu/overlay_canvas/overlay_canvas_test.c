@@ -62,9 +62,11 @@ const char *overlay_editor_art(unsigned i)
 }
 unsigned overlay_editor_group_parent(unsigned i) { return i; }
 
+static bool toggle_fixture;
+bool overlay_editor_is_toggle(unsigned i) { return toggle_fixture; }
 float overlay_editor_switch_offset(unsigned i)
 {
-   return 0.0f;
+   return toggle_fixture ? -0.05f : 0.0f;
 }
 
 bool overlay_editor_bounds(unsigned i, bool visual, float *x, float *y,
@@ -1272,6 +1274,33 @@ static void check_tools(unsigned dims, bool touch)
    assert(menu.overlay_clip_keys == CANVAS_PASTE);
    menu.overlay_clip_keys = 0;
    menu_overlay_canvas_key(false, RETROK_v, false, false);
+   toggle_fixture = true;
+   point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_TOOLS);
+   choose_context_item(dims, MSG_OVERLAY_EDIT_TEST_TOGGLE);
+   assert(overlay_canvas.context.open && overlay_canvas.context.toggle_on);
+   assert(overlay_canvas.context.toggle_dx == 0.1f);
+   {
+      struct canvas_panel panel;
+      int px, py;
+      overlay_canvas_panel(dims, &overlay_canvas.context, &panel);
+      px = panel.x + panel.w / 2;
+      py = panel.y + overlay_canvas.context.focus * panel.row + panel.row / 2;
+      preview_ticks = 0;
+      point(&menu, dims, px, py, true, MENU_ACTION_NOOP);
+      point(&menu, dims, px, py, true, MENU_ACTION_NOOP);
+      point(&menu, dims, px, py, false, MENU_ACTION_NOOP);
+      assert(preview_ticks == 1 && !overlay_canvas.context.toggle_on);
+      point(&menu, dims, px, py, false, MENU_ACTION_OK);
+      assert(preview_ticks == 2 && overlay_canvas.context.toggle_on);
+   }
+   point(&menu, dims, 0, 0, false, MENU_ACTION_LEFT);
+   assert(!overlay_canvas.context.toggle_on);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);
+   assert(overlay_canvas.context.toggle_on);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+   assert(!overlay_canvas.context.toggle_on);
+   toggle_fixture = false;
    point(&menu, dims, x, y, false, MENU_ACTION_SEARCH);
    choose_context_item(dims, MSG_OVERLAY_EDIT_TOOLS);
    choose_context_item(dims, MSG_OVERLAY_EDIT_FEEL);

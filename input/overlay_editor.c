@@ -1272,6 +1272,15 @@ const char *overlay_editor_binding_label(unsigned option)
    return option < ARRAY_SIZE(editor_bindings) ? editor_bindings[option] : "";
 }
 
+bool overlay_editor_is_toggle(unsigned index)
+{
+   const char *mode = editor_desc(index, "_toggle");
+   const char *desc = editor_desc(index, "");
+   /* The digital RetroPad choices end at R3. */
+   return (!strcmp(mode, "switch") || !strcmp(mode, "button")) &&
+         editor_binding_index(desc, strcspn(desc, ",")) <= editor_binding_index("r3", 2);
+}
+
 bool overlay_editor_can_bind(unsigned index)
 {
    return index < overlay_editor_count() && !editor_led(index) &&
