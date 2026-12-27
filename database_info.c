@@ -199,21 +199,27 @@ int database_info_build_query_enum(char *s, size_t len,
    return 0;
 }
 
-/*
- * NOTE: Allocates memory, it is the caller's responsibility to free the
- * memory after it is no longer required.
- */
+void bin_to_hex(const uint8_t *data, size_t len, char *out)
+{
+   static const char digits[] = "0123456789ABCDEF";
+   size_t i;
+   for (i = 0; i < len; i++)
+   {
+      *out++ = digits[data[i] >> 4];
+      *out++ = digits[data[i] & 15];
+   }
+   *out = '\0';
+}
+
 char *bin_to_hex_alloc(const uint8_t *data, size_t len)
 {
-   size_t i;
-   char *ret = (char*)malloc(len * 2 + 1);
-
-   if (len && !ret)
+   char *ret;
+   if (len > ((size_t)-1 - 1) / 2)
       return NULL;
-
-   ret[0] = '\0';
-   for (i = 0; i < len; i++)
-      snprintf(ret+i * 2, 3, "%02X", data[i]);
+   ret = (char*)malloc(len * 2 + 1);
+   if (!ret)
+      return NULL;
+   bin_to_hex(data, len, ret);
    return ret;
 }
 

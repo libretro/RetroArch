@@ -4916,7 +4916,6 @@ static int task_database_iterate_serial_lookup(
       size_t query_len, serial_len;
       char  query_buf[128];
       char *query      = query_buf;
-      char *serial_buf;
       const char *rdb  = db_state->list->rows[db_state->list_index].path;
       database_info_list_t *hits = NULL;
 
@@ -4979,59 +4978,28 @@ static int task_database_iterate_serial_lookup(
          goto serial_query_done;
       }
 
-      serial_buf = bin_to_hex_alloc(
-            (uint8_t*)db_state->serial,
-            strlen(db_state->serial) * sizeof(uint8_t));
-
-      if (!serial_buf)
-         return SCAN_VERDICT_ERROR;
-
-      /* strlcpy() returns the length of its *source*, not the number
-       * of bytes it copied, so the previous form advanced _len by the
-       * full hex expansion even when the copy had been truncated to
-       * fit.  The three stores that follow then landed at
-       * query[13 + 2 * strlen(serial)], past the end of a 50 byte
-       * buffer for any serial longer than 17 characters:
-       *
-       *   AddressSanitizer: stack-buffer-overflow
-       *   WRITE of size 1
-       *
-       * db_state->serial is 4 KiB, and detect_dc_game() alone
-       * concatenates lgame_id[20] and rgame_id[20] before appending a
-       * disc suffix, so it can hand us close to forty characters.
-       *
-       * Size the buffer from the string being built instead, keeping
-       * the common case on the stack and falling back to the heap for
-       * a serial that does not fit - the same pattern
-       * database_info_list_iterate_found_match() uses for db_crc. */
-      serial_len = strlen(serial_buf);
+      serial_len = strlen(db_state->serial);
       query_len  = STRLEN_CONST("{'serial': b'")
-                 + serial_len
+                 + serial_len * 2
                  + STRLEN_CONST("'}") + 1;
 
       if (query_len > sizeof(query_buf))
          query = (char*)malloc(query_len);
-
       if (!query)
-      {
-         free(serial_buf);
          return SCAN_VERDICT_ERROR;
-      }
 
-      /* The pieces' lengths are known: copied in, rather than a
-       * snprintf whose output length the compiler cannot bound. */
       memcpy(query, "{'serial': b'", STRLEN_CONST("{'serial': b'"));
-      memcpy(query + STRLEN_CONST("{'serial': b'"), serial_buf, serial_len);
-      memcpy(query + STRLEN_CONST("{'serial': b'") + serial_len, "'}",
+      bin_to_hex((const uint8_t*)db_state->serial, serial_len,
+            query + STRLEN_CONST("{'serial': b'"));
+      memcpy(query + STRLEN_CONST("{'serial': b'") + serial_len * 2, "'}",
             STRLEN_CONST("'}") + 1);
 #ifdef DEBUG
-      RARCH_DBG("[Scanner] Serial orig / decoded: \"%s\" / \"%s\".\n", db_state->serial, serial_buf);
+      RARCH_DBG("[Scanner] Serial orig / query: \"%s\" / \"%s\".\n", db_state->serial, query);
 #endif
       database_info_list_iterate_new(db_state, query);
 
       if (query != query_buf)
          free(query);
-      free(serial_buf);
 
 serial_query_done:
       /* See the crc lookup: a database that cannot be queried must

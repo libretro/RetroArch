@@ -367,6 +367,9 @@ void database_info_list_reorder_abort(database_info_list_t *list,
 int database_info_build_query_enum(
       char *query, size_t len, enum database_query_type type, const char *path);
 
+/* Uppercase hexadecimal. out needs 2 * len + 1 bytes, including NUL. */
+void bin_to_hex(const uint8_t *data, size_t len, char *out);
+
 /* NOTE: Allocates memory, it is the caller's responsibility to free the
  * memory after it is no longer required. */
 char *bin_to_hex_alloc(const uint8_t *data, size_t len);

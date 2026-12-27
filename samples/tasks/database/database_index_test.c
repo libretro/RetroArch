@@ -1460,6 +1460,35 @@ static void fields_line(const database_info_t *r, char *out, size_t len)
          r->analog_supported, r->rumble_supported, r->coop_supported);
 }
 
+static void hex_encoding_test(void)
+{
+   uint8_t input[256];
+   char output[515], expected[513];
+   char *allocated;
+   unsigned i;
+   for (i = 0; i < 256; i++)
+   {
+      input[i] = (uint8_t)i;
+      sprintf(expected + i * 2, "%02X", i);
+   }
+   memset(output, '!', sizeof(output));
+   bin_to_hex(input, sizeof(input), output + 1);
+   check(output[0] == '!' && output[514] == '!'
+         && !strcmp(output + 1, expected),
+         "caller-owned hex encoding", "all 256 bytes and buffer guards");
+   allocated = bin_to_hex_alloc(input, sizeof(input));
+   check(allocated && !strcmp(allocated, expected),
+         "allocated hex encoding", "identical uppercase output");
+   free(allocated);
+   bin_to_hex(NULL, 0, output);
+   allocated = bin_to_hex_alloc(NULL, 0);
+   check(!output[0] && allocated && !allocated[0],
+         "empty hex encoding", "NUL terminated in both forms");
+   free(allocated);
+   check(!bin_to_hex_alloc(input, (size_t)-1 / 2 + 1),
+         "hex allocation overflow", "rejected before reading input");
+}
+
 int main(int argc, char **argv)
 {
    const char *dir = (argc > 1) ? argv[1] : "/tmp";
@@ -1470,6 +1499,8 @@ int main(int argc, char **argv)
 
    setvbuf(stdout, NULL, _IONBF, 0);
    printf("database index pairing test (dir: %s)\n\n", dir);
+
+   hex_encoding_test();
 
    sprintf(path_a, "%s/index_pair_a.rdb", dir);
    sprintf(path_b, "%s/index_pair_b.rdb", dir);
