@@ -9,6 +9,10 @@
 #   make -f Makefile.update_installed check SANITIZER=thread
 
 TARGET  := update_installed_scan_test
+ifneq ($(findstring mingw,$(CC)),)
+   TARGET := $(TARGET).exe
+   LIBS   += -lws2_32
+endif
 CORE_DIR := ../../..
 LIBRETRO_COMM_DIR := $(CORE_DIR)/libretro-common
 

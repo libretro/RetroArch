@@ -262,6 +262,7 @@ typedef struct
 
 typedef struct
 {
+   core_crc_cache_entry_t inline_entries[8];
    core_crc_cache_entry_t *entries;
    char *file_data;
    char *path;      /* NULL: no cache */
@@ -2650,7 +2651,8 @@ static void core_crc_cache_free(core_crc_cache_t *cache)
 {
    free(cache->file_data);
    cache->file_data = NULL;
-   free(cache->entries);
+   if (cache->entries != cache->inline_entries)
+      free(cache->entries);
    free(cache->path);
    cache->entries = NULL;
    cache->path    = NULL;
@@ -2659,39 +2661,98 @@ static void core_crc_cache_free(core_crc_cache_t *cache)
    cache->dirty   = false;
 }
 
-static core_crc_cache_entry_t *core_crc_cache_find(core_crc_cache_t *cache,
-      const char *name)
+/* Keep one-based indices immediately after the dense entry array.
+ * At most half the slots are occupied, so probing always terminates.
+ * Rebuilding on growth preserves file order and all borrowed names. */
+static size_t core_crc_cache_hash(const char *name)
 {
-   size_t i;
-   for (i = 0; i < cache->count; i++)
-      if (string_is_equal(cache->entries[i].name, name))
-         return &cache->entries[i];
-   return NULL;
+   uint32_t hash = 2166136261u;
+   while (*name)
+      hash = (hash ^ (unsigned char)*name++) * 16777619u;
+   return hash;
 }
 
-static core_crc_cache_entry_t *core_crc_cache_add(core_crc_cache_t *cache,
+/* A zero CRC only looks up the name. A nonzero CRC seeds a missing
+ * entry, leaving the first occurrence of a duplicate intact. */
+static core_crc_cache_entry_t *core_crc_cache_get(core_crc_cache_t *cache,
       const char *name, int64_t size, int64_t mtime, uint32_t crc)
 {
    core_crc_cache_entry_t *entry;
+   uint32_t *slots;
+   size_t hash, mask, pos;
 
-   if (cache->count == cache->cap)
+   /* Small collections fit in the task and cost less to scan. */
+   if (!cache->cap)
    {
-      size_t cap = cache->cap ? cache->cap * 2 : 32;
-      core_crc_cache_entry_t *tmp = (core_crc_cache_entry_t*)
-            realloc(cache->entries, cap * sizeof(*tmp));
-      if (!tmp)
+      size_t i;
+      for (i = 0; i < cache->count; i++)
+         if (string_is_equal(cache->inline_entries[i].name, name))
+            return &cache->inline_entries[i];
+      if (!crc)
          return NULL;
-      cache->entries = tmp;
-      cache->cap     = cap;
+      if (cache->count < ARRAY_SIZE(cache->inline_entries))
+      {
+         cache->entries = cache->inline_entries;
+         goto append;
+      }
    }
 
-   entry = &cache->entries[cache->count];
+   hash = core_crc_cache_hash(name);
+   if (cache->cap)
+   {
+      slots = (uint32_t*)(cache->entries + cache->cap);
+      mask  = 2 * cache->cap - 1;
+      pos   = hash & mask;
+      while (slots[pos])
+      {
+         entry = &cache->entries[slots[pos] - 1];
+         if (string_is_equal(entry->name, name))
+            return entry;
+         pos = (pos + 1) & mask;
+      }
+      if (!crc)
+         return NULL;
+   }
+
+   if (!cache->cap || cache->count == cache->cap)
+   {
+      size_t i;
+      size_t cap = cache->cap ? cache->cap * 2 : 32;
+      size_t stride = sizeof(*entry) + 2 * sizeof(*slots);
+      core_crc_cache_entry_t *tmp;
+      if (cap > SIZE_MAX / stride || cap > UINT32_MAX)
+         return NULL;
+      tmp = (core_crc_cache_entry_t*)realloc(
+            cache->cap ? cache->entries : NULL, cap * stride);
+      if (!tmp)
+         return NULL;
+      if (!cache->cap)
+         memcpy(tmp, cache->inline_entries, sizeof(cache->inline_entries));
+      cache->entries = tmp;
+      cache->cap     = cap;
+      slots          = (uint32_t*)(tmp + cap);
+      mask           = 2 * cap - 1;
+      memset(slots, 0, 2 * cap * sizeof(*slots));
+      for (i = 0; i < cache->count; i++)
+      {
+         pos = core_crc_cache_hash(tmp[i].name) & mask;
+         while (slots[pos])
+            pos = (pos + 1) & mask;
+         slots[pos] = (uint32_t)(i + 1);
+      }
+      pos = hash & mask;
+      while (slots[pos])
+         pos = (pos + 1) & mask;
+   }
+
+   slots[pos] = (uint32_t)(cache->count + 1);
+append:
+   entry = &cache->entries[cache->count++];
    entry->name  = name;
    entry->size  = size;
    entry->mtime = mtime;
    entry->crc   = crc;
    entry->seen  = false;
-   cache->count++;
    return entry;
 }
 
@@ -2791,9 +2852,8 @@ static void core_crc_cache_load(core_crc_cache_t *cache)
       /* filestream_read_file supplies a writable trailing NUL even when
        * the final line has no newline. */
       ((char*)name)[name_len] = '\0';
-      if (!core_crc_cache_find(cache, name))
-         core_crc_cache_add(cache, name,
-               (int64_t)size, (int64_t)mtime, (uint32_t)crc);
+      core_crc_cache_get(cache, name,
+            (int64_t)size, (int64_t)mtime, (uint32_t)crc);
    }
 
    if (cache->count)
@@ -2807,7 +2867,7 @@ static void core_crc_cache_load(core_crc_cache_t *cache)
 static bool core_crc_cache_lookup(core_crc_cache_t *cache, const char *name,
       int64_t size, int64_t mtime, uint32_t *crc)
 {
-   core_crc_cache_entry_t *entry = core_crc_cache_find(cache, name);
+   core_crc_cache_entry_t *entry = core_crc_cache_get(cache, name, 0, 0, 0);
    if (!entry)
       return false;
    entry->seen = true;
@@ -2820,11 +2880,10 @@ static bool core_crc_cache_lookup(core_crc_cache_t *cache, const char *name,
 static void core_crc_cache_store(core_crc_cache_t *cache, const char *name,
       int64_t size, int64_t mtime, uint32_t crc)
 {
-   core_crc_cache_entry_t *entry = core_crc_cache_find(cache, name);
+   core_crc_cache_entry_t *entry;
 
-   if (!cache->path)
-      return;
-   if (!entry && !(entry = core_crc_cache_add(cache, name, size, mtime, crc)))
+   if (!cache->path ||
+       !(entry = core_crc_cache_get(cache, name, size, mtime, crc)))
       return;
 
    entry->size  = size;
