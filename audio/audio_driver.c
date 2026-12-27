@@ -5781,7 +5781,7 @@ static void audio_driver_render_ears(audio_driver_state_t *st, float *out,
          b->delay[k][at] = u->floating ? ((const float*)u->in)[front + k]
                : ((const int16_t*)u->in)[front + k] * (1.0f / 32768.0f);
       center = (b->delay[0][at] + b->delay[1][at]) * UPMIX_CENTRE_GAIN;
-      bass += st->upmix.lfe_coeff * (center - bass);
+      bass = audio_upmix_bass_step(bass, st->upmix.lfe_coeff, center);
       if (mapped || extras < 4)
       {
          b->delay[2][at] = center;
