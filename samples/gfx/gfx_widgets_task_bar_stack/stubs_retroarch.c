@@ -99,7 +99,8 @@ unsigned *msg_hash_get_uint(enum msg_hash_action type)
 { static unsigned v; (void)type; return &v; }
 
 /* --- font metrics --- */
-unsigned leaderboard_measures;
+unsigned leaderboard_measures, score_measures, progress_measures;
+bool narrow_score_digit;
 unsigned status_measures;
 unsigned superseded_measures;
 size_t last_measured_draw_len;
@@ -110,6 +111,14 @@ int font_driver_get_message_width(void *font_data, const char *msg,
    (void)font_data;
    if (!msg)
       return 0;
+   if (len == 1 && msg[0] == '1')
+   {
+      score_measures++;
+      if (narrow_score_digit)
+         return 6;
+   }
+   if (!strcmp(msg, "Burst") || !strcmp(msg, "2/10"))
+      progress_measures++;
    if (!strcmp(msg, "RA ...") || !strcmp(msg, "! RA !"))
       leaderboard_measures++;
    if (!strcmp(msg, "Older"))

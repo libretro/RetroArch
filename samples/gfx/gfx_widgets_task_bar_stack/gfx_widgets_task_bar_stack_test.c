@@ -1024,7 +1024,8 @@ static void test_notification_burst(void)
 static void test_leaderboard_updates(void)
 {
    extern bool stub_badge_pending;
-   extern unsigned leaderboard_measures;
+   extern unsigned leaderboard_measures, score_measures, progress_measures;
+   extern bool narrow_score_digit;
    video_frame_info_t info = {0};
    char progress[] = "1/10";
    unsigned i;
@@ -1034,6 +1035,50 @@ static void test_leaderboard_updates(void)
       return;
    }
    pump(1);
+   {
+      char score[] = "01:23.45";
+      score_measures = 0;
+      gfx_widgets_set_leaderboard_display(1, score);
+      score[0] = 'X';
+      text_record_reset();
+      pump(1);
+      CHECK(text_record_count() == 1 && y_of("01:23.45") >= 0,
+            "tabular score uses one draw and owns producer text");
+      gfx_widgets_set_leaderboard_display(2, "222");
+      gfx_widgets_set_leaderboard_display(3, "333");
+      gfx_widgets_set_leaderboard_display(4, "444");
+      gfx_widgets_set_leaderboard_display(5, "555");
+      gfx_widgets_set_leaderboard_display(2, NULL);
+      gfx_widgets_set_leaderboard_display(3, "345");
+      text_record_reset();
+      pump(1);
+      CHECK(text_record_count() == 3 && y_of("345") >= 0 && y_of("444") >= 0
+            && y_of("01:23.45") >= 0 && score_measures == 1,
+            "score replacement and middle removal preserve remaining rows");
+      narrow_score_digit = true;
+      gfx_widget_leaderboard_display.layout(dispwidget_get_ptr(), false, NULL, NULL);
+      text_record_reset();
+      pump(1);
+      CHECK(y_of("1") >= 0 && y_of("01:23.45") < 0 && score_measures == 2,
+            "proportional digits retain individual centering after layout");
+      narrow_score_digit = false;
+      dispwidget_get_ptr()->gfx_widget_fonts.regular.metrics_generation++;
+      text_record_reset();
+      pump(1);
+      CHECK(y_of("01:23.45") >= 0 && score_measures == 3,
+            "font generation refreshes visible score widths");
+      gfx_widgets_clear_leaderboard_displays();
+      pump(1);
+      CHECK(!gfx_widget_leaderboard_display.visible(), "clear releases all visible scores");
+      for (i = 0; i < 32; i++)
+         gfx_widgets_set_leaderboard_display(1, "123456789012345678901234567890");
+      text_record_reset();
+      pump(1);
+      CHECK(y_of("12345678901234567890123") >= 0, "burst preserves bounded score length");
+      gfx_widget_leaderboard_display.context_destroy();
+      CHECK(!gfx_widget_leaderboard_display.visible(), "context loss retires retained score");
+   }
+   progress_measures = 0;
    gfx_widget_set_achievement_progress("12345", progress);
    progress[0] = 'X';
    text_record_reset();
@@ -1044,9 +1089,11 @@ static void test_leaderboard_updates(void)
    text_record_reset();
    pump(1);
    CHECK(y_of("1/10") >= 0 && y_of("2/10") < 0, "pending badge keeps visible caption");
+   CHECK(!progress_measures, "waiting progress text is not measured");
    stub_badge_pending = false;
    text_record_reset();
    pump(1);
+   CHECK(progress_measures == 1, "committed progress measured once");
    CHECK(y_of("2/10") >= 0, "badge resolution commits waiting caption");
 
    /* Publish the replacement after iterate but before the old frame expires. */
@@ -1063,6 +1110,7 @@ static void test_leaderboard_updates(void)
    gfx_widget_set_achievement_progress(NULL, NULL);
    pump(1);
    CHECK(!gfx_widget_leaderboard_display.visible(), "burst followed by clear");
+   CHECK(progress_measures == 1, "superseded burst skips all width queries");
 
    leaderboard_measures = 0;
    gfx_widget_set_cheevos_set_loading(true);
