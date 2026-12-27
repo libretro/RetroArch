@@ -1160,6 +1160,60 @@ static void menu_preferences(void)
    free(m);
 }
 
+static void playback_shortcuts(void)
+{
+   gfx_media_controls_t c;
+   gfx_media_target_t target;
+   fake_player_t f;
+   gfx_media_rect_t r;
+   memset(&c, 0, sizeof(c));
+   memset(&target, 0, sizeof(target));
+   memset(&f, 0, sizeof(f));
+   f.available = f.state.seekable = true;
+   f.state.position_us = 20000000;
+   target.user = &f;
+   target.identity = &f;
+   target.state = fake_state;
+   target.pause = fake_pause;
+   target.seek = fake_seek;
+   target.placement[MEDIA_SLOT_FORWARD] = MEDIA_SLOT_HIDDEN;
+   target.placement[MEDIA_SLOT_SHORTCUT_3] = (20u << 24) | (20u << 18) | 511u;
+   target.shortcut[2] = MEDIA_SLOT_FORWARD | (30u << 4);
+   gfx_media_controls_configure(&c, 5, 1);
+   CHECK(gfx_media_controls_update(&c, &target, 640, 480, 1));
+   CHECK(c.layout.button_count == 4 && GFX_MEDIA_COUNT(c.layout) == 7);
+   r = c.layout.buttons[6];
+   CHECK(r.w && r.h && !c.layout.buttons[4].w && !c.layout.buttons[5].w);
+   gfx_media_controls_pointer(&c, r.x+1, r.y+1, false, true, 2);
+   gfx_media_controls_pointer(&c, r.x+1, r.y+1, true, true, 3);
+   CHECK(c.press_target == 6);
+   gfx_media_controls_release(&c, r.x+1, r.y+1, 4);
+   CHECK(f.last_seek == 50000000 && c.seek_seconds == 5);
+   CHECK(gfx_media_controls_action(&c, GFX_MEDIA_FOCUS, 5));
+   CHECK(gfx_media_controls_action(&c, GFX_MEDIA_PREVIOUS, 6));
+   CHECK(c.focus == 6);
+   target.subtitle_tracks = true;
+   CHECK(gfx_media_controls_update(&c, &target, 640, 480, 7));
+   CHECK(c.focus == 7 && GFX_MEDIA_BINDING(c.layout, c.focus) == MEDIA_SLOT_FORWARD);
+   CHECK(gfx_media_controls_action(&c, GFX_MEDIA_ACTIVATE, 8));
+   CHECK(f.last_seek == 80000000);
+   CHECK(gfx_media_controls_action(&c, GFX_MEDIA_SEEK_FORWARD, 9));
+   CHECK(f.last_seek == 85000000);
+   target.shortcut[2] = MEDIA_SLOT_SETTINGS;
+   CHECK(gfx_media_controls_update(&c, &target, 640, 480, 10));
+   CHECK(GFX_MEDIA_COUNT(c.layout) == 5);
+   target.shortcut[2] = MEDIA_SLOT_CC;
+   CHECK(gfx_media_controls_update(&c, &target, 640, 480, 11));
+   CHECK(GFX_MEDIA_BINDING(c.layout, 7u) == 4);
+   c.row_focus = true;
+   c.focus = 7;
+   CHECK(gfx_media_controls_action(&c, GFX_MEDIA_ACTIVATE, 12));
+   CHECK(c.subtitle_requested);
+   target.subtitle_tracks = false;
+   CHECK(gfx_media_controls_update(&c, &target, 640, 480, 13));
+   CHECK(GFX_MEDIA_COUNT(c.layout) == 4);
+}
+
 static void playback_preferences(void)
 {
    gfx_media_controls_t c;
@@ -3175,7 +3229,7 @@ static void edit_pointer(int x, int y, bool down)
 {
    int draft = retro_atomic_load_acquire_int(&widget_anchor);
    media_placement_input(MENU_ACTION_NOOP, 640, 480, down,
-         VIDEO_POS_PACK(x,y), draft, 1234, false);
+         VIDEO_POS_PACK(x,y), draft, 1234, false, false, false);
 }
 
 static void edit_rect(void *ctx, unsigned dims, int x, int y,
@@ -3188,6 +3242,54 @@ static void edit_label(void *ctx, unsigned dims, int x, int y,
       int size, const char *text, uint32_t color)
 {
    CHECK(text && x >= 0 && x < 640 && y >= 0 && y < 480);
+}
+
+static void edit_context(void)
+{
+   gfx_media_rect_t source, popup;
+   int state, draft;
+   menu_media_placement_open(NULL, NULL, 0, 0, 0);
+   edit_pointer(0, 0, false);
+   source = media_demo.layout.buttons[2];
+   draft = retro_atomic_load_acquire_int(&widget_anchor);
+   media_placement_input(MENU_ACTION_CANCEL, 640, 480, false,
+         VIDEO_POS_PACK(source.x+1, source.y+1), draft, 1234, true, true, false);
+   state = retro_atomic_load_acquire_int(&media_edit_view);
+   CHECK((state & MEDIA_EDIT_POPUP) && MEDIA_EDIT_SLOT(state) == 2);
+   popup = media_popup_box(640, 480, 32, 2);
+   media_placement_draw(NULL, VIDEO_SCALE_PACK(640,480), edit_rect, edit_label, draft);
+   edit_pointer(0, 0, false);
+   edit_pointer(popup.x+5, popup.y+40, true);
+   edit_pointer(0, 0, false);
+   state = retro_atomic_load_acquire_int(&media_edit_view);
+   CHECK(!(state & MEDIA_EDIT_POPUP) && MEDIA_EDIT_SLOT(state) == MEDIA_SLOT_SHORTCUT);
+   CHECK(media_edit_binding(MEDIA_SLOT_SHORTCUT) == MEDIA_SLOT_FORWARD);
+   CHECK(media_demo.layout.buttons[7].w && !media_edit_get(MEDIA_SLOT_FORWARD));
+   draft = retro_atomic_load_acquire_int(&widget_anchor);
+   media_placement_input(MENU_ACTION_NOOP, 640, 480, false, 0, draft, 1234, true, false, true);
+   CHECK(media_edit_get(MEDIA_SLOT_SHORTCUT) & MEDIA_SLOT_HIDDEN);
+   edit_pointer(0, 0, false);
+   CHECK(!media_demo.layout.buttons[7].w);
+   edit_pointer(320, media_settings_y(&media_demo.layout, 480, 32, true)+112, true);
+   edit_pointer(0, 0, false);
+   CHECK(media_demo.layout.buttons[7].w);
+   /* A held right button must not reopen the popup or cancel the editor.
+    * Remove the copy via the menu, then cancel the whole draft. */
+   source = media_demo.layout.buttons[7];
+   draft = retro_atomic_load_acquire_int(&widget_anchor);
+   media_placement_input(MENU_ACTION_CANCEL, 640, 480, false,
+         VIDEO_POS_PACK(source.x+1,source.y+1), draft, 1234, true, true, false);
+   media_placement_input(MENU_ACTION_CANCEL, 640, 480, false,
+         VIDEO_POS_PACK(0,0), draft, 1234, true, true, false);
+   state = retro_atomic_load_acquire_int(&media_edit_view);
+   CHECK((state & MEDIA_EDIT_POPUP) && MEDIA_EDIT_SLOT(state) == MEDIA_SLOT_SHORTCUT);
+   popup = media_popup_box(640, 480, 32, MEDIA_SLOT_SHORTCUT);
+   edit_pointer(0, 0, false);
+   edit_pointer(popup.x+5, popup.y+popup.h-5, true);
+   edit_pointer(0, 0, false);
+   CHECK(!media_demo.layout.buttons[7].w && media_demo.layout.buttons[2].w);
+   edit_pointer(10, 15, true);
+   CHECK(!test_settings.uints.media_control_layout[MEDIA_SLOT_SHORTCUT]);
 }
 
 static void edit_layout(void)
@@ -3233,6 +3335,7 @@ static void edit_layout(void)
 
 int main(void)
 {
+   edit_context();
    edit_layout();
    short_movie_time();
    statusbars();
@@ -3258,6 +3361,7 @@ int main(void)
    combined_subtitle_toolbar();
    subtitle_button();
    subtitles_without_transport();
+   playback_shortcuts();
    playback_preferences();
    menu_preferences();
    pointer_focus_handoff();

@@ -13342,7 +13342,7 @@ static void materialui_draw_media_tip(materialui_handle_t *mui,
    else
    {
       const gfx_media_rect_t *button;
-      if ((unsigned)view->hover >= view->layout.button_count)
+      if ((unsigned)view->hover >= GFX_MEDIA_COUNT(view->layout))
       {
          mui->media_tip.ready = 0;
          return;
@@ -13496,16 +13496,19 @@ static bool materialui_draw_media_button(void *driver, gfx_display_t *disp,
             int gap = MAX(1, size/10);
             float scale = size*0.68f/font->size;
             int width;
+            unsigned seconds = GFX_MEDIA_INTERVAL(view->layout, index);
+            if (!seconds)
+               seconds = view->seek_seconds;
             texture = GFX_SURFACE_HANDLE(mui->textures.browser_icons[icon]);
             if (!texture)
                return false;
-            if (mui->seek_label.seconds != view->seek_seconds ||
+            if (mui->seek_label.seconds != seconds ||
                   mui->seek_label.size != size || mui->seek_label.font != font)
             {
-               mui->seek_label.seconds = view->seek_seconds;
+               mui->seek_label.seconds = seconds;
                mui->seek_label.size = size;
                mui->seek_label.font = font;
-               snprintf(mui->seek_label.text, sizeof(mui->seek_label.text), "%u", view->seek_seconds);
+               snprintf(mui->seek_label.text, sizeof(mui->seek_label.text), "%u", seconds);
                mui->seek_label.width = font_driver_get_message_width((void*)font,
                      mui->seek_label.text,strlen(mui->seek_label.text),scale);
             }
@@ -13958,10 +13961,10 @@ draw_viewer:
          !mui->media.view.playback.seekable || mui->media.view.playback.duration_us <= 0)
       mui->scrub_progress = 0.0f;
    if (mui->media_button_count && (!mui->media.view.visible ||
-         mui->media_button_count != mui->media.view.layout.button_count))
+         mui->media_button_count != GFX_MEDIA_COUNT(mui->media.view.layout)))
       memset(mui->media_buttons, 0, sizeof(mui->media_buttons));
    mui->media_button_count = mui->media.view.visible
-         ? mui->media.view.layout.button_count : 0;
+         ? GFX_MEDIA_COUNT(mui->media.view.layout) : 0;
    menu_media_controls_draw_custom(&mui->media, p_disp, userdata,
          video_info->dims, mui->font_data.hint.font,
          materialui_draw_media_button,

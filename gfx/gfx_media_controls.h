@@ -16,19 +16,30 @@ enum gfx_media_slot
    MEDIA_SLOT_PLAY, MEDIA_SLOT_BACK, MEDIA_SLOT_FORWARD, MEDIA_SLOT_STOP,
    MEDIA_SLOT_PREVIOUS, MEDIA_SLOT_NEXT, MEDIA_SLOT_SETTINGS,
    MEDIA_SLOT_AUDIO, MEDIA_SLOT_CC, MEDIA_SLOT_SHADER,
-   MEDIA_SLOT_TIMELINE, MEDIA_SLOT_CLOCK, MEDIA_SLOT_TRACK, MEDIA_SLOT_COUNT
+   MEDIA_SLOT_TIMELINE, MEDIA_SLOT_CLOCK, MEDIA_SLOT_TRACK,
+   MEDIA_SLOT_SHORTCUT, MEDIA_SLOT_SHORTCUT_2, MEDIA_SLOT_SHORTCUT_3,
+   MEDIA_SLOT_COUNT
 };
+#define MEDIA_SHORTCUTS (MEDIA_SLOT_COUNT - MEDIA_SLOT_SHORTCUT)
+#define MEDIA_BUTTON_CAPACITY (10 + MEDIA_SHORTCUTS)
 #define MEDIA_SLOT_HIDDEN (1u << 30)
 typedef struct gfx_media_layout
 {
-   gfx_media_rect_t panel, timeline, buttons[10];
+   gfx_media_rect_t panel, timeline, buttons[MEDIA_BUTTON_CAPACITY];
    gfx_media_rect_t clock, track;
    unsigned style;
    bool custom;
    int unit;
-   unsigned button_count;
+   /* Keep native indices stable for the provider's optional actions. */
+   unsigned button_count, shortcut_count;
+   unsigned char binding[MEDIA_SHORTCUTS];
+   unsigned short interval[MEDIA_SHORTCUTS];
    bool top;
 } gfx_media_layout_t;
+#define GFX_MEDIA_COUNT(l) ((l).button_count + (l).shortcut_count)
+#define GFX_MEDIA_BINDING(l,i) ((i) < (l).button_count ? (i) : (l).binding[(i)-(l).button_count])
+#define GFX_MEDIA_INTERVAL(l,i) ((i) < (l).button_count ? 0u : (l).interval[(i)-(l).button_count])
+
 enum gfx_media_action
 {
    GFX_MEDIA_ACTIVATE, GFX_MEDIA_PREVIOUS, GFX_MEDIA_NEXT,
@@ -69,6 +80,7 @@ typedef struct gfx_media_target
    bool subtitle_tracks;
    bool docked, compact_captions, controls_top;
    unsigned placement[MEDIA_SLOT_COUNT], style;
+   unsigned shortcut[MEDIA_SHORTCUTS]; /* Low four bits: action. Remaining bits: seek seconds. */
    unsigned queue_position, queue_count;
    bool (*dvd_command)(void *user, unsigned buttons);
 } gfx_media_target_t;

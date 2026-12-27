@@ -29852,6 +29852,22 @@ MSG_HASH(
    "Edit Media Controls"
    )
 MSG_HASH(
+   MSG_MEDIA_LAYOUT_SHORTCUT,
+   "Shortcut"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_ACTION,
+   "Action"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_DUPLICATE,
+   "Duplicate"
+   )
+MSG_HASH(
+   MSG_MEDIA_LAYOUT_EDIT_ITEM,
+   "Edit Element"
+   )
+MSG_HASH(
    MSG_MEDIA_LAYOUT_PLAY,
    "Play / Pause"
    )

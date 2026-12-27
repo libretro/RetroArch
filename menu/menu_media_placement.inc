@@ -19,7 +19,7 @@
 #define MEDIA_DEMO_DURATION_US (MEDIA_DEMO_MINUTES * 60 * 1000000)
 #define MEDIA_DEMO_TICKS_PER_SECOND 32
 #define MEDIA_DEMO_TICKS (MEDIA_DEMO_MINUTES * 60 * MEDIA_DEMO_TICKS_PER_SECOND)
-#define MEDIA_DEMO_HIDDEN (1 << 22)
+#define MEDIA_DEMO_HIDDEN (1 << 23)
 static gfx_media_controls_t media_demo;
 static retro_atomic_int_t media_demo_view;
 static int64_t demo_position, demo_tick;
@@ -118,7 +118,8 @@ static bool media_demo_update(int w, int h, int scale, int seek, int timeout, bo
    target.controls_top = top;
    media_edit_target(&target);
    gfx_media_controls_configure(&media_demo, seek, timeout);
-   if (memcmp(target.placement, media_demo.target.placement, sizeof(target.placement)) ||
+   if (memcmp(target.shortcut, media_demo.target.shortcut, sizeof(target.shortcut)) ||
+         memcmp(target.placement, media_demo.target.placement, sizeof(target.placement)) ||
          media_demo.layout.top != top || media_demo.pan_width != w || media_demo.pan_height != h
          || media_demo.scale_percent != (unsigned)scale)
    {
@@ -158,7 +159,7 @@ int menu_media_placement_open(const char *path, const char *label,
 }
 
 static void media_placement_input(enum menu_action action, int w, int h,
-      bool down, unsigned pos, int draft, int64_t now, bool mouse)
+      bool down, unsigned pos, int draft, int64_t now, bool mouse, bool right, bool del)
 {
    int scale = MEDIA_SCALE(draft), seek = MEDIA_SEEK(draft);
    int timeout = MEDIA_TIMEOUT(draft), focus = MEDIA_ROW(draft);
@@ -166,7 +167,7 @@ static void media_placement_input(enum menu_action action, int w, int h,
    bool top = MEDIA_TOP(draft);
    bool ready = media_demo_update(w, h, scale, seek, timeout, top, now);
    int first = media_settings_y(&media_demo.layout, h, row, ready);
-   if (media_edit_input(&action, w, h, down, pos, first, row, &focus, ready))
+   if (media_edit_input(&action, w, h, down, pos, first, row, &focus, ready, right, del))
    {
       media_demo.visible = true;
       media_demo_publish();
@@ -331,6 +332,11 @@ static void media_placement_draw(void *ctx, unsigned dims,
    first = media_settings_y(&layout, h, row, ready);
    if (ready)
       media_edit_draw(ctx, dims, rect, label, draft, view, &layout, edit);
+   if (ready && (edit & MEDIA_EDIT_POPUP))
+   {
+      media_popup_draw(ctx, dims, rect, label, edit, row);
+      return;
+   }
    if (ready && (edit & (MEDIA_EDIT_DRAG | MEDIA_EDIT_CLEAR)))
       return;
    for (i = 0; i < 5; i++)

@@ -54,7 +54,7 @@ typedef struct menu_media_controls
    bool animate_buttons;
    int64_t button_time;
    unsigned button_count;
-   float highlight[10], press[10];
+   float highlight[MEDIA_BUTTON_CAPACITY], press[MEDIA_BUTTON_CAPACITY];
    struct gfx_surface *icons[MEDIA_ICON_COUNT];
    gfx_media_subtitle_mailbox_t subtitle_mailbox;
    gfx_media_subtitle_view_t subtitle_view; /* render thread */

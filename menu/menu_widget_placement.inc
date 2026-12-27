@@ -342,7 +342,10 @@ static void widget_placement_input(struct menu_state *menu_st,
    if (draft & MEDIA_PLACEMENT_BIT)
    {
       media_placement_input(action, w, h, down, hw->pos, draft, now,
-            menu_st->input_state.pointer.type == MENU_POINTER_MOUSE);
+            menu_st->input_state.pointer.type == MENU_POINTER_MOUSE,
+            menu_st->input_state.pointer.type == MENU_POINTER_MOUSE &&
+            (hw->flags & MENU_INP_PTR_FLG_PRESS_CANCEL) != 0,
+            (menu_st->legend_keys & (1u << RETRO_DEVICE_ID_JOYPAD_Y)) != 0);
       return;
    }
    if (widget_palette_open())

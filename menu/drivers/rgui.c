@@ -6943,21 +6943,25 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
    if (view->shaders)
       labels[view->layout.button_count - 1] =
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SHADER_OPTIONS);
-   for (i = 0; i < view->layout.button_count; i++)
+   for (i = 0; i < GFX_MEDIA_COUNT(view->layout); i++)
    {
+      unsigned action = GFX_MEDIA_BINDING(view->layout, i);
+      unsigned seconds = GFX_MEDIA_INTERVAL(view->layout, i);
+      char jump[8];
+      const char *caption_text = labels[action];
       const gfx_media_rect_t *button = &view->layout.buttons[i];
       bool focused = (view->row_focus && view->focus == i) || view->hover == (int)i;
-      bool enabled = view->pages && (i == 2 || i == 3)
-            ? (view->directions & (i == 2 ? 1u : 2u)) != 0
-            : (view->spread && i+1+view->shaders==view->layout.button_count) || (view->image && i < 2) || (view->chapters && i < 6) || (view->audio_tracks
-            && i + (view->subtitle_tracks ? 2 : 1) + (view->shaders ? 1 : 0)
+      bool enabled = view->pages && (action == 2 || action == 3)
+            ? (view->directions & (action == 2 ? 1u : 2u)) != 0
+            : (view->spread && action+1+view->shaders==view->layout.button_count) || (view->image && action < 2) || (view->chapters && action < 6) || (view->audio_tracks
+            && action + (view->subtitle_tracks ? 2 : 1) + (view->shaders ? 1 : 0)
                == view->layout.button_count)
             || (view->subtitle_tracks
-               && i + 1 + (view->shaders ? 1 : 0) == view->layout.button_count)
-            || (view->shaders && i + 1 == view->layout.button_count)
-            || i == 6 || (view->dvd && i == 3) || (i >= 4
-            ? (view->directions & (i == 4 ? 1u : 2u)) != 0
-            : !i || view->playback.seekable);
+               && action + 1 + (view->shaders ? 1 : 0) == view->layout.button_count)
+            || (view->shaders && action + 1 == view->layout.button_count)
+            || action == 6 || (view->dvd && action == 3) || (action >= 4
+            ? (view->directions & (action == 4 ? 1u : 2u)) != 0
+            : !action || view->playback.seekable);
       size_t columns = rgui->font_width_stride
          ? (size_t)button->w / rgui->font_width_stride : 0;
       enum menu_media_icon icon = menu_media_icon_for(view,i);
@@ -6968,8 +6972,13 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
       int x, y;
       if (!button->w)
          continue;
+      if (seconds && (action == MEDIA_SLOT_BACK || action == MEDIA_SLOT_FORWARD))
+      {
+         snprintf(jump, sizeof(jump), "%c%u", action == MEDIA_SLOT_BACK ? '-' : '+', seconds);
+         caption_text = jump;
+      }
       /* Cut to the button, in characters, not bytes */
-      strlcpy(label, labels[i], sizeof(label));
+      strlcpy(label, caption_text, sizeof(label));
       if (utf8len(label) > columns)
          *(char*)utf8skip(label, columns) = '\0';
       x = button->x + (button->w
@@ -6993,7 +7002,7 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
             button->w, button->h, active ? (focused ? rgui->colors.normal_color :
                rgui->colors.hover_color) : focused ? rgui->colors.border_light_color
                : rgui->colors.bg_dark_color);
-      if (rgui_media_icon(rgui,dims,i,icon,labels[i],ink))
+      if (rgui_media_icon(rgui,dims,i,icon,caption_text,ink))
          continue;
       if (x >= 0 && y >= 0 && y + rgui->font_height_stride <= VIDEO_SCALE_H(dims)
             && x + utf8len(label)*rgui->font_width_stride <= width)
