@@ -274,6 +274,35 @@ int main(int argc, char **argv)
       }
       rnfs_unlink(c, "rnfs_s/new");
       rnfs_unlink(c, "rnfs_s/a");
+      /* and put where there is none */
+      f = rnfs_open(c, "rnfs_s/new", RNFS_O_WRONLY | RNFS_O_CREAT | RNFS_O_TRUNC);
+      CHECK(f && rnfs_write(c, f, big, 10) == 10 && rnfs_close(c, f) == 0, "a new file");
+      if ((rc = rnfs_place_new(c, "rnfs_s/new", "rnfs_s/a")) == 1)
+      {
+         CHECK(rnfs_stat(c, "rnfs_s/new", &st) == 0 && rnfs_stat(c, "rnfs_s/a", &st) != 0, "nothing done");
+         printf("puts a new file in place: no\n");
+      }
+      else
+      {
+         uint32_t calls;
+         CHECK(rc == 0 && rnfs_stat(c, "rnfs_s/a", &st) == 0 && st.size == 10
+               && rnfs_stat(c, "rnfs_s/new", &st) != 0, "in place");
+         f = rnfs_open(c, "rnfs_s/new", RNFS_O_WRONLY | RNFS_O_CREAT | RNFS_O_TRUNC);
+         CHECK(f && rnfs_write(c, f, big, 11) == 11 && rnfs_close(c, f) == 0, "another");
+         CHECK(rnfs_place_new(c, "rnfs_s/new", "rnfs_s/a") < 0
+               && rnfs_get_status(c) == RNFS_STATUS_EXIST
+               && rnfs_stat(c, "rnfs_s/a", &st) == 0 && st.size == 10
+               && rnfs_stat(c, "rnfs_s/new", &st) == 0 && st.size == 11, "not over another");
+         CHECK(rnfs_place_new(c, "rnfs_s/no", "rnfs_s/b") < 0
+               && rnfs_get_status(c) == RNFS_STATUS_NOENT && rnfs_stat(c, "rnfs_s/b", &st) != 0, "none to put there");
+         calls = rnfs_get_call_count(c);
+         CHECK(rnfs_place_new(c, "rnfs_s/new", "rnfs_s/b") == 0
+               && rnfs_get_call_count(c) - calls <= 1, "in one request");
+         rnfs_unlink(c, "rnfs_s/b");
+         printf("puts a new file in place: yes\n");
+      }
+      rnfs_unlink(c, "rnfs_s/new");
+      rnfs_unlink(c, "rnfs_s/a");
       CHECK(rnfs_rmdir(c, "rnfs_s") == 0, "nothing is left in there");
    }
    CHECK(rnfs_unlink(c, "rnfs_old.bin") == 0, "unlink replaced");

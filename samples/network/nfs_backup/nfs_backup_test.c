@@ -644,7 +644,7 @@ static void test_versions(void)
    static const bool hashed[THEN_COUNT] = { false, true, false, true, true, true };
    cloud_sync_version_t v, was;
    done_t               d;
-   unsigned             then, op, keep, sent, reads;
+   unsigned             then, op, keep, sent, reads, looks;
 
    CHECK((cloud_sync_nfs.flags & CLOUD_SYNC_DRIVER_FLG_VERSIONS) != 0, "it keeps versions");
    for (then = 0; then < THEN_COUNT; then++)
@@ -655,6 +655,9 @@ static void test_versions(void)
       const char *what = op == REPLACE ? "replace" : "remove";
       bool        ok   = goes[then] || (then == GONE && op == REMOVE);
       begin("");
+      /* or not all of it comes with the opening */
+      if (then == SAME_AGAIN)
+         fake_nfs.brings = sent ? 1 : -1;
       if (then >= SECONDS)
       {
          fake_nfs.clock      = (uint64_t)1700000000u * 1000000000u;
@@ -689,7 +692,7 @@ static void test_versions(void)
             break;
          }
       }
-      reads = fake_nfs.calls[FAKE_OP_READ];
+      reads = fake_nfs.gets;
       memset(&d, 0, sizeof(d));
       if (op == REPLACE)
          upload("saves/a.srm", "new", !keep, &d);
@@ -701,7 +704,7 @@ static void test_versions(void)
       }
       CHECK(d.calls == 1 && d.success == ok && v.refused == !ok,
             "%s, case %u, keep %u, sent %u: success %d, refused %d", what, then, keep, sent, d.success, v.refused);
-      CHECK((fake_nfs.calls[FAKE_OP_READ] != reads) == hashed[then], "%s, case %u: its MD5 is taken only when it must be", what, then);
+      CHECK((fake_nfs.gets != reads) == hashed[then], "%s, case %u: its MD5 is taken only when it must be", what, then);
       if (!ok)
          CHECK(!v.known && !*v.etag && (then == GONE ? !fake_nfs_find("cloud_sync/saves/a.srm")
                   : fake_nfs_is("cloud_sync/saves/a.srm", "two")), "%s, case %u: the other is left as it is", what, then);
@@ -724,9 +727,16 @@ static void test_versions(void)
       if (d.file)
          filestream_close(d.file);
       CHECK(d.success && v.known && !*v.etag, "that there is none is known");
+      fake_nfs_mkdir_node("cloud_sync/saves");
       if (then)
          fake_nfs_put("cloud_sync/saves/a.srm", "two");
+      looks = fake_nfs.calls[FAKE_OP_STAT];
       upload("saves/a.srm", "new", true, &d);
+      /* nor is it asked for where the link says so */
+      looks = fake_nfs.calls[FAKE_OP_STAT] - looks;
+      CHECK(looks == (fake_nfs_no_links ? 1u : 0u) + (fake_nfs_no_put ? 1u : 0u), "none, case %u: %u looks", then, looks);
+      CHECK(fake_nfs.places == (fake_nfs_version == 4 && !fake_nfs_no_same ? 1u : 0u)
+            && no_temp_files(), "none, case %u: %u in one request", then, fake_nfs.places);
       CHECK(d.success == !then && v.refused == (then != 0)
             && fake_nfs_is("cloud_sync/saves/a.srm", then ? "two" : "new"), "none, case %u", then);
       end();
@@ -1069,6 +1079,11 @@ static void test_put(void)
    upload_version = &v;
    upload("saves/a/one.srm", "one", true, &d);
    CHECK(d.success && remote_is("cloud_sync/saves/a/one.srm", "one"), "a directory that is not there is made");
+   i = fake_nfs.calls[FAKE_OP_MKDIR];
+   memset(&v, 0, sizeof(v));
+   upload("saves/b/one.srm", "one", true, &d);
+   CHECK(d.success && remote_is("cloud_sync/saves/b/one.srm", "one")
+         && fake_nfs.calls[FAKE_OP_MKDIR] == i + 1, "one beside it at once");
    for (i = 0; i < 4; i++)
    {
       const char *text  = i == 1 ? "" : i == 2 ? big : "two";

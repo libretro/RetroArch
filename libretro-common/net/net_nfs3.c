@@ -2298,6 +2298,41 @@ unlock:
    return ret;
 }
 
+/* As rnfs_place_new(), the names being in the directory @dir. @ops as for
+ * nfs4_if_same() */
+static int nfs4_if_none(struct rnfs_ctx *c, uint8_t *ops,
+      const struct rnfs_fh *dir, const char *from, const char *name)
+{
+   struct xdr x, r;
+   unsigned   i;
+
+   x.p = ops; x.end = ops + NFS4_IF_SAME_SIZE; x.fail = 0;
+   nfs4_put_fh(&x, dir);
+   xdr_u32(&x, OP_LOOKUP);
+   xdr_string(&x, from);
+   xdr_u32(&x, OP_SAVEFH);
+   nfs4_put_fh(&x, dir);
+   xdr_u32(&x, OP_LINK);
+   xdr_string(&x, name);
+   nfs4_put_remove(&x, from);
+   /* Once the link is made it is not to be made again */
+   if (x.fail || nfs4_compound_until(c, ops, (size_t)(x.p - ops), 6, 5, &r) != 0)
+      return -1;
+   if (c->status == NFS3_OK)
+      return 0;
+   for (i = 0; i < 5; i++)
+   {
+      if (nfs4_res(&r) == NFS3_OK)
+         continue;
+      rnfs_err(c, "link failed");
+      /* Of the link itself: that there are none is for rnfs_link() to say */
+      return i == 4 && c->status != RNFS_STATUS_EXIST
+         && c->status != NFS4ERR_GRACE && c->status != NFS4ERR_DELAY ? 1 : -1;
+   }
+   c->status = NFS3_OK;
+   return 2;
+}
+
 /* The name of @path in the directory that is the first @dir octets of @to,
  * or NULL when it is in another or too long for one */
 static const char *nfs4_beside(const char *path, const char *to, size_t dir)
@@ -2307,7 +2342,7 @@ static const char *nfs4_beside(const char *path, const char *to, size_t dir)
 }
 
 /* Those with the directory's handle, which is kept: the way there is not
- * asked for with every file */
+ * asked for with every file. With no @was, there is to be none at @to. */
 static int nfs4_same(struct rnfs_ctx *c, const char *from, const char *to,
       const char *keep, const char *lock, const struct rnfs_stat *was)
 {
@@ -2324,7 +2359,7 @@ static int nfs4_same(struct rnfs_ctx *c, const char *from, const char *to,
    if (     !name || dir >= sizeof(key) || (c->have_session && c->max_ops < 12)
          || (from && !(from = nfs4_beside(from, to, dir)))
          || (keep && !(keep = nfs4_beside(keep, to, dir)))
-         || !(lock = nfs4_beside(lock, to, dir)))
+         || (was && !(lock = nfs4_beside(lock, to, dir))))
       return 1;
    if (!(ops = (uint8_t*)malloc(NFS4_IF_SAME_SIZE)))
    {
@@ -2348,10 +2383,13 @@ static int nfs4_same(struct rnfs_ctx *c, const char *from, const char *to,
          }
          rnfs_dcache_put(c, key, &fh);
       }
-      ret = nfs4_if_same(c, ops, &fh, from, name, keep, lock, was);
+      if (!was)
+         ret = nfs4_if_none(c, ops, &fh, from, name);
+      else
+         ret = nfs4_if_same(c, ops, &fh, from, name, keep, lock, was);
       /* put off after the lock was made, which is gone again: from the
        * start, as nfs4_compound() does */
-      while (  ret == -1 && tries
+      while (  was && ret == -1 && tries
             && (c->status == NFS4ERR_GRACE || c->status == NFS4ERR_DELAY))
       {
          tries--;
@@ -4362,6 +4400,13 @@ int rnfs_replace_same(struct rnfs_ctx *c, const char *from, const char *to,
    if (c->version != 4)
       return 1;
    return rnfs_ready(c) == 0 ? nfs4_same(c, from, to, keep, lock, was) : -1;
+}
+
+int rnfs_place_new(struct rnfs_ctx *c, const char *from, const char *to)
+{
+   if (c->version != 4)
+      return 1;
+   return rnfs_ready(c) == 0 ? nfs4_same(c, from, to, NULL, NULL, NULL) : -1;
 }
 
 int rnfs_remove_same(struct rnfs_ctx *c, const char *path,
