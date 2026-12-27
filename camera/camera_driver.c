@@ -88,7 +88,7 @@ const camera_driver_t *camera_drivers[] = {
 #ifdef HAVE_MF_CAMERA
    &camera_mf,
 #endif
-#if defined(HAVE_THREADS) && !defined(DISABLE_PS3EYE)
+#ifdef HAVE_THREADS
    &camera_ps3eye,
 #endif
 #endif

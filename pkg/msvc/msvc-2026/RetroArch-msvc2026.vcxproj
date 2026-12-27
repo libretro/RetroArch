@@ -992,7 +992,9 @@
     <ClCompile Include="..\..\..\camera\drivers\mf.c">
       <CompileAs>CompileAsC</CompileAs>
     </ClCompile>
-    <ClCompile Include="..\..\..\camera\drivers\ps3eye.cpp" />
+    <ClCompile Include="..\..\..\camera\drivers\ps3eye.c">
+      <CompileAs>CompileAsC</CompileAs>
+    </ClCompile>
     <ClCompile Include="..\..\..\griffin\griffin.c">
       <PreprocessorDefinitions>HAVE_DSHOW_CAMERA;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <CompileAs>CompileAsC</CompileAs>

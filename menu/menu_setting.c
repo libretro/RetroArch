@@ -9396,7 +9396,7 @@ static int setting_camera_device_step(rarch_setting_t *setting, bool next)
       camera_mf_step(device, setting->size, next);
    else
 #endif
-#if defined(HAVE_THREADS) && !defined(DISABLE_PS3EYE)
+#ifdef HAVE_THREADS
    if (string_is_equal(driver, "ps3eye"))
       camera_ps3eye_step(device, setting->size, next);
    else
