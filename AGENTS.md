@@ -170,13 +170,22 @@ writing the code:
 - Before pushing C, C++, header, include fragment or Griffin build changes,
   run `python3 tools/msvc2005_types_check.py --griffin` on Linux or WSL
   with Clang and i686 MinGW installed. Enable the repository pre-commit
-  hook. Check its output for skips and run the scan separately if needed.
+  hook. A passing hook can still print `VC8 Griffin scan skipped`, especially
+  on Windows. In that case run the full command above in WSL on the exact
+  tree being pushed. Check again after rebasing over C or header changes.
+  A skipped scan or a scan that reports errors leaves this check open.
   Report missing tools. A normal MinGW build alone cannot verify VC8.
 - VC8 C4090 also applies when a mutable array of read-only pointers
   (`const char **`) is passed to `void *`. Check allocation macros,
   callbacks, sorting, clearing and cleanup, including error paths. Keep
   a mutable allocation owner separate from the read-only view, wrap
   borrowed pointers in a struct, or clear pointer elements individually.
+  For example, follow `menu_playlist_group_slot_t` in
+  `menu/menu_displaylist.c` for a table of borrowed strings. Each mutable
+  slot holds a `const char *key`. Pass the slot array to `free`, `realloc`
+  or `memset`. Never cast away qualifiers to silence C4090. Before
+  committing, check every use of the table, including growth, first-batch
+  reset, cancellation, retirement, allocation failure and final cleanup.
   Preserve pointee constness and keep C4090 enabled. The Griffin scan
   uses the Windows 2005 make target and checks implicit conversions
   across the translation unit. It cannot cover all VC8 diagnostics.
