@@ -284,8 +284,15 @@ bool gl3_filter_chain_compile_pass(
       enum glslang_filter_chain_filter filter,
       void *include_cache);
 
+/* For passes compiled away: the format of the core's frames, whether red
+ * and blue are swapped as they are sampled, and whether the context has a
+ * surface of its own with the window's config. */
+void gl3_filter_chain_set_away_formats(gl3_filter_chain_t *chain,
+      GLenum frame, bool swapped, bool own_surface);
+
 /* The same on a thread that does not draw, with a context current that
- * shares the window's objects. The finalize is still the drawing
+ * shares the window's objects. The LUTs that the pass reads are loaded
+ * with it. The finalize is still the drawing
  * thread's, once these passes' GL commands have finished. */
 bool gl3_filter_chain_compile_pass_away(
       gl3_filter_chain_t *chain,
@@ -299,9 +306,11 @@ struct slang_text_target;
  * of them (shader_load_deferred_t.text). With a context current. */
 void gl3_filter_chain_text_target(struct slang_text_target *text);
 
-/* The LUTs its passes read, once all are compiled: on that thread too,
- * so that the finalize has none to load. */
-bool gl3_filter_chain_load_luts_away(gl3_filter_chain_t *chain);
+/* There too, once every pass is compiled: a draw with pass @pass_index
+ * that shades nothing, so that the driver ends its compile here and not
+ * in the preset's first frame. */
+void gl3_filter_chain_first_draw_away(gl3_filter_chain_t *chain,
+      unsigned pass_index);
 
 /**
  * gl3_filter_chain_finalize:

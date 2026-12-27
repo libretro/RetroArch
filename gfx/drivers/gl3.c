@@ -5260,6 +5260,23 @@ static bool gl3_suppress_screensaver(void *data, bool enable)
    return false;
 }
 
+/* The format of the texture that a frame from memory is written to, and
+ * whether its red and blue are swapped back as it is sampled */
+static GLenum gl3_streamed_format(const gl3_t *gl)
+{
+   if (gl->video_info.source_fp16)
+      return GL_RGBA16F;
+   if (gl->video_info.source_10bit)
+      return GL_RGB10_A2;
+   return gl->video_info.rgb32 ? GL_RGBA8 : GL_RGB565;
+}
+
+static bool gl3_streamed_swapped(const gl3_t *gl)
+{
+   return !gl->video_info.source_fp16
+      && (gl->video_info.rgb32 || gl->video_info.source_10bit);
+}
+
 /* ---- Deferred (per-frame) shader loading for GL Core ---- */
 
 #if (defined(HAVE_SLANG) || defined(HAVE_GLSL)) && defined(HAVE_THREADS)
@@ -5428,6 +5445,7 @@ typedef struct gl3_deferred_state
    gl3_filter_chain_t *old_chain;   /* previous, kept as fallback */
    gl3_filter_chain_t *media_chain;
    unsigned core_passes, media_passes;
+   unsigned builds;   /* both; built away, as many first draws follow */
    enum glslang_filter_chain_filter filter;
    struct slang_text_target text;
    bool image;   /* a screen load's chain reads an image screen's picture */
@@ -5488,11 +5506,10 @@ static void gl3_shader_load_away(gl3_t *gl,
       unsigned pass)
 {
    const gfx_ctx_driver_t *ctx = gl->ctx_driver;
-   bool core                   = pass < ds->core_passes;
+   unsigned step               = pass % ds->builds;
+   bool core                   = step < ds->core_passes;
    gl3_filter_chain_t *chain   = core ? ds->new_chain : ds->media_chain;
-   unsigned at                 = core ? pass : pass - ds->core_passes;
-   bool last                   = at + 1
-      == (core ? ds->core_passes : ds->media_passes);
+   unsigned at                 = core ? step : step - ds->core_passes;
 
    if (!ctx->shared_context_bind(&gl->load_ctx, true))
    {
@@ -5500,9 +5517,10 @@ static void gl3_shader_load_away(gl3_t *gl,
       ds->failed = true;
       return;
    }
-   if (     !gl3_filter_chain_compile_pass_away(chain, at, ds->filter,
-            deferred->include_cache)
-         || (last && !gl3_filter_chain_load_luts_away(chain)))
+   if (pass >= ds->builds)
+      gl3_filter_chain_first_draw_away(chain, at);
+   else if (!gl3_filter_chain_compile_pass_away(chain, at, ds->filter,
+            deferred->include_cache))
    {
       RARCH_ERR("[GLCore] Deferred: failed to compile pass %u.\n", pass);
       ds->failed = true;
@@ -5586,9 +5604,24 @@ static bool gl3_slang_load_begin(gl3_t *gl,
       return false;
    }
    deferred->total_passes += ds->media_passes;
+   ds->builds              = deferred->total_passes;
 #ifdef HAVE_THREADS
    ds->drawer = sthread_get_current_thread_id();
    ds->away   = gl3_load_ctx_get(gl);
+   if (ds->away)
+   {
+      bool hw     = (gl->flags & GL3_FLAG_HW_RENDER_ENABLE) != 0;
+      GLenum fmt  = hw ? GL_RGBA8 : gl3_streamed_format(gl);
+      bool swap   = !hw && gl3_streamed_swapped(gl);
+      /* WGL's draws to the window itself: not for a task to touch */
+      bool own    = gl->load_ctx.kind != GFX_CTX_SHARED_WGL
+         && !gl->scrgb.active;
+      deferred->total_passes += ds->builds;
+      gl3_filter_chain_set_away_formats(ds->new_chain, fmt, swap, own);
+      if (ds->media_chain)
+         gl3_filter_chain_set_away_formats(ds->media_chain, GL_RGBA8,
+               true, false);
+   }
    deferred->step_any_thread = ds->away;
    /* Asks the context once, here: the passes may be built elsewhere */
    gl3_spirv_binary_supported();
@@ -5617,8 +5650,9 @@ static bool gl3_slang_load_step(gl3_t *gl,
    if (     ds->away && pass < deferred->total_passes
          && sthread_get_current_thread_id() != ds->drawer)
    {
-      RARCH_LOG("[GLCore] Deferred: compiling pass %u/%u...\n",
-            pass + 1, deferred->total_passes);
+      if (pass < ds->builds)
+         RARCH_LOG("[GLCore] Deferred: compiling pass %u/%u...\n",
+               pass + 1, ds->builds);
       gl3_shader_load_away(gl, deferred, ds, pass);
       deferred->current_pass = ds->failed
          ? deferred->total_passes : pass + 1;
@@ -5629,10 +5663,14 @@ static bool gl3_slang_load_step(gl3_t *gl,
    if (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
       gl->ctx_driver->bind_hw_render(gl->ctx_data, false);
 
+   /* This thread's own frames are the first draws */
+   if (pass >= ds->builds)
+      pass = deferred->current_pass = deferred->total_passes;
+
    if (pass < deferred->total_passes)
    {
       RARCH_LOG("[GLCore] Deferred: compiling pass %u/%u...\n",
-            pass + 1, deferred->total_passes);
+            pass + 1, ds->builds);
 
       if (!gl3_filter_chain_compile_pass(
                pass < ds->core_passes ? ds->new_chain : ds->media_chain,
@@ -6120,12 +6158,7 @@ static void gl3_update_cpu_texture(gl3_t *gl,
       glGenTextures(1, &streamed->tex);
       glBindTexture(GL_TEXTURE_2D, streamed->tex);
       glTexStorage2D(GL_TEXTURE_2D, 1,
-            gl->video_info.source_fp16 ? GL_RGBA16F
-            : gl->video_info.source_10bit
-            ? GL_RGB10_A2
-            : (gl->video_info.rgb32
-               ? GL_RGBA8
-               : GL_RGB565),
+            gl3_streamed_format(gl),
             width, height);
       streamed->dims = dims;
 
@@ -6134,8 +6167,7 @@ static void gl3_update_cpu_texture(gl3_t *gl,
        * type (XRGB8888 vs GL_RGBA/UNSIGNED_BYTE, and XRGB2101010 =
        * A2R10G10B10 vs GL_RGBA/UNSIGNED_INT_2_10_10_10_REV, which places
        * A in 31:30 but R in 9:0), so both want the same view swizzle. */
-      if (!gl->video_info.source_fp16
-            && (gl->video_info.rgb32 || gl->video_info.source_10bit))
+      if (gl3_streamed_swapped(gl))
       {
          glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_BLUE);
          glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_RED);
@@ -10262,10 +10294,7 @@ static bool gl3_frame(void *data, const void *frame,
    else
    {
       texture.image         = streamed->tex;
-      texture.format        = gl->video_info.source_fp16 ? GL_RGBA16F
-         : gl->video_info.source_10bit
-         ? GL_RGB10_A2
-         : (gl->video_info.rgb32 ? GL_RGBA8 : GL_RGB565);
+      texture.format        = gl3_streamed_format(gl);
       texture.padded_dims   = streamed->dims;
    }
 #ifdef HAVE_GL_PLANAR
