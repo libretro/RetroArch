@@ -12109,6 +12109,9 @@ static bool picker_row(menu_rows_t *list, enum msg_hash_enums id)
       case MSG_EDIT_MEDIA_CONTROLS:
          cbs->action_ok = menu_media_placement_open;
          return true;
+      case MSG_EDIT_SCREENSHOT_WIDGET:
+         cbs->action_ok = menu_shot_placement_open;
+         return true;
       case MSG_EDIT_LOAD_WIDGET:
          cbs->action_ok = menu_load_placement_open;
          return true;
@@ -12253,6 +12256,13 @@ static VIDEO_NOINLINE unsigned menu_displaylist_parse_selective_list(
    unsigned i, count = 0;
    for (i = 0; i < n; i++)
    {
+#if defined(HAVE_GFX_WIDGETS) && defined(HAVE_OVERLAY) && defined(HAVE_SCREENSHOTS)
+      if (!include_everything && rows[i].checked
+            && rows[i].enum_idx == MENU_ENUM_LABEL_NOTIFICATION_SHOW_SCREENSHOT_DURATION
+            && list == MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0)
+            && menu_grid_supported() && picker_row(list, MSG_EDIT_SCREENSHOT_WIDGET))
+         count++;
+#endif
       if (!include_everything && rows[i].checked && i + 2 < n)
       {
          enum msg_hash_enums id = MSG_UNKNOWN;

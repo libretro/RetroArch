@@ -30020,6 +30020,14 @@ MSG_HASH(
    "Auto-Hide"
    )
 MSG_HASH(
+   MSG_EDIT_SCREENSHOT_WIDGET,
+   "Edit Screenshot Widget"
+   )
+MSG_HASH(
+   MSG_WIDGET_FILENAME_COLOR,
+   "Filename Color"
+   )
+MSG_HASH(
    MSG_EDIT_LOAD_WIDGET,
    "Edit Load Content Widget"
    )

@@ -106,6 +106,9 @@ void test_volume_quad(int x, int y, unsigned w, unsigned h, const float *color)
       }
 }
 
+static unsigned shot_position;
+static bool shot_preview;
+
 static void pump(int frames)
 {
    int i;
@@ -120,6 +123,10 @@ static void pump(int frames)
       memset(&video_info, 0, sizeof(video_info));
       video_info.disp_userdata    = &s_disp;
       video_info.widgets_userdata = dispwidget_get_ptr();
+      video_info.widget_shot_placing = shot_preview;
+      video_info.widget_shot_position = shot_position;
+      video_info.widget_shot_title_color = 0x888888;
+      video_info.widget_shot_name_color = 0x3478ef;
       video_info.widget_volume_preview = volume_preview;
       video_info.widget_volume_placing = volume_sample != 0;
       video_info.widget_notification_placing = stack_count != 0;
@@ -1167,6 +1174,22 @@ static void test_screenshot_handoff(void)
    font->line_height = 24;
    font->glyph_width = 10;
    stub_shot_submits = stub_shot_tickers = 0;
+   shot_preview = true;
+   for (shot_position = 1; shot_position <= 3; shot_position++)
+   {
+      float y;
+      text_record_reset();
+      pump(1);
+      y = y_of("RetroArch.png");
+      CHECK(y >= 90 && y < 1080 && (shot_position == 1 ? y < 190 :
+            shot_position == 2 ? y > 490 && y < 590 : y >= 984),
+            "screenshot preview respects toolbar and vertical anchors");
+      CHECK(last_measured_color == 0x3478efff, "screenshot preview filename color");
+   }
+   CHECK(!stub_shot_submits && !gfx_widget_screenshot.visible(),
+         "preview needs no screenshot request");
+   shot_preview = false;
+   shot_position = 3;
    settings->uints.notification_show_screenshot_flash = NOTIFICATION_SHOW_SCREENSHOT_FLASH_NORMAL;
    settings->bools.notification_show_screenshot = false;
    stub_animation_attempts = 0;
@@ -1190,7 +1213,7 @@ static void test_screenshot_handoff(void)
    caption[0] = 'X';
    text_record_reset();
    pump(1);
-   CHECK(stub_shot_submits == 1 && y_of("First slot") >= 0,
+   CHECK(stub_shot_submits == 1 && y_of("First slot") >= 888 && last_measured_color == TEXT_COLOR_INFO,
          "burst retains latest caption independently of caller");
    gfx_widget_screenshot_taken(NULL, "Next slot", "delayed");
    text_record_reset();
@@ -1201,8 +1224,18 @@ static void test_screenshot_handoff(void)
       stub_shot_next->decoding = false;
    text_record_reset();
    pump(1);
-   CHECK(y_of("Next slot") >= 0 && y_of("First slot") < 0 && !stub_shot_tickers,
+   CHECK(y_of("Next slot") >= 984 && y_of("First slot") < 0 && !stub_shot_tickers,
          "ready slot swaps caption without short-text ticker");
+   shot_preview = true;
+   shot_position = 1;
+   text_record_reset();
+   pump(1);
+   CHECK(y_of("RetroArch.png") >= 90 && y_of("Next slot") < 0, "preview hides live shot");
+   shot_preview = false;
+   text_record_reset();
+   pump(1);
+   CHECK(y_of("Next slot") >= 0 && y_of("Next slot") < 96 && stub_shot_submits == 2,
+         "live shot survives the preview without reloading");
    memset(long_name, 'a', sizeof(long_name) - 1);
    long_name[sizeof(long_name) - 1] = 0;
    gfx_widget_state_slot_show(NULL, long_name, "ready");

@@ -12,13 +12,15 @@ static bool widget_palette_open(void)
    return color_grid.draft == &widget_panel_rgb || color_grid.draft == &widget_system_rgb;
 }
 
-#define WIDGET_TARGET_MASK 0x70
+#define WIDGET_TARGET_MASK 0xf0
 #define VOLUME_HEIGHT(d) (((d) >> 8) & 255)
 #define VOLUME_ROUNDING(d) (((d) >> 16) & 255)
 #define WIDGET_FOCUS(d) (((d) >> 24) & 7)
 #define WIDGET_SAMPLE(d) (((d) >> 27) & 7)
 #define WIDGET_STYLE_DRAFT(p,h,r,f) ((p) | ((h) << 8) | ((r) << 16) | ((f) << 24))
+#define WIDGET_SHOT_BIT 128
 #define WIDGET_LOAD_BIT 64
+#define WIDGET_BANNER_BITS (WIDGET_LOAD_BIT | WIDGET_SHOT_BIT)
 #define WIDGET_NOTIFICATION_BIT 32
 #define WIDGET_CORE_MESSAGE_BIT 16
 #define WIDGET_POSITION_MASK 15
@@ -85,6 +87,20 @@ static void widget_history_step(int draft, bool redo)
          (widget_cursor != widget_first ? 1 : 0) | (widget_cursor != widget_last ? 2 : 0));
 }
 
+int menu_shot_placement_open(const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx)
+{
+   settings_t *s = config_get_ptr();
+   unsigned pos = s->uints.widget_shot_position;
+   widget_panel_rgb = s->uints.widget_shot_title_color & 0xffffff;
+   widget_system_rgb = s->uints.widget_shot_name_color & 0xffffff;
+   retro_atomic_store_release_int(&widget_panel_swatch, widget_panel_rgb);
+   retro_atomic_store_release_int(&widget_system_swatch, widget_system_rgb);
+   widget_history_begin(WIDGET_SHOT_BIT |
+         (pos >= 1 && pos <= 3 ? pos : DEFAULT_WIDGET_SHOT_POSITION));
+   return 0;
+}
+
 int menu_load_placement_open(const char *path, const char *label,
       unsigned type, size_t idx, size_t entry_idx)
 {
@@ -146,6 +162,14 @@ bool menu_widget_placement_preview(video_frame_info_t *frame)
       return false;
    if ((pos & MEDIA_PLACEMENT_BIT) || widget_palette_open())
       return true;
+   if (pos & WIDGET_SHOT_BIT)
+   {
+      frame->widget_shot_title_color = widget_panel_rgb;
+      frame->widget_shot_name_color = widget_system_rgb;
+      frame->widget_shot_position = (uint8_t)(pos & WIDGET_POSITION_MASK);
+      frame->widget_shot_placing = true;
+      return true;
+   }
    if (pos & WIDGET_LOAD_BIT)
    {
       frame->widget_load_title_color = widget_panel_rgb;
@@ -185,6 +209,12 @@ static void widget_placement_reset(int target)
    int draft;
    switch (target)
    {
+      case WIDGET_SHOT_BIT:
+         draft = target | DEFAULT_WIDGET_SHOT_POSITION;
+         widget_panel_rgb = DEFAULT_WIDGET_SHOT_TITLE_COLOR;
+         widget_system_rgb = DEFAULT_WIDGET_SHOT_NAME_COLOR;
+         retro_atomic_store_release_int(&widget_system_swatch, widget_system_rgb);
+         break;
       case WIDGET_LOAD_BIT:
          draft = target | DEFAULT_WIDGET_LOAD_POSITION;
          widget_panel_rgb = DEFAULT_WIDGET_LOAD_TITLE_COLOR;
@@ -216,14 +246,14 @@ static int widget_panel_rows(int draft)
 {
    if (draft & WIDGET_LOAD_BIT)
       return 5;
-   if (draft & WIDGET_NOTIFICATION_BIT)
+   if (draft & (WIDGET_NOTIFICATION_BIT | WIDGET_SHOT_BIT))
       return 4;
    return draft & WIDGET_CORE_MESSAGE_BIT ? 3 : 6;
 }
 
 static bool widget_panel_palette(int draft, int row, int rows)
 {
-   return (draft & WIDGET_LOAD_BIT) ? (row == 1 || row == 2) : row == rows - 2;
+   return (draft & WIDGET_BANNER_BITS) ? (row == 1 || row == 2) : row == rows - 2;
 }
 
 struct widget_style_panel
@@ -235,7 +265,7 @@ static struct widget_style_panel widget_style_panel_layout(int w, int h, int bar
 {
    int pos = draft & WIDGET_POSITION_MASK;
    int rows = widget_panel_rows(draft);
-   bool loading = (draft & WIDGET_LOAD_BIT) != 0;
+   bool loading = (draft & WIDGET_BANNER_BITS) != 0;
    struct widget_style_panel p;
    p.row = MAX(1, MIN(bar, h / (loading ? 15 : 13)));
    if (rows == 6 && (pos == RETRO_VIDEO_SCREEN_ANCHOR_LEFT ||
@@ -285,8 +315,9 @@ static void widget_style_panel_draw(void *ctx, unsigned dims, menu_grid_rect_t r
       }
       text = !i ? position
             : preview ? msg_hash_to_str(MSG_WIDGET_PREVIEW)
-            : draft & WIDGET_LOAD_BIT ? msg_hash_to_str(i == 1
-               ? MSG_WIDGET_TITLE_COLOR : MSG_WIDGET_SYSTEM_COLOR)
+            : draft & WIDGET_BANNER_BITS ? msg_hash_to_str(i == 1
+               ? MSG_WIDGET_TITLE_COLOR : draft & WIDGET_SHOT_BIT
+               ? MSG_WIDGET_FILENAME_COLOR : MSG_WIDGET_SYSTEM_COLOR)
             : palette ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PICKER_PALETTE)
             : msg_hash_to_str(i == 1 ? MSG_OVERLAY_EDIT_HEIGHT : MSG_WIDGET_ROUNDING);
       label(ctx, dims, p.x + p.width / 10, mid, size, numeric ? "-" : "<", ink);
@@ -299,7 +330,7 @@ static void widget_style_panel_draw(void *ctx, unsigned dims, menu_grid_rect_t r
          int sy = mid - sh / 2;
          rect(ctx, dims, sx-1, sy-1, sw+2, sh+2, ink);
          rect(ctx, dims, sx, sy, sw, sh, 0xff000000u |
-               (unsigned)retro_atomic_load_acquire_int((draft & WIDGET_LOAD_BIT) && i == 2
+               (unsigned)retro_atomic_load_acquire_int((draft & WIDGET_BANNER_BITS) && i == 2
                   ? &widget_system_swatch : &widget_panel_swatch));
       }
       else if (stack_preview)
@@ -347,7 +378,7 @@ static bool widget_placement_draw(void *ctx, unsigned dims,
 {
    int draft = retro_atomic_load_acquire_int(&widget_anchor);
    int pos = draft & WIDGET_POSITION_MASK;
-   enum msg_hash_enums name = draft & WIDGET_LOAD_BIT
+   enum msg_hash_enums name = draft & WIDGET_BANNER_BITS
          ? (pos == 1 ? MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_TOP
             : pos == 3 ? MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_BOTTOM
             : MSG_WIDGET_CENTER)
@@ -371,7 +402,8 @@ static bool widget_placement_draw(void *ctx, unsigned dims,
    else
    {
       widget_style_panel_draw(ctx, dims, rect, label, draft, msg_hash_to_str(name));
-      name = draft & WIDGET_LOAD_BIT ? MSG_EDIT_LOAD_WIDGET
+      name = draft & WIDGET_SHOT_BIT ? MSG_EDIT_SCREENSHOT_WIDGET
+        : draft & WIDGET_LOAD_BIT ? MSG_EDIT_LOAD_WIDGET
         : draft & WIDGET_NOTIFICATION_BIT ? MSG_EDIT_NOTIFICATION_STACK
         : draft & WIDGET_CORE_MESSAGE_BIT ? MSG_EDIT_CORE_MESSAGE : MSG_EDIT_VOLUME_WIDGET;
    }
@@ -406,7 +438,7 @@ static void widget_placement_input(struct menu_state *menu_st,
    int rounding = VOLUME_ROUNDING(draft);
    int sample = WIDGET_SAMPLE(draft);
    int pos = draft & WIDGET_POSITION_MASK;
-   int cell = target == WIDGET_LOAD_BIT ? (pos - 1) * 3 : (pos <= 4 ? pos - 1 : pos);
+   int cell = (target & WIDGET_BANNER_BITS) ? (pos - 1) * 3 : (pos <= 4 ? pos - 1 : pos);
    int x = cell % 3, y = cell / 3;
    bool down = menu_st->input_state.pointer.type != MENU_POINTER_DISABLED
          && (hw->flags & MENU_INP_PTR_FLG_PRESS_SELECT);
@@ -502,7 +534,7 @@ static void widget_placement_input(struct menu_state *menu_st,
       {
          cell = y * 3 + x;
          /* Compact rows always grow upward from the bottom edge. */
-         if (target == WIDGET_LOAD_BIT)
+         if (target & WIDGET_BANNER_BITS)
             pos = y + 1;
          else if (target == WIDGET_NOTIFICATION_BIT)
             pos = RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_LEFT + x;
@@ -517,7 +549,7 @@ static void widget_placement_input(struct menu_state *menu_st,
          int step = action == MENU_ACTION_LEFT ? -1 : 1;
          if (focus == rows - 1)
             return;
-         if (!focus && target == WIDGET_LOAD_BIT)
+         if (!focus && (target & WIDGET_BANNER_BITS))
             pos = (pos + step + 2) % 3 + 1;
          else if (!focus && target == WIDGET_NOTIFICATION_BIT)
             pos = RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_LEFT + (x + step + 3) % 3;
@@ -525,7 +557,7 @@ static void widget_placement_input(struct menu_state *menu_st,
             pos = (pos + step + 7) % 8 + 1;
          else if (target == WIDGET_LOAD_BIT && focus == 3)
             sample = (sample + step + 6) % 6;
-         else if (target == WIDGET_LOAD_BIT)
+         else if (target & WIDGET_BANNER_BITS)
             menu_grid_open(focus == 1 ? &widget_panel_rgb : &widget_system_rgb);
          else if (focus == rows - 2)
             menu_grid_open(&widget_panel_rgb);
@@ -552,19 +584,28 @@ static void widget_placement_input(struct menu_state *menu_st,
    if (action == MENU_ACTION_OK)
    {
       settings_t *s = config_get_ptr();
-      unsigned *setting = target == WIDGET_LOAD_BIT
+      unsigned *setting = target == WIDGET_SHOT_BIT
+            ? &s->uints.widget_shot_position
+            : target == WIDGET_LOAD_BIT
             ? &s->uints.widget_load_position
             : target == WIDGET_NOTIFICATION_BIT
             ? &s->uints.widget_notification_position
             : target == WIDGET_CORE_MESSAGE_BIT
             ? &s->uints.widget_core_message_position
             : &s->uints.widget_volume_position;
-      unsigned *color = target == WIDGET_LOAD_BIT
+      unsigned *color = target == WIDGET_SHOT_BIT
+            ? &s->uints.widget_shot_title_color
+            : target == WIDGET_LOAD_BIT
             ? &s->uints.widget_load_title_color
             : target == WIDGET_NOTIFICATION_BIT
             ? &s->uints.widget_notification_color
             : target == WIDGET_CORE_MESSAGE_BIT
             ? &s->uints.widget_core_message_color : NULL;
+      if (target == WIDGET_SHOT_BIT && s->uints.widget_shot_name_color != widget_system_rgb)
+      {
+         s->uints.widget_shot_name_color = widget_system_rgb;
+         s->flags |= SETTINGS_FLG_MODIFIED;
+      }
       if (target == WIDGET_LOAD_BIT && s->uints.widget_load_system_color != widget_system_rgb)
       {
          s->uints.widget_load_system_color = widget_system_rgb;

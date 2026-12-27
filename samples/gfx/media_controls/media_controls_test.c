@@ -3345,6 +3345,27 @@ static void widget_edits(void)
    CHECK(widget_panel_rgb == 0x123456);
    widget_action(MENU_ACTION_CANCEL, 0, 0, false);
    CHECK(test_settings.uints.widget_load_title_color == 0xabcdef);
+   test_settings.uints.widget_shot_position = 1;
+   test_settings.uints.widget_shot_title_color = 0x334455;
+   test_settings.uints.widget_shot_name_color = 0xffffff;
+   menu_shot_placement_open(NULL, NULL, 0, 0, 0);
+   widget_action(MENU_ACTION_LEFT, 0, 0, false);
+   widget_action(MENU_ACTION_DOWN, 0, 0, false);
+   widget_action(MENU_ACTION_DOWN, 0, 0, false);
+   widget_action(MENU_ACTION_RIGHT, 0, 0, false);
+   widget_action(MENU_ACTION_OK, 0, 0, false);
+   {
+      static video_frame_info_t frame;
+      CHECK(menu_widget_placement_preview(&frame) && frame.widget_shot_placing);
+      CHECK(frame.widget_shot_position == 3 && frame.widget_shot_title_color == 0x334455);
+      CHECK(frame.widget_shot_name_color == 0x123456);
+      CHECK(test_settings.uints.widget_shot_name_color == 0xffffff);
+   }
+   widget_action(MENU_ACTION_START, 0, 0, false);
+   widget_action(MENU_ACTION_SCROLL_UP, 0, 0, false);
+   widget_action(MENU_ACTION_OK, 0, 0, false);
+   CHECK(test_settings.uints.widget_shot_name_color == 0x123456);
+   CHECK(test_settings.uints.widget_shot_position == 3);
    menu_notification_placement_open(NULL, NULL, 0, 0, 0);
    CHECK(!widget_cursor && !widget_last);
    widget_action(MENU_ACTION_DOWN, 0, 0, false);

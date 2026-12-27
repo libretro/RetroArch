@@ -4740,6 +4740,9 @@ static struct config_uint_setting *populate_settings_uint_into(
 #endif /* HAVE_MENU */
 
 #ifdef HAVE_GFX_WIDGETS
+   SETTING_UINT("widget_shot_position", &settings->uints.widget_shot_position, true, DEFAULT_WIDGET_SHOT_POSITION, false);
+   SETTING_UINT("widget_shot_title_color", &settings->uints.widget_shot_title_color, true, DEFAULT_WIDGET_SHOT_TITLE_COLOR, false);
+   SETTING_UINT("widget_shot_name_color", &settings->uints.widget_shot_name_color, true, DEFAULT_WIDGET_SHOT_NAME_COLOR, false);
    SETTING_UINT("widget_load_title_color",       &settings->uints.widget_load_title_color, true, DEFAULT_WIDGET_LOAD_TITLE_COLOR, false);
    SETTING_UINT("widget_load_system_color",      &settings->uints.widget_load_system_color, true, DEFAULT_WIDGET_LOAD_SYSTEM_COLOR, false);
    SETTING_UINT("widget_notification_color",     &settings->uints.widget_notification_color, true, DEFAULT_WIDGET_NOTIFICATION_COLOR, false);

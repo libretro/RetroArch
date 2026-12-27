@@ -316,13 +316,42 @@ static void gfx_widget_screenshot_frame(void* data, void *user_data)
    gfx_display_t            *p_disp     = (gfx_display_t*)video_info->disp_userdata;
    gfx_widget_screenshot_state_t *state = &p_w_screenshot_st;
    gfx_widget_font_data_t* font_regular = &p_dispwidget->gfx_widget_fonts.regular;
-   int padding                          = (VIDEO_SCALE_H(state->dims)
-         - (font_regular->line_height * 2.0f)) / 2.0f;
+   bool preview = video_info->widget_shot_placing;
 
-   /* Screenshot */
-   if (state->current)
+   if (preview || state->current)
    {
       const struct screenshot_cmd *cmd = state->current;
+      bool slot = !preview && cmd->state_slot;
+      int height = VIDEO_SCALE_H(video_info->dims);
+      int width = VIDEO_SCALE_W(video_info->dims);
+      int box_h = preview ? (int)(font_regular->line_height * 4) : VIDEO_SCALE_H(state->dims);
+      int padding = (box_h - font_regular->line_height * 2.0f) / 2.0f;
+      unsigned box = preview ? VIDEO_SCALE_PACK(width, box_h) : state->dims;
+      unsigned thumb = state->thumbnail_dims;
+      unsigned limit = state->shotname_length;
+      uint32_t name_color = slot ? TEXT_COLOR_INFO : (video_info->widget_shot_name_color << 8) | 255;
+      float top = preview ? 0.0f : state->y;
+      if (preview)
+      {
+         int thumb_w = MIN(width / 3, box_h * 4 / 3);
+         int available = width - thumb_w - 2 * padding;
+         if (box_h <= 0 || box_h > height || !thumb_w)
+            return;
+         thumb = VIDEO_SCALE_PACK(thumb_w, box_h);
+         limit = available > 0 && font_regular->glyph_width
+               ? available / font_regular->glyph_width : 0;
+      }
+      /* The existing slide runs from zero to -box_h. Mirror it at the
+       * bottom or extend its travel to clear the screen from center. */
+      if (!slot && video_info->widget_shot_position == 3)
+         top = height - box_h - top;
+      else if (!slot && video_info->widget_shot_position == 2 && box_h > 0)
+      {
+         int center = (height - box_h) / 2;
+         top += center * (1.0f + top / box_h);
+      }
+      else if (preview)
+         top = MIN(height - box_h, MAX(18, height / 12));
 
       gfx_display_set_alpha(p_dispwidget->backdrop_orig, DEFAULT_BACKDROP);
 
@@ -330,8 +359,8 @@ static void gfx_widget_screenshot_frame(void* data, void *user_data)
             p_disp,
             userdata,
             video_info->dims,
-            0, state->y,
-            state->dims,
+            0, top,
+            box,
             video_info->dims,
             p_dispwidget->backdrop_orig,
             NULL
@@ -339,18 +368,19 @@ static void gfx_widget_screenshot_frame(void* data, void *user_data)
 
       gfx_display_set_alpha(pure_white, 0.5f);
 
-      state->video_height = VIDEO_SCALE_H(video_info->dims);
+      if (!preview)
+         state->video_height = height;
 
-      if (GFX_SURFACE_HANDLE(state->texture))
+      if (!preview && GFX_SURFACE_HANDLE(state->texture))
       {
          gfx_widgets_draw_icon(
                userdata,
                p_disp,
                video_info->dims,
-               state->thumbnail_dims,
+               thumb,
                GFX_SURFACE_HANDLE(state->texture),
                0,
-               state->y,
+               top,
                0.0f, /* rad */
                1.0f, /* cos(rad)   = cos(0)  = 1.0f */
                0.0f, /* sine(rad)  = sine(0) = 0.0f */
@@ -372,38 +402,59 @@ static void gfx_widget_screenshot_frame(void* data, void *user_data)
                userdata,
                video_info->dims,
                0,
-               state->y,
-               state->thumbnail_dims,
+               top,
+               thumb,
                video_info->dims,
                background_color,
                NULL);
+         if (preview && VIDEO_SCALE_W(thumb) > 8 && box_h > 8)
+         {
+            /* Procedural placeholder, with no capture or texture upload. */
+            gfx_display_draw_quad(p_disp, userdata, video_info->dims,
+                  4, top + 4, VIDEO_SCALE_PACK(VIDEO_SCALE_W(thumb) - 8, box_h - 8),
+                  video_info->dims, pure_white, NULL);
+            gfx_display_draw_quad(p_disp, userdata, video_info->dims,
+                  VIDEO_SCALE_W(thumb) / 3, top + box_h / 3,
+                  VIDEO_SCALE_PACK(VIDEO_SCALE_W(thumb) / 3, box_h / 3),
+                  video_info->dims, background_color, NULL);
+         }
       }
 
       gfx_widgets_draw_text(font_regular,
-            (state->current->state_slot)
+            slot
                   ? msg_hash_to_str(MSG_STATE_SLOT)
                   : msg_hash_to_str(MSG_SCREENSHOT_SAVED),
-            VIDEO_SCALE_W(state->thumbnail_dims) + padding,
-            padding + font_regular->line_ascender + state->y,
+            VIDEO_SCALE_W(thumb) + padding,
+            padding + font_regular->line_ascender + top,
             video_info->dims,
-            TEXT_COLOR_FAINT,
+            slot ? TEXT_COLOR_FAINT : (video_info->widget_shot_title_color << 8) | 255,
             TEXT_ALIGN_LEFT,
             true);
 
-      if (state->shotname_length)
+      if (limit)
       {
-         float x = VIDEO_SCALE_W(state->thumbnail_dims) + padding;
-         float y = VIDEO_SCALE_H(state->dims) - padding
-               - font_regular->line_descender + state->y;
-         if (cmd->length <= state->shotname_length)
+         float x = VIDEO_SCALE_W(thumb) + padding;
+         float y = box_h - padding
+               - font_regular->line_descender + top;
+         if (preview)
+         {
+            static const char sample[] = "RetroArch.png";
+            static const char compact[] = "1.png";
+            const char *name = limit >= sizeof(sample) - 1 ? sample
+                  : limit >= sizeof(compact) - 1 ? compact : "1";
+            gfx_widgets_draw_text_len(font_regular, name,
+                  name == sample ? sizeof(sample) - 1 : name == compact ? sizeof(compact) - 1 : 1,
+                  x, y, video_info->dims, name_color, TEXT_ALIGN_LEFT, true);
+         }
+         else if (cmd->length <= limit)
             gfx_widgets_draw_text_len(font_regular, cmd->shotname, cmd->length,
-                  x, y, video_info->dims, TEXT_COLOR_INFO, TEXT_ALIGN_LEFT, true);
+                  x, y, video_info->dims, name_color, TEXT_ALIGN_LEFT, true);
          else
          {
             char shotname[256];
             gfx_animation_ctx_ticker_t ticker;
             ticker.idx        = anim_widgets_get_ptr()->ticker_idx;
-            ticker.len        = state->shotname_length;
+            ticker.len        = limit;
             ticker.s          = shotname;
             ticker.s_len      = sizeof(shotname);
             ticker.selected   = true;
@@ -411,13 +462,13 @@ static void gfx_widget_screenshot_frame(void* data, void *user_data)
             ticker.spacer     = NULL;
             gfx_animation_ticker_widget(&ticker);
             gfx_widgets_draw_text(font_regular, shotname, x, y, video_info->dims,
-                  TEXT_COLOR_INFO, TEXT_ALIGN_LEFT, true);
+                  name_color, TEXT_ALIGN_LEFT, true);
          }
       }
    }
 
    /* Flash effect */
-   if (state->alpha > 0.0f)
+   if (!preview && state->alpha > 0.0f)
    {
       gfx_display_set_alpha(pure_white, state->alpha);
       gfx_display_draw_quad(

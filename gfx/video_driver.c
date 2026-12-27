@@ -11853,6 +11853,11 @@ static void video_driver_build_info_base(video_frame_info_t *video_info)
 #ifdef HAVE_GFX_WIDGETS
    video_info->widget_volume_preview = false;
    video_info->widget_volume_placing = false;
+   video_info->widget_shot_placing = false;
+   video_info->widget_shot_position = settings->uints.widget_shot_position <= 3
+         ? (uint8_t)settings->uints.widget_shot_position : 1;
+   video_info->widget_shot_title_color = settings->uints.widget_shot_title_color & 0xffffff;
+   video_info->widget_shot_name_color = settings->uints.widget_shot_name_color & 0xffffff;
    video_info->widget_load_placing = false;
    video_info->widget_notification_placing = false;
    video_info->widget_core_message_placing = false;
