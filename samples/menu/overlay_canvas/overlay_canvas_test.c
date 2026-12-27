@@ -1049,6 +1049,14 @@ static void check_context_menu(unsigned dims)
       picked_shape = NULL;
       point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
       assert(overlay_canvas.context.gallery && cols * p.count == CANVAS_SHAPE_COUNT);
+      assert(overlay_canvas_shape_resolution(VIDEO_SCALE_PACK(3840, 2160),
+               &overlay_canvas.context) == 264);
+      for (j = 0; j < CANVAS_SHAPE_COUNT; j++)
+      {
+         const struct canvas_preview *tile = overlay_canvas.bank->tiles[j];
+         assert(tile && tile->width == overlay_canvas_shape_resolution(dims, &overlay_canvas.context));
+         assert(tile->height == (!strcmp(canvas_shapes[j], "capsule") ? tile->width / 2 : tile->width));
+      }
       assert(overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
       point(&menu, dims, 0, 0, false, MENU_ACTION_RIGHT);
       point(&menu, dims, 0, 0, false, MENU_ACTION_OK);

@@ -1513,6 +1513,21 @@ static unsigned overlay_canvas_gallery_layout(unsigned dims, struct canvas_panel
    return cols;
 }
 
+static int overlay_canvas_tile_side(const struct canvas_panel *p)
+{
+   return MAX(1, p->row * 2 / 3);
+}
+
+/* Rasterize once at display size. Bound the bank's twelve retained
+ * textures on very large displays and keep small previews legible. */
+static unsigned overlay_canvas_shape_resolution(unsigned dims,
+      const struct canvas_context *ctx)
+{
+   struct canvas_panel panel;
+   overlay_canvas_gallery_layout(dims, &panel, ctx);
+   return MIN(384, MAX(96, overlay_canvas_tile_side(&panel)));
+}
+
 /* Keep the exact RGBA draft when switching views. Remember hue on
  * grey and saturation on black so either slider can be set first. */
 static void overlay_canvas_color_sync(struct canvas_context *c)
@@ -2352,7 +2367,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       if (ctx->tool_count || choice == MSG_OVERLAY_EDIT_SHAPE ||
             choice == MSG_OVERLAY_EDIT_TOOLS || choice == MSG_OVERLAY_EDIT_ARRANGE)
       {
-         overlay_canvas_tool_action(menu_st, choice, action);
+         overlay_canvas_tool_action(menu_st, dims, choice, action);
          return;
       }
       x = ctx->x;
@@ -2475,7 +2490,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
             {
                memset(ctx, 0, sizeof(*ctx));
                ctx->target = true;
-               overlay_canvas_tool_action(menu_st, MSG_OVERLAY_EDIT_SHAPE, MENU_ACTION_OK);
+               overlay_canvas_tool_action(menu_st, dims, MSG_OVERLAY_EDIT_SHAPE, MENU_ACTION_OK);
             }
          }
          else
@@ -2721,9 +2736,9 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       ctx->multi = multi;
       ctx->style = false;
       if (copy)
-         overlay_canvas_tool_action(menu_st, MSG_OVERLAY_EDIT_COPY_STYLE, MENU_ACTION_OK);
+         overlay_canvas_tool_action(menu_st, dims, MSG_OVERLAY_EDIT_COPY_STYLE, MENU_ACTION_OK);
       if ((clip & CANVAS_PASTE_STYLE) && *overlay_canvas.copied_style.kind)
-         overlay_canvas_tool_action(menu_st, MSG_OVERLAY_EDIT_PASTE_STYLE, MENU_ACTION_OK);
+         overlay_canvas_tool_action(menu_st, dims, MSG_OVERLAY_EDIT_PASTE_STYLE, MENU_ACTION_OK);
       return;
    }
    if ((clip & CANVAS_COPY) && !overlay_canvas.bank->empty_box)
@@ -2853,7 +2868,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
             ctx->target = true;
             ctx->at_pointer = !touch;
             ctx->anchor = pos;
-            overlay_canvas_tool_action(menu_st, MSG_OVERLAY_EDIT_TOOLS, MENU_ACTION_OK);
+            overlay_canvas_tool_action(menu_st, dims, MSG_OVERLAY_EDIT_TOOLS, MENU_ACTION_OK);
             return;
          }
          overlay_canvas.tap_time = now;
@@ -3289,7 +3304,7 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
       struct canvas_panel p;
       unsigned cols = overlay_canvas_gallery_layout(dims, &p, &frame->context);
       unsigned count = overlay_canvas_gallery_count(&frame->context);
-      int side = MAX(1, p.row * 2 / 3);
+      int side = overlay_canvas_tile_side(&p);
       if (frame->context.custom)
       {
          overlay_canvas_color_draw(ctx, dims, rect, label, &frame->context);

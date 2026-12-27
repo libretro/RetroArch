@@ -298,7 +298,7 @@ static void overlay_canvas_style_feedback(enum msg_hash_enums id)
          MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
 }
 
-static void overlay_canvas_tool_action(struct menu_state *menu_st,
+static void overlay_canvas_tool_action(struct menu_state *menu_st, unsigned dims,
       enum msg_hash_enums choice, enum menu_action action)
 {
    struct canvas_context *ctx = &overlay_canvas.context;
@@ -587,12 +587,13 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
    {
       char buf[48];
       const char *current = overlay_editor_value(index, OVERLAY_EDIT_SHAPE, buf, sizeof(buf));
-      unsigned j;
+      unsigned j, side;
       float w, h;
       overlay_editor_bounds(index, true, &ctx->x, &ctx->y, &w, &h);
       ctx->finishes = ctx->gradients = ctx->colors = false;
       ctx->open = ctx->gallery = true;
       ctx->tile = 0;
+      side = overlay_canvas_shape_resolution(dims, ctx);
       for (j = 0; j < CANVAS_SHAPE_COUNT; j++)
       {
          if (!strcmp(current, canvas_shapes[j]))
@@ -601,8 +602,8 @@ static void overlay_canvas_tool_action(struct menu_state *menu_st,
          {
             char ref[64];
             snprintf(ref, sizeof(ref), "@shape/%s", canvas_shapes[j]);
-            bank->tiles[j] = overlay_canvas_make_preview(ref, 96,
-                  !strcmp(canvas_shapes[j], "capsule") ? 48 : 96,
+            bank->tiles[j] = overlay_canvas_make_preview(ref, side,
+                  !strcmp(canvas_shapes[j], "capsule") ? side / 2 : side,
                   menu_st->driver_ctx->set_texture != NULL);
          }
       }
