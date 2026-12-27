@@ -1355,7 +1355,7 @@ jobs:
           timeout 60 ./vulkan_output_test
           echo "[pass] vulkan_output_test"
 
-      - name: Build and run vulkan_chain_alloc_test (ASan + UBSan)
+      - name: Build and run vulkan_chain_alloc_test (ASan + UBSan, TSan)
         shell: bash
         working-directory: samples/gfx/vulkan_chain_alloc
         run: |
@@ -1368,10 +1368,13 @@ jobs:
           # frame's final pass reads what that pass read, and a chain
           # made to replay keeps one history image more. An offscreen
           # pass draws into an earlier pass's image once nothing reads
-          # that image again this frame, and gives its own back.
+          # that image again this frame, and gives its own back. The
+          # passes' pipelines are built side by side, so TSan runs too.
           make clean SANITIZER=address,undefined && make -j$(nproc) all SANITIZER=address,undefined
           ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
              timeout 60 ./vulkan_chain_alloc_test
+          make clean SANITIZER=thread && make -j$(nproc) all SANITIZER=thread
+          TSAN_OPTIONS=halt_on_error=1 timeout 60 ./vulkan_chain_alloc_test
           make clean
           echo "[pass] vulkan_chain_alloc_test"
 

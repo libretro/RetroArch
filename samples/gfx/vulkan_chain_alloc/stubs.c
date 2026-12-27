@@ -58,3 +58,6 @@ void vulkan_debug_mark_memory(void) { }
 int  vulkan_is_hdr10_format(int f) { (void)f; return 0; }
 
 int slang_compile_planar(void) { return 0; }
+
+/* features/features_cpu.h: threads enough for builds to overlap */
+unsigned cpu_features_get_core_amount(void) { return 4; }

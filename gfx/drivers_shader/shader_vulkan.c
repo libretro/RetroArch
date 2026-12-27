@@ -28,6 +28,11 @@
 #include <streams/image_texture_file.h>
 #include <string/stdstring.h>
 #include <retro_miscellaneous.h>
+#ifdef HAVE_THREADS
+#include <retro_atomic.h>
+#include <features/features_cpu.h>
+#include <rthreads/rthreads.h>
+#endif
 
 #include "slang_process.h"
 #include "slang_rect.h"
@@ -981,7 +986,6 @@ static void slang_pass_set_shader(struct slang_pass *pass,
       VkShaderStageFlags stage, const uint32_t *spirv, size_t spirv_words);
 static void slang_pass_set_blob(struct slang_pass *pass,
       VkShaderStageFlags stage, struct slang_blob *blob);
-static bool slang_pass_build(struct slang_pass *pass);
 static bool slang_pass_build_layout(struct slang_pass *pass);
 static bool slang_pass_init_pipeline(struct slang_pass *pass);
 static bool slang_pass_init_feedback(struct slang_pass *pass);
@@ -2655,12 +2659,12 @@ static bool slang_chain_init_feedback(struct vulkan_filter_chain *chain)
       }
       else if (chain->passes[i]->fb_feedback)
       {
-         /* slang_pass_build() no longer deletes fb_feedback, so a pass
+         /* slang_pass_build_layout() keeps fb_feedback, so a pass
           * that stops needing feedback would hold on to a buffer that
           * slang_pass_end_frame() keeps swapping with the live
           * framebuffer, while only the latter is ever resized or
           * re-formatted. Drop it here so the invariant
-          * slang_pass_build() used to guarantee still holds. */
+          * a pass's build once guaranteed still holds. */
          slang_framebuffer_delete(&chain->passes[i]->fb_feedback);
       }
    }
@@ -2891,6 +2895,72 @@ static bool slang_chain_init_ubo(struct vulkan_filter_chain *chain)
    return true;
 }
 
+/* Threads that build a chain's pipelines, the caller's own included.
+ * One on Android, as for the deferred load: untested on its drivers. */
+#if defined(HAVE_THREADS) && !defined(ANDROID)
+#define SLANG_BUILD_THREADS 8
+#endif
+
+#ifdef SLANG_BUILD_THREADS
+struct slang_chain_build
+{
+   struct vulkan_filter_chain *chain;
+   retro_atomic_int_t next;   /* the next pass to take */
+   retro_atomic_int_t failed;
+};
+
+static void slang_chain_build_run(void *data)
+{
+   struct slang_chain_build *b = (struct slang_chain_build*)data;
+   while (!retro_atomic_load_acquire_int(&b->failed))
+   {
+      unsigned i = (unsigned)retro_atomic_fetch_add_int(&b->next, 1);
+      if (i >= b->chain->pass_count)
+         break;
+      if (!slang_pass_init_pipeline(b->chain->passes[i]))
+         retro_atomic_store_release_int(&b->failed, 1);
+   }
+}
+#endif
+
+/* Builds the pipelines of all passes, whose preparation is done. A driver
+ * that has not seen a preset yet compiles each of its shaders here, up to
+ * seconds of work for a large preset, so the passes go side by side. */
+static bool slang_chain_build_pipelines(struct vulkan_filter_chain *chain)
+{
+   unsigned i;
+#ifdef SLANG_BUILD_THREADS
+   struct slang_chain_build b;
+   sthread_t *threads[SLANG_BUILD_THREADS - 1];
+   unsigned started = 0;
+   unsigned wanted  = chain->pass_count > 1
+      ? cpu_features_get_core_amount() : 1;
+
+   if (wanted > chain->pass_count)
+      wanted = chain->pass_count;
+   if (wanted > SLANG_BUILD_THREADS)
+      wanted = SLANG_BUILD_THREADS;
+
+   b.chain = chain;
+   retro_atomic_int_init(&b.next, 0);
+   retro_atomic_int_init(&b.failed, 0);
+
+   /* A thread that does not start leaves its passes to the others */
+   while (started + 1 < wanted
+         && (threads[started] = sthread_create(slang_chain_build_run, &b)))
+      started++;
+   slang_chain_build_run(&b);
+   for (i = 0; i < started; i++)
+      sthread_join(threads[i]);
+   return !retro_atomic_load_acquire_int(&b.failed);
+#else
+   for (i = 0; i < chain->pass_count; i++)
+      if (!slang_pass_init_pipeline(chain->passes[i]))
+         return false;
+   return true;
+#endif
+}
+
 static bool slang_chain_init(struct vulkan_filter_chain *chain)
 {
    unsigned i;
@@ -2910,9 +2980,11 @@ static bool slang_chain_init(struct vulkan_filter_chain *chain)
       source_dims = slang_pass_set_pass_info(chain->passes[i],
             chain->max_input_size_dims, source_dims,
             chain->swapchain_info, chain->pass_info[i]);
-      if (!slang_pass_build(chain->passes[i]))
+      if (!slang_pass_build_layout(chain->passes[i]))
          return false;
    }
+   if (!slang_chain_build_pipelines(chain))
+      return false;
 
    /* require_clear is deliberately not cleared here. A rebuild can land
     * before the first frame has consumed a pending clear (loading a
@@ -4416,11 +4488,6 @@ static bool slang_pass_colour_in_place(struct slang_pass *pass)
    (void)pass;
    return false;
 #endif
-}
-
-static bool slang_pass_build(struct slang_pass *pass)
-{
-   return slang_pass_build_layout(pass) && slang_pass_init_pipeline(pass);
 }
 
 /* A fragment stage that can leave a pixel unwritten: OpKill,
