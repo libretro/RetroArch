@@ -9,6 +9,7 @@ typedef unsigned UINT;
 typedef int BOOL;
 typedef struct { int id; } GUID;
 #define STDMETHODCALLTYPE
+#define RETRO_GUID_REF(id) (&(id))
 #define FAILED(value) ((value) < 0)
 #define SUCCEEDED(value) ((value) >= 0)
 #define DROP(p) do { if (p) { (p)->lpVtbl->Release(p); (p) = NULL; } } while (0)

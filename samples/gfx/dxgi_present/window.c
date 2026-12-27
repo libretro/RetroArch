@@ -16,6 +16,7 @@ typedef const GUID *REFIID;
 #define WINAPI
 #define STDMETHODCALLTYPE
 #define MONITOR_DEFAULTTONEAREST 2
+#define RETRO_GUID_REF(id) (&(id))
 #define FAILED(value) ((value) < 0)
 #define SUCCEEDED(value) ((value) >= 0)
 #define DROP(p) do { if (p) { (p)->lpVtbl->Release(p); (p) = NULL; } } while (0)
