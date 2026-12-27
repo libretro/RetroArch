@@ -1,11 +1,11 @@
 /* Built-in shader blobs borrow executable data for the process lifetime. */
-#ifdef HAVE_CONFIG_H
 #ifndef CINTERFACE
 #define CINTERFACE
 #endif
-#include <compat/win32_guid.h>
+#ifdef HAVE_CONFIG_H
 #include "../../config.h"
 #endif
+#include <compat/win32_guid.h>
 #include "d3d_builtin.h"
 #include <stdint.h>
 #include <stdlib.h>

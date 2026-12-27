@@ -16,9 +16,9 @@
 #define CINTERFACE
 
 #ifdef HAVE_CONFIG_H
-#include <compat/win32_guid.h>
 #include "config.h"
 #endif
+#include <compat/win32_guid.h>
 
 /* For Xbox we will just link statically
  * to Direct3D libraries instead. */
