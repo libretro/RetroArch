@@ -3605,7 +3605,7 @@ static void measure_item(retro_task_t *task, retro_time_t took)
    if (task->handler != task_pl_thumbnail_match_handler || !m)
       return;
    count_leftovers(task, took);
-   index_moves = sort_delta(m->index && m->index->scratch ? m->index : NULL,
+   index_moves = sort_delta(m->index && m->index->sorting ? m->index : NULL,
          m->index ? &m->index->work.sort : NULL,
          &last_index, &last_index_moved);
    /* The want and hit sorts share m->sort */
@@ -3619,7 +3619,7 @@ static void measure_item(retro_task_t *task, retro_time_t took)
             &last_results, &last_results_moved);
    /* An ordered directory can finish both index sorts in the
     * comparison-only pass. Count its steps without charging moves. */
-   if (index_moves || (m->index && m->index->scratch
+   if (index_moves || (m->index && m->index->sorting
             && !m->index->work.sort.width && m->index->work.sort.i))
       index_items++;
    if (t1_moves)
@@ -4148,7 +4148,7 @@ static gfx_thumbnail_match_index_t *near_full_index(unsigned spare)
 {
    gfx_thumbnail_match_index_t *idx = gfx_thumbnail_match_index_new();
    unsigned i;
-   for (i = 0; idx && (i < 2 || i + spare < idx->cap); i++)
+   for (i = 0; idx && (i < 33 || i + spare < idx->cap); i++)
    {
       char name[32];
       snprintf(name, sizeof(name), i == 1 ? "The Full0%u.png" : "Full%u.png", i);
@@ -4202,12 +4202,47 @@ static void lane_lazy_index(void)
    oom_size = (limit + 1) * sizeof(struct gtm_rec);
    if (idx && idx->pool)
       idx->pool->used = GTM_POOL_BLOCK - oom_size + 1;
-   CHECK(idx && !gfx_thumbnail_match_index_finalize_step(idx)
+   CHECK(idx && gfx_thumbnail_match_index_finalize_step(idx)
+         && idx->sorting && !idx->scratch && !oom_hits
+         && !gfx_thumbnail_match_index_add(idx, "Late.png")
+         && !gfx_thumbnail_match_index_finalize_step(idx)
          && oom_hits == 1 && idx->finalized && !idx->count
          && !idx->parse && !idx->scratch,
          "failed sort allocation just beyond parser capacity");
    oom_size = 0;
    gfx_thumbnail_match_index_free(idx);
+
+   /* A sorted directory needs no record merge. A final article can
+    * still move a name to the front of the loose order. */
+   {
+      unsigned pass;
+      for (pass = 0; pass < 2; pass++)
+      {
+         idx = gfx_thumbnail_match_index_new();
+         for (i = 0; idx && i < 300; i++)
+         {
+            char name[32];
+            snprintf(name, sizeof(name), "Game%04u.png", i);
+            CHECK(gfx_thumbnail_match_index_add(idx, name), "ordered name %u", i);
+         }
+         if (pass)
+            CHECK(idx && gfx_thumbnail_match_index_add(idx, "The Alpha.png"),
+                  "add final article");
+         if (idx && idx->pool)
+            idx->pool->used = GTM_POOL_BLOCK;
+         oom_hits = counted_allocations = 0;
+         oom_size = (300 + pass) * sizeof(struct gtm_rec);
+         counted_size = (300 + pass) * sizeof(const struct gtm_rec*);
+         gfx_thumbnail_match_index_finalize(idx);
+         CHECK(idx && idx->finalized && idx->count == 300 + pass
+               && !oom_hits && counted_allocations == pass
+               && (!pass || (idx->by_loose
+                     && !strcmp(idx->by_loose[0]->name, "The Alpha.png"))),
+               "only the loose merge needs pointer storage");
+         oom_size = counted_size = 0;
+         gfx_thumbnail_match_index_free(idx);
+      }
+   }
 
    idx = near_full_index(1);
    i = idx ? (unsigned)idx->count : 0;

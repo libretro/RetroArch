@@ -434,6 +434,10 @@ enum gtm_tier
    GTM_T3B
 };
 
+#if defined(UINTPTR_MAX) && UINTPTR_MAX > 0xffffffffU
+#define GTM_CACHE_STEM_HASH
+#endif
+
 struct gtm_rec
 {
    const char *name;
@@ -450,6 +454,10 @@ struct gtm_rec
    uint8_t ext_types; /* extension rank, low nibble; type mask, high */
    uint8_t flags;
    uint8_t ntags;
+#ifdef GTM_CACHE_STEM_HASH
+   /* Uses the four bytes of tail padding on 64-bit targets. */
+   uint32_t stem_hash;
+#endif
 };
 
 #define GTM_LOOSE(r) ((r)->key + (r)->loose_offset)
@@ -536,6 +544,7 @@ struct gfx_thumbnail_match_index
    } order;
    unsigned types; /* the types any record has */
    bool finalized;
+   bool sorting; /* The ordered scan may not need scratch. */
    bool owns_loose;
    bool distinct_loose; /* At least one title differs after loose folding. */
    bool borrowed_scratch;
@@ -1431,18 +1440,22 @@ static uint32_t *gtm_empty_slot(const gfx_thumbnail_match_index_t *idx,
 
 /* Look up before growing: a duplicate at half load needs no new slot. */
 static uint32_t *gtm_name_slot(gfx_thumbnail_match_index_t *idx,
-      const char *s, size_t len, size_t stem_len, uint32_t *same_stem)
+      const char *s, size_t len, size_t stem_len, uint32_t hash,
+      uint32_t *same_stem)
 {
    size_t i;
    size_t cap = idx->names_cap ? idx->names_cap : GTM_COUNT(idx->order.first_names);
    uint32_t *old = idx->names;
    uint32_t *slots = old ? old : idx->order.first_names;
-   uint32_t hash = gtm_hash(s, stem_len);
    i = hash & (cap - 1);
    while (slots[i])
    {
       const struct gtm_rec *r = &idx->recs[slots[i] - 1];
-      if (r->stem_len == stem_len && !memcmp(r->name, s, stem_len))
+      if (r->stem_len == stem_len
+#ifdef GTM_CACHE_STEM_HASH
+            && r->stem_hash == hash
+#endif
+            && !memcmp(r->name, s, stem_len))
       {
          if (gtm_name_length(r) == len
                && !memcmp(r->name + stem_len, s + stem_len, len - stem_len))
@@ -1456,7 +1469,7 @@ static uint32_t *gtm_name_slot(gfx_thumbnail_match_index_t *idx,
       return &slots[i];
    if (cap > (size_t)-1 / 2)
       return NULL;
-   cap = old ? cap * 2 : 512;
+   cap = !old ? 64 : cap < 512 ? 512 : cap * 2;
    if (!(slots = (uint32_t*)calloc(cap, sizeof(*slots))))
       return NULL;
    idx->names = slots;
@@ -1464,8 +1477,12 @@ static uint32_t *gtm_name_slot(gfx_thumbnail_match_index_t *idx,
    for (i = 0; i < idx->count; i++)
    {
       const struct gtm_rec *r = &idx->recs[i];
-      *gtm_empty_slot(idx, gtm_hash(r->name, r->stem_len)) =
-            (uint32_t)(i + 1);
+#ifdef GTM_CACHE_STEM_HASH
+      uint32_t h = r->stem_hash;
+#else
+      uint32_t h = gtm_hash(r->name, r->stem_len);
+#endif
+      *gtm_empty_slot(idx, h) = (uint32_t)(i + 1);
    }
    free(old);
    return gtm_empty_slot(idx, hash);
@@ -1491,6 +1508,7 @@ bool gfx_thumbnail_match_index_add_types(gfx_thumbnail_match_index_t *idx,
    struct gtm_parse *p;
    struct gtm_rec *r;
    uint32_t *slot;
+   uint32_t hash;
    uint32_t same_stem = 0;
    size_t len;
    size_t stem_len = 0;
@@ -1499,7 +1517,7 @@ bool gfx_thumbnail_match_index_add_types(gfx_thumbnail_match_index_t *idx,
    if (!idx || !name || !types)
       return false;
    p = idx->parse;
-   if (!p && (idx->finalized || idx->scratch))
+   if (!p && (idx->finalized || idx->sorting))
       return false;
    len = strlen(name);
    ext = gtm_ext(name, len, &stem_len);
@@ -1511,7 +1529,8 @@ bool gfx_thumbnail_match_index_add_types(gfx_thumbnail_match_index_t *idx,
          return false;
       idx->parse = p;
    }
-   if (!(slot = gtm_name_slot(idx, name, len, stem_len, &same_stem)))
+   hash = gtm_hash(name, stem_len);
+   if (!(slot = gtm_name_slot(idx, name, len, stem_len, hash, &same_stem)))
       return false;
    /* Listed in another folder already: one record for both */
    if (*slot)
@@ -1523,7 +1542,8 @@ bool gfx_thumbnail_match_index_add_types(gfx_thumbnail_match_index_t *idx,
    }
    if (idx->count == idx->cap)
    {
-      size_t cap           = idx->cap == 1 ? 256 : idx->cap * 2;
+      size_t cap           = idx->cap == 1 ? 32
+            : idx->cap < 256 ? 256 : idx->cap * 2;
       struct gtm_rec *recs = (struct gtm_rec*)realloc(idx->cap == 1 ? NULL : idx->recs,
             cap * sizeof(*recs));
       if (!recs)
@@ -1553,6 +1573,9 @@ bool gfx_thumbnail_match_index_add_types(gfx_thumbnail_match_index_t *idx,
    if (r->loose_offset || r->ltlen != r->tlen)
       idx->distinct_loose = true;
 publish:
+#ifdef GTM_CACHE_STEM_HASH
+   r->stem_hash = hash;
+#endif
    *slot        = (uint32_t)(++idx->count);
    idx->types  |= types;
    return true;
@@ -1667,9 +1690,7 @@ bool gfx_thumbnail_match_index_finalize_step(gfx_thumbnail_match_index_t *idx)
 {
    if (!idx || idx->finalized)
       return false;
-   /* Sort scratch persists across steps. An empty index may never
-    * have allocated a parser. */
-   if (!idx->scratch)
+   if (!idx->sorting)
    {
       /* Both merge passes can reuse the parser's allocation when
        * the larger record array fits. Transfer ownership to scratch. */
@@ -1736,8 +1757,6 @@ bool gfx_thumbnail_match_index_finalize_step(gfx_thumbnail_match_index_t *idx)
                idx->scratch = (char*)(idx->pool + 1) + pool_end - bytes;
                idx->borrowed_scratch = true;
             }
-            else if (!(idx->scratch = malloc(bytes)))
-               idx->count = 0;
          }
       }
       if (!idx->count)
@@ -1748,8 +1767,25 @@ bool gfx_thumbnail_match_index_finalize_step(gfx_thumbnail_match_index_t *idx)
          idx->finalized = true;
          return false;
       }
+      idx->sorting = true;
       gfx_thumbnail_match_sort_begin(&idx->work.sort, idx->recs, idx->scratch,
             idx->count, sizeof(*idx->recs), gtm_cmp_title);
+   }
+   /* Without reusable space the ordered scan yields at its first
+    * inversion. If only the loose order needs merging, allocate just
+    * the pointer-sized workspace for that pass. */
+   if (!idx->scratch && idx->work.sort.width == 1)
+   {
+      idx->scratch = malloc(idx->count * idx->work.sort.size);
+      if (!idx->scratch)
+      {
+         idx->count = 0;
+         idx->types = 0;
+         idx->sorting = false;
+         idx->finalized = true;
+         return false;
+      }
+      idx->work.sort.dst = (char*)idx->scratch;
    }
    if (gfx_thumbnail_match_sort_step(&idx->work.sort))
       return true;
@@ -1780,6 +1816,7 @@ bool gfx_thumbnail_match_index_finalize_step(gfx_thumbnail_match_index_t *idx)
    if (!idx->borrowed_scratch)
       free(idx->scratch);
    idx->scratch   = NULL;
+   idx->sorting   = false;
    idx->finalized = true;
    return false;
 }

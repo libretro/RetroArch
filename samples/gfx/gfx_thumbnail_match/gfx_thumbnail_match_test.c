@@ -1270,8 +1270,8 @@ static bool check_steps(gfx_thumbnail_match_index_t *idx, const char *what,
    }
    for (;;)
    {
-      const char *base = idx->scratch ? idx->work.sort.base : NULL;
-      size_t moved     = idx->scratch ? idx->work.sort.moved : 0;
+      const char *base = idx->sorting ? idx->work.sort.base : NULL;
+      size_t moved     = idx->sorting ? idx->work.sort.moved : 0;
       clock_t t0       = clock();
       bool more        = gfx_thumbnail_match_index_finalize_step(idx);
       clock_t t        = clock() - t0;
