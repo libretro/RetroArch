@@ -8074,6 +8074,7 @@ static void vulkan_filter_chain_info_init(vk_t *vk,
    info->frame_planar          = false;
    info->viewer_colour         = false;
    info->replay                = false;
+   info->luts_from             = NULL;
 }
 
 static bool vulkan_chain_emits_hdr10(vk_t *vk, vulkan_filter_chain_t *chain)
@@ -8831,6 +8832,9 @@ static void vulkan_views_build_chains(vk_t *vk)
 {
    unsigned i;
    struct vulkan_filter_chain_create_info info, view_info;
+   /* The LUTs a chain here shares: the main chain's, or those of the one
+    * made before it when the main chain's wait for its first frame */
+   vulkan_filter_chain_t *luts    = vk->filter_chain;
 
    vk->views.chains.preset_failed = false;
    if (!*vk->views.preset)
@@ -8844,6 +8848,7 @@ static void vulkan_views_build_chains(vk_t *vk)
    {
       if (vk->views.chains.preset[i])
          continue;
+      view_info.luts_from        = luts;
       vk->views.chains.preset[i] = vulkan_filter_chain_create_from_preset(
             &view_info, vk->views.preset, vk->video.smooth
             ? GLSLANG_FILTER_CHAIN_LINEAR
@@ -8859,6 +8864,7 @@ static void vulkan_views_build_chains(vk_t *vk)
          vulkan_views_hdr_semantics(vk,
                (vulkan_filter_chain_t*)vk->views.chains.preset[i]);
          vulkan_views_warm_compose(vk, (vulkan_filter_chain_t*)vk->views.chains.preset[i]);
+         luts = (vulkan_filter_chain_t*)vk->views.chains.preset[i];
       }
    }
 #ifdef HAVE_OPENXR
@@ -8875,6 +8881,7 @@ static void vulkan_views_build_chains(vk_t *vk)
 #ifdef HAVE_TEMPORAL_UPSCALER
       info.frame_rect = i < vk->views.chains.count && vk->ngx;
 #endif
+      info.luts_from = luts;
       *chain = vulkan_filter_chain_create_from_preset(&info,
             vk->views.preset, vk->video.smooth
             ? GLSLANG_FILTER_CHAIN_LINEAR
@@ -8883,7 +8890,10 @@ static void vulkan_views_build_chains(vk_t *vk)
          RARCH_ERR("[OpenXR] Failed to create the headset's preset: \"%s\".\n",
                vk->views.preset);
       else
+      {
          vulkan_views_warm_compose(vk, *chain);
+         luts = *chain;
+      }
    }
 #endif
 }
@@ -8944,6 +8954,7 @@ static vulkan_filter_chain_t *vulkan_media_chain(vk_t *vk, unsigned i)
    if (!*vk->views.preset)
       return NULL;
    vulkan_views_chain_info(vk, &info);
+   info.luts_from = vk->filter_chain;
 #ifdef HAVE_RSLC
    info.viewer_colour = i != 0;
 #endif
@@ -8969,6 +8980,7 @@ static vulkan_filter_chain_t *vulkan_media_planar_chain(vk_t *vk, unsigned i)
    vk->media_planar_tried[i] = true;
    if (!*vk->views.preset) return NULL;
    vulkan_views_chain_info(vk, &info);
+   info.luts_from = vk->filter_chain;
    info.frame_rect = false;
    info.frame_planar = true;
    info.original_format = VK_FORMAT_R8_UNORM;
@@ -9011,6 +9023,7 @@ static vulkan_filter_chain_t *vulkan_views_image_create(vk_t *vk, unsigned s,
    if (xr)
       vulkan_xr_chain_info(vk, &info);
 #endif
+   info.luts_from = vk->filter_chain;
    if (!(fc = vulkan_filter_chain_create_deferred_lent(&info, preset, filter,
                &passes)))
       goto error;

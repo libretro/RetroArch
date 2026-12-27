@@ -453,6 +453,8 @@ struct slang_static_texture
    char *id;
    Texture texture;
    unsigned staged_dims;  /* a staged upload's size */
+   unsigned *refs;        /* the chains that hold the image, once it is
+                             shared: NULL while it is this one's alone */
    struct texture_image read;  /* a lent chain's, read on its load's thread */
 };
 
@@ -496,6 +498,16 @@ static bool slang_static_texture_init(struct slang_static_texture *tex,
 static void slang_static_texture_free(struct slang_static_texture *tex)
 {
    slang_buffer_free(&tex->buffer);
+   if (tex->refs && --*tex->refs)
+   {
+      /* another chain's still */
+      tex->view   = VK_NULL_HANDLE;
+      tex->image  = VK_NULL_HANDLE;
+      tex->memory = VK_NULL_HANDLE;
+   }
+   else
+      free(tex->refs);
+   tex->refs = NULL;
    if (tex->view != VK_NULL_HANDLE)
       vkDestroyImageView(tex->device, tex->view, NULL);
    if (tex->image != VK_NULL_HANDLE)
@@ -1714,6 +1726,51 @@ static bool slang_chain_stage_luts(vulkan_filter_chain *chain,
    return true;
 }
 
+/* The LUTs @read marks that the chain has not loaded and the one it was
+ * given to share with has, from the same file and sampled the same: its
+ * images, held by both. One whose upload no frame has recorded yet is
+ * left: the other chain's draws would have to come first. */
+static void slang_chain_share_luts(vulkan_filter_chain *chain,
+      const uint8_t *read)
+{
+   size_t i, j;
+   struct vulkan_filter_chain *from  = chain->lut_info.luts_from;
+   const struct video_shader *shader = chain->common.shader_preset;
+   const struct video_shader *its    = from ? from->common.shader_preset : NULL;
+   if (!its || from->luts_unrecorded)
+      return;
+   for (i = 0; i < chain->common.num_luts; i++)
+   {
+      struct slang_static_texture *lut = &chain->common.luts[i];
+      if (!read[i] || lut->image != VK_NULL_HANDLE)
+         continue;
+      for (j = 0; j < from->common.num_luts && j < its->luts; j++)
+      {
+         struct slang_static_texture *have = &from->common.luts[j];
+         if (     have->image == VK_NULL_HANDLE
+               || its->lut[j].filter != shader->lut[i].filter
+               || its->lut[j].wrap   != shader->lut[i].wrap
+               || its->lut[j].mipmap != shader->lut[i].mipmap
+               || strcmp(its->lut[j].path, shader->lut[i].path))
+            continue;
+         if (!have->refs)
+         {
+            if (!(have->refs = (unsigned*)malloc(sizeof(*have->refs))))
+               return;
+            *have->refs = 1;
+         }
+         ++*have->refs;
+         lut->refs    = have->refs;
+         lut->device  = have->device;
+         lut->image   = have->image;
+         lut->view    = have->view;
+         lut->memory  = have->memory;
+         lut->texture = have->texture;
+         break;
+      }
+   }
+}
+
 /* Loads the LUTs some pass reads and that are not loaded yet; one no
  * pass reads is never decoded or uploaded. */
 static bool slang_chain_load_luts(vulkan_filter_chain *chain)
@@ -1734,14 +1791,15 @@ static bool slang_chain_load_luts(vulkan_filter_chain *chain)
    for (i = 0; i < chain->pass_count; i++)
       slang_reflection_luts_read(&chain->passes[i]->reflection, read,
             (unsigned)chain->common.num_luts);
+   slang_chain_share_luts(chain, read);
    for (i = 0; i < chain->common.num_luts; i++)
       if (read[i] && chain->common.luts[i].image == VK_NULL_HANDLE)
          any = true;
    if (!any)
       return true;
-   /* This chain is created by a viewer draw. Until it can borrow the
-    * existing chain's immutable LUTs, keep those presets on RGB rather
-    * than submitting a second upload and waiting for it here. */
+   /* This chain is created by a viewer draw. A preset with a LUT it can
+    * not share stays on RGB rather than submitting a second upload and
+    * waiting for it here. */
    if (chain->common.frame_planar)
       return false;
    if (chain->luts_read)
@@ -3378,6 +3436,7 @@ static bool slang_chain_finalize(struct vulkan_filter_chain *chain)
     * it, once the clear has actually been recorded. */
    if (!slang_chain_load_luts(chain))
       return false;
+   chain->lut_info.luts_from = NULL;
    if (!slang_chain_init_ubo(chain))
       return false;
    if (!slang_chain_init_history(chain))
@@ -6264,6 +6323,7 @@ vulkan_filter_chain_t *vulkan_filter_chain_create_from_preset(
    if (!slang_chain_init(chain))
       goto error;
    chain->common.include_cache = NULL;
+   chain->lut_info.luts_from   = NULL;
    glslang_include_cache_free(include_cache);
    include_cache = NULL;
 
@@ -6461,6 +6521,7 @@ bool vulkan_filter_chain_read_luts(vulkan_filter_chain_t *chain)
    for (i = 0; i < chain->pass_count; i++)
       slang_reflection_luts_read(&chain->passes[i]->reflection, read,
             (unsigned)chain->common.num_luts);
+   slang_chain_share_luts(chain, read);
    for (i = 0; i < chain->common.num_luts; i++)
    {
       struct slang_static_texture *lut = &chain->common.luts[i];

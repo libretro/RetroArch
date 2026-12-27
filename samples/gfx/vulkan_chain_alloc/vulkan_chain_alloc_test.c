@@ -940,6 +940,61 @@ static void VKAPI_CALL mock_copy_to_image(VkCommandBuffer c, VkBuffer b,
 
 /* A lent preset's LUT that a pass reads: no file read, submit or fence
  * wait for it in the finalize */
+/* A viewer's chain of the preset @from was made from: once a frame has
+ * recorded @from's upload (@ready) it holds the same image and neither
+ * reads, submits nor waits, a planar one included; until then it takes
+ * nothing. One that samples the LUT otherwise takes nothing either. */
+static void share_luts_with(const struct vulkan_filter_chain_create_info *info,
+      struct vulkan_filter_chain *from, struct video_shader *lent,
+      slang_texture_semantic_meta *read, bool ready)
+{
+   static struct video_shader other;
+   unsigned i;
+   for (i = 0; i < 2; i++)
+   {
+      slang_texture_semantic_array *luts;
+      struct vulkan_filter_chain_create_info beside = *info;
+      struct vulkan_filter_chain *chain;
+      unsigned reads   = lut_reads;
+      unsigned submits0 = submits;
+      int objects      = live_objects;
+      bool share       = ready && !i;
+      bool loaded;
+      beside.luts_from = from;
+      other            = *lent;
+      if (i)
+         other.lut[0].wrap = RARCH_WRAP_MIRRORED_REPEAT;
+      if (!(chain = slang_chain_new(&beside)))
+      {
+         CHECK(false, "a chain beside");
+         return;
+      }
+      chain->common.preset_lent   = true;
+      chain->common.shader_preset = &other;
+      chain->common.frame_planar  = true;
+      luts       = &chain->passes[0]->reflection.semantic_textures[
+         SLANG_TEXTURE_SEMANTIC_USER];
+      luts->data = read;
+      luts->size = 1;
+      CHECK(vulkan_filter_chain_load_luts(&beside, chain, &other), "named");
+      loaded = slang_chain_load_luts(chain);
+      CHECK(loaded == share, "a planar chain's LUTs: %d, not %d", loaded, share);
+      CHECK(lut_reads == reads && submits == submits0,
+            "a planar chain read or uploaded a LUT");
+      CHECK((chain->common.luts[0].image == from->common.luts[0].image) == share
+            && (!share || (!strcmp(chain->common.luts[0].id, "ScreenLut")
+                  && chain->common.luts[0].id != from->common.luts[0].id
+                  && chain->common.luts[0].texture.texture.view
+                     == from->common.luts[0].view)),
+            "the wrong image was shared");
+      luts->data = NULL;
+      luts->size = 0;
+      slang_chain_free(chain);
+      CHECK(live_objects == objects, "the chain beside took %d objects with it",
+            objects - live_objects);
+   }
+}
+
 static void test_lent_luts(const struct vulkan_filter_chain_create_info *info)
 {
    static struct video_shader lent;
@@ -1000,6 +1055,7 @@ static void test_lent_luts(const struct vulkan_filter_chain_create_info *info)
          "submits and %u fence waits", submits, fence_waits);
    CHECK(chain->luts_unrecorded && !lut_copies,
          "a lent preset's LUT recorded before a frame draws it");
+   share_luts_with(info, chain, &lent, &read, false);
    {
       unsigned index = chain->current_sync_index;
       slang_chain_record_luts(chain, (VkCommandBuffer)(uintptr_t)0x7000);
@@ -1015,6 +1071,7 @@ static void test_lent_luts(const struct vulkan_filter_chain_create_info *info)
       CHECK(!chain->deferred_calls[index].size,
             "freed when its own slot comes round");
    }
+   share_luts_with(info, chain, &lent, &read, true);
    luts->data = NULL;
    luts->size = 0;
    slang_chain_free(chain);

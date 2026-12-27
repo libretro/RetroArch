@@ -122,6 +122,10 @@ struct vulkan_filter_chain_create_info
 #ifdef VULKAN_HDR_SWAPCHAIN
    bool hdr_enabled;
 #endif /* VULKAN_HDR_SWAPCHAIN */ 
+   /* A chain of the same preset on this thread, or NULL: the LUTs it has
+    * on the GPU are held by both, not loaded again. Read until the new
+    * chain is finalized. */
+   struct vulkan_filter_chain *luts_from;
 };
 
 vulkan_filter_chain_t *vulkan_filter_chain_new(
