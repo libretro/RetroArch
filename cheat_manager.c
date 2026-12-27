@@ -2487,6 +2487,7 @@ void cheat_manager_apply_retro_cheats(void)
 
       if (set_value)
       {
+         core_state_changed();
 #ifdef HAVE_CHEEVOS
          cheat_applied = true;
 #endif

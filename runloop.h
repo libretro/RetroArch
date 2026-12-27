@@ -379,6 +379,9 @@ struct runloop
     * per access, and a constructor/destructor function-pointer pair
     * for what amounts to alloc/free of a data buffer. */
    retro_ctx_serialize_info_t runahead_savestate_info;
+#ifdef HAVE_REWIND
+   struct state_manager_lease runahead_lease; /* the rewind block it saves in */
+#endif
    preempt_t *preempt_data;
 #endif
 

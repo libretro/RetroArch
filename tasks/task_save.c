@@ -840,9 +840,13 @@ static void content_write_block_header(unsigned char* output, const char* header
    output[7] = ((len >> 24) & 0xFF);
 }
 
+/* @wrap: the core's state is in its place already. @context: what a rewind
+ * state was saved in, kept in the version byte's high half, which no state
+ * outside the rewind buffer has. */
 static bool content_write_serialized_state_blocks(void* buffer,
                                            rastate_size_info_t* size,
-                                           bool rewind)
+                                           bool rewind, bool wrap,
+                                           int context)
 {
    unsigned k;
    retro_ctx_serialize_info_t serial_info;
@@ -851,6 +855,8 @@ static bool content_write_serialized_state_blocks(void* buffer,
    /* 8-byte identifier "RASTATE1" where 1 is the version */
    memcpy(output, "RASTATE", 7);
    output[7] = RASTATE_VERSION;
+   if (rewind)
+      output[7] |= (unsigned char)(context << 4);
    output   += 8;
   /* Replay block---this has to come before the mem block since its
      contents may prevent the state from loading (e.g., if it's
@@ -886,7 +892,7 @@ static bool content_write_serialized_state_blocks(void* buffer,
    /* important - pass the unaligned size to the core. some fail if it isn't exactly what they're expecting. */
    serial_info.size = size->coremem_size;
    serial_info.data = (void*)output;
-   if (!core_serialize(&serial_info))
+   if (!wrap && !core_serialize(&serial_info))
       return false;
 
    CONTENT_ZERO_PADDING(output, size->coremem_size);
@@ -993,20 +999,23 @@ static bool content_write_serialized_state(void* buffer,
                                            rastate_size_info_t* size,
                                            bool rewind)
 {
+   int context      = rewind ? core_savestate_context(false) : 0;
 #ifdef HAVE_MENU
    bool ret;
 
    if (     !(menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE)
          || input_driver_libretro_input_blocked())
-      return content_write_serialized_state_blocks(buffer, size, rewind);
+      return content_write_serialized_state_blocks(buffer, size, rewind,
+            false, context);
 
    input_driver_block_libretro_input(true);
    ret              = content_write_serialized_state_blocks(buffer, size,
-         rewind);
+         rewind, false, context);
    input_driver_block_libretro_input(false);
    return ret;
 #else
-   return content_write_serialized_state_blocks(buffer, size, rewind);
+   return content_write_serialized_state_blocks(buffer, size, rewind,
+         false, context);
 #endif
 }
 
@@ -1031,6 +1040,19 @@ bool content_serialize_state_rewind(void* buffer, size_t buffer_size)
    return content_write_serialized_state(buffer, &size, true);
 }
 
+bool content_wrap_state_rewind(void *buffer, size_t buffer_size,
+      size_t core_size, int context)
+{
+   rastate_size_info_t size;
+   size_t _len = content_get_rastate_size(&size, true);
+   if (     !_len || _len > buffer_size
+         || size.coremem_size != core_size
+         || size.consoles > 1)
+      return false;
+   return content_write_serialized_state_blocks(buffer, &size, true,
+         true, context);
+}
+
 const void *content_rewind_state_core(const void *state, size_t len,
       size_t *core_size)
 {
@@ -1038,7 +1060,7 @@ const void *content_rewind_state_core(const void *state, size_t len,
     * core's block */
    const unsigned char *p = (const unsigned char*)state;
    size_t block_size;
-   if (     !p || len < 16
+   if (     !p || len < CONTENT_REWIND_CORE_OFFSET
          || memcmp(p, "RASTATE", 7)
          || memcmp(p + 8, RASTATE_MEM_BLOCK, 4))
       return NULL;
@@ -1046,10 +1068,10 @@ const void *content_rewind_state_core(const void *state, size_t len,
                          | ((uint32_t)p[14] << 16)
                          | ((uint32_t)p[13] <<  8)
                          |  (uint32_t)p[12]);
-   if (block_size > len - 16)
+   if (block_size > len - CONTENT_REWIND_CORE_OFFSET)
       return NULL;
    *core_size = block_size;
-   return p + 16;
+   return p + CONTENT_REWIND_CORE_OFFSET;
 }
 
 static void *content_get_serialized_data(size_t *serial_size)
@@ -1893,6 +1915,20 @@ bool content_deserialize_state(const void *s, size_t len)
       }
    }
    return true;
+}
+
+bool content_deserialize_state_rewind(const void *state, size_t len)
+{
+   unsigned char *input = (unsigned char*)state;
+   bool ret;
+   if (     !input || len < 8
+         || memcmp(input, "RASTATE", 7)
+         || (input[7] & 0x0f) != RASTATE_VERSION)
+      return false;
+   core_savestate_context_force(input[7] >> 4);
+   ret = content_load_rastate1(input, len);
+   core_savestate_context_force(-1);
+   return ret;
 }
 
 /**

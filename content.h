@@ -89,11 +89,23 @@ size_t content_get_serialized_size_rewind(void);
 /* Serializes the current state for rewinding. buffer must be at least content_get_serialized_size bytes */
 bool content_serialize_state_rewind(void* buffer, size_t buffer_size);
 
+/* Where the core's own block lies in a rewind state */
+#define CONTENT_REWIND_CORE_OFFSET 16
+
+/* Makes a rewind state of a buffer that holds the core's state at
+ * CONTENT_REWIND_CORE_OFFSET, @core_size bytes saved in @context: the rest
+ * is written around it. False when that is not the state's layout now. */
+bool content_wrap_state_rewind(void *buffer, size_t buffer_size,
+      size_t core_size, int context);
+
 /* The core's own block in a state content_serialize_state_rewind()
  * wrote into @state, @len bytes; its size in @core_size. NULL when
  * @state holds none. */
 const void *content_rewind_state_core(const void *state, size_t len,
       size_t *core_size);
+
+/* Loads a rewind state, in the savestate context it was saved in */
+bool content_deserialize_state_rewind(const void *state, size_t len);
 
 /* Deserializes the current state. */
 bool content_deserialize_state(const void* serialized_data, size_t serialized_size);

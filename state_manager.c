@@ -1245,6 +1245,7 @@ void state_manager_event_deinit(
    }
 
    rewind_st->state  = NULL;
+   rewind_st->live   = NULL;
    rewind_st->size   = 0;
    retro_atomic_store_release_int(&rewind_st->frame_reversed_atomic, 0);
    rewind_st->flags &= ~(
@@ -1325,6 +1326,70 @@ bool state_manager_push_deferred_lend(
    return true;
 }
 
+void *state_manager_live_acquire(
+      struct state_manager_rewind_state *rewind_st,
+      struct state_manager_lease *lease, size_t core_size, int context)
+{
+#if !STRICT_BUF_SIZE
+   struct state_manager_pool *pool;
+   bool acquired;
+#endif
+
+   rewind_st->live         = NULL;
+   rewind_st->live_context = context;
+   state_manager_lease_release(lease);
+#if !STRICT_BUF_SIZE
+   if (     !rewind_st->state
+         || rewind_st->state->blocksize < CONTENT_REWIND_CORE_OFFSET
+         || core_size > rewind_st->state->blocksize - CONTENT_REWIND_CORE_OFFSET
+         || !(pool = state_manager_reserve_leases(rewind_st, 1, core_size)))
+      return NULL;
+   acquired = state_manager_lease_acquire(pool, lease, core_size);
+   state_manager_pool_release(pool);
+   if (acquired)
+      return (uint8_t*)lease->data + CONTENT_REWIND_CORE_OFFSET;
+#endif
+   return NULL;
+}
+
+void state_manager_live_set(
+      struct state_manager_rewind_state *rewind_st,
+      struct state_manager_lease *lease, size_t core_size)
+{
+   if (!lease->pool)
+      return;
+   rewind_st->live      = lease;
+   rewind_st->live_size = core_size;
+}
+
+/* Pushes the block run-ahead saved the core's state in: the block becomes
+ * the ring's, and the ring's spare one is free for the next save. */
+static bool state_manager_push_live(
+      struct state_manager_rewind_state *rewind_st)
+{
+   void *ignored;
+   struct state_manager_pool *pool;
+   state_manager_t *state            = rewind_st->state;
+   struct state_manager_lease *lease = rewind_st->live;
+
+   rewind_st->live = NULL;
+   if (     !lease
+         || lease->pool != state->pool
+         || !state_manager_push_where(state, &ignored)
+         || !content_wrap_state_rewind(lease->data, rewind_st->size,
+               rewind_st->live_size, rewind_st->live_context))
+      return false;
+
+   pool             = lease->pool;
+   pool->holds[(state->nextblock - pool->blocks) / pool->stride]--;
+   state->nextblock = (uint8_t*)lease->data;
+   lease->pool      = NULL;
+   lease->data      = NULL;
+   state_manager_pool_release(pool);
+   state_manager_push_do(state, false);
+   return true;
+}
+
 bool state_manager_push_deferred(
       struct state_manager_rewind_state *rewind_st,
       void *core, size_t core_size)
@@ -1350,7 +1415,7 @@ int state_manager_rewind_steps(
    if (!n)
       return 0;
    /* the states stepped over are gone from the buffer either way */
-   if (!content_deserialize_state(buf, rewind_st->size))
+   if (!content_deserialize_state_rewind(buf, rewind_st->size))
       return -1;
    return (int)n;
 }
@@ -1433,7 +1498,7 @@ bool state_manager_check_rewind(
          *time                  = is_paused ? 1 : 30;
          ret                    = true;
 
-         content_deserialize_state(buf, rewind_st->size);
+         content_deserialize_state_rewind(buf, rewind_st->size);
 
 #ifdef HAVE_BSV_MOVIE
          bsv_movie_frame_rewind(input_state_get_ptr());
@@ -1454,7 +1519,7 @@ bool state_manager_check_rewind(
          else
 #endif
             if (buf)
-               content_deserialize_state(buf, rewind_st->size);
+               content_deserialize_state_rewind(buf, rewind_st->size);
 
 #ifdef HAVE_NETWORKING
          /* Tell netplay we're done */
@@ -1488,7 +1553,7 @@ bool state_manager_check_rewind(
       {
          if (rewind_st->flags & STATE_MGR_REWIND_ST_FLAG_DEFER_PUSH)
             rewind_st->flags |= STATE_MGR_REWIND_ST_FLAG_PUSH_PENDING;
-         else
+         else if (!state_manager_push_live(rewind_st))
          {
             void *state = NULL;
             if (state_manager_push_where(rewind_st->state, &state)

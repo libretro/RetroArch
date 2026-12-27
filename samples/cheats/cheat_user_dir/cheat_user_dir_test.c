@@ -41,6 +41,7 @@ bool core_get_system_info(struct retro_system_info *info)
 }
 bool core_set_cheat(retro_ctx_cheat_info_t *info) { (void)info; return true; }
 bool core_reset_cheat(void) { return true; }
+void core_state_changed(void) { }
 retro_time_t cpu_features_get_time_usec(void) { return 0; }
 uint64_t cpu_features_get(void) { return 0; }
 bool input_set_rumble_state(unsigned port, enum retro_rumble_effect e,

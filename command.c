@@ -2830,6 +2830,8 @@ bool command_write_ram(command_t *cmd, const char *arg)
       rcheevos_pause_hardcore();
    }
 
+   core_state_changed();
+
    /* Stop at the end of the region: the payload length is whatever the
     * sender put in the datagram. */
    while (avail && command_next_byte(&arg, data) > 0)
@@ -6864,6 +6866,7 @@ bool command_write_memory(command_t *cmd, const char *arg)
    if (data)
    {
       uint8_t* start = data;
+      core_state_changed();
       while (max_bytes > 0 && command_next_byte(&arg, data) > 0)
       {
          --max_bytes;

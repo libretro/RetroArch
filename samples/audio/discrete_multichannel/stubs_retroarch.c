@@ -342,7 +342,10 @@ bool content_serialize_state_rewind(void *data, size_t size)
 const void *content_rewind_state_core(const void *state, size_t len,
       size_t *core_size)
 { *core_size = len; return state; }
-bool content_deserialize_state(const void *data, size_t size)
+bool content_wrap_state_rewind(void *data, size_t size, size_t core_size,
+      int context)
+{ (void)data; (void)size; (void)core_size; (void)context; return false; }
+bool content_deserialize_state_rewind(const void *data, size_t size)
 {
    if (!data || size != sizeof(test_rewind_core_frame)) return false;
    memcpy(&test_rewind_core_frame, data, size);

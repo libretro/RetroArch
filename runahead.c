@@ -181,6 +181,16 @@ static bool serialization_save(void *data, size_t size, bool *owned)
    return ret;
 }
 
+static void runahead_lease_release(runloop_state_t *runloop_st)
+{
+#ifdef HAVE_REWIND
+   runloop_st->rewind_st.live = NULL;
+   state_manager_lease_release(&runloop_st->runahead_lease);
+#else
+   (void)runloop_st;
+#endif
+}
+
 static bool serialization_load(const void *data, size_t size)
 {
    runloop_state_t *runloop_st = runloop_state_get_ptr();
@@ -1906,6 +1916,17 @@ static void runahead_remove_input_state_hook(runloop_state_t *runloop_st)
    }
 }
 
+static void runahead_savestate_info_free(runloop_state_t *runloop_st)
+{
+   retro_ctx_serialize_info_t *info = &runloop_st->runahead_savestate_info;
+   serialization_release_buffer(info->data, info->size, &runloop_st->runahead_state_owned);
+   runahead_lease_release(runloop_st);
+   free(info->data);
+   info->data       = NULL;
+   info->data_const = NULL;
+   info->size       = 0;
+}
+
 static bool runahead_savestate_info_init(
       runloop_state_t *runloop_st,
       size_t save_state_size)
@@ -1918,11 +1939,7 @@ static bool runahead_savestate_info_init(
     * matching invariant (data NULL when nothing allocated) lets the
     * per-frame save_state/load_state path use the buffer pointer as
     * its readiness check. */
-   serialization_release_buffer(info->data, info->size, &runloop_st->runahead_state_owned);
-   free(info->data);
-   info->data       = NULL;
-   info->data_const = NULL;
-   info->size       = 0;
+   runahead_savestate_info_free(runloop_st);
 
    if (save_state_size == 0)
       return false;
@@ -1934,16 +1951,6 @@ static bool runahead_savestate_info_init(
    info->data_const = info->data;
    info->size       = save_state_size;
    return true;
-}
-
-static void runahead_savestate_info_free(runloop_state_t *runloop_st)
-{
-   retro_ctx_serialize_info_t *info = &runloop_st->runahead_savestate_info;
-   serialization_release_buffer(info->data, info->size, &runloop_st->runahead_state_owned);
-   free(info->data);
-   info->data       = NULL;
-   info->data_const = NULL;
-   info->size       = 0;
 }
 
 /* Hooks - Hooks to cleanup, and add dirty input hooks */
@@ -2050,6 +2057,45 @@ static bool runahead_create(runloop_state_t *runloop_st)
    return true;
 }
 
+/* ===== BEGIN runahead rewind lend =====
+ * With rewind on, the state is saved in a block of its buffer, and the
+ * next push takes that block: the core is asked for one state a frame,
+ * not two. info->data stays run-ahead's own, for when there is none;
+ * info->data_const is where the state is. */
+static bool runahead_serialize(runloop_state_t *runloop_st)
+{
+   retro_ctx_serialize_info_t *info = &runloop_st->runahead_savestate_info;
+   retro_ctx_serialize_info_t save;
+   save.data        = info->data;
+   save.size        = info->size;
+#ifdef HAVE_REWIND
+   {
+      void *lent    = state_manager_live_acquire(&runloop_st->rewind_st,
+            &runloop_st->runahead_lease, info->size,
+            core_savestate_context(true));
+      if (lent)
+         save.data  = lent;
+   }
+#endif
+   save.data_const  = save.data;
+   info->data_const = save.data;
+   return core_serialize_special(&save);
+}
+
+/* The core is at the state just saved, or was put back to it */
+static void runahead_lend_state(runloop_state_t *runloop_st)
+{
+#ifdef HAVE_REWIND
+   if (!serialization_interface.release)
+      state_manager_live_set(&runloop_st->rewind_st,
+            &runloop_st->runahead_lease,
+            runloop_st->runahead_savestate_info.size);
+#else
+   (void)runloop_st;
+#endif
+}
+/* ===== END runahead rewind lend ===== */
+
 static bool runahead_save_state(runloop_state_t *runloop_st)
 {
    retro_ctx_serialize_info_t *info = &runloop_st->runahead_savestate_info;
@@ -2057,7 +2103,7 @@ static bool runahead_save_state(runloop_state_t *runloop_st)
    {
       if (serialization_interface.release
             ? serialization_save(info->data, info->size, &runloop_st->runahead_state_owned)
-            : core_serialize_special(info))
+            : runahead_serialize(runloop_st))
          return true;
       runahead_err(runloop_st);
    }
@@ -2086,7 +2132,9 @@ static bool runahead_load_state(runloop_state_t *runloop_st, bool *reset)
    else
       runloop_st->flags             &= ~RUNLOOP_FLAG_INPUT_IS_DIRTY;
 
-   if (!ret)
+   if (ret)
+      runahead_lend_state(runloop_st);
+   else
       runahead_err(runloop_st);
 
    if (*reset)
@@ -2342,6 +2390,9 @@ static bool runahead_run_impl(void *data,
             return advanced;
          }
 
+         /* The main core stays where it is; the second one runs ahead */
+         runahead_lend_state(runloop_st);
+
          serialization_phase_value = RETRO_EXECUTION_PHASE_SPECULATIVE;
          if (!runahead_load_state_secondary(runloop_st, settings))
          {
@@ -2541,6 +2592,7 @@ static bool preempt_save_state(preempt_t *preempt, runloop_state_t *runloop_st)
 }
 /* ===== END preempt rewind history ===== */
 
+/* The pool grows for the history only while nobody else holds on to it */
 static const char* preempt_allocate(runloop_state_t *runloop_st,
       const uint8_t frames)
 {
@@ -2558,6 +2610,7 @@ static const char* preempt_allocate(runloop_state_t *runloop_st,
    preempt->frames     = frames;
 
 #ifdef HAVE_REWIND
+   runahead_lease_release(runloop_st);
    preempt_rewind_init(runloop_st);
    if (preempt->rewind_pool)
       return NULL;

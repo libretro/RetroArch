@@ -83,11 +83,24 @@ const void *content_rewind_state_core(const void *state, size_t len,
    return (const uint8_t*)state + rewind_core_offset;
 }
 static bool     core_refuses_state;
-bool content_deserialize_state(const void *data, size_t size)
+/* Marks what it wrapped with the context, where the header would be */
+bool content_wrap_state_rewind(void *buffer, size_t buffer_size,
+      size_t core_size, int context)
+{
+   if (core_size != core_state_size
+         || buffer_size < core_state_size + CONTENT_REWIND_CORE_OFFSET)
+      return false;
+   memset(buffer, context, CONTENT_REWIND_CORE_OFFSET);
+   return true;
+}
+static int core_context_told;
+bool content_deserialize_state_rewind(const void *data, size_t size)
 {
    core_unserialize_calls++;
    if (core_refuses_state || size < core_state_size + rewind_core_offset) return false;
    memcpy(core_state, (const uint8_t*)data + rewind_core_offset, core_state_size);
+   if (rewind_core_offset)
+      core_context_told = *(const uint8_t*)data;
    return true;
 }
 
@@ -1047,6 +1060,104 @@ static void t_preempt_leases(void)
    rewind_core_offset = 0;
 }
 
+/* A frame of run-ahead: the core moves on, and its state is saved */
+static uint8_t *live_save(struct state_manager_rewind_state *rs,
+      struct state_manager_lease *lease, int value)
+{
+   uint8_t *at;
+   memset(core_state, value, sizeof(core_state));
+   at = (uint8_t*)state_manager_live_acquire(rs, lease, core_state_size, 1);
+   if (at)
+   {
+      memcpy(at, core_state, core_state_size);
+      state_manager_live_set(rs, lease, core_state_size);
+   }
+   return at;
+}
+
+static void t_live_push(void)
+{
+   struct state_manager_rewind_state rs;
+   struct state_manager_lease lease;
+   struct state_manager_pool *pool;
+   unsigned serialized, frame, i, held;
+   unsigned t = 0;
+   char s[64];
+
+   printf("   live_push: run-ahead's state becomes rewind's\n");
+   memset(&rs, 0, sizeof(rs));
+   memset(&lease, 0, sizeof(lease));
+   rewind_core_offset = CONTENT_REWIND_CORE_OFFSET;
+   core_state_size    = sizeof(core_state);
+   memset(core_state, 0, sizeof(core_state));
+   CHECK(!state_manager_live_acquire(&rs, &lease, core_state_size, 1),
+         "a block without rewind");
+   state_manager_event_init(&rs, 1 << 20);
+   CHECK(rs.state != NULL, "no rewind manager");
+   if (!rs.state)
+      return;
+   state_manager_check_rewind(&rs, NULL, false, 1, false, s, sizeof(s), &t);
+   serialized = core_serialize_calls;
+
+   for (frame = 1; frame <= 40; frame++)
+   {
+      uint8_t *at = live_save(&rs, &lease, (int)frame);
+      CHECK(at != NULL, "no block for frame %u", frame);
+      state_manager_check_rewind(&rs, NULL, false, 1, false, s, sizeof(s), &t);
+      CHECK(rs.state->thisblock + CONTENT_REWIND_CORE_OFFSET == at,
+            "frame %u was copied", frame);
+      CHECK(!rs.live && !lease.pool, "frame %u was lent twice", frame);
+   }
+   CHECK(core_serialize_calls == serialized, "the core was asked again");
+   pool = rs.state->pool;
+   for (held = 0, i = 0; i < pool->count; i++)
+      held += pool->holds[i];
+   CHECK(pool->count == 3 && held == 2 && pool->refs == 1,
+         "%u blocks, %u held, %u refs", pool->count, held, pool->refs);
+
+   /* A core that moved on since is asked, and the state is what it is now */
+   CHECK(live_save(&rs, &lease, 41) != NULL, "no block");
+   rs.live = NULL; /* core_state_changed() */
+   memset(core_state, 42, sizeof(core_state));
+   state_manager_check_rewind(&rs, NULL, false, 1, false, s, sizeof(s), &t);
+   CHECK(core_serialize_calls == serialized + 1, "a stale state was pushed");
+
+   /* So is one whose states changed size */
+   CHECK(live_save(&rs, &lease, 43) != NULL, "no block");
+   rs.live_size--;
+   state_manager_check_rewind(&rs, NULL, false, 1, false, s, sizeof(s), &t);
+   CHECK(core_serialize_calls == serialized + 2, "a state of another size was pushed");
+
+   /* Back through both kinds, a lent block outstanding */
+   CHECK(live_save(&rs, &lease, 44) != NULL, "no block");
+   for (i = 0; i < 12; i++)
+   {
+      unsigned want = i < 2 ? 43 - i : 42 - i; /* 41 was never pushed */
+      CHECK(state_manager_rewind_steps(&rs, 1) == 1, "no state");
+      CHECK(core_state[0] == want && core_state[core_state_size - 1] == want,
+            "went back to %u, not %u", core_state[0], want);
+      CHECK(core_context_told == (i < 2 ? 0xA5 : 1),
+            "state %u lost its context", want);
+   }
+   CHECK(((uint8_t*)lease.data)[CONTENT_REWIND_CORE_OFFSET] == 44,
+         "rewind wrote to a lent block");
+
+   /* A block outlives the buffer it is of, and is no push for the next */
+   state_manager_event_deinit(&rs, NULL);
+   CHECK(!rs.live && ((uint8_t*)lease.data)[CONTENT_REWIND_CORE_OFFSET] == 44,
+         "teardown took a lent block along");
+   state_manager_event_init(&rs, 1 << 20);
+   state_manager_live_set(&rs, &lease, core_state_size);
+   state_manager_check_rewind(&rs, NULL, false, 1, false, s, sizeof(s), &t);
+   serialized = core_serialize_calls;
+   state_manager_live_set(&rs, &lease, core_state_size);
+   state_manager_check_rewind(&rs, NULL, false, 1, false, s, sizeof(s), &t);
+   CHECK(core_serialize_calls == serialized + 1, "another buffer's block was pushed");
+   state_manager_lease_release(&lease);
+   state_manager_event_deinit(&rs, NULL);
+   rewind_core_offset = 0;
+}
+
 static void t_lease_fallbacks(void)
 {
    rewind_test_runloop_t loop;
@@ -1169,6 +1280,7 @@ int main(void)
    t_failed_serialize_movie_no_base();
    t_empty_history_hotkey();
    t_preempt_leases();
+   t_live_push();
    t_lease_fallbacks();
    t_preempt_declined();
    t_pathological_state_size();

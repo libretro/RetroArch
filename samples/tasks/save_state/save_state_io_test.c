@@ -327,6 +327,15 @@ bool core_unserialize(retro_ctx_serialize_info_t *info)
    return true;
 }
 
+static int savestate_context;
+static int savestate_context_told = -1;
+int core_savestate_context(bool special) { (void)special; return savestate_context; }
+void core_savestate_context_force(int context)
+{
+   if (context >= 0)
+      savestate_context_told = context;
+}
+
 bool core_get_memory(retro_ctx_memory_info_t *info)
 {
    if (info) { info->data = NULL; info->size = 0; }
@@ -2389,6 +2398,34 @@ static void test_session_blocks(void)
    plain_len = content_get_serialized_size();
    plain     = (uint8_t*)malloc(plain_len);
    content_serialize_state_rewind(plain, plain_len);
+
+   /* A rewind state is loaded in the context it was saved in, is one
+    * whether the core wrote it itself or its state was there already,
+    * and is no state to any other reader */
+   {
+      uint8_t *wrapped  = (uint8_t*)malloc(plain_len);
+      unsigned loads    = core0_unser;
+      savestate_context = 2;
+      session_check(content_serialize_state_rewind(plain, plain_len)
+            && content_deserialize_state_rewind(plain, plain_len)
+            && savestate_context_told == 2 && core0_unser == loads + 1,
+            "rewind state: its context was lost");
+      memset(wrapped, 0xEE, plain_len);
+      memcpy(wrapped + CONTENT_REWIND_CORE_OFFSET,
+            plain + CONTENT_REWIND_CORE_OFFSET, core_len);
+      session_check(content_wrap_state_rewind(wrapped, plain_len, core_len, 2)
+            && !memcmp(wrapped, plain, plain_len),
+            "rewind state: wrapping made another state");
+      session_check(!content_wrap_state_rewind(wrapped, plain_len, core_len - 1, 2)
+            && !content_wrap_state_rewind(wrapped, plain_len - 1, core_len, 2),
+            "rewind state: one of another size was wrapped");
+      session_check(!content_deserialize_state(plain, plain_len),
+            "rewind state: a fast one loaded as an ordinary one");
+      savestate_context = 0;
+      content_serialize_state_rewind(plain, plain_len);
+      core0_unser       = loads;
+      free(wrapped);
+   }
 
    session_pending = 3;
    cut_len = cons2 + 8 + 20;
