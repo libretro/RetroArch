@@ -1124,6 +1124,22 @@ static int mcp_trailer(const struct cmd_trailer *tr, size_t n,
    return -1;
 }
 
+/* Which of @tr the line opens with the word of, where the rest of it is
+ * the field's text - "REGION 7e0000" - or -1. */
+static int mcp_text_trailer(const struct cmd_trailer *tr, size_t n,
+      const char *line, const char *stop)
+{
+   size_t i;
+   for (i = 0; i < n; i++)
+   {
+      size_t wl = strlen(tr[i].word);
+      if (     tr[i].text && (size_t)(stop - line) > wl
+            && !strncmp(line, tr[i].word, wl) && line[wl] == ' ')
+         return (int)i;
+   }
+   return -1;
+}
+
 /* A trailer found, as fields: its flag, and the number it carried. */
 static void mcp_trailer_fields(rjsonwriter_t *w,
       const struct cmd_trailer *tr, const char *num, size_t num_len,
@@ -1255,25 +1271,15 @@ static const char *mcp_record_fields(rjsonwriter_t *w,
          return line;
       while (rows->trailers && rows->trailers[ntr].word)
          ntr++;
-      /* a trailer that is text rather than a number: "REGION 7e0000" */
-      for (i = 0; i < ntr; i++)
+      if ((t = mcp_text_trailer(rows->trailers, ntr, line, p)) >= 0)
       {
-         size_t wl = strlen(rows->trailers[i].word);
-         if (     rows->trailers[i].text && rows->trailers[i].name
-               && (size_t)(p - line) > wl
-               && !strncmp(line, rows->trailers[i].word, wl)
-               && line[wl] == ' ')
-            break;
-      }
-      if (i < ntr)
-      {
+         line += strlen(rows->trailers[t].word) + 1;
          if (wrote)
             MCP_RAW(w, ",");
          wrote = true;
-         rjsonwriter_add_string(w, rows->trailers[i].name);
+         rjsonwriter_add_string(w, rows->trailers[t].name);
          MCP_RAW(w, ":");
-         rjsonwriter_add_string_len(w, line + strlen(rows->trailers[i].word)
-               + 1, (int)(p - line - strlen(rows->trailers[i].word) - 1));
+         rjsonwriter_add_string_len(w, line, (int)(p - line));
          continue;
       }
       if ((t = mcp_trailer(rows->trailers, ntr, line, p, false, true,
@@ -1373,23 +1379,17 @@ static void mcp_structured(rjsonwriter_t *w, const struct cmd_rows *rows,
       const char *stop = eol ? eol : end;
       const char *f;
       size_t      tabs = 0;
+      int         t;
 
       p = eol ? eol + 1 : end;
       if (stop == line)
          continue;
       at++;
-      for (i = 0; i < ntr && i < 16; i++)
+      t = mcp_text_trailer(rows->trailers, ntr, line, stop);
+      if (t >= 0 && t < 16)
       {
-         size_t wl = strlen(rows->trailers[i].word);
-         if (     rows->trailers[i].text && (size_t)(stop - line) > wl
-               && !strncmp(line, rows->trailers[i].word, wl)
-               && line[wl] == ' ')
-            break;
-      }
-      if (i < ntr && i < 16)
-      {
-         text_at[i]   = line + strlen(rows->trailers[i].word) + 1;
-         text_stop[i] = stop;
+         text_at[t]   = line + strlen(rows->trailers[t].word) + 1;
+         text_stop[t] = stop;
          continue;
       }
       if (     rows->previous && (size_t)(stop - line) > 9
@@ -1403,7 +1403,7 @@ static void mcp_structured(rjsonwriter_t *w, const struct cmd_rows *rows,
       {
          const char *n = NULL;
          size_t      l = 0;
-         int         t = mcp_trailer(rows->trailers, ntr, line, stop,
+         t = mcp_trailer(rows->trailers, ntr, line, stop,
                at == 1, at + 3 > nlines, &n, &l);
          if (t >= 0 && t < 16)
          {

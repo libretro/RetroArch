@@ -6537,8 +6537,7 @@ static bool runloop_run_frames_due(runloop_state_t *runloop_st,
 
 static bool runloop_can_set_speed(void)
 {
-   if (!(runloop_state.flags & RUNLOOP_FLAG_CORE_RUNNING)
-         || (runloop_state.flags & RUNLOOP_FLAG_PAUSED))
+   if (!(runloop_state.flags & RUNLOOP_FLAG_CORE_RUNNING))
       return false;
 #ifdef HAVE_NETWORKING
    if (!netplay_driver_ctl(RARCH_NETPLAY_CTL_ALLOW_TIMESKIP, NULL))
@@ -6552,6 +6551,7 @@ bool runloop_set_fastmotion(bool enabled)
    if (((runloop_state.flags & RUNLOOP_FLAG_FASTMOTION) != 0) == enabled)
       return true;
    if (!runloop_can_set_speed()
+         || (runloop_state.flags & RUNLOOP_FLAG_PAUSED)
          || runloop_state.fastmotion_override.pending
          || runloop_state.fastmotion_override.current.inhibit_toggle)
       return false;
@@ -6565,12 +6565,8 @@ bool runloop_set_slowmotion(bool enabled)
       return true;
    /* Unlike fast-forward it is set while paused too: a queued step job
     * plays on from a pause, at the speed set before it. */
-   if (!(runloop_state.flags & RUNLOOP_FLAG_CORE_RUNNING))
+   if (!runloop_can_set_speed())
       return false;
-#ifdef HAVE_NETWORKING
-   if (!netplay_driver_ctl(RARCH_NETPLAY_CTL_ALLOW_TIMESKIP, NULL))
-      return false;
-#endif
 #ifdef HAVE_CHEEVOS
    if (rcheevos_hardcore_active())
       return false;

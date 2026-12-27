@@ -2347,14 +2347,12 @@ static bool command_checkpoint_name_valid(const char *s)
 }
 
 /* The checkpoint kept as @name, "" being the unnamed one, or NULL; with
- * @make, a free one for a name not kept yet, NULL where all are in use. */
+ * @make, a free one where it is not kept yet, NULL where all are in use. */
 static struct command_checkpoint *command_checkpoint_find(const char *name,
       bool make)
 {
    size_t i;
-   if (!*name)
-      return &command_checkpoints.kept[0];
-   for (i = 1; i < ARRAY_SIZE(command_checkpoints.kept); i++)
+   for (i = *name ? 1 : 0; i < ARRAY_SIZE(command_checkpoints.kept); i++)
    {
       struct command_checkpoint *c = &command_checkpoints.kept[i];
       if (!c->data)
@@ -2390,11 +2388,9 @@ static void command_checkpoint_missing(const char *name, char *s,
 {
    char names[COMMAND_CHECKPOINT_NAMES_LEN];
    command_checkpoint_names(names, sizeof(names));
-   if (*name)
-      snprintf(s, len, "no checkpoint named %.*s; named: %s",
-            (int)COMMAND_CHECKPOINT_NAME_MAX, name, names);
-   else
-      snprintf(s, len, "no checkpoint without a name; named: %s", names);
+   snprintf(s, len, "no checkpoint %s%.*s; named: %s",
+         *name ? "named " : "without a name",
+         (int)COMMAND_CHECKPOINT_NAME_MAX, name, names);
 }
 
 /* Keeps the core's state as the checkpoint @name, "" for the unnamed
@@ -2455,7 +2451,7 @@ static bool command_checkpoint_start(struct command_reply *r)
    {
       struct command_checkpoint *c = command_checkpoint_find(r->path, false);
       bool ramped;
-      if (!c || !c->data)
+      if (!c)
       {
          command_checkpoint_missing(r->path, why, sizeof(why));
          error = why;
@@ -2477,18 +2473,17 @@ static bool command_checkpoint_start(struct command_reply *r)
    }
    else if (!command_checkpoint_take(r->path, why, sizeof(why)))
       error = why;
-   if (!error && *r->path)
-      snprintf(r->ok, sizeof(r->ok), "%s %.*s", r->name,
-            (int)COMMAND_CHECKPOINT_NAME_MAX, r->path);
    command_reply_done(NULL, NULL, r, error);
    return true;
 }
 
-static bool command_checkpoint_state(command_t *cmd, const char *arg,
-      bool rollback)
+/* Runs @start for the checkpoint named in @arg, or the unnamed one, and
+ * answers as @name. From the reply's main thread task, so each answers
+ * after the checkpoints asked before it. */
+static bool command_checkpoint_push(command_t *cmd, const char *name,
+      const char *arg, bool (*start)(struct command_reply *r), bool load)
 {
-   const char *name = rollback ? "ROLLBACK_STATE" : "CHECKPOINT_STATE";
-   char        cp[COMMAND_CHECKPOINT_NAME_MAX + 2];
+   char cp[COMMAND_CHECKPOINT_NAME_MAX + 2];
    struct command_reply *r;
    if (     !command_arg_name(arg, cp, sizeof(cp))
          || (*cp && !command_checkpoint_name_valid(cp)))
@@ -2497,6 +2492,23 @@ static bool command_checkpoint_state(command_t *cmd, const char *arg,
             ", or no name", (unsigned)COMMAND_CHECKPOINT_NAME_MAX);
       return false;
    }
+   if (!(r = command_reply_new(name)))
+   {
+      command_reply_error(cmd, name, "out of memory");
+      return false;
+   }
+   strlcpy(r->path, cp, sizeof(r->path));
+   if (*cp)
+      snprintf(r->ok, sizeof(r->ok), "%s %s", name, cp);
+   r->state_loaded = load;
+   r->start        = start;
+   return command_reply_push(cmd, r);
+}
+
+static bool command_checkpoint_state(command_t *cmd, const char *arg,
+      bool rollback)
+{
+   const char *name = rollback ? "ROLLBACK_STATE" : "CHECKPOINT_STATE";
    if (core_session_pending())
    {
       command_reply_error(cmd, name, "%s", core_session_linked()
@@ -2517,20 +2529,9 @@ static bool command_checkpoint_state(command_t *cmd, const char *arg,
       return false;
    }
 #endif
-   if (!(r = command_reply_new(name)))
-   {
-      command_reply_error(cmd, name, "out of memory");
-      return false;
-   }
-   strlcpy(r->path, cp, sizeof(r->path));
-   r->state_loaded = rollback;
-   r->start        = command_checkpoint_start;
-   return command_reply_push(cmd, r);
+   return command_checkpoint_push(cmd, name, arg, command_checkpoint_start,
+         rollback);
 }
-
-/* LIST_CHECKPOINTS and FORGET_CHECKPOINT run from the reply's main
- * thread task as a checkpoint does, so each answers after the
- * checkpoints asked before it are kept rather than ahead of them. */
 
 /* The names kept, oldest first, then whether the unnamed one is. */
 static bool command_checkpoint_list_start(struct command_reply *r)
@@ -2551,7 +2552,6 @@ static bool command_checkpoint_list_start(struct command_reply *r)
 
 bool command_checkpoint_list(command_t *cmd, const char *arg)
 {
-   struct command_reply *r;
    while (arg && *arg == ' ')
       arg++;
    if (arg && *arg)
@@ -2559,13 +2559,8 @@ bool command_checkpoint_list(command_t *cmd, const char *arg)
       command_reply_error(cmd, "LIST_CHECKPOINTS", "nothing after it");
       return false;
    }
-   if (!(r = command_reply_new("LIST_CHECKPOINTS")))
-   {
-      command_reply_error(cmd, "LIST_CHECKPOINTS", "out of memory");
-      return false;
-   }
-   r->start = command_checkpoint_list_start;
-   return command_reply_push(cmd, r);
+   return command_checkpoint_push(cmd, "LIST_CHECKPOINTS", NULL,
+         command_checkpoint_list_start, false);
 }
 
 /* Frees the state kept under the name in @path, or the unnamed one.
@@ -2576,7 +2571,7 @@ static bool command_checkpoint_forget_start(struct command_reply *r)
    char   why[COMMAND_CHECKPOINT_NAMES_LEN + 64];
    size_t i;
    struct command_checkpoint *c = command_checkpoint_find(r->path, false);
-   if (!c || !c->data)
+   if (!c)
    {
       command_checkpoint_missing(r->path, why, sizeof(why));
       command_reply_done(NULL, NULL, r, why);
@@ -2591,9 +2586,6 @@ static bool command_checkpoint_forget_start(struct command_reply *r)
       c = &command_checkpoints.kept[last];
    }
    memset(c, 0, sizeof(*c));
-   if (*r->path)
-      snprintf(r->ok, sizeof(r->ok), "%s %.*s", r->name,
-            (int)COMMAND_CHECKPOINT_NAME_MAX, r->path);
    command_reply_done(NULL, NULL, r, NULL);
    return true;
 }
@@ -2602,24 +2594,8 @@ static bool command_checkpoint_forget_start(struct command_reply *r)
  * keep them all until the content closes. */
 bool command_checkpoint_forget(command_t *cmd, const char *arg)
 {
-   char cp[COMMAND_CHECKPOINT_NAME_MAX + 2];
-   struct command_reply *r;
-   if (     !command_arg_name(arg, cp, sizeof(cp))
-         || (*cp && !command_checkpoint_name_valid(cp)))
-   {
-      command_reply_error(cmd, "FORGET_CHECKPOINT",
-            COMMAND_CHECKPOINT_NAME_RULE ", or no name",
-            (unsigned)COMMAND_CHECKPOINT_NAME_MAX);
-      return false;
-   }
-   if (!(r = command_reply_new("FORGET_CHECKPOINT")))
-   {
-      command_reply_error(cmd, "FORGET_CHECKPOINT", "out of memory");
-      return false;
-   }
-   strlcpy(r->path, cp, sizeof(r->path));
-   r->start = command_checkpoint_forget_start;
-   return command_reply_push(cmd, r);
+   return command_checkpoint_push(cmd, "FORGET_CHECKPOINT", arg,
+         command_checkpoint_forget_start, false);
 }
 
 bool command_checkpoint_save(command_t *cmd, const char *arg)
