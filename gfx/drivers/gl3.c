@@ -3673,7 +3673,8 @@ static void gl3_views_build_chains(gl3_t *gl)
       set->preset[i] = gl3_filter_chain_create_from_preset(
             gl->views.preset, gl->video_info.smooth
             ? GLSLANG_FILTER_CHAIN_LINEAR
-            : GLSLANG_FILTER_CHAIN_NEAREST, true, false, false);
+            : GLSLANG_FILTER_CHAIN_NEAREST, true, false, false,
+            gl->filter_chain);
       if (!set->preset[i])
       {
          set->preset_failed = true;
@@ -3695,7 +3696,8 @@ static void gl3_views_build_chains(gl3_t *gl)
       *chain = gl3_filter_chain_create_from_preset(gl->views.preset,
             gl->video_info.smooth
             ? GLSLANG_FILTER_CHAIN_LINEAR
-            : GLSLANG_FILTER_CHAIN_NEAREST, false, true, false);
+            : GLSLANG_FILTER_CHAIN_NEAREST, false, true, false,
+            gl->filter_chain);
       if (!*chain)
          RARCH_ERR("[OpenXR] Failed to create the headset's preset: \"%s\".\n",
                gl->views.preset);
@@ -3746,7 +3748,7 @@ static bool gl3_init_filter_chain_preset(gl3_t *gl, const char *shader_path)
          gl->video_info.smooth
          ? GLSLANG_FILTER_CHAIN_LINEAR
          : GLSLANG_FILTER_CHAIN_NEAREST,
-         (gl->flags & GL3_FLAG_HW_RENDER_ENABLE) != 0, false, false);
+         (gl->flags & GL3_FLAG_HW_RENDER_ENABLE) != 0, false, false, NULL);
 
    if (!gl->filter_chain)
    {
@@ -3767,7 +3769,7 @@ static bool gl3_init_filter_chain_preset(gl3_t *gl, const char *shader_path)
    gl3_views_set_preset(gl, shader_path);
    gl->media_shader_chain = gl3_filter_chain_create_from_preset(shader_path,
          gl->video_info.smooth ? GLSLANG_FILTER_CHAIN_LINEAR : GLSLANG_FILTER_CHAIN_NEAREST,
-         false, false, true);
+         false, false, true, gl->filter_chain);
 
    return true;
 }
@@ -5487,7 +5489,7 @@ static void gl3_views_own_finalize(gl3_t *gl,
    unsigned slot = deferred->screen_slot;
    int gen       = deferred->screen_gen;
    if (     gl->views.own.pending_count >= VIDEO_VIEWS_OWN_PENDING
-         || !gl3_filter_chain_finalize(ds->new_chain))
+         || !gl3_filter_chain_finalize(ds->new_chain, NULL))
    {
       gl3_vv_own_load_failed(gl, &gl->views.own, ds->new_chain, slot, gen);
       deferred->state = SHADER_LOAD_FAILED;
@@ -5510,6 +5512,7 @@ static void gl3_shader_load_away(gl3_t *gl,
    bool core                   = step < ds->core_passes;
    gl3_filter_chain_t *chain   = core ? ds->new_chain : ds->media_chain;
    unsigned at                 = core ? step : step - ds->core_passes;
+   gl3_filter_chain_t *beside  = core ? NULL : ds->new_chain;
 
    if (!ctx->shared_context_bind(&gl->load_ctx, true))
    {
@@ -5520,7 +5523,7 @@ static void gl3_shader_load_away(gl3_t *gl,
    if (pass >= ds->builds)
       gl3_filter_chain_first_draw_away(chain, at);
    else if (!gl3_filter_chain_compile_pass_away(chain, at, ds->filter,
-            deferred->include_cache))
+            deferred->include_cache, beside))
    {
       RARCH_ERR("[GLCore] Deferred: failed to compile pass %u.\n", pass);
       ds->failed = true;
@@ -5728,8 +5731,8 @@ static bool gl3_slang_load_step(gl3_t *gl,
       goto cleanup;
    }
 
-   if (gl3_filter_chain_finalize(ds->new_chain)
-         && gl3_filter_chain_finalize(ds->media_chain))
+   if (gl3_filter_chain_finalize(ds->new_chain, NULL)
+         && gl3_filter_chain_finalize(ds->media_chain, ds->new_chain))
    {
       /* Tear down old chain */
       if (ds->old_chain)
@@ -7515,7 +7518,7 @@ static gl3_filter_chain_t *gl3_views_image_create(gl3_t *gl, unsigned s)
       if (!gl3_filter_chain_compile_pass(fc, i, filter, include_cache))
          break;
    glslang_include_cache_free(include_cache);
-   if (i < passes || !gl3_filter_chain_finalize(fc))
+   if (i < passes || !gl3_filter_chain_finalize(fc, gl->filter_chain))
    {
       gl3_filter_chain_free_retired(fc);
       goto error;

@@ -407,6 +407,11 @@ struct slang_text_target
    /* GLSL: each block one array of vec4 named as its block, as glcore's
     * own pipelines upload them (rslc_names.flatten) */
    bool        flatten;
+   /* the text stays on the stages' blobs (slang_blob.text, with
+    * SLANG_TEXT_STAYS), for every pass that holds them to read there:
+    * the text pointers handed back are NULL, except for a stage whose
+    * blob was compiled without it */
+   bool        stays;
 };
 
 /* What slang_process() writes into its preset, kept here instead for a

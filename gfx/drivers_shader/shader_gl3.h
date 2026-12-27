@@ -230,11 +230,14 @@ gl3_filter_chain_t *gl3_filter_chain_create_shrink(void);
  * rather than have each copied out. @replay: the chain may draw its last
  * frame's final pass again in a later frame (build_viewport_pass_replay),
  * and its history keeps one more texture for that. @viewer_colour:
- * compile sample-colour conversion into the private viewer passes. */
+ * compile sample-colour conversion into the private viewer passes.
+ * @beside: a chain of the same preset, on this thread, whose LUT images
+ * the new one holds too rather than load its own; NULL for none. */
 gl3_filter_chain_t *gl3_filter_chain_create_from_preset(
       const char *path,
       enum glslang_filter_chain_filter filter,
-      bool frame_rect, bool replay, bool viewer_colour);
+      bool frame_rect, bool replay, bool viewer_colour,
+      gl3_filter_chain_t *beside);
 
 /**
  * Deferred (per-frame) filter chain creation API.
@@ -292,13 +295,18 @@ void gl3_filter_chain_set_away_formats(gl3_filter_chain_t *chain,
 
 /* The same on a thread that does not draw, with a context current that
  * shares the window's objects. The LUTs that the pass reads are loaded
- * with it. The finalize is still the drawing
- * thread's, once these passes' GL commands have finished. */
+ * with it. The finalize is still the drawing thread's, once these
+ * passes' GL commands have finished. @beside: a chain of the same preset
+ * whose passes were all built so before, on this thread, and which that
+ * finalize is still to see: a pass that comes out with the stages of one
+ * of its takes that one's program, and a LUT it loaded is held by both.
+ * NULL for none. */
 bool gl3_filter_chain_compile_pass_away(
       gl3_filter_chain_t *chain,
       unsigned pass_index,
       enum glslang_filter_chain_filter filter,
-      void *include_cache);
+      void *include_cache,
+      gl3_filter_chain_t *beside);
 
 struct slang_text_target;
 
@@ -317,9 +325,12 @@ void gl3_filter_chain_first_draw_away(gl3_filter_chain_t *chain,
  *
  * Finalize the chain after all passes are compiled:
  * init aliases, build GPU resources, set up history/feedback.
+ * @beside as gl3_filter_chain_compile_pass_away has it, for the LUTs
+ * not loaded by then, or NULL.
  * Returns true on success.
  **/
-bool gl3_filter_chain_finalize(gl3_filter_chain_t *chain);
+bool gl3_filter_chain_finalize(gl3_filter_chain_t *chain,
+      gl3_filter_chain_t *beside);
 
 /* Whether a frame's final pass was drawn since the passes were built,
  * for build_viewport_pass_replay to draw again. */

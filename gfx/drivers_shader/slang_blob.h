@@ -39,6 +39,8 @@ struct rslc_reflect;
  * that binds it and whatever else holds it, and released when the last
  * reference goes; the count is atomic, so a chain on one thread may let
  * go of a stage a chain building on another just took. */
+#define SLANG_TEXT_STAYS (1u << 21)
+
 struct slang_blob
 {
    mpsc_stack_node_t          park;     /* on the table's dead list */
@@ -53,7 +55,10 @@ struct slang_blob
                                            reference; NULL unless asked for */
    char                      *text;     /* malloc'd source printed ahead of the
                                            pass that asks for it, which takes
-                                           it; NULL otherwise */
+                                           it, or, with SLANG_TEXT_STAYS in
+                                           text_id, reads it here for as long
+                                           as it holds the blob; NULL
+                                           otherwise */
    uint32_t                   text_id;  /* what it was printed for */
    retro_atomic_int_t         refs;
    char                       key[32];  /* the pass key it is listed under */

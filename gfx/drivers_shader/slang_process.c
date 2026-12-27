@@ -1608,11 +1608,23 @@ static uint32_t slang_text_id(const struct slang_text_target *t)
       | (t->es             ? 1u << 18 : 0)
       | (t->flatten        ? 1u << 19 : 0)
       | (t->sampler_prefix ? 1u << 20 : 0)
+      | (t->stays          ? SLANG_TEXT_STAYS : 0)
       | 1u << 31;
 }
 
-/* The text of both stages, where a compile ahead of this one left it on
- * their blobs, moved to @output. */
+/* Hangs *text on the blob of the stage it is, which nobody else has
+ * yet. */
+static void slang_blob_hang_text(struct slang_blob *blob, char **text,
+      const struct slang_text_target *t)
+{
+   blob->text    = *text;
+   blob->text_id = slang_text_id(t);
+   *text         = NULL;
+}
+
+/* The text of both stages, where the compile that made their blobs left
+ * it on them: moved to @output, or for a driver that reads it there
+ * left. */
 static bool slang_output_take_text(glslang_output *output,
       const struct slang_text_target *text)
 {
@@ -1622,11 +1634,22 @@ static bool slang_output_take_text(glslang_output *output,
    if (     text->air || !vs->text || !fs->text
          || vs->text_id != id || fs->text_id != id)
       return false;
+   if (text->stays)
+      return true;
    output->vertex_text   = vs->text;
    output->fragment_text = fs->text;
    vs->text              = NULL;
    fs->text              = NULL;
    return true;
+}
+
+/* Both printed stages of @output onto its blobs, before anyone else has
+ * those. */
+static void slang_output_hang_text(glslang_output *output,
+      const struct slang_text_target *text)
+{
+   slang_blob_hang_text(output->vertex_blob, &output->vertex_text, text);
+   slang_blob_hang_text(output->fragment_blob, &output->fragment_text, text);
 }
 
 /* Prints both stages of @output for @text, or neither: the driver takes
@@ -1871,6 +1894,8 @@ static bool slang_compile_pass(const char *shader_path,
             if (text && !strcmp(compiler, "rslc"))
                slang_output_print_text(output, vertex_source, fragment_source,
                      text);
+            if (text && text->stays && output->vertex_text)
+               slang_output_hang_text(output, text);
 #endif
             if (!detached)
                slang_output_list(output, cache_filename);
@@ -1937,6 +1962,8 @@ static bool slang_compile_pass(const char *shader_path,
          free(output->vertex_text);
          output->vertex_text = NULL;
       }
+      else if (text->stays)
+         slang_output_hang_text(output, text);
 #endif
 
       RARCH_LOG("[Slang] Compiled \"%s\" with %s.\n", shader_path, used);
@@ -2007,15 +2034,7 @@ bool slang_compile_pass_detached(const char *shader_path,
       return false;
 #if defined(HAVE_RSLC)
    if (output->vertex_text)
-   {
-      /* nobody else has these blobs yet */
-      output->vertex_blob->text      = output->vertex_text;
-      output->fragment_blob->text    = output->fragment_text;
-      output->vertex_blob->text_id   =
-      output->fragment_blob->text_id = slang_text_id(text);
-      output->vertex_text            = NULL;
-      output->fragment_text          = NULL;
-   }
+      slang_output_hang_text(output, text);
 #endif
    return true;
 #else
@@ -2052,8 +2071,12 @@ static bool slang_remap_stage(const char *source,
       return true;
    if (text->air)
       return slang_rslc_air_stage(source, stage, text, rm, *blob);
-   return *printed
-      || (*printed = slang_rslc_print_stage(source, stage, text, rm));
+   if (     !*printed
+         && !(*printed = slang_rslc_print_stage(source, stage, text, rm)))
+      return false;
+   if (text->stays)
+      slang_blob_hang_text(*blob, printed, text);
+   return true;
 }
 
 /* Whether a stage as compiled holds a sampler @rm remaps, going by the

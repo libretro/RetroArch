@@ -447,8 +447,8 @@ static struct gl3_filter_chain *chain_of(unsigned passes,
       gl3_chain_set_pass_info(chain, i, pass_info);
       gl3_chain_set_blob(chain, i, GL_VERTEX_SHADER, slang_blob_ref(vs));
       gl3_chain_set_blob(chain, i, GL_FRAGMENT_SHADER, slang_blob_ref(fs));
-      gl3_pass_set_shader_text(chain->passes[i], GL_VERTEX_SHADER, "void main() {}\n");
-      gl3_pass_set_shader_text(chain->passes[i], GL_FRAGMENT_SHADER, "void main() {}\n");
+      gl3_pass_set_shader_text(chain->passes[i], GL_VERTEX_SHADER, strdup("void main() {}\n"));
+      gl3_pass_set_shader_text(chain->passes[i], GL_FRAGMENT_SHADER, strdup("void main() {}\n"));
    }
    if (!gl3_chain_init(chain))
    {
@@ -546,6 +546,68 @@ static void test_shared_programs(void)
    check_gl_objects();
 }
 
+/* Passes built away, off the list of programs: within the chain being
+ * built and from the one built beside it, a pass with stages already
+ * linked takes that program, which the finalize lists once. The text a
+ * blob holds is read there, by every pass that holds the blob. */
+static void test_programs_beside(void)
+{
+   struct slang_blob *vs  = stock_blob(spirv_opaque_vert, spirv_opaque_vert_size);
+   struct slang_blob *fs  = stock_blob(spirv_opaque_frag, spirv_opaque_frag_size);
+   struct slang_blob *fs2 = stock_blob(spirv_opaque_frag, spirv_opaque_frag_size);
+   struct gl3_filter_chain *core  = gl3_chain_new(2);
+   struct gl3_filter_chain *media = gl3_chain_new(2);
+   struct gl3_filter_chain *c;
+   int before = live_programs;   /* with each chain's quad program */
+   unsigned i, j;
+   CHECK(vs && fs && fs2 && core && media, "beside setup");
+   vs->text     = strdup("vertex\n");
+   fs->text     = strdup("fragment\n");
+   fs2->text    = strdup("other\n");
+   vs->text_id  = SLANG_TEXT_STAYS;
+   fs->text_id  = SLANG_TEXT_STAYS;
+   for (j = 0; j < 2; j++)
+   {
+      c = j ? media : core;
+      for (i = 0; i < 2; i++)
+      {
+         gl3_chain_set_blob(c, i, GL_VERTEX_SHADER, slang_blob_ref(vs));
+         gl3_chain_set_blob(c, i, GL_FRAGMENT_SHADER,
+               slang_blob_ref(i ? fs : fs2));
+         c->common.away_passes   = c->passes;
+         c->common.away_count    = i;
+         c->common.beside_passes = j ? core->passes : NULL;
+         c->common.beside_count  = j ? core->num_passes : 0;
+         /* a text that is another's to take is not read */
+         CHECK((gl3_pass_text(c->passes[i], GL_FRAGMENT_SHADER) == fs->text)
+               == (i == 1) && (i || !gl3_pass_text(c->passes[i], GL_FRAGMENT_SHADER)),
+               "the pass reads the wrong text");
+         CHECK(gl3_pass_text(c->passes[i], GL_VERTEX_SHADER) == vs->text,
+               "the text was copied");
+         if (!i)
+            gl3_pass_set_shader_text(c->passes[i], GL_FRAGMENT_SHADER,
+                  strdup("own\n"));
+         CHECK(gl3_pass_link(c->passes[i]), "link");
+         c->common.away_passes   = NULL;
+         c->common.beside_passes = NULL;
+      }
+   }
+   CHECK(live_programs - before == 2 && !gl3_programs.n,
+         "two chains of two stage pairs linked %d programs, %u listed",
+         live_programs - before, (unsigned)gl3_programs.n);
+   CHECK(core->passes[0]->program == media->passes[0]->program
+         && core->passes[1]->program == media->passes[1]->program
+         && core->passes[0]->program != core->passes[1]->program,
+         "the chain beside gave the wrong programs");
+   gl3_chain_free(core);
+   CHECK(live_programs - before == 2 - 1, "a program went with the first chain");
+   gl3_chain_free(media);
+   CHECK(live_programs == before - 2, "programs leaked");
+   slang_blob_unref(vs);
+   slang_blob_unref(fs);
+   slang_blob_unref(fs2);
+}
+
 /* LUT images decoded, by path */
 static unsigned used_loads, unused_loads;
 bool test_image_load(struct texture_image *img, const char *path)
@@ -606,7 +668,49 @@ static void test_unread_luts(void)
          "only the read LUT has a texture");
    user->data = NULL;
    user->size = 0;
-   gl3_chain_free(chain);
+
+   /* a chain of the same preset beside it holds the same image, one
+    * that samples it otherwise loads its own, and it goes with the last
+    * chain that holds it */
+   {
+      struct gl3_filter_chain *c[2];
+      int textures = live_textures;
+      unsigned i;
+      for (i = 0; i < 2; i++)
+      {
+         struct video_shader *again = (struct video_shader*)calloc(1, sizeof(*again));
+         c[i] = gl3_chain_new(1);
+         CHECK(c[i] && again, "a chain beside");
+         if (!c[i] || !again)
+            return;
+         *again = *preset;
+         if (i)
+            again->lut[0].wrap = RARCH_WRAP_REPEAT;
+         CHECK(gl3_filter_chain_load_luts(c[i], again), "its LUTs are named");
+         gl3_chain_set_shader_preset(c[i], again);
+         user       = &c[i]->passes[0]->reflection.semantic_textures[SLANG_TEXTURE_SEMANTIC_USER];
+         user->data = reads;
+         user->size = 1;
+         gl3_chain_set_beside(c[i], chain);
+         CHECK(gl3_chain_load_luts(c[i]), "its LUTs load");
+         gl3_chain_set_beside(c[i], NULL);
+         user->data = NULL;
+         user->size = 0;
+      }
+      CHECK(used_loads == 2 && live_textures == textures + 1,
+            "decoded %u times, %d textures more", used_loads, live_textures - textures);
+      CHECK(c[0]->common.luts[0].image == chain->common.luts[0].image
+            && c[0]->common.luts[0].id != chain->common.luts[0].id
+            && !strcmp(c[0]->common.luts[0].id, "Used")
+            && c[1]->common.luts[0].image != chain->common.luts[0].image,
+            "the wrong image is shared");
+      gl3_chain_free(chain);
+      CHECK(live_textures == textures + 1, "the image went with the first chain");
+      gl3_chain_free(c[1]);
+      CHECK(live_textures == textures, "a chain's own image stayed");
+      gl3_chain_free(c[0]);
+      CHECK(live_textures == textures - 1, "the shared image leaked");
+   }
    check_gl_objects();
 }
 
@@ -1206,6 +1310,7 @@ int main(void)
 
    test_shrink_chain();
    test_shared_programs();
+   test_programs_beside();
    test_viewer_colour();
    test_unread_luts();
    test_replay();
