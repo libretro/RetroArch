@@ -77,6 +77,9 @@ typedef struct audio_thread
     * that. An abandoned thread frees the struct itself when init()
     * finally returns. */
    retro_atomic_int_t init_state;
+   /* Set by free(): nobody calls into the driver any more, so the
+    * thread may free it. */
+   retro_atomic_int_t released;
 
    /* Initialization options. */
    unsigned out_rate;
@@ -120,6 +123,23 @@ static void audio_thread_park_stopped(audio_thread_t *thr)
       {
          retro_eventcount_cancel_wait(&thr->ec);
          continue;
+      }
+      retro_eventcount_commit_wait(&thr->ec, key);
+   }
+}
+
+/* Audio thread: parks until the frontend is done with the driver. A
+ * failed write ends the loop while the frontend still has the wrapper
+ * and asks the driver through it. */
+static void audio_thread_wait_released(audio_thread_t *thr)
+{
+   while (!retro_atomic_load_acquire_int(&thr->released))
+   {
+      int key = retro_eventcount_prepare_wait(&thr->ec);
+      if (retro_atomic_load_acquire_int(&thr->released))
+      {
+         retro_eventcount_cancel_wait(&thr->ec);
+         return;
       }
       retro_eventcount_commit_wait(&thr->ec, key);
    }
@@ -286,6 +306,7 @@ static void audio_thread_loop(void *data)
     * would say so to a pipeline that is no longer its own. */
    if (consuming)
       audio_driver_pipeline_consumer_exit();
+   audio_thread_wait_released(thr);
    thr->driver->free(thr->driver_data);
    thread_elevation_lower_current(&elevation);
    thread_elevation_note(THREAD_ELEVATION_SLOT_AUDIO,
@@ -381,6 +402,7 @@ static void audio_thread_free(void *data)
       /* Let the thread out of whichever wait it is in; it leaves its
        * loop on seeing alive false, which is published before the
        * release from the park so that it is seen on the way out. */
+      retro_atomic_store_release_int(&thr->released, 1);
       retro_atomic_store_release_int(&thr->alive,    0);
       retro_atomic_store_release_int(&thr->stopped, 0);
       retro_eventcount_notify(&thr->ec);
@@ -733,6 +755,7 @@ bool audio_init_thread(const audio_driver_t **out_driver,
    retro_atomic_int_init(&thr->stopped,     1);
    retro_atomic_int_init(&thr->stopped_ack, 0);
    retro_atomic_int_init(&thr->init_state,  AUDIO_THREAD_INIT_PENDING);
+   retro_atomic_int_init(&thr->released,    0);
 
    if (!(thr->thread   = sthread_create(audio_thread_loop, thr)))
       goto error;
