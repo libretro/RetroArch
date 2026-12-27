@@ -17,6 +17,7 @@
 #include <compat/strl.h>
 #include <file/file_path.h>
 #include <lists/dir_list.h>
+#include <retro_dirent.h>
 #include "../../../command.h"
 #include "../../../runloop.h"
 
@@ -26,6 +27,18 @@ static char directory[64];
 static char created[64][256];
 static unsigned created_count;
 static unsigned checks;
+/* While set, a listing that opened well breaks off at its end */
+static bool listing_cut;
+static unsigned error_asked;
+
+/* command.c's retro_dirent_error() (Makefile) */
+bool test_dirent_error(struct RDIR *rdir);
+bool test_dirent_error(struct RDIR *rdir)
+{
+   if (listing_cut && error_asked++)
+      return true;
+   return retro_dirent_error(rdir);
+}
 
 settings_t *config_get_ptr(void) { return &settings; }
 runloop_state_t *runloop_state_get_ptr(void) { return &runloop; }
@@ -285,6 +298,39 @@ static void test_replay_prune(void)
    clear_files();
 }
 
+/* Nothing is pruned on the word of a listing that broke off. */
+static void test_cut_listing(void)
+{
+   unsigned i;
+   char path[256];
+   set_base("game.state");
+   for (i = 0; i <= 5; i++)
+      add_slot(i);
+   slot_path(path, sizeof(path), 5);
+   listing_cut = true;
+   error_asked = 0;
+   command_event_set_savestate_garbage_collect(path, 5, 3, true);
+   listing_cut = false;
+   assert(error_asked == 2 && file_count() == 6);
+   command_event_set_savestate_garbage_collect(path, 5, 3, true);
+   assert(file_count() == 5);
+
+   clear_files();
+   add_file("game.replay0");
+   add_file("game.replay1");
+   add_file("game.replay2");
+   replay_path(path, sizeof(path), "game.replay2");
+   listing_cut = true;
+   error_asked = 0;
+   command_event_replay_prune(path, 1, true);
+   listing_cut = false;
+   assert(error_asked == 2 && file_count() == 3);
+   command_event_replay_prune(path, 1, true);
+   assert(file_count() == 2);
+   checks += 4;
+   clear_files();
+}
+
 int main(void)
 {
    unsigned attempt;
@@ -303,6 +349,7 @@ int main(void)
    test_prune_path();
    test_replay_index();
    test_replay_prune();
+   test_cut_listing();
    clear_files();
    assert(path_rmdir(directory));
    printf("real-directory rolling scan: %u selections passed\n", checks);

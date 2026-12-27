@@ -23,7 +23,7 @@ RUNTIME_SOURCES := runtime_state_slot_test.c \
                   $(ROOT)/libretro-common/encodings/encoding_utf.c \
                   $(ROOT)/libretro-common/file/file_path.c \
                   $(ROOT)/libretro-common/string/stdstring.c
-SCAN_SOURCES := rolling_state_scan_test.c $(ROOT)/command.c \
+SCAN_SOURCES := rolling_state_scan_test.c rolling_command.o \
                 $(ROOT)/libretro-common/compat/compat_strl.c \
                 $(ROOT)/libretro-common/compat/compat_strldup.c \
                 $(ROOT)/libretro-common/compat/fopen_utf8.c \
@@ -50,6 +50,10 @@ $(TARGET): $(SOURCES) $(ROOT)/runloop.c $(ROOT)/runloop.h
 $(RUNTIME_TARGET): $(RUNTIME_SOURCES) $(ROOT)/runtime_file.c $(ROOT)/runtime_file.h
 	$(CC) $(CFLAGS) $(RUNTIME_SOURCES) -o $@ $(LDFLAGS)
 
+# command.c asks the test whether a listing broke off
+rolling_command.o: $(ROOT)/command.c
+	$(CC) $(CFLAGS) -Dretro_dirent_error=test_dirent_error -c -o $@ $<
+
 $(SCAN_TARGET): $(SCAN_SOURCES)
 	$(CC) $(CFLAGS) $(SCAN_SOURCES) -o $@ $(LDFLAGS)
 
@@ -59,6 +63,6 @@ check: all
 	./$(SCAN_TARGET)
 
 clean:
-	rm -f $(TARGET) $(TARGET).exe $(RUNTIME_TARGET) $(RUNTIME_TARGET).exe $(SCAN_TARGET) $(SCAN_TARGET).exe
+	rm -f $(TARGET) $(TARGET).exe $(RUNTIME_TARGET) $(RUNTIME_TARGET).exe $(SCAN_TARGET) $(SCAN_TARGET).exe rolling_command.o
 
 .PHONY: all check clean

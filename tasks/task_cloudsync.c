@@ -831,13 +831,29 @@ static void task_cloud_sync_walk_key(task_cloud_sync_state_t *sync_state)
          CS_WALK_REL(sync_state), PATH_MAX_LENGTH);
 }
 
+/* Notes the directory at CS_WALK_PATH(sync_state) in unread: what is in
+ * it is left alone on both sides. False when it could not be noted. */
+static bool task_cloud_sync_walk_unread(task_cloud_sync_state_t *sync_state)
+{
+   RARCH_ERR(CSPFX "Could not read \"%s\", leaving what is in it alone.\n",
+         CS_WALK_PATH(sync_state));
+   sync_state->failures = true;
+   task_cloud_sync_walk_key(sync_state);
+   pathname_make_slashes_portable(CS_WALK_ALT(sync_state));
+   return strlcat(CS_WALK_ALT(sync_state), "/", PATH_MAX_LENGTH)
+            < PATH_MAX_LENGTH
+         && cloud_manifest_append(sync_state->unread, NULL,
+               CS_WALK_ALT(sync_state), NULL);
+}
+
 /* One entry of the walk: the next name in the deepest open directory,
  * which adds a file to current_manifest or opens a subdirectory, or
  * the end of that directory. Lists what dir_list_new() lists for the
  * root, recursively, hidden entries included and directories left
- * out; a subdirectory that cannot be opened is noted in unread. False
- * when an entry could not be: a file missing from current_manifest is
- * one the diff takes for deleted. */
+ * out; a subdirectory that cannot be opened, or read to its end, is
+ * noted in unread. False when an entry could not be, or the root's
+ * listing broke off: a file missing from current_manifest is one the
+ * diff takes for deleted. */
 static bool task_cloud_sync_walk_step(task_cloud_sync_state_t *sync_state)
 {
    struct tcs_walk_dir *top  = &sync_state->walk[sync_state->walk_depth - 1];
@@ -848,9 +864,15 @@ static bool task_cloud_sync_walk_step(task_cloud_sync_state_t *sync_state)
 
    if (!retro_readdir(top->dir))
    {
+      bool cut = retro_dirent_error(top->dir);
       retro_closedir(top->dir);
       sync_state->walk_depth--;
-      return true;
+      if (!cut)
+         return true;
+      if (!sync_state->walk_depth)
+         return false;
+      path[top->len] = '\0';
+      return task_cloud_sync_walk_unread(sync_state);
    }
    name = retro_dirent_get_name(top->dir);
    if (     (name[0] == '.' || name[0] == '$')
@@ -874,14 +896,7 @@ static bool task_cloud_sync_walk_step(task_cloud_sync_state_t *sync_state)
    {
       if (task_cloud_sync_walk_push(sync_state, len))
          return true;
-      RARCH_ERR(CSPFX "Could not read \"%s\", leaving what is in it alone.\n", path);
-      sync_state->failures = true;
-      task_cloud_sync_walk_key(sync_state);
-      pathname_make_slashes_portable(CS_WALK_ALT(sync_state));
-      return strlcat(CS_WALK_ALT(sync_state), "/", PATH_MAX_LENGTH)
-               < PATH_MAX_LENGTH
-            && cloud_manifest_append(sync_state->unread, NULL,
-                  CS_WALK_ALT(sync_state), NULL);
+      return task_cloud_sync_walk_unread(sync_state);
    }
 
    task_cloud_sync_walk_key(sync_state);

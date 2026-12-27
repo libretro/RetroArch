@@ -29,7 +29,8 @@
  *    per run as the grant allows, at least one, instead of reading every
  *    synced directory in one run, and lists what dir_paths_new() listed:
  *    nested and hidden files, ignored names left out, two roots; a root
- *    that cannot be read still stops the sync;
+ *    that cannot be read still stops the sync, and so does one whose
+ *    listing breaks off, while a folder in it is left alone;
  *  - an ignored name on the server only is not fetched;
  *  - pushed on the task queue and run to its end, the sync releases
  *    everything it held (LeakSanitizer): the state used to be left
@@ -45,13 +46,40 @@
 
 #include <rthreads/rthreads.h>
 #include <retro_timers.h>
+#include <retro_dirent.h>
 #include <vfs/vfs_implementation.h>
 
 #ifdef OLD_ASIDES
 #define retro_vfs_rename_leaves_aside_impl() true
 #endif
 
+/* Breaks a folder's listing off at the entry called cut_name. */
+static const char  *cut_name;
+static struct RDIR *cut_dir;
+
+static int test_readdir(struct RDIR *rdir)
+{
+   if (!retro_readdir(rdir))
+      return 0;
+   if (!cut_name || strcmp(retro_dirent_get_name(rdir), cut_name))
+      return 1;
+   cut_dir = rdir;
+   return 0;
+}
+
+static bool test_dirent_error(struct RDIR *rdir)
+{
+   if (!cut_dir || rdir != cut_dir)
+      return retro_dirent_error(rdir);
+   cut_dir = NULL;
+   return true;
+}
+
+#define retro_readdir(rdir)      test_readdir(rdir)
+#define retro_dirent_error(rdir) test_dirent_error(rdir)
 #include "../../../tasks/task_cloudsync.c"
+#undef retro_readdir
+#undef retro_dirent_error
 #include "../../sample_fixture.h"
 
 /* The locked hand-over (TASK_CLOUDSYNC_FORCE_LOCK, or a backend with no
@@ -701,6 +729,34 @@ static void walk_lane(void)
    walk_run(st, task);
    check("walk: an unreadable root stops the sync",
          task_cloud_sync_phase_get(st) == CLOUD_SYNC_PHASE_END && st->failures);
+   task_cloud_sync_cleanup(task);
+   free(task->title);
+   free(task);
+
+   /* so does one whose listing breaks off */
+   st       = walk_state(a, NULL);
+   task     = task_init();
+   cut_name = ".dot.srm";
+   walk_run(st, task);
+   check("walk: a root listed part-way stops the sync",
+         task_cloud_sync_phase_get(st) == CLOUD_SYNC_PHASE_END && st->failures);
+   task_cloud_sync_cleanup(task);
+   free(task->title);
+   free(task);
+
+   /* a folder in it: what it holds is out of the diff's reach */
+   st       = walk_state(a, NULL);
+   task     = task_init();
+   cut_name = "notes.old2024";
+   walk_run(st, task);
+   cut_name = NULL;
+   check("walk: a folder listed part-way is left alone",
+            task_cloud_sync_phase_get(st) == CLOUD_SYNC_PHASE_DIFF
+         && st->failures && st->unread->size == 1
+         && !strcmp(st->unread->list[0].key, "saves/core2/")
+         && !task_cloud_sync_key_in_scope(st, "saves/core2/notes.old2024")
+         && task_cloud_sync_key_in_scope(st, "saves/core1/f0000.srm")
+         && in_manifest(st->current_manifest, "saves/core1/f0000.srm"));
    task_cloud_sync_cleanup(task);
    free(task->title);
    free(task);

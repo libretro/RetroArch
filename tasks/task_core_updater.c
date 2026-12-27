@@ -1493,6 +1493,9 @@ static bool core_updater_staging_only_core(
                    || (     !strncmp(name, core, core_len)
                          && string_is_equal(name + core_len, ".sig")));
    }
+   /* A file not listed would go unchecked */
+   if (retro_dirent_error(rdir))
+      only = false;
    retro_closedir(rdir);
    return only;
 }
