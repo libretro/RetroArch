@@ -540,25 +540,36 @@ static int test_folder_poster(void)
    fclose(file);
    task_queue_init(true, NULL);
    gt_still_capture = 1;
-   for (pass = 0; pass < 2; pass++)
+   for (pass = 0; pass < 3; pass++)
    {
       reset_thumb(&th);
       gt_still_cb = NULL;
       gfx_thumbnail_request_poster(folder, &th, 192, NULL, NULL);
-      if (pass)
+      if (pass == 1)
          gfx_thumbnail_reset(&th);
       if (!task_queue_wait_timeout(NULL, NULL, 5000000))
          bad = 1;
       /* The scanner is retired. The queued image still owns its path
        * through the tag, while the tile identifies the folder. */
-      if (!pass && (!gt_still_cb || !gt_still_path
+      if (pass != 1 && (!gt_still_cb || !gt_still_path
+               || !(gt_still_flags & TASK_IMAGE_LOAD_BORROW_IMAGES)
+               || !(gt_still_flags & TASK_IMAGE_LOAD_BORROW_PATHS)
                || strcmp(path_basename(gt_still_path), "cover.webp")
                || !gfx_thumbnail_has_file(&th, folder)))
          bad = 1;
-      if (pass && gt_still_cb)
+      if (pass == 1 && gt_still_cb)
          bad = 1;
       if (gt_still_cb)
-         gt_still_cb(NULL, NULL, gt_still_ud, NULL);
+      {
+         struct texture_image *img = gt_still_image(0x7142u, 0);
+         if (pass == 2)
+            gfx_thumbnail_reset(&th);
+         if (!img)
+            bad = 1;
+         gt_still_deliver(img);
+         if ((!pass && !th.texture) || (pass == 2 && th.texture))
+            bad = 1;
+      }
       gfx_thumbnail_reset(&th);
    }
    gt_still_capture = 0;
@@ -583,7 +594,8 @@ static int test_poster_return(const char *path)
    gt_still_cb = NULL;
    gfx_thumbnail_request_poster(path, &th, 192, &duration, NULL);
    gt_still_capture = 0;
-   if (!gt_still_cb || !(img = gt_still_image(0x7142u, 0)))
+   if (!gt_still_cb || !(gt_still_flags & TASK_IMAGE_LOAD_BORROW_IMAGES)
+         || !(img = gt_still_image(0x7142u, 0)))
       return 1;
    gt_still_deliver(img);
    poster = th.anim_surface;
