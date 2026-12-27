@@ -1310,6 +1310,82 @@ static void test_glsl_flatten(void)
    CHECK(alloc_live == 0);
 }
 
+/* However many constants a stage has, each is made once: scalars and
+ * vectors, asked for again long after they were made. */
+#define MANY 3000
+static void test_many_consts(void)
+{
+   static char        src[MANY * 64 + 512];
+   static uint8_t     seen[MANY + 1];
+   struct rslc_opts   o;
+   struct rslc_result r;
+   char               err[128];
+   size_t             n;
+   unsigned           i, pass, floats = 0, vecs = 0;
+
+   memset(seen, 0, sizeof(seen));
+   n = (size_t)sprintf(src, "#version 450\nlayout(location = 0) out vec4 c;\n"
+         "layout(location = 0) in float a;\nvoid main() { vec2 v = vec2(a);\n");
+   for (pass = 0; pass < 2; pass++)
+      for (i = 0; i < MANY; i++)
+         n += (size_t)sprintf(src + n, "v += a * vec2(%u.0, %u.0);\n", i + 1, MANY - i);
+   n += (size_t)sprintf(src + n, "c = v.xyxy; }\n");
+   opts_default(&o, err, sizeof(err));
+   o.dst = RSLC_DST_SPIRV;
+   CHECK(rslc_compile(src, n, RSLC_STAGE_FRAGMENT, &o, &r));
+   for (i = 5; i < r.spirv_len; i += r.spirv[i] >> 16)
+   {
+      unsigned op = r.spirv[i] & 0xffffu;
+      if (op == 43)        /* OpConstant */
+      {
+         float f;
+         memcpy(&f, &r.spirv[i + 3], sizeof(f));
+         if (f >= 1.0f && f <= (float)MANY)
+         {
+            CHECK(!seen[(unsigned)f]);
+            seen[(unsigned)f] = 1;
+            floats++;
+         }
+      }
+      else if (op == 44)   /* OpConstantComposite */
+         vecs++;
+   }
+   CHECK(floats == MANY && vecs == MANY);
+   rslc_result_free(&r, &o);
+   CHECK(alloc_live == 0);
+}
+
+/* A directive's line is left as a token of it would leave it: the line
+ * an error after it names is right whatever the directive ended in. */
+static void test_skipped_lines(void)
+{
+   static const struct { const char *src, *err; } t[] = {
+      { "#pragma parameter A \"it's // x\" 1.0 /* not\n closed here */ 2\n\n  \t\nx y;\n", "(line 6)" },
+      { "#pragma a \\\n b \\\r\n c\n\r\nx y;\n",                              "(line 6)" },
+      { "#pragma a // b \\\n x y;\nx y;\n",                                   "(line 4)" },
+      { "#pragma \"open\nx y;\n",                                             "(line 3)" },
+      { "#ifndef Q /* a\n */ junk\n#endif junk \\\n more\nx y;\n",             "(line 6)" },
+      { "#line 40 \"f.inc\"\n\n\nx y;\n",                                      "(f.inc:42)" },
+      { "#define N 40\n#line N \"f.inc\"\nx y;\n",                              "(f.inc:40)" },
+      { "const float k = 1.5e+ ;\n",                                          "(line 2)" }
+   };
+   struct rslc_opts   o;
+   struct rslc_result r;
+   char               err[128], src[256];
+   unsigned           i;
+   for (i = 0; i < sizeof(t) / sizeof(t[0]); i++)
+   {
+      opts_default(&o, err, sizeof(err));
+      err[0] = '\0';
+      sprintf(src, "#version 450\n%s", t[i].src);
+      CHECK(!rslc_compile(src, strlen(src), RSLC_STAGE_FRAGMENT, &o, &r));
+      if (!strstr(err, t[i].err))
+         fprintf(stderr, "case %u: %s\n", i, err);
+      CHECK(strstr(err, t[i].err) != NULL);
+   }
+   CHECK(alloc_live == 0);
+}
+
 /* One parse, two results: each what a compile of its own gives, the
  * text a string that is its whole allocation. A refusal of the second
  * leaves the first, a refusal of the first leaves neither, and a stage
@@ -2608,6 +2684,8 @@ int main(int argc, char **argv)
    test_glsl();
    test_glsl_reserved();
    test_glsl_flatten();
+   test_many_consts();
+   test_skipped_lines();
    test_also();
    test_hlsl();
    test_hlsl_scoping();

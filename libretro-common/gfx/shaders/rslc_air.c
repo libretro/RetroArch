@@ -111,6 +111,7 @@ struct air_const
    uint32_t v;       /* bits; an aggregate: where in const_ops */
    uint32_t n;       /* an aggregate's count */
    uint32_t next;    /* in its hash bucket, plus one */
+   uint32_t hash;
 };
 
 struct air_fn
@@ -260,7 +261,8 @@ struct air_emit
    struct rslc_pbuf md;          /* uint32_t: the metadata's records: code, count, operands */
    struct rslc_pbuf out;         /* the bitstream */
 
-   uint32_t         chash[256];  /* constants by their hash, plus one */
+   uint32_t        *chash;       /* constants by their hash, plus one */
+   uint32_t         nchash;      /* a power of two */
    struct air_arg   args[AIR_MAX_ARGS];
    struct air_attr  attrs[AIR_MAX_ATTRS];
    uint32_t         nargs;
@@ -475,11 +477,32 @@ static uint32_t air_const(struct air_emit *e, uint32_t type, unsigned kind, uint
          h = (h ^ ops[i]) * 16777619u;
    else
       h = (h ^ v) * 16777619u;
-   h = (h ^ (h >> 15)) & 255u;
+   h ^= h >> 15;
+   at = AIR_COUNT(e->consts, struct air_const);
+   if (at >= e->nchash)
+   {
+      uint32_t  nh = e->nchash ? e->nchash * 2 : 256;
+      uint32_t *ch = (uint32_t*)rslc_arena_zalloc(e->c, nh * sizeof(*ch));
+      if (!ch)
+      {
+         e->ok = false;
+         return 0;
+      }
+      for (i = 0; i < at; i++)
+      {
+         struct air_const *o = AIR_AT(e->consts, struct air_const, i);
+         o->next = ch[o->hash & (nh - 1)];
+         ch[o->hash & (nh - 1)] = i + 1;
+      }
+      e->chash  = ch;
+      e->nchash = nh;
+   }
+   k.hash = h;
+   h     &= e->nchash - 1;
    for (at = e->chash[h]; at && e->ok; )
    {
       const struct air_const *o = AIR_AT(e->consts, struct air_const, at - 1);
-      if (o->type == type && o->kind == kind && o->n == n && (kind == AIR_C_AGG
+      if (o->hash == k.hash && o->type == type && o->kind == kind && o->n == n && (kind == AIR_C_AGG
                ? !memcmp(AIR_AT(e->const_ops, uint32_t, o->v), ops, n * sizeof(uint32_t))
                : o->v == v))
          return at | AIR_R_CONST;

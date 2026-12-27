@@ -87,9 +87,10 @@ enum dl_const_kind { DL_C_INT = 0, DL_C_FLOAT, DL_C_UNDEF, DL_C_NULL };
 
 struct dl_const
 {
+   int64_t  v;
    uint32_t type;
    uint32_t kind;
-   int64_t  v;
+   uint32_t next;   /* the one before it on its chain of const_heads, + 1 */
 };
 
 struct dl_fn
@@ -183,6 +184,8 @@ struct dl_mod
    struct rslc_pbuf labels;     /* uint32_t: a label's place among the blocks */
    struct rslc_pbuf out;        /* the bitstream's words */
 
+   uint32_t *const_heads;       /* a hash of consts: the newest on each chain, + 1 */
+   uint32_t nconst_heads;       /* a power of two */
    uint32_t nvalues;            /* instruction results so far */
    uint32_t nblocks;            /* blocks begun so far */
    uint32_t nmd;                /* metadata that has a number so far */
@@ -275,23 +278,54 @@ static uint32_t dl_struct(struct dl_mod *d, const char *name, const uint32_t *me
 
 /* --- constants and functions --- */
 
+/* The chain a constant is on. */
+static uint32_t *dl_const_head(struct dl_mod *d, uint32_t type, unsigned kind, int64_t v)
+{
+   uint32_t h = (uint32_t)v ^ (uint32_t)((uint64_t)v >> 32);
+   h = (h ^ (type << 2 | kind) * 0x9e3779b1u) * 0x85ebca6bu;
+   return &d->const_heads[(h ^ h >> 15) & (d->nconst_heads - 1)];
+}
+
 static uint32_t dl_const(struct dl_mod *d, uint32_t type, unsigned kind, int64_t v)
 {
    struct dl_const k;
    uint32_t n = DL_COUNT(d->consts, struct dl_const);
-   uint32_t i = n;
+   uint32_t i, *head;
 
-   /* the newest first: a program's constants come in runs */
-   while (i--)
+   if (n >= d->nconst_heads)
    {
-      const struct dl_const *o = DL_AT(d->consts, struct dl_const, i);
-      if (o->type == type && o->kind == kind && o->v == v)
-         return i | DL_CONST_REF;
+      uint32_t  nheads = d->nconst_heads ? d->nconst_heads * 2 : 256;
+      uint32_t *heads  = (uint32_t*)rslc_arena_zalloc(d->c, nheads * sizeof(*heads));
+      if (!heads)
+      {
+         d->failed = true;
+         return DL_CONST_REF;
+      }
+      d->const_heads  = heads;
+      d->nconst_heads = nheads;
+      for (i = 0; i < n; i++)
+      {
+         struct dl_const *o = DL_AT(d->consts, struct dl_const, i);
+         head    = dl_const_head(d, o->type, o->kind, o->v);
+         o->next = *head;
+         *head   = i + 1;
+      }
    }
+   head = dl_const_head(d, type, kind, v);
+   for (i = *head; i;)
+   {
+      const struct dl_const *o = DL_AT(d->consts, struct dl_const, i - 1);
+      if (o->v == v && o->type == type && o->kind == kind)
+         return (i - 1) | DL_CONST_REF;
+      i = o->next;
+   }
+   k.v    = v;
    k.type = type;
    k.kind = kind;
-   k.v    = v;
+   k.next = *head;
    dl_put(d, &d->consts, &k, sizeof(k));
+   if (!d->failed)
+      *head = n + 1;
    return n | DL_CONST_REF;
 }
 
