@@ -1967,7 +1967,8 @@ static void audio_toolbar(bool shaders)
    {
       gfx_media_view_t *preview = &menu->mailbox.views[gfx_media_read_slot(&menu->mailbox.slots)];
       *preview = view;
-      menu->subtitle_view.discovering = true;
+      menu->subtitle_mailbox.views[gfx_media_read_slot(
+            &menu->subtitle_mailbox.slots)].discovering = true;
       memset(&font, 0, sizeof(font));
       font.size = 20.0f;
       drawing = true;

@@ -56,7 +56,6 @@ typedef struct menu_media_controls
    float highlight[MEDIA_BUTTON_CAPACITY], press[MEDIA_BUTTON_CAPACITY];
    struct gfx_surface *icons[MEDIA_ICON_COUNT];
    gfx_media_subtitle_mailbox_t subtitle_mailbox;
-   gfx_media_subtitle_view_t subtitle_view; /* render thread */
    int64_t statusbars_activity; /* main-thread inactivity clock */
    unsigned statusbars_pointer;
    unsigned statusbar_width, statusbar_height; /* reserved only while shown */

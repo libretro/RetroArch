@@ -397,7 +397,7 @@ rsubtitle_srt_t *gfx_media_subtitle_acquire(gfx_media_subtitle_mailbox_t *mailbo
 void gfx_media_subtitle_publish(gfx_media_subtitle_mailbox_t *mailbox,
       const gfx_media_subtitle_view_t *view)
 {
-   unsigned slot, i;
+   unsigned slot;
    rsubtitle_srt_t *old;
    if (!mailbox)
       return;
@@ -407,20 +407,13 @@ void gfx_media_subtitle_publish(gfx_media_subtitle_mailbox_t *mailbox,
    mailbox->ass_time = view ? view->ass_time : 0;
    retro_atomic_store_release_int(&mailbox->ass_lock, 0);
    rsubtitle_srt_free(old);
-   for (slot = 0; slot < 3; slot++)
-      if (retro_atomic_cas_int(&mailbox->states[slot], 0, 1))
-         break;
-   if (slot == 3)
-      return;
+   slot = gfx_media_write_slot(&mailbox->slots);
    if (view)
       mailbox->views[slot] = *view;
    else
       memset(&mailbox->views[slot], 0, sizeof(mailbox->views[slot]));
    mailbox->views[slot].ass = NULL;
-   for (i = 0; i < 3; i++)
-      if (i != slot)
-         retro_atomic_cas_int(&mailbox->states[i], 2, 0);
-   retro_atomic_store_release_int(&mailbox->states[slot], 2);
+   gfx_media_publish_slot(&mailbox->slots, slot);
 }
 
 void gfx_media_subtitle_publish_current(gfx_media_subtitle_mailbox_t *mailbox,
@@ -445,15 +438,8 @@ void gfx_media_subtitle_publish_current(gfx_media_subtitle_mailbox_t *mailbox,
 bool gfx_media_subtitle_consume(gfx_media_subtitle_mailbox_t *mailbox,
       gfx_media_subtitle_view_t *view)
 {
-   unsigned i;
-   if (!mailbox || !view)
+   if (!mailbox || !view || !gfx_media_receive_slot(&mailbox->slots))
       return false;
-   for (i = 0; i < 3; i++)
-      if (retro_atomic_cas_int(&mailbox->states[i], 2, 3))
-      {
-         *view = mailbox->views[i];
-         retro_atomic_store_release_int(&mailbox->states[i], 0);
-         return true;
-      }
-   return false;
+   *view = *gfx_media_subtitle_current(mailbox);
+   return true;
 }

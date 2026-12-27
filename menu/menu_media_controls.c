@@ -1097,7 +1097,9 @@ static void menu_media_subtitle_draw(menu_media_controls_t *media,
    unsigned alignment;
    uint32_t color;
    float scale;
-   gfx_media_subtitle_consume(&media->subtitle_mailbox, &media->subtitle_view);
+   const gfx_media_subtitle_view_t *subtitle;
+   gfx_media_receive_slot(&media->subtitle_mailbox.slots);
+   subtitle = gfx_media_subtitle_current(&media->subtitle_mailbox);
    if (!font || font->size <= 0.0f || width < 96 || height < 96) return;
    {
       struct menu_ass_context ctx;
@@ -1107,9 +1109,9 @@ static void menu_media_subtitle_draw(menu_media_controls_t *media,
       target.glyph = menu_ass_glyph; target.rect = menu_ass_rect;
       if (menu_media_ass_draw(media, &target)) return;
    }
-   if (!media->subtitle_view.text[0]) return;
-   alignment = media->subtitle_view.alignment;
-   color = media->subtitle_view.argb;
+   if (!subtitle->text[0]) return;
+   alignment = subtitle->alignment;
+   color = subtitle->argb;
    color = color ? (color << 8) | (color >> 24) : 0xffffffffU;
    line_height = height / 28;
    if (line_height < 12)
@@ -1120,8 +1122,8 @@ static void menu_media_subtitle_draw(menu_media_controls_t *media,
       return;
    max_width = width * 4 / 5;
    wrapped[0] = '\0';
-   word_wrap_wideglyph(wrapped, sizeof(wrapped), media->subtitle_view.text,
-         strlen(media->subtitle_view.text), max_width / glyph_width, 200, 8);
+   word_wrap_wideglyph(wrapped, sizeof(wrapped), subtitle->text,
+         strlen(subtitle->text), max_width / glyph_width, 200, 8);
    line = wrapped;
    while (*line && count < ARRAY_SIZE(lines))
    {
@@ -1832,7 +1834,8 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
    {
       char track[160];
       float track_scale;
-      menu_media_controls_subtitle_caption(&media->subtitle_view, track, sizeof(track));
+      menu_media_controls_subtitle_caption(
+            gfx_media_subtitle_current(&media->subtitle_mailbox), track, sizeof(track));
       track_scale = menu_media_fit_text(font, track, scale * 0.8f, view->layout.panel.w);
       gfx_display_draw_text(font, track, (float)view->layout.panel.x,
             (float)(view->layout.panel.y + 4 * view->layout.unit), dims,

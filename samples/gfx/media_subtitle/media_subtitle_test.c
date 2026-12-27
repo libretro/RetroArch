@@ -143,22 +143,23 @@ static void lifecycle(bool threaded)
 #ifdef HAVE_THREADS
 static retro_atomic_int_t mailbox_done;
 static unsigned mailbox_reads;
-static gfx_media_subtitle_view_t mailbox_write, mailbox_read;
+static gfx_media_subtitle_view_t mailbox_write;
 
 static void mailbox_reader(void *data)
 {
    (void)data;
    for (;;)
    {
-      if (gfx_media_subtitle_consume(&mailbox, &mailbox_read))
+      if (gfx_media_receive_slot(&mailbox.slots))
       {
+         const gfx_media_subtitle_view_t *mailbox_read = gfx_media_subtitle_current(&mailbox);
          size_t i;
-         unsigned char letter = (unsigned char)mailbox_read.text[0];
+         unsigned char letter = (unsigned char)mailbox_read->text[0];
          assert(letter >= 'a' && letter <= 'z');
-         assert(mailbox_read.truncated == ((letter - 'a') & 1));
-         for (i = 0; i < sizeof(mailbox_read.text) - 1; i++)
-            assert((unsigned char)mailbox_read.text[i] == letter);
-         assert(!mailbox_read.text[sizeof(mailbox_read.text) - 1]);
+         assert(mailbox_read->truncated == ((letter - 'a') & 1));
+         for (i = 0; i < sizeof(mailbox_read->text) - 1; i++)
+            assert((unsigned char)mailbox_read->text[i] == letter);
+         assert(!mailbox_read->text[sizeof(mailbox_read->text) - 1]);
          mailbox_reads++;
       }
       else if (retro_atomic_load_acquire_int(&mailbox_done))

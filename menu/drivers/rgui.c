@@ -6707,8 +6707,9 @@ RGUI_NOINLINE static void rgui_media_subtitle_draw(rgui_t *rgui, unsigned dims)
    unsigned columns, alignment;
    uint16_t color;
    int bottom;
-   gfx_media_subtitle_consume(&rgui->media.subtitle_mailbox,
-         &rgui->media.subtitle_view);
+   const gfx_media_subtitle_view_t *subtitle;
+   gfx_media_receive_slot(&rgui->media.subtitle_mailbox.slots);
+   subtitle = gfx_media_subtitle_current(&rgui->media.subtitle_mailbox);
    if (!rgui->font_width_stride
          || !rgui->font_height_stride || width < 96 || height < 96)
       return;
@@ -6721,15 +6722,15 @@ RGUI_NOINLINE static void rgui_media_subtitle_draw(rgui_t *rgui, unsigned dims)
       target.glyph = rgui_ass_glyph; target.rect = rgui_ass_rect;
       if (menu_media_ass_draw(&rgui->media, &target)) return;
    }
-   if (!rgui->media.subtitle_view.text[0]) return;
-   alignment = rgui->media.subtitle_view.alignment;
-   color = rgui->media.subtitle_view.argb
-      ? argb32_to_pixel_platform_format(rgui->media.subtitle_view.argb)
+   if (!subtitle->text[0]) return;
+   alignment = subtitle->alignment;
+   color = subtitle->argb
+      ? argb32_to_pixel_platform_format(subtitle->argb)
       : rgui->colors.normal_color;
    columns = width * 4 / (5 * rgui->font_width_stride);
    wrapped[0] = '\0';
-   word_wrap(wrapped, sizeof(wrapped), rgui->media.subtitle_view.text,
-         strlen(rgui->media.subtitle_view.text), columns, 100, 8);
+   word_wrap(wrapped, sizeof(wrapped), subtitle->text,
+         strlen(subtitle->text), columns, 100, 8);
    line = wrapped;
    while (*line && count < ARRAY_SIZE(lines))
    {
@@ -7014,7 +7015,8 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
       char track[160];
       size_t columns = rgui->font_width_stride
          ? view->layout.panel.w / rgui->font_width_stride : 0;
-      menu_media_controls_subtitle_caption(&rgui->media.subtitle_view, track, sizeof(track));
+      menu_media_controls_subtitle_caption(
+            gfx_media_subtitle_current(&rgui->media.subtitle_mailbox), track, sizeof(track));
       if (utf8len(track) > columns)
          *(char*)utf8skip(track, columns) = '\0';
       rgui_blit_line(rgui, view->layout.panel.x,
