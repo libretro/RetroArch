@@ -62,6 +62,11 @@ const char *overlay_editor_art(unsigned i)
 }
 unsigned overlay_editor_group_parent(unsigned i) { return i; }
 
+float overlay_editor_switch_offset(unsigned i)
+{
+   return 0.0f;
+}
+
 bool overlay_editor_bounds(unsigned i, bool visual, float *x, float *y,
       float *w, float *h)
 {

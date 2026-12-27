@@ -570,6 +570,12 @@ static INLINE void input_overlay_hold_selector(input_overlay_state_t *state,
    desc->delta_x = desc->range_x * page_w * (m->held_travel / 32767.0f);
 }
 
+static INLINE float input_overlay_switch_offset(const struct overlay_v2_motion *m,
+      const struct overlay_desc *desc, float page_w)
+{
+   return desc->range_x * page_w * (m->latched ? 0.5f : -0.5f);
+}
+
 /* Read real touches before show-inputs adds synthetic highlights. */
 static INLINE bool input_overlay_toggle(struct overlay_v2_motion *m,
       struct overlay_desc *desc, float page_w, bool blocked)
@@ -583,7 +589,7 @@ static INLINE bool input_overlay_toggle(struct overlay_v2_motion *m,
    m->toggle_down = down;
    if (m->toggle == 2)
    {
-      desc->delta_x = desc->range_x * page_w * (m->latched ? 0.5f : -0.5f);
+      desc->delta_x = input_overlay_switch_offset(m, desc, page_w);
       desc->delta_y = 0;
    }
    return click;

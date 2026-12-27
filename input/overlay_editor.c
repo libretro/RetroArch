@@ -779,6 +779,16 @@ bool overlay_editor_bounds(unsigned index, bool visual, float *cx, float *cy,
    return true;
 }
 
+/* Only the cap moves. Keep placement and touch geometry centered on the rail. */
+float overlay_editor_switch_offset(unsigned index)
+{
+   float x, y, w, h;
+   if (strcmp(editor_desc(index, "_toggle"), "switch") ||
+         !overlay_editor_bounds(index, false, &x, &y, &w, &h))
+      return 0.0f;
+   return -0.5f * w;
+}
+
 static float editor_reach(unsigned index, const char *suffix, float fallback)
 {
    const char *s = editor_desc(index, suffix);

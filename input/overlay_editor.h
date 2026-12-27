@@ -79,6 +79,7 @@ bool overlay_editor_adjust_step(unsigned index, enum overlay_editor_property pro
       int delta, bool *at_limit);
 bool overlay_editor_bounds(unsigned index, bool visual, float *cx, float *cy,
       float *half_w, float *half_h);
+float overlay_editor_switch_offset(unsigned index);
 bool overlay_editor_match_touch(unsigned index);
 bool overlay_editor_hitbox(unsigned index, float *cx, float *cy, float *half_w, float *half_h);
 unsigned overlay_editor_detents(unsigned index);

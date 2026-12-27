@@ -679,6 +679,9 @@ bool overlay_editor_test(const char *dir)
                   value, sizeof(value)), "abxy_area"));
    }
    REQUIRE(overlay_editor_add_control_at(OVERLAY_EDITOR_SWITCH, 0.5f, 0.5f, &added));
+   REQUIRE(overlay_editor_hitbox(added, &x, &y, &w, &h));
+   REQUIRE(x == 0.5f && overlay_editor_switch_offset(added) == -0.5f * w);
+   REQUIRE(overlay_editor_switch_offset(added - 1) == 0.0f);
    REQUIRE(added == n + 1 && overlay_editor_group_parent(added) == n);
    REQUIRE(overlay_editor_undo() && overlay_editor_count() == n);
    REQUIRE(overlay_editor_add_control_at(OVERLAY_EDITOR_LATCH, 0.5f, 0.5f, &added));

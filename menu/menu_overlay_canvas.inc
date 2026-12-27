@@ -582,6 +582,8 @@ static void overlay_canvas_publish(void)
          float *v = c->bounds;
          if (!overlay_editor_bounds(i, true, v, v+1, v+2, v+3))
             memset(v, 0, sizeof(c->bounds));
+         else
+            v[0] += overlay_editor_switch_offset(i);
       }
    }
    if (frame->context.open && frame->context.tool_count && frame->context.track_light &&
@@ -1039,8 +1041,12 @@ static void overlay_canvas_mark_box(struct canvas_bank *bank, float x, float y)
       float cx, cy, rw, rh;
       bank->marked[i] = *overlay_editor_art(i)
          && overlay_editor_bounds(i, true, &cx, &cy, &rw, &rh)
-         && rw > 0 && rh > 0 && cx+rw >= b[0] && cx-rw <= b[2]
-         && cy+rh >= b[1] && cy-rh <= b[3];
+         && rw > 0 && rh > 0 && cy+rh >= b[1] && cy-rh <= b[3];
+      if (bank->marked[i])
+      {
+         cx += overlay_editor_switch_offset(i);
+         bank->marked[i] = cx+rw >= b[0] && cx-rw <= b[2];
+      }
       if (bank->marked[i])
       {
          if (!bank->marked_count)
@@ -1197,7 +1203,7 @@ static bool overlay_canvas_pick(float x, float y, float *cx, float *cy,
       {
          if ((!pass && !*overlay_editor_art(j - 1))
                || !overlay_editor_bounds(j - 1, true, cx, cy, rw, rh)
-               || fabsf(x - *cx) > *rw || fabsf(y - *cy) > *rh)
+               || fabsf(x - (*cx + overlay_editor_switch_offset(j - 1))) > *rw || fabsf(y - *cy) > *rh)
             continue;
          if (!bank->marked[j - 1])
             overlay_canvas_unmark(bank);
@@ -2626,6 +2632,8 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       float grip_x = (float)bar / (2 * view.w);
       float grip_y = (float)bar / (2 * view.h);
       bool selected = i < n && overlay_editor_bounds(i, true, &cx, &cy, &rw, &rh);
+      if (selected)
+         cx += overlay_editor_switch_offset(i);
       overlay_canvas.resizing = !overlay_canvas.bank->empty_box && overlay_canvas.bank->marked_count < 2 && selected &&
          x > cx && y > cy && fabsf(x - cx - rw) < grip_x && fabsf(y - cy - rh) < grip_y;
       overlay_canvas.tap_parent = false;
