@@ -1272,7 +1272,8 @@ static void gfx_widgets_start_msg_expiration_timer(
    timer.duration = duration;
    timer.userdata = msg_widget;
 
-   gfx_animation_timer_start_widget(&msg_widget->expiration_timer, &timer);
+   if (!gfx_animation_timer_start_widget(&msg_widget->expiration_timer, &timer))
+      msg_widget->flags |= DISPWIDG_FLAG_EXPIRED;
 
    msg_widget->flags                   |=
       DISPWIDG_FLAG_EXPIRATION_TIMER_STARTED;

@@ -1009,6 +1009,72 @@ static void test_notification_burst(void)
    gfx_widgets_deinit(false);
 }
 
+static void test_rejected_message_animations(void)
+{
+   extern bool stub_reject_animation, stub_reject_timer;
+   extern gfx_timer_ctx_entry_t *stub_capture_timer;
+   unsigned i;
+   if (!widgets_up())
+   {
+      CHECK(false, "message recovery init");
+      return;
+   }
+   pump(1);
+   stub_reject_animation = true;
+   for (i = 0; i < 2; i++)
+   {
+      const gfx_widget_t *widget = i ? &gfx_widget_libretro_message : &gfx_widget_generic_message;
+      void (*post)(const char*, unsigned) = i
+            ? gfx_widget_set_libretro_message : gfx_widget_set_generic_message;
+      gfx_timer_ctx_entry_t timer = {0};
+      stub_capture_timer = &timer;
+      post("Recovery", 200);
+      text_record_reset();
+      pump(2);
+      CHECK(widget->visible() && y_of("Recovery") >= 0 && timer.cb,
+            "rejected slide starts the normal display timer");
+      if (timer.cb)
+         timer.cb(timer.userdata);
+      CHECK(!widget->visible(), "rejected fade returns to idle");
+      stub_capture_timer = NULL;
+      stub_reject_timer = true;
+      post("No timer", 200);
+      pump(2);
+      CHECK(!widget->visible(), "refused timer and fade cannot strand a message");
+      stub_reject_timer = false;
+   }
+   stub_reject_timer = true;
+   gfx_widget_set_progress_message("No timer", 200, 3, 10);
+   gfx_widgets_push_notification("No timer", 8, 200, MESSAGE_QUEUE_CATEGORY_INFO);
+   pump(2);
+   CHECK(!gfx_widget_progress_message.visible(), "progress timer failure releases priority");
+   CHECK(!dispwidget_get_ptr()->current_msgs_size, "failed timer retires queued notification");
+   gfx_widget_volume_update_and_show(0.0f, true);
+   pump(1);
+   CHECK(!gfx_widget_volume.visible(), "volume recovers from rejected timer and fade");
+   stub_reject_timer = false;
+   {
+      extern unsigned stub_animation_attempts;
+      gfx_timer_ctx_entry_t timer = {0};
+      stub_capture_timer = &timer;
+      gfx_widget_volume_update_and_show(0.0f, false);
+      pump(1);
+      stub_capture_timer = NULL;
+      CHECK(timer.cb && gfx_widget_volume.visible(), "volume shows again after refusal");
+      stub_animation_attempts = 0;
+      if (timer.cb)
+         timer.cb(timer.userdata);
+      CHECK(stub_animation_attempts == 1 && !gfx_widget_volume.visible(),
+            "a single fade controls both volume layers");
+   }
+   gfx_widget_set_progress_message("Recovered", 200, 1, 50);
+   text_record_reset();
+   pump(1);
+   CHECK(y_of("Recovered") >= 0, "new lower priority progress can display");
+   stub_reject_animation = false;
+   gfx_widgets_deinit(false);
+}
+
 static void test_generic_message(void)
 {
    extern bool stub_finish_animation;
@@ -1240,6 +1306,7 @@ int main(void)
    test_status_length();
    test_progress_priority();
    test_notification_burst();
+   test_rejected_message_animations();
    test_generic_message();
    test_libretro_message();
    test_volume_icons();

@@ -156,13 +156,13 @@ static void gfx_widget_set_progress_message_state(
    timer.cb       = gfx_widget_progress_message_fadeout;
    timer.userdata = state;
 
-   gfx_animation_timer_start_widget(&state->timer, &timer);
-
    /* Set initial widget opacity */
    state->alpha  = 1.0f;
 
    state->current = cmd;
    progress_message_update_width(state);
+   if (!gfx_animation_timer_start_widget(&state->timer, &timer) && timer.duration)
+      gfx_widget_progress_message_fadeout(state);
 }
 
 /* One slot for the displayed message and one for the next frame's

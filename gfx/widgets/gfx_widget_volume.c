@@ -46,7 +46,6 @@ struct gfx_widget_volume_state
    float bar_loud[16];
    float bar_loudest[16];
    float alpha;
-   float text_alpha;
    float percent;
    float timer;   /* float alignment */
 
@@ -82,7 +81,6 @@ static gfx_widget_volume_state_t p_w_volume_st = {
    COLOR_HEX_TO_FLOAT(ICON_COLOR_BLUE, 1.0f),
    COLOR_HEX_TO_FLOAT(ICON_COLOR_YELLOW, 1.0f),
    COLOR_HEX_TO_FLOAT(ICON_COLOR_RED, 1.0f),
-   0.0f,
    0.0f,
    1.0f,
    0.0f,
@@ -134,7 +132,7 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
             preview && video_info->widget_volume_placing ? video_info->widget_preview_sample & 7 : 0];
       bool mute                            = preview ? !sample->label : state->mute;
       float percent                        = preview ? sample->level : state->percent;
-      float text_alpha                     = preview ? 1.0f : state->text_alpha;
+      float text_alpha                     = preview ? 1.0f : state->alpha;
       dispgfx_widget_t *p_dispwidget       = (dispgfx_widget_t*)user_data;
       gfx_widget_font_data_t *font_regular = &p_dispwidget->gfx_widget_fonts.regular;
 
@@ -235,7 +233,7 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
       volume_text_y += y;
 
       /* Backdrop */
-      gfx_display_set_alpha(backdrop_orig, preview ? DEFAULT_BACKDROP : state->alpha);
+      gfx_display_set_alpha(backdrop_orig, text_alpha * DEFAULT_BACKDROP);
 
       gfx_display_draw_quad(
             p_disp,
@@ -378,11 +376,9 @@ static void gfx_widget_volume_timer_end(void *userdata)
    entry.target_value   = 0.0f;
    entry.userdata       = NULL;
 
-   gfx_animation_push_widget(&entry);
-
-   entry.subject        = &state->text_alpha;
-
-   gfx_animation_push_widget(&entry);
+   /* The backdrop follows the same fade at reduced opacity. */
+   if (!gfx_animation_push_widget(&entry))
+      state->alpha = 0.0f;
 }
 
 static void gfx_widget_volume_update_and_show_state(float new_volume, bool mute)
@@ -401,15 +397,15 @@ static void gfx_widget_volume_update_and_show_state(float new_volume, bool mute)
       snprintf(state->percent_label, sizeof(state->percent_label),
             "%d%%", (int)(state->percent * 100.0f));
    }
-   state->alpha      = DEFAULT_BACKDROP;
-   state->text_alpha = 1.0f;
+   state->alpha      = 1.0f;
    state->mute       = mute;
 
    entry.cb          = gfx_widget_volume_timer_end;
    entry.duration    = VOLUME_DURATION;
    entry.userdata    = NULL;
 
-   gfx_animation_timer_start_widget(&state->timer, &entry);
+   if (!gfx_animation_timer_start_widget(&state->timer, &entry))
+      gfx_widget_volume_timer_end(NULL);
 }
 
 void gfx_widget_volume_update_and_show(float new_volume, bool mute)

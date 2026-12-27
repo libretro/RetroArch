@@ -144,8 +144,9 @@ static void gfx_widget_libretro_message_wait_cb(void *userdata)
    animation_entry.cb           = gfx_widget_libretro_message_fade_out_cb;
    animation_entry.userdata     = NULL;
 
-   gfx_animation_push_widget(&animation_entry);
    state->status = GFX_WIDGET_LIBRETRO_MESSAGE_FADE_OUT;
+   if (!gfx_animation_push_widget(&animation_entry))
+      gfx_widget_libretro_message_fade_out_cb(NULL);
 }
 
 static void gfx_widget_libretro_message_slide_in_cb(void *userdata)
@@ -159,8 +160,9 @@ static void gfx_widget_libretro_message_slide_in_cb(void *userdata)
    timer.cb       = gfx_widget_libretro_message_wait_cb;
    timer.userdata = state;
 
-   gfx_animation_timer_start_widget(&state->timer, &timer);
    state->status = GFX_WIDGET_LIBRETRO_MESSAGE_WAIT;
+   if (!gfx_animation_timer_start_widget(&state->timer, &timer) && timer.duration)
+      gfx_widget_libretro_message_wait_cb(state);
 }
 
 /* Widget interface */
@@ -310,8 +312,9 @@ static void gfx_widget_libretro_message_iterate(void *user_data,
             animation_entry.cb           = gfx_widget_libretro_message_slide_in_cb;
             animation_entry.userdata     = state;
 
-            gfx_animation_push_widget(&animation_entry);
             state->status = GFX_WIDGET_LIBRETRO_MESSAGE_SLIDE_IN;
+            if (!gfx_animation_push_widget(&animation_entry))
+               gfx_widget_libretro_message_slide_in_cb(state);
             break;
          case GFX_WIDGET_LIBRETRO_MESSAGE_FADE_IN:
          case GFX_WIDGET_LIBRETRO_MESSAGE_FADE_OUT:
@@ -341,8 +344,9 @@ static void gfx_widget_libretro_message_iterate(void *user_data,
                   animation_entry.cb           = gfx_widget_libretro_message_slide_in_cb;
                   animation_entry.userdata     = state;
 
-                  gfx_animation_push_widget(&animation_entry);
                   state->status = GFX_WIDGET_LIBRETRO_MESSAGE_FADE_IN;
+                  if (!gfx_animation_push_widget(&animation_entry))
+                     gfx_widget_libretro_message_slide_in_cb(state);
                }
             }
             break;

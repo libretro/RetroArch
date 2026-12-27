@@ -360,6 +360,7 @@ font_data_t *gfx_display_font_file(gfx_display_t *p_disp, const char *fontpath,
 /* --- animation --- */
 bool stub_finish_animation;
 bool stub_reject_animation;
+unsigned stub_animation_attempts;
 gfx_animation_ctx_entry_t stub_stack_move;
 #ifdef TEST_PROGRESS_WIDGET
 gfx_timer_ctx_entry_t *stub_capture_timer;
@@ -374,6 +375,7 @@ bool gfx_animation_push_widget(gfx_animation_ctx_entry_t *entry)
       stub_capture_fade->userdata = entry->userdata;
    }
 #endif
+   stub_animation_attempts++;
    if (stub_reject_animation)
       return false;
    if (stub_stack_font && entry->cb)
@@ -389,7 +391,8 @@ uintptr_t stub_last_killed_animation_tag;
 bool gfx_animation_kill_widget_by_tag(uintptr_t *tag)
 { stub_last_killed_animation_tag = *tag; return true; }
 unsigned stub_timer_starts;
-void gfx_animation_timer_start_widget(float *timer,
+bool stub_reject_timer;
+bool gfx_animation_timer_start_widget(float *timer,
       gfx_timer_ctx_entry_t *timer_entry)
 {
 #ifdef TEST_PROGRESS_WIDGET
@@ -401,6 +404,7 @@ void gfx_animation_timer_start_widget(float *timer,
    stub_timer_starts++;
    if (timer)
       *timer = 0.0f;
+   return !stub_reject_timer;
 }
 void gfx_animation_widgets_own(bool worker) { (void)worker; }
 void gfx_animation_update_widgets(retro_time_t current_time,

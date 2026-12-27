@@ -130,8 +130,8 @@ enum texture_filter_type gfx_display_texture_filter(void)
 
 bool gfx_animation_push_widget(gfx_animation_ctx_entry_t *e) { (void)e; return true; }
 bool gfx_animation_kill_widget_by_tag(uintptr_t *t) { (void)t; return true; }
-void gfx_animation_timer_start_widget(float *t, gfx_timer_ctx_entry_t *e)
-{ (void)t; (void)e; }
+bool gfx_animation_timer_start_widget(float *t, gfx_timer_ctx_entry_t *e)
+{ (void)t; (void)e; return true; }
 int font_driver_get_message_width(void *f, const char *m, size_t l, float s)
 { (void)f; (void)m; (void)s; return (int)l * 8; }
 void gfx_display_blend_begin(gfx_display_ctx_driver_t *d, void *u) { (void)d; (void)u; }
