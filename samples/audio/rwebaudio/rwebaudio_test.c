@@ -183,6 +183,27 @@ static void run(const char *what, uint32_t asked, unsigned max,
    for (c = 0; c < expect_ch && queued_frames == 480; c++)
       for (f = 0; f < 480; f += 97)
          CHECK(queued[c][f] == (float)(c * 1000 + f), "plane %u frame %u is %g", c, f, queued[c][f]);
+   /* The same block from writes of any length, the last running on into
+    * the next block. */
+   {
+      static const unsigned lens[] = { 1, 7, 160, 305, 200 };
+      unsigned i, at = 0;
+      memset(queued, 0, sizeof(queued));
+      for (i = 0; i < sizeof(lens) / sizeof(lens[0]); i++)
+      {
+         static float part[305 * 8];
+         for (f = 0; f < lens[i]; f++)
+            for (c = 0; c < expect_ch; c++)
+               part[f * expect_ch + c] = (float)(c * 1000 + (at + f) % 480);
+         CHECK(audio_rwebaudio.write(h, part, lens[i] * expect_ch * sizeof(float))
+               == (ssize_t)(lens[i] * expect_ch * sizeof(float)), "a part came back short");
+         at += lens[i];
+      }
+      for (c = 0; c < expect_ch; c++)
+         for (f = 0; f < 480; f++)
+            CHECK(queued[c][f] == (float)(c * 1000 + f),
+                  "in parts, plane %u frame %u is %g", c, f, queued[c][f]);
+   }
    audio_rwebaudio.free(h);
 }
 

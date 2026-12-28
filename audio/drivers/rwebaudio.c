@@ -161,11 +161,25 @@ static ssize_t rwebaudio_write(void *data, const void *s, size_t len)
 
    while (num_frames)
    {
-      for (c = 0; c < rwebaudio->channels; c++)
-         rwebaudio->tmpbuf[c * rwebaudio->tmpbuf_frames
-               + rwebaudio->tmpbuf_offset] = *(samples++);
-      num_frames--;
-      if (++rwebaudio->tmpbuf_offset == rwebaudio->tmpbuf_frames)
+      /* As much of the block as there is input for, plane by plane */
+      const unsigned channels = rwebaudio->channels;
+      size_t span             = rwebaudio->tmpbuf_frames
+            - rwebaudio->tmpbuf_offset;
+      if (span > num_frames)
+         span = num_frames;
+      for (c = 0; c < channels; c++)
+      {
+         size_t f;
+         const float *in = samples + c;
+         float *out      = rwebaudio->tmpbuf
+               + c * rwebaudio->tmpbuf_frames + rwebaudio->tmpbuf_offset;
+         for (f = 0; f < span; f++, in += channels)
+            out[f] = *in;
+      }
+      samples                  += span * channels;
+      num_frames               -= span;
+      rwebaudio->tmpbuf_offset += span;
+      if (rwebaudio->tmpbuf_offset == rwebaudio->tmpbuf_frames)
       {
          size_t queued            = RWebAudioQueueBuffer(
                rwebaudio->tmpbuf_frames,
