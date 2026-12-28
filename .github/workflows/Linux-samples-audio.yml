@@ -551,6 +551,9 @@ jobs:
           # frames a write gives up on are counted, not logged.
           make clean && make -j$(nproc) all
           ./audioworklet_test
+          # The JavaScript the driver carries, under Node with a mock
+          # context that rejects what it is asked.
+          node audioworklet_js_test.js
           make clean && make -j$(nproc) all SANITIZER=address,undefined
           ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 ./audioworklet_test
           echo "[pass] audioworklet_test (ASan)"

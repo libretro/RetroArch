@@ -390,7 +390,7 @@ static bool audioworklet_resume_ctx(void *data)
    if (!audioworklet->context_running)
    {
       MAIN_THREAD_ASYNC_EM_ASM({
-         emscriptenGetAudioObject($0).resume();
+         emscriptenGetAudioObject($0).resume().catch(function() {});
       }, audioworklet->context);
    }
    return audioworklet->context_running;
@@ -765,7 +765,7 @@ void audioworklet_close(void)
       return;
 
    MAIN_THREAD_EM_ASM({
-      emscriptenGetAudioObject($0).close();
+      emscriptenGetAudioObject($0).close().catch(function() {});
    }, audioworklet->context);
 }
 
@@ -814,7 +814,7 @@ static void audioworklet_free(void *data)
                (unsigned long)dropped);
    }
    MAIN_THREAD_ASYNC_EM_ASM({
-      emscriptenGetAudioObject($0).suspend();
+      emscriptenGetAudioObject($0).suspend().catch(function() {});
    }, audioworklet->context);
 }
 

@@ -40,6 +40,7 @@ $(SAMPLE_OBJDIR)/%.o: $$(call sample_src,$$*).c
 
 check: $(TARGET)
 	./$(TARGET)
+	node audioworklet_js_test.js
 
 clean:
 	rm -rf $(SAMPLE_OBJDIR)
