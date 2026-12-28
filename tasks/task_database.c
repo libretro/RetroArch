@@ -494,6 +494,9 @@ typedef struct scan_members
    char          first_name[128];
 } scan_members_t;
 
+/* Private archive walk storage, owned by the task that uses it. */
+typedef struct scan_members_walk scan_members_walk_t;
+
 typedef struct database_state_handle
 {
    database_info_list_t *info;
@@ -566,6 +569,7 @@ typedef struct database_state_handle
    database_info_index_job_t *index_job;
    /* The archive's directory, for each of its passes. */
    scan_members_t *members;
+   scan_members_walk_t *members_walk;
    /* The member the every-member pass and the archive's entries go on
     * from in the next step, and the scan's extensions, split once. */
    size_t member_next;
@@ -720,6 +724,7 @@ typedef struct scan_reader
    scan_slot_t    *slot;   /* the file in hand */
    scan_slot_t    *own;    /* its last MEMBER_OK */
    intfstream_t   *fd;
+   scan_members_walk_t *members_walk;
    int64_t         left;
    uint32_t        acc;
    bool            parked;
@@ -1767,19 +1772,20 @@ static uint32_t task_database_members_fp(const scan_members_t *m,
 
 /* The walk's transfer and userdata hold two paths each: too large for
  * a reader's frame. */
-typedef struct scan_members_walk
+struct scan_members_walk
 {
    file_archive_transfer_t         state;
    struct archive_extract_userdata userdata;
-} scan_members_walk_t;
+};
 #endif
 
 /* @path's directory and its set fingerprint; NULL when the directory
  * cannot be read through. */
-static scan_members_t *task_database_members_read(const char *path)
+static scan_members_t *task_database_members_read(const char *path,
+      scan_members_walk_t **scratch)
 {
 #ifdef HAVE_COMPRESSION
-   scan_members_walk_t *w         = (scan_members_walk_t*)calloc(1, sizeof(*w));
+   scan_members_walk_t *w         = *scratch;
    scan_members_t      *m         = (scan_members_t*)calloc(1, sizeof(*m));
    scan_rar_extra_t   **tail      = m ? &m->rar_extras : NULL;
    size_t               cap       = 1;
@@ -1789,9 +1795,14 @@ static scan_members_t *task_database_members_read(const char *path)
    uint32_t             prev_crc  = 0;
    bool                 first     = true;
    bool                 skip_fp   = false;
-   bool                 ok        = w && m;
+   bool                 ok;
    bool                 returnerr = false;
 
+   if (!w)
+      *scratch = w = (scan_members_walk_t*)calloc(1, sizeof(*w));
+   else
+      memset(w, 0, sizeof(*w));
+   ok = w && m;
    if (ok)
    {
       m->list = &m->first_member;
@@ -1963,29 +1974,25 @@ static scan_members_t *task_database_members_read(const char *path)
       file_archive_parse_file_iterate_stop(&w->state);
    if (!ok)
    {
-      free(w);
       task_database_members_free(m);
       return NULL;
    }
    if (!skip_fp && fp_count)
    {
-      /* The iterator is closed. Reuse its heap block for the CRCs,
-       * releasing it first if the directory needs a larger array. */
+      /* The iterator is closed. Reuse its task-owned storage for
+       * fingerprints that fit; larger arrays stay temporary. */
       uint32_t *crcs = (uint32_t*)w;
       if (fp_count > sizeof(*w) / sizeof(*crcs))
-      {
-         free(w);
          crcs = (uint32_t*)malloc(fp_count * sizeof(*crcs));
-      }
       if (crcs)
          m->set_fp = task_database_members_fp(m, crcs);
-      free(crcs);
+      if (crcs != (uint32_t*)w)
+         free(crcs);
    }
-   else
-      free(w);
    return m;
 #else
    (void)path;
+   (void)scratch;
    return NULL;
 #endif
 }
@@ -2274,6 +2281,8 @@ static void scan_reader_cleanup(retro_task_t *task)
 
    if (!rd->gone)
       scan_reader_leave(rd);
+   free(rd->members_walk);
+   rd->members_walk = NULL;
    scan_readers_unref(rd->blk);
 }
 
@@ -2316,7 +2325,8 @@ static void scan_reader_handler(retro_task_t *task)
       /* One taken back has its directory. */
       if (rd->slot->archive && !rd->slot->members)
       {
-         scan_members_t *m = task_database_members_read(rd->slot->path);
+         scan_members_t *m = task_database_members_read(rd->slot->path,
+               &rd->members_walk);
 
          rd->slot->members = m;
          /* Over the cutoff the scan reads it if it must: no grant is
@@ -4408,7 +4418,8 @@ static enum scan_verdict task_database_iterate_crc_lookup(
    {
       if (!db_state->members)
       {
-         scan_members_t *m = task_database_members_read(name);
+         scan_members_t *m = task_database_members_read(name,
+               &db_state->members_walk);
 
          if (!m)
             return task_database_whole_pass(db_state, name);
@@ -5826,6 +5837,8 @@ static void manual_scan_release_resources(manual_scan_handle_t *manual_scan)
          task_database_crc_close(dbstate);
          task_database_members_free(dbstate->members);
          dbstate->members = NULL;
+         free(dbstate->members_walk);
+         dbstate->members_walk = NULL;
          task_database_index_close(dbstate);
 #ifdef SCAN_HAVE_READERS
          database_info_index_job_free(manual_scan->setfp_job);

@@ -281,7 +281,7 @@ $(INDEX_TEST)$(EXE_EXT): $(INDEX_TEST_OBJECTS)
 # walks, playlist loads and file stats ran on, fail a chosen task_init,
 # fail the playlist folder walk, count the file system calls the
 # main thread makes, and see the scan begin each entry.
-SCAN_TEST_WRAPS := -Wl,--wrap=libretrodb_open -Wl,--wrap=task_queue_park \
+SCAN_TEST_WRAPS := -Wl,--wrap=calloc -Wl,--wrap=libretrodb_open -Wl,--wrap=task_queue_park \
 	-Wl,--wrap=intfstream_crc_step -Wl,--wrap=rm3u_is_m3u \
 	-Wl,--wrap=intfstream_read_at_direct \
 	-Wl,--wrap=task_nbio_slice_open -Wl,--wrap=task_nbio_slice_close \
