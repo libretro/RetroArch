@@ -420,7 +420,7 @@ const char *input_remote_pad_found(unsigned index, unsigned *player);
 bool input_remote_pad_toggle_player(unsigned user);
 bool input_remote_pad_active(void);
 void input_remote_pad_frame(void);
-uint16_t input_pad_preview(unsigned port, int16_t axes[4], bool *touch_pressed);
+uint16_t input_pad_preview(unsigned port, int16_t axes[4], uint16_t triggers[2], bool *touch_pressed);
 void input_remote_pad_stop(bool restore);
 #else
 #define input_remote_pad_active() false
@@ -880,9 +880,9 @@ typedef struct
     * input_driver_deadzones_refresh() when what they come from changes. */
    float port_deadzone[MAX_USERS][2];
    /* the sticks' outer deadzone and anti-deadzone, from the settings */
-   float stick_outer;
-   float stick_anti;
-   float stick_curve;   /* the response curve's power: 1 a straight line */
+   float stick_outer[MAX_USERS];
+   float stick_anti[MAX_USERS];
+   float stick_curve[MAX_USERS];   /* the response curve's power: 1 a straight line */
    input_mouse_info_t input_mouse_info[MAX_INPUT_DEVICES];
    input_keyboard_info_t input_keyboard_info[MAX_INPUT_DEVICES];
    /* the listed keyboards' identities, and what each port reads */

@@ -139,6 +139,7 @@ void android_app_set_window_settings(bool notch_write_over,
 #include "../ui/ui_companion_driver.h"
 #include "../performance_counters.h"
 #include "../setting_list.h"
+#include "../settings/player_analog.h"
 #include "../os/lakka/lakka.h"
 #ifdef HAVE_LAKKA_SWITCH
 #include "../os/lakka/lakka-switch.h"
@@ -15667,25 +15668,63 @@ static bool setting_append_list_input_player_options(
       MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
             (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_PLAYER_ANALOG_DPAD_MODE + user));
 
+      {
+         static const struct
+         {
+            const char *key;
+            enum msg_hash_enums base, description;
+            size_t offset;
+            float initial, low, high, step;
+            uint16_t format;
+         } analog[] = {
+#define PLAYER_ROW(field, tag, label, def, fmt, low, high, step) \
+            { "input_player%u_" #field, MENU_ENUM_LABEL_INPUT_PLAYER_##tag, \
+              MENU_ENUM_LABEL_VALUE_INPUT_##label, offsetof(settings_t, floats.input_player_##field), \
+              def, low, high, step, fmt },
+            PLAYER_ANALOG_FLOATS(PLAYER_ROW)
+#undef PLAYER_ROW
+         };
+         unsigned n;
+         for (n = 0; n < ARRAY_SIZE(analog); n++)
+         {
+            struct setting_labels labels;
+            rarch_setting_t *row;
+            float *target = (float*)((char*)settings + analog[n].offset);
+            if (!SETTINGS_LIST_APPEND(list, list_info))
+               break;
+            labels = player_setting_label(&player, analog[n].key,
+                  msg_hash_to_str(analog[n].description));
+            row = &(*list)[list_info->index++];
+            setting_init_float(row, labels.name, labels.description,
+                  &target[user], analog[n].initial, analog[n].format,
+                  general_write_handler, general_read_handler, true);
+            row->index_offset = user;
+            row->ui_type = ST_UI_TYPE_FLOAT_SPINBOX;
+            SETTINGS_DATA_LIST_CURRENT_ADD_FREE_FLAGS(list, list_info, labels.flags);
+            setting_ok_repr_actions(row, setting_action_ok_uint, menu_setting_float_repr);
+            menu_settings_list_current_add_range(list, list_info,
+                  analog[n].low, analog[n].high, analog[n].step, true, true);
+            MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
+                  (enum msg_hash_enums)(analog[n].base + user));
+            MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_VALUE_IDX(list, list_info, analog[n].description);
+         }
+      }
+
       if (SETTINGS_LIST_APPEND(list, list_info))
       {
          struct setting_labels labels = player_setting_label(&player,
-               "input_player%u_axis_threshold",
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_BUTTON_AXIS_THRESHOLD));
+               "input_player%u_trigger_full_range",
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_TRIGGER_FULL_RANGE));
          rarch_setting_t *row = &(*list)[list_info->index++];
-         setting_init_float(row, labels.name, labels.description,
-               &settings->floats.input_player_axis_threshold[user],
-               DEFAULT_AXIS_THRESHOLD, SETTING_FMT_3,
+         setting_init_bool(row, labels.name, labels.description,
+               &settings->bools.input_player_trigger_full_range[user], true,
                general_write_handler, general_read_handler, true);
          row->index_offset = user;
-         row->ui_type = ST_UI_TYPE_FLOAT_SPINBOX;
          SETTINGS_DATA_LIST_CURRENT_ADD_FREE_FLAGS(list, list_info, labels.flags);
-         setting_ok_repr_actions(row, setting_action_ok_uint, menu_setting_float_repr);
-         menu_settings_list_current_add_range(list, list_info, 0.05, 0.99, 0.01, true, true);
          MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
-               (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_PLAYER_AXIS_THRESHOLD + user));
+               (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_PLAYER_TRIGGER_FULL_RANGE + user));
          MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_VALUE_IDX(list, list_info,
-               MENU_ENUM_LABEL_VALUE_INPUT_BUTTON_AXIS_THRESHOLD);
+               MENU_ENUM_LABEL_VALUE_INPUT_TRIGGER_FULL_RANGE);
       }
 
       config_uint_alt(

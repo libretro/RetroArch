@@ -324,6 +324,17 @@ void menu_pad_draw(gfx_display_t *disp, void *userdata, unsigned dims,
                cross_y + (i < 2 ? side * 12 : 0), i < 2 ? 11 : 14,
                i < 2 ? 14 : 11, PAD_COLOR(id));
       PAD_PILL(x, y, i < 2 ? 44 : 32, 14, PAD_COLOR(shoulder));
+      if (i >= 2)
+      {
+         int w = MAX(1, (int)(32 * scale));
+         int h = MAX(1, (int)(4 * scale));
+         int fill = (w * pad_preview.triggers[i - 2] + 16383) / 32767;
+         gfx_display_draw_quad(disp, userdata, dims, PAD_X(x) - w / 2, PAD_Y(16),
+               VIDEO_SCALE_PACK(w, h), dims, dark, NULL);
+         if (fill)
+            gfx_display_draw_quad(disp, userdata, dims, PAD_X(x) - w / 2, PAD_Y(16),
+                  VIDEO_SCALE_PACK(fill, h), dims, on, NULL);
+      }
       gfx_display_draw_text(font, label, PAD_X(x),
             PAD_Y(y) + centre * size,
             dims, PAD_INK(shoulder), TEXT_ALIGN_CENTER, size, false, 1.0f, false);
@@ -494,6 +505,15 @@ void menu_pad_software(void *ctx, unsigned dims, int top, int bottom,
       x = 128 + side * 63;
       y = i < 2 ? 48 : 31;
       SW_BOX(x, y, i < 2 ? 44 : 32, 14, SW_COLOR(id));
+      if (i >= 2)
+      {
+         int w = MAX(1, (int)(32 * scale));
+         int h = MAX(1, (int)(4 * scale));
+         int fill = (w * pad_preview.triggers[i - 2] + 16383) / 32767;
+         rect(ctx, dims, SW_X(x) - w / 2, SW_Y(16), w, h, 0xff364254);
+         if (fill)
+            rect(ctx, dims, SW_X(x) - w / 2, SW_Y(16), fill, h, on);
+      }
       if (scale >= 0.7f)
          label(ctx, dims, SW_X(x), SW_Y(y), (int)(14 * scale),
                menu_button_default_label(id, pad_preview.family), 0xffffffff);

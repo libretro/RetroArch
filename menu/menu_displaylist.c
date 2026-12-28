@@ -13175,8 +13175,9 @@ unsigned menu_displaylist_build_list(
          count += menu_entries_append_action(list, MSG_REMOTE_PAD_ADDRESS,
                "remote_pad_address", MSG_REMOTE_PAD_ADDRESS);
 #ifdef HAVE_RQR
-         count += menu_entries_append_action(list, MSG_REMOTE_PAD_SCAN,
-               "remote_pad_scan", MSG_REMOTE_PAD_SCAN);
+         if (menu_entries_append(list, msg_hash_to_str(MSG_REMOTE_PAD_SCAN),
+                  "remote_pad_scan", MSG_REMOTE_PAD_SCAN, MENU_SETTING_QR_SCAN, 0, 0, NULL))
+            count++;
 #endif
 #ifdef HAVE_OVERLAY
          {
@@ -13278,7 +13279,7 @@ unsigned menu_displaylist_build_list(
 #ifdef HAVE_RQR
                   strlcat(text, " (QR)", sizeof(text));
                   if (menu_entries_append(list, text, endpoint, MSG_REMOTE_PAD_SHOW,
-                           MENU_SETTING_ACTION, 0, i, NULL))
+                           MENU_SETTING_QR_SHARE, 0, i, NULL))
                      count++;
 #else
                   count += menu_entries_append_info(list, text, MENU_ENUM_LABEL_NETWORK_INFO_ENTRY, i);
@@ -14213,13 +14214,8 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_INPUT_KEYBOARD_GAMEPAD_MAPPING_TYPE,   PARSE_ONLY_UINT,  true},
                {MENU_ENUM_LABEL_INPUT_DESCRIPTOR_LABEL_SHOW,           PARSE_ONLY_BOOL,  true},
                {MENU_ENUM_LABEL_INPUT_DESCRIPTOR_HIDE_UNBOUND,         PARSE_ONLY_BOOL,  true},
-               {MENU_ENUM_LABEL_INPUT_TRIGGER_FULL_RANGE,              PARSE_ONLY_BOOL,  true},
                {MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE,                 PARSE_ONLY_FLOAT, true},
                {MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE,         PARSE_ONLY_FLOAT, true},
-               {MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE,           PARSE_ONLY_FLOAT, true},
-               {MENU_ENUM_LABEL_INPUT_ANALOG_ANTI_DEADZONE,            PARSE_ONLY_FLOAT, true},
-               {MENU_ENUM_LABEL_INPUT_ANALOG_RESPONSE_CURVE,           PARSE_ONLY_FLOAT, true},
-               {MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY,              PARSE_ONLY_FLOAT, true},
 #if defined(GEKKO)
                {MENU_ENUM_LABEL_INPUT_MOUSE_SCALE,                     PARSE_ONLY_UINT,  true},
 #endif
@@ -22824,7 +22820,7 @@ static bool menu_displaylist_ctl_internal(
 
                                  /* Match the indexed selection at zero instead of
                                   * accumulating a negative rounding residue. */
-                                 next = setting->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY
+                                 next = menu_analog_label(setting->enum_idx) == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY
                                        ? min + (float)count * step : i + step;
                                  /* A positive step may round away at this magnitude. */
                                  if (next <= i)

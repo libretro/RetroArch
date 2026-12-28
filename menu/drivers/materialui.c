@@ -4589,8 +4589,7 @@ static uint8_t materialui_count_sublabel_lines(
  * The entry callback ID is available at layout time, after list insertion. */
 static unsigned materialui_category_icon(enum msg_hash_enums id)
 {
-   if (menu_setting_is_player_threshold(id))
-      return MUI_TEXTURE_AXIS_THRESHOLD;
+   id = menu_analog_label(id);
    switch (id)
    {
 #ifdef HAVE_OVERLAY

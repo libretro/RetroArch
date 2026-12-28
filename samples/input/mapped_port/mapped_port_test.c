@@ -358,6 +358,9 @@ static void t_reset(void)
          settings.uints.input_remap_ids[u][i] = i;
       input_autoconf_binds[u]                 = t_auto;
       settings.uints.input_joypad_index[u]    = u;
+      settings.floats.input_player_axis_threshold[u] = 0.5f;
+      settings.floats.input_player_analog_sensitivity[u] = 1.0f;
+      settings.bools.input_player_trigger_full_range[u] = true;
       settings.uints.input_remap_ports[u]     = u;
       settings.uints.input_libretro_device[u] = RETRO_DEVICE_JOYPAD;
       t_buttons[u]                            = 0;

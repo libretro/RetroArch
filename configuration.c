@@ -44,6 +44,7 @@
 #include "input/overlay_v2_builtin.h"
 #include "command.h"
 #include "configuration.h"
+#include "settings/player_analog.h"
 #ifdef HAVE_DSHOW_CAMERA
 #include "camera/drivers/mf_camera.h"
 #endif
@@ -6811,7 +6812,11 @@ static void config_set_defaults_with_rows(settings_t *target,
    {
       settings->uints.input_joypad_index[i] = (unsigned)i;
       settings->uints.input_analog_dpad_mode[i] = ANALOG_DPAD_LSTICK;
-      settings->floats.input_player_axis_threshold[i] = DEFAULT_AXIS_THRESHOLD;
+#define PLAYER_DEFAULT(key, tag, label, def, fmt, low, high, step) \
+      settings->floats.input_player_##key[i] = def;
+      PLAYER_ANALOG_FLOATS(PLAYER_DEFAULT)
+#undef PLAYER_DEFAULT
+      settings->bools.input_player_trigger_full_range[i] = true;
       if (settings == config_st)
          input_config_set_device((unsigned)i, RETRO_DEVICE_JOYPAD);
       else
@@ -7282,16 +7287,24 @@ static void config_migrate_leaderboards(settings_t *settings, const char *value)
 #endif
 
 
-static void config_read_player_threshold(config_file_t *conf,
+static void config_read_player_analog(config_file_t *conf,
       settings_t *settings, unsigned user)
 {
    char key[64];
    float value;
-   snprintf(key, sizeof(key), "input_player%u_axis_threshold", user + 1);
-   if (!conf || !config_get_float(conf, key, &value)
-         || !(value >= 0.05f && value <= 0.99f))
-      value = settings->floats.input_axis_threshold;
-   settings->floats.input_player_axis_threshold[user] = value;
+   bool enabled;
+#define PLAYER_READ(field, tag, label, def, fmt, low, high, step) \
+   snprintf(key, sizeof(key), "input_player%u_" #field, user + 1); \
+   if (!conf || !config_get_float(conf, key, &value) \
+         || !(value >= low && value <= high)) \
+      value = settings->floats.input_##field; \
+   settings->floats.input_player_##field[user] = value;
+   PLAYER_ANALOG_FLOATS(PLAYER_READ)
+#undef PLAYER_READ
+   snprintf(key, sizeof(key), "input_player%u_trigger_full_range", user + 1);
+   if (!conf || !config_get_bool(conf, key, &enabled))
+      enabled = settings->bools.input_trigger_full_range;
+   settings->bools.input_player_trigger_full_range[user] = enabled;
 }
 
 #ifdef HAVE_MENU
@@ -7336,7 +7349,7 @@ enum config_baseline_type
 #define CONFIG_BASELINE_NUMERIC_MAX (SETTINGS_BOOL_COUNT_MAX \
       + SETTINGS_INT_COUNT_MAX + SETTINGS_UINT_COUNT_MAX \
       + SETTINGS_SIZE_COUNT_MAX + SETTINGS_FLOAT_COUNT_MAX \
-      + 6 * MAX_USERS + MAX_LEDS + 3)
+      + 11 * MAX_USERS + MAX_LEDS + 3)
 #define CONFIG_BASELINE_STRING_MAX (SETTINGS_ARRAY_COUNT_MAX \
       + SETTINGS_PATH_COUNT_MAX)
 /* A typical configuration fills about a kilobyte of this */
@@ -7829,10 +7842,14 @@ static bool config_baseline_build(config_baseline_t *baseline,
          "mouse_index", "joypad_index", "analog_dpad_mode",
          "device_reservation_type"
       };
-      if (config_baseline_add(baseline, scratch,
-               &scratch->floats.input_player_axis_threshold[i],
-               sizeof(float), CONFIG_BASELINE_FLOAT))
-         config_read_player_threshold(conf, scratch, i);
+#define PLAYER_BASELINE(field, tag, label, def, fmt, low, high, step) \
+      config_baseline_add(baseline, scratch, &scratch->floats.input_player_##field[i], \
+            sizeof(float), CONFIG_BASELINE_FLOAT);
+      PLAYER_ANALOG_FLOATS(PLAYER_BASELINE)
+#undef PLAYER_BASELINE
+      config_baseline_add(baseline, scratch, &scratch->bools.input_player_trigger_full_range[i],
+            sizeof(bool), CONFIG_BASELINE_BOOL);
+      config_read_player_analog(conf, scratch, i);
       values[0] = &scratch->uints.input_mouse_index[i];
       values[1] = &scratch->uints.input_joypad_index[i];
       values[2] = &scratch->uints.input_analog_dpad_mode[i];
@@ -9338,9 +9355,9 @@ static bool config_load_conf(config_file_t *conf, const char *path,
       if (config_get_float(conf, float_settings[i].ident, &tmp))
          *float_settings[i].ptr = tmp;
    }
-   /* Older configurations set a single threshold for all players. */
+   /* Load the shared values before applying per-player overrides. */
    for (i = 0; i < MAX_USERS; i++)
-      config_read_player_threshold(conf, settings, i);
+      config_read_player_analog(conf, settings, i);
 
    /* Array settings  */
    memset(rows->arrays, 0, sizeof(rows->arrays));
@@ -11975,9 +11992,17 @@ bool config_save_file(const char *path)
       else
          config_unset(conf, cfg);
 
-      strlcpy_lit(cfg + _len, "_axis_threshold", sizeof(cfg) - _len);
-      if (settings->floats.input_player_axis_threshold[i] != settings->floats.input_axis_threshold)
-         config_set_float(conf, cfg, settings->floats.input_player_axis_threshold[i]);
+#define PLAYER_SAVE(field, tag, label, def, fmt, low, high, step) \
+      strlcpy_lit(cfg + _len, "_" #field, sizeof(cfg) - _len); \
+      if (settings->floats.input_player_##field[i] != settings->floats.input_##field) \
+         config_set_float(conf, cfg, settings->floats.input_player_##field[i]); \
+      else \
+         config_unset(conf, cfg);
+      PLAYER_ANALOG_FLOATS(PLAYER_SAVE)
+#undef PLAYER_SAVE
+      strlcpy_lit(cfg + _len, "_trigger_full_range", sizeof(cfg) - _len);
+      if (settings->bools.input_player_trigger_full_range[i] != settings->bools.input_trigger_full_range)
+         config_set_string(conf, cfg, settings->bools.input_player_trigger_full_range[i] ? "true" : "false");
       else
          config_unset(conf, cfg);
 
@@ -12959,11 +12984,18 @@ int8_t config_save_overrides(enum override_type type,
             RARCH_DBG("[Override] %s = \"%u\"\n", cfg, overrides->uints.input_keyboard_index[i]);
          }
 
-         if (settings->floats.input_player_axis_threshold[i]
-               != overrides->floats.input_player_axis_threshold[i])
+#define PLAYER_OVERRIDE(field, tag, label, def, fmt, low, high, step) \
+         if (settings->floats.input_player_##field[i] != overrides->floats.input_player_##field[i]) \
+         { \
+            strlcpy_lit(cfg + _len, "_" #field, sizeof(cfg) - _len); \
+            config_set_float(conf, cfg, overrides->floats.input_player_##field[i]); \
+         }
+         PLAYER_ANALOG_FLOATS(PLAYER_OVERRIDE)
+#undef PLAYER_OVERRIDE
+         if (settings->bools.input_player_trigger_full_range[i] != overrides->bools.input_player_trigger_full_range[i])
          {
-            strlcpy_lit(cfg + _len, "_axis_threshold", sizeof(cfg) - _len);
-            config_set_float(conf, cfg, overrides->floats.input_player_axis_threshold[i]);
+            strlcpy_lit(cfg + _len, "_trigger_full_range", sizeof(cfg) - _len);
+            config_set_string(conf, cfg, overrides->bools.input_player_trigger_full_range[i] ? "true" : "false");
          }
 
          if (settings->uints.input_aim_stick[i]

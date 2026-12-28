@@ -2604,7 +2604,7 @@ static void lane_triggers(void)
    br2->joykey = NO_BTN;  br2->joyaxis = AXIS_POS(3);
 
    /* off, as before: only the second half of the pull counts */
-   settings->bools.input_trigger_full_range = false;
+   settings->bools.input_player_trigger_full_range[0] = false;
    trig_frame(-32767, 0, trace_last, &l2, &r2);
    seen = trig_frame(-32767, 0, trace_last, &l2, &r2);
    CHECK(!seen && !l2, "triggers: off, a trigger at rest is pressed");
@@ -2615,15 +2615,34 @@ static void lane_triggers(void)
    CHECK(!input_st->trigger_rest[0], "triggers: off, something was learned");
 
    /* on: the pull is counted from where the trigger rests */
-   settings->bools.input_trigger_full_range = true;
+   settings->bools.input_player_trigger_full_range[0] = true;
    trig_frame(-32767, 0, trace_last, &l2, &r2);
    seen = trig_frame(-32767, 0, trace_last, &l2, &r2);
    CHECK(!seen && !l2, "triggers: on, a trigger at rest is pressed");
    seen = trig_frame(0, 0, trace_last, &l2, &r2);
    CHECK(!seen && l2 == 16383, "triggers: on, half a pull is not half the analog range");
+#ifdef HAVE_REMOTE_RETROPAD
+   {
+      int16_t axes[4];
+      uint16_t triggers[2];
+      bool pressed;
+      input_pad_preview(0, axes, triggers, &pressed);
+      CHECK(triggers[0] == 16383 && !triggers[1],
+            "preview: half pressure before digital activation");
+   }
+#endif
    seen = trig_frame(4000, 16384, trace_last, &l2, &r2);
    CHECK(seen == L2 && l2 == 18383, "triggers: on, just past half a pull does not press the button");
    CHECK(r2 == 16384, "triggers: on, a trigger that rests in the middle is changed");
+#ifdef HAVE_REMOTE_RETROPAD
+   {
+      int16_t axes[4];
+      uint16_t triggers[2];
+      bool pressed;
+      input_pad_preview(0, axes, triggers, &pressed);
+      CHECK(triggers[0] == l2 && triggers[1] == r2, "preview: independent trigger pressure");
+   }
+#endif
    seen = trig_frame(32767, 32767, trace_last, &l2, &r2);
    CHECK(seen == (L2 | R2) && l2 == 32767 && r2 == 32767,
          "triggers: on, a full pull is not the full range");
@@ -2649,7 +2668,7 @@ static void lane_triggers(void)
    seen = trig_frame(-32767, 0, trace_last, &l2, &r2);
    CHECK(seen == L2 && l2 == 32767, "triggers: one resting at the top, fully pulled");
 
-   settings->bools.input_trigger_full_range = false;
+   settings->bools.input_player_trigger_full_range[0] = false;
    input_st->trigger_rest[0]    = 0;
    input_st->trigger_two_way[0] = 0;
    *bl2 = saved_l2;
@@ -2920,7 +2939,7 @@ static void lane_remap_pressure(void)
    struct retro_keybind saved_b   = *b_bind;
    bool analog_requested          = input_st->analog_requested[0];
    float saved_trigger_deadzone   = settings->floats.input_analog_trigger_deadzone;
-   float saved_sensitivity        = settings->floats.input_analog_sensitivity;
+   float saved_sensitivity        = settings->floats.input_player_analog_sensitivity[0];
    const input_device_driver_t *joypad_real;
    void (*trace)(int, int);
    void (*trace_last)(unsigned*, int*);
@@ -2979,10 +2998,10 @@ static void lane_remap_pressure(void)
    pressure_frame(a_btn, 4000, 0, trace_last, &a, &b);
    CHECK(a > 0 && a < 1000,
          "remapped pressure: pressure above the deadzone was not rescaled");
-   settings->floats.input_analog_sensitivity = 0.0f;
+   settings->floats.input_player_analog_sensitivity[0] = 0.0f;
    pressure_frame(a_btn, 20000, 0, trace_last, &a, &b);
    CHECK(!a, "remapped pressure: zero sensitivity became full pressure");
-   settings->floats.input_analog_sensitivity = saved_sensitivity;
+   settings->floats.input_player_analog_sensitivity[0] = saved_sensitivity;
    settings->floats.input_analog_trigger_deadzone = saved_trigger_deadzone;
    input_driver_deadzones_refresh();
 
@@ -5015,7 +5034,7 @@ static void lane_dpad_sticks_once(void)
     * tilt of 0.35 does not (through it, 0.63 did) */
    {
       float saved_thr  = settings->floats.input_player_axis_threshold[0];
-      float saved_anti = settings->floats.input_analog_anti_deadzone;
+      float saved_anti = settings->floats.input_player_analog_anti_deadzone[0];
       settings->floats.input_player_axis_threshold[0] = 0.5f;
       settings->floats.input_analog_deadzone    = 0.3f;
       input_driver_deadzones_refresh();
@@ -5029,14 +5048,14 @@ static void lane_dpad_sticks_once(void)
       CHECK(!input_driver_state_wrapper(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT),
             "dpad sticks: port threshold overrides the global threshold");
       settings->floats.input_player_axis_threshold[0] = 0.5f;
-      settings->floats.input_analog_anti_deadzone = 0.6f;
+      settings->floats.input_player_analog_anti_deadzone[0] = 0.6f;
       input_driver_deadzones_refresh();
       syn_axes[0] = (int16_t)(0.35 * 32767.0);
       input_driver_poll();
       CHECK(!input_driver_state_wrapper(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT),
             "dpad sticks: a tilt of 0.35 pressed right past a threshold of 0.5, by the anti-deadzone");
       settings->floats.input_player_axis_threshold[0] = saved_thr;
-      settings->floats.input_analog_anti_deadzone = saved_anti;
+      settings->floats.input_player_analog_anti_deadzone[0] = saved_anti;
       settings->floats.input_analog_deadzone      = 0.2f;
       input_driver_deadzones_refresh();
    }
@@ -5198,8 +5217,8 @@ static void lane_deadzone_numbers(void)
          int want = (int)(shape[c].want * 32767.0f);
          char why[200];
          settings->floats.input_analog_deadzone       = shape[c].dz;
-         settings->floats.input_analog_outer_deadzone = shape[c].outer;
-         settings->floats.input_analog_anti_deadzone  = shape[c].anti;
+         settings->floats.input_player_analog_outer_deadzone[0] = shape[c].outer;
+         settings->floats.input_player_analog_anti_deadzone[0]  = shape[c].anti;
          input_driver_deadzones_refresh();
          memset(syn_axes, 0, sizeof(syn_axes));
          syn_axes[0] = (int16_t)(shape[c].at * 32767.0f);
@@ -5209,15 +5228,15 @@ static void lane_deadzone_numbers(void)
                " read %d; it is %d", shape[c].dz, shape[c].outer, shape[c].anti, shape[c].at, x, want);
          CHECK(abs(x - want) <= 40, why);
       }
-      settings->floats.input_analog_outer_deadzone = 0.0f;
-      settings->floats.input_analog_anti_deadzone  = 0.0f;
+      settings->floats.input_player_analog_outer_deadzone[0] = 0.0f;
+      settings->floats.input_player_analog_anti_deadzone[0]  = 0.0f;
       for (c = 0; c < ARRAY_SIZE(curve); c++)
       {
          int16_t x;
          int want = (int)(curve[c].want * 32767.0f);
          char why[200];
          settings->floats.input_analog_deadzone       = curve[c].dz;
-         settings->floats.input_analog_response_curve = curve[c].curve;
+         settings->floats.input_player_analog_response_curve[0] = curve[c].curve;
          input_driver_deadzones_refresh();
          memset(syn_axes, 0, sizeof(syn_axes));
          syn_axes[0] = (int16_t)(curve[c].at * 32767.0f);
@@ -5227,7 +5246,7 @@ static void lane_deadzone_numbers(void)
                curve[c].dz, curve[c].curve, curve[c].at, x, want);
          CHECK(abs(x - want) <= 40, why);
       }
-      settings->floats.input_analog_response_curve = 1.0f;
+      settings->floats.input_player_analog_response_curve[0] = 1.0f;
       settings->floats.input_analog_deadzone       = 0.2f;
       input_driver_deadzones_refresh();
    }
@@ -9550,8 +9569,9 @@ static void lane_touchpad(void)
 #ifdef HAVE_REMOTE_RETROPAD
    {
       int16_t axes[4];
+      uint16_t triggers[2];
       bool pressed;
-      input_pad_preview(0, axes, &pressed);
+      input_pad_preview(0, axes, triggers, &pressed);
       CHECK(!pressed, "controller preview tracks the physical touchpad click");
    }
 #endif
@@ -9561,8 +9581,9 @@ static void lane_touchpad(void)
 #ifdef HAVE_REMOTE_RETROPAD
    {
       int16_t axes[4];
+      uint16_t triggers[2];
       bool pressed;
-      input_pad_preview(0, axes, &pressed);
+      input_pad_preview(0, axes, triggers, &pressed);
       CHECK(pressed, "controller preview tracks the physical touchpad click");
    }
 #endif

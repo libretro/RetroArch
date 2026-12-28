@@ -3293,7 +3293,7 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
    }
    if (menu_setting_is_response(entry))
    {
-      const float *samples = menu_setting_response_samples();
+      const float *samples = menu_setting_response_samples(entry->enum_idx);
       unsigned previous = 0;
       int marker = menu_response_track(entry, x - 35 - pix->view_x,
             y + 3 - pix->view_y, 30, 5, 3);
@@ -3338,7 +3338,7 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
                   x - 36, y + 3, 1, color, pix16_diagram_rect);
          for (i = 0; i < 32; i += 4)
             pix16_fill(pix, x - 36 + (int)i, y + 3, 2, 1, color);
-         if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY)
+         if (menu_analog_label(entry->enum_idx) == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY)
          {
             menu_sensitivity_draw(&travel, pix, 0, x - 36, y + 3, 32, 2, 1,
                   color, pix16_diagram_rect);
@@ -3567,7 +3567,7 @@ static size_t pix16_draw_row_value(pix16_t *pix, const char *value,
       cols = MAX(cols, 2);
    else if (selected && menu_setting_is_overlay_position(pix->entry.enum_idx))
       cols = MAX(cols, 6);
-   else if (selected && (pix->entry.enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY
+   else if (selected && (menu_analog_label(pix->entry.enum_idx) == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY
          || pix->entry.enum_idx == MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN))
       cols = MAX(cols, 4);
    else if (selected && pix->entry.enum_idx == MENU_ENUM_LABEL_MENU_TICKER_SPEED)

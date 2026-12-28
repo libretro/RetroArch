@@ -3,6 +3,7 @@
 #include "../../../menu/drivers/ozone.c"
 #ifdef HAVE_REMOTE_RETROPAD
 #include "../../../menu/drivers/menu_pad_raster.h"
+#include "../../../menu/menu_cbs.h"
 #endif
 #include "../../../input/input_keymaps.h"
 
@@ -96,6 +97,19 @@ static void check_icon_masks(void)
          CHECK(ozone_entries_icon_get_texture(NULL, icons, MSG_UNKNOWN, "", "",
                MENU_SETTING_QR_SHARE + i, false) == 100 + i, "shared QR action icon");
       }
+#ifdef HAVE_REMOTE_RETROPAD
+      {
+         menu_file_list_cbs_t scan = {0}, show = {0}, profile = {0};
+         scan.enum_idx = MSG_REMOTE_PAD_SCAN;
+         show.enum_idx = MSG_REMOTE_PAD_SHOW;
+         profile.enum_idx = MSG_PROFILE_QR_SCAN;
+         CHECK(!menu_cbs_init_bind_ok(&scan, "", "remote_pad_scan", MENU_SETTING_QR_SCAN, 0, "", 0)
+               && !menu_cbs_init_bind_ok(&show, "", "127.0.0.1:1234", MENU_SETTING_QR_SHARE, 0, "", 0)
+               && !menu_cbs_init_bind_ok(&profile, "", "", MENU_SETTING_QR_SCAN, 0, "", 0)
+               && scan.action_ok != show.action_ok && scan.action_ok != profile.action_ok
+               && show.action_ok != profile.action_ok, "receiver QR icons keep pairing actions");
+      }
+#endif
    }
 #endif
    for (i = 0; i < OZONE_ENTRIES_ICONS_TEXTURE_QR_FIRST; i++)

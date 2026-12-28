@@ -1153,11 +1153,39 @@ static INLINE unsigned menu_setting_meter_steps(const struct menu_row_view *entr
    return steps;
 }
 
+/* Each port setting has a MAX_USERS range and an end marker. Reuse
+ * the shared setting's presentation while keeping its own identity. */
+static INLINE bool menu_setting_is_player_analog(enum msg_hash_enums id)
+{
+   return id >= MENU_ENUM_LABEL_INPUT_PLAYER_AXIS_THRESHOLD
+       && id < MENU_ENUM_LABEL_INPUT_PLAYER_TRIGGER_FULL_RANGE_LAST;
+}
+
+static INLINE unsigned menu_analog_port(enum msg_hash_enums id)
+{
+   return menu_setting_is_player_analog(id)
+         ? (unsigned)(id - MENU_ENUM_LABEL_INPUT_PLAYER_AXIS_THRESHOLD) % (MAX_USERS + 1) : 0;
+}
+
+static INLINE enum msg_hash_enums menu_analog_label(enum msg_hash_enums id)
+{
+   static const enum msg_hash_enums labels[] = {
+      MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD,
+      MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE,
+      MENU_ENUM_LABEL_INPUT_ANALOG_ANTI_DEADZONE,
+      MENU_ENUM_LABEL_INPUT_ANALOG_RESPONSE_CURVE,
+      MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY,
+      MENU_ENUM_LABEL_INPUT_TRIGGER_FULL_RANGE
+   };
+   return menu_setting_is_player_analog(id)
+         ? labels[(id - MENU_ENUM_LABEL_INPUT_PLAYER_AXIS_THRESHOLD) / (MAX_USERS + 1)] : id;
+}
+
 static INLINE bool menu_setting_is_response(const struct menu_row_view *entry)
 {
    return entry->setting_type == ST_FLOAT
-         && (entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_RESPONSE_CURVE
-          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_ANTI_DEADZONE);
+         && (menu_analog_label(entry->enum_idx) == MENU_ENUM_LABEL_INPUT_ANALOG_RESPONSE_CURVE
+          || menu_analog_label(entry->enum_idx) == MENU_ENUM_LABEL_INPUT_ANALOG_ANTI_DEADZONE);
 }
 
 const char *menu_setting_meter_sample(enum msg_hash_enums id);
@@ -1432,7 +1460,7 @@ static INLINE bool menu_setting_is_player_threshold(enum msg_hash_enums id)
 static INLINE bool menu_setting_is_deadzone(enum msg_hash_enums id)
 {
    return id == MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE
-         || id == MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE
+         || menu_analog_label(id) == MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE
          || id == MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE;
 }
 
@@ -1481,12 +1509,12 @@ static INLINE unsigned menu_response_stroke(unsigned level, unsigned previous,
 }
 int menu_response_track(const struct menu_row_view *entry, int x, int y,
       int width, int radius, int thumb);
-const float *menu_setting_response_samples(void);
+const float *menu_setting_response_samples(enum msg_hash_enums id);
 bool menu_setting_has_scale(const struct menu_row_view *entry);
 
 static INLINE bool menu_setting_has_zero_center(enum msg_hash_enums id)
 {
-   return id == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY
+   return menu_analog_label(id) == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY
        || id == MENU_ENUM_LABEL_MENU_XMB_TITLE_MARGIN
        || id == MENU_ENUM_LABEL_MENU_XMB_TITLE_MARGIN_HORIZONTAL_OFFSET;
 }
@@ -1551,7 +1579,7 @@ static INLINE void menu_deadzone_tick(enum msg_hash_enums id,
    if (travel->end <= travel->start)
       return;
    stroke = MIN(travel->end - travel->start, (unsigned)unit);
-   pos = id == MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE
+   pos = menu_analog_label(id) == MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE
          ? travel->start : travel->end - stroke;
    rect(ctx, dims, left + (int)pos, y - 2 * unit, stroke, 5 * unit, color);
 }

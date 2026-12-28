@@ -447,6 +447,7 @@ static struct
    unsigned model;
    unsigned factor;
    int16_t axes[4];
+   uint16_t triggers[2];
    uint16_t buttons;
    unsigned family;
    bool dualsense;
@@ -6779,8 +6780,7 @@ unsigned menu_setting_choice_count(const struct menu_row_view *entry, unsigned *
  * modes can have bounds too, but do not describe a scale. */
 static bool menu_setting_is_range_for(enum msg_hash_enums id, unsigned type)
 {
-   if (menu_setting_is_player_threshold(id))
-      return true;
+   id = menu_analog_label(id);
 #ifdef HAVE_REWIND
    if (type == ST_SIZE)
       return id == MENU_ENUM_LABEL_REWIND_BUFFER_SIZE;
@@ -6866,13 +6866,13 @@ static INLINE float menu_response_sample(unsigned i, float curve, float anti)
 /* Sample the usable part of stick travel, from just outside the
  * deadzone to full tilt. Match input_stick_axis_shaped before sensitivity.
  * Borrowed until the next sample request on the menu thread. */
-const float *menu_setting_response_samples(void)
+const float *menu_setting_response_samples(enum msg_hash_enums id)
 {
    static float samples[MENU_RESPONSE_SAMPLES];
    static float last_curve, last_anti;
    const settings_t *settings = config_get_ptr();
-   float curve = settings->floats.input_analog_response_curve;
-   float anti  = settings->floats.input_analog_anti_deadzone;
+   float curve = settings->floats.input_player_analog_response_curve[menu_analog_port(id)];
+   float anti  = settings->floats.input_player_analog_anti_deadzone[menu_analog_port(id)];
    if (!(curve >= 0.5f && curve <= 3.0f))
       curve = 1.0f;
    if (!(anti >= 0.0f && anti <= 0.9f))
@@ -9188,6 +9188,7 @@ static bool menu_input_travel_for(enum msg_hash_enums id, const struct menu_row_
 {
    float start, end = 1.0f;
    const settings_t *settings;
+   unsigned port = menu_analog_port(id);
    if (width <= marker_width)
       return false;
    if (menu_setting_is_player_threshold(id))
@@ -9196,8 +9197,8 @@ static bool menu_input_travel_for(enum msg_hash_enums id, const struct menu_row_
          value = config_get_ptr()->floats.input_player_axis_threshold[
                id - MENU_ENUM_LABEL_INPUT_PLAYER_AXIS_THRESHOLD];
       entry = NULL;
-      id = MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD;
    }
+   id = menu_analog_label(id);
    switch (id)
    {
       case MENU_ENUM_LABEL_MENU_XMB_TITLE_MARGIN:
@@ -9229,7 +9230,7 @@ static bool menu_input_travel_for(enum msg_hash_enums id, const struct menu_row_
          start = !entry && id == MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE
                ? value : settings->floats.input_analog_deadzone;
          end = 1.0f - (!entry && id == MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE
-               ? value : settings->floats.input_analog_outer_deadzone);
+               ? value : settings->floats.input_player_analog_outer_deadzone[port]);
          break;
       case MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE:
          start = entry ? config_get_ptr()->floats.input_analog_trigger_deadzone : value;
@@ -9334,8 +9335,7 @@ void menu_dropdown_draw_row(const struct menu_row_view *entry, void *ctx, unsign
    int u = (int)unit;
    unsigned value = entry->dropdown_value;
    float scalar = 0;
-   if (menu_setting_is_player_threshold(id))
-      id = MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD;
+   id = menu_analog_label(id);
    if (!s || !u)
       return;
    if (s->type == ST_FLOAT)
@@ -9368,9 +9368,9 @@ void menu_dropdown_draw_row(const struct menu_row_view *entry, void *ctx, unsign
    {
       const settings_t *settings = config_get_ptr();
       float curve = id == MENU_ENUM_LABEL_INPUT_ANALOG_RESPONSE_CURVE
-            ? scalar : settings->floats.input_analog_response_curve;
+            ? scalar : settings->floats.input_player_analog_response_curve[menu_analog_port(entry->dropdown_id)];
       float anti = id == MENU_ENUM_LABEL_INPUT_ANALOG_ANTI_DEADZONE
-            ? scalar : settings->floats.input_analog_anti_deadzone;
+            ? scalar : settings->floats.input_player_analog_anti_deadzone[menu_analog_port(entry->dropdown_id)];
       unsigned i, previous = 0;
       int left = x - 15 * u;
       if (!(curve >= 0.5f && curve <= 3.0f))
@@ -9609,7 +9609,7 @@ void menu_setting_meter_draw_row(gfx_display_t *disp, void *userdata,
    }
    if (menu_setting_is_response(entry))
    {
-      const float *samples = menu_setting_response_samples();
+      const float *samples = menu_setting_response_samples(entry->enum_idx);
       unsigned previous = 0;
       unsigned height = width / 4;
       unsigned gap = MAX(1u, width / 48);
@@ -9742,7 +9742,7 @@ void menu_setting_meter_draw_row(gfx_display_t *disp, void *userdata,
       gfx_display_draw_quad(disp, userdata, dims, x, y,
             VIDEO_SCALE_PACK(width, h), dims, rgba, NULL);
       gfx_display_set_alpha(rgba, alpha);
-      if (zone || entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY)
+      if (zone || menu_analog_label(entry->enum_idx) == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY)
       {
          struct grid_gpu_ctx ctx;
          ctx.disp = disp;
@@ -12112,8 +12112,8 @@ bool menu_entries_append_named_setting(menu_rows_t *list, const char *path,
          return true;
       }
    }
-   /* Keep the port ID for the threshold meter and its sublabel. */
-   if (resolved && menu_setting_is_player_threshold(resolved->enum_idx))
+   /* Keep the port ID for analog meters and sublabels. */
+   if (resolved && menu_setting_is_player_analog(resolved->enum_idx))
       return menu_entries_append(list, path, name, resolved->enum_idx,
             type, 0, 0, resolved);
    return menu_entries_append(list, path, name, MSG_UNKNOWN, type, 0, 0, resolved);
@@ -16815,7 +16815,7 @@ static void menu_slider_apply(rarch_setting_t *s, float fraction)
    }
    /* Deadzone markers represent physical travel, not the fraction
     * of the allowed setting range. Outer travel runs right to left. */
-   else if (s->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE)
+   else if (menu_analog_label(s->enum_idx) == MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE)
       value = 1.0f - fraction;
    else if (s->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE
          || s->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE
@@ -20038,7 +20038,7 @@ static void menu_pad_update(menu_list_t *menu_list, settings_t *settings)
             || (display && (compat_strcasestr(display, "DualSense")
                      || compat_strcasestr(display, "PS5")));
       pad_preview.buttons = input_pad_preview(0, pad_preview.axes,
-            &pad_preview.touch_pressed);
+            pad_preview.triggers, &pad_preview.touch_pressed);
       /* Show the Back binding until release, too. */
       if (pad_preview.closing && !(pad_preview.buttons &
             (1u << (settings->bools.input_menu_swap_ok_cancel_buttons

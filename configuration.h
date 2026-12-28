@@ -765,6 +765,10 @@ typedef struct settings
       float input_analog_response_curve;
       float input_axis_threshold; /* Legacy fallback for unconfigured ports. */
       float input_player_axis_threshold[MAX_USERS];
+      float input_player_analog_outer_deadzone[MAX_USERS];
+      float input_player_analog_anti_deadzone[MAX_USERS];
+      float input_player_analog_response_curve[MAX_USERS];
+      float input_player_analog_sensitivity[MAX_USERS];
       float input_analog_sensitivity;
       float input_sensor_accelerometer_sensitivity;
       float input_sensor_gyroscope_sensitivity;
@@ -922,6 +926,7 @@ typedef struct settings
       bool input_remap_sort_by_controller_enable;
       bool input_assign_ports_on_button_press;
       bool input_trigger_full_range;
+      bool input_player_trigger_full_range[MAX_USERS];
       bool input_autodetect_enable;
       bool input_sensors_enable;
 #ifdef ANDROID

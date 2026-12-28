@@ -6466,7 +6466,7 @@ static void rgui_setting_scale(rgui_t *rgui, unsigned dims,
    }
    if (menu_setting_is_response(entry))
    {
-      const float *samples = menu_setting_response_samples();
+      const float *samples = menu_setting_response_samples(entry->enum_idx);
       unsigned previous = 0;
       unsigned span = rgui->font_height_stride - 2;
       int marker = menu_response_track(entry, left, y + height,
@@ -8104,7 +8104,7 @@ static void rgui_render(void *data, unsigned dims,
                   entry_value_len = MAX(entry_value_len, 2u);
                else if (entry_selected && menu_setting_is_overlay_position(entry->enum_idx))
                   entry_value_len = MAX(entry_value_len, 6u);
-               else if (entry_selected && (entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY
+               else if (entry_selected && (menu_analog_label(entry->enum_idx) == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY
                      || entry->enum_idx == MENU_ENUM_LABEL_MENU_RGUI_THUMBNAIL_DELAY
                      || entry->enum_idx == MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN))
                   entry_value_len = MAX(entry_value_len, 4u);
@@ -8347,7 +8347,7 @@ static void rgui_render(void *data, unsigned dims,
                         for (k = 0; k < 5 * cell; k += 2)
                            rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride,
                                  p_disp->framebuf_dims, left + k, mid, 1, 1, entry_value_color);
-                        if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY)
+                        if (menu_analog_label(entry->enum_idx) == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY)
                            menu_sensitivity_draw(&travel, rgui, p_disp->framebuf_dims,
                                  left, mid, 5 * cell, 1, 1, entry_value_color, rgui_diagram_rect);
                         else

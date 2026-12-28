@@ -556,11 +556,7 @@ size_t companion_controls_settings(enum companion_controls_group group,
 #ifdef HAVE_MENU
    static const enum msg_hash_enums analog[] = {
       MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE,
-      MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE,
-      MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE,
-      MENU_ENUM_LABEL_INPUT_ANALOG_ANTI_DEADZONE,
-      MENU_ENUM_LABEL_INPUT_ANALOG_RESPONSE_CURVE,
-      MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY
+      MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE
    };
    switch (group)
    {

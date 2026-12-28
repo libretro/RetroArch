@@ -1688,7 +1688,7 @@ static const input_port_pads_t *input_port_pads_of(const uint16_t *joykeys)
  * state() is, against the copy. */
 static int16_t input_snapshot_state(
       rarch_joypad_info_t *joypad_info,
-      const uint16_t *joykeys, const uint32_t *joyaxes, unsigned unused_port)
+      const uint16_t *joykeys, const uint32_t *joyaxes, unsigned user)
 {
    int16_t  ret = 0;
    uint16_t pad = joypad_info->joy_idx;
@@ -1709,7 +1709,9 @@ static int16_t input_snapshot_state(
    bound = pads ? (pads->has_pad[0] & 0xffff) : 0xffff;
    if (!bound)
       return 0;
-   full_range = config_get_ptr()->bools.input_trigger_full_range;
+   if (pads)
+      user = (unsigned)(pads - input_port_pads);
+   full_range = config_get_ptr()->bools.input_player_trigger_full_range[user < MAX_USERS ? user : 0];
 
    /* Worked out already this poll, with the same threshold and the
     * same say on full-range triggers: the copy of the pad it is worked
@@ -3261,7 +3263,7 @@ static int16_t input_joypad_axis_scaled(
  * deadzone of a millionth, to reach it. */
 /* (the shaped half, out of line: reached only with a deadzone or the
  * shaping the port's deadzone stands in for) */
-INPUT_NOINLINE static int16_t input_stick_axis_shaped(
+INPUT_NOINLINE static int16_t input_stick_axis_shaped(unsigned port,
       float input_analog_deadzone,
       float input_analog_sensitivity,
       int16_t val, float normal_mag)
@@ -3269,8 +3271,8 @@ INPUT_NOINLINE static int16_t input_stick_axis_shaped(
    float outer, anti, k, inv_mag;
    if (normal_mag <= input_analog_deadzone)
       return 0;
-   outer   = input_driver_st.stick_outer;
-   anti    = input_driver_st.stick_anti;
+   outer   = input_driver_st.stick_outer[port];
+   anti    = input_driver_st.stick_anti[port];
    inv_mag = (normal_mag > 1.0f) ? 1.0f : (1.0f / normal_mag);
    /* (a deadzone reaching the outer one's edge leaves no way between
     * them: past it is full) */
@@ -3283,8 +3285,8 @@ INPUT_NOINLINE static int16_t input_stick_axis_shaped(
    /* the response curve: the tilt to a power - over 1 finer near the
     * centre, under 1 quicker off it - before the anti-deadzone lifts
     * where it starts */
-   if (input_driver_st.stick_curve != 1.0f)
-      k = powf(k, input_driver_st.stick_curve);
+   if (input_driver_st.stick_curve[port] != 1.0f)
+      k = powf(k, input_driver_st.stick_curve[port]);
    if (anti)
       k = anti + k * (1.0f - anti);
    val = (int16_t)((float)val * inv_mag * k);
@@ -3301,13 +3303,13 @@ INPUT_NOINLINE static int16_t input_stick_axis_shaped(
    return val;
 }
 
-static INLINE int16_t input_stick_axis_scaled(
+static INLINE int16_t input_stick_axis_scaled(unsigned port,
       float input_analog_deadzone,
       float input_analog_sensitivity,
       int16_t val, float normal_mag)
 {
    if (input_analog_deadzone)
-      return input_stick_axis_shaped(input_analog_deadzone,
+      return input_stick_axis_shaped(port, input_analog_deadzone,
             input_analog_sensitivity, val, normal_mag);
 
    if (input_analog_sensitivity != 1.0f)
@@ -3323,13 +3325,13 @@ static INLINE int16_t input_stick_axis_scaled(
    return val;
 }
 
-static int16_t input_joypad_axis(
+static int16_t input_joypad_axis(unsigned user,
       float input_analog_deadzone,
       float input_analog_sensitivity,
       const input_device_driver_t *drv,
       unsigned port, uint32_t joyaxis, float normal_mag)
 {
-   return input_stick_axis_scaled(input_analog_deadzone,
+   return input_stick_axis_scaled(user, input_analog_deadzone,
          input_analog_sensitivity,
          ((joyaxis != AXIS_NONE) && drv && drv->axis)
             ? drv->axis(port, joyaxis) : 0,
@@ -3424,7 +3426,7 @@ static INLINE bool input_analog_button_key(
  * the core is given it: through the trigger deadzone, on its own
  * travel, and the sensitivity. A trigger learned to rest at the far
  * end goes from there. */
-static int16_t input_joypad_analog_button(
+static int16_t input_joypad_analog_button(unsigned port,
       float trigger_deadzone,
       float input_analog_sensitivity,
       const input_device_driver_t *drv,
@@ -3474,7 +3476,7 @@ static int16_t input_joypad_analog_button(
       int pull;
       if (     (ident == RETRO_DEVICE_ID_JOYPAD_L2 || ident == RETRO_DEVICE_ID_JOYPAD_R2)
             && input_trigger_rests_far(joy_idx, axis)
-            && config_get_ptr()->bools.input_trigger_full_range)
+            && config_get_ptr()->bools.input_player_trigger_full_range[port])
          pull = input_trigger_pull(drv, joy_idx, axis);
       else
       {
@@ -3726,13 +3728,13 @@ static int16_t input_joypad_analog_axis(
       }
 
       res           = abs(
-            input_joypad_axis(
+            input_joypad_axis(port,
                input_analog_deadzone,
                input_analog_sensitivity,
                drv, joypad_info->joy_idx,
                axis_plus, normal_mag));
       res          -= abs(
-            input_joypad_axis(
+            input_joypad_axis(port,
                input_analog_deadzone,
                input_analog_sensitivity,
                drv, joypad_info->joy_idx,
@@ -3868,10 +3870,10 @@ INPUT_NOINLINE static bool input_joypad_analog_stick(
       if (!*out_x)
       {
          int16_t x_val;
-         x_val  = abs(input_stick_axis_scaled(
+         x_val  = abs(input_stick_axis_scaled(port,
                input_analog_deadzone, input_analog_sensitivity,
                raw_x_plus, normal_mag));
-         x_val -= abs(input_stick_axis_scaled(
+         x_val -= abs(input_stick_axis_scaled(port,
                input_analog_deadzone, input_analog_sensitivity,
                raw_x_minus, normal_mag));
 
@@ -3891,10 +3893,10 @@ INPUT_NOINLINE static bool input_joypad_analog_stick(
       if (!*out_y)
       {
          int16_t y_val;
-         y_val  = abs(input_stick_axis_scaled(
+         y_val  = abs(input_stick_axis_scaled(port,
                input_analog_deadzone, input_analog_sensitivity,
                raw_y_plus, normal_mag));
-         y_val -= abs(input_stick_axis_scaled(
+         y_val -= abs(input_stick_axis_scaled(port,
                input_analog_deadzone, input_analog_sensitivity,
                raw_y_minus, normal_mag));
 
@@ -5810,7 +5812,6 @@ static int16_t input_state_internal(
       unsigned idx, unsigned id)
 {
    rarch_joypad_info_t joypad_info;
-   float input_analog_sensitivity          = settings->floats.input_analog_sensitivity;
    unsigned *input_remap_port_map          = settings->uints.input_remap_port_map[port];
    /* Clamped: the arrays walked below are [MAX_USERS] and the setting
     * comes from the config file. */
@@ -5865,6 +5866,7 @@ static int16_t input_state_internal(
       int16_t ret                    = 0;
       int16_t port_result            = 0;
       uint8_t input_analog_dpad_mode = settings->uints.input_analog_dpad_mode[mapped_port];
+      float input_analog_sensitivity = settings->floats.input_player_analog_sensitivity[mapped_port];
 
       joypad_info.axis_threshold     = settings->floats.input_player_axis_threshold[mapped_port];
       joypad_info.joy_idx            = settings->uints.input_joypad_index[mapped_port];
@@ -5973,7 +5975,7 @@ static int16_t input_state_internal(
                   {
 
                      if (joypad && (ret == 0))
-                        ret = input_joypad_analog_button(
+                        ret = input_joypad_analog_button(mapped_port,
                               input_st->port_deadzone[mapped_port][1],
                               input_analog_sensitivity,
                               joypad, &joypad_info,
@@ -14256,21 +14258,21 @@ void input_driver_deadzones_refresh(void)
       return;
    global[0] = settings->floats.input_analog_deadzone;
    global[1] = settings->floats.input_analog_trigger_deadzone;
-   /* the outer deadzone and the anti-deadzone, for the sticks: read
-    * only where a stick is shaped at all */
-   input_st->stick_outer = settings->floats.input_analog_outer_deadzone;
-   input_st->stick_anti  = settings->floats.input_analog_anti_deadzone;
-   if (!(input_st->stick_outer >= 0.0f && input_st->stick_outer <= 0.5f))
-      input_st->stick_outer = 0.0f;
-   if (!(input_st->stick_anti >= 0.0f && input_st->stick_anti <= 0.9f))
-      input_st->stick_anti = 0.0f;
-   input_st->stick_curve = settings->floats.input_analog_response_curve;
-   if (!(input_st->stick_curve >= 0.5f && input_st->stick_curve <= 3.0f))
-      input_st->stick_curve = 1.0f;
    for (p = 0; p < MAX_USERS; p++)
    {
       unsigned dev = settings->uints.input_joypad_index[p];
       unsigned k;
+      /* the outer deadzone and the anti-deadzone, for the sticks: read
+       * only where a stick is shaped at all */
+      input_st->stick_outer[p] = settings->floats.input_player_analog_outer_deadzone[p];
+      input_st->stick_anti[p]  = settings->floats.input_player_analog_anti_deadzone[p];
+      if (!(input_st->stick_outer[p] >= 0.0f && input_st->stick_outer[p] <= 0.5f))
+         input_st->stick_outer[p] = 0.0f;
+      if (!(input_st->stick_anti[p] >= 0.0f && input_st->stick_anti[p] <= 0.9f))
+         input_st->stick_anti[p] = 0.0f;
+      input_st->stick_curve[p] = settings->floats.input_player_analog_response_curve[p];
+      if (!(input_st->stick_curve[p] >= 0.5f && input_st->stick_curve[p] <= 3.0f))
+         input_st->stick_curve[p] = 1.0f;
       for (k = 0; k < 2; k++)
       {
          uint8_t code = (dev < MAX_INPUT_DEVICES) ? input_st->device_deadzone[dev][k] : 0;
@@ -14278,8 +14280,8 @@ void input_driver_deadzones_refresh(void)
          /* a stick shaped only by the outer or the anti deadzone: a
           * deadzone of a millionth, to take it through the shaping */
          if (     k == 0 && !input_st->port_deadzone[p][0]
-               && (     input_st->stick_outer || input_st->stick_anti
-                     || input_st->stick_curve != 1.0f))
+               && (     input_st->stick_outer[p] || input_st->stick_anti[p]
+                     || input_st->stick_curve[p] != 1.0f))
             input_st->port_deadzone[p][0] = 0.000001f;
       }
    }
@@ -15845,7 +15847,7 @@ static void remote_bar_apply(settings_t *settings, retro_time_t now)
 /* Once per menu frame, after polling. Never send input from speculative
  * core reads or from a receiving Network RetroPad. */
 /* Read the port bindings before core remaps and menu action swapping. */
-uint16_t input_pad_preview(unsigned port, int16_t axes[4], bool *touch_pressed)
+uint16_t input_pad_preview(unsigned port, int16_t axes[4], uint16_t triggers[2], bool *touch_pressed)
 {
    input_driver_state_t *st = &input_driver_st;
    settings_t *settings = config_get_ptr();
@@ -15854,6 +15856,7 @@ uint16_t input_pad_preview(unsigned port, int16_t axes[4], bool *touch_pressed)
    unsigned i;
    const input_pad_view_t *view;
    *touch_pressed = false;
+   triggers[0] = triggers[1] = 0;
    memset(axes, 0, 4 * sizeof(*axes));
    if (port >= MAX_USERS || port >= settings->uints.input_max_users
          || settings->uints.input_joypad_index[port] >= MAX_USERS)
@@ -15863,6 +15866,19 @@ uint16_t input_pad_preview(unsigned port, int16_t axes[4], bool *touch_pressed)
    info.axis_threshold = settings->floats.input_player_axis_threshold[port];
    view = input_pad_touchpad(joypad, info.joy_idx);
    *touch_pressed = view && (view->touch_down & INPUT_PAD_TOUCH_PRESS);
+   /* Read pressure independently of the digital activation threshold. */
+   for (i = 0; i < 2; i++)
+   {
+      unsigned id = RETRO_DEVICE_ID_JOYPAD_L2 + i;
+      int16_t pull = input_state_wrap(st->current_driver, st->current_data,
+            joypad, &info, (const retro_keybind_set *)input_config_binds, false,
+            port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_BUTTON, id);
+      if (!pull && joypad)
+         pull = input_joypad_analog_button(port, st->port_deadzone[port][1],
+               settings->floats.input_player_analog_sensitivity[port], joypad,
+               &info, id, &input_config_binds[port][id]);
+      triggers[i] = pull > 0 ? pull : 0;
+   }
    for (i = 0; i < 4; i++)
    {
       axes[i] = input_state_wrap(st->current_driver, st->current_data, joypad,
@@ -15870,8 +15886,8 @@ uint16_t input_pad_preview(unsigned port, int16_t axes[4], bool *touch_pressed)
             port, RETRO_DEVICE_ANALOG, i / 2, i & 1);
       if (!axes[i] && joypad)
          axes[i] = input_joypad_analog_axis(ANALOG_DPAD_NONE,
-               settings->floats.input_analog_deadzone,
-               settings->floats.input_analog_sensitivity, joypad, &info,
+               st->port_deadzone[port][0],
+               settings->floats.input_player_analog_sensitivity[port], joypad, &info,
                port, i / 2, i & 1, input_config_binds[port]);
    }
    return (uint16_t)input_state_wrap(st->current_driver, st->current_data,
@@ -18091,8 +18107,8 @@ INPUT_NOINLINE static void input_entries_frame(
             int16_t v;
             if (!(e->pad & (1u << k)))
                continue;
-            v = input_joypad_analog_button(input_st->port_deadzone[port][1],
-                  settings->floats.input_analog_sensitivity,
+            v = input_joypad_analog_button(port, input_st->port_deadzone[port][1],
+                  settings->floats.input_player_analog_sensitivity[port],
                   joypad, &joypad_info, k, &input_config_binds[port][k]);
             if (v && v < need)
             {
@@ -20528,7 +20544,7 @@ uint32_t input_driver_user_controls_bound(unsigned user)
       if (joypad)
          input_joypad_analog_stick(ANALOG_DPAD_NONE,
                input_st->port_deadzone[user < MAX_USERS ? user : 0][0],
-               settings->floats.input_analog_sensitivity,
+               settings->floats.input_player_analog_sensitivity[user],
                joypad, &joypad_info, user, idx,
                input_config_binds[user], &x, &y);
       if (!x)
@@ -20894,13 +20910,13 @@ void input_driver_poll(void)
             (overlay_pointer->flags & INPUT_OVERLAY_ALIVE));
 #endif
       input_mapper_t *handle         = &input_st->mapper;
-      float input_analog_sensitivity = settings->floats.input_analog_sensitivity;
 
       if (settings->ints.input_turbo_bind != -1)
          turbo_btn_id = settings->ints.input_turbo_bind;
 
       for (i = 0; i < max_users; i++)
       {
+         float input_analog_sensitivity = settings->floats.input_player_analog_sensitivity[i];
          const input_port_keys_t *pk;
          bool turbo_live;
          bool hold_live;
@@ -21136,7 +21152,7 @@ void input_driver_poll(void)
                                  != AXIS_NONE))
                      {
                         int16_t   val =
-                           input_joypad_analog_button(
+                           input_joypad_analog_button(i,
                                  input_st->port_deadzone[i][1],
                                  input_analog_sensitivity,
                                  joypad,
@@ -22929,7 +22945,7 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
             input_joypad_analog_stick(
                   ANALOG_DPAD_NONE,
                   input_st->port_deadzone[port < MAX_USERS ? port : 0][0],
-                  settings->floats.input_analog_sensitivity,
+                  settings->floats.input_player_analog_sensitivity[port],
                   joypad,
                   &joypad_info,
                   port,

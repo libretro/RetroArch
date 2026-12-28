@@ -3559,8 +3559,7 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
       unsigned lo  = 0;
       unsigned hi  = (unsigned)ARRAY_SIZE(sublabel_map);
       unsigned m;
-      if (menu_setting_is_player_threshold(cbs->enum_idx))
-         key = MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD;
+      key = menu_analog_label(cbs->enum_idx);
       /* A row a screen, each with an enum of its own */
       if (     cbs->enum_idx >= MENU_ENUM_LABEL_VIDEO_SCREEN_SETTINGS
             && cbs->enum_idx <= MENU_ENUM_LABEL_VIDEO_SCREEN_SETTINGS_LAST)

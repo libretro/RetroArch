@@ -11989,7 +11989,12 @@ int menu_cbs_init_bind_ok(menu_file_list_cbs_t *cbs,
    BIND_ACTION_OK(cbs, action_ok_lookup_setting);
    cbs->action_ok_full_path = false;
 #ifdef HAVE_RQR
-   if (type >= MENU_SETTING_QR_SHARE && type <= MENU_SETTING_QR_UNDO)
+   /* Receiver codes use the same icons but their own pairing callbacks. */
+   if (type >= MENU_SETTING_QR_SHARE && type <= MENU_SETTING_QR_UNDO
+#ifdef HAVE_REMOTE_RETROPAD
+         && cbs->enum_idx != MSG_REMOTE_PAD_SCAN && cbs->enum_idx != MSG_REMOTE_PAD_SHOW
+#endif
+      )
    {
       BIND_ACTION_OK(cbs, action_ok_profile_qr);
       return 0;
