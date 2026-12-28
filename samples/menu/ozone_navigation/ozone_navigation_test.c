@@ -83,7 +83,19 @@ static void check_icon_masks(void)
    unsigned i, previous_fill = 0;
    CHECK(ozone_entry_shape(OZONE_ENTRIES_ICONS_TEXTURE_MUSIC) == OZONE_TAB_TEXTURE_MUSIC,
          "music header uses the sidebar note");
-   for (i = 0; i < OZONE_ENTRIES_ICONS_TEXTURE_LAST; i++)
+#ifdef HAVE_RQR
+   /* QR artwork comes from the shared generator. Check the slot mapping. */
+   {
+      uintptr_t icons[OZONE_ENTRIES_ICONS_TEXTURE_LAST] = {0};
+      for (i = 0; i < MENU_QR_ICON_COUNT; i++)
+      {
+         icons[OZONE_ENTRIES_ICONS_TEXTURE_QR_FIRST + i] = 100 + i;
+         CHECK(ozone_entries_icon_get_texture(NULL, icons, MSG_UNKNOWN, "", "",
+               MENU_SETTING_QR_SHARE + i, false) == 100 + i, "shared QR action icon");
+      }
+   }
+#endif
+   for (i = 0; i < OZONE_ENTRIES_ICONS_TEXTURE_QR_FIRST; i++)
    {
       if (i == OZONE_ENTRIES_ICONS_TEXTURE_POINTER)
          continue;
@@ -3368,6 +3380,28 @@ int main(void)
    size_t i;
    if (!ozone)
       return 1;
+#ifdef HAVE_REMOTE_RETROPAD
+   {
+      struct menu_row_view entry;
+      MENU_ENTRY_INITIALIZE(entry);
+      entry.enum_idx = MSG_REMOTE_PAD_TEST;
+      ozone_menu_entry_action(ozone, &entry, 0, MENU_ACTION_OK);
+      CHECK(ozone->pad_preview.testing, "Test Controller opens locally");
+      ozone_menu_entry_action(ozone, &entry, 0, MENU_ACTION_DOWN);
+      ozone_menu_entry_action(ozone, &entry, 0, MENU_ACTION_OK);
+      CHECK(ozone->pad_preview.testing && !ozone->pad_preview.closing,
+            "test consumes navigation and confirm");
+      ozone_menu_entry_action(ozone, &entry, 0, MENU_ACTION_CANCEL);
+      CHECK(ozone->pad_preview.closing, "Back ends testing on release");
+      memset(ozone, 0, sizeof(*ozone));
+      CHECK(string_is_equal(menu_button_default_label(RETRO_DEVICE_ID_JOYPAD_B,
+                  MENU_BUTTONS_XBOX), "A")
+            && string_is_equal(menu_button_default_label(RETRO_DEVICE_ID_JOYPAD_B,
+                  MENU_BUTTONS_NINTENDO), "B")
+            && string_is_equal(menu_button_default_label(RETRO_DEVICE_ID_JOYPAD_B,
+                  MENU_BUTTONS_PLAYSTATION), "Cross"), "south button follows controller");
+   }
+#endif
    check_settings_links();
    check_settings_groups();
    check_settings_spans(ozone);

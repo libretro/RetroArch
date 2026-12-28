@@ -33768,6 +33768,10 @@ MSG_HASH(
    "Remote RetroPad"
    )
 MSG_HASH(
+   MSG_REMOTE_PAD_TEST,
+   "Test Controller (Player 1)"
+   )
+MSG_HASH(
    MSG_REMOTE_PAD_FIND,
    "Find Nearby Receivers"
    )

@@ -80,6 +80,7 @@
 #include "../../cheevos/cheevos_menu.h"
 #include <compat/strl.h>
 #endif
+#include <compat/strcasestr.h>
 
 /* Without threads the theme producer and consumer run serially. */
 #if !defined(RETRO_ATOMIC_HAS_PTR) && !defined(HAVE_THREADS)
@@ -792,6 +793,18 @@ struct ozone_handle
     * VIDEO_SCALE_PACK's layout. */
    unsigned last_dims;
    unsigned entries_height;
+#ifdef HAVE_REMOTE_RETROPAD
+   struct
+   {
+      int16_t axes[4];
+      uint16_t buttons;
+      unsigned family;
+      bool dualsense;
+      bool visible;
+      bool testing;
+      bool closing;
+   } pad_preview;
+#endif
    unsigned entry_search_size; /* Zero for incomplete layouts */
    unsigned theme_dynamic_cursor_state; /* 0 -> 1 -> 0 -> 1 [...] */
    unsigned selection_core_name_lines;
@@ -12681,6 +12694,9 @@ static enum menu_action ozone_parse_menu_entry_action(
 
 /* Menu entry action callback */
 #include "ozone_home.h"
+#ifdef HAVE_REMOTE_RETROPAD
+#include "ozone_pad.h"
+#endif
 
 static int ozone_menu_entry_action(
       void *userdata,
@@ -12697,6 +12713,21 @@ static int ozone_menu_entry_action(
    /* Process input action */
    enum menu_action new_action;
    size_t new_selection;
+#ifdef HAVE_REMOTE_RETROPAD
+   if (ozone->pad_preview.testing)
+   {
+      if (action == MENU_ACTION_CANCEL)
+         ozone->pad_preview.closing = true;
+      return 0;
+   }
+   if (entry && entry->enum_idx == MSG_REMOTE_PAD_TEST && action == MENU_ACTION_OK
+         && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
+   {
+      ozone->pad_preview.testing = true;
+      ozone->pad_preview.closing = false;
+      return 0;
+   }
+#endif
    /* Commit a dock press once, only while the same shortcut is selected. */
    if (ozone->home.dock_press_time)
    {
@@ -14553,6 +14584,37 @@ static void ozone_render(void *data,
    if (!ozone)
       return;
 
+#ifdef HAVE_REMOTE_RETROPAD
+   {
+      menu_rows_t *rows = MENU_LIST_GET_SELECTION(menu_list, 0);
+      const menu_file_list_cbs_t *first = entries_end
+            ? (const menu_file_list_cbs_t*)rows->list[0].actiondata : NULL;
+      ozone->pad_preview.visible = first && first->enum_idx == MSG_REMOTE_PAD_TEST;
+      if (ozone->pad_preview.visible)
+      {
+         unsigned pad = settings->uints.input_joypad_index[0];
+         unsigned family = menu_button_pad_family(pad);
+         bool ps = family == MENU_BUTTONS_PLAYSTATION;
+         const char *name = ps ? input_config_get_device_name(pad) : NULL;
+         const char *display = ps ? input_config_get_device_display_name(pad) : NULL;
+         unsigned pid = ps ? input_config_get_device_pid(pad) : 0;
+         ozone->pad_preview.family = family;
+         ozone->pad_preview.dualsense = pid == 0x0ce6 || pid == 0x0df2
+               || (name && (compat_strcasestr(name, "DualSense")
+                        || compat_strcasestr(name, "PS5")))
+               || (display && (compat_strcasestr(display, "DualSense")
+                        || compat_strcasestr(display, "PS5")));
+         ozone->pad_preview.buttons = input_pad_preview(0, ozone->pad_preview.axes);
+         /* Show the Back binding until release, too. */
+         if (ozone->pad_preview.closing && !(ozone->pad_preview.buttons &
+               (1u << (settings->bools.input_menu_swap_ok_cancel_buttons
+                  ? RETRO_DEVICE_ID_JOYPAD_A : RETRO_DEVICE_ID_JOYPAD_B))))
+            ozone->pad_preview.testing = false;
+      }
+      else
+         ozone->pad_preview.testing = false;
+   }
+#endif
    if (menu_tiles_update(&ozone->media, dims,
             (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS),
             (ozone->flags & OZONE_FLAG_SHOW_SCREENSAVER)
@@ -16292,7 +16354,8 @@ static void ozone_draw_footer(
 
    /* A combination consumes both directions even when its controls
     * overflow. Measure after Press to Find has taken its space. */
-   ozone->footer_labels.page_navigation.show = !empty_browser && !combo
+   ozone->footer_labels.page_navigation.show = !menu_core_enable
+         && !empty_browser && !combo
          && ozone_footer_pages_fit(ozone, footer_margin, legend_width,
                icon_padding_small, icon_padding)
          && !(check_reset ? is_setting : ozone_is_current_entry_settings(selection));
@@ -17453,40 +17516,56 @@ setup_transform:
                   - ozone->dimensions.footer_height
                   - ozone->dimensions.spacer_1px));
 
-   /* Current list */
-   ozone_draw_entries(ozone, icons_tex,
-         p_disp,
-         p_anim,
-         video_info,
-         userdata,
-         VIDEO_SCALE_PACK(video_width, video_height),
-         (unsigned)ozone->selection,
-         (unsigned)ozone->selection_old,
-         MENU_LIST_GET_SELECTION(menu_list, 0),
-         ozone->animations.list_alpha,
-         ozone->animations.scroll_y,
-         (ozone->flags & OZONE_FLAG_IS_PLAYLIST) ? true : false,
-         false,
-         mymat
-         );
-
-   /* Old list */
-   if (ozone->flags & OZONE_FLAG_DRAW_OLD_LIST)
+#ifdef HAVE_REMOTE_RETROPAD
+   if (ozone->pad_preview.visible && ozone->pad_preview.testing)
+      ozone_pad_draw(ozone, p_disp, userdata, video_info->dims, mymat,
+            ozone->dimensions.header_height, video_height - ozone->dimensions.footer_height);
+   else
+#endif
+   {
+      /* Current list */
       ozone_draw_entries(ozone, icons_tex,
             p_disp,
             p_anim,
             video_info,
             userdata,
             VIDEO_SCALE_PACK(video_width, video_height),
-            (unsigned)ozone->selection_old_list,
-            (unsigned)ozone->selection_old_list,
-            NULL,
+            (unsigned)ozone->selection,
+            (unsigned)ozone->selection_old,
+            MENU_LIST_GET_SELECTION(menu_list, 0),
             ozone->animations.list_alpha,
-            ozone->scroll_old,
-            (ozone->flags & OZONE_FLAG_IS_PLAYLIST_OLD) ? true : false,
-            true,
+            ozone->animations.scroll_y,
+            (ozone->flags & OZONE_FLAG_IS_PLAYLIST) ? true : false,
+            false,
             mymat
-      );
+            );
+
+      /* Old list */
+      if (ozone->flags & OZONE_FLAG_DRAW_OLD_LIST)
+         ozone_draw_entries(ozone, icons_tex,
+               p_disp,
+               p_anim,
+               video_info,
+               userdata,
+               VIDEO_SCALE_PACK(video_width, video_height),
+               (unsigned)ozone->selection_old_list,
+               (unsigned)ozone->selection_old_list,
+               NULL,
+               ozone->animations.list_alpha,
+               ozone->scroll_old,
+               (ozone->flags & OZONE_FLAG_IS_PLAYLIST_OLD) ? true : false,
+               true,
+               mymat
+         );
+
+#ifdef HAVE_REMOTE_RETROPAD
+      if (ozone->pad_preview.visible && !(ozone->flags & OZONE_FLAG_DRAW_OLD_LIST))
+         ozone_pad_draw(ozone, p_disp, userdata, video_info->dims, mymat,
+               (int)ozone->dimensions.header_height + ozone->dimensions.spacer_1px
+               + ozone->dimensions.entry_padding_vertical + (int)ozone->entries_height
+               + (int)ozone->animations.scroll_y, video_height - ozone->dimensions.footer_height);
+#endif
+   }
 
    /* Thumbnail bar */
    if (     ozone->show_thumbnail_bar
@@ -18411,6 +18490,9 @@ static void ozone_toggle(void *userdata, bool menu_on)
    if (!ozone)
       return;
 
+#ifdef HAVE_REMOTE_RETROPAD
+   ozone->pad_preview.testing = false;
+#endif
    ozone->more_open = false;
    ozone->more_count = 0;
 
@@ -18940,6 +19022,12 @@ static int ozone_pointer_down(void *userdata, unsigned x, unsigned y,
 
    if (!ozone)
       return -1;
+#ifdef HAVE_REMOTE_RETROPAD
+   if (ozone->pad_preview.testing)
+   {
+      return 0;
+   }
+#endif
 
    ozone_home_cancel_pending(&ozone->home);
    if (ozone->home.dock_press_time || ozone->home.settings_fading_out)
@@ -19040,6 +19128,13 @@ static int ozone_pointer_up(void *userdata,
 
    if (!ozone)
       return -1;
+#ifdef HAVE_REMOTE_RETROPAD
+   if (ozone->pad_preview.testing)
+   {
+      ozone->pad_preview.testing = false;
+      return 0;
+   }
+#endif
 
    if (ozone->home.dock_press_time || ozone->home.settings_fading_out)
       return 0;

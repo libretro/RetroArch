@@ -2107,6 +2107,11 @@ unsigned menu_button_draw_legend(menu_button_batch_t *batch,
       float x, float y, float size, unsigned dims, uint32_t color,
       const uint16_t *textures);
 const char *menu_dialog_legend(unsigned icon);
+unsigned menu_button_pad_family(unsigned pad);
+const char *menu_button_default_label(unsigned pos, unsigned family);
+void menu_button_draw_face(gfx_display_t *display, void *userdata,
+      font_data_t *font, const char *key, float x, float y, float size,
+      unsigned dims, uint32_t color);
 bool menu_button_draw(menu_button_batch_t *batch,
       gfx_display_t *display, void *userdata,
       font_data_t *font, const char *key, float top,

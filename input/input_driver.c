@@ -15844,6 +15844,37 @@ static void remote_bar_apply(settings_t *settings, retro_time_t now)
 
 /* Once per menu frame, after polling. Never send input from speculative
  * core reads or from a receiving Network RetroPad. */
+/* Read the port bindings before core remaps and menu action swapping. */
+uint16_t input_pad_preview(unsigned port, int16_t axes[4])
+{
+   input_driver_state_t *st = &input_driver_st;
+   settings_t *settings = config_get_ptr();
+   const input_device_driver_t *joypad = INPUT_JOYPAD_FOR_READ(st, st->primary_joypad);
+   rarch_joypad_info_t info;
+   unsigned i;
+   memset(axes, 0, 4 * sizeof(*axes));
+   if (port >= MAX_USERS || port >= settings->uints.input_max_users
+         || settings->uints.input_joypad_index[port] >= MAX_USERS)
+      return 0;
+   info.joy_idx = settings->uints.input_joypad_index[port];
+   info.auto_binds = input_autoconf_binds[info.joy_idx];
+   info.axis_threshold = settings->floats.input_axis_threshold;
+   for (i = 0; i < 4; i++)
+   {
+      axes[i] = input_state_wrap(st->current_driver, st->current_data, joypad,
+            &info, (const retro_keybind_set *)input_config_binds, false,
+            port, RETRO_DEVICE_ANALOG, i / 2, i & 1);
+      if (!axes[i] && joypad)
+         axes[i] = input_joypad_analog_axis(ANALOG_DPAD_NONE,
+               settings->floats.input_analog_deadzone,
+               settings->floats.input_analog_sensitivity, joypad, &info,
+               port, i / 2, i & 1, input_config_binds[port]);
+   }
+   return (uint16_t)input_state_wrap(st->current_driver, st->current_data,
+         joypad, &info, (const retro_keybind_set *)input_config_binds,
+         false, port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_MASK);
+}
+
 void input_remote_pad_frame(void)
 {
    input_driver_state_t *st = &input_driver_st;

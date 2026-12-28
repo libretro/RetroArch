@@ -193,7 +193,8 @@ static bool test_popup_text(materialui_handle_t *mui, menu_rows_t *list,
 static bool test_builtin_icons(void)
 {
    unsigned i;
-   for (i = 0; i < MUI_TEXTURE_LAST; i++)
+   /* The shared QR masks are loaded separately from the built-in set. */
+   for (i = 0; i < MUI_TEXTURE_QR_FIRST; i++)
    {
       unsigned side = mui_icon_size(i);
       unsigned j, count = side * side;

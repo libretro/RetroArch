@@ -13538,10 +13538,11 @@ static INLINE unsigned menu_button_id(enum menu_action action,
 static unsigned menu_button_name_family(const char *name)
 {
    if (compat_strcasestr(name, "PlayStation") || compat_strcasestr(name, "DualShock")
-         || compat_strcasestr(name, "DualSense"))
+         || compat_strcasestr(name, "DualSense") || compat_strcasestr(name, "PS4")
+         || compat_strcasestr(name, "PS5"))
       return MENU_BUTTONS_PLAYSTATION;
    if (compat_strcasestr(name, "Nintendo") || compat_strcasestr(name, "Switch Pro")
-         || compat_strcasestr(name, "Joy-Con"))
+         || compat_strcasestr(name, "Switch 2") || compat_strcasestr(name, "Joy-Con"))
       return MENU_BUTTONS_NINTENDO;
    if (compat_strcasestr(name, "Xbox") || compat_strcasestr(name, "XInput"))
       return MENU_BUTTONS_XBOX;
@@ -13554,39 +13555,41 @@ static void menu_button_update(struct menu_state *menu)
 {
    unsigned pad = menu->legend_pad;
    unsigned generation = input_config_plays_as_generation();
-   const char *name;
-   const char *display;
-
    if (menu->legend_profile == pad + 1
          && menu->legend_generation == generation)
       return;
    menu->legend_profile    = pad + 1;
    menu->legend_generation = generation;
-   menu->legend_family     = MENU_BUTTONS_AUTO;
+   menu->legend_family = menu_button_pad_family(pad);
+}
+
+unsigned menu_button_pad_family(unsigned pad)
+{
+   const char *name;
+   const char *display;
+   unsigned family = MENU_BUTTONS_AUTO;
    if (pad >= MAX_USERS)
-      return;
+      return family;
    switch (input_config_get_device_vid(pad))
    {
       case 0x054c:
-         menu->legend_family = MENU_BUTTONS_PLAYSTATION;
-         return;
+         return MENU_BUTTONS_PLAYSTATION;
       case 0x057e:
-         menu->legend_family = MENU_BUTTONS_NINTENDO;
-         return;
+         return MENU_BUTTONS_NINTENDO;
       case 0x045e:
-         menu->legend_family = MENU_BUTTONS_XBOX;
-         return;
+         return MENU_BUTTONS_XBOX;
    }
    name = input_config_get_device_name(pad);
    if (name)
-      menu->legend_family = menu_button_name_family(name);
-   if (menu->legend_family != MENU_BUTTONS_AUTO)
-      return;
+      family = menu_button_name_family(name);
+   if (family != MENU_BUTTONS_AUTO)
+      return family;
    /* Autoconfig often uses the device name as the display name.
     * Only search a second string when the profile supplied one. */
    display = input_config_get_device_display_name(pad);
    if (display && (!name || !string_is_equal(name, display)))
-      menu->legend_family = menu_button_name_family(display);
+      family = menu_button_name_family(display);
+   return family;
 }
 
 unsigned menu_event(
@@ -20622,7 +20625,7 @@ static const char menu_button_cross[]    = "Cross";
 static const char menu_button_triangle[] = "Triangle";
 static const char menu_button_square[]   = "Square";
 
-static const char *menu_button_default_label(unsigned pos, unsigned family)
+const char *menu_button_default_label(unsigned pos, unsigned family)
 {
    switch (pos)
    {
@@ -22442,7 +22445,7 @@ void menu_bind_key_draw(gfx_display_t *display, void *userdata, unsigned dims,
       gfx_display_blend_end(display->dispctx, userdata);
 }
 
-bool menu_button_draw(menu_button_batch_t *batch,
+static bool menu_button_draw_internal(bool keyboard, menu_button_batch_t *batch,
       gfx_display_t *display, void *userdata,
       font_data_t *font, const char *key, float top,
       float x, float y, float size, unsigned dims, uint32_t color)
@@ -22456,7 +22459,7 @@ bool menu_button_draw(menu_button_batch_t *batch,
             || display->dispctx->draw)
          && VIDEO_SCALE_W(dims) && VIDEO_SCALE_H(dims))
    {
-      enum menu_button_symbol id = menu_button_uses_keyboard(menu_state_get_ptr())
+      enum menu_button_symbol id = keyboard
             ? menu_key_symbol_id(key) : menu_button_symbol_id(key);
       if (id != MENU_SYMBOL_NONE)
       {
@@ -22512,6 +22515,23 @@ bool menu_button_draw(menu_button_batch_t *batch,
    gfx_display_draw_text_len(font, key, len, x + size * 0.5f, y, dims, color,
          TEXT_ALIGN_CENTER, MIN(1.0f, size / width), false, 1.0f, false);
    return true;
+}
+
+bool menu_button_draw(menu_button_batch_t *batch,
+      gfx_display_t *display, void *userdata,
+      font_data_t *font, const char *key, float top,
+      float x, float y, float size, unsigned dims, uint32_t color)
+{
+   return menu_button_draw_internal(menu_button_uses_keyboard(menu_state_get_ptr()),
+         batch, display, userdata, font, key, top, x, y, size, dims, color);
+}
+
+void menu_button_draw_face(gfx_display_t *display, void *userdata,
+      font_data_t *font, const char *key, float x, float y, float size,
+      unsigned dims, uint32_t color)
+{
+   menu_button_draw_internal(false, NULL, display, userdata, font,
+         key, y - size / 2, x - size / 2, y, size, dims, color);
 }
 
 unsigned menu_button_draw_legend(menu_button_batch_t *batch,

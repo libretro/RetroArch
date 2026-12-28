@@ -420,6 +420,7 @@ const char *input_remote_pad_found(unsigned index, unsigned *player);
 bool input_remote_pad_toggle_player(unsigned user);
 bool input_remote_pad_active(void);
 void input_remote_pad_frame(void);
+uint16_t input_pad_preview(unsigned port, int16_t axes[4]);
 void input_remote_pad_stop(bool restore);
 #else
 #define input_remote_pad_active() false
