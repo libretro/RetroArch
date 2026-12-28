@@ -50,3 +50,6 @@ jobs:
 
     - name: Canvas size without a layout box regression
       run: make -C samples/frontend/emscripten_canvas_size emscripten-check
+
+    - name: Wake lock and battery regression
+      run: make -C samples/frontend/emscripten_wake_lock check
