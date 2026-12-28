@@ -4793,7 +4793,7 @@ static bool task_database_check_serial_and_crc(
            string_starts_with(db_name, "Sega - Dreamcast"));
 }
 
-/* The XDVDFS_REGION_* a Redump region list ("USA, Europe") names:
+/* The XDVDFS_REGION_* a Redump region list ("USA / Europe") names:
  * the Xbox's three, North America, Japan with the rest of Asia, and
  * the rest of the world */
 static uint8_t task_database_xbox_regions(const char *list)
@@ -4809,9 +4809,9 @@ static uint8_t task_database_xbox_regions(const char *list)
       size_t      len, i;
       uint8_t     r = XDVDFS_REGION_REST;
 
-      while (*list == ' ' || *list == ',')
+      while (*list == ' ' || *list == ',' || *list == '/')
          list++;
-      for (end = list; *end && *end != ','; end++) { }
+      for (end = list; *end && *end != ',' && *end != '/'; end++) { }
       len = (size_t)(end - list);
       while (len && list[len - 1] == ' ')
          len--;
