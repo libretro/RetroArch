@@ -719,6 +719,11 @@ static void overlay_cb(retro_task_t *task, void *task_data,
             d[1].stick.floating && d[1].floating_ring &&
             (d[0].flags & OVERLAY_DESC_MOVABLE) && (d[1].flags & OVERLAY_DESC_MOVABLE),
             "floating stick settings and grouped ring");
+      /* The mock decoder owns the background. The stick layers are
+       * rendered directly and may share pixels across image slots. */
+      for (i = 0; i < data->image_count; i++)
+         if (data->image_list[i].image != data->overlays[0].load_images)
+            free(data->image_list[i].image->pixels);
    }
    if (check_capsule && data->size == 1)
    {
