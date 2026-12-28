@@ -557,6 +557,8 @@ int main(void)
    }
 
    rsd_free(rd);
+   /* What the driver's init hands over when rsd_init() gave it nothing */
+   rsd_free(NULL);
    alarm(0);
 
    if (failures)

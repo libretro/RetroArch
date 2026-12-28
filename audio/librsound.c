@@ -1238,13 +1238,13 @@ void rsd_set_callback(rsound_t *rsound, rsd_borrow_callback_t borrow_cb,
 
 int rsd_free(rsound_t *rsound)
 {
-   if (rsound->host)
-      free(rsound->host);
-   if (rsound->port)
-      free(rsound->port);
+   if (!rsound)
+      return 0;
 
    rsnd_stop_thread(rsound);
 
+   free(rsound->host);
+   free(rsound->port);
    free(rsound);
 
    return 0;
