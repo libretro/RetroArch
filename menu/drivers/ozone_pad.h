@@ -12,32 +12,121 @@ struct menu_pad_layout
 
 #include "menu_pad.inc"
 
-static uintptr_t ozone_pad_shell(ozone_handle_t *ozone, unsigned model)
+/* Four vertical samples per pixel, with horizontal coverage in
+ * sixteenths. Decode each contour once, independent of output size.
+ * The generated shells stay inside the 256 x 208 visible canvas. */
+struct ozone_pad_row
+{
+   uint16_t hits[24];
+   unsigned count;
+};
+
+static bool ozone_pad_raster(const struct menu_pad_layout *layout,
+      uint32_t *pixels, unsigned factor)
+{
+   const uint16_t *points = menu_pad_points + layout->start;
+   struct gfx_mono_resume resume = {0};
+   unsigned width = 256 * factor;
+   unsigned height = 208 * factor;
+   struct ozone_pad_row *rows = (struct ozone_pad_row*)calloc(
+         height * 4, sizeof(*rows));
+   uint32_t first, next;
+   unsigned i, y;
+   if (!rows)
+      return false;
+   first = next = gfx_mono_vertex(&points, &resume, 0);
+   for (i = 0; i < layout->count; i++)
+   {
+      uint32_t a, b;
+      int x0, x1, y0, y1, sample;
+      gfx_mono_edge(&points, &resume, layout->count - i, &first, &next, &a, &b);
+      if (a > b)
+      {
+         uint32_t tmp = a;
+         a = b;
+         b = tmp;
+      }
+      x0 = (a & 8191) * factor;
+      x1 = (b & 8191) * factor;
+      y0 = (a >> 13) * factor;
+      y1 = (b >> 13) * factor;
+      if (y0 == y1)
+         continue;
+      if (y1 > (int)height * 16 || MAX(x0, x1) > (int)width * 16)
+         goto error;
+      for (sample = (y0 + 1) / 4; sample * 4 + 2 < y1; sample++)
+      {
+         struct ozone_pad_row *row = rows + sample;
+         unsigned j = row->count;
+         int x = (x0 * (y1 - y0) + (sample * 4 + 2 - y0) * (x1 - x0)
+               + (y1 - y0) / 2) / (y1 - y0);
+         if (j == ARRAY_SIZE(row->hits))
+            goto error;
+         while (j && row->hits[j - 1] > x)
+         {
+            row->hits[j] = row->hits[j - 1];
+            j--;
+         }
+         row->hits[j] = (uint16_t)x;
+         row->count++;
+      }
+   }
+   for (y = 0; y < height; y++, pixels += width)
+   {
+      unsigned x, sub;
+      memset(pixels, 0, width * sizeof(*pixels));
+      for (sub = 0; sub < 4; sub++)
+      {
+         const struct ozone_pad_row *row = rows + y * 4 + sub;
+         for (i = 1; i < row->count; i += 2)
+         {
+            unsigned start = row->hits[i - 1], end = row->hits[i];
+            for (x = start / 16; x * 16 < end; x++)
+               pixels[x] += MIN(end, x * 16 + 16) - MAX(start, x * 16);
+         }
+      }
+      for (x = 0; x < width; x++)
+         pixels[x] = (((pixels[x] * 255u + 32) / 64) << 24) | 0xffffffu;
+   }
+   free(rows);
+   return true;
+
+error:
+   free(rows);
+   return false;
+}
+
+static uintptr_t ozone_pad_shell(ozone_handle_t *ozone, unsigned model, float scale)
 {
    gfx_surface_t **slot = &ozone->pad_preview.shell;
-   if (*slot && ozone->pad_preview.model != model)
+   unsigned factor = scale <= 1 ? 1 : scale <= 2 ? 2 : scale <= 4.5f ? 4 : 6;
+   if (*slot && (ozone->pad_preview.model != model
+            || ozone->pad_preview.factor != factor))
    {
       gfx_surface_free(*slot);
       *slot = NULL;
    }
-   if (!*slot)
+   if (!*slot && gfx_surface_still(slot, gfx_display_texture_filter()))
    {
-      const struct menu_pad_layout *layout = &menu_pad_layouts[model];
-      struct gfx_mono_work *work = (struct gfx_mono_work*)malloc(sizeof(*work));
       struct texture_image img = {0};
-      if (!work)
-         return 0;
       ozone->pad_preview.model = model;
-      if (gfx_mono_outline(work, menu_pad_points + layout->start, layout->count)
-            && gfx_surface_still(slot, gfx_display_texture_filter()))
+      ozone->pad_preview.factor = factor;
+      img.supports_rgba = gfx_surface_wants_rgba();
+      /* Fall back on devices with smaller texture or memory limits. */
+      for (; factor; factor /= 2)
       {
-         img.width = GFX_MONO_SIDE;
-         img.height = 208; /* omit the transparent lower margin */
-         img.pixels = work->pixels;
-         img.supports_rgba = gfx_surface_wants_rgba();
-         gfx_surface_submit_image_now_borrowed(*slot, &img);
+         bool uploaded;
+         img.width = GFX_MONO_SIDE * factor;
+         img.height = 208 * factor;
+         img.pixels = (uint32_t*)malloc(img.width * img.height * sizeof(*img.pixels));
+         if (!img.pixels)
+            continue;
+         uploaded = ozone_pad_raster(&menu_pad_layouts[model], img.pixels, factor)
+               && gfx_surface_submit_image_now_borrowed(*slot, &img);
+         free(img.pixels);
+         if (uploaded)
+            break;
       }
-      free(work);
    }
    return GFX_SURFACE_HANDLE(*slot);
 }
@@ -87,7 +176,16 @@ static void ozone_pad_draw(ozone_handle_t *ozone, gfx_display_t *disp,
 #define PAD_DISC(x,y,d,c) ozone_home_glyph(ozone, disp, userdata, dims, matrix, \
       OZ_HOME_CIRCLE, PAD_X(x), PAD_Y(y), (int)((d)*scale), c)
 
-   texture = ozone_pad_shell(ozone, model);
+#define PAD_PILL(x,y,w,h,c) do { \
+      int half = ((w) - (h)) / 2; \
+      PAD_BOX(x, y, 2 * half, h, c); \
+      gfx_display_blend_begin(disp->dispctx, userdata); \
+      PAD_DISC((x) - half, y, h, c); \
+      PAD_DISC((x) + half, y, h, c); \
+      gfx_display_blend_end(disp->dispctx, userdata); \
+   } while (0)
+
+   texture = ozone_pad_shell(ozone, model, scale);
    if (texture && !xbox && !nintendo)
    {
       /* Paint behind the shaped D-pad cutouts. */
@@ -137,7 +235,7 @@ static void ozone_pad_draw(ozone_handle_t *ozone, gfx_display_t *disp,
          PAD_BOX(cross_x + (i >= 2 ? side * 12 : 0),
                cross_y + (i < 2 ? side * 12 : 0), i < 2 ? 11 : 14,
                i < 2 ? 14 : 11, PAD_COLOR(id));
-      PAD_BOX(x, y, i < 2 ? 44 : 31, 14, PAD_COLOR(shoulder));
+      PAD_PILL(x, y, i < 2 ? 44 : 32, 14, PAD_COLOR(shoulder));
       gfx_display_draw_text(font, label, PAD_X(x),
             PAD_Y(y) + ozone->fonts.footer.line_centre_offset * size,
             dims, PAD_INK(shoulder), TEXT_ALIGN_CENTER, size, false, 1.0f, false);
@@ -152,7 +250,7 @@ static void ozone_pad_draw(ozone_handle_t *ozone, gfx_display_t *disp,
       float size = MIN(1.0f, (ps ? 15 : 22) * scale /
             MAX(1, font_driver_get_message_width(font, label, strlen(label), 1.0f)));
       size = MIN(size, 10 * scale / MAX(1, ozone->fonts.footer.line_height));
-      PAD_BOX(x, y, ps ? 17 : 24, 11, PAD_COLOR(id));
+      PAD_PILL(x, y, ps ? 18 : 26, 10, PAD_COLOR(id));
       gfx_display_draw_text(font, label, PAD_X(x),
             PAD_Y(y) + ozone->fonts.footer.line_centre_offset * size,
             dims, PAD_INK(id), TEXT_ALIGN_CENTER, size, false, 1.0f, false);
@@ -179,15 +277,16 @@ static void ozone_pad_draw(ozone_handle_t *ozone, gfx_display_t *disp,
    for (i = 0; i < 4; i++)
       PAD_DISC(layout->face_x + dx[i] * layout->pitch_x,
             layout->face_y + dy[i] * layout->pitch_y, 18, PAD_COLOR(face[i]));
-   gfx_display_blend_end(disp->dispctx, userdata);
    for (i = 0; i < 4; i++)
       menu_button_draw_face(disp, userdata, font,
             menu_button_default_label(face[i], family),
             PAD_X(layout->face_x + dx[i] * layout->pitch_x),
-            PAD_Y(layout->face_y + dy[i] * layout->pitch_y), 18 * scale, dims,
+            PAD_Y(layout->face_y + dy[i] * layout->pitch_y), (ps ? 14 : 16) * scale, dims,
             PAD_DOWN(face[i]) ? 0x111722FFu : xbox ? xbox_ink[i]
             : ps && !ozone->pad_preview.dualsense ? ps_ink[i] : 0xFFFFFFFFu);
+   gfx_display_blend_end(disp->dispctx, userdata);
 #undef PAD_DISC
+#undef PAD_PILL
 #undef PAD_BOX
 #undef PAD_INK
 #undef PAD_COLOR

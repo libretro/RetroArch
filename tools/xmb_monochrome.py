@@ -5457,7 +5457,7 @@ def live_controllers():
         # Openings let the four independent direction colours show through.
         shell = [*playstation_shell(model), *playstation_dpad(model)]
         yield "PS%d" % model, shell, (
-            dx, dy, bx, by, pitch, pitch, x, y, 256-x, y, 84 if model == 4 else 76, 80)
+            dx, dy, bx, by, pitch, pitch, x, y, 256-x, y, 81 if model == 4 else 73, 73)
     left, right, select, _, north, west, east, south = xbox_buttons
     yield "Xbox", [xbox_shell()], (
         98, 130, north[0], west[1], east[0]-north[0], south[1]-west[1],

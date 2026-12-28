@@ -798,6 +798,7 @@ struct ozone_handle
    {
       gfx_surface_t *shell;
       unsigned model;
+      unsigned factor;
       int16_t axes[4];
       uint16_t buttons;
       unsigned family;

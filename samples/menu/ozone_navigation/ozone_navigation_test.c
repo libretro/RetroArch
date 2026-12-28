@@ -3402,6 +3402,22 @@ int main(void)
                      "PlayStation direction highlight shows through the shell");
          }
          free(work);
+         for (i = 0; i < ARRAY_SIZE(menu_pad_layouts); i++)
+         {
+            const struct menu_pad_layout *p = &menu_pad_layouts[i];
+            unsigned factor;
+            for (factor = 1; factor <= 6; factor++)
+            {
+               unsigned width = 256 * factor;
+               unsigned count = width * 208 * factor;
+               uint32_t *mask = (uint32_t*)calloc(count + 2, sizeof(*mask));
+               CHECK(mask && ozone_pad_raster(p, mask + 1, factor)
+                     && !mask[0] && !mask[count + 1]
+                     && mask[1 + factor * (width * p->left_y + p->left_x)] == 0xffffffffu,
+                     "scaled shell fits its canvas and covers the left stick");
+               free(mask);
+            }
+         }
       }
       ozone_menu_entry_action(ozone, &entry, 0, MENU_ACTION_OK);
       CHECK(ozone->pad_preview.testing, "Test Controller opens locally");
