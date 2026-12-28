@@ -436,11 +436,11 @@ const menu_ctx_driver_t *menu_ctx_drivers[] = {
 };
 
 static struct menu_state menu_driver_state = { 0 };
+static gfx_surface_t *pad_disc;
 #ifdef HAVE_REMOTE_RETROPAD
 static struct
 {
    gfx_surface_t *shell;
-   gfx_surface_t *disc;
    gfx_surface_t *touch[4];
    uint32_t *mask;
    unsigned mask_model;
@@ -9581,48 +9581,6 @@ float menu_setting_meter_fraction(const struct menu_row_view *entry)
    return menu_setting_meter_preview(entry, NULL);
 }
 
-/* Left and right sticks. A hollow marker shows physical travel and
- * the filled marker shows what survives the port's response settings.
- * Leave a border at full deflection so the markers never get clipped. */
-void menu_stick_preview_draw(void *ctx, unsigned dims, int x, int y,
-      int diameter, uint32_t raw, uint32_t output, menu_grid_rect_t rect)
-{
-   const struct menu_state *menu = menu_state_get_ptr();
-   int radius = diameter / 2;
-   int stroke = MAX(1, diameter / 32);
-   int box = MAX(1, diameter / 9);
-   int range = MAX(1, radius - box - stroke);
-   int i;
-   for (i = 0; i < 2; i++)
-   {
-      int cx = x + radius + i * (diameter + diameter / 4);
-      int rx = cx + menu->stick_preview.raw[i][0] * range / 32767;
-      int ry = y  + menu->stick_preview.raw[i][1] * range / 32767;
-      int px = cx + menu->stick_preview.output[i][0] * range / 32767;
-      int py = y  + menu->stick_preview.output[i][1] * range / 32767;
-      int dot = menu->stick_preview.clicked[i] ? box : box / 2;
-      int side;
-      /* Four end stops and a centre tick, also legible in bitmap menus. */
-      for (side = -1; side <= 1; side += 2)
-      {
-         int end = side * (radius - stroke);
-         uint32_t rim = menu->stick_preview.clicked[i] ? output : raw;
-         if (diameter >= 20)
-         {
-            int diagonal = end * 7 / 10;
-            rect(ctx, dims, cx - diagonal, y + diagonal, stroke, stroke, rim);
-            rect(ctx, dims, cx + diagonal, y + diagonal, stroke, stroke, rim);
-         }
-         rect(ctx, dims, cx + end, y - box, stroke, 2 * box + 1, rim);
-         rect(ctx, dims, cx - box, y + end, 2 * box + 1, stroke, rim);
-         rect(ctx, dims, rx - box, ry + side * box, 2 * box + 1, stroke, raw);
-         rect(ctx, dims, rx + side * box, ry - box, stroke, 2 * box + 1, raw);
-      }
-      rect(ctx, dims, cx, y, stroke, stroke, raw);
-      rect(ctx, dims, px - dot, py - dot, 2 * dot + 1, 2 * dot + 1, output);
-   }
-}
-
 void menu_setting_meter_draw_row(gfx_display_t *disp, void *userdata,
       unsigned dims, const struct menu_row_view *entry, int x, int y,
       unsigned width, uint32_t color, enum menu_meter_style style,
@@ -9639,21 +9597,6 @@ void menu_setting_meter_draw_row(gfx_display_t *disp, void *userdata,
    bool input_travel;
    if (width < menu_setting_meter_min_width(entry) || alpha <= 0)
       return;
-   if (width >= 60 && menu_setting_is_stick(entry->enum_idx)
-         && menu_state_get_ptr()->stick_preview.id == entry->enum_idx)
-   {
-      struct grid_gpu_ctx ctx;
-      int diameter = width / 6;
-      unsigned reserve = diameter * 5 / 2;
-      ctx.disp = disp;
-      ctx.userdata = userdata;
-      ctx.font = NULL;
-      menu_stick_preview_draw(&ctx, dims, x, y, diameter,
-            ((uint32_t)(alpha * 200) << 24) | 0x98a6b5,
-            (color >> 8) | (color << 24), grid_gpu_rect);
-      x += reserve;
-      width -= reserve;
-   }
    if (menu_setting_has_fixed_diagram(entry))
    {
       struct grid_gpu_ctx ctx;
@@ -21958,14 +21901,15 @@ void menu_button_textures_free(void)
    unsigned id, level;
 #ifdef HAVE_REMOTE_RETROPAD
    gfx_surface_free(pad_preview.shell);
-   gfx_surface_free(pad_preview.disc);
    for (id = 0; id < 4; id++)
    {
       gfx_surface_free(pad_preview.touch[id]);
       pad_preview.touch[id] = NULL;
    }
-   pad_preview.shell = pad_preview.disc = NULL;
+   pad_preview.shell = NULL;
 #endif
+   gfx_surface_free(pad_disc);
+   pad_disc = NULL;
 #ifdef HAVE_OVERLAY
    overlay_canvas_free();
 #endif
@@ -22743,9 +22687,7 @@ void menu_button_draw_face(gfx_display_t *display, void *userdata,
          key, y - size / 2, x - size / 2, y, size, dims, color);
 }
 
-#ifdef HAVE_REMOTE_RETROPAD
 #include "drivers/menu_pad.h"
-#endif
 
 unsigned menu_button_draw_legend(menu_button_batch_t *batch,
       gfx_display_t *display, void *userdata,

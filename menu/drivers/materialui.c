@@ -14033,6 +14033,17 @@ flush_list:
    font_flush(VIDEO_SCALE_PACK(video_width,
          video_height), &mui->font_data.hint);
 
+   if (!mui->popup.rows && list && selection < list->size
+         && menu_setting_is_stick(menu_state_get_ptr()->stick_preview.id))
+   {
+      materialui_node_t *node = (materialui_node_t*)list->list[selection].userdata;
+      if (node)
+         menu_stick_preview_draw(p_disp, userdata, video_info->dims,
+               (int)video_width - VIDEO_SCALE_W(mui->nav_bar_layout_dims),
+               header_height, (int)video_height - VIDEO_SCALE_H(mui->nav_bar_layout_dims),
+               (int)(header_height - mui->scroll_y + node->layout.y), 0, NULL);
+   }
+
 draw_viewer:
    /* Draw fullscreen thumbnails, if currently active
     * > Must be done *after* we flush the first layer

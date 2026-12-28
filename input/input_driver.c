@@ -22848,13 +22848,14 @@ static unsigned input_menu_stick_preview(input_driver_state_t *st,
    menu->stick_preview.id = MSG_UNKNOWN;
    if (!cbs || !menu_setting_is_stick(cbs->enum_idx))
       return MAX_USERS;
+   memset(&menu->stick_preview, 0, sizeof(menu->stick_preview));
+   menu->stick_preview.id = cbs->enum_idx;
    port = menu_analog_port(cbs->enum_idx);
    info.joy_idx = settings->uints.input_joypad_index[port];
    if (!joypad || info.joy_idx >= MAX_USERS || port >= settings->uints.input_max_users)
       return MAX_USERS;
    info.axis_threshold = settings->floats.input_player_axis_threshold[port];
    info.auto_binds = input_autoconf_binds[info.joy_idx];
-   memset(menu->stick_preview.raw, 0, sizeof(menu->stick_preview.raw));
    for (i = 0; i < 2; i++)
    {
       unsigned id = RETRO_DEVICE_ID_JOYPAD_L3 + i;
@@ -22869,7 +22870,6 @@ static unsigned input_menu_stick_preview(input_driver_state_t *st,
             &menu->stick_preview.output[i][0], &menu->stick_preview.output[i][1],
             menu->stick_preview.raw[i]);
    }
-   menu->stick_preview.id = cbs->enum_idx;
    return port;
 }
 #endif

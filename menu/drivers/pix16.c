@@ -3572,14 +3572,6 @@ static size_t pix16_draw_row_value(pix16_t *pix, const char *value,
       cols = MAX(cols, 4);
    else if (selected && pix->entry.enum_idx == MENU_ENUM_LABEL_MENU_TICKER_SPEED)
       cols = MAX(cols, 5);
-   if (selected && menu_setting_is_stick(pix->entry.enum_idx)
-         && menu_state_get_ptr()->stick_preview.id == pix->entry.enum_idx
-         && right - left >= (int)(cols + 20) * PIX16_GLYPH_W)
-   {
-      int x = right - (int)(cols + 3) * PIX16_GLYPH_W;
-      menu_stick_preview_draw(pix, 0, x, y + 3, 7, 0xff98a6b5, color, pix16_diagram_rect);
-      cols += 3;
-   }
    return cols + pix16_setting_indicator(pix, left, right, y, cols, color, selected);
 }
 
@@ -13821,6 +13813,11 @@ static void pix16_render_frame(void *data, unsigned dims, bool is_idle)
          else
             pix16_draw_list(pix, PIX16_SAFE + side, list_y, full_w - side,
                   h, hl_bg, hl_fg, side != 0);
+
+         menu_stick_preview_draw(NULL, pix, p_disp->framebuf_dims,
+               PIX16_FB_WIDTH - PIX16_SAFE, list_y, list_y + h,
+               list_y + (int)(sel - menu_st->entries.begin) * PIX16_ROW_H,
+               0, pix16_grid_rect);
 
          if (list && sel < list->size)
          {

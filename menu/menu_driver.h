@@ -1208,8 +1208,9 @@ static INLINE bool menu_setting_is_stick(enum msg_hash_enums id)
    }
 }
 
-void menu_stick_preview_draw(void *ctx, unsigned dims, int x, int y,
-      int diameter, uint32_t raw, uint32_t output, menu_grid_rect_t rect);
+void menu_stick_preview_draw(gfx_display_t *disp, void *ctx, unsigned dims,
+      int right, int top, int bottom, int selected_y, int gutter,
+      menu_grid_rect_t rect);
 
 static INLINE bool menu_setting_is_response(const struct menu_row_view *entry)
 {

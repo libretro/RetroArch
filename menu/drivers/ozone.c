@@ -8400,10 +8400,8 @@ border_iterate:
       else if ((entry_selected || menu_shader_slider(e)) && !old_list && !cursor_in_sidebar && menu_setting_has_diagram_row(e, &choice_row))
       {
          unsigned gap = ozone->dimensions.entry_icon_padding;
-         bool sticks = menu_setting_is_stick(e->enum_idx);
-         unsigned columns = sticks ? 16 : menu_setting_has_fixed_diagram(e) ? 6 : 9;
-         unsigned w = MIN(entry_width / (sticks ? 3 : 5),
-               ozone->fonts.entries_label.glyph_width * columns);
+         unsigned columns = menu_setting_has_fixed_diagram(e) ? 6 : 9;
+         unsigned w = MIN(entry_width / 5, ozone->fonts.entries_label.glyph_width * columns);
          const char *meter_sample = menu_setting_meter_sample(e->enum_idx);
          const char *measure = menu_shader_slider(e)
                ? (strlen(entry_value) > e->spacing ? entry_value : "0000.00")
@@ -8414,8 +8412,6 @@ border_iterate:
                ? "32768" : entry_value;
          unsigned digits = font_driver_get_message_width(ozone->fonts.entries_label.font,
                measure, strlen(measure), 1.0f);
-         if (sticks)
-            w = MIN(w, (unsigned)button_height * 5);
          if (w >= menu_setting_meter_min_width(e) && w + digits + 2 * gap < label_width - label_width / 3)
          {
             diagram_width = w;
@@ -8822,6 +8818,16 @@ border_iterate:
          }
       }
 
+      if (entry_selected && !old_list && !cursor_in_sidebar
+            && menu_setting_is_stick(e->enum_idx))
+      {
+         int right = VIDEO_SCALE_W(video_dims);
+         menu_stick_preview_draw(p_disp, userdata, video_dims, right,
+               ozone->dimensions.header_height,
+               VIDEO_SCALE_H(video_dims) - ozone->dimensions.footer_height,
+               (int)((float)y + scroll_y + button_height * 0.5f),
+               right - (int)(ozone->dimensions_sidebar_width + entry_padding + entry_width), NULL);
+      }
       if (diagram_width && slider >= 0.0f && slider <= 1.0f)
          ozone_draw_slider(ozone, p_disp, userdata, video_dims, mymat, e,
                (int)(ozone->dimensions_sidebar_width + entry_padding + entry_width)

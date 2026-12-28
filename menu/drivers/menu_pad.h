@@ -1,23 +1,4 @@
 /* RetroArch - GPLv3 or later. Included by menu_driver.c. */
-#include "menu_pad_raster.h"
-
-bool menu_pad_visible(void)
-{
-   return pad_preview.visible;
-}
-
-bool menu_pad_testing(void)
-{
-   return pad_preview.testing;
-}
-
-static unsigned menu_pad_model_for_port(void)
-{
-   return pad_preview.family == MENU_BUTTONS_XBOX ? MENU_PAD_XBOX
-        : pad_preview.family == MENU_BUTTONS_NINTENDO ? MENU_PAD_PRO
-        : pad_preview.dualsense ? MENU_PAD_PS5 : MENU_PAD_PS4;
-}
-
 static void menu_pad_texture(gfx_display_t *disp, void *userdata, unsigned dims,
       unsigned w, unsigned h, uintptr_t texture, int x, int y,
       float *color, math_matrix_4x4 *matrix)
@@ -40,7 +21,7 @@ static void menu_pad_texture(gfx_display_t *disp, void *userdata, unsigned dims,
 /* One white coverage mask for all round caps, created on first use. */
 static uintptr_t menu_pad_disc(void)
 {
-   if (!pad_preview.disc && gfx_surface_still(&pad_preview.disc, TEXTURE_FILTER_LINEAR))
+   if (!pad_disc && gfx_surface_still(&pad_disc, TEXTURE_FILTER_LINEAR))
    {
       struct texture_image img = {0};
       unsigned i;
@@ -57,10 +38,125 @@ static uintptr_t menu_pad_disc(void)
          img.pixels[i] = (alpha << 24) | 0xffffffu;
       }
       img.supports_rgba = gfx_surface_wants_rgba();
-      gfx_surface_submit_image_now_borrowed(pad_preview.disc, &img);
+      gfx_surface_submit_image_now_borrowed(pad_disc, &img);
       free(img.pixels);
    }
-   return GFX_SURFACE_HANDLE(pad_preview.disc);
+   return GFX_SURFACE_HANDLE(pad_disc);
+}
+
+/* Software menus share the contour mask. Emit solid runs through the
+ * driver's clipped rectangle callback so pixel formats stay local. */
+static void menu_pad_circle(void *ctx, unsigned dims, menu_grid_rect_t rect,
+      int x, int y, int radius, uint32_t color)
+{
+   int j;
+   for (j = -radius; j <= radius; j++)
+   {
+      int span = (int)sqrt((double)(radius * radius - j * j));
+      rect(ctx, dims, x - span, y + j, 2 * span + 1, 1, color);
+   }
+}
+
+/* Keep the cap inside its well even for square-gate diagonals. */
+static void menu_stick_offset(const int16_t *axes, int travel, int *x, int *y)
+{
+   float a = axes[0], b = axes[1];
+   float length = sqrtf(a*a + b*b);
+   float scale = travel / MAX(32767.0f, length);
+   *x += (int)(a * scale);
+   *y += (int)(b * scale);
+}
+
+static void menu_stick_gpu(gfx_display_t *disp, void *ctx, unsigned dims,
+      int x, int y, int diameter, const int16_t *axes, bool clicked)
+{
+   float dark[16] = COLOR_HEX_TO_FLOAT(0x323944, 1.0f);
+   float key[16]  = COLOR_HEX_TO_FLOAT(0x171C24, 1.0f);
+   float on[16]   = COLOR_HEX_TO_FLOAT(0x35E6DE, 1.0f);
+   math_matrix_4x4 *matrix = gfx_display_icon_mvp(disp, ctx);
+   uintptr_t disc = menu_pad_disc();
+   int cap = diameter * 25 / 35;
+   int face = diameter * 19 / 35;
+   menu_pad_texture(disp, ctx, dims, diameter, diameter, disc,
+         x - diameter/2, y - diameter/2, dark, matrix);
+   menu_stick_offset(axes, (diameter - cap)/2, &x, &y);
+   menu_pad_texture(disp, ctx, dims, cap, cap, disc,
+         x - cap/2, y - cap/2, clicked ? on : key, matrix);
+   menu_pad_texture(disp, ctx, dims, face, face, disc,
+         x - face/2, y - face/2, clicked ? on : dark, matrix);
+}
+
+static void menu_stick_sw(void *ctx, unsigned dims, menu_grid_rect_t rect,
+      int x, int y, int radius, const int16_t *axes, bool clicked)
+{
+   int cap = radius * 12 / 17;
+   menu_pad_circle(ctx, dims, rect, x, y, radius, 0xff364254);
+   menu_stick_offset(axes, radius - cap, &x, &y);
+   menu_pad_circle(ctx, dims, rect, x, y, cap, clicked ? 0xff35e6de : 0xff171c24);
+   if (!clicked)
+      menu_pad_circle(ctx, dims, rect, x, y, radius * 9 / 17, 0xff364254);
+}
+
+void menu_stick_preview_draw(gfx_display_t *disp, void *ctx, unsigned dims,
+      int right, int top, int bottom, int selected_y, int gutter,
+      menu_grid_rect_t rect)
+{
+   const struct menu_state *menu = menu_state_get_ptr();
+   int d, x, y;
+   unsigned i = 0;
+   const int16_t *l = menu->stick_preview.raw[0];
+   const int16_t *r = menu->stick_preview.raw[1];
+   if (!menu_setting_is_stick(menu->stick_preview.id))
+      return;
+   /* Prefer a click, then the stick with the most physical travel. */
+   if (menu->stick_preview.clicked[1] || (!menu->stick_preview.clicked[0]
+         && (float)r[0]*r[0] + (float)r[1]*r[1] > (float)l[0]*l[0] + (float)l[1]*l[1]))
+      i = 1;
+   d = MIN(right / 5, (bottom - top) / 4);
+   if (d < 12)
+      return;
+   if (gutter >= d / 2)
+   {
+      d = MIN(d, gutter * 4 / 5);
+      x = right - gutter / 2;
+      y = MAX(top + d/2, MIN(bottom - d/2, selected_y));
+   }
+   else
+   {
+      /* Full-width lists have no gutter. Keep the active row clear. */
+      x = right - d/2 - d/10;
+      y = selected_y < (top + bottom)/2 ? bottom - d/2 - d/10 : top + d/2 + d/10;
+   }
+   if (rect)
+      menu_stick_sw(ctx, dims, rect, x, y, d/2,
+            menu->stick_preview.output[i], menu->stick_preview.clicked[i]);
+   else if (disp && disp->dispctx)
+   {
+      gfx_display_blend_begin(disp->dispctx, ctx);
+      menu_stick_gpu(disp, ctx, dims, x, y, d,
+            menu->stick_preview.output[i], menu->stick_preview.clicked[i]);
+      gfx_display_blend_end(disp->dispctx, ctx);
+   }
+}
+
+#ifdef HAVE_REMOTE_RETROPAD
+#include "menu_pad_raster.h"
+
+bool menu_pad_visible(void)
+{
+   return pad_preview.visible;
+}
+
+bool menu_pad_testing(void)
+{
+   return pad_preview.testing;
+}
+
+static unsigned menu_pad_model_for_port(void)
+{
+   return pad_preview.family == MENU_BUTTONS_XBOX ? MENU_PAD_XBOX
+        : pad_preview.family == MENU_BUTTONS_NINTENDO ? MENU_PAD_PRO
+        : pad_preview.dualsense ? MENU_PAD_PS5 : MENU_PAD_PS4;
 }
 
 static uintptr_t menu_pad_shell(unsigned model, float scale)
@@ -459,11 +555,8 @@ void menu_pad_draw(gfx_display_t *disp, void *userdata, unsigned dims,
       int x = i ? layout->right_x : layout->left_x;
       int y = i ? layout->right_y : layout->left_y;
       unsigned id = RETRO_DEVICE_ID_JOYPAD_L3 + i;
-      PAD_DISC(x, y, 35, dark);
-      x += pad_preview.axes[2*i] * 5 / 32768;
-      y += pad_preview.axes[2*i+1] * 5 / 32768;
-      PAD_DISC(x, y, 25, PAD_COLOR(id));
-      PAD_DISC(x, y, 19, PAD_DOWN(id) ? on : dark);
+      menu_stick_gpu(disp, userdata, dims, PAD_X(x), PAD_Y(y),
+            (int)(35 * scale), pad_preview.axes + 2*i, PAD_DOWN(id) != 0);
       if (pad_preview.testing)
       {
          float size = MIN(1.0f, 10 * scale / MAX(1, line_height));
@@ -502,19 +595,6 @@ void menu_pad_draw(gfx_display_t *disp, void *userdata, unsigned dims,
 #undef PAD_DOWN
 #undef PAD_Y
 #undef PAD_X
-}
-
-/* Software menus share the contour mask. Emit solid runs through the
- * driver's clipped rectangle callback so pixel formats stay local. */
-static void menu_pad_circle(void *ctx, unsigned dims, menu_grid_rect_t rect,
-      int x, int y, int radius, uint32_t color)
-{
-   int j;
-   for (j = -radius; j <= radius; j++)
-   {
-      int span = (int)sqrt((double)(radius * radius - j * j));
-      rect(ctx, dims, x - span, y + j, 2 * span + 1, 1, color);
-   }
 }
 
 void menu_pad_software(void *ctx, unsigned dims, int top, int bottom,
@@ -661,10 +741,8 @@ void menu_pad_software(void *ctx, unsigned dims, int top, int bottom,
                scale, i != 0, SW_COLOR(id) == on);
       x = i ? p->right_x : p->left_x;
       y = i ? p->right_y : p->left_y;
-      SW_DISC(x, y, 17, 0xff364254);
-      x += pad_preview.axes[2*i] * 5 / 32768;
-      y += pad_preview.axes[2*i+1] * 5 / 32768;
-      SW_DISC(x, y, 12, SW_COLOR(RETRO_DEVICE_ID_JOYPAD_L3 + i));
+      menu_stick_sw(ctx, dims, rect, SW_X(x), SW_Y(y), (int)(17 * scale),
+            pad_preview.axes + 2*i, SW_COLOR(RETRO_DEVICE_ID_JOYPAD_L3 + i) == on);
    }
 #undef SW_X
 #undef SW_Y
@@ -672,3 +750,5 @@ void menu_pad_software(void *ctx, unsigned dims, int top, int bottom,
 #undef SW_DISC
 #undef SW_COLOR
 }
+
+#endif
