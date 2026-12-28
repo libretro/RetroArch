@@ -83,6 +83,80 @@ char *string_ucwords(char *s)
    return s;
 }
 
+/* Search only positions where the entire pattern fits. */
+static const char *string_replace_match(const char *src, size_t len,
+      const char *pattern, size_t pattern_len)
+{
+   while (len >= pattern_len)
+   {
+      const char *hit = (const char*)memchr(src, (unsigned char)*pattern,
+            len - pattern_len + 1);
+      if (!hit || pattern_len == 1 || !memcmp(hit, pattern, pattern_len))
+         return hit;
+      len -= (size_t)(hit - src) + 1;
+      src = hit + 1;
+   }
+   return NULL;
+}
+
+char *string_replace_substring(
+      const char *in,          size_t in_len,
+      const char *pattern,     size_t pattern_len,
+      const char *replacement, size_t replacement_len)
+{
+   size_t capacity = in_len;
+   const char *first = NULL;
+   const char *hit;
+   char *out, *dst;
+
+   if (!in || in_len == (size_t)-1)
+      return NULL;
+   if (pattern && replacement && pattern_len)
+      first = string_replace_match(in, in_len, pattern, pattern_len);
+
+   /* Only expanding substitutions need a sizing pass. Reuse the
+    * first match and reserve room for the terminator. */
+   if (first && replacement_len > pattern_len)
+   {
+      size_t growth = replacement_len - pattern_len;
+      hit = first;
+      do
+      {
+         const char *next = hit + pattern_len;
+         if (growth >= (size_t)-1 - capacity)
+            return NULL;
+         capacity += growth;
+         hit = string_replace_match(next, in_len - (size_t)(next - in),
+               pattern, pattern_len);
+      } while (hit);
+   }
+
+   if (!(out = (char*)malloc(capacity + 1)))
+      return NULL;
+   dst = out;
+   hit = first;
+   while (hit)
+   {
+      size_t prefix = (size_t)(hit - in);
+      if (prefix)
+      {
+         memcpy(dst, in, prefix);
+         dst += prefix;
+      }
+      if (replacement_len)
+      {
+         memcpy(dst, replacement, replacement_len);
+         dst += replacement_len;
+      }
+      in_len -= prefix + pattern_len;
+      in = hit + pattern_len;
+      hit = string_replace_match(in, in_len, pattern, pattern_len);
+   }
+   memcpy(dst, in, in_len);
+   dst[in_len] = '\0';
+   return out;
+}
+
 /**
  * string_trim_whitespace_left:
  *

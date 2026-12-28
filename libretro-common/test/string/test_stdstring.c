@@ -100,6 +100,31 @@ START_TEST (test_string_num_conv)
 }
 END_TEST
 
+START_TEST (test_string_replacesubstr)
+{
+   const char src[] = "foobaarhellowooorldtest";
+   char *out = string_replace_substring(src, sizeof(src) - 1, "oo", 2, "ooo", 3);
+   ck_assert(out && !strcmp(out, "fooobaarhellowoooorldtest"));
+   free(out);
+   out = string_replace_substring("aaaaa", 5, "aa", 2, "x", 1);
+   ck_assert(out && !strcmp(out, "xxa"));
+   free(out);
+   out = string_replace_substring("abcabc", 6, "abc", 3, "", 0);
+   ck_assert(out && !*out);
+   free(out);
+   out = string_replace_substring(src, 3, "", 0, "x", 1);
+   ck_assert(out && out != src && !strcmp(out, "foo"));
+   free(out);
+   out = string_replace_substring(src, 3, "o", 1, NULL, 0);
+   ck_assert(out && out != src && !strcmp(out, "foo"));
+   free(out);
+   out = string_replace_substring(src, 3, "oob", 3, "X", 1);
+   ck_assert(out && out != src && !strcmp(out, "foo"));
+   free(out);
+   ck_assert(!string_replace_substring("a", 1, "a", 1, "b", (size_t)-1));
+}
+END_TEST
+
 START_TEST (test_string_trim)
 {
    char test1[] = "\t \t\nhey there \n \n";
@@ -382,6 +407,7 @@ Suite *create_suite(void)
    tcase_add_test(tc_core, test_string_case);
    tcase_add_test(tc_core, test_string_filter);
    tcase_add_test(tc_core, test_string_replace);
+   tcase_add_test(tc_core, test_string_replacesubstr);
    tcase_add_test(tc_core, test_string_trim);
    tcase_add_test(tc_core, test_word_wrap);
    tcase_add_test(tc_core, test_word_wrap_bounds);
