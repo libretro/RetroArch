@@ -1624,9 +1624,9 @@ void gfx_thumbnail_match_sort_begin(gfx_thumbnail_match_sort_t *s,
 
 #define GTM_INSERT_SIZE 64
 
-/* Move the final entry left through the sorted prefix, one bounded
+/* Move the next entry left through the sorted prefix, one bounded
  * rotation per step. Equal entries stay ahead of it. */
-static void gtm_insert_last(gfx_thumbnail_match_sort_t *s)
+static void gtm_insert_next(gfx_thumbnail_match_sort_t *s)
 {
    char entry[GTM_INSERT_SIZE];
    size_t size = s->size;
@@ -1653,7 +1653,7 @@ static void gtm_insert_last(gfx_thumbnail_match_sort_t *s)
       s->i = lo;
    }
    if (!lo || lo > start)
-      s->width = s->count;
+      s->i = ++s->width;
 }
 
 /* Each pass merges runs of width from src into dst, then the two swap.
@@ -1683,9 +1683,12 @@ bool gfx_thumbnail_match_sort_step(gfx_thumbnail_match_sort_t *s)
       s->i = i;
       if (!left)
          return true;
-      if (i + 2 == s->count && size <= GTM_INSERT_SIZE)
+      /* Each insertion can shift the whole prefix. Limit the suffix
+       * to at most the number of full merge passes it replaces. */
+      if (size <= GTM_INSERT_SIZE
+            && s->count - (i + 1) <= (s->count >= 256 ? 8u : 1u))
       {
-         s->width = s->count - 1;
+         s->width = i + 1;
          s->i = s->width;
          return true;
       }
@@ -1696,7 +1699,7 @@ bool gfx_thumbnail_match_sort_step(gfx_thumbnail_match_sort_t *s)
    }
    if (!s->hi && s->width > 1)
    {
-      gtm_insert_last(s);
+      gtm_insert_next(s);
       return true;
    }
    for (;;)

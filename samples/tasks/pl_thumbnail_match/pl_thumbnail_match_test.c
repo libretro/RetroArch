@@ -4213,14 +4213,14 @@ static void lane_lazy_index(void)
    oom_size = 0;
    gfx_thumbnail_match_index_free(idx);
 
-   /* A sorted directory needs no record merge. A final article can
-    * still move a name to the front of the loose order. */
+   /* Leading articles sort last by title but first in loose order.
+    * Eight fit the insertion path, nine require a merge. */
    {
       unsigned pass;
       for (pass = 0; pass < 4; pass++)
       {
          unsigned count = pass >= 2 ? 400 : 300 + pass;
-         unsigned articles = !pass ? 0 : pass == 3 ? 1 : 2;
+         unsigned articles = !pass ? 0 : pass == 3 ? 8 : 9;
          idx = gfx_thumbnail_match_index_new();
          for (i = 0; idx && i < count - articles; i++)
          {
@@ -4228,12 +4228,12 @@ static void lane_lazy_index(void)
             snprintf(name, sizeof(name), "Game%04u.png", i);
             CHECK(gfx_thumbnail_match_index_add(idx, name), "ordered name %u", i);
          }
-         if (pass)
-            CHECK(idx && gfx_thumbnail_match_index_add(idx, "The Alpha.png"),
-                  "add final article");
-         if (articles == 2)
-            CHECK(idx && gfx_thumbnail_match_index_add(idx, "The Beta.png"),
-                  "add second article for a full merge");
+         for (i = 0; i < articles; i++)
+         {
+            char name[32];
+            snprintf(name, sizeof(name), "The Alpha%u.png", i);
+            CHECK(gfx_thumbnail_match_index_add(idx, name), "article %u", i);
+         }
          if (idx && idx->pool)
             idx->pool_used = idx->pool_capacity;
          oom_hits = counted_allocations = 0;
@@ -4243,8 +4243,9 @@ static void lane_lazy_index(void)
          CHECK(idx && idx->finalized && idx->count == count
                && !oom_hits && counted_allocations == (pass == 2)
                && (!pass || (idx->by_loose
-                     && !strcmp(idx->by_loose[0]->name, "The Alpha.png"))),
-               "loose merge uses spare record storage when it fits (%u)", count);
+                     && !strcmp(idx->by_loose[0]->name, "The Alpha0.png")
+                     && !strcmp(idx->by_loose[articles]->name, "Game0000.png"))),
+               "loose sort storage for %u names with %u articles", count, articles);
          oom_size = counted_size = 0;
          gfx_thumbnail_match_index_free(idx);
       }
