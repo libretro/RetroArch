@@ -2192,7 +2192,7 @@ static bool rslc_ty_converts(const struct rslc_type *from, const struct rslc_typ
       return false;
    if (from->kind != RSLC_TY_SCALAR && from->kind != RSLC_TY_VEC)
       return false;
-   if (to->base == RSLC_BASE_DOUBLE)
+   if (RSLC_IS_DOUBLE(to->base))
       return to->kind == RSLC_TY_SCALAR && (from->base == RSLC_BASE_INT
             || from->base == RSLC_BASE_UINT || from->base == RSLC_BASE_FLOAT);
    if (to->base == RSLC_BASE_FLOAT)
@@ -2209,15 +2209,8 @@ static struct rslc_node *rslc_p_node(struct rslc_parser *p, uint32_t id)
    return rslc_node_at(p->c, id);
 }
 
-static uint32_t rslc_p_mk(struct rslc_parser *p, enum rslc_op op,
-      const struct rslc_type *type, uint32_t a, uint32_t b, uint32_t cc,
-      uint16_t aux, uint32_t line, uint8_t prec)
-{
-   uint32_t id = rslc_node_new(p->c, op, type, a, b, cc, aux, line);
-   if (id)
-      rslc_p_node(p, id)->prec = prec;
-   return id;
-}
+#define rslc_p_mk(p, op, type, a, b, cc, aux, line, prec) \
+   rslc_node_new((p)->c, op, type, a, b, cc, aux, line, prec)
 
 static uint8_t rslc_prec_max(uint8_t a, uint8_t b)
 {
@@ -2248,7 +2241,7 @@ static uint32_t rslc_float_bits(float f)
 
 /* x / y as IEEE has it, as glslang folds it: by a zero, an infinity of
  * the quotient's sign, or a NaN for 0 / 0 or NaN / 0 */
-static double rslc_fdiv(double x, double y)
+static RSLC_NOINLINE double rslc_fdiv(double x, double y)
 {
    uint64_t xb, yb;
    double   inf = HUGE_VAL;
@@ -2292,7 +2285,7 @@ static uint32_t rslc_p_convert(struct rslc_parser *p, uint32_t e,
    {
       /* A literal made a double keeps the value it was written with:
        * the node carries the 64 bits, as a float literal's does */
-      if (to->base == RSLC_BASE_DOUBLE && n->type->base != RSLC_BASE_BOOL)
+      if (RSLC_IS_DOUBLE(to->base) && n->type->base != RSLC_BASE_BOOL)
       {
          double   d = n->type->base == RSLC_BASE_FLOAT ? rslc_p_const_double(n)
             : n->type->base == RSLC_BASE_INT ? (double)(int32_t)n->a : (double)n->a;
@@ -2414,26 +2407,19 @@ static uint32_t rslc_fold_scalar(enum rslc_base base, uint16_t op, uint32_t a, u
    }
    if (base == RSLC_BASE_INT)
    {
+      /* what the sign changes; two's complement shares the rest */
       int32_t x = (int32_t)a, y = (int32_t)b;
       switch (op)
       {
-         case RSLC_BIN_ADD: return (uint32_t)(x + y);
-         case RSLC_BIN_SUB: return (uint32_t)(x - y);
-         case RSLC_BIN_MUL: return (uint32_t)(x * y);
-         case RSLC_BIN_DIV: return y ? (uint32_t)(x / y) : 0;
-         case RSLC_BIN_MOD: return y ? (uint32_t)(x % y) : 0;
-         case RSLC_BIN_LSHIFT: return a << (b & 31);
+         /* the quotient of INT_MIN and -1 does not fit: it wraps */
+         case RSLC_BIN_DIV: return !y ? 0 : y == -1 ? 0u - a : (uint32_t)(x / y);
+         case RSLC_BIN_MOD: return !y || y == -1 ? 0 : (uint32_t)(x % y);
          case RSLC_BIN_RSHIFT: return (uint32_t)(x >> (b & 31));
          case RSLC_BIN_LT:  return x < y;
          case RSLC_BIN_GT:  return x > y;
          case RSLC_BIN_LE:  return x <= y;
          case RSLC_BIN_GE:  return x >= y;
-         case RSLC_BIN_EQ:  return x == y;
-         case RSLC_BIN_NE:  return x != y;
-         case RSLC_BIN_BAND: return a & b;
-         case RSLC_BIN_BOR:  return a | b;
-         case RSLC_BIN_BXOR: return a ^ b;
-         default: *ok = false; return 0;
+         default: break;
       }
    }
    switch (op)
@@ -2512,13 +2498,13 @@ static double rslc_fsmoothstep(double e0, double e1, double x)
 
 static double rslc_ffma(double a, double b, double c) { return a * b + c; }
 
-static void rslc_cval_set_float(struct rslc_cval *v, unsigned i, double d)
+static RSLC_NOINLINE void rslc_cval_set_float(struct rslc_cval *v, unsigned i, double d)
 {
    v->d[i] = d;
    v->v[i] = rslc_float_bits((float)d);
 }
 
-static double rslc_cval_dot(const struct rslc_cval *a, const struct rslc_cval *b, unsigned n)
+static RSLC_NOINLINE double rslc_cval_dot(const struct rslc_cval *a, const struct rslc_cval *b, unsigned n)
 {
    double   r = 0.0;
    unsigned i;
@@ -2527,7 +2513,15 @@ static double rslc_cval_dot(const struct rslc_cval *a, const struct rslc_cval *b
    return r;
 }
 
-static void rslc_cval_set_float(struct rslc_cval *v, unsigned i, double d);
+/* Component i in double, whatever the value's base. */
+static RSLC_NOINLINE double rslc_cval_double(const struct rslc_cval *v, unsigned i)
+{
+   if (v->type->base == RSLC_BASE_FLOAT)
+      return v->d[i];
+   if (v->type->base == RSLC_BASE_INT)
+      return (double)(int32_t)v->v[i];
+   return (double)v->v[i];
+}
 
 /* ---- matrix folding (column-major, d[col * rows + row]) ---- */
 
@@ -2650,8 +2644,7 @@ static bool rslc_p_eval_matrix_construct(struct rslc_parser *p, const struct rsl
          return false;
       if (a.type->kind == RSLC_TY_SCALAR)
       {
-         double d = a.type->base == RSLC_BASE_FLOAT ? a.d[0]
-            : a.type->base == RSLC_BASE_INT ? (double)(int32_t)a.v[0] : (double)a.v[0];
+         double d = rslc_cval_double(&a, 0);
          for (c = 0; c < cols; c++)
             for (r = 0; r < rows; r++)
                rslc_cval_set_float(out, c * rows + r, r == c ? d : 0.0);
@@ -2674,22 +2667,65 @@ static bool rslc_p_eval_matrix_construct(struct rslc_parser *p, const struct rsl
          return false;
       na = rslc_ty_components(a.type);
       for (j = 0; j < na && at < nc; j++)
-      {
-         double d = a.type->base == RSLC_BASE_FLOAT ? a.d[j]
-            : a.type->base == RSLC_BASE_INT ? (double)(int32_t)a.v[j] : (double)a.v[j];
-         rslc_cval_set_float(out, at++, d);
-      }
+         rslc_cval_set_float(out, at++, rslc_cval_double(&a, j));
    }
    return at == nc;
 }
 
-static bool rslc_p_eval_builtin(struct rslc_parser *p, const struct rslc_node *n,
-      struct rslc_cval *out)
+/* One component of a float builtin that works component by component. */
+static double rslc_fold_fn(unsigned bfn, uint32_t nargs, double x, double y, double z)
+{
+   switch (bfn)
+   {
+      case RSLC_BFN_RADIANS:     return rslc_fradians(x);
+      case RSLC_BFN_DEGREES:     return rslc_fdegrees(x);
+      case RSLC_BFN_SIN:         return sin(x);
+      case RSLC_BFN_COS:         return cos(x);
+      case RSLC_BFN_TAN:         return tan(x);
+      case RSLC_BFN_ASIN:        return asin(x);
+      case RSLC_BFN_ACOS:        return acos(x);
+      case RSLC_BFN_ATAN:        return nargs == 2 ? atan2(x, y) : atan(x);
+      case RSLC_BFN_SINH:        return sinh(x);
+      case RSLC_BFN_COSH:        return cosh(x);
+      case RSLC_BFN_TANH:        return tanh(x);
+      case RSLC_BFN_ASINH:       return rslc_fasinh(x);
+      case RSLC_BFN_ACOSH:       return rslc_facosh(x);
+      case RSLC_BFN_ATANH:       return rslc_fatanh(x);
+      case RSLC_BFN_POW:         return pow(x, y);
+      case RSLC_BFN_EXP:         return exp(x);
+      case RSLC_BFN_LOG:         return log(x);
+      case RSLC_BFN_EXP2:        return rslc_fexp2(x);
+      case RSLC_BFN_LOG2:        return rslc_flog2(x);
+      case RSLC_BFN_SQRT:        return sqrt(x);
+      case RSLC_BFN_INVERSESQRT: return rslc_fisqrt(x);
+      case RSLC_BFN_FLOOR:       return floor(x);
+      case RSLC_BFN_TRUNC:       return rslc_ftrunc(x);
+      case RSLC_BFN_ROUND:       return rslc_fround(x);
+      case RSLC_BFN_ROUNDEVEN:   return rslc_froundeven(x);
+      case RSLC_BFN_CEIL:        return ceil(x);
+      case RSLC_BFN_FRACT:       return rslc_ffract(x);
+      case RSLC_BFN_MOD:         return rslc_fmod(x, y);
+      case RSLC_BFN_STEP:        return rslc_fstep(x, y);
+      case RSLC_BFN_SMOOTHSTEP:  return rslc_fsmoothstep(x, y, z);
+      case RSLC_BFN_FMA:         return rslc_ffma(x, y, z);
+      case RSLC_BFN_MIX:         return rslc_fmix(x, y, z);
+      case RSLC_BFN_ABS:         return fabs(x);
+      case RSLC_BFN_SIGN:        return rslc_fsign(x);
+      case RSLC_BFN_MIN:         return rslc_fmin(x, y);
+      case RSLC_BFN_MAX:         return rslc_fmax(x, y);
+      default:                   return rslc_fclamp(x, y, z);
+   }
+}
+
+/* Out of line: the evaluator recurses, and its frame would carry the
+ * three argument values at every level. */
+static RSLC_NOINLINE bool rslc_p_eval_builtin(struct rslc_parser *p,
+      const struct rslc_node *n, struct rslc_cval *out)
 {
    struct rslc_cval a[3];
    unsigned na[3];
    uint32_t nargs = rslc_list_len(p->c, n->b);
-   unsigned nc, i, k;
+   unsigned nc, i, k, want;
    bool     is_float;
 
    if (nargs < 1 || nargs > 3)
@@ -2738,55 +2774,31 @@ static bool rslc_p_eval_builtin(struct rslc_parser *p, const struct rslc_node *n
    is_float  = a[0].type->base == RSLC_BASE_FLOAT;
 
 #define RSLC_ARG(k, i) a[k].d[na[k] == 1 ? 0 : (i)]
-#define RSLC_FOLD1(fn) \
-   do { if (!is_float || nargs != 1) return false; \
-        for (i = 0; i < nc; i++) rslc_cval_set_float(out, i, fn(RSLC_ARG(0, i))); \
-        return true; } while (0)
-#define RSLC_FOLD2(fn) \
-   do { if (!is_float || nargs != 2) return false; \
-        for (i = 0; i < nc; i++) rslc_cval_set_float(out, i, fn(RSLC_ARG(0, i), RSLC_ARG(1, i))); \
-        return true; } while (0)
-#define RSLC_FOLD3(fn) \
-   do { if (!is_float || nargs != 3) return false; \
-        for (i = 0; i < nc; i++) rslc_cval_set_float(out, i, fn(RSLC_ARG(0, i), RSLC_ARG(1, i), RSLC_ARG(2, i))); \
-        return true; } while (0)
 
    switch (n->a)
    {
-      case RSLC_BFN_RADIANS:     RSLC_FOLD1(rslc_fradians);
-      case RSLC_BFN_DEGREES:     RSLC_FOLD1(rslc_fdegrees);
-      case RSLC_BFN_SIN:         RSLC_FOLD1(sin);
-      case RSLC_BFN_COS:         RSLC_FOLD1(cos);
-      case RSLC_BFN_TAN:         RSLC_FOLD1(tan);
-      case RSLC_BFN_ASIN:        RSLC_FOLD1(asin);
-      case RSLC_BFN_ACOS:        RSLC_FOLD1(acos);
+      case RSLC_BFN_RADIANS: case RSLC_BFN_DEGREES:
+      case RSLC_BFN_SIN:     case RSLC_BFN_COS:     case RSLC_BFN_TAN:
+      case RSLC_BFN_ASIN:    case RSLC_BFN_ACOS:
+      case RSLC_BFN_SINH:    case RSLC_BFN_COSH:    case RSLC_BFN_TANH:
+      case RSLC_BFN_ASINH:   case RSLC_BFN_ACOSH:   case RSLC_BFN_ATANH:
+      case RSLC_BFN_EXP:     case RSLC_BFN_LOG:
+      case RSLC_BFN_EXP2:    case RSLC_BFN_LOG2:
+      case RSLC_BFN_SQRT:    case RSLC_BFN_INVERSESQRT:
+      case RSLC_BFN_FLOOR:   case RSLC_BFN_TRUNC:   case RSLC_BFN_CEIL:
+      case RSLC_BFN_ROUND:   case RSLC_BFN_ROUNDEVEN:
+      case RSLC_BFN_FRACT:
+         want = 1;
+         break;
       case RSLC_BFN_ATAN:
-         if (nargs == 2)
-            RSLC_FOLD2(atan2);
-         RSLC_FOLD1(atan);
-      case RSLC_BFN_SINH:        RSLC_FOLD1(sinh);
-      case RSLC_BFN_COSH:        RSLC_FOLD1(cosh);
-      case RSLC_BFN_TANH:        RSLC_FOLD1(tanh);
-      case RSLC_BFN_ASINH:       RSLC_FOLD1(rslc_fasinh);
-      case RSLC_BFN_ACOSH:       RSLC_FOLD1(rslc_facosh);
-      case RSLC_BFN_ATANH:       RSLC_FOLD1(rslc_fatanh);
-      case RSLC_BFN_POW:         RSLC_FOLD2(pow);
-      case RSLC_BFN_EXP:         RSLC_FOLD1(exp);
-      case RSLC_BFN_LOG:         RSLC_FOLD1(log);
-      case RSLC_BFN_EXP2:        RSLC_FOLD1(rslc_fexp2);
-      case RSLC_BFN_LOG2:        RSLC_FOLD1(rslc_flog2);
-      case RSLC_BFN_SQRT:        RSLC_FOLD1(sqrt);
-      case RSLC_BFN_INVERSESQRT: RSLC_FOLD1(rslc_fisqrt);
-      case RSLC_BFN_FLOOR:       RSLC_FOLD1(floor);
-      case RSLC_BFN_TRUNC:       RSLC_FOLD1(rslc_ftrunc);
-      case RSLC_BFN_ROUND:       RSLC_FOLD1(rslc_fround);
-      case RSLC_BFN_ROUNDEVEN:   RSLC_FOLD1(rslc_froundeven);
-      case RSLC_BFN_CEIL:        RSLC_FOLD1(ceil);
-      case RSLC_BFN_FRACT:       RSLC_FOLD1(rslc_ffract);
-      case RSLC_BFN_MOD:         RSLC_FOLD2(rslc_fmod);
-      case RSLC_BFN_STEP:        RSLC_FOLD2(rslc_fstep);
-      case RSLC_BFN_SMOOTHSTEP:  RSLC_FOLD3(rslc_fsmoothstep);
-      case RSLC_BFN_FMA:         RSLC_FOLD3(rslc_ffma);
+         want = nargs == 2 ? 2 : 1;
+         break;
+      case RSLC_BFN_POW:     case RSLC_BFN_MOD:     case RSLC_BFN_STEP:
+         want = 2;
+         break;
+      case RSLC_BFN_SMOOTHSTEP: case RSLC_BFN_FMA:
+         want = 3;
+         break;
       case RSLC_BFN_MIX:
          if (nargs == 3 && a[2].type->base == RSLC_BASE_BOOL)
          {
@@ -2796,7 +2808,8 @@ static bool rslc_p_eval_builtin(struct rslc_parser *p, const struct rslc_node *n
                rslc_cval_set_float(out, i, a[2].v[na[2] == 1 ? 0 : i] ? RSLC_ARG(1, i) : RSLC_ARG(0, i));
             return true;
          }
-         RSLC_FOLD3(rslc_fmix);
+         want = 3;
+         break;
       case RSLC_BFN_ABS:
       case RSLC_BFN_SIGN:
       case RSLC_BFN_MIN:
@@ -2804,14 +2817,9 @@ static bool rslc_p_eval_builtin(struct rslc_parser *p, const struct rslc_node *n
       case RSLC_BFN_CLAMP:
          if (is_float)
          {
-            switch (n->a)
-            {
-               case RSLC_BFN_ABS:  RSLC_FOLD1(fabs);
-               case RSLC_BFN_SIGN: RSLC_FOLD1(rslc_fsign);
-               case RSLC_BFN_MIN:  RSLC_FOLD2(rslc_fmin);
-               case RSLC_BFN_MAX:  RSLC_FOLD2(rslc_fmax);
-               default:            RSLC_FOLD3(rslc_fclamp);
-            }
+            want = n->a == RSLC_BFN_CLAMP ? 3
+               : n->a == RSLC_BFN_MIN || n->a == RSLC_BFN_MAX ? 2 : 1;
+            break;
          }
          for (i = 0; i < nc; i++)
          {
@@ -2966,10 +2974,14 @@ static bool rslc_p_eval_builtin(struct rslc_parser *p, const struct rslc_node *n
       default:
          return false;
    }
+
+   if (!is_float || nargs != want)
+      return false;
+   for (i = 0; i < nc; i++)
+      rslc_cval_set_float(out, i, rslc_fold_fn(n->a, nargs, RSLC_ARG(0, i),
+            nargs > 1 ? RSLC_ARG(1, i) : 0.0, nargs > 2 ? RSLC_ARG(2, i) : 0.0));
+   return true;
 #undef RSLC_ARG
-#undef RSLC_FOLD1
-#undef RSLC_FOLD2
-#undef RSLC_FOLD3
 }
 
 /* Item k of a const struct or array: the node is a const variable
@@ -3004,7 +3016,7 @@ static bool rslc_p_eval(struct rslc_parser *p, uint32_t e, struct rslc_cval *out
    if (!e || p->c->failed || n->nonconstant)
       return false;
    /* a double is calculated where it runs: no constant has 64 bits here */
-   if (n->type && n->type->base == RSLC_BASE_DOUBLE)
+   if (n->type && RSLC_IS_DOUBLE(n->type->base))
       return false;
    switch (n->op)
    {
@@ -3030,11 +3042,7 @@ static bool rslc_p_eval(struct rslc_parser *p, uint32_t e, struct rslc_cval *out
          for (i = 0; i < nc; i++)
          {
             if (n->type->base == RSLC_BASE_FLOAT)
-            {
-               out->d[i] = a.type->base == RSLC_BASE_INT
-                     ? (double)(int32_t)a.v[i] : (double)a.v[i];
-               out->v[i] = rslc_float_bits((float)out->d[i]);
-            }
+               rslc_cval_set_float(out, i, rslc_cval_double(&a, i));
             else
                out->v[i] = a.v[i];
          }
@@ -3052,10 +3060,7 @@ static bool rslc_p_eval(struct rslc_parser *p, uint32_t e, struct rslc_cval *out
             {
                case RSLC_UN_NEG:
                   if (n->type->base == RSLC_BASE_FLOAT)
-                  {
-                     out->d[i] = -a.d[i];
-                     out->v[i] = rslc_float_bits((float)out->d[i]);
-                  }
+                     rslc_cval_set_float(out, i, -a.d[i]);
                   else
                      out->v[i] = (uint32_t)(-(int32_t)a.v[i]);
                   break;
@@ -3136,10 +3141,7 @@ static bool rslc_p_eval(struct rslc_parser *p, uint32_t e, struct rslc_cval *out
                {
                   if (n->type->base == RSLC_BASE_FLOAT)
                   {
-                     if (a.type->base == RSLC_BASE_INT)
-                        d = (double)(int32_t)bits;
-                     else if (a.type->base != RSLC_BASE_FLOAT)
-                        d = (double)bits;
+                     d    = rslc_cval_double(&a, src);
                      bits = rslc_float_bits((float)d);
                   }
                   else if (a.type->base == RSLC_BASE_FLOAT)
@@ -4103,7 +4105,7 @@ static uint32_t rslc_p_call(struct rslc_parser *p, struct rslc_sym *name, uint32
       /* The rounding, range and selection functions on doubles: every
        * number among the arguments a double, and so the result */
       for (i = 0; i < nargs; i++)
-         if (rslc_p_node(p, args[i])->type->base == RSLC_BASE_DOUBLE)
+         if (RSLC_IS_DOUBLE(rslc_p_node(p, args[i])->type->base))
             break;
       if (i < nargs)
       {
@@ -4281,7 +4283,7 @@ static uint32_t rslc_p_primary(struct rslc_parser *p)
 #ifdef RSLC_EXTENDED
       /* gl_WorkGroupSize: the constant the local size layout before it
        * made (1 where it named none) */
-      if (     p->c->stage == RSLC_STAGE_COMPUTE && !sym->decl
+      if (     RSLC_IS_COMPUTE(p->c->stage) && !sym->decl
             && !strcmp(sym->str, "gl_WorkGroupSize"))
       {
          uint32_t args[3];
@@ -4627,7 +4629,7 @@ static const struct rslc_type *rslc_p_binary_type(struct rslc_parser *p, uint16_
    if (ta->base != tb->base)
    {
       const struct rslc_type *ca, *cb;
-      enum rslc_base base = (ta->base == RSLC_BASE_DOUBLE || tb->base == RSLC_BASE_DOUBLE)
+      enum rslc_base base = (RSLC_IS_DOUBLE(ta->base) || RSLC_IS_DOUBLE(tb->base))
          ? RSLC_BASE_DOUBLE
          : (ta->base == RSLC_BASE_FLOAT || tb->base == RSLC_BASE_FLOAT)
          ? RSLC_BASE_FLOAT : RSLC_BASE_UINT;
@@ -5109,6 +5111,7 @@ static const struct rslc_type *rslc_p_type_spec(struct rslc_parser *p,
          ty = rslc_type_sampler2d(p->c, RSLC_BASE_INT);
       else if (k == RSLC_KW_USAMPLER2D)
          ty = rslc_type_sampler2d(p->c, RSLC_BASE_UINT);
+#ifdef RSLC_EXTENDED
       else if (k == RSLC_KW_SUBPASSINPUT)
          ty = rslc_type_basic(p->c, RSLC_TY_SUBPASSINPUT, RSLC_BASE_FLOAT, 1, 1);
       else if (k == RSLC_KW_DOUBLE)
@@ -5116,17 +5119,13 @@ static const struct rslc_type *rslc_p_type_spec(struct rslc_parser *p,
          /* a 64-bit scalar: converted to and from, calculated with,
           * compared; never a constant, a vector or a block member */
          ty = rslc_type_basic(p->c, RSLC_TY_SCALAR, RSLC_BASE_DOUBLE, 1, 1);
-#ifdef RSLC_EXTENDED
          p->c->prog.spirv_only = "double";
-#endif
       }
       else if (k == RSLC_KW_SUBPASSINPUTMS)
       {
          /* a multisampled attachment: cols 2 */
          ty = rslc_type_basic(p->c, RSLC_TY_SUBPASSINPUT, RSLC_BASE_FLOAT, 1, 2);
-#ifdef RSLC_EXTENDED
          p->c->prog.spirv_only = "a multisampled subpass input";
-#endif
       }
       else if (k >= RSLC_KW_IMAGE2D && k <= RSLC_KW_UIMAGE2DMS)
       {
@@ -5136,10 +5135,8 @@ static const struct rslc_type *rslc_p_type_spec(struct rslc_parser *p,
          ty = rslc_type_basic(p->c, i < 3 ? RSLC_TY_IMAGE2D
                : i < 6 ? RSLC_TY_IMAGE2DARRAY : RSLC_TY_IMAGE2DMS,
                (enum rslc_base)bases[i % 3], 1, 0);
-#ifdef RSLC_EXTENDED
          if (i >= 6 && !p->c->prog.spirv_only)
             p->c->prog.spirv_only = "a multisampled image";
-#endif
       }
       else if (k >= RSLC_KW_SAMPLER2DMS && k <= RSLC_KW_USAMPLER2DMS)
       {
@@ -5175,6 +5172,7 @@ static const struct rslc_type *rslc_p_type_spec(struct rslc_parser *p,
          ty = rslc_type_basic(p->c, RSLC_TY_SAMPLERX, RSLC_BASE_FLOAT, dims[i],
                flags[i] | RSLC_SX_SHADOW);
       }
+#endif
       return ty;
    }
    if (s->decl && s->decl->kind == RSLC_DK_TYPE)
@@ -6187,12 +6185,12 @@ static bool rslc_p_ioblock_make(struct rslc_parser *p, const struct rslc_quals *
          return false;
    }
    /* a geometry input instance[] is as long as the input primitive */
-   if (p->c->stage == RSLC_STAGE_GEOMETRY && q->is_in && vt->kind == RSLC_TY_ARRAY
+   if (RSLC_IS_GEOMETRY(p->c->stage) && q->is_in && vt->kind == RSLC_TY_ARRAY
          && !vt->array_len && vt->elem == st && p->c->prog.gs_in)
       vt = rslc_type_array(p->c, st, RSLC_GS_IN_VERTICES(p->c->prog.gs_in));
    if (!vt)
       return false;
-   if (p->c->stage == RSLC_STAGE_GEOMETRY && q->is_in
+   if (RSLC_IS_GEOMETRY(p->c->stage) && q->is_in
          && (vt->kind != RSLC_TY_ARRAY || !vt->array_len))
       return rslc_p_fail(p, "a geometry input block is an array, one element per vertex", NULL);
 
@@ -6312,7 +6310,7 @@ static bool rslc_p_spirv_execution_mode(struct rslc_parser *p)
       {
          if (caps)
          {
-            uint32_t cap;
+            uint32_t cap = 0;
             if (!rslc_p_xint(p, &cap))
                return false;
             for (i = 0; i < pr->nxcaps && pr->xcaps[i] != cap; i++) { }
@@ -6442,7 +6440,7 @@ static bool rslc_p_stage_layout(struct rslc_parser *p, const struct rslc_quals *
          || q->cs_local_id[0] || q->cs_local_id[1] || q->cs_local_id[2])
    {
       unsigned k;
-      if (!global || !q->is_in || p->c->stage != RSLC_STAGE_COMPUTE)
+      if (!global || !q->is_in || !RSLC_IS_COMPUTE(p->c->stage))
          return rslc_p_fail(p, "a local size belongs on a compute 'in;'", NULL);
       for (k = 0; k < 3; k++)
          if (q->cs_local[k])
@@ -6476,7 +6474,7 @@ static bool rslc_p_stage_layout(struct rslc_parser *p, const struct rslc_quals *
    if (q->gs_prim || q->gs_invocations || q->gs_max_vertices)
    {
       struct rslc_prog *pr = &p->c->prog;
-      if (!global || p->c->stage != RSLC_STAGE_GEOMETRY || (q->is_in == q->is_out))
+      if (!global || !RSLC_IS_GEOMETRY(p->c->stage) || (q->is_in == q->is_out))
          return rslc_p_fail(p, "a primitive layout belongs on a geometry 'in;' or 'out;'", NULL);
       if (q->is_in)
       {
@@ -6518,7 +6516,7 @@ static struct rslc_var *rslc_p_var_make(struct rslc_parser *p, const struct rslc
    struct rslc_var *v;
 #ifdef RSLC_EXTENDED
    /* a geometry input x[] is as long as the input primitive */
-   if (     global && q->is_in && p->c->stage == RSLC_STAGE_GEOMETRY
+   if (     global && q->is_in && RSLC_IS_GEOMETRY(p->c->stage)
          && vt->kind == RSLC_TY_ARRAY && !vt->array_len)
    {
       if (!p->c->prog.gs_in)
@@ -6543,7 +6541,7 @@ static struct rslc_var *rslc_p_var_make(struct rslc_parser *p, const struct rslc
    {
       /* layout(constant_id = N) const T name = literal; */
       if (     !global || !q->is_const || vt->kind != RSLC_TY_SCALAR
-            || vt->base == RSLC_BASE_DOUBLE || vt->base == RSLC_BASE_VOID)
+            || RSLC_IS_DOUBLE(vt->base) || vt->base == RSLC_BASE_VOID)
       {
          rslc_p_fail(p, "a specialization constant is a global const bool, int, uint or float: ", name->str);
          return NULL;
@@ -6610,7 +6608,7 @@ static struct rslc_var *rslc_p_var_make(struct rslc_parser *p, const struct rslc
    }
    else if (q->is_shared)
    {
-      if (!global || p->c->stage != RSLC_STAGE_COMPUTE)
+      if (!global || !RSLC_IS_COMPUTE(p->c->stage))
       {
          rslc_p_fail(p, "shared memory belongs to a compute stage\'s globals", NULL);
          return NULL;
@@ -6992,7 +6990,7 @@ static bool rslc_p_stage_builtins(struct rslc_parser *p)
 {
    struct rslc_ctx *c = p->c;
 #ifdef RSLC_EXTENDED
-   if (c->stage == RSLC_STAGE_COMPUTE)
+   if (RSLC_IS_COMPUTE(c->stage))
    {
       const struct rslc_type *u3 = rslc_ty_vecn(p, RSLC_BASE_UINT, 3);
       if (     !rslc_p_builtin_var(p, "gl_GlobalInvocationID", u3, RSLC_BI_GLOBALINVOCATIONID, RSLC_DIR_IN)
@@ -7003,7 +7001,7 @@ static bool rslc_p_stage_builtins(struct rslc_parser *p)
                   RSLC_BI_LOCALINVOCATIONINDEX, RSLC_DIR_IN))
          return false;
    }
-   else if (c->stage == RSLC_STAGE_GEOMETRY)
+   else if (RSLC_IS_GEOMETRY(c->stage))
    {
       /* what a geometry stage writes per vertex, and which invocation
        * and which layer */
@@ -7076,7 +7074,7 @@ static bool rslc_p_stage_end(struct rslc_parser *p)
       return false;
    }
 #ifdef RSLC_EXTENDED
-   if (c->stage == RSLC_STAGE_GEOMETRY
+   if (RSLC_IS_GEOMETRY(c->stage)
          && (!c->prog.gs_in || !c->prog.gs_out || !c->prog.gs_max_vertices))
    {
       rslc_err(c, "a geometry stage needs its input primitive, output primitive and max_vertices",

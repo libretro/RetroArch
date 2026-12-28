@@ -7271,7 +7271,7 @@ static void rslc_rm_walk(struct rslc_rm *r, uint32_t node, bool apply)
                   if (f == c->prog.nfuncs) { r->fail = true; return; }
                   arg = rslc_node_new(c, RSLC_OP_BUILTIN, original.type,
                         original.a, original.b, original.c, original.aux,
-                        original.line);
+                        original.line, RSLC_PREC_NONE);
                   args = rslc_list_new(c, &arg, 1);
                   n = rslc_node_at(c, node);
                   n->op = RSLC_OP_CALL;
@@ -7396,7 +7396,6 @@ static uint32_t rslc_rm_copy(struct rslc_rm *r, uint32_t node)
    struct rslc_ctx        *c = r->c;
    const struct rslc_node *n;
    struct rslc_node        t;
-   uint32_t                id;
    if (!node || r->fail)
       return 0;
    n = rslc_node_at(c, node);
@@ -7441,10 +7440,7 @@ static uint32_t rslc_rm_copy(struct rslc_rm *r, uint32_t node)
    }
    if (c->failed)
       return 0;
-   if (!(id = rslc_node_new(c, (enum rslc_op)t.op, t.type, t.a, t.b, t.c, t.aux, t.line)))
-      return 0;
-   rslc_node_at(c, id)->prec = t.prec;
-   return id;
+   return rslc_node_new(c, (enum rslc_op)t.op, t.type, t.a, t.b, t.c, t.aux, t.line, t.prec);
 }
 
 /* Function @s->fid written again for spec @s, named apart. */

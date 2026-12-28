@@ -1033,6 +1033,71 @@ static void test_folding(void)
    }
 }
 
+/* The one int quotient that does not fit wraps, and its remainder is 0:
+ * what a shader says is no reason for the compiler to trap. */
+static void test_folding_int_min(void)
+{
+   static const char src[] =
+      "#version 450\n"
+      "layout(location = 0) out vec4 o;\n"
+      "const int low = -2147483647 - 1;\n"
+      "void main() { o = vec4(float(low / -1), float(low % -1) + 3.0, float(7 / -1), 1.0); }\n";
+   struct rslc_opts   o;
+   struct rslc_result r;
+   char err[256];
+
+   memset(&o, 0, sizeof(o));
+   memset(&r, 0, sizeof(r));
+   err[0]    = '\0';
+   o.dst     = RSLC_DST_SPIRV;
+   o.err     = err;
+   o.err_cap = sizeof(err);
+   if (!rslc_compile(src, sizeof(src) - 1, RSLC_STAGE_FRAGMENT, &o, &r))
+   {
+      printf("[FAIL] %s\n", err);
+      fails++;
+      return;
+   }
+   CHECK(spirv_has_const(r.spirv, r.spirv_len, 0xcf000000u));   /* -2147483648.0 */
+   CHECK(spirv_has_const(r.spirv, r.spirv_len, 0x40400000u));   /* 3.0 */
+   CHECK(spirv_has_const(r.spirv, r.spirv_len, 0xc0e00000u));   /* -7.0 */
+   rslc_result_free(&r, &o);
+}
+
+/* A call with as many arguments as a function may have. */
+static void test_most_params(void)
+{
+   char   src[2048];
+   size_t n = 0;
+   int    i;
+   struct rslc_opts   o;
+   struct rslc_result r;
+   char err[256];
+
+   n += (size_t)sprintf(src + n, "#version 450\nlayout(location = 0) in vec4 v;\n"
+         "layout(location = 0) out vec4 o;\nfloat f(");
+   for (i = 0; i < 64; i++)
+      n += (size_t)sprintf(src + n, "%sfloat a%d", i ? ", " : "", i);
+   n += (size_t)sprintf(src + n, ") { return a0 + a63; }\nvoid main() { o = vec4(f(");
+   for (i = 0; i < 64; i++)
+      n += (size_t)sprintf(src + n, "%sv.x", i ? ", " : "");
+   n += (size_t)sprintf(src + n, ")); }\n");
+
+   memset(&o, 0, sizeof(o));
+   memset(&r, 0, sizeof(r));
+   err[0]    = '\0';
+   o.dst     = RSLC_DST_SPIRV;
+   o.err     = err;
+   o.err_cap = sizeof(err);
+   if (!rslc_compile(src, n, RSLC_STAGE_FRAGMENT, &o, &r))
+   {
+      printf("[FAIL] %s\n", err);
+      fails++;
+      return;
+   }
+   rslc_result_free(&r, &o);
+}
+
 /* --glsl <in> <version> [es]: print a stage as GLSL to stdout, with the
  * interface named as RetroArch's glcore driver names it.
  * --hlsl <in> <model>: print it as HLSL for shader model 40 / 50.
@@ -2681,6 +2746,8 @@ int main(int argc, char **argv)
    test_blob();
    test_spirv();
    test_folding();
+   test_folding_int_min();
+   test_most_params();
    test_glsl();
    test_glsl_reserved();
    test_glsl_flatten();
