@@ -141,6 +141,7 @@ struct gl3_streamed_texture
 {
    GLuint tex;
    unsigned dims;
+   unsigned frame_dims;   /* the part that a frame is in */
 };
 
 /* A render target views draw into: a texture and its framebuffer */
@@ -3995,6 +3996,24 @@ static void gl3_create_fbo_texture(gl3_t *gl,
    glBindTexture(GL_TEXTURE_2D, 0);
 }
 
+/* The filter and wrap that a GLSL preset's first pass reads the frame
+ * with, for the texture that is bound */
+static void gl3_chain_frame_params(gl3_t *gl)
+{
+   GLint mag_filter;
+   bool smooth;
+   if (!gl->chain.shader->filter_type(gl->chain.shader_data, 1, &smooth))
+      smooth  = gl->video_info.smooth;
+   mag_filter = smooth ? GL_LINEAR : GL_NEAREST;
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, mag_filter);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+         gl->chain.mipmap_active
+         ? (smooth ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_NEAREST)
+         : mag_filter);
+}
+
 static bool gl3_create_fbo_targets(gl3_t *gl)
 {
    unsigned i;
@@ -4032,18 +4051,6 @@ static bool gl3_create_fbo_targets(gl3_t *gl)
 
    if (gl->flags & GL3_FLAG_HW_RENDER_ENABLE)
    {
-      bool force_smooth;
-      bool smooth = gl->chain.shader->filter_type(gl->chain.shader_data, 1, &force_smooth)
-         ? force_smooth
-         : gl->video_info.smooth;
-
-      GLint mag_filter = smooth ? GL_LINEAR : GL_NEAREST;
-      GLint min_filter = gl->chain.mipmap_active
-         ? (smooth ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_NEAREST)
-         : mag_filter;
-
-      unsigned i;
-
       /* Every slot of a threaded core's ring is drawn as the frame in
        * its turn, not only the one current now: one left as made
        * repeats and filters linearly, which bleeds the far edge into
@@ -4056,12 +4063,22 @@ static bool gl3_create_fbo_targets(gl3_t *gl)
          if (!tex)
             continue;
          glBindTexture(GL_TEXTURE_2D, tex);
-         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, mag_filter);
-         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, min_filter);
+         gl3_chain_frame_params(gl);
       }
    }
+   else
+   {
+      /* Slang sets these at each draw, GLSL once: what it left is on
+       * the textures that stay */
+      for (i = 0; i < GL_CORE_NUM_TEXTURES; i++)
+      {
+         if (!gl->textures[i].tex)
+            continue;
+         glBindTexture(GL_TEXTURE_2D, gl->textures[i].tex);
+         gl3_chain_frame_params(gl);
+      }
+   }
+   glBindTexture(GL_TEXTURE_2D, 0);
 
    if (gl->chain.num_fbo_passes == 0)
       return true;
@@ -6135,6 +6152,25 @@ static void gl3_write_cpu_texture(gl3_t *gl, const void *frame,
 #endif
 }
 
+/* Black in all of @tex, for once in a while: it asks GL what is bound */
+static void gl3_clear_texture(GLuint tex)
+{
+   GLuint fbo;
+   GLint bound = 0;
+   glGetIntegerv(GL_FRAMEBUFFER_BINDING, &bound);
+   glGenFramebuffers(1, &fbo);
+   glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+   glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+         GL_TEXTURE_2D, tex, 0);
+   if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
+   {
+      glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+      glClear(GL_COLOR_BUFFER_BIT);
+   }
+   glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)bound);
+   glDeleteFramebuffers(1, &fbo);
+}
+
 /* The streamed texture made for a frame of @dims, bound, and with
  * @write the frame written into it */
 static void gl3_update_cpu_texture(gl3_t *gl,
@@ -6148,11 +6184,15 @@ static void gl3_update_cpu_texture(gl3_t *gl,
    unsigned height  = frame_h;
    if (gl->chain.active)
    {
-      /* The input texture is expected to be square with a power of 2 size when not using Slang */
-      unsigned max = width > height ? width : height;
-      unsigned pow2_size = next_pow2(max);
-      width = pow2_size;
-      height = pow2_size;
+      /* A square with sides a power of two when not using Slang, of
+       * the core's largest frame: tex_size and the coordinates that
+       * gl3_update_input_size() makes are of that one */
+      unsigned max       = width > height ? width : height;
+      unsigned pow2_size = RARCH_SCALE_BASE * gl->video_info.input_scale;
+      if (max > pow2_size)
+         pow2_size       = next_pow2(max);
+      width              = pow2_size;
+      height             = pow2_size;
       dims  = VIDEO_SCALE_PACK(width, height);
    }
 
@@ -6166,6 +6206,8 @@ static void gl3_update_cpu_texture(gl3_t *gl,
             gl3_streamed_format(gl),
             width, height);
       streamed->dims = dims;
+      if (gl->chain.active)
+         gl3_chain_frame_params(gl);
 
       /* Both 32-bit source formats arrive with the red and blue channels
        * the other way round from what GL reads back out of the packed
@@ -6179,7 +6221,14 @@ static void gl3_update_cpu_texture(gl3_t *gl,
       }
    }
    else
+   {
       glBindTexture(GL_TEXTURE_2D, streamed->tex);
+      /* A filter reads past a smaller frame's edge */
+      if (     gl->chain.active
+            && streamed->frame_dims != VIDEO_SCALE_PACK(frame_w, frame_h))
+         gl3_clear_texture(streamed->tex);
+   }
+   streamed->frame_dims = VIDEO_SCALE_PACK(frame_w, frame_h);
 
    /* The frame alone: the texture is a power-of-two square around it,
     * and the core's buffer holds no more than the frame */
@@ -10638,8 +10687,10 @@ pick_views:
       params.fbo_info_cnt  = 0;
 
       /* The preset's first pass draws the frame, whatever the menu or
-       * the last frame's passes left bound, as gl2 does */
+       * the last frame's passes left bound, as gl2 does. It reads it on
+       * unit 0, and slang leaves another one active. */
       gl->chain.shader->use(gl, gl->chain.shader_data, 1, true);
+      glActiveTexture(GL_TEXTURE0);
       glBindTexture(GL_TEXTURE_2D, texture.image);
       glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
       glClear(GL_COLOR_BUFFER_BIT);
