@@ -131,6 +131,84 @@ static uintptr_t ozone_pad_shell(ozone_handle_t *ozone, unsigned model, float sc
    return GFX_SURFACE_HANDLE(*slot);
 }
 
+/* Four outward-facing marks on the Pro controller's cross. */
+struct ozone_pad_arrows
+{
+   int x, y, radius, height;
+   unsigned dims, buttons;
+};
+
+static unsigned ozone_pad_arrow_vertices(void *data, gfx_display_mesh_vertex_t *out)
+{
+   const struct ozone_pad_arrows *a = (const struct ozone_pad_arrows*)data;
+   static const int dx[] = {0, 0, -1, 1};
+   static const int dy[] = {-1, 1, 0, 0};
+   static const uint8_t idle[] = {204, 214, 224, 255};
+   static const uint8_t pressed[] = {15, 32, 45, 255};
+   unsigned i, j;
+   for (i = 0; i < 4; i++)
+   {
+      bool down = (a->buttons & (1u << (RETRO_DEVICE_ID_JOYPAD_UP + i))) != 0;
+      for (j = 0; j < 3; j++, out++)
+      {
+         float along = a->radius + (j ? -0.5f : 0.5f) * a->height;
+         float across = (j == 0 ? 0 : j == 1 ? 1 : -1) * 0.58f * a->height;
+         float x = a->x + dx[i] * along - dy[i] * across;
+         float y = a->y + dy[i] * along + dx[i] * across;
+         out->x = 2 * x / VIDEO_SCALE_W(a->dims) - 1;
+         out->y = 1 - 2 * y / VIDEO_SCALE_H(a->dims);
+         out->z = 0;
+         out->u = out->v = 0;
+         memcpy(out->rgba, down ? pressed : idle, 4);
+      }
+   }
+   return 12;
+}
+
+static void ozone_pad_draw_arrows(gfx_display_t *disp, void *userdata,
+      unsigned dims, int x, int y, float scale, unsigned buttons)
+{
+   struct ozone_pad_arrows a;
+   a.x = x;
+   a.y = y;
+   a.dims = dims;
+   a.buttons = buttons;
+   a.radius = VIDEO_PX(12 * scale);
+   a.height = MAX(3, VIDEO_PX(3 * scale));
+   if (menu_button_quads_only(disp))
+   {
+      float idle[16] = COLOR_HEX_TO_FLOAT(0xCCD6E0, 1.0f);
+      float pressed[16] = COLOR_HEX_TO_FLOAT(0x0F202D, 1.0f);
+      unsigned i;
+      for (i = 0; i < 4; i++)
+      {
+         int row, side = (i & 1) ? 1 : -1;
+         bool down = (buttons & (1u << (RETRO_DEVICE_ID_JOYPAD_UP + i))) != 0;
+         for (row = 0; row < a.height; row++)
+         {
+            int offset = side * (a.radius + a.height / 2 - row);
+            int half_width = VIDEO_PX(row * 0.58f);
+            int width = 2 * half_width + 1;
+            gfx_display_draw_quad(disp, userdata, dims,
+                  x + (i < 2 ? -half_width : offset),
+                  y + (i < 2 ? offset : -half_width),
+                  VIDEO_SCALE_PACK(i < 2 ? width : 1, i < 2 ? 1 : width),
+                  dims, down ? pressed : idle, NULL);
+         }
+      }
+   }
+   else
+   {
+      gfx_display_mesh_stream_t stream;
+      gfx_display_mesh_draw_t draw = {0};
+      stream.write = ozone_pad_arrow_vertices;
+      stream.user = &a;
+      stream.vertex_count = 12;
+      draw.program = GFX_MESH_PROGRAM_COLORED;
+      gfx_display_mesh_stream_draw(disp, userdata, dims, &stream, &draw);
+   }
+}
+
 static void ozone_pad_draw(ozone_handle_t *ozone, gfx_display_t *disp,
       void *userdata, unsigned dims, math_matrix_4x4 *matrix, int top, int bottom)
 {
@@ -262,6 +340,9 @@ static void ozone_pad_draw(ozone_handle_t *ozone, gfx_display_t *disp,
             PAD_Y(y) + ozone->fonts.footer.line_centre_offset * size,
             dims, PAD_INK(shoulder), TEXT_ALIGN_CENTER, size, false, 1.0f, false);
    }
+   if (nintendo)
+      ozone_pad_draw_arrows(disp, userdata, dims, PAD_X(cross_x),
+            PAD_Y(cross_y), scale, ozone->pad_preview.buttons);
    for (i = 0; i < 2; i++)
    {
       int x = i ? 256 - layout->select_x : layout->select_x;
@@ -300,12 +381,23 @@ static void ozone_pad_draw(ozone_handle_t *ozone, gfx_display_t *disp,
       PAD_DISC(layout->face_x + dx[i] * layout->pitch_x,
             layout->face_y + dy[i] * layout->pitch_y, 18, PAD_COLOR(face[i]));
    for (i = 0; i < 4; i++)
-      menu_button_draw_face(disp, userdata, font,
-            menu_button_default_label(face[i], family),
-            PAD_X(layout->face_x + dx[i] * layout->pitch_x),
-            PAD_Y(layout->face_y + dy[i] * layout->pitch_y), (ps ? 14 : 16) * scale, dims,
-            PAD_DOWN(face[i]) ? 0x111722FFu : xbox ? xbox_ink[i]
-            : ps && !ozone->pad_preview.dualsense ? ps_ink[i] : 0xFFFFFFFFu);
+   {
+      int x = PAD_X(layout->face_x + dx[i] * layout->pitch_x);
+      int y = PAD_Y(layout->face_y + dy[i] * layout->pitch_y);
+      const char *label = menu_button_default_label(face[i], family);
+      if (nintendo)
+      {
+         float size = 12 * scale / MAX(1, ozone->fonts.footer.line_height);
+         gfx_display_draw_text(font, label, x,
+               y + ozone->fonts.footer.line_centre_offset * size, dims,
+               PAD_INK(face[i]), TEXT_ALIGN_CENTER, size, false, 1.0f, false);
+      }
+      else
+         menu_button_draw_face(disp, userdata, font, label, x, y,
+               (ps ? 14 : 16) * scale, dims,
+               PAD_DOWN(face[i]) ? 0x111722FFu : xbox ? xbox_ink[i]
+               : ps && !ozone->pad_preview.dualsense ? ps_ink[i] : 0xFFFFFFFFu);
+   }
    gfx_display_blend_end(disp->dispctx, userdata);
 #undef PAD_DISC
 #undef PAD_PILL
