@@ -692,7 +692,7 @@ static size_t runtime_last_played_human(runtime_log_t *runtime_log,
    if ((delta = current - last_played) <= 0)
       return 0;
 
-   for (i = 0; i < ARRAY_SIZE(periods) - 1 && delta >= periods[i]; i++)
+   for (i = 0; i < ARRAY_SIZE(periods) && delta >= periods[i]; i++)
       delta /= periods[i];
 
    /* Generate string. snprintf() reports the length it would have

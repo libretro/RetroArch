@@ -47,6 +47,26 @@ bool filestream_write_file_atomic(const char *path, const void *data, int64_t si
 
 void RARCH_LOG(const char *fmt, ...) { (void)fmt; }
 
+const char *msg_hash_to_str(enum msg_hash_enums msg)
+{
+   switch (msg)
+   {
+      case MENU_ENUM_LABEL_VALUE_PLAYLIST_SUBLABEL_LAST_PLAYED:
+         return "Last Played:";
+      case MENU_ENUM_LABEL_VALUE_TIME_UNIT_MONTHS_PLURAL:
+         return "months";
+      case MENU_ENUM_LABEL_VALUE_TIME_UNIT_YEARS_SINGLE:
+         return "year";
+      case MENU_ENUM_LABEL_VALUE_TIME_UNIT_YEARS_PLURAL:
+         return "years";
+      case MENU_ENUM_LABEL_VALUE_TIME_UNIT_AGO:
+         return "ago";
+      default:
+         break;
+   }
+   return "?";
+}
+
 /* The info list: one core, or none when no info file was found */
 static core_info_t info_entry;
 static bool info_present;
@@ -215,6 +235,39 @@ static void test_log_save(void)
    mkdir_works   = true;
 }
 
+/* Does a game last played @days ago read as @expected in the "Ago" style? */
+static bool last_played_is(unsigned days, const char *expected)
+{
+   char s[64];
+   runtime_log_t log;
+   time_t then   = time(NULL) - (time_t)days * 86400;
+   struct tm *tm = localtime(&then);
+
+   memset(&log, 0, sizeof(log));
+   log.last_played.year   = tm->tm_year + 1900;
+   log.last_played.month  = tm->tm_mon + 1;
+   log.last_played.day    = tm->tm_mday;
+   log.last_played.hour   = tm->tm_hour;
+   log.last_played.minute = tm->tm_min;
+   log.last_played.second = tm->tm_sec;
+
+   runtime_log_get_last_played_str(&log, s, sizeof(s),
+         PLAYLIST_LAST_PLAYED_STYLE_AGO,
+         PLAYLIST_LAST_PLAYED_DATE_SEPARATOR_HYPHEN);
+   if (!strcmp(s, expected))
+      return true;
+   fprintf(stderr, "%u days: %s\n", days, s);
+   return false;
+}
+
+static void test_last_played_ago(void)
+{
+   CHECK_SLOT(last_played_is(370,  "Last Played: 11 months ago"));
+   CHECK_SLOT(last_played_is(372,  "Last Played: 1 year ago"));
+   CHECK_SLOT(last_played_is(1100, "Last Played: 3 years ago"));
+   CHECK_SLOT(last_played_is(3700, "Last Played: 10 years ago"));
+}
+
 int main(void)
 {
    runtime_log_t log;
@@ -292,6 +345,7 @@ int main(void)
    test_log_limits();
    CHECK_SLOT(errors == 0);
    test_log_save();
+   test_last_played_ago();
 
    puts(failures ? "runtime state-slot failures" : "runtime state-slot tests passed");
    return failures ? 1 : 0;
