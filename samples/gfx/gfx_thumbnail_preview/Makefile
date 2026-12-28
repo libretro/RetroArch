@@ -337,7 +337,8 @@ audio-timeline-check: $(AUDIO_TIMELINE_TARGET)
 	done
 ifeq ($(COUNT_IO),1)
 FEED_IO_FLAGS := -DPREVIEW_COUNT_READS
-FEED_IO_LIBS := -Wl,--wrap=filestream_read -Wl,--wrap=filestream_read_at
+FEED_IO_LIBS := -Wl,--wrap=filestream_read -Wl,--wrap=filestream_read_at \
+                -Wl,--wrap=cpu_features_bound_left
 endif
 
 $(AUDIO_FEED_TARGET): $(AUDIO_FEED_SOURCES) $(LIBRETRO_COMM_DIR)/formats/mp3/rmp3.c $(LIBRETRO_COMM_DIR)/formats/lpcm/rlpcm.c

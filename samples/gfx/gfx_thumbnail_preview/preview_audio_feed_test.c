@@ -11,6 +11,7 @@
 #include <streams/data_transfer_file.h>
 #include <memmap.h>
 #ifdef PREVIEW_COUNT_READS
+#include <features/features_cpu.h>
 #include <retro_atomic.h>
 #include <streams/file_stream.h>
 static retro_atomic_int_t window_reads, window_bytes;
@@ -58,6 +59,20 @@ static int64_t seek_probe_target;
 static size_t seek_probe_anchor, seek_probe_lo, seek_probe_hi;
 static size_t seek_probe_frontier, seek_probe_avail, seek_probe_pin_lo, seek_probe_pin_hi;
 static unsigned seek_probe_boundary;
+
+#ifdef PREVIEW_COUNT_READS
+/* Charge one microsecond per mock decoder step so real file I/O and
+ * host scheduling cannot exhaust the slice between feed boundaries. */
+static unsigned seek_probe_budget;
+retro_time_t __real_cpu_features_bound_left(const cpu_features_bound_t *b);
+retro_time_t __wrap_cpu_features_bound_left(const cpu_features_bound_t *b)
+{
+   if (!seek_probe_budget)
+      return __real_cpu_features_bound_left(b);
+   return seek_probe_calls < seek_probe_budget
+         ? seek_probe_budget - seek_probe_calls : 0;
+}
+#endif
 
 settings_t *config_get_ptr(void) { return &settings; }
 
@@ -1043,6 +1058,9 @@ static int bounded_video_seek(void)
    p.stream = &p;
    p.type = IMAGE_TYPE_MP4;
    p.audio_slot = -1;
+#ifdef PREVIEW_COUNT_READS
+   seek_probe_budget = 4000;
+#endif
    seek_probe = true;
    seek_probe_calls = 0;
    seek_probe_end = 64;
@@ -1056,6 +1074,13 @@ static int bounded_video_seek(void)
    if (!seek_pending(gfx_anim_preview_seek_step(&p, 0, true, &position))
          || !seek_probe_calls || seek_probe_calls > 1024) failed = 1;
    seek_probe_calls = 0;
+#ifdef PREVIEW_COUNT_READS
+   seek_probe_budget = 1;
+   if (!seek_pending(gfx_anim_preview_seek_step(&p, 0, true, &position))
+         || seek_probe_calls != 1) failed = 1;
+   seek_probe_budget = 4000;
+   seek_probe_calls = 0;
+#endif
    seek_probe_wait = true;
    if (gfx_anim_preview_seek_step(&p, 0, true, &position) != 0
          || seek_probe_calls != 1) failed = 1;
@@ -1208,6 +1233,9 @@ static int bounded_video_seek(void)
       }
    }
    seek_probe_boundary = 0;
+#ifdef PREVIEW_COUNT_READS
+   seek_probe_budget = 0;
+#endif
    seek_probe = false;
    fprintf(stderr, "%s bounded video seek progress, waiting, error and step ceiling\n",
          failed ? "FAIL" : "PASS");
