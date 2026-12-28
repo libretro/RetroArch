@@ -5633,6 +5633,7 @@ static bool d3d12_shader_load_begin(void *data,
    ds->text.hlsl             = true;
    ds->text.version          = 50;
    deferred->text            = &ds->text;
+   deferred->preset          = ds->shader_preset;
    ds->frame_rect            = (d3d12->flags & D3D12_ST_FLAG_HW_IFACE_ENABLE) != 0;
 #if defined(HAVE_RSLC) && defined(HAVE_DXGI_HDR)
    /* no viewer for a screen's own chain */

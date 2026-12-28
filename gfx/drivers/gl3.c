@@ -5596,7 +5596,7 @@ static bool gl3_slang_load_begin(gl3_t *gl,
    /* A screen's chain has no media viewer chain beside it */
    ds->core_passes = deferred->total_passes;
    ds->media_chain = deferred->lent ? NULL
-      : gl3_filter_chain_create_deferred(deferred->preset_path,
+      : gl3_filter_chain_create_deferred_beside(ds->new_chain,
          ds->filter, false, &ds->media_passes, true);
    if (!ds->media_chain && !deferred->lent)
    {
@@ -5630,7 +5630,8 @@ static bool gl3_slang_load_begin(gl3_t *gl,
    gl3_spirv_binary_supported();
 #endif
    gl3_filter_chain_text_target(&ds->text);
-   deferred->text = &ds->text;
+   deferred->text   = &ds->text;
+   deferred->preset = gl3_filter_chain_get_preset(ds->new_chain);
 
    if (     (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
          && !gl3_core_context_is_mains(gl))

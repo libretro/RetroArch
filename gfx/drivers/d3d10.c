@@ -3385,6 +3385,7 @@ static bool d3d10_shader_load_begin(void *data,
    ds->text.hlsl             = true;
    ds->text.version          = 40;
    deferred->text            = &ds->text;
+   deferred->preset          = ds->shader_preset;
    deferred->driver_data     = ds;
    return true;
 #else

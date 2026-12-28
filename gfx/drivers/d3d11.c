@@ -4381,6 +4381,7 @@ static bool d3d11_shader_load_begin(void *data,
    ds->text.hlsl             = true;
    ds->text.version          = ds->shader_model;
    deferred->text            = &ds->text;
+   deferred->preset          = ds->shader_preset;
    ds->frame_rect            = (d3d11->flags & D3D11_ST_FLAG_HW_IFACE_ENABLE) != 0;
    /* A template's clones sample by their views' Filters: a nearest one
     * reads the frame rewritten for smooth too, but under border wrap

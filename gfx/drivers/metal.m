@@ -10157,6 +10157,7 @@ static metal_load_t *metal_load_new(metal_main_view_t *view,
       ld->text.version = METAL_AIR_TARGET;
 #endif
    d->text         = &ld->text;
+   d->preset       = shader;
    d->total_passes = shader->passes;
    d->driver_data  = ld;
    return ld;

@@ -1738,6 +1738,10 @@ typedef struct shader_load_deferred
    /* Set by the driver's begin, in what it keeps for the load: the source
     * text its steps will want of a slang pass, printed ahead with it. */
    const struct slang_text_target *text;
+   /* Set by the driver's begin, unless lent: the preset it parsed and
+    * keeps, whose passes compile ahead. Read before the first step only,
+    * which may write it. */
+   const struct video_shader *preset;
    /* The files the load's passes include, read once for all of them, for
     * the driver's steps to compile with (glslang_include_cache_new); NULL
     * where nothing compiles ahead.  The tasks compiling ahead share it. */
@@ -1745,6 +1749,7 @@ typedef struct shader_load_deferred
    /* Set by the driver's steps: the finalizing one hands work to the
     * thread that posts it (video_thread_call_on_waiter), which waits. */
    bool                   finish_waits;
+   bool                   ahead; /* a screen's: its passes were started compiling */
    const struct video_shader *lent; /* a screen's preset: begin builds from it and parses nothing */
    unsigned               screen_slot;  /* with lent: the slot the result belongs to */
    int                    screen_gen;   /* with lent: the generation it builds */

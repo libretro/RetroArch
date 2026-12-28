@@ -11427,6 +11427,7 @@ static bool vulkan_shader_load_begin(void *data,
     * made at device level; the chain goes on screen in the finalizing
     * step.  So the passes may be built on the task thread. */
    deferred->step_any_thread = true;
+   deferred->preset          = vulkan_filter_chain_get_preset(ds->new_chain);
    deferred->driver_data     = ds;
    vk->loads_open++;
    return true;

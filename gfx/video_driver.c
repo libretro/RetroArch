@@ -2000,7 +2000,7 @@ static void shader_precompile_cleanup(retro_task_t *task)
 /* Starts the tasks for @shader's passes, reading only their paths;
  * NULL when the work stays with the chain's thread (no task thread, or
  * nothing to read).  @text, unless NULL, is printed with each pass. */
-static struct shader_precompile *shader_precompile_start_from(
+static struct shader_precompile *shader_precompile_start(
       const struct video_shader *shader, const struct slang_text_target *text)
 {
    struct shader_precompile *p = NULL;
@@ -2074,23 +2074,6 @@ fail:
    retro_atomic_int_init(&p->refs, 1);
    shader_precompile_unref(p);
    return NULL;
-}
-
-/* Starts the tasks for @preset_path's passes, parsed here */
-static struct shader_precompile *shader_precompile_start(
-      const char *preset_path, const struct slang_text_target *text)
-{
-   struct video_shader *shader;
-   struct shader_precompile *p = NULL;
-
-   if (!task_queue_is_threaded())
-      return NULL;
-   if (!(shader = (struct video_shader*)calloc(1, sizeof(*shader))))
-      return NULL;
-   if (video_shader_load_preset_into_shader(preset_path, shader))
-      p = shader_precompile_start_from(shader, text);
-   free(shader);
-   return p;
 }
 
 /* The load's side letting go: the task finishes on its next call. */
@@ -2464,8 +2447,10 @@ void video_driver_shader_deferred_start(shader_load_deferred_t *d)
 {
 #ifdef SHADER_LOAD_STEPPER
    /* the compile tasks first: the stepper reads what they publish */
-   shader_precompile_attach(d, d->type == RARCH_SHADER_SLANG
-      ? shader_precompile_start(d->preset_path, d->text) : NULL);
+   shader_precompile_attach(d, d->type == RARCH_SHADER_SLANG && d->preset
+      ? shader_precompile_start(d->preset, d->text) : NULL);
+   /* the steps write it from here on */
+   d->preset = NULL;
    /* the release before a begin is the video thread's behind the
     * wrapper: one held for an earlier load that never began is dropped */
    if (video_driver_thread_wrapper_active())
@@ -2661,6 +2646,19 @@ void video_driver_shader_deferred_tick(void)
    }
 }
 
+#ifdef SHADER_LOAD_STEPPER
+/* Screen load @d's passes started compiling ahead, once its driver has
+ * begun it and said what text it wants of them */
+static void video_driver_screen_load_ahead(shader_load_deferred_t *d)
+{
+   if (d->ahead || d->state != SHADER_LOAD_COMPILING)
+      return;
+   d->ahead = true;
+   shader_precompile_attach(d, d->type == RARCH_SHADER_SLANG
+      ? shader_precompile_start(d->lent, d->text) : NULL);
+}
+#endif
+
 /* One frame of screen load @d, as the tick above runs the main one:
  * true once it has ended */
 static bool video_driver_screen_load_step(video_driver_state_t *video_st,
@@ -2669,6 +2667,8 @@ static bool video_driver_screen_load_step(video_driver_state_t *video_st,
    if (retro_atomic_load_acquire_int(&d->busy))
       return false;
 #ifdef SHADER_LOAD_STEPPER
+   /* behind the wrapper, on the first frame with the begin's answer */
+   video_driver_screen_load_ahead(d);
    if (!shader_stepper_through(d))
       return false;
 #endif
@@ -2831,14 +2831,12 @@ static shader_load_deferred_t *video_driver_screen_load_begin(
       return NULL;
    }
    if (!video_driver_thread_wrapper_active())
+   {
       d->state = SHADER_LOAD_COMPILING;
 #ifdef SHADER_LOAD_STEPPER
-   /* the wrapper posted the begin: what text its driver wants is not
-    * known here yet */
-   shader_precompile_attach(d, d->type == RARCH_SHADER_SLANG
-      ? shader_precompile_start_from(d->lent,
-         video_driver_thread_wrapper_active() ? NULL : d->text) : NULL);
+      video_driver_screen_load_ahead(d);
 #endif
+   }
    return d;
 }
 

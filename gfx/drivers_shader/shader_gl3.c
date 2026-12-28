@@ -5577,9 +5577,11 @@ gl3_filter_chain_t *gl3_filter_chain_create_from_preset(
 
 /* ---- Deferred (per-frame) filter chain construction ---- */
 
-/* A chain from @shader, which with @lent it only reads and never frees */
+/* A chain from @shader, which with @lent it only reads and never frees;
+ * @its_last: what is known of its last pass, or NULL to read it */
 static gl3_filter_chain_t *gl3_chain_create_deferred(
       struct video_shader *shader, bool lent,
+      const struct glslang_last_pass *its_last,
       glslang_filter_chain_filter filter,
       bool frame_rect,
       unsigned *out_num_passes, bool viewer_colour)
@@ -5590,7 +5592,10 @@ static gl3_filter_chain_t *gl3_chain_create_deferred(
    struct glslang_last_pass last_pass;
    struct gl3_filter_chain *chain;
 
-   glslang_last_pass_init(shader, NULL, &last_pass);
+   if (its_last)
+      last_pass = *its_last;
+   else
+      glslang_last_pass_init(shader, NULL, &last_pass);
    last_pass_is_fbo = last_pass.needs_target || last_pass.inspect_feedback;
 
    total_passes = shader->passes + (last_pass_is_fbo ? 1 : 0);
@@ -5704,8 +5709,22 @@ gl3_filter_chain_t *gl3_filter_chain_create_deferred(
       return NULL;
    }
 
-   return gl3_chain_create_deferred(shader, false, filter, frame_rect,
+   return gl3_chain_create_deferred(shader, false, NULL, filter, frame_rect,
          out_num_passes, viewer_colour);
+}
+
+gl3_filter_chain_t *gl3_filter_chain_create_deferred_beside(
+      const gl3_filter_chain_t *from,
+      glslang_filter_chain_filter filter,
+      bool frame_rect,
+      unsigned *out_num_passes, bool viewer_colour)
+{
+   struct video_shader *shader = (struct video_shader*)malloc(sizeof(*shader));
+   if (!shader)
+      return NULL;
+   *shader = *from->common.shader_preset;
+   return gl3_chain_create_deferred(shader, false, &from->last_pass, filter,
+         frame_rect, out_num_passes, viewer_colour);
 }
 
 gl3_filter_chain_t *gl3_filter_chain_create_deferred_lent(
@@ -5715,7 +5734,7 @@ gl3_filter_chain_t *gl3_filter_chain_create_deferred_lent(
       unsigned *out_num_passes, bool viewer_colour)
 {
    return gl3_chain_create_deferred((struct video_shader*)lent, true,
-         filter, frame_rect, out_num_passes, viewer_colour);
+         NULL, filter, frame_rect, out_num_passes, viewer_colour);
 }
 
 bool gl3_filter_chain_compile_pass(
