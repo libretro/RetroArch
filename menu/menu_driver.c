@@ -441,6 +441,7 @@ static struct
 {
    gfx_surface_t *shell;
    gfx_surface_t *disc;
+   gfx_surface_t *touch;
    uint32_t *mask;
    unsigned mask_model;
    unsigned model;
@@ -449,6 +450,7 @@ static struct
    uint16_t buttons;
    unsigned family;
    bool dualsense;
+   bool touch_pressed;
    bool visible;
    bool testing;
    bool closing;
@@ -6777,6 +6779,8 @@ unsigned menu_setting_choice_count(const struct menu_row_view *entry, unsigned *
  * modes can have bounds too, but do not describe a scale. */
 static bool menu_setting_is_range_for(enum msg_hash_enums id, unsigned type)
 {
+   if (menu_setting_is_player_threshold(id))
+      return true;
 #ifdef HAVE_REWIND
    if (type == ST_SIZE)
       return id == MENU_ENUM_LABEL_REWIND_BUFFER_SIZE;
@@ -9186,6 +9190,14 @@ static bool menu_input_travel_for(enum msg_hash_enums id, const struct menu_row_
    const settings_t *settings;
    if (width <= marker_width)
       return false;
+   if (menu_setting_is_player_threshold(id))
+   {
+      if (entry)
+         value = config_get_ptr()->floats.input_player_axis_threshold[
+               id - MENU_ENUM_LABEL_INPUT_PLAYER_AXIS_THRESHOLD];
+      entry = NULL;
+      id = MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD;
+   }
    switch (id)
    {
       case MENU_ENUM_LABEL_MENU_XMB_TITLE_MARGIN:
@@ -9322,6 +9334,8 @@ void menu_dropdown_draw_row(const struct menu_row_view *entry, void *ctx, unsign
    int u = (int)unit;
    unsigned value = entry->dropdown_value;
    float scalar = 0;
+   if (menu_setting_is_player_threshold(id))
+      id = MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD;
    if (!s || !u)
       return;
    if (s->type == ST_FLOAT)
@@ -9715,7 +9729,7 @@ void menu_setting_meter_draw_row(gfx_display_t *disp, void *userdata,
       unsigned pos = travel.marker;
       bool zone = menu_setting_is_deadzone(entry->enum_idx);
       menu_input_meter_track(entry, x, y, width, MAX(6u, 5 * h), pos, thumb);
-      if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD)
+      if (menu_setting_is_player_threshold(entry->enum_idx))
       {
          struct grid_gpu_ctx ctx;
          ctx.disp = disp;
@@ -12098,6 +12112,10 @@ bool menu_entries_append_named_setting(menu_rows_t *list, const char *path,
          return true;
       }
    }
+   /* Keep the port ID for the threshold meter and its sublabel. */
+   if (resolved && menu_setting_is_player_threshold(resolved->enum_idx))
+      return menu_entries_append(list, path, name, resolved->enum_idx,
+            type, 0, 0, resolved);
    return menu_entries_append(list, path, name, MSG_UNKNOWN, type, 0, 0, resolved);
 }
 
@@ -16801,7 +16819,7 @@ static void menu_slider_apply(rarch_setting_t *s, float fraction)
       value = 1.0f - fraction;
    else if (s->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE
          || s->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE
-         || s->enum_idx == MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD)
+         || menu_setting_is_player_threshold(s->enum_idx))
       value = fraction;
 #ifdef HAVE_REWIND
    else if (s->enum_idx == MENU_ENUM_LABEL_REWIND_GRANULARITY)
@@ -20019,7 +20037,8 @@ static void menu_pad_update(menu_list_t *menu_list, settings_t *settings)
                      || compat_strcasestr(name, "PS5")))
             || (display && (compat_strcasestr(display, "DualSense")
                      || compat_strcasestr(display, "PS5")));
-      pad_preview.buttons = input_pad_preview(0, pad_preview.axes);
+      pad_preview.buttons = input_pad_preview(0, pad_preview.axes,
+            &pad_preview.touch_pressed);
       /* Show the Back binding until release, too. */
       if (pad_preview.closing && !(pad_preview.buttons &
             (1u << (settings->bools.input_menu_swap_ok_cancel_buttons
@@ -21870,7 +21889,8 @@ void menu_button_textures_free(void)
 #ifdef HAVE_REMOTE_RETROPAD
    gfx_surface_free(pad_preview.shell);
    gfx_surface_free(pad_preview.disc);
-   pad_preview.shell = pad_preview.disc = NULL;
+   gfx_surface_free(pad_preview.touch);
+   pad_preview.shell = pad_preview.disc = pad_preview.touch = NULL;
 #endif
 #ifdef HAVE_OVERLAY
    overlay_canvas_free();

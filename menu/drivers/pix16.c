@@ -3327,7 +3327,7 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
       {
          menu_input_meter_track(entry, x - 36 - pix->view_x, y + 3 - pix->view_y,
                32, 5, travel.marker, 2);
-         if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD)
+         if (menu_setting_is_player_threshold(entry->enum_idx))
          {
             menu_axis_threshold_draw(pix, 0, x - 36, y + 3, 32, travel.marker,
                   2, 1, color, pix16_diagram_rect);

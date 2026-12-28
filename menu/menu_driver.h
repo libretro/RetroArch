@@ -1424,6 +1424,11 @@ static INLINE bool menu_setting_has_fixed_diagram(const struct menu_row_view *en
    return menu_setting_has_fixed_diagram_for(entry->enum_idx, entry->setting_type);
 }
 
+static INLINE bool menu_setting_is_player_threshold(enum msg_hash_enums id)
+{
+   return (unsigned)(id - MENU_ENUM_LABEL_INPUT_PLAYER_AXIS_THRESHOLD) < MAX_USERS;
+}
+
 static INLINE bool menu_setting_is_deadzone(enum msg_hash_enums id)
 {
    return id == MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE

@@ -1320,6 +1320,15 @@ static void xmb_test_controls_setting(const char *path)
    char name[64];
    unsigned mode;
 
+   for (mode = 0; mode < MAX_USERS; mode++)
+   {
+      rarch_setting_t *axis = menu_setting_find_enum((enum msg_hash_enums)
+            (MENU_ENUM_LABEL_INPUT_PLAYER_AXIS_THRESHOLD + mode));
+      snprintf(name, sizeof(name), "input_player%u_axis_threshold", mode + 1);
+      CHECK(axis && axis->type == ST_FLOAT && string_is_equal(axis->name, name)
+            && axis->value.target.fraction == &config_get_ptr()->floats.input_player_axis_threshold[mode],
+            "each port has its own editable button axis threshold");
+   }
    CHECK(settings && controls && controls->type == ST_UINT
          && controls->value.target.unsigned_integer == &config_get_ptr()->uints.menu_xmb_controls,
          "Controls must be an editable menu setting bound to the saved config field");
@@ -1350,8 +1359,15 @@ static void xmb_test_controls_setting(const char *path)
          config_get_ptr()->uints.menu_xmb_controls = mode;
          config_get_ptr()->bools.menu_xmb_controls_auto = mode == 1;
          config_get_ptr()->bools.menu_xmb_submenu_background_icons = mode == 1;
+         float threshold = 0;
+         config_get_ptr()->floats.input_player_axis_threshold[0] = mode
+               ? config_get_ptr()->floats.input_axis_threshold : 0.75f;
          CHECK(config_save_file(path), "save control preference");
          saved = config_file_new_from_path_to_string(path);
+         CHECK(saved && (mode
+                  ? !config_get_float(saved, "input_player1_axis_threshold", &threshold)
+                  : config_get_float(saved, "input_player1_axis_threshold", &threshold)
+                     && threshold == 0.75f), "save and clear a port threshold");
          CHECK(saved && config_get_uint(saved, "xmb_controls", &value) && value == mode,
                "both control preferences must persist to the config file");
          CHECK(saved && config_get_bool(saved, "xmb_controls_auto", &auto_value) && auto_value == (mode == 1),

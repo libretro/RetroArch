@@ -6811,6 +6811,7 @@ static void config_set_defaults_with_rows(settings_t *target,
    {
       settings->uints.input_joypad_index[i] = (unsigned)i;
       settings->uints.input_analog_dpad_mode[i] = ANALOG_DPAD_LSTICK;
+      settings->floats.input_player_axis_threshold[i] = DEFAULT_AXIS_THRESHOLD;
       if (settings == config_st)
          input_config_set_device((unsigned)i, RETRO_DEVICE_JOYPAD);
       else
@@ -7281,6 +7282,18 @@ static void config_migrate_leaderboards(settings_t *settings, const char *value)
 #endif
 
 
+static void config_read_player_threshold(config_file_t *conf,
+      settings_t *settings, unsigned user)
+{
+   char key[64];
+   float value;
+   snprintf(key, sizeof(key), "input_player%u_axis_threshold", user + 1);
+   if (!conf || !config_get_float(conf, key, &value)
+         || !(value >= 0.05f && value <= 0.99f))
+      value = settings->floats.input_axis_threshold;
+   settings->floats.input_player_axis_threshold[user] = value;
+}
+
 #ifdef HAVE_MENU
 /* Menu comparison baseline: the global configuration as the loader
  * would leave it, or the defaults it is loaded over, so the menu can
@@ -7323,7 +7336,7 @@ enum config_baseline_type
 #define CONFIG_BASELINE_NUMERIC_MAX (SETTINGS_BOOL_COUNT_MAX \
       + SETTINGS_INT_COUNT_MAX + SETTINGS_UINT_COUNT_MAX \
       + SETTINGS_SIZE_COUNT_MAX + SETTINGS_FLOAT_COUNT_MAX \
-      + 5 * MAX_USERS + MAX_LEDS + 3)
+      + 6 * MAX_USERS + MAX_LEDS + 3)
 #define CONFIG_BASELINE_STRING_MAX (SETTINGS_ARRAY_COUNT_MAX \
       + SETTINGS_PATH_COUNT_MAX)
 /* A typical configuration fills about a kilobyte of this */
@@ -7816,6 +7829,10 @@ static bool config_baseline_build(config_baseline_t *baseline,
          "mouse_index", "joypad_index", "analog_dpad_mode",
          "device_reservation_type"
       };
+      if (config_baseline_add(baseline, scratch,
+               &scratch->floats.input_player_axis_threshold[i],
+               sizeof(float), CONFIG_BASELINE_FLOAT))
+         config_read_player_threshold(conf, scratch, i);
       values[0] = &scratch->uints.input_mouse_index[i];
       values[1] = &scratch->uints.input_joypad_index[i];
       values[2] = &scratch->uints.input_analog_dpad_mode[i];
@@ -9321,6 +9338,9 @@ static bool config_load_conf(config_file_t *conf, const char *path,
       if (config_get_float(conf, float_settings[i].ident, &tmp))
          *float_settings[i].ptr = tmp;
    }
+   /* Older configurations set a single threshold for all players. */
+   for (i = 0; i < MAX_USERS; i++)
+      config_read_player_threshold(conf, settings, i);
 
    /* Array settings  */
    memset(rows->arrays, 0, sizeof(rows->arrays));
@@ -11955,6 +11975,12 @@ bool config_save_file(const char *path)
       else
          config_unset(conf, cfg);
 
+      strlcpy_lit(cfg + _len, "_axis_threshold", sizeof(cfg) - _len);
+      if (settings->floats.input_player_axis_threshold[i] != settings->floats.input_axis_threshold)
+         config_set_float(conf, cfg, settings->floats.input_player_axis_threshold[i]);
+      else
+         config_unset(conf, cfg);
+
       strlcpy_lit(cfg + _len, "_aim_stick",         sizeof(cfg) - _len);
       if (   !minimal
           || settings->uints.input_aim_stick[i] != defaults->uints.input_aim_stick[i])
@@ -12931,6 +12957,13 @@ int8_t config_save_overrides(enum override_type type,
             strlcpy_lit(cfg + _len, "_keyboard_index", sizeof(cfg) - _len);
             config_set_int(conf, cfg, overrides->uints.input_keyboard_index[i]);
             RARCH_DBG("[Override] %s = \"%u\"\n", cfg, overrides->uints.input_keyboard_index[i]);
+         }
+
+         if (settings->floats.input_player_axis_threshold[i]
+               != overrides->floats.input_player_axis_threshold[i])
+         {
+            strlcpy_lit(cfg + _len, "_axis_threshold", sizeof(cfg) - _len);
+            config_set_float(conf, cfg, overrides->floats.input_player_axis_threshold[i]);
          }
 
          if (settings->uints.input_aim_stick[i]

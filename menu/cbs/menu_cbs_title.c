@@ -713,6 +713,8 @@ static int action_get_title_dropdown_item(
                else if ((enum_idx >= MENU_ENUM_LABEL_INPUT_KEYBOARD_INDEX) &&
                      (enum_idx <= MENU_ENUM_LABEL_INPUT_KEYBOARD_INDEX_LAST))
                   enum_idx = MENU_ENUM_LABEL_VALUE_INPUT_KEYBOARD_INDEX;
+               else if (menu_setting_is_player_threshold(enum_idx))
+                  enum_idx = MENU_ENUM_LABEL_VALUE_INPUT_BUTTON_AXIS_THRESHOLD;
                else if ((enum_idx >= MENU_ENUM_LABEL_INPUT_AIM_STICK) &&
                      (enum_idx <= MENU_ENUM_LABEL_INPUT_AIM_STICK_LAST))
                   enum_idx = MENU_ENUM_LABEL_VALUE_INPUT_AIM_STICK;

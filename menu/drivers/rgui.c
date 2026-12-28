@@ -8334,7 +8334,7 @@ static void rgui_render(void *data, unsigned dims,
                      unsigned k;
                      menu_input_meter_track(entry, left, mid, 5 * cell,
                            rgui->font_height_stride / 2, travel.marker, 1);
-                     if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD)
+                     if (menu_setting_is_player_threshold(entry->enum_idx))
                         menu_axis_threshold_draw(rgui, p_disp->framebuf_dims, left,
                               mid, 5 * cell, travel.marker, 1, 1, entry_value_color,
                               rgui_diagram_rect);

@@ -5014,9 +5014,9 @@ static void lane_dpad_sticks_once(void)
     * it was 0.36, and did not); with an anti-deadzone of 0.6 too, a
     * tilt of 0.35 does not (through it, 0.63 did) */
    {
-      float saved_thr  = settings->floats.input_axis_threshold;
+      float saved_thr  = settings->floats.input_player_axis_threshold[0];
       float saved_anti = settings->floats.input_analog_anti_deadzone;
-      settings->floats.input_axis_threshold     = 0.5f;
+      settings->floats.input_player_axis_threshold[0] = 0.5f;
       settings->floats.input_analog_deadzone    = 0.3f;
       input_driver_deadzones_refresh();
       memset(syn_axes, 0, sizeof(syn_axes));
@@ -5024,13 +5024,18 @@ static void lane_dpad_sticks_once(void)
       input_driver_poll();
       CHECK(input_driver_state_wrapper(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT),
             "dpad sticks: a tilt of 0.55 past a threshold of 0.5 did not press right with a deadzone of 0.3");
+      settings->floats.input_player_axis_threshold[0] = 0.7f;
+      input_driver_poll();
+      CHECK(!input_driver_state_wrapper(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT),
+            "dpad sticks: port threshold overrides the global threshold");
+      settings->floats.input_player_axis_threshold[0] = 0.5f;
       settings->floats.input_analog_anti_deadzone = 0.6f;
       input_driver_deadzones_refresh();
       syn_axes[0] = (int16_t)(0.35 * 32767.0);
       input_driver_poll();
       CHECK(!input_driver_state_wrapper(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT),
             "dpad sticks: a tilt of 0.35 pressed right past a threshold of 0.5, by the anti-deadzone");
-      settings->floats.input_axis_threshold       = saved_thr;
+      settings->floats.input_player_axis_threshold[0] = saved_thr;
       settings->floats.input_analog_anti_deadzone = saved_anti;
       settings->floats.input_analog_deadzone      = 0.2f;
       input_driver_deadzones_refresh();
@@ -9542,9 +9547,25 @@ static void lane_touchpad(void)
    TOUCH_READ();
    CHECK(mx == 1, "touchpad: small moves were lost, not added up");
    CHECK(!ml && !mr, "touchpad: the mouse clicked without the pad pressed");
+#ifdef HAVE_REMOTE_RETROPAD
+   {
+      int16_t axes[4];
+      bool pressed;
+      input_pad_preview(0, axes, &pressed);
+      CHECK(!pressed, "controller preview tracks the physical touchpad click");
+   }
+#endif
    touch_lent.touch_down |= INPUT_PAD_TOUCH_PRESS;
    TOUCH_READ();
    CHECK(ml && !mr, "touchpad: pressing the pad with one finger is not a left click");
+#ifdef HAVE_REMOTE_RETROPAD
+   {
+      int16_t axes[4];
+      bool pressed;
+      input_pad_preview(0, axes, &pressed);
+      CHECK(pressed, "controller preview tracks the physical touchpad click");
+   }
+#endif
    touch_finger(1, true, 0, 0);
    TOUCH_READ();
    CHECK(mr && !ml, "touchpad: pressing it with two fingers is not a right click");

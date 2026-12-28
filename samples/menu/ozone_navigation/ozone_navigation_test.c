@@ -3440,6 +3440,14 @@ int main(void)
                      && !mask[0] && !mask[count + 1]
                      && mask[1 + factor * (width * p->left_y + p->left_x)] == 0xffffffffu,
                      "scaled shell fits its canvas and covers the left stick");
+               if (mask && menu_pad_touch_row(i, 80))
+               {
+                  menu_pad_touch_mask(mask + 1, factor);
+                  CHECK(mask[1 + (22 * 88 * factor + 44) * factor] == 0xffffffffu
+                        && !mask[1 + 22 * 88 * factor * factor]
+                        && !mask[0] && !mask[count + 1],
+                        "touchpad mask includes the panel and excludes the grips");
+               }
                free(mask);
             }
          }

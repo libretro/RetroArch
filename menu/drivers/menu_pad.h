@@ -70,6 +70,8 @@ static uintptr_t menu_pad_shell(unsigned model, float scale)
    if (*slot && (pad_preview.model != model
             || pad_preview.factor != factor))
    {
+      gfx_surface_free(pad_preview.touch);
+      pad_preview.touch = NULL;
       gfx_surface_free(*slot);
       *slot = NULL;
    }
@@ -90,6 +92,15 @@ static uintptr_t menu_pad_shell(unsigned model, float scale)
             continue;
          uploaded = menu_pad_raster(&menu_pad_layouts[model], img.pixels, factor)
                && gfx_surface_submit_image_now_borrowed(*slot, &img);
+         if (uploaded && (model == MENU_PAD_PS4 || model == MENU_PAD_PS5)
+               && gfx_surface_still(&pad_preview.touch, gfx_display_texture_filter()))
+         {
+            /* The synchronous upload has finished borrowing the shell. */
+            menu_pad_touch_mask(img.pixels, factor);
+            img.width = 88 * factor;
+            img.height = 52 * factor;
+            gfx_surface_submit_image_now_borrowed(pad_preview.touch, &img);
+         }
          free(img.pixels);
          if (uploaded)
             break;
@@ -281,6 +292,10 @@ void menu_pad_draw(gfx_display_t *disp, void *userdata, unsigned dims,
       PAD_DISC(68, 109, 112, body);
       PAD_DISC(188, 109, 112, body);
    }
+   if (ps && pad_preview.touch_pressed && pad_preview.touch)
+      menu_pad_texture(disp, userdata, dims, VIDEO_PX(88 * scale),
+            VIDEO_PX(52 * scale), GFX_SURFACE_HANDLE(pad_preview.touch),
+            PAD_X(84), PAD_Y(58), on, matrix);
    if (xbox)
    {
       PAD_DISC(128, 71, 20, dark);
@@ -451,7 +466,10 @@ void menu_pad_software(void *ctx, unsigned dims, int top, int bottom,
          }
          else if (start >= 0)
          {
-            rect(ctx, dims, ox + start, oy + y, x - start, 1, shell);
+            bool pressed = pad_preview.touch_pressed
+                  && menu_pad_touch_row(model, (unsigned)(y / scale))
+                  && start <= (int)(128 * scale) && x > (int)(128 * scale);
+            rect(ctx, dims, ox + start, oy + y, x - start, 1, pressed ? on : shell);
             start = -1;
          }
       }

@@ -5831,7 +5831,6 @@ static int16_t input_state_internal(
    device                                 &= RETRO_DEVICE_MASK;
    bitmask_enabled                         =    (device == RETRO_DEVICE_JOYPAD)
                                              && (id == RETRO_DEVICE_ID_JOYPAD_MASK);
-   joypad_info.axis_threshold              = settings->floats.input_axis_threshold;
 
 #ifdef HAVE_OPENXR
    /* The headset's laser is the whole of each core port its
@@ -5867,6 +5866,7 @@ static int16_t input_state_internal(
       int16_t port_result            = 0;
       uint8_t input_analog_dpad_mode = settings->uints.input_analog_dpad_mode[mapped_port];
 
+      joypad_info.axis_threshold     = settings->floats.input_player_axis_threshold[mapped_port];
       joypad_info.joy_idx            = settings->uints.input_joypad_index[mapped_port];
       if (joypad_info.joy_idx >= MAX_USERS)
          joypad_info.joy_idx         = 0;
@@ -11266,7 +11266,7 @@ bool input_key_pressed(int key, bool keyboard_pressed)
       const uint64_t autobind_joykey = input_autoconf_binds[0][key].joykey;
       const uint64_t autobind_joyaxis= input_autoconf_binds[0][key].joyaxis;
       uint16_t port                  = 0;
-      float axis_threshold           = config_get_ptr()->floats.input_axis_threshold;
+      float axis_threshold           = config_get_ptr()->floats.input_player_axis_threshold[0];
       const uint64_t joykey          = (bind_joykey != NO_BTN)
          ? bind_joykey  : autobind_joykey;
       const uint64_t joyaxis         = (bind_joyaxis != AXIS_NONE)
@@ -15845,20 +15845,24 @@ static void remote_bar_apply(settings_t *settings, retro_time_t now)
 /* Once per menu frame, after polling. Never send input from speculative
  * core reads or from a receiving Network RetroPad. */
 /* Read the port bindings before core remaps and menu action swapping. */
-uint16_t input_pad_preview(unsigned port, int16_t axes[4])
+uint16_t input_pad_preview(unsigned port, int16_t axes[4], bool *touch_pressed)
 {
    input_driver_state_t *st = &input_driver_st;
    settings_t *settings = config_get_ptr();
    const input_device_driver_t *joypad = INPUT_JOYPAD_FOR_READ(st, st->primary_joypad);
    rarch_joypad_info_t info;
    unsigned i;
+   const input_pad_view_t *view;
+   *touch_pressed = false;
    memset(axes, 0, 4 * sizeof(*axes));
    if (port >= MAX_USERS || port >= settings->uints.input_max_users
          || settings->uints.input_joypad_index[port] >= MAX_USERS)
       return 0;
    info.joy_idx = settings->uints.input_joypad_index[port];
    info.auto_binds = input_autoconf_binds[info.joy_idx];
-   info.axis_threshold = settings->floats.input_axis_threshold;
+   info.axis_threshold = settings->floats.input_player_axis_threshold[port];
+   view = input_pad_touchpad(joypad, info.joy_idx);
+   *touch_pressed = view && (view->touch_down & INPUT_PAD_TOUCH_PRESS);
    for (i = 0; i < 4; i++)
    {
       axes[i] = input_state_wrap(st->current_driver, st->current_data, joypad,
@@ -16119,9 +16123,9 @@ static unsigned input_pad_buttons_other_sources(
 
 /* User @user's controller, read with another user's binds. */
 static void input_user_joypad_info(rarch_joypad_info_t *info,
-      unsigned user, float axis_threshold)
+      unsigned user)
 {
-   info->axis_threshold = axis_threshold;
+   info->axis_threshold = config_get_ptr()->floats.input_player_axis_threshold[user];
    info->joy_idx        = config_get_ptr()->uints.input_joypad_index[user];
    if (info->joy_idx >= MAX_USERS)
       info->joy_idx     = 0;
@@ -16285,7 +16289,7 @@ static void input_hotkeys_maybe_held(input_driver_state_t *input_st,
       rarch_joypad_info_t info;
       const input_share_hot_t *t;
       unsigned user = (unsigned)compat_ctz(share);
-      input_user_joypad_info(&info, user, 0.0f);
+      input_user_joypad_info(&info, user);
       t             = input_share_hot_get(user, info.auto_binds);
       for (w = 0; w < words; w++)
          maybe[w] |= t->has_pad[w];
@@ -16429,7 +16433,7 @@ static bool input_share_uses_enable(const input_hotkey_block_t *b,
       const input_share_hot_t *t;
       bool shared_pad, shared_axis;
       unsigned user = (unsigned)compat_ctz(pressed);
-      input_user_joypad_info(&info, user, b->joypad_info->axis_threshold);
+      input_user_joypad_info(&info, user);
       t           = input_share_hot_get(user, info.auto_binds);
       shared_pad  = t->key[h]  != NO_BTN    && t->key[h]  == t->key[e];
       shared_axis = t->axis[h] != AXIS_NONE && t->axis[h] == t->axis[e];
@@ -16572,7 +16576,7 @@ static bool input_hotkey_blocked(input_hotkey_block_t *b, unsigned i)
  * (Hotkey Enable: or hotkey port @port's keys or mouse do). */
 static uint32_t input_hotkey_shared_held(input_driver_state_t *input_st,
       const input_device_driver_t *joypad, const retro_keybind_set *binds,
-      float axis_threshold, unsigned port, uint32_t share, unsigned id,
+      unsigned port, uint32_t share, unsigned id,
       bool kb_blocked)
 {
    uint32_t held = 0;
@@ -16580,7 +16584,7 @@ static uint32_t input_hotkey_shared_held(input_driver_state_t *input_st,
    {
       rarch_joypad_info_t info;
       unsigned user = (unsigned)compat_ctz(share);
-      input_user_joypad_info(&info, user, axis_threshold);
+      input_user_joypad_info(&info, user);
       if (input_hotkey_share_read(input_st, joypad, &info, binds,
                kb_blocked, port, user, id))
          held |= 1U << user;
@@ -16591,15 +16595,14 @@ static uint32_t input_hotkey_shared_held(input_driver_state_t *input_st,
 /* Of the users in @share, those holding Hotkey Enable on their own
  * controller, not on the keyboard. */
 static uint32_t input_hotkey_shared_pad_enabled(
-      const input_device_driver_t *joypad, float axis_threshold,
-      uint32_t share)
+      const input_device_driver_t *joypad, uint32_t share)
 {
    uint32_t held = 0;
    for (; share; share &= share - 1)
    {
       rarch_joypad_info_t info;
       unsigned user = (unsigned)compat_ctz(share);
-      input_user_joypad_info(&info, user, axis_threshold);
+      input_user_joypad_info(&info, user);
       if (input_hotkey_share_pad(joypad, &info, user, RARCH_ENABLE_HOTKEY))
          held |= 1U << user;
    }
@@ -16609,14 +16612,14 @@ static uint32_t input_hotkey_shared_pad_enabled(
 /* Of @users, those whose own RetroPad holds nothing. */
 static uint32_t input_users_pad_idle(input_driver_state_t *input_st,
       const input_device_driver_t *joypad, const retro_keybind_set *binds,
-      float axis_threshold, uint32_t users, bool kb_blocked)
+      uint32_t users, bool kb_blocked)
 {
    uint32_t idle = users;
    for (; users; users &= users - 1)
    {
       rarch_joypad_info_t info;
       unsigned user = (unsigned)compat_ctz(users);
-      input_user_joypad_info(&info, user, axis_threshold);
+      input_user_joypad_info(&info, user);
       if (input_state_wrap(input_st->current_driver,
                input_st->current_data, joypad, &info, binds, kb_blocked,
                user, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_MASK)
@@ -16636,7 +16639,7 @@ static uint32_t input_share_enablers(uint32_t share)
       rarch_joypad_info_t info;
       const input_share_hot_t *t;
       unsigned user = (unsigned)compat_ctz(share);
-      input_user_joypad_info(&info, user, 0.0f);
+      input_user_joypad_info(&info, user);
       t             = input_share_hot_get(user, info.auto_binds);
       if (     t->key[RARCH_ENABLE_HOTKEY - RARCH_FIRST_META_KEY]  != NO_BTN
             || t->axis[RARCH_ENABLE_HOTKEY - RARCH_FIRST_META_KEY] != AXIS_NONE)
@@ -16656,7 +16659,7 @@ static bool input_hotkey_shared_passes(const input_hotkey_block_t *blk,
       rarch_joypad_info_t info;
       input_hotkey_block_t b = *blk;
       unsigned user          = (unsigned)compat_ctz(pressed);
-      input_user_joypad_info(&info, user, blk->joypad_info->axis_threshold);
+      input_user_joypad_info(&info, user);
       b.joypad_info          = &info;
       b.user                 = user;
       b.enable_blocked       = -1;
@@ -18039,7 +18042,7 @@ INPUT_NOINLINE static void input_entries_frame(
 
    if (port >= MAX_USERS)
       port = 0;
-   joypad_info.axis_threshold = settings->floats.input_axis_threshold;
+   joypad_info.axis_threshold = settings->floats.input_player_axis_threshold[port];
    joypad_info.joy_idx        = settings->uints.input_joypad_index[port];
    if (joypad_info.joy_idx >= MAX_USERS)
       joypad_info.joy_idx     = 0;
@@ -18280,7 +18283,7 @@ static INPUT_FORCEINLINE void input_keys_pressed(
             RARCH_ENABLE_HOTKEY) != 0;
       if (share)
          share_enabled = input_hotkey_shared_held(input_st, joypad, binds,
-               joypad_info->axis_threshold, port, share,
+               port, share,
                RARCH_ENABLE_HOTKEY, kb_blocked);
       input_enabler_tap.read = ((hk->flags & INPUT_HK_ENABLER)
             ? 1U << port : 0) | share;
@@ -18294,7 +18297,7 @@ static INPUT_FORCEINLINE void input_keys_pressed(
          if (share_enabled)
          {
             share_pad = input_hotkey_shared_pad_enabled(
-                  joypad, joypad_info->axis_threshold, share_enabled);
+                  joypad, share_enabled);
             input_enabler_tap.down |= share_pad;
          }
          if (input_st->input_hotkey_block_counter < input_hotkey_block_delay)
@@ -18430,15 +18433,14 @@ static INPUT_FORCEINLINE void input_keys_pressed(
           * any_pressed. */
          if (bit_pressed && share_enabled && !own_enabled)
             bit_pressed = input_users_pad_idle(input_st, joypad, binds,
-                  joypad_info->axis_threshold, 1U << port, kb_blocked) != 0;
+                  1U << port, kb_blocked) != 0;
          /* a sharer's only where it has no Hotkey Enable of its own */
          if (     !bit_pressed
                && (share & ~share_enablers)
                && (hk->flags & INPUT_HK_MENU_VALID))
             bit_pressed = input_users_pad_idle(input_st, joypad, binds,
-                  joypad_info->axis_threshold,
                   input_hotkey_shared_held(input_st, joypad, binds,
-                     joypad_info->axis_threshold, port,
+                     port,
                      share & ~share_enablers, i, kb_blocked),
                   kb_blocked) != 0;
 
@@ -18563,7 +18565,7 @@ static INPUT_FORCEINLINE void input_keys_pressed(
                      i);
          shared_pressed = (share && INPUT_HOT_BIT(input_hotkey_set.valid, i))
                ? input_hotkey_shared_held(input_st, joypad, binds,
-                     joypad_info->axis_threshold, port, share, i,
+                     port, share, i,
                      kb_blocked)
                : 0;
 
@@ -20173,6 +20175,8 @@ int16_t input_driver_bind_capture_state(unsigned joy_idx, unsigned port,
             input_st->current_data, port, idx, id);
 
    input_bind_capture_joypad_info(&joypad_info, joy_idx);
+   if (port < MAX_USERS)
+      joypad_info.axis_threshold = config_get_ptr()->floats.input_player_axis_threshold[port];
    return input_st->current_driver->input_state(
          input_st->current_data,
          input_st->primary_joypad, &joypad_info,
@@ -20501,7 +20505,7 @@ uint32_t input_driver_user_controls_bound(unsigned user)
    if (user >= MAX_USERS || !input_st->current_driver)
       return 0;
 
-   joypad_info.axis_threshold = settings->floats.input_axis_threshold;
+   joypad_info.axis_threshold = settings->floats.input_player_axis_threshold[user];
    joypad_info.joy_idx        = settings->uints.input_joypad_index[user];
    if (joypad_info.joy_idx >= MAX_USERS)
       joypad_info.joy_idx     = 0;
@@ -20658,7 +20662,6 @@ void input_driver_poll(void)
    const input_device_driver_t
       *joypad                     = input_st->primary_joypad;
    bool input_remap_binds_enable  = settings->bools.input_remap_binds_enable;
-   float input_axis_threshold     = settings->floats.input_axis_threshold;
    /* Clamped: the arrays walked below are [MAX_USERS] and the setting
     * comes from the config file. */
    uint8_t max_users              = (settings->uints.input_max_users
@@ -20703,7 +20706,7 @@ void input_driver_poll(void)
          settings->uints.video_openxr_touch_hands,
          settings->uints.video_openxr_touch_button,
          settings->bools.video_openxr_touch_passthrough,
-         input_axis_threshold);
+         settings->floats.input_player_axis_threshold[0]);
 #endif
    if (input_join_stale(settings))
    {
@@ -20848,7 +20851,7 @@ void input_driver_poll(void)
             input_st->overlay_ptr,
             input_overlay_opacity,
             input_analog_dpad_mode,
-            settings->floats.input_axis_threshold);
+            settings->floats.input_player_axis_threshold[0]);
    }
 #endif
 
@@ -20903,7 +20906,7 @@ void input_driver_poll(void)
          bool hold_live;
 
          /* --- joypad_info init (shared by turbo/hold and remap) --- */
-         joypad_info[i].axis_threshold        = input_axis_threshold;
+         joypad_info[i].axis_threshold        = settings->floats.input_player_axis_threshold[i];
          joypad_info[i].joy_idx               = settings->uints.input_joypad_index[i];
          if (joypad_info[i].joy_idx >= MAX_USERS)
             joypad_info[i].joy_idx            = 0;
@@ -21199,7 +21202,7 @@ void input_driver_poll(void)
                   {
                      int16_t current_axis_value = p_new_state->analogs[j - RARCH_FIRST_CUSTOM_BIND];
                      current_button_value = abs(current_axis_value) >
-                           settings->floats.input_axis_threshold
+                           joypad_info[i].axis_threshold
                             * 32767;
                   }
                   else
@@ -21367,7 +21370,7 @@ void input_driver_poll(void)
                   {
                      if (remap_axis < RARCH_FIRST_CUSTOM_BIND &&
                            abs(current_axis_value) >
-                           settings->floats.input_axis_threshold
+                           joypad_info[i].axis_threshold
                             * 32767)
                      {
                         BIT256_SET(handle->buttons[i], remap_axis);
@@ -22528,7 +22531,7 @@ static uint16_t input_enabler_tap_sharers(uint32_t users)
       uint16_t en;
       unsigned id;
       unsigned user = (unsigned)compat_ctz(users);
-      input_user_joypad_info(&info, user, 0.0f);
+      input_user_joypad_info(&info, user);
       t  = input_share_hot_get(user, info.auto_binds);
       en = t->key[RARCH_ENABLE_HOTKEY - RARCH_FIRST_META_KEY];
       if (en == NO_BTN)
@@ -22596,14 +22599,13 @@ INPUT_NOINLINE static uint16_t input_enabler_tap_first(
 {
    const input_device_driver_t *joypad = INPUT_JOYPAD_FOR_READ(
          input_st, input_st->primary_joypad);
-   float axis_threshold = config_get_ptr()->floats.input_axis_threshold;
    uint32_t users       = input_enabler_tap.idle;
    uint16_t first       = 0;
    for (; users; users &= users - 1)
    {
       rarch_joypad_info_t info;
       unsigned user = (unsigned)compat_ctz(users);
-      input_user_joypad_info(&info, user, axis_threshold);
+      input_user_joypad_info(&info, user);
       if (user != input_enabler_tap.hotkey_port)
       {
          if (input_hotkey_share_pad(joypad, &info, user,
@@ -22821,7 +22823,6 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
    input_driver_update_joypad_focus(input_st, settings);
    joypad                              = INPUT_JOYPAD_FOR_READ(
          input_st, input_st->primary_joypad);
-   joypad_info.axis_threshold          = settings->floats.input_axis_threshold;
 
    /* Gather input from each (enabled) joypad */
    /* The port the hotkeys are read on: the first, or with "Hotkeys
@@ -22885,6 +22886,7 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
             && !(menu_users & (1U << port)))
          continue;
 #endif
+      joypad_info.axis_threshold             = settings->floats.input_player_axis_threshold[port];
       joypad_info.joy_idx                    = settings->uints.input_joypad_index[port];
       /* input_autoconf_binds is [MAX_USERS] and joy_idx comes from the
        * config file, so it can point past the end - the same bound the

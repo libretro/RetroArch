@@ -15667,6 +15667,27 @@ static bool setting_append_list_input_player_options(
       MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
             (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_PLAYER_ANALOG_DPAD_MODE + user));
 
+      if (SETTINGS_LIST_APPEND(list, list_info))
+      {
+         struct setting_labels labels = player_setting_label(&player,
+               "input_player%u_axis_threshold",
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_BUTTON_AXIS_THRESHOLD));
+         rarch_setting_t *row = &(*list)[list_info->index++];
+         setting_init_float(row, labels.name, labels.description,
+               &settings->floats.input_player_axis_threshold[user],
+               DEFAULT_AXIS_THRESHOLD, SETTING_FMT_3,
+               general_write_handler, general_read_handler, true);
+         row->index_offset = user;
+         row->ui_type = ST_UI_TYPE_FLOAT_SPINBOX;
+         SETTINGS_DATA_LIST_CURRENT_ADD_FREE_FLAGS(list, list_info, labels.flags);
+         setting_ok_repr_actions(row, setting_action_ok_uint, menu_setting_float_repr);
+         menu_settings_list_current_add_range(list, list_info, 0.05, 0.99, 0.01, true, true);
+         MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
+               (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_PLAYER_AXIS_THRESHOLD + user));
+         MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_VALUE_IDX(list, list_info,
+               MENU_ENUM_LABEL_VALUE_INPUT_BUTTON_AXIS_THRESHOLD);
+      }
+
       config_uint_alt(
             list, list_info,
             &settings->uints.input_aim_stick[user],
