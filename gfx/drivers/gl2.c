@@ -11544,7 +11544,10 @@ static bool gl2_shader_load_begin(void *data, shader_load_deferred_t *d)
       return false;
    }
    else
+   {
       d->total_passes = gl_glsl_load_steps(ld->build);
+      d->preset       = gl_glsl_backend.get_current_shader(ld->build);
+   }
    if (gl->flags & GL2_FLAG_HW_RENDER_USE)
       ld->textures    = gl->textures;
 #ifdef HAVE_THREADS

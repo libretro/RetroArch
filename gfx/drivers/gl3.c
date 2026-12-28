@@ -5336,6 +5336,7 @@ static bool gl3_glsl_load_begin(gl3_t *gl, shader_load_deferred_t *d)
       return false;
    }
    d->total_passes    = gl_glsl_load_steps(ld->build);
+   d->preset          = gl_glsl_backend.get_current_shader(ld->build);
 #ifdef HAVE_THREADS
    ld->drawer         = sthread_get_current_thread_id();
    if (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
