@@ -88,6 +88,7 @@ typedef struct pl_thumb_handle
    size_t list_size;
    size_t list_index;
    unsigned type_idx;
+   uint64_t miss_keys[3]; /* Automatic requests, indexed by type - 1 */
    unsigned requested_types; /* zero for explicit downloads */
    unsigned http_type;
    unsigned downloaded_types;
@@ -218,17 +219,39 @@ static const char *pl_thumb_system_name(
    return system;
 }
 
-/* Only the main thread (entry push and HTTP completion) touches the
- * cache and counters. Already queued workers need only the pause bit.
- * Fixed storage, no missing-file markers or persistent playlist changes. */
+/* Only the main thread changes the miss cache or checks expiry.
+ * Where 64-bit atomics are available a queued worker can also see
+ * a miss reported after its row was queued, without reading the time. */
 #define PL_THUMB_MISS_SLOTS 2048
 #define PL_THUMB_DAY_US (INT64_C(86400) * 1000000)
 #define PL_THUMB_PAUSE_US (300 * 1000000)
 static struct
 {
+#ifdef RETRO_ATOMIC_HAS_64
+   retro_atomic_64_t key;
+#else
    uint64_t key;
+#endif
    retro_time_t until;
 } pl_thumb_misses[PL_THUMB_MISS_SLOTS];
+
+static uint64_t pl_thumb_miss_key(unsigned slot)
+{
+#ifdef RETRO_ATOMIC_HAS_64
+   return (uint64_t)retro_atomic_load_relaxed_64(&pl_thumb_misses[slot].key);
+#else
+   return pl_thumb_misses[slot].key;
+#endif
+}
+
+static void pl_thumb_set_miss(unsigned slot, uint64_t key)
+{
+#ifdef RETRO_ATOMIC_HAS_64
+   retro_atomic_store_relaxed_64(&pl_thumb_misses[slot].key, (int64_t)key);
+#else
+   pl_thumb_misses[slot].key = key;
+#endif
+}
 
 static retro_atomic_int_t pl_thumb_paused = RETRO_ATOMIC_INT_INITIALIZER(0);
 static retro_time_t pl_thumb_resume, pl_thumb_report;
@@ -307,9 +330,15 @@ static unsigned pl_thumb_uncached(pl_thumb_handle_t *handle,
          if (!(mask & pl_thumb_bit(type)))
             continue;
          key = pl_thumb_key(handle, system, type);
+         handle->miss_keys[type - 1] = key;
          slot = (unsigned)(key % PL_THUMB_MISS_SLOTS);
-         if (pl_thumb_misses[slot].key == key && now < pl_thumb_misses[slot].until)
-            mask &= ~pl_thumb_bit(type);
+         if (key && pl_thumb_miss_key(slot) == key)
+         {
+            if (now < pl_thumb_misses[slot].until)
+               mask &= ~pl_thumb_bit(type);
+            else
+               pl_thumb_set_miss(slot, 0);
+         }
       }
    }
    return mask;
@@ -327,25 +356,28 @@ static void pl_thumb_result(pl_thumb_handle_t *handle, int status,
    if (!name)
       return;
    system = pl_thumb_hash(UINT64_C(14695981039346656037), name);
-   key = pl_thumb_key(handle, system, handle->http_type);
+   key = handle->requested_types && pl_thumb_bit(handle->http_type)
+         ? handle->miss_keys[handle->http_type - 1]
+         : pl_thumb_key(handle, system, handle->http_type);
    slot = (unsigned)(key % PL_THUMB_MISS_SLOTS);
    if (status == 200)
    {
-      if (pl_thumb_misses[slot].key == key)
-         pl_thumb_misses[slot].until = 0;
+      if (key && pl_thumb_miss_key(slot) == key)
+         pl_thumb_set_miss(slot, 0);
       pl_thumb_failures = 0;
    }
    else if (handle->requested_types && status >= 400)
    {
       if (status == 404)
       {
-         pl_thumb_misses[slot].key = key;
+         pl_thumb_set_miss(slot, key);
          pl_thumb_misses[slot].until = now + PL_THUMB_DAY_US;
          pl_thumb_missing++;
          if (!pl_thumb_report)
             pl_thumb_report = now + 60000000;
       }
-      if (!pl_thumb_backoff(now))
+      /* A missing image says nothing about service availability. */
+      else if (!pl_thumb_backoff(now))
       {
          if (!pl_thumb_failures)
             pl_thumb_first_system = system;
@@ -518,6 +550,14 @@ static void download_pl_thumbnail(pl_thumb_handle_t *pl_thumb)
          (!(pl_thumb->requested_types & pl_thumb_bit(pl_thumb->type_idx))
           || retro_atomic_load_acquire_int(&pl_thumb_paused)))
       return;
+#ifdef RETRO_ATOMIC_HAS_64
+   if (pl_thumb->requested_types)
+   {
+      uint64_t key = pl_thumb->miss_keys[pl_thumb->type_idx - 1];
+      if (key && pl_thumb_miss_key((unsigned)(key % PL_THUMB_MISS_SLOTS)) == key)
+         return;
+   }
+#endif
    pl_thumb->http_type = pl_thumb->type_idx;
 
    if (!pl_thumb_prepare_download(pl_thumb, url, sizeof(url)))

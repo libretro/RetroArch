@@ -499,8 +499,18 @@ static void lane_automatic(void)
    handle.http_type = 1;
    handle.requested_types = (1u << 1) | (1u << 3);
    strlcpy(handle.paths.system, "A", sizeof(handle.paths.system));
-   strlcpy(handle.paths.content_img, "Test.png", sizeof(handle.paths.content_img));
+   strlcpy(handle.paths.content_img, "Cached.png", sizeof(handle.paths.content_img));
+   CHECK(pl_thumb_uncached(&handle, now) == handle.requested_types,
+         "unexpected initial miss");
    pl_thumb_result(&handle, 404, now);
+#ifdef RETRO_ATOMIC_HAS_64
+   /* Another row finished after this one was queued. A local hit in
+    * the stub lets us detect even a redundant filesystem probe. */
+   handle.dir_thumbnails = "/thumbs";
+   handle.type_idx = 1;
+   download_pl_thumbnail(&handle);
+   CHECK(!*handle.http_path, "queued duplicate probed a known miss");
+#endif
    CHECK(pl_thumb_uncached(&handle, now) == (1u << 3), "404 affected another type");
    handle.paths.system[0] = 'B';
    CHECK(pl_thumb_uncached(&handle, now) == handle.requested_types,
@@ -508,13 +518,25 @@ static void lane_automatic(void)
    handle.paths.system[0] = 'A';
    CHECK(pl_thumb_uncached(&handle, now + PL_THUMB_DAY_US) == handle.requested_types,
          "cached miss did not expire");
+   pl_thumb_result(&handle, 404, now);
+   handle.requested_types = 0;
    pl_thumb_result(&handle, 200, now);
+   handle.requested_types = (1u << 1) | (1u << 3);
    CHECK(pl_thumb_uncached(&handle, now) == handle.requested_types,
          "success did not invalidate a miss");
+   for (i = 0; i < 14; i++)
+   {
+      handle.paths.system[0] = (i & 1) ? 'A' : 'B';
+      pl_thumb_uncached(&handle, now);
+      pl_thumb_result(&handle, 404, now);
+   }
+   CHECK(!pl_thumb_backoff(now), "missing art paused unrelated playlists");
+   pl_thumb_result(&handle, 200, now);
    for (i = 0; i < 12; i++)
       pl_thumb_result(&handle, 503, now);
    CHECK(!pl_thumb_backoff(now), "one system paused all downloads");
-   handle.paths.system[0] = 'B';
+   handle.paths.system[0] = 'C';
+   pl_thumb_uncached(&handle, now);
    pl_thumb_result(&handle, 503, now);
    CHECK(pl_thumb_backoff(now), "repeated errors did not pause downloads");
    CHECK(pl_thumb_uncached(&handle, now) == handle.requested_types,
