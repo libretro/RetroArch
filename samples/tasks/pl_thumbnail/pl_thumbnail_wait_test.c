@@ -182,7 +182,7 @@ static void parent_callback(retro_task_t *task, void *task_data,
 
 static retro_task_t *push_entry(void)
 {
-   retro_task_t *task = pl_thumb_task_new("/tmp/pl_thumbnail_wait_test", "Lane System");
+   retro_task_t *task = pl_thumb_task_new("/tmp/pl_thumbnail_wait_test", "Lane.lpl", NULL);
    pl_thumb_handle_t *pl_thumb = (pl_thumb_handle_t*)task->state;
    gfx_thumbnail_path_data_t *pd = &pl_thumb->paths;
 
@@ -426,6 +426,11 @@ static bool entry_ready(retro_task_t *task, void *data)
    if (task->handler != task_pl_entry_thumbnail_download_handler
          || !!(task->flags & RETRO_TASK_FLG_MUTE) != muted)
       return false;
+   CHECK(!strcmp(handle->dir_thumbnails, "/thumbs")
+         && handle->preview_types == pl_thumb_bit(3)
+         && handle->icon_types == pl_thumb_bit(2)
+         && handle->allow_non_png && !handle->other_regions,
+         "queued row lost its original thumbnail settings");
    CHECK(handle->name_flags == (handle->paths.playlist_use_filename
             ? PLAYLIST_THUMBNAIL_FLAG_FULL_NAME : PLAYLIST_THUMBNAIL_FLAG_STD_NAME),
          "wrong name for playlist match mode");
@@ -443,6 +448,9 @@ static void lane_entry_key(void)
    task_queue_init(false, NULL);
    stub_playlist_entries = 1;
    stub_thumbnails_resolve = true;
+   settings->uints.gfx_thumbnails = 3;
+   settings->uints.menu_icon_thumbnails = 2;
+   settings->bools.playlist_allow_non_png = true;
    strlcpy(settings->paths.directory_thumbnails, "/thumbs",
          sizeof(settings->paths.directory_thumbnails));
    strlcpy(stub_entry_path, "A.lpl", sizeof(stub_entry_path));
@@ -462,6 +470,11 @@ static void lane_entry_key(void)
          "automatic download ignored backoff");
    CHECK(task_push_pl_entry_thumbnail_download("Lane", playlist, 0, true, false),
          "manual download blocked by backoff");
+   settings->paths.directory_thumbnails[0] = '\0';
+   settings->uints.gfx_thumbnails = 0;
+   settings->uints.menu_icon_thumbnails = 0;
+   settings->bools.playlist_allow_non_png = false;
+   settings->bools.playlist_thumbnail_other_regions = true;
    query.func     = entry_ready;
    query.userdata = &muted;
    CHECK(task_queue_find(&query), "muted entry not ready without a title");
@@ -478,17 +491,18 @@ static void lane_entry_key(void)
 static void lane_automatic(void)
 {
    static pl_thumb_handle_t handle;
-   gfx_thumbnail_dir_config_t cfg;
+   settings_t *settings = config_get_ptr();
    unsigned i;
    retro_time_t now = cpu_features_get_time_usec();
-   memset(&cfg, 0, sizeof(cfg));
-   cfg.gfx_thumbnails = 3;
-   cfg.menu_icon_thumbnails = 2;
-   CHECK(pl_thumb_requested(&handle.paths, &cfg, false) == (1u << 3),
+   settings->uints.gfx_thumbnails = 3;
+   settings->uints.menu_icon_thumbnails = 2;
+   pl_thumb_capture_types(&handle, settings);
+   CHECK(handle.preview_types == (1u << 3),
          "unused title and screenshot slots requested");
    handle.paths.playlist_left_mode = PLAYLIST_THUMBNAIL_MODE_SCREENSHOTS;
    handle.paths.playlist_right_mode = PLAYLIST_THUMBNAIL_MODE_OFF;
-   CHECK(pl_thumb_requested(&handle.paths, &cfg, true) == ((1u << 1) | (1u << 2)),
+   pl_thumb_capture_types(&handle, settings);
+   CHECK(handle.preview_types == (1u << 1) && handle.icon_types == (1u << 2),
          "playlist overrides or icon slot ignored");
    CHECK(pl_thumb_remote("remote-56dd9ba6", "au30sec.mp4")
          && pl_thumb_remote("history", "HTTPS://example.org/a.mp4")

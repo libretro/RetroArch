@@ -75,15 +75,12 @@ typedef struct pl_thumb_handle
    /* The playlist read in flight, a share of the window a step */
    playlist_parse_t *pl_thumb_parse;
    retro_task_t *http_task;
-   /* The file the transfer in flight writes, lent to its callback */
-   char http_path[PATH_MAX_LENGTH];
-
-   /* Captured on the main thread when the per-entry task is pushed:
-    * its handler runs on the threaded task queue's worker and
-    * resolves thumbnail paths from this, never from live settings. */
-   gfx_thumbnail_dir_config_t thumb_dir_config;
-
-   playlist_config_t playlist_config; /* size_t alignment */
+   const char *playlist_path;
+   /* Resolve the menu settings once, before queueing the row. */
+   unsigned preview_types;
+   unsigned icon_types;
+   bool allow_non_png;
+   bool other_regions;
 
    size_t list_size;
    size_t list_index;
@@ -104,9 +101,17 @@ typedef struct pl_thumb_handle
    enum playlist_thumbnail_name_flags name_flags;
 
    uint8_t flags;
-   /* The task owns the paths until the last HTTP callback returns. */
+   /* The transfer borrows this buffer until its callback returns. */
+   char http_path[PATH_MAX_LENGTH];
    gfx_thumbnail_path_data_t paths;
 } pl_thumb_handle_t;
+
+/* Only the whole-playlist task parses a playlist. */
+typedef struct pl_thumb_batch
+{
+   pl_thumb_handle_t handle;
+   playlist_config_t config;
+} pl_thumb_batch_t;
 
 typedef struct pl_entry_id
 {
@@ -289,17 +294,18 @@ static unsigned pl_thumb_bit(unsigned type)
    return type >= 1 && type <= 3 ? 1u << type : 0;
 }
 
-static unsigned pl_thumb_requested(gfx_thumbnail_path_data_t *pd,
-      const gfx_thumbnail_dir_config_t *cfg, bool icons)
+static void pl_thumb_capture_types(pl_thumb_handle_t *handle,
+      const settings_t *settings)
 {
-   unsigned mask = pl_thumb_bit(gfx_thumbnail_resolve_type(
-         pd->playlist_right_mode, cfg->gfx_thumbnails))
+   const gfx_thumbnail_path_data_t *pd = &handle->paths;
+   handle->preview_types = pl_thumb_bit(gfx_thumbnail_resolve_type(
+         pd->playlist_right_mode, settings->uints.gfx_thumbnails))
       | pl_thumb_bit(gfx_thumbnail_resolve_type(
-         pd->playlist_left_mode, cfg->menu_left_thumbnails));
-   if (icons)
-      mask |= pl_thumb_bit(gfx_thumbnail_resolve_type(
-            pd->playlist_icon_mode, cfg->menu_icon_thumbnails));
-   return mask;
+         pd->playlist_left_mode, settings->uints.menu_left_thumbnails));
+   handle->icon_types = pl_thumb_bit(gfx_thumbnail_resolve_type(
+         pd->playlist_icon_mode, settings->uints.menu_icon_thumbnails));
+   handle->allow_non_png = settings->bools.playlist_allow_non_png;
+   handle->other_regions = settings->bools.playlist_thumbnail_other_regions;
 }
 
 static uint64_t pl_thumb_key(pl_thumb_handle_t *handle, uint64_t system,
@@ -614,32 +620,45 @@ static bool pl_thumb_http_pending(retro_task_t *task,
    return false;
 }
 
-/* Both names must survive asynchronous playlist and HTTP work. */
-static retro_task_t *pl_thumb_task_new(const char *dir, const char *system)
+/* A row needs only the playlist path for lookup and refresh. */
+static retro_task_t *pl_thumb_task_new(const char *dir, const char *name,
+      const playlist_config_t *config)
 {
-   size_t dir_size = strlen(dir) + 1;
-   size_t sys_size = system ? strlen(system) + 1 : 0;
+   size_t dir_size  = strlen(dir) + 1;
+   size_t name_size = strlen(name) + 1;
+   size_t base      = config ? sizeof(pl_thumb_batch_t) : sizeof(pl_thumb_handle_t);
    retro_task_t *task;
    pl_thumb_handle_t *handle;
    char *names;
 
-   if (dir_size > (size_t)-1 - sizeof(*handle)
-         || sys_size > (size_t)-1 - sizeof(*handle) - dir_size)
+   if (dir_size > (size_t)-1 - base
+         || name_size > (size_t)-1 - base - dir_size)
       return NULL;
-   if (!(task = task_init_with_state(sizeof(*handle) + dir_size + sys_size)))
+   if (!(task = task_init_with_state(base + dir_size + name_size)))
       return NULL;
    handle = (pl_thumb_handle_t*)task->state;
-   memset(handle, 0, offsetof(pl_thumb_handle_t, paths));
+   memset(handle, 0, offsetof(pl_thumb_handle_t, http_path));
+   handle->http_path[0] = '\0';
    handle->paths.playlist_index = 0;
    gfx_thumbnail_path_reset(&handle->paths);
-   names = (char*)(handle + 1);
+   names = (char*)task->state + base;
    handle->dir_thumbnails = names;
    memcpy(names, dir, dir_size);
-   if (system)
+   names += dir_size;
+   memcpy(names, name, name_size);
+   if (config)
    {
-      handle->system = names + dir_size;
-      memcpy(names + dir_size, system, sys_size);
+      pl_thumb_batch_t *batch = (pl_thumb_batch_t*)task->state;
+      if (!playlist_config_copy(config, &batch->config))
+      {
+         free(task);
+         return NULL;
+      }
+      handle->playlist_path = batch->config.path;
+      handle->system = names;
    }
+   else
+      handle->playlist_path = names;
    return task;
 }
 
@@ -685,11 +704,11 @@ static enum pl_thumb_step pl_thumb_step(retro_task_t *task,
    {
       case PL_THUMB_BEGIN:
          /* Load playlist */
-         if (!path_is_valid(pl_thumb->playlist_config.path))
+         if (!path_is_valid(pl_thumb->playlist_path))
             goto task_finished;
 
          if (!(pl_thumb->pl_thumb_parse = playlist_parse_begin(
-               &pl_thumb->playlist_config)))
+               &((pl_thumb_batch_t*)task->state)->config)))
             goto task_finished;
 
          pl_thumb->status = PL_THUMB_PARSE;
@@ -866,7 +885,7 @@ static void task_pl_thumbnail_download_handler(retro_task_t *task)
 
 task_finished:
    /* Here, not in cleanup on the main thread; the finder reads only
-    * playlist_config */
+    * playlist_path */
    if (pl_thumb && pl_thumb->playlist)
    {
       playlist_free(pl_thumb->playlist);
@@ -883,7 +902,7 @@ static bool task_pl_thumbnail_finder(retro_task_t *task, void *user_data)
       pl_thumb_handle_t *pl_thumb = NULL;
       if ((pl_thumb = (pl_thumb_handle_t*)task->state))
          return string_is_equal((const char*)user_data,
-         pl_thumb->playlist_config.path);
+         pl_thumb->playlist_path);
    }
    return false;
 }
@@ -933,14 +952,11 @@ bool task_push_pl_thumbnail_download(
    if (task_queue_find(&find_data))
       return false;
 
-   if (!(task = pl_thumb_task_new(dir_thumbnails, system)))
+   if (!(task = pl_thumb_task_new(dir_thumbnails, system, playlist_config)))
       goto error;
    pl_thumb = (pl_thumb_handle_t*)task->state;
 
    /* Configure handle */
-   if (!playlist_config_copy(playlist_config, &pl_thumb->playlist_config))
-      goto error;
-
    pl_thumb->playlist            = NULL;
    pl_thumb->http_task           = NULL;
    pl_thumb->ident               = task->ident;
@@ -992,11 +1008,11 @@ static void pl_thumb_note_short_name(pl_thumb_handle_t *pl_thumb)
          types |= 1u << gfx_thumbnail_result_type_of(sub_dir);
    }
    if (types)
-      task_pl_thumbnail_match_note_downloads(pl_thumb->playlist_config.path,
+      task_pl_thumbnail_match_note_downloads(pl_thumb->playlist_path,
             pd->content_path, pd->content_label, system_name,
             types, pd->content_img_short,
-            pl_thumb->thumb_dir_config.playlist_allow_non_png,
-            pl_thumb->thumb_dir_config.playlist_thumbnail_other_regions);
+            pl_thumb->allow_non_png,
+            pl_thumb->other_regions);
 }
 #endif
 
@@ -1009,7 +1025,6 @@ static void cb_task_pl_entry_thumbnail_refresh_menu(
    playlist_t *current = playlist_get_cached();
    pl_thumb_handle_t *handle = task ? (pl_thumb_handle_t*)task->state : NULL;
    const char *path;
-   unsigned icons, previews;
 
    if (!handle)
       return;
@@ -1022,19 +1037,14 @@ static void cb_task_pl_entry_thumbnail_refresh_menu(
       return;
 
    path = playlist_get_conf_path(current);
-   if (!path || !*path || !string_is_equal(handle->playlist_config.path, path))
+   if (!path || !*path || !string_is_equal(handle->playlist_path, path))
       return;
 
-   icons = pl_thumb_bit(gfx_thumbnail_resolve_type(
-         handle->paths.playlist_icon_mode,
-         handle->thumb_dir_config.menu_icon_thumbnails));
-   previews = pl_thumb_requested(&handle->paths,
-         &handle->thumb_dir_config, false);
-   if ((handle->downloaded_types & icons)
+   if ((handle->downloaded_types & handle->icon_types)
          && !strcmp(menu_st->driver_ctx->ident, "xmb"))
       menu_st->driver_ctx->refresh_thumbnail_image(menu_st->userdata,
             handle->list_index, MENU_THUMBNAIL_REFRESH_ICON);
-   if (handle->downloaded_types & previews)
+   if (handle->downloaded_types & handle->preview_types)
       menu_st->driver_ctx->refresh_thumbnail_image(menu_st->userdata,
             handle->list_index, MENU_THUMBNAIL_REFRESH_CONTENT);
 
@@ -1114,7 +1124,7 @@ static bool task_pl_entry_thumbnail_finder(retro_task_t *task, void *user_data)
       if ((pl_thumb = (pl_thumb_handle_t*)task->state))
          return (entry_id->idx == pl_thumb->list_index)
             &&   string_is_equal(entry_id->playlist_path,
-                 pl_thumb->playlist_config.path);
+                 pl_thumb->playlist_path);
    }
    return false;
 }
@@ -1170,14 +1180,9 @@ bool task_push_pl_entry_thumbnail_download(
    if (task_queue_find(&find_data))
       return false;
 
-   if (!(task = pl_thumb_task_new(dir_thumbnails, NULL)))
+   if (!(task = pl_thumb_task_new(dir_thumbnails, a, NULL)))
       goto error;
    pl_thumb = (pl_thumb_handle_t*)task->state;
-
-   /* Capture the same fixed-size config path as the playlist task.
-    * The entry task may outlive the caller's playlist. */
-   strlcpy(pl_thumb->playlist_config.path, a,
-         sizeof(pl_thumb->playlist_config.path));
 
    /* Initialise thumbnail path data
     * > Have to do this here rather than in the
@@ -1192,15 +1197,16 @@ bool task_push_pl_entry_thumbnail_download(
          thumbnail_path_data, playlist, idx))
       goto error;
 
-   gfx_thumbnail_dir_config_capture(&pl_thumb->thumb_dir_config);
+   pl_thumb_capture_types(pl_thumb, settings);
    if (!overwrite)
    {
       char dir[DIR_MAX_LENGTH];
       const char *resolved = pl_thumb_system_name(thumbnail_path_data, dir, sizeof(dir));
       if (pl_thumb_remote(resolved, thumbnail_path_data->content_path))
          goto error;
-      pl_thumb->requested_types = pl_thumb_requested(thumbnail_path_data,
-            &pl_thumb->thumb_dir_config, !strcmp(settings->arrays.menu_driver, "xmb"));
+      pl_thumb->requested_types = pl_thumb->preview_types;
+      if (!strcmp(settings->arrays.menu_driver, "xmb"))
+         pl_thumb->requested_types |= pl_thumb->icon_types;
       if (!pl_thumb->requested_types)
          goto error;
    }
