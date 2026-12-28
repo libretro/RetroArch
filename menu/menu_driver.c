@@ -109,7 +109,7 @@
 #endif
 
 #include "../gfx/gfx_animation.h"
-#if defined(HAVE_SCREENSHOTS) && defined(HAVE_GFX_WIDGETS)
+#ifdef HAVE_GFX_WIDGETS
 #include "../gfx/gfx_widgets.h"
 #endif
 #include "../gfx/gfx_thumbnail_results.h"

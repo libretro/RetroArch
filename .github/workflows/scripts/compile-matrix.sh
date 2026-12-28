@@ -94,6 +94,11 @@ check_run() {
    [ "$bad" = 1 ] || echo "ok    $name"
 }
 
+# Orbis builds the widget placement editor without screenshot support.
+check "overlay widgets without screenshots (Orbis)" \
+   "-DHAVE_OVERLAY -DHAVE_GFX_WIDGETS -DHAVE_RPNG -UHAVE_SCREENSHOTS -UHAVE_NETWORKING" \
+   menu/menu_driver.c
+
 AUDIO="libretro-common/formats/audio_transfer.c libretro-common/audio/audio_mixer.c"
 check "wma only" "-DHAVE_RWMA" $AUDIO
 
