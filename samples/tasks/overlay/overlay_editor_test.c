@@ -28,6 +28,26 @@ static unsigned encoded;
 
 const char *config_overlay_path(void) { return settings.paths.path_overlay; }
 const char *config_overlay_directory(void) { return settings.paths.directory_overlay; }
+unsigned config_overlay_area_method(bool abxy, unsigned *sensitivity)
+{
+   *sensitivity = abxy ? settings.uints.input_overlay_abxy_diagonal_sensitivity
+         : settings.uints.input_overlay_dpad_diagonal_sensitivity;
+   return abxy ? settings.uints.input_overlay_abxy_method
+         : settings.uints.input_overlay_dpad_method;
+}
+
+#ifdef HAVE_NETWORKGAMEPAD
+const char *config_remote_overlay_path(void)
+{
+   return settings.paths.remote_pad_overlay;
+}
+
+void config_set_remote_overlay_path(const char *path)
+{
+   strlcpy(settings.paths.remote_pad_overlay, path, sizeof(settings.paths.remote_pad_overlay));
+}
+#endif
+
 void config_set_overlay_path(const char *path)
 {
    strlcpy(settings.paths.path_overlay, path, sizeof(settings.paths.path_overlay));

@@ -7,8 +7,8 @@
 #include <streams/image_texture_file.h>
 #ifdef HAVE_RPNG
 #include <formats/rpng.h>
-#include <streams/file_stream.h>
 #endif
+#include <streams/file_stream.h>
 #include <queues/task_queue.h>
 #include <string/rstrtod.h>
 
@@ -53,7 +53,7 @@ static const char *editor_selection_path(bool remote)
 {
 #ifdef HAVE_REMOTE_RETROPAD
    if (remote)
-      return config_get_ptr()->paths.remote_pad_overlay;
+      return config_remote_overlay_path();
 #endif
    return config_overlay_path();
 }
@@ -858,17 +858,14 @@ void overlay_editor_lab_binding(unsigned index, struct overlay_lab_binding *bind
    {
       static const char *const keys[] = { "_up", "_down", "_left", "_right" };
       static const char *const face[] = { "x", "b", "y", "a" };
-      const settings_t *settings = config_get_ptr();
+      unsigned sensitivity;
       float *b = binding->bounds;
       unsigned i;
       if (!overlay_editor_bounds(index, false, b, b+1, b+2, b+3) || b[2] <= 0 || b[3] <= 0)
          return;
       binding->area = true;
-      binding->method = abxy ? settings->uints.input_overlay_abxy_method
-            : settings->uints.input_overlay_dpad_method;
-      input_overlay_get_eightway_slope_limits(abxy
-            ? settings->uints.input_overlay_abxy_diagonal_sensitivity
-            : settings->uints.input_overlay_dpad_diagonal_sensitivity,
+      binding->method = config_overlay_area_method(abxy, &sensitivity);
+      input_overlay_get_eightway_slope_limits(sensitivity,
             &binding->low, &binding->high);
       for (i = 0; i < 4; i++)
       {
@@ -4134,8 +4131,7 @@ static void editor_activate(const char *path, bool remote)
 #ifdef HAVE_REMOTE_RETROPAD
    if (remote)
    {
-      settings_t *settings = config_get_ptr();
-      configuration_set_string(settings, settings->paths.remote_pad_overlay, path);
+      config_set_remote_overlay_path(path);
       return;
    }
 #endif

@@ -3378,17 +3378,33 @@ def statuses(d):
     return found
 
 
-def wait_matched(p, d, regex, count, timeout=20):
+def wait_matched(p, d, regex, count, timeout=20, settle=SETTLE):
     """Until the logs hold count lines regex matches, and the frames
     after the last are drawn; at most timeout seconds. Whether they
     came."""
     deadline = time.monotonic() + timeout
     while p.poll() is None and time.monotonic() < deadline:
         if len(regex.findall(log_text(d))) >= count:
-            time.sleep(SETTLE)
+            time.sleep(settle)
             return True
         time.sleep(0.05)
     return False
+
+
+def send_burst_prefix(p, d, port, driver, commands):
+    # SHADER_TOGGLE is edge-triggered. A slow rebuild can queue two
+    # presses in one poll. Leave a release gap after each application.
+    for index, cmd in enumerate(commands, 1):
+        logged = cmd == 'SHADER_TOGGLE' and driver not in FAST_TOGGLE_DRIVERS
+        if logged:
+            count = len(SHADER_APPLIED_RE.findall(log_text(d))) + 1
+        send(cmd, port)
+        if logged:
+            if not wait_matched(p, d, SHADER_APPLIED_RE, count, settle=BURST_GAP):
+                return '%s burst command %d was not applied' % (cmd, index)
+        else:
+            time.sleep(BURST_GAP)
+    return None
 
 
 def wait_logged(p, d, line, timeout=20):
@@ -4713,10 +4729,12 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
                     dest = os.path.join(d, 'step-%s.png' % label)
                     step_shots.append((label, take_shot(port, d, dest, p), step_pts))
         for c in cmds:
-            for b in c[:-1] if isinstance(c, tuple) else ():
-                send(b, port)
-                time.sleep(BURST_GAP)
-            c = c[-1] if isinstance(c, tuple) else c
+            if isinstance(c, tuple):
+                error = send_burst_prefix(p, d, port, driver, c[:-1])
+                if error:
+                    unlogged.append(error)
+                    break
+                c = c[-1]
             applied = len(SHADER_APPLIED_RE.findall(log_text(d)))
             send(c, port)
             if not (c.startswith('SET_SHADER ')

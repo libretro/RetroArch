@@ -2026,6 +2026,11 @@ void retroarch_config_deinit(void);
 #ifdef HAVE_OVERLAY
 const char *config_overlay_path(void);
 const char *config_overlay_directory(void);
+unsigned config_overlay_area_method(bool abxy, unsigned *sensitivity);
+#ifdef HAVE_NETWORKGAMEPAD
+const char *config_remote_overlay_path(void);
+void config_set_remote_overlay_path(const char *path);
+#endif
 void config_set_overlay_path(const char *path);
 #endif
 

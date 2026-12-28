@@ -1463,6 +1463,26 @@ const char *config_overlay_directory(void)
    return config_st->paths.directory_overlay;
 }
 
+unsigned config_overlay_area_method(bool abxy, unsigned *sensitivity)
+{
+   *sensitivity = abxy ? config_st->uints.input_overlay_abxy_diagonal_sensitivity
+         : config_st->uints.input_overlay_dpad_diagonal_sensitivity;
+   return abxy ? config_st->uints.input_overlay_abxy_method
+         : config_st->uints.input_overlay_dpad_method;
+}
+
+#ifdef HAVE_NETWORKGAMEPAD
+const char *config_remote_overlay_path(void)
+{
+   return config_st->paths.remote_pad_overlay;
+}
+
+void config_set_remote_overlay_path(const char *path)
+{
+   configuration_set_string(config_st, config_st->paths.remote_pad_overlay, path);
+}
+#endif
+
 void config_set_overlay_path(const char *path)
 {
    configuration_set_string(config_st, config_st->paths.path_overlay, path);
