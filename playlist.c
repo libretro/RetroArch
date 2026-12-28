@@ -2311,7 +2311,9 @@ void playlist_write_runtime_file(playlist_t *playlist)
    bool wrote_ok       = false;
    char write_path[PATH_MAX_LENGTH];
 
-   if (!playlist || !(playlist->flags & CNT_PLAYLIST_FLG_MOD))
+   if (     !playlist
+         || !(playlist->flags & CNT_PLAYLIST_FLG_MOD)
+         || (playlist->flags & (CNT_PLAYLIST_FLG_HEADER_ONLY | CNT_PLAYLIST_FLG_UNREAD)))
       return;
 
    /* Write to a temporary and move it into place, the same way
@@ -3826,22 +3828,27 @@ static int playlist_parse_read(void *buf, int len, void *user)
    return got;
 }
 
-/* After a read that got nothing: on a share it may have broken off, and
- * what was read must not take the place of the rest */
-static void playlist_parse_check_end(playlist_parse_t *p)
+/* After a read that broke off or a rewind that failed: on a share what
+ * was read must not take the place of the rest */
+static void playlist_parse_mark_unread(playlist_parse_t *p)
 {
-   int64_t size;
    if (!path_is_share(p->playlist->config.path))
       return;
-   /* A share that did not tell the size at the open has it as 0 */
-   if (!(size = intfstream_get_size(p->file)))
-      size = path_get_size(p->playlist->config.path);
-   if (intfstream_tell(p->file) != size)
-   {
-      RARCH_WARN("[Playlist] \"%s\" was not read whole, and is left as it is.\n",
-            p->playlist->config.path);
-      p->playlist->flags |= CNT_PLAYLIST_FLG_UNREAD;
-   }
+   RARCH_WARN("[Playlist] \"%s\" was not read whole, and is left as it is.\n",
+         p->playlist->config.path);
+   p->playlist->flags |= CNT_PLAYLIST_FLG_UNREAD;
+}
+
+static bool playlist_parse_at_end(playlist_parse_t *p)
+{
+   /* Use the size already read from the handle, or the RZIP logical
+    * size. A short read from an unknown-size file leaves its error
+    * on the stream without another pathname stat. */
+   int64_t size = (p->playlist->flags & CNT_PLAYLIST_FLG_COMPRESSED)
+         ? intfstream_get_size(p->file) : p->playlist->file_size;
+   if (intfstream_error(p->file))
+      return false;
+   return size <= 0 || intfstream_tell(p->file) == size;
 }
 
 static void playlist_parse_close_io(playlist_parse_t *p)
@@ -3914,6 +3921,8 @@ static void playlist_parse_enter_autofix(playlist_parse_t *p)
    playlist_t *playlist = p->playlist;
 
    playlist_parse_close_io(p);
+   if (playlist->flags & CNT_PLAYLIST_FLG_UNREAD)
+      playlist->file_size = -1;
 
    if (!p->res)
    {
@@ -4052,8 +4061,8 @@ static int playlist_parse_step_json(playlist_parse_t *p,
 stopped:
    context = p->context;   /* the moved block below reads context.flags */
    /* Between two tokens a failed read passes for the end */
-   if (p->ended)
-      playlist_parse_check_end(p);
+   if (p->ended && !playlist_parse_at_end(p))
+      playlist_parse_mark_unread(p);
    if (stop != RJSON_DONE)
       {
          if (context.flags & JSON_CTX_FLG_OOM)
@@ -4100,6 +4109,7 @@ static int playlist_parse_step_old(playlist_parse_t *p,
    playlist_t *playlist              = p->playlist;
    intfstream_t *file                = p->file;
    char (*line_buf)[PATH_MAX_LENGTH] = p->line_buf;
+   bool share                        = path_is_share(playlist->config.path);
 
    for (;;)
    {
@@ -4120,7 +4130,24 @@ static int playlist_parse_step_old(playlist_parse_t *p,
          *line_buf[i] = '\0';
 
          if (!intfstream_gets(file, line_buf[i], sizeof(line_buf[i])))
+         {
+            if (share && !playlist_parse_at_end(p))
+               playlist_parse_mark_unread(p);
             break;
+         }
+         /* A short last field may be a read failure that would go
+          * unnoticed if accepting the entry reaches capacity. */
+         if (share && i == PLAYLIST_ENTRIES - 1)
+         {
+            size_t len = strlen(line_buf[i]);
+            if (len < sizeof(line_buf[i]) - 1
+                  && (!len || line_buf[i][len - 1] != '\n')
+                  && !playlist_parse_at_end(p))
+            {
+               playlist_parse_mark_unread(p);
+               break;
+            }
+         }
          /* Ensure line is NULL terminated, regardless of
           * Windows or Unix line endings */
          string_replace_all_chars(line_buf[i], '\r', '\0');
@@ -4131,9 +4158,7 @@ static int playlist_parse_step_old(playlist_parse_t *p,
 
       /* If a 'full set' of lines were read, then this
        * is a valid playlist entry */
-      if (lines_read < PLAYLIST_ENTRIES)
-         playlist_parse_check_end(p);
-      else
+      if (lines_read == PLAYLIST_ENTRIES)
       {
          struct playlist_entry* entry;
 
@@ -4397,7 +4422,8 @@ static int playlist_parse_step_autofix(playlist_parse_t *p,
     * as the format conversion in playlist_init_cached_install, and
     * playlist_cached_after_write() cannot refresh a playlist not
     * yet installed.  Left stale, the reuse check never matches. */
-   playlist->file_size = path_get_size(playlist->config.path);
+   playlist->file_size = (playlist->flags & CNT_PLAYLIST_FLG_UNREAD)
+         ? -1 : path_get_size(playlist->config.path);
 
    p->phase = PLAYLIST_PARSE_PHASE_DONE;
    return 1;
@@ -4521,7 +4547,8 @@ static playlist_parse_t *playlist_parse_begin_ex(
       if ((test_char = intfstream_getc(p->file)) == EOF)
       {
          /* Empty file: an empty playlist, successfully. */
-         playlist_parse_check_end(p);
+         if (!playlist_parse_at_end(p))
+            playlist_parse_mark_unread(p);
          playlist_parse_enter_autofix(p);
          return p;
       }
@@ -4534,6 +4561,8 @@ static playlist_parse_t *playlist_parse_begin_ex(
 
    /* Reset file to start */
    intfstream_rewind(p->file);
+   if (intfstream_error(p->file))
+      playlist_parse_mark_unread(p);
 
    if (!(playlist->flags & CNT_PLAYLIST_FLG_OLD_FMT))
    {
@@ -4755,7 +4784,8 @@ static void playlist_init_cached_install(playlist_t *playlist)
        * itself here: it defers to playlist_cached_after_write(),
        * which only knows how to update the playlist that is already
        * installed as the cache, and this one is installed below. */
-      playlist->file_size = path_get_size(playlist->config.path);
+      playlist->file_size = (playlist->flags & CNT_PLAYLIST_FLG_UNREAD)
+         ? -1 : path_get_size(playlist->config.path);
    }
 
    playlist_free_cached();
@@ -4817,7 +4847,7 @@ bool playlist_cached_adopt(playlist_t *playlist)
    /* Unsaved changes (a failed write) would make the cache
     * disagree with its file */
    if (     !playlist || !playlist_cached
-         || (playlist->flags & CNT_PLAYLIST_FLG_MOD)
+         || (playlist->flags & (CNT_PLAYLIST_FLG_MOD | CNT_PLAYLIST_FLG_UNREAD))
          || !playlist_config_matches(&playlist_cached->config,
                &playlist->config))
       return false;
