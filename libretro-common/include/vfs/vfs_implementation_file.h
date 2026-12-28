@@ -147,6 +147,9 @@ struct libretro_vfs_implementation_file
     * Kept after hot fields so ordinary file-I/O member offsets stay put. */
    uint8_t dvd_native_agids;
 #endif
+#ifdef HAVE_SMBCLIENT
+   uint8_t smb_writes;
+#endif
 };
 #endif
 

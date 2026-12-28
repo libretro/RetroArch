@@ -1227,8 +1227,7 @@ static bool smb_build_path_with(const struct smb_settings *smb_cfg,
       while (*p && *p != '/')
          p++;
 
-      strlcpy(dest, p, dest_size);
-      return true;
+      return strlcpy(dest, p, dest_size) < dest_size;
    }
 
    /* Build path from settings */
@@ -1242,8 +1241,12 @@ static bool smb_build_path_with(const struct smb_settings *smb_cfg,
       if (smb_cfg && smb_cfg->subdir && *smb_cfg->subdir)
       {
          _len = strlcpy(temp_path, smb_cfg->subdir, sz);
-         if (_len > 0 && _len < sz && temp_path[_len - 1] != '/')
+         if (_len >= sz)
+            return false;
+         if (_len > 0 && temp_path[_len - 1] != '/')
          {
+            if (_len + 1 >= sz)
+               return false;
             temp_path[_len++] = '/';
             temp_path[_len  ] = '\0';
          }
@@ -1254,14 +1257,12 @@ static bool smb_build_path_with(const struct smb_settings *smb_cfg,
       {
          if (relative_path[0] == '/')
             relative_path++;
-         if (_len < sz)
-            strlcpy(temp_path + _len, relative_path, sz - _len);
+         if (strlcpy(temp_path + _len, relative_path, sz - _len) >= sz - _len)
+            return false;
       }
    }
 
-   strlcpy(dest, temp_path, dest_size);
-
-   return true;
+   return strlcpy(dest, temp_path, dest_size) < dest_size;
 }
 
 /* The background prefetcher of a read-only stream: a connection and a
@@ -1485,6 +1486,13 @@ static bool smb_enum_shares(char ***out, unsigned *out_count)
    return ok;
 }
 
+#ifdef HAVE_RETROSMB
+/* The built-in client cuts a longer path, which then names another file */
+#define smb_path_fits(path) rsmb_path_fits(path)
+#else
+#define smb_path_fits(path) true
+#endif
+
 /* The path under the share, on the settings as they are now. */
 static bool smb_build_path(char *dest, size_t dest_size, const char *relative_path)
 {
@@ -1492,7 +1500,7 @@ static bool smb_build_path(char *dest, size_t dest_size, const char *relative_pa
    const struct smb_cfg_snap *snap = smb_cfg_enter(&h);
    bool ok = smb_build_path_with(snap ? &snap->s : NULL, dest, dest_size, relative_path);
    smb_cfg_leave(h);
-   return ok;
+   return ok && smb_path_fits(dest);
 }
 
 bool retro_vfs_file_open_smb(libretro_vfs_implementation_file *stream,
@@ -1512,6 +1520,8 @@ bool retro_vfs_file_open_smb(libretro_vfs_implementation_file *stream,
    stream->smb_fh = (intptr_t)0;
    stream->smb_ctx = (intptr_t)0;
    stream->smb_prefetch = (intptr_t)0;
+   stream->smb_reopen = (intptr_t)0;
+   stream->smb_writes = 0;
 
    smb_effective_share(path, share, sizeof(share));
    if (!*share)
@@ -1562,9 +1572,10 @@ bool retro_vfs_file_open_smb(libretro_vfs_implementation_file *stream,
          return false;
       }
    }
-   stream->smb_fh   = (intptr_t)(uintptr_t)fh;
-   stream->smb_ctx  = (intptr_t)(uintptr_t)smb_context;
-   stream->smb_slot = (intptr_t)(uintptr_t)slot;
+   stream->smb_fh     = (intptr_t)(uintptr_t)fh;
+   stream->smb_ctx    = (intptr_t)(uintptr_t)smb_context;
+   stream->smb_slot   = (intptr_t)(uintptr_t)slot;
+   stream->smb_writes = (uint8_t)((flags & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC)) != 0);
    {
       struct smb_reopen *ro = (struct smb_reopen*)malloc(sizeof(*ro));
       if (ro)
@@ -1839,12 +1850,10 @@ int retro_vfs_file_close_smb(libretro_vfs_implementation_file *stream)
    bool writes;
    struct smb2_context *ctx;
    struct smb_slot *slot;
-   struct smb_reopen *ro;
    intptr_t fh;
    if (!stream || !stream->smb_ctx)
       return -1;
-   ro     = (struct smb_reopen*)(void*)(uintptr_t)stream->smb_reopen;
-   writes = !ro || (ro->flags & (O_WRONLY | O_RDWR));
+   writes = stream->smb_writes != 0;
    ctx  = (struct smb2_context *)(void *)(uintptr_t)stream->smb_ctx;
    slot = (struct smb_slot *)(void *)(uintptr_t)stream->smb_slot;
    fh   = stream->smb_fh;
@@ -1853,9 +1862,10 @@ int retro_vfs_file_close_smb(libretro_vfs_implementation_file *stream)
     * went with the session */
    if (fh && smb_ctx_active(ctx))
       ret = smb2_close(ctx, (struct smb2fh *)fh);
-   stream->smb_fh   = (intptr_t)-1;
-   stream->smb_ctx  = (intptr_t)0;
-   stream->smb_slot = (intptr_t)0;
+   stream->smb_fh     = (intptr_t)-1;
+   stream->smb_ctx    = (intptr_t)0;
+   stream->smb_slot   = (intptr_t)0;
+   stream->smb_writes = 0;
    free((void*)(uintptr_t)stream->smb_reopen);
    stream->smb_reopen = (intptr_t)0;
    /* the server may be gone after a failed mend: no goodbye */
@@ -2226,7 +2236,8 @@ static int smb_change(const char *path, const char *from, const char *to)
    int rc;
 
    smb_effective_share(path, share, sizeof(share));
-   if (!*share || !(ctx = smb_take(share, &slot)))
+   if (     !*share || !smb_path_fits(from) || (to && !smb_path_fits(to))
+         || !(ctx = smb_take(share, &slot)))
       return -1;
    rc = to ? smb_replace(ctx, from, to, &aside) : smb2_unlink(ctx, from);
    /* No second try with a server that did not answer the first in time,

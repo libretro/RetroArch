@@ -289,23 +289,97 @@ static void rsmb_err(struct rsmb_ctx *c, const char *msg)
 /* The octets of a path's name in a request */
 #define RSMB_NAME_MAX 2048
 
+static bool rsmb_utf8_step(const unsigned char **sp, uint32_t *out)
+{
+   const unsigned char *s = *sp;
+   unsigned char b0       = s[0];
+   uint32_t cp;
+
+   if (!b0)
+      return false;
+   if (b0 < 0x80)
+   {
+      *out = b0;
+      *sp  = s + 1;
+      return true;
+   }
+   if (b0 >= 0xc2 && b0 <= 0xdf)
+   {
+      if ((s[1] & 0xc0) != 0x80)
+         return false;
+      *out = ((uint32_t)(b0 & 0x1f) << 6) | (uint32_t)(s[1] & 0x3f);
+      *sp  = s + 2;
+      return true;
+   }
+   if (b0 >= 0xe0 && b0 <= 0xef)
+   {
+      if ((s[1] & 0xc0) != 0x80 || (s[2] & 0xc0) != 0x80)
+         return false;
+      cp = ((uint32_t)(b0 & 0x0f) << 12)
+         | ((uint32_t)(s[1] & 0x3f) << 6)
+         |  (uint32_t)(s[2] & 0x3f);
+      if (cp < 0x800 || (cp >= 0xd800 && cp <= 0xdfff))
+         return false;
+      *out = cp;
+      *sp  = s + 3;
+      return true;
+   }
+   if (b0 >= 0xf0 && b0 <= 0xf4)
+   {
+      if (     (s[1] & 0xc0) != 0x80
+            || (s[2] & 0xc0) != 0x80
+            || (s[3] & 0xc0) != 0x80)
+         return false;
+      cp = ((uint32_t)(b0 & 0x07) << 18)
+         | ((uint32_t)(s[1] & 0x3f) << 12)
+         | ((uint32_t)(s[2] & 0x3f) << 6)
+         |  (uint32_t)(s[3] & 0x3f);
+      if (cp < 0x10000 || cp > 0x10ffff)
+         return false;
+      *out = cp;
+      *sp  = s + 4;
+      return true;
+   }
+   return false;
+}
+
+static int rsmb_path_octets(const char *path, size_t *out)
+{
+   const unsigned char *s = (const unsigned char*)path;
+   size_t n = 0;
+
+   if (!s)
+      return -1;
+   while (*s == '/' || *s == '\\')
+      s++;
+   while (*s)
+   {
+      uint32_t cp;
+      if (!rsmb_utf8_step(&s, &cp))
+         return -1;
+      n += cp >= 0x10000 ? 4 : 2;
+      if (n > RSMB_NAME_MAX)
+         return 0;
+   }
+   *out = n;
+   return 1;
+}
+
+bool rsmb_path_fits(const char *path)
+{
+   size_t n;
+   return rsmb_path_octets(path, &n) > 0;
+}
+
 /* Whether rsmb_utf16() has room for all of @path: cut, it would name
  * another file */
 static bool rsmb_name_fits(struct rsmb_ctx *c, const char *path)
 {
-   size_t n = 0;
-   while (*path == '/' || *path == '\\')
-      path++;
-   while (*path)
-   {
-      uint32_t cp = utf8_walk(&path);
-      if (!cp)
-         break;
-      n += cp >= 0x10000 ? 4 : 2;
-   }
-   if (n <= RSMB_NAME_MAX)
+   size_t n;
+   int ok = rsmb_path_octets(path, &n);
+   if (ok > 0)
       return true;
-   rsmb_err(c, "name too long");
+   rsmb_err(c, ok < 0 ? "bad utf-8" : "name too long");
    c->status = 0;
    return false;
 }
@@ -314,11 +388,12 @@ static bool rsmb_name_fits(struct rsmb_ctx *c, const char *path)
  * separators become backslashes when @path is set. */
 static size_t rsmb_utf16(const char *s, uint8_t *out, size_t cap, int path)
 {
+   const unsigned char *p = (const unsigned char*)s;
    size_t n = 0;
-   while (s && *s)
+   while (p && *p)
    {
-      uint32_t cp = utf8_walk(&s);
-      if (!cp)
+      uint32_t cp;
+      if (!rsmb_utf8_step(&p, &cp))
          break;
       if (path && cp == '/')
          cp = '\\';
