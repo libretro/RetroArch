@@ -1373,6 +1373,22 @@ static void lane_driver_pacing(void)
    run_frames(5);
    CHECK(video_st->driver_pacing_reason == VIDEO_DRIVER_PACING_REASON_SUSPENDED,
          "menu: reason %u", video_st->driver_pacing_reason);
+   /* The panel lends each formatter only the remaining space. */
+   {
+      char buf[64], full[64];
+      size_t cap;
+      size_t n = runloop_driver_pacing_string(full, sizeof(full));
+      CHECK(n == strlen(full) && n > 2, "suspended pacing description");
+      for (cap = 0; cap <= n + 1; cap++)
+      {
+         size_t used;
+         memset(buf, '!', sizeof(buf));
+         used = runloop_driver_pacing_string(buf, cap);
+         CHECK(used == (cap ? cap - 1 : 0) && buf[cap] == '!'
+               && (!cap || (!buf[used] && !memcmp(buf, full, used))),
+               "driver pacing at capacity %u", (unsigned)cap);
+      }
+   }
    CHECK(dplane_sets == 1 && dplane_last_mode == VIDEO_DRIVER_PACING_OFF,
          "menu: the mode taken off once (%u sets, last %u)",
          dplane_sets, dplane_last_mode);

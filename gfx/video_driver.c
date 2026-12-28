@@ -14110,16 +14110,18 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
 
       /* Which sources held the loop on the last frame, with the
        * measured rate; the same string System Information shows. */
+      if (__len < VIDEO_STAT_TEXT_SIZE - 1)
       {
-         char pbuf[64];
-         runloop_pace_string(pbuf, sizeof(pbuf));
-         __len = video_driver_stat_appendf(video_st->stat_text, __len,
-               " Pacing: %s\n", pbuf);
-         if (settings->uints.video_driver_pacing)
+         char *text = video_st->stat_text;
+         strlcpy_append(text, VIDEO_STAT_TEXT_SIZE, &__len, " Pacing: ");
+         __len += runloop_pace_string(text + __len, VIDEO_STAT_TEXT_SIZE - __len);
+         strlcpy_append(text, VIDEO_STAT_TEXT_SIZE, &__len, "\n");
+         if (settings->uints.video_driver_pacing && __len < VIDEO_STAT_TEXT_SIZE - 1)
          {
-            runloop_driver_pacing_string(pbuf, sizeof(pbuf));
-            __len = video_driver_stat_appendf(video_st->stat_text, __len,
-                  " Driver Pacing: %s\n", pbuf);
+            strlcpy_append(text, VIDEO_STAT_TEXT_SIZE, &__len, " Driver Pacing: ");
+            __len += runloop_driver_pacing_string(text + __len,
+                  VIDEO_STAT_TEXT_SIZE - __len);
+            strlcpy_append(text, VIDEO_STAT_TEXT_SIZE, &__len, "\n");
          }
       }
 

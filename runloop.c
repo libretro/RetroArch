@@ -7179,28 +7179,27 @@ size_t runloop_pace_string(char *s, size_t len)
    runloop_state_t *runloop_st = &runloop_state;
    unsigned pace               = runloop_st->pace;
    size_t   _len               = 0;
-   s[0] = '\0';
    if (pace & RUNLOOP_PACE_VSYNC)
-      _len += strlcpy(s + _len, "VSync", len - _len);
+      strlcpy_append(s, len, &_len, "VSync");
    if (pace & RUNLOOP_PACE_AUDIO)
-      _len += strlcpy(s + _len, _len ? "+Audio" : "Audio", len - _len);
+      strlcpy_append(s, len, &_len, _len ? "+Audio" : "Audio");
 #ifdef HAVE_MENU
    if (pace & RUNLOOP_PACE_SCANLINE && menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE)
-      _len += strlcpy(s + _len, _len ? "+Scanline" : "Scanline", len - _len);
+      strlcpy_append(s, len, &_len, _len ? "+Scanline" : "Scanline");
    else
 #endif
    if (pace & RUNLOOP_PACE_SCANLINE)
-      _len += strlcpy(s + _len, _len ? "+SL" : "SL", len - _len);
+      strlcpy_append(s, len, &_len, _len ? "+SL" : "SL");
    if (pace & RUNLOOP_PACE_DISPLAY)
-      _len += strlcpy(s + _len, _len ? "+Display" : "Display", len - _len);
+      strlcpy_append(s, len, &_len, _len ? "+Display" : "Display");
    if (pace & RUNLOOP_PACE_TIMER)
-      _len += strlcpy(s + _len, _len ? "+Timer" : "Timer", len - _len);
+      strlcpy_append(s, len, &_len, _len ? "+Timer" : "Timer");
    if (pace & RUNLOOP_PACE_DRIVER)
-      _len += strlcpy(s + _len, _len ? "+Driver" : "Driver", len - _len);
+      strlcpy_append(s, len, &_len, _len ? "+Driver" : "Driver");
    if (pace & RUNLOOP_PACE_NOWINDOW)
-      _len += strlcpy(s + _len, _len ? "+NoWindow" : "NoWindow", len - _len);
+      strlcpy_append(s, len, &_len, _len ? "+NoWindow" : "NoWindow");
    if (!_len)
-      _len  = strlcpy(s, "None", len);
+      strlcpy_append(s, len, &_len, "None");
    return _len;
 }
 
@@ -7223,17 +7222,17 @@ size_t runloop_driver_pacing_string(char *s, size_t len)
    video_driver_state_t *video_st = video_state_get_ptr();
    unsigned want   = config_get_ptr()->uints.video_driver_pacing;
    unsigned reason = video_st->driver_pacing_reason;
-   size_t _len;
+   size_t _len = 0;
    if (want >= VIDEO_DRIVER_PACING_LAST)
       want = VIDEO_DRIVER_PACING_OFF;
    if (reason >= VIDEO_DRIVER_PACING_REASON_LAST)
       reason = VIDEO_DRIVER_PACING_REASON_NONE;
-   _len = strlcpy(s, modes[want], len);
+   strlcpy_append(s, len, &_len, modes[want]);
    if (want && reason != VIDEO_DRIVER_PACING_REASON_NONE && reasons[reason])
    {
-      _len += strlcpy(s + _len, " (off: ", len - _len);
-      _len += strlcpy(s + _len, reasons[reason], len - _len);
-      _len += strlcpy(s + _len, ")", len - _len);
+      strlcpy_append(s, len, &_len, " (off: ");
+      strlcpy_append(s, len, &_len, reasons[reason]);
+      strlcpy_append(s, len, &_len, ")");
    }
    return _len;
 }
