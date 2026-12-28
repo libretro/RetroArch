@@ -1875,20 +1875,27 @@ void gfx_thumbnail_match_index_free(gfx_thumbnail_match_index_t *idx)
    free(idx);
 }
 
+/* Both searches return count for a miss, even within the sorted range. */
 static size_t gtm_first_title(const gfx_thumbnail_match_index_t *idx,
       const char *t, size_t n)
 {
    size_t lo = 0;
    size_t hi = idx->count;
+   size_t found = hi;
    while (lo < hi)
    {
       size_t mid = lo + (hi - lo) / 2;
-      if (gtm_cmp_span(idx->recs[mid].key, idx->recs[mid].tlen, t, n) < 0)
+      int cmp = gtm_cmp_span(idx->recs[mid].key, idx->recs[mid].tlen, t, n);
+      if (cmp < 0)
          lo = mid + 1;
       else
+      {
+         if (!cmp)
+            found = mid;
          hi = mid;
+      }
    }
-   return lo;
+   return found;
 }
 
 static size_t gtm_first_loose(const gfx_thumbnail_match_index_t *idx,
@@ -1896,16 +1903,22 @@ static size_t gtm_first_loose(const gfx_thumbnail_match_index_t *idx,
 {
    size_t lo = 0;
    size_t hi = idx->count;
+   size_t found = hi;
    while (lo < hi)
    {
       size_t mid = lo + (hi - lo) / 2;
       const struct gtm_rec *r = idx->by_loose ? idx->by_loose[mid] : &idx->recs[mid];
-      if (gtm_cmp_span(GTM_LOOSE(r), r->ltlen, t, n) < 0)
+      int cmp = gtm_cmp_span(GTM_LOOSE(r), r->ltlen, t, n);
+      if (cmp < 0)
          lo = mid + 1;
       else
+      {
+         if (!cmp)
+            found = mid;
          hi = mid;
+      }
    }
-   return lo;
+   return found;
 }
 
 /* T0 (the scrubbed query is a stem) and T2 (same T2 key, non-empty title). */
@@ -2535,6 +2548,8 @@ void gfx_thumbnail_match_query_find_types(
             out[type] = hit->name;
             pending &= ~bit;
          }
+         if (pos.title == idx->count && pos.loose == idx->count)
+            break;
       }
    }
 }
