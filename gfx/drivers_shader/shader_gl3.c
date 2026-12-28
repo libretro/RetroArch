@@ -4499,6 +4499,10 @@ static bool gl3_chain_compile_full_pass(struct gl3_filter_chain *chain, unsigned
    if (pass_idx >= shader->passes)
       return gl3_chain_init_single_pass(chain, pass_idx);
 
+   /* the passes list their own from here, in the order the parse did */
+   if (!pass_idx && !chain->common.preset_lent)
+      shader->num_parameters = 0;
+
    pass      = &shader->pass[pass_idx];
    next_pass =
       pass_idx + 1 < shader->passes
@@ -5624,9 +5628,6 @@ static gl3_filter_chain_t *gl3_chain_create_deferred(
          gl3_chain_free(chain);
          return NULL;
       }
-
-   if (!lent)
-      shader->num_parameters = 0;
 
    /* Set pass names from preset aliases only (no SPIRV needed).
     * Names from #pragma in shader source will be set during

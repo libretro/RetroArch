@@ -1742,6 +1742,9 @@ typedef struct shader_load_deferred
     * keeps, whose passes compile ahead. Read before the first step only,
     * which may write it. */
    const struct video_shader *preset;
+   /* The menu's own, set by it before it asks for a load: what the driver
+    * parsed is copied there as the load starts, and this is NULL again. */
+   struct video_shader   *fill;
    /* The files the load's passes include, read once for all of them, for
     * the driver's steps to compile with (glslang_include_cache_new); NULL
     * where nothing compiles ahead.  The tasks compiling ahead share it. */

@@ -16223,6 +16223,22 @@ bool menu_shader_manager_init(void)
    else
       path_shader                 = video_shader_get_current_shader_preset();
 
+   /* Asked again while the driver is still building this preset: what was
+    * read of it stands, and the load's end copies the driver's own */
+   if (     !shader_info.data
+         && video_st->menu_driver_shader
+         && video_st->shader_deferred.state == SHADER_LOAD_COMPILING
+         && path_shader && *path_shader
+         && !(video_st->menu_driver_shader->flags & SHDR_FLAG_MODIFIED)
+         && string_is_equal(path_shader,
+            video_st->menu_driver_shader->loaded_preset_path)
+         && string_is_equal(path_shader,
+            video_st->shader_deferred.preset_path))
+   {
+      command_event(CMD_EVENT_SHADER_PRESET_LOADED, NULL);
+      return true;
+   }
+
    menu_shader_manager_free();
 
    if (!(menu_shader = (struct video_shader*)calloc(1, sizeof(*menu_shader))))
@@ -16247,7 +16263,10 @@ bool menu_shader_manager_init(void)
 
    if (is_preset)
    {
-      if (!video_shader_load_preset_into_shader(path_shader, menu_shader))
+      /* the driver's own, parsed and in use, rather than the files again */
+      if (shader_info.data)
+         video_shader_copy_for_menu(menu_shader, shader_info.data);
+      else if (!video_shader_load_preset_into_shader(path_shader, menu_shader))
       {
          ret = false;
          goto end;
@@ -16315,10 +16334,21 @@ bool menu_shader_manager_set_preset(struct video_shader *menu_shader,
       enum rarch_shader_type type, const char *preset_path, bool apply)
 {
    bool ret                      = false;
+   bool filled                   = false;
    settings_t *settings          = config_get_ptr();
+   shader_load_deferred_t *d     = &video_state_get_ptr()->shader_deferred;
 
-   if (apply && !video_shader_apply_shader(settings, type, preset_path, true))
-      goto clear;
+   if (apply)
+   {
+      bool applied;
+      d->fill = menu_shader;
+      applied = video_shader_apply_shader(settings, type, preset_path, true);
+      /* taken: a load has begun, and its driver had the preset parsed */
+      filled  = menu_shader && !d->fill;
+      d->fill = NULL;
+      if (!applied)
+         goto clear;
+   }
 
    if (!preset_path || !*preset_path)
    {
@@ -16344,7 +16374,8 @@ bool menu_shader_manager_set_preset(struct video_shader *menu_shader,
     * No point in updating when the Preset was
     * created from the menu itself. */
    if (     !menu_shader
-         || !(video_shader_load_preset_into_shader(preset_path, menu_shader)))
+         || (  !filled
+            && !video_shader_load_preset_into_shader(preset_path, menu_shader)))
       goto end;
 
    ret = true;

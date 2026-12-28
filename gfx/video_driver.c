@@ -2445,6 +2445,11 @@ void video_driver_shader_deferred_cancel(const char *why)
 
 void video_driver_shader_deferred_start(shader_load_deferred_t *d)
 {
+   if (d->fill && d->preset)
+   {
+      video_shader_copy_for_menu(d->fill, d->preset);
+      d->fill = NULL;
+   }
 #ifdef SHADER_LOAD_STEPPER
    /* the compile tasks first: the stepper reads what they publish */
    shader_precompile_attach(d, d->type == RARCH_SHADER_SLANG && d->preset

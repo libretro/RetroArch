@@ -3143,6 +3143,10 @@ static bool slang_chain_compile_full_pass(struct vulkan_filter_chain *chain,
    if (pass_idx >= shader->passes)
       return slang_chain_init_single_pass(chain, pass_idx);
 
+   /* the passes list their own from here, in the order the parse did */
+   if (!pass_idx && !chain->common.preset_lent)
+      shader->num_parameters = 0;
+
    pass      = &shader->pass[pass_idx];
    next_pass = pass_idx + 1 < shader->passes
       ? &shader->pass[pass_idx + 1] : NULL;
@@ -6384,8 +6388,6 @@ static vulkan_filter_chain_t *slang_chain_create_deferred(
    chain->last_pass = last_pass;
 
    /* Refilled by the passes' reflection; a lent list is matched */
-   if (!lent)
-      shader->num_parameters = 0;
 
    /* Set pass names from preset aliases only */
    for (i = 0; i < shader->passes; i++)
