@@ -171,4 +171,4 @@ async function run_rejected() {
    await run_rejected();
    if (failures) { console.log(failures + " failure(s)"); process.exit(1); }
    console.log("rwebaudio (javascript): the destination widened as far as it goes, one plane per channel; a wait for room ends on the context's clock; a rejected resume or close is handled");
-})();
+})().catch((e) => { console.log(e); process.exit(1); });
