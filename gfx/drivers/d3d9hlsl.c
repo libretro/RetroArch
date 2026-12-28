@@ -3444,8 +3444,73 @@ static DWORD *d3d9_hlsl_dup_bytecode(const d3d_pass_code_t *code,
    return buf;
 }
 
-/* Read a file into a malloc'd null-terminated string. Caller frees. */
-static char *d3d9_hlsl_read_file(const char *path, size_t *out_len)
+/* Takes the comments out of @s, in place: what rewrites the source goes
+ * over it many times, and a brace in a comment is not one of the code's.
+ * Lines keep their numbers, except where a comment spans several within
+ * one directive, which has to stay one line. */
+static void d3d9_hlsl_strip_comments(char *s)
+{
+   const char *p  = s;
+   bool directive = false; /* on a line that began with # */
+   bool blank     = true;  /* nothing yet on this line */
+
+   while (*p)
+   {
+      if (*p == '/' && p[1] == '/')
+      {
+         /* to the end of the line; one that ends in \\ goes on */
+         while (*p && *p != '\n')
+         {
+            if (*p == '\\' && (p[1] == '\n' || (p[1] == '\r' && p[2] == '\n')))
+               p += (p[1] == '\r') ? 2 : 1;
+            p++;
+         }
+      }
+      else if (*p == '/' && p[1] == '*')
+      {
+         *s++ = ' ';
+         for (p += 2; *p && !(*p == '*' && p[1] == '/'); p++)
+            if (*p == '\n' && !directive)
+               *s++ = '\n';
+         if (*p)
+            p += 2;
+      }
+      else if (*p == '"')
+      {
+         /* a string, whatever is in it */
+         do
+         {
+            *s++ = *p++;
+         } while (*p && *p != '"' && *p != '\n');
+         if (*p == '"')
+            *s++ = *p++;
+         blank = false;
+      }
+      else
+      {
+         if (*p == '\n')
+         {
+            /* there is something before it on a line that is not blank */
+            if (!blank && p[(p[-1] == '\r') ? -2 : -1] != '\\')
+            {
+               directive = false;
+               blank     = true;
+            }
+         }
+         else if (blank && *p != ' ' && *p != '\t' && *p != '\r')
+         {
+            directive = (*p == '#');
+            blank     = false;
+         }
+         *s++ = *p++;
+      }
+   }
+   *s = '\0';
+}
+
+/* Read a source file into a malloc'd null-terminated string, without its
+ * comments. Caller frees. */
+static char *d3d9_hlsl_read_file(const char *path)
 {
    int64_t len;
    char *buf = NULL;
@@ -3468,12 +3533,16 @@ static char *d3d9_hlsl_read_file(const char *path, size_t *out_len)
       return NULL;
    }
 
-   filestream_read(fp, buf, (size_t)len);
-   buf[len] = '\0';
+   len = filestream_read(fp, buf, (size_t)len);
    filestream_close(fp);
+   if (len <= 0)
+   {
+      free(buf);
+      return NULL;
+   }
 
-   if (out_len)
-      *out_len = (size_t)len;
+   buf[len] = '\0';
+   d3d9_hlsl_strip_comments(buf);
    return buf;
 }
 
@@ -3923,7 +3992,7 @@ static char *d3d9_hlsl_preprocess_includes(preproc_defines_t *defines,
                   memcpy(inc_path + dir_len, name_start, name_len_n);
                   inc_path[dir_len + name_len_n] = '\0';
 
-                  inc_src = d3d9_hlsl_read_file(inc_path, NULL);
+                  inc_src = d3d9_hlsl_read_file(inc_path);
                   if (!inc_src)
                      RARCH_WARN("[D3D9 HLSL] Could not open include: %s\n", inc_path);
                   if (inc_src)
@@ -4386,17 +4455,22 @@ static char *d3d9_hlsl_decompose_struct_samplers(const char *source)
       unsigned si;
       while (*s)
       {
+         const char *word = s;
+         while (d3d9_hlsl_is_ident_char(*s))
+            s++;
+         if (s == word)
+         {
+            s++;
+            continue;
+         }
          for (si = 0; si < sampler_struct_count; si++)
          {
-            size_t slen = sampler_struct_lens[si];
-            if (strncmp(s, sampler_structs[si], slen) == 0
-                  && !d3d9_hlsl_is_ident_char(s[slen])
-                  && (s == source || !d3d9_hlsl_is_ident_char(s[-1])
-                     || (s >= source + 8
-                        && strncmp(s - 8, "uniform ", 8) == 0)))
+            if (     (size_t)(s - word) == sampler_struct_lens[si]
+                  && !memcmp(word, sampler_structs[si],
+                     sampler_struct_lens[si]))
             {
                /* Find instance name after struct type */
-               const char *vn = s + slen;
+               const char *vn = s;
                const char *vn_end;
                while (*vn == ' ' || *vn == '\t') vn++;
                vn_end = vn;
@@ -4410,7 +4484,6 @@ static char *d3d9_hlsl_decompose_struct_samplers(const char *source)
                }
             }
          }
-         s++;
       }
    }
 
@@ -4475,45 +4548,49 @@ static char *d3d9_hlsl_decompose_struct_samplers(const char *source)
          }
       }
 
-      /* After 'uniform <structname> VARNAME;', add 'sampler2D VARNAME__texture;' */
+      /* After 'uniform <structname> VARNAME;', add
+       * 'sampler2D VARNAME__texture;' */
+      if (d3d9_hlsl_is_ident_char(*p))
       {
          unsigned ii;
+         const char *end = p + 1;
+         size_t ilen, chunk;
+         while (d3d9_hlsl_is_ident_char(*end))
+            end++;
+         ilen  = (size_t)(end - p);
+         chunk = ilen;
          for (ii = 0; ii < instance_count; ii++)
          {
-            size_t ilen = instance_name_lens[ii];
-            if (strncmp(p, instance_names[ii], ilen) == 0
-                  && !d3d9_hlsl_is_ident_char(p[ilen])
-                  && (p == source || !d3d9_hlsl_is_ident_char(p[-1])))
+            if (     instance_name_lens[ii] == ilen
+                  && !memcmp(p, instance_names[ii], ilen))
             {
-               /* Check if followed by ';' (this is the declaration) */
-               const char *after = p + ilen;
-               while (*after == ' ' || *after == '\t') after++;
+               const char *after = end;
+               while (*after == ' ' || *after == '\t')
+                  after++;
+               /* the declaration, with its ';' */
                if (*after == ';')
-               {
-                  /* Copy 'VARNAME;' then add sampler declaration */
-                  size_t chunk = (size_t)(after + 1 - p);
-                  while (opos + chunk + ilen + 40 >= cap)
-                  {
-                     char *tmp;
-                     cap *= 2;
-                     if (!(tmp = (char*)realloc(out, cap)))
-                     { free(out); return NULL; }
-                     out = tmp;
-                  }
-                  memcpy(out + opos, p, chunk);
-                  opos += chunk;
-
-                  /* Add newline + sampler declaration */
-                  opos += snprintf(out + opos, cap - opos,
-                        "\nsampler2D %.*s__texture;",
-                        (int)ilen, instance_names[ii]);
-
-                  p = after + 1;
-                  modified = true;
-                  continue;
-               }
+                  chunk = (size_t)(after + 1 - p);
+               break;
             }
          }
+         while (opos + chunk + ilen + 40 >= cap)
+         {
+            char *tmp;
+            cap *= 2;
+            if (!(tmp = (char*)realloc(out, cap)))
+            { free(out); return NULL; }
+            out = tmp;
+         }
+         memcpy(out + opos, p, chunk);
+         opos += chunk;
+         if (chunk > ilen)
+         {
+            opos += snprintf(out + opos, cap - opos,
+                  "\nsampler2D %.*s__texture;", (int)ilen, p);
+            modified = true;
+         }
+         p += chunk;
+         continue;
       }
 
       /* Replace ._texture with __texture globally.
@@ -4645,6 +4722,15 @@ static enum d3d9_hlsl_macro_param d3d9_hlsl_next_macro_param(
       return is_uniform ? D3D9_HLSL_PARAM_UNIFORM : D3D9_HLSL_PARAM_STATIC;
    }
    return D3D9_HLSL_PARAM_END;
+}
+
+/* Whether what comes after the @pos bytes of @out is a parameter */
+static bool d3d9_hlsl_at_parameter(const char *out, size_t pos)
+{
+   while (pos > 0 && (out[pos - 1] == ' '  || out[pos - 1] == '\t'
+                   || out[pos - 1] == '\r' || out[pos - 1] == '\n'))
+      pos--;
+   return pos > 0 && (out[pos - 1] == '(' || out[pos - 1] == ',');
 }
 
 #ifdef _MSC_VER
@@ -4798,20 +4884,21 @@ static char *d3d9_hlsl_fixup_cg_source(const char *source)
                         const char *de = p + ll;
                         while (dp < de)
                         {
-                           if (strncmp(dp, "texture", 7) == 0
-                                 && (dp == p || !d3d9_hlsl_is_ident_char(dp[-1]))
-                                 && !d3d9_hlsl_is_ident_char(dp[7]))
-                           {
-                              if (!d3d9_hlsl_buf_append(&out, &pos, &cap, "_texture", 8))
-                                 goto fail;
-                              dp += 7;
-                           }
+                           const char *run = dp;
+                           bool word       = d3d9_hlsl_is_ident_char(*dp);
+                           bool ok;
+                           while (run < de
+                                 && d3d9_hlsl_is_ident_char(*run) == word)
+                              run++;
+                           if (run - dp == 7 && !memcmp(dp, "texture", 7))
+                              ok = d3d9_hlsl_buf_append(&out, &pos, &cap,
+                                    "_texture", 8);
                            else
-                           {
-                              if (!d3d9_hlsl_buf_append(&out, &pos, &cap, dp, 1))
-                                 goto fail;
-                              dp++;
-                           }
+                              ok = d3d9_hlsl_buf_append(&out, &pos, &cap,
+                                    dp, (size_t)(run - dp));
+                           if (!ok)
+                              goto fail;
+                           dp = run;
                         }
                      }
                      p = eol;
@@ -4820,6 +4907,24 @@ static char *d3d9_hlsl_fixup_cg_source(const char *source)
                }
             }
          }
+      }
+
+      /* Every fix below starts at a word, a brace or a parenthesis: what
+       * lies between them is copied, a line at a time */
+      if (     !d3d9_hlsl_is_ident_char(*p)
+            && *p != '{' && *p != '}' && *p != '(' && *p != ')')
+      {
+         const char *run = p;
+         do
+         {
+            if (*run++ == '\n')
+               break;
+         } while (*run && !d3d9_hlsl_is_ident_char(*run)
+               && *run != '{' && *run != '}' && *run != '(' && *run != ')');
+         if (!d3d9_hlsl_buf_append(&out, &pos, &cap, p, (size_t)(run - p)))
+            goto fail;
+         p = run;
+         continue;
       }
 
       /* --- Track struct declarations for constructor replacement --- */
@@ -4925,11 +5030,13 @@ static char *d3d9_hlsl_fixup_cg_source(const char *source)
       /* --- Fix 1a: 'const' -> 'static const' at global scope ---
        * D3DCompile with backwards compat treats global 'const' as a CTAB
        * uniform instead of embedding the literal value. 'static const'
-       * forces the value to be embedded in the bytecode. */
+       * forces the value to be embedded in the bytecode. A function's
+       * parameter can't be static. */
       if (brace_depth == 0 && paren_depth == 0
             && strncmp(p, "const", 5) == 0
             && (p == source || !d3d9_hlsl_is_ident_char(p[-1]))
-            && !d3d9_hlsl_is_ident_char(p[5]))
+            && !d3d9_hlsl_is_ident_char(p[5])
+            && !d3d9_hlsl_at_parameter(out, pos))
       {
          /* Check it's not already 'static const' */
          bool already_static = false;
@@ -4964,7 +5071,8 @@ static char *d3d9_hlsl_fixup_cg_source(const char *source)
        * Only at global scope, not preceded by 'uniform' or 'static'. */
       if (brace_depth == 0 && paren_depth == 0
             && (strncmp(p, "float", 5) == 0 || strncmp(p, "int", 3) == 0)
-            && (p == source || !d3d9_hlsl_is_ident_char(p[-1])))
+            && (p == source || !d3d9_hlsl_is_ident_char(p[-1]))
+            && !d3d9_hlsl_at_parameter(out, pos))
       {
          /* Determine the type keyword length */
          size_t tlen = 0;
@@ -5403,16 +5511,7 @@ struct_ctor_done:
       if (paren_depth > 0 && brace_depth == 0)
       {
          /* Check if we're at the start of a parameter (after '(' or ',') */
-         bool at_param_start = false;
-         {
-            /* Scan backwards in output for the last non-whitespace char */
-            size_t si = pos;
-            while (si > 0 && (out[si-1] == ' ' || out[si-1] == '\t'
-                        || out[si-1] == '\r' || out[si-1] == '\n'))
-               si--;
-            if (si > 0 && (out[si-1] == '(' || out[si-1] == ','))
-               at_param_start = true;
-         }
+         bool at_param_start = d3d9_hlsl_at_parameter(out, pos);
 
          if (at_param_start && d3d9_hlsl_is_ident_char(*p))
          {
@@ -5579,10 +5678,15 @@ skip_extraction:
          }
       }
 
-      /* Regular char */
-      if (!d3d9_hlsl_buf_append(&out, &pos, &cap, p, 1))
-         goto fail;
-      p++;
+      /* A word that no fix is for */
+      {
+         const char *run = p + 1;
+         while (d3d9_hlsl_is_ident_char(*run))
+            run++;
+         if (!d3d9_hlsl_buf_append(&out, &pos, &cap, p, (size_t)(run - p)))
+            goto fail;
+         p = run;
+      }
    }
 
    out[pos] = '\0';
@@ -5872,10 +5976,6 @@ static char *d3d9_hlsl_convert_macro_loops(const char *source)
    char macro_param[64];
    const char *macro_body_start = NULL;
    size_t macro_body_len = 0;
-#ifdef DEBUG
-   size_t macro_name_len          = 0;
-   size_t macro_param_len         = 0;
-#endif
    const char *macro_define_start = NULL;
    const char *macro_define_end   = NULL;
    const char *p = source;
@@ -5954,10 +6054,12 @@ static char *d3d9_hlsl_convert_macro_loops(const char *source)
                         /* The macro's calls come after it */
                         const char *s         = body_end;
 
-                        while (*s)
+                        memcpy(macro_name, nm, (size_t)(nm_end - nm));
+                        macro_name[nm_end - nm] = '\0';
+
+                        while ((s = strstr(s, macro_name)))
                         {
-                           if (strncmp(s, nm, (size_t)(nm_end - nm)) == 0
-                                 && (s == source || !d3d9_hlsl_is_ident_char(s[-1]))
+                           if (     (s == source || !d3d9_hlsl_is_ident_char(s[-1]))
                                  && s[(size_t)(nm_end - nm)] == '(')
                            {
                               /* Check if this starts a consecutive run from 0 */
@@ -6013,18 +6115,9 @@ static char *d3d9_hlsl_convert_macro_loops(const char *source)
                            size_t src_len_full = strlen(source);
                            size_t body_l       = (size_t)(body_end - body);
                            char *out;
-                           size_t nml          = (size_t)(nm_end - nm);
 
-                           memcpy(macro_name, nm, nml);
-                           macro_name[nml]     = '\0';
-#ifdef DEBUG
-                           macro_name_len      = nml;
-#endif
                            memcpy(macro_param, pp, (size_t)(pp_end - pp));
                            macro_param[(size_t)(pp_end - pp)] = '\0';
-#ifdef DEBUG
-                           macro_param_len     = (size_t)(pp_end - pp);
-#endif
                            macro_body_start    = body;
                            macro_body_len      = body_l;
                            macro_define_start  = p;
@@ -6334,13 +6427,12 @@ static bool d3d9_hlsl_compile_file(const char *prog, hlsl_pass_data_t *pd,
    char *resolved = NULL;
    char base_dir[PATH_MAX_LENGTH];
    preproc_defines_t defines = {0};
-   size_t src_len = 0;
 
    if (!prog || !*prog)
       return false;
 
    /* Read source file */
-   source = d3d9_hlsl_read_file(prog, &src_len);
+   source = d3d9_hlsl_read_file(prog);
    if (!source)
    {
       RARCH_ERR("[D3D9 HLSL] Could not read shader file: %s\n", prog);

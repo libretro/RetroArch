@@ -33,7 +33,12 @@ static const struct
    { "dir/sub/b.inc",    "B\n#include \"c.inc\"" },
    { "dir/sub/c.inc",    "sub C" },
    { "dir/c.inc",        "C\n" },
-   { "dir/self.inc",     "x\n#include \"self.inc\"\n" }
+   { "dir/self.inc",     "x\n#include \"self.inc\"\n" },
+   { "dir/comments.cg",  "a // { \\\nstill \\\r\nthis one\nb /* {\n\"\n */ c\n"
+                         "#define D 1 /* two\nlines */ + 2 \\\n + 3 /* x\ny */\n"
+                         "/* one\ntwo */ d\n#pragma parameter P \"a // b\" 1.0\n"
+                         "e /**/ f / g /* open" },
+   { "dir/slash.cg",     "\n/" }
 };
 
 static unsigned failures;
@@ -265,6 +270,11 @@ static void check_loops(void)
 
 int main(void)
 {
+   check("comments",
+         d3d9_hlsl_read_file("dir/comments.cg"),
+         "a \nb  \n\n c\n#define D 1   + 2 \\\n + 3  \n \n d\n"
+         "#pragma parameter P \"a // b\" 1.0\ne   f / g  ");
+   check("no comment", d3d9_hlsl_read_file("dir/slash.cg"), "\n/");
    check_defines_apart();
    check_includes();
    check_parameters();
