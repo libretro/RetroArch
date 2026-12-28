@@ -41,6 +41,7 @@
 
 #include "../../../tasks/tasks_internal.h"
 #include "../../../tasks/task_file_transfer.h"
+#include "../../../tasks/task_http_thumbnail.h"
 
 #define BODY_LEN (1024u * 1024u)
 
@@ -365,6 +366,7 @@ static long file_matches(int seed, int *ok)
 
 /* Pushed as a caller's staging file (task_push_http_download_staged_file) */
 static int g_staged;
+static int g_thumbnail;
 
 /* What a tap on the download was handed */
 static int g_tap;
@@ -443,6 +445,8 @@ static void *push(const char *label, const struct step *script, int n,
    net_http_deinit();
    net_http_init();
    snprintf(url, sizeof(url), "http://127.0.0.1:%d/file.bin", port);
+   if (g_thumbnail)
+      return task_push_http_thumbnail(url, g_path, done_cb, NULL);
    if (!(t = g_staged
          ? task_push_http_download_staged_file(url, g_path, true, NULL,
                g_headers, g_tap ? tap_cb : NULL, NULL, done_cb, NULL)
@@ -776,6 +780,23 @@ int main(void)
    CHECK(!g_obs.had_error && file_matches(0, &ok) == 0 && !path_is_valid(g_temp),
          "empty download did not replace the target");
    remove(g_path);
+
+   {
+      char dir[96];
+      snprintf(dir, sizeof(dir), "/tmp/thumb_test_%ld", (long)getpid());
+      snprintf(g_path, sizeof(g_path), "%s/art.png", dir);
+      g_thumbnail = 1;
+      run("thumbnail miss", s_not_found, 1);
+      CHECK(g_obs.had_error && g_obs.status == 404 && !g_obs.body_len
+            && !path_is_directory(dir), "thumbnail miss kept body or made directory");
+      run("thumbnail in a new directory", s_full, 1);
+      CHECK(!g_obs.had_error && file_matches(2, &ok) == (long)BODY_LEN && ok,
+            "thumbnail failed to create directory or write image");
+      remove(g_path);
+      path_rmdir(dir);
+      g_thumbnail = 0;
+      snprintf(g_path, sizeof(g_path), "/tmp/http_resume_test_%ld.bin", (long)getpid());
+   }
 
    /* The error page reaches the callback, and never the disk */
    memset(&vfs, 0, sizeof(vfs));

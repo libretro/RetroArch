@@ -29,6 +29,9 @@
 
 #include "tasks_internal.h"
 #include "task_file_transfer.h"
+#ifndef __EMSCRIPTEN__
+#include "task_http_thumbnail.h"
+#endif
 
 #include "../configuration.h"
 #include "../file_path_special.h"
@@ -507,7 +510,9 @@ void cb_http_task_download_pl_thumbnail(
 static void download_pl_thumbnail(pl_thumb_handle_t *pl_thumb)
 {
    char url[2048];
+#ifdef __EMSCRIPTEN__
    char *slash;
+#endif
 
    if (pl_thumb->requested_types &&
          (!(pl_thumb->requested_types & pl_thumb_bit(pl_thumb->type_idx))
@@ -518,9 +523,8 @@ static void download_pl_thumbnail(pl_thumb_handle_t *pl_thumb)
    if (!pl_thumb_prepare_download(pl_thumb, url, sizeof(url)))
       return;
 
-   /* The body is streamed straight to the file as it arrives, so the
-    * output directory has to exist before the transfer starts: made
-    * from the path itself, cut at its last separator for the call */
+#ifdef __EMSCRIPTEN__
+   /* The browser download helper needs an existing directory. */
    if (     (slash = find_last_slash(pl_thumb->http_path))
          && slash > pl_thumb->http_path)
    {
@@ -537,13 +541,19 @@ static void download_pl_thumbnail(pl_thumb_handle_t *pl_thumb)
          return;
       }
    }
-
+#endif
    /* A transfer that cannot start leaves nothing to wait for; one that
     * fails just means the file is missing from the server */
    retro_atomic_store_release_int(&pl_thumb->http_done, 0);
-   if (!(pl_thumb->http_task = (retro_task_t*)task_push_http_download_file(
+#ifdef __EMSCRIPTEN__
+   pl_thumb->http_task = (retro_task_t*)task_push_http_download_file(
          url, pl_thumb->http_path, true, NULL,
-         cb_http_task_download_pl_thumbnail, pl_thumb)))
+         cb_http_task_download_pl_thumbnail, pl_thumb);
+#else
+   pl_thumb->http_task = (retro_task_t*)task_push_http_thumbnail(
+         url, pl_thumb->http_path, cb_http_task_download_pl_thumbnail, pl_thumb);
+#endif
+   if (!pl_thumb->http_task)
       retro_atomic_store_release_int(&pl_thumb->http_done, 1);
 }
 

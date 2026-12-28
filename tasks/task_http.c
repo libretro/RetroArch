@@ -32,6 +32,7 @@
 #include <retro_miscellaneous.h>
 
 #include "task_file_transfer.h"
+#include "task_http_thumbnail.h"
 #include "tasks_internal.h"
 
 /* How long a threaded transfer will wait on its socket before coming
@@ -41,6 +42,13 @@
  * why it stays at the millisecond the old fixed sleep cost, rather
  * than being raised to save wakeups. */
 #define HTTP_TRANSFER_WAIT_MS 1
+
+enum task_http_output
+{
+   TASK_HTTP_ATOMIC,
+   TASK_HTTP_STAGED,
+   TASK_HTTP_THUMBNAIL
+};
 
 enum http_status_enum
 {
@@ -62,9 +70,9 @@ struct http_handle
     * accumulated and then written in one go.  NULL for every other
     * entry point.  sink_temp is the file written, renamed over
     * sink_path at the end; NULL when sink_path is written itself.
-    * Both names live in the handle's tail storage. */
+    * Only thumbnail requests borrow the final name from the parent. */
    RFILE *sink_file;
-   char  *sink_path;
+   const char *sink_path;
    char  *sink_temp;
    /* What is written to the file goes here too, for a caller that asked;
     * see task_http_tap_t. */
@@ -96,6 +104,7 @@ struct http_handle
    bool allow_not_modified;
    bool sink_failed;
    bool writing_file;          /* response accepted for this attempt */
+   bool thumbnail;
    bool error_response;        /* this response is an error, not the file */
    bool watched;               /* task_http_watch() */
    /* Full URL in the handle's tail storage. The duplicate finder needs
@@ -266,6 +275,25 @@ static bool task_http_open_output(http_handle_t *http)
       http->sink_file = filestream_open(http->sink_temp,
             RETRO_VFS_FILE_ACCESS_WRITE,
             RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
+      /* Most artwork directories already exist. Only try to create
+       * one after an open fails, using the writable temporary name. */
+      if (!http->sink_file && http->thumbnail)
+      {
+         char *slash = find_last_slash(http->sink_temp);
+         if (slash && slash > http->sink_temp)
+         {
+            char sep = *slash;
+            bool ok;
+            *slash = '\0';
+            ok = path_mkdir(http->sink_temp);
+            *slash = sep;
+            if (!ok)
+               return false;
+            http->sink_file = filestream_open(http->sink_temp,
+                  RETRO_VFS_FILE_ACCESS_WRITE,
+                  RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
+         }
+      }
       if (http->sink_file)
          return true;
       /* A direct write is safe only when there is no file to replace. */
@@ -299,7 +327,8 @@ static bool task_http_file_sink_spans(void *userdata,
          goto fail;
       if (http->error_response)
       {
-         task_http_error_body_append(http, spans, count);
+         if (!http->thumbnail)
+            task_http_error_body_append(http, spans, count);
          return true;
       }
       if (!http->sink_file && !task_http_open_output(http))
@@ -675,10 +704,16 @@ task_finished:
    if (http->handle)
    {
       size_t _len = 0;
-      char   *tmp = (char*)net_http_data(http->handle, &_len, false);
+      char   *tmp = NULL;
 
-      if (!tmp)
-         tmp = (char*)net_http_data(http->handle, &_len, true);
+      /* The thumbnail callback only reads the status. Leave any body
+       * and headers with the transport for release before retirement. */
+      if (!http->thumbnail)
+      {
+         tmp = (char*)net_http_data(http->handle, &_len, false);
+         if (!tmp)
+            tmp = (char*)net_http_data(http->handle, &_len, true);
+      }
       /* An HTTP error response to a download: its start, for the
        * callback to log, handed over as kept */
       if (!tmp && http->error_body && http->error_body_len)
@@ -702,7 +737,8 @@ task_finished:
          data          = &http->response;
          data->data    = tmp;
          data->len     = _len;
-         data->headers = net_http_headers_take(http->handle, http->headers_accept_err);
+         data->headers = http->thumbnail ? NULL
+               : net_http_headers_take(http->handle, http->headers_accept_err);
          data->status  = net_http_status(http->handle);
          data->lost    = data->status < 0 && net_http_lost(http->handle);
          data->silent  = data->status < 0 && net_http_silent(http->handle);
@@ -812,12 +848,13 @@ static bool task_http_finder(retro_task_t *task, void *user_data)
 /* Store the request and its strings directly after the task.
  * The queue owns the title separately. */
 static retro_task_t *task_http_alloc(const char *url,
-      const char *path, const char *headers, bool in_place)
+      const char *path, const char *headers, enum task_http_output output)
 {
    retro_task_t *task;
    http_handle_t *http;
    size_t url_size = strlen(url) + 1;
    size_t path_size = path ? strlen(path) + 1 : 0;
+   size_t copy_size = output == TASK_HTTP_THUMBNAIL ? 0 : path_size;
    size_t headers_size = headers ? strlen(headers) + 1 : 0;
    size_t size = sizeof(*http);
    size_t temp_size = 0;
@@ -825,13 +862,13 @@ static retro_task_t *task_http_alloc(const char *url,
    if (url_size > SIZE_MAX - size)
       return NULL;
    size += url_size;
-   if (path_size > SIZE_MAX - size)
+   if (copy_size > SIZE_MAX - size)
       return NULL;
-   size += path_size;
+   size += copy_size;
    if (headers_size > SIZE_MAX - size)
       return NULL;
    size += headers_size;
-   if (path && !in_place)
+   if (path && output != TASK_HTTP_STAGED)
    {
       if (size > SIZE_MAX - (sizeof(".tmp") - 1)
             || path_size > SIZE_MAX - size - (sizeof(".tmp") - 1))
@@ -851,8 +888,14 @@ static retro_task_t *task_http_alloc(const char *url,
    }
    if (path)
    {
-      http->sink_path = http->connection_url + url_size;
-      memcpy(http->sink_path, path, path_size);
+      http->thumbnail = output == TASK_HTTP_THUMBNAIL;
+      if (copy_size)
+      {
+         char *copy = http->connection_url + url_size;
+         memcpy(copy, path, copy_size);
+         path = copy;
+      }
+      http->sink_path = path;
       if (temp_size && filestream_atomic_temp_name(
                (char*)task->state + size, temp_size, path))
          http->sink_temp = (char*)task->state + size;
@@ -909,7 +952,8 @@ static TASK_HTTP_NOINLINE void *task_push_http_transfer_generic_titled(
       struct http_connection_t *conn,
       const char *url, bool mute, bool headers_accept_err,
       const char *title, const char *sink_path,
-      const char *sink_headers, bool sink_in_place, bool allow_not_modified,
+      const char *sink_headers, enum task_http_output output,
+      bool allow_not_modified,
       task_http_tap_t tap, void *tap_data,
       retro_task_callback_t cb, void *user_data)
 {
@@ -949,7 +993,7 @@ static TASK_HTTP_NOINLINE void *task_push_http_transfer_generic_titled(
    }
 
    if (!(t = task_http_alloc(url, sink_path, sink_headers,
-               sink_in_place)))
+               output)))
       goto error;
    http = (http_handle_t*)t->state;
 
@@ -1017,7 +1061,7 @@ static void *task_push_http_transfer_generic(
       retro_task_callback_t cb, void *user_data)
 {
    return task_push_http_transfer_generic_titled(
-         conn, url, mute, headers_accept_err, NULL, NULL, NULL, false, false,
+         conn, url, mute, headers_accept_err, NULL, NULL, NULL, TASK_HTTP_ATOMIC, false,
          NULL, NULL, cb, user_data);
 }
 
@@ -1225,7 +1269,7 @@ static void *task_push_http_conditional_sink(const char *url, bool mute,
    if (sink)
       net_http_connection_set_range_sink(conn, sink, sink_data);
    return task_push_http_transfer_generic_titled(conn,
-         url, mute, false, tmp, NULL, NULL, false, headers != NULL,
+         url, mute, false, tmp, NULL, NULL, TASK_HTTP_ATOMIC, headers != NULL,
          NULL, NULL, cb, transfer_data);
 }
 
@@ -1575,7 +1619,7 @@ void *task_push_http_download_file(const char *url, const char *path,
 
 static void *task_push_http_download(const char *url,
       const char *path, bool mute, const char *title, const char *headers,
-      bool in_place, task_http_tap_t tap, void *tap_data,
+      enum task_http_output output, task_http_tap_t tap, void *tap_data,
       retro_task_callback_t cb, void *user_data)
 {
    struct http_connection_t *conn;
@@ -1586,8 +1630,15 @@ static void *task_push_http_download(const char *url,
    if (headers)
       net_http_connection_set_headers(conn, headers);
    return task_push_http_transfer_generic_titled(conn,
-         url, mute, false, title, path, headers, in_place, false,
+         url, mute, false, title, path, headers, output, false,
          tap, tap_data, cb, user_data);
+}
+
+void *task_push_http_thumbnail(const char *url, const char *path,
+      retro_task_callback_t cb, void *user_data)
+{
+   return task_push_http_download(url, path, true, NULL, NULL,
+         TASK_HTTP_THUMBNAIL, NULL, NULL, cb, user_data);
 }
 
 void *task_push_http_download_file_with_headers(const char *url,
@@ -1595,7 +1646,7 @@ void *task_push_http_download_file_with_headers(const char *url,
       retro_task_callback_t cb, void *user_data)
 {
    return task_push_http_download(url, path, mute, title, headers,
-         false, NULL, NULL, cb, user_data);
+         TASK_HTTP_ATOMIC, NULL, NULL, cb, user_data);
 }
 
 void *task_push_http_download_staged_file(const char *url,
@@ -1604,5 +1655,5 @@ void *task_push_http_download_staged_file(const char *url,
       retro_task_callback_t cb, void *user_data)
 {
    return task_push_http_download(url, path, mute, title, headers,
-         true, tap, tap_data, cb, user_data);
+         TASK_HTTP_STAGED, tap, tap_data, cb, user_data);
 }

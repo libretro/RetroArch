@@ -3,7 +3,7 @@
  *
  * The suite includes tasks/task_pl_thumbnail_download.c so it can run
  * the per-entry handler on a handle it builds, against the real queue.
- * task_push_http_download_file() is stubbed with a task of its own that
+ * task_push_http_thumbnail() is stubbed with a task of its own that
  * stands in for the transfer: it finishes when the lane lets it, and its
  * callback is the thumbnail task's own.
  *
@@ -88,13 +88,13 @@ static void transfer_cleanup(retro_task_t *task)
    task->state = NULL;
 }
 
-void *task_push_http_download_file(const char *url, const char *path,
-      bool mute, const char *type, retro_task_callback_t cb,
+void *task_push_http_thumbnail(const char *url, const char *path,
+      retro_task_callback_t cb,
       void *user_data)
 {
    retro_task_t    *task = task_init();
    struct transfer *t    = (struct transfer*)calloc(1, sizeof(*t));
-   (void)url; (void)path; (void)mute; (void)type;
+   (void)url; (void)path;
    if (!task || !t)
    {
       free(task);
