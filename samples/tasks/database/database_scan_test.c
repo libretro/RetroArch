@@ -535,6 +535,8 @@ static retro_atomic_int_t fp_alloc_watch;
 static retro_atomic_int_t fp_allocations;
 static retro_atomic_int_t fp_name_allocations;
 static size_t fp_name_sort_size;
+static size_t fp_split_sort_size;
+static retro_atomic_int_t fp_split_allocations;
 static size_t fp_payload_size;
 static size_t fp_sort_size;
 void *__real_malloc(size_t size);
@@ -546,6 +548,8 @@ void *__wrap_malloc(size_t size)
          retro_atomic_fetch_add_int(&fp_allocations, 1);
       if (size == fp_name_sort_size)
          retro_atomic_fetch_add_int(&fp_name_allocations, 1);
+      if (size == fp_split_sort_size)
+         retro_atomic_fetch_add_int(&fp_split_allocations, 1);
    }
    return __real_malloc(size);
 }
@@ -10498,17 +10502,17 @@ fixture:
  * small archive: the separate fingerprint array must not retire it. */
 static void archive_walk_boundaries_lane(const char *root, const char *pl_dir)
 {
-   static const char *const files[] = { "a_exact.zip", "b_larger.zip", "c_small.zip", "d_512.zip", "e_513.zip", "f_full.zip" };
-   static const char *const labels[] = { "Walk Exact", "Walk Larger", "Walk Small", "FP 512", "FP 513", "FP Full" };
+   static const char *const files[] = { "a_exact.zip", "b_larger.zip", "c_small.zip", "d_512.zip", "e_513.zip", "f_full.zip", "g_split.zip" };
+   static const char *const labels[] = { "Walk Exact", "Walk Larger", "Walk Small", "FP 512", "FP 513", "FP Full", "FP Split" };
    static char db[512], dir[512], path[1024], lpl[1024];
    unsigned capacity = sizeof(struct walk_allocation_shape) / sizeof(uint32_t);
-   unsigned counts[6];
+   unsigned counts[7];
    unsigned maximum = 1;
    unsigned i, k;
    zip_entry_t *entries = NULL;
-   char (*names)[24] = NULL;
+   char (*names)[32] = NULL;
    uint8_t (*data)[4] = NULL;
-   db_rec_t records[6];
+   db_rec_t records[7];
    bool started;
    char detail[96];
    counts[0] = capacity;
@@ -10519,12 +10523,13 @@ static void archive_walk_boundaries_lane(const char *root, const char *pl_dir)
    while (maximum <= capacity)
       maximum *= 2;
    counts[5] = maximum;
+   counts[6] = maximum * 7 / 8;
    sprintf(db, "%s/walk_boundary_db", root);
    sprintf(dir, "%s/walk_boundary", root);
    path_mkdir(db);
    path_mkdir(dir);
    entries = (zip_entry_t*)calloc(maximum, sizeof(*entries));
-   names = (char(*)[24])calloc(maximum, sizeof(*names));
+   names = (char(*)[32])calloc(maximum, sizeof(*names));
    data = (uint8_t(*)[4])calloc(maximum, sizeof(*data));
    if (!entries || !names || !data)
       goto fixture;
@@ -10538,9 +10543,12 @@ static void archive_walk_boundaries_lane(const char *root, const char *pl_dir)
       entries[i].len = 4;
       entries[i].crc = maximum - i;
    }
-   for (k = 0; k < 6; k++)
+   for (k = 0; k < 7; k++)
    {
       uint32_t fp = 0;
+      if (k == 6)
+         for (i = 0; i < counts[k]; i++)
+            sprintf(names[i], "long_member_%05u_payload.rd", i);
       for (i = 0; i < counts[k]; i++)
       {
          uint32_t crc = maximum - counts[k] + 1 + i;
@@ -10558,7 +10566,7 @@ static void archive_walk_boundaries_lane(const char *root, const char *pl_dir)
       records[k].set_fp = fp;
    }
    sprintf(path, "%s/Test MF Arcade.rdb", db);
-   if (!write_db_set(path, records, 6))
+   if (!write_db_set(path, records, 7))
       goto fixture;
    sprintf(lpl, "%s/Test MF Arcade.lpl", pl_dir);
    filestream_delete(lpl);
@@ -10569,6 +10577,8 @@ static void archive_walk_boundaries_lane(const char *root, const char *pl_dir)
    fp_payload_size = (capacity + 1) * sizeof(uint32_t);
    fp_sort_size = 256 * sizeof(size_t) + fp_payload_size;
    fp_name_sort_size = 256 * sizeof(size_t) + maximum * sizeof(uint32_t);
+   fp_split_sort_size = 256 * sizeof(size_t) + counts[6] * sizeof(uint32_t);
+   retro_atomic_store_release_int(&fp_split_allocations, 0);
    retro_atomic_store_release_int(&fp_name_allocations, 0);
    retro_atomic_store_release_int(&fp_allocations, 0);
    retro_atomic_store_release_int(&fp_alloc_watch, 1);
@@ -10578,6 +10588,7 @@ static void archive_walk_boundaries_lane(const char *root, const char *pl_dir)
    check(started && file_contains(lpl, labels[0]) && file_contains(lpl, labels[1])
          && file_contains(lpl, labels[2]) && file_contains(lpl, labels[3])
          && file_contains(lpl, labels[4]) && file_contains(lpl, labels[5])
+         && file_contains(lpl, labels[6])
          && retro_atomic_load_acquire_int(&walk_allocations) == 1,
          "archive walk survives fingerprint buffer boundaries",
          "exact capacity, allocated fallback, then small: one walk allocation");
@@ -10588,6 +10599,10 @@ static void archive_walk_boundaries_lane(const char *root, const char *pl_dir)
          maximum, retro_atomic_load_acquire_int(&fp_name_allocations));
    check(started && !retro_atomic_load_acquire_int(&fp_name_allocations),
          "full member array borrows spare name storage", detail);
+   sprintf(detail, "%u members, %d radix allocations, separate spare tails",
+         counts[6], retro_atomic_load_acquire_int(&fp_split_allocations));
+   check(started && !retro_atomic_load_acquire_int(&fp_split_allocations),
+         "fingerprint input and sort borrow different tails", detail);
    free(entries);
    free(names);
    free(data);

@@ -2007,9 +2007,18 @@ static scan_members_t *task_database_members_read(const char *path,
       uint32_t *crcs = (uint32_t*)w;
       void *sort_scratch = spare;
       size_t sort_size = spare_size;
+      void *other_scratch = NULL;
+      size_t other_size = 0;
       bool allocated = false;
-      if (name_pad <= name_size && name_size - name_pad > spare_size)
+      if (name_pad <= name_size)
       {
+         other_scratch = name_spare + name_pad;
+         other_size = name_size - name_pad;
+      }
+      if (other_size > spare_size)
+      {
+         other_scratch = spare;
+         other_size = spare_size;
          spare = name_spare + name_pad;
          spare_size = name_size - name_pad;
          sort_scratch = spare;
@@ -2038,6 +2047,12 @@ static scan_members_t *task_database_members_read(const char *path,
       {
          sort_scratch = (uint8_t*)w + reserved;
          sort_size = sizeof(*w) - reserved;
+      }
+      /* The CRC input used at most one tail; the other is still free. */
+      if (other_size > sort_size)
+      {
+         sort_scratch = other_scratch;
+         sort_size = other_size;
       }
       if (crcs)
          m->set_fp = task_database_members_fp(m, crcs, sort_scratch, sort_size);
