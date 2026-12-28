@@ -796,6 +796,8 @@ struct ozone_handle
 #ifdef HAVE_REMOTE_RETROPAD
    struct
    {
+      gfx_surface_t *shell;
+      unsigned model;
       int16_t axes[4];
       uint16_t buttons;
       unsigned family;
@@ -3692,6 +3694,10 @@ static void ozone_free_context_textures(ozone_handle_t *ozone)
 {
    unsigned i;
    ozone_detach_icons(ozone);
+#ifdef HAVE_REMOTE_RETROPAD
+   gfx_surface_free(ozone->pad_preview.shell);
+   ozone->pad_preview.shell = NULL;
+#endif
    menu_tile_icons_free(&ozone->browser_icons);
    ozone->header_icon = 0;
    for (i = 0; i < ARRAY_SIZE(ozone->system_icons); i++)

@@ -3385,6 +3385,24 @@ int main(void)
       struct menu_row_view entry;
       MENU_ENTRY_INITIALIZE(entry);
       entry.enum_idx = MSG_REMOTE_PAD_TEST;
+      {
+         struct gfx_mono_work *work = (struct gfx_mono_work*)malloc(sizeof(*work));
+         CHECK(work, "controller mask scratch");
+         for (i = 0; work && i < ARRAY_SIZE(menu_pad_layouts); i++)
+         {
+            const struct menu_pad_layout *p = &menu_pad_layouts[i];
+            CHECK(gfx_mono_outline(work, menu_pad_points + p->start, p->count),
+                  "controller shell rasterizes");
+            CHECK((work->pixels[p->left_y * 256 + p->left_x] >> 24) == 255
+                  && (work->pixels[p->right_y * 256 + p->right_x] >> 24) == 255
+                  && (work->pixels[p->face_y * 256 + p->face_x + p->pitch_x] >> 24) == 255,
+                  "sticks and face buttons have no baked-in holes");
+            if (i == MENU_PAD_PS4 || i == MENU_PAD_PS5)
+               CHECK(!(work->pixels[(p->cross_y - 10) * 256 + p->cross_x] >> 24),
+                     "PlayStation direction highlight shows through the shell");
+         }
+         free(work);
+      }
       ozone_menu_entry_action(ozone, &entry, 0, MENU_ACTION_OK);
       CHECK(ozone->pad_preview.testing, "Test Controller opens locally");
       ozone_menu_entry_action(ozone, &entry, 0, MENU_ACTION_DOWN);

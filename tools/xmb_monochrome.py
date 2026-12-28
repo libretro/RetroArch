@@ -1,13 +1,15 @@
 """Construct XMB Monochrome symbols and trace remaining asset contours.
 
 Usage: python tools/xmb_monochrome.py PATH_TO_RETROARCH_ASSETS
-Pillow is only needed when rebuilding the contours.
+       python tools/xmb_monochrome.py --pads  (no assets or Pillow required)
 """
 import re
 import sys
 from collections import Counter
 from pathlib import Path
-from PIL import Image, ImageOps
+pads_only = sys.argv[1:] == ["--pads"]
+if not pads_only:
+    from PIL import Image, ImageOps
 
 if __package__:
     from .controller_geometry import ellipse, rotate_pad, rounded_box
@@ -381,7 +383,7 @@ paths, index, unique = [], [], {}
 files = {p.name: p for p in assets.glob("*.png")}
 # Match the paired name on case-sensitive filesystems too.
 digital = "Microsoft - Xbox 360 (Digital).png"
-if digital not in files:
+if not pads_only and digital not in files:
     files[digital] = files["Microsoft - XBOX 360 (Digital).png"]
 
 
@@ -1359,23 +1361,36 @@ def playstation_shell(model):
     yield side + mirrored(side)
 
 
-def playstation_pad(model):
-    yield from playstation_shell(model)
+def playstation_controls(model):
     # D-pad centre, face button centre, button pitch and cap radius.
-    dx, dy, bx, by, pitch, radius = (
+    return (
         (52, 108, 204, 108, 18, 10), (62, 114, 192, 116, 16, 8),
         (62, 114, 192, 116, 16, 8), (62, 100, 196, 102, 16, 8),
         (60, 97, 196, 99, 15, 7.5))[model-1]
+
+
+def playstation_stick(model):
+    return (96, 148) if model <= 3 else ((96, 134) if model == 4 else (98, 129))
+
+
+def playstation_dpad(model):
+    dx, dy = playstation_controls(model)[:2]
     scale = 1 if model == 1 else (0.7 if model == 5 else 0.75)
     key = (arc(-6, -22, 2, 2, 3) + arc(6, -22, 2, 3, 4)
            + [(8, -12), (2, -4), (-2, -4), (-8, -12)])
     for _ in range(4):
         yield [(dx+x*scale, dy+y*scale) for x, y in key]
         key = [(-y, x) for x, y in key]
+
+
+def playstation_pad(model):
+    yield from playstation_shell(model)
+    yield from playstation_dpad(model)
+    _, _, bx, by, pitch, radius = playstation_controls(model)
     for x, y in ((0, -pitch), (pitch, 0), (0, pitch), (-pitch, 0)):
         yield arc(bx+x, by+y, radius, 0, 4, 48)[:-1]
     if model > 1:
-        x, y = (96, 148) if model <= 3 else ((96, 134) if model == 4 else (98, 129))
+        x, y = playstation_stick(model)
         for cx in (x, 256-x):
             yield arc(cx, y, 12, 0, 4, 56)[:-1]
     if model == 1:
@@ -3293,6 +3308,17 @@ def atari_paths(system, content):
         raise ValueError(system)
 
 
+def xbox_shell():
+    side = (curve((88, 54), (55, 55), (47, 66), (31, 117))
+            + curve((31, 117), (15, 173), (13, 184), (40, 201))
+            + curve((40, 201), (54, 209), (73, 162), (89, 162)))
+    return side + mirrored(side)
+
+
+xbox_buttons = [(72, 92, 12), (156, 128, 12), (112, 92, 4), (144, 92, 4),
+                (184, 80, 8), (168, 94, 8), (200, 94, 8), (184, 108, 8)]
+
+
 def xbox_paths(system, content):
     name = system.lower()
     digital = "digital" in name or "title updates" in name
@@ -3332,12 +3358,8 @@ def xbox_paths(system, content):
 
     modern = "one" in name or "series" in name
     if modern:
-        side = (curve((88, 54), (55, 55), (47, 66), (31, 117))
-                + curve((31, 117), (15, 173), (13, 184), (40, 201))
-                + curve((40, 201), (54, 209), (73, 162), (89, 162)))
-        yield side + mirrored(side)
-        buttons = [(72, 92, 12), (156, 128, 12), (112, 92, 4), (144, 92, 4),
-                   (184, 80, 8), (168, 94, 8), (200, 94, 8), (184, 108, 8)]
+        yield xbox_shell()
+        buttons = xbox_buttons
         if "series" in name:
             yield box(122, 101, 12, 6, 3)
             yield from split_pad(98, 130, 14, 3)
@@ -5082,41 +5104,42 @@ def add_asset(name):
     index.append((name, *unique[contours][1:]))
 
 
-for name in names:
-    add_asset(name)
-# Internal family keys sort after all asset filenames.
-for family, shapes in sorted(core_symbols()):
-    name = "~core-" + family
-    start = len(paths)
-    paths.extend((round(x*64), round(y*64), i == 0)
-                 for shape in shapes for i, (x, y) in enumerate(shape))
-    index.append((name, start, len(paths)-start))
-# Append standalone tabs after paired assets and core symbols.
-drawings = list(unique.values()) + index[len(names):]
-standalone = ("Arcade Controller", "Atari - XEGS controller", "Microsoft - Xbox Series",
-              "Nintendo - Family BASIC", "Nintendo - Family BASIC (Cartridge)",
-              "Nintendo - Family BASIC (Tapes)")
-for name in [tab + ".png" for tab in standalone] + extras:
-    start = len(paths)
-    add_asset(name)
-    if len(paths) != start:
-        drawings.append(index[-1])
+if not pads_only:
+    for name in names:
+        add_asset(name)
+    # Internal family keys sort after all asset filenames.
+    for family, shapes in sorted(core_symbols()):
+        name = "~core-" + family
+        start = len(paths)
+        paths.extend((round(x*64), round(y*64), i == 0)
+                     for shape in shapes for i, (x, y) in enumerate(shape))
+        index.append((name, start, len(paths)-start))
+    # Append standalone tabs after paired assets and core symbols.
+    drawings = list(unique.values()) + index[len(names):]
+    standalone = ("Arcade Controller", "Atari - XEGS controller", "Microsoft - Xbox Series",
+                  "Nintendo - Family BASIC", "Nintendo - Family BASIC (Cartridge)",
+                  "Nintendo - Family BASIC (Tapes)")
+    for name in [tab + ".png" for tab in standalone] + extras:
+        start = len(paths)
+        add_asset(name)
+        if len(paths) != start:
+            drawings.append(index[-1])
 
-# Reuse existing media silhouettes for tabs without a companion file.
-entries = {name: (start, count) for name, start, count in index}
-for name, source_name in {
-    "Arcade Controller-content": "MAME-content",
-    "Atari - XEGS controller-content": "Atari - XEGS-content",
-    "Microsoft - XBOX 360 (Digital)": "Microsoft - Xbox 360 (Digital)",
-    "Microsoft - XBOX 360 (Digital)-content": "Microsoft - Xbox 360 (Digital)-content",
-    "Microsoft - Xbox Series-content": "Non Redump - Microsoft - Xbox Series X-content",
-    "Nintendo - Family BASIC-content": "Nintendo - Family BASIC (Cartridge)",
-    "Nintendo - Family BASIC (Cartridge)-content": "Nintendo - Family BASIC (Cartridge)",
-    "Nintendo - Family BASIC (Tapes)-content": "Nintendo - Family BASIC (Tapes)",
-}.items():
-    index.append((name + ".png", *entries[source_name + ".png"]))
-index.sort()
-assert len(index) == len({name for name, _, _ in index})
+    # Reuse existing media silhouettes for tabs without a companion file.
+    entries = {name: (start, count) for name, start, count in index}
+    for name, source_name in {
+        "Arcade Controller-content": "MAME-content",
+        "Atari - XEGS controller-content": "Atari - XEGS-content",
+        "Microsoft - XBOX 360 (Digital)": "Microsoft - Xbox 360 (Digital)",
+        "Microsoft - XBOX 360 (Digital)-content": "Microsoft - Xbox 360 (Digital)-content",
+        "Microsoft - Xbox Series-content": "Non Redump - Microsoft - Xbox Series X-content",
+        "Nintendo - Family BASIC-content": "Nintendo - Family BASIC (Cartridge)",
+        "Nintendo - Family BASIC (Cartridge)-content": "Nintendo - Family BASIC (Cartridge)",
+        "Nintendo - Family BASIC (Tapes)-content": "Nintendo - Family BASIC (Tapes)",
+    }.items():
+        index.append((name + ".png", *entries[source_name + ".png"]))
+    index.sort()
+    assert len(index) == len({name for name, _, _ in index})
 
 
 def write_index(out, prefix, index):
@@ -5425,6 +5448,64 @@ static const uint16_t PREFIX_points[] = {""".replace("PREFIX", prefix), file=out
         print("};\n", file=out)
         write_index(out, prefix, rows)
     print(len(index), "icons,", sum(len(points) for _, points in drawings), "vertices")
+
+def live_controllers():
+    # Keep controls separate so moving a stick never exposes a baked-in cap.
+    for model in (4, 5):
+        dx, dy, bx, by, pitch, _ = playstation_controls(model)
+        x, y = playstation_stick(model)
+        # Openings let the four independent direction colours show through.
+        shell = [*playstation_shell(model), *playstation_dpad(model)]
+        yield "PS%d" % model, shell, (
+            dx, dy, bx, by, pitch, pitch, x, y, 256-x, y, 84 if model == 4 else 76, 80)
+    left, right, select, _, north, west, east, south = xbox_buttons
+    yield "Xbox", [xbox_shell()], (
+        98, 130, north[0], west[1], east[0]-north[0], south[1]-west[1],
+        *left[:2], *right[:2], *select[:2])
+
+    # The Switch system icon depicts a handheld. Its Pro controller
+    # has a broad bridge, short shoulders and separately curved grips.
+    side = (curve((128, 62), (88, 62), (73, 48), (52, 62))
+            + curve((52, 62), (32, 71), (14, 161), (20, 185))
+            + curve((20, 185), (24, 204), (48, 205), (58, 187))
+            + curve((58, 187), (76, 153), (78, 159), (128, 159)))
+    yield "Pro", [side + mirrored(side)], (96, 130, 188, 96, 17, 17, 67, 94, 158, 130, 107, 81)
+
+
+def write_live_controllers():
+    drawings, controls = [], []
+    for name, shell, anchors in live_controllers():
+        points = [(x, y, i == 0) for path in shell
+                  for i, (x, y) in enumerate(compact_path(
+                      (round(x*16), round(y*16)) for x, y in path))]
+        drawings.append((name, points))
+        controls.append(anchors)
+    encoded, _ = encode_contours(drawings, [])
+    with (root / "menu_pad.inc").open("w", encoding="utf-8", newline="\n") as out:
+        print("""/* Generated by tools/xmb_monochrome.py --pads. Contours adapted from
+ * https://github.com/libretro/retroarch-assets/tree/master/xmb/monochrome
+ * by RetroArch assets contributors. CC BY 4.0
+ * https://creativecommons.org/licenses/by/4.0/ */
+static const uint16_t menu_pad_points[] = {""", file=out)
+        rows = []
+        offset = 0
+        for (name, words), (_, points), anchors in zip(encoded, drawings, controls):
+            print("   /* %s */" % name, file=out)
+            for i in range(0, len(words), 8):
+                print("   " + ", ".join("0x%04x" % v for v in words[i:i+8]) + ",", file=out)
+            rows.append("   { " + ", ".join(map(str, (offset, len(points), *anchors))) + " },")
+            offset += len(words)
+        print("};\nenum menu_pad_model {", file=out)
+        for name, _ in drawings:
+            print("   MENU_PAD_%s," % name.upper(), file=out)
+        print("};\nstatic const struct menu_pad_layout menu_pad_layouts[] = {", file=out)
+        print(*rows, sep="\n", file=out)
+        print("};", file=out)
+
+
+write_live_controllers()
+if pads_only:
+    sys.exit(0)
 
 write_table(root / "xmb_monochrome.inc", "xmb_mono", drawings)
 
