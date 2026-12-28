@@ -115,9 +115,13 @@ void menu_stick_preview_draw(gfx_display_t *disp, void *ctx, unsigned dims,
    d = MIN(right / 5, (bottom - top) / 4);
    if (d < 12)
       return;
-   if (gutter >= d / 2)
+   if (gutter > 0)
    {
+      /* A narrow margin still belongs to the preview. Never fall
+       * back to painting over other rows when the list has one. */
       d = MIN(d, gutter * 4 / 5);
+      if (d < 12)
+         return;
       x = right - gutter / 2;
       y = MAX(top + d/2, MIN(bottom - d/2, selected_y));
    }

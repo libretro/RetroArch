@@ -979,6 +979,7 @@ struct ozone_handle
    bool cover_sublabels;
    bool cover_list_enabled;
    bool cover_load_visible;
+   int stick_column_width;
    bool cover_list;
    bool old_cover_list;
    bool old_grouped;
@@ -7123,7 +7124,7 @@ static int ozone_get_sublabel_max_width(ozone_handle_t *ozone,
       unsigned video_info_width, unsigned entry_padding, int *indent)
 {
    int gutter = ozone->dimensions.entry_icon_size + ozone->dimensions.entry_icon_padding;
-   int sublabel_max_width = video_info_width
+   int sublabel_max_width = video_info_width - ozone->stick_column_width
          - (entry_padding * 2)
          - (ozone->dimensions.entry_icon_padding * 2);
 
@@ -7937,6 +7938,7 @@ static void ozone_draw_entries(
    size_t first_y                    = y;
    float sidebar_offset              = ozone->sidebar_offset;
    unsigned entry_width              = video_width
+         - (old_list ? 0 : ozone->stick_column_width)
          - (unsigned)ozone->dimensions_sidebar_width
          - ozone->sidebar_offset
          - entry_padding * 2
@@ -8821,12 +8823,16 @@ border_iterate:
       if (entry_selected && !old_list && !cursor_in_sidebar
             && menu_setting_is_stick(e->enum_idx))
       {
-         int right = VIDEO_SCALE_W(video_dims);
-         menu_stick_preview_draw(p_disp, userdata, video_dims, right,
-               ozone->dimensions.header_height,
-               VIDEO_SCALE_H(video_dims) - ozone->dimensions.footer_height,
-               (int)((float)y + scroll_y + button_height * 0.5f),
-               right - (int)(ozone->dimensions_sidebar_width + entry_padding + entry_width), NULL);
+         /* Follow the same sidebar and transition offsets as the value. */
+         int edge = (int)ozone->dimensions_sidebar_width + x_offset
+               + entry_padding + (int)entry_width;
+         int right = (int)video_width - (int)ozone->animations.thumbnail_bar_position;
+         if (right > edge)
+            menu_stick_preview_draw(p_disp, userdata, video_dims, right,
+                  ozone->dimensions.header_height,
+                  VIDEO_SCALE_H(video_dims) - ozone->dimensions.footer_height,
+                  (int)((float)y + scroll_y + button_height * 0.5f),
+                  right - edge, NULL);
       }
       if (diagram_width && slider >= 0.0f && slider <= 1.0f)
          ozone_draw_slider(ozone, p_disp, userdata, video_dims, mymat, e,
@@ -14764,6 +14770,27 @@ static void ozone_render(void *data,
       }
    }
 
+   /* Reserve a column before measuring rows. Keep the same width
+    * across the analog settings so moving between them does not
+    * repeatedly rewrap the list. */
+   {
+      int column = 0;
+      if (menu_setting_is_stick(menu_st->stick_preview.id))
+      {
+         int available = (int)VIDEO_SCALE_W(dims) - 2 * ozone_get_entries_padding(ozone)
+               - (int)ozone->animations.thumbnail_bar_position;
+         if (available > 0)
+            column = MIN(available / 5, (int)VIDEO_SCALE_H(dims) / 4);
+      }
+      if (column != ozone->stick_column_width)
+      {
+         ozone->stick_column_width = column;
+         ozone->flags |= OZONE_FLAG_NEED_COMPUTE;
+         if (ozone->flags & OZONE_FLAG_CURSOR_MODE)
+            ozone->preserve_scroll_on_compute = true;
+      }
+   }
+
    if (menu_show_sublabels && menu_current_sel_only && (ozone->selection != menu_st->selection_ptr))
    {
       ozone->selection_old = ozone->selection;
@@ -14972,6 +14999,7 @@ static void ozone_render(void *data,
             + ozone->sidebar_offset
             + entry_padding;
       float entry_width             = VIDEO_SCALE_W(dims)
+            - ozone->stick_column_width
             - ozone->dimensions_sidebar_width
             - ozone->sidebar_offset
             - entry_padding * 2
