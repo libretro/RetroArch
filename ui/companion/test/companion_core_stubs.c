@@ -27,6 +27,7 @@
 #include <boolean.h>
 #include <retro_miscellaneous.h>
 #include <file/file_path.h>
+#include <streams/file_stream.h>
 
 #include "../../../configuration.h"
 #include "../../../runloop.h"
@@ -69,6 +70,8 @@ video_driver_state_t *video_state_get_ptr(void) { return &test_video; }
 struct menu_state *menu_state_get_ptr(void) { return &test_menu; }
 bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data) { (void)state; (void)data; return true; }
 uint8_t content_get_flags(void) { return 0; }
+bool content_finish_tmp(const char *path, bool ok)
+{ return filestream_finish_atomic(path, ok) == 0; }
 
 /* RetroArch's path slots: one string per type, enough for the core. */
 static char test_paths[16][PATH_MAX_LENGTH];

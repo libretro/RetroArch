@@ -53,6 +53,7 @@
 #include "../defaults.h"
 #include "../command.h"
 #include "../configuration.h"
+#include "../content.h"
 #include "../core.h"
 #include "../gfx/video_driver.h"
 #include "../paths.h"
@@ -78,7 +79,9 @@ enum screenshot_task_flags
    /* holds screenshot_file_claim until the task finishes */
    SS_TASK_FLAG_CLAIM               = (1 << 10),
    /* a save state's thumbnail */
-   SS_TASK_FLAG_SAVESTATE           = (1 << 11)
+   SS_TASK_FLAG_SAVESTATE           = (1 << 11),
+   /* The last picture went as this one did not fit, and left it room */
+   SS_TASK_FLAG_RETRY               = (1 << 12)
 };
 
 /* One screenshot that writes a file at a time, among screenshots
@@ -128,6 +131,43 @@ struct screenshot_task_state
 #endif
 };
 
+/* The picture goes to "<filename>.tmp" and takes the place of the last
+ * one once it is whole: a state's thumbnail is replaced at each save,
+ * and may be read by a cloud sync at any time. */
+static intfstream_t *screenshot_file_open(screenshot_task_state_t *state)
+{
+   intfstream_t *file;
+   size_t len = strlen(state->filename);
+   /* The name filestream_atomic_temp_name() makes, where the path is,
+    * and cut back after */
+   if (len + sizeof(".tmp") > sizeof(state->filename))
+      return NULL;
+   memcpy(state->filename + len, ".tmp", sizeof(".tmp"));
+   file = intfstream_open_file(state->filename,
+         RETRO_VFS_FILE_ACCESS_WRITE, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   state->filename[len] = '\0';
+   return file;
+}
+
+/* A full disk may say so only as the file is closed. The last picture
+ * stays when this one failed, but not a state's: it is of an older one,
+ * and has the room for another try. */
+static bool screenshot_file_close(screenshot_task_state_t *state,
+      intfstream_t *file, bool ok)
+{
+   if (intfstream_close(file) != 0)
+      ok = false;
+   free(file);
+   if (!content_finish_tmp(state->filename, ok))
+   {
+      if (     (state->flags & SS_TASK_FLAG_SAVESTATE)
+            && filestream_delete(state->filename) == 0)
+         state->flags |= SS_TASK_FLAG_RETRY;
+      return false;
+   }
+   return true;
+}
+
 #if defined(HAVE_RPNG)
 /* Opens the file and begins the encode: the header is written, the
  * rows follow in steps. */
@@ -156,9 +196,7 @@ static bool screenshot_png_begin(screenshot_task_state_t *state,
                   RETRO_VFS_FILE_ACCESS_HINT_NONE, png_size)))
          return false;
    }
-   else if (!(state->enc_s = intfstream_open_file(state->filename,
-         RETRO_VFS_FILE_ACCESS_WRITE,
-         RETRO_VFS_FILE_ACCESS_HINT_NONE)))
+   else if (!(state->enc_s = screenshot_file_open(state)))
       return false;
    state->enc = rpng_encode_restart(NULL,
          data, state->enc_s,
@@ -167,11 +205,14 @@ static bool screenshot_png_begin(screenshot_task_state_t *state,
          pitch, fmt, VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), hdr);
    if (!state->enc)
    {
-      intfstream_close(state->enc_s);
-      free(state->enc_s);
+      if (state->flags & SS_TASK_FLAG_MEMORY)
+      {
+         intfstream_close(state->enc_s);
+         free(state->enc_s);
+      }
+      else
+         screenshot_file_close(state, state->enc_s, false);
       state->enc_s = NULL;
-      if (!(state->flags & SS_TASK_FLAG_MEMORY))
-         filestream_delete(state->filename);
       return false;
    }
    return true;
@@ -252,8 +293,9 @@ static void screenshot_png_callback_image(screenshot_task_state_t *state,
    filestream_close(file);
 }
 
-/* Release the encoder and remove incomplete files. */
-static void screenshot_png_end(screenshot_task_state_t *state, bool done)
+/* Release the encoder and remove incomplete files. Whether the picture
+ * is there. */
+static bool screenshot_png_end(screenshot_task_state_t *state, bool done)
 {
    if (done)
       rpng_encode_recycle(state->enc);
@@ -264,11 +306,10 @@ static void screenshot_png_end(screenshot_task_state_t *state, bool done)
    {
       int64_t len = intfstream_tell(state->enc_s);
       size_t capacity = state->png ? (size_t)intfstream_get_size(state->enc_s) : 0;
-      intfstream_close(state->enc_s);
-      free(state->enc_s);
-      state->enc_s = NULL;
       if (state->flags & SS_TASK_FLAG_MEMORY)
       {
+         intfstream_close(state->enc_s);
+         free(state->enc_s);
          if (done && len > 0 && len <= SCREENSHOT_IMAGE_MAX)
          {
             size_t encoded = base64_inplace(state->png, (size_t)len, capacity);
@@ -282,24 +323,21 @@ static void screenshot_png_end(screenshot_task_state_t *state, bool done)
                screenshot_png_base64(state, state->png, (size_t)len);
          }
       }
-      else if (!done)
-         filestream_delete(state->filename);
-      else if ((state->flags & SS_TASK_FLAG_WANT_IMAGE)
+      else if ((done = screenshot_file_close(state, state->enc_s, done))
+            && (state->flags & SS_TASK_FLAG_WANT_IMAGE)
             && string_is_equal_noncase(path_get_extension(state->filename), "png"))
          screenshot_png_callback_image(state, len);
+      state->enc_s = NULL;
    }
    free(state->png);
    state->png = NULL;
+   return done;
 }
 #elif defined(HAVE_RBMP)
-static bool screenshot_save_bmp(const char *path, const void *frame,
-      unsigned dims, unsigned pitch,
+static bool screenshot_save_bmp(screenshot_task_state_t *state,
       enum rbmp_source_type type)
 {
-   bool ret;
-   intfstream_t *intf_s = intfstream_open_file(path,
-         RETRO_VFS_FILE_ACCESS_WRITE,
-         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   intfstream_t *intf_s = screenshot_file_open(state);
 
    /* BMP has no compression - the file is the raw pixel block - so
     * buffering the whole image first would only add a full-frame
@@ -310,12 +348,10 @@ static bool screenshot_save_bmp(const char *path, const void *frame,
    if (!intf_s)
       return false;
 
-   ret = rbmp_save_image_stream(intf_s, frame,
-         VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), pitch, type);
-
-   intfstream_close(intf_s);
-   free(intf_s);
-   return ret;
+   return screenshot_file_close(state, intf_s,
+         rbmp_save_image_stream(intf_s, state->frame,
+            VIDEO_SCALE_W(state->dims), VIDEO_SCALE_H(state->dims),
+            state->pitch, type));
 }
 #endif
 
@@ -395,6 +431,14 @@ static void screenshot_readback_land(screenshot_task_state_t *state)
    }
 }
 
+/* Once a picture: there is no last one to go for the second try. */
+static bool screenshot_retry(screenshot_task_state_t *state)
+{
+   bool retry    = (state->flags & SS_TASK_FLAG_RETRY) != 0;
+   state->flags &= ~SS_TASK_FLAG_RETRY;
+   return retry;
+}
+
 /* The whole screenshot at once, for a caller that asked for no task. */
 static bool screenshot_dump_direct(screenshot_task_state_t *state)
 {
@@ -403,7 +447,7 @@ static bool screenshot_dump_direct(screenshot_task_state_t *state)
 #if defined(HAVE_RPNG)
    if (screenshot_encode_begin(state))
       ret = (rpng_encode_step(state->enc, NULL, NULL) == 1);
-   screenshot_png_end(state, ret);
+   ret = screenshot_png_end(state, ret);
 #elif defined(HAVE_RBMP)
    {
       enum rbmp_source_type bmp_type = RBMP_SOURCE_TYPE_DONT_CARE;
@@ -412,14 +456,12 @@ static bool screenshot_dump_direct(screenshot_task_state_t *state)
       else if (state->pixel_format_type == RETRO_PIXEL_FORMAT_XRGB8888)
          bmp_type = RBMP_SOURCE_TYPE_XRGB888;
 
-      ret = screenshot_save_bmp(state->filename,
-            state->frame,
-            state->dims,
-            state->pitch,
-            bmp_type);
+      ret = screenshot_save_bmp(state, bmp_type);
    }
 #endif
 
+   if (screenshot_retry(state))
+      return screenshot_dump_direct(state);
    return ret;
 }
 
@@ -475,8 +517,9 @@ static void task_screenshot_handler(retro_task_t *task)
       }
       if (r == 0)
          return;
-      ret = (r == 1);
-      screenshot_png_end(state, ret);
+      ret = screenshot_png_end(state, r == 1);
+      if (screenshot_retry(state))
+         return;
    }
 #else
    ret = screenshot_dump_direct(state);

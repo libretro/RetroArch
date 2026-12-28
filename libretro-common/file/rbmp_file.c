@@ -130,7 +130,9 @@ bool rbmp_save_image(
    ret = rbmp_save_image_stream(intf_s, frame,
          width, height, pitch, type);
 
-   intfstream_close(intf_s);
+   /* what is still buffered is written, or not, by the close */
+   if (intfstream_close(intf_s) != 0)
+      ret = false;
    free(intf_s);
 
    return ret;

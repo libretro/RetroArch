@@ -52,7 +52,9 @@ static bool rpng_save_image_file(const char *path, const uint8_t *data,
    ret = rpng_save_image_stream_fmt(data, intf_s,
          width, height, pitch, fmt, hdr);
 
-   intfstream_close(intf_s);
+   /* what is still buffered is written, or not, by the close */
+   if (intfstream_close(intf_s) != 0)
+      ret = false;
    free(intf_s);
    return ret;
 }

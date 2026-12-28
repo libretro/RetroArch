@@ -1518,6 +1518,7 @@ static void explore_action_saveview_complete(void *userdata, const char *name)
 {
    size_t _len;
    int count = 0, op;
+   bool ok;
    char lvwpath[PATH_MAX_LENGTH];
    intfstream_t *file     = NULL;
    rjsonwriter_t* w       = NULL;
@@ -1622,24 +1623,23 @@ static void explore_action_saveview_complete(void *userdata, const char *name)
    rjsonwriter_add_end_object(w);
    rjsonwriter_add_newline(w);
 
-   /* rjsonwriter_free() performs the final flush, so its result is what
-    * says whether the view was written completely.  A short write used
+   /* rjsonwriter_free() performs the final flush, and the close that of
+    * the file, so they say whether the view was written completely.  A short write used
     * to be announced as "view saved" and left a truncated .lvw behind -
     * which then fails to parse when the view is opened, and, because
     * saving refuses to overwrite an existing file, also blocks saving
     * the same view again under that name.  Remove the partial file so
     * the name stays free. */
-   if (!rjsonwriter_free(w))
+   ok = rjsonwriter_free(w);
+   if (intfstream_close(file) != 0)
+      ok = false;
+   free(file);
+   if (!ok)
    {
       RARCH_ERR("[Explore] Failed to write json file %s.\n", lvwpath);
-      intfstream_close(file);
-      free(file);
       filestream_delete(lvwpath);
       return;
    }
-
-   intfstream_close(file);
-   free(file);
 
    explore_on_edit_views(MENU_ENUM_LABEL_EXPLORE_VIEW_SAVED);
 }

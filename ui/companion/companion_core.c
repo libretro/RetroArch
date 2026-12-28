@@ -2092,6 +2092,7 @@ bool companion_core_thumbnail_install(companion_core_t *core,
    char *slash;
    uint32_t *bits = NULL;
    unsigned w, h;
+   size_t _len;
    bool ok;
    if (!core || string_is_empty(image_path) || string_is_empty(db_name)
          || string_is_empty(type) || string_is_empty(label))
@@ -2134,7 +2135,16 @@ bool companion_core_thumbnail_install(companion_core_t *core,
          h = nh;
       }
    }
-   ok = rpng_save_image_argb(dst, bits ? bits : img.pixels, w, h, w * sizeof(uint32_t));
+   /* to the name filestream_atomic_temp_name() makes, in place too */
+   _len = strlen(dst);
+   if ((ok = _len + sizeof(".tmp") <= sizeof(dst)))
+   {
+      memcpy(dst + _len, ".tmp", sizeof(".tmp"));
+      ok        = rpng_save_image_argb(dst, bits ? bits : img.pixels, w, h,
+            w * sizeof(uint32_t));
+      dst[_len] = '\0';
+      ok        = content_finish_tmp(dst, ok);
+   }
    free(bits);
    image_texture_free(&img);
    if (ok && out_path)

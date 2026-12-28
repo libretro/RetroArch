@@ -1212,9 +1212,7 @@ void runtime_log_save(runtime_log_t *runtime_log)
       *dir_end = first;
    }
 
-   /* The whole log is formatted before the file is opened, which
-    * truncates the previous one.  Every value is a number, so
-    * nothing needs escaping. */
+   /* Every value is a number, so nothing needs escaping. */
    _len = snprintf(buf, sizeof(buf),
          "{\n"
          "  \"version\": \"1.0\",\n"
@@ -1232,7 +1230,7 @@ void runtime_log_save(runtime_log_t *runtime_log)
          runtime_log->play_count, runtime_log->state_slot);
 
    if (     _len < 0 || (size_t)_len >= sizeof(buf)
-         || !filestream_write_file(runtime_log->path, buf, _len))
+         || !filestream_write_file_atomic(runtime_log->path, buf, _len))
       RARCH_ERR("[Runtime] Error writing runtime log file: \"%s\".\n", runtime_log->path);
 }
 

@@ -35,7 +35,7 @@ bool path_mkdir(const char *dir)
    return mkdir_works;
 }
 
-bool filestream_write_file(const char *path, const void *data, int64_t size)
+bool filestream_write_file_atomic(const char *path, const void *data, int64_t size)
 {
    strlcpy(written_path, path, sizeof(written_path));
    if (size < 0 || size >= (int64_t)sizeof(written))
