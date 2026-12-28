@@ -783,6 +783,59 @@ static void d3d9_hlsl_made_free(d3d9_hlsl_made_t *made)
    free(made);
 }
 
+/* What a preset's passes are compiled from, for as long as they are: a
+ * file most of them include is read once, and lent to each. Several
+ * threads at once: a file is whole when it goes on the list and stays
+ * there until the set is freed, and two that miss the same one both read
+ * it. Without pointer atomics there is one thread. */
+#ifdef RETRO_ATOMIC_HAS_PTR
+#define d3d9_hlsl_ptr_t            retro_atomic_ptr_t
+#define d3d9_hlsl_ptr_load(p)      retro_atomic_load_acquire_ptr(p)
+#define d3d9_hlsl_ptr_cas(p, o, n) retro_atomic_cas_ptr(p, o, n)
+#define d3d9_hlsl_ptr_init(p)      retro_atomic_ptr_init(p, NULL)
+#else
+#define d3d9_hlsl_ptr_t            void*
+#define d3d9_hlsl_ptr_load(p)      (*(p))
+#define d3d9_hlsl_ptr_cas(p, o, n) (*(p) = (void*)(n), 1)
+#define d3d9_hlsl_ptr_init(p)      (*(p) = NULL)
+#endif
+
+typedef struct d3d9_hlsl_file
+{
+   struct d3d9_hlsl_file *next;
+   char                  *text;    /* NUL-terminated, without comments */
+   uint32_t               hash;    /* of path */
+   char                   path[1];
+} d3d9_hlsl_file_t;
+
+typedef struct d3d9_hlsl_sources
+{
+   d3d_pass_codes_t codes;
+   d3d9_hlsl_ptr_t  files;         /* d3d9_hlsl_file_t */
+} d3d9_hlsl_sources_t;
+
+static void d3d9_hlsl_sources_init(d3d9_hlsl_sources_t *sources)
+{
+   d3d_pass_codes_init(&sources->codes);
+   d3d9_hlsl_ptr_init(&sources->files);
+}
+
+/* With nothing compiling from it */
+static void d3d9_hlsl_sources_free(d3d9_hlsl_sources_t *sources)
+{
+   d3d9_hlsl_file_t *e = (d3d9_hlsl_file_t*)
+      d3d9_hlsl_ptr_load(&sources->files);
+   while (e)
+   {
+      d3d9_hlsl_file_t *next = e->next;
+      free(e->text);
+      free(e);
+      e = next;
+   }
+   d3d9_hlsl_ptr_init(&sources->files);
+   d3d_pass_codes_free(&sources->codes);
+}
+
 /* BEGIN HLSL RENDERCHAIN */
 
 #define RARCH_HLSL_MAX_SHADERS 16
@@ -798,7 +851,8 @@ typedef struct hlsl_renderchain
    unsigned pass_data_count;
    hlsl_pass_data_t stock_data;
    /* What it is made from while it is, borrowed */
-   d3d9_hlsl_made_t *made;
+   d3d9_hlsl_made_t    *made;
+   d3d9_hlsl_sources_t *sources;
    /* A view's chain: its view, the viewport its passes are sized for,
     * that viewport's size packed, its last pass's input size, and
     * whether it ran this frame */
@@ -2349,7 +2403,7 @@ static void d3d9_hlsl_ctab_dump(const DWORD *bytecode, size_t bytecode_dwords,
 }
 #endif
 static bool d3d9_hlsl_compile_file(const char *prog, hlsl_pass_data_t *pd,
-      d3d_pass_codes_t *codes);
+      d3d9_hlsl_sources_t *sources);
 
 /* The next pass's programs, of the file at @path unless they are made
  * already. A pass without a file, or whose file won't compile, has none
@@ -2376,12 +2430,7 @@ static void d3d9_hlsl_renderchain_program(hlsl_renderchain_t *chain,
       memset(&chain->made->pass[i], 0, sizeof(chain->made->pass[i]));
    }
    else
-   {
-      d3d_pass_codes_t codes;
-      d3d_pass_codes_init(&codes);
-      d3d9_hlsl_compile_file(path, pd, &codes);
-      d3d_pass_codes_free(&codes);
-   }
+      d3d9_hlsl_compile_file(path, pd, chain->sources);
 
    if (pd->ps_bytecode && !pass->fprg)
       IDirect3DDevice9_CreatePixelShader(chain->chain.dev, pd->ps_bytecode,
@@ -3546,6 +3595,69 @@ static char *d3d9_hlsl_read_file(const char *path)
    return buf;
 }
 
+/* The text of the file at @path, read now unless it is there; the set's
+ * own. NULL when it can't be read. */
+static const char *d3d9_hlsl_source_get(d3d9_hlsl_sources_t *sources,
+      const char *path)
+{
+   d3d9_hlsl_file_t *e, *head;
+   const char *p;
+   size_t len;
+   uint32_t hash = 2166136261u;
+
+   for (p = path; *p; p++)
+      hash = (hash ^ (uint8_t)*p) * 16777619u;
+   len  = (size_t)(p - path);
+
+   for (e = (d3d9_hlsl_file_t*)d3d9_hlsl_ptr_load(&sources->files); e;
+         e = e->next)
+      if (e->hash == hash && !strcmp(e->path, path))
+         return e->text;
+
+   if (!(e = (d3d9_hlsl_file_t*)malloc(sizeof(*e) + len)))
+      return NULL;
+   if (!(e->text = d3d9_hlsl_read_file(path)))
+   {
+      free(e);
+      return NULL;
+   }
+   e->hash = hash;
+   memcpy(e->path, path, len + 1);
+   do
+   {
+      head    = (d3d9_hlsl_file_t*)d3d9_hlsl_ptr_load(&sources->files);
+      e->next = head;
+   } while (!d3d9_hlsl_ptr_cas(&sources->files, head, e));
+   return e->text;
+}
+
+/* Text that grows: a source and all that it includes, in one buffer */
+typedef struct d3d9_hlsl_text
+{
+   char  *s;
+   size_t len;
+   size_t cap;
+} d3d9_hlsl_text_t;
+
+/* Puts @len bytes of @p at the end, and a terminator after them */
+static bool d3d9_hlsl_text_append(d3d9_hlsl_text_t *out, const char *p,
+      size_t len)
+{
+   if (out->cap - out->len < len + 1)
+   {
+      size_t cap = (out->cap + len + 1) * 2;
+      char *tmp  = (char*)realloc(out->s, cap);
+      if (!tmp)
+         return false;
+      out->s     = tmp;
+      out->cap   = cap;
+   }
+   memcpy(out->s + out->len, p, len);
+   out->len        += len;
+   out->s[out->len] = '\0';
+   return true;
+}
+
 /* Simple #include preprocessor for Cg/HLSL shader files.
  *
  * Scans the source for lines matching:
@@ -3606,14 +3718,12 @@ static void preproc_add_define(preproc_defines_t *d, const char *name, size_t na
 
 static bool d3d9_hlsl_is_ident_char(char c);
 
-/* @defines is the file's, shared by all it includes; the caller's to free */
-static char *d3d9_hlsl_preprocess_includes(preproc_defines_t *defines,
+/* Puts @source, with all it includes, at the end of @out. @defines is the
+ * file's, shared by all it includes. Both are the caller's to free. */
+static bool d3d9_hlsl_preprocess_includes(preproc_defines_t *defines,
+      d3d9_hlsl_sources_t *sources, d3d9_hlsl_text_t *out,
       const char *source, const char *base_dir, unsigned depth)
 {
-   size_t src_len = strlen(source);
-   size_t cap     = src_len * 2 + 1;
-   size_t pos     = 0;
-   char *out      = (char*)malloc(cap);
    const char *p  = source;
 
    /* Conditional compilation stack */
@@ -3622,13 +3732,10 @@ static char *d3d9_hlsl_preprocess_includes(preproc_defines_t *defines,
    int    cond_depth = 0;
    bool   output_enabled = true;
 
-   if (!out)
-      return NULL;
    if (depth > 16)
    {
       RARCH_WARN("[D3D9 HLSL] Includes nested too deeply in \"%s\".\n", base_dir);
-      out[0] = '\0';
-      return out;
+      return true;
    }
 
    /* Initialize top-level as active */
@@ -3981,7 +4088,7 @@ static char *d3d9_hlsl_preprocess_includes(preproc_defines_t *defines,
                   char inc_path[PATH_MAX_LENGTH];
                   size_t name_len_n = (size_t)(name_end - name_start);
                   size_t dir_len;
-                  char *inc_src;
+                  const char *inc_src;
 
                   /* path_basedir() left the separator on @base_dir */
                   dir_len = strlcpy(inc_path, base_dir, sizeof(inc_path));
@@ -3992,36 +4099,22 @@ static char *d3d9_hlsl_preprocess_includes(preproc_defines_t *defines,
                   memcpy(inc_path + dir_len, name_start, name_len_n);
                   inc_path[dir_len + name_len_n] = '\0';
 
-                  inc_src = d3d9_hlsl_read_file(inc_path);
+                  inc_src = d3d9_hlsl_source_get(sources, inc_path);
                   if (!inc_src)
                      RARCH_WARN("[D3D9 HLSL] Could not open include: %s\n", inc_path);
                   if (inc_src)
                   {
-                     char *resolved_inc;
+                     size_t from = out->len;
                      /* Its own includes are found beside it */
                      path_basedir(inc_path);
 
-                     resolved_inc = d3d9_hlsl_preprocess_includes(defines,
-                           inc_src, inc_path, depth + 1);
-                     free(inc_src);
-
-                     if (resolved_inc)
-                     {
-                        size_t resolved_len = strlen(resolved_inc);
-                        while (pos + resolved_len + 2 >= cap)
-                        {
-                           char *tmp;
-                           cap *= 2;
-                           if (!(tmp = (char*)realloc(out, cap)))
-                           { free(out); free(resolved_inc); return NULL; }
-                           out = tmp;
-                        }
-                        memcpy(out + pos, resolved_inc, resolved_len);
-                        pos += resolved_len;
-                        if (resolved_len > 0 && resolved_inc[resolved_len - 1] != '\n')
-                           out[pos++] = '\n';
-                        free(resolved_inc);
-                     }
+                     if (!d3d9_hlsl_preprocess_includes(defines, sources,
+                              out, inc_src, inc_path, depth + 1))
+                        return false;
+                     if (     out->len > from
+                           && out->s[out->len - 1] != '\n'
+                           && !d3d9_hlsl_text_append(out, "\n", 1))
+                        return false;
 
                      p = line_end;
                      continue;
@@ -4032,25 +4125,14 @@ static char *d3d9_hlsl_preprocess_includes(preproc_defines_t *defines,
       }
 
       /* Output the line if enabled (and not a consumed preprocessor directive) */
-      if (output_enabled)
-      {
-         while (pos + line_len + 1 >= cap)
-         {
-            char *tmp;
-            cap *= 2;
-            if (!(tmp = (char*)realloc(out, cap)))
-            { free(out); return NULL; }
-            out = tmp;
-         }
-         memcpy(out + pos, p, line_len);
-         pos += line_len;
-      }
+      if (     output_enabled
+            && !d3d9_hlsl_text_append(out, p, line_len))
+         return false;
 
       p = line_end;
    }
 
-   out[pos] = '\0';
-   return out;
+   return true;
 }
 
 /* =====================================================================
@@ -6418,13 +6500,14 @@ static char *d3d9_hlsl_parameters_to_uniforms(char *resolved)
 
 /* Compile the shader file @prog into @pd, with its CTAB info. Reads the
  * source, preprocesses #include directives, fixes Cg-isms, then compiles
- * what @codes has not got. On any thread: the device has no part in it. */
+ * what @sources has not got. On any thread: the device has no part in it. */
 static bool d3d9_hlsl_compile_file(const char *prog, hlsl_pass_data_t *pd,
-      d3d_pass_codes_t *codes)
+      d3d9_hlsl_sources_t *sources)
 {
    d3d_pass_code_t code_f, code_v;
-   char *source   = NULL;
-   char *resolved = NULL;
+   const char *source;
+   char *resolved        = NULL;
+   d3d9_hlsl_text_t text = {0};
    char base_dir[PATH_MAX_LENGTH];
    preproc_defines_t defines = {0};
 
@@ -6432,7 +6515,7 @@ static bool d3d9_hlsl_compile_file(const char *prog, hlsl_pass_data_t *pd,
       return false;
 
    /* Read source file */
-   source = d3d9_hlsl_read_file(prog);
+   source = d3d9_hlsl_source_get(sources, prog);
    if (!source)
    {
       RARCH_ERR("[D3D9 HLSL] Could not read shader file: %s\n", prog);
@@ -6444,9 +6527,13 @@ static bool d3d9_hlsl_compile_file(const char *prog, hlsl_pass_data_t *pd,
    path_basedir(base_dir);
 
    /* Resolve #include directives */
-   resolved = d3d9_hlsl_preprocess_includes(&defines, source, base_dir, 0);
+   if (     d3d9_hlsl_text_append(&text, "", 0)
+         && d3d9_hlsl_preprocess_includes(&defines, sources, &text, source,
+            base_dir, 0))
+      resolved = text.s;
+   else
+      free(text.s);
    preproc_defines_free(&defines);
-   free(source);
 
    if (!resolved)
    {
@@ -6785,14 +6872,14 @@ static bool d3d9_hlsl_compile_file(const char *prog, hlsl_pass_data_t *pd,
       }
    }
 
-   if (!d3d_pass_code_get_cg(codes, resolved, prog,
+   if (!d3d_pass_code_get_cg(&sources->codes, resolved, prog,
             "main_fragment", "ps_3_0", &code_f))
    {
       RARCH_ERR("[D3D9 HLSL] Could not compile fragment shader (%s).\n", prog);
       free(resolved);
       return false;
    }
-   if (!d3d_pass_code_get_cg(codes, resolved, prog,
+   if (!d3d_pass_code_get_cg(&sources->codes, resolved, prog,
             "main_vertex", "vs_3_0", &code_v))
    {
       RARCH_ERR("[D3D9 HLSL] Could not compile vertex shader (%s).\n", prog);
@@ -7547,7 +7634,7 @@ static bool d3d9_hlsl_pass_registers(hlsl_pass_data_t *pd,
 }
 
 static bool d3d9_hlsl_init_chain(d3d9_video_t *d3d,
-      unsigned input_scale, bool rgb32)
+      unsigned input_scale, bool rgb32, d3d9_hlsl_sources_t *sources)
 {
    struct LinkInfo link_info;
 #ifndef _XBOX
@@ -7569,6 +7656,7 @@ static bool d3d9_hlsl_init_chain(d3d9_video_t *d3d,
       if (!renderchain)
          return false;
       renderchain->made             = (d3d9_hlsl_made_t*)d3d->preset_made;
+      renderchain->sources          = sources;
       renderchain->chain.sw_fb      = &d3d->sw_fb;
       d3d->renderchain_data         = renderchain;
       d3d->preset_changed           = false;
@@ -7674,6 +7762,7 @@ static bool d3d9_hlsl_init_chain(d3d9_video_t *d3d,
             return false;
 
       _chain->made     = NULL;
+      _chain->sources  = NULL;
       d3d9_hlsl_made_free((d3d9_hlsl_made_t*)d3d->preset_made);
       d3d->preset_made = NULL;
    }
@@ -7836,6 +7925,7 @@ static bool d3d9_hlsl_reset(d3d9_video_t *d3d, D3DPRESENT_PARAMETERS *d3dpp)
 static bool d3d9_hlsl_initialize(
       d3d9_video_t *d3d, const video_info_t *info)
 {
+   d3d9_hlsl_sources_t sources;
    bool ret             = true;
 
    /* Whatever device comes, it is taken up below */
@@ -7865,7 +7955,10 @@ static bool d3d9_hlsl_initialize(
 
    d3d9_present_init(d3d, info->vsync);
 
-   if (!d3d9_hlsl_init_chain(d3d, info->input_scale, info->rgb32))
+   d3d9_hlsl_sources_init(&sources);
+   ret = d3d9_hlsl_init_chain(d3d, info->input_scale, info->rgb32, &sources);
+   d3d9_hlsl_sources_free(&sources);
+   if (!ret)
    {
       RARCH_ERR("[D3D9 HLSL] Failed to initialize render chain.\n");
       return false;
@@ -8001,7 +8094,7 @@ typedef struct d3d9_hlsl_load
    retro_atomic_int_t   building;
    retro_atomic_int_t   ended;   /* the tasks not begun have nothing to do */
    d3d9_hlsl_made_t    *made;
-   d3d_pass_codes_t     codes;   /* what the tasks compiled */
+   d3d9_hlsl_sources_t  sources; /* what the tasks read and compiled */
    struct video_shader  shader;
 } d3d9_hlsl_load_t;
 
@@ -8016,7 +8109,7 @@ static void d3d9_hlsl_load_unref(d3d9_hlsl_load_t *ld)
    if (retro_atomic_fetch_add_int(&ld->refs, -1) != 1)
       return;
    d3d9_hlsl_made_free(ld->made);
-   d3d_pass_codes_free(&ld->codes);
+   d3d9_hlsl_sources_free(&ld->sources);
    free(ld);
 }
 
@@ -8025,7 +8118,7 @@ static void d3d9_hlsl_load_unref(d3d9_hlsl_load_t *ld)
 static void d3d9_hlsl_load_compile(d3d9_hlsl_load_t *ld, unsigned i)
 {
    d3d9_hlsl_compile_file(ld->shader.pass[i].source.path,
-         &ld->made->pass[i].data, &ld->codes);
+         &ld->made->pass[i].data, &ld->sources);
    ld->made->pass[i].tried = true;
 }
 
@@ -8110,7 +8203,7 @@ static bool d3d9_hlsl_shader_load_begin(void *data, shader_load_deferred_t *d)
    retro_atomic_int_init(&ld->refs, 1);
    retro_atomic_int_init(&ld->building, 0);
    retro_atomic_int_init(&ld->ended, 0);
-   d3d_pass_codes_init(&ld->codes);
+   d3d9_hlsl_sources_init(&ld->sources);
    /* before the tasks, which all use what it finds */
    d3d_compiler_load();
    d->step_any_thread = true;

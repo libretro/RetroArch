@@ -42,6 +42,7 @@ static const struct
 };
 
 static unsigned failures;
+static unsigned opened;
 
 static RFILE *test_open(const char *path, unsigned mode, unsigned hints)
 {
@@ -50,7 +51,10 @@ static RFILE *test_open(const char *path, unsigned mode, unsigned hints)
    (void)hints;
    for (i = 0; i < sizeof(files) / sizeof(files[0]); i++)
       if (!strcmp(files[i].path, path))
+      {
+         opened++;
          return (RFILE*)&files[i];
+      }
    return NULL;
 }
 
@@ -110,12 +114,40 @@ static void check(const char *name, char *got, const char *want)
    free(got);
 }
 
+/* What the includes come from, for the whole run: each is opened once */
+static d3d9_hlsl_sources_t sources;
+
+static char *expand(preproc_defines_t *defines, const char *source)
+{
+   d3d9_hlsl_text_t text = {0};
+   if (!d3d9_hlsl_preprocess_includes(defines, &sources, &text, source,
+            "dir/", 0))
+      exit(2);
+   return text.s;
+}
+
 static char *includes(const char *source)
 {
    preproc_defines_t defines = {0};
-   char *out = d3d9_hlsl_preprocess_includes(&defines, source, "dir/", 0);
+   char *out = expand(&defines, source);
    preproc_defines_free(&defines);
    return out;
+}
+
+static void check_read_once(void)
+{
+   const char *a  = d3d9_hlsl_source_get(&sources, "dir/a.inc");
+   unsigned before = opened;
+   check("a file is read once and lent after that",
+         includes("#include \"a.inc\"\n#include \"a.inc\"\n"),
+         "A\nB\nsub C\nC\nA\nB\nsub C\nC\n");
+   if (     !a || opened != before
+         || d3d9_hlsl_source_get(&sources, "dir/a.inc") != a
+         || d3d9_hlsl_source_get(&sources, "dir/none.inc"))
+   {
+      printf("FAIL opened %u more\n", opened - before);
+      failures++;
+   }
 }
 
 /* Passes compile side by side: one's names are not another's */
@@ -123,9 +155,9 @@ static void check_defines_apart(void)
 {
    preproc_defines_t a = {0};
    preproc_defines_t b = {0};
-   char *first  = d3d9_hlsl_preprocess_includes(&a, "#define X 1\n", "dir/", 0);
-   char *second = d3d9_hlsl_preprocess_includes(&b,
-         "#ifdef X\nx\n#else\ny\n#endif\n", "dir/", 0);
+   char *first  = expand(&a, "#define X 1\n");
+   char *second = expand(&b,
+         "#ifdef X\nx\n#else\ny\n#endif\n");
    bool apart   = first && second && strchr(second, 'y') && !strchr(second, 'x')
       && preproc_is_defined(&a, "X", 1) && !preproc_is_defined(&b, "X", 1);
    printf("%s two files' names kept apart\n", apart ? "ok  " : "FAIL");
@@ -270,6 +302,7 @@ static void check_loops(void)
 
 int main(void)
 {
+   d3d9_hlsl_sources_init(&sources);
    check("comments",
          d3d9_hlsl_read_file("dir/comments.cg"),
          "a \nb  \n\n c\n#define D 1   + 2 \\\n + 3  \n \n d\n"
@@ -277,11 +310,13 @@ int main(void)
    check("no comment", d3d9_hlsl_read_file("dir/slash.cg"), "\n/");
    check_defines_apart();
    check_includes();
+   check_read_once();
    check_parameters();
    check_semantics();
    check_samplers();
    check_outputs();
    check_loops();
+   d3d9_hlsl_sources_free(&sources);
    puts(failures ? "source passes: failures" : "source passes: pass");
    return failures ? 1 : 0;
 }
