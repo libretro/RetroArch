@@ -714,6 +714,9 @@ static void answer(task_cloud_sync_fetch_state_t *fetch)
 static const struct entry *journaled;
 
 /* Syncs the files under directory/disk as "saves" */
+/* What the local manifest says of every file's size and date */
+static int64_t known_bytes, known_mtime;
+
 /* Threads: 1 with what the worker hashed, 2 with files written since */
 static int hashed_ahead;
 
@@ -732,6 +735,11 @@ static void diff(const char *name, const struct entry *on_server,
    if (!unlisted)
       st->server_manifest  = manifest_of(on_server);
    st->local_manifest      = manifest_of(on_local);
+   for (i = 0; known_mtime && i < st->local_manifest->size; i++)
+   {
+      st->local_manifest->list[i].bytes = known_bytes;
+      st->local_manifest->list[i].mtime = known_mtime;
+   }
    if (journaled)
    {
       st->journal          = manifest_of(journaled);
@@ -1679,6 +1687,88 @@ static void ahead_lane(void)
    free(st);
 }
 
+/* A diff that sends @what */
+static void diff_sent(const char *name, const struct entry *both, const char *what)
+{
+   static const struct entry after[] = {
+      { "saves/a.srm", NEW }, { "saves/sub/b.srm", TWO }, { NULL, NULL } };
+   WANT(after, after, false);
+   diff(name, both, both, 0);
+   CHECK(!strcmp(sent, what) && !*deleted && !fetches);
+}
+
+/* A file of the size and date it was last synced with is not read, and one
+ * of any other is; what is noted of them */
+static void stat_lane(void)
+{
+   static const struct entry both[]  = {
+      { "saves/a.srm", ONE }, { "saves/sub/b.srm", TWO }, { NULL, NULL } };
+   static const struct entry rows[]  = { { "saves/A.srm", ONE },
+      { "saves/new.srm", ONE }, { "saves/other.srm", ONE },
+      { "saves/same.srm", ONE }, { NULL, NULL } };
+   static const char *stats[]        = { "3:1700000000", "0:1", "3:", ":3", "3",
+      "", "3:17x", "-3:17", "3:-17", "3:1234567890123456789", "3:17:1" };
+   static const int64_t want[][2]    = { { 3, 1700000000 }, { 0, 1 } };
+   const int64_t date                = 1700000000;
+   char path[160];
+   unsigned i;
+   struct cloud_file row;
+   task_cloud_sync_state_t *st = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
+
+   for (i = 0; i < ARRAY_SIZE(stats); i++)
+   {
+      memset(&row, 0, sizeof(row));
+      tcs_parse_stat(&row, stats[i]);
+      CHECK(row.bytes == (i < 2 ? want[i][0] : 0) && row.mtime == (i < 2 ? want[i][1] : 0));
+   }
+
+   for (hashed_ahead = 0; hashed_ahead < 2; hashed_ahead++)
+   {
+      put("a.srm", "new");   /* not what it says: only a read would tell */
+      put("sub/b.srm", "two");
+      snprintf(path, sizeof(path), "%s/disk/a.srm", directory);
+      CHECK(path_set_mtime(path, date));
+      snprintf(path, sizeof(path), "%s/disk/sub/b.srm", directory);
+      CHECK(path_set_mtime(path, date));
+      known_bytes = 3;
+      known_mtime = date;
+      WANT(both, both, false);
+      diff("known by size and date", both, both, 0);
+      CHECK(!*sent && !*deleted && !fetches);
+      known_mtime = date + 1;
+      diff_sent("another date", both, "saves/a.srm ");
+      known_mtime = date;
+      known_bytes = 4;
+      diff_sent("another size", both, "saves/a.srm ");
+   }
+   hashed_ahead = 0;
+   known_mtime  = known_bytes = 0;
+
+   /* Of the very name and hash, and older than the sync */
+   st->start_date             = date;
+   st->updated_local_manifest = manifest_of(rows);
+   st->current_manifest       = manifest_of(rows);
+   st->local_manifest         = manifest_of(rows);
+   for (i = 0; i < 4; i++)
+   {
+      st->current_manifest->list[i].bytes = 3;
+      st->current_manifest->list[i].mtime = date - 100;
+   }
+   st->current_manifest->list[0].key[6]   = 'a';
+   st->current_manifest->list[1].mtime    = date - 1;
+   st->current_manifest->list[2].hash[0] ^= 1;
+   task_cloud_sync_note_stats(st);
+   for (i = 0; i < 4; i++)
+      CHECK((st->updated_local_manifest->list[i].mtime > 0) == (i == 3));
+   CHECK(st->updated_local_manifest->list[3].bytes == 3);
+   cloud_manifest_free(st->updated_local_manifest);
+   cloud_manifest_free(st->current_manifest);
+   cloud_manifest_free(st->local_manifest);
+   free(st);
+   put("a.srm", NULL);
+   put("sub/b.srm", NULL);
+}
+
 /* Whichever allocation of a sync fails: what it writes of a file is what
  * was there, or what it has done, with the version of that; and nothing at
  * all rather than less */
@@ -2599,6 +2689,7 @@ int main(void)
       diff_lanes();
    hashed_ahead = 0;
    ahead_lane();
+   stat_lane();
    lineage_lanes();
    emptied_lanes();
    full_disk_lanes();

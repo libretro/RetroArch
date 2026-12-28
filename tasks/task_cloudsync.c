@@ -24,6 +24,7 @@
 #include <rthreads/rthreads.h>
 #endif
 #include <streams/file_stream.h>
+#include <inttypes.h>
 #include <limits.h>
 #include <string/stdstring.h>
 #include <time/rtime.h>
@@ -376,9 +377,30 @@ static bool tcs_object_member_handler(void *ctx, const char *s, size_t len)
       list->parsing = CLOUD_MANIFEST_MEMBER_VERSION;
    else if (string_is_equal(s, "was"))
       list->parsing = CLOUD_MANIFEST_MEMBER_WAS;
+   else if (string_is_equal(s, "stat"))
+      list->parsing = CLOUD_MANIFEST_MEMBER_STAT;
    else
       list->parsing = CLOUD_MANIFEST_MEMBER_HASH;
    return true;
+}
+
+/* "<bytes>:<mtime>", 18 digits each at most; anything else is none */
+static void tcs_parse_stat(struct cloud_file *row, const char *s)
+{
+   int64_t  n[2];
+   unsigned i;
+   for (i = 0; i < 2; i++)
+   {
+      unsigned digits = 0;
+      n[i] = 0;
+      for (; ISDIGIT((unsigned char)*s) && digits < 19; s++, digits++)
+         n[i] = n[i] * 10 + (*s - '0');
+      if (!digits || digits > 18 || *s != (i ? '\0' : ':'))
+         return;
+      s++;
+   }
+   row->bytes = n[0];
+   row->mtime = n[1];
 }
 
 static bool tcs_string_handler(void *ctx, const char *s, size_t len)
@@ -389,6 +411,11 @@ static bool tcs_string_handler(void *ctx, const char *s, size_t len)
    char *copy;
    if (!list->size)
       return false;
+   if (list->parsing == CLOUD_MANIFEST_MEMBER_STAT)
+   {
+      tcs_parse_stat(&list->list[list->size - 1], s);
+      return true;
+   }
    if (!(copy = strdup(s)))
    {
       list->no_memory = true;
@@ -899,6 +926,45 @@ static void task_cloud_sync_drop_unfinished(const char *path)
       RARCH_LOG(CSPFX "Removed what was left of a download, \"%s\".\n", path);
 }
 
+/* cloud_manifest_find() takes names that differ in case for one */
+static const struct cloud_file *task_cloud_sync_same_name(
+      const cloud_manifest_t *list, const char *key)
+{
+   const struct cloud_file *row = list ? cloud_manifest_find(list, key) : NULL;
+   return row && string_is_equal(row->key, key) ? row : NULL;
+}
+
+/* The last file added to the walk, at @dir's entry: one of the size and
+ * date that it was last synced with has the hash that it had then, and is
+ * not read. */
+static void task_cloud_sync_walk_known(task_cloud_sync_state_t *sync_state,
+      struct RDIR *dir)
+{
+   cloud_manifest_t        *current = sync_state->current_manifest;
+   struct cloud_file       *row     = &current->list[current->size - 1];
+   const struct cloud_file *known   = task_cloud_sync_same_name(
+         sync_state->local_manifest, row->key);
+   int64_t                  bytes   = -1;
+   int64_t                  mtime   = 0;
+
+   if (!retro_dirent_stat(dir, &bytes, &mtime))
+      return;
+#ifdef _WIN32
+   /* The entry of a link has the link's date, and no size, and that of
+    * a file with more than one name may be out of date */
+   if (     path_get_size(row->path) != bytes
+         || !path_get_mtime(row->path, &mtime))
+      return;
+#endif
+   if (bytes < 0 || mtime <= 0)
+      return;
+   row->bytes = bytes;
+   row->mtime = mtime;
+   if (     known && known->mtime == mtime && known->bytes == bytes
+         && !string_is_empty(known->hash))
+      row->hash = strdup(known->hash);
+}
+
 /* One entry of the walk: the next name in the deepest open directory,
  * which adds a file to current_manifest or opens a subdirectory, or
  * the end of that directory. Lists what dir_list_new() lists for the
@@ -964,8 +1030,11 @@ static bool task_cloud_sync_walk_step(task_cloud_sync_state_t *sync_state)
       task_cloud_sync_drop_unfinished(path);
       return true;
    }
-   return cloud_manifest_append(sync_state->current_manifest, path,
-         CS_WALK_ALT(sync_state), NULL);
+   if (!cloud_manifest_append(sync_state->current_manifest, path,
+         CS_WALK_ALT(sync_state), NULL))
+      return false;
+   task_cloud_sync_walk_known(sync_state, top->dir);
+   return true;
 }
 
 /* Root names are literals; paths must survive changes to the main-thread
@@ -1718,6 +1787,12 @@ static void task_cloud_sync_ahead_handler(retro_task_t *task)
          && (size_t)row < ahead->list->size)
    {
       const char *path = ahead->list->list[row].path;
+      /* Known already */
+      if (!ahead->file && ahead->hash[row][0])
+      {
+         retro_atomic_store_release_int(&ahead->done, ++row);
+         continue;
+      }
       if (!ahead->file)
       {
          if (
@@ -1759,10 +1834,16 @@ static void task_cloud_sync_ahead_cleanup(retro_task_t *task)
 static void task_cloud_sync_ahead_begin(task_cloud_sync_state_t *sync_state)
 {
    size_t        rows  = sync_state->current_manifest->size;
+   size_t        i, known = 0;
    tcs_ahead_t  *ahead;
    retro_task_t *task;
 
-   if (!rows || rows > INT_MAX || !task_queue_is_threaded()
+   for (i = 0; i < rows; i++)
+      if (sync_state->current_manifest->list[i].hash)
+         known++;
+   if (known)
+      RARCH_LOG(CSPFX "%u of them are as they were last synced.\n", (unsigned)known);
+   if (known == rows || rows > INT_MAX || !task_queue_is_threaded()
          || !(ahead = (tcs_ahead_t*)calloc(1, sizeof(*ahead))))
       return;
    ahead->hash = (char(*)[33])calloc(rows, sizeof(*ahead->hash));
@@ -1775,6 +1856,9 @@ static void task_cloud_sync_ahead_begin(task_cloud_sync_state_t *sync_state)
    if (ahead->hash && ahead->buf && (task = task_init()))
    {
       ahead->list            = sync_state->current_manifest;
+      for (i = 0; i < rows; i++)
+         if (ahead->list->list[i].hash)
+            strlcpy(ahead->hash[i], ahead->list->list[i].hash, sizeof(*ahead->hash));
       task->state            = ahead;
       task->handler          = task_cloud_sync_ahead_handler;
       task->cleanup          = task_cloud_sync_ahead_cleanup;
@@ -1847,8 +1931,6 @@ static bool task_cloud_sync_hash_current(task_cloud_sync_state_t *sync_state,
          || sync_state->current_idx >= sync_state->current_manifest->size)
       return true;
    item = &sync_state->current_manifest->list[sync_state->current_idx];
-   if (item->hash)
-      return true;
 #ifdef HAVE_BSV_MOVIE
    /* Left alone on both sides until a sync finds it whole */
    if (     movie_is_recorded_to(item->path)
@@ -1860,6 +1942,9 @@ static bool task_cloud_sync_hash_current(task_cloud_sync_state_t *sync_state,
       return true;
    }
 #endif
+
+   if (item->hash)
+      return true;
 
    if (!sync_state->hash_cur.file)
    {
@@ -3724,6 +3809,17 @@ static RFILE *task_cloud_sync_write_updated_manifest(cloud_manifest_t *manifest,
          rjsonwriter_add_string(writer, item->was);
          rjsonwriter_raw(writer, ",\n", 2);
       }
+      /* The local one's alone, and likewise */
+      if (item->mtime > 0 && !string_is_empty(item->hash))
+      {
+         char stat[48];
+         snprintf(stat, sizeof(stat), "%" PRId64 ":%" PRId64, item->bytes, item->mtime);
+         rjsonwriter_add_spaces(writer, 4);
+         rjsonwriter_add_string(writer, "stat");
+         rjsonwriter_raw(writer, ": ", 2);
+         rjsonwriter_add_string(writer, stat);
+         rjsonwriter_raw(writer, ",\n", 2);
+      }
 
       rjsonwriter_add_spaces(writer, 4);
       rjsonwriter_add_string(writer, "hash");
@@ -3767,6 +3863,33 @@ static RFILE *task_cloud_sync_write_updated_manifest(cloud_manifest_t *manifest,
  * behind instead means the next sync re-examines the same files and
  * re-uploads, which is wasteful and safe rather than quiet and lossy.
  */
+/* Notes the size and date of each file that the updated local manifest has
+ * the hash of. Those of a file written to as late as this sync say nothing:
+ * dates are in whole seconds, two on some disks, and it may be written to
+ * again in the same one. */
+#define CS_STAT_AGE 3
+static void task_cloud_sync_note_stats(task_cloud_sync_state_t *sync_state)
+{
+   size_t i;
+   cloud_manifest_t *local = sync_state->updated_local_manifest;
+   for (i = 0; local && i < local->size; i++)
+   {
+      struct cloud_file       *row  = &local->list[i];
+      const struct cloud_file *seen = task_cloud_sync_same_name(sync_state->current_manifest, row->key);
+      /* Not looked at this time */
+      if (!seen)
+         seen = task_cloud_sync_same_name(sync_state->local_manifest, row->key);
+      row->mtime = 0;
+      if (     seen && seen->mtime > 0 && !string_is_empty(row->hash)
+            && seen->mtime <= sync_state->start_date - CS_STAT_AGE
+            && string_is_equal(seen->hash, row->hash))
+      {
+         row->bytes = seen->bytes;
+         row->mtime = seen->mtime;
+      }
+   }
+}
+
 static void task_cloud_sync_commit_local_manifest(task_cloud_sync_state_t *sync_state)
 {
    /* both paths in one heap block: the task runs on small stacks */
@@ -3799,6 +3922,7 @@ static void task_cloud_sync_commit_local_manifest(task_cloud_sync_state_t *sync_
       return;
    }
 
+   task_cloud_sync_note_stats(sync_state);
    if ((file = task_cloud_sync_write_updated_manifest(
                sync_state->updated_local_manifest, tmp_path)))
    {
