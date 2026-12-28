@@ -94,6 +94,11 @@ static void sleep_us(int us)
    nanosleep(&ts, NULL);
 }
 
+/* The device is open from init() to free(); a query outside of that is
+ * one a real driver would answer from freed memory. */
+static retro_atomic_int_t is_open       = RETRO_ATOMIC_INT_INITIALIZER(0);
+static retro_atomic_int_t n_closed_uses = RETRO_ATOMIC_INT_INITIALIZER(0);
+
 static void *fake_init(const char *device, unsigned rate, unsigned latency,
       unsigned *new_rate)
 {
@@ -102,6 +107,7 @@ static void *fake_init(const char *device, unsigned rate, unsigned latency,
    sleep_us(retro_atomic_load_acquire_int(&stall_init_us));
    if (new_rate)
       *new_rate = rate;
+   retro_atomic_store_release_int(&is_open, 1);
    return &handle;
 }
 
@@ -127,10 +133,18 @@ static ssize_t fake_write(void *data, const void *buf, size_t size)
    return (ssize_t)size;
 }
 
-static bool fake_stop(void *data) { (void)data; return true; }
+static retro_atomic_int_t is_playing = RETRO_ATOMIC_INT_INITIALIZER(0);
+
+static bool fake_stop(void *data)
+{
+   (void)data;
+   retro_atomic_store_release_int(&is_playing, 0);
+   return true;
+}
 static bool fake_start(void *data, bool is_shutdown)
 {
    (void)data; (void)is_shutdown;
+   retro_atomic_store_release_int(&is_playing, 1);
    return true;
 }
 static bool fake_alive(void *data) { (void)data; return true; }
@@ -138,7 +152,11 @@ static void fake_set_nonblock(void *data, bool state)
 {
    (void)data; (void)state;
 }
-static void fake_free(void *data) { (void)data; }
+static void fake_free(void *data)
+{
+   (void)data;
+   retro_atomic_store_release_int(&is_open, 0);
+}
 static bool fake_use_float(void *data) { (void)data; return true; }
 static size_t fake_write_avail(void *data) { (void)data; return 4096; }
 static size_t fake_wait_writable(void *data, size_t len)
@@ -150,6 +168,13 @@ static size_t fake_wait_writable(void *data, size_t len)
    return len;
 }
 static size_t fake_buffer_size(void *data) { (void)data; return 8192; }
+static size_t fake_underruns(void *data)
+{
+   (void)data;
+   if (!retro_atomic_load_acquire_int(&is_open))
+      retro_atomic_fetch_add_int(&n_closed_uses, 1);
+   return 0;
+}
 /* A 5.1 device: the wrapper must hand this through, as it does
  * use_float, or the frontend writes stereo into 6-channel frames. */
 static uint32_t fake_layout(void *data) { (void)data; return 0x60Fu; }
@@ -171,7 +196,7 @@ static audio_driver_t fake_driver = {
    NULL,
    fake_wait_writable,
    NULL, /* frames_consumed */
-   NULL, /* underruns */
+   fake_underruns,
    fake_layout
 };
 
@@ -418,6 +443,20 @@ int main(void)
          "stop against a device that refused a write took %f ms: it waited "
          "for an acknowledgement from a thread that has left its loop",
          t1 - t0);
+   /* The device stays open until free(), but must not keep playing. */
+   {
+      unsigned n;
+      for (n = 0; n < 1000 && retro_atomic_load_acquire_int(&is_playing); n++)
+         sleep_us(1000);
+   }
+   CHECK(!retro_atomic_load_acquire_int(&is_playing),
+         "a device that refused a write was left playing");
+   /* The frontend still asks the driver, up to its own free(). */
+   sleep_us(50 * 1000);
+   if (drv)
+      drv->underruns(data);
+   CHECK(retro_atomic_load_acquire_int(&n_closed_uses) == 0,
+         "the driver was asked after the audio thread had freed it");
    retro_atomic_store_release_int(&fail_write, 0);
    printf("device refusal: reported in %u ms, stop returned in %.1f ms\n",
          i, t1 - t0);
@@ -430,6 +469,8 @@ int main(void)
    data = NULL;
    wrapper_drv = NULL;
    wrapper_ctx = NULL;
+   CHECK(!retro_atomic_load_acquire_int(&is_open),
+         "free left the device open");
 
    /* 5. A device slow to open: init still completes, reported once. */
    STAGE(23);

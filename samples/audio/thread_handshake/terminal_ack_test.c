@@ -90,6 +90,7 @@ void audio_thread_terminal_ack_test(void)
    driver.ident = "terminal";
    thread.driver = &driver;
    retro_eventcount_init(&thread.ec);
+   retro_atomic_int_init(&thread.released, 1);
    audio_thread_loop(&thread);
    assert(terminal_freed == 1);
    assert(terminal_native_load(&thread.stopped_ack) == AUDIO_THREAD_ACK_EXITED);
