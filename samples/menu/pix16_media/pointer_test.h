@@ -238,6 +238,39 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
    CHECK("4:3 override", !pix16_layout_wide(PIX16_LAYOUT_STANDARD, VIDEO_SCALE_PACK(960, 544)));
 #endif
    for (i = 0; i < 300; i++) render(menu_st);
+#ifdef HAVE_LANGEXTRA
+   {
+      /* THO THAHAN + SARA II + MAI EK, PHO PHUNG + SARA UU + MAI THO. */
+      const char *above = "\340\270\227\340\270\265\340\271\210";
+      const char *below = "\340\270\234\340\270\271\340\271\211";
+      bool shadow = pix->text_shadow;
+      pix->text_shadow = false;
+      pix16_clip_reset(pix);
+      pix16_fill(pix, 0, 0, 32, 24, 0);
+      CHECK("Thai marks fit with their base in one cell",
+            pix16_units(above) == 2 && pix16_units(below) == 2
+            && pix16_text(pix, 0, 8, above, 1, 1, 1) == 8);
+      CHECK("Thai tone stacks above the upper vowel",
+            pix->fb[4 * pix->fb_stride + 4] && pix->fb[6 * pix->fb_stride + 5]);
+      pix16_text(pix, 8, 8, below, 1, 1, 0);
+      CHECK("Thai lower vowel and tone share a base",
+            pix->fb[16 * pix->fb_stride + 10] && pix->fb[6 * pix->fb_stride + 11]);
+      CHECK("Thai wrap includes the marks", pix16_wrap_line("\340\270\227\340\270\265\340\271\210\340\270\241\340\270\262", 1) == 9);
+      CHECK("Thai wrap keeps a leading vowel with its base",
+            pix16_wrap_line("\340\270\201\340\271\200\340\270\201", 2) == 3);
+      CHECK("Thai wrap keeps a trailing vowel with its base",
+            pix16_wrap_line("\340\270\201\340\270\241\340\270\262", 2) == 3);
+      CHECK("Thai numeral and baht sign occupy two cells",
+            pix16_text(pix, 0, 8, "\340\271\221\340\270\277", 1, 1, 0) == 16);
+      pix16_fill(pix, 0, 0, 32, 24, 0);
+      pix->text_shadow = true;
+      CHECK("Scaled Thai marks stay inside their cell",
+            pix16_text(pix, 0, 8, above, 1, 2, 1) == 8
+            && pix->fb[8] == 1 && pix->fb[4 * pix->fb_stride + 10] == 1
+            && !pix->fb[16]);
+      pix->text_shadow = shadow;
+   }
+#endif
    pix16_test_keyboard_guide(pix, menu_st);
    menu_dialog_confirm_set(menu_st, MSG_PRESS_AGAIN_TO_QUIT, CMD_EVENT_QUIT);
    {

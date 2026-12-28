@@ -1355,13 +1355,34 @@ static uint32_t pix16_utf8_next(const char **sp)
    return cp;
 }
 
+#ifdef HAVE_LANGEXTRA
+#include "pix16_thai.h"
+
+static bool pix16_thai_mark(uint32_t cp)
+{
+   return cp == 0xE31 || (cp >= 0xE34 && cp <= 0xE3A)
+         || (cp >= 0xE47 && cp <= 0xE4E);
+}
+#endif
+
 /* Text is measured in 4-pixel units: two for a letter, three for
  * CJK, kana and Hangul (their 10-pixel glyphs plus a gap) */
 #define PIX16_UNIT_W 4
+/* With the extra ranges GCC duplicates the width tests in many text
+ * loops at -O3. Keep one copy, as in the RGUI rendering helpers. */
+#if defined(HAVE_LANGEXTRA) && !defined(__OPTIMIZE_SIZE__) && defined(__GNUC__)
+#if __GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 3)
+__attribute__((noinline))
+#endif
+#endif
 static int pix16_cp_units(uint32_t cp)
 {
    if (cp < 0x80)
       return 2;   /* nearly every character drawn */
+#ifdef HAVE_LANGEXTRA
+   if (pix16_thai_mark(cp))
+      return 0;
+#endif
    if (     (cp >= 0x200B && cp <= 0x200F)
          || cp == 0x2060 || cp == 0xFEFF)
       return 0;   /* zero-width spaces and marks */
@@ -1750,6 +1771,41 @@ static uint32_t pix16_cp_upper(uint32_t cp)
    return up;
 }
 
+#ifdef HAVE_LANGEXTRA
+/* In a normal cell the body occupies rows 1..6. Leave a blank row
+ * before marks, and use a second tier for a tone above a vowel. */
+static const char *pix16_thai_cluster(pix16_t *pix, int x, int y,
+      uint32_t cp, const char *s, uint16_t color, int scale)
+{
+   const uint8_t *base = pix16_thai_rows[cp - 0xE01];
+   bool upper = false;
+
+   pix16_glyph_rows(pix, x, y, -1, base, 10, 1, color, scale);
+   if (cp > 0xE2E)
+      return s;
+   while (*s)
+   {
+      const char *p = s;
+      uint32_t mark = pix16_utf8_next(&p);
+      int top;
+      if (!pix16_thai_mark(mark))
+         break;
+      if (mark >= 0xE38 && mark <= 0xE3A)
+         top = cp >= 0xE0D && cp <= 0xE10 ? 2 : 0;
+      else
+      {
+         top = upper ? -4 : -2;
+         upper = true;
+      }
+      /* Leave room for a tall right stem. */
+      pix16_glyph_rows(pix, x, y, top, pix16_thai_rows[mark - 0xE01],
+            10, top < 0 && base[1] ? 0 : 1, color, scale);
+      s = p;
+   }
+   return s;
+}
+#endif
+
 /* Draws what fits in max_chars columns of PIX16_GLYPH_W (0 =
  * unlimited); a character that would go past them is left off.
  * Returns the width drawn, unscaled. */
@@ -1767,6 +1823,22 @@ static int pix16_text(pix16_t *pix, int x, int y, const char *s,
       if (max_chars && n + (size_t)units > max_u)
          break;
       s = next;
+#ifdef HAVE_LANGEXTRA
+      if (cp >= 0xE01 && cp <= 0xE5B && (cp < 0xE3B || cp >= 0xE3F))
+      {
+         if (!units)
+            continue; /* orphan mark at the start of a clipped string */
+         /* Shadow the whole cluster first so a tone's shadow cannot
+          * paint over the upper vowel. */
+         if (pix->text_shadow)
+            pix16_thai_cluster(pix, x + scale, y + scale, cp, s,
+                  pix->colors[PIX16_C_J_SHADOW], scale);
+         s = pix16_thai_cluster(pix, x, y, cp, s, color, scale);
+         x += PIX16_GLYPH_W * scale;
+         n += 2;
+         continue;
+      }
+#endif
       /* a capital is as wide as its letter: widths need no change */
       if (pix->text_upper && cp >= 'a')
          cp = pix16_cp_upper(cp);
@@ -3902,6 +3974,19 @@ static size_t pix16_wrap_line(const char *s, size_t cols)
       n     = (size_t)(p - s);
       /* CJK has no spaces: any wide glyph ends a breakable run, as
        * does a zero-width space */
+#ifdef HAVE_LANGEXTRA
+      if (cp >= 0xE01 && cp <= 0xE5B)
+      {
+         /* Keep a leading vowel with its consonant and the following
+          * signs with their base, even in text without spaces. */
+         uint32_t next = pix16_utf8_next(&p);
+         if ((cp < 0xE40 || cp > 0xE44) && !pix16_thai_mark(next)
+               && next != 0xE30 && next != 0xE32 && next != 0xE33
+               && next != 0xE45 && next != 0xE46)
+            cut = n;
+      }
+      else
+#endif
       if (units != 2)
          cut = n;
    }
