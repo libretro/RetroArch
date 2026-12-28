@@ -775,6 +775,14 @@ int64_t retro_vfs_file_seek_internal(
       if (stream->scheme == VFS_SCHEME_NFS)
          return retro_vfs_file_seek_nfs(stream, offset, whence);
 #endif
+      /* Preserve stdio read-ahead when a core seeks before each block.
+       * A real seek must still clear EOF and separate reads from writes
+       * on update streams. Never match an unknown position (-1). */
+      if (     stream->stdio_readonly_file
+            && whence == SEEK_SET && offset >= 0
+            && offset == stream->stdio_pos
+            && !feof(stream->fp) && !ferror(stream->fp))
+         return 0;
       if (retro_vfs_fp_seek64(stream->fp, offset, whence) != 0)
       {
          stream->stdio_pos = -1;
@@ -2213,7 +2221,11 @@ static libretro_vfs_implementation_file *vfs_file_open(
       int64_t known = stable_size >= 0 ? stable_size
          : vfs_open_size(stream);
       if (known >= 0)
+      {
          stream->size = known;
+         stream->stdio_readonly_file = mode == RETRO_VFS_FILE_ACCESS_READ
+            && stream->scheme == VFS_SCHEME_NONE && stream->fp != NULL;
+      }
 #if defined(_WIN32) && !defined(_XBOX)
       else if (vfs_open_nonseekable(stream))
          stream->size = -1;
