@@ -56,6 +56,8 @@ struct transfer
    retro_task_callback_t cb;
    void                 *user_data;
    retro_time_t          due;
+   const char           *borrowed_path;
+   char                  original_path[PATH_MAX_LENGTH];
 };
 
 static void transfer_handler(retro_task_t *task)
@@ -77,6 +79,8 @@ static void transfer_callback(retro_task_t *task, void *task_data,
    (void)user_data;
    (void)task_data;
    memset(&response, 0, sizeof(response));
+   CHECK(*t->borrowed_path && !strcmp(t->borrowed_path, t->original_path),
+         "output path changed before the transfer callback");
    response.status = handle->http_type == 2 ? 404 : 200;
    t->cb(task, &response, t->user_data, handle->http_type == 3 ? "disk error" : err);
    retro_atomic_fetch_add_int(&transfer_callbacks, 1);
@@ -94,13 +98,15 @@ void *task_push_http_thumbnail(const char *url, const char *path,
 {
    retro_task_t    *task = task_init();
    struct transfer *t    = (struct transfer*)calloc(1, sizeof(*t));
-   (void)url; (void)path;
+   (void)url;
    if (!task || !t)
    {
       free(task);
       free(t);
       return NULL;
    }
+   t->borrowed_path = path;
+   strlcpy(t->original_path, path, sizeof(t->original_path));
    t->cb           = cb;
    t->user_data    = user_data;
    t->due          = cpu_features_get_time_usec() + 15000;
@@ -523,7 +529,7 @@ static void lane_automatic(void)
    handle.dir_thumbnails = "/thumbs";
    handle.type_idx = 1;
    download_pl_thumbnail(&handle);
-   CHECK(!*handle.http_path, "queued duplicate probed a known miss");
+   CHECK(!*handle.paths.icon_path, "queued duplicate probed a known miss");
 #endif
    CHECK(pl_thumb_uncached(&handle, now) == (1u << 3), "404 affected another type");
    handle.paths.system[0] = 'B';
@@ -573,6 +579,15 @@ static void lane_url(void)
    CHECK(!pl_thumb_prepare_download(&handle, url, sizeof(url))
          && handle.existing_types == pl_thumb_bit(3) && url[0] == '!',
          "local hit should skip URL construction");
+   strlcpy(handle.paths.system, "favorites", sizeof(handle.paths.system));
+   strlcpy(handle.paths.content_img, "Game (USA) (En,Fr)#?%.png",
+         sizeof(handle.paths.content_img));
+   CHECK(pl_thumb_prepare_download(&handle, handle.paths.right_path,
+            sizeof(handle.paths.right_path))
+         && !strcmp(handle.paths.right_path, expected)
+         && !strcmp(path_basename(handle.paths.icon_path), handle.paths.content_img)
+         && !strcmp(pl_thumb_system_name(&handle.paths), "Nintendo - Wii U"),
+         "favorites directory, URL and output path must coexist");
    CHECK(pl_thumb_url(url, sizeof(url), "Nintendo - Wii U", "Named_Boxarts",
             "Game (USA) (En,Fr)#?%.png") && !strcmp(url, expected),
          "wrong release name or unescaped URL delimiters");

@@ -51,7 +51,13 @@ bool gfx_thumbnail_update_path_cfg(gfx_thumbnail_path_data_t *path_data,
 { (void)path_data; (void)thumbnail_id; (void)cfg; return false; }
 size_t gfx_thumbnail_get_content_dir(gfx_thumbnail_path_data_t *path_data,
       char *s, size_t len)
-{ (void)path_data; (void)s; (void)len; return 0; }
+{
+   static const char dir[] = "Nintendo - Wii U";
+   if (strcmp(path_data->system, "favorites") || len < sizeof(dir))
+      return 0;
+   memcpy(s, dir, sizeof(dir));
+   return sizeof(dir) - 1;
+}
 
 bool playlist_config_copy(const playlist_config_t *src, playlist_config_t *dst)
 { *dst = *src; return true; }
