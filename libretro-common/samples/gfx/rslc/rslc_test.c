@@ -1098,6 +1098,64 @@ static void test_most_params(void)
    rslc_result_free(&r, &o);
 }
 
+/* The Fine and Coarse derivatives need a capability of their own, the
+ * plain ones do not, and only a fragment stage has any. */
+static void test_derivatives(void)
+{
+   static const struct { const char *call; bool control; } calls[] = {
+      { "dFdx(v)", false },      { "dFdy(v)", false },      { "fwidth(v)", false },
+      { "dFdxFine(v)", true },   { "dFdyFine(v)", true },   { "fwidthFine(v)", true },
+      { "dFdxCoarse(v)", true }, { "dFdyCoarse(v)", true }, { "fwidthCoarse(v)", true }
+   };
+   size_t i;
+   for (i = 0; i < sizeof(calls) / sizeof(calls[0]); i++)
+   {
+      unsigned stage;
+      for (stage = 0; stage < 2; stage++)
+      {
+         char   src[512];
+         char   err[256];
+         size_t k;
+         size_t n;
+         bool   ok;
+         bool   found = false;
+         struct rslc_opts   o;
+         struct rslc_result r;
+
+         n = (size_t)sprintf(src, "#version 450\nlayout(location = 0) in vec4 v;\n"
+               "layout(location = 0) out vec4 o;\nvoid main() { %so = %s; }\n",
+               stage ? "gl_Position = v; " : "", calls[i].call);
+         memset(&o, 0, sizeof(o));
+         memset(&r, 0, sizeof(r));
+         err[0]    = '\0';
+         o.dst     = RSLC_DST_SPIRV;
+         o.err     = err;
+         o.err_cap = sizeof(err);
+         ok = rslc_compile(src, n, stage ? RSLC_STAGE_VERTEX : RSLC_STAGE_FRAGMENT, &o, &r);
+         CHECK(ok == !stage);
+         if (!ok)
+         {
+            CHECK(strstr(err, "fragment stage") != NULL);
+            continue;
+         }
+         /* OpCapability DerivativeControl */
+         for (k = 5; k < r.spirv_len && (r.spirv[k] >> 16); k += r.spirv[k] >> 16)
+            if (r.spirv[k] == ((2u << 16) | 17u) && r.spirv[k + 1] == 51u)
+               found = true;
+         CHECK(found == calls[i].control);
+         /* and the module is one the reader takes */
+         {
+            struct rslc_result m;
+            memset(&m, 0, sizeof(m));
+            CHECK(rslc_compile_spirv(r.spirv, r.spirv_len, RSLC_STAGE_FRAGMENT, &o, &m));
+            if (m.blob)
+               rslc_result_free(&m, &o);
+         }
+         rslc_result_free(&r, &o);
+      }
+   }
+}
+
 /* --glsl <in> <version> [es]: print a stage as GLSL to stdout, with the
  * interface named as RetroArch's glcore driver names it.
  * --hlsl <in> <model>: print it as HLSL for shader model 40 / 50.
@@ -2748,6 +2806,7 @@ int main(int argc, char **argv)
    test_folding();
    test_folding_int_min();
    test_most_params();
+   test_derivatives();
    test_glsl();
    test_glsl_reserved();
    test_glsl_flatten();

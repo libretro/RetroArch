@@ -1069,6 +1069,7 @@ enum spv_section
 #define SPV_VERSION_1_0      0x00010000u
 #define SPV_CAP_SHADER       1
 #define SPV_CAP_IMAGEQUERY   50
+#define SPV_CAP_DERIVATIVECONTROL 51
 #define SPV_CAP_STORAGEIMAGEEXTENDED 49
 #define SPV_CAP_SAMPLEDBUFFER 46
 #define SPV_CAP_SAMPLED1D    43
@@ -1319,6 +1320,7 @@ struct spv_emit
    uint32_t             cur_label;    /* current block's label, 0 = terminated */
    uint32_t             entry_label;
    bool                 need_imagequery;
+   bool                 need_derivativecontrol;   /* the Fine and Coarse derivatives */
    bool                 need_storageimageextended;
    bool                 need_storageimagemultisample;
    bool                 need_storageimagewritewithoutformat;
@@ -3302,6 +3304,19 @@ static RSLC_NOINLINE uint32_t spv_builtin_node(struct spv_emit *e, const struct 
          return 0;
    }
    t0 = nargs ? atypes[0] : n->type;
+
+   /* what is measured between neighbouring pixels */
+   if (     (bfn >= RSLC_BFN_DFDX && bfn <= RSLC_BFN_FWIDTHCOARSE)
+         || bfn == RSLC_BFN_TEXTUREQUERYLOD)
+   {
+      if (e->c->stage != RSLC_STAGE_FRAGMENT)
+      {
+         rslc_err(e->c, "a derivative belongs to a fragment stage", NULL, n->line);
+         return 0;
+      }
+      if (bfn >= RSLC_BFN_DFDXFINE && bfn <= RSLC_BFN_FWIDTHCOARSE)
+         e->need_derivativecontrol = true;
+   }
 
    /* texture family */
    if (bfn >= RSLC_BFN_TEXTURESIZE && bfn <= RSLC_BFN_TEXTUREGATHEROFFSET)
@@ -5516,6 +5531,7 @@ static bool rslc_emit_spirv(struct rslc_ctx *c, struct rslc_result *result)
    SPV_CAP_IF(e->need_culldistance,      SPV_CAP_CULLDISTANCE);
 #endif
    SPV_CAP_IF(e->need_imagequery,        SPV_CAP_IMAGEQUERY);
+   SPV_CAP_IF(e->need_derivativecontrol, SPV_CAP_DERIVATIVECONTROL);
 #ifdef RSLC_EXTENDED
    SPV_CAP_IF(e->need_storageimageextended, SPV_CAP_STORAGEIMAGEEXTENDED);
    SPV_CAP_IF(e->need_storageimagewritewithoutformat, 56u /* StorageImageWriteWithoutFormat */);
@@ -6216,7 +6232,8 @@ static bool ing_scan(struct ing *g)
       switch (op)
       {
          case SpvOpCapability:
-            if (w[1] != SPV_CAP_SHADER && w[1] != SPV_CAP_IMAGEQUERY)
+            if (w[1] != SPV_CAP_SHADER && w[1] != SPV_CAP_IMAGEQUERY
+                  && w[1] != SPV_CAP_DERIVATIVECONTROL)
                return ing_fail(g, "SPIR-V capability beyond Shader");
             break;
          case SpvOpExtInstImport:
