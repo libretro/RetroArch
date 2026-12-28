@@ -211,6 +211,7 @@ typedef struct
    /* The task's, for task_queue_wake() */
    uint32_t ident;
    retro_time_t start_time;
+   int64_t      start_date; /* as path_get_mtime() has it */
    /* Captured on the main thread when the task is pushed: the handler
     * runs on the threaded task queue's worker, and a worker takes what
     * it needs as arguments rather than reading the settings mid-sync. */
@@ -1882,6 +1883,11 @@ typedef struct tcs_fetch
    bool                     again;
    /* The server has none in the place of the refused */
    bool                     gone;
+   /* The download is hashed, and file is the one that it is to replace */
+   bool                     replaces;
+   /* That one is not what the diff saw: written since */
+   bool                     written;
+   char                     hash[33];
 } task_cloud_sync_fetch_state_t;
 
 /* A download is written here first and moved into place only once it
@@ -1906,6 +1912,15 @@ static bool task_cloud_sync_fetch_commit(
       RARCH_LOG(CSPFX "Deferring \"%s\", the running core took it during the fetch.\n", key);
       filestream_delete(tmp);
       task_cloud_sync_carry_manifests_forward(sync_state, key, server_hash);
+      return false;
+   }
+   if (fetch_state->written)
+   {
+      /* Both sides have a change of their own */
+      RARCH_WARN(CSPFX "Conflicting change of %s: it was written to during the fetch.\n", key);
+      filestream_delete(tmp);
+      task_cloud_sync_carry_manifests_forward(sync_state, key, server_hash);
+      sync_state->conflicts = true;
       return false;
    }
    if (!sync_state->destructive && path_is_valid(fetch_state->local))
@@ -2113,6 +2128,43 @@ static void task_cloud_sync_fetched_done(task_cloud_sync_state_t *sync_state,
    task_cloud_sync_waiting_dec(sync_state);
 }
 
+/* What the diff saw in the place of the download @rec: NULL for none */
+static const char *task_cloud_sync_fetched_expects(
+      const task_cloud_sync_state_t *sync_state,
+      const task_cloud_sync_fetch_state_t *rec)
+{
+   const struct cloud_file *seen = cloud_manifest_find(
+         sync_state->current_manifest, CS_FILE_KEY(rec->server_file));
+   return seen ? CS_FILE_HASH(seen) : NULL;
+}
+
+/* The first of the queue is hashed, @hash: done, unless it is to replace
+ * a file. A save made since the diff is no one's to replace, so that is
+ * hashed next. */
+static void task_cloud_sync_fetched_hashed(task_cloud_sync_state_t *sync_state,
+      task_cloud_sync_fetch_state_t *rec, const char *hash)
+{
+   rec->file = NULL;
+   if (     hash[0] && !rec->upload && !rec->find
+         && path_is_valid(rec->local))
+   {
+      if (     sync_state->hash_buf
+            && task_cloud_sync_fetched_expects(sync_state, rec)
+            && (rec->file = filestream_open(rec->local, RETRO_VFS_FILE_ACCESS_READ,
+                  RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS)))
+      {
+         rec->replaces = true;
+         strlcpy(rec->hash, hash, sizeof(rec->hash));
+         task_cloud_sync_hash_begin(&sync_state->hash_fetched, rec->file);
+         return;
+      }
+      /* None was there, or it cannot be told what is */
+      rec->written = true;
+   }
+   sync_state->fetched = rec->next;
+   task_cloud_sync_fetched_done(sync_state, rec, hash);
+}
+
 /* Hashes the downloads handed over, inside @b, finishing each fetch
  * once its file is hashed. */
 static void task_cloud_sync_fetched_run(task_cloud_sync_state_t *sync_state,
@@ -2124,11 +2176,26 @@ static void task_cloud_sync_fetched_run(task_cloud_sync_state_t *sync_state,
       task_cloud_sync_fetch_state_t *rec = sync_state->fetched;
       char                           hash[33];
 
+      if (!sync_state->hash_buf)
+         sync_state->hash_buf = (uint8_t*)malloc(CS_HASH_CHUNK);
+      if (rec->replaces)
+      {
+         if (!task_cloud_sync_hash_step(&sync_state->hash_fetched,
+                  sync_state->hash_buf, b, hash))
+            return;
+         filestream_close(rec->file);
+         rec->file           = NULL;
+         rec->written        = !string_is_equal(hash,
+               task_cloud_sync_fetched_expects(sync_state, rec));
+         sync_state->fetched = rec->next;
+         task_cloud_sync_fetched_done(sync_state, rec, rec->hash);
+         continue;
+      }
       if (!rec->file)
       {
-         sync_state->fetched = rec->next;
          if (rec->gone)
          {
+            sync_state->fetched = rec->next;
             if (!task_cloud_sync_refused(rec, true, NULL))
             {
                task_cloud_sync_waiting_dec(sync_state);
@@ -2140,12 +2207,15 @@ static void task_cloud_sync_fetched_run(task_cloud_sync_state_t *sync_state,
          if (rec->version.same)
          {
             strlcpy(hash, rec->version.have, sizeof(hash));
-            task_cloud_sync_fetched_done(sync_state, rec, hash);
+            task_cloud_sync_fetched_hashed(sync_state, rec, hash);
          }
          /* A refused upload or delete: asked of the driver here, as
           * every read is */
          else
+         {
+            sync_state->fetched = rec->next;
             task_cloud_sync_see_refused(rec);
+         }
          continue;
       }
       /* Hashed by its driver as it came: not read back for that */
@@ -2153,17 +2223,13 @@ static void task_cloud_sync_fetched_run(task_cloud_sync_state_t *sync_state,
       {
          strlcpy(hash, rec->version.md5, sizeof(hash));
          filestream_close(rec->file);
-         sync_state->fetched = rec->next;
-         task_cloud_sync_fetched_done(sync_state, rec, hash);
+         task_cloud_sync_fetched_hashed(sync_state, rec, hash);
          continue;
       }
       if (!sync_state->hash_fetched.file)
       {
          task_cloud_sync_fetched_lend(rec);
-         if (     !sync_state->hash_buf
-               && !(sync_state->hash_buf = (uint8_t*)malloc(CS_HASH_CHUNK)))
-            hash[0] = '\0';
-         else
+         if (sync_state->hash_buf)
             task_cloud_sync_hash_begin(&sync_state->hash_fetched, rec->file);
       }
       if (sync_state->hash_fetched.file)
@@ -2180,8 +2246,7 @@ static void task_cloud_sync_fetched_run(task_cloud_sync_state_t *sync_state,
          free(h);
       }
       filestream_close(rec->file);
-      sync_state->fetched = rec->next;
-      task_cloud_sync_fetched_done(sync_state, rec, hash);
+      task_cloud_sync_fetched_hashed(sync_state, rec, hash);
    }
 }
 
@@ -2722,10 +2787,24 @@ static bool task_cloud_sync_delete_current_file(task_cloud_sync_state_t *sync_st
    struct cloud_file *item        = &sync_state->current_manifest->list[sync_state->current_idx];
    struct cloud_file *server_file = &sync_state->server_manifest->list[sync_state->server_idx];
    bool cloud_sync_destructive   = sync_state->destructive;
+   int64_t written;
 
    if (task_cloud_sync_defer_live_savefile(sync_state, CS_FILE_KEY(item),
             item->path, CS_FILE_HASH(server_file)))
       return false;
+
+   /* Written since this sync began, it need not be what was hashed: the
+    * next one tells. A date to come tells nothing. */
+   if (     path_get_mtime(item->path, &written)
+         && written > sync_state->start_date
+         && written <= (int64_t)time(NULL))
+   {
+      RARCH_LOG(CSPFX "Leaving \"%s\" for the next sync, it was written to during this one.\n",
+            CS_FILE_KEY(item));
+      task_cloud_sync_carry_manifests_forward(sync_state, CS_FILE_KEY(item),
+            CS_FILE_HASH(server_file));
+      return false;
+   }
 
    RARCH_WARN(CSPFX "Server has deleted \"%s\", so shall we.\n", CS_FILE_KEY(item));
 
@@ -4138,6 +4217,7 @@ static bool task_push_cloud_sync_with_mode(int conflict_resolution,
 
    task_cloud_sync_phase_set(sync_state, CLOUD_SYNC_PHASE_BEGIN);
    sync_state->start_time          = cpu_features_get_time_usec();
+   sync_state->start_date          = (int64_t)time(NULL);
    sync_state->conflict_resolution = conflict_resolution;
    sync_state->cb                  = cb;
    sync_state->cb_data             = cb_data;

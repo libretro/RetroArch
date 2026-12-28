@@ -363,6 +363,8 @@ void task_nbio_slice_close(nbio_budget_t *b) { (void)b; }
 bool task_nbio_slice_within_budget(void *ud, size_t avail, size_t len)
 { (void)ud; (void)avail; (void)len; return true; }
 
+#define OLD_MD5 "149603e6c03516362a8da23f624db945" /* of "old" */
+
 static void add(cloud_manifest_t *list, const char *path, const char *hash)
 {
    size_t at = list->size;
@@ -393,7 +395,7 @@ static void done(retro_task_t *task, void *data, void *ud, const char *error)
    {
       CHECK(cloud_manifest_search(st->updated_local_manifest, "saves/save.srm", &at));
       if (cloud_manifest_search(st->updated_local_manifest, "saves/save.srm", &at))
-         CHECK(string_is_equal(CS_FILE_HASH(&st->updated_local_manifest->list[at]), "old"));
+         CHECK(string_is_equal(CS_FILE_HASH(&st->updated_local_manifest->list[at]), OLD_MD5));
    }
    retired++;
 }
@@ -407,6 +409,10 @@ static void complete_fetch(void *data)
    task_cloud_sync_fetch_cb(fetch, "saves/save.srm", true, f);
 }
 
+/* A save made after the diff looked: 1 over the one it saw, 2 where it saw
+ * none */
+static int save_since;
+
 static void lane(bool threaded, bool deletion, bool owned, bool destructive)
 {
    retro_task_t *task = task_init();
@@ -417,8 +423,8 @@ static void lane(bool threaded, bool deletion, bool owned, bool destructive)
    struct tcs_root root = { "saves", NULL };
    retired = 0;
    live = 0;
-   expect_old = owned || no_swap;
-   expect_failure = no_swap;
+   expect_old = owned || no_swap || save_since;
+   expect_failure = no_swap || (save_since && !deletion);
    retro_atomic_store_relaxed_int(&off_main, 0);
    retro_atomic_store_relaxed_int(&ownership_checks, 0);
    CHECK(filestream_write_file(local_path, "old", 3));
@@ -432,8 +438,15 @@ static void lane(bool threaded, bool deletion, bool owned, bool destructive)
    st->dirlist = task_cloud_sync_copy_roots(&root, 1);
    strlcpy(st->dir_core_assets, directory, sizeof(st->dir_core_assets));
    add(st->server_manifest, NULL, deletion ? NULL : "new");
-   add(st->local_manifest, NULL, "old");
-   add(st->current_manifest, local_path, "old");
+   add(st->local_manifest, NULL, OLD_MD5);
+   add(st->current_manifest, local_path, OLD_MD5);
+   st->start_date = (int64_t)time(NULL);
+   if (save_since == 2)
+   {
+      /* None was there */
+      cloud_manifest_free(st->current_manifest);
+      st->current_manifest = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
+   }
    retro_atomic_int_init(&st->waiting, 0);
    retro_atomic_int_init(&st->phase, deletion ? CLOUD_SYNC_PHASE_DIFF : CLOUD_SYNC_PHASE_END);
    st->cb = done;
@@ -458,6 +471,13 @@ static void lane(bool threaded, bool deletion, bool owned, bool destructive)
    }
    /* A core takes the save after the transfer, before its commit. */
    live = owned;
+   if (save_since)
+   {
+      CHECK(filestream_write_file(local_path, "own", 3));
+      CHECK(path_set_mtime(local_path, st->start_date + (deletion ? 1 : 0)));
+      if (deletion)
+         retro_sleep(1100);
+   }
    task_queue_push(task);
    for (i = 0; i < 2000 && !retired; i++)
    {
@@ -468,7 +488,7 @@ static void lane(bool threaded, bool deletion, bool owned, bool destructive)
    CHECK(retro_atomic_load_relaxed_int(&off_main) == 0);
    CHECK(retro_atomic_load_relaxed_int(&ownership_checks) > 0);
    if (expect_old)
-      CHECK(holds(local_path, "old"));
+      CHECK(holds(local_path, save_since ? "own" : "old"));
    else if (!deletion)
       CHECK(holds(local_path, "new"));
    else
@@ -2402,6 +2422,15 @@ int main(void)
       lane(t != 0, true, true, false);
       lane(t != 0, true, false, false);
       /* The save is where it was, and in no backup */
+      for (save_since = 1; save_since < 3; save_since++)
+      {
+         lane(t != 0, false, false, false);
+         lane(t != 0, false, false, true);
+      }
+      save_since = 1;
+      lane(t != 0, true, false, false);
+      lane(t != 0, true, false, true);
+      save_since = 0;
       no_swap = true;
       lane(t != 0, false, false, false);
       lane(t != 0, false, false, true);
