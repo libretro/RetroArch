@@ -21858,7 +21858,15 @@ static bool menu_displaylist_ctl_internal(
 
                   if (entry && *entry->path)
                   {
-                     path_set(RARCH_PATH_CORE, entry->core_path);
+                     core_info_t *core_info = NULL;
+                     const char *core_path  = entry->core_path;
+                     if (settings->bools.playlist_portable_paths)
+                        core_info = playlist_entry_has_core(entry)
+                              ? playlist_entry_get_core_info(entry)
+                              : playlist_get_default_core_info(playlist);
+                     if (core_info)
+                        core_path = core_info->path;
+                     path_set(RARCH_PATH_CORE, core_path);
                      command_event(CMD_EVENT_LOAD_CORE_PERSIST, NULL);
                      runloop_set_current_core_type(CORE_TYPE_PLAIN, true);
 
@@ -21887,7 +21895,7 @@ static bool menu_displaylist_ctl_internal(
                               menu_st->driver_data->rpl_entry_selection_ptr);
 
                         if ((remembered = runloop_runtime_log_state_slot(settings,
-                                 entry->path, entry->core_path,
+                                 entry->path, core_path,
                                  runloop_st->name.savestate)) >= 0)
                            state_slot = remembered;
                      }

@@ -1488,6 +1488,10 @@ size_t core_info_get_file_id(const char *core_filename,
    char *last_underscore = NULL;
    if (!core_filename || !*core_filename)
       return 0;
+#ifndef _WIN32
+   if (strrchr(core_filename, '\\'))
+      core_filename = strrchr(core_filename, '\\') + 1;
+#endif
    /* Core file 'id' is filename without extension
     * or platform-specific suffix */
    /* > Remove extension */
@@ -1500,6 +1504,9 @@ size_t core_info_get_file_id(const char *core_filename,
     * which is, we change underscore to dot. Here, we need to change it back.
     */
    string_replace_all_chars(s, '.', '_');
+#else
+   if (string_ends_with(core_filename, ".libretro.framework"))
+      string_replace_all_chars(s, '.', '_');
 #endif
    /* > Remove suffix */
    last_underscore = (char*)strrchr(s, '_');

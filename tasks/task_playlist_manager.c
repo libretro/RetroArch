@@ -514,6 +514,10 @@ static void pl_manager_validate_core_association(
    /* Handle file path entries */
    if (!(there = path_is_valid(core_path)) && path_is_share(core_path))
       there = path_presence_soon(core_path);
+   if (     there <= 0
+         && core_info_find(core_path, &core_info)
+         && path_is_valid(core_info->path))
+      there = 1;
    if (!there)
    {
       if (playlist_content_is_gone(&pl_manager->look_core, core_path, NULL))

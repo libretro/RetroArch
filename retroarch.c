@@ -5562,8 +5562,10 @@ bool command_event(enum event_command cmd, void *data)
             playlist_config.old_format             = settings->bools.playlist_use_old_format;
             playlist_config.compress               = settings->bools.playlist_compression;
             playlist_config.fuzzy_archive_match    = settings->bools.playlist_fuzzy_archive_match;
-            /* don't use relative paths for content, music, video, and image histories */
-            playlist_config_set_base_content_directory(&playlist_config, NULL);
+            playlist_config_set_base_content_directory(&playlist_config,
+                  settings->bools.playlist_portable_paths
+                  ? settings->paths.directory_menu_content : NULL);
+            playlist_config.autofix_paths          = false;
 
             command_event(CMD_EVENT_HISTORY_DEINIT, NULL);
 
@@ -5901,6 +5903,9 @@ bool command_event(enum event_command cmd, void *data)
       case CMD_EVENT_ADD_TO_FAVORITES:
          {
             const struct command_playlist_add *add = (const struct command_playlist_add*)data;
+
+            if (settings->bools.playlist_portable_paths)
+               retroarch_favorites_init();
 
             /* Check whether favourites playlist is at capacity */
             if (     playlist_size(g_defaults.content_favorites)
@@ -12183,7 +12188,10 @@ void retroarch_favorites_init(void)
    playlist_config.old_format          = settings ? settings->bools.playlist_use_old_format : false;
    playlist_config.compress            = settings ? settings->bools.playlist_compression : false;
    playlist_config.fuzzy_archive_match = settings ? settings->bools.playlist_fuzzy_archive_match : false;
-   playlist_config_set_base_content_directory(&playlist_config, NULL);
+   playlist_config_set_base_content_directory(&playlist_config,
+         settings && settings->bools.playlist_portable_paths
+         ? settings->paths.directory_menu_content : NULL);
+   playlist_config.autofix_paths       = false;
 
    if (!settings || (rarch_st.flags & RARCH_FLAGS_USER_DIRS_HELD))
       return;

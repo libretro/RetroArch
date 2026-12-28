@@ -15078,6 +15078,7 @@ static bool ozone_cover_is_current(const struct playlist_entry *entry,
       const char *content_path, const char *core_path, const char *default_core)
 {
    const char *entry_core;
+   settings_t *settings = config_get_ptr();
    if (!entry || !content_path || !*content_path || !core_path || !*core_path
          || !entry->path || !string_is_equal(entry->path, content_path))
       return false;
@@ -15085,8 +15086,10 @@ static bool ozone_cover_is_current(const struct playlist_entry *entry,
    if (!entry_core || !*entry_core || string_is_equal(entry_core, FILE_PATH_DETECT))
       entry_core = default_core;
    return entry_core && *entry_core && !string_is_equal(entry_core, FILE_PATH_DETECT)
-         && string_is_equal(path_basename_nocompression(entry_core),
-               path_basename_nocompression(core_path));
+         && (string_is_equal(path_basename_nocompression(entry_core),
+               path_basename_nocompression(core_path))
+            || (settings && settings->bools.playlist_portable_paths
+               && core_info_core_file_id_is_equal(entry_core, core_path)));
 }
 
 static void ozone_update_covers(ozone_handle_t *ozone,

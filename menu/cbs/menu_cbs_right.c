@@ -638,7 +638,9 @@ static int playlist_association_right(unsigned type, const char *label,
          core_info = core_info_get(core_info_list, i);
          if (!core_info)
             continue;
-         if (string_starts_with(core_filename, core_info->core_file_id.str))
+         if (     string_starts_with(core_filename, core_info->core_file_id.str)
+               || (config_get_ptr()->bools.playlist_portable_paths
+                  && core_info_core_file_id_is_equal(default_core_path, core_info->path)))
             current = i;
       }
 

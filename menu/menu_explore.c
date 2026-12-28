@@ -133,6 +133,7 @@ struct explore_state
    gfx_surface_t **icons;
    const char *label_explore_item_str;
 
+   char base_content_directory[DIR_MAX_LENGTH];
    char title[1024];
    bool has_unknown[EXPLORE_CAT_COUNT];
    unsigned show_icons;
@@ -986,7 +987,8 @@ static int explore_build_step_playlists(struct explore_build *b,
             continue;
 
          playlist_config.path[0]                   = '\0';
-         playlist_config.base_content_directory[0] = '\0';
+         playlist_config_set_base_content_directory(&playlist_config,
+               b->state->base_content_directory);
          playlist_config.capacity                  = COLLECTION_SIZE;
          playlist_config.old_format                = false;
          playlist_config.compress                  = false;
@@ -1089,6 +1091,13 @@ static int explore_build_step_sort(struct explore_build *b,
    return 1;
 }
 
+static const char *explore_base_content_directory(void)
+{
+   settings_t *settings = config_get_ptr();
+   return settings->bools.playlist_portable_paths
+         ? settings->paths.directory_menu_content : "";
+}
+
 static explore_build_t *explore_build_begin(const char *directory_playlist,
       const char *directory_database, bool borrow)
 {
@@ -1119,6 +1128,8 @@ static explore_build_t *explore_build_begin(const char *directory_playlist,
    b->directory_playlist = directory_playlist;
    b->directory_database = directory_database;
    b->state->label_explore_item_str = MENU_ENUM_LABEL_EXPLORE_ITEM_STR;
+   strlcpy(b->state->base_content_directory, explore_base_content_directory(),
+         sizeof(b->state->base_content_directory));
    b->dir   = retro_vfs_opendir_impl(directory_playlist, false);
    b->phase = EXPLORE_BUILD_PLAYLISTS;
    return b;
@@ -1818,6 +1829,17 @@ unsigned menu_displaylist_explore(menu_rows_t *list, settings_t *settings)
    if (depth > 1)
       ((menu_file_list_cbs_t*)stack_top[depth - 1].actiondata)
          ->action_get_title = explore_action_get_title;
+
+   if (     state
+         && (  current_type == MENU_EXPLORE_TAB
+            || current_type == MENU_SETTING_HORIZONTAL_MENU)
+         && !string_is_equal(state->base_content_directory,
+               explore_base_content_directory()))
+   {
+      playlist_free_cached();
+      menu_explore_free();
+      state = NULL;
+   }
 
    if (!state)
    {

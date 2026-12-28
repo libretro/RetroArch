@@ -14635,6 +14635,10 @@ static void general_write_handler(rarch_setting_t *setting)
          }
 #endif
          break;
+      case MENU_ENUM_LABEL_PLAYLIST_PORTABLE_PATHS:
+      case MENU_ENUM_LABEL_RGUI_BROWSER_DIRECTORY:
+         retroarch_favorites_init();
+         break;
       case MENU_ENUM_LABEL_CONTENT_FAVORITES_SIZE:
          {
             unsigned new_capacity      = COLLECTION_SIZE;
