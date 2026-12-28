@@ -579,11 +579,15 @@ void gfx_widgets_draw_idle_logo(void *data, uintptr_t texture);
 
 /* Both panel destinations hold NAME_MAX_LENGTH bytes. Keep the
  * stored count alongside the text, including on smaller targets. */
+static INLINE size_t gfx_widgets_status_length(size_t len)
+{
+   return len < NAME_MAX_LENGTH ? len : NAME_MAX_LENGTH - 1;
+}
+
 static INLINE size_t gfx_widgets_copy_status(char *dst,
       const char *src, size_t len)
 {
-   if (len >= NAME_MAX_LENGTH)
-      len = NAME_MAX_LENGTH - 1;
+   len = gfx_widgets_status_length(len);
    memcpy(dst, src, len);
    dst[len] = '\0';
    return len;
@@ -593,6 +597,7 @@ static INLINE size_t gfx_widgets_copy_status(char *dst,
 static INLINE void gfx_widgets_update_status(dispgfx_widget_t *widgets,
       const char *text, size_t len)
 {
+   len = gfx_widgets_status_length(len);
    if (len == widgets->gfx_widgets_status_text_len
          && !memcmp(widgets->gfx_widgets_status_text, text, len))
       return;

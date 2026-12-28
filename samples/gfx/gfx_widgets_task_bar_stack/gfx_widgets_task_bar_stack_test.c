@@ -828,6 +828,7 @@ static void test_status_length(void)
    extern unsigned status_measures, pause_measures;
    float saved_line_height;
    extern bool alternate_pause_label;
+   char long_line[NAME_MAX_LENGTH + 2];
    const char label[] = "60 FPS";
    if (!widgets_up())
    {
@@ -947,6 +948,20 @@ static void test_status_length(void)
    CHECK(pause_measures == 3 && y_of("Pause") >= 0,
          "language change refreshes pause text and width");
    alternate_pause_label = false;
+
+   memset(long_line, 'x', sizeof(long_line) - 1);
+   long_line[sizeof(long_line) - 1] = 0;
+   gfx_widgets_update_status(widgets, long_line, sizeof(long_line) - 1);
+   widgets->status_text_width = 123;
+   long_line[NAME_MAX_LENGTH - 1] = 'z';
+   gfx_widgets_update_status(widgets, long_line, sizeof(long_line) - 1);
+   CHECK(widgets->status_text_width == 123,
+         "truncated suffix preserves status width");
+   long_line[NAME_MAX_LENGTH - 2] = 'y';
+   gfx_widgets_update_status(widgets, long_line, sizeof(long_line) - 1);
+   CHECK(!widgets->status_text_width
+         && widgets->gfx_widgets_status_text[NAME_MAX_LENGTH - 2] == 'y',
+         "last visible character refreshes status width");
    gfx_widgets_update_status(widgets, "", 0);
    gfx_widgets_deinit(false);
 }
