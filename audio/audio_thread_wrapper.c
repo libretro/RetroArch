@@ -305,7 +305,13 @@ static void audio_thread_loop(void *data)
    /* Only a consumer that was running says it has gone; a parked one
     * would say so to a pipeline that is no longer its own. */
    if (consuming)
+   {
       audio_driver_pipeline_consumer_exit();
+      /* After a failed write the device stays open until free(): a
+       * looping buffer would repeat its last contents until then. */
+      if (!retro_atomic_load_acquire_int(&thr->released))
+         thr->driver->stop(thr->driver_data);
+   }
    audio_thread_wait_released(thr);
    thr->driver->free(thr->driver_data);
    thread_elevation_lower_current(&elevation);

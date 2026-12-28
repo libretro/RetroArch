@@ -133,10 +133,18 @@ static ssize_t fake_write(void *data, const void *buf, size_t size)
    return (ssize_t)size;
 }
 
-static bool fake_stop(void *data) { (void)data; return true; }
+static retro_atomic_int_t is_playing = RETRO_ATOMIC_INT_INITIALIZER(0);
+
+static bool fake_stop(void *data)
+{
+   (void)data;
+   retro_atomic_store_release_int(&is_playing, 0);
+   return true;
+}
 static bool fake_start(void *data, bool is_shutdown)
 {
    (void)data; (void)is_shutdown;
+   retro_atomic_store_release_int(&is_playing, 1);
    return true;
 }
 static bool fake_alive(void *data) { (void)data; return true; }
@@ -435,6 +443,14 @@ int main(void)
          "stop against a device that refused a write took %f ms: it waited "
          "for an acknowledgement from a thread that has left its loop",
          t1 - t0);
+   /* The device stays open until free(), but must not keep playing. */
+   {
+      unsigned n;
+      for (n = 0; n < 1000 && retro_atomic_load_acquire_int(&is_playing); n++)
+         sleep_us(1000);
+   }
+   CHECK(!retro_atomic_load_acquire_int(&is_playing),
+         "a device that refused a write was left playing");
    /* The frontend still asks the driver, up to its own free(). */
    sleep_us(50 * 1000);
    if (drv)
