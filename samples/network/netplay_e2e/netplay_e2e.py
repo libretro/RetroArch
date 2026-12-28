@@ -22,6 +22,8 @@ port's stick. Passes when:
   - a core whose states never hash alike (a count in them that differs
     between peers) is resynced once at most past the join, then its
     checks are turned off
+  - a host's reset, with input latency, lands on the same frame on the
+    client, with check frames off
 
 Usage: netplay_e2e.py /path/to/retroarch /path/to/netplay_e2e_libretro.so
 """
@@ -76,7 +78,7 @@ def write_config(d, name, extra):
 def read_log(path):
     """frame -> (x, y, crc), the last run of each; the device ids given;
     the frames in the order they ran, from the first state loaded if
-    one was"""
+    one was, or from the reset"""
     frames, devices, order = {}, [], []
     loaded = False
     if not os.path.exists(path):
@@ -95,7 +97,17 @@ def read_log(path):
                 loaded = True
                 frames.clear()
                 del order[:]
+            elif p == ["reset"]:
+                frames.clear()
+                del order[:]
     return frames, devices, order
+
+
+def was_reset(path):
+    if not os.path.exists(path):
+        return False
+    with open(path) as f:
+        return "reset\n" in f
 
 
 def joined_from(order):
@@ -117,16 +129,22 @@ def replays(order, start):
 
 
 def run(retroarch, core, analog, label, host_extra=None, client_extra=None,
-        pad=0, lockstep=(False, False), desync=0, client_pace=4, junk=False):
+        pad=0, lockstep=(False, False), desync=0, client_pace=4, junk=False,
+        reset=False):
     d     = tempfile.mkdtemp(prefix="netplay_e2e_")
     nport = free_port(socket.SOCK_STREAM)
     rport = free_port(socket.SOCK_DGRAM)
+    cport = free_port(socket.SOCK_DGRAM)
     fails = []
     procs = []
     try:
         flag = "true" if analog else "false"
-        host_cfg = write_config(d, "host",
-                                dict(host_extra or {}, netplay_analog_joypads=flag))
+        host_rows = dict(host_extra or {}, netplay_analog_joypads=flag)
+        if reset:
+            host_rows.update({"network_cmd_enable": "true",
+                              "network_cmd_port": str(cport),
+                              "confirm_reset": "false"})
+        host_cfg = write_config(d, "host", host_rows)
         client_cfg = write_config(d, "client", dict(client_extra or {}, **{
             "network_remote_enable": "true",
             "network_remote_enable_user_p1": "true",
@@ -160,6 +178,7 @@ def run(retroarch, core, analog, label, host_extra=None, client_extra=None,
         pad_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         t0 = time.time()
         joined = None
+        asked  = 0.0
         while time.time() - t0 < START_S + RUN_S:
             t = time.time() - t0
             x = int(20000 * math.sin(t * 3.0)) or 1
@@ -169,6 +188,11 @@ def run(retroarch, core, analog, label, host_extra=None, client_extra=None,
             if joined is None and os.path.exists(client_log) \
                     and os.path.getsize(client_log) > 4096:
                 joined = time.time()
+            if reset and joined is not None \
+                    and time.time() - joined > RUN_S / 3 \
+                    and time.time() - asked > 0.5 and not was_reset(host_log):
+                pad_sock.sendto(b"RESET", ("127.0.0.1", cport))
+                asked = time.time()
             if joined is not None and time.time() - joined > RUN_S:
                 break
             if any(p.poll() is not None for p in procs):
@@ -206,6 +230,8 @@ def run(retroarch, core, analog, label, host_extra=None, client_extra=None,
             # run on from there
             if want and again and not desync:
                 fails.append("%s: the lockstep %s re-ran %d frames" % (label, who, again))
+        if reset and not (was_reset(host_log) and was_reset(client_log)):
+            fails.append("%s: the reset did not reach both" % label)
         if len(shared) < MIN_SHARE:
             fails.append("%s: only %d frames ran on both" % (label, len(shared)))
         if desync:
@@ -283,6 +309,13 @@ def main():
                  {"netplay_input_latency_frames_min": "8"}, None, desync=200)
     fails += run(retroarch, core, True, "states that never hash alike",
                  junk=True)
+    # a client that lags the host stalls for its input latency in the poll
+    # that brings the reset; in lockstep it uses that latency from the start
+    late   = {"netplay_input_latency_frames_min": "4",
+              "netplay_check_frames": "0"}
+    fails += run(retroarch, core, True, "a reset with input latency",
+                 late, dict(late, **lock), lockstep=(False, True),
+                 client_pace=6, reset=True)
     # past the size rollback keeps one of per frame: lockstep unasked
     fails += run(retroarch, core, True, "a 40 MB state", pad=40 << 20,
                  lockstep=(True, True))

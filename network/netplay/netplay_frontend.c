@@ -4610,6 +4610,22 @@ static void netplay_sync_input_post_frame(netplay_t *netplay, bool stalled)
       return;
    }
 
+   /* A state or a reset past the frame we would run next, as when we lag
+    * or have stalled: run on from its frame, never run an earlier frame's
+    * input on top of it. */
+   if (     (netplay->flags
+            & (NETPLAY_FLAG_FORCE_RESET | NETPLAY_FLAG_FORCE_REWIND))
+         && netplay->other_frame_count > netplay->run_frame_count)
+   {
+      netplay->run_ptr         = netplay->other_ptr;
+      netplay->run_frame_count = netplay->other_frame_count;
+      if (netplay->self_frame_count < netplay->run_frame_count)
+      {
+         netplay->self_ptr         = netplay->run_ptr;
+         netplay->self_frame_count = netplay->run_frame_count;
+      }
+   }
+
    /* Reset if it was requested */
    if ((netplay->flags & NETPLAY_FLAG_FORCE_RESET))
    {
@@ -4704,20 +4720,6 @@ static void netplay_sync_input_post_frame(netplay_t *netplay, bool stalled)
       serial_info.size       = netplay->state_size;
       if (!netplay_process_savestate(netplay, &serial_info))
          RARCH_ERR("[Netplay] Netplay savestate loading failed: Prepare for desync!\n");
-
-      /* A state that arrived past the frame we would run next (a lagging
-       * client given a lockstep host's state) is that frame now: run on
-       * from it, never run an earlier frame's input on top of it. */
-      if (netplay->replay_frame_count > netplay->run_frame_count)
-      {
-         netplay->run_ptr         = netplay->replay_ptr;
-         netplay->run_frame_count = netplay->replay_frame_count;
-         if (netplay->self_frame_count < netplay->run_frame_count)
-         {
-            netplay->self_ptr         = netplay->run_ptr;
-            netplay->self_frame_count = netplay->run_frame_count;
-         }
-      }
 
       while (netplay->replay_frame_count < netplay->run_frame_count)
       {
