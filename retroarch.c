@@ -4932,31 +4932,9 @@ bool command_event(enum event_command cmd, void *data)
          break;
       case CMD_EVENT_SAVE_STATE:
       case CMD_EVENT_SAVE_STATE_TO_RAM:
-         {
-            int  prev_slot = settings->ints.state_slot;
-            bool advanced  = false;
-            if (core_session_states_refused())
-               return false;
-            if (settings->bools.savestate_auto_index)
-            {
-               if (!command_event_advance_savestate_auto_index(settings))
-                  return false;
-               RARCH_LOG("[State] auto-index advance: slot %d -> %d "
-                     "(max_keep %u) before save.\n",
-                     prev_slot, settings->ints.state_slot,
-                     settings->uints.savestate_max_keep);
-               advanced = true;
-            }
-            if (!command_event_main_state(cmd))
-            {
-               /* Turned away, the save wrote nothing to the slot moved
-                * to: the next load would have found it empty */
-               if (advanced)
-                  configuration_set_int(settings, settings->ints.state_slot,
-                     prev_slot);
-               return false;
-            }
-         }
+         if (     core_session_states_refused()
+               || !command_event_save_state(cmd, settings))
+            return false;
          break;
       case CMD_EVENT_SAVE_STATE_DECREMENT:
          {

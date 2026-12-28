@@ -7653,6 +7653,20 @@ static int command_scan_states(
    return savestate_max_keep && gap_idx > savestate_max_keep ? 1 : 0;
 }
 
+static int command_next_savestate_auto_index(int new_state_slot,
+      unsigned savestate_max_keep)
+{
+   if (new_state_slot < 0 || new_state_slot == INT_MAX)
+      return 0;
+   new_state_slot++;
+   /* If previous save was above the wraparound range, or it overflows,
+      return to the start of the range. */
+   if (     (savestate_max_keep > 0)
+         && (unsigned)new_state_slot > savestate_max_keep)
+      return 0;
+   return new_state_slot;
+}
+
 /**
  * Determines next savestate slot in case of auto-increment,
  * i.e. save state scanning was done already earlier.
@@ -7664,17 +7678,8 @@ static int command_scan_states(
  */
 int command_event_get_next_savestate_auto_index(settings_t *settings)
 {
-   unsigned savestate_max_keep = settings->uints.savestate_max_keep;
-   int new_state_slot          = settings->ints.state_slot;
-   if (new_state_slot < 0 || new_state_slot == INT_MAX)
-      return 0;
-   new_state_slot++;
-   /* If previous save was above the wraparound range, or it overflows,
-      return to the start of the range. */
-   if (     (savestate_max_keep > 0)
-         && (unsigned)new_state_slot > savestate_max_keep)
-      return 0;
-   return new_state_slot;
+   return command_next_savestate_auto_index(settings->ints.state_slot,
+         settings->uints.savestate_max_keep);
 }
 
 bool command_event_advance_savestate_auto_index(settings_t *settings)
@@ -7712,8 +7717,9 @@ bool command_event_advance_savestate_auto_index(settings_t *settings)
                MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
          return false;
       }
-      configuration_set_int(settings, settings->ints.state_slot, last);
-      slot          = command_event_get_next_savestate_auto_index(settings);
+      slot          = command_next_savestate_auto_index(
+            last <= (unsigned)INT_MAX ? (int)last : INT_MAX,
+            settings->uints.savestate_max_keep);
    }
 
    configuration_set_int(settings, settings->ints.state_slot, slot);
@@ -8234,6 +8240,33 @@ void command_event_remove_current_config(enum override_type type)
    }
 }
 #endif
+
+bool command_event_save_state(unsigned cmd, settings_t *settings)
+{
+   int  prev_slot = settings->ints.state_slot;
+   bool advanced  = false;
+   if (     cmd == CMD_EVENT_SAVE_STATE
+         && settings->bools.savestate_auto_index)
+   {
+      if (!command_event_advance_savestate_auto_index(settings))
+         return false;
+      RARCH_LOG("[State] auto-index advance: slot %d -> %d "
+            "(max_keep %u) before save.\n",
+            prev_slot, settings->ints.state_slot,
+            settings->uints.savestate_max_keep);
+      advanced = true;
+   }
+   if (!command_event_main_state(cmd))
+   {
+      /* Turned away, the save wrote nothing to the slot moved
+       * to: the next load would have found it empty */
+      if (advanced)
+         configuration_set_int(settings, settings->ints.state_slot,
+            prev_slot);
+      return false;
+   }
+   return true;
+}
 
 bool command_event_main_state(unsigned cmd)
 {
