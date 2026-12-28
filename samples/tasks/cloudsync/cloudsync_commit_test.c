@@ -110,6 +110,9 @@ static int test_close(RFILE *f)
 #define filestream_close test_close
 #define filestream_flush test_flush
 #define filestream_rename test_rename
+#ifndef HAVE_BSV_MOVIE
+#define HAVE_BSV_MOVIE
+#endif
 #include "../../../tasks/task_cloudsync.c"
 #undef filestream_rename
 #undef malloc
@@ -143,6 +146,11 @@ settings_t *config_get_ptr(void) { return NULL; }
 char *dir_get_ptr(enum rarch_dir_type type) { (void)type; return NULL; }
 /* A save the running core has, besides */
 static const char *live_path;
+static const char *recorded_to;
+bool movie_is_recorded_to(const char *path)
+{
+   return recorded_to && string_ends_with(path, recorded_to);
+}
 bool content_savefile_is_live(const char *path)
 {
    retro_atomic_inc_int(&ownership_checks);
@@ -1400,6 +1408,67 @@ static bool no_fetching_left(void)
    return ok;
 }
 
+/* A replay being recorded is not hashed, sent or taken for deleted: what
+ * is known of it stays, on both sides, and the names it starts are synced */
+static void recording_lane(void)
+{
+   static const struct entry rows[] = {
+      { "saves/r.replay", ONE }, { "saves/r.replay1", ONE }, { NULL, NULL } };
+   struct tcs_root          roots[2];
+   nbio_budget_t            b;
+   size_t                   at;
+   task_cloud_sync_state_t *st = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
+
+   memset(roots, 0, sizeof(roots));
+   memset(&b, 0, sizeof(b));
+   roots[0].name               = "saves";
+   roots[0].path               = directory;
+   st->dirlist                 = roots;
+   st->server_manifest         = manifest_of(rows);
+   st->local_manifest          = manifest_of(rows);
+   st->current_manifest        = manifest_of(rows);
+   st->unread                  = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
+   st->updated_server_manifest = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
+   st->updated_local_manifest  = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
+   free(st->current_manifest->list[0].hash);
+   st->current_manifest->list[0].hash = NULL;
+   st->current_manifest->list[0].path = strdup("/s/r.replay");
+   recorded_to                 = "/r.replay";
+
+   CHECK(task_cloud_sync_hash_current(st, &b));
+   CHECK(!st->current_manifest->list[0].hash && !st->hash_cur.file);
+   CHECK(!task_cloud_sync_key_in_scope(st, "saves/r.replay"));
+   CHECK(task_cloud_sync_key_in_scope(st, "saves/r.replay1"));
+   task_cloud_sync_maybe_ignore(st);
+   task_cloud_sync_fold_manifest_adds(st);
+   CHECK(st->current_idx == 1 && st->local_idx == 1 && st->server_idx == 1);
+   CHECK(st->updated_server_manifest->size == 1 && st->updated_local_manifest->size == 1);
+   CHECK(cloud_manifest_search(st->updated_server_manifest, "saves/r.replay", &at)
+         && !strcmp(st->updated_server_manifest->list[at].hash, ONE));
+
+   /* begun once it was hashed */
+   st->current_idx             = 0;
+   cloud_manifest_free(st->updated_server_manifest);
+   cloud_manifest_free(st->updated_local_manifest);
+   st->updated_server_manifest = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
+   st->updated_local_manifest  = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
+   task_cloud_sync_upload_current_file(st);
+   task_cloud_sync_fold_manifest_adds(st);
+   CHECK(st->updated_server_manifest->size == 1 && st->updated_local_manifest->size == 1);
+   CHECK(!st->failures && !task_cloud_sync_waiting_get(st));
+   CHECK(task_cloud_sync_is_live("/s/r.replay") && !task_cloud_sync_is_live("/s/r.replay1"));
+   recorded_to                 = NULL;
+   CHECK(!task_cloud_sync_is_live("/s/r.replay"));
+
+   cloud_manifest_free(st->server_manifest);
+   cloud_manifest_free(st->local_manifest);
+   cloud_manifest_free(st->current_manifest);
+   cloud_manifest_free(st->unread);
+   cloud_manifest_free(st->updated_server_manifest);
+   cloud_manifest_free(st->updated_local_manifest);
+   free(st);
+}
+
 /* A local manifest there is no room for does not take the place of the one
  * there is, nor is a server's sent */
 static void full_disk_lanes(void)
@@ -2351,6 +2420,7 @@ int main(void)
    lineage_lanes();
    emptied_lanes();
    full_disk_lanes();
+   recording_lane();
    memory_lanes();
    unlisted_lanes();
    overlap_lanes();

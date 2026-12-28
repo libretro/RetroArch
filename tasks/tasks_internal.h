@@ -648,6 +648,13 @@ bool event_load_save_files(bool is_sram_load_disabled);
 
 bool content_savefile_is_live(const char *path);
 
+#ifdef HAVE_BSV_MOVIE
+/* Whether a replay is being recorded to the file of @path's name, in any
+ * directory; from any thread. What is there is not whole, and is cut
+ * short by a rewind: not a file to map. */
+bool movie_is_recorded_to(const char *path);
+#endif
+
 bool event_save_files(bool sram_used, bool compress_files,
       const char *path_cheat_database, const char *path_cheat_user);
 

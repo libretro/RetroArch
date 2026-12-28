@@ -68,6 +68,10 @@ int64_t bsv_movie_write_checkpoint(bsv_movie_t *movie,
  * A checkpoint takes the malloc'd buffer *@state of *@size bytes as its
  * own instead of copying it; *@state and *@size are left holding the
  * buffer it replaces (NULL or the caller's to free). */
+/* Writes what a recording has left to its file: 1. When any of it did
+ * not fit the file is cut back to its last whole frame, frame_counter
+ * with it: 0, or -1 when it has none. */
+int bsv_movie_finish_writes(bsv_movie_t *movie);
 bool bsv_movie_reset_recording_from_state(bsv_movie_t *movie,
       uint8_t **state, size_t *size);
 void bsv_movie_next_frame_from_state(input_driver_state_t *input_st,

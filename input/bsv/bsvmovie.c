@@ -1356,6 +1356,43 @@ void bsv_movie_scan_from_start(bsv_movie_t *movie, int32_t len)
    bsv_movie_drop_read_events(movie);
 }
 
+/* What does not fit is told by the write that flushes it, frames after
+ * it was put: none after that are to follow it (write_failed). */
+static void bsv_movie_put(bsv_movie_t *handle, const void *data, size_t len)
+{
+   if (intfstream_write(handle->file, data, len) != (int64_t)len)
+      handle->write_failed = true;
+}
+
+int bsv_movie_finish_writes(bsv_movie_t *handle)
+{
+   int64_t end;
+   /* The one a write failed in is not whole, wherever it left off */
+   uint64_t frames = handle->frame_counter
+      - (handle->write_failed && handle->frame_counter);
+   if (intfstream_flush(handle->file) != 0)
+      handle->write_failed = true;
+   if (!handle->write_failed)
+      return 1;
+   /* Cut back to the last frame the file has all of */
+   intfstream_seek(handle->file, 0, SEEK_END);
+   if ((end = intfstream_tell(handle->file)) <= (int64_t)handle->min_file_pos)
+      return -1;
+   {
+      size_t left = handle->frame_mask;
+      while (frames && left-- && (int64_t)handle->frame_pos[
+               frames & handle->frame_mask] > end)
+         frames--;
+      if (     !frames
+            || (int64_t)handle->frame_pos[frames & handle->frame_mask] > end)
+         return -1;
+      handle->frame_counter = frames;
+      intfstream_truncate(handle->file,
+            handle->frame_pos[frames & handle->frame_mask]);
+   }
+   return 0;
+}
+
 static void bsv_movie_next_frame_internal(input_driver_state_t *input_st,
       unsigned checkpoint_interval, bool checkpoint_deserialize,
       bool external_state, uint8_t **state, size_t *size)
@@ -1385,20 +1422,22 @@ static void bsv_movie_next_frame_internal(input_driver_state_t *input_st,
       size_t last_pos        = handle->frame_pos[(MAX(handle->frame_counter,2)-2) & handle->frame_mask];
       size_t cur_pos         = intfstream_tell(handle->file);
       uint32_t back_distance = swap_if_big32((uint32_t)(cur_pos-last_pos));
-      intfstream_seek(handle->file, 0, SEEK_CUR);
+      /* writes the last frame out */
+      if (intfstream_seek(handle->file, 0, SEEK_CUR) < 0)
+         handle->write_failed = true;
       /* write backref */
-      intfstream_write(handle->file, &back_distance, sizeof(uint32_t));
+      bsv_movie_put(handle, &back_distance, sizeof(uint32_t));
       /* write key events, frame is over */
-      intfstream_write(handle->file, &(handle->key_event_count), 1);
+      bsv_movie_put(handle, &(handle->key_event_count), 1);
       if (handle->key_event_count)
-         intfstream_write(handle->file, handle->key_events,
+         bsv_movie_put(handle, handle->key_events,
                handle->key_event_count * sizeof(bsv_key_data_t));
       /* Zero out key events when playing back or recording */
       handle->key_event_count = 0;
       /* write input events, frame is over */
-      intfstream_write(handle->file, &evt_count, 2);
+      bsv_movie_put(handle, &evt_count, 2);
       if (handle->input_event_count)
-         intfstream_write(handle->file, handle->input_events,
+         bsv_movie_put(handle, handle->input_events,
                handle->input_event_count * sizeof(bsv_input_data_t));
       /* Zero out input events when playing back or recording */
       handle->input_event_count = 0;
@@ -1427,6 +1466,7 @@ static void bsv_movie_next_frame_internal(input_driver_state_t *input_st,
          {
             if (!external_state)
                RARCH_ERR("[Replay] failed to write checkpoint, exiting record\n");
+            handle->write_failed = true;
             input_st->bsv_movie_state.flags |= BSV_FLAG_MOVIE_END;
             if (forced)
                task_notify_fire(&input_st->bsv_movie_op, NULL, "Failed to write the checkpoint.");
@@ -1438,7 +1478,7 @@ static void bsv_movie_next_frame_internal(input_driver_state_t *input_st,
       {
          uint8_t frame_tok = REPLAY_TOKEN_REGULAR_FRAME;
          /* write "next frame is not a checkpoint" */
-         intfstream_write(handle->file, (uint8_t *)(&frame_tok), sizeof(uint8_t));
+         bsv_movie_put(handle, &frame_tok, sizeof(uint8_t));
       }
       /* What was recorded past this frame is cut off: only when the
          write position is short of where the file reaches, after a
@@ -1455,6 +1495,8 @@ static void bsv_movie_next_frame_internal(input_driver_state_t *input_st,
             handle->write_end = (uint64_t)pos;
          }
       }
+      if (handle->write_failed)
+         input_st->bsv_movie_state.flags |= BSV_FLAG_MOVIE_END;
    }
    else /* either playback or seeking while recording */
    {
@@ -1938,7 +1980,7 @@ bool replay_set_serialized_data(input_driver_state_t *input_st, void *buf,
                uint32s_index_remove_after(handle->blocks, 0);
 #endif
             intfstream_rewind(handle->file);
-            intfstream_write(handle->file, header, loaded_len);
+            bsv_movie_put(handle, header, loaded_len);
             handle->write_end = UINT64_MAX;
             /* also need to update/reinit frame_pos,
                frame_counter--rewind won't work properly unless we do. */

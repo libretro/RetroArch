@@ -1009,7 +1009,7 @@ static struct tcs_root *task_cloud_sync_directory_map_new(settings_t *settings)
 }
 
 /* True when @key lies under one of the directories this sync covers, and
- * not under one of those it could not read. */
+ * not under one of those it could not read, nor is a file in use. */
 static bool task_cloud_sync_key_in_scope(
       const task_cloud_sync_state_t *sync_state, const char *key)
 {
@@ -1017,8 +1017,14 @@ static bool task_cloud_sync_key_in_scope(
    const struct tcs_root *dirlist = sync_state->dirlist;
    if (sync_state->unread)
       for (i = 0; i < sync_state->unread->size; i++)
-         if (string_starts_with(key, sync_state->unread->list[i].key))
+      {
+         /* A directory ends in a slash; the rest are files */
+         const char *left = sync_state->unread->list[i].key;
+         size_t      len  = strlen(left);
+         if (     string_starts_with(key, left)
+               && (key[len] == '\0' || (len && left[len - 1] == '/')))
             return false;
+      }
    for (i = 0; dirlist[i].name; i++)
       if (string_starts_with(key, dirlist[i].name))
          return true;
@@ -1661,6 +1667,17 @@ static bool task_cloud_sync_hash_current(task_cloud_sync_state_t *sync_state,
    item = &sync_state->current_manifest->list[sync_state->current_idx];
    if (item->hash)
       return true;
+#ifdef HAVE_BSV_MOVIE
+   /* Left alone on both sides until a sync finds it whole */
+   if (     movie_is_recorded_to(item->path)
+         && task_cloud_sync_key_in_scope(sync_state, CS_FILE_KEY(item))
+         && cloud_manifest_append(sync_state->unread, NULL, CS_FILE_KEY(item), NULL))
+   {
+      RARCH_LOG(CSPFX "Leaving \"%s\" for the next sync, it is being recorded to.\n",
+            CS_FILE_KEY(item));
+      return true;
+   }
+#endif
 
    if (!(file = sync_state->hash_cur.file))
    {
@@ -1798,6 +1815,17 @@ static void task_cloud_sync_carry_manifests_forward(
             CS_FILE_HASH(&sync_state->local_manifest->list[idx]), false);
 }
 
+/* A save of the running core, or a replay being recorded: what a sync
+ * put in its place would be lost, or lose it. */
+static bool task_cloud_sync_is_live(const char *path)
+{
+#ifdef HAVE_BSV_MOVIE
+   if (movie_is_recorded_to(path))
+      return true;
+#endif
+   return content_savefile_is_live(path);
+}
+
 /**
  * task_cloud_sync_defer_live_savefile:
  * @sync_state       : sync state
@@ -1821,7 +1849,7 @@ static bool task_cloud_sync_defer_live_savefile(
       const char *local_path,
       char *server_hash)
 {
-   if (!content_savefile_is_live(local_path))
+   if (!task_cloud_sync_is_live(local_path))
       return false;
 
    RARCH_LOG(CSPFX "Deferring \"%s\", the running core owns it.\n", key);
@@ -1873,7 +1901,7 @@ static bool task_cloud_sync_fetch_commit(
    const char *tmp         = fetch_state->fetching;
    char       *kept        = NULL;
 
-   if (content_savefile_is_live(fetch_state->local))
+   if (task_cloud_sync_is_live(fetch_state->local))
    {
       RARCH_LOG(CSPFX "Deferring \"%s\", the running core took it during the fetch.\n", key);
       filestream_delete(tmp);
@@ -2626,6 +2654,16 @@ static void task_cloud_sync_upload_current_file(task_cloud_sync_state_t *sync_st
       return;
    }
 
+#ifdef HAVE_BSV_MOVIE
+   /* begun since it was hashed */
+   if (movie_is_recorded_to(filename))
+   {
+      RARCH_LOG(CSPFX "Leaving \"%s\" for the next sync, it is being recorded to.\n", path);
+      task_cloud_sync_keep_records(sync_state, path);
+      return;
+   }
+#endif
+
    file = filestream_open(filename,
          RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS);
    if (file && !item->hash)
@@ -3014,7 +3052,7 @@ static void task_cloud_sync_find_next(task_cloud_sync_state_t *sync_state)
                   sync_state->dirlist[i].path, path);
             break;
          }
-   if (fetch_state && content_savefile_is_live(fetch_state->local))
+   if (fetch_state && task_cloud_sync_is_live(fetch_state->local))
    {
       free(fetch_state);
       fetch_state = NULL;

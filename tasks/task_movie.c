@@ -24,7 +24,9 @@
 #include <compat/strl.h>
 #include <file/file_path.h>
 #include <streams/file_stream.h>
+#include <retro_atomic.h>
 #include <retro_endianness.h>
+#include <string/stdstring.h>
 
 #ifdef _WIN32
 #include <direct.h>
@@ -68,6 +70,27 @@
 
 /* Forward declaration */
 bool content_load_state_in_progress(void* data);
+
+/* The name of the file being recorded to, hashed, or 0. Set before the
+ * file is made and until it is closed. */
+static retro_atomic_int_t movie_recorded_name;
+
+/* Never 0. In any case, as content_savefile_is_live() compares: a file
+ * taken for the one recorded to is left for the next sync. */
+static int movie_name_hash(const char *path)
+{
+   uint32_t    hash = 5381;
+   const char *name = path_basename_nocompression(path);
+   for (; *name; name++)
+      hash = hash * 33 + (uint32_t)TOLOWER((unsigned char)*name);
+   return (int)(hash | 1);
+}
+
+bool movie_is_recorded_to(const char *path)
+{
+   int name = retro_atomic_load_acquire_int(&movie_recorded_name);
+   return name && path && *path && name == movie_name_hash(path);
+}
 
 /* Private functions */
 
@@ -141,6 +164,9 @@ static bool bsv_movie_init_record(
    if (!netplay_bsv_movie_init(handle))
       return false;
 #endif
+   /* A new file, not the last one cut to nothing: a cloud sync may have
+    * that mapped, and reads it to its end */
+   filestream_delete(path);
    file = intfstream_open_file(path,
          RETRO_VFS_FILE_ACCESS_WRITE | RETRO_VFS_FILE_ACCESS_READ,
          RETRO_VFS_FILE_ACCESS_HINT_NONE);
@@ -307,7 +333,13 @@ error:
     * must not leave any flag behind. */
    input_state_get_ptr()->bsv_movie_state.flags &= ~BSV_FLAG_MOVIE_END;
    if (handle)
+   {
+      bool begun = handle->file && type == RARCH_MOVIE_RECORD;
       bsv_movie_free(handle);
+      /* The start of one, with no frame to play */
+      if (begun)
+         filestream_delete(path);
+   }
    return NULL;
 }
 
@@ -321,9 +353,11 @@ static bool bsv_movie_start_record(input_driver_state_t * input_st, char *path)
    /* this should trigger a start recording task which on failure or
       success prints a message and on success sets the
       input_st->bsv_movie_state_handle. */
+   retro_atomic_store_release_int(&movie_recorded_name, movie_name_hash(path));
    if (!(state = bsv_movie_init_internal(path, RARCH_MOVIE_RECORD)))
    {
       const char *_msg = msg_hash_to_str(MSG_FAILED_TO_START_MOVIE_RECORD);
+      retro_atomic_store_release_int(&movie_recorded_name, 0);
       runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
             MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
       RARCH_ERR("[Replay] %s\n", _msg);
@@ -498,6 +532,7 @@ bool movie_stop_record(input_driver_state_t *input_st)
 {
    bsv_movie_t *movie = input_st->bsv_movie_state_handle;
    uint32_t frame_count;
+   int written;
    const char *_msg = msg_hash_to_str(MSG_MOVIE_RECORD_STOPPED);
    /* The record task installs the handle as next_handle; the run loop
     * promotes it on the next frame (bsv_movie_dequeue_next).  Halted
@@ -513,8 +548,14 @@ bool movie_stop_record(input_driver_state_t *input_st)
       return false;
    if (movie->netplay_error)
       RARCH_WARN("[Replay] Netplay recording stopped: %s.\n", movie->netplay_error);
+   if ((written = bsv_movie_finish_writes(movie)) < 0)
+      RARCH_ERR("[Replay] Could not write the recording.\n");
+   else if (!written)
+      RARCH_ERR("[Replay] Could not write all of the recording, it ends at frame %u.\n",
+            (unsigned)movie->frame_counter);
    runloop_msg_queue_push(_msg, strlen(_msg), 2, 180, true, NULL,
-         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+         MESSAGE_QUEUE_ICON_DEFAULT, written > 0
+         ? MESSAGE_QUEUE_CATEGORY_INFO : MESSAGE_QUEUE_CATEGORY_ERROR);
    RARCH_LOG("[Replay] %s\n", _msg);
 #ifdef HAVE_STATESTREAM
 #if DEBUG
@@ -530,6 +571,10 @@ bool movie_stop_record(input_driver_state_t *input_st)
    intfstream_seek(movie->file, REPLAY_HEADER_FRAME_COUNT_INDEX*sizeof(uint32_t), SEEK_SET);
    intfstream_write(movie->file, &frame_count, sizeof(uint32_t));
    bsv_movie_deinit_full(input_st);
+   /* No frame to play */
+   if (written < 0)
+      filestream_delete(input_st->bsv_movie_state.movie_start_path);
+   retro_atomic_store_release_int(&movie_recorded_name, 0);
    input_st->bsv_movie_state.flags &= ~(
          BSV_FLAG_MOVIE_END
          | BSV_FLAG_MOVIE_RECORDING);

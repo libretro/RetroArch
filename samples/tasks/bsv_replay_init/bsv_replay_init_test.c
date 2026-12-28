@@ -147,6 +147,7 @@
 #include "../../../core.h"
 #include "../../../msg_hash.h"
 #include "../../../input/input_driver.h"
+#include "../../../tasks/tasks_internal.h"
 #include "../../../input/bsv/bsvmovie.h"
 #ifdef HAVE_STATESTREAM
 #include "../../../input/bsv/uint32s_index.h"
@@ -2055,6 +2056,133 @@ static void lane_write_oom(void)
    lane_done("write_oom", NULL);
 }
 
+/* The name of the file recorded to is known from before the file is made
+ * until it is closed, and one that a reader has mapped is replaced, not
+ * cut to nothing under it. */
+static void lane_record_in_use(const char *path)
+{
+   uint8_t start[STATE_SIZE];
+   uint8_t *was, *seen;
+   const uint8_t *view = NULL;
+   int64_t len, got;
+   RFILE *f;
+   unsigned i;
+
+   reset_counters();
+   settings.uints.replay_checkpoint_interval = 0;
+   record(path, 40, false, start);
+   CHECK(!movie_is_recorded_to(path), "a finished recording is in use");
+   CHECK(filestream_read_file(path, (void**)&was, &len) && was, "read");
+   f = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
+         RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS);
+
+   CHECK(movie_start_record(&input_st, (char*)path), "start_record");
+   task_queue_check();
+   CHECK(movie_is_recorded_to(path), "not in use");
+   CHECK(movie_is_recorded_to("/elsewhere/BSV_REPLAY_INIT_TEST.replay"), "not by name");
+   CHECK(!movie_is_recorded_to("bsv_replay_init_test.replay1"), "another in use");
+   CHECK(!movie_is_recorded_to(""), "no name in use");
+   for (i = 0; i < 3; i++)
+      frame(i);
+
+   got  = f ? filestream_view(f, (uint64_t)len, &view) : -1;
+   seen = (uint8_t*)malloc((size_t)len);
+   if (got < 0 && f)
+      got = filestream_read(f, seen, len);
+   else if (view)
+      memcpy(seen, view, (size_t)got);
+   CHECK(got == len && !memcmp(seen, was, (size_t)len),
+         "the reader lost the file it had");
+   if (f)
+      filestream_close(f);
+   free(seen);
+   free(was);
+   CHECK(movie_stop(&input_st), "halt");
+   CHECK(!movie_is_recorded_to(path), "in use after halt");
+   lane_done("record_in_use", NULL);
+}
+
+#ifndef _WIN32
+#include <signal.h>
+#include <sys/resource.h>
+
+static void disk_room(rlim_t bytes)
+{
+   struct rlimit limit;
+   getrlimit(RLIMIT_FSIZE, &limit);
+   limit.rlim_cur = bytes == RLIM_INFINITY ? limit.rlim_max : bytes;
+   setrlimit(RLIMIT_FSIZE, &limit);
+}
+
+static unsigned frames_played(const char *path, unsigned frames)
+{
+   unsigned played;
+   unpause();
+   CHECK(play(path), "start_playback");
+   for (played = 0; played <= frames + 2 && !paused(); played++)
+      frame(played);
+   close_content();
+   unpause();
+   return played;
+}
+
+/* A disk that fills up as a replay is recorded: it stops, and what is
+ * there plays, every frame of it and no more. The room that comes back
+ * leaves no gap. */
+static void lane_record_full_disk(const char *path, bool compress,
+      unsigned interval)
+{
+   unsigned room, i, frames, played, whole, kept = 0, gone = 0;
+   int64_t len;
+   uint8_t start[STATE_SIZE];
+
+   reset_counters();
+   signal(SIGXFSZ, SIG_IGN);
+   settings.bools.savestate_file_compression = compress;
+   settings.uints.replay_checkpoint_interval = interval;
+   for (room = 0; room < 400000; room += 9973)
+   {
+      uint32_t *file = NULL;
+      unpause();
+      fill_state(room);
+      disk_room(room);
+      CHECK(movie_start_record(&input_st, (char*)path), "start_record");
+      task_queue_check();
+      for (i = 0; i < 60000 && !paused()
+            && (input_st.bsv_movie_state.flags & BSV_FLAG_MOVIE_RECORDING); i++)
+         frame(i);
+      disk_room(RLIM_INFINITY);
+      CHECK(i < 60000, "%u bytes: still recording", room);
+      CHECK(!input_st.bsv_movie_state_handle
+            && !input_st.bsv_movie_state_next_handle, "handle left");
+      CHECK(!movie_is_recorded_to(path), "still in use");
+      if (!path_is_valid(path))
+      {
+         gone++;
+         continue;
+      }
+      kept++;
+      CHECK(filestream_read_file(path, (void**)&file, &len) && file, "read");
+      frames = swap_if_big32(file[REPLAY_HEADER_FRAME_COUNT_INDEX]);
+      free(file);
+      CHECK(frames && frames <= i, "%u frames of %u", frames, i);
+      CHECK(len <= room, "%d bytes in %u", (int)len, room);
+      played = frames_played(path, frames);
+      CHECK(!msgs_failed_load, "%u bytes: does not play", room);
+      /* as one that was stopped there plays */
+      record(path, frames, compress, start);
+      CHECK(compress || path_get_size(path) == len,
+            "%u bytes: a part of a frame is left", room);
+      whole = frames_played(path, frames);
+      CHECK(played == whole && whole + 1 >= frames,
+            "%u bytes: %u frames, %u played, not %u", room, frames, played, whole);
+   }
+   CHECK(kept > 20 && gone, "%u kept, %u gone", kept, gone);
+   settings.uints.replay_checkpoint_interval = 0;
+   lane_done("record_full_disk", compress ? "zstd" : "raw");
+}
+#endif
+
 #ifdef BSV_TEST_NETPLAY
 #include "bsv_netplay_test.inc"
 #endif
@@ -2110,6 +2238,11 @@ int main(int argc, char **argv)
    lane_write_oom();
    lane_record_waits_for_load(path);
    lane_record_truncates(path);
+   lane_record_in_use(path);
+#ifndef _WIN32
+   lane_record_full_disk(path, false, 0);
+   lane_record_full_disk(path, true, 1);
+#endif
 #ifdef BSV_TEST_NETPLAY
    lane_netplay();
 #endif

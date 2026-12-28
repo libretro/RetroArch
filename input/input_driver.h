@@ -319,6 +319,8 @@ struct bsv_movie
    bool cur_save_valid;
    bool last_save_valid;
    bool ckpt_lent;
+   /* A recording's file did not take all it was given: a full disk */
+   bool write_failed;
 };
 
 typedef struct bsv_movie bsv_movie_t;
