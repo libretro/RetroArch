@@ -161,6 +161,27 @@ static void test_inline_average_is_unbiased(void)
    }
 }
 
+static void test_speaker_description(void)
+{
+   static const char expected[] = "5 channels (upmixed from 3 channels)";
+   char buf[sizeof(expected) + 1];
+   size_t cap;
+
+   fresh();
+   audio_driver_st.out_channels = 5;
+   audio_driver_st.out_layout   = AUDIO_LAYOUT_QUAD | AUDIO_SPEAKER_FRONT_CENTER;
+   audio_driver_st.core_layout  = AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_FRONT_CENTER;
+   for (cap = 0; cap <= sizeof(expected); cap++)
+   {
+      size_t used;
+      memset(buf, '!', sizeof(buf));
+      used = audio_driver_get_layout_desc(buf, cap);
+      CHECK(used == (cap ? cap - 1 : 0) && buf[cap] == '!'
+            && (!cap || (!buf[used] && !memcmp(buf, expected, used))),
+            "speaker description keeps distinct layout counts and fits the panel");
+   }
+}
+
 /* The overlay's figures for buffers too large for 32-bit sums. */
 static void test_buffer_statistics_width(void)
 {
@@ -1468,6 +1489,7 @@ int main(void)
    test_inline_measures_speed();
    test_inline_uneven_batches();
    test_inline_average_is_unbiased();
+   test_speaker_description();
    test_buffer_statistics_width();
    test_inline_seeds_at_ratio();
    test_threaded_seed_publishes_ratio();

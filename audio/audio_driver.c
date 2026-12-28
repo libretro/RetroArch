@@ -17725,19 +17725,29 @@ static const char *audio_layout_name(uint32_t layout, char *buf, size_t len)
 size_t audio_driver_get_layout_desc(char *s, size_t len)
 {
    const audio_driver_state_t *st = &audio_driver_st;
+   size_t used = 0;
    char tmp[24];
-   const char *name = audio_layout_name(st->out_layout, tmp, sizeof(tmp));
-   /* what the core delivers, when it is not the stereo everything
-    * else is: folded to stereo at the boundary today */
-   const char *from = (st->core_layout && st->core_layout != AUDIO_LAYOUT_STEREO)
-         ? audio_layout_name(st->core_layout, tmp, sizeof(tmp)) : "stereo";
+   bool folded = st->core_layout && st->core_layout != AUDIO_LAYOUT_STEREO;
+
    if (st->out_channels > 2)
-      return snprintf(s, len, "%s (upmixed from %s)", name, from);
-   if (st->virtualize)
-      return snprintf(s, len, "stereo, virtual 5.1 to headphones");
-   if (st->core_layout && st->core_layout != AUDIO_LAYOUT_STEREO)
-      return snprintf(s, len, "stereo (folded from %s)", from);
-   return snprintf(s, len, "stereo");
+   {
+      /* Consume the device name before reusing tmp for the core. */
+      strlcpy_append(s, len, &used, audio_layout_name(st->out_layout, tmp, sizeof(tmp)));
+      strlcpy_append(s, len, &used, " (upmixed from ");
+   }
+   else if (st->virtualize || !folded)
+   {
+      strlcpy_append(s, len, &used, st->virtualize
+            ? "stereo, virtual 5.1 to headphones" : "stereo");
+      return used;
+   }
+   else
+      strlcpy_append(s, len, &used, "stereo (folded from ");
+
+   strlcpy_append(s, len, &used, folded
+         ? audio_layout_name(st->core_layout, tmp, sizeof(tmp)) : "stereo");
+   strlcpy_append(s, len, &used, ")");
+   return used;
 }
 
 const char *audio_driver_get_ident(void)

@@ -13994,40 +13994,40 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
          /* The buffer the driver opened with. Half is where rate
           * control holds the fill. */
          double      buffer_ms     = audio_driver_get_buffer_latency_ms();
-         char        layout_desc[48];
-         audio_driver_get_layout_desc(layout_desc, sizeof(layout_desc));
          __len = video_driver_stat_appendf(video_st->stat_text, __len,
                "AUDIO: %s %s\n"
                " SampleRate: %u %s\n"
-               " Speakers:   %s\n"
+               " Speakers:   "
                ,
                audio_ident ? audio_ident : "n/a",
                (audio_st->stat_frontend_is_float) ? "FLOAT" : "INT16",
                settings->uints.audio_output_sample_rate,
-               (audio_st->src_ratio_orig == 1.0) ? "" : "R",
-               layout_desc);
+               (audio_st->src_ratio_orig == 1.0) ? "" : "R");
+         __len += audio_driver_get_layout_desc(video_st->stat_text + __len,
+               VIDEO_STAT_TEXT_SIZE - __len);
          {
             /* The device stage behind the buffer, where the driver
              * reports one: the part of the path the setting cannot
              * reach, and what differs most between devices. Shown as
              * ring+device so the sum is what leaves RetroArch. */
-            double device_ms = audio_driver_get_device_latency_ms();
-            char   stage[24];
-            if (buffer_ms > 0.0 && device_ms > 0.0)
-               snprintf(stage, sizeof(stage), "%.2f+%.2f", buffer_ms, device_ms);
-            else if (buffer_ms > 0.0)
-               snprintf(stage, sizeof(stage), "%.2f", buffer_ms);
+            if (buffer_ms > 0.0)
+            {
+               double device_ms = audio_driver_get_device_latency_ms();
+               bool held = (AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_CONTROL) != 0;
+               if (device_ms > 0.0)
+                  __len = video_driver_stat_appendf(video_st->stat_text, __len,
+                        held ? "\n Buffer:     %.2f+%.2f ms\n -Held:      %.2f ms\n"
+                             : "\n Buffer:  %.2f+%.2f ms\n",
+                        buffer_ms, device_ms, buffer_ms / 2.0);
+               else
+                  __len = video_driver_stat_appendf(video_st->stat_text, __len,
+                        held ? "\n Buffer:     %.2f ms\n -Held:      %.2f ms\n"
+                             : "\n Buffer:  %.2f ms\n",
+                        buffer_ms, buffer_ms / 2.0);
+            }
             else
-               strlcpy(stage, "n/a", sizeof(stage));
-            if (buffer_ms > 0.0 && (AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_CONTROL))
                __len = video_driver_stat_appendf(video_st->stat_text, __len,
-                     " Buffer:     %s ms\n"
-                     " -Held:      %.2f ms\n",
-                     stage, buffer_ms / 2.0);
-            else
-               __len = video_driver_stat_appendf(video_st->stat_text, __len,
-                     " Buffer:  %s ms\n",
-                     stage);
+                     "\n Buffer:  n/a ms\n");
          }
          {
             /* The device's and the core's real rates against the
