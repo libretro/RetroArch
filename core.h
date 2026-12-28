@@ -40,6 +40,7 @@ bool core_run(void);
 
 /* Session builds only (CORE_INSTANCE_HAVE_CONSOLES). */
 void core_run_session_ahead(void);
+void core_run_session_deferred(void);
 
 void core_reset(void);
 

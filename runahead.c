@@ -513,6 +513,7 @@ void runahead_secondary_core_destroy(void *data)
    }
 }
 
+/* ===== BEGIN runahead tmpdir alloc ===== */
 static char *get_tmpdir_alloc(const char *override_dir)
 {
    char *path         = NULL;
@@ -544,8 +545,10 @@ static char *get_tmpdir_alloc(const char *override_dir)
 #endif
 #else
    const char *src    = NULL;
-#if defined ANDROID
-   src                = override_dir;
+#ifdef ANDROID
+   src                = android_app_cores_dir();
+   if (!src || !*src)
+      src             = override_dir;
 #else
    {
       char *tmpdir    = getenv("TMPDIR");
@@ -566,6 +569,7 @@ static char *get_tmpdir_alloc(const char *override_dir)
 #endif
    return path;
 }
+/* ===== END runahead tmpdir alloc ===== */
 
 /* ===== BEGIN runahead tmp dir check =====
  * Whether the copy may go into @dir. On Windows, Android and the
@@ -3083,6 +3087,8 @@ static bool runahead_run_session(runloop_state_t *runloop_st, int count,
       runahead_err(runloop_st);
       runahead_session_msg(MSG_RUNAHEAD_FAILED_TO_LOAD_STATE, 3 * 60);
    }
+   /* what the hidden frames put off, with no state held */
+   core_run_session_deferred();
    return advanced;
 }
 #endif

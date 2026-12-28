@@ -81,6 +81,9 @@ enum microphone_state_flags
     * so the driver will need to create this microphone
     * when it's ready.
     *
+    * Also set when a core opens one on a linked session's cothread,
+    * until core_run_session_deferred() runs on the OS stack.
+    *
     * This flag is also used to reinitialize microphones
     * that were closed as part of a driver reinit.
     *
@@ -124,7 +127,15 @@ enum microphone_state_flags
     * \c MICROPHONE_FLAG_ACTIVE indicates that the microphone is valid,
     * and \c MICROPHONE_FLAG_ENABLED indicates that the core has the microphone turned on.
     */
-   MICROPHONE_FLAG_SUSPENDED = (1 << 4)
+   MICROPHONE_FLAG_SUSPENDED = (1 << 4),
+
+   /**
+    * Indicates that the user is being asked for the permission to record
+    * (Android, in a session). Set with \c MICROPHONE_FLAG_PENDING, so that
+    * the microphone is silent until \c microphone_driver_take_permission
+    * takes the answer.
+    */
+   MICROPHONE_FLAG_ASKED = (1 << 5)
 };
 
 /**
@@ -601,6 +612,10 @@ typedef struct microphone_driver_state
    /* Main thread: the microphone was stopped by audio_driver_set_away()
     * and is started again when the application comes back. */
    bool away_stopped;
+
+   /* The user's answer to Android's question for the permission to record,
+    * set from its UI thread: 1 granted, -1 refused, 0 none. */
+   retro_atomic_int_t permission_answer;
 } microphone_driver_state_t;
 
 /**
@@ -614,6 +629,11 @@ typedef struct microphone_driver_state
  * \c false if there was an error.
  */
 bool microphone_driver_start(void);
+
+/* Android: takes the answer to the question for the permission to record,
+ * and opens or closes the microphone that waits for it. The runloop calls
+ * this once a frame, on the main thread. */
+void microphone_driver_take_permission(void);
 
 /**
  * Stops all enabled microphones.

@@ -9,11 +9,20 @@
 #include <net/net_compat.h>
 #include <net/net_socket.h>
 #include <retro_timers.h>
+#ifdef _WIN32
+#include <direct.h>
+#define rmdir_compat _rmdir
+#else
+#include <unistd.h>
+#define rmdir_compat rmdir
+#endif
 #include "../../../runloop.h"
 #include "../../../retroarch.h"
 #include "../../../configuration.h"
 #include "../../../command.h"
 #include "../../../paths.h"
+#include "../../../core_info.h"
+#include "../../../core_session.h"
 #include "../../../input/input_driver.h"
 #include "../../../frontend/frontend_driver.h"
 #include "../../../frontend/frontend.h"
@@ -25,6 +34,7 @@
 static unsigned failures;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %u: %s\n", (unsigned)__LINE__, #c); failures++; } } while (0)
 static bool blocked;
+static bool fake_netplay_enabled;
 static unsigned calls, gates;
 static void (*loaded_run)(void);
 static char reply[1024];
@@ -33,6 +43,8 @@ static bool fail_save(void *data, size_t size) { (void)data; (void)size; return 
 bool __real_netplay_driver_ctl(enum rarch_netplay_ctl_state, void*);
 bool __wrap_netplay_driver_ctl(enum rarch_netplay_ctl_state state, void *data)
 {
+   if (state == RARCH_NETPLAY_CTL_IS_ENABLED && fake_netplay_enabled)
+      return true;
    if (state == RARCH_NETPLAY_CTL_PRE_FRAME && blocked)
    { gates++; return false; }
    return __real_netplay_driver_ctl(state, data);
@@ -134,6 +146,355 @@ static void udp_line(const char *line, char *out, size_t cap)
          retro_sleep(1);
    }
    out[n > 0 ? n : 0] = '\0';
+}
+
+static bool write_text_file(const char *path, const char *text)
+{
+   FILE *f = fopen(path, "wb");
+   if (!f)
+      return false;
+   fputs(text, f);
+   fclose(f);
+   return true;
+}
+
+static bool copy_file_bytes(const char *src_path, const char *dst_path)
+{
+   FILE *in  = fopen(src_path, "rb");
+   FILE *out = NULL;
+   char buf[1024];
+   size_t n;
+   bool ok = false;
+   if (!in)
+      return false;
+   if (!(out = fopen(dst_path, "wb")))
+   {
+      fclose(in);
+      return false;
+   }
+   ok = true;
+   while ((n = fread(buf, 1, sizeof(buf), in)) > 0)
+   {
+      if (fwrite(buf, 1, n, out) != n)
+      {
+         ok = false;
+         break;
+      }
+   }
+   fclose(in);
+   fclose(out);
+   return ok;
+}
+
+static void test_load_session(command_t *cmd, runloop_state_t *loop,
+      const char *core_path, const char *cfg_path)
+{
+   static const char *const blanks[] = { " \t", " |on ", "|off\t" };
+   static const char *const empties[] = { "||on", "|||on", "||off" };
+   char line[1024];
+   unsigned i, j;
+   const char *r1 = "command_frames_sess_r1.bin";
+   const char *r2 = "command_frames_sess_r2.bin";
+   bool was_structured = cmd->structured;
+
+   CHECK(write_text_file(r1, "R1"));
+   CHECK(write_text_file(r2, "R2"));
+
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+   /* Invalid syntax and bounds leave the running core untouched. */
+   cmd->structured = false;
+   cmd->error      = false;
+   reply[0]        = 0;
+   CHECK(!command_run(cmd, "LOAD_SESSION", "")
+         && strstr(reply, "LOAD_SESSION ERROR a core path and 2 to"));
+   reply[0] = 0;
+   CHECK(!command_load_session(cmd, "")
+         && strstr(reply, "a core path and 2 to"));
+   reply[0] = 0;
+   CHECK(!command_load_session(cmd, core_path)
+         && strstr(reply, "a core path and 2 to"));
+   snprintf(line, sizeof(line), "%s|%s", core_path, r1);
+   reply[0] = 0;
+   CHECK(!command_load_session(cmd, line)
+         && strstr(reply, "session takes 2 to 4 content"));
+   snprintf(line, sizeof(line), "%s|%s|on", core_path, r1);
+   reply[0] = 0;
+   CHECK(!command_load_session(cmd, line)
+         && strstr(reply, "session takes 2 to 4 content"));
+   snprintf(line, sizeof(line), "%s|%s|%s|%s|%s|%s",
+         core_path, r1, r2, r1, r2, r1);
+   reply[0] = 0;
+   CHECK(!command_load_session(cmd, line)
+         && strstr(reply, "session takes 2 to 4 content"));
+   /* more than the list of paths holds */
+   snprintf(line, sizeof(line), "%s|%s|%s|%s|%s|%s|%s",
+         core_path, r1, r2, r1, r2, r1, r2);
+   reply[0] = 0;
+   CHECK(!command_load_session(cmd, line)
+         && strstr(reply, "session takes 2 to 4 content"));
+   snprintf(line, sizeof(line), "%s|%s|", core_path, r1);
+   reply[0] = 0;
+   CHECK(!command_load_session(cmd, line) && strstr(reply, "slot 2"));
+   snprintf(line, sizeof(line), "%s||%s", core_path, r2);
+   reply[0] = 0;
+   CHECK(!command_load_session(cmd, line) && strstr(reply, "slot 1"));
+   /* An empty path is left out only at the end, before on or off. */
+   snprintf(line, sizeof(line), "%s|%s|%s|", core_path, r1, r2);
+   reply[0] = 0;
+   CHECK(!command_load_session(cmd, line) && strstr(reply, "slot 3"));
+   snprintf(line, sizeof(line), "%s|%s||on", core_path, r1);
+   reply[0] = 0;
+   CHECK(!command_load_session(cmd, line) && strstr(reply, "slot 2"));
+   snprintf(line, sizeof(line), "%s|%s|%s||%s|on", core_path, r1, r2, r1);
+   reply[0] = 0;
+   CHECK(!command_load_session(cmd, line) && strstr(reply, "slot 3"));
+   {
+      size_t big_cap = PATH_MAX_LENGTH + strlen(core_path) + strlen(r1)
+         + strlen(r2) + 32;
+      char *big = (char*)malloc(big_cap);
+      CHECK(big != NULL);
+      if (big)
+      {
+         size_t pos = (size_t)snprintf(big, big_cap, "%s|%s|", core_path, r1);
+         memset(big + pos, 'a', PATH_MAX_LENGTH);
+         big[pos + PATH_MAX_LENGTH] = '\0';
+         reply[0] = 0;
+         CHECK(!command_load_session(cmd, big)
+               && strstr(reply, "content path is too long"));
+         memset(big, 'a', PATH_MAX_LENGTH);
+         snprintf(big + PATH_MAX_LENGTH, big_cap - PATH_MAX_LENGTH,
+               "|%s|%s", r1, r2);
+         reply[0] = 0;
+         CHECK(!command_load_session(cmd, big)
+               && strstr(reply, "core path is too long"));
+         free(big);
+      }
+   }
+   snprintf(line, sizeof(line), "%s|%s|/no/such/session_rom.bin",
+         core_path, r1);
+   reply[0] = 0;
+   CHECK(!command_load_session(cmd, line)
+         && strstr(reply, "no content at /no/such/session_rom.bin"));
+   snprintf(line, sizeof(line), "%s|%s|%s", cfg_path, r1, r2);
+   reply[0] = 0;
+   CHECK(!command_load_session(cmd, line)
+         && strstr(reply, "is not a libretro core"));
+   CHECK(loop->flags & RUNLOOP_FLAG_CORE_RUNNING);
+   CHECK(loop->current_core_type != CORE_TYPE_DUMMY);
+
+   /* Refusal isolation: core_session_can_start refuses under netplay. */
+   fake_netplay_enabled = true;
+   snprintf(line, sizeof(line), "%s|%s|%s", core_path, r1, r2);
+   reply[0] = 0;
+   CHECK(!command_load_session(cmd, line)
+         && strstr(reply, msg_hash_to_str(MSG_SESSION_NETPLAY)));
+   fake_netplay_enabled = false;
+   CHECK(loop->flags & RUNLOOP_FLAG_CORE_RUNNING);
+   CHECK(loop->current_core_type != CORE_TYPE_DUMMY);
+
+   /* DETECT / empty core resolution across all session ROMs. */
+   {
+      const char *dir     = "command_frames_sess_dir";
+      const char *ca_so   = "command_frames_sess_dir/sessa_libretro.so";
+      const char *cb_so   = "command_frames_sess_dir/sessb_libretro.so";
+      const char *ca_info = "command_frames_sess_dir/sessa_libretro.info";
+      const char *cb_info = "command_frames_sess_dir/sessb_libretro.info";
+      const char *rs1     = "command_frames_sess_dir/r1.s1";
+      const char *rs2     = "command_frames_sess_dir/r2.s2";
+      const char *rs12a   = "command_frames_sess_dir/r12a.s12";
+      const char *rs12b   = "command_frames_sess_dir/r12b.s12";
+      const char *runk    = "command_frames_sess_dir/r_unk.unk";
+      bool cache_supported = false;
+
+      path_mkdir(dir);
+      CHECK(copy_file_bytes(core_path, ca_so));
+      CHECK(copy_file_bytes(core_path, cb_so));
+      CHECK(write_text_file(ca_info,
+            "display_name = \"Sess A\"\ncorename = \"Sess A\"\n"
+            "supported_extensions = \"s1|s12\"\n"));
+      CHECK(write_text_file(cb_info,
+            "display_name = \"Sess B\"\ncorename = \"Sess B\"\n"
+            "supported_extensions = \"s2|s12\"\n"));
+      CHECK(write_text_file(rs1, "1"));
+      CHECK(write_text_file(rs2, "2"));
+      CHECK(write_text_file(rs12a, "a"));
+      CHECK(write_text_file(rs12b, "b"));
+      CHECK(write_text_file(runk, "u"));
+
+      core_info_deinit_list();
+      CHECK(core_info_init_list(dir, dir, "so|dll", false, false,
+               &cache_supported));
+
+      /* 0 supporting cores (unknown extension, and disjoint extensions). */
+      snprintf(line, sizeof(line), "DETECT|%s|%s", runk, runk);
+      reply[0] = 0;
+      CHECK(!command_load_session(cmd, line)
+            && strstr(reply, "no core supports all"));
+      snprintf(line, sizeof(line), "|%s|%s", rs1, rs2);
+      reply[0] = 0;
+      CHECK(!command_load_session(cmd, line)
+            && strstr(reply, "no core supports all"));
+
+      /* >1 common supporting cores -> mentions LIST_CORES. */
+      snprintf(line, sizeof(line), "DETECT|%s|%s", rs12a, rs12b);
+      reply[0] = 0;
+      CHECK(!command_load_session(cmd, line)
+            && strstr(reply, "multiple cores support")
+            && strstr(reply, "LIST_CORES"));
+
+      /* Both cores take the first ROM; the second leaves one, which loads. */
+      cmd->structured = true;
+      cmd->error      = false;
+      snprintf(line, sizeof(line), "DETECT|%s|%s|on", rs12b, rs2);
+      reply[0] = 0;
+      CHECK(command_load_session(cmd, line));
+      for (i = 0; i < 120 && !reply[0]; i++)
+      {
+         runloop_iterate();
+         task_queue_check();
+      }
+      for (i = 0; i < 5; i++)
+      {
+         runloop_iterate();
+         task_queue_check();
+      }
+      CHECK(!strncmp(reply, "LOAD_SESSION", 12) && !strstr(reply, "ERROR"));
+      CHECK(core_session_pending() == 2);
+      CHECK(string_is_equal(path_basename(path_get(RARCH_PATH_CORE)),
+               "sessb_libretro.so"));
+      CHECK(loop->flags & RUNLOOP_FLAG_PAUSED);
+
+      command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+      for (i = 0; i < 30; i++)
+      {
+         runloop_iterate();
+         task_queue_check();
+      }
+      core_info_deinit_list();
+      remove(runk);
+      remove(rs12b);
+      remove(rs12a);
+      remove(rs2);
+      remove(rs1);
+      remove(cb_info);
+      remove(ca_info);
+      remove(cb_so);
+      remove(ca_so);
+      /* where the session's consoles save */
+      rmdir_compat("command_frames_sess_dir/command_frames_harness/player2");
+      rmdir_compat("command_frames_sess_dir/command_frames_harness");
+      CHECK(rmdir_compat(dir) == 0);
+   }
+
+   /* End-to-end 2-ROM LOAD_SESSION with |on pause and structured reply. */
+   cmd->structured = true;
+   cmd->error      = false;
+   snprintf(line, sizeof(line), "%s|%s|%s|on", core_path, r1, r2);
+   reply[0] = 0;
+   CHECK(command_load_session(cmd, line));
+   for (i = 0; i < 120 && !reply[0]; i++)
+   {
+      runloop_iterate();
+      task_queue_check();
+   }
+   for (i = 0; i < 5; i++)
+   {
+      runloop_iterate();
+      task_queue_check();
+   }
+   CHECK(!strncmp(reply, "LOAD_SESSION", 12) && !strstr(reply, "ERROR"));
+   CHECK(core_session_pending() == 2);
+   CHECK(loop->flags & RUNLOOP_FLAG_PAUSED);
+
+   /* Blanks ending the line are read past, as LOAD_CONTENT does. */
+   for (j = 0; j < ARRAY_SIZE(blanks); j++)
+   {
+      snprintf(line, sizeof(line), "%s|%s|%s%s", core_path, r1, r2,
+            blanks[j]);
+      cmd->error = false;
+      reply[0]   = 0;
+      CHECK(command_load_session(cmd, line));
+      for (i = 0; i < 120 && !reply[0]; i++)
+      {
+         runloop_iterate();
+         task_queue_check();
+      }
+      for (i = 0; i < 5; i++)
+      {
+         runloop_iterate();
+         task_queue_check();
+      }
+      CHECK(!strncmp(reply, "LOAD_SESSION", 12) && !strstr(reply, "ERROR"));
+      CHECK(core_session_pending() == 2);
+      CHECK(!!(loop->flags & RUNLOOP_FLAG_PAUSED) == (j == 1));
+   }
+
+   /* An MCP client that gives rom3 or rom4 as "" with paused set */
+   for (j = 0; j < ARRAY_SIZE(empties); j++)
+   {
+      snprintf(line, sizeof(line), "%s|%s|%s%s", core_path, r1, r2,
+            empties[j]);
+      cmd->error = false;
+      reply[0]   = 0;
+      CHECK(command_load_session(cmd, line));
+      for (i = 0; i < 120 && !reply[0]; i++)
+      {
+         runloop_iterate();
+         task_queue_check();
+      }
+      for (i = 0; i < 5; i++)
+      {
+         runloop_iterate();
+         task_queue_check();
+      }
+      CHECK(!strncmp(reply, "LOAD_SESSION", 12) && !strstr(reply, "ERROR"));
+      CHECK(core_session_pending() == 2);
+      CHECK(!!(loop->flags & RUNLOOP_FLAG_PAUSED) == (j < 2));
+   }
+
+   /* Async validation failure resolves deferred reply with ERROR. */
+   cmd->structured = true;
+   cmd->error      = false;
+   snprintf(line, sizeof(line), "%s|%s|.", core_path, r1);
+   reply[0] = 0;
+   CHECK(command_load_session(cmd, line));
+   for (i = 0; i < 60 && !reply[0]; i++)
+   {
+      runloop_iterate();
+      task_queue_check();
+   }
+   CHECK(!strncmp(reply, "LOAD_SESSION ERROR ", 19)
+         && strstr(reply, msg_hash_to_str(MSG_SESSION_INVALID_CONTENT)));
+   CHECK(cmd->error);
+   /* and the session that ran goes on */
+   CHECK(core_session_pending() == 2 && core_session_up());
+   CHECK(loop->flags & RUNLOOP_FLAG_CORE_RUNNING);
+
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   for (i = 0; i < 30; i++)
+   {
+      runloop_iterate();
+      task_queue_check();
+   }
+   rmdir_compat("command_frames_harness/player2");
+   CHECK(rmdir_compat("command_frames_harness") == 0);
+#else
+   (void)loop;
+   (void)cfg_path;
+   (void)i;
+   (void)j;
+   (void)blanks;
+   (void)empties;
+   snprintf(line, sizeof(line), "%s|%s|%s", core_path, r1, r2);
+   reply[0] = 0;
+   CHECK(!command_load_session(cmd, line)
+         && strstr(reply, "not enabled in this build"));
+#endif
+
+   cmd->structured = was_structured;
+   cmd->error      = false;
+   remove(r1);
+   remove(r2);
 }
 
 int main(int argc, char **argv)
@@ -1816,6 +2177,7 @@ int main(int argc, char **argv)
          }
       }
    }
+   test_load_session(&cmd, loop, argv[1], cfg_path);
    main_exit(NULL); remove(cfg_path);
    printf("command_frames: %s (%u failures)\n",failures?"FAIL":"PASS",failures);
    return failures ? 1 : 0;

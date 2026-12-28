@@ -73,7 +73,7 @@ build/SafTest.class: $(SOURCES)
 
 $(JNI_TEST): $(C_SOURCES) $(LIBRETRO_COMM_DIR)/include/vfs/vfs_implementation_saf.h
 	@mkdir -p build
-	$(CC) $(CFLAGS) -o $@ $(C_SOURCES) -L"$(JVM_LIBDIR)" -ljvm
+	$(CC) $(CFLAGS) -Wl,--wrap=free -o $@ $(C_SOURCES) -L"$(JVM_LIBDIR)" -ljvm
 
 $(JNI_COPY_TEST): $(COPY_SOURCES) $(LIBRETRO_COMM_DIR)/include/vfs/vfs_implementation_saf.h
 	@mkdir -p build

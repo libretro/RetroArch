@@ -58,6 +58,7 @@ typedef char core_session_audio_consoles_checked[
 #define CORE_SESSION_STARTS
 static char core_session_roms[CORE_SESSION_MAX][PATH_MAX_LENGTH];
 unsigned core_session_count;
+bool core_session_in_run = false;
 static bool core_session_hw_render;
 static bool core_session_landed[CORE_SESSION_MAX];
 static bool core_session_failed;
@@ -111,6 +112,9 @@ static uint64_t core_session_npco_started[RUNLOOP_CONSOLES];
 static bool core_session_npco_active;
 static bool core_session_npco_promote;
 static bool core_session_npco_failed;
+#ifdef CORE_SESSION_SAF
+static bool core_session_saf_told;
+#endif
 #endif
 
 /* For the message: the core's system info is freed before it unloads */
@@ -120,6 +124,39 @@ static void core_session_keep_name(void)
    strlcpy(core_session_core_name, name ? name : "",
          sizeof(core_session_core_name));
 }
+
+bool core_session_uses_cothreads(void)
+{
+#ifdef CORE_SESSION_BUS
+   return core_session_bus_get() != NULL
+      || core_session_npco_active
+      || (core_session_npco_promote && !core_session_npco_failed);
+#else
+   return false;
+#endif
+}
+
+#ifdef CORE_SESSION_SAF
+/* ===== BEGIN session SAF refusal ===== */
+bool core_session_saf_refused(void)
+{
+   /* A thread of a core's own has a stack that Java takes, and must not
+    * read the main thread's flag */
+   return task_is_on_main_thread() && core_session_in_run;
+}
+
+bool core_session_saf_refuse(void)
+{
+   if (!core_session_saf_refused())
+      return false;
+   if (!core_session_saf_told)
+      RARCH_WARN("[Session] A saf:// path was refused: "
+            "linked consoles cannot call Java while they run.\n");
+   core_session_saf_told = true;
+   return true;
+}
+/* ===== END session SAF refusal ===== */
+#endif
 #endif
 
 bool core_session_can_start(const char *const *roms, unsigned count,
@@ -1180,6 +1217,10 @@ void core_session_unload(void)
 
    memset(core_session_landed, 0, sizeof(core_session_landed));
    core_session_count     = 0;
+   core_session_in_run    = false;
+#ifdef CORE_SESSION_SAF
+   core_session_saf_told  = false;
+#endif
    runloop_st->consoles_wrapped &= ~RUNLOOP_CONSOLES_SESSION;
    core_session_hw_render = false;
    core_session_failed    = false;
@@ -1636,10 +1677,8 @@ static bool core_session_environment_inst(unsigned console, unsigned cmd,
       case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL):
       case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2):
       case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL):
-         if (rec->core_options)
-            core_option_manager_free(rec->core_options);
-         rec->core_options = runloop_core_options_new(data,
-               CORE_SESSION_ENV_BASE(cmd));
+         rec->core_options = runloop_core_options_new(rec->core_options,
+               data, CORE_SESSION_ENV_BASE(cmd));
          /* V2's answer is whether categories are on, as console 0's */
          if (     CORE_SESSION_ENV_BASE(cmd)
                   == RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2
@@ -1903,7 +1942,9 @@ void core_session_run(void)
 #ifdef CORE_SESSION_BUS
    if (core_session_bus_get())
    {
+      core_session_in_run = true;
       core_session_bus_run();
+      core_session_in_run = false;
       return;
    }
    if (     core_session_npco_promote
@@ -1912,7 +1953,9 @@ void core_session_run(void)
       core_session_npco_create();
    if (core_session_npco_active)
    {
+      core_session_in_run = true;
       core_session_npco_run();
+      core_session_in_run = false;
       return;
    }
 #endif
