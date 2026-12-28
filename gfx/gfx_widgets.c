@@ -1466,6 +1466,7 @@ static void gfx_widgets_layout(
          sizeof(p_dispwidget->status_preview_width));
    p_dispwidget->status_text_width = 0;
    memset(p_dispwidget->queue_preview, 0, sizeof(p_dispwidget->queue_preview));
+   memset(p_dispwidget->remote_labels, 0, sizeof(p_dispwidget->remote_labels));
    memset(p_dispwidget->indicator_labels, 0, sizeof(p_dispwidget->indicator_labels));
    strlcpy(p_dispwidget->last_font_path, font_path ? font_path : "",
          sizeof(p_dispwidget->last_font_path));
@@ -1781,6 +1782,20 @@ struct gfx_indicator_row
    bool left, bottom;
 };
 
+/* Translations live in immutable tables. A language change selects
+ * a different entry, and font rebuilds clear the cached metrics. */
+static INLINE void gfx_widgets_measure_label(gfx_widget_indicator_label_t *label,
+      const char *txt, gfx_widget_font_data_t *font)
+{
+   if (label->text != txt || label->width <= 0)
+   {
+      label->text  = txt;
+      label->len   = strlen(txt);
+      label->width = font_driver_get_message_width(font->font,
+            txt, label->len, 1.0f);
+   }
+}
+
 static void gfx_widgets_draw_indicator(
       dispgfx_widget_t *p_dispwidget,
       gfx_display_t *p_disp, gfx_display_ctx_driver_t *dispctx,
@@ -1797,16 +1812,7 @@ static void gfx_widgets_draw_indicator(
    else
    {
       const char *txt = msg_hash_to_str(msg);
-      /* Translations live in immutable tables. A language change
-       * selects a different entry, and font rebuilds clear the cache. */
-      if (label->text != txt || label->width <= 0)
-      {
-         label->text  = txt;
-         label->len   = strlen(txt);
-         label->width = font_driver_get_message_width(
-               p_dispwidget->gfx_widget_fonts.regular.font,
-               txt, label->len, 1.0f);
-      }
+      gfx_widgets_measure_label(label, txt, &p_dispwidget->gfx_widget_fonts.regular);
       width = label->width + p_dispwidget->simple_widget_padding * 2;
    }
 
@@ -2378,8 +2384,9 @@ bool gfx_widgets_visible(void *data)
 }
 
 static void gfx_widgets_remote_pad(video_frame_info_t *info,
-      gfx_display_t *disp, gfx_widget_font_data_t *font)
+      gfx_display_t *disp, dispgfx_widget_t *widgets)
 {
+   gfx_widget_font_data_t *font = &widgets->gfx_widget_fonts.regular;
    unsigned state = info->remote_pad_bar;
    unsigned status = state & REMOTE_BAR_STATUS_MASK;
    unsigned focus = state >> REMOTE_BAR_FOCUS_SHIFT;
@@ -2417,17 +2424,18 @@ static void gfx_widgets_remote_pad(video_frame_info_t *info,
                info->dims, white, NULL);
       return;
    }
-   for (i = 0; i < 5; i++)
+   for (i = 0; i < ARRAY_SIZE(widgets->remote_labels); i++)
    {
+      gfx_widget_indicator_label_t *metrics = &widgets->remote_labels[i];
       const char *label = i == 0 ? "<" : i == 1 ? ">" :
             msg_hash_to_str(i == 2 ? MENU_ENUM_LABEL_VALUE_AUTO :
                   i == 3 ? MSG_REMOTE_PAD_EDIT : MSG_REMOTE_PAD_EXIT);
-      size_t len = strlen(label);
-      int pixels = font_driver_get_message_width(font->font, label, len, 1.0f);
-      float scale = pixels > r.w * 0.88f ? r.w * 0.88f / pixels : 1.0f;
+      float scale;
+      gfx_widgets_measure_label(metrics, label, font);
+      scale = metrics->width > r.w * 0.88f ? r.w * 0.88f / metrics->width : 1.0f;
       if (font->line_height * scale > r.h * 0.65f)
          scale = r.h * 0.65f / font->line_height;
-      gfx_display_draw_text_len(font->font, label, len,
+      gfx_display_draw_text_len(font->font, label, metrics->len,
             r.x + (i + 0.5f) * r.w, r.y + (r.h - line) * 0.5f
             + font->line_centre_offset * scale, info->dims,
             0xffffffff, TEXT_ALIGN_CENTER, scale, false, 0.0f, true);
@@ -2829,7 +2837,7 @@ static void gfx_widgets_frame_state(void *data)
 
 remote_controls:
    if (video_info->remote_pad_bar)
-      gfx_widgets_remote_pad(video_info, p_disp, &p_dispwidget->gfx_widget_fonts.regular);
+      gfx_widgets_remote_pad(video_info, p_disp, p_dispwidget);
 
    /* Ensure all text is flushed */
    gfx_widgets_flush_text(video_info->dims,

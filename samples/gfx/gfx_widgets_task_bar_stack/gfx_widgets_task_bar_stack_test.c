@@ -29,6 +29,7 @@
 
 #include "../../../configuration.h"
 #include "../../../gfx/gfx_widgets.h"
+#include "../../../input/remote_retropad_bar.h"
 #include "../../../gfx/gfx_display.h"
 #include "../../../gfx/gfx_animation.h"
 #include <compat/strl.h>
@@ -789,6 +790,42 @@ static void test_stack_preview(void)
    text_record_reset();
    pump(1);
    CHECK(!text_record_count(), "notification samples disappear on editor exit");
+   gfx_widgets_deinit(false);
+}
+
+static void test_remote_bar_labels(void)
+{
+   extern bool alternate_edit_label;
+   extern unsigned remote_measures;
+   video_frame_info_t info;
+   if (!widgets_up())
+   {
+      CHECK(false, "remote bar widget init");
+      return;
+   }
+   pump(1);
+   memset(&info, 0, sizeof(info));
+   info.disp_userdata = &s_disp;
+   info.widgets_userdata = dispwidget_get_ptr();
+   info.dims = VIDEO_SCALE_PACK(1920, 1080);
+   info.remote_pad_bar = REMOTE_BAR_OPEN | REMOTE_BAR_CONNECTED;
+   remote_measures = 0;
+   text_record_reset();
+   gfx_widgets_frame(&info);
+   info.remote_pad_bar |= REMOTE_BAR_EDIT << REMOTE_BAR_FOCUS_SHIFT;
+   gfx_widgets_frame(&info);
+   CHECK(remote_measures == 1 && y_of("Edit") >= 0,
+         "focus change reuses remote bar metrics");
+   alternate_edit_label = true;
+   text_record_reset();
+   gfx_widgets_frame(&info);
+   CHECK(remote_measures == 2 && y_of("Modify") >= 0,
+         "remote bar follows language changes");
+   gfx_widgets_iterate(&s_disp, s_settings, info.dims, false,
+         "/tmp/nonexistent-assets", "alternate.ttf", false);
+   gfx_widgets_frame(&info);
+   CHECK(remote_measures == 3, "font reload refreshes remote bar metrics");
+   alternate_edit_label = false;
    gfx_widgets_deinit(false);
 }
 
@@ -1832,6 +1869,7 @@ int main(void)
    test_plain_message(false);
    test_plain_message(true);
    test_stack_preview();
+   test_remote_bar_labels();
    test_status_handoff();
    test_status_length();
    test_progress_priority();

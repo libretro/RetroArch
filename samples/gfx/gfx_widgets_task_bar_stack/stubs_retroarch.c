@@ -88,8 +88,12 @@ static const char paused_label[] = "Paused";
 unsigned borrowed_pause_draws;
 unsigned pause_measures;
 bool alternate_pause_label;
+bool alternate_edit_label;
+unsigned remote_measures;
 const char *msg_hash_to_str(enum msg_hash_enums msg)
 {
+   if (msg == MSG_REMOTE_PAD_EDIT)
+      return alternate_edit_label ? "Modify" : "Edit";
    if (msg == MSG_REWINDING)
       return "Rewind";
    if (msg == MSG_FAST_FORWARD)
@@ -129,6 +133,8 @@ int font_driver_get_message_width(void *font_data, const char *msg,
       leaderboard_measures++;
    if (!strcmp(msg, "Older"))
       superseded_measures++;
+   if (!strcmp(msg, "Edit") || !strcmp(msg, "Modify"))
+      remote_measures++;
    if (msg == paused_label || !strcmp(msg, "Pause"))
       pause_measures++;
    if (msg == dispwidget_get_ptr()->gfx_widgets_status_text)
