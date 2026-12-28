@@ -1478,6 +1478,8 @@ check "core_instance: static" "" core_instance.c led/led_driver.c
 
 # A declaration alone passes syntax checks even when the static build
 # omits the implementation. Resolve the real session callers together.
+# These configurations also omit video_shader_parse.o, so the deferred
+# loader must not pull in the menu preset copy helper.
 session_link()
 {
    label=$1
@@ -1485,11 +1487,11 @@ session_link()
    if out=$("$CC" $INC $BASE "$@" -r gfx/video_driver.c runloop.c \
          core_session.c gfx/video_session_hw.c -o "$CM_TMP/session.o" 2>&1) &&
          out=$(nm -u "$CM_TMP/session.o" 2>&1) &&
-         ! printf '%s\n' "$out" | grep -q 'video_session_hw_'; then
+         ! printf '%s\n' "$out" | grep -Eq 'video_session_hw_|video_shader_copy_for_menu'; then
       echo "ok    session link: $label"
    else
       echo "FAIL  session link: $label"
-      printf '%s\n' "$out" | grep 'video_session_hw_' || show_out "$out"
+      printf '%s\n' "$out" | grep -E 'video_session_hw_|video_shader_copy_for_menu' || show_out "$out"
       fail=1
    fi
 }
