@@ -1262,6 +1262,42 @@ static void fold_case(void)
    free(inf);
 }
 
+/* Batches that vary, as a core's frames do: the first sizes the extra
+ * channels' buffers, and none after it moves or allocates one. */
+static void extras_allocation_case(bool floating, bool float_dev)
+{
+   static const size_t sizes[] = { 32, 735, 736, 800, 801, 1023, 1024, 2048, 17 };
+   audio_driver_state_t *st = &audio_driver_st;
+   float *in_f   = (float*)calloc(2048 * 6, sizeof(float));
+   int16_t *in_i = (int16_t*)calloc(2048 * 6, sizeof(int16_t));
+   void *want[8];
+   unsigned i;
+   printf("   5.1 extras, %s core to %s device: one allocation\n",
+         floating ? "float" : "int16", float_dev ? "float" : "int16");
+   CHECK(up(floating, AUDIO_LAYOUT_5POINT1, float_dev), "stand-up");
+   for (i = 0; i < ARRAY_SIZE(sizes); i++)
+   {
+      void *now[8];
+      size_t took = floating
+         ? audio_driver_sample_batch_multi_float(in_f, sizes[i], 6, AUDIO_LAYOUT_5POINT1)
+         : audio_driver_sample_batch_multi_int16(in_i, sizes[i], 6, AUDIO_LAYOUT_5POINT1);
+      CHECK(took == sizes[i], "a batch of %u took %u", (unsigned)sizes[i], (unsigned)took);
+      now[0] = st->extra.in_f;     now[1] = st->extra.in_i;
+      now[2] = st->extra.pair_in;  now[3] = st->extra.pair_in_i;
+      now[4] = st->extra.pair_out; now[5] = st->extra.pair_out_i;
+      now[6] = st->extra.out_f;    now[7] = st->extra.out_i;
+      if (!i)
+      {
+         memcpy(want, now, sizeof(want));
+         CHECK(st->extra.cap_in == 1024, "sized for %u frames", (unsigned)st->extra.cap_in);
+      }
+      CHECK(st->extra.cap_in == 1024 && !memcmp(want, now, sizeof(want)),
+            "a batch of %u reallocated the extras", (unsigned)sizes[i]);
+   }
+   free(in_f);
+   free(in_i);
+}
+
 /* An int16 5.1 core to a stereo device without the threaded pipeline,
  * through each branch of the flush: what the device gets is what the
  * fold handed to the stereo entry gives, to the bit, and where the
@@ -4887,6 +4923,10 @@ int main(void)
    RUN("discrete", discrete_case(false, false));
    RUN("discrete", discrete_case(false, true));
    RUN("discrete", discrete_case(true, false));
+   RUN("extras",   extras_allocation_case(true, true));
+   RUN("extras",   extras_allocation_case(true, false));
+   RUN("extras",   extras_allocation_case(false, true));
+   RUN("extras",   extras_allocation_case(false, false));
    RUN("threaded", threaded_case(true, true));
    RUN("threaded", threaded_case(false, false));
    RUN("threaded", stereo_on_wide_ring_case());

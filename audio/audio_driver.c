@@ -14916,10 +14916,13 @@ static size_t audio_driver_sample_batch_multi_int16_inst(
                n = AUDIO_CHUNK_SIZE_NONBLOCKING >> 1;
             if (!audio_driver_multi_fold_room(audio_st, n, sizeof(int16_t)))
                return done;
-            /* Extras are consumed by one stereo flush, not a whole batch. */
+            /* Extras are consumed by one stereo flush, not a whole batch.
+             * Sized for the largest once, so no later batch allocates. */
             audio_st->extra.pending = audio_driver_extra_prepare_input(audio_st,
-                  channels - 2, layout & ~AUDIO_LAYOUT_STEREO, n, false,
+                  channels - 2, layout & ~AUDIO_LAYOUT_STEREO,
+                  AUDIO_CHUNK_SIZE_NONBLOCKING >> 1, false,
                   audio_driver_mixer_use_s16(false), true);
+            audio_st->extra.in_frames = n;
             if (!audio_st->extra.pending)
                audio_downmix_s16((int16_t*)audio_st->multi_fold,
                      data + done * channels, n, layout, channels);
@@ -15007,10 +15010,13 @@ static size_t audio_driver_sample_batch_multi_float_inst(
                n = AUDIO_CHUNK_SIZE_NONBLOCKING >> 1;
             if (!audio_driver_multi_fold_room(audio_st, n, sizeof(float)))
                return done;
-            /* Extras are consumed by one stereo flush, not a whole batch. */
+            /* Extras are consumed by one stereo flush, not a whole batch.
+             * Sized for the largest once, so no later batch allocates. */
             audio_st->extra.pending = audio_driver_extra_prepare_input(audio_st,
-                  channels - 2, layout & ~AUDIO_LAYOUT_STEREO, n, true,
+                  channels - 2, layout & ~AUDIO_LAYOUT_STEREO,
+                  AUDIO_CHUNK_SIZE_NONBLOCKING >> 1, true,
                   audio_driver_mixer_use_s16(true), true);
+            audio_st->extra.in_frames = n;
             if (!audio_st->extra.pending)
                audio_downmix_f32((float*)audio_st->multi_fold,
                      data + done * channels, n, layout, channels);
