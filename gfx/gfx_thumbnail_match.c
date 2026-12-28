@@ -1796,6 +1796,8 @@ bool gfx_thumbnail_match_sort_step(gfx_thumbnail_match_sort_t *s)
             memcpy(dst, src, sizeof(struct gtm_rec));
          else if (size == sizeof(struct gtm_rec*))
             memcpy(dst, src, sizeof(struct gtm_rec*));
+         else if (size == 2 * sizeof(void*))
+            memcpy(dst, src, 2 * sizeof(void*));
          else
             memcpy(dst, src, size);
          n = 1;

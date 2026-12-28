@@ -489,6 +489,52 @@ static void lane_lazy_results_sort(void)
    }
 }
 
+/* With capacity 8192 the unused records hold two, one or no arrays
+ * of path/record pairs. Force the owned allocation to fail before any
+ * record moves, then retry and check stable order across a long cycle.
+ * The last table exercises direct merging for repeated paths. */
+static void lane_indirect_results(void)
+{
+   static const size_t counts[] = { 5000, 6400, 8192, 32768 };
+   unsigned pass;
+   for (pass = 0; pass < 4; pass++)
+   {
+      size_t i;
+      size_t n = counts[pass];
+      gfx_thumbnail_results_t *t = gfx_thumbnail_results_new();
+      if (!t)
+      {
+         CHECK(false, "allocate indirect results table");
+         return;
+      }
+      for (i = 0; i < n; i++)
+         if (gfx_thumbnail_results_add(t, i ? "a" : "b", "Game", "", "Sys") != i)
+            break;
+      CHECK(i == n, "fill indirect results");
+      if (i != n)
+      {
+         gfx_thumbnail_results_free(t);
+         continue;
+      }
+      gfx_thumbnail_results_set(t, 1, 0, "first.png");
+      gfx_thumbnail_results_set(t, n - 1, 0, "last.png");
+      oom_hits = 0;
+      oom_size = n * ((pass == 1 || pass == 2)
+            ? pass * 2 * sizeof(void*) : sizeof(*t->recs));
+      gfx_thumbnail_results_sort(t);
+      CHECK(oom_hits == (pass != 0) && t->sorted == !pass && !t->sorting
+            && (!pass || !strcmp(t->recs[0].key[0], "b")),
+            "borrow available arrays and preserve records on failure %u", pass);
+      oom_size = 0;
+      gfx_thumbnail_results_sort(t);
+      CHECK(t->sorted && !t->scratch && !strcmp(t->recs[n - 1].key[0], "b")
+            && string_is_equal(t->recs[0].names[0], "first.png")
+            && string_is_equal(t->recs[n - 2].names[0], "last.png"),
+            "stable rotation across steps %u", pass);
+      gfx_thumbnail_results_free(t);
+   }
+}
+
 static bool same_str(const char *a, const char *b)
 {
    return (!a || !b) ? a == b : string_is_equal(a, b);
@@ -5015,6 +5061,7 @@ int main(void)
    lane_lazy_index();
    lane_inline_notes();
    lane_lazy_results_sort();
+   lane_indirect_results();
    lane_query_growth();
    lane_history_system();
    lane_cache_lend();
