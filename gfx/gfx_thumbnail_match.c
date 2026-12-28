@@ -1815,9 +1815,20 @@ bool gfx_thumbnail_match_index_finalize_step(gfx_thumbnail_match_index_t *idx)
          idx->by_loose[i] = &idx->recs[i];
       idx->order.filled = end;
       if (end == idx->count)
+      {
+         /* An ordered title pass may leave room for both pointer arrays
+          * in the unused records. Borrow the second until the merge ends. */
+         if (!idx->scratch && idx->count <= (idx->cap - idx->count)
+               * sizeof(*idx->recs) / (2 * sizeof(*idx->by_loose)))
+         {
+            idx->scratch = (char*)(idx->recs + idx->count)
+                  + idx->count * sizeof(*idx->by_loose);
+            idx->borrowed_scratch = true;
+         }
          gfx_thumbnail_match_sort_begin(&idx->work.sort, (void*)idx->by_loose,
                idx->scratch, idx->count, sizeof(*idx->by_loose),
                gtm_cmp_loose);
+      }
       return true;
    }
    /* Different folds can still have the same ordering. The ordered

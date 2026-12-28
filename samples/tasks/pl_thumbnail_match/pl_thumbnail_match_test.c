@@ -4217,10 +4217,11 @@ static void lane_lazy_index(void)
     * still move a name to the front of the loose order. */
    {
       unsigned pass;
-      for (pass = 0; pass < 2; pass++)
+      for (pass = 0; pass < 3; pass++)
       {
+         unsigned count = pass == 2 ? 400 : 300 + pass;
          idx = gfx_thumbnail_match_index_new();
-         for (i = 0; idx && i < 300; i++)
+         for (i = 0; idx && i < count - (pass != 0); i++)
          {
             char name[32];
             snprintf(name, sizeof(name), "Game%04u.png", i);
@@ -4232,14 +4233,14 @@ static void lane_lazy_index(void)
          if (idx && idx->pool)
             idx->pool_used = idx->pool_capacity;
          oom_hits = counted_allocations = 0;
-         oom_size = (300 + pass) * sizeof(struct gtm_rec);
-         counted_size = (300 + pass) * sizeof(const struct gtm_rec*);
+         oom_size = count * sizeof(struct gtm_rec);
+         counted_size = count * sizeof(const struct gtm_rec*);
          gfx_thumbnail_match_index_finalize(idx);
-         CHECK(idx && idx->finalized && idx->count == 300 + pass
-               && !oom_hits && counted_allocations == pass
+         CHECK(idx && idx->finalized && idx->count == count
+               && !oom_hits && counted_allocations == (pass == 2)
                && (!pass || (idx->by_loose
                      && !strcmp(idx->by_loose[0]->name, "The Alpha.png"))),
-               "only the loose merge needs pointer storage");
+               "loose merge uses spare record storage when it fits (%u)", count);
          oom_size = counted_size = 0;
          gfx_thumbnail_match_index_free(idx);
       }
