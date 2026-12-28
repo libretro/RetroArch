@@ -10,6 +10,7 @@ on:
       - 'libretro-common/include/retro_spsc.h'
       - 'libretro-common/include/retro_atomic.h'
       - 'camera/drivers/**'
+      - 'os/emscripten/library_rwebcam.js'
       - 'samples/camera/**'
       - 'samples/cores/**'
       - '.github/workflows/Linux-samples-cores.yml'
@@ -22,6 +23,7 @@ on:
       - 'libretro-common/include/retro_spsc.h'
       - 'libretro-common/include/retro_atomic.h'
       - 'camera/drivers/**'
+      - 'os/emscripten/library_rwebcam.js'
       - 'samples/camera/**'
       - 'samples/cores/**'
       - '.github/workflows/Linux-samples-cores.yml'
@@ -152,6 +154,16 @@ jobs:
           ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
              timeout 60 ./pipewire_poll_test
           echo "[pass] pipewire_poll_test (ASan)"
+
+      - name: Run camera rwebcam_js_test (the web driver's JavaScript)
+        shell: bash
+        working-directory: samples/camera/rwebcam
+        run: |
+          set -eu
+          # os/emscripten/library_rwebcam.js under Node with a mock
+          # video element: a play() the browser rejects is handled.
+          make check
+          echo "[pass] rwebcam_js_test"
 
       - name: FFmpeg hardware-context replacement (plain, ASan + UBSan)
         working-directory: samples/cores/ffmpeg_hw_context

@@ -12,7 +12,7 @@ var LibraryRWebCam = {
    $RWebCamReady: function(c) {
       try {
          /* try to start video if it was paused */
-         if (RWC.contexts[c].videoElement.paused) RWC.contexts[c].videoElement.play();
+         if (RWC.contexts[c].videoElement.paused) RWC.contexts[c].videoElement.play().catch(function() {});
       } catch (e) {}
       return RWC.contexts[c].cameraRunning && !RWC.contexts[c].videoElement.paused && RWC.contexts[c].videoElement.videoWidth != 0 && RWC.contexts[c].videoElement.videoHeight != 0;
    },
