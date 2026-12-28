@@ -76,6 +76,7 @@ enum step_kind
    S_PARTIAL_WRONG,     /* 206 claiming to start 7 bytes later */
    S_FULL_NEW,          /* 200, the whole resource, changed (seed 2) */
    S_CHUNKED,           /* 200, fixed .cut bytes per chunk, or mixed if zero */
+   S_EMPTY,
    S_NOT_FOUND,         /* 404 */
    S_HOLD               /* 200, body up to .cut, then waits for g_release */
 };
@@ -245,6 +246,11 @@ static void serve_one(int cs)
                "ETag: \"v2\"\r\nConnection: close\r\n\r\n", BODY_LEN);
          send_all(cs, head, strlen(head));
          send_body(cs, 0, BODY_LEN, 2);
+         break;
+      case S_EMPTY:
+         snprintf(head, sizeof(head), "HTTP/1.1 200 OK\r\n"
+               "Content-Length: 0\r\nConnection: close\r\n\r\n");
+         send_all(cs, head, strlen(head));
          break;
       case S_NOT_FOUND:
          snprintf(head, sizeof(head), "HTTP/1.1 404 Not Found\r\n"
@@ -613,6 +619,7 @@ int main(void)
    static const struct step s_mixed[]     = { { S_CHUNKED, 0 } };
    static const struct step s_chunked[]   = { { S_CHUNKED, 16384 } };
    static const struct step s_full[]      = { { S_FULL_NEW, 0 } };
+   static const struct step s_empty[] = { { S_EMPTY, 0 } };
    static const struct step s_not_found[] = { { S_NOT_FOUND, 0 } };
    static const struct step s_hold[]      = { { S_HOLD, 200000 } };
    struct retro_vfs_interface      vfs;
@@ -749,6 +756,26 @@ int main(void)
    run_seeded_fail("existing file, 404", s_not_found, 1, g_port);
    CHECK(strstr(g_obs.err, "404") != NULL,
          "404: error '%s' does not say why", g_obs.err);
+
+   /* A miss must never open, truncate or remove the staging file. */
+   if ((f = fopen(g_temp, "wb")))
+   {
+      fputc('X', f);
+      fclose(f);
+   }
+   run("missing thumbnail", s_not_found, 1);
+   f = fopen(g_temp, "rb");
+   CHECK(g_obs.had_error && g_obs.status == 404 && f && fgetc(f) == 'X'
+         && fgetc(f) == EOF, "404 touched the staging file");
+   if (f)
+      fclose(f);
+   remove(g_temp);
+
+   seed_target();
+   run("empty replacement", s_empty, 1);
+   CHECK(!g_obs.had_error && file_matches(0, &ok) == 0 && !path_is_valid(g_temp),
+         "empty download did not replace the target");
+   remove(g_path);
 
    /* The error page reaches the callback, and never the disk */
    memset(&vfs, 0, sizeof(vfs));

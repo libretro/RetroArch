@@ -215,6 +215,11 @@ static TASK_HTTP_NOINLINE bool task_http_attempt_begin(http_handle_t *http)
 {
    int status = net_http_status(http->handle);
 
+   if (!http->resumes && (status < 200 || status > 299))
+   {
+      http->error_response = true;
+      return true;
+   }
    if (!http->resumes)
    {
       const char *ranges = net_http_header(http->handle, "Accept-Ranges");
@@ -228,7 +233,6 @@ static TASK_HTTP_NOINLINE bool task_http_attempt_begin(http_handle_t *http)
          http->validator.borrowed = v;
       if (len && !task_http_parse_u64(&len, &http->expected_total))
          http->expected_total = 0;
-      http->error_response = (status < 200 || status > 299);
       return true;
    }
    if (status == 206)
@@ -252,6 +256,30 @@ static TASK_HTTP_NOINLINE bool task_http_attempt_begin(http_handle_t *http)
    return false;
 }
 
+/* A missing thumbnail should not create a temporary file. Open it
+ * only when a successful response has data, or on an empty success.
+ * A resumed request keeps its original file. */
+static bool task_http_open_output(http_handle_t *http)
+{
+   if (http->sink_temp)
+   {
+      http->sink_file = filestream_open(http->sink_temp,
+            RETRO_VFS_FILE_ACCESS_WRITE,
+            RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
+      if (http->sink_file)
+         return true;
+      /* A direct write is safe only when there is no file to replace. */
+      if (path_is_valid(http->sink_path))
+         return false;
+      http->sink_temp = NULL;
+   }
+
+   http->sink_file = filestream_open(http->sink_path,
+         RETRO_VFS_FILE_ACCESS_WRITE,
+         RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
+   return http->sink_file != NULL;
+}
+
 /* Sink callback: append the runs of decoded body bytes to the output
  * file, as net_http received them, with one gathered write: a chunked
  * body's chunks go to the kernel from where they were received,
@@ -263,7 +291,7 @@ static bool task_http_file_sink_spans(void *userdata,
 {
    http_handle_t *http = (http_handle_t*)userdata;
    int64_t written;
-   if (!http->sink_file || count > NET_HTTP_SINK_SPANS_MAX)
+   if (!http->sink_path || count > NET_HTTP_SINK_SPANS_MAX)
       return false;
    if (!http->writing_file)
    {
@@ -274,6 +302,8 @@ static bool task_http_file_sink_spans(void *userdata,
          task_http_error_body_append(http, spans, count);
          return true;
       }
+      if (!http->sink_file && !task_http_open_output(http))
+         goto fail;
       http->writing_file = true;
    }
    /* The decoder supplies the exact total before releasing its spans. */
@@ -621,12 +651,20 @@ task_finished:
              && !http->sink_failed
              && !net_http_error(http->handle)
              && ((flg & RETRO_TASK_FLG_CANCELLED) == 0);
+      if (ok && !http->sink_file && !task_http_open_output(http))
+      {
+         http->sink_failed = true;
+         ok = false;
+      }
       if (!task_http_sink_close(http, ok) && !task_get_error(task))
       {
          if ((flg & RETRO_TASK_FLG_CANCELLED) > 0)
             task_set_error(task,
                   strldup("Task cancelled.", sizeof("Task cancelled.")));
-         else if (ok)
+         else if (http->sink_failed && http->sink_temp && !http->writing_file)
+            task_set_error(task, strldup(TASK_HTTP_ERR_TEMP,
+                     sizeof(TASK_HTTP_ERR_TEMP)));
+         else if (ok || http->sink_failed)
             task_set_error(task, strldup(TASK_HTTP_ERR_WRITE,
                      sizeof(TASK_HTTP_ERR_WRITE)));
          else
@@ -927,35 +965,12 @@ static TASK_HTTP_NOINLINE void *task_push_http_transfer_generic_titled(
    /* Arm the sink before net_http_new() consumes the connection. */
    if (sink_path)
    {
-      if (http->sink_temp)
-         http->sink_file = filestream_open(http->sink_temp,
-               RETRO_VFS_FILE_ACCESS_WRITE,
-               RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
-      if (!http->sink_file)
-      {
-         http->sink_temp = NULL;
-         /* Only overwrite the caller's own staging file directly. */
-         if (sink_in_place || !path_is_valid(sink_path))
-         {
-            if (!(http->sink_file = filestream_open(sink_path,
-                        RETRO_VFS_FILE_ACCESS_WRITE,
-                        RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK)))
-               goto error;
-         }
-         else
-         {
-            http->sink_path = NULL;
-            http->error     = true;
-         }
-      }
-      if (http->sink_file)
-         net_http_connection_set_sink_spans_sized(conn,
-               task_http_file_sink_spans, http);
+      /* A caller-owned staging file is still opened synchronously. */
+      if (!http->sink_temp && !task_http_open_output(http))
+         goto error;
+      net_http_connection_set_sink_spans_sized(conn,
+            task_http_file_sink_spans, http);
    }
-
-   if (http->error)
-      task_set_error(t, strldup(TASK_HTTP_ERR_TEMP,
-               sizeof(TASK_HTTP_ERR_TEMP)));
 
    t->handler              = task_http_transfer_handler;
    t->callback             = cb;
