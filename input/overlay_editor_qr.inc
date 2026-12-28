@@ -85,8 +85,16 @@ static bool editor_qr_valid(unsigned id, const char *s, bool page)
       }
       case 1:
       {
-         uint32_t tile[32 * 32];
-         return !strncmp(s, "@shape/", 7) && input_overlay_v2_render_tile(tile, s);
+         uint32_t *tile;
+         bool valid;
+         if (strncmp(s, "@shape/", 7))
+            return false;
+         tile = (uint32_t*)malloc(32 * 32 * sizeof(*tile));
+         if (!tile)
+            return false;
+         valid = input_overlay_v2_render_tile(tile, s);
+         free(tile);
+         return valid;
       }
       case 2:
          return strlen(s) <= 63 &&

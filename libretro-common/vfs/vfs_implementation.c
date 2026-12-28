@@ -2064,6 +2064,21 @@ static libretro_vfs_implementation_file *vfs_file_open(
                if (stable)
                   stream->fd       = path_wide
                      ? _wsopen(path_wide, sflags, _SH_DENYWR) : -1;
+#if defined(VFS_NATIVE) && defined(VFS_HAVE_FILE_MAPPING)
+               else if (path_wide && (stream->hints
+                        & RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS))
+               {
+                  /* Share deletion like vfs_native_open so a new recording
+                   * can take the name while this reader holds the old file. */
+                  HANDLE h = CreateFileW(path_wide, GENERIC_READ,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+                  stream->fd = h == INVALID_HANDLE_VALUE ? -1
+                     : _open_osfhandle((intptr_t)h, _O_RDONLY | _O_BINARY);
+                  if (stream->fd < 0 && h != INVALID_HANDLE_VALUE)
+                     CloseHandle(h);
+               }
+#endif
                else
                   stream->fd       = _wopen(path_wide, flags,
                      _S_IREAD | _S_IWRITE);
@@ -6166,7 +6181,7 @@ static int vfs_stat_win32_wide(const char *path, size_t trim,
  * epoch) where the backend reports one, and left untouched otherwise.
  * MTP never does, so a timestamp-only request there fails without
  * contacting the device. */
-static int retro_vfs_stat_full_impl(const char *path, int64_t *size,
+static int vfs_stat_full_internal(const char *path, int64_t *size,
       int64_t *mtime, bool mtime_only)
 {
    int ret = RETRO_VFS_STAT_IS_VALID;
@@ -6359,7 +6374,7 @@ static int retro_vfs_stat_full_impl(const char *path, int64_t *size,
 static INLINE int retro_vfs_stat_full(const char *path, int64_t *size,
       int64_t *mtime)
 {
-   return retro_vfs_stat_full_impl(path, size, mtime, false);
+   return vfs_stat_full_internal(path, size, mtime, false);
 }
 
 #ifdef HAVE_ZIP_ASSETS
@@ -6416,7 +6431,7 @@ int retro_vfs_get_mtime_impl(const char *path, int64_t *mtime)
 {
    /* A backend with no time for the file leaves @t untouched */
    int64_t t = INT64_MIN;
-   if (!mtime || !retro_vfs_stat_full_impl(path, NULL, &t, true)
+   if (!mtime || !vfs_stat_full_internal(path, NULL, &t, true)
          || t == INT64_MIN)
       return -1;
    *mtime = t;

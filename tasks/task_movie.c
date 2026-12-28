@@ -30,6 +30,9 @@
 
 #ifdef _WIN32
 #include <direct.h>
+#include <encodings/utf.h>
+#include <stdio.h>
+#include <wchar.h>
 #else
 #include <unistd.h>
 #endif
@@ -144,6 +147,49 @@ static bool bsv_movie_init_playback(bsv_movie_t *handle, const char *path)
    return bsv_movie_reset_playback(handle);
 }
 
+/* A cloud sync may still have the previous recording mapped. Give
+ * the new recording its own file instead of truncating the old one. */
+static intfstream_t *bsv_record_open(const char *path)
+{
+   unsigned mode = RETRO_VFS_FILE_ACCESS_WRITE | RETRO_VFS_FILE_ACCESS_READ;
+#if defined(_WIN32) && !defined(_XBOX) && !defined(LEGACY_WIN32) && !defined(__WINRT__)
+   /* DeleteFile can leave the name pending until all readers close.
+    * _wrename never overwrites an unrelated sibling. */
+   if (!strstr(path, "://") && filestream_exists(path))
+   {
+      static const wchar_t suffix[] = L".previous0";
+      intfstream_t *file = NULL;
+      wchar_t *old_path = utf8_to_utf16_string_alloc(path);
+      size_t len = old_path ? wcslen(old_path) : 0;
+      wchar_t *aside = (wchar_t*)malloc(len * sizeof(*aside) + sizeof(suffix));
+      if (old_path && aside)
+      {
+         unsigned i;
+         memcpy(aside, old_path, len * sizeof(*aside));
+         memcpy(aside + len, suffix, sizeof(suffix));
+         for (i = 0; i < 10; i++)
+         {
+            aside[len + ARRAY_SIZE(suffix) - 2] = (wchar_t)(L'0' + i);
+            if (_wrename(old_path, aside) == 0)
+            {
+               file = intfstream_open_file(path, mode, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+               if (file)
+                  _wremove(aside);
+               else
+                  _wrename(aside, old_path);
+               break;
+            }
+         }
+      }
+      free(aside);
+      free(old_path);
+      return file;
+   }
+#endif
+   filestream_delete(path);
+   return intfstream_open_file(path, mode, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+}
+
 static bool bsv_movie_init_record(
       bsv_movie_t *handle, const char *path)
 {
@@ -164,12 +210,7 @@ static bool bsv_movie_init_record(
    if (!netplay_bsv_movie_init(handle))
       return false;
 #endif
-   /* A new file, not the last one cut to nothing: a cloud sync may have
-    * that mapped, and reads it to its end */
-   filestream_delete(path);
-   file = intfstream_open_file(path,
-         RETRO_VFS_FILE_ACCESS_WRITE | RETRO_VFS_FILE_ACCESS_READ,
-         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   file = bsv_record_open(path);
 
    if (!file)
    {

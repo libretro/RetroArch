@@ -23,6 +23,7 @@ static unsigned packed_case;
 #include <d3d11_4.h>
 #include <dxgi1_2.h>
 #include <d3dcompiler.h>
+#include <compat/win32_guid.h>
 
 typedef ID3D11Device *D3D11Device;
 typedef ID3D11Texture2D *D3D11Texture2D;

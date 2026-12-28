@@ -968,7 +968,7 @@ static void menu_file_browser_fill_hints(menu_rows_t *list, size_t last,
 static VIDEO_NOINLINE void menu_file_browser_preview_hints(
       menu_rows_t *list, size_t last, size_t cap, uint32_t mask)
 {
-   uint32_t slots[MENU_FILEBROWSER_ROW_BATCH * 2];
+   uint32_t slots[MENU_FILEBROWSER_ROW_BATCH];
    memset(slots, 0, cap * sizeof(*slots));
    menu_file_browser_fill_hints(list, last, slots, cap, mask);
 }
@@ -1030,7 +1030,7 @@ static void menu_file_browser_prepare_extensions(
          free(*scratch);
          *scratch = NULL;
       }
-      if (cap <= MENU_FILEBROWSER_ROW_BATCH * 2)
+      if (cap <= MENU_FILEBROWSER_ROW_BATCH)
       {
          menu_file_browser_preview_hints(list, last, cap, row_mask);
          return;

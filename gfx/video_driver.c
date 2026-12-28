@@ -14409,6 +14409,54 @@ static VIDEO_NOINLINE retro_time_t video_driver_frame_time_from_display(
    return frame_time;
 }
 
+static VIDEO_NOINLINE size_t video_status_extra(
+      const video_frame_info_t *video_info, runloop_state_t *runloop_st,
+      retro_time_t new_time, char *status_text, size_t capacity,
+      size_t _len, const char **status_line)
+{
+   /* Add core status message to status text */
+   if (video_info->core_status_msg_show)
+   {
+      /* core_status_msg is main-thread state, like the message
+       * queue: this decay, the SET_MESSAGE_EXT writer and the
+       * off-main deferral's drain all run here. */
+
+      /* Check whether duration timer has elapsed */
+      runloop_st->core_status_msg.duration -= anim_get_ptr()->delta_time;
+
+      if (runloop_st->core_status_msg.duration < 0.0f)
+      {
+         runloop_st->core_status_msg.str[0]   = '\0';
+         runloop_st->core_status_msg.priority = 0;
+         runloop_st->core_status_msg.duration = 0.0f;
+         runloop_st->core_status_msg.len      = 0;
+      }
+      else
+      {
+         const char *core_text = runloop_st->core_status_msg.str;
+         _len = video_status_append(status_text, capacity,
+               _len, core_text, runloop_st->core_status_msg.len);
+      }
+   }
+
+   if (video_info->time_show)
+   {
+      size_t time_len;
+      const char *time_text = video_status_time(video_info->time_show,
+            new_time, &time_len);
+
+      if (!_len)
+      {
+         *status_line = time_text;
+         _len        = time_len;
+      }
+      else
+         _len = video_status_append(status_text, capacity,
+               _len, time_text, time_len);
+   }
+   return _len;
+}
+
 static bool video_driver_frame_present(const void *data, unsigned width,
       unsigned height, size_t pitch, unsigned repeat)
 {
@@ -14968,46 +15016,9 @@ static bool video_driver_frame_present(const void *data, unsigned width,
     * continues, so its skip is too */
    fps_dupes_skipped += dupe_skipped;
 
-   /* Add core status message to status text */
-   if (video_info.core_status_msg_show)
-   {
-      /* core_status_msg is main-thread state, like the message
-       * queue: this decay, the SET_MESSAGE_EXT writer and the
-       * off-main deferral's drain all run here. */
-
-      /* Check whether duration timer has elapsed */
-      runloop_st->core_status_msg.duration -= anim_get_ptr()->delta_time;
-
-      if (runloop_st->core_status_msg.duration < 0.0f)
-      {
-         runloop_st->core_status_msg.str[0]   = '\0';
-         runloop_st->core_status_msg.priority = 0;
-         runloop_st->core_status_msg.duration = 0.0f;
-         runloop_st->core_status_msg.len      = 0;
-      }
-      else
-      {
-         const char *core_text = runloop_st->core_status_msg.str;
-         _len = video_status_append(status_text, sizeof(status_texts[0]),
-               _len, core_text, runloop_st->core_status_msg.len);
-      }
-   }
-
-   if (video_info.time_show)
-   {
-      size_t time_len;
-      const char *time_text = video_status_time(video_info.time_show,
-            new_time, &time_len);
-
-      if (!_len)
-      {
-         status_line = time_text;
-         _len        = time_len;
-      }
-      else
-         _len = video_status_append(status_text, sizeof(status_texts[0]),
-               _len, time_text, time_len);
-   }
+   if (video_info.core_status_msg_show || video_info.time_show)
+      _len = video_status_extra(&video_info, runloop_st, new_time,
+            status_text, sizeof(status_texts[0]), _len, &status_line);
 
 status_done:
    /* Slightly messy code,
