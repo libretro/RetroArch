@@ -20945,10 +20945,6 @@ static bool menu_displaylist_ctl_internal(
                         }
                      }
                   }
-#ifdef HAVE_RQR
-                  if (!is_category && coreopts && coreopts->size)
-                     count += menu_profile_qr_rows(info->list, MSG_PROFILE_QR_OPTIONS);
-#endif
                }
 
                if (count == 0)
@@ -20975,10 +20971,17 @@ static bool menu_displaylist_ctl_internal(
                 * number of menu entries - if not, we reset the
                 * navigation pointer */
                size_t selection             = menu_st->selection_ptr;
+#ifdef HAVE_RQR
+               core_option_manager_t *coreopts = runloop_state_get_ptr()->core_options;
+#endif
 
                menu_entries_clear(info->list);
                count = menu_displaylist_parse_core_option_override_list(info->list,
                      settings->bools.quick_menu_show_core_options_flush);
+#ifdef HAVE_RQR
+               if (count && coreopts && coreopts->size)
+                  count += menu_profile_qr_rows(info->list, MSG_PROFILE_QR_OPTIONS);
+#endif
 
                /* Fallback, in case we open this menu while running
                 * a core without options */
