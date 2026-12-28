@@ -53,6 +53,9 @@ static size_t sort_block_bytes;
 static bool count_sort_blocks;
 static bool fail_sort_block;
 static unsigned sort_block_allocations;
+static const char *index_path_watch;
+static unsigned index_path_allocations;
+static unsigned index_finish_fail_at;
 static bool count_crc_payloads;
 static unsigned crc_payload_allocations;
 static bool track_field_strings;
@@ -67,6 +70,8 @@ void *__real_calloc(size_t count, size_t size);
 
 void *__wrap_malloc(size_t size)
 {
+   if (index_finish_fail_at && !--index_finish_fail_at)
+      return NULL;
    if (count_sort_blocks && size == sort_block_bytes)
    {
       sort_block_allocations++;
@@ -98,6 +103,8 @@ char *__real_strdup(const char *text);
 
 char *__wrap_strdup(const char *text)
 {
+   if (index_path_watch && !strcmp(text, index_path_watch))
+      index_path_allocations++;
    if (track_field_strings && (!strncmp(text, "Transfer", 8)
          || !strcmp(text, "Every Field")
          || !strcmp(text, "SER-0") || !strcmp(text, "Europe")
@@ -727,7 +734,14 @@ static void check_index_job(const char *dir)
          DATABASE_INFO_INDEX_CRC | DATABASE_INFO_INDEX_SERIAL);
    while (job && !database_info_index_job_step(job, 7, 5))
       steps++;
+   index_path_allocations = 0;
+   index_path_watch = path;
    database_info_index_job_finish(job, &ci, &si, &has_serial);
+   index_path_watch = NULL;
+   sprintf(detail, "%u separate path allocations for two completed indexes",
+         index_path_allocations);
+   check(ci && si && index_path_allocations == 0,
+         "index paths share their result allocations", detail);
    index_new(path, 0, &ci1, &si1, NULL);
    printf("  info  index job steps for %d records: %u\n", JOB_RECORDS,
          steps);
@@ -813,6 +827,30 @@ static void check_index_job(const char *dir)
          "CRC succeeds, smaller serial scratch allocation fails");
    database_info_crc_index_free(ci);
    database_info_serial_index_free(si);
+   for (i = 1; i <= 2; i++)
+   {
+      bool failed;
+      job = database_info_index_job_new(path, 0,
+            DATABASE_INFO_INDEX_CRC | DATABASE_INFO_INDEX_SERIAL);
+      while (job && !database_info_index_job_step(job, 4096, 65536))
+         ;
+      index_finish_fail_at = (unsigned)i;
+      database_info_index_job_finish(job, &ci, &si, NULL);
+      failed = index_finish_fail_at == 0;
+      index_finish_fail_at = 0;
+      got[0] = '\0';
+      if (ci)
+         crc_lookup(ci, path, many_crc(2), got, sizeof(got));
+      else if (si)
+         serial_lookup(si, path, "Many-0002", got, sizeof(got));
+      sprintf(detail, "%s allocation fails, peer remains usable after job free",
+            i == 1 ? "CRC" : "serial");
+      check(failed && (i == 1 ? !ci && si : ci && !si)
+            && !strcmp(got, "Many 0002"),
+            "combined index allocation failure stays independent", detail);
+      database_info_crc_index_free(ci);
+      database_info_serial_index_free(si);
+   }
    free(path);
 }
 

@@ -1030,17 +1030,15 @@ static int db_crc_collect(void *ctx, const uint8_t *key, size_t key_len,
 static database_info_crc_index_t *db_crc_index_finish(
       struct db_crc_build *b, const char *rdb_path)
 {
-   database_info_crc_index_t *idx =
-      (database_info_crc_index_t*)calloc(1, sizeof(*idx));
-
-   if (!idx)
+   database_info_crc_index_t *idx;
+   size_t path_len = strlen(rdb_path);
+   if (path_len > (size_t)-1 - sizeof(*idx) - 1
+         || !(idx = (database_info_crc_index_t*)malloc(sizeof(*idx) + path_len + 1)))
       return NULL;
-
-   if (!(idx->rdb_path = strdup(rdb_path)))
-   {
-      free(idx);
-      return NULL;
-   }
+   memset(idx, 0, sizeof(*idx));
+   /* The owned path outlives the build job with its index header. */
+   idx->rdb_path = (char*)(idx + 1);
+   memcpy(idx->rdb_path, rdb_path, path_len + 1);
 
    idx->entries   = b->entries;
    idx->count     = b->count;
@@ -1172,7 +1170,6 @@ void database_info_crc_index_free(database_info_crc_index_t *idx)
    db_index_stream_close(idx->fd);
    free(idx->entries);
    free(idx->arc_keys);
-   free(idx->rdb_path);
    free(idx);
 }
 
@@ -1426,17 +1423,15 @@ static int db_serial_collect(void *ctx, const uint8_t *key, size_t key_len,
 static database_info_serial_index_t *db_serial_index_finish(
       struct db_serial_build *b, const char *rdb_path)
 {
-   database_info_serial_index_t *idx =
-      (database_info_serial_index_t*)calloc(1, sizeof(*idx));
-
-   if (!idx)
+   database_info_serial_index_t *idx;
+   size_t path_len = strlen(rdb_path);
+   if (path_len > (size_t)-1 - sizeof(*idx) - 1
+         || !(idx = (database_info_serial_index_t*)malloc(sizeof(*idx) + path_len + 1)))
       return NULL;
-
-   if (!(idx->rdb_path = strdup(rdb_path)))
-   {
-      free(idx);
-      return NULL;
-   }
+   memset(idx, 0, sizeof(*idx));
+   /* The owned path outlives the build job with its index header. */
+   idx->rdb_path = (char*)(idx + 1);
+   memcpy(idx->rdb_path, rdb_path, path_len + 1);
 
    idx->entries = b->entries;
    idx->count   = b->count;
@@ -1806,7 +1801,6 @@ void database_info_serial_index_free(database_info_serial_index_t *idx)
       return;
    db_index_stream_close(idx->fd);
    free(idx->entries);
-   free(idx->rdb_path);
    free(idx);
 }
 
