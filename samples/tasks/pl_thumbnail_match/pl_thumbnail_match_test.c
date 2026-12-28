@@ -4445,6 +4445,12 @@ static void lane_query_cut(void)
    const char label[] = "Game";
    char buf[5] = "xxxx";
    const char path[] = "roms/Game";
+   const char member[] = "pack.zip#A.B/Game";
+   char archive[32];
+   CHECK(!strcmp(pl_thumb_match_stem(member, archive, sizeof(archive)), "A.B/Game")
+         && !strcmp(pl_thumb_match_stem("pack.zip#A.B/Game.rom", archive,
+               sizeof(archive)), "A.B/Game"),
+         "ignore dots in archive member directories");
    CHECK(pl_thumb_match_stem(path, buf, sizeof(buf)) == path + 5
          && !strcmp(buf, "xxxx"), "borrow extensionless basename");
    CHECK(!strcmp(pl_thumb_match_stem("Game.zip", buf, sizeof(buf)), "Game")
@@ -4488,6 +4494,19 @@ static void lane_borrowed_stem(void)
    CHECK(found && !strcmp(found, "Game (USA).png")
          && m->query && m->query->parses[0].parsed.query_stem == row.path + 5
          && !m->stem[0], "borrow filename and store only its stem");
+   {
+      char long_path[NAME_MAX_LENGTH + 16];
+      memset(long_path, 'x', sizeof(long_path));
+      long_path[sizeof(long_path) - 1] = 0;
+      row.path = long_path;
+      row.label = "Game";
+      entry.rec = PL_THUMB_MATCH_NONE;
+      m->pos = 0;
+      pl_thumb_match_resolve(m);
+      found = gfx_thumbnail_results_find(m->results, row.path, "Game", "Sys", 0);
+      CHECK(found && !strcmp(found, "Game (USA).png") && !m->stem[0],
+            "borrow a truncated query stem but keep the full result path");
+   }
    gfx_thumbnail_match_query_free(m->query);
    gfx_thumbnail_match_index_free(m->index);
    gfx_thumbnail_results_free(m->results);

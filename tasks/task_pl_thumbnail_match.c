@@ -1390,22 +1390,26 @@ static const char *pl_thumb_match_cut(const char *s, char *buf, size_t len)
    return buf;
 }
 
-/* Borrow the stem through matching. Only overlong basenames need the
- * menu's truncation before extension removal. */
+/* Keep the path length before the menu truncates the basename and
+ * removes its extension. Only archive members can still contain paths. */
 static const char *pl_thumb_match_stem_prefix(const char *path, char *buf,
-      size_t size, size_t *len)
+      size_t size, size_t *len, size_t *path_len)
 {
    const char *base = path_basename(path);
    const char *dot;
+   bool member = base != path && base[-1] == '#';
    *len = strlen(base);
+   *path_len = (size_t)(base - path) + *len;
    if (*len >= size)
    {
-      memcpy(buf, base, size - 1);
-      buf[size - 1] = '\0';
-      base = buf;
       *len = size - 1;
+      if (!member && !memchr(base, '.', *len))
+         return base;
+      memcpy(buf, base, *len);
+      buf[*len] = '\0';
+      base = buf;
    }
-   dot = strrchr(path_basename(base), '.');
+   dot = strrchr(member ? path_basename(base) : base, '.');
    if (dot)
       *len = dot - base;
    return base;
@@ -1414,8 +1418,8 @@ static const char *pl_thumb_match_stem_prefix(const char *path, char *buf,
 /* Manual artwork selection needs a terminated stem for its notes. */
 static const char *pl_thumb_match_stem(const char *path, char *buf, size_t size)
 {
-   size_t len;
-   const char *base = pl_thumb_match_stem_prefix(path, buf, size, &len);
+   size_t len, path_len;
+   const char *base = pl_thumb_match_stem_prefix(path, buf, size, &len, &path_len);
    if (!base[len])
       return base;
    if (base != buf)
@@ -1428,7 +1432,7 @@ static const char *pl_thumb_match_stem(const char *path, char *buf, size_t size)
  * queries are parsed once. */
 static void pl_thumb_match_resolve(pl_thumb_match_t *m)
 {
-   size_t lengths[3], stem_len, label_len;
+   size_t lengths[3], stem_len, label_len, path_len;
    const char *queries[3];
    const char *label;
    const char *stem;
@@ -1449,7 +1453,7 @@ static void pl_thumb_match_resolve(pl_thumb_match_t *m)
       return;
    /* The file name without its extension, as the menu's label */
    stem = pl_thumb_match_stem_prefix(e->row->path, m->stem,
-         sizeof(m->stem), &stem_len);
+         sizeof(m->stem), &stem_len, &path_len);
    label = e->row->label;
    if (string_is_empty(label))
    {
@@ -1498,7 +1502,6 @@ static void pl_thumb_match_resolve(pl_thumb_match_t *m)
          continue;
       if (e->rec == PL_THUMB_MATCH_NONE)
       {
-         size_t path_len = strlen(e->row->path);
          if (path_len >= sizeof(m->path))
             path_len = sizeof(m->path) - 1;
          e->rec = gfx_thumbnail_results_add_prefixes(m->results,
