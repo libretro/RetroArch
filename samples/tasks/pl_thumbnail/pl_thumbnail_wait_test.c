@@ -121,10 +121,11 @@ void RARCH_LOG(const char *fmt, ...) { (void)fmt; }
 void RARCH_ERR(const char *fmt, ...) { (void)fmt; }
 const char *msg_hash_to_str(enum msg_hash_enums msg) { (void)msg; return ""; }
 bool path_is_valid(const char *path)
-{ return string_is_equal(path, "Lane.lpl"); }
+{
+   return string_is_equal(path, "Lane.lpl")
+         || string_is_equal(path_basename(path), "Cached.png");
+}
 bool path_mkdir(const char *dir) { (void)dir; return true; }
-void net_http_urlencode_full(char *dst, const char *src, size_t len)
-{ strlcpy(dst, src, len); }
 static bool saw_last_entry;
 void task_window_progress_cb(retro_task_t *task)
 {
@@ -183,12 +184,10 @@ static retro_task_t *push_entry(void)
 {
    retro_task_t *task = pl_thumb_task_new("/tmp/pl_thumbnail_wait_test", "Lane System");
    pl_thumb_handle_t *pl_thumb = (pl_thumb_handle_t*)task->state;
-   gfx_thumbnail_path_data_t *pd = (gfx_thumbnail_path_data_t*)calloc(1,
-         sizeof(*pd));
+   gfx_thumbnail_path_data_t *pd = &pl_thumb->paths;
 
    strlcpy(pd->system,           "Lane System",  sizeof(pd->system));
    strlcpy(pd->content_img_full, "entry.png",    sizeof(pd->content_img_full));
-   pl_thumb->thumbnail_path_data = pd;
    pl_thumb->type_idx            = 1;
    pl_thumb->name_flags          = PLAYLIST_THUMBNAIL_FLAG_FULL_NAME;
    pl_thumb->status              = PL_THUMB_ITERATE_TYPE;
@@ -417,6 +416,7 @@ static void lane_batched(void)
 }
 
 extern char stub_entry_path[32];
+extern bool stub_use_filename;
 
 /* Inspect before the unthreaded queue runs its first pass. */
 static bool entry_ready(retro_task_t *task, void *data)
@@ -426,6 +426,9 @@ static bool entry_ready(retro_task_t *task, void *data)
    if (task->handler != task_pl_entry_thumbnail_download_handler
          || !!(task->flags & RETRO_TASK_FLG_MUTE) != muted)
       return false;
+   CHECK(handle->name_flags == (handle->paths.playlist_use_filename
+            ? PLAYLIST_THUMBNAIL_FLAG_FULL_NAME : PLAYLIST_THUMBNAIL_FLAG_STD_NAME),
+         "wrong name for playlist match mode");
    return handle->status == PL_THUMB_ITERATE_TYPE
          && (muted ? !task->title
                    : task->title && !strcmp(task->title, "Entry"));
@@ -449,9 +452,11 @@ static void lane_entry_key(void)
          "duplicate entry accepted");
    /* The queued key must survive changes to the caller's path. */
    stub_entry_path[0] = 'B';
+   stub_use_filename = true;
    CHECK(task_push_pl_entry_thumbnail_download("Lane", playlist, 0, false, true),
          "same index in another playlist rejected");
    stub_entry_path[0] = 'C';
+   stub_use_filename = true;
    pl_thumb_resume = cpu_features_get_time_usec() + PL_THUMB_PAUSE_US;
    CHECK(!task_push_pl_entry_thumbnail_download("Lane", playlist, 0, false, true),
          "automatic download ignored backoff");
@@ -472,7 +477,6 @@ static void lane_entry_key(void)
 
 static void lane_automatic(void)
 {
-   static gfx_thumbnail_path_data_t pd;
    static pl_thumb_handle_t handle;
    gfx_thumbnail_dir_config_t cfg;
    unsigned i;
@@ -480,29 +484,28 @@ static void lane_automatic(void)
    memset(&cfg, 0, sizeof(cfg));
    cfg.gfx_thumbnails = 3;
    cfg.menu_icon_thumbnails = 2;
-   CHECK(pl_thumb_requested(&pd, &cfg, false) == (1u << 3),
+   CHECK(pl_thumb_requested(&handle.paths, &cfg, false) == (1u << 3),
          "unused title and screenshot slots requested");
-   pd.playlist_left_mode = PLAYLIST_THUMBNAIL_MODE_SCREENSHOTS;
-   pd.playlist_right_mode = PLAYLIST_THUMBNAIL_MODE_OFF;
-   CHECK(pl_thumb_requested(&pd, &cfg, true) == ((1u << 1) | (1u << 2)),
+   handle.paths.playlist_left_mode = PLAYLIST_THUMBNAIL_MODE_SCREENSHOTS;
+   handle.paths.playlist_right_mode = PLAYLIST_THUMBNAIL_MODE_OFF;
+   CHECK(pl_thumb_requested(&handle.paths, &cfg, true) == ((1u << 1) | (1u << 2)),
          "playlist overrides or icon slot ignored");
    CHECK(pl_thumb_remote("remote-56dd9ba6", "au30sec.mp4")
          && pl_thumb_remote("history", "HTTPS://example.org/a.mp4")
          && !pl_thumb_remote("remote-games", "games/a.rom"),
          "wrong remote classification");
 
-   handle.thumbnail_path_data = &pd;
    handle.name_flags = PLAYLIST_THUMBNAIL_FLAG_STD_NAME;
    handle.http_type = 1;
    handle.requested_types = (1u << 1) | (1u << 3);
-   strlcpy(pd.system, "A", sizeof(pd.system));
-   strlcpy(pd.content_img, "Test.png", sizeof(pd.content_img));
+   strlcpy(handle.paths.system, "A", sizeof(handle.paths.system));
+   strlcpy(handle.paths.content_img, "Test.png", sizeof(handle.paths.content_img));
    pl_thumb_result(&handle, 404, now);
    CHECK(pl_thumb_uncached(&handle, now) == (1u << 3), "404 affected another type");
-   pd.system[0] = 'B';
+   handle.paths.system[0] = 'B';
    CHECK(pl_thumb_uncached(&handle, now) == handle.requested_types,
          "same filename on another system suppressed");
-   pd.system[0] = 'A';
+   handle.paths.system[0] = 'A';
    CHECK(pl_thumb_uncached(&handle, now + PL_THUMB_DAY_US) == handle.requested_types,
          "cached miss did not expire");
    pl_thumb_result(&handle, 200, now);
@@ -511,7 +514,7 @@ static void lane_automatic(void)
    for (i = 0; i < 12; i++)
       pl_thumb_result(&handle, 503, now);
    CHECK(!pl_thumb_backoff(now), "one system paused all downloads");
-   pd.system[0] = 'B';
+   handle.paths.system[0] = 'B';
    pl_thumb_result(&handle, 503, now);
    CHECK(pl_thumb_backoff(now), "repeated errors did not pause downloads");
    CHECK(pl_thumb_uncached(&handle, now) == handle.requested_types,
@@ -519,8 +522,31 @@ static void lane_automatic(void)
    CHECK(!pl_thumb_backoff(now + PL_THUMB_PAUSE_US), "backoff did not expire");
 }
 
+static void lane_url(void)
+{
+   static const char expected[] = FILE_PATH_CORE_THUMBNAILS_URL
+         "/Nintendo%20-%20Wii%20U/Named_Boxarts/Game%20(USA)%20(En,Fr)%23%3F%25.png";
+   static pl_thumb_handle_t handle;
+   char url[sizeof(expected)];
+   handle.dir_thumbnails = "/thumbs";
+   handle.type_idx = 3;
+   handle.name_flags = PLAYLIST_THUMBNAIL_FLAG_STD_NAME;
+   strlcpy(handle.paths.system, "Lane", sizeof(handle.paths.system));
+   strlcpy(handle.paths.content_img, "Cached.png", sizeof(handle.paths.content_img));
+   url[0] = '!';
+   CHECK(!pl_thumb_prepare_download(&handle, url, sizeof(url))
+         && handle.existing_types == pl_thumb_bit(3) && url[0] == '!',
+         "local hit should skip URL construction");
+   CHECK(pl_thumb_url(url, sizeof(url), "Nintendo - Wii U", "Named_Boxarts",
+            "Game (USA) (En,Fr)#?%.png") && !strcmp(url, expected),
+         "wrong release name or unescaped URL delimiters");
+   CHECK(!pl_thumb_url(url, sizeof(url) - 1, "Nintendo - Wii U", "Named_Boxarts",
+            "Game (USA) (En,Fr)#?%.png"), "truncated URL accepted");
+}
+
 int main(void)
 {
+   lane_url();
    task_queue_init(true, NULL);
    lane_waiting();
    lane_cancel();

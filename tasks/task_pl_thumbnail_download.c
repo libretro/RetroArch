@@ -22,6 +22,7 @@
 #include <ctype.h>
 
 #include <string/stdstring.h>
+#include <stddef.h>
 #include <file/file_path.h>
 #include <net/net_http.h>
 #include <features/features_cpu.h>
@@ -70,7 +71,6 @@ typedef struct pl_thumb_handle
    playlist_t *playlist;
    /* The playlist read in flight, a share of the window a step */
    playlist_parse_t *pl_thumb_parse;
-   gfx_thumbnail_path_data_t *thumbnail_path_data;
    retro_task_t *http_task;
    /* The file the transfer in flight writes, lent to its callback */
    char http_path[PATH_MAX_LENGTH];
@@ -100,6 +100,8 @@ typedef struct pl_thumb_handle
    enum playlist_thumbnail_name_flags name_flags;
 
    uint8_t flags;
+   /* The task owns the paths until the last HTTP callback returns. */
+   gfx_thumbnail_path_data_t paths;
 } pl_thumb_handle_t;
 
 typedef struct pl_entry_id
@@ -278,7 +280,7 @@ static uint64_t pl_thumb_key(pl_thumb_handle_t *handle, uint64_t system,
       unsigned type)
 {
    const char *name = NULL;
-   if (!gfx_thumbnail_get_img_name(handle->thumbnail_path_data,
+   if (!gfx_thumbnail_get_img_name(&handle->paths,
             &name, handle->name_flags))
       return 0;
    return pl_thumb_hash((system ^ type) * UINT64_C(1099511628211), name);
@@ -288,7 +290,7 @@ static unsigned pl_thumb_uncached(pl_thumb_handle_t *handle,
       retro_time_t now)
 {
    char dir[DIR_MAX_LENGTH];
-   const char *resolved = pl_thumb_system_name(handle->thumbnail_path_data,
+   const char *resolved = pl_thumb_system_name(&handle->paths,
          dir, sizeof(dir));
    unsigned mask = handle->requested_types;
    if (resolved)
@@ -314,7 +316,7 @@ static void pl_thumb_result(pl_thumb_handle_t *handle, int status,
       retro_time_t now)
 {
    char dir[DIR_MAX_LENGTH];
-   const char *name = pl_thumb_system_name(handle->thumbnail_path_data,
+   const char *name = pl_thumb_system_name(&handle->paths,
          dir, sizeof(dir));
    uint64_t system, key;
    unsigned slot;
@@ -366,56 +368,89 @@ static void pl_thumb_result(pl_thumb_handle_t *handle, int status,
       RARCH_LOG("[Thumbnail] Automatic downloads paused for 5 minutes after repeated HTTP errors across systems.\n");
 }
 
-/* Fetches local and remote paths for current thumbnail
- * of current type */
-static bool task_pl_thumbnail_get_thumbnail_paths(
-   pl_thumb_handle_t *pl_thumb,
-   char *path, size_t path_size,
-   char *s, size_t len)
+/* These are path components, not a query. Keep the punctuation used
+ * in release names literal, and escape fragment and query delimiters. */
+static bool pl_thumb_url(char *url, size_t len, const char *system,
+      const char *folder, const char *image)
+{
+   static const char hex[] = "0123456789ABCDEF";
+   static const char base[] = FILE_PATH_CORE_THUMBNAILS_URL;
+   const char *parts[3];
+   size_t pos = sizeof(base) - 1;
+   unsigned i;
+   parts[0] = system;
+   parts[1] = folder;
+   parts[2] = image;
+   if (len <= pos)
+      return false;
+   memcpy(url, base, pos);
+   for (i = 0; i < 3; i++)
+   {
+      const unsigned char *p = (const unsigned char*)parts[i];
+      if (len - pos <= 1)
+         return false;
+      url[pos++] = '/';
+      while (*p)
+      {
+         unsigned char c = *p++;
+         if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+               || (c >= '0' && c <= '9') || c == '-' || c == '_'
+               || c == '.' || c == '~' || c == '(' || c == ')' || c == ',')
+         {
+            if (len - pos <= 1)
+               return false;
+            url[pos++] = c;
+         }
+         else
+         {
+            if (len - pos <= 3)
+               return false;
+            url[pos++] = '%';
+            url[pos++] = hex[c >> 4];
+            url[pos++] = hex[c & 15];
+         }
+      }
+   }
+   url[pos] = '\0';
+   return true;
+}
+
+static bool pl_thumb_prepare_download(pl_thumb_handle_t *pl_thumb,
+      char *url, size_t len)
 {
    char content_dir[DIR_MAX_LENGTH];
-   char tmp_buf[PATH_MAX_LENGTH];
+   char *path = pl_thumb->http_path;
+   size_t capacity = sizeof(pl_thumb->http_path);
    const char *img_name    = NULL;
    const char *sub_dir     = NULL;
    const char *system_name = NULL;
 
    content_dir[0]          = '\0';
 
-   if (!pl_thumb->thumbnail_path_data)
-      return false;
-
    if (!pl_thumb->dir_thumbnails || !*pl_thumb->dir_thumbnails)
       return false;
 
    /* Extract required strings */
-   if (!gfx_thumbnail_get_img_name(pl_thumb->thumbnail_path_data, &img_name, pl_thumb->name_flags))
+   if (!gfx_thumbnail_get_img_name(&pl_thumb->paths, &img_name, pl_thumb->name_flags))
       return false;
    if (!gfx_thumbnail_get_sub_directory(pl_thumb->type_idx, &sub_dir))
       return false;
-   if (!(system_name = pl_thumb_system_name(pl_thumb->thumbnail_path_data,
+   if (!(system_name = pl_thumb_system_name(&pl_thumb->paths,
          content_dir, sizeof(content_dir))))
       return false;
 
-   /* Generate local path */
-   fill_pathname_join_special(path, pl_thumb->dir_thumbnails,
-         system_name, path_size);
-   fill_pathname_join_special(tmp_buf, path, sub_dir, sizeof(tmp_buf));
-   fill_pathname_join_special(path, tmp_buf, img_name, path_size);
-
-   if (!path || !*path)
+   if (fill_pathname_join_special_ext(path, pl_thumb->dir_thumbnails,
+            system_name, sub_dir, "", capacity) >= capacity - 1
+         || fill_pathname_join(path, path, img_name, capacity) >= capacity)
       return false;
 
-   /* Generate remote path, in tmp_buf, which the local one is done
-    * with; one longer than that is not encoded, as the encoding of it
-    * would not fit in @s either */
-   if ((size_t)snprintf(tmp_buf, sizeof(tmp_buf), "%s/%s/%s/%s",
-            FILE_PATH_CORE_THUMBNAILS_URL,
-            system_name, sub_dir, img_name) >= sizeof(tmp_buf))
+   if (!(pl_thumb->flags & PL_THUMB_FLAG_OVERWRITE) && path_is_valid(path))
+   {
+      pl_thumb->existing_types |= pl_thumb_bit(pl_thumb->type_idx);
       return false;
+   }
 
-   net_http_urlencode_full(s, tmp_buf, len);
-
-   return s && *s;
+   return pl_thumb_url(url, len, system_name, sub_dir, img_name);
 }
 
 /* Thumbnail download http task callback function
@@ -474,27 +509,14 @@ static void download_pl_thumbnail(pl_thumb_handle_t *pl_thumb)
    char url[2048];
    char *slash;
 
-   url[0] = '\0';
-
    if (pl_thumb->requested_types &&
          (!(pl_thumb->requested_types & pl_thumb_bit(pl_thumb->type_idx))
           || retro_atomic_load_acquire_int(&pl_thumb_paused)))
       return;
    pl_thumb->http_type = pl_thumb->type_idx;
 
-   /* Check if paths are valid */
-   if (!task_pl_thumbnail_get_thumbnail_paths(pl_thumb,
-            pl_thumb->http_path, sizeof(pl_thumb->http_path),
-            url,  sizeof(url)))
+   if (!pl_thumb_prepare_download(pl_thumb, url, sizeof(url)))
       return;
-
-   /* Only download missing thumbnails */
-   if (!(pl_thumb->flags & PL_THUMB_FLAG_OVERWRITE)
-         && path_is_valid(pl_thumb->http_path))
-   {
-      pl_thumb->existing_types |= pl_thumb_bit(pl_thumb->type_idx);
-      return;
-   }
 
    /* The body is streamed straight to the file as it arrives, so the
     * output directory has to exist before the transfer starts: made
@@ -557,7 +579,9 @@ static retro_task_t *pl_thumb_task_new(const char *dir, const char *system)
    if (!(task = task_init_with_state(sizeof(*handle) + dir_size + sys_size)))
       return NULL;
    handle = (pl_thumb_handle_t*)task->state;
-   memset(handle, 0, sizeof(*handle));
+   memset(handle, 0, offsetof(pl_thumb_handle_t, paths));
+   handle->paths.playlist_index = 0;
+   gfx_thumbnail_path_reset(&handle->paths);
    names = (char*)(handle + 1);
    handle->dir_thumbnails = names;
    memcpy(names, dir, dir_size);
@@ -583,13 +607,6 @@ static void task_pl_thumb_free(retro_task_t *task)
       playlist_parse_abort(pl_thumb->pl_thumb_parse);
       pl_thumb->pl_thumb_parse = NULL;
    }
-
-   if (pl_thumb->thumbnail_path_data)
-   {
-      free(pl_thumb->thumbnail_path_data);
-      pl_thumb->thumbnail_path_data = NULL;
-   }
-
 }
 
 /*******************************/
@@ -652,12 +669,8 @@ static enum pl_thumb_step pl_thumb_step(retro_task_t *task,
          if (pl_thumb->list_size < 1)
             goto task_finished;
 
-         /* Initialise thumbnail path data */
-         if (!(pl_thumb->thumbnail_path_data = gfx_thumbnail_path_init()))
-            goto task_finished;
-
          if (!gfx_thumbnail_set_system(
-                  pl_thumb->thumbnail_path_data,
+                  &pl_thumb->paths,
                   pl_thumb->system, pl_thumb->playlist))
             goto task_finished;
 
@@ -667,7 +680,7 @@ static enum pl_thumb_step pl_thumb_step(retro_task_t *task,
       case PL_THUMB_ITERATE_ENTRY:
          /* Set current thumbnail content */
          if (gfx_thumbnail_set_content_playlist(
-                  pl_thumb->thumbnail_path_data, pl_thumb->playlist, pl_thumb->list_index))
+                  &pl_thumb->paths, pl_thumb->playlist, pl_thumb->list_index))
          {
             *last_entry = pl_thumb->list_index;
 
@@ -779,7 +792,7 @@ static void task_pl_thumbnail_download_handler(retro_task_t *task)
     * it by more than one means a broken row overwrote that buffer. */
    if (last_entry != SIZE_MAX)
    {
-      gfx_thumbnail_path_data_t *paths = pl_thumb->thumbnail_path_data;
+      gfx_thumbnail_path_data_t *paths = &pl_thumb->paths;
       if ((pl_thumb->list_index - last_entry <= 1
                || gfx_thumbnail_set_content_playlist(paths,
                      pl_thumb->playlist, last_entry))
@@ -879,7 +892,6 @@ bool task_push_pl_thumbnail_download(
       goto error;
 
    pl_thumb->playlist            = NULL;
-   pl_thumb->thumbnail_path_data = NULL;
    pl_thumb->http_task           = NULL;
    pl_thumb->ident               = task->ident;
    retro_atomic_int_init(&pl_thumb->http_done, 0);
@@ -902,7 +914,6 @@ bool task_push_pl_thumbnail_download(
 
 error:
    free(task);
-
    return false;
 }
 
@@ -917,7 +928,7 @@ static void pl_thumb_note_short_name(pl_thumb_handle_t *pl_thumb)
    char content_dir[DIR_MAX_LENGTH];
    unsigned types = 0;
    unsigned type_idx;
-   gfx_thumbnail_path_data_t *pd = pl_thumb->thumbnail_path_data;
+   gfx_thumbnail_path_data_t *pd = &pl_thumb->paths;
    const char *system_name       = pl_thumb_system_name(pd,
          content_dir, sizeof(content_dir));
 
@@ -950,7 +961,7 @@ static void cb_task_pl_entry_thumbnail_refresh_menu(
    const char *path;
    unsigned icons, previews;
 
-   if (!handle || !handle->thumbnail_path_data)
+   if (!handle)
       return;
 
    if (handle->name_flags & PLAYLIST_THUMBNAIL_FLAG_SHORT_NAME)
@@ -965,9 +976,9 @@ static void cb_task_pl_entry_thumbnail_refresh_menu(
       return;
 
    icons = pl_thumb_bit(gfx_thumbnail_resolve_type(
-         handle->thumbnail_path_data->playlist_icon_mode,
+         handle->paths.playlist_icon_mode,
          handle->thumb_dir_config.menu_icon_thumbnails));
-   previews = pl_thumb_requested(handle->thumbnail_path_data,
+   previews = pl_thumb_requested(&handle->paths,
          &handle->thumb_dir_config, false);
    if ((handle->downloaded_types & icons)
          && !strcmp(menu_st->driver_ctx->ident, "xmb"))
@@ -1121,10 +1132,7 @@ bool task_push_pl_entry_thumbnail_download(
    /* Initialise thumbnail path data
     * > Have to do this here rather than in the
     *   task handler to avoid thread race conditions */
-   thumbnail_path_data = gfx_thumbnail_path_init();
-
-   if (!thumbnail_path_data)
-      goto error;
+   thumbnail_path_data = &pl_thumb->paths;
 
    if (!gfx_thumbnail_set_system(
          thumbnail_path_data, system, playlist))
@@ -1151,7 +1159,9 @@ bool task_push_pl_entry_thumbnail_download(
    next_flag = playlist_get_next_thumbnail_name_flag(playlist,idx);
    playlist_update_thumbnail_name_flag(playlist, idx, next_flag);
    /* Skip over full name if not enabled. */
-   if (next_flag == PLAYLIST_THUMBNAIL_FLAG_FULL_NAME && !settings->bools.playlist_use_filename)
+   if (next_flag == PLAYLIST_THUMBNAIL_FLAG_FULL_NAME
+         && !settings->bools.playlist_use_filename
+         && !thumbnail_path_data->playlist_use_filename)
    {
       next_flag = playlist_get_next_thumbnail_name_flag(playlist,idx);
       playlist_update_thumbnail_name_flag(playlist, idx, next_flag);
@@ -1167,7 +1177,6 @@ bool task_push_pl_entry_thumbnail_download(
       goto error;
    }
 
-   pl_thumb->thumbnail_path_data = thumbnail_path_data;
    pl_thumb->name_flags          = next_flag;
    if (!overwrite)
    {
@@ -1210,12 +1219,5 @@ bool task_push_pl_entry_thumbnail_download(
 error:
 
    free(task);
-
-   if (thumbnail_path_data)
-   {
-      free(thumbnail_path_data);
-      thumbnail_path_data = NULL;
-   }
-
    return false;
 }

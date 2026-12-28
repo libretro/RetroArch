@@ -20,8 +20,10 @@ void runloop_msg_queue_push(const char *msg, size_t len,
    (void)title; (void)icon; (void)category;
 }
 
-gfx_thumbnail_path_data_t *gfx_thumbnail_path_init(void)
-{ return (gfx_thumbnail_path_data_t*)calloc(1, sizeof(gfx_thumbnail_path_data_t)); }
+void gfx_thumbnail_path_reset(gfx_thumbnail_path_data_t *pd)
+{ memset(pd, 0, sizeof(*pd)); }
+
+bool stub_use_filename;
 extern bool stub_thumbnails_resolve;
 bool gfx_thumbnail_set_system(gfx_thumbnail_path_data_t *path_data,
       const char *system, playlist_t *playlist)
@@ -30,6 +32,7 @@ bool gfx_thumbnail_set_content_playlist(gfx_thumbnail_path_data_t *path_data,
       playlist_t *playlist, size_t idx)
 {
    (void)playlist;
+   path_data->playlist_use_filename = stub_use_filename;
    /* The batched lane ends with a broken row that clears the label. */
    if (idx == 999)
    {
@@ -63,6 +66,11 @@ enum playlist_thumbnail_name_flags playlist_get_next_thumbnail_name_flag(
 {
    (void)playlist;
    (void)idx;
+   if (stub_use_filename)
+   {
+      stub_use_filename = false;
+      return PLAYLIST_THUMBNAIL_FLAG_FULL_NAME;
+   }
    return *stub_entry_path ? PLAYLIST_THUMBNAIL_FLAG_STD_NAME
          : PLAYLIST_THUMBNAIL_FLAG_NONE;
 }
