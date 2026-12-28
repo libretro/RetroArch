@@ -194,9 +194,31 @@ static void ozone_pad_draw(ozone_handle_t *ozone, gfx_display_t *disp,
       {
          int side = (i & 1) ? 1 : -1;
          if (PAD_DOWN(RETRO_DEVICE_ID_JOYPAD_UP + i))
-            PAD_BOX(cross_x + (i >= 2 ? side * 10 : 0),
-                  cross_y + (i < 2 ? side * 10 : 0), i < 2 ? 14 : 16,
-                  i < 2 ? 16 : 14, on);
+         {
+            /* Widen the fill towards the outer end of the key. A full
+             * rectangle at the tip shows through both adjacent keys.
+             * Round shared edges once in the shell's pixel coordinates. */
+            int axis = i < 2 ? cross_y : cross_x;
+            int across = i < 2 ? cross_x : cross_y;
+            int origin = i < 2 ? PAD_Y(0) : PAD_X(0);
+            int other = i < 2 ? PAD_X(0) : PAD_Y(0);
+            int start = origin + VIDEO_PX((axis + side) * scale);
+            int span;
+            for (span = 2; span <= 8; span += 2)
+            {
+               int end = origin + VIDEO_PX((axis + side * (span == 8 ? 18 : span + 1)) * scale);
+               int lo = other + VIDEO_PX((across - span) * scale);
+               int hi = other + VIDEO_PX((across + span) * scale);
+               int pos = MIN(start, end);
+               int len = MAX(start, end) - pos;
+               if (len && hi > lo)
+                  gfx_display_draw_quad(disp, userdata, dims,
+                        i < 2 ? lo : pos, i < 2 ? pos : lo,
+                        VIDEO_SCALE_PACK(i < 2 ? hi - lo : len,
+                           i < 2 ? len : hi - lo), dims, on, NULL);
+               start = end;
+            }
+         }
       }
    }
    gfx_display_blend_begin(disp->dispctx, userdata);
