@@ -127,7 +127,6 @@ static void* ax_audio_init(const char* device, unsigned rate, unsigned latency,
 {
    AXVoiceOffsets offsets[2];
    u16 setup_buf[0x30] = {0};
-   setup_buf[0x25]     = 2; /* we request 2 channels */
    AXInitParams init   = {AX_INIT_RENDERER_48KHZ, 0, 0};
    AXVoiceVeData ve    = {0x8000, 0};
    ax_audio_t* ax      = (ax_audio_t*)calloc(1, sizeof(ax_audio_t));
@@ -135,6 +134,7 @@ static void* ax_audio_init(const char* device, unsigned rate, unsigned latency,
    if (!ax)
       return NULL;
 
+   setup_buf[0x25]     = 2; /* we request 2 channels */
    AXInitWithParams(&init);
 
    AXAcquireMultiVoice(31, NULL, 0, setup_buf, &ax->mvoice);
@@ -292,40 +292,31 @@ static ssize_t ax_audio_write(void* data, const void* buf, size_t len)
    /* make sure we have input size */
    if (count > 0)
    {
-      size_t i;
-      /* write in new data */
-      size_t start_pos    = ax->pos;
-      int flush_p2_needed = 0;
-      int flush_p2        = 0;
-
-      for (i = 0; i < (count << 1); i += 2)
+      size_t remaining = count;
+      /* Each channel takes one contiguous span, or two across the wrap,
+       * deinterleaved and stored from the cache before the next. The
+       * last store waits for them all. */
+      while (remaining)
       {
-         ax->buffer_l[ax->pos] = src[i];
-         ax->buffer_r[ax->pos] = src[i + 1];
-         ax->pos               = ax_audio_limit(ax->pos + 1);
-
-         /* wrapped around, make sure to store cache */
-         if (ax->pos == 0)
+         size_t i;
+         uint16_t *l = ax->buffer_l + ax->pos;
+         uint16_t *r = ax->buffer_r + ax->pos;
+         size_t span = AX_AUDIO_COUNT - ax->pos;
+         if (span > remaining)
+            span = remaining;
+         for (i = 0; i < span; i++)
          {
-            flush_p2_needed = 1;
-            flush_p2        = ((count << 1) - i);
-            DCStoreRangeNoSync(ax->buffer_l + start_pos,
-                  (AX_AUDIO_COUNT - start_pos) << 1);
-            DCStoreRangeNoSync(ax->buffer_r + start_pos, (AX_AUDIO_COUNT - start_pos) << 1);
+            l[i] = src[i * 2];
+            r[i] = src[i * 2 + 1];
          }
-      }
-
-      /* standard cache store case */
-      if (!flush_p2_needed)
-      {
-         DCStoreRangeNoSync(ax->buffer_l + start_pos, count << 1);
-         DCStoreRange(ax->buffer_r + start_pos, count << 1);
-      }
-      /* store the rest after wrap */
-      else if (flush_p2 > 0)
-      {
-         DCStoreRangeNoSync(ax->buffer_l, flush_p2);
-         DCStoreRange(ax->buffer_r, flush_p2);
+         src       += span * 2;
+         remaining -= span;
+         ax->pos    = ax_audio_limit(ax->pos + span);
+         DCStoreRangeNoSync(l, span << 1);
+         if (remaining)
+            DCStoreRangeNoSync(r, span << 1);
+         else
+            DCStoreRange(r, span << 1);
       }
 
       /* add in new audio data: after the cache stores above, so a

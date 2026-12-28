@@ -90,8 +90,28 @@ BOOL OSWaitEventWithTimeout(OSEvent *event, OSTime timeout)
 }
 
 void DCFlushRange(void *addr, uint32_t size) { (void)addr; (void)size; }
-void DCStoreRange(void *addr, uint32_t size) { (void)addr; (void)size; }
-void DCStoreRangeNoSync(void *addr, uint32_t size) { (void)addr; (void)size; }
+/* What the voice reads: the main memory a cache store reaches. Kept for
+ * one ring's worth per channel while mock_mem is set. */
+static uint16_t *mock_ring[2], *mock_mem[2];
+static unsigned  mock_unsynced;
+static void mock_store(void *addr, uint32_t size)
+{
+   unsigned c;
+   for (c = 0; c < 2; c++)
+      if (     mock_mem[c] && (uint16_t*)addr >= mock_ring[c]
+            && (uint16_t*)addr < mock_ring[c] + AX_AUDIO_COUNT)
+         memcpy(mock_mem[c] + ((uint16_t*)addr - mock_ring[c]), addr, size);
+}
+void DCStoreRange(void *addr, uint32_t size)
+{
+   mock_store(addr, size);
+   mock_unsynced = 0;
+}
+void DCStoreRangeNoSync(void *addr, uint32_t size)
+{
+   mock_store(addr, size);
+   mock_unsynced++;
+}
 
 void *MEM1_alloc(unsigned int size, unsigned int align)
 {
@@ -109,6 +129,60 @@ static void check(const char *what, int ok)
    printf("  %-60s %s\n", what, ok ? "ok" : "FAIL");
    if (!ok)
       fails++;
+}
+
+/* Every frame, in order, in the memory the voice reads, for writes that
+ * end short of the ring's end, on it and past it; the stores waited for
+ * before the frames are counted. */
+static void check_ring(void)
+{
+   static const unsigned lens[] = { 1, 143, 144, 1000, 1784, 7, 2784, 1500,
+      1564, 512, 3, 2557, 2784, 288 };
+   static int16_t  in[AX_AUDIO_COUNT * 2];
+   static uint16_t mem[2][AX_AUDIO_COUNT];
+   unsigned rate = 0, i, f, pos = 0, serial = 1;
+   int in_place  = 1, synced = 1, whole = 1;
+   ax_audio_t *ax = (ax_audio_t*)audio_ax.init(NULL, 48000, 64, &rate);
+   if (!ax)
+   {
+      check("the ring case starts", 0);
+      return;
+   }
+   mock_ring[0] = ax->buffer_l;
+   mock_ring[1] = ax->buffer_r;
+   mock_mem[0]  = mem[0];
+   mock_mem[1]  = mem[1];
+   for (i = 0; i < sizeof(lens) / sizeof(lens[0]); i++)
+   {
+      unsigned first = serial;
+      for (f = 0; f < lens[i]; f++, serial++)
+      {
+         in[f * 2]     = (int16_t)serial;
+         in[f * 2 + 1] = (int16_t)~serial;
+      }
+      if (audio_ax.write(ax, in, lens[i] * 4) != (ssize_t)(lens[i] * 4))
+         whole = 0;
+      if (mock_unsynced)
+         synced = 0;
+      for (f = 0; f < lens[i]; f++)
+      {
+         unsigned at = (pos + f) % AX_AUDIO_COUNT;
+         if (     mem[0][at] != (uint16_t)(first + f)
+               || mem[1][at] != (uint16_t)~(first + f))
+            in_place = 0;
+      }
+      pos = (pos + lens[i]) % AX_AUDIO_COUNT;
+      if (ax->pos != pos)
+         in_place = 0;
+      /* All of it played */
+      retro_atomic_store_release_int(&ax->written, 0);
+   }
+   mock_mem[0] = mock_mem[1] = NULL;
+   check("a write with the room for it is taken whole", whole);
+   check("each frame is where the voice reads it, across the wrap", in_place);
+   check("the cache stores are waited for", synced);
+   audio_ax.free(ax);
+   retro_atomic_store_release_int(&mock_state, (int)AX_VOICE_STATE_STOPPED);
 }
 
 static retro_atomic_int_t ax_go;
@@ -136,9 +210,10 @@ int main(void)
    size_t      taken   = 0;   /* frames the driver accepted */
    int         out_of_range = 0;
    sthread_t  *thread;
-   ax_audio_t *ax = (ax_audio_t*)audio_ax.init(NULL, 48000, 64, &rate);
+   ax_audio_t *ax;
 
-   if (!ax)
+   check_ring();
+   if (!(ax = (ax_audio_t*)audio_ax.init(NULL, 48000, 64, &rate)))
    {
       printf("FAIL: the driver would not start\n");
       return 1;
