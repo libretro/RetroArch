@@ -1192,6 +1192,19 @@ static void test_sort(void)
          printf("[FAIL] final entry did not move stably in place\n");
          failures++;
       }
+
+      /* Two ordered halves in reverse order. */
+      for (i = 0; i < 64; i++)
+         a[i].key = (unsigned)i ^ 32;
+      ordered_comparisons = 0;
+      gfx_thumbnail_match_sort_begin(&s, a, tmp, 64, sizeof(*a), ordered_cmp);
+      while (gfx_thumbnail_match_sort_step(&s)) {}
+      for (i = 0; i < 64 && a[i].key == i; i++) {}
+      if (i != 64 || ordered_comparisons >= 6 * 32)
+      {
+         printf("[FAIL] disjoint runs did not merge in blocks\n");
+         failures++;
+      }
    }
    for (n = 0; n < GTM_COUNT(lens); n++)
    {

@@ -1670,9 +1670,10 @@ bool gfx_thumbnail_match_sort_step(gfx_thumbnail_match_sort_t *s)
    {
       size_t i = s->i;
       const char *p = s->src + i * size;
+      size_t last = s->count - 1;
       while (left && s->cmp(p, p + size) <= 0)
       {
-         if (++i == s->count - 1)
+         if (++i == last)
          {
             s->width = s->count;
             return true;
@@ -1722,16 +1723,42 @@ bool gfx_thumbnail_match_sort_step(gfx_thumbnail_match_sort_t *s)
          s->mid = (s->count - s->i > s->width) ? s->i + s->width : s->count;
          s->j   = s->mid;
          s->hi  = (s->count - s->j > s->width) ? s->j + s->width : s->count;
+         /* Probe larger runs for a block copy. Only a strictly smaller
+          * right run may cross the left one without breaking stability. */
+         if (s->width >= 16 && s->mid < s->hi && left >= 2)
+         {
+            left -= 2;
+            if (s->cmp(s->src + (s->mid - 1) * size,
+                     s->src + s->mid * size) <= 0)
+               s->j = s->mid = s->hi;
+            else if (s->hi - s->j <= left
+                  && s->cmp(s->src + (s->hi - 1) * size,
+                     s->src + s->i * size) < 0)
+            {
+               n = s->hi - s->j;
+               memcpy(s->dst + s->k * size, s->src + s->j * size, n * size);
+               s->j = s->hi;
+               s->k += n;
+               s->moved += n;
+               left -= n;
+            }
+         }
          continue;
       }
       if (!left)
          return true;
       if (s->i < s->mid && s->j < s->hi)
       {
-         size_t from = (s->cmp(s->src + s->i * size,
-               s->src + s->j * size) <= 0) ? s->i++ : s->j++;
+         const char *src = s->src + s->i * size;
+         const char *right = s->src + s->j * size;
          char *dst = s->dst + s->k * size;
-         const char *src = s->src + from * size;
+         if (s->cmp(src, right) <= 0)
+            s->i++;
+         else
+         {
+            src = right;
+            s->j++;
+         }
          if (size == sizeof(struct gtm_rec))
             memcpy(dst, src, sizeof(struct gtm_rec));
          else if (size == sizeof(struct gtm_rec*))
