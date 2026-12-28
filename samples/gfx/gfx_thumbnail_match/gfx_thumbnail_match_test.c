@@ -1193,6 +1193,19 @@ static void test_sort(void)
          failures++;
       }
 
+      /* Thirteen passes, including a pair pass spanning two steps. */
+      for (i = 0; i < GTM_COUNT(a); i++)
+         a[i].key = (unsigned)(GTM_COUNT(a) - i);
+      gfx_thumbnail_match_sort_begin(&s, a, tmp, GTM_COUNT(a), sizeof(*a),
+            ordered_cmp);
+      while (gfx_thumbnail_match_sort_step(&s)) {}
+      for (i = 0; i < GTM_COUNT(a) && a[i].key == i + 1; i++) {}
+      if (i != GTM_COUNT(a) || s.moved > 13 * GTM_COUNT(a))
+      {
+         printf("[FAIL] odd merge pass count required a copy back\n");
+         failures++;
+      }
+
       /* Two ordered halves in reverse order. */
       for (i = 0; i < 64; i++)
          a[i].key = (unsigned)i ^ 32;

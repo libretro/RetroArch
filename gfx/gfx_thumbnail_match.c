@@ -1656,12 +1656,12 @@ static void gtm_insert_next(gfx_thumbnail_match_sort_t *s)
       s->i = ++s->width;
 }
 
-/* Each pass merges runs of width from src into dst, then the two swap.
- * Once one run is left, a last pass copies it home if it is not. */
+/* Each merge pass swaps the source and destination arrays. */
 bool gfx_thumbnail_match_sort_step(gfx_thumbnail_match_sort_t *s)
 {
    size_t left = GFX_THUMBNAIL_MATCH_SORT_STEP;
    size_t size = s->size;
+   size_t k;
    if (s->width >= s->count && s->src == s->base)
       return false;
    /* Width zero checks for an already ordered array without moving it.
@@ -1669,21 +1669,22 @@ bool gfx_thumbnail_match_sort_step(gfx_thumbnail_match_sort_t *s)
    if (!s->width)
    {
       size_t i = s->i;
+      size_t n = s->count - 1 - i;
       const char *p = s->src + i * size;
-      size_t last = s->count - 1;
-      while (left && s->cmp(p, p + size) <= 0)
-      {
-         if (++i == last)
-         {
-            s->width = s->count;
-            return true;
-         }
+      const char *end = p + (n < left ? n : left) * size;
+      while (p < end && s->cmp(p, p + size) <= 0)
          p += size;
-         left--;
-      }
-      s->i = i;
-      if (!left)
+      if (p == end)
+      {
+         if (n <= left)
+            s->width = s->count;
+         else
+            s->i += left;
          return true;
+      }
+      i = (size_t)(p - s->src) / size;
+      left -= i - s->i;
+      s->i = i;
       /* Each insertion can shift the whole prefix. Limit the suffix
        * to at most the number of full merge passes it replaces. */
       if (size <= GTM_INSERT_SIZE
@@ -1703,10 +1704,42 @@ bool gfx_thumbnail_match_sort_step(gfx_thumbnail_match_sort_t *s)
       gtm_insert_next(s);
       return true;
    }
+   /* The bit length of count - 1 is the number of merge passes.
+    * For an odd pass count, sort pairs in place to finish in base. */
+   if (!s->hi && s->count >= 16)
+   {
+      size_t bits = s->count - 1;
+      while (bits >= 4)
+         bits >>= 2;
+      if (bits == 1)
+      {
+         /* Skip complete pairs in the ordered prefix. */
+         if (!s->k)
+            s->k = (s->i + 1) & ~(size_t)1;
+         while (s->k + 1 < s->count)
+         {
+            char *p = s->base + s->k * size;
+            if (left < 2)
+               return true;
+            if (s->cmp(p, p + size) > 0)
+            {
+               memcpy(s->dst, p, size);
+               memmove(p, p + size, size);
+               memcpy(p + size, s->dst, size);
+               s->moved += 2;
+            }
+            s->k += 2;
+            left -= 2;
+         }
+         s->k = 0;
+         s->width = 2;
+      }
+   }
+   k = s->k;
    for (;;)
    {
       size_t n;
-      if (s->k == s->hi)
+      if (k == s->hi)
       {
          if (s->hi == s->count)
          {
@@ -1716,10 +1749,10 @@ bool gfx_thumbnail_match_sort_step(gfx_thumbnail_match_sort_t *s)
             if (s->width < s->count)
                s->width *= 2;
             if (s->width >= s->count && s->src == s->base)
-               return true;
-            s->k    = 0;
+               break;
+            k = 0;
          }
-         s->i   = s->k;
+         s->i   = k;
          s->mid = (s->count - s->i > s->width) ? s->i + s->width : s->count;
          s->j   = s->mid;
          s->hi  = (s->count - s->j > s->width) ? s->j + s->width : s->count;
@@ -1736,9 +1769,9 @@ bool gfx_thumbnail_match_sort_step(gfx_thumbnail_match_sort_t *s)
                      s->src + s->i * size) < 0)
             {
                n = s->hi - s->j;
-               memcpy(s->dst + s->k * size, s->src + s->j * size, n * size);
+               memcpy(s->dst + k * size, s->src + s->j * size, n * size);
                s->j = s->hi;
-               s->k += n;
+               k += n;
                s->moved += n;
                left -= n;
             }
@@ -1746,12 +1779,12 @@ bool gfx_thumbnail_match_sort_step(gfx_thumbnail_match_sort_t *s)
          continue;
       }
       if (!left)
-         return true;
+         break;
       if (s->i < s->mid && s->j < s->hi)
       {
          const char *src = s->src + s->i * size;
          const char *right = s->src + s->j * size;
-         char *dst = s->dst + s->k * size;
+         char *dst = s->dst + k * size;
          if (s->cmp(src, right) <= 0)
             s->i++;
          else
@@ -1773,13 +1806,15 @@ bool gfx_thumbnail_match_sort_step(gfx_thumbnail_match_sort_t *s)
          size_t *from = (s->i < s->mid) ? &s->i : &s->j;
          size_t end   = (s->i < s->mid) ? s->mid : s->hi;
          n            = (end - *from < left) ? end - *from : left;
-         memcpy(s->dst + s->k * size, s->src + *from * size, n * size);
+         memcpy(s->dst + k * size, s->src + *from * size, n * size);
          *from       += n;
       }
-      s->k     += n;
+      k        += n;
       s->moved += n;
       left     -= n;
    }
+   s->k = k;
+   return true;
 }
 
 static void gtm_finalize_single(gfx_thumbnail_match_index_t *idx)
