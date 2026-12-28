@@ -2664,7 +2664,7 @@ static void xbox_lane(const char *root, const char *pl_dir,
       { "Whole The Game", "EA-013", 0x3B0E0003u, 0xF0000000u }
    };
    static const char *const xbox_regions[] = {
-      "Japan", "USA, Europe", NULL, NULL
+      "Japan", "USA / Europe", NULL, NULL
    };
    char *xbox_db = (char*)malloc(512);
    char *xbox_in = (char*)malloc(512);
