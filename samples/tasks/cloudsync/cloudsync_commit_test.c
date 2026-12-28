@@ -1195,8 +1195,24 @@ static void unlisted_lanes(void)
       CHECK(!*sent && !*deleted && fetches == 3);
    }
 
-   /* A delete on one side. b.srm is there and unchanged throughout */
+   /* What a sync that was cut off left goes, where no other writes to it */
    unlisted = NULL;
+   {
+      char fresh[180];
+      put("a.srm", "one");
+      put("gone/x.srm.rafetching", "par");
+      put("a.srm.rafetching", "par");
+      snprintf(fresh, sizeof(fresh), "%s/disk/a.srm.rafetching", directory);
+      snprintf(path, sizeof(path), "%s/disk/gone/x.srm.rafetching", directory);
+      CHECK(path_set_mtime(path, (int64_t)time(NULL) - 2 * 60 * 60));
+      WANT(both, both, false);
+      diff("a download cut off", both, both, 0);
+      CHECK(!path_is_valid(path) && path_is_valid(fresh));
+      CHECK(!*sent && !*deleted && !fetches);
+      put("a.srm.rafetching", NULL);
+   }
+
+   /* A delete on one side. b.srm is there and unchanged throughout */
    {
       static const struct entry a_gone[] = { { "saves/a.srm", "" },
          { "saves/sub/b.srm", TWO }, { NULL, NULL } };

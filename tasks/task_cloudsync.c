@@ -759,6 +759,9 @@ static bool task_cloud_sync_is_old_aside(const char *filename)
    return string_ends_with_size(filename, ".old", len, STRLEN_CONST(".old"));
 }
 
+/* What a download is named until it is whole */
+#define CS_FETCHING_SUFFIX ".rafetching"
+
 /* takes the filename in manifest format, e.g. "config/retroarch.cfg" */
 static bool task_cloud_sync_should_ignore_file(const char *filename)
 {
@@ -780,7 +783,7 @@ static bool task_cloud_sync_should_ignore_file(const char *filename)
 
    /* a download still being written, or left by one that never
     * finished (CS_FETCHING_SUFFIX) */
-   if (string_ends_with(filename, ".rafetching"))
+   if (string_ends_with(filename, CS_FETCHING_SUFFIX))
        return true;
 
    /* a save, state or disk index still being written, or left by one
@@ -876,6 +879,20 @@ static bool task_cloud_sync_walk_unread(task_cloud_sync_state_t *sync_state)
                CS_WALK_ALT(sync_state), NULL);
 }
 
+/* A download that a sync was cut off in, RetroArch closed say, which the
+ * next one need not fetch again: @path, if it is one. One still written
+ * to is another RetroArch's. */
+#define CS_UNFINISHED_AGE  (60 * 60)
+static void task_cloud_sync_drop_unfinished(const char *path)
+{
+   int64_t written;
+   if (     string_ends_with(path, CS_FETCHING_SUFFIX)
+         && path_get_mtime(path, &written)
+         && written < (int64_t)time(NULL) - CS_UNFINISHED_AGE
+         && filestream_delete(path) == 0)
+      RARCH_LOG(CSPFX "Removed what was left of a download, \"%s\".\n", path);
+}
+
 /* One entry of the walk: the next name in the deepest open directory,
  * which adds a file to current_manifest or opens a subdirectory, or
  * the end of that directory. Lists what dir_list_new() lists for the
@@ -937,7 +954,10 @@ static bool task_cloud_sync_walk_step(task_cloud_sync_state_t *sync_state)
     * "manifest" is comprised of full, local-style paths associated with "alt"s which are portable. */
    pathname_make_slashes_portable(CS_WALK_ALT(sync_state));
    if (task_cloud_sync_should_ignore_file(CS_WALK_ALT(sync_state)))
+   {
+      task_cloud_sync_drop_unfinished(path);
       return true;
+   }
    return cloud_manifest_append(sync_state->current_manifest, path,
          CS_WALK_ALT(sync_state), NULL);
 }
@@ -1894,8 +1914,7 @@ typedef struct tcs_fetch
 /* A download is written here first and moved into place only once it
  * is whole, so a transfer that fails part-way leaves the local file as
  * it was, and a file a core took meanwhile is never replaced. The walk
- * skips names ending in it. */
-#define CS_FETCHING_SUFFIX ".rafetching"
+ * skips names ending in it (CS_FETCHING_SUFFIX). */
 
 /* Moves a whole download into place. A core that has taken the file
  * since the fetch began keeps it, and the download goes, as at the
