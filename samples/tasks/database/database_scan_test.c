@@ -1647,6 +1647,21 @@ static int write_cue(const char *path, const char *track)
    return 1;
 }
 
+/* The same sheet, ending right after the last INDEX. */
+static int write_cue_nonl(const char *path, const char *track)
+{
+   FILE *f = fopen(path, "w");
+
+   if (!f)
+      return 0;
+   fprintf(f,
+         "FILE \"%s\" BINARY\n"
+         "  TRACK 01 MODE2/2352\n"
+         "    INDEX 01 00:00:00", track);
+   fclose(f);
+   return 1;
+}
+
 #define CTR_IMAGE_SIZE 0x8000
 /* Room for an NCCH at 1 << 25, where flags[6] = 16 would put one. */
 #define CTR_BIG_SIZE   0x2000200
@@ -16128,6 +16143,7 @@ int main(int argc, char **argv)
       static const db_rec_t ps1_recs[] = {
          { "Serial The Game",   "SLUS-00152", 0x5E1A0152u, PS1_TRACK_SIZE },
          { "Short Track Game",  "SLUS-00777", 0x5E1A0777u, PS1_SHORT_SIZE },
+         { "No Newline Game",   "SLUS-00666", 0x5E1A0666u, PS1_TRACK_SIZE },
          { "PSX Boot The Game", NULL,         0x0B0071E5u, PS1_TRACK_SIZE },
          { "Decoy Boot Game",   "SLUS-00998", 0xDEC0DEC3u, PS1_TRACK_SIZE },
          { "PSX Boot Two",      NULL,         0x0B0071E6u, PS1_TRACK_SIZE },
@@ -16148,6 +16164,10 @@ int main(int argc, char **argv)
       static const char *const short_str[] = {
          "PSX.EXE;1", "SLUS_007.77;1", "SYSTEM.CNF;1",
          "BOOT = cdrom:\\SLUS_007.77;1"
+      };
+      static const char *const nonl_str[] = {
+         "PSX.EXE;1", "SLUS_006.66;1", "SYSTEM.CNF;1",
+         "BOOT = cdrom:\\SLUS_006.66;1"
       };
       /* No backslash after "cdrom:"; a serial-like record listed. */
       static const char *const boot_str[] = {
@@ -16194,6 +16214,13 @@ int main(int argc, char **argv)
       { check(0, "fixture", "could not write track"); goto done; }
       sprintf(p, "%s/12_ps1_short.cue", ps1_in);
       if (!write_cue(p, "12_ps1_short.bin"))
+      { check(0, "fixture", "could not write cue"); goto done; }
+      sprintf(p, "%s/13_ps1_nonl.bin", ps1_in);
+      if (!write_ps1_track(p, nonl_str, serial_at,
+            ARRAY_SIZE(nonl_str), 0x13131313u))
+      { check(0, "fixture", "could not write track"); goto done; }
+      sprintf(p, "%s/13_ps1_nonl.cue", ps1_in);
+      if (!write_cue_nonl(p, "13_ps1_nonl.bin"))
       { check(0, "fixture", "could not write cue"); goto done; }
       sprintf(p, "%s/08_psx_boot.bin", ps1_in);
       if (!write_ps1_track(p, boot_str, boot_at,
@@ -16244,6 +16271,10 @@ int main(int argc, char **argv)
             && file_contains(p, "SLUS-00777|serial"),
             "PS1 serial found on a track shorter than the probe",
             "SLUS-00777|serial");
+      check(   file_contains(p, "No Newline Game")
+            && file_contains(p, "SLUS-00666|serial"),
+            "PS1 serial found through a cue without a final newline",
+            "SLUS-00666|serial");
       check(   file_contains(p, "PSX Boot The Game")
             && file_contains(p, "0B0071E5|crc")
             && !file_contains(p, "Decoy Boot Game"),
