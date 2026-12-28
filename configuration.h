@@ -236,6 +236,7 @@ typedef struct settings
       uint8_t input_hotkey_direct[(RARCH_BIND_LIST_END + 7) / 8];
       unsigned input_hotkey_block_delay;
       unsigned input_hotkey_tap_delay;
+      unsigned confirm_window;
       unsigned input_quit_gamepad_combo;
       unsigned input_menu_toggle_gamepad_combo;
       unsigned input_keyboard_gamepad_mapping_type;
@@ -1400,6 +1401,8 @@ typedef struct settings
       bool playlist_thumbnail_other_regions;
 
       bool confirm_quit;
+      bool confirm_quit_dialog;
+      bool quit_menu_top_only;
       bool confirm_close;
       bool confirm_reset;
       bool vibrate_on_keypress;

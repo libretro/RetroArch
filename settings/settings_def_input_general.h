@@ -66,6 +66,16 @@ S_BOOL(confirm_quit, CONFIRM_QUIT,
       DEFAULT_CONFIRM_QUIT, SD_FLAG_NONE, 0, 0,
       "Confirm Quit",
       "Require the Quit hotkey to be pressed twice.")
+S_BOOL(confirm_quit_dialog, CONFIRM_QUIT_DIALOG,
+      "confirm_quit_dialog",
+      DEFAULT_CONFIRM_QUIT_DIALOG, SD_FLAG_NONE, 0, 0,
+      "Confirm Quit in a Dialog",
+      "With Confirm Quit on, pressing the Quit hotkey twice opens the menu's Quit confirmation instead of quitting.")
+S_BOOL(quit_menu_top_only, QUIT_MENU_TOP_ONLY,
+      "quit_menu_top_only",
+      DEFAULT_QUIT_MENU_TOP_ONLY, SD_FLAG_NONE, 0, 0,
+      "Quit Only at Top Menu Level",
+      "The Quit hotkey works only with the menu open at its top level, with no submenu open, so pressing it to leave a submenu or in a game never quits.")
 S_BOOL(confirm_close, CONFIRM_CLOSE,
       "confirm_close",
       DEFAULT_CONFIRM_CLOSE, SD_FLAG_NONE, 0, 0,
@@ -76,6 +86,11 @@ S_BOOL(confirm_reset, CONFIRM_RESET,
       DEFAULT_CONFIRM_RESET, SD_FLAG_NONE, 0, 0,
       "Confirm Reset Content",
       "Require the Reset Content hotkey to be pressed twice.")
+S_UINT_EX(confirm_window, CONFIRM_WINDOW,
+      "confirm_window",
+      DEFAULT_CONFIRM_WINDOW, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, MINIMUM_CONFIRM_WINDOW, MAXIMUM_CONFIRM_WINDOW, 250, 0, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, ST_UI_TYPE_UINT_COMBOBOX,
+      "Confirmation Window (ms)",
+      "How long Confirm Quit, Confirm Close Content and Confirm Reset Content wait for the second press.")
 S_BOOL_NS(vibrate_on_keypress, VIBRATE_ON_KEYPRESS,
       "vibrate_on_keypress",
       DEFAULT_VIBRATE_ON_KEYPRESS, SD_FLAG_NONE, 0, 0,
