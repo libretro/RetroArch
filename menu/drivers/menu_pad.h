@@ -187,6 +187,21 @@ static void menu_pad_draw_arrows(gfx_display_t *disp, void *userdata,
    }
 }
 
+/* The roof and doorway use the same pixel grid on software and GPU menus. */
+static void menu_pad_home(void *ctx, unsigned dims, menu_grid_rect_t rect,
+      int x, int y, float scale)
+{
+   int row;
+   int size = MAX(2, VIDEO_PX(3 * scale));
+   int door = MAX(1, size / 3);
+   for (row = 0; row < size; row++)
+      rect(ctx, dims, x - row, y - size + row, 2 * row + 1, 1, 0xffced5e0);
+   rect(ctx, dims, x - size, y, 2 * size + 1, 1, 0xffced5e0);
+   rect(ctx, dims, x - size + door, y + 1,
+         2 * (size - door) + 1, size - 1, 0xffced5e0);
+   rect(ctx, dims, x - door, y + size - door, 2 * door + 1, door, 0xff171c24);
+}
+
 void menu_pad_draw(gfx_display_t *disp, void *userdata, unsigned dims,
       font_data_t *font, int left, int right, int top, int bottom)
 {
@@ -302,12 +317,33 @@ void menu_pad_draw(gfx_display_t *disp, void *userdata, unsigned dims,
       PAD_DISC(128, 71, 12, light);
    }
    else if (nintendo)
-      PAD_DISC(147, 101, 10, dark);
+      PAD_DISC(147, 101, 12, key);
    else if (ps)
       PAD_DISC(128, 119, 10, dark);
    gfx_display_blend_end(disp->dispctx, userdata);
    if (nintendo)
-      PAD_BOX(109, 101, 8, 8, dark);
+   {
+      struct grid_gpu_ctx gpu;
+      gpu.font = font;
+      gpu.disp = disp;
+      gpu.userdata = userdata;
+      menu_pad_home(&gpu, dims, grid_gpu_rect, PAD_X(147), PAD_Y(101), scale);
+      PAD_BOX(109, 101, 10, 10, key);
+      if (pad_preview.switch2)
+         PAD_BOX(128, 143, 10, 10, key);
+      gfx_display_blend_begin(disp->dispctx, userdata);
+      PAD_DISC(109, 101, 7, light);
+      PAD_DISC(109, 101, 5, key);
+      if (pad_preview.switch2)
+      {
+         PAD_DISC(128, 143, 7, light);
+         PAD_DISC(128, 143, 4, key);
+      }
+      gfx_display_blend_end(disp->dispctx, userdata);
+      /* Open the right side of the ring to form the C. */
+      if (pad_preview.switch2)
+         PAD_BOX(131, 143, 4, 3, key);
+   }
    if (!texture || xbox || nintendo)
       PAD_BOX(cross_x, cross_y, 11, 11, key);
    for (i = 0; i < 4; i++)
@@ -483,6 +519,23 @@ void menu_pad_software(void *ctx, unsigned dims, int top, int bottom,
             rect(ctx, dims, ox + start, oy + y, x - start, 1, pressed ? on : shell);
             start = -1;
          }
+      }
+   }
+   if (pad_preview.family == MENU_BUTTONS_NINTENDO)
+   {
+      int radius = MAX(2, VIDEO_PX(3.5f * scale));
+      int inner = radius - MAX(1, VIDEO_PX(scale));
+      SW_DISC(147, 101, 6, key);
+      menu_pad_home(ctx, dims, rect, SW_X(147), SW_Y(101), scale);
+      SW_BOX(109, 101, 10, 10, key);
+      menu_pad_circle(ctx, dims, rect, SW_X(109), SW_Y(101), radius, 0xffced5e0);
+      menu_pad_circle(ctx, dims, rect, SW_X(109), SW_Y(101), inner, key);
+      if (pad_preview.switch2)
+      {
+         SW_BOX(128, 143, 10, 10, key);
+         menu_pad_circle(ctx, dims, rect, SW_X(128), SW_Y(143), radius, 0xffced5e0);
+         menu_pad_circle(ctx, dims, rect, SW_X(128), SW_Y(143), inner, key);
+         SW_BOX(131, 143, 4, 3, key);
       }
    }
    SW_BOX(p->cross_x, p->cross_y, 11, 11, key);

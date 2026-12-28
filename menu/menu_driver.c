@@ -451,6 +451,7 @@ static struct
    uint16_t buttons;
    unsigned family;
    bool dualsense;
+   bool switch2;
    bool touch_pressed;
    bool visible;
    bool testing;
@@ -13608,7 +13609,8 @@ static unsigned menu_button_name_family(const char *name)
          || compat_strcasestr(name, "PS5"))
       return MENU_BUTTONS_PLAYSTATION;
    if (compat_strcasestr(name, "Nintendo") || compat_strcasestr(name, "Switch Pro")
-         || compat_strcasestr(name, "Switch 2") || compat_strcasestr(name, "Joy-Con"))
+         || compat_strcasestr(name, "Switch 2") || compat_strcasestr(name, "Switch2")
+         || compat_strcasestr(name, "Joy-Con"))
       return MENU_BUTTONS_NINTENDO;
    if (compat_strcasestr(name, "Xbox") || compat_strcasestr(name, "XInput"))
       return MENU_BUTTONS_XBOX;
@@ -20028,15 +20030,22 @@ static void menu_pad_update(menu_list_t *menu_list, settings_t *settings)
       unsigned pad = settings->uints.input_joypad_index[0];
       unsigned family = menu_button_pad_family(pad);
       bool ps = family == MENU_BUTTONS_PLAYSTATION;
-      const char *name = ps ? input_config_get_device_name(pad) : NULL;
-      const char *display = ps ? input_config_get_device_display_name(pad) : NULL;
-      unsigned pid = ps ? input_config_get_device_pid(pad) : 0;
+      bool identify = ps || family == MENU_BUTTONS_NINTENDO;
+      const char *name = identify ? input_config_get_device_name(pad) : NULL;
+      const char *display = identify ? input_config_get_device_display_name(pad) : NULL;
+      unsigned pid = identify ? input_config_get_device_pid(pad) : 0;
       pad_preview.family = family;
-      pad_preview.dualsense = pid == 0x0ce6 || pid == 0x0df2
+      pad_preview.switch2 = family == MENU_BUTTONS_NINTENDO &&
+            (pid == 0x2069
+             || (name && (compat_strcasestr(name, "Switch 2")
+                      || compat_strcasestr(name, "Switch2")))
+             || (display && (compat_strcasestr(display, "Switch 2")
+                      || compat_strcasestr(display, "Switch2"))));
+      pad_preview.dualsense = ps && (pid == 0x0ce6 || pid == 0x0df2
             || (name && (compat_strcasestr(name, "DualSense")
                      || compat_strcasestr(name, "PS5")))
             || (display && (compat_strcasestr(display, "DualSense")
-                     || compat_strcasestr(display, "PS5")));
+                     || compat_strcasestr(display, "PS5"))));
       pad_preview.buttons = input_pad_preview(0, pad_preview.axes,
             pad_preview.triggers, &pad_preview.touch_pressed);
       /* Show the Back binding until release, too. */
