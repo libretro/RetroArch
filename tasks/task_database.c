@@ -1686,18 +1686,30 @@ static int task_database_crc_cmp(const void *a, const void *b)
 /* For large sets, sort by one CRC byte at a time. Stable passes from
  * low to high leave the unsigned values in order in the original array.
  * Keep the bucket offsets off the reader thread stack. */
-static void task_database_sort_crcs(uint32_t *crcs, size_t n)
+static void task_database_sort_crcs(uint32_t *crcs, size_t n,
+      void *scratch, size_t scratch_size)
 {
    size_t *offsets;
    uint32_t *src = crcs;
    uint32_t *dst;
    unsigned shift;
+   bool allocated = false;
 
-   if (n < 512 || n > (SIZE_MAX - 256 * sizeof(size_t)) / sizeof(*crcs)
-         || !(offsets = (size_t*)malloc(256 * sizeof(size_t) + n * sizeof(*crcs))))
+   if (n < 512 || n > (SIZE_MAX - 256 * sizeof(size_t)) / sizeof(*crcs))
    {
       qsort(crcs, n, sizeof(*crcs), task_database_crc_cmp);
       return;
+   }
+   if (scratch_size >= 256 * sizeof(size_t) + n * sizeof(*crcs))
+      offsets = (size_t*)scratch;
+   else
+   {
+      if (!(offsets = (size_t*)malloc(256 * sizeof(size_t) + n * sizeof(*crcs))))
+      {
+         qsort(crcs, n, sizeof(*crcs), task_database_crc_cmp);
+         return;
+      }
+      allocated = true;
    }
 
    dst = (uint32_t*)(offsets + 256);
@@ -1721,7 +1733,8 @@ static void task_database_sort_crcs(uint32_t *crcs, size_t n)
       src = dst;
       dst = tmp;
    }
-   free(offsets);
+   if (allocated)
+      free(offsets);
 }
 
 /* CRC-32 over the stored CRCs, de-duplicated and sorted, each as four
@@ -1729,7 +1742,7 @@ static void task_database_sort_crcs(uint32_t *crcs, size_t n)
  * same value.  Empty members and cue or gdi sheets are left out; a
  * member left in that stores no CRC means there is none. */
 static uint32_t task_database_members_fp(const scan_members_t *m,
-      uint32_t *crcs)
+      uint32_t *crcs, void *scratch, size_t scratch_size)
 {
    uint32_t  fp   = 0;
    size_t    n    = 0;
@@ -1746,7 +1759,7 @@ static uint32_t task_database_members_fp(const scan_members_t *m,
       crcs[n++] = crc;
    }
    if (!sorted && n)
-      task_database_sort_crcs(crcs, n);
+      task_database_sort_crcs(crcs, n, scratch, scratch_size);
    if (n)
    {
       /* Compact in place. The output never overtakes the current CRC.
@@ -1979,16 +1992,48 @@ static scan_members_t *task_database_members_read(const char *path,
    }
    if (!skip_fp && fp_count)
    {
-      /* The iterator is closed. Reuse its task-owned storage for
-       * fingerprints that fit; larger arrays stay temporary. */
+      /* No more members are appended. Lend the unoccupied array tail
+       * and closed iterator's bytes until the fingerprint is complete. */
+      uint8_t *spare = (uint8_t*)(m->list + m->count);
+      size_t spare_size = (cap - m->count) * sizeof(*m->list);
+      size_t crc_bytes = fp_count * sizeof(uint32_t);
+      size_t reserved = crc_bytes <= SIZE_MAX - (sizeof(size_t) - 1)
+         ? (crc_bytes + sizeof(size_t) - 1) / sizeof(size_t) * sizeof(size_t)
+         : SIZE_MAX;
       uint32_t *crcs = (uint32_t*)w;
+      void *sort_scratch = spare;
+      size_t sort_size = spare_size;
+      bool allocated = false;
       if (fp_count > sizeof(*w) / sizeof(*crcs))
-         crcs = (uint32_t*)malloc(fp_count * sizeof(*crcs));
+      {
+         if (spare_size >= crc_bytes)
+         {
+            crcs = (uint32_t*)spare;
+            sort_scratch = NULL;
+            sort_size = 0;
+            if (reserved != SIZE_MAX && reserved <= spare_size)
+            {
+               sort_scratch = spare + reserved;
+               sort_size = spare_size - reserved;
+            }
+         }
+         else
+         {
+            crcs = (uint32_t*)malloc(crc_bytes);
+            allocated = true;
+         }
+      }
+      else if (reserved <= sizeof(*w) && sizeof(*w) - reserved > sort_size)
+      {
+         sort_scratch = (uint8_t*)w + reserved;
+         sort_size = sizeof(*w) - reserved;
+      }
       if (crcs)
-         m->set_fp = task_database_members_fp(m, crcs);
-      if (crcs != (uint32_t*)w)
+         m->set_fp = task_database_members_fp(m, crcs, sort_scratch, sort_size);
+      if (allocated)
          free(crcs);
    }
+
    return m;
 #else
    (void)path;
