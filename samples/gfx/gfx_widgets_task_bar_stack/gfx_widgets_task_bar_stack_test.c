@@ -634,6 +634,9 @@ static void test_progress_labels(bool alternative)
 {
    retro_task_t task;
    disp_widget_msg_t *widget;
+   extern unsigned error_measures;
+   extern bool wide_error_label;
+   float error_x;
    char title[] = "Progress";
    int i;
 
@@ -689,6 +692,18 @@ static void test_progress_labels(bool alternative)
       text_record_reset();
       pump(1);
       CHECK(y_of("Long translated error") >= 0, "full translated error label");
+      error_x = text_record_x(1);
+      error_measures = 0;
+      text_record_reset();
+      pump(1);
+      CHECK(!error_measures, "unchanged error label reuses metrics");
+      wide_error_label = true;
+      text_record_reset();
+      pump(1);
+      CHECK(y_of("Wide translated error") >= 0
+            && text_record_x(1) == error_x + (alternative ? 0 : 64),
+            "compact error label reserves translated pixel width");
+      wide_error_label = false;
    }
    gfx_widgets_deinit(false);
 }

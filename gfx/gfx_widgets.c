@@ -1465,6 +1465,7 @@ static void gfx_widgets_layout(
    memset(p_dispwidget->status_preview_width, 0,
          sizeof(p_dispwidget->status_preview_width));
    p_dispwidget->status_text_width = 0;
+   p_dispwidget->task_error_label.width = 0;
    memset(p_dispwidget->queue_preview, 0, sizeof(p_dispwidget->queue_preview));
    memset(p_dispwidget->remote_labels, 0, sizeof(p_dispwidget->remote_labels));
    memset(p_dispwidget->indicator_labels, 0, sizeof(p_dispwidget->indicator_labels));
@@ -1936,16 +1937,24 @@ static void gfx_widgets_draw_task_msg(
    unsigned progress = (unsigned)msg->task_progress;
    bool show_progress = !finished && progress < ARRAY_SIZE(percentages);
    size_t label_len = 0;
+   unsigned label_space = 0;
+   unsigned glyph_width = p_dispwidget->gfx_widget_fonts.msg_queue.glyph_width;
 
    if (show_progress)
    {
       label = percentages[progress];
       label_len = progress < 10 ? 2 : progress < 100 ? 3 : 4;
+      label_space = glyph_width * ((unsigned)label_len + 2);
    }
    else if (finished && (msg->flags & DISPWIDG_FLAG_TASK_ERROR))
    {
+      gfx_widget_indicator_label_t *error = &p_dispwidget->task_error_label;
       label = msg_hash_to_str(MSG_ERROR);
-      label_len = strlen(label);
+      gfx_widgets_measure_label(error, label, &p_dispwidget->gfx_widget_fonts.msg_queue);
+      label_len = error->len;
+      /* Reserve a gap and a right inset even for proportional fonts. */
+      label_space = error->width > 0 ? (unsigned)error->width + 2 * glyph_width
+            : glyph_width * ((unsigned)label_len + 2);
    }
 
    if (msg_alternative)
@@ -1954,9 +1963,7 @@ static void gfx_widgets_draw_task_msg(
    {
       rect_width = p_dispwidget->simple_widget_padding + msg->width
             + p_dispwidget->msg_queue_icon_size_x / 2
-            /* Reserve the right inset and a gap before the percentage. */
-            + (unsigned)(p_dispwidget->gfx_widget_fonts.msg_queue.glyph_width
-                  * (label_len ? label_len + 2 : 0));
+            + label_space;
    }
    text_color             = COLOR_TEXT_ALPHA(p_dispwidget->msg_queue_text_color, (unsigned)(msg->alpha * 255.0f));
 
@@ -2128,9 +2135,7 @@ static void gfx_widgets_draw_task_msg(
       text_color = COLOR_TEXT_ALPHA(p_dispwidget->msg_queue_text_color, (unsigned)(msg->alpha * 128));
       gfx_widgets_draw_text_len(&p_dispwidget->gfx_widget_fonts.msg_queue,
          label, label_len,
-         rect_x + rect_width - (msg_alternative
-               ? p_dispwidget->gfx_widget_fonts.msg_queue.glyph_width * 3
-               : p_dispwidget->gfx_widget_fonts.msg_queue.glyph_width),
+         rect_x + rect_width - (msg_alternative ? glyph_width * 3 : glyph_width),
          text_y_base,
          video_dims,
          text_color,

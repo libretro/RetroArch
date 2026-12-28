@@ -90,6 +90,8 @@ unsigned pause_measures;
 bool alternate_pause_label;
 bool alternate_edit_label;
 unsigned remote_measures;
+unsigned error_measures;
+bool wide_error_label;
 const char *msg_hash_to_str(enum msg_hash_enums msg)
 {
    if (msg == MSG_REMOTE_PAD_EDIT)
@@ -102,7 +104,9 @@ const char *msg_hash_to_str(enum msg_hash_enums msg)
       return "Slow motion";
    if (msg == MSG_PAUSED)
       return alternate_pause_label ? "Pause" : paused_label;
-   return msg == MSG_ERROR ? "Long translated error" : "stub message";
+   if (msg == MSG_ERROR)
+      return wide_error_label ? "Wide translated error" : "Long translated error";
+   return "stub message";
 }
 
 unsigned *msg_hash_get_uint(enum msg_hash_action type)
@@ -135,6 +139,11 @@ int font_driver_get_message_width(void *font_data, const char *msg,
       superseded_measures++;
    if (!strcmp(msg, "Edit") || !strcmp(msg, "Modify"))
       remote_measures++;
+   if (!strcmp(msg, "Long translated error") || !strcmp(msg, "Wide translated error"))
+   {
+      error_measures++;
+      return wide_error_label ? 244 : 180;
+   }
    if (msg == paused_label || !strcmp(msg, "Pause"))
       pause_measures++;
    if (msg == dispwidget_get_ptr()->gfx_widgets_status_text)
