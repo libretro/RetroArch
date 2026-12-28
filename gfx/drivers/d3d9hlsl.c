@@ -50,6 +50,7 @@
 #endif
 #include <d3d9.h>
 #include "../common/d3dcompiler_common.h"
+#include "../common/d3d_pass_code.h"
 #include "../common/d3d9_common.h"
 #include "../common/d3d9_hw.h"
 
@@ -720,14 +721,19 @@ typedef struct hlsl_pass_data
    size_t ps_bytecode_dwords;
    hlsl_uniform_map_t vs_map;
    hlsl_uniform_map_t ps_map;
-   /* A built-in program's bytecode is the catalog's, not this pass's */
-   bool bytecode_borrowed;
+   /* The registers of what the preset names, -1 for what the pass does not
+    * read: each LUT's in the fragment program, then each parameter's in
+    * that, then in the vertex one */
+   int *regs;
+   /* The bytecode is the catalog's, or all of it the main chain's */
+   bool borrowed;
 } hlsl_pass_data_t;
 
 static void hlsl_pass_data_free(hlsl_pass_data_t *pd)
 {
-   if (!pd->bytecode_borrowed)
+   if (!pd->borrowed)
    {
+      free(pd->regs);
       free((void*)pd->vs_bytecode);
       free((void*)pd->ps_bytecode);
    }
@@ -735,7 +741,8 @@ static void hlsl_pass_data_free(hlsl_pass_data_t *pd)
    pd->ps_bytecode        = NULL;
    pd->vs_bytecode_dwords = 0;
    pd->ps_bytecode_dwords = 0;
-   pd->bytecode_borrowed  = false;
+   pd->regs               = NULL;
+   pd->borrowed           = false;
 }
 
 /* A preset's programs and lookup textures, made ahead of the chain that
@@ -2153,9 +2160,6 @@ static INLINE void d3d9_hlsl_set_param_1f(
    }
 }
 
-/* Set a 4x4 matrix shader uniform by name. */
-static DWORD *d3d9_hlsl_dup_bytecode(D3DBlob blob, size_t *out_dwords);
-
 /* The shader model of the built-in programs @dev takes: 3, 2, or 0
  * where it takes neither */
 static unsigned d3d9_hlsl_builtin_model(LPDIRECT3DDEVICE9 dev)
@@ -2259,7 +2263,7 @@ static bool d3d9_hlsl_load_program_ex(
       pd->vs_bytecode        = code_v;
       pd->ps_bytecode_dwords = ps_dwords;
       pd->vs_bytecode_dwords = vs_dwords;
-      pd->bytecode_borrowed  = true;
+      pd->borrowed           = true;
       hlsl_uniform_map_from_bytecode(&pd->vs_map, code_v, vs_dwords);
       hlsl_uniform_map_from_bytecode(&pd->ps_map, code_f, ps_dwords);
    }
@@ -2344,7 +2348,8 @@ static void d3d9_hlsl_ctab_dump(const DWORD *bytecode, size_t bytecode_dwords,
    }
 }
 #endif
-static bool d3d9_hlsl_compile_file(const char *prog, hlsl_pass_data_t *pd);
+static bool d3d9_hlsl_compile_file(const char *prog, hlsl_pass_data_t *pd,
+      d3d_pass_codes_t *codes);
 
 /* The next pass's programs, of the file at @path unless they are made
  * already. A pass without a file, or whose file won't compile, has none
@@ -2371,7 +2376,12 @@ static void d3d9_hlsl_renderchain_program(hlsl_renderchain_t *chain,
       memset(&chain->made->pass[i], 0, sizeof(chain->made->pass[i]));
    }
    else
-      d3d9_hlsl_compile_file(path, pd);
+   {
+      d3d_pass_codes_t codes;
+      d3d_pass_codes_init(&codes);
+      d3d9_hlsl_compile_file(path, pd, &codes);
+      d3d_pass_codes_free(&codes);
+   }
 
    if (pd->ps_bytecode && !pass->fprg)
       IDirect3DDevice9_CreatePixelShader(chain->chain.dev, pd->ps_bytecode,
@@ -2485,6 +2495,7 @@ static void d3d9_hlsl_renderchain_render_pass(
 {
    unsigned i;
    const hlsl_pass_data_t *pd = NULL;
+   const int *param_regs;
    int32_t filter;
    float pass_mvp[16];
    /* The output's size: the viewport's, unless it is cut from it */
@@ -2554,7 +2565,8 @@ static void d3d9_hlsl_renderchain_render_pass(
 
    /* Determine the pass data to use for uniform upload */
    if (pass->vprg && pass->fprg
-         && pass_index > 0 && pass_index <= chain->pass_data_count)
+         && pass_index > 0 && pass_index <= chain->pass_data_count
+         && chain->pass_data[pass_index - 1].regs)
       pd = &chain->pass_data[pass_index - 1];
 
    /* === Render pass === */
@@ -2834,9 +2846,7 @@ static void d3d9_hlsl_renderchain_render_pass(
       /* Bind LUT textures */
       for (i = 0; i < chain->chain.lut_count; i++)
       {
-         int ps_idx = d3d9_hlsl_ctab_find_register(
-               pd->ps_bytecode, pd->ps_bytecode_dwords,
-               chain->chain.luts[i].id, NULL, NULL);
+         int ps_idx = pd->regs[i];
          if (ps_idx >= 0)
          {
             int32_t lut_filter = chain->chain.luts[i].smooth ? 2 : 1;
@@ -2894,15 +2904,14 @@ static void d3d9_hlsl_renderchain_render_pass(
       }
 
       /* Upload shader parameters */
+      param_regs = pd->regs + chain->chain.lut_count;
       for (i = 0; i < d3d->shader.num_parameters; i++)
       {
          float val[4];
-         int ps_reg   = d3d9_hlsl_ctab_find_register(
-               pd->ps_bytecode, pd->ps_bytecode_dwords,
-               d3d->shader.parameters[i].id, NULL, NULL);
-         int vs_reg   = d3d9_hlsl_ctab_find_register(
-               pd->vs_bytecode, pd->vs_bytecode_dwords,
-               d3d->shader.parameters[i].id, NULL, NULL);
+         int ps_reg = param_regs[i];
+         int vs_reg = param_regs[d3d->shader.num_parameters + i];
+         if (ps_reg < 0 && vs_reg < 0)
+            continue;
          val[0] = video_shader_param_get(&d3d->shader.parameters[i]);
          val[1] = 0.0f;
          val[2] = 0.0f;
@@ -3425,18 +3434,13 @@ static bool hlsl_d3d9_renderchain_add_pass(
  * to use the existing no-op stubs, preserving identical behaviour.
  * ===================================================================== */
 
-static DWORD *d3d9_hlsl_dup_bytecode(D3DBlob blob, size_t *out_dwords)
+static DWORD *d3d9_hlsl_dup_bytecode(const d3d_pass_code_t *code,
+      size_t *out_dwords)
 {
-   size_t byte_size = blob->lpVtbl->GetBufferSize(blob);
-   size_t dwords    = byte_size / sizeof(DWORD);
-   DWORD *buf       = (DWORD*)malloc(byte_size);
+   DWORD *buf  = (DWORD*)malloc(code->len);
+   *out_dwords = buf ? code->len / sizeof(DWORD) : 0;
    if (buf)
-   {
-      memcpy(buf, blob->lpVtbl->GetBufferPointer(blob), byte_size);
-      *out_dwords = dwords;
-   }
-   else
-      *out_dwords = 0;
+      memcpy(buf, code->data, code->len);
    return buf;
 }
 
@@ -5592,164 +5596,6 @@ fail:
 #pragma optimize("", on)
 #endif
 
-/* Dynamically load D3DCompile and D3DPreprocess with
- * D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY to accept Cg syntax. */
-
-typedef HRESULT (WINAPI *PFN_D3DCOMPILE)(
-      LPCVOID, SIZE_T, LPCSTR,
-      const void*, void*,
-      LPCSTR, LPCSTR, UINT, UINT,
-      void**, void**);
-
-typedef HRESULT (WINAPI *PFN_D3DPREPROCESS)(
-      LPCVOID, SIZE_T, LPCSTR,
-      const void*, void*,
-      void**, void**);
-
-#ifndef D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY
-#define D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY (1 << 12)
-#endif
-
-#ifndef D3DCOMPILE_OPTIMIZATION_LEVEL3
-#define D3DCOMPILE_OPTIMIZATION_LEVEL3 (1 << 15)
-#endif
-
-#ifndef D3DCOMPILE_PREFER_FLOW_CONTROL
-#define D3DCOMPILE_PREFER_FLOW_CONTROL (1 << 10)
-#endif
-
-static PFN_D3DCOMPILE    d3d9_pCompile    = NULL;
-static PFN_D3DPREPROCESS d3d9_pPreprocess = NULL;
-static bool d3d9_compiler_tried           = false;
-
-static void d3d9_hlsl_ensure_compiler(void)
-{
-   HMODULE dll = NULL;
-   const char *names[] = {
-      "d3dcompiler_47.dll",
-      "d3dcompiler_46.dll",
-      "d3dcompiler_43.dll",
-      NULL
-   };
-   int i;
-
-   if (d3d9_compiler_tried)
-      return;
-   d3d9_compiler_tried = true;
-
-   for (i = 0; names[i]; i++)
-   {
-      dll = GetModuleHandleA(names[i]);
-      if (!dll)
-         dll = LoadLibraryA(names[i]);
-      if (dll)
-      {
-         /* Through void (*)(void), which casts to any function pointer
-          * without -Wcast-function-type taking FARPROC's () for a
-          * mismatch */
-         d3d9_pCompile    = (PFN_D3DCOMPILE)(void (*)(void))
-            GetProcAddress(dll, "D3DCompile");
-         d3d9_pPreprocess = (PFN_D3DPREPROCESS)(void (*)(void))
-            GetProcAddress(dll, "D3DPreprocess");
-         if (d3d9_pCompile)
-         {
-            RARCH_LOG("[D3D9 HLSL] Loaded D3DCompile from %s.\n", names[i]);
-            break;
-         }
-      }
-   }
-   if (!d3d9_pCompile)
-      RARCH_WARN("[D3D9 HLSL] Could not find D3DCompile, falling back.\n");
-}
-
-/* Full Cg→HLSL compilation pipeline:
- *  1. D3DPreprocess to expand all #define macros
- *  2. d3d9_hlsl_fixup_cg_source to fix texture keyword + uniform params
- *  3. D3DCompile with backwards compat flag
- *
- * If D3DPreprocess is unavailable, skips step 1 and tries fixup on the
- * raw source (works for shaders that don't use macros for uniform params). */
-static bool d3d9_hlsl_compile_cg_compat(
-      const char *source, size_t source_len,
-      const char *source_name,
-      const char *entry, const char *target,
-      D3DBlob *out_blob)
-{
-   D3DBlob error_blob = NULL;
-   HRESULT hr;
-
-   if (!out_blob)
-      return false;
-
-   d3d9_hlsl_ensure_compiler();
-
-   if (!d3d9_pCompile)
-      return d3d_compile(source, source_len, source_name,
-            entry, target, out_blob);
-
-   /* Our own preprocessor already handled #include, #ifdef, #ifndef,
-    * #else, #endif.  The caller (load_program_from_file_ex) also applied
-    * Cg→HLSL fixups, struct semantic insertion, and sampler decomposition,
-    * so we compile directly without further source transformations. */
-   {
-      hr = d3d9_pCompile(
-            source, source_len,
-            source_name,
-            NULL, NULL,
-            entry, target,
-            D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY,
-            0,
-            (void**)out_blob,
-            (void**)&error_blob);
-
-      if (FAILED(hr))
-      {
-         /* First attempt failed — retry with maximum optimization and
-          * flow-control preference.  Complex Cg shaders with many unrolled
-          * texture fetches (e.g. 29-tap FIR filters) can exceed SM3.0's
-          * temp register limit at default optimization.  Level 3 + flow
-          * control lets the compiler use loops and reduce register pressure. */
-         if (error_blob)
-         {
-            error_blob->lpVtbl->Release(error_blob);
-            error_blob = NULL;
-         }
-         if (*out_blob)
-         {
-            (*out_blob)->lpVtbl->Release(*out_blob);
-            *out_blob = NULL;
-         }
-
-         hr = d3d9_pCompile(
-               source, source_len,
-               source_name,
-               NULL, NULL,
-               entry, target,
-               D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY
-               | D3DCOMPILE_OPTIMIZATION_LEVEL3
-               | D3DCOMPILE_PREFER_FLOW_CONTROL,
-               0,
-               (void**)out_blob,
-               (void**)&error_blob);
-      }
-
-      if (FAILED(hr))
-      {
-         if (error_blob)
-         {
-            const char *err_str = (const char*)error_blob->lpVtbl->GetBufferPointer(error_blob);
-            RARCH_ERR("[D3D9 HLSL] D3DCompile failed: %s\n", err_str);
-            error_blob->lpVtbl->Release(error_blob);
-         }
-         return false;
-      }
-
-      if (error_blob)
-         error_blob->lpVtbl->Release(error_blob);
-      return true;
-   }
-}
-
 /* Ensure all members of the vertex shader output struct are initialized.
  *
  * D3DCompile requires every member of the return struct to be written.
@@ -6479,11 +6325,11 @@ static char *d3d9_hlsl_parameters_to_uniforms(char *resolved)
 
 /* Compile the shader file @prog into @pd, with its CTAB info. Reads the
  * source, preprocesses #include directives, fixes Cg-isms, then compiles
- * via d3d_compile. On any thread: the device has no part in it. */
-static bool d3d9_hlsl_compile_file(const char *prog, hlsl_pass_data_t *pd)
+ * what @codes has not got. On any thread: the device has no part in it. */
+static bool d3d9_hlsl_compile_file(const char *prog, hlsl_pass_data_t *pd,
+      d3d_pass_codes_t *codes)
 {
-   D3DBlob code_f = NULL;
-   D3DBlob code_v = NULL;
+   d3d_pass_code_t code_f, code_v;
    char *source   = NULL;
    char *resolved = NULL;
    char base_dir[PATH_MAX_LENGTH];
@@ -6824,8 +6670,6 @@ static bool d3d9_hlsl_compile_file(const char *prog, hlsl_pass_data_t *pd)
       }
    }
 
-   src_len = strlen(resolved);
-
    /* Zero-initialize any unassigned vertex shader output struct members.
     * Cg allows partial struct initialization; HLSL does not. */
    {
@@ -6834,7 +6678,6 @@ static bool d3d9_hlsl_compile_file(const char *prog, hlsl_pass_data_t *pd)
       {
          free(resolved);
          resolved = inited;
-         src_len = strlen(resolved);
       }
    }
 
@@ -6847,32 +6690,28 @@ static bool d3d9_hlsl_compile_file(const char *prog, hlsl_pass_data_t *pd)
       {
          free(resolved);
          resolved = looped;
-         src_len = strlen(resolved);
       }
    }
 
-   if (!d3d9_hlsl_compile_cg_compat(resolved, src_len, prog,
+   if (!d3d_pass_code_get_cg(codes, resolved, prog,
             "main_fragment", "ps_3_0", &code_f))
    {
       RARCH_ERR("[D3D9 HLSL] Could not compile fragment shader (%s).\n", prog);
       free(resolved);
       return false;
    }
-   if (!d3d9_hlsl_compile_cg_compat(resolved, src_len, prog,
+   if (!d3d_pass_code_get_cg(codes, resolved, prog,
             "main_vertex", "vs_3_0", &code_v))
    {
       RARCH_ERR("[D3D9 HLSL] Could not compile vertex shader (%s).\n", prog);
-      code_f->lpVtbl->Release(code_f);
       free(resolved);
       return false;
    }
 
    free(resolved);
 
-   pd->ps_bytecode = d3d9_hlsl_dup_bytecode(code_f, &pd->ps_bytecode_dwords);
-   pd->vs_bytecode = d3d9_hlsl_dup_bytecode(code_v, &pd->vs_bytecode_dwords);
-   code_f->lpVtbl->Release(code_f);
-   code_v->lpVtbl->Release(code_v);
+   pd->ps_bytecode = d3d9_hlsl_dup_bytecode(&code_f, &pd->ps_bytecode_dwords);
+   pd->vs_bytecode = d3d9_hlsl_dup_bytecode(&code_v, &pd->vs_bytecode_dwords);
    if (!pd->ps_bytecode || !pd->vs_bytecode)
    {
       hlsl_pass_data_free(pd);
@@ -6899,7 +6738,8 @@ static bool d3d9_hlsl_views_ps_make(d3d9_video_t *d3d, unsigned i,
 
 /* A chain of its own for a view @width x @height, a copy of the
  * preset's: its frame's textures, render targets and history its own,
- * its programs, declarations and lookup textures the preset's */
+ * its programs, their data, declarations and lookup textures the
+ * preset's, whose chain outlives it */
 static hlsl_renderchain_t *d3d9_hlsl_views_chain_new(d3d9_video_t *d3d,
       unsigned view, unsigned width, unsigned height)
 {
@@ -6960,23 +6800,9 @@ static hlsl_renderchain_t *d3d9_hlsl_views_chain_new(d3d9_video_t *d3d,
    {
       hlsl_pass_data_t *pd       = &c->pass_data[i];
       const hlsl_pass_data_t *md = &main->pass_data[i];
-      DWORD *vs_copy             = NULL;
-      DWORD *ps_copy             = NULL;
-      *pd             = *md;
+      *pd          = *md;
+      pd->borrowed = true;
       c->pass_data_count++;
-      if (md->vs_bytecode && (vs_copy = (DWORD*)malloc(
-                  md->vs_bytecode_dwords * sizeof(DWORD))))
-         memcpy(vs_copy, md->vs_bytecode,
-               md->vs_bytecode_dwords * sizeof(DWORD));
-      if (md->ps_bytecode && (ps_copy = (DWORD*)malloc(
-                  md->ps_bytecode_dwords * sizeof(DWORD))))
-         memcpy(ps_copy, md->ps_bytecode,
-               md->ps_bytecode_dwords * sizeof(DWORD));
-      pd->vs_bytecode = vs_copy;
-      pd->ps_bytecode = ps_copy;
-      if (     (md->vs_bytecode && !pd->vs_bytecode)
-            || (md->ps_bytecode && !pd->ps_bytecode))
-         goto error;
    }
 
    for (i = 0; i < main->chain.lut_count; i++)
@@ -7597,6 +7423,34 @@ static bool d3d9_hlsl_process_shader(d3d9_video_t *d3d)
 }
 
 
+/* Finds the registers of the preset's LUTs and parameters in @pd's
+ * programs, once: every frame sets them */
+static bool d3d9_hlsl_pass_registers(hlsl_pass_data_t *pd,
+      const struct video_shader *shader)
+{
+   unsigned i;
+   unsigned luts   = shader->luts;
+   unsigned params = shader->num_parameters;
+   /* one more than none */
+   if (!pd->regs && !(pd->regs = (int*)malloc(
+               (luts + params * 2 + 1) * sizeof(*pd->regs))))
+      return false;
+   for (i = 0; i < luts; i++)
+      pd->regs[i]                 = d3d9_hlsl_ctab_find_register(
+            pd->ps_bytecode, pd->ps_bytecode_dwords,
+            shader->lut[i].id, NULL, NULL);
+   for (i = 0; i < params; i++)
+   {
+      pd->regs[luts + i]          = d3d9_hlsl_ctab_find_register(
+            pd->ps_bytecode, pd->ps_bytecode_dwords,
+            shader->parameters[i].id, NULL, NULL);
+      pd->regs[luts + params + i] = d3d9_hlsl_ctab_find_register(
+            pd->vs_bytecode, pd->vs_bytecode_dwords,
+            shader->parameters[i].id, NULL, NULL);
+   }
+   return true;
+}
+
 static bool d3d9_hlsl_init_chain(d3d9_video_t *d3d,
       unsigned input_scale, bool rgb32)
 {
@@ -7719,6 +7573,10 @@ static bool d3d9_hlsl_init_chain(d3d9_video_t *d3d,
             return false;
          }
       }
+
+      for (i = 0; i < _chain->pass_data_count; i++)
+         if (!d3d9_hlsl_pass_registers(&_chain->pass_data[i], &d3d->shader))
+            return false;
 
       _chain->made     = NULL;
       d3d9_hlsl_made_free((d3d9_hlsl_made_t*)d3d->preset_made);
@@ -8048,6 +7906,7 @@ typedef struct d3d9_hlsl_load
    retro_atomic_int_t   building;
    retro_atomic_int_t   ended;   /* the tasks not begun have nothing to do */
    d3d9_hlsl_made_t    *made;
+   d3d_pass_codes_t     codes;   /* what the tasks compiled */
    struct video_shader  shader;
 } d3d9_hlsl_load_t;
 
@@ -8062,6 +7921,7 @@ static void d3d9_hlsl_load_unref(d3d9_hlsl_load_t *ld)
    if (retro_atomic_fetch_add_int(&ld->refs, -1) != 1)
       return;
    d3d9_hlsl_made_free(ld->made);
+   d3d_pass_codes_free(&ld->codes);
    free(ld);
 }
 
@@ -8070,7 +7930,7 @@ static void d3d9_hlsl_load_unref(d3d9_hlsl_load_t *ld)
 static void d3d9_hlsl_load_compile(d3d9_hlsl_load_t *ld, unsigned i)
 {
    d3d9_hlsl_compile_file(ld->shader.pass[i].source.path,
-         &ld->made->pass[i].data);
+         &ld->made->pass[i].data, &ld->codes);
    ld->made->pass[i].tried = true;
 }
 
@@ -8154,6 +8014,9 @@ static bool d3d9_hlsl_shader_load_begin(void *data, shader_load_deferred_t *d)
    retro_atomic_int_init(&ld->refs, 1);
    retro_atomic_int_init(&ld->building, 0);
    retro_atomic_int_init(&ld->ended, 0);
+   d3d_pass_codes_init(&ld->codes);
+   /* before the tasks, which all use what it finds */
+   d3d_compiler_load();
    d->step_any_thread = true;
    d->total_passes    = ld->shader.passes;
    d->driver_data     = ld;
@@ -8178,8 +8041,6 @@ static bool d3d9_hlsl_shader_load_step(void *data, shader_load_deferred_t *d)
    {
       if (d->current_pass < d->total_passes)
       {
-         /* before the tasks, which all use what it finds */
-         d3d9_hlsl_ensure_compiler();
          d3d9_hlsl_load_build(ld, d->current_pass++);
          if (     d->current_pass < d->total_passes
                || d3d9_hlsl_load_luts(ld))
@@ -8399,11 +8260,9 @@ static void *d3d9_hlsl_init(const video_info_t *info)
 
 #ifdef D3D9_HW_RENDER
    if (d3d->hw.enable)
-   {
-      d3d9_hlsl_ensure_compiler();
-      d3d9_hw_init(d3d, info, (retro_d3d9_compile_t)d3d9_pCompile,
+      d3d9_hw_init(d3d, info, d3d_compiler_load()
+            ? (retro_d3d9_compile_t)(void (*)(void))D3DCompile : NULL,
             "[D3D9 HLSL]");
-   }
 #endif
 
    d3d->keep_aspect       = info->force_aspect;

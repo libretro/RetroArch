@@ -837,10 +837,10 @@ VIDEO DRIVER
 #if defined(HAVE_D3D10) || defined(HAVE_D3D11) || defined(HAVE_D3D12) \
  || (defined(HAVE_D3D9) && defined(HAVE_HLSL))
 #include "../gfx/common/d3dcompiler_common.c"
+#include "../gfx/common/d3d_pass_code.c"
 #endif
 
 #if defined(HAVE_D3D10) || defined(HAVE_D3D11) || defined(HAVE_D3D12)
-#include "../gfx/common/d3d_pass_code.c"
 #include "../gfx/common/dxgi_common.c"
 #endif
 

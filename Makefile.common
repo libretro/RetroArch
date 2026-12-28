@@ -2242,9 +2242,12 @@ endif
 ifeq ($(HAVE_HLSL),1)
    DEFINES += -DHAVE_HLSL
    OBJ += gfx/drivers/d3d9hlsl.o
-   # Its precompiled programs, where no later Direct3D brings the catalog
+   # Its precompiled programs and the compiler, where no later Direct3D
+   # brings them
    ifeq ($(findstring 1, $(HAVE_D3D10) $(HAVE_D3D11) $(HAVE_D3D12)),)
-      OBJ += gfx/common/d3d_builtin.o
+      OBJ += gfx/common/d3d_builtin.o \
+             gfx/common/d3dcompiler_common.o \
+             gfx/common/d3d_pass_code.o
    endif
 endif
 

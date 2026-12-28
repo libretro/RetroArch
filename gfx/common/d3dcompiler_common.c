@@ -197,6 +197,44 @@ bool d3d_compile(const char* src, size_t len,
    return true;
 }
 
+bool d3d_compile_cg(const char* src, size_t len,
+      LPCSTR src_name, LPCSTR entrypoint, LPCSTR target, D3DBlob* out)
+{
+#ifdef _XBOX
+   /* The console's compiler has neither flag */
+   return d3d_compile(src, len, src_name, entrypoint, target, out);
+#else
+   D3DBlob err = NULL;
+   HRESULT hr;
+
+   if (!len)
+      len = strlen(src);
+
+   hr = D3DCompile(src, len, src_name, NULL, NULL, entrypoint, target,
+         D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY, 0, out, &err);
+   if (FAILED(hr))
+   {
+      /* A shader with many unrolled texture fetches (a 29-tap FIR filter)
+       * can exceed shader model 3's temporaries as it is compiled by
+       * default. The top level, free to use loops, needs fewer. */
+      Release(err);
+      Release(*out);
+      err  = NULL;
+      *out = NULL;
+      hr   = D3DCompile(src, len, src_name, NULL, NULL, entrypoint, target,
+            D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY
+            | D3DCOMPILE_OPTIMIZATION_LEVEL3
+            | D3DCOMPILE_PREFER_FLOW_CONTROL, 0, out, &err);
+   }
+   if (FAILED(hr))
+      RARCH_ERR("D3DCompile failed: %s.\n", err
+            ? (const char*)err->lpVtbl->GetBufferPointer(err)
+            : "no compiler");
+   Release(err);
+   return SUCCEEDED(hr);
+#endif
+}
+
 bool d3d_compile_from_file(LPCWSTR filename,
       LPCSTR entrypoint, LPCSTR target, D3DBlob* out)
 {

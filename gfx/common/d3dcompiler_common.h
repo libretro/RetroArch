@@ -35,6 +35,10 @@ UINT32 d3d_compiler_id(void);
 bool d3d_compile(const char* src, size_t len,
       LPCSTR src_name, LPCSTR entrypoint, LPCSTR target, D3DBlob* out);
 
+/* The same for @src in Cg's syntax, as Direct3D 9's presets have it */
+bool d3d_compile_cg(const char* src, size_t len,
+      LPCSTR src_name, LPCSTR entrypoint, LPCSTR target, D3DBlob* out);
+
 bool d3d_compile_from_file(LPCWSTR filename, LPCSTR entrypoint, LPCSTR target, D3DBlob* out);
 
 #endif
