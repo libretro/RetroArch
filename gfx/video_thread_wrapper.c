@@ -285,6 +285,11 @@ typedef struct video_thread_private
    struct video_thread_rec *rec;
    struct video_thread_rec *rec_retired;
    struct video_thread_rec *rec_slot[2];
+   /* Worker only. Keep the last panel through inline redraws even
+    * after both queue slots have gone back to the producer. */
+   char *retained_stats;
+   size_t retained_stats_len;
+   char stats_spare[VIDEO_STAT_TEXT_SIZE];
    video_views_redraw_t retained_views;
    unsigned retained_dims;
    bool retained_valid;
@@ -3580,6 +3585,17 @@ static void video_thread_loop(void *data)
                      || !video_thread_views_same_packing(views, &priv->retained_views));
                video_frame_info_t *video_info = &thr->frame.slot[slot].video_info;
 
+               /* Exchange buffers before calling a driver that might
+                * itself trigger a cached redraw. The slot hands its
+                * previous panel back only when the worker retires it. */
+               priv->retained_stats_len = video_info->stat_text_len;
+               if (priv->retained_stats_len)
+               {
+                  char *spare = priv->retained_stats;
+                  priv->retained_stats = thr->frame.slot[slot].stat_owned;
+                  thr->frame.slot[slot].stat_owned = spare;
+               }
+
                /* The frame info was built on the main thread when the
                 * frame was pushed, with the output size known then. A
                 * window resize is noticed on this thread, in the
@@ -4868,6 +4884,14 @@ static VIDEO_NOINLINE bool video_thread_frame_replay(thread_video_t *thr,
    thread_update_driver_state(thr);
    if (video_info)
    {
+      const video_thread_private_t *priv = (const video_thread_private_t*)thr;
+      if (video_info->statistics_show && priv->retained_stats_len)
+      {
+         video_info->stat_text     = priv->retained_stats;
+         video_info->stat_text_len = priv->retained_stats_len;
+      }
+      else
+         video_info->statistics_show = false;
       video_info->swap_count = thr->video_st->swap_count;
 #ifdef HAVE_GFX_WIDGETS
       video_info->widgets_visible = gfx_widgets_visible(video_info);
@@ -5528,6 +5552,12 @@ static bool video_thread_frame(void *data, const void *frame_,
                video_info);
 #endif
       }
+      else
+      {
+         thr->frame.slot[slot].video_info.stat_text = "";
+         thr->frame.slot[slot].video_info.stat_text_len = 0;
+         thr->frame.slot[slot].video_info.statistics_show = false;
+      }
 
       if (msg)
          strlcpy(thr->frame.slot[slot].msg, msg,
@@ -5645,6 +5675,8 @@ static bool video_thread_init(thread_video_t *thr,
 
    thr->video_st            = video_state_get_ptr();
    thr->stat_write          = thr->video_st->stat_text;
+   ((video_thread_private_t*)thr)->retained_stats =
+         ((video_thread_private_t*)thr)->stats_spare;
    thr->frame.slot[0].stat_owned = thr->frame.slot[0].stat_text;
    thr->frame.slot[1].stat_owned = thr->frame.slot[1].stat_text;
    video_thread_thr_capture = thr;

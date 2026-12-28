@@ -13806,7 +13806,7 @@ size_t video_driver_stat_appendf(char *s, size_t len, const char *fmt, ...)
 VIDEO_NOINLINE static void video_driver_frame_statistics(
       video_driver_state_t *video_st, runloop_state_t *runloop_st,
       settings_t *settings, video_frame_info_t *video_info,
-      unsigned rotation, bool menu_is_alive)
+      unsigned rotation, bool menu_is_alive, bool worker_redraw)
 {
    struct retro_system_av_info *av_info   = &video_st->av_info;
    audio_driver_state_t *audio_st         = audio_state_get_ptr();
@@ -13820,11 +13820,6 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
          * 0.50f * font_size_ratio;
 
    char *stat_text = video_st->stat_text;
-#ifdef HAVE_THREADS
-   if (video_st->thread_wrapper_active && video_st->data)
-      stat_text = ((thread_video_t*)video_st->data)->stat_write;
-#endif
-   stat_text[0] = '\0';
 
    /* Divide scale evenly to maintain size and readability in small screens */
    if (font_size_ratio && scale < 0.20f)
@@ -13833,8 +13828,6 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
       scale                               = 0.50f;
    else
       scale                               = 1.00f;
-
-   frame_cache_peek(&cache_data, &cache_dims, &cache_pitch);
 
    video_info->osd_stat_params.x           = 0.001f;
    video_info->osd_stat_params.y           = 0.970f;
@@ -13868,6 +13861,17 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
    }
 #endif
    video_info->osd_stat_params.color_hp    = NULL;
+
+   /* An inline redraw uses the panel held by the video thread.
+    * Only the producer samples and formats a new panel. */
+   if (worker_redraw)
+      return;
+   frame_cache_peek(&cache_data, &cache_dims, &cache_pitch);
+#ifdef HAVE_THREADS
+   if (video_st->thread_wrapper_active && video_st->data)
+      stat_text = ((thread_video_t*)video_st->data)->stat_write;
+#endif
+   stat_text[0] = '\0';
 
    {
 #ifdef HAVE_THREADS
@@ -14707,6 +14711,11 @@ static bool video_driver_frame_present(const void *data, unsigned width,
       }
    }
 
+   /* A worker redraw presents the existing frame. Leave the producer's
+    * sample history, title, status timers and pending widget text alone. */
+   if (worker_redraw)
+      goto status_done;
+
    /* Get the amount of frames per seconds. */
    if (video_st->frame_count)
    {
@@ -15000,6 +15009,7 @@ static bool video_driver_frame_present(const void *data, unsigned width,
                _len, time_text, time_len);
    }
 
+status_done:
    /* Slightly messy code,
     * but we really need to do processing before blocking on VSync
     * for best possible scheduling.
@@ -15121,7 +15131,7 @@ static bool video_driver_frame_present(const void *data, unsigned width,
 
    if (render_frame && video_info.statistics_show)
       video_driver_frame_statistics(video_st, runloop_st, settings,
-            &video_info, rotation, menu_is_alive);
+            &video_info, rotation, menu_is_alive, worker_redraw);
 
    if (video_info.scanline_sync && !video_info.input_driver_nonblock_state)
       video_driver_scanline_before_frame(video_st,
@@ -15164,7 +15174,7 @@ static bool video_driver_frame_present(const void *data, unsigned width,
 #if defined(HAVE_THREADS) && defined(HAVE_GFX_WIDGETS)
       /* The worker that draws the widgets takes the panels' text with
        * the frame */
-      else if (widgets_active
+      else if (!worker_redraw && widgets_active
             && retro_atomic_load_relaxed_int(&p_dispwidget->worker))
       {
          gfx_widgets_status_text_to_frame(&video_info, status_line, _len);

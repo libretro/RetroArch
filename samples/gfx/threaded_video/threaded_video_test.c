@@ -2025,9 +2025,8 @@ static void lane_stats_snapshot(void)
          {
             const struct video_thread_frame_slot *slot = &thr->frame.slot[j];
             CHECK(slot->stat_owned != thr->stat_write, "producer owns queued text");
-            if (slot->stat_owned == written)
-               found = slot->video_info.stat_text == written
-                     && slot->video_info.stat_text_len != 0
+            if (slot->video_info.stat_text == written)
+               found = slot->video_info.stat_text_len != 0
                      && slot->video_info.stat_text_len == strlen(written);
          }
          CHECK(found, "statistics frame %u did not retain the formatted buffer", i);
@@ -5155,6 +5154,9 @@ static uint64_t             wintick_frame_thread;
 static unsigned             wintick_frames;
 static unsigned             wintick_thread_mismatch;
 static unsigned             wintick_alive_calls;
+static bool                 wintick_redraw;
+static const char          *wintick_stats;
+static unsigned             wintick_reused;
 static uint64_t             wintick_main_thread;
 
 static bool wintick_frame(void *data, const void *frame,
@@ -5169,6 +5171,14 @@ static bool wintick_frame(void *data, const void *frame,
       wintick_thread_mismatch++;
    if (self == wintick_main_thread)
       wintick_thread_mismatch++;
+   if (!wintick_redraw)
+      wintick_stats = video_info->stat_text_len ? video_info->stat_text : NULL;
+   else if (wintick_stats)
+   {
+      CHECK(video_info->stat_text == wintick_stats && video_info->stat_text_len,
+            "cached redraw keeps the displayed statistics");
+      wintick_reused++;
+   }
    wintick_frames++;
 
    return wintick_inner->frame(data, frame, dims,
@@ -5182,7 +5192,11 @@ static bool wintick_alive(void *data)
 {
    wintick_alive_calls++;
    if ((wintick_alive_calls % 4) == 0)
+   {
+      wintick_redraw = true;
       video_driver_cached_frame();
+      wintick_redraw = false;
+   }
    return wintick_inner->alive(data);
 }
 
@@ -5191,6 +5205,9 @@ static void lane_window_thread_present(void)
    unsigned had = failures;
    video_driver_state_t *video_st = video_state_get_ptr();
    thread_video_t *thr;
+   settings_t *settings = config_get_ptr();
+   bool show = settings->bools.video_statistics_show;
+   bool hide = settings->bools.video_statistics_hide_in_menu;
    unsigned i;
 
    wintick_main_thread     = (uint64_t)sthread_get_current_thread_id();
@@ -5204,6 +5221,10 @@ static void lane_window_thread_present(void)
    thr = (thread_video_t*)video_st->data;
 
    video_thread_wait_idle();
+   settings->bools.video_statistics_show = true;
+   settings->bools.video_statistics_hide_in_menu = false;
+   wintick_stats = NULL;
+   wintick_reused = 0;
    wintick_inner          = thr->driver;
    wintick_driver         = *thr->driver;
    wintick_driver.frame   = wintick_frame;
@@ -5216,6 +5237,9 @@ static void lane_window_thread_present(void)
       run_frames(1);
    video_thread_wait_idle();
 
+   settings->bools.video_statistics_show = show;
+   settings->bools.video_statistics_hide_in_menu = hide;
+   CHECK(wintick_reused > 0, "window tick redrew a statistics panel");
    CHECK(wintick_frames > 0, "driver frame() never ran");
    CHECK(wintick_alive_calls > 0,
          "alive() never reached the video thread, so no cached frame "

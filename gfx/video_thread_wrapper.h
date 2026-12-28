@@ -802,9 +802,8 @@ typedef struct thread_video
     * and taken under this lock. */
    slock_t *lock;
 #endif
-   /* Producer only. Rotates through video_st->stat_text and the
-    * two slots' backing arrays without storing wrapper pointers in
-    * video_st across driver teardown. */
+   /* Producer only. Rotates through the producer, queue and redraw
+    * buffers without storing wrapper pointers in video_st. */
    char *stat_write;
 #ifdef HAVE_GFX_WIDGETS
    /* One buffer for the producer and one per frame slot. A queued
