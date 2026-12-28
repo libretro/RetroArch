@@ -533,14 +533,20 @@ static retro_atomic_int_t walk_allocations;
 static retro_atomic_int_t walk_alloc_fail;
 static retro_atomic_int_t fp_alloc_watch;
 static retro_atomic_int_t fp_allocations;
+static retro_atomic_int_t fp_name_allocations;
+static size_t fp_name_sort_size;
 static size_t fp_payload_size;
 static size_t fp_sort_size;
 void *__real_malloc(size_t size);
 void *__wrap_malloc(size_t size)
 {
-   if (retro_atomic_load_acquire_int(&fp_alloc_watch)
-         && (size == fp_payload_size || size == fp_sort_size))
-      retro_atomic_fetch_add_int(&fp_allocations, 1);
+   if (retro_atomic_load_acquire_int(&fp_alloc_watch))
+   {
+      if (size == fp_payload_size || size == fp_sort_size)
+         retro_atomic_fetch_add_int(&fp_allocations, 1);
+      if (size == fp_name_sort_size)
+         retro_atomic_fetch_add_int(&fp_name_allocations, 1);
+   }
    return __real_malloc(size);
 }
 struct walk_allocation_shape
@@ -10500,10 +10506,11 @@ static void archive_walk_boundaries_lane(const char *root, const char *pl_dir)
    unsigned maximum = 1;
    unsigned i, k;
    zip_entry_t *entries = NULL;
-   char (*names)[16] = NULL;
+   char (*names)[24] = NULL;
    uint8_t (*data)[4] = NULL;
    db_rec_t records[6];
    bool started;
+   char detail[96];
    counts[0] = capacity;
    counts[1] = capacity + 1;
    counts[2] = 1;
@@ -10517,13 +10524,14 @@ static void archive_walk_boundaries_lane(const char *root, const char *pl_dir)
    path_mkdir(db);
    path_mkdir(dir);
    entries = (zip_entry_t*)calloc(maximum, sizeof(*entries));
-   names = (char(*)[16])calloc(maximum, sizeof(*names));
+   names = (char(*)[24])calloc(maximum, sizeof(*names));
    data = (uint8_t(*)[4])calloc(maximum, sizeof(*data));
    if (!entries || !names || !data)
       goto fixture;
    for (i = 0; i < maximum; i++)
    {
-      sprintf(names[i], "rom%05u.rd", i);
+      sprintf(names[i], i + 1 == maximum
+            ? "long_member_%05uX.rd" : "long_member_%05u.rd", i);
       fill_forced(data[i], 4, i, maximum - i);
       entries[i].name = names[i];
       entries[i].data = data[i];
@@ -10560,6 +10568,8 @@ static void archive_walk_boundaries_lane(const char *root, const char *pl_dir)
    retro_atomic_store_release_int(&walk_alloc_watch, 1);
    fp_payload_size = (capacity + 1) * sizeof(uint32_t);
    fp_sort_size = 256 * sizeof(size_t) + fp_payload_size;
+   fp_name_sort_size = 256 * sizeof(size_t) + maximum * sizeof(uint32_t);
+   retro_atomic_store_release_int(&fp_name_allocations, 0);
    retro_atomic_store_release_int(&fp_allocations, 0);
    retro_atomic_store_release_int(&fp_alloc_watch, 1);
    started = run_scan(dir) && scan_completed;
@@ -10574,6 +10584,10 @@ static void archive_walk_boundaries_lane(const char *root, const char *pl_dir)
    check(started && !retro_atomic_load_acquire_int(&fp_allocations),
          "fingerprint buffers borrow unused member capacity",
          "large unsorted set: no CRC or radix scratch allocation");
+   sprintf(detail, "%u members, %d radix allocations, misaligned name tail",
+         maximum, retro_atomic_load_acquire_int(&fp_name_allocations));
+   check(started && !retro_atomic_load_acquire_int(&fp_name_allocations),
+         "full member array borrows spare name storage", detail);
    free(entries);
    free(names);
    free(data);

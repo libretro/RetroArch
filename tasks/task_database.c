@@ -1992,10 +1992,14 @@ static scan_members_t *task_database_members_read(const char *path,
    }
    if (!skip_fp && fp_count)
    {
-      /* No more members are appended. Lend the unoccupied array tail
-       * and closed iterator's bytes until the fingerprint is complete. */
+      /* No more members or names are appended. Lend their unused tails
+       * and the closed iterator until the fingerprint is complete. */
       uint8_t *spare = (uint8_t*)(m->list + m->count);
       size_t spare_size = (cap - m->count) * sizeof(*m->list);
+      uint8_t *name_spare = (uint8_t*)m->names + used;
+      size_t name_size = names_cap - used;
+      size_t name_pad = (sizeof(size_t) - (uintptr_t)name_spare % sizeof(size_t))
+         % sizeof(size_t);
       size_t crc_bytes = fp_count * sizeof(uint32_t);
       size_t reserved = crc_bytes <= SIZE_MAX - (sizeof(size_t) - 1)
          ? (crc_bytes + sizeof(size_t) - 1) / sizeof(size_t) * sizeof(size_t)
@@ -2004,6 +2008,13 @@ static scan_members_t *task_database_members_read(const char *path,
       void *sort_scratch = spare;
       size_t sort_size = spare_size;
       bool allocated = false;
+      if (name_pad <= name_size && name_size - name_pad > spare_size)
+      {
+         spare = name_spare + name_pad;
+         spare_size = name_size - name_pad;
+         sort_scratch = spare;
+         sort_size = spare_size;
+      }
       if (fp_count > sizeof(*w) / sizeof(*crcs))
       {
          if (spare_size >= crc_bytes)
