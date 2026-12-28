@@ -5218,7 +5218,8 @@ gl3_filter_chain_t *gl3_filter_chain_create_from_preset(
    if (!shader)
       return NULL;
 
-   if (!video_shader_load_preset_into_shader(path, shader))
+   if (!video_shader_load_preset_beside(path, shader,
+            beside ? beside->common.shader_preset : NULL))
    {
       free(shader);
       return NULL;
@@ -5723,7 +5724,7 @@ gl3_filter_chain_t *gl3_filter_chain_create_deferred_beside(
    struct video_shader *shader = (struct video_shader*)malloc(sizeof(*shader));
    if (!shader)
       return NULL;
-   *shader = *from->common.shader_preset;
+   video_shader_copy(shader, from->common.shader_preset);
    return gl3_chain_create_deferred(shader, false, &from->last_pass, filter,
          frame_rect, out_num_passes, viewer_colour);
 }

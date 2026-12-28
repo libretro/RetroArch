@@ -2698,6 +2698,14 @@ bool video_shader_write_preset(const char *path,
 void video_shader_copy_for_menu(struct video_shader *dst,
       const struct video_shader *src)
 {
+   video_shader_copy(dst, src);
+   if (config_get_ptr()->bools.video_shader_watch_files)
+      video_shader_watch_preset_files(dst, NULL, NULL);
+}
+
+void video_shader_copy(struct video_shader *dst,
+      const struct video_shader *src)
+{
    unsigned i;
    /* Parameters contain atomics. Copy the plain tail separately. */
    size_t offset = offsetof(struct video_shader, feedback_pass);
@@ -2709,8 +2717,15 @@ void video_shader_copy_for_menu(struct video_shader *dst,
       dst->pass[i].source.string.vertex   = NULL;
       dst->pass[i].source.string.fragment = NULL;
    }
-   if (config_get_ptr()->bools.video_shader_watch_files)
-      video_shader_watch_preset_files(dst, NULL, NULL);
+}
+
+bool video_shader_load_preset_beside(const char *path,
+      struct video_shader *shader, const struct video_shader *beside)
+{
+   if (!beside || !string_is_equal(beside->loaded_preset_path, path))
+      return video_shader_load_preset_into_shader(path, shader);
+   video_shader_copy(shader, beside);
+   return true;
 }
 
 /* Each open config owns its path, so every depth can reuse scratch. */

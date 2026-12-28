@@ -960,7 +960,7 @@ static void share_luts_with(const struct vulkan_filter_chain_create_info *info,
       int objects      = live_objects;
       bool share       = ready && !i;
       bool loaded;
-      beside.luts_from = from;
+      beside.beside    = from;
       other            = *lent;
       if (i)
          other.lut[0].wrap = RARCH_WRAP_MIRRORED_REPEAT;
@@ -1830,6 +1830,84 @@ static void test_build_pipelines(
    slock_free(build_lock);
 }
 
+/* A chain made beside one of the same preset: its pass with the same
+ * stages and format takes that one's pipeline, which goes with the last
+ * chain that holds it; one with another format gets its own, and with @k
+ * so does a final pass for another target */
+static void test_share_pipelines(
+      const struct vulkan_filter_chain_create_info *info, unsigned k)
+{
+   unsigned i, j;
+   struct vulkan_filter_chain_create_info beside = *info;
+   struct vulkan_filter_chain *c[2];
+   struct slang_blob *vs = slang_blob_adopt_words((uint32_t*)calloc(4, 4), 4);
+   struct slang_blob *fs = slang_blob_adopt_words((uint32_t*)calloc(4, 4), 4);
+   build_lock                = slock_new();
+   build_cond                = scond_new();
+   vkCreateShaderModule      = mock_build_module;
+   vkDestroyShaderModule     = mock_build_module_gone;
+   vkCreateGraphicsPipelines = mock_build_pipeline;
+   vkDestroyPipeline         = mock_destroy_pipeline;
+   c[0]          = slang_chain_new(info);
+   beside.beside = c[0];
+   c[1]          = slang_chain_new(&beside);
+   CHECK(c[0] && c[1] && vs && fs, "chains to share pipelines");
+   if (!c[0] || !c[1])
+      return;
+   for (j = 0; j < 2; j++)
+      for (i = 0; i < PASSES; i++)
+      {
+         struct slang_pass *pass = c[j]->passes[i];
+         slang_pass_set_blob(pass, VK_SHADER_STAGE_VERTEX_BIT, slang_blob_ref(vs));
+         slang_pass_set_blob(pass, VK_SHADER_STAGE_FRAGMENT_BIT, slang_blob_ref(fs));
+         pass->final_pass            = i == PASSES - 1;
+         pass->swapchain_render_pass = (VkRenderPass)(uintptr_t)(0x7100 + j * k);
+         if (pass->final_pass)
+            continue;
+         pass->framebuffer = (struct slang_framebuffer*)calloc(1,
+               sizeof(*pass->framebuffer));
+         pass->framebuffer->render_pass = (VkRenderPass)(uintptr_t)(0x7000 + i);
+         /* the second chain's second pass draws into a format of its own */
+         pass->framebuffer->format      = i && j
+            ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
+      }
+   retro_atomic_int_init(&build_modules, 0);
+   build_fail          = 0;
+   pipelines_destroyed = 0;
+   for (j = 0; j < 2; j++)
+   {
+      int want     = j ? PASSES - 2 + k : PASSES;
+      /* one built alone waits for no second */
+      build_inside = want == 1;
+      retro_atomic_int_init(&build_calls, 0);
+      CHECK(slang_chain_build_pipelines(c[j]), "pipelines beside");
+      CHECK(retro_atomic_load_acquire_int(&build_calls) == want,
+            "chain %u built %d pipelines, not %d", j,
+            retro_atomic_load_acquire_int(&build_calls), want);
+   }
+   CHECK(c[1]->passes[0]->pipeline == c[0]->passes[0]->pipeline,
+         "the same pass does not share its pipeline");
+   CHECK((c[1]->passes[PASSES - 1]->pipeline
+            == c[0]->passes[PASSES - 1]->pipeline) == !k,
+         "a final pass for %s target", k ? "another" : "the same");
+   for (j = 0; j < 2; j++)
+      for (i = 0; i < PASSES - 1; i++)
+      {
+         free(c[j]->passes[i]->framebuffer);
+         c[j]->passes[i]->framebuffer = NULL;
+      }
+   slang_chain_free(c[0]);
+   CHECK(pipelines_destroyed == PASSES - 2 + k,
+         "%u pipelines went with the first chain", pipelines_destroyed);
+   slang_chain_free(c[1]);
+   CHECK(pipelines_destroyed == 2 * PASSES - 2 + k,
+         "%u pipelines went with both chains", pipelines_destroyed);
+   slang_blob_unref(vs);
+   slang_blob_unref(fs);
+   scond_free(build_cond);
+   slock_free(build_lock);
+}
+
 /* A chain given another target makes its final pass's pipeline again,
  * against it, and keeps every other */
 static void test_retarget(const struct vulkan_filter_chain_create_info *info)
@@ -1953,6 +2031,8 @@ int main(void)
    test_lent_create_failed(&info);
    test_again(&info);
    test_build_pipelines(&info);
+   test_share_pipelines(&info, 0);
+   test_share_pipelines(&info, 1);
    test_retarget(&info);
    /* No pass here reads sensors: none counted, none borrowed */
    CHECK(!test_sensor_readers && !test_sensor_borrows,

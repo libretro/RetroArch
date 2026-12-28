@@ -30,6 +30,8 @@ const float *input_driver_sensor_snapshot_borrow(uint64_t frame)
 }
 int  video_shader_load_preset_into_shader(const char *p, void *s)
 { (void)p; (void)s; return 0; }
+int  video_shader_load_preset_beside(const char *p, void *s, const void *b)
+{ (void)p; (void)s; (void)b; return 0; }
 uint32_t video_driver_get_disp_flags(void) { return 0; }
 
 int  glslang_compile_shader(void) { return 0; }

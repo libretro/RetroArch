@@ -901,6 +901,8 @@ struct slang_pass
    bool frame_copy;
 
    VkPipeline pipeline;
+   unsigned *pipeline_refs; /* the passes that hold it, once it is shared:
+                               NULL while it is this one's alone */
    VkPipelineLayout pipeline_layout;
    VkDescriptorSetLayout set_layout;
    VkDescriptorPool pool;
@@ -990,6 +992,7 @@ static struct slang_pass *slang_pass_new(VkDevice device,
 
 static void slang_pass_free(struct slang_pass *pass);
 static void slang_pass_clear_vk(struct slang_pass *pass);
+static void slang_pass_drop_pipeline(struct slang_pass *pass);
 static unsigned slang_pass_get_output_size(struct slang_pass *pass,
       unsigned original_dims, unsigned source_dims);
 
@@ -1003,6 +1006,8 @@ static void slang_pass_set_blob(struct slang_pass *pass,
       VkShaderStageFlags stage, struct slang_blob *blob);
 static bool slang_pass_build_layout(struct slang_pass *pass);
 static bool slang_pass_init_pipeline(struct slang_pass *pass);
+static bool slang_pass_share_pipeline(struct slang_pass *pass,
+      const struct vulkan_filter_chain *from);
 static bool slang_pass_init_feedback(struct slang_pass *pass);
 static void slang_pass_build_commands(struct slang_pass *pass,
       struct deferred_disposes *disposer,
@@ -1112,6 +1117,8 @@ struct vulkan_filter_chain
 
    /* What the LUTs upload through, once the passes say which they read */
    struct vulkan_filter_chain_create_info lut_info;
+   /* create_info's, until the chain is finalized */
+   struct vulkan_filter_chain *beside;
 };
 
 static void slang_chain_release_history_leases(struct vulkan_filter_chain *chain,
@@ -1734,7 +1741,7 @@ static void slang_chain_share_luts(vulkan_filter_chain *chain,
       const uint8_t *read)
 {
    size_t i, j;
-   struct vulkan_filter_chain *from  = chain->lut_info.luts_from;
+   struct vulkan_filter_chain *from  = chain->beside;
    const struct video_shader *shader = chain->common.shader_preset;
    const struct video_shader *its    = from ? from->common.shader_preset : NULL;
    if (!its || from->luts_unrecorded)
@@ -1946,6 +1953,7 @@ static struct vulkan_filter_chain *slang_chain_new(
    chain->gpu               = info->gpu;
    chain->memory_properties = *info->memory_properties;
    chain->cache             = info->pipeline_cache;
+   chain->beside            = info->beside;
    chain->original_format   = info->original_format;
    chain->queue_lock_handle = info->queue_lock_handle;
    chain->wait_submissions  = info->wait_submissions;
@@ -2115,8 +2123,7 @@ static bool slang_chain_update_swapchain_info(struct vulkan_filter_chain *chain,
          {
             struct slang_pass *last = chain->passes[chain->pass_count - 1];
             slang_chain_flush(chain);
-            vkDestroyPipeline(last->device, last->pipeline, NULL);
-            last->pipeline              = VK_NULL_HANDLE;
+            slang_pass_drop_pipeline(last);
             last->swapchain_render_pass = info.render_pass;
             if (!slang_pass_init_pipeline(last))
                goto rebuild;
@@ -2996,7 +3003,8 @@ static void slang_chain_build_run(void *data)
       unsigned i = (unsigned)retro_atomic_fetch_add_int(&b->next, 1);
       if (i >= b->chain->pass_count)
          break;
-      if (!slang_pass_init_pipeline(b->chain->passes[i]))
+      if (b->chain->passes[i]->pipeline == VK_NULL_HANDLE
+            && !slang_pass_init_pipeline(b->chain->passes[i]))
          retro_atomic_store_release_int(&b->failed, 1);
    }
 }
@@ -3008,15 +3016,25 @@ static void slang_chain_build_run(void *data)
 static bool slang_chain_build_pipelines(struct vulkan_filter_chain *chain)
 {
    unsigned i;
+   unsigned left = chain->pass_count;
 #ifdef SLANG_BUILD_THREADS
    struct slang_chain_build b;
    sthread_t *threads[SLANG_BUILD_THREADS - 1];
    unsigned started = 0;
-   unsigned wanted  = chain->pass_count > 1
-      ? cpu_features_get_core_amount() : 1;
-
-   if (wanted > chain->pass_count)
-      wanted = chain->pass_count;
+   unsigned wanted;
+#endif
+   /* those of the chain beside first: the rest are built */
+   if (chain->beside)
+      for (i = 0; i < chain->pass_count; i++)
+         if (slang_pass_share_pipeline(chain->passes[i],
+                  chain->beside))
+            left--;
+   if (!left)
+      return true;
+#ifdef SLANG_BUILD_THREADS
+   wanted = left > 1 ? cpu_features_get_core_amount() : 1;
+   if (wanted > left)
+      wanted = left;
    if (wanted > SLANG_BUILD_THREADS)
       wanted = SLANG_BUILD_THREADS;
 
@@ -3034,7 +3052,8 @@ static bool slang_chain_build_pipelines(struct vulkan_filter_chain *chain)
    return !retro_atomic_load_acquire_int(&b.failed);
 #else
    for (i = 0; i < chain->pass_count; i++)
-      if (!slang_pass_init_pipeline(chain->passes[i]))
+      if (chain->passes[i]->pipeline == VK_NULL_HANDLE
+            && !slang_pass_init_pipeline(chain->passes[i]))
          return false;
    return true;
 #endif
@@ -3440,7 +3459,7 @@ static bool slang_chain_finalize(struct vulkan_filter_chain *chain)
     * it, once the clear has actually been recorded. */
    if (!slang_chain_load_luts(chain))
       return false;
-   chain->lut_info.luts_from = NULL;
+   chain->beside = NULL;
    if (!slang_chain_init_ubo(chain))
       return false;
    if (!slang_chain_init_history(chain))
@@ -3886,13 +3905,25 @@ static void slang_pass_free_again(struct slang_pass *pass)
    pass->again_failed = false;
 }
 
+/* The pass's own pipeline let go, and with its last holder destroyed */
+static void slang_pass_drop_pipeline(struct slang_pass *pass)
+{
+   if (pass->pipeline_refs && --*pass->pipeline_refs)
+      pass->pipeline = VK_NULL_HANDLE; /* another chain's still */
+   else
+      free(pass->pipeline_refs);
+   if (pass->pipeline != VK_NULL_HANDLE)
+      vkDestroyPipeline(pass->device, pass->pipeline, NULL);
+   pass->pipeline      = VK_NULL_HANDLE;
+   pass->pipeline_refs = NULL;
+}
+
 static void slang_pass_clear_vk(struct slang_pass *pass)
 {
    slang_pass_free_again(pass);
    if (pass->pool != VK_NULL_HANDLE)
       vkDestroyDescriptorPool(pass->device, pass->pool, NULL);
-   if (pass->pipeline != VK_NULL_HANDLE)
-      vkDestroyPipeline(pass->device, pass->pipeline, NULL);
+   slang_pass_drop_pipeline(pass);
    slang_pass_free_targets(pass);
    if (pass->set_layout != VK_NULL_HANDLE)
       vkDestroyDescriptorSetLayout(pass->device, pass->set_layout, NULL);
@@ -3900,7 +3931,6 @@ static void slang_pass_clear_vk(struct slang_pass *pass)
       vkDestroyPipelineLayout(pass->device, pass->pipeline_layout, NULL);
 
    pass->pool            = VK_NULL_HANDLE;
-   pass->pipeline        = VK_NULL_HANDLE;
    pass->set_layout      = VK_NULL_HANDLE;
    pass->pipeline_layout = VK_NULL_HANDLE;
 }
@@ -4258,6 +4288,47 @@ static bool slang_pass_make_pipeline(struct slang_pass *pass,
    vkDestroyShaderModule(pass->device, shader_stages[0].module, NULL);
    vkDestroyShaderModule(pass->device, shader_stages[1].module, NULL);
    return true;
+}
+
+/* The pipeline of a pass of @from, a chain of the same preset on this
+ * thread, that has the same two stages and draws into the same format,
+ * a final pass into the same render pass:
+ * then it is this pass's too, held by both. Its set layout comes from
+ * the stages and the preset's names, so that is the same as well. False
+ * when there is none. */
+static bool slang_pass_share_pipeline(struct slang_pass *pass,
+      const struct vulkan_filter_chain *from)
+{
+   unsigned i;
+   if (     !from || !(pass->final_pass || pass->framebuffer)
+         || !pass->vertex_blob || !pass->fragment_blob)
+      return false;
+   for (i = 0; i < from->pass_count; i++)
+   {
+      struct slang_pass *have = from->passes[i];
+      if (     have->final_pass      != pass->final_pass
+            || have->pipeline        == VK_NULL_HANDLE
+            || have->vertex_blob     != pass->vertex_blob
+            || have->fragment_blob   != pass->fragment_blob
+            || (pass->final_pass
+               ? have->swapchain_render_pass != pass->swapchain_render_pass
+               : !have->framebuffer || have->framebuffer->format
+                  != pass->framebuffer->format))
+         continue;
+      if (!have->pipeline_refs)
+      {
+         if (!(have->pipeline_refs = (unsigned*)malloc(
+                     sizeof(*have->pipeline_refs))))
+            return false;
+         *have->pipeline_refs = 1;
+      }
+      ++*have->pipeline_refs;
+      slang_pass_free_targets(pass);
+      pass->pipeline_refs = have->pipeline_refs;
+      pass->pipeline      = have->pipeline;
+      return true;
+   }
+   return false;
 }
 
 /* The pass's own pipeline, against the swapchain's render pass for the
@@ -5988,7 +6059,8 @@ vulkan_filter_chain_t *vulkan_filter_chain_create_from_preset(
    if (!shader)
       return NULL;
 
-    if (!video_shader_load_preset_into_shader(path, shader))
+    if (!video_shader_load_preset_beside(path, shader, info->beside
+             ? info->beside->common.shader_preset : NULL))
         goto error;
 
    /* One include cache for every pass of this preset.  The passes share
@@ -6327,7 +6399,7 @@ vulkan_filter_chain_t *vulkan_filter_chain_create_from_preset(
    if (!slang_chain_init(chain))
       goto error;
    chain->common.include_cache = NULL;
-   chain->lut_info.luts_from   = NULL;
+   chain->beside               = NULL;
    glslang_include_cache_free(include_cache);
    include_cache = NULL;
 
@@ -6508,7 +6580,8 @@ bool vulkan_filter_chain_build_pipeline(
     * pass and count it out meanwhile, and a pruned copy builds
     * nothing.  @pass_index is one the deferred chain scheduled. */
    struct slang_pass *pass = chain->passes[pass_index];
-   return !pass || slang_pass_init_pipeline(pass);
+   return !pass || slang_pass_share_pipeline(pass, chain->beside)
+         || slang_pass_init_pipeline(pass);
 }
 
 bool vulkan_filter_chain_read_luts(vulkan_filter_chain_t *chain)

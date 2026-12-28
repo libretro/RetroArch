@@ -332,6 +332,17 @@ bool video_shader_load_current_parameter_values(config_file_t *conf, struct vide
 void video_shader_copy_for_menu(struct video_shader *dst,
       const struct video_shader *src);
 
+/* @src as a chain of its own would hold it: without the source text its
+ * driver may keep in it. */
+void video_shader_copy(struct video_shader *dst,
+      const struct video_shader *src);
+
+/* The preset at @path into @shader for one more chain of it: a copy of
+ * @beside's, with what its parameters are set to, when that is the same
+ * preset, and the files parsed when it is not or is NULL. */
+bool video_shader_load_preset_beside(const char *path,
+      struct video_shader *shader, const struct video_shader *beside);
+
 bool video_shader_load_preset_into_shader(const char *path, struct video_shader *shader);
 
 /* As video_shader_load_preset_into_shader, registering no file watch;
