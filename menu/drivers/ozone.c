@@ -395,7 +395,8 @@ enum
    OZONE_ENTRIES_ICONS_TEXTURE_STATE_STACK,
    OZONE_ENTRIES_ICONS_TEXTURE_REPLAY,
    OZONE_ENTRIES_ICONS_TEXTURE_FILE_BROWSER,
-   OZONE_ENTRIES_ICONS_TEXTURE_LAST
+   OZONE_ENTRIES_ICONS_TEXTURE_QR_FIRST,
+   OZONE_ENTRIES_ICONS_TEXTURE_LAST = OZONE_ENTRIES_ICONS_TEXTURE_QR_FIRST + MENU_QR_ICON_COUNT
 };
 
 enum ozone_pending_thumbnail_type
@@ -2480,6 +2481,10 @@ static uintptr_t ozone_entries_icon_get_texture(
       unsigned type,
       bool active)
 {
+#ifdef HAVE_RQR
+   if (type >= MENU_SETTING_QR_SHARE && type <= MENU_SETTING_QR_UNDO)
+      return icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_QR_FIRST + type - MENU_SETTING_QR_SHARE];
+#endif
    switch (enum_idx)
    {
       case MENU_ENUM_LABEL_CONTENT_SHOW_ADD_ENTRY:
@@ -13931,7 +13936,7 @@ static void ozone_context_reset(void *data, bool is_threaded)
       ozone_detach_icons(ozone);
       if (settings->bools.ozone_custom_icons)
          gfx_surface_submit_named_now_with_work(ozone->icons_textures,
-               OZONE_ENTRIES_ICONS_TEXTURE_LAST, gfx_display_texture_filter(),
+               OZONE_ENTRIES_ICONS_TEXTURE_QR_FIRST, gfx_display_texture_filter(),
                ozone_entries_icon_path, ozone, work.supports_rgba,
                ozone_reset_layout_and_textures, &work);
       else
@@ -13945,9 +13950,12 @@ static void ozone_context_reset(void *data, bool is_threaded)
 #endif
       }
       ozone_generate_icons(ozone->icons_textures,
-            OZONE_ENTRIES_ICONS_TEXTURE_LAST, false, work.supports_rgba, &work.scratch,
+            OZONE_ENTRIES_ICONS_TEXTURE_QR_FIRST, false, work.supports_rgba, &work.scratch,
             settings->bools.ozone_custom_icons ? NULL : ozone);
 
+#ifdef HAVE_RQR
+      menu_qr_icons_load(ozone->icons_textures + OZONE_ENTRIES_ICONS_TEXTURE_QR_FIRST);
+#endif
       /* Horizontal list */
       ozone_context_reset_horizontal_list(ozone, &work.scratch);
       ozone_bind_core_icons(ozone, MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0),

@@ -281,7 +281,8 @@ enum
    XMB_TEXTURE_MONO_WIFI_SCAN,
    XMB_TEXTURE_MONO_WIFI_DISCONNECT,
    XMB_TEXTURE_GLYPH_FIRST,
-   XMB_TEXTURE_LAST = XMB_TEXTURE_GLYPH_FIRST + MENU_GLYPH_COUNT
+   XMB_TEXTURE_QR_FIRST = XMB_TEXTURE_GLYPH_FIRST + MENU_GLYPH_COUNT,
+   XMB_TEXTURE_LAST = XMB_TEXTURE_QR_FIRST + MENU_QR_ICON_COUNT
 };
 
 enum
@@ -5868,6 +5869,10 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
    /* Missing optional artwork falls through to the normal label
     * and entry type rules, including when another theme is active. */
    unsigned extra = XMB_TEXTURE_LAST;
+#ifdef HAVE_RQR
+   if (type >= MENU_SETTING_QR_SHARE && type <= MENU_SETTING_QR_UNDO)
+      return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_QR_FIRST + type - MENU_SETTING_QR_SHARE]);
+#endif
    switch (enum_idx)
    {
       case MENU_ENUM_LABEL_AUDIO_OUTPUT_SETTINGS:
@@ -10512,6 +10517,9 @@ static void xmb_context_reset_internal(xmb_handle_t *xmb,
       if (!path_is_valid(iconpath))
          xmb->assets_missing = true;
    }
+#ifdef HAVE_RQR
+   menu_qr_icons_load(xmb->textures.list + XMB_TEXTURE_QR_FIRST);
+#endif
    xmb_bind_tab_textures(xmb, menu_xmb_theme);
 
    xmb->allow_horizontal_animation = true;

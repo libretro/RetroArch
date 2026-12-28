@@ -404,7 +404,8 @@ enum
    MUI_TEXTURE_ACHIEVEMENTS,
 #endif
    MUI_TEXTURE_FILE_BROWSER_SETTINGS,
-   MUI_TEXTURE_LAST
+   MUI_TEXTURE_QR_FIRST,
+   MUI_TEXTURE_LAST = MUI_TEXTURE_QR_FIRST + MENU_QR_ICON_COUNT
 };
 
 /* Defines the various types of menu tab that can
@@ -16344,7 +16345,7 @@ static void materialui_context_reset(void *data, bool is_threaded)
    {
       materialui_icon_prefix_t prefix;
       materialui_icon_prefix(&prefix, settings->paths.directory_assets);
-      gfx_surface_submit_named_with_work(mui->textures.list, MUI_TEXTURE_LAST,
+      gfx_surface_submit_named_with_work(mui->textures.list, MUI_TEXTURE_QR_FIRST,
             filter, materialui_texture_file_path, &prefix, rgba,
             materialui_reset_layout_and_masks, &work);
    }
@@ -16358,6 +16359,9 @@ static void materialui_context_reset(void *data, bool is_threaded)
       materialui_reset_layout_and_masks(&work);
    }
 
+#ifdef HAVE_RQR
+   menu_qr_icons_load(mui->textures.list + MUI_TEXTURE_QR_FIRST);
+#endif
    materialui_builtin_icons(mui, filter, rgba, is_threaded, work.icon_scratch);
 
    if (path_is_valid(path_menu_wallpaper))
@@ -18496,6 +18500,15 @@ static void materialui_list_insert(void *userdata,
             node->layout.icon_texture_index = MUI_TEXTURE_CORE_OPTIONS;
             node->layout.icon_type          = MUI_ICON_TYPE_INTERNAL;
             break;
+#ifdef HAVE_RQR
+         case MENU_SETTING_QR_SHARE:
+         case MENU_SETTING_QR_PASTE:
+         case MENU_SETTING_QR_SCAN:
+         case MENU_SETTING_QR_UNDO:
+            node->layout.icon_texture_index = MUI_TEXTURE_QR_FIRST + type - MENU_SETTING_QR_SHARE;
+            node->layout.icon_type          = MUI_ICON_TYPE_INTERNAL;
+            break;
+#endif
          case MENU_SETTING_ACTION_CORE_OPTION_OVERRIDE_LIST:
          case MENU_SETTING_ACTION_REMAP_FILE_MANAGER_LIST:
             node->layout.icon_texture_index = MUI_TEXTURE_SETTINGS;

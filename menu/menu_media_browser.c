@@ -702,6 +702,92 @@ bool menu_icon_submit(gfx_surface_t *surface, struct texture_image *image,
    return menu_icon_submit_limit(surface, image, menu_icon_limit(count));
 }
 
+#ifdef HAVE_RQR
+/* Three finder squares with the action in the fourth corner.
+ * All coordinates are on a 64-pixel mask. */
+static void menu_qr_icon_rect(uint32_t *p, unsigned x, unsigned y,
+      unsigned w, unsigned h, bool fill)
+{
+   for (; h; h--, y++)
+      memset(p + 64 * y + x, fill ? 0xff : 0, w * sizeof(*p));
+}
+
+static void menu_qr_icon_render(uint32_t *p, unsigned type)
+{
+   unsigned i;
+   memset(p, 0, 64 * 64 * sizeof(*p));
+   for (i = 0; i < 3; i++)
+   {
+      unsigned x = i == 1 ? 40 : 4;
+      unsigned y = i == 2 ? 40 : 4;
+      menu_qr_icon_rect(p, x, y, 20, 20, true);
+      menu_qr_icon_rect(p, x + 4, y + 4, 12, 12, false);
+      menu_qr_icon_rect(p, x + 8, y + 8, 4, 4, true);
+   }
+   menu_qr_icon_rect(p, 28, 4, 8, 4, true);
+   menu_qr_icon_rect(p, 32, 8, 4, 8, true);
+   menu_qr_icon_rect(p, 28, 20, 4, 12, true);
+   menu_qr_icon_rect(p, 4, 28, 8, 8, true);
+   menu_qr_icon_rect(p, 16, 28, 12, 4, true);
+   menu_qr_icon_rect(p, 20, 32, 4, 4, true);
+   menu_qr_icon_rect(p, 28, 40, 4, 8, true);
+   menu_qr_icon_rect(p, 28, 56, 4, 4, true);
+   menu_qr_icon_rect(p, 40, 28, 8, 4, true);
+   menu_qr_icon_rect(p, 56, 28, 4, 4, true);
+   switch (type)
+   {
+      case MENU_SETTING_QR_SHARE:
+         /* Outgoing arrow. */
+         menu_qr_icon_rect(p, 40, 36, 20, 5, true);
+         menu_qr_icon_rect(p, 55, 36, 5, 20, true);
+         for (i = 0; i < 20; i++)
+            menu_qr_icon_rect(p, 36 + i, 55 - i, 5, 5, true);
+         break;
+      case MENU_SETTING_QR_PASTE:
+         menu_qr_icon_rect(p, 37, 38, 22, 22, true);
+         menu_qr_icon_rect(p, 41, 42, 14, 14, false);
+         menu_qr_icon_rect(p, 43, 35, 10, 10, true);
+         menu_qr_icon_rect(p, 44, 49, 8, 4, true);
+         break;
+      case MENU_SETTING_QR_SCAN:
+         for (i = 0; i < 4; i++)
+         {
+            menu_qr_icon_rect(p, i & 1 ? 51 : 36, i & 2 ? 56 : 36, 9, 4, true);
+            menu_qr_icon_rect(p, i & 1 ? 56 : 36, i & 2 ? 53 : 36, 4, 7, true);
+         }
+         menu_qr_icon_rect(p, 36, 46, 24, 4, true);
+         break;
+      case MENU_SETTING_QR_UNDO:
+         for (i = 0; i < 10; i++)
+            menu_qr_icon_rect(p, 35 + i, 45 - i, 1, 2 * i + 1, true);
+         menu_qr_icon_rect(p, 44, 43, 13, 5, true);
+         menu_qr_icon_rect(p, 55, 46, 5, 12, true);
+         menu_qr_icon_rect(p, 48, 56, 10, 4, true);
+         break;
+   }
+}
+
+void menu_qr_icons_load(gfx_surface_t **icons)
+{
+   struct texture_image image = {0};
+   unsigned i;
+   image.pixels = (uint32_t*)malloc(64 * 64 * sizeof(*image.pixels));
+   if (!image.pixels)
+      return;
+   image.supports_rgba = gfx_surface_wants_rgba();
+   for (i = 0; i < MENU_QR_ICON_COUNT; i++)
+   {
+      gfx_surface_t *surface = gfx_surface_still(&icons[i], gfx_display_texture_filter());
+      if (!surface || surface->handle || surface->inflight)
+         continue;
+      image.width = image.height = 64;
+      menu_qr_icon_render(image.pixels, MENU_SETTING_QR_SHARE + i);
+      menu_icon_submit(surface, &image, 0);
+   }
+   free(image.pixels);
+}
+#endif
+
 menu_icon_batch_t *menu_icon_batch_begin(unsigned canvas_pixels, bool masks,
       bool sprite_masks)
 {

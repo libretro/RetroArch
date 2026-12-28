@@ -10,6 +10,13 @@ void menu_icon_layout(unsigned pixels);
 unsigned menu_icon_limit(size_t count);
 void menu_icon_reduce(struct texture_image *image, unsigned limit);
 struct gfx_surface;
+#ifdef HAVE_RQR
+#define MENU_QR_ICON_COUNT (MENU_SETTING_QR_UNDO - MENU_SETTING_QR_SHARE + 1)
+void menu_qr_icons_load(struct gfx_surface **icons);
+#else
+#define MENU_QR_ICON_COUNT 0
+#endif
+
 /* A NULL batch uses the single-image path. Each canvas is writable until
  * submit, and all handles are ready when the batch ends. */
 typedef struct menu_icon_batch menu_icon_batch_t;
