@@ -7211,6 +7211,16 @@ static size_t setting_get_string_representation_uint_rgui_aspect_ratio_lock(
 #endif
 
 #ifdef HAVE_PIX16
+static size_t setting_get_string_representation_uint_pix16_layout(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   unsigned layout = setting ? *setting->value.target.unsigned_integer : 0;
+   enum msg_hash_enums msg = layout == PIX16_LAYOUT_STANDARD
+         ? MSG_PIX16_SCREEN_43 : layout == PIX16_LAYOUT_WIDE
+         ? MSG_PIX16_SCREEN_WIDE : MENU_ENUM_LABEL_VALUE_AUTO;
+   return strlcpy(s, msg_hash_to_str(msg), len);
+}
+
 static size_t setting_get_string_representation_uint_pix16_button_style(
       rarch_setting_t *setting, char *s, size_t len)
 {

@@ -455,7 +455,7 @@ int main(int argc, char *argv[])
          "menu_driver = \"%s\"\nvideo_threaded = \"false\"\n"
          "menu_pix16_boot_screen = \"false\"\n"
          "menu_pix16_start_screen = \"false\"\n"
-         "menu_pix16_screen_asked = \"true\"\n"
+         "menu_pix16_layout = \"1\"\n"
          "menu_navigation_browser_filter_supported_extensions_enable = \"false\"\n"
          "playlist_directory = \"%s\"\n"
          "content_database_path = \"%s\"\n", menu_driver, dir, dir);

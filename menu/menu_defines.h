@@ -557,6 +557,13 @@ enum menu_button_style
    MENU_BUTTONS_LAST
 };
 
+enum pix16_layout
+{
+   PIX16_LAYOUT_AUTO = 0,
+   PIX16_LAYOUT_STANDARD,
+   PIX16_LAYOUT_WIDE
+};
+
 enum pix16_transition
 {
    PIX16_TRANSITION_SWIRL = 0,

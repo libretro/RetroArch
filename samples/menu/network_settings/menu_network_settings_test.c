@@ -1758,7 +1758,7 @@ int main(int argc, char *argv[])
             "smb_client_enable = \"true\"\n"
             "menu_pix16_boot_screen = \"false\"\n"
             "menu_pix16_start_screen = \"false\"\n"
-            "menu_pix16_screen_asked = \"true\"\n", menu_driver);
+            "menu_pix16_layout = \"1\"\n", menu_driver);
 #if defined(HAVE_CLOUDSYNC) && defined(HAVE_NFSCLIENT)
       fprintf(cfg, "cloud_sync_nfs_subdir = \"retroarch\"\n");
 #endif

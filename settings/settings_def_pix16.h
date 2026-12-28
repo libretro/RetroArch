@@ -7,11 +7,11 @@
 /* The configuration row lives under defined(HAVE_MENU) && defined(HAVE_PIX16); other passes are
  * unaffected. */
 #if !defined(SETTINGS_DEF_CONFIG_PASS) || (defined(HAVE_MENU) && defined(HAVE_PIX16))
-S_BOOL(menu_pix16_widescreen, MENU_PIX16_WIDESCREEN,
-      "menu_pix16_widescreen",
-      DEFAULT_PIX16_WIDESCREEN, SD_FLAG_NONE, 0, 0,
-      "Widescreen Layout",
-      "Draw the menu at 480x270 for 16:9 displays instead of 320x240. The pause menu of a game shown at 4:3 keeps the 4:3 layout.")
+S_UINT_EX(menu_pix16_layout, MENU_PIX16_LAYOUT,
+      "menu_pix16_layout",
+      DEFAULT_PIX16_LAYOUT, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, PIX16_LAYOUT_WIDE, 1, 0, setting_action_ok_uint, setting_get_string_representation_uint_pix16_layout, NULL, NULL, NULL, NULL, ST_UI_TYPE_UINT_COMBOBOX,
+      "Menu Layout",
+      "Auto selects 4:3 or widescreen (16:9) to fit the display. Games with a narrow viewport keep a 4:3 pause menu.")
 #endif
 /* The configuration row lives under defined(HAVE_MENU) && defined(HAVE_PIX16); other passes are
  * unaffected. */
@@ -30,15 +30,6 @@ S_BOOL(menu_pix16_start_screen, MENU_PIX16_START_SCREEN,
       DEFAULT_PIX16_START_SCREEN, SD_FLAG_NONE, 0, 0,
       "Start Screen",
       "Show the logo and a PRESS ANY BUTTON prompt after the boot screen.")
-#endif
-/* The configuration row lives under defined(HAVE_MENU) && defined(HAVE_PIX16); other passes are
- * unaffected. */
-#if !defined(SETTINGS_DEF_CONFIG_PASS) || (defined(HAVE_MENU) && defined(HAVE_PIX16))
-S_BOOL(menu_pix16_screen_asked, MENU_PIX16_SCREEN_ASKED,
-      "menu_pix16_screen_asked",
-      DEFAULT_PIX16_SCREEN_ASKED, SD_FLAG_NONE, 0, 0,
-      "Screen Prompt Answered",
-      "Internal: the first-run screen question has been answered.")
 #endif
 /* The configuration row lives under defined(HAVE_MENU) && defined(HAVE_PIX16); other passes are
  * unaffected. */

@@ -3197,7 +3197,7 @@ int main(int argc, char *argv[])
    fprintf(cfg, "menu_driver = \"%s\"\n", driver ? driver : "rgui");
    if (driver)
       fprintf(cfg, "menu_pix16_boot_screen = false\n"
-            "menu_pix16_start_screen = false\nmenu_pix16_screen_asked = true\n");
+            "menu_pix16_start_screen = false\nmenu_pix16_layout = 1\n");
    fprintf(cfg, "video_threaded = \"false\"\n");
    fprintf(cfg, "menu_mouse_enable = \"true\"\n");
    fprintf(cfg, "menu_pointer_enable = \"false\"\n");

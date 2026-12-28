@@ -9615,6 +9615,20 @@ static bool config_load_conf(config_file_t *conf, const char *path,
 
    config_sanitize_turbo_binds(settings);
 
+#if defined(HAVE_MENU) && defined(HAVE_PIX16)
+   /* Older configs also saved false before the prompt was answered. */
+   if (!config_get_entry(conf, MENU_ENUM_LABEL_MENU_PIX16_LAYOUT_STR))
+   {
+      bool wide = false;
+      bool answered = false;
+      config_get_bool(conf, "menu_pix16_widescreen", &wide);
+      config_get_bool(conf, "menu_pix16_screen_asked", &answered);
+      if (wide || answered)
+         configuration_set_uint(settings, settings->uints.menu_pix16_layout,
+               wide ? PIX16_LAYOUT_WIDE : PIX16_LAYOUT_STANDARD);
+   }
+#endif
+
    /* Menu Frame Rate took over from Throttle Menu Framerate, which
     * only acted with Sync to Exact Content Framerate on, where its
     * default held the menu to the content's rate. A configuration

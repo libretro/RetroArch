@@ -226,10 +226,17 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
    pix->msg[0] = '\0';
    pix->flags |= PIX16_FLAG_FORCE_REDRAW;
    pix->boot_active = false;
-   config_get_ptr()->bools.menu_pix16_screen_asked = true;
-   pix->screen_asked = true;
-   pix->screen_prompt = false;
    pix->flags &= ~PIX16_FLAG_BOOT_PENDING;
+#ifndef RARCH_MOBILE
+   pix16_apply_size(pix, VIDEO_SCALE_PACK(960, 544));
+   CHECK("Auto selects wide on Vita", PIX16_FB_WIDTH == 480);
+   pix16_apply_size(pix, 0);
+   CHECK("Transient zero size keeps the layout", PIX16_FB_WIDTH == 480);
+   pix16_apply_size(pix, VIDEO_SCALE_PACK(640, 480));
+   CHECK("Auto returns to 4:3 on resize", PIX16_FB_WIDTH == 320);
+   CHECK("Wide override", pix16_layout_wide(PIX16_LAYOUT_WIDE, VIDEO_SCALE_PACK(640, 480)));
+   CHECK("4:3 override", !pix16_layout_wide(PIX16_LAYOUT_STANDARD, VIDEO_SCALE_PACK(960, 544)));
+#endif
    for (i = 0; i < 300; i++) render(menu_st);
    pix16_test_keyboard_guide(pix, menu_st);
    menu_dialog_confirm_set(menu_st, MSG_PRESS_AGAIN_TO_QUIT, CMD_EVENT_QUIT);

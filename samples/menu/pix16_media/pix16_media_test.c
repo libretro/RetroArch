@@ -84,9 +84,6 @@ static void pix16_archive_draw(struct menu_state *menu_st)
    {
       unsigned row, i;
       checked = true;
-      config_get_ptr()->bools.menu_pix16_screen_asked = true;
-      pix->screen_asked = true;
-      pix->screen_prompt = false;
       pix->boot_active = false;
       pix->flags &= ~PIX16_FLAG_BOOT_PENDING;
       for (row = 0; row <= 2; row++)
@@ -261,9 +258,6 @@ int main(int argc, char **argv)
       {
          /* Keep the synthetic browser stack across its first render,
           * as in pix16_archive_draw(). */
-         config_get_ptr()->bools.menu_pix16_screen_asked = true;
-         pix->screen_asked = true;
-         pix->screen_prompt = false;
          pix->boot_active = false;
          pix->flags &= ~PIX16_FLAG_BOOT_PENDING;
          render(menu_st);

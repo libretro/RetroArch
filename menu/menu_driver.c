@@ -5368,7 +5368,7 @@ unsigned menu_settings_group(const menu_rows_t *list, size_t i)
       case MENU_ENUM_LABEL_MENU_FRAMEBUFFER_OPACITY:
       case MENU_ENUM_LABEL_MENU_HDR_BRIGHTNESS_NITS:
 #ifndef RARCH_MOBILE
-      case MENU_ENUM_LABEL_MENU_PIX16_WIDESCREEN:
+      case MENU_ENUM_LABEL_MENU_PIX16_LAYOUT:
 #endif
          return 143;
       case MENU_ENUM_LABEL_XMB_RIBBON_ENABLE:

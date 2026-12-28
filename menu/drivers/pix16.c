@@ -364,7 +364,7 @@ enum pix16_hit_kind
    PIX16_HIT_NONE, PIX16_HIT_ENTRY, PIX16_HIT_GEAR, PIX16_HIT_POWER, PIX16_HIT_ADD,
    PIX16_HIT_ORDER, PIX16_HIT_PAGE, PIX16_HIT_TAB, PIX16_HIT_BACK, PIX16_HIT_ARCADE,
    PIX16_HIT_MANAGE, PIX16_HIT_ORDER_ROW, PIX16_HIT_WIZARD,
-   PIX16_HIT_GAME, PIX16_HIT_QUIT, PIX16_HIT_PAUSE, PIX16_HIT_SCREEN,
+   PIX16_HIT_GAME, PIX16_HIT_QUIT, PIX16_HIT_PAUSE,
    PIX16_HIT_ACTION, PIX16_HIT_OSK, PIX16_HIT_SCROLL
 };
 typedef struct pix16_hit
@@ -700,10 +700,7 @@ typedef struct
    bool popc_active;
    bool boot_enabled;         /* the Boot Screen setting */
    bool start_enabled;        /* the Start Screen setting */
-   bool screen_asked;         /* the 4:3 / widescreen question was answered */
-   bool screen_prompt;        /* the question is on screen now */
-   unsigned screen_sel;       /* 0 = 4:3, 1 = widescreen */
-   bool wide_cfg;             /* the Widescreen Layout setting */
+   bool wide_cfg;             /* resolved layout before game viewport fitting */
    bool reduced_motion;       /* the Reduced Motion setting */
    bool boot_active;
    bool boot_counted;
@@ -2623,14 +2620,8 @@ static void pix16_load_settings(pix16_t *pix)
    /* Do not move the targets under the finger on the first tap. */
    bool touch = (menu->input_state.pointer.flags & MENU_INP_PTR_FLG_PRESSED)
          ? pix->touch_guide : menu_button_touch_only(menu);
-   pix->wide_cfg = settings && settings->bools.menu_pix16_widescreen;
    pix->reduced_motion = settings && settings->bools.menu_pix16_reduced_motion;
    pix->start_enabled = settings && settings->bools.menu_pix16_start_screen;
-#ifdef RARCH_MOBILE
-   pix->screen_asked = true; /* the display chooses the layout */
-#else
-   pix->screen_asked  = settings && settings->bools.menu_pix16_screen_asked;
-#endif
    {
       unsigned pal = settings ? settings->uints.menu_pix16_palette
             : PIX16_PALETTE_SIXTEEN;
@@ -9267,13 +9258,28 @@ static void pix16_pause_title(char *out, size_t len)
       strlcpy(out, pix16_msg(MSG_PIX16_PAUSED), len);
 }
 
-/* In a game, CRT SwitchRes leaves the screen in the game's mode (e.g.
- * 2560x224 or 256x224). A 320x240 menu scaled into it drops lines or
- * columns and the text looks squished, so only the part of the
- * framebuffer the mode can show 1:1 is sent: 224 lines lose the empty
- * border rows; narrow modes keep the centre (for the pause window). */
-/* Desktop: 480x270 when set up for 16:9 and the picture really is wide; 320x240
- * otherwise (a 4:3 game's pause menu on a widescreen TV, or 4:3 set) */
+#ifndef RARCH_MOBILE
+#define PIX16_WIDE_ASPECT 1.55f
+
+static bool pix16_layout_wide(unsigned layout, unsigned dims)
+{
+   video_driver_state_t *video = video_state_get_ptr();
+   unsigned w = VIDEO_SCALE_W(dims);
+   unsigned h = VIDEO_SCALE_H(dims);
+   float aspect;
+
+   if (layout == PIX16_LAYOUT_STANDARD || layout == PIX16_LAYOUT_WIDE)
+      return layout == PIX16_LAYOUT_WIDE;
+   aspect = (float)w / h;
+   /* Only the video thread may call into a threaded context. */
+   if (!video_driver_thread_wrapper_active()
+         && video->current_video_context.translate_aspect)
+      aspect = video->current_video_context.translate_aspect(
+            video->context_data, w, h);
+   return aspect >= PIX16_WIDE_ASPECT;
+}
+#endif
+
 static void pix16_apply_size(pix16_t *pix, unsigned dims)
 {
    int w, h;
@@ -9296,8 +9302,15 @@ static void pix16_apply_size(pix16_t *pix, unsigned dims)
    }
 #else
    struct video_viewport vp;
-   bool wide = pix->wide_cfg;
-   (void)dims;
+   settings_t *settings = config_get_ptr();
+   bool wide;
+
+   /* Keep the last layout while the output surface is unavailable. */
+   if (!VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims))
+      return;
+   wide = pix16_layout_wide(settings ? settings->uints.menu_pix16_layout
+         : PIX16_LAYOUT_AUTO, dims);
+   pix->wide_cfg = wide;
 
    /* no game: the menu fills the screen (see pix16_set_texture), so
     * only a game's own picture can make it 4:3 */
@@ -9307,7 +9320,7 @@ static void pix16_apply_size(pix16_t *pix, unsigned dims)
       if (video_driver_get_viewport_info(&vp)
             && VIDEO_SCALE_W(vp.dims) && VIDEO_SCALE_H(vp.dims)
             && (float)VIDEO_SCALE_W(vp.dims)
-               / (float)VIDEO_SCALE_H(vp.dims) < 1.55f)
+               / (float)VIDEO_SCALE_H(vp.dims) < PIX16_WIDE_ASPECT)
          wide = false;
    }
    w = wide ? 480 : 320;
@@ -9341,6 +9354,11 @@ static void pix16_apply_size(pix16_t *pix, unsigned dims)
    memset(pix->fb, 0, sizeof(uint16_t) * PIX16_FB_PIXELS);
 }
 
+/* In a game, CRT SwitchRes leaves the screen in the game's mode (e.g.
+ * 2560x224 or 256x224). A 320x240 menu scaled into it drops lines or
+ * columns and the text looks squished, so only the part of the
+ * framebuffer the mode can show 1:1 is sent: 224 lines lose the empty
+ * border rows; narrow modes keep the centre (for the pause window). */
 static void pix16_update_view(pix16_t *pix, bool pause)
 {
    int vw = PIX16_FB_WIDTH, vh = PIX16_FB_HEIGHT;
@@ -10531,105 +10549,6 @@ static void pix16_draw_logo_screen(pix16_t *pix, int ms)
    if (ms < 90)
       pix16_fill(pix, 0, 0, PIX16_FB_WIDTH, PIX16_FB_HEIGHT,
             pix->conv(ms < 45 ? 0xFFF0F4FF : 0xFF8890C0));
-
-   if (!pix->screen_asked && ms >= PIX16_LOGO_DROP_MS)
-      pix->screen_prompt = true;
-}
-
-/* First run: ask what the screen is, so the layout fits it */
-static void pix16_draw_screen_prompt(pix16_t *pix, bool jrpg)
-{
-   static const enum msg_hash_enums rows[4] = {
-      MSG_PIX16_SCREEN_43,   MSG_PIX16_SCREEN_43_FULL,
-      MSG_PIX16_SCREEN_WIDE, MSG_PIX16_SCREEN_WIDE_FULL
-   };
-   int w    = 200;
-   int row_h = 16;
-   int h    = 30 + 4 * row_h + 6;
-   int x, y, k;
-   size_t cols;
-
-   /* wide enough for the translated title and rows, glove room
-    * either side of a row */
-   if (w < pix16_text_w(pix16_msg(MSG_PIX16_SCREEN)) + 24)
-      w = pix16_text_w(pix16_msg(MSG_PIX16_SCREEN)) + 24;
-   for (k = 0; k < 4; k++)
-      if (w < pix16_text_w(pix16_msg(rows[k])) + 48)
-         w = pix16_text_w(pix16_msg(rows[k])) + 48;
-   if (w > PIX16_FB_WIDTH - 2 * PIX16_SAFE)
-      w = PIX16_FB_WIDTH - 2 * PIX16_SAFE;
-   cols = (size_t)((w - 48) / PIX16_GLYPH_W);
-   x    = (PIX16_FB_WIDTH  - w) / 2;
-   y    = (PIX16_FB_HEIGHT - h) / 2;
-
-   pix16_clear_hits(pix);
-   if (jrpg)
-   {
-      if (!pix16_popup_window(pix, x, y, w, h))
-         return;
-   }
-   else
-   {
-      pix16_panel(pix, x, y, w, h, pix->colors[PIX16_C_PANEL]);
-      pix16_fill(pix, x, y, w, 2, pix->tab_color[PIX16_TAB_SETUP]);
-   }
-   pix->text_shadow = jrpg;
-   pix16_text_fit(pix, x + 12, y + 10, pix16_msg(MSG_PIX16_SCREEN),
-         jrpg ? pix->colors[PIX16_C_J_GOLD] : pix->colors[PIX16_C_YELLOW],
-         (size_t)((w - 24) / PIX16_GLYPH_W));
-
-   for (k = 0; k < 4; k++)
-   {
-      int ty   = y + 30 + k * row_h + 4;
-      bool sel = ((unsigned)k == pix->screen_sel);
-      uint16_t c = jrpg ? pix->colors[PIX16_C_J_TEXT]
-                   : (sel ? pix->colors[PIX16_C_TEXT]
-                          : pix->colors[PIX16_C_TEXT_DIM]);
-      const char *label = pix16_msg(rows[k]);
-      int lx = x + (w - pix16_text_w_max(label, cols)) / 2;
-
-      pix16_hit_add(pix, x + 6, ty - 4, w - 12, row_h, PIX16_HIT_SCREEN, k);
-      pix16_text_fit(pix, lx, ty, label, c, cols);
-      if (sel)
-      {
-         if (jrpg)
-         {
-            pix->text_shadow = false;
-            pix16_glove_at(pix, lx - 18, ty - 1, pix16_glove_context(pix, 12));
-            pix->text_shadow = true;
-         }
-         else
-            pix16_cursor(pix, lx - 14, ty, pix->colors[PIX16_C_TEXT]);
-      }
-   }
-   pix->text_shadow = false;
-}
-
-/* Answer the question: the answer is the layout and the window state,
- * and it is asked once */
-static void pix16_screen_choice(pix16_t *pix)
-{
-   settings_t *settings = config_get_ptr();
-   bool wide            = pix->screen_sel >= 2;
-   bool full            = (pix->screen_sel & 1) != 0;
-
-   if (settings)
-   {
-      settings->bools.menu_pix16_widescreen    = wide;
-      settings->bools.menu_pix16_screen_asked  = true;
-   }
-   pix->wide_cfg      = wide;
-   pix->screen_asked  = true;
-   pix->screen_prompt = false;
-   pix->scr_key_valid = false;
-   pix16_sfx(PIX16_SFX_OK);
-   pix->flags |= PIX16_FLAG_FORCE_REDRAW;
-
-   if (settings && full != settings->bools.video_fullscreen)
-   {
-      settings->bools.video_fullscreen = full;
-      command_event(CMD_EVENT_FULLSCREEN_APPLY, NULL);
-   }
 }
 
 /* Draws the boot screen; false once it is over */
@@ -10679,13 +10598,6 @@ static bool pix16_draw_boot(pix16_t *pix)
 {
    retro_time_t now = menu_driver_get_current_time();
 
-   /* the sequence starts once the first-run question is answered */
-   if (pix->screen_prompt)
-   {
-      pix->boot_t0 = now;
-      pix16_j_background(pix, 0, 0, PIX16_FB_WIDTH, PIX16_FB_HEIGHT);
-      return true;
-   }
    if (!pix->boot_t0)
       pix->boot_t0 = now;
    if (pix->boot_phase == 0)
@@ -12911,7 +12823,6 @@ static bool pix16_media_open(pix16_t *pix)
    pix->media_active = true;
    pix->media_reopen = false;
    pix->boot_active = false;
-   pix->screen_prompt = false;
    pix->flags &= ~PIX16_FLAG_BOOT_PENDING;
    pix->flags |= PIX16_FLAG_FORCE_REDRAW;
    return true;
@@ -13364,9 +13275,9 @@ static void pix16_render_frame(void *data, unsigned dims, bool is_idle)
 
    if (!pix || !pix->fb)
       return;
-#ifdef RARCH_MOBILE
    /* Reflow before idle-frame rejection and pointer processing. */
    pix16_apply_size(pix, dims);
+#ifdef RARCH_MOBILE
    pix16_update_view(pix, false);
 #endif
    if (!retro_atomic_load_relaxed_int(&pix->media_resources_tried)
@@ -13393,22 +13304,12 @@ static void pix16_render_frame(void *data, unsigned dims, bool is_idle)
    {
       pix16_preview_reset(pix);
       if (pix->media_wait_image) return;
-#ifndef RARCH_MOBILE
-      pix16_apply_size(pix, dims);
-#endif
       pix->view_x = pix->view_y = 0;
       pix->view_w = PIX16_FB_WIDTH; pix->view_h = PIX16_FB_HEIGHT;
       return;
    }
    pix16_load_settings(pix);
    pix16_pointer_update(pix);
-
-   /* first run: the question comes up over the first thing drawn,
-    * after any question RetroArch is asking, which takes the input */
-   if (!pix->screen_asked && !pix->media.settings_open)
-      pix->screen_prompt = !(menu_st->dialog_st.button_count
-            || (menu_st->dialog_st.confirm_msg
-               && menu_st->dialog_st.confirm_cmd));
 
    /* First time the menu comes up with nothing running: open the
     * systems (playlists) list instead of the main menu */
@@ -13446,17 +13347,12 @@ static void pix16_render_frame(void *data, unsigned dims, bool is_idle)
       }
       else
       {
-#ifndef RARCH_MOBILE
-         pix16_apply_size(pix, dims);
-#endif
          pix16_update_view(pix, false);
          pix16_clip_reset(pix);
          pix16_clear_hits(pix);
          pix->frame_published = false;
          pix->launch_fx_in_upload = false;
          pix16_draw_boot(pix);
-         if (pix->screen_prompt)
-            pix16_draw_screen_prompt(pix, pix->theme == PIX16_THEME_JRPG);
          pix16_mouse_draw(pix);
          pix->flags    |= PIX16_FLAG_FORCE_REDRAW;
          p_disp->flags |= GFX_DISP_FLAG_FB_DIRTY;
@@ -13509,9 +13405,6 @@ static void pix16_render_frame(void *data, unsigned dims, bool is_idle)
          pix->handover = false;
       else
       {
-#ifndef RARCH_MOBILE
-         pix16_apply_size(pix, dims);
-#endif
          pix16_update_view(pix, false);
          pix16_clip_reset(pix);
          pix->launch_fx_in_upload = false;
@@ -13656,9 +13549,6 @@ static void pix16_render_frame(void *data, unsigned dims, bool is_idle)
       pix->shown_title = pix->title;
 
    pix->text_shadow = false;
-#ifndef RARCH_MOBILE
-   pix16_apply_size(pix, dims);
-#endif
    pix16_clip_reset(pix);
 
    /* window transitions: a new screen closes the old windows and opens
@@ -13913,9 +13803,6 @@ static void pix16_render_frame(void *data, unsigned dims, bool is_idle)
       pix16_draw_messagebox(pix, pix->msg);
       pix->msg[0] = '\0';
    }
-   /* the first-run question sits over whatever the frame shows */
-   if (pix->screen_prompt)
-      pix16_draw_screen_prompt(pix, pix->theme == PIX16_THEME_JRPG);
    pix->text_shadow = false;
 
    /* the launch effect post-processes the frame that was just drawn */
@@ -14900,31 +14787,6 @@ static int pix16_menu_entry_action(void *userdata, struct menu_row_view *entry,
    if (pix && pix->swirl_active)
       return generic_menu_entry_action(userdata, entry, i, MENU_ACTION_NOOP);
 
-   /* the first-run question takes every button while it is up */
-   if (pix && pix->screen_prompt)
-   {
-      switch (action)
-      {
-         case MENU_ACTION_LEFT:
-         case MENU_ACTION_UP:
-            pix->screen_sel = (pix->screen_sel + 3) % 4;
-            pix16_sfx(PIX16_SFX_UP);
-            break;
-         case MENU_ACTION_RIGHT:
-         case MENU_ACTION_DOWN:
-            pix->screen_sel = (pix->screen_sel + 1) % 4;
-            pix16_sfx(PIX16_SFX_DOWN);
-            break;
-         case MENU_ACTION_OK:
-            pix16_screen_choice(pix);
-            break;
-         default:
-            break;
-      }
-      pix->flags |= PIX16_FLAG_FORCE_REDRAW;
-      return generic_menu_entry_action(userdata, entry, i, MENU_ACTION_NOOP);
-   }
-
    /* boot screen: any button moves it along */
    if (pix && pix->boot_active)
    {
@@ -15670,7 +15532,6 @@ static void pix16_pointer_focus(pix16_t *pix, const pix16_hit_t *hit)
       case PIX16_HIT_GAME: pix->game_menu_sel = (unsigned)value; break;
       case PIX16_HIT_QUIT: pix->quit_sel = (unsigned)value; break;
       case PIX16_HIT_PAUSE: pix->qm_sel = (unsigned)value; break;
-      case PIX16_HIT_SCREEN: pix->screen_sel = (unsigned)value; break;
       case PIX16_HIT_OSK: menu_st->osk_ptr = (int)value; break;
       default: break;
    }
@@ -15988,7 +15849,7 @@ static int pix16_pointer_up(void *data, unsigned x, unsigned y, unsigned ptr,
       pix->scroll_drag = pix->scroll_swallow = false;
       return 0;
    }
-   if (pix->boot_active && !pix->screen_prompt)
+   if (pix->boot_active)
    {
       if (gesture == MENU_INPUT_GESTURE_TAP || gesture == MENU_INPUT_GESTURE_SHORT_PRESS)
          pix16_boot_press(pix);
@@ -16009,7 +15870,7 @@ static int pix16_pointer_up(void *data, unsigned x, unsigned y, unsigned ptr,
    if (pressed && (hit ? hit->kind != pix->press_kind || hit->value != pix->press_value
                        : pix->press_kind != PIX16_HIT_NONE))
       return 0;
-   if (!pix->empty_show || pix->screen_prompt || hit)
+   if (!pix->empty_show || hit)
    {
       enum menu_action command = MENU_ACTION_OK;
       bool mouse = pix->pointer_type == MENU_POINTER_MOUSE;

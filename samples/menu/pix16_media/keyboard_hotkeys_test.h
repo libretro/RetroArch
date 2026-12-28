@@ -184,31 +184,33 @@ static void pix16_escape_test(void)
    {
       /* A held key is a press on its first frame only: the runloop's
        * newly-down bits. Let go and pressed again, it is another.
-       * Counted on pix16's first-run question, which takes every
-       * press: Down steps its choice. */
+       * Count presses in the system management window. */
       pix16_t *pix        = (pix16_t*)menu_state_get_ptr()->userdata;
-      bool prompt_had     = pix->screen_prompt;
+      bool manage_had     = pix->mg_open;
       bool boot_had       = pix->boot_active;
       bool swirl_had      = pix->swirl_active;
-      unsigned sel_had    = pix->screen_sel;
-      pix->screen_prompt  = true;
+      unsigned sel_had    = pix->mg_sel;
+      bool order_had      = pix->order_open;
+      pix->order_open     = true;
+      pix->mg_open        = true;
       pix->boot_active    = false;
       pix->swirl_active   = false;
-      pix->screen_sel     = 0;
+      pix->mg_sel         = 0;
       test_menu_key       = RETROK_DOWN;
       for (i = 0; i < 4; i++) runloop_iterate();
       test_menu_key       = 0;
       for (i = 0; i < 3; i++) runloop_iterate();
-      CHECK("held Down is one press", pix->screen_sel == 1);
+      CHECK("held Down is one press", pix->mg_sel == 1);
       test_menu_key       = RETROK_DOWN;
       runloop_iterate();
       test_menu_key       = 0;
       for (i = 0; i < 3; i++) runloop_iterate();
-      CHECK("pressed again, Down is another", pix->screen_sel == 2);
-      pix->screen_prompt  = prompt_had;
+      CHECK("pressed again, Down is another", pix->mg_sel == 2);
+      pix->order_open     = order_had;
+      pix->mg_open        = manage_had;
       pix->boot_active    = boot_had;
       pix->swirl_active   = swirl_had;
-      pix->screen_sel     = sel_had;
+      pix->mg_sel         = sel_had;
    }
    test_escape_down = true;
    input_driver_poll();
