@@ -13493,8 +13493,7 @@ static void imglane_unload(void *data, bool threaded, uintptr_t id)
    imglane_call(threaded);
    if (sthread_get_current_thread_id() == imglane_main)
       retro_atomic_fetch_add_int(&imglane_unload_main, 1);
-   retro_seqlatch_read(&video_st->views_redraw_box.seq,
-         video_st->views_redraw_box.words, &boxed, sizeof(boxed));
+   video_views_redraw_read(&video_st->views_redraw_box, &boxed);
    if (boxed.core.image_tex[2] == id)
       retro_atomic_fetch_add_int(&imglane_boxed, 1);
    retro_atomic_store_release_int(&imglane_live[id - IMGLANE_TAG], 0);

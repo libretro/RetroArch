@@ -8483,9 +8483,18 @@ static VIDEO_NOINLINE video_windows_frame_t *video_driver_windows_frame(
        * are back */
       if (!redraw && video_st->windows_host.names)
       {
+         const size_t tail = offsetof(video_windows_route_t, menu);
+         int ordinal_gen   = video_st->windows_route.ordinal_gen;
+#ifdef HAVE_THREADS
+         const video_window_displays_t *displays = &video_st->window_displays;
+         if (displays->held)
+            ordinal_gen = displays->ordinal_gen[displays->held - 1];
+#endif
          memset(video_st->windows_ui, 0, sizeof(video_st->windows_ui));
-         memset(&video_st->windows_route, 0,
-               sizeof(video_st->windows_route));
+         memset(&video_st->windows_route, 0, VIDEO_WINDOWS_ROUTE_FRAME_BYTES);
+         memset((unsigned char*)&video_st->windows_route + tail, 0,
+               sizeof(video_st->windows_route) - tail);
+         video_st->windows_route.ordinal_gen = ordinal_gen;
          video_driver_windows_route_publish(video_st);
          video_st->windows_ui_asked = 0;
          video_windows_host_reset(&video_st->windows_host);
@@ -8857,9 +8866,8 @@ static VIDEO_NOINLINE void video_driver_views_core_publish(
       changed = true;
    }
 #ifdef HAVE_VIDEO_WINDOWS
-   if (settings)
    {
-      bool active = windows && video_st->thread_wrapper_active;
+      bool active = settings && windows && video_st->thread_wrapper_active;
       if (active != pub->windows_active)
       {
          pub->windows_active = active;
@@ -8916,8 +8924,7 @@ static VIDEO_NOINLINE void video_driver_views_core_publish(
    if (!changed)
       return;
    pub->serial++;
-   retro_seqlatch_publish(&video_st->views_redraw_box.seq,
-         video_st->views_redraw_box.words, pub, sizeof(*pub));
+   video_views_redraw_publish(&video_st->views_redraw_box, pub);
    retro_atomic_store_release_int(&video_st->views_redraw_pending, 1);
 }
 
@@ -8931,9 +8938,8 @@ static VIDEO_NOINLINE const video_views_redraw_t *video_driver_views_redraw(
    if (!retro_atomic_load_acquire_int(&video_st->views_redraw_pending))
       return &video_st->views_redraw;
    retro_atomic_exchange_int(&video_st->views_redraw_pending, 0);
-   retro_seqlatch_read(&video_st->views_redraw_box.seq,
-         video_st->views_redraw_box.words, &video_st->views_redraw,
-         sizeof(video_st->views_redraw));
+   video_views_redraw_read(&video_st->views_redraw_box,
+         &video_st->views_redraw);
    return &video_st->views_redraw;
 }
 

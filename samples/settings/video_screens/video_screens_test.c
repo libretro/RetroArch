@@ -20475,6 +20475,370 @@ static void test_window_close_mapping_redraw(void)
 #endif
 }
 
+#ifdef HAVE_THREADS
+static bool route_bytes_filled(const unsigned char *buf, size_t len,
+      unsigned char fill)
+{
+   size_t i;
+   for (i = 0; i < len; i++)
+      if (buf[i] != fill)
+         return false;
+   return true;
+}
+
+static void route_box_tail_fill(video_views_redraw_box_t *box, int word)
+{
+   const size_t route_off = offsetof(video_views_redraw_t, window_route);
+   const size_t route_end = route_off + VIDEO_WINDOWS_ROUTE_FRAME_BYTES;
+   size_t i;
+   for (i = 0; i < VIDEO_VIEWS_REDRAW_WORDS; i++)
+      if (     i * sizeof(int) >= route_off
+            && (i + 1) * sizeof(int) <= route_end)
+      {
+         retro_atomic_store_relaxed_int(&box->words[i], word);
+         retro_atomic_store_relaxed_int(
+               &box->words[VIDEO_VIEWS_REDRAW_WORDS + i], word);
+      }
+}
+
+static bool route_box_tail_is(const video_views_redraw_box_t *box, int word)
+{
+   const size_t route_off = offsetof(video_views_redraw_t, window_route);
+   const size_t route_end = route_off + VIDEO_WINDOWS_ROUTE_FRAME_BYTES;
+   size_t i;
+   bool found = false;
+   for (i = 0; i < VIDEO_VIEWS_REDRAW_WORDS; i++)
+      if (     i * sizeof(int) >= route_off
+            && (i + 1) * sizeof(int) <= route_end)
+      {
+         found = true;
+         if (     retro_atomic_load_relaxed_int(&box->words[i]) != word
+               || retro_atomic_load_relaxed_int(
+                     &box->words[VIDEO_VIEWS_REDRAW_WORDS + i]) != word)
+            return false;
+      }
+   return found;
+}
+
+static struct
+{
+   video_frame_info_t built;
+   bool build_info;
+   bool built_ok;
+} inactive_route_drv;
+
+static bool inactive_route_frame(void *data, const void *frame,
+      unsigned dims, uint64_t count, unsigned pitch, const char *msg,
+      video_frame_info_t *info)
+{
+   if (inactive_route_drv.build_info)
+   {
+      video_driver_build_info(&inactive_route_drv.built);
+      inactive_route_drv.built_ok = true;
+   }
+   layout_retained_dims = info->dims;
+   return mapping_close_frame(data, frame, dims, count, pitch, msg, info);
+}
+#endif
+
+static void test_layout_worker_inactive_route(void)
+{
+#ifdef HAVE_THREADS
+   static video_driver_t driver;
+   static uint32_t pixels[8 * 2];
+   static const char *const dp[] = {
+      "Built-in Screen", "DP Screen", "DP Screen" };
+   static const char *const hdmi[] = {
+      "Built-in Screen", "HDMI Screen", "HDMI Screen" };
+   uint8_t buffer[3];
+   unsigned char expected_route[VIDEO_WINDOWS_ROUTE_FRAME_BYTES];
+   video_windows_route_t saved_windows_route;
+   const video_driver_t *threaded = NULL;
+   void *data = NULL;
+   video_info_t info;
+   thread_video_t *thr;
+   const video_views_redraw_t *retained;
+   unsigned active_serial, active_retry, active_restore, active_edit1;
+   unsigned gen, gen_was, serial_was, saved_frame_gen;
+   unsigned core_flags = runloop_state_get_ptr()->current_core.flags;
+   settings_t *settings = config_get_ptr();
+   video_driver_state_t *video_st = video_state_get_ptr();
+
+   memset(&driver, 0, sizeof(driver));
+   memset(&info, 0, sizeof(info));
+   memset(&mapping_close_drv, 0, sizeof(mapping_close_drv));
+   memset(&inactive_route_drv, 0, sizeof(inactive_route_drv));
+   driver.init          = snapshot_init;
+   driver.frame         = inactive_route_frame;
+   driver.free          = snapshot_free;
+   driver.viewport_info = redraw_viewport;
+   driver.read_viewport = layout_retained_read;
+   driver.ident         = "inactive_route";
+   info.input_scale     = 1;
+   info.rgb32           = true;
+
+   layout_pair_begin();
+   layout_retained_displays(false, false);
+   layout_pair_displays(dp, 3);
+   layout_display_set("DP Screen", VIDEO_SCREEN_LAYOUT_VERTICAL);
+   layout_pair_map_packed(3, 1, 1);
+
+   if (video_init_thread(&threaded, &data, &driver, info))
+   {
+      thr                     = (thread_video_t*)data;
+      video_st->current_video = (video_driver_t*)threaded;
+      video_st->data          = data;
+      runloop_state_get_ptr()->current_core.flags |= RETRO_CORE_FLAG_INITED;
+
+      video_driver_edit_window(1);
+      video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+      video_thread_wait_idle();
+      active_serial  = window_test_seen.serial;
+      active_retry   = window_test_seen.retry;
+      active_restore = window_test_seen.restore;
+      active_edit1   = window_test_seen.settings[1].edit;
+      gen            = mapping_close_drv.win_gen[VIDEO_WINDOWS_PRESENTATION];
+      memcpy(expected_route, video_st->views_published.window_route,
+            sizeof(expected_route));
+      CHECK(video_st->views_published.windows_active);
+      retained = video_thread_retained_views(NULL);
+      CHECK(retained && retained->windows_active);
+      CHECK(mapping_close_drv.held.live == (1u << VIDEO_WINDOWS_PRESENTATION));
+      layout_retained_expect(2, VIDEO_SCREEN_LAYOUT_VERTICAL,
+            VIDEO_SCREEN_LAYOUT_VERTICAL, LAYOUT_PAIR_VERTICAL, 2u, 5u);
+
+      /* Active -> inactive while refused or packing-incompatible:
+       * retained active route, Swap pair, identity and held close stay. */
+      settings->bools.video_windows_enable = false;
+      layout_pair_map_packed(3, 2, 2);
+      layout_display_set("Built-in Screen", VIDEO_SCREEN_LAYOUT_HORIZONTAL);
+      layout_retained_refuse = true;
+      video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+      video_thread_wait_idle();
+      layout_retained_refuse = false;
+      CHECK(!video_st->views_published.windows_active);
+      retained = video_thread_retained_views(NULL);
+      CHECK(retained && retained->windows_active);
+      CHECK(threaded->read_viewport(data, buffer, false));
+      layout_retained_expect(2, VIDEO_SCREEN_LAYOUT_VERTICAL,
+            VIDEO_SCREEN_LAYOUT_VERTICAL, LAYOUT_PAIR_VERTICAL, 2u, 5u);
+      CHECK(window_test_seen.serial == active_serial);
+      CHECK(window_test_seen.retry == active_retry);
+      CHECK(window_test_seen.restore == active_restore);
+      CHECK(window_test_seen.settings[1].edit == active_edit1);
+
+      video_driver_frame(NULL, 8, 2, 0);
+      video_thread_wait_idle();
+      CHECK(layout_retained_repeat);
+      layout_retained_expect(2, VIDEO_SCREEN_LAYOUT_VERTICAL,
+            VIDEO_SCREEN_LAYOUT_VERTICAL, LAYOUT_PAIR_VERTICAL, 2u, 5u);
+      CHECK(window_test_seen.restore == active_restore);
+      CHECK(window_test_seen.settings[1].edit == active_edit1);
+
+      layout_retained_displays(false, true);
+      mapping_close_queue(VIDEO_WINDOWS_PRESENTATION, gen, true);
+      CHECK(threaded->read_viewport(data, buffer, false));
+      CHECK(!window_test_handed);
+      CHECK(mapping_close_drv.held.live == 0);
+      CHECK(mapping_close_drv.held.closed_screens == 6u);
+      CHECK((retro_atomic_load_acquire_int(
+                  &video_st->windows_close_edit[1]) & 1) != 0);
+      CHECK((retro_atomic_load_acquire_int(
+                  &video_st->windows_close_edit[2]) & 1) != 0);
+      layout_retained_displays(false, false);
+      video_driver_restore_windows();
+
+      /* Accepting the inactive frame clears windows_active; subsequent
+       * cached redraws and packing repeats use no stale route. */
+      video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+      video_thread_wait_idle();
+      CHECK(!window_test_handed);
+      retained = video_thread_retained_views(NULL);
+      CHECK(retained && !retained->windows_active);
+      CHECK(threaded->read_viewport(data, buffer, false));
+      CHECK(!window_test_handed);
+      CHECK(window_test_settings.screen_layout
+            == VIDEO_SCREEN_LAYOUT_HORIZONTAL);
+      layout_pair_map_packed(3, 1, 1);
+      layout_retained_refuse = true;
+      video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+      video_thread_wait_idle();
+      layout_retained_refuse = false;
+      video_driver_frame(NULL, 8, 2, 0);
+      video_thread_wait_idle();
+      CHECK(layout_retained_repeat && !window_test_handed);
+      video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+      video_thread_wait_idle();
+
+      /* Inactive -> inactive updates copy zero dormant route bytes across
+       * source capture, seqlatch publish/read, ring slots and retained. */
+      saved_windows_route = video_st->windows_route;
+      saved_frame_gen     = video_st->windows_routes.frame_gen;
+      memset(&video_st->windows_route, 0xa5, VIDEO_WINDOWS_ROUTE_FRAME_BYTES);
+      video_st->windows_routes.frame_gen++;
+      memset(video_st->views_published.window_route, 0x5a,
+            sizeof(video_st->views_published.window_route));
+      route_box_tail_fill(&video_st->views_redraw_box, 0x33333333);
+      memset(video_st->views_redraw.window_route, 0x22,
+            sizeof(video_st->views_redraw.window_route));
+      memset(thr->frame.slot[0].views.window_route, 0x11,
+            sizeof(thr->frame.slot[0].views.window_route));
+      memset(thr->frame.slot[1].views.window_route, 0x11,
+            sizeof(thr->frame.slot[1].views.window_route));
+      memset(((video_views_redraw_t*)retained)->window_route, 0x11,
+            VIDEO_WINDOWS_ROUTE_FRAME_BYTES);
+
+      serial_was                    = video_st->views_published.serial;
+      inactive_route_drv.build_info = true;
+      inactive_route_drv.built_ok   = false;
+      layout_display_set("Built-in Screen", VIDEO_SCREEN_LAYOUT_HYBRID);
+      swap_test_set(false);
+      video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+      video_thread_wait_idle();
+      layout_pair_map_packed(3, 2, 2);
+      swap_test_set(true);
+      video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+      video_thread_wait_idle();
+      inactive_route_drv.build_info = false;
+
+      CHECK(video_st->views_published.serial >= serial_was + 2);
+      CHECK(inactive_route_drv.built_ok);
+      CHECK(inactive_route_drv.built.views_settings.screen_layout
+            == VIDEO_SCREEN_LAYOUT_HYBRID);
+      CHECK(video_st->views_redraw.serial == video_st->views_published.serial);
+      CHECK(!video_st->views_redraw.windows_active);
+      retained = video_thread_retained_views(NULL);
+      CHECK(retained && retained->serial == video_st->views_published.serial);
+      CHECK(!retained->windows_active);
+      CHECK(threaded->read_viewport(data, buffer, false));
+      CHECK(!window_test_handed);
+      CHECK(window_test_settings.screen_layout == VIDEO_SCREEN_LAYOUT_HYBRID);
+      CHECK(window_test_seen_views.swap == LAYOUT_PAIR_HYBRID(2));
+
+      CHECK(route_bytes_filled(video_st->views_published.window_route,
+               sizeof(video_st->views_published.window_route), 0x5a));
+      CHECK(route_box_tail_is(&video_st->views_redraw_box, 0x33333333));
+      CHECK(route_bytes_filled(video_st->views_redraw.window_route,
+               sizeof(video_st->views_redraw.window_route), 0x22));
+      CHECK(route_bytes_filled(thr->frame.slot[0].views.window_route,
+               sizeof(thr->frame.slot[0].views.window_route), 0x11));
+      CHECK(route_bytes_filled(thr->frame.slot[1].views.window_route,
+               sizeof(thr->frame.slot[1].views.window_route), 0x11));
+      CHECK(route_bytes_filled(retained->window_route,
+               VIDEO_WINDOWS_ROUTE_FRAME_BYTES, 0x11));
+
+      video_st->windows_route            = saved_windows_route;
+      video_st->windows_routes.frame_gen = saved_frame_gen;
+
+      /* Inactive retained -> refused active frame never leaks the refused
+       * frame's route on cached redraw or packing repeat. */
+      settings->bools.video_windows_enable = true;
+      layout_pair_map_packed(3, 1, 1);
+      layout_display_set("Built-in Screen", VIDEO_SCREEN_LAYOUT_VERTICAL);
+      layout_display_set("DP Screen", VIDEO_SCREEN_LAYOUT_VERTICAL);
+      layout_retained_refuse = true;
+      video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+      video_thread_wait_idle();
+      layout_retained_refuse = false;
+      CHECK(video_st->views_published.windows_active);
+      retained = video_thread_retained_views(NULL);
+      CHECK(retained && !retained->windows_active);
+      CHECK(threaded->read_viewport(data, buffer, false));
+      CHECK(!window_test_handed);
+      CHECK(window_test_settings.screen_layout == VIDEO_SCREEN_LAYOUT_HYBRID);
+      CHECK(window_test_seen_views.swap == LAYOUT_PAIR_HYBRID(2));
+      video_driver_frame(NULL, 8, 2, 0);
+      video_thread_wait_idle();
+      CHECK(layout_retained_repeat && !window_test_handed);
+      CHECK(window_test_settings.screen_layout == VIDEO_SCREEN_LAYOUT_HYBRID);
+
+      /* Inactive -> active accepted frame transfers the complete route. */
+      inactive_route_drv.build_info = true;
+      inactive_route_drv.built_ok   = false;
+      video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+      video_thread_wait_idle();
+      inactive_route_drv.build_info = false;
+      retained = video_thread_retained_views(NULL);
+      CHECK(inactive_route_drv.built_ok);
+      CHECK(retained && retained->windows_active);
+      CHECK(video_st->views_redraw.windows_active);
+      CHECK(!memcmp(video_st->views_redraw.window_route,
+               video_st->views_published.window_route,
+               sizeof(video_st->views_redraw.window_route)));
+      CHECK(!memcmp(retained->window_route,
+               video_st->views_published.window_route,
+               VIDEO_WINDOWS_ROUTE_FRAME_BYTES));
+      CHECK(threaded->read_viewport(data, buffer, false));
+      layout_retained_expect(2, VIDEO_SCREEN_LAYOUT_VERTICAL,
+            VIDEO_SCREEN_LAYOUT_VERTICAL, LAYOUT_PAIR_VERTICAL, 2u, 5u);
+      CHECK(window_test_seen.settings[1].edit == active_edit1 + 1);
+
+      /* Active -> active main-layout-only updates advance serial without
+       * bumping frame_gen and must still transfer the active route. */
+      gen_was    = video_st->windows_routes.frame_gen;
+      serial_was = video_st->views_published.serial;
+      memcpy(expected_route, video_st->views_published.window_route,
+            sizeof(expected_route));
+      memset(thr->frame.slot[0].views.window_route, 0x44,
+            sizeof(thr->frame.slot[0].views.window_route));
+      memset(thr->frame.slot[1].views.window_route, 0x44,
+            sizeof(thr->frame.slot[1].views.window_route));
+      memset(((video_views_redraw_t*)retained)->window_route, 0x44,
+            VIDEO_WINDOWS_ROUTE_FRAME_BYTES);
+      memset(video_st->views_redraw.window_route, 0x44,
+            sizeof(video_st->views_redraw.window_route));
+
+      inactive_route_drv.build_info = true;
+      layout_display_set("Built-in Screen", VIDEO_SCREEN_LAYOUT_HORIZONTAL);
+      video_driver_frame(NULL, 8, 2, 0);
+      video_thread_wait_idle();
+      layout_display_set("Built-in Screen", VIDEO_SCREEN_LAYOUT_HYBRID);
+      video_driver_frame(NULL, 8, 2, 0);
+      video_thread_wait_idle();
+      inactive_route_drv.build_info = false;
+
+      CHECK(video_st->windows_routes.frame_gen == gen_was);
+      CHECK(video_st->views_published.serial == serial_was + 2);
+      CHECK(!memcmp(thr->frame.slot[0].views.window_route, expected_route,
+               sizeof(expected_route)));
+      CHECK(!memcmp(thr->frame.slot[1].views.window_route, expected_route,
+               sizeof(expected_route)));
+      CHECK(!memcmp(video_st->views_redraw.window_route, expected_route,
+               sizeof(expected_route)));
+      retained = video_thread_retained_views(NULL);
+      CHECK(retained && !memcmp(retained->window_route, expected_route,
+               sizeof(expected_route)));
+      CHECK(threaded->read_viewport(data, buffer, false));
+      layout_retained_expect(2, VIDEO_SCREEN_LAYOUT_HYBRID,
+            VIDEO_SCREEN_LAYOUT_VERTICAL, LAYOUT_PAIR_VERTICAL, 2u, 5u);
+
+      /* Active -> active route-changing update advances frame_gen. */
+      layout_pair_displays(hdmi, 3);
+      layout_display_set("HDMI Screen", VIDEO_SCREEN_LAYOUT_HORIZONTAL);
+      video_driver_frame(NULL, 8, 2, 0);
+      video_thread_wait_idle();
+      CHECK(video_st->windows_routes.frame_gen != gen_was);
+      CHECK(threaded->read_viewport(data, buffer, false));
+      layout_retained_expect(3, VIDEO_SCREEN_LAYOUT_HYBRID,
+            VIDEO_SCREEN_LAYOUT_HORIZONTAL, LAYOUT_PAIR_VERTICAL, 2u, 5u);
+
+      /* Clearing views drops windows_active without copying window_route. */
+      route_box_tail_fill(&video_st->views_redraw_box, 0x33333333);
+      video_driver_clear_views();
+      CHECK(!video_st->views_published.windows_active);
+      CHECK(route_box_tail_is(&video_st->views_redraw_box, 0x33333333));
+
+      threaded->free(data);
+      video_st->current_video = &window_test_driver;
+      video_st->data          = &window_test_driver;
+      runloop_state_get_ptr()->current_core.flags = core_flags;
+   }
+   else
+      CHECK(false);
+   layout_pair_end();
+#endif
+}
+
 /* The last frame trades @pair, in the main window's views and in the
  * windows' alike */
 static bool layout_pair_is(uint32_t pair)
@@ -23683,6 +24047,7 @@ int main(int argc, char **argv)
    test_layout_placed_redraw();
    test_layout_worker_retained();
    test_window_close_mapping_redraw();
+   test_layout_worker_inactive_route();
    test_layout_display_move();
    test_layout_display_after_poll();
    test_layout_display_log_after_frame();

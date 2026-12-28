@@ -2197,15 +2197,43 @@ typedef struct video_views_redraw
    unsigned serial;
 #ifdef HAVE_VIDEO_WINDOWS
    video_screen_values_t resolved[RETRO_VIDEO_VIEWS_MAX];
-   unsigned char window_route[VIDEO_WINDOWS_ROUTE_FRAME_BYTES];
-   bool windows_active;
 #else
    video_screen_xr_t xr[RETRO_VIDEO_VIEWS_MAX];
 #endif
    bool presented;
    bool fallback;
    bool threaded;
+#ifdef HAVE_VIDEO_WINDOWS
+   bool windows_active;
+   /* Last: copied only while windows_active is true */
+   unsigned char window_route[VIDEO_WINDOWS_ROUTE_FRAME_BYTES];
+#endif
 } video_views_redraw_t;
+
+#ifdef HAVE_VIDEO_WINDOWS
+#define VIDEO_VIEWS_REDRAW_BASE_BYTES \
+   offsetof(video_views_redraw_t, window_route)
+#else
+#define VIDEO_VIEWS_REDRAW_BASE_BYTES sizeof(video_views_redraw_t)
+#endif
+
+static INLINE size_t video_views_redraw_bytes(
+      const video_views_redraw_t *rd)
+{
+#ifdef HAVE_VIDEO_WINDOWS
+   if (!rd->windows_active)
+      return VIDEO_VIEWS_REDRAW_BASE_BYTES;
+#else
+   (void)rd;
+#endif
+   return sizeof(video_views_redraw_t);
+}
+
+static INLINE void video_views_redraw_copy(video_views_redraw_t *dst,
+      const video_views_redraw_t *src)
+{
+   memcpy(dst, src, video_views_redraw_bytes(src));
+}
 
 #ifdef HAVE_THREADS
 void video_driver_redraw_views(video_frame_info_t *info, unsigned dims,
@@ -2221,6 +2249,69 @@ typedef struct video_views_redraw_box
    retro_atomic_int_t seq;
    retro_atomic_int_t words[2 * VIDEO_VIEWS_REDRAW_WORDS];
 } video_views_redraw_box_t;
+
+static INLINE void video_views_redraw_publish(
+      video_views_redraw_box_t *box, const video_views_redraw_t *src)
+{
+   const size_t len = video_views_redraw_bytes(src);
+   const size_t n   = RETRO_SEQLATCH_WORDS(len);
+   int s            = retro_atomic_load_relaxed_int(&box->seq);
+   unsigned c;
+
+   for (c = 1; c <= 2; c++)
+   {
+      size_t i;
+      retro_atomic_int_t *copy = box->words
+         + (c - 1) * VIDEO_VIEWS_REDRAW_WORDS;
+      retro_atomic_store_release_int(&box->seq, (int)((unsigned)s + c));
+      retro_atomic_thread_fence_release();
+      for (i = 0; i < n; i++)
+      {
+         int w      = 0;
+         size_t off = i * sizeof(int);
+         memcpy(&w, (const char*)src + off,
+               len - off < sizeof(int) ? len - off : sizeof(int));
+         retro_atomic_store_relaxed_int(&copy[i], w);
+      }
+   }
+}
+
+static INLINE int video_views_redraw_read(
+      video_views_redraw_box_t *box, video_views_redraw_t *dst)
+{
+   const size_t base_len = VIDEO_VIEWS_REDRAW_BASE_BYTES;
+   const size_t n_base   = RETRO_SEQLATCH_WORDS(base_len);
+   for (;;)
+   {
+      size_t i;
+      int s                    = retro_atomic_load_acquire_int(&box->seq);
+      retro_atomic_int_t *copy = box->words
+         + ((s & 1) ? VIDEO_VIEWS_REDRAW_WORDS : 0);
+      for (i = 0; i < n_base; i++)
+      {
+         int w      = retro_atomic_load_relaxed_int(&copy[i]);
+         size_t off = i * sizeof(int);
+         memcpy((char*)dst + off, &w,
+               base_len - off < sizeof(int) ? base_len - off : sizeof(int));
+      }
+#ifdef HAVE_VIDEO_WINDOWS
+      if (*(const unsigned char*)&dst->windows_active != 0)
+      {
+         const size_t full_len = sizeof(video_views_redraw_t);
+         for (i = base_len / sizeof(int); i < VIDEO_VIEWS_REDRAW_WORDS; i++)
+         {
+            int w      = retro_atomic_load_relaxed_int(&copy[i]);
+            size_t off = i * sizeof(int);
+            memcpy((char*)dst + off, &w,
+                  full_len - off < sizeof(int) ? full_len - off : sizeof(int));
+         }
+      }
+#endif
+      retro_atomic_thread_fence_acquire();
+      if (retro_atomic_load_relaxed_int(&box->seq) == s)
+         return s;
+   }
+}
 
 /* Slots of video_driver_state_t::vp_params_bits in use. The array has
  * headroom above this so a parameter can be added without moving
