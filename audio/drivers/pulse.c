@@ -1248,7 +1248,8 @@ static void *pulse_mic_open(void *driver_context, const char *device,
       attr.fragsize = (uint32_t)MIN((uint64_t)UINT32_MAX - 1,
             MAX((uint64_t)1, (uint64_t)rate * latency / 1000) * 2);
    if (pa_stream_connect_record(pa->stream, device && *device ? device : NULL,
-            &attr, PA_STREAM_START_CORKED | PA_STREAM_ADJUST_LATENCY) < 0)
+            &attr, (pa_stream_flags_t)(PA_STREAM_START_CORKED
+               | PA_STREAM_ADJUST_LATENCY)) < 0)
       goto unlock_error;
    deadline = pa_rtclock_now() + PULSE_CONNECT_WAIT_MS * PA_USEC_PER_MSEC;
    while (pa_stream_get_state(pa->stream) != PA_STREAM_READY)

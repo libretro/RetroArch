@@ -270,7 +270,7 @@ static void *alsa_microphone_open_mic(void *driver_context,
       return NULL;
 
    /* If the microphone context couldn't be allocated... */
-   if (!(mic = calloc(1, sizeof(alsa_microphone_handle_t))))
+   if (!(mic = (alsa_microphone_handle_t*)calloc(1, sizeof(alsa_microphone_handle_t))))
       return NULL;
    retro_atomic_int_init(&mic->on, 0);
 

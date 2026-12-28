@@ -34,8 +34,14 @@
 #include <formats/data_transfer.h>
 #include <streams/data_transfer_file.h>
 #if defined(HAVE_FFMPEG) && defined(HAVE_NETWORKING)
+#ifdef __cplusplus
+extern "C" {
+#endif
 #include <libavformat/avio.h>
 #include <libavutil/dict.h>
+#ifdef __cplusplus
+}
+#endif
 #endif
 #include <formats/video_player.h>
 #include <retro_atomic.h>
