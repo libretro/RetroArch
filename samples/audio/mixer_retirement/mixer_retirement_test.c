@@ -94,7 +94,7 @@ static void wav_fill(void)
 
 /* Counting owner: the ownership contract says buf_owner is released
  * in every outcome - on failure immediately, on success when the
- * sound dies (or straight after conversion for WAV). */
+ * sound dies. */
 static unsigned owner_frees = 0;
 static void counting_owner_free(void *owner)
 {
@@ -187,20 +187,22 @@ int main(int argc, char *argv[])
          (unsigned)AUDIO_FLAGS_GET(audio_state_get_ptr()));
 
    /* Lane 1: with audio up, the stream adds and lands in a slot.
-    * The WAV path releases the owner right after conversion, so one
-    * release is the correct count here, not zero. */
+    * The mix is float here and the WAV int16, so the sound reads its
+    * source where the owner has it for as long as it lives. */
    owner_frees = 0;
    CHECK(add_one(wav_buf, &slot),
          "baseline add_stream failed with audio initialized");
    CHECK(slot >= 0, "baseline add reported no slot (%d)", slot);
-   CHECK(owner_frees == 1,
-         "WAV conversion owner release: %u frees, want 1",
-         owner_frees);
+   CHECK(owner_frees == 0,
+         "a live WAV's owner was released %u times", owner_frees);
 
    /* Lane 2: after teardown, the add is refused and the ownership
     * contract still holds - this is the retiring-task shape, the
     * callback arriving after audio_driver_deinit(). */
    audio_driver_deinit();
+   CHECK(owner_frees == 1,
+         "teardown released the WAV's owner %u times, want 1",
+         owner_frees);
 
    owner_frees = 0;
    slot        = -2;

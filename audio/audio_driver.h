@@ -185,8 +185,8 @@ typedef struct audio_mixer_stream_params
    /* Optional ownership transfer: when buf_owner is non-NULL,
     * add_stream borrows 'buf' from it instead of copying, and
     * buf_owner_free(buf_owner) runs when the stream's sound is
-    * destroyed - or immediately on any failure path, or after the
-    * conversion for WAV.  Ownership transfers on the call in every
+    * destroyed - or immediately on any failure path, or for a WAV
+    * already in the mix's format.  Ownership transfers on the call in every
     * outcome; 'buf' must stay valid inside the owner until release.
     * Callers with no owned object set both to NULL and keep today's
     * copy semantics. */

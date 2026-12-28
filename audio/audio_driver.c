@@ -15922,9 +15922,9 @@ static bool audio_driver_mixer_add_stream_internal(
        * is set by audio init, on this thread. */
       if (params->buf_owner || params->type == AUDIO_MIXER_TYPE_WAV)
          /* borrowed: the sound reads straight out of the owner's bytes,
-          * and destroy hands them back - no copy is made. A WAV is
-          * converted whole by its load, which copies the samples it
-          * keeps, so the caller's bytes are only read for the call. */
+          * and destroy hands them back - no copy is made. A WAV's load
+          * copies what it keeps of bytes no one lends, so the caller's
+          * are only read for the call. */
          buf = params->buf;
       else
       {
@@ -15938,14 +15938,12 @@ static bool audio_driver_mixer_add_stream_internal(
          case AUDIO_MIXER_TYPE_PCM_SOURCE: /* Requires a prepared source. */
             break;
          case AUDIO_MIXER_TYPE_WAV:
-            handle = audio_mixer_load_wav(buf, params->bufsize,
+            /* Takes a lender's bytes in every outcome; the caller's own
+             * are only read for the call. */
+            handle = audio_mixer_load_wav_owned(buf, params->bufsize,
                   audio_driver_st.resampler_ident,
                   audio_driver_st.resampler_quality,
-                  use_s16);
-            /* The sound keeps none of the source: a lender has its
-             * bytes back here, and the caller's own were never copied. */
-            if (params->buf_owner)
-               params->buf_owner_free(params->buf_owner);
+                  use_s16, params->buf_owner, params->buf_owner_free);
             buf = NULL;
             break;
          case AUDIO_MIXER_TYPE_WAV_STREAM:
@@ -16017,7 +16015,7 @@ static bool audio_driver_mixer_add_stream_internal(
       {
          if (params->buf_owner)
          {
-            /* WAV already released above; buf is NULL there */
+            /* WAV already took it; buf is NULL there */
             if (buf)
                params->buf_owner_free(params->buf_owner);
          }

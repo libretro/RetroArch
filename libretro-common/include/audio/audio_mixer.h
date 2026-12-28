@@ -118,6 +118,13 @@ void audio_mixer_done(void);
 audio_mixer_sound_t* audio_mixer_load_wav(void *buffer, size_t size,
       const char *resampler_ident, enum resampler_quality quality,
       bool want_s16);
+/* The same, buffer being an owner's: a sound that keeps its source for
+ * the other format reads it there rather than from a copy. release runs
+ * when the sound is destroyed, or before the return when nothing of the
+ * source is kept or the load fails. */
+audio_mixer_sound_t* audio_mixer_load_wav_owned(void *buffer, size_t size,
+      const char *resampler_ident, enum resampler_quality quality,
+      bool want_s16, void *owner, void (*release)(void *owner));
 audio_mixer_sound_t* audio_mixer_load_wav_stream(void *buffer,
       size_t size);
 audio_mixer_sound_t* audio_mixer_load_ogg(void *buffer, size_t size);

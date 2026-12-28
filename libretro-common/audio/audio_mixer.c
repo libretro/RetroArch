@@ -39,10 +39,9 @@
  * mapped by the resampler layer) and mixed with integer gain and
  * saturation by audio_mixer_mix_s16.  Nothing is decoded in one
  * pipeline and converted into the other - a WAV sound keeps its source
- * bytes so either pipeline builds from the original. The legacy WAV
- * loader copies its data chunk because its caller retains the input;
- * load_wav_stream and the source-owner API provide the retained-source
- * route. Frame counts
+ * bytes so either pipeline builds from the original: load_wav copies its
+ * data chunk because its caller retains the input, load_wav_owned and
+ * load_wav_stream read the owner's. Frame counts
  * are tracked per pipeline because the two resamplers need not agree
  * to the sample.  audio_mixer_has_float_voices lets the frontend skip
  * the float mix entirely when nothing needs it.
@@ -788,7 +787,10 @@ static bool one_shot_resample(const float* in, size_t samples_in,
             alloc_samples * sizeof(float));
 
       if (*out == NULL)
+      {
+         resampler->free(data);
          return false;
+      }
 
       info.data_in                    = in;
       info.data_out                   = *out;
@@ -1175,8 +1177,7 @@ static bool one_shot_resample_s16(const int16_t* in, size_t samples_in,
     * frame count as the float buffer. The excess the resampler reports
     * over the estimate grows with upsampling, so the pad has to grow
     * with it too; a fixed pad let the clamp below truncate the tail at
-    * large ratios. The buffer is zeroed so any undershoot tail reads as
-    * silence. */
+    * large ratios. */
    pad           = 2 * (size_t)(ratio + 1.0) + 32;
    *samples_out  = (size_t)(samples_in * ratio);
    alloc_samples = ((*samples_out + pad) + 15) & ~15;
@@ -1188,8 +1189,6 @@ static bool one_shot_resample_s16(const int16_t* in, size_t samples_in,
       rs.free(re);
       return false;
    }
-
-   memset(*out, 0, alloc_samples * sizeof(int16_t));
 
    info.data_in       = in;
    info.data_out      = *out;
@@ -1233,9 +1232,9 @@ audio_mixer_sound_t *audio_mixer_load_pcm_source(void *user,
    return sound;
 }
 
-audio_mixer_sound_t* audio_mixer_load_wav(void *buffer, size_t size,
+audio_mixer_sound_t* audio_mixer_load_wav_owned(void *buffer, size_t size,
       const char *resampler_ident, enum resampler_quality quality,
-      bool want_s16)
+      bool want_s16, void *owner, void (*release)(void *owner))
 {
 #ifdef HAVE_RWAV
    rwav_t wav = {0};
@@ -1243,11 +1242,10 @@ audio_mixer_sound_t* audio_mixer_load_wav(void *buffer, size_t size,
    bool native = false;
    bool built;
 
-   if (rwav_parse(&wav, buffer, size) != RWAV_ITERATE_DONE || !wav.subchunk2size)
-      return NULL;
-
-   if (!(sound = (audio_mixer_sound_t*)calloc(1, sizeof(*sound))))
-      return NULL;
+   if (     rwav_parse(&wav, buffer, size) != RWAV_ITERATE_DONE
+         || !wav.subchunk2size
+         || !(sound = (audio_mixer_sound_t*)calloc(1, sizeof(*sound))))
+      goto error;
 
 #ifndef MSB_FIRST
    /* Only a byte-equivalent pipeline can replace the source. Never
@@ -1262,31 +1260,47 @@ audio_mixer_sound_t* audio_mixer_load_wav(void *buffer, size_t size,
    sound->types.wav.hdr.dataoffset = 0;
    sound->types.wav.hdr.samples    = NULL;
 
-   /* Borrow native samples only for the synchronous build. Otherwise
-    * keep the original payload for a later mode switch. */
-   if (native)
+   /* Native samples are read only for the build. Otherwise the payload
+    * stays for a later mode switch: in the owner's bytes, or a copy. */
+   if (native || owner)
       sound->types.wav.src = (uint8_t*)buffer + wav.dataoffset;
    else
    {
       if (!(sound->types.wav.src = (uint8_t*)malloc(wav.subchunk2size)))
-      {
-         free(sound);
-         return NULL;
-      }
+         goto error;
       memcpy(sound->types.wav.src, (const uint8_t*)buffer + wav.dataoffset,
             wav.subchunk2size);
    }
 
    built = want_s16 ? wav_build_s16(sound, resampler_ident, quality)
                     : wav_build_float(sound, resampler_ident, quality);
-   if (native)
+   if (native || (owner && !built))
       sound->types.wav.src = NULL;
    if (built)
+   {
+      if (owner && !native)
+         audio_mixer_sound_set_data_owner(sound, owner, release);
+      else if (owner && release)
+         release(owner);
       return sound;
+   }
 
    audio_mixer_destroy(sound);
+   sound = NULL;
+error:
+   free(sound);
 #endif
+   if (owner && release)
+      release(owner);
    return NULL;
+}
+
+audio_mixer_sound_t* audio_mixer_load_wav(void *buffer, size_t size,
+      const char *resampler_ident, enum resampler_quality quality,
+      bool want_s16)
+{
+   return audio_mixer_load_wav_owned(buffer, size, resampler_ident, quality,
+         want_s16, NULL, NULL);
 }
 
 audio_mixer_sound_t* audio_mixer_load_wav_stream(void *buffer, size_t size)
@@ -2079,7 +2093,7 @@ void audio_mixer_destroy(audio_mixer_sound_t* sound)
             memalign_free(handle);
 #ifdef HAVE_RWAV
          handle = (void*)sound->types.wav.src;
-         if (handle)
+         if (handle && !sound->data_owner)
             free(handle);
 #endif
          break;

@@ -96,12 +96,14 @@ static audio_mixer_voice_t *new_voice(void)
 void audio_mixer_init(unsigned rate) { (void)rate; }
 void audio_mixer_done(void) { }
 
-audio_mixer_sound_t *audio_mixer_load_wav(void *buffer, size_t size,
+audio_mixer_sound_t *audio_mixer_load_wav_owned(void *buffer, size_t size,
       const char *resampler_ident, enum resampler_quality quality,
-      bool want_s16)
+      bool want_s16, void *owner, void (*release)(void *owner))
 {
    (void)buffer; (void)size; (void)resampler_ident; (void)quality;
    (void)want_s16;
+   if (owner)
+      release(owner);
    return new_sound();
 }
 
