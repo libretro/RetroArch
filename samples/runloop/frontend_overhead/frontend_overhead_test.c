@@ -5522,6 +5522,27 @@ static void lane_menu_playlist_stick(void)
          && !menu_stick_bit(FILE_TYPE_NONE, RARCH_ANALOG_RIGHT_X_PLUS),
          "menu playlist stick: outside a playlist the right stick was not the D-pad");
 
+   {
+      struct menu_state *menu = menu_state_get_ptr();
+      menu_rows_t *rows = menu->entries.list->selection_buf[0];
+      menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)rows->list[menu->selection_ptr].actiondata;
+      float saved = settings->floats.input_player_analog_sensitivity[0];
+      enum msg_hash_enums id = cbs->enum_idx;
+      cbs->enum_idx = MENU_ENUM_LABEL_INPUT_PLAYER_ANALOG_SENSITIVITY;
+      settings->floats.input_player_analog_sensitivity[0] = 0.75f;
+      syn_axes[1] = -8000;
+      CHECK(!menu_stick_bit(FILE_TYPE_NONE, RETRO_DEVICE_ID_JOYPAD_RIGHT)
+            && menu->stick_preview.raw[1][0] == 30000
+            && menu->stick_preview.output[1][0] == 22500
+            && menu->stick_preview.raw[0][1] == -8000
+            && menu->stick_preview.output[0][1] == -6000,
+            "stick preview: independent physical and adjusted positions without navigation");
+      cbs->enum_idx = id;
+      settings->floats.input_player_analog_sensitivity[0] = saved;
+      CHECK(menu_stick_bit(FILE_TYPE_NONE, RETRO_DEVICE_ID_JOYPAD_RIGHT),
+            "stick preview: navigation resumes after leaving the setting");
+   }
+
    memset(syn_axes, 0, sizeof(syn_axes));
    if (menu_is_up())
       command_event(CMD_EVENT_MENU_TOGGLE, NULL);

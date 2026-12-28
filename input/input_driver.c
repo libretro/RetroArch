@@ -3787,7 +3787,7 @@ INPUT_NOINLINE static bool input_joypad_analog_stick(
       unsigned port,
       unsigned idx,
       const struct retro_keybind *binds,
-      int16_t *out_x, int16_t *out_y)
+      int16_t *out_x, int16_t *out_y, int16_t *raw)
 {
    input_stick_src_t src;              /* [0] x+, [1] x-, [2] y+, [3] y- */
    float normal_mag                = 0.0f;
@@ -3845,6 +3845,12 @@ INPUT_NOINLINE static bool input_joypad_analog_stick(
          ? drv->axis(joypad_info->joy_idx, y_axis_plus)  : 0;
       int16_t raw_y_minus = (need_y && y_axis_minus != AXIS_NONE && drv->axis)
          ? drv->axis(joypad_info->joy_idx, y_axis_minus) : 0;
+
+      if (raw)
+      {
+         raw[0] = abs(raw_x_plus) - abs(raw_x_minus);
+         raw[1] = abs(raw_y_plus) - abs(raw_y_minus);
+      }
 
       /* Compute radial magnitude ONCE for this stick */
       if (input_analog_deadzone)
@@ -3956,7 +3962,7 @@ static uint16_t input_port_dpad_bits(input_driver_state_t *input_st,
        * 0.65, and an anti-deadzone pressed the D-pad at the deadzone's
        * edge.) */
       input_joypad_analog_stick(ANALOG_DPAD_NONE, 0.0f, 1.0f,
-            joypad, joypad_info, port, s, binds, &xy[0], &xy[1]);
+            joypad, joypad_info, port, s, binds, &xy[0], &xy[1], NULL);
       for (a = RETRO_DEVICE_ID_ANALOG_X; a <= RETRO_DEVICE_ID_ANALOG_Y; a++)
       {
          ret_axis = xy[a];
@@ -4048,7 +4054,7 @@ static int16_t input_port_stick_axis(input_driver_state_t *input_st,
       int16_t y = 0;
       input_joypad_analog_stick(input_analog_dpad_mode,
             input_analog_deadzone, input_analog_sensitivity,
-            drv, joypad_info, port, idx, binds, &x, &y);
+            drv, joypad_info, port, idx, binds, &x, &y, NULL);
       input_st->stick_cache[port][slot][0]  = x;
       input_st->stick_cache[port][slot][1]  = y;
       input_st->frame_valid.sticks[slot]   |= bit;
@@ -20578,7 +20584,7 @@ uint32_t input_driver_user_controls_bound(unsigned user)
                input_st->port_deadzone[user < MAX_USERS ? user : 0][0],
                settings->floats.input_player_analog_sensitivity[user],
                joypad, &joypad_info, user, idx,
-               input_config_binds[user], &x, &y);
+               input_config_binds[user], &x, &y, NULL);
       if (!x)
          x = (int16_t)input_state_wrap(input_st->current_driver,
                input_st->current_data,
@@ -21212,7 +21218,7 @@ void input_driver_poll(void)
                               input_analog_sensitivity,
                               joypad, &joypad_info[i],
                               (unsigned)i, k, input_config_binds[i],
-                              &stick_x, &stick_y))
+                              &stick_x, &stick_y, NULL))
                      {
                         unsigned off_x = 0 + (k * 4);
                         unsigned off_y = 0 + (k * 4) + 2;
@@ -22827,6 +22833,47 @@ static void input_driver_hold_control(input_driver_state_t *input_st,
 }
 #endif
 
+#ifdef HAVE_MENU
+/* Sample even a port that cannot navigate the menu. Keep the two
+ * positions from the same axis reads, including below the deadzone. */
+static unsigned input_menu_stick_preview(input_driver_state_t *st,
+      const settings_t *settings, const input_device_driver_t *joypad)
+{
+   struct menu_state *menu = menu_state_get_ptr();
+   menu_rows_t *rows = MENU_ENTRIES_GET_SELECTION_BUF_PTR_INTERNAL(menu, 0);
+   const menu_file_list_cbs_t *cbs = rows && menu->selection_ptr < rows->size
+         ? (const menu_file_list_cbs_t*)rows->list[menu->selection_ptr].actiondata : NULL;
+   rarch_joypad_info_t info;
+   unsigned port, i;
+   menu->stick_preview.id = MSG_UNKNOWN;
+   if (!cbs || !menu_setting_is_stick(cbs->enum_idx))
+      return MAX_USERS;
+   port = menu_analog_port(cbs->enum_idx);
+   info.joy_idx = settings->uints.input_joypad_index[port];
+   if (!joypad || info.joy_idx >= MAX_USERS || port >= settings->uints.input_max_users)
+      return MAX_USERS;
+   info.axis_threshold = settings->floats.input_player_axis_threshold[port];
+   info.auto_binds = input_autoconf_binds[info.joy_idx];
+   memset(menu->stick_preview.raw, 0, sizeof(menu->stick_preview.raw));
+   for (i = 0; i < 2; i++)
+   {
+      unsigned id = RETRO_DEVICE_ID_JOYPAD_L3 + i;
+      uint16_t key = input_config_binds[port][id].joykey;
+      if (key == NO_BTN)
+         key = info.auto_binds[id].joykey;
+      menu->stick_preview.clicked[i] = joypad->button
+            && input_analog_button_key(joypad, info.joy_idx, key);
+      input_joypad_analog_stick(ANALOG_DPAD_NONE, st->port_deadzone[port][0],
+            settings->floats.input_player_analog_sensitivity[port], joypad,
+            &info, port, i, input_config_binds[port],
+            &menu->stick_preview.output[i][0], &menu->stick_preview.output[i][1],
+            menu->stick_preview.raw[i]);
+   }
+   menu->stick_preview.id = cbs->enum_idx;
+   return port;
+}
+#endif
+
 void input_driver_collect_system_input(input_driver_state_t *input_st,
       settings_t *settings, input_bits_t *current_bits)
 {
@@ -22845,6 +22892,7 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
 #ifdef HAVE_MENU
    uint32_t menu_users                 = 0;
    uint32_t guide_ports                = 0;
+   unsigned preview_port               = MAX_USERS;
    bool all_users_control_menu         = settings->bools.input_all_users_control_menu;
    bool display_kb                     = menu_input_dialog_get_display_kb();
    bool menu_is_alive                  = !input_remote_pad_active()
@@ -22913,6 +22961,8 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
       & ~(1U << hotkey_port) & ((1U << max_users) - 1);
    input_hotkey_share_only = false;
 #ifdef HAVE_MENU
+   if (menu_is_alive && !display_kb)
+      preview_port = input_menu_stick_preview(input_st, settings, joypad);
    if (menu_is_alive && !all_users_control_menu)
       menu_users = input_port_sharers(settings, 0);
 #ifdef HAVE_OVERLAY
@@ -22963,8 +23013,9 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
          input_stick_limits(joypad_info.axis_threshold, false,
                &stick_below, &stick_above);
 
-         /* Read input from analog sticks according to settings. */
-         for (s = RETRO_DEVICE_INDEX_ANALOG_LEFT; s <= RETRO_DEVICE_INDEX_ANALOG_RIGHT; s++)
+         /* Keep the D-pad available while testing full stick travel. */
+         for (s = RETRO_DEVICE_INDEX_ANALOG_LEFT;
+              port != preview_port && s <= RETRO_DEVICE_INDEX_ANALOG_RIGHT; s++)
          {
             if (     (settings->bools.menu_disable_left_analog  && s == RETRO_DEVICE_INDEX_ANALOG_LEFT)
                   || (settings->bools.menu_disable_right_analog && s == RETRO_DEVICE_INDEX_ANALOG_RIGHT))
@@ -22983,7 +23034,7 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
                   port,
                   s,
                   input_config_binds[port],
-                  &stick_xy[0], &stick_xy[1]);
+                  &stick_xy[0], &stick_xy[1], NULL);
 
             for (a = RETRO_DEVICE_ID_ANALOG_X; a <= RETRO_DEVICE_ID_ANALOG_Y; a++)
             {

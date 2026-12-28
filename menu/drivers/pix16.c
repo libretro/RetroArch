@@ -3572,6 +3572,14 @@ static size_t pix16_draw_row_value(pix16_t *pix, const char *value,
       cols = MAX(cols, 4);
    else if (selected && pix->entry.enum_idx == MENU_ENUM_LABEL_MENU_TICKER_SPEED)
       cols = MAX(cols, 5);
+   if (selected && menu_setting_is_stick(pix->entry.enum_idx)
+         && menu_state_get_ptr()->stick_preview.id == pix->entry.enum_idx
+         && right - left >= (int)(cols + 20) * PIX16_GLYPH_W)
+   {
+      int x = right - (int)(cols + 3) * PIX16_GLYPH_W;
+      menu_stick_preview_draw(pix, 0, x, y + 3, 7, 0xff98a6b5, color, pix16_diagram_rect);
+      cols += 3;
+   }
    return cols + pix16_setting_indicator(pix, left, right, y, cols, color, selected);
 }
 

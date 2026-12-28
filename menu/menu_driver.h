@@ -806,6 +806,14 @@ struct menu_state
    /* A list of the controllers is shown and two connected ones show one
     * name: Ozone's footer says a press finds one */
    bool pad_find_hint;
+   /* The selected port's left and right sticks, sampled before navigation. */
+   struct
+   {
+      enum msg_hash_enums id;
+      int16_t raw[2][2];
+      int16_t output[2][2];
+      bool clicked[2];
+   } stick_preview;
    /* The list on screen lists the controllers: kept while two of them
     * show one name (menu_driver_pads_list_made()) */
    bool pads_listed;
@@ -1182,6 +1190,26 @@ static INLINE enum msg_hash_enums menu_analog_label(enum msg_hash_enums id)
    return menu_setting_is_player_analog(id)
          ? labels[(id - MENU_ENUM_LABEL_INPUT_PLAYER_AXIS_THRESHOLD) / (MAX_USERS + 1)] : id;
 }
+
+static INLINE bool menu_setting_is_stick(enum msg_hash_enums id)
+{
+   if (!menu_setting_is_player_analog(id))
+      return false;
+   switch (menu_analog_label(id))
+   {
+      case MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE:
+      case MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE:
+      case MENU_ENUM_LABEL_INPUT_ANALOG_ANTI_DEADZONE:
+      case MENU_ENUM_LABEL_INPUT_ANALOG_RESPONSE_CURVE:
+      case MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY:
+         return menu_analog_port(id) < MAX_USERS;
+      default:
+         return false;
+   }
+}
+
+void menu_stick_preview_draw(void *ctx, unsigned dims, int x, int y,
+      int diameter, uint32_t raw, uint32_t output, menu_grid_rect_t rect);
 
 static INLINE bool menu_setting_is_response(const struct menu_row_view *entry)
 {

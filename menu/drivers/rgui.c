@@ -7950,6 +7950,7 @@ static void rgui_render(void *data, unsigned dims,
          uint32_t preview = 0;
          menu_input_travel_t travel;
          bool input_travel = false;
+         bool sticks = false;
          bool folder = false;
          struct menu_row_view *entry = &rgui->render_entry;
          const char *badge;
@@ -8157,7 +8158,12 @@ static void rgui_render(void *data, unsigned dims,
                   else if (!input_travel)
                      scale_count = menu_setting_choice_count(entry, &scale_mark);
                   if (scale_count || input_travel)
-                     entry_title_max_len -= 6;
+                  {
+                     sticks = menu_setting_is_stick(entry->enum_idx)
+                           && menu_state_get_ptr()->stick_preview.id == entry->enum_idx
+                           && entry_title_max_len >= entry_value_len + 26;
+                     entry_title_max_len -= sticks ? 10 : 6;
+                  }
                }
                if (entry->bind_key && entry_title_max_len < entry_value_len + 3)
                   entry_value_len = entry_title_max_len > 3 ? entry_title_max_len - 3 : 0;
@@ -8315,6 +8321,12 @@ static void rgui_render(void *data, unsigned dims,
                            ? rgui->colors.changed_disabled_color
                            : rgui->colors.changed_color;
 
+                  if (sticks)
+                     menu_stick_preview_draw(rgui, p_disp->framebuf_dims,
+                           value_x - 10 * rgui->font_width_stride,
+                           y + rgui->font_height_stride / 2,
+                           MIN(rgui->font_height_stride, rgui->font_width_stride * 3 / 2),
+                           rgui->colors.normal_color, entry_value_color, rgui_diagram_rect);
                   if (folder)
                   {
                      unsigned fw = rgui->font_width_stride;
