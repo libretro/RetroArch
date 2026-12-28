@@ -2164,6 +2164,7 @@ ifneq ($(findstring 1, $(HAVE_D3D10) $(HAVE_D3D11) $(HAVE_D3D12)),)
    INCLUDE_DIRS += -isystemgfx/include/dxsdk
    OBJ += gfx/common/d3dcompiler_common.o \
           gfx/common/d3d_builtin.o \
+          gfx/common/d3d_pass_code.o \
           gfx/common/dxgi_common.o
    DEF_FLAGS += -Wno-unknown-pragmas
 endif

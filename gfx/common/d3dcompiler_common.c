@@ -137,6 +137,32 @@ bool d3d_compiler_load(void)
 #endif
 }
 
+UINT32 d3d_compiler_id(void)
+{
+   UINT32 id = D3D_COMPILER_VERSION;
+#if defined(HAVE_DYLIB) && !defined(__WINRT__)
+   /* What the linker stamped the library with: a new build of it, in an
+    * update of the system or of Wine, has the same file name */
+   if (d3d_compiler_resolve())
+   {
+      const BYTE *base            = (const BYTE*)d3dcompiler_dll;
+      const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER*)base;
+      if (dos->e_magic == IMAGE_DOS_SIGNATURE)
+      {
+         const IMAGE_NT_HEADERS *nt = (const IMAGE_NT_HEADERS*)
+            (base + dos->e_lfanew);
+         if (nt->Signature == IMAGE_NT_SIGNATURE)
+         {
+            id = id * 16777619u ^ (UINT32)nt->FileHeader.TimeDateStamp;
+            id = id * 16777619u ^ (UINT32)nt->OptionalHeader.CheckSum;
+            id = id * 16777619u ^ (UINT32)nt->OptionalHeader.SizeOfImage;
+         }
+      }
+   }
+#endif
+   return id;
+}
+
 bool d3d_compile(const char* src, size_t len,
       LPCSTR src_name, LPCSTR entrypoint, LPCSTR target, D3DBlob* out)
 {

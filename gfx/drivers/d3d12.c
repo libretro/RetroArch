@@ -101,6 +101,7 @@
 #include "../common/d3d12_hw_interface.h"
 #include "../common/d3d12_upload_heap.h"
 #include "../common/d3dcompiler_common.h"
+#include "../common/d3d_pass_code.h"
 #include "../common/d3d_builtin.h"
 #include <queues/task_queue.h>
 /* slang_process.h is self-contained - it only defines types and
@@ -2903,6 +2904,19 @@ static void gfx_display_d3d12_blend_end(void *data)
    cmd->lpVtbl->SetPipelineState(cmd, (D3D12PipelineState)d3d12->sprites.pipe);
 }
 
+/* @desc, its stages set, made whole and into a pipeline */
+static void d3d12_create_pipeline(D3D12Device device,
+      D3D12_GRAPHICS_PIPELINE_STATE_DESC *desc, D3D12PipelineState *out)
+{
+   desc->SampleMask               = UINT_MAX;
+   desc->RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+   desc->RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+   desc->NumRenderTargets         = 1;
+   desc->SampleDesc.Count         = 1;
+
+   device->lpVtbl->CreateGraphicsPipelineState(device, desc, uuidof(ID3D12PipelineState), (void**)out);
+}
+
 static void d3d12_init_pipeline(
       D3D12Device                         device,
       D3DBlob                             vs_code,
@@ -5293,13 +5307,7 @@ static void d3d12_init_pipeline(
       desc->GS.BytecodeLength  = 0;
    }
 
-   desc->SampleMask               = UINT_MAX;
-   desc->RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
-   desc->RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
-   desc->NumRenderTargets         = 1;
-   desc->SampleDesc.Count         = 1;
-
-   device->lpVtbl->CreateGraphicsPipelineState(device, desc, uuidof(ID3D12PipelineState), (void**)out);
+   d3d12_create_pipeline(device, desc, out);
 }
 
 /* ---- Deferred (per-frame) shader loading for D3D12 ---- */
@@ -5341,6 +5349,7 @@ typedef struct d3d12_deferred_state
     * the task thread for the finalize to install */
    d3d12_filter_chain_t  *tpl;
    d3d12_texture_t        luts[GFX_MAX_TEXTURES];
+   d3d_pass_codes_t       codes;    /* what the builds compiled */
 } d3d12_deferred_state_t;
 
 static unsigned d3d12_hdr_output_mode(const d3d12_video_t *video)
@@ -5640,6 +5649,7 @@ static bool d3d12_shader_load_begin(void *data,
    ds->viewer_colour = !ds->tpl
       && (d3d12->flags & D3D12_ST_FLAG_HDR_ENABLE) != 0;
 #endif
+   d3d_pass_codes_init(&ds->codes);
    deferred->driver_data     = ds;
    return true;
 #else
@@ -5658,32 +5668,45 @@ static bool d3d12_process_viewer(struct video_shader *preset, unsigned i,
    return slang_process(preset, i, RARCH_SHADER_HLSL, 50, map, sem);
 }
 
-/* The pipeline of a pass that reads the frame, for a viewer's; @vs is
- * not compiled where @vs_code is its code already. */
-static bool d3d12_compile_viewer(D3D12Device device, D3D12RootSignature root,
-      const char *vs, D3DBlob vs_code, const char *ps, const char *path,
-      const pass_semantics_t *sem, D3D12PipelineState *out)
+/* A pass's pipeline into @format, its two stages compiled or taken from
+ * @codes; unless @alpha is NULL, that is one that blends by the factor.
+ * On any thread. */
+static bool d3d12_pass_pipeline(D3D12Device device, D3D12RootSignature root,
+      d3d_pass_codes_t *codes, const char *vs, const char *ps,
+      const char *path, glslang_format format,
+      D3D12PipelineState *out, D3D12PipelineState *alpha)
 {
    static const D3D12_INPUT_ELEMENT_DESC input[] = {
       { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0,
-         offsetof(d3d12_vertex_t, position), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+         offsetof(d3d12_vertex_t, position),
+         D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
       { "TEXCOORD", 1, DXGI_FORMAT_R32G32_FLOAT, 0,
-         offsetof(d3d12_vertex_t, texcoord), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+         offsetof(d3d12_vertex_t, texcoord),
+         D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
    };
    D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = { root };
-   D3DBlob vc = NULL, pc = NULL;
-   if (     (vs_code || d3d_compile(vs, 0, path, "main", "vs_5_0", &vc))
-         && d3d_compile(ps, 0, path, "main", "ps_5_0", &pc))
+   d3d_pass_code_t vs_code, ps_code;
+
+   if (     !d3d_pass_code_get(codes, vs, path, "vs_5_0", &vs_code)
+         || !d3d_pass_code_get(codes, ps, path, "ps_5_0", &ps_code))
+      return false;
+
+   desc.VS.pShaderBytecode             = vs_code.data;
+   desc.VS.BytecodeLength              = vs_code.len;
+   desc.PS.pShaderBytecode             = ps_code.data;
+   desc.PS.BytecodeLength              = ps_code.len;
+   desc.BlendState.RenderTarget[0].RenderTargetWriteMask =
+      D3D12_COLOR_WRITE_ENABLE_ALL;
+   desc.RTVFormats[0]                  = glslang_format_to_dxgi(format);
+   desc.PrimitiveTopologyType          = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+   desc.InputLayout.pInputElementDescs = input;
+   desc.InputLayout.NumElements        = countof(input);
+   d3d12_create_pipeline(device, &desc, out);
+   if (alpha)
    {
-      desc.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
-      desc.RTVFormats[0] = glslang_format_to_dxgi(sem->format);
-      desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-      desc.InputLayout.pInputElementDescs = input;
-      desc.InputLayout.NumElements = countof(input);
-      d3d12_init_pipeline(device, vs_code ? vs_code : vc, pc, NULL, &desc, out);
+      desc.BlendState.RenderTarget[0]  = d3d12_blend_factor_desc;
+      d3d12_create_pipeline(device, &desc, alpha);
    }
-   Release(vc);
-   Release(pc);
    return *out != NULL;
 }
 
@@ -5717,6 +5740,7 @@ static void d3d12_deferred_state_unref(d3d12_deferred_state_t *ds)
       free(ds->passes[i].ps_src);
       free(ds->passes[i].path);
    }
+   d3d_pass_codes_free(&ds->codes);
    free(ds);
 }
 
@@ -5764,48 +5788,16 @@ static void d3d12_deferred_build_pass(D3D12Device device,
       D3D12RootSignature root, D3D12_HEAP_TYPE heap,
       d3d12_deferred_state_t *ds, unsigned i)
 {
-   static const D3D12_INPUT_ELEMENT_DESC inputElementDesc[] = {
-      { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0,
-         offsetof(d3d12_vertex_t, position),
-         D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-      { "TEXCOORD", 1, DXGI_FORMAT_R32G32_FLOAT, 0,
-         offsetof(d3d12_vertex_t, texcoord),
-         D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-   };
    d3d12_deferred_pass_t *p = &ds->passes[i];
-   D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = { root };
-   D3DBlob vs_code = NULL;
-   D3DBlob ps_code = NULL;
-   char _path[PATH_MAX_LENGTH];
-   size_t _len = strlcpy(_path, p->path ? p->path : "", sizeof(_path));
    unsigned j;
 
-   strlcpy_lit(_path + _len, ".vs.hlsl", sizeof(_path) - _len);
-   d3d_compile(p->vs_src, 0, _path, "main", "vs_5_0", &vs_code);
+   d3d12_pass_pipeline(device, root, &ds->codes, p->vs_src, p->ps_src,
+         p->path, p->semantics.format, &p->pipe,
+         p->last ? &p->alpha_pipe : NULL);
 
-   strlcpy_lit(_path + _len, ".ps.hlsl", sizeof(_path) - _len);
-   d3d_compile(p->ps_src, 0, _path, "main", "ps_5_0", &ps_code);
-
-   desc.BlendState.RenderTarget[0].RenderTargetWriteMask =
-      D3D12_COLOR_WRITE_ENABLE_ALL;
-   desc.RTVFormats[0]                  = glslang_format_to_dxgi(p->semantics.format);
-   desc.PrimitiveTopologyType          = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-   desc.InputLayout.pInputElementDescs = inputElementDesc;
-   desc.InputLayout.NumElements        = countof(inputElementDesc);
-
-   d3d12_init_pipeline(device, vs_code, ps_code, NULL, &desc, &p->pipe);
-   if (p->last)
-   {
-      desc.BlendState.RenderTarget[0] = d3d12_blend_factor_desc;
-      d3d12_init_pipeline(device, vs_code, ps_code, NULL, &desc,
-            &p->alpha_pipe);
-   }
-
-   if (p->viewer_vs_src && !d3d12_compile_viewer(device, root,
-            p->viewer_vs_src,
-            p->vs_src && !strcmp(p->viewer_vs_src, p->vs_src) ? vs_code : NULL,
-            p->viewer_ps_src, p->path,
-            &p->viewer_semantics, &p->viewer_pipe))
+   if (p->viewer_vs_src && !d3d12_pass_pipeline(device, root, &ds->codes,
+            p->viewer_vs_src, p->viewer_ps_src, p->path,
+            p->viewer_semantics.format, &p->viewer_pipe, NULL))
       retro_atomic_store_release_int(&ds->failed, 1);
    free(p->viewer_vs_src);
    free(p->viewer_ps_src);
@@ -5816,9 +5808,6 @@ static void d3d12_deferred_build_pass(D3D12Device device,
    p->vs_src = NULL;
    p->ps_src = NULL;
    p->path   = NULL;
-
-   Release(vs_code);
-   Release(ps_code);
 
    if (!p->pipe)
    {
@@ -6270,6 +6259,7 @@ static bool d3d12_gfx_set_shader(void* data, enum rarch_shader_type type, const 
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
    size_t i;
    void*            include_cache = NULL;
+   d3d_pass_codes_t codes;
    d3d12_texture_t* source = NULL;
    d3d12_video_t*   d3d12  = (d3d12_video_t*)data;
 
@@ -6308,6 +6298,7 @@ static bool d3d12_gfx_set_shader(void* data, enum rarch_shader_type type, const 
       return false;
    }
 
+   d3d_pass_codes_init(&codes);
    d3d12->filter.shader_preset = (struct video_shader*)calloc(1, sizeof(*d3d12->filter.shader_preset));
 
    if (!video_shader_load_preset_into_shader(path, d3d12->filter.shader_preset)
@@ -6397,53 +6388,21 @@ static bool d3d12_gfx_set_shader(void* data, enum rarch_shader_type type, const 
          goto error;
 
       {
-         D3DBlob                            vs_code = NULL;
-         D3DBlob                            ps_code = NULL;
-         D3D12_GRAPHICS_PIPELINE_STATE_DESC desc    = { d3d12->desc.sl_rootSignature };
-
-         static const D3D12_INPUT_ELEMENT_DESC inputElementDesc[] = {
-            { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(d3d12_vertex_t, position),
-               D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-            { "TEXCOORD", 1, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(d3d12_vertex_t, texcoord),
-               D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-         };
-         char _path[PATH_MAX_LENGTH];
-         const char *slang_path = d3d12->filter.shader_preset->pass[i].source.path;
-         const char *vs_src     = d3d12->filter.shader_preset->pass[i].source.string.vertex;
-         const char *ps_src     = d3d12->filter.shader_preset->pass[i].source.string.fragment;
-         size_t _len            = strlcpy(_path, slang_path, sizeof(_path));
-         strlcpy_lit(_path + _len, ".vs.hlsl", sizeof(_path) - _len);
-         /* TODO/FIXME - add error handling? */
-         d3d_compile(vs_src, 0, _path, "main", "vs_5_0", &vs_code);
-
-         strlcpy_lit(_path + _len, ".ps.hlsl", sizeof(_path) - _len);
-         /* TODO/FIXME - add error handling? */
-         d3d_compile(ps_src, 0, _path, "main", "ps_5_0", &ps_code);
-
-         desc.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
-         desc.RTVFormats[0] = glslang_format_to_dxgi(d3d12->filter.pass[i].semantics.format);
-
-         desc.PrimitiveTopologyType          = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-         desc.InputLayout.pInputElementDescs = inputElementDesc;
-         desc.InputLayout.NumElements        = countof(inputElementDesc);
-
-         d3d12_init_pipeline(
-               d3d12->device, vs_code, ps_code, NULL, &desc, &d3d12->filter.pass[i].pipe);
-         if (i + 1 == d3d12->filter.shader_preset->passes)
-         {
-            desc.BlendState.RenderTarget[0] = d3d12_blend_factor_desc;
-            d3d12_init_pipeline(d3d12->device, vs_code, ps_code, NULL,
-                  &desc, &d3d12->filter.pass[i].alpha_pipe);
-         }
+         d3d12_pass_pipeline(d3d12->device, d3d12->desc.sl_rootSignature,
+               &codes,
+               d3d12->filter.shader_preset->pass[i].source.string.vertex,
+               d3d12->filter.shader_preset->pass[i].source.string.fragment,
+               d3d12->filter.shader_preset->pass[i].source.path,
+               d3d12->filter.pass[i].semantics.format,
+               &d3d12->filter.pass[i].pipe,
+               i + 1 == d3d12->filter.shader_preset->passes
+               ? &d3d12->filter.pass[i].alpha_pipe : NULL);
 
          free(d3d12->filter.shader_preset->pass[i].source.string.vertex);
          free(d3d12->filter.shader_preset->pass[i].source.string.fragment);
 
          d3d12->filter.shader_preset->pass[i].source.string.vertex   = NULL;
          d3d12->filter.shader_preset->pass[i].source.string.fragment = NULL;
-
-         Release(vs_code);
-         Release(ps_code);
 
          if (!d3d12->filter.pass[i].pipe)
             goto error;
@@ -6484,11 +6443,13 @@ static bool d3d12_gfx_set_shader(void* data, enum rarch_shader_type type, const 
          if (!d3d12_process_viewer(d3d12->filter.shader_preset, i,
                   &semantics_map, d3d12->filter.pass[i].viewer_colour_rows,
                   &d3d12->filter.pass[i].viewer_semantics)) goto error;
-         built = d3d12_compile_viewer(d3d12->device, d3d12->desc.sl_rootSignature,
-               d3d12->filter.shader_preset->pass[i].source.string.vertex, NULL,
+         built = d3d12_pass_pipeline(d3d12->device,
+               d3d12->desc.sl_rootSignature, &codes,
+               d3d12->filter.shader_preset->pass[i].source.string.vertex,
                d3d12->filter.shader_preset->pass[i].source.string.fragment,
                d3d12->filter.shader_preset->pass[i].source.path,
-               &d3d12->filter.pass[i].viewer_semantics, &d3d12->filter.pass[i].viewer_pipe);
+               d3d12->filter.pass[i].viewer_semantics.format,
+               &d3d12->filter.pass[i].viewer_pipe, NULL);
          free(d3d12->filter.shader_preset->pass[i].source.string.vertex);
          free(d3d12->filter.shader_preset->pass[i].source.string.fragment);
          d3d12->filter.shader_preset->pass[i].source.string.vertex = NULL;
@@ -6509,6 +6470,7 @@ static bool d3d12_gfx_set_shader(void* data, enum rarch_shader_type type, const 
       }
    }
    glslang_include_cache_free(include_cache);
+   d3d_pass_codes_free(&codes);
    include_cache = NULL;
 
 #ifdef HAVE_DXGI_HDR
@@ -6526,6 +6488,7 @@ static bool d3d12_gfx_set_shader(void* data, enum rarch_shader_type type, const 
 
 error:
    glslang_include_cache_free(include_cache);
+   d3d_pass_codes_free(&codes);
    d3d12_free_shader_preset(d3d12);
 #endif
    return false;

@@ -61,6 +61,7 @@
 #include <gfx/scaler/pixconv.h>
 #include <d3d10.h>
 #include "../common/d3dcompiler_common.h"
+#include "../common/d3d_pass_code.h"
 #include <queues/task_queue.h>
 #include <retro_atomic.h>
 #include "../common/d3d_builtin.h"
@@ -3210,6 +3211,7 @@ typedef struct d3d10_deferred_state
     * the task thread for the finalize to install */
    d3d10_chain_t            *tpl;
    d3d10_texture_t           luts[GFX_MAX_TEXTURES];
+   d3d_pass_codes_t          codes;    /* what the builds compiled */
 } d3d10_deferred_state_t;
 
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
@@ -3386,6 +3388,7 @@ static bool d3d10_shader_load_begin(void *data,
    ds->text.version          = 40;
    deferred->text            = &ds->text;
    deferred->preset          = ds->shader_preset;
+   d3d_pass_codes_init(&ds->codes);
    deferred->driver_data     = ds;
    return true;
 #else
@@ -3394,6 +3397,35 @@ static bool d3d10_shader_load_begin(void *data,
 }
 
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
+/* A pass's two stages in @out, compiled or taken from @codes, and the
+ * layout of what it draws. On any thread. */
+static bool d3d10_pass_stages(D3D10Device device, d3d_pass_codes_t *codes,
+      const char *vs, const char *ps, const char *path,
+      d3d10_shader_t *out)
+{
+   static const D3D10_INPUT_ELEMENT_DESC desc[] = {
+      { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0,
+         offsetof(d3d10_vertex_t, position),
+         D3D10_INPUT_PER_VERTEX_DATA, 0 },
+      { "TEXCOORD", 1, DXGI_FORMAT_R32G32_FLOAT, 0,
+         offsetof(d3d10_vertex_t, texcoord),
+         D3D10_INPUT_PER_VERTEX_DATA, 0 },
+   };
+   d3d_pass_code_t code;
+
+   if (d3d_pass_code_get(codes, vs, path, "vs_4_0", &code))
+   {
+      device->lpVtbl->CreateVertexShader(device, code.data, code.len,
+            &out->vs);
+      device->lpVtbl->CreateInputLayout(device, desc, countof(desc),
+            code.data, code.len, &out->layout);
+   }
+   if (d3d_pass_code_get(codes, ps, path, "ps_4_0", &code))
+      device->lpVtbl->CreatePixelShader(device, code.data, code.len,
+            &out->ps);
+   return out->vs && out->ps && out->layout;
+}
+
 static void d3d10_deferred_state_unref(d3d10_deferred_state_t *ds)
 {
    unsigned i;
@@ -3415,6 +3447,7 @@ static void d3d10_deferred_state_unref(d3d10_deferred_state_t *ds)
       free(ds->passes[i].ps_src);
       free(ds->passes[i].path);
    }
+   d3d_pass_codes_free(&ds->codes);
    free(ds);
 }
 
@@ -3459,27 +3492,10 @@ static void d3d10_deferred_state_free(d3d10_deferred_state_t *ds)
 static void d3d10_deferred_build_pass(D3D10Device device,
       d3d10_deferred_state_t *ds, unsigned i)
 {
-   static const D3D10_INPUT_ELEMENT_DESC desc[] = {
-      { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0,
-         offsetof(d3d10_vertex_t, position),
-         D3D10_INPUT_PER_VERTEX_DATA, 0 },
-      { "TEXCOORD", 1, DXGI_FORMAT_R32G32_FLOAT, 0,
-         offsetof(d3d10_vertex_t, texcoord),
-         D3D10_INPUT_PER_VERTEX_DATA, 0 },
-   };
    d3d10_deferred_pass_t *p = &ds->passes[i];
-   char _path[PATH_MAX_LENGTH];
-   size_t _len = strlcpy(_path, p->path ? p->path : "", sizeof(_path));
    unsigned j;
 
-   strlcpy_lit(_path + _len, ".vs.hlsl", sizeof(_path) - _len);
-   d3d10_init_shader(device, p->vs_src, 0,
-         _path, "main", NULL, NULL, desc, countof(desc),
-         &p->shader);
-
-   strlcpy_lit(_path + _len, ".ps.hlsl", sizeof(_path) - _len);
-   d3d10_init_shader(device, p->ps_src, 0, _path,
-         NULL, "main", NULL, NULL, 0,
+   d3d10_pass_stages(device, &ds->codes, p->vs_src, p->ps_src, p->path,
          &p->shader);
 
    free(p->vs_src);
@@ -3830,6 +3846,7 @@ static bool d3d10_gfx_set_shader(void* data,
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
    unsigned         i;
    void*            include_cache = NULL;
+   d3d_pass_codes_t codes;
    d3d10_texture_t* source = NULL;
    d3d10_video_t*   d3d10  = (d3d10_video_t*)data;
 
@@ -3848,6 +3865,7 @@ static bool d3d10_gfx_set_shader(void* data,
       return false;
    }
 
+   d3d_pass_codes_init(&codes);
    d3d10->chain.shader_preset = (struct video_shader*)calloc(1, sizeof(*d3d10->chain.shader_preset));
 
    if (!video_shader_load_preset_into_shader(path, d3d10->chain.shader_preset)
@@ -3913,28 +3931,10 @@ static bool d3d10_gfx_set_shader(void* data,
          goto error;
 
       {
-         static const D3D10_INPUT_ELEMENT_DESC desc[] = {
-            { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(d3d10_vertex_t, position),
-               D3D10_INPUT_PER_VERTEX_DATA, 0 },
-            { "TEXCOORD", 1, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(d3d10_vertex_t, texcoord),
-               D3D10_INPUT_PER_VERTEX_DATA, 0 },
-         };
-         char _path[PATH_MAX_LENGTH];
-         const char *slang_path = d3d10->chain.shader_preset->pass[i].source.path;
-         const char *vs_src     = d3d10->chain.shader_preset->pass[i].source.string.vertex;
-         const char *ps_src     = d3d10->chain.shader_preset->pass[i].source.string.fragment;
-         size_t _len            = strlcpy(_path, slang_path, sizeof(_path));
-         strlcpy_lit(_path + _len, ".vs.hlsl", sizeof(_path) - _len);
-
-         d3d10_init_shader(d3d10->device, vs_src, 0,
-               _path, "main", NULL, NULL, desc,
-               countof(desc), &d3d10->chain.pass[i].shader);
-
-         strlcpy_lit(_path + _len, ".ps.hlsl", sizeof(_path) - _len);
-
-         d3d10_init_shader(d3d10->device, ps_src,
-               0, _path, NULL, "main",
-               NULL, NULL, 0,
+         d3d10_pass_stages(d3d10->device, &codes,
+               d3d10->chain.shader_preset->pass[i].source.string.vertex,
+               d3d10->chain.shader_preset->pass[i].source.string.fragment,
+               d3d10->chain.shader_preset->pass[i].source.path,
                &d3d10->chain.pass[i].shader);
 
          free(d3d10->chain.shader_preset->pass[i].source.string.vertex);
@@ -3964,6 +3964,7 @@ static bool d3d10_gfx_set_shader(void* data,
       }
    }
    glslang_include_cache_free(include_cache);
+   d3d_pass_codes_free(&codes);
    include_cache = NULL;
 
    if (!d3d10_load_luts(d3d10))
@@ -3977,6 +3978,7 @@ static bool d3d10_gfx_set_shader(void* data,
 
 error:
    glslang_include_cache_free(include_cache);
+   d3d_pass_codes_free(&codes);
    d3d10_free_shader_preset(d3d10);
 #endif
 

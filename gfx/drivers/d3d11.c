@@ -83,6 +83,7 @@
 #include <libretro.h>
 #include <libretro_d3d11.h>
 #include "../common/d3dcompiler_common.h"
+#include "../common/d3d_pass_code.h"
 #include "../common/d3d_builtin.h"
 #include <queues/task_queue.h>
 #include <retro_atomic.h>
@@ -4268,6 +4269,7 @@ typedef struct d3d11_deferred_state
     * the task thread for the finalize to install */
    d3d11_chain_t            *tpl;
    d3d11_texture_t           luts[GFX_MAX_TEXTURES];
+   d3d_pass_codes_t          codes;    /* what the builds compiled */
 } d3d11_deferred_state_t;
 
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
@@ -4394,6 +4396,7 @@ static bool d3d11_shader_load_begin(void *data,
    ds->viewer_colour = !ds->tpl
       && (d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE) != 0;
 #endif
+   d3d_pass_codes_init(&ds->codes);
    deferred->driver_data     = ds;
    return true;
 #else
@@ -4415,9 +4418,44 @@ static bool d3d11_process_viewer(struct video_shader *preset, unsigned i,
    return slang_process(preset, i, RARCH_SHADER_HLSL, model, map, sem);
 }
 
+/* A pass's two stages in @out, compiled or taken from @codes, and the
+ * layout of what it draws unless @out has one; without @vs its vertex
+ * stage is left alone. On any thread. */
+static bool d3d11_pass_stages(D3D11Device device, d3d_pass_codes_t *codes,
+      const char *vs, const char *ps, const char *path,
+      d3d11_shader_t *out, enum d3d11_feature_level_hint hint)
+{
+   static const D3D11_INPUT_ELEMENT_DESC desc[] = {
+      { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0,
+         offsetof(d3d11_vertex_t, position),
+         D3D11_INPUT_PER_VERTEX_DATA, 0 },
+      { "TEXCOORD", 1, DXGI_FORMAT_R32G32_FLOAT, 0,
+         offsetof(d3d11_vertex_t, texcoord),
+         D3D11_INPUT_PER_VERTEX_DATA, 0 },
+   };
+   bool sm5              = hint != D3D11_FEATURE_LEVEL_HINT_DONTCARE;
+   const char *vs_target = sm5 ? "vs_5_0" : "vs_4_0";
+   const char *ps_target = sm5 ? "ps_5_0" : "ps_4_0";
+   d3d_pass_code_t code;
+
+   if (vs && d3d_pass_code_get(codes, vs, path, vs_target, &code))
+   {
+      device->lpVtbl->CreateVertexShader(device, code.data, code.len,
+            NULL, &out->vs);
+      if (!out->layout)
+         device->lpVtbl->CreateInputLayout(device, desc, countof(desc),
+               code.data, code.len, &out->layout);
+   }
+   if (d3d_pass_code_get(codes, ps, path, ps_target, &code))
+      device->lpVtbl->CreatePixelShader(device, code.data, code.len,
+            NULL, &out->ps);
+   return out->vs && out->ps && out->layout;
+}
+
 /* The stages of a pass that reads the frame, for a viewer's; a vertex
  * stage no different from the pass's own, @same_vs, is that one. */
-static bool d3d11_compile_viewer(D3D11Device device, const char *vs,
+static bool d3d11_compile_viewer(D3D11Device device,
+      d3d_pass_codes_t *codes, const char *vs,
       const char *ps, const char *path, d3d11_shader_t *out,
       d3d11_shader_t *original, bool same_vs,
       enum d3d11_feature_level_hint hint)
@@ -4427,12 +4465,11 @@ static bool d3d11_compile_viewer(D3D11Device device, const char *vs,
       out->vs = original->vs;
       out->vs->lpVtbl->AddRef(out->vs);
    }
-   else
-      d3d11_init_shader(device, vs, 0, path, "main", NULL, NULL, NULL, 0, out, hint);
-   d3d11_init_shader(device, ps, 0, path, NULL, "main", NULL, NULL, 0, out, hint);
    out->layout = original->layout;
-   if (out->layout) out->layout->lpVtbl->AddRef(out->layout);
-   return out->vs && out->ps && out->layout;
+   if (out->layout)
+      out->layout->lpVtbl->AddRef(out->layout);
+   return d3d11_pass_stages(device, codes, out->vs ? NULL : vs, ps, path,
+         out, hint);
 }
 
 static void d3d11_deferred_state_unref(d3d11_deferred_state_t *ds)
@@ -4460,6 +4497,7 @@ static void d3d11_deferred_state_unref(d3d11_deferred_state_t *ds)
       free(ds->passes[i].ps_src);
       free(ds->passes[i].path);
    }
+   d3d_pass_codes_free(&ds->codes);
    free(ds);
 }
 
@@ -4503,31 +4541,15 @@ static void d3d11_deferred_state_free(d3d11_deferred_state_t *ds)
 static void d3d11_deferred_build_pass(D3D11Device device,
       d3d11_deferred_state_t *ds, unsigned i)
 {
-   static const D3D11_INPUT_ELEMENT_DESC desc[] = {
-      { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0,
-         offsetof(d3d11_vertex_t, position),
-         D3D11_INPUT_PER_VERTEX_DATA, 0 },
-      { "TEXCOORD", 1, DXGI_FORMAT_R32G32_FLOAT, 0,
-         offsetof(d3d11_vertex_t, texcoord),
-         D3D11_INPUT_PER_VERTEX_DATA, 0 },
-   };
    d3d11_deferred_pass_t *p = &ds->passes[i];
-   char _path[PATH_MAX_LENGTH];
-   size_t _len = strlcpy(_path, p->path ? p->path : "", sizeof(_path));
    unsigned j;
 
-   strlcpy_lit(_path + _len, ".vs.hlsl", sizeof(_path) - _len);
-   d3d11_init_shader(device, p->vs_src, 0,
-         _path, "main", NULL, NULL, desc, countof(desc),
+   d3d11_pass_stages(device, &ds->codes, p->vs_src, p->ps_src, p->path,
          &p->shader, ds->feat_level_hint);
 
-   strlcpy_lit(_path + _len, ".ps.hlsl", sizeof(_path) - _len);
-   d3d11_init_shader(device, p->ps_src, 0, _path,
-         NULL, "main", NULL, NULL, 0,
-         &p->shader, ds->feat_level_hint);
-
-   if (p->viewer_vs_src && !d3d11_compile_viewer(device, p->viewer_vs_src,
-            p->viewer_ps_src, p->path, &p->viewer_shader, &p->shader,
+   if (p->viewer_vs_src && !d3d11_compile_viewer(device, &ds->codes,
+            p->viewer_vs_src, p->viewer_ps_src, p->path,
+            &p->viewer_shader, &p->shader,
             p->vs_src && !strcmp(p->viewer_vs_src, p->vs_src),
             ds->feat_level_hint))
       retro_atomic_store_release_int(&ds->failed, 1);
@@ -5078,7 +5100,7 @@ static bool d3d11_load_luts(d3d11_video_t *d3d11)
  * buffers made. */
 static bool d3d11_pass_build(d3d11_video_t *d3d11, unsigned i,
       unsigned shader_model, enum d3d11_feature_level_hint feat_level_hint,
-      void *include_cache)
+      void *include_cache, d3d_pass_codes_t *codes)
 {
    int j;
    d3d11_texture_t *source = i ? &d3d11->chain.pass[i - 1].rt
@@ -5163,27 +5185,10 @@ static bool d3d11_pass_build(d3d11_video_t *d3d11, unsigned i,
       return false;
 
    {
-      static const D3D11_INPUT_ELEMENT_DESC desc[] = {
-         { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(d3d11_vertex_t, position),
-            D3D11_INPUT_PER_VERTEX_DATA, 0 },
-         { "TEXCOORD", 1, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(d3d11_vertex_t, texcoord),
-            D3D11_INPUT_PER_VERTEX_DATA, 0 },
-      };
-      char _path[PATH_MAX_LENGTH];
-      const char *slang_path = d3d11->chain.shader_preset->pass[i].source.path;
-      const char *vs_src     = d3d11->chain.shader_preset->pass[i].source.string.vertex;
-      const char *ps_src     = d3d11->chain.shader_preset->pass[i].source.string.fragment;
-      size_t _len            = strlcpy(_path, slang_path, sizeof(_path));
-      strlcpy_lit(_path + _len, ".vs.hlsl", sizeof(_path) - _len);
-
-      d3d11_init_shader(d3d11->device, vs_src, 0,
-            _path, "main", NULL, NULL, desc, countof(desc),
-            &d3d11->chain.pass[i].shader, feat_level_hint);
-
-      strlcpy_lit(_path + _len, ".ps.hlsl", sizeof(_path) - _len);
-
-      d3d11_init_shader(d3d11->device, ps_src, 0, _path,
-            NULL, "main", NULL, NULL, 0,
+      d3d11_pass_stages(d3d11->device, codes,
+            d3d11->chain.shader_preset->pass[i].source.string.vertex,
+            d3d11->chain.shader_preset->pass[i].source.string.fragment,
+            d3d11->chain.shader_preset->pass[i].source.path,
             &d3d11->chain.pass[i].shader, feat_level_hint);
 
       free(d3d11->chain.shader_preset->pass[i].source.string.vertex);
@@ -5204,7 +5209,7 @@ static bool d3d11_pass_build(d3d11_video_t *d3d11, unsigned i,
       if (!d3d11_process_viewer(d3d11->chain.shader_preset, i, shader_model,
                &semantics_map, d3d11->chain.pass[i].viewer_colour_rows,
                &d3d11->chain.pass[i].viewer_semantics)) return false;
-      built = d3d11_compile_viewer(d3d11->device,
+      built = d3d11_compile_viewer(d3d11->device, codes,
             d3d11->chain.shader_preset->pass[i].source.string.vertex,
             d3d11->chain.shader_preset->pass[i].source.string.fragment,
             d3d11->chain.shader_preset->pass[i].source.path,
@@ -5262,6 +5267,7 @@ static void d3d11_frame_rect_rebuild(d3d11_video_t *d3d11)
    unsigned i;
    unsigned shader_model;
    enum d3d11_feature_level_hint hint;
+   d3d_pass_codes_t codes;
 
    d3d11->chain.frame_rect.rebuild = false;
    if (!d3d11->chain.shader_preset)
@@ -5270,13 +5276,15 @@ static void d3d11_frame_rect_rebuild(d3d11_video_t *d3d11)
    d3d11_views_free_chains(d3d11, 0);
    d3d11_views_images_free(d3d11);
    shader_model = d3d11_shader_model(d3d11, &hint);
+   d3d_pass_codes_init(&codes);
    for (i = 0; i < d3d11->chain.shader_preset->passes; i++)
    {
       pass_semantics_t *sem = &d3d11->chain.pass[i].semantics;
       if (!sem->frame_unspec || sem->frame_smooth == d3d11->chain.frame_rect.smooth)
          continue;
       d3d11_pass_release_programs(&d3d11->chain.pass[i]);
-      if (!d3d11_pass_build(d3d11, i, shader_model, hint, NULL))
+      if (!d3d11_pass_build(d3d11, i, shader_model, hint, NULL,
+               &codes))
       {
          /* Built as it was, which it was before. */
          bool smooth               = d3d11->chain.frame_rect.smooth;
@@ -5284,10 +5292,11 @@ static void d3d11_frame_rect_rebuild(d3d11_video_t *d3d11)
                "setting.\n", i);
          d3d11_pass_release_programs(&d3d11->chain.pass[i]);
          d3d11->chain.frame_rect.smooth  = !smooth;
-         d3d11_pass_build(d3d11, i, shader_model, hint, NULL);
+         d3d11_pass_build(d3d11, i, shader_model, hint, NULL, &codes);
          d3d11->chain.frame_rect.smooth  = smooth;
       }
    }
+   d3d_pass_codes_free(&codes);
 }
 
 #endif
@@ -5299,6 +5308,7 @@ static bool d3d11_gfx_set_shader(void* data, enum rarch_shader_type type, const 
    unsigned         i;
    unsigned         shader_model;
    void*            include_cache;
+   d3d_pass_codes_t codes;
    d3d11_video_t*   d3d11  = (d3d11_video_t*)data;
 
    if (!d3d11)
@@ -5347,12 +5357,14 @@ static bool d3d11_gfx_set_shader(void* data, enum rarch_shader_type type, const 
          || !video_shader_check_hdr_output(d3d11->chain.shader_preset, d3d11_hdr_output_mode(d3d11)))
       goto error;
 
+   d3d_pass_codes_init(&codes);
    include_cache = glslang_include_cache_new();
    for (i = 0; i < d3d11->chain.shader_preset->passes; i++)
       if (!d3d11_pass_build(d3d11, i, shader_model, feat_level_hint,
-               include_cache))
+               include_cache, &codes))
          break;
    glslang_include_cache_free(include_cache);
+   d3d_pass_codes_free(&codes);
    if (i < d3d11->chain.shader_preset->passes)
       goto error;
    d3d11_sensor_readers_sync(&d3d11->chain, &d3d11->sensor_readers);

@@ -479,7 +479,9 @@ enum video_shader_cache_kind
    VIDEO_SHADER_CACHE_SPIRV = 0,
    VIDEO_SHADER_CACHE_ORBIS_BINARY,
    /* The Vulkan driver's VkPipelineCache blob, one entry per GPU */
-   VIDEO_SHADER_CACHE_VULKAN_PIPELINE
+   VIDEO_SHADER_CACHE_VULKAN_PIPELINE,
+   /* One stage's bytecode, as D3DCompile made it */
+   VIDEO_SHADER_CACHE_DXBC
 };
 
 /* A cache entry's bytes, read-only, until video_shader_cache_unmap() */

@@ -28,6 +28,10 @@ typedef ID3DBlob*                D3DBlob;
  * compiling at once find it loaded.  False when it cannot be had. */
 bool d3d_compiler_load(void);
 
+/* A number that tells the compiler that d3d_compile() uses from other
+ * ones and other builds of it, the same in every run */
+UINT32 d3d_compiler_id(void);
+
 bool d3d_compile(const char* src, size_t len,
       LPCSTR src_name, LPCSTR entrypoint, LPCSTR target, D3DBlob* out);
 
