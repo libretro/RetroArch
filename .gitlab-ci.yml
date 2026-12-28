@@ -333,7 +333,7 @@ build-retroarch-linux-i686:
     - "cp -f gfx/video_filters/*.filt ${MEDIA_PATH}/${CI_PROJECT_NAME}/filters/video"
 
 build-retroarch-linux-aarch64:
-  image: $CI_SERVER_HOST:5050/libretro-infrastructure/libretro-build-aarch64-ubuntu:latest
+  image: $AARCH64_REGISTRY/libretro-infrastructure/libretro-build-aarch64-ubuntu:latest
   stage: build
   tags:
     - aarch64
