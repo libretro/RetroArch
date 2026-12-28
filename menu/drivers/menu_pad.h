@@ -70,8 +70,12 @@ static uintptr_t menu_pad_shell(unsigned model, float scale)
    if (*slot && (pad_preview.model != model
             || pad_preview.factor != factor))
    {
-      gfx_surface_free(pad_preview.touch);
-      pad_preview.touch = NULL;
+      unsigned i;
+      for (i = 0; i < 4; i++)
+      {
+         gfx_surface_free(pad_preview.touch[i]);
+         pad_preview.touch[i] = NULL;
+      }
       gfx_surface_free(*slot);
       *slot = NULL;
    }
@@ -92,14 +96,19 @@ static uintptr_t menu_pad_shell(unsigned model, float scale)
             continue;
          uploaded = menu_pad_raster(&menu_pad_layouts[model], img.pixels, factor)
                && gfx_surface_submit_image_now_borrowed(*slot, &img);
-         if (uploaded && (model == MENU_PAD_PS4 || model == MENU_PAD_PS5)
-               && gfx_surface_still(&pad_preview.touch, gfx_display_texture_filter()))
+         if (uploaded && (model == MENU_PAD_PS4 || model == MENU_PAD_PS5))
          {
             /* The synchronous upload has finished borrowing the shell. */
             menu_pad_touch_mask(img.pixels, factor);
-            img.width = 88 * factor;
-            img.height = 52 * factor;
-            gfx_surface_submit_image_now_borrowed(pad_preview.touch, &img);
+            {
+               unsigned i;
+               struct texture_image tile = img;
+               tile.width = 44 * factor;
+               tile.height = 26 * factor;
+               for (i = 0; i < 4; i++, tile.pixels += tile.width * tile.height)
+                  if (gfx_surface_still(&pad_preview.touch[i], gfx_display_texture_filter()))
+                     gfx_surface_submit_image_now_borrowed(pad_preview.touch[i], &tile);
+            }
          }
          free(img.pixels);
          if (uploaded)
@@ -203,6 +212,34 @@ static void menu_pad_home(void *ctx, unsigned dims, menu_grid_rect_t rect,
    rect(ctx, dims, x - size + door, y + 1,
          2 * (size - door) + 1, size - 1, ink);
    rect(ctx, dims, x - door, y + size - door, 2 * door + 1, door, base);
+}
+
+/* The three rays on Create/Share and the stacked lines on Options. */
+static void menu_pad_ps_symbol(void *ctx, unsigned dims, menu_grid_rect_t rect,
+      int x, int y, float scale, bool options, bool down)
+{
+   uint32_t ink = down ? 0xff171c24 : 0xffffffff;
+   int stroke = MAX(1, VIDEO_PX(scale));
+   int radius = MAX(2, VIDEO_PX(3 * scale));
+   int i;
+   if (options)
+   {
+      int gap = MAX(1, VIDEO_PX(2 * scale));
+      for (i = -1; i <= 1; i++)
+         rect(ctx, dims, x - radius, y + i * gap - stroke / 2,
+               2 * radius, stroke, ink);
+   }
+   else
+   {
+      rect(ctx, dims, x - stroke / 2, y - radius, stroke, radius, ink);
+      for (i = 0; i < radius; i++)
+      {
+         int offset = radius - i / 2;
+         int row = y - radius / 2 + i;
+         rect(ctx, dims, x - offset - stroke / 2, row, stroke, 1, ink);
+         rect(ctx, dims, x + offset - stroke / 2, row, stroke, 1, ink);
+      }
+   }
 }
 
 void menu_pad_draw(gfx_display_t *disp, void *userdata, unsigned dims,
@@ -310,10 +347,16 @@ void menu_pad_draw(gfx_display_t *disp, void *userdata, unsigned dims,
       PAD_DISC(68, 109, 112, body);
       PAD_DISC(188, 109, 112, body);
    }
-   if (ps && pad_preview.touch_pressed && pad_preview.touch)
-      menu_pad_texture(disp, userdata, dims, VIDEO_PX(88 * scale),
-            VIDEO_PX(52 * scale), GFX_SURFACE_HANDLE(pad_preview.touch),
-            PAD_X(84), PAD_Y(58), on, matrix);
+   if (ps && (pad_preview.ps_buttons & 15))
+      for (i = 0; i < 4; i++)
+         if ((pad_preview.ps_buttons & (1u << i)) && pad_preview.touch[i])
+         {
+            int x = (i & 1) ? 128 : 84;
+            int y = (i & 2) ? 84 : 58;
+            menu_pad_texture(disp, userdata, dims,
+                  PAD_X(x + 44) - PAD_X(x), PAD_Y(y + 26) - PAD_Y(y),
+                  GFX_SURFACE_HANDLE(pad_preview.touch[i]), PAD_X(x), PAD_Y(y), on, matrix);
+         }
    if (xbox)
    {
       PAD_DISC(128, 71, 20, dark);
@@ -322,7 +365,7 @@ void menu_pad_draw(gfx_display_t *disp, void *userdata, unsigned dims,
    else if (nintendo)
       PAD_DISC(147, 101, 12, (pad_preview.switch_buttons & INPUT_SWITCH_HOME) ? on : key);
    else if (ps)
-      PAD_DISC(128, 119, 10, dark);
+      PAD_DISC(128, 119, 10, (pad_preview.ps_buttons & INPUT_PREVIEW_PS) ? on : dark);
    gfx_display_blend_end(disp->dispctx, userdata);
    if (nintendo)
    {
@@ -388,12 +431,24 @@ void menu_pad_draw(gfx_display_t *disp, void *userdata, unsigned dims,
       int x = i ? 256 - layout->select_x : layout->select_x;
       int y = layout->select_y;
       unsigned id = RETRO_DEVICE_ID_JOYPAD_SELECT + i;
-      const char *label = ps ? (i ? "OPTIONS" : pad_preview.dualsense
-            ? "CREATE" : "SHARE") : menu_button_default_label(id, family);
-      float size = MIN(1.0f, (ps ? 15 : 22) * scale /
+      const char *label;
+      float size;
+      if (ps)
+      {
+         struct grid_gpu_ctx gpu;
+         gpu.font = font;
+         gpu.disp = disp;
+         gpu.userdata = userdata;
+         PAD_PILL(x, y, 14, 10, PAD_COLOR(id));
+         menu_pad_ps_symbol(&gpu, dims, grid_gpu_rect, PAD_X(x), PAD_Y(y),
+               scale, i != 0, PAD_DOWN(id) != 0);
+         continue;
+      }
+      label = menu_button_default_label(id, family);
+      size = MIN(1.0f, 22 * scale /
             MAX(1, font_driver_get_message_width(font, label, strlen(label), 1.0f)));
       size = MIN(size, 10 * scale / MAX(1, line_height));
-      PAD_PILL(x, y, ps ? 18 : 26, 10, PAD_COLOR(id));
+      PAD_PILL(x, y, 26, 10, PAD_COLOR(id));
       gfx_display_draw_text(font, label, PAD_X(x),
             PAD_Y(y) + centre * size,
             dims, PAD_INK(id), TEXT_ALIGN_CENTER, size, false, 1.0f, false);
@@ -518,14 +573,22 @@ void menu_pad_software(void *ctx, unsigned dims, int top, int bottom,
          }
          else if (start >= 0)
          {
-            bool pressed = pad_preview.touch_pressed
-                  && menu_pad_touch_row(model, (unsigned)(y / scale))
-                  && start <= (int)(128 * scale) && x > (int)(128 * scale);
-            rect(ctx, dims, ox + start, oy + y, x - start, 1, pressed ? on : shell);
+            int mid = (int)(128 * scale);
+            if ((pad_preview.ps_buttons & 15) && start < mid && x > mid
+                  && menu_pad_touch_row(model, (unsigned)(y / scale)))
+            {
+               unsigned bits = pad_preview.ps_buttons >> (y >= (int)(84 * scale) ? 2 : 0);
+               rect(ctx, dims, ox + start, oy + y, mid - start, 1, (bits & 1) ? on : shell);
+               rect(ctx, dims, ox + mid, oy + y, x - mid, 1, (bits & 2) ? on : shell);
+            }
+            else
+               rect(ctx, dims, ox + start, oy + y, x - start, 1, shell);
             start = -1;
          }
       }
    }
+   if (pad_preview.family == MENU_BUTTONS_PLAYSTATION)
+      SW_DISC(128, 119, 5, (pad_preview.ps_buttons & INPUT_PREVIEW_PS) ? on : 0xff364254);
    if (pad_preview.family == MENU_BUTTONS_NINTENDO)
    {
       int radius = MAX(2, VIDEO_PX(3.5f * scale));
@@ -589,8 +652,13 @@ void menu_pad_software(void *ctx, unsigned dims, int top, int bottom,
    }
    for (i = 0; i < 2; i++)
    {
-      SW_BOX(i ? 256 - p->select_x : p->select_x, p->select_y, 18, 10,
-            SW_COLOR(RETRO_DEVICE_ID_JOYPAD_SELECT + i));
+      unsigned id = RETRO_DEVICE_ID_JOYPAD_SELECT + i;
+      bool ps = pad_preview.family == MENU_BUTTONS_PLAYSTATION;
+      x = i ? 256 - p->select_x : p->select_x;
+      SW_BOX(x, p->select_y, ps ? 14 : 18, 10, SW_COLOR(id));
+      if (ps && scale >= 0.5f)
+         menu_pad_ps_symbol(ctx, dims, rect, SW_X(x), SW_Y(p->select_y),
+               scale, i != 0, SW_COLOR(id) == on);
       x = i ? p->right_x : p->left_x;
       y = i ? p->right_y : p->left_y;
       SW_DISC(x, y, 17, 0xff364254);

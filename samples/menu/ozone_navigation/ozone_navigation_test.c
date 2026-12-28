@@ -3456,9 +3456,12 @@ int main(void)
                      "scaled shell fits its canvas and covers the left stick");
                if (mask && menu_pad_touch_row(i, 80))
                {
+                  unsigned tile = 44 * 26 * factor * factor;
+                  unsigned center = 1 + (13 * 44 * factor + 22) * factor;
                   menu_pad_touch_mask(mask + 1, factor);
-                  CHECK(mask[1 + (22 * 88 * factor + 44) * factor] == 0xffffffffu
-                        && !mask[1 + 22 * 88 * factor * factor]
+                  CHECK(mask[center] && mask[center + tile]
+                        && mask[center + 2 * tile] && mask[center + 3 * tile]
+                        && !mask[1 + 22 * 44 * factor * factor]
                         && !mask[0] && !mask[count + 1],
                         "touchpad mask includes the panel and excludes the grips");
                }

@@ -427,7 +427,9 @@ enum input_switch_preview_button
    INPUT_SWITCH_CHAT    = 4
 };
 unsigned input_switch_preview(unsigned pad);
-uint16_t input_pad_preview(unsigned port, int16_t axes[4], uint16_t triggers[2], bool *touch_pressed);
+/* Low four bits are clicked touch quadrants, left to right, top to bottom. */
+#define INPUT_PREVIEW_PS 0x10u
+uint16_t input_pad_preview(unsigned port, int16_t axes[4], uint16_t triggers[2], unsigned *ps_buttons);
 void input_remote_pad_stop(bool restore);
 #else
 #define input_remote_pad_active() false

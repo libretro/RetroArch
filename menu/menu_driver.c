@@ -441,7 +441,7 @@ static struct
 {
    gfx_surface_t *shell;
    gfx_surface_t *disc;
-   gfx_surface_t *touch;
+   gfx_surface_t *touch[4];
    uint32_t *mask;
    unsigned mask_model;
    unsigned model;
@@ -453,7 +453,7 @@ static struct
    bool dualsense;
    unsigned switch_buttons;
    bool switch2;
-   bool touch_pressed;
+   unsigned ps_buttons;
    bool visible;
    bool testing;
    bool closing;
@@ -20050,7 +20050,7 @@ static void menu_pad_update(menu_list_t *menu_list, settings_t *settings)
       pad_preview.switch_buttons = family == MENU_BUTTONS_NINTENDO
             ? input_switch_preview(pad) : 0;
       pad_preview.buttons = input_pad_preview(0, pad_preview.axes,
-            pad_preview.triggers, &pad_preview.touch_pressed);
+            pad_preview.triggers, &pad_preview.ps_buttons);
       /* Show the Back binding until release, too. */
       if (pad_preview.closing && !(pad_preview.buttons &
             (1u << (settings->bools.input_menu_swap_ok_cancel_buttons
@@ -21901,8 +21901,12 @@ void menu_button_textures_free(void)
 #ifdef HAVE_REMOTE_RETROPAD
    gfx_surface_free(pad_preview.shell);
    gfx_surface_free(pad_preview.disc);
-   gfx_surface_free(pad_preview.touch);
-   pad_preview.shell = pad_preview.disc = pad_preview.touch = NULL;
+   for (id = 0; id < 4; id++)
+   {
+      gfx_surface_free(pad_preview.touch[id]);
+      pad_preview.touch[id] = NULL;
+   }
+   pad_preview.shell = pad_preview.disc = NULL;
 #endif
 #ifdef HAVE_OVERLAY
    overlay_canvas_free();

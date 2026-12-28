@@ -15861,7 +15861,7 @@ unsigned input_switch_preview(unsigned pad)
 }
 
 /* Read the port bindings before core remaps and menu action swapping. */
-uint16_t input_pad_preview(unsigned port, int16_t axes[4], uint16_t triggers[2], bool *touch_pressed)
+uint16_t input_pad_preview(unsigned port, int16_t axes[4], uint16_t triggers[2], unsigned *ps_buttons)
 {
    input_driver_state_t *st = &input_driver_st;
    settings_t *settings = config_get_ptr();
@@ -15869,7 +15869,7 @@ uint16_t input_pad_preview(unsigned port, int16_t axes[4], uint16_t triggers[2],
    rarch_joypad_info_t info;
    unsigned i;
    const input_pad_view_t *view;
-   *touch_pressed = false;
+   *ps_buttons = 0;
    triggers[0] = triggers[1] = 0;
    memset(axes, 0, 4 * sizeof(*axes));
    if (port >= MAX_USERS || port >= settings->uints.input_max_users
@@ -15879,7 +15879,23 @@ uint16_t input_pad_preview(unsigned port, int16_t axes[4], uint16_t triggers[2],
    info.auto_binds = input_autoconf_binds[info.joy_idx];
    info.axis_threshold = settings->floats.input_player_axis_threshold[port];
    view = input_pad_touchpad(joypad, info.joy_idx);
-   *touch_pressed = view && (view->touch_down & INPUT_PAD_TOUCH_PRESS);
+   /* Both Sony HID handlers mirror PS to the menu bit. SDL's
+    * standardized gamepad layout exposes Guide at button 5. */
+   if (view && BIT256_GET(view->buttons, RARCH_MENU_TOGGLE))
+      *ps_buttons |= INPUT_PREVIEW_PS;
+   if (view && joypad->button && st->primary_joypad
+         && (string_is_equal(st->primary_joypad->ident, "sdl2")
+          || string_is_equal(st->primary_joypad->ident, "sdl3"))
+         && joypad->button(info.joy_idx, 5))
+      *ps_buttons |= INPUT_PREVIEW_PS;
+   if (view && (view->touch_down & INPUT_PAD_TOUCH_PRESS))
+      for (i = 0; i < INPUT_PAD_VIEW_TOUCHES; i++)
+         if (view->touch_down & (1u << i))
+         {
+            unsigned quadrant = (input_touchpad_x(view, i) >= 0 ? 1 : 0)
+                              + (input_touchpad_y(view, i) >= 0 ? 2 : 0);
+            *ps_buttons |= 1u << quadrant;
+         }
    /* Read pressure independently of the digital activation threshold. */
    for (i = 0; i < 2; i++)
    {

@@ -104,19 +104,25 @@ static bool menu_pad_touch_row(unsigned model, unsigned y)
        || (model == MENU_PAD_PS5 && y >= 58 && y < 110);
 }
 
+/* Pack four consecutive tiles in the unused front of the shell buffer. */
 static void menu_pad_touch_mask(uint32_t *pixels, unsigned factor)
 {
    unsigned y, width = 256 * factor;
    for (y = 0; y < 52 * factor; y++)
    {
       uint32_t *src = pixels + (y + 58 * factor) * width;
-      uint32_t *dst = pixels + y * 88 * factor;
+      unsigned half = 44 * factor;
+      unsigned tile = half * 26 * factor;
+      uint32_t *dst = pixels + (y >= 26 * factor ? 2 * tile : 0)
+            + (y % (26 * factor)) * half;
       unsigned left = 128 * factor, right = left;
       while (left > 84 * factor && (src[left - 1] >> 24))
          left--;
       while (right < 172 * factor && (src[right] >> 24))
          right++;
-      memset(dst, 0, 88 * factor * sizeof(*dst));
-      memcpy(dst + left - 84 * factor, src + left, (right - left) * sizeof(*dst));
+      memset(dst, 0, half * sizeof(*dst));
+      memset(dst + tile, 0, half * sizeof(*dst));
+      memcpy(dst + left - 84 * factor, src + left, (128 * factor - left) * sizeof(*dst));
+      memcpy(dst + tile, src + 128 * factor, (right - 128 * factor) * sizeof(*dst));
    }
 }

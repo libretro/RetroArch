@@ -2625,7 +2625,7 @@ static void lane_triggers(void)
    {
       int16_t axes[4];
       uint16_t triggers[2];
-      bool pressed;
+      unsigned pressed;
       input_pad_preview(0, axes, triggers, &pressed);
       CHECK(triggers[0] == 16383 && !triggers[1],
             "preview: half pressure before digital activation");
@@ -2638,7 +2638,7 @@ static void lane_triggers(void)
    {
       int16_t axes[4];
       uint16_t triggers[2];
-      bool pressed;
+      unsigned pressed;
       input_pad_preview(0, axes, triggers, &pressed);
       CHECK(triggers[0] == l2 && triggers[1] == r2, "preview: independent trigger pressure");
    }
@@ -9596,7 +9596,7 @@ static void lane_touchpad(void)
    {
       int16_t axes[4];
       uint16_t triggers[2];
-      bool pressed;
+      unsigned pressed;
       input_pad_preview(0, axes, triggers, &pressed);
       CHECK(!pressed, "controller preview tracks the physical touchpad click");
    }
@@ -9608,9 +9608,22 @@ static void lane_touchpad(void)
    {
       int16_t axes[4];
       uint16_t triggers[2];
-      bool pressed;
+      unsigned pressed;
       input_pad_preview(0, axes, triggers, &pressed);
-      CHECK(pressed, "controller preview tracks the physical touchpad click");
+      CHECK(pressed == 8, "preview: lower right touchpad click");
+      touch_finger(0, true, -1, -1);
+      touch_finger(1, true, 1, 1);
+      BIT256_SET(touch_lent.buttons, RARCH_MENU_TOGGLE);
+      TOUCH_READ();
+      input_pad_preview(0, axes, triggers, &pressed);
+      CHECK(pressed == (INPUT_PREVIEW_PS | 9), "preview: PS and two diagonal clicks");
+      touch_finger(0, true, -1, 1);
+      touch_finger(1, true, 1, -1);
+      BIT256_CLEAR_ALL(touch_lent.buttons);
+      TOUCH_READ();
+      input_pad_preview(0, axes, triggers, &pressed);
+      CHECK(pressed == 6, "preview: opposite diagonal and PS released");
+      touch_finger(1, false, 0, 0);
    }
 #endif
    touch_finger(1, true, 0, 0);
