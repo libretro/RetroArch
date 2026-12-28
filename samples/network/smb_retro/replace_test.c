@@ -20,6 +20,7 @@
 #include <rthreads/rthreads.h>
 #include <streams/file_stream.h>
 #ifdef HAVE_NFSCLIENT
+#include <net/net_nfs3.h>
 #include "../../../libretro-common/vfs/vfs_implementation_nfs.h"
 #else
 #include "../../../libretro-common/vfs/vfs_implementation_smb.h"
@@ -48,12 +49,20 @@ struct relay
    unsigned   asked;       /* requests made on the cut one after that */
    retro_atomic_int_t cut; /* it came to that */
    retro_atomic_int_t client;
+   retro_atomic_int_t accepts;
 };
 
 static const char *server;
 static const char *relay_host;
 static uint16_t    server_port;
 static uint16_t    relay_port;
+#ifdef HAVE_NFSCLIENT
+/* with_one_port()'s: whether to call the server from one port, which it
+ * is once known, and the id of the first request passed on */
+static bool        one_port;
+static uint16_t    one_port_nr;
+static uint32_t    first_id;
+#endif
 
 static int dial(const char *host, uint16_t port, bool listener)
 {
@@ -70,6 +79,43 @@ static int dial(const char *host, uint16_t port, bool listener)
       socket_close(fd);
    return -1;
 }
+
+#ifdef HAVE_NFSCLIENT
+/* The port a client gets by chance, or from a system that hands them out
+ * in the same order after each start */
+static int dial_from_one_port(void)
+{
+   struct addrinfo *addr = NULL;
+   struct sockaddr_in from;
+   struct linger hard;
+   socklen_t len = sizeof(from);
+   int on = 1;
+   int fd = socket_init((void**)&addr, server_port, server, SOCKET_TYPE_STREAM, AF_INET);
+   bool ok = fd >= 0 && addr;
+   /* gone at once when closed, and the port free again */
+   hard.l_onoff  = 1;
+   hard.l_linger = 0;
+   memset(&from, 0, sizeof(from));
+   from.sin_family = AF_INET;
+   from.sin_port   = htons(one_port_nr);
+   ok = ok
+      && setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (const char*)&on, sizeof(on)) == 0
+      && setsockopt(fd, SOL_SOCKET, SO_LINGER, (const char*)&hard, sizeof(hard)) == 0
+      && bind(fd, (struct sockaddr*)&from, sizeof(from)) == 0
+      && socket_connect(fd, addr) == 0
+      && getsockname(fd, (struct sockaddr*)&from, &len) == 0;
+   if (addr)
+      freeaddrinfo_retro(addr);
+   if (ok)
+   {
+      one_port_nr = ntohs(from.sin_port);
+      return fd;
+   }
+   if (fd >= 0)
+      socket_close(fd);
+   return -1;
+}
+#endif
 
 /* One frame from @fd into r->buf, 0 at the end of the connection.
  * *@last: it ends a message. */
@@ -136,6 +182,11 @@ static void relay_carry(struct relay *r, int client, int up, unsigned *seen)
       }
       if (!(len = relay_take(r, client, &last)))
          return;
+#ifdef HAVE_NFSCLIENT
+      if (!*seen)
+         first_id = ((uint32_t)r->buf[4] << 24) | ((uint32_t)r->buf[5] << 16)
+            | ((uint32_t)r->buf[6] << 8) | r->buf[7];
+#endif
       if (last && ++*seen == r->cut_at)
       {
          retro_atomic_store_release_int(&r->cut, 1);
@@ -173,9 +224,16 @@ static void relay_run(void *data)
          socket_close(client);
          break;
       }
+#ifdef HAVE_NFSCLIENT
+      else if (!mute && (up = one_port ? dial_from_one_port()
+            : dial(server, server_port, false)) >= 0)
+#else
       else if (!mute && (up = dial(server, server_port, false)) >= 0)
+#endif
       {
          retro_atomic_store_release_int(&r->client, client);
+         retro_atomic_store_release_int(&r->accepts,
+               retro_atomic_load_acquire_int(&r->accepts) + 1);
          relay_carry(r, client, up, &seen);
          socket_close(up);
       }
@@ -195,6 +253,7 @@ static bool relay_start(struct relay *r, unsigned cut_at, bool after,
    retro_atomic_int_init(&r->quit, 0);
    retro_atomic_int_init(&r->cut, 0);
    retro_atomic_int_init(&r->client, -1);
+   retro_atomic_int_init(&r->accepts, 0);
    r->cut_at = cut_at;
    r->after  = after;
    r->gone   = gone;
@@ -519,6 +578,58 @@ static int with_a_cut(bool after, bool gone)
    return 0;
 }
 
+#ifdef HAVE_NFSCLIENT
+#define THEIR_BYTE 0x33
+#define THEIR_LEN  100
+
+/* Another computer */
+static struct rnfs_ctx *their_client(void)
+{
+   struct rnfs_ctx *c = rnfs_new();
+   if (!c)
+      return NULL;
+   rnfs_set_timeout(c, share_timeout);
+   rnfs_set_version(c, nargs > 5 ? (unsigned)atoi(args[5]) : 3);
+   rnfs_set_ports(c, server_port, (uint16_t)atoi(args[4]));
+   if (rnfs_connect(c, args[1], args[2]) == 0)
+      return c;
+   rnfs_free(c);
+   return NULL;
+}
+
+/* Sessions whose connection comes from the port the last one had: the
+ * server is not to take their requests for those of that one. */
+static int with_one_port(void)
+{
+   static const size_t lens[] = { 5000, 3000, 4000, 6000 };
+   struct relay r;
+   unsigned i;
+   uint32_t ids[4];
+   char save[600];
+
+   share_url(save, sizeof(save), false, "replace.srm");
+   one_port    = true;
+   one_port_nr = 0;
+   for (i = 0; i < 4; i++)
+   {
+      bool ok;
+      CHECK(share_setup(true, false), "settings for the relay");
+      CHECK(relay_start(&r, 0, false, false, false), "relay");
+      ok     = put(save, 0x40 + (int)i, lens[i]);
+      CHECK(share_setup(false, false), "settings");
+      relay_stop(&r);
+      ids[i] = first_id;
+      CHECK(ok, "write the save from the same port");
+      CHECK(holds(save, 0x40 + (int)i, lens[i]), "a save written from the same port is there");
+      CHECK(!i || ids[i] != ids[i - 1], "each session starts at an id of its own");
+   }
+   one_port = false;
+   CHECK(filestream_delete(save) == 0, "delete the save");
+   printf("ok:   a save in each of %u sessions from one port\n", i);
+   return 0;
+}
+#endif
+
 /* A server that goes silent at each request of the write in turn, or at
  * each of the @last ones: from the end of the temporary on, the write
  * waits for it once. */
@@ -533,7 +644,14 @@ static int with_a_silence(unsigned last)
    bool cut      = true;
    char save[600], temp[610], old[610];
 
+#ifdef HAVE_NFSCLIENT
+   /* In a folder, which a rename has to look up */
+   struct rnfs_ctx *c = their_client();
+   CHECK(c && rnfs_mkdir(c, "silent") == 0, "make the folder");
+   share_url(save, sizeof(save), false, "silent/replace.srm");
+#else
    share_url(save, sizeof(save), false, "replace.srm");
+#endif
    snprintf(temp, sizeof(temp), "%s.tmp", save);
    snprintf(old,  sizeof(old),  "%s.prev", save);
 
@@ -570,6 +688,11 @@ static int with_a_silence(unsigned last)
       CHECK(holds(save, OLD_BYTE, old_len) || holds(save, NEW_BYTE, new_len),
             "the old or the new save is whole");
       CHECK(ok || cut, "a write nothing stopped succeeds");
+#ifdef HAVE_NFSCLIENT
+      /* The first request is the mount's */
+      if (cut && n > 1 && path_presence(temp) == 0)
+         CHECK(!r.redials, "a silent server is not dialled again for a create");
+#endif
       if (cut && whole)
       {
 #if defined(HAVE_RETROSMB) || defined(HAVE_NFSCLIENT)
@@ -588,6 +711,10 @@ static int with_a_silence(unsigned last)
    filestream_delete(temp);
    filestream_delete(old);
    CHECK(filestream_delete(save) == 0, "delete the save");
+#ifdef HAVE_NFSCLIENT
+   CHECK(rnfs_rmdir(c, "silent") == 0, "remove the folder");
+   rnfs_free(c);
+#endif
    printf("ok:   silent at the last %u of %u requests, %u of them waited for once\n",
          requests < last ? requests : last, requests, once);
    return 0;
@@ -623,6 +750,164 @@ static int with_a_silent_read(void)
    CHECK(!kept, "a silent connection is not asked again");
    CHECK(filestream_delete(save) == 0, "delete the save");
    printf("ok:   silent in a read, and not asked again\n");
+   return 0;
+}
+#endif
+
+#ifdef HAVE_NFSCLIENT
+static bool their_holds(struct rnfs_ctx *c, const char *path, int byte, size_t len)
+{
+   uint8_t data[512];
+   int64_t got;
+   size_t  n = 0;
+   struct rnfs_file *f = rnfs_open(c, path, RNFS_O_RDONLY);
+   if (!f)
+      return false;
+   while ((got = rnfs_read(c, f, data, sizeof(data))) > 0)
+      for (n += (size_t)got; got > 0; got--)
+         if (data[got - 1] != byte)
+            n = len + 1;
+   rnfs_close(c, f);
+   return got == 0 && n == len;
+}
+
+static bool their_put(struct rnfs_ctx *c, const char *path)
+{
+   uint8_t data[THEIR_LEN];
+   struct rnfs_file *f = rnfs_open(c, path,
+         RNFS_O_WRONLY | RNFS_O_CREAT | RNFS_O_TRUNC);
+   bool ok;
+   if (!f)
+      return false;
+   memset(data, THEIR_BYTE, sizeof(data));
+   ok = rnfs_write(c, f, data, sizeof(data)) == (int64_t)sizeof(data);
+   return rnfs_close(c, f) == 0 && ok;
+}
+
+/* The folder of the saves is moved away, and a new one has a save of its
+ * own and a temporary that a broken write left */
+static bool their_move(struct rnfs_ctx *c, const char *away)
+{
+   return   rnfs_rename(c, "saves", away) == 0
+         && rnfs_mkdir(c, "saves") == 0
+         && their_put(c, "saves/replace.srm")
+         && their_put(c, "saves/replace.srm.tmp");
+}
+
+/* While RetroArch's connection stays open: a save it reads, or tells as
+ * written or deleted, is the one in the folder of that name. */
+static int with_a_moved_folder(void)
+{
+   static const char * const folders[] = {
+      "saves", "saves.one", "saves.two", "saves.three" };
+   char save[600], path[64];
+   unsigned i;
+   struct rnfs_ctx *c = their_client();
+
+   CHECK(c, "another client");
+   CHECK(rnfs_mkdir(c, "saves") == 0, "make the folder");
+   share_url(save, sizeof(save), false, "saves/replace.srm");
+   CHECK(share_setup(false, false), "settings");
+   CHECK(put(save, OLD_BYTE, old_len), "write a save in a folder");
+
+   CHECK(their_move(c, "saves.one"), "move the folder");
+   CHECK(put(save, NEW_BYTE, new_len), "write once the folder has moved");
+   CHECK(their_holds(c, "saves/replace.srm", NEW_BYTE, new_len),
+         "it is in the new folder");
+   CHECK(their_holds(c, "saves.one/replace.srm", OLD_BYTE, old_len),
+         "the save in the moved folder is kept");
+
+   CHECK(their_move(c, "saves.two"), "move that one");
+   filestream_delete(save);
+   CHECK(their_holds(c, "saves.two/replace.srm", NEW_BYTE, new_len),
+         "a delete leaves the moved folder alone");
+
+   CHECK(put(save, OLD_BYTE, old_len), "write a save to move away");
+   CHECK(their_move(c, "saves.three"), "move that one too");
+   CHECK(path_presence(save) == 1 && holds(save, THEIR_BYTE, THEIR_LEN),
+         "the save read is the one in the new folder");
+
+   for (i = 0; i < 4; i++)
+   {
+      snprintf(path, sizeof(path), "%s/replace.srm.tmp", folders[i]);
+      rnfs_unlink(c, path);
+      snprintf(path, sizeof(path), "%s/replace.srm", folders[i]);
+      rnfs_unlink(c, path);
+      CHECK(rnfs_rmdir(c, folders[i]) == 0, "remove a folder");
+   }
+   rnfs_free(c);
+   printf("ok:   saves written, deleted and read while their folder was moved\n");
+   return 0;
+}
+
+static int with_a_silent_presence(void)
+{
+   struct relay r;
+   char save[600];
+   unsigned i, n, cuts = 0;
+   struct rnfs_ctx *c = their_client();
+
+   CHECK(c, "another client");
+   CHECK(rnfs_mkdir(c, "probe") == 0, "make probe folder");
+   share_url(save, sizeof(save), false, "probe/replace.srm");
+   CHECK(share_setup(false, false), "settings");
+   CHECK(put(save, OLD_BYTE, old_len), "write a save to probe");
+
+   /* Idle close on an established connection still redials cleanly. */
+   CHECK(share_setup(true, false), "settings for the relay");
+   CHECK(relay_start(&r, 0, false, false, false), "relay");
+   CHECK(path_presence(save) == 1, "present on a fresh connection");
+   for (i = 0; i < 20 && retro_atomic_load_acquire_int(&r.accepts) < 2; i++)
+   {
+      relay_hang_up(&r);
+      retro_sleep(10);
+      CHECK(path_presence(save) == 1, "present across an idle close");
+   }
+   CHECK(retro_atomic_load_acquire_int(&r.accepts) >= 2,
+         "an idle-closed presence connection redialled");
+   CHECK(share_setup(false, false), "settings");
+   relay_stop(&r);
+
+   /* Silent server on an already-established pooled connection must not
+    * redial for a second timeout during a presence probe. */
+   for (n = 1; n <= 30; n++)
+   {
+      int first, second;
+      share_timeout = 1;
+      CHECK(share_setup(true, false), "settings for the relay");
+      CHECK(relay_start(&r, n, false, false, true), "relay");
+      first = path_presence(save);
+      if (first != 1)
+      {
+         share_timeout = 5;
+         CHECK(share_setup(false, false), "settings");
+         relay_stop(&r);
+         continue;
+      }
+      second = path_presence(save);
+      share_timeout = 5;
+      CHECK(share_setup(false, false), "settings");
+      relay_stop(&r);
+      if (relay_has_cut(&r))
+      {
+         CHECK(second == -1, "a silent presence probe returns unknown");
+         CHECK(!r.redials && !r.asked,
+               "a silent presence probe does not redial");
+         cuts++;
+      }
+      else
+      {
+         CHECK(second == 1, "presence probe succeeds past cut points");
+         break;
+      }
+   }
+   CHECK(cuts > 0, "presence probe cut on an established connection");
+
+   CHECK(filestream_delete(save) == 0, "delete probed save");
+   CHECK(rnfs_rmdir(c, "probe") == 0, "remove probe folder");
+   rnfs_free(c);
+   printf("ok:   presence probe reconnects on idle close and stops after one silent timeout (%u cuts)\n",
+         cuts);
    return 0;
 }
 #endif
@@ -663,6 +948,14 @@ int main(int argc, char **argv)
             return 1;
       if (with_an_idle_end())
          return 1;
+#ifdef HAVE_NFSCLIENT
+      if (!size && with_one_port())
+         return 1;
+      if (with_a_moved_folder())
+         return 1;
+      if (!size && with_a_silent_presence())
+         return 1;
+#endif
       for (i = 0; i < 4; i++)
          if (with_a_cut((i & 1) != 0, (i & 2) != 0))
             return 1;

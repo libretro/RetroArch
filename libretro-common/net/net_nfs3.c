@@ -2514,6 +2514,12 @@ void rnfs_free(struct rnfs_ctx *c)
 
 void rnfs_set_timeout(struct rnfs_ctx *c, unsigned seconds) { c->timeout = seconds ? seconds : 10; }
 int  rnfs_timed_out(const struct rnfs_ctx *c) { return c->timed_out; }
+void rnfs_set_change(struct rnfs_ctx *c, int on)
+{
+   if (on)
+      rnfs_dcache_flush(c);
+   c->one_try = on != 0;
+}
 void rnfs_set_identity(struct rnfs_ctx *c, uint32_t uid, uint32_t gid) { c->uid = uid; c->gid = gid; }
 unsigned rnfs_get_version(const struct rnfs_ctx *c) { return c->version; }
 void rnfs_set_version(struct rnfs_ctx *c, unsigned version)
