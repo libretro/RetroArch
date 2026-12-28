@@ -833,9 +833,9 @@ static int decode_real(rlzma_stream_t *s, size_t dic_limit,
 
                if (dist == (uint32_t)0xFFFFFFFF)
                {
-                  /* End-of-stream marker. */
-                  len = MATCH_SPEC_LEN_START;
-                  state -= NUM_STATES;
+                  /* End-of-stream marker. The caller of this has it
+                   * from remain_len. */
+                  s->remain_len = MATCH_SPEC_LEN_START;
                   break;
                }
             }

@@ -16,6 +16,7 @@
 #include <stdint.h>
 
 #include <7z/r7z_archive.h>
+#include <7z/r7z_lzma_stream.h>
 
 #include "../../file/archive_7z/archive_7z_fixtures.h"
 #include "r7z_filter_fixtures.h"
@@ -402,9 +403,61 @@ static void noisy_and_blocks(void)
 #endif
 }
 
+/* A stream that says itself where it ends, with more output room and more
+ * input than it has: in one call, and a byte at a time. A 7z need not have
+ * one, but may. */
+static void end_marker(void)
+{
+   static const char text[] = "the end of the stream is marked, ";
+   static const uint8_t props[5] = { 0x5d, 0, 0, 1, 0 };
+   static const uint8_t packed[] = {
+      0x00, 0x3a, 0x1a, 0x08, 0xce, 0x76, 0x5b, 0xb1, 0x4b, 0xb5, 0xb6, 0x55,
+      0xfb, 0x5f, 0xd4, 0xb2, 0x68, 0xe0, 0x87, 0xb6, 0x1d, 0x0e, 0x18, 0x92,
+      0x38, 0xa7, 0x6c, 0x79, 0x28, 0x4e, 0xba, 0x2e, 0xcb, 0x01, 0x62, 0x61,
+      0xb2, 0x29, 0x77, 0xff, 0xfe, 0x70, 0x10, 0x00,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+   };
+   const size_t end = sizeof(packed) - 22, len = (sizeof(text) - 1) * 3;
+   uint16_t *probs = (uint16_t*)malloc(
+         RLZMA_STREAM_NUM_PROBS(3, 0) * sizeof(uint16_t));
+   uint8_t *dic    = (uint8_t*)malloc(65536);
+   size_t step;
+
+   for (step = 1; probs && dic && step <= sizeof(packed);
+         step += sizeof(packed) - 1)
+   {
+      rlzma_stream_t s;
+      size_t in  = 0, i;
+      int status = RLZMA_STATUS_NOT_FINISHED, r;
+
+      r = rlzma_stream_init(&s, props, probs, dic, 65536);
+      rlzma_stream_reset(&s);
+      while (r == RLZMA_OK && status != RLZMA_STATUS_FINISHED
+            && in < sizeof(packed))
+      {
+         size_t n = sizeof(packed) - in < step ? sizeof(packed) - in : step;
+         r        = rlzma_stream_decode(&s, 65536, packed + in, &n, 0,
+               &status);
+         in      += n;
+      }
+      for (i = 0; i < len && dic[i] == (uint8_t)text[i % (sizeof(text) - 1)];
+            i++) { }
+      if (r != RLZMA_OK || status != RLZMA_STATUS_FINISHED
+            || s.dic_pos != len || i != len || in > end)
+      {
+         printf("[FAIL] an end marker, %u bytes at a time\n",
+               (unsigned)step);
+         failures++;
+      }
+   }
+   free(probs);
+   free(dic);
+}
+
 int main(void)
 {
    int r;
+   end_marker();
    run("LZMA2", fx_big_lzma2, sizeof(fx_big_lzma2), 0);
    run("LZMA2, read", fx_big_lzma2, sizeof(fx_big_lzma2), 1);
    run("LZMA", fx_big_lzma, sizeof(fx_big_lzma), 0);
