@@ -1281,7 +1281,6 @@ static const struct
    char s_17774924[20];
    char s_8e14f200[19];
    char s_f9806f7e[17];
-   char s_fccbc79c[25];
    char s_35c29e50[50];
    char s_6f947f94[41];
    char s_202067d4[32];
@@ -2849,9 +2848,7 @@ static const struct
    char s_a49df80f[84];
    char s_986d445e[91];
    char s_680226fd[54];
-   char s_6ecd34ee[189];
    char s_6fb18a2a[81];
-   char s_01555620[154];
    char s_2ae9d7ef[59];
    char s_16a53432[104];
    char s_d774fd60[38];
@@ -3408,7 +3405,6 @@ static const struct
    char s_cec6c612[124];
    char s_93e45b6e[86];
    char s_bbeaa56c[59];
-   char s_bf35fd8a[165];
    char s_3b9207be[127];
    char s_823a7f9e[221];
    char s_ad131006[148];
@@ -6619,7 +6615,6 @@ static const struct
    "Reducir movimientos",
    "Pantalla de inicio",
    "Efecto de inicio",
-   "Disposici\303\263n panor\303\241mica",
    "Recordar la selecci\303\263n al cambiar entre secciones",
    "Solo en el men\303\272 principal y los ajustes",
    "Solo en listas de reproducci\303\263n",
@@ -8313,13 +8308,7 @@ static const struct
    "Indica la URL del directorio del actualizador de recursos del buildbot de libretro.",
    "En este directorio se guardar\303\241n temporalmente los contenidos de los archivos comprimidos.",
    "Permite que los n\303\272cleos puedan acceder a la c\303\241mara.",
-   "Reemplaza el dispositivo de c\303\241mara predeterminado que utilizar\303\241 el controlador de "
-   "la c\303\241mara. Esta opci\303\263n depende del controlador, d\303\251jala en blanco para usar "
-   "la opci\303\263n predeterminada.",
    "Selecciona el controlador de c\303\241mara que se utilizar\303\241 (es necesario reiniciar).",
-   "Muestra la se\303\261al en directo de la c\303\241mara hasta que dejes de seleccionar esta opci"
-   "\303\263n. Cuando un n\303\272cleo en ejecuci\303\263n utilice la c\303\241mara, se mostrar\303"
-   "\241.",
    "Cambia los ajustes de la c\303\241mara y previsualiza su imagen.",
    "M\303\241scara de bits de la direcci\303\263n usada cuando el tama\303\261o de la b\303\272squed"
    "a en memoria es menor a 8 bits.",
@@ -9314,9 +9303,6 @@ static const struct
    "iones ser\303\241n instant\303\241neas.",
    "Muestra el logotipo y el mensaje PULSA CUALQUIER BOT\303\223N tras la pantalla de arranque.",
    "Indica la animaci\303\263n que se mostrar\303\241 al iniciar un juego.",
-   "Dibua el men\303\272 a 480\302\240\303\227\302\240270 para pantallas a 16:9, en vez de dibujarlo"
-   " a 320\302\240\303\227\302\240240. Si un juego se muestra a 4:3, el men\303\272 de pausa se most"
-   "rar\303\241 tambi\303\251n as\303\255.",
    "Recuerda la \303\272ltima posici\303\263n del cursor en cada secci\303\263n. En RGUI esto afecta"
    "r\303\241 a las listas de reproducci\303\263n y los ajustes.",
    "Selecciona la relaci\303\263n de aspecto del men\303\272. Una relaci\303\263n panor\303\241mica "
@@ -11918,7 +11904,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_es_blob_check[
-      (sizeof(msg_hash_es_blob) == (289669u
+      (sizeof(msg_hash_es_blob) == (289136u
 #ifdef ANDROID
        + 329u
 #endif
@@ -13168,6 +13154,7 @@ static const msg_hash_id_t msg_hash_es_ids[] =
 #endif
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_OPTIONS,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_CORE_OPTIONS),
+   MSG_HASH_ALIAS(MSG_PROFILE_QR_OPTIONS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_OPTIONS_FLUSH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_OPTIONS_RESET,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_OPTION_CATEGORY_ENABLE,
@@ -14003,7 +13990,6 @@ static const msg_hash_id_t msg_hash_es_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_PIX16_REDUCED_MOTION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_PIX16_START_SCREEN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_PIX16_TRANSITION,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_PIX16_WIDESCREEN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_REMEMBER_SELECTION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_REMEMBER_SELECTION_MAIN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_REMEMBER_SELECTION_PLAYLISTS,
@@ -14540,6 +14526,7 @@ static const msg_hash_id_t msg_hash_es_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_DOWNLOAD_THUMBNAIL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_DROP_IMAGE_HERE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_EDIT,
+   MSG_HASH_ALIAS(MSG_REMOTE_PAD_EDIT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ENTER_NEW_PLAYLIST_NAME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FIELD_MULTIPLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_DOES_NOT_EXIST,
@@ -14596,6 +14583,7 @@ static const msg_hash_id_t msg_hash_es_ids[] =
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_SETTINGS_VIEWS_SETTINGS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_SHADER_PARAMS,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PARAMETERS),
+   MSG_HASH_ALIAS(MSG_PROFILE_QR_PARAMS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_NEW_PLAYLIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_PLAYLIST_ENTRY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_PLAYLIST_ENTRY_DATABASE,
@@ -15545,6 +15533,7 @@ static const msg_hash_id_t msg_hash_es_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_WASAPI_SH_BUFFER_CLIENT_BUFFER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_WASAPI_SH_BUFFER_DEVICE_PERIOD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_WIFI_DISCONNECT,
+   MSG_HASH_ALIAS(MSG_REMOTE_PAD_EXIT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_WIFI_DRIVER,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_WIFI_SETTINGS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_WIFI_ENABLED,
@@ -15694,9 +15683,7 @@ static const msg_hash_id_t msg_hash_es_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_BUILDBOT_ASSETS_URL,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CACHE_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_ALLOW,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_DEVICE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_DRIVER,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_PREVIEW,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CHEAT_ADDRESS_BIT_POSITION,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CHEAT_ADD_NEW_BOTTOM,
@@ -16263,7 +16250,6 @@ static const msg_hash_id_t msg_hash_es_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_PIX16_REDUCED_MOTION,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_PIX16_START_SCREEN,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_PIX16_TRANSITION,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_PIX16_WIDESCREEN,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_REMEMBER_SELECTION,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_RGUI_ASPECT_RATIO,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_RGUI_ASPECT_RATIO_LOCK,

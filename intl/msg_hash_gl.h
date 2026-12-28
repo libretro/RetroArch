@@ -2771,12 +2771,10 @@ static const struct
    char s_a49df80f[76];
    char s_986d445e[63];
    char s_680226fd[45];
-   char s_6ecd34ee[182];
    char s_6fb18a2a[52];
    char s_d912d227[166];
    char s_e26409ef[57];
    char s_91852041[65];
-   char s_01555620[158];
    char s_2ae9d7ef[54];
    char s_16a53432[74];
    char s_d774fd60[36];
@@ -8026,18 +8024,12 @@ static const struct
    "URL para o directorio de actualizaci\303\263n de activos no buildbot de libretro.",
    "O contido arquivado extrairase temporalmente neste directorio.",
    "Permitir que os n\303\272cleos accedan \303\241 c\303\241mara.",
-   "Permite substitu\303\255r o dispositivo de c\303\241mara predeterminado que utiliza o controlado"
-   "r da c\303\241mara. Depende do controlador; d\303\251ixao baleiro para utilizar o dispositivo pr"
-   "edeterminado.",
    "Controlador de c\303\241mara a usar. (Reinicio necesario)",
    "Mostra a imaxe en directo da c\303\241mara nunha esquina da pantalla mentres se executa o contid"
    "o. A c\303\241mara propia dun n\303\272cleo m\303\263strase tal e como a utiliza ese n\303\272cl"
    "eo.",
    "Esquina da pantalla na que se mostra a imaxe da c\303\241mara.",
    "Altura da imaxe da c\303\241mara en proporci\303\263n \303\241 altura da pantalla.",
-   "Mostra a imaxe en directo da c\303\241mara mentres esta opci\303\263n est\303\241 seleccionada. "
-   "A c\303\241mara dun n\303\272cleo en execuci\303\263n m\303\263strase tal e como a utiliza ese n"
-   "\303\272cleo.",
    "Cambia os axustes da c\303\241mara e comproba a s\303\272a imaxe.",
    "Endereza a m\303\241scara de bits cando o tama\303\261o da busca de memoria < 8 bits.",
    "Engadir un truco ao final da lista.",
@@ -11424,7 +11416,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_gl_blob_check[
-      (sizeof(msg_hash_gl_blob) == (272808u
+      (sizeof(msg_hash_gl_blob) == (272468u
 #ifdef ANDROID
        + 365u
 #endif
@@ -12661,6 +12653,7 @@ static const msg_hash_id_t msg_hash_gl_ids[] =
 #endif
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_OPTIONS,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_CORE_OPTIONS),
+   MSG_HASH_ALIAS(MSG_PROFILE_QR_OPTIONS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_OPTIONS_FLUSH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_OPTIONS_RESET,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_OPTION_CATEGORY_ENABLE,
@@ -13980,6 +13973,7 @@ static const msg_hash_id_t msg_hash_gl_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_DOWNLOAD_THUMBNAIL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_DROP_IMAGE_HERE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_EDIT,
+   MSG_HASH_ALIAS(MSG_REMOTE_PAD_EDIT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ENTER_NEW_PLAYLIST_NAME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ERROR,
    MSG_HASH_ALIAS(MSG_ERROR),
@@ -14035,6 +14029,7 @@ static const msg_hash_id_t msg_hash_gl_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THUMBNAIL_TYPE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_SHADER_PARAMS,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PARAMETERS),
+   MSG_HASH_ALIAS(MSG_PROFILE_QR_PARAMS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MOVE_DOWN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MOVE_UP,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_TAB_FILE_BROWSER_UP),
@@ -14963,6 +14958,7 @@ static const msg_hash_id_t msg_hash_gl_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_WASAPI_SH_BUFFER_CLIENT_BUFFER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_WASAPI_SH_BUFFER_DEVICE_PERIOD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_WIFI_DISCONNECT,
+   MSG_HASH_ALIAS(MSG_REMOTE_PAD_EXIT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_WIFI_ENABLED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_WIFI_NETWORKS,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_WIFI_NETWORK_SCAN),
@@ -15116,12 +15112,10 @@ static const msg_hash_id_t msg_hash_gl_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_BUILDBOT_ASSETS_URL,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CACHE_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_ALLOW,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_DEVICE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_DRIVER,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_PIP,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_PIP_CORNER,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_PIP_SIZE,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_PREVIEW,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CHEAT_ADDRESS_BIT_POSITION,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CHEAT_ADD_NEW_BOTTOM,

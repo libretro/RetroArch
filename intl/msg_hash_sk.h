@@ -1281,10 +1281,8 @@ static const struct
    char s_5722ab66[23];
    char s_6c43c85f[17];
    char s_17774924[17];
-   char s_34afa93a[34];
    char s_8e14f200[19];
    char s_f9806f7e[16];
-   char s_fccbc79c[25];
    char s_35c29e50[37];
    char s_6f947f94[34];
    char s_202067d4[23];
@@ -2903,12 +2901,10 @@ static const struct
    char s_a49df80f[66];
    char s_986d445e[66];
    char s_680226fd[35];
-   char s_6ecd34ee[136];
    char s_6fb18a2a[53];
    char s_d912d227[129];
    char s_e26409ef[53];
    char s_91852041[54];
-   char s_01555620[128];
    char s_2ae9d7ef[55];
    char s_16a53432[80];
    char s_d774fd60[33];
@@ -3485,10 +3481,8 @@ static const struct
    char s_721331cd[68];
    char s_38a0cc30[38];
    char s_cec6c612[94];
-   char s_3a7f12a8[74];
    char s_93e45b6e[82];
    char s_bbeaa56c[39];
-   char s_bf35fd8a[149];
    char s_3b9207be[134];
    char s_823a7f9e[197];
    char s_ad131006[176];
@@ -6898,10 +6892,8 @@ static const struct
    "Sp\303\272\305\241\305\245acia obrazovka",
    "Ikony tla\304\215idiel",
    "Obmedzen\303\275 pohyb",
-   "Ot\303\241zka na obrazovku zodpovedan\303\241",
    "\303\232vodn\303\241 obrazovka",
    "Efekt spustenia",
-   "\305\240irokouhl\303\251 rozlo\305\276enie",
    "Pam\303\244ta\305\245 si v\303\275ber pri zmene kariet",
    "Iba pre Hlavn\303\251 menu a Nastavenia",
    "Len pre hracie zoznamy",
@@ -8686,16 +8678,11 @@ static const struct
    "URL adresa adres\303\241ra aktualiz\303\241tora assetov na libretro buildbot.",
    "Archivovan\303\275 obsah bude do\304\215asne extrahovan\303\275 do tohto adres\303\241ra.",
    "Povoli\305\245 cores pr\303\255stup ku kamere.",
-   "Prep\303\255\305\241e predvolen\303\251 kamerov\303\251 zariadenie, ktor\303\251 pou\305\276\303"
-   "\255va ovl\303\241da\304\215 kamery. Z\303\241vis\303\255 od ovl\303\241da\304\215a; pre predvol"
-   "en\303\251 nechaj pr\303\241zdne.",
    "Ak\303\275 ovl\303\241da\304\215 kamery pou\305\276i\305\245. (Vy\305\276aduje re\305\241tart)",
    "K\303\275m be\305\276\303\255 obsah, zobrazuje \305\276iv\303\275 obraz z kamery v rohu obrazovk"
    "y. Vlastn\303\272 kameru jadra zobraz\303\255 tak, ako ju jadro pou\305\276\303\255va.",
    "Roh obrazovky, v ktorom sa zobrazuje obraz z kamery.",
    "V\303\275\305\241ka obrazu z kamery ako podiel v\303\275\305\241ky obrazovky.",
-   "K\303\275m je t\303\241to polo\305\276ka vybran\303\241, zobrazuje \305\276iv\303\275 obraz z ka"
-   "mery. Kameru be\305\276iaceho jadra zobraz\303\255 tak, ako ju jadro pou\305\276\303\255va.",
    "Zmen\303\255 nastavenia kamery a skontroluje obraz z kamery.",
    "Bitov\303\241 maska adresy, ke\304\217 je ve\304\276kos\305\245 pam\303\244\305\245ov\303\251ho "
    "vyh\304\276ad\303\241vania < 8 bitov.",
@@ -9829,13 +9816,9 @@ static const struct
    "Celkov\303\241 farebn\303\241 sch\303\251ma menu pix16.",
    "Vypne pos\303\272vanie, zv\303\244\304\215\305\241ovanie, rolovanie a anim\303\241cie spustenia."
    " Prechody bud\303\272 okam\305\276it\303\251.",
-   "Intern\303\251: ot\303\241zka na obrazovku pri prvom spusten\303\255 u\305\276 bola zodpovedan"
-   "\303\241.",
    "Po sp\303\272\305\241\305\245acej obrazovke zobraz\303\255 logo a v\303\275zvu STLA\304\214TE "
    "\304\275UBOVO\304\275N\303\211 TLA\304\214IDLO.",
    "Anim\303\241cia prehran\303\241 pri spusten\303\255 hry.",
-   "Vykresl\303\255 menu v rozl\303\255\305\241en\303\255 480x270 pre displeje 16:9 namiesto 320x240"
-   ". Menu pozastavenej hry zobrazenej v pomere 4:3 si ponech\303\241 rozlo\305\276enie 4:3.",
    "Zapam\303\244ta\305\245 si predch\303\241dzaj\303\272cu polohu kurzora v kart\303\241ch. RGUI ne"
    "m\303\241 karty, ale Zoznamy skladieb a Nastavenia sa spr\303\241vaj\303\272 podobne.",
    "Vyberie pomer str\303\241n ponuky. \305\240irokouhl\303\251 pomery zvy\305\241uj\303\272 horizon"
@@ -12813,7 +12796,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_sk_blob_check[
-      (sizeof(msg_hash_sk_blob) == (263428u
+      (sizeof(msg_hash_sk_blob) == (262882u
 #ifdef ANDROID
        + 389u
 #endif
@@ -14051,6 +14034,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
 #endif
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_OPTIONS,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_CORE_OPTIONS),
+   MSG_HASH_ALIAS(MSG_PROFILE_QR_OPTIONS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_OPTIONS_FLUSH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_OPTIONS_RESET,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_OPTION_CATEGORY_ENABLE,
@@ -14892,10 +14876,8 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_PIX16_BOOT_SCREEN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_PIX16_BUTTON_STYLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_PIX16_REDUCED_MOTION,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_PIX16_SCREEN_ASKED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_PIX16_START_SCREEN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_PIX16_TRANSITION,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_PIX16_WIDESCREEN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_REMEMBER_SELECTION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_REMEMBER_SELECTION_MAIN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_REMEMBER_SELECTION_PLAYLISTS,
@@ -15460,6 +15442,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_DOWNLOAD_THUMBNAIL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_DROP_IMAGE_HERE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_EDIT,
+   MSG_HASH_ALIAS(MSG_REMOTE_PAD_EDIT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ENTER_NEW_PLAYLIST_NAME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ERROR,
    MSG_HASH_ALIAS(MSG_ERROR),
@@ -15516,6 +15499,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_TOGGLE_CYCLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_SHADER_PARAMS,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PARAMETERS),
+   MSG_HASH_ALIAS(MSG_PROFILE_QR_PARAMS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MOVE_DOWN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_NEW_PLAYLIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_PLAYLIST_ENTRY,
@@ -16471,6 +16455,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_WASAPI_SH_BUFFER_CLIENT_BUFFER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_WASAPI_SH_BUFFER_DEVICE_PERIOD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_WIFI_DISCONNECT,
+   MSG_HASH_ALIAS(MSG_REMOTE_PAD_EXIT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_WIFI_ENABLED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_WIFI_NETWORKS,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_WIFI_NETWORK_SCAN),
@@ -16624,12 +16609,10 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_BUILDBOT_ASSETS_URL,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CACHE_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_ALLOW,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_DEVICE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_DRIVER,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_PIP,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_PIP_CORNER,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_PIP_SIZE,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_PREVIEW,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CHEAT_ADDRESS_BIT_POSITION,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CHEAT_ADD_NEW_BOTTOM,
@@ -17216,10 +17199,8 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_PIX16_BUTTON_STYLE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_PIX16_PALETTE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_PIX16_REDUCED_MOTION,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_PIX16_SCREEN_ASKED,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_PIX16_START_SCREEN,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_PIX16_TRANSITION,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_PIX16_WIDESCREEN,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_REMEMBER_SELECTION,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_RGUI_ASPECT_RATIO,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_RGUI_ASPECT_RATIO_LOCK,

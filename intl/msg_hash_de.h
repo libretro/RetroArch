@@ -2783,12 +2783,10 @@ static const struct
    char s_a49df80f[54];
    char s_986d445e[69];
    char s_680226fd[40];
-   char s_6ecd34ee[157];
    char s_6fb18a2a[55];
    char s_d912d227[165];
    char s_e26409ef[58];
    char s_91852041[63];
-   char s_01555620[154];
    char s_2ae9d7ef[57];
    char s_16a53432[51];
    char s_d774fd60[35];
@@ -8174,15 +8172,11 @@ static const struct
    "URL zum Assets-Verzeichnis auf dem libretro-Buildbot.",
    "Archivierte Inhalte werden tempor\303\244r in dieses Verzeichnis entpackt.",
    "Cores Zugriff auf die Kamera gew\303\244hren.",
-   "Das vom Kameratreiber verwendete Standardkamerager\303\244t \303\274bersteuern. Diese Einstellun"
-   "g ist treiberabh\303\244ngig. Leer lassen, um das Standardger\303\244t zu verwenden.",
    "Zu verwendender Kameratreiber. (Neustart erforderlich)",
    "Das Livebild der Kamera in einer Bildschirmecke anzeigen, w\303\244hrend Inhalte ausgef\303\274h"
    "rt werden. Die Kamera eines Cores wird so angezeigt, wie der Core sie verwendet.",
    "Die Bildschirmecke, in der das Kamerabild angezeigt wird.",
    "Die H\303\266he des Kamerabildes im Verh\303\244ltnis zur Bildschirmh\303\266he.",
-   "Das Livebild der Kamera anzeigen, solange dieser Eintrag ausgew\303\244hlt ist. Die Kamera eines"
-   " laufenden Cores wird so angezeigt, wie der Core sie verwendet.",
    "Kameraeinstellungen \303\244ndern und Kamerabild \303\274berpr\303\274fen.",
    "Adressen-Bitmaske bei Speichersuchgr\303\266\303\237e < 8-bit.",
    "Cheat am Ende der Liste einf\303\274gen.",
@@ -11681,7 +11675,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_de_blob_check[
-      (sizeof(msg_hash_de_blob) == (274505u
+      (sizeof(msg_hash_de_blob) == (274194u
 #ifdef ANDROID
        + 358u
 #endif
@@ -12887,6 +12881,7 @@ static const msg_hash_id_t msg_hash_de_ids[] =
 #endif
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_OPTIONS,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_QT_CORE_OPTIONS),
+   MSG_HASH_ALIAS(MSG_PROFILE_QR_OPTIONS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_OPTIONS_FLUSH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_OPTIONS_RESET,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_OPTION_CATEGORY_ENABLE,
@@ -14217,6 +14212,7 @@ static const msg_hash_id_t msg_hash_de_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_DOWNLOAD_THUMBNAIL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_DROP_IMAGE_HERE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_EDIT,
+   MSG_HASH_ALIAS(MSG_REMOTE_PAD_EDIT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ENTER_NEW_PLAYLIST_NAME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ERROR,
    MSG_HASH_ALIAS(MSG_ERROR),
@@ -14274,6 +14270,7 @@ static const msg_hash_id_t msg_hash_de_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_TOGGLE_CYCLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_SHADER_PARAMS,
    MSG_HASH_ALIAS(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PARAMETERS),
+   MSG_HASH_ALIAS(MSG_PROFILE_QR_PARAMS),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MOVE_DOWN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MOVE_UP,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_NEW_PLAYLIST,
@@ -15205,6 +15202,7 @@ static const msg_hash_id_t msg_hash_de_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_WASAPI_SH_BUFFER_CLIENT_BUFFER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_WASAPI_SH_BUFFER_DEVICE_PERIOD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_WIFI_DISCONNECT,
+   MSG_HASH_ALIAS(MSG_REMOTE_PAD_EXIT),
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_WIFI_DRIVER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_WIFI_ENABLED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_WIFI_NETWORKS,
@@ -15352,12 +15350,10 @@ static const msg_hash_id_t msg_hash_de_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_BUILDBOT_ASSETS_URL,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CACHE_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_ALLOW,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_DEVICE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_DRIVER,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_PIP,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_PIP_CORNER,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_PIP_SIZE,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_PREVIEW,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CHEAT_ADDRESS_BIT_POSITION,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CHEAT_ADD_NEW_BOTTOM,
