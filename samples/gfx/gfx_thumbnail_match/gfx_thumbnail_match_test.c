@@ -1166,12 +1166,19 @@ static void test_sort(void)
          failures++;
       }
       a[GTM_COUNT(a) - 1].key = 0;
-      gfx_thumbnail_match_sort_begin(&s, a, tmp, GTM_COUNT(a), sizeof(*a),
+      gfx_thumbnail_match_sort_begin(&s, a, NULL, GTM_COUNT(a), sizeof(*a),
             ordered_cmp);
-      while (gfx_thumbnail_match_sort_step(&s)) {}
-      if (a[3].seq != GTM_COUNT(a) - 1 || !s.moved)
+      while (!s.width && gfx_thumbnail_match_sort_step(&s)) {}
+      if (s.width != 1 || s.moved)
       {
-         printf("[FAIL] late inversion missed after ordered scan\n");
+         printf("[FAIL] late inversion did not yield for scratch\n");
+         failures++;
+      }
+      s.dst = (char*)tmp;
+      while (gfx_thumbnail_match_sort_step(&s)) {}
+      if (a[3].seq != GTM_COUNT(a) - 1 || s.moved != 2 * GTM_COUNT(a))
+      {
+         printf("[FAIL] late inversion needs one stable merge and copy back\n");
          failures++;
       }
    }

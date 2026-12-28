@@ -1632,23 +1632,32 @@ bool gfx_thumbnail_match_sort_step(gfx_thumbnail_match_sort_t *s)
       return false;
    /* Width zero checks for an already ordered array without moving it.
     * Charge each comparison to the same budget as a merge operation. */
-   while (!s->width)
+   if (!s->width)
    {
+      size_t i = s->i;
+      const char *p = s->src + i * size;
+      while (left && s->cmp(p, p + size) <= 0)
+      {
+         if (++i == s->count - 1)
+         {
+            s->width = s->count;
+            return true;
+         }
+         p += size;
+         left--;
+      }
+      s->i = i;
       if (!left)
          return true;
       left--;
-      if (s->cmp(s->src + s->i * size, s->src + (s->i + 1) * size) > 0)
-      {
-         s->width = 1;
-         if (!s->dst)
-            return true;
-      }
-      else if (++s->i == s->count - 1)
-      {
-         s->width = s->count;
+      s->width = 1;
+      if (!s->dst)
          return true;
-      }
    }
+   /* A final out-of-order element leaves just two runs to merge.
+    * The scan may have yielded for scratch at the inversion. */
+   if (!s->hi && s->i + 2 == s->count)
+      s->width = s->count - 1;
    for (;;)
    {
       size_t n;
