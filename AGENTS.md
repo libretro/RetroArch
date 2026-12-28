@@ -173,6 +173,12 @@ writing the code:
   promotion, const qualifiers at API boundaries, initialization and
   unused helpers in builds where features are off. Fix the cause without
   globally disabling diagnostics or discarding const from read-only data.
+- Bound element counts before multiplying by element size. Include headers,
+  padding and terminators in the object-size limit (PTRDIFF_MAX on GCC).
+  Checking only for size_t wraparound can still permit oversized malloc
+  calls. Check borrowed buffers and heap fallbacks together. Compile the
+  affected release configuration with optimization and allocation-size
+  warnings enabled, including MinGW for Windows changes.
 - VC8 Griffin treats C4018 and C4090 as errors. Match both branches of a
   conditional loop bound to the counter type. For a mutable callback
   context that walks read-only data, pass a cursor struct instead of

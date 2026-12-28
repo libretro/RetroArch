@@ -1695,7 +1695,7 @@ static void task_database_sort_crcs(uint32_t *crcs, size_t n,
    unsigned shift;
    bool allocated = false;
 
-   if (n < 512 || n > (SIZE_MAX - 256 * sizeof(size_t)) / sizeof(*crcs))
+   if (n < 512 || n > (SIZE_MAX / 2 - 256 * sizeof(size_t)) / sizeof(*crcs))
    {
       qsort(crcs, n, sizeof(*crcs), task_database_crc_cmp);
       return;
@@ -1990,7 +1990,9 @@ static scan_members_t *task_database_members_read(const char *path,
       task_database_members_free(m);
       return NULL;
    }
-   if (!skip_fp && fp_count)
+   /* Keep the optional fingerprint within the signed object-size
+    * limit before sizing either borrowed storage or a heap buffer. */
+   if (!skip_fp && fp_count && fp_count <= SIZE_MAX / 2 / sizeof(uint32_t))
    {
       /* No more members or names are appended. Lend their unused tails
        * and the closed iterator until the fingerprint is complete. */
@@ -2001,9 +2003,8 @@ static scan_members_t *task_database_members_read(const char *path,
       size_t name_pad = (sizeof(size_t) - (uintptr_t)name_spare % sizeof(size_t))
          % sizeof(size_t);
       size_t crc_bytes = fp_count * sizeof(uint32_t);
-      size_t reserved = crc_bytes <= SIZE_MAX - (sizeof(size_t) - 1)
-         ? (crc_bytes + sizeof(size_t) - 1) / sizeof(size_t) * sizeof(size_t)
-         : SIZE_MAX;
+      size_t reserved = (crc_bytes + sizeof(size_t) - 1)
+         / sizeof(size_t) * sizeof(size_t);
       uint32_t *crcs = (uint32_t*)w;
       void *sort_scratch = spare;
       size_t sort_size = spare_size;
@@ -2031,7 +2032,7 @@ static scan_members_t *task_database_members_read(const char *path,
             crcs = (uint32_t*)spare;
             sort_scratch = NULL;
             sort_size = 0;
-            if (reserved != SIZE_MAX && reserved <= spare_size)
+            if (reserved <= spare_size)
             {
                sort_scratch = spare + reserved;
                sort_size = spare_size - reserved;
