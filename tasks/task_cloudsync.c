@@ -309,6 +309,7 @@ static INLINE enum task_cloud_sync_phase task_cloud_sync_phase_get(
 static void task_cloud_sync_upload_current_file(task_cloud_sync_state_t *sync_state);
 static void task_cloud_sync_fetch_server_file(task_cloud_sync_state_t *sync_state);
 static void task_cloud_sync_delete_server_file(task_cloud_sync_state_t *sync_state);
+static void task_cloud_sync_follow_delete(task_cloud_sync_state_t *sync_state);
 /* Defined below task_cloud_sync_write_updated_manifest(), used above it
  * by the server-manifest upload callback. */
 static void task_cloud_sync_commit_local_manifest(task_cloud_sync_state_t *sync_state);
@@ -2482,13 +2483,22 @@ static void task_cloud_sync_resolve_conflict(
    {
       /* Keep server: download server file */
       RARCH_LOG(CSPFX "Conflict on %s, keeping server.\n", CS_FILE_KEY(server_file));
-      task_cloud_sync_fetch_server_file(sync_state);
+      if (!string_is_empty(CS_FILE_HASH(server_file)))
+         task_cloud_sync_fetch_server_file(sync_state);
+      /* What it has is a delete */
+      else
+         task_cloud_sync_follow_delete(sync_state);
    }
    else
    {
-      /* Default: ignore the conflict, keep file out of local manifest */
+      /* Default: ignore the conflict, keep file out of local manifest.
+       * A delete has nothing else to tell of it, and without its row
+       * the server's would be one never seen here. */
       RARCH_WARN(CSPFX "Conflicting change of %s.\n", CS_FILE_KEY(server_file));
       task_cloud_sync_add_to_updated_manifest(sync_state, CS_FILE_KEY(server_file), CS_FILE_HASH(server_file), true);
+      if (deleted)
+         task_cloud_sync_add_to_updated_manifest(sync_state, CS_FILE_KEY(server_file),
+               CS_FILE_HASH(&sync_state->local_manifest->list[sync_state->local_idx]), false);
       /* no need to mark need_manifest_uploaded, nothing changed */
       sync_state->conflicts = true;
    }
@@ -2823,6 +2833,18 @@ static bool task_cloud_sync_delete_current_file(task_cloud_sync_state_t *sync_st
    return true;
 }
 
+/* Removes the file that the server says is deleted. The server's manifest
+ * goes on saying so: a device that has yet to hear of it would send the
+ * file again. */
+static void task_cloud_sync_follow_delete(task_cloud_sync_state_t *sync_state)
+{
+   const char *key = CS_FILE_KEY(&sync_state->server_manifest->list[sync_state->server_idx]);
+   if (!task_cloud_sync_delete_current_file(sync_state))
+      return;
+   task_cloud_sync_add_to_updated_manifest(sync_state, key, NULL, true);
+   task_cloud_sync_add_to_updated_manifest(sync_state, key, NULL, false);
+}
+
 static void task_cloud_sync_check_server_current(task_cloud_sync_state_t *sync_state, bool include_local)
 {
    bool server_changed, current_changed;
@@ -2909,8 +2931,8 @@ static void task_cloud_sync_check_server_current(task_cloud_sync_state_t *sync_s
       task_cloud_sync_resolve_conflict(sync_state, false);
    else if (!string_is_empty(CS_FILE_HASH(server_file)))
       task_cloud_sync_fetch_server_file(sync_state);
-   else if (task_cloud_sync_delete_current_file(sync_state))
-      task_cloud_sync_add_to_updated_manifest(sync_state, CS_FILE_KEY(server_file), CS_FILE_HASH(server_file), false);
+   else
+      task_cloud_sync_follow_delete(sync_state);
 }
 
 static void task_cloud_sync_delete_cb(void *user_data, const char *path, bool success, RFILE *file)

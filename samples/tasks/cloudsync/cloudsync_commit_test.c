@@ -736,6 +736,7 @@ static void diff(const char *name, const struct entry *on_server,
       st->journal_was      = st->journal->size;
    }
    st->conflict_resolution = resolution;
+   st->start_date          = (int64_t)time(NULL);
    st->destructive         = destructive;
    strlcpy(st->dir_core_assets, directory, sizeof(st->dir_core_assets));
    retro_atomic_int_init(&st->waiting, 0);
@@ -1188,9 +1189,51 @@ static void unlisted_lanes(void)
    {
       static const struct entry want[] = { { "saves/a.srm", ONE },
          { "saves/c.srm", NEW }, { "saves/sub/b.srm", TWO }, { NULL, NULL } };
-      WANT(want, both, true);
+      /* that it was here is kept, or the next sync would bring it back */
+      WANT(want, with_c, true);
       diff("unlisted, changed there and gone here", NULL, with_c, 0);
       CHECK(!*sent && !*deleted && fetches == 3);
+   }
+
+   /* A delete on one side. b.srm is there and unchanged throughout */
+   unlisted = NULL;
+   {
+      static const struct entry a_gone[] = { { "saves/a.srm", "" },
+         { "saves/sub/b.srm", TWO }, { NULL, NULL } };
+      static const struct entry c_new[]  = { { "saves/a.srm", ONE },
+         { "saves/c.srm", NEW }, { "saves/sub/b.srm", TWO }, { NULL, NULL } };
+      unsigned d;
+
+      /* Followed, and still said for the devices that have yet to hear */
+      snprintf(path, sizeof(path), "%s/disk/a.srm", directory);
+      for (d = 0; d < 2; d++)
+      {
+         destructive = d != 0;
+         put("a.srm", "one");
+         WANT(a_gone, a_gone, false);
+         diff("deleted there", a_gone, both, 0);
+         CHECK(!*sent && !*deleted && !fetches && !path_is_valid(path));
+
+         /* Changed here: the choices are to follow it, or to send it */
+         put("a.srm", "one");
+         WANT(a_gone, a_gone, false);
+         diff("deleted there, changed here, keep server", a_gone, a_new, 2);
+         CHECK(!*sent && !*deleted && !fetches && !path_is_valid(path));
+         put("a.srm", "one");
+         WANT(both, both, false);
+         diff("deleted there, changed here, keep local", a_gone, a_new, 1);
+         CHECK(!strcmp(sent, "saves/a.srm ") && !*deleted && path_is_valid(path));
+      }
+      destructive = false;
+
+      /* Changed there and gone here is a conflict until there is a choice */
+      WANT(c_new, with_c, true);
+      diff("changed there, deleted here", c_new, with_c, 0);
+      CHECK(!*sent && !*deleted && !fetches);
+      WANT(c_gone, c_gone, false);
+      diff("changed there, deleted here, keep local", c_new, with_c, 1);
+      CHECK(!*sent && !strcmp(deleted, "saves/c.srm ") && !fetches);
+      put("a.srm", "one");
    }
 
    /* What is known to be deleted stays so, and is not asked for */
@@ -1204,12 +1247,15 @@ static void unlisted_lanes(void)
       snprintf(left, sizeof(left), "%s/cloudsync-%u.rafetching", directory, i);
       CHECK(!path_is_valid(left));
    }
-   /* What the download replaced */
+   /* What the download replaced, and the two deletes followed */
    snprintf(path, sizeof(path), "%s/cloud_backups/saves", directory);
    backups = dir_paths_new(path, NULL, false, false, true, true);
-   CHECK(backups && backups->size == 1 && holds(backups->entries[0].name, "one"));
+   CHECK(backups && backups->size == 3);
    for (i = 0; backups && i < backups->size; i++)
+   {
+      CHECK(holds(backups->entries[i].name, "one"));
       filestream_delete(backups->entries[i].name);
+   }
    dir_listing_free(backups);
    unlisted = NULL;
    put("a.srm", NULL);
