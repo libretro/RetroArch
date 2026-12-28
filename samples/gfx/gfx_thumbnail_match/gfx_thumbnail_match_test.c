@@ -1140,7 +1140,7 @@ static void test_sort(void)
       5 * GFX_THUMBNAIL_MATCH_SORT_STEP + 1 };
    size_t n;
    {
-      static struct sort_el a[GFX_THUMBNAIL_MATCH_SORT_STEP + 3];
+      static struct sort_el a[GFX_THUMBNAIL_MATCH_SORT_STEP + 5];
       static struct sort_el tmp[GTM_COUNT(a)];
       gfx_thumbnail_match_sort_t s;
       size_t i;
@@ -1169,16 +1169,27 @@ static void test_sort(void)
       gfx_thumbnail_match_sort_begin(&s, a, NULL, GTM_COUNT(a), sizeof(*a),
             ordered_cmp);
       while (!s.width && gfx_thumbnail_match_sort_step(&s)) {}
-      if (s.width != 1 || s.moved)
+      if (s.width == 1)
       {
-         printf("[FAIL] late inversion did not yield for scratch\n");
+         printf("[FAIL] final entry requested merge storage\n");
          failures++;
+         s.dst = (char*)tmp;
       }
-      s.dst = (char*)tmp;
-      while (gfx_thumbnail_match_sort_step(&s)) {}
-      if (a[3].seq != GTM_COUNT(a) - 1 || s.moved != 2 * GTM_COUNT(a))
+      for (;;)
       {
-         printf("[FAIL] late inversion needs one stable merge and copy back\n");
+         size_t before = s.moved;
+         if (!gfx_thumbnail_match_sort_step(&s))
+            break;
+         if (s.moved - before > GFX_THUMBNAIL_MATCH_SORT_STEP)
+         {
+            printf("[FAIL] final entry exceeded its step budget\n");
+            failures++;
+            break;
+         }
+      }
+      if (a[3].seq != GTM_COUNT(a) - 1 || s.moved > GTM_COUNT(a))
+      {
+         printf("[FAIL] final entry did not move stably in place\n");
          failures++;
       }
    }

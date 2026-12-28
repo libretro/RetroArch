@@ -417,7 +417,7 @@ static void lane_lazy_results_sort(void)
       }
       /* One record past the point where the merge fits in the tail. */
       for (i = 0; i < 33; i++)
-         CHECK(gfx_thumbnail_results_add(t, pass && i == 32 ? "a" : "b",
+         CHECK(gfx_thumbnail_results_add(t, pass && i == 31 ? "a" : "b",
                   "Game", "", "Sys") == i, "add lazy result %u", i);
       CHECK(gfx_thumbnail_results_set(t, 0, 0, "first.png"), "set first result");
       oom_hits = 0;
@@ -4217,11 +4217,12 @@ static void lane_lazy_index(void)
     * still move a name to the front of the loose order. */
    {
       unsigned pass;
-      for (pass = 0; pass < 3; pass++)
+      for (pass = 0; pass < 4; pass++)
       {
-         unsigned count = pass == 2 ? 400 : 300 + pass;
+         unsigned count = pass >= 2 ? 400 : 300 + pass;
+         unsigned articles = !pass ? 0 : pass == 3 ? 1 : 2;
          idx = gfx_thumbnail_match_index_new();
-         for (i = 0; idx && i < count - (pass != 0); i++)
+         for (i = 0; idx && i < count - articles; i++)
          {
             char name[32];
             snprintf(name, sizeof(name), "Game%04u.png", i);
@@ -4230,6 +4231,9 @@ static void lane_lazy_index(void)
          if (pass)
             CHECK(idx && gfx_thumbnail_match_index_add(idx, "The Alpha.png"),
                   "add final article");
+         if (articles == 2)
+            CHECK(idx && gfx_thumbnail_match_index_add(idx, "The Beta.png"),
+                  "add second article for a full merge");
          if (idx && idx->pool)
             idx->pool_used = idx->pool_capacity;
          oom_hits = counted_allocations = 0;
@@ -4779,12 +4783,12 @@ static void lane_lazy_crc_sort(void)
    pl_thumb_match_want_sort(&m);
    CHECK(m.status == PL_THUMB_MATCH_RDB && !oom_hits && !m.scratch
          && !m.sort.moved, "ordered CRCs need no merge storage");
-   want[31] = want[0];
+   want[30] = want[0];
    pl_thumb_match_sort_begin(&m, want, 32, 63, sizeof(*want),
          pl_thumb_match_want_cmp, PL_THUMB_MATCH_WANT_SORT);
    pl_thumb_match_want_sort(&m);
    CHECK(m.status == PL_THUMB_MATCH_WANT_SORT && !oom_hits && !m.scratch,
-         "late inversion yields before allocation");
+         "unsorted suffix yields before allocation");
    pl_thumb_match_want_sort(&m);
    CHECK(m.status == PL_THUMB_MATCH_DONE && oom_hits == 1 && !m.scratch,
          "deferred allocation failure stops resolve");

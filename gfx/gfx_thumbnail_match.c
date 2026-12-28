@@ -1622,6 +1622,40 @@ void gfx_thumbnail_match_sort_begin(gfx_thumbnail_match_sort_t *s,
    s->moved = 0;
 }
 
+#define GTM_INSERT_SIZE 64
+
+/* Move the final entry left through the sorted prefix, one bounded
+ * rotation per step. Equal entries stay ahead of it. */
+static void gtm_insert_last(gfx_thumbnail_match_sort_t *s)
+{
+   char entry[GTM_INSERT_SIZE];
+   size_t size = s->size;
+   size_t lo = s->i < GFX_THUMBNAIL_MATCH_SORT_STEP
+         ? 0 : s->i - (GFX_THUMBNAIL_MATCH_SORT_STEP - 1);
+   size_t hi = s->i;
+   size_t start = lo;
+   char *last = s->base + hi * size;
+   while (lo < hi)
+   {
+      size_t mid = lo + (hi - lo) / 2;
+      if (s->cmp(s->base + mid * size, last) <= 0)
+         lo = mid + 1;
+      else
+         hi = mid;
+   }
+   if (lo < s->i)
+   {
+      char *dst = s->base + lo * size;
+      memcpy(entry, last, size);
+      memmove(dst + size, dst, (s->i - lo) * size);
+      memcpy(dst, entry, size);
+      s->moved += s->i - lo + 1;
+      s->i = lo;
+   }
+   if (!lo || lo > start)
+      s->width = s->count;
+}
+
 /* Each pass merges runs of width from src into dst, then the two swap.
  * Once one run is left, a last pass copies it home if it is not. */
 bool gfx_thumbnail_match_sort_step(gfx_thumbnail_match_sort_t *s)
@@ -1649,15 +1683,22 @@ bool gfx_thumbnail_match_sort_step(gfx_thumbnail_match_sort_t *s)
       s->i = i;
       if (!left)
          return true;
+      if (i + 2 == s->count && size <= GTM_INSERT_SIZE)
+      {
+         s->width = s->count - 1;
+         s->i = s->width;
+         return true;
+      }
       left--;
       s->width = 1;
       if (!s->dst)
          return true;
    }
-   /* A final out-of-order element leaves just two runs to merge.
-    * The scan may have yielded for scratch at the inversion. */
-   if (!s->hi && s->i + 2 == s->count)
-      s->width = s->count - 1;
+   if (!s->hi && s->width > 1)
+   {
+      gtm_insert_last(s);
+      return true;
+   }
    for (;;)
    {
       size_t n;
@@ -1686,7 +1727,14 @@ bool gfx_thumbnail_match_sort_step(gfx_thumbnail_match_sort_t *s)
       {
          size_t from = (s->cmp(s->src + s->i * size,
                s->src + s->j * size) <= 0) ? s->i++ : s->j++;
-         memcpy(s->dst + s->k * size, s->src + from * size, size);
+         char *dst = s->dst + s->k * size;
+         const char *src = s->src + from * size;
+         if (size == sizeof(struct gtm_rec))
+            memcpy(dst, src, sizeof(struct gtm_rec));
+         else if (size == sizeof(struct gtm_rec*))
+            memcpy(dst, src, sizeof(struct gtm_rec*));
+         else
+            memcpy(dst, src, size);
          n = 1;
       }
       else
