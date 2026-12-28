@@ -49,6 +49,10 @@
 #include "../../../libretro-db/libretrodb.h"
 #include "../../../libretro-db/rmsgpack_dom.h"
 
+static size_t sort_block_bytes;
+static bool count_sort_blocks;
+static bool fail_sort_block;
+static unsigned sort_block_allocations;
 static bool count_crc_payloads;
 static unsigned crc_payload_allocations;
 static bool track_field_strings;
@@ -63,6 +67,15 @@ void *__real_calloc(size_t count, size_t size);
 
 void *__wrap_malloc(size_t size)
 {
+   if (count_sort_blocks && size == sort_block_bytes)
+   {
+      sort_block_allocations++;
+      if (fail_sort_block)
+      {
+         fail_sort_block = false;
+         return NULL;
+      }
+   }
    if (count_crc_payloads && size == 5)
       crc_payload_allocations++;
    if (count_result_headers && size == sizeof(database_info_list_t))
@@ -779,6 +792,27 @@ static void check_index_job(const char *dir)
          break;
    }
    check(ok, "index job freed part way", "in the walk and in both sorts");
+   job = database_info_index_job_new(path, 0,
+         DATABASE_INFO_INDEX_CRC | DATABASE_INFO_INDEX_SERIAL);
+   if (job)
+   {
+      database_info_index_job_step(job, 4000, 0);
+      database_info_index_job_step(job, 7, (size_t)-1);
+   }
+   /* The serial table has half as many rows and a smaller capacity. */
+   sort_block_bytes = 2048 * 8;
+   count_sort_blocks = true;
+   fail_sort_block = true;
+   while (job && !database_info_index_job_step(job, 7, 5))
+      ;
+   count_sort_blocks = false;
+   fail_sort_block = false;
+   database_info_index_job_finish(job, &ci, &si, NULL);
+   check(ci && !si && database_info_crc_index_count(ci) == JOB_RECORDS,
+         "sort resize failure preserves completed indexes",
+         "CRC succeeds, smaller serial scratch allocation fails");
+   database_info_crc_index_free(ci);
+   database_info_serial_index_free(si);
    free(path);
 }
 
@@ -1464,6 +1498,107 @@ static void fields_line(const database_info_t *r, char *out, size_t len)
          r->analog_supported, r->rumble_supported, r->coop_supported);
 }
 
+/* Equal-capacity tables share a spare block, across odd and even passes. */
+static void sort_storage_test(const char *dir, unsigned records)
+{
+   buf_t body;
+   char path[1024], detail[96];
+   database_info_index_job_t *job;
+   database_info_crc_index_t *ci = NULL;
+   database_info_serial_index_t *si = NULL;
+   unsigned i, correct = 0, steps = 0;
+   bool ok, has_serial = false;
+   memset(&body, 0, sizeof(body));
+   for (i = 0; i < records; i++)
+   {
+      uint32_t key = many_crc((int)i);
+      uint8_t crc[4];
+      char serial[16];
+      crc[0] = (uint8_t)(key >> 24); crc[1] = (uint8_t)(key >> 16);
+      crc[2] = (uint8_t)(key >> 8); crc[3] = (uint8_t)key;
+      sprintf(serial, "Sort-%04u", i);
+      bfixmap(&body, 5);
+      bfixstr(&body, "name"); bfixstr(&body, serial);
+      bfixstr(&body, "serial"); bbin(&body, serial, (uint8_t)strlen(serial));
+      bfixstr(&body, "crc"); bbin(&body, crc, 4);
+      bfixstr(&body, "size"); buint16(&body, (uint16_t)(1000 + i));
+      bfixstr(&body, "rom_name"); bfixstr(&body, "game.zip");
+   }
+   sprintf(path, "%s/sort_storage_%u.rdb", dir, records);
+   ok = write_rdb(path, &body) != 0;
+   job = ok ? database_info_index_job_new(path, 0,
+         DATABASE_INFO_INDEX_CRC | DATABASE_INFO_INDEX_SERIAL
+         | DATABASE_INFO_INDEX_ARCHIVE_SIZES) : NULL;
+   ok = job && !database_info_index_job_step(job, 4000, 0);
+   sort_block_bytes = records <= 2048 ? 2048 * 8 : 4096 * 8;
+   sort_block_allocations = 0;
+   count_sort_blocks = true;
+   while (job && !database_info_index_job_step(job, 7, 5))
+      steps++;
+   count_sort_blocks = false;
+   database_info_index_job_finish(job, &ci, &si, &has_serial);
+   sprintf(detail, "3 tables, %u scratch allocations, %u small steps",
+         sort_block_allocations, steps);
+   check(ok && ci && si && has_serial && sort_block_allocations == 1,
+         "index sorts reuse equal-capacity storage", detail);
+   for (i = 0; ci && si && i < records; i++)
+   {
+      char serial[16], got[64], want[16];
+      sprintf(serial, "Sort-%04u", i);
+      serial_lookup(si, path, serial, got, sizeof(got));
+      if (!strcmp(serial, got))
+         correct++;
+      sprintf(want, "Sort-%04u", i % 100 == 99 ? i - 1 : i);
+      crc_lookup(ci, path, many_crc((int)i), got, sizeof(got));
+      if (!strcmp(want, got))
+         correct++;
+   }
+   check(correct == records * 2 && database_info_crc_index_may_hold_archive(ci,
+            "zip", 1000) && database_info_crc_index_may_hold_archive(ci,
+            "zip", 999 + records) && !database_info_crc_index_may_hold_archive(ci,
+            "zip", 999),
+         "reused sort buffers keep every table", "all CRCs, serials and archive sizes");
+   database_info_crc_index_free(ci);
+   database_info_serial_index_free(si);
+   /* Each phase boundary and each suspended sort owns a distinct spare. */
+   for (i = 0; i < 6; i++)
+   {
+      unsigned phase;
+      job = database_info_index_job_new(path, 0,
+            DATABASE_INFO_INDEX_CRC | DATABASE_INFO_INDEX_SERIAL
+            | DATABASE_INFO_INDEX_ARCHIVE_SIZES);
+      if (!job)
+      {
+         ok = false;
+         continue;
+      }
+      database_info_index_job_step(job, 4000, 0);
+      for (phase = 0; phase < i / 2; phase++)
+         database_info_index_job_step(job, 7, (size_t)-1);
+      if (i % 2)
+         database_info_index_job_step(job, 7, 5);
+      database_info_index_job_free(job);
+   }
+   check(ok, "reused sort storage cancels in every phase",
+         "between and within CRC, serial and archive sorts");
+   job = database_info_index_job_new(path, 0,
+         DATABASE_INFO_INDEX_CRC | DATABASE_INFO_INDEX_SERIAL
+         | DATABASE_INFO_INDEX_ARCHIVE_SIZES);
+   if (job)
+      database_info_index_job_step(job, 4000, 0);
+   count_sort_blocks = true;
+   fail_sort_block = true;
+   while (job && !database_info_index_job_step(job, 7, 5))
+      ;
+   count_sort_blocks = false;
+   fail_sort_block = false;
+   database_info_index_job_finish(job, &ci, &si, NULL);
+   check(!ci && si && database_info_serial_index_count(si) == records,
+         "failed sort storage leaves independent indexes usable", "CRC allocation fails, serial succeeds");
+   database_info_crc_index_free(ci);
+   database_info_serial_index_free(si);
+}
+
 static void crc_payload_test(const char *dir)
 {
    buf_t body;
@@ -1584,6 +1719,8 @@ int main(int argc, char **argv)
 
    hex_encoding_test();
    crc_payload_test(dir);
+   sort_storage_test(dir, 1500);
+   sort_storage_test(dir, 3000);
 
    sprintf(path_a, "%s/index_pair_a.rdb", dir);
    sprintf(path_b, "%s/index_pair_b.rdb", dir);

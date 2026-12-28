@@ -1501,6 +1501,7 @@ static int db_index_collect(void *ctx, const uint8_t *key, size_t key_len,
 struct db_sort
 {
    void   *tmp;
+   size_t  tmp_bytes;
    size_t  width;
    size_t  lo;
    size_t  i;
@@ -1518,13 +1519,22 @@ static bool db_sort_step(struct db_sort *s, void **base, size_t n,
    if (n < 2)
       return true;
 
-   if (!s->tmp)
+   if (!s->width)
    {
-      if (!(s->tmp = malloc(cap * size)))
+      size_t bytes = cap * size;
+      /* Equal-sized tables can exchange the same spare block without
+       * changing either table's capacity or the index memory budget. */
+      if (s->tmp && s->tmp_bytes != bytes)
+      {
+         free(s->tmp);
+         s->tmp = NULL;
+      }
+      if (!s->tmp && !(s->tmp = malloc(bytes)))
       {
          *failed = true;
          return true;
       }
+      s->tmp_bytes = bytes;
       s->width = 1;
       s->lo    = 0;
       s->i     = 0;
@@ -1562,8 +1572,7 @@ static bool db_sort_step(struct db_sort *s, void **base, size_t n,
          s->width *= 2;
          if (s->width >= n)
          {
-            free(s->tmp);
-            s->tmp = NULL;
+            s->width = 0;
             return true;
          }
       }
