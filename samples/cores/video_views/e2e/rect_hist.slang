@@ -1,7 +1,8 @@
 #version 450
 
-/* rect.slang reading a frame of history too, which has the chain copy
- * the frame out: what rect.slang must draw reading it in place.
+/* rect.slang reading a frame of history too: glcore and vulkan still
+ * read the frame in place, and copy its history out of it as the frame
+ * ends; the other drivers copy the frame out first.
  *
  * Reads the frame every way a preset can: sampled as Source and as
  * Original, fetched, sized and gathered, a little past its edges so the

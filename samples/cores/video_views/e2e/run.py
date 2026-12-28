@@ -450,9 +450,11 @@ RECT_HW = {'glcore': ('gl', 'gl_topleft')}
 IN_PLACE_RE = re.compile(
     r'\[GLCore\] Preset reads frames where the core leaves them\.')
 # A view's preset reads the view where it lies in the frame. Each runs
-# a rect preset, read in place, and its rect_hist twin, which reads a
-# frame of history too and so has the views copied out: the screenshots
-# must match, linear with border to within a step as above.
+# a rect preset and its rect_hist twin, which reads a frame of history
+# too (read in place by HISTORY_IN_PLACE_DRIVERS, copied out by the
+# others), and its rect_copy twin, whose one read that can't be made in
+# place has the views copied out: the screenshots must match that one's,
+# linear with border to within a step as above.
 # [(name, map option, core options, hw)]
 VIEW_RECT_CASES = [('view-rect-ds', 'ds', NOISE, 'off'),
                    ('view-rect-ds-rgb565', 'ds', NOISE_565, 'off'),
@@ -463,6 +465,7 @@ VIEW_RECT_CASES = [('view-rect-ds', 'ds', NOISE, 'off'),
                    ('view-rect-3ds', '3ds', NOISE, 'd3d12')]
 VIEW_RECT_PRESETS = (('nearest', 0), ('nearest_repeat', 0), ('linear', 0),
                      ('linear_border', 1))
+HISTORY_IN_PLACE_DRIVERS = ('glcore', 'vulkan')
 VIEW_IN_PLACE_RE = re.compile(
     r'\] Views\' presets read the frame where it lies\.')
 
@@ -6382,7 +6385,10 @@ def driver_jobs(retroarch, root, driver):
         name, mapopt, opts, hw = case
         rows = {}
         errors = []
-        for kind, in_place in (('rect', True), ('rect_hist', False)):
+        for kind, in_place in (
+                ('rect', True),
+                ('rect_hist', driver in HISTORY_IN_PLACE_DRIVERS),
+                ('rect_copy', False)):
             preset = os.path.join(HERE, '%s_%s.slangp' % (kind, mode))
             c = ('%s-%s-%s' % (name, kind, mode), mapopt, opts, hw)
             e, rows[kind] = run_exact_case(retroarch, root, driver, c,
@@ -6394,12 +6400,14 @@ def driver_jobs(retroarch, root, driver):
             if direct_drawn(d, VIEW_IN_PLACE_RE) != (in_place and not sw_out):
                 errors.append('%s: views %s where they lie' % (
                     kind, 'not read' if in_place else 'read'))
-        if not rows['rect'] or not rows['rect_hist']:
-            errors.append('no screenshot to compare')
-        elif rows_differ(rows['rect'], rows['rect_hist'], tolerance):
-            errors.append('%d pixels differ from the copied views\''
-                          % rows_differ(rows['rect'],
-                                        rows['rect_hist'], tolerance))
+        for kind in ('rect', 'rect_hist'):
+            if not rows[kind] or not rows['rect_copy']:
+                errors.append('%s: no screenshot to compare' % kind)
+                continue
+            bad = rows_differ(rows[kind], rows['rect_copy'], tolerance)
+            if bad:
+                errors.append('%s: %d pixels differ from the copied '
+                              'views\'' % (kind, bad))
         return report('%s/%s-%s%s' % (driver, name, mode, '' if hw == 'off'
                                       else ' (hw ' + hw + ')'), errors), \
             bool(errors)
