@@ -220,13 +220,10 @@ static const char *gfx_thumb_results_intern(gfx_thumbnail_results_t *t,
    {
       size_t size = (bytes > GFX_THUMB_RESULTS_BLOCK)
          ? bytes : GFX_THUMB_RESULTS_BLOCK;
-      if (!(b = (gfx_thumb_results_block_t*)malloc(sizeof(*b))))
+      if (size > (size_t)-1 - sizeof(*b)
+            || !(b = (gfx_thumb_results_block_t*)malloc(sizeof(*b) + size)))
          return NULL;
-      if (!(b->data = (char*)malloc(size)))
-      {
-         free(b);
-         return NULL;
-      }
+      b->data   = (char*)(b + 1);
       b->size   = size;
       b->used   = 0;
       b->next   = t->blocks;
@@ -306,7 +303,6 @@ void gfx_thumbnail_results_free(gfx_thumbnail_results_t *t)
    while ((b = t->blocks) && (!t->inline_notes || b != &((gfx_thumb_notes_t*)t)->block))
    {
       t->blocks = b->next;
-      free(b->data);
       free(b);
    }
    if (!t->inline_notes || t->recs != ((gfx_thumb_notes_t*)t)->records)
@@ -443,6 +439,13 @@ bool gfx_thumbnail_results_sort_step(gfx_thumbnail_results_t *t)
           * to the sorter when both ranges fit without overlap. */
          gfx_thumb_result_t *tail = t->count <= t->capacity - t->count
                ? t->recs + t->count : NULL;
+         gfx_thumb_results_block_t *b = t->blocks;
+         /* The normal block ends on a pointer boundary. String writes
+          * resume only after sorting, so leave the used count alone. */
+         if (!tail && b && b->size == GFX_THUMB_RESULTS_BLOCK
+               && t->count <= (b->size - b->used) / sizeof(*tail))
+            tail = (gfx_thumb_result_t*)(void*)(b->data + b->size
+                  - t->count * sizeof(*tail));
          gfx_thumbnail_match_sort_begin(&t->sort, t->recs, tail,
                t->count, sizeof(*t->recs), gfx_thumb_results_cmp_rec);
          t->sorting = true;

@@ -388,7 +388,7 @@ static void lane_inline_notes(void)
    memset(large, 'x', sizeof(large) - 1);
    large[sizeof(large) - 1] = '\0';
    oom_hits = 0;
-   oom_size = GFX_THUMB_RESULTS_BLOCK;
+   oom_size = sizeof(*t->blocks) + GFX_THUMB_RESULTS_BLOCK;
    CHECK(!gfx_thumbnail_results_set(t, 0, 0, large) && oom_hits == 1,
          "failed string growth leaves inline notes in place");
    oom_size = 0;
@@ -421,6 +421,8 @@ static void lane_lazy_results_sort(void)
                   "Game", "", "Sys") == i, "add lazy result %u", i);
       CHECK(gfx_thumbnail_results_set(t, 0, 0, "first.png"), "set first result");
       oom_hits = 0;
+      /* Leave the string block one byte short of a full merge. */
+      t->blocks->used = t->blocks->size - 33 * sizeof(*t->recs) + 1;
       oom_size = 33 * sizeof(*t->recs);
       CHECK(gfx_thumbnail_results_sort_step(t) && !t->scratch && !oom_hits,
             "scan without merge allocation");
@@ -439,6 +441,34 @@ static void lane_lazy_results_sort(void)
       gfx_thumbnail_results_sort(t);
       CHECK(t->sorted && (!pass || t->sort.moved), "retry deferred sort");
       gfx_thumbnail_results_free(t);
+   }
+   {
+      gfx_thumbnail_results_t *t = stepped_table(33);
+      size_t bytes = 33 * sizeof(gfx_thumb_result_t);
+      if (!t)
+      {
+         CHECK(false, "allocate string tail table");
+         return;
+      }
+      t->blocks->used = t->blocks->size - bytes;
+      t->blocks->data[t->blocks->used - 1] = 'x';
+      oom_hits = 0;
+      oom_size = bytes;
+      CHECK(gfx_thumbnail_results_sort_step(t) && !t->scratch
+            && t->sort.dst == t->blocks->data + t->blocks->used,
+            "merge into the exact-fit string tail");
+      gfx_thumbnail_results_sort(t);
+      CHECK(t->sorted && !oom_hits && !t->scratch
+            && t->blocks->data[t->blocks->used - 1] == 'x'
+            && gfx_thumbnail_results_set(t, 0, 0, "after.png")
+            && string_is_equal(t->recs[0].names[0], "after.png"),
+            "reuse the borrowed space for strings after sorting");
+      gfx_thumbnail_results_free(t);
+      t = stepped_table(33);
+      CHECK(t && gfx_thumbnail_results_sort_step(t) && !t->scratch
+            && t->sort.moved && !oom_hits, "cancel string tail merge");
+      gfx_thumbnail_results_free(t);
+      oom_size = 0;
    }
    {
       gfx_thumbnail_results_t *t = stepped_table(32);
