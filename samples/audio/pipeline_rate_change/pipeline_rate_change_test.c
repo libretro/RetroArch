@@ -534,6 +534,48 @@ static void keep_refused_case(void)
       failures++;
 }
 
+/* A callback core's wrapper renders without the pipeline. One whose
+ * thread has gone is not kept for the next core; one that runs is, and
+ * so it is after a session whose consumer left at its teardown. */
+static void test_core_callback(void) { }
+static void test_core_set_state(bool enabled) { (void)enabled; }
+
+static void keep_callback_case(void)
+{
+   audio_driver_state_t *st = &audio_driver_st;
+   settings_t *settings     = config_get_ptr();
+   unsigned gone;
+   bool ok                  = true;
+
+   for (gone = 0; gone < 2; gone++)
+   {
+      setup(true, true, false, 22050.0);
+      audio_driver_pipeline_consumer_exit();
+      audio_driver_deinit();
+
+      device_opens = device_frees = 0;
+      st->callback.callback  = test_core_callback;
+      st->callback.set_state = test_core_set_state;
+      if (!audio_driver_init_internal(settings, true))
+         abort();
+      ok = ok && !st->pipe_threaded;
+      if (gone)
+         audio_driver_pipeline_consumer_exit();
+      audio_driver_keep_device(true);
+      audio_driver_deinit();
+      ok = ok && device_opens == 1 && device_frees == gone
+         && (audio_driver_kept.driver == NULL) == (gone != 0);
+      audio_driver_drop_kept();
+      ok = ok && device_frees == 1;
+      st->callback.callback  = NULL;
+      st->callback.set_state = NULL;
+   }
+   printf("callback wrapper: %s\n",
+         ok ? "kept while it runs, closed once gone" : "FAIL");
+   if (!ok)
+      failures++;
+}
+
 static void mixer_session_case(bool threaded, bool playing)
 {
    static unsigned char bytes[64];
@@ -691,6 +733,7 @@ int main(void)
 
    keep_case(false);
    keep_case(true);
+   keep_callback_case();
    keep_refused_case();
    keep_restart_refused_case(false);
    keep_restart_refused_case(true);

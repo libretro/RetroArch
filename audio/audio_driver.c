@@ -2827,9 +2827,7 @@ static bool audio_driver_set_aside(audio_driver_state_t *audio_st,
          || !audio->stop
          || !audio->start
 #ifdef HAVE_THREADS
-         || (     audio_st->pipe_threaded
-               && retro_atomic_load_acquire_int(
-                     &audio_st->pipe_consumer_gone))
+         || retro_atomic_load_acquire_int(&audio_st->pipe_consumer_gone)
 #endif
          )
       return false;
@@ -9450,8 +9448,9 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
       audio_driver_st.pipe_park_ready     = true;
       AUDIO_FLAGS_SET(&audio_driver_st, AUDIO_FLAG_PIPELINE_THREADED);
       audio_driver_st.pipe_threaded       = true;
-      retro_atomic_int_init(&audio_driver_st.pipe_consumer_gone, 0);
    }
+   /* The wrapper of a callback core says so too, without the pipeline. */
+   retro_atomic_int_init(&audio_driver_st.pipe_consumer_gone, 0);
 #endif
 
    /* Before the driver's init, which is where a driver that reports a
