@@ -11611,8 +11611,7 @@ static void video_driver_build_info_base(video_frame_info_t *video_info)
    video_info->statistics_hide_in_menu     = settings->bools.video_statistics_hide_in_menu;
    /* Empty until the statistics block below fills it, so a driver that
     * tests the text finds nothing rather than the last frame's */
-   video_st->stat_text[0]                  = '\0';
-   video_info->stat_text                   = video_st->stat_text;
+   video_info->stat_text                   = "";
    video_info->stat_text_len               = 0;
    video_info->framecount_show             = settings->bools.video_framecount_show;
    video_info->time_show                   = settings->uints.video_time_show;
@@ -13820,6 +13819,13 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
    float scale                            = (float)VIDEO_SCALE_H(video_info->dims) / (video_info->font_size * 30)
          * 0.50f * font_size_ratio;
 
+   char *stat_text = video_st->stat_text;
+#ifdef HAVE_THREADS
+   if (video_st->thread_wrapper_active && video_st->data)
+      stat_text = ((thread_video_t*)video_st->data)->stat_write;
+#endif
+   stat_text[0] = '\0';
+
    /* Divide scale evenly to maintain size and readability in small screens */
    if (font_size_ratio && scale < 0.20f)
       scale                               = 0.25f;
@@ -13868,7 +13874,7 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
       video_thread_handoff_stats_t ho;
       bool have_ho = video_thread_get_handoff_stats(&ho);
 #endif
-      size_t __len = video_driver_stat_appendf(video_st->stat_text, 0,
+      size_t __len = video_driver_stat_appendf(stat_text, 0,
             "CORE AV_INFO\n"
             " Size:       %ux%u\n"
             " -Base:      %ux%u\n"
@@ -13918,20 +13924,20 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
       {
          double stddev = 0.0;
          video_monitor_fps_statistics(NULL, &stddev, NULL);
-         __len = video_driver_stat_appendf(video_st->stat_text, __len,
+         __len = video_driver_stat_appendf(stat_text, __len,
                " -Deviation:%6.2f %%\n", 100.0f * stddev);
       }
 
-      __len = video_driver_stat_appendf(video_st->stat_text, __len,
+      __len = video_driver_stat_appendf(stat_text, __len,
             " Frames:  %8" PRIu64"\n", video_st->frame_count);
 
 #ifdef HAVE_THREADS
       if (have_ho)
-         __len = video_driver_stat_appendf(video_st->stat_text, __len,
+         __len = video_driver_stat_appendf(stat_text, __len,
                " -Pushed:   %6u\n", ho.pushed);
 #endif
 
-      __len = video_driver_stat_appendf(video_st->stat_text, __len,
+      __len = video_driver_stat_appendf(stat_text, __len,
             " -Dropped:  %6u\n", video_st->frame_drop_count);
 
 #ifdef HAVE_THREADS
@@ -13939,7 +13945,7 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
        * runloop, with the slot wait - pacing, not handoff -
        * on its own line. */
       if (have_ho)
-         __len = video_driver_stat_appendf(video_st->stat_text, __len,
+         __len = video_driver_stat_appendf(stat_text, __len,
                " Handoff:   %3" PRIu64 ".%02" PRIu64 " us (worst %" PRIu64 ")\n"
                " -Copy:     %3" PRIu64 ".%02" PRIu64 " us (worst %" PRIu64 ") %" PRIu64 " KB/frame\n"
                " -Wait:     %3" PRIu64 ".%02" PRIu64 " us (worst %" PRIu64 ")\n"
@@ -13962,7 +13968,7 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
           * and what ended each strip. */
          gfx_display_stats_t ui;
          gfx_display_stats_get(&ui);
-         __len = video_driver_stat_appendf(video_st->stat_text, __len,
+         __len = video_driver_stat_appendf(stat_text, __len,
                "MENU UI\n"
                " Quads:   %5u in %u strips (max %u)\n"
                " Ended by text %u tex %u blend %u sciss %u draw %u full %u end %u\n"
@@ -13994,7 +14000,7 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
          /* The buffer the driver opened with. Half is where rate
           * control holds the fill. */
          double      buffer_ms     = audio_driver_get_buffer_latency_ms();
-         __len = video_driver_stat_appendf(video_st->stat_text, __len,
+         __len = video_driver_stat_appendf(stat_text, __len,
                "AUDIO: %s %s\n"
                " SampleRate: %u %s\n"
                " Speakers:   "
@@ -14003,7 +14009,7 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
                (audio_st->stat_frontend_is_float) ? "FLOAT" : "INT16",
                settings->uints.audio_output_sample_rate,
                (audio_st->src_ratio_orig == 1.0) ? "" : "R");
-         __len += audio_driver_get_layout_desc(video_st->stat_text + __len,
+         __len += audio_driver_get_layout_desc(stat_text + __len,
                VIDEO_STAT_TEXT_SIZE - __len);
          {
             /* The device stage behind the buffer, where the driver
@@ -14015,18 +14021,18 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
                double device_ms = audio_driver_get_device_latency_ms();
                bool held = (AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_CONTROL) != 0;
                if (device_ms > 0.0)
-                  __len = video_driver_stat_appendf(video_st->stat_text, __len,
+                  __len = video_driver_stat_appendf(stat_text, __len,
                         held ? "\n Buffer:     %.2f+%.2f ms\n -Held:      %.2f ms\n"
                              : "\n Buffer:  %.2f+%.2f ms\n",
                         buffer_ms, device_ms, buffer_ms / 2.0);
                else
-                  __len = video_driver_stat_appendf(video_st->stat_text, __len,
+                  __len = video_driver_stat_appendf(stat_text, __len,
                         held ? "\n Buffer:     %.2f ms\n -Held:      %.2f ms\n"
                              : "\n Buffer:  %.2f ms\n",
                         buffer_ms, buffer_ms / 2.0);
             }
             else
-               __len = video_driver_stat_appendf(video_st->stat_text, __len,
+               __len = video_driver_stat_appendf(stat_text, __len,
                      "\n Buffer:  n/a ms\n");
          }
          {
@@ -14043,7 +14049,7 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
                 * reads, how far apart they are. Nothing acts on it;
                 * it says what the approximation would have cost. */
                double alt_ppm = audio_driver_get_sink_alt_ppm();
-               __len = video_driver_stat_appendf(video_st->stat_text, __len,
+               __len = video_driver_stat_appendf(stat_text, __len,
                      " Sink:      %+6.0f ppm\n"
                      " -Src:      %+6.0f ppm\n"
                      " -Bias:     %+6.0f ppm\n",
@@ -14051,7 +14057,7 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
                      (source_hz / (double)settings->uints.audio_output_sample_rate - 1.0) * 1e6,
                      (sink_bias - 1.0) * 1e6);
                if (alt_ppm != 0.0)
-                  __len = video_driver_stat_appendf(video_st->stat_text, __len,
+                  __len = video_driver_stat_appendf(stat_text, __len,
                         " Clock/Events:%+4.0f ppm\n", alt_ppm);
                /* What the device's own clock says it is doing,
                 * where the driver can measure it - fitted from
@@ -14062,7 +14068,7 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
                {
                   double dev_ppm = 0.0;
                   if (audio_driver_get_device_clock_ppm(&dev_ppm))
-                     __len = video_driver_stat_appendf(video_st->stat_text, __len,
+                     __len = video_driver_stat_appendf(stat_text, __len,
                            " DeviceClock:%+5.0f ppm\n", dev_ppm);
                }
             }
@@ -14073,7 +14079,7 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
       {
          audio_statistics_t audio_stats = {0};
          audio_compute_buffer_statistics(&audio_stats);
-         __len = video_driver_stat_appendf(video_st->stat_text, __len,
+         __len = video_driver_stat_appendf(stat_text, __len,
                " Saturation:%6.2f %%\n"
                " Deviation: %6.2f %%\n"
                " Underrun:  %6.2f %%\n"
@@ -14092,16 +14098,16 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
        * says whether a stutter was heard, against the percentages
        * above that say how near the buffer came. */
       if (audio_st->current_audio && audio_st->current_audio->underruns)
-         __len = video_driver_stat_appendf(video_st->stat_text, __len,
+         __len = video_driver_stat_appendf(stat_text, __len,
                " -Dropped:%8u\n", (unsigned)audio_driver_get_underruns());
 
-      __len = video_driver_stat_appendf(video_st->stat_text, __len,
+      __len = video_driver_stat_appendf(stat_text, __len,
             "LATENCY\n"
             " Core:       %5.2f ms\n",
             runloop_st->core_run_time / 1000.0f);
 
       if (video_info->scanline_sync)
-         __len = video_driver_stat_appendf(video_st->stat_text, __len,
+         __len = video_driver_stat_appendf(stat_text, __len,
                " Scanline:    %4u\n"
                " -Total:      %4u\n"
                " -Offset/Hold:%u/%u\n",
@@ -14114,7 +14120,7 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
        * measured rate; the same string System Information shows. */
       if (__len < VIDEO_STAT_TEXT_SIZE - 1)
       {
-         char *text = video_st->stat_text;
+         char *text = stat_text;
          strlcpy_append(text, VIDEO_STAT_TEXT_SIZE, &__len, " Pacing: ");
          __len += runloop_pace_string(text + __len, VIDEO_STAT_TEXT_SIZE - __len);
          strlcpy_append(text, VIDEO_STAT_TEXT_SIZE, &__len, "\n");
@@ -14132,7 +14138,7 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
          uint64_t repeats;
          bool display_phase;
          if (video_thread_presenter_stats(&repeats, &display_phase))
-            __len = video_driver_stat_appendf(video_st->stat_text, __len,
+            __len = video_driver_stat_appendf(stat_text, __len,
                   " Repeat:     %llu (%s phase)\n",
                   (unsigned long long)repeats,
                   display_phase ? "display" : "timer");
@@ -14142,7 +14148,7 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
          retro_time_t core_time, render_time;
          if (     video_thread_pacing_stats(&display_pacing, &core_time, &render_time)
                && display_pacing)
-            __len = video_driver_stat_appendf(video_st->stat_text, __len,
+            __len = video_driver_stat_appendf(stat_text, __len,
                   " Core Start:  Display (core %.2f ms, render %.2f ms)\n",
                   core_time / 1000.0f, render_time / 1000.0f);
       }
@@ -14153,7 +14159,7 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
           * period is a frame that missed its vblank, or a queue. */
          retro_time_t wait;
          if (video_thread_present_wait_stats(&wait) && wait > 0)
-            __len = video_driver_stat_appendf(video_st->stat_text, __len,
+            __len = video_driver_stat_appendf(stat_text, __len,
                   " Swap Wait:  %5.2f ms for the display\n",
                   wait / 1000.0f);
       }
@@ -14164,7 +14170,7 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
           * submitting from its own thread may hold. */
          retro_time_t fence, lock;
          if (video_thread_present_sync_stats(&fence, &lock))
-            __len = video_driver_stat_appendf(video_st->stat_text, __len,
+            __len = video_driver_stat_appendf(stat_text, __len,
                   " Present:    %5.2f ms frame fence, %5.2f ms queue lock\n",
                   fence / 1000.0f, lock / 1000.0f);
       }
@@ -14172,7 +14178,7 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
          retro_time_t lat_avg, lat_max;
          bool lat_display;
          if (video_thread_latency_stats(&lat_avg, &lat_max, &lat_display))
-            __len = video_driver_stat_appendf(video_st->stat_text, __len,
+            __len = video_driver_stat_appendf(stat_text, __len,
                   " Latency:    %5.2f ms to vblank%s (worst %.2f ms, last 2 s)\n",
                   lat_avg / 1000.0f,
                   lat_display ? "" : " (est.)",
@@ -14186,7 +14192,7 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
           * polled, which is what the poll mode changes. */
          retro_time_t in_avg, in_max;
          if (video_thread_input_age_stats(&in_avg, &in_max))
-            __len = video_driver_stat_appendf(video_st->stat_text, __len,
+            __len = video_driver_stat_appendf(stat_text, __len,
                   " Input age:  %5.2f ms poll to vblank (worst %.2f ms, last 2 s)\n",
                   in_avg / 1000.0f,
                   in_max / 1000.0f);
@@ -14195,14 +14201,14 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
          static const char *const grants[] = {
             NULL, "-", "no", "high", "MMCSS" };
          unsigned g = (unsigned)audio_driver_get_thread_grant();
-         __len += thread_elevation_status(video_st->stat_text + __len,
+         __len += thread_elevation_status(stat_text + __len,
                VIDEO_STAT_TEXT_SIZE - __len,
                g < ARRAY_SIZE(grants) ? grants[g] : NULL);
       }
 #endif
 
       if (video_st->frame_delay_target > 0)
-         __len = video_driver_stat_appendf(video_st->stat_text, __len,
+         __len = video_driver_stat_appendf(stat_text, __len,
                " Frame Delay:%2u.00 ms\n"
                " -Target:    %2u.00 ms\n"
                " -Idle:      %5.2f ms\n"
@@ -14213,20 +14219,21 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
                video_st->frame_time_reserve / 1000.0f);
 
       if (video_info->runahead && !video_info->runahead_second_instance)
-         __len = video_driver_stat_appendf(video_st->stat_text, __len,
+         __len = video_driver_stat_appendf(stat_text, __len,
                " Run-Ahead: %u SinInst\n",
                video_info->runahead_frames);
       else if (video_info->runahead && video_info->runahead_second_instance)
-         __len = video_driver_stat_appendf(video_st->stat_text, __len,
+         __len = video_driver_stat_appendf(stat_text, __len,
                " Run-Ahead: %u SecInst\n",
                video_info->runahead_frames);
       else if (video_info->preemptive_frames)
-         __len = video_driver_stat_appendf(video_st->stat_text, __len,
+         __len = video_driver_stat_appendf(stat_text, __len,
                " Run-Ahead: %u Preempt\n",
                video_info->runahead_frames);
 
       /* Tracked length of stat_text; consumed by driver frame()
        * callbacks instead of strlen on every frame. */
+      video_info->stat_text     = stat_text;
       video_info->stat_text_len = __len;
    }
 }

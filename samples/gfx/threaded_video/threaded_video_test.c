@@ -1999,6 +1999,43 @@ static void lane_stats_snapshot(void)
       return;
    stats_snapshot_check("stats snapshot lane");
 
+   /* A submitted panel stays with its slot while the next frame
+    * formats into the reclaimed buffer. Empty frames lend nothing. */
+   {
+      settings_t *settings = config_get_ptr();
+      bool show = settings->bools.video_statistics_show;
+      bool hide = settings->bools.video_statistics_hide_in_menu;
+      unsigned i;
+      video_thread_wait_idle();
+      settings->bools.video_statistics_hide_in_menu = false;
+      for (i = 0; i < 6; i++)
+      {
+         char *written = thr->stat_write;
+         unsigned j;
+         bool found = false;
+         settings->bools.video_statistics_show = i != 3;
+         run_frames(1);
+         video_thread_wait_idle();
+         if (i == 3)
+         {
+            CHECK(thr->stat_write == written, "hidden panel exchanged a buffer");
+            continue;
+         }
+         for (j = 0; j < 2; j++)
+         {
+            const struct video_thread_frame_slot *slot = &thr->frame.slot[j];
+            CHECK(slot->stat_owned != thr->stat_write, "producer owns queued text");
+            if (slot->stat_owned == written)
+               found = slot->video_info.stat_text == written
+                     && slot->video_info.stat_text_len != 0
+                     && slot->video_info.stat_text_len == strlen(written);
+         }
+         CHECK(found, "statistics frame %u did not retain the formatted buffer", i);
+      }
+      settings->bools.video_statistics_show = show;
+      settings->bools.video_statistics_hide_in_menu = hide;
+   }
+
    /* The carry. The count is put on the wire as two int-wide halves, so
     * seed it two short of the boundary and let the frames take it
     * across. */

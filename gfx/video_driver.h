@@ -703,9 +703,8 @@ typedef struct video_frame_info
 
    /* The statistics overlay's text, or an empty string when it is not
     * shown: a pointer, so a frame descriptor stays small enough to
-    * build and hand over cheaply. It points at video_driver_state_t's
-    * buffer, which the main thread owns, or under the threaded wrapper
-    * at the frame's own copy. Never NULL. */
+    * build and hand over cheaply. The threaded wrapper keeps the
+    * text with its frame slot until the worker is done. Never NULL. */
    const char *stat_text;
    size_t stat_text_len;
 

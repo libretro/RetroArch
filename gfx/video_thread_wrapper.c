@@ -5492,18 +5492,27 @@ static bool video_thread_frame(void *data, const void *frame_,
                   thr->frame.slot[slot].menu_msgbox;
          }
 #endif
-         /* The formatter already counted the bytes. Keep a snapshot
-          * while the main thread builds the next statistics overlay. */
+         /* The producer owns one buffer and each slot owns one.
+          * Only exchange them once this slot is ours to publish. */
+         if (!video_info->stat_text_len)
+            thr->frame.slot[slot].video_info.stat_text = "";
+         else
          {
-            char *dst   = thr->frame.slot[slot].stat_text;
-            size_t len  = video_info->stat_text_len;
-            if (len >= sizeof(thr->frame.slot[slot].stat_text))
-               len = sizeof(thr->frame.slot[slot].stat_text) - 1;
-            if (len)
-               memcpy(dst, video_info->stat_text, len);
-            dst[len] = '\0';
-            thr->frame.slot[slot].video_info.stat_text     = dst;
-            thr->frame.slot[slot].video_info.stat_text_len = len;
+            struct video_thread_frame_slot *out = &thr->frame.slot[slot];
+            size_t len = video_info->stat_text_len;
+            if (len >= VIDEO_STAT_TEXT_SIZE)
+               len = VIDEO_STAT_TEXT_SIZE - 1;
+            if (video_info->stat_text == thr->stat_write)
+            {
+               char *spare     = out->stat_owned;
+               out->stat_owned = thr->stat_write;
+               thr->stat_write = spare;
+            }
+            else
+               memmove(out->stat_owned, video_info->stat_text, len);
+            out->stat_owned[len]          = '\0';
+            out->video_info.stat_text     = out->stat_owned;
+            out->video_info.stat_text_len = len;
          }
 #ifdef HAVE_VIDEO_WINDOWS
          if (video_info->windows)
@@ -5635,6 +5644,9 @@ static bool video_thread_init(thread_video_t *thr,
    thread_packet_t pkt;
 
    thr->video_st            = video_state_get_ptr();
+   thr->stat_write          = thr->video_st->stat_text;
+   thr->frame.slot[0].stat_owned = thr->frame.slot[0].stat_text;
+   thr->frame.slot[1].stat_owned = thr->frame.slot[1].stat_text;
    video_thread_thr_capture = thr;
 #ifndef RETRO_ATOMIC_HAS_PTR
    if (!(thr->lock        = slock_new()))
