@@ -61,13 +61,15 @@ typedef struct oss_audio
    /* The layout the device opened with, and the frame: S16 at the
     * layout's channel count. OSS's channel order is its own - FL FR
     * BL BR FC LFE SL SR - not the frontend's mask order (FL FR FC LFE
-    * BL BR SL SR), so a wider frame is permuted on the way through
-    * order[] into stage, output channel k taking input slot order[k]. */
+    * BL BR SL SR), so a frame past quad goes through stage, the back
+    * pair ahead of the centre one. */
    uint32_t layout;
    unsigned channels;
-   unsigned order[8];
    int16_t *stage;
-   size_t   stage_bytes;
+   /* The end of a frame the device took only the start of: a fragment
+    * is no whole number of 5.1 frames. It leads the next write. */
+   uint8_t  tail[16];
+   size_t   tail_bytes;
    bool is_paused;
    bool nonblock;
    /* select() on this device does not wait for room: a driver with no
@@ -88,6 +90,8 @@ typedef struct oss_audio
 } oss_audio_t;
 
 #define OSS_FRAME_BYTES (ossaudio->channels * sizeof(int16_t))
+/* Frames stage holds; a longer write goes out in several. */
+#define OSS_STAGE_FRAMES 1024
 
 /* Iteration cap for oss_wait_writable(): bounds wakes that deliver no
  * space, so one call costs at most this many bounded waits. */
@@ -198,19 +202,11 @@ static void *oss_init(const char *device,
             goto error;
       }
       if (channels == 8)
-      {
-         static const unsigned o[8] = { 0, 1, 4, 5, 2, 3, 6, 7 };
          ossaudio->layout = AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_FRONT_CENTER | AUDIO_SPEAKER_LOW_FREQUENCY
                | AUDIO_SPEAKER_BACK_LEFT | AUDIO_SPEAKER_BACK_RIGHT | AUDIO_SPEAKER_SIDE_LEFT | AUDIO_SPEAKER_SIDE_RIGHT;
-         memcpy(ossaudio->order, o, sizeof(o));
-      }
       else if (channels == 6)
-      {
-         static const unsigned o[6] = { 0, 1, 4, 5, 2, 3 };
          ossaudio->layout = AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_FRONT_CENTER | AUDIO_SPEAKER_LOW_FREQUENCY
                | AUDIO_SPEAKER_BACK_LEFT | AUDIO_SPEAKER_BACK_RIGHT;
-         memcpy(ossaudio->order, o, sizeof(o));
-      }
       else if (channels == 4)
          ossaudio->layout = AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_BACK_LEFT | AUDIO_SPEAKER_BACK_RIGHT;
       ossaudio->channels = (unsigned)channels;
@@ -234,6 +230,11 @@ static void *oss_init(const char *device,
    }
    ossaudio->rate = new_rate;
 
+   if (     ossaudio->channels > 4
+         && !(ossaudio->stage = (int16_t*)malloc(
+               OSS_STAGE_FRAMES * OSS_FRAME_BYTES)))
+      goto error;
+
    return ossaudio;
 
 error:
@@ -244,40 +245,14 @@ error:
    return NULL;
 }
 
-static ssize_t oss_write(void *data, const void *s, size_t len)
+/* The bytes the device took, 0 when it is full and may not wait. */
+static ssize_t oss_submit(oss_audio_t *ossaudio, const void *s, size_t len)
 {
-   ssize_t _len;
-   oss_audio_t *ossaudio  = (oss_audio_t*)data;
-   if (len == 0)
-      return 0;
-   /* Quad already has the OSS order. Keep the whole-frame boundary
-    * used by the multichannel writer while borrowing the input. */
-   if (ossaudio->channels == 4)
-      len -= len % OSS_FRAME_BYTES;
-   else if (ossaudio->channels > 4)
-   {
-      /* into OSS's channel order, a whole frame at a time */
-      size_t frames = len / OSS_FRAME_BYTES, f;
-      unsigned c;
-      const int16_t *in = (const int16_t*)s;
-      if (ossaudio->stage_bytes < frames * OSS_FRAME_BYTES)
-      {
-         int16_t *n = (int16_t*)realloc(ossaudio->stage, frames * OSS_FRAME_BYTES);
-         if (!n)
-            return -1;
-         ossaudio->stage       = n;
-         ossaudio->stage_bytes = frames * OSS_FRAME_BYTES;
-      }
-      for (f = 0; f < frames; f++)
-         for (c = 0; c < ossaudio->channels; c++)
-            ossaudio->stage[f * ossaudio->channels + c] = in[f * ossaudio->channels + ossaudio->order[c]];
-      s   = ossaudio->stage;
-      len = frames * OSS_FRAME_BYTES;
-   }
 #ifdef RETROFW
    return oss_write_units(ossaudio, (const uint8_t*)s, len);
-#endif
-   if ((_len = write(ossaudio->fd, s, len)) < 0)
+#else
+   ssize_t _len = write(ossaudio->fd, s, len);
+   if (_len < 0)
    {
       if (errno == EAGAIN && (fcntl(ossaudio->fd, F_GETFL) & O_NONBLOCK))
          return 0;
@@ -285,6 +260,78 @@ static ssize_t oss_write(void *data, const void *s, size_t len)
    }
    ossaudio->frames_written += (uint64_t)_len / OSS_FRAME_BYTES;
    return _len;
+#endif
+}
+
+/* 5.1 and 7.1, a whole frame at a time, into OSS's channel order. Only
+ * whole frames are reported taken: what the device leaves of one is
+ * kept, in its order, for the next write. */
+static ssize_t oss_write_wide(oss_audio_t *ossaudio, const int16_t *in,
+      size_t frames)
+{
+   const unsigned channels = ossaudio->channels;
+   const size_t fb         = OSS_FRAME_BYTES;
+   size_t done             = 0;
+
+   if (ossaudio->tail_bytes)
+   {
+      ssize_t w = oss_submit(ossaudio, ossaudio->tail, ossaudio->tail_bytes);
+      if (w < 0)
+         return -1;
+      ossaudio->tail_bytes -= (size_t)w;
+      if (ossaudio->tail_bytes)
+      {
+         memmove(ossaudio->tail, ossaudio->tail + w, ossaudio->tail_bytes);
+         return 0;
+      }
+      ossaudio->frames_written++;
+   }
+
+   while (done < frames)
+   {
+      size_t f, part;
+      ssize_t w;
+      size_t n     = frames - done;
+      int16_t *out = ossaudio->stage;
+      if (n > OSS_STAGE_FRAMES)
+         n = OSS_STAGE_FRAMES;
+      for (f = 0; f < n; f++, in += channels, out += channels)
+      {
+         memcpy(out,     in,     2 * sizeof(int16_t));
+         memcpy(out + 2, in + 4, 2 * sizeof(int16_t));
+         memcpy(out + 4, in + 2, 2 * sizeof(int16_t));
+         if (channels == 8)
+            memcpy(out + 6, in + 6, 2 * sizeof(int16_t));
+      }
+      if ((w = oss_submit(ossaudio, ossaudio->stage, n * fb)) < 0)
+         return done ? (ssize_t)(done * fb) : -1;
+      done += (size_t)w / fb;
+      if ((part = (size_t)w % fb))
+      {
+         ossaudio->tail_bytes = fb - part;
+         memcpy(ossaudio->tail, (const uint8_t*)ossaudio->stage + w,
+               ossaudio->tail_bytes);
+         done++;
+      }
+      if ((size_t)w < n * fb)
+         break;
+   }
+   return (ssize_t)(done * fb);
+}
+
+static ssize_t oss_write(void *data, const void *s, size_t len)
+{
+   oss_audio_t *ossaudio  = (oss_audio_t*)data;
+   if (len == 0)
+      return 0;
+   if (ossaudio->channels > 4)
+      return oss_write_wide(ossaudio, (const int16_t*)s,
+            len / OSS_FRAME_BYTES);
+   /* Quad already has the OSS order. Keep the whole-frame boundary
+    * used by the multichannel writer while borrowing the input. */
+   if (ossaudio->channels == 4)
+      len -= len % OSS_FRAME_BYTES;
+   return oss_submit(ossaudio, s, len);
 }
 
 /* Frames the device has played since it opened.
@@ -391,7 +438,8 @@ static bool oss_stop(void *data)
       return false;
 #endif
 
-   ossaudio->is_paused = true;
+   ossaudio->is_paused  = true;
+   ossaudio->tail_bytes = 0;
 #ifdef RETROFW
    ossaudio->carry_bytes = 0;
 #endif

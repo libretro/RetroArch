@@ -134,6 +134,9 @@ static int dev_select(int n, fd_set *r, fd_set *w, fd_set *e,
  * takes them; a blocking write on a full device sleeps until the DMA
  * interrupt frees one. */
 static const void *dev_write_src;
+/* While set, a write takes at most this much, as one that may not wait
+ * takes a fragment. */
+static size_t dev_take;
 
 ssize_t __wrap_write(int fd, const void *buf, size_t len)
 {
@@ -141,6 +144,8 @@ ssize_t __wrap_write(int fd, const void *buf, size_t len)
    if (fd != DEV_FD)
       return __real_write(fd, buf, len);
    dev_write_src = buf;
+   if (dev_take && len > dev_take)
+      len = dev_take;
    while (done < len)
    {
       size_t n = len - done;
@@ -154,7 +159,9 @@ ssize_t __wrap_write(int fd, const void *buf, size_t len)
       dev_free_nodes--;
       if (n % 16)
          dev_cut_nodes++;
+#ifdef RETROFW
       n -= n % 16;
+#endif
       if (dev_played_bytes + n <= sizeof(dev_played))
          memcpy(dev_played + dev_played_bytes,
                (const uint8_t*)buf + done, n);
@@ -169,6 +176,7 @@ static void dev_close(oss_audio_t *oss)
 #ifdef RETROFW
    free(oss->units);
 #endif
+   free(oss->stage);
    memset(oss, 0, sizeof(*oss));
 }
 
@@ -263,6 +271,60 @@ int main(void)
       CHECK(dev_played_bytes == 16 && !memcmp(dev_played, quad, 16),
             "quad preserves channel order", dev_played_bytes, 16);
    }
+
+#ifndef RETROFW
+   /* 5.1 and 7.1 in OSS's order whatever the device takes at a time,
+    * the caller offering again what a write did not report taken - a
+    * fragment ends inside a 5.1 frame. The staging never moves. */
+   {
+      static const unsigned slots[8] = { 0, 1, 4, 5, 2, 3, 6, 7 };
+      static const size_t takes[]    = { 0, 1024, 4096, 2, 10 };
+      static int16_t in[2500 * 8], want[2500 * 8];
+      unsigned ch, t, c;
+      for (ch = 6; ch <= 8; ch += 2)
+         for (t = 0; t < sizeof(takes) / sizeof(takes[0]); t++)
+         {
+            const size_t fb     = ch * sizeof(int16_t);
+            const size_t frames = takes[t] && takes[t] < 1024 ? 200 : 2500;
+            size_t f, at = 0, offer = 7;
+            unsigned laps = 100000;
+            const int16_t *stage;
+            for (f = 0; f < frames; f++)
+               for (c = 0; c < ch; c++)
+               {
+                  in[f * ch + c]   = (int16_t)(f * 8 + c);
+                  want[f * ch + c] = (int16_t)(f * 8 + slots[c]);
+               }
+            dev_open(&oss, 1);
+            dev_free_nodes = 1 << 20;
+            oss.channels   = ch;
+            oss.stage      = (int16_t*)malloc(OSS_STAGE_FRAMES * fb);
+            stage          = oss.stage;
+            dev_take       = takes[t];
+            while (at < frames && --laps)
+            {
+               ssize_t w;
+               size_t n = frames - at < offer ? frames - at : offer;
+               w        = oss_write(&oss, in + at * ch, n * fb);
+               CHECK(w >= 0 && !((size_t)w % fb) && (size_t)w <= n * fb,
+                     "whole frames are taken", w, n * fb);
+               if (w < 0)
+                  break;
+               at    += (size_t)w / fb;
+               offer  = offer * 3 % 2003 + 1;
+            }
+            CHECK(at == frames, "the device got it all", at, frames);
+            while (oss.tail_bytes && !oss_write(&oss, in, fb)) { }
+            CHECK(oss.stage == stage, "nothing is allocated to play", ch, t);
+            CHECK(dev_played_bytes >= frames * fb
+                  && !memcmp(dev_played, want, frames * fb),
+                  "every channel in its slot", ch, takes[t]);
+            CHECK(oss.frames_written >= frames, "frames counted",
+                  oss.frames_written, frames);
+            dev_take = 0;
+         }
+   }
+#endif
 
 #ifdef RETROFW
    /* Writes of any number of frames - one, three, a publish - play
