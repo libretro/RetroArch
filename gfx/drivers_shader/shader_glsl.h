@@ -32,12 +32,14 @@ bool gl_glsl_set_media_planar(void *data, const struct gl_planar_sample *sample)
 
 /* An instance beside the one that draws, made in steps: of the preset at
  * @path, or a screen's own preset @lent, which the main thread parsed and
- * this only reads. The begin asks nothing of GL. Steps 0 to
+ * this only reads. With @parsed, @path has been: the instance keeps that,
+ * and it is freed where there is none. The begin asks nothing of GL. Steps 0 to
  * gl_glsl_load_steps() - 1 go in order, in any context that shares its
  * objects with the one the instance will draw in; one that returns false
  * ends the load. Freed at any point through gl_glsl_backend's deinit. */
 struct video_shader;
-void *gl_glsl_load_begin(const char *path, const struct video_shader *lent);
+void *gl_glsl_load_begin(const char *path, const struct video_shader *lent,
+      struct video_shader *parsed);
 unsigned gl_glsl_load_steps(const void *data);
 bool gl_glsl_load_step(void *data, unsigned step);
 

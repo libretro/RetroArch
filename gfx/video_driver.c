@@ -2291,6 +2291,85 @@ static bool shader_stepper_through(shader_load_deferred_t *d)
 }
 #endif
 
+#ifdef SHADER_LOAD_STEPPER
+/* A preset read and parsed on a task. The load and the task each hold a
+ * reference: a load dropped meanwhile does not wait for the disk. */
+struct shader_reader
+{
+   video_shader_read_t *read;
+   retro_atomic_int_t refs;
+   retro_atomic_int_t done;
+};
+
+static void shader_reader_unref(struct shader_reader *rd)
+{
+   if (retro_atomic_fetch_add_int(&rd->refs, -1) != 1)
+      return;
+   video_shader_read_free(rd->read);
+   free(rd);
+}
+
+static void shader_reader_handler(retro_task_t *task)
+{
+   struct shader_reader *rd = (struct shader_reader*)task->state;
+   if (!(task_get_flags(task) & RETRO_TASK_FLG_CANCELLED))
+      video_shader_read_run(rd->read);
+   task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+}
+
+static void shader_reader_cleanup(retro_task_t *task)
+{
+   struct shader_reader *rd = (struct shader_reader*)task->state;
+   retro_atomic_store_release_int(&rd->done, 1);
+   shader_reader_unref(rd);
+}
+
+static void shader_reader_drop(shader_load_deferred_t *d)
+{
+   if (d->read)
+      shader_reader_unref((struct shader_reader*)d->read);
+   d->read = NULL;
+}
+#endif
+
+bool video_driver_shader_deferred_read(shader_load_deferred_t *d)
+{
+#ifdef SHADER_LOAD_STEPPER
+   retro_task_t *task;
+   struct shader_reader *rd;
+   if (     !task_queue_is_threaded()
+         || !(rd = (struct shader_reader*)calloc(1, sizeof(*rd))))
+      return false;
+   retro_atomic_int_init(&rd->refs, 2);
+   retro_atomic_int_init(&rd->done, 0);
+   if (     !(rd->read = video_shader_read_new(d->preset_path))
+         || !(task = task_init()))
+   {
+      video_shader_read_free(rd->read);
+      free(rd);
+      return false;
+   }
+   task->handler          = shader_reader_handler;
+   task->cleanup          = shader_reader_cleanup;
+   task->state            = rd;
+   task->flags           |= RETRO_TASK_FLG_MUTE | RETRO_TASK_FLG_PARALLEL;
+   /* or it waits for whatever task has the one worker */
+   task->parallel_workers = 1;
+   if (!task_queue_push(task))
+   {
+      free(task);
+      video_shader_read_free(rd->read);
+      free(rd);
+      return false;
+   }
+   d->read = rd;
+   return true;
+#else
+   (void)d;
+   return false;
+#endif
+}
+
 void video_driver_shader_deferred_take(shader_load_deferred_t *d, bool end)
 {
 #ifdef HAVE_SLANG
@@ -2406,6 +2485,18 @@ void video_driver_shader_deferred_cancel(const char *why)
    shader_load_deferred_t *d       = &video_st->shader_deferred;
    video_driver_t *vid             = video_st->current_video;
 
+#ifdef SHADER_LOAD_STEPPER
+   if (d->read)
+   {
+      /* The driver has not heard of it yet */
+      shader_reader_drop(d);
+      d->fill  = NULL;
+      d->state = SHADER_LOAD_IDLE;
+      task_notify_fire(&d->done, d->preset_path, why);
+      return;
+   }
+#endif
+
    /* The step the driver's thread runs is told to end the load - the
     * chain built so far goes, the one on screen stays - and this
     * returns once it has; the writes the driver reads are its own
@@ -2480,6 +2571,9 @@ void video_driver_shader_deferred_start(shader_load_deferred_t *d)
 
 void video_driver_shader_deferred_tick(void)
 {
+#ifdef HAVE_GFX_WIDGETS
+   unsigned pass;
+#endif
    video_driver_state_t *video_st  = &video_driver_st;
    shader_load_deferred_t *d       = &video_st->shader_deferred;
 
@@ -2499,12 +2593,32 @@ void video_driver_shader_deferred_tick(void)
       || !video_st->current_video->shader_load_step
       || !video_st->data)
    {
+#ifdef SHADER_LOAD_STEPPER
+      shader_reader_drop(d);
+#endif
       d->state = SHADER_LOAD_FAILED;
       task_notify_fire(&d->done, d->preset_path, "The video driver went away.");
       return;
    }
 
 #ifdef SHADER_LOAD_STEPPER
+   if (d->read)
+   {
+      struct shader_reader *rd = (struct shader_reader*)d->read;
+      if (!retro_atomic_load_acquire_int(&rd->done))
+         return;
+      d->parsed = video_shader_read_adopt(rd->read, &d->last_pass);
+      rd->read  = NULL;
+      shader_reader_drop(d);
+      if (d->parsed)
+      {
+         video_shader_deferred_begin(d);
+         return;
+      }
+      RARCH_ERR("[Shaders] Could not read preset \"%s\".\n", d->preset_path);
+      d->fill   = NULL;
+      d->state  = SHADER_LOAD_FAILED;
+   }
    /* the task thread is stepping the passes: nothing for this thread
     * until it is through, then the finalizing step is this thread's */
    if (d->stepper)
@@ -2539,6 +2653,10 @@ void video_driver_shader_deferred_tick(void)
       return;
    if (!video_driver_thread_wrapper_active())
       video_driver_shader_deferred_take(d, false);
+#ifdef HAVE_GFX_WIDGETS
+   /* a step posted to the video thread counts there from then on */
+   pass = d->current_pass;
+#endif
 
    if (d->state == SHADER_LOAD_COMPILING
          && video_st->current_video->shader_load_step(video_st->data, d))
@@ -2550,7 +2668,8 @@ void video_driver_shader_deferred_tick(void)
          char label[32];
          snprintf(label, sizeof(label), "%s %u/%u",
                msg_hash_to_str(MSG_LOADING),
-               d->current_pass, d->total_passes);
+               video_driver_thread_wrapper_active()
+                  ? pass : d->current_pass, d->total_passes);
          gfx_widget_set_generic_message_progress(label);
       }
 #endif

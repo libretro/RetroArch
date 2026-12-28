@@ -5611,16 +5611,8 @@ static bool d3d12_shader_load_begin(void *data,
    }
    else
    {
-      ds->shader_preset = (struct video_shader*)calloc(
-            1, sizeof(*ds->shader_preset));
-      if (!ds->shader_preset)
-      {
-         free(ds);
-         return false;
-      }
-
-      if (!video_shader_load_preset_into_shader(
-               deferred->preset_path, ds->shader_preset)
+      ds->shader_preset = video_shader_deferred_preset(deferred);
+      if (     !ds->shader_preset
             || !video_shader_check_hdr_output(ds->shader_preset, d3d12_hdr_output_mode(d3d12)))
       {
          free(ds->shader_preset);

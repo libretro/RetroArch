@@ -6420,6 +6420,7 @@ error:
 static vulkan_filter_chain_t *slang_chain_create_deferred(
       const struct vulkan_filter_chain_create_info *info,
       struct video_shader *shader, bool lent,
+      const struct glslang_last_pass *its_last,
       glslang_filter_chain_filter filter,
       unsigned *out_num_passes)
 {
@@ -6429,7 +6430,10 @@ static vulkan_filter_chain_t *slang_chain_create_deferred(
    struct vulkan_filter_chain_create_info tmpinfo;
    vulkan_filter_chain *chain = NULL;
 
-   glslang_last_pass_init(shader, NULL, &last_pass);
+   if (its_last)
+      last_pass = *its_last;
+   else
+      glslang_last_pass_init(shader, NULL, &last_pass);
    last_pass_is_fbo = last_pass.needs_target || last_pass.inspect_feedback;
    tmpinfo            = *info;
    tmpinfo.num_passes = shader->passes + (last_pass_is_fbo ? 1 : 0);
@@ -6518,22 +6522,14 @@ static vulkan_filter_chain_t *slang_chain_create_deferred(
 
 vulkan_filter_chain_t *vulkan_filter_chain_create_deferred(
       const struct vulkan_filter_chain_create_info *info,
-      const char *path,
+      struct video_shader *shader,
+      const struct glslang_last_pass *last_pass,
       glslang_filter_chain_filter filter,
       unsigned *out_num_passes)
 {
-   struct video_shader *shader = (struct video_shader*)
-      calloc(1, sizeof(*shader));
-
    if (!shader)
       return NULL;
-
-   if (!video_shader_load_preset_into_shader(path, shader))
-   {
-      free(shader);
-      return NULL;
-   }
-   return slang_chain_create_deferred(info, shader, false, filter,
+   return slang_chain_create_deferred(info, shader, false, last_pass, filter,
          out_num_passes);
 }
 
@@ -6544,7 +6540,7 @@ vulkan_filter_chain_t *vulkan_filter_chain_create_deferred_lent(
       unsigned *out_num_passes)
 {
    return slang_chain_create_deferred(info, (struct video_shader*)lent,
-         true, filter, out_num_passes);
+         true, NULL, filter, out_num_passes);
 }
 
 bool vulkan_filter_chain_prepare_pass(

@@ -5377,7 +5377,10 @@ static bool gl3_glsl_load_begin(gl3_t *gl, shader_load_deferred_t *d)
             != RARCH_SHADER_GLSL
          || !(ld = (gl3_glsl_load_t*)calloc(1, sizeof(*ld))))
       return false;
-   if (!(ld->build = gl_glsl_load_begin(d->preset_path, NULL)))
+   ld->build          = gl_glsl_load_begin(d->preset_path, NULL,
+         d->parsed);
+   d->parsed          = NULL;
+   if (!ld->build)
    {
       free(ld);
       return false;
@@ -5625,7 +5628,8 @@ static bool gl3_slang_load_begin(gl3_t *gl,
          : GLSLANG_FILTER_CHAIN_NEAREST;
 
       ds->new_chain = gl3_filter_chain_create_deferred(
-            deferred->preset_path,
+            video_shader_deferred_preset(deferred),
+            deferred->last_pass,
             ds->filter,
             (gl->flags & GL3_FLAG_HW_RENDER_ENABLE) != 0,
             &deferred->total_passes, false);

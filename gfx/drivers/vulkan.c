@@ -11390,7 +11390,8 @@ static bool vulkan_shader_load_begin(void *data,
 #endif
 
       ds->new_chain = vulkan_filter_chain_create_deferred(
-            &info, deferred->preset_path, ds->filter,
+            &info, video_shader_deferred_preset(deferred),
+            deferred->last_pass, ds->filter,
             &deferred->total_passes);
       ds->target      = info.swapchain;
 #ifdef VULKAN_HDR_SWAPCHAIN

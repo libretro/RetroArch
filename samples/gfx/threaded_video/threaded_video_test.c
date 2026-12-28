@@ -21660,6 +21660,25 @@ static bool scrsh_turns_done(void)
       && video_state_get_ptr()->shader_deferred.state == SHADER_LOAD_IDLE;
 }
 
+/* The main load, up to the driver's begin: its preset is read on a task
+ * and the tick after that begins it */
+static bool scrsh_main_load(void)
+{
+   shader_load_deferred_t *d = &video_state_get_ptr()->shader_deferred;
+   unsigned i;
+   if (!video_shader_apply_shader(config_get_ptr(), RARCH_SHADER_SLANG,
+            scrsh_files[SCRSH_MAIN], false))
+      return false;
+   for (i = 0; d->read && i < 3000; i++)
+   {
+      task_queue_check();
+      video_driver_shader_deferred_tick();
+      if (d->read)
+         retro_sleep(1);
+   }
+   return !d->read;
+}
+
 /* A main load and two screen loads in flight, the main one begun while
  * a screen's stepper holds a step: one stepper at a time */
 static void lane_screen_shader_blob_turns(void)
@@ -21683,8 +21702,7 @@ static void lane_screen_shader_blob_turns(void)
    scrsh_run(3);
    CHECK(!retro_atomic_load_acquire_int(&scrsh_overlaps),
          "blob turns lane: both screens' steppers at once");
-   CHECK(video_shader_apply_shader(config_get_ptr(), RARCH_SHADER_SLANG,
-         scrsh_files[SCRSH_MAIN], false),
+   CHECK(scrsh_main_load(),
          "blob turns lane: the main load was refused");
    CHECK(video_st->shader_deferred.state == SHADER_LOAD_COMPILING,
          "blob turns lane: the main load did not begin deferred");
@@ -21759,8 +21777,7 @@ static void lane_screen_shader_blob_cross(void)
    CHECK(scrsh_holding_now(), "blob cross lane: screen 1's stepper never "
          "stepped");
    scrsh_main_done_from = retro_atomic_load_acquire_int(&scrsh_main_done);
-   CHECK(video_shader_apply_shader(settings, RARCH_SHADER_SLANG,
-         scrsh_files[SCRSH_MAIN], false),
+   CHECK(scrsh_main_load(),
          "blob cross lane: the main load was refused");
    retro_atomic_store_release_int(&scrsh_probe, 1);
    retro_atomic_store_release_int(&scrsh_hold, SCRSH_HOLD_MAIN);
@@ -21781,8 +21798,7 @@ static void lane_screen_shader_blob_cross(void)
    retro_atomic_store_release_int(&scrsh_main_extra, 1);
    retro_atomic_store_release_int(&scrsh_hold, SCRSH_HOLD_MAIN);
    scrsh_main_done_from = retro_atomic_load_acquire_int(&scrsh_main_done);
-   CHECK(video_shader_apply_shader(settings, RARCH_SHADER_SLANG,
-         scrsh_files[SCRSH_MAIN], false),
+   CHECK(scrsh_main_load(),
          "blob cross lane: the second main load was refused");
    video_driver_screen_set_shader(1, scrsh_files[SCRSH_B]);
    scrsh_frames_until(scrsh_crossed_now, 5);
@@ -22189,11 +22205,9 @@ static void lane_screen_shader_cancel_beside(bool wrap)
    CHECK(scrsh_holding_now(), "%s: the screen's stepper never stepped",
          name);
    scrsh_main_done_from = retro_atomic_load_acquire_int(&scrsh_main_done);
-   CHECK(video_shader_apply_shader(config_get_ptr(), RARCH_SHADER_SLANG,
-         scrsh_files[SCRSH_MAIN], false),
+   CHECK(scrsh_main_load(),
          "%s: the first main load was refused", name);
-   CHECK(video_shader_apply_shader(config_get_ptr(), RARCH_SHADER_SLANG,
-         scrsh_files[SCRSH_MAIN], false),
+   CHECK(scrsh_main_load(),
          "%s: the second main load was refused", name);
    CHECK(scrsh_holding_now(), "%s: a main load waited for the screen's "
          "held step", name);
@@ -22254,8 +22268,7 @@ static void lane_screen_shader_release_stale(void)
    CHECK(scrsh_holding_now(), "stale release lane: the screen's stepper "
          "never stepped");
    retro_atomic_store_release_int(&scrsh_main_refuse, 1);
-   (void)video_shader_apply_shader(config_get_ptr(), RARCH_SHADER_SLANG,
-         scrsh_files[SCRSH_MAIN], false);
+   (void)scrsh_main_load();
    CHECK(!retro_atomic_load_acquire_int(&scrsh_main_refuse)
          && video_st->shader_deferred.state == SHADER_LOAD_IDLE,
          "stale release lane: the main load's begin was not refused");
@@ -22269,8 +22282,7 @@ static void lane_screen_shader_release_stale(void)
    {
       scrsh_main_done_from =
          retro_atomic_load_acquire_int(&scrsh_main_done);
-      CHECK(video_shader_apply_shader(config_get_ptr(), RARCH_SHADER_SLANG,
-         scrsh_files[SCRSH_MAIN], false),
+      CHECK(scrsh_main_load(),
             "stale release lane: the main load was refused");
       CHECK(video_st->shader_deferred.stepper != NULL,
             "stale release lane: the stepper was held for a release "
@@ -22414,8 +22426,7 @@ static bool scrsh_teardown_case(bool wrap, unsigned kind, bool toggle)
    }
    else if (kind == 3)
    {
-      CHECK(video_shader_apply_shader(config_get_ptr(), RARCH_SHADER_SLANG,
-         scrsh_files[SCRSH_MAIN], false),
+      CHECK(scrsh_main_load(),
             "teardown lane (%d, %u, %d): the main load was refused", wrap,
             kind, toggle);
       cancels = 2;

@@ -5696,22 +5696,16 @@ static gl3_filter_chain_t *gl3_chain_create_deferred(
 }
 
 gl3_filter_chain_t *gl3_filter_chain_create_deferred(
-      const char *path,
+      struct video_shader *shader,
+      const struct glslang_last_pass *last_pass,
       glslang_filter_chain_filter filter,
       bool frame_rect,
       unsigned *out_num_passes, bool viewer_colour)
 {
-   struct video_shader *shader = (struct video_shader*)calloc(1, sizeof(*shader));
    if (!shader)
       return NULL;
-
-   if (!video_shader_load_preset_into_shader(path, shader))
-   {
-      free(shader);
-      return NULL;
-   }
-
-   return gl3_chain_create_deferred(shader, false, NULL, filter, frame_rect,
+   return gl3_chain_create_deferred(shader, false, last_pass, filter,
+         frame_rect,
          out_num_passes, viewer_colour);
 }
 

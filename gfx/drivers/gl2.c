@@ -11584,13 +11584,16 @@ static bool gl2_shader_load_begin(void *data, shader_load_deferred_t *d)
 
    if (d->lent && gl->shader != &gl_glsl_backend)
       ld->refused     = true;
-   else if (!(ld->build = gl_glsl_load_begin(d->preset_path, d->lent)))
-   {
-      free(ld);
-      return false;
-   }
    else
    {
+      ld->build       = gl_glsl_load_begin(d->preset_path, d->lent,
+            d->parsed);
+      d->parsed       = NULL;
+      if (!ld->build)
+      {
+         free(ld);
+         return false;
+      }
       d->total_passes = ld->builds = gl_glsl_load_steps(ld->build);
       d->preset       = gl_glsl_backend.get_current_shader(ld->build);
    }

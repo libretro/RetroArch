@@ -832,7 +832,7 @@ static void test_lent_preset(void)
          sizeof(preset->pass[0].source.path), "%s", "lent.glsl");
    memcpy(before, preset, sizeof(*preset));
    file_source = shader_orig;
-   inst        = gl_glsl_load_begin(NULL, preset);
+   inst        = gl_glsl_load_begin(NULL, preset, NULL);
    for (i = 0; inst && i < gl_glsl_load_steps(inst); i++)
       CHECK(gl_glsl_load_step(inst, i), "a step of its load");
    CHECK(inst != NULL, "an instance is built from it");
@@ -865,7 +865,7 @@ static void test_lent_preset_stepped(void)
    while (glGetError() != GL_NO_ERROR)
       ;
 
-   CHECK(!gl_glsl_load_begin(NULL, NULL) && !gl_glsl_load_begin("", NULL),
+   CHECK(!gl_glsl_load_begin(NULL, NULL, NULL) && !gl_glsl_load_begin("", NULL, NULL),
          "a load of nothing is not begun");
 
    preset->passes = 2;
@@ -877,7 +877,7 @@ static void test_lent_preset_stepped(void)
 
    /* Full 2-pass stepped build */
    file_source = shader_blur;
-   inst        = gl_glsl_load_begin(NULL, preset);
+   inst        = gl_glsl_load_begin(NULL, preset, NULL);
    CHECK(inst != NULL, "stepped begin succeeds");
    if (inst)
    {
@@ -911,7 +911,7 @@ static void test_lent_preset_stepped(void)
 
    /* Mid-build cancel immediately after begin */
    file_source = shader_blur;
-   inst        = gl_glsl_load_begin(NULL, preset);
+   inst        = gl_glsl_load_begin(NULL, preset, NULL);
    CHECK(inst != NULL, "immediate cancel: begin succeeds");
    gl_glsl_deinit(inst);
    CHECK(glGetError() == GL_NO_ERROR,
@@ -922,7 +922,7 @@ static void test_lent_preset_stepped(void)
    snprintf(preset->lut[0].id, sizeof(preset->lut[0].id), "%s", "LutTex");
    memcpy(before, preset, sizeof(*preset));
    file_source = shader_blur;
-   inst        = gl_glsl_load_begin(NULL, preset);
+   inst        = gl_glsl_load_begin(NULL, preset, NULL);
    ok          = inst && gl_glsl_load_step(inst, 0)
          && gl_glsl_load_step(inst, 1);
    CHECK(ok,
@@ -938,7 +938,7 @@ static void test_lent_preset_stepped(void)
 
    /* Pass 1 compile failure ends the load without freeing build; cancel cleans */
    file_source = shader_blur;
-   inst        = gl_glsl_load_begin(NULL, preset);
+   inst        = gl_glsl_load_begin(NULL, preset, NULL);
    ok          = inst && gl_glsl_load_step(inst, 0)
          && gl_glsl_load_step(inst, 1);
    CHECK(ok,
@@ -955,7 +955,7 @@ static void test_lent_preset_stepped(void)
 
    /* Pass 1 read failure ends the load without freeing build; cancel cleans */
    file_source = shader_blur;
-   inst        = gl_glsl_load_begin(NULL, preset);
+   inst        = gl_glsl_load_begin(NULL, preset, NULL);
    ok          = inst && gl_glsl_load_step(inst, 0)
          && gl_glsl_load_step(inst, 1);
    CHECK(ok,

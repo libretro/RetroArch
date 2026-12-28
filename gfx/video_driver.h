@@ -1712,7 +1712,7 @@ struct slang_text_target;
 
 typedef struct shader_load_deferred
 {
-   enum shader_load_state state;
+   enum shader_load_state state;    /* COMPILING while it is read, too */
    char                   preset_path[PATH_MAX_LENGTH];
    unsigned               type;         /* enum rarch_shader_type        */
    unsigned               current_pass; /* next pass to compile          */
@@ -1742,8 +1742,16 @@ typedef struct shader_load_deferred
     * which may write it. */
    const struct video_shader *preset;
    /* The menu's own, set by it before it asks for a load: what the driver
-    * parsed is copied there as the load starts, and this is NULL again. */
+    * parsed is copied there as the load starts, and this is NULL again.
+    * The menu may have let go of it by then where the preset is read
+    * first: it is compared with the menu's and not looked into. */
    struct video_shader   *fill;
+   /* The preset's files being read on a task: the driver's begin comes
+    * after, with what was parsed of them */
+   void                  *read;
+   struct video_shader   *parsed;  /* video_shader_deferred_preset() */
+   struct glslang_last_pass *last_pass; /* of parsed, or NULL: not read */
+   bool                   message; /* tell the user how it goes */
    /* The files the load's passes include, read once for all of them, for
     * the driver's steps to compile with (glslang_include_cache_new); NULL
     * where nothing compiles ahead.  The tasks compiling ahead share it. */
@@ -3072,6 +3080,9 @@ bool video_shader_deferred_notify(retro_task_callback_t cb, void *user_data);
 /* Ends the deferred shader load in progress, if any: the chain built so
  * far is freed on the driver's thread before this returns, the chain
  * on screen stays, and a caller waiting on the load is told @why. */
+/* Has @d->preset_path read and parsed on a task, for a later tick to
+ * begin the load with. False where there is no thread for it. */
+bool video_driver_shader_deferred_read(shader_load_deferred_t *d);
 void video_driver_shader_deferred_cancel(const char *why);
 
 /* Once the driver has begun a deferred load: its passes start

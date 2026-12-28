@@ -263,8 +263,9 @@ void gl_glsl_in_place_begin(void *shader_data, bool flipped,
 }
 void gl_glsl_in_place_end(void *shader_data)
 { (void)shader_data; stub_in_place_ends++; }
-void *gl_glsl_load_begin(const char *path, const struct video_shader *lent)
-{ (void)path; (void)lent; return NULL; }
+void *gl_glsl_load_begin(const char *path, const struct video_shader *lent,
+      struct video_shader *parsed)
+{ (void)path; (void)lent; (void)parsed; return NULL; }
 unsigned gl_glsl_load_steps(const void *data)
 { (void)data; return 0; }
 bool gl_glsl_load_step(void *data, unsigned step)

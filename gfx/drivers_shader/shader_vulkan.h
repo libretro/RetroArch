@@ -324,10 +324,13 @@ bool vulkan_filter_chain_emits_hdr16(vulkan_filter_chain_t *chain);
 
 /* ---- Deferred (per-frame) filter chain construction ---- */
 
-/* The scheduled count may include a copy step pruned after reflection. */
+/* The scheduled count may include a copy step pruned after reflection.
+ * The chain owns @shader from here on whatever is returned; NULL makes
+ * none. @last_pass: what is known of its last pass, or NULL to read it. */
 vulkan_filter_chain_t *vulkan_filter_chain_create_deferred(
       const struct vulkan_filter_chain_create_info *info,
-      const char *path,
+      struct video_shader *shader,
+      const struct glslang_last_pass *last_pass,
       enum glslang_filter_chain_filter filter,
       unsigned *out_num_passes);
 

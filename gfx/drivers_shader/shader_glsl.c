@@ -1506,13 +1506,22 @@ error:
    return NULL;
 }
 
-void *gl_glsl_load_begin(const char *path, const struct video_shader *lent)
+void *gl_glsl_load_begin(const char *path, const struct video_shader *lent,
+      struct video_shader *parsed)
 {
    glsl_shader_data_t *glsl;
-   if (lent ? lent->passes > GFX_MAX_SHADERS : (!path || !*path))
+   if (     (lent ? lent->passes > GFX_MAX_SHADERS : (!path || !*path))
+         || !(glsl = (glsl_shader_data_t*)calloc(1, sizeof(*glsl))))
+   {
+      free(parsed);
       return NULL;
-   if (!(glsl = (glsl_shader_data_t*)calloc(1, sizeof(*glsl))))
-      return NULL;
+   }
+   if (parsed)
+   {
+      parsed->flags |= SHDR_FLAG_MODERN;
+      glsl->shader   = parsed;
+      return glsl;
+   }
    if (lent)
    {
       /* Only read, through the field the main preset's instance writes */

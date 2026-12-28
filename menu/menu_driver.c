@@ -16360,7 +16360,13 @@ bool menu_shader_manager_init(void)
       goto end;
    }
 
-   if (is_preset)
+   if (     is_preset
+         && video_st->shader_deferred.read
+         && string_is_equal(path_shader,
+            video_st->shader_deferred.preset_path))
+      /* being read already: filled as its load begins */
+      video_st->shader_deferred.fill = menu_shader;
+   else if (is_preset)
    {
       /* the driver's own, parsed and in use, rather than the files again */
       if (shader_info.data)
@@ -16442,9 +16448,11 @@ bool menu_shader_manager_set_preset(struct video_shader *menu_shader,
       bool applied;
       d->fill = menu_shader;
       applied = video_shader_apply_shader(settings, type, preset_path, true);
-      /* taken: a load has begun, and its driver had the preset parsed */
-      filled  = menu_shader && !d->fill;
-      d->fill = NULL;
+      /* taken: a load has begun, and its driver had the preset parsed.
+       * One whose preset is still being read takes it when it begins. */
+      filled  = menu_shader && (!d->fill || d->read);
+      if (!d->read)
+         d->fill = NULL;
       if (!applied)
          goto clear;
    }

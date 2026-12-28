@@ -7431,16 +7431,19 @@ static void d3d9_hlsl_log_info(const struct LinkInfo *info)
          info->pass->filter == RARCH_FILTER_LINEAR ? "true" : "false");
 }
 
-/* The preset at @shader_path into @shader, as the chain draws it */
+/* The preset at @shader_path, or as it was @parsed, into @shader, as the
+ * chain draws it */
 static bool d3d9_hlsl_preset_read(struct video_shader *shader,
-      const char *shader_path)
+      const char *shader_path, const struct video_shader *parsed)
 {
    unsigned i;
    struct video_shader_pass *pass = NULL;
 
    memset(shader, 0, sizeof(*shader));
 
-   if (!video_shader_load_preset_into_shader(shader_path, shader))
+   if (parsed)
+      video_shader_copy(shader, parsed);
+   else if (!video_shader_load_preset_into_shader(shader_path, shader))
       return false;
 
    RARCH_LOG("[D3D9] Found %u shaders.\n", shader->passes);
@@ -7495,7 +7498,7 @@ static bool d3d9_hlsl_process_shader(d3d9_video_t *d3d)
    struct video_shader_pass *pass   = NULL;
    const char *shader_path = d3d->shader_path;
    if (shader_path && *shader_path)
-      return d3d9_hlsl_preset_read(&d3d->shader, shader_path);
+      return d3d9_hlsl_preset_read(&d3d->shader, shader_path, NULL);
 
    memset(&d3d->shader, 0, sizeof(d3d->shader));
    d3d->shader.passes               = 1;
@@ -8097,7 +8100,8 @@ static bool d3d9_hlsl_shader_load_begin(void *data, shader_load_deferred_t *d)
          || !(ld = (d3d9_hlsl_load_t*)calloc(1, sizeof(*ld))))
       return false;
    if (     !(ld->made = (d3d9_hlsl_made_t*)calloc(1, sizeof(*ld->made)))
-         || !d3d9_hlsl_preset_read(&ld->shader, d->preset_path))
+         || !d3d9_hlsl_preset_read(&ld->shader, d->preset_path,
+            d->parsed))
    {
       free(ld->made);
       free(ld);

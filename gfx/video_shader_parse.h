@@ -345,6 +345,29 @@ bool video_shader_load_preset_beside(const char *path,
 
 bool video_shader_load_preset_into_shader(const char *path, struct video_shader *shader);
 
+/* The same parse in parts, for its files to be read off the main thread.
+ * new and adopt are the main thread's; run goes between them on any, and
+ * touches nothing but @read and the files. new is NULL where @path is not
+ * a preset. adopt frees @read, and is NULL if the parse failed; what is
+ * known of the last pass is the caller's to free, NULL if not a slang. */
+struct glslang_last_pass;
+typedef struct video_shader_read video_shader_read_t;
+video_shader_read_t *video_shader_read_new(const char *path);
+void video_shader_read_run(video_shader_read_t *read);
+struct video_shader *video_shader_read_adopt(video_shader_read_t *read,
+      struct glslang_last_pass **last_pass);
+void video_shader_read_free(video_shader_read_t *read);
+
+/* For a driver's shader_load_begin: the preset of @d, which is the
+ * driver's to keep and free. It was parsed ahead, or is here. NULL if it
+ * could not be. */
+struct shader_load_deferred;
+struct video_shader *video_shader_deferred_preset(
+      struct shader_load_deferred *d);
+/* The load whose preset was read (d->parsed), begun by the driver or,
+ * where it takes none in steps, set at once */
+void video_shader_deferred_begin(struct shader_load_deferred *d);
+
 /* As video_shader_load_preset_into_shader, registering no file watch;
  * parameters resolved. */
 bool video_shader_load_preset_unwatched(const char *path,

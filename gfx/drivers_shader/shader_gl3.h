@@ -255,13 +255,16 @@ struct video_shader *gl3_filter_chain_get_preset(
 /**
  * gl3_filter_chain_create_deferred:
  *
- * Parse a preset and allocate a chain, load LUT textures, but do NOT
- * compile any shader passes. Returns NULL on failure.
+ * Allocate a chain of a parsed preset, which it owns from here on whatever
+ * is returned, but do NOT compile any shader passes or load LUTs. Returns
+ * NULL on failure, or for a NULL preset.
+ * @last_pass: what is known of its last pass, or NULL to read it.
  * The returned chain is NOT yet usable for rendering.
  **/
 /* The scheduled count may include a copy step pruned after reflection. */
 gl3_filter_chain_t *gl3_filter_chain_create_deferred(
-      const char *path,
+      struct video_shader *shader,
+      const struct glslang_last_pass *last_pass,
       enum glslang_filter_chain_filter filter,
       bool frame_rect,
       unsigned *out_num_passes, bool viewer_colour);

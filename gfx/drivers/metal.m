@@ -10136,9 +10136,8 @@ static metal_load_t *metal_load_new(metal_main_view_t *view,
    }
    else
    {
-      ld->shader = (struct video_shader *)calloc(1, sizeof(*ld->shader));
-      shader     = ld->shader && video_shader_load_preset_into_shader(
-            d->preset_path, ld->shader) ? ld->shader : NULL;
+      ld->shader = video_shader_deferred_preset(d);
+      shader     = ld->shader;
    }
    if (     !shader
          || !video_shader_check_hdr_output(shader,
