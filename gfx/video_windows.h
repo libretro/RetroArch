@@ -690,6 +690,10 @@ typedef struct video_windows_frame
    /* The route's, and Video > HDR's: video_windows_hdr_values() */
    video_windows_hdr_t hdr;
    video_hdr_values_t hdr_unlisted;
+   /* Each screen's own edit count before a spare window borrows its
+    * settings[] slot, valid when @screen_edits is set */
+   unsigned screen_edit[RETRO_VIDEO_SCREENS_MAX];
+   bool screen_edits;
 } video_windows_frame_t;
 
 /* The values for a window made on @frame's display @ordinal (held
@@ -1003,12 +1007,16 @@ typedef struct video_windows_held
    /* Ids whose window could not be made or drawn, or closed: not made
     * again while the frame's retry count stays at retry, or for a
     * user's close its restore count at restore and the id's
-    * settings[].edit at closed_edit[] */
+    * settings[].edit at closed_edit[]. Screens closed while targets
+    * are held back stay in closed_screens until restore moves, their
+    * screen edit count leaves closed_screen_edit[], or windows go off. */
    unsigned failed;
    unsigned closed;
    unsigned retry;
    unsigned restore;
    unsigned closed_edit[RETRO_VIDEO_VIEWS_MAX];
+   unsigned closed_screen_edit[RETRO_VIDEO_SCREENS_MAX];
+   unsigned edit[RETRO_VIDEO_SCREENS_MAX];
    /* Each live id's video_window_request_t::display */
    unsigned display[RETRO_VIDEO_VIEWS_MAX];
    /* With video_windows_frame_t::monitors: what each id was made for,
@@ -1020,6 +1028,8 @@ typedef struct video_windows_held
    unsigned made_named;
    /* Set by video_windows_steps(): live ids to update() this frame */
    unsigned update;
+   uint8_t places[RETRO_VIDEO_VIEWS_MAX];
+   uint8_t closed_screens;
 } video_windows_held_t;
 
 /* The display window @w was made on: the Presentation's, else on
@@ -1059,12 +1069,26 @@ unsigned video_windows_wanted(const video_windows_frame_t *frame);
  * count as made for it from here. *@create: the ids with screens or UI
  * layers, no keep and no window, those that failed since the retry
  * count last moved, or were closed since the restore count or their
- * edit count did, left out. An id in both is made again. The caller
- * keeps live, failed, closed, closed_edit and display as it makes and
- * lets go of windows; made is kept here. Pure, any thread. */
+ * edit count did (closed_screens included), left out. An id in both is
+ * made again. The caller keeps live, failed, closed, closed_edit and
+ * display as it makes and lets go of windows; made, edit, places,
+ * closed_screens and closed_screen_edit are kept here. Pure, any
+ * thread. */
 void video_windows_steps(video_windows_held_t *held,
       const video_windows_frame_t *frame, unsigned *retire,
       unsigned *create);
+
+/* A frame without window targets: retires live windows, latches the
+ * placed screens of live @user_closed ids in @held while @keep_closed
+ * (clearing held closes when windows go off), and returns the newly
+ * closed screens. Pure, any thread. */
+unsigned video_windows_close_held(video_windows_held_t *held,
+      unsigned user_closed, bool keep_closed, unsigned *retire);
+
+/* Any thread: @screens from video_windows_close_held() closed by the
+ * user at @held's close-time restore and screen edit counts. */
+void video_driver_close_held_windows(const video_windows_held_t *held,
+      unsigned screens);
 
 /* Window @w's bounds, @dims and @pos where @moved, went to its screen's
  * settings (video_driver_publish_window_bounds()): what it was made for

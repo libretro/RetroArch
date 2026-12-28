@@ -1495,7 +1495,25 @@ void video_driver_close_windows(const video_windows_frame_t *frame,
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
       if (screens & (1u << i))
       {
-         int tag = VIDEO_WINDOWS_CLOSE_TAG(frame->settings[i].edit);
+         unsigned edit = frame->screen_edits
+            ? frame->screen_edit[i] : frame->settings[i].edit;
+         int tag       = VIDEO_WINDOWS_CLOSE_TAG(edit);
+         retro_atomic_cas_int(&video_driver_st.windows_close_edit[i],
+               tag, tag | 1);
+      }
+}
+
+void video_driver_close_held_windows(const video_windows_held_t *held,
+      unsigned screens)
+{
+   unsigned i;
+   if (retro_atomic_load_acquire_int(&video_driver_st.windows_close_restore)
+         != (int)(held->restore & INT_MAX))
+      return;
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+      if (screens & (1u << i))
+      {
+         int tag = VIDEO_WINDOWS_CLOSE_TAG(held->closed_screen_edit[i]);
          retro_atomic_cas_int(&video_driver_st.windows_close_edit[i],
                tag, tag | 1);
       }
@@ -8438,7 +8456,7 @@ static const char *video_driver_screen_route(const video_views_map_t *core,
 static VIDEO_NOINLINE video_windows_frame_t *video_driver_windows_frame(
       video_driver_state_t *video_st, settings_t *settings,
       uint32_t flags, bool enabled, bool redraw, const video_views_map_t *core,
-      retro_time_t now, const video_views_redraw_t *rd)
+      retro_time_t now, const video_views_redraw_t *rd, bool *suppressed)
 {
    static const video_windows_route_t route_none = {0};
    const video_windows_route_t *route = &video_st->windows_route;
@@ -8448,6 +8466,7 @@ static VIDEO_NOINLINE video_windows_frame_t *video_driver_windows_frame(
 #endif
    unsigned i;
    video_windows_frame_t *out = &video_st->windows;
+   *suppressed                = false;
    if (     !enabled
          || !BIT32_GET(flags, GFX_CTX_FLAGS_VIDEO_WINDOWS)
          || (!redraw && video_driver_window_displays_pending(video_st)))
@@ -8501,12 +8520,18 @@ static VIDEO_NOINLINE video_windows_frame_t *video_driver_windows_frame(
        * platform's current ordinal mapping. */
       if (live->ordinal_gen != retro_atomic_load_acquire_int(
                &video_st->window_displays.latest_ordinal_gen))
+      {
+         *suppressed = true;
          return NULL;
+      }
       if (rd->threaded)
       {
          memcpy(&retained_route, rd->window_route, sizeof(rd->window_route));
          if (retained_route.ordinal_gen != live->ordinal_gen)
+         {
+            *suppressed = true;
             return NULL;
+         }
          route = &retained_route;
       }
       out = &video_st->windows_redraw;
@@ -8535,7 +8560,8 @@ static VIDEO_NOINLINE video_windows_frame_t *video_driver_windows_frame(
       w->edit       = 0;
       if (!redraw)
       {
-         w->edit = video_st->windows_edit[i];
+         w->edit             = video_st->windows_edit[i];
+         out->screen_edit[i] = w->edit;
          if (retro_atomic_load_relaxed_int(&video_st->windows_close_edit[i]) & 1)
          {
             /* Only the app thread changes the tag or clears a close. */
@@ -8545,6 +8571,7 @@ static VIDEO_NOINLINE video_windows_frame_t *video_driver_windows_frame(
          }
       }
    }
+   out->screen_edits = true;
    /* Taken again only when it changed; a redraw's from the copy its
     * views came from */
    if (     out->core_gen != (rd ? rd->core_gen : video_st->views_core_gen)
@@ -8561,7 +8588,10 @@ static VIDEO_NOINLINE video_windows_frame_t *video_driver_windows_frame(
    {
       /* An edit waits for the frame laid out with it */
       for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      {
          out->settings[i].edit = route->edit[i];
+         out->screen_edit[i]   = route->edit[i];
+      }
       out->serial = video_st->windows_drawn;
       memset(out->ui, 0, sizeof(out->ui));
       if (route->display)
@@ -9178,7 +9208,8 @@ static VIDEO_NOINLINE void video_driver_views_frame(
    allowed     = BIT32_GET(flags.flags, GFX_CTX_FLAGS_VIDEO_VIEWS);
    screen_status = video_driver_views_screens_status(video_st, flags.flags);
    new_pixels  = data && render_frame && !redraw && !video_info->frame_repeat;
-   video_info->windows = NULL;
+   video_info->windows            = NULL;
+   video_info->windows_suppressed = false;
    presented   = allowed && was_presented && !new_pixels;
    /* Snapshotted again only when the map or a size changed */
    if (allowed && new_pixels && map->num_views)
@@ -9275,7 +9306,7 @@ static VIDEO_NOINLINE void video_driver_views_frame(
    /* With or without views: it also places the menu and decides the
     * idle logo */
    f = video_driver_windows_frame(video_st, settings, flags.flags, windows,
-         redraw, laid, now, rd);
+         redraw, laid, now, rd, &video_info->windows_suppressed);
    /* With no screen windows the overlay is in the main window */
    if (!f && !redraw)
       video_driver_set_overlay_on_touch_screen(false);
@@ -12323,6 +12354,8 @@ static void video_driver_build_info_base(video_frame_info_t *video_info)
 #endif
    video_info->widgets_visible             = false;
    video_info->frame_not_consumed          = false;
+   video_info->windows                     = NULL;
+   video_info->windows_suppressed          = false;
 #ifdef HAVE_MENU
    video_info->notifications_hidden        = settings->bools.notification_show_when_menu_is_alive
          && !(menu_st->flags & MENU_ST_FLAG_ALIVE);

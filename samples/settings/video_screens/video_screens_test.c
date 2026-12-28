@@ -19791,8 +19791,8 @@ static void test_layout_placed_redraw(void)
 static void layout_pair_map_packed(unsigned count, unsigned emphasis,
       unsigned stride)
 {
-   static struct retro_video_view views[5];
-   static struct retro_video_screen screens[5];
+   static struct retro_video_view views[RETRO_VIDEO_VIEWS_MAX];
+   static struct retro_video_screen screens[RETRO_VIDEO_VIEWS_MAX];
    struct retro_video_views map;
    unsigned i;
    memset(views, 0, sizeof(views));
@@ -19848,7 +19848,7 @@ static void layout_pair_end(void)
 {
    settings_t *settings = config_get_ptr();
    unsigned i;
-   for (i = 0; i < 5; i++)
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
       settings->arrays.video_screen_display[i][0] = '\0';
    swap_test_set(false);
    layout_placed_end();
@@ -20070,6 +20070,408 @@ static void test_layout_worker_retained(void)
    else
       CHECK(false);
    layout_pair_end();
+#endif
+}
+
+#ifdef HAVE_THREADS
+static struct
+{
+   video_windows_held_t held;
+   unsigned win_gen[RETRO_VIDEO_VIEWS_MAX];
+   video_window_event_t event;
+   bool event_queued;
+   unsigned creates;
+   unsigned retires;
+   unsigned draws;
+   unsigned subframes;
+   slock_t *lock;
+   scond_t *cond;
+   bool hold;
+} mapping_close_drv;
+
+static void mapping_close_queue(unsigned screen, unsigned generation,
+      bool user)
+{
+   memset(&mapping_close_drv.event, 0, sizeof(mapping_close_drv.event));
+   mapping_close_drv.event.screen     = screen;
+   mapping_close_drv.event.generation = generation;
+   mapping_close_drv.event.kind       = VIDEO_WINDOW_EVENT_CLOSE;
+   mapping_close_drv.event.user       = user;
+   mapping_close_drv.event_queued     = true;
+}
+
+static bool mapping_close_frame(void *data, const void *frame,
+      unsigned dims, uint64_t count, unsigned pitch, const char *msg,
+      video_frame_info_t *info)
+{
+   unsigned w, retire, create;
+   unsigned closed                = 0;
+   unsigned user_closed           = 0;
+   const video_windows_frame_t *f = info->windows;
+
+   CHECK(video_thread_is_video_thread());
+   if (mapping_close_drv.lock)
+   {
+      slock_lock(mapping_close_drv.lock);
+      while (mapping_close_drv.hold)
+         scond_wait(mapping_close_drv.cond, mapping_close_drv.lock);
+      slock_unlock(mapping_close_drv.lock);
+   }
+   layout_retained_repeat   = info->frame_repeat;
+   info->frame_not_consumed = layout_retained_refuse;
+   if (info->frame_not_consumed)
+      return window_test_frame(data, frame, dims, count, pitch, msg, info);
+
+   if (mapping_close_drv.held.live && mapping_close_drv.event_queued)
+   {
+      video_window_event_t ev        = mapping_close_drv.event;
+      mapping_close_drv.event_queued = false;
+      if (     ev.screen && ev.screen < RETRO_VIDEO_VIEWS_MAX
+            && (mapping_close_drv.held.live & (1u << ev.screen))
+            && mapping_close_drv.win_gen[ev.screen] == ev.generation
+            && ev.kind == VIDEO_WINDOW_EVENT_CLOSE)
+      {
+         closed |= 1u << ev.screen;
+         if (ev.user)
+            user_closed |= 1u << ev.screen;
+      }
+   }
+   if (!f)
+   {
+      unsigned pass;
+      for (pass = 0; pass <= mapping_close_drv.subframes; pass++)
+      {
+         unsigned screens = video_windows_close_held(&mapping_close_drv.held,
+               pass ? 0u : user_closed, info->windows_suppressed, &retire);
+         if (screens)
+            video_driver_close_held_windows(&mapping_close_drv.held, screens);
+         for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+            if (retire & (1u << w))
+            {
+               mapping_close_drv.held.live &= ~(1u << w);
+               mapping_close_drv.win_gen[w] = 0;
+               mapping_close_drv.retires++;
+            }
+      }
+      return window_test_frame(data, frame, dims, count, pitch, msg, info);
+   }
+   video_windows_steps(&mapping_close_drv.held, f, &retire, &create);
+   for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+      if (retire & (1u << w))
+      {
+         mapping_close_drv.held.live &= ~(1u << w);
+         mapping_close_drv.win_gen[w] = 0;
+         mapping_close_drv.retires++;
+      }
+   for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+      if (     (closed & (1u << w))
+            && (f->window_screens[w] || f->window_ui[w]))
+      {
+         if (user_closed & (1u << w))
+         {
+            video_driver_close_windows(f, f->window_places[w]);
+            mapping_close_drv.held.closed_edit[w] = f->settings[w].edit;
+            mapping_close_drv.held.closed        |= 1u << w;
+         }
+         else
+         {
+            video_driver_attach_windows(f->window_places[w], f->retry);
+            mapping_close_drv.held.failed |= 1u << w;
+         }
+         if (mapping_close_drv.held.live & (1u << w))
+         {
+            mapping_close_drv.held.live &= ~(1u << w);
+            mapping_close_drv.win_gen[w] = 0;
+            mapping_close_drv.retires++;
+         }
+      }
+   create &= ~closed;
+   for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+      if (create & (1u << w))
+      {
+         mapping_close_drv.win_gen[w]         = video_driver_window_generation();
+         mapping_close_drv.held.live         |= 1u << w;
+         mapping_close_drv.held.display[w]    = f->display;
+         mapping_close_drv.creates++;
+      }
+   for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+      if (     (mapping_close_drv.held.live & (1u << w))
+            && f->window_screens[w] && !(f->window_keep & (1u << w)))
+         mapping_close_drv.draws++;
+   return window_test_frame(data, frame, dims, count, pitch, msg, info);
+}
+#endif
+
+static void test_window_close_mapping_redraw(void)
+{
+#ifdef HAVE_THREADS
+   static video_driver_t driver;
+   static uint32_t pixels[8 * 2];
+   uint8_t buffer[3];
+   const video_driver_t *threaded = NULL;
+   void *data = NULL;
+   video_info_t info;
+   unsigned gen, draws_was;
+   unsigned core_flags = runloop_state_get_ptr()->current_core.flags;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   static const char *const dp[] = {
+      VIDEO_WINDOW_DISPLAY_MAIN, "HDMI Screen", VIDEO_WINDOW_DISPLAY_MAIN };
+
+   memset(&driver, 0, sizeof(driver));
+   memset(&info, 0, sizeof(info));
+   memset(&mapping_close_drv, 0, sizeof(mapping_close_drv));
+   mapping_close_drv.lock = slock_new();
+   mapping_close_drv.cond = scond_new();
+   driver.init          = snapshot_init;
+   driver.frame         = mapping_close_frame;
+   driver.free          = snapshot_free;
+   driver.viewport_info = redraw_viewport;
+   driver.read_viewport = layout_retained_read;
+   driver.ident         = "mapping_close";
+   info.input_scale     = 1;
+   info.rgb32           = true;
+
+   layout_pair_begin();
+   layout_retained_displays(true, false);
+   layout_pair_displays(dp, 3);
+   layout_pair_map_packed(3, 1, 1);
+   if (video_init_thread(&threaded, &data, &driver, info))
+   {
+      video_st->current_video = (video_driver_t*)threaded;
+      video_st->data          = data;
+      runloop_state_get_ptr()->current_core.flags |= RETRO_CORE_FLAG_INITED;
+
+      /* Cached read_viewport redraw during a mapping change (f == NULL)
+       * with a generation-valid user close on Screen 2. */
+      video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+      video_thread_wait_idle();
+      gen = mapping_close_drv.win_gen[1];
+      CHECK(window_test_handed && mapping_close_drv.held.live == (1u << 1));
+      CHECK(gen != 0 && mapping_close_drv.creates == 1);
+
+      layout_retained_displays(true, true);
+      draws_was = mapping_close_drv.draws;
+      mapping_close_queue(1, gen, true);
+      CHECK(threaded->read_viewport(data, buffer, false));
+      CHECK(!window_test_handed);
+      CHECK(mapping_close_drv.draws == draws_was);
+      CHECK(mapping_close_drv.held.live == 0);
+
+      video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+      video_thread_wait_idle();
+      CHECK(video_st->windows_closed_attached == (1u << 1));
+      CHECK(window_test_seen.plan.main_mask == 7u);
+      CHECK(window_test_seen.window_screens[1] == 0);
+      CHECK(mapping_close_drv.held.live == 0 && mapping_close_drv.creates == 1);
+
+      video_driver_edit_window(1);
+      video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+      video_thread_wait_idle();
+      CHECK(video_st->windows_closed_attached == 0);
+      CHECK(mapping_close_drv.held.live == (1u << 1)
+            && mapping_close_drv.creates == 2);
+
+      /* Queued NULL repeat for refused packing during a mapping change,
+       * followed by an accepted frame on the new mapping. */
+      gen = mapping_close_drv.win_gen[1];
+      layout_pair_map_packed(3, 2, 2);
+      layout_retained_displays(true, false);
+      layout_retained_refuse = true;
+      video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+      video_thread_wait_idle();
+      layout_retained_refuse = false;
+
+      draws_was = mapping_close_drv.draws;
+      mapping_close_drv.subframes = 1;
+      mapping_close_queue(1, gen, true);
+      slock_lock(mapping_close_drv.lock);
+      mapping_close_drv.hold = true;
+      slock_unlock(mapping_close_drv.lock);
+      video_driver_frame(NULL, 8, 2, 0);
+      video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+      slock_lock(mapping_close_drv.lock);
+      mapping_close_drv.hold = false;
+      scond_signal(mapping_close_drv.cond);
+      slock_unlock(mapping_close_drv.lock);
+      video_thread_wait_idle();
+      mapping_close_drv.subframes = 0;
+      CHECK(mapping_close_drv.draws == draws_was);
+      CHECK(mapping_close_drv.held.live == 0 && mapping_close_drv.creates == 2);
+      video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+      video_thread_wait_idle();
+      CHECK(video_st->windows_closed_attached == (1u << 1));
+      CHECK(mapping_close_drv.held.live == 0 && mapping_close_drv.creates == 2);
+
+      video_driver_restore_windows();
+      video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+      video_thread_wait_idle();
+      CHECK(video_st->windows_closed_attached == 0);
+      CHECK(mapping_close_drv.held.live == (1u << 1)
+            && mapping_close_drv.creates == 3);
+
+      /* Stale native generation, edit tag or restore tag during f == NULL
+       * must not close the current target. */
+      gen = mapping_close_drv.win_gen[1];
+      layout_retained_displays(true, true);
+      draws_was = mapping_close_drv.draws;
+      mapping_close_queue(1, gen + 1, true);
+      CHECK(threaded->read_viewport(data, buffer, false));
+      CHECK(!window_test_handed && mapping_close_drv.draws == draws_was);
+      video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+      video_thread_wait_idle();
+      CHECK(video_st->windows_closed_attached == 0);
+      CHECK(mapping_close_drv.held.live == (1u << 1)
+            && mapping_close_drv.creates == 4);
+
+      gen = mapping_close_drv.win_gen[1];
+      video_driver_edit_window(1);
+      layout_retained_displays(true, false);
+      draws_was = mapping_close_drv.draws;
+      mapping_close_queue(1, gen, true);
+      CHECK(threaded->read_viewport(data, buffer, false));
+      CHECK(!window_test_handed && mapping_close_drv.draws == draws_was);
+      video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+      video_thread_wait_idle();
+      CHECK(video_st->windows_closed_attached == 0);
+      CHECK(mapping_close_drv.held.live == (1u << 1)
+            && mapping_close_drv.creates == 5);
+
+      gen = mapping_close_drv.win_gen[1];
+      video_driver_restore_windows();
+      layout_retained_displays(true, true);
+      draws_was = mapping_close_drv.draws;
+      mapping_close_queue(1, gen, true);
+      CHECK(threaded->read_viewport(data, buffer, false));
+      CHECK(!window_test_handed && mapping_close_drv.draws == draws_was);
+      video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+      video_thread_wait_idle();
+      CHECK(video_st->windows_closed_attached == 0);
+      CHECK(mapping_close_drv.held.live == (1u << 1)
+            && mapping_close_drv.creates == 6);
+
+      /* Eight screens: closing screen 1 during f == NULL keeps its own
+       * edit snapshot when screen 0 borrows spare window 1, and editing
+       * screen 0 while unplugged reopens it when HDMI returns. */
+      {
+         static const char *const dp8[] = {
+            "HDMI Screen",
+            "HDMI Screen",
+            VIDEO_WINDOW_DISPLAY_MAIN,
+            VIDEO_WINDOW_DISPLAY_MAIN,
+            VIDEO_WINDOW_DISPLAY_MAIN,
+            VIDEO_WINDOW_DISPLAY_MAIN,
+            VIDEO_WINDOW_DISPLAY_MAIN,
+            VIDEO_WINDOW_DISPLAY_MAIN
+         };
+         layout_pair_displays(dp8, 8);
+         layout_pair_map_packed(8, 1, 1);
+         video_driver_edit_window(0);
+         video_driver_edit_window(0);
+         video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+         video_thread_wait_idle();
+         /* Screen 1 on window 1, Screen 0 on spare window 2 */
+         CHECK(mapping_close_drv.held.live == ((1u << 1) | (1u << 2)));
+         gen = mapping_close_drv.win_gen[1];
+
+         layout_retained_displays(true, false);
+         mapping_close_queue(1, gen, true);
+         CHECK(threaded->read_viewport(data, buffer, false));
+         CHECK(mapping_close_drv.held.live == 0);
+
+         /* App folds Screen 1 to attached; Screen 0 borrows spare window 1
+          * with settings[1] = settings[0] (different edit count). */
+         video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+         video_thread_wait_idle();
+         CHECK(video_st->windows_closed_attached == (1u << 1));
+         CHECK(mapping_close_drv.held.live == (1u << 1));
+         CHECK(window_test_seen.window_places[1] == (1u << 0));
+
+         /* Close screen 0 on spare window 1 during f == NULL, then edit
+          * it while HDMI is unplugged and screen 1 holds window 1. */
+         gen = mapping_close_drv.win_gen[1];
+         layout_retained_displays(true, true);
+         mapping_close_queue(1, gen, true);
+         CHECK(threaded->read_viewport(data, buffer, false));
+         CHECK(mapping_close_drv.held.live == 0);
+
+         {
+            video_window_display_t single;
+            memset(&single, 0, sizeof(single));
+            single.ordinal = 1;
+            single.id      = 10;
+            single.own     = true;
+            single.valid   = true;
+            single.on      = true;
+            single.monitor = true;
+            strlcpy(single.name, "Built-in Screen", sizeof(single.name));
+            video_driver_publish_window_displays(&single, 1);
+         }
+         video_driver_edit_window(1);
+         video_driver_edit_window(0);
+         video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+         video_thread_wait_idle();
+         CHECK(video_st->windows_closed_attached == 0);
+         CHECK(mapping_close_drv.held.live == (1u << 1));
+         CHECK(window_test_seen.window_places[1] == (1u << 1));
+
+         layout_retained_displays(true, false);
+         video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+         video_thread_wait_idle();
+         CHECK(mapping_close_drv.held.live == ((1u << 1) | (1u << 2)));
+      }
+
+      /* Placed Presentation with the menu on HDMI Screen: closing during
+       * f == NULL attaches the screen while the menu window still opens. */
+      {
+         static const char *const placed_dp[] = {
+            "Built-in Screen", "HDMI Screen", "Built-in Screen" };
+         settings_t *settings = config_get_ptr();
+         char saved_menu[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+         unsigned saved_follows = settings->uints.video_menu_follows;
+         uint32_t menu_was      = menu_state_get_ptr()->flags;
+         strlcpy(saved_menu, settings->arrays.video_menu_display,
+               sizeof(saved_menu));
+         video_driver_restore_windows();
+         layout_retained_displays(false, false);
+         layout_pair_displays(placed_dp, 3);
+         layout_pair_map_packed(3, 1, 1);
+         settings->uints.video_menu_follows = VIDEO_MENU_FOLLOWS_SEPARATE;
+         strlcpy(settings->arrays.video_menu_display, "HDMI Screen",
+               sizeof(settings->arrays.video_menu_display));
+         menu_state_get_ptr()->flags |= MENU_ST_FLAG_ALIVE;
+         video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+         video_thread_wait_idle();
+         CHECK(mapping_close_drv.held.live == (1u << 1));
+         gen = mapping_close_drv.win_gen[1];
+
+         layout_retained_displays(false, true);
+         mapping_close_queue(1, gen, true);
+         CHECK(threaded->read_viewport(data, buffer, false));
+         CHECK(mapping_close_drv.held.live == 0);
+
+         video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+         video_thread_wait_idle();
+         CHECK(video_st->windows_closed_attached == (1u << 1));
+         CHECK(window_test_seen.window_places[1] == 0);
+         CHECK(window_test_seen.window_ui[1] != 0);
+         CHECK(mapping_close_drv.held.live == (1u << 1));
+
+         menu_state_get_ptr()->flags        = menu_was;
+         settings->uints.video_menu_follows = saved_follows;
+         strlcpy(settings->arrays.video_menu_display, saved_menu,
+               sizeof(settings->arrays.video_menu_display));
+      }
+
+      threaded->free(data);
+      video_st->current_video = &window_test_driver;
+      video_st->data          = &window_test_driver;
+      runloop_state_get_ptr()->current_core.flags = core_flags;
+   }
+   else
+      CHECK(false);
+   layout_pair_end();
+   scond_free(mapping_close_drv.cond);
+   slock_free(mapping_close_drv.lock);
 #endif
 }
 
@@ -23280,6 +23682,7 @@ int main(int argc, char **argv)
    test_layout_placed_no_compare();
    test_layout_placed_redraw();
    test_layout_worker_retained();
+   test_window_close_mapping_redraw();
    test_layout_display_move();
    test_layout_display_after_poll();
    test_layout_display_log_after_frame();

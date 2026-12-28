@@ -15183,7 +15183,8 @@ static void vulkan_window_retire(vk_t *vk, unsigned w, bool keep)
       return;
    if (!(win->flags & VK_WINDOW_FLAG_CLOSE))
    {
-      win->flags |= VK_WINDOW_FLAG_CLOSE;
+      win->flags                |= VK_WINDOW_FLAG_CLOSE;
+      vk->windows.held.places[w] = 0;
       video_driver_publish_window_layout(w, 0, 0, NULL, NULL, 0, 0);
    }
    win->flags &= ~(VK_WINDOW_FLAG_PREPARED | VK_WINDOW_FLAG_DRAWN
@@ -16389,6 +16390,7 @@ static VIDEO_NOINLINE void vulkan_windows_prepare(vk_t *vk,
          unsigned id = events[i].screen;
          if (     !id || id >= RETRO_VIDEO_VIEWS_MAX
                || !(vk->windows.held.live & (1u << id))
+               || (vk->windows.win[id].flags & VK_WINDOW_FLAG_CLOSE)
                || vk->windows.win[id].native.generation
                   != events[i].generation)
             continue;
@@ -16424,17 +16426,27 @@ static VIDEO_NOINLINE void vulkan_windows_prepare(vk_t *vk,
          if (vk->windows.win[w].flags & VK_WINDOW_FLAG_CLOSE)
             vulkan_window_retire(vk, w, false);
    }
-   video_windows_steps(&vk->windows.held, f, &retire, &create);
-   for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
-      if (retire & (1u << w))
-         vulkan_window_retire(vk, w, false);
    if (!f)
    {
+      bool keep_closed = video_info->windows_suppressed
+         || (vk->context->flags
+               & VK_CTX_FLAG_SWAP_INTERVAL_EMULATION_LOCK) != 0;
+      unsigned screens = video_windows_close_held(&vk->windows.held,
+            user_closed, keep_closed, &retire);
+      if (screens)
+         video_driver_close_held_windows(&vk->windows.held, screens);
+      for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+         if (retire & (1u << w))
+            vulkan_window_retire(vk, w, false);
 #ifdef VULKAN_HDR_SWAPCHAIN
       vulkan_windows_hdr_seen(vk);
 #endif
       return;
    }
+   video_windows_steps(&vk->windows.held, f, &retire, &create);
+   for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+      if (retire & (1u << w))
+         vulkan_window_retire(vk, w, false);
    /* Marked after steps(), which clears the marks when this frame's
     * counts moved, so a closed window waits for the next one */
    for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
@@ -16453,6 +16465,12 @@ static VIDEO_NOINLINE void vulkan_windows_prepare(vk_t *vk,
             "What it shows stays in the main window.\n");
       vulkan_window_attach(vk, f, w, false);
    }
+   for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+      if (vk->windows.win[w].flags & VK_WINDOW_FLAG_CLOSE)
+      {
+         vk->windows.held.places[w]   = 0;
+         vk->windows.held.made_known &= ~(1u << w);
+      }
    /* One still going is made again, from the frame's settings */
    for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
       if (     (vk->windows.held.update & vk->windows.held.live & (1u << w))

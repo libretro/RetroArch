@@ -4496,6 +4496,135 @@ static void test_swap_plan(void)
    CHECK(retire == 0u && create == 0u && held.update == 0x4u);
 }
 
+/* Mapping-suppressed redraw (frame == NULL): retires live windows,
+ * returns the screens of generation-valid user closes, and blocks an
+ * in-flight reopen until an applicable screen edit or restore. */
+static void test_windows_close_held(void)
+{
+   static video_windows_frame_t frame;
+   video_windows_held_t held;
+   unsigned retire, create, screens;
+
+   /* Taken window with no applied frame yet: retires with no close */
+   memset(&held, 0, sizeof(held));
+   held.live = 2u;
+   screens   = video_windows_close_held(&held, 2u, true, &retire);
+   CHECK(screens == 0u && retire == 2u && held.closed_screens == 0u);
+
+   /* Desktop secondary on window 1 and spare window 2 for screen 0 */
+   memset(&held, 0, sizeof(held));
+   memset(&frame, 0, sizeof(frame));
+   frame.monitors         = true;
+   frame.restore          = 4;
+   frame.settings[0].mode = VIDEO_WINDOW_SEPARATE;
+   frame.settings[0].edit = 8;
+   frame.settings[1].mode = VIDEO_WINDOW_SEPARATE;
+   frame.settings[1].edit = 3;
+   frame.settings[2]      = frame.settings[0];
+   frame_screens(&frame, 1, 1u << 1);
+   frame_screens(&frame, 2, 1u << 0);
+   video_windows_steps(&held, &frame, &retire, &create);
+   CHECK(create == 6u);
+   held.live = create;
+
+   /* User closes window 1 during f == NULL; window 2 only retires, and a
+    * consecutive suppressed NULL pass keeps closed_screens latched */
+   screens = video_windows_close_held(&held, 1u << 1, true, &retire);
+   CHECK(screens == (1u << 1) && retire == 6u);
+   CHECK(held.restore == 4 && held.edit[0] == 8
+         && held.closed_screen_edit[1] == 3);
+   held.live = 0u;
+   CHECK(video_windows_close_held(&held, 0u, true, &retire) == 0u);
+   CHECK(held.closed_screens == (1u << 1));
+
+   /* In-flight frame on new mapping reopens window 2, not closed window 1 */
+   video_windows_steps(&held, &frame, &retire, &create);
+   CHECK(retire == 0u && create == (1u << 2));
+   held.live = create;
+
+   /* Editing screen 0 does not reopen screen 1; editing screen 1 does */
+   frame.settings[0].edit++;
+   frame.settings[2] = frame.settings[0];
+   video_windows_steps(&held, &frame, &retire, &create);
+   CHECK(create == 0u);
+   frame.settings[1].edit++;
+   video_windows_steps(&held, &frame, &retire, &create);
+   CHECK(create == (1u << 1));
+   held.live |= create;
+
+   /* Spare window 2 closed during f == NULL reports screen 0, and blocks
+    * a pre-fold frame that assigns screen 0 to spare window 3 */
+   screens = video_windows_close_held(&held, 1u << 2, true, &retire);
+   CHECK(screens == (1u << 0) && retire == 6u);
+   held.live = 0u;
+   frame_screens(&frame, 2, 0);
+   frame.settings[3] = frame.settings[0];
+   frame_screens(&frame, 3, 1u << 0);
+   video_windows_steps(&held, &frame, &retire, &create);
+   CHECK(create == (1u << 1));
+   frame.restore++;
+   video_windows_steps(&held, &frame, &retire, &create);
+   CHECK(create == ((1u << 1) | (1u << 3)));
+
+   /* Editing a closed screen while temporarily absent from window_places
+    * (with UI keeping the window wanted) clears its held close so returning
+    * to window_places needs no second edit; an unedited intermediate UI
+    * frame preserves the frozen close-time edit snapshot. */
+   memset(&held, 0, sizeof(held));
+   memset(&frame, 0, sizeof(frame));
+   frame.display          = 2;
+   frame.restore          = 1;
+   frame.settings[1].edit = 3;
+   frame_screens(&frame, 1, 1u << 1);
+   video_windows_steps(&held, &frame, &retire, &create);
+   held.live = create;
+   screens   = video_windows_close_held(&held, 1u << 1, true, &retire);
+   CHECK(screens == (1u << 1) && retire == 2u);
+   held.live = 0u;
+   frame_screens(&frame, 1, 0);
+   frame.window_ui[1] = VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU);
+   video_windows_steps(&held, &frame, &retire, &create);
+   CHECK(create == 2u);
+   held.live       = create;
+   held.display[1] = 2;
+   frame.settings[1].edit = 4;
+   video_windows_steps(&held, &frame, &retire, &create);
+   CHECK(retire == 0u);
+   frame.window_ui[1] = 0;
+   frame_screens(&frame, 1, 1u << 1);
+   video_windows_steps(&held, &frame, &retire, &create);
+   CHECK(retire == 0u && (held.live & 2u));
+
+   /* Multi-screen Presentation: editing either placed screen or routing
+    * a different screen clears the held close; windows-off NULL step clears */
+   memset(&held, 0, sizeof(held));
+   memset(&frame, 0, sizeof(frame));
+   frame.display          = 2;
+   frame.restore          = 2;
+   frame.settings[0].edit = 5;
+   frame.settings[2].edit = 6;
+   frame_screens(&frame, 1, (1u << 0) | (1u << 2));
+   video_windows_steps(&held, &frame, &retire, &create);
+   held.live = create;
+   screens   = video_windows_close_held(&held, 1u << 1, true, &retire);
+   CHECK(screens == ((1u << 0) | (1u << 2)) && retire == 2u);
+   held.live = 0u;
+   video_windows_steps(&held, &frame, &retire, &create);
+   CHECK(create == 0u);
+   frame_screens(&frame, 1, 1u << 1);
+   video_windows_steps(&held, &frame, &retire, &create);
+   CHECK(create == 2u);
+   held.live = create;
+   screens   = video_windows_close_held(&held, 1u << 1, true, &retire);
+   CHECK(screens == (1u << 1)
+         && held.closed_screens == ((1u << 0) | (1u << 1) | (1u << 2)));
+   held.live = 0u;
+   CHECK(video_windows_close_held(&held, 0u, false, &retire) == 0u);
+   CHECK(held.closed_screens == 0u);
+   video_windows_steps(&held, &frame, &retire, &create);
+   CHECK(create == 2u);
+}
+
 int main(void)
 {
    test_windows_policy();
@@ -4559,6 +4688,7 @@ int main(void)
    test_plan_image_alone();
    test_stack_window_route();
    test_swap_plan();
+   test_windows_close_held();
    if (failures)
       return 1;
    puts("video_windows: ok");

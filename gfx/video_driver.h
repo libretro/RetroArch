@@ -913,6 +913,9 @@ typedef struct video_frame_info
    bool frame_not_consumed;
    /* Edit mode moves the headset's items: the menu's quad stays up. */
    bool headset_editing;
+   /* Windows are on, but this redraw's targets use an older display
+    * mapping and were held back. */
+   bool windows_suppressed;
    /* The tracked eyes' views, which the headset shows as its
     * projection; -1 while it shows none. */
    int headset_eye[2];

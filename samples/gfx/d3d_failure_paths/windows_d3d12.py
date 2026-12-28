@@ -48,7 +48,16 @@ with tempfile.TemporaryDirectory(prefix="retroarch-d3d12-windows-") as directory
     flags = ["-std=gnu89", "-O1", "-g1", "-Wall", "-Wextra", "-Wno-unused-parameter",
         "-Werror=declaration-after-statement", "-Werror=implicit-function-declaration"]
     flags += shlex.split(os.environ.get("CFLAGS", ""))
+    base_flags = [f for f in flags if f != "-Wextra"]
+    for name in ("video_windows", "video_views"):
+        subprocess.run(cc + base_flags + ["-I" + str(root),
+            "-I" + str(root / "libretro-common/include"),
+            "-c", str(root / "gfx" / (name + ".c")),
+            "-o", str(temp / (name + ".o"))], check=True)
     subprocess.run(cc + flags + ["-I" + str(temp), "-I" + str(root),
         "-I" + str(root / "libretro-common/include"),
-        str(Path(__file__).with_name("windows_d3d12_test.c")), "-o", str(exe)], check=True)
+        str(Path(__file__).with_name("windows_d3d12_test.c")),
+        str(temp / "video_windows.o"),
+        str(temp / "video_views.o"),
+        "-o", str(exe), "-lm"], check=True)
     subprocess.run(shlex.split(os.environ.get("RUNNER", "")) + [str(exe)], check=True)

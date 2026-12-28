@@ -84,6 +84,7 @@ typedef struct
    bool widgets_visible;
    bool widgets_active;
    bool overlay_behind_menu;
+   bool windows_suppressed;
 } video_frame_info_t;
 
 typedef struct
@@ -200,6 +201,8 @@ static struct
    unsigned kept, destroyed, presents;
    unsigned generation;
    video_window_request_t request;
+   video_window_event_t events[4];
+   unsigned event_count;
 } cx;
 
 static bool ctx_create(void *owner, const video_window_request_t *request,
@@ -220,7 +223,15 @@ static void ctx_update(void *owner, video_window_native_t *window,
 static unsigned ctx_poll(void *owner, video_window_event_t *events,
       unsigned capacity)
 {
-   return 0;
+   unsigned n = cx.event_count;
+   if (n > capacity)
+      n = capacity;
+   if (n)
+   {
+      memcpy(events, cx.events, n * sizeof(*events));
+      cx.event_count = 0;
+   }
+   return n;
 }
 static bool ctx_bind(void *owner, video_window_native_t *window)
 {
@@ -278,7 +289,8 @@ static struct
    unsigned publishes[RETRO_VIDEO_VIEWS_MAX];
    unsigned attached;
    unsigned closed;
-   unsigned retire, create, update;
+   unsigned close_restore;
+   unsigned close_edit[RETRO_VIDEO_VIEWS_MAX];
    unsigned generation;
    bool offscreen;
 } fe;
@@ -331,10 +343,29 @@ video_views_layout_t *video_driver_window_layout_blank(unsigned w,
    out->canvas_dims = dims;
    return out;
 }
+static void fe_post_close(unsigned restore, const unsigned *edit,
+      unsigned screens)
+{
+   unsigned i;
+   if (restore != fe.close_restore)
+      return;
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      if ((screens & (1u << i)) && edit[i] == fe.close_edit[i])
+         fe.closed |= 1u << i;
+}
 void video_driver_close_windows(const video_windows_frame_t *f,
       unsigned screens)
 {
-   fe.closed |= screens;
+   unsigned i;
+   unsigned edit[RETRO_VIDEO_VIEWS_MAX];
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      edit[i] = f->settings[i].edit;
+   fe_post_close(f->restore, edit, screens);
+}
+void video_driver_close_held_windows(const video_windows_held_t *held,
+      unsigned screens)
+{
+   fe_post_close(held->restore, held->closed_screen_edit, screens);
 }
 unsigned video_driver_window_generation(void)
 {
@@ -343,15 +374,6 @@ unsigned video_driver_window_generation(void)
 void video_driver_publish_window_bounds(unsigned w, unsigned s,
       unsigned e, unsigned p, unsigned d, bool m) { }
 void video_driver_publish_window_focus(unsigned w, unsigned g, bool f) { }
-void video_windows_held_saved(video_windows_held_t *h, unsigned w,
-      unsigned p, unsigned d, bool m) { }
-void video_windows_steps(video_windows_held_t *held,
-      const video_windows_frame_t *f, unsigned *retire, unsigned *create)
-{
-   *retire      = fe.retire & held->live;
-   *create      = fe.create & ~held->live;
-   held->update = fe.update;
-}
 
 /* The views compositor and the chains */
 static gl3_filter_chain_t chain_a = { 1 }, chain_b = { 2 };
@@ -535,14 +557,6 @@ int video_driver_get_screen_names(video_views_names_t *out)
    strcpy(out->name[1], "Bottom");
    return 1;
 }
-unsigned video_window_title_screen(const video_window_request_t *request)
-{
-   unsigned s;
-   for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
-      if (request->screens & (1u << s))
-         return s;
-   return request->screen;
-}
 static size_t test_strlcpy(char *dst, const char *src, size_t size)
 {
    size_t len = strlen(src);
@@ -619,7 +633,6 @@ static void run_frame(bool direct)
    video_views_picks_t picks;
    struct gl3_filter_chain_texture src;
    memset(&src, 0, sizeof(src));
-   fe.create = 1u << 1;
    if (!(gl.flags & GL3_FLAG_FRAME_DUPE_LOCK))
       gl3_windows_prepare(&gl, &info);
    away = gl3_window_ui_prepare(&gl, &info, frame_msg, &in_main);
@@ -980,6 +993,85 @@ int main(void)
    order_reset();
    run_frame(false);
    CHECK(!main_compose_ready && main_target == 0 && !strcmp(order, "ome"));
+
+   /* User close during f == NULL mapping-transition redraw */
+   reset();
+   pick_main[0]            = &chain_a;
+   pick_window[1]          = &chain_b;
+   frame.restore           = 5;
+   frame.settings[1].edit  = 3;
+   fe.close_restore        = 5;
+   fe.close_edit[1]        = 3;
+   run_frame(false);
+   CHECK(gl.windows.held.live == (1u << 1));
+   /* Stale native window generation during f == NULL is ignored */
+   info.windows              = NULL;
+   cx.events[0].screen       = 1;
+   cx.events[0].generation   = gl.windows.win[1].native.generation + 1;
+   cx.events[0].kind         = VIDEO_WINDOW_EVENT_CLOSE;
+   cx.events[0].user         = true;
+   cx.event_count            = 1;
+   cx.presents               = 0;
+   order_reset();
+   run_frame(false);
+   CHECK(!gl.windows.held.live && !fe.closed && !cx.presents);
+   CHECK(!strcmp(order, "dome"));
+   info.windows              = &frame;
+   run_frame(false);
+   CHECK(gl.windows.held.live == (1u << 1));
+   /* Generation-valid user close during f == NULL latches and blocks reopen */
+   info.windows              = NULL;
+   info.windows_suppressed   = true;
+   cx.events[0].screen       = 1;
+   cx.events[0].generation   = gl.windows.win[1].native.generation;
+   cx.events[0].kind         = VIDEO_WINDOW_EVENT_CLOSE;
+   cx.events[0].user         = true;
+   cx.event_count            = 1;
+   cx.presents               = 0;
+   order_reset();
+   run_frame(false);
+   CHECK(!gl.windows.held.live && !cx.presents && !strcmp(order, "dome"));
+   CHECK(fe.closed == (1u << 1));
+   /* Consecutive suppressed f == NULL pass preserves latched close */
+   run_frame(false);
+   info.windows_suppressed   = false;
+   info.windows              = &frame;
+   cx.presents               = 0;
+   run_frame(false);
+   CHECK(!gl.windows.held.live && !cx.presents);
+   /* Applicable screen edit reopens */
+   fe.closed                 = 0;
+   fe.close_edit[1]          = 4;
+   frame.settings[1].edit    = 4;
+   cx.presents               = 0;
+   run_frame(false);
+   CHECK(gl.windows.held.live == (1u << 1) && cx.presents == 1);
+   /* Single f == NULL close followed by edit while temporarily absent */
+   info.windows              = NULL;
+   info.windows_suppressed   = true;
+   cx.events[0].screen       = 1;
+   cx.events[0].generation   = gl.windows.win[1].native.generation;
+   cx.events[0].kind         = VIDEO_WINDOW_EVENT_CLOSE;
+   cx.events[0].user         = true;
+   cx.event_count            = 1;
+   run_frame(false);
+   CHECK(!gl.windows.held.live && fe.closed == (1u << 1));
+   info.windows_suppressed   = false;
+   fe.closed                 = 0;
+   fe.close_edit[1]          = 5;
+   frame.settings[1].edit    = 5;
+   frame.window_places[1]    = 0;
+   frame.window_screens[1]   = 0;
+   frame.window_ui[1]        = VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU);
+   info.windows              = &frame;
+   run_frame(false);
+   CHECK(gl.windows.held.live == (1u << 1));
+   frame.window_ui[1]        = 0;
+   frame.window_places[1]    = 1u << 1;
+   frame.window_screens[1]   = 1u << 1;
+   cx.presents               = 0;
+   run_frame(false);
+   CHECK(gl.windows.held.live == (1u << 1) && cx.presents == 1);
 
    if (failures)
    {

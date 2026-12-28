@@ -1442,28 +1442,57 @@ static enum video_windows_change video_windows_made_change(
    return VIDEO_WINDOWS_SAME;
 }
 
+static unsigned video_windows_screen_edit(
+      const video_windows_frame_t *frame, unsigned s)
+{
+   return frame->screen_edits
+      ? frame->screen_edit[s] : frame->settings[s].edit;
+}
+
 void video_windows_steps(video_windows_held_t *held,
       const video_windows_frame_t *frame, unsigned *retire,
       unsigned *create)
 {
    unsigned w;
-   unsigned wanted = 0;
-   unsigned kept   = 0;
-   *retire         = 0;
-   held->update    = 0;
+   unsigned wanted         = 0;
+   unsigned kept           = 0;
+   unsigned closed_windows = 0;
+   *retire                 = 0;
+   held->update            = 0;
    if (frame)
    {
+      unsigned s;
       if (frame->retry != held->retry)
          held->failed = 0;
       if (frame->restore != held->restore)
-         held->closed = 0;
+      {
+         held->closed         = 0;
+         held->closed_screens = 0;
+      }
       for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
          if (held->closed_edit[w] != frame->settings[w].edit)
             held->closed &= ~(1u << w);
+      for (s = 0; s < RETRO_VIDEO_SCREENS_MAX; s++)
+      {
+         unsigned screen_edit = video_windows_screen_edit(frame, s);
+         if (     (held->closed_screens & (1u << s))
+               && screen_edit != held->closed_screen_edit[s])
+            held->closed_screens &= (uint8_t)~(1u << s);
+         held->edit[s] = screen_edit;
+      }
       held->retry   = frame->retry;
       held->restore = frame->restore;
-      wanted        = video_windows_wanted(frame);
-      kept          = frame->window_keep;
+      for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+      {
+         unsigned places = frame->window_places[w]
+            & ~(frame->core.over | frame->core.layer);
+         if (!places)
+            places = frame->window_places[w];
+         if (places && !(places & ~(unsigned)held->closed_screens))
+            closed_windows |= 1u << w;
+      }
+      wanted = video_windows_wanted(frame) & ~closed_windows;
+      kept   = frame->window_keep & ~closed_windows;
       for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
       {
          unsigned bit = 1u << w;
@@ -1490,6 +1519,8 @@ void video_windows_steps(video_windows_held_t *held,
          }
       }
    }
+   else
+      held->closed_screens = 0;
    held->failed &= wanted;
    held->closed &= wanted;
    *retire      |= held->live & ~wanted;
@@ -1498,10 +1529,35 @@ void video_windows_steps(video_windows_held_t *held,
    *create       = wanted & ~kept & ~(held->live & ~*retire)
       & ~held->failed & ~held->closed;
    held->made_known &= ~*retire;
+   for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+   {
+      unsigned bit = 1u << w;
+      held->places[w] = (frame && (((held->live & ~*retire) | *create) & bit))
+         ? (uint8_t)frame->window_places[w] : 0;
+   }
    if (frame && frame->monitors)
       for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
          if (*create & (1u << w))
             video_windows_held_made(held, frame, w);
+}
+
+unsigned video_windows_close_held(video_windows_held_t *held,
+      unsigned user_closed, bool keep_closed, unsigned *retire)
+{
+   unsigned w, s, create;
+   unsigned screens        = 0;
+   uint8_t  closed_screens = keep_closed ? held->closed_screens : 0;
+   for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+      if ((user_closed & held->live & (1u << w)) && held->places[w])
+         screens |= held->places[w];
+   for (s = 0; s < RETRO_VIDEO_SCREENS_MAX; s++)
+      if (screens & (1u << s))
+         held->closed_screen_edit[s] = held->edit[s];
+   if (keep_closed)
+      closed_screens |= (uint8_t)screens;
+   video_windows_steps(held, NULL, retire, &create);
+   held->closed_screens = closed_screens;
+   return screens;
 }
 
 void video_windows_held_saved(video_windows_held_t *held, unsigned w,

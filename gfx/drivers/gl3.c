@@ -7177,12 +7177,21 @@ static VIDEO_NOINLINE void gl3_windows_prepare(gl3_t *gl,
                   events[i].kind == VIDEO_WINDOW_EVENT_FOCUS_GAIN);
       }
    }
+   if (!f)
+   {
+      unsigned screens = video_windows_close_held(&gl->windows.held,
+            user_closed, video_info->windows_suppressed, &retire);
+      if (screens)
+         video_driver_close_held_windows(&gl->windows.held, screens);
+      for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+         if (retire & (1u << w))
+            gl3_window_retire(gl, w, false);
+      return;
+   }
    video_windows_steps(&gl->windows.held, f, &retire, &create);
    for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
       if (retire & (1u << w))
          gl3_window_retire(gl, w, false);
-   if (!f)
-      return;
    /* Marked after steps(), which clears the marks when this frame's
     * counts moved, so a closed window waits for the next one */
    for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
@@ -10629,7 +10638,9 @@ static bool gl3_frame(void *data, const void *frame,
 #ifdef GL3_WINDOWS
    /* Not from the BFI light dupes */
    if (     (video_info->windows || gl->windows.held.live
-            || gl->windows.held.failed || gl->windows.held.closed)
+            || gl->windows.held.failed || gl->windows.held.closed
+            || (gl->windows.held.closed_screens
+               && !video_info->windows_suppressed))
          && !(gl->flags & GL3_FLAG_FRAME_DUPE_LOCK))
       gl3_windows_prepare(gl, video_info);
    window_ui_away = gl3_window_ui_prepare(gl, video_info, msg,
