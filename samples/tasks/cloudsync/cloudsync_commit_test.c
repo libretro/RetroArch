@@ -56,7 +56,6 @@ static int test_rename(const char *old_path, const char *new_path)
  * fails as it is read. */
 #include <retro_dirent.h>
 static const char *no_dir, *no_file, *no_read;
-static RFILE *no_read_file;
 static struct RDIR *test_opendir(const char *path, bool hidden)
 {
    if (no_dir && strstr(path, no_dir))
@@ -65,19 +64,21 @@ static struct RDIR *test_opendir(const char *path, bool hidden)
 }
 static RFILE *test_open(const char *path, unsigned mode, unsigned hints)
 {
-   RFILE *f = no_file && strstr(path, no_file) ? NULL
+   return no_file && strstr(path, no_file) ? NULL
       : filestream_open(path, mode, hints);
-   if (f && no_read && strstr(path, no_read))
-      no_read_file = f;
-   return f;
+}
+static bool unreadable(RFILE *f)
+{
+   const char *path = no_read ? filestream_get_path(f) : NULL;
+   return path && strstr(path, no_read);
 }
 static int64_t test_view(RFILE *f, uint64_t len, const uint8_t **ptr)
 {
-   return f == no_read_file ? -1 : filestream_view(f, len, ptr);
+   return unreadable(f) ? -1 : filestream_view(f, len, ptr);
 }
 static int64_t test_read(RFILE *f, void *s, int64_t len)
 {
-   return f == no_read_file ? -1 : filestream_read(f, s, len);
+   return unreadable(f) ? -1 : filestream_read(f, s, len);
 }
 /* A file that what is written to it does not fit, as its flush or only its
  * close finds */
@@ -91,8 +92,6 @@ static int test_close(RFILE *f)
 {
    const char *path = filestream_get_path(f);
    bool        fails = no_close && path && strstr(path, no_close);
-   if (f == no_read_file)
-      no_read_file = NULL;
    return filestream_close(f) != 0 || fails ? -1 : 0;
 }
 
@@ -715,6 +714,9 @@ static void answer(task_cloud_sync_fetch_state_t *fetch)
 static const struct entry *journaled;
 
 /* Syncs the files under directory/disk as "saves" */
+/* Threads: 1 with what the worker hashed, 2 with files written since */
+static int hashed_ahead;
+
 static void diff(const char *name, const struct entry *on_server,
       const struct entry *on_local, int resolution)
 {
@@ -736,7 +738,10 @@ static void diff(const char *name, const struct entry *on_server,
       st->journal_was      = st->journal->size;
    }
    st->conflict_resolution = resolution;
-   st->start_date          = (int64_t)time(NULL);
+   /* The files were just written: with a worker, long before the sync, so
+    * that what it hashed is used, or since it began */
+   st->start_date          = (int64_t)time(NULL)
+      + (hashed_ahead == 1 ? 60 : hashed_ahead == 2 ? -60 : 0);
    st->destructive         = destructive;
    strlcpy(st->dir_core_assets, directory, sizeof(st->dir_core_assets));
    retro_atomic_int_init(&st->waiting, 0);
@@ -753,12 +758,14 @@ static void diff(const char *name, const struct entry *on_server,
    lists                   = 0;
    beside_at_manifest      = beside_reads = 0;
    task_cloud_sync_task_setup(task, st, "Cloud Sync");
-   task_queue_init(false, NULL);
+   task_queue_init(hashed_ahead != 0, NULL);
    task_queue_push(task);
    fail_alloc              = fail_in_diff;
    for (i = 0; i < 2000 && !retired; i++)
    {
       task_queue_check();
+      if (hashed_ahead)
+         retro_sleep(1);
       answer_list();
       while (pending_count)
          answer((task_cloud_sync_fetch_state_t*)pending[--pending_count]);
@@ -1589,6 +1596,87 @@ static void full_disk_lanes(void)
       cloud_manifest_free(st->updated_local_manifest);
       free(st);
    }
+}
+
+/* The worker's hashes: each row's own, none for a file that it cannot read,
+ * not taken for one written to since, and not waited for when it is gone
+ * or was silent for long */
+static void ahead_lane(void)
+{
+   static const struct entry rows[] = { { "saves/a", ONE }, { "saves/b", ONE },
+      { "saves/c", ONE }, { NULL, NULL } };
+   static const char *text[]   = { "one", NULL, "two" };
+   char               path[160];
+   unsigned           i;
+   task_cloud_sync_state_t *st = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
+
+   st->current_manifest = manifest_of(rows);
+   st->start_date       = (int64_t)time(NULL) + 60;
+   for (i = 0; i < 3; i++)
+   {
+      struct cloud_file *row = &st->current_manifest->list[i];
+      snprintf(path, sizeof(path), "%s/ahead%u", directory, i);
+      if (text[i])
+         CHECK(filestream_write_file(path, text[i], 3));
+      row->path = strdup(path);
+      free(row->hash);
+      row->hash = NULL;
+   }
+   task_queue_init(false, NULL);
+   task_cloud_sync_ahead_begin(st);
+   CHECK(!st->ahead);
+   task_queue_deinit();
+
+   task_queue_init(true, NULL);
+   task_cloud_sync_ahead_begin(st);
+   CHECK(st->ahead != NULL);
+   for (i = 0; st->ahead && i < 2000
+         && !retro_atomic_load_acquire_int(&st->ahead->over); i++)
+   {
+      task_queue_check();
+      retro_sleep(1);
+   }
+   CHECK(st->ahead && retro_atomic_load_acquire_int(&st->ahead->done) == 3);
+   for (st->current_idx = 0; st->current_idx < 3; st->current_idx++)
+      CHECK(task_cloud_sync_ahead_take(st, &st->current_manifest->list[st->current_idx]));
+   CHECK(string_is_equal(st->current_manifest->list[0].hash, ONE));
+   CHECK(!st->current_manifest->list[1].hash);
+   CHECK(string_is_equal(st->current_manifest->list[2].hash, TWO));
+
+   /* Written to since the sync began */
+   free(st->current_manifest->list[2].hash);
+   st->current_manifest->list[2].hash = NULL;
+   st->current_idx = 2;
+   st->start_date -= 120;
+   CHECK(task_cloud_sync_ahead_take(st, &st->current_manifest->list[2]));
+   CHECK(!st->current_manifest->list[2].hash);
+
+   /* To come, silent, and gone */
+   retro_atomic_store_release_int(&st->ahead->done, 2);
+   retro_atomic_store_release_int(&st->ahead->over, 0);
+   st->ahead_beat  = retro_atomic_load_acquire_int(&st->ahead->beat);
+   st->ahead_time  = cpu_features_get_time_usec();
+   CHECK(!task_cloud_sync_ahead_take(st, &st->current_manifest->list[2]));
+   st->ahead_time -= CS_AHEAD_SILENT;
+   st->ahead_beat--;
+   CHECK(!task_cloud_sync_ahead_take(st, &st->current_manifest->list[2]));
+   st->ahead_time -= CS_AHEAD_SILENT;
+   CHECK(task_cloud_sync_ahead_take(st, &st->current_manifest->list[2]));
+   retro_atomic_store_release_int(&st->ahead->stop, 0);
+   st->ahead_time  = cpu_features_get_time_usec();
+   retro_atomic_store_release_int(&st->ahead->over, 1);
+   CHECK(task_cloud_sync_ahead_take(st, &st->current_manifest->list[2]));
+   CHECK(!st->current_manifest->list[2].hash);
+
+   task_queue_deinit();
+   CHECK(retro_atomic_load_acquire_int(&st->ahead->refs) == 1);
+   task_cloud_sync_ahead_release(st->ahead);
+   for (i = 0; i < 3; i++)
+   {
+      snprintf(path, sizeof(path), "%s/ahead%u", directory, i);
+      filestream_delete(path);
+   }
+   free(st);
 }
 
 /* Whichever allocation of a sync fails: what it writes of a file is what
@@ -2507,7 +2595,10 @@ int main(void)
    across_volumes = 1;
    backup_names_lane();
    across_volumes = 0;
-   diff_lanes();
+   for (hashed_ahead = 0; hashed_ahead < 3; hashed_ahead++)
+      diff_lanes();
+   hashed_ahead = 0;
+   ahead_lane();
    lineage_lanes();
    emptied_lanes();
    full_disk_lanes();

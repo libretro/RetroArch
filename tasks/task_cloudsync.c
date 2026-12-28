@@ -24,6 +24,7 @@
 #include <rthreads/rthreads.h>
 #endif
 #include <streams/file_stream.h>
+#include <limits.h>
 #include <string/stdstring.h>
 #include <time/rtime.h>
 #include <retro_atomic.h>
@@ -139,6 +140,10 @@ typedef struct
    cloud_manifest_t *local_manifest;
    size_t local_idx;
    cloud_manifest_t *current_manifest;
+   /* What hashes its files on a worker, NULL without one */
+   struct tcs_ahead *ahead;
+   int               ahead_beat; /* the last one seen, */
+   retro_time_t      ahead_time; /* and when */
    size_t current_idx;
    cloud_manifest_t *updated_server_manifest;
    /* local manifest is sometimes different due to conflicts */
@@ -308,6 +313,7 @@ static INLINE enum task_cloud_sync_phase task_cloud_sync_phase_get(
 /* Forward declarations for conflict resolution */
 static void task_cloud_sync_upload_current_file(task_cloud_sync_state_t *sync_state);
 static void task_cloud_sync_fetch_server_file(task_cloud_sync_state_t *sync_state);
+static void task_cloud_sync_ahead_begin(task_cloud_sync_state_t *sync_state);
 static void task_cloud_sync_delete_server_file(task_cloud_sync_state_t *sync_state);
 static void task_cloud_sync_follow_delete(task_cloud_sync_state_t *sync_state);
 /* Defined below task_cloud_sync_write_updated_manifest(), used above it
@@ -1307,6 +1313,7 @@ static void task_cloud_sync_build_current_manifest(
    task_cloud_sync_walk_free(sync_state);
    cloud_manifest_sort(sync_state->current_manifest);
    RARCH_LOG(CSPFX "Created in-memory manifest of current disk state with %u files.\n", (unsigned)sync_state->current_manifest->size);
+   task_cloud_sync_ahead_begin(sync_state);
    if (!sync_state->server_unlisted || sync_state->conflict_resolution == 1)
       task_cloud_sync_diff_begin(sync_state);
    else
@@ -1670,6 +1677,159 @@ static bool task_cloud_sync_hash_step(tcs_hash_t *h, uint8_t *buf,
    return true;
 }
 
+/* Hashes the current manifest's files in order, on a worker while the
+ * diff goes on: reading them all is most of a sync, and the diff is made
+ * on the frame thread. Its files' paths are read by both and the rest is
+ * the diff's own, so the manifest goes with the last of the two. */
+typedef struct tcs_ahead
+{
+   cloud_manifest_t  *list;
+   char             (*hash)[33]; /* by row, "" for one it has none of */
+   uint8_t           *buf;
+   tcs_hash_t         at;
+   RFILE             *file;
+   retro_atomic_int_t refs;
+   retro_atomic_int_t stop;      /* nobody asks any more */
+   retro_atomic_int_t over;      /* and nobody answers */
+   retro_atomic_int_t done;      /* rows, from the first */
+   retro_atomic_int_t beat;      /* runs, to tell a slow file from none */
+} tcs_ahead_t;
+
+static void task_cloud_sync_ahead_release(tcs_ahead_t *ahead)
+{
+   if (retro_atomic_fetch_sub_int(&ahead->refs, 1) != 1)
+      return;
+   cloud_manifest_free(ahead->list);
+   free(ahead->hash);
+   free(ahead->buf);
+   free(ahead);
+}
+
+static void task_cloud_sync_ahead_handler(retro_task_t *task)
+{
+   tcs_ahead_t  *ahead = (tcs_ahead_t*)task->state;
+   int           row   = retro_atomic_load_relaxed_int(&ahead->done);
+   nbio_budget_t b;
+
+   task_nbio_slice_open(&b);
+   retro_atomic_fetch_add_int(&ahead->beat, 1);
+   while (  !(task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
+         && !retro_atomic_load_acquire_int(&ahead->stop)
+         && (size_t)row < ahead->list->size)
+   {
+      const char *path = ahead->list->list[row].path;
+      if (!ahead->file)
+      {
+         if (
+#ifdef HAVE_BSV_MOVIE
+               !movie_is_recorded_to(path) &&
+#endif
+               (ahead->file = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
+                     RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS)))
+            task_cloud_sync_hash_begin(&ahead->at, ahead->file);
+         else if (!task_nbio_slice_within_budget(&b, 0, 0))
+            return;
+      }
+      if (ahead->file)
+      {
+         if (!task_cloud_sync_hash_step(&ahead->at, ahead->buf, &b, ahead->hash[row]))
+            return;
+         filestream_close(ahead->file);
+         ahead->file = NULL;
+      }
+      retro_atomic_store_release_int(&ahead->done, ++row);
+   }
+   task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+}
+
+static void task_cloud_sync_ahead_cleanup(retro_task_t *task)
+{
+   tcs_ahead_t *ahead = (tcs_ahead_t*)task->state;
+   if (!ahead)
+      return;
+   task->state = NULL;
+   if (ahead->file)
+      filestream_close(ahead->file);
+   ahead->file = NULL;
+   retro_atomic_store_release_int(&ahead->over, 1);
+   task_cloud_sync_ahead_release(ahead);
+}
+
+/* Without threads, or memory, the diff hashes each file as it gets there */
+static void task_cloud_sync_ahead_begin(task_cloud_sync_state_t *sync_state)
+{
+   size_t        rows  = sync_state->current_manifest->size;
+   tcs_ahead_t  *ahead;
+   retro_task_t *task;
+
+   if (!rows || rows > INT_MAX || !task_queue_is_threaded()
+         || !(ahead = (tcs_ahead_t*)calloc(1, sizeof(*ahead))))
+      return;
+   ahead->hash = (char(*)[33])calloc(rows, sizeof(*ahead->hash));
+   ahead->buf  = (uint8_t*)malloc(CS_HASH_CHUNK);
+   retro_atomic_int_init(&ahead->refs, 2);
+   retro_atomic_int_init(&ahead->stop, 0);
+   retro_atomic_int_init(&ahead->over, 0);
+   retro_atomic_int_init(&ahead->done, 0);
+   retro_atomic_int_init(&ahead->beat, 0);
+   if (ahead->hash && ahead->buf && (task = task_init()))
+   {
+      ahead->list            = sync_state->current_manifest;
+      task->state            = ahead;
+      task->handler          = task_cloud_sync_ahead_handler;
+      task->cleanup          = task_cloud_sync_ahead_cleanup;
+      task->flags           |= RETRO_TASK_FLG_MUTE | RETRO_TASK_FLG_PARALLEL;
+      sync_state->ahead_beat = 0;
+      sync_state->ahead_time = cpu_features_get_time_usec();
+      if (task_queue_push(task))
+      {
+         sync_state->ahead = ahead;
+         return;
+      }
+      free(task);
+   }
+   free(ahead->hash);
+   free(ahead->buf);
+   free(ahead);
+}
+
+/* The hash of @item, the diff's current file, from the worker. False while
+ * it is to come. Where the worker has none, or has not run for a while, or
+ * the file may have been written to since, the diff hashes it. */
+#define CS_AHEAD_SILENT 2000000
+static bool task_cloud_sync_ahead_take(task_cloud_sync_state_t *sync_state,
+      struct cloud_file *item)
+{
+   tcs_ahead_t *ahead = sync_state->ahead;
+   size_t       row   = sync_state->current_idx;
+   int64_t      written;
+
+   if (!ahead || retro_atomic_load_relaxed_int(&ahead->stop))
+      return true;
+   if ((size_t)retro_atomic_load_acquire_int(&ahead->done) > row)
+   {
+      if (     ahead->hash[row][0]
+            && path_get_mtime(item->path, &written)
+            && written < sync_state->start_date)
+         item->hash = strdup(ahead->hash[row]);
+      return true;
+   }
+   if (!retro_atomic_load_acquire_int(&ahead->over))
+   {
+      int          beat = retro_atomic_load_acquire_int(&ahead->beat);
+      retro_time_t now  = cpu_features_get_time_usec();
+      if (beat != sync_state->ahead_beat)
+      {
+         sync_state->ahead_beat = beat;
+         sync_state->ahead_time = now;
+      }
+      if (now - sync_state->ahead_time < CS_AHEAD_SILENT)
+         return false;
+   }
+   retro_atomic_store_release_int(&ahead->stop, 1);
+   return true;
+}
+
 /* The diff's current file hashed inside @b, so a large one is spread
  * over several runs of the handler instead of holding up one - the
  * frame loop's, with Threaded Tasks off. True once the diff step can
@@ -1701,6 +1861,13 @@ static bool task_cloud_sync_hash_current(task_cloud_sync_state_t *sync_state,
    }
 #endif
 
+   if (!sync_state->hash_cur.file)
+   {
+      if (!task_cloud_sync_ahead_take(sync_state, item))
+         return false;
+      if (item->hash)
+         return true;
+   }
    if (!(file = sync_state->hash_cur.file))
    {
       if (     !sync_state->hash_buf
@@ -4132,7 +4299,12 @@ static void task_cloud_sync_cleanup(retro_task_t *task)
       cloud_manifest_free(sync_state->listed);
    if (sync_state->local_manifest)
       cloud_manifest_free(sync_state->local_manifest);
-   if (sync_state->current_manifest)
+   if (sync_state->ahead)
+   {
+      retro_atomic_store_release_int(&sync_state->ahead->stop, 1);
+      task_cloud_sync_ahead_release(sync_state->ahead);
+   }
+   else if (sync_state->current_manifest)
       cloud_manifest_free(sync_state->current_manifest);
    if (sync_state->updated_server_manifest)
       cloud_manifest_free(sync_state->updated_server_manifest);
