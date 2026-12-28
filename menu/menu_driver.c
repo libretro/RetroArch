@@ -11001,8 +11001,16 @@ static void menu_mixer_downloaded(retro_task_t *task, void *data,
       if (!error && response && response->status >= 200 && response->status < 300
             && response->data && response->len)
       {
-         params->buf = response->data;
+         /* The body is handed over, trimmed to its length: the sound
+          * reads it in place and frees it. */
+         void *body = realloc(response->data, response->len);
+         if (!body)
+            body = response->data;
+         response->data = NULL;
+         params->buf = body;
          params->bufsize = response->len;
+         params->buf_owner = body;
+         params->buf_owner_free = free;
          ok = audio_driver_mixer_add_stream(params);
       }
       if (!ok)

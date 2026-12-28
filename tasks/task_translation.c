@@ -706,6 +706,8 @@ static void handle_translation_response(
       params.buf_owner            = NULL;
       params.buf_owner_free       = NULL;
       params.out_slot             = NULL;
+      params.end_granule          = 0;
+      params.avail                = 0;
       params.basename             = NULL;
 
       audio_driver_mixer_add_stream(&params);

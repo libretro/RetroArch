@@ -36,7 +36,7 @@
 #define HAVE_NETWORKING
 
 typedef int retro_task_t;
-typedef struct { int status; } http_transfer_data_t;
+typedef struct { int status; char *data; size_t len; } http_transfer_data_t;
 struct menu_row { const char *path, *label; unsigned type; };
 typedef struct { size_t size; struct menu_row *list; } menu_rows_t;
 struct driver { int (*environ_cb)(int, void *, void *); };
@@ -147,6 +147,61 @@ static bool browsing;
 #define MENU_LIST_GET_SELECTION(a,b) (&browser)
 #define net_http_url_join(dst,n,base,href) snprintf(dst,n,"%s%s",base,href)
 #define gfx_thumbnail_has_file(t,path) (!strcmp((t)->url,path))
+
+/* The mixer download: what the table does with the body it is given. */
+#define AUDIO_MIXER_MAX_STREAMS 8
+typedef struct
+{
+   void *buf;
+   char *basename;
+   size_t bufsize;
+   unsigned slot_selection_idx;
+   void *buf_owner;
+   void (*buf_owner_free)(void *owner);
+} audio_mixer_stream_params_t;
+static retro_task_t *menu_mixer_downloads[AUDIO_MIXER_MAX_STREAMS];
+static unsigned mixer_failures, mixer_loads;
+static void *mixer_owned;
+static void menu_mixer_load_failed(void) { mixer_failures++; }
+static bool audio_driver_mixer_add_stream(audio_mixer_stream_params_t *params)
+{
+   /* A stream without an owner is copied whole. */
+   assert(params->buf_owner && params->buf_owner == params->buf);
+   assert(params->buf_owner_free && params->bufsize == 5);
+   assert(!memcmp(params->buf, "music", 5));
+   mixer_loads++;
+   if (params->slot_selection_idx == 1)
+   {
+      params->buf_owner_free(params->buf_owner);
+      return false;
+   }
+   mixer_owned = params->buf_owner;
+   return true;
+}
+
+static void menu_mixer_downloaded(retro_task_t *task, void *data,
+      void *userdata, const char *error);
+
+/* The transfer frees what is still in the response, as its cleanup does. */
+static void mixer_download(unsigned slot, bool current, int status, const char *error)
+{
+   retro_task_t task = 0;
+   http_transfer_data_t response;
+   audio_mixer_stream_params_t *params =
+      (audio_mixer_stream_params_t*)calloc(1, sizeof(*params));
+   assert(params);
+   params->basename           = (char*)malloc(4);
+   params->slot_selection_idx = slot;
+   response.status            = status;
+   response.len               = 5;
+   response.data              = (char*)malloc(65536);
+   assert(response.data);
+   memcpy(response.data, "music", 5);
+   menu_mixer_downloads[slot] = current ? &task : NULL;
+   menu_mixer_downloaded(&task, &response, params, error);
+   assert(!menu_mixer_downloads[slot]);
+   free(response.data);
+}
 
 #include "movie.inc"
 
@@ -266,6 +321,17 @@ int main(void)
       test_page.path = "https://example.org/other/";
       assert(!menu_driver_http_movie_selected(&thumb));
    }
+   /* Taken; refused by the mixer; replaced meanwhile; and failed. */
+   mixer_download(0, true, 200, NULL);
+   assert(mixer_loads == 1 && !mixer_failures && mixer_owned);
+   free(mixer_owned);
+   mixer_download(1, true, 200, NULL);
+   assert(mixer_loads == 2 && mixer_failures == 1);
+   mixer_download(2, false, 200, NULL);
+   assert(mixer_loads == 2 && mixer_failures == 1);
+   mixer_download(3, true, 404, NULL);
+   mixer_download(4, true, 200, "failed");
+   assert(mixer_loads == 2 && mixer_failures == 3);
    menu_http_movie_free(menu_cached_movie);
    puts("PASS: remote movie dispatch, streaming, cache reuse and stale completion");
    return 0;
