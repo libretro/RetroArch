@@ -1524,6 +1524,33 @@ static void pr_hlsl_builtin(struct rslc_pr *p, const struct rslc_node *n)
       pr_c(p, ')');
 }
 
+#ifdef RSLC_EXTENDED
+/* MSL: where in an array, as two arguments: the layer goes apart, rounded
+ * as GLSL has it */
+static void pr_ms_layered(struct rslc_pr *p, uint32_t uv)
+{
+   pr_c(p, '(');
+   pr_expr(p, uv, PR_PREC_SEQ);
+   pr_s(p, ").xy, uint(rint((");
+   pr_expr(p, uv, PR_PREC_SEQ);
+   pr_s(p, ").z))");
+}
+#endif
+
+/* MSL: where a texture is sampled */
+static void pr_ms_coord(struct rslc_pr *p, uint32_t list)
+{
+   uint32_t uv = rslc_list_item(p->c, list, 1);
+#ifdef RSLC_EXTENDED
+   if (rslc_node_at(p->c, rslc_list_item(p->c, list, 0))->type->kind == RSLC_TY_SAMPLER2DARRAY)
+   {
+      pr_ms_layered(p, uv);
+      return;
+   }
+#endif
+   pr_expr(p, uv, PR_PREC_ASSIGN);
+}
+
 /* MSL: T.sample(TSmplr, coord, <after>, rest...) where @after names
  * the level / bias / gradient of argument @arg (0: none). */
 static void pr_ms_sample(struct rslc_pr *p, uint32_t list, uint32_t cnt,
@@ -1536,7 +1563,7 @@ static void pr_ms_sample(struct rslc_pr *p, uint32_t list, uint32_t cnt,
    pr_c(p, '(');
    pr_hl_tex(p, rslc_list_item(p->c, list, 0), true);
    pr_s(p, ", ");
-   pr_expr(p, rslc_list_item(p->c, list, 1), PR_PREC_ASSIGN);
+   pr_ms_coord(p, list);
    if (after)
    {
       pr_s(p, ", ");
@@ -1566,15 +1593,11 @@ static void pr_ms_sample(struct rslc_pr *p, uint32_t list, uint32_t cnt,
  * the layer rounded as GLSL rounds it. */
 static void pr_ms_sample_array(struct rslc_pr *p, uint32_t list, const char *after, uint32_t arg)
 {
-   uint32_t uv = rslc_list_item(p->c, list, 1);
    pr_hl_tex(p, rslc_list_item(p->c, list, 0), false);
    pr_s(p, ".sample(");
    pr_hl_tex(p, rslc_list_item(p->c, list, 0), true);
-   pr_s(p, ", (");
-   pr_expr(p, uv, PR_PREC_SEQ);
-   pr_s(p, ").xy, uint(rint((");
-   pr_expr(p, uv, PR_PREC_SEQ);
-   pr_s(p, ").z))");
+   pr_s(p, ", ");
+   pr_ms_layered(p, rslc_list_item(p->c, list, 1));
    if (after)
    {
       pr_s(p, ", ");
@@ -1916,7 +1939,7 @@ static void pr_msl_builtin(struct rslc_pr *p, const struct rslc_node *n)
          pr_s(p, ".gather(");
          pr_hl_tex(p, rslc_list_item(p->c, list, 0), true);
          pr_s(p, ", ");
-         pr_expr(p, rslc_list_item(p->c, list, 1), PR_PREC_ASSIGN);
+         pr_ms_coord(p, list);
          pr_s(p, ", ");
          if (base_args == 3)
             pr_expr(p, rslc_list_item(p->c, list, 2), PR_PREC_ASSIGN);
