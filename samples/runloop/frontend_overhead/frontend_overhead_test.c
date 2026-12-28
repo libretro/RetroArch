@@ -2938,7 +2938,7 @@ static void lane_remap_pressure(void)
    struct retro_keybind saved_a   = *a_bind;
    struct retro_keybind saved_b   = *b_bind;
    bool analog_requested          = input_st->analog_requested[0];
-   float saved_trigger_deadzone   = settings->floats.input_analog_trigger_deadzone;
+   float saved_trigger_deadzone   = settings->floats.input_player_analog_trigger_deadzone[0];
    float saved_sensitivity        = settings->floats.input_player_analog_sensitivity[0];
    const input_device_driver_t *joypad_real;
    void (*trace)(int, int);
@@ -2989,7 +2989,7 @@ static void lane_remap_pressure(void)
    CHECK(seen == A && a == 0x7fff,
          "remapped pressure: not remapped, a press without pressure is not a full press");
 
-   settings->floats.input_analog_trigger_deadzone = 0.1f;
+   settings->floats.input_player_analog_trigger_deadzone[0] = 0.1f;
    input_driver_deadzones_refresh();
    pressure_frame(a_btn, 1000, 0, trace_last, &a, &b);
    CHECK(!a, "remapped pressure: a light press inside the deadzone became full pressure");
@@ -3002,7 +3002,7 @@ static void lane_remap_pressure(void)
    pressure_frame(a_btn, 20000, 0, trace_last, &a, &b);
    CHECK(!a, "remapped pressure: zero sensitivity became full pressure");
    settings->floats.input_player_analog_sensitivity[0] = saved_sensitivity;
-   settings->floats.input_analog_trigger_deadzone = saved_trigger_deadzone;
+   settings->floats.input_player_analog_trigger_deadzone[0] = saved_trigger_deadzone;
    input_driver_deadzones_refresh();
 
    /* A onto B */
@@ -4954,7 +4954,7 @@ static void lane_dpad_sticks_once(void)
    input_driver_state_t *input_st = input_state_get_ptr();
    const input_device_driver_t *joypad_real = input_st->primary_joypad;
    struct retro_keybind saved_auto[8];
-   float saved_deadzone = settings->floats.input_analog_deadzone;
+   float saved_deadzone = settings->floats.input_player_analog_deadzone[0];
    unsigned saved_mode  = settings->uints.input_analog_dpad_mode[0];
    unsigned had         = failures;
    unsigned i, pass, reads[2];
@@ -4983,7 +4983,7 @@ static void lane_dpad_sticks_once(void)
       input_autoconf_binds[0][RARCH_ANALOG_LEFT_X_PLUS + 2 * i + 1].joyaxis = AXIS_NEG(i);
    }
    input_config_binds_changed();
-   settings->floats.input_analog_deadzone    = 0.2f;
+   settings->floats.input_player_analog_deadzone[0]    = 0.2f;
    input_driver_deadzones_refresh();
    /* forced: an earlier lane read the sticks as sticks, so the core has
     * asked for analog input, which a plain mode gives way to */
@@ -5036,7 +5036,7 @@ static void lane_dpad_sticks_once(void)
       float saved_thr  = settings->floats.input_player_axis_threshold[0];
       float saved_anti = settings->floats.input_player_analog_anti_deadzone[0];
       settings->floats.input_player_axis_threshold[0] = 0.5f;
-      settings->floats.input_analog_deadzone    = 0.3f;
+      settings->floats.input_player_analog_deadzone[0]    = 0.3f;
       input_driver_deadzones_refresh();
       memset(syn_axes, 0, sizeof(syn_axes));
       syn_axes[0] = (int16_t)(0.55 * 32767.0);
@@ -5056,7 +5056,7 @@ static void lane_dpad_sticks_once(void)
             "dpad sticks: a tilt of 0.35 pressed right past a threshold of 0.5, by the anti-deadzone");
       settings->floats.input_player_axis_threshold[0] = saved_thr;
       settings->floats.input_player_analog_anti_deadzone[0] = saved_anti;
-      settings->floats.input_analog_deadzone      = 0.2f;
+      settings->floats.input_player_analog_deadzone[0]      = 0.2f;
       input_driver_deadzones_refresh();
    }
 
@@ -5064,7 +5064,7 @@ static void lane_dpad_sticks_once(void)
    memcpy(&input_autoconf_binds[0][RARCH_ANALOG_LEFT_X_PLUS], saved_auto,
          sizeof(saved_auto));
    input_config_binds_changed();
-   settings->floats.input_analog_deadzone    = saved_deadzone;
+   settings->floats.input_player_analog_deadzone[0]    = saved_deadzone;
    input_driver_deadzones_refresh();
    settings->uints.input_analog_dpad_mode[0] = saved_mode;
    input_st->primary_joypad = joypad_real;
@@ -5104,8 +5104,8 @@ static void lane_deadzone_numbers(void)
    input_driver_state_t *input_st = input_state_get_ptr();
    const input_device_driver_t *joypad_real = input_st->primary_joypad;
    struct retro_keybind saved_auto[8], saved_l2;
-   float saved_deadzone = settings->floats.input_analog_deadzone;
-   float saved_trigger  = settings->floats.input_analog_trigger_deadzone;
+   float saved_deadzone = settings->floats.input_player_analog_deadzone[0];
+   float saved_trigger  = settings->floats.input_player_analog_trigger_deadzone[0];
    unsigned saved_mode  = settings->uints.input_analog_dpad_mode[0];
    unsigned had         = failures;
    unsigned i, c;
@@ -5135,7 +5135,33 @@ static void lane_deadzone_numbers(void)
       input_autoconf_binds[0][RARCH_ANALOG_LEFT_X_PLUS + 2 * i + 1].joyaxis = AXIS_NEG(i);
    }
    input_config_binds_changed();
-   settings->floats.input_analog_deadzone    = 0.2f;
+   settings->floats.input_player_analog_deadzone[0] = 0.2f;
+   settings->floats.input_player_analog_trigger_deadzone[0] = 0.35f;
+#if MAX_USERS > 1
+   {
+      unsigned dev = settings->uints.input_joypad_index[0];
+      unsigned saved_dev = settings->uints.input_joypad_index[1];
+      float stick = settings->floats.input_player_analog_deadzone[1];
+      float trigger = settings->floats.input_player_analog_trigger_deadzone[1];
+      float profile_stick = input_config_get_device_deadzone(dev, 0);
+      float profile_trigger = input_config_get_device_deadzone(dev, 1);
+      settings->uints.input_joypad_index[1] = dev;
+      settings->floats.input_player_analog_deadzone[1] = 0.4f;
+      settings->floats.input_player_analog_trigger_deadzone[1] = 0.5f;
+      input_config_set_device_deadzones(dev, -1.0f, -1.0f);
+      CHECK(input_st->port_deadzone[0][0] == 0.2f && input_st->port_deadzone[1][0] == 0.4f
+            && input_st->port_deadzone[0][1] == 0.35f && input_st->port_deadzone[1][1] == 0.5f,
+            "deadzone numbers: two ports sharing a pad have independent settings");
+      input_config_set_device_deadzones(dev, 0.25f, -1.0f);
+      CHECK(input_st->port_deadzone[0][0] == 0.25f && input_st->port_deadzone[1][0] == 0.25f
+            && input_st->port_deadzone[0][1] == 0.35f && input_st->port_deadzone[1][1] == 0.5f,
+            "deadzone numbers: a stick profile leaves both trigger settings intact");
+      settings->uints.input_joypad_index[1] = saved_dev;
+      settings->floats.input_player_analog_deadzone[1] = stick;
+      settings->floats.input_player_analog_trigger_deadzone[1] = trigger;
+      input_config_set_device_deadzones(dev, profile_stick, profile_trigger);
+   }
+#endif
    input_driver_deadzones_refresh();
    settings->uints.input_analog_dpad_mode[0] = ANALOG_DPAD_NONE;
 
@@ -5161,7 +5187,7 @@ static void lane_deadzone_numbers(void)
     * a trigger at 0.6 reads 0.6 */
    input_autoconf_binds[0][RETRO_DEVICE_ID_JOYPAD_L2].joyaxis = AXIS_POS(3);
    input_config_binds_changed();
-   settings->floats.input_analog_trigger_deadzone = 0.0f;
+   settings->floats.input_player_analog_trigger_deadzone[0] = 0.0f;
    input_driver_deadzones_refresh();
    memset(syn_axes, 0, sizeof(syn_axes));
    syn_axes[3] = (int16_t)(0.6 * 32767.0);
@@ -5173,7 +5199,7 @@ static void lane_deadzone_numbers(void)
             "deadzone numbers: the stick's deadzone was applied to a trigger");
    }
    /* and the trigger's own, 0.2, on its own travel */
-   settings->floats.input_analog_trigger_deadzone = 0.2f;
+   settings->floats.input_player_analog_trigger_deadzone[0] = 0.2f;
    input_driver_deadzones_refresh();
    for (c = 0; c < 3; c++)
    {
@@ -5216,7 +5242,7 @@ static void lane_deadzone_numbers(void)
          int16_t x;
          int want = (int)(shape[c].want * 32767.0f);
          char why[200];
-         settings->floats.input_analog_deadzone       = shape[c].dz;
+         settings->floats.input_player_analog_deadzone[0]       = shape[c].dz;
          settings->floats.input_player_analog_outer_deadzone[0] = shape[c].outer;
          settings->floats.input_player_analog_anti_deadzone[0]  = shape[c].anti;
          input_driver_deadzones_refresh();
@@ -5235,7 +5261,7 @@ static void lane_deadzone_numbers(void)
          int16_t x;
          int want = (int)(curve[c].want * 32767.0f);
          char why[200];
-         settings->floats.input_analog_deadzone       = curve[c].dz;
+         settings->floats.input_player_analog_deadzone[0]       = curve[c].dz;
          settings->floats.input_player_analog_response_curve[0] = curve[c].curve;
          input_driver_deadzones_refresh();
          memset(syn_axes, 0, sizeof(syn_axes));
@@ -5247,7 +5273,7 @@ static void lane_deadzone_numbers(void)
          CHECK(abs(x - want) <= 40, why);
       }
       settings->floats.input_player_analog_response_curve[0] = 1.0f;
-      settings->floats.input_analog_deadzone       = 0.2f;
+      settings->floats.input_player_analog_deadzone[0]       = 0.2f;
       input_driver_deadzones_refresh();
    }
 
@@ -5289,9 +5315,9 @@ static void lane_deadzone_numbers(void)
    memcpy(&input_autoconf_binds[0][RARCH_ANALOG_LEFT_X_PLUS], saved_auto, sizeof(saved_auto));
    input_autoconf_binds[0][RETRO_DEVICE_ID_JOYPAD_L2] = saved_l2;
    input_config_binds_changed();
-   settings->floats.input_analog_deadzone    = saved_deadzone;
+   settings->floats.input_player_analog_deadzone[0]    = saved_deadzone;
    input_driver_deadzones_refresh();
-   settings->floats.input_analog_trigger_deadzone = saved_trigger;
+   settings->floats.input_player_analog_trigger_deadzone[0] = saved_trigger;
    input_driver_deadzones_refresh();
    settings->uints.input_analog_dpad_mode[0] = saved_mode;
    input_st->primary_joypad = joypad_real;
@@ -5314,7 +5340,7 @@ static void lane_sticks_read_once(void)
    input_driver_state_t *input_st = input_state_get_ptr();
    const input_device_driver_t *joypad_real = input_st->primary_joypad;
    struct retro_keybind saved_auto[8];
-   float saved_deadzone = settings->floats.input_analog_deadzone;
+   float saved_deadzone = settings->floats.input_player_analog_deadzone[0];
    unsigned saved_mode  = settings->uints.input_analog_dpad_mode[0];
    unsigned had         = failures;
    int16_t  v[2][4];
@@ -5344,7 +5370,7 @@ static void lane_sticks_read_once(void)
       input_autoconf_binds[0][RARCH_ANALOG_LEFT_X_PLUS + 2 * i + 1].joyaxis = AXIS_NEG(i);
    }
    input_config_binds_changed();
-   settings->floats.input_analog_deadzone = 0.2f;
+   settings->floats.input_player_analog_deadzone[0] = 0.2f;
    input_driver_deadzones_refresh();
    /* the sticks as sticks: a mode that gives one to the D-pad would
     * have the first read of all come back empty */
@@ -5407,7 +5433,7 @@ static void lane_sticks_read_once(void)
    memcpy(&input_autoconf_binds[0][RARCH_ANALOG_LEFT_X_PLUS], saved_auto,
          sizeof(saved_auto));
    input_config_binds_changed();
-   settings->floats.input_analog_deadzone = saved_deadzone;
+   settings->floats.input_player_analog_deadzone[0] = saved_deadzone;
    input_driver_deadzones_refresh();
    settings->uints.input_analog_dpad_mode[0] = saved_mode;
    memset(syn_axes, 0, sizeof(syn_axes));
@@ -6197,7 +6223,7 @@ static void lane_stick_sources(void)
    const input_device_driver_t *joypad_real = input_st->primary_joypad;
    struct retro_keybind saved_auto[8];
    struct retro_keybind saved_own[8];
-   float saved_deadzone = settings->floats.input_analog_deadzone;
+   float saved_deadzone = settings->floats.input_player_analog_deadzone[0];
    unsigned saved_mode  = settings->uints.input_analog_dpad_mode[0];
    unsigned had         = failures;
    unsigned i;
@@ -6239,7 +6265,7 @@ static void lane_stick_sources(void)
       input_autoconf_binds[0][RARCH_ANALOG_LEFT_X_PLUS + 2 * i].joyaxis     = AXIS_POS(i);
       input_autoconf_binds[0][RARCH_ANALOG_LEFT_X_PLUS + 2 * i + 1].joyaxis = AXIS_NEG(i);
    }
-   settings->floats.input_analog_deadzone    = 0.0f;
+   settings->floats.input_player_analog_deadzone[0]    = 0.0f;
    input_driver_deadzones_refresh();
    settings->uints.input_analog_dpad_mode[0] = ANALOG_DPAD_NONE;
    binds_written_by_a_lane();
@@ -6291,7 +6317,7 @@ static void lane_stick_sources(void)
    memcpy(&input_autoconf_binds[0][RARCH_ANALOG_LEFT_X_PLUS], saved_auto, sizeof(saved_auto));
    memcpy(&input_config_binds[0][RARCH_ANALOG_LEFT_X_PLUS],   saved_own,  sizeof(saved_own));
    binds_written_by_a_lane();
-   settings->floats.input_analog_deadzone    = saved_deadzone;
+   settings->floats.input_player_analog_deadzone[0]    = saved_deadzone;
    input_driver_deadzones_refresh();
    settings->uints.input_analog_dpad_mode[0] = saved_mode;
    memset(syn_axes, 0, sizeof(syn_axes));

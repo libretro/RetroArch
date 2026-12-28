@@ -156,7 +156,7 @@ void companion_controls_mark_built(companion_controls_t *c);
 
 /* The settings page's entries of a group, in order; how each is
  * edited, its range and its value. */
-size_t companion_controls_settings(enum companion_controls_group group,
+size_t companion_controls_settings(enum companion_controls_group group, unsigned user,
       rarch_setting_t **out, size_t max);
 enum companion_msetting_kind companion_msetting_kind(
       const rarch_setting_t *setting);

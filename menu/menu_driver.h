@@ -1171,6 +1171,8 @@ static INLINE enum msg_hash_enums menu_analog_label(enum msg_hash_enums id)
 {
    static const enum msg_hash_enums labels[] = {
       MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD,
+      MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE,
+      MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE,
       MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE,
       MENU_ENUM_LABEL_INPUT_ANALOG_ANTI_DEADZONE,
       MENU_ENUM_LABEL_INPUT_ANALOG_RESPONSE_CURVE,
@@ -1459,8 +1461,9 @@ static INLINE bool menu_setting_is_player_threshold(enum msg_hash_enums id)
 
 static INLINE bool menu_setting_is_deadzone(enum msg_hash_enums id)
 {
+   id = menu_analog_label(id);
    return id == MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE
-         || menu_analog_label(id) == MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE
+         || id == MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE
          || id == MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE;
 }
 

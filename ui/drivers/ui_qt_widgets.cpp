@@ -5432,7 +5432,7 @@ void ControlsDialog::buildSettingsPage(QVBoxLayout *outer)
    {
       rarch_setting_t *list[COMPANION_CONTROLS_SETTINGS_MAX];
       size_t i, n = companion_controls_settings(
-            (enum companion_controls_group)g, list, ARRAY_SIZE(list));
+            (enum companion_controls_group)g, m_controls.user, list, ARRAY_SIZE(list));
       for (i = 0; i < n; i++)
          groups[g]->add(list[i]);
    }

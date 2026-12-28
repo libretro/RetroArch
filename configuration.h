@@ -765,6 +765,8 @@ typedef struct settings
       float input_analog_response_curve;
       float input_axis_threshold; /* Legacy fallback for unconfigured ports. */
       float input_player_axis_threshold[MAX_USERS];
+      float input_player_analog_deadzone[MAX_USERS];
+      float input_player_analog_trigger_deadzone[MAX_USERS];
       float input_player_analog_outer_deadzone[MAX_USERS];
       float input_player_analog_anti_deadzone[MAX_USERS];
       float input_player_analog_response_curve[MAX_USERS];

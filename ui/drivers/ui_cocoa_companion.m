@@ -6779,7 +6779,7 @@ static NSString *const cc_cht_row_type = @"org.libretro.retroarch.cheat-row";
    {
       rarch_setting_t *list[COMPANION_CONTROLS_SETTINGS_MAX];
       size_t i, n = companion_controls_settings(
-            (enum companion_controls_group)g, list, ARRAY_SIZE(list));
+            (enum companion_controls_group)g, ctl.user, list, ARRAY_SIZE(list));
       if (!n || ctlRows >= CC_CTL_ROWS_MAX)
          continue;
       ctlSetting[ctlRows]  = NULL;

@@ -14242,7 +14242,7 @@ void input_config_set_device_deadzones(unsigned port, float stick, float trigger
 }
 
 /* Each user port's deadzones as its reads take them: its controller's
- * own, from that controller's profile, or else the settings'. Worked
+ * own, from that controller's profile, or else the port's. Worked
  * out here, when one of those changes - a controller connected or
  * gone, a port given another controller, a deadzone setting changed, a
  * configuration or an override loaded - so that a read takes one
@@ -14252,12 +14252,9 @@ void input_driver_deadzones_refresh(void)
    unsigned p;
    input_driver_state_t *input_st = &input_driver_st;
    settings_t *settings           = config_get_ptr();
-   float global[2];
 
    if (!settings)
       return;
-   global[0] = settings->floats.input_analog_deadzone;
-   global[1] = settings->floats.input_analog_trigger_deadzone;
    for (p = 0; p < MAX_USERS; p++)
    {
       unsigned dev = settings->uints.input_joypad_index[p];
@@ -14276,7 +14273,9 @@ void input_driver_deadzones_refresh(void)
       for (k = 0; k < 2; k++)
       {
          uint8_t code = (dev < MAX_INPUT_DEVICES) ? input_st->device_deadzone[dev][k] : 0;
-         input_st->port_deadzone[p][k] = code ? (float)(code - 1) * 0.01f : global[k];
+         input_st->port_deadzone[p][k] = code ? (float)(code - 1) * 0.01f
+               : (k ? settings->floats.input_player_analog_trigger_deadzone[p]
+                    : settings->floats.input_player_analog_deadzone[p]);
          /* a stick shaped only by the outer or the anti deadzone: a
           * deadzone of a millionth, to take it through the shaping */
          if (     k == 0 && !input_st->port_deadzone[p][0]

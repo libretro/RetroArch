@@ -1329,10 +1329,20 @@ static void xmb_test_controls_setting(const char *path)
             && axis->value.target.fraction == &config_get_ptr()->floats.input_player_axis_threshold[mode],
             "each port has its own editable button axis threshold");
       {
+         rarch_setting_t *stick = menu_setting_find_enum((enum msg_hash_enums)
+               (MENU_ENUM_LABEL_INPUT_PLAYER_ANALOG_DEADZONE + mode));
+         rarch_setting_t *trigger = menu_setting_find_enum((enum msg_hash_enums)
+               (MENU_ENUM_LABEL_INPUT_PLAYER_ANALOG_TRIGGER_DEADZONE + mode));
          rarch_setting_t *sensitivity = menu_setting_find_enum((enum msg_hash_enums)
                (MENU_ENUM_LABEL_INPUT_PLAYER_ANALOG_SENSITIVITY + mode));
          rarch_setting_t *range = menu_setting_find_enum((enum msg_hash_enums)
                (MENU_ENUM_LABEL_INPUT_PLAYER_TRIGGER_FULL_RANGE + mode));
+         CHECK(stick && menu_setting_is_deadzone(stick->enum_idx)
+               && stick->value.target.fraction == &config_get_ptr()->floats.input_player_analog_deadzone[mode],
+               "each port has a stick deadzone");
+         CHECK(trigger && menu_setting_is_deadzone(trigger->enum_idx)
+               && trigger->value.target.fraction == &config_get_ptr()->floats.input_player_analog_trigger_deadzone[mode],
+               "each port has a trigger deadzone");
          CHECK(sensitivity && sensitivity->type == ST_FLOAT
                && sensitivity->value.target.fraction == &config_get_ptr()->floats.input_player_analog_sensitivity[mode]
                && menu_setting_has_zero_center(sensitivity->enum_idx),
@@ -1375,6 +1385,8 @@ static void xmb_test_controls_setting(const char *path)
          float threshold = 0;
          config_get_ptr()->floats.input_player_axis_threshold[0] = mode
                ? config_get_ptr()->floats.input_axis_threshold : 0.75f;
+         config_get_ptr()->floats.input_player_analog_deadzone[0] = mode ? 0.0f : 0.5f;
+         config_get_ptr()->floats.input_player_analog_trigger_deadzone[0] = mode ? 0.0f : 0.25f;
          config_get_ptr()->floats.input_player_analog_response_curve[0] = mode ? 1.0f : 1.5f;
          config_get_ptr()->bools.input_player_trigger_full_range[0] = mode != 0;
          CHECK(config_save_file(path), "save control preference");
@@ -1383,6 +1395,14 @@ static void xmb_test_controls_setting(const char *path)
                   ? !config_get_float(saved, "input_player1_axis_threshold", &threshold)
                   : config_get_float(saved, "input_player1_axis_threshold", &threshold)
                      && threshold == 0.75f), "save and clear a port threshold");
+         CHECK(saved && (mode
+                  ? !config_get_float(saved, "input_player1_analog_deadzone", &threshold)
+                  : config_get_float(saved, "input_player1_analog_deadzone", &threshold)
+                     && threshold == 0.5f), "save and clear analog_deadzone for port one");
+         CHECK(saved && (mode
+                  ? !config_get_float(saved, "input_player1_analog_trigger_deadzone", &threshold)
+                  : config_get_float(saved, "input_player1_analog_trigger_deadzone", &threshold)
+                     && threshold == 0.25f), "save and clear analog_trigger_deadzone for port one");
          CHECK(saved && (mode
                   ? !config_get_float(saved, "input_player1_analog_response_curve", &threshold)
                   : config_get_float(saved, "input_player1_analog_response_curve", &threshold)

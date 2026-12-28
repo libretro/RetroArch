@@ -9230,12 +9230,12 @@ static bool menu_input_travel_for(enum msg_hash_enums id, const struct menu_row_
       case MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE:
          settings = config_get_ptr();
          start = !entry && id == MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE
-               ? value : settings->floats.input_analog_deadzone;
+               ? value : settings->floats.input_player_analog_deadzone[port];
          end = 1.0f - (!entry && id == MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE
                ? value : settings->floats.input_player_analog_outer_deadzone[port]);
          break;
       case MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE:
-         start = entry ? config_get_ptr()->floats.input_analog_trigger_deadzone : value;
+         start = entry ? config_get_ptr()->floats.input_player_analog_trigger_deadzone[port] : value;
          break;
       case MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD:
          start = entry ? config_get_ptr()->floats.input_axis_threshold : value;
@@ -9418,7 +9418,7 @@ void menu_dropdown_draw_row(const struct menu_row_view *entry, void *ctx, unsign
       }
       if (id != MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD)
          rect(ctx, dims, left, y, span + 2 * u, u, idle);
-      if (!gain && menu_input_travel_for(id, NULL, v, f, 30 * u, 2 * u, &travel))
+      if (!gain && menu_input_travel_for(entry->dropdown_id, NULL, v, f, 30 * u, 2 * u, &travel))
       {
          mark = travel.marker;
          if (id == MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD)
@@ -16820,8 +16820,8 @@ static void menu_slider_apply(rarch_setting_t *s, float fraction)
     * of the allowed setting range. Outer travel runs right to left. */
    else if (menu_analog_label(s->enum_idx) == MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE)
       value = 1.0f - fraction;
-   else if (s->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE
-         || s->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE
+   else if (menu_analog_label(s->enum_idx) == MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE
+         || menu_analog_label(s->enum_idx) == MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE
          || menu_setting_is_player_threshold(s->enum_idx))
       value = fraction;
 #ifdef HAVE_REWIND

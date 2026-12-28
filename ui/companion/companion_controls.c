@@ -512,20 +512,7 @@ bool companion_controls_detect_iterate(companion_controls_t *c)
 
 /* The settings page's entries. */
 #ifdef HAVE_MENU
-static bool controls_setting_listed(enum msg_hash_enums idx,
-      const enum msg_hash_enums *only, size_t only_count)
-{
-   size_t i;
-   if (!only_count)
-      return true;
-   for (i = 0; i < only_count; i++)
-      if (only[i] == idx)
-         return true;
-   return false;
-}
-
 static size_t controls_settings_of(enum menu_displaylist_ctl_state state,
-      const enum msg_hash_enums *only, size_t only_count,
       rarch_setting_t **out, size_t max)
 {
    size_t i, n = 0;
@@ -539,7 +526,7 @@ static size_t controls_settings_of(enum menu_displaylist_ctl_state state,
       const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
          list.list[i].actiondata;
 
-      if (!cbs || !controls_setting_listed((enum msg_hash_enums)cbs->enum_idx, only, only_count))
+      if (!cbs)
          continue;
       if (     (setting = menu_setting_find_enum((enum msg_hash_enums)cbs->enum_idx))
             && companion_msetting_kind(setting) != COMPANION_MSETTING_NONE)
@@ -550,29 +537,40 @@ static size_t controls_settings_of(enum menu_displaylist_ctl_state state,
 }
 #endif
 
-size_t companion_controls_settings(enum companion_controls_group group,
+size_t companion_controls_settings(enum companion_controls_group group, unsigned user,
       rarch_setting_t **out, size_t max)
 {
 #ifdef HAVE_MENU
    static const enum msg_hash_enums analog[] = {
-      MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE,
-      MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE
+      MENU_ENUM_LABEL_INPUT_PLAYER_ANALOG_DEADZONE,
+      MENU_ENUM_LABEL_INPUT_PLAYER_ANALOG_TRIGGER_DEADZONE
    };
    switch (group)
    {
       case COMPANION_CONTROLS_GROUP_TURBO:
          return controls_settings_of(
-               DISPLAYLIST_INPUT_TURBO_FIRE_SETTINGS_LIST, NULL, 0, out, max);
+               DISPLAYLIST_INPUT_TURBO_FIRE_SETTINGS_LIST, out, max);
       case COMPANION_CONTROLS_GROUP_HAPTIC:
          return controls_settings_of(
                DISPLAYLIST_INPUT_HAPTIC_FEEDBACK_SETTINGS_LIST,
-               NULL, 0, out, max);
+               out, max);
       case COMPANION_CONTROLS_GROUP_ANALOG:
-         return controls_settings_of(DISPLAYLIST_INPUT_SETTINGS_LIST,
-               analog, ARRAY_SIZE(analog), out, max);
+         {
+            size_t i, n = 0;
+            if (user >= MAX_USERS)
+               return 0;
+            for (i = 0; i < ARRAY_SIZE(analog) && n < max; i++)
+            {
+               rarch_setting_t *setting = menu_setting_find_enum(
+                     (enum msg_hash_enums)(analog[i] + user));
+               if (setting && companion_msetting_kind(setting) != COMPANION_MSETTING_NONE)
+                  out[n++] = setting;
+            }
+            return n;
+         }
    }
 #else
-   (void)group; (void)out; (void)max;
+   (void)group; (void)user; (void)out; (void)max;
 #endif
    return 0;
 }
