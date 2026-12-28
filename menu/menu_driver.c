@@ -451,6 +451,7 @@ static struct
    uint16_t buttons;
    unsigned family;
    bool dualsense;
+   unsigned switch_buttons;
    bool switch2;
    bool touch_pressed;
    bool visible;
@@ -20046,6 +20047,8 @@ static void menu_pad_update(menu_list_t *menu_list, settings_t *settings)
                      || compat_strcasestr(name, "PS5")))
             || (display && (compat_strcasestr(display, "DualSense")
                      || compat_strcasestr(display, "PS5"))));
+      pad_preview.switch_buttons = family == MENU_BUTTONS_NINTENDO
+            ? input_switch_preview(pad) : 0;
       pad_preview.buttons = input_pad_preview(0, pad_preview.axes,
             pad_preview.triggers, &pad_preview.touch_pressed);
       /* Show the Back binding until release, too. */

@@ -15844,8 +15844,23 @@ static void remote_bar_apply(settings_t *settings, retro_time_t now)
 }
 #endif
 
-/* Once per menu frame, after polling. Never send input from speculative
- * core reads or from a receiving Network RetroPad. */
+/* Native Switch Pro HID reports put Home, Capture and (on Switch 2)
+ * C immediately after the 16 RetroPad buttons. Other drivers can use
+ * these indices for unrelated controls. */
+unsigned input_switch_preview(unsigned pad)
+{
+   input_driver_state_t *st = &input_driver_st;
+   const input_device_driver_t *drv = st->primary_joypad;
+   if (pad >= MAX_USERS || !drv || !string_is_equal(drv->ident, "hid"))
+      return 0;
+   drv = INPUT_JOYPAD_FOR_READ(st, drv);
+   if (!drv->button)
+      return 0;
+   return (drv->button(pad, 16) ? INPUT_SWITCH_HOME : 0)
+        | (drv->button(pad, 17) ? INPUT_SWITCH_CAPTURE : 0)
+        | (drv->button(pad, 18) ? INPUT_SWITCH_CHAT : 0);
+}
+
 /* Read the port bindings before core remaps and menu action swapping. */
 uint16_t input_pad_preview(unsigned port, int16_t axes[4], uint16_t triggers[2], bool *touch_pressed)
 {
@@ -15895,6 +15910,8 @@ uint16_t input_pad_preview(unsigned port, int16_t axes[4], uint16_t triggers[2],
          false, port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_MASK);
 }
 
+/* Once per menu frame, after polling. Never send input from speculative
+ * core reads or from a receiving Network RetroPad. */
 void input_remote_pad_frame(void)
 {
    input_driver_state_t *st = &input_driver_st;

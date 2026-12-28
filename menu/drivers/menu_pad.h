@@ -191,15 +191,18 @@ static void menu_pad_draw_arrows(gfx_display_t *disp, void *userdata,
 static void menu_pad_home(void *ctx, unsigned dims, menu_grid_rect_t rect,
       int x, int y, float scale)
 {
+   bool down = (pad_preview.switch_buttons & INPUT_SWITCH_HOME) != 0;
+   uint32_t ink = down ? 0xff171c24 : 0xffced5e0;
+   uint32_t base = down ? 0xff35e6de : 0xff171c24;
    int row;
    int size = MAX(2, VIDEO_PX(3 * scale));
    int door = MAX(1, size / 3);
    for (row = 0; row < size; row++)
-      rect(ctx, dims, x - row, y - size + row, 2 * row + 1, 1, 0xffced5e0);
-   rect(ctx, dims, x - size, y, 2 * size + 1, 1, 0xffced5e0);
+      rect(ctx, dims, x - row, y - size + row, 2 * row + 1, 1, ink);
+   rect(ctx, dims, x - size, y, 2 * size + 1, 1, ink);
    rect(ctx, dims, x - size + door, y + 1,
-         2 * (size - door) + 1, size - 1, 0xffced5e0);
-   rect(ctx, dims, x - door, y + size - door, 2 * door + 1, door, 0xff171c24);
+         2 * (size - door) + 1, size - 1, ink);
+   rect(ctx, dims, x - door, y + size - door, 2 * door + 1, door, base);
 }
 
 void menu_pad_draw(gfx_display_t *disp, void *userdata, unsigned dims,
@@ -317,32 +320,34 @@ void menu_pad_draw(gfx_display_t *disp, void *userdata, unsigned dims,
       PAD_DISC(128, 71, 12, light);
    }
    else if (nintendo)
-      PAD_DISC(147, 101, 12, key);
+      PAD_DISC(147, 101, 12, (pad_preview.switch_buttons & INPUT_SWITCH_HOME) ? on : key);
    else if (ps)
       PAD_DISC(128, 119, 10, dark);
    gfx_display_blend_end(disp->dispctx, userdata);
    if (nintendo)
    {
+      bool capture = (pad_preview.switch_buttons & INPUT_SWITCH_CAPTURE) != 0;
+      bool chat = (pad_preview.switch_buttons & INPUT_SWITCH_CHAT) != 0;
       struct grid_gpu_ctx gpu;
       gpu.font = font;
       gpu.disp = disp;
       gpu.userdata = userdata;
       menu_pad_home(&gpu, dims, grid_gpu_rect, PAD_X(147), PAD_Y(101), scale);
-      PAD_BOX(109, 101, 10, 10, key);
+      PAD_BOX(109, 101, 10, 10, capture ? on : key);
       if (pad_preview.switch2)
-         PAD_BOX(128, 143, 10, 10, key);
+         PAD_BOX(128, 143, 10, 10, chat ? on : key);
       gfx_display_blend_begin(disp->dispctx, userdata);
-      PAD_DISC(109, 101, 7, light);
-      PAD_DISC(109, 101, 5, key);
+      PAD_DISC(109, 101, 7, capture ? key : light);
+      PAD_DISC(109, 101, 5, capture ? on : key);
       if (pad_preview.switch2)
       {
-         PAD_DISC(128, 143, 7, light);
-         PAD_DISC(128, 143, 4, key);
+         PAD_DISC(128, 143, 7, chat ? key : light);
+         PAD_DISC(128, 143, 4, chat ? on : key);
       }
       gfx_display_blend_end(disp->dispctx, userdata);
       /* Open the right side of the ring to form the C. */
       if (pad_preview.switch2)
-         PAD_BOX(131, 143, 4, 3, key);
+         PAD_BOX(131, 143, 4, 3, chat ? on : key);
    }
    if (!texture || xbox || nintendo)
       PAD_BOX(cross_x, cross_y, 11, 11, key);
@@ -525,17 +530,19 @@ void menu_pad_software(void *ctx, unsigned dims, int top, int bottom,
    {
       int radius = MAX(2, VIDEO_PX(3.5f * scale));
       int inner = radius - MAX(1, VIDEO_PX(scale));
-      SW_DISC(147, 101, 6, key);
+      bool capture = (pad_preview.switch_buttons & INPUT_SWITCH_CAPTURE) != 0;
+      bool chat = (pad_preview.switch_buttons & INPUT_SWITCH_CHAT) != 0;
+      SW_DISC(147, 101, 6, (pad_preview.switch_buttons & INPUT_SWITCH_HOME) ? on : key);
       menu_pad_home(ctx, dims, rect, SW_X(147), SW_Y(101), scale);
-      SW_BOX(109, 101, 10, 10, key);
-      menu_pad_circle(ctx, dims, rect, SW_X(109), SW_Y(101), radius, 0xffced5e0);
-      menu_pad_circle(ctx, dims, rect, SW_X(109), SW_Y(101), inner, key);
+      SW_BOX(109, 101, 10, 10, capture ? on : key);
+      menu_pad_circle(ctx, dims, rect, SW_X(109), SW_Y(101), radius, capture ? key : 0xffced5e0);
+      menu_pad_circle(ctx, dims, rect, SW_X(109), SW_Y(101), inner, capture ? on : key);
       if (pad_preview.switch2)
       {
-         SW_BOX(128, 143, 10, 10, key);
-         menu_pad_circle(ctx, dims, rect, SW_X(128), SW_Y(143), radius, 0xffced5e0);
-         menu_pad_circle(ctx, dims, rect, SW_X(128), SW_Y(143), inner, key);
-         SW_BOX(131, 143, 4, 3, key);
+         SW_BOX(128, 143, 10, 10, chat ? on : key);
+         menu_pad_circle(ctx, dims, rect, SW_X(128), SW_Y(143), radius, chat ? key : 0xffced5e0);
+         menu_pad_circle(ctx, dims, rect, SW_X(128), SW_Y(143), inner, chat ? on : key);
+         SW_BOX(131, 143, 4, 3, chat ? on : key);
       }
    }
    SW_BOX(p->cross_x, p->cross_y, 11, 11, key);

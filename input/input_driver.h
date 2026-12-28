@@ -420,6 +420,13 @@ const char *input_remote_pad_found(unsigned index, unsigned *player);
 bool input_remote_pad_toggle_player(unsigned user);
 bool input_remote_pad_active(void);
 void input_remote_pad_frame(void);
+enum input_switch_preview_button
+{
+   INPUT_SWITCH_HOME    = 1,
+   INPUT_SWITCH_CAPTURE = 2,
+   INPUT_SWITCH_CHAT    = 4
+};
+unsigned input_switch_preview(unsigned pad);
 uint16_t input_pad_preview(unsigned port, int16_t axes[4], uint16_t triggers[2], bool *touch_pressed);
 void input_remote_pad_stop(bool restore);
 #else
