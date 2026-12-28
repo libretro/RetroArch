@@ -13,6 +13,12 @@ S_BOOL_EX(network_cmd_enable, NETWORK_CMD_ENABLE,
       "Network Commands",
       "Take commands from other programs over UDP, on the Network Command Port: what the hotkeys do, and more, such as loading content or reading a core's memory. Nothing is asked of the sender, so use it on a network you trust.")
 #endif
+#if defined(HAVE_SWITCH_MTP) || defined(SETTINGS_DEF_STRINGS_PASS)
+S_BOOL(switch_mtp_enable, SWITCH_MTP_ENABLE,
+      "switch_mtp_enable", false, SD_FLAG_NONE, 0, 0,
+      "USB File Transfer (MTP)",
+      "Allow a connected computer to read and change files in the RetroArch folder and read the startup log. Only connect to a trusted computer.")
+#endif
 /* The MCP server: the commands, as tools for AI assistants over the
  * Model Context Protocol. Off unless chosen; the token is registered
  * with the configuration as a secret, so its row is menu-only. */

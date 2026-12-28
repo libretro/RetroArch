@@ -468,6 +468,16 @@ static uint16_t enumerate(struct mtp_server *s)
       dword(s, 0);
    if (s->op == PROPERTY_LIST && a[0] && a[0] != ALL && !a[4])
       rc = visit(s, &s->object);
+   else if (s->fs.children && s->op == PROPERTY_LIST && a[0] != ALL
+         && a[4] == 1)
+   {
+      rc = a[0] ? visit(s, &s->object) : (uint16_t)MTP_OK;
+      if (rc == MTP_OK && (!a[0] || s->object.format == MTP_FOLDER))
+         rc = s->fs.children(s->fs.userdata, a[0], visit, s);
+   }
+   else if (s->fs.children && s->op != PROPERTY_LIST && a[2])
+      rc = s->fs.children(s->fs.userdata, a[2] == MTP_ROOT ? 0 : a[2],
+            visit, s);
    else
       rc = s->fs.list(s->fs.userdata, visit, s);
    if (s->op == COUNT)

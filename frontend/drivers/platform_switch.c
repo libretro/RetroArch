@@ -28,6 +28,9 @@
 #include <switch.h>
 #include "../../os/libnx/switch_performance_profiles.h"
 #include "../../configuration.h"
+#ifdef HAVE_SWITCH_MTP
+#include "../../os/libnx/switch_mtp.h"
+#endif
 #include <unistd.h>
 #include <malloc.h>
 
@@ -591,6 +594,9 @@ static void frontend_switch_get_env(
 static void frontend_switch_deinit(void *data)
 {
    (void)data;
+#ifdef HAVE_SWITCH_MTP
+   switch_mtp_exit();
+#endif
 
 #ifndef __SWITCH2__
    nifmExit();

@@ -71,6 +71,8 @@ struct mtp_store
    /* Optional borrowed ASCII strings, at most 254 characters. */
    const char *model;
    const char *serial;
+   /* Optional fast path for a single directory. Parent zero is the root. */
+   uint16_t (*children)(void *, uint32_t parent, mtp_visit_t, void *);
 };
 
 /* The transport handles packet boundaries, including USB short packets.

@@ -134,6 +134,11 @@ ifeq ($(HAVE_OPENGLES3_2),1)
 endif
 
 include Makefile.common
+
+ifeq ($(HAVE_THREADS),1)
+   DEFINES += -DHAVE_SWITCH_MTP
+   OBJ += libretro-common/mtp/mtp_server.o os/libnx/switch_mtp.o os/libnx/switch_mtp_store.o
+endif
 BLACKLIST :=
 
 OBJ := $(filter-out $(BLACKLIST),$(OBJ))

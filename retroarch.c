@@ -258,6 +258,9 @@
 #include "midi_driver.h"
 #include "core.h"
 #include "configuration.h"
+#ifdef HAVE_SWITCH_MTP
+#include "os/libnx/switch_mtp.h"
+#endif
 #include "list_special.h"
 #include "manual_content_scan.h"
 #ifdef HAVE_CHEATS
@@ -9671,6 +9674,9 @@ static bool retroarch_parse_input_and_config(
 #endif
 #ifdef HAVE_NFSCLIENT
       retroarch_nfs_init();
+#endif
+#ifdef HAVE_SWITCH_MTP
+      switch_mtp_enable(settings->bools.switch_mtp_enable);
 #endif
 
       /* Remember the startup config path so "Save Main

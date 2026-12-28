@@ -15118,6 +15118,10 @@ unsigned menu_displaylist_build_list(
                      MENU_ENUM_LABEL_NETWORK_CMD_PORT, PARSE_ONLY_UINT, false);
             }
 
+#ifdef HAVE_SWITCH_MTP
+            count += menu_displaylist_add_setting(list, settings,
+                  MENU_ENUM_LABEL_SWITCH_MTP_ENABLE, PARSE_ONLY_BOOL, false);
+#endif
 #ifdef HAVE_MCP
             count += menu_displaylist_add_setting(list, settings,
                   MENU_ENUM_LABEL_MCP_SERVER_ENABLE, PARSE_ONLY_BOOL, false);

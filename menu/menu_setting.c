@@ -93,6 +93,9 @@
 
 #include "../core.h"
 #include "../configuration.h"
+#ifdef HAVE_SWITCH_MTP
+#include "../os/libnx/switch_mtp.h"
+#endif
 #include "../msg_hash.h"
 #include "../defaults.h"
 #ifdef __MACH__
@@ -13190,6 +13193,11 @@ static void general_write_handler(rarch_setting_t *setting)
 
    switch (setting->enum_idx)
    {
+#ifdef HAVE_SWITCH_MTP
+      case MENU_ENUM_LABEL_SWITCH_MTP_ENABLE:
+         switch_mtp_enable(settings->bools.switch_mtp_enable);
+         break;
+#endif
 #ifdef HAVE_PYROWAVE
       case MENU_ENUM_LABEL_PYROWAVE_DISCOVERY_ENABLE:
          if (!settings->bools.pyrowave_discovery_enable)

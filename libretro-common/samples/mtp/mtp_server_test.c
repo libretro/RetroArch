@@ -63,6 +63,15 @@ static uint16_t list(void *ctx, mtp_visit_t visit, void *opaque)
    return current.handle ? visit(opaque, &current) : (uint16_t)MTP_OK;
 }
 
+static unsigned child_queries;
+static uint16_t children(void *ctx, uint32_t parent, mtp_visit_t visit,
+      void *opaque)
+{
+   assert(parent == 0);
+   child_queries++;
+   return list(ctx, visit, opaque);
+}
+
 static uint16_t info(void *ctx, uint32_t id, struct mtp_object *o)
 {
    (void)ctx;
@@ -249,7 +258,7 @@ int main(void)
    struct mtp_store fs = {NULL,          space,       list,       info,
                           read_file,     create,      write_file, finish,
                           erase,         rename_file, relocate,   begin_edit,
-                          truncate_file, NULL,        NULL};
+                          truncate_file, NULL,        NULL, children};
    size_t i, p;
    server = mtp_server_new(&fs);
    assert(server);
@@ -281,7 +290,11 @@ int main(void)
    assert(commits == 1 && !memcmp(file, input + p, SIZE));
    command(0x1007, 3, MTP_STORE_ID, 0, MTP_ROOT);
    run(MTP_OK);
-   assert(get(12) == 1 && get(16) == 7);
+   assert(get(12) == 1 && get(16) == 7 && child_queries == 1);
+   command(0x9805, 5, 0, 0, 0xdc07);
+   put(28, 1);
+   run(MTP_OK);
+   assert(get(12) == 1 && get(16) == 7 && child_queries == 2);
    command(0x1008, 1, 7, 0, 0);
    run(MTP_OK);
    assert(get(20) == SIZE && get(64) == 0x732b02);
