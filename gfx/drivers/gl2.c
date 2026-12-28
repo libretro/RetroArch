@@ -11507,6 +11507,8 @@ typedef struct gl2_load
    uintptr_t drawer;   /* the thread that draws, which ends it */
 #endif
    unsigned  textures; /* the frame's with a hardware core, 0 without */
+   unsigned  builds;   /* the build's steps; away, first draws follow */
+   gl_glsl_targets_t targets;
    bool      away;
    bool      failed;
    bool      refused;  /* a screen's, while no GLSL backend draws */
@@ -11517,13 +11519,57 @@ typedef struct gl2_load
  * framebuffers made again, on the thread its context is on. */
 static bool gl2_shader_load_pass(shader_load_deferred_t *d, gl2_load_t *ld)
 {
+   if (d->current_pass >= ld->builds)
+   {
+      gl_glsl_first_draw(ld->build, d->current_pass++ - ld->builds,
+            &ld->targets);
+      return true;
+   }
    if (!gl_glsl_load_step(ld->build, d->current_pass))
       return false;
-   if (++d->current_pass == d->total_passes && ld->textures && !d->lent)
+   if (++d->current_pass == ld->builds && ld->textures && !d->lent)
       d->finish_waits = gl_glsl_backend.get_prev_textures(ld->build) + 1
          > ld->textures;
    return true;
 }
+
+#ifdef HAVE_THREADS
+/* For the first draws: what gl2_init_textures() and
+ * gl2_create_fbo_texture() make */
+static void gl2_shader_load_targets(const gl2_t *gl,
+      gl_glsl_targets_t *targets)
+{
+   const gl2_renderchain_data_t *chain =
+      (const gl2_renderchain_data_t*)gl->renderchain_data;
+   unsigned width             = VIDEO_SCALE_W(gl->tex_dims);
+   unsigned height            = VIDEO_SCALE_H(gl->tex_dims);
+   targets->frame.internal    = gl->internal_fmt;
+   targets->frame.format      = gl->texture_type;
+   targets->frame.type        = gl->texture_fmt;
+#if defined(HAVE_OPENGLES)
+   targets->unorm.internal    = GL_RGBA;
+   targets->unorm.format      = GL_RGBA;
+   targets->unorm.type        = GL_UNSIGNED_BYTE;
+   targets->frame_swapped     = gl->base_size == sizeof(uint32_t)
+      && (chain->flags & GL2_CHAIN_FLAG_FRAME_SWIZZLE);
+#else
+   targets->unorm.internal    = RARCH_GL_INTERNAL_FORMAT32;
+   targets->unorm.format      = RARCH_GL_TEXTURE_TYPE32;
+   targets->unorm.type        = RARCH_GL_FORMAT32;
+#endif
+   targets->frame_pow2        = !(width & (width - 1))
+      && !(height & (height - 1));
+   targets->fp                = (chain->flags
+         & GL2_CHAIN_FLAG_HAS_FP_FBO) != 0;
+   targets->srgb              = (chain->flags
+         & GL2_CHAIN_FLAG_HAS_SRGB_FBO)
+      && !(gl->flags & GL2_FLAG_FBO_SRGB_DISABLE);
+   targets->smooth            = (gl->flags & GL2_FLAG_FBO_SMOOTH) != 0;
+   /* WGL's is the window itself: not for a task to touch */
+   targets->own_surface       = gl->load_ctx.kind != GFX_CTX_SHARED_WGL
+      && !gl->scrgb.active;
+}
+#endif
 
 static bool gl2_shader_load_begin(void *data, shader_load_deferred_t *d)
 {
@@ -11545,7 +11591,7 @@ static bool gl2_shader_load_begin(void *data, shader_load_deferred_t *d)
    }
    else
    {
-      d->total_passes = gl_glsl_load_steps(ld->build);
+      d->total_passes = ld->builds = gl_glsl_load_steps(ld->build);
       d->preset       = gl_glsl_backend.get_current_shader(ld->build);
    }
    if (gl->flags & GL2_FLAG_HW_RENDER_USE)
@@ -11556,7 +11602,11 @@ static bool gl2_shader_load_begin(void *data, shader_load_deferred_t *d)
    {
       if (gl->flags & GL2_FLAG_SHARED_CONTEXT_USE)
          gl->ctx_driver->bind_hw_render(gl->ctx_data, false);
-      ld->away        = gl2_load_ctx_get(gl);
+      if ((ld->away   = gl2_load_ctx_get(gl)))
+      {
+         gl2_shader_load_targets(gl, &ld->targets);
+         d->total_passes += gl_glsl_first_draws(ld->build);
+      }
       if (     (gl->flags & GL2_FLAG_SHARED_CONTEXT_USE)
             && !gl2_core_context_is_mains(gl))
          gl->ctx_driver->bind_hw_render(gl->ctx_data, true);
@@ -11630,6 +11680,10 @@ static bool gl2_shader_load_step(void *data, shader_load_deferred_t *d)
 
    if (gl->flags & GL2_FLAG_SHARED_CONTEXT_USE)
       gl->ctx_driver->bind_hw_render(gl->ctx_data, false);
+
+   /* This thread's own frames are the first draws */
+   if (ld->builds && d->current_pass >= ld->builds)
+      d->current_pass = d->total_passes;
 
    if (d->state == SHADER_LOAD_COMPILING && !ld->failed)
    {

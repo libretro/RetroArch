@@ -269,6 +269,11 @@ unsigned gl_glsl_load_steps(const void *data)
 { (void)data; return 0; }
 bool gl_glsl_load_step(void *data, unsigned step)
 { (void)data; (void)step; return false; }
+unsigned gl_glsl_first_draws(const void *data)
+{ (void)data; return 0; }
+void gl_glsl_first_draw(void *data, unsigned draw,
+      const gl_glsl_targets_t *targets)
+{ (void)data; (void)draw; (void)targets; }
 void gl_glsl_set_media_aspect(void *data, float aspect)
 { (void)data; stub_media_aspect = aspect; }
 void gl_glsl_set_viewer_hdr(bool enabled) { (void)enabled; }

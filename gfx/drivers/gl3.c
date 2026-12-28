@@ -5328,6 +5328,8 @@ static bool gl3_load_ctx_get(gl3_t *gl)
 typedef struct gl3_glsl_load
 {
    void     *build;    /* a gl_glsl_backend instance */
+   unsigned  builds;   /* its steps; away, first draws follow */
+   gl_glsl_targets_t targets;
 #ifdef HAVE_THREADS
    uintptr_t drawer;   /* the thread that draws, which ends it */
 #endif
@@ -5336,6 +5338,34 @@ typedef struct gl3_glsl_load
    struct gl3_glsl_chain old; /* the one on screen, while its follower
                                * gets its targets */
 } gl3_glsl_load_t;
+
+#ifdef HAVE_THREADS
+/* For the first draws: what the frame's texture and
+ * gl3_create_fbo_texture() are made as */
+static void gl3_glsl_load_targets(const gl3_t *gl,
+      gl_glsl_targets_t *targets)
+{
+   bool hw                 = (gl->flags & GL3_FLAG_HW_RENDER_ENABLE) != 0;
+   targets->frame.internal = hw ? GL_RGBA8 : gl3_streamed_format(gl);
+   targets->frame.format   = GL_RGBA;
+   targets->frame.type     = GL_UNSIGNED_BYTE;
+   targets->frame_storage  = true;
+   targets->unorm.internal = GL_RGBA8;
+   targets->unorm.format   = GL_RGBA;
+   targets->unorm.type     = GL_UNSIGNED_BYTE;
+   targets->frame_swapped  = !hw && gl3_streamed_swapped(gl);
+   targets->frame_pow2     = !hw;
+   targets->fp             = gl_check_capability(GL_CAPS_FP_FBO);
+   targets->srgb           = gl_check_capability(GL_CAPS_SRGB_FBO)
+      && !config_get_ptr()->bools.video_force_srgb_disable;
+   targets->edge           = true;
+   targets->dither         = true;
+   targets->smooth         = gl->video_info.smooth;
+   /* WGL's is the window itself: not for a task to touch */
+   targets->own_surface    = gl->load_ctx.kind != GFX_CTX_SHARED_WGL
+      && !gl->scrgb.active;
+}
+#endif
 
 static bool gl3_glsl_load_begin(gl3_t *gl, shader_load_deferred_t *d)
 {
@@ -5353,12 +5383,17 @@ static bool gl3_glsl_load_begin(gl3_t *gl, shader_load_deferred_t *d)
       return false;
    }
    d->total_passes    = gl_glsl_load_steps(ld->build);
+   ld->builds         = d->total_passes;
    d->preset          = gl_glsl_backend.get_current_shader(ld->build);
 #ifdef HAVE_THREADS
    ld->drawer         = sthread_get_current_thread_id();
    if (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
       gl->ctx_driver->bind_hw_render(gl->ctx_data, false);
-   ld->away           = gl3_load_ctx_get(gl);
+   if ((ld->away = gl3_load_ctx_get(gl)))
+   {
+      gl3_glsl_load_targets(gl, &ld->targets);
+      d->total_passes += gl_glsl_first_draws(ld->build);
+   }
    if (     (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
          && !gl3_core_context_is_mains(gl))
       gl->ctx_driver->bind_hw_render(gl->ctx_data, true);
@@ -5415,7 +5450,10 @@ static bool gl3_glsl_load_step(gl3_t *gl, shader_load_deferred_t *d)
          return true;
       }
       /* A failure is left to the last step, on the thread that draws */
-      if (gl_glsl_load_step(ld->build, d->current_pass))
+      if (d->current_pass >= ld->builds)
+         gl_glsl_first_draw(ld->build, d->current_pass++ - ld->builds,
+               &ld->targets);
+      else if (gl_glsl_load_step(ld->build, d->current_pass))
          d->current_pass++;
       else
       {
@@ -5432,6 +5470,10 @@ static bool gl3_glsl_load_step(gl3_t *gl, shader_load_deferred_t *d)
 
    if (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
       gl->ctx_driver->bind_hw_render(gl->ctx_data, false);
+
+   /* This thread's own frames are the first draws */
+   if (d->current_pass >= ld->builds)
+      d->current_pass = d->total_passes;
 
    if (d->state == SHADER_LOAD_COMPILING && !ld->failed)
    {

@@ -41,6 +41,38 @@ void *gl_glsl_load_begin(const char *path, const struct video_shader *lent);
 unsigned gl_glsl_load_steps(const void *data);
 bool gl_glsl_load_step(void *data, unsigned step);
 
+/* How a driver makes the textures that a preset's passes read */
+struct gl_glsl_texel
+{
+   unsigned internal;
+   unsigned format;
+   unsigned type;
+};
+typedef struct gl_glsl_targets
+{
+   struct gl_glsl_texel frame; /* the core's */
+   struct gl_glsl_texel unorm; /* a pass's of no other format */
+   bool frame_swapped;         /* its red and blue are, when sampled */
+   bool frame_storage;         /* it is made with glTexStorage2D() */
+   bool frame_pow2;            /* its sides are powers of two */
+   bool fp;                    /* passes can be floating point */
+   bool srgb;                  /* ... or sRGB */
+   bool edge;                  /* passes' wrap to the edge, whatever the
+                                * preset says */
+   bool smooth;                /* the filter where the preset has none */
+   bool dither;                /* frames are drawn with it on */
+   bool own_surface;           /* the context has one of its own, with
+                                * the window's config */
+} gl_glsl_targets_t;
+
+/* After the last step, in the context that ran it and not the one that
+ * draws frames: 0 to gl_glsl_first_draws() - 1 each draw once with a
+ * pass, shading nothing. A driver that ends a program's compile in its
+ * first draw does so here, not in the preset's first frame. */
+unsigned gl_glsl_first_draws(const void *data);
+void gl_glsl_first_draw(void *data, unsigned draw,
+      const gl_glsl_targets_t *targets);
+
 /* After set_media_source: OriginalAspect for that source, as a screen
  * declared it, in place of its size's; 0 for its size's. */
 void gl_glsl_set_media_aspect(void *data, float aspect);

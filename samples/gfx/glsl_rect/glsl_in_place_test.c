@@ -781,6 +781,41 @@ static void test_parameters(void)
    free_glsl(glsl);
 }
 
+/* The draws that have a driver end the passes' compiles: they write no
+ * pixel, and leave the context and the instance as they were */
+static void check_first_draws(glsl_shader_data_t *g)
+{
+   unsigned i;
+   GLint program = -1, fbo = -1, unit = 0;
+   GLubyte before[4], after[4];
+   gl_glsl_targets_t t;
+   unsigned draws = gl_glsl_first_draws(g);
+
+   memset(&t, 0, sizeof(t));
+   t.frame.internal = t.unorm.internal = GL_RGBA8;
+   t.frame.format   = t.unorm.format   = GL_RGBA;
+   t.frame.type     = t.unorm.type     = GL_UNSIGNED_BYTE;
+   t.own_surface    = true;
+   CHECK(draws == g->shader->passes, "a first draw for each pass");
+   while (glGetError() != GL_NO_ERROR);
+   glBindFramebuffer(GL_FRAMEBUFFER, 0);
+   glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, before);
+   while (glGetError() != GL_NO_ERROR);
+   for (i = 0; i < draws; i++)
+      gl_glsl_first_draw(g, i, &t);
+   CHECK(glGetError() == GL_NO_ERROR, "first draws leave no GL error");
+   glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+   glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fbo);
+   glGetIntegerv(GL_ACTIVE_TEXTURE, &unit);
+   CHECK(!program && !fbo && unit == GL_TEXTURE0
+         && !glIsEnabled(GL_SCISSOR_TEST) && !g->active_idx
+         && !g->attribs_index, "first draws leave nothing bound");
+   memcpy(after, before, sizeof(after));
+   glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, after);
+   while (glGetError() != GL_NO_ERROR);
+   CHECK(!memcmp(before, after, sizeof(before)), "first draws write no pixel");
+}
+
 /* A screen's own instance of a lent preset, built, its first pass
  * rewritten and freed, leaves the preset as it was, byte for byte */
 static void test_lent_preset(void)
@@ -863,6 +898,7 @@ static void test_lent_preset_stepped(void)
       CHECK(ok && g->prg[3].id == g->prg[0].id
             && g->prg[VIDEO_SHADER_STOCK_BLEND].id != 0,
             "step 3 finishes it");
+      check_first_draws(g);
       CHECK(gl_glsl_in_place(inst, GL_NEAREST, GL_CLAMP_TO_EDGE)
             && g->in_place.count == 2,
             "in-place rewrite succeeds from stepped lent source");

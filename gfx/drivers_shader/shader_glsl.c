@@ -2268,6 +2268,271 @@ static bool gl_glsl_get_feedback_pass(void *data, unsigned *index)
    return true;
 }
 
+/* The last pass has a target of its own, drawn to the window by the stock
+ * program after it: the drivers' rule */
+static bool gl_glsl_last_has_target(const struct video_shader *shader)
+{
+   const struct gfx_fbo_scale *scale;
+   if (!shader->passes)
+      return false;
+   scale = &shader->pass[shader->passes - 1].fbo;
+   return (scale->flags & FBO_SCALE_FLAG_VALID)
+      && (  !GFX_FBO_SCALE_IS_VIEWPORT(scale)
+         || shader->feedback_pass == (int)shader->passes - 1);
+}
+
+unsigned gl_glsl_first_draws(const void *data)
+{
+#if defined(HAVE_PSGL) || defined(VITA)
+   return 0;
+#else
+   const struct video_shader *shader =
+      ((const glsl_shader_data_t*)data)->shader;
+   return shader->passes + (gl_glsl_last_has_target(shader) ? 1 : 0);
+#endif
+}
+
+#if !defined(HAVE_PSGL) && !defined(VITA)
+/* A small texture like the one that pass @writer draws, or like the
+ * core's frame for 0, with the filter and wrap that pass @reader reads it
+ * with. It is @names' to delete. */
+static GLuint gl_glsl_first_texture(const glsl_shader_data_t *glsl,
+      const gl_glsl_targets_t *targets, unsigned writer, unsigned reader,
+      GLuint *names, unsigned *count)
+{
+   struct gl_glsl_texel texel = writer ? targets->unorm : targets->frame;
+   bool smooth                = targets->smooth;
+   bool mipmap                = gl_glsl_mipmap_input((void*)glsl, reader);
+   GLint wrap                 = GL_CLAMP_TO_EDGE;
+   GLsizei side               = (writer || targets->frame_pow2) ? 4 : 5;
+   GLuint *name               = &names[(*count)++];
+
+   gl_glsl_filter_type((void*)glsl, reader, &smooth);
+   /* The stock program after the passes draws to the window */
+   if (writer && writer <= glsl->shader->passes)
+   {
+      unsigned flags = glsl->shader->pass[writer - 1].fbo.flags;
+      if ((flags & FBO_SCALE_FLAG_FP_FBO) && targets->fp)
+      {
+#ifdef HAVE_OPENGLES2
+         texel.internal = GL_RGBA;
+#else
+         texel.internal = GL_RGBA32F;
+#endif
+         texel.format   = GL_RGBA;
+         texel.type     = GL_FLOAT;
+      }
+      else if ((flags & FBO_SCALE_FLAG_SRGB_FBO) && targets->srgb)
+      {
+#ifdef HAVE_OPENGLES2
+         texel.internal = GL_SRGB_ALPHA_EXT;
+         texel.format   = GL_SRGB_ALPHA_EXT;
+#else
+         texel.internal = GL_SRGB8_ALPHA8;
+         texel.format   = GL_RGBA;
+#endif
+         texel.type     = GL_UNSIGNED_BYTE;
+      }
+   }
+   if (!targets->edge)
+      switch (gl_glsl_wrap_type((void*)glsl, reader))
+      {
+         case RARCH_WRAP_REPEAT:
+            wrap = GL_REPEAT;
+            break;
+         case RARCH_WRAP_MIRRORED_REPEAT:
+            wrap = GL_MIRRORED_REPEAT;
+            break;
+#ifndef HAVE_OPENGLES
+         case RARCH_WRAP_BORDER:
+            wrap = GL_CLAMP_TO_BORDER;
+            break;
+#endif
+         default:
+            break;
+      }
+
+   glGenTextures(1, name);
+   glBindTexture(GL_TEXTURE_2D, *name);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER,
+         smooth ? GL_LINEAR : GL_NEAREST);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, mipmap
+         ? (smooth ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_NEAREST)
+         : (smooth ? GL_LINEAR : GL_NEAREST));
+#ifndef HAVE_OPENGLES2
+   if (!writer && targets->frame_storage)
+      glTexStorage2D(GL_TEXTURE_2D, 1, (GLenum)texel.internal, side, side);
+   else
+#endif
+   glTexImage2D(GL_TEXTURE_2D, 0, (GLint)texel.internal, side, side, 0,
+         (GLenum)texel.format, (GLenum)texel.type, NULL);
+#if defined(GL_TEXTURE_SWIZZLE_R) && defined(GL_TEXTURE_SWIZZLE_B)
+   if (!writer && targets->frame_swapped)
+   {
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_BLUE);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_RED);
+   }
+#endif
+   if (mipmap)
+      glGenerateMipmap(GL_TEXTURE_2D);
+   return *name;
+}
+
+struct gl_glsl_first_inputs
+{
+   const gl_glsl_targets_t *targets;
+   struct glsl_attrib attribs[32];
+   GLuint names[GFX_MAX_SHADERS + PREV_TEXTURES + 4];
+   unsigned num_attribs;
+   unsigned count;
+   unsigned unit;
+};
+
+/* What set_params binds for @frame, on the unit it would have there */
+static void gl_glsl_first_input(const glsl_shader_data_t *glsl,
+      struct gl_glsl_first_inputs *in,
+      const struct shader_uniforms_frame *frame,
+      unsigned writer, unsigned reader)
+{
+   if (frame->texture >= 0)
+   {
+      glActiveTexture(GL_TEXTURE0 + in->unit);
+      gl_glsl_first_texture(glsl, in->targets, writer, reader,
+            in->names, &in->count);
+      glUniform1i(frame->texture, in->unit++);
+   }
+   if (frame->tex_coord >= 0 && in->num_attribs < ARRAY_SIZE(in->attribs))
+   {
+      struct glsl_attrib *attr = &in->attribs[in->num_attribs++];
+      attr->loc                = frame->tex_coord;
+      attr->size               = 2;
+      attr->offset             = 0;
+   }
+}
+#endif
+
+void gl_glsl_first_draw(void *data, unsigned draw,
+      const gl_glsl_targets_t *targets)
+{
+#if !defined(HAVE_PSGL) && !defined(VITA)
+   static const GLfloat quad[8]   = { 0, 0, 1, 0, 0, 1, 1, 1 };
+   static const GLfloat white[16] = {
+      1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 };
+   unsigned i;
+   struct video_coords coords;
+   struct gl_glsl_first_inputs in;
+   const struct shader_uniforms *uni;
+   glsl_shader_data_t *glsl = (glsl_shader_data_t*)data;
+   unsigned passes          = glsl->shader->passes;
+   unsigned idx             = draw + 1;
+   bool last                = draw + 1 == gl_glsl_first_draws(data);
+   GLuint fbo               = 0;
+#ifndef HAVE_OPENGLES
+   GLuint vao               = 0;
+#endif
+
+   if (!glsl->prg[idx].id)
+      return;
+
+   memset(&in, 0, sizeof(in));
+   in.targets = targets;
+   in.unit    = 1;
+#ifndef HAVE_OPENGLES
+   if (glsl_core)
+   {
+      glGenVertexArrays(1, &vao);
+      glBindVertexArray(vao);
+   }
+#endif
+
+   /* The last draws in the window's format */
+   glActiveTexture(GL_TEXTURE0);
+   if (     !last || !targets->own_surface
+         || glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+   {
+      GLuint tex = gl_glsl_first_texture(glsl, targets,
+            idx, 0, in.names, &in.count);
+      glGenFramebuffers(1, &fbo);
+      glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+            GL_TEXTURE_2D, tex, 0);
+   }
+
+   if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
+   {
+      gl_glsl_use(NULL, glsl, idx, true);
+      uni = &glsl->uniforms[idx];
+
+      /* As set_params numbers the units */
+      gl_glsl_first_texture(glsl, targets, idx - 1, idx, in.names, &in.count);
+      for (i = 0; i < glsl->shader->luts; i++)
+      {
+         if (uni->lut_texture[i] < 0)
+            continue;
+         glActiveTexture(GL_TEXTURE0 + in.unit);
+         glBindTexture(GL_TEXTURE_2D, glsl->lut_textures[i]);
+         glUniform1i(uni->lut_texture[i], in.unit++);
+      }
+      gl_glsl_first_input(glsl, &in, &uni->orig, 0, 1);
+      gl_glsl_first_input(glsl, &in, &uni->feedback,
+            (unsigned)(glsl->shader->feedback_pass + 1),
+            (unsigned)(glsl->shader->feedback_pass + 2));
+      if (idx <= passes)
+         for (i = 0; i + 1 < idx; i++)
+            gl_glsl_first_input(glsl, &in, &uni->pass[i], i + 1, i + 2);
+      for (i = 0; i < PREV_TEXTURES; i++)
+         gl_glsl_first_input(glsl, &in, &uni->prev[i], 0, 1);
+      if (in.num_attribs)
+         gl_glsl_set_attribs(glsl, glsl->vbo[idx].vbo_secondary,
+               &glsl->vbo[idx].buffer_secondary,
+               &glsl->vbo[idx].len_secondary,
+               &glsl->vbo[idx].cap_secondary,
+               quad, ARRAY_SIZE(quad), in.attribs, in.num_attribs);
+      memset(&coords, 0, sizeof(coords));
+      coords.vertices      = 4;
+      coords.vertex        = quad;
+      coords.tex_coord     = quad;
+      coords.lut_tex_coord = quad;
+      coords.color         = white;
+      gl_glsl_set_coords(glsl, &coords);
+
+#if defined(GL_FRAMEBUFFER_SRGB) && !defined(HAVE_OPENGLES)
+      if (!last && targets->srgb)
+         glEnable(GL_FRAMEBUFFER_SRGB);
+#endif
+      if (!targets->dither)
+         glDisable(GL_DITHER);
+      glViewport(0, 0, 4, 4);
+      glEnable(GL_SCISSOR_TEST);
+      glScissor(0, 0, 0, 0);
+      glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+      glDisable(GL_SCISSOR_TEST);
+#if defined(GL_FRAMEBUFFER_SRGB) && !defined(HAVE_OPENGLES)
+      if (!last && targets->srgb)
+         glDisable(GL_FRAMEBUFFER_SRGB);
+#endif
+      gl_glsl_reset_attrib(glsl);
+      glsl->active_idx = 0;
+      glUseProgram(0);
+   }
+
+   glActiveTexture(GL_TEXTURE0);
+   glBindFramebuffer(GL_FRAMEBUFFER, 0);
+   if (fbo)
+      glDeleteFramebuffers(1, &fbo);
+#ifndef HAVE_OPENGLES
+   if (vao)
+   {
+      glBindVertexArray(0);
+      glDeleteVertexArrays(1, &vao);
+   }
+#endif
+   glDeleteTextures((GLsizei)in.count, in.names);
+#endif
+}
+
 static struct video_shader *gl_glsl_get_current_shader(void *data)
 {
    glsl_shader_data_t *glsl = (glsl_shader_data_t*)data;
