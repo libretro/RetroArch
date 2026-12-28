@@ -7465,6 +7465,10 @@ static void rgui_render(void *data, unsigned dims,
 
    if (menu_settings_take_redraw())
       rgui->flags |= RGUI_FLAG_FORCE_REDRAW;
+#ifdef HAVE_REMOTE_RETROPAD
+   if (menu_pad_visible())
+      rgui->flags |= RGUI_FLAG_FORCE_REDRAW;
+#endif
    if (!(rgui->flags & RGUI_FLAG_FORCE_REDRAW))
    {
       msg_force = p_disp->flags & GFX_DISP_FLAG_MSG_FORCE;
@@ -8509,6 +8513,15 @@ static void rgui_render(void *data, unsigned dims,
             || (!*rgui->media_requested_path && *rgui->fs_thumbnail.path)
             || rgui->media_gpu.status == GFX_THUMBNAIL_STATUS_MISSING))
       menu_driver_media_startup_ready(menu_driver_media_startup_token());
+#ifdef HAVE_REMOTE_RETROPAD
+   if (menu_pad_visible())
+   {
+      menu_pad_software(rgui, p_disp->framebuf_dims,
+            rgui->term_layout.start_y + entries_end * rgui->font_height_stride,
+            VIDEO_SCALE_H(p_disp->framebuf_dims) - 3 * rgui->font_height_stride,
+            rgui_grid_rect, rgui_grid_label);
+   }
+#endif
    if (menu_camera_preview_fullscreen() && rgui->camera_thumbnail.is_valid)
    {
       unsigned w = VIDEO_SCALE_W(p_disp->framebuf_dims);

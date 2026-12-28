@@ -436,6 +436,24 @@ const menu_ctx_driver_t *menu_ctx_drivers[] = {
 };
 
 static struct menu_state menu_driver_state = { 0 };
+#ifdef HAVE_REMOTE_RETROPAD
+static struct
+{
+   gfx_surface_t *shell;
+   gfx_surface_t *disc;
+   uint32_t *mask;
+   unsigned mask_model;
+   unsigned model;
+   unsigned factor;
+   int16_t axes[4];
+   uint16_t buttons;
+   unsigned family;
+   bool dualsense;
+   bool visible;
+   bool testing;
+   bool closing;
+} pad_preview;
+#endif
 static bool menu_pointer_outside_press;
 static gfx_thumbnail_t *menu_camera_thumb;
 static enum camera_preview_state menu_camera_state;
@@ -10631,9 +10649,34 @@ end:
    menu_input_dialog_end();
 }
 
+#ifdef HAVE_REMOTE_RETROPAD
+static bool menu_pad_action(const struct menu_row_view *entry, enum menu_action action)
+{
+   if (pad_preview.testing)
+   {
+      if (action == MENU_ACTION_CANCEL)
+      {
+         pad_preview.closing = true;
+         if (!pad_preview.buttons)
+            pad_preview.testing = false;
+      }
+      return true;
+   }
+   if (action != MENU_ACTION_OK || !entry || entry->enum_idx != MSG_REMOTE_PAD_TEST)
+      return false;
+   pad_preview.testing = true;
+   pad_preview.closing = false;
+   return true;
+}
+#endif
+
 int menu_entry_action(struct menu_row_view *entry, size_t i, enum menu_action action)
 {
    struct menu_state *menu_st     = &menu_driver_state;
+#ifdef HAVE_REMOTE_RETROPAD
+   if (menu_pad_action(entry, action))
+      return 0;
+#endif
    if (menu_tiles_action(action))
       return 0;
    /* A filtered archive can have no rows at all. Back still belongs
@@ -12572,6 +12615,11 @@ void menu_driver_frame(bool menu_is_alive, video_frame_info_t *video_info)
 void menu_driver_destroy(
       struct menu_state *menu_st)
 {
+#ifdef HAVE_REMOTE_RETROPAD
+   free(pad_preview.mask);
+   pad_preview.mask = NULL;
+   pad_preview.visible = pad_preview.testing = false;
+#endif
 #ifdef HAVE_OVERLAY
    overlay_canvas_free();
 #ifdef HAVE_GFX_WIDGETS
@@ -15539,6 +15587,7 @@ void menu_driver_toggle(
 #ifdef HAVE_RQR
       remote_pad_qr_close();
 #endif
+      pad_preview.visible = pad_preview.testing = false;
       input_remote_pad_find_close();
       input_remote_pad_stop(false);
    }
@@ -16090,6 +16139,13 @@ bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data)
                point->retcode = 0;
                return false;
             }
+#ifdef HAVE_REMOTE_RETROPAD
+            if (pad_preview.testing)
+            {
+               point->retcode = 0;
+               return true;
+            }
+#endif
             if (menu_tiles_pointer(point->x, point->y, dims, true, MENU_INPUT_GESTURE_NONE, &point->retcode))
                return true;
             if (!menu_st->driver_ctx || !menu_st->driver_ctx->pointer_down)
@@ -16122,6 +16178,14 @@ bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data)
                point->retcode = 0;
                return false;
             }
+#ifdef HAVE_REMOTE_RETROPAD
+            if (pad_preview.testing)
+            {
+               pad_preview.testing = false;
+               point->retcode = 0;
+               return true;
+            }
+#endif
             if (menu_tiles_pointer(point->x, point->y, dims, false, point->gesture, &point->retcode))
                return true;
             if (!menu_st->driver_ctx || !menu_st->driver_ctx->pointer_up)
@@ -17949,6 +18013,10 @@ int generic_menu_entry_action(
    access_state_t *access_st      = access_state_get_ptr();
 #endif
 
+#ifdef HAVE_REMOTE_RETROPAD
+   if (menu_pad_action(entry, action))
+      return 0;
+#endif
    if (cbs && cbs->enum_idx == MENU_ENUM_LABEL_CAMERA_PREVIEW)
    {
       if (action == MENU_ACTION_OK || (menu_camera_full && action == MENU_ACTION_CANCEL))
@@ -19930,6 +19998,39 @@ static void menu_qr_drop(const struct menu_file_drop *drop)
 }
 #endif
 
+#ifdef HAVE_REMOTE_RETROPAD
+static void menu_pad_update(menu_list_t *menu_list, settings_t *settings)
+{
+   menu_rows_t *rows = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
+   const menu_file_list_cbs_t *first = rows && rows->size
+         ? (const menu_file_list_cbs_t*)rows->list[0].actiondata : NULL;
+   pad_preview.visible = first && first->enum_idx == MSG_REMOTE_PAD_TEST;
+   if (pad_preview.visible)
+   {
+      unsigned pad = settings->uints.input_joypad_index[0];
+      unsigned family = menu_button_pad_family(pad);
+      bool ps = family == MENU_BUTTONS_PLAYSTATION;
+      const char *name = ps ? input_config_get_device_name(pad) : NULL;
+      const char *display = ps ? input_config_get_device_display_name(pad) : NULL;
+      unsigned pid = ps ? input_config_get_device_pid(pad) : 0;
+      pad_preview.family = family;
+      pad_preview.dualsense = pid == 0x0ce6 || pid == 0x0df2
+            || (name && (compat_strcasestr(name, "DualSense")
+                     || compat_strcasestr(name, "PS5")))
+            || (display && (compat_strcasestr(display, "DualSense")
+                     || compat_strcasestr(display, "PS5")));
+      pad_preview.buttons = input_pad_preview(0, pad_preview.axes);
+      /* Show the Back binding until release, too. */
+      if (pad_preview.closing && !(pad_preview.buttons &
+            (1u << (settings->bools.input_menu_swap_ok_cancel_buttons
+               ? RETRO_DEVICE_ID_JOYPAD_A : RETRO_DEVICE_ID_JOYPAD_B))))
+         pad_preview.testing = false;
+   }
+   else
+      pad_preview.testing = false;
+}
+#endif
+
 bool menu_driver_iterate(
       struct menu_state *menu_st,
       gfx_display_t *p_disp,
@@ -19942,6 +20043,12 @@ bool menu_driver_iterate(
    gfx_music_player_reap();
 #endif
 #ifdef HAVE_REMOTE_RETROPAD
+   if (pad_preview.testing)
+   {
+      if (action == MENU_ACTION_CANCEL)
+         pad_preview.closing = true;
+      action = MENU_ACTION_NOOP;
+   }
    input_remote_pad_find_poll(current_time, action == MENU_ACTION_NOOP);
 #endif
 #ifdef HAVE_RQR
@@ -20030,6 +20137,9 @@ bool menu_driver_iterate(
          && generic_menu_iterate(menu_st, p_disp, p_anim, settings,
                menu_st->driver_data, menu_st->userdata, action,
                current_time) != -1;
+#ifdef HAVE_REMOTE_RETROPAD
+      menu_pad_update(menu_st->entries.list, settings);
+#endif
       if (menu_media_launch_activate)
       {
          int token = menu_driver_media_startup_token();
@@ -21757,6 +21867,11 @@ void menu_button_textures_init(void)
 void menu_button_textures_free(void)
 {
    unsigned id, level;
+#ifdef HAVE_REMOTE_RETROPAD
+   gfx_surface_free(pad_preview.shell);
+   gfx_surface_free(pad_preview.disc);
+   pad_preview.shell = pad_preview.disc = NULL;
+#endif
 #ifdef HAVE_OVERLAY
    overlay_canvas_free();
 #endif
@@ -22533,6 +22648,10 @@ void menu_button_draw_face(gfx_display_t *display, void *userdata,
    menu_button_draw_internal(false, NULL, display, userdata, font,
          key, y - size / 2, x - size / 2, y, size, dims, color);
 }
+
+#ifdef HAVE_REMOTE_RETROPAD
+#include "drivers/menu_pad.h"
+#endif
 
 unsigned menu_button_draw_legend(menu_button_batch_t *batch,
       gfx_display_t *display, void *userdata,

@@ -13398,6 +13398,22 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
             GFX_THUMBNAIL_ALIGN_CENTRE, 1.0f, 1.0f, NULL);
    }
 
+#ifdef HAVE_REMOTE_RETROPAD
+   if (menu_pad_visible())
+   {
+      int w = VIDEO_SCALE_W(video_info->dims);
+      int h = VIDEO_SCALE_H(video_info->dims);
+      bool full = menu_pad_testing();
+      if (full)
+      {
+         float bg[16] = COLOR_HEX_TO_FLOAT(0x22262C, 1.0f);
+         gfx_display_draw_quad(p_disp, userdata, video_info->dims,
+               0, 0, video_info->dims, video_info->dims, bg, NULL);
+      }
+      menu_pad_draw(p_disp, userdata, video_info->dims, xmb->font2 ? xmb->font2 : xmb->font,
+            full ? 0 : w * 2 / 3, w, full ? 0 : h / 5, full ? h : h * 4 / 5);
+   }
+#endif
    if (input_dialog_display_kb)
    {
       const char *str             = menu_input_dialog_get_buffer();

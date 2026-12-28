@@ -1,107 +1,74 @@
-/* RetroArch - GPLv3 or later. Included by ozone.c.
- * Monochrome controllers use a 256-unit canvas. Keep the shell in
- * the video context and draw the port state independently over it. */
-#include "../../gfx/gfx_monochrome.h"
+/* RetroArch - GPLv3 or later. Included by menu_driver.c. */
+#include "menu_pad_raster.h"
 
-struct menu_pad_layout
+bool menu_pad_visible(void)
 {
-   unsigned start, count;
-   int cross_x, cross_y, face_x, face_y, pitch_x, pitch_y;
-   int left_x, left_y, right_x, right_y, select_x, select_y;
-};
-
-#include "menu_pad.inc"
-
-/* Four vertical samples per pixel, with horizontal coverage in
- * sixteenths. Decode each contour once, independent of output size.
- * The generated shells stay inside the 256 x 208 visible canvas. */
-struct ozone_pad_row
-{
-   uint16_t hits[24];
-   unsigned count;
-};
-
-static bool ozone_pad_raster(const struct menu_pad_layout *layout,
-      uint32_t *pixels, unsigned factor)
-{
-   const uint16_t *points = menu_pad_points + layout->start;
-   struct gfx_mono_resume resume = {0};
-   unsigned width = 256 * factor;
-   unsigned height = 208 * factor;
-   struct ozone_pad_row *rows = (struct ozone_pad_row*)calloc(
-         height * 4, sizeof(*rows));
-   uint32_t first, next;
-   unsigned i, y;
-   if (!rows)
-      return false;
-   first = next = gfx_mono_vertex(&points, &resume, 0);
-   for (i = 0; i < layout->count; i++)
-   {
-      uint32_t a, b;
-      int x0, x1, y0, y1, sample;
-      gfx_mono_edge(&points, &resume, layout->count - i, &first, &next, &a, &b);
-      if (a > b)
-      {
-         uint32_t tmp = a;
-         a = b;
-         b = tmp;
-      }
-      x0 = (a & 8191) * factor;
-      x1 = (b & 8191) * factor;
-      y0 = (a >> 13) * factor;
-      y1 = (b >> 13) * factor;
-      if (y0 == y1)
-         continue;
-      if (y1 > (int)height * 16 || MAX(x0, x1) > (int)width * 16)
-         goto error;
-      for (sample = (y0 + 1) / 4; sample * 4 + 2 < y1; sample++)
-      {
-         struct ozone_pad_row *row = rows + sample;
-         unsigned j = row->count;
-         int x = (x0 * (y1 - y0) + (sample * 4 + 2 - y0) * (x1 - x0)
-               + (y1 - y0) / 2) / (y1 - y0);
-         if (j == ARRAY_SIZE(row->hits))
-            goto error;
-         while (j && row->hits[j - 1] > x)
-         {
-            row->hits[j] = row->hits[j - 1];
-            j--;
-         }
-         row->hits[j] = (uint16_t)x;
-         row->count++;
-      }
-   }
-   for (y = 0; y < height; y++, pixels += width)
-   {
-      unsigned x, sub;
-      memset(pixels, 0, width * sizeof(*pixels));
-      for (sub = 0; sub < 4; sub++)
-      {
-         const struct ozone_pad_row *row = rows + y * 4 + sub;
-         for (i = 1; i < row->count; i += 2)
-         {
-            unsigned start = row->hits[i - 1], end = row->hits[i];
-            for (x = start / 16; x * 16 < end; x++)
-               pixels[x] += MIN(end, x * 16 + 16) - MAX(start, x * 16);
-         }
-      }
-      for (x = 0; x < width; x++)
-         pixels[x] = (((pixels[x] * 255u + 32) / 64) << 24) | 0xffffffu;
-   }
-   free(rows);
-   return true;
-
-error:
-   free(rows);
-   return false;
+   return pad_preview.visible;
 }
 
-static uintptr_t ozone_pad_shell(ozone_handle_t *ozone, unsigned model, float scale)
+bool menu_pad_testing(void)
 {
-   gfx_surface_t **slot = &ozone->pad_preview.shell;
+   return pad_preview.testing;
+}
+
+static unsigned menu_pad_model_for_port(void)
+{
+   return pad_preview.family == MENU_BUTTONS_XBOX ? MENU_PAD_XBOX
+        : pad_preview.family == MENU_BUTTONS_NINTENDO ? MENU_PAD_PRO
+        : pad_preview.dualsense ? MENU_PAD_PS5 : MENU_PAD_PS4;
+}
+
+static void menu_pad_texture(gfx_display_t *disp, void *userdata, unsigned dims,
+      unsigned w, unsigned h, uintptr_t texture, int x, int y,
+      float *color, math_matrix_4x4 *matrix)
+{
+   gfx_display_ctx_draw_t draw = {0};
+   struct video_coords coords = {0};
+   if (!texture || !w || !h)
+      return;
+   coords.vertices = 4;
+   coords.color = color;
+   draw.pos = VIDEO_POS_PACK(x, VIDEO_SCALE_H(dims) - y - h);
+   draw.dims = VIDEO_SCALE_PACK(w, h);
+   draw.scale_factor = 1.0f;
+   draw.coords = &coords;
+   draw.matrix_data = matrix;
+   draw.texture = texture;
+   gfx_display_draw(disp->dispctx, &draw, userdata, dims);
+}
+
+/* One white coverage mask for all round caps, created on first use. */
+static uintptr_t menu_pad_disc(void)
+{
+   if (!pad_preview.disc && gfx_surface_still(&pad_preview.disc, TEXTURE_FILTER_LINEAR))
+   {
+      struct texture_image img = {0};
+      unsigned i;
+      img.width = img.height = 128;
+      img.pixels = (uint32_t*)malloc(128 * 128 * sizeof(*img.pixels));
+      if (!img.pixels)
+         return 0;
+      for (i = 0; i < 128 * 128; i++)
+      {
+         float x = (int)(i % 128) - 63.5f;
+         float y = (int)(i / 128) - 63.5f;
+         float coverage = 64.5f - sqrtf(x*x + y*y);
+         unsigned alpha = (unsigned)(255 * MIN(1.0f, MAX(0.0f, coverage)));
+         img.pixels[i] = (alpha << 24) | 0xffffffu;
+      }
+      img.supports_rgba = gfx_surface_wants_rgba();
+      gfx_surface_submit_image_now_borrowed(pad_preview.disc, &img);
+      free(img.pixels);
+   }
+   return GFX_SURFACE_HANDLE(pad_preview.disc);
+}
+
+static uintptr_t menu_pad_shell(unsigned model, float scale)
+{
+   gfx_surface_t **slot = &pad_preview.shell;
    unsigned factor = scale <= 1 ? 1 : scale <= 2 ? 2 : scale <= 4.5f ? 4 : 6;
-   if (*slot && (ozone->pad_preview.model != model
-            || ozone->pad_preview.factor != factor))
+   if (*slot && (pad_preview.model != model
+            || pad_preview.factor != factor))
    {
       gfx_surface_free(*slot);
       *slot = NULL;
@@ -109,8 +76,8 @@ static uintptr_t ozone_pad_shell(ozone_handle_t *ozone, unsigned model, float sc
    if (!*slot && gfx_surface_still(slot, gfx_display_texture_filter()))
    {
       struct texture_image img = {0};
-      ozone->pad_preview.model = model;
-      ozone->pad_preview.factor = factor;
+      pad_preview.model = model;
+      pad_preview.factor = factor;
       img.supports_rgba = gfx_surface_wants_rgba();
       /* Fall back on devices with smaller texture or memory limits. */
       for (; factor; factor /= 2)
@@ -121,7 +88,7 @@ static uintptr_t ozone_pad_shell(ozone_handle_t *ozone, unsigned model, float sc
          img.pixels = (uint32_t*)malloc(img.width * img.height * sizeof(*img.pixels));
          if (!img.pixels)
             continue;
-         uploaded = ozone_pad_raster(&menu_pad_layouts[model], img.pixels, factor)
+         uploaded = menu_pad_raster(&menu_pad_layouts[model], img.pixels, factor)
                && gfx_surface_submit_image_now_borrowed(*slot, &img);
          free(img.pixels);
          if (uploaded)
@@ -132,15 +99,15 @@ static uintptr_t ozone_pad_shell(ozone_handle_t *ozone, unsigned model, float sc
 }
 
 /* Four outward-facing marks on the Pro controller's cross. */
-struct ozone_pad_arrows
+struct menu_pad_arrows
 {
    int x, y, radius, height;
    unsigned dims, buttons;
 };
 
-static unsigned ozone_pad_arrow_vertices(void *data, gfx_display_mesh_vertex_t *out)
+static unsigned menu_pad_arrow_vertices(void *data, gfx_display_mesh_vertex_t *out)
 {
-   const struct ozone_pad_arrows *a = (const struct ozone_pad_arrows*)data;
+   const struct menu_pad_arrows *a = (const struct menu_pad_arrows*)data;
    static const int dx[] = {0, 0, -1, 1};
    static const int dy[] = {-1, 1, 0, 0};
    static const uint8_t idle[] = {204, 214, 224, 255};
@@ -165,10 +132,10 @@ static unsigned ozone_pad_arrow_vertices(void *data, gfx_display_mesh_vertex_t *
    return 12;
 }
 
-static void ozone_pad_draw_arrows(gfx_display_t *disp, void *userdata,
+static void menu_pad_draw_arrows(gfx_display_t *disp, void *userdata,
       unsigned dims, int x, int y, float scale, unsigned buttons)
 {
-   struct ozone_pad_arrows a;
+   struct menu_pad_arrows a;
    a.x = x;
    a.y = y;
    a.dims = dims;
@@ -201,7 +168,7 @@ static void ozone_pad_draw_arrows(gfx_display_t *disp, void *userdata,
    {
       gfx_display_mesh_stream_t stream;
       gfx_display_mesh_draw_t draw = {0};
-      stream.write = ozone_pad_arrow_vertices;
+      stream.write = menu_pad_arrow_vertices;
       stream.user = &a;
       stream.vertex_count = 12;
       draw.program = GFX_MESH_PROGRAM_COLORED;
@@ -209,8 +176,8 @@ static void ozone_pad_draw_arrows(gfx_display_t *disp, void *userdata,
    }
 }
 
-static void ozone_pad_draw(ozone_handle_t *ozone, gfx_display_t *disp,
-      void *userdata, unsigned dims, math_matrix_4x4 *matrix, int top, int bottom)
+void menu_pad_draw(gfx_display_t *disp, void *userdata, unsigned dims,
+      font_data_t *font, int left, int right, int top, int bottom)
 {
    static const unsigned face[] = { RETRO_DEVICE_ID_JOYPAD_B,
       RETRO_DEVICE_ID_JOYPAD_Y, RETRO_DEVICE_ID_JOYPAD_A, RETRO_DEVICE_ID_JOYPAD_X };
@@ -218,41 +185,47 @@ static void ozone_pad_draw(ozone_handle_t *ozone, gfx_display_t *disp,
    static const uint32_t ps_ink[] = {0x80BFFFFF, 0xFFA8DCFF, 0xFF8585FF, 0x62E4CCFF};
    static const int dx[] = {0, -1, 1, 0};
    static const int dy[] = {1, 0, 0, -1};
-   unsigned family = ozone->pad_preview.family;
+   unsigned family = pad_preview.family;
    bool ps = family == MENU_BUTTONS_PLAYSTATION;
    bool xbox = family == MENU_BUTTONS_XBOX;
    bool nintendo = family == MENU_BUTTONS_NINTENDO;
-   unsigned model = xbox ? MENU_PAD_XBOX : nintendo ? MENU_PAD_PRO
-         : ozone->pad_preview.dualsense ? MENU_PAD_PS5 : MENU_PAD_PS4;
+   unsigned model = menu_pad_model_for_port();
    const struct menu_pad_layout *layout = &menu_pad_layouts[model];
    int cross_x = layout->cross_x;
    int cross_y = layout->cross_y;
    uintptr_t texture;
-   int width = VIDEO_SCALE_W(dims);
+   int width = right - left;
    float scale = MIN(width / 264.0f, (bottom - top) / 224.0f);
-   int cx = width / 2;
+   int cx = left + width / 2;
    int cy = (top + bottom) / 2;
    float shell[16] = COLOR_HEX_TO_FLOAT(0x697686, 1.0f);
    float light[16] = COLOR_HEX_TO_FLOAT(0xCED5E0, 1.0f);
    float dark[16] = COLOR_HEX_TO_FLOAT(0x323944, 1.0f);
    float key[16] = COLOR_HEX_TO_FLOAT(0x171C24, 1.0f);
    float on[16] = COLOR_HEX_TO_FLOAT(0x35E6DE, 1.0f);
-   float *body = ozone->pad_preview.dualsense ? light : shell;
-   font_data_t *font = ozone->fonts.footer.font;
+   float *body = pad_preview.dualsense ? light : shell;
+   math_matrix_4x4 *matrix;
+   uintptr_t disc;
+   int line_height, centre;
    unsigned i;
-   if (scale < 0.5f || !disp->dispctx || !font)
+   if (scale < 0.35f || !disp->dispctx || !font || !pad_preview.visible)
       return;
+   line_height = font->metrics.height;
+   centre = (font->metrics.ascender - font->metrics.descender) / 2;
+   matrix = gfx_display_icon_mvp(disp, userdata);
+   disc = menu_pad_disc();
 
 #define PAD_X(x) (cx + (int)(((x) - 128) * scale))
 #define PAD_Y(y) (cy + (int)(((y) - 112) * scale))
-#define PAD_DOWN(id) (ozone->pad_preview.buttons & (1u << (id)))
+#define PAD_DOWN(id) (pad_preview.buttons & (1u << (id)))
 #define PAD_COLOR(id) (PAD_DOWN(id) ? on : key)
 #define PAD_INK(id) (PAD_DOWN(id) ? 0x111722FFu : 0xFFFFFFFFu)
 #define PAD_BOX(x,y,w,h,c) gfx_display_draw_quad(disp, userdata, dims, \
       PAD_X(x) - (int)((w)*scale/2), PAD_Y(y) - (int)((h)*scale/2), \
       VIDEO_SCALE_PACK((int)((w)*scale), (int)((h)*scale)), dims, c, NULL)
-#define PAD_DISC(x,y,d,c) ozone_home_glyph(ozone, disp, userdata, dims, matrix, \
-      OZ_HOME_CIRCLE, PAD_X(x), PAD_Y(y), (int)((d)*scale), c)
+#define PAD_DISC(x,y,d,c) menu_pad_texture(disp, userdata, dims, \
+      (int)((d)*scale), (int)((d)*scale), disc, PAD_X(x) - (int)((d)*scale/2), \
+      PAD_Y(y) - (int)((d)*scale/2), c, matrix)
 
 #define PAD_PILL(x,y,w,h,c) do { \
       int half = ((w) - (h)) / 2; \
@@ -263,7 +236,7 @@ static void ozone_pad_draw(ozone_handle_t *ozone, gfx_display_t *disp,
       gfx_display_blend_end(disp->dispctx, userdata); \
    } while (0)
 
-   texture = ozone_pad_shell(ozone, model, scale);
+   texture = menu_pad_shell(model, scale);
    if (texture && !xbox && !nintendo)
    {
       /* Paint behind the shaped D-pad cutouts. */
@@ -301,8 +274,8 @@ static void ozone_pad_draw(ozone_handle_t *ozone, gfx_display_t *disp,
    }
    gfx_display_blend_begin(disp->dispctx, userdata);
    if (texture)
-      ozone_draw_icon(disp, userdata, dims, VIDEO_PX(256 * scale),
-            VIDEO_PX(208 * scale), texture, PAD_X(0), PAD_Y(0), 0, 1, body, matrix);
+      menu_pad_texture(disp, userdata, dims, VIDEO_PX(256 * scale),
+            VIDEO_PX(208 * scale), texture, PAD_X(0), PAD_Y(0), body, matrix);
    else
    {
       PAD_DISC(68, 109, 112, body);
@@ -330,32 +303,32 @@ static void ozone_pad_draw(ozone_handle_t *ozone, gfx_display_t *disp,
       const char *label = menu_button_default_label(shoulder, family);
       int x = 128 + side * 63;
       int y = i < 2 ? 48 : 31;
-      float size = MIN(1.0f, 10 * scale / MAX(1, ozone->fonts.footer.line_height));
+      float size = MIN(1.0f, 10 * scale / MAX(1, line_height));
       if (!texture || xbox || nintendo)
          PAD_BOX(cross_x + (i >= 2 ? side * 12 : 0),
                cross_y + (i < 2 ? side * 12 : 0), i < 2 ? 11 : 14,
                i < 2 ? 14 : 11, PAD_COLOR(id));
       PAD_PILL(x, y, i < 2 ? 44 : 32, 14, PAD_COLOR(shoulder));
       gfx_display_draw_text(font, label, PAD_X(x),
-            PAD_Y(y) + ozone->fonts.footer.line_centre_offset * size,
+            PAD_Y(y) + centre * size,
             dims, PAD_INK(shoulder), TEXT_ALIGN_CENTER, size, false, 1.0f, false);
    }
    if (nintendo)
-      ozone_pad_draw_arrows(disp, userdata, dims, PAD_X(cross_x),
-            PAD_Y(cross_y), scale, ozone->pad_preview.buttons);
+      menu_pad_draw_arrows(disp, userdata, dims, PAD_X(cross_x),
+            PAD_Y(cross_y), scale, pad_preview.buttons);
    for (i = 0; i < 2; i++)
    {
       int x = i ? 256 - layout->select_x : layout->select_x;
       int y = layout->select_y;
       unsigned id = RETRO_DEVICE_ID_JOYPAD_SELECT + i;
-      const char *label = ps ? (i ? "OPTIONS" : ozone->pad_preview.dualsense
+      const char *label = ps ? (i ? "OPTIONS" : pad_preview.dualsense
             ? "CREATE" : "SHARE") : menu_button_default_label(id, family);
       float size = MIN(1.0f, (ps ? 15 : 22) * scale /
             MAX(1, font_driver_get_message_width(font, label, strlen(label), 1.0f)));
-      size = MIN(size, 10 * scale / MAX(1, ozone->fonts.footer.line_height));
+      size = MIN(size, 10 * scale / MAX(1, line_height));
       PAD_PILL(x, y, ps ? 18 : 26, 10, PAD_COLOR(id));
       gfx_display_draw_text(font, label, PAD_X(x),
-            PAD_Y(y) + ozone->fonts.footer.line_centre_offset * size,
+            PAD_Y(y) + centre * size,
             dims, PAD_INK(id), TEXT_ALIGN_CENTER, size, false, 1.0f, false);
    }
    gfx_display_blend_begin(disp->dispctx, userdata);
@@ -365,15 +338,15 @@ static void ozone_pad_draw(ozone_handle_t *ozone, gfx_display_t *disp,
       int y = i ? layout->right_y : layout->left_y;
       unsigned id = RETRO_DEVICE_ID_JOYPAD_L3 + i;
       PAD_DISC(x, y, 35, dark);
-      x += ozone->pad_preview.axes[2*i] * 5 / 32768;
-      y += ozone->pad_preview.axes[2*i+1] * 5 / 32768;
+      x += pad_preview.axes[2*i] * 5 / 32768;
+      y += pad_preview.axes[2*i+1] * 5 / 32768;
       PAD_DISC(x, y, 25, PAD_COLOR(id));
       PAD_DISC(x, y, 19, PAD_DOWN(id) ? on : dark);
-      if (ozone->pad_preview.testing)
+      if (pad_preview.testing)
       {
-         float size = MIN(1.0f, 10 * scale / MAX(1, ozone->fonts.footer.line_height));
+         float size = MIN(1.0f, 10 * scale / MAX(1, line_height));
          gfx_display_draw_text(font, menu_button_default_label(id, family),
-               PAD_X(x), PAD_Y(y) + ozone->fonts.footer.line_centre_offset * size,
+               PAD_X(x), PAD_Y(y) + centre * size,
                dims, PAD_INK(id), TEXT_ALIGN_CENTER, size, false, 1.0f, false);
       }
    }
@@ -387,16 +360,16 @@ static void ozone_pad_draw(ozone_handle_t *ozone, gfx_display_t *disp,
       const char *label = menu_button_default_label(face[i], family);
       if (nintendo)
       {
-         float size = 12 * scale / MAX(1, ozone->fonts.footer.line_height);
+         float size = 12 * scale / MAX(1, line_height);
          gfx_display_draw_text(font, label, x,
-               y + ozone->fonts.footer.line_centre_offset * size, dims,
+               y + centre * size, dims,
                PAD_INK(face[i]), TEXT_ALIGN_CENTER, size, false, 1.0f, false);
       }
       else
          menu_button_draw_face(disp, userdata, font, label, x, y,
                (ps ? 14 : 16) * scale, dims,
                PAD_DOWN(face[i]) ? 0x111722FFu : xbox ? xbox_ink[i]
-               : ps && !ozone->pad_preview.dualsense ? ps_ink[i] : 0xFFFFFFFFu);
+               : ps && !pad_preview.dualsense ? ps_ink[i] : 0xFFFFFFFFu);
    }
    gfx_display_blend_end(disp->dispctx, userdata);
 #undef PAD_DISC
@@ -407,4 +380,129 @@ static void ozone_pad_draw(ozone_handle_t *ozone, gfx_display_t *disp,
 #undef PAD_DOWN
 #undef PAD_Y
 #undef PAD_X
+}
+
+/* Software menus share the contour mask. Emit solid runs through the
+ * driver's clipped rectangle callback so pixel formats stay local. */
+static void menu_pad_circle(void *ctx, unsigned dims, menu_grid_rect_t rect,
+      int x, int y, int radius, uint32_t color)
+{
+   int j;
+   for (j = -radius; j <= radius; j++)
+   {
+      int span = (int)sqrt((double)(radius * radius - j * j));
+      rect(ctx, dims, x - span, y + j, 2 * span + 1, 1, color);
+   }
+}
+
+void menu_pad_software(void *ctx, unsigned dims, int top, int bottom,
+      menu_grid_rect_t rect, menu_grid_label_t label)
+{
+   static const unsigned face[] = { RETRO_DEVICE_ID_JOYPAD_B,
+      RETRO_DEVICE_ID_JOYPAD_Y, RETRO_DEVICE_ID_JOYPAD_A, RETRO_DEVICE_ID_JOYPAD_X };
+   static const int dx[] = {0, -1, 1, 0}, dy[] = {1, 0, 0, -1};
+   unsigned model = menu_pad_model_for_port();
+   const struct menu_pad_layout *p = &menu_pad_layouts[model];
+   int width = VIDEO_SCALE_W(dims);
+   int height = VIDEO_SCALE_H(dims);
+   uint32_t shell = pad_preview.dualsense ? 0xffced5e0 : 0xff829ab1;
+   uint32_t key = 0xff171c24, on = 0xff35e6de;
+   int x, y, i, ox, oy;
+   float scale;
+
+   if (pad_preview.testing)
+   {
+      top = 0;
+      bottom = height;
+      rect(ctx, dims, 0, 0, width, height, 0xff22262c);
+   }
+   scale = MIN(width / 264.0f, (bottom - top) / 224.0f);
+   if (scale < 0.20f)
+      return;
+   if (!pad_preview.mask || pad_preview.mask_model != model)
+   {
+      free(pad_preview.mask);
+      pad_preview.mask = (uint32_t*)calloc(256 * 208, sizeof(uint32_t));
+      if (!pad_preview.mask || !menu_pad_raster(p, pad_preview.mask, 1))
+      {
+         free(pad_preview.mask);
+         pad_preview.mask = NULL;
+         return;
+      }
+      pad_preview.mask_model = model;
+   }
+   ox = (width - (int)(256 * scale)) / 2;
+   oy = (top + bottom - (int)(224 * scale)) / 2;
+#define SW_X(v) (ox + (int)((v) * scale))
+#define SW_Y(v) (oy + (int)((v) * scale))
+#define SW_COLOR(id) ((pad_preview.buttons & (1u << (id))) ? on : key)
+#define SW_BOX(a,b,w,h,c) rect(ctx, dims, SW_X(a) - (int)((w)*scale/2),       SW_Y(b) - (int)((h)*scale/2), MAX(1, (int)((w)*scale)), MAX(1, (int)((h)*scale)), c)
+#define SW_DISC(a,b,r,c) menu_pad_circle(ctx, dims, rect, SW_X(a), SW_Y(b), (int)((r)*scale), c)
+   for (y = 0; y < (int)(208 * scale); y++)
+   {
+      const uint32_t *row = pad_preview.mask + (int)(y / scale) * 256;
+      int start = -1;
+      for (x = 0; x <= (int)(256 * scale); x++)
+      {
+         if (x < (int)(256 * scale) && (row[(int)(x / scale)] >> 24) >= 128)
+         {
+            if (start < 0)
+               start = x;
+         }
+         else if (start >= 0)
+         {
+            rect(ctx, dims, ox + start, oy + y, x - start, 1, shell);
+            start = -1;
+         }
+      }
+   }
+   SW_BOX(p->cross_x, p->cross_y, 11, 11, key);
+   for (i = 0; i < 4; i++)
+   {
+      int side = i & 1 ? 1 : -1;
+      unsigned id = RETRO_DEVICE_ID_JOYPAD_L + i;
+      const uint8_t *glyph = menu_button_pixels(menu_button_symbol_id(
+               menu_button_default_label(face[i], pad_preview.family)));
+      int unit = (int)(scale * 1.8f);
+      int r, c;
+      x = p->cross_x + (i < 2 ? 0 : side * 12);
+      y = p->cross_y + (i < 2 ? side * 12 : 0);
+      SW_BOX(x, y, i < 2 ? 11 : 14, i < 2 ? 14 : 11, SW_COLOR(RETRO_DEVICE_ID_JOYPAD_UP + i));
+      if (pad_preview.family == MENU_BUTTONS_NINTENDO && scale >= 0.5f)
+         for (r = 0; r < 3; r++)
+            rect(ctx, dims, SW_X(x) - (i < 2 ? r : side * (r - 1)),
+                  SW_Y(y) - (i < 2 ? side * (r - 1) : r),
+                  i < 2 ? 2*r+1 : 1, i < 2 ? 1 : 2*r+1, 0xffffffff);
+      x = 128 + side * 63;
+      y = i < 2 ? 48 : 31;
+      SW_BOX(x, y, i < 2 ? 44 : 32, 14, SW_COLOR(id));
+      if (scale >= 0.7f)
+         label(ctx, dims, SW_X(x), SW_Y(y), (int)(14 * scale),
+               menu_button_default_label(id, pad_preview.family), 0xffffffff);
+      x = p->face_x + dx[i] * p->pitch_x;
+      y = p->face_y + dy[i] * p->pitch_y;
+      SW_DISC(x, y, 9, SW_COLOR(face[i]));
+      if (glyph && unit)
+         for (r = 0; r < 6; r++)
+            for (c = 0; c < 6; c++)
+               if (glyph[r] & (1u << (5 - c)))
+                  rect(ctx, dims, SW_X(x) + (c - 3)*unit, SW_Y(y) + (r - 3)*unit,
+                        unit, unit, SW_COLOR(face[i]) == on ? key : 0xffffffff);
+   }
+   for (i = 0; i < 2; i++)
+   {
+      SW_BOX(i ? 256 - p->select_x : p->select_x, p->select_y, 18, 10,
+            SW_COLOR(RETRO_DEVICE_ID_JOYPAD_SELECT + i));
+      x = i ? p->right_x : p->left_x;
+      y = i ? p->right_y : p->left_y;
+      SW_DISC(x, y, 17, 0xff364254);
+      x += pad_preview.axes[2*i] * 5 / 32768;
+      y += pad_preview.axes[2*i+1] * 5 / 32768;
+      SW_DISC(x, y, 12, SW_COLOR(RETRO_DEVICE_ID_JOYPAD_L3 + i));
+   }
+#undef SW_X
+#undef SW_Y
+#undef SW_BOX
+#undef SW_DISC
+#undef SW_COLOR
 }

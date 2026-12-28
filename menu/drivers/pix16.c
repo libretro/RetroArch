@@ -13591,6 +13591,10 @@ static void pix16_render_frame(void *data, unsigned dims, bool is_idle)
    pix16_preview_update(pix);
    if (menu_settings_take_redraw())
       pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+#ifdef HAVE_REMOTE_RETROPAD
+   if (menu_pad_visible())
+      pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+#endif
    if (!(pix->flags & PIX16_FLAG_FORCE_REDRAW))
    {
       if (MENU_ENTRIES_NEEDS_REFRESH(menu_st))
@@ -13830,6 +13834,16 @@ static void pix16_render_frame(void *data, unsigned dims, bool is_idle)
          pix16_draw_footer(pix, at_root);
    }
 
+#ifdef HAVE_REMOTE_RETROPAD
+   if (menu_pad_visible())
+   {
+      menu_rows_t *pad_rows = pix16_selection_buf();
+      menu_pad_software(pix, p_disp->framebuf_dims,
+            PIX16_SAFE + PIX16_BAR_H + PIX16_GAP + (pad_rows ? pad_rows->size : 0) * PIX16_ROW_STRIDE + 6,
+            PIX16_FB_HEIGHT - PIX16_SAFE - PIX16_FOOTER_H - PIX16_DESC_H - PIX16_GAP * 2,
+            pix16_grid_rect, pix16_grid_label);
+   }
+#endif
    if (pix->game_menu_open)
    {
       menu_rows_t *gl = pix16_selection_buf();

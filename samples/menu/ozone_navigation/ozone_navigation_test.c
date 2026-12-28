@@ -1,6 +1,9 @@
 /* Exercises the shipping footer layout and pointer dispatch.
  * Build RetroArch without Qt, then run ./build.sh from this directory. */
 #include "../../../menu/drivers/ozone.c"
+#ifdef HAVE_REMOTE_RETROPAD
+#include "../../../menu/drivers/menu_pad_raster.h"
+#endif
 #include "../../../input/input_keymaps.h"
 
 #include <stdio.h>
@@ -3373,6 +3376,28 @@ static void check_slider_focus(ozone_handle_t *ozone)
    memset(ozone, 0, sizeof(*ozone));
 }
 
+#ifdef HAVE_REMOTE_RETROPAD
+static void check_pad_rect(void *ctx, unsigned dims, int x, int y,
+      unsigned w, unsigned h, uint32_t color)
+{
+   unsigned *runs = (unsigned*)ctx;
+   CHECK(x >= 0 && y >= 0 && x + w <= VIDEO_SCALE_W(dims)
+         && y + h <= VIDEO_SCALE_H(dims), "software pad stays in frame");
+   if (color == 0xff171c24)
+      (*runs)++;
+}
+
+static void check_pad_label(void *ctx, unsigned dims, int x, int y,
+      int height, const char *text, uint32_t color)
+{
+   (void)ctx;
+   (void)color;
+   CHECK(text && *text && height > 0 && x >= 0 && y >= 0
+         && x < (int)VIDEO_SCALE_W(dims) && y < (int)VIDEO_SCALE_H(dims),
+         "software pad shoulder labels");
+}
+#endif
+
 int main(void)
 {
    static const unsigned widths[] = {320, 640, 1280, 1920};
@@ -3411,7 +3436,7 @@ int main(void)
                unsigned width = 256 * factor;
                unsigned count = width * 208 * factor;
                uint32_t *mask = (uint32_t*)calloc(count + 2, sizeof(*mask));
-               CHECK(mask && ozone_pad_raster(p, mask + 1, factor)
+               CHECK(mask && menu_pad_raster(p, mask + 1, factor)
                      && !mask[0] && !mask[count + 1]
                      && mask[1 + factor * (width * p->left_y + p->left_x)] == 0xffffffffu,
                      "scaled shell fits its canvas and covers the left stick");
@@ -3419,14 +3444,26 @@ int main(void)
             }
          }
       }
-      ozone_menu_entry_action(ozone, &entry, 0, MENU_ACTION_OK);
-      CHECK(ozone->pad_preview.testing, "Test Controller opens locally");
-      ozone_menu_entry_action(ozone, &entry, 0, MENU_ACTION_DOWN);
-      ozone_menu_entry_action(ozone, &entry, 0, MENU_ACTION_OK);
-      CHECK(ozone->pad_preview.testing && !ozone->pad_preview.closing,
+      {
+         unsigned runs = 0;
+         menu_pad_software(&runs, VIDEO_SCALE_PACK(320, 240), 110, 210,
+               check_pad_rect, check_pad_label);
+         CHECK(runs, "compact software preview draws controls");
+      }
+      menu_entry_action(&entry, 0, MENU_ACTION_OK);
+      CHECK(menu_pad_testing(), "Test Controller opens locally");
+      {
+         unsigned runs = 0;
+         menu_pad_software(&runs, VIDEO_SCALE_PACK(320, 240), 215, 210,
+               check_pad_rect, check_pad_label);
+         CHECK(runs, "full software test uses the entire frame");
+      }
+      menu_entry_action(&entry, 0, MENU_ACTION_DOWN);
+      menu_entry_action(&entry, 0, MENU_ACTION_OK);
+      CHECK(menu_pad_testing(),
             "test consumes navigation and confirm");
-      ozone_menu_entry_action(ozone, &entry, 0, MENU_ACTION_CANCEL);
-      CHECK(ozone->pad_preview.closing, "Back ends testing on release");
+      menu_entry_action(&entry, 0, MENU_ACTION_CANCEL);
+      CHECK(!menu_pad_testing(), "Back ends testing on release");
       memset(ozone, 0, sizeof(*ozone));
       CHECK(string_is_equal(menu_button_default_label(RETRO_DEVICE_ID_JOYPAD_B,
                   MENU_BUTTONS_XBOX), "A")

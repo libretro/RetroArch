@@ -13139,9 +13139,8 @@ unsigned menu_displaylist_build_list(
       {
          char text[NAME_MAX_LENGTH];
          char endpoint[80];
-         if (string_is_equal(menu_driver_ident(), "ozone"))
-            count += menu_entries_append_action(list, MSG_REMOTE_PAD_TEST,
-                  "remote_pad_test", MSG_REMOTE_PAD_TEST);
+         count += menu_entries_append_action(list, MSG_REMOTE_PAD_TEST,
+               "remote_pad_test", MSG_REMOTE_PAD_TEST);
          for (i = 0; i < ARRAY_SIZE(settings->arrays.remote_pad_recent); i++)
          {
             const char *address = settings->arrays.remote_pad_recent[i];

@@ -13927,6 +13927,15 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
          video_info->dims,
          header_height, list_x_offset);
 
+#ifdef HAVE_REMOTE_RETROPAD
+   if (menu_pad_testing())
+   {
+      menu_pad_draw(p_disp, userdata, video_info->dims, mui->font_data.list.font,
+            0, (int)video_width - VIDEO_SCALE_W(mui->nav_bar_layout_dims),
+            header_height, (int)video_height - VIDEO_SCALE_H(mui->nav_bar_layout_dims));
+      goto flush_list;
+   }
+#endif
    if (mui->popup.rows)
    {
       size_t j;
@@ -14009,6 +14018,12 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
             userdata, selection,
             video_info->dims, video_info->menu.flags, list_x_offset);
 
+#ifdef HAVE_REMOTE_RETROPAD
+   if (menu_pad_visible() && !mui->popup.rows)
+      menu_pad_draw(p_disp, userdata, video_info->dims, mui->font_data.list.font,
+            0, (int)video_width - VIDEO_SCALE_W(mui->nav_bar_layout_dims),
+            header_height + (int)(mui->content_height - mui->scroll_y), (int)video_height - VIDEO_SCALE_H(mui->nav_bar_layout_dims));
+#endif
 flush_list:
    /* Flush first layer of text
     * > Menu list only uses list and hint fonts */
