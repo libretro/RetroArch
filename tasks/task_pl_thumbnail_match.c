@@ -21,6 +21,7 @@
 #include <encodings/crc32.h>
 #include <file/file_path.h>
 #include <formats/rjson.h>
+#include <memmap.h>
 #include <queues/task_queue.h>
 #include <retro_dirent.h>
 #include <retro_miscellaneous.h>
@@ -42,6 +43,7 @@
 
 /* Bytes read or written per work item */
 #define PL_THUMB_MATCH_CHUNK     65536
+#define PL_THUMB_MATCH_RELEASE   (4 * PL_THUMB_MATCH_CHUNK)
 #define PL_THUMB_MATCH_MAX_CACHE (64 * 1024 * 1024)
 #define PL_THUMB_MATCH_VERSION   "1"
 #define PL_THUMB_MATCH_NONE      ((size_t)-1)
@@ -85,7 +87,8 @@ enum pl_thumb_match_flags
    PL_THUMB_MATCH_FLAG_SUMMED        = (1 << 6),
    /* Writes a pushed-out playlist's notes beside its table */
    PL_THUMB_MATCH_FLAG_SAVE          = (1 << 7),
-   PL_THUMB_MATCH_FLAG_OTHER_REGIONS = (1 << 8)
+   PL_THUMB_MATCH_FLAG_OTHER_REGIONS = (1 << 8),
+   PL_THUMB_MATCH_FLAG_RESERVED      = (1 << 9)
 };
 
 #ifdef HAVE_LIBRETRODB
@@ -380,6 +383,44 @@ static void pl_thumb_match_fail(pl_thumb_match_t *m)
    m->status  = PL_THUMB_MATCH_DONE;
 }
 
+static void pl_thumb_match_drop_cache(pl_thumb_match_t *m)
+{
+   if (m->flags & PL_THUMB_MATCH_FLAG_RESERVED)
+   {
+      memrelease(m->buf, m->buf_len);
+      m->flags &= ~PL_THUMB_MATCH_FLAG_RESERVED;
+   }
+   else
+      free(m->buf);
+   m->buf = NULL;
+}
+
+/* Large loads can give back the pages behind the parser while the
+ * table grows. A resolve only needs one chunk for its checksum. */
+static char *pl_thumb_match_cache_buffer(pl_thumb_match_t *m, size_t size)
+{
+   if (m->flags & PL_THUMB_MATCH_FLAG_RESOLVE)
+      size = size > PL_THUMB_MATCH_CHUNK ? PL_THUMB_MATCH_CHUNK : size;
+   else if (size >= 4 * PL_THUMB_MATCH_RELEASE)
+   {
+      size_t page = mempagesize();
+      if (page && !(PL_THUMB_MATCH_RELEASE % page))
+      {
+         char *buf = (char*)memreserve(size);
+         if (buf)
+         {
+            if (memcommit(buf, size))
+            {
+               m->flags |= PL_THUMB_MATCH_FLAG_RESERVED;
+               return buf;
+            }
+            memrelease(buf, size);
+         }
+      }
+   }
+   return (char*)malloc(size);
+}
+
 /* A load ends here; a resolve goes on to the playlist. */
 static void pl_thumb_match_cache_done(pl_thumb_match_t *m)
 {
@@ -388,8 +429,7 @@ static void pl_thumb_match_cache_done(pl_thumb_match_t *m)
       filestream_close(m->file);
       m->file = NULL;
    }
-   free(m->buf);
-   m->buf    = NULL;
+   pl_thumb_match_drop_cache(m);
    m->status = (m->flags & PL_THUMB_MATCH_FLAG_RESOLVE)
       ? PL_THUMB_MATCH_PLAYLIST : PL_THUMB_MATCH_DONE;
 }
@@ -405,12 +445,9 @@ static void pl_thumb_match_cache_open(pl_thumb_match_t *m)
    }
    m->flags |= PL_THUMB_MATCH_FLAG_CACHE_FOUND;
    size      = filestream_get_size(m->file);
-   /* A resolve only sums it, through one chunk */
    if (     size <= 0
          || size > PL_THUMB_MATCH_MAX_CACHE
-         || !(m->buf = (char*)malloc((m->flags & PL_THUMB_MATCH_FLAG_RESOLVE)
-               && size > PL_THUMB_MATCH_CHUNK
-               ? PL_THUMB_MATCH_CHUNK : (size_t)size)))
+         || !(m->buf = pl_thumb_match_cache_buffer(m, (size_t)size)))
    {
       pl_thumb_match_cache_done(m);
       return;
@@ -449,6 +486,7 @@ static void pl_thumb_match_cache_read(pl_thumb_match_t *m)
       pl_thumb_match_cache_done(m);
       return;
    }
+   m->buf_pos = 0; /* First page still committed during parsing. */
    m->depth  = 0;
    m->member = -1;
    m->status = PL_THUMB_MATCH_CACHE_PARSE;
@@ -503,9 +541,23 @@ static int pl_thumb_match_cache_token(pl_thumb_match_t *m)
          m->member = 5 + GFX_THUMBNAIL_RESULT_TYPES;
       else if (m->depth == 3)
       {
+         /* The parser advances in place. Earlier values have already
+          * been copied to the table. Never retire the current key. */
+         if ((m->flags & PL_THUMB_MATCH_FLAG_RESERVED) && !m->item_keys)
+         {
+            const char *key = rjson_get_lent_string(m->json, NULL);
+            if (key && (size_t)(key - m->buf) >= m->buf_pos + PL_THUMB_MATCH_RELEASE)
+            {
+               memdecommit(m->buf + m->buf_pos, PL_THUMB_MATCH_RELEASE, false);
+               m->buf_pos += PL_THUMB_MATCH_RELEASE;
+            }
+         }
          for (i = 0; i < 4; i++)
             if (string_is_equal(str, pl_thumb_match_keys[i]))
+            {
                m->member = 1 + (int)i;
+               return 0;
+            }
          if ((i = gfx_thumbnail_result_type_of(str))
                < GFX_THUMBNAIL_RESULT_TYPES)
             m->member = 5 + (int)i;
@@ -548,8 +600,7 @@ static void pl_thumb_match_cache_parse(pl_thumb_match_t *m)
    m->json = NULL;
    /* The results table owns the strings. Drop the cache before sort
     * scratch is allocated. */
-   free(m->buf);
-   m->buf = NULL;
+   pl_thumb_match_drop_cache(m);
    if (r < 0)
    {
       gfx_thumbnail_results_free(m->results);
@@ -1810,7 +1861,7 @@ static void pl_thumb_match_deinit(pl_thumb_match_t *m)
    if (m->systems != &m->first_system)
       free(m->systems);
    pl_thumb_match_cores_free(m->cores, m->core_count);
-   free(m->buf);
+   pl_thumb_match_drop_cache(m);
    gfx_thumbnail_results_free(m->results);
    gfx_thumbnail_results_free(m->notes);
 }

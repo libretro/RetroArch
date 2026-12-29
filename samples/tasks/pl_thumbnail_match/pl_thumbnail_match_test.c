@@ -33,6 +33,7 @@
 #include <encodings/crc32.h>
 #include <features/features_cpu.h>
 #include <formats/rjson.h>
+#include <memmap.h>
 #include <queues/task_queue.h>
 #include <vfs/vfs_implementation.h>
 
@@ -114,6 +115,21 @@ static bool failing_results_set(gfx_thumbnail_results_t *t, size_t rec,
       return false;
    return gfx_thumbnail_results_set(t, rec, type, name);
 }
+/* Make any later read of a retired cache page fail immediately. */
+static size_t retired_bytes;
+static bool refuse_reserve;
+static void *cache_reserve(size_t size)
+{
+   return refuse_reserve ? NULL : memreserve(size);
+}
+static void cache_decommit(void *base, size_t size, bool strict)
+{
+   (void)strict;
+   retired_bytes += size;
+   memdecommit(base, size, true);
+}
+#define memreserve cache_reserve
+#define memdecommit cache_decommit
 #define encoding_crc32 counted_crc32
 #define libretrodb_scan_step counted_scan_step
 #define gfx_thumbnail_results_add_prefixes failing_results_add
@@ -125,6 +141,8 @@ static bool failing_results_set(gfx_thumbnail_results_t *t, size_t rec,
 #undef gfx_thumbnail_results_add_prefixes
 #undef libretrodb_scan_step
 #undef encoding_crc32
+#undef memreserve
+#undef memdecommit
 
 #define FIX "fixture"
 
@@ -3962,6 +3980,57 @@ static void lane_lend(void)
       fprintf(stderr, "[pass] lend\n");
 }
 
+static void lane_cache_pages(void)
+{
+   static const char header[] = "{\"version\":\"1\",\"regions\":\"strict\",\"items\":[";
+   static const char row[] = "{\"path\":\"a.nes\",\"label\":\"A\\u0020B\","
+      "\"crc32\":\"1234\",\"system\":\"NES\",\"Named_Snaps\":\"art.png\"},";
+   size_t n = 16384;
+   size_t len = sizeof(header) - 1 + n * (sizeof(row) - 1) + 1;
+   char *data = (char*)malloc(len + 1);
+   size_t i;
+   unsigned pass;
+   CHECK(data, "allocate large cache fixture");
+   if (!data)
+      return;
+   memcpy(data, header, sizeof(header) - 1);
+   for (i = 0; i < n; i++)
+      memcpy(data + sizeof(header) - 1 + i * (sizeof(row) - 1), row, sizeof(row) - 1);
+   memcpy(data + len - 2, "]}", 3);
+   path_mkdir(FIX);
+   CHECK(write_text(FIX "/pages.thumbs", data), "write large cache");
+   for (pass = 0; pass < 2; pass++)
+   {
+      pl_thumb_match_t *m = (pl_thumb_match_t*)calloc(1, sizeof(*m));
+      CHECK(m, "allocate cache reader");
+      if (!m)
+         break;
+      retired_bytes = 0;
+      refuse_reserve = pass != 0;
+      strlcpy(m->cache_path, FIX "/pages.thumbs", sizeof(m->cache_path));
+      m->results = gfx_thumbnail_results_new();
+      pl_thumb_match_cache_open(m);
+      while (m->status == PL_THUMB_MATCH_CACHE_READ)
+         pl_thumb_match_cache_read(m);
+      while (m->status == PL_THUMB_MATCH_CACHE_PARSE)
+         pl_thumb_match_cache_parse(m);
+      CHECK(m->cache_crc == encoding_crc32(0, (const uint8_t*)data, len)
+            && !m->buf && !m->json && gfx_thumbnail_results_count(m->results) == n
+            && string_is_equal(gfx_thumbnail_results_find(m->results,
+                  "a.nes", "A B", "NES", 0), "art.png"), "large cache contents");
+      if (pass)
+         CHECK(!retired_bytes, "heap fallback owns all cache pages");
+      else if (mempagesize() && mempagesize() <= PL_THUMB_MATCH_CHUNK)
+         CHECK(retired_bytes >= len / 2 && retired_bytes < len,
+               "release consumed input during parse");
+      refuse_reserve = false;
+      pl_thumb_match_deinit(m);
+      free(m);
+   }
+   filestream_delete(FIX "/pages.thumbs");
+   free(data);
+}
+
 static void lane_cache_lend(void)
 {
    static const char data[] =
@@ -5066,6 +5135,7 @@ int main(void)
    lane_query_growth();
    lane_history_system();
    lane_cache_lend();
+   lane_cache_pages();
    lane_names();
    lane_table();
    lane_table_edges();

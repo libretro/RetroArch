@@ -8,6 +8,7 @@ LIBRETRO_COMM_DIR := $(REPO_ROOT)/libretro-common
 # The test includes the task, gfx_thumbnail_results.c and
 # gfx_thumbnail_match.c.
 SOURCES := pl_thumbnail_match_test.c \
+           $(LIBRETRO_COMM_DIR)/memmap/memmap.c \
            $(REPO_ROOT)/tasks/task_nbio_slice.c \
            $(REPO_ROOT)/playlist.c \
            $(REPO_ROOT)/menu/menu_rows.c \
