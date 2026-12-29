@@ -576,9 +576,8 @@ void menu_pad_draw(gfx_display_t *disp, void *userdata, unsigned dims,
    float dark[16] = COLOR_HEX_TO_FLOAT(0x323944, 1.0f);
    float key[16] = COLOR_HEX_TO_FLOAT(0x171C24, 1.0f);
    float on[16] = COLOR_HEX_TO_FLOAT(0x35E6DE, 1.0f);
-   float focus[16] = COLOR_HEX_TO_FLOAT(0xffb443, 1.0f);
+   float accent[16] = COLOR_HEX_TO_FLOAT(pad_preview.accent, 1.0f);
    float dim[16] = COLOR_HEX_TO_FLOAT(0x505966, 1.0f);
-   float *accent = pad_preview.pulse ? light : focus;
    float *body = pad_preview.dualsense ? light : shell;
    math_matrix_4x4 *matrix;
    uintptr_t disc;
@@ -621,7 +620,7 @@ void menu_pad_draw(gfx_display_t *disp, void *userdata, unsigned dims,
       for (i = 0; i < 4; i++)
       {
          int side = (i & 1) ? 1 : -1;
-         if (PAD_COLOR(RETRO_DEVICE_ID_JOYPAD_UP + i) != key)
+         if (PAD_COLOR(RETRO_DEVICE_ID_JOYPAD_UP + i) != &key[0])
          {
             /* Widen the fill towards the outer end of the key. A full
              * rectangle at the tip shows through both adjacent keys.
@@ -736,7 +735,7 @@ void menu_pad_draw(gfx_display_t *disp, void *userdata, unsigned dims,
    }
    if (nintendo)
       menu_pad_draw_arrows(disp, userdata, dims, PAD_X(cross_x),
-            PAD_Y(cross_y), scale, pad_preview.buttons);
+            PAD_Y(cross_y), scale, pad_preview.buttons | pad_preview.focus);
    for (i = 0; i < 2; i++)
    {
       int x = i ? 256 - layout->select_x : layout->select_x;
@@ -856,7 +855,7 @@ void menu_pad_software(void *ctx, unsigned dims, int left, int right,
 #define SW_X(v) (ox + (int)((v) * scale))
 #define SW_Y(v) (oy + (int)((v) * scale))
 #define SW_COLOR(id) ((pad_preview.buttons & (1u << (id))) ? on : \
-      (pad_preview.focus & (1u << (id))) ? (pad_preview.pulse ? 0xffced5e0 : 0xffffb443) : \
+      (pad_preview.focus & (1u << (id))) ? pad_preview.accent : \
       (pad_preview.dim & (1u << (id))) ? 0xff505966 : key)
 #define SW_BOX(a,b,w,h,c) rect(ctx, dims, SW_X(a) - (int)((w)*scale/2),       SW_Y(b) - (int)((h)*scale/2), MAX(1, (int)((w)*scale)), MAX(1, (int)((h)*scale)), c)
 #define SW_DISC(a,b,r,c) menu_pad_circle(ctx, dims, rect, SW_X(a), SW_Y(b), (int)((r)*scale), c)
@@ -924,7 +923,9 @@ void menu_pad_software(void *ctx, unsigned dims, int left, int right,
          for (r = 0; r < 3; r++)
             rect(ctx, dims, SW_X(x) - (i < 2 ? r : side * (r - 1)),
                   SW_Y(y) - (i < 2 ? side * (r - 1) : r),
-                  i < 2 ? 2*r+1 : 1, i < 2 ? 1 : 2*r+1, 0xffffffff);
+                  i < 2 ? 2*r+1 : 1, i < 2 ? 1 : 2*r+1,
+                  ((pad_preview.buttons | pad_preview.focus)
+                   & (1u << (RETRO_DEVICE_ID_JOYPAD_UP + i))) ? key : 0xffffffff);
       x = 128 + side * 63;
       y = i < 2 ? 48 : 31;
       SW_BOX(x, y, i < 2 ? 44 : 32, 14, SW_COLOR(id));
@@ -964,7 +965,7 @@ void menu_pad_software(void *ctx, unsigned dims, int left, int right,
       menu_stick_sw(ctx, dims, rect, SW_X(x), SW_Y(y), (int)(17 * scale),
             pad_preview.axes + 2*i, SW_COLOR(RETRO_DEVICE_ID_JOYPAD_L3 + i) == on);
       if (menu_pad_stick_focus(i, &x, &y))
-         SW_DISC(x, y, 4, pad_preview.pulse ? 0xffced5e0 : 0xffffb443);
+         SW_DISC(x, y, 4, pad_preview.accent);
    }
 #undef SW_X
 #undef SW_Y

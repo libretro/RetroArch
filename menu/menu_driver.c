@@ -460,7 +460,8 @@ static struct
    uint16_t focus;
    uint16_t dim;
    unsigned direction;
-   bool pulse;
+   uint32_t accent;
+   unsigned bind_phase;
    bool testing;
    bool closing;
 } pad_preview;
@@ -20104,7 +20105,9 @@ static void menu_pad_update(menu_list_t *menu_list, settings_t *settings)
          && rows->list[0].entry_idx && rows->list[0].entry_idx <= MAX_USERS;
    unsigned port = 0;
    pad_preview.focus = pad_preview.dim = pad_preview.direction = 0;
-   pad_preview.pulse = false;
+   pad_preview.accent = 0xffffb443u;
+   if (!(menu_state_get_ptr()->flags & MENU_ST_FLAG_IS_BINDING))
+      pad_preview.bind_phase = 0;
    pad_preview.visible = first && first->enum_idx == MSG_REMOTE_PAD_TEST;
    pad_preview.column = false;
    /* Use the row ID so filtered lists retain the original port number. */
@@ -20164,8 +20167,17 @@ static void menu_pad_update(menu_list_t *menu_list, settings_t *settings)
          unsigned target = RARCH_BIND_LIST_END;
          if (menu->flags & MENU_ST_FLAG_IS_BINDING)
          {
+            /* Ease between two amber shades once per 96 menu frames.
+             * All renderers share the same phase, even on redraw. */
+            float t = pad_preview.bind_phase / 48.0f;
+            pad_preview.bind_phase = (pad_preview.bind_phase + 1) % 96;
+            if (t > 1.0f)
+               t = 2.0f - t;
+            t = t * t * (3.0f - 2.0f * t);
+            pad_preview.accent = 0xffffa12du
+                  + ((unsigned)(48.0f * t + 0.5f) << 8)
+                  + (unsigned)(54.0f * t + 0.5f);
             target = menu->input_binds.out_id;
-            pad_preview.pulse = (menu->current_time_us / 300000) & 1;
          }
          else if (selected && selected->setting && selected->setting->type == ST_BIND)
             target = selected->setting->detail.bind_type - MENU_SETTINGS_BIND_BEGIN;

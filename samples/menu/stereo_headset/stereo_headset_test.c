@@ -1282,20 +1282,23 @@ static void lane_port_controls_rows(void)
    input_config_plays_as_release(3);
    settings->uints.input_joypad_index[2] = port3;
 
-   /* Port 1 Controls: Controllers, then Device Index */
    open_port_controls(1);
-   CHECK(menu_st->selection_ptr == 0 && row(ctl) == 0
-         && row("input_player1_joypad_index") == 1,
-         "Port 1 Controls does not start with Controllers, then Device "
-         "Index (rows %d, %d)", row(ctl),
-         row("input_player1_joypad_index"));
+   di = row("input_player1_joypad_index");
+   CHECK(menu_st->selection_ptr == 0 && row(ctl) == 0,
+         "Port 1 Controls does not start with Controllers");
+#ifdef HAVE_REMOTE_RETROPAD
+   CHECK(row("input_port_test") == 1 && di == 2,
+         "expected Test Controller followed by Device Index, got index %d", di);
+#else
+   CHECK(di == 1, "expected Device Index after Controllers, got index %d", di);
+#endif
    CHECK(row(add) < 0 && row_of_type(pad_a) < 0 && row_of_type(pad_b) < 0,
          "Port 1 Controls lists Add Controller or a controller itself");
    row_sublabel(0, s, sizeof(s));
    CHECK(string_is_equal(s, "Add a controller to this player, or "
          "choose which player each of its controllers plays as."),
          "Controllers' sublabel on Port 1 Controls is \"%s\"", s);
-   row_sublabel(1, s, sizeof(s));
+   row_sublabel(di, s, sizeof(s));
    CHECK(string_is_equal(s,
             "The physical controller as recognized by RetroArch."),
          "Device Index's sublabel on Port 1 Controls is \"%s\"", s);

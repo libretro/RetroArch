@@ -744,6 +744,84 @@ static void phase_connect(void)
    check_find_hint(true, "two Harness Pads");
 }
 
+#ifdef HAVE_REMOTE_RETROPAD
+static void mapping_rect(void *ctx, unsigned dims, int x, int y,
+      unsigned w, unsigned h, uint32_t color)
+{
+   if (color == 0xffffb443)
+      *(int*)ctx = x + w / 2;
+}
+
+static void mapping_label(void *ctx, unsigned dims, int x, int y,
+      int height, const char *text, uint32_t color)
+{
+}
+
+static int mapping_focus_x(void)
+{
+   int x = -1;
+   menu_frame();
+   menu_pad_software(&x, VIDEO_SCALE_PACK(264, 224), 0, 264, 0, 224,
+         mapping_rect, mapping_label);
+   return x;
+}
+#endif
+
+static void lane_port_mapping(void)
+{
+   open_port_controls(2);
+   press_ok(row(MENU_ENUM_LABEL_INPUT_PORT_ANALOG_STR));
+   check(row("input_player2_analog_dpad_mode") >= 0, "analog page lost port 2");
+   open_port_controls(2);
+   press_ok(row(MENU_ENUM_LABEL_INPUT_PORT_PERIPHERALS_STR));
+   check(row("input_player2_mouse_index") >= 0 && row("input_player2_keyboard_index") >= 0,
+         "keyboard and mouse page lost port 2");
+   open_port_controls(2);
+   press_ok(row(MENU_ENUM_LABEL_INPUT_PORT_OPTIONS_STR));
+   check(row("input_player2_touchpad") >= 0, "controller settings lost port 2");
+#ifdef HAVE_REMOTE_RETROPAD
+   open_port_controls(1);
+   {
+      menu_rows_t *buf = selection_buf();
+      struct retro_keybind *bind = input_config_bind_edit(0, RETRO_DEVICE_ID_JOYPAD_B);
+      struct retro_keybind *profile = input_autoconf_bind_edit(0, RETRO_DEVICE_ID_JOYPAD_A);
+      struct retro_keybind saved = *bind;
+      struct retro_keybind original = *profile;
+      size_t i;
+      int south, east;
+      for (i = 0; i < buf->size; i++)
+      {
+         menu_file_list_cbs_t *cb = (menu_file_list_cbs_t*)buf->list[i].actiondata;
+         if (cb && cb->setting && cb->setting->type == ST_BIND
+               && cb->setting->detail.bind_type == MENU_SETTINGS_BIND_BEGIN + RETRO_DEVICE_ID_JOYPAD_B)
+            break;
+      }
+      check(i < buf->size && menu_pad_column(), "missing binding or live port preview");
+      if (i < buf->size)
+      {
+         menu_state_get_ptr()->selection_ptr = i;
+         bind->joykey = NO_BTN;
+         bind->joyaxis = AXIS_NONE;
+         south = mapping_focus_x();
+         bind->joykey = profile->joykey = 25;
+         east = mapping_focus_x();
+         check(south > 0 && east > south, "B mapped to east stayed at %d -> %d", south, east);
+         press_ok(row("input_player1_bind_all_bind_defaults"));
+         check(menu_state_get_ptr()->dialog_st.confirm_cmd == MENU_CONFIRM_PORT_RESET
+               && menu_state_get_ptr()->dialog_st.button_highlight == 0
+               && bind->joykey == 25, "reset must wait for confirmation");
+         menu_driver_iterate(menu_state_get_ptr(), disp_get_ptr(), anim_get_ptr(),
+               config_get_ptr(), MENU_ACTION_CANCEL, menu_state_get_ptr()->current_time_us);
+         check(bind->joykey == 25 && !menu_state_get_ptr()->dialog_st.confirm_cmd,
+               "cancel must preserve the custom mapping");
+      }
+      *bind = saved;
+      *profile = original;
+   }
+#endif
+   open_top();
+}
+
 /* The tag follows the pad, not the slot; a placeholder serial
  * counts as none, so the ports tell two clones apart */
 static void phase_swap(void)
@@ -1388,6 +1466,7 @@ int main(int argc, char *argv[])
    retroarch_menu_running();
 
    phase_connect();
+   lane_port_mapping();
    phase_swap();
    phase_serial();
    phase_clash_order();
