@@ -722,6 +722,9 @@ struct slang_framebuffer
    /* The target's size, in VIDEO_SCALE_PACK's layout. */
    unsigned size_dims;
    VkFormat format;
+   /* How it is read in swizzle_format, and as it lies in any other */
+   VkFormat swizzle_format;
+   VkComponentMapping swizzle;
    unsigned max_levels;
    const VkPhysicalDeviceMemoryProperties *memory_properties;
    VkDevice device;
@@ -755,8 +758,8 @@ static void slang_framebuffer_free(struct slang_framebuffer *fb);
 static struct slang_framebuffer *slang_framebuffer_new(VkDevice device,
       const VkPhysicalDeviceMemoryProperties *mem_props,
       unsigned max_width, unsigned max_height,
-      VkFormat format, unsigned max_levels, bool clear,
-      FramebufferMemoryPool *mem_pool);
+      VkFormat format, const VkComponentMapping *swizzle,
+      unsigned max_levels, bool clear, FramebufferMemoryPool *mem_pool);
 /* Frees *fb if set and nulls it. */
 static void slang_framebuffer_delete(struct slang_framebuffer **fb);
 static void slang_framebuffer_release(struct slang_framebuffer *fb,
@@ -1086,6 +1089,7 @@ struct vulkan_filter_chain
    unsigned num_deferred;
    CommonResources common;
    VkFormat original_format;
+   VkComponentMapping original_swizzle;
 
    vulkan_filter_chain_texture input_texture;
    vulkan_filter_chain_texture history_input;
@@ -1974,6 +1978,7 @@ static struct vulkan_filter_chain *slang_chain_new(
    chain->cache             = info->pipeline_cache;
    chain->beside            = info->beside;
    chain->original_format   = info->original_format;
+   chain->original_swizzle  = info->original_swizzle;
    chain->queue_lock_handle = info->queue_lock_handle;
    chain->wait_submissions  = info->wait_submissions;
    common_resources_init(&chain->common, info->device,
@@ -2705,7 +2710,7 @@ static bool slang_chain_init_history(struct vulkan_filter_chain *chain)
                chain->device, &chain->memory_properties,
                VIDEO_SCALE_W(chain->max_input_size_dims),
                VIDEO_SCALE_H(chain->max_input_size_dims),
-               chain->original_format,
+               chain->original_format, &chain->original_swizzle,
                1, false, &chain->common.framebuffer_pool)))
          return false;
       chain->num_history++;
@@ -4566,7 +4571,7 @@ static bool slang_pass_init_feedback(struct slang_pass *pass)
    pass->fb_feedback = slang_framebuffer_new(pass->device, pass->memory_properties,
          VIDEO_SCALE_W(pass->current_framebuffer_size_dims),
          VIDEO_SCALE_H(pass->current_framebuffer_size_dims),
-         pass->pass_info.rt_format, pass->pass_info.max_levels,
+         pass->pass_info.rt_format, NULL, pass->pass_info.max_levels,
          pass->framebuffer && pass->framebuffer->clear,
          pass->common ? &pass->common->framebuffer_pool : NULL);
    return pass->fb_feedback != NULL;
@@ -4729,7 +4734,7 @@ static bool slang_pass_build_layout(struct slang_pass *pass)
       if (!(pass->framebuffer = slang_framebuffer_new(pass->device, pass->memory_properties,
                VIDEO_SCALE_W(pass->current_framebuffer_size_dims),
                VIDEO_SCALE_H(pass->current_framebuffer_size_dims),
-               pass->pass_info.rt_format, pass->pass_info.max_levels,
+               pass->pass_info.rt_format, NULL, pass->pass_info.max_levels,
                spirv_can_discard(pass->fragment_shader, pass->num_fragment_shader),
                &pass->common->framebuffer_pool)))
          return false;
@@ -5618,8 +5623,8 @@ static void slang_pass_build_commands(struct slang_pass *pass,
 static struct slang_framebuffer *slang_framebuffer_new(VkDevice device,
       const VkPhysicalDeviceMemoryProperties *mem_props,
       unsigned max_width, unsigned max_height,
-      VkFormat format, unsigned max_levels, bool clear,
-      FramebufferMemoryPool *mem_pool)
+      VkFormat format, const VkComponentMapping *swizzle,
+      unsigned max_levels, bool clear, FramebufferMemoryPool *mem_pool)
 {
    struct slang_framebuffer *fb = (struct slang_framebuffer*)
       calloc(1, sizeof(*fb));
@@ -5632,6 +5637,11 @@ static struct slang_framebuffer *slang_framebuffer_new(VkDevice device,
    fb->device            = device;
    fb->mem_pool          = mem_pool;
    fb->clear             = clear;
+   if (swizzle)
+   {
+      fb->swizzle_format = format;
+      fb->swizzle        = *swizzle;
+   }
 
    RARCH_LOG("[Vulkan] Creating framebuffer %ux%u (max %u level(s)).\n",
          max_width, max_height, max_levels);
@@ -5760,10 +5770,10 @@ static bool slang_framebuffer_build(struct slang_framebuffer *fb)
    view_info.image                           = new_image;
    view_info.viewType                        = VK_IMAGE_VIEW_TYPE_2D;
    view_info.format                          = fb->format;
-   view_info.components.r                    = VK_COMPONENT_SWIZZLE_R;
-   view_info.components.g                    = VK_COMPONENT_SWIZZLE_G;
-   view_info.components.b                    = VK_COMPONENT_SWIZZLE_B;
-   view_info.components.a                    = VK_COMPONENT_SWIZZLE_A;
+   if (fb->format == fb->swizzle_format)
+      view_info.components                   = fb->swizzle;
+   else /* 0 is VK_COMPONENT_SWIZZLE_IDENTITY */
+      memset(&view_info.components, 0, sizeof(view_info.components));
    view_info.subresourceRange.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
    view_info.subresourceRange.baseMipLevel   = 0;
    view_info.subresourceRange.levelCount     = new_levels;
@@ -5772,6 +5782,8 @@ static bool slang_framebuffer_build(struct slang_framebuffer *fb)
 
    if (vkCreateImageView(fb->device, &view_info, NULL, &new_view) != VK_SUCCESS)
       goto error;
+   /* An attachment is as it lies */
+   memset(&view_info.components, 0, sizeof(view_info.components));
    view_info.subresourceRange.levelCount     = 1;
    if (vkCreateImageView(fb->device, &view_info, NULL, &new_fb_view) != VK_SUCCESS)
       goto error;

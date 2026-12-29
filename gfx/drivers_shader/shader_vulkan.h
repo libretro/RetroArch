@@ -108,6 +108,9 @@ struct vulkan_filter_chain_create_info
    unsigned num_passes;
 
    VkFormat original_format;
+   /* How a copy of a frame in original_format is read: as the frame's own
+    * view is. All 0 is as it lies. */
+   VkComponentMapping original_swizzle;
    unsigned max_input_dims;      /* VIDEO_SCALE_PACK */
    struct vulkan_filter_chain_swapchain_info swapchain;
    /* Frames may come inside a larger image (padded_dims, origin): the

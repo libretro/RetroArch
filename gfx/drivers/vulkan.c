@@ -193,7 +193,7 @@ static VkFormat vulkan_pick_10bit_sampled_format(
    swizzle->r = VK_COMPONENT_SWIZZLE_R;
    swizzle->g = VK_COMPONENT_SWIZZLE_G;
    swizzle->b = VK_COMPONENT_SWIZZLE_B;
-   swizzle->a = VK_COMPONENT_SWIZZLE_A;
+   swizzle->a = VK_COMPONENT_SWIZZLE_ONE;
 
    vkGetPhysicalDeviceFormatProperties(gpu,
          VK_FORMAT_A2R10G10B10_UNORM_PACK32, &props);
@@ -3862,7 +3862,7 @@ static void vulkan_frame_mem_upload(vk_t *vk, struct vk_per_frame *chain,
       chain->texture_optimal = vulkan_create_texture(vk,
             &chain->texture_optimal,
             VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), vk->tex_fmt,
-            NULL, NULL, VULKAN_TEXTURE_DYNAMIC);
+            NULL, &vk->tex_swizzle, VULKAN_TEXTURE_DYNAMIC);
    }
 
    if (fm->tex.flags & VK_TEX_FLAG_NEED_MANUAL_CACHE_MANAGEMENT)
@@ -8063,6 +8063,10 @@ static void vulkan_filter_chain_info_init(vk_t *vk,
    info->command_pool          = vk->swapchain[vk->context->current_frame_index].cmd_pool;
    info->num_passes            = 0;
    info->original_format       = VK_REMAP_TO_TEXFMT(vk->tex_fmt);
+   if (vk->flags & VK_FLAG_HW_ENABLE)
+      memset(&info->original_swizzle, 0, sizeof(info->original_swizzle));
+   else
+      info->original_swizzle   = vk->tex_swizzle;
    /* A hardware core's frames are its own images, of the size it draws:
     * passes and history resize to each, so none is made for its maximum. */
    info->max_input_dims        = (vk->flags & VK_FLAG_HW_ENABLE)
@@ -9037,6 +9041,7 @@ static vulkan_filter_chain_t *vulkan_media_planar_chain(vk_t *vk, unsigned i)
    info.frame_rect = false;
    info.frame_planar = true;
    info.original_format = VK_FORMAT_R8_UNORM;
+   memset(&info.original_swizzle, 0, sizeof(info.original_swizzle));
    if (i)
    {
       info.swapchain.render_pass = vk->sdr_render_pass;
@@ -10811,7 +10816,12 @@ static void *vulkan_init(const video_info_t *video)
       vk->tex_fmt        = vulkan_pick_10bit_sampled_format(
             vk->context->gpu, &vk->tex_swizzle);
    else
+   {
       vk->tex_fmt        = video->rgb32 ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R5G6B5_UNORM_PACK16;
+      /* The X of XRGB8888 can be anything, and a shader may read alpha */
+      if (video->rgb32)
+         vk->tex_swizzle.a = VK_COMPONENT_SWIZZLE_ONE;
+   }
    if (video->force_aspect)
       vk->flags         |=  VK_FLAG_KEEP_ASPECT;
    else
@@ -13629,8 +13639,9 @@ static bool vulkan_views_images(vk_t *vk, struct vk_per_frame *pf,
       if (     img->dims   != VIDEO_SCALE_PACK(v->width, v->height)
             || img->format != VK_REMAP_TO_TEXFMT(view_fmt))
          *img = vulkan_create_texture(vk, img->image ? img : NULL,
-               v->width, v->height, view_fmt, NULL, NULL,
-               VULKAN_TEXTURE_DYNAMIC);
+               v->width, v->height, view_fmt, NULL,
+               ((vk->flags & VK_FLAG_HW_ENABLE) || vk->movie_texture)
+                  ? NULL : &vk->tex_swizzle, VULKAN_TEXTURE_DYNAMIC);
       if (!img->image)
          return false;
    }
@@ -19645,7 +19656,7 @@ static bool vulkan_frame(void *data, const void *frame,
          }
          GFX_INSTR_INC(GFX_INSTR_FRAME_TEX_CREATE);
          chain->texture = vulkan_create_texture(vk, &chain->texture,
-               frame_width, frame_height, vk->tex_fmt, NULL, NULL,
+               frame_width, frame_height, vk->tex_fmt, NULL, &vk->tex_swizzle,
                chain->texture_optimal.memory
                ? VULKAN_TEXTURE_STAGING : VULKAN_TEXTURE_STREAMED);
 
@@ -19662,7 +19673,7 @@ static bool vulkan_frame(void *data, const void *frame,
                   &chain->texture_optimal,
                   frame_width, frame_height,
                   chain->texture.format, /* Ensure we use the original format and not any remapped format. */
-                  NULL, NULL, VULKAN_TEXTURE_DYNAMIC);
+                  NULL, &vk->tex_swizzle, VULKAN_TEXTURE_DYNAMIC);
          }
       }
 
@@ -19678,7 +19689,7 @@ static bool vulkan_frame(void *data, const void *frame,
                   &chain->texture_optimal,
                   frame_width, frame_height,
                   chain->texture.format,
-                  NULL, NULL, VULKAN_TEXTURE_DYNAMIC);
+                  NULL, &vk->tex_swizzle, VULKAN_TEXTURE_DYNAMIC);
          }
       }
       else
@@ -19720,7 +19731,7 @@ static bool vulkan_frame(void *data, const void *frame,
                      &chain->texture_optimal,
                      frame_width, frame_height,
                      chain->texture.format,
-                     NULL, NULL, VULKAN_TEXTURE_DYNAMIC);
+                     NULL, &vk->tex_swizzle, VULKAN_TEXTURE_DYNAMIC);
             }
             else
                vulkan_texture_defer_copy(vk, &chain->texture_optimal);
@@ -21893,7 +21904,7 @@ static bool vulkan_get_current_sw_framebuffer(void *data,
       vk->flags       |=  VK_FLAG_TEXTURE_FOR_LEND;
       chain->texture   = vulkan_create_texture(vk, &chain->texture,
             framebuffer->width, framebuffer->height, vk->tex_fmt,
-            NULL, NULL, VULKAN_TEXTURE_STREAMED);
+            NULL, &vk->tex_swizzle, VULKAN_TEXTURE_STREAMED);
       vk->flags       &= ~VK_FLAG_TEXTURE_FOR_LEND;
       {
          struct vk_texture *texture = &chain->texture;
@@ -21908,7 +21919,7 @@ static bool vulkan_get_current_sw_framebuffer(void *data,
                framebuffer->width,
                framebuffer->height,
                chain->texture.format, /* Ensure we use the non-remapped format. */
-               NULL, NULL, VULKAN_TEXTURE_DYNAMIC);
+               NULL, &vk->tex_swizzle, VULKAN_TEXTURE_DYNAMIC);
       }
       /* Sampled whenever it exists, and of the old format */
       else if (chain->texture_optimal.memory != VK_NULL_HANDLE)
