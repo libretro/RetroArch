@@ -659,10 +659,30 @@ static void media_edit_label(char *text, size_t len, int row, int state)
       strlcpy(text, name, len);
 }
 
+/* GPU rectangles blend natively. Software grids supply a row compositor
+ * that expects clipped coordinates and an opaque destination. */
+static void media_edit_fill(void *ctx, unsigned dims, menu_grid_rect_t rect,
+      menu_grid_span_t blend, int x, int y, int w, int h, uint32_t color)
+{
+   int end;
+   if (!(color >> 24) || w <= 0 || h <= 0)
+      return;
+   if (!blend || (color >> 24) == 255)
+   {
+      rect(ctx, dims, x, y, w, h, color);
+      return;
+   }
+   end = MIN(y+h, (int)VIDEO_SCALE_H(dims));
+   w = MIN(x+w, (int)VIDEO_SCALE_W(dims)) - MAX(0, x);
+   if (w > 0)
+      for (y = MAX(0, y); y < end; y++)
+         blend(ctx, dims, MAX(0, x), y, w, color);
+}
+
 /* Rasterize the same signed distances as the playback textures.
  * Merge adjacent pixels with equal coverage into horizontal spans. */
 static void media_edit_icon(void *ctx, unsigned dims, menu_grid_rect_t rect,
-      int left, int top, int side, unsigned icon, uint32_t bg, bool blend)
+      int left, int top, int side, unsigned icon, menu_grid_span_t blend)
 {
    int y;
    double step = 96.0 / side;
@@ -678,18 +698,8 @@ static void media_edit_icon(void *ctx, unsigned dims, menu_grid_rect_t rect,
          if (a == prev)
             continue;
          if (prev)
-         {
-            /* Let the GPU blend white coverage over the actual canvas.
-             * Software grids overwrite pixels and need the final RGB. */
-            uint32_t color = (prev << 24) | 0xffffffu;
-            if (!blend)
-            {
-               unsigned k = 255-prev;
-               color = 0xff000000u | ((prev + ((bg>>16)&255)*k/255)<<16)
-                     | ((prev + ((bg>>8)&255)*k/255)<<8) | (prev + (bg&255)*k/255);
-            }
-            rect(ctx, dims, left+start, top+y, x-start, 1, color);
-         }
+            media_edit_fill(ctx, dims, rect, blend, left+start, top+y,
+                  x-start, 1, (prev << 24) | 0xffffffu);
          start = x;
          prev = a;
       }
@@ -697,7 +707,7 @@ static void media_edit_icon(void *ctx, unsigned dims, menu_grid_rect_t rect,
 }
 
 static void media_edit_draw(void *ctx, unsigned dims, menu_grid_rect_t rect,
-      menu_grid_label_t label, int draft, int view, const gfx_media_layout_t *l, int state, bool blend)
+      menu_grid_label_t label, int draft, int view, const gfx_media_layout_t *l, int state, menu_grid_span_t blend)
 {
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    int i, seconds = (view & 65535) / MEDIA_DEMO_TICKS_PER_SECOND;
@@ -710,7 +720,7 @@ static void media_edit_draw(void *ctx, unsigned dims, menu_grid_rect_t rect,
             msg_hash_to_str(MSG_MEDIA_SHOW_CONTROLS), 0xff48d8cc);
       return;
    }
-   rect(ctx, dims, r.x, r.y, r.w, r.h, menu_media_fill(style, true));
+   media_edit_fill(ctx, dims, rect, blend, r.x, r.y, r.w, r.h, menu_media_fill(style, true));
    /* Paint shortcuts last, matching playback hit priority. */
    for (i = 0; i < MEDIA_SLOT_COUNT; i++)
    {
@@ -751,11 +761,11 @@ static void media_edit_draw(void *ctx, unsigned dims, menu_grid_rect_t rect,
          for (y = 0; y < radius; y++)
          {
             int dx = menu_media_inset(radius, y);
-            rect(ctx, dims, r.x+dx, r.y+y, r.w-2*dx, 1, bg);
-            rect(ctx, dims, r.x+dx, r.y+r.h-1-y, r.w-2*dx, 1, bg);
+            media_edit_fill(ctx, dims, rect, blend, r.x+dx, r.y+y, r.w-2*dx, 1, bg);
+            media_edit_fill(ctx, dims, rect, blend, r.x+dx, r.y+r.h-1-y, r.w-2*dx, 1, bg);
          }
          if (r.h > radius*2)
-            rect(ctx, dims, r.x, r.y+radius, r.w, r.h-2*radius, bg);
+            media_edit_fill(ctx, dims, rect, blend, r.x, r.y+radius, r.w, r.h-2*radius, bg);
          if (command == 1 || command == 2)
          {
             int sign = command == 1 ? -1 : 1;
@@ -773,7 +783,7 @@ static void media_edit_draw(void *ctx, unsigned dims, menu_grid_rect_t rect,
             }
          }
          if (side)
-            media_edit_icon(ctx, dims, rect, cx-side/2, cy-side/2, side, icon, bg, blend);
+            media_edit_icon(ctx, dims, rect, cx-side/2, cy-side/2, side, icon, blend);
       }
       if ((state & MEDIA_EDIT_ACTIVE) && (item == MEDIA_EDIT_SLOT(state) ||
             (MEDIA_EDIT_GROUP(state) & (1 << item))))

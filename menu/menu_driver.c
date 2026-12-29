@@ -6591,7 +6591,7 @@ void menu_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
    unsigned i;
 #ifdef HAVE_OVERLAY
 #ifdef HAVE_GFX_WIDGETS
-   if (widget_placement_draw(ctx, dims, rect, label))
+   if (widget_placement_draw(ctx, dims, rect, label, blend))
       return;
 #endif
    if (overlay_canvas_try_draw(ctx, dims, rect, label, blend))

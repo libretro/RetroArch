@@ -352,7 +352,7 @@ static void media_placement_input(enum menu_action action, int w, int h,
 }
 
 static void media_placement_draw(void *ctx, unsigned dims,
-      menu_grid_rect_t rect, menu_grid_label_t label, int draft, bool blend)
+      menu_grid_rect_t rect, menu_grid_label_t label, int draft, menu_grid_span_t blend)
 {
    static const enum msg_hash_enums names[] = {
       MSG_MEDIA_CONTROL_SIZE, MSG_MEDIA_SEEK_STEP, MSG_MEDIA_HIDE_DELAY, MSG_RESET };
