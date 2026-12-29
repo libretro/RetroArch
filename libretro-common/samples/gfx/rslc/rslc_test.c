@@ -1156,6 +1156,69 @@ static void test_derivatives(void)
    }
 }
 
+/* One fragment or vertex stage as text, or as SPIR-V; NULL and its
+ * message in @err where it is refused. */
+static bool stage_of(const char *body, enum rslc_stage stage, enum rslc_dst dst,
+      unsigned version, struct rslc_opts *o, struct rslc_result *r, char *err)
+{
+   char src[2048];
+   int  n = sprintf(src, "#version 450\nlayout(location = 0) in vec4 v;\n"
+         "layout(location = 0) out vec4 o;\n"
+         "layout(set = 0, binding = 2) uniform sampler2D S;\n%s", body);
+   memset(o, 0, sizeof(*o));
+   memset(r, 0, sizeof(*r));
+   err[0]     = '\0';
+   o->dst     = dst;
+   o->version = version;
+   o->err     = err;
+   o->err_cap = 256;
+   return rslc_compile(src, (size_t)n, stage, o, r);
+}
+
+/* A bias reaches every lookup that takes one, and only a fragment stage
+ * has any; the relational builtins are for vectors. */
+static void test_bias(void)
+{
+   static const char *const looks[] = {
+      "o = texture(S, v.xy, 1.5); }",
+      "o = textureOffset(S, v.xy, ivec2(1), 1.5); }",
+      "o = textureProj(S, v.xyz, 1.5); }",
+      "o = textureProjOffset(S, v.xyz, ivec2(1), 1.5); }"
+   };
+   struct rslc_opts   o;
+   struct rslc_result r;
+   char   err[256];
+   char   body[256];
+   size_t i;
+   for (i = 0; i < sizeof(looks) / sizeof(looks[0]); i++)
+   {
+      sprintf(body, "void main() { %s", looks[i]);
+      if (stage_of(body, RSLC_STAGE_FRAGMENT, RSLC_DST_SPIRV, 0, &o, &r, err))
+      {
+         size_t k;
+         bool   found = false;
+         /* OpImageSampleImplicitLod and OpImageSampleProjImplicitLod */
+         for (k = 5; k < r.spirv_len && (r.spirv[k] >> 16); k += r.spirv[k] >> 16)
+            if (     ((r.spirv[k] & 0xffffu) == 87u || (r.spirv[k] & 0xffffu) == 91u)
+                  && (r.spirv[k] >> 16) > 5 && (r.spirv[k + 5] & 1u))
+               found = true;
+         CHECK(found);
+         rslc_result_free(&r, &o);
+      }
+      else
+         CHECK(false);
+      sprintf(body, "void main() { gl_Position = v; %s", looks[i]);
+      CHECK(!stage_of(body, RSLC_STAGE_VERTEX, RSLC_DST_SPIRV, 0, &o, &r, err));
+      CHECK(strstr(err, "fragment stage") != NULL);
+   }
+   CHECK(!stage_of("void main() { o = vec4(lessThan(v.x, v.y)); }", RSLC_STAGE_FRAGMENT,
+         RSLC_DST_SPIRV, 0, &o, &r, err));
+   CHECK(stage_of("void main() { o = vec4(lessThan(v, v.yxzw)); }", RSLC_STAGE_FRAGMENT,
+         RSLC_DST_SPIRV, 0, &o, &r, err));
+   if (r.blob)
+      rslc_result_free(&r, &o);
+}
+
 /* --glsl <in> <version> [es]: print a stage as GLSL to stdout, with the
  * interface named as RetroArch's glcore driver names it.
  * --hlsl <in> <model>: print it as HLSL for shader model 40 / 50.
@@ -2807,6 +2870,7 @@ int main(int argc, char **argv)
    test_folding_int_min();
    test_most_params();
    test_derivatives();
+   test_bias();
    test_glsl();
    test_glsl_reserved();
    test_glsl_flatten();

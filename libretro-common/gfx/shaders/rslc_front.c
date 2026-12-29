@@ -4139,6 +4139,13 @@ static uint32_t rslc_p_call(struct rslc_parser *p, struct rslc_sym *name, uint32
 #endif
       if (!rslc_p_resolve_builtin(p, bs, args, nargs, &ret, line))
          return 0;
+      /* scalars compare with the operators */
+      if (name->bfn >= RSLC_BFN_LESSTHAN && name->bfn <= RSLC_BFN_NOT
+            && rslc_p_node(p, args[0])->type->kind == RSLC_TY_SCALAR)
+      {
+         rslc_err(p->c, "a vector goes into ", name->str, line);
+         return 0;
+      }
 #ifdef RSLC_EXTENDED
       /* an atomic works on a member of a storage buffer in place */
       if (name->bfn >= RSLC_BFN_ATOMICADD && name->bfn <= RSLC_BFN_ATOMICCOMPSWAP

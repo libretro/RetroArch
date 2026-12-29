@@ -3333,6 +3333,8 @@ static RSLC_NOINLINE uint32_t spv_builtin_node(struct spv_emit *e, const struct 
        * in, or that comes after it (a cube array's, or a gather's) */
       uint32_t dref = 0;
       bool     drefarg = false;
+      /* the last argument of these is a bias, where it is there */
+      bool     bias = false;
       if (!stid || (!implicit_ok && !lod0))
          return 0;
 #ifdef RSLC_EXTENDED
@@ -3351,6 +3353,15 @@ static RSLC_NOINLINE uint32_t spv_builtin_node(struct spv_emit *e, const struct 
 #endif
       /* image type id: the OpTypeImage made with the sampled image */
       imgt = e->tinfo[t0->id].img;
+      if (bfn == RSLC_BFN_TEXTURE || bfn == RSLC_BFN_TEXTUREPROJ)
+         bias = nargs == 3 && !drefarg;
+      else if (bfn == RSLC_BFN_TEXTUREOFFSET || bfn == RSLC_BFN_TEXTUREPROJOFFSET)
+         bias = nargs == 4 && !drefarg;
+      if (bias && !implicit_ok)
+      {
+         rslc_err(e->c, "a texture bias belongs to a fragment stage", NULL, n->line);
+         return 0;
+      }
       switch (bfn)
       {
          case RSLC_BFN_TEXTURESIZE:
@@ -3421,7 +3432,7 @@ static RSLC_NOINLINE uint32_t spv_builtin_node(struct spv_emit *e, const struct 
                mask     = SPV_IMG_LOD;
                ops[k++] = lod0;
             }
-            else if (nargs == (bfn == RSLC_BFN_TEXTURE ? 3u : 4u) && !drefarg)
+            else if (bias)
             {
                mask     = SPV_IMG_BIAS;
                ops[k++] = args[nargs - 1];
@@ -3480,7 +3491,14 @@ static RSLC_NOINLINE uint32_t spv_builtin_node(struct spv_emit *e, const struct 
                ops[k++] = lod0;
             }
             else
+            {
                op = SpvOpImageSampleProjImplicitLod;
+               if (bias)
+               {
+                  mask     = SPV_IMG_BIAS;
+                  ops[k++] = args[nargs - 1];
+               }
+            }
             if (bfn == RSLC_BFN_TEXTUREPROJOFFSET || bfn == RSLC_BFN_TEXTUREPROJLODOFFSET
                   || bfn == RSLC_BFN_TEXTUREPROJGRADOFFSET)
             {
