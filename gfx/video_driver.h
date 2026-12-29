@@ -1710,6 +1710,15 @@ enum shader_load_state
  * while it is: the clear of busy is what publishes the step's writes. */
 struct slang_text_target;
 
+/* A main load's begin, once its preset has been read */
+enum shader_load_begin_state
+{
+   SHADER_LOAD_BEGIN_NONE = 0,
+   SHADER_LOAD_BEGIN_WANTED, /* the next tick asks the driver           */
+   SHADER_LOAD_BEGIN_POSTED  /* the video thread's, answered in the
+                              * state it publishes as busy clears       */
+};
+
 typedef struct shader_load_deferred
 {
    enum shader_load_state state;    /* COMPILING while it is read, too */
@@ -1726,6 +1735,7 @@ typedef struct shader_load_deferred
    /* Behind the wrapper, the main load's begin or cancel step sent next:
     * a screen preset's load has the offers, and the step leaves them. */
    bool                   offers_away;
+   bool                   begin_offers_away; /* as its begin was sent */
    /* The driver's own tasks building the load's passes: a cancel waits
     * for none to be left before its step frees what they build into,
     * and the driver's steps end the load only once none are. */
@@ -1751,6 +1761,7 @@ typedef struct shader_load_deferred
    void                  *read;
    struct video_shader   *parsed;  /* video_shader_deferred_preset() */
    struct glslang_last_pass *last_pass; /* of parsed, or NULL: not read */
+   enum shader_load_begin_state begin; /* the main thread's to write */
    bool                   message; /* tell the user how it goes */
    /* The files the load's passes include, read once for all of them, for
     * the driver's steps to compile with (glslang_include_cache_new); NULL
@@ -3080,6 +3091,10 @@ bool video_shader_deferred_notify(retro_task_callback_t cb, void *user_data);
 /* Ends the deferred shader load in progress, if any: the chain built so
  * far is freed on the driver's thread before this returns, the chain
  * on screen stays, and a caller waiting on the load is told @why. */
+/* Whether @d is not yet the driver's to step: its preset is being read,
+ * or its begin has not been answered */
+#define SHADER_LOAD_IS_BEGINNING(d) ((d)->read || (d)->begin)
+
 /* Has @d->preset_path read and parsed on a task, for a later tick to
  * begin the load with. False where there is no thread for it. */
 bool video_driver_shader_deferred_read(shader_load_deferred_t *d);

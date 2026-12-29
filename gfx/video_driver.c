@@ -2486,10 +2486,11 @@ void video_driver_shader_deferred_cancel(const char *why)
    video_driver_t *vid             = video_st->current_video;
 
 #ifdef SHADER_LOAD_STEPPER
-   if (d->read)
+   if (d->read || d->begin == SHADER_LOAD_BEGIN_WANTED)
    {
       /* The driver has not heard of it yet */
       shader_reader_drop(d);
+      video_shader_deferred_parsed_free(d);
       d->fill  = NULL;
       d->state = SHADER_LOAD_IDLE;
       task_notify_fire(&d->done, d->preset_path, why);
@@ -2531,6 +2532,14 @@ void video_driver_shader_deferred_cancel(const char *why)
 #endif
    d->state       = SHADER_LOAD_IDLE;
    d->driver_data = NULL;
+#ifdef SHADER_LOAD_STEPPER
+   if (d->begin)
+   {
+      /* its answer is not looked at */
+      video_shader_deferred_parsed_free(d);
+      d->fill     = NULL;
+   }
+#endif
    task_notify_fire(&d->done, d->preset_path, why);
 }
 
@@ -2595,6 +2604,7 @@ void video_driver_shader_deferred_tick(void)
    {
 #ifdef SHADER_LOAD_STEPPER
       shader_reader_drop(d);
+      video_shader_deferred_parsed_free(d);
 #endif
       d->state = SHADER_LOAD_FAILED;
       task_notify_fire(&d->done, d->preset_path, "The video driver went away.");
@@ -2611,13 +2621,19 @@ void video_driver_shader_deferred_tick(void)
       rd->read  = NULL;
       shader_reader_drop(d);
       if (d->parsed)
+         d->begin = SHADER_LOAD_BEGIN_WANTED;
+      else
       {
-         video_shader_deferred_begin(d);
-         return;
+         RARCH_ERR("[Shaders] Could not read preset \"%s\".\n",
+               d->preset_path);
+         d->fill  = NULL;
+         d->state = SHADER_LOAD_FAILED;
       }
-      RARCH_ERR("[Shaders] Could not read preset \"%s\".\n", d->preset_path);
-      d->fill   = NULL;
-      d->state  = SHADER_LOAD_FAILED;
+   }
+   if (d->begin)
+   {
+      video_shader_deferred_begin(d);
+      return;
    }
    /* the task thread is stepping the passes: nothing for this thread
     * until it is through, then the finalizing step is this thread's */

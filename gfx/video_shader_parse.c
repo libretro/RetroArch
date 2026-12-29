@@ -4504,19 +4504,20 @@ static bool video_shader_apply_now(
    return false;
 }
 
-/* The driver's begin, and what goes ahead of its steps. False if it does
- * not take the preset. */
-static bool video_shader_load_begin(shader_load_deferred_t *d)
+void video_shader_deferred_parsed_free(shader_load_deferred_t *d)
 {
-   bool begun;
-   video_driver_state_t *video_st = video_state_get_ptr();
-   video_driver_shader_deferred_release(d);
-   begun     = video_st->current_video->shader_load_begin(
-         video_st->data, d);
    free(d->parsed);
    free(d->last_pass);
    d->parsed    = NULL;
    d->last_pass = NULL;
+   d->begin     = SHADER_LOAD_BEGIN_NONE;
+}
+
+/* What goes ahead of the driver's steps, now that its begin took the
+ * preset. False if it did not. */
+static bool video_shader_load_begun(shader_load_deferred_t *d, bool begun)
+{
+   video_shader_deferred_parsed_free(d);
    if (!begun)
    {
       d->state = SHADER_LOAD_IDLE;
@@ -4527,16 +4528,48 @@ static bool video_shader_load_begin(shader_load_deferred_t *d)
    return true;
 }
 
+static bool video_shader_load_begin(shader_load_deferred_t *d)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   video_driver_shader_deferred_release(d);
+   return video_shader_load_begun(d,
+         video_st->current_video->shader_load_begin(video_st->data, d));
+}
+
 void video_shader_deferred_begin(shader_load_deferred_t *d)
 {
    char path[PATH_MAX_LENGTH];
+   bool begun;
 #ifdef HAVE_MENU
    bool filled;
    if (d->fill != menu_shader_get())
       d->fill = NULL;
    filled     = d->fill != NULL;
 #endif
-   if (video_shader_load_begin(d))
+
+   if (d->begin == SHADER_LOAD_BEGIN_POSTED)
+      begun = video_shader_load_begun(d,
+            d->state == SHADER_LOAD_COMPILING);
+   else if (!video_driver_thread_wrapper_active())
+      begun = video_shader_load_begin(d);
+   else
+   {
+      video_driver_state_t *video_st = video_state_get_ptr();
+      /* The video thread's between two frames: not waited for */
+      video_driver_shader_deferred_release(d);
+      d->driver_data = NULL;
+      d->begin       = SHADER_LOAD_BEGIN_POSTED;
+      if (video_st->current_video->shader_load_begin(video_st->data, d))
+         return;
+      if (d->state == SHADER_LOAD_COMPILING)
+      {
+         /* no room to post it: asked again next tick */
+         d->begin    = SHADER_LOAD_BEGIN_WANTED;
+         return;
+      }
+      begun          = video_shader_load_begun(d, false);
+   }
+   if (begun)
    {
 #ifdef HAVE_MENU
       if (filled && !d->fill)

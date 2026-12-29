@@ -166,7 +166,8 @@ enum { SCRSH_A = 0, SCRSH_B, SCRSH_MAIN, SCRSH_PASS, SCRSH_FILES };
 /* scrsh_hold: which loads' task-thread steps wait */
 enum { SCRSH_HOLD_MAIN = 1, SCRSH_HOLD_SCREEN = 2, SCRSH_HOLD_ALL = 3,
    /* on the video thread: a screen load's begin, a frame */
-   SCRSH_HOLD_BEGIN = 4, SCRSH_HOLD_FRAME = 8 };
+   SCRSH_HOLD_BEGIN = 4, SCRSH_HOLD_FRAME = 8,
+   SCRSH_HOLD_MAIN_BEGIN = 16 };
 
 /* A pass whose stages compile, so the passes compiled ahead are
  * offered */
@@ -20977,6 +20978,7 @@ void __wrap_slang_blob_offers_release(void)
 static bool scrsh_begin(void *data, shader_load_deferred_t *d)
 {
    unsigned i;
+   int bit = d->lent ? SCRSH_HOLD_BEGIN : SCRSH_HOLD_MAIN_BEGIN;
    (void)data;
    if (d->lent)
    {
@@ -20996,13 +20998,12 @@ static bool scrsh_begin(void *data, shader_load_deferred_t *d)
       }
       retro_atomic_store_release_int(&scrsh_main_stepped, 0);
    }
-   if (     d->lent
-         && sthread_get_current_thread_id() != scrsh_front
-         && (retro_atomic_load_acquire_int(&scrsh_hold) & SCRSH_HOLD_BEGIN))
+   if (     sthread_get_current_thread_id() != scrsh_front
+         && (retro_atomic_load_acquire_int(&scrsh_hold) & bit))
    {
       retro_atomic_store_release_int(&scrsh_holding, 1);
       for (i = 0; i < 3000 && (retro_atomic_load_acquire_int(&scrsh_hold)
-               & SCRSH_HOLD_BEGIN); i++)
+               & bit); i++)
          retro_sleep(1);
       retro_atomic_store_release_int(&scrsh_holding, 0);
    }
@@ -21669,14 +21670,14 @@ static bool scrsh_main_load(void)
    if (!video_shader_apply_shader(config_get_ptr(), RARCH_SHADER_SLANG,
             scrsh_files[SCRSH_MAIN], false))
       return false;
-   for (i = 0; d->read && i < 3000; i++)
+   for (i = 0; SHADER_LOAD_IS_BEGINNING(d) && i < 3000; i++)
    {
       task_queue_check();
       video_driver_shader_deferred_tick();
-      if (d->read)
+      if (SHADER_LOAD_IS_BEGINNING(d))
          retro_sleep(1);
    }
-   return !d->read;
+   return !SHADER_LOAD_IS_BEGINNING(d);
 }
 
 /* A main load and two screen loads in flight, the main one begun while
@@ -22245,6 +22246,80 @@ static void lane_screen_shader_cancel_beside(bool wrap)
    if (failures == had)
       fprintf(stderr, "[pass] screen preset %s (a second main load "
             "inside a held screen pass)\n", name);
+}
+
+static void scrsh_main_ticks(bool (*until)(void))
+{
+   unsigned i;
+   for (i = 0; i < 3000 && !until(); i++)
+   {
+      task_queue_check();
+      video_driver_shader_deferred_tick();
+      retro_sleep(1);
+   }
+}
+
+static bool scrsh_main_idle(void)
+{
+   shader_load_deferred_t *d = &video_state_get_ptr()->shader_deferred;
+   return !retro_atomic_load_acquire_int(&d->busy)
+      && d->state == SHADER_LOAD_IDLE;
+}
+
+/* The main load's begin is posted: no tick waits for it. One replaced
+ * before its answer was looked at is ended by its cancel step; one the
+ * driver refuses is set at once */
+static void lane_screen_shader_main_begin_posted(void)
+{
+   shader_load_deferred_t *d = &video_state_get_ptr()->shader_deferred;
+   unsigned had = failures;
+   unsigned i;
+   int begun;
+
+   retro_atomic_store_release_int(&scrsh_wrap, 1);
+   scrsh_lane_begin(true, true);
+   if (     !task_queue_is_threaded()
+         || !retro_atomic_load_acquire_int(&scrsh_wrap))
+   {
+      scrsh_lane_end("posted begin lane");
+      fprintf(stderr, "[skip] main load posted begin lane\n");
+      return;
+   }
+   scrsh_main_done_from = retro_atomic_load_acquire_int(&scrsh_main_done);
+   begun = retro_atomic_load_acquire_int(&scrsh_begun);
+   retro_atomic_store_release_int(&scrsh_hold, SCRSH_HOLD_MAIN_BEGIN);
+   CHECK(video_shader_apply_shader(config_get_ptr(), RARCH_SHADER_SLANG,
+            scrsh_files[SCRSH_MAIN], false),
+         "posted begin lane: the load was refused");
+   scrsh_main_ticks(scrsh_holding_now);
+   for (i = 0; i < 5; i++)
+      video_driver_shader_deferred_tick();
+   CHECK(scrsh_holding_now() && d->begin == SHADER_LOAD_BEGIN_POSTED,
+         "posted begin lane: a tick waited for the begin");
+   /* replaced: the cancel waits for the begin, so that is let go */
+   retro_atomic_store_release_int(&scrsh_hold, 0);
+   CHECK(video_shader_apply_shader(config_get_ptr(), RARCH_SHADER_SLANG,
+            scrsh_files[SCRSH_MAIN], false),
+         "posted begin lane: the second load was refused");
+   CHECK(retro_atomic_load_acquire_int(&scrsh_cancels) == 1,
+         "posted begin lane: %d cancel steps for the replaced load",
+         retro_atomic_load_acquire_int(&scrsh_cancels));
+   scrsh_main_ticks(scrsh_main_finished);
+   CHECK(scrsh_main_finished()
+         && retro_atomic_load_acquire_int(&scrsh_begun) == begun + 2,
+         "posted begin lane: the second load never finished");
+   retro_atomic_store_release_int(&scrsh_main_refuse, 1);
+   CHECK(video_shader_apply_shader(config_get_ptr(), RARCH_SHADER_SLANG,
+            scrsh_files[SCRSH_MAIN], false),
+         "posted begin lane: the third load was refused");
+   scrsh_main_ticks(scrsh_main_idle);
+   CHECK(scrsh_main_idle() && !SHADER_LOAD_IS_BEGINNING(d) && !d->parsed
+         && !retro_atomic_load_acquire_int(&scrsh_main_refuse),
+         "posted begin lane: a refused begin was left pending");
+   scrsh_lane_end("posted begin lane");
+   if (failures == had)
+      fprintf(stderr, "[pass] main load posted begin lane (no tick waited; "
+            "replaced, refused)\n");
 }
 
 /* A release held for a main load whose begin then failed is not the
@@ -22921,6 +22996,7 @@ int main(int argc, char *argv[])
       lane_screen_shader_churn_threaded(true);
       lane_screen_shader_cancel_beside(true);
       lane_screen_shader_release_stale();
+      lane_screen_shader_main_begin_posted();
 #endif
       lane_screen_shader_cancel_beside(false);
       lane_screen_shader_setting_unwrapped();
@@ -23289,6 +23365,7 @@ int main(int argc, char *argv[])
       lane_screen_shader_churn_threaded(true);
       lane_screen_shader_cancel_beside(true);
       lane_screen_shader_release_stale();
+      lane_screen_shader_main_begin_posted();
 #endif
       lane_screen_shader_cancel_beside(false);
       lane_screen_shader_setting_unwrapped();

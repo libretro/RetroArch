@@ -1691,12 +1691,12 @@ static bool video_thread_handle_packet(
       case CMD_SHADER_LOAD_BEGIN:
          {
             shader_load_deferred_t *d = (shader_load_deferred_t*)pkt->data.v;
-            if (!d->lent && !d->offers_away)
+            if (!d->lent && !d->begin_offers_away)
                video_driver_shader_deferred_take(d, true);
             pkt->data.b = thr->driver_data && thr->driver
                && thr->driver->shader_load_begin
                && thr->driver->shader_load_begin(thr->driver_data, d);
-            if (d->lent)
+            if (d->lent || d->begin == SHADER_LOAD_BEGIN_POSTED)
             {
                /* posted: the answer is the state this publishes */
                d->state = pkt->data.b
@@ -1715,7 +1715,9 @@ static bool video_thread_handle_packet(
             bool cancel = retro_atomic_load_acquire_int(&d->cancel) != 0;
             /* a main load's cancel beside a screen preset's load */
             bool skip_offers = cancel && d->offers_away;
-            if (cancel && d->lent && d->state != SHADER_LOAD_COMPILING)
+            if (     cancel
+                  && (d->lent || d->begin == SHADER_LOAD_BEGIN_POSTED)
+                  && d->state != SHADER_LOAD_COMPILING)
             {
                /* ended before its cancel: nothing left to end */
                pkt->data.b = false;
@@ -5823,7 +5825,8 @@ static bool video_thread_shader_load_begin(void *data,
          || !thr->driver->shader_load_step)
       return false;
 
-   if (deferred->lent)
+   deferred->begin_offers_away = deferred->offers_away;
+   if (deferred->lent || deferred->begin == SHADER_LOAD_BEGIN_POSTED)
       return video_thread_shader_load_post(thr, CMD_SHADER_LOAD_BEGIN,
             deferred);
 

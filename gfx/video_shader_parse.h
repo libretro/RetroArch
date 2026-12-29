@@ -364,8 +364,11 @@ void video_shader_read_free(video_shader_read_t *read);
 struct shader_load_deferred;
 struct video_shader *video_shader_deferred_preset(
       struct shader_load_deferred *d);
+/* Drops what was parsed for a load that has not begun */
+void video_shader_deferred_parsed_free(struct shader_load_deferred *d);
 /* The load whose preset was read (d->parsed), begun by the driver or,
- * where it takes none in steps, set at once */
+ * where it takes none in steps, set at once. Under threaded video the
+ * begin is posted, and a later call takes the answer. */
 void video_shader_deferred_begin(struct shader_load_deferred *d);
 
 /* As video_shader_load_preset_into_shader, registering no file watch;
