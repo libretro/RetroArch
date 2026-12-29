@@ -61,6 +61,7 @@ enum thread_cmd
    CMD_VIDEO_NONE = 0,
    CMD_INIT,
    CMD_SET_SHADER,
+   CMD_SET_SHADER_OFF,
    CMD_SHADER_LOAD_BEGIN,
    CMD_SHADER_LOAD_STEP,
    CMD_FREE,
@@ -1137,6 +1138,11 @@ typedef struct thread_video
     * inside one of those pads puts back the sharing they exist to
     * remove. */
    thread_packet_t *deferred;
+   /* What was posted that takes the driver's preset away, for
+    * get_current_shader(): requests for no shader not yet run, and the
+    * load whose last step it was, read by the main thread alone. */
+   retro_atomic_int_t shader_offs;
+   struct shader_load_deferred *shader_ending;
    retro_atomic_int_t deferred_head;
 
    /* head is the producer's, tail is the video thread's, and each

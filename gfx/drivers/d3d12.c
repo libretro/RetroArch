@@ -18303,7 +18303,8 @@ static const video_poke_interface_t d3d12_poke_interface = {
 #else
    NULL, /* record_acquire */
 #endif
-   d3d12_grow_view_count
+   d3d12_grow_view_count,
+   true  /* shader_off_posts */
 };
 
 static void d3d12_gfx_get_poke_interface(void* data, const video_poke_interface_t** iface)

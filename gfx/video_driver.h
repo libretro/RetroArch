@@ -1694,6 +1694,10 @@ typedef struct video_poke_interface
     * driver asks for (video_driver_views_load_want()) or a preset has
     * built them. False where set_view_count() is to be called. */
    bool (*grow_view_count)(void *data, unsigned count);
+
+   /* set_shader() without a preset needs nothing of the main thread's
+    * and hands it nothing to do: no one waits for it */
+   bool shader_off_posts;
 } video_poke_interface_t;
 
 /* dims is the frame's size, VIDEO_SCALE_PACK'd; msg is for showing a

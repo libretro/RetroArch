@@ -1688,6 +1688,19 @@ static bool video_thread_handle_packet(
          video_thread_reply(thr, pkt);
          break;
 
+      case CMD_SET_SHADER_OFF:
+         if (thr->driver_data && thr->driver && thr->driver->set_shader)
+         {
+            if (thr->driver->set_shader(thr->driver_data,
+                     pkt->data.set_shader.type, NULL))
+               video_thread_mapping_prepare(thr);
+            else
+               RARCH_ERR("[Video] Could not turn the shader off.\n");
+         }
+         retro_atomic_fetch_add_int(&thr->shader_offs, -1);
+         video_thread_reply(thr, pkt);
+         break;
+
       case CMD_SHADER_LOAD_BEGIN:
          {
             shader_load_deferred_t *d = (shader_load_deferred_t*)pkt->data.v;
@@ -5772,6 +5785,7 @@ static bool video_thread_init(thread_video_t *thr,
    retro_atomic_int_init(&thr->win_poll, 0);
    retro_atomic_int_init(&thr->worker_running, 1);
    retro_atomic_int_init(&thr->frame.hw_handoff, 0);
+   retro_atomic_int_init(&thr->shader_offs,    0);
    retro_atomic_int_init(&thr->deferred_head,  0);
    retro_atomic_int_init(&thr->deferred_tail,  0);
    retro_atomic_int_init(&thr->aspect_ratio_pending, 0);
@@ -5911,6 +5925,8 @@ static bool video_thread_shader_load_step(void *data,
       return false;
 
    retro_atomic_store_release_int(&deferred->busy, 1);
+   if (deferred->current_pass >= deferred->total_passes)
+      thr->shader_ending = deferred;
    pkt = deferred->finish_waits
          && deferred->current_pass >= deferred->total_passes
       ? NULL : video_thread_defer_begin(thr, &head, &tail);
@@ -5937,6 +5953,25 @@ static bool video_thread_set_shader(void *data,
 
    if (!thr)
       return false;
+
+   /* None: its answer says nothing, and the frame being drawn is not
+    * waited for */
+   if (     (!path || !*path)
+         && thr->driver_data && thr->driver && thr->driver->set_shader
+         && thr->poke && thr->poke->shader_off_posts)
+   {
+      int head, tail;
+      thread_packet_t *post = video_thread_defer_begin(thr, &head, &tail);
+      if (post)
+      {
+         retro_atomic_fetch_add_int(&thr->shader_offs, 1);
+         post->type                 = CMD_SET_SHADER_OFF;
+         post->data.set_shader.type = type;
+         post->data.set_shader.path = NULL;
+         video_thread_defer_commit(thr, head, tail);
+         return true;
+      }
+   }
 
    pkt.type                 = CMD_SET_SHADER;
    pkt.data.set_shader.type = type;
@@ -7359,13 +7394,27 @@ static void thread_apply_state_changes(void *data)
    }
 }
 
-/* Fields other than the parameters' values change only inside
- * set_shader's blocking window, and the values are atomic
+/* Fields other than the parameters' values change only while the main
+ * thread waits for set_shader, or in what it posted: a load's last step,
+ * or no shader. Until such a one is through there is none to read, as it
+ * frees the one there was. The values are atomic
  * (video_shader_param_get()/_set()), so the frontend reads the
  * driver's own. */
 static struct video_shader *thread_get_current_shader(void *data)
 {
    thread_video_t *thr = (thread_video_t*)data;
+
+   if (thr && !video_thread_is_self(thr))
+   {
+      if (retro_atomic_load_acquire_int(&thr->shader_offs))
+         return NULL;
+      if (thr->shader_ending)
+      {
+         if (retro_atomic_load_acquire_int(&thr->shader_ending->busy))
+            return NULL;
+         thr->shader_ending = NULL;
+      }
+   }
 
    if (thr && thr->driver_data && thr->poke && thr->poke->get_current_shader)
       return thr->poke->get_current_shader(thr->driver_data);

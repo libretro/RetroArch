@@ -7680,7 +7680,8 @@ static const video_poke_interface_t d3d10_poke_interface = {
    d3d10_gfx_read_viewport_begin,
    d3d10_load_menu_masks,
    NULL, /* record_acquire */
-   d3d10_grow_view_count
+   d3d10_grow_view_count,
+   true  /* shader_off_posts */
 };
 
 static void d3d10_gfx_get_poke_interface(void* data, const video_poke_interface_t** iface)

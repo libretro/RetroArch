@@ -13175,10 +13175,11 @@ static const video_poke_interface_t gl2_poke_interface = {
    NULL, /* load_menu_masks */
    NULL, /* record_acquire */
 #ifdef GL2_VIEWS
-   gl2_grow_view_count
+   gl2_grow_view_count,
 #else
-   NULL  /* grow_view_count */
+   NULL, /* grow_view_count */
 #endif
+   true  /* shader_off_posts */
 };
 
 static void gl2_get_poke_interface(void *data,

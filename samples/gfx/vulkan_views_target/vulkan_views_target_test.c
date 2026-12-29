@@ -25,6 +25,7 @@
 #include <retro_atomic.h>
 
 #define VULKAN_OPENXR_MAX_IMAGES 4
+#define VULKAN_CHAINS_RETIRED (3 * RETRO_VIDEO_VIEWS_MAX + 5)
 #define OPENXR_PROJECTION_SLOT VIDEO_XR_MAX_SLOTS
 #define OPENXR_MAX_SLOTS (VIDEO_XR_MAX_SLOTS + 1)
 #define RGBA16_WHITE (~(uint64_t)0)
@@ -157,7 +158,7 @@ typedef struct video_screen_shaders_report
 typedef struct
 {
    struct vk_image view_retired[2];
-   struct vulkan_filter_chain *chain_retired[RETRO_VIDEO_VIEWS_MAX];
+   struct vulkan_filter_chain *chain_retired[VULKAN_CHAINS_RETIRED];
    int own_retired_gen[VIDEO_SCREEN_SHADERS_SLOTS];
 } test_chain_t;
 
@@ -3173,12 +3174,12 @@ static void test_retire_chain(void)
    test_context_t context;
    test_chain_t chain;
    init(&vk, &context, &chain);
-   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+   for (i = 0; i < VULKAN_CHAINS_RETIRED; i++)
       CHECK(vulkan_views_retire_chain(&vk,
             (vulkan_filter_chain_t*)(uintptr_t)(0x10 + i)));
    CHECK(!vulkan_views_retire_chain(&vk,
          (vulkan_filter_chain_t*)(uintptr_t)0x99));
-   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+   for (i = 0; i < VULKAN_CHAINS_RETIRED; i++)
       CHECK(chain.chain_retired[i]
             == (vulkan_filter_chain_t*)(uintptr_t)(0x10 + i));
    chain.chain_retired[3] = NULL;
@@ -3187,8 +3188,8 @@ static void test_retire_chain(void)
    CHECK(chain.chain_retired[3] == (vulkan_filter_chain_t*)(uintptr_t)0x99);
    /* The slot come round frees them all without waiting */
    vulkan_views_free_retired(chain.chain_retired);
-   CHECK(chains_freed == RETRO_VIDEO_VIEWS_MAX && !chains_waited);
-   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+   CHECK(chains_freed == VULKAN_CHAINS_RETIRED && !chains_waited);
+   for (i = 0; i < VULKAN_CHAINS_RETIRED; i++)
       CHECK(!chain.chain_retired[i]);
 }
 
@@ -4381,7 +4382,7 @@ static void test_xr_own_settle(void)
 
    vk.xr.placed        = 0;
    vk.xr.images_placed = 0;
-   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+   for (i = 0; i < VULKAN_CHAINS_RETIRED; i++)
       chain.chain_retired[i] = window;
    xr_settle(&vk, &map, count, held, &claimed);
    CHECK(vk.xr.own.own[0] == own && vk.xr.own.image[1] == image);

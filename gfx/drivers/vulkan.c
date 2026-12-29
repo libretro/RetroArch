@@ -323,6 +323,10 @@ struct vk_media_pool
    bool storage;
 };
 
+/* Chains a frame slot can be handed: with a new preset, or none, the main
+ * one, the views' of it and stock, the image screens' and Media's */
+#define VULKAN_CHAINS_RETIRED (3 * RETRO_VIDEO_VIEWS_MAX + 5)
+
 struct vk_per_frame
 {
    struct vk_texture texture;          /* uint64_t alignment */
@@ -333,7 +337,7 @@ struct vk_per_frame
     * used them, destroyed when the slot next comes round. */
    struct vk_image view_retired[2 + VIDEO_VIEWS_MAX_PLACEMENTS];
    /* View chains let go of likewise */
-   vulkan_filter_chain_t *chain_retired[RETRO_VIDEO_VIEWS_MAX];
+   vulkan_filter_chain_t *chain_retired[VULKAN_CHAINS_RETIRED];
    /* Each screen preset slot's lowest generation among them, 0 none */
    int own_retired_gen[VIDEO_SCREEN_SHADERS_SLOTS];
    struct vk_image bloom_retired[2];
@@ -7437,7 +7441,7 @@ static void vulkan_destroy_hdr_buffer(VkDevice device, struct vk_image *img);
 static void vulkan_views_free_retired(vulkan_filter_chain_t **retired)
 {
    unsigned i;
-   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+   for (i = 0; i < VULKAN_CHAINS_RETIRED && retired[i]; i++)
    {
       vulkan_filter_chain_free_retired(retired[i]);
       retired[i] = NULL;
@@ -8204,6 +8208,29 @@ static bool vulkan_init_default_filter_chain(vk_t *vk)
    return true;
 }
 
+/* Hands @fc to this frame slot, which frees it when it next comes
+ * round, after every frame that could have drawn with it; false while
+ * the slot holds as many as it can. */
+static bool vulkan_views_retire_chain(vk_t *vk, vulkan_filter_chain_t *fc)
+{
+   unsigned i;
+   for (i = 0; i < VULKAN_CHAINS_RETIRED; i++)
+      if (!vk->chain->chain_retired[i])
+      {
+         vk->chain->chain_retired[i] = fc;
+         return true;
+      }
+   return false;
+}
+
+/* As above between two frames, @fc gone from the driver; the frames that
+ * drew with it are waited for only where no slot takes it. */
+static void vulkan_chain_let_go(vk_t *vk, vulkan_filter_chain_t *fc)
+{
+   if (fc && (!vk->chain || !vulkan_views_retire_chain(vk, fc)))
+      vulkan_filter_chain_free(fc);
+}
+
 /* Frees the view chains from index first on, the headset's too, and
  * with frame the headset's whole-frame chains. */
 static void vulkan_views_free_chains(vk_t *vk, unsigned first, bool frame)
@@ -8211,21 +8238,14 @@ static void vulkan_views_free_chains(vk_t *vk, unsigned first, bool frame)
    unsigned i;
    for (i = first; i < RETRO_VIDEO_VIEWS_MAX; i++)
    {
-      if (vk->views.chains.preset[i])
-         vulkan_filter_chain_free(
-               (vulkan_filter_chain_t*)vk->views.chains.preset[i]);
-      if (vk->views.chains.stock[i])
-         vulkan_filter_chain_free(
-               (vulkan_filter_chain_t*)vk->views.chains.stock[i]);
+      vulkan_chain_let_go(vk, (vulkan_filter_chain_t*)vk->views.chains.preset[i]);
+      vulkan_chain_let_go(vk, (vulkan_filter_chain_t*)vk->views.chains.stock[i]);
       vk->views.chains.preset[i] = NULL;
       vk->views.chains.stock[i]  = NULL;
 #ifdef HAVE_OPENXR
-      if (vk->xr.chains[i])
-         vulkan_filter_chain_free(vk->xr.chains[i]);
-      if (vk->xr.stock[i])
-         vulkan_filter_chain_free(vk->xr.stock[i]);
-      if (vk->xr.shrink[i])
-         vulkan_filter_chain_free(vk->xr.shrink[i]);
+      vulkan_chain_let_go(vk, vk->xr.chains[i]);
+      vulkan_chain_let_go(vk, vk->xr.stock[i]);
+      vulkan_chain_let_go(vk, vk->xr.shrink[i]);
       vk->xr.chains[i] = NULL;
       vk->xr.stock[i]  = NULL;
       vk->xr.shrink[i] = NULL;
@@ -8234,12 +8254,9 @@ static void vulkan_views_free_chains(vk_t *vk, unsigned first, bool frame)
 #ifdef HAVE_OPENXR
    if (frame)
    {
-      if (vk->xr.frame_chain)
-         vulkan_filter_chain_free(vk->xr.frame_chain);
-      if (vk->xr.frame_stock)
-         vulkan_filter_chain_free(vk->xr.frame_stock);
-      if (vk->xr.frame_shrink)
-         vulkan_filter_chain_free(vk->xr.frame_shrink);
+      vulkan_chain_let_go(vk, vk->xr.frame_chain);
+      vulkan_chain_let_go(vk, vk->xr.frame_stock);
+      vulkan_chain_let_go(vk, vk->xr.frame_shrink);
       vk->xr.frame_chain  = NULL;
       vk->xr.frame_stock  = NULL;
       vk->xr.frame_shrink = NULL;
@@ -8390,21 +8407,6 @@ static vulkan_filter_chain_t *vulkan_views_create_stock(vk_t *vk,
       vulkan_views_warm_compose(vk, fc);
    }
    return fc;
-}
-
-/* Hands @fc to this frame slot, which frees it when it next comes
- * round, after every frame that could have drawn with it; false while
- * the slot holds as many as it can. */
-static bool vulkan_views_retire_chain(vk_t *vk, vulkan_filter_chain_t *fc)
-{
-   unsigned i;
-   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
-      if (!vk->chain->chain_retired[i])
-      {
-         vk->chain->chain_retired[i] = fc;
-         return true;
-      }
-   return false;
 }
 
 /* Own or image chain @fc, from slot @slot's generation @gen (0: the
@@ -9012,14 +9014,14 @@ static void vulkan_views_set_preset(vk_t *vk, const char *path,
    {
       if (vk->views.chains.image[i] && !vk->views.chains.image_gen[i])
       {
-         vulkan_filter_chain_free(
+         vulkan_chain_let_go(vk,
                (vulkan_filter_chain_t*)vk->views.chains.image[i]);
          vk->views.chains.image[i] = NULL;
       }
 #ifdef HAVE_OPENXR
       if (vk->xr.own.image[i] && !vk->xr.own.image_gen[i])
       {
-         vulkan_filter_chain_free(
+         vulkan_chain_let_go(vk,
                (vulkan_filter_chain_t*)vk->xr.own.image[i]);
          vk->xr.own.image[i] = NULL;
       }
@@ -9031,10 +9033,10 @@ static void vulkan_views_set_preset(vk_t *vk, const char *path,
    vulkan_views_build_chains(vk);
    for (i = 0; i < 2; i++)
    {
-      vulkan_filter_chain_free(vk->media_shader_chain[i]);
+      vulkan_chain_let_go(vk, vk->media_shader_chain[i]);
       vk->media_shader_chain[i] = NULL;
       vk->media_shader_tried[i] = false;
-      vulkan_filter_chain_free(vk->media_planar_chain[i]);
+      vulkan_chain_let_go(vk, vk->media_planar_chain[i]);
       vk->media_planar_chain[i] = NULL;
       vk->media_planar_tried[i] = false;
    }
@@ -10035,6 +10037,8 @@ static void vulkan_free(void *data)
       vk->media_planar_chain[0] = vk->media_planar_chain[1] = NULL;
       vk->media_planar_tried[0] = vk->media_planar_tried[1] = false;
 
+      /* freed here: the slots have given up what they held */
+      vk->chain = NULL;
       vulkan_views_free_chains(vk, 0, true);
       vulkan_views_own_free(vk);
       /* The chains have released the last history owners. */
@@ -12072,8 +12076,7 @@ static bool vulkan_shader_load_step(void *data,
 
    if (vulkan_filter_chain_finalize(ds->new_chain))
    {
-      if (ds->old_chain)
-         vulkan_filter_chain_free(ds->old_chain);
+      vulkan_chain_let_go(vk, ds->old_chain);
 
       vk->filter_chain = ds->new_chain;
       deferred->state  = SHADER_LOAD_DONE;
@@ -12179,8 +12182,7 @@ static bool vulkan_set_shader(void *data,
       ok = false;
    }
 
-   if (old)
-      vulkan_filter_chain_free(old);
+   vulkan_chain_let_go(vk, old);
    return ok;
 }
 
@@ -25085,7 +25087,8 @@ static const video_poke_interface_t vulkan_poke_interface = {
 #else
    NULL,
 #endif
-   vulkan_grow_view_count
+   vulkan_grow_view_count,
+   true  /* shader_off_posts */
 };
 
 static void vulkan_get_poke_interface(void *data,

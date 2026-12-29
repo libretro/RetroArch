@@ -8118,7 +8118,8 @@ static bool wclane_set_shader(void *data, enum rarch_shader_type type, const cha
    bool ret;
    video_thread_call_on_waiter(wclane_cb, NULL);
    wclane_before_reply = (wclane_calls == 1);
-   ret = wclane_inner->set_shader ? wclane_inner->set_shader(data, type, path) : true;
+   (void)path;
+   ret = wclane_inner->set_shader ? wclane_inner->set_shader(data, type, NULL) : true;
    return ret;
 }
 
@@ -9129,6 +9130,72 @@ static void vshrink_posted_case(video_frame_info_t *info, uint32_t *pixels,
          "at count %u, wanted 1", vshrink_count);
 }
 
+static struct video_shader vshrink_shader;
+
+static struct video_shader *vshrink_get_shader(void *data)
+{
+   (void)data;
+   return &vshrink_shader;
+}
+
+static bool vshrink_set_shader(void *data, enum rarch_shader_type type,
+      const char *path)
+{
+   (void)data;
+   (void)type;
+   vshrink_note('O', path ? 1 : 0, 0);
+   return true;
+}
+
+/* No shader asked for while a frame draws: nobody waits for the frame,
+ * there is no preset to read from then on, and the driver is told before
+ * the frame after. One that says it needs the main thread is waited for. */
+static void vshrink_off_case(video_frame_info_t *info, uint32_t *pixels,
+      unsigned first)
+{
+   video_driver_state_t *video = video_state_get_ptr();
+   int o, f;
+
+   vshrink_driver.set_shader       = vshrink_set_shader;
+   vshrink_poke.get_current_shader = vshrink_get_shader;
+   vshrink_poke.shader_off_posts   = true;
+   retro_atomic_store_release_int(&vshrink_logged, 0);
+   retro_atomic_store_release_int(&vshrink_held, 0);
+   retro_atomic_store_release_int(&vshrink_release, 0);
+   retro_atomic_store_release_int(&vshrink_hold_release, (int)first);
+   CHECK(video->poke->get_current_shader(video->data) == &vshrink_shader,
+         "shader off: no preset to read with nothing asked for");
+   vshrink_push(info, pixels, first, 0);
+   CHECK(vshrink_wait_flag(&vshrink_held),
+         "shader off: the first frame never drew");
+   CHECK(video->current_video->set_shader(video->data, RARCH_SHADER_NONE,
+            NULL), "shader off: refused");
+   CHECK(vshrink_find('F', first) < 0,
+         "shader off: it waited for the frame being drawn");
+   CHECK(!video->poke->get_current_shader(video->data),
+         "shader off: the preset that goes could still be read");
+   vshrink_push(info, pixels, first + 1, 0);
+   retro_atomic_store_release_int(&vshrink_release, 1);
+   video_thread_wait_idle();
+   video_thread_run_blocking(vshrink_noop, NULL);
+   o = vshrink_find('O', 0);
+   f = vshrink_find('F', first + 1);
+   CHECK(o >= 0 && f > o, "shader off: the driver was told at %d, the "
+         "frame after drew at %d", o, f);
+   CHECK(video->poke->get_current_shader(video->data) == &vshrink_shader,
+         "shader off: the driver's answer is not read once it is through");
+
+   vshrink_poke.shader_off_posts = false;
+   retro_atomic_store_release_int(&vshrink_logged, 0);
+   video->current_video->set_shader(video->data, RARCH_SHADER_NONE, NULL);
+   CHECK(vshrink_find('O', 0) >= 0,
+         "shader off: a driver that needs the main thread was not waited for");
+   retro_atomic_store_release_int(&vshrink_hold_release, 0);
+   vshrink_driver.set_shader       = vshrink_inner->set_shader;
+   vshrink_poke.get_current_shader = vshrink_inner_poke->get_current_shader;
+   vshrink_poke.shader_off_posts   = vshrink_inner_poke->shader_off_posts;
+}
+
 static void lane_view_count_shrink(void)
 {
    video_driver_state_t *video = video_state_get_ptr();
@@ -9177,6 +9244,7 @@ static void lane_view_count_shrink(void)
    vshrink_case("view count lane, grow", &info, pixels,
          VSHRINK_FRAME + 20, 1, 1, 2);
    vshrink_posted_case(&info, pixels, VSHRINK_FRAME + 50);
+   vshrink_off_case(&info, pixels, VSHRINK_FRAME + 60);
    /* A shrink behind a claimed frame and a pending one */
    vshrink_older_case("view count lane, two queued", &info, pixels,
          VSHRINK_FRAME + 30, false);
@@ -10061,9 +10129,11 @@ static void lane_waiter_call(void)
    wclane_call_thread = 0;
    self          = sthread_get_current_thread_id();
 
-   /* Through the wrapper: the main thread sends set_shader and waits;
-    * the video thread's driver asks for the call. */
-   video_st->current_video->set_shader(video_st->data, RARCH_SHADER_NONE, NULL);
+   /* Through the wrapper: the main thread sends set_shader and waits,
+    * as it does for a preset; the video thread's driver asks for the
+    * call. */
+   video_st->current_video->set_shader(video_st->data, RARCH_SHADER_NONE,
+         "any");
 
    CHECK(wclane_calls == 1, "waiter call ran %u times, expected 1", wclane_calls);
    CHECK(wclane_call_thread == self,

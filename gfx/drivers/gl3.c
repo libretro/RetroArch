@@ -6297,8 +6297,10 @@ static bool gl3_set_shader(void *data,
       return false;
 
    /* Blocking window: refresh the direct-SPIR-V toggle latch, the
-    * "next preset load" moment its semantics promise. */
-   gl3_spirv_refresh_direct_toggle();
+    * "next preset load" moment its semantics promise. Without a preset
+    * it is none (shader_off_posts), and no moment for it either. */
+   if (path && *path)
+      gl3_spirv_refresh_direct_toggle();
 
    if (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
       gl->ctx_driver->bind_hw_render(gl->ctx_data, false);
@@ -13208,10 +13210,11 @@ static const video_poke_interface_t gl3_poke_interface = {
    NULL, /* load_menu_masks */
    NULL, /* record_acquire */
 #ifdef HAVE_SLANG
-   gl3_grow_view_count
+   gl3_grow_view_count,
 #else
-   NULL  /* grow_view_count */
+   NULL, /* grow_view_count */
 #endif
+   true  /* shader_off_posts */
 };
 
 static void gl3_get_poke_interface(void *data,

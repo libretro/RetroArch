@@ -15139,7 +15139,8 @@ static const video_poke_interface_t d3d11_poke_interface = {
    d3d11_gfx_read_viewport_begin,
    d3d11_load_menu_masks,
    NULL, /* record_acquire */
-   d3d11_grow_view_count
+   d3d11_grow_view_count,
+   true  /* shader_off_posts */
 };
 
 static void d3d11_gfx_get_poke_interface(void* data,
