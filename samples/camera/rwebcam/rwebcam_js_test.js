@@ -4,7 +4,8 @@
  * and leaves the camera not ready.
  *
  * A core gets its frames as XRGB8888 and the texture gets them as RGBA,
- * on the page's own thread and off it. Stopping deletes the texture and
+ * on the page's own thread and off it, once a picture where the browser
+ * reports new ones and at every poll where it does not. Stopping deletes the texture and
  * ends every stream, whichever order the browser hands streams over. */
 "use strict";
 const fs = require("fs");
@@ -30,6 +31,12 @@ let textures = new Set();
 let uploaded = null;
 let raw = null;
 let asked = [];
+let reports = null;
+function mock_video() {
+   const v = { classList: { add() {} }, paused: false, srcObject: null, videoWidth: 2, videoHeight: 1, pause() {} };
+   if (reports) v.requestVideoFrameCallback = (cb) => { reports.push(cb); };
+   return v;
+}
 const upload = (...a) => { uploaded = a[a.length - 1]; };
 const context2d = { drawImage() {}, getImageData: () => ({ data: new Uint8ClampedArray(RGBA) }) };
 const sandbox = vm.createContext({
@@ -39,7 +46,7 @@ const sandbox = vm.createContext({
    Module: { ctx: { texImage2D: upload, texSubImage2D: upload } },
    document: { createElement: (type) => type === "canvas"
       ? { classList: { add() {} }, getContext: () => context2d }
-      : { classList: { add() {} }, paused: false, srcObject: null, videoWidth: 2, videoHeight: 1, pause() {} } },
+      : mock_video() },
    navigator: { mediaDevices: { getUserMedia: () => new Promise((r) => asked.push(r)) } },
    _malloc(n) { const p = top; top += (n + 15) & ~15; return p; },
    _free() {},
@@ -111,6 +118,40 @@ async function run_frames(name, caps, proxied) {
    sandbox._RWebCamFree(c);
 }
 
+async function run_new_frames(proxied) {
+   console.log("   each picture once, " + (proxied ? "off" : "on") + " the page's thread");
+   let frames = 0;
+   const c = sandbox._RWebCamInit(2, 0, 0, false);
+   const cx = sandbox.RWC.contexts[c];
+   const poll = (expect, when) => {
+      const before = frames;
+      const got = !!sandbox._RWebCamPoll(c, () => { frames++; }, 0);
+      check(got === expect && frames - before === (expect ? 1 : 0),
+            `${frames - before} frames ${when}, ${expect ? 1 : 0} expected`);
+   };
+   cx.proxied = proxied;
+   reports = [];
+   sandbox._RWebCamStart(c);
+   await answer();
+   poll(true, "before the browser reports any");
+   poll(true, "before the browser reports any");
+   for (let i = 0; i < 3; i++) {
+      reports.shift()();
+      check(!sandbox._RWebCamPoll(c, 0, 0), "a poll nobody listens to returned a frame");
+      poll(true, "with a new picture");
+      poll(false, "with the same picture");
+   }
+   sandbox._RWebCamStop(c);
+   reports.shift()();
+   check(reports.length === 0, "a stopped camera still asks for pictures");
+   sandbox._RWebCamStart(c);
+   await answer();
+   poll(true, "after a restart");
+   sandbox._RWebCamStop(c);
+   sandbox._RWebCamFree(c);
+   reports = null;
+}
+
 async function run_restart() {
    console.log("   stopped and started before the stream comes");
    tracks = [];
@@ -144,7 +185,9 @@ async function run_restart() {
       await run_frames("texture frames, " + where, 1, proxied);
       await run_frames("both, " + where, 3, proxied);
    }
+   await run_new_frames(false);
+   await run_new_frames(true);
    await run_restart();
    if (failures) { console.log(failures + " failure(s)"); process.exit(1); }
-   console.log("rwebcam (javascript): a paused video is played again, and a rejected play() is handled; frames are XRGB8888; a stop leaves no texture or stream");
+   console.log("rwebcam (javascript): a paused video is played again, and a rejected play() is handled; frames are XRGB8888, each picture once; a stop leaves no texture or stream");
 })().catch((e) => { console.log(e); process.exit(1); });

@@ -17,6 +17,15 @@ var LibraryRWebCam = {
       return RWC.contexts[c].cameraRunning && !RWC.contexts[c].videoElement.paused && RWC.contexts[c].videoElement.videoWidth != 0 && RWC.contexts[c].videoElement.videoHeight != 0;
    },
 
+   /* a picture the last poll did not see; any, until the browser has shown it reports them */
+   $RWebCamTakeFrame__deps: ["$RWebCamReady"],
+   $RWebCamTakeFrame: function(c) {
+      if (!RWebCamReady(c)) return false;
+      if (RWC.contexts[c].framesReported && !RWC.contexts[c].frameNew) return false;
+      RWC.contexts[c].frameNew = false;
+      return true;
+   },
+
    $RWebCamInitBrowser__proxy: "sync",
    $RWebCamInitBrowser: function(width, height, glTex, rawFb, debug, proxied) {
       if (!navigator?.mediaDevices?.getUserMedia) return 0;
@@ -81,6 +90,16 @@ var LibraryRWebCam = {
       }
 
       var video = RWC.contexts[c].videoElement;
+      RWC.contexts[c].framesReported = false;
+      if (video.requestVideoFrameCallback) {
+         video.requestVideoFrameCallback(function onFrame() {
+            if (RWC.contexts[c]?.videoElement !== video) return;
+            RWC.contexts[c].framesReported = true;
+            RWC.contexts[c].frameNew = true;
+            video.requestVideoFrameCallback(onFrame);
+         });
+      }
+
       navigator.mediaDevices.getUserMedia({audio: false, video: videoOpts}).then(function(stream) {
          if (RWC.contexts[c]?.videoElement !== video) {
             /* too late: stopped, or started again with a stream of its own */
@@ -178,9 +197,7 @@ var LibraryRWebCam = {
       return 1;
    },
 
-   $RWebCamGetImageData__deps: ["$RWebCamReady"],
    $RWebCamGetImageData: function(c) {
-      if (!RWebCamReady(c)) return 0;
       if (!RWC.contexts[c].rawFbCanvasCtx) {
          RWC.contexts[c].rawFbCanvas.width  = RWC.contexts[c].width;
          RWC.contexts[c].rawFbCanvas.height = RWC.contexts[c].height;
@@ -215,10 +232,10 @@ var LibraryRWebCam = {
    },
 
    $RWebCamStoreImageData__proxy: "sync",
-   $RWebCamStoreImageData__deps: ["$RWebCamGetImageData", "$RWebCamSwapRB"],
+   $RWebCamStoreImageData__deps: ["$RWebCamTakeFrame", "$RWebCamGetImageData", "$RWebCamSwapRB"],
    $RWebCamStoreImageData: function(c, ptr, xrgb) {
+      if (RWC.contexts[c].proxied && !RWebCamTakeFrame(c)) return 0;
       var data = RWebCamGetImageData(c);
-      if (!data) return 0;
       if (xrgb)
          RWebCamSwapRB(HEAPU32.subarray(ptr >>> 2, (ptr >>> 2) + (data.length >>> 2)), new Uint32Array(data.buffer, data.byteOffset, data.length >>> 2));
       else
@@ -226,7 +243,7 @@ var LibraryRWebCam = {
       return 1;
    },
 
-   RWebCamPoll__deps: ["$RWebCamReady", "glBindTexture", "glGetIntegerv", "malloc", "free", "$RWebCamStoreDimensions", "$RWebCamCheckDimensions", "$RWebCamStoreImageData", "$RWebCamSwapRB"],
+   RWebCamPoll__deps: ["$RWebCamTakeFrame", "glBindTexture", "glGetIntegerv", "malloc", "free", "$RWebCamStoreDimensions", "$RWebCamCheckDimensions", "$RWebCamStoreImageData", "$RWebCamSwapRB"],
    RWebCamPoll: function(c, frame_raw_cb, frame_gl_cb) {
       if (RWC.contexts[c].debug) console.log("RWebCamPoll", c, RWC.contexts[c].proxied, RWC.contexts[c].rawBuffer, RWC.contexts[c].running);
       if (!RWC.contexts[c].running) return 0; /* need more checks in RA */
@@ -235,6 +252,9 @@ var LibraryRWebCam = {
       var gl  = RWC.contexts[c].glTexId && frame_gl_cb !== 0;
       /* the texture is uploaded from the buffer, as RGBA, where the video is another thread's */
       var glFromBuffer = gl && RWC.contexts[c].proxied;
+
+      if (!raw && !gl) return 0;
+      if (!RWC.contexts[c].proxied && !RWebCamTakeFrame(c)) return 0;
 
       if (raw || glFromBuffer) {
          if (!RWC.contexts[c].rawBuffer) {
@@ -251,7 +271,6 @@ var LibraryRWebCam = {
                _free(dimensions);
                RWC.contexts[c].length = RWC.contexts[c].width * RWC.contexts[c].height * 4;
             } else {
-               if (!RWebCamReady(c)) return 0;
                RWebCamCheckDimensions(c);
             }
             RWC.contexts[c].rawBuffer = _malloc(RWC.contexts[c].width * RWC.contexts[c].height * 4);
@@ -264,7 +283,6 @@ var LibraryRWebCam = {
          if (RWC.contexts[c].proxied) {
             imageSrcGL = HEAPU8.subarray(RWC.contexts[c].rawBuffer, RWC.contexts[c].rawBuffer + RWC.contexts[c].length);
          } else {
-            if (!RWebCamReady(c)) return 0;
             imageSrcGL = RWC.contexts[c].videoElement;
          }
 
