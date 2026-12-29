@@ -883,13 +883,7 @@ static int detect_pkg_game(intfstream_t *fd, char *s, size_t len, bool *console_
    if (i == count)
       return 0;
 
-   if (*console_pkg)
-   {
-      memcpy(s, id, 9);
-      s[9] = '\0';
-      return 1;
-   }
-   /* "PCSE00300" -> "PCSE-00300" */
+   /* "PCSE00300" -> "PCSE-00300", "BLUS30821" -> "BLUS-30821" */
    memcpy(s, id, 4);
    s[4]  = '-';
    memcpy(s + 5, id + 4, 5);
