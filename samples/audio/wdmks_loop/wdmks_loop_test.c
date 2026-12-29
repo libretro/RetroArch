@@ -1940,7 +1940,12 @@ static void run_capture_requeue_retry(bool restart)
       return;
    m.packets[0].data = (unsigned char*)&samples[0];
    m.packets[1].data = (unsigned char*)&samples[1];
-   wdmks_mic_start(NULL, &m);
+   /* Let the reader retire stale audio before completing the first
+    * packet of the new capture session. */
+   capture_ring_write(&m.fifo, captured, sizeof(int16_t));
+   check(wdmks_mic_start(NULL, &m), "capture retry stream starts");
+   check(!wdmks_mic_borrow(&m, sizeof(int16_t)) && !m.fifo.used,
+         "first borrow discards audio queued before the start");
    m.packets[0].header.DataUsed = m.packets[1].header.DataUsed = sizeof(int16_t);
    submission_error = ERROR_BUSY;
    completed_packet = rejected_submission = &m.packets[0].overlapped;
