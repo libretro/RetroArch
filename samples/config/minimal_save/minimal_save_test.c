@@ -4,6 +4,8 @@
  * and recording directories, the audio gains, the patch preferences,
  * the config path), and those rows were then compared with themselves,
  * so a user's value was never written and the session lost it. */
+/* libounce has USB file transfer without HAVE_COMMAND. */
+#define HAVE_SWITCH_MTP 1
 #include "../../../configuration.c"
 #include "../../../gfx/video_screen_prefs.c"
 #include "../../../libretro-common/compat/compat_strl.c"
@@ -234,6 +236,7 @@ int main(void)
    live = config_get_ptr();
    config_set_defaults(live);
    live->bools.config_save_minimal = true;
+   live->bools.switch_mtp_enable   = true;
 
    /* Every row standing for frontend state, away from its default */
    fe_threaded = !DEFAULT_VIDEO_THREADED;
@@ -258,6 +261,8 @@ int main(void)
    expect(!strcmp(rec->config_dir, "/rec_cfg"), "the save cleared the recording config directory");
 
    expect_key("video_threaded", DEFAULT_VIDEO_THREADED ? "false" : "true");
+   expect_key("switch_mtp_enable", "true");
+   live->bools.switch_mtp_enable = false;
    expect_key("audio_mute_enable", "true");
    expect_key("audio_mixer_mute_enable", "true");
    expect_key("user_language", "5");
@@ -279,6 +284,7 @@ int main(void)
    expect(config_save_file("minimal.cfg"), "the second save failed");
 
    expect_no_key("video_threaded");
+   expect_no_key("switch_mtp_enable");
    expect_no_key("audio_mute_enable");
    expect_no_key("audio_mixer_mute_enable");
    expect_no_key("user_language");

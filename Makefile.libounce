@@ -137,7 +137,8 @@ include Makefile.common
 
 ifeq ($(HAVE_THREADS),1)
    DEFINES += -DHAVE_SWITCH_MTP
-   OBJ += libretro-common/mtp/mtp_server.o os/libnx/switch_mtp.o os/libnx/switch_mtp_store.o
+   OBJ += libretro-common/mtp/mtp_server.o os/libnx/switch_mtp.o \
+          os/libnx/switch_mtp_store.o os/libnx/switch_mtp_log.o
 endif
 BLACKLIST :=
 

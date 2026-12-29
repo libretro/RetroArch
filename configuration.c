@@ -2875,7 +2875,7 @@ static const struct config_bool_row config_bool_rows[] = {
 #include "settings/settings_def_menu_main_actions_11.h"
 #include "settings/settings_def_menu_main_actions_10.h"
 #include "settings/settings_def_audio_asio_action.h"
-#ifdef HAVE_COMMAND
+#if defined(HAVE_COMMAND) || defined(HAVE_SWITCH_MTP)
 #include "settings/settings_def_netplay_nat.h"
 #endif
 #ifdef HAVE_MENU

@@ -1,5 +1,6 @@
 /* The SD mount is FAT. No links, and names are case insensitive. */
 #include "switch_mtp.h"
+#include "switch_mtp_log.h"
 #include <encodings/utf.h>
 #include <ctype.h>
 #include <dirent.h>
@@ -170,10 +171,17 @@ static uint16_t sd_stat(void *ctx, uint32_t id, struct mtp_object *o)
    uint64_t uid = 5381;
    if (!id || !resolve(sd, id, sd->path, NULL))
       return MTP_BAD_HANDLE;
-   if (lstat(sd->path, &st))
-      return failure();
-   if (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode))
-      return MTP_DENIED;
+   if (switch_mtp_log_read(sd->path, &o->size, 0, NULL, 0) > 0)
+      o->format = MTP_FILE;
+   else
+   {
+      if (lstat(sd->path, &st))
+         return failure();
+      if (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode))
+         return MTP_DENIED;
+      o->format = S_ISDIR(st.st_mode) ? MTP_FOLDER : MTP_FILE;
+      o->size = S_ISDIR(st.st_mode) ? 0 : (uint64_t)st.st_size;
+   }
    s = sd->entries[id].name;
    n = utf8_conv_utf16(o->name, 255, s, strlen(s));
    if (!n || n >= 255)
@@ -186,8 +194,6 @@ static uint16_t sd_stat(void *ctx, uint32_t id, struct mtp_object *o)
    o->persistent_id = uid;
    o->handle = id;
    o->parent = sd->entries[id].parent;
-   o->format = S_ISDIR(st.st_mode) ? MTP_FOLDER : MTP_FILE;
-   o->size = S_ISDIR(st.st_mode) ? 0 : (uint64_t)st.st_size;
    return MTP_OK;
 }
 
@@ -203,7 +209,10 @@ static uint16_t children(void *ctx, uint32_t parent, mtp_visit_t visit,
    dir = opendir(sd->path);
    if (!dir)
       return failure();
-   for (;;)
+   /* An open writer can be absent from the SD directory snapshot.
+    * Try the live log once at EOF if readdir did not report it. */
+   switch_mtp_log_child(sd->path, sd->other, sizeof(sd->other));
+   do
    {
       uint32_t id;
       const char *name;
@@ -214,13 +223,20 @@ static uint16_t children(void *ctx, uint32_t parent, mtp_visit_t visit,
       }
       errno = 0;
       item = readdir(dir);
-      if (!item)
+      if (item)
+      {
+         name = item->d_name;
+         if (!strcasecmp(name, sd->other))
+            sd->other[0] = 0;
+      }
+      else
       {
          if (errno)
             rc = failure();
-         break;
+         if (rc != MTP_OK || !sd->other[0])
+            break;
+         name = sd->other;
       }
-      name = item->d_name;
       if (!parent && strcasecmp(name, "retroarch") &&
           strcasecmp(name, "retroarch-log.txt"))
          continue;
@@ -243,7 +259,7 @@ static uint16_t children(void *ctx, uint32_t parent, mtp_visit_t visit,
       rc = visit(opaque, &sd->info);
       if (rc != MTP_OK)
          break;
-   }
+   } while (item);
    closedir(dir);
    return rc;
 }
@@ -284,6 +300,11 @@ static uint16_t read_file(void *ctx, uint32_t id, uint64_t offset, void *buf,
    uint16_t rc = MTP_OK;
    if (!id || !resolve(sd, id, sd->path, NULL))
       return MTP_BAD_HANDLE;
+   {
+      int result = switch_mtp_log_read(sd->path, NULL, offset, buf, count);
+      if (result)
+         return result > 0 ? MTP_OK : MTP_INCOMPLETE;
+   }
    fd = open(sd->path, O_RDONLY);
    if (fd < 0)
       return failure();

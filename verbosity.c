@@ -81,6 +81,9 @@
 #include "frontend/frontend_driver.h"
 #endif
 
+#ifdef HAVE_SWITCH_MTP
+#include "os/libnx/switch_mtp_log.h"
+#endif
 #include "verbosity.h"
 #include "file_path_special.h"
 
@@ -229,6 +232,35 @@ bool *verbosity_get_ptr(void)
 #define log_sink_release() \
    retro_atomic_fetch_sub_int(&main_verbosity_st.sink_users, 1)
 
+#ifdef HAVE_SWITCH_MTP
+/* The log cookie lives until fclose. Borrow it under the same retirement
+ * protocol as the writers so changing logs never waits for a USB read. */
+static retro_atomic_size_t mtp_log_cookie;
+
+void switch_mtp_log_child(const char *dir, char *name, size_t capacity)
+{
+   FILE *fp = log_sink_hold();
+   if (capacity)
+      *name = 0;
+   if (fp && fp != stderr)
+      switch_mtp_log_find((void*)retro_atomic_load_acquire_size(
+               &mtp_log_cookie), dir, name, capacity);
+   log_sink_release();
+}
+
+int switch_mtp_log_read(const char *path, uint64_t *size,
+      uint64_t offset, void *data, size_t count)
+{
+   FILE *fp = log_sink_hold();
+   int rc   = 0;
+   if (fp && fp != stderr)
+      rc = switch_mtp_log_access((void*)retro_atomic_load_acquire_size(
+               &mtp_log_cookie), path, size, offset, data, count);
+   log_sink_release();
+   return rc;
+}
+#endif
+
 static void log_sink_publish(FILE *fp)
 {
    main_verbosity_st.fp = fp;
@@ -289,7 +321,15 @@ void retro_main_log_file_init(const char *path, bool append)
    if (!path)
       return;
 
-   tmp = (FILE*)fopen_utf8(path, append ? "ab" : "wb");
+#ifdef HAVE_SWITCH_MTP
+   {
+      void *cookie = NULL;
+      tmp = switch_mtp_log_open(path, append, &cookie);
+      retro_atomic_store_release_size(&mtp_log_cookie, (size_t)cookie);
+   }
+   if (!tmp)
+#endif
+      tmp = (FILE*)fopen_utf8(path, append ? "ab" : "wb");
 
    if (!tmp)
    {
@@ -322,6 +362,9 @@ void retro_main_log_file_deinit(void)
    if (main_verbosity_st.fp && main_verbosity_st.initialized)
    {
       FILE *fp = main_verbosity_st.fp;
+#ifdef HAVE_SWITCH_MTP
+      retro_atomic_store_release_size(&mtp_log_cookie, 0);
+#endif
       log_sink_publish(NULL);
       log_sink_retire(fp);
    }
