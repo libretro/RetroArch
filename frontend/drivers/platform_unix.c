@@ -115,7 +115,7 @@
 
 #ifdef WEBOS
 #include <formats/rjson.h>
-#if defined(HAVE_WAYLAND) && defined(HAVE_USERLAND) && !defined(IS_SALAMANDER)
+#if defined(HAVE_WAYLAND) && defined(HAVE_USERLAND)
 #include <webos-helpers/libhelpers.h>
 #define WEBOS_USB_JAIL
 #endif
