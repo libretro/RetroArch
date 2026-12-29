@@ -6485,7 +6485,7 @@ bool menu_settings_take_redraw(void)
    bool dirty = settings_redraw;
    settings_redraw = false;
    /* Bitmap menus otherwise skip frames without a navigation action. */
-   return dirty || menu_setting_has_analog_preview(menu_state_get_ptr()->stick_preview.id);
+   return dirty || menu_setting_has_input_preview(menu_state_get_ptr()->stick_preview.id);
 }
 
 static int grid_layout(unsigned dims, int *x, int *y)

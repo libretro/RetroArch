@@ -806,6 +806,16 @@ struct menu_state
    /* A list of the controllers is shown and two connected ones show one
     * name: Ozone's footer says a press finds one */
    bool pad_find_hint;
+   struct
+   {
+      retro_time_t idle_since;
+      uint8_t held;
+      uint8_t output;
+      uint8_t winner;
+      uint8_t pending;
+      bool demo;
+      bool ready;
+   } socd_preview;
    /* The selected port's left and right sticks, sampled before navigation. */
    struct
    {
@@ -1193,8 +1203,16 @@ static INLINE enum msg_hash_enums menu_analog_label(enum msg_hash_enums id)
          ? labels[(id - MENU_ENUM_LABEL_INPUT_PLAYER_AXIS_THRESHOLD) / (MAX_USERS + 1)] : id;
 }
 
-static INLINE bool menu_setting_has_analog_preview(enum msg_hash_enums id)
+static INLINE bool menu_setting_is_socd(enum msg_hash_enums id)
 {
+   return id == MENU_ENUM_LABEL_INPUT_SOCD_HORIZONTAL
+       || id == MENU_ENUM_LABEL_INPUT_SOCD_VERTICAL;
+}
+
+static INLINE bool menu_setting_has_input_preview(enum msg_hash_enums id)
+{
+   if (menu_setting_is_socd(id))
+      return true;
    if (!menu_setting_is_player_analog(id))
       return false;
    switch (menu_analog_label(id))

@@ -7729,7 +7729,7 @@ static void rgui_render(void *data, unsigned dims,
       size_t selection               = menu_st->selection_ptr;
       unsigned title_y               = rgui->term_layout.start_y - rgui->font_height_stride - 1;
       unsigned sublabel_y            = (rgui->term_layout.height * rgui->font_height_stride) + rgui->term_layout.start_y + 4;
-      unsigned preview_cols = menu_setting_has_analog_preview(menu_st->stick_preview.id)
+      unsigned preview_cols = menu_setting_has_input_preview(menu_st->stick_preview.id)
             ? rgui->term_layout.width / 5 : 0;
       unsigned term_end_x            = rgui->term_layout.start_x + (rgui->term_layout.width * rgui->font_width_stride);
       bool show_entries              = (rgui->flags & RGUI_FLAG_DRAW_ENTRY_SKIP) ? false : true;

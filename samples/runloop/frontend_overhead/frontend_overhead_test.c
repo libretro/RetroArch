@@ -5569,6 +5569,40 @@ static void lane_menu_playlist_stick(void)
          input_config_binds[0][r].joyaxis = right;
          input_config_binds_changed();
       }
+      {
+         unsigned l = RETRO_DEVICE_ID_JOYPAD_LEFT;
+         unsigned r = RETRO_DEVICE_ID_JOYPAD_RIGHT;
+         unsigned mode = settings->uints.input_socd_horizontal;
+         uint16_t left = input_config_binds[0][l].joykey;
+         uint16_t right = input_config_binds[0][r].joykey;
+         cbs->enum_idx = MENU_ENUM_LABEL_INPUT_SOCD_HORIZONTAL;
+         settings->uints.input_socd_horizontal = INPUT_SOCD_LAST;
+         input_config_binds[0][l].joykey = l;
+         input_config_binds[0][r].joykey = r;
+         input_config_binds_changed();
+         syn_axes[2] = 0;
+         menu_stick_bit(FILE_TYPE_NONE, l);
+         CHECK(menu->socd_preview.demo, "SOCD preview: demonstrate while idle");
+         syn_buttons = 1u << l;
+         CHECK(!menu_stick_bit(FILE_TYPE_NONE, l) && !menu->socd_preview.demo,
+               "SOCD preview: live press takes over without navigation");
+         syn_buttons |= 1u << r;
+         CHECK(!menu_stick_bit(FILE_TYPE_NONE, r)
+               && menu->socd_preview.held == ((1u << l) | (1u << r))
+               && menu->socd_preview.output == (1u << r),
+               "SOCD preview: show both presses and the last winner");
+         syn_buttons = 0;
+         CHECK(!menu_stick_bit(FILE_TYPE_NONE, l), "SOCD preview: consume chord release");
+         syn_buttons = 1u << r;
+         menu_stick_bit(FILE_TYPE_NONE, r);
+         syn_buttons = 0;
+         CHECK(menu_stick_bit(FILE_TYPE_NONE, r), "SOCD preview: pass a single tap");
+         input_config_binds[0][l].joykey = left;
+         input_config_binds[0][r].joykey = right;
+         input_config_binds_changed();
+         settings->uints.input_socd_horizontal = mode;
+         syn_axes[2] = 30000;
+      }
       cbs->enum_idx = id;
       settings->floats.input_player_analog_sensitivity[0] = saved;
       CHECK(menu_stick_bit(FILE_TYPE_NONE, RETRO_DEVICE_ID_JOYPAD_RIGHT),

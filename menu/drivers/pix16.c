@@ -13807,7 +13807,7 @@ static void pix16_render_frame(void *data, unsigned dims, bool is_idle)
          int h = desc_y - PIX16_GAP - list_y;
          int side = at_root ? 0 : pix16_browser_panel(pix, PIX16_SAFE,
                list_y, full_w, h, false);
-         int column = menu_setting_has_analog_preview(menu_st->stick_preview.id)
+         int column = menu_setting_has_input_preview(menu_st->stick_preview.id)
                ? full_w / 5 : 0;
          if (PIX16_FB_HEIGHT > PIX16_FB_WIDTH)
             pix16_draw_list(pix, PIX16_SAFE, list_y + side, full_w - column,

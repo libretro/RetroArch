@@ -22844,6 +22844,67 @@ static void input_driver_hold_control(input_driver_state_t *input_st,
 #endif
 
 #ifdef HAVE_MENU
+/* Use the menu's combined keyboard and pad directions, but keep the
+ * preview history separate from the core's per-port SOCD state. */
+static void input_menu_socd_preview(struct menu_state *menu,
+      const settings_t *settings, input_bits_t *bits, retro_time_t now)
+{
+   bool vertical = menu->stick_preview.id == MENU_ENUM_LABEL_INPUT_SOCD_VERTICAL;
+   unsigned a = 1u << (vertical ? RETRO_DEVICE_ID_JOYPAD_UP : RETRO_DEVICE_ID_JOYPAD_LEFT);
+   unsigned b = 1u << (vertical ? RETRO_DEVICE_ID_JOYPAD_DOWN : RETRO_DEVICE_ID_JOYPAD_RIGHT);
+   unsigned mode = vertical ? settings->uints.input_socd_vertical
+                            : settings->uints.input_socd_horizontal;
+   unsigned held = bits->data[0] & (a | b);
+   unsigned before = menu->socd_preview.held;
+   unsigned drop;
+   retro_time_t idle = now - menu->socd_preview.idle_since;
+
+   /* Do not replay the navigation press that entered this row. */
+   if (!menu->socd_preview.ready)
+   {
+      if (held)
+         return;
+      menu->socd_preview.ready = true;
+   }
+   if (held)
+   {
+      if (menu->socd_preview.demo)
+      {
+         before = 0;
+         menu->socd_preview.winner = 0;
+      }
+      menu->socd_preview.demo = false;
+      menu->socd_preview.idle_since = now;
+      /* A single tap navigates on release. Once both are down,
+       * consume the whole chord, including staggered releases. */
+      if (!before)
+         menu->socd_preview.pending = (uint8_t)held;
+      if (held == (a | b))
+         menu->socd_preview.pending = 0;
+      bits->data[0] &= ~(a | b);
+   }
+   else if (!menu->socd_preview.demo && before)
+   {
+      bits->data[0] |= menu->socd_preview.pending;
+      menu->socd_preview.pending = 0;
+      menu->socd_preview.idle_since = now;
+   }
+   else if (idle >= 1500000)
+   {
+      unsigned step = (unsigned)((idle - 1500000) / 650000 % 10);
+      unsigned first = step < 5 ? a : b;
+      unsigned second = step < 5 ? b : a;
+      step %= 5;
+      menu->socd_preview.demo = true;
+      held = step == 0 ? first : step <= 2 ? a | b : step == 3 ? second : 0;
+      /* Reconstruct the first press even after a skipped frame. */
+      before = first;
+   }
+   drop = input_socd_axis(mode, held, before, a, b, &menu->socd_preview.winner);
+   menu->socd_preview.held = (uint8_t)held;
+   menu->socd_preview.output = (uint8_t)(held & ~drop);
+}
+
 /* Sample even a port that cannot navigate the menu. Keep the two
  * positions from the same axis reads, including below the deadzone. */
 static unsigned input_menu_stick_preview(input_driver_state_t *st,
@@ -22855,8 +22916,18 @@ static unsigned input_menu_stick_preview(input_driver_state_t *st,
          ? (const menu_file_list_cbs_t*)rows->list[menu->selection_ptr].actiondata : NULL;
    rarch_joypad_info_t info;
    unsigned port, i;
+   if (cbs && menu_setting_is_socd(cbs->enum_idx))
+   {
+      if (menu->stick_preview.id != cbs->enum_idx)
+      {
+         memset(&menu->socd_preview, 0, sizeof(menu->socd_preview));
+         menu->socd_preview.idle_since = st->collect_time_us - 1500000;
+         menu->stick_preview.id = cbs->enum_idx;
+      }
+      return MAX_USERS;
+   }
    menu->stick_preview.id = MSG_UNKNOWN;
-   if (!cbs || !menu_setting_has_analog_preview(cbs->enum_idx))
+   if (!cbs || !menu_setting_has_input_preview(cbs->enum_idx))
       return MAX_USERS;
    memset(&menu->stick_preview, 0, sizeof(menu->stick_preview));
    menu->stick_preview.id = cbs->enum_idx;
@@ -22996,6 +23067,8 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
 #ifdef HAVE_MENU
    if (menu_is_alive && !display_kb)
       preview_port = input_menu_stick_preview(input_st, settings, joypad);
+   else if (menu_is_alive)
+      menu_state_get_ptr()->stick_preview.id = MSG_UNKNOWN;
    if (menu_is_alive && !all_users_control_menu)
       menu_users = input_port_sharers(settings, 0);
 #ifdef HAVE_OVERLAY
@@ -23422,6 +23495,11 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
          input_enabler_tap_idle(input_st);
    }
 
+#ifdef HAVE_MENU
+   if (menu_is_alive && !display_kb && menu_setting_is_socd(menu_state_get_ptr()->stick_preview.id))
+      input_menu_socd_preview(menu_state_get_ptr(), settings, current_bits,
+            input_st->collect_time_us);
+#endif
 #ifdef HAVE_COMMAND
    input_command_state_collected = true;
 #endif

@@ -8340,7 +8340,7 @@ static void materialui_render(void *data,
 
    {
       unsigned column = 0;
-      if (menu_setting_has_analog_preview(menu_st->stick_preview.id))
+      if (menu_setting_has_input_preview(menu_st->stick_preview.id))
       {
          int available = (int)VIDEO_SCALE_W(dims) - (int)VIDEO_SCALE_W(mui->nav_bar_layout_dims)
                - 2 * (int)mui->landscape_optimization.border_width;
@@ -14051,7 +14051,7 @@ flush_list:
          video_height), &mui->font_data.hint);
 
    if (!mui->popup.rows && list && selection < list->size
-         && menu_setting_has_analog_preview(menu_state_get_ptr()->stick_preview.id))
+         && menu_setting_has_input_preview(menu_state_get_ptr()->stick_preview.id))
    {
       materialui_node_t *node = (materialui_node_t*)list->list[selection].userdata;
       if (node)

@@ -7235,7 +7235,7 @@ XMB_NOINLINE static int xmb_draw_item(
          + xmb->icon_spacing_horizontal + xmb->margins_label_left
          + xmb->margins_setting_left + extra_margins_setting_left;
    text_right = width - MAX(8.0f, xmb->icon_size / 4.0f);
-   if (menu_setting_has_analog_preview(ctx->menu_st->stick_preview.id))
+   if (menu_setting_has_input_preview(ctx->menu_st->stick_preview.id))
    {
       text_right -= width / 5;
       value_x = MIN(value_x, label_x + MAX(0.0f, text_right - label_x) * 0.65f);
@@ -7779,7 +7779,7 @@ XMB_NOINLINE static int xmb_draw_item(
       float switch_x = node->x + xmb->margins_screen_left
             + xmb->icon_spacing_horizontal + xmb->icon_size * 0.5f
             + xmb->margins_setting_left;
-      if (menu_setting_has_analog_preview(ctx->menu_st->stick_preview.id))
+      if (menu_setting_has_input_preview(ctx->menu_st->stick_preview.id))
          switch_x = value_x;
       if (i == current && menu_setting_has_fixed_diagram(entry))
       {

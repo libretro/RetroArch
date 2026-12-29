@@ -186,6 +186,51 @@ static void menu_zone_draw(gfx_display_t *disp, void *ctx, unsigned dims,
    }
 }
 
+/* Input above, cleaned output below. The moving example carries
+ * a play mark which disappears as soon as the user takes over. */
+static void menu_socd_draw(void *ctx, unsigned dims, menu_grid_rect_t rect,
+      const struct menu_state *menu, int x, int y, int d)
+{
+   static const int dx[] = {0, 0, -1, 1};
+   static const int dy[] = {-1, 1, 0, 0};
+   int u = MAX(1, d / 12);
+   int arm = 4 * u;
+   int t = MAX(1, u / 2);
+   unsigned row, i;
+   for (row = 0; row < 2; row++)
+   {
+      int cy = y + (row ? 8 : -8) * u;
+      unsigned bits = row ? menu->socd_preview.output : menu->socd_preview.held;
+      uint32_t on = row ? 0xff35e6de : 0xffffffff;
+      rect(ctx, dims, x - 2*u, cy - 2*u, arm, arm, 0xff323944);
+      for (i = 0; i < 4; i++)
+      {
+         int cx = x + dx[i] * arm;
+         int ay = cy + dy[i] * arm;
+         bool down = (bits & (1u << (RETRO_DEVICE_ID_JOYPAD_UP + i))) != 0;
+         int j;
+         rect(ctx, dims, cx - 2*u, ay - 2*u, arm, arm, down ? on : 0xff455266);
+         for (j = 0; u >= 2 && j < 3; j++)
+         {
+            int strip = MAX(1, u / 3);
+            int span = (3 - j) * strip;
+            int along = (j - 1) * strip;
+            rect(ctx, dims, cx + dx[i] * along - (i < 2 ? span : strip/2),
+                  ay + dy[i] * along - (i < 2 ? strip/2 : span),
+                  i < 2 ? 2*span : strip, i < 2 ? strip : 2*span,
+                  down ? 0xff171c24 : 0xffced5e0);
+         }
+      }
+   }
+   for (i = 0; i < 3; i++)
+   {
+      int n = (3 - (int)i) * t;
+      rect(ctx, dims, x - n, y - t + (int)i*t, 2*n, t, 0xffced5e0);
+      if (menu->socd_preview.demo)
+         rect(ctx, dims, x - 6*u + (int)i*t, y - n, t, 2*n, 0xffced5e0);
+   }
+}
+
 void menu_stick_preview_draw(gfx_display_t *disp, void *ctx, unsigned dims,
       int right, int top, int bottom, int selected_y, int gutter,
       menu_grid_rect_t rect)
@@ -196,7 +241,7 @@ void menu_stick_preview_draw(gfx_display_t *disp, void *ctx, unsigned dims,
    unsigned i = 0;
    const int16_t *l = menu->stick_preview.raw[0];
    const int16_t *r = menu->stick_preview.raw[1];
-   if (!menu_setting_has_analog_preview(menu->stick_preview.id))
+   if (!menu_setting_has_input_preview(menu->stick_preview.id))
       return;
    if (!(zone >= 0.0f && zone <= 1.0f))
       zone = 0.0f;
@@ -213,7 +258,8 @@ void menu_stick_preview_draw(gfx_display_t *disp, void *ctx, unsigned dims,
       return;
    x = right - gutter / 2;
    y = MAX(top + d/2, MIN(bottom - d/2, selected_y));
-   if (menu_analog_label(menu->stick_preview.id) == MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE)
+   if (menu_setting_is_socd(menu->stick_preview.id)
+         || menu_analog_label(menu->stick_preview.id) == MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE)
    {
       struct grid_gpu_ctx gpu;
       if (!rect)
@@ -225,6 +271,13 @@ void menu_stick_preview_draw(gfx_display_t *disp, void *ctx, unsigned dims,
          gpu.font = NULL;
          ctx = &gpu;
          rect = grid_gpu_rect;
+      }
+      if (menu_setting_is_socd(menu->stick_preview.id))
+      {
+         int half = 14 * (d / 12);
+         menu_socd_draw(ctx, dims, rect, menu, x,
+               MAX(top + half, MIN(bottom - half, y)), d);
+         return;
       }
       for (i = 0; i < 2; i++)
          menu_trigger_draw(ctx, dims, rect, x + (i ? d/4 : -d/4), y,
