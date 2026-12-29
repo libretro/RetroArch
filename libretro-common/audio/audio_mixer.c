@@ -2213,9 +2213,26 @@ static bool wav_pipeline_fits(const rwav_t *wav)
           &&  (size_t)(unsigned)wav->numsamples == wav->numsamples;
 }
 
+/* The payload itself where it is stored as a pipeline has it already, so
+ * that a resampler can read it with no converted copy of the whole sound
+ * made first. NULL where it has to be converted. */
+static const void *wav_as_stored(const rwav_t *wav, const uint8_t *src, bool s16)
+{
+#ifndef MSB_FIRST
+   if (wav->numchannels == 2 && (s16
+         ? wav->format == RWAV_FORMAT_PCM   && wav->bitspersample == 16
+            && !((uintptr_t)src & (sizeof(int16_t) - 1))
+         : wav->format == RWAV_FORMAT_FLOAT && wav->bitspersample == 32
+            && !((uintptr_t)src & (sizeof(float) - 1))))
+      return src;
+#endif
+   return NULL;
+}
+
 static bool wav_build_float(audio_mixer_sound_t* sound,
       const char *resampler_ident, enum resampler_quality quality)
 {
+   const float *in = NULL;
    float  *pcm     = NULL;
    size_t  samples;
    const uint8_t *src = sound->types.wav.src;
@@ -2229,23 +2246,22 @@ static bool wav_build_float(audio_mixer_sound_t* sound,
 
    samples = sound->types.wav.hdr.numsamples * 2;
 
-   if (!wav_to_float(&sound->types.wav.hdr, src,
-         &pcm, samples))
+   if (sound->types.wav.hdr.samplerate != s_rate)
+      in = (const float*)wav_as_stored(&sound->types.wav.hdr, src, false);
+   if (!in && !wav_to_float(&sound->types.wav.hdr, src, &pcm, samples))
       return false;
 
    if (sound->types.wav.hdr.samplerate != s_rate)
    {
       float *resampled = NULL;
-
-      if (!one_shot_resample(pcm, samples,
+      bool   ok        = one_shot_resample(in ? in : pcm, samples,
             sound->types.wav.hdr.samplerate, resampler_ident, quality,
-            &resampled, &samples))
-      {
-         memalign_free((void*)pcm);
-         return false;
-      }
+            &resampled, &samples);
 
-      memalign_free((void*)pcm);
+      if (pcm)
+         memalign_free((void*)pcm);
+      if (!ok)
+         return false;
       pcm = resampled;
    }
 
@@ -2257,6 +2273,7 @@ static bool wav_build_float(audio_mixer_sound_t* sound,
 static bool wav_build_s16(audio_mixer_sound_t* sound,
       const char *resampler_ident, enum resampler_quality quality)
 {
+   const int16_t *in = NULL;
    int16_t *pcm    = NULL;
    size_t   samples;
    const uint8_t *src = sound->types.wav.src;
@@ -2270,23 +2287,22 @@ static bool wav_build_s16(audio_mixer_sound_t* sound,
 
    samples = sound->types.wav.hdr.numsamples * 2;
 
-   if (!wav_to_s16(&sound->types.wav.hdr, src,
-         &pcm, samples))
+   if (sound->types.wav.hdr.samplerate != s_rate)
+      in = (const int16_t*)wav_as_stored(&sound->types.wav.hdr, src, true);
+   if (!in && !wav_to_s16(&sound->types.wav.hdr, src, &pcm, samples))
       return false;
 
    if (sound->types.wav.hdr.samplerate != s_rate)
    {
       int16_t *resampled = NULL;
-
-      if (!one_shot_resample_s16(pcm, samples,
+      bool     ok        = one_shot_resample_s16(in ? in : pcm, samples,
             sound->types.wav.hdr.samplerate, resampler_ident, quality,
-            &resampled, &samples))
-      {
-         memalign_free((void*)pcm);
-         return false;
-      }
+            &resampled, &samples);
 
-      memalign_free((void*)pcm);
+      if (pcm)
+         memalign_free((void*)pcm);
+      if (!ok)
+         return false;
       pcm = resampled;
    }
 
@@ -2455,13 +2471,15 @@ static bool audio_mixer_play_stream(
     * process() reports more than the estimate below - a call ends on a
     * phase it did not start on, so one input frame's worth of output
     * lands on top - and the excess scales with the ratio, as it does in
-    * one_shot_resample(). buf_samples is what the fill clamps to. */
-   samples                         = (unsigned)(AUDIO_MIXER_TEMP_BUFFER * ratio);
-   samples                         = ((samples + 2 * (unsigned)(ratio + 1.0)
-                                       + 32) + 15) & ~15;
+    * one_shot_resample(). buf_samples is what the fill clamps to. At the
+    * mix's own rate the fill reads what was decoded, and that is all
+    * there is. */
+   if (resamp)
+      samples                      = (((unsigned)(AUDIO_MIXER_TEMP_BUFFER * ratio)
+                                       + 2 * (unsigned)(ratio + 1.0) + 32) + 15) & ~15;
    voice->types.stream.decode_buf  = (float*)memalign_alloc(64,
-         (AUDIO_MIXER_STREAM_BUF_OFFSET(sizeof(float))
-          + samples) * sizeof(float));
+         (resamp ? AUDIO_MIXER_STREAM_BUF_OFFSET(sizeof(float)) + samples
+                 : AUDIO_MIXER_TEMP_BUFFER) * sizeof(float));
 
    if (!voice->types.stream.decode_buf)
    {
@@ -2472,8 +2490,9 @@ static bool audio_mixer_play_stream(
    }
    /* The resampled buffer is a view into the decode block; release
     * frees the block through decode_buf. */
-   sbuf = voice->types.stream.decode_buf
-        + AUDIO_MIXER_STREAM_BUF_OFFSET(sizeof(float));
+   if (resamp)
+      sbuf = voice->types.stream.decode_buf
+           + AUDIO_MIXER_STREAM_BUF_OFFSET(sizeof(float));
 
    voice->types.stream.resampler      = resamp;
    voice->types.stream.resampler_data = resampler_data;
@@ -2625,11 +2644,13 @@ static bool audio_mixer_play_stream_s16(
          goto error;
    }
 
-   samples     = (unsigned)(AUDIO_MIXER_TEMP_BUFFER * ratio);
-   samples     = ((samples + 2 * (unsigned)(ratio + 1.0) + 32) + 15) & ~15;
+   /* As on the float path: no resampler, no buffer for one. */
+   if (rs.data)
+      samples  = (((unsigned)(AUDIO_MIXER_TEMP_BUFFER * ratio)
+                  + 2 * (unsigned)(ratio + 1.0) + 32) + 15) & ~15;
    voice->types.stream.decode_buf_s16 = (int16_t*)memalign_alloc(64,
-         (AUDIO_MIXER_STREAM_BUF_OFFSET(sizeof(int16_t))
-          + samples) * sizeof(int16_t));
+         (rs.data ? AUDIO_MIXER_STREAM_BUF_OFFSET(sizeof(int16_t)) + samples
+                  : AUDIO_MIXER_TEMP_BUFFER) * sizeof(int16_t));
 
    if (!voice->types.stream.decode_buf_s16)
    {
@@ -2639,8 +2660,9 @@ static bool audio_mixer_play_stream_s16(
    }
    /* The resampled buffer is a view into the decode block; release
     * frees the block through decode_buf_s16. */
-   sbuf = voice->types.stream.decode_buf_s16
-        + AUDIO_MIXER_STREAM_BUF_OFFSET(sizeof(int16_t));
+   if (rs.data)
+      sbuf = voice->types.stream.decode_buf_s16
+           + AUDIO_MIXER_STREAM_BUF_OFFSET(sizeof(int16_t));
 
    voice->types.stream.resampler       = NULL;
    voice->types.stream.resampler_data  = NULL;
