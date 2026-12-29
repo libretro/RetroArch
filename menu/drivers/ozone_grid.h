@@ -29,17 +29,31 @@ static const char *ozone_grid_key(playlist_t *pl,
          ? PLAYLIST_VIEW_GROUP_SYSTEM : PLAYLIST_VIEW_GROUP_CORE, NULL);
 }
 
+/* Keep the fixed choices in front. The rest borrow catalog strings. */
+static unsigned ozone_grid_unique_choices(ozone_grid_choice_t *choices,
+      unsigned base, unsigned n)
+{
+   unsigned i;
+   qsort(choices + base, n - base, sizeof(*choices), ozone_grid_compare_choices);
+   for (i = base; i < n; i++)
+      if (ozone_grid_compare_choices(&choices[base - 1], &choices[i]))
+         choices[base++] = choices[i];
+   return base;
+}
+
 static void ozone_grid_choices(ozone_handle_t *ozone, playlist_t *pl)
 {
    ozone_grid_t *b = &ozone->home.browser;
    unsigned i, kind, n = 0, base;
    unsigned count = (unsigned)playlist_size(pl);
+   size_t capacity = count < 256 ? 3 + 2 * count : 512;
    ozone_grid_choice_t *choices;
    if (b->choices)
       return;
-   choices = (ozone_grid_choice_t*)calloc(3 + 2 * (size_t)count, sizeof(*choices));
+   choices = (ozone_grid_choice_t*)malloc(capacity * sizeof(*choices));
    if (!choices)
       return;
+   choices[n].kind = OZ_FILTER_ALL;
    choices[n++].name = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_ALL);
    if (!ozone->home.collection && config_get_ptr()->bools.history_list_enable
          && ozone_home_tab(ozone, OZONE_SYSTEM_TAB_HISTORY) >= 0)
@@ -56,6 +70,27 @@ static void ozone_grid_choices(ozone_handle_t *ozone, playlist_t *pl)
    for (i = 0; i < count; i++)
    {
       const struct playlist_entry *e = NULL;
+      /* Compact before growing so repeated systems and cores
+       * do not reserve two slots per game for the whole view. */
+      if (capacity - n < 2)
+      {
+         n = ozone_grid_unique_choices(choices, base, n);
+         if (n > capacity / 2)
+         {
+            ozone_grid_choice_t *grown;
+            /* A diverse catalog gets one final allocation. */
+            size_t remaining = count - i;
+            if (remaining > (SIZE_MAX / sizeof(*choices) - n) / 2
+                  || remaining > ((unsigned)-1 - n) / 2)
+               goto error;
+            capacity = n + 2 * remaining;
+            grown = (ozone_grid_choice_t*)realloc(choices,
+                  capacity * sizeof(*choices));
+            if (!grown)
+               goto error;
+            choices = grown;
+         }
+      }
       playlist_get_index(pl, i, &e);
       for (kind = OZ_FILTER_SYSTEM; kind <= OZ_FILTER_CORE; kind++)
       {
@@ -67,12 +102,19 @@ static void ozone_grid_choices(ozone_handle_t *ozone, playlist_t *pl)
          }
       }
    }
-   qsort(choices + base, n - base, sizeof(*choices), ozone_grid_compare_choices);
-   for (i = base; i < n; i++)
-      if (ozone_grid_compare_choices(&choices[base - 1], &choices[i]))
-         choices[base++] = choices[i];
-   b->choice_count = base;
+   b->choice_count = ozone_grid_unique_choices(choices, base, n);
+   if (b->choice_count < capacity / 2)
+   {
+      ozone_grid_choice_t *compact = (ozone_grid_choice_t*)realloc(
+            choices, b->choice_count * sizeof(*choices));
+      if (compact)
+         choices = compact;
+   }
    b->choices = choices;
+   return;
+
+error:
+   free(choices);
 }
 
 static int ozone_grid_compare_rows(const void *a, const void *b)
