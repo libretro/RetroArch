@@ -462,6 +462,16 @@ static struct
    unsigned direction;
    uint32_t accent;
    unsigned bind_phase;
+   bool binding;
+   unsigned accepted_frames;
+   uint16_t accepted;
+   unsigned accepted_direction;
+   float progress;
+   char hold[128];
+   char assignment[128];
+   char step[32];
+   const char *target;
+   const char *prompt;
    bool testing;
    bool closing;
 } pad_preview;
@@ -13314,6 +13324,9 @@ MENU_NOINLINE static bool menu_input_key_bind_iterate(
                   hold_label,
                   heard);
 
+#ifdef HAVE_REMOTE_RETROPAD
+            strlcpy(pad_preview.hold, hold_label, sizeof(pad_preview.hold));
+#endif
             /* Hold complete? */
             if (_binds->timer_hold.timeout_us <= 0)
                complete = true;
@@ -13379,6 +13392,15 @@ MENU_NOINLINE static bool menu_input_key_bind_iterate(
          /* Held back until everything held now is let go. */
          input_driver_hold_held_input();
 
+#ifdef HAVE_REMOTE_RETROPAD
+         if (!_binds->skip && pad_preview.column && bind_id < RARCH_ANALOG_BIND_LIST_END)
+         {
+            pad_preview.accepted = pad_preview.focus;
+            pad_preview.accepted_direction = pad_preview.direction;
+            pad_preview.accepted_frames = 10;
+            pad_preview.hold[0] = '\0';
+         }
+#endif
          /* Use human readable order instead; past the last, done */
          _binds->order++;
          if (     _binds->order > ARRAY_SIZE(input_config_bind_order) - 1
@@ -17380,6 +17402,15 @@ static int generic_menu_iterate(
       }
    }
 
+#ifdef HAVE_REMOTE_RETROPAD
+   pad_preview.binding = false;
+   pad_preview.hold[0] = '\0';
+   if (pad_preview.accepted_frames && !--pad_preview.accepted_frames)
+   {
+      pad_preview.accepted = 0;
+      pad_preview.accepted_direction = 0;
+   }
+#endif
    menu_st->flags                 &= ~MENU_ST_FLAG_IS_BINDING;
 
    if (     action != MENU_ACTION_NOOP
@@ -17511,7 +17542,12 @@ static int generic_menu_iterate(
                menu_st->selection_ptr      = selection;
             }
             else
+            {
+#ifdef HAVE_REMOTE_RETROPAD
+               pad_preview.binding = menu_st->input_binds.out_id < RARCH_ANALOG_BIND_LIST_END;
+#endif
                BIT64_SET(menu->state, MENU_STATE_RENDER_MESSAGEBOX);
+            }
          }
          break;
       case ITERATE_TYPE_ENTRY_CAPTURE:
@@ -20092,6 +20128,34 @@ static void menu_pad_mapping(unsigned port, unsigned pad, unsigned target)
    }
 }
 
+/* Read the capture timers after input polling. No independent animation
+ * timer, and no parsing of the localized fallback message. */
+static void menu_pad_capture(settings_t *settings, struct menu_bind_state *binds)
+{
+   unsigned id = binds->out_id;
+   unsigned user = binds->out_user;
+   bool holding = pad_preview.hold[0] != '\0';
+   float duration = (holding ? settings->uints.input_bind_hold
+         : settings->uints.input_bind_timeout) * 1000000.0f;
+   float remaining = holding ? binds->timer_hold.timeout_us
+         : binds->timer_timeout.timeout_us;
+   float fraction = duration > 0 ? remaining / duration : 0;
+   fraction = MAX(0.0f, MIN(1.0f, fraction));
+   pad_preview.progress = holding ? 1.0f - fraction : fraction;
+   pad_preview.prompt = msg_hash_to_str(holding ? MSG_INPUT_BIND_HOLD
+         : input_driver_waiting_input_release() ? MSG_INPUT_BIND_RELEASE
+         : MSG_INPUT_BIND_PRESS);
+   pad_preview.target = input_config_bind_map_get_desc(id);
+   pad_preview.step[0] = '\0';
+   if (binds->order || binds->begin != binds->last)
+      snprintf(pad_preview.step, sizeof(pad_preview.step), "%u / %u",
+            (unsigned)binds->order + 1, (unsigned)ARRAY_SIZE(input_config_bind_order));
+   input_config_get_bind_string(settings, pad_preview.assignment,
+         input_config_bind(user, id), input_config_get_bind_auto(user, id),
+         input_config_bind_names(user, id), input_autoconf_bind_names(user, id),
+         true, sizeof(pad_preview.assignment));
+}
+
 static void menu_pad_update(menu_list_t *menu_list, settings_t *settings)
 {
    menu_rows_t *rows = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
@@ -20133,6 +20197,15 @@ static void menu_pad_update(menu_list_t *menu_list, settings_t *settings)
       pad_preview.column = !pad_preview.testing && slot < MAX_USERS
             && !string_is_empty(input_config_get_device_name(slot));
       pad_preview.visible = pad_preview.column || pad_preview.testing;
+   }
+   pad_preview.binding = pad_preview.binding && mapping && pad_preview.column;
+   if (pad_preview.binding)
+      menu_pad_capture(settings, &menu_state_get_ptr()->input_binds);
+   if (!mapping || !pad_preview.column)
+   {
+      pad_preview.accepted_frames = 0;
+      pad_preview.accepted = 0;
+      pad_preview.accepted_direction = 0;
    }
    if (had_column != pad_preview.column)
       settings_redraw = true;

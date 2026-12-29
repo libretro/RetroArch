@@ -17549,14 +17549,14 @@ setup_transform:
          );
 
 #ifdef HAVE_REMOTE_RETROPAD
-      if (menu_pad_column() && !(ozone->flags & OZONE_FLAG_DRAW_OLD_LIST))
+      if (menu_pad_column() && !menu_pad_binding() && !(ozone->flags & OZONE_FLAG_DRAW_OLD_LIST))
       {
          int right = (int)video_width - (int)ozone->animations.thumbnail_bar_position;
          menu_pad_draw(p_disp, userdata, video_info->dims, ozone->fonts.footer.font,
                right - ozone->stick_column_width, right, ozone->dimensions.header_height,
                video_height - ozone->dimensions.footer_height);
       }
-      else if (menu_pad_visible() && !(ozone->flags & OZONE_FLAG_DRAW_OLD_LIST))
+      else if (menu_pad_visible() && !menu_pad_binding() && !(ozone->flags & OZONE_FLAG_DRAW_OLD_LIST))
          menu_pad_draw(p_disp, userdata, video_info->dims, ozone->fonts.footer.font,
             0, video_width,
                (int)ozone->dimensions.header_height + ozone->dimensions.spacer_1px
@@ -17699,6 +17699,10 @@ flush_first_layer:
                label,
                str);
       }
+#ifdef HAVE_REMOTE_RETROPAD
+      else if (menu_pad_binding())
+         menu_pad_prompt(p_disp, userdata, video_info->dims, ozone->fonts.entries_label.font);
+#endif
       else if (video_info->menu.msgbox)
          ozone_draw_messagebox(ozone,
                video_info,

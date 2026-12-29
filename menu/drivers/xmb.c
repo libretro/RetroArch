@@ -13423,7 +13423,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
             video_width, video_height / 6, video_height * 5 / 6,
             video_height / 2, video_width / 5, NULL);
 #ifdef HAVE_REMOTE_RETROPAD
-   if (menu_pad_visible())
+   if (menu_pad_visible() && !menu_pad_binding())
    {
       int w = VIDEO_SCALE_W(video_info->dims);
       int h = VIDEO_SCALE_H(video_info->dims);
@@ -13481,6 +13481,11 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
                        && !input_dialog_display_kb ? 0.85f : 0.6f))))
          xmb_draw_dark_layer(xmb, p_disp, dispctx,
                userdata, video_info->dims, dark);
+#ifdef HAVE_REMOTE_RETROPAD
+      if (menu_pad_binding())
+         menu_pad_prompt(p_disp, userdata, video_info->dims, xmb->font);
+      else
+#endif
       if (xmb->font && *box)
          xmb_render_messagebox_internal(userdata, video_info, p_disp,
                dispctx,

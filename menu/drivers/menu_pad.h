@@ -333,9 +333,9 @@ void menu_stick_preview_draw(gfx_display_t *disp, void *ctx, unsigned dims,
 #ifdef HAVE_REMOTE_RETROPAD
 #include "menu_pad_raster.h"
 
-static bool menu_pad_stick_focus(unsigned stick, int *x, int *y)
+static bool menu_pad_stick_focus(unsigned stick, int *x, int *y, bool accepted)
 {
-   unsigned direction = pad_preview.direction - 1;
+   unsigned direction = (accepted ? pad_preview.accepted_direction : pad_preview.direction) - 1;
    if (direction / 4 == stick)
    {
       int sign = (direction & 1) ? -16 : 16;
@@ -345,12 +345,18 @@ static bool menu_pad_stick_focus(unsigned stick, int *x, int *y)
          *x += sign;
       return true;
    }
-   return (pad_preview.focus & (1u << (RETRO_DEVICE_ID_JOYPAD_L3 + stick))) != 0;
+   return ((accepted ? pad_preview.accepted : pad_preview.focus)
+         & (1u << (RETRO_DEVICE_ID_JOYPAD_L3 + stick))) != 0;
 }
 
 bool menu_pad_column(void)
 {
    return pad_preview.column;
+}
+
+bool menu_pad_binding(void)
+{
+   return pad_preview.binding;
 }
 
 bool menu_pad_visible(void)
@@ -576,6 +582,7 @@ void menu_pad_draw(gfx_display_t *disp, void *userdata, unsigned dims,
    float dark[16] = COLOR_HEX_TO_FLOAT(0x323944, 1.0f);
    float key[16] = COLOR_HEX_TO_FLOAT(0x171C24, 1.0f);
    float on[16] = COLOR_HEX_TO_FLOAT(0x35E6DE, 1.0f);
+   float success[16] = COLOR_HEX_TO_FLOAT(0x64ED97, 1.0f);
    float accent[16] = COLOR_HEX_TO_FLOAT(pad_preview.accent, 1.0f);
    float dim[16] = COLOR_HEX_TO_FLOAT(0x505966, 1.0f);
    float *body = pad_preview.dualsense ? light : shell;
@@ -593,9 +600,9 @@ void menu_pad_draw(gfx_display_t *disp, void *userdata, unsigned dims,
 #define PAD_X(x) (cx + (int)(((x) - 128) * scale))
 #define PAD_Y(y) (cy + (int)(((y) - 112) * scale))
 #define PAD_DOWN(id) (pad_preview.buttons & (1u << (id)))
-#define PAD_COLOR(id) (PAD_DOWN(id) ? on : (pad_preview.focus & (1u << (id))) \
+#define PAD_COLOR(id) ((pad_preview.accepted & (1u << (id))) ? success : PAD_DOWN(id) ? on : (pad_preview.focus & (1u << (id))) \
       ? accent : (pad_preview.dim & (1u << (id))) ? dim : key)
-#define PAD_INK(id) ((PAD_DOWN(id) || (pad_preview.focus & (1u << (id)))) ? 0x111722FFu : 0xFFFFFFFFu)
+#define PAD_INK(id) (((pad_preview.accepted & (1u << (id))) || PAD_DOWN(id) || (pad_preview.focus & (1u << (id)))) ? 0x111722FFu : 0xFFFFFFFFu)
 #define PAD_BOX(x,y,w,h,c) gfx_display_draw_quad(disp, userdata, dims, \
       PAD_X(x) - (int)((w)*scale/2), PAD_Y(y) - (int)((h)*scale/2), \
       VIDEO_SCALE_PACK((int)((w)*scale), (int)((h)*scale)), dims, c, NULL)
@@ -735,7 +742,7 @@ void menu_pad_draw(gfx_display_t *disp, void *userdata, unsigned dims,
    }
    if (nintendo)
       menu_pad_draw_arrows(disp, userdata, dims, PAD_X(cross_x),
-            PAD_Y(cross_y), scale, pad_preview.buttons | pad_preview.focus);
+            PAD_Y(cross_y), scale, pad_preview.buttons | pad_preview.accepted | pad_preview.focus);
    for (i = 0; i < 2; i++)
    {
       int x = i ? 256 - layout->select_x : layout->select_x;
@@ -771,8 +778,13 @@ void menu_pad_draw(gfx_display_t *disp, void *userdata, unsigned dims,
       unsigned id = RETRO_DEVICE_ID_JOYPAD_L3 + i;
       menu_stick_gpu(disp, userdata, dims, PAD_X(x), PAD_Y(y),
             (int)(35 * scale), pad_preview.axes + 2*i, PAD_DOWN(id) != 0);
-      if (menu_pad_stick_focus(i, &x, &y))
-         PAD_DISC(x, y, 8, accent);
+      {
+         int sx = x, sy = y;
+         if (menu_pad_stick_focus(i, &x, &y, false))
+            PAD_DISC(x, y, 8, accent);
+         if (menu_pad_stick_focus(i, &sx, &sy, true))
+            PAD_DISC(sx, sy, 8, success);
+      }
       if (pad_preview.testing)
       {
          float size = MIN(1.0f, 10 * scale / MAX(1, line_height));
@@ -854,7 +866,8 @@ void menu_pad_software(void *ctx, unsigned dims, int left, int right,
    oy = (top + bottom - (int)(224 * scale)) / 2;
 #define SW_X(v) (ox + (int)((v) * scale))
 #define SW_Y(v) (oy + (int)((v) * scale))
-#define SW_COLOR(id) ((pad_preview.buttons & (1u << (id))) ? on : \
+#define SW_COLOR(id) ((pad_preview.accepted & (1u << (id))) ? 0xff64ed97u : \
+      (pad_preview.buttons & (1u << (id))) ? on : \
       (pad_preview.focus & (1u << (id))) ? pad_preview.accent : \
       (pad_preview.dim & (1u << (id))) ? 0xff505966 : key)
 #define SW_BOX(a,b,w,h,c) rect(ctx, dims, SW_X(a) - (int)((w)*scale/2),       SW_Y(b) - (int)((h)*scale/2), MAX(1, (int)((w)*scale)), MAX(1, (int)((h)*scale)), c)
@@ -924,7 +937,7 @@ void menu_pad_software(void *ctx, unsigned dims, int left, int right,
             rect(ctx, dims, SW_X(x) - (i < 2 ? r : side * (r - 1)),
                   SW_Y(y) - (i < 2 ? side * (r - 1) : r),
                   i < 2 ? 2*r+1 : 1, i < 2 ? 1 : 2*r+1,
-                  ((pad_preview.buttons | pad_preview.focus)
+                  ((pad_preview.buttons | pad_preview.accepted | pad_preview.focus)
                    & (1u << (RETRO_DEVICE_ID_JOYPAD_UP + i))) ? key : 0xffffffff);
       x = 128 + side * 63;
       y = i < 2 ? 48 : 31;
@@ -949,7 +962,7 @@ void menu_pad_software(void *ctx, unsigned dims, int left, int right,
             for (c = 0; c < 6; c++)
                if (glyph[r] & (1u << (5 - c)))
                   rect(ctx, dims, SW_X(x) + (c - 3)*unit, SW_Y(y) + (r - 3)*unit,
-                        unit, unit, (SW_COLOR(face[i]) == on || (pad_preview.focus & (1u << face[i]))) ? key : 0xffffffff);
+                        unit, unit, ((pad_preview.buttons | pad_preview.focus | pad_preview.accepted) & (1u << face[i])) ? key : 0xffffffff);
    }
    for (i = 0; i < 2; i++)
    {
@@ -959,19 +972,140 @@ void menu_pad_software(void *ctx, unsigned dims, int left, int right,
       SW_BOX(x, p->select_y, ps ? 14 : 18, 10, SW_COLOR(id));
       if (ps && scale >= 0.5f)
          menu_pad_ps_symbol(ctx, dims, rect, SW_X(x), SW_Y(p->select_y),
-               scale, i != 0, SW_COLOR(id) == on);
+               scale, i != 0, ((pad_preview.buttons | pad_preview.focus | pad_preview.accepted) & (1u << id)) != 0);
       x = i ? p->right_x : p->left_x;
       y = i ? p->right_y : p->left_y;
       menu_stick_sw(ctx, dims, rect, SW_X(x), SW_Y(y), (int)(17 * scale),
             pad_preview.axes + 2*i, SW_COLOR(RETRO_DEVICE_ID_JOYPAD_L3 + i) == on);
-      if (menu_pad_stick_focus(i, &x, &y))
-         SW_DISC(x, y, 4, pad_preview.accent);
+      {
+         int sx = x, sy = y;
+         if (menu_pad_stick_focus(i, &x, &y, false))
+            SW_DISC(x, y, 4, pad_preview.accent);
+         if (menu_pad_stick_focus(i, &sx, &sy, true))
+            SW_DISC(sx, sy, 4, 0xff64ed97u);
+      }
    }
 #undef SW_X
 #undef SW_Y
 #undef SW_BOX
 #undef SW_DISC
 #undef SW_COLOR
+}
+
+/* One layout for the binding dialog, in framebuffer pixels. The software
+ * menus use fixed cells, while GPU fonts can scale to the available width. */
+static void menu_pad_prompt_layout(void *ctx, unsigned dims,
+      int stride, int line, menu_grid_rect_t rect, menu_grid_label_t label)
+{
+   int w = VIDEO_SCALE_W(dims);
+   int h = VIDEO_SCALE_H(dims);
+   bool stacked = w < h;
+   int edge = MIN(w, h) / 20;
+   int inset = stacked ? edge : MIN(h / 6, w / 8);
+   int split = stacked ? w : w * 54 / 100;
+   int width = split - 4 * edge;
+   int cx = split / 2;
+   int cy = stacked ? h / 4 : h / 2;
+   int left = stacked ? edge : split;
+   int top = stacked ? h / 2 : inset + edge;
+   int bar = MAX(2, line / 7);
+   int fill = (int)(width * pad_preview.progress + 0.5f);
+   unsigned i;
+   const char *rows[4];
+   static const uint32_t colors[] = {0xffb5c5d5, 0xffffc363, 0xffffffff, 0xffb5c5d5};
+   static const int offsets[] = {-5, -2, 1, 5};
+   rows[0] = pad_preview.prompt;
+   rows[1] = pad_preview.target;
+   rows[2] = pad_preview.hold[0] ? pad_preview.hold : pad_preview.assignment;
+   rows[3] = pad_preview.step;
+   if (!stride)
+      line = MIN(line, cy / 4);
+   rect(ctx, dims, edge, inset, w - edge * 2, h - inset * 2, 0xff22262c);
+   rect(ctx, dims, cx - width / 2, cy + line * 3 / 2,
+         width, bar, 0xff46515d);
+   if (fill > 0)
+      rect(ctx, dims, cx - width / 2, cy + line * 3 / 2,
+            fill, bar, pad_preview.accepted_frames ? 0xff64ed97 : 0xff35e6de);
+   for (i = 0; i < 4; i++)
+   {
+      int y = cy + offsets[i] * line / 2;
+      const char *text = rows[i];
+      if (string_is_empty(text))
+         continue;
+      if (stride)
+      {
+         char buf[256];
+         int cells = MIN((int)sizeof(buf) - 1, width / stride);
+         if (cells < 4)
+            continue;
+         if (i == 0 && (int)strlen(text) > cells && y - line >= inset + line / 2)
+         {
+            char *next;
+            word_wrap(buf, sizeof(buf), text, strlen(text), cells, 100, 0);
+            if ((next = strchr(buf, '\n')) != NULL)
+            {
+               *next++ = '\0';
+               label(ctx, dims, cx, y - line, line, buf, colors[i]);
+               text = next;
+               if ((next = strchr(next, '\n')) != NULL)
+                  *next = '\0';
+            }
+         }
+         if ((int)strlen(text) > cells)
+         {
+            int n = cells - 3;
+            while (n && ((unsigned char)text[n] & 0xc0) == 0x80)
+               n--;
+            memmove(buf, text, n);
+            memcpy(buf + n, "...", 4);
+            text = buf;
+         }
+         label(ctx, dims, cx, y, line, text, colors[i]);
+      }
+      else
+      {
+         font_data_t *font = ((struct grid_gpu_ctx*)ctx)->font;
+         size_t len = strlen(text);
+         int pixels = font_driver_get_message_width(font, text, len, 1.0f);
+         float scale = (i == 1 ? 1.25f : 0.82f) * line / MAX(1, font->metrics.height);
+         if (pixels * scale > width)
+            scale = (float)width / pixels;
+         gfx_display_draw_text_len(font, text, len, cx,
+               y + (font->metrics.ascender - font->metrics.descender) * scale * 0.5f,
+               dims, (colors[i] << 8) | 255, TEXT_ALIGN_CENTER, scale, false, 0, false);
+      }
+   }
+   if (stride)
+      menu_pad_software(ctx, dims, left, w - 2 * edge, top, h - inset - edge, rect, label);
+   else
+   {
+      struct grid_gpu_ctx *gpu = (struct grid_gpu_ctx*)ctx;
+      menu_pad_draw(gpu->disp, gpu->userdata, dims, gpu->font,
+            left, w - 2 * edge, top, h - inset - edge);
+   }
+}
+
+void menu_pad_prompt(gfx_display_t *disp, void *userdata, unsigned dims,
+      font_data_t *font)
+{
+   struct grid_gpu_ctx gpu;
+   if (!font)
+      return;
+   gpu.disp = disp;
+   gpu.userdata = userdata;
+   gpu.font = font;
+   menu_pad_prompt_layout(&gpu, dims, 0, MAX(1, (int)VIDEO_SCALE_H(dims) / 24),
+         grid_gpu_rect, grid_gpu_label);
+}
+
+void menu_pad_prompt_software(void *ctx, unsigned dims, int stride, int line,
+      menu_grid_rect_t rect, menu_grid_label_t label, menu_grid_span_t span)
+{
+   unsigned y;
+   if (span)
+      for (y = 0; y < VIDEO_SCALE_H(dims); y++)
+         span(ctx, dims, 0, y, VIDEO_SCALE_W(dims), 0xb0000000);
+   menu_pad_prompt_layout(ctx, dims, stride, line, rect, label);
 }
 
 #endif

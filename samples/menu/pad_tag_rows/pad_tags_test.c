@@ -60,6 +60,8 @@
 /* The script's frames: a phase is checked SETTLE frames after its last
  * step, with every connect it made applied. */
 #define F_CONNECT     10
+#define F_BIND_PRESS  32
+#define F_BIND_UP     44
 #define F_SWAP_OUT    60
 #define F_SWAP_IN     80
 #define F_SERIAL_OUT 130
@@ -145,6 +147,10 @@ static void write_script(FILE *f)
    step(f, F_CONNECT,    1, 1, PAD "@@port-2");
    step(f, F_CONNECT,    1, 2, "(045e:028e) Other Pad@@port-3");
    step(f, 1, AXIS_P1_TRIGGER, TRIGGER_REST, NULL);
+#ifdef HAVE_REMOTE_RETROPAD
+   step(f, F_BIND_PRESS, 16, BUTTON_10, NULL);
+   step(f, F_BIND_UP, 32, BUTTON_10, NULL);
+#endif
    step(f, F_SWAP_OUT,   2, 0, NULL);
    step(f, F_SWAP_OUT,   2, 1, NULL);
    step(f, F_SWAP_IN,    1, 0, PAD "@@port-2@@" CLONE);
@@ -757,6 +763,78 @@ static void mapping_label(void *ctx, unsigned dims, int x, int y,
 {
 }
 
+static int prompt_fill;
+static bool prompt_green;
+static char prompt_step[32];
+
+static void prompt_rect(void *ctx, unsigned dims, int x, int y,
+      unsigned w, unsigned h, uint32_t color)
+{
+   if (color == 0xff35e6de && x < 160)
+      prompt_fill = w;
+   if (color == 0xff64ed97 && x > 160)
+      prompt_green = true;
+}
+
+static void prompt_label(void *ctx, unsigned dims, int x, int y,
+      int height, const char *text, uint32_t color)
+{
+   if (y < 100)
+      check(!strstr(text, "..."), "compact bind prompt clipped: %s", text);
+   if (strstr(text, " / "))
+      strlcpy(prompt_step, text, sizeof(prompt_step));
+}
+
+static void draw_prompt(void)
+{
+   prompt_fill = 0;
+   prompt_green = false;
+   prompt_step[0] = '\0';
+   menu_pad_prompt_software(NULL, VIDEO_SCALE_PACK(320, 240), 6, 10,
+         prompt_rect, prompt_label, NULL);
+}
+
+static void check_prompt(void)
+{
+   struct menu_state *menu = menu_state_get_ptr();
+   settings_t *settings = config_get_ptr();
+   unsigned hold = settings->uints.input_bind_hold;
+   struct retro_keybind *up = input_config_bind_edit(0, RETRO_DEVICE_ID_JOYPAD_UP);
+   struct retro_keybind saved = *up;
+   int full;
+   settings->uints.input_bind_hold = 1;
+   open_port_controls(1);
+   press_ok(row("input_player1_bind_all"));
+   check(menu_pad_binding(), "missing Set All Controls prompt");
+   draw_prompt();
+   full = prompt_fill;
+   menu_frame();
+   check(full > 0 && !strcmp(prompt_step, "1 / 24"), "unexpected first step %s", prompt_step);
+   menu_driver_iterate(menu, disp_get_ptr(), anim_get_ptr(), settings, MENU_ACTION_NOOP,
+         menu->input_binds.timer_timeout.timeout_end - settings->uints.input_bind_timeout * 500000);
+   draw_prompt();
+   check(abs(prompt_fill * 2 - full) <= 1, "timeout bar did not halve (%d of %d)", prompt_fill, full);
+   run_until(F_BIND_PRESS + 2 - SETTLE);
+   menu_driver_iterate(menu, disp_get_ptr(), anim_get_ptr(), settings, MENU_ACTION_NOOP,
+         menu->input_binds.timer_hold.timeout_end - 500000);
+   draw_prompt();
+   check(abs(prompt_fill * 2 - full) <= 1 && !prompt_green, "hold bar did not reach halfway");
+   menu_driver_iterate(menu, disp_get_ptr(), anim_get_ptr(), settings, MENU_ACTION_NOOP,
+         menu->input_binds.timer_hold.timeout_end);
+   check(input_driver_waiting_input_release(), "expected release after hold");
+   draw_prompt();
+   check(prompt_green && !strcmp(prompt_step, "2 / 24"), "missing confirmation at %s", prompt_step);
+   run_until(F_BIND_UP + 2);
+   draw_prompt();
+   check(!prompt_green, "confirmation lingered after release");
+   menu->input_binds.timer_timeout.timeout_end = 0;
+   menu_frame();
+   menu_frame();
+   check(!menu_pad_binding(), "timeout left the binding prompt open");
+   *up = saved;
+   settings->uints.input_bind_hold = hold;
+}
+
 static int mapping_focus_x(void)
 {
    int x = -1;
@@ -769,6 +847,9 @@ static int mapping_focus_x(void)
 
 static void lane_port_mapping(void)
 {
+#ifdef HAVE_REMOTE_RETROPAD
+   check_prompt();
+#endif
    open_port_controls(2);
    press_ok(row(MENU_ENUM_LABEL_INPUT_PORT_ANALOG_STR));
    check(row("input_player2_analog_dpad_mode") >= 0, "analog page lost port 2");

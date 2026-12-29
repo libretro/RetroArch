@@ -13818,7 +13818,7 @@ static void pix16_render_frame(void *data, unsigned dims, bool is_idle)
                   h, hl_bg, hl_fg, side != 0);
 
 #ifdef HAVE_REMOTE_RETROPAD
-         if (menu_pad_column())
+         if (menu_pad_column() && !menu_pad_binding())
             menu_pad_software(pix, p_disp->framebuf_dims,
                   PIX16_FB_WIDTH - PIX16_SAFE - column, PIX16_FB_WIDTH - PIX16_SAFE,
                   list_y, list_y + h, pix16_grid_rect, pix16_grid_label);
@@ -13914,7 +13914,13 @@ static void pix16_render_frame(void *data, unsigned dims, bool is_idle)
 
    if (!string_is_empty(pix->msg))
    {
-      pix16_draw_messagebox(pix, pix->msg);
+#ifdef HAVE_REMOTE_RETROPAD
+      if (menu_pad_binding())
+         menu_pad_prompt_software(pix, p_disp->framebuf_dims, PIX16_GLYPH_W, 10,
+               pix16_grid_rect, pix16_grid_label, pix16_canvas_span);
+      else
+#endif
+         pix16_draw_messagebox(pix, pix->msg);
       pix->msg[0] = '\0';
    }
    pix->text_shadow = false;

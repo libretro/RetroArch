@@ -1044,6 +1044,11 @@ typedef void (*menu_grid_label_t)(void *, unsigned, int, int, int, const char *,
 #if defined(HAVE_NETWORKING) && defined(HAVE_NETWORKGAMEPAD)
 bool menu_pad_column(void);
 bool menu_pad_visible(void);
+bool menu_pad_binding(void);
+void menu_pad_prompt(gfx_display_t *disp, void *userdata, unsigned dims,
+      font_data_t *font);
+void menu_pad_prompt_software(void *ctx, unsigned dims, int stride, int line,
+      menu_grid_rect_t rect, menu_grid_label_t label, menu_grid_span_t span);
 bool menu_pad_testing(void);
 void menu_pad_draw(gfx_display_t *disp, void *userdata, unsigned dims,
       font_data_t *font, int left, int right, int top, int bottom);
@@ -1052,6 +1057,7 @@ void menu_pad_software(void *ctx, unsigned dims, int left, int right,
       menu_grid_rect_t rect, menu_grid_label_t label);
 #else
 static INLINE bool menu_pad_column(void) { return false; }
+static INLINE bool menu_pad_binding(void) { return false; }
 #endif
 bool menu_grid_open(unsigned *draft);
 unsigned menu_grid_preview(const unsigned *draft);

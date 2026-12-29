@@ -14066,10 +14066,11 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
       font_flush(video_info->dims, &mui->font_data.list);
       font_flush(video_info->dims, &mui->font_data.hint);
       p_disp->dispctx->scissor_end(userdata, video_info->dims);
-      menu_pad_draw(p_disp, userdata, video_info->dims, mui->font_data.list.font,
-            0, video_width, top, top + mui->pad_height);
+      if (!menu_pad_binding())
+         menu_pad_draw(p_disp, userdata, video_info->dims, mui->font_data.list.font,
+               0, video_width, top, top + mui->pad_height);
    }
-   else if (menu_pad_column() && !mui->popup.rows)
+   else if (menu_pad_column() && !menu_pad_binding() && !mui->popup.rows)
    {
       int right = (int)video_width - VIDEO_SCALE_W(mui->nav_bar_layout_dims)
             - (int)mui->landscape_optimization.border_width;
@@ -14077,7 +14078,7 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
             right - mui->analog_column, right, header_height,
             (int)video_height - VIDEO_SCALE_H(mui->nav_bar_layout_dims));
    }
-   else if (menu_pad_visible() && !mui->popup.rows)
+   else if (menu_pad_visible() && !menu_pad_binding() && !mui->popup.rows)
       menu_pad_draw(p_disp, userdata, video_info->dims, mui->font_data.list.font,
             0, (int)video_width - VIDEO_SCALE_W(mui->nav_bar_layout_dims),
             header_height + (int)(mui->content_height - mui->scroll_y), (int)video_height - VIDEO_SCALE_H(mui->nav_bar_layout_dims));
@@ -14278,11 +14279,16 @@ draw_viewer:
             NULL);
 
       /* Draw message box */
-      materialui_render_messagebox(mui,
-            p_disp,
-            userdata, video_info->dims,
-            video_height / 2, video_info->menu.msgbox, false, false,
-            mymat);
+#ifdef HAVE_REMOTE_RETROPAD
+      if (menu_pad_binding())
+         menu_pad_prompt(p_disp, userdata, video_info->dims, mui->font_data.list.font);
+      else
+#endif
+         materialui_render_messagebox(mui,
+               p_disp,
+               userdata, video_info->dims,
+               video_height / 2, video_info->menu.msgbox, false, false,
+               mymat);
 
       /* Flush message box text
        * > Message box only uses list font */

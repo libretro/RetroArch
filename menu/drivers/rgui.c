@@ -8412,7 +8412,7 @@ static void rgui_render(void *data, unsigned dims,
 
       term_end_x += preview_cols * rgui->font_width_stride;
 #ifdef HAVE_REMOTE_RETROPAD
-      if (menu_pad_column() && show_entries)
+      if (menu_pad_column() && show_entries && !menu_pad_binding())
          menu_pad_software(rgui, p_disp->framebuf_dims,
                term_end_x - preview_cols * rgui->font_width_stride, term_end_x,
                rgui->term_layout.start_y, sublabel_y - 4, rgui_grid_rect, rgui_grid_label);
@@ -8566,8 +8566,14 @@ static void rgui_render(void *data, unsigned dims,
       const menu_dialog_t *d = &menu_st->dialog_st;
       /* Draw popup directly on top of the menu; the messagebox
        * paints its own opaque background within its footprint. */
-      rgui_render_messagebox(rgui, msgbox, menu_st->dialog_st.heading,
-            p_disp->framebuf_dims);
+#ifdef HAVE_REMOTE_RETROPAD
+      if (menu_pad_binding())
+         menu_pad_prompt_software(rgui, p_disp->framebuf_dims, rgui->font_width_stride,
+               rgui->font_height_stride, rgui_grid_rect, rgui_grid_label, rgui_canvas_span);
+      else
+#endif
+         rgui_render_messagebox(rgui, msgbox, menu_st->dialog_st.heading,
+               p_disp->framebuf_dims);
       if (strcmp(rgui->msgbox_drawn, msgbox))
          strlcpy(rgui->msgbox_drawn, msgbox, sizeof(rgui->msgbox_drawn));
       rgui->msgbox_epoch     = d->button_epoch;
