@@ -5763,6 +5763,51 @@ static void pr_hlsl_ioblock_field_name(struct rslc_pr *p, const struct rslc_type
 #endif
 
 /* One field of the stage's input or output struct. */
+/* The next of @vars by location after @prev, NULL for the first.  Direct3D
+ * joins two stages register to register, in the order each declares its
+ * varyings: only their locations are the same in both. */
+const struct rslc_var *rslc_io_next(struct rslc_var *const *vars, uint32_t n,
+      const struct rslc_var *prev)
+{
+   const struct rslc_var *best = NULL;
+   uint32_t i;
+   for (i = 0; i < n; i++)
+   {
+      const struct rslc_var *v = vars[i];
+      if (     (!prev || v->location > prev->location
+                  || (v->location == prev->location && v->id > prev->id))
+            && (!best || v->location < best->location
+                  || (v->location == best->location && v->id < best->id)))
+         best = v;
+   }
+   return best;
+}
+
+static bool pr_hlsl_builtin_in(const struct rslc_var *v, bool *in_struct);
+
+/* Whether a pixel shader leaves @v out of its inputs: it reads neither
+ * that nor any later one.  The vertex shader may not write it, which
+ * Direct3D 12 refuses.  One before an input that is read, or before the
+ * position, keeps those where they are. */
+static bool pr_hlsl_in_unread(struct rslc_pr *p, const struct rslc_var *v)
+{
+   const struct rslc_prog *pr = &p->c->prog;
+   uint32_t i;
+   if (p->c->stage != RSLC_STAGE_FRAGMENT)
+      return false;
+   for (i = 1; i < pr->nvars; i++)
+   {
+      const struct rslc_var *o = pr->vars[i];
+      bool in_struct;
+      if (!o->global || !p->used[i])
+         continue;
+      if (o->storage == RSLC_ST_IN ? o->location >= v->location
+            : (o->storage == RSLC_ST_BUILTIN && pr_hlsl_builtin_in(o, &in_struct)))
+         return false;
+   }
+   return true;
+}
+
 static void pr_hlsl_io_field(struct rslc_pr *p, const struct rslc_var *v, bool is_in)
 {
    bool fragment = p->c->stage == RSLC_STAGE_FRAGMENT;
@@ -6069,6 +6114,7 @@ static bool pr_hlsl(struct rslc_pr *p, struct rslc_result *result)
 {
    struct rslc_ctx        *c  = p->c;
    const struct rslc_prog *pr = &c->prog;
+   const struct rslc_var *io = NULL;
    unsigned nin = 0, nout = 0;
    uint32_t i;
 
@@ -6225,7 +6271,10 @@ static bool pr_hlsl(struct rslc_pr *p, struct rslc_result *result)
       if (v->storage == RSLC_ST_BUILTIN && !p->used[i])
          continue;
       if (v->storage == RSLC_ST_IN)
-         nin++;
+      {
+         if (!pr_hlsl_in_unread(p, v))
+            nin++;
+      }
       else if (v->storage == RSLC_ST_OUT)
          nout++;
       else if (pr_hlsl_builtin_in(v, &in_struct))
@@ -6246,8 +6295,9 @@ static bool pr_hlsl(struct rslc_pr *p, struct rslc_result *result)
       pr_nl(p);
       pr_c(p, '{');
       p->indent++;
-      for (i = 0; i < pr->ninputs; i++)
-         pr_hlsl_io_field(p, pr->inputs[i], true);
+      while ((io = rslc_io_next(pr->inputs, pr->ninputs, io)))
+         if (!pr_hlsl_in_unread(p, io))
+            pr_hlsl_io_field(p, io, true);
       for (i = 1; i < pr->nvars; i++)
       {
          const struct rslc_var *v = pr->vars[i];
@@ -6266,8 +6316,8 @@ static bool pr_hlsl(struct rslc_pr *p, struct rslc_result *result)
       pr_nl(p);
       pr_c(p, '{');
       p->indent++;
-      for (i = 0; i < pr->noutputs; i++)
-         pr_hlsl_io_field(p, pr->outputs[i], false);
+      while ((io = rslc_io_next(pr->outputs, pr->noutputs, io)))
+         pr_hlsl_io_field(p, io, false);
       for (i = 1; i < pr->nvars; i++)
       {
          const struct rslc_var *v = pr->vars[i];
@@ -6322,6 +6372,8 @@ static bool pr_hlsl(struct rslc_pr *p, struct rslc_result *result)
       const struct rslc_var *v = pr->vars[i];
       bool in_struct;
       if (!v->global || (v->storage == RSLC_ST_BUILTIN && !p->used[i]))
+         continue;
+      if (v->storage == RSLC_ST_IN && pr_hlsl_in_unread(p, v))
          continue;
 #ifdef RSLC_EXTENDED
       if (v->storage == RSLC_ST_IN && (v->quals & RSLC_VQ_IOBLOCK))

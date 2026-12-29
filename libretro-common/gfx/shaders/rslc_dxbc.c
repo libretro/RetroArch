@@ -1392,6 +1392,7 @@ static bool dx_interface(struct dx_emit *e)
    const struct rslc_prog *pr = &e->c->prog;
    bool frag = e->c->stage == RSLC_STAGE_FRAGMENT;
    struct dx_packer pk;
+   const struct rslc_var *v = NULL;
    uint32_t i, layer, pass;
 
    if (e->c->stage == RSLC_STAGE_COMPUTE)
@@ -1402,9 +1403,9 @@ static bool dx_interface(struct dx_emit *e)
    memset(&pk, 0, sizeof(pk));
    if (e->c->stage == RSLC_STAGE_GEOMETRY && !dx_gs_inputs(e))
       return false;
-   for (i = 0; e->c->stage != RSLC_STAGE_GEOMETRY && i < pr->ninputs; i++)
+   while (     e->c->stage != RSLC_STAGE_GEOMETRY
+         && (v = rslc_io_next(pr->inputs, pr->ninputs, v)))
    {
-      const struct rslc_var *v = pr->inputs[i];
       uint32_t loc = v->location == RSLC_UNSET ? 0 : v->location;
       struct dx_var *dv = &e->vars[v->id];
       if (dv->dynamic)
@@ -1548,9 +1549,8 @@ static bool dx_interface(struct dx_emit *e)
    /* outputs: the declared ones, then the builtins written; a vertex
     * stage's packed, a pixel stage's colours at SV_Target<n> = o<n> */
    memset(&pk, 0, sizeof(pk));
-   for (i = 0; i < pr->noutputs; i++)
+   while ((v = rslc_io_next(pr->outputs, pr->noutputs, v)))
    {
-      const struct rslc_var *v = pr->outputs[i];
       uint32_t loc = v->location == RSLC_UNSET ? 0 : v->location;
       uint32_t n, k, reg;
       struct dx_var *dv = &e->vars[v->id];

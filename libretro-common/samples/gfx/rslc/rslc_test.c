@@ -2972,6 +2972,54 @@ static void test_sample_planar(void)
    CHECK(alloc_live==0);
 }
 
+/* Direct3D joins two stages register to register, in the order each
+ * declares its varyings: both structs are by location, and a pixel
+ * shader leaves out the unread inputs after its last. */
+static void test_hlsl_link(void)
+{
+   static const char vs[] =
+      "#version 450\n"
+      "layout(location = 0) in vec4 P;\n"
+      "layout(location = 2) flat out ivec2 c;\n"
+      "layout(location = 0) out vec2 a;\n"
+      "layout(location = 1) out vec3 b;\n"
+      "void main() { gl_Position = P; a = P.xy; b = P.xyz; c = ivec2(P.xy); }\n";
+   static const char fs[] =
+      "#version 450\n"
+      "layout(location = 3) in vec2 unwritten;\n"
+      "layout(location = 1) in vec3 unread;\n"
+      "layout(location = 2) flat in ivec2 c;\n"
+      "layout(location = 0) in vec2 a;\n"
+      "layout(location = 0) out vec4 o;\n"
+      "void main() { o = vec4(a, vec2(c)); }\n";
+   struct rslc_opts o;
+   struct rslc_result r;
+   const char *p0, *p1, *p2;
+   unsigned i;
+   for (i = 0; i < 2; i++)
+   {
+      const char *src = i ? fs : vs;
+      bool ok;
+      memset(&o, 0, sizeof(o));
+      o.dst     = RSLC_DST_HLSL;
+      o.version = 50;
+      ok        = rslc_compile(src, strlen(src),
+            i ? RSLC_STAGE_FRAGMENT : RSLC_STAGE_VERTEX, &o, &r);
+      CHECK(ok);
+      if (!ok)
+         continue;
+      p0 = strstr(r.text, i ? "struct rslc_in" : "struct rslc_out");
+      p1 = p0 ? strstr(p0, " b : TEXCOORD1;") : NULL;
+      if (i && p0)
+         p1 = strstr(p0, " unread : TEXCOORD1;");
+      p2 = p0 ? strstr(p0, " c : TEXCOORD2;") : NULL;
+      p0 = p0 ? strstr(p0, " a : TEXCOORD0;") : NULL;
+      CHECK(p0 && p1 && p2 && p0 < p1 && p1 < p2);
+      CHECK(!strstr(r.text, "TEXCOORD3"));
+      rslc_result_free(&r, &o);
+   }
+}
+
 int main(int argc, char **argv)
 {
    if (argc == 3 && !strcmp(argv[1], "--pp"))
@@ -3015,6 +3063,7 @@ int main(int argc, char **argv)
    test_also();
    test_hlsl();
    test_hlsl_scoping();
+   test_hlsl_link();
    test_msl();
    test_msl_apple();
    test_msl_powr();
