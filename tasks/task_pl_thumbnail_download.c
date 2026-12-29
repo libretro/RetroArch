@@ -236,6 +236,11 @@ static const char *pl_thumb_system_name(
 static struct
 {
 #ifdef RETRO_ATOMIC_HAS_64
+   /* Android x86 gives int64_t only four-byte alignment. Align the
+    * member so every slot satisfies the 64-bit atomic operations. */
+#if defined(__GNUC__) || defined(__clang__)
+   __attribute__((aligned(8)))
+#endif
    retro_atomic_64_t key;
 #else
    uint64_t key;
