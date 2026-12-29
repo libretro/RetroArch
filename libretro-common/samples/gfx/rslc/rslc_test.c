@@ -1246,6 +1246,64 @@ static void test_glsl_versions(void)
    }
 }
 
+/* What D3DCompile refuses of legal GLSL. */
+static void test_hlsl_forms(void)
+{
+   static const struct {
+      const char *body;
+      const char *has;
+      const char *hasnt;
+      unsigned    version;
+   } c[] = {
+      /* its ?: is for numbers */
+      { "struct T { vec2 a; float b; };\n"
+        "void main() { T x = T(v.xy, 1.0); T y = T(v.zw, 2.0); T z = v.x > 0.5 ? x : y; o = vec4(z.a, z.b, 1.0); }",
+        "T z = rslc_select(v.x > 0.5f, x, y);", "? x", 50 },
+      /* a local hides the function that its initializer calls */
+      { "float glow(vec2 p) { return p.x * p.y; }\n"
+        "void main() { float glow = glow(v.xy); o = vec4(glow); }",
+        "float glow_v = glow(v.xy);", "float glow =", 50 },
+      { "float glow(vec2 p) { return p.x; }\nfloat f(float glow) { return glow; }\n"
+        "void main() { o = vec4(f(glow(v.xy))); }",
+        "float f(float glow_v)", "float f(float glow)", 50 },
+      /* an out parameter that is not written in full */
+      { "void f(out vec4 c) { c.xyz = v.xyz; }\nvoid main() { f(o); }",
+        "#if RSLC_RETRY\n   c = (float4)0;\n#endif\n", NULL, 50 },
+      /* a lookup in a loop, and one in no loop */
+      { "void main() { o = vec4(0.0); int n = int(v.z); for (int i = 0; i < n; i++) o += texture(S, v.xy * float(i)); }",
+        "S.RSLC_SAMPLE(_S_sampler, v.xy * float(i) RSLC_LEVEL)", ".Sample(", 50 },
+      { "void main() { o = vec4(0.0); int n = int(v.z); while (n-- > 0) o += textureOffset(S, v.xy, ivec2(1), 0.5); }",
+        "S.RSLC_SAMPLE_BIAS(_S_sampler, v.xy, 0.5f, ", ".SampleBias(", 50 },
+      { "void main() { o = texture(S, v.xy); for (int i = 0; i < 4; i++) o += v; }",
+        "S.Sample(_S_sampler, v.xy)", ".RSLC_SAMPLE(", 50 },
+      { "void main() { o = texture(S, v.xy); }", "S.Sample(_S_sampler, v.xy)", "RSLC_RETRY", 50 },
+      /* shader model 4.0 has no gather */
+      { "void main() { o = textureGather(S, v.xy, 2); }",
+        "rslc_gather(S, _S_sampler, v.xy, int2(0, 0), 2)", ".Gather", 40 },
+      { "void main() { o = textureGather(S, v.xy, 2); }",
+        "S.GatherBlue(_S_sampler, v.xy)", "rslc_gather", 50 }
+   };
+   struct rslc_opts   o;
+   struct rslc_result r;
+   char   err[256];
+   size_t i;
+   for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+   {
+      if (!stage_of(c[i].body, RSLC_STAGE_FRAGMENT, RSLC_DST_HLSL, c[i].version, &o, &r, err))
+      {
+         printf("[FAIL] %s\n%s\n", err, c[i].body);
+         fails++;
+         continue;
+      }
+      if (!strstr(r.text, c[i].has) || (c[i].hasnt && strstr(r.text, c[i].hasnt)))
+      {
+         printf("[FAIL] hlsl %u: wants %s\n%s\n", c[i].version, c[i].has, r.text);
+         fails++;
+      }
+      rslc_result_free(&r, &o);
+   }
+}
+
 /* A bias reaches every lookup that takes one, and only a fragment stage
  * has any; the relational builtins are for vectors. */
 static void test_bias(void)
@@ -1667,7 +1725,7 @@ static void test_also(void)
    static const char gather[] =
       "#version 450\n"
       "layout(location = 0) out vec4 col;\n"
-      "layout(set = 0, binding = 2) uniform sampler2D Source;\n"
+      "layout(set = 0, binding = 2) uniform isampler2D Source;\n"
       "void main() { col = textureGather(Source, vec2(0.5), 1); }\n";
    /* std140 for the uniform block, std430 for the push block */
    static const uint32_t at[2][7] = {
@@ -1849,10 +1907,15 @@ static void test_hlsl(void)
       rslc_result_free(&r, &o);
    }
 
-   /* shader model 4 has Gather for the red component only */
+   /* shader model 4.0 has no Gather: a helper reads the four texels */
    o.version = 40;
-   CHECK(!rslc_compile(frag, sizeof(frag) - 1, RSLC_STAGE_FRAGMENT, &o, &r));
-   CHECK(strstr(err, "red component") != NULL);
+   CHECK(rslc_compile(frag, sizeof(frag) - 1, RSLC_STAGE_FRAGMENT, &o, &r));
+   if (r.text)
+   {
+      CHECK(strstr(r.text, "float4 rslc_gather(Texture2D<float4> t") != NULL);
+      CHECK(strstr(r.text, ".Gather") == NULL);
+      rslc_result_free(&r, &o);
+   }
    CHECK(alloc_live == 0);
 }
 
@@ -2942,6 +3005,7 @@ int main(int argc, char **argv)
    test_most_params();
    test_derivatives();
    test_glsl_versions();
+   test_hlsl_forms();
    test_bias();
    test_glsl();
    test_glsl_reserved();

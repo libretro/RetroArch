@@ -172,13 +172,35 @@ bool d3d_compile(const char* src, size_t len,
 #else
    UINT compileflags = 0;
 #endif
+   HRESULT hr;
 
    if (!len)
       len = strlen(src);
 
-   if (FAILED(D3DCompile(
-             src, len, src_name, NULL, NULL,
-             entrypoint, target, compileflags, 0, out, &err)))
+   *out = NULL;
+   hr   = D3DCompile(src, len, src_name, NULL, NULL,
+         entrypoint, target, compileflags, 0, out, &err);
+   if (FAILED(hr) && strstr(src, "RSLC_RETRY"))
+   {
+      /* rslc's text has a form for what D3DCompile refuses of legal GLSL:
+       * at 1 the out parameters that a function may not write start as 0,
+       * and at 2 a lookup in a loop, which would need the loop unrolled for
+       * the level it takes from its neighbours, reads the top level too. */
+      static const D3D_SHADER_MACRO retry[2][2] = {
+         { { "RSLC_RETRY", "1" }, { NULL, NULL } },
+         { { "RSLC_RETRY", "2" }, { NULL, NULL } } };
+      unsigned i;
+      for (i = 0; i < 2 && FAILED(hr); i++)
+      {
+         D3DBlob again = NULL;
+         Release(*out);
+         *out = NULL;
+         hr   = D3DCompile(src, len, src_name, retry[i], NULL,
+               entrypoint, target, compileflags, 0, out, &again);
+         Release(again);
+      }
+   }
+   if (FAILED(hr))
    {
       if (err)
       {
