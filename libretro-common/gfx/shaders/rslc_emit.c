@@ -436,18 +436,27 @@ static void pr_type(struct rslc_pr *p, const struct rslc_type *t)
 #define PR_ES_PACK_SNORM4   (1u << 2)
 #define PR_ES_UNPACK_SNORM4 (1u << 3)
 #define PR_ES_BITCOUNT      (1u << 4)
+#define PR_ES_FINDLSB       (1u << 5)
+#define PR_ES_GATHER        (1u << 6)   /* and one bit up each for int and uint */
+#define PR_ES_IGATHER       (1u << 7)
+#define PR_ES_UGATHER       (1u << 8)
 
-static uint32_t pr_es_helper(const struct rslc_pr *p, unsigned bfn)
+static uint32_t pr_es_helper(const struct rslc_pr *p, const struct rslc_node *n)
 {
    if (!p->es || p->version >= 310)
       return 0;
-   switch (bfn)
+   switch (n->a)
    {
       case RSLC_BFN_PACKUNORM4X8:   return PR_ES_PACK_UNORM4;
       case RSLC_BFN_UNPACKUNORM4X8: return PR_ES_UNPACK_UNORM4;
       case RSLC_BFN_PACKSNORM4X8:   return PR_ES_PACK_SNORM4;
       case RSLC_BFN_UNPACKSNORM4X8: return PR_ES_UNPACK_SNORM4;
       case RSLC_BFN_BITCOUNT:       return PR_ES_BITCOUNT;
+      case RSLC_BFN_FINDLSB:        return PR_ES_FINDLSB | PR_ES_BITCOUNT;
+      case RSLC_BFN_TEXTUREGATHER:
+      case RSLC_BFN_TEXTUREGATHEROFFSET:
+         return n->type->base == RSLC_BASE_INT ? PR_ES_IGATHER
+            : n->type->base == RSLC_BASE_UINT ? PR_ES_UGATHER : PR_ES_GATHER;
       default:                      return 0;
    }
 }
@@ -2149,6 +2158,29 @@ static void pr_builtin(struct rslc_pr *p, const struct rslc_node *n)
       pr_c(p, ')');
       return;
    }
+   if (     (bfn == RSLC_BFN_TEXTUREGATHER || bfn == RSLC_BFN_TEXTUREGATHEROFFSET)
+         && pr_es_helper(p, n))
+   {
+      /* the one function takes every argument that a form may leave out */
+      uint32_t cnt = rslc_list_len(p->c, n->b);
+      uint32_t at  = 2;
+      pr_s(p, "rslc_textureGather(");
+      pr_expr(p, rslc_list_item(p->c, n->b, 0), PR_PREC_ASSIGN);
+      pr_s(p, ", ");
+      pr_expr(p, rslc_list_item(p->c, n->b, 1), PR_PREC_ASSIGN);
+      pr_s(p, ", ");
+      if (bfn == RSLC_BFN_TEXTUREGATHEROFFSET)
+         pr_expr(p, rslc_list_item(p->c, n->b, at++), PR_PREC_ASSIGN);
+      else
+         pr_s(p, "ivec2(0)");
+      pr_s(p, ", ");
+      if (at < cnt)
+         pr_expr(p, rslc_list_item(p->c, n->b, at), PR_PREC_ASSIGN);
+      else
+         pr_c(p, '0');
+      pr_c(p, ')');
+      return;
+   }
    if ((bfn == RSLC_BFN_TEXTUREGATHER || bfn == RSLC_BFN_TEXTUREGATHEROFFSET)
          && (!p->es && p->version < 400))
    {
@@ -2176,7 +2208,7 @@ static void pr_builtin(struct rslc_pr *p, const struct rslc_node *n)
    /* ES has no control of a derivative: the plain one may be either */
    if (p->es && bfn >= RSLC_BFN_DFDXFINE && bfn <= RSLC_BFN_FWIDTHCOARSE)
       bfn = RSLC_BFN_DFDX + (bfn - RSLC_BFN_DFDXFINE) % 3;
-   if (p->es_helpers & pr_es_helper(p, bfn))
+   if (pr_es_helper(p, n))
       pr_s(p, "rslc_");
    /* the extension spells it apart from GLSL 4.00 */
    pr_s(p, bfn == RSLC_BFN_TEXTUREQUERYLOD && !p->es && p->version < 400
@@ -4612,7 +4644,7 @@ static void pr_mark_members(struct rslc_pr *p, uint32_t node)
                p->uses_levels = true;
             else if (n->a == RSLC_BFN_TEXTUREQUERYLOD)
                p->uses_lod = true;
-            p->es_helpers |= pr_es_helper(p, n->a);
+            p->es_helpers |= pr_es_helper(p, n);
          }
          if (n->op == RSLC_OP_CONSTRUCT && PR_IS_NESTED(n->type))
          {
@@ -5072,6 +5104,56 @@ static void pr_es_helpers(struct rslc_pr *p)
                "   return ");
          pr_s(p, sfx[i >> 1]);
          pr_s(p, "(v);\n}\n");
+      }
+   }
+   if (p->es_helpers & PR_ES_FINDLSB)
+   {
+      /* the bits below the lowest set one; none set counts 32, wants -1 */
+      static const char *const ty[8] = { "int", "uint", "ivec2", "uvec2",
+         "ivec3", "uvec3", "ivec4", "uvec4" };
+      unsigned i;
+      for (i = 0; i < 8; i++)
+      {
+         const char *t = ty[i & ~1u];
+         const char *u = ty[i | 1u];
+         pr_s(p, t);
+         pr_s(p, " rslc_findLSB(");
+         pr_s(p, ty[i]);
+         pr_s(p, " x) {\n   ");
+         pr_s(p, u);
+         pr_s(p, " v = ");
+         pr_s(p, u);
+         pr_s(p, "(x);\n   return rslc_bitCount((v & (~v + 1u)) - 1u) - 33 * ");
+         pr_s(p, t);
+         pr_s(p, i < 2 ? "(v == 0u);\n}\n" : "(equal(v, ");
+         if (i >= 2)
+         {
+            pr_s(p, u);
+            pr_s(p, "(0u)));\n}\n");
+         }
+      }
+   }
+   if (p->es_helpers & (PR_ES_GATHER | PR_ES_IGATHER | PR_ES_UGATHER))
+   {
+      /* The four texels at their centres, where a filter takes nothing of
+       * the next one, and through the sampler, whose wrap mode holds. */
+      static const char *const pre[3] = { "", "i", "u" };
+      unsigned i;
+      for (i = 0; i < 3; i++)
+      {
+         if (!(p->es_helpers & (PR_ES_GATHER << i)))
+            continue;
+         pr_s(p, pre[i]);
+         pr_s(p, "vec4 rslc_textureGather(highp ");
+         pr_s(p, pre[i]);
+         pr_s(p, "sampler2D s, vec2 p, ivec2 o, int c) {\n"
+               "   vec2 z = vec2(textureSize(s, 0));\n"
+               "   vec2 f = floor(p * z - 0.5) + vec2(o) + 0.5;\n"
+               "   vec4 q = vec4(f, f + 1.0) / z.xyxy;\n"
+               "   return ");
+         pr_s(p, pre[i]);
+         pr_s(p, "vec4(textureLod(s, q.xw, 0.0)[c], textureLod(s, q.zw, 0.0)[c],\n"
+               "         textureLod(s, q.zy, 0.0)[c], textureLod(s, q.xy, 0.0)[c]);\n}\n");
       }
    }
 }
