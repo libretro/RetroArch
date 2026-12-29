@@ -1379,6 +1379,9 @@ static bool sdl3_microphone_start_mic(void *driver_context, void *mic_context)
    sdl3_audio_t *mic = (sdl3_audio_t*)mic_context;
    if (!mic)
       return false;
+   /* What is queued predates the pause. */
+   if (SDL_AudioStreamDevicePaused(mic->stream))
+      SDL_ClearAudioStream(mic->stream);
    if (!SDL_ResumeAudioStreamDevice(mic->stream))
    {
       RARCH_ERR("[SDL3 audio] Failed to start microphone: %s.\n", SDL_GetError());
