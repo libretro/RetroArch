@@ -44,7 +44,7 @@ static void core_grid_layout_init(struct core_grid_layout *g, unsigned dims,
    }
    target     = MAX(48, area * (4 - core_grid.zoom) / 12);
    if (g->width <= 400 && core_grid.zoom <= 0)
-      target = MAX(target, core_grid.zoom ? 100 : 80);
+      target = MAX(target, 100);
    g->columns = MAX(1, MIN(8, (g->width + target / 2) / target));
    g->rows    = MAX(1, MIN(6, (area + target / 2) / target));
    g->pitch   = MAX(1, MIN(area / g->rows, g->width / g->columns));
@@ -289,13 +289,13 @@ static void core_grid_icon_draw(void *ctx, unsigned dims, menu_grid_rect_t rect,
    }
 }
 
-static void core_grid_list_label(void *ctx, unsigned dims,
+static void core_grid_fit_label(void *ctx, unsigned dims,
       menu_grid_label_t label, int x, int y, int width, int height,
-      const char *str, uint32_t color, bool software)
+      const char *str, uint32_t color, bool software, bool centered)
 {
-   char text[256];
    if (software)
    {
+      char text[256];
       utf8cpy(text, sizeof(text), str, width / 8);
       label(ctx, dims, x, y, height, text, color);
    }
@@ -304,20 +304,37 @@ static void core_grid_list_label(void *ctx, unsigned dims,
       font_data_t *font = ((struct grid_gpu_ctx*)ctx)->font;
       float scale;
       size_t len;
+      int measured;
       if (!font || font->metrics.height <= 0)
          return;
       scale = MIN(1.0f, height * 0.88f / font->metrics.height);
       len = strlen(str);
-      if (font_driver_get_message_width(font, str, len, scale) > width)
-      {
-         utf8cpy(text, sizeof(text), str, width / MAX(1, height * 2 / 3));
-         str = text;
-         len = strlen(str);
-      }
-      gfx_display_draw_text_len(font, str, len, x - width / 2,
+      measured = font_driver_get_message_width(font, str, len, scale);
+      if (measured > width)
+         scale *= (float)width / measured;
+      gfx_display_draw_text_len(font, str, len, centered ? x : x - width / 2,
             y + (font->metrics.ascender - font->metrics.descender) * scale * 0.5f,
-            dims, (color << 8) | 255, TEXT_ALIGN_LEFT, scale, false, 0, false);
+            dims, (color << 8) | 255, centered ? TEXT_ALIGN_CENTER : TEXT_ALIGN_LEFT,
+            scale, false, 0, false);
    }
+}
+
+/* Fixed-size fonts need room below the icon for a second line. */
+static void core_grid_wrap_label(void *ctx, unsigned dims, menu_grid_label_t label,
+      int x, int y, int side, const char *name, uint32_t color)
+{
+   char line[96];
+   size_t columns = MAX(1, (side - 4) / 8);
+   const char *split = utf8skip(name, columns);
+   const char *word = split;
+   while (word > name && *word != ' ')
+      word--;
+   if (word > name && utf8len(word + 1) <= columns)
+      split = word;
+   strlcpy(line, name, MIN(sizeof(line), (size_t)(split - name) + 1));
+   label(ctx, dims, x, y + side - 20, 12, line, color);
+   utf8cpy(line, sizeof(line), split + (*split == ' '), columns);
+   label(ctx, dims, x, y + side - 8, 12, line, color);
 }
 
 /* Use the same row callbacks as All Cores for installation state,
@@ -343,19 +360,19 @@ static void core_grid_list_row(void *ctx, unsigned dims,
    if (config_get_ptr()->bools.menu_show_sublabels)
       entry.sublabel_buffer = details;
    menu_entry_get(&entry, 0, index, NULL, true);
-   core_grid_list_label(ctx, dims, label, x, *entry.sublabel ? y + side / 5 : center,
-         available, h, name, color, software);
+   core_grid_fit_label(ctx, dims, label, x, *entry.sublabel ? y + side / 5 : center,
+         available, h, name, color, software, false);
    if (*entry.sublabel)
    {
       strlcpy(text, entry.sublabel, sizeof(text));
       line = strchr(text, '\n');
       if (line)
          *line++ = '\0';
-      core_grid_list_label(ctx, dims, label, x, center,
-            available, detail_height, text, color, software);
+      core_grid_fit_label(ctx, dims, label, x, center,
+            available, detail_height, text, color, software, false);
       if (line)
-         core_grid_list_label(ctx, dims, label, x, y + side * 4 / 5,
-               available, detail_height, line, color, software);
+         core_grid_fit_label(ctx, dims, label, x, y + side * 4 / 5,
+               available, detail_height, line, color, software, false);
    }
    if (*entry.value)
    {
@@ -422,10 +439,8 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
       rect(ctx, dims, 0, bar - 2, g.width / 8, 2, ink);
    if (category)
    {
-      char title[256];
-      utf8cpy(title, sizeof(title), category,
-            (g.width * 2 / 3) / (software ? 8 : bar * 2 / 3));
-      label(ctx, dims, g.width / 2, bar / 2, bar, title, ink);
+      core_grid_fit_label(ctx, dims, label, g.width / 2, bar / 2,
+            g.width * 2 / 3, bar, category, ink, software, true);
    }
    else
    {
@@ -457,7 +472,7 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
       int y = g.top + (i / g.columns) * g.pitch + gap;
       int h = MAX(12, side / 10);
       int icon = side * 3 / 5;
-      char text[96];
+      bool wrap = software && !list && utf8len(short_name) > (size_t)(side - 4) / 8;
       if (list)
       {
          int width = g.width - 2 * x;
@@ -471,6 +486,8 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
                g.width / 2, y, width, side, text_color, ink, software);
          continue;
       }
+      if (wrap)
+         icon = MIN(icon, MAX(1, side - 28 - side / 12));
       if (!id)
          id = menu_core_art_platform(name);
       if (!id)
@@ -480,11 +497,14 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
       rect(ctx, dims, x, y, side, side, tile);
       core_grid_icon_draw(ctx, dims, rect, &core_grid.icons[index % ARRAY_SIZE(core_grid.icons)],
             id, x + (side - icon) / 2, y + side / 12, icon, ink, software, &generated);
-      utf8cpy(text, sizeof(text), short_name, (side - 6) / (software ? 8 : h * 2 / 3));
-      label(ctx, dims, x + side / 2, y + side * 4 / 5, h, text, text_color);
+      if (wrap)
+         core_grid_wrap_label(ctx, dims, label, x + side / 2, y, side, short_name, text_color);
+      else
+         core_grid_fit_label(ctx, dims, label, x + side / 2, y + side * 4 / 5,
+               side - 4, h, short_name, text_color, software, true);
    }
-   label(ctx, dims, g.width / 2, g.height - bar / 2, bar,
+   core_grid_fit_label(ctx, dims, label, g.width / 2, g.height - bar / 2, g.width - 8, bar,
          list && rows->list[selection].alt ? rows->list[selection].alt
-               : rows->list[selection].path, text_color);
+               : rows->list[selection].path, text_color, software, true);
    return true;
 }
