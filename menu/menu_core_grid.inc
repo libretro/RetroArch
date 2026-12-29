@@ -35,6 +35,41 @@ static void core_grid_layout_init(struct core_grid_layout *g, unsigned dims,
    g->first = core_grid.first * cols;
 }
 
+static const char *core_grid_category(void)
+{
+   const menu_rows_t *stack = MENU_LIST_GET(menu_driver_state.entries.list, 0);
+   if (stack && stack->size && stack->list[stack->size - 1].type == FILE_TYPE_CORE_CATEGORY)
+      return stack->list[stack->size - 1].path;
+   return NULL;
+}
+
+static unsigned core_grid_category_icon(const char *name)
+{
+   static const struct { const char *name; unsigned id; } icons[] = {
+      { "Emulator", MENU_PLATFORM_F_CART },
+      { "Game", MENU_PLATFORM_F_PAD },
+      { "Game engine", MENU_PLATFORM_F_ENGINE },
+      { "Computer", MENU_PLATFORM_F_KEYS },
+      { "Media player", MENU_PLATFORM_VIDEO },
+      { "Images", MENU_PLATFORM_IMAGE },
+      { "Music player", MENU_PLATFORM_AUDIO },
+      { "Music", MENU_PLATFORM_F_AUDIO },
+      { "Karaoke player", MENU_PLATFORM_F_BARS },
+      { "Streaming", MENU_PLATFORM_F_NET },
+      { "Streaming client", MENU_PLATFORM_F_NET },
+      { "Tech demo", MENU_PLATFORM_F_GPU },
+      { "Test", MENU_PLATFORM_F_TARGET },
+      { "Utility", MENU_PLATFORM_F_CPU },
+      { "Virtual machine", MENU_PLATFORM_F_ROM },
+      { "Launcher", MENU_PLATFORM_F_SHIP }
+   };
+   size_t i;
+   for (i = 0; i < ARRAY_SIZE(icons); i++)
+      if (string_is_equal_noncase(name, icons[i].name))
+         return icons[i].id;
+   return MENU_PLATFORM_F_MULTI;
+}
+
 static enum menu_action core_grid_input(struct menu_state *st,
       enum menu_action action, unsigned dims)
 {
@@ -148,7 +183,7 @@ static enum menu_action core_grid_input(struct menu_state *st,
       st->selection_ptr = index;
       action = MENU_ACTION_NOOP;
    }
-   if (toggle)
+   if (toggle && (!grid || !core_grid_category()))
    {
       settings_t *settings = config_get_ptr();
       configuration_set_bool(settings, settings->bools.core_updater_categories, !grid);
@@ -234,6 +269,7 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
    static const uint32_t accents[] = {
       0xffddc6ff, 0xff00cfff, 0xffdbeaff, 0xffffda58, 0xff85ed96 };
    const menu_rows_t *rows = core_grid_rows();
+   const char *category = rows ? core_grid_category() : NULL;
    const uint32_t white = 0xffffffff;
    struct core_grid_layout g;
    size_t selection, i;
@@ -251,16 +287,21 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
    rect(ctx, dims, 0, 0, g.width, g.height, backgrounds[style]);
    label(ctx, dims, bar / 2, bar / 2, bar, "<", white);
    label(ctx, dims, g.width - bar / 2, bar / 2, bar, "/", white);
-   if (g.width >= 360)
+   if (category)
+      label(ctx, dims, g.width / 2, bar / 2, bar, category, ink);
+   else
    {
-      label(ctx, dims, g.width / 10, bar / 2, bar, "L", white);
-      label(ctx, dims, 9 * g.width / 10, bar / 2, bar, "R", white);
+      if (g.width >= 360)
+      {
+         label(ctx, dims, g.width / 10, bar / 2, bar, "L", white);
+         label(ctx, dims, 9 * g.width / 10, bar / 2, bar, "R", white);
+      }
+      label(ctx, dims, g.width / 4, bar / 2, bar,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INFO_CATEGORIES), ink);
+      label(ctx, dims, 3 * g.width / 4, bar / 2, bar,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_DOWNLOAD_ALL), white);
+      rect(ctx, dims, g.width / 8, bar - 2, g.width / 4, 2, ink);
    }
-   label(ctx, dims, g.width / 4, bar / 2, bar,
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INFO_CATEGORIES), ink);
-   label(ctx, dims, 3 * g.width / 4, bar / 2, bar,
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_DOWNLOAD_ALL), white);
-   rect(ctx, dims, g.width / 8, bar - 2, g.width / 4, 2, ink);
    label(ctx, dims, g.width / 3, bar + bar / 2, bar, "-", white);
    label(ctx, dims, 2 * g.width / 3, bar + bar / 2, bar, "+", white);
    rect(ctx, dims, g.width * 2 / 5, bar + bar / 2, g.width / 5, 1, white);
@@ -272,7 +313,7 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
       size_t index = g.first + i;
       const char *name = rows->list[index].path;
       const char *short_name = rows->list[index].alt ? rows->list[index].alt : name;
-      unsigned id = menu_system_platform(name);
+      unsigned id = category ? menu_system_platform(name) : core_grid_category_icon(name);
       int x = g.left + (i % g.columns) * g.pitch + gap;
       int y = g.top + (i / g.columns) * g.pitch + gap;
       int h = MAX(12, side / 10);

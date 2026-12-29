@@ -70,6 +70,7 @@ typedef struct
     * has the manufacturer.  NULL when the info file names no system */
    char *system_name;
    char *databases;
+   char *categories;
    /* Installed core's size and modification time, as the libretro
     * directory walk of an installed-only parse saw them; valid only
     * when local_metadata is set */

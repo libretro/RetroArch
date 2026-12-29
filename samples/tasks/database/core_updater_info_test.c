@@ -85,6 +85,7 @@ static void check(const char *dir, const char *what, const char *keys,
    fputs("display_name = \"Test\"\n", f);
    fputs("supported_extensions = \"bin|cue|iso\"\n", f);
    fputs("database = \"Nintendo - Game Boy|Nintendo - Game Boy Color\"\n", f);
+   fputs("categories = \"Emulator|Game\"\n", f);
    fputs(keys, f);
    fclose(f);
 
@@ -107,6 +108,12 @@ static void check(const char *dir, const char *what, const char *keys,
             "Nintendo - Game Boy|Nintendo - Game Boy Color"))
    {
       printf("FAIL %s: missing system associations\n", what);
+      failures++;
+   }
+
+   if (!info.categories || strcmp(info.categories, "Emulator|Game"))
+   {
+      printf("FAIL %s: missing core categories\n", what);
       failures++;
    }
 

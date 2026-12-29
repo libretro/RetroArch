@@ -19120,25 +19120,30 @@ static void menu_displaylist_state_slot_dates_prime(
 /* The updater cache may be retired while a category is open. Keep the
  * category name in the menu stack and match against the current cache. */
 static bool menu_core_categories(menu_rows_t *rows,
-      const core_updater_list_entry_t *entry, const char *selected,
-      const menu_search_terms_t *search)
+      const core_updater_list_entry_t *entry, bool systems,
+      const char *selected, const menu_search_terms_t *search)
 {
-   const char *p = entry->databases;
+   const char *cursor = systems ? entry->databases : entry->categories;
+   const char *p;
+   size_t len;
    char name[256];
-   if (!p || !*p)
-      p = entry->system_name;
-   if (!p || !*p || string_is_equal_noncase(p, "N/A"))
-      p = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_DOWNLOAD_OTHER);
+   if (systems && string_is_empty(cursor))
+      cursor = entry->system_name;
+   if (string_is_empty(cursor) || !cursor[strspn(cursor, "|")]
+         || string_is_equal_noncase(cursor, "N/A"))
+      cursor = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_DOWNLOAD_OTHER);
 
-   do
+   while ((p = core_info_next_token(&cursor, &len)))
    {
       size_t i;
-      size_t len = strcspn(p, "|");
-      const char *end = p + len;
-      if (len && len < sizeof(name))
+      if (len >= sizeof(name))
+         strlcpy(name, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_DOWNLOAD_OTHER),
+               sizeof(name));
+      else
+         core_info_copy_token(name, sizeof(name), p, len);
+
+      if (systems)
       {
-         memcpy(name, p, len);
-         name[len] = '\0';
          if (!strncmp(name, "MAME", 4) || string_is_equal(name, "HBMAME")
                || string_is_equal_noncase(name, "Arcade (various)")
                || strstr(name, " - Arcade Games"))
@@ -19149,10 +19154,6 @@ static bool menu_core_categories(menu_rows_t *rows,
          else if (string_is_equal_noncase(name, "Nintendo - Nintendo DSi (Digital)"))
             strlcpy(name, "Nintendo - Nintendo DSi", sizeof(name));
       }
-      else
-         strlcpy(name, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_DOWNLOAD_OTHER),
-               sizeof(name));
-
       if (selected)
       {
          if (string_is_equal_noncase(name, selected))
@@ -19161,7 +19162,7 @@ static bool menu_core_categories(menu_rows_t *rows,
       else
       {
          size_t label_len = strlen(name);
-         const char *label = menu_system_short_label(name, &label_len);
+         const char *label = systems ? menu_system_short_label(name, &label_len) : name;
          for (i = 0; search && i < search->size; i++)
             if (!compat_strcasestr_len(name, search->terms[i], search->term_bytes[i])
                   && !compat_strcasestr_len(label, search->terms[i], search->term_bytes[i]))
@@ -19178,10 +19179,7 @@ static bool menu_core_categories(menu_rows_t *rows,
                menu_rows_set_alt_at_offset(rows, i, label);
          }
       }
-      if (!*end)
-         break;
-      p = end + 1;
-   } while (*p);
+   }
    return false;
 }
 #endif
@@ -20291,9 +20289,13 @@ static bool menu_displaylist_ctl_internal(
                const menu_rows_t *stack         = MENU_LIST_GET(menu_st->entries.list, 0);
                const struct menu_row *top       = stack && stack->size
                      ? &stack->list[stack->size - 1] : NULL;
+               const struct menu_row *parent    = stack && stack->size > 1
+                     ? &stack->list[stack->size - 2] : NULL;
                const char *category             = top && top->type == FILE_TYPE_CORE_CATEGORY
                      ? top->path : NULL;
+               const char *system_name          = NULL;
                bool browse                      = !category && menu_grid_supported();
+               bool systems;
                bool categories;
                char content_ext[32];
                size_t content_ext_len           = 0;
@@ -20324,6 +20326,13 @@ static bool menu_displaylist_ctl_internal(
                   }
                }
 
+               /* Only Emulator has the intermediate system grid. */
+               if (category && parent && parent->type == FILE_TYPE_CORE_CATEGORY)
+               {
+                  system_name = category;
+                  category    = parent->path;
+               }
+               systems    = category && string_is_equal_noncase(category, "Emulator");
                categories = browse && settings->bools.core_updater_categories;
                if (core_list)
                {
@@ -20357,7 +20366,10 @@ static bool menu_displaylist_ctl_internal(
                            continue;
 
                         if ((categories || category) &&
-                              !menu_core_categories(info->list, entry, category, search_terms))
+                              !menu_core_categories(info->list, entry, false, category, search_terms))
+                           continue;
+                        if (systems &&
+                              !menu_core_categories(info->list, entry, true, system_name, search_terms))
                            continue;
 
                         if (search_terms)
@@ -20405,7 +20417,7 @@ static bool menu_displaylist_ctl_internal(
                         }
                      }
                   }
-                  if (categories)
+                  if (categories || (systems && !system_name))
                   {
                      menu_rows_sort_on_alt(info->list);
                      count = (unsigned)info->list->size;
