@@ -13773,7 +13773,9 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
 {
    int list_x_offset;
    bool grouped;
+#ifdef HAVE_REMOTE_RETROPAD
    bool clip_pad = false;
+#endif
    math_matrix_4x4 *mymat;
    materialui_handle_t *mui       = (materialui_handle_t*)data;
    gfx_display_t *p_disp          = disp_get_ptr();
@@ -14010,6 +14012,7 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
          goto flush_list;
       }
    }
+#ifdef HAVE_REMOTE_RETROPAD
    if (mui->pad_height && p_disp->dispctx && p_disp->dispctx->scissor_begin
          && p_disp->dispctx->scissor_end)
    {
@@ -14017,6 +14020,7 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
       gfx_display_scissor_begin(p_disp, userdata, video_info->dims, 0, header_height,
             VIDEO_SCALE_PACK(video_width, materialui_list_view_height(mui, video_height, header_height)));
    }
+#endif
    grouped = list && menu_has_settings_groups(MENU_LIST_GET(menu_list, 0), MENU_SETTINGS);
    if (grouped)
       materialui_settings_surfaces(mui, p_disp, userdata, video_info->dims,
