@@ -461,7 +461,7 @@ struct core_grid_icon
 static struct
 {
    struct core_grid_icon icons[48];
-   size_t first[2];
+   size_t first[3];
    int zoom;
    int press_x, press_y;
    uint32_t pointer;
@@ -6419,7 +6419,9 @@ static const menu_rows_t *core_grid_rows(void)
 {
    menu_list_t *lists = menu_driver_state.entries.list;
    const menu_rows_t *rows = lists ? MENU_LIST_GET_SELECTION(lists, 0) : NULL;
-   if (rows && rows->size && rows->list[0].type == FILE_TYPE_CORE_CATEGORY
+   if (rows && rows->size
+         && (rows->list[0].type == FILE_TYPE_CORE_CATEGORY
+            || rows->list[0].type == FILE_TYPE_CORE_BACK)
          && !menu_input_dialog_get_display_kb())
    {
       const menu_rows_t *stack = MENU_LIST_GET(lists, 0);
