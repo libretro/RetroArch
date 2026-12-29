@@ -8821,7 +8821,7 @@ border_iterate:
       }
 
       if (entry_selected && !old_list && !cursor_in_sidebar
-            && menu_setting_is_stick(e->enum_idx))
+            && menu_setting_has_analog_preview(e->enum_idx))
       {
          /* Follow the same sidebar and transition offsets as the value. */
          int edge = (int)ozone->dimensions_sidebar_width + x_offset
@@ -14775,7 +14775,7 @@ static void ozone_render(void *data,
     * repeatedly rewrap the list. */
    {
       int column = 0;
-      if (menu_setting_is_stick(menu_st->stick_preview.id))
+      if (menu_setting_has_analog_preview(menu_st->stick_preview.id))
       {
          int available = (int)VIDEO_SCALE_W(dims) - 2 * ozone_get_entries_padding(ozone)
                - (int)ozone->animations.thumbnail_bar_position;

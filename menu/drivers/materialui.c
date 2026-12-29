@@ -945,6 +945,7 @@ typedef struct materialui_handle
    enum materialui_directory_kind browser_directory_kind;
    enum image_type_enum browser_name_type;
    unsigned browser_pane_width;
+   unsigned analog_column;
    /* Use common tickers for all text
     * > Simplifies configuration and
     *   improves performance */
@@ -6392,7 +6393,7 @@ static void materialui_compute_entries_box_default(
    menu_list_t *menu_list     = menu_st->entries.list;
    menu_rows_t *list          = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
    float node_entry_width     = (float)VIDEO_SCALE_W(dims) -
-         (float)mui->browser_pane_width -
+         (float)mui->browser_pane_width - (float)mui->analog_column -
          (float)(mui->landscape_optimization.border_width * 2) -
          (float)VIDEO_SCALE_W(mui->nav_bar_layout_dims);
    float node_x               = (float)mui->landscape_optimization.border_width;
@@ -8335,6 +8336,22 @@ static void materialui_render(void *data,
                              | MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)))
          materialui_cancel_pointer_press(mui);
       materialui_update_list_view(mui, menu_st, settings);
+   }
+
+   {
+      unsigned column = 0;
+      if (menu_setting_has_analog_preview(menu_st->stick_preview.id))
+      {
+         int available = (int)VIDEO_SCALE_W(dims) - (int)VIDEO_SCALE_W(mui->nav_bar_layout_dims)
+               - 2 * (int)mui->landscape_optimization.border_width;
+         if (available > 0)
+            column = available / 5;
+      }
+      if (column != mui->analog_column)
+      {
+         mui->analog_column = column;
+         mui->flags |= MUI_FLAG_NEED_COMPUTE;
+      }
    }
 
    if (mui->flags & MUI_FLAG_NEED_COMPUTE)
@@ -14034,14 +14051,15 @@ flush_list:
          video_height), &mui->font_data.hint);
 
    if (!mui->popup.rows && list && selection < list->size
-         && menu_setting_is_stick(menu_state_get_ptr()->stick_preview.id))
+         && menu_setting_has_analog_preview(menu_state_get_ptr()->stick_preview.id))
    {
       materialui_node_t *node = (materialui_node_t*)list->list[selection].userdata;
       if (node)
          menu_stick_preview_draw(p_disp, userdata, video_info->dims,
-               (int)video_width - VIDEO_SCALE_W(mui->nav_bar_layout_dims),
+               (int)(node->layout.x + node->layout.entry_width) + mui->analog_column,
                header_height, (int)video_height - VIDEO_SCALE_H(mui->nav_bar_layout_dims),
-               (int)(header_height - mui->scroll_y + node->layout.y), 0, NULL);
+               (int)(header_height - mui->scroll_y + node->layout.y
+                  + node->layout.entry_height / 2), mui->analog_column, NULL);
    }
 
 draw_viewer:

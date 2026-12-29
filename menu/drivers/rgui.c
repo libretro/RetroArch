@@ -7729,6 +7729,8 @@ static void rgui_render(void *data, unsigned dims,
       size_t selection               = menu_st->selection_ptr;
       unsigned title_y               = rgui->term_layout.start_y - rgui->font_height_stride - 1;
       unsigned sublabel_y            = (rgui->term_layout.height * rgui->font_height_stride) + rgui->term_layout.start_y + 4;
+      unsigned preview_cols = menu_setting_has_analog_preview(menu_st->stick_preview.id)
+            ? rgui->term_layout.width / 5 : 0;
       unsigned term_end_x            = rgui->term_layout.start_x + (rgui->term_layout.width * rgui->font_width_stride);
       bool show_entries              = (rgui->flags & RGUI_FLAG_DRAW_ENTRY_SKIP) ? false : true;
       bool browser_image = rgui_inline_thumbnails
@@ -7941,6 +7943,7 @@ static void rgui_render(void *data, unsigned dims,
          rgui_settings_brackets(rgui, MENU_LIST_GET(menu_list, 0), rows,
                new_start, end, selection, p_disp->framebuf_dims);
 
+      term_end_x -= preview_cols * rgui->font_width_stride;
       for (i = new_start; i < end && show_entries; i++, y += rgui->font_height_stride)
       {
          const char *draw_text;
@@ -7990,7 +7993,7 @@ static void rgui_render(void *data, unsigned dims,
             entry_value      = entry->value;
 
          /* Get base length of entry title field */
-         entry_title_max_len = rgui->term_layout.width - (1 + 2);
+         entry_title_max_len = rgui->term_layout.width - preview_cols - (1 + 2);
 
          /* If showing mini thumbnails, reduce title field length accordingly */
          if (show_mini_thumbnails)
@@ -8406,6 +8409,14 @@ static void rgui_render(void *data, unsigned dims,
                   entry_color, rgui->colors.shadow_color);
       }
 
+      term_end_x += preview_cols * rgui->font_width_stride;
+      if (preview_cols && show_entries)
+         menu_stick_preview_draw(NULL, rgui, p_disp->framebuf_dims,
+               term_end_x, rgui->term_layout.start_y, sublabel_y - 4,
+               rgui->term_layout.start_y + (selection - new_start) * rgui->font_height_stride
+                  + rgui->font_height_stride / 2,
+               preview_cols * rgui->font_width_stride, rgui_grid_rect);
+
       /* Draw mini thumbnails, if required: the camera preview at the
        * foot, clear of the camera page's few entries */
       if (rgui->camera_thumbnail.data && rgui->camera_thumbnail.is_valid
@@ -8513,12 +8524,6 @@ static void rgui_render(void *data, unsigned dims,
             || (!*rgui->media_requested_path && *rgui->fs_thumbnail.path)
             || rgui->media_gpu.status == GFX_THUMBNAIL_STATUS_MISSING))
       menu_driver_media_startup_ready(menu_driver_media_startup_token());
-   if (!(rgui->flags & RGUI_FLAG_DRAW_ENTRY_SKIP))
-      menu_stick_preview_draw(NULL, rgui, p_disp->framebuf_dims,
-            VIDEO_SCALE_W(p_disp->framebuf_dims), rgui->term_layout.start_y,
-            VIDEO_SCALE_H(p_disp->framebuf_dims) - 3 * rgui->font_height_stride,
-            rgui->term_layout.start_y + (menu_st->selection_ptr - menu_st->entries.begin)
-               * rgui->font_height_stride, 0, rgui_grid_rect);
 #ifdef HAVE_REMOTE_RETROPAD
    if (menu_pad_visible())
    {

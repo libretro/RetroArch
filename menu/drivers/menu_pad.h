@@ -97,6 +97,43 @@ static void menu_stick_sw(void *ctx, unsigned dims, menu_grid_rect_t rect,
       menu_pad_circle(ctx, dims, rect, x, y, radius * 9 / 17, 0xff364254);
 }
 
+/* Paired trigger wells with a sliding cap. The lit travel above
+ * the cap shows the pressure left after applying the deadzone. */
+static void menu_trigger_draw(void *ctx, unsigned dims, menu_grid_rect_t rect,
+      int x, int y, int d, unsigned pressure, bool right)
+{
+   int w = d * 2 / 5;
+   int h = d / 4;
+   int inset = MAX(1, d / 32);
+   int top = y - d / 2;
+   int travel = d - h - 2 * inset;
+   int pull = (int)(pressure * travel / 32767);
+   int cap = top + inset + pull;
+   int left = x - w / 2;
+   int u = MAX(1, h / 8);
+   uint32_t ink = 0xffced5e0;
+   rect(ctx, dims, left, top + inset, w, d - 2 * inset, 0xff323944);
+   rect(ctx, dims, left + inset, top, w - 2 * inset, d, 0xff323944);
+   if (pull)
+      rect(ctx, dims, left + inset, top + inset, w - 2 * inset, pull, 0xff35e6de);
+   rect(ctx, dims, left + inset, cap, w - 2 * inset, h, 0xff171c24);
+   if (h < 7)
+      return;
+   /* Bitmap L/R marks also work with the software menus. */
+   cap += (h - 5 * u) / 2;
+   rect(ctx, dims, x - 2*u, cap, u, 5*u, ink);
+   if (right)
+   {
+      rect(ctx, dims, x - u, cap, 2*u, u, ink);
+      rect(ctx, dims, x + u, cap + u, u, u, ink);
+      rect(ctx, dims, x - u, cap + 2*u, 2*u, u, ink);
+      rect(ctx, dims, x, cap + 3*u, u, u, ink);
+      rect(ctx, dims, x + u, cap + 4*u, u, u, ink);
+   }
+   else
+      rect(ctx, dims, x - u, cap + 4*u, 3*u, u, ink);
+}
+
 void menu_stick_preview_draw(gfx_display_t *disp, void *ctx, unsigned dims,
       int right, int top, int bottom, int selected_y, int gutter,
       menu_grid_rect_t rect)
@@ -106,7 +143,7 @@ void menu_stick_preview_draw(gfx_display_t *disp, void *ctx, unsigned dims,
    unsigned i = 0;
    const int16_t *l = menu->stick_preview.raw[0];
    const int16_t *r = menu->stick_preview.raw[1];
-   if (!menu_setting_is_stick(menu->stick_preview.id))
+   if (!menu_setting_has_analog_preview(menu->stick_preview.id))
       return;
    /* Prefer a click, then the stick with the most physical travel. */
    if (menu->stick_preview.clicked[1] || (!menu->stick_preview.clicked[0]
@@ -115,21 +152,29 @@ void menu_stick_preview_draw(gfx_display_t *disp, void *ctx, unsigned dims,
    d = MIN(right / 5, (bottom - top) / 4);
    if (d < 12)
       return;
-   if (gutter > 0)
+   /* Only draw in space reserved by the list layout. */
+   d = MIN(d, gutter * 4 / 5);
+   if (d < 12)
+      return;
+   x = right - gutter / 2;
+   y = MAX(top + d/2, MIN(bottom - d/2, selected_y));
+   if (menu_analog_label(menu->stick_preview.id) == MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE)
    {
-      /* A narrow margin still belongs to the preview. Never fall
-       * back to painting over other rows when the list has one. */
-      d = MIN(d, gutter * 4 / 5);
-      if (d < 12)
-         return;
-      x = right - gutter / 2;
-      y = MAX(top + d/2, MIN(bottom - d/2, selected_y));
-   }
-   else
-   {
-      /* Full-width lists have no gutter. Keep the active row clear. */
-      x = right - d/2 - d/10;
-      y = selected_y < (top + bottom)/2 ? bottom - d/2 - d/10 : top + d/2 + d/10;
+      struct grid_gpu_ctx gpu;
+      if (!rect)
+      {
+         if (!disp || !disp->dispctx)
+            return;
+         gpu.disp = disp;
+         gpu.userdata = ctx;
+         gpu.font = NULL;
+         ctx = &gpu;
+         rect = grid_gpu_rect;
+      }
+      for (i = 0; i < 2; i++)
+         menu_trigger_draw(ctx, dims, rect, x + (i ? d/4 : -d/4), y,
+               d, menu->stick_preview.triggers[i], i != 0);
+      return;
    }
    if (rect)
       menu_stick_sw(ctx, dims, rect, x, y, d/2,

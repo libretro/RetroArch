@@ -5537,6 +5537,36 @@ static void lane_menu_playlist_stick(void)
             && menu->stick_preview.raw[0][1] == -8000
             && menu->stick_preview.output[0][1] == -6000,
             "stick preview: independent physical and adjusted positions without navigation");
+      {
+         unsigned l = RETRO_DEVICE_ID_JOYPAD_L2;
+         unsigned r = RETRO_DEVICE_ID_JOYPAD_R2;
+         uint32_t left = input_config_binds[0][l].joyaxis;
+         uint32_t right = input_config_binds[0][r].joyaxis;
+         float dz = settings->floats.input_player_analog_trigger_deadzone[0];
+         cbs->enum_idx = MENU_ENUM_LABEL_INPUT_PLAYER_ANALOG_TRIGGER_DEADZONE;
+         settings->floats.input_player_analog_sensitivity[0] = 1.0f;
+         input_config_binds[0][l].joyaxis = AXIS_NEG(1);
+         input_config_binds[0][r].joyaxis = AXIS_POS(2);
+         input_config_binds_changed();
+         settings->floats.input_player_analog_trigger_deadzone[0] = 0.25f;
+         input_driver_deadzones_refresh();
+         menu_stick_bit(FILE_TYPE_NONE, RETRO_DEVICE_ID_JOYPAD_RIGHT);
+         CHECK(menu->stick_preview.triggers[0] == 0
+               && menu->stick_preview.triggers[1] > 0
+               && menu->stick_preview.triggers[1] < 30000,
+               "trigger preview: suppress small pulls and rescale larger pulls");
+         settings->floats.input_player_analog_trigger_deadzone[0] = 0.0f;
+         input_driver_deadzones_refresh();
+         menu_stick_bit(FILE_TYPE_NONE, RETRO_DEVICE_ID_JOYPAD_RIGHT);
+         CHECK(menu->stick_preview.triggers[0] == 8000
+               && menu->stick_preview.triggers[1] == 30000,
+               "trigger preview: update both pressures immediately");
+         settings->floats.input_player_analog_trigger_deadzone[0] = dz;
+         input_driver_deadzones_refresh();
+         input_config_binds[0][l].joyaxis = left;
+         input_config_binds[0][r].joyaxis = right;
+         input_config_binds_changed();
+      }
       cbs->enum_idx = id;
       settings->floats.input_player_analog_sensitivity[0] = saved;
       CHECK(menu_stick_bit(FILE_TYPE_NONE, RETRO_DEVICE_ID_JOYPAD_RIGHT),

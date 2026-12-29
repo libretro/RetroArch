@@ -15583,6 +15583,28 @@ void input_overlay_reload_preset(void)
 
 #endif
 
+#if defined(HAVE_MENU) || defined(HAVE_REMOTE_RETROPAD)
+static void input_preview_triggers(input_driver_state_t *st,
+      const settings_t *settings, const input_device_driver_t *joypad,
+      rarch_joypad_info_t *info, unsigned port, uint16_t triggers[2])
+{
+   unsigned i;
+   /* Read pressure independently of the digital activation threshold. */
+   for (i = 0; i < 2; i++)
+   {
+      unsigned id = RETRO_DEVICE_ID_JOYPAD_L2 + i;
+      int16_t pull = input_state_wrap(st->current_driver, st->current_data,
+            joypad, info, (const retro_keybind_set *)input_config_binds, false,
+            port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_BUTTON, id);
+      if (!pull && joypad)
+         pull = input_joypad_analog_button(port, st->port_deadzone[port][1],
+               settings->floats.input_player_analog_sensitivity[port], joypad,
+               info, id, &input_config_binds[port][id]);
+      triggers[i] = pull > 0 ? pull : 0;
+   }
+}
+#endif
+
 #ifdef HAVE_REMOTE_RETROPAD
 static void remote_pad_notice(enum msg_hash_enums id, const char *address)
 {
@@ -15902,19 +15924,7 @@ uint16_t input_pad_preview(unsigned port, int16_t axes[4], uint16_t triggers[2],
                               + (input_touchpad_y(view, i) >= 0 ? 2 : 0);
             *ps_buttons |= 1u << quadrant;
          }
-   /* Read pressure independently of the digital activation threshold. */
-   for (i = 0; i < 2; i++)
-   {
-      unsigned id = RETRO_DEVICE_ID_JOYPAD_L2 + i;
-      int16_t pull = input_state_wrap(st->current_driver, st->current_data,
-            joypad, &info, (const retro_keybind_set *)input_config_binds, false,
-            port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_BUTTON, id);
-      if (!pull && joypad)
-         pull = input_joypad_analog_button(port, st->port_deadzone[port][1],
-               settings->floats.input_player_analog_sensitivity[port], joypad,
-               &info, id, &input_config_binds[port][id]);
-      triggers[i] = pull > 0 ? pull : 0;
-   }
+   input_preview_triggers(st, settings, joypad, &info, port, triggers);
    for (i = 0; i < 4; i++)
    {
       axes[i] = input_state_wrap(st->current_driver, st->current_data, joypad,
@@ -22846,7 +22856,7 @@ static unsigned input_menu_stick_preview(input_driver_state_t *st,
    rarch_joypad_info_t info;
    unsigned port, i;
    menu->stick_preview.id = MSG_UNKNOWN;
-   if (!cbs || !menu_setting_is_stick(cbs->enum_idx))
+   if (!cbs || !menu_setting_has_analog_preview(cbs->enum_idx))
       return MAX_USERS;
    memset(&menu->stick_preview, 0, sizeof(menu->stick_preview));
    menu->stick_preview.id = cbs->enum_idx;
@@ -22856,6 +22866,12 @@ static unsigned input_menu_stick_preview(input_driver_state_t *st,
       return MAX_USERS;
    info.axis_threshold = settings->floats.input_player_axis_threshold[port];
    info.auto_binds = input_autoconf_binds[info.joy_idx];
+   if (menu_analog_label(cbs->enum_idx) == MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE)
+   {
+      input_preview_triggers(st, settings, joypad, &info, port,
+            menu->stick_preview.triggers);
+      return MAX_USERS;
+   }
    for (i = 0; i < 2; i++)
    {
       unsigned id = RETRO_DEVICE_ID_JOYPAD_L3 + i;

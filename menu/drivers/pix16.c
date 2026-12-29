@@ -13807,17 +13807,19 @@ static void pix16_render_frame(void *data, unsigned dims, bool is_idle)
          int h = desc_y - PIX16_GAP - list_y;
          int side = at_root ? 0 : pix16_browser_panel(pix, PIX16_SAFE,
                list_y, full_w, h, false);
+         int column = menu_setting_has_analog_preview(menu_st->stick_preview.id)
+               ? full_w / 5 : 0;
          if (PIX16_FB_HEIGHT > PIX16_FB_WIDTH)
-            pix16_draw_list(pix, PIX16_SAFE, list_y + side, full_w,
+            pix16_draw_list(pix, PIX16_SAFE, list_y + side, full_w - column,
                   h - side, hl_bg, hl_fg, side != 0);
          else
-            pix16_draw_list(pix, PIX16_SAFE + side, list_y, full_w - side,
+            pix16_draw_list(pix, PIX16_SAFE + side, list_y, full_w - side - column,
                   h, hl_bg, hl_fg, side != 0);
 
          menu_stick_preview_draw(NULL, pix, p_disp->framebuf_dims,
                PIX16_FB_WIDTH - PIX16_SAFE, list_y, list_y + h,
                list_y + (int)(sel - menu_st->entries.begin) * PIX16_ROW_H,
-               0, pix16_grid_rect);
+               column, pix16_grid_rect);
 
          if (list && sel < list->size)
          {

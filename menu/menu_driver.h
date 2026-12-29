@@ -810,6 +810,7 @@ struct menu_state
    struct
    {
       enum msg_hash_enums id;
+      uint16_t triggers[2];
       int16_t raw[2][2];
       int16_t output[2][2];
       bool clicked[2];
@@ -1191,13 +1192,14 @@ static INLINE enum msg_hash_enums menu_analog_label(enum msg_hash_enums id)
          ? labels[(id - MENU_ENUM_LABEL_INPUT_PLAYER_AXIS_THRESHOLD) / (MAX_USERS + 1)] : id;
 }
 
-static INLINE bool menu_setting_is_stick(enum msg_hash_enums id)
+static INLINE bool menu_setting_has_analog_preview(enum msg_hash_enums id)
 {
    if (!menu_setting_is_player_analog(id))
       return false;
    switch (menu_analog_label(id))
    {
       case MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE:
+      case MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE:
       case MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE:
       case MENU_ENUM_LABEL_INPUT_ANALOG_ANTI_DEADZONE:
       case MENU_ENUM_LABEL_INPUT_ANALOG_RESPONSE_CURVE:

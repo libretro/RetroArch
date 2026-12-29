@@ -7235,6 +7235,11 @@ XMB_NOINLINE static int xmb_draw_item(
          + xmb->icon_spacing_horizontal + xmb->margins_label_left
          + xmb->margins_setting_left + extra_margins_setting_left;
    text_right = width - MAX(8.0f, xmb->icon_size / 4.0f);
+   if (menu_setting_has_analog_preview(ctx->menu_st->stick_preview.id))
+   {
+      text_right -= width / 5;
+      value_x = MIN(value_x, label_x + MAX(0.0f, text_right - label_x) * 0.65f);
+   }
    if ((xmb->is_playlist || xmb->is_explore_list)
          && !xmb->is_playlist_information && xmb->use_ps3_layout
          && xmb->show_thumbnails
@@ -13400,7 +13405,8 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
 
    if (!input_dialog_display_kb)
       menu_stick_preview_draw(p_disp, userdata, video_info->dims,
-            video_width, video_height / 6, video_height * 5 / 6, 0, 0, NULL);
+            video_width, video_height / 6, video_height * 5 / 6,
+            video_height / 2, video_width / 5, NULL);
 #ifdef HAVE_REMOTE_RETROPAD
    if (menu_pad_visible())
    {
