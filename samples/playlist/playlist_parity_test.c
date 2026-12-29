@@ -2117,6 +2117,7 @@ static void lane_push_starts_without_thumbnail_flags(void)
 /* ------------------------------------------------------------------ */
 
 #define ORDER_MAX 4096
+#define ORDER_LOADED 10
 
 static unsigned order_seed = 0x9e3779b9u;
 
@@ -2159,6 +2160,10 @@ static bool order_matches(playlist_t *pl, const unsigned *model,
       const struct playlist_entry *e = NULL;
       playlist_get_index(pl, i, &e);
       snprintf(want, sizeof(want), "/games/order/%04u.bin", model[i]);
+      /* Loaded entries retain the JSON spelling. Pushes resolve the
+       * path, including the drive and separators on Windows. */
+      if (model[i] >= ORDER_LOADED)
+         playlist_resolve_path(PLAYLIST_SAVE, false, want, sizeof(want));
       if (!e || !e->path || strcmp(e->path, want))
       {
          CHECK(false, "%s: step %u: entry %u is %s, wanted %s", what,
@@ -2729,11 +2734,11 @@ static void lane_push_order(void)
    /* loaded first: ten entries appended where the file lists them */
    _len += (size_t)snprintf(doc + _len, sizeof(doc) - _len,
          "{\n  \"version\": \"1.5\",\n  \"items\": [\n");
-   for (i = 0; i < 10; i++)
+   for (i = 0; i < ORDER_LOADED; i++)
       _len += (size_t)snprintf(doc + _len, sizeof(doc) - _len,
             "    { \"path\": \"/games/order/%04u.bin\", \"label\": \"%04u.bin\","
             " \"core_path\": \"/cores/order_libretro.so\", \"core_name\": \"Order\" }%s\n",
-            next_id + i, next_id + i, (i < 9) ? "," : "");
+            next_id + i, next_id + i, (i + 1 < ORDER_LOADED) ? "," : "");
    _len += (size_t)snprintf(doc + _len, sizeof(doc) - _len, "  ]\n}\n");
    snprintf(path, sizeof(path), "%s/order.lpl", fixture_dir);
    CHECK(write_whole(path, doc), "fixture write");
@@ -2744,7 +2749,7 @@ static void lane_push_order(void)
       CHECK(false, "push order: init failed");
       return;
    }
-   for (i = 0; i < 10; i++)
+   for (i = 0; i < ORDER_LOADED; i++)
       model[n++] = next_id++;
    order_matches(pl, model, n, "push order: loaded", 0);
 
