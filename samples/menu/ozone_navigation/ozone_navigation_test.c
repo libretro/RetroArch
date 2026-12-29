@@ -3230,6 +3230,54 @@ static void check_home_dock_press(ozone_handle_t *ozone)
       retroarch_config_deinit();
 }
 
+static void check_home_game_context(ozone_handle_t *ozone)
+{
+   struct menu_state *menu = menu_state_get_ptr();
+   menu_input_pointer_hw_state_t saved = menu->input_pointer_hw_state;
+   enum menu_pointer_type type = menu->input_state.pointer.type;
+   menu_rows_t rows = {0};
+   unsigned layout;
+   ozone_home_t *h = &ozone->home;
+   bool init = !config_get_ptr();
+   if (init)
+      retroarch_config_init();
+   memset(ozone, 0, sizeof(*ozone));
+   ozone->depth = 1;
+   h->active = h->grid = true;
+   h->tiles[0].id = h->tiles[1].id = OZ_HOME_RECENT;
+   layout = config_get_ptr()->uints.menu_ozone_main_menu_layout;
+   config_get_ptr()->uints.menu_ozone_main_menu_layout = 0;
+   h->columns = h->count = h->page_size = 2;
+   h->pitch = h->size = 100;
+   h->browser.bottom = 100;
+   menu->input_state.pointer.type = MENU_POINTER_MOUSE;
+   menu->input_pointer_hw_state.pos = VIDEO_POS_PACK(150, 40);
+   menu->input_pointer_hw_state.flags = MENU_INP_PTR_FLG_PRESS_CANCEL;
+   ozone_home_input(ozone, MENU_ACTION_CANCEL, config_get_ptr());
+   CHECK(h->active && h->grid && h->tile == 1,
+         "right click targets the game under the mouse without leaving the grid");
+   menu->input_state.pointer.type = type;
+   menu->input_pointer_hw_state = saved;
+   CHECK(h->context.count, "right click opens the game menu");
+   ozone_home_context_input(ozone, MENU_ACTION_CANCEL);
+   ozone_home_input(ozone, MENU_ACTION_SCAN, config_get_ptr());
+   CHECK(h->context.count && h->tile == 1, "Y opens actions for the focused game");
+   ozone_home_context_input(ozone, MENU_ACTION_CANCEL);
+   rows.size = 1;
+   h->press = 0;
+   ozone->pointer.pos = VIDEO_POS_PACK(50, 40);
+   ozone->pointer.type = MENU_POINTER_TOUCHSCREEN;
+   ozone->pointer.flags = MENU_INP_PTR_FLG_PRESSED;
+   ozone->pointer.press_duration = MENU_INPUT_PRESS_TIME_LONG;
+   ozone_home_update(ozone, &rows, config_get_ptr(), VIDEO_SCALE_PACK(800, 600), true);
+   CHECK(h->context.count && !h->tile && h->press < 0 && h->context.press < 0,
+         "holding a game opens its actions without arming a menu row");
+   config_get_ptr()->uints.menu_ozone_main_menu_layout = layout;
+   ozone_home_clear(h);
+   if (init)
+      retroarch_config_deinit();
+}
+
 static void check_home_playlist_selection(ozone_handle_t *ozone)
 {
    ozone_home_t *h = &ozone->home;
@@ -3619,6 +3667,7 @@ int main(void)
    check_button_icons(ozone);
    check_home_return(ozone);
    check_home_dock_press(ozone);
+   check_home_game_context(ozone);
    check_home_playlist_selection(ozone);
    check_home_grid_scroll(ozone);
    check_slider_focus(ozone);

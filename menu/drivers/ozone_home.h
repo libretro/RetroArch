@@ -214,6 +214,7 @@ static void ozone_home_leave_collection(ozone_home_t *h)
 
 static void ozone_home_clear(ozone_home_t *h)
 {
+   h->context.count = 0;
    h->dock_press_time = 0;
    if (h->collection)
       ozone_home_leave_collection(h);
@@ -825,6 +826,75 @@ static bool ozone_home_playstation_art(playlist_t *pl, size_t index,
    return true;
 }
 
+enum ozone_home_command
+{
+   OZ_GAME_RUN, OZ_GAME_FAVORITE, OZ_GAME_PLAYLIST, OZ_GAME_CORE,
+   OZ_GAME_INFO, OZ_GAME_MORE, OZ_GAME_BACK
+};
+
+static const struct
+{
+   enum msg_hash_enums label, action;
+   unsigned icon;
+} ozone_home_commands[] = {
+   { MENU_ENUM_LABEL_VALUE_RUN, MENU_ENUM_LABEL_RUN,
+      OZONE_ENTRIES_ICONS_TEXTURE_RUN },
+   { MENU_ENUM_LABEL_VALUE_ADD_TO_FAVORITES_PLAYLIST, MENU_ENUM_LABEL_ADD_TO_FAVORITES_PLAYLIST,
+      OZONE_ENTRIES_ICONS_TEXTURE_ADD_FAVORITE },
+   { MENU_ENUM_LABEL_VALUE_ADD_TO_PLAYLIST, MENU_ENUM_LABEL_ADD_TO_PLAYLIST,
+      OZONE_ENTRIES_ICONS_TEXTURE_PLAYLIST },
+   { MENU_ENUM_LABEL_VALUE_SET_CORE_ASSOCIATION, MENU_ENUM_LABEL_SET_CORE_ASSOCIATION,
+      OZONE_ENTRIES_ICONS_TEXTURE_CORE },
+   { MENU_ENUM_LABEL_VALUE_INFORMATION, MENU_ENUM_LABEL_INFORMATION,
+      OZONE_ENTRIES_ICONS_TEXTURE_INFO },
+   { MENU_ENUM_LABEL_VALUE_OZONE_SHOW_MORE, MSG_UNKNOWN,
+      OZONE_ENTRIES_ICONS_TEXTURE_QUICKMENU },
+   { MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK, MSG_UNKNOWN,
+      OZONE_ENTRIES_ICONS_TEXTURE_CLOSE }
+};
+
+static bool ozone_home_context_open(ozone_handle_t *ozone, int hit,
+      const settings_t *settings)
+{
+   ozone_home_t *h = &ozone->home;
+   ozone_home_context_t *p = &h->context;
+   if (hit < 0 || (unsigned)hit >= h->count || h->browser.popup
+         || h->tiles[hit].id != OZ_HOME_RECENT)
+      return false;
+   h->lower = false;
+   h->tile = (unsigned)hit;
+   h->press = -1;
+   h->browser.focus = 0;
+   h->browser.tracking = h->browser.scrolling = false;
+   h->browser.destination = h->browser.position;
+   h->browser.scroll_rows = 0;
+   memset(p, 0, sizeof(*p));
+   p->opened = menu_driver_get_current_time();
+   p->pointer = ozone->pointer.pos;
+   p->press = -1;
+   p->items[p->count++] = OZ_GAME_RUN;
+   if (settings->bools.quick_menu_show_add_to_favorites && settings->bools.menu_content_show_favorites)
+      p->items[p->count++] = OZ_GAME_FAVORITE;
+   if (settings->bools.quick_menu_show_add_to_playlist)
+      p->items[p->count++] = OZ_GAME_PLAYLIST;
+   if (!settings->bools.kiosk_mode_enable && settings->bools.quick_menu_show_set_core_association)
+      p->items[p->count++] = OZ_GAME_CORE;
+   if (settings->bools.quick_menu_show_information)
+      p->items[p->count++] = OZ_GAME_INFO;
+   p->items[p->count++] = OZ_GAME_MORE;
+   p->items[p->count++] = OZ_GAME_BACK;
+   return true;
+}
+
+static int ozone_home_context_hit(const ozone_home_context_t *p, int x, int y)
+{
+   if (x < p->x)
+      return -2;
+   if (p->row <= 0 || y < p->top || y >= p->top + (int)p->count * p->row)
+      return -1;
+   return (y - p->top) / p->row;
+}
+
 static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
       const settings_t *settings, unsigned dims, bool pointer)
 {
@@ -851,6 +921,27 @@ static void ozone_home_update(ozone_handle_t *ozone, const menu_rows_t *rows,
       ozone_home_clear(h);
       return;
    }
+   if (h->context.count)
+   {
+      ozone_home_context_t *p = &h->context;
+      if (pointer && ozone->pointer.type == MENU_POINTER_MOUSE && p->pointer != ozone->pointer.pos)
+      {
+         int hit = ozone_home_context_hit(p, VIDEO_POS_X(ozone->pointer.pos),
+               VIDEO_POS_Y(ozone->pointer.pos));
+         p->pointer = ozone->pointer.pos;
+         if (hit >= 0)
+            p->selection = (unsigned)hit;
+      }
+      return;
+   }
+   if (h->press >= 0 && !h->dragged && ozone->pointer.type == MENU_POINTER_TOUCHSCREEN
+         && (ozone->pointer.flags & MENU_INP_PTR_FLG_PRESSED)
+         && !(ozone->pointer.flags & MENU_INP_PTR_FLG_DRAGGED)
+         && ozone->pointer.press_duration >= MENU_INPUT_PRESS_TIME_LONG
+         && h->press == ozone_home_hit(h, VIDEO_POS_X(ozone->pointer.pos),
+               VIDEO_POS_Y(ozone->pointer.pos))
+         && ozone_home_context_open(ozone, h->press, settings))
+      return;
    if (h->grid_open_time)
    {
       retro_time_t elapsed = menu_driver_get_current_time() - h->grid_open_time;
@@ -1106,7 +1197,7 @@ static void ozone_home_cancel_pending(ozone_home_t *h)
 }
 
 static int ozone_home_dispatch(ozone_handle_t *ozone, enum ozone_home_id id,
-      size_t index, char *game_path, bool options)
+      size_t index, char *game_path, enum msg_hash_enums action)
 {
    struct menu_state *menu = menu_state_get_ptr();
    menu_rows_t *rows = MENU_LIST_GET_SELECTION(menu->entries.list, 0);
@@ -1142,23 +1233,23 @@ static int ozone_home_dispatch(ozone_handle_t *ozone, enum ozone_home_id id,
    menu_entry_keep_label(&entry, menu->iterate_label);
    {
       int ret = generic_menu_entry_action(ozone, &entry, row, MENU_ACTION_OK);
-      /* Use the playlist's Run action, including its core selection
-       * and content checks. Never assume that the first row is Run. */
-      if (!ret && id == OZ_HOME_RECENT && !options && menu->userdata == ozone
+      /* Resolve the requested action only after the actual source
+       * playlist has loaded and supplied its permitted actions. */
+      if (!ret && id == OZ_HOME_RECENT && action != MSG_UNKNOWN && menu->userdata == ozone
             && menu->entries.list && ozone->depth == 2)
       {
-         int run;
+         int target;
          rows = MENU_LIST_GET_SELECTION(menu->entries.list, 0);
-         run = ozone_home_row(rows, MENU_ENUM_LABEL_RUN);
-         if (run >= 0)
+         target = ozone_home_row(rows, action);
+         if (target >= 0)
          {
-            menu->selection_ptr = (size_t)run;
+            menu->selection_ptr = (size_t)target;
             MENU_ENTRY_INITIALIZE(entry);
             entry.path_buffer = menu->iterate_path;
             entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED;
-            menu_entry_get(&entry, 0, run, NULL, false);
+            menu_entry_get(&entry, 0, target, NULL, false);
             menu_entry_keep_label(&entry, menu->iterate_label);
-            return generic_menu_entry_action(ozone, &entry, run, MENU_ACTION_OK);
+            return generic_menu_entry_action(ozone, &entry, target, MENU_ACTION_OK);
          }
       }
       return ret;
@@ -1254,7 +1345,7 @@ static void ozone_home_fade_out(ozone_home_t *h)
    h->settings_fading_out = true;
 }
 
-static int ozone_home_activate_now(ozone_handle_t *ozone, bool options)
+static int ozone_home_activate_now(ozone_handle_t *ozone, enum msg_hash_enums action)
 {
    ozone_home_t *h = &ozone->home;
    const ozone_home_item_t *item;
@@ -1320,7 +1411,7 @@ static int ozone_home_activate_now(ozone_handle_t *ozone, bool options)
          ozone->flags |= OZONE_FLAG_NEED_COMPUTE;
          return 0;
       case OZ_HOME_RESUME:
-         if (!options)
+         if (action == MENU_ENUM_LABEL_RUN)
          {
             if (runloop_content_loaded())
                command_event(CMD_EVENT_MENU_TOGGLE, NULL);
@@ -1353,21 +1444,21 @@ static int ozone_home_activate_now(ozone_handle_t *ozone, bool options)
          {
             h->pending_path = game_path;
             h->pending_tab = (unsigned)tab;
-            h->pending_options = options;
+            h->pending_action = action;
             return 0;
          }
          break;
       default:
          break;
    }
-   return ozone_home_dispatch(ozone, id, row, game_path, options);
+   return ozone_home_dispatch(ozone, id, row, game_path, action);
 }
 
 static int ozone_home_activate(ozone_handle_t *ozone, bool options)
 {
    ozone_home_t *h = &ozone->home;
    if (!h->lower || h->grid || ozone->reduce_motion || options)
-      return ozone_home_activate_now(ozone, options);
+      return ozone_home_activate_now(ozone, options ? MSG_UNKNOWN : MENU_ENUM_LABEL_RUN);
    if (!h->active || h->button >= h->shortcuts || !ozone_home_root(ozone))
       return 0;
 
@@ -1378,6 +1469,25 @@ static int ozone_home_activate(ozone_handle_t *ozone, bool options)
       /* Overlap the end of the pulse with the outgoing Settings fade. */
       h->settings_fading_out = true;
       h->settings_fade_time = h->dock_press_time + OZ_SETTINGS_PRESS_LEAD;
+   }
+   return 0;
+}
+
+static int ozone_home_context_input(ozone_handle_t *ozone, enum menu_action action)
+{
+   ozone_home_context_t *p = &ozone->home.context;
+   if (action == MENU_ACTION_UP)
+      p->selection = p->selection ? p->selection - 1 : p->count - 1;
+   else if (action == MENU_ACTION_DOWN)
+      p->selection = (p->selection + 1) % p->count;
+   else if (action == MENU_ACTION_CANCEL || action == MENU_ACTION_SCAN)
+      p->count = 0;
+   else if (action == MENU_ACTION_OK)
+   {
+      unsigned item = p->items[p->selection];
+      p->count = 0;
+      if (item != OZ_GAME_BACK)
+         return ozone_home_activate_now(ozone, ozone_home_commands[item].action);
    }
    return 0;
 }
@@ -1395,6 +1505,20 @@ static int ozone_home_input(ozone_handle_t *ozone, enum menu_action action,
       if (!h->grid)
          return 0;
    }
+   if (action == MENU_ACTION_CANCEL)
+   {
+      const menu_input_pointer_hw_state_t *hw = &menu_state_get_ptr()->input_pointer_hw_state;
+      if (menu_state_get_ptr()->input_state.pointer.type == MENU_POINTER_MOUSE
+            && (hw->flags & MENU_INP_PTR_FLG_PRESS_CANCEL))
+      {
+         ozone_home_context_open(ozone, ozone_home_hit(h,
+               VIDEO_POS_X(hw->pos), VIDEO_POS_Y(hw->pos)), settings);
+         return 0;
+      }
+   }
+   if (action == MENU_ACTION_SCAN && !h->lower && !h->browser.focus
+         && ozone_home_context_open(ozone, (int)h->tile, settings))
+      return 0;
    if (h->grid)
    {
       if (action != MENU_ACTION_NOOP && h->columns && !h->browser.tracking)
@@ -1526,6 +1650,9 @@ static int ozone_home_release(ozone_handle_t *ozone, unsigned x, unsigned y,
    else if (!h->dragged && press >= 0 && abs(dx) <= slop && abs(dy) <= slop
          && press == ozone_home_hit(h, x, y))
    {
+      if (gesture == MENU_INPUT_GESTURE_LONG_PRESS
+            && ozone_home_context_open(ozone, press, config_get_ptr()))
+         return 0;
       if (h->grid && press >= OZ_GRID_GAMES)
       {
          ozone_grid_control(ozone, press);
@@ -1973,6 +2100,64 @@ static void ozone_draw_settings_categories(ozone_handle_t *ozone,
    font_flush(dims, &ozone->fonts.entries_label);
    if (clip)
       disp->dispctx->scissor_end(userdata, dims);
+}
+
+static void ozone_home_draw_context(ozone_handle_t *ozone,
+      gfx_display_t *disp, void *userdata, unsigned dims, math_matrix_4x4 *matrix)
+{
+   ozone_home_t *h = &ozone->home;
+   ozone_home_context_t *p = &h->context;
+   int w = VIDEO_SCALE_W(dims), height = VIDEO_SCALE_H(dims);
+   int scale = MAX(1, ozone->dimensions.header_height);
+   int width = MIN(w, MAX(w / 3, scale * 6));
+   int pad = MAX(2, scale / 5);
+   float t = ozone->reduce_motion ? 1.0f : MIN(1.0f,
+         (menu_driver_get_current_time() - p->opened) / 210000.0f);
+   float shade[16] = COLOR_HEX_TO_FLOAT(0x000000, 0.25f);
+   float panel[16] = COLOR_HEX_TO_FLOAT(0x101419, 0.93f);
+   float highlight[16] = COLOR_HEX_TO_FLOAT(0xffffff, 0.13f);
+   unsigned i;
+   float ink[16] = COLOR_HEX_TO_FLOAT(0xffffff, 1.0f);
+   int x, text_width, icon;
+   t = 1.0f - t;
+   p->x = w - (int)(width * (1.0f - t * t * t));
+   p->row = MAX(1, MIN(scale * 4 / 5, height / ((int)p->count + 3)));
+   icon = p->row / 2;
+   p->top = 2 * p->row;
+   x = p->x + 2 * pad;
+   text_width = width - 4 * pad;
+   gfx_display_set_alpha(shade, 0.25f * (1.0f - t));
+   gfx_display_draw_quad(disp, userdata, dims, 0, 0, dims, dims, shade, NULL);
+   gfx_display_draw_quad(disp, userdata, dims, p->x, 0,
+         VIDEO_SCALE_PACK(width, height), dims, panel, NULL);
+   ozone_home_text_aligned(ozone, dims, h->tiles[h->tile].label,
+         x, p->row, text_width, 0xffffffff, true, true);
+   for (i = 0; i < p->count; i++)
+   {
+      unsigned id = p->items[i];
+      uintptr_t texture = GFX_SURFACE_HANDLE(ozone->icons_textures[ozone_home_commands[id].icon]);
+      int y = p->top + (int)i * p->row;
+      if (i == p->selection)
+      {
+         gfx_display_draw_quad(disp, userdata, dims, p->x, y,
+               VIDEO_SCALE_PACK(width, p->row), dims, highlight, NULL);
+         gfx_display_draw_quad(disp, userdata, dims, p->x, y,
+               VIDEO_SCALE_PACK(MAX(2, pad / 3), p->row), dims,
+               ozone->theme_dynamic.cursor_border, NULL);
+      }
+      if (texture)
+      {
+         gfx_display_blend_begin(disp->dispctx, userdata);
+         ozone_draw_icon(disp, userdata, dims, icon, icon, texture,
+               x, y + (p->row - icon) / 2, 0, 1, ink, matrix);
+         gfx_display_blend_end(disp->dispctx, userdata);
+      }
+      ozone_home_text_aligned(ozone, dims,
+            msg_hash_to_str(ozone_home_commands[id].label),
+            x + icon + pad, y + p->row / 2, text_width - icon - pad,
+            0xffffffff, true, true);
+   }
+   font_flush(dims, &ozone->fonts.entries_label);
 }
 
 static void ozone_draw_home(ozone_handle_t *ozone, gfx_display_t *disp,

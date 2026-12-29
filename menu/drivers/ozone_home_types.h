@@ -73,6 +73,13 @@ typedef struct ozone_settings_panes
    bool controls_pressed, suppress_release;
 } ozone_settings_panes_t;
 
+typedef struct ozone_home_context
+{
+   retro_time_t opened;
+   unsigned items[7], count, selection, pointer;
+   int x, top, row, press;
+} ozone_home_context_t;
+
 typedef struct ozone_home
 {
    ozone_home_item_t tiles[OZONE_HOME_PAGE];
@@ -85,7 +92,8 @@ typedef struct ozone_home
    struct ozone_home_catalog *catalog;
    char *pending_path;
    unsigned pending_tab;
-   bool pending_options;
+   enum msg_hash_enums pending_action;
+   ozone_home_context_t context;
    unsigned page_start, total, page_size, saved_tile;
    bool grid;
    ozone_settings_panes_t panes;

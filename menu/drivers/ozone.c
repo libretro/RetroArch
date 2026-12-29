@@ -12753,7 +12753,7 @@ static int ozone_menu_entry_action(
                menu_driver_get_current_time() - h->dock_press_time < OZ_DOCK_PRESS)
             return 0;
          h->dock_press_time = 0;
-         return ozone_home_activate_now(ozone, false);
+         return ozone_home_activate_now(ozone, MENU_ENUM_LABEL_RUN);
       }
    }
    /* Switch lists at full opacity, before any row is used for input. */
@@ -12798,7 +12798,7 @@ static int ozone_menu_entry_action(
          char *path = ozone->home.pending_path;
          ozone->home.pending_path = NULL;
          return ozone_home_dispatch(ozone, OZ_HOME_RECENT, 0, path,
-               ozone->home.pending_options);
+               ozone->home.pending_action);
       }
    }
    if (ozone->more_open)
@@ -12809,6 +12809,8 @@ static int ozone_menu_entry_action(
    }
    if (!settings->uints.menu_ozone_main_menu_layout && !ozone->more_open)
    {
+      if (ozone->home.context.count)
+         return ozone_home_context_input(ozone, action);
       /* A pop can restore the Home root before the next render
        * rebuilds its tiles. Never pass a second Back to Classic. */
       if (action == MENU_ACTION_CANCEL && !ozone->home.active
@@ -14255,6 +14257,11 @@ static bool ozone_wheel_scroll(void *data, int notches)
 
    if (ozone->home.active && ozone_home_root(ozone))
    {
+      if (ozone->home.context.count)
+      {
+         ozone_home_context_input(ozone, notches > 0 ? MENU_ACTION_DOWN : MENU_ACTION_UP);
+         return true;
+      }
       if (ozone->home.dock_press_time)
          return true;
       if (ozone->home.grid && !ozone->home.browser.popup)
@@ -17635,6 +17642,9 @@ flush_first_layer:
             video_height), &ozone->fonts.sidebar);
    }
 
+   if (ozone->home.active && ozone->home.context.count && coverage == OZONE_COVERS_NONE)
+      ozone_home_draw_context(ozone, p_disp, userdata, video_info->dims, mymat);
+
    if (settings_alpha > 0.0f)
       gfx_display_draw_quad(p_disp, userdata, video_info->dims, 0, 0,
             VIDEO_SCALE_PACK(video_width, video_height - ozone->dimensions.footer_height),
@@ -19045,6 +19055,14 @@ static int ozone_pointer_down(void *userdata, unsigned x, unsigned y,
    if (!ozone)
       return -1;
 
+   if (ozone->home.context.count)
+   {
+      ozone_home_context_t *p = &ozone->home.context;
+      p->press = ozone_home_context_hit(p, x, y);
+      if (p->press >= 0)
+         p->selection = (unsigned)p->press;
+      return 0;
+   }
    ozone_home_cancel_pending(&ozone->home);
    if (ozone->home.dock_press_time || ozone->home.settings_fading_out)
       return 0;
@@ -19146,6 +19164,24 @@ static int ozone_pointer_up(void *userdata,
    if (!ozone)
       return -1;
 
+   if (ozone->home.context.count)
+   {
+      ozone_home_context_t *p = &ozone->home.context;
+      int press = p->press;
+      p->press = -1;
+      if ((gesture == MENU_INPUT_GESTURE_TAP || gesture == MENU_INPUT_GESTURE_SHORT_PRESS)
+            && press == ozone_home_context_hit(p, x, y))
+      {
+         if (press == -2)
+            return ozone_home_context_input(ozone, MENU_ACTION_CANCEL);
+         if (press >= 0)
+         {
+            p->selection = (unsigned)press;
+            return ozone_home_context_input(ozone, MENU_ACTION_OK);
+         }
+      }
+      return 0;
+   }
    if (ozone->home.dock_press_time || ozone->home.settings_fading_out)
       return 0;
    if (ozone->home.active && ozone_home_root(ozone)
