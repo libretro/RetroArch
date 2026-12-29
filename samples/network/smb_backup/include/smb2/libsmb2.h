@@ -42,6 +42,7 @@ int smb2_close(struct smb2_context *smb2, struct smb2fh *fh);
 int smb2_read(struct smb2_context *smb2, struct smb2fh *fh, uint8_t *buf, uint32_t count);
 int smb2_write(struct smb2_context *smb2, struct smb2fh *fh, const uint8_t *buf, uint32_t count);
 int64_t smb2_lseek(struct smb2_context *smb2, struct smb2fh *fh, int64_t offset, int whence, uint64_t *current);
+int smb2_fsync(struct smb2_context *smb2, struct smb2fh *fh);
 int smb2_ftruncate(struct smb2_context *smb2, struct smb2fh *fh, uint64_t length);
 int smb2_stat(struct smb2_context *smb2, const char *path, struct smb2_stat_64 *st);
 int smb2_rename(struct smb2_context *smb2, const char *oldpath, const char *newpath);

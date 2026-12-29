@@ -40,6 +40,7 @@ typedef struct
 {
    fake_node_t nodes[FAKE_NFS_MAX_NODES];
    unsigned    calls[FAKE_OP_COUNT];
+   size_t      written;
    /* the fail_nth call of fail_op fails with fail_status */
    int         fail_op;
    unsigned    fail_nth;

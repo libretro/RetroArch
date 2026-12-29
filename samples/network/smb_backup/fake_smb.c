@@ -363,6 +363,12 @@ int smb2_ftruncate(struct smb2_context *smb2, struct smb2fh *fh,
    return 0;
 }
 
+int smb2_fsync(struct smb2_context *smb2, struct smb2fh *fh)
+{
+   (void)smb2; (void)fh;
+   return 0;
+}
+
 int smb2_read(struct smb2_context *smb2, struct smb2fh *fh,
       uint8_t *buf, uint32_t count)
 {
@@ -468,7 +474,9 @@ int smb2_put_end(struct smb2_context *smb2, struct smb2_stat_64 *st)
 int64_t smb2_lseek(struct smb2_context *smb2, struct smb2fh *fh,
       int64_t offset, int whence, uint64_t *current)
 {
-   (void)smb2; (void)whence;
+   (void)smb2;
+   if (whence == SEEK_END)
+      offset += (int64_t)fh->node->len;
    fh->node->pos = (size_t)offset;
    if (current)
       *current = (uint64_t)offset;

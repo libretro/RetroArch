@@ -48,6 +48,7 @@
 #define SMB2_TREE_DISCONNECT  0x0004
 #define SMB2_CREATE           0x0005
 #define SMB2_CLOSE            0x0006
+#define SMB2_FLUSH            0x0007
 #define SMB2_READ             0x0008
 #define SMB2_WRITE            0x0009
 #define SMB2_IOCTL            0x000b
@@ -2880,6 +2881,24 @@ void rsmb_close_later(struct rsmb_ctx *c, struct rsmb_file *f)
    rsmb_file_unlink(c, f);
    free(f->ra);
    free(f);
+}
+
+int rsmb_flush(struct rsmb_ctx *c, struct rsmb_file *f)
+{
+   uint8_t *b, *r;
+   size_t   rlen;
+   if (rsmb_write_wait(c) != 0)
+      return -1;
+   b = rsmb_begin(c, SMB2_FLUSH);
+   memset(b, 0, 24);
+   smb_put16(b, 24);
+   memcpy(b + 8, f->fid, 16);
+   if (rsmb_call(c, 24, &r, &rlen, 0) != 0 || c->status != STATUS_SUCCESS)
+   {
+      rsmb_err(c, "flush failed");
+      return -1;
+   }
+   return 0;
 }
 
 int rsmb_ftruncate(struct rsmb_ctx *c, struct rsmb_file *f, uint64_t size)

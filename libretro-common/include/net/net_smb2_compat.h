@@ -197,6 +197,10 @@ static INLINE int smb2_ftruncate(struct smb2_context *ctx, struct smb2fh *fh, ui
 {
    return rsmb_ftruncate(SMB2_CTX(ctx), SMB2_FH(fh), size);
 }
+static INLINE int smb2_fsync(struct smb2_context *ctx, struct smb2fh *fh)
+{
+   return rsmb_flush(SMB2_CTX(ctx), SMB2_FH(fh));
+}
 static INLINE uint32_t smb2_get_max_read_size(struct smb2_context *ctx)  { return rsmb_max_read(SMB2_CTX(ctx)); }
 static INLINE uint32_t smb2_get_max_write_size(struct smb2_context *ctx) { return rsmb_max_write(SMB2_CTX(ctx)); }
 static INLINE void smb2_compat_stat(struct smb2_stat_64 *st, const struct rsmb_stat *rs)

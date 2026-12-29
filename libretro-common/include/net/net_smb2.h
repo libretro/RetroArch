@@ -200,6 +200,8 @@ void rsmb_close_later(struct rsmb_ctx *c, struct rsmb_file *f);
 #define RSMB_PUT_MAX (64 * 1024)
 uint8_t *rsmb_put_begin(struct rsmb_ctx *c, const char *path, size_t len);
 int rsmb_put_end(struct rsmb_ctx *c, struct rsmb_stat *st);
+/* All that was written is on the server's disk: 0, or -1. */
+int rsmb_flush(struct rsmb_ctx *c, struct rsmb_file *f);
 /* Sets the end of file. */
 int rsmb_ftruncate(struct rsmb_ctx *c, struct rsmb_file *f, uint64_t size);
 /* Per-request I/O limits negotiated with the server. */
