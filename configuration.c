@@ -3273,16 +3273,18 @@ static struct config_bool_setting *populate_settings_bool_into(
 
    SETTING_BOOL("video_force_aspect",            &settings->bools.video_force_aspect, true, DEFAULT_FORCE_ASPECT, false);
    SETTING_BOOL("video_threaded",                video_driver_get_threaded(), true, DEFAULT_VIDEO_THREADED, false);
-   /* Rows with no default in the configuration table. The generated
-    * grammar always applies a default, so these are registered here
-    * instead and excluded from the configuration pass in their
+   /* Rows with no default in the configuration table: what an override
+    * says of one stays when that is unloaded, where the main config does
+    * not have the key, so there has to be a reason. The generated grammar
+    * always applies a default, so these are registered here instead and
+    * excluded from the configuration pass in their
     * settings/ def file, the same as accessibility_enable. */
    SETTING_BOOL("rgui_show_start_screen",        &settings->bools.menu_show_start_screen, false, DEFAULT_MENU_SHOW_START_SCREEN, false);
 #ifdef HAVE_NETWORKING
-   SETTING_BOOL("netplay_start_as_spectator",    &settings->bools.netplay_start_as_spectator, false, DEFAULT_NETPLAY_START_AS_SPECTATOR, false);
+   SETTING_BOOL("netplay_start_as_spectator",    &settings->bools.netplay_start_as_spectator, true, DEFAULT_NETPLAY_START_AS_SPECTATOR, false);
 #endif
 #ifdef HAVE_NETWORKGAMEPAD
-   SETTING_BOOL("network_remote_enable",         &settings->bools.network_remote_enable, false, false, false);
+   SETTING_BOOL("network_remote_enable",         &settings->bools.network_remote_enable, true, false, false);
 #endif
 #ifdef HAVE_COMPANION_WIMP
    SETTING_BOOL("ui_companion_toggle",           &settings->bools.ui_companion_toggle, false, DEFAULT_UI_COMPANION_TOGGLE, false);
@@ -3331,8 +3333,8 @@ static struct config_bool_setting *populate_settings_bool_into(
    SETTING_BOOL("input_overlay_allow_animated_images", &settings->bools.input_overlay_allow_animated_images, true, DEFAULT_OVERLAY_ALLOW_ANIMATED_IMAGES, false);
 #endif
 #if defined(VITA)
-   SETTING_BOOL("input_backtouch_enable",        &settings->bools.input_backtouch_enable, false, DEFAULT_INPUT_BACKTOUCH_ENABLE, false);
-   SETTING_BOOL("input_backtouch_toggle",        &settings->bools.input_backtouch_toggle, false, DEFAULT_INPUT_BACKTOUCH_TOGGLE, false);
+   SETTING_BOOL("input_backtouch_enable",        &settings->bools.input_backtouch_enable, true, DEFAULT_INPUT_BACKTOUCH_ENABLE, false);
+   SETTING_BOOL("input_backtouch_toggle",        &settings->bools.input_backtouch_toggle, true, DEFAULT_INPUT_BACKTOUCH_TOGGLE, false);
 #endif
 #if TARGET_OS_IPHONE
    SETTING_BOOL("small_keyboard_enable",         &settings->bools.input_small_keyboard_enable, true, false, false);
@@ -5614,14 +5616,14 @@ static struct config_int_setting *populate_settings_int_into(
    SETTING_INT_HALF("video_windowed_position_y",
          (int*)&settings->uints.window_position_pos,
          CFG_HALF_LO, true, 0, false);
-   SETTING_INT("crt_switch_center_adjust",       &settings->ints.crt_switch_center_adjust, false, DEFAULT_CRT_SWITCH_CENTER_ADJUST, false);
-   SETTING_INT("crt_switch_porch_adjust",        &settings->ints.crt_switch_porch_adjust, false, DEFAULT_CRT_SWITCH_PORCH_ADJUST, false);
-   SETTING_INT("crt_switch_vertical_adjust",     &settings->ints.crt_switch_vertical_adjust, false, DEFAULT_CRT_SWITCH_VERTICAL_ADJUST, false);
+   SETTING_INT("crt_switch_center_adjust",       &settings->ints.crt_switch_center_adjust, true, DEFAULT_CRT_SWITCH_CENTER_ADJUST, false);
+   SETTING_INT("crt_switch_porch_adjust",        &settings->ints.crt_switch_porch_adjust, true, DEFAULT_CRT_SWITCH_PORCH_ADJUST, false);
+   SETTING_INT("crt_switch_vertical_adjust",     &settings->ints.crt_switch_vertical_adjust, true, DEFAULT_CRT_SWITCH_VERTICAL_ADJUST, false);
    /* Rows with no default in the configuration table; see the note in
     * populate_settings_bool(). */
    SETTING_INT("state_slot",                     &settings->ints.state_slot, false, 0, false);
 #ifdef HAVE_BSV_MOVIE
-   SETTING_INT("replay_slot",                    &settings->ints.replay_slot, false, 0, false);
+   SETTING_INT("replay_slot",                    &settings->ints.replay_slot, true, 0, false);
 #endif
    count = config_int_rows_add(tmp, count, cap, settings);
 
@@ -6892,6 +6894,8 @@ static void config_set_defaults_with_rows(settings_t *target,
       settings->uints.video_screen_size[i]        = 0;
       settings->uints.video_screen_opacity[i]     = 0;
    }
+   for (i = 0; i < MAX_USERS; i++)
+      settings->bools.network_remote_enable_user[i] = false;
 #ifdef HAVE_VIDEO_WINDOWS
    settings->arrays.video_menu_display[0] = '\0';
    if (!config_hdr_displays_held)
