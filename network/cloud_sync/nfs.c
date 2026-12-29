@@ -89,7 +89,6 @@ static struct
    unsigned port;
    unsigned mount_port;
    unsigned version;
-   unsigned readahead;
    bool destructive;
 } nfs_set;
 
@@ -108,7 +107,6 @@ static void nfs_sync_capture(void)
    nfs_set.port        = settings->uints.nfs_port;
    nfs_set.mount_port  = settings->uints.nfs_mount_port;
    nfs_set.version     = settings->uints.nfs_version;
-   nfs_set.readahead   = settings->uints.nfs_readahead;
    nfs_set.destructive = settings->bools.cloud_sync_destructive;
    fill_pathname_join_special(nfs_set.note,
          settings->paths.directory_core_assets, "cloud_sync_nfs.upload",
@@ -369,7 +367,8 @@ static bool nfs_sync_begin(cloud_sync_complete_handler_t cb,
    rnfs_set_ports(ctx, (uint16_t)nfs_set.port,
          (uint16_t)nfs_set.mount_port);
    rnfs_set_version(ctx, nfs_set.version);
-   rnfs_set_readahead(ctx, nfs_set.readahead * 1024);
+   /* Files are read whole, in pieces of the size that is wanted */
+   rnfs_set_readahead(ctx, 0);
 
    /* <subdir>/cloud_sync with no empty components: leading,
     * trailing and repeated slashes in the setting are dropped */
@@ -642,136 +641,137 @@ static int nfs_if_same(struct rnfs_ctx *ctx, nfs_sync_scratch_t *s,
    return -1;
 }
 
-/* The local file is replaced only by a complete download: it is
- * written beside it and renamed over it, so a failure at any point
- * leaves the local file as it was. Success with no file means the
- * server answered that the file is not there. */
-static bool nfs_read_once(const char *path, const char *file,
-      cloud_sync_version_t *version, RFILE **out)
+/* One try at it, @part going on from where it is, at @to. *@none where
+ * the server answered that the file is not there. */
+static bool nfs_read_once(const char *path, const char *to,
+      cloud_sync_version_t *version, cloud_sync_part_t *part, bool *none)
 {
    nfs_sync_scratch_t *s      = nfs_st.s;
    struct rnfs_ctx    *ctx    = nfs_st.ctx;
    struct rnfs_file   *remote = NULL;
-   RFILE              *local  = NULL;
-   uint64_t            offset = 0;
    uint8_t            *buf    = NULL;
    uint8_t            *into;
    const uint8_t      *data;
    size_t              len;
    size_t              chunk;
    bool                ok     = true;
-   MD5_CTX             md5;
    struct rnfs_stat    st;
 
-   if (     !nfs_sync_join(s->remote, sizeof(s->remote), s->base, path)
-         || !nfs_sync_suffix(s->local_tmp, sizeof(s->local_tmp), file,
-               NFS_LOCAL_TMP_SUFFIX))
-   {
-      RARCH_ERR(NFSPFX "Path too long for '%s'\n", path);
-      return false;
-   }
    if (!(remote = rnfs_open_read(ctx, s->remote, &st, &data, &len)))
    {
       if (rnfs_get_status(ctx) == RNFS_STATUS_NOENT)
       {
          if (version)
             version->known = true;
+         *none = true;
          return true;
       }
       RARCH_ERR(NFSPFX "Open '%s' failed: %s\n",
             s->remote, rnfs_get_error(ctx));
       return false;
    }
-   if (!(local = filestream_open(s->local_tmp, RETRO_VFS_FILE_ACCESS_WRITE,
-               RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK)))
+   if (!cloud_sync_part_begin(part, to, version, st.size, st.mtime, st.mtime_nsec))
    {
-      RARCH_ERR(NFSPFX "Could not create '%s'\n", s->local_tmp);
+      RARCH_ERR(NFSPFX "Could not create '%s'\n", to);
       rnfs_close(ctx, remote);
       return false;
    }
-   /* Hashed as it comes, for a caller that would read it back to */
-   MD5_Init(&md5);
-   if (len > st.size)
-      len = (size_t)st.size;
-   if (len)
+   if (part->at)
    {
-      if (filestream_write(local, data, (int64_t)len) != (int64_t)len)
+      RARCH_LOG(NFSPFX "'%s' goes on from %u of %u bytes\n", path,
+            (unsigned)part->at, (unsigned)part->size);
+      if (rnfs_seek(ctx, remote, (int64_t)part->at, SEEK_SET) < 0)
          ok = false;
-      MD5_Update(&md5, data, (unsigned long)len);
-      offset = len;
    }
+   else if (len)
+      ok = cloud_sync_part_add(part, data, len > st.size ? (size_t)st.size : len);
    /* A large one goes on in pieces that take several requests, for them to
     * be under way together */
    into  = s->io;
    chunk = sizeof(s->io);
-   if (ok && st.size - offset > chunk)
+   if (ok && !part->cut && st.size - part->at > chunk)
    {
-      size_t large = st.size - offset < NFS_READ_CHUNK
-         ? (size_t)(st.size - offset) : NFS_READ_CHUNK;
+      size_t large = st.size - part->at < NFS_READ_CHUNK
+         ? (size_t)(st.size - part->at) : NFS_READ_CHUNK;
       if ((buf = (uint8_t*)malloc(large)))
       {
          into  = buf;
          chunk = large;
       }
    }
-   while (ok && offset < st.size)
+   while (ok && part->at < st.size)
    {
       int64_t count = rnfs_read(ctx, remote, into,
-            st.size - offset < chunk ? (size_t)(st.size - offset) : chunk);
-      if (count <= 0)
-      {
-         if (count < 0)
-            RARCH_ERR(NFSPFX "Read '%s' failed: %s\n",
-                  s->remote, rnfs_get_error(ctx));
-         else
-            RARCH_ERR(NFSPFX "'%s' ended before its end\n", s->remote);
-         ok = false;
-         break;
-      }
-      if (filestream_write(local, into, count) != count)
-         ok = false;
-      MD5_Update(&md5, into, (unsigned long)count);
-      offset += (uint64_t)count;
+            st.size - part->at < chunk ? (size_t)(st.size - part->at) : chunk);
+      if (count < 0)
+         RARCH_ERR(NFSPFX "Read '%s' failed: %s\n",
+               s->remote, rnfs_get_error(ctx));
+      else if (!count)
+         RARCH_ERR(NFSPFX "'%s' ended before its end\n", s->remote);
+      ok = count > 0 && cloud_sync_part_add(part, into, (size_t)count);
    }
    free(buf);
    rnfs_close(ctx, remote);
-   if (filestream_close(local) != 0)
-      ok = false;
-   if (ok && filestream_rename(s->local_tmp, file) != 0)
+   if (part->bad)
+      RARCH_ERR(NFSPFX "Could not write '%s'\n", to);
+   if (ok && version)
    {
-      RARCH_ERR(NFSPFX "Could not replace '%s'\n", file);
-      ok = false;
-   }
-   if (!ok)
-   {
-      filestream_delete(s->local_tmp);
-      return false;
-   }
-   local = filestream_open(file, RETRO_VFS_FILE_ACCESS_READ,
-         RETRO_VFS_FILE_ACCESS_HINT_NONE);
-   if (local && version)
-   {
-      nfs_version_hashed(version, &md5);
+      nfs_version_hashed(version, &part->md5);
       cloud_sync_stat_version(version, st.size, st.mtime, st.mtime_nsec);
    }
-   *out = local;
-   return local != NULL;
+   return ok;
 }
 
+/* The local file is replaced only by a complete download: it is
+ * written beside it and renamed over it, so a failure at any point
+ * leaves the local file as it was. One that is to keep what it gets has
+ * a file for that already. Success with no file means the server answered
+ * that the file is not there. */
 static bool nfs_read(const char *path, const char *file,
       cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
 {
    nfs_sync_scratch_t *s     = nfs_st.s;
+   const char         *to    = file;
    RFILE              *local = NULL;
+   bool                none  = false;
    bool                ok    = false;
-   unsigned            tries;
-   for (tries = 0; tries < 2 && !s->gone; tries++)
+   unsigned            tries = 0;
+   cloud_sync_part_t   part;
+
+   memset(&part, 0, sizeof(part));
+   if (!version || !version->keep)
+      to = s->local_tmp;
+   if (     !nfs_sync_join(s->remote, sizeof(s->remote), s->base, path)
+         || (to != file && !nfs_sync_suffix(s->local_tmp, sizeof(s->local_tmp),
+               file, NFS_LOCAL_TMP_SUFFIX)))
+   {
+      RARCH_ERR(NFSPFX "Path too long for '%s'\n", path);
+      s = NULL;
+   }
+   while (s && tries < 2 && !s->gone)
    {
       unsigned before = rnfs_get_unanswered(nfs_st.ctx);
-      if (     (ok = nfs_read_once(path, file, version, &local))
-            || !nfs_again(nfs_st.ctx, s, before, version))
+      if (     (ok = nfs_read_once(path, to, version, &part, &none))
+            || part.bad || !nfs_again(nfs_st.ctx, s, before, version))
          break;
+      tries = cloud_sync_part_cut(&part, tries + 1);
    }
+   if (!ok || none)
+      cloud_sync_part_drop(&part, to, none ? NULL : version);
+   else if (filestream_close(part.file) != 0)
+   {
+      filestream_delete(to);
+      ok = false;
+   }
+   else if (to != file && filestream_rename(to, file) != 0)
+   {
+      RARCH_ERR(NFSPFX "Could not replace '%s'\n", file);
+      filestream_delete(to);
+      ok = false;
+   }
+   else
+      ok = (local = filestream_open(file, RETRO_VFS_FILE_ACCESS_READ,
+               RETRO_VFS_FILE_ACCESS_HINT_NONE)) != NULL;
    cb(user_data, path, ok, local);
    return true;
 }

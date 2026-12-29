@@ -345,6 +345,10 @@ static struct smb2_context *smb_connect(uint64_t previous,
       smb2_set_domain(ctx, smb_set.workgroup);
    if (smb_set.timeout > 0)
       smb2_set_timeout(ctx, (int)smb_set.timeout);
+#ifdef SMB2_HAVE_OPEN_READ
+   /* Files are read whole, in pieces of the size that is wanted */
+   smb2_set_readahead(ctx, 0);
+#endif
    smb2_set_security_mode(ctx, SMB2_NEGOTIATE_SIGNING_ENABLED);
    smb2_set_authentication(ctx, (int)smb_set.auth_mode);
 #ifdef SMB2_HAVE_PREVIOUS
@@ -605,21 +609,22 @@ static void smb_refuse(cloud_sync_version_t *v, const char *smb_path)
 }
 
 /* Opens the file at @smb_path to read it: what it is into @st, and into
- * @data what came along of it already. NULL with *@rc why. */
-static struct smb2fh *smb_open_read(const char *smb_path,
+ * @data what came along of it already, if any is to (@along). NULL with
+ * *@rc why. */
+static struct smb2fh *smb_open_read(const char *smb_path, bool along,
       struct smb2_stat_64 *st, const uint8_t **data, size_t *len, int *rc)
 {
-#ifdef SMB2_HAVE_OPEN_READ
-   return smb2_open_read(smb_st.ctx, smb_path, st, data, len, rc);
-#else
    struct smb2fh *fh = NULL;
+#ifdef SMB2_HAVE_OPEN_READ
+   if (along)
+      return smb2_open_read(smb_st.ctx, smb_path, st, data, len, rc);
+#endif
    *data             = NULL;
    *len              = 0;
    if (     (*rc = smb2_stat(smb_st.ctx, smb_path, st)) >= 0
          && !(fh = smb2_open(smb_st.ctx, smb_path, O_RDONLY)))
       *rc = -EIO;
    return fh;
-#endif
 }
 
 static void smb_close_read(struct smb2fh *fh)
@@ -631,10 +636,10 @@ static void smb_close_read(struct smb2fh *fh)
 #endif
 }
 
-/* One try at it: @out is the local copy, or NULL where there is no file,
- * which is as good */
+/* One try at it: @part is the local copy, and goes on from where it is.
+ * *@none where there is no file, which is as good */
 static bool smb_read_once(const char *path, const char *file,
-      cloud_sync_version_t *version, RFILE **out)
+      cloud_sync_version_t *version, cloud_sync_part_t *part, bool *none)
 {
    char *smb_path = smb_paths[0];
    struct smb2_stat_64 st;
@@ -642,20 +647,19 @@ static bool smb_read_once(const char *path, const char *file,
    const uint8_t *data;
    size_t len;
    uint8_t *buf       = NULL;
-   uint64_t file_size = 0;
-   uint64_t offset    = 0;
    uint32_t chunk;
-   RFILE *rfile       = NULL;
-   bool failed        = false;
+   bool along;
+   bool ok            = true;
    int rc;
-   MD5_CTX md5;
 
+   /* Its first 1 MiB is of no use to one that goes on */
+   along = !part->cut && !(version && version->keep && path_is_valid(file));
    smb_sync_build_path(smb_path, PATH_MAX_LENGTH, smb_st.subdir, path);
 
-   fh = smb_open_read(smb_path, &st, &data, &len, &rc);
+   fh = smb_open_read(smb_path, along, &st, &data, &len, &rc);
    /* An upload cut off between its two renames left the old one */
    if (!fh && -rc == ENOENT && smb_settle_replaced(smb_path, true))
-      fh = smb_open_read(smb_path, &st, &data, &len, &rc);
+      fh = smb_open_read(smb_path, along, &st, &data, &len, &rc);
    if (!fh)
    {
       if (-rc == ENOENT)
@@ -664,6 +668,7 @@ static bool smb_read_once(const char *path, const char *file,
          RARCH_DBG(SMBPFX "File not found: %s\n", smb_path);
          if (version)
             version->known = true;
+         *none = true;
          return true;
       }
       RARCH_ERR(SMBPFX "Failed to open '%s': %s\n",
@@ -671,100 +676,86 @@ static bool smb_read_once(const char *path, const char *file,
       return false;
    }
 
-   file_size = st.smb2_size;
-   if (len > file_size)
-      len = (size_t)file_size;
-
    /* Each read goes to the local file as it arrives, through one
     * buffer the size of a read, rather than the whole file gathered
     * in memory first -- at whatever size the server reported. What came
     * with the opening needs none. */
-   rfile = filestream_open(file, RETRO_VFS_FILE_ACCESS_READ_WRITE,
-         RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
-   if (!rfile)
+   if (!cloud_sync_part_begin(part, file, version, st.smb2_size, st.smb2_mtime,
+            (uint32_t)st.smb2_mtime_nsec))
    {
       RARCH_ERR(SMBPFX "Failed to open local file '%s'\n", file);
       smb_close_read(fh);
       return false;
    }
 
-   /* Hashed as it comes, for a caller that would read it back to */
-   MD5_Init(&md5);
-   if (len)
+   if (part->at)
    {
-      if (filestream_write(rfile, data, (int64_t)len) != (int64_t)len)
-      {
-         RARCH_ERR(SMBPFX "Failed to write local file '%s'\n", file);
-         failed = true;
-      }
-      MD5_Update(&md5, data, (unsigned long)len);
-      offset = len;
+      RARCH_LOG(SMBPFX "'%s' goes on from %u of %u bytes\n", smb_path,
+            (unsigned)part->at, (unsigned)part->size);
+      if (smb2_lseek(smb_st.ctx, fh, (int64_t)part->at, SEEK_SET, NULL) < 0)
+         ok = false;
+   }
+   else if (len)
+   {
+      if (len > part->size)
+         len = (size_t)part->size;
+      ok = cloud_sync_part_add(part, data, len);
    }
 
-   chunk = smb2_get_max_read_size(smb_st.ctx);
-   if ((uint64_t)chunk > file_size - offset)
-      chunk = (uint32_t)(file_size - offset);
-   if (!failed && chunk && !(buf = (uint8_t *)malloc(chunk)))
-      failed = true;
+   chunk = part->cut ? CLOUD_SYNC_PART_PIECE : smb2_get_max_read_size(smb_st.ctx);
+   if ((uint64_t)chunk > part->size - part->at)
+      chunk = (uint32_t)(part->size - part->at);
+   if (ok && chunk && !(buf = (uint8_t *)malloc(chunk)))
+      ok = false;
 
-   while (!failed && offset < file_size)
+   while (ok && part->at < part->size)
    {
-      uint32_t to_read = (uint32_t)((file_size - offset) < chunk
-            ? (file_size - offset) : chunk);
+      uint32_t to_read = (uint32_t)((part->size - part->at) < chunk
+            ? (part->size - part->at) : chunk);
       int n = smb2_read(smb_st.ctx, fh, buf, to_read);
       if (n < 0)
-      {
          RARCH_ERR(SMBPFX "Read error on '%s': %s\n",
                smb_path, smb2_get_error(smb_st.ctx));
-         failed = true;
-         break;
-      }
-      if (n == 0)
-         break; /* EOF */
-      if (filestream_write(rfile, buf, n) != n)
-      {
-         RARCH_ERR(SMBPFX "Failed to write local file '%s'\n", file);
-         failed = true;
-         break;
-      }
-      MD5_Update(&md5, buf, (unsigned long)n);
-      offset += (uint32_t)n;
+      else if (n == 0)
+         RARCH_ERR(SMBPFX "'%s' ended after %u of %u bytes\n",
+               smb_path, (unsigned)part->at, (unsigned)part->size);
+      ok = n > 0 && cloud_sync_part_add(part, buf, (size_t)n);
    }
 
    free(buf);
    smb_close_read(fh);
 
-   if (!failed && offset < file_size)
-   {
-      RARCH_ERR(SMBPFX "'%s' ended after %u of %u bytes\n",
-            smb_path, (unsigned)offset, (unsigned)file_size);
-      failed = true;
-   }
-   if (failed)
-   {
-      filestream_close(rfile);
+   if (part->bad)
+      RARCH_ERR(SMBPFX "Failed to write local file '%s'\n", file);
+   if (!ok)
       return false;
-   }
-   filestream_seek(rfile, 0, SEEK_SET);
-   smb_version_hashed(version, &md5);
+   smb_version_hashed(version, &part->md5);
    if (version)
       cloud_sync_stat_version(version, st.smb2_size, st.smb2_mtime,
             (uint32_t)st.smb2_mtime_nsec);
 
-   RARCH_DBG(SMBPFX "Read %s (%u bytes)\n", smb_path, (unsigned)offset);
-   *out = rfile;
+   RARCH_DBG(SMBPFX "Read %s (%u bytes)\n", smb_path, (unsigned)part->at);
    return true;
 }
 
 static bool smb_read(const char *path, const char *file,
       cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
 {
-   unsigned tries;
-   RFILE   *rfile = NULL;
+   cloud_sync_part_t part;
+   unsigned tries = 0;
+   bool     none  = false;
    bool     ok    = false;
-   for (tries = 0; !ok && smb_again(tries, version) && smb_ready(); tries++)
-      ok = smb_read_once(path, file, version, &rfile);
-   cb(user_data, path, ok, rfile);
+   memset(&part, 0, sizeof(part));
+   while (!ok && !part.bad && smb_again(tries, version) && smb_ready())
+   {
+      ok    = smb_read_once(path, file, version, &part, &none);
+      tries = cloud_sync_part_cut(&part, tries + 1);
+   }
+   if (!ok || none)
+      cloud_sync_part_drop(&part, file, none ? NULL : version);
+   else
+      filestream_seek(part.file, 0, SEEK_SET);
+   cb(user_data, path, ok, part.file);
    return true;
 }
 

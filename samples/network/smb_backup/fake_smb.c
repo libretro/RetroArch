@@ -169,6 +169,7 @@ void smb2_set_password(struct smb2_context *smb2, const char *password) { (void)
 void smb2_set_domain(struct smb2_context *smb2, const char *domain) { (void)smb2; (void)domain; }
 void smb2_set_security_mode(struct smb2_context *smb2, uint16_t mode) { (void)smb2; (void)mode; }
 void smb2_set_timeout(struct smb2_context *smb2, int seconds) { (void)smb2; (void)seconds; }
+void smb2_set_readahead(struct smb2_context *smb2, uint32_t bytes) { (void)smb2; (void)bytes; }
 void smb2_set_authentication(struct smb2_context *smb2, int val) { (void)smb2; (void)val; }
 const char *smb2_get_error(struct smb2_context *smb2) { (void)smb2; return "fake error"; }
 uint32_t smb2_get_max_read_size(struct smb2_context *smb2) { (void)smb2; return 4; }

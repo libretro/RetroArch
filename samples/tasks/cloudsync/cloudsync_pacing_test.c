@@ -43,6 +43,7 @@
 #include <string.h>
 #include <stdarg.h>
 #include <unistd.h>
+#include <utime.h>
 
 #include <rthreads/rthreads.h>
 #include <retro_timers.h>
@@ -151,6 +152,12 @@ static void write_file(const char *path, size_t size, unsigned seed);
 /* Nonzero: a fetch writes half its bytes and then reports failure, as
  * a transfer cut off part-way. */
 static int fetch_fail;
+/* What a fetch was asked, and whether it says to have gone on from what
+ * was there; that many times, with other bytes each time */
+static char fetch_file[256];
+static int  fetch_kept;
+static int  fetch_saves;
+static int  fetch_resumes;
 
 static void fetch_thread(void *data)
 {
@@ -180,6 +187,17 @@ bool cloud_sync_read(const char *path, const char *file,
    {
       transfers++;
       return false;
+   }
+   if (string_starts_with(path, "saves/"))
+   {
+      strlcpy(fetch_file, file, sizeof(fetch_file));
+      fetch_kept = version && version->keep;
+      fetch_saves++;
+   }
+   if (fetch_resumes)
+   {
+      fetch_resumes--;
+      version->resumed = true;
    }
    job->cb = cb;
    job->ud = user_data;
@@ -519,6 +537,113 @@ static void server_aside_lane(const char *key)
    task_cloud_sync_cleanup(task);
    free(task->title);
    free(task);
+}
+
+/* A fetch that is cut off, and one that went on from what that left */
+static void partial_lane(void)
+{
+   static const char hash[] = "0123456789abcdef0123456789abcdef";
+   unsigned i, k;
+   for (k = 0; k < 3; k++)
+   {
+      task_cloud_sync_state_t *st   = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
+      retro_task_t            *task = task_init();
+      char path[300], part[340];
+
+      snprintf(path, sizeof(path), "%s/p.state", dir);
+      snprintf(part, sizeof(part), "%s.01234567.rafetching", path);
+      st->dirlist                 = test_roots(dir, NULL);
+      st->server_manifest         = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
+      st->local_manifest          = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
+      st->current_manifest        = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
+      st->updated_server_manifest = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
+      st->updated_local_manifest  = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
+      strlcpy(st->dir_core_assets, dir, sizeof(st->dir_core_assets));
+      retro_atomic_int_init(&st->waiting, 0);
+      retro_atomic_int_init(&st->phase, (int)CLOUD_SYNC_PHASE_DIFF);
+      list_add(st->server_manifest, "saves/p.state", NULL, strdup(hash));
+      task_cloud_sync_task_setup(task, st, "Cloud Sync in progress");
+      grant         = 50;
+      transfers     = 0;
+      /* a small one is not kept */
+      fetch_size    = k == 1 ? 1000 : 300 * 1024;
+      fetch_fail    = k < 2;
+      fetch_resumes = k == 2;
+      fetch_saves   = 0;
+      retro_atomic_int_init(&fetches_reported, 0);
+      for (i = 0; i < 5000 && (task_cloud_sync_phase_get(st) == CLOUD_SYNC_PHASE_DIFF
+               || task_cloud_sync_waiting_get(st) > 0); i++)
+      {
+         task_cloud_sync_task_handler(task);
+         retro_sleep(1);
+      }
+      for (i = 0; i < 1000 && retro_atomic_load_acquire_int(&fetches_reported)
+               < (k < 2 ? 1 : 3); i++)
+         retro_sleep(1);
+      task_cloud_sync_fold_manifest_adds(st);
+      if (k < 2)
+      {
+         check("partial: named for the hash it is to have, and to be kept",
+               fetch_kept && !strcmp(fetch_file, part));
+         check(k ? "partial: a small one goes" : "partial: what came is left there",
+               (path_get_size(part) == (k ? -1 : 150 * 1024)) && st->failures);
+         unlink(part);
+      }
+      else
+      {
+         char *h = hash_of(path);
+         check("partial: one that is not what it is to be is fetched whole",
+               fetch_saves == 2 && !fetch_kept && h && strcmp(h, hash));
+         check("partial: and then taken for what it is, nothing left beside it",
+               path_get_size(part) == -1 && st->downloads == 1
+               && in_manifest(st->updated_server_manifest, "saves/p.state"));
+         free(h);
+         unlink(path);
+      }
+      fetch_fail = 0;
+      fetch_size = 0;
+      task_cloud_sync_cleanup(task);
+      free(task->title);
+      free(task);
+   }
+}
+
+/* A partial is there for a week as long as the server has the file */
+static void leftover_lane(void)
+{
+   static const char *const names[] = {
+      "a.state.01234567.rafetching",  /* as the server's */
+      "a.state.89abcdef.rafetching",  /* another version */
+      "b.state.01234567.rafetching",  /* no such file */
+      "a.state.rafetching" };
+   static const int days[]  = { 0, 2, 8 };
+   static const int left[3] = { 15, 1, 0 };
+   unsigned i, k;
+   for (k = 0; k < 3; k++)
+   {
+      int is = 0;
+      task_cloud_sync_state_t st;
+      memset(&st, 0, sizeof(st));
+      st.server_manifest = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
+      list_add(st.server_manifest, "saves/a.state", NULL,
+            strdup("0123456789abcdef0123456789abcdef"));
+      for (i = 0; i < 4; i++)
+      {
+         char path[300], key[64];
+         struct utimbuf t;
+         snprintf(path, sizeof(path), "%s/%s", dir, names[i]);
+         snprintf(key, sizeof(key), "saves/%s", names[i]);
+         write_file(path, 10, 1);
+         t.actime = t.modtime = time(NULL) - days[k] * 86400;
+         utime(path, &t);
+         task_cloud_sync_drop_unfinished(&st, path, key);
+         if (access(path, F_OK) == 0)
+            is |= 1 << i;
+         unlink(path);
+      }
+      check("leftovers: gone with their age, one of use after a week", is == left[k]);
+      cloud_manifest_free(st.server_manifest);
+   }
 }
 
 /* A local save the server has a newer copy of; the fetch is under way
@@ -1044,6 +1169,8 @@ int main(void)
    fetch_keep_lane(0,
          "fetch: a download cut off part-way leaves the save as it was",
          "fetch: ... and is fetched again next sync");
+   partial_lane();
+   leftover_lane();
    walk_lane();
    server_aside_lane("saves/x.srm.prev");
 #ifdef OLD_ASIDES

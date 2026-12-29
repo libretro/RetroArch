@@ -1104,7 +1104,7 @@ static void test_version_condition(const char *tmp)
       memset(&resp, 0, sizeof(resp)); resp.status = st; resp.headers = h; \
       resp.data = (char*)b; resp.len = strlen(b); \
       req.cb(NULL, &resp, req.user_data, NULL); } while (0)
-#define READ(path, st, h) do { stub_has_pending = false; memset(&v, 0xff, sizeof(v)); \
+#define READ(path, st, h) do { stub_has_pending = false; memset(&v, 0xff, sizeof(v)); v.keep = false; \
       v.refused = v.same = false; v.have[0] = '\0'; \
       s3_read(path, tmp, &v, on_read, NULL); REPLY(st, h, ""); } while (0)
 #define PUT(path, ver) do { memset(&run, 0, sizeof(run)); stub_has_pending = false; \

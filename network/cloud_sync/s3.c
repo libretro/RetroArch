@@ -79,6 +79,8 @@ typedef struct
    cloud_sync_version_t *version;
    /* Of a download, as it comes */
    MD5_CTX md5;
+   /* It goes on from what an earlier one left, which is not in md5 */
+   bool resumed;
    /* Sent with a condition */
    bool conditional;
 } s3_cb_state_t;
@@ -1073,7 +1075,10 @@ static void s3_read_tap(void *tap_data, const void *data, size_t len)
    if (data)
       MD5_Update(&st->md5, data, (unsigned long)len);
    else
+   {
       MD5_Init(&st->md5);
+      st->resumed = false;
+   }
 }
 
 static void s3_read_cb(retro_task_t *task, void *task_data, void *user_data, const char *err)
@@ -1119,7 +1124,9 @@ static void s3_read_cb(retro_task_t *task, void *task_data, void *user_data, con
       success  = true;
    }
 
-   if (file)
+   if (file && s3_cb_st->resumed)
+      s3_cb_st->version->resumed = true;
+   else if (file)
       s3_version_hashed(s3_cb_st->version, &s3_cb_st->md5);
 
    if (s3_cb_st->cb)
@@ -1228,7 +1235,13 @@ static void s3_delete_cb(retro_task_t *task, void *task_data, void *user_data, c
 /* GET straight into @cb_state's file, as the body arrives */
 static bool s3_http_get_async(const char *url, const char *headers, s3_cb_state_t *cb_state)
 {
+   const cloud_sync_version_t *v = cb_state->version;
    MD5_Init(&cb_state->md5);
+   cb_state->resumed = v && v->keep && path_is_valid(cb_state->file);
+   if (v && v->keep)
+      return task_push_http_download_partial_file(url, cb_state->file,
+            true, NULL, headers, v->known ? v->etag : NULL,
+            s3_read_tap, cb_state, s3_read_cb, cb_state) != NULL;
    return task_push_http_download_staged_file(url, cb_state->file,
          true, NULL, headers, s3_read_tap, cb_state, s3_read_cb, cb_state) != NULL;
 }

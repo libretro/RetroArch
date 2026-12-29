@@ -19,6 +19,7 @@ void smb2_set_domain(struct smb2_context *smb2, const char *domain);
 void smb2_set_authentication(struct smb2_context *smb2, int val);
 void smb2_set_security_mode(struct smb2_context *smb2, uint16_t security_mode);
 void smb2_set_timeout(struct smb2_context *smb2, int seconds);
+void smb2_set_readahead(struct smb2_context *smb2, uint32_t bytes);
 int smb2_connect_share(struct smb2_context *smb2, const char *server,
       const char *share, const char *user);
 int smb2_disconnect_share(struct smb2_context *smb2);

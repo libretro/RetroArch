@@ -784,3 +784,16 @@ void *task_push_http_download_staged_file(const char *url,
    return task_push_http_download(url, path, mute, title, headers,
          true, tap, tap_data, cb, user_data);
 }
+
+/* A fetch hands over the body whole: from its start, always */
+void *task_push_http_download_partial_file(const char *url,
+      const char *path, bool mute, const char *title, const char *headers,
+      const char *etag, task_http_tap_t tap, void *tap_data,
+      retro_task_callback_t cb, void *user_data)
+{
+   (void)etag;
+   if (tap)
+      tap(tap_data, NULL, 0);
+   return task_push_http_download_staged_file(url, path, mute, title, headers,
+         tap, tap_data, cb, user_data);
+}

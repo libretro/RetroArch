@@ -867,8 +867,10 @@ static cloud_sync_version_t *cloud_sync_version_for(
       return NULL;
    version->refused = false;
    version->same    = false;
+   version->resumed = false;
    version->md5[0]  = '\0';
-   if (read || !keeps)
+   /* a read is told the version that it may have a part of */
+   if ((read && !version->keep) || !keeps)
    {
       version->known   = false;
       version->etag[0] = '\0';

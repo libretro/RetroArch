@@ -55,7 +55,13 @@ RETRO_BEGIN_DECLS
  * as the file came (CLOUD_SYNC_DRIVER_FLG_HASHES), and empty otherwise:
  * the file need not be read again for it. After an update it is that of
  * the file as it was sent, or as the server says it has it, which can be
- * another than it was before: it may have been written to meanwhile. */
+ * another than it was before: it may have been written to meanwhile.
+ *
+ * @keep asks a read to go on from what is in its file, left by an earlier
+ * one of the version named here, if any is, and to leave there what it got
+ * when it fails; the caller sees to a file that is of no use. Where it did
+ * go on, @resumed, only the hash of the whole tells that the parts belong
+ * together, and @md5 may be empty. */
 typedef struct
 {
    char etag[160];
@@ -64,6 +70,8 @@ typedef struct
    bool known;
    bool refused;
    bool same;
+   bool keep;
+   bool resumed;
 } cloud_sync_version_t;
 
 /* Backups are named by the second. A name that is taken is left alone
@@ -190,6 +198,17 @@ static INLINE void cloud_sync_stat_version(cloud_sync_version_t *v,
          v->md5, size, mtime, (unsigned)nsec);
 }
 
+/* Whether a file has the size and time of that version. It can be another
+ * still: a time in whole seconds does not tell two writes apart. */
+static INLINE bool cloud_sync_stat_alike(const cloud_sync_version_t *v,
+      uint64_t size, uint64_t mtime, uint32_t nsec)
+{
+   char s[64];
+   snprintf(s, sizeof(s), ":%" PRIu64 ":%" PRIu64 ".%09u",
+         size, mtime, (unsigned)nsec);
+   return strlen(v->etag) > 32 && !strcmp(v->etag + 32, s);
+}
+
 /* Whether a file is still that version by size and time alone. Not that
  * it is another when not: a time can change by itself, and one in whole
  * seconds does not tell two writes apart. Then its MD5, the first 32 of
@@ -197,10 +216,7 @@ static INLINE void cloud_sync_stat_version(cloud_sync_version_t *v,
 static INLINE bool cloud_sync_stat_same(const cloud_sync_version_t *v,
       uint64_t size, uint64_t mtime, uint32_t nsec)
 {
-   char s[64];
-   snprintf(s, sizeof(s), ":%" PRIu64 ":%" PRIu64 ".%09u",
-         size, mtime, (unsigned)nsec);
-   return nsec && strlen(v->etag) > 32 && !strcmp(v->etag + 32, s);
+   return nsec && cloud_sync_stat_alike(v, size, mtime, nsec);
 }
 
 typedef struct

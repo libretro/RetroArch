@@ -975,6 +975,7 @@ static void test_version_condition(const char *tmp)
       start_fresh(&run, true);
       filestream_write_file(tmp, "[]", 2);
       memset(&v, 0xff, sizeof(v));
+      v.keep = false;
       v.refused = false;
       webdav_read(paths[p], tmp, &v, on_read, NULL);
       reply(c[i].status, c[i].headers);

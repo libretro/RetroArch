@@ -913,26 +913,57 @@ static bool task_cloud_sync_walk_unread(task_cloud_sync_state_t *sync_state)
                CS_WALK_ALT(sync_state), NULL);
 }
 
-/* A download that a sync was cut off in, RetroArch closed say, which the
- * next one need not fetch again: @path, if it is one. One still written
- * to is another RetroArch's. */
-#define CS_UNFINISHED_AGE  (60 * 60)
-static void task_cloud_sync_drop_unfinished(const char *path)
-{
-   int64_t written;
-   if (     string_ends_with(path, CS_FETCHING_SUFFIX)
-         && path_get_mtime(path, &written)
-         && written < (int64_t)time(NULL) - CS_UNFINISHED_AGE
-         && filestream_delete(path) == 0)
-      RARCH_LOG(CSPFX "Removed what was left of a download, \"%s\".\n", path);
-}
-
 /* cloud_manifest_find() takes names that differ in case for one */
 static const struct cloud_file *task_cloud_sync_same_name(
       const cloud_manifest_t *list, const char *key)
 {
    const struct cloud_file *row = list ? cloud_manifest_find(list, key) : NULL;
    return row && string_is_equal(row->key, key) ? row : NULL;
+}
+
+/* <file>.<the first 8 digits of its hash>.rafetching: a download that can be
+ * gone on with, since the name says of what */
+#define CS_PARTIAL_DIGITS 8
+static bool task_cloud_sync_is_partial(const char *path)
+{
+   size_t i, len = strlen(path);
+   size_t suffix = STRLEN_CONST(CS_FETCHING_SUFFIX) + CS_PARTIAL_DIGITS + 1;
+   if (len <= suffix || path[len - suffix] != '.')
+      return false;
+   for (i = len - suffix + 1; i < len - STRLEN_CONST(CS_FETCHING_SUFFIX); i++)
+      if (!IS_XDIGIT((unsigned char)path[i]))
+         return false;
+   return true;
+}
+
+/* A download that a sync was cut off in, RetroArch closed say, which the
+ * next one need not fetch again: @path, if it is one. One still written
+ * to is another RetroArch's. */
+#define CS_UNFINISHED_AGE  (60 * 60)
+/* What there is of a large one is gone on with, for a week */
+#define CS_PARTIAL_AGE     (7 * 24 * 60 * 60)
+#define CS_PARTIAL_MIN     (64 * 1024)
+static void task_cloud_sync_drop_unfinished(
+      const task_cloud_sync_state_t *sync_state, const char *path, char *key)
+{
+   int64_t written;
+   int64_t age = CS_UNFINISHED_AGE;
+   if (task_cloud_sync_is_partial(path))
+   {
+      /* and for as long as it is what the server has */
+      size_t i = strlen(key) - STRLEN_CONST(CS_FETCHING_SUFFIX) - CS_PARTIAL_DIGITS;
+      const struct cloud_file *row;
+      key[i - 1] = '\0';
+      row        = task_cloud_sync_same_name(sync_state->server_manifest, key);
+      key[i - 1] = '.';
+      if (row && row->hash && !strncmp(row->hash, key + i, CS_PARTIAL_DIGITS))
+         age = CS_PARTIAL_AGE;
+   }
+   if (     string_ends_with(path, CS_FETCHING_SUFFIX)
+         && path_get_mtime(path, &written)
+         && written < (int64_t)time(NULL) - age
+         && filestream_delete(path) == 0)
+      RARCH_LOG(CSPFX "Removed what was left of a download, \"%s\".\n", path);
 }
 
 /* The last file added to the walk, at @dir's entry: one of the size and
@@ -1028,7 +1059,7 @@ static bool task_cloud_sync_walk_step(task_cloud_sync_state_t *sync_state)
    pathname_make_slashes_portable(CS_WALK_ALT(sync_state));
    if (task_cloud_sync_should_ignore_file(CS_WALK_ALT(sync_state)))
    {
-      task_cloud_sync_drop_unfinished(path);
+      task_cloud_sync_drop_unfinished(sync_state, path, CS_WALK_ALT(sync_state));
       return true;
    }
    if (!cloud_manifest_append(sync_state->current_manifest, path,
@@ -2271,6 +2302,15 @@ static void task_cloud_sync_fetch_discard(
    filestream_delete(fetch_state->fetching);
 }
 
+/* A download that failed, @fetch_state's: the next sync goes on with it */
+static void task_cloud_sync_fetch_keep(
+      task_cloud_sync_fetch_state_t *fetch_state)
+{
+   if (     !fetch_state->version.keep
+         || path_get_size(fetch_state->fetching) < CS_PARTIAL_MIN)
+      task_cloud_sync_fetch_discard(fetch_state);
+}
+
 /* What a complete download leaves in the manifests. */
 static void task_cloud_sync_fetched(task_cloud_sync_state_t *sync_state,
       struct cloud_file *server_file, const char *path, const char *hash,
@@ -2433,6 +2473,9 @@ static const char *task_cloud_sync_fetched_expects(
    return seen ? CS_FILE_HASH(seen) : NULL;
 }
 
+static void task_cloud_sync_fetch_cb(void *user_data, const char *path,
+      bool success, RFILE *file);
+
 /* The first of the queue is hashed, @hash: done, unless it is to replace
  * a file. A save made since the diff is no one's to replace, so that is
  * hashed next. */
@@ -2440,6 +2483,22 @@ static void task_cloud_sync_fetched_hashed(task_cloud_sync_state_t *sync_state,
       task_cloud_sync_fetch_state_t *rec, const char *hash)
 {
    rec->file = NULL;
+   /* Put together from more than one, and not what it is to be: another
+    * file, or parts of two. All of it, once, tells. */
+   if (     rec->version.resumed && hash[0]
+         && !string_is_equal(hash, CS_FILE_HASH(rec->server_file)))
+   {
+      const char *key      = CS_FILE_KEY(rec->server_file);
+      RARCH_LOG(CSPFX "Fetching %s again, from its start.\n", key);
+      sync_state->fetched  = rec->next;
+      task_cloud_sync_fetch_discard(rec);
+      rec->version.keep    = false;
+      rec->version.resumed = false;
+      if (!cloud_sync_read(key, rec->fetching, &rec->version,
+               task_cloud_sync_fetch_cb, rec))
+         task_cloud_sync_fetched_done(sync_state, rec, "");
+      return;
+   }
    if (     hash[0] && !rec->upload && !rec->find
          && path_is_valid(rec->local))
    {
@@ -2601,6 +2660,8 @@ static void task_cloud_sync_fetch_cb(void *user_data, const char *path, bool suc
        * local copy and local manifest alone: if this device has the
        * file, the next sync sees it as new here and uploads it. */
       RARCH_WARN(CSPFX "\"%s\" is in the server manifest but missing on the server, removing it from the manifest.\n", path);
+      if (fetch_state->version.keep)
+         task_cloud_sync_fetch_discard(fetch_state);
       sync_state->need_manifest_uploaded = true;
       sync_state->failures               = true;
    }
@@ -2612,7 +2673,7 @@ static void task_cloud_sync_fetch_cb(void *user_data, const char *path, bool suc
       RARCH_WARN(CSPFX "Failed to fetch \"%s\".\n", path);
       if (file)
          filestream_close(file);
-      task_cloud_sync_fetch_discard(fetch_state);
+      task_cloud_sync_fetch_keep(fetch_state);
       task_cloud_sync_keep_records(sync_state, path);
       sync_state->failures = true;
    }
@@ -2623,14 +2684,18 @@ static void task_cloud_sync_fetch_cb(void *user_data, const char *path, bool suc
 }
 
 /* A fetch's state for the file at @path under @dir, whose directory is
- * made: where it goes, and where it is written until it is whole. */
+ * made: where it goes, and where it is written until it is whole. With
+ * @row, the server's, what an earlier fetch of that left there goes on. */
+#define CS_NAME_MAX 143 /* of what there is, the least a name can be long */
 static task_cloud_sync_fetch_state_t *task_cloud_sync_fetch_beside(
-      task_cloud_sync_state_t *sync_state, const char *dir, const char *path)
+      task_cloud_sync_state_t *sync_state, const char *dir, const char *path,
+      const struct cloud_file *row)
 {
    /* Both paths in the state's own block, built in place */
    size_t                         _len, cap = strlen(dir) + strlen(path) + 2;
    task_cloud_sync_fetch_state_t *rec = (task_cloud_sync_fetch_state_t*)calloc(1,
-         sizeof(*rec) + 2 * cap + STRLEN_CONST(CS_FETCHING_SUFFIX));
+         sizeof(*rec) + 2 * cap + STRLEN_CONST(CS_FETCHING_SUFFIX)
+         + CS_PARTIAL_DIGITS + 1);
 
    if (!rec)
       return NULL;
@@ -2647,6 +2712,23 @@ static task_cloud_sync_fetch_state_t *task_cloud_sync_fetch_beside(
    fill_pathname_basedir(rec->fetching, rec->local, cap);
    path_mkdir(rec->fetching);
    memcpy(rec->fetching, rec->local, _len);
+   if (     row && row->hash && strlen(row->hash) == 32
+         && strspn(row->hash, "0123456789abcdef") == 32
+         && _len + CS_PARTIAL_DIGITS + 1
+               + STRLEN_CONST(CS_FETCHING_SUFFIX) < PATH_MAX_LENGTH
+         && strlen(path_basename_nocompression(rec->local)) + CS_PARTIAL_DIGITS + 1
+               + STRLEN_CONST(CS_FETCHING_SUFFIX) <= CS_NAME_MAX)
+   {
+      cloud_sync_version_t *v = &rec->version;
+      rec->fetching[_len++]   = '.';
+      memcpy(rec->fetching + _len, row->hash, CS_PARTIAL_DIGITS);
+      _len    += CS_PARTIAL_DIGITS;
+      v->keep  = true;
+      v->known = !string_is_empty(row->version)
+         && strlcpy(v->etag, row->version, sizeof(v->etag)) < sizeof(v->etag);
+      if (!v->known)
+         v->etag[0] = '\0';
+   }
    memcpy(rec->fetching + _len, CS_FETCHING_SUFFIX, sizeof(CS_FETCHING_SUFFIX));
    return rec;
 }
@@ -2711,7 +2793,9 @@ static void task_cloud_sync_fetch_server_file(task_cloud_sync_state_t *sync_stat
       return;
    }
 
-   if (!(fetch_state = task_cloud_sync_fetch_beside(sync_state, dir, path)))
+   /* One that is here already has the name it was given then */
+   if (!(fetch_state = task_cloud_sync_fetch_beside(sync_state, dir, path,
+               server_file->path ? NULL : server_file)))
    {
       RARCH_WARN(CSPFX "Wanted to fetch %s but failed.\n", key);
       task_cloud_sync_keep_records(sync_state, key);
@@ -3452,7 +3536,7 @@ static void task_cloud_sync_find_next(task_cloud_sync_state_t *sync_state)
          if (string_starts_with(want->key, sync_state->dirlist[i].name))
          {
             fetch_state = task_cloud_sync_fetch_beside(sync_state,
-                  sync_state->dirlist[i].path, path);
+                  sync_state->dirlist[i].path, path, NULL);
             break;
          }
    if (fetch_state && task_cloud_sync_is_live(fetch_state->local))

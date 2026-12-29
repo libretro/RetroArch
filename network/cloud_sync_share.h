@@ -39,6 +39,7 @@
 #include <compat/strl.h>
 #include <features/features_cpu.h>
 #include <lrc_hash.h>
+#include <file/file_path.h>
 #include <streams/file_stream.h>
 
 #include "cloud_sync_driver.h"
@@ -380,6 +381,135 @@ static INLINE void cloud_sync_tmp_settle(cloud_sync_tmp_t *t, const char *note)
       return;
    filestream_delete(note);
    t->path[0] = '\0';
+}
+
+/* A file on its way from the share, over as many connections as that takes,
+ * and from one sync to the next: what there is of it goes on for as long as
+ * the share's file is the same by size and time. */
+#define CLOUD_SYNC_PART_LESS  4096        /* the end may not have been written */
+#define CLOUD_SYNC_PART_PIECE (64 * 1024)
+
+typedef struct
+{
+   RFILE   *file;    /* where @at is */
+   uint64_t at;
+   uint64_t from;    /* @at as this try began */
+   uint64_t size;
+   uint64_t mtime;
+   uint32_t nsec;
+   bool     bad;     /* the local file could not be written */
+   bool     cut;     /* a try was: ask for no more than PART_PIECE at a time,
+                        for a line that is not up for longer */
+   MD5_CTX  md5;     /* of what there is */
+} cloud_sync_part_t;
+
+/* What an earlier sync left at @path into @p; false when there is nothing
+ * of use */
+static INLINE bool cloud_sync_part_left(cloud_sync_part_t *p, const char *path,
+      const cloud_sync_version_t *v)
+{
+   uint8_t *buf;
+   int64_t  left;
+   int64_t  len = 0;
+
+   if (     !v || !v->keep || !path_is_valid(path)
+         || !cloud_sync_stat_alike(v, p->size, p->mtime, p->nsec)
+         || !(p->file = filestream_open(path,
+                 RETRO_VFS_FILE_ACCESS_READ_WRITE
+               | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING,
+               RETRO_VFS_FILE_ACCESS_HINT_NONE)))
+      return false;
+   left = filestream_get_size(p->file) - CLOUD_SYNC_PART_LESS;
+   if (     left > 0 && (uint64_t)left < p->size
+         && (buf = (uint8_t*)malloc(CLOUD_SYNC_PART_PIECE)))
+   {
+      MD5_Init(&p->md5);
+      while (len < left)
+      {
+         int64_t n = filestream_read(p->file, buf,
+               left - len < CLOUD_SYNC_PART_PIECE ? left - len : CLOUD_SYNC_PART_PIECE);
+         if (n <= 0)
+            break;
+         MD5_Update(&p->md5, buf, (unsigned long)n);
+         len += n;
+      }
+      free(buf);
+      if (     len == left
+            && filestream_truncate(p->file, left) == 0
+            && filestream_seek(p->file, left, RETRO_VFS_SEEK_POSITION_START) == 0)
+      {
+         p->at = (uint64_t)left;
+         return true;
+      }
+   }
+   filestream_close(p->file);
+   p->file = NULL;
+   return false;
+}
+
+/* For the file on the share, which is of @size and @mtime: @p->at is where
+ * to go on. False when @path can not be written. */
+static INLINE bool cloud_sync_part_begin(cloud_sync_part_t *p, const char *path,
+      cloud_sync_version_t *v, uint64_t size, uint64_t mtime, uint32_t nsec)
+{
+   bool same = p->file && p->at <= size
+         && p->size == size && p->mtime == mtime && p->nsec == nsec;
+   p->size   = size;
+   p->mtime  = mtime;
+   p->nsec   = nsec;
+   if (same || (!p->file && cloud_sync_part_left(p, path, v)))
+   {
+      if (v && p->at)
+         v->resumed = true;
+      p->from = p->at;
+      return true;
+   }
+   if (p->file)
+      filestream_close(p->file);
+   p->at   = p->from = 0;
+   p->file = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ_WRITE,
+         RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
+   p->bad  = !p->file;
+   if (v)
+      v->resumed = false;
+   MD5_Init(&p->md5);
+   return p->file != NULL;
+}
+
+static INLINE bool cloud_sync_part_add(cloud_sync_part_t *p,
+      const uint8_t *data, size_t len)
+{
+   if (filestream_write(p->file, data, (int64_t)len) != (int64_t)len)
+   {
+      p->bad = true;
+      return false;
+   }
+   MD5_Update(&p->md5, data, (unsigned long)len);
+   p->at += len;
+   return true;
+}
+
+/* After a try that failed, the @tries'th: how many to count, one only when
+ * this brought a piece */
+static INLINE unsigned cloud_sync_part_cut(cloud_sync_part_t *p, unsigned tries)
+{
+   if (p->at >= p->from + CLOUD_SYNC_PART_PIECE)
+      tries = 1;
+   p->from  = p->at;
+   p->cut   = true;
+   return tries;
+}
+
+/* It did not get here: what did stays at @path for a caller that keeps it */
+static INLINE void cloud_sync_part_drop(cloud_sync_part_t *p, const char *path,
+      const cloud_sync_version_t *v)
+{
+   if (!p->file)
+      return;
+   filestream_close(p->file);
+   p->file = NULL;
+   if (p->bad || !v || !v->keep)
+      filestream_delete(path);
 }
 
 #endif
