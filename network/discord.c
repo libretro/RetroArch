@@ -94,7 +94,7 @@
 #define DISCORD_SEND_QUEUE_SIZE     8
 #define DISCORD_JOIN_QUEUE_SIZE     8
 #define DISCORD_BACKOFF_MIN_MS      500
-#define DISCORD_BACKOFF_MAX_MS      (60 * 1000)
+#define DISCORD_BACKOFF_MAX_MS      (10 * 1000)
 
 /* Frame opcodes */
 enum discord_opcode
@@ -217,9 +217,10 @@ static bool discord_got_error_message     = false;
 static bool discord_was_join_game         = false;
 static bool discord_was_spectate_game     = false;
 
-/* Pending presence update. Only the most recent one matters; we just keep one
- * slot and overwrite it. */
+/* Latest presence. Only the most recent one matters; we just keep one
+ * slot and overwrite it. Kept once sent, for a Discord that restarts. */
 static struct discord_out_frame *discord_queued_presence;
+static bool discord_presence_pending = false;
 
 /* Send queue (subscribe / unsubscribe / respond commands). Single-threaded, so
  * it is just a wraparound ring buffer with a pending counter. */
@@ -1208,6 +1209,7 @@ static void discord_on_connect_ready(void)
 {
    /* Re-enable any queued handler subscriptions now that we are connected. */
    Discord_UpdateHandlers(&discord_queued_handlers);
+   discord_presence_pending   = true;
    discord_was_just_connected = true;
    discord_backoff_current = DISCORD_BACKOFF_MIN_MS;
 }
@@ -1233,7 +1235,10 @@ static void discord_update_connection(void)
 
    if (!discord_rpc_is_open(discord_rpc_inst))
    {
-      if (discord_now_ms() >= discord_next_connect_ms)
+      /* Only a new attempt is held back, not the reply to a handshake */
+      if (discord_rpc_inst->state == DISCORD_STATE_SENT_HANDSHAKE)
+         discord_rpc_open(discord_rpc_inst);
+      else if (discord_now_ms() >= discord_next_connect_ms)
       {
          discord_next_connect_ms = discord_now_ms() + discord_backoff_next_delay();
          discord_rpc_open(discord_rpc_inst);
@@ -1349,10 +1354,10 @@ static void discord_update_connection(void)
 
    /* Writes -------------------------------------------------------------- */
    /* Sent from where they were built; a failed presence stays queued. */
-   if (discord_queued_presence->hdr.length)
+   if (discord_presence_pending && discord_queued_presence->hdr.length)
    {
       if (discord_rpc_write(discord_rpc_inst, discord_queued_presence))
-         discord_queued_presence->hdr.length = 0;
+         discord_presence_pending = false;
    }
 
    while (discord_send_queue_has_pending())
@@ -1461,6 +1466,7 @@ void Discord_UpdatePresence(const DiscordRichPresence *presence)
          discord_queued_presence->message,
          sizeof(discord_queued_presence->message),
          discord_nonce++, discord_pid, presence);
+   discord_presence_pending = true;
 }
 
 void Discord_ClearPresence(void)
