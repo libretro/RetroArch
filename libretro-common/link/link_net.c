@@ -293,7 +293,8 @@ static struct link_net_queue *link_net_first(struct link_net_port *p,
    for (i = 0; i < p->bus->count; i++)
    {
       uint64_t at;
-      if ((int)i == p->bus->self || !link_net_queue_first(&p->bus->peer[i], &one))
+      if (     (int)i == p->bus->self || !p->bus->peer[i].rate
+            || !link_net_queue_first(&p->bus->peer[i], &one))
          continue;
       at = link_net_lands(p, &p->bus->peer[i], one.stamp);
       if (at >= p->grant || (best && at >= *tick))
