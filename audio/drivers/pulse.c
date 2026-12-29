@@ -109,6 +109,8 @@ typedef struct
    pa_io_event *kick_ev;
    bool ring_ok;
    bool room_ok;
+   retro_atomic_int_t *reinit_request; /* NULL for a capture */
+   unsigned stalls; /* writer: waits that ran out since anything drained */
 } pa_t;
 
 /* The writer takes no lock. Every pa_* call must hold the mainloop
@@ -126,6 +128,9 @@ typedef struct
 #define PULSE_CONNECT_WAIT_MS 3000
 #define PULSE_OP_WAIT_MS      1000
 #define PULSE_WRITE_WAIT_MS   1000
+/* Waits given to a server that takes nothing. More than one: a null
+ * sink asks for its first audio two seconds after the prebuffer. */
+#define PULSE_WRITE_STALLS    3
 
 static void pulse_timeout_cb(pa_mainloop_api *a, pa_time_event *e,
       const struct timeval *tv, void *data)
@@ -159,6 +164,14 @@ static bool pulse_wait_until(pa_t *pa, pa_usec_t deadline)
 }
 
 #define PULSE_READY(pa) (retro_atomic_load_acquire_int(&(pa)->ready) != 0)
+
+/* The server went away, or ended the stream with its sink. Playback asks
+ * the frontend for a new driver; a capture is reopened by its reader. */
+static void pulse_lost(pa_t *pa)
+{
+   if (pa->reinit_request)
+      retro_atomic_store_release_int(pa->reinit_request, 1);
+}
 
 /* Ends the stream for the writer: a parked write wakes and sees it. */
 static void pulse_set_unready(pa_t *pa)
@@ -232,6 +245,7 @@ static void pulse_context_state_cb(pa_context *c, void *data)
       case PA_CONTEXT_FAILED:
          RARCH_ERR("[PulseAudio] Connection failed.\n");
          pulse_set_unready(pa);
+         pulse_lost(pa);
          pa_threaded_mainloop_signal(pa->mainloop, 0);
          break;
       case PA_CONTEXT_TERMINATED:
@@ -264,8 +278,10 @@ static void pulse_stream_state_cb(pa_stream *s, void *data)
          retro_atomic_store_release_int(&pa->ready, 1);
          pa_threaded_mainloop_signal(pa->mainloop, 0);
          break;
-      case PA_STREAM_UNCONNECTED:
       case PA_STREAM_FAILED:
+         pulse_lost(pa);
+         /* fall through */
+      case PA_STREAM_UNCONNECTED:
       case PA_STREAM_TERMINATED:
          pulse_set_unready(pa);
          pa_threaded_mainloop_signal(pa->mainloop, 0);
@@ -647,6 +663,8 @@ static void *pulse_init(const char *device, unsigned rate,
          pulse_stream_writable(pa->stream));
    retro_atomic_store_release_size(&pa->sink_frames_cached, 0);
    retro_atomic_store_release_int(&pa->ready, 1);
+   /* From here on a failure is a loss, not this open's. */
+   pa->reinit_request = &audio_state_get_ptr()->reinit_request;
    pa_threaded_mainloop_unlock(pa->mainloop);
 
    return pa;
@@ -785,9 +803,17 @@ static ssize_t pulse_write(void *data, const void *s, size_t len)
          len  -= n;
          _len += n;
          deadline = 0; /* Start a fresh stall budget after progress. */
+         pa->stalls = 0;
       }
-      else if (pa->nonblock || !pulse_park(pa, pa->frame_bytes, &deadline))
+      else if (pa->nonblock || pa->stalls >= PULSE_WRITE_STALLS)
          break;
+      else if (!pulse_park(pa, pa->frame_bytes, &deadline))
+      {
+         /* A bound for every write would hold the core to a frame a
+          * second for as long as the server hangs. */
+         pa->stalls++;
+         break;
+      }
    }
 
    return _len;
@@ -1252,6 +1278,10 @@ static void *pulse_mic_open(void *driver_context, const char *device,
    if (latency)
       attr.fragsize = (uint32_t)MIN((uint64_t)UINT32_MAX - 1,
             MAX((uint64_t)1, (uint64_t)rate * latency / 1000) * 2);
+   /* The server's default is minutes of a reader's arrears. */
+   if (latency)
+      attr.maxlength = (uint32_t)MIN((uint64_t)UINT32_MAX - 1,
+            (uint64_t)attr.fragsize * 4);
    if (pa_stream_connect_record(pa->stream, device && *device ? device : NULL,
             &attr, (pa_stream_flags_t)(PA_STREAM_START_CORKED
                | PA_STREAM_ADJUST_LATENCY)) < 0)

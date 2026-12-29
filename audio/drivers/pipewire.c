@@ -65,6 +65,9 @@ static bool pwire_wait_io(pipewire_core_t *pw, int64_t *deadline)
 #define MIC_BACKLOG_FRAMES     4096
 #endif
 
+/* Waits a blocking write gives a graph that takes nothing. */
+#define PWIRE_WRITE_STALLS 3
+
 typedef struct pipewire_audio
 {
    pipewire_core_t *pw;
@@ -76,6 +79,7 @@ typedef struct pipewire_audio
    uint32_t layout;      /* the frontend's mask the stream carries */
    struct spa_ringbuffer ring;
    uint32_t lend_idx;    /* where the outstanding lend began */
+   unsigned stalls;      /* writer: waits that ran out since anything drained */
    uint8_t buffer[RINGBUFFER_SIZE];
    /* Frames handed to the graph since the stream started, for the sink
     * rate estimate. The process callback is the graph asking for a
@@ -1058,16 +1062,20 @@ static ssize_t pwire_write(void *data, const void *buf_, size_t len)
 
       if (!avail)
       {
-         if (audio->pw->nonblock)
+         if (audio->pw->nonblock || audio->stalls >= PWIRE_WRITE_STALLS)
             break;
 
          /* The process callback signals every cycle. A graph that has
           * stopped scheduling the stream while it still reads as
           * streaming signals nothing; the bound turns that into a
           * write of what went rather than a thread held inside the
-          * driver. */
+          * driver - a few times, not for every write of a graph that
+          * stays stopped. */
          if (!pwire_wait_io(audio->pw, &deadline))
+         {
+            audio->stalls++;
             break;
+         }
          if (pw_stream_get_state(audio->stream, &error) != PW_STREAM_STATE_STREAMING)
          {
             pw_thread_loop_unlock(audio->pw->thread_loop);
@@ -1087,6 +1095,7 @@ static ssize_t pwire_write(void *data, const void *buf_, size_t len)
       spa_ringbuffer_write_update(&audio->ring, idx);
       written += n;
       deadline = 0; /* A long blocking write is still making progress. */
+      audio->stalls = 0;
    }
 
    pw_thread_loop_unlock(audio->pw->thread_loop);
