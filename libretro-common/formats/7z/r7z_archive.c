@@ -827,6 +827,8 @@ static int count_folders(rd_t probe, uint32_t num_folders,
                return res;
             if (psize > 0xFFFFu)
                return R7Z_ERROR_DATA;
+            if (psize > UINT32_MAX - *n_props)
+               return R7Z_ERROR_DATA;
             if ((res = rd_skip(&probe, psize)) != R7Z_OK)
                return res;
             *n_props += (uint32_t)psize;
