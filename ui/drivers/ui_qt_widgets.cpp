@@ -8002,7 +8002,13 @@ QWidget *InputPage::widget()
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_HAPTIC_FEEDBACK_SETTINGS));
 
    qt_settings_group_add_displaylist(generalGroup,
-         DISPLAYLIST_INPUT_SETTINGS_LIST, NULL, 0, NULL, 0);
+         DISPLAYLIST_INPUT_PORT_SETUP_SETTINGS_LIST, NULL, 0, NULL, 0);
+   qt_settings_group_add_displaylist(generalGroup,
+         DISPLAYLIST_INPUT_MAPPING_SETTINGS_LIST, NULL, 0, NULL, 0);
+   qt_settings_group_add_displaylist(generalGroup,
+         DISPLAYLIST_INPUT_PERIPHERAL_SETTINGS_LIST, NULL, 0, NULL, 0);
+   qt_settings_group_add_displaylist(generalGroup,
+         DISPLAYLIST_INPUT_BEHAVIOR_SETTINGS_LIST, NULL, 0, NULL, 0);
    qt_settings_group_add_displaylist(menuGroup,
          DISPLAYLIST_INPUT_MENU_SETTINGS_LIST, NULL, 0, NULL, 0);
    qt_settings_group_add_displaylist(turboGroup,

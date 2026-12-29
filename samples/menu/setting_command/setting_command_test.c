@@ -3431,6 +3431,21 @@ static void lane_input_port_rows(void)
                list.list[i].label && *list.list[i].label,
                "input port strings remain valid");
       menu_rows_deinitialize(&list);
+      memset(&list, 0, sizeof(list));
+      list.userdata_free = free;
+      count = menu_displaylist_build_list(&list, settings,
+            DISPLAYLIST_INPUT_SETTINGS_LIST, false);
+      CHECK(count == list.size && count > users, "Input includes port and category rows");
+      for (i = 0; i < list.size; i++)
+      {
+         const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)list.list[i].actiondata;
+         CHECK(cbs && (i < users
+               ? cbs->enum_idx == (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_USER_1_BINDS + i)
+               : cbs->enum_idx != MENU_ENUM_LABEL_INPUT_RETROPAD_BINDS
+                  && list.list[i].type == MENU_SETTING_ACTION),
+               "Input lists numbered ports first, followed by categories");
+      }
+      menu_rows_deinitialize(&list);
    }
    settings->uints.input_max_users = saved;
 }

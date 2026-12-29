@@ -930,6 +930,22 @@ MSG_HASH(
    "deferred_input_sensor_settings_list"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_DEFERRED_INPUT_PORT_SETUP_SETTINGS_LIST,
+   "deferred_input_port_setup_settings_list"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_DEFERRED_INPUT_MAPPING_SETTINGS_LIST,
+   "deferred_input_mapping_settings_list"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_DEFERRED_INPUT_PERIPHERAL_SETTINGS_LIST,
+   "deferred_input_peripheral_settings_list"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_DEFERRED_INPUT_BEHAVIOR_SETTINGS_LIST,
+   "deferred_input_behavior_settings_list"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_DEFERRED_NETPLAY_REQUEST_DEVICES_LIST,
    "deferred_netplay_request_devices_list"
    )

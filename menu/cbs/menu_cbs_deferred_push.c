@@ -246,6 +246,10 @@ GENERIC_DEFERRED_PUSH(deferred_push_input_menu_settings_list,            DISPLAY
 GENERIC_DEFERRED_PUSH(deferred_push_input_turbo_fire_settings_list,      DISPLAYLIST_INPUT_TURBO_FIRE_SETTINGS_LIST)
 GENERIC_DEFERRED_PUSH(deferred_push_input_haptic_feedback_settings_list, DISPLAYLIST_INPUT_HAPTIC_FEEDBACK_SETTINGS_LIST)
 GENERIC_DEFERRED_PUSH(deferred_push_input_sensor_settings_list,         DISPLAYLIST_INPUT_SENSOR_SETTINGS_LIST)
+GENERIC_DEFERRED_PUSH(deferred_push_input_port_setup_settings_list,         DISPLAYLIST_INPUT_PORT_SETUP_SETTINGS_LIST)
+GENERIC_DEFERRED_PUSH(deferred_push_input_mapping_settings_list,         DISPLAYLIST_INPUT_MAPPING_SETTINGS_LIST)
+GENERIC_DEFERRED_PUSH(deferred_push_input_peripheral_settings_list,         DISPLAYLIST_INPUT_PERIPHERAL_SETTINGS_LIST)
+GENERIC_DEFERRED_PUSH(deferred_push_input_behavior_settings_list,         DISPLAYLIST_INPUT_BEHAVIOR_SETTINGS_LIST)
 #ifdef HAVE_NETWORKING
 GENERIC_DEFERRED_PUSH(deferred_push_netplay_request_devices_list,       DISPLAYLIST_NETPLAY_REQUEST_DEVICES_LIST)
 GENERIC_DEFERRED_PUSH(deferred_push_remote_pad_menu, DISPLAYLIST_REMOTE_PAD_MENU)
@@ -833,6 +837,10 @@ static int menu_cbs_init_bind_deferred_push_compare_label(
       {MENU_ENUM_LABEL_DEFERRED_INPUT_TURBO_FIRE_SETTINGS_LIST, deferred_push_input_turbo_fire_settings_list},
       {MENU_ENUM_LABEL_DEFERRED_INPUT_HAPTIC_FEEDBACK_SETTINGS_LIST, deferred_push_input_haptic_feedback_settings_list},
       {MENU_ENUM_LABEL_DEFERRED_INPUT_SENSOR_SETTINGS_LIST, deferred_push_input_sensor_settings_list},
+      {MENU_ENUM_LABEL_DEFERRED_INPUT_PORT_SETUP_SETTINGS_LIST, deferred_push_input_port_setup_settings_list},
+      {MENU_ENUM_LABEL_DEFERRED_INPUT_MAPPING_SETTINGS_LIST, deferred_push_input_mapping_settings_list},
+      {MENU_ENUM_LABEL_DEFERRED_INPUT_PERIPHERAL_SETTINGS_LIST, deferred_push_input_peripheral_settings_list},
+      {MENU_ENUM_LABEL_DEFERRED_INPUT_BEHAVIOR_SETTINGS_LIST, deferred_push_input_behavior_settings_list},
 #ifdef HAVE_NETWORKING
       {MENU_ENUM_LABEL_DEFERRED_NETPLAY_REQUEST_DEVICES_LIST, deferred_push_netplay_request_devices_list},
       {MSG_REMOTE_PAD_MENU, deferred_push_remote_pad_menu},

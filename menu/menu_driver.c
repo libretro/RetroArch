@@ -10680,7 +10680,8 @@ static bool menu_pad_action(const struct menu_row_view *entry, enum menu_action 
       }
       return true;
    }
-   if (action != MENU_ACTION_OK || !entry || entry->enum_idx != MSG_REMOTE_PAD_TEST)
+   if (action != MENU_ACTION_OK || !entry
+         || (entry->enum_idx != MSG_REMOTE_PAD_TEST && entry->enum_idx != MSG_INPUT_PORT_TEST))
       return false;
    pad_preview.testing = true;
    pad_preview.closing = false;
@@ -12117,8 +12118,8 @@ bool menu_entries_append_named_setting(menu_rows_t *list, const char *path,
       }
    }
    /* Keep the port ID for analog meters and sublabels. */
-   if (resolved && menu_setting_is_player_analog(resolved->enum_idx))
-      return menu_entries_append(list, path, name, resolved->enum_idx,
+   if (resolved && menu_setting_is_player_analog((enum msg_hash_enums)resolved->enum_idx))
+      return menu_entries_append(list, path, name, (enum msg_hash_enums)resolved->enum_idx,
             type, 0, 0, resolved);
    return menu_entries_append(list, path, name, MSG_UNKNOWN, type, 0, 0, resolved);
 }
@@ -16820,11 +16821,11 @@ static void menu_slider_apply(rarch_setting_t *s, float fraction)
    }
    /* Deadzone markers represent physical travel, not the fraction
     * of the allowed setting range. Outer travel runs right to left. */
-   else if (menu_analog_label(s->enum_idx) == MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE)
+   else if (menu_analog_label((enum msg_hash_enums)s->enum_idx) == MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE)
       value = 1.0f - fraction;
-   else if (menu_analog_label(s->enum_idx) == MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE
-         || menu_analog_label(s->enum_idx) == MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE
-         || menu_setting_is_player_threshold(s->enum_idx))
+   else if (menu_analog_label((enum msg_hash_enums)s->enum_idx) == MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE
+         || menu_analog_label((enum msg_hash_enums)s->enum_idx) == MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE
+         || menu_setting_is_player_threshold((enum msg_hash_enums)s->enum_idx))
       value = fraction;
 #ifdef HAVE_REWIND
    else if (s->enum_idx == MENU_ENUM_LABEL_REWIND_GRANULARITY)
@@ -20027,10 +20028,19 @@ static void menu_pad_update(menu_list_t *menu_list, settings_t *settings)
    menu_rows_t *rows = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
    const menu_file_list_cbs_t *first = rows && rows->size
          ? (const menu_file_list_cbs_t*)rows->list[0].actiondata : NULL;
+   /* Port Controls starts with Controllers, carrying the one-based port.
+    * Only the Remote RetroPad page shows a pad outside test mode. */
+   unsigned port = 0;
    pad_preview.visible = first && first->enum_idx == MSG_REMOTE_PAD_TEST;
+   if (pad_preview.testing && first && first->enum_idx == MENU_ENUM_LABEL_INPUT_PORT_CONTROLLERS
+         && rows->list[0].entry_idx && rows->list[0].entry_idx <= MAX_USERS)
+   {
+      port = (unsigned)rows->list[0].entry_idx - 1;
+      pad_preview.visible = true;
+   }
    if (pad_preview.visible)
    {
-      unsigned pad = settings->uints.input_joypad_index[0];
+      unsigned pad = settings->uints.input_joypad_index[port];
       unsigned family = menu_button_pad_family(pad);
       bool ps = family == MENU_BUTTONS_PLAYSTATION;
       bool identify = ps || family == MENU_BUTTONS_NINTENDO;
@@ -20051,7 +20061,7 @@ static void menu_pad_update(menu_list_t *menu_list, settings_t *settings)
                      || compat_strcasestr(display, "PS5"))));
       pad_preview.switch_buttons = family == MENU_BUTTONS_NINTENDO
             ? input_switch_preview(pad) : 0;
-      pad_preview.buttons = input_pad_preview(0, pad_preview.axes,
+      pad_preview.buttons = input_pad_preview(port, pad_preview.axes,
             pad_preview.triggers, &pad_preview.ps_buttons);
       /* Show the Back binding until release, too. */
       if (pad_preview.closing && !(pad_preview.buttons &

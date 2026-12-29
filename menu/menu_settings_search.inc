@@ -30,7 +30,10 @@ static const struct
    SETTINGS_PAGE(INPUT_HAPTIC_FEEDBACK_SETTINGS),
    SETTINGS_PAGE(INPUT_HOTKEY_BINDS),
    SETTINGS_PAGE(INPUT_MENU_SETTINGS),
-   SETTINGS_PAGE(INPUT_RETROPAD_BINDS),
+   SETTINGS_PAGE(INPUT_BEHAVIOR_SETTINGS),
+   SETTINGS_PAGE(INPUT_MAPPING_SETTINGS),
+   SETTINGS_PAGE(INPUT_PERIPHERAL_SETTINGS),
+   SETTINGS_PAGE(INPUT_PORT_SETUP_SETTINGS),
    SETTINGS_PAGE(INPUT_SENSOR_SETTINGS),
    SETTINGS_PAGE(INPUT_SETTINGS),
    SETTINGS_PAGE(INPUT_TURBO_FIRE_SETTINGS),
@@ -373,7 +376,7 @@ unsigned menu_settings_search_build(menu_rows_t *out, settings_t *settings,
             continue;
          if (setting->type == ST_ACTION)
          {
-            if (queue[page].screen == DISPLAYLIST_INPUT_RETROPAD_BINDS_LIST
+            if (queue[page].screen == DISPLAYLIST_INPUT_SETTINGS_LIST
                   && id >= MENU_ENUM_LABEL_INPUT_USER_1_BINDS
                   && id < MENU_ENUM_LABEL_INPUT_USER_1_BINDS + MAX_USERS
                   && tail < queue_max)

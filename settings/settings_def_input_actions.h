@@ -28,3 +28,19 @@ S_ACTION(INPUT_TURBO_FIRE_SETTINGS,
       "input_turbo_fire_settings",
       "Turbo Fire",
       "Change turbo fire settings.")
+S_ACTION(INPUT_PORT_SETUP_SETTINGS,
+      "input_port_setup_settings",
+      "Port Setup and Binding",
+      "Set the number of ports, automatic assignment, disconnect behavior and binding times.")
+S_ACTION(INPUT_MAPPING_SETTINGS,
+      "input_mapping_settings",
+      "D-Pad and Remapping",
+      "Configure D-pad rotation, opposite directions (SOCD), remaps and button labels.")
+S_ACTION(INPUT_PERIPHERAL_SETTINGS,
+      "input_peripheral_settings",
+      "Keyboard, Mouse and Touch",
+      "Configure keyboard, mouse, touchscreen and stylus input.")
+S_ACTION(INPUT_BEHAVIOR_SETTINGS,
+      "input_behavior_settings",
+      "Input Behavior and Drivers",
+      "Choose input drivers, polling, background input and confirmation prompts.")
