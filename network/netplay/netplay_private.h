@@ -46,6 +46,7 @@
 
 #define MAX_SERVER_STALL_TIME_USEC (5*1000*1000)
 #define MAX_CLIENT_STALL_TIME_USEC (10*1000*1000)
+#define MAX_HANDSHAKE_TIME_USEC (60*1000*1000)
 /* Lockstep also waits out a joiner loading a large state */
 #define MAX_LOCKSTEP_STALL_TIME_USEC (30*1000*1000)
 /* A larger state, kept once per buffered frame, is too much to roll back */
@@ -406,6 +407,9 @@ struct netplay_connection
 {
    /* Timer used to estimate a connection's latency */
    retro_time_t ping_timer;
+
+   /* Server-side deadline origin, independent of handshake responses. */
+   retro_time_t handshake_start;
 
    /* Connection's address */
    netplay_address_t addr;
