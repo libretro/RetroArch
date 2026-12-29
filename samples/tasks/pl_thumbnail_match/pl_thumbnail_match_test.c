@@ -2227,6 +2227,77 @@ static void lane_hidden_table(void)
       fprintf(stderr, "[pass] hidden table name\n");
 }
 
+/* Start from the writer's exact output, then change one byte in the
+ * first or second chunk. The matching prefix must reach disk too. */
+static void lane_cache_prefix(void)
+{
+   char *original = NULL;
+   unsigned pass;
+   fixture_init();
+   for (pass = 0; pass < 4; pass++)
+   {
+      pl_thumb_match_t *m = (pl_thumb_match_t*)calloc(1, sizeof(*m));
+      size_t peak = 0;
+      unsigned i;
+      char *after;
+      CHECK(m, "allocate prefix fixture");
+      if (!m)
+         break;
+      playlist_config_set_path(&m->playlist_config, pl_path);
+      strlcpy(m->cache_path, cache_path, sizeof(m->cache_path));
+      m->flags = PL_THUMB_MATCH_FLAG_RESOLVE;
+      if (pass)
+      {
+         if (pass < 3)
+         {
+            size_t pos = (pass - 1) * PL_THUMB_MATCH_CHUNK + 100;
+            original[pos] ^= 1;
+            CHECK(write_text(cache_path, original), "change cache chunk %u", pass);
+            original[pos] ^= 1;
+         }
+         pl_thumb_match_cache_open(m);
+         while (m->status == PL_THUMB_MATCH_CACHE_READ)
+            pl_thumb_match_cache_read(m);
+      }
+      m->results = gfx_thumbnail_results_new();
+      for (i = 0; i < 4096; i++)
+         if (gfx_thumbnail_results_add(m->results, "Game.zip", "Game", "", SYS) != i)
+            break;
+      CHECK(i == 4096, "fill prefix fixture");
+      m->status = PL_THUMB_MATCH_SERIALIZE;
+      while (m->status != PL_THUMB_MATCH_DONE)
+      {
+         size_t bytes;
+         pl_thumb_match_step(m, NULL);
+         bytes = m->writer ? rjsonwriter_count_memory_buffer(m->writer) : 0;
+         if (bytes > peak)
+            peak = bytes;
+      }
+      CHECK(!!(m->flags & PL_THUMB_MATCH_FLAG_CHANGED) == (pass != 3),
+            "unchanged cache detection %u", pass);
+      if (pass == 1 || pass == 2)
+         CHECK(peak < pass * PL_THUMB_MATCH_CHUNK + 1024,
+               "stream after mismatch %u: %u bytes buffered", pass, (unsigned)peak);
+      pl_thumb_match_deinit(m);
+      free(m);
+      after = read_cache();
+      if (!pass)
+      {
+         original = after;
+         CHECK(original && strlen(original) > 3 * PL_THUMB_MATCH_CHUNK,
+               "multi-chunk cache");
+         if (!original || strlen(original) <= 3 * PL_THUMB_MATCH_CHUNK)
+            break;
+      }
+      else
+      {
+         CHECK(after && !strcmp(original, after), "identical output %u", pass);
+         free(after);
+      }
+   }
+   free(original);
+}
+
 /* Cancel an explicit save between batches, with the old cache still
  * in place and the writer ready to reuse its buffer. */
 static void lane_cancel_batch(void)
@@ -5210,6 +5281,7 @@ int main(void)
    lane_resolve(true);
    lane_changes();
    lane_deleted();
+   lane_cache_prefix();
    lane_cancel_batch();
    lane_cancel_write();
    lane_forget_race();
