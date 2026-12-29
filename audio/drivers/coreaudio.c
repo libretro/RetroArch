@@ -3326,7 +3326,10 @@ static bool coreaudio_mic_alive(const void *driver_context, const void *mic_cont
 {
    const coreaudio_mic_t *mic = (const coreaudio_mic_t*)mic_context;
    (void)driver_context;
-   return mic && retro_atomic_load_acquire_int(&mic->running);
+   /* Not whether the unit runs: a reconnect that failed is tried again
+    * by the reader on the next device change, so it has to go on being
+    * asked. Written by this thread alone. */
+   return mic && mic->capture_requested;
 }
 
 /* The reader may be reading, or converting a span it borrowed. */

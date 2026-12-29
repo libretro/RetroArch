@@ -1,5 +1,6 @@
 /* Compile the driver's capture callback with a deterministic AudioUnitRender
  * and the production SPSC queue. No Apple SDK or microphone is required. */
+#include <stdlib.h>
 #include <assert.h>
 #include <limits.h>
 #define TARGET_OS_IPHONE 1
@@ -30,6 +31,7 @@ static bool little_endian;
 typedef struct
 {
    retro_atomic_int_t running;
+   bool capture_requested;
    int park, unit;
    bool ring_init;
    AudioStreamBasicDescription format;
@@ -298,6 +300,20 @@ static void reader_case(unsigned frame_bytes, size_t request, bool wait_first)
 
 /* The ring's own bytes, whole and in one piece or not at all. A stop
  * with the loan out leaves the tail to its owner. */
+/* A unit that failed to reconnect does not run, and has to be read for
+ * the next device change to be seen. */
+static void alive_case(void)
+{
+   coreaudio_mic_t mic;
+   memset(&mic, 0, sizeof(mic));
+   retro_atomic_int_init(&mic.running, 0);
+   if (coreaudio_mic_alive(NULL, &mic))
+      abort();
+   mic.capture_requested = true;
+   if (!coreaudio_mic_alive(NULL, &mic))
+      abort();
+}
+
 static void loan_case(void)
 {
    coreaudio_mic_t mic = {0};
@@ -387,6 +403,7 @@ int main(void)
    successive_renders();
    larger_device_pull();
    loan_case();
+   alive_case();
    printf("%u capture render cases and 112 capture reader cases passed\n",
          render_cases + 2);
    return 0;

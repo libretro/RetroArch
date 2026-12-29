@@ -58,7 +58,8 @@ def main():
         exe = pathlib.Path(tmp) / "capture.exe"
         capture_names = ("coreaudio_mic_set_format", "coreaudio_mic_whole_bytes", "coreaudio_mic_input_cb", "coreaudio_mic_read_size",
                          "coreaudio_mic_retire", "coreaudio_mic_wait_readable", "coreaudio_mic_read",
-                         "coreaudio_mic_borrow", "coreaudio_mic_release", "coreaudio_mic_discard")
+                         "coreaudio_mic_borrow", "coreaudio_mic_release", "coreaudio_mic_discard",
+                         "coreaudio_mic_alive")
         test.write_text(capture.replace("/* DRIVER_FUNCTIONS */", "\n\n".join(
             function(source, name) for name in capture_names)))
         common = ROOT / "libretro-common"
