@@ -8348,12 +8348,12 @@ static void materialui_render(void *data,
 
    {
       unsigned column = 0;
-      if (menu_setting_has_input_preview(menu_st->stick_preview.id))
+      if (menu_pad_column() || menu_setting_has_input_preview(menu_st->stick_preview.id))
       {
          int available = (int)VIDEO_SCALE_W(dims) - (int)VIDEO_SCALE_W(mui->nav_bar_layout_dims)
                - 2 * (int)mui->landscape_optimization.border_width;
          if (available > 0)
-            column = available / 5;
+            column = menu_pad_column() ? available / 3 : available / 5;
       }
       if (column != mui->analog_column)
       {
@@ -14045,7 +14045,15 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
             video_info->dims, video_info->menu.flags, list_x_offset);
 
 #ifdef HAVE_REMOTE_RETROPAD
-   if (menu_pad_visible() && !mui->popup.rows)
+   if (menu_pad_column() && !mui->popup.rows)
+   {
+      int right = (int)video_width - VIDEO_SCALE_W(mui->nav_bar_layout_dims)
+            - (int)mui->landscape_optimization.border_width;
+      menu_pad_draw(p_disp, userdata, video_info->dims, mui->font_data.list.font,
+            right - mui->analog_column, right, header_height,
+            (int)video_height - VIDEO_SCALE_H(mui->nav_bar_layout_dims));
+   }
+   else if (menu_pad_visible() && !mui->popup.rows)
       menu_pad_draw(p_disp, userdata, video_info->dims, mui->font_data.list.font,
             0, (int)video_width - VIDEO_SCALE_W(mui->nav_bar_layout_dims),
             header_height + (int)(mui->content_height - mui->scroll_y), (int)video_height - VIDEO_SCALE_H(mui->nav_bar_layout_dims));

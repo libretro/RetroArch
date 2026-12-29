@@ -14783,12 +14783,12 @@ static void ozone_render(void *data,
     * repeatedly rewrap the list. */
    {
       int column = 0;
-      if (menu_setting_has_input_preview(menu_st->stick_preview.id))
+      if (menu_pad_column() || menu_setting_has_input_preview(menu_st->stick_preview.id))
       {
          int available = (int)VIDEO_SCALE_W(dims) - 2 * ozone_get_entries_padding(ozone)
                - (int)ozone->animations.thumbnail_bar_position;
          if (available > 0)
-            column = MIN(available / 5, (int)VIDEO_SCALE_H(dims) / 4);
+            column = menu_pad_column() ? available / 3 : MIN(available / 5, (int)VIDEO_SCALE_H(dims) / 4);
       }
       if (column != ozone->stick_column_width)
       {
@@ -17546,7 +17546,14 @@ setup_transform:
          );
 
 #ifdef HAVE_REMOTE_RETROPAD
-      if (menu_pad_visible() && !(ozone->flags & OZONE_FLAG_DRAW_OLD_LIST))
+      if (menu_pad_column() && !(ozone->flags & OZONE_FLAG_DRAW_OLD_LIST))
+      {
+         int right = (int)video_width - (int)ozone->animations.thumbnail_bar_position;
+         menu_pad_draw(p_disp, userdata, video_info->dims, ozone->fonts.footer.font,
+               right - ozone->stick_column_width, right, ozone->dimensions.header_height,
+               video_height - ozone->dimensions.footer_height);
+      }
+      else if (menu_pad_visible() && !(ozone->flags & OZONE_FLAG_DRAW_OLD_LIST))
          menu_pad_draw(p_disp, userdata, video_info->dims, ozone->fonts.footer.font,
             0, video_width,
                (int)ozone->dimensions.header_height + ozone->dimensions.spacer_1px

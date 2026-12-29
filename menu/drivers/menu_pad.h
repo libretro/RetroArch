@@ -333,6 +333,11 @@ void menu_stick_preview_draw(gfx_display_t *disp, void *ctx, unsigned dims,
 #ifdef HAVE_REMOTE_RETROPAD
 #include "menu_pad_raster.h"
 
+bool menu_pad_column(void)
+{
+   return pad_preview.column;
+}
+
 bool menu_pad_visible(void)
 {
    return pad_preview.visible;
@@ -788,7 +793,8 @@ void menu_pad_draw(gfx_display_t *disp, void *userdata, unsigned dims,
 #undef PAD_X
 }
 
-void menu_pad_software(void *ctx, unsigned dims, int top, int bottom,
+void menu_pad_software(void *ctx, unsigned dims, int left, int right,
+      int top, int bottom,
       menu_grid_rect_t rect, menu_grid_label_t label)
 {
    static const unsigned face[] = { RETRO_DEVICE_ID_JOYPAD_B,
@@ -796,7 +802,7 @@ void menu_pad_software(void *ctx, unsigned dims, int top, int bottom,
    static const int dx[] = {0, -1, 1, 0}, dy[] = {1, 0, 0, -1};
    unsigned model = menu_pad_model_for_port();
    const struct menu_pad_layout *p = &menu_pad_layouts[model];
-   int width = VIDEO_SCALE_W(dims);
+   int width = right - left;
    int height = VIDEO_SCALE_H(dims);
    uint32_t shell = pad_preview.dualsense ? 0xffced5e0 : 0xff829ab1;
    uint32_t key = 0xff171c24, on = 0xff35e6de;
@@ -824,7 +830,7 @@ void menu_pad_software(void *ctx, unsigned dims, int top, int bottom,
       }
       pad_preview.mask_model = model;
    }
-   ox = (width - (int)(256 * scale)) / 2;
+   ox = left + (width - (int)(256 * scale)) / 2;
    oy = (top + bottom - (int)(224 * scale)) / 2;
 #define SW_X(v) (ox + (int)((v) * scale))
 #define SW_Y(v) (oy + (int)((v) * scale))

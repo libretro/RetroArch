@@ -456,6 +456,7 @@ static struct
    bool switch2;
    unsigned ps_buttons;
    bool visible;
+   bool column;
    bool testing;
    bool closing;
 } pad_preview;
@@ -20036,16 +20037,36 @@ static void menu_pad_update(menu_list_t *menu_list, settings_t *settings)
    menu_rows_t *rows = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
    const menu_file_list_cbs_t *first = rows && rows->size
          ? (const menu_file_list_cbs_t*)rows->list[0].actiondata : NULL;
-   /* Port Controls starts with Controllers, carrying the one-based port.
-    * Only the Remote RetroPad page shows a pad outside test mode. */
+   size_t selection = menu_state_get_ptr()->selection_ptr;
+   const menu_file_list_cbs_t *selected = rows && selection < rows->size
+         ? (const menu_file_list_cbs_t*)rows->list[selection].actiondata : NULL;
+   bool had_column = pad_preview.column;
    unsigned port = 0;
    pad_preview.visible = first && first->enum_idx == MSG_REMOTE_PAD_TEST;
-   if (pad_preview.testing && first && first->enum_idx == MENU_ENUM_LABEL_INPUT_PORT_CONTROLLERS
+   pad_preview.column = false;
+   /* Use the row ID so filtered lists retain the original port number. */
+   if (selected && selected->enum_idx >= MENU_ENUM_LABEL_INPUT_USER_1_BINDS
+         && selected->enum_idx <= MENU_ENUM_LABEL_INPUT_USER_16_BINDS)
+   {
+      unsigned slot;
+      port = selected->enum_idx - MENU_ENUM_LABEL_INPUT_USER_1_BINDS;
+      if (port < MAX_USERS && port < settings->uints.input_max_users)
+      {
+         slot = settings->uints.input_joypad_index[port];
+         pad_preview.column = slot < MAX_INPUT_DEVICES
+               && !string_is_empty(input_config_get_device_name(slot));
+      }
+      pad_preview.visible = pad_preview.column;
+      pad_preview.testing = false;
+   }
+   else if (pad_preview.testing && first && first->enum_idx == MENU_ENUM_LABEL_INPUT_PORT_CONTROLLERS
          && rows->list[0].entry_idx && rows->list[0].entry_idx <= MAX_USERS)
    {
       port = (unsigned)rows->list[0].entry_idx - 1;
       pad_preview.visible = true;
    }
+   if (had_column != pad_preview.column)
+      settings_redraw = true;
    if (pad_preview.visible)
    {
       unsigned pad = settings->uints.input_joypad_index[port];

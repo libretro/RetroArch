@@ -13807,7 +13807,8 @@ static void pix16_render_frame(void *data, unsigned dims, bool is_idle)
          int h = desc_y - PIX16_GAP - list_y;
          int side = at_root ? 0 : pix16_browser_panel(pix, PIX16_SAFE,
                list_y, full_w, h, false);
-         int column = menu_setting_has_input_preview(menu_st->stick_preview.id)
+         int column = menu_pad_column() ? full_w / 3
+            : menu_setting_has_input_preview(menu_st->stick_preview.id)
                ? full_w / 5 : 0;
          if (PIX16_FB_HEIGHT > PIX16_FB_WIDTH)
             pix16_draw_list(pix, PIX16_SAFE, list_y + side, full_w - column,
@@ -13816,6 +13817,12 @@ static void pix16_render_frame(void *data, unsigned dims, bool is_idle)
             pix16_draw_list(pix, PIX16_SAFE + side, list_y, full_w - side - column,
                   h, hl_bg, hl_fg, side != 0);
 
+#ifdef HAVE_REMOTE_RETROPAD
+         if (menu_pad_column())
+            menu_pad_software(pix, p_disp->framebuf_dims,
+                  PIX16_FB_WIDTH - PIX16_SAFE - column, PIX16_FB_WIDTH - PIX16_SAFE,
+                  list_y, list_y + h, pix16_grid_rect, pix16_grid_label);
+#endif
          menu_stick_preview_draw(NULL, pix, p_disp->framebuf_dims,
                PIX16_FB_WIDTH - PIX16_SAFE, list_y, list_y + h,
                list_y + (int)(sel - menu_st->entries.begin) * PIX16_ROW_H,
@@ -13842,10 +13849,11 @@ static void pix16_render_frame(void *data, unsigned dims, bool is_idle)
    }
 
 #ifdef HAVE_REMOTE_RETROPAD
-   if (menu_pad_visible())
+   if (menu_pad_visible() && !menu_pad_column())
    {
       menu_rows_t *pad_rows = pix16_selection_buf();
       menu_pad_software(pix, p_disp->framebuf_dims,
+            0, VIDEO_SCALE_W(p_disp->framebuf_dims),
             PIX16_SAFE + PIX16_BAR_H + PIX16_GAP + (pad_rows ? pad_rows->size : 0) * PIX16_ROW_STRIDE + 6,
             PIX16_FB_HEIGHT - PIX16_SAFE - PIX16_FOOTER_H - PIX16_DESC_H - PIX16_GAP * 2,
             pix16_grid_rect, pix16_grid_label);

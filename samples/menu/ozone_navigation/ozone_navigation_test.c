@@ -3401,6 +3401,13 @@ static void check_pad_rect(void *ctx, unsigned dims, int x, int y,
       (*runs)++;
 }
 
+static void check_pad_column_rect(void *ctx, unsigned dims, int x, int y,
+      unsigned w, unsigned h, uint32_t color)
+{
+   CHECK(x >= 210 && x + w <= 310, "port preview stays in the reserved column");
+   check_pad_rect(ctx, dims, x, y, w, h, color);
+}
+
 static void check_pad_label(void *ctx, unsigned dims, int x, int y,
       int height, const char *text, uint32_t color)
 {
@@ -3471,15 +3478,19 @@ int main(void)
       }
       {
          unsigned runs = 0;
-         menu_pad_software(&runs, VIDEO_SCALE_PACK(320, 240), 110, 210,
+         menu_pad_software(&runs, VIDEO_SCALE_PACK(320, 240), 0, 320, 110, 210,
                check_pad_rect, check_pad_label);
          CHECK(runs, "compact software preview draws controls");
+         runs = 0;
+         menu_pad_software(&runs, VIDEO_SCALE_PACK(320, 240), 210, 310, 10, 230,
+               check_pad_column_rect, check_pad_label);
+         CHECK(runs, "port column draws controls");
       }
       menu_entry_action(&entry, 0, MENU_ACTION_OK);
       CHECK(menu_pad_testing(), "Test Controller opens locally");
       {
          unsigned runs = 0;
-         menu_pad_software(&runs, VIDEO_SCALE_PACK(320, 240), 215, 210,
+         menu_pad_software(&runs, VIDEO_SCALE_PACK(320, 240), 0, 320, 215, 210,
                check_pad_rect, check_pad_label);
          CHECK(runs, "full software test uses the entire frame");
       }
