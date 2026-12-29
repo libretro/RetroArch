@@ -8243,15 +8243,20 @@ static void vulkan_views_free_chains(vk_t *vk, unsigned first, bool frame)
 /* Whether the views' preset chains draw straight into the swapchain
  * under HDR output: their preset writes the output's encoding, by the
  * main window's rule. */
-static bool vulkan_views_hdr_direct(vk_t *vk)
+static bool vulkan_views_hdr_direct_of(vk_t *vk, vulkan_filter_chain_t *fc)
 {
-   if (     !(vk->context->flags & VK_CTX_FLAG_HDR_ENABLE)
-         || !*vk->views.preset)
+   if (!(vk->context->flags & VK_CTX_FLAG_HDR_ENABLE))
       return false;
    if (vk->context->flags & VK_CTX_FLAG_HDR_SCRGB)
-      return vulkan_chain_emits_hdr16(vk, vk->filter_chain);
-   return vulkan_chain_emits_hdr10(vk, vk->filter_chain)
-      || vulkan_chain_emits_hdr16(vk, vk->filter_chain);
+      return vulkan_chain_emits_hdr16(vk, fc);
+   return vulkan_chain_emits_hdr10(vk, fc)
+      || vulkan_chain_emits_hdr16(vk, fc);
+}
+
+static bool vulkan_views_hdr_direct(vk_t *vk)
+{
+   return *vk->views.preset
+      && vulkan_views_hdr_direct_of(vk, vk->filter_chain);
 }
 
 #if defined(HAVE_VIDEO_WINDOWS) || defined(HAVE_OPENXR)
@@ -8271,11 +8276,10 @@ static bool vulkan_views_preset_hdr(vk_t *vk)
 /* A view chain's target: with HDR output an FP16 image under
  * sdr_render_pass, which the HDR game pass encodes, but the swapchain
  * for a preset's chain that writes the output's encoding itself. */
-static void vulkan_views_chain_target(vk_t *vk,
-      struct vulkan_filter_chain_swapchain_info *info, bool preset)
+static void vulkan_views_chain_target_of(vk_t *vk,
+      struct vulkan_filter_chain_swapchain_info *info, bool direct)
 {
-   if (     !(vk->context->flags & VK_CTX_FLAG_HDR_ENABLE)
-         || (preset && vulkan_views_hdr_direct(vk)))
+   if (!(vk->context->flags & VK_CTX_FLAG_HDR_ENABLE) || direct)
    {
       info->render_pass = vk->render_pass;
       info->format      = vk->context->swapchain_format;
@@ -8285,6 +8289,13 @@ static void vulkan_views_chain_target(vk_t *vk,
       info->render_pass = vk->sdr_render_pass;
       info->format      = VK_FORMAT_R16G16B16A16_SFLOAT;
    }
+}
+
+static void vulkan_views_chain_target(vk_t *vk,
+      struct vulkan_filter_chain_swapchain_info *info, bool preset)
+{
+   vulkan_views_chain_target_of(vk, info,
+         preset && vulkan_views_hdr_direct(vk));
 }
 
 /* views.fp16, for the targets vulkan_views_chain_target() gives */
@@ -8898,10 +8909,43 @@ static void vulkan_views_build_chains(vk_t *vk)
 #endif
 }
 
+/* What a load built ahead for the views of its preset, for a target */
+typedef struct vulkan_views_ready
+{
+   vulkan_filter_chain_t *chain[RETRO_VIDEO_VIEWS_MAX];
+   struct vulkan_filter_chain_swapchain_info target;
+   unsigned count;
+} vulkan_views_ready_t;
+
+/* The chains of @ready that the views can still draw with put in their
+ * place, for vulkan_views_build_chains() to make only the others */
+static void vulkan_views_take_ready(vk_t *vk, vulkan_views_ready_t *ready)
+{
+   unsigned i;
+   struct vulkan_filter_chain_create_info info;
+   vulkan_views_chain_info(vk, &info);
+   vulkan_views_chain_target(vk, &info.swapchain, true);
+   if (     info.swapchain.render_pass != ready->target.render_pass
+         || info.swapchain.format      != ready->target.format
+         || info.swapchain.num_indices != ready->target.num_indices)
+      return;
+   for (i = 0; i < ready->count && i < vk->views.chains.count; i++)
+   {
+      if (     !ready->chain[i]
+            || !vulkan_filter_chain_finalize(ready->chain[i]))
+         continue;
+      vulkan_views_hdr_semantics(vk, ready->chain[i]);
+      vulkan_views_warm_compose(vk, ready->chain[i]);
+      vk->views.chains.preset[i] = ready->chain[i];
+      ready->chain[i]            = NULL;
+   }
+}
+
 /* The view chains follow the main chain's preset; NULL or empty for
- * none.  The media viewers' chains are built when a viewer first draws
+ * none; @ready: those a load made, or NULL.  The media viewers' chains are built when a viewer first draws
  * with it: most presets are never shown in one. */
-static void vulkan_views_set_preset(vk_t *vk, const char *path)
+static void vulkan_views_set_preset(vk_t *vk, const char *path,
+      vulkan_views_ready_t *ready)
 {
    unsigned i;
    vulkan_views_compose_reset(vk);
@@ -8928,6 +8972,8 @@ static void vulkan_views_set_preset(vk_t *vk, const char *path)
 #endif
    }
    vk->views.own.image_failed = 0;
+   if (ready)
+      vulkan_views_take_ready(vk, ready);
    vulkan_views_build_chains(vk);
    for (i = 0; i < 2; i++)
    {
@@ -9208,7 +9254,7 @@ static bool vulkan_init_filter_chain_preset(vk_t *vk, const char *shader_path)
 
    /* After the HDR set-up: the views' chains take its output mode and
     * values */
-   vulkan_views_set_preset(vk, shader_path);
+   vulkan_views_set_preset(vk, shader_path, NULL);
    return true;
 }
 
@@ -11188,6 +11234,15 @@ typedef struct vulkan_deferred_state
    struct vulkan_filter_chain_swapchain_info target;
    bool image;   /* for an image screen */
    bool xr;      /* for the headset */
+   /* The views' chains of the preset, built after the main chain's
+    * passes: those from view_first on, in the steps from view_base */
+   vulkan_views_ready_t   views;
+   unsigned               view_first;
+   unsigned               view_base;
+   bool                   warmed;       /* vulkan_deferred_warm() asked */
+   retro_atomic_int_t     views_failed; /* they are made as it is shown */
+   struct glslang_last_pass last_pass;  /* as the begin was given it */
+   bool                   last_pass_known;
 #ifdef VULKAN_HDR_SWAPCHAIN
    /* As begun: what vulkan_chain_target() would read, for the steps */
    VkRenderPass sdr_pass;
@@ -11202,13 +11257,44 @@ struct vulkan_build_task
    shader_load_deferred_t  *deferred;
    vulkan_deferred_state_t *ds;
    unsigned                 pass;
-   vulkan_filter_chain_t   *chain;
+   vulkan_filter_chain_t   *chain;  /* NULL: the views' chains @views */
+   unsigned                 views;
+   VkRenderPass             target; /* instead: the final pass's, for it */
 };
+
+/* Pass @pass of the views' chains in @mask, which none could share: the
+ * first one's built, the others' the same one where they can */
+static void vulkan_deferred_build_views(vulkan_deferred_state_t *ds,
+      unsigned pass, unsigned mask)
+{
+   unsigned i;
+   vulkan_filter_chain_t *first = NULL;
+   for (i = 0; i < ds->views.count; i++)
+   {
+      vulkan_filter_chain_t *fc = ds->views.chain[i];
+      if (!(mask & (1u << i)))
+         continue;
+      if (first && vulkan_filter_chain_share_pass(fc, pass, first, false))
+         continue;
+      if (!vulkan_filter_chain_build_pipeline(fc, pass))
+      {
+         retro_atomic_store_release_int(&ds->views_failed, 1);
+         return;
+      }
+      if (!first)
+         first = fc;
+   }
+}
 
 static void vulkan_build_task_handler(retro_task_t *task)
 {
    struct vulkan_build_task *b = (struct vulkan_build_task*)task->state;
-   if (!vulkan_filter_chain_build_pipeline(b->chain, b->pass))
+   if (b->target != VK_NULL_HANDLE)
+      /* refused, it is asked for again as the chain is shown */
+      vulkan_filter_chain_set_final_target(b->chain, b->target);
+   else if (!b->chain)
+      vulkan_deferred_build_views(b->ds, b->pass, b->views);
+   else if (!vulkan_filter_chain_build_pipeline(b->chain, b->pass))
    {
       RARCH_ERR("[Vulkan] Deferred: failed to build pass %u.\n", b->pass);
       retro_atomic_store_release_int(&b->ds->failed, 1);
@@ -11222,12 +11308,12 @@ static void vulkan_build_task_handler(retro_task_t *task)
 
 /* Pass @pass's pipeline built beside the frame and the other passes
  * when the task queue runs on threads; here and now otherwise. */
-static void vulkan_deferred_build(shader_load_deferred_t *deferred,
-      vulkan_deferred_state_t *ds, unsigned pass)
+static bool vulkan_deferred_build_task(shader_load_deferred_t *deferred,
+      vulkan_deferred_state_t *ds, vulkan_filter_chain_t *chain,
+      unsigned pass, unsigned views, VkRenderPass target)
 {
    struct vulkan_build_task *b;
    retro_task_t *task;
-   vulkan_filter_chain_t *chain = ds->new_chain;
 
    if (     task_queue_is_threaded()
          && (b = (struct vulkan_build_task*)malloc(sizeof(*b))))
@@ -11238,23 +11324,124 @@ static void vulkan_deferred_build(shader_load_deferred_t *deferred,
          b->ds         = ds;
          b->pass       = pass;
          b->chain      = chain;
+         b->views      = views;
+         b->target     = target;
          retro_atomic_fetch_add_int(&deferred->builds, 1);
          task->handler = vulkan_build_task_handler;
          task->state   = b;
          task->flags  |= RETRO_TASK_FLG_MUTE | RETRO_TASK_FLG_PARALLEL;
          if (task_queue_push(task))
-            return;
+            return true;
          /* refused: the task is still ours, and the build is too */
          retro_atomic_fetch_add_int(&deferred->builds, -1);
          free(task);
       }
       free(b);
    }
-   if (!vulkan_filter_chain_build_pipeline(chain, pass))
+   return false;
+}
+
+static void vulkan_deferred_build(shader_load_deferred_t *deferred,
+      vulkan_deferred_state_t *ds, unsigned pass, unsigned views)
+{
+   vulkan_filter_chain_t *chain = views ? NULL : ds->new_chain;
+   if (vulkan_deferred_build_task(deferred, ds, chain, pass, views,
+            VK_NULL_HANDLE))
+      return;
+   if (views)
+      vulkan_deferred_build_views(ds, pass, views);
+   else if (!vulkan_filter_chain_build_pipeline(chain, pass))
    {
       RARCH_ERR("[Vulkan] Deferred: failed to build pass %u.\n", pass);
       retro_atomic_store_release_int(&ds->failed, 1);
    }
+}
+
+/* Every pass is built: whether pipelines the views' composing draws with
+ * (vulkan_views_warm_compose()) are now being built by tasks */
+static bool vulkan_deferred_warm(vk_t *vk,
+      shader_load_deferred_t *deferred, vulkan_deferred_state_t *ds)
+{
+   unsigned i;
+   bool building = false;
+   if (     ds->warmed
+         || (!vk->views.compose_ready && !vk->views.compose_unorm_ready))
+      return false;
+   ds->warmed = true;
+   if (deferred->lent)
+      return vulkan_deferred_build_task(deferred, ds, ds->new_chain, 0, 0,
+            vk->views.compose_pass);
+   if (retro_atomic_load_acquire_int(&ds->views_failed))
+      return false;
+   for (i = 0; i < ds->views.count; i++)
+      if (vulkan_deferred_build_task(deferred, ds, ds->views.chain[i], 0, 0,
+               vk->views.compose_pass))
+         building = true;
+   return building;
+}
+
+/* The main chain's passes are built: whether the driver's views want
+ * chains of the preset that are not made yet, which are then the load's
+ * next steps, so that they are not built in the frame that shows it */
+static bool vulkan_deferred_want_views(vk_t *vk,
+      shader_load_deferred_t *deferred, vulkan_deferred_state_t *ds)
+{
+   unsigned i;
+   struct vulkan_filter_chain_create_info info;
+   unsigned passes = 0;
+   unsigned count  = vk->views.chains.count;
+   if (     count <= ds->views.count
+         || retro_atomic_load_acquire_int(&ds->views_failed))
+      return false;
+   vulkan_views_chain_info(vk, &info);
+   info.frame_rect = true;
+   info.beside     = ds->new_chain;
+   vulkan_views_chain_target_of(vk, &info.swapchain,
+         vulkan_views_hdr_direct_of(vk, ds->new_chain));
+   ds->view_first   = ds->views.count;
+   ds->views.target = info.swapchain;
+   for (i = ds->view_first; i < count; i++)
+   {
+      ds->views.chain[i] = vulkan_filter_chain_create_deferred_beside(
+            ds->new_chain, &info, ds->last_pass_known ? &ds->last_pass : NULL,
+            ds->filter, &passes);
+      if (!ds->views.chain[i])
+      {
+         retro_atomic_store_release_int(&ds->views_failed, 1);
+         return false;
+      }
+      ds->views.count = i + 1;
+   }
+   ds->warmed              = false;
+   ds->view_base           = deferred->total_passes;
+   deferred->total_passes += passes;
+   return true;
+}
+
+/* A step of theirs: pass @pass of each */
+static void vulkan_deferred_views_pass(shader_load_deferred_t *deferred,
+      vulkan_deferred_state_t *ds, unsigned pass)
+{
+   unsigned i;
+   unsigned mask = 0;
+   for (i = ds->view_first; i < ds->views.count; i++)
+   {
+      vulkan_filter_chain_t *fc = ds->views.chain[i];
+      if (     retro_atomic_load_acquire_int(&ds->views_failed)
+            || !vulkan_filter_chain_prepare_pass(fc, pass, ds->filter,
+               deferred->include_cache))
+      {
+         retro_atomic_store_release_int(&ds->views_failed, 1);
+         return;
+      }
+      /* The main chain's are all built, and views' from before */
+      if (     !vulkan_filter_chain_share_pass(fc, pass, ds->new_chain, true)
+            && !(ds->view_first && vulkan_filter_chain_share_pass(fc, pass,
+                  ds->views.chain[0], true)))
+         mask |= 1u << i;
+   }
+   if (mask)
+      vulkan_deferred_build(deferred, ds, pass, mask);
 }
 
 /* Screen load @deferred's chain from its lent preset, made as the views'
@@ -11373,12 +11560,15 @@ static bool vulkan_shader_load_begin(void *data,
    if (!ds)
       return false;
    retro_atomic_int_init(&ds->failed, 0);
+   retro_atomic_int_init(&ds->views_failed, 0);
 
    if (deferred->lent)
       ds->new_chain = vulkan_views_own_create(vk, deferred, &ds->filter,
             &ds->target, &ds->image, &ds->xr);
    else
    {
+      if ((ds->last_pass_known = deferred->last_pass != NULL))
+         ds->last_pass = *deferred->last_pass;
       ds->old_chain = vk->filter_chain;
       ds->filter    = vk->video.smooth
          ? GLSLANG_FILTER_CHAIN_LINEAR
@@ -11441,11 +11631,20 @@ static bool vulkan_shader_load_step(void *data,
    vulkan_deferred_state_t *ds =
       (vulkan_deferred_state_t*)deferred->driver_data;
    unsigned pass               = deferred->current_pass;
+   unsigned i;
 
    if (!vk || !ds)
    {
       deferred->state = SHADER_LOAD_FAILED;
       return false;
+   }
+
+   if (pass < deferred->total_passes && ds->views.count)
+   {
+      if (!retro_atomic_load_acquire_int(&ds->views_failed))
+         vulkan_deferred_views_pass(deferred, ds, pass - ds->view_base);
+      deferred->current_pass = pass + 1;
+      return true;
    }
 
    if (pass < deferred->total_passes)
@@ -11479,7 +11678,7 @@ static bool vulkan_shader_load_step(void *data,
          vulkan_filter_chain_retarget_unbuilt(ds->new_chain, pass, &sdr);
       }
 #endif
-      vulkan_deferred_build(deferred, ds, pass);
+      vulkan_deferred_build(deferred, ds, pass, 0);
       /* The LUT files are read here, not in the finalize on the video
        * thread */
       if (     pass + 1 == deferred->total_passes
@@ -11510,6 +11709,9 @@ static bool vulkan_shader_load_step(void *data,
       return true;
    if (deferred->lent)
    {
+      if (     !retro_atomic_load_acquire_int(&ds->failed)
+            && vulkan_deferred_warm(vk, deferred, ds))
+         return true;
       vulkan_views_own_finalize(vk, deferred, ds);
       goto cleanup;
    }
@@ -11520,6 +11722,13 @@ static bool vulkan_shader_load_step(void *data,
       deferred->state  = SHADER_LOAD_FAILED;
       goto cleanup;
    }
+
+   if (     vulkan_deferred_want_views(vk, deferred, ds)
+         || vulkan_deferred_warm(vk, deferred, ds))
+      return true;
+   /* those that failed are made again below, and say why */
+   if (retro_atomic_load_acquire_int(&ds->views_failed))
+      ds->views.target.render_pass = VK_NULL_HANDLE;
 
    /* All passes compiled â€” finalize */
    RARCH_LOG("[Vulkan] Deferred: finalizing chain...\n");
@@ -11581,7 +11790,7 @@ static bool vulkan_shader_load_step(void *data,
       }
 #endif /* VULKAN_HDR_SWAPCHAIN */
 
-      vulkan_views_set_preset(vk, deferred->preset_path);
+      vulkan_views_set_preset(vk, deferred->preset_path, &ds->views);
 
       RARCH_LOG("[Vulkan] Deferred: shader loaded successfully.\n");
    }
@@ -11594,6 +11803,9 @@ static bool vulkan_shader_load_step(void *data,
    }
 
 cleanup:
+   /* never drawn: nothing to wait for */
+   for (i = 0; i < ds->views.count; i++)
+      vulkan_filter_chain_free_retired(ds->views.chain[i]);
    vulkan_load_ended(vk);
    free(ds);
    deferred->driver_data = NULL;
@@ -11613,7 +11825,7 @@ static bool vulkan_set_shader(void *data,
     * stages both name are taken from it instead of compiled again. */
    old              = (vulkan_filter_chain_t*)vk->filter_chain;
    vk->filter_chain = NULL;
-   vulkan_views_set_preset(vk, NULL);
+   vulkan_views_set_preset(vk, NULL, NULL);
 
    if (path && *path && type != RARCH_SHADER_SLANG)
    {

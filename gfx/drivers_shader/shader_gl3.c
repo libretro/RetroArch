@@ -5711,6 +5711,7 @@ gl3_filter_chain_t *gl3_filter_chain_create_deferred(
 
 gl3_filter_chain_t *gl3_filter_chain_create_deferred_beside(
       const gl3_filter_chain_t *from,
+      const struct glslang_last_pass *last_pass,
       glslang_filter_chain_filter filter,
       bool frame_rect,
       unsigned *out_num_passes, bool viewer_colour)
@@ -5719,7 +5720,8 @@ gl3_filter_chain_t *gl3_filter_chain_create_deferred_beside(
    if (!shader)
       return NULL;
    video_shader_copy(shader, from->common.shader_preset);
-   return gl3_chain_create_deferred(shader, false, &from->last_pass, filter,
+   return gl3_chain_create_deferred(shader, false,
+         last_pass ? last_pass : &from->last_pass, filter,
          frame_rect, out_num_passes, viewer_colour);
 }
 

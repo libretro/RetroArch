@@ -269,11 +269,12 @@ gl3_filter_chain_t *gl3_filter_chain_create_deferred(
       bool frame_rect,
       unsigned *out_num_passes, bool viewer_colour);
 
-/* As gl3_filter_chain_create_deferred, of the preset @from was created
- * deferred of and has compiled no pass of yet: from a copy of what that
- * parsed, no file read. */
+/* As gl3_filter_chain_create_deferred, of a copy of @from's preset: no
+ * file is read. @last_pass is as for @from; NULL while @from has compiled
+ * no pass takes its own. */
 gl3_filter_chain_t *gl3_filter_chain_create_deferred_beside(
       const gl3_filter_chain_t *from,
+      const struct glslang_last_pass *last_pass,
       enum glslang_filter_chain_filter filter,
       bool frame_rect,
       unsigned *out_num_passes, bool viewer_colour);

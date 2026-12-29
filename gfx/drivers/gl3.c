@@ -3707,8 +3707,10 @@ static void gl3_views_build_chains(gl3_t *gl)
 }
 
 /* The view chains follow the main chain's preset; NULL or empty for
- * none. */
-static void gl3_views_set_preset(gl3_t *gl, const char *path)
+ * none. @ready: @count chains of it a load built ahead for the views, or
+ * NULL; those taken are NULL after. */
+static void gl3_views_set_preset(gl3_t *gl, const char *path,
+      gl3_filter_chain_t **ready, unsigned count)
 {
    unsigned i;
    gl3_views_compose_reset(gl);
@@ -3733,6 +3735,12 @@ static void gl3_views_set_preset(gl3_t *gl, const char *path)
       }
 #endif
    gl->views.own.image_failed = 0;
+   for (i = 0; i < count && i < gl->views.chains.count; i++)
+      if (ready[i] && gl3_filter_chain_finalize(ready[i], gl->filter_chain))
+      {
+         gl->views.chains.preset[i] = ready[i];
+         ready[i]                   = NULL;
+      }
    gl3_views_build_chains(gl);
    gl3_filter_chain_free(gl->media_shader_chain);
    gl->media_shader_chain = NULL;
@@ -3767,7 +3775,7 @@ static bool gl3_init_filter_chain_preset(gl3_t *gl, const char *shader_path)
       return false;
    }
 
-   gl3_views_set_preset(gl, shader_path);
+   gl3_views_set_preset(gl, shader_path, NULL, 0);
    gl->media_shader_chain = gl3_filter_chain_create_from_preset(shader_path,
          gl->video_info.smooth ? GLSLANG_FILTER_CHAIN_LINEAR : GLSLANG_FILTER_CHAIN_NEAREST,
          false, false, true, gl->filter_chain);
@@ -5427,7 +5435,7 @@ static bool gl3_glsl_load_finalize(gl3_t *gl, gl3_glsl_load_t *ld)
    if (gl->filter_chain)
       gl3_filter_chain_free(gl->filter_chain);
    gl->filter_chain      = NULL;
-   gl3_views_set_preset(gl, NULL);
+   gl3_views_set_preset(gl, NULL, NULL, 0);
 #else
    gl3_publish_flags(gl);
 #endif
@@ -5520,6 +5528,22 @@ typedef struct gl3_deferred_state
    bool away;    /* its passes are built on another thread */
    bool failed;  /* one of them was not: the finalizing step ends it */
 #endif
+   /* The views' chains of the preset, built after the main chain's and
+    * the media viewer's passes: those from view_first on, view_passes
+    * each, in the steps from view_base */
+   gl3_filter_chain_t *views[RETRO_VIDEO_VIEWS_MAX];
+   unsigned views_count;
+   unsigned view_first;
+   unsigned view_base;
+   unsigned view_passes;
+   bool views_failed;           /* they are made as it is shown */
+   bool last_pass_known;
+   struct glslang_last_pass last_pass; /* as the begin was given it */
+#ifdef HAVE_THREADS
+   GLenum view_format;          /* gl3_filter_chain_set_away_formats() */
+   bool view_swapped;
+   bool view_own_surface;
+#endif
 } gl3_deferred_state_t;
 
 /* Screen load @deferred's chain from its lent preset, made as the views'
@@ -5564,6 +5588,76 @@ static void gl3_views_own_finalize(gl3_t *gl,
    deferred->state = SHADER_LOAD_DONE;
 }
 
+/* The passes of the preset's chains so far are built: whether the
+ * driver's views want chains of it that are not made yet, which are then
+ * the load's next steps, so that they are not built in the frame that
+ * shows it */
+static bool gl3_deferred_want_views(gl3_t *gl,
+      shader_load_deferred_t *deferred, gl3_deferred_state_t *ds)
+{
+   unsigned i;
+   unsigned passes = 0;
+   unsigned count  = gl->views.chains.count;
+   if (deferred->lent || ds->views_failed || count <= ds->views_count)
+      return false;
+   ds->view_first  = ds->views_count;
+   for (i = ds->view_first; i < count; i++)
+   {
+      /* A view is a rectangle of the frame: read where it lies. */
+      ds->views[i] = gl3_filter_chain_create_deferred_beside(ds->new_chain,
+            ds->last_pass_known ? &ds->last_pass : NULL, ds->filter, true,
+            &passes, false);
+      if (!ds->views[i])
+      {
+         ds->views_failed = true;
+         return false;
+      }
+      ds->views_count = i + 1;
+#ifdef HAVE_THREADS
+      if (ds->away)
+         gl3_filter_chain_set_away_formats(ds->views[i], ds->view_format,
+               ds->view_swapped, ds->view_own_surface);
+#endif
+   }
+   ds->view_base           = deferred->total_passes;
+   ds->view_passes         = passes;
+   deferred->total_passes += passes * (count - ds->view_first);
+#ifdef HAVE_THREADS
+   /* The others' programs are the first one's: drawn once */
+   if (ds->away && !ds->view_first)
+      deferred->total_passes += passes;
+#endif
+   return true;
+}
+
+/* Step @step of theirs: a pass of one built, or with @away and once they
+ * all are, the first one's first draws */
+static void gl3_deferred_views_step(shader_load_deferred_t *deferred,
+      gl3_deferred_state_t *ds, unsigned step, bool away)
+{
+   unsigned i  = ds->view_first + step / ds->view_passes;
+   unsigned at = step % ds->view_passes;
+   bool ok     = true;
+   if (i >= ds->views_count)
+   {
+#ifdef HAVE_THREADS
+      if (away)
+         gl3_filter_chain_first_draw_away(ds->views[0], at);
+#endif
+   }
+#ifdef HAVE_THREADS
+   else if (away)
+      ok = gl3_filter_chain_compile_pass_away(ds->views[i], at, ds->filter,
+            deferred->include_cache, i ? ds->views[0] : ds->new_chain);
+#endif
+   else
+      ok = gl3_filter_chain_compile_pass(ds->views[i], at, ds->filter,
+            deferred->include_cache);
+   /* they are made again as the preset is shown, and say why */
+   if (!ok)
+      ds->views_failed = true;
+}
+
 #ifdef HAVE_THREADS
 /* Pass @pass of @deferred on a task's thread. A failure is left to the
  * finalizing step, on the thread that draws. */
@@ -5584,7 +5678,9 @@ static void gl3_shader_load_away(gl3_t *gl,
       ds->failed = true;
       return;
    }
-   if (pass >= ds->builds)
+   if (ds->views_count)
+      gl3_deferred_views_step(deferred, ds, pass - ds->view_base, true);
+   else if (pass >= ds->builds)
       gl3_filter_chain_first_draw_away(chain, at);
    else if (!gl3_filter_chain_compile_pass_away(chain, at, ds->filter,
             deferred->include_cache, beside))
@@ -5593,7 +5689,7 @@ static void gl3_shader_load_away(gl3_t *gl,
       ds->failed = true;
    }
    /* The window's context sees the objects once these are through */
-   if (ds->failed || pass + 1 == deferred->total_passes)
+   if (ds->failed || ds->views_failed || pass + 1 == deferred->total_passes)
       glFinish();
    ctx->shared_context_bind(&gl->load_ctx, false);
 }
@@ -5623,6 +5719,8 @@ static bool gl3_slang_load_begin(gl3_t *gl,
    {
       /* Keep old chain alive — it continues rendering
        * while the new one is being compiled. */
+      if ((ds->last_pass_known = deferred->last_pass != NULL))
+         ds->last_pass = *deferred->last_pass;
       ds->old_chain = gl->filter_chain;
       ds->filter    = gl->video_info.smooth
          ? GLSLANG_FILTER_CHAIN_LINEAR
@@ -5662,7 +5760,7 @@ static bool gl3_slang_load_begin(gl3_t *gl,
    ds->core_passes = deferred->total_passes;
    ds->media_chain = deferred->lent ? NULL
       : gl3_filter_chain_create_deferred_beside(ds->new_chain,
-         ds->filter, false, &ds->media_passes, true);
+         NULL, ds->filter, false, &ds->media_passes, true);
    if (!ds->media_chain && !deferred->lent)
    {
       gl3_filter_chain_free(ds->new_chain);
@@ -5686,6 +5784,9 @@ static bool gl3_slang_load_begin(gl3_t *gl,
          && !gl->scrgb.active;
       deferred->total_passes += ds->builds;
       gl3_filter_chain_set_away_formats(ds->new_chain, fmt, swap, own);
+      ds->view_format      = fmt;
+      ds->view_swapped     = swap;
+      ds->view_own_surface = own;
       if (ds->media_chain)
          gl3_filter_chain_set_away_formats(ds->media_chain, GL_RGBA8,
                true, false);
@@ -5714,6 +5815,7 @@ static bool gl3_slang_load_step(gl3_t *gl,
 {
    gl3_deferred_state_t *ds = (gl3_deferred_state_t*)deferred->driver_data;
    unsigned pass            = deferred->current_pass;
+   unsigned i;
 
 #ifdef HAVE_THREADS
    if (     ds->away && pass < deferred->total_passes
@@ -5723,7 +5825,7 @@ static bool gl3_slang_load_step(gl3_t *gl,
          RARCH_LOG("[GLCore] Deferred: compiling pass %u/%u...\n",
                pass + 1, ds->builds);
       gl3_shader_load_away(gl, deferred, ds, pass);
-      deferred->current_pass = ds->failed
+      deferred->current_pass = ds->failed || ds->views_failed
          ? deferred->total_passes : pass + 1;
       return true;
    }
@@ -5731,6 +5833,17 @@ static bool gl3_slang_load_step(gl3_t *gl,
 
    if (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
       gl->ctx_driver->bind_hw_render(gl->ctx_data, false);
+
+   if (ds->views_count && pass < deferred->total_passes)
+   {
+      gl3_deferred_views_step(deferred, ds, pass - ds->view_base, false);
+      deferred->current_pass = ds->views_failed
+         ? deferred->total_passes : pass + 1;
+      if (     (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
+            && !gl3_core_context_is_mains(gl))
+         gl->ctx_driver->bind_hw_render(gl->ctx_data, true);
+      return true;
+   }
 
    /* This thread's own frames are the first draws */
    if (pass >= ds->builds)
@@ -5788,6 +5901,14 @@ static bool gl3_slang_load_step(gl3_t *gl,
       goto cleanup;
    }
 
+   if (gl3_deferred_want_views(gl, deferred, ds))
+   {
+      if (     (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
+            && !gl3_core_context_is_mains(gl))
+         gl->ctx_driver->bind_hw_render(gl->ctx_data, true);
+      return true;
+   }
+
    /* All passes compiled — finalize the chain */
    RARCH_LOG("[GLCore] Deferred: finalizing chain...\n");
 
@@ -5813,7 +5934,8 @@ static bool gl3_slang_load_step(gl3_t *gl,
       gl->filter_chain = ds->new_chain;
       deferred->state  = SHADER_LOAD_DONE;
 
-      gl3_views_set_preset(gl, deferred->preset_path);
+      gl3_views_set_preset(gl, deferred->preset_path, ds->views,
+            ds->views_failed ? 0 : ds->views_count);
       gl->media_shader_chain = ds->media_chain;
       ds->media_chain = NULL;
 
@@ -5830,6 +5952,9 @@ static bool gl3_slang_load_step(gl3_t *gl,
 cleanup:
    if (!deferred->lent)
       gl3_filter_chain_free(ds->media_chain);
+   for (i = 0; i < ds->views_count; i++)
+      if (ds->views[i])
+         gl3_filter_chain_free_retired(ds->views[i]);
    if (     (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
          && !gl3_core_context_is_mains(gl))
       gl->ctx_driver->bind_hw_render(gl->ctx_data, true);
@@ -5902,7 +6027,7 @@ static bool gl3_set_shader(void *data,
     * compiled and linked again. */
    old              = gl->filter_chain;
    gl->filter_chain = NULL;
-   gl3_views_set_preset(gl, NULL);
+   gl3_views_set_preset(gl, NULL, NULL, 0);
 #endif
 
 #ifdef HAVE_GLSL

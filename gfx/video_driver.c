@@ -2603,7 +2603,7 @@ void video_driver_shader_deferred_start(shader_load_deferred_t *d)
 void video_driver_shader_deferred_tick(void)
 {
 #ifdef HAVE_GFX_WIDGETS
-   unsigned pass;
+   unsigned pass, passes;
 #endif
    video_driver_state_t *video_st  = &video_driver_st;
    shader_load_deferred_t *d       = &video_st->shader_deferred;
@@ -2662,9 +2662,16 @@ void video_driver_shader_deferred_tick(void)
          return;
       shader_stepper_stop(d);
    }
+   /* the driver's last step found more to build: a task's as well */
+   else if (   d->step_any_thread
+            && d->state == SHADER_LOAD_COMPILING
+            && d->current_pass < d->total_passes
+            && !video_driver_shader_stepper_held)
+      video_driver_shader_stepper_held = true;
    /* begun while a screen preset's load had work on another thread */
-   else if (   video_driver_shader_release_held
-            || video_driver_shader_stepper_held)
+   if (     !d->stepper
+         && (  video_driver_shader_release_held
+            || video_driver_shader_stepper_held))
    {
       if (video_driver_shader_loads_away(video_st, d, true))
          return;
@@ -2690,7 +2697,8 @@ void video_driver_shader_deferred_tick(void)
       video_driver_shader_deferred_take(d, false);
 #ifdef HAVE_GFX_WIDGETS
    /* a step posted to the video thread counts there from then on */
-   pass = d->current_pass;
+   pass   = d->current_pass;
+   passes = d->total_passes;
 #endif
 
    if (d->state == SHADER_LOAD_COMPILING
@@ -2698,13 +2706,17 @@ void video_driver_shader_deferred_tick(void)
    {
       /* more passes, or one in flight on the video thread */
 #ifdef HAVE_GFX_WIDGETS
-      if (dispwidget_get_ptr()->active && d->total_passes > 0)
+      if (!video_driver_thread_wrapper_active())
+      {
+         pass   = d->current_pass;
+         passes = d->total_passes;
+      }
+      if (dispwidget_get_ptr()->active && passes > 0)
       {
          char label[32];
          snprintf(label, sizeof(label), "%s %u/%u",
                msg_hash_to_str(MSG_LOADING),
-               video_driver_thread_wrapper_active()
-                  ? pass : d->current_pass, d->total_passes);
+               pass, passes);
          gfx_widget_set_generic_message_progress(label);
       }
 #endif

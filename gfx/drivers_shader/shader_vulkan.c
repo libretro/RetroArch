@@ -443,6 +443,14 @@ static void slang_buffer_free(struct slang_buffer *buf);
 /* An immutable LUT texture with its staging buffer (freed after
  * upload) and its semantic id.  Zero-initialized = empty;
  * slang_static_texture_free() is safe on any state. */
+/* What the chains that share a LUT's image hold of it together */
+struct slang_lut_shared
+{
+   unsigned refs;
+   struct slang_buffer buffer;  /* staged, for whichever draws first to
+                                   record; none once one has */
+};
+
 struct slang_static_texture
 {
    VkDevice device;
@@ -453,8 +461,8 @@ struct slang_static_texture
    char *id;
    Texture texture;
    unsigned staged_dims;  /* a staged upload's size */
-   unsigned *refs;        /* the chains that hold the image, once it is
-                             shared: NULL while it is this one's alone */
+   struct slang_lut_shared *shared; /* NULL while the image is this
+                                       chain's alone */
    struct texture_image read;  /* a lent chain's, read on its load's thread */
 };
 
@@ -498,16 +506,19 @@ static bool slang_static_texture_init(struct slang_static_texture *tex,
 static void slang_static_texture_free(struct slang_static_texture *tex)
 {
    slang_buffer_free(&tex->buffer);
-   if (tex->refs && --*tex->refs)
+   if (tex->shared && --tex->shared->refs)
    {
       /* another chain's still */
       tex->view   = VK_NULL_HANDLE;
       tex->image  = VK_NULL_HANDLE;
       tex->memory = VK_NULL_HANDLE;
    }
-   else
-      free(tex->refs);
-   tex->refs = NULL;
+   else if (tex->shared)
+   {
+      slang_buffer_free(&tex->shared->buffer);
+      free(tex->shared);
+   }
+   tex->shared = NULL;
    if (tex->view != VK_NULL_HANDLE)
       vkDestroyImageView(tex->device, tex->view, NULL);
    if (tex->image != VK_NULL_HANDLE)
@@ -1735,8 +1746,8 @@ static bool slang_chain_stage_luts(vulkan_filter_chain *chain,
 
 /* The LUTs @read marks that the chain has not loaded and the one it was
  * given to share with has, from the same file and sampled the same: its
- * images, held by both. One whose upload no frame has recorded yet is
- * left: the other chain's draws would have to come first. */
+ * images, held by both. An upload no frame has recorded yet is shared
+ * too, and is the first one's to draw. */
 static void slang_chain_share_luts(vulkan_filter_chain *chain,
       const uint8_t *read)
 {
@@ -1744,7 +1755,7 @@ static void slang_chain_share_luts(vulkan_filter_chain *chain,
    struct vulkan_filter_chain *from  = chain->beside;
    const struct video_shader *shader = chain->common.shader_preset;
    const struct video_shader *its    = from ? from->common.shader_preset : NULL;
-   if (!its || from->luts_unrecorded)
+   if (!its)
       return;
    for (i = 0; i < chain->common.num_luts; i++)
    {
@@ -1760,14 +1771,20 @@ static void slang_chain_share_luts(vulkan_filter_chain *chain,
                || its->lut[j].mipmap != shader->lut[i].mipmap
                || strcmp(its->lut[j].path, shader->lut[i].path))
             continue;
-         if (!have->refs)
+         if (!have->shared)
          {
-            if (!(have->refs = (unsigned*)malloc(sizeof(*have->refs))))
+            if (!(have->shared = (struct slang_lut_shared*)malloc(
+                        sizeof(*have->shared))))
                return;
-            *have->refs = 1;
+            have->shared->refs   = 1;
+            have->shared->buffer = have->buffer;
+            memset(&have->buffer, 0, sizeof(have->buffer));
          }
-         ++*have->refs;
-         lut->refs    = have->refs;
+         have->shared->refs++;
+         if (have->shared->buffer.buffer != VK_NULL_HANDLE)
+            chain->luts_unrecorded = true;
+         lut->shared       = have->shared;
+         lut->staged_dims  = have->staged_dims;
          lut->device  = have->device;
          lut->image   = have->image;
          lut->view    = have->view;
@@ -1921,20 +1938,22 @@ static void slang_chain_record_luts(vulkan_filter_chain *chain,
    {
       struct deferred_fb_dispose call;
       struct slang_static_texture *lut = &chain->common.luts[i];
+      struct slang_buffer *staged      = lut->shared
+         ? &lut->shared->buffer : &lut->buffer;
       unsigned width  = VIDEO_SCALE_W(lut->staged_dims);
       unsigned height = VIDEO_SCALE_H(lut->staged_dims);
-      if (lut->buffer.buffer == VK_NULL_HANDLE)
+      if (staged->buffer == VK_NULL_HANDLE)
          continue;
-      slang_lut_record(cmd, lut->image, lut->buffer.buffer, width, height,
+      slang_lut_record(cmd, lut->image, staged->buffer, width, height,
             shader->lut[i].mipmap ? glslang_num_miplevels(width, height) : 1,
             shader->lut[i].mipmap);
       memset(&call, 0, sizeof(call));
-      call.device = lut->buffer.device;
-      call.buffer = lut->buffer.buffer;
-      call.memory = lut->buffer.memory;
+      call.device = staged->device;
+      call.buffer = staged->buffer;
+      call.memory = staged->memory;
       /* refused, it goes with the chain */
       if (deferred_disposes_push(disposer, &call))
-         memset(&lut->buffer, 0, sizeof(lut->buffer));
+         memset(staged, 0, sizeof(*staged));
    }
 }
 
@@ -4296,14 +4315,16 @@ static bool slang_pass_make_pipeline(struct slang_pass *pass,
  * then it is this pass's too, held by both. Its set layout comes from
  * the stages and the preset's names, so that is the same as well. False
  * when there is none. */
-static bool slang_pass_share_pipeline(struct slang_pass *pass,
-      const struct vulkan_filter_chain *from)
+static bool slang_pass_share_pipeline_of(struct slang_pass *pass,
+      const struct vulkan_filter_chain *from, unsigned first, unsigned end)
 {
    unsigned i;
    if (     !from || !(pass->final_pass || pass->framebuffer)
          || !pass->vertex_blob || !pass->fragment_blob)
       return false;
-   for (i = 0; i < from->pass_count; i++)
+   if (end > from->pass_count)
+      end = from->pass_count;
+   for (i = first; i < end; i++)
    {
       struct slang_pass *have = from->passes[i];
       if (     have->final_pass      != pass->final_pass
@@ -4329,6 +4350,13 @@ static bool slang_pass_share_pipeline(struct slang_pass *pass,
       return true;
    }
    return false;
+}
+
+static bool slang_pass_share_pipeline(struct slang_pass *pass,
+      const struct vulkan_filter_chain *from)
+{
+   return from && slang_pass_share_pipeline_of(pass, from, 0,
+         from->pass_count);
 }
 
 /* The pass's own pipeline, against the swapchain's render pass for the
@@ -6542,6 +6570,29 @@ vulkan_filter_chain_t *vulkan_filter_chain_create_deferred_lent(
 {
    return slang_chain_create_deferred(info, (struct video_shader*)lent,
          true, last_pass, filter, out_num_passes);
+}
+
+vulkan_filter_chain_t *vulkan_filter_chain_create_deferred_beside(
+      const vulkan_filter_chain_t *from,
+      const struct vulkan_filter_chain_create_info *info,
+      const struct glslang_last_pass *last_pass,
+      glslang_filter_chain_filter filter,
+      unsigned *out_num_passes)
+{
+   struct video_shader *shader = (struct video_shader*)malloc(sizeof(*shader));
+   if (!shader)
+      return NULL;
+   video_shader_copy(shader, from->common.shader_preset);
+   return slang_chain_create_deferred(info, shader, false, last_pass, filter,
+         out_num_passes);
+}
+
+bool vulkan_filter_chain_share_pass(vulkan_filter_chain_t *chain,
+      unsigned pass_index, const vulkan_filter_chain_t *from, bool any)
+{
+   struct slang_pass *pass = chain->passes[pass_index];
+   return !pass || slang_pass_share_pipeline_of(pass, from,
+         any ? 0 : pass_index, any ? from->pass_count : pass_index + 1);
 }
 
 bool vulkan_filter_chain_prepare_pass(

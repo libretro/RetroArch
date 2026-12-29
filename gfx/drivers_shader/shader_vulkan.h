@@ -334,6 +334,22 @@ vulkan_filter_chain_t *vulkan_filter_chain_create_deferred(
       enum glslang_filter_chain_filter filter,
       unsigned *out_num_passes);
 
+/* As vulkan_filter_chain_create_deferred, of a copy of @from's preset: no
+ * file is read. @info's beside, if set, is there until this is finalized. */
+vulkan_filter_chain_t *vulkan_filter_chain_create_deferred_beside(
+      const vulkan_filter_chain_t *from,
+      const struct vulkan_filter_chain_create_info *info,
+      const struct glslang_last_pass *last_pass,
+      enum glslang_filter_chain_filter filter,
+      unsigned *out_num_passes);
+
+/* The prepared pass takes the pipeline of the same pass of @from, or with
+ * @any of any pass, that has its stages and target, and is then built.
+ * False if none has. Neither it nor those of @from that are looked at may
+ * be in use on another thread. */
+bool vulkan_filter_chain_share_pass(vulkan_filter_chain_t *chain,
+      unsigned pass_index, const vulkan_filter_chain_t *from, bool any);
+
 /* As vulkan_filter_chain_create_deferred, from @lent, which the chain
  * only reads and never frees: a pass's parameter not in its list fails
  * the build. */
