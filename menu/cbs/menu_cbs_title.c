@@ -510,6 +510,11 @@ static int action_get_title_from_enum(
          strlcpy(s, title, len);
          return 1;
       case TITLE_VARIANT_SEARCH:
+         if (menu_type == FILE_TYPE_CORE_CATEGORY && path && *path)
+         {
+            menu_title_path_search(s, len, path, false);
+            return 0;
+         }
          action_get_title_fill_search_filter_default(
                (enum msg_hash_enums)e->title, s, len);
          return 0;

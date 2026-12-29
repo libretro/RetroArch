@@ -5715,6 +5715,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
 #endif
       case MENU_ENUM_LABEL_CORE_UPDATER_AUTO_BACKUP_COMPRESS:
          return MUI_TEXTURE_ARCHIVE;
+      case MENU_ENUM_LABEL_CORE_UPDATER_CATEGORIES:
       case MENU_ENUM_LABEL_CORE_UPDATER_SHOW_EXPERIMENTAL_CORES:
          return MUI_TEXTURE_EXPERIMENTAL;
       case MENU_ENUM_LABEL_CORE_UPDATER_AUTO_BACKUP:

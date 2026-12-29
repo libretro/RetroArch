@@ -68,6 +68,10 @@
 
 #include "menu_driver.h"
 #include "menu_media_browser.h"
+#if defined(HAVE_NETWORKING) && (defined(HAVE_RGUI) || defined(HAVE_PIX16) || defined(HAVE_OZONE) || defined(HAVE_XMB) || defined(HAVE_MATERIALUI))
+#define HAVE_CORE_GRID
+#include "drivers/menu_core_platform.h"
+#endif
 #include "menu_bind_trigger.h"
 #include "menu_dirwalk.h"
 #include "menu_timedate.h"
@@ -436,6 +440,31 @@ const menu_ctx_driver_t *menu_ctx_drivers[] = {
 };
 
 static struct menu_state menu_driver_state = { 0 };
+
+#ifdef HAVE_CORE_GRID
+struct core_grid_layout
+{
+   int width, height, bar, columns, rows, pitch, left, top;
+   size_t first;
+};
+
+struct core_grid_icon
+{
+   gfx_surface_t *surface;
+   unsigned platform;
+   uint32_t mask[32];
+};
+
+static struct
+{
+   struct core_grid_icon icons[48];
+   size_t first;
+   int zoom;
+   int press_x, press_y;
+   uint32_t pointer;
+   bool pressed, dragged, closing;
+} core_grid;
+#endif
 static gfx_surface_t *pad_disc;
 static gfx_surface_t *pad_zone;
 #ifdef HAVE_REMOTE_RETROPAD
@@ -6375,10 +6404,31 @@ static retro_atomic_int_t widget_anchor;
 static bool widget_latched;
 #endif
 
+#ifdef HAVE_CORE_GRID
+static const menu_rows_t *core_grid_rows(void)
+{
+   menu_list_t *lists = menu_driver_state.entries.list;
+   const menu_rows_t *rows = lists ? MENU_LIST_GET_SELECTION(lists, 0) : NULL;
+   if (rows && rows->size && rows->list[0].type == FILE_TYPE_CORE_CATEGORY
+         && !menu_input_dialog_get_display_kb())
+   {
+      const menu_rows_t *stack = MENU_LIST_GET(lists, 0);
+      if (stack && stack->size && string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_CORE_UPDATER_LIST_STR))
+         return rows;
+   }
+   return NULL;
+}
+#endif
+
 bool menu_grid_captures_pointer(void)
 {
 #if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
    if (retro_atomic_load_acquire_int(&widget_anchor))
+      return true;
+#endif
+#ifdef HAVE_CORE_GRID
+   if (core_grid.closing || core_grid_rows())
       return true;
 #endif
    return color_grid.draft || color_grid.closing
@@ -6598,6 +6648,22 @@ static enum image_type_enum menu_drop_image_type(const char *src, size_t len);
 #endif
 #endif
 
+static void menu_grid_rgba(float *rgba, uint32_t argb)
+{
+   unsigned i;
+   for (i = 0; i < 16; i += 4)
+   {
+      rgba[i]   = ((argb >> 16) & 255) / 255.0f;
+      rgba[i+1] = ((argb >> 8) & 255) / 255.0f;
+      rgba[i+2] = (argb & 255) / 255.0f;
+      rgba[i+3] = (argb >> 24) / 255.0f;
+   }
+}
+
+#ifdef HAVE_CORE_GRID
+#include "menu_core_grid.inc"
+#endif
+
 void menu_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
       menu_grid_rect_t rect, menu_grid_label_t label, menu_grid_span_t blend)
 {
@@ -6611,6 +6677,10 @@ void menu_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
       return;
 #endif
    if (overlay_canvas_try_draw(ctx, dims, rect, label, blend))
+      return;
+#endif
+#ifdef HAVE_CORE_GRID
+   if (core_grid_draw(ctx, dims, style, rect, label))
       return;
 #endif
    if (!color_grid.draft)
@@ -6672,14 +6742,7 @@ static void grid_gpu_rect(void *ctx, unsigned dims, int x, int y,
 {
    struct grid_gpu_ctx *gpu = (struct grid_gpu_ctx*)ctx;
    float rgba[16];
-   unsigned i;
-   for (i = 0; i < 16; i += 4)
-   {
-      rgba[i]   = ((argb >> 16) & 255) / 255.0f;
-      rgba[i+1] = ((argb >> 8) & 255) / 255.0f;
-      rgba[i+2] = (argb & 255) / 255.0f;
-      rgba[i+3] = (argb >> 24) / 255.0f;
-   }
+   menu_grid_rgba(rgba, argb);
    gfx_display_draw_quad(gpu->disp, gpu->userdata, dims, x, y,
          VIDEO_SCALE_PACK(w, h), dims, rgba, NULL);
 }
@@ -6702,6 +6765,9 @@ void menu_grid_gpu(gfx_display_t *disp, void *userdata, unsigned dims,
 {
    struct grid_gpu_ctx ctx;
    if (!color_grid.draft
+#ifdef HAVE_CORE_GRID
+         && !core_grid_rows()
+#endif
 #ifdef HAVE_OVERLAY
 #ifdef HAVE_GFX_WIDGETS
          && !retro_atomic_load_acquire_int(&widget_anchor)
@@ -12955,6 +13021,9 @@ void menu_driver_context_rebuild(void)
     * at what the slot held, so on its own it leaks the set already
     * loaded. Release that set first, as on a video driver swap. */
    menu_tiles_reset();
+#ifdef HAVE_CORE_GRID
+   core_grid_reset();
+#endif
    if (menu_st->driver_ctx->context_destroy)
       menu_st->driver_ctx->context_destroy(menu_st->userdata);
    menu_icon_configure();
@@ -16037,6 +16106,9 @@ bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data)
          if (menu_media_launch_browsing || (menu_driver_media_startup_token() & 1))
             menu_driver_media_open(NULL);
          menu_tiles_reset();
+#ifdef HAVE_CORE_GRID
+         core_grid_reset();
+#endif
          if (     menu_st->driver_ctx
                && menu_st->driver_ctx->context_destroy)
             menu_st->driver_ctx->context_destroy(menu_st->userdata);
@@ -17371,6 +17443,17 @@ static int generic_menu_iterate(
       return 0;
    }
 #endif
+#ifdef HAVE_CORE_GRID
+   core_grid.closing = false;
+   if (label && string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_CORE_UPDATER_LIST_STR)
+         && !menu_input_dialog_get_display_kb())
+   {
+      action = core_grid_input(menu_st, action, menu_st->driver_ctx->set_texture
+            ? p_disp->framebuf_dims : video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU));
+      if (core_grid_rows())
+         BIT64_SET(menu->state, MENU_STATE_RENDER_FRAMEBUFFER);
+   }
+#endif
    color_grid.closing = false;
    picker_tracks.released = false;
    iterate_type = action_iterate_type(label, menu_st);
@@ -17941,6 +18024,10 @@ static int generic_menu_iterate(
                | MENU_INP_PTR_FLG_PRESS_RIGHT);
          ret = 0;
       }
+#ifdef HAVE_CORE_GRID
+      else if (core_grid.closing || core_grid_rows())
+         ret = 0;
+#endif
       else
          ret = menu_input_post_iterate(p_disp, menu_st, action,
                current_time);

@@ -932,7 +932,7 @@ void menu_icon_batch_end(menu_icon_batch_t *batch)
 }
 
 #include "menu_tiles.inc"
-#if defined(HAVE_OZONE) || defined(HAVE_XMB) || defined(HAVE_MATERIALUI) || defined(HAVE_PIX16)
+#if defined(HAVE_OZONE) || defined(HAVE_XMB) || defined(HAVE_MATERIALUI) || defined(HAVE_PIX16) || (defined(HAVE_NETWORKING) && defined(HAVE_RGUI))
 #include "drivers/menu_system_art.inc"
 #endif
 

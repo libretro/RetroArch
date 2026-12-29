@@ -179,7 +179,8 @@ static void menu_zone_draw(gfx_display_t *disp, void *ctx, unsigned dims,
    }
    else
    {
-      float rgba[16] = COLOR_HEX_TO_FLOAT(color, (color >> 24) / 255.0f);
+      float rgba[16];
+      menu_grid_rgba(rgba, color);
       menu_pad_texture(disp, ctx, dims, 2 * outer, 2 * outer,
             menu_pad_mask((float)inner / outer),
             x - outer, y - outer, rgba, gfx_display_icon_mvp(disp, ctx));

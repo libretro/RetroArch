@@ -2789,6 +2789,19 @@ bool core_info_get_core_updater_info(const char *info_path,
    info->supported_extensions = config_take_string_cached(conf,
          "supported_extensions", &info->supported_extensions_len);
 
+   info->databases = config_take_string(conf, "database");
+   if (!info->databases)
+   {
+      char *kind = config_take_string(conf, "categories");
+      if (kind && (string_is_equal_noncase(kind, "Media player")
+               || string_is_equal_noncase(kind, "Utility")
+               || string_is_equal_noncase(kind, "Tech demo")
+               || string_is_equal_noncase(kind, "Test")))
+         info->databases = kind;
+      else
+         free(kind);
+   }
+
    /* > system_name: the manufacturer goes in front unless it says
     *   nothing ("N/A", "Various", in any case), lists several makers,
     *   or the system name already names it anywhere ("Atari 2600",
@@ -2844,6 +2857,8 @@ void core_info_clear_core_updater_info(core_updater_info_t *info)
    free(info->description);
    free(info->licenses);
    free(info->supported_extensions);
+   free(info->databases);
+   info->databases = NULL;
    free(info->system_name);
    info->display_name         = NULL;
    info->description          = NULL;

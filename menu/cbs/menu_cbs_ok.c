@@ -7064,6 +7064,22 @@ static int action_ok_core_content_download(const char *path,
          MENU_ENUM_LABEL_CB_CORE_CONTENT_DOWNLOAD);
 }
 
+static int action_ok_core_category(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   if (type == FILE_TYPE_CORE_VIEW)
+   {
+      struct menu_state *menu_st = menu_state_get_ptr();
+      settings_t *settings = config_get_ptr();
+      configuration_set_bool(settings, settings->bools.core_updater_categories, true);
+      menu_st->selection_ptr = 0;
+      menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+      return 0;
+   }
+   return generic_action_ok_displaylist_push(path, NULL, label,
+         type, idx, entry_idx, ACTION_OK_DL_CORE_UPDATER_LIST);
+}
+
 static int action_ok_core_updater_download(const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx)
 {
@@ -11676,6 +11692,12 @@ static int menu_cbs_init_bind_ok_compare_type(menu_file_list_cbs_t *cbs,
          case FILE_TYPE_DOWNLOAD_PL_THUMBNAIL_CONTENT:
 #ifdef HAVE_NETWORKING
             BIND_ACTION_OK(cbs, action_ok_pl_content_thumbnails);
+#endif
+            break;
+         case FILE_TYPE_CORE_CATEGORY:
+         case FILE_TYPE_CORE_VIEW:
+#ifdef HAVE_NETWORKING
+            BIND_ACTION_OK(cbs, action_ok_core_category);
 #endif
             break;
          case FILE_TYPE_DOWNLOAD_CORE:

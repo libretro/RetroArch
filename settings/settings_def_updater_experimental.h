@@ -7,6 +7,11 @@
 /* Descriptor and configuration rows are #ifdef HAVE_NETWORKING #ifdef HAVE_UPDATE_CORES; the string
  * tables always carry this row via the strings pass. */
 #if defined(HAVE_NETWORKING) && defined(HAVE_UPDATE_CORES) || defined(SETTINGS_DEF_STRINGS_PASS)
+S_BOOL(core_updater_categories, CORE_UPDATER_CATEGORIES,
+      "core_updater_categories",
+      true, SD_FLAG_NONE, 0, 0,
+      "Browse Cores by Category",
+      "Open the Core Downloader by system. Use L or R to switch between categories and all cores.")
 S_BOOL(network_buildbot_show_experimental_cores, CORE_UPDATER_SHOW_EXPERIMENTAL_CORES,
       "core_updater_show_experimental_cores",
       DEFAULT_NETWORK_BUILDBOT_SHOW_EXPERIMENTAL_CORES, SD_FLAG_NONE, 0, 0,

@@ -1457,6 +1457,14 @@ MSG_HASH(
    "System Manufacturer"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_CORE_DOWNLOAD_ALL,
+   "All Cores"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_CORE_DOWNLOAD_OTHER,
+   "Other"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_CORE_INFO_CATEGORIES,
    "Categories"
    )

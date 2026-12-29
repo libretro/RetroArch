@@ -109,6 +109,8 @@ static void core_updater_list_free_entry(core_updater_list_entry_t *entry)
       entry->description = NULL;
    }
 
+   free(entry->databases);
+   entry->databases = NULL;
    if (entry->system_name)
    {
       free(entry->system_name);
@@ -743,6 +745,8 @@ static bool core_updater_list_set_core_info(
          core_info.supported_extensions  = NULL;
       }
 
+      entry->databases          = core_info.databases;
+      core_info.databases        = NULL;
       entry->system_name        = core_info.system_name;
       core_info.system_name     = NULL;
 

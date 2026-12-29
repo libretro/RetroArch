@@ -17836,6 +17836,7 @@ unsigned menu_displaylist_build_list(
 #ifdef HAVE_ASSET_MOUNTS
                {MENU_ENUM_LABEL_KEEP_ASSETS_IN_ZIP,                   PARSE_ONLY_BOOL},
 #endif
+               {MENU_ENUM_LABEL_CORE_UPDATER_CATEGORIES,               PARSE_ONLY_BOOL},
                {MENU_ENUM_LABEL_CORE_UPDATER_SHOW_EXPERIMENTAL_CORES,  PARSE_ONLY_BOOL},
                {MENU_ENUM_LABEL_CORE_UPDATER_AUTO_BACKUP,              PARSE_ONLY_BOOL},
                {MENU_ENUM_LABEL_CORE_UPDATER_AUTO_BACKUP_HISTORY_SIZE, PARSE_ONLY_UINT},
@@ -19084,6 +19085,66 @@ static void menu_displaylist_state_slot_dates_prime(
             (int)i_max + 1, NULL);
 }
 
+#ifdef HAVE_NETWORKING
+/* The updater cache may be retired while a category is open. Keep the
+ * category name in the menu stack and match against the current cache. */
+static bool menu_core_categories(menu_rows_t *rows,
+      const core_updater_list_entry_t *entry, const char *selected,
+      const menu_search_terms_t *search)
+{
+   const char *p = entry->databases;
+   char name[256];
+   if (!p || !*p)
+      p = entry->system_name;
+   if (!p || !*p || string_is_equal_noncase(p, "N/A"))
+      p = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_DOWNLOAD_OTHER);
+
+   do
+   {
+      size_t i;
+      size_t len = strcspn(p, "|");
+      const char *end = p + len;
+      if (len && len < sizeof(name))
+      {
+         memcpy(name, p, len);
+         name[len] = '\0';
+         if (!strncmp(name, "MAME", 4) || string_is_equal(name, "HBMAME")
+               || string_is_equal_noncase(name, "Arcade (various)")
+               || strstr(name, " - Arcade Games"))
+            strlcpy(name, "Arcade", sizeof(name));
+      }
+      else
+         strlcpy(name, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_DOWNLOAD_OTHER),
+               sizeof(name));
+
+      if (selected)
+      {
+         if (string_is_equal_noncase(name, selected))
+            return true;
+      }
+      else
+      {
+         for (i = 0; search && i < search->size; i++)
+            if (!compat_strcasestr_len(name, search->terms[i], search->term_bytes[i]))
+               break;
+         if (!search || i == search->size)
+         {
+            for (i = 0; i < rows->size; i++)
+               if (string_is_equal_noncase(name, rows->list[i].path))
+                  break;
+            if (i == rows->size)
+               menu_entries_append(rows, name, "", MSG_UNKNOWN,
+                     FILE_TYPE_CORE_CATEGORY, 0, 0, NULL);
+         }
+      }
+      if (!*end)
+         break;
+      p = end + 1;
+   } while (*p);
+   return false;
+}
+#endif
+
 static bool menu_displaylist_ctl_internal(
       enum menu_displaylist_ctl_state type,
       menu_displaylist_info_t *info,
@@ -20186,6 +20247,13 @@ static bool menu_displaylist_ctl_internal(
                menu_search_terms_t *search_terms= menu_entries_search_get_terms();
                bool show_experimental_cores     = settings->bools.network_buildbot_show_experimental_cores;
                size_t selection                 = menu_st->selection_ptr;
+               const menu_rows_t *stack         = MENU_LIST_GET(menu_st->entries.list, 0);
+               const struct menu_row *top       = stack && stack->size
+                     ? &stack->list[stack->size - 1] : NULL;
+               const char *category             = top && top->type == FILE_TYPE_CORE_CATEGORY
+                     ? top->path : NULL;
+               bool browse                      = !category && menu_grid_supported();
+               bool categories;
                char content_ext[32];
                size_t content_ext_len           = 0;
 
@@ -20194,8 +20262,6 @@ static bool menu_displaylist_ctl_internal(
                 * listed; a core with no info file yet stays listed */
                if (menu && menu->detect_content_path[0])
                {
-                  const menu_rows_t *stack = MENU_LIST_GET(
-                        menu_st->entries.list, 0);
                   size_t j;
                   for (j = 0; stack && j < stack->size; j++)
                   {
@@ -20203,6 +20269,7 @@ static bool menu_displaylist_ctl_internal(
                      if (!string_is_equal(stack->list[j].label,
                               MENU_ENUM_LABEL_DEFERRED_CORE_LIST_STR))
                         continue;
+                     browse = false;
                      ext = path_get_extension(menu->detect_content_path);
                      for (; ext[content_ext_len]
                            && content_ext_len < sizeof(content_ext);
@@ -20216,9 +20283,9 @@ static bool menu_displaylist_ctl_internal(
                   }
                }
 
+               categories = browse && settings->bools.core_updater_categories;
                if (core_list)
                {
-                  size_t menu_index = 0;
                   size_t list_size  = core_updater_list_size(core_list);
                   size_t i;
 
@@ -20226,6 +20293,12 @@ static bool menu_displaylist_ctl_internal(
                    * Keep filenames and display names in the menu's store. */
                   if (list_size)
                      menu_rows_set_strings(info->list, 4096);
+
+                  if (browse && !categories && list_size &&
+                        menu_entries_append(info->list,
+                           msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INFO_CATEGORIES),
+                           "", MSG_UNKNOWN, FILE_TYPE_CORE_VIEW, 0, 0, NULL))
+                     count++;
 
                   for (i = 0; i < list_size; i++)
                   {
@@ -20242,8 +20315,10 @@ static bool menu_displaylist_ctl_internal(
                               && !path_is_valid(entry->local_core_path)))
                            continue;
 
-                        /* If a search is active, skip non-matching
-                         * entries */
+                        if ((categories || category) &&
+                              !menu_core_categories(info->list, entry, category, search_terms))
+                           continue;
+
                         if (search_terms)
                         {
                            bool entry_valid = true;
@@ -20284,12 +20359,15 @@ static bool menu_displaylist_ctl_internal(
                                  FILE_TYPE_DOWNLOAD_CORE, 0, 0, NULL))
                         {
                            menu_rows_set_alt_at_offset(
-                                 info->list, menu_index, entry->display_name);
-
-                           menu_index++;
+                                 info->list, count, entry->display_name);
                            count++;
                         }
                      }
+                  }
+                  if (categories)
+                  {
+                     menu_rows_sort_on_alt(info->list);
+                     count = (unsigned)info->list->size;
                   }
                }
 
