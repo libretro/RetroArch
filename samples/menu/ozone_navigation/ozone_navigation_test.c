@@ -3230,6 +3230,39 @@ static void check_home_dock_press(ozone_handle_t *ozone)
       retroarch_config_deinit();
 }
 
+static void check_home_playlist_selection(ozone_handle_t *ozone)
+{
+   ozone_home_t *h = &ozone->home;
+   ozone_grid_t *b = &h->browser;
+   memset(ozone, 0, sizeof(*ozone));
+   h->columns = 4;
+   b->source_count = 8;
+   b->source_y = 150;
+   b->source_w = 120;
+   b->source_h = 30;
+   b->visible_sources = 3;
+   ozone_grid_input(ozone, MENU_ACTION_LEFT);
+   ozone_grid_input(ozone, MENU_ACTION_DOWN);
+   ozone_grid_input(ozone, MENU_ACTION_OK);
+   CHECK(b->selected == 1 && b->sources && b->sources[0],
+         "Left, Down and OK select the first playlist");
+   ozone_grid_control(ozone, ozone_grid_hit(h, 50, 225));
+   CHECK(b->selected == 2 && b->sources[0] && b->sources[1],
+         "a pointer can add a second playlist");
+   ozone_grid_input(ozone, MENU_ACTION_OK);
+   CHECK(b->selected == 1 && b->sources[0] && !b->sources[1],
+         "OK removes only the focused playlist");
+   ozone_grid_input(ozone, MENU_ACTION_DOWN);
+   CHECK(b->first_source == 1 && b->cursor == 3,
+         "the playlist cursor scrolls past the last visible row");
+   ozone_grid_source_scroll(b, -1);
+   ozone_grid_control(ozone, ozone_grid_hit(h, 50, 151));
+   CHECK(!b->selected && !b->sources, "All clears the playlist selection");
+   ozone_grid_input(ozone, MENU_ACTION_RIGHT);
+   CHECK(!b->focus, "Right returns to the games");
+   ozone_home_clear(h);
+}
+
 static void check_home_grid_scroll(ozone_handle_t *ozone)
 {
    ozone_home_t *h = &ozone->home;
@@ -3576,6 +3609,7 @@ int main(void)
    check_button_icons(ozone);
    check_home_return(ozone);
    check_home_dock_press(ozone);
+   check_home_playlist_selection(ozone);
    check_home_grid_scroll(ozone);
    check_slider_focus(ozone);
    free(ozone);

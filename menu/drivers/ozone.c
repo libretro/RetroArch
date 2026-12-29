@@ -14256,7 +14256,14 @@ static bool ozone_wheel_scroll(void *data, int notches)
       if (ozone->home.dock_press_time)
          return true;
       if (ozone->home.grid && !ozone->home.browser.popup)
-         ozone->home.browser.scroll_rows += notches;
+      {
+         ozone_grid_t *b = &ozone->home.browser;
+         if (VIDEO_POS_X(ozone->pointer.pos) < b->source_w
+               && VIDEO_POS_Y(ozone->pointer.pos) >= b->source_y)
+            ozone_grid_source_scroll(b, notches);
+         else
+            b->scroll_rows += notches;
+      }
       else
          ozone_home_move(&ozone->home, notches, false);
       return true;
@@ -19045,6 +19052,7 @@ static int ozone_pointer_down(void *userdata, unsigned x, unsigned y,
    {
       ozone_grid_t *b = &ozone->home.browser;
       b->tracking = ozone->home.grid && !b->popup
+            && ((int)x >= b->source_w || (int)y < b->source_y)
             && (int)y >= ozone->home.top && (int)y < b->bottom;
       b->scrolling = false;
       /* A touch that stops a glide must not launch the tile underneath. */

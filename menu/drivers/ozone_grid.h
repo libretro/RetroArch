@@ -55,7 +55,8 @@ static void ozone_grid_choices(ozone_handle_t *ozone, playlist_t *pl)
       return;
    choices[n].kind = OZ_FILTER_ALL;
    choices[n++].name = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_ALL);
-   if (!ozone->home.collection && config_get_ptr()->bools.history_list_enable
+   if (!ozone->home.collection && !b->selected
+         && config_get_ptr()->bools.history_list_enable
          && ozone_home_tab(ozone, OZONE_SYSTEM_TAB_HISTORY) >= 0)
    {
       choices[n].kind = OZ_FILTER_HISTORY;
@@ -307,6 +308,57 @@ static void ozone_grid_zoom_at(const ozone_grid_t *b, int x, bool drag)
       ozone_grid_zoom(3.0f * dx / b->zoom_w);
 }
 
+static void ozone_grid_source_move(ozone_grid_t *b, int delta)
+{
+   int pos = (int)b->cursor + delta;
+   b->cursor = (unsigned)MAX(0, MIN((int)b->source_count, pos));
+   b->focus = OZ_GRID_SOURCES;
+   if (b->cursor < b->first_source)
+      b->first_source = b->cursor;
+   if (b->visible_sources && b->cursor >= b->first_source + b->visible_sources)
+      b->first_source = b->cursor + 1 - b->visible_sources;
+}
+
+static void ozone_grid_source_scroll(ozone_grid_t *b, int delta)
+{
+   int limit = MAX(0, (int)b->source_count + 1 - (int)b->visible_sources);
+   int first = MAX(0, MIN(limit, (int)b->first_source + delta));
+   ozone_grid_source_move(b, first - (int)b->first_source);
+   b->first_source = (unsigned)first;
+}
+
+static void ozone_grid_source_toggle(ozone_home_t *h, unsigned index)
+{
+   ozone_grid_t *b = &h->browser;
+   if (!b->source_w || index > b->source_count)
+      return;
+   b->cursor = index;
+   ozone_grid_source_move(b, 0);
+   if (!index)
+   {
+      free(b->sources);
+      b->sources = NULL;
+      b->selected = 0;
+   }
+   else
+   {
+      if (!b->sources)
+         b->sources = (bool*)calloc(b->source_count, sizeof(bool));
+      if (!b->sources)
+         return;
+      if (b->sources[index - 1])
+         b->selected--;
+      else
+         b->selected++;
+      b->sources[index - 1] = !b->sources[index - 1];
+   }
+   ozone_home_clear_catalog(h);
+   b->position = b->destination = 0;
+   b->offset = b->scroll_rows = 0;
+   h->page_start = h->tile = h->count = h->total = 0;
+   h->active = false;
+}
+
 static int ozone_grid_hit(const ozone_home_t *h, int x, int y)
 {
    const ozone_grid_t *b = &h->browser;
@@ -328,6 +380,12 @@ static int ozone_grid_hit(const ozone_home_t *h, int x, int y)
       return (b->lists || h->collection) ? OZ_GRID_GAMES : OZ_GRID_LISTS;
    if (y < b->tab_y)
       return x < b->tab_x + b->tab_w ? OZ_GRID_GAMES : OZ_GRID_LISTS;
+   if (x >= 0 && x < b->source_w && y >= b->source_y)
+   {
+      unsigned row = (y - b->source_y) / b->source_h;
+      if (row < b->visible_sources && b->first_source + row <= b->source_count)
+         return OZ_GRID_CHOICE + b->first_source + row;
+   }
    if (!b->lists && x >= (h->left - b->rail) / 2 && x < (h->left + b->rail) / 2
          && y >= h->top && y < h->top + 2 * b->rail)
       return y < h->top + b->rail ? OZ_GRID_FILTER : OZ_GRID_SORT;
@@ -354,7 +412,10 @@ static void ozone_grid_control(ozone_handle_t *ozone, unsigned control)
 {
    ozone_home_t *h = &ozone->home;
    ozone_grid_t *b = &h->browser;
-   if (control == OZ_GRID_DISMISS)
+   if (!b->popup && (control == OZ_GRID_SOURCES || control >= OZ_GRID_CHOICE))
+      ozone_grid_source_toggle(h, control == OZ_GRID_SOURCES
+            ? b->cursor : control - OZ_GRID_CHOICE);
+   else if (control == OZ_GRID_DISMISS)
       b->popup = 0;
    else if (control >= OZ_GRID_CHOICE && b->popup)
    {
@@ -434,6 +495,15 @@ static bool ozone_grid_input(ozone_handle_t *ozone, enum menu_action action)
          b->focus = 0;
       else if (action == MENU_ACTION_OK)
          ozone_grid_control(ozone, b->focus);
+      else if (b->focus == OZ_GRID_SOURCES)
+      {
+         if (action == MENU_ACTION_RIGHT)
+            b->focus = 0;
+         else if (action == MENU_ACTION_UP && !b->cursor)
+            b->focus = OZ_GRID_SORT;
+         else if (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN)
+            ozone_grid_source_move(b, action == MENU_ACTION_UP ? -1 : 1);
+      }
       else if (b->focus == OZ_GRID_GAMES || b->focus == OZ_GRID_LISTS)
       {
          if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
@@ -446,7 +516,12 @@ static bool ozone_grid_input(ozone_handle_t *ozone, enum menu_action action)
       else if (action == MENU_ACTION_UP)
          b->focus = b->focus == OZ_GRID_SORT ? OZ_GRID_FILTER : OZ_GRID_ZOOM;
       else if (action == MENU_ACTION_DOWN)
-         b->focus = OZ_GRID_SORT;
+      {
+         if (b->focus == OZ_GRID_SORT && b->source_w)
+            ozone_grid_source_move(b, 0);
+         else
+            b->focus = OZ_GRID_SORT;
+      }
       return true;
    }
    if (action == MENU_ACTION_UP && h->page_start + h->tile < h->columns)
@@ -456,7 +531,10 @@ static bool ozone_grid_input(ozone_handle_t *ozone, enum menu_action action)
    }
    if (action == MENU_ACTION_LEFT && !b->lists && !(h->tile % h->columns))
    {
-      b->focus = h->tile ? OZ_GRID_SORT : OZ_GRID_FILTER;
+      if (b->source_w)
+         ozone_grid_source_move(b, 0);
+      else
+         b->focus = h->tile ? OZ_GRID_SORT : OZ_GRID_FILTER;
       return true;
    }
    return !h->count && action != MENU_ACTION_CANCEL;

@@ -3,7 +3,7 @@
 #define OZONE_HOME_RECENT 12
 /* Allow partial rows at both edges during a swipe. */
 #define OZONE_HOME_PAGE 80
-#define OZONE_HOME_DOCK 8
+#define OZONE_HOME_DOCK 9
 enum ozone_home_id
 {
    OZ_HOME_RECENT, OZ_HOME_RESUME, OZ_HOME_LOAD, OZ_HOME_CORE,
@@ -23,7 +23,7 @@ typedef struct ozone_home_item
 enum ozone_grid_control
 {
    OZ_GRID_TILES = 0, OZ_GRID_GAMES = OZONE_HOME_PAGE + 1, OZ_GRID_LISTS,
-   OZ_GRID_FILTER, OZ_GRID_SORT, OZ_GRID_ZOOM, OZ_GRID_DISMISS, OZ_GRID_CHOICE
+   OZ_GRID_FILTER, OZ_GRID_SORT, OZ_GRID_ZOOM, OZ_GRID_SOURCES, OZ_GRID_DISMISS, OZ_GRID_CHOICE
 };
 
 typedef struct ozone_grid_choice
@@ -48,6 +48,9 @@ typedef struct ozone_grid
    void *order;
    ozone_grid_choice_t *choices;
    unsigned saved[2];
+   bool *sources;
+   unsigned source_count, selected, cursor, first_source, visible_sources;
+   int source_y, source_h, source_w;
    unsigned matches, next, choice_count, choice, filter, sort, focus, popup;
    float zoom, grid_left;
    retro_time_t zoom_time;
@@ -92,7 +95,7 @@ typedef struct ozone_home
    unsigned collection; /* One-based sidebar source, zero for the library. */
    unsigned pointer_pos, press_pos;
    int press, pitch, size, top, left, step, row_step, diameter, dock_y, dock_x;
-   bool active, lower, classic, dragged;
+   bool active, lower, saved_lower, classic, dragged;
    float scroll, focus;
    unsigned focus_index;
    retro_time_t last_time, grid_open_time, settings_fade_time;
