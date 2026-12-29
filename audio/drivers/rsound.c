@@ -201,7 +201,7 @@ static void *rs_init(const char *device, unsigned rate, unsigned latency,
             * channels * sizeof(int16_t);
       if (rsd->fifo_size < 1024 * 4)
          rsd->fifo_size       = 1024 * 4;
-      rsd->ring_init          = retro_spsc_init(&rsd->ring, rsd->fifo_size);
+      rsd->ring_init          = retro_spsc_init_mirrored(&rsd->ring, rsd->fifo_size);
       if (!rsd->ring_init)
          goto error;
       rsd_set_param(rd, RSD_CHANNELS, &channels);

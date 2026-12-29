@@ -365,7 +365,7 @@ static void *sdl2_microphone_open_mic(void *driver_context, const char *device,
     * the capture would stay as delay, and turn the first callbacks away. */
    bufsize            = mic->device_spec.samples * 2 * (SDL_AUDIO_BITSIZE(mic->device_spec.format) / 8);
    mic->ring_size     = bufsize;
-   mic->ring_init     = retro_spsc_init(&mic->ring, bufsize);
+   mic->ring_init     = retro_spsc_init_mirrored(&mic->ring, bufsize);
 
    RARCH_DBG("[SDL audio] Initialized microphone sample queue with %u bytes.\n", bufsize);
 

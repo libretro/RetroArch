@@ -1277,7 +1277,7 @@ static void *ja_mic_open(void *driver_context, const char *device, unsigned rate
    frames = MAX((uint64_t)native_rate * latency / 1000,
          (uint64_t)mic->jk->get_buffer_size(mic->client) * 2);
    if (!native_rate || !frames || frames > INT_MAX / sizeof(float)
-         || !retro_spsc_init(&mic->ring, (size_t)frames * sizeof(float)))
+         || !retro_spsc_init_mirrored(&mic->ring, (size_t)frames * sizeof(float)))
       goto error;
    mic->port = mic->jk->port_register(mic->client, "input", JACK_DEFAULT_AUDIO_TYPE,
          JackPortIsInput, 0);
