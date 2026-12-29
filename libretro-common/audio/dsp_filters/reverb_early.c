@@ -27,6 +27,8 @@
 #include <retro_inline.h>
 #include <libretro_dspfilter.h>
 
+#include "dsp_flush.h"
+
 #define EARLYREVERB_COMBS      4
 #define EARLYREVERB_ALLPASS    2
 #define EARLYREVERB_TAPS       8
@@ -34,10 +36,6 @@
  * are Q16 and recirculating coefficients Q30. Stored state saturates
  * far above full scale, so it can never wrap. */
 #define EARLYREVERB_I16_LIMIT  ((int32_t)1 << 30)
-/* Recirculating state below this magnitude is flushed to zero, well
- * under audibility and well above the denormal range, so a decaying
- * tail never drops into denormals. */
-#define EARLYREVERB_FLUSH      1.0e-15f
 
 struct earlyreverb_line
 {
@@ -94,18 +92,13 @@ struct earlyreverb_data
    float diffusion;
 };
 
-static INLINE float earlyreverb_flush(float v)
-{
-   return (fabs(v) < EARLYREVERB_FLUSH) ? 0.0f : v;
-}
-
 static float earlyreverb_comb(struct earlyreverb_line *d, float input,
       float feedback, float damping)
 {
    float out         = d->buf[d->pos];
-   d->filter_store   = earlyreverb_flush(
+   d->filter_store   = dsp_flush(
          out * (1.0f - damping) + d->filter_store * damping);
-   d->buf[d->pos]    = earlyreverb_flush(input + d->filter_store * feedback);
+   d->buf[d->pos]    = dsp_flush(input + d->filter_store * feedback);
    if (++d->pos >= d->len)
       d->pos = 0;
    return out;
@@ -116,7 +109,7 @@ static float earlyreverb_allpass(struct earlyreverb_line *d,
 {
    float delayed     = d->buf[d->pos];
    float out         = delayed - input;
-   d->buf[d->pos]    = earlyreverb_flush(input + delayed * g);
+   d->buf[d->pos]    = dsp_flush(input + delayed * g);
    if (++d->pos >= d->len)
       d->pos = 0;
    return out;

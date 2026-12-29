@@ -30,6 +30,8 @@
 #include <retro_math.h>
 #include <libretro_dspfilter.h>
 
+#include "dsp_flush.h"
+
 #define WAHWAH_LFO_SKIP_SAMPLES 30
 
 /* int16 path: the normalised biquad coefficients are tabulated over one
@@ -148,6 +150,9 @@ static void wahwah_process(void *data, struct dspfilter_output *output,
       in[1] = out[1];
       wahwah_frame(wah, in, out);
    }
+
+   dsp_flush_pair(&wah->l.yn1, &wah->l.yn2);
+   dsp_flush_pair(&wah->r.yn1, &wah->r.yn2);
 }
 
 static INLINE int64_t wahwah_rsh(int64_t v, unsigned s)

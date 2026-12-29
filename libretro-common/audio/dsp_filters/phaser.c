@@ -30,6 +30,7 @@
 #include <retro_math.h>
 #include <libretro_dspfilter.h>
 
+#include "dsp_flush.h"
 #include "dsp_round.h"
 
 #define PHASER_LFO_SHAPE 4.0
@@ -118,7 +119,8 @@ static INLINE void phaser_frame(struct phaser_data *ph,
 static void phaser_process(void *data, struct dspfilter_output *output,
       const struct dspfilter_input *input)
 {
-   unsigned i;
+   int s;
+   unsigned i, c;
    struct phaser_data *ph = (struct phaser_data*)data;
    float *out             = input->samples;
 
@@ -131,6 +133,13 @@ static void phaser_process(void *data, struct dspfilter_output *output,
       in[0] = out[0];
       in[1] = out[1];
       phaser_frame(ph, in, out);
+   }
+
+   for (c = 0; c < 2; c++)
+   {
+      ph->fbout[c]     = dsp_flush(ph->fbout[c]);
+      for (s = 0; s < ph->stages; s++)
+         ph->old[c][s] = dsp_flush(ph->old[c][s]);
    }
 }
 

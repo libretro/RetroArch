@@ -27,6 +27,7 @@
 #include <retro_inline.h>
 #include <libretro_dspfilter.h>
 
+#include "dsp_flush.h"
 #include "dsp_round.h"
 
 /* int16 path: the shaper is a table of the float curve over
@@ -35,10 +36,6 @@
 #define OVERDRIVE_LUT_SHIFT 13
 #define OVERDRIVE_LUT_SIZE  4096
 #define OVERDRIVE_LUT_SPAN  (16 << 20)
-
-/* Filter state below this magnitude is flushed to zero, well under
- * audibility and well above the denormal range. */
-#define OVERDRIVE_FLUSH 1.0e-15f
 
 struct overdrive_data
 {
@@ -72,11 +69,6 @@ struct overdrive_data
    float tone_lp[2];
 };
 
-static INLINE float overdrive_flush(float v)
-{
-   return (fabs(v) < OVERDRIVE_FLUSH) ? 0.0f : v;
-}
-
 static void overdrive_run(struct overdrive_data *od,
       float *samples, unsigned frames)
 {
@@ -101,13 +93,13 @@ static void overdrive_run(struct overdrive_data *od,
          /* DC blocker for the offset the asymmetric curve introduces. */
          hp               = shaped - od->prev_in[ch]
                           + od->dc_r * od->prev_hp[ch];
-         hp               = overdrive_flush(hp);
+         hp               = dsp_flush(hp);
          od->prev_in[ch]  = shaped;
          od->prev_hp[ch]  = hp;
 
          /* One-pole low-pass tone stage with a small direct component. */
          od->tone_lp[ch] += od->tone_alpha * (hp - od->tone_lp[ch]);
-         od->tone_lp[ch]  = overdrive_flush(od->tone_lp[ch]);
+         od->tone_lp[ch]  = dsp_flush(od->tone_lp[ch]);
          wet              = 0.30f * hp + 0.70f * od->tone_lp[ch];
          wet             *= od->level;
 
