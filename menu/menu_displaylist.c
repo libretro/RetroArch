@@ -6211,6 +6211,7 @@ typedef struct menu_playlist_row_ctx
    const char *path_playlist;
    const char *group_filter; /* stack path; staged rows own their snapshot */
    menu_playlist_group_slot_t *group_index;
+   menu_playlist_group_slot_t small_groups[8];
    const void *terms;
    size_t (*sanitization)(char*);
    size_t group_capacity;
@@ -6235,21 +6236,30 @@ static uint32_t menu_playlist_group_hash(const char *key, size_t length)
 static bool menu_playlist_group_grow(menu_playlist_row_ctx_t *ctx)
 {
    size_t i, capacity = ctx->group_capacity ? ctx->group_capacity * 2 : 64;
+   size_t old_capacity = ctx->group_index ? ctx->group_capacity
+         : ARRAY_SIZE(ctx->small_groups);
+   menu_playlist_group_slot_t *old = ctx->group_index
+         ? ctx->group_index : ctx->small_groups;
    menu_playlist_group_slot_t *index;
    if (capacity < ctx->group_capacity || capacity > (size_t)-1 / sizeof(*index))
       return false;
    if (!(index = (menu_playlist_group_slot_t*)calloc(capacity, sizeof(*index))))
       return false;
-   for (i = 0; i < ctx->group_capacity; i++)
-      if (ctx->group_index[i].key)
+   for (i = 0; i < old_capacity; i++)
+      if (old[i].key)
       {
-         const char *key = ctx->group_index[i].key;
-         size_t slot = menu_playlist_group_hash(key, strlen(key)) & (capacity - 1);
+         const char *key = old[i].key;
+         /* Stored keys are terminated. Rehash in one pass. */
+         uint32_t hash = 2166136261U;
+         size_t slot;
+         while (*key)
+            hash = (hash ^ (unsigned char)*key++) * 16777619U;
+         slot = hash & (capacity - 1);
          while (index[slot].key)
             slot = (slot + 1) & (capacity - 1);
-         index[slot] = ctx->group_index[i];
+         index[slot] = old[i];
       }
-   free((void*)ctx->group_index);
+   free(ctx->group_index);
    ctx->group_index = index;
    ctx->group_capacity = capacity;
    return true;
@@ -6265,16 +6275,54 @@ static int menu_playlist_append_group(menu_rows_t *info_list,
    size_t j, slot;
    const char *owned_key, *title;
    size_t title_length = length;
-   if (ctx->group_count >= ctx->group_capacity / 2
-         && !menu_playlist_group_grow(ctx))
-      return -1;
-   slot = menu_playlist_group_hash(key, length) & (ctx->group_capacity - 1);
-   while (ctx->group_index[slot].key)
+   menu_playlist_group_slot_t *index = ctx->group_index;
+   size_t mask;
+   if (!index)
    {
-      const char *other = ctx->group_index[slot].key;
+      index = ctx->small_groups;
+      mask = ARRAY_SIZE(ctx->small_groups) - 1;
+      /* Sample the end and the byte before a possible .lpl suffix.
+       * The full comparison below resolves collisions. */
+      slot = length ? (length ^ (unsigned char)key[length - 1]
+            ^ (length > 4 ? (unsigned char)key[length - 5] : 0)) & mask : 0;
+      if (length == 1)
+      {
+         while (index[slot].key)
+         {
+            const char *other = index[slot].key;
+            if (*key == *other && !other[1])
+               return 0;
+            slot = (slot + 1) & mask;
+         }
+      }
+   }
+   else
+   {
+      if (ctx->group_count >= ctx->group_capacity / 2)
+      {
+         if (!menu_playlist_group_grow(ctx))
+            return -1;
+         index = ctx->group_index;
+      }
+      mask = ctx->group_capacity - 1;
+      slot = menu_playlist_group_hash(key, length) & mask;
+   }
+   while (index[slot].key)
+   {
+      const char *other = index[slot].key;
       if (!strncmp(key, other, length) && !other[length])
          return 0;
-      slot = (slot + 1) & (ctx->group_capacity - 1);
+      slot = (slot + 1) & mask;
+   }
+   if (!ctx->group_index && ctx->group_count > mask / 2)
+   {
+      if (!menu_playlist_group_grow(ctx))
+         return -1;
+      index = ctx->group_index;
+      mask = ctx->group_capacity - 1;
+      slot = menu_playlist_group_hash(key, length) & mask;
+      while (index[slot].key)
+         slot = (slot + 1) & mask;
    }
    /* A folder's identity must survive a playlist edit/refresh.
     * Copy its borrowed key once into the row's string owner. */
@@ -6305,7 +6353,7 @@ static int menu_playlist_append_group(menu_rows_t *info_list,
             MENU_ENUM_LABEL_PLAYLIST_VIEW_FOLDER, FILE_TYPE_DIRECTORY,
             0, i, NULL))
       return -1;
-   ctx->group_index[slot].key = owned_key;
+   index[slot].key = owned_key;
    ctx->group_count++;
    return 1;
 }
@@ -6576,7 +6624,7 @@ static void menu_staged_rows_retire(void)
    if (!rows)
       return;
    menu_staged_rows = NULL;
-   free((void*)rows->ctx.group_index);
+   free(rows->ctx.group_index);
    /* Keep the original owner until the last batch is reaped. */
    if (!menu_staged_rows_retired && rows->list.size)
    {
@@ -6758,8 +6806,9 @@ static unsigned menu_staged_rows_first_batch(menu_staged_rows_t *rows,
       else if (!result && rows->index == i)
          rows->index++;
    }
+   memset(rows->ctx.small_groups, 0, sizeof(rows->ctx.small_groups));
    if (rows->ctx.group_index)
-      memset((void*)rows->ctx.group_index, 0,
+      memset(rows->ctx.group_index, 0,
             rows->ctx.group_capacity * sizeof(*rows->ctx.group_index));
    rows->ctx.group_count = 0;
    if (rows->kind != MENU_STAGED_ROWS_PLAYLIST
@@ -6791,8 +6840,9 @@ static void menu_staged_rows_step(menu_staged_rows_t *rows)
    if (rows->index < rows->size)
       return;
    /* Only the output rows survive publication. */
-   free((void*)rows->ctx.group_index);
+   free(rows->ctx.group_index);
    rows->ctx.group_index = NULL;
+   memset(rows->ctx.small_groups, 0, sizeof(rows->ctx.small_groups));
    rows->ready = true;
    menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
                                |  MENU_ST_FLAG_PREVENT_POPULATE;
@@ -7034,7 +7084,7 @@ static int menu_displaylist_parse_playlist(
             count++;
       if (view_sort != PLAYLIST_VIEW_SORT_ORIGINAL)
          menu_displaylist_playlist_view_sort_mode(info_list, (size_t)-1, view_sort);
-      free((void*)ctx.group_index);
+      free(ctx.group_index);
    }
    return count;
 }
