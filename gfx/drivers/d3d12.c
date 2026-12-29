@@ -485,7 +485,6 @@ typedef struct d3d12_pass
    D3D12PipelineState              alpha_pipe;
    pass_semantics_t                viewer_semantics;
    float                           viewer_colour_rows[12];
-   D3D12_GPU_DESCRIPTOR_HANDLE     sampler;
    D3D12Resource                   buffers[SLANG_CBUFFER_MAX];
    D3D12_CONSTANT_BUFFER_VIEW_DESC buffer_view[SLANG_CBUFFER_MAX];
    d3d12_texture_t                 rt;
@@ -524,7 +523,8 @@ typedef struct d3d12_pass
    /* The texture tables, the first slot's and the second's
     * (D3D12_FRAMES): a frame rewrites its own while the GPU may still
     * read the last frame's. One sampler table serves both: what it
-    * holds is the preset's and does not change. */
+    * holds is the preset's and does not change. What the smooth setting
+    * picks is in another table instead (d3d12_chain_bind_pass). */
    D3D12_GPU_DESCRIPTOR_HANDLE     textures;
    D3D12_GPU_DESCRIPTOR_HANDLE     textures_alt;
    D3D12_GPU_DESCRIPTOR_HANDLE     samplers;
@@ -532,7 +532,7 @@ typedef struct d3d12_pass
     * frame when the underlying resources have not changed; a cache of
     * the views each texture table holds. */
    struct d3d12_pass_desc_cache desc_cache[D3D12_FRAMES];
-   bool                            samplers_valid;
+   uint8_t                         samplers_valid; /* a bit a table */
 } d3d12_pass_t;
 
 /* A preset's chain: its passes, the frames and lookup textures they
@@ -1119,6 +1119,7 @@ typedef struct
    unsigned                        ubo_stale;
    DXGI_FORMAT                     format;
    D3D12_GPU_DESCRIPTOR_HANDLE     samplers[RARCH_FILTER_MAX][RARCH_WRAP_MAX];
+   bool                            smooth; /* what an unspecified filter is */
    math_matrix_4x4                 mvp, identity;
    struct video_viewport           vp;
    /* gfx_display meshes the effects draw from, by mesh id, in upload
@@ -5136,6 +5137,7 @@ static void d3d12_set_filtering(void* data, unsigned index, bool smooth, bool ct
    int i;
    d3d12_video_t* d3d12 = (d3d12_video_t*)data;
 
+   d3d12->smooth = smooth;
    for (i = 0; i < RARCH_WRAP_MAX; i++)
    {
       if (smooth)
@@ -5418,6 +5420,7 @@ typedef struct d3d12_deferred_state
    d3d12_deferred_pass_t  passes[GFX_MAX_SHADERS];
    struct slang_text_target  text;     /* what the steps want of a pass */
    bool                   frame_rect;   /* read at begin: the step's thread reads no flags */
+   bool                   smooth;
    bool                   viewer_colour;
    /* A screen's load: the template its passes go into, its lent preset
     * read through shader_preset, and the LUTs they read, made on
@@ -5713,6 +5716,7 @@ static bool d3d12_shader_load_begin(void *data,
    deferred->text            = &ds->text;
    deferred->preset          = ds->shader_preset;
    ds->frame_rect            = (d3d12->flags & D3D12_ST_FLAG_HW_IFACE_ENABLE) != 0;
+   ds->smooth                = ds->tpl || d3d12->smooth;
 #if defined(HAVE_RSLC) && defined(HAVE_DXGI_HDR)
    /* no viewer for a screen's own chain */
    ds->viewer_colour = !ds->tpl
@@ -5977,16 +5981,16 @@ static void d3d12_deferred_build(d3d12_video_t *d3d12,
  * the preset's passes are rewritten to read it there where they can,
  * through @c's frame_rect. */
 static void d3d12_frame_rect_semantics(d3d12_filter_chain_t *c,
-      semantics_map_t *map, bool enabled)
+      semantics_map_t *map, bool enabled, bool smooth)
 {
    if (!enabled)
       return;
    map->uniforms[SLANG_SEMANTIC_ORIGINAL_RECT]   = c->frame_rect.values;
    map->uniforms[SLANG_SEMANTIC_ORIGINAL_CLAMP]  = c->frame_rect.values + 4;
    map->uniforms[SLANG_SEMANTIC_ORIGINAL_TEXELS] = c->frame_rect.values + 8;
-   /* Rewritten for smooth: an own chain's nearest samplers read it too,
-    * but under border wrap fade the frame's outer half texel */
-   map->frame_smooth                             = true;
+   /* An own chain's is rewritten for smooth: its nearest samplers read
+    * it too, but under border wrap fade the frame's outer half texel */
+   map->frame_smooth                             = smooth;
 }
 #endif
 
@@ -6152,7 +6156,8 @@ static bool d3d12_shader_load_step(void *data,
                &c->pass[i].passthrough;
          semantics_map.uniforms[SLANG_SEMANTIC_SWAP_COUNT] =
             &c->pass[i].swap_count;
-         d3d12_frame_rect_semantics(c, &semantics_map, ds->frame_rect);
+         d3d12_frame_rect_semantics(c, &semantics_map, ds->frame_rect,
+               ds->smooth);
          semantics_map.include_cache = deferred->include_cache;
          if (!(ds->tpl
                   ? slang_process_lent(ds->shader_preset, c->lent, i,
@@ -6457,7 +6462,8 @@ static bool d3d12_gfx_set_shader(void* data, enum rarch_shader_type type, const 
       semantics_map.uniforms[SLANG_SEMANTIC_SWAP_COUNT] =
             &d3d12->filter.pass[i].swap_count;
       d3d12_frame_rect_semantics(&d3d12->filter, &semantics_map,
-            (d3d12->flags & D3D12_ST_FLAG_HW_IFACE_ENABLE) != 0);
+            (d3d12->flags & D3D12_ST_FLAG_HW_IFACE_ENABLE) != 0,
+            d3d12->smooth);
       semantics_map.include_cache = include_cache;
       if (!slang_process(
                d3d12->filter.shader_preset, (unsigned)i, RARCH_SHADER_HLSL, 50, &semantics_map,
@@ -9215,8 +9221,6 @@ static void d3d12_chain_init_render_targets(d3d12_video_t *d3d12,
          c->pass[i].rt.size_data.z = 1.0f / width;
          c->pass[i].rt.size_data.w = 1.0f / height;
       }
-
-      c->pass[i].sampler = d3d12->samplers[pass->filter][pass->wrap];
    }
 
    /* d3d12_init_texture creates render-target resources in
@@ -10296,6 +10300,16 @@ static void d3d12_chain_bind_pass(d3d12_video_t *d3d12,
       D3D12_GPU_DESCRIPTOR_HANDLE table = slot
          ? pass->textures_alt : pass->textures;
       struct d3d12_pass_desc_cache *cache = &pass->desc_cache[slot];
+      /* With smooth off, a filter the preset leaves unspecified is
+       * nearest. That is the table half the heap's passes further on, so
+       * the setting can change while a frame reads the other one. A
+       * preset with more passes than that keeps what it started with. */
+      unsigned nearest = !c->lent && !d3d12->smooth
+         && c->shader_preset->passes <= GFX_MAX_SHADERS / 2;
+      D3D12_GPU_DESCRIPTOR_HANDLE samplers = pass->samplers;
+      if (nearest)
+         samplers.ptr += (GFX_MAX_SHADERS / 2) * SLANG_NUM_BINDINGS
+            * d3d12->desc.sampler_heap.stride;
       while (texture_sem->stage_mask)
       {
          /* Reuse views with the same resource and interpretation. */
@@ -10358,17 +10372,19 @@ static void d3d12_chain_bind_pass(d3d12_video_t *d3d12,
          /* Samplers: filter and wrap modes are static for the
           * lifetime of a shader preset, so create them once and
           * skip on subsequent frames. */
-         if (!pass->samplers_valid)
+         if (!(pass->samplers_valid & (1 << nearest)))
          {
             D3D12_CPU_DESCRIPTOR_HANDLE handle = {
-               pass->samplers.ptr
+               samplers.ptr
                   - d3d12->desc.sampler_heap.gpu.ptr
                   + d3d12->desc.sampler_heap.cpu.ptr
                   + texture_sem->binding
                   * d3d12->desc.sampler_heap.stride
             };
             d3d12_pass_sampler(d3d12, handle,
-                  texture_sem->filter == RARCH_FILTER_NEAREST,
+                  texture_sem->filter == RARCH_FILTER_NEAREST
+                     || (  texture_sem->filter == RARCH_FILTER_UNSPEC
+                        && !d3d12->smooth),
                   texture_sem->wrap);
          }
 
@@ -10377,15 +10393,14 @@ static void d3d12_chain_bind_pass(d3d12_video_t *d3d12,
 
       /* Mark samplers as cached after processing all bindings
        * for this pass on the first frame. */
-      if (!pass->samplers_valid)
-         pass->samplers_valid = true;
+      pass->samplers_valid |= 1 << nearest;
 
       cmd->lpVtbl->SetGraphicsRootDescriptorTable(
             cmd, ROOT_ID_TEXTURE_T,
             table);
       cmd->lpVtbl->SetGraphicsRootDescriptorTable(
             cmd, ROOT_ID_SAMPLER_T,
-            pass->samplers);
+            samplers);
    }
 }
 
@@ -11573,7 +11588,7 @@ static d3d12_filter_chain_t *d3d12_chain_clone(d3d12_video_t *d3d12,
       /* The sampler table is written the same by either chain; a
        * template's are written */
       pass->samplers         = sp->samplers;
-      pass->samplers_valid   = src->lent != NULL;
+      pass->samplers_valid   = src->lent ? 1 : 0;
       pass->textures.ptr     = c->tables.ptr - d3d12->desc.srv_heap.cpu.ptr
          + d3d12->desc.srv_heap.gpu.ptr
          + i * SLANG_NUM_BINDINGS * d3d12->desc.srv_heap.stride;

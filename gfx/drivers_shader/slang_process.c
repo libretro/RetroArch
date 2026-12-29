@@ -798,7 +798,10 @@ static bool slang_process_reflection(
 			{
 				strlcpy(texture.id, slang_texture_map_semantic_name(sl_reflection.texture_semantic_map, _semantic, index), sizeof(texture.id));
 				texture.wrap    = shader_info->lut[index].wrap;
-				texture.filter  = shader_info->lut[index].filter;
+				/* linear unless the preset says nearest: the smooth
+				 * setting is for passes */
+				texture.filter  = shader_info->lut[index].filter == RARCH_FILTER_NEAREST
+				   ? RARCH_FILTER_NEAREST : RARCH_FILTER_LINEAR;
 			}
 			
             texture.texture_data =
