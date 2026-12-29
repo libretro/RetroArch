@@ -6272,7 +6272,7 @@ static int menu_playlist_append_group(menu_rows_t *info_list,
    size_t length;
    const char *key = playlist_entry_group_key(playlist, entry,
          ctx->group_mode, &length);
-   size_t j, slot;
+   size_t slot;
    const char *owned_key, *title;
    size_t title_length = length;
    menu_playlist_group_slot_t *index = ctx->group_index;
@@ -6336,9 +6336,10 @@ static int menu_playlist_append_group(menu_rows_t *info_list,
             : MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_UNKNOWN);
    else if (ctx->group_mode == PLAYLIST_VIEW_GROUP_FOLDER)
    {
-      for (j = 0; j < length; j++)
-         if ((owned_key[j] == '/' || owned_key[j] == '\\') && j + 1 < length)
-            title = owned_key + j + 1;
+      /* Ignore a final separator, including the one in a drive root. */
+      title = owned_key + length - 1;
+      while (title > owned_key && title[-1] != '/' && title[-1] != '\\')
+         title--;
    }
    else if (ctx->group_mode == PLAYLIST_VIEW_GROUP_SYSTEM
          && length > 4 && !strcmp(owned_key + length - 4, ".lpl"))
