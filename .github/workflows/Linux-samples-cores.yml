@@ -161,7 +161,8 @@ jobs:
         run: |
           set -eu
           # os/emscripten/library_rwebcam.js under Node with a mock
-          # video element: a play() the browser rejects is handled.
+          # video element: a play() the browser rejects is handled,
+          # frames are XRGB8888, a stop leaves no texture or stream.
           make check
           echo "[pass] rwebcam_js_test"
 
