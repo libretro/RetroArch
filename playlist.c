@@ -142,8 +142,8 @@ struct content_playlist
    size_t entries_len;
    size_t entries_cap;
 
-   /* Entry strings read from the file or added in a scan batch are
-    * copied into blocks owned by the playlist. Strings set later
+   /* Entries loaded from files, pushed in batches or appended to a
+    * mixed-source view use playlist-owned blocks. Strings set later
     * (an update, a rename) are strdup()ed as before, so a long session
     * does not grow it; one replaced is left in its block. Released
     * with the playlist, or by the last playlist_lend() still holding
@@ -943,6 +943,14 @@ void playlist_get_index(playlist_t *playlist,
    *entry = &playlist->entries[idx];
 }
 
+static void playlist_entry_free_extras(struct playlist_entry *entry)
+{
+   if (entry->subsystem_roms)
+      free(entry->subsystem_roms);
+   if (entry->path_id)
+      playlist_path_id_free(entry->path_id);
+}
+
 /**
  * playlist_free_entry:
  * @entry               : Playlist entry handle.
@@ -965,10 +973,7 @@ static void playlist_free_entry(const playlist_t *playlist,
    playlist_str_free(playlist, entry->subsystem_name);
    playlist_str_free(playlist, entry->runtime_str);
    playlist_str_free(playlist, entry->last_played_str);
-   if (entry->subsystem_roms)
-      free(entry->subsystem_roms);
-   if (entry->path_id)
-      playlist_path_id_free(entry->path_id);
+   playlist_entry_free_extras(entry);
 
    entry->path               = NULL;
    entry->label              = NULL;
@@ -3145,14 +3150,17 @@ void playlist_free(playlist_t *playlist)
 
    if (playlist->entries)
    {
-      for (i = 0, _len = playlist->entries_len; i < _len; i++)
+      /* As in playlist_lend(), a pristine store owns every entry
+       * string. Only the subsystem paths and path IDs need releasing. */
+      _len = playlist->entries_len;
+      if (playlist->strings && !(playlist->flags & CNT_PLAYLIST_FLG_STRINGS_SET))
       {
-         struct playlist_entry *entry = &playlist->entries[i];
-
-         if (entry)
-            playlist_free_entry(playlist, entry);
+         for (i = 0; i < _len; i++)
+            playlist_entry_free_extras(&playlist->entries[i]);
       }
-
+      else
+         for (i = 0; i < _len; i++)
+            playlist_free_entry(playlist, &playlist->entries[i]);
       free(playlist->entries_mem);
    }
 
@@ -3286,23 +3294,53 @@ playlist_t *playlist_view_new(void)
    return view;
 }
 
+/* Adjacent games often share a core and database. Reuse only strings
+ * owned by the view's store, never an individually freed field. */
+static char *playlist_view_string(playlist_t *view, const char *s,
+      char *previous, bool pooled)
+{
+   if (pooled)
+   {
+      char *copy;
+      if (previous && !strcmp(previous, s))
+         return previous;
+      if ((copy = menu_string_store_dup(view->strings, s)))
+         return copy;
+   }
+   view->flags |= CNT_PLAYLIST_FLG_STRINGS_SET;
+   return strdup(s);
+}
+
 bool playlist_view_append(playlist_t *view, const struct playlist_entry *entry,
       const char *fallback_db)
 {
-   struct playlist_entry *dst;
+   struct playlist_entry *dst, *prev;
    const char *db;
+   bool pooled;
    if (!view || !entry || view->config.path[0]
          || view->entries_len >= view->config.capacity
          || !playlist_entries_fit(view, view->entries_len + 1))
       return false;
    dst = &view->entries[view->entries_len];
+   prev = view->entries_len && !(view->flags & CNT_PLAYLIST_FLG_STRINGS_SET)
+         ? dst - 1 : NULL;
    memset(dst, 0, sizeof(*dst));
+   /* Source playlists close as the catalog advances. Copy into the
+    * view's store unless a reader already holds its blocks. */
+   if (!view->strings)
+      view->strings = menu_string_store_new(4096);
+   pooled = menu_string_store_limit_growth(view->strings, 1 << 20);
    db = !string_is_empty(entry->db_name) ? entry->db_name : fallback_db;
-   if ((entry->core_name && !(dst->core_name = strdup(entry->core_name)))
-         || (entry->core_path && !(dst->core_path = strdup(entry->core_path)))
-         || (entry->path && !(dst->path = strdup(entry->path)))
-         || (entry->label && !(dst->label = strdup(entry->label)))
-         || (db && !(dst->db_name = strdup(db))))
+   if ((entry->core_name && !(dst->core_name = playlist_view_string(view,
+               entry->core_name, prev ? prev->core_name : NULL, pooled)))
+         || (entry->core_path && !(dst->core_path = playlist_view_string(view,
+               entry->core_path, prev ? prev->core_path : NULL, pooled)))
+         || (entry->path && !(dst->path = playlist_view_string(view,
+               entry->path, NULL, pooled)))
+         || (entry->label && !(dst->label = playlist_view_string(view,
+               entry->label, NULL, pooled)))
+         || (db && !(dst->db_name = playlist_view_string(view,
+               db, prev ? prev->db_name : NULL, pooled))))
    {
       playlist_free_entry(view, dst);
       return false;

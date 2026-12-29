@@ -1873,6 +1873,55 @@ char *__wrap_strdup(const char *s)
    return __real_strdup(s);
 }
 
+static void lane_view_strings(void)
+{
+   playlist_t *view = playlist_view_new();
+   struct playlist_entry src = {0};
+   const struct playlist_entry *first = NULL, *second = NULL;
+   playlist_lend_t *snapshot;
+   char path[] = "one.rom";
+   char db[] = "System.lpl";
+   char core[] = "Core";
+
+   CHECK(view, "create mixed-source view");
+   if (!view)
+      return;
+   src.path      = path;
+   src.label     = (char*)"";
+   src.core_path = (char*)"core.so";
+   src.core_name = core;
+   deny_strdup = true;
+   CHECK(playlist_view_append(view, &src, db), "pool first view row");
+   src.path = (char*)"two.rom";
+   src.db_name = db;
+   CHECK(playlist_view_append(view, &src, NULL), "pool second view row");
+   deny_strdup = false;
+   path[0] = db[0] = core[0] = 'X';
+   playlist_get_index(view, 0, &first);
+   playlist_get_index(view, 1, &second);
+   CHECK(first && second && streq(first->path, "one.rom")
+         && first->label && !*first->label
+         && streq(first->db_name, "System.lpl") && streq(first->core_name, "Core")
+         && first->core_name == second->core_name
+         && first->core_path == second->core_path
+         && first->db_name == second->db_name,
+         "view owns its strings and shares repeated metadata");
+   snapshot = playlist_lend(view);
+   CHECK(snapshot && snapshot->held && !snapshot->own,
+         "view lends its own strings");
+   strdup_allowance = 1;
+   CHECK(!playlist_view_append(view, &src, NULL) && playlist_size(view) == 2,
+         "failed append while lent leaves the view intact");
+   strdup_allowance = -1;
+   CHECK(playlist_view_append(view, &src, NULL), "append while lent");
+   playlist_free(view);
+   CHECK(snapshot && snapshot->count == 2
+         && streq(snapshot->rows[0].path, "one.rom")
+         && streq(snapshot->rows[1].db_name, "System.lpl"),
+         "view snapshot outlives the source and view");
+   playlist_lend_free(snapshot);
+}
+
 /* @in as a push stores it: playlist_resolve_path(), which leaves an
  * absolute POSIX path as it is and makes "/games/x" "C:\games\x" on
  * Windows.  Returns @s. */
@@ -3227,6 +3276,7 @@ int main(int argc, char *argv[])
       return 1;
    }
 
+   lane_view_strings();
    lane_json_full();
    lane_json_truncated();
    lane_old_format();
