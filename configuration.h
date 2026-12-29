@@ -33,6 +33,7 @@
 
 #include "input/input_defines.h"
 #include "gfx/video_defines.h"
+#include "gfx/gfx_media_layout.h"
 #include "settings/widget_defaults.h"
 #include "led/led_defines.h"
 
@@ -410,9 +411,9 @@ typedef struct settings
       unsigned menu_thumbnail_preview_threads;
       unsigned media_player_seek_seconds;
       unsigned media_player_controls_scale;
-      unsigned media_control_layout[29];
-      unsigned media_control_appearance[29];
-      unsigned media_control_shortcut[16];
+      unsigned media_control_layout[MEDIA_SLOT_COUNT];
+      unsigned media_control_appearance[MEDIA_SLOT_COUNT];
+      unsigned media_control_shortcut[MEDIA_SHORTCUTS];
       unsigned media_control_style;
       unsigned media_player_controls_timeout;
       unsigned media_player_statusbars;

@@ -4763,6 +4763,22 @@ static struct config_uint_setting *populate_settings_uint_into(
    MEDIA_SHORTCUT(14);
    MEDIA_SHORTCUT(15);
    MEDIA_SHORTCUT(16);
+   MEDIA_SHORTCUT(17);
+   MEDIA_SHORTCUT(18);
+   MEDIA_SHORTCUT(19);
+   MEDIA_SHORTCUT(20);
+   MEDIA_SHORTCUT(21);
+   MEDIA_SHORTCUT(22);
+   MEDIA_SHORTCUT(23);
+   MEDIA_SHORTCUT(24);
+   MEDIA_SHORTCUT(25);
+   MEDIA_SHORTCUT(26);
+   MEDIA_SHORTCUT(27);
+   MEDIA_SHORTCUT(28);
+   MEDIA_SHORTCUT(29);
+   MEDIA_SHORTCUT(30);
+   MEDIA_SHORTCUT(31);
+   MEDIA_SHORTCUT(32);
 #undef MEDIA_SHORTCUT
 #undef MEDIA_APPEARANCE
    SETTING_UINT("media_control_style", &settings->uints.media_control_style, true, 0, false);

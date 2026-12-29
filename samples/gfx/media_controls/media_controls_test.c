@@ -3652,10 +3652,23 @@ static void edit_extra_controls(void)
    edit_pointer(250, first+144, true);
    edit_pointer(0, 0, false);
    button = media_demo.layout.buttons[index];
-   edit_pointer(button.x+2, button.y+2, true);
-   edit_pointer(0, 0, false);
+   /* Drag across the old 32-bit group boundary. The low slot sharing
+    * the last slot's low five bits must remain stationary. */
+   {
+      int peer = MEDIA_SLOT_SHORTCUT;
+      unsigned before = media_edit_get(peer);
+      unsigned other = media_edit_get(last & 31);
+      retro_atomic_store_release_int(&media_group[peer], 1);
+      retro_atomic_store_release_int(&media_group[last], 1);
+      edit_pointer(button.x+2, button.y+2, true);
+      edit_pointer(button.x+2, button.y+22, true);
+      edit_pointer(0, 0, false);
+      CHECK(media_edit_get(peer) != before);
+      CHECK(media_edit_get(last & 31) == other);
+      CHECK(media_demo.layout.buttons[index].y > button.y);
+   }
    CHECK(MEDIA_EDIT_SLOT(retro_atomic_load_acquire_int(&media_edit_view)) == last);
-   retro_atomic_store_release_int(&media_edit_view, MEDIA_EDIT_ACTIVE | last | (MP_COLOR << 5));
+   retro_atomic_store_release_int(&media_edit_view, MEDIA_EDIT_ACTIVE | last | MEDIA_EDIT_PROPERTY(MP_COLOR));
    edit_pointer(420, first+80, true);
    edit_pointer(0, 0, false);
    CHECK(media_demo.layout.button_style[index] == 0x320);
@@ -3666,7 +3679,14 @@ static void edit_extra_controls(void)
    menu_media_placement_open(NULL, NULL, 0, 0, 0);
    edit_pointer(0, 0, false);
    CHECK(media_demo.layout.button_style[index] == 0x320);
-   retro_atomic_store_release_int(&media_edit_view, MEDIA_EDIT_ACTIVE | last | (MP_RESET << 5));
+   button = media_demo.layout.buttons[index];
+   media_placement_input(MENU_ACTION_NOOP, 640, 480, false,
+         VIDEO_POS_PACK(button.x+2,button.y+2), retro_atomic_load_acquire_int(&widget_anchor),
+         1234, true, true, false);
+   CHECK(retro_atomic_load_acquire_int(&media_edit_view) & MEDIA_EDIT_POPUP);
+   CHECK(MEDIA_EDIT_SLOT(retro_atomic_load_acquire_int(&media_edit_view)) == last);
+   edit_pointer(0, 0, false);
+   retro_atomic_store_release_int(&media_edit_view, MEDIA_EDIT_ACTIVE | last | MEDIA_EDIT_PROPERTY(MP_RESET));
    edit_pointer(420, first+80, true);
    edit_pointer(0, 0, false);
    CHECK(media_edit_spare() == last && !retro_atomic_load_acquire_int(&media_appearance[last]));

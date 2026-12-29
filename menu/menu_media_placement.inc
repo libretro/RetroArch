@@ -19,7 +19,7 @@
 #define MEDIA_DEMO_DURATION_US (MEDIA_DEMO_MINUTES * 60 * 1000000)
 #define MEDIA_DEMO_TICKS_PER_SECOND 32
 #define MEDIA_DEMO_TICKS (MEDIA_DEMO_MINUTES * 60 * MEDIA_DEMO_TICKS_PER_SECOND)
-#define MEDIA_DEMO_HIDDEN (1 << 24) /* Bits 19..23 hold the highlighted button plus one. */
+#define MEDIA_DEMO_HIDDEN (1 << 30) /* Bits 19..29 hold the highlighted button plus one. */
 static gfx_media_controls_t media_demo;
 static retro_atomic_int_t media_demo_view;
 static int64_t demo_position, demo_tick;
@@ -217,7 +217,7 @@ static void media_restore(int draft, int state, bool redo)
    {
       unsigned binding = media_edit_binding(MEDIA_EDIT_SLOT(state)) & 15;
       if (binding != MEDIA_SLOT_BACK && binding != MEDIA_SLOT_FORWARD)
-         state = (state & ~MEDIA_EDIT_PROP_MASK) | (MP_ACTION << 5);
+         state = (state & ~MEDIA_EDIT_PROP_MASK) | MEDIA_EDIT_PROPERTY(MP_ACTION);
    }
    retro_atomic_store_release_int(&media_edit_view, MEDIA_EDIT_CLOSE(state));
    retro_atomic_store_release_int(&widget_anchor, rev->draft | (draft & (7 << 24)));

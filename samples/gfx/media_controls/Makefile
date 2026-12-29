@@ -41,6 +41,7 @@ LDFLAGS += -lm
 all: $(TARGET)
 $(TARGET): ../../../menu/menu_media_placement.inc ../../../menu/menu_media_arrange.inc
 $(TARGET): $(SOURCES) ../../../gfx/gfx_media_controls.h \
+      ../../../gfx/gfx_media_layout.h \
            $(LRC)/formats/subtitle/rsubtitle_ass_internal.h \
            $(LRC)/formats/subtitle/rsubtitle_ass_workspace.h \
            $(LRC)/include/formats/rsubtitle_ass.h \
