@@ -794,6 +794,61 @@ static void draw_prompt(void)
          prompt_rect, prompt_label, NULL);
 }
 
+struct portrait_prompt
+{
+   int left, right, top, bottom;
+   int step, target, assignment, instruction, bar;
+};
+
+static void portrait_rect(void *ctx, unsigned dims, int x, int y,
+      unsigned w, unsigned h, uint32_t color)
+{
+   struct portrait_prompt *p = (struct portrait_prompt*)ctx;
+   if (color == 0xff46515d)
+      p->bar = y;
+   else if (color == 0xff829ab1 && h == 1)
+   {
+      if (x < p->left)
+         p->left = x;
+      if (x + (int)w > p->right)
+         p->right = x + w;
+      if (y < p->top)
+         p->top = y;
+      if (y > p->bottom)
+         p->bottom = y;
+   }
+}
+
+static void portrait_label(void *ctx, unsigned dims, int x, int y,
+      int height, const char *text, uint32_t color)
+{
+   struct portrait_prompt *p = (struct portrait_prompt*)ctx;
+   if (x != (int)VIDEO_SCALE_W(dims) / 2)
+      return;
+   if (strstr(text, " / "))
+      p->step = y;
+   else if (color == 0xffffc363)
+      p->target = y;
+   else if (color == 0xffffffff)
+      p->assignment = y;
+   else if (color == 0xffb5c5d5)
+      p->instruction = y;
+}
+
+static int check_portrait_prompt(void)
+{
+   struct portrait_prompt p = {240, 0, 320, 0, 0, 0, 0, 0, 0};
+   menu_pad_prompt_software(&p, VIDEO_SCALE_PACK(240, 320), 6, 10,
+         portrait_rect, portrait_label, NULL);
+   check(p.right - p.left >= 192 && p.right - p.left <= 204
+         && abs(p.left + p.right - 240) <= 3,
+         "portrait pad bounds %d..%d", p.left, p.right);
+   check(p.step > 0 && p.step < p.top && p.bottom < p.target
+         && p.target < p.assignment && p.assignment < p.instruction
+         && p.instruction < p.bar && p.bar < 308, "portrait prompt out of order");
+   return p.top;
+}
+
 static void check_prompt(void)
 {
    struct menu_state *menu = menu_state_get_ptr();
@@ -801,13 +856,14 @@ static void check_prompt(void)
    unsigned hold = settings->uints.input_bind_hold;
    struct retro_keybind *up = input_config_bind_edit(0, RETRO_DEVICE_ID_JOYPAD_UP);
    struct retro_keybind saved = *up;
-   int full;
+   int full, pad_top;
    settings->uints.input_bind_hold = 1;
    open_port_controls(1);
    press_ok(row("input_player1_bind_all"));
    check(menu_pad_binding(), "missing Set All Controls prompt");
    draw_prompt();
    full = prompt_fill;
+   pad_top = check_portrait_prompt();
    menu_frame();
    check(full > 0 && !strcmp(prompt_step, "1 / 24"), "unexpected first step %s", prompt_step);
    menu_driver_iterate(menu, disp_get_ptr(), anim_get_ptr(), settings, MENU_ACTION_NOOP,
@@ -824,6 +880,7 @@ static void check_prompt(void)
    check(input_driver_waiting_input_release(), "expected release after hold");
    draw_prompt();
    check(prompt_green && !strcmp(prompt_step, "2 / 24"), "missing confirmation at %s", prompt_step);
+   check(check_portrait_prompt() == pad_top, "portrait pad moved between steps");
    run_until(F_BIND_UP + 2);
    draw_prompt();
    check(!prompt_green, "confirmation lingered after release");

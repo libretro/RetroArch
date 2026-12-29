@@ -1006,9 +1006,13 @@ static void menu_pad_prompt_layout(void *ctx, unsigned dims,
    int split = stacked ? w : w * 54 / 100;
    int width = split - 4 * edge;
    int cx = split / 2;
-   int cy = stacked ? h / 4 : h / 2;
-   int left = stacked ? edge : split;
-   int top = stacked ? h / 2 : inset + edge;
+   int cy = h / 2;
+   int left = split;
+   int right = w - 2 * edge;
+   int top = inset + edge;
+   int bottom = h - top;
+   int bar_y = cy + line * 3 / 2;
+   int row_y[4];
    int bar = MAX(2, line / 7);
    int fill = (int)(width * pad_preview.progress + 0.5f);
    unsigned i;
@@ -1019,17 +1023,35 @@ static void menu_pad_prompt_layout(void *ctx, unsigned dims,
    rows[1] = pad_preview.target;
    rows[2] = pad_preview.hold[0] ? pad_preview.hold : pad_preview.assignment;
    rows[3] = pad_preview.step;
-   if (!stride)
-      line = MIN(line, cy / 4);
+   if (stacked)
+   {
+      /* Reserve the same space for every step, including a two-line
+       * instruction. The pad stays put as labels and bindings change. */
+      int pad_h;
+      /* The shell itself spans 216-218 of the 264 layout units. */
+      left = 0;
+      right = w;
+      pad_h = MIN(w * 224 / 264, h - 2 * inset - 9 * line);
+      top = (h - pad_h - 5 * line) / 2;
+      bottom = top + pad_h;
+      row_y[3] = top - line;
+      row_y[1] = bottom + line;
+      row_y[2] = bottom + 5 * line / 2;
+      row_y[0] = bottom + 5 * line;
+      bar_y = bottom + 6 * line;
+   }
+   else
+      for (i = 0; i < 4; i++)
+         row_y[i] = cy + offsets[i] * line / 2;
    rect(ctx, dims, edge, inset, w - edge * 2, h - inset * 2, 0xff22262c);
-   rect(ctx, dims, cx - width / 2, cy + line * 3 / 2,
+   rect(ctx, dims, cx - width / 2, bar_y,
          width, bar, 0xff46515d);
    if (fill > 0)
-      rect(ctx, dims, cx - width / 2, cy + line * 3 / 2,
+      rect(ctx, dims, cx - width / 2, bar_y,
             fill, bar, pad_preview.accepted_frames ? 0xff64ed97 : 0xff35e6de);
    for (i = 0; i < 4; i++)
    {
-      int y = cy + offsets[i] * line / 2;
+      int y = row_y[i];
       const char *text = rows[i];
       if (string_is_empty(text))
          continue;
@@ -1077,12 +1099,12 @@ static void menu_pad_prompt_layout(void *ctx, unsigned dims,
       }
    }
    if (stride)
-      menu_pad_software(ctx, dims, left, w - 2 * edge, top, h - inset - edge, rect, label);
+      menu_pad_software(ctx, dims, left, right, top, bottom, rect, label);
    else
    {
       struct grid_gpu_ctx *gpu = (struct grid_gpu_ctx*)ctx;
       menu_pad_draw(gpu->disp, gpu->userdata, dims, gpu->font,
-            left, w - 2 * edge, top, h - inset - edge);
+            left, right, top, bottom);
    }
 }
 
