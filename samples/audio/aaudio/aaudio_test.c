@@ -315,9 +315,17 @@ struct audio_device_list *frontend_android_audio_inputs_new(void)
    return audio_device_list_new();
 }
 static int64_t mic_cursor;
+static int32_t mic_ready = INT32_MAX;
+static unsigned mic_waits;
 static int32_t mk_read(mock_stream_t *s, void *dst, int32_t n, int64_t timeout)
 {
    int32_t i;
+   if (n > mic_ready)
+      n = mic_ready;
+   if (!n && timeout)
+      mic_waits++;
+   if (mic_ready != INT32_MAX)
+      mic_ready -= n;
    for (i = 0; i < n; i++)
       ((int16_t*)dst)[i] = (int16_t)mic_cursor++;
    return n;
@@ -329,6 +337,7 @@ static void case_microphone(void)
    unsigned rate = 0;
    int16_t samples[32];
    int pass;
+   int i;
    void *mic = driver->open_mic(context, NULL, 48000, 32, &rate);
    CHECK(!mic, "microphone permission denied");
    mic_granted = true;
@@ -348,9 +357,23 @@ static void case_microphone(void)
          slock_lock(dev_lock);
          dev_stream->state = 13; /* AAUDIO_STREAM_STATE_DISCONNECTED */
          slock_unlock(dev_lock);
-         CHECK(!driver->mic_alive(context, mic), "disconnected input is inactive");
-         CHECK(driver->start_mic(context, mic) && driver->mic_alive(context, mic),
-               "explicit restart replaces disconnected input");
+         /* The device is away at first: silence, one try, and no error. */
+         mock_refuse_device = 7;
+         i = mock_opens;
+         CHECK(driver->mic_alive(context, mic) && driver->mic_alive(context, mic)
+               && mock_opens == i + 1, "a lost input is tried for at intervals");
+         CHECK(!driver->read(context, mic, samples, sizeof(samples)),
+               "a lost input reads nothing");
+         mock_refuse_device = 0;
+         retro_sleep(600);
+         CHECK(driver->mic_alive(context, mic), "input alive after reconnecting");
+         CHECK(driver->read(context, mic, samples, sizeof(samples)) == sizeof(samples)
+               && samples[0] == 32, "a reconnected input captures");
+         mic_ready = 3000;
+         driver->drop_queued(context, mic);
+         CHECK(!mic_ready && !mic_waits, "drop empties the stream without waiting");
+         mic_ready  = INT32_MAX;
+         mic_cursor = 32;
       }
       CHECK(driver->stop_mic(context, mic) && !driver->mic_alive(context, mic), "microphone stop");
    }

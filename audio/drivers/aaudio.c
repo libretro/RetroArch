@@ -28,6 +28,7 @@
 #include <retro_math.h>
 #include <retro_spsc.h>
 #include <dynamic/dylib.h>
+#include <features/features_cpu.h>
 #include "../device_list.h"
 #include <string/stdstring.h>
 #include <rthreads/retro_eventcount.h>
@@ -1146,6 +1147,7 @@ audio_driver_t audio_aaudio = {
 
 #define AAUDIO_DIRECTION_INPUT 1
 #define AAUDIO_CAPTURE_WAIT_US 10000
+#define AAUDIO_CAPTURE_RETRY_US 500000
 
 typedef struct
 {
@@ -1154,6 +1156,8 @@ typedef struct
    int32_t device_id;
    unsigned rate;
    bool active;
+   bool wanted;               /* started by the frontend */
+   retro_time_t retry_at;     /* earliest next try at a lost stream */
 } aaudio_mic_t;
 
 static void *aaudio_mic_init(void)
@@ -1261,18 +1265,8 @@ static bool aaudio_mic_release(aaudio_mic_t *mic, AAudioStream *stream)
    return false;
 }
 
-static bool aaudio_mic_alive(const void *context, const void *handle)
+static void aaudio_mic_drop_stream(aaudio_mic_t *mic)
 {
-   const aaudio_mic_t *mic = (const aaudio_mic_t*)handle;
-   return mic && mic->active &&
-         aaudio_api.stream_get_state(mic->stream) != AAUDIO_STREAM_STATE_DISCONNECTED;
-}
-
-static bool aaudio_mic_stop(void *context, void *handle)
-{
-   aaudio_mic_t *mic = (aaudio_mic_t*)handle;
-   if (!mic)
-      return false;
    if (mic->stream)
    {
       AAudioStream *stream = mic->stream;
@@ -1281,6 +1275,15 @@ static bool aaudio_mic_stop(void *context, void *handle)
          aaudio_api.stream_close(stream);
       mic->active = false;
    }
+}
+
+static bool aaudio_mic_stop(void *context, void *handle)
+{
+   aaudio_mic_t *mic = (aaudio_mic_t*)handle;
+   if (!mic)
+      return false;
+   mic->wanted = false;
+   aaudio_mic_drop_stream(mic);
    return true;
 }
 
@@ -1290,7 +1293,7 @@ static bool aaudio_mic_start(void *context, void *handle)
    if (!mic)
       return false;
    if (mic->stream && aaudio_api.stream_get_state(mic->stream) == AAUDIO_STREAM_STATE_DISCONNECTED)
-      aaudio_mic_stop(context, handle);
+      aaudio_mic_drop_stream(mic);
    if (!mic->active)
    {
       if ((!mic->stream && !aaudio_mic_open_stream(mic, mic->rate))
@@ -1298,6 +1301,29 @@ static bool aaudio_mic_start(void *context, void *handle)
          return false;
       retro_atomic_store_release_ptr(&mic->readable, mic->stream);
       mic->active = true;
+   }
+   mic->wanted = true;
+   return true;
+}
+
+/* A route change - a headset plugged in - disconnects the stream for
+ * good, and only a new one goes on capturing. The frontend asks here
+ * before each read, on the control thread, so it is opened from here;
+ * between tries a read finds no stream and the core gets silence. */
+static bool aaudio_mic_alive(const void *context, const void *handle)
+{
+   aaudio_mic_t *mic = (aaudio_mic_t*)handle;
+   if (!mic || !mic->wanted)
+      return false;
+   if (!mic->active || aaudio_api.stream_get_state(mic->stream)
+         == AAUDIO_STREAM_STATE_DISCONNECTED)
+   {
+      retro_time_t now = cpu_features_get_time_usec();
+      if (now >= mic->retry_at)
+      {
+         mic->retry_at = now + AAUDIO_CAPTURE_RETRY_US;
+         aaudio_mic_start((void*)context, mic);
+      }
    }
    return true;
 }
@@ -1329,9 +1355,24 @@ static void aaudio_mic_devices_free(const void *context, struct audio_device_lis
    audio_device_list_free(list);
 }
 
+static void aaudio_mic_drop(void *context, void *handle)
+{
+   int16_t scratch[1024];
+   unsigned i;
+   aaudio_mic_t *mic    = (aaudio_mic_t*)handle;
+   AAudioStream *stream = aaudio_mic_borrow(mic);
+   if (!stream)
+      return;
+   for (i = 0; i < 64; i++)
+      if (aaudio_api.stream_read(stream, scratch, ARRAY_SIZE(scratch), 0) <= 0)
+         break;
+   aaudio_mic_release(mic, stream);
+}
+
 microphone_driver_t microphone_aaudio = {
    aaudio_mic_init, aaudio_mic_free, aaudio_mic_read, "aaudio", aaudio_mic_devices,
    aaudio_mic_devices_free, aaudio_mic_open, aaudio_mic_close, aaudio_mic_alive,
-   aaudio_mic_start, aaudio_mic_stop, NULL, NULL, NULL, NULL, true
+   aaudio_mic_start, aaudio_mic_stop, NULL, NULL, NULL, NULL, true,
+   NULL, aaudio_mic_drop
 };
 #endif
