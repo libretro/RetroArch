@@ -2580,6 +2580,10 @@ typedef struct coreaudio_mic
    retro_spsc_t ring;
    size_t ring_size;
    size_t cached_room; /* Producer-only lower bound on logical free bytes. */
+   /* Where capture stood when it was stopped or started: the reader
+    * drops what came before it, as only the reader moves the tail. */
+   retro_atomic_size_t discard_until;
+   retro_atomic_int_t discard_pending;
    bool ring_init;
    /* The reader's park, notified by the capture callback after each
     * slice it publishes. An eventcount,
@@ -2638,14 +2642,6 @@ static void coreaudio_mic_set_format(coreaudio_mic_t *mic, bool use_float)
 }
 
 /* The input callback, on the real-time thread. */
-/* Skip clamps the discard to published bytes. An in-flight render's
- * unpublished reservation stays valid. */
-static void coreaudio_mic_drain(coreaudio_mic_t *mic)
-{
-   if (mic && mic->ring_init)
-      retro_spsc_skip(&mic->ring, mic->ring.capacity);
-}
-
 /* Capture uses packed mono int16 or float, so a frame is 2 or 4 bytes. */
 static INLINE size_t coreaudio_mic_whole_bytes(const coreaudio_mic_t *mic, size_t bytes)
 {
@@ -2883,8 +2879,11 @@ static void coreaudio_mic_reconnect(coreaudio_mic_t *mic)
       retro_atomic_store_release_int(&mic->initialized, 0);
    }
 
-   /* Old input is obsolete even if configuring the new device fails. */
-   coreaudio_mic_drain(mic);
+   /* Old input is obsolete even if configuring the new device fails.
+    * This is the reader's thread; an in-flight render's unpublished
+    * reservation stays valid. */
+   if (mic->ring_init)
+      retro_spsc_skip(&mic->ring, mic->ring.capacity);
    if (AudioUnitSetProperty(mic->unit, kAudioOutputUnitProperty_CurrentDevice,
             kAudioUnitScope_Global, 0, &dev, sizeof(dev)) != noErr)
       return;
@@ -2941,6 +2940,19 @@ static size_t coreaudio_mic_read_size(const coreaudio_mic_t *mic, size_t len)
    return coreaudio_mic_whole_bytes(mic, len);
 }
 
+/* Reader side: what was captured before the last stop or start goes. */
+static void coreaudio_mic_retire(coreaudio_mic_t *mic)
+{
+   if (     retro_atomic_load_acquire_int(&mic->discard_pending)
+         && retro_atomic_exchange_int(&mic->discard_pending, 0))
+   {
+      size_t stale = retro_atomic_load_acquire_size(&mic->discard_until)
+                   - retro_atomic_load_relaxed_size(&mic->ring.tail);
+      if (stale <= mic->ring.capacity)
+         retro_spsc_skip(&mic->ring, stale);
+   }
+}
+
 /* Sleeps until the capture fifo holds len bytes, then says how many it
  * holds. The same bounded wait coreaudio_mic_read() does - one slice of
  * the render callback's period - without the copy, so a unit that has
@@ -2962,6 +2974,7 @@ static size_t coreaudio_mic_wait_readable(void *driver_context,
    coreaudio_mic_reconnect_if_changed(mic);
 #endif
 
+   coreaudio_mic_retire(mic);
    avail = retro_spsc_read_avail(&mic->ring);
    if (avail < coreaudio_mic_read_size(mic, len))
    {
@@ -2996,6 +3009,7 @@ static int coreaudio_mic_read(void *driver_context, void *mic_context,
    if (!len)
       return 0;
 
+   coreaudio_mic_retire(mic);
    n = retro_spsc_read(&mic->ring, buf, len);
    if (!n)
    {
@@ -3010,6 +3024,25 @@ static int coreaudio_mic_read(void *driver_context, void *mic_context,
       }
    }
    return (int)n;
+}
+
+/* The next len bytes where the ring holds them, or NULL when they are
+ * not all there in one piece: read() has the wait and the wrap. */
+static const void *coreaudio_mic_borrow(void *mic_context, size_t len)
+{
+   const void *span     = NULL;
+   coreaudio_mic_t *mic = (coreaudio_mic_t*)mic_context;
+   if (!mic || !mic->ring_init || !len
+         || len != coreaudio_mic_whole_bytes(mic, len))
+      return NULL;
+   coreaudio_mic_retire(mic);
+   return retro_spsc_peek_span(&mic->ring, &span) >= len ? span : NULL;
+}
+
+static void coreaudio_mic_release(void *mic_context, size_t len)
+{
+   coreaudio_mic_t *mic = (coreaudio_mic_t*)mic_context;
+   retro_spsc_read_end(&mic->ring, len);
 }
 
 static struct audio_device_list *coreaudio_mic_device_list_new(const void *driver_context)
@@ -3296,6 +3329,16 @@ static bool coreaudio_mic_alive(const void *driver_context, const void *mic_cont
    return mic && retro_atomic_load_acquire_int(&mic->running);
 }
 
+/* The reader may be reading, or converting a span it borrowed. */
+static void coreaudio_mic_discard(coreaudio_mic_t *mic)
+{
+   if (!mic->ring_init)
+      return;
+   retro_atomic_store_release_size(&mic->discard_until,
+         retro_atomic_load_acquire_size(&mic->ring.head));
+   retro_atomic_store_release_int(&mic->discard_pending, 1);
+}
+
 static bool coreaudio_mic_start(void *driver_context, void *mic_context)
 {
    coreaudio_mic_t *mic = (coreaudio_mic_t*)mic_context;
@@ -3310,7 +3353,7 @@ static bool coreaudio_mic_start(void *driver_context, void *mic_context)
          success = true;
       else
       {
-         coreaudio_mic_drain(mic);
+         coreaudio_mic_discard(mic);
          if (AudioOutputUnitStart(mic->unit) == noErr)
          {
             retro_atomic_store_release_int(&mic->running, 1);
@@ -3339,7 +3382,7 @@ static bool coreaudio_mic_stop(void *driver_context, void *mic_context)
    {
       status = AudioOutputUnitStop(mic->unit);
       retro_atomic_store_release_int(&mic->running, 0);
-      coreaudio_mic_drain(mic);
+      coreaudio_mic_discard(mic);
    }
    pthread_mutex_unlock(&mic->control_lock);
    return status == noErr;
@@ -3365,6 +3408,8 @@ microphone_driver_t microphone_coreaudio = {
    coreaudio_mic_start,
    coreaudio_mic_stop,
    coreaudio_mic_use_float,
-   coreaudio_mic_wait_readable
+   coreaudio_mic_wait_readable,
+   coreaudio_mic_borrow,
+   coreaudio_mic_release
 };
 #endif /* HAVE_MICROPHONE */

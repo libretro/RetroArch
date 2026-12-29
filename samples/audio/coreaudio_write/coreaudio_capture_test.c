@@ -38,6 +38,8 @@ typedef struct
    void *cb_buf;
    UInt32 max_frames_per_slice;
    size_t ring_size, cached_room;
+   retro_atomic_size_t discard_until;
+   retro_atomic_int_t discard_pending;
    retro_spsc_t ring;
 } coreaudio_mic_t;
 
@@ -294,6 +296,52 @@ static void reader_case(unsigned frame_bytes, size_t request, bool wait_first)
    retro_spsc_free(reader_fifo);
 }
 
+/* The ring's own bytes, whole and in one piece or not at all. A stop
+ * with the loan out leaves the tail to its owner. */
+static void loan_case(void)
+{
+   coreaudio_mic_t mic = {0};
+   unsigned char output[sizeof(samples)];
+   const void *lent;
+   assert(retro_spsc_init(&mic.ring, 16));
+   mic.ring_init = true;
+   mic.ring_size = 16;
+   mic.format.mBytesPerFrame = 4;
+   reader_fifo = &mic.ring;
+   assert(!coreaudio_mic_borrow(&mic, 4));
+   enqueue_samples();
+   assert(!coreaudio_mic_borrow(&mic, 0) && !coreaudio_mic_borrow(&mic, 6));
+   assert(!coreaudio_mic_borrow(&mic, 12));
+   lent = coreaudio_mic_borrow(&mic, 4);
+   assert(lent == mic.ring.buffer && !memcmp(lent, samples, 4));
+   coreaudio_mic_discard(&mic);
+   assert(retro_spsc_read_avail(&mic.ring) == 8);
+   coreaudio_mic_release(&mic, 4);
+   assert(retro_spsc_read_avail(&mic.ring) == 4);
+   /* The rest is stale; what follows is not, and wraps. */
+   enqueue_samples();
+   lent = coreaudio_mic_borrow(&mic, 8);
+   assert(lent == mic.ring.buffer + 8 && !memcmp(lent, samples, 8));
+   coreaudio_mic_release(&mic, 8);
+   /* A loan of everything there, and a discard that finds none of it. */
+   enqueue_samples();
+   assert(coreaudio_mic_borrow(&mic, 8));
+   coreaudio_mic_discard(&mic);
+   coreaudio_mic_release(&mic, 8);
+   arrival = ALREADY_QUEUED;
+   enqueue_samples();
+   assert(coreaudio_mic_wait_readable(NULL, &mic, 8) == 8);
+   assert(coreaudio_mic_read(NULL, &mic, output, 8) == 8 && !memcmp(output, samples, 8));
+   /* Four bytes either side of the wrap: read() crosses it. */
+   assert(retro_spsc_write(&mic.ring, output, 8) == 8 && retro_spsc_write(&mic.ring, output, 4) == 4);
+   assert(retro_spsc_skip(&mic.ring, 12) == 12);
+   enqueue_samples();
+   if (!mic.ring.mirror)
+      assert(!coreaudio_mic_borrow(&mic, 8));
+   assert(coreaudio_mic_read(NULL, &mic, output, 8) == 8 && !memcmp(output, samples, 8));
+   retro_spsc_free(&mic.ring);
+}
+
 int main(void)
 {
    static const unsigned limits[] = {12, 16, 24};
@@ -338,6 +386,7 @@ int main(void)
    }
    successive_renders();
    larger_device_pull();
+   loan_case();
    printf("%u capture render cases and 112 capture reader cases passed\n",
          render_cases + 2);
    return 0;
