@@ -18662,7 +18662,7 @@ static bool mic_driver_open_mic_internal(retro_microphone_t* microphone)
       return false;
 
    microphone->outgoing_size = max_samples * sizeof(int16_t);
-   microphone->outgoing_init = retro_spsc_init(&microphone->outgoing_samples,
+   microphone->outgoing_init = retro_spsc_init_mirrored(&microphone->outgoing_samples,
          microphone->outgoing_size);
    if (!microphone->outgoing_init)
       goto error;

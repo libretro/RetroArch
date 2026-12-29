@@ -1330,13 +1330,12 @@ static bool pulse_mic_start(void *driver_context, void *context)
    return context && pulse_start(context, false);
 }
 
-static bool pulse_mic_stop(void *driver_context, void *context)
+static void pulse_mic_drop(void *driver_context, void *context)
 {
    pulse_mic_t *mic = (pulse_mic_t*)context;
-   if (!mic || !pulse_stop(&mic->pa))
-      return false;
+   if (!mic)
+      return;
    pa_threaded_mainloop_lock(mic->pa.mainloop);
-   /* Discard pre-pause fragments before the next capture session. */
    while (pa_stream_readable_size(mic->pa.stream) > 0)
    {
       const void *fragment;
@@ -1347,6 +1346,15 @@ static bool pulse_mic_stop(void *driver_context, void *context)
    }
    mic->tail_used = 0;
    pa_threaded_mainloop_unlock(mic->pa.mainloop);
+}
+
+static bool pulse_mic_stop(void *driver_context, void *context)
+{
+   pulse_mic_t *mic = (pulse_mic_t*)context;
+   if (!mic || !pulse_stop(&mic->pa))
+      return false;
+   /* Discard pre-pause fragments before the next capture session. */
+   pulse_mic_drop(driver_context, mic);
    return true;
 }
 
@@ -1456,6 +1464,7 @@ static void pulse_mic_devices_free(const void *driver_context, struct audio_devi
 microphone_driver_t microphone_pulse = {
    pulse_mic_init, pulse_mic_free, pulse_mic_read, "pulse",
    pulse_mic_devices, pulse_mic_devices_free, pulse_mic_open, pulse_mic_close,
-   pulse_mic_alive, pulse_mic_start, pulse_mic_stop, NULL, pulse_mic_wait
+   pulse_mic_alive, pulse_mic_start, pulse_mic_stop, NULL, pulse_mic_wait,
+   NULL, NULL, false, NULL, pulse_mic_drop
 };
 #endif
