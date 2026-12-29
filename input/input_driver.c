@@ -22914,25 +22914,26 @@ static unsigned input_menu_stick_preview(input_driver_state_t *st,
    menu_rows_t *rows = MENU_ENTRIES_GET_SELECTION_BUF_PTR_INTERNAL(menu, 0);
    const menu_file_list_cbs_t *cbs = rows && menu->selection_ptr < rows->size
          ? (const menu_file_list_cbs_t*)rows->list[menu->selection_ptr].actiondata : NULL;
+   enum msg_hash_enums selected = cbs ? (enum msg_hash_enums)cbs->enum_idx : MSG_UNKNOWN;
    rarch_joypad_info_t info;
    unsigned port, i;
-   if (cbs && menu_setting_is_socd(cbs->enum_idx))
+   if (menu_setting_is_socd(selected))
    {
-      if (menu->stick_preview.id != cbs->enum_idx)
+      if (menu->stick_preview.id != selected)
       {
          memset(&menu->socd_preview, 0, sizeof(menu->socd_preview));
          menu->socd_preview.idle_since = st->collect_time_us - 1500000;
-         menu->stick_preview.id = cbs->enum_idx;
+         menu->stick_preview.id = selected;
       }
       return MAX_USERS;
    }
    menu->stick_preview.id = MSG_UNKNOWN;
-   if (!cbs || !menu_setting_has_input_preview(cbs->enum_idx))
+   if (!menu_setting_has_input_preview(selected))
       return MAX_USERS;
    memset(&menu->stick_preview, 0, sizeof(menu->stick_preview));
-   menu->stick_preview.id = cbs->enum_idx;
-   port = menu_analog_port(cbs->enum_idx);
-   switch (menu_analog_label(cbs->enum_idx))
+   menu->stick_preview.id = selected;
+   port = menu_analog_port(selected);
+   switch (menu_analog_label(selected))
    {
       case MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE:
          menu->stick_preview.zone = st->port_deadzone[port][0];
@@ -22954,7 +22955,7 @@ static unsigned input_menu_stick_preview(input_driver_state_t *st,
       return MAX_USERS;
    info.axis_threshold = settings->floats.input_player_axis_threshold[port];
    info.auto_binds = input_autoconf_binds[info.joy_idx];
-   if (menu_analog_label(cbs->enum_idx) == MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE)
+   if (menu_analog_label(selected) == MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE)
    {
       input_preview_triggers(st, settings, joypad, &info, port,
             menu->stick_preview.triggers);
