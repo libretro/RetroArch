@@ -200,6 +200,41 @@ void fft_process_forward(fft_t *fft,
    }
 }
 
+void fft_process_forward_padded(fft_t *fft,
+      fft_complex_t *out, const fft_complex_t *in)
+{
+   unsigned i, step_size;
+   unsigned samples = fft->size;
+
+   /* Value i of the first half lands on an even slot, and the zero half
+    * a size later on the odd slot after it, so the first pass only
+    * repeats each value. */
+   for (i = 0; i < samples >> 1; i++)
+   {
+      fft_complex_t *pair = out + fft->bitinverse_buffer[i];
+      pair[0] = in[i];
+      pair[1] = in[i];
+   }
+
+   for (step_size = 2; step_size < samples; step_size <<= 1)
+      butterflies(out, fft->phase_lut + samples, -1, step_size, samples);
+}
+
+const fft_complex_t *fft_process_inverse_filtered(fft_t *fft,
+      const fft_complex_t *in, const fft_complex_t *filter)
+{
+   unsigned i, step_size;
+   unsigned samples   = fft->size;
+   fft_complex_t *out = fft->interleave_buffer;
+
+   for (i = 0; i < samples; i++)
+      out[fft->bitinverse_buffer[i]] = fft_complex_mul(in[i], filter[i]);
+
+   for (step_size = 1; step_size < samples; step_size <<= 1)
+      butterflies(out, fft->phase_lut + samples, 1, step_size, samples);
+   return out;
+}
+
 void fft_process_forward_stereo_window(fft_t *fft, fft_complex_t *out,
       const float *stereo, const float *window, unsigned offset)
 {

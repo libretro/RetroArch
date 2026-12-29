@@ -41,6 +41,16 @@ void fft_process_forward_complex(fft_t *fft,
 void fft_process_forward_stereo_window(fft_t *fft, fft_complex_t *out,
       const float *stereo, const float *window, unsigned offset);
 
+/* First half of the transform from in, size / 2 values, the second half
+ * taken as zero. Output must not alias the input. */
+void fft_process_forward_padded(fft_t *fft,
+      fft_complex_t *out, const fft_complex_t *in);
+
+/* Inverse transform of in times filter, not divided by the size. The
+ * result is the transform's own scratch, good until its next inverse. */
+const fft_complex_t *fft_process_inverse_filtered(fft_t *fft,
+      const fft_complex_t *in, const fft_complex_t *filter);
+
 void fft_process_forward(fft_t *fft,
       fft_complex_t *out, const float *in, unsigned step);
 
