@@ -67,6 +67,7 @@ enum pl_thumb_match_status
    PL_THUMB_MATCH_SORT,
    PL_THUMB_MATCH_SERIALIZE,
    PL_THUMB_MATCH_SUM,
+   PL_THUMB_MATCH_FLUSH,
    PL_THUMB_MATCH_WRITE,
    PL_THUMB_MATCH_DONE
 };
@@ -280,7 +281,8 @@ static void pl_thumb_match_close(pl_thumb_match_t *m)
 {
    if (!m->file)
       return;
-   if (m->status == PL_THUMB_MATCH_WRITE)
+   /* A temporary output can stay open between serialized batches. */
+   if (m->writer)
       filestream_commit_atomic(m->file, m->cache_path, false);
    else
       filestream_close(m->file);
@@ -1628,7 +1630,8 @@ static bool pl_thumb_match_any_uncovered(const pl_thumb_match_t *m)
    return false;
 }
 
-/* One record per call, into memory, so unchanged bytes are not written.
+/* One record per call. Only a refresh with an existing cache needs
+ * the complete output for comparison before opening the temporary file.
  * A save's notes come first: the load's sort keeps them first for their
  * entry, so its find meets them before the table's names. */
 static void pl_thumb_match_serialize(pl_thumb_match_t *m)
@@ -1638,6 +1641,7 @@ static void pl_thumb_match_serialize(pl_thumb_match_t *m)
    const char *key[4];
    const char *names[GFX_THUMBNAIL_RESULT_TYPES];
    size_t notes = gfx_thumbnail_results_count(m->notes);
+   bool compare = (m->flags & PL_THUMB_MATCH_FLAG_CACHE_FOUND) != 0;
 
    if (!m->writer)
    {
@@ -1689,17 +1693,32 @@ static void pl_thumb_match_serialize(pl_thumb_match_t *m)
          }
       PL_THUMB_RAW(m->writer, "}");
       m->pos++;
-      return;
+      if (compare || rjsonwriter_count_memory_buffer(m->writer) < PL_THUMB_MATCH_CHUNK)
+         return;
+      m->status = PL_THUMB_MATCH_FLUSH;
    }
-   PL_THUMB_RAW(m->writer, "\n  ]\n}\n");
+   else
+   {
+      PL_THUMB_RAW(m->writer, "\n  ]\n}\n");
+      m->status = compare ? PL_THUMB_MATCH_SUM : PL_THUMB_MATCH_WRITE;
+   }
    if (!(m->out = rjsonwriter_get_memory_buffer(m->writer, &_len)))
    {
+      pl_thumb_match_close(m);
       m->status = PL_THUMB_MATCH_DONE;
       return;
    }
+   if (!compare && !m->file)
+   {
+      if (!m->listed)
+      {
+         m->status = PL_THUMB_MATCH_DONE;
+         return;
+      }
+      m->flags |= PL_THUMB_MATCH_FLAG_CHANGED;
+   }
    m->buf_len = (size_t)_len;
    m->buf_pos = 0;
-   m->status  = PL_THUMB_MATCH_SUM;
 }
 
 #undef PL_THUMB_RAW
@@ -1707,7 +1726,6 @@ static void pl_thumb_match_serialize(pl_thumb_match_t *m)
 /* The new bytes' crc, a chunk per call */
 static void pl_thumb_match_sum(pl_thumb_match_t *m)
 {
-   bool same;
    size_t want = m->buf_len - m->buf_pos;
 
    if (want > PL_THUMB_MATCH_CHUNK)
@@ -1716,20 +1734,12 @@ static void pl_thumb_match_sum(pl_thumb_match_t *m)
          (const uint8_t*)m->out + m->buf_pos, want);
    if ((m->buf_pos += want) < m->buf_len)
       return;
-   if (m->flags & PL_THUMB_MATCH_FLAG_SAVE)
-      same = false;
-   else if (m->flags & PL_THUMB_MATCH_FLAG_CACHE_FOUND)
-      same = (m->out_crc == m->cache_crc);
-   else
-      same = !gfx_thumbnail_results_count(m->results);
-   if (!same)
-      m->flags |= PL_THUMB_MATCH_FLAG_CHANGED;
-   /* Not for a playlist deleted meanwhile */
-   if (same || !path_is_valid(m->playlist_config.path))
+   if (m->out_crc == m->cache_crc)
    {
       m->status = PL_THUMB_MATCH_DONE;
       return;
    }
+   m->flags |= PL_THUMB_MATCH_FLAG_CHANGED;
    m->buf_pos = 0;
    m->status  = PL_THUMB_MATCH_WRITE;
 }
@@ -1742,7 +1752,8 @@ static void pl_thumb_match_write(pl_thumb_match_t *m)
    if (!m->file)
    {
       /* A read-only folder keeps the table in memory only */
-      if (!(m->file = filestream_open_atomic(m->cache_path)))
+      if (!path_is_valid(m->playlist_config.path)
+            || !(m->file = filestream_open_atomic(m->cache_path)))
          m->status = PL_THUMB_MATCH_DONE;
       return;
    }
@@ -1759,6 +1770,15 @@ static void pl_thumb_match_write(pl_thumb_match_t *m)
       filestream_commit_atomic(m->file, m->cache_path, false);
       m->file   = NULL;
       m->status = PL_THUMB_MATCH_DONE;
+      return;
+   }
+   if (m->status == PL_THUMB_MATCH_FLUSH)
+   {
+      /* All writes borrowed the writer's buffer. Reuse it only after
+       * the last byte of this batch has reached the temporary file. */
+      m->out = NULL;
+      rjsonwriter_erase_memory_buffer(m->writer, 0);
+      m->status = PL_THUMB_MATCH_SERIALIZE;
       return;
    }
    /* Nor for one deleted while this was written */
@@ -1827,6 +1847,7 @@ static void pl_thumb_match_step(pl_thumb_match_t *m, nbio_budget_t *b)
       case PL_THUMB_MATCH_SUM:
          pl_thumb_match_sum(m);
          break;
+      case PL_THUMB_MATCH_FLUSH:
       case PL_THUMB_MATCH_WRITE:
          pl_thumb_match_write(m);
          break;

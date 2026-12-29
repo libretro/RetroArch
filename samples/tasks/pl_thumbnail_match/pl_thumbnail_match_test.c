@@ -2227,6 +2227,50 @@ static void lane_hidden_table(void)
       fprintf(stderr, "[pass] hidden table name\n");
 }
 
+/* Cancel an explicit save between batches, with the old cache still
+ * in place and the writer ready to reuse its buffer. */
+static void lane_cancel_batch(void)
+{
+   pl_thumb_match_t *m = (pl_thumb_match_t*)calloc(1, sizeof(*m));
+   char *label = (char*)malloc(PL_THUMB_MATCH_CHUNK + 1);
+   char *old;
+   unsigned steps = 0;
+   CHECK(m && label, "allocate batch fixture");
+   if (!m || !label)
+   {
+      free(label);
+      free(m);
+      return;
+   }
+   fixture_init();
+   CHECK(write_text(cache_path, "original"), "seed cache before save");
+   playlist_config_set_path(&m->playlist_config, pl_path);
+   strlcpy(m->cache_path, cache_path, sizeof(m->cache_path));
+   filestream_atomic_temp_name(m->path, sizeof(m->path), cache_path);
+   m->flags = PL_THUMB_MATCH_FLAG_SAVE;
+   m->status = PL_THUMB_MATCH_SERIALIZE;
+   m->notes = gfx_thumbnail_results_new();
+   memset(label, 'x', PL_THUMB_MATCH_CHUNK);
+   label[PL_THUMB_MATCH_CHUNK] = 0;
+   CHECK(gfx_thumbnail_results_add(m->notes, "a", label, "", SYS) == 0
+         && gfx_thumbnail_results_set(m->notes, 0, 0, "art.png"),
+         "one note spans two writes");
+   free(label);
+   while (steps++ < 16 && m->status != PL_THUMB_MATCH_DONE
+         && !(m->file && m->status == PL_THUMB_MATCH_SERIALIZE))
+      pl_thumb_match_step(m, NULL);
+   CHECK(m->file && m->writer && !m->out && path_is_valid(m->path)
+         && !rjsonwriter_count_memory_buffer(m->writer),
+         "reuse the drained buffer before writing the footer");
+   pl_thumb_match_fail(m);
+   old = read_cache();
+   CHECK(old && !strcmp(old, "original") && !path_is_valid(m->path),
+         "cancel between batches removes only the temporary file");
+   free(old);
+   pl_thumb_match_deinit(m);
+   free(m);
+}
+
 /* Quitting cancels every task; a write cut short leaves no file. */
 static void lane_cancel_write(void)
 {
@@ -3678,6 +3722,8 @@ static size_t last_t1_moved;
 static unsigned save_items;
 static unsigned save_sorting;
 static size_t most_save_recs;
+static size_t most_stream_bytes;
+static size_t stream_crc_bytes;
 static const void *last_save;
 static size_t last_save_pos;
 
@@ -3701,6 +3747,13 @@ static void measure_item(retro_task_t *task, retro_time_t took)
    if (task->handler != task_pl_thumbnail_match_handler || !m)
       return;
    count_leftovers(task, took);
+   if (m->writer && !(m->flags & PL_THUMB_MATCH_FLAG_CACHE_FOUND))
+   {
+      size_t bytes = rjsonwriter_count_memory_buffer(m->writer);
+      if (bytes > most_stream_bytes)
+         most_stream_bytes = bytes;
+      stream_crc_bytes += crc_item;
+   }
    index_moves = sort_delta(m->index && m->index->sorting ? m->index : NULL,
          m->index ? &m->index->work.sort : NULL,
          &last_index, &last_index_moved);
@@ -3833,6 +3886,7 @@ static void lane_bounded(void)
    config->capacity = BIG_ENTRIES;
    playlist_config_set_path(config, big_pl);
    most_moves  = most_sum = most_reads = 0;
+   most_stream_bytes = stream_crc_bytes = 0;
    all_moves   = all_sum  = all_reads  = 0;
    index_items = t1_items = 0;
    kept_playlist = kept_rdbs = kept_hits = leftovers = 0;
@@ -3875,6 +3929,12 @@ static void lane_bounded(void)
          save_sorting);
    CHECK(most_moves <= GFX_THUMBNAIL_MATCH_SORT_STEP,
          "one item moved %u records", (unsigned)most_moves);
+   /* The fixture's records are under 1 KiB. Only the record crossing
+    * the chunk boundary may extend the writer beyond one chunk. */
+   CHECK(most_stream_bytes >= PL_THUMB_MATCH_CHUNK
+         && most_stream_bytes < PL_THUMB_MATCH_CHUNK + 1024 && !stream_crc_bytes,
+         "stream new caches and saves: %u buffered, %u summed",
+         (unsigned)most_stream_bytes, (unsigned)stream_crc_bytes);
    CHECK(most_sum <= PL_THUMB_MATCH_CHUNK, "one item summed %u bytes",
          (unsigned)most_sum);
    CHECK(most_reads <= PL_THUMB_MATCH_RECORDS, "one item read %u rdb records",
@@ -5150,6 +5210,7 @@ int main(void)
    lane_resolve(true);
    lane_changes();
    lane_deleted();
+   lane_cancel_batch();
    lane_cancel_write();
    lane_forget_race();
    lane_portable();
