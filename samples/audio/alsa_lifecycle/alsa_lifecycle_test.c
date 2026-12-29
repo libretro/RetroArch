@@ -44,6 +44,7 @@ static unsigned failures = 0;
 static int      scr_can_pause  = 1;   /* what hw_params reports */
 static int      scr_pause_rc   = 0;   /* what snd_pcm_pause() returns */
 static unsigned n_pause_on, n_pause_off, n_drop, n_prepare;
+static int      scr_state = -1;
 
 /* The write loop: what writei returns each call, and how many waits. */
 static int      scr_writei_seq[16];   /* frames accepted or a negative error; unscripted calls accept all */
@@ -70,6 +71,11 @@ int __real_snd_pcm_drop(snd_pcm_t *pcm);
 int __wrap_snd_pcm_drop(snd_pcm_t *pcm)
 {
    n_drop++;
+   if (scr_state >= 0)
+   {
+      scr_state = SND_PCM_STATE_SETUP;
+      return 0;
+   }
    return __real_snd_pcm_drop(pcm);
 }
 
@@ -77,6 +83,11 @@ int __real_snd_pcm_prepare(snd_pcm_t *pcm);
 int __wrap_snd_pcm_prepare(snd_pcm_t *pcm)
 {
    n_prepare++;
+   if (scr_state >= 0)
+   {
+      scr_state = SND_PCM_STATE_PREPARED;
+      return 0;
+   }
    return __real_snd_pcm_prepare(pcm);
 }
 
@@ -109,7 +120,6 @@ int __wrap_snd_pcm_wait(snd_pcm_t *pcm, int timeout)
  * prepares an overrun or suspended stream - or, when a resume is
  * scripted, takes a suspended one straight back to running - and
  * snd_pcm_start() refuses anything that is not prepared. */
-static int      scr_state = -1;
 static int      scr_resume_running;
 static unsigned n_start;
 static int fail_next_start;
@@ -554,6 +564,35 @@ static void s_stopped_capture(void)
    got = microphone_alsa.read(drv, mic, buf, sizeof(buf));
    CHECK(got < 0 && n_start == 0 && n_recover == 0,
          "a paused capture: read returned %d, %u start(s)", got, n_start);
+
+   /* The frontend asks alive() before every read, so an overrun has to
+    * pass for alive or the read that mends it never comes. Stop and
+    * start have to take the stream from there as well, and a stop must
+    * not keep the queue, as a pause would. */
+   {
+      static const int down[] = { SND_PCM_STATE_XRUN, SND_PCM_STATE_SUSPENDED };
+      unsigned i;
+      for (i = 0; i < 2; i++)
+      {
+         reset_counts();
+         scr_state = down[i];
+         CHECK(microphone_alsa.mic_alive(drv, mic), "state %d is not alive", down[i]);
+         CHECK(microphone_alsa.start_mic(drv, mic) && scr_state == SND_PCM_STATE_RUNNING,
+               "start from state %d left %d", down[i], scr_state);
+         scr_state = down[i];
+         CHECK(microphone_alsa.stop_mic(drv, mic) && !microphone_alsa.mic_alive(drv, mic),
+               "stop from state %d", down[i]);
+         CHECK(microphone_alsa.start_mic(drv, mic) && microphone_alsa.mic_alive(drv, mic),
+               "restart after state %d", down[i]);
+      }
+      reset_counts();
+      scr_state = SND_PCM_STATE_RUNNING;
+      CHECK(microphone_alsa.stop_mic(drv, mic) && n_drop == 1 && !n_pause_on,
+            "a stop kept the queue: %u drops, %u pauses", n_drop, n_pause_on);
+      CHECK(microphone_alsa.start_mic(drv, mic), "restart after a drop");
+      scr_state = SND_PCM_STATE_DISCONNECTED;
+      CHECK(!microphone_alsa.mic_alive(drv, mic), "a device that is gone is alive");
+   }
 
    /* Stop while readi is returning its first frame. */
    reset_counts();

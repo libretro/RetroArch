@@ -240,10 +240,22 @@ static bool alsa_microphone_mic_alive(const void *driver_context, const void *mi
    alsa_microphone_handle_t *mic = (alsa_microphone_handle_t*)mic_context;
    (void)driver_context;
 
-   if (!mic)
+   if (!mic || !retro_atomic_load_acquire_int(&mic->on))
       return false;
 
-   return snd_pcm_state(mic->pcm) == SND_PCM_STATE_RUNNING;
+   /* An overrun or a suspend stops the stream until the next read
+    * brings it back, and the frontend asks here before it reads. */
+   switch (snd_pcm_state(mic->pcm))
+   {
+      case SND_PCM_STATE_RUNNING:
+      case SND_PCM_STATE_PREPARED:
+      case SND_PCM_STATE_XRUN:
+      case SND_PCM_STATE_SUSPENDED:
+         return true;
+      default:
+         break;
+   }
+   return false;
 }
 
 static struct audio_device_list *alsa_microphone_device_list_new(const void *data)
