@@ -11230,7 +11230,9 @@ bool menu_mixer_load_slot(unsigned slot, const char *source)
 #endif
       return true;
    }
+#ifdef HAVE_NETWORKING
 failed:
+#endif
    menu_mixer_load_failed();
    return false;
 }
