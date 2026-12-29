@@ -2509,7 +2509,12 @@ static void ciso_lane(const char *root, const char *pl_dir,
 {
    static const db_rec_t gc_recs[] = {
       { "Cube The Game", "DL-DOL-GALE-USA", 0x3C150001u, 2 * CISO_BLOCK },
-      { "Gap The Game",  "DL-DOL-GAPE-USA", 0x3C150003u, 2 * CISO_BLOCK }
+      { "Gap The Game",  "DL-DOL-GAPE-USA", 0x3C150003u, 2 * CISO_BLOCK },
+      { "Region K Game", "DL-DOL-GNEK-KOR", 0x3C150004u, 2 * CISO_BLOCK },
+      { "Region W Game", "DL-DOL-GTEW-KOR", 0x3C150005u, 2 * CISO_BLOCK },
+      { "Region U Game", "DL-DOL-GAFU-AUS", 0x3C150006u, 2 * CISO_BLOCK },
+      { "Region M Game", "DL-DOL-GAZM-SWE", 0x3C150007u, 2 * CISO_BLOCK },
+      { "Region Z Game", "DL-DOL-GHLZ-EUT", 0x3C150008u, 2 * CISO_BLOCK }
    };
    static const db_rec_t wii_recs[] = {
       { "Wii The Game",  "RMCE01",          0x3C150002u, 2 * CISO_BLOCK }
@@ -2518,6 +2523,7 @@ static void ciso_lane(const char *root, const char *pl_dir,
    char *ciso_in = (char*)malloc(512);
    char *p       = (char*)malloc(1024);
    bool  started;
+   unsigned i;
 
    if (!ciso_db || !ciso_in || !p)
    {
@@ -2546,6 +2552,14 @@ static void ciso_lane(const char *root, const char *pl_dir,
    sprintf(p, "%s/52_gap.ciso", ciso_in);
    if (!write_ciso(p, 1, "GAPE01", "\xc2\x33\x9f\x3d", 0x1c))
    { check(0, "fixture", "could not write image"); goto end; }
+   for (i = 2; i < ARRAY_SIZE(gc_recs); i++)
+   {
+      char id[7];
+      sprintf(id, "%.4s01", gc_recs[i].serial + 7);
+      sprintf(p, "%s/%u_region.ciso", ciso_in, 51 + i);
+      if (!write_ciso(p, 0, id, "\xc2\x33\x9f\x3d", 0x1c))
+      { check(0, "fixture", "could not write image"); goto end; }
+   }
 
    strlcpy(config_get_ptr()->paths.path_content_database, ciso_db,
          sizeof(config_get_ptr()->paths.path_content_database));
@@ -2566,6 +2580,9 @@ static void ciso_lane(const char *root, const char *pl_dir,
          "GameCube CISO matches by serial", "50_cube.ciso");
    check(!file_contains(p, "52_gap.ciso"),
          "CISO read as its disc image", "52_gap.ciso unmatched");
+   for (i = 2; i < ARRAY_SIZE(gc_recs); i++)
+      check(file_contains(p, gc_recs[i].name),
+            "GameCube region matches by serial", gc_recs[i].serial);
    sprintf(p, "%s/Test Wii.lpl", pl_dir);
    check(   file_contains(p, "51_wii.ciso")
          && file_contains(p, "Wii The Game"),
