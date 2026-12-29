@@ -1707,6 +1707,172 @@ static void run_section_stall(void)
    }
 }
 
+/* ---- a peer that takes the request slower than it is sent ---- */
+
+#define SLOW_LEN  (192 * 1024)
+
+struct slow_srv
+{
+   int    fd;
+   size_t takes;     /* of the request, then no more: 0 for all of it */
+   size_t taken;
+   int    stop;
+};
+
+/* One request: 4 KiB every 25 ms out of a small receive buffer, so that
+ * the rest waits in the sender's. */
+static void *slow_main(void *arg)
+{
+   struct slow_srv *s = (struct slow_srv*)arg;
+   static char buf[4096];
+   size_t want = SLOW_LEN;
+   int fd      = accept(s->fd, NULL, NULL);
+   if (fd < 0)
+      return NULL;
+   while (     s->taken < want && (!s->takes || s->taken < s->takes)
+            && !__atomic_load_n(&s->stop, __ATOMIC_RELAXED))
+   {
+      ssize_t n = recv(fd, buf, sizeof(buf), 0);
+      if (n <= 0)
+         break;
+      if (!s->taken)
+      {
+         char *end;
+         buf[n < (ssize_t)sizeof(buf) ? n : (ssize_t)sizeof(buf) - 1] = '\0';
+         if ((end = strstr(buf, "\r\n\r\n")))
+            want += (size_t)(end - buf) + 4;
+      }
+      s->taken += (size_t)n;
+      usleep(25 * 1000);
+   }
+   if (s->taken >= want)
+      send_all(fd, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n"
+            "Connection: close\r\n\r\nok", 59);
+   while (!__atomic_load_n(&s->stop, __ATOMIC_RELAXED))
+      usleep(10 * 1000);
+   close(fd);
+   return NULL;
+}
+
+static int slow_open(struct slow_srv *s, size_t takes, pthread_t *th)
+{
+   struct sockaddr_in a;
+   socklen_t al = sizeof(a);
+   int small    = 4096;
+
+   memset(s, 0, sizeof(*s));
+   memset(&a, 0, sizeof(a));
+   s->takes          = takes;
+   s->fd             = socket(AF_INET, SOCK_STREAM, 0);
+   a.sin_family      = AF_INET;
+   a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+   setsockopt(s->fd, SOL_SOCKET, SO_RCVBUF, &small, sizeof(small));
+   if (     bind(s->fd, (struct sockaddr*)&a, sizeof(a))
+         || listen(s->fd, 1)
+         || getsockname(s->fd, (struct sockaddr*)&a, &al)
+         || pthread_create(th, NULL, slow_main, s))
+   {
+      close(s->fd);
+      return -1;
+   }
+   return ntohs(a.sin_port);
+}
+
+static void slow_close(struct slow_srv *s, pthread_t th)
+{
+   __atomic_store_n(&s->stop, 1, __ATOMIC_RELAXED);
+   pthread_join(th, NULL);
+   close(s->fd);
+}
+
+static int64_t slow_put(struct xfer *x, size_t takes)
+{
+   struct slow_srv s;
+   pthread_t th;
+   char url[64];
+   int64_t ms;
+   int port = slow_open(&s, takes, &th);
+
+   memset(x, 0, sizeof(*x));
+   if (port < 0)
+      return -1;
+   snprintf(url, sizeof(url), "http://127.0.0.1:%d/slow", port);
+   x->method     = "PUT";
+   x->use_source = 1;
+   x->source_len = SLOW_LEN;
+   ms            = now_ms();
+   xfer_run_url(x, url);
+   ms            = now_ms() - ms;
+   slow_close(&s, th);
+   return ms;
+}
+
+static bool stop_soon(void *ud) { return now_ms() > *(int64_t*)ud; }
+
+/* The same without HTTP, by socket_transfer_moving(), as the SMB and NFS
+ * clients do: a request and its answer. @stop_ms: given up after those.
+ * 1 when both went through. */
+static int slow_moving(size_t takes, int64_t stop_ms, int64_t *ms)
+{
+   static unsigned char req[SLOW_LEN + 4];
+   struct sockaddr_in a;
+   struct slow_srv s;
+   pthread_t th;
+   char answer[59];
+   int64_t stop_at;
+   int ok   = 0;
+   int fd   = socket(AF_INET, SOCK_STREAM, 0);
+   int port = slow_open(&s, takes, &th);
+
+   if (port < 0)
+      return -1;
+   memcpy(req, "\r\n\r\n", 4);
+   memset(&a, 0, sizeof(a));
+   a.sin_family      = AF_INET;
+   a.sin_port        = htons((uint16_t)port);
+   a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+   *ms               = now_ms();
+   stop_at           = *ms + stop_ms;
+   if (!connect(fd, (struct sockaddr*)&a, sizeof(a)) && socket_nonblock(fd))
+      ok =     socket_transfer_moving(fd, req, sizeof(req), true, STALL_MS, 0,
+                  stop_ms ? stop_soon : NULL, &stop_at)
+            && socket_transfer_moving(fd, answer, sizeof(answer), false, STALL_MS,
+                  0, stop_ms ? stop_soon : NULL, &stop_at)
+            && !memcmp(answer + 57, "ok", 2);
+   *ms = now_ms() - *ms;
+   slow_close(&s, th);
+   close(fd);
+   return ok;
+}
+
+static void run_section_slow_peer(void)
+{
+   struct xfer a;
+   int64_t ms;
+
+   printf("--- a slow peer ---\n");
+#ifdef __linux__
+   ms = slow_put(&a, 0);
+   if (a.err || ms <= STALL_MS)
+      fprintf(stderr, "slow: err=%d status=%d ms=%ld\n", a.err, a.status, (long)ms);
+   check(!a.err && body_is(&a, "ok") && ms > STALL_MS * 3 / 2,
+         "a request that takes longer than the stall bound to leave the system's buffer: succeeds");
+   xfer_free(&a);
+#endif
+   ms = slow_put(&a, 48 * 1024);
+   check(a.done && a.err && ms >= STALL_MS && ms < CASE_MS,
+         "a peer that stops taking it halfway: fails once stalled");
+   xfer_free(&a);
+#ifdef __linux__
+   check(slow_moving(0, 0, &ms) == 1 && ms > STALL_MS * 3 / 2,
+         "socket_transfer_moving(): one that takes longer than the timeout goes through");
+#endif
+   check(!slow_moving(48 * 1024, 0, &ms) && ms >= STALL_MS && ms < CASE_MS,
+         "socket_transfer_moving(): a peer that stops: fails after the timeout");
+   check(!slow_moving(0, 200, &ms) && ms >= 200 && ms < STALL_MS,
+         "socket_transfer_moving(): given up when told to");
+}
+
 /* ---- URL userinfo sent as Basic credentials ---- */
 
 static void run_section_userinfo(void)
@@ -1824,6 +1990,7 @@ int main(void)
    run_section_interim_framing();
    run_section_body_edges();
    run_section_stall();
+   run_section_slow_peer();
    run_section_userinfo();
 
    srv_shutdown();

@@ -193,9 +193,42 @@ bool cloud_sync_read(const char *path, const char *file,
    sthread_detach(t);
    return true;
 }
+/* Set, an upload is under way until upload_finish(); unset, it is an
+ * unexpected transfer. */
+#define UPLOADS_MAX 16
+static int uploads_hold;
+static struct
+{
+   cloud_sync_complete_handler_t cb;
+   void  *ud;
+   RFILE *file;
+   char   key[64];
+} uploads[UPLOADS_MAX];
+static unsigned uploads_started, uploads_finished;
+
 bool cloud_sync_update(const char *path, RFILE *file,
       cloud_sync_version_t *version, cloud_sync_complete_handler_t cb, void *user_data)
-{ (void)path; (void)file; (void)cb; (void)user_data; transfers++; return false; }
+{
+   (void)version;
+   if (!uploads_hold || uploads_started == UPLOADS_MAX)
+   {
+      transfers++;
+      return false;
+   }
+   uploads[uploads_started].cb   = cb;
+   uploads[uploads_started].ud   = user_data;
+   uploads[uploads_started].file = file;
+   strlcpy(uploads[uploads_started].key, path, sizeof(uploads[0].key));
+   uploads_started++;
+   return true;
+}
+
+/* The oldest one under way */
+static void upload_finish(int ok)
+{
+   unsigned i = uploads_finished++;
+   uploads[i].cb(uploads[i].ud, uploads[i].key, ok != 0, uploads[i].file);
+}
 bool cloud_sync_free(const char *path, cloud_sync_version_t *version, cloud_sync_complete_handler_t cb,
       void *user_data)
 { (void)path; (void)cb; (void)user_data; transfers++; return false; }
@@ -831,6 +864,81 @@ static void queue_run(int ends)
    unlink(path);
 }
 
+/* Large files, one that the server has already among them, and small ones,
+ * all uploads left under way by the server. */
+static void large_lane(void)
+{
+   /* L: 1 MiB, new; S: the same, synced already; s: small, new */
+   static const char files[] = "LLSssLLsL";
+   task_cloud_sync_state_t *st   = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
+   retro_task_t            *task = task_init();
+   char     path[256], key[32];
+   unsigned i;
+
+   st->dirlist                 = test_roots(dir, NULL);
+   st->server_manifest         = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
+   st->local_manifest          = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
+   st->current_manifest        = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
+   st->updated_server_manifest = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
+   st->updated_local_manifest  = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
+   strlcpy(st->dir_core_assets, dir, sizeof(st->dir_core_assets));
+   retro_atomic_int_init(&st->waiting, 0);
+   retro_atomic_int_init(&st->phase, (int)CLOUD_SYNC_PHASE_DIFF);
+   for (i = 0; i < sizeof(files) - 1; i++)
+   {
+      size_t size = files[i] == 's' ? 1000 : CS_LARGE_FILE;
+      snprintf(key,  sizeof(key),  "saves/l%u.srm", i);
+      snprintf(path, sizeof(path), "%s/l%u.srm", dir, i);
+      write_file(path, size, i);
+      list_add(st->current_manifest, key, path, NULL);
+      st->current_manifest->list[i].bytes = size;
+      if (files[i] == 'S')
+      {
+         list_add(st->server_manifest, key, NULL, hash_of(path));
+         list_add(st->local_manifest,  key, NULL, hash_of(path));
+      }
+   }
+
+   task_cloud_sync_task_setup(task, st, "Cloud Sync in progress");
+   grant           = 100;
+   transfers       = 0;
+   uploads_hold    = 1;
+   uploads_started = uploads_finished = 0;
+#define LARGE_RUN() for (i = 0; i < 200; i++) task_cloud_sync_task_handler(task)
+   LARGE_RUN();
+   check("large uploads: two under way, small ones next to them",
+         uploads_started == 4 && st->large == 2);
+   upload_finish(1);
+   LARGE_RUN();
+   check("large uploads: one through, the next starts",
+         uploads_started == 5 && st->large == 2);
+   upload_finish(0);
+   LARGE_RUN();
+   check("large uploads: one failed, likewise, and what follows it",
+         uploads_started == 7 && st->large == 2);
+   while (uploads_finished < uploads_started)
+   {
+      upload_finish(1);
+      LARGE_RUN();
+   }
+#undef LARGE_RUN
+   check("large uploads: every one is sent, and none left counted",
+         uploads_started == 8 && !st->large
+         && task_cloud_sync_phase_get(st) != CLOUD_SYNC_PHASE_DIFF);
+   uploads_hold = 0;
+
+   for (i = 0; i < sizeof(files) - 1; i++)
+   {
+      snprintf(path, sizeof(path), "%s/l%u.srm", dir, i);
+      unlink(path);
+   }
+   snprintf(path, sizeof(path), "%s/manifest.local", dir);
+   unlink(path);
+   task_cloud_sync_cleanup(task);
+   free(task->title);
+   free(task);
+}
+
 static void queue_lane(void)
 {
    queue_run(1);
@@ -941,6 +1049,7 @@ int main(void)
 #ifdef OLD_ASIDES
    server_aside_lane("saves/x.srm.old2");
 #endif
+   large_lane();
    queue_lane();
    begin_lane();
    followup_lane();

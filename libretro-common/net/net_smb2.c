@@ -206,6 +206,7 @@ struct rsmb_ctx
    uint64_t session_id;
    uint8_t  cut;              /* rsmb_was_cut()'s */
    uint8_t  timed_out;        /* rsmb_timed_out()'s */
+   size_t   sent;             /* about the largest request on its way */
    uint64_t previous;         /* PreviousSessionId: rsmb_set_previous() */
    uint64_t message_id;
    uint32_t tree_id;
@@ -429,46 +430,22 @@ static bool rsmb_cancelled(struct rsmb_ctx *c)
    return true;
 }
 
-/* Only cancellable operations use short waits. Keep the existing transport
- * path for streams and other callers without a cancellation callback. */
+static bool rsmb_stop(void *data)
+{
+   struct rsmb_ctx *c = (struct rsmb_ctx*)data;
+   return rsmb_cancelled(c) || c->fd < 0;
+}
+
+/* The timeout is of silence: a write of 1 MiB takes a slow link longer.
+ * Only cancellable operations use short waits. */
 static bool rsmb_transfer_once(struct rsmb_ctx *c, void *data, size_t len, bool send)
 {
-   uint8_t *p = (uint8_t*)data;
-   retro_time_t deadline;
    if (c->fd < 0)
       return false;
-   if (!c->cancelled)
-      return send
-         ? socket_send_all_blocking_with_timeout(c->fd, data, len,
-               (int)c->timeout * 1000, true)
-         : socket_receive_all_blocking_with_timeout(c->fd, data, len,
-               (int)c->timeout * 1000);
-   deadline = cpu_features_get_time_usec() + (retro_time_t)c->timeout * 1000000;
-   while (len)
-   {
-      ssize_t n;
-      bool error = false, ready = true;
-      int remaining;
-      if (rsmb_cancelled(c) || c->fd < 0)
-         return false;
-      n = send ? socket_send_all_nonblocking(c->fd, p, len, true)
-         : socket_receive_all_nonblocking(c->fd, &error, p, len);
-      if (n < 0 || error)
-         return false;
-      p += n;
-      len -= n;
-      if (!len)
-         return !rsmb_cancelled(c);
-      remaining = (int)((deadline - cpu_features_get_time_usec()) / 1000);
-      if (remaining <= 0)
-         return false;
-      if (remaining > 50)
-         remaining = 50;
-      if (!socket_wait(c->fd, send ? NULL : &ready,
-               send ? &ready : NULL, remaining))
-         return false;
-   }
-   return true;
+   if (!socket_transfer_moving(c->fd, data, len, send,
+            (int)c->timeout * 1000, c->sent, c->cancelled ? rsmb_stop : NULL, c))
+      return false;
+   return !rsmb_cancelled(c);
 }
 
 /* Notes a wait of the whole timeout: the caller hangs up, and one that
@@ -499,6 +476,7 @@ static int rsmb_send_raw(struct rsmb_ctx *c, const uint8_t *msg, size_t len)
    nb[1] = (uint8_t)(len >> 16);
    nb[2] = (uint8_t)(len >> 8);
    nb[3] = (uint8_t)len;
+   c->sent = len > c->sent / 2 ? len : c->sent / 2;
    if (!rsmb_transfer(c, nb, 4 + len, true))
    {
       rsmb_err(c, "send failed or timed out");

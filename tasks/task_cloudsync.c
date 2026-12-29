@@ -141,6 +141,7 @@ typedef struct
    cloud_manifest_t *local_manifest;
    size_t local_idx;
    cloud_manifest_t *current_manifest;
+   unsigned          large;      /* uploads under way of large files */
    /* What hashes its files on a worker, NULL without one */
    struct tcs_ahead *ahead;
    int               ahead_beat; /* the last one seen, */
@@ -1914,6 +1915,26 @@ static bool task_cloud_sync_ahead_take(task_cloud_sync_state_t *sync_state,
    return true;
 }
 
+/* Whether the diff's current file, hashed, is to wait for a large one to be
+ * through. Two fill a link as well as eight do. At an eighth of a slow one
+ * each is silent for long, and none is there yet when a sync is cut off. */
+#define CS_LARGE_FILE  (1024 * 1024)
+#define CS_LARGE_FILES 2
+static bool task_cloud_sync_large_waits(const task_cloud_sync_state_t *sync_state)
+{
+   const struct cloud_file *item, *synced;
+   if (     sync_state->large < CS_LARGE_FILES
+         || !sync_state->current_manifest
+         || sync_state->current_idx >= sync_state->current_manifest->size)
+      return false;
+   item = &sync_state->current_manifest->list[sync_state->current_idx];
+   if (item->bytes < CS_LARGE_FILE)
+      return false;
+   /* Nothing to send of one that has not changed */
+   synced = task_cloud_sync_same_name(sync_state->local_manifest, item->key);
+   return !synced || !string_is_equal(synced->hash, item->hash);
+}
+
 /* The diff's current file hashed inside @b, so a large one is spread
  * over several runs of the handler instead of holding up one - the
  * frame loop's, with Threaded Tasks off. True once the diff step can
@@ -2158,6 +2179,8 @@ typedef struct tcs_fetch
    bool                     gone;
    /* The download is hashed, and file is the one that it is to replace */
    bool                     replaces;
+   /* An upload of CS_LARGE_FILE or more, under way */
+   bool                     large;
    /* That one is not what the diff saw: written since */
    bool                     written;
    char                     hash[33];
@@ -2786,6 +2809,9 @@ static void task_cloud_sync_upload_cb(void *user_data, const char *path, bool su
    if (!rec)
       return;
    sync_state = rec->sync_state;
+   if (rec->large)
+      sync_state->large--;
+   rec->large = false;
 
    if (success)
    {
@@ -3043,6 +3069,7 @@ static void task_cloud_sync_upload_current_file(task_cloud_sync_state_t *sync_st
       rec->server_file = item;
       rec->fetching    = (char*)(rec + 1);
       rec->upload      = true;
+      rec->large       = item->bytes >= CS_LARGE_FILE;
       fill_pathname_join_special(rec->fetching, sync_state->dir_core_assets, name, cap);
       task_cloud_sync_version_to_replace(sync_state, path, &rec->version);
    }
@@ -3050,8 +3077,12 @@ static void task_cloud_sync_upload_current_file(task_cloud_sync_state_t *sync_st
    task_cloud_sync_journal_add(sync_state, path, item->hash);
    filestream_seek(file, 0, SEEK_SET);
    task_cloud_sync_waiting_inc(sync_state);
+   if (rec && rec->large)
+      sync_state->large++;
    if (!rec || !cloud_sync_update(path, file, &rec->version, task_cloud_sync_upload_cb, rec))
    {
+      if (rec && rec->large)
+         sync_state->large--;
       task_cloud_sync_keep_records(sync_state, path);
       filestream_close(file);
       task_cloud_sync_waiting_dec(sync_state);
@@ -4303,6 +4334,7 @@ static void task_cloud_sync_task_step(retro_task_t *task,
             while (     task_cloud_sync_phase_get(sync_state) == CLOUD_SYNC_PHASE_DIFF
                      && task_cloud_sync_waiting_get(sync_state) < cloud_sync_transfers()
                      && task_cloud_sync_hash_current(sync_state, b)
+                     && !task_cloud_sync_large_waits(sync_state)
                      && task_nbio_slice_within_budget(b, 0, 0))
                task_cloud_sync_diff_next(sync_state);
          }

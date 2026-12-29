@@ -243,6 +243,7 @@ struct rnfs_ctx
    uint8_t  reclaiming;
    uint8_t  redialing;
    uint8_t  timed_out;          /* the last dial or call had no answer */
+   size_t   sent;               /* about the largest call on its way */
    uint8_t  one_try;            /* a walk is not walked again after that */
    /* why the last READ or WRITE failed, for its one retry */
    uint8_t  lost_session;
@@ -425,11 +426,20 @@ static void rnfs_err_connect(struct rnfs_ctx *c, uint16_t port, int err,
             c->server, (unsigned)port, why);
 }
 
-/* A reply that did not come: silence for the whole timeout, or the
- * server hanging up. */
-static void rnfs_err_recv(struct rnfs_ctx *c, retro_time_t start)
+/* The timeout is of silence: a WRITE of 1 MiB takes a slow link longer */
+static bool rnfs_transfer(struct rnfs_ctx *c, int fd, void *data, size_t len,
+      bool send)
 {
-   if (cpu_features_get_time_usec() - start >= (retro_time_t)c->timeout * 900000)
+   return socket_transfer_moving(fd, data, len, send,
+         (int)c->timeout * 1000, c->sent, NULL, NULL);
+}
+
+/* A reply that did not come: silence for the whole timeout, or the
+ * server hanging up, which there is to read then. */
+static void rnfs_err_recv(struct rnfs_ctx *c, int fd)
+{
+   bool ready = true;
+   if (socket_wait(fd, &ready, NULL, 0) && !ready)
    {
       c->timed_out = 1;
       snprintf(c->error, sizeof(c->error), "no reply from %.64s in %us",
@@ -642,7 +652,6 @@ static int rnfs_rpc_send(struct rnfs_ctx *c, int fd, uint32_t prog, uint32_t ver
    uint8_t   *msg = c->tx;
    uint32_t   xid = ++c->xid;
    uint32_t   len;
-   int        to = (int)c->timeout * 1000;
    bool       ready = true;
    static const char machine[] = "retroarch";
 
@@ -685,7 +694,8 @@ static int rnfs_rpc_send(struct rnfs_ctx *c, int fd, uint32_t prog, uint32_t ver
    len = (uint32_t)(x.p - (msg + 4));
    msg[0] = (uint8_t)(0x80 | (len >> 24)); msg[1] = (uint8_t)(len >> 16);
    msg[2] = (uint8_t)(len >> 8); msg[3] = (uint8_t)len;
-   if (!socket_send_all_blocking_with_timeout(fd, msg, 4 + len, to, true))
+   c->sent = len > c->sent / 2 ? len : c->sent / 2;
+   if (!rnfs_transfer(c, fd, msg, 4 + len, true))
    {
       /* still no room for it, where one that was closed would say so */
       c->timed_out = socket_wait(fd, NULL, &ready, 0) && !ready;
@@ -751,9 +761,7 @@ static int rnfs_rpc_reply(struct rnfs_ctx *c, uint32_t *xid_out,
  * reply cursor placed after the accepted-reply header. */
 static int rnfs_rpc_recv(struct rnfs_ctx *c, int fd, uint32_t *xid_out, struct xdr *reply)
 {
-   uint32_t     rlen;
-   int          to    = (int)c->timeout * 1000;
-   retro_time_t start = cpu_features_get_time_usec();
+   uint32_t rlen;
 
    /* reply: one or more fragments, concatenated */
    rlen = 0;
@@ -761,9 +769,9 @@ static int rnfs_rpc_recv(struct rnfs_ctx *c, int fd, uint32_t *xid_out, struct x
    {
       uint8_t  hdr[4];
       uint32_t frag, last;
-      if (!socket_receive_all_blocking_with_timeout(fd, hdr, 4, to))
+      if (!rnfs_transfer(c, fd, hdr, 4, false))
       {
-         rnfs_err_recv(c, start);
+         rnfs_err_recv(c, fd);
          return -1;
       }
       last = hdr[0] & 0x80;
@@ -775,9 +783,9 @@ static int rnfs_rpc_recv(struct rnfs_ctx *c, int fd, uint32_t *xid_out, struct x
          rnfs_err(c, "reply too large");
          return -1;
       }
-      if (!socket_receive_all_blocking_with_timeout(fd, c->rx + rlen, frag, to))
+      if (!rnfs_transfer(c, fd, c->rx + rlen, frag, false))
       {
-         rnfs_err_recv(c, start);
+         rnfs_err_recv(c, fd);
          return -1;
       }
       rlen += frag;
@@ -3485,11 +3493,9 @@ broken:
 struct rnfs_rd
 {
    struct rnfs_ctx *c;
-   retro_time_t start;
    size_t have;     /* octets of the record in c->rx */
    uint32_t frag;   /* octets left in the fragment being read */
    int fd;
-   int to;
    int last;        /* that fragment is the record's last */
 };
 
@@ -3502,9 +3508,9 @@ static int rnfs_rd_mark(struct rnfs_rd *s)
       rnfs_err(s->c, "bad read reply");
       return -1;
    }
-   if (!socket_receive_all_blocking_with_timeout(s->fd, hdr, 4, s->to))
+   if (!rnfs_transfer(s->c, s->fd, hdr, 4, false))
    {
-      rnfs_err_recv(s->c, s->start);
+      rnfs_err_recv(s->c, s->fd);
       return -1;
    }
    s->last = hdr[0] & 0x80;
@@ -3523,9 +3529,9 @@ static int rnfs_rd_take(struct rnfs_rd *s, uint8_t *dst, size_t n)
          if (rnfs_rd_mark(s) != 0)
             return -1;
       k = n < s->frag ? n : s->frag;
-      if (!socket_receive_all_blocking_with_timeout(s->fd, dst, k, s->to))
+      if (!rnfs_transfer(s->c, s->fd, dst, k, false))
       {
-         rnfs_err_recv(s->c, s->start);
+         rnfs_err_recv(s->c, s->fd);
          return -1;
       }
       s->frag        -= (uint32_t)k;
@@ -3600,11 +3606,9 @@ static int rnfs_recv_read(struct rnfs_ctx *c, struct rnfs_file *f,
    unsigned i;
 
    s.c     = c;
-   s.start = cpu_features_get_time_usec();
    s.have  = 0;
    s.frag  = 0;
    s.fd    = c->fd;
-   s.to    = (int)c->timeout * 1000;
    s.last  = 0;
    r.p     = r.end = c->rx;
    r.fail  = 0;
