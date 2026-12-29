@@ -446,6 +446,25 @@ static void check_unicode_headers(ozone_handle_t *ozone)
             "XMB strips the last visible extension after clipping");
       menu_rows_deinitialize(&names);
    }
+   {
+      menu_rows_t names = {0};
+      menu_rows_append(&names, "Microsoft - Xbox.lpl", "", 0, 0, 0);
+      menu_rows_append(&names, "Commodore - 64.lpl", "", 0, 0, 0);
+      menu_rows_append(&names, "Atari - ST.lpl", "", 0, 0, 0);
+      menu_rows_append(&names, "Nintendo - Wii.lpl", "", 0, 0, 0);
+      for (i = 0; i < names.size; i++)
+         menu_displaylist_set_playlist_name(&names, i, true, true);
+      CHECK(string_is_equal(names.list[1].alt, "C64")
+            && string_is_equal(names.list[2].alt, "Atari ST"),
+            "short playlist labels identify the system");
+      menu_rows_sort_on_alt(&names);
+      CHECK(string_is_equal(names.list[0].alt, "Atari ST")
+            && string_is_equal(names.list[1].alt, "C64")
+            && string_is_equal(names.list[2].alt, "Wii")
+            && string_is_equal(names.list[3].alt, "Xbox"),
+            "short playlist names sort on the visible text");
+      menu_rows_deinitialize(&names);
+   }
    lists.menu_stack = &stack_ptr;
    lists.menu_stack_size = 1;
    stack.list = &stack_item;

@@ -8967,6 +8967,44 @@ static unsigned menu_displaylist_parse_playlists(
    return count;
 }
 
+#if defined(HAVE_XMB) || defined(HAVE_OZONE) || defined(HAVE_NETWORKING)
+/* A playlist stem can still be followed by its extension. */
+static const char *menu_system_short_label(const char *name, size_t *len)
+{
+   static const struct
+   {
+      const char *system;
+      const char *label;
+   } labels[] = {
+      { "Apple - II", "Apple II" },
+      { "Atari - 2600", "Atari 2600" },
+      { "Atari - 5200", "Atari 5200" },
+      { "Atari - 7800", "Atari 7800" },
+      { "Atari - ST", "Atari ST" },
+      { "Commodore - 64", "C64" },
+      { "Commodore - 128", "C128" },
+      { "Enterprise - 128", "Enterprise 128" },
+      { "Nintendo - Nintendo Entertainment System", "NES" },
+      { "Nintendo - Super Nintendo Entertainment System", "SNES" },
+      { "Sega - Master System - Mark III", "Master System" },
+      { "Sega - Mega Drive - Genesis", "Mega Drive" }
+   };
+   const char *sep = strstr(name, "- ");
+   size_t i;
+   if (!sep || (size_t)(sep - name) + 2 > *len)
+      return name;
+   for (i = 0; i < ARRAY_SIZE(labels); i++)
+      if (*len == strlen(labels[i].system)
+            && string_starts_with_case_insensitive(name, labels[i].system))
+      {
+         *len = strlen(labels[i].label);
+         return labels[i].label;
+      }
+   *len -= (size_t)(sep - name) + 2;
+   return sep + 2;
+}
+#endif
+
 #if defined(HAVE_XMB) || defined(HAVE_OZONE)
 /* The horizontal walk and both driver callbacks consume the request
  * synchronously. Its strings are borrowed for this call only. */
@@ -9031,14 +9069,7 @@ void menu_displaylist_set_playlist_name(menu_rows_t *list,
       }
    }
    if (truncate)
-   {
-      const char *sep = strstr(name, "- ");
-      if (sep && (size_t)(sep - name) + 2 <= len)
-      {
-         len -= (size_t)(sep - name) + 2;
-         name = sep + 2;
-      }
-   }
+      name = menu_system_short_label(name, &len);
    if (!item->alt && list->strings && len)
    {
       item->alt = menu_string_store_dup_len(list->strings, name, len);
@@ -19112,6 +19143,11 @@ static bool menu_core_categories(menu_rows_t *rows,
                || string_is_equal_noncase(name, "Arcade (various)")
                || strstr(name, " - Arcade Games"))
             strlcpy(name, "Arcade", sizeof(name));
+         else if (string_is_equal_noncase(name, "Nintendo - Wii (Digital)")
+               || string_is_equal_noncase(name, "Nintendo - Wii (Digital) (CDN)"))
+            strlcpy(name, "Nintendo - Wii", sizeof(name));
+         else if (string_is_equal_noncase(name, "Nintendo - Nintendo DSi (Digital)"))
+            strlcpy(name, "Nintendo - Nintendo DSi", sizeof(name));
       }
       else
          strlcpy(name, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_DOWNLOAD_OTHER),
@@ -19124,17 +19160,22 @@ static bool menu_core_categories(menu_rows_t *rows,
       }
       else
       {
+         size_t label_len = strlen(name);
+         const char *label = menu_system_short_label(name, &label_len);
          for (i = 0; search && i < search->size; i++)
-            if (!compat_strcasestr_len(name, search->terms[i], search->term_bytes[i]))
+            if (!compat_strcasestr_len(name, search->terms[i], search->term_bytes[i])
+                  && !compat_strcasestr_len(label, search->terms[i], search->term_bytes[i]))
                break;
          if (!search || i == search->size)
          {
             for (i = 0; i < rows->size; i++)
                if (string_is_equal_noncase(name, rows->list[i].path))
                   break;
-            if (i == rows->size)
-               menu_entries_append(rows, name, "", MSG_UNKNOWN,
-                     FILE_TYPE_CORE_CATEGORY, 0, 0, NULL);
+            if (i == rows->size
+                  && menu_entries_append(rows, name, "", MSG_UNKNOWN,
+                     FILE_TYPE_CORE_CATEGORY, 0, 0, NULL)
+                  && label != name)
+               menu_rows_set_alt_at_offset(rows, i, label);
          }
       }
       if (!*end)

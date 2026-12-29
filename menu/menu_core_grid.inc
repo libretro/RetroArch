@@ -271,7 +271,7 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
    {
       size_t index = g.first + i;
       const char *name = rows->list[index].path;
-      const char *short_name = strstr(name, " - ");
+      const char *short_name = rows->list[index].alt ? rows->list[index].alt : name;
       unsigned id = menu_system_platform(name);
       int x = g.left + (i % g.columns) * g.pitch + gap;
       int y = g.top + (i / g.columns) * g.pitch + gap;
@@ -287,14 +287,6 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
       rect(ctx, dims, x, y, side, side, tiles[style]);
       core_grid_icon_draw(ctx, dims, rect, &core_grid.icons[index % ARRAY_SIZE(core_grid.icons)],
             id, x + (side - icon) / 2, y + side / 12, icon, ink, software, &generated);
-      if (id == MENU_PLATFORM_APPLE2)
-         short_name = "Apple II";
-      else if (id == MENU_PLATFORM_SNES)
-         short_name = "SNES";
-      else if (id == MENU_PLATFORM_NES)
-         short_name = "NES";
-      else
-         short_name = short_name ? short_name + 3 : name;
       utf8cpy(text, sizeof(text), short_name, (side - 6) / (software ? 8 : h * 2 / 3));
       label(ctx, dims, x + side / 2, y + side * 4 / 5, h, text, white);
    }
