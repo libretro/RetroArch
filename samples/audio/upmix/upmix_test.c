@@ -541,6 +541,26 @@ int main(void)
       }
    }
 
+   printf("   in silence the LFE's low-pass comes to rest\n");
+   {
+      static const float quiet[800 * 2];
+      static float wide[800 * 6];
+      static int16_t wide_i[800 * 6];
+      audio_upmix_t up;
+      unsigned pass, k;
+      for (pass = 0; pass < 2; pass++)
+      {
+         audio_upmix_init(&up, AUDIO_LAYOUT_5POINT1, 48000);
+         up.lfe_state = 0.5f;
+         for (k = 0; k < 600; k++)
+            if (pass)
+               audio_upmix_pack_discrete(&up, wide_i, quiet, wide, NULL, 4, 2, 800);
+            else
+               audio_upmix_process(&up, wide, quiet, 800);
+         CHECK(up.lfe_state == 0.0f, "pass %u: still at %g after 10 s", pass, up.lfe_state);
+      }
+   }
+
    if (failures)
    {
       printf("%u failure(s)\n", failures);

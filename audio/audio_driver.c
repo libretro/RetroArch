@@ -5808,7 +5808,13 @@ static void audio_driver_render_ears(audio_driver_state_t *st, float *out,
       }
       audio_binaural_render_frame(b, out + 2 * f);
    }
-   st->upmix.lfe_state = bass;
+   st->upmix.lfe_state = audio_upmix_settle(bass);
+   for (f = 0; f < b->nspeakers; f++)
+   {
+      audio_binaural_speaker_t *s = &b->speakers[f];
+      s->lp_state_l = audio_upmix_settle(s->lp_state_l);
+      s->lp_state_r = audio_upmix_settle(s->lp_state_r);
+   }
 }
 
 static const float *audio_stage_binaural_f32(audio_driver_state_t *audio_st,

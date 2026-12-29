@@ -187,6 +187,31 @@ int main(void)
       printf("      far ear %.2f of near\n", r / l);
    }
 
+   printf("   in silence every low-pass comes to rest\n");
+   {
+      audio_driver_state_t *st = &audio_driver_st;
+      audio_stage_upmix_src_t u;
+      unsigned k;
+      memset(&u, 0, sizeof(u));
+      u.in           = in;
+      u.floating     = true;
+      u.front_stride = 2;
+      audio_binaural_init(&st->binaural, AUDIO_LAYOUT_5POINT1, 48000);
+      audio_upmix_init(&st->upmix, AUDIO_LAYOUT_5POINT1, 48000);
+      noise_on(in, 800, 2, 0);
+      audio_driver_render_ears(st, out, 0, 800, &u);
+      memset(in, 0, 800 * 2 * sizeof(float));
+      for (k = 0; k < 600; k++)
+         audio_driver_render_ears(st, out, 0, 800, &u);
+      CHECK(st->upmix.lfe_state == 0.0f, "the LFE is still at %g", st->upmix.lfe_state);
+      for (k = 0; k < st->binaural.nspeakers; k++)
+      {
+         const audio_binaural_speaker_t *s = &st->binaural.speakers[k];
+         CHECK(s->lp_state_l == 0.0f && s->lp_state_r == 0.0f,
+               "speaker %u is still at %g, %g", k, s->lp_state_l, s->lp_state_r);
+      }
+   }
+
    free(in); free(out);
    if (failures)
    {
