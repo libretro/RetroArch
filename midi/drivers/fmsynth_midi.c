@@ -137,6 +137,7 @@ typedef struct
    float    mod_phase;    /* modulator phase, in cycles [0,1) (percussion)  */
    float    op_phase[FMSYNTH_OPS]; /* per-operator phase (melodic)          */
    float    op_env[FMSYNTH_OPS];   /* per-operator envelope level [0,1]     */
+   float    op_rel[FMSYNTH_OPS];   /* its level when the note was released  */
    float    op_out[FMSYNTH_OPS];   /* last per-operator output (matrix)     */
    int      op_stage[FMSYNTH_OPS]; /* per-operator FMSYNTH_ENV_* stage      */
    float    op_amp[FMSYNTH_OPS];   /* control-rate effective amplitude      */
@@ -732,6 +733,22 @@ static bool fmsynth_render(void *p, float *out, size_t frames, unsigned rate)
    if (rate != 0 && rate != fm->output_rate)
       fmsynth_set_rate(fm, rate);
 
+   /* With no voice sounding and the reverb run out there is nothing to
+    * add. What the DC blocker still holds goes too: left to decay it
+    * would end among the denormals, which most CPUs are slow with. */
+   if (fm->reverb_tail <= 0)
+   {
+      for (i = 0; i < FMSYNTH_MAX_VOICES; i++)
+         if (fm->voices[i].active)
+            break;
+      if (i == FMSYNTH_MAX_VOICES)
+      {
+         memset(fm->dc_x, 0, sizeof(fm->dc_x));
+         memset(fm->dc_y, 0, sizeof(fm->dc_y));
+         return false;
+      }
+   }
+
    memset(out, 0, frames * 2 * sizeof(float));
 
    for (i = 0; i < FMSYNTH_MAX_VOICES; i++)
@@ -791,7 +808,7 @@ static bool fmsynth_render(void *p, float *out, size_t frames, unsigned rate)
          float inc0[FMSYNTH_OPS];
          float amp0[FMSYNTH_OPS];
          float eslope[FMSYNTH_OPS][3];   /* per-stage envelope ramp / sample */
-         float erel[FMSYNTH_OPS];        /* release ramp magnitude / sample  */
+         float erel[FMSYNTH_OPS];        /* release ramp / sample, from 1    */
          float cpanL[FMSYNTH_OPS];
          float cpanR[FMSYNTH_OPS];
          int   first_car = -1;
@@ -819,7 +836,7 @@ static bool fmsynth_render(void *p, float *out, size_t frames, unsigned rate)
                          / (fmsynth_maxf(op->env_time[1], 0.0005f) * rate);
             eslope[o][2] = ksc * (t2 - t1)
                          / (fmsynth_maxf(op->env_time[2], 0.0005f) * rate);
-            erel[o]      = ksc *  t2
+            erel[o]      = ksc
                          / (fmsynth_maxf(op->release,     0.0005f) * rate);
             if (op->carrier)
             {
@@ -862,7 +879,13 @@ static bool fmsynth_render(void *p, float *out, size_t frames, unsigned rate)
                   float fscale;
                   if (v->stage == FMSYNTH_ENV_RELEASE
                    && stg != FMSYNTH_ENV_OFF && stg != FMSYNTH_ENV_RELEASE)
-                     stg = FMSYNTH_ENV_RELEASE;
+                  {
+                     /* The ramp starts from wherever the note had got to,
+                      * which may be far above the sustain level: that is
+                      * zero for an instrument that dies away by itself. */
+                     stg          = FMSYNTH_ENV_RELEASE;
+                     v->op_rel[o] = env;
+                  }
                   switch (stg)
                   {
                      case FMSYNTH_ENV_STAGE0:
@@ -887,7 +910,7 @@ static bool fmsynth_render(void *p, float *out, size_t frames, unsigned rate)
                         env = op->env_target[2];
                         break;
                      case FMSYNTH_ENV_RELEASE:
-                        env -= erel[o] * (float)step;
+                        env -= v->op_rel[o] * erel[o] * (float)step;
                         if (env <= 0.0f) { env = 0.0f; stg = FMSYNTH_ENV_OFF; }
                         break;
                      default:

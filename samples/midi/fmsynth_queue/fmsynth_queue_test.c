@@ -284,6 +284,34 @@ static void case_overflow(void)
    printf("ok    a full ring keeps the newest, reported at teardown\n");
 }
 
+/* A note let go before it has died down to its sustain level, which for
+ * a piano is silence, ends as any other does, and the synth then has
+ * nothing to say and holds nothing back. */
+static void case_release(void)
+{
+   static float out[1600];
+   unsigned program, k, hung = 0;
+   for (program = 0; program < 128; program++)
+   {
+      bool sounds   = true;
+      fmsynth_t *fm = (fmsynth_t*)midi_fmsynth.init(NULL, NULL);
+      send(fm, 0xC0, (uint8_t)program, 0);
+      send(fm, 0x90, 60, 100);
+      for (k = 0; k < 6; k++)
+         midi_fmsynth.render(fm, out, 800, 48000);
+      CHECK(active_voices(fm) == 1, "program %u does not sound", program);
+      send(fm, 0x80, 60, 0);
+      for (k = 0; k < 600; k++)
+         sounds = midi_fmsynth.render(fm, out, 800, 48000);
+      hung += active_voices(fm) != 0;
+      CHECK(!sounds && !fm->dc_y[0] && !fm->dc_y[1],
+            "program %u: not idle 10 s after the note", program);
+      midi_fmsynth.free(fm);
+   }
+   CHECK(!hung, "%u programs hang when let go early", hung);
+   printf("ok    every program ends when its note is let go\n");
+}
+
 int main(void)
 {
    signal(SIGALRM, watchdog);
@@ -293,6 +321,7 @@ int main(void)
    case_concurrent(1);
    case_concurrent(2);
    case_stress();
+   case_release();
    alarm(0);
    if (failures)
    {
