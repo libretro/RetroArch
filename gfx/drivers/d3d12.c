@@ -12535,6 +12535,16 @@ static void d3d12_set_view_count(void *data, unsigned count)
    d3d12_views_free_chains(d3d12, d3d12->views.chains.count);
 }
 
+/* The frame that first draws a view copies its chain: nothing to load */
+static bool d3d12_grow_view_count(void *data, unsigned count)
+{
+   d3d12_video_t *d3d12 = (d3d12_video_t*)data;
+   if (!d3d12)
+      return false;
+   d3d12->views.chains.count = MIN(count, RETRO_VIDEO_VIEWS_MAX);
+   return true;
+}
+
 static void d3d12_sprites_begin(d3d12_video_t *d3d12)
 {
    D3D12GraphicsCommandList cmd = d3d12->queue.cmd;
@@ -18278,10 +18288,11 @@ static const video_poke_interface_t d3d12_poke_interface = {
    d3d12_gfx_read_viewport_begin,
    d3d12_load_menu_masks,
 #ifdef D3D12_RECORD_LEND
-   d3d12_record_acquire
+   d3d12_record_acquire,
 #else
-   NULL /* record_acquire */
+   NULL, /* record_acquire */
 #endif
+   d3d12_grow_view_count
 };
 
 static void d3d12_gfx_get_poke_interface(void* data, const video_poke_interface_t** iface)

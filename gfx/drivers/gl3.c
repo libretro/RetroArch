@@ -752,6 +752,8 @@ static gl3_filter_chain_t *gl3_views_image_create(gl3_t *gl, unsigned s);
 #define VV_OWN_RETIRE(p, c, s, g)       gl3_views_retire_chain(p, c)
 #define VV_OWN_FREE(p, c)               gl3_filter_chain_free_retired(c)
 #define VV_IMAGE_CREATE(p, s, xr)       gl3_views_image_create(p, s)
+#define VV_IMAGE_LATER(p)               (*(p)->views.preset \
+      && (p)->filter_chain && video_driver_views_load_want())
 #ifdef GL3_WINDOWS
 #define VV_WINDOWS
 #endif
@@ -3743,6 +3745,33 @@ static void gl3_views_take_ready(gl3_t *gl, gl3_filter_chain_t **ready,
       }
 }
 
+/* Likewise for image screens, @screens[] each one's. One that got another
+ * chain meanwhile asks again if it still wants this one; with @failed
+ * they do not until the preset changes. */
+static void gl3_views_take_images(gl3_t *gl, gl3_filter_chain_t **ready,
+      const uint8_t *screens, unsigned count, bool failed)
+{
+   unsigned i;
+   video_views_chains_t *set = &gl->views.chains;
+   for (i = 0; i < count; i++)
+   {
+      unsigned s = screens[i];
+      if (set->image[s])
+         continue;
+      if (failed || !gl3_filter_chain_finalize(ready[i], gl->filter_chain))
+      {
+         gl->views.own.image_failed |= 1u << s;
+         RARCH_ERR("[GLCore] Failed to create screen %u's preset: \"%s\".\n",
+               s + 1, gl->views.preset);
+         continue;
+      }
+      set->image[s]      = ready[i];
+      set->image_gen[s]  = 0;
+      set->image_slot[s] = 0;
+      ready[i]           = NULL;
+   }
+}
+
 /* The view chains follow the main chain's preset; NULL or empty for
  * none. @ready: @count chains of it a load built ahead for the views, or
  * NULL; those taken are NULL after. */
@@ -5578,8 +5607,11 @@ typedef struct gl3_deferred_state
    unsigned view_passes;
    bool views_failed;           /* they are made as it is shown */
    /* deferred->views: new_chain is the one on screen, which another
-    * thread does not look at */
+    * thread does not look at. With images, views[] are the chains of
+    * the image screens in screens[]. */
    bool views_only;
+   bool images;
+   uint8_t screens[RETRO_VIDEO_VIEWS_MAX];
    bool last_pass_known;
    struct glslang_last_pass last_pass; /* as the begin was given it */
 #ifdef HAVE_THREADS
@@ -5641,7 +5673,8 @@ static bool gl3_deferred_want_views(gl3_t *gl,
    unsigned i;
    unsigned passes = 0;
    unsigned count  = gl->views.chains.count;
-   if (deferred->lent || ds->views_failed || count <= ds->views_count)
+   if (     deferred->lent || ds->views_failed || ds->images
+         || count <= ds->views_count)
       return false;
    ds->view_first  = ds->views_count;
    for (i = ds->view_first; i < count; i++)
@@ -5772,13 +5805,59 @@ static void gl3_deferred_set_away(gl3_t *gl,
 }
 #endif
 
+/* A load for views only, and no view lacks a chain: the image screens
+ * that wait for one, from the preset on screen, as
+ * gl3_views_image_create() makes it */
+static bool gl3_deferred_want_images(gl3_t *gl,
+      shader_load_deferred_t *deferred, gl3_deferred_state_t *ds)
+{
+   unsigned s;
+   unsigned passes = 0;
+   unsigned wanted = gl->views.own.image_later & ~gl->views.own.image_failed;
+   const struct video_shader *preset =
+      gl3_filter_chain_get_preset(gl->filter_chain);
+   ds->images      = true;
+   if (!preset)
+      return false;
+   for (s = 0; s < RETRO_VIDEO_SCREENS_MAX
+         && ds->views_count < RETRO_VIDEO_VIEWS_MAX; s++)
+   {
+      gl3_filter_chain_t *fc;
+      if (!(wanted & (1u << s)) || gl->views.chains.image[s])
+         continue;
+      if (!(fc = gl3_filter_chain_create_deferred_lent(preset, NULL,
+                  ds->filter, false, &passes, false)))
+      {
+         gl->views.own.image_failed |= 1u << s;
+         continue;
+      }
+      gl3_filter_chain_share_luts(fc, gl->filter_chain);
+#ifdef HAVE_THREADS
+      /* as gl3_load_texture() makes a picture */
+      if (ds->away)
+         gl3_filter_chain_set_away_formats(fc, GL_RGBA8, true,
+               ds->view_own_surface);
+#endif
+      ds->screens[ds->views_count] = (uint8_t)s;
+      ds->views[ds->views_count++] = fc;
+   }
+   ds->view_passes        = passes;
+   deferred->total_passes = passes * ds->views_count;
+#ifdef HAVE_THREADS
+   if (ds->away)
+      deferred->total_passes += passes;
+#endif
+   return ds->views_count && passes;
+}
+
 /* A load for views only: the chains of the preset on screen that views
- * were counted without. False if there are none to build. */
+ * were counted without, or that image screens asked for. False if there
+ * are none to build. */
 static bool gl3_deferred_begin_views(gl3_t *gl,
       shader_load_deferred_t *deferred, gl3_deferred_state_t *ds)
 {
    unsigned i;
-   if (!gl->views.chains.preset_waits || !gl->filter_chain)
+   if (!gl->filter_chain || !*gl->views.preset)
       return false;
    ds->views_only          = true;
    ds->new_chain           = gl->filter_chain;
@@ -5789,17 +5868,28 @@ static bool gl3_deferred_begin_views(gl3_t *gl,
 #ifdef HAVE_THREADS
    gl3_deferred_set_away(gl, deferred, ds);
 #endif
-   if (!gl3_deferred_want_views(gl, deferred, ds))
+   if (     gl->views.chains.preset_waits
+         && !gl3_deferred_want_views(gl, deferred, ds))
    {
       for (i = 0; i < ds->views_count; i++)
          gl3_filter_chain_free_retired(ds->views[i]);
+      memset(ds->views, 0, sizeof(ds->views));
+      ds->views_count  = 0;
+      ds->view_first   = 0;
+      ds->views_failed = false;
       /* what failed says why, or there is the headset's alone to make */
       gl3_views_build_chains(gl);
+   }
+   if (     !deferred->total_passes
+         && !gl3_deferred_want_images(gl, deferred, ds))
+   {
+      for (i = 0; i < ds->views_count; i++)
+         gl3_filter_chain_free_retired(ds->views[i]);
       return false;
    }
    deferred->driver_data   = ds;
-   RARCH_LOG("[GLCore] Deferred: prepared %u passes for the views.\n",
-         deferred->total_passes);
+   RARCH_LOG("[GLCore] Deferred: prepared %u passes for the %s.\n",
+         deferred->total_passes, ds->images ? "images" : "views");
    return true;
 }
 
@@ -6019,13 +6109,20 @@ static bool gl3_slang_load_step(gl3_t *gl,
 
    if (ds->views_only)
    {
-      if (!ds->views_failed)
-         gl3_views_take_ready(gl, ds->views, ds->views_count);
-      /* The headset's, and any that failed */
-      gl3_views_build_chains(gl);
-      gl3_publish_flags(gl);
+      if (ds->images)
+         gl3_views_take_images(gl, ds->views, ds->screens, ds->views_count,
+               ds->views_failed);
+      else
+      {
+         if (!ds->views_failed)
+            gl3_views_take_ready(gl, ds->views, ds->views_count);
+         /* The headset's, and any that failed */
+         gl3_views_build_chains(gl);
+         gl3_publish_flags(gl);
+      }
       deferred->state = SHADER_LOAD_DONE;
-      RARCH_LOG("[GLCore] Deferred: the views have the preset.\n");
+      RARCH_LOG("[GLCore] Deferred: the %s have the preset.\n",
+            ds->images ? "images" : "views");
       goto cleanup;
    }
 
@@ -12756,6 +12853,8 @@ static bool gl3_grow_view_count(void *data, unsigned count)
       return false;
    gl->views.chains.count        = MIN(count, RETRO_VIDEO_VIEWS_MAX);
    gl->views.chains.preset_waits = *gl->views.preset != '\0';
+   if (gl->views.chains.preset_waits)
+      video_driver_views_load_want();
    return true;
 }
 #endif

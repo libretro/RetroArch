@@ -12680,6 +12680,16 @@ static void gl2_set_view_count(void *data, unsigned count)
    for (i = gl->views.chains.count; i < RETRO_VIDEO_VIEWS_MAX; i++)
       gl->views.chains.stock[i] = NULL;
 }
+
+/* Views share the preset's one chain */
+static bool gl2_grow_view_count(void *data, unsigned count)
+{
+   gl2_t *gl = (gl2_t*)data;
+   if (!gl)
+      return false;
+   gl->views.chains.count = MIN(count, RETRO_VIDEO_VIEWS_MAX);
+   return true;
+}
 #endif
 
 static uint32_t gl2_get_flags(void *data)
@@ -13147,9 +13157,16 @@ static const video_poke_interface_t gl2_poke_interface = {
    NULL, /* hw_context_destroyed */
    NULL, /* get_last_present_frame */
 #ifdef GL_CAPTURE_LATER
-   gl2_read_viewport_begin
+   gl2_read_viewport_begin,
 #else
-   NULL  /* read_viewport_begin */
+   NULL, /* read_viewport_begin */
+#endif
+   NULL, /* load_menu_masks */
+   NULL, /* record_acquire */
+#ifdef GL2_VIEWS
+   gl2_grow_view_count
+#else
+   NULL  /* grow_view_count */
 #endif
 };
 

@@ -73,6 +73,7 @@ typedef struct fake_drv
    /* Image chains made from the main preset: tries, the last one's xr,
     * and whether they fail */
    int image_made, image_last_xr, image_fails;
+   int images_later, images_asked;   /* a load builds them */
    /* A retired chain's slot and generation (0: none) still held */
    int held_slot, held_gen;
 } fake_drv_t;
@@ -3400,6 +3401,12 @@ static fake_chain_t *fake_image_create(fake_drv_t *d, unsigned screen,
    return d->image_fails ? NULL : &image_objs[screen];
 }
 
+static bool fake_image_later(fake_drv_t *d)
+{
+   d->images_asked++;
+   return d->images_later != 0;
+}
+
 #define VV_FN(name)                     fake_vv_##name
 #define VV_DRV                          fake_drv_t
 #define VV_CHAIN                        fake_chain_t
@@ -3425,6 +3432,7 @@ static fake_chain_t *fake_image_create(fake_drv_t *d, unsigned screen,
 #define VV_OWN_HELD(drv, t)             fake_own_held(drv, t)
 #define VV_WINDOWS
 #define VV_IMAGE_CREATE(drv, s, xr)     fake_image_create(drv, s, xr)
+#define VV_IMAGE_LATER(drv)             fake_image_later(drv)
 #define VV_ROWS_UP
 static void fake_own_held(fake_drv_t *d, video_views_own_tally_t *tally);
 #include "gfx/video_views_draw.h"
@@ -3473,6 +3481,7 @@ static void fake_own_held(fake_drv_t *d, video_views_own_tally_t *tally)
 #define VV_OWN_FREE(drv, c)             fake_own_free(drv, c)
 #define VV_OWN_CLONE(drv, t)            fake_own_clone(drv, t)
 #define VV_IMAGE_CREATE(drv, s, xr)     fake_image_create(drv, s, xr)
+#define VV_IMAGE_LATER(drv)             fake_image_later(drv)
 #include "gfx/video_views_draw.h"
 
 static void layout_3ds(video_views_map_t *map, video_views_layout_t *l,
@@ -10582,6 +10591,26 @@ static void t_own_image_build(const t_own_fns_t *f)
          && d.own_last == &o[5] && d.own_last_gen == 5
          && set.image[3] == &image_objs[3]);
    CHECK(!set.image_gen[3] && !set.image_slot[3]);
+
+   /* Left to a load: all that lack one named, asked for once, one from a
+    * file let go, and what is built or failed not named. The headset's
+    * are built here still. */
+   memset(&d, 0, sizeof(d));
+   memset(&own, 0, sizeof(own));
+   memset(&set, 0, sizeof(set));
+   memset(&map, 0, sizeof(map));
+   d.images_later    = 1;
+   own.image_failed  = 0x8;
+   set.image[1]      = &image_objs[1];
+   set.image_gen[1]  = 7;
+   set.image[4]      = &image_objs[4];
+   CHECK(!f->image_build(&d, &own, &set, &map, 0x1e, false)
+         && !d.image_made && d.images_asked == 1 && own.image_later == 0x6
+         && !set.image[1] && d.own_retired == 1);
+   CHECK(!f->image_build(&d, &own, &set, &map, 0x10, false)
+         && !own.image_later && d.images_asked == 1);
+   CHECK(f->image_build(&d, &own, &set, &map, 0x2, true)
+         && d.image_made == 1 && d.images_asked == 1);
 }
 
 /* Image screen 2's file chain across a Filter change, as a frame takes,

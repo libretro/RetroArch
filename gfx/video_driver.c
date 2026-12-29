@@ -2559,13 +2559,24 @@ static void shader_load_next_free(shader_load_deferred_t *d)
    d->next = NULL;
 }
 
+/* Whether views' chains of the preset on screen are built by loads, as
+ * the thread that draws is told */
+static bool video_driver_views_load_may(video_driver_state_t *video_st)
+{
+   int may = config_get_ptr()->bools.video_shader_deferred_loading
+      && task_queue_is_threaded();
+   if (may != retro_atomic_load_relaxed_int(&video_st->views_load_may))
+      retro_atomic_store_relaxed_int(&video_st->views_load_may, may);
+   return may != 0;
+}
+
 /* @d is dropped: the views it built for want theirs again, unless what
  * is loaded instead has them */
 static void shader_load_views_left(video_driver_state_t *video_st,
       shader_load_deferred_t *d)
 {
    if (d->views)
-      video_st->views_load_due = true;
+      retro_atomic_store_release_int(&video_st->views_load_wanted, 1);
    d->views = false;
 }
 #endif
@@ -2769,10 +2780,11 @@ void video_driver_shader_deferred_tick(void)
          video_shader_load_follow(d);
       return;
    }
-   if (     d->state == SHADER_LOAD_IDLE && video_st->views_load_due
-         && video_st->data)
+   video_driver_views_load_may(video_st);
+   if (     d->state == SHADER_LOAD_IDLE && video_st->data
+         && retro_atomic_load_acquire_int(&video_st->views_load_wanted))
    {
-      video_st->views_load_due = false;
+      retro_atomic_store_relaxed_int(&video_st->views_load_wanted, 0);
       video_shader_load_views(d);
    }
 #endif
@@ -6075,7 +6087,7 @@ void video_driver_free_internal(void)
    input_overlay_reap();
 #endif
    video_st->views_driver_count = 0;
-   video_st->views_load_due     = false;
+   retro_atomic_store_relaxed_int(&video_st->views_load_wanted, 0);
    /* Image screens' textures went with it */
    memset(video_st->views_core.image_tex, 0,
          sizeof(video_st->views_core.image_tex));
@@ -6529,18 +6541,12 @@ bool video_driver_vr_content_active(void)
 static bool video_driver_views_grow(video_driver_state_t *video_st,
       unsigned count)
 {
-   if (     count < video_st->views_driver_count
-         || !video_st->data
-         || !video_st->poke
-         || !video_st->poke->grow_view_count
-         || !video_st->current_video->shader_load_begin
-         || !video_st->current_video->shader_load_step
-         || !config_get_ptr()->bools.video_shader_deferred_loading
-         || !task_queue_is_threaded()
-         || !video_st->poke->grow_view_count(video_st->data, count))
-      return false;
-   video_st->views_load_due = true;
-   return true;
+   return count > video_st->views_driver_count
+      && video_st->data
+      && video_st->poke
+      && video_st->poke->grow_view_count
+      && video_driver_views_load_may(video_st)
+      && video_st->poke->grow_view_count(video_st->data, count);
 }
 #endif
 
@@ -13788,7 +13794,7 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
 #endif
    video_st->poke               = NULL;
    video_st->views_driver_count = 0;
-   video_st->views_load_due     = false;
+   retro_atomic_store_relaxed_int(&video_st->views_load_wanted, 0);
    if (video_st->current_video->poke_interface)
       video_st->current_video->poke_interface(
             video_st->data, &video_st->poke);
@@ -17367,3 +17373,16 @@ bool video_driver_get_vr_frame_state(struct retro_vr_frame_state *out)
    return true;
 }
 #endif
+
+bool video_driver_views_load_want(void)
+{
+#ifdef SHADER_LOAD_STEPPER
+   video_driver_state_t *video_st = &video_driver_st;
+   if (!retro_atomic_load_relaxed_int(&video_st->views_load_may))
+      return false;
+   retro_atomic_store_release_int(&video_st->views_load_wanted, 1);
+   return true;
+#else
+   return false;
+#endif
+}

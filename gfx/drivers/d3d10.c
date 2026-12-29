@@ -5872,6 +5872,16 @@ static void d3d10_set_view_count(void *data, unsigned count)
    d3d10_views_free_chains(d3d10, d3d10->views.chains.count);
 }
 
+/* The frame that first draws a view copies its chain: nothing to load */
+static bool d3d10_grow_view_count(void *data, unsigned count)
+{
+   d3d10_video_t *d3d10 = (d3d10_video_t*)data;
+   if (!d3d10)
+      return false;
+   d3d10->views.chains.count = MIN(count, RETRO_VIDEO_VIEWS_MAX);
+   return true;
+}
+
 /* Software frame @frame, for history[0]'s readers: copied there from
  * the lent memory it was rendered into, or written into sw_direct's
  * texture, or into history[0] through its staging twin where a preset
@@ -7668,7 +7678,9 @@ static const video_poke_interface_t d3d10_poke_interface = {
    NULL, /* hw_context_destroyed */
    NULL, /* get_last_present_frame */
    d3d10_gfx_read_viewport_begin,
-   d3d10_load_menu_masks
+   d3d10_load_menu_masks,
+   NULL, /* record_acquire */
+   d3d10_grow_view_count
 };
 
 static void d3d10_gfx_get_poke_interface(void* data, const video_poke_interface_t** iface)

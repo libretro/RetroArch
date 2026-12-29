@@ -10450,6 +10450,16 @@ static void d3d11_set_view_count(void *data, unsigned count)
    d3d11_views_free_chains(d3d11, d3d11->views.chains.count);
 }
 
+/* The frame that first draws a view copies its chain: nothing to load */
+static bool d3d11_grow_view_count(void *data, unsigned count)
+{
+   d3d11_video_t *d3d11 = (d3d11_video_t*)data;
+   if (!d3d11)
+      return false;
+   d3d11->views.chains.count = MIN(count, RETRO_VIDEO_VIEWS_MAX);
+   return true;
+}
+
 static void d3d11_sprites_begin(d3d11_video_t *d3d11)
 {
    ID3D11DeviceContext *context = d3d11->context;
@@ -15116,7 +15126,9 @@ static const video_poke_interface_t d3d11_poke_interface = {
    NULL, /* hw_context_destroyed */
    NULL, /* get_last_present_frame */
    d3d11_gfx_read_viewport_begin,
-   d3d11_load_menu_masks
+   d3d11_load_menu_masks,
+   NULL, /* record_acquire */
+   d3d11_grow_view_count
 };
 
 static void d3d11_gfx_get_poke_interface(void* data,

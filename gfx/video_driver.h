@@ -1686,10 +1686,10 @@ typedef struct video_poke_interface
          struct record_video_data *vid, struct record_video_lease *lease);
 
    /* Optional. set_view_count() for a larger count that builds nothing
-    * and that nobody waits for: the views without a filter chain of the
-    * preset draw without it, until a load the frontend begins next
-    * (shader_load_deferred_t.views) or a preset has built them. False
-    * where set_view_count() is to be called. */
+    * and that nobody waits for. Where it leaves views without a filter
+    * chain of the preset, they draw without it until the load that the
+    * driver asks for (video_driver_views_load_want()) or a preset has
+    * built them. False where set_view_count() is to be called. */
    bool (*grow_view_count)(void *data, unsigned count);
 } video_poke_interface_t;
 
@@ -2681,8 +2681,10 @@ typedef struct
    video_views_emphasis_t views_emphasis;
    /* The view count the driver instance was last told. */
    unsigned views_driver_count;
-   /* It was told by grow_view_count: a load for its views is to follow */
-   bool views_load_due;
+   /* A load for its views is to follow (video_driver_views_load_want()),
+    * and whether the main thread would begin one */
+   retro_atomic_int_t views_load_wanted;
+   retro_atomic_int_t views_load_may;
    /* The status video_driver_views_status_changed() last saw. */
    unsigned views_status_seen;
    /* The keys above hold: the snapshot's, the split's, the layout's */
@@ -3126,6 +3128,11 @@ bool video_shader_deferred_notify(retro_task_callback_t cb, void *user_data);
 /* That load's preset */
 #define SHADER_LOAD_PATH(d) \
    ((d)->next ? (d)->next->preset_path : (d)->preset_path)
+
+/* From a driver, on the thread that draws: has a load begun (shader_load_deferred_t.views)
+ * for chains of the preset that it lacks, once no other is under way.
+ * False where presets do not load so: they are the frame's to build. */
+bool video_driver_views_load_want(void);
 
 /* The preset at @path read and parsed on a task. NULL where there is no
  * thread for it or @path is not a preset. */

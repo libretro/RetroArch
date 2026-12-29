@@ -8496,6 +8496,8 @@ static void vulkan_draw_menu(vk_t *vk, video_frame_info_t *video_info,
 #define VV_OWN_RETIRE(p, c, s, g)       vulkan_views_own_retire(p, c, s, g)
 #define VV_OWN_FREE(drv, c)             vulkan_filter_chain_free_retired(c)
 #define VV_IMAGE_CREATE(p, s, xr)       vulkan_views_image_create(p, s, xr)
+#define VV_IMAGE_LATER(p)               (*(p)->views.preset \
+      && (p)->filter_chain && video_driver_views_load_want())
 #ifdef HAVE_VIDEO_WINDOWS
 #define VV_WINDOWS
 #endif
@@ -8919,25 +8921,34 @@ static void vulkan_views_build_chains(vk_t *vk)
    vk->views.files = NULL;
 }
 
-/* What a load built ahead for the views of its preset, for a target */
+/* What a load built ahead for the views of its preset, for a target; or
+ * with @images for the image screens in @screen */
 typedef struct vulkan_views_ready
 {
    vulkan_filter_chain_t *chain[RETRO_VIDEO_VIEWS_MAX];
    struct vulkan_filter_chain_swapchain_info target;
    unsigned count;
+   uint8_t screen[RETRO_VIDEO_VIEWS_MAX];
+   bool images;
 } vulkan_views_ready_t;
+
+static bool vulkan_views_ready_fits(vk_t *vk,
+      const vulkan_views_ready_t *ready)
+{
+   struct vulkan_filter_chain_create_info info;
+   vulkan_views_chain_info(vk, &info);
+   vulkan_views_chain_target(vk, &info.swapchain, true);
+   return info.swapchain.render_pass == ready->target.render_pass
+       && info.swapchain.format      == ready->target.format
+       && info.swapchain.num_indices == ready->target.num_indices;
+}
 
 /* The chains of @ready that the views can still draw with put in their
  * place, for vulkan_views_build_chains() to make only the others */
 static void vulkan_views_take_ready(vk_t *vk, vulkan_views_ready_t *ready)
 {
    unsigned i;
-   struct vulkan_filter_chain_create_info info;
-   vulkan_views_chain_info(vk, &info);
-   vulkan_views_chain_target(vk, &info.swapchain, true);
-   if (     info.swapchain.render_pass != ready->target.render_pass
-         || info.swapchain.format      != ready->target.format
-         || info.swapchain.num_indices != ready->target.num_indices)
+   if (!vulkan_views_ready_fits(vk, ready))
       return;
    for (i = 0; i < ready->count && i < vk->views.chains.count; i++)
    {
@@ -8949,6 +8960,37 @@ static void vulkan_views_take_ready(vk_t *vk, vulkan_views_ready_t *ready)
       vulkan_views_warm_compose(vk, ready->chain[i]);
       vk->views.chains.preset[i] = ready->chain[i];
       ready->chain[i]            = NULL;
+   }
+}
+
+/* As vulkan_views_take_ready(), for image screens. One that got another
+ * chain meanwhile, or all with a new swapchain, ask again if they still
+ * want this one; with @failed they do not until the preset changes. */
+static void vulkan_views_take_images(vk_t *vk, vulkan_views_ready_t *ready,
+      bool failed)
+{
+   unsigned i;
+   video_views_chains_t *set = &vk->views.chains;
+   if (!failed && !vulkan_views_ready_fits(vk, ready))
+      return;
+   for (i = 0; i < ready->count; i++)
+   {
+      unsigned s = ready->screen[i];
+      if (set->image[s])
+         continue;
+      if (failed || !vulkan_filter_chain_finalize(ready->chain[i]))
+      {
+         vk->views.own.image_failed |= 1u << s;
+         RARCH_ERR("[Vulkan] Failed to create screen %u's preset: \"%s\".\n",
+               s + 1, vk->views.preset);
+         continue;
+      }
+      vulkan_views_hdr_semantics(vk, ready->chain[i]);
+      vulkan_views_warm_compose(vk, ready->chain[i]);
+      set->image[s]      = ready->chain[i];
+      set->image_gen[s]  = 0;
+      set->image_slot[s] = 0;
+      ready->chain[i]    = NULL;
    }
 }
 
@@ -11454,12 +11496,51 @@ static bool vulkan_deferred_want_views(vk_t *vk,
    return passes != 0;
 }
 
+/* A load for views only, and no view lacks a chain: the image screens
+ * that wait for one, from the preset on screen, as
+ * vulkan_views_image_create() makes it */
+static bool vulkan_deferred_want_images(vk_t *vk,
+      shader_load_deferred_t *deferred, vulkan_deferred_state_t *ds)
+{
+   unsigned s;
+   struct vulkan_filter_chain_create_info info;
+   unsigned passes = 0;
+   unsigned wanted = vk->views.own.image_later & ~vk->views.own.image_failed;
+   const struct video_shader *preset =
+      vulkan_filter_chain_get_preset(vk->filter_chain);
+   ds->views.images = true;
+   if (!preset)
+      return false;
+   vulkan_views_chain_info(vk, &info);
+   vulkan_views_chain_target(vk, &info.swapchain, true);
+   ds->views.target = info.swapchain;
+   for (s = 0; s < RETRO_VIDEO_SCREENS_MAX
+         && ds->views.count < RETRO_VIDEO_VIEWS_MAX; s++)
+   {
+      vulkan_filter_chain_t *fc;
+      if (!(wanted & (1u << s)) || vk->views.chains.image[s])
+         continue;
+      if (!(fc = vulkan_filter_chain_create_deferred_lent(&info, preset,
+                  NULL, ds->filter, &passes)))
+      {
+         vk->views.own.image_failed |= 1u << s;
+         continue;
+      }
+      ds->views.screen[ds->views.count]  = (uint8_t)s;
+      ds->views.chain[ds->views.count++] = fc;
+   }
+   deferred->total_passes = passes;
+   return passes != 0;
+}
+
 /* A load for views only: the chains of the preset on screen that views
- * were counted without. False if there are none to build. */
+ * were counted without, or that image screens asked for. False if there
+ * are none to build. */
 static bool vulkan_deferred_begin_views(vk_t *vk,
       shader_load_deferred_t *deferred, vulkan_deferred_state_t *ds)
 {
-   if (!vk->views.chains.preset_waits || !vk->filter_chain)
+   unsigned i;
+   if (!vk->filter_chain || !*vk->views.preset)
       return false;
    ds->views_only          = true;
    ds->new_chain           = vk->filter_chain;
@@ -11467,20 +11548,28 @@ static bool vulkan_deferred_begin_views(vk_t *vk,
       ? GLSLANG_FILTER_CHAIN_LINEAR
       : GLSLANG_FILTER_CHAIN_NEAREST;
    deferred->total_passes  = 0;
-   if (!vulkan_deferred_want_views(vk, deferred, ds))
+   if (     vk->views.chains.preset_waits
+         && !vulkan_deferred_want_views(vk, deferred, ds))
    {
-      unsigned i;
       for (i = 0; i < ds->views.count; i++)
          vulkan_filter_chain_free_retired(ds->views.chain[i]);
+      memset(&ds->views, 0, sizeof(ds->views));
+      retro_atomic_store_relaxed_int(&ds->views_failed, 0);
       /* what failed says why, or there is the headset's alone to make */
       vulkan_views_build_chains(vk);
+   }
+   if (     !deferred->total_passes
+         && !vulkan_deferred_want_images(vk, deferred, ds))
+   {
+      for (i = 0; i < ds->views.count; i++)
+         vulkan_filter_chain_free_retired(ds->views.chain[i]);
       return false;
    }
    deferred->step_any_thread = true;
    deferred->driver_data     = ds;
    vk->loads_open++;
-   RARCH_LOG("[Vulkan] Deferred: prepared %u passes for the views.\n",
-         deferred->total_passes);
+   RARCH_LOG("[Vulkan] Deferred: prepared %u passes for the %s.\n",
+         deferred->total_passes, ds->views.images ? "images" : "views");
    return true;
 }
 
@@ -11517,6 +11606,7 @@ static bool vulkan_deferred_end_views(vk_t *vk,
       shader_load_deferred_t *deferred, vulkan_deferred_state_t *ds)
 {
    unsigned i;
+   bool failed;
    if (     !ds->shared
          && !retro_atomic_load_acquire_int(&ds->views_failed))
    {
@@ -11525,22 +11615,28 @@ static bool vulkan_deferred_end_views(vk_t *vk,
       if (retro_atomic_load_acquire_int(&deferred->builds))
          return true;
    }
-   if (     vulkan_deferred_want_views(vk, deferred, ds)
+   if (     (  !ds->views.images
+            && vulkan_deferred_want_views(vk, deferred, ds))
          || vulkan_deferred_warm(vk, deferred, ds))
       return true;
-   if (!retro_atomic_load_acquire_int(&ds->views_failed))
+   failed = retro_atomic_load_acquire_int(&ds->views_failed) != 0;
+   /* the LUTs */
+   for (i = 0; i < ds->views.count; i++)
+      if (ds->views.chain[i])
+         vulkan_filter_chain_set_beside(ds->views.chain[i], ds->new_chain);
+   if (ds->views.images)
+      vulkan_views_take_images(vk, &ds->views, failed);
+   else
    {
-      /* the LUTs */
-      for (i = 0; i < ds->views.count; i++)
-         if (ds->views.chain[i])
-            vulkan_filter_chain_set_beside(ds->views.chain[i],
-                  ds->new_chain);
-      vulkan_views_take_ready(vk, &ds->views);
+      if (!failed)
+         vulkan_views_take_ready(vk, &ds->views);
+      /* The headset's, and any that failed or that a new swapchain came
+       * for */
+      vulkan_views_build_chains(vk);
    }
-   /* The headset's, and any that failed or that a new swapchain came for */
-   vulkan_views_build_chains(vk);
    deferred->state = SHADER_LOAD_DONE;
-   RARCH_LOG("[Vulkan] Deferred: the views have the preset.\n");
+   RARCH_LOG("[Vulkan] Deferred: the %s have the preset.\n",
+         ds->views.images ? "images" : "views");
    return false;
 }
 
@@ -24640,6 +24736,8 @@ static bool vulkan_grow_view_count(void *data, unsigned count)
       return false;
    vk->views.chains.count        = MIN(count, RETRO_VIDEO_VIEWS_MAX);
    vk->views.chains.preset_waits = *vk->views.preset != '\0';
+   if (vk->views.chains.preset_waits)
+      video_driver_views_load_want();
    return true;
 }
 
