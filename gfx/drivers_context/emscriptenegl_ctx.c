@@ -134,7 +134,8 @@ static void *gfx_ctx_emscripten_init(void *video_driver)
    if (g_egl_inited)
    {
       RARCH_LOG("[EMSCRIPTEN/EGL] Attempted to re-initialize driver.\n");
-      return (void*)"emscripten";
+      free(emscripten);
+      return NULL;
    }
 
    if (!egl_init_context(&emscripten->egl, EGL_NONE,

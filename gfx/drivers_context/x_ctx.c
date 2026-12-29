@@ -453,6 +453,9 @@ static void gfx_ctx_x_destroy_resources(gfx_ctx_x_data_t *x)
    g_major              = 0;
    g_minor              = 0;
    x->core_es           = false;
+
+   if (current_context_data == x)
+      current_context_data = NULL;
 }
 
 static void gfx_ctx_x_destroy(void *data)

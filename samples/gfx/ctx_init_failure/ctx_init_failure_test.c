@@ -13,6 +13,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <sys/types.h>
+#include <sys/ioctl.h>
+#include <linux/fb.h>
+
 #include <boolean.h>
 #include <EGL/egl.h>
 #include <emscripten/html5.h>
@@ -22,6 +26,8 @@
 #include <rthreads/retro_eventcount.h>
 
 #include "../../../configuration.h"
+#include "../../../runloop.h"
+#include "../../../frontend/frontend_driver.h"
 #include "../../../gfx/common/egl_common.h"
 #include "../../../gfx/video_driver.h"
 
@@ -35,6 +41,7 @@ extern const gfx_ctx_driver_t switch_ctx;
 extern const gfx_ctx_driver_t vita_ctx;
 extern const gfx_ctx_driver_t gfx_ctx_qnx;
 extern const gfx_ctx_driver_t gfx_ctx_videocore;
+extern const gfx_ctx_driver_t gfx_ctx_mali_fbdev;
 
 bool g_egl_inited;
 
@@ -42,6 +49,9 @@ static unsigned failures;
 static int fail_at;
 static int stage;
 static const void *video;
+static int dispmanx_displays;
+static int dispmanx_elements;
+static bool shutting_down;
 static settings_t *settings;
 
 #define CHECK(cond, name, msg) \
@@ -120,7 +130,10 @@ int32_t graphics_get_display_size(const uint16_t display_number,
    *width = *height = 64;
    return step() ? 0 : -1;
 }
-DISPMANX_DISPLAY_HANDLE_T vc_dispmanx_display_open(uint32_t device) { return 1; }
+DISPMANX_DISPLAY_HANDLE_T vc_dispmanx_display_open(uint32_t device) { dispmanx_displays++; return 1; }
+int vc_dispmanx_display_close(DISPMANX_DISPLAY_HANDLE_T display) { dispmanx_displays--; return 0; }
+int vc_dispmanx_element_remove(DISPMANX_UPDATE_HANDLE_T update,
+      DISPMANX_ELEMENT_HANDLE_T element) { dispmanx_elements--; return 0; }
 DISPMANX_UPDATE_HANDLE_T vc_dispmanx_update_start(int32_t priority) { return 1; }
 int vc_dispmanx_display_get_info(DISPMANX_DISPLAY_HANDLE_T display,
       DISPMANX_MODEINFO_T *info) { return 0; }
@@ -130,13 +143,42 @@ DISPMANX_ELEMENT_HANDLE_T vc_dispmanx_element_add(
       int32_t layer, const VC_RECT_T *dest_rect, DISPMANX_RESOURCE_HANDLE_T src,
       const VC_RECT_T *src_rect, DISPMANX_PROTECTION_T protection,
       VC_DISPMANX_ALPHA_T *alpha, DISPMANX_CLAMP_T *clamp,
-      DISPMANX_TRANSFORM_T transform) { return 1; }
+      DISPMANX_TRANSFORM_T transform) { dispmanx_elements++; return 1; }
 int vc_dispmanx_vsync_callback(DISPMANX_DISPLAY_HANDLE_T display,
       DISPMANX_CALLBACK_FUNC_T cb, void *arg) { return 0; }
+
+/* The Mali driver's framebuffer */
+int test_open(const char *path, int flags, ...) { return step() ? 3 : -1; }
+int test_close(int fd) { return 0; }
+int test_ioctl(int fd, unsigned long request, void *arg)
+{
+   struct fb_var_screeninfo *vinfo = (struct fb_var_screeninfo*)arg;
+   if (fd < 0)
+      return -1;
+   if (request == FBIOGET_VSCREENINFO)
+   {
+      memset(vinfo, 0, sizeof(*vinfo));
+      vinfo->xres = vinfo->yres = 64;
+      vinfo->bits_per_pixel     = 32;
+      vinfo->pixclock           = 1;
+   }
+   return 0;
+}
+ssize_t test_write(int fd, const void *buf, size_t len) { return (ssize_t)len; }
+int test_system(const char *command) { return 1; }
 
 /* ---- the frontend ---------------------------------------------------- */
 
 settings_t *config_get_ptr(void) { return settings; }
+uint32_t runloop_get_flags(void) { return shutting_down ? RUNLOOP_FLAG_SHUTDOWN_INITIATED : 0; }
+/* Threaded video on: a context driver asks for it as it was left */
+bool *video_driver_get_threaded(void) { static bool threaded = true; return &threaded; }
+void frontend_driver_install_signal_handler(void) { }
+bool frontend_driver_set_fork(enum frontend_fork fork_mode)
+{
+   CHECK(false, "frontend", "RetroArch is asked to restart");
+   return true;
+}
 void video_driver_display_type_set(enum rarch_display_type type) { }
 void RARCH_LOG(const char *fmt, ...) { }
 void RARCH_WARN(const char *fmt, ...) { }
@@ -156,6 +198,7 @@ static void test_driver(const gfx_ctx_driver_t *ctx)
       memset(mem, 0, VIDEO_BYTES);
       video        = mem;
       stage        = 0;
+      shutting_down = false;
       g_egl_inited = false;
       ctx->bind_api(mem, GFX_CTX_OPENGL_ES_API, 2, 0);
       data         = ctx->init(mem);
@@ -170,8 +213,11 @@ static void test_driver(const gfx_ctx_driver_t *ctx)
          if (mem[i])
             break;
       CHECK(i == VIDEO_BYTES, ctx->ident, "the video driver's memory was written");
+      shutting_down = true;
       if (data)
          ctx->destroy(data);
+      CHECK(!dispmanx_elements && !dispmanx_displays, ctx->ident,
+            "a dispmanx element or display is left behind");
       free(mem);
       if (stage < fail_at)
          break;
@@ -180,11 +226,21 @@ static void test_driver(const gfx_ctx_driver_t *ctx)
    printf("   %-18s %d failing stages, then up and down\n", ctx->ident, stages);
 }
 
+/* EGL already up for another context: this one has none to give. */
+static void test_second_init(const gfx_ctx_driver_t *ctx)
+{
+   fail_at      = 0;
+   g_egl_inited = true;
+   CHECK(!ctx->init(NULL), ctx->ident, "a second init gave a context");
+   g_egl_inited = false;
+}
+
 int main(void)
 {
    static const gfx_ctx_driver_t * const drivers[] = {
       &gfx_ctx_emscripten_webgl, &gfx_ctx_emscripten, &orbis_ctx,
-      &switch_ctx, &vita_ctx, &gfx_ctx_qnx, &gfx_ctx_videocore
+      &switch_ctx, &vita_ctx, &gfx_ctx_qnx, &gfx_ctx_videocore,
+      &gfx_ctx_mali_fbdev
    };
    unsigned i;
 
@@ -193,6 +249,8 @@ int main(void)
       return 1;
    for (i = 0; i < sizeof(drivers) / sizeof(drivers[0]); i++)
       test_driver(drivers[i]);
+   test_second_init(&gfx_ctx_emscripten);
+   test_second_init(&gfx_ctx_videocore);
    free(settings);
 
    if (failures)

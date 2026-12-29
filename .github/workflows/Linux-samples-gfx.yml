@@ -1840,7 +1840,7 @@ jobs:
         working-directory: samples/gfx/ctx_init_failure
         run: |
           set -eu
-          # The Emscripten, Orbis, Switch, Vita, QNX and VideoCore GL
+          # The Emscripten, Orbis, Switch, Vita, QNX, VideoCore and Mali GL
           # context drivers, from their shipping sources: an init that
           # fails at any stage frees the context's own memory and
           # leaves the video driver's alone.
