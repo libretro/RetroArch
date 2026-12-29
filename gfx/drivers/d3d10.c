@@ -683,7 +683,7 @@ static void d3d10_init_texture(D3D10Device device, d3d10_texture_t* texture)
       unsigned span;
 
       texture->desc.BindFlags |= D3D10_BIND_RENDER_TARGET;
-      span = (texture->desc.Width | texture->desc.Height) >> 5;
+      span = texture->desc.Width | texture->desc.Height;
 
       while (span > 1)
       {
@@ -3247,7 +3247,7 @@ static bool d3d10_lut_read(D3D10Device device, d3d10_texture_t *t,
    t->desc.BindFlags        = D3D10_BIND_SHADER_RESOURCE;
    if (lut->mipmap)
    {
-      unsigned span       = (image.width | image.height) >> 5;
+      unsigned span       = image.width | image.height;
       t->desc.Usage       = D3D10_USAGE_DEFAULT;
       t->desc.BindFlags  |= D3D10_BIND_RENDER_TARGET;
       t->desc.MiscFlags   = D3D10_RESOURCE_MISC_GENERATE_MIPS;
@@ -4739,6 +4739,12 @@ static void d3d10_chain_init_render_targets(d3d10_video_t* d3d10,
          c->pass[i].rt.desc.BindFlags = D3D10_BIND_RENDER_TARGET;
          c->pass[i].rt.desc.Format    = glslang_format_to_dxgi(
                c->pass[i].semantics.format);
+         /* mipmap_input is about the pass that reads this one */
+         c->pass[i].rt.desc.MiscFlags =
+                  i + 1 < c->shader_preset->passes
+               && c->shader_preset->pass[i + 1].mipmap
+               && !dxgi_format_is_integer(c->pass[i].rt.desc.Format)
+            ? D3D10_RESOURCE_MISC_GENERATE_MIPS : 0;
          d3d10_release_texture(&c->pass[i].rt);
          d3d10_init_texture(d3d10->device, &c->pass[i].rt);
 
@@ -4952,6 +4958,8 @@ static d3d10_texture_t *d3d10_chain_render(d3d10_video_t *d3d10,
       (void)rolling;
 #endif
       context->lpVtbl->Draw(context, 4, 0);
+      if (pass->rt.desc.MiscFlags & D3D10_RESOURCE_MISC_GENERATE_MIPS)
+         context->lpVtbl->GenerateMips(context, pass->rt.view);
       texture = &pass->rt;
    }
    return texture;
@@ -7521,8 +7529,7 @@ static bool d3d10_load_menu_masks(void *data, const struct texture_image *images
    desc.BindFlags        = D3D10_BIND_SHADER_RESOURCE;
    if (mip)
    {
-      /* Match d3d10_init_texture, which stops at the 32-pixel level. */
-      for (j = size >> 5; j > 1; j >>= 1)
+      for (j = size; j > 1; j >>= 1)
          desc.MipLevels++;
       desc.BindFlags |= D3D10_BIND_RENDER_TARGET;
       desc.MiscFlags  = D3D10_RESOURCE_MISC_GENERATE_MIPS;
