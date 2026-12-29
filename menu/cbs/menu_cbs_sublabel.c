@@ -1872,6 +1872,23 @@ static int action_bind_sublabel_from_enum(
    return 1;
 }
 
+#ifdef HAVE_VIDEO_WINDOWS
+static int action_bind_sublabel_video_layout(
+      menu_rows_t *list,
+      unsigned type, unsigned i,
+      const char *label, const char *path,
+      char *s, size_t len)
+{
+   const menu_file_list_cbs_t *cbs =
+      (const menu_file_list_cbs_t *)menu_rows_get_actiondata_at_offset(list, i);
+   if (cbs && menu_setting_video_layout_unseen(
+            cbs->enum_idx == MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_LAYOUT,
+            s, len))
+      return 1;
+   return action_bind_sublabel_from_enum(list, type, i, label, path, s, len);
+}
+#endif
+
 const char *menu_cbs_borrow_sublabel(const menu_file_list_cbs_t *cbs,
       const struct core_option *option)
 {
@@ -2720,6 +2737,7 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
       { MENU_ENUM_LABEL_VIDEO_MENU_FOLLOWS, MENU_ENUM_SUBLABEL_VIDEO_MENU_FOLLOWS },
       { MENU_ENUM_LABEL_VIDEO_NOTIFICATIONS_WINDOW, MENU_ENUM_SUBLABEL_VIDEO_NOTIFICATIONS_WINDOW },
       { MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOWS_RESTORE, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_WINDOWS_RESTORE },
+      { MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_CLEAR, MENU_ENUM_SUBLABEL_VIDEO_LAYOUT_DISPLAY_CLEAR },
       { MENU_ENUM_LABEL_VIDEO_BLANK_UNUSED_SCREENS, MENU_ENUM_SUBLABEL_VIDEO_BLANK_UNUSED_SCREENS },
       { MENU_ENUM_LABEL_VIDEO_HEADSET_SETTINGS, MENU_ENUM_SUBLABEL_VIDEO_HEADSET_SETTINGS },
       { MENU_ENUM_LABEL_VIDEO_OPENXR_ENABLE, MENU_ENUM_SUBLABEL_VIDEO_OPENXR_ENABLE },
@@ -2754,6 +2772,14 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
       { MENU_ENUM_LABEL_VIDEO_SCREEN_XR_EDIT, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_XR_EDIT },
       { MENU_ENUM_LABEL_VIDEO_SCREEN_SETTINGS, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_SETTINGS },
       { MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS, MENU_ENUM_SUBLABEL_VIDEO_HDR_DISPLAY_SETTINGS },
+      { MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SETTINGS, MENU_ENUM_SUBLABEL_VIDEO_LAYOUT_DISPLAY_SETTINGS },
+      { MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_LAYOUT, MENU_ENUM_SUBLABEL_VIDEO_LAYOUT_DISPLAY_LAYOUT },
+      { MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_RATIO, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_RATIO },
+      { MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SMALL_POSITION, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_SMALL_POSITION },
+      { MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SMALL_SIZE, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_SMALL_SIZE },
+      { MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_GAP, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_GAP },
+      { MENU_ENUM_LABEL_VIDEO_GAME_LAYOUTS_SAVE, MENU_ENUM_SUBLABEL_VIDEO_GAME_LAYOUTS_SAVE },
+      { MENU_ENUM_LABEL_VIDEO_GAME_LAYOUTS_REMOVE, MENU_ENUM_SUBLABEL_VIDEO_GAME_LAYOUTS_REMOVE },
       { MENU_ENUM_LABEL_VIDEO_SCREEN_CORNER, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_CORNER },
       { MENU_ENUM_LABEL_VIDEO_SCREEN_SIZE, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_SIZE },
       { MENU_ENUM_LABEL_VIDEO_SCREEN_OPACITY, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_OPACITY },
@@ -3586,6 +3612,9 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
       else if (     cbs->enum_idx >= MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS
             && cbs->enum_idx <= MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS_LAST)
          key = MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS;
+      else if (     cbs->enum_idx >= MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SETTINGS
+            && cbs->enum_idx <= MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SETTINGS_LAST)
+         key = MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SETTINGS;
       else if (     cbs->enum_idx >= MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY
             && cbs->enum_idx <= MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY_LAST)
       {
@@ -3638,6 +3667,11 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
       {
          cbs->sublabel_enum = (enum msg_hash_enums)sublabel_map[lo].sublabel;
          BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_from_enum);
+#ifdef HAVE_VIDEO_WINDOWS
+         if (     key == MENU_ENUM_LABEL_VIDEO_SCREEN_LAYOUT
+               || key == MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_LAYOUT)
+            BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_video_layout);
+#endif
          return 0;
       }
       for (m = 0; m < (unsigned)ARRAY_SIZE(sublabel_func_map); m++)

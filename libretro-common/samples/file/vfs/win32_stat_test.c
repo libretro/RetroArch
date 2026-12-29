@@ -1,6 +1,7 @@
 /* Copyright (C) 2026 The RetroArch team. SPDX-License-Identifier: MIT */
 /* Windows stat normalization contracts; native SDK calls are injected. */
 #include <assert.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,6 +33,20 @@
 #define FILE_ATTRIBUTE_DIRECTORY 16
 #define FILE_ATTRIBUTE_READONLY 1
 #define FILE_ATTRIBUTE_REPARSE_POINT 0x400
+#define INVALID_HANDLE_VALUE (-1)
+#define ERROR_FILE_NOT_FOUND 2
+#define ERROR_PATH_NOT_FOUND 3
+#define ERROR_ACCESS_DENIED 5
+#define ERROR_NOT_READY 21
+#define HANDLE int
+#define WIN32_FIND_DATA mock_find_data
+#define WIN32_FIND_DATAA mock_find_data
+#define WIN32_FIND_DATAW mock_find_data
+#define FindFirstFile mock_find_a
+#define FindFirstFileA mock_find_a
+#define FindFirstFileW mock_find_w
+#define FindClose mock_find_close
+#define GetLastError mock_last_error
 #define MultiByteToWideChar mock_to_wide
 #define CP_UTF8 65001
 #define MAX_PATH 260
@@ -44,6 +59,12 @@
 #define PATH_MAX_LENGTH 2048
 
 typedef uint32_t mock_dword;
+typedef struct
+{
+   mock_dword dwFileAttributes;
+   mock_dword dwReserved0;
+} mock_find_data;
+
 typedef struct
 {
    int64_t seconds;
@@ -62,6 +83,8 @@ struct mock_stat64
 static const char *original, *expected;
 static unsigned conversions, releases, attributes, stats, stack_converts;
 static int mode, fail_conversion, fail_attributes, fail_stat, dbcs, reparse;
+static DWORD find_error, last_error, reparse_tag;
+static unsigned finds, closes;
 
 int win32_needs_local_encoding(void)
 {
@@ -127,6 +150,7 @@ void mock_free(void *memory)
 {
    assert(memory);
    releases++;
+   last_error = ERROR_NOT_READY;
    free(memory);
 }
 static void check_wide(const wchar_t *path)
@@ -171,6 +195,36 @@ int mock_wstat64(const wchar_t *path, struct mock_stat64 *data)
    data->st_size = (int64_t)8589934595.0;
    return fail_stat ? -1 : 0;
 }
+static HANDLE mock_find(mock_find_data *data)
+{
+   finds++;
+   last_error = find_error;
+   if (find_error)
+      return INVALID_HANDLE_VALUE;
+   data->dwFileAttributes = reparse_tag ? FILE_ATTRIBUTE_REPARSE_POINT : 0;
+   data->dwReserved0 = reparse_tag;
+   return 1;
+}
+HANDLE mock_find_a(const char *path, mock_find_data *data)
+{
+   assert(!strcmp(path, expected));
+   return mock_find(data);
+}
+HANDLE mock_find_w(const wchar_t *path, mock_find_data *data)
+{
+   check_wide(path);
+   return mock_find(data);
+}
+void mock_find_close(HANDLE handle)
+{
+   assert(handle == 1);
+   closes++;
+}
+DWORD mock_last_error(void)
+{
+   return last_error;
+}
+
 #define free mock_free
 #include "win32_stat_fragment.h"
 #undef free
@@ -235,6 +289,23 @@ static void check(const char *path, const char *native)
          assert(result == 7 && stats == 1 && size == (int64_t)8589934595.0 && mtime == -123);
    }
 }
+static void check_link_status(const char *path, DWORD error, DWORD tag,
+      int status)
+{
+   original = expected = path;
+   find_error = error;
+   reparse_tag = tag;
+   finds = closes = 0;
+   if (retro_vfs_path_link_status_impl(path) != status)
+   {
+      fprintf(stderr, "link status: error=%u tag=%u expected=%d\n",
+            (unsigned)error, (unsigned)tag, status);
+      exit(1);
+   }
+   assert(finds == (unsigned)!fail_conversion);
+   assert(closes == (unsigned)(!fail_conversion && !error));
+}
+
 int main(void)
 {
    char *long_path = (char*)malloc(PATH_MAX_LENGTH + 2);
@@ -273,6 +344,17 @@ int main(void)
       fail_stat = 1;
       check("file/", "file");
       fail_stat = reparse = 0;
+      check_link_status("C:\\folder", 0, 0, 0);
+      check_link_status("C:\\folder", 0, VFS_REPARSE_TAG_MOUNT_POINT, 1);
+      check_link_status("C:\\folder", 0, VFS_REPARSE_TAG_SYMLINK, 1);
+      check_link_status("C:\\folder", 0, 0x9000001aUL, 0);
+      check_link_status(long_path, ERROR_FILE_NOT_FOUND, 0, 0);
+      check_link_status(long_path, ERROR_PATH_NOT_FOUND, 0, 0);
+      check_link_status(long_path, ERROR_ACCESS_DENIED, 0, -1);
+      check_link_status("C:\\folder", ERROR_NOT_READY, 0, -1);
+      fail_conversion = 1;
+      check_link_status(long_path, 0, 0, -1);
+      fail_conversion = 0;
 #if PROFILE != 0
       if (mode || PROFILE == 1)
       {

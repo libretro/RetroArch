@@ -31,6 +31,9 @@ extern unsigned stub_menu_bound;
 extern unsigned stub_bound_window;
 extern unsigned stub_attached;
 extern unsigned stub_closed;
+extern unsigned stub_close_restore;
+extern unsigned stub_close_edit[RETRO_VIDEO_VIEWS_MAX];
+extern unsigned stub_generation;
 extern bool     stub_in_place_ok;
 extern unsigned stub_in_place_begins;
 extern unsigned stub_in_place_ends;
@@ -108,12 +111,55 @@ static unsigned fake_prev_textures(void *data) { (void)data; return 0; }
 
 #include "../gl2_pbo_readback/gl11_fakes.h"
 
+#define WIN_DIMS   VIDEO_SCALE_PACK(320, 240)
+#define OTHER_DIMS VIDEO_SCALE_PACK(400, 300)
+#define MAIN_DIMS  VIDEO_SCALE_PACK(640, 480)
+
 /* The scripted window context: what is bound, and what was presented */
 static unsigned presents;
+static unsigned creates;
+static unsigned destroys;
+static unsigned window_binds;
+static video_window_event_t queued_events[GL2_WINDOW_EVENTS];
+static unsigned queued_event_count;
 
+static bool fake_create(void *owner, const video_window_request_t *request,
+      video_window_native_t *window)
+{
+   (void)owner;
+   creates++;
+   window->state       = (void*)(uintptr_t)request->screen;
+   window->generation  = request->generation;
+   window->dims        = WIN_DIMS;
+   window->configured  = true;
+   window->presentable = true;
+   return true;
+}
+static void fake_update(void *owner, video_window_native_t *window,
+      const video_window_request_t *request)
+{ (void)owner; (void)window; (void)request; }
+static unsigned fake_poll(void *owner, video_window_event_t *events,
+      unsigned capacity)
+{
+   unsigned n = queued_event_count;
+   (void)owner;
+   if (n > capacity)
+      n = capacity;
+   if (n)
+   {
+      memcpy(events, queued_events, n * sizeof(*events));
+      queued_event_count -= n;
+      if (queued_event_count)
+         memmove(queued_events, queued_events + n,
+               queued_event_count * sizeof(*events));
+   }
+   return n;
+}
 static bool fake_bind_gl(void *owner, video_window_native_t *window)
 {
    (void)owner;
+   if (window)
+      window_binds++;
    stub_bound_window = window ? (unsigned)(uintptr_t)window->state : 0;
    return true;
 }
@@ -124,7 +170,10 @@ static bool fake_present_gl(void *owner, video_window_native_t *window)
    return true;
 }
 static void fake_destroy(void *owner, video_window_native_t *window)
-{ (void)owner; (void)window; }
+{
+   (void)owner; (void)window;
+   destroys++;
+}
 
 static gfx_ctx_window_driver_t test_windows;
 static gfx_ctx_driver_t        test_ctx;
@@ -135,10 +184,6 @@ static int fails;
    if (cond) printf("  [ok]   %s\n", what); \
    else { printf("  [FAIL] %s\n", what); fails++; } \
 } while (0)
-
-#define WIN_DIMS   VIDEO_SCALE_PACK(320, 240)
-#define OTHER_DIMS VIDEO_SCALE_PACK(400, 300)
-#define MAIN_DIMS  VIDEO_SCALE_PACK(640, 480)
 
 static gl2_t                 gl;
 static video_frame_info_t    vi;
@@ -1047,10 +1092,267 @@ static void test_window_attach_swapped(void)
    frame.window_places[1]  = 1u << 1;
    stub_attached           = 0;
    stub_closed             = 0;
+   stub_close_restore      = 0;
+   memset(stub_close_edit, 0, sizeof(stub_close_edit));
    gl2_window_attach(&gl, &frame, 1, false);
    CHECK(stub_attached == 1u << 1 && !stub_closed, "failed: screen 1's");
    gl2_window_attach(&gl, &frame, 1, true);
    CHECK(stub_closed == 1u << 1, "closed: screen 1's");
+}
+
+static void queue_close_event(unsigned screen, unsigned generation,
+      bool user)
+{
+   video_window_event_t *ev = &queued_events[queued_event_count++];
+   memset(ev, 0, sizeof(*ev));
+   ev->screen     = screen;
+   ev->generation = generation;
+   ev->kind       = VIDEO_WINDOW_EVENT_CLOSE;
+   ev->user       = user;
+}
+
+static void setup_mapping_window(unsigned w, unsigned place_screen,
+      unsigned shown_screen, unsigned restore, unsigned edit,
+      unsigned monitor)
+{
+   static shader_backend_t shader;
+   setup(WIN_DIMS, false);
+   memset(&frame, 0, sizeof(frame));
+   memset(&shader, 0, sizeof(shader));
+   shader.use                         = fake_shader_use;
+   shader.get_prev_textures           = fake_prev_textures;
+   gl.shader                          = &shader;
+   gl.windows.held.live               = 0;
+   gl.views.active                    = true;
+   frame.monitors                     = true;
+   frame.monitors_present             = VIDEO_WINDOWS_ORDINAL_BIT(1)
+      | VIDEO_WINDOWS_ORDINAL_BIT(monitor);
+   frame.restore                      = restore;
+   frame.retry                        = 2;
+   frame.settings[place_screen].mode  = VIDEO_WINDOW_SEPARATE;
+   frame.settings[place_screen].edit  = edit;
+   frame.settings[place_screen].monitor = monitor;
+   frame.settings[w]                  = frame.settings[place_screen];
+   frame.window_places[w]             = 1u << place_screen;
+   frame.window_screens[w]            = 1u << shown_screen;
+   vi.windows                         = &frame;
+   creates                            = 0;
+   destroys                           = 0;
+   presents                           = 0;
+   window_binds                       = 0;
+   queued_event_count                 = 0;
+   stub_attached                      = 0;
+   stub_closed                        = 0;
+   stub_close_restore                 = restore;
+   memset(stub_close_edit, 0, sizeof(stub_close_edit));
+   stub_close_edit[place_screen]      = edit;
+}
+
+static void test_window_close_mapping_redraw(void)
+{
+   unsigned gen;
+
+   printf("[gl2_window_ui] user close during mapping-transition redraw\n");
+   setup_mapping_window(1, 1, 1, 5, 3, 2);
+   gl2_windows_draw(&gl, &vi, false);
+   gen = gl.windows.win[1].native.generation;
+   CHECK(creates == 1 && gl.windows.held.live == (1u << 1) && gen != 0,
+         "unaffected secondary window is live before mapping change");
+
+   /* Mapping transition suppresses window targets (f == NULL) while a
+    * generation-valid user close arrives on the live secondary. */
+   presents              = 0;
+   window_binds          = 0;
+   vi.windows            = NULL;
+   vi.windows_suppressed = true;
+   queue_close_event(1, gen, true);
+   CHECK(!gl2_windows_draw(&gl, &vi, false),
+         "no window draw reported while targets are suppressed");
+   CHECK(presents == 0 && window_binds == 0,
+         "no rendering or binding against stale ordinals when f == NULL");
+   CHECK(destroys == 1 && gl.windows.held.live == 0,
+         "live window retired on mapping-suppressed redraw");
+   CHECK(stub_closed == (1u << 1) && stub_attached == 0,
+         "generation-valid user close published with held identity");
+
+   /* A consecutive suppressed f == NULL pass (e.g. queued NULL repeat ahead
+    * of an already-built pre-fold frame) must not clear the latched close. */
+   CHECK(!gl2_windows_draw(&gl, &vi, false),
+         "consecutive suppressed redraw does not draw");
+
+   /* Delivering a valid target on the new mapping does not reopen the
+    * closed secondary, whether already in flight or folded by the app. */
+   frame.settings[1].monitor = 3;
+   frame.monitors_present    = VIDEO_WINDOWS_ORDINAL_BIT(1)
+      | VIDEO_WINDOWS_ORDINAL_BIT(3);
+   vi.windows_suppressed     = false;
+   vi.windows                = &frame;
+   CHECK(!gl2_windows_draw(&gl, &vi, false),
+         "in-flight target on new mapping does not draw closed secondary");
+   CHECK(creates == 1 && gl.windows.held.live == 0,
+         "in-flight target on new mapping does not reopen closed secondary");
+
+   frame.window_places[1]  = 0;
+   frame.window_screens[1] = 0;
+   gl2_windows_draw(&gl, &vi, false);
+   CHECK(creates == 1 && gl.windows.held.live == 0,
+         "app-folded target keeps closed secondary attached");
+
+   /* Applicable screen edit reopens the secondary on the new mapping. */
+   stub_closed               = 0;
+   stub_close_edit[1]        = 4;
+   frame.settings[1].edit    = 4;
+   frame.window_places[1]    = 1u << 1;
+   frame.window_screens[1]   = 1u << 1;
+   gl2_windows_draw(&gl, &vi, false);
+   CHECK(creates == 2 && gl.windows.held.live == (1u << 1),
+         "applicable screen edit reopens secondary");
+
+   /* Single f == NULL close followed by edit while temporarily absent from
+    * window_places (with window_ui keeping id 1 wanted): UI-only window opens
+    * and returning Screen 1 to window_places needs no second edit. */
+   gen                   = gl.windows.win[1].native.generation;
+   vi.windows            = NULL;
+   vi.windows_suppressed = true;
+   queue_close_event(1, gen, true);
+   gl2_windows_draw(&gl, &vi, false);
+   CHECK(stub_closed == (1u << 1) && gl.windows.held.live == 0,
+         "close before absent-screen edit latches");
+   vi.windows_suppressed     = false;
+   stub_closed               = 0;
+   stub_close_edit[1]        = 5;
+   frame.settings[1].edit    = 5;
+   frame.window_places[1]    = 0;
+   frame.window_screens[1]   = 0;
+   frame.window_ui[1]        = VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU);
+   vi.windows                = &frame;
+   gl2_windows_draw(&gl, &vi, false);
+   CHECK(creates == 3 && gl.windows.held.live == (1u << 1),
+         "UI-only window opens while closed screen is absent");
+   frame.window_ui[1]        = 0;
+   frame.window_places[1]    = 1u << 1;
+   frame.window_screens[1]   = 1u << 1;
+   gl2_windows_draw(&gl, &vi, false);
+   CHECK(gl.windows.held.live == (1u << 1),
+         "applicable screen edit while absent reopens secondary on return");
+
+   /* Close again during f == NULL, then reopen via restore. */
+   gen                   = gl.windows.win[1].native.generation;
+   vi.windows            = NULL;
+   vi.windows_suppressed = true;
+   queue_close_event(1, gen, true);
+   gl2_windows_draw(&gl, &vi, false);
+   CHECK(stub_closed == (1u << 1) && gl.windows.held.live == 0,
+         "second mapping-transition close latches");
+   vi.windows_suppressed = false;
+   vi.windows            = &frame;
+   gl2_windows_draw(&gl, &vi, false);
+   CHECK(gl.windows.held.live == 0,
+         "stays closed before restore");
+   stub_closed        = 0;
+   stub_close_restore = 6;
+   frame.restore      = 6;
+   gl2_windows_draw(&gl, &vi, false);
+   CHECK(gl.windows.held.live == (1u << 1),
+         "restore reopens closed secondary");
+
+   /* Stale native window generation during f == NULL is rejected. */
+   setup_mapping_window(1, 1, 1, 5, 3, 2);
+   gl2_windows_draw(&gl, &vi, false);
+   gen                   = gl.windows.win[1].native.generation;
+   presents              = 0;
+   window_binds          = 0;
+   vi.windows            = NULL;
+   vi.windows_suppressed = true;
+   queue_close_event(1, gen + 1, true);
+   CHECK(!gl2_windows_draw(&gl, &vi, false)
+         && presents == 0 && window_binds == 0,
+         "stale generation redraw does not render");
+   CHECK(stub_closed == 0,
+         "stale native window generation does not publish close");
+   frame.settings[1].monitor = 3;
+   frame.monitors_present    = VIDEO_WINDOWS_ORDINAL_BIT(1)
+      | VIDEO_WINDOWS_ORDINAL_BIT(3);
+   vi.windows_suppressed     = false;
+   vi.windows                = &frame;
+   gl2_windows_draw(&gl, &vi, false);
+   CHECK(creates == 2 && gl.windows.held.live == (1u << 1),
+         "target reopens after stale native generation");
+
+   /* Stale screen edit tag during f == NULL does not close edited target. */
+   setup_mapping_window(1, 1, 1, 5, 3, 2);
+   gl2_windows_draw(&gl, &vi, false);
+   gen                   = gl.windows.win[1].native.generation;
+   stub_close_edit[1]    = 4;
+   vi.windows            = NULL;
+   vi.windows_suppressed = true;
+   queue_close_event(1, gen, true);
+   gl2_windows_draw(&gl, &vi, false);
+   CHECK(stub_closed == 0,
+         "stale edit tag does not close current edited target");
+   frame.settings[1].edit    = 4;
+   frame.settings[1].monitor = 3;
+   frame.monitors_present    = VIDEO_WINDOWS_ORDINAL_BIT(1)
+      | VIDEO_WINDOWS_ORDINAL_BIT(3);
+   vi.windows_suppressed     = false;
+   vi.windows                = &frame;
+   gl2_windows_draw(&gl, &vi, false);
+   CHECK(creates == 2 && gl.windows.held.live == (1u << 1),
+         "edited target opens after stale-edit close");
+
+   /* Stale restore tag during f == NULL does not close restored target. */
+   setup_mapping_window(1, 1, 1, 5, 3, 2);
+   gl2_windows_draw(&gl, &vi, false);
+   gen                   = gl.windows.win[1].native.generation;
+   stub_close_restore    = 6;
+   vi.windows            = NULL;
+   vi.windows_suppressed = true;
+   queue_close_event(1, gen, true);
+   gl2_windows_draw(&gl, &vi, false);
+   CHECK(stub_closed == 0,
+         "stale restore tag does not close current restored target");
+   frame.restore             = 6;
+   frame.settings[1].monitor = 3;
+   frame.monitors_present    = VIDEO_WINDOWS_ORDINAL_BIT(1)
+      | VIDEO_WINDOWS_ORDINAL_BIT(3);
+   vi.windows_suppressed     = false;
+   vi.windows                = &frame;
+   gl2_windows_draw(&gl, &vi, false);
+   CHECK(creates == 2 && gl.windows.held.live == (1u << 1),
+         "restored target opens after stale-restore close");
+
+   /* Game Screen 1 on spare window id 2 while swapped: reports screen 0's
+    * own place and edit tag, and blocks a pre-fold frame that assigns
+    * Game Screen 1 to a different spare window id 3. */
+   setup_mapping_window(2, 0, 1, 7, 9, 2);
+   gl2_windows_draw(&gl, &vi, false);
+   gen                   = gl.windows.win[2].native.generation;
+   vi.windows            = NULL;
+   vi.windows_suppressed = true;
+   queue_close_event(2, gen, true);
+   gl2_windows_draw(&gl, &vi, false);
+   CHECK(stub_closed == (1u << 0),
+         "spare window close during f == NULL reports Game Screen 1");
+   frame.window_places[2]  = 0;
+   frame.window_screens[2] = 0;
+   frame.settings[3]       = frame.settings[0];
+   frame.window_places[3]  = 1u << 0;
+   frame.window_screens[3] = 1u << 1;
+   vi.windows_suppressed   = false;
+   vi.windows              = &frame;
+   gl2_windows_draw(&gl, &vi, false);
+   CHECK(creates == 1 && gl.windows.held.live == 0,
+         "pre-fold spare window id shift stays suppressed for closed screen 0");
+   /* Genuine windows-off pass clears held closed_screens once so idle
+    * windows-off frames need not re-enter. */
+   vi.windows            = NULL;
+   vi.windows_suppressed = false;
+   gl2_windows_draw(&gl, &vi, false);
+   CHECK(gl.windows.held.closed_screens == 0,
+         "windows-off pass clears held closed screens");
+   gl2_window_retire(&gl, 1, false);
+   gl2_window_retire(&gl, 2, false);
+   gl2_window_retire(&gl, 3, false);
 }
 
 int main(void)
@@ -1078,6 +1380,9 @@ int main(void)
    __rglgen_glUniform4f               = fake_uniform_4f;
    __rglgen_glUniform4fv              = fake_uniform_4fv;
    __rglgen_glActiveTexture           = fake_active_texture;
+   test_windows.create                = fake_create;
+   test_windows.update                = fake_update;
+   test_windows.poll                  = fake_poll;
    test_windows.bind_gl               = fake_bind_gl;
    test_windows.present_gl            = fake_present_gl;
    test_windows.destroy               = fake_destroy;
@@ -1139,6 +1444,7 @@ int main(void)
    test_views_stack_stereo_advance();
    test_window_compose_fallback();
    test_window_attach_swapped();
+   test_window_close_mapping_redraw();
    if (fails)
    {
       printf("[gl2_window_ui] %d failure(s)\n", fails);

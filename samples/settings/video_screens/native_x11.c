@@ -1637,6 +1637,51 @@ static void native_x11_located_wait(void)
    CHECK(own >= 0);
 }
 
+/* The process's monitor workers, each a thread with an X connection */
+static unsigned native_x11_workers(void)
+{
+   struct dirent *task;
+   unsigned n = 0;
+   DIR *tasks = opendir("/proc/self/task");
+   CHECK(tasks != NULL);
+   while (tasks && (task = readdir(tasks)))
+   {
+      char path[320];
+      char name[32];
+      FILE *comm;
+      snprintf(path, sizeof(path), "/proc/self/task/%s/comm", task->d_name);
+      if (task->d_name[0] == '.' || !(comm = fopen(path, "r")))
+         continue;
+      if (fgets(name, sizeof(name), comm)
+            && string_starts_with(name, "ra-x11-monitors"))
+         n++;
+      fclose(comm);
+   }
+   if (tasks)
+      closedir(tasks);
+   return n;
+}
+
+/* A core with one screen has no list with the windows off */
+static void native_x11_one_screen(const gfx_ctx_driver_t *ctx, void *data,
+      const video_window_request_t *request)
+{
+   video_window_display_t got[VIDEO_WINDOW_DISPLAYS_MAX];
+   unsigned i;
+   window_test_begin();
+   config_get_ptr()->bools.video_windows_enable = false;
+   window_test_one_screen(false);
+   for (i = 0; i < 20; i++)
+   {
+      window_test_run();
+      CHECK(window_test_placements() == 1);
+      native_window_drain(ctx, data, request);
+      retro_sleep(2);
+   }
+   CHECK(window_test_displays(got, VIDEO_WINDOW_DISPLAYS_MAX) == 0);
+   window_test_end();
+}
+
 /* Off, the screens' windows cost no thread and no X connection of
  * their own. Turned on, the context's own pump starts the worker, and
  * the screens wait in the main window for its first list: their windows
@@ -2473,6 +2518,276 @@ static const gfx_ctx_driver_t *native_x11_context(const char *ident,
    return ctx;
 }
 
+#ifdef RARCH_HAVE_X11_MONITORS
+/* The head the main window is on, -1 for none */
+static int native_x11_own_head(const native_rect_t *monitors, unsigned count)
+{
+   unsigned i;
+   native_rect_t rect = native_x11_rect(g_x11_dpy, g_x11_win);
+   for (i = 0; i < count; i++)
+      if (native_x11_inside(monitors[i], rect))
+         return (int)i;
+   return -1;
+}
+
+/* Pumps until the worker has looked for the main window and the list is
+ * final, with @frames after a frame each time, which has both screens in
+ * that window; how many turns it took */
+static unsigned native_x11_listed_wait(const gfx_ctx_driver_t *ctx,
+      void *data, const video_window_request_t *request,
+      const native_rect_t *monitors, unsigned count, bool frames)
+{
+   video_window_display_t got[VIDEO_WINDOW_DISPLAYS_MAX];
+   const video_window_displays_t *box =
+      &video_state_get_ptr()->window_displays;
+   retro_time_t deadline = cpu_features_get_time_usec() + 3000000;
+   unsigned waited       = 0;
+   int own               = native_x11_own_head(monitors, count);
+   for (;;)
+   {
+      unsigned n;
+      if (frames)
+      {
+         window_test_run();
+         CHECK(window_test_handed == NULL && window_test_placements() == 2);
+      }
+      n = window_test_displays(got, VIDEO_WINDOW_DISPLAYS_MAX);
+      if (     native_x11_monitors_match(monitors, count, own, got, n)
+            && !box->pending[box->held - 1])
+         break;
+      if (cpu_features_get_time_usec() > deadline)
+      {
+         CHECK(!"the list");
+         break;
+      }
+      waited++;
+      native_window_drain(ctx, data, request);
+      retro_sleep(2);
+   }
+   return waited;
+}
+
+/* A window for @request's screen, kept as a driver's teardown does */
+static void native_x11_keep_one(const gfx_ctx_driver_t *ctx, void *data,
+      const video_window_request_t *request)
+{
+   video_window_native_t window;
+   video_window_request_t separate = *request;
+   memset(&window, 0, sizeof(window));
+   separate.generation    = video_driver_window_generation();
+   separate.settings.mode = VIDEO_WINDOW_SEPARATE;
+   separate.settings.dims = VIDEO_SCALE_PACK(320, 240);
+   CHECK(ctx->windows->create(data, &separate, &window));
+   native_window_wait(ctx, data, &separate, &window, NATIVE_EVENT(RESUME),
+         0);
+   ctx->windows->keep(data, &window);
+}
+
+#if defined(HAVE_XRANDR) && (RANDR_MAJOR > 1 || RANDR_MINOR >= 5)
+/* The main window on RA-B across a remake that first finds a snapshot
+ * from before the worker has looked for it: every frame stays with RA-B,
+ * the one known, not the head the window was made for. With @keep a
+ * screen's window is up across it, so that the last list stays, and a
+ * monitor that came meanwhile is in the next one. */
+static const gfx_ctx_driver_t *native_x11_listed_guess(
+      const gfx_ctx_driver_t *ctx, void **data, const char *ident,
+      enum gfx_ctx_api api, unsigned major, unsigned minor,
+      bool keep, bool windows)
+{
+   video_window_display_t got[VIDEO_WINDOW_DISPLAYS_MAX];
+   video_window_display_t last[VIDEO_WINDOW_DISPLAYS_MAX];
+   video_window_request_t request;
+   native_rect_t monitors[8];
+   unsigned count, n;
+   retro_time_t deadline;
+   const video_window_displays_t *box =
+      &video_state_get_ptr()->window_displays;
+   settings_t *settings = config_get_ptr();
+   char *main_display   = settings->arrays.video_hdr_main_display;
+   unsigned listed      = 0;
+   unsigned waited      = 0;
+   unsigned strayed     = 0;
+   int half             = DisplayWidth(g_x11_dpy, DefaultScreen(g_x11_dpy)) / 2;
+   memset(&request, 0, sizeof(request));
+   request.screen = 1;
+   settings->bools.video_windows_enable = windows;
+   if (keep)
+   {
+      native_x11_two(g_x11_dpy, half, 0, half);
+      count  = native_x11_monitors(g_x11_dpy, monitors, 8);
+      listed = native_x11_monitors_wait(ctx, *data, &request, monitors,
+            count, 1, last);
+      native_x11_keep_one(ctx, *data, &request);
+   }
+   strlcpy(main_display, "RA-B",
+         sizeof(settings->arrays.video_hdr_main_display));
+   ctx->destroy(*data);
+   *data = NULL;
+   native_x11_misplaced(half, 0, keep ? half - 160 : half);
+   if (keep)
+   {
+      native_x11_rr_set(g_x11_dpy, "RA-M", 2 * half - 160, 160, 0);
+      XSync(g_x11_dpy, False);
+      x11_monitors_wake(X11_MONITORS_ENUMERATE);
+   }
+   if (!(ctx = native_x11_context(ident, api, major, minor, data)))
+      return NULL;
+   count    = native_x11_monitors(g_x11_dpy, monitors, 8);
+   CHECK(count == (keep ? 3 : 2));
+   CHECK(native_x11_own_head(monitors, count) == 1);
+   deadline = cpu_features_get_time_usec() + 3000000;
+   for (;;)
+   {
+      window_test_run();
+      CHECK((window_test_handed != NULL) == windows);
+      if (!string_is_equal(main_display, "RA-B"))
+         strayed++;
+      n = window_test_displays(got, VIDEO_WINDOW_DISPLAYS_MAX);
+      if (     waited >= 5
+            && native_x11_monitors_match(monitors, count, 1, got, n))
+         break;
+      if (cpu_features_get_time_usec() > deadline)
+      {
+         CHECK(!"located");
+         break;
+      }
+      if (++waited == 5)
+      {
+         if (keep)
+            CHECK(     n == listed && !box->pending[box->held - 1]
+                    && !memcmp(got, last, n * sizeof(*got)));
+         else
+            CHECK(native_x11_monitors_match(monitors, count, 0, got, n));
+         XUngrabServer(g_x11_dpy);
+         XFlush(g_x11_dpy);
+      }
+      native_window_drain(ctx, *data, &request);
+      retro_sleep(2);
+   }
+   XUngrabServer(g_x11_dpy);
+   XFlush(g_x11_dpy);
+   fprintf(stderr, "native x11: remade on RA-B, a window kept %d, windows"
+         " on %d: located after %u frame(s), %u of them on another monitor's"
+         " layout\n", keep, windows, waited, strayed);
+   CHECK(strayed == 0);
+   if (keep)
+   {
+      CHECK(!box->pending[box->held - 1]);
+      x11_video_windows_release_kept();
+      native_x11_unplug(g_x11_dpy, "RA-M");
+   }
+   settings->bools.video_windows_enable = false;
+   native_x11_two(g_x11_dpy, 0, half, half);
+   return ctx;
+}
+#endif
+
+/* With the windows off, a core's first frame with two screens has the
+ * pump start the list, and a context made again has it from its connect.
+ * No screen and no window waits for it. */
+static void native_x11_listed(const char *ident, enum gfx_ctx_api api,
+      unsigned major, unsigned minor)
+{
+   video_window_display_t got[VIDEO_WINDOW_DISPLAYS_MAX];
+   video_window_request_t request;
+   native_rect_t monitors[8];
+   const gfx_ctx_driver_t *ctx;
+   unsigned i, n, count, first, again, waited;
+   char key[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+   settings_t *settings = config_get_ptr();
+   void *data           = NULL;
+   int own              = 0;
+   memset(&request, 0, sizeof(request));
+   request.screen                             = 1;
+   settings->bools.video_windows_enable       = false;
+   settings->arrays.video_hdr_main_display[0] = '\0';
+   if (!(ctx = native_x11_context(ident, api, major, minor, &data)))
+      return;
+   count = native_x11_monitors(g_x11_dpy, monitors, 8);
+   native_x11_one_screen(ctx, data, &request);
+   window_test_begin();
+   settings->bools.video_windows_enable = false;
+   native_window_settle(ctx, data, &request, 50000);
+   CHECK(window_test_displays(got, VIDEO_WINDOW_DISPLAYS_MAX) == 0);
+   waited = native_x11_listed_wait(ctx, data, &request, monitors, count,
+         true);
+   n      = window_test_displays(got, VIDEO_WINDOW_DISPLAYS_MAX);
+   for (i = 0; i < n; i++)
+   {
+      CHECK(got[i].name[0] != '\0');
+      if (got[i].own)
+         own = (int)i;
+   }
+   if (count >= 2)
+      CHECK(     string_is_equal(got[0].name, "RA-A")
+              && string_is_equal(got[1].name, "RA-B"));
+   if (n)
+   {
+      video_windows_display_key(got, own, key, sizeof(key));
+      CHECK(string_is_equal(settings->arrays.video_hdr_main_display, key));
+   }
+   fprintf(stderr, "native x11: two screens, windows off: %u monitor(s)"
+         " after %u frame(s), on \"%s\"\n", n, waited,
+         settings->arrays.video_hdr_main_display);
+
+   ctx->destroy(data);
+   data = NULL;
+   CHECK(window_test_displays(got, VIDEO_WINDOW_DISPLAYS_MAX) == 0);
+   if (!(ctx = native_x11_context(ident, api, major, minor, &data)))
+   {
+      window_test_end();
+      return;
+   }
+   /* Before a frame of its own */
+   native_x11_listed_wait(ctx, data, &request, monitors, count, false);
+   CHECK(native_x11_workers() == 1);
+
+   /* The windows turned on find it there */
+   settings->bools.video_windows_enable = true;
+   window_test_run();
+   first = window_test_handed ? window_test_seen.settings[1].monitor : 0;
+   again = first;
+   CHECK(first != 0 && (window_test_seen.plan.separate_mask & 2u));
+   for (i = 0; i < 20 && again == first; i++)
+   {
+      native_window_drain(ctx, data, &request);
+      retro_sleep(2);
+      window_test_run();
+      again = window_test_handed ? window_test_seen.settings[1].monitor : 0;
+   }
+   CHECK(again == first);
+   settings->bools.video_windows_enable = false;
+   window_test_run();
+   CHECK(window_test_handed == NULL && window_test_placements() == 2);
+
+#if defined(HAVE_XRANDR) && (RANDR_MAJOR > 1 || RANDR_MINOR >= 5)
+   for (i = 0; i < 3 && native_x11_relayout && native_x11_grabs
+         && count >= 2; i++)
+      if (!(ctx = native_x11_listed_guess(ctx, &data, ident, api,
+                  major, minor, i > 0, i > 1)))
+      {
+         window_test_end();
+         return;
+      }
+#endif
+
+   /* The core unloaded: the list goes with its context, and the next
+    * has none, the worker asleep, even with a window kept */
+   window_test_end();
+   native_window_settle(ctx, data, &request, 50000);
+   CHECK(window_test_displays(got, VIDEO_WINDOW_DISPLAYS_MAX) == count);
+   native_x11_keep_one(ctx, data, &request);
+   ctx->destroy(data);
+   data = NULL;
+   if (!(ctx = native_x11_context(ident, api, major, minor, &data)))
+      return;
+   native_x11_one_screen(ctx, data, &request);
+   CHECK(native_x11_workers() == 1);
+   x11_video_windows_release_kept();
+   ctx->destroy(data);
+}
+#endif
+
 /* Pumps until the keyboard focus is on 'want' */
 static Window native_x11_focus_on(const gfx_ctx_driver_t *ctx, void *data,
       const video_window_request_t *request, Display *display, Window want)
@@ -2740,7 +3055,13 @@ static void native_x11_lifecycle(const gfx_ctx_driver_t *ctx, void *data,
 #ifdef RARCH_HAVE_X11_MONITORS
    /* The first lifetime's: the next connects with the toggle on */
    if (gate)
+   {
+      native_x11_one_screen(ctx, data, request);
+      /* Nor a thread and an X connection for one */
+      CHECK(x11_monitors_serial() == 0 && x11_monitors_state() <= 0);
+      CHECK(native_x11_workers() == 0);
       native_x11_worker_gate(ctx, data, request, window, monitors);
+   }
 #endif
    native_x11_monitors_check(ctx, data, request, display, monitors);
 

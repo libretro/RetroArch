@@ -329,6 +329,9 @@ enum text_alignment
 /* Displays given HDR values of their own */
 #define VIDEO_HDR_DISPLAYS_MAX 8
 
+/* Displays given a screen layout of their own */
+#define VIDEO_LAYOUT_DISPLAYS_MAX 8
+
 /* A display's own HDR Mode; Default follows Video > HDR */
 enum video_hdr_display_mode
 {

@@ -196,9 +196,10 @@ static int action_bind_label_video_screen_settings(
 #endif
 
 #ifdef HAVE_VIDEO_WINDOWS
-/* Video > HDR's row for a display: the display as a Display row names
- * it, kept in its path when the list was built; the label is drawn on
- * the video thread under threaded video, where the list is not read */
+/* Video > HDR's or Game Screens' row for a display: the display as a
+ * Display row names it, kept in its path when the list was built; the
+ * label is drawn on the video thread under threaded video, where the list
+ * is not read */
 static int action_bind_label_video_hdr_display(
       menu_rows_t *list,
       unsigned type, unsigned i,
@@ -249,8 +250,10 @@ int menu_cbs_init_bind_label(menu_file_list_cbs_t *cbs,
    }
 #endif
 #ifdef HAVE_VIDEO_WINDOWS
-   if (     cbs->enum_idx >= MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS
-         && cbs->enum_idx <= MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS_LAST)
+   if (     (  cbs->enum_idx >= MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS
+            && cbs->enum_idx <= MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS_LAST)
+         || (  cbs->enum_idx >= MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SETTINGS
+            && cbs->enum_idx <= MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SETTINGS_LAST))
    {
       BIND_ACTION_LABEL(cbs, action_bind_label_video_hdr_display);
       return 0;

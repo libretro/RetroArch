@@ -3605,6 +3605,9 @@ static void video_thread_loop(void *data)
                bool keep_views = dupe && (thr->frame.slot[slot].refused_pixels
                      || !video_thread_views_same_packing(views, &priv->retained_views));
                video_frame_info_t *video_info = &thr->frame.slot[slot].video_info;
+#ifdef HAVE_VIDEO_WINDOWS
+               unsigned drawn = thr->video_st->windows_drawn;
+#endif
 
                /* Exchange buffers before calling a driver that might
                 * itself trigger a cached redraw. The slot hands its
@@ -3776,7 +3779,7 @@ static void video_thread_loop(void *data)
                {
                   priv->retained_valid = true;
                   if (priv->retained_views.serial != views->serial)
-                     priv->retained_views = *views;
+                     video_views_redraw_copy(&priv->retained_views, views);
                   if (!dupe)
                   {
                      priv->retained_dims = consumed_dims;
@@ -3785,6 +3788,11 @@ static void video_thread_loop(void *data)
                               (int)video_info->cached_replay);
                   }
                }
+#ifdef HAVE_VIDEO_WINDOWS
+               /* A refused frame did not replace the drawn geometry. */
+               if (!ret || video_info->frame_not_consumed)
+                  thr->video_st->windows_drawn = drawn;
+#endif
                ret_frame  = ret;
                render_took = CPU_FEATURES_MARK_TO_USEC(
                      CPU_FEATURES_MARK() - render_start);
@@ -4970,9 +4978,14 @@ static VIDEO_NOINLINE bool video_thread_frame_replay(thread_video_t *thr,
 static VIDEO_NOINLINE void video_thread_windows_slot(thread_video_t *thr,
       unsigned slot, const video_windows_frame_t *windows)
 {
-   thr->frame.slot[slot].windows            = *windows;
-   thr->frame.slot[slot].video_info.windows =
-      &thr->frame.slot[slot].windows;
+   const size_t rest         = offsetof(video_windows_frame_t, settings);
+   video_windows_frame_t *to = &thr->frame.slot[slot].windows;
+   /* The map is most of it, and moves only with the core's or a layout */
+   if (to->core_serial != windows->core_serial)
+      to->core = windows->core;
+   memcpy((unsigned char*)to + rest, (const unsigned char*)windows + rest,
+         sizeof(*to) - rest);
+   thr->frame.slot[slot].video_info.windows = to;
 }
 #endif
 
@@ -5519,7 +5532,7 @@ static bool video_thread_frame(void *data, const void *frame_,
                VIDEO_FRAME_INFO_BYTES(video_info));
          thr->frame.slot[slot].video_info.frame_pixels_id = pixels_id;
          if (thr->frame.slot[slot].views.serial != views->serial)
-            thr->frame.slot[slot].views = *views;
+            video_views_redraw_copy(&thr->frame.slot[slot].views, views);
 #ifdef HAVE_OZONE
          if (video_info->menu.ozone_color_theme)
             thr->frame.slot[slot].video_info.menu.ozone_color_theme =

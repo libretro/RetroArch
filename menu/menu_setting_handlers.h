@@ -20,6 +20,7 @@ SDX(OK, setting_action_crt_switch_write_edid)
 #endif
 #ifdef HAVE_VIDEO_WINDOWS
 SDX(OK, setting_action_video_screen_windows_restore)
+SDX(OK, setting_action_video_layout_display_clear)
 #endif
 #if defined(HAVE_KEYCHAIN) && defined(HAVE_CRYPTO) && defined(HAVE_CONFIGFILE)
 SDX(OK, setting_action_keychain_passphrase)

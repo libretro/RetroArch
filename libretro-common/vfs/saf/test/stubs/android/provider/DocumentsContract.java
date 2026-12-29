@@ -8,6 +8,8 @@ import java.util.List;
 
 public final class DocumentsContract
 {
+   public static boolean refuseDelete;
+
    public static final class Document
    {
       public static final String COLUMN_DOCUMENT_ID = "document_id";
@@ -53,6 +55,8 @@ public final class DocumentsContract
 
    public static boolean deleteDocument(ContentResolver content, Uri documentUri) throws FileNotFoundException
    {
+      if (refuseDelete)
+         return false;
       content.provider.deleteDocument(documentUri);
       return true;
    }

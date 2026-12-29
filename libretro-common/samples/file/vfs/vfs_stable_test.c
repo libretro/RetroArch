@@ -562,6 +562,19 @@ static void test_verity(void)
    retro_vfs_file_remove_impl(path);
 }
 
+static void test_remove_file_if_exists(void)
+{
+   const char *path = DIR_NAME "/file-only";
+   CHECK(path_mkdir(path));
+   CHECK(!retro_vfs_file_remove_if_exists_impl(path));
+   CHECK(path_is_directory(path));
+   path_rmdir(path);
+   CHECK(retro_vfs_file_remove_if_exists_impl(path));
+   CHECK(filestream_write_file(path, data, 1));
+   CHECK(retro_vfs_file_remove_if_exists_impl(path));
+   CHECK(!path_is_valid(path));
+}
+
 int main(void)
 {
    unsigned i;
@@ -587,6 +600,7 @@ int main(void)
    test_volume();
    test_verity();
    test_identity_follows_handle();
+   test_remove_file_if_exists();
    retro_vfs_file_remove_impl(FILE_A);
    retro_vfs_file_remove_impl(FILE_B);
    retro_vfs_file_remove_impl(FILE_E);

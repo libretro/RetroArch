@@ -65,6 +65,16 @@ enum video_small_position
    VIDEO_SMALL_POSITION_LAST
 };
 
+typedef struct video_layout_values
+{
+   float ratio;
+   unsigned layout;           /* VIDEO_SCREEN_LAYOUT_ */
+   unsigned gap;              /* core pixels */
+   unsigned small_position;   /* VIDEO_SMALL_POSITION_ */
+   unsigned small_size;       /* percent */
+   bool swap;
+} video_layout_values_t;
+
 /* The widest gap between screens, in core pixels */
 #define VIDEO_SCREEN_GAP_MAX 256
 

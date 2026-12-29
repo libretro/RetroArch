@@ -9026,12 +9026,21 @@ static bool gl2_windows_draw(gl2_t *gl,
                   events[i].kind == VIDEO_WINDOW_EVENT_FOCUS_GAIN);
       }
    }
+   if (!f)
+   {
+      unsigned screens = video_windows_close_held(&gl->windows.held,
+            user_closed, video_info->windows_suppressed, &retire);
+      if (screens)
+         video_driver_close_held_windows(&gl->windows.held, screens);
+      for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+         if (retire & (1u << w))
+            gl2_window_retire(gl, w, false);
+      return false;
+   }
    video_windows_steps(&gl->windows.held, f, &retire, &create);
    for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
       if (retire & (1u << w))
          gl2_window_retire(gl, w, false);
-   if (!f)
-      return false;
    /* Marked after steps(), which clears the marks when this frame's
     * counts moved, so a closed window waits for the next one */
    for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
@@ -9916,7 +9925,9 @@ pick_views:
    /* Before the ring's fence: the windows read the frame too. Not from
     * the BFI light dupes. */
    if (     (video_info->windows || gl->windows.held.live
-            || gl->windows.held.failed || gl->windows.held.closed)
+            || gl->windows.held.failed || gl->windows.held.closed
+            || (gl->windows.held.closed_screens
+               && !video_info->windows_suppressed))
          && !(gl->flags & GL2_FLAG_FRAME_DUPE_LOCK))
    {
       gl->windows.frame_count = (unsigned)frame_count;

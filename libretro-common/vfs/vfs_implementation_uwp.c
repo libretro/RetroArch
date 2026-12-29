@@ -434,19 +434,37 @@ int retro_vfs_file_flush_impl(libretro_vfs_implementation_file* stream)
     return -1;
 }
 
-int retro_vfs_file_remove_impl(const char *path)
+static DWORD uwp_vfs_file_remove(const char *path)
 {
    wchar_t local[MAX_PATH];
    wchar_t *wide = uwp_wide_path(path, local, true);
-   BOOL ret;
+   DWORD err;
 
    if (!wide)
-      return -1;
+      return ERROR_INVALID_NAME;
 
    /* Try Win32 first, this should work in AppData */
-   ret = DeleteFileFromAppW(wide);
+   err = DeleteFileFromAppW(wide) ? ERROR_SUCCESS : GetLastError();
    UWP_WIDE_PATH_FREE(wide, local);
-   return ret ? 0 : -1;
+   return err;
+}
+
+int retro_vfs_file_remove_impl(const char *path)
+{
+   return uwp_vfs_file_remove(path) == ERROR_SUCCESS ? 0 : -1;
+}
+
+bool retro_vfs_file_remove_if_exists_impl(const char *path)
+{
+#ifdef HAVE_SMBCLIENT
+   if (path && !strncmp(path, "smb://", 6))
+      return false;
+#endif
+   {
+      DWORD err = uwp_vfs_file_remove(path);
+      return err == ERROR_SUCCESS || err == ERROR_FILE_NOT_FOUND
+                                  || err == ERROR_PATH_NOT_FOUND;
+   }
 }
 
 libretro_vfs_implementation_file* retro_vfs_file_open_impl(
@@ -1632,24 +1650,35 @@ bool retro_vfs_dirent_is_link_impl(libretro_vfs_implementation_dir *rdir)
    return UWP_FIND_DATA_IS_LINK(&rdir->entry);
 }
 
-bool retro_vfs_path_is_link_impl(const char *path)
+int retro_vfs_path_link_status_impl(const char *path)
 {
    WIN32_FIND_DATAW fd;
    HANDLE h;
    wchar_t local[MAX_PATH];
    wchar_t *wide = uwp_wide_path(path, local, true);
-   bool link     = false;
+   int status;
    if (!wide)
-      return false;
+      return -1;
    h = FindFirstFileExFromAppW(wide, FindExInfoBasic, &fd,
          FindExSearchNameMatch, NULL, 0);
-   UWP_WIDE_PATH_FREE(wide, local);
-   if (h != INVALID_HANDLE_VALUE)
+   if (h == INVALID_HANDLE_VALUE)
    {
-      link = UWP_FIND_DATA_IS_LINK(&fd);
+      DWORD err = GetLastError();
+      status = (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
+         ? 0 : -1;
+   }
+   else
+   {
+      status = UWP_FIND_DATA_IS_LINK(&fd) ? 1 : 0;
       FindClose(h);
    }
-   return link;
+   UWP_WIDE_PATH_FREE(wide, local);
+   return status;
+}
+
+bool retro_vfs_path_is_link_impl(const char *path)
+{
+   return retro_vfs_path_link_status_impl(path) == 1;
 }
 
 int retro_vfs_dirent_stat_impl(libretro_vfs_implementation_dir* rdir,

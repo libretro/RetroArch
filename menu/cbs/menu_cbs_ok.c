@@ -1189,6 +1189,14 @@ int generic_action_ok_displaylist_push(
          info.enum_idx      = MENU_ENUM_LABEL_DEFERRED_VIDEO_HDR_DISPLAY_SETTINGS_LIST;
          dl_type            = DISPLAYLIST_GENERIC;
          break;
+      case ACTION_OK_DL_VIDEO_LAYOUT_DISPLAY_SETTINGS_LIST:
+         info.type          = type;
+         info.directory_ptr = idx;
+         info_path          = path;
+         info_label         = MENU_ENUM_LABEL_DEFERRED_VIDEO_LAYOUT_DISPLAY_SETTINGS_LIST_STR;
+         info.enum_idx      = MENU_ENUM_LABEL_DEFERRED_VIDEO_LAYOUT_DISPLAY_SETTINGS_LIST;
+         dl_type            = DISPLAYLIST_GENERIC;
+         break;
       case ACTION_OK_DL_VIDEO_SCREEN_SHADER_LIST:
          {
             /* @path is the row's enum; the menu keeps its screen while
@@ -4849,6 +4857,34 @@ static int action_ok_remap_file_remove_game(const char *path,
          idx, entry_idx, ACTION_OK_REMAP_FILE_REMOVE_GAME);
 }
 
+/* Refresh the published row values before the next frame. */
+static int generic_action_ok_video_game_layouts(bool done,
+      enum msg_hash_enums success, enum msg_hash_enums failure)
+{
+   const char *_msg = msg_hash_to_str(done ? success : failure);
+   runloop_msg_queue_push(_msg, strlen(_msg), 1, 100, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, done
+         ? MESSAGE_QUEUE_CATEGORY_SUCCESS : MESSAGE_QUEUE_CATEGORY_ERROR);
+   menu_setting_video_screens_shown();
+   return 0;
+}
+
+static int action_ok_video_game_layouts_save(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   return generic_action_ok_video_game_layouts(
+         video_driver_game_layouts_save(),
+         MSG_GAME_LAYOUTS_SAVED, MSG_GAME_LAYOUTS_SAVE_FAILED);
+}
+
+static int action_ok_video_game_layouts_remove(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   return generic_action_ok_video_game_layouts(
+         video_driver_game_layouts_remove(),
+         MSG_GAME_LAYOUTS_REMOVED, MSG_GAME_LAYOUTS_REMOVE_FAILED);
+}
+
 static int action_ok_remap_file_reset(const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx)
 {
@@ -8049,6 +8085,28 @@ static int action_ok_push_video_hdr_display_settings_list(const char *path,
          menu_setting_video_hdr_display_key(), NULL, label, type, idx,
          entry_idx, ACTION_OK_DL_VIDEO_HDR_DISPLAY_SETTINGS_LIST);
 }
+
+/* The same for Game Screens' row of a display and its layout page */
+static int action_ok_push_video_layout_display_settings_list(
+      const char *path, const char *label, unsigned type, size_t idx,
+      size_t entry_idx)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   menu_list_t *menu_list     = menu_st->entries.list;
+   menu_rows_t *selection_buf = menu_list
+         ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
+   const char *key            = (selection_buf && idx < selection_buf->size)
+         ? selection_buf->list[idx].alt : NULL;
+   if (!menu_setting_video_layout_display_open(key))
+   {
+      menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+                      | MENU_ST_FLAG_PREVENT_POPULATE;
+      return 0;
+   }
+   return generic_action_ok_displaylist_push(
+         menu_setting_video_layout_display_key(), NULL, label, type, idx,
+         entry_idx, ACTION_OK_DL_VIDEO_LAYOUT_DISPLAY_SETTINGS_LIST);
+}
 #endif
 STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_push_accounts_cheevos_list, ACTION_OK_DL_ACCOUNTS_CHEEVOS_LIST)
 #ifdef HAVE_LAKKA
@@ -10833,6 +10891,12 @@ static int menu_cbs_init_bind_ok_compare_label(menu_file_list_cbs_t *cbs,
       BIND_ACTION_OK(cbs, action_ok_push_video_hdr_display_settings_list);
       return 0;
    }
+   if (     cbs->enum_idx >= MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SETTINGS
+         && cbs->enum_idx <= MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SETTINGS_LAST)
+   {
+      BIND_ACTION_OK(cbs, action_ok_push_video_layout_display_settings_list);
+      return 0;
+   }
 #endif
 
    if (cbs->enum_idx != MSG_UNKNOWN)
@@ -11149,6 +11213,8 @@ static int menu_cbs_init_bind_ok_compare_label(menu_file_list_cbs_t *cbs,
          {MENU_ENUM_LABEL_REMAP_FILE_REMOVE_CONTENT_DIR,       action_ok_remap_file_remove_content_dir},
          {MENU_ENUM_LABEL_REMAP_FILE_REMOVE_GAME,              action_ok_remap_file_remove_game},
          {MENU_ENUM_LABEL_REMAP_FILE_RESET,                    action_ok_remap_file_reset},
+         {MENU_ENUM_LABEL_VIDEO_GAME_LAYOUTS_SAVE,             action_ok_video_game_layouts_save},
+         {MENU_ENUM_LABEL_VIDEO_GAME_LAYOUTS_REMOVE,           action_ok_video_game_layouts_remove},
          {MENU_ENUM_LABEL_INPUT_REMAP_FIND,                    action_ok_input_remap_find},
          {MENU_ENUM_LABEL_INPUT_PORT_CONTROLLERS,              action_ok_push_input_port_controllers_list},
          {MENU_ENUM_LABEL_INPUT_PORT_ANALOG,              action_ok_push_input_port_controllers_list},

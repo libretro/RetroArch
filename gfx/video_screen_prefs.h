@@ -23,6 +23,7 @@
 #include <retro_miscellaneous.h>
 #include <libretro.h>
 
+#include "video_defines.h"
 #include "video_views.h"
 #include "video_windows.h"
 
@@ -89,7 +90,7 @@ enum video_screen_integer
 #define VIDEO_SCREEN_SIZE_DEFAULT    25
 #define VIDEO_SCREEN_OPACITY_DEFAULT 100
 
-/* The layout settings, one bit each in a store's layout_set */
+/* The layout settings, one bit each in a layout's set */
 enum video_layout_pref
 {
    VIDEO_LAYOUT_PREF_LAYOUT = 0,
@@ -102,6 +103,10 @@ enum video_layout_pref
 };
 
 #define VIDEO_LAYOUT_PREF_BIT(p)     (1u << (p))
+/* What a display's own layout has: Swap is the default's alone */
+#define VIDEO_LAYOUT_DISPLAY_PREFS \
+   (  (VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_COUNT) - 1) \
+    & ~VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_SWAP))
 
 #define VIDEO_SCREEN_RATIO_MIN       1.5f
 #define VIDEO_SCREEN_RATIO_MAX       5.0f
@@ -109,15 +114,21 @@ enum video_layout_pref
 #define VIDEO_SMALL_SIZE_MIN         50
 #define VIDEO_SMALL_SIZE_MAX         100
 
-typedef struct video_layout_values
+/* One display's own layout */
+typedef struct video_layout_display
 {
-   float ratio;
-   unsigned layout;           /* VIDEO_SCREEN_LAYOUT_ */
-   unsigned gap;              /* core pixels */
-   unsigned small_position;   /* VIDEO_SMALL_POSITION_ */
-   unsigned small_size;       /* percent */
-   bool swap;
-} video_layout_values_t;
+   video_layout_values_t values;                /* swap unused */
+   unsigned set;                                /* VIDEO_LAYOUT_PREF_BIT()s */
+   char name[VIDEO_WINDOW_DISPLAY_NAME_SIZE];   /* its display's key; "" free */
+} video_layout_display_t;
+
+typedef struct video_layout_set
+{
+   video_layout_display_t display[VIDEO_LAYOUT_DISPLAYS_MAX];
+   video_layout_values_t values;                /* the default */
+   unsigned set;
+   bool dirty;                                  /* since loaded or saved */
+} video_layout_set_t;
 
 /* One screen's per-screen settings, in the forms settings_t keeps */
 typedef struct video_screen_values
@@ -141,11 +152,19 @@ typedef struct video_screen_prefs
 {
    video_screen_values_t values[RETRO_VIDEO_VIEWS_MAX];
    unsigned set[RETRO_VIDEO_VIEWS_MAX];  /* VIDEO_SCREEN_PREF_BIT()s */
-   video_layout_values_t layout;
-   unsigned layout_set;                  /* VIDEO_LAYOUT_PREF_BIT()s */
+   video_layout_set_t layouts;           /* with a dirty of its own */
+   video_layout_set_t game;              /* the game's own, instead of them */
+   unsigned layouts_gen;                 /* new value on each change to layouts,
+                                          * or to which set is in use */
    char library_name[NAME_MAX_LENGTH];   /* the core loaded, whose file it is */
+   char game_name[NAME_MAX_LENGTH];      /* "" without content; kept, as the
+                                          * path goes before the core does */
    bool core_loaded;  /* a core, not the dummy, is loaded: the store is its */
-   bool in_use;       /* it uses views: it sent a map since loading, or had a file */
+   bool in_use;       /* it uses views: it sent a map since loading, or had a
+                       * file with a screen's key, valid or not */
+   bool layouts_in_use;  /* its layouts are, whatever in_use says: its frames
+                          * were split, or a file had one */
+   bool game_in_use;  /* the game has layouts of its own: game holds them */
    bool dirty;        /* changed since loaded or saved */
 } video_screen_prefs_t;
 
@@ -201,18 +220,40 @@ bool video_layout_pref_valid(const video_layout_values_t *values,
 bool video_layout_prefs_take(video_layout_values_t *to,
       const video_layout_values_t *from, unsigned pref);
 
+/* Pure. Each pref of @bits from @from into @to */
+void video_layout_prefs_copy(video_layout_values_t *to,
+      const video_layout_values_t *from, unsigned bits);
+
 /* Pure. Each of @values out of its range becomes @defaults' */
 void video_layout_prefs_check(video_layout_values_t *values,
       const video_layout_values_t *defaults);
 
-/* Each value from @prefs where set, else @global. @prefs may be NULL.
- * @out may be @global. */
-void video_layout_prefs_resolve(const video_screen_prefs_t *prefs,
+/* Pure. @slot's values where set, else the default's, else @global's; -1:
+ * the default. Swap is never a slot's. @set may be NULL, @out may be
+ * @global. */
+void video_layout_set_resolve(const video_layout_set_t *set, int slot,
       const video_layout_values_t *global, video_layout_values_t *out);
 
-/* As video_screen_prefs_set(): NULL @values clears @bits */
-void video_layout_prefs_set(video_screen_prefs_t *prefs, unsigned bits,
+/* Pure. The second half of that: @slot's values where set into @values,
+ * which holds the default's */
+void video_layout_set_own(const video_layout_set_t *set, int slot,
+      video_layout_values_t *values);
+
+/* Takes @bits of @values for @slot, -1 the default, marking them set; NULL
+ * @values clears @bits. Swap is ignored with a slot. dirty only when
+ * something changed. */
+void video_layout_set_put(video_layout_set_t *set, int slot, unsigned bits,
       const video_layout_values_t *values);
+
+/* Frees @slot; dirty when it was used */
+void video_layout_set_free(video_layout_set_t *set, int slot);
+
+/* Pure. Whether layouts go to the store: a views core's always do */
+bool video_screen_prefs_layouts_used(const video_screen_prefs_t *prefs);
+
+/* Main thread, after each change to @prefs' layouts, or to which of them
+ * are in use: gives layouts_gen a value it never had */
+void video_screen_prefs_layouts_moved(video_screen_prefs_t *prefs);
 
 RETRO_END_DECLS
 

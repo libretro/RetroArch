@@ -13451,12 +13451,21 @@ static VIDEO_NOINLINE void d3d12_windows_record(d3d12_video_t *d3d12,
                   events[i].kind == VIDEO_WINDOW_EVENT_FOCUS_GAIN);
       }
    }
+   if (!f)
+   {
+      unsigned screens = video_windows_close_held(&d3d12->windows.held,
+            user_closed, video_info->windows_suppressed, &retire);
+      if (screens)
+         video_driver_close_held_windows(&d3d12->windows.held, screens);
+      for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+         if (retire & (1u << w))
+            d3d12_window_retire(d3d12, w, false);
+      return;
+   }
    video_windows_steps(&d3d12->windows.held, f, &retire, &create);
    for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
       if (retire & (1u << w))
          d3d12_window_retire(d3d12, w, false);
-   if (!f)
-      return;
    /* Marked after steps(), which clears the marks when this frame's
     * counts moved, so a closed window waits for the next one */
    for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
@@ -15003,7 +15012,9 @@ recording_resize_deferred:;
    /* Into this frame's list, presented once it executes. Not from the
     * BFI light dupes. */
    if (     (video_info->windows || d3d12->windows.held.live
-            || d3d12->windows.held.failed || d3d12->windows.held.closed)
+            || d3d12->windows.held.failed || d3d12->windows.held.closed
+            || (d3d12->windows.held.closed_screens
+               && !video_info->windows_suppressed))
          && !(d3d12->flags & D3D12_ST_FLAG_FRAME_DUPE_LOCK))
       d3d12_windows_record(d3d12, video_info, views, draw_direct,
             view_chains, &views_src);

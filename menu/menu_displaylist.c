@@ -10826,38 +10826,85 @@ static void menu_displaylist_keep_plays_as_row(
       menu->plays_as_row = PLAYS_AS_ROW_HEADSET;
 }
 
-/* The row the cursor is on in Game Screens, as @list holds it, about to
- * be made again in place: the rows of a layout from elsewhere move it. 0
- * for none, as after a dropdown pick, when @list is the dropdown's. */
+static bool menu_displaylist_is_layout_display_row(unsigned row)
+{
+   return row >= MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SETTINGS
+       && row <  MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SETTINGS_LAST;
+}
+
+/* The row the cursor is on in Game Screens or a display's layout page,
+ * whose first row is @first, as @list holds it, about to be made again in
+ * place: the rows of a layout from elsewhere move it. 0 for none, as after
+ * a dropdown pick, when @list is the dropdown's. A display's row is found
+ * again by its key, to @display: its number can become another's. */
 static unsigned menu_displaylist_game_screens_row(
-      const struct menu_state *menu_st, const menu_rows_t *list)
+      const struct menu_state *menu_st, const menu_rows_t *list,
+      const char *first, char *display, size_t len)
 {
    const menu_file_list_cbs_t *cbs;
    size_t sel = menu_st->selection_ptr;
 
    if (     !(menu_st->flags & MENU_ST_FLAG_PREVENT_POPULATE)
          || sel >= list->size
-         || !string_is_equal(list->list[0].label,
-               MENU_ENUM_LABEL_VIDEO_SCREEN_LAYOUT_STR))
+         || !string_is_equal(list->list[0].label, first))
       return 0;
-   cbs = (const menu_file_list_cbs_t*)list->list[sel].actiondata;
-   return cbs ? (unsigned)cbs->enum_idx : 0;
+   if (!(cbs = (const menu_file_list_cbs_t*)list->list[sel].actiondata))
+      return 0;
+   if (     menu_displaylist_is_layout_display_row(cbs->enum_idx)
+         && list->list[sel].alt)
+      strlcpy(display, list->list[sel].alt, len);
+   return (unsigned)cbs->enum_idx;
 }
 
-/* The cursor back on @row; on Screen Layout, the first, when it is gone */
+#ifdef HAVE_VIDEO_WINDOWS
+/* Recover the display's row when leaving its layout page. An empty
+ * page carries its own key so another empty page cannot use it. */
+static unsigned menu_displaylist_layout_page_row(const menu_rows_t *list,
+      char *display, size_t len)
+{
+   const char *key = NULL;
+   if (!list->size)
+      return 0;
+   if (string_is_equal(list->list[0].label,
+            MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_LAYOUT_STR))
+      key = menu_setting_video_layout_display_key();
+   else if (string_is_equal(list->list[0].label,
+            MENU_ENUM_LABEL_NO_SETTINGS_FOUND_STR))
+      key = list->list[0].alt;
+   if (string_is_empty(key))
+      return 0;
+   strlcpy(display, key, len);
+   return MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SETTINGS;
+}
+#endif
+
+/* The cursor back on @row, or @display's; on Screen Layout, the first,
+ * when it is gone */
 static void menu_displaylist_restore_game_screens_row(
-      struct menu_state *menu_st, const menu_rows_t *list, unsigned row)
+      struct menu_state *menu_st, const menu_rows_t *list, unsigned row,
+      const char *display)
 {
    size_t i;
    size_t to = 0;
 
    if (!row)
       return;
+   /* These two take each other's place */
+   if (     row == MENU_ENUM_LABEL_VIDEO_GAME_LAYOUTS_SAVE
+         || row == MENU_ENUM_LABEL_VIDEO_GAME_LAYOUTS_REMOVE)
+      row = menu_st->game_layouts_listed == VIDEO_GAME_LAYOUTS_IN_USE
+         ? MENU_ENUM_LABEL_VIDEO_GAME_LAYOUTS_REMOVE
+         : MENU_ENUM_LABEL_VIDEO_GAME_LAYOUTS_SAVE;
    for (i = 0; i < list->size; i++)
    {
       const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
             list->list[i].actiondata;
-      if (!cbs || (unsigned)cbs->enum_idx != row)
+      if (!cbs)
+         continue;
+      if (*display
+            ?    !menu_displaylist_is_layout_display_row(cbs->enum_idx)
+              || !string_is_equal(list->list[i].alt, display)
+            : (unsigned)cbs->enum_idx != row)
          continue;
       to = i;
       break;
@@ -12642,40 +12689,112 @@ static VIDEO_NOINLINE unsigned menu_displaylist_parse_selective_list(
    return count;
 }
 
-/* Screen Layout, then the settings the layout in use has. The companion
- * builds its pages once, so its list has them all. */
+#ifdef HAVE_VIDEO_WINDOWS
+/* A row for each display Game Screens lists, opening its layout page. A
+ * row keeps its display's key in alt, its name in path and its number in
+ * entry_idx: rows are drawn where the display list is not read. */
+static unsigned menu_displaylist_video_layout_display_rows(
+      menu_rows_t *list)
+{
+   char name[NAME_MAX_LENGTH];
+   unsigned i;
+   unsigned rows   = 0;
+   unsigned listed = menu_setting_video_layout_displays_list();
+   for (i = 0; i < listed; i++)
+   {
+      enum msg_hash_enums row  = (enum msg_hash_enums)
+         (MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SETTINGS + i);
+      const char *key          = menu_setting_video_layout_display_listed(i,
+            name, sizeof(name));
+      rarch_setting_t *setting = menu_setting_find_enum(row);
+      if (!setting)
+         continue;
+      if (menu_entries_append(list, name, setting->name, row,
+               MENU_SETTING_ACTION, 0, i, setting))
+      {
+         menu_rows_set_alt_at_offset(list, list->size - 1, key);
+         rows++;
+      }
+   }
+   return rows;
+}
+#endif
+
+/* The row that gives the running game its own layouts, or removes them */
+static unsigned menu_displaylist_video_game_layouts_row(menu_rows_t *list)
+{
+   unsigned state = video_driver_game_layouts();
+   menu_state_get_ptr()->game_layouts_listed = state;
+   if (state == VIDEO_GAME_LAYOUTS_CAN_SAVE)
+      return menu_displaylist_append_message(list,
+            MENU_ENUM_LABEL_VALUE_VIDEO_GAME_LAYOUTS_SAVE,
+            MENU_ENUM_LABEL_VIDEO_GAME_LAYOUTS_SAVE_STR,
+            MENU_ENUM_LABEL_VIDEO_GAME_LAYOUTS_SAVE,
+            MENU_SETTING_ACTION_VIDEO_GAME_LAYOUTS_SAVE);
+   if (state == VIDEO_GAME_LAYOUTS_IN_USE)
+      return menu_displaylist_append_message(list,
+            MENU_ENUM_LABEL_VALUE_VIDEO_GAME_LAYOUTS_REMOVE,
+            MENU_ENUM_LABEL_VIDEO_GAME_LAYOUTS_REMOVE_STR,
+            MENU_ENUM_LABEL_VIDEO_GAME_LAYOUTS_REMOVE,
+            MENU_SETTING_ACTION_VIDEO_GAME_LAYOUTS_REMOVE);
+   return 0;
+}
+
+/* Screen Layout, then the settings the layout in use has: the default's,
+ * or @display's own for its page. The companion builds its pages once, so
+ * its list has them all, and no display's or game's. */
 static VIDEO_NOINLINE unsigned menu_displaylist_screen_layout_rows(
-      menu_rows_t *list, settings_t *settings, bool include_everything)
+      menu_rows_t *list, settings_t *settings, const char *display,
+      bool include_everything)
 {
    video_layout_values_t values;
-   unsigned count = menu_displaylist_add_setting(list, settings,
-         MENU_ENUM_LABEL_VIDEO_SCREEN_LAYOUT, PARSE_ONLY_UINT, false);
-   count += menu_displaylist_add_setting(list, settings,
-         MENU_ENUM_LABEL_VIDEO_SCREEN_SWAP, PARSE_ONLY_BOOL, false);
-   video_driver_screen_layout_get(&values);
-   if (!include_everything)
+   bool own       = video_driver_screen_layout_get(display, &values);
+   unsigned count = menu_displaylist_add_setting(list, settings, display
+         ? MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_LAYOUT
+         : MENU_ENUM_LABEL_VIDEO_SCREEN_LAYOUT, PARSE_ONLY_UINT, false);
+   if (!display)
+      count += menu_displaylist_add_setting(list, settings,
+            MENU_ENUM_LABEL_VIDEO_SCREEN_SWAP, PARSE_ONLY_BOOL, false);
+   if (!display && !include_everything)
       menu_state_get_ptr()->screen_layout_listed = values.layout;
    if (     include_everything
          || values.layout == VIDEO_SCREEN_LAYOUT_LARGE_SMALL
          || values.layout == VIDEO_SCREEN_LAYOUT_HYBRID)
    {
-      count += menu_displaylist_add_setting(list, settings,
-            MENU_ENUM_LABEL_VIDEO_SCREEN_RATIO, PARSE_ONLY_FLOAT, false);
-      count += menu_displaylist_add_setting(list, settings,
-            MENU_ENUM_LABEL_VIDEO_SCREEN_SMALL_POSITION, PARSE_ONLY_UINT, false);
+      count += menu_displaylist_add_setting(list, settings, display
+            ? MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_RATIO
+            : MENU_ENUM_LABEL_VIDEO_SCREEN_RATIO, PARSE_ONLY_FLOAT, false);
+      count += menu_displaylist_add_setting(list, settings, display
+            ? MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SMALL_POSITION
+            : MENU_ENUM_LABEL_VIDEO_SCREEN_SMALL_POSITION,
+            PARSE_ONLY_UINT, false);
    }
    if (     include_everything
          || values.layout == VIDEO_SCREEN_LAYOUT_VERTICAL
          || values.layout == VIDEO_SCREEN_LAYOUT_HORIZONTAL)
-      count += menu_displaylist_add_setting(list, settings,
-            MENU_ENUM_LABEL_VIDEO_SCREEN_SMALL_SIZE, PARSE_ONLY_UINT, false);
+      count += menu_displaylist_add_setting(list, settings, display
+            ? MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_SMALL_SIZE
+            : MENU_ENUM_LABEL_VIDEO_SCREEN_SMALL_SIZE, PARSE_ONLY_UINT, false);
    if (     include_everything
          || values.layout != VIDEO_SCREEN_LAYOUT_SINGLE)
-      count += menu_displaylist_add_setting(list, settings,
-            MENU_ENUM_LABEL_VIDEO_SCREEN_GAP, PARSE_ONLY_UINT, false);
+      count += menu_displaylist_add_setting(list, settings, display
+            ? MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_GAP
+            : MENU_ENUM_LABEL_VIDEO_SCREEN_GAP, PARSE_ONLY_UINT, false);
+   if (display)
+   {
+      if (own)
+         count += menu_displaylist_add_setting(list, settings,
+               MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_CLEAR, PARSE_ACTION, false);
+      return count;
+   }
    count += menu_displaylist_add_setting(list, settings,
          MENU_ENUM_LABEL_VIDEO_LAYOUT_NEXT_SETTINGS, PARSE_ACTION, false);
-   return count;
+   if (include_everything)
+      return count;
+#ifdef HAVE_VIDEO_WINDOWS
+   count += menu_displaylist_video_layout_display_rows(list);
+#endif
+   return count + menu_displaylist_video_game_layouts_row(list);
 }
 
 /* The screen page and inline lists share these rows in display order. */
@@ -16492,7 +16611,7 @@ unsigned menu_displaylist_build_list(
          }
          break;
       case DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST:
-         count += menu_displaylist_screen_layout_rows(list, settings,
+         count += menu_displaylist_screen_layout_rows(list, settings, NULL,
                include_everything);
          count += menu_displaylist_add_setting(list, settings,
                MENU_ENUM_LABEL_VIDEO_SPLIT_SCREENS, PARSE_ONLY_UINT, false);
@@ -19275,12 +19394,28 @@ static bool menu_displaylist_ctl_internal(
       char ext_names[32];
       unsigned count              = 0;
       unsigned kept_row           = 0;
+      char kept_display[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
       int ret                     = 0;
+
+      kept_display[0]             = '\0';
 
       if (type == DISPLAYLIST_INPUT_CONTROLLERS_LIST)
          menu_displaylist_keep_plays_as_row(menu_st, info->list);
       else if (type == DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST)
-         kept_row = menu_displaylist_game_screens_row(menu_st, info->list);
+      {
+         kept_row = menu_displaylist_game_screens_row(menu_st, info->list,
+               MENU_ENUM_LABEL_VIDEO_SCREEN_LAYOUT_STR,
+               kept_display, sizeof(kept_display));
+#ifdef HAVE_VIDEO_WINDOWS
+         if (!kept_row)
+            kept_row = menu_displaylist_layout_page_row(info->list,
+                  kept_display, sizeof(kept_display));
+#endif
+      }
+      else if (type == DISPLAYLIST_VIDEO_LAYOUT_DISPLAY_SETTINGS_LIST)
+         kept_row = menu_displaylist_game_screens_row(menu_st, info->list,
+               MENU_ENUM_LABEL_VIDEO_LAYOUT_DISPLAY_LAYOUT_STR,
+               kept_display, sizeof(kept_display));
       switch (type)
       {
          case DISPLAYLIST_NETWORK_HOSTING_SETTINGS_LIST:
@@ -21812,7 +21947,7 @@ static bool menu_displaylist_ctl_internal(
                   break;
                case DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST:
                   menu_displaylist_restore_game_screens_row(menu_st,
-                        info->list, kept_row);
+                        info->list, kept_row, kept_display);
                   break;
                default:
                   break;
@@ -22372,6 +22507,28 @@ static bool menu_displaylist_ctl_internal(
                info->flags |= MD_FLAG_NEED_REFRESH
                             | MD_FLAG_NEED_PUSH;
             }
+#endif
+            break;
+         case DISPLAYLIST_VIDEO_LAYOUT_DISPLAY_SETTINGS_LIST:
+#ifdef HAVE_VIDEO_WINDOWS
+            menu_entries_clear(info->list);
+            /* None until a display's row opens the page, or once the core
+             * has gone */
+            if (menu_setting_video_layout_display_list())
+               count = menu_displaylist_screen_layout_rows(info->list,
+                     settings, menu_setting_video_layout_display_key(), false);
+            if (     !count
+                  && menu_entries_append(info->list,
+                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_SETTINGS_FOUND),
+                     MENU_ENUM_LABEL_NO_SETTINGS_FOUND_STR,
+                     MENU_ENUM_LABEL_NO_SETTINGS_FOUND,
+                     0, 0, 0, NULL))
+               menu_rows_set_alt_at_offset(info->list, 0,
+                     menu_setting_video_layout_display_key());
+            menu_displaylist_restore_game_screens_row(menu_st, info->list,
+                  kept_row, kept_display);
+            info->flags |= MD_FLAG_NEED_REFRESH
+                         | MD_FLAG_NEED_PUSH;
 #endif
             break;
          case DISPLAYLIST_VIDEO_SCREEN_SHADER_LIST:

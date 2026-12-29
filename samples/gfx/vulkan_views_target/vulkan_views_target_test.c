@@ -18,6 +18,7 @@
 #include <vulkan/vulkan.h>
 #include <retro_miscellaneous.h>
 #include "gfx/video_views.h"
+#include "gfx/video_windows.h"
 #include "gfx/video_defines.h"
 #include "gfx/video_xr.h"
 #include "gfx/common/vulkan_surface_format.h"
@@ -32,10 +33,20 @@
 #define VK_CTX_FLAG_HDR_ENABLE 0x1
 #define VK_CTX_FLAG_HDR_SCRGB 0x2
 #define VK_CTX_FLAG_HDR_SUPPORT 0x4
+#define VK_CTX_FLAG_SWAP_INTERVAL_EMULATION_LOCK (1 << 3)
+#define VK_WINDOW_EVENTS 8
 #define VK_WINDOW_FLAG_OUTPUT 0x1
 #define VK_WINDOW_FLAG_DROP 0x2
+#define VK_WINDOW_FLAG_CLOSE (1 << 2)
+#define VK_WINDOW_FLAG_PREPARED (1 << 3)
+#define VK_WINDOW_FLAG_DRAWN (1 << 4)
 #define VK_WINDOW_FLAG_SCREENS (1 << 5)
+#define VK_WINDOW_FLAG_UP (1 << 6)
+#define VK_WINDOW_FLAG_CHAINS (1 << 7)
+#define VK_WINDOW_FLAG_STACK (1 << 8)
+#define VK_WINDOW_FLAG_STACK_UNORM (1 << 9)
 #define VK_OUTPUT_FLAG_LOST 0x20
+#define VK_OUTPUT_FLAG_OUTCOME (1 << 7)
 #define VULKAN_OUTPUT_LISTS_HDR10 1
 #define VULKAN_OUTPUT_LISTS_SCRGB 2
 #define VK_FLAG_SOURCE_HDR10 (1 << 17)
@@ -186,23 +197,19 @@ typedef struct
    unsigned flags;
    float peak_nits;
    unsigned hdr_mode_wanted;
+   unsigned hdr_outcome;
    uint8_t hdr_listed;
    bool sdr_10bit;
 } vulkan_output_t;
 
 struct vk_window
 {
-   struct
-   {
-      void *display;
-      void *surface;
-      unsigned generation;
-      unsigned dims;
-      float peak_nits;
-   } native;
+   video_window_native_t native;
    vulkan_output_t output;
    struct vk_image hdr;
    video_views_target_t hdr_target;
+   struct vk_hdr_handles hdr_pass;
+   VkFormat hdr_pass_format;
    void *surface;
    unsigned dims;
    unsigned passes_freed;
@@ -215,13 +222,21 @@ struct vk_window
    video_views_layout_t *layout;
    vulkan_filter_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_picks_t picks;
+   unsigned imaged;
    unsigned shaded_members;
 };
 
 typedef struct
 {
+   const gfx_ctx_window_driver_t *windows;
+} gfx_ctx_driver_t;
+
+typedef struct
+{
    test_context_t *context;
    test_chain_t *chain;
+   const gfx_ctx_driver_t *ctx_driver;
+   void *ctx_data;
    uint32_t flags;
    struct vk_image offscreen_buffer;
    void *movie_texture;
@@ -369,13 +384,9 @@ typedef struct
    struct
    {
       struct vk_window win[RETRO_VIDEO_VIEWS_MAX];
-      struct
-      {
-         unsigned failed;
-         unsigned closed;
-         unsigned closed_edit[RETRO_VIDEO_VIEWS_MAX];
-         unsigned display[RETRO_VIDEO_VIEWS_MAX];
-      } held;
+      video_windows_held_t held;
+      unsigned copy;
+      bool hdr_seen;
    } windows;
    unsigned loads_open;
    unsigned loads_passes_count;
@@ -392,16 +403,6 @@ typedef struct video_window_layout
 
 typedef struct
 {
-   video_views_map_t core;
-   struct { unsigned edit; } settings[RETRO_VIDEO_VIEWS_MAX];
-   unsigned retry;
-   unsigned window_screens[RETRO_VIDEO_VIEWS_MAX];
-   unsigned window_places[RETRO_VIDEO_VIEWS_MAX];
-   unsigned core_dims;
-} video_windows_frame_t;
-
-typedef struct
-{
    video_views_map_t views;
    video_views_layout_t views_layout;
    int headset_eye[2];
@@ -412,6 +413,7 @@ typedef struct
    bool scan_subframes;
    video_views_layout_settings_t views_settings;
    const video_windows_frame_t *windows;
+   bool windows_suppressed;
 } video_frame_info_t;
 
 static unsigned allocations, destructions, warnings, failures;
@@ -1280,9 +1282,13 @@ static bool vulkan_output_present(vulkan_output_t *output)
    return vulkan_output_acquire(output);
 }
 
-/* Done at once, as when the queue is idle: the output is cleared */
+static bool output_retire_busy;
+
+/* Done at once unless @output_retire_busy holds its swapchain fence */
 static bool vulkan_output_retire(vulkan_output_t *output)
 {
+   if (output_retire_busy)
+      return false;
    memset(output, 0, sizeof(*output));
    return true;
 }
@@ -1354,14 +1360,14 @@ static void vulkan_views_draw_stock(vk_t *vk, struct vk_texture *src,
       && sci->extent.height == (uint32_t)vp->height;
 }
 
-static const video_window_layout_t *video_driver_published_window_layout(
+const video_window_layout_t *video_driver_published_window_layout(
       unsigned window)
 {
    (void)window;
    return win_last ? &win_slots[win_last - 1] : NULL;
 }
 
-static void video_driver_window_layout_screens(
+void video_driver_window_layout_screens(
       const video_windows_frame_t *frame,
       const video_views_layout_settings_t *settings, unsigned screens,
       unsigned dims, video_views_layout_t *out)
@@ -1373,8 +1379,14 @@ static void video_driver_window_layout_screens(
    *out = win_laid;
 }
 
+video_views_layout_t *video_driver_lend_window_layout(unsigned window)
+{
+   (void)window;
+   return &win_slots[win_next].layout;
+}
+
 /* The slot the next publish takes, laid out as the repeat asks */
-static video_views_layout_t *video_driver_window_layout_lent(
+video_views_layout_t *video_driver_window_layout_lent(
       const video_windows_frame_t *frame,
       const video_views_layout_settings_t *settings, unsigned window,
       unsigned screens, unsigned dims)
@@ -1385,7 +1397,7 @@ static video_views_layout_t *video_driver_window_layout_lent(
    return out;
 }
 
-static video_views_layout_t *video_driver_window_layout_lent_caps(
+video_views_layout_t *video_driver_window_layout_lent_caps(
       const video_windows_frame_t *frame,
       const video_views_layout_settings_t *settings, unsigned window,
       unsigned screens, unsigned dims, unsigned caps)
@@ -1395,7 +1407,7 @@ static video_views_layout_t *video_driver_window_layout_lent_caps(
          dims);
 }
 
-static void video_driver_publish_window_layout(unsigned window,
+void video_driver_publish_window_layout(unsigned window,
       unsigned generation, unsigned display,
       const video_views_layout_t *layout,
       const video_views_map_t *core_map, unsigned core_dims,
@@ -1407,36 +1419,168 @@ static void video_driver_publish_window_layout(unsigned window,
    (void)display;
    (void)core_dims;
    (void)window_dims;
+   win_publishes++;
+   if (!layout || !core_map)
+   {
+      win_last = 0;
+      return;
+   }
    if (layout != &slot->layout)
       slot->layout = *layout;
    slot->core_map = *core_map;
    win_last       = win_next + 1;
    win_next      ^= 1;
-   win_publishes++;
 }
 
 static unsigned win_attached, win_closed, win_retired;
+static unsigned win_creates, win_updates, win_keeps, win_gen_seq;
+static unsigned win_close_restore;
+static unsigned win_close_edit[RETRO_VIDEO_VIEWS_MAX];
+static bool win_close_tag_check;
+static video_window_event_t win_events[VK_WINDOW_EVENTS];
+static unsigned win_event_count;
 
-static void video_driver_attach_windows(unsigned screens, unsigned retry)
+static void win_post_close(unsigned restore, const unsigned *edit,
+      unsigned screens)
+{
+   unsigned i;
+   if (!win_close_tag_check)
+   {
+      win_closed |= screens;
+      return;
+   }
+   if (restore != win_close_restore)
+      return;
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      if ((screens & (1u << i)) && edit[i] == win_close_edit[i])
+         win_closed |= 1u << i;
+}
+
+void video_driver_attach_windows(unsigned screens, unsigned retry)
 {
    (void)retry;
    win_attached |= screens;
 }
 
-static void video_driver_close_windows(const video_windows_frame_t *f,
+void video_driver_close_windows(const video_windows_frame_t *f,
       unsigned screens)
 {
-   (void)f;
-   win_closed |= screens;
+   unsigned i;
+   unsigned edit[RETRO_VIDEO_VIEWS_MAX];
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      edit[i] = f->screen_edits ? f->screen_edit[i] : f->settings[i].edit;
+   win_post_close(f->restore, edit, screens);
 }
 
-static void vulkan_window_retire(vk_t *vk, unsigned w, bool keep)
+void video_driver_close_held_windows(const video_windows_held_t *held,
+      unsigned screens)
 {
-   (void)vk;
-   (void)w;
-   (void)keep;
+   win_post_close(held->restore, held->closed_screen_edit, screens);
+}
+
+unsigned video_driver_window_generation(void)
+{
+   return ++win_gen_seq;
+}
+
+static int video_driver_get_screen_names(video_views_names_t *out)
+{
+   memset(out, 0, sizeof(*out));
+   return 0;
+}
+
+void video_driver_publish_window_bounds(unsigned window, unsigned screens,
+      unsigned edit, unsigned pos, unsigned dims, bool moved)
+{
+   (void)window; (void)screens; (void)edit;
+   (void)pos; (void)dims; (void)moved;
+}
+
+void video_driver_publish_window_focus(unsigned window,
+      unsigned generation, bool focused)
+{
+   (void)window; (void)generation; (void)focused;
+}
+
+static void video_driver_set_hdr_window_outcome(unsigned window,
+      unsigned word)
+{
+   (void)window; (void)word;
+}
+
+static void video_driver_set_window_hdr_seen(bool seen)
+{
+   (void)seen;
+}
+
+static size_t test_strlcpy(char *dst, const char *src, size_t size)
+{
+   size_t len = strlen(src);
+   if (size)
+   {
+      size_t n = (len < size) ? len : size - 1;
+      memcpy(dst, src, n);
+      dst[n] = '\0';
+   }
+   return len;
+}
+#define strlcpy test_strlcpy
+
+static bool win_ctx_create(void *owner,
+      const video_window_request_t *request, video_window_native_t *window)
+{
+   (void)owner;
+   win_creates++;
+   window->surface     = (void*)(uintptr_t)0x1234;
+   window->generation  = request->generation;
+   window->dims        = VIDEO_SCALE_PACK(320, 240);
+   window->configured  = true;
+   window->presentable = true;
+   return true;
+}
+
+static void win_ctx_update(void *owner, video_window_native_t *window,
+      const video_window_request_t *request)
+{
+   (void)owner; (void)window; (void)request;
+   win_updates++;
+}
+
+static unsigned win_ctx_poll(void *owner, video_window_event_t *events,
+      unsigned capacity)
+{
+   unsigned n = win_event_count < capacity ? win_event_count : capacity;
+   (void)owner;
+   if (n)
+      memcpy(events, win_events, n * sizeof(*events));
+   win_event_count = 0;
+   return n;
+}
+
+static void win_ctx_destroy(void *owner, video_window_native_t *window)
+{
+   (void)owner; (void)window;
    win_retired++;
 }
+
+static void win_ctx_keep(void *owner, video_window_native_t *window)
+{
+   (void)owner; (void)window;
+   win_keeps++;
+}
+
+static const gfx_ctx_window_driver_t win_ctx_windows = {
+   win_ctx_create,
+   win_ctx_update,
+   win_ctx_poll,
+   NULL,
+   NULL,
+   win_ctx_destroy,
+   win_ctx_keep,
+   NULL,
+   NULL
+};
+static const gfx_ctx_driver_t win_ctx_driver = { &win_ctx_windows };
 
 #include "driver_code.inc"
 
@@ -3686,13 +3830,17 @@ static void test_window_attach_swapped(void)
    video_windows_frame_t f;
    memset(&vk, 0, sizeof(vk));
    memset(&f, 0, sizeof(f));
+   vk.ctx_driver       = &win_ctx_driver;
+   win_close_tag_check = false;
    win_attached        = win_closed = win_retired = 0;
    f.settings[1].edit  = 7;
    f.window_screens[1] = 1u << 0;
    f.window_places[1]  = 1u << 1;
+   vk.windows.held.live = 1u << 1;
    vulkan_window_attach(&vk, &f, 1, false);
    CHECK(win_attached == 1u << 1 && !win_closed);
    CHECK(vk.windows.held.failed == 1u << 1);
+   vk.windows.held.live = 1u << 1;
    vulkan_window_attach(&vk, &f, 1, true);
    CHECK(win_closed == 1u << 1);
    CHECK(vk.windows.held.closed == 1u << 1);
@@ -4569,6 +4717,230 @@ static void test_member_projection(void)
    }
 }
 
+static void vk_run_windows_prepare(vk_t *vk, const video_frame_info_t *info)
+{
+   vulkan_filter_chain_t *view_chains[RETRO_VIDEO_VIEWS_MAX];
+   video_views_rect_t view_rects[RETRO_VIDEO_VIEWS_MAX];
+   vulkan_filter_chain_t *image_chains[RETRO_VIDEO_SCREENS_MAX];
+   video_views_rect_t image_rects[RETRO_VIDEO_SCREENS_MAX];
+   unsigned direct = 0;
+   unsigned imaged = 0;
+   memset(view_chains, 0, sizeof(view_chains));
+   memset(view_rects, 0, sizeof(view_rects));
+   memset(image_chains, 0, sizeof(image_chains));
+   memset(image_rects, 0, sizeof(image_rects));
+   vulkan_windows_prepare(vk, info, true, true, true, true,
+         view_chains, view_rects, &direct,
+         image_chains, image_rects, &imaged);
+}
+
+static void vk_queue_close(unsigned screen, unsigned gen, bool user)
+{
+   memset(&win_events[0], 0, sizeof(win_events[0]));
+   win_events[0].screen     = screen;
+   win_events[0].generation = gen;
+   win_events[0].kind       = VIDEO_WINDOW_EVENT_CLOSE;
+   win_events[0].user       = user;
+   win_event_count          = 1;
+}
+
+static void test_windows_prepare_mapping_close(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   video_frame_info_t info;
+   video_windows_frame_t f;
+   unsigned gen, out_creates_was;
+
+   init(&vk, &context, &chain);
+   vk.ctx_driver       = &win_ctx_driver;
+   output_retire_busy  = false;
+   win_close_tag_check = true;
+   win_attached = win_closed = win_retired = win_creates = win_updates = 0;
+   win_gen_seq  = 0;
+   win_event_count = 0;
+   memset(&info, 0, sizeof(info));
+   memset(&f, 0, sizeof(f));
+   memset(win_close_edit, 0, sizeof(win_close_edit));
+
+   f.monitors          = true;
+   f.monitors_present  = 3u;
+   f.restore           = 5;
+   f.retry             = 1;
+   f.settings[1].mode  = VIDEO_WINDOW_SEPARATE;
+   f.settings[1].edit  = 3;
+   f.window_places[1]  = 1u << 1;
+   f.window_screens[1] = 1u << 1;
+   win_close_restore   = 5;
+   win_close_edit[1]   = 3;
+   info.windows        = &f;
+
+   vk_run_windows_prepare(&vk, &info);
+   gen = vk.windows.win[1].native.generation;
+   CHECK(win_creates == 1 && vk.windows.held.live == (1u << 1) && gen != 0);
+   CHECK((vk.windows.win[1].flags & VK_WINDOW_FLAG_OUTPUT) != 0);
+
+   /* User close during f == NULL while the swapchain fence is busy:
+    * VK_WINDOW_FLAG_CLOSE keeps held.live until the fence clears, clears
+    * places[1], ignores events on the closing window, and survives
+    * swap-interval subframes and drain passes. */
+   output_retire_busy      = true;
+   out_creates_was         = outputs_made;
+   info.windows            = NULL;
+   info.windows_suppressed = true;
+   vk_queue_close(1, gen, true);
+   vk_run_windows_prepare(&vk, &info);
+   CHECK(win_closed == (1u << 1) && !win_attached);
+   CHECK(vk.windows.held.live == (1u << 1) && win_retired == 0);
+   CHECK((vk.windows.win[1].flags & VK_WINDOW_FLAG_CLOSE) != 0);
+   CHECK(vk.windows.held.places[1] == 0 && outputs_made == out_creates_was);
+
+   /* Recursive BFI / shader-subframe pass within the same vulkan_frame, plus
+    * a stale close event while VK_WINDOW_FLAG_CLOSE is draining. */
+   win_closed = 0;
+   vk_queue_close(1, gen, true);
+   context.flags |= VK_CTX_FLAG_SWAP_INTERVAL_EMULATION_LOCK;
+   vk_run_windows_prepare(&vk, &info);
+   context.flags &= ~VK_CTX_FLAG_SWAP_INTERVAL_EMULATION_LOCK;
+   CHECK(win_closed == 0 && vk.windows.held.live == (1u << 1));
+
+   /* Next suppressed f == NULL pass finishes swapchain fence retirement. */
+   output_retire_busy = false;
+   vk_run_windows_prepare(&vk, &info);
+   CHECK(vk.windows.held.live == 0 && win_retired == 1);
+
+   /* In-flight pre-fold frame on the new mapping keeps Screen 1 closed. */
+   info.windows_suppressed = false;
+   info.windows            = &f;
+   vk_run_windows_prepare(&vk, &info);
+   CHECK(win_creates == 1 && vk.windows.held.live == 0);
+
+   /* Close during f == NULL followed by a UI-only frame while Screen 1 is
+    * absent from window_places and edited: the UI window opens, and
+    * Screen 1 reopens on return without a second edit. */
+   init(&vk, &context, &chain);
+   vk.ctx_driver      = &win_ctx_driver;
+   output_retire_busy = false;
+   win_creates = win_retired = win_closed = 0;
+   memset(&f, 0, sizeof(f));
+   f.monitors          = true;
+   f.monitors_present  = 3u;
+   f.restore           = 5;
+   f.settings[1].mode  = VIDEO_WINDOW_SEPARATE;
+   f.settings[1].edit  = 3;
+   f.window_places[1]  = 1u << 1;
+   f.window_screens[1] = 1u << 1;
+   win_close_restore   = 5;
+   win_close_edit[1]   = 3;
+   info.windows        = &f;
+   vk_run_windows_prepare(&vk, &info);
+   gen = vk.windows.win[1].native.generation;
+   info.windows            = NULL;
+   info.windows_suppressed = true;
+   vk_queue_close(1, gen, true);
+   vk_run_windows_prepare(&vk, &info);
+   CHECK(win_closed == (1u << 1) && vk.windows.held.live == 0);
+   info.windows_suppressed = false;
+   info.windows            = &f;
+   f.window_places[1]  = 0;
+   f.window_screens[1] = 0;
+   f.window_ui[1]      = VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU);
+   f.settings[1].edit  = 4;
+   vk_run_windows_prepare(&vk, &info);
+   CHECK(win_creates == 2 && vk.windows.held.live == (1u << 1));
+   f.window_ui[1]      = 0;
+   f.window_places[1]  = 1u << 1;
+   f.window_screens[1] = 1u << 1;
+   vk_run_windows_prepare(&vk, &info);
+   CHECK(vk.windows.held.live == (1u << 1));
+
+   /* Spare window shift for Game Screen 1 (w = 2 to 3 before fold):
+    * closing screen 0 on window 2 suppresses pre-fold window 3. */
+   init(&vk, &context, &chain);
+   vk.ctx_driver       = &win_ctx_driver;
+   win_creates = win_retired = win_closed = 0;
+   memset(&f, 0, sizeof(f));
+   f.monitors          = true;
+   f.monitors_present  = 3u;
+   f.restore           = 2;
+   f.settings[0].mode  = VIDEO_WINDOW_SEPARATE;
+   f.settings[0].edit  = 9;
+   f.settings[2]       = f.settings[0];
+   f.window_places[2]  = 1u << 0;
+   f.window_screens[2] = 1u << 0;
+   win_close_restore   = 2;
+   win_close_edit[0]   = 9;
+   info.windows        = &f;
+   vk_run_windows_prepare(&vk, &info);
+   gen = vk.windows.win[2].native.generation;
+   CHECK(win_creates == 1 && vk.windows.held.live == (1u << 2));
+
+   info.windows            = NULL;
+   info.windows_suppressed = true;
+   vk_queue_close(2, gen, true);
+   vk_run_windows_prepare(&vk, &info);
+   CHECK(win_closed == (1u << 0) && vk.windows.held.live == 0);
+
+   f.window_places[2]      = 0;
+   f.window_screens[2]     = 0;
+   f.settings[3]           = f.settings[0];
+   f.window_places[3]      = 1u << 0;
+   f.window_screens[3]     = 1u << 0;
+   info.windows_suppressed = false;
+   info.windows            = &f;
+   vk_run_windows_prepare(&vk, &info);
+   CHECK(win_creates == 1 && vk.windows.held.live == 0);
+
+   /* Restore reopens on spare window 3. */
+   f.restore         = 3;
+   win_close_restore = 3;
+   vk_run_windows_prepare(&vk, &info);
+   CHECK(win_creates == 2 && vk.windows.held.live == (1u << 3));
+
+   /* Stale native generation, edit or restore during f == NULL. */
+   gen                     = vk.windows.win[3].native.generation;
+   win_closed              = 0;
+   info.windows            = NULL;
+   info.windows_suppressed = true;
+   vk_queue_close(3, gen + 1, true);
+   vk_run_windows_prepare(&vk, &info);
+   CHECK(win_closed == 0);
+   info.windows_suppressed = false;
+   info.windows            = &f;
+   vk_run_windows_prepare(&vk, &info);
+   CHECK(vk.windows.held.live == (1u << 3));
+
+   gen                     = vk.windows.win[3].native.generation;
+   win_close_edit[0]       = 10;
+   info.windows            = NULL;
+   info.windows_suppressed = true;
+   vk_queue_close(3, gen, true);
+   vk_run_windows_prepare(&vk, &info);
+   CHECK(win_closed == 0);
+   f.settings[0].edit      = 10;
+   f.settings[3]           = f.settings[0];
+   info.windows_suppressed = false;
+   info.windows            = &f;
+   vk_run_windows_prepare(&vk, &info);
+   CHECK(vk.windows.held.live == (1u << 3));
+
+   gen                     = vk.windows.win[3].native.generation;
+   win_close_restore       = 4;
+   info.windows            = NULL;
+   info.windows_suppressed = true;
+   vk_queue_close(3, gen, true);
+   vk_run_windows_prepare(&vk, &info);
+   CHECK(win_closed == 0);
+   f.restore               = 4;
+   info.windows_suppressed = false;
+   info.windows            = &f;
+   vk_run_windows_prepare(&vk, &info);
+   CHECK(vk.windows.held.live == (1u << 3));
+   vulkan_window_retire(&vk, 3, false);
+   win_close_tag_check = false;
+}
+
 int main(void)
 {
    test_member_projection();
@@ -4637,6 +5009,7 @@ int main(void)
    test_window_drop_view_clears_shaded_members();
    test_xr_stack_stereo_preset_gen_and_gate();
    test_xr_warm_compose();
-   printf("%u failed (64 Vulkan target cases)\n", failures);
+   test_windows_prepare_mapping_close();
+   printf("%u failed (65 Vulkan target cases)\n", failures);
    return failures ? 1 : 0;
 }

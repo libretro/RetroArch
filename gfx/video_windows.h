@@ -16,6 +16,7 @@
 #ifndef __VIDEO_WINDOWS_H
 #define __VIDEO_WINDOWS_H
 
+#include <stddef.h>
 #include <retro_inline.h>
 
 #include "video_views.h"
@@ -494,12 +495,11 @@ enum video_windows_reason
  * ordinal */
 typedef struct video_windows_route
 {
+   /* Through layout: the part that must stay with a retained frame. */
    /* Each screen's display; 0 for an Off one or one past the content */
    unsigned target[RETRO_VIDEO_VIEWS_MAX];
    /* Each screen's edit count: the edits it was worked out with */
    unsigned edit[RETRO_VIDEO_VIEWS_MAX];
-   /* The menu's display, open or not */
-   unsigned menu;
    /* RetroArch's display, the list's own; 0 when nothing is routed */
    unsigned own;
    /* The Presentation's display, 0 for none */
@@ -509,35 +509,50 @@ typedef struct video_windows_route
    /* A bit a screen: those shown in the main window; with @screens,
     * those shown in both (Both) */
    unsigned main_screens;
-   /* A bit a screen: those set to Both */
-   unsigned both;
    /* VIDEO_WINDOW_UI_BIT()s: the layers drawn in the Presentation's
     * window; the menu's counted as if open */
    unsigned ui;
    /* A display whose Presentation stays up with its last image, 0 for
     * none */
    unsigned keep;
-   /* The display RetroArch is to move onto, this frame only; 0 for
-    * none */
-   unsigned move;
-   /* That move's number, which a failure of it names */
-   unsigned move_seq;
-   /* A bit per listed ordinal (bit 0 = ordinal 1) */
-   unsigned present;
    /* With @monitors: the screen window @ui's layers go to, 0 for none
     * (video_windows_overlay_window()) */
    unsigned ui_window;
    /* Screens whose Display names a listed monitor */
    unsigned named;
-   video_windows_hdr_t hdr;
+   /* Window lifecycle counts and attached screens for these targets */
+   unsigned retry;
+   unsigned restore;
+   unsigned forced;
+   /* The ordinal mapping the targets were resolved in */
+   int ordinal_gen;
    /* The main window has nothing to show: the idle logo */
    bool logo;
    /* From video_windows_resolve(): @screens are those with a window of
     * their own, @target their monitors */
    bool monitors;
+   /* @display's layout, all zero without one. Its swap stays unset: the
+    * map has the pairs. */
+   video_layout_values_t layout;
+
+   /* Live display state, within the same ordinal mapping. */
+   unsigned present; /* bit 0 = ordinal 1 */
+   video_windows_hdr_t hdr;
+
+   /* The menu's display, open or not */
+   unsigned menu;
+   /* A bit a screen: those set to Both */
+   unsigned both;
+   /* The display RetroArch is to move onto, this frame only; 0 for
+    * none */
+   unsigned move;
+   /* That move's number, which a failure of it names */
+   unsigned move_seq;
    /* A video_windows_reason: why the main window is on its display */
    uint8_t reason;
 } video_windows_route_t;
+
+#define VIDEO_WINDOWS_ROUTE_FRAME_BYTES offsetof(video_windows_route_t, present)
 
 #define VIDEO_WINDOWS_ORDINAL_BIT(o) \
    (((o) && (o) <= 32) ? 1u << ((o) - 1) : 0u)
@@ -626,13 +641,16 @@ typedef struct video_window_ui_target
  * windows for one frame, without reading settings */
 typedef struct video_windows_frame
 {
-   /* The core's own map and frame size, as input maps back into */
+   /* The core's own map and frame size, as input maps back into. First:
+    * a copy of the frame leaves it out while core_serial is the same. */
    video_views_map_t core;
    video_window_settings_t settings[RETRO_VIDEO_VIEWS_MAX];
    video_windows_plan_t plan;
    unsigned core_dims;
    /* Changes whenever core does */
    unsigned core_gen;
+   /* Counts the writes of core here, 0 before the first */
+   unsigned core_serial;
    /* Count video_driver_restore_windows(), and the retries
     * (video_driver_retry_windows() and each restore) */
    unsigned restore;
@@ -642,6 +660,9 @@ typedef struct video_windows_frame
    /* Where the platform puts the windows: a display's ordinal, 0 where
     * the native layer places each one itself */
    unsigned display;
+   /* That display's layout, the main window's being in the frame's
+    * views_settings; read only when @display is not 0 */
+   video_layout_values_t layout;
    /* The screens each window shows, insets with their base, by window
     * id; [0] is the main window's and stays 0 */
    unsigned window_screens[RETRO_VIDEO_VIEWS_MAX];
@@ -672,6 +693,10 @@ typedef struct video_windows_frame
    /* The route's, and Video > HDR's: video_windows_hdr_values() */
    video_windows_hdr_t hdr;
    video_hdr_values_t hdr_unlisted;
+   /* Each screen's own edit count before a spare window borrows its
+    * settings[] slot, valid when @screen_edits is set */
+   unsigned screen_edit[RETRO_VIDEO_SCREENS_MAX];
+   bool screen_edits;
 } video_windows_frame_t;
 
 /* The values for a window made on @frame's display @ordinal (held
@@ -709,6 +734,14 @@ void video_windows_swap(video_windows_frame_t *f);
  * name. */
 void video_windows_display_key(const video_window_display_t *displays,
       unsigned index, char *out, size_t size);
+
+/* Pure. @key's slot in a table of @slots_max display keys, @stride bytes
+ * apart from @names on, "" for a free one; with @create, else a free one or
+ * the lowest whose display is not in @displays, which can still hold that
+ * display's entry: the caller clears and names it. -1 for none. */
+int video_windows_key_slot(const char *names, size_t stride,
+      unsigned slots_max, const char *key,
+      const video_window_display_t *displays, unsigned count, bool create);
 
 /* App thread, each frame windows are on: where the screens, the menu
  * and notifications go, and RetroArch's moves, into @out, which holds
@@ -822,7 +855,8 @@ void video_driver_publish_window_displays(
 
 /* As above, but the list to place them by is still coming: until it
  * or another publish, the frame keeps the screens in the main window,
- * so their windows are made once, where that list puts them. */
+ * so their windows are made once, where that list puts them, and the
+ * remembered display does not follow this one's own. */
 void video_driver_publish_window_displays_pending(
       const video_window_display_t *displays, unsigned count);
 
@@ -846,6 +880,10 @@ const video_window_display_t *video_driver_borrow_window_displays(
 /* App thread: moves each time a new list is taken */
 unsigned video_driver_window_displays_taken(void);
 
+/* Any thread: a core runs that has shown two screens, whose layouts go
+ * by the display. For a platform whose list costs something to keep. */
+bool video_driver_window_displays_wanted(void);
+
 #ifdef ANDROID
 /* Any thread: the next frame sends Java the whole set of displays to
  * cover, for a new controller that holds none. */
@@ -853,7 +891,8 @@ void video_driver_blank_unused_resend(void);
 #endif
 
 /* A window showing @screens, from @frame's snapshot at @dims by
- * @settings (its frame's, without the custom viewport): the map with
+ * @settings (its frame's, without the custom viewport; for a window
+ * placed on a display, @frame's layout replaces theirs): the map with
  * every screen outside @screens left out. Any thread. */
 void video_driver_window_layout_screens(const video_windows_frame_t *frame,
       const video_views_layout_settings_t *settings, unsigned screens,
@@ -976,12 +1015,16 @@ typedef struct video_windows_held
    /* Ids whose window could not be made or drawn, or closed: not made
     * again while the frame's retry count stays at retry, or for a
     * user's close its restore count at restore and the id's
-    * settings[].edit at closed_edit[] */
+    * settings[].edit at closed_edit[]. Screens closed while targets
+    * are held back stay in closed_screens until restore moves, their
+    * screen edit count leaves closed_screen_edit[], or windows go off. */
    unsigned failed;
    unsigned closed;
    unsigned retry;
    unsigned restore;
    unsigned closed_edit[RETRO_VIDEO_VIEWS_MAX];
+   unsigned closed_screen_edit[RETRO_VIDEO_SCREENS_MAX];
+   unsigned edit[RETRO_VIDEO_SCREENS_MAX];
    /* Each live id's video_window_request_t::display */
    unsigned display[RETRO_VIDEO_VIEWS_MAX];
    /* With video_windows_frame_t::monitors: what each id was made for,
@@ -993,6 +1036,8 @@ typedef struct video_windows_held
    unsigned made_named;
    /* Set by video_windows_steps(): live ids to update() this frame */
    unsigned update;
+   uint8_t places[RETRO_VIDEO_VIEWS_MAX];
+   uint8_t closed_screens;
 } video_windows_held_t;
 
 /* The display window @w was made on: the Presentation's, else on
@@ -1032,12 +1077,26 @@ unsigned video_windows_wanted(const video_windows_frame_t *frame);
  * count as made for it from here. *@create: the ids with screens or UI
  * layers, no keep and no window, those that failed since the retry
  * count last moved, or were closed since the restore count or their
- * edit count did, left out. An id in both is made again. The caller
- * keeps live, failed, closed, closed_edit and display as it makes and
- * lets go of windows; made is kept here. Pure, any thread. */
+ * edit count did (closed_screens included), left out. An id in both is
+ * made again. The caller keeps live, failed, closed, closed_edit and
+ * display as it makes and lets go of windows; made, edit, places,
+ * closed_screens and closed_screen_edit are kept here. Pure, any
+ * thread. */
 void video_windows_steps(video_windows_held_t *held,
       const video_windows_frame_t *frame, unsigned *retire,
       unsigned *create);
+
+/* A frame without window targets: retires live windows, latches the
+ * placed screens of live @user_closed ids in @held while @keep_closed
+ * (clearing held closes when windows go off), and returns the newly
+ * closed screens. Pure, any thread. */
+unsigned video_windows_close_held(video_windows_held_t *held,
+      unsigned user_closed, bool keep_closed, unsigned *retire);
+
+/* Any thread: @screens from video_windows_close_held() closed by the
+ * user at @held's close-time restore and screen edit counts. */
+void video_driver_close_held_windows(const video_windows_held_t *held,
+      unsigned screens);
 
 /* Window @w's bounds, @dims and @pos where @moved, went to its screen's
  * settings (video_driver_publish_window_bounds()): what it was made for

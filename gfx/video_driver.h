@@ -913,6 +913,9 @@ typedef struct video_frame_info
    bool frame_not_consumed;
    /* Edit mode moves the headset's items: the menu's quad stays up. */
    bool headset_editing;
+   /* Windows are on, but this redraw's targets use an older display
+    * mapping and were held back. */
+   bool windows_suppressed;
    /* The tracked eyes' views, which the headset shows as its
     * projection; -1 while it shows none. */
    int headset_eye[2];
@@ -2138,7 +2141,11 @@ typedef struct video_window_displays
    unsigned next;                 /* the publisher's: slot to fill */
    unsigned last;                 /* the publisher's: slot + 1 */
    unsigned held;                 /* the app thread's: slot + 1 */
-   bool pending[3];               /* no list yet, one is coming */
+   bool pending[3];               /* one is coming; own is a guess */
+#ifdef HAVE_THREADS
+   int ordinal_gen[3];
+   retro_atomic_int_t latest_ordinal_gen; /* invalidates a retained route */
+#endif
 } video_window_displays_t;
 
 /* The app thread's route for a redraw, which may run on the video
@@ -2150,7 +2157,22 @@ typedef struct video_windows_routes
    unsigned next;                 /* the app thread's: slot to fill */
    unsigned last;                 /* the app thread's: slot + 1 */
    unsigned held;                 /* the redraw's: slot + 1 */
+#ifdef HAVE_THREADS
+   unsigned frame_gen;            /* app thread: retained part changed */
+   unsigned frame_published;      /* frame_gen in views_published */
+#endif
 } video_windows_routes_t;
+
+/* App thread: the last frame's display key, layout slot and cache stamps.
+ * The key stays valid when a new list renumbers the displays. */
+typedef struct video_layout_window
+{
+   unsigned gen;        /* the layouts_gen */
+   unsigned displays;   /* the display list */
+   unsigned from;       /* video_hdr_poll.gen, or the display's ordinal */
+   int slot;            /* -1 for none */
+   char key[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+} video_layout_window_t;
 
 /* What the menu's rows show for one screen, published by the main
  * thread when it changes (rthreads/retro_seqlatch.h, as the names) */
@@ -2192,7 +2214,41 @@ typedef struct video_views_redraw
    bool presented;
    bool fallback;
    bool threaded;
+#ifdef HAVE_VIDEO_WINDOWS
+   bool windows_active;
+   /* Last: only VIDEO_WINDOWS_ROUTE_FRAME_BYTES of it are copied, and
+    * only while windows_active is true. A redraw reads it in place. */
+   video_windows_route_t window_route;
+#endif
 } video_views_redraw_t;
+
+#ifdef HAVE_VIDEO_WINDOWS
+#define VIDEO_VIEWS_REDRAW_BASE_BYTES \
+   offsetof(video_views_redraw_t, window_route)
+#define VIDEO_VIEWS_REDRAW_BYTES \
+   (VIDEO_VIEWS_REDRAW_BASE_BYTES + VIDEO_WINDOWS_ROUTE_FRAME_BYTES)
+#else
+#define VIDEO_VIEWS_REDRAW_BASE_BYTES sizeof(video_views_redraw_t)
+#define VIDEO_VIEWS_REDRAW_BYTES sizeof(video_views_redraw_t)
+#endif
+
+static INLINE size_t video_views_redraw_bytes(
+      const video_views_redraw_t *rd)
+{
+#ifdef HAVE_VIDEO_WINDOWS
+   if (!rd->windows_active)
+      return VIDEO_VIEWS_REDRAW_BASE_BYTES;
+#else
+   (void)rd;
+#endif
+   return VIDEO_VIEWS_REDRAW_BYTES;
+}
+
+static INLINE void video_views_redraw_copy(video_views_redraw_t *dst,
+      const video_views_redraw_t *src)
+{
+   memcpy(dst, src, video_views_redraw_bytes(src));
+}
 
 #ifdef HAVE_THREADS
 void video_driver_redraw_views(video_frame_info_t *info, unsigned dims,
@@ -2200,7 +2256,7 @@ void video_driver_redraw_views(video_frame_info_t *info, unsigned dims,
 #endif
 
 #define VIDEO_VIEWS_REDRAW_WORDS \
-   RETRO_SEQLATCH_WORDS(sizeof(video_views_redraw_t))
+   RETRO_SEQLATCH_WORDS(VIDEO_VIEWS_REDRAW_BYTES)
 
 /* The main thread publishes it for the redraw (rthreads/retro_seqlatch.h) */
 typedef struct video_views_redraw_box
@@ -2208,6 +2264,33 @@ typedef struct video_views_redraw_box
    retro_atomic_int_t seq;
    retro_atomic_int_t words[2 * VIDEO_VIEWS_REDRAW_WORDS];
 } video_views_redraw_box_t;
+
+static INLINE void video_views_redraw_publish(
+      video_views_redraw_box_t *box, const video_views_redraw_t *src)
+{
+   retro_seqlatch_publish_part(&box->seq, box->words,
+         VIDEO_VIEWS_REDRAW_WORDS, src, video_views_redraw_bytes(src));
+}
+
+static INLINE int video_views_redraw_read(
+      video_views_redraw_box_t *box, video_views_redraw_t *dst)
+{
+   for (;;)
+   {
+      int s                    = retro_seqlatch_begin(&box->seq);
+      retro_atomic_int_t *copy = box->words
+         + ((s & 1) ? VIDEO_VIEWS_REDRAW_WORDS : 0);
+      retro_seqlatch_load(copy, dst, 0, VIDEO_VIEWS_REDRAW_BASE_BYTES);
+#ifdef HAVE_VIDEO_WINDOWS
+      /* Not a bool's value until the read is known to be whole */
+      if (*(const unsigned char*)&dst->windows_active)
+         retro_seqlatch_load(copy, dst, VIDEO_VIEWS_REDRAW_BASE_BYTES,
+               VIDEO_VIEWS_REDRAW_BYTES);
+#endif
+      if (retro_seqlatch_valid(&box->seq, s))
+         return s;
+   }
+}
 
 /* Slots of video_driver_state_t::vp_params_bits in use. The array has
  * headroom above this so a parameter can be added without moving
@@ -2728,7 +2811,16 @@ typedef struct
 #ifdef HAVE_VIDEO_WINDOWS
    /* Each secondary's published layouts */
    video_window_layouts_t window_layouts[RETRO_VIDEO_VIEWS_MAX - 1];
+   /* RetroArch's display, and the one the placed window is on */
+   video_layout_window_t layout_main;
+   video_layout_window_t layout_placed;
+   /* This frame's default, and whether every window has it */
+   video_layout_values_t layout_default;
+   bool layout_default_only;
    video_window_displays_t window_displays;
+   /* 1 while a core runs that has shown two screens; set by the main
+    * thread, read by any */
+   retro_atomic_int_t window_displays_wanted;
    /* The screens' own windows: this frame's snapshot, and the screens
     * a close attached until video_driver_restore_windows() and its
     * count; main thread. */
@@ -2761,13 +2853,11 @@ typedef struct
    /* The last video_driver_window_generation(); never reset, so a
     * replacement window never reuses one. */
    retro_atomic_int_t window_generation;
-   /* Screens video_driver_attach_windows() and
-    * video_driver_close_windows() sent back, for the next frame */
+   /* Retry tag with pending failures in the low byte. */
    retro_atomic_int_t windows_failed;
-   retro_atomic_int_t windows_closed;
-   /* Each screen's edit count in the frame of its last close, as a
-    * VIDEO_WINDOWS_FAILED_TAG() */
-   retro_atomic_int_t windows_closed_edit[RETRO_VIDEO_VIEWS_MAX];
+   retro_atomic_int_t windows_close_restore;
+   /* The app reserves each edit tag; the renderer can mark it closed. */
+   retro_atomic_int_t windows_close_edit[RETRO_VIDEO_VIEWS_MAX];
    unsigned windows_forced_attached;
    unsigned windows_closed_attached;
    unsigned windows_restore;
@@ -3248,14 +3338,71 @@ unsigned video_driver_screen_get(unsigned screen, video_screen_values_t *out);
  * of 0, Default, clears the core's entry too. */
 void video_driver_screen_set(unsigned screen, unsigned bits,
       const video_screen_values_t *values);
-/* Main thread. The layout settings as RetroArch uses them: a global one
- * out of its range is its default. */
-void video_driver_screen_layout_get(video_layout_values_t *out);
-/* Main thread. Writes the VIDEO_LAYOUT_PREF_BIT()s @bits of @values where
- * video_driver_screen_set() writes. NULL @values clears the core's
- * entries, or sets the global ones to their defaults. */
-void video_driver_screen_layout_set(unsigned bits,
+/* Main thread. The layout settings as RetroArch uses them on @display, a
+ * display's key; NULL or "" is the default, as is any without
+ * HAVE_VIDEO_WINDOWS. A global one out of its range is its default. True
+ * when @display has a layout of its own. */
+bool video_driver_screen_layout_get(const char *display,
+      video_layout_values_t *out);
+/* Main thread. Writes the VIDEO_LAYOUT_PREF_BIT()s @bits of @values: to
+ * the running game's own layouts, or the core's where it has none, while
+ * video_screen_prefs_layouts_used(), else to the global settings, marking
+ * them modified. NULL @values clears the core's entries, stores the global
+ * settings' values as the game's, or sets the global ones to their
+ * defaults.
+ * With @display, its own layout in that store, which has no Swap:
+ * the first edit copies the default's values, NULL @values takes them
+ * again. Nothing is written with no store in use or no slot for it. */
+void video_driver_screen_layout_set(const char *display, unsigned bits,
       const video_layout_values_t *values);
+/* Main thread. @display uses the default again. */
+void video_driver_screen_layout_clear(const char *display);
+/* Main thread. The key of RetroArch's display, the last one known while
+ * none is listed; "" for none. */
+const char *video_driver_main_display_key(void);
+
+enum video_game_layouts
+{
+   VIDEO_GAME_LAYOUTS_NONE = 0,  /* no content, or no layouts stored */
+   VIDEO_GAME_LAYOUTS_CAN_SAVE,
+   VIDEO_GAME_LAYOUTS_IN_USE
+};
+
+/* Main thread. Whether the running game has layouts of its own, an enum
+ * video_game_layouts. */
+unsigned video_driver_game_layouts(void);
+/* Main thread. Gives it a copy of the core's, the default with all it
+ * shows, global values too, in a file written at once. False, and nothing
+ * changed, when that failed. */
+bool video_driver_game_layouts_save(void);
+/* Main thread. Its file goes, and the core's are used again. False, and
+ * nothing changed, when the file stayed. */
+bool video_driver_game_layouts_remove(void);
+
+#ifdef HAVE_VIDEO_WINDOWS
+enum video_layout_unseen
+{
+   VIDEO_LAYOUT_SEEN = 0,
+   VIDEO_LAYOUT_UNSEEN_SCREENS,  /* the display shows fewer than two */
+   VIDEO_LAYOUT_UNSEEN_DEFAULT   /* a headset or a session has the default */
+};
+
+/* Main thread. Why an edit of @display's layout would have changed nothing
+ * in the last frame; an enum video_layout_unseen. */
+unsigned video_driver_screen_layout_unseen(const char *display);
+/* Main thread. The same for the default's: the key of the display whose
+ * own layout was used instead, "" when an edit would have shown.
+ * RetroArch's display, or the one with the most screens. Copy it: the
+ * next frame or write of a layout can change it. */
+const char *video_driver_screen_layout_instead(void);
+/* Main thread. Whether the core has two screens or more and no display had
+ * two to lay out in the last frame, so that no layout showed. */
+bool video_driver_screen_layouts_idle(void);
+/* Main thread. A number for what those three take from the last frame. They
+ * read the stored layouts as well, so ask them again when this moves or
+ * screen_prefs.layouts_gen does. */
+unsigned video_driver_layouts_shown(void);
+#endif
 
 enum video_layout_result
 {
@@ -3271,11 +3418,13 @@ enum video_layout_result
  * on one display or two, or trades them back; an enum
  * video_layout_result, nothing written but for DONE. */
 unsigned video_driver_screens_swap(void);
-/* Main thread. Switches to the next layout of @ticked, a bit a
- * VIDEO_SCREEN_LAYOUT_; in a session or with a headset Vertical,
- * Horizontal and Auto are all there are. An enum video_layout_result,
- * nothing written but for DONE: then @layout is the layout in use now,
- * the same one when no other is ticked. */
+/* Main thread. Switches the display with the most screens, RetroArch's on
+ * a tie, to the next layout of @ticked, a bit a VIDEO_SCREEN_LAYOUT_: its
+ * own changes where it has one, else the default. In a session or with a
+ * headset that is the default, and Vertical, Horizontal and Auto are all
+ * there are. An enum video_layout_result, nothing written but for DONE:
+ * then @layout is the layout in use now, the same one when no other is
+ * ticked. */
 unsigned video_driver_screen_layout_next(unsigned ticked,
       unsigned *layout);
 

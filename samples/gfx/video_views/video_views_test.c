@@ -5531,50 +5531,53 @@ static void test_layout_prefs(void)
    global.gap            = 8;
    global.small_position = VIDEO_SMALL_POSITION_BELOW;
    global.small_size     = 75;
-   video_layout_prefs_resolve(NULL, &global, &out);
+   video_layout_set_resolve(NULL, -1, &global, &out);
    CHECK(t_layout_is(&out, &global));
-   video_layout_prefs_resolve(&prefs, &global, &out);
+   video_layout_set_resolve(&prefs.layouts, -1, &global, &out);
    CHECK(t_layout_is(&out, &global));
 
    /* The two set from the store, the rest global */
    memset(&mine, 0, sizeof(mine));
    mine.layout = VIDEO_SCREEN_LAYOUT_HYBRID;
    mine.swap   = true;
-   video_layout_prefs_set(&prefs, T_LAYOUT(LAYOUT) | T_LAYOUT(SWAP), &mine);
-   CHECK(prefs.layout_set == (T_LAYOUT(LAYOUT) | T_LAYOUT(SWAP)));
-   CHECK(prefs.dirty);
+   video_layout_set_put(&prefs.layouts, -1,
+         T_LAYOUT(LAYOUT) | T_LAYOUT(SWAP), &mine);
+   CHECK(prefs.layouts.set == (T_LAYOUT(LAYOUT) | T_LAYOUT(SWAP)));
+   CHECK(prefs.layouts.dirty);
    want        = global;
    want.layout = VIDEO_SCREEN_LAYOUT_HYBRID;
    want.swap   = true;
-   video_layout_prefs_resolve(&prefs, &global, &out);
+   video_layout_set_resolve(&prefs.layouts, -1, &global, &out);
    CHECK(t_layout_is(&out, &want));
    /* In place, as the driver resolves */
    out = global;
-   video_layout_prefs_resolve(&prefs, &out, &out);
+   video_layout_set_resolve(&prefs.layouts, -1, &out, &out);
    CHECK(t_layout_is(&out, &want));
 
    /* The same values again change nothing */
-   prefs.dirty = false;
-   video_layout_prefs_set(&prefs, T_LAYOUT(LAYOUT) | T_LAYOUT(SWAP), &mine);
-   CHECK(!prefs.dirty);
+   prefs.layouts.dirty = false;
+   video_layout_set_put(&prefs.layouts, -1,
+         T_LAYOUT(LAYOUT) | T_LAYOUT(SWAP), &mine);
+   CHECK(!prefs.layouts.dirty);
    mine.layout = VIDEO_SCREEN_LAYOUT_SINGLE;
-   video_layout_prefs_set(&prefs, T_LAYOUT(LAYOUT), &mine);
-   CHECK(prefs.dirty && prefs.layout.layout == VIDEO_SCREEN_LAYOUT_SINGLE);
+   video_layout_set_put(&prefs.layouts, -1, T_LAYOUT(LAYOUT), &mine);
+   CHECK(prefs.layouts.dirty);
+   CHECK(prefs.layouts.values.layout == VIDEO_SCREEN_LAYOUT_SINGLE);
 
    /* Clearing one unset changes nothing; one set shows the global value */
-   prefs.dirty = false;
-   video_layout_prefs_set(&prefs, T_LAYOUT(GAP), NULL);
-   CHECK(!prefs.dirty);
-   video_layout_prefs_set(&prefs, T_LAYOUT(LAYOUT), NULL);
-   CHECK(prefs.dirty && prefs.layout_set == T_LAYOUT(SWAP));
-   video_layout_prefs_resolve(&prefs, &global, &out);
+   prefs.layouts.dirty = false;
+   video_layout_set_put(&prefs.layouts, -1, T_LAYOUT(GAP), NULL);
+   CHECK(!prefs.layouts.dirty);
+   video_layout_set_put(&prefs.layouts, -1, T_LAYOUT(LAYOUT), NULL);
+   CHECK(prefs.layouts.dirty && prefs.layouts.set == T_LAYOUT(SWAP));
+   video_layout_set_resolve(&prefs.layouts, -1, &global, &out);
    want.layout = VIDEO_SCREEN_LAYOUT_HORIZONTAL;
    CHECK(t_layout_is(&out, &want));
 
    /* A value stored equal to a cleared one's is a change too */
-   prefs.dirty = false;
-   video_layout_prefs_set(&prefs, T_LAYOUT(LAYOUT), &mine);
-   CHECK(prefs.dirty && (prefs.layout_set & T_LAYOUT(LAYOUT)));
+   prefs.layouts.dirty = false;
+   video_layout_set_put(&prefs.layouts, -1, T_LAYOUT(LAYOUT), &mine);
+   CHECK(prefs.layouts.dirty && (prefs.layouts.set & T_LAYOUT(LAYOUT)));
 
    /* Each from the store, alone */
    mine.swap           = true;
@@ -5585,7 +5588,7 @@ static void test_layout_prefs(void)
    for (p = 0; p < VIDEO_LAYOUT_PREF_COUNT; p++)
    {
       memset(&prefs, 0, sizeof(prefs));
-      video_layout_prefs_set(&prefs, VIDEO_LAYOUT_PREF_BIT(p), &mine);
+      video_layout_set_put(&prefs.layouts, -1, VIDEO_LAYOUT_PREF_BIT(p), &mine);
       want = global;
       switch (p)
       {
@@ -5608,7 +5611,7 @@ static void test_layout_prefs(void)
             want.small_size     = mine.small_size;
             break;
       }
-      video_layout_prefs_resolve(&prefs, &global, &out);
+      video_layout_set_resolve(&prefs.layouts, -1, &global, &out);
       CHECK(t_layout_is(&out, &want));
    }
 }

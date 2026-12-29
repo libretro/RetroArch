@@ -11403,12 +11403,21 @@ static VIDEO_NOINLINE void d3d11_windows_draw(d3d11_video_t *d3d11,
                   events[i].kind == VIDEO_WINDOW_EVENT_FOCUS_GAIN);
       }
    }
+   if (!f)
+   {
+      unsigned screens = video_windows_close_held(&d3d11->windows.held,
+            user_closed, video_info->windows_suppressed, &retire);
+      if (screens)
+         video_driver_close_held_windows(&d3d11->windows.held, screens);
+      for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+         if (retire & (1u << w))
+            d3d11_window_retire(d3d11, w, false);
+      return;
+   }
    video_windows_steps(&d3d11->windows.held, f, &retire, &create);
    for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
       if (retire & (1u << w))
          d3d11_window_retire(d3d11, w, false);
-   if (!f)
-      return;
    /* Marked after steps(), which clears the marks when this frame's
     * counts moved, so a closed window waits for the next one */
    for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
@@ -12815,7 +12824,9 @@ pick_views:
 #ifdef D3D11_WINDOWS
    /* Not from the BFI light dupes */
    if (     (video_info->windows || d3d11->windows.held.live
-            || d3d11->windows.held.failed || d3d11->windows.held.closed)
+            || d3d11->windows.held.failed || d3d11->windows.held.closed
+            || (d3d11->windows.held.closed_screens
+               && !video_info->windows_suppressed))
          && !(d3d11->flags & D3D11_ST_FLAG_FRAME_DUPE_LOCK))
       d3d11_windows_draw(d3d11, video_info, views, view_chains, &views_src,
 #ifdef HAVE_DXGI_HDR

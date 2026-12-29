@@ -1,4 +1,5 @@
 import android.content.ContentResolver;
+import android.provider.DocumentsContract;
 
 import com.libretro.common.vfs.VfsImplementationSaf;
 
@@ -77,6 +78,18 @@ public final class SafTest
       final int fd = VfsImplementationSaf.openSafFile(new ContentResolver(p), TREE, "/c:d.srm", false, true, true);
       check(fd == -1 && p.has("primary:Tree/c_d.srm") && p.docs.get("primary:Tree/c_d.srm").size == 8192,
             "a create answered with an existing file never deletes it");
+   }
+
+   static void deleteRefused()
+   {
+      final FakeProvider p = provider();
+      p.file("primary:Tree/game.layouts.cfg", 32);
+      DocumentsContract.refuseDelete = true;
+      final boolean removed = VfsImplementationSaf.removeSafFile(
+            new ContentResolver(p), TREE, "/game.layouts.cfg");
+      DocumentsContract.refuseDelete = false;
+      check(!removed && p.has("primary:Tree/game.layouts.cfg"),
+            "a refused deletion is not reported as successful");
    }
 
    static void replaceSave()
@@ -286,6 +299,7 @@ public final class SafTest
       openCreates();
       openRenamedByProvider();
       deleteKeepsExisting();
+      deleteRefused();
       replaceSave();
       leftoverAsideIsKept();
       pathsStayInsideTheTree();

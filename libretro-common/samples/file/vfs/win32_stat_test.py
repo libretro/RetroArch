@@ -29,6 +29,12 @@ body = source[start:stop]
 fragment = helpers + '\nstatic int test_stat(const char *path, int64_t *size, int64_t *mtime)\n{\n'
 fragment += '   int ret = RETRO_VFS_STAT_IS_VALID;\n   if (!path || !*path) return 0;\n   {\n'
 fragment += body + '\n   }\n   return ret;\n}\n'
+start = source.index('/* A symbolic link\'s and a junction\'s reparse tags.')
+stop = source.index('#endif', start)
+fragment += source[start:stop]
+start = source.index('/* Whether @path names a link of its own,')
+stop = source.index('/* The join-and-stat fallback:', start)
+fragment += source[start:stop]
 with tempfile.TemporaryDirectory(prefix='vfs-stat-') as directory:
     path = Path(directory)
     (path / 'win32_stat_fragment.h').write_text(fragment, encoding='utf-8')
@@ -42,4 +48,4 @@ with tempfile.TemporaryDirectory(prefix='vfs-stat-') as directory:
                 flags += ['-fno-sanitize-recover=undefined']
         subprocess.run(shlex.split(a.cc) + flags + [str(here / 'win32_stat_test.c'), '-o', str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
-print('PASS wide, legacy ANSI, runtime encoding and VC6 stat branches')
+print('PASS wide, legacy ANSI, runtime encoding and VC6 stat and link branches')
