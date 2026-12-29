@@ -289,12 +289,10 @@ void audio_mixer_mix_s16(int16_t* buffer, size_t num_frames,
 void audio_mixer_mix_s16_over(int16_t *dst, const int16_t *base,
       size_t num_frames, int32_t gain_override, bool override);
 
-/* Mix the signed voices into frames * 2 caller-owned scratch samples,
- * then add their saturated sum to the stereo float destination.
- * A zero gain override advances the voices without writing either
- * buffer. Scratch must still be valid for the duration of the call. */
-void audio_mixer_mix_s16_into_float(float *dst, int16_t *scratch,
-      unsigned frames, int32_t gain_override, bool override);
+/* Sum the int16 voices straight onto the stereo float destination,
+ * unclipped: audio_mixer_mix() clips the whole. A zero gain override
+ * advances the voices without touching it. */
+void audio_mixer_mix_s16_into_float(float *dst, unsigned frames, int32_t gain_override, bool override);
 
 bool audio_mixer_has_float_voices(void);
 

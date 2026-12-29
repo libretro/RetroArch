@@ -3174,6 +3174,27 @@ static void audio_mixer_add_s16_neon(int16_t *dst, const int16_t *base,
 }
 #endif
 
+static INLINE void audio_mixer_add_s16_to_float(float *dst,
+      const int16_t *pcm, size_t frames, float scale)
+{
+   size_t i;
+#ifdef AUDIO_MIX_HAVE_AVX_TARGET
+   /* Keep short spans in the inline loop. */
+   if (frames >= 32 && mix_pcm_float)
+   {
+      mix_pcm_float(dst, pcm, scale, frames * 2);
+      return;
+   }
+#endif
+   for (i = 0; i < frames * 2; i++)
+      dst[i] += pcm[i] * scale;
+}
+
+/* The float mix that int16 voices are summed onto as they are read. The
+ * int16 pointer the voices then carry starts at the same address and
+ * only counts samples: nothing is read or written through it. */
+static float *mix_float_dst;
+
 static INLINE void audio_mixer_add_s16(int16_t *dst, const int16_t *pcm,
       size_t samples, int32_t gain_q16)
 {
@@ -3182,6 +3203,13 @@ static INLINE void audio_mixer_add_s16(int16_t *dst, const int16_t *pcm,
     * borrowed base untouched for the first audible voice. */
    if (!gain_q16)
       return;
+   if (mix_float_dst)
+   {
+      audio_mixer_add_s16_to_float(
+            mix_float_dst + (dst - (int16_t*)mix_float_dst), pcm, samples / 2,
+            (float)gain_q16 * (1.0f / (65536.0f * 32768.0f)));
+      return;
+   }
    base = audio_mixer_base_take(dst, samples);
    if (gain_q16 == AUDIO_MIXER_GAIN_UNITY)
    {
@@ -3549,35 +3577,12 @@ again:
 
 
 
-static INLINE void audio_mixer_add_s16_to_float(float *dst,
-      const int16_t *pcm, size_t frames, float scale)
-{
-   size_t i;
-#ifdef AUDIO_MIX_HAVE_AVX_TARGET
-   /* Keep short spans in the inline loop. */
-   if (frames >= 32 && mix_pcm_float)
-   {
-      mix_pcm_float(dst, pcm, scale, frames * 2);
-      return;
-   }
-#endif
-   for (i = 0; i < frames * 2; i++)
-      dst[i] += pcm[i] * scale;
-}
-
-void audio_mixer_mix_s16_into_float(float *dst, int16_t *scratch,
+void audio_mixer_mix_s16_into_float(float *dst,
       unsigned frames, int32_t gain_override, bool override)
 {
-   /* Zero gain skips all S16 accumulation. Still run the voices for
-    * decoding, observers and clocks, without touching either buffer. */
-   if (override && !gain_override)
-   {
-      audio_mixer_mix_s16(scratch, frames, 0, true);
-      return;
-   }
-   memset(scratch, 0, (size_t)frames * 2 * sizeof(*scratch));
-   audio_mixer_mix_s16(scratch, frames, gain_override, override);
-   audio_mixer_add_s16_to_float(dst, scratch, frames, 1.0f / 32768.0f);
+   mix_float_dst = dst;
+   audio_mixer_mix_s16((int16_t*)dst, frames, gain_override, override);
+   mix_float_dst = NULL;
 }
 
 static void audio_mixer_mix_pcm(audio_mixer_voice_t *voice, void *output,

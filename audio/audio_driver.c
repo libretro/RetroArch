@@ -7310,13 +7310,9 @@ static void audio_driver_flush_finish(audio_driver_state_t *audio_st,
       }
       /* Fold any s16 voices (played while the int16 path was active, now
        * on the float path) onto the float buffer before the float mix, so
-       * the clamp inside audio_mixer_mix covers them.  output_samples_int16
-       * is unused until the float->s16 driver conversion further on. */
+       * the clamp inside audio_mixer_mix covers them. */
       if (audio_mixer_has_s16_voices())
-         audio_mixer_mix_s16_into_float(
-               out_f,
-               audio_st->output_samples_int16,
-               (unsigned)frames,
+         audio_mixer_mix_s16_into_float(out_f, (unsigned)frames,
                GAIN_TO_Q16(mixer_gain), override);
       audio_mixer_mix(out_f, frames, mixer_gain, override);
    }
@@ -7944,12 +7940,9 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
                }
                /* s16 voices (the common case on this int16 path): fold onto
                 * the float game buffer first so audio_mixer_mix's final clamp
-                * covers them.  output_samples_int16 is free here -- the game
-                * s16 was already converted to float above. */
+                * covers them. */
                if (audio_mixer_has_s16_voices())
-                  audio_mixer_mix_s16_into_float(
-                        out_f,
-                        audio_st->output_samples_int16, out_frames,
+                  audio_mixer_mix_s16_into_float(out_f, out_frames,
                         GAIN_TO_Q16(mixer_gain), override);
                audio_mixer_mix(out_f,
                      out_frames, mixer_gain, override);
