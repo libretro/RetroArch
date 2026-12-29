@@ -83,6 +83,8 @@ unsigned long long fake_device_played(void);
 /* Stop signalling the client's event while the engine keeps playing -
  * a pump held past its period, from the driver's side. */
 void fake_device_withhold_events(int on);
+/* Every call on the client fails with @hr from here on (0: works again) */
+void fake_device_fail(HRESULT hr);
 
 /* --- Wave formats ---------------------------------------------------- */
 #ifndef KSAUDIO_SPEAKER_MONO
@@ -257,6 +259,7 @@ void   CoTaskMemFree(void *p);
 /* --- mmdevice_common.h ----------------------------------------------- */
 bool        mmdevice_com_init(void);
 void        mmdevice_com_uninit(bool init);
+void        mmdevice_set_active_device(void *data, unsigned data_flow);
 void       *mmdevice_init_device(const char *id, unsigned data_flow);
 const char *mmdevice_hresult_name(int hr);
 void       *mmdevice_list_new(const void *u, unsigned data_flow);

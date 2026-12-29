@@ -80,6 +80,18 @@
 #define AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY 0x08000000
 #endif
 
+/* Passes @hr on, and sets @lost where it says the endpoint is gone and
+ * only a new client will do. The audio service restarting is one of
+ * these and sends no device notification. */
+static HRESULT wasapi_check(retro_atomic_int_t *lost, HRESULT hr)
+{
+   if (     hr == AUDCLNT_ERR(0x004)    /* AUDCLNT_E_DEVICE_INVALIDATED */
+         || hr == AUDCLNT_ERR(0x010)    /* AUDCLNT_E_SERVICE_NOT_RUNNING */
+         || hr == AUDCLNT_ERR(0x026))   /* AUDCLNT_E_RESOURCES_INVALIDATED */
+      retro_atomic_store_release_int(lost, 1);
+   return hr;
+}
+
 enum wasapi_flags
 {
    WASAPI_FLG_EXCLUSIVE = (1 << 0),
@@ -98,6 +110,7 @@ typedef struct
 {
    HANDLE write_event;
    mmdevice_watch_t watch;
+   retro_atomic_int_t lost; /* the endpoint is gone; only a new client plays */
    IMMDevice          *device;
    IAudioClient       *client;
    IAudioRenderClient *renderer;
@@ -1222,11 +1235,7 @@ static size_t wasapi_microphone_fifo_room(const wasapi_microphone_handle_t *mic)
 
 static HRESULT wasapi_microphone_check(wasapi_microphone_handle_t *mic, HRESULT hr)
 {
-   if (     hr == AUDCLNT_ERR(0x004)    /* AUDCLNT_E_DEVICE_INVALIDATED */
-         || hr == AUDCLNT_ERR(0x010)    /* AUDCLNT_E_SERVICE_NOT_RUNNING */
-         || hr == AUDCLNT_ERR(0x026))   /* AUDCLNT_E_RESOURCES_INVALIDATED */
-      retro_atomic_store_release_int(&mic->lost, 1);
-   return hr;
+   return wasapi_check(&mic->lost, hr);
 }
 
 static void wasapi_microphone_retire(wasapi_microphone_handle_t *mic)
@@ -1242,6 +1251,8 @@ static void wasapi_microphone_retire(wasapi_microphone_handle_t *mic)
 
 static void wasapi_microphone_free_handle(wasapi_microphone_handle_t *mic)
 {
+   /* So that it is noticed when it comes back. */
+   mmdevice_set_active_device(NULL, 1 /* eCapture */);
    RELEASE(mic->capture);
    RELEASE(mic->client);
    RELEASE(mic->device);
@@ -2341,8 +2352,8 @@ static HRESULT wasapi_release_audio(wasapi_t *w, BYTE *dest, UINT32 frames, size
       if (bytes && bytes < packet)
          memset(dest + bytes, 0, packet - bytes);
    }
-   hr = _IAudioRenderClient_ReleaseBuffer(w->renderer, frames,
-         bytes ? 0 : AUDCLNT_BUFFERFLAGS_SILENT);
+   hr = wasapi_check(&w->lost, _IAudioRenderClient_ReleaseBuffer(w->renderer,
+            frames, bytes ? 0 : AUDCLNT_BUFFERFLAGS_SILENT));
    if (SUCCEEDED(hr) && bytes)
    {
       retro_spsc_read_end(&w->ring, bytes);
@@ -2599,8 +2610,12 @@ static void wasapi_pump_thread(void *data)
       if (WaitForSingleObject(w->write_event, WASAPI_TIMEOUT) != WAIT_OBJECT_0)
       {
          /* A timeout is the device not asking, not this thread being
-          * late; the next wake starts its own reckoning. */
-         due_usec = 0;
+          * late; the next wake starts its own reckoning. A device that
+          * is gone does not ask either, and says so only when asked. */
+         UINT32 padding = 0;
+         due_usec       = 0;
+         wasapi_check(&w->lost,
+               _IAudioClient_GetCurrentPadding(w->client, &padding));
          continue;
       }
       if (!retro_atomic_load_acquire_int(&w->pump_run))
@@ -2639,7 +2654,8 @@ static void wasapi_pump_thread(void *data)
          BYTE *dest         = NULL;
          UINT32 frame_count = (UINT32)(w->engine_buffer_size / w->frame_size);
          size_t audio_bytes;
-         if (FAILED(_IAudioRenderClient_GetBuffer(w->renderer, frame_count, &dest)))
+         if (FAILED(wasapi_check(&w->lost, _IAudioRenderClient_GetBuffer(
+                     w->renderer, frame_count, &dest))))
          {
 #ifdef WASAPI_PRESENTATION
             if (w->presentation) wasapi_presentation_fail(w);
@@ -2730,7 +2746,8 @@ static void wasapi_pump_stop(wasapi_t *w)
 
 static bool wasapi_shared_padding(wasapi_t *w, UINT32 *padding)
 {
-   return SUCCEEDED(_IAudioClient_GetCurrentPadding(w->client, padding)) &&
+   return SUCCEEDED(wasapi_check(&w->lost,
+               _IAudioClient_GetCurrentPadding(w->client, padding))) &&
          *padding <= w->engine_buffer_size / w->frame_size;
 }
 
@@ -2779,7 +2796,8 @@ static bool wasapi_push_sh(wasapi_t *w, size_t *engine_room)
    {
       BYTE *dest         = NULL;
       UINT32 frame_count = (UINT32)(n / w->frame_size);
-      if (FAILED(_IAudioRenderClient_GetBuffer(w->renderer, frame_count, &dest)))
+      if (FAILED(wasapi_check(&w->lost, _IAudioRenderClient_GetBuffer(
+                     w->renderer, frame_count, &dest))))
          return false;
       if (FAILED(wasapi_release_audio(w, dest, frame_count, audio_bytes)))
       {
@@ -2826,13 +2844,15 @@ static ssize_t wasapi_write_shared_once(wasapi_t *w, const uint8_t *src, size_t 
    direct = packet - prefix;
    if (frames)
    {
-      if (FAILED(_IAudioRenderClient_GetBuffer(w->renderer, frames, &dest)))
+      if (FAILED(wasapi_check(&w->lost, _IAudioRenderClient_GetBuffer(
+                     w->renderer, frames, &dest))))
          return -1;
       if (prefix)
          retro_spsc_peek(&w->ring, dest, prefix);
       if (direct)
          memcpy(dest + prefix, src, direct);
-      if (FAILED(_IAudioRenderClient_ReleaseBuffer(w->renderer, frames, 0)))
+      if (FAILED(wasapi_check(&w->lost, _IAudioRenderClient_ReleaseBuffer(
+                     w->renderer, frames, 0))))
          return -1;
       retro_spsc_read_end(&w->ring, prefix);
    }
@@ -2847,10 +2867,18 @@ static HRESULT wasapi_drain_exclusive(wasapi_t *w, DWORD timeout)
    BYTE *dest = NULL;
    UINT32 frames = (UINT32)(w->engine_buffer_size / w->frame_size);
    HRESULT hr;
-   if (retro_spsc_read_avail(&w->ring) < w->engine_buffer_size ||
-         WaitForSingleObject(w->write_event, timeout) != WAIT_OBJECT_0)
+   if (retro_spsc_read_avail(&w->ring) < w->engine_buffer_size)
       return S_FALSE;
-   hr = _IAudioRenderClient_GetBuffer(w->renderer, frames, &dest);
+   if (WaitForSingleObject(w->write_event, timeout) != WAIT_OBJECT_0)
+   {
+      UINT32 padding = 0;
+      if (timeout)
+         wasapi_check(&w->lost,
+               _IAudioClient_GetCurrentPadding(w->client, &padding));
+      return S_FALSE;
+   }
+   hr = wasapi_check(&w->lost,
+         _IAudioRenderClient_GetBuffer(w->renderer, frames, &dest));
    if (FAILED(hr))
       return hr;
    return wasapi_release_audio(w, dest, frames, w->engine_buffer_size);
@@ -3251,7 +3279,7 @@ static bool wasapi_start(void *wh, bool u)
       return false;
    }
 #endif
-   hr = _IAudioClient_Start(w->client);
+   hr = wasapi_check(&w->lost, _IAudioClient_Start(w->client));
    if (hr != AUDCLNT_E_NOT_STOPPED)
    {
       if (FAILED(hr))
@@ -3346,6 +3374,11 @@ static void wasapi_free(void *wh)
     * wait found it signalled, and leaked otherwise. */
    if (write_event)
       CloseHandle(write_event);
+}
+
+static bool wasapi_lost(void *wh)
+{
+   return retro_atomic_load_acquire_int(&((wasapi_t*)wh)->lost) != 0;
 }
 
 static bool wasapi_use_float(void *wh)
@@ -3764,5 +3797,6 @@ audio_driver_t audio_wasapi = {
    wasapi_set_pass_bytes,
    true, /* lend_complete */
    false, /* lend_tail_readable */
-   wasapi_queue_write_avail
+   wasapi_queue_write_avail,
+   wasapi_lost
 };

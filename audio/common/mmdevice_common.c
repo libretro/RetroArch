@@ -27,6 +27,9 @@
 #include "mmdevice_active.h"
 
 #include "../audio_driver.h"
+#ifdef HAVE_MICROPHONE
+#include "../microphone_driver.h"
+#endif
 
 #include "../../verbosity.h"
 
@@ -84,11 +87,32 @@ ULONG STDMETHODCALLTYPE IMM_Release(IMMNotificationClient *This)
    return (ULONG)ref;
 }
 
+/* A new default microphone is the microphone's own affair, and no reason
+ * to interrupt what is playing. */
+static void mmdevice_capture_changed(void)
+{
+#ifdef HAVE_MICROPHONE
+   retro_atomic_store_release_int(
+         &microphone_state_get_ptr()->reopen_request, 1);
+#endif
+}
+
 /* IMMNotificationClient methods */
 HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(IMMNotificationClient *This,
       EDataFlow flow, ERole role, LPCWSTR pwstrDefaultDeviceId)
 {
-   SetEvent(((MyNotificationClient*)This)->changed);
+   /* Once per role; the drivers open the console one. An open that came
+    * before the notification has the new default already. */
+   if (     role == eConsole
+         && !(   pwstrDefaultDeviceId
+              && mmdevice_active_is(&mmdevice_active, (unsigned)flow,
+                 pwstrDefaultDeviceId)))
+   {
+      if (flow == eCapture)
+         mmdevice_capture_changed();
+      else
+         SetEvent(((MyNotificationClient*)This)->changed);
+   }
 
    return S_OK;
 }
@@ -116,10 +140,9 @@ HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(IMMNotificationClient *This,
     * this process never opened drops the stream for no reason.  A
     * single controller reconnect could do it several times over, once
     * per endpoint.  Only react to our own device. */
-   if (!mmdevice_active_match(&mmdevice_active, pwstrDeviceId))
-      return S_OK;
-
-   SetEvent(((MyNotificationClient*)This)->changed);
+   /* A microphone finds out by itself that its device is gone. */
+   if (mmdevice_active_match(&mmdevice_active, pwstrDeviceId))
+      SetEvent(((MyNotificationClient*)This)->changed);
 
    return S_OK;
 }
@@ -271,6 +294,39 @@ void mmdevice_watch_stop(mmdevice_watch_t *watch)
    CloseHandle(watch->stop);
    watch->thread = NULL;
    watch->stop   = NULL;
+#endif
+}
+
+void mmdevice_set_active_id(const char *id, unsigned data_flow)
+{
+#if !defined(_XBOX) && !defined(__WINRT__)
+   if (id)
+   {
+      wchar_t *wide = utf8_to_utf16_string_alloc(id);
+      mmdevice_active_set(&mmdevice_active, data_flow, wide);
+      free(wide);
+   }
+   else
+   {
+      IMMDeviceEnumerator *enumerator = NULL;
+      IMMDevice *device               = NULL;
+      bool com                        = mmdevice_com_init();
+      HRESULT hr;
+#ifdef __cplusplus
+      hr = CoCreateInstance(CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL,
+            IID_IMMDeviceEnumerator, (void **)&enumerator);
+#else
+      hr = CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL,
+            &IID_IMMDeviceEnumerator, (void **)&enumerator);
+#endif
+      if (SUCCEEDED(hr) && FAILED(_IMMDeviceEnumerator_GetDefaultAudioEndpoint(
+                  enumerator, (EDataFlow)data_flow, eConsole, &device)))
+         device = NULL;
+      mmdevice_set_active_device(device, data_flow);
+      RELEASE(device);
+      RELEASE(enumerator);
+      mmdevice_com_uninit(com);
+   }
 #endif
 }
 

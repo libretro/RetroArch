@@ -53,6 +53,7 @@ static const GUID ra_dsound_subtype_float =
 #include <retro_atomic.h>
 #include <retro_spsc.h>
 #include <rthreads/retro_eventcount.h>
+#include <features/features_cpu.h>
 #include <string/stdstring.h>
 
 #if defined(_WIN32_WINNT) && (_WIN32_WINNT >= 0x0600 /*_WIN32_WINNT_VISTA */)
@@ -88,6 +89,9 @@ static const GUID ra_dsound_subtype_float =
 #define CHUNK_BASE 256
 #define CHUNK_SIZE (ds->chunk)
 #define DSOUND_TIMEOUT 256
+/* A play cursor that stands still this long is a device that is gone:
+ * the buffer plays on, silence included, whatever the writer does. */
+#define DSOUND_STALL_USEC 2000000
 
 typedef struct dsound
 {
@@ -151,6 +155,8 @@ typedef struct dsound
     * the device played the silence written into them instead. */
    retro_atomic_size_t underruns;
    DWORD              last_read_ptr;
+   retro_time_t       still_since; /* the mixer thread's: 0 while the cursor moves */
+   retro_atomic_int_t lost;        /* only a new driver plays */
 } dsound_t;
 
 struct audio_lock
@@ -268,6 +274,8 @@ static DWORD CALLBACK dsound_thread(PVOID data)
 
    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
 
+   ds->still_since   = 0;
+   ds->last_read_ptr = 0;
    IDirectSoundBuffer_GetCurrentPosition(ds->dsb, &ds->last_read_ptr, &write_ptr);
    write_ptr += ds->buffer_size / 2;
    if (write_ptr >= ds->buffer_size)
@@ -280,7 +288,8 @@ static DWORD CALLBACK dsound_thread(PVOID data)
       struct audio_lock region;
       DWORD read_ptr, avail, fifo_avail;
 
-      IDirectSoundBuffer_GetCurrentPosition(ds->dsb, &read_ptr, NULL);
+      if (IDirectSoundBuffer_GetCurrentPosition(ds->dsb, &read_ptr, NULL) != DS_OK)
+         read_ptr = ds->last_read_ptr;
       avail = _dsound_write_avail(read_ptr, write_ptr, ds->buffer_size);
 
       /* The cursor's advance since the last pass, unwrapped: the
@@ -292,6 +301,16 @@ static DWORD CALLBACK dsound_thread(PVOID data)
          ds->last_read_ptr = read_ptr;
          retro_atomic_fetch_add_int(&ds->frames_played,
                (int)(adv / ds->frame_size));
+         if (adv)
+            ds->still_since = 0;
+         else
+         {
+            retro_time_t now = cpu_features_get_time_usec();
+            if (!ds->still_since)
+               ds->still_since = now;
+            else if (now - ds->still_since >= DSOUND_STALL_USEC)
+               retro_atomic_store_release_int(&ds->lost, 1);
+         }
       }
 
       /* Consumer-side query; only this thread advances the read
@@ -333,6 +352,7 @@ static DWORD CALLBACK dsound_thread(PVOID data)
       {
          if (!dsound_grab_region(ds, write_ptr, &region, res))
          {
+            retro_atomic_store_release_int(&ds->lost, 1);
             retro_atomic_store_release_int(&ds->thread_alive, 0);
             retro_eventcount_notify(&ds->park);
             break;
@@ -344,7 +364,8 @@ static DWORD CALLBACK dsound_thread(PVOID data)
          /* Got space to write, but nothing in FIFO (underrun),
           * fill block with silence. */
          memset(region.chunk1, 0, region.size1);
-         memset(region.chunk2, 0, region.size2);
+         if (region.chunk2)
+            memset(region.chunk2, 0, region.size2);
          retro_atomic_fetch_add_size(&ds->underruns, 1);
       }
       else
@@ -753,6 +774,11 @@ static void *dsound_init(const char *dev, unsigned rate, unsigned latency,
    dsound_clear_buffer(ds);
 
 #ifdef HAVE_MMDEVICE
+   /* A selected device is a DirectSound GUID, not an endpoint id. */
+   if (selected_device)
+      mmdevice_set_active_device(NULL, 0 /* eRender */);
+   else
+      mmdevice_set_active_id(NULL, 0 /* eRender */);
    mmdevice_watch_start(&ds->watch, &audio_state_get_ptr()->reinit_request);
 #endif
 
@@ -792,6 +818,11 @@ static bool dsound_alive(void *data)
 {
    dsound_t *ds = (dsound_t*)data;
    return ds && !ds->is_paused;
+}
+
+static bool dsound_lost(void *data)
+{
+   return retro_atomic_load_acquire_int(&((dsound_t*)data)->lost) != 0;
 }
 
 static void dsound_set_nonblock_state(void *data, bool state)
@@ -1018,5 +1049,8 @@ audio_driver_t audio_dsound = {
    dsound_write_end,
    NULL, /* presentation_position */
    NULL, /* set_pass_bytes */
-   true  /* lend_complete */
+   true,  /* lend_complete */
+   false, /* lend_tail_readable */
+   NULL,  /* queue_write_avail */
+   dsound_lost
 };

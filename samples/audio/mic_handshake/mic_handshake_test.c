@@ -868,10 +868,22 @@ static void lost_case(void)
             printf("FAIL mic lost: status %d\n", microphone_driver_get_mic_status(the_mic));
             failures++;
          }
+         /* A new default is tried for without waiting, and once. */
+         retro_atomic_store_release_int(&mic_st->reopen_request, 1);
+         for (i = 0; i < 10; i++)
+            microphone_driver_read(the_mic, out, 64);
+         if (lost_opens != 2)
+         {
+            printf("FAIL mic lost: %u opens after a new default\n", lost_opens);
+            failures++;
+         }
          lost_refuse       = false;
          mic_st->reopen_at = 0;
+         /* Told of the new default while still without one */
+         retro_atomic_store_release_int(&mic_st->reopen_request, 1);
          microphone_driver_read(the_mic, out, 64);
-         if (lost_opens != 2 || lost_inits != 1)
+         microphone_driver_read(the_mic, out, 64);
+         if (lost_opens != 3 || lost_inits != 2)
          {
             printf("FAIL mic lost: %u opens, %u driver inits after the wait\n",
                   lost_opens, lost_inits);
@@ -890,6 +902,17 @@ static void lost_case(void)
       microphone_driver_read(the_mic, out, 64);
       if (mic_st->reopen_tries)
          failures++;
+      /* Another default device: opened again, once. */
+      lost_opens = 0;
+      retro_atomic_store_release_int(&mic_st->reopen_request, 1);
+      for (i = 0; i < 10; i++)
+         microphone_driver_read(the_mic, out, 64);
+      if (     lost_opens != 1
+            || microphone_driver_get_mic_status(the_mic) != RETRO_CAPTURE_STATUS_ACTIVE)
+      {
+         printf("FAIL mic lost: a new default was opened %u times\n", lost_opens);
+         failures++;
+      }
       mic_down();
    }
 

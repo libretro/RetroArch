@@ -109,6 +109,7 @@ int main(void)
    Sleep(300);
    after  = audio_dsound.frames_consumed(ds);
    check(after - before > RATE / 10, "the pump keeps the device fed with silence");
+   check(!audio_dsound.lost(ds), "a device that plays is not lost");
 
    printf("free while the pump waits\n");
    t0   = now_ms();

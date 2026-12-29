@@ -97,6 +97,10 @@ void *mmdevice_init_device(const char *id, unsigned data_flow);
  **/
 void mmdevice_set_active_device(void *data, unsigned data_flow);
 
+/* The same for a driver that opens its endpoint without an IMMDevice:
+ * by @id as the device list gives it, or NULL for the default one. */
+void mmdevice_set_active_id(const char *id, unsigned data_flow);
+
 /* The thread that watches for the endpoint in use going away or the
  * default changing, one per open driver. Zeroed by its owner. */
 typedef struct

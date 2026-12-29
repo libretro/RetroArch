@@ -978,7 +978,7 @@ typedef struct
     * not open is tried again, and how often it has been. */
    retro_time_t reinit_retry_at;
    unsigned     reinit_tries;
-   unsigned     lost_poll;
+   retro_time_t lost_poll_at; /* when lost() is next asked */
    /* Odd while a holder of the state lock - a pass - runs. */
    retro_atomic_int_t pass_seq;
    /* The last flush's core format, for the mixer off the flush's thread. */

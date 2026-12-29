@@ -36,6 +36,7 @@ extern audio_driver_t audio_xa;
 extern void fail_nth_submit(unsigned n);
 extern void set_manual_completion(int enabled);
 extern void complete_slot(void *stream);
+extern void raise_critical_error(void *stream);
 extern size_t wait_across_completions(void *stream, size_t bytes);
 extern bool notifications_time_out(void *stream, size_t bytes);
 extern void expect_submitted_audio(const unsigned char *bytes, size_t size, size_t slot_size);
@@ -293,6 +294,10 @@ int main(void)
       check(lent > plain * 0.85 && lent < plain * 1.15,
             "lent blocks play at the pace written ones do");
    }
+
+   check(!d->lost(xa), "an engine that plays is not lost");
+   raise_critical_error(xa);
+   check(d->lost(xa), "a critical error is a lost device");
 
    d->free(xa);
    if (sizeof(size_t) == 4)

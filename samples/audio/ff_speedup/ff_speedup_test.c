@@ -1494,7 +1494,8 @@ static void test_reconnect(const char *driver)
 }
 
 static bool fake_is_lost;
-static bool fake_lost(void *data) { (void)data; return fake_is_lost; }
+static unsigned lost_asked;
+static bool fake_lost(void *data) { (void)data; lost_asked++; return fake_is_lost; }
 
 /* A driver with no notification of its own is asked, and one whose
  * device is lost again as soon as it opens is not rebuilt every frame. */
@@ -1525,6 +1526,15 @@ static void test_lost_poll(void)
       if (audio_driver_take_reinit_request())
          tries++;
    CHECK(tries <= 1 && !audio_driver_st.reinit_tries, "once it lasts, it is left alone");
+   /* Frames held up by the dead device itself do not put the question off. */
+   fake_now    += 1000000;
+   lost_asked   = 0;
+   for (i = 0; i < 4; i++, fake_now += 300000)
+      audio_driver_take_reinit_request();
+   CHECK(lost_asked == 4, "slow frames ask as often as the clock says");
+   for (lost_asked = i = 0; i < 1000; i++, fake_now += 1000)
+      audio_driver_take_reinit_request();
+   CHECK(lost_asked >= 3 && lost_asked <= 5, "fast ones no more often");
    audio_driver_st.current_audio = saved;
    fresh();
 }

@@ -62,9 +62,16 @@ int main(void)
    sthread_join(t[1]);
    sthread_join(t[2]);
 
-   if (     !mmdevice_active_match(&active, ids[0][0])
-         || !mmdevice_active_match(&active, ids[1][0]))
-   { printf("FAIL  an open endpoint does not match\n"); fails++; }
+   if (!mmdevice_active_match(&active, ids[0][0]))
+   { printf("FAIL  the open endpoint does not match\n"); fails++; }
+   if (mmdevice_active_match(&active, ids[1][0]))
+   { printf("FAIL  the open microphone is taken for playback\n"); fails++; }
+   if (     !mmdevice_active_is(&active, 0, ids[0][0])
+         || !mmdevice_active_is(&active, 1, ids[1][0])
+         ||  mmdevice_active_is(&active, 1, ids[0][0])
+         ||  mmdevice_active_is(&active, 0, NULL)
+         ||  mmdevice_active_is(&active, 2, ids[0][0]))
+   { printf("FAIL  an endpoint is not known by its flow\n"); fails++; }
    if (mmdevice_active_match(&active, ids[0][1]))
    { printf("FAIL  a closed endpoint matches\n"); fails++; }
    if (mmdevice_active_match(&active, L"{0.0.0.00000000}.{unrelated}"))
@@ -76,7 +83,13 @@ int main(void)
    if (mmdevice_active_match(&active, ids[0][1]))
    { printf("FAIL  an out-of-range flow was recorded\n"); fails++; }
 
+   /* A playback driver that cannot say what it opened, beside a
+    * microphone that can. */
    mmdevice_active_set(&active, 0, NULL);
+   if (!mmdevice_active_match(&active, ids[0][1]))
+   { printf("FAIL  an unknown playback endpoint is not covered\n"); fails++; }
+   if (mmdevice_active_match(&active, ids[1][0]))
+   { printf("FAIL  the microphone restarts unknown playback\n"); fails++; }
    mmdevice_active_set(&active, 1, NULL);
    if (!fails)
       printf("ok    endpoints set from two threads, matched from a third\n");

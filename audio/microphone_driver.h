@@ -618,6 +618,8 @@ typedef struct microphone_driver_state
     * or would not open, is opened again at reopen_at. Tries that did not
     * last push the next one further away. */
    retro_time_t reopen_at;
+   /* Any thread: the default capture device is another one now. */
+   retro_atomic_int_t reopen_request;
    unsigned     reopen_tries;
 } microphone_driver_state_t;
 

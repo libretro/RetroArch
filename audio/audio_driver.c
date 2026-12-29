@@ -9477,6 +9477,9 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
          sizeof(audio_driver_opened.device));
    strlcpy(audio_driver_opened.resampler, settings->arrays.audio_resampler,
          sizeof(audio_driver_opened.resampler));
+   /* What the last driver asked for on its way out, this open answers. */
+   if (!audio_driver_kept.driver)
+      retro_atomic_store_release_int(&audio_driver_st.reinit_request, 0);
    if (audio_driver_take_kept(&audio_driver_st, audio_driver_open_wrapper))
       ;
 #ifdef HAVE_THREADS
@@ -16854,12 +16857,17 @@ bool audio_driver_take_reinit_request(void)
    settings_t *settings;
    retro_time_t now;
 
-   if (     !requested && !(++audio_driver_st.lost_poll % 16)
-         && audio && audio->lost && audio_driver_st.context_audio_data
-         && audio->lost(audio_driver_st.context_audio_data))
+   /* By the clock, not by frames: a write to a dead device can wait out
+    * its bound, and the frames get slow just then. */
+   if (!requested && audio && audio->lost && audio_driver_st.context_audio_data
+         && (now = cpu_features_get_time_usec()) >= audio_driver_st.lost_poll_at)
    {
-      RARCH_WARN("[Audio] The output device was lost.\n");
-      requested = true;
+      audio_driver_st.lost_poll_at = now + 250000;
+      if (audio->lost(audio_driver_st.context_audio_data))
+      {
+         RARCH_WARN("[Audio] The output device was lost.\n");
+         requested = true;
+      }
    }
 
    if (!requested && !audio_driver_st.reinit_retry_at)
@@ -18659,6 +18667,8 @@ static bool mic_driver_open_mic_internal(retro_microphone_t* microphone)
    if (!microphone->outgoing_init)
       goto error;
 
+   /* This open finds the default as it is now. */
+   retro_atomic_store_release_int(&mic_st->reopen_request, 0);
    microphone->microphone_context = mic_driver->open_mic(driver_context,
       *settings->arrays.microphone_device ? settings->arrays.microphone_device : NULL,
       microphone->requested_params.rate,
@@ -19514,7 +19524,7 @@ static void microphone_drain_device(microphone_driver_state_t *mic_st,
 /* Opens a lost microphone again, on whatever its driver now finds. The
  * core keeps its handle and gets silence in between. An open can take a
  * while and this is the core's frame, so the tries get rarer: at once,
- * then after 1, 2, 4... up to 32 seconds. */
+ * then after 1, 2, 4... up to 32 seconds, or when a new default is there. */
 static bool microphone_driver_reopen(microphone_driver_state_t *mic_st,
       retro_microphone_t *microphone)
 {
@@ -19523,10 +19533,12 @@ static bool microphone_driver_reopen(microphone_driver_state_t *mic_st,
 
    if (!(microphone->flags & MICROPHONE_FLAG_PENDING))
    {
-      RARCH_WARN("[Microphone] The capture device was lost.\n");
+      RARCH_WARN("[Microphone] The capture device was lost or replaced.\n");
       mic_driver_microphone_handle_free(microphone, true);
    }
-   if (mic_st->reopen_tries && now < mic_st->reopen_at)
+   if (     mic_st->reopen_tries && now < mic_st->reopen_at
+         && !(    retro_atomic_load_acquire_int(&mic_st->reopen_request)
+               && retro_atomic_fetch_and_int(&mic_st->reopen_request, 0)))
       return false;
 
    /* What the driver holds may be gone along with the device: PipeWire's
@@ -19586,6 +19598,8 @@ int microphone_driver_read(retro_microphone_t *microphone, int16_t* frames, size
    {
       if (     (microphone->flags & MICROPHONE_FLAG_PENDING)
             || !mic_st->driver_context || !microphone->microphone_context
+            || (     retro_atomic_load_acquire_int(&mic_st->reopen_request)
+                  && retro_atomic_fetch_and_int(&mic_st->reopen_request, 0))
             || !driver->mic_alive(mic_st->driver_context,
                   microphone->microphone_context))
          microphone_driver_reopen(mic_st, microphone);
