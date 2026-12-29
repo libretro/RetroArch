@@ -610,6 +610,8 @@ static bool static_load(const struct netplay_crc_scan_data *data, const char *su
    path_set(RARCH_PATH_CORE, data->core);
 
    retroarch_ctl(RARCH_CTL_SET_SHUTDOWN, NULL);
+   /* Saves the core for the new instance (salamander config) */
+   command_event(CMD_EVENT_QUIT, NULL);
 
    return true;
 
