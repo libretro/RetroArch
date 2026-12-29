@@ -3,6 +3,15 @@ image: $CI_SERVER_HOST:5050/libretro-infrastructure/libretro-build-amd64-ubuntu:
 default:
   interruptible: true
 
+# A newer push cancels the older pipelines of the branch; a scheduled
+# pipeline (the nightly) always runs to the end.
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+      auto_cancel:
+        on_new_commit: none
+    - when: always
+
 stages:
   - build-prepare
   - build
