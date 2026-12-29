@@ -3021,6 +3021,7 @@ void video_shader_read_run(video_shader_read_t *read)
 }
 
 struct video_shader *video_shader_read_adopt(video_shader_read_t *read,
+      bool watch,
       struct glslang_last_pass **last_pass)
 {
    struct video_shader *shader = read->ok ? read->shader : NULL;
@@ -3030,7 +3031,7 @@ struct video_shader *video_shader_read_adopt(video_shader_read_t *read,
       read->shader    = NULL;
       read->last_pass = NULL;
       video_shader_simulated_resolution(shader);
-      if (config_get_ptr()->bools.video_shader_watch_files)
+      if (watch && config_get_ptr()->bools.video_shader_watch_files)
          video_shader_watch_preset_files(shader, read->path, &read->chain);
    }
    video_shader_read_free(read);
@@ -4646,7 +4647,7 @@ bool video_shader_apply_shader(
       strlcpy(d->preset_path, preset_path, sizeof(d->preset_path));
 
       /* Its files are read on a task, and the driver begins after */
-      if (video_driver_shader_deferred_read(d))
+      if ((d->read = video_driver_shader_read_start(d->preset_path)))
          d->state = SHADER_LOAD_COMPILING;
       if (d->read || video_shader_load_begin(d))
       {

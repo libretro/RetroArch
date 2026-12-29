@@ -283,6 +283,7 @@ gl3_filter_chain_t *gl3_filter_chain_create_deferred_beside(
  * build. */
 gl3_filter_chain_t *gl3_filter_chain_create_deferred_lent(
       const struct video_shader *lent,
+      const struct glslang_last_pass *last_pass,
       enum glslang_filter_chain_filter filter,
       bool frame_rect,
       unsigned *out_num_passes, bool viewer_colour);

@@ -1093,7 +1093,7 @@ static void test_lent_create_failed(
    lent.passes = 1;
    /* stubs.c's name maps refuse each name, as a duplicate alias is */
    strlcpy(lent.pass[0].alias, "Same", sizeof(lent.pass[0].alias));
-   CHECK(!vulkan_filter_chain_create_deferred_lent(info, &lent,
+   CHECK(!vulkan_filter_chain_create_deferred_lent(info, &lent, NULL,
             GLSLANG_FILTER_CHAIN_LINEAR, &passes),
          "a lent preset whose alias map fails");
    CHECK(submission_waits == waits, "a failed lent create waited %u times "

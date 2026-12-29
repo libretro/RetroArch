@@ -6536,11 +6536,12 @@ vulkan_filter_chain_t *vulkan_filter_chain_create_deferred(
 vulkan_filter_chain_t *vulkan_filter_chain_create_deferred_lent(
       const struct vulkan_filter_chain_create_info *info,
       const struct video_shader *lent,
+      const struct glslang_last_pass *last_pass,
       glslang_filter_chain_filter filter,
       unsigned *out_num_passes)
 {
    return slang_chain_create_deferred(info, (struct video_shader*)lent,
-         true, NULL, filter, out_num_passes);
+         true, last_pass, filter, out_num_passes);
 }
 
 bool vulkan_filter_chain_prepare_pass(

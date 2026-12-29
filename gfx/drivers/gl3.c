@@ -5540,7 +5540,8 @@ static gl3_filter_chain_t *gl3_views_own_create(gl3_t *gl,
    *filter = nearest
       ? GLSLANG_FILTER_CHAIN_NEAREST
       : GLSLANG_FILTER_CHAIN_LINEAR;
-   return gl3_filter_chain_create_deferred_lent(deferred->lent, *filter,
+   return gl3_filter_chain_create_deferred_lent(deferred->lent,
+         deferred->last_pass, *filter,
          !*image && !*xr, &deferred->total_passes, false);
 }
 
@@ -7607,8 +7608,8 @@ static gl3_filter_chain_t *gl3_views_image_create(gl3_t *gl, unsigned s)
    if (     !*gl->views.preset || !gl->filter_chain
          || !(preset = gl3_filter_chain_get_preset(gl->filter_chain)))
       goto error;
-   if (!(fc = gl3_filter_chain_create_deferred_lent(preset, filter, false,
-               &passes, false)))
+   if (!(fc = gl3_filter_chain_create_deferred_lent(preset, NULL, filter,
+               false, &passes, false)))
       goto error;
    include_cache = glslang_include_cache_new();
    for (i = 0; i < passes; i++)

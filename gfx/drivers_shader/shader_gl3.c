@@ -5725,12 +5725,13 @@ gl3_filter_chain_t *gl3_filter_chain_create_deferred_beside(
 
 gl3_filter_chain_t *gl3_filter_chain_create_deferred_lent(
       const struct video_shader *lent,
+      const struct glslang_last_pass *last_pass,
       glslang_filter_chain_filter filter,
       bool frame_rect,
       unsigned *out_num_passes, bool viewer_colour)
 {
    return gl3_chain_create_deferred((struct video_shader*)lent, true,
-         NULL, filter, frame_rect, out_num_passes, viewer_colour);
+         last_pass, filter, frame_rect, out_num_passes, viewer_colour);
 }
 
 bool gl3_filter_chain_compile_pass(

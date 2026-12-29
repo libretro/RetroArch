@@ -2324,30 +2324,24 @@ static void shader_reader_cleanup(retro_task_t *task)
    shader_reader_unref(rd);
 }
 
-static void shader_reader_drop(shader_load_deferred_t *d)
-{
-   if (d->read)
-      shader_reader_unref((struct shader_reader*)d->read);
-   d->read = NULL;
-}
 #endif
 
-bool video_driver_shader_deferred_read(shader_load_deferred_t *d)
+void *video_driver_shader_read_start(const char *path)
 {
 #ifdef SHADER_LOAD_STEPPER
    retro_task_t *task;
    struct shader_reader *rd;
    if (     !task_queue_is_threaded()
          || !(rd = (struct shader_reader*)calloc(1, sizeof(*rd))))
-      return false;
+      return NULL;
    retro_atomic_int_init(&rd->refs, 2);
    retro_atomic_int_init(&rd->done, 0);
-   if (     !(rd->read = video_shader_read_new(d->preset_path))
+   if (     !(rd->read = video_shader_read_new(path))
          || !(task = task_init()))
    {
       video_shader_read_free(rd->read);
       free(rd);
-      return false;
+      return NULL;
    }
    task->handler          = shader_reader_handler;
    task->cleanup          = shader_reader_cleanup;
@@ -2360,14 +2354,42 @@ bool video_driver_shader_deferred_read(shader_load_deferred_t *d)
       free(task);
       video_shader_read_free(rd->read);
       free(rd);
-      return false;
+      return NULL;
    }
-   d->read = rd;
+   return rd;
+#else
+   (void)path;
+   return NULL;
+#endif
+}
+
+bool video_driver_shader_read_take(void **read, bool watch,
+      struct video_shader **shader, struct glslang_last_pass **last_pass)
+{
+#ifdef SHADER_LOAD_STEPPER
+   struct shader_reader *rd = (struct shader_reader*)*read;
+   if (!retro_atomic_load_acquire_int(&rd->done))
+      return false;
+   *shader  = video_shader_read_adopt(rd->read, watch, last_pass);
+   rd->read = NULL;
+   video_driver_shader_read_drop(read);
    return true;
 #else
-   (void)d;
+   (void)read;
+   (void)watch;
+   (void)shader;
+   (void)last_pass;
    return false;
 #endif
+}
+
+void video_driver_shader_read_drop(void **read)
+{
+#ifdef SHADER_LOAD_STEPPER
+   if (*read)
+      shader_reader_unref((struct shader_reader*)*read);
+#endif
+   *read = NULL;
 }
 
 void video_driver_shader_deferred_take(shader_load_deferred_t *d, bool end)
@@ -2489,7 +2511,7 @@ void video_driver_shader_deferred_cancel(const char *why)
    if (d->read || d->begin == SHADER_LOAD_BEGIN_WANTED)
    {
       /* The driver has not heard of it yet */
-      shader_reader_drop(d);
+      video_driver_shader_read_drop(&d->read);
       video_shader_deferred_parsed_free(d);
       d->fill  = NULL;
       d->state = SHADER_LOAD_IDLE;
@@ -2603,7 +2625,7 @@ void video_driver_shader_deferred_tick(void)
       || !video_st->data)
    {
 #ifdef SHADER_LOAD_STEPPER
-      shader_reader_drop(d);
+      video_driver_shader_read_drop(&d->read);
       video_shader_deferred_parsed_free(d);
 #endif
       d->state = SHADER_LOAD_FAILED;
@@ -2614,12 +2636,9 @@ void video_driver_shader_deferred_tick(void)
 #ifdef SHADER_LOAD_STEPPER
    if (d->read)
    {
-      struct shader_reader *rd = (struct shader_reader*)d->read;
-      if (!retro_atomic_load_acquire_int(&rd->done))
+      if (!video_driver_shader_read_take(&d->read, true, &d->parsed,
+               &d->last_pass))
          return;
-      d->parsed = video_shader_read_adopt(rd->read, &d->last_pass);
-      rd->read  = NULL;
-      shader_reader_drop(d);
       if (d->parsed)
          d->begin = SHADER_LOAD_BEGIN_WANTED;
       else
@@ -2951,9 +2970,21 @@ static shader_load_deferred_t *video_driver_screen_load_begin(
       video_driver_state_t *video_st, unsigned i)
 {
    video_screen_shaders_slot_t *slot = &video_st->screen_shaders.slot[i];
-   shader_load_deferred_t *d         = (shader_load_deferred_t*)
-      calloc(1, sizeof(*d));
-   if (!d)
+   shader_load_deferred_t *d;
+#ifdef HAVE_SLANG
+   /* what is known of its last pass goes with the load, which the slot
+    * may not outlast */
+   if (slot->last_pass)
+   {
+      if (!(d = (shader_load_deferred_t*)calloc(1,
+                  sizeof(*d) + sizeof(*slot->last_pass))))
+         return NULL;
+      d->last_pass  = (struct glslang_last_pass*)(d + 1);
+      *d->last_pass = *slot->last_pass;
+   }
+   else
+#endif
+   if (!(d = (shader_load_deferred_t*)calloc(1, sizeof(*d))))
       return NULL;
    strlcpy(d->preset_path, slot->path, sizeof(d->preset_path));
    d->type        = slot->type;
@@ -3021,8 +3052,13 @@ void video_driver_screen_shaders_tick(void)
    const settings_t *settings = config_get_ptr();
    if (settings && video_st->screen_prefs.in_use
          && strcmp(store->directory, settings->paths.directory_video_shader))
+   {
+      store->later = true;
       video_screen_shaders_prepare(store, video_st->screen_prefs.values,
             RETRO_VIDEO_SCREENS_MAX, settings->paths.directory_video_shader);
+      store->later = false;
+   }
+   video_screen_shaders_read(store);
    video_driver_views_refresh_hdr(video_st, settings);
    if (!vid || !video_st->data)
       return;
@@ -6707,9 +6743,13 @@ void video_driver_screen_set(unsigned screen, unsigned bits,
       settings->flags |= SETTINGS_FLG_MODIFIED;
    }
    if (bits & VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SHADER))
+   {
+      video_st->screen_shaders.later = true;
       video_screen_shaders_prepare(&video_st->screen_shaders,
             video_st->screen_prefs.values, RETRO_VIDEO_SCREENS_MAX,
             settings->paths.directory_video_shader);
+      video_st->screen_shaders.later = false;
+   }
    video_driver_views_refresh_hdr(video_st, settings);
    /* A write within a frame, as a bounds take is, reaches its windows */
    video_st->screens_defaults[screen] = video_driver_screen_resolve(

@@ -22248,6 +22248,44 @@ static void lane_screen_shader_cancel_beside(bool wrap)
             "inside a held screen pass)\n", name);
 }
 
+/* A picked file is read on a task: the pick opens nothing, the screen
+ * waits for it as for a build, and one replaced while it is read is
+ * dropped */
+static void lane_screen_shader_read_later(void)
+{
+   video_screen_shaders_t *store = &video_state_get_ptr()->screen_shaders;
+   unsigned had = failures;
+   unsigned i;
+
+   scrsh_lane_begin(true, true);
+   if (!task_queue_is_threaded())
+   {
+      scrsh_lane_end("read later lane");
+      fprintf(stderr, "[skip] screen preset read later lane\n");
+      return;
+   }
+   video_driver_screen_set_shader(0, scrsh_files[SCRSH_B]);
+   i = scrsh_slot(0);
+   CHECK(i < VIDEO_SCREEN_SHADERS_SLOTS && store->slot[i].read
+         && !store->slot[i].preset && !store->slot[i].failed,
+         "read later lane: the pick parsed the file itself");
+   video_driver_screen_set_shader(0, scrsh_files[SCRSH_A]);
+   i = scrsh_slot(0);
+   CHECK(i < VIDEO_SCREEN_SHADERS_SLOTS && store->slot[i].read,
+         "read later lane: the second pick parsed the file itself");
+   scrsh_frames_until(scrsh_frame_built0, 3000);
+   i = scrsh_slot(0);
+   CHECK(scrsh_built(0) && i < VIDEO_SCREEN_SHADERS_SLOTS
+         && store->slot[i].preset && !store->slot[i].read
+         && retro_atomic_load_acquire_int(&scrsh_begun) == 1,
+         "read later lane: the second file was not the one built (%d "
+         "loads)", retro_atomic_load_acquire_int(&scrsh_begun));
+   scrsh_lane_end("read later lane");
+   if (failures == had)
+      fprintf(stderr, "[pass] screen preset read later lane (picked, "
+            "replaced while read, built)\n");
+}
+
 static void scrsh_main_ticks(bool (*until)(void))
 {
    unsigned i;
@@ -22997,6 +23035,7 @@ int main(int argc, char *argv[])
       lane_screen_shader_cancel_beside(true);
       lane_screen_shader_release_stale();
       lane_screen_shader_main_begin_posted();
+      lane_screen_shader_read_later();
 #endif
       lane_screen_shader_cancel_beside(false);
       lane_screen_shader_setting_unwrapped();
@@ -23366,6 +23405,7 @@ int main(int argc, char *argv[])
       lane_screen_shader_cancel_beside(true);
       lane_screen_shader_release_stale();
       lane_screen_shader_main_begin_posted();
+      lane_screen_shader_read_later();
 #endif
       lane_screen_shader_cancel_beside(false);
       lane_screen_shader_setting_unwrapped();

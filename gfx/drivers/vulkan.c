@@ -9024,8 +9024,8 @@ static vulkan_filter_chain_t *vulkan_views_image_create(vk_t *vk, unsigned s,
       vulkan_xr_chain_info(vk, &info);
 #endif
    info.beside = vk->filter_chain;
-   if (!(fc = vulkan_filter_chain_create_deferred_lent(&info, preset, filter,
-               &passes)))
+   if (!(fc = vulkan_filter_chain_create_deferred_lent(&info, preset, NULL,
+               filter, &passes)))
       goto error;
    include_cache = glslang_include_cache_new();
    for (i = 0; i < passes; i++)
@@ -11294,7 +11294,7 @@ static vulkan_filter_chain_t *vulkan_views_own_create(vk_t *vk,
 #endif
    *target         = info.swapchain;
    return vulkan_filter_chain_create_deferred_lent(&info, deferred->lent,
-         *filter, &deferred->total_passes);
+         deferred->last_pass, *filter, &deferred->total_passes);
 }
 
 /* Whether @made, the target a screen load's chain was begun for, is not

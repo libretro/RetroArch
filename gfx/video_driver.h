@@ -3095,9 +3095,16 @@ bool video_shader_deferred_notify(retro_task_callback_t cb, void *user_data);
  * or its begin has not been answered */
 #define SHADER_LOAD_IS_BEGINNING(d) ((d)->read || (d)->begin)
 
-/* Has @d->preset_path read and parsed on a task, for a later tick to
- * begin the load with. False where there is no thread for it. */
-bool video_driver_shader_deferred_read(shader_load_deferred_t *d);
+/* The preset at @path read and parsed on a task. NULL where there is no
+ * thread for it or @path is not a preset. */
+void *video_driver_shader_read_start(const char *path);
+/* False while *@read is being read. Then *@shader, NULL if it could not
+ * be, and *@last_pass (video_shader_read_adopt) are the caller's, and
+ * *@read is NULL. @watch: its files are the ones watched for changes. */
+bool video_driver_shader_read_take(void **read, bool watch,
+      struct video_shader **shader, struct glslang_last_pass **last_pass);
+/* *@read is not wanted, and not waited for */
+void video_driver_shader_read_drop(void **read);
 void video_driver_shader_deferred_cancel(const char *why);
 
 /* Once the driver has begun a deferred load: its passes start

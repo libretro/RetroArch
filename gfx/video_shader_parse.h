@@ -355,6 +355,7 @@ typedef struct video_shader_read video_shader_read_t;
 video_shader_read_t *video_shader_read_new(const char *path);
 void video_shader_read_run(video_shader_read_t *read);
 struct video_shader *video_shader_read_adopt(video_shader_read_t *read,
+      bool watch,
       struct glslang_last_pass **last_pass);
 void video_shader_read_free(video_shader_read_t *read);
 
