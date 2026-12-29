@@ -1186,12 +1186,13 @@ audio_driver_t audio_pulse = {
 #ifdef HAVE_MICROPHONE
 #include "../microphone_driver.h"
 
-/* Pulse owns the queued fragments. Keep only the current read offset so a
- * short frontend read does not require an intermediate capture buffer. */
+/* Pulse owns the queued fragments, and one is held only under its lock:
+ * what a read leaves of a fragment is copied out to be read next. */
 typedef struct
 {
    pa_t pa;
-   size_t offset;
+   uint8_t *tail;
+   size_t tail_size, tail_first, tail_used;
 } pulse_mic_t;
 
 static void *pulse_mic_init(void)
@@ -1210,12 +1211,16 @@ static void pulse_mic_read_cb(pa_stream *s, size_t bytes, void *data)
 static void *pulse_mic_open(void *driver_context, const char *device,
       unsigned rate, unsigned latency, unsigned *new_rate)
 {
-   pa_sample_spec spec = { PA_SAMPLE_S16NE, rate, 1 };
+   pa_sample_spec spec;
    pa_buffer_attr attr = { (uint32_t)-1, (uint32_t)-1, (uint32_t)-1,
          (uint32_t)-1, (uint32_t)-1 };
+   const pa_buffer_attr *negotiated;
    pulse_mic_t *mic;
    pa_t *pa;
    pa_usec_t deadline;
+   spec.format   = PA_SAMPLE_S16NE;
+   spec.rate     = rate;
+   spec.channels = 1;
    if (!driver_context || !new_rate || !pa_sample_spec_valid(&spec))
       return NULL;
    mic = (pulse_mic_t*)calloc(1, sizeof(*mic));
@@ -1255,6 +1260,11 @@ static void *pulse_mic_open(void *driver_context, const char *device,
    while (pa_stream_get_state(pa->stream) != PA_STREAM_READY)
       if (!PA_STREAM_IS_GOOD(pa_stream_get_state(pa->stream)) || !pulse_wait_until(pa, deadline))
          goto unlock_error;
+   /* A longer fragment grows it on the read that meets one. */
+   if (     (negotiated = pa_stream_get_buffer_attr(pa->stream))
+         && negotiated->fragsize && negotiated->fragsize <= 1 << 20
+         && (mic->tail = (uint8_t*)malloc(negotiated->fragsize)))
+      mic->tail_size = negotiated->fragsize;
    pa_threaded_mainloop_unlock(pa->mainloop);
    *new_rate = rate;
    return mic;
@@ -1267,7 +1277,10 @@ error:
 
 static void pulse_mic_close(void *driver_context, void *context)
 {
+   pulse_mic_t *mic = (pulse_mic_t*)context;
+   uint8_t *tail    = mic ? mic->tail : NULL;
    pulse_free(context);
+   free(tail);
 }
 
 static bool pulse_mic_alive(const void *driver_context, const void *context)
@@ -1301,8 +1314,8 @@ static bool pulse_mic_stop(void *driver_context, void *context)
       if (pa_stream_peek(mic->pa.stream, &fragment, &bytes) < 0 || !bytes
             || pa_stream_drop(mic->pa.stream) < 0)
          break;
-      mic->offset = 0;
    }
+   mic->tail_used = 0;
    pa_threaded_mainloop_unlock(mic->pa.mainloop);
    return true;
 }
@@ -1315,9 +1328,9 @@ static size_t pulse_mic_available(pulse_mic_t *mic, size_t want)
    while (PULSE_READY(&mic->pa) && pa_stream_is_corked(mic->pa.stream) == 0)
    {
       size_t queued = pa_stream_readable_size(mic->pa.stream);
-      if (queued == (size_t)-1 || queued < mic->offset)
+      if (queued == (size_t)-1)
          return 0;
-      avail = queued - mic->offset;
+      avail = queued + mic->tail_used;
       if (avail >= want)
          return avail;
       if (!deadline)
@@ -1343,32 +1356,58 @@ static size_t pulse_mic_wait(void *driver_context, void *context, size_t len)
 static int pulse_mic_read(void *driver_context, void *context, void *dst, size_t len)
 {
    pulse_mic_t *mic = (pulse_mic_t*)context;
-   size_t done = 0, avail;
+   size_t done, avail;
    if (!mic || !dst)
       return -1;
    len = MIN(len, (size_t)INT_MAX) & ~(size_t)1;
    pa_threaded_mainloop_lock(mic->pa.mainloop);
    avail = pulse_mic_available(mic, len);
-   len = MIN(len, avail);
+   len   = MIN(len, avail);
+   done  = MIN(len, mic->tail_used);
+   if (done)
+   {
+      memcpy(dst, mic->tail + mic->tail_first, done);
+      mic->tail_first += done;
+      mic->tail_used  -= done;
+   }
    while (done < len)
    {
       const void *fragment;
-      size_t bytes, take;
-      if (pa_stream_peek(mic->pa.stream, &fragment, &bytes) < 0 || bytes <= mic->offset)
+      size_t bytes, take, rest;
+      if (pa_stream_peek(mic->pa.stream, &fragment, &bytes) < 0 || !bytes)
          break;
-      take = MIN(len - done, bytes - mic->offset);
+      take = MIN(len - done, bytes);
+      rest = bytes - take;
       if (fragment)
-         memcpy((uint8_t*)dst + done, (const uint8_t*)fragment + mic->offset, take);
+         memcpy((uint8_t*)dst + done, fragment, take);
       else
          memset((uint8_t*)dst + done, 0, take);
       done += take;
-      mic->offset += take;
-      if (mic->offset == bytes)
+      /* The fragment goes back before the lock does. It can be the
+       * server's shared memory, and when the server goes away libpulse
+       * waits for its return with the lock held. */
+      if (rest)
       {
-         if (pa_stream_drop(mic->pa.stream) < 0)
-            break;
-         mic->offset = 0;
+         if (rest > mic->tail_size)
+         {
+            uint8_t *tail = (uint8_t*)realloc(mic->tail, rest);
+            if (tail)
+            {
+               mic->tail      = tail;
+               mic->tail_size = rest;
+            }
+            else
+               rest = 0;
+         }
+         mic->tail_first = 0;
+         mic->tail_used  = rest;
+         if (rest && fragment)
+            memcpy(mic->tail, (const uint8_t*)fragment + take, rest);
+         else if (rest)
+            memset(mic->tail, 0, rest);
       }
+      if (pa_stream_drop(mic->pa.stream) < 0)
+         break;
    }
    pa_threaded_mainloop_unlock(mic->pa.mainloop);
    return (int)done;
