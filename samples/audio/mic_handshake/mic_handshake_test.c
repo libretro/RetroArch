@@ -1128,8 +1128,7 @@ static void resampler_choice_case(void)
                      || mic_driver_st.input_frames_length))
                || (!direct && !stereo && mic_driver_st.input_frames_length !=
                   AUDIO_CHUNK_SIZE_NONBLOCKING * mic_driver_get_sample_size(the_mic))
-               || !!mic_driver_st.dual_mono_frames != stereo
-               || !!mic_driver_st.dual_mono_frames_int16 != stereo)
+               || !!mic_driver_st.dual_mono_frames != stereo)
             failures++;
       }
       if (cases[c].i16 || cases[c].fl)
@@ -1178,7 +1177,7 @@ static void resampler_choice_case(void)
  * int16 stereo - must leave in the ring exactly what the stage used to
  * produce on its own and copy in, sample for sample, the samples it
  * reports and no more. */
-static void double_rate(void *context, struct resampler_data_int16 *data)
+static void double_rate(void *context, struct resampler_data *data)
 {
    size_t i;
    (void)context;
@@ -1292,16 +1291,18 @@ static void direct_read_case(void)
    /* The first half goes to the core and only the surplus goes
     * through the ring. Reading that surplus needs no device call. */
    {
-      int16_t input[32], output[64];
+      static retro_resampler_t twice;
+      float input[32], output[64];
       size_t head = retro_atomic_load_relaxed_size(&mic.outgoing_samples.head);
+      twice.process = double_rate;
       mic_st->input_frames = scratch;
       mic_st->input_frames_length = sizeof(scratch);
-      mic_st->dual_mono_frames_int16 = input;
-      mic_st->resampled_frames_int16 = output;
-      mic_st->resampled_frames_int16_length = sizeof(output);
+      mic_st->dual_mono_frames = input;
+      mic_st->resampled_frames = output;
+      mic_st->resampled_frames_length = sizeof(output);
       mic.actual_params.rate = 24000;
-      mic.resampler_data_int16 = &mic;
-      mic.resampler_int16_process = double_rate;
+      mic.resampler = &twice;
+      mic.resampler_data = &mic;
       retro_atomic_store_release_size(&dev_avail, 32);
       first = dev_pattern;
       if (microphone_driver_read(&mic, got, 16) != 16
@@ -1315,11 +1316,11 @@ static void direct_read_case(void)
          if (got[k] != (int16_t)(first + 1 + k / 2))
             bad++;
       mic.actual_params.rate = 48000;
-      mic.resampler_data_int16 = NULL;
-      mic.resampler_int16_process = NULL;
-      mic_st->dual_mono_frames_int16 = NULL;
-      mic_st->resampled_frames_int16 = NULL;
-      mic_st->resampled_frames_int16_length = 0;
+      mic.resampler = NULL;
+      mic.resampler_data = NULL;
+      mic_st->dual_mono_frames = NULL;
+      mic_st->resampled_frames = NULL;
+      mic_st->resampled_frames_length = 0;
    }
    if (microphone_driver_read(&mic, got, SIZE_MAX / sizeof(*got) + 1) != -1)
       bad++;
@@ -1398,24 +1399,23 @@ static void enqueue_case(void)
 {
    retro_microphone_t mic;
    float   fin[64], stereo[128];
-   int16_t sin_[128], want[64], got[64], junk[64];
+   int16_t all[64], want[64], got[64], junk[64];
    unsigned bad = 0, at, n, k;
 
    for (k = 0; k < 64; k++)
       fin[k] = (float)sin((double)k * 0.7) * 1.3f; /* past full scale too */
-   for (k = 0; k < 128; k++)
-      sin_[k] = (int16_t)((k & 1) ? -7 * (int)k : 300 * (int)k - 9000);
    for (k = 0; k < 64; k++)
    {
       stereo[2 * k] = fin[k];
       stereo[2 * k + 1] = -fin[k];
    }
+   convert_float_to_s16(all, fin, 64);
    memset(junk, 0, sizeof(junk));
    for (at = 0; at < 64; at += 2)
       for (n = 0; n <= 32; n += 3)
       {
          int fill;
-         for (fill = 0; fill < 3; fill++)
+         for (fill = 0; fill < 2; fill++)
          {
             size_t sent;
             memset(&mic, 0, sizeof(mic));
@@ -1425,14 +1425,9 @@ static void enqueue_case(void)
             /* the head moved round to @at, the ring empty again */
             retro_spsc_write(&mic.outgoing_samples, junk, at);
             retro_spsc_read(&mic.outgoing_samples, junk, at);
-            if (fill != 1)
-               convert_float_to_s16(want, fin, n);
-            else
-               for (k = 0; k < n; k++)
-                  want[k] = sin_[k << 1];
-            sent = microphone_enqueue(&mic, fill == 0 ? (const void*)fin
-                  : fill == 1 ? (const void*)sin_ : (const void*)stereo, n,
-                  fill == 0 ? MIC_FILL_FLOAT : fill == 1 ? MIC_FILL_LEFT_S16 : MIC_FILL_LEFT_FLOAT);
+            convert_float_to_s16(want, fin, n);
+            sent = microphone_enqueue(&mic, fill ? stereo : fin, n,
+                  fill ? MIC_FILL_LEFT_FLOAT : MIC_FILL_FLOAT);
             if (     sent != n
                   || retro_spsc_read_avail(&mic.outgoing_samples) != n * sizeof(int16_t)
                   || retro_spsc_read(&mic.outgoing_samples, got, n * sizeof(int16_t))
@@ -1447,31 +1442,28 @@ static void enqueue_case(void)
                {
                   size_t tail = (n - split) * sizeof(*got);
                   memset(got, 0, sizeof(got));
-                  sent = microphone_resampled_output(&mic,
-                        fill == 1 ? (const void*)sin_ : (const void*)stereo, n,
-                        fill == 1 ? MIC_FILL_LEFT_S16 : MIC_FILL_LEFT_FLOAT,
-                        got, split);
+                  sent = microphone_resampled_output(&mic, stereo, n, got, split);
                   if (sent != split || retro_spsc_read_avail(&mic.outgoing_samples) != tail
                         || retro_spsc_read(&mic.outgoing_samples, got + split, tail) != tail
                         || memcmp(got, want, n * sizeof(*got)))
                      bad++;
                }
             }
-            if (microphone_enqueue(&mic, sin_, 25, MIC_FILL_LEFT_S16) != 25
-                  || microphone_enqueue(&mic, sin_, 12, MIC_FILL_LEFT_S16) != 7
-                  || microphone_enqueue(&mic, sin_, 1, MIC_FILL_LEFT_S16)
+            if (microphone_enqueue(&mic, stereo, 25, MIC_FILL_LEFT_FLOAT) != 25
+                  || microphone_enqueue(&mic, stereo, 12, MIC_FILL_LEFT_FLOAT) != 7
+                  || microphone_enqueue(&mic, stereo, 1, MIC_FILL_LEFT_FLOAT)
                   || retro_spsc_read(&mic.outgoing_samples, got, 64) != 64)
                bad++;
             /* Limit a 64-byte ring to 46 bytes, leaving seven frames
              * after a 16-frame prefix. Exercise partial and full writes. */
             mic.outgoing_size = 46;
             if (retro_spsc_write(&mic.outgoing_samples, junk, 32) != 32
-                  || microphone_enqueue(&mic, sin_, 12, MIC_FILL_LEFT_S16) != 7
-                  || microphone_enqueue(&mic, sin_, 1, MIC_FILL_LEFT_S16)
+                  || microphone_enqueue(&mic, stereo, 12, MIC_FILL_LEFT_FLOAT) != 7
+                  || microphone_enqueue(&mic, stereo, 1, MIC_FILL_LEFT_FLOAT)
                   || retro_spsc_read(&mic.outgoing_samples, got, 46) != 46)
                bad++;
             for (k = 0; k < 7; k++)
-               if (got[16 + k] != sin_[2 * k])
+               if (got[16 + k] != all[k])
                   bad++;
             retro_spsc_free(&mic.outgoing_samples);
          }
@@ -1502,7 +1494,7 @@ static void capture_slice_case(void)
          || !st.input_frames
          || st.dual_mono_frames || st.resampled_frames
          || !mic_driver_allocate_frames(&st, true, sizeof(int16_t))
-         || st.dual_mono_frames || !st.dual_mono_frames_int16
+         || !st.dual_mono_frames
          || !mic_driver_allocate_frames(&st, true, sizeof(float))
          || !mic_driver_allocate_frames(&st, true, sizeof(int16_t))
          || !mic_driver_allocate_frames(&st, false, sizeof(float))
@@ -1809,7 +1801,7 @@ static void cc_mono_case(void)
    if (!mic_up(32))
       abort();
    if (the_mic->resampler_int16_process != cc_resampler_int16_process
-         || mic_driver_st.dual_mono_frames_int16
+         || mic_driver_st.dual_mono_frames
          || mic_driver_st.input_frames_length != AUDIO_CHUNK_SIZE_NONBLOCKING * sizeof(int16_t))
       bad++;
    mic_down();
@@ -1974,7 +1966,7 @@ static void nearest_mono_case(void)
    if (!mic_up(32))
       abort();
    if (the_mic->resampler_int16_process != nearest_resampler_int16_process
-         || mic_driver_st.dual_mono_frames_int16
+         || mic_driver_st.dual_mono_frames
          || mic_driver_st.input_frames_length != AUDIO_CHUNK_SIZE_NONBLOCKING * sizeof(int16_t))
       bad++;
    mic_down();

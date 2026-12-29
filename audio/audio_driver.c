@@ -651,8 +651,7 @@ static struct audio_driver_rate_change audio_driver_rate_req;
 enum mic_fill
 {
    MIC_FILL_FLOAT = 0, /* float samples, narrowed */
-   MIC_FILL_LEFT_FLOAT,
-   MIC_FILL_LEFT_S16   /* the left of int16 stereo frames */
+   MIC_FILL_LEFT_FLOAT /* the left of float stereo frames */
 };
 #endif
 
@@ -18483,20 +18482,17 @@ static void mic_driver_microphone_handle_free(retro_microphone_t *microphone, bo
 
 /* Matching-rate float input and mono resamplers need one input slice for
  * capture. A later open can grow it before capture starts.
- * Other resamplers need two disjoint stereo regions shared by the integer
- * and float paths. Device input expires after dual-mono expansion,
- * so the resampler can reuse its storage for output. */
+ * Other resamplers, all float, need two disjoint stereo regions. Device
+ * input expires after dual-mono expansion, so the resampler can reuse its
+ * storage for output. */
 static bool mic_driver_allocate_frames(microphone_driver_state_t *mic_st,
       bool resample, size_t sample_size)
 {
-   /* Use the device width for direct capture and the selected backend
-    * width for resampling, including float fallback for integer input.
-    * Either stereo output region can stage a full float slice on reopen. */
    size_t input_frames = AUDIO_CHUNK_SIZE_NONBLOCKING;
    size_t max_frames   = input_frames * AUDIO_MAX_RATIO;
-   size_t dual_mono    = AUDIO_ARENA_NEXT(0, max_frames * 2 * sample_size, 64);
+   size_t dual_mono    = AUDIO_ARENA_NEXT(0, max_frames * 2 * sizeof(float), 64);
    size_t input_bytes  = input_frames * (resample ? sizeof(float) : sample_size);
-   size_t bytes        = resample ? dual_mono + input_frames * 2 * sample_size
+   size_t bytes        = resample ? dual_mono + input_frames * 2 * sizeof(float)
                                   : input_bytes;
    float *arena;
 
@@ -18504,8 +18500,7 @@ static bool mic_driver_allocate_frames(microphone_driver_state_t *mic_st,
    {
       if (!resample && mic_st->input_frames_length >= input_bytes)
          return true;
-      if (mic_st->dual_mono_frames
-            || (sample_size == sizeof(int16_t) && mic_st->dual_mono_frames_int16))
+      if (mic_st->dual_mono_frames)
          return true;
    }
 
@@ -18521,19 +18516,10 @@ static bool mic_driver_allocate_frames(microphone_driver_state_t *mic_st,
    if (!resample)
       return true;
 
-   if (sample_size == sizeof(float))
-   {
-      mic_st->dual_mono_frames        = (float*)((uint8_t*)arena + dual_mono);
-      mic_st->dual_mono_frames_length = input_frames * sizeof(float) * 2;
-      mic_st->resampled_frames        = arena;
-      mic_st->resampled_frames_length = max_frames * sizeof(float) * 2;
-   }
-
-   /* A float arena also accommodates integer resampling on reopen. */
-   mic_st->dual_mono_frames_int16        = (int16_t*)((uint8_t*)arena + dual_mono);
-   mic_st->dual_mono_frames_int16_length = input_frames * sizeof(int16_t) * 2;
-   mic_st->resampled_frames_int16        = (int16_t*)arena;
-   mic_st->resampled_frames_int16_length = max_frames * sizeof(int16_t) * 2;
+   mic_st->dual_mono_frames        = (float*)((uint8_t*)arena + dual_mono);
+   mic_st->dual_mono_frames_length = input_frames * sizeof(float) * 2;
+   mic_st->resampled_frames        = arena;
+   mic_st->resampled_frames_length = max_frames * sizeof(float) * 2;
 
    return true;
 }
@@ -18972,15 +18958,8 @@ static void microphone_fill(int16_t *dst, const void *src,
 {
    if (fill == MIC_FILL_FLOAT)
       convert_float_to_s16(dst, (const float*)src + done, n);
-   else if (fill == MIC_FILL_LEFT_FLOAT)
-      convert_float_to_s16_left(dst, (const float*)src + done * 2, n);
    else
-   {
-      const int16_t *in = (const int16_t*)src + (done << 1);
-      size_t k;
-      for (k = 0; k < n; k++)
-         dst[k] = in[k << 1];
-   }
+      convert_float_to_s16_left(dst, (const float*)src + done * 2, n);
 }
 
 /* @frames samples of @src into the outgoing ring where the core reads
@@ -19024,19 +19003,18 @@ static size_t microphone_enqueue(retro_microphone_t *microphone,
 /* Only synchronous reads lend a destination. Once it is full, queue
  * the surplus stereo frames as mono for the next read. */
 static size_t microphone_resampled_output(retro_microphone_t *microphone,
-      const void *src, size_t frames, enum mic_fill fill,
-      int16_t *dst, size_t remaining)
+      const float *src, size_t frames, int16_t *dst, size_t remaining)
 {
    size_t direct = dst ? MIN(frames, remaining) : 0;
    if (direct)
    {
-      microphone_fill(dst, src, 0, direct, fill);
+      microphone_fill(dst, src, 0, direct, MIC_FILL_LEFT_FLOAT);
       if (direct == frames)
          return direct;
-      src = (const uint8_t*)src + direct * 2 *
-            (fill == MIC_FILL_LEFT_FLOAT ? sizeof(float) : sizeof(int16_t));
+      src += direct * 2;
    }
-   frames = microphone_enqueue(microphone, src, frames - direct, fill);
+   frames = microphone_enqueue(microphone, src, frames - direct,
+         MIC_FILL_LEFT_FLOAT);
    return dst ? direct : frames;
 }
 
@@ -19174,46 +19152,9 @@ static size_t microphone_process_input(microphone_driver_state_t *mic_st,
             input, resampler_data.input_frames,
             resampler_data.ratio, dst, num_frames);
 
-   /* Deterministic integer path: the device gave us int16 and the selected
-    * resampler has an integer implementation, so the whole flush stays in
-    * the integer domain. Structurally identical to the float path below --
-    * duplicate mono into interleaved stereo, resample, take the left
-    * channel -- but without the s16->float->s16 round-trip, which is pure
-    * requantisation on a signal that starts and ends as int16. */
-   if (     !(sample_size == sizeof(float))
-         &&   microphone->resampler_data_int16
-         &&   microphone->resampler_int16_process)
-   {
-      struct resampler_data_int16 s16;
-      const int16_t *src = (const int16_t*)input;
-      int16_t       *stereo = mic_st->dual_mono_frames_int16;
-      size_t         n;
-
-      for (n = 0; n < resampler_data.input_frames; n++)
-      {
-         stereo[(n << 1)    ] = src[n];
-         stereo[(n << 1) + 1] = src[n];
-      }
-
-      s16.data_in       = stereo;
-      s16.data_out      = mic_st->resampled_frames_int16;
-      s16.input_frames  = resampler_data.input_frames;
-      s16.output_frames = 0;
-      /* Same unbounded-output contract as the game path: the driver emits
-       * until its input runs out, with no reference to the destination
-       * size. */
-      s16.ratio         = audio_driver_bound_ratio(resampler_data.ratio,
-            resampler_data.input_frames,
-            mic_st->resampled_frames_int16_length
-                     / (2 * sizeof(int16_t)));
-      microphone->resampler_int16_process(
-            microphone->resampler_data_int16, &s16);
-
-      return microphone_resampled_output(microphone, mic_st->resampled_frames_int16,
-            s16.output_frames, MIC_FILL_LEFT_S16, dst, num_frames);
-   }
-
-   /* First we need to format the input for the resampler. */
+   /* What is left is a float resampler with no mono kernel for this CPU,
+    * or one standing in for an integer one that could not be made: it is
+    * fed the samples as interleaved stereo and gives back the left. */
    /* If this mic provides floating-point samples... */
    if (sample_size == sizeof(float))
       /* Samples are already in floating-point, so we just need to up-channel them. */
@@ -19239,7 +19180,7 @@ static size_t microphone_process_input(microphone_driver_state_t *mic_st,
       resampler_data.output_frames = 0;
 
    return microphone_resampled_output(microphone, mic_st->resampled_frames,
-         resampler_data.output_frames, MIC_FILL_LEFT_FLOAT, dst, num_frames);
+         resampler_data.output_frames, dst, num_frames);
 }
 
 static size_t microphone_driver_flush(
@@ -19911,11 +19852,6 @@ bool microphone_driver_deinit(bool is_reset)
    }
 
    /* Only the shared arena owns storage. */
-   mic_st->dual_mono_frames_int16        = NULL;
-   mic_st->dual_mono_frames_int16_length = 0;
-   mic_st->resampled_frames_int16        = NULL;
-   mic_st->resampled_frames_int16_length = 0;
-
    if (mic_st->arena_float)
       memalign_free(mic_st->arena_float);
    mic_st->arena_float                   = NULL;

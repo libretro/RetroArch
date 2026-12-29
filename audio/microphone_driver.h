@@ -550,18 +550,6 @@ typedef struct microphone_driver_state
    float *dual_mono_frames;
 
    /**
-    * Interleaved-stereo int16 counterparts of \c dual_mono_frames and
-    * \c resampled_frames, used by the integer flush path. The int16
-    * resamplers take interleaved stereo, so mono mic input is duplicated
-    * into both channels and the left one is taken back out afterwards --
-    * exactly what the float path does, without leaving the integer domain.
-    */
-   int16_t *dual_mono_frames_int16;
-   size_t   dual_mono_frames_int16_length;
-   int16_t *resampled_frames_int16;
-   size_t   resampled_frames_int16_length;
-
-   /**
     * The length of \c dual_mono_frames in bytes.
     */
    size_t dual_mono_frames_length;
