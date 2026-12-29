@@ -287,8 +287,8 @@ typedef struct gl3
    bool media_shader_enabled;
    bool media_shader_tried;  /* media_shader_chain is made or can't be */
    bool media_shader_wanted; /* ... and media waits for a load of it */
-   bool media_shader_used;   /* media was drawn with a preset: a load has
-                              * the chain built with it from then on */
+   bool media_shader_used;   /* media was drawn since the preset is on:
+                              * the next one has the chain built with it */
    /* Views: one chain per view for the preset and for the stock
     * shader, the preset they came from, and each view's copy of its
     * rectangle of the frame. count is what set_view_count last asked
@@ -3808,12 +3808,15 @@ static void gl3_views_set_preset(gl3_t *gl, const char *path,
    gl->media_shader_chain = NULL;
    gl->media_shader_tried = false;
    gl->media_shader_wanted = false;
+   if (*gl->views.preset)
+      gl->media_shader_used = false;
    gl3_publish_flags(gl);
 }
 
 static bool gl3_init_filter_chain_preset(gl3_t *gl, const char *shader_path)
 {
-   void *files = NULL;
+   void *files     = NULL;
+   bool media_used = gl->media_shader_used;
    if (!gl->ctx_driver)
       return false;
 
@@ -3845,7 +3848,7 @@ static bool gl3_init_filter_chain_preset(gl3_t *gl, const char *shader_path)
 
    gl->views.files = video_shader_files_ref(files);
    gl3_views_set_preset(gl, shader_path, NULL, 0);
-   if (gl->media_shader_used)
+   if (media_used)
       gl3_media_chain(gl, &files);
    video_shader_files_free(files);
 

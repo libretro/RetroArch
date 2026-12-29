@@ -1219,6 +1219,8 @@ typedef struct vk
    bool media_planar_tried[2];
    bool media_shader_tried[2]; /* built, or failed, for views.preset */
    unsigned media_wanted;      /* 1u << kind: a load is to build it */
+   unsigned media_used;        /* 1u << kind: drawn since the preset is on,
+                                * so the next one's load builds it too */
    uint64_t media_shader_frame;
    bool media_shader_enabled;
    uintptr_t movie_texture;
@@ -8998,8 +9000,9 @@ static void vulkan_views_take_images(vk_t *vk, vulkan_views_ready_t *ready,
 }
 
 /* The view chains follow the main chain's preset; NULL or empty for
- * none; @ready: those a load made, or NULL.  The media viewers' chains are built when a viewer first draws
- * with it: most presets are never shown in one. */
+ * none; @ready: those a load made, or NULL.  The media viewers' chains
+ * are not among these: a load brings them if a viewer drew with the last
+ * preset, else they are built when one first draws with this. */
 static void vulkan_views_set_preset(vk_t *vk, const char *path,
       vulkan_views_ready_t *ready)
 {
@@ -9041,17 +9044,20 @@ static void vulkan_views_set_preset(vk_t *vk, const char *path,
       vk->media_planar_tried[i] = false;
    }
    vk->media_wanted = 0;
+   if (*vk->views.preset)
+      vk->media_used = 0;
    vulkan_views_publish(vk);
 }
 
 /* What the media viewer's chain for the preset is made with. Bit 0 of
  * @kind has it draw into the SDR offscreen buffer, else onto the
- * swapchain, and bit 1 read a movie's planes. False if it can't be. */
+ * swapchain, and bit 1 read a movie's planes. False if it can't be, for
+ * whatever preset. */
 static bool vulkan_media_chain_info(vk_t *vk, unsigned kind,
       struct vulkan_filter_chain_create_info *info)
 {
    bool sdr = (kind & 1) != 0;
-   if (!*vk->views.preset || (sdr && !vk->sdr_render_pass))
+   if (sdr && !vk->sdr_render_pass)
       return false;
    vulkan_views_chain_info(vk, info);
    if (kind & 2)
@@ -9096,7 +9102,9 @@ static vulkan_filter_chain_t *vulkan_media_chain(vk_t *vk, unsigned kind,
    bool *tried;
    struct vulkan_filter_chain_create_info info;
    vulkan_filter_chain_t **chain = vulkan_media_chain_slot(vk, kind, &tried);
-   if (*tried || !vulkan_media_chain_info(vk, kind, &info))
+   vk->media_used |= 1u << kind;
+   if (     *tried || !*vk->views.preset
+         || !vulkan_media_chain_info(vk, kind, &info))
       return *chain;
    if (vk->filter_chain && video_driver_views_load_want())
    {
@@ -11320,11 +11328,15 @@ typedef struct vulkan_deferred_state
     * took the pipelines they could from it */
    bool views_only;
    bool shared;
-   /* Then the chains in views are the media viewer's instead, of these
-    * kinds and made with these */
+   /* The media viewer's chains of the preset, of these kinds and made with
+    * these. They are built in views, before the views' own if there are to
+    * be any, and then put here. */
+   vulkan_filter_chain_t *media[4];
    unsigned media_count;
    unsigned media_kind[4];
    struct vulkan_filter_chain_create_info media_info[4];
+   bool media_asked;
+   bool media_failed;
    /* The views' chains of the preset, built after the main chain's
     * passes: those from view_first on, in the steps from view_base */
    vulkan_views_ready_t   views;
@@ -11554,6 +11566,69 @@ static bool vulkan_deferred_want_images(vk_t *vk,
    return passes != 0;
 }
 
+/* The media viewer's chains of @kinds, for the load's next steps. False
+ * if there are none to build. */
+static bool vulkan_deferred_make_media(vk_t *vk,
+      shader_load_deferred_t *deferred, vulkan_deferred_state_t *ds,
+      unsigned kinds)
+{
+   unsigned kind;
+   unsigned passes = 0;
+   ds->media_asked = true;
+   for (kind = 0; kind < 4; kind++)
+   {
+      struct vulkan_filter_chain_create_info *info =
+         &ds->media_info[ds->media_count];
+      if (     !(kinds & (1u << kind))
+            || !vulkan_media_chain_info(vk, kind, info))
+         continue;
+      /* No step nor task is to look at a chain that draws */
+      info->beside = ds->views_only ? NULL : ds->new_chain;
+      if (!(ds->views.chain[ds->media_count] =
+               vulkan_filter_chain_create_deferred_beside(ds->new_chain,
+                  info, ds->last_pass_known ? &ds->last_pass : NULL,
+                  ds->filter, &passes)))
+      {
+         if (ds->views_only)
+         {
+            bool *tried;
+            vulkan_media_chain_slot(vk, kind, &tried);
+            *tried = true;
+         }
+         continue;
+      }
+      ds->media_kind[ds->media_count++] = kind;
+   }
+   ds->views.count         = ds->media_count;
+   ds->view_first          = 0;
+   ds->view_base           = deferred->total_passes;
+   deferred->total_passes += passes;
+   return ds->media_count != 0;
+}
+
+/* Their steps and builds are through */
+static void vulkan_deferred_keep_media(vulkan_deferred_state_t *ds)
+{
+   unsigned i;
+   for (i = 0; i < ds->media_count; i++)
+      ds->media[i]  = ds->views.chain[i];
+   ds->media_failed = retro_atomic_load_acquire_int(&ds->views_failed) != 0;
+   memset(&ds->views, 0, sizeof(ds->views));
+   retro_atomic_store_relaxed_int(&ds->views_failed, 0);
+}
+
+/* The main chain's passes are built: whether the media viewer drew with
+ * the preset before, and its chains of this one are the load's next steps */
+static bool vulkan_deferred_want_media(vk_t *vk,
+      shader_load_deferred_t *deferred, vulkan_deferred_state_t *ds)
+{
+   if (!ds->media_asked)
+      return vulkan_deferred_make_media(vk, deferred, ds, vk->media_used);
+   if (ds->media_count && !ds->media[0])
+      vulkan_deferred_keep_media(ds);
+   return false;
+}
+
 /* A load of the preset on screen for media: the viewer's chains that a
  * draw has gone without */
 static bool vulkan_deferred_begin_media(vk_t *vk,
@@ -11565,23 +11640,11 @@ static bool vulkan_deferred_begin_media(vk_t *vk,
    for (kind = 0; kind < 4; kind++)
    {
       bool *tried;
-      struct vulkan_filter_chain_create_info *info =
-         &ds->media_info[ds->media_count];
       vulkan_media_chain_slot(vk, kind, &tried);
-      if (     !(wanted & (1u << kind)) || *tried
-            || !vulkan_media_chain_info(vk, kind, info))
-         continue;
-      if (!(ds->views.chain[ds->media_count] =
-               vulkan_filter_chain_create_deferred_beside(ds->new_chain,
-                  info, NULL, ds->filter, &deferred->total_passes)))
-      {
-         *tried = true;
-         continue;
-      }
-      ds->media_kind[ds->media_count++] = kind;
+      if (*tried)
+         wanted &= ~(1u << kind);
    }
-   ds->views.count = ds->media_count;
-   if (!ds->media_count)
+   if (!vulkan_deferred_make_media(vk, deferred, ds, wanted))
       return false;
    deferred->step_any_thread = true;
    deferred->driver_data     = ds;
@@ -11591,12 +11654,14 @@ static bool vulkan_deferred_begin_media(vk_t *vk,
    return true;
 }
 
-/* Those chains are built: each goes to its place, unless what it was made
- * for has changed, and the next draw asks for it again */
+/* The preset is on: each of those chains goes to its place, unless what
+ * it was made for has changed, and the next draw asks for it again */
 static void vulkan_deferred_end_media(vk_t *vk,
       vulkan_deferred_state_t *ds)
 {
    unsigned i;
+   if (!ds->media_count)
+      return;
    for (i = 0; i < ds->media_count; i++)
    {
       bool *tried;
@@ -11615,17 +11680,17 @@ static void vulkan_deferred_end_media(vk_t *vk,
          )
          continue;
       *tried = true;
-      if (retro_atomic_load_acquire_int(&ds->views_failed))
+      if (ds->media_failed)
          continue;
       /* the LUTs */
-      vulkan_filter_chain_set_beside(ds->views.chain[i], ds->new_chain);
-      if (vulkan_filter_chain_finalize(ds->views.chain[i]))
+      vulkan_filter_chain_set_beside(ds->media[i], ds->new_chain);
+      if (vulkan_filter_chain_finalize(ds->media[i]))
       {
-         *chain             = ds->views.chain[i];
-         ds->views.chain[i] = NULL;
+         *chain       = ds->media[i];
+         ds->media[i] = NULL;
       }
    }
-   if (retro_atomic_load_acquire_int(&ds->views_failed))
+   if (ds->media_failed)
       RARCH_ERR("[Vulkan] Deferred: media goes without the preset.\n");
    else
       RARCH_LOG("[Vulkan] Deferred: media has the preset.\n");
@@ -11716,6 +11781,7 @@ static bool vulkan_deferred_end_views(vk_t *vk,
    }
    if (ds->media_count)
    {
+      vulkan_deferred_keep_media(ds);
       vulkan_deferred_end_media(vk, ds);
       deferred->state = SHADER_LOAD_DONE;
       return false;
@@ -12064,7 +12130,8 @@ static bool vulkan_shader_load_step(void *data,
       goto cleanup;
    }
 
-   if (     vulkan_deferred_want_views(vk, deferred, ds)
+   if (     vulkan_deferred_want_media(vk, deferred, ds)
+         || vulkan_deferred_want_views(vk, deferred, ds)
          || vulkan_deferred_warm(vk, deferred, ds))
       return true;
    /* those that failed are made again below, and say why */
@@ -12131,6 +12198,7 @@ static bool vulkan_shader_load_step(void *data,
 #endif /* VULKAN_HDR_SWAPCHAIN */
 
       vulkan_views_set_preset(vk, deferred->preset_path, &ds->views);
+      vulkan_deferred_end_media(vk, ds);
 
       RARCH_LOG("[Vulkan] Deferred: shader loaded successfully.\n");
    }
@@ -12146,6 +12214,8 @@ cleanup:
    /* never drawn: nothing to wait for */
    for (i = 0; i < ds->views.count; i++)
       vulkan_filter_chain_free_retired(ds->views.chain[i]);
+   for (i = 0; i < ds->media_count; i++)
+      vulkan_filter_chain_free_retired(ds->media[i]);
    vulkan_load_ended(vk);
    free(ds);
    deferred->driver_data = NULL;
