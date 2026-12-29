@@ -1214,6 +1214,7 @@ typedef struct vk
    vulkan_filter_chain_t *media_planar_chain[2];
    bool media_planar_tried[2];
    bool media_shader_tried[2]; /* built, or failed, for views.preset */
+   unsigned media_wanted;      /* 1u << kind: a load is to build it */
    uint64_t media_shader_frame;
    bool media_shader_enabled;
    uintptr_t movie_texture;
@@ -9037,65 +9038,76 @@ static void vulkan_views_set_preset(vk_t *vk, const char *path,
       vk->media_planar_chain[i] = NULL;
       vk->media_planar_tried[i] = false;
    }
+   vk->media_wanted = 0;
    vulkan_views_publish(vk);
 }
 
-/* The media viewer's chain for the preset: [1] draws into the SDR
- * offscreen buffer, [0] onto the swapchain. */
-static vulkan_filter_chain_t *vulkan_media_chain(vk_t *vk, unsigned i)
+/* What the media viewer's chain for the preset is made with. Bit 0 of
+ * @kind has it draw into the SDR offscreen buffer, else onto the
+ * swapchain, and bit 1 read a movie's planes. False if it can't be. */
+static bool vulkan_media_chain_info(vk_t *vk, unsigned kind,
+      struct vulkan_filter_chain_create_info *info)
 {
-   struct vulkan_filter_chain_create_info info;
-   if (vk->media_shader_tried[i])
-      return vk->media_shader_chain[i];
-   if (i && !vk->sdr_render_pass)
-      return NULL;
-   vk->media_shader_tried[i] = true;
-   if (!*vk->views.preset)
-      return NULL;
-   vulkan_views_chain_info(vk, &info);
-   info.beside = vk->filter_chain;
-#ifdef HAVE_RSLC
-   info.viewer_colour = i != 0;
-#endif
-   if (i)
+   bool sdr = (kind & 1) != 0;
+   if (!*vk->views.preset || (sdr && !vk->sdr_render_pass))
+      return false;
+   vulkan_views_chain_info(vk, info);
+   if (kind & 2)
    {
-      info.swapchain.render_pass = vk->sdr_render_pass;
-      info.swapchain.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+      info->frame_rect      = false;
+      info->frame_planar    = true;
+      info->original_format = VK_FORMAT_R8_UNORM;
+      memset(&info->original_swizzle, 0, sizeof(info->original_swizzle));
+   }
+#ifdef HAVE_RSLC
+   else
+      info->viewer_colour   = sdr;
+#endif
+   if (sdr)
+   {
+      info->swapchain.render_pass = vk->sdr_render_pass;
+      info->swapchain.format      = VK_FORMAT_R16G16B16A16_SFLOAT;
    }
 #ifdef VULKAN_HDR_SWAPCHAIN
-   info.hdr_enabled = vk->hdr_mode_latched > 0;
+   info->hdr_enabled = vk->hdr_mode_latched > 0;
 #endif
-   vk->media_shader_chain[i] = vulkan_filter_chain_create_from_preset(
-         &info, vk->views.preset, vk->video.smooth
-         ? GLSLANG_FILTER_CHAIN_LINEAR : GLSLANG_FILTER_CHAIN_NEAREST);
-   return vk->media_shader_chain[i];
+   return true;
 }
 
-static vulkan_filter_chain_t *vulkan_media_planar_chain(vk_t *vk, unsigned i)
+static vulkan_filter_chain_t **vulkan_media_chain_slot(vk_t *vk,
+      unsigned kind, bool **tried)
 {
-   struct vulkan_filter_chain_create_info info;
-   if (vk->media_planar_tried[i]) return vk->media_planar_chain[i];
-   if (i && !vk->sdr_render_pass) return NULL;
-   vk->media_planar_tried[i] = true;
-   if (!*vk->views.preset) return NULL;
-   vulkan_views_chain_info(vk, &info);
-   info.beside = vk->filter_chain;
-   info.frame_rect = false;
-   info.frame_planar = true;
-   info.original_format = VK_FORMAT_R8_UNORM;
-   memset(&info.original_swizzle, 0, sizeof(info.original_swizzle));
-   if (i)
+   if (kind & 2)
    {
-      info.swapchain.render_pass = vk->sdr_render_pass;
-      info.swapchain.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+      *tried = &vk->media_planar_tried[kind & 1];
+      return &vk->media_planar_chain[kind & 1];
    }
-#ifdef VULKAN_HDR_SWAPCHAIN
-   info.hdr_enabled = vk->hdr_mode_latched > 0;
-#endif
-   vk->media_planar_chain[i] = vulkan_filter_chain_create_from_preset(&info,
-         vk->views.preset, vk->video.smooth ? GLSLANG_FILTER_CHAIN_LINEAR
-         : GLSLANG_FILTER_CHAIN_NEAREST);
-   return vk->media_planar_chain[i];
+   *tried    = &vk->media_shader_tried[kind & 1];
+   return &vk->media_shader_chain[kind & 1];
+}
+
+/* The media viewer's chain of @kind, made here unless a load is to:
+ * *@waits is then set, and the media drawn without */
+static vulkan_filter_chain_t *vulkan_media_chain(vk_t *vk, unsigned kind,
+      bool *waits)
+{
+   bool *tried;
+   struct vulkan_filter_chain_create_info info;
+   vulkan_filter_chain_t **chain = vulkan_media_chain_slot(vk, kind, &tried);
+   if (*tried || !vulkan_media_chain_info(vk, kind, &info))
+      return *chain;
+   if (vk->filter_chain && video_driver_views_load_want())
+   {
+      vk->media_wanted |= 1u << kind;
+      *waits            = true;
+      return NULL;
+   }
+   *tried      = true;
+   info.beside = vk->filter_chain;
+   *chain      = vulkan_filter_chain_create_from_preset(
+         &info, vk->views.preset, vk->video.smooth
+         ? GLSLANG_FILTER_CHAIN_LINEAR : GLSLANG_FILTER_CHAIN_NEAREST);
+   return *chain;
 }
 
 /* Image screen @s's chain from the main chain's parsed preset, which
@@ -11304,6 +11316,11 @@ typedef struct vulkan_deferred_state
     * took the pipelines they could from it */
    bool views_only;
    bool shared;
+   /* Then the chains in views are the media viewer's instead, of these
+    * kinds and made with these */
+   unsigned media_count;
+   unsigned media_kind[4];
+   struct vulkan_filter_chain_create_info media_info[4];
    /* The views' chains of the preset, built after the main chain's
     * passes: those from view_first on, in the steps from view_base */
    vulkan_views_ready_t   views;
@@ -11533,9 +11550,86 @@ static bool vulkan_deferred_want_images(vk_t *vk,
    return passes != 0;
 }
 
+/* A load of the preset on screen for media: the viewer's chains that a
+ * draw has gone without */
+static bool vulkan_deferred_begin_media(vk_t *vk,
+      shader_load_deferred_t *deferred, vulkan_deferred_state_t *ds)
+{
+   unsigned kind;
+   unsigned wanted  = vk->media_wanted;
+   vk->media_wanted = 0;
+   for (kind = 0; kind < 4; kind++)
+   {
+      bool *tried;
+      struct vulkan_filter_chain_create_info *info =
+         &ds->media_info[ds->media_count];
+      vulkan_media_chain_slot(vk, kind, &tried);
+      if (     !(wanted & (1u << kind)) || *tried
+            || !vulkan_media_chain_info(vk, kind, info))
+         continue;
+      if (!(ds->views.chain[ds->media_count] =
+               vulkan_filter_chain_create_deferred_beside(ds->new_chain,
+                  info, NULL, ds->filter, &deferred->total_passes)))
+      {
+         *tried = true;
+         continue;
+      }
+      ds->media_kind[ds->media_count++] = kind;
+   }
+   ds->views.count = ds->media_count;
+   if (!ds->media_count)
+      return false;
+   deferred->step_any_thread = true;
+   deferred->driver_data     = ds;
+   vk->loads_open++;
+   RARCH_LOG("[Vulkan] Deferred: prepared %u passes for media.\n",
+         deferred->total_passes);
+   return true;
+}
+
+/* Those chains are built: each goes to its place, unless what it was made
+ * for has changed, and the next draw asks for it again */
+static void vulkan_deferred_end_media(vk_t *vk,
+      vulkan_deferred_state_t *ds)
+{
+   unsigned i;
+   for (i = 0; i < ds->media_count; i++)
+   {
+      bool *tried;
+      struct vulkan_filter_chain_create_info now;
+      const struct vulkan_filter_chain_create_info *made = &ds->media_info[i];
+      vulkan_filter_chain_t **chain = vulkan_media_chain_slot(vk,
+            ds->media_kind[i], &tried);
+      if (     *tried
+            || !vulkan_media_chain_info(vk, ds->media_kind[i], &now)
+            || now.swapchain.render_pass != made->swapchain.render_pass
+            || now.swapchain.format      != made->swapchain.format
+            || now.swapchain.num_indices != made->swapchain.num_indices
+#ifdef VULKAN_HDR_SWAPCHAIN
+            || now.hdr_enabled           != made->hdr_enabled
+#endif
+         )
+         continue;
+      *tried = true;
+      if (retro_atomic_load_acquire_int(&ds->views_failed))
+         continue;
+      /* the LUTs */
+      vulkan_filter_chain_set_beside(ds->views.chain[i], ds->new_chain);
+      if (vulkan_filter_chain_finalize(ds->views.chain[i]))
+      {
+         *chain             = ds->views.chain[i];
+         ds->views.chain[i] = NULL;
+      }
+   }
+   if (retro_atomic_load_acquire_int(&ds->views_failed))
+      RARCH_ERR("[Vulkan] Deferred: media goes without the preset.\n");
+   else
+      RARCH_LOG("[Vulkan] Deferred: media has the preset.\n");
+}
+
 /* A load for views only: the chains of the preset on screen that views
- * were counted without, or that image screens asked for. False if there
- * are none to build. */
+ * were counted without, or that image screens asked for, or the media
+ * viewer. False if there are none to build. */
 static bool vulkan_deferred_begin_views(vk_t *vk,
       shader_load_deferred_t *deferred, vulkan_deferred_state_t *ds)
 {
@@ -11563,7 +11657,8 @@ static bool vulkan_deferred_begin_views(vk_t *vk,
    {
       for (i = 0; i < ds->views.count; i++)
          vulkan_filter_chain_free_retired(ds->views.chain[i]);
-      return false;
+      memset(&ds->views, 0, sizeof(ds->views));
+      return vulkan_deferred_begin_media(vk, deferred, ds);
    }
    deferred->step_any_thread = true;
    deferred->driver_data     = ds;
@@ -11614,6 +11709,12 @@ static bool vulkan_deferred_end_views(vk_t *vk,
       vulkan_deferred_share_views(vk, deferred, ds);
       if (retro_atomic_load_acquire_int(&deferred->builds))
          return true;
+   }
+   if (ds->media_count)
+   {
+      vulkan_deferred_end_media(vk, ds);
+      deferred->state = SHADER_LOAD_DONE;
+      return false;
    }
    if (     (  !ds->views.images
             && vulkan_deferred_want_views(vk, deferred, ds))
@@ -26331,7 +26432,7 @@ static bool gfx_display_vk_media_shader_draw(void *data, uintptr_t image,
    VkRenderPassBeginInfo rp;
    VkViewport vp, saved_vp;
    VkRect2D saved_scissor;
-   bool sdr, planar = false;
+   bool sdr, planar = false, waits = false;
    struct vk_planar_atlas_slot *atlas_slot = NULL;
    unsigned history_index;
    if (texture && texture->media_owner)
@@ -26340,7 +26441,10 @@ static bool gfx_display_vk_media_shader_draw(void *data, uintptr_t image,
          || (texture->immutable && !texture->history_view))
       return false;
    sdr = (vk->flags & VK_FLAG_SDR_PIPELINE) != 0;
-   chain = texture->planar_source ? vulkan_media_planar_chain(vk, sdr ? 1 : 0) : NULL;
+   chain = texture->planar_source
+      ? vulkan_media_chain(vk, sdr ? 3 : 2, &waits) : NULL;
+   if (waits)
+      return false;
    if (chain && texture->planar_atlas && texture->planar_atlas->pending
          && vk->context->current_frame_index < 64)
    {
@@ -26350,7 +26454,7 @@ static bool gfx_display_vk_media_shader_draw(void *data, uintptr_t image,
    else
    {
       if (chain) texture->planar_draw_serial = vk->media_submit_serial + 1;
-      chain = vulkan_media_chain(vk, sdr ? 1 : 0);
+      chain = vulkan_media_chain(vk, sdr ? 1 : 0, &waits);
    }
    if (planar) texture->planar_draw_serial = vk->media_submit_serial + 1;
    if (!chain || !(sdr ? vk->bloom.keep_sdr_pass : vk->keep_render_pass))

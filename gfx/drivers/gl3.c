@@ -286,6 +286,7 @@ typedef struct gl3
    uint64_t media_shader_frame;
    bool media_shader_enabled;
    bool media_shader_tried;  /* media_shader_chain is made or can't be */
+   bool media_shader_wanted; /* ... and media waits for a load of it */
    bool media_shader_used;   /* media was drawn with a preset: a load has
                               * the chain built with it from then on */
    /* Views: one chain per view for the preset and for the stock
@@ -3806,6 +3807,7 @@ static void gl3_views_set_preset(gl3_t *gl, const char *path,
    gl3_filter_chain_free(gl->media_shader_chain);
    gl->media_shader_chain = NULL;
    gl->media_shader_tried = false;
+   gl->media_shader_wanted = false;
    gl3_publish_flags(gl);
 }
 
@@ -5595,8 +5597,8 @@ typedef struct gl3_deferred_state
 #ifdef HAVE_THREADS
    uintptr_t drawer;   /* the thread that began it, whose context draws */
    bool away;    /* its passes are built on another thread */
-   bool failed;  /* one of them was not: the finalizing step ends it */
 #endif
+   bool failed;  /* a pass was not built: the finalizing step ends it */
    /* The views' chains of the preset, built after the main chain's and
     * the media viewer's passes: those from view_first on, view_passes
     * each, in the steps from view_base */
@@ -5608,7 +5610,8 @@ typedef struct gl3_deferred_state
    bool views_failed;           /* they are made as it is shown */
    /* deferred->views: new_chain is the one on screen, which another
     * thread does not look at. With images, views[] are the chains of
-    * the image screens in screens[]. */
+    * the image screens in screens[]; with media_passes the load is for
+    * the media viewer's chain. */
    bool views_only;
    bool images;
    uint8_t screens[RETRO_VIDEO_VIEWS_MAX];
@@ -5674,7 +5677,8 @@ static bool gl3_deferred_want_views(gl3_t *gl,
    unsigned passes = 0;
    unsigned count  = gl->views.chains.count;
    if (     deferred->lent || ds->views_failed || ds->images
-         || count <= ds->views_count)
+         || count <= ds->views_count
+         || (ds->views_only && ds->media_passes))
       return false;
    ds->view_first  = ds->views_count;
    for (i = ds->view_first; i < count; i++)
@@ -5761,7 +5765,8 @@ static void gl3_shader_load_away(gl3_t *gl,
    bool core                   = step < ds->core_passes;
    gl3_filter_chain_t *chain   = core ? ds->new_chain : ds->media_chain;
    unsigned at                 = core ? step : step - ds->core_passes;
-   gl3_filter_chain_t *beside  = core ? NULL : ds->new_chain;
+   gl3_filter_chain_t *beside  = (core || ds->views_only)
+      ? NULL : ds->new_chain;
 
    if (!ctx->shared_context_bind(&gl->load_ctx, true))
    {
@@ -5850,9 +5855,41 @@ static bool gl3_deferred_want_images(gl3_t *gl,
    return ds->views_count && passes;
 }
 
+/* A load of the preset on screen for media: the viewer's chain, without
+ * which gfx_display_gl3_media_slang_draw() draws until then */
+static bool gl3_deferred_begin_media(gl3_t *gl,
+      shader_load_deferred_t *deferred, gl3_deferred_state_t *ds)
+{
+   if (!gl->media_shader_wanted || gl->media_shader_tried)
+      return false;
+   gl->media_shader_wanted = false;
+   if (!(ds->media_chain = gl3_filter_chain_create_deferred_beside(
+               ds->new_chain, NULL, ds->filter, false, &ds->media_passes,
+               true)))
+   {
+      gl->media_shader_tried = true;
+      return false;
+   }
+   gl3_filter_chain_share_luts(ds->media_chain, ds->new_chain);
+   ds->builds             = ds->media_passes;
+   deferred->total_passes = ds->builds;
+#ifdef HAVE_THREADS
+   if (ds->away)
+   {
+      deferred->total_passes += ds->builds;
+      gl3_filter_chain_set_away_formats(ds->media_chain, GL_RGBA8, true,
+            false);
+   }
+#endif
+   deferred->driver_data  = ds;
+   RARCH_LOG("[GLCore] Deferred: prepared %u passes for media.\n",
+         deferred->total_passes);
+   return true;
+}
+
 /* A load for views only: the chains of the preset on screen that views
- * were counted without, or that image screens asked for. False if there
- * are none to build. */
+ * were counted without, or that image screens asked for, or the media
+ * viewer. False if there are none to build. */
 static bool gl3_deferred_begin_views(gl3_t *gl,
       shader_load_deferred_t *deferred, gl3_deferred_state_t *ds)
 {
@@ -5885,7 +5922,11 @@ static bool gl3_deferred_begin_views(gl3_t *gl,
    {
       for (i = 0; i < ds->views_count; i++)
          gl3_filter_chain_free_retired(ds->views[i]);
-      return false;
+      memset(ds->views, 0, sizeof(ds->views));
+      ds->views_count = 0;
+      ds->view_passes = 0;
+      ds->images      = false;
+      return gl3_deferred_begin_media(gl, deferred, ds);
    }
    deferred->driver_data   = ds;
    RARCH_LOG("[GLCore] Deferred: prepared %u passes for the %s.\n",
@@ -6058,6 +6099,15 @@ static bool gl3_slang_load_step(gl3_t *gl,
                deferred->include_cache))
       {
          RARCH_ERR("[GLCore] Deferred: failed to compile pass %u.\n", pass);
+         if (ds->views_only)
+         {
+            ds->failed             = true;
+            deferred->current_pass = deferred->total_passes;
+            if (     (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
+                  && !gl3_core_context_is_mains(gl))
+               gl->ctx_driver->bind_hw_render(gl->ctx_data, true);
+            return true;
+         }
          if (deferred->lent)
             gl3_filter_chain_free_retired(ds->new_chain);
          else
@@ -6082,10 +6132,7 @@ static bool gl3_slang_load_step(gl3_t *gl,
    /* Check if this is a cancellation (state was changed externally).
     * Don't try to finalize a partially compiled chain — just clean up. */
    if (     deferred->state != SHADER_LOAD_COMPILING
-#ifdef HAVE_THREADS
-         || ds->failed
-#endif
-      )
+         || (ds->failed && !ds->views_only))
    {
       RARCH_LOG("[GLCore] Deferred: cancelled, cleaning up.\n");
       if (deferred->lent)
@@ -6105,6 +6152,22 @@ static bool gl3_slang_load_step(gl3_t *gl,
             && !gl3_core_context_is_mains(gl))
          gl->ctx_driver->bind_hw_render(gl->ctx_data, true);
       return true;
+   }
+
+   if (ds->views_only && ds->media_passes)
+   {
+      /* The preset is as begun: another one ends the load */
+      if (     !ds->failed && !gl->media_shader_tried
+            && gl3_filter_chain_finalize(ds->media_chain, gl->filter_chain))
+      {
+         gl->media_shader_chain = ds->media_chain;
+         ds->media_chain        = NULL;
+      }
+      gl->media_shader_tried = true;
+      deferred->state        = SHADER_LOAD_DONE;
+      RARCH_LOG("[GLCore] Deferred: media %s the preset.\n",
+            gl->media_shader_chain ? "has" : "goes without");
+      goto cleanup;
    }
 
    if (ds->views_only)
@@ -13344,6 +13407,12 @@ static bool gfx_display_gl3_media_slang_draw(void *data, uintptr_t image,
          || !*gl->views.preset || (gl->media_shader_tried && !gl->media_shader_chain)
          || !image || !VIDEO_SCALE_W(source_dims) || !VIDEO_SCALE_H(source_dims))
       return false;
+   if (!gl->media_shader_tried && video_driver_views_load_want())
+   {
+      gl->media_shader_used   = true;
+      gl->media_shader_wanted = true;
+      return false;
+   }
 #ifndef HAVE_RSLC
    if (gl->scrgb.active && gl3_fp16_is((GLuint)image)) return false;
 #endif

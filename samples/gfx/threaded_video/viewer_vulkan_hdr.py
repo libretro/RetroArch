@@ -93,7 +93,6 @@ typedef struct {
 static unsigned begun,ended,offscreen,viewport;
 static unsigned input_dims,input_layout;
 static void vulkan_planar_atlas_free(VkDevice d,struct vk_texture *t){(void)d;assert(!t->planar_atlas);}
-static vulkan_filter_chain_t *vulkan_media_planar_chain(vk_t *v,unsigned i){return v->media_planar_chain[i];}
 static void vulkan_movie_input(struct vk_texture *t, struct vulkan_filter_chain_texture *i) { memset(i,0,sizeof(*i));i->image=t->image; }
 static void vulkan_views_sync_params(vk_t *v,vulkan_filter_chain_t *c) { (void)v;(void)c; }
 static void vulkan_filter_chain_notify_sync_index(vulkan_filter_chain_t *c,unsigned i) { (void)c;(void)i; }
@@ -117,7 +116,12 @@ static void vulkan_filter_chain_build_viewport_pass(vulkan_filter_chain_t *c,uns
 static void vulkan_filter_chain_end_frame(vulkan_filter_chain_t *c,unsigned cmd) { (void)c;(void)cmd; }
 static void vkCmdBeginRenderPass(unsigned cmd,const VkRenderPassBeginInfo *r,unsigned mode) { (void)cmd;(void)mode;assert(r->framebuffer==4);begun++; }
 static void vkCmdEndRenderPass(unsigned cmd) { (void)cmd;ended++; }
-static vulkan_filter_chain_t *vulkan_media_chain(vk_t *v,unsigned i) { return v->media_shader_chain[i]; }
+static bool chain_waits;
+static vulkan_filter_chain_t *vulkan_media_chain(vk_t *v,unsigned kind,bool *waits)
+{
+   if((*waits=chain_waits))return NULL;
+   return (kind&2)?v->media_planar_chain[kind&1]:v->media_shader_chain[kind&1];
+}
 struct vk_media_version { struct vk_texture texture; };
 static bool vulkan_media_pool_held(const struct vk_texture *t){return t->history_refs!=0;}
 static unsigned pool_requests;
@@ -180,6 +184,12 @@ int main(void)
       assert(v.vk_vp.x==17 && begun==2*(i+1) && ended==begun);
       assert(viewport==i+1 && offscreen==i+1);
    }
+   /* A load is to build the chain: drawn without it, and nothing begun */
+   chain_waits=true;
+   assert(!gfx_display_vk_media_shader_draw(&v,(uintptr_t)&texture,
+      VIDEO_SCALE_PACK(320,240),VIDEO_SCALE_PACK(640,480),0,VIDEO_SCALE_PACK(320,240)));
+   assert(begun==6 && ended==6 && viewport==3 && offscreen==3 && v.vk_vp.x==17);
+   chain_waits=false;
    assert(!pool_requests);
    needs_history=true;
    assert(gfx_display_vk_media_shader_draw(&v,(uintptr_t)&texture,

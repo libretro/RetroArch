@@ -2321,9 +2321,10 @@ static bool gl3_pass_link(struct gl3_pass *pass)
    return true;
 }
 
+static void gl3_pass_reflect(struct gl3_pass *pass);
+
 static bool gl3_pass_init_pipeline(struct gl3_pass *pass)
 {
-   size_t mi;
    if (!gl3_pass_link(pass))
       return false;
 
@@ -2362,6 +2363,14 @@ static bool gl3_pass_init_pipeline(struct gl3_pass *pass)
             (pass->reflection.push_constant_size + 15) & ~((size_t)15), true);
    }
 
+   gl3_pass_reflect(pass);
+   return true;
+}
+
+/* Where the pass's program has each of its uniforms */
+static void gl3_pass_reflect(struct gl3_pass *pass)
+{
+   size_t mi;
    gl3_pass_reflect_parameter(pass, "MVP", &pass->reflection.semantics[SLANG_SEMANTIC_MVP]);
    gl3_pass_reflect_parameter(pass, "OutputSize", &pass->reflection.semantics[SLANG_SEMANTIC_OUTPUT]);
    gl3_pass_reflect_parameter(pass, "FinalViewportSize", &pass->reflection.semantics[SLANG_SEMANTIC_FINAL_VIEWPORT]);
@@ -2439,8 +2448,33 @@ static bool gl3_pass_init_pipeline(struct gl3_pass *pass)
                   &pass->reflection.semantic_float_parameters[m->semantic_index]);
       }
    }
+}
 
-   return true;
+/* The pass's program was linked away: the thread that draws takes the
+ * one that a chain there has of the same blobs, which the driver knows
+ * from its draws, and else lists it */
+static void gl3_pass_take_program(struct gl3_pass *pass)
+{
+   struct gl3_program *have;
+   struct gl3_program *p = pass->program;
+   if (!p || p->listed)
+      return;
+   if (!(have = gl3_program_find(p->vertex, p->fragment)))
+   {
+      gl3_program_list(p);
+      return;
+   }
+   if (have->spirv_binary != p->spirv_binary)
+   {
+      /* the pass's buffers are for the other kind */
+      gl3_program_unref(have);
+      return;
+   }
+   pass->program   = have;
+   pass->pipeline  = have->id;
+   pass->locations = have->locations;
+   gl3_program_unref(p);
+   gl3_pass_reflect(pass);
 }
 
 static void gl3_pass_set_pass_info(struct gl3_pass *pass, const gl3_filter_chain_pass_info info)
@@ -4766,11 +4800,7 @@ static bool gl3_chain_finalize(struct gl3_filter_chain *chain)
 
    /* What a build away left for this thread */
    for (i = 0; i < chain->num_passes; i++)
-   {
-      struct gl3_program *p = chain->passes[i]->program;
-      if (p && !p->listed)
-         gl3_program_list(p);
-   }
+      gl3_pass_take_program(chain->passes[i]);
 
    /* init_alias may have been called early for deferred loading;
     * skip it if already done. */

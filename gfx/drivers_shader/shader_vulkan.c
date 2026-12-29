@@ -6589,8 +6589,8 @@ vulkan_filter_chain_t *vulkan_filter_chain_create_deferred_beside(
    if (!shader)
       return NULL;
    video_shader_copy(shader, from->common.shader_preset);
-   return slang_chain_create_deferred(info, shader, false, last_pass, filter,
-         out_num_passes);
+   return slang_chain_create_deferred(info, shader, false,
+         last_pass ? last_pass : &from->last_pass, filter, out_num_passes);
 }
 
 bool vulkan_filter_chain_share_pass(vulkan_filter_chain_t *chain,
