@@ -3567,7 +3567,8 @@ static void edit_context(void)
    menu_media_placement_press(VIDEO_POS_PACK(source.x+3, source.y+3));
    draft = retro_atomic_load_acquire_int(&widget_anchor);
    media_placement_input(MENU_ACTION_NOOP, 640, 480, true,
-         VIDEO_POS_PACK(45, 80), draft, 1234, true, false, false);
+         media_mouse_position(VIDEO_POS_PACK(45, 80), true), draft, 1234, true, false, false);
+   CHECK(media_mouse_position(VIDEO_POS_PACK(45, 80), true) == VIDEO_POS_PACK(45, 80));
    CHECK(retro_atomic_load_acquire_int(&media_edit_view) & MEDIA_EDIT_DRAG);
    media_placement_input(MENU_ACTION_NOOP, 640, 480, false,
          VIDEO_POS_PACK(45, 80), draft, 1234, true, false, false);
@@ -3674,6 +3675,64 @@ static void edit_extra_controls(void)
    memset(&test_settings, 0, sizeof(test_settings));
 }
 
+static void edit_history(void)
+{
+   int first, i;
+   unsigned moved;
+   gfx_media_rect_t play;
+   menu_media_placement_open(NULL, NULL, 0, 0, 0);
+   edit_pointer(0, 0, false);
+   first = media_settings_y(&media_demo.layout, 480, 32, true);
+   play = media_demo.layout.buttons[0];
+   edit_pointer(250, first+144, true);
+   edit_pointer(0, 0, false);
+   edit_pointer(play.x+4, play.y+4, true);
+   edit_pointer(95, 90, true);
+   edit_pointer(60, 80, true);
+   edit_pointer(0, 0, false);
+   moved = media_edit_get(0);
+   CHECK(moved && media_cursor == 1);
+   CHECK(!menu_media_placement_history(true, RETROK_z, false, false));
+   CHECK(menu_media_placement_history(true, RETROK_z, true, false));
+   edit_pointer(0, 0, false);
+   CHECK(!media_edit_get(0) && media_cursor == 0);
+   CHECK(menu_media_placement_history(false, RETROK_z, false, false));
+   CHECK(menu_media_placement_history(true, RETROK_z, true, true));
+   CHECK(menu_media_placement_history(false, RETROK_z, false, false));
+   edit_pointer(0, 0, false);
+   CHECK(media_edit_get(0) == moved);
+   CHECK(menu_media_placement_delete(true));
+   CHECK(menu_media_placement_delete(false));
+   edit_pointer(0, 0, false);
+   CHECK(media_edit_get(0) & MEDIA_SLOT_HIDDEN);
+   edit_pointer(220, 15, true);
+   edit_pointer(0, 0, false);
+   CHECK(media_edit_get(0) == moved);
+   CHECK(menu_media_placement_history(true, RETROK_y, true, false));
+   CHECK(menu_media_placement_history(false, RETROK_y, false, false));
+   edit_pointer(0, 0, false);
+   CHECK(media_edit_get(0) & MEDIA_SLOT_HIDDEN);
+   widget_action(MENU_ACTION_SCROLL_UP, 0, 0, false);
+   CHECK(media_edit_get(0) == moved);
+   edit_pointer(420, first+80, true);
+   edit_pointer(0, 0, false);
+   CHECK(media_edit_get(0) != moved && media_cursor == media_last);
+   CHECK(!(retro_atomic_load_acquire_int(&media_history_actions) & 2));
+   for (i = 0; i < MEDIA_HISTORY_SIZE+3; i++)
+   {
+      edit_pointer((i & 1) ? 220 : 420, first+80, true);
+      edit_pointer(0, 0, false);
+   }
+   CHECK(media_first && media_last-media_first == MEDIA_HISTORY_SIZE-1);
+   edit_pointer(10, 15, true);
+   CHECK(!test_settings.uints.media_control_layout[0]);
+   CHECK(!menu_media_placement_history(true, RETROK_z, true, false));
+   menu_media_placement_open(NULL, NULL, 0, 0, 0);
+   CHECK(!retro_atomic_load_acquire_int(&media_history_actions));
+   edit_pointer(0, 0, false);
+   edit_pointer(10, 15, true);
+}
+
 static void edit_layout(void)
 {
    int pass;
@@ -3720,6 +3779,7 @@ int main(void)
    edit_software_opacity();
    edit_context();
    edit_extra_controls();
+   edit_history();
    widget_edits();
    edit_layout();
    short_movie_time();

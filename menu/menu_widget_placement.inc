@@ -605,15 +605,23 @@ static bool widget_placement_draw(void *ctx, unsigned dims,
         : draft & WIDGET_NOTIFICATION_BIT ? MSG_EDIT_NOTIFICATION_STACK
         : draft & WIDGET_CORE_MESSAGE_BIT ? MSG_EDIT_CORE_MESSAGE : MSG_EDIT_VOLUME_WIDGET;
    }
-   actions = (draft & MEDIA_PLACEMENT_BIT) ? 0 : retro_atomic_load_acquire_int(&widget_history_actions);
+   actions = (draft & MEDIA_PLACEMENT_BIT) ? retro_atomic_load_acquire_int(&media_history_actions)
+         : retro_atomic_load_acquire_int(&widget_history_actions);
    if (!actions)
       label(ctx, dims, w/2, bar/2, MIN(title_height, MAX(1, w/24)), msg_hash_to_str(name), 0xff48d8cc);
    else
    {
       int size = MIN(bar/3, MAX(1, w/32));
-      label(ctx, dims, 3*w/8, bar/2, size, msg_hash_to_str(MSG_OVERLAY_EDIT_UNDO),
+      int left = 3*w/8;
+      if (draft & MEDIA_PLACEMENT_BIT)
+      {
+         left = 11*w/32;
+         size = media_label_height(size, blend);
+         label(ctx, dims, w/2, bar/2, size, name == MSG_MEDIA_LAYOUT_SHOW ? "+" : "-", 0xff48d8cc);
+      }
+      label(ctx, dims, left, bar/2, size, msg_hash_to_str(MSG_OVERLAY_EDIT_UNDO),
             actions & 1 ? 0xffffffff : 0xff92a5af);
-      label(ctx, dims, 5*w/8, bar/2, size, msg_hash_to_str(MSG_OVERLAY_EDIT_REDO),
+      label(ctx, dims, w-left, bar/2, size, msg_hash_to_str(MSG_OVERLAY_EDIT_REDO),
             actions & 2 ? 0xffffffff : 0xff92a5af);
    }
    label(ctx, dims, 7*w/8, bar/2, title_height,

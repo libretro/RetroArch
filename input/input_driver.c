@@ -24088,6 +24088,10 @@ static void input_keyboard_event_now_act(bool down, unsigned code,
 #endif
 #ifdef HAVE_OVERLAY
 #ifdef HAVE_GFX_WIDGETS
+      if ((code == RETROK_z || code == RETROK_y) &&
+            menu_media_placement_history(down, code, input_keyboard_command_modifier(mod),
+               (mod & RETROKMOD_SHIFT) != 0))
+         return;
       if (code == RETROK_DELETE && menu_media_placement_delete(down))
          return;
 #endif

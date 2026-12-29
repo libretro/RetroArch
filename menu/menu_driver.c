@@ -2458,6 +2458,10 @@ static void menu_input_window_fb_point(const gfx_display_t *p_disp,
       menu_input_fb_point(p_disp, &vp, (float)*x, (float)*y, x, y);
 }
 
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+static unsigned media_mouse_position(unsigned pos, bool down);
+#endif
+
 MENU_NOINLINE static void menu_input_get_mouse_hw_state(
       gfx_display_t *p_disp,
       menu_handle_t *menu,
@@ -2521,6 +2525,9 @@ MENU_NOINLINE static void menu_input_get_mouse_hw_state(
    if (state_inited)
    {
       now_pos = view->mouse_pos;
+#if defined(HAVE_OVERLAY) && defined(HAVE_GFX_WIDGETS)
+      now_pos = media_mouse_position(now_pos, (view->flags & INPUT_PTR_VIEW_MOUSE_LEFT) != 0);
+#endif
       x       = VIDEO_POS_X(now_pos);
       y       = VIDEO_POS_Y(now_pos);
       /* Rebase after a polling gap. Motion while disabled must

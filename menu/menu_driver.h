@@ -1072,6 +1072,7 @@ bool menu_overlay_canvas_open(unsigned *selection);
 bool menu_overlay_canvas_key(bool down, unsigned code, bool command, bool shift);
 #ifdef HAVE_GFX_WIDGETS
 bool menu_media_placement_delete(bool down);
+bool menu_media_placement_history(bool down, unsigned code, bool command, bool shift);
 void menu_media_placement_press(unsigned pos);
 #endif
 #endif

@@ -151,6 +151,100 @@ static bool media_demo_update(int w, int h, int scale, int seek, int timeout, bo
 
 #include "menu_media_arrange.inc"
 
+/* The menu thread owns the revisions. Only availability is needed for
+ * drawing. Exclude cursor movement, playback and toolbar focus. */
+#define MEDIA_HISTORY_SIZE 32
+struct media_revision
+{
+   int draft, style;
+   int slots[MEDIA_SLOT_COUNT], appearance[MEDIA_SLOT_COUNT];
+   int bindings[MEDIA_SHORTCUTS];
+};
+static struct media_revision media_history[MEDIA_HISTORY_SIZE];
+static unsigned media_first, media_cursor, media_last, media_history_held;
+static int media_history_pending;
+static retro_atomic_int_t media_history_actions;
+
+static void media_capture(struct media_revision *rev, int draft)
+{
+   int i;
+   rev->draft = draft & ~(7 << 24);
+   rev->style = retro_atomic_load_acquire_int(&media_edit_style);
+   for (i = 0; i < MEDIA_SLOT_COUNT; i++)
+   {
+      rev->slots[i] = media_edit_get(i);
+      rev->appearance[i] = retro_atomic_load_acquire_int(&media_appearance[i]);
+   }
+   for (i = 0; i < MEDIA_SHORTCUTS; i++)
+      rev->bindings[i] = media_edit_binding(MEDIA_SLOT_SHORTCUT+i);
+}
+
+static void media_record(int draft)
+{
+   struct media_revision rev;
+   media_capture(&rev, draft);
+   if (!memcmp(&rev, &media_history[media_cursor % MEDIA_HISTORY_SIZE], sizeof(rev)))
+      return;
+   media_last = ++media_cursor;
+   if (media_cursor - media_first >= MEDIA_HISTORY_SIZE)
+      media_first++;
+   media_history[media_cursor % MEDIA_HISTORY_SIZE] = rev;
+   retro_atomic_store_release_int(&media_history_actions, 1);
+}
+
+static void media_restore(int draft, int state, bool redo)
+{
+   const struct media_revision *rev;
+   int i;
+   if (redo ? media_cursor == media_last : media_cursor == media_first)
+      return;
+   if (redo)
+      media_cursor++;
+   else
+      media_cursor--;
+   rev = &media_history[media_cursor % MEDIA_HISTORY_SIZE];
+   for (i = 0; i < MEDIA_SLOT_COUNT; i++)
+   {
+      retro_atomic_store_release_int(&media_slots[i], rev->slots[i]);
+      retro_atomic_store_release_int(&media_appearance[i], rev->appearance[i]);
+   }
+   for (i = 0; i < MEDIA_SHORTCUTS; i++)
+      retro_atomic_store_release_int(&media_bindings[i], rev->bindings[i]);
+   retro_atomic_store_release_int(&media_edit_style, rev->style);
+   gfx_media_controls_cancel_pointer(&media_demo);
+   media_demo.visible = true;
+   if (MEDIA_EDIT_PROP(state) == MP_INTERVAL)
+   {
+      unsigned binding = media_edit_binding(MEDIA_EDIT_SLOT(state)) & 15;
+      if (binding != MEDIA_SLOT_BACK && binding != MEDIA_SLOT_FORWARD)
+         state = (state & ~MEDIA_EDIT_PROP_MASK) | (MP_ACTION << 5);
+   }
+   retro_atomic_store_release_int(&media_edit_view, MEDIA_EDIT_CLOSE(state));
+   retro_atomic_store_release_int(&widget_anchor, rev->draft | (draft & (7 << 24)));
+   retro_atomic_store_release_int(&media_history_actions,
+         (media_cursor != media_first) | ((media_cursor != media_last) << 1));
+   media_demo_publish();
+}
+
+bool menu_media_placement_history(bool down, unsigned code, bool command, bool shift)
+{
+   unsigned bit = code == RETROK_z ? 1 : 2;
+   if (!(retro_atomic_load_acquire_int(&widget_anchor) & MEDIA_PLACEMENT_BIT))
+      return false;
+   if (!down)
+   {
+      bool held = (media_history_held & bit) != 0;
+      media_history_held &= ~bit;
+      return held;
+   }
+   if (!command)
+      return false;
+   if (!(media_history_held & bit))
+      media_history_pending = (code == RETROK_y || shift) ? 1 : -1;
+   media_history_held |= bit;
+   return true;
+}
+
 /* A quick press and release can both arrive between two menu polls.
  * Keep the edge for the menu thread, retaining polling for drivers
  * without keyboard events. Ignore key repeats until release. */
@@ -162,6 +256,20 @@ void menu_media_placement_press(unsigned pos)
    if ((retro_atomic_load_acquire_int(&widget_anchor) & MEDIA_PLACEMENT_BIT) &&
          (retro_atomic_load_acquire_int(&media_edit_view) & MEDIA_EDIT_ACTIVE))
       retro_atomic_store_release_int(&media_press_pos, (int)pos);
+}
+
+/* Capture the first sample in window coordinates, before the menu
+ * converts it to a viewport or software framebuffer position. */
+static unsigned media_mouse_position(unsigned pos, bool down)
+{
+   if (retro_atomic_load_acquire_int(&widget_anchor) & MEDIA_PLACEMENT_BIT)
+   {
+      int press = retro_atomic_exchange_int(&media_press_pos, -1);
+      if (down && !widget_latched && press != -1 &&
+            VIDEO_POS_X(press) >= 0 && VIDEO_POS_Y(press) >= 0)
+         return (unsigned)press;
+   }
+   return pos;
 }
 
 bool menu_media_placement_delete(bool down)
@@ -192,9 +300,13 @@ int menu_media_placement_open(const char *path, const char *label,
    demo_settings = false;
    media_demo_publish();
    widget_latched = true;
+   media_first = media_cursor = media_last = media_history_held = 0;
+   media_history_pending = 0;
+   retro_atomic_store_release_int(&media_history_actions, 0);
    retro_atomic_store_release_int(&widget_anchor, MEDIA_DRAFT(
          scale >= 75 && scale <= 200 ? scale : 100,
          seek >= 1 && seek <= 600 ? seek : 5, timeout <= 60 ? timeout : 3, 0, s->bools.media_player_controls_top));
+   media_capture(&media_history[0], retro_atomic_load_acquire_int(&widget_anchor));
    return 0;
 }
 
@@ -208,19 +320,40 @@ static void media_placement_input(enum menu_action action, int w, int h,
    int col = media_column_width(w, row);
    bool ready = media_demo_update(w, h, scale, seek, timeout, top, now);
    int first = media_settings_y(&media_demo.layout, h, row, ready);
-   /* A fast drag may already be outside its target at the first poll.
-    * Only use the press point for that poll, never for a later click. */
-   int press = retro_atomic_exchange_int(&media_press_pos, -1);
-   if (mouse && down && !widget_latched && press != -1 &&
-         VIDEO_POS_X(press) >= 0 && VIDEO_POS_X(press) < w &&
-         VIDEO_POS_Y(press) >= 0 && VIDEO_POS_Y(press) < h)
-      pos = (unsigned)press;
+   int state = retro_atomic_load_acquire_int(&media_edit_view);
+   bool changed;
+   {
+      int x = VIDEO_POS_X(pos);
+      int request = media_history_pending;
+      if (!(state & MEDIA_EDIT_DRAG))
+      {
+         if (!down && (action == MENU_ACTION_SCROLL_UP || action == MENU_ACTION_SCROLL_DOWN))
+            request = action == MENU_ACTION_SCROLL_UP ? -1 : 1;
+         if (down && !widget_latched && !(state & MEDIA_EDIT_POPUP) &&
+               retro_atomic_load_acquire_int(&media_history_actions) &&
+               VIDEO_POS_Y(pos) >= 0 && VIDEO_POS_Y(pos) < bar &&
+               x >= w/4 && x < 3*w/4 && (x < 7*w/16 || x >= 9*w/16))
+            request = x < w/2 ? -1 : 1;
+         if (request)
+         {
+            widget_latched = down;
+            media_history_pending = 0;
+            media_delete_pending = false;
+            media_restore(draft, state, request > 0);
+            return;
+         }
+      }
+   }
    del = del || media_delete_pending;
    media_delete_pending = false;
+   changed = (down && !widget_latched) || del || action != MENU_ACTION_NOOP ||
+         (state & MEDIA_EDIT_DRAG);
    if (media_edit_input(&action, w, h, down, pos, first, row, &focus, ready, mouse, right, del))
    {
       media_demo.visible = true;
       media_demo_publish();
+      if (changed && !(retro_atomic_load_acquire_int(&media_edit_view) & MEDIA_EDIT_DRAG))
+         media_record(MEDIA_DRAFT(scale, seek, timeout, focus, top));
       retro_atomic_store_release_int(&widget_anchor, MEDIA_DRAFT(scale, seek, timeout, focus, top));
       return;
    }
@@ -362,8 +495,12 @@ static void media_placement_input(enum menu_action action, int w, int h,
    }
    media_demo.row_focus = focus == 5;
    media_demo_publish();
-   if (draft != MEDIA_DRAFT(scale, seek, timeout, focus, top))
+   if (draft != MEDIA_DRAFT(scale, seek, timeout, focus, top) ||
+         action == MENU_ACTION_START || action == MENU_ACTION_OK)
+   {
+      media_record(MEDIA_DRAFT(scale, seek, timeout, focus, top));
       retro_atomic_store_release_int(&widget_anchor, MEDIA_DRAFT(scale, seek, timeout, focus, top));
+   }
 }
 
 static void media_placement_draw(void *ctx, unsigned dims,
