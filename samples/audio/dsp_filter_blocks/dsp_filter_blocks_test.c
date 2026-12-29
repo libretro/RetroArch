@@ -1,12 +1,17 @@
-/* The two filters that work in blocks, the equalizer and the pitch
- * shifter, however the audio is cut into calls:
+/* The filters that work in blocks or feed back on themselves. The
+ * equalizer and the pitch shifter, however the audio is cut into calls:
  *
  * - the equalizer is the convolution with its impulse response, on each
  *   channel by itself, and gives the same samples for any call sizes;
  * - its int16 path stays within a step of its float path, and leaves a
  *   silent channel silent next to a loud one;
  * - neither allocates once it runs, for calls the audio driver makes;
- * - a call larger than those still works. */
+ * - a call larger than those still works.
+ *
+ * And those with feedback:
+ *
+ * - echo and reverb give the same samples for any call sizes too;
+ * - none is left circling denormals once the sound has stopped. */
 
 #include <math.h>
 #include <stdio.h>
@@ -22,6 +27,13 @@ static void *count_realloc(void *p, size_t n) { allocs++; return realloc(p, n); 
 #define realloc count_realloc
 #include "eq.c"
 #include "wsolapitchtempo.c"
+#include "echo.c"
+#include "iir.c"
+#include "overdrive.c"
+#include "phaser.c"
+#include "reverb.c"
+#include "reverb_early.c"
+#include "wahwah.c"
 #undef malloc
 #undef calloc
 #undef realloc
@@ -56,7 +68,14 @@ static int cfg_floats(void *u, const char *key, float **v, unsigned *n,
 {
    static const float freq[4] = { 60.0f, 400.0f, 3000.0f, 12000.0f };
    static const float gain[4] = { 5.0f, -4.0f, 3.0f, -9.0f };
-   (void)u; (void)def; (void)def_n;
+   (void)u;
+   if (strcmp(key, "gains") && strcmp(key, "frequencies"))
+   {
+      *n = def_n;
+      *v = (float*)malloc(def_n * sizeof(*def));
+      memcpy(*v, def, def_n * sizeof(*def));
+      return 0;
+   }
    *n = 4;
    *v = (float*)malloc(sizeof(freq));
    memcpy(*v, strcmp(key, "gains") ? freq : gain, sizeof(freq));
@@ -65,8 +84,9 @@ static int cfg_floats(void *u, const char *key, float **v, unsigned *n,
 
 static int cfg_string(void *u, const char *key, char **v, const char *def)
 {
-   (void)u; (void)key; (void)def;
-   *v = (char*)calloc(1, 1);
+   (void)u; (void)key;
+   *v = (char*)calloc(1, strlen(def) + 1);
+   strcpy(*v, def);
    return 1;
 }
 
@@ -247,6 +267,56 @@ static void pitch(float semitones)
    }
 }
 
+static void cuts(const struct dspfilter_implementation *impl)
+{
+   static const unsigned calls[] = { 0, 1, 63, 800, BIG_CALL };
+   unsigned c, made;
+   void *f;
+
+   source(0);
+   f = impl->init(&info, &config, NULL);
+   run(impl, f, 0, CALL_MAX, out_f[0], &made);
+   run(impl, f, 1, CALL_MAX, out_i[0], &made);
+   impl->free(f);
+   for (c = 0; c < sizeof(calls) / sizeof(calls[0]); c++)
+   {
+      f = impl->init(&info, &config, NULL);
+      run(impl, f, 0, calls[c], out_f[1], &made);
+      CHECK(!memcmp(out_f[0], out_f[1], FRAMES * 2 * sizeof(float)),
+            "%s: calls of %u differ", impl->ident, calls[c]);
+      run(impl, f, 1, calls[c], out_i[1], &made);
+      CHECK(!memcmp(out_i[0], out_i[1], FRAMES * 2 * sizeof(int16_t)),
+            "%s int16: calls of %u differ", impl->ident, calls[c]);
+      impl->free(f);
+   }
+}
+
+static int denormal(float v)
+{
+   return v != 0.0f && fabs(v) < 1.17549435e-38;
+}
+
+static void silence(const struct dspfilter_implementation *impl)
+{
+   unsigned i, made, found = 0;
+   void *f = impl->init(&info, &config, NULL);
+
+   source(0);
+   run(impl, f, 0, 800, out_f[0], &made);
+   memset(src_f, 0, sizeof(src_f));
+   for (i = 0; i < 80; i++)
+      run(impl, f, 0, 800, out_f[0], &made);
+   for (i = 0; i < FRAMES * 2; i++)
+      found += denormal(out_f[0][i]);
+   /* The phaser's own cancel out before they are heard. */
+   if (impl == phaser_dspfilter_get_implementation(0))
+      for (i = 0; i < 24; i++)
+         found += denormal(((struct phaser_data*)f)->old[0][i])
+            + denormal(((struct phaser_data*)f)->old[1][i]);
+   CHECK(!found, "%s: denormals after 40 seconds of silence", impl->ident);
+   impl->free(f);
+}
+
 int main(void)
 {
    config.get_float       = cfg_float;
@@ -261,6 +331,15 @@ int main(void)
    pitch(-12.0f);
    pitch(3.25f);
    pitch(12.0f);
+   cuts(echo_dspfilter_get_implementation(0));
+   cuts(reverb_dspfilter_get_implementation(0));
+   silence(echo_dspfilter_get_implementation(0));
+   silence(iir_dspfilter_get_implementation(0));
+   silence(overdrive_dspfilter_get_implementation(0));
+   silence(phaser_dspfilter_get_implementation(0));
+   silence(reverb_dspfilter_get_implementation(0));
+   silence(earlyreverb_dspfilter_get_implementation(0));
+   silence(wahwah_dspfilter_get_implementation(0));
 
    if (failures)
       return 1;

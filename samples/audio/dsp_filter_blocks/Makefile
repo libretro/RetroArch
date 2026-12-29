@@ -13,7 +13,7 @@ TARGET = dsp_filter_blocks_test
 SOURCES = dsp_filter_blocks_test.c
 
 all: $(TARGET)
-$(TARGET): $(SOURCES) $(FILTERS)/eq.c $(FILTERS)/fft/fft.c $(FILTERS)/wsolapitchtempo.c
+$(TARGET): $(SOURCES) $(wildcard $(FILTERS)/*.[ch] $(FILTERS)/fft/*.[ch])
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SOURCES) $(LDFLAGS) $(LDLIBS) -o $@
 check: $(TARGET)
 	./$(TARGET)

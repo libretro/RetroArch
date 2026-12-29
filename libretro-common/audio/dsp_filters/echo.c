@@ -21,6 +21,7 @@
  */
 
 #include <stdlib.h>
+#include <string.h>
 #include <stdint.h>
 #include <math.h>
 
@@ -28,7 +29,11 @@
 #include <retro_miscellaneous.h>
 #include <libretro_dspfilter.h>
 
+#include "dsp_flush.h"
 #include "dsp_round.h"
+
+/* Frames worked on at a time. */
+#define ECHO_RUN 64
 
 struct echo_channel
 {
@@ -71,49 +76,70 @@ static void echo_free(void *data)
    free(echo);
 }
 
+/* How many of the frames left fit in one run: no line wraps within it,
+ * so what a run reads from a line was all written before it. */
+static unsigned echo_run_len(const struct echo_data *echo, unsigned left)
+{
+   unsigned c;
+   unsigned n = (left < ECHO_RUN) ? left : ECHO_RUN;
+   for (c = 0; c < echo->num_channels; c++)
+      if (n > echo->channels[c].frames - echo->channels[c].ptr)
+         n = echo->channels[c].frames - echo->channels[c].ptr;
+   return n;
+}
+
+static void echo_advance(struct echo_data *echo, unsigned n)
+{
+   unsigned c;
+   for (c = 0; c < echo->num_channels; c++)
+      if ((echo->channels[c].ptr += n) == echo->channels[c].frames)
+         echo->channels[c].ptr = 0;
+}
+
 static void echo_process(void *data, struct dspfilter_output *output,
       const struct dspfilter_input *input)
 {
-   unsigned i, c;
-   float *out             = NULL;
    struct echo_data *echo = (struct echo_data*)data;
+   float *out             = input->samples;
+   unsigned left          = input->frames;
 
    output->samples        = input->samples;
    output->frames         = input->frames;
 
-   out                    = output->samples;
-
-   for (i = 0; i < input->frames; i++, out += 2)
+   while (left)
    {
-      float left, right;
-      float echo_left  = 0.0f;
-      float echo_right = 0.0f;
+      unsigned i, c;
+      float sum[ECHO_RUN * 2];
+      unsigned n   = echo_run_len(echo, left);
+      unsigned len = n * 2;
+      float amp    = echo->amp;
+
+      for (i = 0; i < len; i++)
+         sum[i] = 0.0f;
+      for (c = 0; c < echo->num_channels; c++)
+      {
+         const float *line = echo->channels[c].buffer
+            + echo->channels[c].ptr * 2;
+         for (i = 0; i < len; i++)
+            sum[i] += line[i];
+      }
+      for (i = 0; i < len; i++)
+         sum[i] *= amp;
 
       for (c = 0; c < echo->num_channels; c++)
       {
-         echo_left  += echo->channels[c].buffer[(echo->channels[c].ptr << 1) + 0];
-         echo_right += echo->channels[c].buffer[(echo->channels[c].ptr << 1) + 1];
+         float feedback = echo->channels[c].feedback;
+         float *line    = echo->channels[c].buffer
+            + echo->channels[c].ptr * 2;
+         for (i = 0; i < len; i++)
+            line[i] = dsp_flush(out[i] + feedback * sum[i]);
       }
+      for (i = 0; i < len; i++)
+         out[i] += sum[i];
 
-      echo_left     *= echo->amp;
-      echo_right    *= echo->amp;
-
-      left           = out[0] + echo_left;
-      right          = out[1] + echo_right;
-
-      for (c = 0; c < echo->num_channels; c++)
-      {
-         float feedback_left  = out[0] + echo->channels[c].feedback * echo_left;
-         float feedback_right = out[1] + echo->channels[c].feedback * echo_right;
-
-         echo->channels[c].buffer[(echo->channels[c].ptr << 1) + 0] = feedback_left;
-         echo->channels[c].buffer[(echo->channels[c].ptr << 1) + 1] = feedback_right;
-
-         echo->channels[c].ptr = (echo->channels[c].ptr + 1) % echo->channels[c].frames;
-      }
-
-      out[0] = left;
-      out[1] = right;
+      echo_advance(echo, n);
+      out  += len;
+      left -= n;
    }
 }
 
@@ -140,64 +166,54 @@ static void echo_process_i16(void *data,
       struct dspfilter_output_i16 *output,
       const struct dspfilter_input_i16 *input)
 {
-   unsigned i, c;
-   int16_t *out           = NULL;
    struct echo_data *echo = (struct echo_data*)data;
+   int16_t *out           = input->samples;
+   unsigned left          = input->frames;
 
    output->samples        = input->samples;
    output->frames         = input->frames;
-   out                    = output->samples;
 
-   for (i = 0; i < input->frames; i++, out += 2)
+   while (left)
    {
-      int32_t in0        = out[0];
-      int32_t in1        = out[1];
-      int64_t echo_l     = 0;   /* Q16 */
-      int64_t echo_r     = 0;   /* Q16 */
-      int64_t p, left, right;
-      int32_t v;
+      unsigned i, c;
+      int64_t sum[ECHO_RUN * 2];   /* Q16 */
+      unsigned n   = echo_run_len(echo, left);
+      unsigned len = n * 2;
+      int32_t amp  = echo->amp_q;
+
+      memset(sum, 0, len * sizeof(*sum));
+      for (c = 0; c < echo->num_channels; c++)
+      {
+         const int64_t *line = echo->channels[c].buffer_i
+            + echo->channels[c].ptr * 2;
+         for (i = 0; i < len; i++)
+            sum[i] += line[i];
+      }
+      /* Q16 * Q16 -> Q16. */
+      for (i = 0; i < len; i++)
+         sum[i] = dsp_round_shift(sum[i] * amp, 16);
 
       for (c = 0; c < echo->num_channels; c++)
       {
-         echo_l += echo->channels[c].buffer_i[(echo->channels[c].ptr << 1) + 0];
-         echo_r += echo->channels[c].buffer_i[(echo->channels[c].ptr << 1) + 1];
+         int32_t feedback = echo->channels[c].feedback_q;
+         int64_t *line    = echo->channels[c].buffer_i
+            + echo->channels[c].ptr * 2;
+         for (i = 0; i < len; i++)
+            line[i] = echo_sat_q16((int64_t)out[i] * 65536
+                  + dsp_round_shift(sum[i] * feedback, 16));
       }
-
-      /* echo *= amp (Q16 * Q16 -> Q16). */
-      p      = echo_l * echo->amp_q;
-      echo_l = dsp_round_shift(p, 16);
-      p      = echo_r * echo->amp_q;
-      echo_r = dsp_round_shift(p, 16);
-
-      left   = (int64_t)in0 * 65536 + echo_l;   /* Q16 */
-      right  = (int64_t)in1 * 65536 + echo_r;
-
-      for (c = 0; c < echo->num_channels; c++)
+      for (i = 0; i < len; i++)
       {
-         int32_t fbq = echo->channels[c].feedback_q;
-         int64_t fl  = echo_l * fbq;   /* Q32 */
-         int64_t fr  = echo_r * fbq;
-         fl = dsp_round_shift(fl, 16); /* Q16 */
-         fr = dsp_round_shift(fr, 16);
-
-         echo->channels[c].buffer_i[(echo->channels[c].ptr << 1) + 0] =
-               echo_sat_q16((int64_t)in0 * 65536 + fl);
-         echo->channels[c].buffer_i[(echo->channels[c].ptr << 1) + 1] =
-               echo_sat_q16((int64_t)in1 * 65536 + fr);
-
-         echo->channels[c].ptr =
-               (echo->channels[c].ptr + 1) % echo->channels[c].frames;
+         int32_t v = (int32_t)dsp_round_shift(
+               (int64_t)out[i] * 65536 + sum[i], 16);
+         if      (v >  32767) v =  32767;
+         else if (v < -32768) v = -32768;
+         out[i]    = (int16_t)v;
       }
 
-      v = (int32_t)dsp_round_shift(left, 16);
-      if      (v >  32767) v =  32767;
-      else if (v < -32768) v = -32768;
-      out[0] = (int16_t)v;
-
-      v = (int32_t)dsp_round_shift(right, 16);
-      if      (v >  32767) v =  32767;
-      else if (v < -32768) v = -32768;
-      out[1] = (int16_t)v;
+      echo_advance(echo, n);
+      out  += len;
+      left -= n;
    }
 }
 
