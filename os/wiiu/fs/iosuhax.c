@@ -53,6 +53,7 @@
 
 #include <boolean.h>
 #include <retro_atomic.h>
+#include <wiiu/fs.h>
 #include <wiiu/ios.h>
 
 #include "iosuhax.h"
@@ -859,7 +860,8 @@ static int fs_dev_link_r(struct _reent *r, const char *existing,
    return -1;
 }
 
-/* A path call answering one word: 0 or the error in errno */
+/* A path call answering one word: 0 or the error in errno, ENOENT for a
+ * missing entry */
 static int fs_dev_path_op(struct _reent *r, uint32_t cmd, const char *path,
       unsigned n, uint32_t w2)
 {
@@ -874,7 +876,7 @@ static int fs_dev_path_op(struct _reent *r, uint32_t cmd, const char *path,
    if ((res = fsa_path_call(cmd, dev->fsaFd, n, w2, dev->mount_path, rest,
                NULL, 0)) < 0)
    {
-      r->_errno = res;
+      r->_errno = res == FS_ERROR_NOT_FOUND ? ENOENT : res;
       return -1;
    }
    return 0;

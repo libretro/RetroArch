@@ -5,7 +5,7 @@
  * requested length as it was, whatever the buffer's alignment; it
  * returns -1 with errno set when the FS fails; and a seek outside the
  * file, or with a bad origin, fails without moving the position or
- * leaving the device mutex held. */
+ * leaving the device mutex held. Removing a missing file is ENOENT. */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -51,6 +51,7 @@ static uint32_t file_size;
 static uint32_t file_pos;
 static int      fail_next_read;
 static int      mutex_depth;
+static FSStatus remove_result;
 
 const devoptab_t *devoptab_list[STD_MAX];
 
@@ -113,7 +114,7 @@ FSStatus FSMakeDir(FSClient *c, FSCmdBlock *b, const char *p, uint32_t f) { (voi
 FSStatus FSOpenDir(FSClient *c, FSCmdBlock *b, const char *p, FSDirectoryHandle *h, uint32_t f) { (void)c; (void)b; (void)p; (void)h; (void)f; return (FSStatus)-1; }
 FSStatus FSOpenFile(FSClient *c, FSCmdBlock *b, const char *p, const char *m, FSFileHandle *h, uint32_t f) { (void)c; (void)b; (void)p; (void)m; (void)h; (void)f; return (FSStatus)-1; }
 FSStatus FSReadDir(FSClient *c, FSCmdBlock *b, FSDirectoryHandle h, FSDirectoryEntry *e, uint32_t f) { (void)c; (void)b; (void)h; (void)e; (void)f; return (FSStatus)-1; }
-FSStatus FSRemove(FSClient *c, FSCmdBlock *b, const char *p, uint32_t f) { (void)c; (void)b; (void)p; (void)f; return 0; }
+FSStatus FSRemove(FSClient *c, FSCmdBlock *b, const char *p, uint32_t f) { (void)c; (void)b; (void)p; (void)f; return remove_result; }
 FSStatus FSRename(FSClient *c, FSCmdBlock *b, const char *o, const char *n, uint32_t f) { (void)c; (void)b; (void)o; (void)n; (void)f; return 0; }
 FSStatus FSRewindDir(FSClient *c, FSCmdBlock *b, FSDirectoryHandle h, uint32_t f) { (void)c; (void)b; (void)h; (void)f; return 0; }
 void FSShutdown(void) { }
@@ -174,7 +175,11 @@ int main(void)
 {
    struct _reent r;
    char buf[256];
+   char root[] = "/vol";
+   devoptab_t device;
    off_t got;
+
+   memset(&device, 0, sizeof(device));
 
    /* Aligned buffer, length off a line: the case a whole-file read hits
     * when malloc happens to return a line-aligned block. */
@@ -207,6 +212,20 @@ int main(void)
    CHECK(got == -1 && file.pos == 10);
    got = sd_fat_seek_r(&r, &file, 0, 77);
    CHECK(got == -1 && r._errno == EINVAL && file.pos == 10);
+   CHECK(mutex_depth == 0);
+
+   /* A missing file is ENOENT, any other failure is not. */
+   dev.mount_path   = root;
+   device.name      = "sd";
+   device.deviceData = &dev;
+   devoptab_list[3] = &device;
+   remove_result    = FS_STATUS_NOT_FOUND;
+   r._errno         = 0;
+   CHECK(sd_fat_unlink_r(&r, "sd:/gone") == -1 && r._errno == ENOENT);
+   remove_result    = FS_STATUS_PERMISSION_ERROR;
+   CHECK(sd_fat_unlink_r(&r, "sd:/held") == -1 && r._errno != ENOENT);
+   remove_result    = FS_STATUS_OK;
+   CHECK(sd_fat_unlink_r(&r, "sd:/there") == 0);
    CHECK(mutex_depth == 0);
 
    if (failures)

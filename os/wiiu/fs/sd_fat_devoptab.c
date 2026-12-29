@@ -609,7 +609,8 @@ static int sd_fat_unlink_r (struct _reent *r, const char *name)
     OSUnlockMutex(dev->pMutex);
 
     if(result < 0) {
-        r->_errno = result;
+        /* Callers tell a missing file by its errno */
+        r->_errno = result == FS_STATUS_NOT_FOUND ? ENOENT : result;
         return -1;
     }
 
