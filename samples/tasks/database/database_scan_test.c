@@ -1047,16 +1047,16 @@ bool __wrap_database_info_index_job_step(database_info_index_job_t *job,
    return done;
 }
 
-/* Let both files in the regular DAT scan fit in one slice. */
-static bool dat_title_watch;
-static unsigned dat_titles;
+/* Let both files in a regular scan fit in one slice. */
+static bool slice_title_watch;
+static unsigned slice_titles;
 
 bool __real_task_nbio_slice_within_budget(void *ud, size_t avail,
       size_t len);
 bool __wrap_task_nbio_slice_within_budget(void *ud, size_t avail,
       size_t len)
 {
-   if (walk_job || dat_title_watch)
+   if (walk_job || slice_title_watch)
       return true;
    if ((setfp_stall || setfp_yield_n) && setfp_stepped)
    {
@@ -1231,9 +1231,29 @@ static unsigned  order_last[2];
 static unsigned *wa_last;
 static unsigned  wa_count;
 
+/* Sample the reader count as the scanner starts its second set.
+ * It can check the same archive again after a miss. */
+static bool tzu_watch;
+static int tzu_first;
+static int tzu_slow_in;
+
 bool __real_rm3u_is_m3u(const char *path);
 bool __wrap_rm3u_is_m3u(const char *path)
 {
+   if (   path && strstr(path, "tz_unsized")
+         && retro_atomic_load_acquire_size(&scan_tick_tid) == (size_t)current_tid()
+         && tzu_watch && tzu_slow_in < 0
+         && !path_contains_compressed_file(path))
+   {
+      unsigned index;
+      if (sscanf(path_basename(path), "tzu%u", &index) == 1)
+      {
+         if (tzu_first < 0)
+            tzu_first = (int)index;
+         else if (tzu_first != (int)index)
+            tzu_slow_in = retro_atomic_load_acquire_int(&slow_in);
+      }
+   }
    if (path && strstr(path, "reader_order"))
    {
       if (strstr(path, "o_a.rd"))
@@ -6534,20 +6554,11 @@ fixture:
 #define TZU_ZIPS    24
 #define TZU_SLOW_MS 500
 
-/* Linked with --wrap: the scan titles each entry as it begins it, one
- * at a time, so as it begins the second the first one's verdict is in.
- * While title_watch is set, title_slow_in keeps slow_in then. */
-static bool title_watch;
-static int  title_entries;
-static int  title_slow_in;
-
 void __real_task_set_title(retro_task_t *task, char *title);
 void __wrap_task_set_title(retro_task_t *task, char *title)
 {
-   if (dat_title_watch && title && strstr(title, ".bin"))
-      dat_titles++;
-   if (title_watch && title && strstr(title, ".zip") && ++title_entries == 2)
-      title_slow_in = retro_atomic_load_acquire_int(&slow_in);
+   if (slice_title_watch && title && strstr(title, ".bin"))
+      slice_titles++;
    __real_task_set_title(task, title);
 }
 
@@ -6611,17 +6622,17 @@ static void tz_unsized_lane(const char *root)
    retro_atomic_store_release_int(&reader_begun, 0);
    begun_size    = TZ_ZIP_LEN;
    slow_reset(TZ_ZIP_LEN, TZU_SLOW_MS);
-   title_entries = 0;
-   title_slow_in = -1;
-   title_watch   = true;
+   tzu_first     = -1;
+   tzu_slow_in   = -1;
+   tzu_watch     = true;
    started       = run_scan(dir) && scan_completed;
-   title_watch   = false;
+   tzu_watch     = false;
    slow_size     = 0;
    begun_size    = 0;
    rdr           = retro_atomic_load_acquire_int(&reader_begun);
    scan          = retro_atomic_load_acquire_int(&reads_begun) - rdr;
-   after         = title_slow_in < 0 ? -1
-      : retro_atomic_load_acquire_int(&slow_in) - title_slow_in;
+   after         = tzu_slow_in < 0 ? -1
+      : retro_atomic_load_acquire_int(&slow_in) - tzu_slow_in;
    sprintf(detail, "scan %d, readers %d of %u, %d after the ruling "
          "(%u readers)", scan, rdr, TZU_ZIPS, after, n);
    check(   started && scan == 0 && after >= 0 && after <= (int)n,
@@ -15191,6 +15202,18 @@ static void unmatched_lines_run(const char *root, const char *db_dir,
          sizeof(config_get_ptr()->paths.directory_playlist));
    use_queue(threaded);
 
+   if (!threaded)
+   {
+      bool ran;
+      delete_playlists(res_pl);
+      slice_titles = 0;
+      slice_title_watch = true;
+      ran = capture_scan(dat_dir, out, err, true);
+      slice_title_watch = false;
+      check(ran && slice_titles == 1,
+            "one database title for a two-file slice", q);
+   }
+
    /* One archive's member stores no CRC, so it is expanded. */
    delete_playlists(res_pl);
    if (capture_scan(dir, out, err, true))
@@ -15212,13 +15235,13 @@ static void unmatched_lines_run(const char *root, const char *db_dir,
    strlcpy(manual_content_scan_get_dat_file_path_ptr(), dat,
          manual_content_scan_get_dat_file_path_size());
    delete_playlists(res_pl);
-   dat_titles = 0;
-   dat_title_watch = !threaded;
+   slice_titles = 0;
+   slice_title_watch = !threaded;
    if (capture_scan(dat_dir, out, err, true))
       qq_check("DAT", q, out, 1);
-   dat_title_watch = false;
+   slice_title_watch = false;
    if (!threaded)
-      check(dat_titles == 1, "one manual title for a two-file slice", q);
+      check(slice_titles == 1, "one manual title for a two-file slice", q);
 
    manual_content_scan_get_dat_file_path_ptr()[0] = '\0';
    manual_content_scan_set_menu_scan_use_db(

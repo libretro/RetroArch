@@ -1191,46 +1191,28 @@ static bool manual_scan_group_flush_next(manual_scan_handle_t *manual_scan)
    return true;
 }
 #ifdef HAVE_LIBRETRODB
-static enum scan_verdict task_database_iterate_start(retro_task_t *task,
-      database_info_handle_t *db,
-      const char *name)
+static void task_database_iterate_start(manual_scan_handle_t *manual_scan,
+      struct manual_scan_progress *progress, const char *name)
 {
-   char msg[128];
-   const char *basename_path = (name && *name)
-         ? path_basename_nocompression(name) : "";
-   manual_scan_handle_t *manual_scan = NULL;
+   const char *base = (name && *name)
+         ? path_basename_nocompression(name) : NULL;
 
-   msg[0] = '\0';
-
-   if (!task)
-      return SCAN_VERDICT_ERROR;
-
-   if (!(manual_scan = (manual_scan_handle_t*)task->state))
-      return SCAN_VERDICT_ERROR;
-
-   if (basename_path && *basename_path)
-      snprintf(msg, sizeof(msg),
-         STRING_REP_USIZE "/" STRING_REP_USIZE ": \"%s\"...\n",
-         manual_scan->content_list_index + 1,
-         (size_t)manual_scan->content_list->size,
-         basename_path);
-
-   if (*msg)
+   if (base && *base)
    {
-      task_free_title(task);
-      task_set_title(task, strdup(msg));
-      if (manual_scan->content_list->size != 0)
-         task_set_progress(task,
-               roundf((float)manual_scan->content_list_index /
-                  ((float)manual_scan->content_list->size / 100.0f)));
-      RARCH_LOG("[Scanner] %s", msg);
+      size_t count = manual_scan->content_list->size;
+      size_t index = manual_scan->content_list_index;
+
+      progress->file = NULL;
+      snprintf(progress->title, sizeof(progress->title),
+            STRING_REP_USIZE "/" STRING_REP_USIZE ": \"%s\"...\n",
+            index + 1, count, base);
+      progress->percent = roundf((float)index / ((float)count / 100.0f));
+      RARCH_LOG("[Scanner] %s", progress->title);
       if (manual_scan->task_config->cli_scan_output)
-         printf("%s", msg);
+         printf("%s", progress->title);
    }
 
-   db->status = DATABASE_STATUS_ITERATE;
-
-   return SCAN_VERDICT_CONTINUE;
+   manual_scan->handle.status = DATABASE_STATUS_ITERATE;
 }
 
 static void task_database_cue_prune(struct scan_paths *list,
@@ -6948,11 +6930,12 @@ static enum scan_step task_manual_scan_iterate_step(retro_task_t *task,
    database_info_handle_t  *dbinfo  = &manual_scan->handle;
    database_state_handle_t *dbstate = &manual_scan->state;
 #else
-   (void)task;
    (void)b;
 #endif
 
-#ifdef SCAN_HAVE_READERS
+#ifndef SCAN_HAVE_READERS
+   (void)task;
+#else
    switch (manual_scan->status)
    {
       case DATABASE_SCAN_ITERATE_START:
@@ -7056,9 +7039,7 @@ static enum scan_step task_manual_scan_iterate_step(retro_task_t *task,
             task_database_cleanup_state(dbstate);
             dbstate->list_index  = 0;
             dbstate->entry_index = 0;
-            /* A database probe publishes immediately and may park. */
-            progress->percent = -1;
-            task_database_iterate_start(task, dbinfo, content_path);
+            task_database_iterate_start(manual_scan, progress, content_path);
             manual_scan->status = DATABASE_SCAN_ITERATE_CONTENT;
             dbinfo->type = DATABASE_TYPE_ITERATE;
          }
@@ -7290,28 +7271,17 @@ static bool task_manual_scan_iterate_tick(retro_task_t *task,
 {
    struct manual_scan_progress progress;
    nbio_budget_t b;
-   bool finished = false;
+   enum scan_step step = SCAN_STEP_NEXT;
 
    progress.percent = -1;
    progress.file    = NULL;
    task_nbio_slice_open(&b);
    while (task_nbio_slice_within_budget(&b, 0, 0))
    {
-      enum scan_step step = task_manual_scan_iterate_step(task,
-            manual_scan, &b, &progress);
+      step = task_manual_scan_iterate_step(task, manual_scan, &b, &progress);
 
-      if (step == SCAN_STEP_FINISHED)
-      {
-         finished = true;
-         break;
-      }
-      /* A reader's wake ends the park. */
-      if (step == SCAN_STEP_WAIT)
-      {
-         task_queue_park(task, SCAN_READER_PARK_USEC);
-         break;
-      }
-      if (!manual_scan_status_is_iterate(manual_scan->status))
+      if (   step != SCAN_STEP_NEXT
+          || !manual_scan_status_is_iterate(manual_scan->status))
          break;
    }
    if (progress.percent >= 0)
@@ -7329,13 +7299,16 @@ static bool task_manual_scan_iterate_tick(retro_task_t *task,
       task_set_title(task, strdup(progress.title));
       task_set_progress(task, progress.percent);
    }
+   /* Publish the current filename before parking for a reader. */
+   if (step == SCAN_STEP_WAIT)
+      task_queue_park(task, SCAN_READER_PARK_USEC);
    task_nbio_slice_close(&b);
 #ifdef SCAN_HAVE_READERS
    /* The list is done: M3U and END run without the readers. */
    if (!manual_scan_status_is_iterate(manual_scan->status))
       scan_readers_stop(manual_scan);
 #endif
-   return finished;
+   return step == SCAN_STEP_FINISHED;
 }
 
 static const char *manual_scan_cli_name(
