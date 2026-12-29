@@ -13164,6 +13164,7 @@ static void ozone_free(void *data)
       free(ozone->cover_path);
       ozone->cover_path = NULL;
       menu_media_controls_cancel(&ozone->media);
+      menu_media_controls_free_extras(&ozone->media);
       ozone_free_context_textures(ozone);
 
       video_coord_array_free(&ozone->fonts.footer.raster_block.carr);

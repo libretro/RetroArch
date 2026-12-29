@@ -1748,6 +1748,9 @@ typedef struct settings
 
    uint8_t flags;
 
+   /* Owned by the live configuration. */
+   gfx_media_shortcut_t *media_extra;
+   unsigned media_extra_count;
 } settings_t;
 
 /* State slots run 0..999 at most; 'Save State: Slot Size' sets how

@@ -13,6 +13,18 @@ struct gfx_anim_preview_audio_track;
 typedef struct gfx_media_rect { int x, y, w, h; } gfx_media_rect_t;
 #define MEDIA_BUTTON_CAPACITY (10 + MEDIA_SHORTCUTS)
 #define MEDIA_SLOT_HIDDEN (1u << 30)
+typedef struct gfx_media_extra_button
+{
+   gfx_media_rect_t rect;
+   unsigned style, binding, interval;
+} gfx_media_extra_button_t;
+
+typedef struct gfx_media_extra_buffer
+{
+   gfx_media_extra_button_t *data;
+   unsigned capacity;
+} gfx_media_extra_buffer_t;
+
 typedef struct gfx_media_layout
 {
    gfx_media_rect_t panel, timeline, buttons[MEDIA_BUTTON_CAPACITY];
@@ -23,13 +35,18 @@ typedef struct gfx_media_layout
    int unit;
    /* Keep native indices stable for the provider's optional actions. */
    unsigned button_count, shortcut_count;
+   gfx_media_extra_button_t *extra;
    unsigned char binding[MEDIA_SHORTCUTS];
    unsigned short interval[MEDIA_SHORTCUTS];
    bool top;
 } gfx_media_layout_t;
 #define GFX_MEDIA_COUNT(l) ((l).button_count + (l).shortcut_count)
-#define GFX_MEDIA_BINDING(l,i) ((i) < (l).button_count ? (i) : (l).binding[(i)-(l).button_count])
-#define GFX_MEDIA_INTERVAL(l,i) ((i) < (l).button_count ? 0u : (l).interval[(i)-(l).button_count])
+#define GFX_MEDIA_EXTRA(l,i) ((unsigned)(i) >= (l).button_count + MEDIA_SHORTCUTS)
+#define GFX_MEDIA_AT(l,i) ((l).extra[(i)-(l).button_count-MEDIA_SHORTCUTS])
+#define GFX_MEDIA_BUTTON(l,i) (GFX_MEDIA_EXTRA(l,i) ? &GFX_MEDIA_AT(l,i).rect : &(l).buttons[i])
+#define GFX_MEDIA_STYLE(l,i) (GFX_MEDIA_EXTRA(l,i) ? GFX_MEDIA_AT(l,i).style : (l).button_style[i])
+#define GFX_MEDIA_BINDING(l,i) (GFX_MEDIA_EXTRA(l,i) ? GFX_MEDIA_AT(l,i).binding : ((i) < (l).button_count ? (i) : (l).binding[(i)-(l).button_count]))
+#define GFX_MEDIA_INTERVAL(l,i) (GFX_MEDIA_EXTRA(l,i) ? GFX_MEDIA_AT(l,i).interval : ((i) < (l).button_count ? 0u : (l).interval[(i)-(l).button_count]))
 
 enum gfx_media_action
 {
@@ -71,6 +88,9 @@ typedef struct gfx_media_target
    bool subtitle_tracks;
    bool docked, compact_captions, controls_top;
    unsigned placement[MEDIA_SLOT_COUNT], style;
+   const gfx_media_shortcut_t *extra;
+   unsigned extra_count;
+   gfx_media_extra_buffer_t *extra_buffer;
    unsigned appearance[MEDIA_SLOT_COUNT];
    unsigned shortcut[MEDIA_SHORTCUTS]; /* Low four bits: action. Remaining bits: seek seconds. */
    unsigned queue_position, queue_count;
@@ -140,6 +160,7 @@ static INLINE float gfx_media_image_scale(const gfx_media_view_t *view)
 typedef struct gfx_media_mailbox
 {
    gfx_media_view_t views[3];
+   gfx_media_extra_buffer_t extra[3];
    gfx_media_slots_t slots;
 } gfx_media_mailbox_t;
 RETRO_BEGIN_DECLS
@@ -147,6 +168,7 @@ RETRO_BEGIN_DECLS
 unsigned gfx_media_page_directions(unsigned page, unsigned count, bool spread);
 
 void gfx_media_controls_publish(const gfx_media_controls_t *c, gfx_media_mailbox_t *m);
+/* A consumed layout borrows extra buttons until the next receive. */
 bool gfx_media_controls_consume(gfx_media_mailbox_t *m, gfx_media_view_t *out);
 void gfx_media_controls_audio_target(gfx_media_target_t *target,
       const struct gfx_anim_preview *session,

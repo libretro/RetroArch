@@ -6793,7 +6793,7 @@ static bool rgui_media_icon(rgui_t *rgui, unsigned dims, unsigned index,
       enum menu_media_icon icon, const char *label, uint16_t color)
 {
    const gfx_media_view_t *view = menu_media_view(&rgui->media);
-   const gfx_media_rect_t *button = &view->layout.buttons[index];
+   const gfx_media_rect_t *button = GFX_MEDIA_BUTTON(view->layout, index);
    uint32_t *rows;
    int size = MIN(32, MIN(button->w,button->h));
    int left = button->x + (button->w-size)/2;
@@ -6952,9 +6952,9 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
    {
       unsigned action = GFX_MEDIA_BINDING(view->layout, i);
       unsigned seconds = GFX_MEDIA_INTERVAL(view->layout, i);
-      char jump[8];
+      char jump[12];
       const char *caption_text = labels[action];
-      const gfx_media_rect_t *button = &view->layout.buttons[i];
+      const gfx_media_rect_t *button = GFX_MEDIA_BUTTON(view->layout, i);
       bool focused = (view->row_focus && view->focus == i) || view->hover == (int)i;
       bool enabled = view->pages && (action == 2 || action == 3)
             ? (view->directions & (action == 2 ? 1u : 2u)) != 0
@@ -6989,10 +6989,10 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
       x = button->x + (button->w
             - (int)(utf8len(label) * rgui->font_width_stride)) / 2;
       y = button->y + (button->h - (int)VIDEO_SCALE_H(rgui->font_dims)) / 2;
-      if (!focused && !active && (view->layout.button_style[i] & 0xfff))
+      if (!focused && !active && (GFX_MEDIA_STYLE(view->layout, i) & 0xfff))
       {
-         uint32_t bg = menu_media_fill(view->layout.button_style[i], false);
-         int radius = menu_media_radius(view->layout.button_style[i], button);
+         uint32_t bg = menu_media_fill(GFX_MEDIA_STYLE(view->layout, i), false);
+         int radius = menu_media_radius(GFX_MEDIA_STYLE(view->layout, i), button);
          int j;
          for (j = 0; (bg >> 24) && j < button->h; j++)
          {
@@ -9477,6 +9477,7 @@ static void rgui_free(void *data)
    rgui_cancel_thumbnail(0, &rgui->thumbnail_queue_size);
    rgui_cancel_thumbnail(1, &rgui->left_thumbnail_queue_size);
    rgui_media_close(rgui, false);
+   menu_media_controls_free_extras(&rgui->media);
    rgui_camera_close(rgui);
    scaler_ctx_gen_reset(&rgui->image_scaler);
    free(rgui->camera_row);

@@ -4,74 +4,187 @@
 #define MEDIA_EDIT_ACTIVE (1 << 16)
 #define MEDIA_EDIT_DRAG   (1 << 17)
 #define MEDIA_EDIT_SNAP   (1 << 18)
-#define MEDIA_EDIT_SLOT_MASK 4095
+#define MEDIA_EDIT_SLOT_MASK (MEDIA_SLOT_LIMIT - 1)
 #define MEDIA_EDIT_PROPERTY(p) ((p) << 12)
 #define MEDIA_EDIT_PROP_MASK MEDIA_EDIT_PROPERTY(15)
 #define MEDIA_EDIT_SLOT(v) ((v) & MEDIA_EDIT_SLOT_MASK)
 #define MEDIA_EDIT_PROP(v) (((v) >> 12) & 15)
-static retro_atomic_int_t media_group[MEDIA_SLOT_COUNT];
-
-static bool media_grouped(int slot)
+#define MEDIA_HISTORY_SIZE 32
+#define MEDIA_PAGE_SIZE 32
+struct media_element
 {
-   return retro_atomic_load_acquire_int(&media_group[slot]) != 0;
-}
+   retro_atomic_int_t placement, appearance, binding, group;
+   gfx_media_rect_t rect;
+   unsigned original;
+   gfx_media_shortcut_t history[MEDIA_HISTORY_SIZE];
+};
 
-static retro_atomic_int_t media_appearance[MEDIA_SLOT_COUNT];
+/* Pages stay at stable addresses until menu teardown. Publish the new
+ * length only after installing the page so drawing can continue. */
+static struct media_element media_inline[MEDIA_SLOT_COUNT];
+static struct media_element *media_pages[MEDIA_SLOT_LIMIT / MEDIA_PAGE_SIZE];
+static retro_atomic_int_t media_extra_count;
+static gfx_media_extra_buffer_t media_preview_buffer;
+static gfx_media_shortcut_t *media_preview;
+static unsigned media_preview_capacity;
 static retro_atomic_int_t media_edit_view, media_edit_style;
-static retro_atomic_int_t media_slots[MEDIA_SLOT_COUNT];
-static retro_atomic_int_t media_bindings[MEDIA_SHORTCUTS];
 static bool media_right_held, media_delete_held;
-
-static unsigned media_edit_binding(int slot)
-{
-   return retro_atomic_load_acquire_int(&media_bindings[slot-MEDIA_SLOT_SHORTCUT]);
-}
 static struct
 {
    int x, y;
    bool resizing;
-   gfx_media_rect_t rect[MEDIA_SLOT_COUNT];
-   unsigned original[MEDIA_SLOT_COUNT];
 } media_gesture;
+
+static int media_slot_count(void)
+{
+   return MEDIA_SLOT_COUNT + retro_atomic_load_acquire_int(&media_extra_count);
+}
+
+static struct media_element *media_element(int slot)
+{
+   if (slot < MEDIA_SLOT_COUNT)
+      return &media_inline[slot];
+   slot -= MEDIA_SLOT_COUNT;
+   return &media_pages[slot / MEDIA_PAGE_SIZE][slot % MEDIA_PAGE_SIZE];
+}
+
+static bool media_ensure_slot(int slot)
+{
+   int i;
+   unsigned count;
+   if (slot < 0)
+      return false;
+   if (slot < media_slot_count())
+      return true;
+   if (slot >= MEDIA_SLOT_LIMIT)
+      return false;
+   count = slot + 1 - MEDIA_SLOT_COUNT;
+   if (count > media_preview_capacity)
+   {
+      gfx_media_shortcut_t *items = (gfx_media_shortcut_t*)
+            realloc(media_preview, count * sizeof(*items));
+      if (!items)
+         return false;
+      media_preview = items;
+      media_preview_capacity = count;
+   }
+   for (i = media_slot_count(); i <= slot; i++)
+   {
+      struct media_element **page = &media_pages[(i-MEDIA_SLOT_COUNT) / MEDIA_PAGE_SIZE];
+      if (!*page)
+      {
+         *page = (struct media_element*)calloc(MEDIA_PAGE_SIZE, sizeof(**page));
+         if (!*page)
+            return false;
+      }
+   }
+   retro_atomic_store_release_int(&media_extra_count, count);
+   return true;
+}
+
+static void media_edit_free(void)
+{
+   unsigned i;
+   for (i = 0; i < ARRAY_SIZE(media_pages); i++)
+   {
+      free(media_pages[i]);
+      media_pages[i] = NULL;
+   }
+   free(media_preview_buffer.data);
+   memset(&media_preview_buffer, 0, sizeof(media_preview_buffer));
+   free(media_preview);
+   media_preview = NULL;
+   media_preview_capacity = 0;
+   retro_atomic_store_release_int(&media_extra_count, 0);
+}
+
+static bool media_grouped(int slot)
+{
+   return retro_atomic_load_acquire_int(&media_element(slot)->group) != 0;
+}
+
+static unsigned media_edit_binding(int slot)
+{
+   return retro_atomic_load_acquire_int(&media_element(slot)->binding);
+}
 
 static unsigned media_edit_get(int i)
 {
-   return retro_atomic_load_acquire_int(&media_slots[i]);
+   return retro_atomic_load_acquire_int(&media_element(i)->placement);
 }
 
-static void media_edit_target(gfx_media_target_t *target)
+static gfx_media_shortcut_t media_read_element(int i)
+{
+   gfx_media_shortcut_t item;
+   item.placement = media_edit_get(i);
+   item.appearance = retro_atomic_load_acquire_int(&media_element(i)->appearance);
+   item.binding = media_edit_binding(i);
+   return item;
+}
+
+static void media_write_element(int i, const gfx_media_shortcut_t *item)
+{
+   struct media_element *element = media_element(i);
+   retro_atomic_store_release_int(&element->placement, item ? item->placement : 0);
+   retro_atomic_store_release_int(&element->appearance, item ? item->appearance : 0);
+   retro_atomic_store_release_int(&element->binding, item ? item->binding : 0);
+}
+
+static bool media_edit_target(gfx_media_target_t *target)
 {
    int i;
+   bool changed;
    for (i = 0; i < MEDIA_SLOT_COUNT; i++)
    {
       target->placement[i] = media_edit_get(i);
-      target->appearance[i] = retro_atomic_load_acquire_int(&media_appearance[i]);
+      target->appearance[i] = retro_atomic_load_acquire_int(&media_element(i)->appearance);
+   }
+   target->extra_count = media_slot_count() - MEDIA_SLOT_COUNT;
+   target->extra = media_preview;
+   target->extra_buffer = &media_preview_buffer;
+   changed = target->extra_count != media_demo.target.extra_count;
+   for (i = 0; i < (int)target->extra_count; i++)
+   {
+      gfx_media_shortcut_t item = media_read_element(MEDIA_SLOT_COUNT+i);
+      if (!changed && memcmp(&item, &media_preview[i], sizeof(item)))
+         changed = true;
+      media_preview[i] = item;
    }
    target->style = retro_atomic_load_acquire_int(&media_edit_style);
    for (i = 0; i < MEDIA_SHORTCUTS; i++)
       target->shortcut[i] = media_edit_binding(MEDIA_SLOT_SHORTCUT+i);
+   return changed;
 }
 
-static void media_edit_open(settings_t *s)
+static bool media_edit_open(settings_t *s)
 {
    int i;
+   if (s && (s->media_extra_count > MEDIA_SLOT_LIMIT - MEDIA_SLOT_COUNT ||
+         !media_ensure_slot(MEDIA_SLOT_COUNT - 1 + (int)s->media_extra_count)))
+      return false;
+   for (i = MEDIA_SLOT_COUNT; i < media_slot_count(); i++)
+      media_write_element(i, s && (unsigned)(i-MEDIA_SLOT_COUNT) < s->media_extra_count ?
+            &s->media_extra[i-MEDIA_SLOT_COUNT] : NULL);
+   if (s)
+      retro_atomic_store_release_int(&media_extra_count, s->media_extra_count);
    for (i = 0; i < MEDIA_SLOT_COUNT; i++)
    {
-      retro_atomic_store_release_int(&media_slots[i], s ? s->uints.media_control_layout[i] & 0x7fffffff : 0);
-      retro_atomic_store_release_int(&media_appearance[i], s ? s->uints.media_control_appearance[i] & 0xfff : 0);
+      retro_atomic_store_release_int(&media_element(i)->placement, s ? s->uints.media_control_layout[i] & 0x7fffffff : 0);
+      retro_atomic_store_release_int(&media_element(i)->appearance, s ? s->uints.media_control_appearance[i] & 0xfff : 0);
    }
    for (i = 0; i < MEDIA_SHORTCUTS; i++)
    {
       unsigned binding = s ? s->uints.media_control_shortcut[i] : 0;
       if ((binding & 15) >= MEDIA_SLOT_TIMELINE || (binding >> 4) > 600)
          binding = 0;
-      retro_atomic_store_release_int(&media_bindings[i], binding);
+      retro_atomic_store_release_int(&media_element(MEDIA_SLOT_SHORTCUT+i)->binding, binding);
    }
-   for (i = 0; i < MEDIA_SLOT_COUNT; i++)
-      retro_atomic_store_release_int(&media_group[i], 0);
+   for (i = 0; i < media_slot_count(); i++)
+      retro_atomic_store_release_int(&media_element(i)->group, 0);
    media_right_held = media_delete_held = true;
    retro_atomic_store_release_int(&media_edit_style, s ? s->uints.media_control_style & 0xffff : 0);
    retro_atomic_store_release_int(&media_edit_view, MEDIA_EDIT_SNAP);
+   return true;
 }
 
 static void media_edit_reset(void)
@@ -79,14 +192,35 @@ static void media_edit_reset(void)
    media_edit_open(NULL);
 }
 
-static void media_edit_apply(settings_t *s)
+static bool media_edit_apply(settings_t *s)
 {
    unsigned style = retro_atomic_load_acquire_int(&media_edit_style);
+   unsigned count = media_slot_count() - MEDIA_SLOT_COUNT;
    int i;
+   while (count && !media_edit_get(MEDIA_SLOT_COUNT+count-1))
+      count--;
+   for (i = 0; i < (int)count; i++)
+      media_preview[i] = media_read_element(MEDIA_SLOT_COUNT+i);
+   if (count != s->media_extra_count || (count &&
+         memcmp(s->media_extra, media_preview, count * sizeof(*media_preview))))
+   {
+      gfx_media_shortcut_t *items = NULL;
+      if (count)
+      {
+         items = (gfx_media_shortcut_t*)malloc(count * sizeof(*items));
+         if (!items)
+            return false;
+         memcpy(items, media_preview, count * sizeof(*items));
+      }
+      free(s->media_extra);
+      s->media_extra = items;
+      s->media_extra_count = count;
+      s->flags |= SETTINGS_FLG_MODIFIED;
+   }
    for (i = 0; i < MEDIA_SLOT_COUNT; i++)
    {
       unsigned value = media_edit_get(i);
-      unsigned look = retro_atomic_load_acquire_int(&media_appearance[i]);
+      unsigned look = retro_atomic_load_acquire_int(&media_element(i)->appearance);
       if (s->uints.media_control_appearance[i] != look)
       {
          s->uints.media_control_appearance[i] = look;
@@ -112,6 +246,7 @@ static void media_edit_apply(settings_t *s)
       s->uints.media_control_style = style;
       s->flags |= SETTINGS_FLG_MODIFIED;
    }
+   return true;
 }
 
 static gfx_media_rect_t media_edit_rect(const gfx_media_layout_t *l,
@@ -168,10 +303,10 @@ static void media_edit_move(int state, int x, int y, int w, int h)
    int i, slot = MEDIA_EDIT_SLOT(state);
    bool grouped = media_grouped(slot);
    int dx = x - media_gesture.x, dy = y - media_gesture.y;
-   gfx_media_rect_t anchor = media_gesture.rect[slot];
+   gfx_media_rect_t anchor = media_element(slot)->rect;
    if (media_gesture.resizing)
    {
-      unsigned value = media_gesture.original[slot];
+      unsigned value = media_element(slot)->original;
       int sx = (value >> 18) & 63;
       int sy = (value >> 24) & 63;
       int width = MAX(6, MIN(w-anchor.x, anchor.w+dx));
@@ -181,7 +316,7 @@ static void media_edit_move(int state, int x, int y, int w, int h)
       value = (MIN(63, MAX(2, sx)) << 18) | (MIN(63, MAX(2, sy)) << 24);
       anchor.w = width;
       anchor.h = height;
-      retro_atomic_store_release_int(&media_slots[slot], media_edit_pack(anchor, value, w, h));
+      retro_atomic_store_release_int(&media_element(slot)->placement, media_edit_pack(anchor, value, w, h));
       return;
    }
    if (state & MEDIA_EDIT_SNAP)
@@ -190,23 +325,23 @@ static void media_edit_move(int state, int x, int y, int w, int h)
       dx = ((anchor.x + dx + grid/2) / grid) * grid - anchor.x;
       dy = ((anchor.y + dy + grid/2) / grid) * grid - anchor.y;
    }
-   for (i = 0; i < MEDIA_SLOT_COUNT; i++)
+   for (i = 0; i < media_slot_count(); i++)
    {
-      gfx_media_rect_t r = media_gesture.rect[i];
+      gfx_media_rect_t r = media_element(i)->rect;
       if (!(grouped ? media_grouped(i) : slot == i) || !r.w)
          continue;
       dx = MAX(-r.x, MIN(dx, w-r.x-r.w));
       dy = MAX(-r.y, MIN(dy, h-r.y-r.h));
    }
-   for (i = 0; i < MEDIA_SLOT_COUNT; i++)
+   for (i = 0; i < media_slot_count(); i++)
    {
-      gfx_media_rect_t r = media_gesture.rect[i];
+      gfx_media_rect_t r = media_element(i)->rect;
       if (!(grouped ? media_grouped(i) : slot == i) || !r.w)
          continue;
       r.x += dx;
       r.y += dy;
-      retro_atomic_store_release_int(&media_slots[i],
-            media_edit_pack(r, media_gesture.original[i], w, h));
+      retro_atomic_store_release_int(&media_element(i)->placement,
+            media_edit_pack(r, media_element(i)->original, w, h));
    }
 }
 
@@ -225,13 +360,13 @@ static retro_atomic_int_t media_popup_pos;
 static int media_edit_spare(void)
 {
    int i;
-   for (i = MEDIA_SLOT_SHORTCUT; i < MEDIA_SLOT_COUNT; i++)
+   for (i = MEDIA_SLOT_SHORTCUT; i < media_slot_count(); i++)
       if (!media_edit_get(i))
          return i;
-   for (i = MEDIA_SLOT_SHORTCUT; i < MEDIA_SLOT_COUNT; i++)
+   for (i = MEDIA_SLOT_SHORTCUT; i < media_slot_count(); i++)
       if (media_edit_get(i) & MEDIA_SLOT_HIDDEN)
          return i;
-   return -1;
+   return i < MEDIA_SLOT_LIMIT ? i : -1;
 }
 
 static bool media_edit_can_duplicate(int slot)
@@ -302,7 +437,7 @@ static bool media_edit_context(enum menu_action *action, int w, int h,
       else if (!inside && y >= overlay_canvas_bar(h) &&
             gfx_media_preview_layout(&base, w, h, media_demo.scale_percent, media_demo.layout.top))
       {
-         for (i = 0; i < MEDIA_SLOT_COUNT; i++)
+         for (i = 0; i < media_slot_count(); i++)
          {
             gfx_media_rect_t r = media_edit_rect(&base, i, media_edit_get(i), w, h);
             if (x >= r.x && x < r.x+r.w && y >= r.y && y < r.y+r.h &&
@@ -313,7 +448,7 @@ static bool media_edit_context(enum menu_action *action, int w, int h,
             hit = media_edit_spare();
       }
       state = MEDIA_EDIT_CLOSE(state);
-      if (hit >= 0)
+      if (hit >= 0 && media_ensure_slot(hit))
       {
          gfx_media_controls_cancel_pointer(&media_demo);
          media_demo.row_focus = false;
@@ -371,19 +506,19 @@ static bool media_edit_context(enum menu_action *action, int w, int h,
       r = media_edit_rect(&base, slot, size, w, h);
       r.x = VIDEO_POS_X(origin) - r.w/2;
       r.y = MAX(overlay_canvas_bar(h), VIDEO_POS_Y(origin) - r.h/2);
-      retro_atomic_store_release_int(&media_slots[slot], media_edit_pack(r, size, w, h));
+      retro_atomic_store_release_int(&media_element(slot)->placement, media_edit_pack(r, size, w, h));
    }
    else if (item == 3)
    {
-      retro_atomic_store_release_int(&media_slots[slot], media_edit_get(slot) | MEDIA_SLOT_HIDDEN);
-      retro_atomic_store_release_int(&media_group[slot], 0);
+      retro_atomic_store_release_int(&media_element(slot)->placement, media_edit_get(slot) | MEDIA_SLOT_HIDDEN);
+      retro_atomic_store_release_int(&media_element(slot)->group, 0);
    }
    else if (item == 2)
    {
-      retro_atomic_store_release_int(&media_slots[slot], 0);
-      retro_atomic_store_release_int(&media_appearance[slot], 0);
+      retro_atomic_store_release_int(&media_element(slot)->placement, 0);
+      retro_atomic_store_release_int(&media_element(slot)->appearance, 0);
       if (slot >= MEDIA_SLOT_SHORTCUT)
-         retro_atomic_store_release_int(&media_bindings[slot-MEDIA_SLOT_SHORTCUT], 0);
+         retro_atomic_store_release_int(&media_element(slot)->binding, 0);
    }
    else if (item == 1 && media_edit_can_duplicate(slot))
    {
@@ -392,15 +527,17 @@ static bool media_edit_context(enum menu_action *action, int w, int h,
       gfx_media_rect_t r;
       gfx_media_layout_t base;
       gfx_media_preview_layout(&base, w, h, media_demo.scale_percent, media_demo.layout.top);
+      if (!media_ensure_slot(next))
+         return true;
       r = media_edit_rect(&base, slot, media_edit_get(slot), w, h);
       if (r.y >= base.panel.y && r.y < base.panel.y+base.panel.h)
          r.y = base.top ? base.panel.y+base.panel.h+row/4 : base.panel.y-r.h-row/4;
       else
          r.y += r.y > h/2 ? -r.h-row/4 : r.h+row/4;
-      retro_atomic_store_release_int(&media_appearance[next],
-            retro_atomic_load_acquire_int(&media_appearance[slot]));
-      retro_atomic_store_release_int(&media_bindings[next-MEDIA_SLOT_SHORTCUT], binding);
-      retro_atomic_store_release_int(&media_slots[next], media_edit_pack(r, media_edit_get(slot), w, h));
+      retro_atomic_store_release_int(&media_element(next)->appearance,
+            retro_atomic_load_acquire_int(&media_element(slot)->appearance));
+      retro_atomic_store_release_int(&media_element(next)->binding, binding);
+      retro_atomic_store_release_int(&media_element(next)->placement, media_edit_pack(r, media_edit_get(slot), w, h));
       slot = next;
       state = (state & ~MEDIA_EDIT_SLOT_MASK) | next;
    }
@@ -477,19 +614,19 @@ static bool media_edit_input(enum menu_action *action, int w, int h, bool down,
    if (tap && !inside)
    {
       int hit = -1;
-      for (i = 0; i < MEDIA_SLOT_COUNT; i++)
+      for (i = 0; i < media_slot_count(); i++)
       {
          unsigned v = media_edit_get(i);
          gfx_media_rect_t r = media_edit_rect(&base, i, v, w, h);
-         media_gesture.rect[i] = r;
-         media_gesture.original[i] = v;
+         media_element(i)->rect = r;
+         media_element(i)->original = v;
          if (x >= r.x && x < r.x+r.w && y >= r.y && y < r.y+r.h &&
                (hit < 0 || i < MEDIA_SLOT_TIMELINE || i >= MEDIA_SLOT_SHORTCUT || i == slot))
             hit = i;
       }
       if (hit >= 0)
       {
-         gfx_media_rect_t r = media_gesture.rect[hit];
+         gfx_media_rect_t r = media_element(hit)->rect;
          int handle = MIN(MIN(r.w, r.h)/2, base.unit/3);
          media_gesture.resizing = hit == slot && x >= r.x+r.w-handle && y >= r.y+r.h-handle;
          media_gesture.x = x;
@@ -520,7 +657,10 @@ static bool media_edit_input(enum menu_action *action, int w, int h, bool down,
       step = *action == MENU_ACTION_LEFT ? -1 : 1;
       if (*focus == 0)
       {
-         int next = (slot + MEDIA_SLOT_COUNT + step) % MEDIA_SLOT_COUNT;
+         int count = media_slot_count();
+         int next = (slot + count + step) % count;
+         if (step > 0 && !next && media_edit_spare() == count && media_ensure_slot(count))
+            next = count;
          state = (state & ~MEDIA_EDIT_SLOT_MASK) | next;
          if (next >= MEDIA_SLOT_SHORTCUT && (slot < MEDIA_SLOT_SHORTCUT || prop == MP_INTERVAL))
             state = (state & ~MEDIA_EDIT_PROP_MASK) | MEDIA_EDIT_PROPERTY(MP_ACTION);
@@ -555,7 +695,9 @@ static bool media_edit_input(enum menu_action *action, int w, int h, bool down,
          if (!value && slot >= MEDIA_SLOT_SHORTCUT)
          {
             int index = slot - MEDIA_SLOT_SHORTCUT;
-            int y = 90 + 48 * (index / 4);
+            /* Offset later groups within the grid without overflowing
+             * the nine-bit normalized coordinates. */
+            int y = 90 + 48 * ((index / 4) % 8) + (index / 32) % 32;
             value = (20 << 18) | (20 << 24) | (64 + 128 * (index % 4)) |
                   ((base.top ? 512-y : y) << 9);
          }
@@ -565,15 +707,15 @@ static bool media_edit_input(enum menu_action *action, int w, int h, bool down,
             value ^= MEDIA_SLOT_HIDDEN;
       }
       else if (prop == MP_GROUP)
-         retro_atomic_store_release_int(&media_group[slot], !media_grouped(slot));
+         retro_atomic_store_release_int(&media_element(slot)->group, !media_grouped(slot));
       else if (prop == MP_SNAP)
          state ^= MEDIA_EDIT_SNAP;
       else if (prop == MP_RESET)
       {
          value = 0;
-         retro_atomic_store_release_int(&media_appearance[slot], 0);
+         retro_atomic_store_release_int(&media_element(slot)->appearance, 0);
          if (slot >= MEDIA_SLOT_SHORTCUT)
-            retro_atomic_store_release_int(&media_bindings[slot-MEDIA_SLOT_SHORTCUT], 0);
+            retro_atomic_store_release_int(&media_element(slot)->binding, 0);
       }
       else if (prop == MP_ACTION || prop == MP_INTERVAL)
       {
@@ -584,13 +726,13 @@ static bool media_edit_input(enum menu_action *action, int w, int h, bool down,
             command = (command + step + MEDIA_SLOT_TIMELINE) % MEDIA_SLOT_TIMELINE;
          else
             seconds = MAX(0, MIN(600, seconds+step));
-         retro_atomic_store_release_int(&media_bindings[slot-MEDIA_SLOT_SHORTCUT], command | (seconds << 4));
+         retro_atomic_store_release_int(&media_element(slot)->binding, command | (seconds << 4));
       }
       else if (prop >= MP_COLOR)
       {
          bool local = prop <= MP_RADIUS;
          int shift = (prop - (prop >= MP_ALL_COLOR ? MP_ALL_COLOR : MP_COLOR))*4;
-         retro_atomic_int_t *field = local ? &media_appearance[slot] : &media_edit_style;
+         retro_atomic_int_t *field = local ? &media_element(slot)->appearance : &media_edit_style;
          int style = retro_atomic_load_acquire_int(field);
          int count = (shift ? 11 : 8) + local;
          int next = (((style >> shift) & 15) + step + count) % count;
@@ -607,7 +749,7 @@ static bool media_edit_input(enum menu_action *action, int w, int h, bool down,
          next = MAX(limit == 511 ? 0 : 2, MIN(limit, next));
          value = (value & ~(limit << shift)) | (next << shift);
       }
-      retro_atomic_store_release_int(&media_slots[slot], value);
+      retro_atomic_store_release_int(&media_element(slot)->placement, value);
       retro_atomic_store_release_int(&media_edit_view, state);
    }
    return true;
@@ -699,7 +841,7 @@ static void media_edit_label(char *text, size_t len, int row, int state)
       int shift = (prop - (prop >= MP_ALL_COLOR ? MP_ALL_COLOR : MP_COLOR))*4;
       int n;
       if (local)
-         style = retro_atomic_load_acquire_int(&media_appearance[slot]);
+         style = retro_atomic_load_acquire_int(&media_element(slot)->appearance);
       n = ((style >> shift) & 15) - local;
       if (n < 0)
          name = msg_hash_to_str(MSG_MEDIA_LAYOUT_AUTO);
@@ -781,7 +923,7 @@ static void media_edit_draw(void *ctx, unsigned dims, menu_grid_rect_t rect,
    }
    media_edit_fill(ctx, dims, rect, blend, r.x, r.y, r.w, r.h, menu_media_fill(style, true));
    /* Paint shortcuts last, matching playback hit priority. */
-   for (i = 0; i < MEDIA_SLOT_COUNT; i++)
+   for (i = 0; i < media_slot_count(); i++)
    {
       int item = i < 3 ? MEDIA_SLOT_TRACK-i : i < MEDIA_SLOT_SHORTCUT ?
             i-3 : i;
@@ -808,7 +950,7 @@ static void media_edit_draw(void *ctx, unsigned dims, menu_grid_rect_t rect,
       else
       {
          int side = MAX(1, MIN(r.w, r.h)*3/4);
-         unsigned look = gfx_media_button_style(style, retro_atomic_load_acquire_int(&media_appearance[item]));
+         unsigned look = gfx_media_button_style(style, retro_atomic_load_acquire_int(&media_element(item)->appearance));
          int radius = menu_media_radius(look, &r);
          int y;
          int binding = item >= MEDIA_SLOT_SHORTCUT ? (int)media_edit_binding(item) : item;
@@ -816,7 +958,7 @@ static void media_edit_draw(void *ctx, unsigned dims, menu_grid_rect_t rect,
          int seek = binding >> 4 ? binding >> 4 : MEDIA_SEEK(draft);
          int button = item >= MEDIA_SLOT_SHORTCUT ? item-MEDIA_SLOT_SHORTCUT+7 :
                item >= MEDIA_SLOT_AUDIO ? -2 : item;
-         uint32_t bg = (view >> 19) == button+1 ? 0xff087972 : menu_media_fill(look, false);
+         uint32_t bg = retro_atomic_load_acquire_int(&media_demo_button) == button ? 0xff087972 : menu_media_fill(look, false);
          unsigned icon = command ? command+1 : (view & (1 << 18)) ? MEDIA_ICON_PLAY : MEDIA_ICON_PAUSE;
          for (y = 0; y < radius; y++)
          {

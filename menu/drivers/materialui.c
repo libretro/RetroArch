@@ -13463,7 +13463,7 @@ static void materialui_draw_media_tip(materialui_handle_t *mui,
       if (!mui->media_tip.width)
          mui->media_tip.width = font_driver_get_message_width((void*)font,text,strlen(text),scale);
       width = mui->media_tip.width;
-      button = &view->layout.buttons[view->hover];
+      button = GFX_MEDIA_BUTTON(view->layout, view->hover);
       center = button->x+button->w/2;
    }
    if (width > w-4*pad)
@@ -13484,18 +13484,20 @@ static void materialui_draw_media_tip(materialui_handle_t *mui,
 
 static bool materialui_draw_media_button(void *driver, gfx_display_t *disp,
       void *userdata, unsigned dims, const gfx_media_rect_t *button,
-      bool primary, bool paused, bool focused, bool enabled)
+      bool primary, bool paused, bool focused, bool enabled, unsigned index)
 {
    materialui_handle_t *mui = (materialui_handle_t*)driver;
    const gfx_media_view_t *view = menu_media_view(&mui->media);
-   unsigned index = (unsigned)(button - view->layout.buttons);
+   bool animate = index < MEDIA_BUTTON_CAPACITY;
    bool selected = focused && view->row_focus && view->focus == index;
    bool pressed = enabled && view->button_pressed && view->hover == (int)index;
    bool hover = enabled && !view->dragging && view->hover == (int)index &&
          (pressed || mui->pointer.type == MENU_POINTER_MOUSE);
-   float highlight = materialui_control_position(&mui->media_buttons[index].hover,
+   float highlight = !animate ? (hover ? 1.0f : 0.0f) :
+         materialui_control_position(&mui->media_buttons[index].hover,
          hover, hover ? MUI_ANIM_DURATION_TOUCH_IN : MUI_ANIM_DURATION_TOUCH_OUT);
-   float push = materialui_control_position(&mui->media_buttons[index].press,
+   float push = !animate ? (pressed ? 1.0f : 0.0f) :
+         materialui_control_position(&mui->media_buttons[index].press,
          pressed, pressed ? MUI_ANIM_DURATION_TOUCH_IN : MUI_ANIM_DURATION_TOUCH_OUT);
    int size = MIN(button->w, button->h);
    int inset = enabled ? (int)(size * 0.075f * push + 0.5f) : 0;
@@ -13508,14 +13510,15 @@ static bool materialui_draw_media_button(void *driver, gfx_display_t *disp,
           (action == MENU_ENUM_LABEL_VALUE_MEDIA_TIP_SHADERS && disp->media_shader_active));
    float tone = (action == MENU_ENUM_LABEL_VALUE_MEDIA_TIP_SUBTITLES ||
          action == MENU_ENUM_LABEL_VALUE_MEDIA_TIP_SHADERS)
-         ? materialui_control_position(&mui->media_buttons[index].tone, toggled, 160.0f)
+         ? !animate ? (toggled ? 1.0f : 0.0f) :
+         materialui_control_position(&mui->media_buttons[index].tone, toggled, 160.0f)
          : 0.0f;
    bool tonal = tone > 0.0f && (action == MENU_ENUM_LABEL_VALUE_MEDIA_TIP_SUBTITLES
          ? GFX_SURFACE_HANDLE(mui->textures.browser_icons[MUI_MEDIA_CAPTIONS])
          : GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_SHADERS]));
    float fill[16], ink[16];
-   uint32_t custom = menu_media_fill(view->layout.button_style[index], false);
-   unsigned base = (view->layout.button_style[index] & 7) ? custom & 0xffffff :
+   uint32_t custom = menu_media_fill(GFX_MEDIA_STYLE(view->layout, index), false);
+   unsigned base = (GFX_MEDIA_STYLE(view->layout, index) & 7) ? custom & 0xffffff :
          accent ? 0x69E1DD : 0x292929;
    unsigned active = accent ? 0xFFFFFF : 0x0D7373;
    if (!enabled)
@@ -13544,7 +13547,7 @@ static bool materialui_draw_media_button(void *driver, gfx_display_t *disp,
    materialui_draw_indicator(mui, disp, userdata, dims,
          button->x + inset, button->y + inset,
          button->w - 2*inset, button->h - 2*inset,
-         (view->layout.button_style[index] & 0xf00) ? MAX(0, menu_media_radius(view->layout.button_style[index], button) - inset) :
+         (GFX_MEDIA_STYLE(view->layout, index) & 0xf00) ? MAX(0, menu_media_radius(GFX_MEDIA_STYLE(view->layout, index), button) - inset) :
          (size - 2*inset) * MUI_CORNER / MUI_MASK_SIZE, fill);
    if (!accent)
    {
@@ -15498,6 +15501,7 @@ static void materialui_free(void *data)
 
    materialui_popup_close(mui);
    menu_media_controls_cancel(&mui->media);
+   menu_media_controls_free_extras(&mui->media);
    materialui_release_previous_picture(mui);
    gfx_thumbnail_reset(mui->browser_thumbnail);
    materialui_free_textures(mui);

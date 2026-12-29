@@ -49,6 +49,7 @@ typedef struct menu_media_controls
    gfx_media_subtitle_t *subtitle; /* main thread */
    gfx_media_controls_t controls; /* main thread */
    gfx_media_mailbox_t mailbox;
+   gfx_media_extra_buffer_t extra_buffer;
    struct menu_media_label_cache labels;
    bool animate_buttons;
    int64_t button_time;
@@ -127,6 +128,7 @@ bool menu_media_controls_preset_applied(menu_media_controls_t *media);
 bool menu_media_controls_toggle_shaders(menu_media_controls_t *media);
 bool menu_media_controls_release(menu_media_controls_t *media,
       unsigned x, unsigned y, int64_t now);
+void menu_media_controls_free_extras(menu_media_controls_t *media);
 void menu_media_controls_cancel(menu_media_controls_t *media);
 void menu_media_controls_context_reset(menu_media_controls_t *media, bool preserve);
 void menu_media_controls_resume(menu_media_controls_t *media,
@@ -143,7 +145,7 @@ void menu_media_controls_frame(menu_media_controls_t *media, bool retained_pictu
 /* Return true when the driver supplied the icon in place of the label. */
 typedef bool (*menu_media_button_t)(void *driver, gfx_display_t *display,
       void *userdata, unsigned dims, const gfx_media_rect_t *button,
-      bool primary, bool paused, bool focused, bool enabled);
+      bool primary, bool paused, bool focused, bool enabled, unsigned index);
 typedef void (*menu_media_timeline_t)(void *driver, gfx_display_t *display,
       void *userdata, unsigned dims, const gfx_media_view_t *view, int progress);
 void menu_media_controls_draw_custom(menu_media_controls_t *media,

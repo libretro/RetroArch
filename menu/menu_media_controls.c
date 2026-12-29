@@ -446,6 +446,9 @@ bool menu_media_controls_update(menu_media_controls_t *media,
    memcpy(active.shortcut, settings->uints.media_control_shortcut, sizeof(active.shortcut));
    memcpy(active.appearance, settings->uints.media_control_appearance, sizeof(active.appearance));
    active.style = settings->uints.media_control_style;
+   active.extra = settings->media_extra;
+   active.extra_count = settings->media_extra_count;
+   active.extra_buffer = &media->extra_buffer;
    active.controls_top = settings->bools.media_player_controls_top;
    media->controls.scale_percent = settings->uints.media_player_controls_scale;
    if (gfx_media_controls_update(&media->controls, &active, width, height, now))
@@ -927,6 +930,16 @@ void menu_media_controls_subtitle_caption(const gfx_media_subtitle_view_t *view,
       : view->discovering ? msg_hash_to_str(MSG_LOADING)
       : view->track;
    snprintf(text, size, "CC: %s", track);
+}
+
+void menu_media_controls_free_extras(menu_media_controls_t *media)
+{
+   unsigned i;
+   free(media->extra_buffer.data);
+   memset(&media->extra_buffer, 0, sizeof(media->extra_buffer));
+   for (i = 0; i < 3; i++)
+      free(media->mailbox.extra[i].data);
+   memset(media->mailbox.extra, 0, sizeof(media->mailbox.extra));
 }
 
 void menu_media_controls_cancel(menu_media_controls_t *media)
@@ -1476,7 +1489,7 @@ static bool menu_media_draw_icon(menu_media_controls_t *media, gfx_display_t *di
       enum menu_media_icon icon, bool enabled, bool active, const char *label)
 {
    const gfx_media_view_t *view = menu_media_view(media);
-   const gfx_media_rect_t *button = &view->layout.buttons[index];
+   const gfx_media_rect_t *button = GFX_MEDIA_BUTTON(view->layout, index);
    int size = MIN(button->w,button->h);
    int x = button->x + (button->w-size)/2;
    int y = button->y + (button->h-size)/2;
@@ -1562,7 +1575,7 @@ const char *menu_media_tip(const gfx_media_view_t *view, char *time_text,
    }
    if ((unsigned)view->hover < GFX_MEDIA_COUNT(view->layout))
    {
-      const gfx_media_rect_t *button = &view->layout.buttons[view->hover];
+      const gfx_media_rect_t *button = GFX_MEDIA_BUTTON(view->layout, view->hover);
       *center = button->x + button->w/2;
       return msg_hash_to_str(menu_media_tip_label(view,view->hover));
    }
@@ -1734,9 +1747,9 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
    {
       unsigned action = GFX_MEDIA_BINDING(view->layout, i);
       unsigned seconds = GFX_MEDIA_INTERVAL(view->layout, i);
-      char jump[8];
+      char jump[12];
       const char *caption_text = labels[action];
-      const gfx_media_rect_t *button = &view->layout.buttons[i];
+      const gfx_media_rect_t *button = GFX_MEDIA_BUTTON(view->layout, i);
       bool enabled = view->pages && (action == 2 || action == 3)
             ? (view->directions & (action == 2 ? 1u : 2u)) != 0
             : (view->spread && action+1+view->shaders==view->layout.button_count) || (view->image && action < 2) || (view->chapters && action < 6) || (view->audio_tracks
@@ -1760,7 +1773,7 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
       {
          /* On pictures the first button is Shaders, never Play/Pause. */
          if (draw_button(driver, display, userdata, dims, button,
-                  !view->image && !action, view->playback.paused, focused, enabled))
+                  !view->image && !action, view->playback.paused, focused, enabled, i))
             continue;
       }
       else
@@ -1768,7 +1781,7 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
          enum menu_media_icon icon = menu_media_icon_for(view,i);
          gfx_media_rect_t fill = *button;
          float light = focused ? 1.0f : 0.0f;
-         if (media->animate_buttons)
+         if (media->animate_buttons && i < MEDIA_BUTTON_CAPACITY)
          {
             bool over = enabled && view->hover == (int)i;
             float h = media->highlight[i] + (over ? step : -step);
@@ -1788,14 +1801,14 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
          }
          active = enabled && ((icon == MEDIA_ICON_SPREAD && view->spread_active) || (icon == MEDIA_ICON_CC && view->subtitle_active) ||
                (icon == MEDIA_ICON_SHADER && display->media_shader_active));
-         if ((view->layout.button_style[i] & 0xfff) && !active && !focused)
+         if ((GFX_MEDIA_STYLE(view->layout, i) & 0xfff) && !active && !focused)
          {
-            uint32_t color = menu_media_fill(view->layout.button_style[i], false);
+            uint32_t color = menu_media_fill(GFX_MEDIA_STYLE(view->layout, i), false);
             float red = ((color >> 16) & 255)/255.0f;
             float green = ((color >> 8) & 255)/255.0f;
             float blue = (color & 255)/255.0f;
             float alpha = (color >> 24)/255.0f;
-            int radius = menu_media_radius(view->layout.button_style[i], &fill);
+            int radius = menu_media_radius(GFX_MEDIA_STYLE(view->layout, i), &fill);
             int y;
             gfx_media_rect_t line = fill;
             line.h = 1;

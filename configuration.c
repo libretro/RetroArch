@@ -7217,6 +7217,12 @@ static void config_set_defaults_with_rows(settings_t *target,
 
 void config_set_defaults(settings_t *target)
 {
+   if (target && target == config_st)
+   {
+      free(target->media_extra);
+      target->media_extra = NULL;
+      target->media_extra_count = 0;
+   }
    config_set_defaults_with_rows(target, NULL);
 }
 
@@ -8922,6 +8928,76 @@ static config_file_t *config_open_file(const char *path)
    return conf;
 }
 
+static void config_media_shortcuts_load(config_file_t *conf, settings_t *settings)
+{
+   unsigned i, count = 0;
+   char key[64];
+   gfx_media_shortcut_t *items = NULL;
+   if (settings != config_st)
+      return;
+   config_get_uint(conf, "media_control_extra_count", &count);
+   if (count > MEDIA_SLOT_LIMIT - MEDIA_SLOT_COUNT)
+      count = 0;
+   if (count)
+   {
+      items = (gfx_media_shortcut_t*)calloc(count, sizeof(*items));
+      if (!items)
+         return;
+   }
+   for (i = 0; i < count; i++)
+   {
+      unsigned n = MEDIA_SHORTCUTS + i + 1;
+      snprintf(key, sizeof(key), "media_control_shortcut_%u_layout", n);
+      if (!config_get_uint(conf, key, &items[i].placement))
+         break;
+      items[i].placement &= 0x7fffffff;
+      snprintf(key, sizeof(key), "media_control_shortcut_%u", n);
+      config_get_uint(conf, key, &items[i].binding);
+      if ((items[i].binding & 15) >= MEDIA_SLOT_TIMELINE || (items[i].binding >> 4) > 600)
+         items[i].binding = 0;
+      snprintf(key, sizeof(key), "media_control_shortcut_%u_appearance", n);
+      config_get_uint(conf, key, &items[i].appearance);
+      items[i].appearance &= 0xfff;
+   }
+   free(settings->media_extra);
+   settings->media_extra = items;
+   settings->media_extra_count = i;
+}
+
+static void config_media_shortcuts_save(config_file_t *conf, const settings_t *settings)
+{
+   unsigned i, old = 0;
+   char key[64];
+   config_get_uint(conf, "media_control_extra_count", &old);
+   if (!old && !settings->media_extra_count)
+      return;
+   if (settings->media_extra_count)
+      config_set_uint(conf, "media_control_extra_count", settings->media_extra_count);
+   else
+      config_unset(conf, "media_control_extra_count");
+   for (i = settings->media_extra_count; i < old && i < MEDIA_SLOT_LIMIT - MEDIA_SLOT_COUNT; i++)
+   {
+      unsigned n = MEDIA_SHORTCUTS + i + 1;
+      snprintf(key, sizeof(key), "media_control_shortcut_%u_layout", n);
+      config_unset(conf, key);
+      snprintf(key, sizeof(key), "media_control_shortcut_%u", n);
+      config_unset(conf, key);
+      snprintf(key, sizeof(key), "media_control_shortcut_%u_appearance", n);
+      config_unset(conf, key);
+   }
+   for (i = 0; i < settings->media_extra_count; i++)
+   {
+      const gfx_media_shortcut_t *item = &settings->media_extra[i];
+      unsigned n = MEDIA_SHORTCUTS + i + 1;
+      snprintf(key, sizeof(key), "media_control_shortcut_%u_layout", n);
+      config_set_uint(conf, key, item->placement);
+      snprintf(key, sizeof(key), "media_control_shortcut_%u", n);
+      config_set_uint(conf, key, item->binding);
+      snprintf(key, sizeof(key), "media_control_shortcut_%u_appearance", n);
+      config_set_uint(conf, key, item->appearance);
+   }
+}
+
 /* Reads @conf, which config_open_file() opened from @path, into
  * @settings and frees it. @without_overrides leaves the active
  * overrides out, for a comparison with them. */
@@ -9238,6 +9314,8 @@ static bool config_load_conf(config_file_t *conf, const char *path,
          if (*size_settings[i].ptr < 10000)
             *size_settings[i].ptr  = *size_settings[i].ptr * 1024 * 1024;
    }
+
+   config_media_shortcuts_load(conf, settings);
 
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
    {
@@ -11437,6 +11515,8 @@ bool config_save_file(const char *path)
       config_file_free(conf);
       return false;
    }
+
+   config_media_shortcuts_save(conf, settings);
 
    /* Each full bind writes a key, button, axis and mouse button.
     * Use the potential binding count to estimate the map size before
@@ -14141,7 +14221,10 @@ void retroarch_config_deinit(void)
    config_baseline_deinit();
 #endif
    if (config_st)
+   {
+      free(config_st->media_extra);
       free(config_st);
+   }
 #ifdef HAVE_ASSET_MOUNTS
    file_archive_mount(0, NULL, NULL);
    file_archive_mount(1, NULL, NULL);

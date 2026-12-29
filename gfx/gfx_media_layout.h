@@ -13,4 +13,12 @@ enum gfx_media_slot
 };
 #define MEDIA_SHORTCUTS (MEDIA_SLOT_COUNT - MEDIA_SLOT_SHORTCUT)
 
+/* The first 32 shortcuts retain their ordinary settings entries.
+ * The editor packs a 12-bit element index into its published state. */
+#define MEDIA_SLOT_LIMIT 4096
+typedef struct gfx_media_shortcut
+{
+   unsigned placement, binding, appearance;
+} gfx_media_shortcut_t;
+
 #endif

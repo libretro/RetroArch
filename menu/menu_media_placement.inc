@@ -19,9 +19,9 @@
 #define MEDIA_DEMO_DURATION_US (MEDIA_DEMO_MINUTES * 60 * 1000000)
 #define MEDIA_DEMO_TICKS_PER_SECOND 32
 #define MEDIA_DEMO_TICKS (MEDIA_DEMO_MINUTES * 60 * MEDIA_DEMO_TICKS_PER_SECOND)
-#define MEDIA_DEMO_HIDDEN (1 << 30) /* Bits 19..29 hold the highlighted button plus one. */
+#define MEDIA_DEMO_HIDDEN (1 << 30)
 static gfx_media_controls_t media_demo;
-static retro_atomic_int_t media_demo_view;
+static retro_atomic_int_t media_demo_view, media_demo_button;
 static int64_t demo_position, demo_tick;
 static int demo_track;
 static bool demo_paused, demo_settings;
@@ -77,8 +77,9 @@ static void media_demo_publish(void)
    {
       int64_t us = media_demo.dragging ? media_demo.drag_us : demo_position;
       int ticks = (int)(us / (1000000 / MEDIA_DEMO_TICKS_PER_SECOND));
-      view = ticks | (demo_track << 16) | (demo_paused << 18) | (MAX(0, button+1) << 19);
+      view = ticks | (demo_track << 16) | (demo_paused << 18);
    }
+   retro_atomic_store_release_int(&media_demo_button, button);
    if (view != retro_atomic_load_acquire_int(&media_demo_view))
       retro_atomic_store_release_int(&media_demo_view, view);
 }
@@ -112,7 +113,7 @@ static int media_settings_y(const gfx_media_layout_t *layout, int h, int row, bo
    return MIN(y, layout->panel.y - 5*row - row/2);
 }
 
-static void media_edit_target(gfx_media_target_t *target);
+static bool media_edit_target(gfx_media_target_t *target);
 
 static bool media_demo_update(int w, int h, int scale, int seek, int timeout, bool top, int64_t now)
 {
@@ -128,9 +129,8 @@ static bool media_demo_update(int w, int h, int scale, int seek, int timeout, bo
       target.settings = media_demo_options;
    }
    target.controls_top = top;
-   media_edit_target(&target);
    gfx_media_controls_configure(&media_demo, seek, timeout);
-   if (target.style != media_demo.target.style ||
+   if (media_edit_target(&target) || target.style != media_demo.target.style ||
          memcmp(target.appearance, media_demo.target.appearance, sizeof(target.appearance)) ||
          memcmp(target.shortcut, media_demo.target.shortcut, sizeof(target.shortcut)) ||
          memcmp(target.placement, media_demo.target.placement, sizeof(target.placement)) ||
@@ -153,12 +153,10 @@ static bool media_demo_update(int w, int h, int scale, int seek, int timeout, bo
 
 /* The menu thread owns the revisions. Only availability is needed for
  * drawing. Exclude cursor movement, playback and toolbar focus. */
-#define MEDIA_HISTORY_SIZE 32
 struct media_revision
 {
    int draft, style;
-   int slots[MEDIA_SLOT_COUNT], appearance[MEDIA_SLOT_COUNT];
-   int bindings[MEDIA_SHORTCUTS];
+   int count;
 };
 static struct media_revision media_history[MEDIA_HISTORY_SIZE];
 static unsigned media_first, media_cursor, media_last, media_history_held;
@@ -168,27 +166,36 @@ static retro_atomic_int_t media_history_actions;
 static void media_capture(struct media_revision *rev, int draft)
 {
    int i;
+   unsigned index = (unsigned)(rev - media_history);
    rev->draft = draft & ~(7 << 24);
    rev->style = retro_atomic_load_acquire_int(&media_edit_style);
-   for (i = 0; i < MEDIA_SLOT_COUNT; i++)
-   {
-      rev->slots[i] = media_edit_get(i);
-      rev->appearance[i] = retro_atomic_load_acquire_int(&media_appearance[i]);
-   }
-   for (i = 0; i < MEDIA_SHORTCUTS; i++)
-      rev->bindings[i] = media_edit_binding(MEDIA_SLOT_SHORTCUT+i);
+   rev->count = media_slot_count();
+   for (i = 0; i < rev->count; i++)
+      media_element(i)->history[index] = media_read_element(i);
 }
 
 static void media_record(int draft)
 {
-   struct media_revision rev;
-   media_capture(&rev, draft);
-   if (!memcmp(&rev, &media_history[media_cursor % MEDIA_HISTORY_SIZE], sizeof(rev)))
-      return;
+   unsigned index = media_cursor % MEDIA_HISTORY_SIZE;
+   const struct media_revision *rev = &media_history[index];
+   int i;
+   if (rev->draft == (draft & ~(7 << 24)) &&
+         rev->style == retro_atomic_load_acquire_int(&media_edit_style))
+   {
+      for (i = 0; i < media_slot_count(); i++)
+      {
+         gfx_media_shortcut_t item = media_read_element(i);
+         if (i < rev->count ? memcmp(&item, &media_element(i)->history[index], sizeof(item)) :
+               (item.placement || item.appearance || item.binding))
+            break;
+      }
+      if (i == media_slot_count())
+         return;
+   }
    media_last = ++media_cursor;
    if (media_cursor - media_first >= MEDIA_HISTORY_SIZE)
       media_first++;
-   media_history[media_cursor % MEDIA_HISTORY_SIZE] = rev;
+   media_capture(&media_history[media_cursor % MEDIA_HISTORY_SIZE], draft);
    retro_atomic_store_release_int(&media_history_actions, 1);
 }
 
@@ -203,13 +210,9 @@ static void media_restore(int draft, int state, bool redo)
    else
       media_cursor--;
    rev = &media_history[media_cursor % MEDIA_HISTORY_SIZE];
-   for (i = 0; i < MEDIA_SLOT_COUNT; i++)
-   {
-      retro_atomic_store_release_int(&media_slots[i], rev->slots[i]);
-      retro_atomic_store_release_int(&media_appearance[i], rev->appearance[i]);
-   }
-   for (i = 0; i < MEDIA_SHORTCUTS; i++)
-      retro_atomic_store_release_int(&media_bindings[i], rev->bindings[i]);
+   for (i = 0; i < media_slot_count(); i++)
+      media_write_element(i, i < rev->count ?
+            &media_element(i)->history[media_cursor % MEDIA_HISTORY_SIZE] : NULL);
    retro_atomic_store_release_int(&media_edit_style, rev->style);
    gfx_media_controls_cancel_pointer(&media_demo);
    media_demo.visible = true;
@@ -291,7 +294,8 @@ int menu_media_placement_open(const char *path, const char *label,
    unsigned seek = s->uints.media_player_seek_seconds;
    unsigned timeout = s->uints.media_player_controls_timeout;
    gfx_media_controls_reset(&media_demo);
-   media_edit_open(s);
+   if (!media_edit_open(s))
+      return -1;
    retro_atomic_store_release_int(&media_press_pos, -1);
    media_delete_pending = media_delete_key_down = false;
    demo_position = MEDIA_DEMO_DURATION_US / 2;
@@ -458,8 +462,8 @@ static void media_placement_input(enum menu_action action, int w, int h,
    else if (action == MENU_ACTION_OK || action == MENU_ACTION_CANCEL)
    {
       settings_t *s = config_get_ptr();
-      if (action == MENU_ACTION_OK)
-         media_edit_apply(s);
+      if (action == MENU_ACTION_OK && !media_edit_apply(s))
+         return;
       if (action == MENU_ACTION_OK && (s->uints.media_player_controls_scale != (unsigned)scale
             || s->uints.media_player_seek_seconds != (unsigned)seek
             || s->uints.media_player_controls_timeout != (unsigned)timeout

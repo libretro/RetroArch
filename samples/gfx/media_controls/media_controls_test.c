@@ -3546,7 +3546,7 @@ static void edit_context(void)
             edit_rect, edit_bitmap_label, edit_bitmap_span));
    CHECK(labels >= 17);
    CHECK(media_column_width(320, 16) * 6 >= 18 * 8);
-   retro_atomic_store_release_int(&media_appearance[2], 0x512);
+   retro_atomic_store_release_int(&media_element(2)->appearance, 0x512);
    source = media_demo.layout.buttons[2];
    draft = retro_atomic_load_acquire_int(&widget_anchor);
    media_placement_input(MENU_ACTION_CANCEL, 640, 480, false,
@@ -3561,7 +3561,7 @@ static void edit_context(void)
    state = retro_atomic_load_acquire_int(&media_edit_view);
    CHECK(!(state & MEDIA_EDIT_POPUP) && MEDIA_EDIT_SLOT(state) == MEDIA_SLOT_SHORTCUT);
    CHECK(media_edit_binding(MEDIA_SLOT_SHORTCUT) == MEDIA_SLOT_FORWARD);
-   CHECK(retro_atomic_load_acquire_int(&media_appearance[MEDIA_SLOT_SHORTCUT]) == 0x512);
+   CHECK(retro_atomic_load_acquire_int(&media_element(MEDIA_SLOT_SHORTCUT)->appearance) == 0x512);
    source = media_demo.layout.buttons[7];
    /* The first mouse poll already sees the destination. */
    menu_media_placement_press(VIDEO_POS_PACK(source.x+3, source.y+3));
@@ -3639,7 +3639,7 @@ static void edit_extra_controls(void)
    test_settings.uints.media_control_shortcut[MEDIA_SHORTCUTS-1] = MEDIA_SLOT_FORWARD;
    menu_media_placement_open(NULL, NULL, 0, 0, 0);
    edit_pointer(0, 0, false);
-   CHECK(media_edit_spare() == -1);
+   CHECK(media_edit_spare() == MEDIA_SLOT_COUNT);
    CHECK(media_demo.layout.shortcut_count == MEDIA_SHORTCUTS);
    index = GFX_MEDIA_COUNT(media_demo.layout)-1;
    CHECK(GFX_MEDIA_BINDING(media_demo.layout, index) == MEDIA_SLOT_FORWARD);
@@ -3658,8 +3658,8 @@ static void edit_extra_controls(void)
       int peer = MEDIA_SLOT_SHORTCUT;
       unsigned before = media_edit_get(peer);
       unsigned other = media_edit_get(last & 31);
-      retro_atomic_store_release_int(&media_group[peer], 1);
-      retro_atomic_store_release_int(&media_group[last], 1);
+      retro_atomic_store_release_int(&media_element(peer)->group, 1);
+      retro_atomic_store_release_int(&media_element(last)->group, 1);
       edit_pointer(button.x+2, button.y+2, true);
       edit_pointer(button.x+2, button.y+22, true);
       edit_pointer(0, 0, false);
@@ -3689,9 +3689,89 @@ static void edit_extra_controls(void)
    retro_atomic_store_release_int(&media_edit_view, MEDIA_EDIT_ACTIVE | last | MEDIA_EDIT_PROPERTY(MP_RESET));
    edit_pointer(420, first+80, true);
    edit_pointer(0, 0, false);
-   CHECK(media_edit_spare() == last && !retro_atomic_load_acquire_int(&media_appearance[last]));
+   CHECK(media_edit_spare() == last && !retro_atomic_load_acquire_int(&media_element(last)->appearance));
    edit_pointer(10, 15, true);
    CHECK(test_settings.uints.media_control_appearance[last] == 1);
+   memset(&test_settings, 0, sizeof(test_settings));
+}
+
+static void edit_dynamic_shortcuts(void)
+{
+   static menu_media_controls_t playback;
+   gfx_media_view_t view;
+   gfx_media_rect_t popup;
+   int draft, state, i;
+   int last = MEDIA_SLOT_COUNT + MEDIA_PAGE_SIZE;
+   unsigned index, initial;
+   memset(&test_settings, 0, sizeof(test_settings));
+   for (i = MEDIA_SLOT_SHORTCUT; i < MEDIA_SLOT_COUNT; i++)
+      test_settings.uints.media_control_layout[i] = (20u << 24) | (20u << 18) | (100u << 9) | 20u;
+   menu_media_placement_open(NULL, NULL, 0, 0, 0);
+   edit_pointer(0, 0, false);
+   draft = retro_atomic_load_acquire_int(&widget_anchor);
+   media_placement_input(MENU_ACTION_NOOP, 640, 480, false,
+         VIDEO_POS_PACK(540,90), draft, 1234, true, true, false);
+   state = retro_atomic_load_acquire_int(&media_edit_view);
+   CHECK((state & MEDIA_EDIT_POPUP) && MEDIA_EDIT_SLOT(state) == MEDIA_SLOT_COUNT);
+   popup = media_popup_box(640, 480, 32, MEDIA_SLOT_COUNT);
+   edit_pointer(0, 0, false);
+   edit_pointer(popup.x+5, popup.y+5, true);
+   edit_pointer(0, 0, false);
+   initial = media_edit_get(MEDIA_SLOT_COUNT);
+   CHECK(initial && media_demo.layout.shortcut_count == MEDIA_SHORTCUTS+1);
+   state = retro_atomic_load_acquire_int(&media_edit_view);
+   media_restore(draft, state, false);
+   CHECK(!media_edit_get(MEDIA_SLOT_COUNT));
+   media_restore(draft, state, true);
+   CHECK(media_edit_get(MEDIA_SLOT_COUNT) == initial);
+   CHECK(menu_media_placement_delete(true));
+   CHECK(menu_media_placement_delete(false));
+   edit_pointer(0, 0, false);
+   CHECK(media_edit_get(MEDIA_SLOT_COUNT) & MEDIA_SLOT_HIDDEN);
+   media_restore(draft, state, false);
+   CHECK(media_edit_get(MEDIA_SLOT_COUNT) == initial);
+   CHECK(!media_ensure_slot(MEDIA_SLOT_LIMIT));
+   CHECK(media_ensure_slot(last));
+   retro_atomic_store_release_int(&media_element(last)->placement, initial);
+   retro_atomic_store_release_int(&media_element(last)->binding, MEDIA_SLOT_FORWARD | (42 << 4));
+   retro_atomic_store_release_int(&media_element(last)->appearance, 0x321);
+   edit_pointer(610, 15, true);
+   CHECK(test_settings.media_extra_count == MEDIA_PAGE_SIZE+1);
+   menu_media_placement_open(NULL, NULL, 0, 0, 0);
+   edit_pointer(0, 0, false);
+   CHECK(media_demo.layout.shortcut_count == MEDIA_SHORTCUTS+MEDIA_PAGE_SIZE+1);
+   index = GFX_MEDIA_COUNT(media_demo.layout)-1;
+   CHECK(GFX_MEDIA_BINDING(media_demo.layout, index) == MEDIA_SLOT_FORWARD);
+   CHECK(GFX_MEDIA_INTERVAL(media_demo.layout, index) == 42);
+   CHECK(GFX_MEDIA_STYLE(media_demo.layout, index) == gfx_media_button_style(0, 0x321));
+   {
+      const gfx_media_rect_t *button = GFX_MEDIA_BUTTON(media_demo.layout, index);
+      gfx_media_controls_pointer(&media_demo, button->x+2, button->y+2, false, true, 1234);
+      CHECK(media_demo.hover == (int)index);
+      media_demo.row_focus = true;
+      media_demo.focus = index;
+      demo_position = 10000000;
+      CHECK(gfx_media_controls_action(&media_demo, GFX_MEDIA_ACTIVATE, 1234));
+      CHECK(demo_position == 52000000);
+      media_demo.row_focus = false;
+   }
+   gfx_media_controls_publish(&media_demo, &playback.mailbox);
+   CHECK(gfx_media_controls_consume(&playback.mailbox, &view));
+   CHECK(view.layout.extra && view.layout.extra != media_demo.layout.extra);
+   retro_atomic_store_release_int(&media_element(last)->binding, MEDIA_SLOT_BACK);
+   edit_pointer(0, 0, false);
+   CHECK(GFX_MEDIA_BINDING(media_demo.layout, index) == MEDIA_SLOT_BACK);
+   CHECK(GFX_MEDIA_BINDING(view.layout, index) == MEDIA_SLOT_FORWARD);
+   CHECK(GFX_MEDIA_INTERVAL(view.layout, index) == 42);
+   edit_pointer(10, 15, true);
+   CHECK(test_settings.media_extra[MEDIA_PAGE_SIZE].binding == (MEDIA_SLOT_FORWARD | (42 << 4)));
+   menu_media_controls_free_extras(&playback);
+   menu_media_placement_open(NULL, NULL, 0, 0, 0);
+   media_edit_reset();
+   CHECK(media_edit_apply(&test_settings));
+   CHECK(!test_settings.media_extra && !test_settings.media_extra_count);
+   edit_pointer(0, 0, false);
+   edit_pointer(10, 15, true);
    memset(&test_settings, 0, sizeof(test_settings));
 }
 
@@ -3799,6 +3879,8 @@ int main(void)
    edit_software_opacity();
    edit_context();
    edit_extra_controls();
+   edit_dynamic_shortcuts();
+   media_edit_free();
    edit_history();
    widget_edits();
    edit_layout();

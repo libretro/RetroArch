@@ -13788,6 +13788,7 @@ static void xmb_free(void *data)
       gfx_animation_kill_by_tag(&tag);
       xmb_context_clear(xmb);
       menu_media_controls_cancel(&xmb->media);
+      menu_media_controls_free_extras(&xmb->media);
       xmb_free_textures(xmb);
       free(xmb->icon_paths);
       xmb_context_bg_destroy(xmb);

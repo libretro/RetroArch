@@ -12735,6 +12735,7 @@ void menu_driver_destroy(
 #ifdef HAVE_OVERLAY
    overlay_canvas_free();
 #ifdef HAVE_GFX_WIDGETS
+   media_edit_free();
    retro_atomic_store_release_int(&widget_anchor, 0);
 #endif
    menu_st->overlay_reload_pending = false;

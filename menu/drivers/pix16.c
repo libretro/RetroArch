@@ -14167,6 +14167,7 @@ static void pix16_free(void *data)
    if (!pix)
       return;
    pix16_media_close(pix, false);
+   menu_media_controls_free_extras(&pix->media);
    font_driver_free(pix->media_font);
    pix->media_font = NULL;
    pix16_art_free_all(pix);

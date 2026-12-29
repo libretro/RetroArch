@@ -421,7 +421,7 @@ static int gfx_media_button_at(const gfx_media_controls_t *c, int x, int y)
    if (c->layout.custom)
    {
       for (i = count - 1; i >= 0; i--)
-         if (gfx_media_inside(&buttons[i], x, y))
+         if (gfx_media_inside(GFX_MEDIA_BUTTON(c->layout, i), x, y))
             return i;
       return -1;
    }
@@ -548,6 +548,7 @@ static bool gfx_media_build_layout(gfx_media_layout_t *layout,
    layout->timeline.w = (int)width - 4 * gap;
    layout->timeline.h = unit / 2;
    layout->shortcut_count = 0;
+   layout->extra = NULL;
    layout->custom = false;
    layout->style = 0;
    memset(layout->button_style, 0, sizeof(layout->button_style));
@@ -613,6 +614,23 @@ unsigned gfx_media_button_style(unsigned shared, unsigned local)
    return shared & 0xfff;
 }
 
+static gfx_media_extra_button_t *gfx_media_reserve(gfx_media_extra_buffer_t *buffer,
+      unsigned count)
+{
+   if (!buffer || !count || count > MEDIA_SLOT_LIMIT - MEDIA_SLOT_COUNT)
+      return NULL;
+   if (count > buffer->capacity)
+   {
+      gfx_media_extra_button_t *data = (gfx_media_extra_button_t*)
+            realloc(buffer->data, count * sizeof(*data));
+      if (!data)
+         return NULL;
+      buffer->data = data;
+      buffer->capacity = count;
+   }
+   return buffer->data;
+}
+
 static void gfx_media_customize(gfx_media_layout_t *l,
       const gfx_media_target_t *t, int w, int h)
 {
@@ -635,15 +653,26 @@ static void gfx_media_customize(gfx_media_layout_t *l,
          gfx_media_place(&l->buttons[i], t->placement[slot], w, h);
       }
    }
-   for (i = 0; i < MEDIA_SHORTCUTS; i++)
+   if (t->extra)
+      l->extra = gfx_media_reserve(t->extra_buffer, t->extra_count);
+   for (i = 0; i < MEDIA_SHORTCUTS + (l->extra ? t->extra_count : 0); i++)
    {
-      unsigned value = t->placement[MEDIA_SLOT_SHORTCUT+i];
-      unsigned action = t->shortcut[i] & 15;
-      unsigned seconds = t->shortcut[i] >> 4;
-      gfx_media_rect_t *r = &l->buttons[l->button_count + i];
-      r->w = r->h = 0;
-      l->binding[i] = 0;
-      l->interval[i] = 0;
+      unsigned index = l->button_count + i;
+      const gfx_media_shortcut_t *item = i < MEDIA_SHORTCUTS ? NULL : &t->extra[i-MEDIA_SHORTCUTS];
+      unsigned value = item ? item->placement : t->placement[MEDIA_SLOT_SHORTCUT+i];
+      unsigned binding = item ? item->binding : t->shortcut[i];
+      unsigned action = binding & 15;
+      unsigned seconds = binding >> 4;
+      unsigned style;
+      gfx_media_rect_t *r = GFX_MEDIA_BUTTON(*l, index);
+      if (item)
+         memset(&GFX_MEDIA_AT(*l, index), 0, sizeof(*l->extra));
+      else
+      {
+         memset(r, 0, sizeof(*r));
+         l->binding[i] = 0;
+         l->interval[i] = 0;
+      }
       if (!value || (value & MEDIA_SLOT_HIDDEN) || action >= MEDIA_SLOT_TIMELINE ||
             native[action] == 0xff)
          continue;
@@ -653,10 +682,22 @@ static void gfx_media_customize(gfx_media_layout_t *l,
       r->x = (w-r->w) / 2;
       r->y = (h-r->h) / 2;
       gfx_media_place(r, value, w, h);
-      l->button_style[l->button_count+i] = (unsigned short)gfx_media_button_style(
-            t->style, t->appearance[MEDIA_SLOT_SHORTCUT+i]);
-      l->binding[i] = native[action];
-      l->interval[i] = (unsigned short)(seconds <= 600 ? seconds : 0);
+      style = gfx_media_button_style(t->style,
+            item ? item->appearance : t->appearance[MEDIA_SLOT_SHORTCUT+i]);
+      if (seconds > 600)
+         seconds = 0;
+      if (item)
+      {
+         GFX_MEDIA_AT(*l, index).style = style;
+         GFX_MEDIA_AT(*l, index).binding = native[action];
+         GFX_MEDIA_AT(*l, index).interval = seconds;
+      }
+      else
+      {
+         l->button_style[index] = (unsigned short)style;
+         l->binding[i] = native[action];
+         l->interval[i] = (unsigned short)seconds;
+      }
       l->shortcut_count = i+1;
       l->custom = true;
    }
@@ -750,13 +791,17 @@ bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t
       else
          c->focus = gfx_media_remap_focus(c, target, (unsigned)count, old_count);
    }
+   if (target->extra_count != c->target.extra_count)
+      layout_changed = true;
    c->target = *target;
+   /* The configuration may be replaced while controls are hidden. */
+   c->target.extra = NULL;
    if (layout_changed && c->held)
       gfx_media_controls_cancel_pointer(c);
    c->pan_width = width;
    c->pan_height = height;
    if (c->focus >= GFX_MEDIA_COUNT(c->layout)) c->focus = 0;
-   if (!c->layout.buttons[c->focus].w)
+   if (!GFX_MEDIA_BUTTON(c->layout, c->focus)->w)
       c->row_focus = false;
    /* A visible toolbar can move under a stationary pointer before
     * auto-hide runs. Ignore coordinates from a cancelled gesture. */
@@ -882,7 +927,7 @@ unsigned gfx_media_page_directions(unsigned page, unsigned count, bool spread)
  * can occupy the same indices as file navigation in smaller layouts. */
 static bool gfx_media_can_focus(const gfx_media_controls_t *c, unsigned index)
 {
-   if (!c->layout.buttons[index].w)
+   if (!GFX_MEDIA_BUTTON(c->layout, index)->w)
       return false;
    index = GFX_MEDIA_BINDING(c->layout, index);
    if (c->target.document_page && (index == 2 || index == 3))
@@ -1175,7 +1220,20 @@ void gfx_media_controls_publish(const gfx_media_controls_t *c, gfx_media_mailbox
    }
    if (c && c->target.user)
    {
+      unsigned count = c->layout.shortcut_count > MEDIA_SHORTCUTS ?
+            c->layout.shortcut_count - MEDIA_SHORTCUTS : 0;
+      /* The reader owns its slot until the next receive. */
       v->layout = c->layout;
+      v->layout.extra = gfx_media_reserve(&m->extra[slot], count);
+      if (count && !v->layout.extra)
+      {
+         memset(v, 0, sizeof(*v));
+         v->timeline_hover_x = -1;
+         gfx_media_publish_slot(&m->slots, slot);
+         return;
+      }
+      if (count)
+         memcpy(v->layout.extra, c->layout.extra, count * sizeof(*v->layout.extra));
       v->playback = c->playback;
       v->drag_us = c->drag_us;
       if (c->visible && !c->held && !c->dragging &&
