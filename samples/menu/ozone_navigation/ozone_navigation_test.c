@@ -3260,6 +3260,16 @@ static void check_home_playlist_selection(ozone_handle_t *ozone)
    CHECK(!b->selected && !b->sources, "All clears the playlist selection");
    ozone_grid_input(ozone, MENU_ACTION_RIGHT);
    CHECK(!b->focus, "Right returns to the games");
+
+   h->active = h->grid = true;
+   h->saved_tile = 2;
+   h->saved_lower = true;
+   b->tab_x = 200;
+   b->tab_w = 160;
+   b->tab_y = 48;
+   ozone_grid_control(ozone, ozone_grid_hit(h, 24, 24));
+   CHECK(!h->grid && h->tile == 2 && h->lower,
+         "top-left Back returns to the Home shortcut");
    ozone_home_clear(h);
 }
 

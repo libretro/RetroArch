@@ -1406,15 +1406,7 @@ static int ozone_home_input(ozone_handle_t *ozone, enum menu_action action,
          return 0;
       if (action == MENU_ACTION_CANCEL)
       {
-         if (h->collection)
-         {
-            ozone_grid_tab(h, true);
-            return 0;
-         }
-         ozone_home_clear(h);
-         h->active = h->grid = false;
-         h->tile = h->saved_tile;
-         h->lower = h->saved_lower;
+         ozone_grid_back(h);
          return 0;
       }
       if (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN)
@@ -1683,13 +1675,28 @@ static void ozone_grid_bar(ozone_handle_t *ozone, gfx_display_t *disp,
             x + b->tab_w / 2, b->tab_y / 2, b->tab_w - pad * 4,
             current || focused ? selected : normal, true);
    }
-   if (b->tab_x > b->tab_y / 2)
    {
+      int width = ozone_grid_back_width(b);
       int side = b->tab_y / 2;
+      bool focused = b->focus == OZ_GRID_BACK || h->press == OZ_GRID_BACK;
+      const char *back = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK);
+      if (width > 2 * pad && b->tab_y > 2 * pad)
+      {
+         if (font_driver_get_message_width(ozone->fonts.entries_label.font,
+                  back, strlen(back), 1.0f) > width - 4 * pad)
+            back = "<";
+         gfx_display_draw_quad(disp, userdata, dims, pad, pad,
+               VIDEO_SCALE_PACK(width - 2 * pad, b->tab_y - 2 * pad),
+               dims, focused ? ozone->theme->selection : surface, NULL);
+         ozone_home_text(ozone, dims, back, width / 2, b->tab_y / 2,
+               width - 2 * pad, focused ? selected : normal, true);
+      }
       for (i = 0; i < 2; i++)
       {
-         int cx = i ? w - b->tab_x / 2 : b->tab_x / 2;
+         int cx = i ? w - b->tab_x / 2 : (width + b->tab_x) / 2;
          int cy = b->tab_y / 2;
+         if (b->tab_x - (i ? 0 : width) <= side)
+            continue;
          gfx_display_draw_quad(disp, userdata, dims, cx - side / 2, cy - side / 2,
                VIDEO_SCALE_PACK(side, side), dims, surface, NULL);
          ozone_home_text(ozone, dims, i ? "R" : "L", cx, cy, side, normal, false);
