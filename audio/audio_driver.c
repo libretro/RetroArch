@@ -19430,6 +19430,43 @@ static bool microphone_driver_capture_threaded(
 }
 #endif
 
+/* With no worker nothing empties the device while the core is not
+ * listening. Take what it has, and never wait for more: a fast-forward
+ * would be held to the speed of the capture. @scratch is the core's own
+ * buffer, about to be silenced. A driver with neither call keeps at most
+ * the queue it opened with. */
+static void microphone_drain_device(microphone_driver_state_t *mic_st,
+      retro_microphone_t *microphone, void *scratch, size_t len)
+{
+   const microphone_driver_t *driver = mic_st->driver;
+   void *ctx                         = microphone->microphone_context;
+
+   if (driver->borrow_read_some && driver->release_read)
+   {
+      unsigned blocks;
+      for (blocks = 0; blocks < 64; blocks++)
+      {
+         size_t loan = INT_MAX;
+         if (!driver->borrow_read_some(ctx, &loan))
+            break;
+         driver->release_read(ctx, loan);
+      }
+   }
+   else if (driver->wait_readable)
+   {
+      size_t avail = driver->wait_readable(mic_st->driver_context, ctx, 0);
+      len         -= len % mic_driver_get_sample_size(microphone);
+      while (avail && len)
+      {
+         int got = driver->read(mic_st->driver_context, ctx, scratch,
+               MIN(avail, len));
+         if (got <= 0 || (size_t)got >= avail)
+            break;
+         avail -= (size_t)got;
+      }
+   }
+}
+
 int microphone_driver_read(retro_microphone_t *microphone, int16_t* frames, size_t num_frames)
 {
    uint32_t runloop_flags            = runloop_get_flags();
@@ -19468,9 +19505,19 @@ int microphone_driver_read(retro_microphone_t *microphone, int16_t* frames, size
       )
    { /* If the microphone is pending, suspended, or disabled...
         ...or if the core is paused, in fast-forward, slow-mo, or rewind...*/
-      memset(frames, 0, num_frames * sizeof(*frames));
-      /* Capture goes on through the last four, unheard. */
+      /* Capture goes on through fast-forward, slow-mo and rewind, unheard. */
       microphone_discard_queued(microphone);
+      if (     !core_paused
+            && !(microphone->flags & (MICROPHONE_FLAG_PENDING | MICROPHONE_FLAG_SUSPENDED))
+            &&  (microphone->flags & MICROPHONE_FLAG_ENABLED)
+            &&   microphone->microphone_context
+#ifdef HAVE_THREADS
+            &&  !microphone->capture_thread
+#endif
+         )
+         microphone_drain_device(mic_st, microphone, frames,
+               num_frames * sizeof(*frames));
+      memset(frames, 0, num_frames * sizeof(*frames));
       return (int)num_frames;
       /* ...then copy silence to the provided buffer. Not an error if the mic is pending,
        * because the user might have requested a microphone

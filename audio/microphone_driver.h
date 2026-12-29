@@ -493,7 +493,8 @@ typedef struct microphone_driver
     *
     * @param driver_context The microphone driver's context.
     * @param mic_context The microphone's context.
-    * @param len Bytes the caller intends to read.
+    * @param len Bytes the caller intends to read. 0 asks what there is
+    * without waiting for more.
     * @return Bytes available now, or 0 if none are coming from this call.
     */
    size_t (*wait_readable)(void *driver_context, void *mic_context, size_t len);

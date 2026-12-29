@@ -1061,6 +1061,23 @@ static void direct_read_case(void)
    }
    if (microphone_driver_read(&mic, got, SIZE_MAX / sizeof(*got) + 1) != -1)
       bad++;
+   /* Muted, the device is emptied through the core's buffer, which is
+    * silence when it comes back, and is not waited on. */
+   {
+      size_t empty = retro_atomic_load_acquire_size(&cnt_waits_empty);
+      runloop_state_get_ptr()->flags |= RUNLOOP_FLAG_FASTMOTION;
+      retro_atomic_store_release_size(&dev_avail, 200);
+      got[0] = 1;
+      if (microphone_driver_read(&mic, got, 16) != 16
+            || retro_atomic_load_acquire_size(&dev_avail)
+            || microphone_driver_read(&mic, got, 16) != 16
+            || retro_atomic_load_acquire_size(&cnt_waits_empty) != empty)
+         bad++;
+      for (k = 0; k < 16; k++)
+         if (got[k])
+            bad++;
+      runloop_state_get_ptr()->flags &= ~RUNLOOP_FLAG_FASTMOTION;
+   }
    mic_st->flags = 0;
 
    /* The ring full: read into the frontend's buffer, the device drained */

@@ -1481,6 +1481,12 @@ static size_t wasapi_microphone_wait_readable(void *driver_context,
    avail = (int)mic->fifo.used;
    if (mic->ready_bytes)
       return (size_t)avail + mic->ready_bytes;
+   if (!len)
+   {
+      /* What the endpoint has already, with no wait for its event. */
+      wasapi_microphone_fetch(mic, NULL, 0);
+      return mic->fifo.used;
+   }
    if ((size_t)avail >= len)
       return (size_t)avail;
 

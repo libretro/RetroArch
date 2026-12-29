@@ -198,6 +198,16 @@ int main(void)
    CloseHandle(mic.read_event);
    free(mic.fifo.buffer);
 
+   /* A zero-length probe takes what the endpoint has and does not wait. */
+   open_shared(&mic, PACKET_FRAMES);
+   mic.read_event = CreateEventA(NULL, FALSE, FALSE, NULL);
+   g_packets = 1;
+   got = (int)wasapi_microphone_wait_readable(NULL, &mic, 0);
+   CHECK(got == sizeof(g_packet) && !g_packets, "zero-length probe empties the endpoint",
+         got, sizeof(g_packet));
+   CloseHandle(mic.read_event);
+   free(mic.fifo.buffer);
+
    /* Only the prefix of a multi-packet wait needs staging. */
    open_shared(&mic, 3 * PACKET_FRAMES);
    mic.read_event = CreateEventA(NULL, FALSE, TRUE, NULL);
