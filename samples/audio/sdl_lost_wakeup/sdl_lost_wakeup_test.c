@@ -344,6 +344,38 @@ int main(int argc, char **argv)
     * fail to open a device and the run would say nothing. */
    setenv("SDL_AUDIODRIVER", "dummy", 0);
 
+   /* A new microphone has nothing queued, and a start drops what was
+    * captured before it. The dummy device captures silence. */
+   {
+      unsigned rate = OUT_RATE, i;
+      int16_t old[64], got[64];
+      void *ctx = microphone_sdl.init();
+      sdl2_microphone_handle_t *mic = ctx ? (sdl2_microphone_handle_t*)
+            microphone_sdl.open_mic(ctx, NULL, OUT_RATE, 32, &rate) : NULL;
+      if (mic)
+      {
+         if (retro_spsc_read_avail(&mic->ring))
+         {
+            printf("FAIL a new microphone starts with silence queued\n");
+            return 1;
+         }
+         memset(old, 0x55, sizeof(old));
+         retro_spsc_write(&mic->ring, old, sizeof(old));
+         microphone_sdl.start_mic(ctx, mic);
+         memset(got, 0, sizeof(got));
+         microphone_sdl.read(ctx, mic, got, sizeof(got));
+         for (i = 0; i < 64; i++)
+            if (got[i] == 0x5555)
+            {
+               printf("FAIL a restart played what was captured before it\n");
+               return 1;
+            }
+         microphone_sdl.close_mic(ctx, mic);
+      }
+      if (ctx)
+         microphone_sdl.free(ctx);
+   }
+
    if (!(wait_us = (retro_time_t*)malloc(MAX_SAMPLES * sizeof(retro_time_t))))
       return 1;
 
