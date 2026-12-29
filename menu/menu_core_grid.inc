@@ -7,11 +7,19 @@ static void core_grid_reset(void)
    memset(&core_grid, 0, sizeof(core_grid));
 }
 
+static bool core_grid_is_load(void)
+{
+   const menu_rows_t *stack = MENU_LIST_GET(menu_driver_state.entries.list, 0);
+   return stack && stack->size && string_is_equal(
+         stack->list[stack->size - 1].label, MENU_ENUM_LABEL_CORE_LIST_STR);
+}
+
 static const char *core_grid_category(void)
 {
    const menu_rows_t *stack = MENU_LIST_GET(menu_driver_state.entries.list, 0);
    if (stack && stack->size && stack->list[stack->size - 1].type == FILE_TYPE_CORE_CATEGORY)
-      return stack->list[stack->size - 1].path;
+      return core_grid_is_load() ? stack->list[stack->size - 1].alt
+            : stack->list[stack->size - 1].path;
    return NULL;
 }
 
@@ -85,6 +93,12 @@ static unsigned core_grid_category_icon(const char *name)
    for (i = 0; i < ARRAY_SIZE(icons); i++)
       if (string_is_equal_noncase(name, icons[i].name))
          return icons[i].id;
+   if (string_is_equal(name, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DOWNLOAD_CORE)))
+      return MENU_PLATFORM_F_NET;
+   if (string_is_equal(name, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SIDELOAD_CORE_LIST)))
+      return MENU_PLATFORM_F_ROM;
+   if (string_is_equal(name, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_START_VIDEO_PROCESSOR)))
+      return MENU_PLATFORM_F_GPU;
    return MENU_PLATFORM_F_MULTI;
 }
 
@@ -219,7 +233,14 @@ static enum menu_action core_grid_input(struct menu_state *st,
    if (toggle && (!grid || !core_grid_category()))
    {
       settings_t *settings = config_get_ptr();
-      configuration_set_bool(settings, settings->bools.core_updater_categories, !grid);
+      if (core_grid_is_load())
+      {
+         configuration_set_bool(settings, settings->bools.load_core_categories, !grid);
+      }
+      else
+      {
+         configuration_set_bool(settings, settings->bools.core_updater_categories, !grid);
+      }
       st->selection_ptr = 0;
       st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
       core_grid.closing = true;
@@ -442,7 +463,8 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
    {
       char title[MENU_LABEL_MAX_LENGTH];
       strlcpy(title, category ? category :
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_UPDATER_LIST), sizeof(title));
+            msg_hash_to_str(core_grid_is_load() ? MENU_ENUM_LABEL_VALUE_CORE_LIST
+               : MENU_ENUM_LABEL_VALUE_CORE_UPDATER_LIST), sizeof(title));
       menu_entries_search_append_terms_string(title, sizeof(title));
       core_grid_fit_label(ctx, dims, label, g.width / 2, bar / 2,
             g.width * 2 / 3, bar, title, ink, software, true);

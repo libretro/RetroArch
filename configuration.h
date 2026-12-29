@@ -1337,6 +1337,7 @@ typedef struct settings
       bool network_remote_first_sender;
       bool load_dummy_on_core_shutdown;
       bool core_option_category_enable;
+      bool load_core_categories;
       bool core_info_cache_enable;
       bool core_firmware_notification_enable;
       bool core_info_savestate_bypass;

@@ -350,7 +350,7 @@ static const title_enum_map_t title_enum_map[] = {
    { MENU_ENUM_LABEL_INFORMATION, MENU_ENUM_LABEL_VALUE_INFORMATION, TITLE_VARIANT_PLAIN },
    { MENU_ENUM_LABEL_SETTINGS, MENU_ENUM_LABEL_VALUE_SETTINGS, TITLE_VARIANT_PLAIN },
    { MENU_ENUM_LABEL_DATABASE_MANAGER_LIST, MENU_ENUM_LABEL_VALUE_DATABASE_MANAGER, TITLE_VARIANT_PLAIN },
-   { MENU_ENUM_LABEL_CORE_LIST, MENU_ENUM_LABEL_VALUE_CORE_LIST, TITLE_VARIANT_PLAIN },
+   { MENU_ENUM_LABEL_CORE_LIST, MENU_ENUM_LABEL_VALUE_CORE_LIST, TITLE_VARIANT_SEARCH },
    { MENU_ENUM_LABEL_LOAD_CONTENT_SPECIAL, MENU_ENUM_LABEL_VALUE_LOAD_CONTENT_SPECIAL, TITLE_VARIANT_PLAIN },
    { MENU_ENUM_LABEL_HELP, MENU_ENUM_LABEL_VALUE_HELP_LIST, TITLE_VARIANT_COPY },
    { MENU_ENUM_LABEL_INPUT_OVERLAY, MENU_ENUM_LABEL_VALUE_OVERLAY_PRESET, TITLE_VARIANT_FILL_SEARCH },
@@ -512,6 +512,12 @@ static int action_get_title_from_enum(
       case TITLE_VARIANT_SEARCH:
          if (menu_type == FILE_TYPE_CORE_CATEGORY && path && *path)
          {
+            if (e->title == MENU_ENUM_LABEL_VALUE_CORE_LIST)
+            {
+               const menu_rows_t *stack = MENU_LIST_GET(menu_state_get_ptr()->entries.list, 0);
+               if (stack && stack->size && stack->list[stack->size - 1].alt)
+                  path = stack->list[stack->size - 1].alt;
+            }
             menu_title_path_search(s, len, path, false);
             return 0;
          }

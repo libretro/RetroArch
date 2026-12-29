@@ -3209,6 +3209,7 @@ static struct config_bool_setting *populate_settings_bool_into(
    if (!tmp)
       return NULL;
 
+   SETTING_BOOL("load_core_categories", &settings->bools.load_core_categories, true, true, false);
    SETTING_BOOL("accessibility_enable",          &settings->bools.accessibility_enable, true, DEFAULT_ACCESSIBILITY_ENABLE, false);
    SETTING_BOOL("load_dummy_on_core_shutdown",   &settings->bools.load_dummy_on_core_shutdown, true, DEFAULT_LOAD_DUMMY_ON_CORE_SHUTDOWN, false);
 #if defined(__WINRT__) || defined(WINAPI_FAMILY) && WINAPI_FAMILY == WINAPI_FAMILY_PHONE_APP

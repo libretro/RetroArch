@@ -8967,7 +8967,6 @@ static unsigned menu_displaylist_parse_playlists(
    return count;
 }
 
-#if defined(HAVE_XMB) || defined(HAVE_OZONE) || defined(HAVE_NETWORKING)
 /* A playlist stem can still be followed by its extension. */
 static const char *menu_system_short_label(const char *name, size_t *len)
 {
@@ -9003,7 +9002,69 @@ static const char *menu_system_short_label(const char *name, size_t *len)
    *len -= (size_t)(sep - name) + 2;
    return sep + 2;
 }
-#endif
+
+/* With no selection, append unique tiles. Otherwise match the stored
+ * category against the current installed or downloadable core. */
+static bool menu_core_categories(menu_rows_t *rows,
+      const char *cursor, bool systems,
+      const char *selected, const menu_search_terms_t *search)
+{
+   const char *p;
+   size_t len;
+   char name[256];
+   if (string_is_empty(cursor) || !cursor[strspn(cursor, "|")]
+         || string_is_equal_noncase(cursor, "N/A"))
+      cursor = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_DOWNLOAD_OTHER);
+
+   while ((p = core_info_next_token(&cursor, &len)))
+   {
+      size_t i;
+      if (len >= sizeof(name))
+         strlcpy(name, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_DOWNLOAD_OTHER),
+               sizeof(name));
+      else
+         core_info_copy_token(name, sizeof(name), p, len);
+
+      if (systems)
+      {
+         if (!strncmp(name, "MAME", 4) || string_is_equal(name, "HBMAME")
+               || string_is_equal_noncase(name, "Arcade (various)")
+               || strstr(name, " - Arcade Games"))
+            strlcpy(name, "Arcade", sizeof(name));
+         else if (string_is_equal_noncase(name, "Nintendo - Wii (Digital)")
+               || string_is_equal_noncase(name, "Nintendo - Wii (Digital) (CDN)"))
+            strlcpy(name, "Nintendo - Wii", sizeof(name));
+         else if (string_is_equal_noncase(name, "Nintendo - Nintendo DSi (Digital)"))
+            strlcpy(name, "Nintendo - Nintendo DSi", sizeof(name));
+      }
+      if (selected)
+      {
+         if (string_is_equal_noncase(name, selected))
+            return true;
+      }
+      else
+      {
+         size_t label_len = strlen(name);
+         const char *label = systems ? menu_system_short_label(name, &label_len) : name;
+         for (i = 0; search && i < search->size; i++)
+            if (!compat_strcasestr_len(name, search->terms[i], search->term_bytes[i])
+                  && !compat_strcasestr_len(label, search->terms[i], search->term_bytes[i]))
+               break;
+         if (!search || i == search->size)
+         {
+            for (i = 0; i < rows->size; i++)
+               if (string_is_equal_noncase(name, rows->list[i].path))
+                  break;
+            if (i == rows->size
+                  && menu_entries_append(rows, name, "", MSG_UNKNOWN,
+                     FILE_TYPE_CORE_CATEGORY, 0, 0, NULL)
+                  && label != name)
+               menu_rows_set_alt_at_offset(rows, i, label);
+         }
+      }
+   }
+   return false;
+}
 
 #if defined(HAVE_XMB) || defined(HAVE_OZONE)
 /* The horizontal walk and both driver callbacks consume the request
@@ -9086,6 +9147,19 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
    size_t i;
    char buf[PATH_MAX_LENGTH];
    struct menu_dirwalk_names cores = {0};
+   settings_t *settings = config_get_ptr();
+   const menu_rows_t *stack = MENU_LIST_GET(menu_state_get_ptr()->entries.list, 0);
+   const struct menu_row *top = stack && stack->size ? &stack->list[stack->size - 1] : NULL;
+   const struct menu_row *parent = stack && stack->size > 1 ? top - 1 : NULL;
+   bool load = string_is_equal(info->label, MENU_ENUM_LABEL_CORE_LIST_STR);
+   bool browse = load && menu_grid_supported()
+         && string_is_equal(info->path, settings->paths.directory_libretro);
+   const menu_search_terms_t *search = load ? menu_entries_search_get_terms() : NULL;
+   const char *category = browse && top && top->type == FILE_TYPE_CORE_CATEGORY
+         ? top->alt : NULL;
+   const char *system_name = NULL;
+   bool categories = browse && !category && settings->bools.load_core_categories;
+   bool systems;
    unsigned count               = 0;
    const char *path             = info->path;
    bool walk_pending            = false;
@@ -9136,8 +9210,14 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
       return count;
    }
 
-   if (string_is_equal(info->label, MENU_ENUM_LABEL_CORE_LIST_STR))
-      info->flags |= MD_FLAG_DOWNLOAD_CORE;
+   if (category && parent && parent->type == FILE_TYPE_CORE_CATEGORY)
+   {
+      system_name = category;
+      category = parent->alt;
+   }
+   systems = category && string_is_equal_noncase(category, "Emulator");
+   if (load && !category && !search)
+      info->flags |= MD_FLAG_DOWNLOAD_CORE | MD_FLAG_PUSH_BUILTIN_CORES;
 
    if (!walk_ok)
    {
@@ -9151,11 +9231,21 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
       return count;
    }
 
+   /* Keep subdirectories reachable even without any installed cores. */
+   if (categories)
+   {
+      for (i = 0; i < cores.size; i++)
+         if (cores.rows[i].type == RARCH_PLAIN_FILE)
+            break;
+      categories = i < cores.size;
+   }
+
    for (i = 0; i < cores.size; i++)
    {
 #ifndef HAVE_DYNAMIC
       bool is_dir                   = false;
 #endif
+      core_info_t *core = NULL;
       char *path                    = cores.rows[i].name;
       enum msg_hash_enums enum_idx  = MSG_UNKNOWN;
       enum msg_file_type file_type  = FILE_TYPE_NONE;
@@ -9206,6 +9296,32 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
          continue;
 #endif
 
+      if (file_type == FILE_TYPE_CORE)
+      {
+         core_info_find(path, &core);
+         if ((categories || category) && !menu_core_categories(info->list,
+                  core ? core->categories : NULL, false, category, search))
+            continue;
+         if (systems && core && !menu_core_categories(info->list,
+                  string_is_empty(core->databases) ? core->systemname : core->databases,
+                  true, system_name, search))
+            continue;
+      }
+      else if (category || categories)
+         continue;
+
+      if (search)
+      {
+         size_t j;
+         const char *name = core && !string_is_empty(core->display_name)
+               ? core->display_name : path;
+         for (j = 0; j < search->size; j++)
+            if (!compat_strcasestr_len(name, search->terms[j], search->term_bytes[j]))
+               break;
+         if (j != search->size)
+            continue;
+      }
+
       count++;
       if (!(path && *path
                ? menu_entries_append_owned(info->list, path, "",
@@ -9213,21 +9329,25 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
                : menu_entries_append(info->list, path, "",
                      enum_idx, file_type, 0, 0, NULL)))
          continue;
-      if (file_type == FILE_TYPE_CORE)
-      {
-         core_info_t *core_info = NULL;
-         /* Core IDs depend only on the filename. */
-         if (     core_info_find(path, &core_info)
-               && core_info->display_name
-               && *core_info->display_name)
-            menu_rows_set_alt_at_offset(info->list, info->list->size - 1,
-                  core_info->display_name);
-      }
+      if (core && !string_is_empty(core->display_name))
+         menu_rows_set_alt_at_offset(info->list, info->list->size - 1,
+               core->display_name);
    }
 
    free(cores.rows);
+   count = (unsigned)info->list->size;
    if (count)
-      info->flags |= MD_FLAG_NEED_SORT;
+   {
+      menu_rows_sort_on_alt(info->list);
+      if (browse && !categories && (!systems || system_name))
+      {
+         menu_entries_prepend(info->list, msg_hash_to_str(category
+                  ? MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK
+                  : MENU_ENUM_LABEL_VALUE_CORE_INFO_CATEGORIES),
+               "", MSG_UNKNOWN, category ? FILE_TYPE_CORE_BACK : FILE_TYPE_CORE_VIEW, 0, 0);
+         count = (unsigned)info->list->size;
+      }
+   }
    return count;
 }
 
@@ -19116,73 +19236,6 @@ static void menu_displaylist_state_slot_dates_prime(
             (int)i_max + 1, NULL);
 }
 
-#ifdef HAVE_NETWORKING
-/* The updater cache may be retired while a category is open. Keep the
- * category name in the menu stack and match against the current cache. */
-static bool menu_core_categories(menu_rows_t *rows,
-      const core_updater_list_entry_t *entry, bool systems,
-      const char *selected, const menu_search_terms_t *search)
-{
-   const char *cursor = systems ? entry->databases : entry->categories;
-   const char *p;
-   size_t len;
-   char name[256];
-   if (systems && string_is_empty(cursor))
-      cursor = entry->system_name;
-   if (string_is_empty(cursor) || !cursor[strspn(cursor, "|")]
-         || string_is_equal_noncase(cursor, "N/A"))
-      cursor = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_DOWNLOAD_OTHER);
-
-   while ((p = core_info_next_token(&cursor, &len)))
-   {
-      size_t i;
-      if (len >= sizeof(name))
-         strlcpy(name, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_DOWNLOAD_OTHER),
-               sizeof(name));
-      else
-         core_info_copy_token(name, sizeof(name), p, len);
-
-      if (systems)
-      {
-         if (!strncmp(name, "MAME", 4) || string_is_equal(name, "HBMAME")
-               || string_is_equal_noncase(name, "Arcade (various)")
-               || strstr(name, " - Arcade Games"))
-            strlcpy(name, "Arcade", sizeof(name));
-         else if (string_is_equal_noncase(name, "Nintendo - Wii (Digital)")
-               || string_is_equal_noncase(name, "Nintendo - Wii (Digital) (CDN)"))
-            strlcpy(name, "Nintendo - Wii", sizeof(name));
-         else if (string_is_equal_noncase(name, "Nintendo - Nintendo DSi (Digital)"))
-            strlcpy(name, "Nintendo - Nintendo DSi", sizeof(name));
-      }
-      if (selected)
-      {
-         if (string_is_equal_noncase(name, selected))
-            return true;
-      }
-      else
-      {
-         size_t label_len = strlen(name);
-         const char *label = systems ? menu_system_short_label(name, &label_len) : name;
-         for (i = 0; search && i < search->size; i++)
-            if (!compat_strcasestr_len(name, search->terms[i], search->term_bytes[i])
-                  && !compat_strcasestr_len(label, search->terms[i], search->term_bytes[i]))
-               break;
-         if (!search || i == search->size)
-         {
-            for (i = 0; i < rows->size; i++)
-               if (string_is_equal_noncase(name, rows->list[i].path))
-                  break;
-            if (i == rows->size
-                  && menu_entries_append(rows, name, "", MSG_UNKNOWN,
-                     FILE_TYPE_CORE_CATEGORY, 0, 0, NULL)
-                  && label != name)
-               menu_rows_set_alt_at_offset(rows, i, label);
-         }
-      }
-   }
-   return false;
-}
-#endif
 
 static bool menu_displaylist_ctl_internal(
       enum menu_displaylist_ctl_state type,
@@ -20360,10 +20413,11 @@ static bool menu_displaylist_ctl_internal(
                            continue;
 
                         if ((categories || category) &&
-                              !menu_core_categories(info->list, entry, false, category, search_terms))
+                              !menu_core_categories(info->list, entry->categories, false, category, search_terms))
                            continue;
                         if (systems &&
-                              !menu_core_categories(info->list, entry, true, system_name, search_terms))
+                              !menu_core_categories(info->list, string_is_empty(entry->databases)
+                                    ? entry->system_name : entry->databases, true, system_name, search_terms))
                            continue;
 
                         if (search_terms)
@@ -22695,7 +22749,10 @@ static bool menu_displaylist_ctl_internal(
             count = menu_displaylist_parse_cores(menu,
                   settings->bools.show_hidden_files, info);
 
-            if (count == 0)
+            if (!count && menu_entries_search_get_terms()
+                  && string_is_equal(info->label, MENU_ENUM_LABEL_CORE_LIST_STR))
+               menu_displaylist_no_entries_fallback(info->list, count, FILE_TYPE_CORE_EMPTY);
+            else if (count == 0)
             {
                if (string_is_equal(menu_driver_ident(), "glui"))
                   info->list->browser_status = MENU_ENUM_LABEL_VALUE_NO_CORES_AVAILABLE;
@@ -22706,8 +22763,6 @@ static bool menu_displaylist_ctl_internal(
                         MENU_ENUM_LABEL_NO_ITEMS,
                         MENU_SETTING_NO_ITEM, 0, 0, NULL);
             }
-            if (string_is_equal(info->label, MENU_ENUM_LABEL_CORE_LIST_STR))
-               info->flags |= MD_FLAG_PUSH_BUILTIN_CORES;
             info->flags    |= MD_FLAG_NEED_REFRESH
                             | MD_FLAG_NEED_PUSH;
             break;

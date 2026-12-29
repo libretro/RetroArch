@@ -85,9 +85,23 @@
 static int menu_action_sublabel_file_browser_core(menu_rows_t *list, unsigned type, unsigned i, const char *label, const char *path, char *s, size_t len)
 {
    core_info_t *core_info = NULL;
-   /* strlcpy() reports the length of its source, so ask for the length
-    * that landed before indexing past it. */
-   size_t _len            = strlcpy(s,
+   size_t _len;
+   core_info_find(path, &core_info);
+   if (core_info && !string_is_empty(core_info->systemname)
+         && list && list->size && list->list[0].type == FILE_TYPE_CORE_BACK)
+   {
+      _len = strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INFO_SYSTEM_NAME), len);
+      if (_len + 2 >= len)
+         return 1;
+      _len += strlcpy_lit(s + _len, ": ", len - _len);
+      _len += strlcpy(s + _len, core_info->systemname, len - _len);
+      if (_len + 1 >= len)
+         return 1;
+      _len += strlcpy_lit(s + _len, "\n", len - _len);
+      s   += _len;
+      len -= _len;
+   }
+   _len = strlcpy(s,
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INFO_LICENSES), len);
 
    if (_len >= len)
@@ -100,10 +114,7 @@ static int menu_action_sublabel_file_browser_core(menu_rows_t *list, unsigned ty
       s[_len]   = '\0';
    }
 
-   /* Search for specified core */
-   if (
-         core_info_find(path, &core_info)
-      && core_info->licenses)
+   if (core_info && core_info->licenses)
       core_info_format_list(s + _len, len - _len,
             core_info->licenses);
    else /* No license found - set to N/A */

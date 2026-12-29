@@ -2303,6 +2303,10 @@ int generic_action_ok_displaylist_push(
 
    if (menu_displaylist_ctl(dl_type, &info, settings))
    {
+      /* Keep the directory in path for the file loader. */
+      if (action_type == ACTION_OK_DL_CORE_LIST && type == FILE_TYPE_CORE_CATEGORY
+            && menu_stack->size)
+         menu_rows_set_alt_at_offset(menu_stack, menu_stack->size - 1, path);
       if (menu_displaylist_process(&info))
       {
          menu_displaylist_info_free(&info);
@@ -6085,14 +6089,45 @@ static int action_ok_halt_replay(const char *path,
    return 0;
 }
 
-#if defined(HAVE_CHEEVOS) || defined(HAVE_NETWORKING)
+static int action_ok_core_category(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   const char *menu_label = NULL;
+   bool load;
+   menu_entries_get_last_stack(NULL, &menu_label, NULL, NULL, NULL);
+   load = string_is_equal(menu_label, MENU_ENUM_LABEL_CORE_LIST_STR);
+   if (type == FILE_TYPE_CORE_VIEW)
+   {
+      struct menu_state *menu_st = menu_state_get_ptr();
+      settings_t *settings = config_get_ptr();
+      if (load)
+      {
+         configuration_set_bool(settings, settings->bools.load_core_categories, true);
+      }
+      else
+      {
+         configuration_set_bool(settings, settings->bools.core_updater_categories, true);
+      }
+      menu_st->selection_ptr = 0;
+      menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+      return 0;
+   }
+   if (load)
+      return generic_action_ok_displaylist_push(path, NULL, menu_label,
+            type, idx, entry_idx, ACTION_OK_DL_CORE_LIST);
+#ifdef HAVE_NETWORKING
+   return generic_action_ok_displaylist_push(path, NULL, label,
+         type, idx, entry_idx, ACTION_OK_DL_CORE_UPDATER_LIST);
+#else
+   return 0;
+#endif
+}
+
 static int action_ok_close_submenu(const char* path,
    const char* label, unsigned type, size_t idx, size_t entry_idx)
 {
    return action_cancel_pop_default(path, label, type, idx);
 }
-
-#endif
 
 #ifdef HAVE_CHEEVOS
 static int action_ok_cheevos_toggle_hardcore_mode(const char *path,
@@ -7063,22 +7098,6 @@ static int action_ok_core_content_download(const char *path,
    return action_ok_download_generic(path, label,
          menu_path, type, idx, entry_idx,
          MENU_ENUM_LABEL_CB_CORE_CONTENT_DOWNLOAD);
-}
-
-static int action_ok_core_category(const char *path,
-      const char *label, unsigned type, size_t idx, size_t entry_idx)
-{
-   if (type == FILE_TYPE_CORE_VIEW)
-   {
-      struct menu_state *menu_st = menu_state_get_ptr();
-      settings_t *settings = config_get_ptr();
-      configuration_set_bool(settings, settings->bools.core_updater_categories, true);
-      menu_st->selection_ptr = 0;
-      menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
-      return 0;
-   }
-   return generic_action_ok_displaylist_push(path, NULL, label,
-         type, idx, entry_idx, ACTION_OK_DL_CORE_UPDATER_LIST);
 }
 
 static int action_ok_core_updater_download(const char *path,
@@ -11695,16 +11714,12 @@ static int menu_cbs_init_bind_ok_compare_type(menu_file_list_cbs_t *cbs,
             BIND_ACTION_OK(cbs, action_ok_pl_content_thumbnails);
 #endif
             break;
-#ifdef HAVE_NETWORKING
          case FILE_TYPE_CORE_BACK:
             BIND_ACTION_OK(cbs, action_ok_close_submenu);
             break;
-#endif
          case FILE_TYPE_CORE_CATEGORY:
          case FILE_TYPE_CORE_VIEW:
-#ifdef HAVE_NETWORKING
             BIND_ACTION_OK(cbs, action_ok_core_category);
-#endif
             break;
          case FILE_TYPE_DOWNLOAD_CORE:
 #ifdef HAVE_NETWORKING

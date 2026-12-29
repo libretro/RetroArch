@@ -68,7 +68,7 @@
 
 #include "menu_driver.h"
 #include "menu_media_browser.h"
-#if defined(HAVE_NETWORKING) && (defined(HAVE_RGUI) || defined(HAVE_PIX16) || defined(HAVE_OZONE) || defined(HAVE_XMB) || defined(HAVE_MATERIALUI))
+#if defined(HAVE_RGUI) || defined(HAVE_PIX16) || defined(HAVE_OZONE) || defined(HAVE_XMB) || defined(HAVE_MATERIALUI)
 #define HAVE_CORE_GRID
 #include "drivers/menu_core_platform.h"
 #endif
@@ -6427,8 +6427,11 @@ static const menu_rows_t *core_grid_rows(void)
          && !menu_input_dialog_get_display_kb())
    {
       const menu_rows_t *stack = MENU_LIST_GET(lists, 0);
-      if (stack && stack->size && string_is_equal(stack->list[stack->size - 1].label,
-               MENU_ENUM_LABEL_DEFERRED_CORE_UPDATER_LIST_STR))
+      if (stack && stack->size
+            && (string_is_equal(stack->list[stack->size - 1].label,
+                     MENU_ENUM_LABEL_DEFERRED_CORE_UPDATER_LIST_STR)
+               || string_is_equal(stack->list[stack->size - 1].label,
+                     MENU_ENUM_LABEL_CORE_LIST_STR)))
          return rows;
    }
    return NULL;
@@ -9967,7 +9970,8 @@ bool menu_driver_search_filter_enabled(const char *label, unsigned type)
                        || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_MUSIC_LIST_STR)
                        || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_VIDEO_LIST_STR)
                        || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_PLAYLIST_VIEW_FOLDER_STR)
-                       /* > Core updater */
+                       /* > Load Core and Core Downloader */
+                       || string_is_equal(label, MENU_ENUM_LABEL_CORE_LIST_STR)
                        || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_CORE_UPDATER_LIST_STR)
                        /* > File browser (Load Content) */
                        || string_is_equal(label, MENU_ENUM_LABEL_FAVORITES_STR)
@@ -17463,7 +17467,8 @@ static int generic_menu_iterate(
 #endif
 #ifdef HAVE_CORE_GRID
    core_grid.closing = false;
-   if (label && string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_CORE_UPDATER_LIST_STR)
+   if (label && (string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_CORE_UPDATER_LIST_STR)
+            || string_is_equal(label, MENU_ENUM_LABEL_CORE_LIST_STR))
          && !menu_input_dialog_get_display_kb())
    {
       action = core_grid_input(menu_st, action, menu_st->driver_ctx->set_texture
