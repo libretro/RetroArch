@@ -240,12 +240,17 @@ static void pl_thumb_match_folder_path(pl_thumb_match_t *m,
          sizeof(m->path) - m->folder_offset);
 }
 
+#define PL_THUMB_KEY_PATH   "path"
+#define PL_THUMB_KEY_LABEL  "label"
+#define PL_THUMB_KEY_CRC    "crc32"
+#define PL_THUMB_KEY_SYSTEM "system"
+
 static const char *const pl_thumb_match_keys[4] =
 {
-   "path",
-   "label",
-   "crc32",
-   "system"
+   PL_THUMB_KEY_PATH,
+   PL_THUMB_KEY_LABEL,
+   PL_THUMB_KEY_CRC,
+   PL_THUMB_KEY_SYSTEM
 };
 
 static bool pl_thumb_match_push(const playlist_config_t *config,
@@ -339,6 +344,8 @@ static void pl_thumb_match_drop_playlist(pl_thumb_match_t *m)
    if (m->parse)
       playlist_parse_abort(m->parse);
    m->parse = NULL;
+   gfx_thumbnail_match_query_free(m->query);
+   m->query = NULL;
    playlist_lend_free(m->lend);
    m->lend  = NULL;
    free(m->entries);
@@ -1529,19 +1536,9 @@ static void pl_thumb_match_sort(pl_thumb_match_t *m)
    m->status = PL_THUMB_MATCH_SERIALIZE;
 }
 
-static void pl_thumb_match_raw(rjsonwriter_t *w, const char *s)
-{
-   rjsonwriter_raw(w, s, (int)strlen(s));
-}
-
-static void pl_thumb_match_member(rjsonwriter_t *w, const char *name,
-      const char *value)
-{
-   pl_thumb_match_raw(w, ", ");
-   rjsonwriter_add_string(w, name);
-   pl_thumb_match_raw(w, ": ");
-   rjsonwriter_add_string(w, value);
-}
+/* Only fixed JSON syntax and literal keys go through this macro.
+ * Values still need the writer's string escaping. */
+#define PL_THUMB_RAW(w, s) rjsonwriter_raw(w, "" s, (int)STRLEN_CONST(s))
 
 /* Leaves out a note's names its own table covers, as lookup does.
  * Returns how many are left. */
@@ -1600,11 +1597,10 @@ static void pl_thumb_match_serialize(pl_thumb_match_t *m)
          m->status = PL_THUMB_MATCH_DONE;
          return;
       }
-      pl_thumb_match_raw(m->writer, "{\n  \"version\": ");
-      rjsonwriter_add_string(m->writer, PL_THUMB_MATCH_VERSION);
-      pl_thumb_match_raw(m->writer, ",\n  \"regions\": ");
+      PL_THUMB_RAW(m->writer, "{\n  \"version\": \"" PL_THUMB_MATCH_VERSION
+            "\",\n  \"regions\": ");
       rjsonwriter_add_string(m->writer, pl_thumb_match_regions(m));
-      pl_thumb_match_raw(m->writer, ",\n  \"items\": [");
+      PL_THUMB_RAW(m->writer, ",\n  \"items\": [");
       return;
    }
    if (m->pos < notes + gfx_thumbnail_results_count(m->results))
@@ -1620,22 +1616,31 @@ static void pl_thumb_match_serialize(pl_thumb_match_t *m)
             return;
          }
       }
-      pl_thumb_match_raw(m->writer, m->listed ? ",\n    {" : "\n    {");
+      if (m->listed)
+         PL_THUMB_RAW(m->writer, ",\n    {\"" PL_THUMB_KEY_PATH "\": ");
+      else
+         PL_THUMB_RAW(m->writer, "\n    {\"" PL_THUMB_KEY_PATH "\": ");
       m->listed = true;
-      rjsonwriter_add_string(m->writer, pl_thumb_match_keys[0]);
-      pl_thumb_match_raw(m->writer, ": ");
       rjsonwriter_add_string(m->writer, key[0]);
-      for (i = 1; i < 4; i++)
-         pl_thumb_match_member(m->writer, pl_thumb_match_keys[i], key[i]);
+      PL_THUMB_RAW(m->writer, ", \"" PL_THUMB_KEY_LABEL "\": ");
+      rjsonwriter_add_string(m->writer, key[1]);
+      PL_THUMB_RAW(m->writer, ", \"" PL_THUMB_KEY_CRC "\": ");
+      rjsonwriter_add_string(m->writer, key[2]);
+      PL_THUMB_RAW(m->writer, ", \"" PL_THUMB_KEY_SYSTEM "\": ");
+      rjsonwriter_add_string(m->writer, key[3]);
       for (i = 0; i < GFX_THUMBNAIL_RESULT_TYPES; i++)
          if (names[i])
-            pl_thumb_match_member(m->writer,
-                  gfx_thumbnail_result_type_dir(i), names[i]);
-      pl_thumb_match_raw(m->writer, "}");
+         {
+            PL_THUMB_RAW(m->writer, ", ");
+            rjsonwriter_add_string(m->writer, gfx_thumbnail_result_type_dir(i));
+            PL_THUMB_RAW(m->writer, ": ");
+            rjsonwriter_add_string(m->writer, names[i]);
+         }
+      PL_THUMB_RAW(m->writer, "}");
       m->pos++;
       return;
    }
-   pl_thumb_match_raw(m->writer, "\n  ]\n}\n");
+   PL_THUMB_RAW(m->writer, "\n  ]\n}\n");
    if (!(m->out = rjsonwriter_get_memory_buffer(m->writer, &_len)))
    {
       m->status = PL_THUMB_MATCH_DONE;
@@ -1645,6 +1650,8 @@ static void pl_thumb_match_serialize(pl_thumb_match_t *m)
    m->buf_pos = 0;
    m->status  = PL_THUMB_MATCH_SUM;
 }
+
+#undef PL_THUMB_RAW
 
 /* The new bytes' crc, a chunk per call */
 static void pl_thumb_match_sum(pl_thumb_match_t *m)
@@ -1777,6 +1784,16 @@ static void pl_thumb_match_step(pl_thumb_match_t *m, nbio_budget_t *b)
    }
 }
 
+static void pl_thumb_match_drop_writer(pl_thumb_match_t *m)
+{
+   if (m->writer)
+   {
+      rjsonwriter_free(m->writer);
+      m->writer = NULL;
+      m->out    = NULL;
+   }
+}
+
 static void pl_thumb_match_deinit(pl_thumb_match_t *m)
 {
    size_t i;
@@ -1786,10 +1803,8 @@ static void pl_thumb_match_deinit(pl_thumb_match_t *m)
    pl_thumb_match_drop_folder(m);
    if (m->json)
       rjson_free(m->json);
-   if (m->writer)
-      rjsonwriter_free(m->writer);
+   pl_thumb_match_drop_writer(m);
    pl_thumb_match_drop_playlist(m);
-   gfx_thumbnail_match_query_free(m->query);
    for (i = 0; i < m->system_count; i++)
       free(m->systems[i]);
    if (m->systems != &m->first_system)
@@ -1808,7 +1823,10 @@ static void task_pl_thumbnail_match_handler(retro_task_t *task)
    if (!m || (task_get_flags(task) & RETRO_TASK_FLG_CANCELLED))
    {
       if (m)
+      {
          pl_thumb_match_fail(m);
+         pl_thumb_match_drop_writer(m);
+      }
       task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
       return;
    }
@@ -1818,7 +1836,11 @@ static void task_pl_thumbnail_match_handler(retro_task_t *task)
       pl_thumb_match_step(m, &b);
    task_nbio_slice_close(&b);
    if (m->status == PL_THUMB_MATCH_DONE)
+   {
+      /* The install callback needs the table, not the serialized cache. */
+      pl_thumb_match_drop_writer(m);
       task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+   }
 }
 
 static void pl_thumb_match_refresh(const char *playlist_path)

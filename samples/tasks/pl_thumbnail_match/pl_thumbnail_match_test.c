@@ -1204,6 +1204,7 @@ static void count_leftovers(retro_task_t *task, retro_time_t took)
    if (     task->handler == task_pl_thumbnail_match_handler && m
          && m->status == PL_THUMB_MATCH_DONE
          && (     m->dir || m->index || m->want || m->hits
+               || m->query || m->writer || m->out
                || (m->lend && !(m->flags & PL_THUMB_MATCH_FLAG_THEN_RESOLVE))
                || m->rdbs || m->system_art || m->scratch || m->scan))
       leftovers++;
@@ -3726,7 +3727,7 @@ static void measure_item(retro_task_t *task, retro_time_t took)
    }
    if (!(m->flags & PL_THUMB_MATCH_FLAG_RESOLVE))
       return;
-   if (m->status > PL_THUMB_MATCH_RESOLVE && m->lend)
+   if (m->status > PL_THUMB_MATCH_RESOLVE && (m->lend || m->query))
       kept_playlist++;
    if (     m->status > PL_THUMB_MATCH_RDB
          && (m->want || m->rdbs || m->system_art || m->scan))
@@ -3870,7 +3871,7 @@ static void lane_bounded(void)
    CHECK(index_items > 2 && t1_items > 4,
          "sorted in steps: %u index items, %u T1 items",
          index_items, t1_items);
-   CHECK(!kept_playlist, "the playlist outlived the resolve for %u items",
+   CHECK(!kept_playlist, "the playlist or query outlived the resolve for %u items",
          kept_playlist);
    CHECK(!kept_rdbs, "the want list outlived the rdb pass for %u items",
          kept_rdbs);
