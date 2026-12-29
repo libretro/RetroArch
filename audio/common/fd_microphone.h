@@ -125,4 +125,13 @@ static int fd_mic_read(void *ctx, void *handle, void *dst, size_t len)
       return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? 0 : -1;
    return (int)got;
 }
+
+static void fd_mic_drop(void *ctx, void *handle)
+{
+   int16_t scratch[1024];
+   unsigned i;
+   for (i = 0; i < 64; i++)
+      if (fd_mic_read(ctx, handle, scratch, sizeof(scratch)) <= 0)
+         break;
+}
 #endif

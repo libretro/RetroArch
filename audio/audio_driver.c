@@ -18813,6 +18813,7 @@ bool microphone_driver_set_mic_state(retro_microphone_t *microphone, bool state)
          if (success)
          {
             microphone->flags |= MICROPHONE_FLAG_ENABLED;
+            microphone->stalled = false;
             if (!alive)
                microphone_discard_queued(microphone);
             microphone_capture_enable(microphone, true);
@@ -19430,18 +19431,23 @@ static bool microphone_driver_capture_threaded(
 }
 #endif
 
+/* How long a frame-synchronous read stays with a device that delivers
+ * nothing. Past the period of any latency worth setting. */
+#define MICROPHONE_STALL_USEC 100000
+
 /* With no worker nothing empties the device while the core is not
  * listening. Take what it has, and never wait for more: a fast-forward
  * would be held to the speed of the capture. @scratch is the core's own
- * buffer, about to be silenced. A driver with neither call keeps at most
- * the queue it opened with. */
+ * buffer, about to be silenced. */
 static void microphone_drain_device(microphone_driver_state_t *mic_st,
       retro_microphone_t *microphone, void *scratch, size_t len)
 {
    const microphone_driver_t *driver = mic_st->driver;
    void *ctx                         = microphone->microphone_context;
 
-   if (driver->borrow_read_some && driver->release_read)
+   if (driver->drop_queued)
+      driver->drop_queued(mic_st->driver_context, ctx);
+   else if (driver->borrow_read_some && driver->release_read)
    {
       unsigned blocks;
       for (blocks = 0; blocks < 64; blocks++)
@@ -19535,9 +19541,12 @@ int microphone_driver_read(retro_microphone_t *microphone, int16_t* frames, size
    /* If the mic isn't active like it should be at this point... */
    if (!driver->mic_alive(mic_st->driver_context, microphone->microphone_context))
    {
-      RARCH_ERR("[Microphone] Mic frontend has the mic enabled, but the backend has it disabled.\n");
+      if (!microphone->dead_logged)
+         RARCH_ERR("[Microphone] Mic frontend has the mic enabled, but the backend has it disabled.\n");
+      microphone->dead_logged = true;
       return -1;
    }
+   microphone->dead_logged = false;
 
    /* If the core asked for more frames than the ring can hold... */
    if (num_frames > microphone->outgoing_size / sizeof(*frames))
@@ -19578,7 +19587,19 @@ int microphone_driver_read(retro_microphone_t *microphone, int16_t* frames, size
 #endif
 
    {
-      unsigned stall_count = 0;
+      unsigned stall_count     = 0;
+      retro_time_t stall_start = 0;
+
+      if (     microphone->stalled
+            && driver->wait_readable
+            && !driver->wait_readable(mic_st->driver_context,
+                  microphone->microphone_context, 0))
+      {
+         memset(frames, 0, num_frames * sizeof(*frames));
+         return (int)num_frames;
+      }
+      microphone->stalled = false;
+
       /* With no worker, drain earlier surplus before lending the
        * rest of the core buffer to each synchronous flush. */
       frames_remaining -= retro_spsc_read(&microphone->outgoing_samples,
@@ -19595,8 +19616,15 @@ int microphone_driver_read(retro_microphone_t *microphone, int16_t* frames, size
                      frames_remaining * sizeof(*frames));
                return (int)num_frames;
             }
-            if (++stall_count > 512)
+            /* Counted for a driver that returns at once, timed for one
+             * that waits before it comes back empty. */
+            if (!stall_count++)
+               stall_start = cpu_features_get_time_usec();
+            if (     stall_count > 512
+                  || cpu_features_get_time_usec() - stall_start
+                        > MICROPHONE_STALL_USEC)
             { /* Driver isn't providing data; return silence */
+               microphone->stalled = true;
                /* Preserve a partial direct read just as the queued path does. */
                if (frames_remaining < num_frames)
                   retro_spsc_write(&microphone->outgoing_samples, frames,

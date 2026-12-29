@@ -160,6 +160,12 @@ struct retro_microphone
     */
    retro_spsc_t outgoing_samples;
    size_t       outgoing_size;
+
+   /* The frame-synchronous read gave up on the device; until it has
+    * something again the core is answered without waiting on it. */
+   bool stalled;
+   /* The driver stopped on its own, and the log has been told. */
+   bool dead_logged;
    bool         outgoing_init;
 
    /**
@@ -512,6 +518,10 @@ typedef struct microphone_driver
    /* Same lifetime as borrow_read. A successful loan may shorten *len
     * to the contiguous whole samples available in this device block. */
    const void *(*borrow_read_some)(void *mic_context, size_t *len);
+   /* Optional, for a driver with neither borrow_read_some nor
+    * wait_readable(0) to ask: discard what is queued, without waiting.
+    * Called on the reading thread. */
+   void (*drop_queued)(void *driver_context, void *mic_context);
 } microphone_driver_t;
 
 typedef struct microphone_driver_state

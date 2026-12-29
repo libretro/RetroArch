@@ -3025,10 +3025,29 @@ static void ealsa_mic_devices_free(const void *context, struct audio_device_list
    audio_device_list_free(list);
 }
 
+static void ealsa_mic_drop(void *context, void *handle)
+{
+   ealsa_mic_t *mic = (ealsa_mic_t*)handle;
+   unsigned char scratch[2048];
+   unsigned i;
+   for (i = 0; i < 64; i++)
+   {
+      struct pollfd pfd;
+      pfd.fd      = mic->pcm.fd;
+      pfd.events  = POLLIN;
+      pfd.revents = 0;
+      /* The read waits for a device that is not ready. */
+      if (     ealsa_poll(&pfd, 1, 0) <= 0
+            || ealsa_mic_read(context, handle, scratch, sizeof(scratch)) <= 0)
+         break;
+   }
+}
+
 microphone_driver_t microphone_tinyalsa = {
    ealsa_mic_init, ealsa_mic_free, ealsa_mic_read, "tinyalsa",
    ealsa_mic_devices, ealsa_mic_devices_free, ealsa_mic_open, ealsa_mic_close,
-   ealsa_mic_alive, ealsa_mic_start, ealsa_mic_stop, ealsa_mic_float, NULL, NULL, NULL, true
+   ealsa_mic_alive, ealsa_mic_start, ealsa_mic_stop, ealsa_mic_float, NULL, NULL, NULL, true,
+   NULL, ealsa_mic_drop
 };
 #endif
 

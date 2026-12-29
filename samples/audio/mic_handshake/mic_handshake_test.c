@@ -75,6 +75,7 @@
 #include <audio/conversion/simd.h>
 #include "../../../audio/audio_driver.c"
 #include "../../../audio/common/mic_blocks.h"
+#include "../../../audio/common/fd_microphone.h"
 
 #define DEV_RATE      48000
 #define CORE_RATE     48000
@@ -691,6 +692,106 @@ static void away_case(void)
    mic_down();
    if (failures == failed)
       printf("mic away: stopped once while away, back as the core set it\n");
+}
+
+static unsigned n_slow_reads;
+static int slow_read(void *d, void *m, void *buf, size_t size)
+{
+   size_t have = retro_atomic_load_acquire_size(&dev_avail);
+   n_slow_reads++;
+   if (!have)
+   {
+      usleep(30 * 1000);
+      return 0;
+   }
+   return mdev_read(d, m, buf, size);
+}
+
+static bool fd_active(int fd, bool active) { return true; }
+static unsigned fd_rate(int fd, unsigned rate) { return rate; }
+static void *fd_open(void *ctx, const char *device, unsigned rate,
+      unsigned latency, unsigned *new_rate)
+{ return fd_mic_open(device, "/dev/null", rate, new_rate, fd_rate, fd_active); }
+static const microphone_driver_t fd_driver = {
+   NULL, fd_mic_free, fd_mic_read, "fd", NULL, NULL, fd_open, fd_mic_close,
+   fd_mic_alive, fd_mic_start, fd_mic_stop, NULL, fd_mic_wait, NULL, NULL,
+   true, NULL, fd_mic_drop
+};
+
+/* Without the worker the core waits on the device itself: one that has
+ * stopped delivering may cost it a tenth of a second once, and nothing
+ * after that until there is something to read. */
+static void stall_case(void)
+{
+   static retro_microphone_t mic;
+   microphone_driver_t driver        = clocked_mic;
+   microphone_driver_state_t *mic_st = microphone_state_get_ptr();
+   unsigned failed = failures, reads, k;
+   int16_t got[16];
+   int fds[2];
+   retro_time_t t0, took;
+
+   memset(&mic, 0, sizeof(mic));
+   if (!retro_spsc_init(&mic.outgoing_samples, 64))
+      abort();
+   mic.outgoing_size          = 64;
+   mic.effective_params.rate  = mic.actual_params.rate = 48000;
+   mic.microphone_context     = (void*)&mic;
+   mic.flags                  = MICROPHONE_FLAG_ACTIVE | MICROPHONE_FLAG_ENABLED;
+   driver.read                = slow_read;
+   mic_st->driver             = &driver;
+   mic_st->driver_context     = (void*)&mic;
+   mic_st->flags              = MICROPHONE_DRIVER_FLAG_ACTIVE;
+   retro_atomic_store_release_size(&dev_avail, 0);
+
+   t0   = cpu_features_get_time_usec();
+   k    = microphone_driver_read(&mic, got, 16) != 16;
+   took = cpu_features_get_time_usec() - t0;
+   if (k || took > 1000000)
+   {
+      printf("FAIL mic stall: a silent device held the core %u ms\n", (unsigned)(took / 1000));
+      failures++;
+   }
+   reads = n_slow_reads;
+   for (k = 0; k < 60; k++)
+      microphone_driver_read(&mic, got, 16);
+   if (n_slow_reads != reads)
+   {
+      printf("FAIL mic stall: %u waits on a device known to be silent\n", n_slow_reads - reads);
+      failures++;
+   }
+   retro_atomic_store_release_size(&dev_avail, sizeof(got));
+   if (microphone_driver_read(&mic, got, 16) != 16 || !got[0] || !got[15])
+   {
+      printf("FAIL mic stall: the device came back and was not read\n");
+      failures++;
+   }
+
+   /* The descriptor drivers' drop takes all there is and returns. */
+   if (!pipe(fds))
+   {
+      static uint8_t bytes[10000];
+      fd_mic_t m;
+      m.fd         = fds[0];
+      m.set_active = fd_active;
+      retro_atomic_int_init(&m.take, 1);
+      fcntl(fds[0], F_SETFL, O_NONBLOCK);
+      if (     write(fds[1], bytes, sizeof(bytes)) != (ssize_t)sizeof(bytes)
+            || (fd_driver.drop_queued(NULL, &m), fd_driver.read(NULL, &m, got, sizeof(got))) != 0)
+      {
+         printf("FAIL mic drop: samples left in the descriptor\n");
+         failures++;
+      }
+      close(fds[0]);
+      close(fds[1]);
+   }
+
+   mic_st->flags          = 0;
+   mic_st->driver         = NULL;
+   mic_st->driver_context = NULL;
+   retro_spsc_free(&mic.outgoing_samples);
+   if (failures == failed)
+      printf("mic stall: a silent device is given up on and picked up again\n");
 }
 
 static bool idle_fill(size_t bytes)
@@ -1764,6 +1865,7 @@ int main(int argc, char **argv)
    resume_case();
    away_case();
    idle_case();
+   stall_case();
    reset_format_case();
    resampler_choice_case();
    sinc_mono_case();

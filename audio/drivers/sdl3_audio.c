@@ -1447,9 +1447,12 @@ static size_t sdl3_microphone_wait_readable(void *driver_context,
    if (SDL_GetAtomicInt(&mic->device_removed))
    {
 #ifdef HAVE_THREADS
-      int key = retro_eventcount_prepare_wait(&mic->park);
-      retro_eventcount_commit_wait_timeout(&mic->park, key,
-            (int64_t)timeout_ms * 1000);
+      if (len)
+      {
+         int key = retro_eventcount_prepare_wait(&mic->park);
+         retro_eventcount_commit_wait_timeout(&mic->park, key,
+               (int64_t)timeout_ms * 1000);
+      }
 #endif
       return 0;
    }

@@ -1241,8 +1241,18 @@ static int al_mic_read(void *context, void *handle, void *dst, size_t len)
    return result;
 }
 
+static void al_mic_drop(void *context, void *handle)
+{
+   int16_t scratch[1024];
+   unsigned i;
+   for (i = 0; i < 64; i++)
+      if (al_mic_read(context, handle, scratch, sizeof(scratch)) <= 0)
+         break;
+}
+
 microphone_driver_t microphone_openal = {
    al_mic_init, free, al_mic_read, "openal", al_mic_devices, al_mic_devices_free,
-   al_mic_open, al_mic_close, al_mic_alive, al_mic_start, al_mic_stop, NULL, NULL, NULL, NULL, true
+   al_mic_open, al_mic_close, al_mic_alive, al_mic_start, al_mic_stop, NULL, NULL, NULL, NULL, true,
+   NULL, al_mic_drop
 };
 #endif
