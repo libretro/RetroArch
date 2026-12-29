@@ -577,6 +577,7 @@ static void dsound_size_stages(dsound_t *ds, unsigned latency,
 static void *dsound_init(const char *dev, unsigned rate, unsigned latency,
        unsigned *new_rate)
 {
+   GUID selected_guid;
    LPGUID selected_device = NULL;
    WAVEFORMATEXTENSIBLE wfx;
    WAVEFORMATEX *wf       = &wfx.Format;
@@ -636,6 +637,12 @@ static void *dsound_init(const char *dev, unsigned rate, unsigned latency,
          }
       }
 
+      /* The list owns it, and goes. */
+      if (selected_device)
+      {
+         selected_guid   = *selected_device;
+         selected_device = &selected_guid;
+      }
       audio_device_list_free(list);
    }
 
