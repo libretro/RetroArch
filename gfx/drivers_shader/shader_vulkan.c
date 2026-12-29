@@ -3376,6 +3376,8 @@ static bool slang_chain_compile_full_pass(struct vulkan_filter_chain *chain,
       }
       else
       {
+         output.meta.rt_format = glslang_preset_format(
+               shader, pass_idx, output.meta.rt_format);
          p_info.rt_format = glslang_format_to_vk(output.meta.rt_format);
          RARCH_LOG("[Vulkan] Using render target format %s for pass output #%u.\n",
                glslang_format_to_string(output.meta.rt_format), pass_idx);
@@ -3383,13 +3385,7 @@ static bool slang_chain_compile_full_pass(struct vulkan_filter_chain *chain,
    }
    else
    {
-      if (pass->fbo.flags & FBO_SCALE_FLAG_SRGB_FBO)
-         output.meta.rt_format = SLANG_FORMAT_R8G8B8A8_SRGB;
-      else if (pass->fbo.flags & FBO_SCALE_FLAG_FP_FBO)
-         output.meta.rt_format = SLANG_FORMAT_R16G16B16A16_SFLOAT;
-      else if (pass->fbo.flags & FBO_SCALE_FLAG_RGB10_FBO)
-         output.meta.rt_format = SLANG_FORMAT_A2B10G10R10_UNORM_PACK32;
-      output.meta.rt_format = glslang_hdr_output_format(
+      output.meta.rt_format = glslang_preset_format(
             shader, pass_idx, output.meta.rt_format);
 
       p_info.rt_format = glslang_format_to_vk(output.meta.rt_format);
@@ -6313,6 +6309,8 @@ vulkan_filter_chain_t *vulkan_filter_chain_create_from_preset(
          }
          else
          {
+            output.meta.rt_format = glslang_preset_format(
+                  shader, i, output.meta.rt_format);
             pass_info.rt_format    = glslang_format_to_vk(
                   output.meta.rt_format);
             RARCH_LOG("[Vulkan] Using render target format %s for pass output #%u.\n",
@@ -6321,15 +6319,7 @@ vulkan_filter_chain_t *vulkan_filter_chain_create_from_preset(
       }
       else
       {
-         /* Preset overrides shader.
-          * Kinda ugly ... */
-         if (pass->fbo.flags & FBO_SCALE_FLAG_SRGB_FBO)
-            output.meta.rt_format = SLANG_FORMAT_R8G8B8A8_SRGB;
-         else if (pass->fbo.flags & FBO_SCALE_FLAG_FP_FBO)
-            output.meta.rt_format = SLANG_FORMAT_R16G16B16A16_SFLOAT;
-         else if (pass->fbo.flags & FBO_SCALE_FLAG_RGB10_FBO)
-            output.meta.rt_format = SLANG_FORMAT_A2B10G10R10_UNORM_PACK32;
-         output.meta.rt_format = glslang_hdr_output_format(
+         output.meta.rt_format = glslang_preset_format(
                shader, i, output.meta.rt_format);
 
          pass_info.rt_format      = glslang_format_to_vk(output.meta.rt_format);

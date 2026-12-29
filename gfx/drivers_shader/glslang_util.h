@@ -85,6 +85,23 @@ static INLINE enum glslang_format glslang_hdr_output_format(
    return format;
 }
 
+/* The format of a pass's target: @format is the shader's, and what the
+ * preset asks for (srgb_framebuffer and the like) comes before it, with
+ * or without a scale. */
+static INLINE enum glslang_format glslang_preset_format(
+      const struct video_shader *shader, unsigned pass,
+      enum glslang_format format)
+{
+   uint8_t flags = shader->pass[pass].fbo.flags;
+   if (flags & FBO_SCALE_FLAG_SRGB_FBO)
+      format = SLANG_FORMAT_R8G8B8A8_SRGB;
+   else if (flags & FBO_SCALE_FLAG_FP_FBO)
+      format = SLANG_FORMAT_R16G16B16A16_SFLOAT;
+   else if (flags & FBO_SCALE_FLAG_RGB10_FBO)
+      format = SLANG_FORMAT_A2B10G10R10_UNORM_PACK32;
+   return glslang_hdr_output_format(shader, pass, format);
+}
+
 static INLINE enum glslang_format glslang_hdr_output_encoding(
       const struct video_shader *shader, enum glslang_format legacy)
 {
