@@ -506,6 +506,10 @@ RETRO_BEGIN_DECLS
 
 DXGI_FORMAT* dxgi_get_format_fallback_list(DXGI_FORMAT format);
 
+/* Whether a shader reads @format as int or uint. Those can be loaded
+ * but not filtered, so they have no SHADER_SAMPLE support and no mips. */
+bool dxgi_format_is_integer(DXGI_FORMAT format);
+
 struct video_viewport;
 bool dxgi_readback_pixels(uint8_t *dst, const void *data, unsigned pitch,
       DXGI_FORMAT format, unsigned tex_w, unsigned tex_h,

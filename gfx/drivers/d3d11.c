@@ -1419,7 +1419,10 @@ static bool d3d11_init_texture_ex(D3D11Device device,
       d3d11_texture_t* texture, bool staging)
 {
    bool is_render_target            = texture->desc.BindFlags & D3D11_BIND_RENDER_TARGET;
-   UINT format_support              = D3D11_FORMAT_SUPPORT_TEXTURE2D | D3D11_FORMAT_SUPPORT_SHADER_SAMPLE;
+   UINT format_support              = D3D11_FORMAT_SUPPORT_TEXTURE2D
+      | (dxgi_format_is_integer(texture->desc.Format)
+            ? D3D11_FORMAT_SUPPORT_SHADER_LOAD
+            : D3D11_FORMAT_SUPPORT_SHADER_SAMPLE);
 
    texture->desc.MipLevels          = 1;
    texture->desc.ArraySize          = 1;
@@ -6944,7 +6947,8 @@ static void d3d11_chain_init_render_targets(d3d11_video_t *d3d11,
 		 {
 			/* mipmap refers to the input of the pass */
 		    struct video_shader_pass* nextPass = &c->shader_preset->pass[i + 1];
-		    if (nextPass && nextPass->mipmap)
+		    if (nextPass && nextPass->mipmap
+		          && !dxgi_format_is_integer(c->pass[i].rt.desc.Format))
 		    {
 		       c->pass[i].rt.desc.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
 		    }

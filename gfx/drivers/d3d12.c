@@ -2324,7 +2324,10 @@ static bool d3d12_init_texture_resource(D3D12Device device,
       HRESULT               hr;
 
       format_support.Format          = texture->desc.Format;
-      format_support.Support1        = D3D12_FORMAT_SUPPORT1_TEXTURE2D | D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE;
+      format_support.Support1        = D3D12_FORMAT_SUPPORT1_TEXTURE2D
+         | (dxgi_format_is_integer(texture->desc.Format)
+               ? D3D12_FORMAT_SUPPORT1_SHADER_LOAD
+               : D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE);
       format_support.Support2        = D3D12_FORMAT_SUPPORT2_NONE;
 
       heap_props.Type                = D3D12_HEAP_TYPE_DEFAULT;
@@ -9109,6 +9112,7 @@ static void d3d12_chain_init_render_targets(d3d12_video_t *d3d12,
          c->pass[i].rt.desc.MipLevels =
             i + 1 < c->shader_preset->passes
                && c->shader_preset->pass[i + 1].mipmap
+               && !dxgi_format_is_integer(c->pass[i].rt.desc.Format)
             ? UINT16_MAX : 1;
          if (!d3d12_chain_borrow_target(c, (unsigned)i, &share_plan))
             d3d12_init_texture(d3d12->device, &c->pass[i].rt);

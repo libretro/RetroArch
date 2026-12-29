@@ -107,6 +107,36 @@ HRESULT WINAPI CreateDXGIFactory1(REFIID riid, void** ppFactory)
 }
 #endif
 
+bool dxgi_format_is_integer(DXGI_FORMAT format)
+{
+   switch ((unsigned)format)
+   {
+      case DXGI_FORMAT_R8_UINT:
+      case DXGI_FORMAT_R8_SINT:
+      case DXGI_FORMAT_R8G8_UINT:
+      case DXGI_FORMAT_R8G8_SINT:
+      case DXGI_FORMAT_R8G8B8A8_UINT:
+      case DXGI_FORMAT_R8G8B8A8_SINT:
+      case DXGI_FORMAT_R10G10B10A2_UINT:
+      case DXGI_FORMAT_R16_UINT:
+      case DXGI_FORMAT_R16_SINT:
+      case DXGI_FORMAT_R16G16_UINT:
+      case DXGI_FORMAT_R16G16_SINT:
+      case DXGI_FORMAT_R16G16B16A16_UINT:
+      case DXGI_FORMAT_R16G16B16A16_SINT:
+      case DXGI_FORMAT_R32_UINT:
+      case DXGI_FORMAT_R32_SINT:
+      case DXGI_FORMAT_R32G32_UINT:
+      case DXGI_FORMAT_R32G32_SINT:
+      case DXGI_FORMAT_R32G32B32A32_UINT:
+      case DXGI_FORMAT_R32G32B32A32_SINT:
+         return true;
+      default:
+         break;
+   }
+   return false;
+}
+
 DXGI_FORMAT* dxgi_get_format_fallback_list(DXGI_FORMAT format)
 {
    switch ((unsigned)format)
@@ -2474,7 +2504,7 @@ DXGI_FORMAT glslang_format_to_dxgi(glslang_format fmt)
       case SLANG_FORMAT_A2B10G10R10_UNORM_PACK32:
          return DXGI_FORMAT_R10G10B10A2_UNORM;
       case SLANG_FORMAT_A2B10G10R10_UINT_PACK32:
-         return DXGI_FORMAT_R10G10B10A2_UNORM;
+         return DXGI_FORMAT_R10G10B10A2_UINT;
       case SLANG_FORMAT_R16_UINT:
          return DXGI_FORMAT_R16_UINT;
       case SLANG_FORMAT_R16_SINT:
