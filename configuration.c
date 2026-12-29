@@ -139,14 +139,14 @@ static bool config_hdr_displays_held;
  * populate_settings_array.  They are used so each populate function
  * can do a single exact-size malloc instead of the old
  * sizeof(struct)/sizeof(placeholder) over-estimate. */
-#define SETTINGS_BOOL_COUNT_MAX   512
+#define SETTINGS_BOOL_COUNT_MAX   640
 #define SETTINGS_INT_COUNT_MAX     64
-#define SETTINGS_UINT_COUNT_MAX   394
+#define SETTINGS_UINT_COUNT_MAX   512
 #define SETTINGS_FLOAT_COUNT_MAX  128
 #define SETTINGS_SIZE_COUNT_MAX     8
 /* (three a user: the reserved device, and the keyboard and the mouse
  * a port is pinned to) */
-#define SETTINGS_ARRAY_COUNT_MAX  (99 + 3 * MAX_USERS)
+#define SETTINGS_ARRAY_COUNT_MAX  (128 + 3 * MAX_USERS)
 #define SETTINGS_PATH_COUNT_MAX   128
 
 enum video_driver_enum
