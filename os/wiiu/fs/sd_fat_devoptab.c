@@ -877,15 +877,19 @@ static int sd_fat_dirnext_r (struct _reent *r, DIR_ITER *dirState, char *filenam
         return -1;
     }
 
-    OSLockMutex(dirIter->dev->pMutex);
+    /* The entry on whole cache lines of its own: the read invalidates
+     * them */
+    uint8_t raw[sizeof(FSDirEntry) + 2 * FS_ALIGNMENT];
+    FSDirEntry *dir_entry = (FSDirEntry *)(((uintptr_t)raw + FS_ALIGNMENT - 1)
+          & ~(uintptr_t)(FS_ALIGNMENT - 1));
 
-    FSDirEntry * dir_entry = malloc(sizeof(FSDirEntry));
+    OSLockMutex(dirIter->dev->pMutex);
 
     int result = FSReadDir(dirIter->dev->pClient, dirIter->dev->pCmd, dirIter->dirHandle, (FSDirectoryEntry*)dir_entry, -1);
     if(result < 0)
     {
-        free(dir_entry);
-        r->_errno = result;
+        /* readdir() takes ENOENT as the end, anything else as an error */
+        r->_errno = result == FS_STATUS_END ? ENOENT : result;
         OSUnlockMutex(dirIter->dev->pMutex);
         return -1;
     }
@@ -909,7 +913,6 @@ static int sd_fat_dirnext_r (struct _reent *r, DIR_ITER *dirState, char *filenam
         st->st_mtime = dir_entry->stat.mtime;
     }
 
-    free(dir_entry);
     OSUnlockMutex(dirIter->dev->pMutex);
     return 0;
 }

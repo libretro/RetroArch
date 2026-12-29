@@ -1015,7 +1015,8 @@ static int fs_dev_dirnext_r(struct _reent *r, DIR_ITER *dirState,
    if ((res = iosuhax_call(IOCTL_FSA_READDIR, io, 8, io,
                4 + sizeof(directoryEntry_s))) < 0)
    {
-      r->_errno = res;
+      /* readdir() takes ENOENT as the end, anything else as an error */
+      r->_errno = res == FS_ERROR_END_OF_DIR ? ENOENT : res;
       return -1;
    }
 

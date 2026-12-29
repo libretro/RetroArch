@@ -5,7 +5,8 @@
  * requested length as it was, whatever the buffer's alignment; it
  * returns -1 with errno set when the FS fails; and a seek outside the
  * file, or with a bad origin, fails without moving the position or
- * leaving the device mutex held. Removing a missing file is ENOENT. */
+ * leaving the device mutex held. Removing a missing file is
+ * ENOENT, and so is the end of a directory, as readdir() has it. */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,7 +28,8 @@ static void *test_memalign(size_t align, size_t n)
    ((void**)p)[-1] = raw;
    return (void*)p;
 }
-static void *test_malloc(size_t n) { return test_memalign(64, n); }
+static unsigned allocations;
+static void *test_malloc(size_t n) { allocations++; return test_memalign(64, n); }
 static void test_free(void *p) { if (p) free(((void**)p)[-1]); }
 
 #define memalign test_memalign
@@ -52,6 +54,7 @@ static uint32_t file_pos;
 static int      fail_next_read;
 static int      mutex_depth;
 static FSStatus remove_result;
+static FSStatus readdir_result;
 
 const devoptab_t *devoptab_list[STD_MAX];
 
@@ -113,7 +116,19 @@ void FSInitCmdBlock(FSCmdBlock *b) { (void)b; }
 FSStatus FSMakeDir(FSClient *c, FSCmdBlock *b, const char *p, uint32_t f) { (void)c; (void)b; (void)p; (void)f; return 0; }
 FSStatus FSOpenDir(FSClient *c, FSCmdBlock *b, const char *p, FSDirectoryHandle *h, uint32_t f) { (void)c; (void)b; (void)p; (void)h; (void)f; return (FSStatus)-1; }
 FSStatus FSOpenFile(FSClient *c, FSCmdBlock *b, const char *p, const char *m, FSFileHandle *h, uint32_t f) { (void)c; (void)b; (void)p; (void)m; (void)h; (void)f; return (FSStatus)-1; }
-FSStatus FSReadDir(FSClient *c, FSCmdBlock *b, FSDirectoryHandle h, FSDirectoryEntry *e, uint32_t f) { (void)c; (void)b; (void)h; (void)e; (void)f; return (FSStatus)-1; }
+FSStatus FSReadDir(FSClient *c, FSCmdBlock *b, FSDirectoryHandle h, FSDirectoryEntry *e, uint32_t f)
+{
+   uintptr_t end = (uintptr_t)e + sizeof(*e);
+   (void)c; (void)b; (void)h; (void)f;
+   if (readdir_result != FS_STATUS_OK)
+      return readdir_result;
+   if ((uintptr_t)e & (LINE - 1))
+      return (FSStatus)-1;
+   memset(e, 0, sizeof(*e));
+   strcpy(e->name, "Game.sav");
+   memset((void*)end, 0xEE, (0 - end) & (LINE - 1));
+   return FS_STATUS_OK;
+}
 FSStatus FSRemove(FSClient *c, FSCmdBlock *b, const char *p, uint32_t f) { (void)c; (void)b; (void)p; (void)f; return remove_result; }
 FSStatus FSRename(FSClient *c, FSCmdBlock *b, const char *o, const char *n, uint32_t f) { (void)c; (void)b; (void)o; (void)n; (void)f; return 0; }
 FSStatus FSRewindDir(FSClient *c, FSCmdBlock *b, FSDirectoryHandle h, uint32_t f) { (void)c; (void)b; (void)h; (void)f; return 0; }
@@ -177,6 +192,8 @@ int main(void)
    char buf[256];
    char root[] = "/vol";
    devoptab_t device;
+   sd_fat_dir_entry_t entry;
+   DIR_ITER it;
    off_t got;
 
    memset(&device, 0, sizeof(device));
@@ -226,6 +243,21 @@ int main(void)
    CHECK(sd_fat_unlink_r(&r, "sd:/held") == -1 && r._errno != ENOENT);
    remove_result    = FS_STATUS_OK;
    CHECK(sd_fat_unlink_r(&r, "sd:/there") == 0);
+   CHECK(mutex_depth == 0);
+
+   /* An entry, the end, and a listing that breaks off; none allocates. */
+   memset(&entry, 0, sizeof(entry));
+   entry.dev        = &dev;
+   it.dirStruct     = &entry;
+   allocations      = 0;
+   readdir_result   = FS_STATUS_OK;
+   CHECK(sd_fat_dirnext_r(&r, &it, buf, NULL) == 0);
+   CHECK(strcmp(buf, "Game.sav") == 0);
+   readdir_result   = FS_STATUS_END;
+   CHECK(sd_fat_dirnext_r(&r, &it, buf, NULL) == -1 && r._errno == ENOENT);
+   readdir_result   = FS_STATUS_MEDIA_ERROR;
+   CHECK(sd_fat_dirnext_r(&r, &it, buf, NULL) == -1 && r._errno != ENOENT);
+   CHECK(allocations == 0);
    CHECK(mutex_depth == 0);
 
    if (failures)
