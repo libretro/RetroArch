@@ -7239,6 +7239,8 @@ XMB_NOINLINE static int xmb_draw_item(
    {
       text_right -= width / 5;
       value_x = MIN(value_x, label_x + MAX(0.0f, text_right - label_x) * 0.65f);
+      if (texture_switch)
+         value_x = MIN(value_x, text_right - xmb->icon_size);
    }
    if ((xmb->is_playlist || xmb->is_explore_list)
          && !xmb->is_playlist_information && xmb->use_ps3_layout
@@ -7777,6 +7779,8 @@ XMB_NOINLINE static int xmb_draw_item(
       float switch_x = node->x + xmb->margins_screen_left
             + xmb->icon_spacing_horizontal + xmb->icon_size * 0.5f
             + xmb->margins_setting_left;
+      if (menu_setting_has_analog_preview(ctx->menu_st->stick_preview.id))
+         switch_x = value_x;
       if (i == current && menu_setting_has_fixed_diagram(entry))
       {
          float left = switch_x + xmb->icon_size + xmb->font_size * 0.75f;
