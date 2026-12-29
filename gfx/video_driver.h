@@ -1719,6 +1719,16 @@ enum shader_load_begin_state
                               * state it publishes as busy clears       */
 };
 
+/* What was asked for while a main load was in the driver's hands, which
+ * has to let go of it first */
+struct shader_load_next
+{
+   char     preset_path[PATH_MAX_LENGTH]; /* "": no shader */
+   unsigned type;
+   bool     message;
+   void    *read;          /* the preset, being read meanwhile, or NULL */
+};
+
 typedef struct shader_load_deferred
 {
    enum shader_load_state state;    /* COMPILING while it is read, too */
@@ -1762,6 +1772,9 @@ typedef struct shader_load_deferred
    struct video_shader   *parsed;  /* video_shader_deferred_preset() */
    struct glslang_last_pass *last_pass; /* of parsed, or NULL: not read */
    enum shader_load_begin_state begin; /* the main thread's to write */
+   /* This load is ending, for that one to follow it. The video thread
+    * reads whether there is one only once cancel is set. */
+   struct shader_load_next *next;
    bool                   message; /* tell the user how it goes */
    /* The load's reference to the files its passes are made of, read once
     * for all of them: set before the driver's begin, with those that the
@@ -3093,9 +3106,13 @@ bool video_shader_deferred_notify(retro_task_callback_t cb, void *user_data);
 /* Ends the deferred shader load in progress, if any: the chain built so
  * far is freed on the driver's thread before this returns, the chain
  * on screen stays, and a caller waiting on the load is told @why. */
-/* Whether @d is not yet the driver's to step: its preset is being read,
- * or its begin has not been answered */
-#define SHADER_LOAD_IS_BEGINNING(d) ((d)->read || (d)->begin)
+/* Whether the load last asked for of @d is not yet the driver's to step:
+ * another is ending, its preset is being read, or its begin has not been
+ * answered */
+#define SHADER_LOAD_IS_BEGINNING(d) ((d)->next || (d)->read || (d)->begin)
+/* That load's preset */
+#define SHADER_LOAD_PATH(d) \
+   ((d)->next ? (d)->next->preset_path : (d)->preset_path)
 
 /* The preset at @path read and parsed on a task. NULL where there is no
  * thread for it or @path is not a preset. */
@@ -3109,6 +3126,11 @@ bool video_driver_shader_read_take(void **read, bool watch,
 /* *@read is not wanted, and not waited for */
 void video_driver_shader_read_drop(void **read);
 void video_driver_shader_deferred_cancel(const char *why);
+/* The load in progress is told to end and is not waited for: @path, or
+ * none for "", is asked for once it has. False where it has to be waited
+ * for: video_driver_shader_deferred_cancel(). */
+bool video_driver_shader_deferred_replace(unsigned type, const char *path,
+      bool message);
 
 /* Once the driver has begun a deferred load: its passes start
  * compiling ahead on the task thread, when there is one. */

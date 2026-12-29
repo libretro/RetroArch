@@ -2151,7 +2151,18 @@ struct shader_stepper
    retro_atomic_int_t         refs;
    retro_atomic_int_t         done;
    retro_atomic_int_t         stop;
+   retro_atomic_int_t         hold;     /* enum shader_stepper_hold */
    bool                       claimed;
+};
+
+/* Who may touch the load and the blob table: the task while it is in its
+ * handler, and nobody but the load's side for good once that let go of
+ * the task between two calls, wherever it is queued */
+enum shader_stepper_hold
+{
+   SHADER_STEPPER_IDLE = 0,
+   SHADER_STEPPER_STEPS,
+   SHADER_STEPPER_LET_GO
 };
 
 static void shader_stepper_unref(struct shader_stepper *st)
@@ -2160,7 +2171,22 @@ static void shader_stepper_unref(struct shader_stepper *st)
       free(st);
 }
 
-static void shader_stepper_handler(retro_task_t *task)
+/* The task told to end, and let go of at once unless it is in a step:
+ * it may be behind compiles that take seconds. True if it was. */
+static bool shader_stepper_let_go(struct shader_stepper *st)
+{
+   retro_atomic_store_release_int(&st->stop, 1);
+   if (!retro_atomic_cas_int(&st->hold, SHADER_STEPPER_IDLE,
+            SHADER_STEPPER_LET_GO))
+      return false;
+   if (st->claimed)
+      slang_blob_table_release();
+   st->claimed = false;
+   retro_atomic_store_release_int(&st->done, 1);
+   return true;
+}
+
+static void shader_stepper_handle(retro_task_t *task)
 {
    struct shader_stepper *st = (struct shader_stepper*)task->state;
    shader_load_deferred_t *d = st->d;
@@ -2196,6 +2222,19 @@ static void shader_stepper_handler(retro_task_t *task)
       task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
    }
    retro_atomic_store_release_int(&d->busy, 0);
+}
+
+static void shader_stepper_handler(retro_task_t *task)
+{
+   struct shader_stepper *st = (struct shader_stepper*)task->state;
+   if (!retro_atomic_cas_int(&st->hold, SHADER_STEPPER_IDLE,
+            SHADER_STEPPER_STEPS))
+   {
+      task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+      return;
+   }
+   shader_stepper_handle(task);
+   retro_atomic_store_release_int(&st->hold, SHADER_STEPPER_IDLE);
 }
 
 static void shader_stepper_cleanup(retro_task_t *task)
@@ -2243,6 +2282,7 @@ static struct shader_stepper *shader_stepper_start(shader_load_deferred_t *d)
    retro_atomic_int_init(&st->refs, 2);
    retro_atomic_int_init(&st->done, 0);
    retro_atomic_int_init(&st->stop, 0);
+   retro_atomic_int_init(&st->hold, SHADER_STEPPER_IDLE);
    if (!(task = task_init()))
    {
       free(st);
@@ -2278,8 +2318,8 @@ static void shader_stepper_stop(shader_load_deferred_t *d)
    struct shader_stepper *st = (struct shader_stepper*)d->stepper;
    if (!st)
       return;
-   retro_atomic_store_release_int(&st->stop, 1);
-   task_queue_wait(shader_stepper_running, st);
+   if (shader_stepper_running(st) && !shader_stepper_let_go(st))
+      task_queue_wait(shader_stepper_running, st);
    shader_stepper_unref(st);
    d->stepper = NULL;
 }
@@ -2432,6 +2472,7 @@ bool video_shader_deferred_notify(retro_task_callback_t cb, void *user_data)
    shader_load_deferred_t *d = &video_driver_st.shader_deferred;
    /* a step in flight is a load in progress whatever it writes */
    if (     !retro_atomic_load_acquire_int(&d->busy)
+         && !d->next
          && d->state != SHADER_LOAD_COMPILING)
       return false;
    task_notify_set(&d->done, cb, user_data);
@@ -2451,12 +2492,9 @@ static bool shader_load_away(shader_load_deferred_t *d, bool yield)
 {
 #ifdef SHADER_LOAD_STEPPER
    struct shader_stepper *st = (struct shader_stepper*)d->stepper;
-   if (st && shader_stepper_running(st))
-   {
-      if (yield)
-         retro_atomic_store_release_int(&st->stop, 1);
+   if (     st && shader_stepper_running(st)
+         && !(yield && shader_stepper_let_go(st)))
       return true;
-   }
 #else
    (void)yield;
 #endif
@@ -2509,6 +2547,50 @@ void video_driver_shader_deferred_release(shader_load_deferred_t *d)
    video_driver_shader_deferred_take(d, true);
 }
 
+#ifdef SHADER_LOAD_STEPPER
+static void shader_load_next_free(shader_load_deferred_t *d)
+{
+   if (d->next)
+      video_driver_shader_read_drop(&d->next->read);
+   free(d->next);
+   d->next = NULL;
+}
+#endif
+
+bool video_driver_shader_deferred_replace(unsigned type, const char *path,
+      bool message)
+{
+#ifdef SHADER_LOAD_STEPPER
+   video_driver_state_t *video_st = &video_driver_st;
+   shader_load_deferred_t *d      = &video_st->shader_deferred;
+   const settings_t *settings     = config_get_ptr();
+   struct shader_load_next *next;
+   /* one the driver has not heard of is dropped there and then */
+   if (     d->read || d->begin == SHADER_LOAD_BEGIN_WANTED
+         || !video_st->current_video->shader_load_step
+         || !(next = (struct shader_load_next*)calloc(1, sizeof(*next))))
+      return false;
+   strlcpy(next->preset_path, path ? path : "", sizeof(next->preset_path));
+   next->type    = type;
+   next->message = message;
+   if (*next->preset_path && settings->bools.video_shader_deferred_loading)
+      next->read = video_driver_shader_read_start(next->preset_path);
+   shader_load_next_free(d);
+   d->next       = next;
+   /* steps between frames see it here, a stepper as well */
+   retro_atomic_store_release_int(&d->cancel, 1);
+   shader_load_away(d, true);
+   task_notify_fire(&d->done, d->preset_path,
+         "Replaced by another shader load.");
+   return true;
+#else
+   (void)type;
+   (void)path;
+   (void)message;
+   return false;
+#endif
+}
+
 void video_driver_shader_deferred_cancel(const char *why)
 {
    video_driver_state_t *video_st  = &video_driver_st;
@@ -2516,6 +2598,8 @@ void video_driver_shader_deferred_cancel(const char *why)
    video_driver_t *vid             = video_st->current_video;
 
 #ifdef SHADER_LOAD_STEPPER
+   /* waited for after all, and nothing follows it */
+   shader_load_next_free(d);
    if (d->read || d->begin == SHADER_LOAD_BEGIN_WANTED)
    {
       /* The driver has not heard of it yet */
@@ -2609,6 +2693,44 @@ void video_driver_shader_deferred_start(shader_load_deferred_t *d)
 #endif
 }
 
+#ifdef SHADER_LOAD_STEPPER
+/* The main load ended for d->next, as video_driver_screen_load_drop()
+ * ends a screen's: never waited for. True once nothing of it is left. */
+static bool shader_load_drop_main(video_driver_state_t *video_st,
+      shader_load_deferred_t *d)
+{
+   bool wrapped = video_driver_thread_wrapper_active();
+   shader_load_away(d, true);
+   if (     !shader_stepper_through(d)
+         || retro_atomic_load_acquire_int(&d->busy)
+         || retro_atomic_load_acquire_int(&d->builds)
+         || video_driver_shader_loads_away(video_st, d, true))
+      return false;
+   if (d->state == SHADER_LOAD_COMPILING && video_st->data)
+   {
+      if (wrapped)
+         d->offers_away  = false;
+      else
+      {
+         d->current_pass = d->total_passes;
+         d->state        = SHADER_LOAD_FAILED;
+      }
+      if (video_st->current_video->shader_load_step(video_st->data, d))
+         return false;
+   }
+   if (!wrapped)
+      video_driver_shader_deferred_take(d, true);
+   shader_precompile_stop(d);
+   video_shader_deferred_parsed_free(d);
+   video_driver_shader_release_held = false;
+   video_driver_shader_stepper_held = false;
+   retro_atomic_store_relaxed_int(&d->cancel, 0);
+   d->driver_data = NULL;
+   d->state       = SHADER_LOAD_IDLE;
+   return true;
+}
+#endif
+
 void video_driver_shader_deferred_tick(void)
 {
 #ifdef HAVE_GFX_WIDGETS
@@ -2621,6 +2743,14 @@ void video_driver_shader_deferred_tick(void)
     * one that ended the load leaves DONE or FAILED here to act on */
    if (retro_atomic_load_acquire_int(&d->busy))
       return;
+#ifdef SHADER_LOAD_STEPPER
+   if (d->next)
+   {
+      if (shader_load_drop_main(video_st, d))
+         video_shader_load_follow(d);
+      return;
+   }
+#endif
    if (d->state == SHADER_LOAD_IDLE)
       return;
 
@@ -5828,6 +5958,7 @@ void video_driver_free_internal(void)
    {
       shader_load_deferred_t *d = &video_st->shader_deferred;
       bool live                 = retro_atomic_load_acquire_int(&d->busy)
+            || d->next
             || d->state == SHADER_LOAD_COMPILING;
       if (live)
       {

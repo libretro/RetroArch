@@ -11693,13 +11693,10 @@ static bool vulkan_shader_load_step(void *data,
    if (deferred->state != SHADER_LOAD_COMPILING)
    {
       RARCH_LOG("[Vulkan] Deferred: cancelled, cleaning up.\n");
-      if (deferred->lent)
-         vulkan_filter_chain_free_retired(ds->new_chain);
-      else
-      {
-         vulkan_filter_chain_free(ds->new_chain);
+      /* never drawn, its LUTs only staged: nothing to wait for */
+      vulkan_filter_chain_free_retired(ds->new_chain);
+      if (!deferred->lent)
          vk->filter_chain = ds->old_chain;
-      }
       deferred->state  = SHADER_LOAD_FAILED;
       goto cleanup;
    }

@@ -22182,10 +22182,10 @@ static bool scrsh_beside_done(void)
    return scrsh_main_finished() && scrsh_built(0);
 }
 
-/* A second main load inside a held screen pass. The first one's
- * cancel step, of a load that never stepped, is the only driver call
- * beside the screen's step, and nobody touches the offers meanwhile;
- * behind the wrapper those are the video thread's. */
+/* A second main load inside a held screen pass: asked for without a
+ * wait, it follows the first one, whose cancel step waits for the
+ * screen's, and nobody touches the offers meanwhile; behind the wrapper
+ * those are the video thread's. */
 static void lane_screen_shader_cancel_beside(bool wrap)
 {
    const char *name = wrap ? "wrapped cancel lane" : "cancel lane";
@@ -22208,16 +22208,18 @@ static void lane_screen_shader_cancel_beside(bool wrap)
    scrsh_main_done_from = retro_atomic_load_acquire_int(&scrsh_main_done);
    CHECK(scrsh_main_load(),
          "%s: the first main load was refused", name);
-   CHECK(scrsh_main_load(),
-         "%s: the second main load was refused", name);
+   CHECK(video_shader_apply_shader(config_get_ptr(), RARCH_SHADER_SLANG,
+         scrsh_files[SCRSH_MAIN], false)
+         && video_state_get_ptr()->shader_deferred.next,
+         "%s: the second main load does not follow the first", name);
    CHECK(scrsh_holding_now(), "%s: a main load waited for the screen's "
          "held step", name);
    CHECK(!retro_atomic_load_acquire_int(&scrsh_crossed),
          "%s: the offers were touched, or a step ran, beside the "
          "screen's step (%d)", name,
          retro_atomic_load_acquire_int(&scrsh_crossed));
-   CHECK(retro_atomic_load_acquire_int(&scrsh_cancels) == 1
-         && retro_atomic_load_acquire_int(&scrsh_beside) == 1,
+   CHECK(!retro_atomic_load_acquire_int(&scrsh_cancels)
+         && !retro_atomic_load_acquire_int(&scrsh_beside),
          "%s: %d cancel steps, %d beside the screen's step", name,
          retro_atomic_load_acquire_int(&scrsh_cancels),
          retro_atomic_load_acquire_int(&scrsh_beside));
@@ -22234,7 +22236,8 @@ static void lane_screen_shader_cancel_beside(bool wrap)
          retro_atomic_load_acquire_int(&scrsh_main_done));
    CHECK(!retro_atomic_load_acquire_int(&scrsh_crossed)
          && !retro_atomic_load_acquire_int(&scrsh_overlaps)
-         && retro_atomic_load_acquire_int(&scrsh_beside) == 1,
+         && retro_atomic_load_acquire_int(&scrsh_cancels) == 1
+         && !retro_atomic_load_acquire_int(&scrsh_beside),
          "%s: %d crossings, %d stepper overlaps, %d cancels beside", name,
          retro_atomic_load_acquire_int(&scrsh_crossed),
          retro_atomic_load_acquire_int(&scrsh_overlaps),
@@ -22304,6 +22307,66 @@ static bool scrsh_main_idle(void)
       && d->state == SHADER_LOAD_IDLE;
 }
 
+static bool scrsh_main_stepped_now(void)
+{
+   shader_load_deferred_t *d = &video_state_get_ptr()->shader_deferred;
+   return retro_atomic_load_acquire_int(&d->busy)
+      || retro_atomic_load_acquire_int(&scrsh_main_stepped);
+}
+
+/* A main load replaced, then turned off, with tasks building into it:
+ * neither waits, and no cancel step comes, not from a step posted ahead
+ * either, before they are through */
+static void lane_screen_shader_main_replaced(bool wrap, bool stepper)
+{
+   shader_load_deferred_t *d = &video_state_get_ptr()->shader_deferred;
+   unsigned had = failures;
+   unsigned i;
+
+   retro_atomic_store_release_int(&scrsh_wrap, wrap ? 1 : 0);
+   scrsh_lane_begin(stepper, true);
+   if (     !task_queue_is_threaded()
+         || (wrap && !retro_atomic_load_acquire_int(&scrsh_wrap)))
+   {
+      scrsh_lane_end("replaced lane");
+      fprintf(stderr, "[skip] main load replaced lane\n");
+      return;
+   }
+   scrsh_main_passes = 200;
+   CHECK(scrsh_main_load(), "replaced lane: the load was refused");
+   scrsh_main_ticks(scrsh_main_stepped_now);
+   retro_atomic_fetch_add_int(&d->builds, 1);
+   CHECK(video_shader_apply_shader(config_get_ptr(), RARCH_SHADER_SLANG,
+            scrsh_files[SCRSH_MAIN], false) && d->next,
+         "replaced lane: the second load does not follow the first");
+   CHECK(video_shader_apply_shader(config_get_ptr(), RARCH_SHADER_NONE,
+            NULL, false) && d->next && !*d->next->preset_path,
+         "replaced lane: none does not follow in its place");
+   for (i = 0; i < 30; i++)
+   {
+      task_queue_check();
+      video_driver_shader_deferred_tick();
+      retro_sleep(1);
+   }
+   CHECK(d->next && !retro_atomic_load_acquire_int(&scrsh_cancels),
+         "replaced lane: %d cancel steps under a build",
+         retro_atomic_load_acquire_int(&scrsh_cancels));
+   retro_atomic_fetch_add_int(&d->builds, -1);
+   scrsh_main_ticks(scrsh_main_idle);
+   CHECK(scrsh_main_idle() && !d->next
+         && retro_atomic_load_acquire_int(&scrsh_cancels) == 1
+         && retro_atomic_load_acquire_int(&scrsh_begun) == 1,
+         "replaced lane: %d loads begun, %d cancel steps",
+         retro_atomic_load_acquire_int(&scrsh_begun),
+         retro_atomic_load_acquire_int(&scrsh_cancels));
+   scrsh_main_passes = 2;
+   scrsh_lane_end("replaced lane");
+   if (failures == had)
+      fprintf(stderr, "[pass] main load replaced lane (%s, %s; not waited "
+            "for, ended after its builds)\n", wrap ? "wrapped" : "unwrapped",
+            stepper ? "stepper" : "posted steps");
+}
+
 /* The main load's begin is posted: no tick waits for it. One replaced
  * before its answer was looked at is ended by its cancel step; one the
  * driver refuses is set at once */
@@ -22334,11 +22397,16 @@ static void lane_screen_shader_main_begin_posted(void)
       video_driver_shader_deferred_tick();
    CHECK(scrsh_holding_now() && d->begin == SHADER_LOAD_BEGIN_POSTED,
          "posted begin lane: a tick waited for the begin");
-   /* replaced: the cancel waits for the begin, so that is let go */
-   retro_atomic_store_release_int(&scrsh_hold, 0);
+   /* replaced, twice: nor does that wait for the begin */
    CHECK(video_shader_apply_shader(config_get_ptr(), RARCH_SHADER_SLANG,
+            scrsh_files[SCRSH_MAIN], false)
+         && video_shader_apply_shader(config_get_ptr(), RARCH_SHADER_SLANG,
             scrsh_files[SCRSH_MAIN], false),
          "posted begin lane: the second load was refused");
+   CHECK(scrsh_holding_now() && d->next,
+         "posted begin lane: a replaced load waited for its begin");
+   retro_atomic_store_release_int(&scrsh_hold, 0);
+   scrsh_main_ticks(scrsh_main_finished);
    CHECK(retro_atomic_load_acquire_int(&scrsh_cancels) == 1,
          "posted begin lane: %d cancel steps for the replaced load",
          retro_atomic_load_acquire_int(&scrsh_cancels));
@@ -23036,6 +23104,9 @@ int main(int argc, char *argv[])
       lane_screen_shader_release_stale();
       lane_screen_shader_main_begin_posted();
       lane_screen_shader_read_later();
+      lane_screen_shader_main_replaced(true, false);
+      lane_screen_shader_main_replaced(true, true);
+      lane_screen_shader_main_replaced(false, true);
 #endif
       lane_screen_shader_cancel_beside(false);
       lane_screen_shader_setting_unwrapped();
@@ -23406,6 +23477,9 @@ int main(int argc, char *argv[])
       lane_screen_shader_release_stale();
       lane_screen_shader_main_begin_posted();
       lane_screen_shader_read_later();
+      lane_screen_shader_main_replaced(true, false);
+      lane_screen_shader_main_replaced(true, true);
+      lane_screen_shader_main_replaced(false, true);
 #endif
       lane_screen_shader_cancel_beside(false);
       lane_screen_shader_setting_unwrapped();

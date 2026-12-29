@@ -4661,6 +4661,83 @@ void video_shader_deferred_begin(shader_load_deferred_t *d)
          ? NULL : "Shader preset failed to load.");
 }
 
+/* A preset asked for and not up yet: its path where hotkey cycling and
+ * the automatic presets look, and the user told */
+static void video_shader_load_announce(const char *preset_path,
+      const char *preset_file, bool message)
+{
+   char msg[NAME_MAX_LENGTH];
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   if (runloop_st->runtime_shader_preset_path != preset_path)
+      strlcpy(runloop_st->runtime_shader_preset_path,
+            preset_path,
+            sizeof(runloop_st->runtime_shader_preset_path));
+
+#ifdef HAVE_GFX_WIDGETS
+   if (message && dispwidget_get_ptr()->active)
+   {
+      char slot[32];
+      snprintf(msg, sizeof(msg), "%s: \"",
+            msg_hash_to_str(MSG_SHADER));
+      snprintf(slot, sizeof(slot), "%s 000/000",
+            msg_hash_to_str(MSG_LOADING));
+      gfx_widget_set_generic_message_fixed(msg, preset_file,
+            "\"", slot, 2000);
+   }
+   else
+#endif
+   if (message)
+   {
+      size_t _len = strlcpy_lit(msg, "Loading shader...", sizeof(msg));
+      runloop_msg_queue_push(msg, _len, 1, 120, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT,
+            MESSAGE_QUEUE_CATEGORY_INFO);
+   }
+}
+
+/* @d sets out for @path; its driver's begin comes after the read */
+static void video_shader_load_init(shader_load_deferred_t *d,
+      unsigned type, const char *path, bool message)
+{
+   d->type            = type;
+   d->current_pass    = 0;
+   d->step_any_thread = false;
+   d->text            = NULL;
+   d->preset          = NULL;
+   d->finish_waits    = false;
+   d->message         = message;
+   strlcpy(d->preset_path, path, sizeof(d->preset_path));
+}
+
+void video_shader_load_follow(shader_load_deferred_t *d)
+{
+   struct shader_load_next *next = d->next;
+   d->next = NULL;
+   if (next->read)
+   {
+      video_shader_load_init(d, next->type, next->preset_path,
+            next->message);
+      d->read  = next->read;
+      d->state = SHADER_LOAD_COMPILING;
+      RARCH_LOG("[Shaders] Deferred load started: \"%s\".\n",
+            d->preset_path);
+   }
+   else
+   {
+      bool ok = *next->preset_path
+         ? video_shader_apply_shader(config_get_ptr(),
+            (enum rarch_shader_type)next->type, next->preset_path,
+            next->message)
+         : video_shader_apply_now((enum rarch_shader_type)next->type, "",
+            NULL, next->message);
+      /* set at once: whoever waits for the load is told here */
+      if (d->state == SHADER_LOAD_IDLE)
+         task_notify_fire(&d->done, next->preset_path,
+               ok ? NULL : "Shader preset failed to load.");
+   }
+   free(next);
+}
+
 /* Sets and loads the preset in the video driver */
 /* Applies the preset to the menu */
 bool video_shader_apply_shader(
@@ -4669,9 +4746,7 @@ bool video_shader_apply_shader(
       const char *preset_path,
       bool message)
 {
-   char msg[NAME_MAX_LENGTH];
    video_driver_state_t *video_st = video_state_get_ptr();
-   runloop_state_t *runloop_st    = runloop_state_get_ptr();
    shader_load_deferred_t *d      = &video_st->shader_deferred;
    const char      *preset_file   = NULL;
 
@@ -4686,9 +4761,19 @@ bool video_shader_apply_shader(
    /* Whatever is asked for now comes after what was still loading, no
     * shader at all too */
    if (     retro_atomic_load_acquire_int(&d->busy)
+         || d->next
          || d->state == SHADER_LOAD_COMPILING)
    {
       struct video_shader *fill = d->fill;
+      if (video_driver_shader_deferred_replace((unsigned)type, preset_path,
+               message))
+      {
+         if (preset_file)
+            video_shader_load_announce(preset_path, preset_file, message);
+         else
+            runloop_state_get_ptr()->runtime_shader_preset_path[0] = '\0';
+         return true;
+      }
       video_driver_shader_deferred_cancel("Replaced by another shader load.");
       /* the menu's request is for what loads next */
       d->fill = fill;
@@ -4706,48 +4791,14 @@ bool video_shader_apply_shader(
       && settings->bools.video_shader_deferred_loading
       && preset_path && *preset_path)
    {
-      d->type            = (unsigned)type;
-      d->current_pass    = 0;
-      d->step_any_thread = false;
-      d->text            = NULL;
-      d->preset          = NULL;
-      d->finish_waits    = false;
-      d->message         = message;
-      strlcpy(d->preset_path, preset_path, sizeof(d->preset_path));
+      video_shader_load_init(d, (unsigned)type, preset_path, message);
 
       /* Its files are read on a task, and the driver begins after */
       if ((d->read = video_driver_shader_read_start(d->preset_path)))
          d->state = SHADER_LOAD_COMPILING;
       if (d->read || video_shader_load_begin(d))
       {
-         /* Store the runtime preset path early so hotkey
-          * cycling and auto-preset logic see it immediately */
-         if (runloop_st->runtime_shader_preset_path != preset_path)
-            strlcpy(runloop_st->runtime_shader_preset_path,
-                  preset_path,
-                  sizeof(runloop_st->runtime_shader_preset_path));
-
-#ifdef HAVE_GFX_WIDGETS
-         if (message && dispwidget_get_ptr()->active)
-         {
-            char slot[32];
-            snprintf(msg, sizeof(msg), "%s: \"",
-                  msg_hash_to_str(MSG_SHADER));
-            snprintf(slot, sizeof(slot), "%s 000/000",
-                  msg_hash_to_str(MSG_LOADING));
-            gfx_widget_set_generic_message_fixed(msg, preset_file,
-                  "\"", slot, 2000);
-         }
-         else
-#endif
-         if (message)
-         {
-            size_t _len = strlcpy_lit(msg, "Loading shader...", sizeof(msg));
-            runloop_msg_queue_push(msg, _len, 1, 120, true, NULL,
-                  MESSAGE_QUEUE_ICON_DEFAULT,
-                  MESSAGE_QUEUE_CATEGORY_INFO);
-         }
-
+         video_shader_load_announce(preset_path, preset_file, message);
          RARCH_LOG("[Shaders] Deferred load started: \"%s\".\n",
                preset_path);
          return true;

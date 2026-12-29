@@ -16471,7 +16471,7 @@ bool menu_shader_manager_init(void)
    if (     is_preset
          && SHADER_LOAD_IS_BEGINNING(&video_st->shader_deferred)
          && string_is_equal(path_shader,
-            video_st->shader_deferred.preset_path))
+            SHADER_LOAD_PATH(&video_st->shader_deferred)))
       /* being read already: filled as its load begins */
       video_st->shader_deferred.fill = menu_shader;
    else if (is_preset)
@@ -16577,8 +16577,8 @@ bool menu_shader_manager_set_preset(struct video_shader *menu_shader,
    if (     apply
          && menu_shader
          && menu_shader == menu_shader_get()
-         && video_state_get_ptr()->shader_deferred.state
-            != SHADER_LOAD_COMPILING)
+         && !SHADER_LOAD_IS_BEGINNING(d)
+         && d->state != SHADER_LOAD_COMPILING)
    {
       ret = true;
       goto end;

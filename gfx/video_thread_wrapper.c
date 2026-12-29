@@ -1715,8 +1715,20 @@ static bool video_thread_handle_packet(
             bool cancel = retro_atomic_load_acquire_int(&d->cancel) != 0;
             /* a main load's cancel beside a screen preset's load */
             bool skip_offers = cancel && d->offers_away;
+            if (cancel && retro_atomic_load_acquire_int(&d->builds))
+            {
+               /* a step posted ahead of the cancel: tasks still build into
+                * what it would free, and the main thread asks again once
+                * they are through */
+               pkt->data.b = true;
+               retro_atomic_store_release_int(&d->busy, 0);
+               video_thread_reply(thr, pkt);
+               break;
+            }
             if (     cancel
-                  && (d->lent || d->begin == SHADER_LOAD_BEGIN_POSTED)
+                  && (     d->lent
+                        || d->begin == SHADER_LOAD_BEGIN_POSTED
+                        || d->next)
                   && d->state != SHADER_LOAD_COMPILING)
             {
                /* ended before its cancel: nothing left to end */
@@ -5851,7 +5863,8 @@ static bool video_thread_shader_load_step(void *data,
    }
 
    cancel = retro_atomic_load_acquire_int(&deferred->cancel);
-   if (deferred->lent && cancel != SHADER_LOAD_CANCEL_WAIT)
+   if (     (deferred->lent || (cancel && deferred->next))
+         && cancel != SHADER_LOAD_CANCEL_WAIT)
    {
       if (retro_atomic_load_acquire_int(&deferred->busy))
          return true;

@@ -79,6 +79,9 @@ void video_driver_shader_deferred_take(shader_load_deferred_t *d, bool end)
    abort();
 }
 
+bool video_driver_shader_deferred_replace(unsigned type, const char *path,
+      bool message)
+{ (void)type; (void)path; (void)message; return false; }
 void *video_driver_shader_read_start(const char *path)
 { (void)path; return NULL; }
 void video_driver_shader_deferred_release(shader_load_deferred_t *d)
