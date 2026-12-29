@@ -10,7 +10,7 @@
  *
  * And those with feedback:
  *
- * - echo and reverb give the same samples for any call sizes too;
+ * - echo and the reverbs give the same samples for any call sizes too;
  * - none is left circling denormals once the sound has stopped. */
 
 #include <math.h>
@@ -333,6 +333,7 @@ int main(void)
    pitch(12.0f);
    cuts(echo_dspfilter_get_implementation(0));
    cuts(reverb_dspfilter_get_implementation(0));
+   cuts(earlyreverb_dspfilter_get_implementation(0));
    silence(echo_dspfilter_get_implementation(0));
    silence(iir_dspfilter_get_implementation(0));
    silence(overdrive_dspfilter_get_implementation(0));
