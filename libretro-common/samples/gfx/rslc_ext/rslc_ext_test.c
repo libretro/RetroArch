@@ -1786,7 +1786,7 @@ int main(int argc, char **argv)
          fprintf(stderr, "es sampler2D: %s\n", err);
       if (r.blob)
       {
-         CHECK(strstr(r.text, "uniform sampler2D tex;") != NULL);
+         CHECK(strstr(r.text, "uniform highp sampler2D tex;") != NULL);
          rslc_result_free(&r, &o);
       }
       memset(&r, 0, sizeof(r));

@@ -1175,6 +1175,70 @@ static bool stage_of(const char *body, enum rslc_stage stage, enum rslc_dst dst,
    return rslc_compile(src, (size_t)n, stage, o, r);
 }
 
+/* What the GLSL of an older context lacks: arrays of arrays, integer
+ * builtins, a switch label of another type than its switch, a default
+ * precision that holds a float texture. */
+static void test_glsl_versions(void)
+{
+   static const struct {
+      const char *body;
+      const char *has;
+      const char *hasnt;
+      unsigned    version;
+      bool        es;
+   } c[] = {
+      /* a nested array is one array */
+      { "const float K[2][3] = { { 1, 2, 3 }, { 4, 5, 6 } };\n"
+        "void main() { int i = int(v.x); uint j = uint(v.y); o = vec4(K[i][j]); }",
+        "float K[6] = float[6](1.0, 2.0, 3.0, 4.0, 5.0, 6.0);", "][", 330, false },
+      { "const float K[2][3] = { { 1, 2, 3 }, { 4, 5, 6 } };\n"
+        "void main() { int i = int(v.x); uint j = uint(v.y); o = vec4(K[i][j]); }",
+        "K[i * 3 + int(j)]", "][", 300, true },
+      { "void main() { float a[2][3][4]; int i = int(v.x); a[i][i + 1][2] = 1.0; o = vec4(a[1][i][i]); }",
+        "a[(i * 3 + (i + 1)) * 4 + 2] = 1.0;", "][", 410, false },
+      { "const float K[2][3] = { { 1, 2, 3 }, { 4, 5, 6 } };\n"
+        "void main() { int i = int(v.x); o = vec4(K[i][i]); }",
+        "K[i][i]", "#extension", 430, false },
+      /* one that is taken apart by its arrays stays as it is */
+      { "float f(float a[2]) { return a[0] + a[1]; }\n"
+        "void main() { float a[3][2]; int i = int(v.x); a[i][0] = v.x; a[i][1] = v.y; o = vec4(f(a[i])); }",
+        "#extension GL_ARB_arrays_of_arrays : require", "a[6]", 330, false },
+      { "void main() { o = vec4(bitCount(int(v.x))); }",
+        "#extension GL_ARB_gpu_shader5 : require", "rslc_", 330, false },
+      { "void main() { o = vec4(bitCount(int(v.x))); }", "bitCount(", "#extension", 400, false },
+      { "void main() { o = vec4(bitCount(int(v.x))); }", "rslc_bitCount(int(", "#extension", 300, true },
+      { "void main() { o = unpackUnorm4x8(uint(v.x)); }", "rslc_unpackUnorm4x8(uint(", "#extension", 300, true },
+      { "void main() { o = unpackUnorm4x8(uint(v.x)); }", "unpackUnorm4x8(uint(", "rslc_", 310, true },
+      { "void main() { o = dFdxFine(v); }", "#define dFdxFine dFdx", NULL, 330, false },
+      { "void main() { o = dFdxFine(v); }", "dFdxFine(", "#extension", 450, false },
+      { "void main() { o = fwidthCoarse(v); }", "fwidth(", "Coarse", 310, true },
+      { "void main() { switch (uint(v.x)) { case 0: o = v; break; default: o = v.yxzw; } }",
+        "case 0u:", "case 0:", 330, false },
+      { "void main() { o = texture(S, v.xy); }", "uniform highp sampler2D", NULL, 300, true },
+      { "void main() { o = texture(S, v.xy); }", "uniform sampler2D", NULL, 330, false }
+   };
+   struct rslc_opts   o;
+   struct rslc_result r;
+   char   err[256];
+   size_t i;
+   for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+   {
+      if (!stage_of(c[i].body, RSLC_STAGE_FRAGMENT, c[i].es ? RSLC_DST_GLSL_ES : RSLC_DST_GLSL,
+            c[i].version, &o, &r, err))
+      {
+         printf("[FAIL] %s\n%s\n", err, c[i].body);
+         fails++;
+         continue;
+      }
+      if (!strstr(r.text, c[i].has) || (c[i].hasnt && strstr(r.text, c[i].hasnt)))
+      {
+         printf("[FAIL] %u%s: wants %s\n%s\n", c[i].version, c[i].es ? " es" : "", c[i].has, r.text);
+         fails++;
+      }
+      rslc_result_free(&r, &o);
+   }
+}
+
 /* A bias reaches every lookup that takes one, and only a fragment stage
  * has any; the relational builtins are for vectors. */
 static void test_bias(void)
@@ -2870,6 +2934,7 @@ int main(int argc, char **argv)
    test_folding_int_min();
    test_most_params();
    test_derivatives();
+   test_glsl_versions();
    test_bias();
    test_glsl();
    test_glsl_reserved();
