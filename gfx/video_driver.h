@@ -2257,62 +2257,26 @@ typedef struct video_views_redraw_box
 static INLINE void video_views_redraw_publish(
       video_views_redraw_box_t *box, const video_views_redraw_t *src)
 {
-   const size_t len = video_views_redraw_bytes(src);
-   const size_t n   = RETRO_SEQLATCH_WORDS(len);
-   int s            = retro_atomic_load_relaxed_int(&box->seq);
-   unsigned c;
-
-   for (c = 1; c <= 2; c++)
-   {
-      size_t i;
-      retro_atomic_int_t *copy = box->words
-         + (c - 1) * VIDEO_VIEWS_REDRAW_WORDS;
-      retro_atomic_store_release_int(&box->seq, (int)((unsigned)s + c));
-      retro_atomic_thread_fence_release();
-      for (i = 0; i < n; i++)
-      {
-         int w      = 0;
-         size_t off = i * sizeof(int);
-         memcpy(&w, (const char*)src + off,
-               len - off < sizeof(int) ? len - off : sizeof(int));
-         retro_atomic_store_relaxed_int(&copy[i], w);
-      }
-   }
+   retro_seqlatch_publish_part(&box->seq, box->words,
+         VIDEO_VIEWS_REDRAW_WORDS, src, video_views_redraw_bytes(src));
 }
 
 static INLINE int video_views_redraw_read(
       video_views_redraw_box_t *box, video_views_redraw_t *dst)
 {
-   const size_t base_len = VIDEO_VIEWS_REDRAW_BASE_BYTES;
-   const size_t n_base   = RETRO_SEQLATCH_WORDS(base_len);
    for (;;)
    {
-      size_t i;
-      int s                    = retro_atomic_load_acquire_int(&box->seq);
+      int s                    = retro_seqlatch_begin(&box->seq);
       retro_atomic_int_t *copy = box->words
          + ((s & 1) ? VIDEO_VIEWS_REDRAW_WORDS : 0);
-      for (i = 0; i < n_base; i++)
-      {
-         int w      = retro_atomic_load_relaxed_int(&copy[i]);
-         size_t off = i * sizeof(int);
-         memcpy((char*)dst + off, &w,
-               base_len - off < sizeof(int) ? base_len - off : sizeof(int));
-      }
+      retro_seqlatch_load(copy, dst, 0, VIDEO_VIEWS_REDRAW_BASE_BYTES);
 #ifdef HAVE_VIDEO_WINDOWS
-      if (*(const unsigned char*)&dst->windows_active != 0)
-      {
-         const size_t full_len = VIDEO_VIEWS_REDRAW_BYTES;
-         for (i = base_len / sizeof(int); i < VIDEO_VIEWS_REDRAW_WORDS; i++)
-         {
-            int w      = retro_atomic_load_relaxed_int(&copy[i]);
-            size_t off = i * sizeof(int);
-            memcpy((char*)dst + off, &w,
-                  full_len - off < sizeof(int) ? full_len - off : sizeof(int));
-         }
-      }
+      /* Not a bool's value until the read is known to be whole */
+      if (*(const unsigned char*)&dst->windows_active)
+         retro_seqlatch_load(copy, dst, VIDEO_VIEWS_REDRAW_BASE_BYTES,
+               VIDEO_VIEWS_REDRAW_BYTES);
 #endif
-      retro_atomic_thread_fence_acquire();
-      if (retro_atomic_load_relaxed_int(&box->seq) == s)
+      if (retro_seqlatch_valid(&box->seq, s))
          return s;
    }
 }
