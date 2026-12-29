@@ -141,7 +141,7 @@ static bool config_hdr_displays_held;
  * sizeof(struct)/sizeof(placeholder) over-estimate. */
 #define SETTINGS_BOOL_COUNT_MAX   512
 #define SETTINGS_INT_COUNT_MAX     64
-#define SETTINGS_UINT_COUNT_MAX   342
+#define SETTINGS_UINT_COUNT_MAX   394
 #define SETTINGS_FLOAT_COUNT_MAX  128
 #define SETTINGS_SIZE_COUNT_MAX     8
 /* (three a user: the reserved device, and the keyboard and the mouse
@@ -4731,12 +4731,40 @@ static struct config_uint_setting *populate_settings_uint_into(
    SETTING_UINT("media_control_timeline_layout", &settings->uints.media_control_layout[10], true, 0, false);
    SETTING_UINT("media_control_clock_layout", &settings->uints.media_control_layout[11], true, 0, false);
    SETTING_UINT("media_control_track_layout", &settings->uints.media_control_layout[12], true, 0, false);
-   SETTING_UINT("media_control_shortcut_1_layout", &settings->uints.media_control_layout[13], true, 0, false);
-   SETTING_UINT("media_control_shortcut_1", &settings->uints.media_control_shortcut[0], true, 0, false);
-   SETTING_UINT("media_control_shortcut_2_layout", &settings->uints.media_control_layout[14], true, 0, false);
-   SETTING_UINT("media_control_shortcut_2", &settings->uints.media_control_shortcut[1], true, 0, false);
-   SETTING_UINT("media_control_shortcut_3_layout", &settings->uints.media_control_layout[15], true, 0, false);
-   SETTING_UINT("media_control_shortcut_3", &settings->uints.media_control_shortcut[2], true, 0, false);
+#define MEDIA_APPEARANCE(key, i) \
+   SETTING_UINT("media_control_" key "_appearance", &settings->uints.media_control_appearance[i], true, 0, false)
+   MEDIA_APPEARANCE("play", 0);
+   MEDIA_APPEARANCE("rewind", 1);
+   MEDIA_APPEARANCE("forward", 2);
+   MEDIA_APPEARANCE("stop", 3);
+   MEDIA_APPEARANCE("previous", 4);
+   MEDIA_APPEARANCE("next", 5);
+   MEDIA_APPEARANCE("settings", 6);
+   MEDIA_APPEARANCE("audio", 7);
+   MEDIA_APPEARANCE("subtitles", 8);
+   MEDIA_APPEARANCE("shaders", 9);
+#define MEDIA_SHORTCUT(n) \
+   SETTING_UINT("media_control_shortcut_" #n "_layout", &settings->uints.media_control_layout[12+n], true, 0, false); \
+   SETTING_UINT("media_control_shortcut_" #n, &settings->uints.media_control_shortcut[n-1], true, 0, false); \
+   MEDIA_APPEARANCE("shortcut_" #n, 12+n)
+   MEDIA_SHORTCUT(1);
+   MEDIA_SHORTCUT(2);
+   MEDIA_SHORTCUT(3);
+   MEDIA_SHORTCUT(4);
+   MEDIA_SHORTCUT(5);
+   MEDIA_SHORTCUT(6);
+   MEDIA_SHORTCUT(7);
+   MEDIA_SHORTCUT(8);
+   MEDIA_SHORTCUT(9);
+   MEDIA_SHORTCUT(10);
+   MEDIA_SHORTCUT(11);
+   MEDIA_SHORTCUT(12);
+   MEDIA_SHORTCUT(13);
+   MEDIA_SHORTCUT(14);
+   MEDIA_SHORTCUT(15);
+   MEDIA_SHORTCUT(16);
+#undef MEDIA_SHORTCUT
+#undef MEDIA_APPEARANCE
    SETTING_UINT("media_control_style", &settings->uints.media_control_style, true, 0, false);
 #ifdef HAVE_NFSCLIENT
    SETTING_UINT("nfs_timeout",                   &settings->uints.nfs_timeout, true, DEFAULT_NFS_TIMEOUT, false);

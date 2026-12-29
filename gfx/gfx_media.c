@@ -550,6 +550,7 @@ static bool gfx_media_build_layout(gfx_media_layout_t *layout,
    layout->shortcut_count = 0;
    layout->custom = false;
    layout->style = 0;
+   memset(layout->button_style, 0, sizeof(layout->button_style));
    layout->clock = layout->timeline;
    layout->clock.y = layout->panel.y;
    layout->clock.h = unit;
@@ -598,6 +599,20 @@ void gfx_media_place(gfx_media_rect_t *r, unsigned value, int w, int h)
    }
 }
 
+/* Each local nibble is zero for inheritance, otherwise value + 1.
+ * Keep independent fields so a color override still follows global opacity. */
+unsigned gfx_media_button_style(unsigned shared, unsigned local)
+{
+   unsigned shift;
+   for (shift = 0; shift < 12 && local; shift += 4, local >>= 4)
+   {
+      unsigned field = local & 15;
+      if (field && field <= (shift ? 11u : 8u))
+         shared = (shared & ~(15u << shift)) | ((field-1) << shift);
+   }
+   return shared & 0xfff;
+}
+
 static void gfx_media_customize(gfx_media_layout_t *l,
       const gfx_media_target_t *t, int w, int h)
 {
@@ -613,6 +628,7 @@ static void gfx_media_customize(gfx_media_layout_t *l,
       unsigned slot = i < base ? i : i == end ? MEDIA_SLOT_SHADER :
             t->subtitle_tracks && i + 1 == end ? MEDIA_SLOT_CC : MEDIA_SLOT_AUDIO;
       native[slot] = (unsigned char)i;
+      l->button_style[i] = (unsigned short)gfx_media_button_style(t->style, t->appearance[slot]);
       if (t->placement[slot])
       {
          l->custom = true;
@@ -637,6 +653,8 @@ static void gfx_media_customize(gfx_media_layout_t *l,
       r->x = (w-r->w) / 2;
       r->y = (h-r->h) / 2;
       gfx_media_place(r, value, w, h);
+      l->button_style[l->button_count+i] = (unsigned short)gfx_media_button_style(
+            t->style, t->appearance[MEDIA_SLOT_SHORTCUT+i]);
       l->binding[i] = native[action];
       l->interval[i] = (unsigned short)(seconds <= 600 ? seconds : 0);
       l->shortcut_count = i+1;

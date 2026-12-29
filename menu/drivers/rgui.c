@@ -6989,10 +6989,10 @@ RGUI_NOINLINE static void rgui_media_draw(rgui_t *rgui, unsigned dims)
       x = button->x + (button->w
             - (int)(utf8len(label) * rgui->font_width_stride)) / 2;
       y = button->y + (button->h - (int)VIDEO_SCALE_H(rgui->font_dims)) / 2;
-      if (!focused && !active && (view->layout.style & 0xfff))
+      if (!focused && !active && (view->layout.button_style[i] & 0xfff))
       {
-         uint32_t bg = menu_media_fill(view->layout.style, false);
-         int radius = menu_media_radius(view->layout.style, button);
+         uint32_t bg = menu_media_fill(view->layout.button_style[i], false);
+         int radius = menu_media_radius(view->layout.button_style[i], button);
          int j;
          for (j = 0; (bg >> 24) && j < button->h; j++)
          {

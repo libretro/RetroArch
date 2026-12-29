@@ -444,6 +444,7 @@ bool menu_media_controls_update(menu_media_controls_t *media,
          settings->uints.media_player_controls_timeout);
    memcpy(active.placement, settings->uints.media_control_layout, sizeof(active.placement));
    memcpy(active.shortcut, settings->uints.media_control_shortcut, sizeof(active.shortcut));
+   memcpy(active.appearance, settings->uints.media_control_appearance, sizeof(active.appearance));
    active.style = settings->uints.media_control_style;
    active.controls_top = settings->bools.media_player_controls_top;
    media->controls.scale_percent = settings->uints.media_player_controls_scale;
@@ -1787,14 +1788,14 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
          }
          active = enabled && ((icon == MEDIA_ICON_SPREAD && view->spread_active) || (icon == MEDIA_ICON_CC && view->subtitle_active) ||
                (icon == MEDIA_ICON_SHADER && display->media_shader_active));
-         if ((view->layout.style & 0xfff) && !active && !focused)
+         if ((view->layout.button_style[i] & 0xfff) && !active && !focused)
          {
-            uint32_t color = menu_media_fill(view->layout.style, false);
+            uint32_t color = menu_media_fill(view->layout.button_style[i], false);
             float red = ((color >> 16) & 255)/255.0f;
             float green = ((color >> 8) & 255)/255.0f;
             float blue = (color & 255)/255.0f;
             float alpha = (color >> 24)/255.0f;
-            int radius = menu_media_radius(view->layout.style, &fill);
+            int radius = menu_media_radius(view->layout.button_style[i], &fill);
             int y;
             gfx_media_rect_t line = fill;
             line.h = 1;

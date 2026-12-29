@@ -18,7 +18,7 @@ enum gfx_media_slot
    MEDIA_SLOT_AUDIO, MEDIA_SLOT_CC, MEDIA_SLOT_SHADER,
    MEDIA_SLOT_TIMELINE, MEDIA_SLOT_CLOCK, MEDIA_SLOT_TRACK,
    MEDIA_SLOT_SHORTCUT, MEDIA_SLOT_SHORTCUT_2, MEDIA_SLOT_SHORTCUT_3,
-   MEDIA_SLOT_COUNT
+   MEDIA_SLOT_COUNT = MEDIA_SLOT_SHORTCUT + 16
 };
 #define MEDIA_SHORTCUTS (MEDIA_SLOT_COUNT - MEDIA_SLOT_SHORTCUT)
 #define MEDIA_BUTTON_CAPACITY (10 + MEDIA_SHORTCUTS)
@@ -28,6 +28,7 @@ typedef struct gfx_media_layout
    gfx_media_rect_t panel, timeline, buttons[MEDIA_BUTTON_CAPACITY];
    gfx_media_rect_t clock, track;
    unsigned style;
+   unsigned short button_style[MEDIA_BUTTON_CAPACITY];
    bool custom;
    int unit;
    /* Keep native indices stable for the provider's optional actions. */
@@ -80,6 +81,7 @@ typedef struct gfx_media_target
    bool subtitle_tracks;
    bool docked, compact_captions, controls_top;
    unsigned placement[MEDIA_SLOT_COUNT], style;
+   unsigned appearance[MEDIA_SLOT_COUNT];
    unsigned shortcut[MEDIA_SHORTCUTS]; /* Low four bits: action. Remaining bits: seek seconds. */
    unsigned queue_position, queue_count;
    bool (*dvd_command)(void *user, unsigned buttons);
@@ -171,6 +173,7 @@ void gfx_media_controls_cancel(gfx_media_controls_t *c);
 /* Discard a pending release without changing gamepad focus. */
 void gfx_media_controls_cancel_pointer(gfx_media_controls_t *c);
 /* Supply a zero-initialized or previously used layout. */
+unsigned gfx_media_button_style(unsigned shared, unsigned local);
 void gfx_media_place(gfx_media_rect_t *rect, unsigned value, int width, int height);
 bool gfx_media_preview_layout(gfx_media_layout_t *layout, unsigned width,
       unsigned height, unsigned scale, bool top);

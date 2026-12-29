@@ -19,7 +19,7 @@
 #define MEDIA_DEMO_DURATION_US (MEDIA_DEMO_MINUTES * 60 * 1000000)
 #define MEDIA_DEMO_TICKS_PER_SECOND 32
 #define MEDIA_DEMO_TICKS (MEDIA_DEMO_MINUTES * 60 * MEDIA_DEMO_TICKS_PER_SECOND)
-#define MEDIA_DEMO_HIDDEN (1 << 23)
+#define MEDIA_DEMO_HIDDEN (1 << 24) /* Bits 19..23 hold the highlighted button plus one. */
 static gfx_media_controls_t media_demo;
 static retro_atomic_int_t media_demo_view;
 static int64_t demo_position, demo_tick;
@@ -130,7 +130,9 @@ static bool media_demo_update(int w, int h, int scale, int seek, int timeout, bo
    target.controls_top = top;
    media_edit_target(&target);
    gfx_media_controls_configure(&media_demo, seek, timeout);
-   if (memcmp(target.shortcut, media_demo.target.shortcut, sizeof(target.shortcut)) ||
+   if (target.style != media_demo.target.style ||
+         memcmp(target.appearance, media_demo.target.appearance, sizeof(target.appearance)) ||
+         memcmp(target.shortcut, media_demo.target.shortcut, sizeof(target.shortcut)) ||
          memcmp(target.placement, media_demo.target.placement, sizeof(target.placement)) ||
          media_demo.layout.top != top || media_demo.pan_width != w || media_demo.pan_height != h
          || media_demo.scale_percent != (unsigned)scale)
