@@ -296,8 +296,12 @@ static const char *gl_glsl_pass_vertex(const glsl_shader_data_t *glsl,
 static const char *gl_glsl_pass_fragment(const glsl_shader_data_t *glsl,
       unsigned i)
 {
-   return glsl->lent ? glsl->lent_source[i]
-      : glsl->shader->pass[i].source.string.fragment;
+   const struct video_shader_pass *pass = &glsl->shader->pass[i];
+   if (glsl->lent)
+      return glsl->lent_source[i];
+   /* A file is both stages */
+   return pass->source.string.fragment
+      ? pass->source.string.fragment : pass->source.string.vertex;
 }
 
 /* A lent preset's passes are modern, as a preset this loads is made */
@@ -739,26 +743,30 @@ static void gl_glsl_strip_parameter_pragmas(char *source, const char *str)
    }
 }
 
-static bool gl_glsl_load_source_path(struct video_shader_pass *pass,
-      const char *path)
+/* The source at @path into *@out, the caller's to free: from @files, or
+ * read where that does not have it */
+static bool gl_glsl_load_source_path(const char *path, void *files,
+      char **out)
 {
-   int64_t len = 0;
+   size_t size      = 0;
+   int64_t len      = 0;
+   const char *held = video_shader_files_text(files, path, &size);
 
-   /* Asked for by name: this driver does not open it. What comes back
-    * is ours to free, as before. */
-   if (     !pass
-         || !video_shader_source_read(path,
-               &pass->source.string.vertex, &len)
-         || len <= 0)
+   if (held && size)
+   {
+      if (!(*out = (char*)malloc(size + 1)))
+         return false;
+      memcpy(*out, held, size + 1);
+   }
+   else if (!video_shader_source_read(path, out, &len) || len <= 0)
       return false;
 
-   gl_glsl_strip_parameter_pragmas(pass->source.string.vertex,
-         "#pragma parameter");
-   pass->source.string.fragment = strdup(pass->source.string.vertex);
-   return pass->source.string.fragment && pass->source.string.vertex;
+   gl_glsl_strip_parameter_pragmas(*out, "#pragma parameter");
+   return true;
 }
 
-static bool gl_glsl_compile_pass(glsl_shader_data_t *glsl, unsigned i)
+static bool gl_glsl_compile_pass(glsl_shader_data_t *glsl, unsigned i,
+      void *files)
 {
    struct shader_program_info shader_prog_info;
    const char *vertex             = NULL;
@@ -772,22 +780,9 @@ static bool gl_glsl_compile_pass(glsl_shader_data_t *glsl, unsigned i)
    /* If we load from GLSLP (preset),
     * load the file here.
     */
-   if (glsl->lent)
-   {
-      int64_t len = 0;
-      if (     !video_shader_source_read(pass->source.path,
-               &glsl->lent_source[i], &len)
-            || len <= 0)
-      {
-         RARCH_ERR("[GLSL] Failed to load GLSL shader: %s.\n",
-               pass->source.path);
-         return false;
-      }
-      gl_glsl_strip_parameter_pragmas(glsl->lent_source[i],
-            "#pragma parameter");
-   }
-   else if (     *pass->source.path
-         && !gl_glsl_load_source_path(pass, pass->source.path))
+   if (     (glsl->lent || *pass->source.path)
+         && !gl_glsl_load_source_path(pass->source.path, files, glsl->lent
+            ? &glsl->lent_source[i] : &pass->source.string.vertex))
    {
       RARCH_ERR("[GLSL] Failed to load GLSL shader: %s.\n",
             pass->source.path);
@@ -1382,7 +1377,7 @@ static bool gl_glsl_build(glsl_shader_data_t *glsl, bool stock)
       glsl->prg[1] = glsl->prg[0];
    else
       for (i = 0; i < glsl->shader->passes; i++)
-         if (!gl_glsl_compile_pass(glsl, i))
+         if (!gl_glsl_compile_pass(glsl, i, NULL))
             return false;
    return gl_glsl_build_finalize(glsl);
 }
@@ -1545,13 +1540,13 @@ unsigned gl_glsl_load_steps(const void *data)
    return ((const glsl_shader_data_t*)data)->shader->passes + 2;
 }
 
-bool gl_glsl_load_step(void *data, unsigned step)
+bool gl_glsl_load_step(void *data, unsigned step, void *files)
 {
    glsl_shader_data_t *glsl = (glsl_shader_data_t*)data;
    if (!step)
       return gl_glsl_build_begin(glsl);
    if (step <= glsl->shader->passes)
-      return gl_glsl_compile_pass(glsl, step - 1);
+      return gl_glsl_compile_pass(glsl, step - 1, files);
    return gl_glsl_build_finalize(glsl);
 }
 
@@ -3141,7 +3136,6 @@ static void gl_glsl_planar_prepare(glsl_shader_data_t *glsl)
    {
       struct shader_program_info info;
       struct glsl_in_place_pass *out = &state->pass[p - 1];
-      const struct video_shader_pass *pass = &glsl->shader->pass[p - 1];
       const struct shader_uniforms *uni = &glsl->uniforms[p];
       GLint count = 0;
       int num, i;
@@ -3161,8 +3155,8 @@ static void gl_glsl_planar_prepare(glsl_shader_data_t *glsl)
       if (num)
       {
          for (i = 0; i < num; i++) list[i] = names[i];
-         vertex = glsl_planar_rewrite(pass->source.string.vertex, list, (unsigned)num, &vc);
-         fragment = glsl_planar_rewrite(pass->source.string.fragment, list, (unsigned)num, &fc);
+         vertex = glsl_planar_rewrite(gl_glsl_pass_vertex(glsl, p - 1), list, (unsigned)num, &vc);
+         fragment = glsl_planar_rewrite(gl_glsl_pass_fragment(glsl, p - 1), list, (unsigned)num, &fc);
          if (!vertex || !fragment || (!vc && !fc)) goto done;
          info.vertex = vertex; info.fragment = fragment; info.is_file = false;
          glsl->quiet = true;

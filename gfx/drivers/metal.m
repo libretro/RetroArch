@@ -10289,11 +10289,12 @@ static bool metal_main_view_set_shader(metal_main_view_t *view,
       {
          ld->here         = true;
          d->state         = SHADER_LOAD_COMPILING;
-         d->include_cache = glslang_include_cache_new();
+         if (!d->include_cache)
+            d->include_cache = glslang_include_cache_new();
          while (metal_load_step(view, vs, d));
-         glslang_include_cache_free(d->include_cache);
          ret      = d->state == SHADER_LOAD_DONE;
       }
+      glslang_include_cache_free(d->include_cache);
       free(d);
    }
    if (!ret)

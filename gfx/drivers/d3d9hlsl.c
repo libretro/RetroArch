@@ -812,10 +812,14 @@ typedef struct d3d9_hlsl_sources
 {
    d3d_pass_codes_t codes;
    d3d9_hlsl_ptr_t  files;         /* d3d9_hlsl_file_t */
+   void            *parsed;        /* video_shader_files_text(), or NULL */
 } d3d9_hlsl_sources_t;
 
-static void d3d9_hlsl_sources_init(d3d9_hlsl_sources_t *sources)
+/* @parsed: the files the preset's parse has read, or NULL */
+static void d3d9_hlsl_sources_init(d3d9_hlsl_sources_t *sources,
+      void *parsed)
 {
+   sources->parsed = video_shader_files_ref(parsed);
    d3d_pass_codes_init(&sources->codes);
    d3d9_hlsl_ptr_init(&sources->files);
 }
@@ -833,6 +837,8 @@ static void d3d9_hlsl_sources_free(d3d9_hlsl_sources_t *sources)
       e = next;
    }
    d3d9_hlsl_ptr_init(&sources->files);
+   video_shader_files_free(sources->parsed);
+   sources->parsed = NULL;
    d3d_pass_codes_free(&sources->codes);
 }
 
@@ -3493,13 +3499,13 @@ static DWORD *d3d9_hlsl_dup_bytecode(const d3d_pass_code_t *code,
    return buf;
 }
 
-/* Takes the comments out of @s, in place: what rewrites the source goes
- * over it many times, and a brace in a comment is not one of the code's.
+/* Writes @p without its comments to @s, which may be @p: what rewrites
+ * the source goes over it many times, and a brace in a comment is not
+ * one of the code's.
  * Lines keep their numbers, except where a comment spans several within
  * one directive, which has to stay one line. */
-static void d3d9_hlsl_strip_comments(char *s)
+static void d3d9_hlsl_strip_comments(char *s, const char *p)
 {
-   const char *p  = s;
    bool directive = false; /* on a line that began with # */
    bool blank     = true;  /* nothing yet on this line */
 
@@ -3591,18 +3597,18 @@ static char *d3d9_hlsl_read_file(const char *path)
    }
 
    buf[len] = '\0';
-   d3d9_hlsl_strip_comments(buf);
+   d3d9_hlsl_strip_comments(buf, buf);
    return buf;
 }
 
-/* The text of the file at @path, read now unless it is there; the set's
- * own. NULL when it can't be read. */
+/* The text of the file at @path, made now unless it is there, from what
+ * the parse read or from the file; the set's own. NULL when it can't be read. */
 static const char *d3d9_hlsl_source_get(d3d9_hlsl_sources_t *sources,
       const char *path)
 {
    d3d9_hlsl_file_t *e, *head;
    const char *p;
-   size_t len;
+   size_t len, size;
    uint32_t hash = 2166136261u;
 
    for (p = path; *p; p++)
@@ -3616,7 +3622,14 @@ static const char *d3d9_hlsl_source_get(d3d9_hlsl_sources_t *sources,
 
    if (!(e = (d3d9_hlsl_file_t*)malloc(sizeof(*e) + len)))
       return NULL;
-   if (!(e->text = d3d9_hlsl_read_file(path)))
+   if ((p = video_shader_files_text(sources->parsed, path, &size)))
+   {
+      if ((e->text = (char*)malloc(size + 1)))
+         d3d9_hlsl_strip_comments(e->text, p);
+   }
+   else
+      e->text = d3d9_hlsl_read_file(path);
+   if (!e->text)
    {
       free(e);
       return NULL;
@@ -7955,7 +7968,7 @@ static bool d3d9_hlsl_initialize(
 
    d3d9_present_init(d3d, info->vsync);
 
-   d3d9_hlsl_sources_init(&sources);
+   d3d9_hlsl_sources_init(&sources, NULL);
    ret = d3d9_hlsl_init_chain(d3d, info->input_scale, info->rgb32, &sources);
    d3d9_hlsl_sources_free(&sources);
    if (!ret)
@@ -8203,7 +8216,7 @@ static bool d3d9_hlsl_shader_load_begin(void *data, shader_load_deferred_t *d)
    retro_atomic_int_init(&ld->refs, 1);
    retro_atomic_int_init(&ld->building, 0);
    retro_atomic_int_init(&ld->ended, 0);
-   d3d9_hlsl_sources_init(&ld->sources);
+   d3d9_hlsl_sources_init(&ld->sources, d->include_cache);
    /* before the tasks, which all use what it finds */
    d3d_compiler_load();
    d->step_any_thread = true;

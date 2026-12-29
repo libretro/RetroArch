@@ -227,13 +227,20 @@ enum glslang_format glslang_find_format(const char *fmt);
  * about - a pass, a parameter-harvesting loop, a whole filter chain -
  * instead of each root expansion starting cold.
  *
- * The handle is owned by the caller and is not internally synchronised:
- * give each thread (or each chain creation) its own.  Passing NULL to
- * the _cached entry point behaves exactly like
- * glslang_read_shader_file(), i.e. a cache scoped to that one call. */
+ * Several threads may read through one at once.  It starts with one
+ * reference; ref() adds one and returns @cache, free() drops one, and
+ * the last frees it.  Passing NULL to the _cached entry point behaves
+ * exactly like glslang_read_shader_file(), i.e. a cache scoped to that
+ * one call. */
+void *glslang_include_cache_ref(void *cache);
 void *glslang_include_cache_new(void);
 
 void glslang_include_cache_free(void *cache);
+
+/* The bytes of the file at @path, NUL-terminated and lent for as long as
+ * @cache is held, or NULL when it has not been read through @cache. */
+const char *glslang_include_cache_text(void *cache, const char *path,
+      size_t *len);
 
 /* Expand @path but keep only its '#pragma' lines, following '#include'
  * as usual.  glslang_parse_meta() reads nothing else, so a caller after

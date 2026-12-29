@@ -268,8 +268,8 @@ void *gl_glsl_load_begin(const char *path, const struct video_shader *lent,
 { (void)path; (void)lent; (void)parsed; return NULL; }
 unsigned gl_glsl_load_steps(const void *data)
 { (void)data; return 0; }
-bool gl_glsl_load_step(void *data, unsigned step)
-{ (void)data; (void)step; return false; }
+bool gl_glsl_load_step(void *data, unsigned step, void *files)
+{ (void)files; (void)data; (void)step; return false; }
 unsigned gl_glsl_first_draws(const void *data)
 { (void)data; return 0; }
 void gl_glsl_first_draw(void *data, unsigned draw,

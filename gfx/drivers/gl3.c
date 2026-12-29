@@ -5464,7 +5464,8 @@ static bool gl3_glsl_load_step(gl3_t *gl, shader_load_deferred_t *d)
       if (d->current_pass >= ld->builds)
          gl_glsl_first_draw(ld->build, d->current_pass++ - ld->builds,
                &ld->targets);
-      else if (gl_glsl_load_step(ld->build, d->current_pass))
+      else if (gl_glsl_load_step(ld->build, d->current_pass,
+               d->include_cache))
          d->current_pass++;
       else
       {
@@ -5490,7 +5491,8 @@ static bool gl3_glsl_load_step(gl3_t *gl, shader_load_deferred_t *d)
    {
       if (d->current_pass == d->total_passes)
          ok = gl3_glsl_load_finalize(gl, ld);
-      else if ((more = gl_glsl_load_step(ld->build, d->current_pass)))
+      else if ((more = gl_glsl_load_step(ld->build, d->current_pass,
+               d->include_cache)))
          d->current_pass++;
    }
 

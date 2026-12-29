@@ -11525,7 +11525,7 @@ static bool gl2_shader_load_pass(shader_load_deferred_t *d, gl2_load_t *ld)
             &ld->targets);
       return true;
    }
-   if (!gl_glsl_load_step(ld->build, d->current_pass))
+   if (!gl_glsl_load_step(ld->build, d->current_pass, d->include_cache))
       return false;
    if (++d->current_pass == ld->builds && ld->textures && !d->lent)
       d->finish_waits = gl_glsl_backend.get_prev_textures(ld->build) + 1

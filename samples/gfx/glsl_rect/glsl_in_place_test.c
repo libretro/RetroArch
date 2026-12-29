@@ -99,6 +99,16 @@ bool video_shader_source_read(const char *path, char **buf, int64_t *len)
    return true;
 }
 
+/* Here the files are one text, whatever the path */
+const char *video_shader_files_text(void *files, const char *path,
+      size_t *len)
+{
+   (void)path;
+   if (files)
+      *len = strlen((const char*)files);
+   return (const char*)files;
+}
+
 static int fails;
 
 #define CHECK(cond, what) do { \
@@ -834,7 +844,7 @@ static void test_lent_preset(void)
    file_source = shader_orig;
    inst        = gl_glsl_load_begin(NULL, preset, NULL);
    for (i = 0; inst && i < gl_glsl_load_steps(inst); i++)
-      CHECK(gl_glsl_load_step(inst, i), "a step of its load");
+      CHECK(gl_glsl_load_step(inst, i, NULL), "a step of its load");
    CHECK(inst != NULL, "an instance is built from it");
    if (inst)
    {
@@ -843,6 +853,13 @@ static void test_lent_preset(void)
       gl_glsl_deinit(inst);
    }
    file_source = NULL;
+   /* No file to read: the text is what the preset's parse had read */
+   inst        = gl_glsl_load_begin(NULL, preset, NULL);
+   for (i = 0; inst && i < gl_glsl_load_steps(inst); i++)
+      CHECK(gl_glsl_load_step(inst, i, (void*)shader_orig),
+            "a step of its load, from what was read");
+   if (inst)
+      gl_glsl_deinit(inst);
    CHECK(!memcmp(before, preset, sizeof(*preset)),
          "the preset is unchanged");
    free(before);
@@ -884,17 +901,17 @@ static void test_lent_preset_stepped(void)
       g = (glsl_shader_data_t*)inst;
       CHECK(!g->prg[0].id && gl_glsl_load_steps(inst) == 4,
             "begin asks nothing of GL");
-      ok = gl_glsl_load_step(inst, 0);
+      ok = gl_glsl_load_step(inst, 0, NULL);
       CHECK(ok && g->prg[0].id != 0 && !g->prg[1].id && !g->prg[2].id,
             "step 0 compiles stock only");
-      ok = gl_glsl_load_step(inst, 1);
+      ok = gl_glsl_load_step(inst, 1, NULL);
       CHECK(ok && g->prg[1].id != 0 && !g->prg[2].id,
             "step 1 compiles pass 0");
       file_source = shader_orig;
-      ok = gl_glsl_load_step(inst, 2);
+      ok = gl_glsl_load_step(inst, 2, NULL);
       CHECK(ok && g->prg[2].id != 0,
             "step 2 compiles pass 1");
-      ok = gl_glsl_load_step(inst, 3);
+      ok = gl_glsl_load_step(inst, 3, NULL);
       CHECK(ok && g->prg[3].id == g->prg[0].id
             && g->prg[VIDEO_SHADER_STOCK_BLEND].id != 0,
             "step 3 finishes it");
@@ -923,8 +940,8 @@ static void test_lent_preset_stepped(void)
    memcpy(before, preset, sizeof(*preset));
    file_source = shader_blur;
    inst        = gl_glsl_load_begin(NULL, preset, NULL);
-   ok          = inst && gl_glsl_load_step(inst, 0)
-         && gl_glsl_load_step(inst, 1);
+   ok          = inst && gl_glsl_load_step(inst, 0, NULL)
+         && gl_glsl_load_step(inst, 1, NULL);
    CHECK(ok,
          "mid-build cancel: step 1 succeeds");
    gl_glsl_deinit(inst);
@@ -939,14 +956,14 @@ static void test_lent_preset_stepped(void)
    /* Pass 1 compile failure ends the load without freeing build; cancel cleans */
    file_source = shader_blur;
    inst        = gl_glsl_load_begin(NULL, preset, NULL);
-   ok          = inst && gl_glsl_load_step(inst, 0)
-         && gl_glsl_load_step(inst, 1);
+   ok          = inst && gl_glsl_load_step(inst, 0, NULL)
+         && gl_glsl_load_step(inst, 1, NULL);
    CHECK(ok,
          "pass 1 compile fail: step 1 succeeds");
    if (inst)
    {
       file_source = "not valid glsl";
-      ok = gl_glsl_load_step(inst, 2);
+      ok = gl_glsl_load_step(inst, 2, NULL);
       CHECK(!ok, "pass 1 compile failure ends the load");
       gl_glsl_deinit(inst);
    }
@@ -956,14 +973,14 @@ static void test_lent_preset_stepped(void)
    /* Pass 1 read failure ends the load without freeing build; cancel cleans */
    file_source = shader_blur;
    inst        = gl_glsl_load_begin(NULL, preset, NULL);
-   ok          = inst && gl_glsl_load_step(inst, 0)
-         && gl_glsl_load_step(inst, 1);
+   ok          = inst && gl_glsl_load_step(inst, 0, NULL)
+         && gl_glsl_load_step(inst, 1, NULL);
    CHECK(ok,
          "pass 1 read fail: step 1 succeeds");
    if (inst)
    {
       file_source = NULL;
-      ok = gl_glsl_load_step(inst, 2);
+      ok = gl_glsl_load_step(inst, 2, NULL);
       CHECK(!ok, "pass 1 read failure ends the load");
       gl_glsl_deinit(inst);
    }

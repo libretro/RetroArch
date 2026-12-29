@@ -36,12 +36,13 @@ bool gl_glsl_set_media_planar(void *data, const struct gl_planar_sample *sample)
  * and it is freed where there is none. The begin asks nothing of GL. Steps 0 to
  * gl_glsl_load_steps() - 1 go in order, in any context that shares its
  * objects with the one the instance will draw in; one that returns false
- * ends the load. Freed at any point through gl_glsl_backend's deinit. */
+ * ends the load. @files: video_shader_files_text(), or NULL. Freed at any
+ * point through gl_glsl_backend's deinit. */
 struct video_shader;
 void *gl_glsl_load_begin(const char *path, const struct video_shader *lent,
       struct video_shader *parsed);
 unsigned gl_glsl_load_steps(const void *data);
-bool gl_glsl_load_step(void *data, unsigned step);
+bool gl_glsl_load_step(void *data, unsigned step, void *files);
 
 /* How a driver makes the textures that a preset's passes read */
 struct gl_glsl_texel

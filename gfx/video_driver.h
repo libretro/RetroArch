@@ -1763,9 +1763,11 @@ typedef struct shader_load_deferred
    struct glslang_last_pass *last_pass; /* of parsed, or NULL: not read */
    enum shader_load_begin_state begin; /* the main thread's to write */
    bool                   message; /* tell the user how it goes */
-   /* The files the load's passes include, read once for all of them, for
-    * the driver's steps to compile with (glslang_include_cache_new); NULL
-    * where nothing compiles ahead.  The tasks compiling ahead share it. */
+   /* The load's reference to the files its passes are made of, read once
+    * for all of them: set before the driver's begin, with those that the
+    * parse read, or by it. The driver's steps and the tasks compiling
+    * ahead read through it (glslang_util.h, video_shader_files_text()).
+    * NULL where there is none. */
    void                  *include_cache;
    /* Set by the driver's steps: the finalizing one hands work to the
     * thread that posts it (video_thread_call_on_waiter), which waits. */
@@ -3099,10 +3101,11 @@ bool video_shader_deferred_notify(retro_task_callback_t cb, void *user_data);
  * thread for it or @path is not a preset. */
 void *video_driver_shader_read_start(const char *path);
 /* False while *@read is being read. Then *@shader, NULL if it could not
- * be, and *@last_pass (video_shader_read_adopt) are the caller's, and
- * *@read is NULL. @watch: its files are the ones watched for changes. */
+ * be, and *@last_pass and *@files (video_shader_read_adopt) are the
+ * caller's, and *@read is NULL. @watch: its files are the ones watched for changes. */
 bool video_driver_shader_read_take(void **read, bool watch,
-      struct video_shader **shader, struct glslang_last_pass **last_pass);
+      struct video_shader **shader, struct glslang_last_pass **last_pass,
+      void **files);
 /* *@read is not wanted, and not waited for */
 void video_driver_shader_read_drop(void **read);
 void video_driver_shader_deferred_cancel(const char *why);

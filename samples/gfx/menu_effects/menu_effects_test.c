@@ -121,6 +121,8 @@ bool video_shader_load_preset_into_shader(const char *path,
       struct video_shader *shader) { (void)path; (void)shader; return false; }
 bool video_shader_source_read(const char *path, char **buf, int64_t *len)
 { (void)path; (void)buf; (void)len; return false; }
+const char *video_shader_files_text(void *files, const char *path, size_t *len)
+{ (void)files; (void)path; (void)len; return NULL; }
 #endif
 
 static const char *const effect_names[XMB_EFFECT_COUNT] = {

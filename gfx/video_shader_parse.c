@@ -1278,7 +1278,9 @@ static bool video_shader_param_sources_changed(struct video_shader *shader)
    return changed;
 }
 
-void video_shader_resolve_parameters(struct video_shader *shader)
+/* Reads through @files, unless NULL, which keeps what it reads */
+static void video_shader_read_parameters(struct video_shader *shader,
+      void *files)
 {
    size_t i;
 
@@ -1309,7 +1311,8 @@ void video_shader_resolve_parameters(struct video_shader *shader)
        * here to harvest its '#pragma parameter' lines, and the passes
        * of a preset share helper .inc files, so without this each pass
        * re-reads the same helpers from disk. */
-      void *include_cache = glslang_include_cache_new();
+      void *include_cache = files
+         ? files : glslang_include_cache_new();
 
       for (i = 0; i < shader->passes; i++)
       {
@@ -1323,9 +1326,11 @@ void video_shader_resolve_parameters(struct video_shader *shader)
                (unsigned)i, include_cache);
       }
 
-      glslang_include_cache_free(include_cache);
+      if (!files)
+         glslang_include_cache_free(include_cache);
    }
 #else
+   (void)files;
    {
       struct video_shader_parameter *param = &shader->parameters[0];
       for (i = 0; i < shader->passes &&
@@ -1463,6 +1468,51 @@ void video_shader_resolve_parameters(struct video_shader *shader)
 #endif
 }
 
+void video_shader_resolve_parameters(struct video_shader *shader)
+{
+   video_shader_read_parameters(shader, NULL);
+}
+
+void *video_shader_files_ref(void *files)
+{
+#ifdef SHADER_LAST_PASS
+   return glslang_include_cache_ref(files);
+#else
+   (void)files;
+   return NULL;
+#endif
+}
+
+void video_shader_files_free(void *files)
+{
+#ifdef SHADER_LAST_PASS
+   glslang_include_cache_free(files);
+#else
+   (void)files;
+#endif
+}
+
+const char *video_shader_files_text(void *files, const char *path,
+      size_t *len)
+{
+#ifdef SHADER_LAST_PASS
+   char resolved[PATH_MAX_LENGTH];
+   const char *text;
+   if (!files)
+      return NULL;
+   if ((text = glslang_include_cache_text(files, path, len)))
+      return text;
+   /* An include is kept as video_shader_source_resolve() names it */
+   strlcpy(resolved, path, sizeof(resolved));
+   path_resolve_realpath(resolved, sizeof(resolved), false);
+   return glslang_include_cache_text(files, resolved, len);
+#else
+   (void)files;
+   (void)path;
+   (void)len;
+   return NULL;
+#endif
+}
 
 /**
  * video_shader_load_current_parameter_values:
@@ -2447,7 +2497,7 @@ static void video_shader_watch_preset_files(struct video_shader *shader,
 static bool video_shader_load_root_config_into_shader(
       config_file_t *conf,
       struct video_shader *shader,
-      const struct video_shader_wildcards *values)
+      const struct video_shader_wildcards *values, void *files)
 {
    size_t i;
    unsigned num_passes = 0;
@@ -2488,7 +2538,7 @@ static bool video_shader_load_root_config_into_shader(
       return false;
 
    /* Load the parameter values */
-   video_shader_resolve_parameters(shader);
+   video_shader_read_parameters(shader, files);
 
    /* Load the parameter values */
    video_shader_load_current_parameter_values(conf, shader);
@@ -2821,11 +2871,12 @@ static void video_shader_simulated_resolution(struct video_shader *shader)
 
 /* With @chain, on any thread: the wildcards are @values, and what the
  * settings ask for is left to video_shader_read_adopt(), which @chain is
- * for and is the caller's to free */
+ * for and is the caller's to free. The passes' sources are read through
+ * @files, unless NULL, and stay in it. */
 static bool video_shader_load_preset_internal(const char *path,
       struct video_shader *shader, bool watch,
       const struct video_shader_wildcards *values,
-      struct video_shader_watch_chain *chain)
+      struct video_shader_watch_chain *chain, void *files)
 {
    char *path_to_ref;
    bool ret                                     = true;
@@ -2865,7 +2916,8 @@ static bool video_shader_load_preset_internal(const char *path,
    if (string_is_equal(root_conf->path, path))
    {
       /* Load the config from the shader chain from the first reference into the shader */
-      video_shader_load_root_config_into_shader(root_conf, shader, values);
+      video_shader_load_root_config_into_shader(root_conf, shader, values,
+            files);
       if (watch && config_get_ptr()->bools.video_shader_watch_files)
          video_shader_watch_preset_files(shader, NULL, NULL);
       goto end;
@@ -2926,7 +2978,8 @@ static bool video_shader_load_preset_internal(const char *path,
    }
 
    /* Load the config from the shader chain from the first reference into the shader */
-   video_shader_load_root_config_into_shader(root_conf, shader, values);
+   video_shader_load_root_config_into_shader(root_conf, shader, values,
+         files);
 
    /* Set Path for originally loaded preset because it is different than the root preset path */
    strlcpy(shader->loaded_preset_path, path, sizeof(shader->loaded_preset_path));
@@ -2968,6 +3021,7 @@ struct video_shader_read
    struct video_shader_watch_chain chain;
    struct video_shader_wildcards values;
    struct glslang_last_pass *last_pass;
+   void *files;
    bool ok;
    char path[PATH_MAX_LENGTH];
 };
@@ -2979,6 +3033,7 @@ void video_shader_read_free(video_shader_read_t *read)
    free(read->chain.data);
    free(read->shader);
    free(read->last_pass);
+   video_shader_files_free(read->files);
    free(read);
 }
 
@@ -3007,8 +3062,11 @@ video_shader_read_t *video_shader_read_new(const char *path)
 
 void video_shader_read_run(video_shader_read_t *read)
 {
-   read->ok = video_shader_load_preset_internal(read->path, read->shader,
-         false, &read->values, &read->chain);
+#ifdef SHADER_LAST_PASS
+   read->files = glslang_include_cache_new();
+#endif
+   read->ok    = video_shader_load_preset_internal(read->path, read->shader,
+         false, &read->values, &read->chain, read->files);
 #ifdef SHADER_LAST_PASS
    /* from the last pass's source, which is read for it */
    if (     read->ok && read->shader->passes
@@ -3016,20 +3074,22 @@ void video_shader_read_run(video_shader_read_t *read)
             read->shader->passes - 1].source.path)
          && (read->last_pass = (struct glslang_last_pass*)malloc(
                sizeof(*read->last_pass))))
-      glslang_last_pass_init(read->shader, NULL, read->last_pass);
+      glslang_last_pass_init(read->shader, read->files, read->last_pass);
 #endif
 }
 
 struct video_shader *video_shader_read_adopt(video_shader_read_t *read,
       bool watch,
-      struct glslang_last_pass **last_pass)
+      struct glslang_last_pass **last_pass, void **files)
 {
    struct video_shader *shader = read->ok ? read->shader : NULL;
    *last_pass                  = read->ok ? read->last_pass : NULL;
+   *files                      = read->ok ? read->files : NULL;
    if (shader)
    {
       read->shader    = NULL;
       read->last_pass = NULL;
+      read->files     = NULL;
       video_shader_simulated_resolution(shader);
       if (watch && config_get_ptr()->bools.video_shader_watch_files)
          video_shader_watch_preset_files(shader, read->path, &read->chain);
@@ -3042,9 +3102,14 @@ struct video_shader *video_shader_deferred_preset(shader_load_deferred_t *d)
 {
    struct video_shader *shader = d->parsed;
    d->parsed                   = NULL;
+#ifdef SHADER_LAST_PASS
+   if (!shader && !d->include_cache)
+      d->include_cache         = glslang_include_cache_new();
+#endif
    if (     !shader
          && (shader = (struct video_shader*)calloc(1, sizeof(*shader)))
-         && !video_shader_load_preset_into_shader(d->preset_path, shader))
+         && !video_shader_load_preset_internal(d->preset_path, shader, true,
+            NULL, NULL, d->include_cache))
    {
       free(shader);
       shader = NULL;
@@ -3055,13 +3120,15 @@ struct video_shader *video_shader_deferred_preset(shader_load_deferred_t *d)
 bool video_shader_load_preset_into_shader(const char *path,
       struct video_shader *shader)
 {
-   return video_shader_load_preset_internal(path, shader, true, NULL, NULL);
+   return video_shader_load_preset_internal(path, shader, true, NULL, NULL,
+         NULL);
 }
 
 bool video_shader_load_preset_unwatched(const char *path,
       struct video_shader *shader)
 {
-   return video_shader_load_preset_internal(path, shader, false, NULL, NULL);
+   return video_shader_load_preset_internal(path, shader, false, NULL, NULL,
+         NULL);
 }
 
 const char *video_shader_type_to_str(enum rarch_shader_type type)
@@ -4521,6 +4588,8 @@ static bool video_shader_load_begun(shader_load_deferred_t *d, bool begun)
    video_shader_deferred_parsed_free(d);
    if (!begun)
    {
+      video_shader_files_free(d->include_cache);
+      d->include_cache = NULL;
       d->state = SHADER_LOAD_IDLE;
       return false;
    }

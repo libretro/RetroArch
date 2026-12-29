@@ -51,6 +51,7 @@ typedef struct video_screen_shaders_slot
    struct video_shader *preset;       /* parsed here, then only lent */
    void *read;                        /* parsed on a task: no preset yet */
    struct glslang_last_pass *last_pass; /* of preset, or NULL: not read */
+   void *files;                       /* ... for its first load, or NULL */
    unsigned type;                     /* enum rarch_shader_type */
    unsigned screens;                  /* the screens on it */
    unsigned posted;                   /* screens returned since they picked it */

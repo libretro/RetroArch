@@ -100,7 +100,7 @@ void video_screen_shaders_read(video_screen_shaders_t *store)
       video_screen_shaders_slot_t *slot = &store->slot[i];
       if (     !slot->read
             || !video_driver_shader_read_take(&slot->read, false,
-               &slot->preset, &slot->last_pass))
+               &slot->preset, &slot->last_pass, &slot->files))
          continue;
       /* the driver may have released the one it was read as */
       video_screen_shaders_regen(store, slot);
@@ -135,6 +135,9 @@ static void video_screen_shaders_retire(video_screen_shaders_t *store,
    }
    video_driver_shader_read_drop(&slot->read);
    free(slot->last_pass);
+#if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
+   video_shader_files_free(slot->files);
+#endif
    memset(slot, 0, sizeof(*slot));
 }
 

@@ -7,6 +7,7 @@
 #include <string.h>
 #include <streams/file_stream.h>
 #include <file/file_path.h>
+#include "../../../gfx/video_shader_parse.h"
 
 /* The driver reads its includes from the table below */
 static RFILE  *test_open(const char *path, unsigned mode, unsigned hints);
@@ -15,6 +16,8 @@ static int64_t test_read(RFILE *fp, void *s, int64_t len);
 static int     test_close(RFILE *fp);
 static size_t  test_basedir(char *s);
 static size_t  test_join(char *s, const char *dir, const char *path, size_t len);
+static const char *test_parsed(void *files, const char *path, size_t *len);
+#define video_shader_files_text test_parsed
 #define filestream_open     test_open
 #define filestream_get_size test_size
 #define filestream_read     test_read
@@ -56,6 +59,17 @@ static RFILE *test_open(const char *path, unsigned mode, unsigned hints)
          return (RFILE*)&files[i];
       }
    return NULL;
+}
+
+/* What the preset's parse has read, which there is no file of */
+static const char *test_parsed(void *files, const char *path, size_t *len)
+{
+   static const char text[] = "P /* a\ncomment */ Q";
+   (void)files;
+   if (strcmp(path, "dir/parsed.inc"))
+      return NULL;
+   *len = sizeof(text) - 1;
+   return text;
 }
 
 static const char *test_text(RFILE *fp)
@@ -167,6 +181,19 @@ static void check_defines_apart(void)
    free(second);
    preproc_defines_free(&a);
    preproc_defines_free(&b);
+}
+
+static void check_parsed(void)
+{
+   unsigned before = opened;
+   check("what the parse read is not opened",
+         includes("#include \"parsed.inc\"\n#include \"parsed.inc\"\n"),
+         "P  \n Q\nP  \n Q\n");
+   if (opened != before)
+   {
+      printf("FAIL: %u opens of what the parse read\n", opened - before);
+      failures++;
+   }
 }
 
 static void check_includes(void)
@@ -302,7 +329,7 @@ static void check_loops(void)
 
 int main(void)
 {
-   d3d9_hlsl_sources_init(&sources);
+   d3d9_hlsl_sources_init(&sources, NULL);
    check("comments",
          d3d9_hlsl_read_file("dir/comments.cg"),
          "a \nb  \n\n c\n#define D 1   + 2 \\\n + 3  \n \n d\n"
@@ -311,6 +338,7 @@ int main(void)
    check_defines_apart();
    check_includes();
    check_read_once();
+   check_parsed();
    check_parameters();
    check_semantics();
    check_samplers();

@@ -1999,9 +1999,11 @@ static void shader_precompile_cleanup(retro_task_t *task)
 
 /* Starts the tasks for @shader's passes, reading only their paths;
  * NULL when the work stays with the chain's thread (no task thread, or
- * nothing to read).  @text, unless NULL, is printed with each pass. */
+ * nothing to read).  @text, unless NULL, is printed with each pass, and
+ * @files, unless NULL, has what was already read of them. */
 static struct shader_precompile *shader_precompile_start(
-      const struct video_shader *shader, const struct slang_text_target *text)
+      const struct video_shader *shader, const struct slang_text_target *text,
+      void *files)
 {
    struct shader_precompile *p = NULL;
    retro_task_t *task;
@@ -2018,7 +2020,8 @@ static struct shader_precompile *shader_precompile_start(
    p->path = (char**)calloc(shader->passes, sizeof(*p->path));
    if (!p->pass || !p->path)
       goto fail;
-   p->include_cache = glslang_include_cache_new();
+   p->include_cache = files ? glslang_include_cache_ref(files)
+      : glslang_include_cache_new();
    if (text)
    {
       p->text     = *text;
@@ -2076,14 +2079,16 @@ fail:
    return NULL;
 }
 
-/* The load's side letting go: the task finishes on its next call. */
+/* The load's side letting go, of its files too: the task finishes on
+ * its next call. */
 static void shader_precompile_stop(shader_load_deferred_t *d)
 {
    struct shader_precompile *p = (struct shader_precompile*)d->precompile;
+   glslang_include_cache_free(d->include_cache);
+   d->include_cache = NULL;
    if (!p)
       return;
    retro_atomic_store_release_int(&p->stop, 1);
-   d->include_cache = NULL;
    shader_precompile_unref(p);
    d->precompile    = NULL;
 }
@@ -2093,7 +2098,8 @@ static void shader_precompile_attach(shader_load_deferred_t *d,
       struct shader_precompile *p)
 {
    d->precompile    = p;
-   d->include_cache = p ? p->include_cache : NULL;
+   if (p && !d->include_cache)
+      d->include_cache = glslang_include_cache_ref(p->include_cache);
 }
 
 /* Whether the step for @d's next pass should wait for the worker. */
@@ -2364,13 +2370,14 @@ void *video_driver_shader_read_start(const char *path)
 }
 
 bool video_driver_shader_read_take(void **read, bool watch,
-      struct video_shader **shader, struct glslang_last_pass **last_pass)
+      struct video_shader **shader, struct glslang_last_pass **last_pass,
+      void **files)
 {
 #ifdef SHADER_LOAD_STEPPER
    struct shader_reader *rd = (struct shader_reader*)*read;
    if (!retro_atomic_load_acquire_int(&rd->done))
       return false;
-   *shader  = video_shader_read_adopt(rd->read, watch, last_pass);
+   *shader  = video_shader_read_adopt(rd->read, watch, last_pass, files);
    rd->read = NULL;
    video_driver_shader_read_drop(read);
    return true;
@@ -2379,6 +2386,7 @@ bool video_driver_shader_read_take(void **read, bool watch,
    (void)watch;
    (void)shader;
    (void)last_pass;
+   (void)files;
    return false;
 #endif
 }
@@ -2513,6 +2521,7 @@ void video_driver_shader_deferred_cancel(const char *why)
       /* The driver has not heard of it yet */
       video_driver_shader_read_drop(&d->read);
       video_shader_deferred_parsed_free(d);
+      shader_precompile_stop(d);
       d->fill  = NULL;
       d->state = SHADER_LOAD_IDLE;
       task_notify_fire(&d->done, d->preset_path, why);
@@ -2577,7 +2586,7 @@ void video_driver_shader_deferred_start(shader_load_deferred_t *d)
 #ifdef SHADER_LOAD_STEPPER
    /* the compile tasks first: the stepper reads what they publish */
    shader_precompile_attach(d, d->type == RARCH_SHADER_SLANG && d->preset
-      ? shader_precompile_start(d->preset, d->text) : NULL);
+      ? shader_precompile_start(d->preset, d->text, d->include_cache) : NULL);
    /* the steps write it from here on */
    d->preset = NULL;
    /* the release before a begin is the video thread's behind the
@@ -2627,6 +2636,7 @@ void video_driver_shader_deferred_tick(void)
 #ifdef SHADER_LOAD_STEPPER
       video_driver_shader_read_drop(&d->read);
       video_shader_deferred_parsed_free(d);
+      shader_precompile_stop(d);
 #endif
       d->state = SHADER_LOAD_FAILED;
       task_notify_fire(&d->done, d->preset_path, "The video driver went away.");
@@ -2637,7 +2647,7 @@ void video_driver_shader_deferred_tick(void)
    if (d->read)
    {
       if (!video_driver_shader_read_take(&d->read, true, &d->parsed,
-               &d->last_pass))
+               &d->last_pass, &d->include_cache))
          return;
       if (d->parsed)
          d->begin = SHADER_LOAD_BEGIN_WANTED;
@@ -2828,7 +2838,7 @@ static void video_driver_screen_load_ahead(shader_load_deferred_t *d)
       return;
    d->ahead = true;
    shader_precompile_attach(d, d->type == RARCH_SHADER_SLANG
-      ? shader_precompile_start(d->lent, d->text) : NULL);
+      ? shader_precompile_start(d->lent, d->text, d->include_cache) : NULL);
 }
 #endif
 
@@ -3003,6 +3013,9 @@ static shader_load_deferred_t *video_driver_screen_load_begin(
    d->lent        = slot->preset;
    d->screen_slot = i;
    d->screen_gen  = slot->gen;
+   /* for the first chain of it: the slot does not keep them */
+   d->include_cache = slot->files;
+   slot->files      = NULL;
    retro_atomic_int_init(&d->busy, 0);
    retro_atomic_int_init(&d->cancel, 0);
    retro_atomic_int_init(&d->builds, 0);
@@ -3012,6 +3025,9 @@ static shader_load_deferred_t *video_driver_screen_load_begin(
             || d->state == SHADER_LOAD_FAILED)
          retro_atomic_store_release_int(
                &video_st->screen_shaders.report.failed[i], slot->gen);
+#ifdef SHADER_LOAD_STEPPER
+      shader_precompile_stop(d);
+#endif
       free(d);
       return NULL;
    }
