@@ -18612,6 +18612,8 @@ static bool mic_driver_open_mic_internal(retro_microphone_t* microphone)
              microphone->actual_params.rate
    );
 
+   /* A microphone kept across a driver reset carries the last device's. */
+   microphone->flags         &= ~MICROPHONE_FLAG_USE_FLOAT;
    if (     mic_driver->mic_use_float
          && mic_driver->mic_use_float(mic_st->driver_context, microphone->microphone_context))
       microphone->flags      |= MICROPHONE_FLAG_USE_FLOAT;

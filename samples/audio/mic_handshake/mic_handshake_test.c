@@ -673,6 +673,42 @@ static void away_case(void)
       printf("mic away: stopped once while away, back as the core set it\n");
 }
 
+/* A driver reset keeps the core's microphone open on whatever device
+ * comes next, which may not deliver the format the last one did. */
+static void reset_format_case(void)
+{
+   microphone_driver_state_t *mic_st = &mic_driver_st;
+   unsigned failed = failures, pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      mdev_float = pass == 0;
+      if (!mic_up(32))
+      {
+         printf("FAIL mic reset: could not bring the microphone up\n");
+         failures++;
+         continue;
+      }
+      microphone_driver_deinit(true);
+      mdev_float             = !mdev_float;
+      mic_st->driver_context = clocked_mic.init();
+      mic_st->flags         |= MICROPHONE_DRIVER_FLAG_ACTIVE;
+      if (     !microphone_driver_start() || !the_mic->capture_thread
+            || !microphone_driver_get_mic_state(the_mic)
+            || the_mic->worker_sample_size
+                  != (mdev_float ? sizeof(float) : sizeof(int16_t)))
+      {
+         printf("FAIL mic reset: %s device read %u bytes a sample\n",
+               mdev_float ? "a float" : "an int16",
+               (unsigned)the_mic->worker_sample_size);
+         failures++;
+      }
+      mic_down();
+   }
+   mdev_float = false;
+   if (failures == failed)
+      printf("mic reset: the format is the new device's\n");
+}
+
 /* Only the resampler the flush will use is built: none when the device
  * runs at the core's rate, the integer one for an int16 device at
  * another, the float one for a float device. Both paths must deliver samples. */
@@ -1593,6 +1629,7 @@ int main(int argc, char **argv)
    float_block_loan_case();
    resume_case();
    away_case();
+   reset_format_case();
    resampler_choice_case();
    sinc_mono_case();
 #ifdef HAVE_CC_RESAMPLER
