@@ -6290,14 +6290,15 @@ static void config_init_builtin_playlist(char path[PATH_MAX_LENGTH],
    fill_pathname_join_special(path, builtin_dir, filename, PATH_MAX_LENGTH);
 }
 
-/* Custom directories bypass migration from the legacy config directory. */
+/* Custom directories bypass migration from the legacy config directory.
+ * With no path to the playlist, one is not kept. */
 static void config_set_builtin_playlist(char playlist_path[PATH_MAX_LENGTH],
-      char directory[DIR_MAX_LENGTH], bool reset_directory,
-      const char *path_config, const char *new_path, const char *playlist_tag,
+      char directory[DIR_MAX_LENGTH], const char *path_config,
+      const char *new_path, const char *playlist_tag,
       char legacy_path[PATH_MAX_LENGTH])
 {
    const size_t size = PATH_MAX_LENGTH;
-   if (!reset_directory && *directory && !config_path_is_default(directory))
+   if (*playlist_path && *directory && !config_path_is_default(directory))
    {
       fill_pathname_join_special(playlist_path, directory, playlist_tag, size);
       return;
@@ -9605,25 +9606,19 @@ static bool config_load_conf(config_file_t *conf, const char *path,
 
       config_set_builtin_playlist(settings->paths.path_content_favorites,
             settings->paths.directory_content_favorites,
-            !*settings->paths.path_content_favorites, path_config,
-            new_path, FILE_PATH_CONTENT_FAVORITES, tmp_str);
+            path_config, new_path, FILE_PATH_CONTENT_FAVORITES, tmp_str);
       config_set_builtin_playlist(settings->paths.path_content_history,
             settings->paths.directory_content_history,
-            !*settings->paths.path_content_history, path_config,
-            new_path, FILE_PATH_CONTENT_HISTORY, tmp_str);
+            path_config, new_path, FILE_PATH_CONTENT_HISTORY, tmp_str);
       config_set_builtin_playlist(settings->paths.path_content_image_history,
             settings->paths.directory_content_image_history,
-            !*settings->paths.path_content_image_history, path_config,
-            new_path, FILE_PATH_CONTENT_IMAGE_HISTORY, tmp_str);
-      /* Music history has the opposite legacy reset condition. */
+            path_config, new_path, FILE_PATH_CONTENT_IMAGE_HISTORY, tmp_str);
       config_set_builtin_playlist(settings->paths.path_content_music_history,
             settings->paths.directory_content_music_history,
-            *settings->paths.path_content_music_history != 0, path_config,
-            new_path, FILE_PATH_CONTENT_MUSIC_HISTORY, tmp_str);
+            path_config, new_path, FILE_PATH_CONTENT_MUSIC_HISTORY, tmp_str);
       config_set_builtin_playlist(settings->paths.path_content_video_history,
             settings->paths.directory_content_video_history,
-            !*settings->paths.path_content_video_history, path_config,
-            new_path, FILE_PATH_CONTENT_VIDEO_HISTORY, tmp_str);
+            path_config, new_path, FILE_PATH_CONTENT_VIDEO_HISTORY, tmp_str);
    }
 
    if (*settings->paths.directory_screenshot)
