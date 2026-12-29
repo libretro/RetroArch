@@ -2612,9 +2612,10 @@ static uint32_t netplay_read_block_size(const uint8_t *hdr)
  * start of the MEM block content, or NULL if the container has no MEM
  * block before its END block or a block runs past 'stop'.  Each
  * block is checked to fit before it is stepped over, so a stale or
- * uninitialized tail past the END block is never interpreted. */
+ * uninitialized tail past the END block is never interpreted. The requested
+ * block must also contain the bytes the caller will read. */
 static const uint8_t* netplay_find_block(const uint8_t *input,
-      const uint8_t *stop, const char *want)
+      const uint8_t *stop, const char *want, size_t min_size)
 {
    input += 8; /* NETPLAY# */
 
@@ -2635,7 +2636,7 @@ static const uint8_t* netplay_find_block(const uint8_t *input,
           || aligned_size > (size_t)(stop - input))
          return NULL;
       if (memcmp(marker, want, 4) == 0)
-         return input;
+         return block_size >= min_size ? input : NULL;
 
       input += aligned_size;
    }
@@ -2652,7 +2653,7 @@ static const uint8_t* netplay_get_savestate_coremem(netplay_t* netplay, const ui
       return input;
 
    return netplay_find_block(input, input + netplay->state_size,
-         NETPLAYSTATE_MEM_BLOCK);
+         NETPLAYSTATE_MEM_BLOCK, netplay->coremem_size);
 }
 
 /**
