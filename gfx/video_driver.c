@@ -8685,9 +8685,6 @@ static VIDEO_NOINLINE video_windows_frame_t *video_driver_windows_frame(
    static const video_windows_route_t route_none = {0};
    const video_windows_route_t *route = &video_st->windows_route;
    const video_windows_route_t *live  = route;
-#ifdef HAVE_THREADS
-   video_windows_route_t retained_route;
-#endif
    unsigned i;
    video_windows_frame_t *out = &video_st->windows;
    *suppressed                = false;
@@ -8759,13 +8756,12 @@ static VIDEO_NOINLINE video_windows_frame_t *video_driver_windows_frame(
       }
       if (rd->threaded)
       {
-         memcpy(&retained_route, rd->window_route, sizeof(rd->window_route));
-         if (retained_route.ordinal_gen != live->ordinal_gen)
+         route = &rd->window_route;
+         if (route->ordinal_gen != live->ordinal_gen)
          {
             *suppressed = true;
             return NULL;
          }
-         route = &retained_route;
       }
       out = &video_st->windows_redraw;
 #endif
@@ -9110,8 +9106,8 @@ static VIDEO_NOINLINE void video_driver_views_core_publish(
          video_windows_routes_t *box = &video_st->windows_routes;
          if (box->frame_gen != box->frame_published)
          {
-            memcpy(pub->window_route, &video_st->windows_route,
-                  sizeof(pub->window_route));
+            memcpy(&pub->window_route, &video_st->windows_route,
+                  VIDEO_WINDOWS_ROUTE_FRAME_BYTES);
             box->frame_published = box->frame_gen;
             changed = true;
          }

@@ -2205,16 +2205,20 @@ typedef struct video_views_redraw
    bool threaded;
 #ifdef HAVE_VIDEO_WINDOWS
    bool windows_active;
-   /* Last: copied only while windows_active is true */
-   unsigned char window_route[VIDEO_WINDOWS_ROUTE_FRAME_BYTES];
+   /* Last: only VIDEO_WINDOWS_ROUTE_FRAME_BYTES of it are copied, and
+    * only while windows_active is true. A redraw reads it in place. */
+   video_windows_route_t window_route;
 #endif
 } video_views_redraw_t;
 
 #ifdef HAVE_VIDEO_WINDOWS
 #define VIDEO_VIEWS_REDRAW_BASE_BYTES \
    offsetof(video_views_redraw_t, window_route)
+#define VIDEO_VIEWS_REDRAW_BYTES \
+   (VIDEO_VIEWS_REDRAW_BASE_BYTES + VIDEO_WINDOWS_ROUTE_FRAME_BYTES)
 #else
 #define VIDEO_VIEWS_REDRAW_BASE_BYTES sizeof(video_views_redraw_t)
+#define VIDEO_VIEWS_REDRAW_BYTES sizeof(video_views_redraw_t)
 #endif
 
 static INLINE size_t video_views_redraw_bytes(
@@ -2226,7 +2230,7 @@ static INLINE size_t video_views_redraw_bytes(
 #else
    (void)rd;
 #endif
-   return sizeof(video_views_redraw_t);
+   return VIDEO_VIEWS_REDRAW_BYTES;
 }
 
 static INLINE void video_views_redraw_copy(video_views_redraw_t *dst,
@@ -2241,7 +2245,7 @@ void video_driver_redraw_views(video_frame_info_t *info, unsigned dims,
 #endif
 
 #define VIDEO_VIEWS_REDRAW_WORDS \
-   RETRO_SEQLATCH_WORDS(sizeof(video_views_redraw_t))
+   RETRO_SEQLATCH_WORDS(VIDEO_VIEWS_REDRAW_BYTES)
 
 /* The main thread publishes it for the redraw (rthreads/retro_seqlatch.h) */
 typedef struct video_views_redraw_box
@@ -2297,7 +2301,7 @@ static INLINE int video_views_redraw_read(
 #ifdef HAVE_VIDEO_WINDOWS
       if (*(const unsigned char*)&dst->windows_active != 0)
       {
-         const size_t full_len = sizeof(video_views_redraw_t);
+         const size_t full_len = VIDEO_VIEWS_REDRAW_BYTES;
          for (i = base_len / sizeof(int); i < VIDEO_VIEWS_REDRAW_WORDS; i++)
          {
             int w      = retro_atomic_load_relaxed_int(&copy[i]);
