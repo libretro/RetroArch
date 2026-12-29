@@ -4343,6 +4343,11 @@ static ssize_t wdmks_write_end(void *data, size_t len)
 #endif
 }
 
+static bool wdmks_lost(void *data)
+{
+   return retro_atomic_load_acquire_int(&((wdmks_t*)data)->dead) != 0;
+}
+
 audio_driver_t audio_wdmks = {
    wdmks_init,
    wdmks_write,
@@ -4368,7 +4373,11 @@ audio_driver_t audio_wdmks = {
    wdmks_write_begin,
    wdmks_write_end,
    NULL, /* presentation_position */
-   wdmks_set_pass_bytes
+   wdmks_set_pass_bytes,
+   false, /* lend_complete */
+   false, /* lend_tail_readable */
+   NULL,  /* queue_write_avail */
+   wdmks_lost
 };
 
 /* ---- capture ------------------------------------------------------ */

@@ -470,6 +470,11 @@ static size_t rs_underruns(void *data)
    return rsd ? retro_atomic_load_acquire_size(&rsd->rd->underruns) : 0;
 }
 
+static bool rs_lost(void *data)
+{
+   return retro_atomic_load_acquire_int(&((rsd_t*)data)->has_error) != 0;
+}
+
 audio_driver_t audio_rsound = {
    rs_init,
    rs_write,
@@ -496,5 +501,8 @@ audio_driver_t audio_rsound = {
    rs_write_end,
    NULL, /* presentation_position */
    NULL, /* set_pass_bytes */
-   true  /* lend_complete */
+   true, /* lend_complete */
+   false, /* lend_tail_readable */
+   NULL,  /* queue_write_avail */
+   rs_lost
 };

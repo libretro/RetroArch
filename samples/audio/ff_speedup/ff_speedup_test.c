@@ -1493,12 +1493,49 @@ static void test_reconnect(const char *driver)
    fresh();
 }
 
+static bool fake_is_lost;
+static bool fake_lost(void *data) { (void)data; return fake_is_lost; }
+
+/* A driver with no notification of its own is asked, and one whose
+ * device is lost again as soon as it opens is not rebuilt every frame. */
+static void test_lost_poll(void)
+{
+   settings_t *settings        = config_get_ptr();
+   const audio_driver_t *saved = audio_driver_st.current_audio;
+   audio_driver_t driver;
+   unsigned i, tries = 0;
+   fresh();
+   memset(&driver, 0, sizeof(driver));
+   driver.lost                        = fake_lost;
+   settings->bools.audio_enable       = true;
+   audio_driver_st.current_audio      = &driver;
+   audio_driver_st.context_audio_data = &driver;
+   AUDIO_FLAGS_SET(&audio_driver_st, AUDIO_FLAG_ACTIVE);
+   for (i = 0; i < 120; i++, fake_now += 16667)
+      if (audio_driver_take_reinit_request())
+         tries++;
+   CHECK(!tries, "a working device is left alone");
+   fake_is_lost = true;
+   for (i = 0; i < 600; i++, fake_now += 16667)
+      if (audio_driver_take_reinit_request())
+         tries++;
+   CHECK(tries >= 3 && tries <= 5, "a device that stays lost is tried for at growing intervals");
+   fake_is_lost = false;
+   for (tries = i = 0; i < 600; i++, fake_now += 16667)
+      if (audio_driver_take_reinit_request())
+         tries++;
+   CHECK(tries <= 1 && !audio_driver_st.reinit_tries, "once it lasts, it is left alone");
+   audio_driver_st.current_audio = saved;
+   fresh();
+}
+
 int main(void)
 {
    printf("fast-forward audio speedup:\n");
    test_reconnect("pipewire");
    test_reconnect("jack");
    test_reconnect("wasapi");
+   test_lost_poll();
    test_inline_measures_speed();
    test_inline_uneven_batches();
    test_inline_average_is_unbiased();

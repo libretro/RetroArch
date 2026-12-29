@@ -102,6 +102,10 @@ typedef void (AL_APIENTRY *al_buffer_data_static_t)(const ALuint buffer,
 #define OPENAL_BUFSIZE_BASE 1024
 #define OPENAL_BUFSIZE (al->bufsize)
 
+#ifndef ALC_CONNECTED
+#define ALC_CONNECTED 0x313
+#endif
+
 typedef struct al
 {
    ALuint source;
@@ -156,6 +160,7 @@ typedef struct al
    bool nonblock;
    bool is_paused;
    bool events;
+   bool reports_loss;    /* ALC_EXT_disconnect */
 
    /* The device clock, where the implementation counts one.
     *
@@ -441,6 +446,7 @@ static void *al_init(const char *device, unsigned rate, unsigned latency,
    dev_id = NULL;
    if (!al->handle)
       goto error;
+   al->reports_loss = alcIsExtensionPresent(al->handle, "ALC_EXT_disconnect");
 
    /* The device clock, where this implementation counts one. An
     * OpenAL Soft extension, so asked for rather than assumed: core
@@ -1021,6 +1027,15 @@ static size_t al_underruns(void *data)
    return al ? retro_atomic_load_acquire_size(&al->underruns) : 0;
 }
 
+static bool al_lost(void *data)
+{
+   al_t *al         = (al_t*)data;
+   ALCint connected = 1;
+   if (al->reports_loss)
+      alcGetIntegerv(al->handle, ALC_CONNECTED, 1, &connected);
+   return !connected;
+}
+
 audio_driver_t audio_openal = {
    al_init,
    al_write,
@@ -1047,7 +1062,10 @@ audio_driver_t audio_openal = {
    al_write_end,
    NULL, /* presentation_position */
    NULL, /* set_pass_bytes */
-   true  /* lend_complete */
+   true, /* lend_complete */
+   false, /* lend_tail_readable */
+   NULL,  /* queue_write_avail */
+   al_lost
 };
 
 #ifdef HAVE_MICROPHONE
@@ -1071,10 +1089,6 @@ typedef struct
    void (ALC_APIENTRY *stop)(ALCdevice*);
    void (ALC_APIENTRY *samples)(ALCdevice*, ALCvoid*, ALCsizei);
 } al_capture_api_t;
-
-#ifndef ALC_CONNECTED
-#define ALC_CONNECTED 0x313
-#endif
 
 typedef struct
 {

@@ -159,7 +159,9 @@ ALCboolean alcCloseDevice(ALCdevice *d) { (void)d; return 1; }
 ALCcontext *alcCreateContext(ALCdevice *d, const ALCint *a) { (void)d; (void)a; return (ALCcontext*)(uintptr_t)1; }
 ALCboolean alcMakeContextCurrent(ALCcontext *c) { (void)c; return 1; }
 void alcDestroyContext(ALCcontext *c) { (void)c; }
-ALCboolean alcIsExtensionPresent(ALCdevice *d, const ALCchar *n) { (void)d; (void)n; return 0; }
+ALCboolean alcIsExtensionPresent(ALCdevice *d, const ALCchar *n) { (void)d; return !strcmp(n, "ALC_EXT_disconnect"); }
+static ALCint fake_connected = 1;
+void alcGetIntegerv(ALCdevice *d, ALCenum e, ALCsizei n, ALCint *v) { (void)d; (void)n; if (e == 0x313) *v = fake_connected; }
 const ALCchar *alcGetString(ALCdevice *d, ALCenum p) { (void)d; (void)p; return "\0"; }
 void *alcGetProcAddress(ALCdevice *d, const ALCchar *n) { (void)d; (void)n; return NULL; }
 
@@ -217,6 +219,10 @@ static void run(int notify)
       else
          CHECK(sleeps > 0, "without notifications the driver must wait on its fallback");
 #endif
+      CHECK(!audio_openal.lost(h), "a connected device is lost");
+      fake_connected = 0;
+      CHECK(audio_openal.lost(h), "a disconnected device is not lost");
+      fake_connected = 1;
       audio_openal.free(h);
       if (notify)
          CHECK(removes == 1, "the notification was removed %u times", removes);

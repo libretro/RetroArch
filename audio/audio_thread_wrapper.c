@@ -562,6 +562,13 @@ static size_t audio_thread_underruns(void *data)
    return thr->driver->underruns(thr->driver_data);
 }
 
+static bool audio_thread_lost(void *data)
+{
+   audio_thread_t *thr = (audio_thread_t*)data;
+   return thr && thr->driver->lost && thr->driver_data
+         && thr->driver->lost(thr->driver_data);
+}
+
 static enum audio_thread_grant audio_thread_thread_grant(void *data)
 {
    audio_thread_t *thr = (audio_thread_t*)data;
@@ -716,7 +723,11 @@ static const audio_driver_t audio_thread = {
    audio_thread_write_begin,
    audio_thread_write_end,
    audio_thread_presentation_position,
-   audio_thread_set_pass_bytes
+   audio_thread_set_pass_bytes,
+   false, /* lend_complete */
+   false, /* lend_tail_readable */
+   NULL,  /* queue_write_avail */
+   audio_thread_lost
 };
 
 /**

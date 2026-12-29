@@ -10,6 +10,7 @@ typedef char ALCchar;
 typedef char ALCboolean;
 typedef int  ALCenum;
 typedef int  ALCint;
+typedef int  ALCsizei;
 typedef struct ALCdevice_  ALCdevice;
 typedef struct ALCcontext_ ALCcontext;
 
@@ -22,6 +23,7 @@ void alcDestroyContext(ALCcontext *ctx);
 void *alcGetProcAddress(ALCdevice *dev, const ALCchar *name);
 const ALCchar *alcGetString(ALCdevice *dev, ALCenum param);
 ALCboolean alcIsExtensionPresent(ALCdevice *dev, const ALCchar *name);
+void alcGetIntegerv(ALCdevice *dev, ALCenum param, ALCsizei size, ALCint *values);
 ALCboolean alcMakeContextCurrent(ALCcontext *ctx);
 ALCdevice *alcOpenDevice(const ALCchar *name);
 

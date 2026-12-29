@@ -16850,8 +16850,17 @@ bool audio_driver_take_reinit_request(void)
     * volatile fallback, which the PS2 and older ARM toolchains take,
     * has no CAS-class operations; fetch-and is on all of them. */
    bool requested = retro_atomic_fetch_and_int(&audio_driver_st.reinit_request, 0) != 0;
+   const audio_driver_t *audio = audio_driver_st.current_audio;
    settings_t *settings;
    retro_time_t now;
+
+   if (     !requested && !(++audio_driver_st.lost_poll % 16)
+         && audio && audio->lost && audio_driver_st.context_audio_data
+         && audio->lost(audio_driver_st.context_audio_data))
+   {
+      RARCH_WARN("[Audio] The output device was lost.\n");
+      requested = true;
+   }
 
    if (!requested && !audio_driver_st.reinit_retry_at)
       return false;
@@ -16866,19 +16875,30 @@ bool audio_driver_take_reinit_request(void)
 
    /* A failed open - the server is still restarting, the only device
     * is still unplugged - leaves nothing to request another attempt.
-    * A successful open, including a manual reinit, ends the retry. */
+    * A successful open, including a manual reinit, ends the retry once
+    * it has lasted: a device that opens and is lost again at once is
+    * held to the same intervals, not rebuilt every frame. */
+   now = cpu_features_get_time_usec();
    if (audio_driver_st.context_audio_data
          && (AUDIO_FLAGS_GET(&audio_driver_st) & AUDIO_FLAG_ACTIVE))
    {
-      audio_driver_st.reinit_retry_at = 0;
-      audio_driver_st.reinit_tries    = 0;
       if (!requested)
+      {
+         if (now >= audio_driver_st.reinit_retry_at)
+         {
+            audio_driver_st.reinit_retry_at = 0;
+            audio_driver_st.reinit_tries    = 0;
+         }
          return false;
+      }
    }
 
-   now = cpu_features_get_time_usec();
    if (now < audio_driver_st.reinit_retry_at)
+   {
+      if (requested)
+         retro_atomic_store_release_int(&audio_driver_st.reinit_request, 1);
       return false;
+   }
    if (audio_driver_st.reinit_tries < 5)
       audio_driver_st.reinit_tries++;
    audio_driver_st.reinit_retry_at = now

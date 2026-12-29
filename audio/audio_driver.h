@@ -556,6 +556,12 @@ typedef struct audio_driver
    /* Optional immediate producer space in bytes when write_avail()
     * also counts a downstream queue serviced by another thread. */
    size_t (*queue_write_avail)(void *data);
+   /* Optional, asked on the main thread a few times a second beside
+    * the writer: the device or its server is gone for good, and only a
+    * new driver plays again. For a driver with no notification to set
+    * audio_driver_state_t::reinit_request from. Cheap, and never true
+    * of what the writer recovers from: an underrun, a suspend, a pause. */
+   bool (*lost)(void *data);
 } audio_driver_t;
 
 /* What a driver's device-clock word holds until it has an estimate.
@@ -972,6 +978,7 @@ typedef struct
     * not open is tried again, and how often it has been. */
    retro_time_t reinit_retry_at;
    unsigned     reinit_tries;
+   unsigned     lost_poll;
    /* Odd while a holder of the state lock - a pass - runs. */
    retro_atomic_int_t pass_seq;
    /* The last flush's core format, for the mixer off the flush's thread. */

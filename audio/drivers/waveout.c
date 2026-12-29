@@ -32,6 +32,7 @@
 #include <mmreg.h>
 
 #include <boolean.h>
+#include <retro_atomic.h>
 #include <retro_miscellaneous.h>
 
 #include "../audio_driver.h"
@@ -67,6 +68,7 @@ typedef struct waveout
    unsigned queued;       /* blocks with the device */
    bool     nonblock;
    bool     paused;
+   retro_atomic_int_t lost; /* the device refused a block */
 } waveout_t;
 
 /* Take back the blocks the device is done with. They come back in the
@@ -150,6 +152,7 @@ static void *waveout_init(const char *device, unsigned rate,
 
    if (!wo)
       return NULL;
+   retro_atomic_int_init(&wo->lost, 0);
 
    /* a device by its number, as waveOutGetDevCaps() counts them */
    if (device && device[0] >= '0' && device[0] <= '9')
@@ -239,7 +242,10 @@ static bool waveout_submit(waveout_t *wo)
    hdr->dwBufferLength = (DWORD)wo->block_bytes;
    hdr->dwFlags       &= ~WHDR_DONE;
    if (waveOutWrite(wo->hwo, hdr, sizeof(WAVEHDR)) != MMSYSERR_NOERROR)
+   {
+      retro_atomic_store_release_int(&wo->lost, 1);
       return false;
+   }
    wo->cur   = (wo->cur + 1) % WAVEOUT_BLOCKS;
    wo->queued++;
    wo->fill  = 0;
@@ -392,6 +398,11 @@ static uint32_t waveout_layout(void *data)
    return wo ? wo->layout : AUDIO_LAYOUT_STEREO;
 }
 
+static bool waveout_lost(void *data)
+{
+   return retro_atomic_load_acquire_int(&((waveout_t*)data)->lost) != 0;
+}
+
 audio_driver_t audio_waveout = {
    waveout_init,
    waveout_write,
@@ -415,12 +426,17 @@ audio_driver_t audio_waveout = {
    NULL, /* device_clock_ppm */
    NULL, /* thread_grant */
    waveout_write_begin,
-   waveout_write_end
+   waveout_write_end,
+   NULL,  /* presentation_position */
+   NULL,  /* set_pass_bytes */
+   false, /* lend_complete */
+   false, /* lend_tail_readable */
+   NULL,  /* queue_write_avail */
+   waveout_lost
 };
 
 #ifdef HAVE_MICROPHONE
 #include "../microphone_driver.h"
-#include <retro_atomic.h>
 #include <limits.h>
 
 #define WAVEIN_BLOCKS 4

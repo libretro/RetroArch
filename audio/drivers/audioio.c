@@ -287,6 +287,13 @@ static void audioio_device_list_free(void *data, void *array_list_data)
       audio_device_list_free(sl);
 }
 
+static bool audioio_lost(void *data)
+{
+   struct audio_info info;
+   return ioctl(*(int*)data, AUDIO_GETINFO, &info) < 0
+         && (errno == ENODEV || errno == ENXIO || errno == EIO || errno == EBADF);
+}
+
 audio_driver_t audio_audioio = {
    audioio_init,
    audioio_write,
@@ -305,7 +312,22 @@ audio_driver_t audio_audioio = {
    NULL, /* write_avail - no way to measure the fill here */
 #endif
    audioio_buffer_size,
-   NULL /* write_raw */
+   NULL,  /* write_raw */
+   NULL,  /* wait_writable */
+   NULL,  /* frames_consumed */
+   NULL,  /* underruns */
+   NULL,  /* layout */
+   NULL,  /* frames_consumed_fallback */
+   NULL,  /* device_clock_ppm */
+   NULL,  /* thread_grant */
+   NULL,  /* write_begin */
+   NULL,  /* write_end */
+   NULL,  /* presentation_position */
+   NULL,  /* set_pass_bytes */
+   false, /* lend_complete */
+   false, /* lend_tail_readable */
+   NULL,  /* queue_write_avail */
+   audioio_lost
 };
 
 #ifdef HAVE_MICROPHONE

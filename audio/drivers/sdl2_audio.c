@@ -1097,6 +1097,14 @@ static void sdl2_audio_list_free(void *u, void *slp)
       audio_device_list_free(sl);
 }
 
+/* SDL goes on calling back for a device that was unplugged, so nothing
+ * stalls: it is only heard no more. */
+static bool sdl2_audio_lost(void *data)
+{
+   return SDL_GetAudioDeviceStatus(((sdl2_audio_t*)data)->speaker_device)
+         == SDL_AUDIO_STOPPED;
+}
+
 audio_driver_t audio_sdl2 = {
    sdl2_audio_init,
    sdl2_audio_write,
@@ -1123,5 +1131,8 @@ audio_driver_t audio_sdl2 = {
    sdl2_audio_write_end,
    NULL, /* presentation_position */
    NULL, /* set_pass_bytes */
-   true  /* lend_complete */
+   true, /* lend_complete */
+   false, /* lend_tail_readable */
+   NULL,  /* queue_write_avail */
+   sdl2_audio_lost
 };

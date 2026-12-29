@@ -594,6 +594,13 @@ static uint32_t oss_layout(void *data)
    return ossaudio ? ossaudio->layout : AUDIO_LAYOUT_STEREO;
 }
 
+static bool oss_lost(void *data)
+{
+   audio_buf_info info;
+   return ioctl(((oss_audio_t*)data)->fd, SNDCTL_DSP_GETOSPACE, &info) < 0
+         && (errno == ENODEV || errno == ENXIO || errno == EIO || errno == EBADF);
+}
+
 audio_driver_t audio_oss = {
    oss_init,
    oss_write,
@@ -612,7 +619,18 @@ audio_driver_t audio_oss = {
    oss_wait_writable,
    oss_frames_consumed,
    NULL, /* underruns */
-   oss_layout
+   oss_layout,
+   NULL,  /* frames_consumed_fallback */
+   NULL,  /* device_clock_ppm */
+   NULL,  /* thread_grant */
+   NULL,  /* write_begin */
+   NULL,  /* write_end */
+   NULL,  /* presentation_position */
+   NULL,  /* set_pass_bytes */
+   false, /* lend_complete */
+   false, /* lend_tail_readable */
+   NULL,  /* queue_write_avail */
+   oss_lost
 };
 
 #if defined(HAVE_MICROPHONE) && defined(SNDCTL_DSP_SETTRIGGER)
