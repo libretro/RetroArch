@@ -550,6 +550,7 @@ typedef struct
    unsigned palette;          /* PIX16_PALETTE_* */
    unsigned transition;       /* PIX16_TRANSITION_* */
    unsigned background;       /* PIX16_BACKGROUND_* */
+   menu_grid_palette_t grid_palette;
    uint16_t bg_ramp[8];       /* bg_dark .. bg_light .. near white */
    struct pix16_art *arts[PIX16_ART_BUCKETS];
    uint32_t *art_scratch; /* shared by procedural misses in one render */
@@ -1176,6 +1177,9 @@ static void pix16_prepare_colors(pix16_t *pix)
 
    for (i = 0; i < PIX16_C_LAST; i++)
       pix->colors[i] = pix->conv(pal[i]);
+   pix->grid_palette.background = pal[PIX16_C_BG_A];
+   pix->grid_palette.text       = pal[PIX16_C_TEXT];
+   pix->grid_palette.accent     = pal[PIX16_C_J_GOLD];
    for (i = 0; i < PIX16_TAB_COUNT; i++)
    {
       pix->tab_color[i] = pix->conv(pix16_tabs[i].color);
@@ -13937,7 +13941,7 @@ static void pix16_render_frame(void *data, unsigned dims, bool is_idle)
    }
 
    menu_grid_draw(pix, p_disp->framebuf_dims, MENU_GRID_PIX16, pix16_grid_rect, pix16_grid_label,
-         pix16_canvas_span);
+         pix16_canvas_span, &pix->grid_palette);
 
    /* The sampled launch image, unlike the menu, excludes the cursor. */
    if (!pix->swirl_active || (!own && !pix->launch_fx_in_upload))

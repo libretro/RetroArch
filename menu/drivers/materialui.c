@@ -14304,7 +14304,13 @@ draw_viewer:
             video_height), &mui->font_data.list);
    }
 
-   menu_grid_gpu(p_disp, userdata, video_info->dims, MENU_GRID_MATERIAL, mui->font_data.list.font);
+   {
+      menu_grid_palette_t palette;
+      palette.background = mui->tile_theme.background;
+      palette.text       = mui->tile_theme.text >> 8;
+      palette.accent     = mui->tile_theme.accent;
+      menu_grid_gpu(p_disp, userdata, video_info->dims, MENU_GRID_MATERIAL, mui->font_data.list.font, &palette);
+   }
 
    /* Draw mouse cursor */
    if (     cursor_visible

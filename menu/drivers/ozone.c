@@ -17730,7 +17730,13 @@ flush_first_layer:
       ozone->animations.messagebox_alpha = 0.0f;
    }
 
-   menu_grid_gpu(p_disp, userdata, video_info->dims, MENU_GRID_OZONE, ozone->fonts.entries_label.font);
+   {
+      menu_grid_palette_t palette;
+      palette.background = menu_grid_rgb(ozone->theme->background);
+      palette.text       = ozone->theme->text_rgba >> 8;
+      palette.accent     = ozone->theme->text_selected_rgba >> 8;
+      menu_grid_gpu(p_disp, userdata, video_info->dims, MENU_GRID_OZONE, ozone->fonts.entries_label.font, &palette);
+   }
 
    /* Cursor */
    if (     (ozone->flags & OZONE_FLAG_SHOW_CURSOR)

@@ -1029,6 +1029,19 @@ enum menu_meter_style
    MENU_METER_PALETTE
 };
 
+/* Native menu colours, packed as 0xAARRGGBB. */
+typedef struct menu_grid_palette
+{
+   uint32_t background, text, accent;
+} menu_grid_palette_t;
+
+static INLINE uint32_t menu_grid_rgb(const float *rgb)
+{
+   return 0xff000000u | ((uint32_t)(rgb[0] * 255 + 0.5f) << 16)
+         | ((uint32_t)(rgb[1] * 255 + 0.5f) << 8)
+         | (uint32_t)(rgb[2] * 255 + 0.5f);
+}
+
 enum menu_grid_style
 {
    MENU_GRID_MATERIAL,
@@ -1076,8 +1089,8 @@ bool menu_media_placement_history(bool down, unsigned code, bool command, bool s
 void menu_media_placement_press(unsigned pos);
 #endif
 #endif
-void menu_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style, menu_grid_rect_t rect, menu_grid_label_t label, menu_grid_span_t blend);
-void menu_grid_gpu(gfx_display_t *disp, void *userdata, unsigned dims, enum menu_grid_style style, font_data_t *font);
+void menu_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style, menu_grid_rect_t rect, menu_grid_label_t label, menu_grid_span_t blend, const menu_grid_palette_t *palette);
+void menu_grid_gpu(gfx_display_t *disp, void *userdata, unsigned dims, enum menu_grid_style style, font_data_t *font, const menu_grid_palette_t *palette);
 
 /* Opaque ARGB for the selected color or an adjacent palette swatch. */
 uint32_t menu_picker_neighbor(int delta);

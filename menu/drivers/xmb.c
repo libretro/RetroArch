@@ -13493,7 +13493,15 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
                xmb, box, draw_caret, mymat);
    }
 
-   menu_grid_gpu(p_disp, userdata, video_info->dims, MENU_GRID_XMB, xmb->font);
+   {
+      menu_grid_palette_t palette;
+      const float *gradient = xmb_gradient_ident(color_theme);
+      palette.background = menu_grid_rgb(gradient + 8);
+      palette.text       = FONT_COLOR_RGBA(video_info->menu.font_color_red,
+            video_info->menu.font_color_green, video_info->menu.font_color_blue, 255) >> 8;
+      palette.accent     = menu_grid_rgb(gradient);
+      menu_grid_gpu(p_disp, userdata, video_info->dims, MENU_GRID_XMB, xmb->font, &palette);
+   }
 
    /* Cursor image */
    if (cursor_visible && xmb->show_mouse)

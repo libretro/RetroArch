@@ -296,6 +296,7 @@ enum msg_file_type
 
    FILE_TYPE_CORE_CATEGORY,
    FILE_TYPE_CORE_VIEW,
+   FILE_TYPE_CORE_BACK,
    FILE_TYPE_LAST
 };
 

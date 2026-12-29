@@ -6085,15 +6085,16 @@ static int action_ok_halt_replay(const char *path,
    return 0;
 }
 
-#ifdef HAVE_CHEEVOS
-/* Both of these are bound by the achievement entries below, which are
- * compiled only with achievements on. */
+#if defined(HAVE_CHEEVOS) || defined(HAVE_NETWORKING)
 static int action_ok_close_submenu(const char* path,
    const char* label, unsigned type, size_t idx, size_t entry_idx)
 {
    return action_cancel_pop_default(path, label, type, idx);
 }
 
+#endif
+
+#ifdef HAVE_CHEEVOS
 static int action_ok_cheevos_toggle_hardcore_mode(const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx)
 {
@@ -11694,6 +11695,11 @@ static int menu_cbs_init_bind_ok_compare_type(menu_file_list_cbs_t *cbs,
             BIND_ACTION_OK(cbs, action_ok_pl_content_thumbnails);
 #endif
             break;
+#ifdef HAVE_NETWORKING
+         case FILE_TYPE_CORE_BACK:
+            BIND_ACTION_OK(cbs, action_ok_close_submenu);
+            break;
+#endif
          case FILE_TYPE_CORE_CATEGORY:
          case FILE_TYPE_CORE_VIEW:
 #ifdef HAVE_NETWORKING

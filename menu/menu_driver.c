@@ -440,6 +440,9 @@ const menu_ctx_driver_t *menu_ctx_drivers[] = {
 };
 
 static struct menu_state menu_driver_state = { 0 };
+/* The updater grid and native lists alternate handling pointer input.
+ * A held Back press must only be consumed by the first screen. */
+static bool menu_pointer_cancel_held;
 
 #ifdef HAVE_CORE_GRID
 struct core_grid_layout
@@ -458,7 +461,7 @@ struct core_grid_icon
 static struct
 {
    struct core_grid_icon icons[48];
-   size_t first;
+   size_t first[2];
    int zoom;
    int press_x, press_y;
    uint32_t pointer;
@@ -6672,7 +6675,8 @@ static void menu_grid_rgba(float *rgba, uint32_t argb)
 #endif
 
 void menu_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
-      menu_grid_rect_t rect, menu_grid_label_t label, menu_grid_span_t blend)
+      menu_grid_rect_t rect, menu_grid_label_t label, menu_grid_span_t blend,
+      const menu_grid_palette_t *palette)
 {
    static const uint32_t surface[] = {0xff282533, 0xff282828, 0xe818304e, 0xff162570, 0xff111111};
    static const uint32_t accent[] = {0xffddc6ff, 0xff28f4de, 0xffffffff, 0xffffda58, 0xffffffff};
@@ -6687,7 +6691,7 @@ void menu_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
       return;
 #endif
 #ifdef HAVE_CORE_GRID
-   if (core_grid_draw(ctx, dims, style, rect, label))
+   if (core_grid_draw(ctx, dims, style, rect, label, palette))
       return;
 #endif
    if (!color_grid.draft)
@@ -6768,7 +6772,8 @@ static void grid_gpu_label(void *ctx, unsigned dims, int x, int y, int height,
 }
 
 void menu_grid_gpu(gfx_display_t *disp, void *userdata, unsigned dims,
-      enum menu_grid_style style, font_data_t *font)
+      enum menu_grid_style style, font_data_t *font,
+      const menu_grid_palette_t *palette)
 {
    struct grid_gpu_ctx ctx;
    if (!color_grid.draft
@@ -6788,7 +6793,7 @@ void menu_grid_gpu(gfx_display_t *disp, void *userdata, unsigned dims,
    ctx.font = font;
    if (font)
       font_driver_bind_block(font, NULL);
-   menu_grid_draw(&ctx, dims, style, grid_gpu_rect, grid_gpu_label, NULL);
+   menu_grid_draw(&ctx, dims, style, grid_gpu_rect, grid_gpu_label, NULL, palette);
 }
 
 /* A render pass may lend its last resolved row. Every use still runs
@@ -14754,7 +14759,6 @@ MENU_NOINLINE static int menu_input_post_iterate(
    static uint16_t dy_start_up_max                 = 0;
    static uint16_t dy_start_down_max               = 0;
    static uint8_t press_epoch                      = 0;
-   static bool last_cancel_pressed                 = false;
    static bool last_left_pressed                   = false;
    static bool last_right_pressed                  = false;
    static retro_time_t last_left_action_time       = 0;
@@ -15309,7 +15313,7 @@ MENU_NOINLINE static int menu_input_post_iterate(
    /* Cancel */
    if (   !menu_input->cancel_inhibit
        && (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_CANCEL)
-       && !last_cancel_pressed)
+       && !menu_pointer_cancel_held)
    {
       /* If currently showing a message box, close it */
       if (messagebox_active)
@@ -15408,7 +15412,7 @@ MENU_NOINLINE static int menu_input_post_iterate(
 
    menu_press_device = (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT)
          ? menu_input->pointer.type : MENU_POINTER_DISABLED;
-   last_cancel_pressed = ((pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_CANCEL) > 0);
+   menu_pointer_cancel_held = ((pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_CANCEL) > 0);
    last_left_pressed   = ((pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_LEFT)   > 0);
    last_right_pressed  = ((pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_RIGHT)  > 0);
 

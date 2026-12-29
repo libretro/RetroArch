@@ -451,6 +451,7 @@ typedef struct
    size_t playlist_selection_ptr;
    size_t playlist_selection[NAME_MAX_LENGTH];
    size_t playlist_mainmenu_selection[RGUI_MAINMENU_LAST]; /* History + Favorites */
+   menu_grid_palette_t grid_palette;
    rgui_colors_t colors;   /* int16_t alignment */
 
    struct scaler_ctx image_scaler;
@@ -4689,6 +4690,9 @@ static void rgui_prepare_colors(
       theme_colors.particle_color       = current_theme->particle_color;
    }
 
+   rgui->grid_palette.background = theme_colors.bg_dark_color;
+   rgui->grid_palette.text       = theme_colors.normal_color;
+   rgui->grid_palette.accent     = theme_colors.hover_color;
    rgui->colors.hover_color             = argb32_to_pixel_platform_format(theme_colors.hover_color);
    rgui->colors.normal_color            = argb32_to_pixel_platform_format(theme_colors.normal_color);
    rgui->colors.title_color             = argb32_to_pixel_platform_format(theme_colors.title_color);
@@ -8582,7 +8586,7 @@ static void rgui_render(void *data, unsigned dims,
    }
 
    menu_grid_draw(rgui, p_disp->framebuf_dims, MENU_GRID_RGUI, rgui_grid_rect, rgui_grid_label,
-         rgui_canvas_span);
+         rgui_canvas_span, &rgui->grid_palette);
 
    if (rgui->flags & RGUI_FLAG_SHOW_MOUSE)
    {

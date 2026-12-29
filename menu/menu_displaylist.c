@@ -20344,6 +20344,12 @@ static bool menu_displaylist_ctl_internal(
                   if (list_size)
                      menu_rows_set_strings(info->list, 4096);
 
+                  if (category && (!systems || system_name)
+                        && menu_entries_append(info->list,
+                           msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK),
+                           "", MSG_UNKNOWN, FILE_TYPE_CORE_BACK, 0, 0, NULL))
+                     count++;
+
                   if (browse && !categories && list_size &&
                         menu_entries_append(info->list,
                            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INFO_CATEGORIES),

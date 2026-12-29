@@ -7,11 +7,20 @@ static void core_grid_reset(void)
    memset(&core_grid, 0, sizeof(core_grid));
 }
 
+static const char *core_grid_category(void)
+{
+   const menu_rows_t *stack = MENU_LIST_GET(menu_driver_state.entries.list, 0);
+   if (stack && stack->size && stack->list[stack->size - 1].type == FILE_TYPE_CORE_CATEGORY)
+      return stack->list[stack->size - 1].path;
+   return NULL;
+}
+
 static void core_grid_layout_init(struct core_grid_layout *g, unsigned dims,
       size_t selection, size_t count)
 {
    int area, target;
    size_t cols, last, row;
+   size_t *first = &core_grid.first[core_grid_category() ? 1 : 0];
    g->width   = VIDEO_SCALE_W(dims);
    g->height  = VIDEO_SCALE_H(dims);
    g->bar     = MAX(12, g->height / 16);
@@ -27,20 +36,12 @@ static void core_grid_layout_init(struct core_grid_layout *g, unsigned dims,
    cols       = g->columns;
    row        = selection / cols;
    last       = (count - 1) / cols;
-   core_grid.first = MIN(core_grid.first, row);
-   if (row >= core_grid.first + g->rows)
-      core_grid.first = row + 1 - g->rows;
-   core_grid.first = MIN(core_grid.first, last + 1 > (size_t)g->rows
+   *first = MIN(*first, row);
+   if (row >= *first + g->rows)
+      *first = row + 1 - g->rows;
+   *first = MIN(*first, last + 1 > (size_t)g->rows
          ? last + 1 - g->rows : 0);
-   g->first = core_grid.first * cols;
-}
-
-static const char *core_grid_category(void)
-{
-   const menu_rows_t *stack = MENU_LIST_GET(menu_driver_state.entries.list, 0);
-   if (stack && stack->size && stack->list[stack->size - 1].type == FILE_TYPE_CORE_CATEGORY)
-      return stack->list[stack->size - 1].path;
-   return NULL;
+   g->first = *first * cols;
 }
 
 static unsigned core_grid_category_icon(const char *name)
@@ -115,11 +116,11 @@ static enum menu_action core_grid_input(struct menu_state *st,
                && abs(y - core_grid.press_y) < g.bar;
          if (tap && y < g.bar)
          {
-            if (x < g.bar)
+            if (x < g.width / 8)
                action = MENU_ACTION_CANCEL;
             else if (x > g.width - g.bar)
                action = MENU_ACTION_SEARCH;
-            else if (x >= g.width / 2 || x < g.width / 8)
+            else if (x >= g.width / 2)
                toggle = true;
          }
          else if (tap && y < 2 * g.bar && x > g.width / 4 && x < 3 * g.width / 4)
@@ -148,8 +149,14 @@ static enum menu_action core_grid_input(struct menu_state *st,
          core_grid.dragged = false;
       if (enabled && (hw->flags & MENU_INP_PTR_FLG_PRESS_CANCEL))
       {
-         st->input_state.cancel_inhibit = true;
-         action = MENU_ACTION_CANCEL;
+         if (!menu_pointer_cancel_held && !st->input_state.cancel_inhibit)
+            action = MENU_ACTION_CANCEL;
+         menu_pointer_cancel_held = true;
+      }
+      else
+      {
+         menu_pointer_cancel_held = false;
+         st->input_state.cancel_inhibit = false;
       }
       switch (action)
       {
@@ -259,52 +266,69 @@ static void core_grid_icon_draw(void *ctx, unsigned dims, menu_grid_rect_t rect,
    }
 }
 
-static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
-      menu_grid_rect_t rect, menu_grid_label_t label)
+static int core_grid_luma(uint32_t color)
 {
-   static const uint32_t backgrounds[] = {
-      0xff241f29, 0xff303030, 0xff10213e, 0xff162570, 0xff18231b };
-   static const uint32_t tiles[] = {
-      0xff43384e, 0xff13394c, 0xff25446b, 0xff293a92, 0xff263d2d };
-   static const uint32_t accents[] = {
-      0xffddc6ff, 0xff00cfff, 0xffdbeaff, 0xffffda58, 0xff85ed96 };
+   return (77 * ((color >> 16) & 255) + 150 * ((color >> 8) & 255)
+         + 29 * (color & 255)) >> 8;
+}
+
+static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
+      menu_grid_rect_t rect, menu_grid_label_t label, const menu_grid_palette_t *palette)
+{
    const menu_rows_t *rows = core_grid_rows();
    const char *category = rows ? core_grid_category() : NULL;
-   const uint32_t white = 0xffffffff;
+   uint32_t background, text_color, ink, tile;
+   int luma;
+   unsigned shift;
    struct core_grid_layout g;
    size_t selection, i;
    int bar, gap, side;
    bool generated = false;
    bool software = style >= MENU_GRID_PIX16;
-   uint32_t ink = accents[style];
    if (!rows || VIDEO_SCALE_W(dims) < 160 || VIDEO_SCALE_H(dims) < 100)
       return false;
+   background = palette->background | 0xff000000u;
+   text_color = palette->text | 0xff000000u;
+   ink        = palette->accent | 0xff000000u;
+   luma       = core_grid_luma(background);
+   /* Custom themes and XMB gradients can put similar colours together. */
+   if (abs(core_grid_luma(text_color) - luma) < 100)
+      text_color = luma < 128 ? 0xffffffffu : 0xff000000u;
+   if (abs(core_grid_luma(ink) - luma) < 80)
+      ink = text_color;
+   tile = 0xff000000u;
+   for (shift = 0; shift < 24; shift += 8)
+      tile |= ((7 * ((background >> shift) & 255)
+               + ((ink >> shift) & 255)) / 8) << shift;
+
    selection = MIN(menu_driver_state.selection_ptr, rows->size - 1);
    core_grid_layout_init(&g, dims, selection, rows->size);
    bar = g.bar;
    gap = MAX(1, g.pitch / 40);
    side = g.pitch - 2 * gap;
-   rect(ctx, dims, 0, 0, g.width, g.height, backgrounds[style]);
-   label(ctx, dims, bar / 2, bar / 2, bar, "<", white);
-   label(ctx, dims, g.width - bar / 2, bar / 2, bar, "/", white);
+   rect(ctx, dims, 0, 0, g.width, g.height, background);
+   rect(ctx, dims, 0, 0, g.width / 8, bar, tile);
+   label(ctx, dims, g.width / 16, bar / 2, bar,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK), text_color);
+   label(ctx, dims, g.width - bar / 2, bar / 2, bar, "/", text_color);
    if (category)
       label(ctx, dims, g.width / 2, bar / 2, bar, category, ink);
    else
    {
       if (g.width >= 360)
       {
-         label(ctx, dims, g.width / 10, bar / 2, bar, "L", white);
-         label(ctx, dims, 9 * g.width / 10, bar / 2, bar, "R", white);
+         label(ctx, dims, g.width / 7, bar / 2, bar, "L", text_color);
+         label(ctx, dims, 9 * g.width / 10, bar / 2, bar, "R", text_color);
       }
       label(ctx, dims, g.width / 4, bar / 2, bar,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INFO_CATEGORIES), ink);
       label(ctx, dims, 3 * g.width / 4, bar / 2, bar,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_DOWNLOAD_ALL), white);
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_DOWNLOAD_ALL), text_color);
       rect(ctx, dims, g.width / 8, bar - 2, g.width / 4, 2, ink);
    }
-   label(ctx, dims, g.width / 3, bar + bar / 2, bar, "-", white);
-   label(ctx, dims, 2 * g.width / 3, bar + bar / 2, bar, "+", white);
-   rect(ctx, dims, g.width * 2 / 5, bar + bar / 2, g.width / 5, 1, white);
+   label(ctx, dims, g.width / 3, bar + bar / 2, bar, "-", text_color);
+   label(ctx, dims, 2 * g.width / 3, bar + bar / 2, bar, "+", text_color);
+   rect(ctx, dims, g.width * 2 / 5, bar + bar / 2, g.width / 5, 1, text_color);
    rect(ctx, dims, g.width * 2 / 5 + (2 - core_grid.zoom) * g.width / 15 - bar / 8,
          bar + bar / 2 - bar / 8, bar / 4, bar / 4, ink);
 
@@ -325,13 +349,13 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
          id = MENU_PLATFORM_F_PAD;
       if (index == selection)
          rect(ctx, dims, x - gap, y - gap, g.pitch, g.pitch, ink);
-      rect(ctx, dims, x, y, side, side, tiles[style]);
+      rect(ctx, dims, x, y, side, side, tile);
       core_grid_icon_draw(ctx, dims, rect, &core_grid.icons[index % ARRAY_SIZE(core_grid.icons)],
             id, x + (side - icon) / 2, y + side / 12, icon, ink, software, &generated);
       utf8cpy(text, sizeof(text), short_name, (side - 6) / (software ? 8 : h * 2 / 3));
-      label(ctx, dims, x + side / 2, y + side * 4 / 5, h, text, white);
+      label(ctx, dims, x + side / 2, y + side * 4 / 5, h, text, text_color);
    }
    label(ctx, dims, g.width / 2, g.height - bar / 2, bar,
-         rows->list[selection].path, white);
+         rows->list[selection].path, text_color);
    return true;
 }
