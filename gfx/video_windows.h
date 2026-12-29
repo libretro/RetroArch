@@ -641,13 +641,16 @@ typedef struct video_window_ui_target
  * windows for one frame, without reading settings */
 typedef struct video_windows_frame
 {
-   /* The core's own map and frame size, as input maps back into */
+   /* The core's own map and frame size, as input maps back into. First:
+    * a copy of the frame leaves it out while core_serial is the same. */
    video_views_map_t core;
    video_window_settings_t settings[RETRO_VIDEO_VIEWS_MAX];
    video_windows_plan_t plan;
    unsigned core_dims;
    /* Changes whenever core does */
    unsigned core_gen;
+   /* Counts the writes of core here, 0 before the first */
+   unsigned core_serial;
    /* Count video_driver_restore_windows(), and the retries
     * (video_driver_retry_windows() and each restore) */
    unsigned restore;

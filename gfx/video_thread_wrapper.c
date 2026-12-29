@@ -4971,9 +4971,14 @@ static VIDEO_NOINLINE bool video_thread_frame_replay(thread_video_t *thr,
 static VIDEO_NOINLINE void video_thread_windows_slot(thread_video_t *thr,
       unsigned slot, const video_windows_frame_t *windows)
 {
-   thr->frame.slot[slot].windows            = *windows;
-   thr->frame.slot[slot].video_info.windows =
-      &thr->frame.slot[slot].windows;
+   const size_t rest         = offsetof(video_windows_frame_t, settings);
+   video_windows_frame_t *to = &thr->frame.slot[slot].windows;
+   /* The map is most of it, and moves only with the core's or a layout */
+   if (to->core_serial != windows->core_serial)
+      to->core = windows->core;
+   memcpy((unsigned char*)to + rest, (const unsigned char*)windows + rest,
+         sizeof(*to) - rest);
+   thr->frame.slot[slot].video_info.windows = to;
 }
 #endif
 

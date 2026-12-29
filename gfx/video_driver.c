@@ -8808,6 +8808,7 @@ static VIDEO_NOINLINE video_windows_frame_t *video_driver_windows_frame(
    {
       out->core       = *core;
       out->core_gen   = rd ? rd->core_gen : video_st->views_core_gen;
+      out->core_serial++;
    }
    out->core_dims     = rd ? rd->core_dims : video_st->views_frame_dims;
    /* Only the app thread takes display lists and lays out the UI; a
@@ -9341,6 +9342,7 @@ static VIDEO_NOINLINE void video_driver_views_place(
       f->core.swap     = core->swap;
       f->core.emphasis = core->emphasis;
       f->core_gen      = video_st->views_core_gen;
+      f->core_serial++;
    }
 }
 

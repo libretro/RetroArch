@@ -20842,6 +20842,37 @@ static void test_layout_worker_inactive_route(void)
             VIDEO_SCREEN_LAYOUT_VERTICAL, LAYOUT_PAIR_VERTICAL, 2u, 5u);
       CHECK(window_test_seen.settings[1].edit == active_edit1 + 1);
 
+      /* Each ring slot keeps the core's map until it moves. */
+      video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+      video_thread_wait_idle();
+      CHECK(!memcmp(&thr->frame.slot[0].windows.core,
+               &video_st->windows.core, sizeof(video_st->windows.core)));
+      CHECK(!memcmp(&thr->frame.slot[1].windows.core,
+               &video_st->windows.core, sizeof(video_st->windows.core)));
+      /* Past num_views: nothing reads it */
+      thr->frame.slot[0].windows.core.views[RETRO_VIDEO_VIEWS_MAX - 1].x = 77;
+      thr->frame.slot[1].windows.core.views[RETRO_VIDEO_VIEWS_MAX - 1].x = 77;
+      video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+      video_thread_wait_idle();
+      video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+      video_thread_wait_idle();
+      CHECK(thr->frame.slot[0].windows.core.views[
+            RETRO_VIDEO_VIEWS_MAX - 1].x == 77);
+      CHECK(thr->frame.slot[1].windows.core.views[
+            RETRO_VIDEO_VIEWS_MAX - 1].x == 77);
+      layout_pair_map_packed(3, 0, 1);
+      video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+      video_thread_wait_idle();
+      video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+      video_thread_wait_idle();
+      CHECK(!memcmp(&thr->frame.slot[0].windows.core,
+               &video_st->windows.core, sizeof(video_st->windows.core)));
+      CHECK(!memcmp(&thr->frame.slot[1].windows.core,
+               &video_st->windows.core, sizeof(video_st->windows.core)));
+      layout_pair_map_packed(3, 1, 1);
+      video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+      video_thread_wait_idle();
+
       /* Active -> active main-layout-only updates advance serial without
        * bumping frame_gen and must still transfer the active route. */
       gen_was    = video_st->windows_routes.frame_gen;
