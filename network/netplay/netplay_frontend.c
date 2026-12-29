@@ -3073,7 +3073,8 @@ bool netplay_send(
       /* Can only be that this is simply too big
        * for our buffer, in which case we just
        * need to do a blocking send */
-      if (!socket_send_all_blocking(sockfd, buf, len, true))
+      if (!socket_send_all_blocking_with_timeout(sockfd, buf, len,
+               MAX_SERVER_STALL_TIME_USEC / 1000, true))
          return false;
       return true;
    }
@@ -3105,7 +3106,7 @@ bool netplay_send(
  * Flush unsent data in the given socket buffer, blocking to do so if
  * requested.
  *
- * Returns false only on socket failures, true otherwise.
+ * Returns false on socket failures or a blocking-send timeout.
  */
 bool netplay_send_flush(struct socket_buffer *sbuf, int sockfd, bool block)
 {
@@ -3117,9 +3118,9 @@ bool netplay_send_flush(struct socket_buffer *sbuf, int sockfd, bool block)
       /* Usual case: Everything's in order */
       if (block)
       {
-         if (!socket_send_all_blocking(
+         if (!socket_send_all_blocking_with_timeout(
                   sockfd, sbuf->data + sbuf->start,
-                  buf_used(sbuf), true))
+                  buf_used(sbuf), MAX_SERVER_STALL_TIME_USEC / 1000, true))
             return false;
 
          sbuf->start = sbuf->end = 0;
@@ -3144,9 +3145,10 @@ bool netplay_send_flush(struct socket_buffer *sbuf, int sockfd, bool block)
       /* Unusual case: Buffer overlaps break */
       if (block)
       {
-         if (!socket_send_all_blocking(
+         if (!socket_send_all_blocking_with_timeout(
                   sockfd, sbuf->data + sbuf->start,
-                  sbuf->bufsz - sbuf->start, true))
+                  sbuf->bufsz - sbuf->start,
+                  MAX_SERVER_STALL_TIME_USEC / 1000, true))
             return false;
 
          sbuf->start = 0;
