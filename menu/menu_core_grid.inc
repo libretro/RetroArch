@@ -333,7 +333,7 @@ static void core_grid_list_row(void *ctx, unsigned dims,
    char text[256];
    char *line;
    int h = MAX(12, side / 3);
-   int small = MAX(12, side / 4);
+   int detail_height = MAX(12, side / 4);
    int center = y + side / 2;
    int available = MAX(1, width - 2 * side);
 
@@ -352,10 +352,10 @@ static void core_grid_list_row(void *ctx, unsigned dims,
       if (line)
          *line++ = '\0';
       core_grid_list_label(ctx, dims, label, x, center,
-            available, small, text, color, software);
+            available, detail_height, text, color, software);
       if (line)
          core_grid_list_label(ctx, dims, label, x, y + side * 4 / 5,
-               available, small, line, color, software);
+               available, detail_height, line, color, software);
    }
    if (*entry.value)
    {
@@ -368,7 +368,7 @@ static void core_grid_list_row(void *ctx, unsigned dims,
                   center + (1 - abs(i)) * step, step * 2, step * 2, ink);
       }
       else
-         label(ctx, dims, right, center, small, entry.value, ink);
+         label(ctx, dims, right, center, detail_height, entry.value, ink);
    }
 }
 

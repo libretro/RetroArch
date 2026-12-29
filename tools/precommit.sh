@@ -48,8 +48,11 @@ if has '^libretro-common/(vfs/vfs_implementation(_uwp)?\.c|samples/file/vfs/win3
    run "Win32 stat contract" "$PY" libretro-common/samples/file/vfs/win32_stat_test.py --cc "${CC:-cc}"
 fi
 
-if has "$src"; then
+if has "$src|\.inc$|^tools/win_macro_names_check\.py$"; then
    run "Windows SDK macro names" $PY tools/win_macro_names_check.py
+fi
+
+if has "$src"; then
    run "overlapping copies" tools/check.sh tools/overlap_copy_check.c
    run "extern C prototypes" tools/check.sh tools/extern_c_prototype_check.c
 fi

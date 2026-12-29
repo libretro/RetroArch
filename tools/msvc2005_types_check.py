@@ -50,7 +50,9 @@ def griffin_errors():
 
     # MinGW d3d8types.h supplies D3DCOLORVALUE without setting the guard
     # that dxgitype.h checks before defining the same type.
-    args = ['clang', '--target=i686-w64-windows-gnu', '-DD3DCOLORVALUE_DEFINED',
+    # VC8 rpcndr.h defines small even when MinGW leaves it available.
+    args = ['clang', '--target=i686-w64-windows-gnu',
+            '-DD3DCOLORVALUE_DEFINED', '-Dsmall=char',
             '-I.', '-Ilibretro-common/include', '-Ideps', '-Ideps/rcheevos/include',
             '-Iinput/include', '-Igfx/include', '-fsyntax-only', '-Xclang',
             '-ast-dump'] + defines + ['griffin/griffin.c']
