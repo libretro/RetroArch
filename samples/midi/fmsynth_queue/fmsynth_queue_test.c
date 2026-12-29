@@ -381,6 +381,73 @@ static void case_keys(void)
    printf("ok    repeated keys, the pedal and the controllers let go\n");
 }
 
+/* The voice engine against the plain loop it stands for, a sample and an
+ * operator at a time in double. */
+static void case_engine(void)
+{
+   static float gain_l[FMSYNTH_OPS], gain_r[FMSYNTH_OPS];
+   unsigned program;
+   double worst  = 0.0;
+   fmsynth_t *fm = (fmsynth_t*)midi_fmsynth.init(NULL, NULL);
+   for (program = 0; program < 128; program++)
+   {
+      fmsynth_voice_t v;
+      const fmsynth_patch_t *pt = fmsynth_patch_for_program(program);
+      double phase[FMSYNTH_OPS] = {0}, last[FMSYNTH_OPS] = {0};
+      unsigned j, c, i, k;
+      memset(&v, 0, sizeof(v));
+      v.patch = pt;
+      for (c = 0; c < pt->nconn; c++)
+         CHECK(pt->conn[c].from >= pt->conn[c].to,
+               "program %u: operator %u drives a later one", program,
+               pt->conn[c].from);
+      for (j = 0; j < pt->nops; j++)
+      {
+         /* 2^-20 of a cycle a sample, which both sides hold exactly. */
+         v.op_inc_c[j] = (uint32_t)(3000 + 7919 * j + 40 * program) << 12;
+         v.op_amp[j]   = pt->op[j].amp;
+         /* A strong push on itself is chaotic, and parts any two runs that
+          * differ in the last bit: hold it to where it settles. */
+         for (c = 0; c < pt->nconn; c++)
+            if (     pt->conn[c].to == j && pt->conn[c].from == j
+                  && v.op_amp[j] > 0.1f / pt->conn[c].depth)
+               v.op_amp[j] = 0.1f / pt->conn[c].depth;
+         gain_l[j]     = 0.25f + 0.125f * j;
+         gain_r[j]     = 1.0f - 0.125f * j;
+      }
+      for (k = 0; k < 40; k++)
+      {
+         /* The last step of a block may be any length. */
+         unsigned n = (k & 3) == 3 ? 1 + (k * 5) % 31 : FMSYNTH_CONTROL;
+         float out[2 * FMSYNTH_CONTROL] = {0};
+         fmsynth_run_voice(&v, out, gain_l, gain_r, n);
+         for (i = 0; i < n; i++)
+         {
+            double mod[FMSYNTH_OPS] = {0}, l = 0.0, r = 0.0;
+            for (c = 0; c < pt->nconn; c++)
+               mod[pt->conn[c].to] += pt->conn[c].depth * last[pt->conn[c].from];
+            for (j = 0; j < pt->nops; j++)
+            {
+               last[j]   = sin(6.283185307179586 * (phase[j] + mod[j])) * v.op_amp[j];
+               phase[j] += v.op_inc_c[j] / 4294967296.0;
+               if (pt->op[j].carrier)
+               {
+                  l += last[j] * gain_l[j];
+                  r += last[j] * gain_r[j];
+               }
+            }
+            l = fabs(l - out[2 * i]);
+            r = fabs(r - out[2 * i + 1]);
+            worst = l > worst ? l : worst;
+            worst = r > worst ? r : worst;
+         }
+      }
+   }
+   CHECK(worst < 5e-5, "the engine is %g off the plain loop", worst);
+   midi_fmsynth.free(fm);
+   printf("ok    the voice engine is the plain loop, to %.1e\n", worst);
+}
+
 int main(void)
 {
    signal(SIGALRM, watchdog);
@@ -392,6 +459,7 @@ int main(void)
    case_stress();
    case_release();
    case_keys();
+   case_engine();
    alarm(0);
    if (failures)
    {

@@ -135,14 +135,14 @@ typedef struct
    const fmsynth_patch_t *patch; /* melodic FM patch; NULL for percussion   */
    float    car_phase;   /* carrier phase, in cycles [0,1)  (percussion)    */
    float    mod_phase;    /* modulator phase, in cycles [0,1) (percussion)  */
-   float    op_phase[FMSYNTH_OPS]; /* per-operator phase (melodic)          */
+   uint32_t op_phase[FMSYNTH_OPS]; /* per-operator phase (melodic), in
+                                    * 2^-32 cycles, so it wraps by itself   */
    float    op_env[FMSYNTH_OPS];   /* per-operator envelope level [0,1]     */
    float    op_rel[FMSYNTH_OPS];   /* its level when the note was released  */
    float    op_out[FMSYNTH_OPS];   /* last per-operator output (matrix)     */
    int      op_stage[FMSYNTH_OPS]; /* per-operator FMSYNTH_ENV_* stage      */
    float    op_amp[FMSYNTH_OPS];   /* control-rate effective amplitude      */
-   float    op_inc_c[FMSYNTH_OPS]; /* control-rate effective phase increment*/
-   int      lfo_ctr;      /* samples until next control-rate update          */
+   uint32_t op_inc_c[FMSYNTH_OPS]; /* control-rate phase increment, likewise*/
    float    base_inc;     /* carrier phase increment/sample (note pitch)    */
    float    env;          /* primary-carrier env level (voice-steal metric) */
    int      stage;        /* FMSYNTH_ENV_* note gate (ATTACK.. / RELEASE)   */
@@ -244,7 +244,8 @@ typedef struct
 
 /* ---- shared sine table (read-only after init) -------------------------- */
 
-static float fmsynth_sine_tbl[FMSYNTH_SINE_SIZE];
+/* One entry more than a cycle, so the next one along is always there. */
+static float fmsynth_sine_tbl[FMSYNTH_SINE_SIZE + 1];
 static int   fmsynth_sine_ready = 0;
 
 static void fmsynth_init_sine(void)
@@ -252,7 +253,7 @@ static void fmsynth_init_sine(void)
    unsigned i;
    if (fmsynth_sine_ready)
       return;
-   for (i = 0; i < FMSYNTH_SINE_SIZE; i++)
+   for (i = 0; i <= FMSYNTH_SINE_SIZE; i++)
    {
       double ph = (2.0 * 3.14159265358979323846 * (double)i)
                 / (double)FMSYNTH_SINE_SIZE;
@@ -556,10 +557,9 @@ static void fmsynth_note_on(fmsynth_t *fm,
       unsigned o;
       v->patch    = fmsynth_patch_for_program(fm->program[channel]);
       v->base_inc = fmsynth_note_inc(note, fm->output_rate);
-      v->lfo_ctr  = 0;            /* force a control update on first sample */
       for (o = 0; o < v->patch->nops; o++)
       {
-         v->op_phase[o] = 0.0f;
+         v->op_phase[o] = 0;
          v->op_env[o]   = 0.0f;
          v->op_out[o]   = 0.0f;
          v->op_stage[o] = FMSYNTH_ENV_ATTACK;
@@ -664,6 +664,136 @@ static void fmsynth_handle_message(fmsynth_t *fm,
          break;
       default:
          break;
+   }
+}
+
+/* ---- operator ---------------------------------------------------------- */
+
+/* Signed cycles as 2^-32 of one; whole cycles fall away. */
+static uint32_t fmsynth_phase32(double cycles)
+{
+   return (uint32_t)(int64_t)floor(cycles * 4294967296.0 + 0.5);
+}
+
+/* A modulator's push on the phase. 2^-24 of a cycle is as fine as the
+ * float it comes from, and leaves room for 128 cycles either way. */
+static INLINE uint32_t fmsynth_push32(float cycles)
+{
+   return (uint32_t)(int32_t)(cycles * 16777216.0f) << 8;
+}
+
+/* One operator for a control step of n samples. mod is what the others
+ * push its phase by, or NULL, and feedback what its own last output does.
+ * Everything but the feedback is a loop of independent samples. */
+static void fmsynth_run_op(float *out, uint32_t phase, uint32_t inc,
+      float amp, const float *mod, float feedback, float last, unsigned n)
+{
+   unsigned i;
+   uint32_t at[FMSYNTH_CONTROL];
+   const unsigned shift = 32 - FMSYNTH_SINE_BITS;
+   const uint32_t mask  = ((uint32_t)1 << shift) - 1;
+   const float unit     = 1.0f / (float)((uint32_t)1 << shift);
+
+   for (i = 0; i < n; i++)
+      at[i]  = phase + i * inc;
+   if (mod)
+      for (i = 0; i < n; i++)
+         at[i] += fmsynth_push32(mod[i]);
+
+   if (feedback != 0.0f)
+      for (i = 0; i < n; i++)
+      {
+         uint32_t x     = at[i] + fmsynth_push32(last * feedback);
+         const float *t = fmsynth_sine_tbl + (x >> shift);
+         last           = (t[0] + (t[1] - t[0])
+               * ((float)(int32_t)(x & mask) * unit)) * amp;
+         out[i]         = last;
+      }
+   else
+   {
+      float a[FMSYNTH_CONTROL], b[FMSYNTH_CONTROL];
+      for (i = 0; i < n; i++)
+      {
+         const float *t = fmsynth_sine_tbl + (at[i] >> shift);
+         a[i]           = t[0];
+         b[i]           = t[1];
+      }
+      for (i = 0; i < n; i++)
+         out[i] = (a[i] + (b[i] - a[i])
+               * ((float)(int32_t)(at[i] & mask) * unit)) * amp;
+   }
+}
+
+/* A melodic voice for a control step of n samples, added to out.
+ *
+ * This is phase modulation (the DX7 form): the matrix output is
+ * added to each operator's phase at lookup, not integrated into
+ * it. libfmsynth's README describes phase-integration FM instead,
+ * but the two are the SAME synthesis - they yield identical Bessel
+ * sideband spectra for a given modulation index. They differ only
+ * in parameterisation: PM's index is the phase deviation and is
+ * independent of pitch (consistent timbre across the keyboard),
+ * whereas integrated FM's index is deviation/modulator-frequency,
+ * so matching it would mean scaling every depth by the modulator
+ * frequency (same result, more work) or, unscaled, brightening low
+ * notes wildly and risking DC drift on the feedback operators.
+ * PM is kept deliberately; the patch depths are calibrated for it.
+ *
+ * An operator is heard by the others a sample late. Each is driven by
+ * itself and by higher-numbered ones only, which fmsynth_patches.h holds
+ * every patch to, so taken from the last to the first each finds its
+ * modulators done for the whole step. */
+static void fmsynth_run_voice(fmsynth_voice_t *v, float *out,
+      const float *gain_l, const float *gain_r, unsigned n)
+{
+   unsigned i, c;
+   int j;
+   const fmsynth_patch_t *pt = v->patch;
+   /* What each put out, from the sample before the step on. */
+   float line[FMSYNTH_OPS][FMSYNTH_CONTROL + 1];
+
+   for (j = (int)pt->nops - 1; j >= 0; j--)
+   {
+      float mod[FMSYNTH_CONTROL];
+      float feedback = 0.0f;
+      bool driven    = false;
+
+      for (c = 0; c < pt->nconn; c++)
+      {
+         float depth       = pt->conn[c].depth;
+         const float *from = line[pt->conn[c].from];
+         if (pt->conn[c].to != j)
+            continue;
+         if (pt->conn[c].from == j)
+            feedback += depth;
+         else if (driven)
+            for (i = 0; i < n; i++)
+               mod[i] += depth * from[i];
+         else
+         {
+            for (i = 0; i < n; i++)
+               mod[i] = depth * from[i];
+            driven = true;
+         }
+      }
+
+      line[j][0]      = v->op_out[j];
+      fmsynth_run_op(line[j] + 1, v->op_phase[j], v->op_inc_c[j],
+            v->op_amp[j], driven ? mod : NULL, feedback, v->op_out[j], n);
+      v->op_out[j]    = line[j][n];
+      v->op_phase[j] += v->op_inc_c[j] * n;
+
+      if (pt->op[j].carrier)
+      {
+         const float *mine = line[j] + 1;
+         float l           = gain_l[j];
+         float r           = gain_r[j];
+         for (i = 0; i < n; i++)
+         {
+            out[2 * i]     += mine[i] * l;
+            out[2 * i + 1] += mine[i] * r;
+         }
+      }
    }
 }
 
@@ -860,130 +990,87 @@ static bool fmsynth_render(void *p, float *out, size_t frames, unsigned rate)
                if (pp < -1.0f) pp = -1.0f;
                if (pp >  1.0f) pp =  1.0f;
                a = (pp + 1.0f) * 0.5f * 1.5707963267948966f;
-               cpanL[o] = (float)cos((double)a);
-               cpanR[o] = (float)sin((double)a);
+               cpanL[o] = (float)cos((double)a) * vg;
+               cpanR[o] = (float)sin((double)a) * vg;
                if (first_car < 0) first_car = (int)o;
             }
             else { cpanL[o] = 0.0f; cpanR[o] = 0.0f; }
          }
          if (first_car < 0) first_car = 0;
 
-         for (n = 0; n < frames; n++)
+         for (n = 0; n < frames; n += FMSYNTH_CONTROL)
          {
-            float modin[FMSYNTH_OPS] = {0};
-            float sL = 0.0f;
-            float sR = 0.0f;
-            unsigned c;
-            unsigned j;
-
             /* ---- control rate: advance envelopes + LFO every FMSYNTH_CONTROL ---- */
-            if (v->lfo_ctr <= 0)
+            int   step   = FMSYNTH_CONTROL;
+            int   alloff = 1;
+            float lfo;
+            if ((size_t)step > frames - n) step = (int)(frames - n);
+            lfo = fmsynth_sine(v->lfo_phase);
+            v->lfo_phase += lfo_inc * (float)step;
+            while (v->lfo_phase >= 1.0f) v->lfo_phase -= 1.0f;
+            for (o = 0; o < pt->nops; o++)
             {
-               int   step   = FMSYNTH_CONTROL;
-               int   alloff = 1;
-               float lfo;
-               if ((size_t)step > frames - n) step = (int)(frames - n);
-               lfo = fmsynth_sine(v->lfo_phase);
-               v->lfo_phase += lfo_inc * (float)step;
-               while (v->lfo_phase >= 1.0f) v->lfo_phase -= 1.0f;
-               for (o = 0; o < pt->nops; o++)
+               const fmsynth_op_t *op = &pt->op[o];
+               int   stg = v->op_stage[o];
+               float env = v->op_env[o];
+               float fscale;
+               if (v->stage == FMSYNTH_ENV_RELEASE
+                && stg != FMSYNTH_ENV_OFF && stg != FMSYNTH_ENV_RELEASE)
                {
-                  const fmsynth_op_t *op = &pt->op[o];
-                  int   stg = v->op_stage[o];
-                  float env = v->op_env[o];
-                  float fscale;
-                  if (v->stage == FMSYNTH_ENV_RELEASE
-                   && stg != FMSYNTH_ENV_OFF && stg != FMSYNTH_ENV_RELEASE)
-                  {
-                     /* The ramp starts from wherever the note had got to,
-                      * which may be far above the sustain level: that is
-                      * zero for an instrument that dies away by itself. */
-                     stg          = FMSYNTH_ENV_RELEASE;
-                     v->op_rel[o] = env;
-                  }
-                  switch (stg)
-                  {
-                     case FMSYNTH_ENV_STAGE0:
-                        env += eslope[o][0] * (float)step;
-                        if ((eslope[o][0] >= 0.0f) ? (env >= op->env_target[0])
-                                                   : (env <= op->env_target[0]))
-                        { env = op->env_target[0]; stg = FMSYNTH_ENV_STAGE1; }
-                        break;
-                     case FMSYNTH_ENV_STAGE1:
-                        env += eslope[o][1] * (float)step;
-                        if ((eslope[o][1] >= 0.0f) ? (env >= op->env_target[1])
-                                                   : (env <= op->env_target[1]))
-                        { env = op->env_target[1]; stg = FMSYNTH_ENV_STAGE2; }
-                        break;
-                     case FMSYNTH_ENV_STAGE2:
-                        env += eslope[o][2] * (float)step;
-                        if ((eslope[o][2] >= 0.0f) ? (env >= op->env_target[2])
-                                                   : (env <= op->env_target[2]))
-                        { env = op->env_target[2]; stg = FMSYNTH_ENV_SUSTAIN; }
-                        break;
-                     case FMSYNTH_ENV_SUSTAIN:
-                        env = op->env_target[2];
-                        break;
-                     case FMSYNTH_ENV_RELEASE:
-                        env -= v->op_rel[o] * erel[o] * (float)step;
-                        if (env <= 0.0f) { env = 0.0f; stg = FMSYNTH_ENV_OFF; }
-                        break;
-                     default:
-                        break;
-                  }
-                  v->op_env[o]   = env;
-                  v->op_stage[o] = stg;
-                  v->op_amp[o]   = amp0[o] * env * (1.0f + op->lfo_amp * lfo);
-                  fscale         = 1.0f
-                     + (op->lfo_freq + op->mod_sens * mw_semi)
-                     * FMSYNTH_SEMI_TO_RATE * lfo;
-                  v->op_inc_c[o] = inc0[o] * fscale;
-                  if (op->carrier && stg != FMSYNTH_ENV_OFF)
-                     alloff = 0;
+                  /* The ramp starts from wherever the note had got to,
+                   * which may be far above the sustain level: that is
+                   * zero for an instrument that dies away by itself. */
+                  stg          = FMSYNTH_ENV_RELEASE;
+                  v->op_rel[o] = env;
                }
-               if (alloff)
+               switch (stg)
                {
-                  v->active = 0;
-                  v->stage  = FMSYNTH_ENV_OFF;
-                  break;
+                  case FMSYNTH_ENV_STAGE0:
+                     env += eslope[o][0] * (float)step;
+                     if ((eslope[o][0] >= 0.0f) ? (env >= op->env_target[0])
+                                                : (env <= op->env_target[0]))
+                     { env = op->env_target[0]; stg = FMSYNTH_ENV_STAGE1; }
+                     break;
+                  case FMSYNTH_ENV_STAGE1:
+                     env += eslope[o][1] * (float)step;
+                     if ((eslope[o][1] >= 0.0f) ? (env >= op->env_target[1])
+                                                : (env <= op->env_target[1]))
+                     { env = op->env_target[1]; stg = FMSYNTH_ENV_STAGE2; }
+                     break;
+                  case FMSYNTH_ENV_STAGE2:
+                     env += eslope[o][2] * (float)step;
+                     if ((eslope[o][2] >= 0.0f) ? (env >= op->env_target[2])
+                                                : (env <= op->env_target[2]))
+                     { env = op->env_target[2]; stg = FMSYNTH_ENV_SUSTAIN; }
+                     break;
+                  case FMSYNTH_ENV_SUSTAIN:
+                     env = op->env_target[2];
+                     break;
+                  case FMSYNTH_ENV_RELEASE:
+                     env -= v->op_rel[o] * erel[o] * (float)step;
+                     if (env <= 0.0f) { env = 0.0f; stg = FMSYNTH_ENV_OFF; }
+                     break;
+                  default:
+                     break;
                }
-               v->lfo_ctr = step;
+               v->op_env[o]   = env;
+               v->op_stage[o] = stg;
+               v->op_amp[o]   = amp0[o] * env * (1.0f + op->lfo_amp * lfo);
+               fscale         = 1.0f
+                  + (op->lfo_freq + op->mod_sens * mw_semi)
+                  * FMSYNTH_SEMI_TO_RATE * lfo;
+               v->op_inc_c[o] = fmsynth_phase32((double)inc0[o] * fscale);
+               if (op->carrier && stg != FMSYNTH_ENV_OFF)
+                  alloff = 0;
             }
-            v->lfo_ctr--;
-
-            /* ---- per sample: modulation matrix, then oscillator bank ----
-             * This is phase modulation (the DX7 form): the matrix output is
-             * added to each operator's phase at lookup, not integrated into
-             * it. libfmsynth's README describes phase-integration FM instead,
-             * but the two are the SAME synthesis - they yield identical Bessel
-             * sideband spectra for a given modulation index. They differ only
-             * in parameterisation: PM's index is the phase deviation and is
-             * independent of pitch (consistent timbre across the keyboard),
-             * whereas integrated FM's index is deviation/modulator-frequency,
-             * so matching it would mean scaling every depth by the modulator
-             * frequency (same result, more work) or, unscaled, brightening low
-             * notes wildly and risking DC drift on the feedback operators.
-             * PM is kept deliberately; the patch depths are calibrated for it. */
-            for (c = 0; c < pt->nconn; c++)
-               modin[pt->conn[c].to] +=
-                  pt->conn[c].depth * v->op_out[pt->conn[c].from];
-            /* All feedback has consumed the previous sample. */
-            for (j = 0; j < pt->nops; j++)
+            if (alloff)
             {
-               v->op_out[j] = fmsynth_sine(v->op_phase[j] + modin[j]) * v->op_amp[j];
-               v->op_phase[j] += v->op_inc_c[j];
-               if (v->op_phase[j] >= 1.0f)      v->op_phase[j] -= 1.0f;
-               else if (v->op_phase[j] < 0.0f)  v->op_phase[j] += 1.0f;
-               if (pt->op[j].carrier)
-               {
-                  sL += v->op_out[j] * cpanL[j];
-                  sR += v->op_out[j] * cpanR[j];
-               }
+               v->active = 0;
+               v->stage  = FMSYNTH_ENV_OFF;
+               break;
             }
 
-            out[n * 2]     += sL * vg;
-            out[n * 2 + 1] += sR * vg;
-
+            fmsynth_run_voice(v, out + n * 2, cpanL, cpanR, (unsigned)step);
             v->env = v->op_env[first_car];     /* voice-steal metric */
          }
       }
