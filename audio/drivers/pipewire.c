@@ -96,6 +96,7 @@ typedef struct pipewire_audio
     * came before it, as only the reader moves the read index. */
    retro_atomic_size_t discard_until;
    retro_atomic_int_t  discard_pending;
+   bool requested; /* started, by the control thread's account */
 #endif
 
    /* The device clock, fitted from the time report the graph already
@@ -499,9 +500,11 @@ static bool pwire_microphone_mic_alive(const void *driver_context, const void *m
 {
    const char          *error = NULL;
    pipewire_microphone_t *mic = (pipewire_microphone_t*)mic_context;
-   if (!mic)
+   if (!mic || !mic->requested)
       return false;
-   return pw_stream_get_state(mic->stream, &error) == PW_STREAM_STATE_STREAMING;
+   /* The graph pauses a stream while its source is relinked, and runs
+    * it again by itself. Only an error or a lost daemon is final. */
+   return pw_stream_get_state(mic->stream, &error) > PW_STREAM_STATE_UNCONNECTED;
 }
 
 static struct audio_device_list *pwire_microphone_device_list_new(const void *driver_context)
@@ -645,10 +648,13 @@ static bool pwire_microphone_start_mic(void *driver_context, void *mic_context)
       switch (st)
       {
          case PW_STREAM_STATE_STREAMING:
+            mic->requested = true;
             return true;
          case PW_STREAM_STATE_PAUSED:
             pwire_microphone_discard(mic);
-            return pipewire_stream_set_active(pw->thread_loop, mic->stream, true);
+            mic->requested = pipewire_stream_set_active(pw->thread_loop,
+                  mic->stream, true);
+            return mic->requested;
          default:
             break;
       }
@@ -662,16 +668,17 @@ static bool pwire_microphone_stop_mic(void *driver_context, void *mic_context)
    pipewire_core_t       *pw = (pipewire_core_t*)driver_context;
    pipewire_microphone_t *mic = (pipewire_microphone_t*)mic_context;
    const char          *error = NULL;
-   bool                   res = false;
+   bool                   res = true;
 
    if (!pw || !mic)
       return false;
 
-   if (pw_stream_get_state(mic->stream, &error) == PW_STREAM_STATE_STREAMING)
+   /* Paused may be the graph's doing, and it would run the stream again:
+    * it is told as well. The other states have nothing to stop. */
+   if (pw_stream_get_state(mic->stream, &error) >= PW_STREAM_STATE_PAUSED)
       res = pipewire_stream_set_active(pw->thread_loop, mic->stream, false);
-   else
-      /* For other states we assume that the stream is inactive */
-      res = true;
+   if (res)
+      mic->requested = false;
 
    pwire_microphone_discard(mic);
 

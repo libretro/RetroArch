@@ -98,7 +98,8 @@ static pipewire_core_t *g_core; /* what an init is given, if anything */
 bool pipewire_core_init(pipewire_core_t **pw, const char *n, const struct pw_registry_events *e) { (void)n; (void)e; *pw = g_core; return g_core != NULL; }
 void pipewire_core_deinit(pipewire_core_t *pw) { (void)pw; }
 bool pipewire_core_wait_resync(pipewire_core_t *pw) { (void)pw; return true; }
-bool pipewire_stream_set_active(struct pw_thread_loop *l, struct pw_stream *s, bool a) { (void)l; (void)s; (void)a; return true; }
+static unsigned g_deactivated;
+bool pipewire_stream_set_active(struct pw_thread_loop *l, struct pw_stream *s, bool a) { (void)l; (void)s; if (!a) g_deactivated++; return true; }
 struct pw_properties *pw_properties_new(const char *key, ...) { (void)key; return NULL; }
 int pw_properties_set(struct pw_properties *p, const char *k, const char *v) { (void)p; (void)k; (void)v; return 0; }
 int pw_properties_setf(struct pw_properties *p, const char *k, const char *f, ...) { (void)p; (void)k; (void)f; return 0; }
@@ -338,6 +339,21 @@ int main(void)
          g_state = PW_STREAM_STATE_PAUSED;
          CHECK(!pwire_microphone_borrow(mic, 256), "nor while paused", 0, 0);
          g_state = PW_STREAM_STATE_STREAMING;
+         /* started, a stream the graph pauses is still ours */
+         CHECK(!pwire_microphone_mic_alive(&core, mic), "not alive before a start", 0, 0);
+         pwire_microphone_start_mic(&core, mic);
+         g_state = PW_STREAM_STATE_PAUSED;
+         CHECK(pwire_microphone_mic_alive(&core, mic), "alive while relinked", 0, 1);
+         g_state = PW_STREAM_STATE_ERROR;
+         CHECK(!pwire_microphone_mic_alive(&core, mic), "not after an error", 1, 0);
+         g_state = PW_STREAM_STATE_PAUSED;
+         g_deactivated = 0;
+         pwire_microphone_stop_mic(&core, mic);
+         CHECK(g_deactivated == 1 && !pwire_microphone_mic_alive(&core, mic),
+               "a stop reaches a stream the graph has paused", g_deactivated, 1);
+         g_state = PW_STREAM_STATE_STREAMING;
+         pwire_microphone_wait_readable(&core, mic, 1);
+         mic->ring.readindex = 0;
          pwire_microphone_release(mic, 256);
          CHECK(pwire_microphone_borrow(mic, 256) == mic->buffer + 256,
                "the next loan follows the last", 0, 0);
