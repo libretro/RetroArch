@@ -20344,18 +20344,6 @@ static bool menu_displaylist_ctl_internal(
                   if (list_size)
                      menu_rows_set_strings(info->list, 4096);
 
-                  if (category && (!systems || system_name)
-                        && menu_entries_append(info->list,
-                           msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK),
-                           "", MSG_UNKNOWN, FILE_TYPE_CORE_BACK, 0, 0, NULL))
-                     count++;
-
-                  if (browse && !categories && list_size &&
-                        menu_entries_append(info->list,
-                           msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INFO_CATEGORIES),
-                           "", MSG_UNKNOWN, FILE_TYPE_CORE_VIEW, 0, 0, NULL))
-                     count++;
-
                   for (i = 0; i < list_size; i++)
                   {
                      const core_updater_list_entry_t *entry = NULL;
@@ -20411,6 +20399,19 @@ static bool menu_displaylist_ctl_internal(
                                  content_ext, content_ext_len))
                            continue;
 
+                        /* Navigation alone is not a search result. */
+                        if (!count && (category || browse))
+                        {
+                           if (menu_entries_append(info->list,
+                                 msg_hash_to_str(category
+                                       ? MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK
+                                       : MENU_ENUM_LABEL_VALUE_CORE_INFO_CATEGORIES),
+                                 "", MSG_UNKNOWN, category
+                                       ? FILE_TYPE_CORE_BACK : FILE_TYPE_CORE_VIEW,
+                                 0, 0, NULL))
+                              count++;
+                        }
+
                         if (menu_entries_append(info->list,
                                  entry->remote_filename,
                                  "",
@@ -20434,7 +20435,10 @@ static bool menu_displaylist_ctl_internal(
                   info->flags |= MD_FLAG_NEED_CLEAR;
             }
 #endif
-            menu_displaylist_no_entries_fallback(info->list, count, FILE_TYPE_NONE);
+            if (!count)
+               menu_displaylist_no_entries_fallback(info->list, count,
+                     menu_entries_search_get_terms() && menu_grid_supported()
+                     ? FILE_TYPE_CORE_EMPTY : FILE_TYPE_NONE);
 
             info->flags       |= MD_FLAG_NEED_REFRESH
                                | MD_FLAG_NEED_PUSH;

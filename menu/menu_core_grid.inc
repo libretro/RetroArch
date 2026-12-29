@@ -181,6 +181,9 @@ static enum menu_action core_grid_input(struct menu_state *st,
          menu_pointer_cancel_held = false;
          st->input_state.cancel_inhibit = false;
       }
+      if (rows->list[0].type == FILE_TYPE_CORE_EMPTY
+            && action != MENU_ACTION_CANCEL && action != MENU_ACTION_SEARCH)
+         return MENU_ACTION_NOOP;
       switch (action)
       {
          case MENU_ACTION_LEFT:
@@ -435,6 +438,18 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
    label(ctx, dims, g.width / 16, bar / 2, bar,
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK), text_color);
    label(ctx, dims, g.width - bar / 2, bar / 2, bar, "/", text_color);
+   if (rows->list[0].type == FILE_TYPE_CORE_EMPTY)
+   {
+      char title[MENU_LABEL_MAX_LENGTH];
+      strlcpy(title, category ? category :
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_UPDATER_LIST), sizeof(title));
+      menu_entries_search_append_terms_string(title, sizeof(title));
+      core_grid_fit_label(ctx, dims, label, g.width / 2, bar / 2,
+            g.width * 2 / 3, bar, title, ink, software, true);
+      core_grid_fit_label(ctx, dims, label, g.width / 2, g.height / 2,
+            g.width - 8, bar, rows->list[0].path, text_color, software, true);
+      return true;
+   }
    if (list && !selection)
       rect(ctx, dims, 0, bar - 2, g.width / 8, 2, ink);
    if (category)

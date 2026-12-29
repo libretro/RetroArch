@@ -6421,7 +6421,9 @@ static const menu_rows_t *core_grid_rows(void)
    const menu_rows_t *rows = lists ? MENU_LIST_GET_SELECTION(lists, 0) : NULL;
    if (rows && rows->size
          && (rows->list[0].type == FILE_TYPE_CORE_CATEGORY
-            || rows->list[0].type == FILE_TYPE_CORE_BACK)
+            || rows->list[0].type == FILE_TYPE_CORE_BACK
+            || (rows->list[0].type == FILE_TYPE_CORE_EMPTY
+               && !string_is_equal(menu_driver_ident(), "ozone")))
          && !menu_input_dialog_get_display_kb())
    {
       const menu_rows_t *stack = MENU_LIST_GET(lists, 0);

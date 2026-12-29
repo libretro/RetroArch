@@ -7944,7 +7944,10 @@ static void ozone_draw_entries(
    size_t y                          = ozone->dimensions.header_height
          + ozone->dimensions.spacer_1px
          + ozone->dimensions.entry_padding_vertical;
-   size_t first_entry                = old_list || (ozone->flags & OZONE_FLAG_EMPTY_PLAYLIST)
+   bool empty_search                 = entries_end == 1 && (old_list
+         ? ozone->entries_old[0].entry.type : selection_buf->list[0].type) == FILE_TYPE_CORE_EMPTY;
+   bool centered_message             = empty_search || (ozone->flags & OZONE_FLAG_EMPTY_PLAYLIST);
+   size_t first_entry                = old_list || centered_message
          ? 0 : entries_end;
    size_t first_y                    = y;
    float sidebar_offset              = ozone->sidebar_offset;
@@ -8081,7 +8084,7 @@ static void ozone_draw_entries(
                   ? &ozone->entries_old[i].node : NULL)
             : (ozone_node_t*)selection_buf->list[i].userdata;
 
-      if (!node || (ozone->flags & OZONE_FLAG_EMPTY_PLAYLIST))
+      if (!node || centered_message)
          goto border_iterate;
 
       if (entry_selected)
@@ -8176,7 +8179,7 @@ border_iterate:
    }
 
    /* Slider focus follows the thumb. */
-   if ((old_list || !ozone_slider_row(selection_buf,
+   if (!empty_search && (old_list || !ozone_slider_row(selection_buf,
                hover_y ? ozone->pointer_entries_selection : selection)) &&
          !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
          && !(ozone->home.panes.width && ozone->home.panes.focus))
@@ -8193,7 +8196,7 @@ border_iterate:
             mymat);
 
    /* Old */
-   if ((old_list || !ozone_slider_row(selection_buf, selection_old))
+   if (!empty_search && (old_list || !ozone_slider_row(selection_buf, selection_old))
          && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR_OLD)
          && !(ozone->home.panes.width && ozone->home.panes.focus))
       ozone_draw_cursor(
@@ -8247,7 +8250,7 @@ border_iterate:
       const char *entry_rich_label = NULL;
       const char *entry_value      = NULL;
       bool entry_selected          = false;
-      bool focused                 = !old_list && !cursor_in_sidebar
+      bool focused                 = !empty_search && !old_list && !cursor_in_sidebar
             && i == (hover_y ? ozone->pointer_entries_selection : selection);
       /* Keep iconless settings in the same column as their neighbours,
        * including when the previous page slides out. */
@@ -8293,7 +8296,7 @@ border_iterate:
          ticker.spacer               = (ozone->font_unicode) ? OZONE_TICKER_SPACER : NULL;
       }
 
-      entry_selected = selection == i;
+      entry_selected = !empty_search && selection == i;
       show_sublabel  = menu_show_sublabels && (!menu_current_sel_only
             || (!cursor_in_sidebar && entry_selected));
 
@@ -8513,12 +8516,14 @@ border_iterate:
             gfx_animation_ticker_view(&ticker, &draw_label);
       }
 
-      if (ozone->flags & OZONE_FLAG_EMPTY_PLAYLIST)
+      if (centered_message)
       {
          /* Note: This entry can never be selected, so ticker_x_offset
           * is irrelevant here (i.e. this text will never scroll) */
          unsigned text_width = font_driver_get_message_width(ozone->fonts.entries_label.font, draw_label, strlen(draw_label), 1.0f);
          x_offset            = (video_info_width - (unsigned)ozone->dimensions_sidebar_width - entry_padding * 2) / 2 - (text_width / 2) - (60 * scale_factor);
+         if (empty_search)
+            x_offset += (int)sidebar_offset / 2;
          y                   = (video_info_height / 2) - (60 * scale_factor);
       }
 
@@ -8549,7 +8554,9 @@ border_iterate:
                   e->enum_idx, entry_path, entry_label ? entry_label : "",
                   e->type, entry_selected);
 
-      if (menu_core_art_row(e->type))
+      if (empty_search)
+         texture = icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_INFO];
+      else if (menu_core_art_row(e->type))
       {
          uintptr_t system_icon = GFX_SURFACE_HANDLE(node->icon);
          texture = system_icon ? system_icon : icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_CORE];
