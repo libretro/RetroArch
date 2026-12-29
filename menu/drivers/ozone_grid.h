@@ -121,20 +121,41 @@ static int ozone_grid_compare_rows(const void *a, const void *b)
 {
    const ozone_grid_row_t *x = (const ozone_grid_row_t*)a;
    const ozone_grid_row_t *y = (const ozone_grid_row_t*)b;
-   if (x->value != y->value)
-      return x->value > y->value ? -1 : 1;
-   if (x->name && y->name)
-   {
-      int cmp = strcasecmp(x->name, y->name);
-      if (cmp)
-         return cmp;
-   }
+   int cmp = strcasecmp(x->key.name, y->key.name);
+   if (cmp)
+      return cmp;
+   return (x->index > y->index) - (x->index < y->index);
+}
+
+static int ozone_grid_compare_runtime(const void *a, const void *b)
+{
+   const ozone_grid_row_t *x = (const ozone_grid_row_t*)a;
+   const ozone_grid_row_t *y = (const ozone_grid_row_t*)b;
+   if (x->key.value != y->key.value)
+      return x->key.value > y->key.value ? -1 : 1;
    return (x->index > y->index) - (x->index < y->index);
 }
 
 static int ozone_grid_reverse(const void *a, const void *b)
 {
    return ozone_grid_compare_rows(b, a);
+}
+
+/* Pack forward in the sort allocation. Each index replaces only
+ * bytes already read. A failed shrink leaves the packed order valid. */
+static void ozone_grid_finish_order(ozone_grid_t *b)
+{
+   const ozone_grid_row_t *rows = (const ozone_grid_row_t*)b->order;
+   unsigned *order = (unsigned*)b->order;
+   unsigned i;
+   if (b->sort)
+      for (i = 0; i < b->matches; i++)
+         order[i] = rows[i].index;
+   /* A non-NULL empty order distinguishes no matches from no filter. */
+   order = (unsigned*)realloc(b->order,
+         (b->matches ? b->matches : 1) * sizeof(*order));
+   if (order)
+      b->order = order;
 }
 
 /* Never reorder the underlying playlist. The source index travels with
@@ -144,6 +165,7 @@ static void ozone_grid_rebuild(ozone_home_t *h, playlist_t *pl)
    ozone_grid_t *b = &h->browser;
    unsigned i, count = (unsigned)playlist_size(pl);
    const ozone_grid_choice_t *choice = b->filter ? &b->choices[b->filter] : NULL;
+   size_t stride = b->sort ? sizeof(ozone_grid_row_t) : sizeof(unsigned);
    playlist_t *favorites = g_defaults.content_favorites;
    playlist_dedup_t *seen = NULL;
    free(b->order);
@@ -153,7 +175,11 @@ static void ozone_grid_rebuild(ozone_home_t *h, playlist_t *pl)
    h->page_start = h->tile = 0;
    if (!count || (!b->filter && !b->sort))
       return;
-   b->order = (ozone_grid_row_t*)calloc(count, sizeof(*b->order));
+   if (choice && choice->kind == OZ_FILTER_HISTORY && h->catalog
+         && h->catalog->view && count > h->catalog->ends[0])
+      count = h->catalog->ends[0];
+   if (count <= SIZE_MAX / stride)
+      b->order = malloc((count ? count : 1) * stride);
    if (!b->order)
    {
       b->filter = b->sort = 0;
@@ -174,9 +200,6 @@ static void ozone_grid_rebuild(ozone_home_t *h, playlist_t *pl)
          continue;
       if (choice)
       {
-         if (choice->kind == OZ_FILTER_HISTORY && h->catalog && h->catalog->view
-               && i >= h->catalog->ends[0])
-            break;
          if (choice->kind == OZ_FILTER_FAVORITES && (!favorites
                || !playlist_dedup_check_add(seen, favorites, e->path, false)))
             continue;
@@ -184,18 +207,30 @@ static void ozone_grid_rebuild(ozone_home_t *h, playlist_t *pl)
                && strcasecmp(ozone_grid_key(pl, e, choice->kind), choice->name))
             continue;
       }
-      row = &b->order[b->matches++];
+      if (!b->sort)
+      {
+         ((unsigned*)b->order)[b->matches++] = i;
+         continue;
+      }
+      row = &((ozone_grid_row_t*)b->order)[b->matches++];
       row->index = i;
       if (b->sort == 1 || b->sort == 2)
-         row->name = !string_is_empty(e->label) ? e->label :
+         row->key.name = !string_is_empty(e->label) ? e->label :
                e->path ? path_basename(e->path) : "";
+      else
+         row->key.value = 0;
    }
    playlist_dedup_free(seen);
    if (b->sort == 1 || b->sort == 2)
-      qsort(b->order, b->matches, sizeof(*b->order),
+   {
+      qsort(b->order, b->matches, sizeof(ozone_grid_row_t),
             b->sort == 1 ? ozone_grid_compare_rows : ozone_grid_reverse);
+      ozone_grid_finish_order(b);
+   }
    else if (b->sort >= 3)
       b->reading = true;
+   else if (b->matches < count / 2)
+      ozone_grid_finish_order(b);
 }
 
 static bool ozone_grid_runtime_step(ozone_home_t *h, playlist_t *pl,
@@ -206,7 +241,7 @@ static bool ozone_grid_runtime_step(ozone_home_t *h, playlist_t *pl,
    while (b->next < b->matches)
    {
       const struct playlist_entry *e = NULL;
-      ozone_grid_row_t *row = &b->order[b->next++];
+      ozone_grid_row_t *row = &((ozone_grid_row_t*)b->order)[b->next++];
       playlist_get_index(pl, row->index, &e);
       if (e && !string_is_empty(e->core_path) && !string_is_equal(e->core_path, "DETECT"))
       {
@@ -215,7 +250,7 @@ static bool ozone_grid_runtime_step(ozone_home_t *h, playlist_t *pl,
                !settings->bools.content_runtime_log_aggregate);
          if (log)
          {
-            row->value = b->sort == 3 ? (uint64_t)log->runtime.hours * 3600
+            row->key.value = b->sort == 3 ? (uint64_t)log->runtime.hours * 3600
                   + log->runtime.minutes * 60 + log->runtime.seconds : log->play_count;
             free(log);
          }
@@ -223,7 +258,8 @@ static bool ozone_grid_runtime_step(ozone_home_t *h, playlist_t *pl,
       if (!ozone_catalog_budget(&deadline))
          return false;
    }
-   qsort(b->order, b->matches, sizeof(*b->order), ozone_grid_compare_rows);
+   qsort(b->order, b->matches, sizeof(ozone_grid_row_t), ozone_grid_compare_runtime);
+   ozone_grid_finish_order(b);
    b->reading = false;
    h->page_start = h->tile = 0;
    return true;

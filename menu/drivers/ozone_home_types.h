@@ -35,13 +35,17 @@ typedef struct ozone_grid_choice
 typedef struct ozone_grid_row
 {
    unsigned index;
-   const char *name;
-   uint64_t value;
+   union
+   {
+      const char *name;
+      uint64_t value;
+   } key;
 } ozone_grid_row_t;
 
 typedef struct ozone_grid
 {
-   ozone_grid_row_t *order;
+   /* Source indexes, or sort rows while reading runtime logs. */
+   void *order;
    ozone_grid_choice_t *choices;
    unsigned saved[2];
    unsigned matches, next, choice_count, choice, filter, sort, focus, popup;

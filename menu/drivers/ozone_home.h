@@ -504,7 +504,8 @@ static void ozone_home_grid_page(ozone_handle_t *ozone, playlist_t *pl,
       {
          const struct playlist_entry *e = NULL;
          if (b->order)
-            idx = b->order[i].index;
+            idx = b->reading ? ((const ozone_grid_row_t*)b->order)[i].index
+                  : ((const unsigned*)b->order)[i];
          playlist_get_index(pl, idx, &e);
          ozone_home_add(h, false, OZ_HOME_RECENT, idx,
                e && !string_is_empty(e->label) ? e->label :
