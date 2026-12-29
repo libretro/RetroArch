@@ -753,13 +753,9 @@ typedef struct ra_asio
 #endif
    unsigned           channels;     /* how many of them: the layout's */
    uint32_t           layout;       /* the frontend's mask across them */
-   /* Deinterleave scratch, owned by the consumer (ASIO callback).
-    * One bulk retro_spsc_read per callback lands here and the format
-    * conversion below reads out of it, instead of taking the ring's
-    * cursors once per frame.  Sized for buffer_frames stereo float
-    * frames; allocated once buffer_frames is known in ra_asio_init and
-    * kept across park/reclaim, since the ASIO buffer size is fixed by
-    * the driver for the lifetime of the COM object. */
+   /* A period of interleaved float, for the callback where the ring is
+    * not mapped twice (retro_spsc_init_mirrored) and the period crosses
+    * its end. NULL where it is: the callback converts out of the ring. */
    float             *scratch;
    ASIOSampleType     sample_type;
    long               buffer_frames;
@@ -884,6 +880,18 @@ static size_t asio_ring_frames(const ra_asio_t *ad, unsigned latency)
          asio_device_frames(ad), (size_t)ad->buffer_frames);
 }
 
+/* A period of scratch, where the ring as it was made needs one */
+static bool asio_size_scratch(ra_asio_t *ad)
+{
+   free(ad->scratch);
+   ad->scratch = NULL;
+   if (ad->ring.mirror)
+      return true;
+   ad->scratch = (float*)malloc((size_t)ad->buffer_frames
+         * ad->channels * sizeof(float));
+   return ad->scratch != NULL;
+}
+
 /* Recreates the ring at the size the setting and the device stage call
  * for, when that differs enough from what it is; otherwise clears it.
  * Only while no callback can run: before ASIOStart, or between a stop
@@ -909,16 +917,16 @@ static bool asio_size_ring(ra_asio_t *ad, unsigned latency)
    {
       retro_spsc_clear(&ad->ring);
       ad->ring_size = want;
-      return true;
+      return asio_size_scratch(ad);
    }
    if (ad->ring_initialized)
       retro_spsc_free(&ad->ring);
    ad->ring_initialized = false;
-   if (!retro_spsc_init(&ad->ring, room))
+   if (!retro_spsc_init_mirrored(&ad->ring, room))
       return false;
    ad->ring_initialized = true;
    ad->ring_size        = want;
-   return true;
+   return asio_size_scratch(ad);
 }
 
 /* Room in the ring against its logical size: the physical room less
@@ -991,27 +999,24 @@ static void asio_deinterleave_to_buffers(ra_asio_t *ad,
    void    *bufs[8];
    unsigned c;
    size_t   frame_bytes = ad->channels * sizeof(float);
-   /* Acquire-load on the producer's head cursor.  Pairs with the
-    * release-store inside retro_spsc_write that asio_write
-    * issues on the main thread, so the bytes we're about to read
-    * out via retro_spsc_read are guaranteed visible. */
-   size_t avail = retro_spsc_read_avail(&ad->ring);
-   long have    = (long)(avail / frame_bytes);
+   const void *span, *rest;
+   size_t   first;
+   size_t   got = retro_spsc_read_begin_pair(&ad->ring, &span, &first, &rest,
+         (size_t)frames * frame_bytes);
+   long     have = (long)(got / frame_bytes);
+   float   *src  = (float*)span;
 
    for (c = 0; c < ad->channels; c++)
       bufs[c] = ad->buf_info[c].buffers[index];
 
-   if (have > frames)
-      have = frames;
-
-   /* Drain what we're going to use in one go.  The cursors are touched
-    * exactly once per callback rather than once per frame; everything
-    * below reads out of thread-local scratch.  retro_spsc_read is
-    * capped by the read_avail above so it returns the full request,
-    * but use its return value in case that contract changes. */
-   if (have > 0)
-      have = (long)(retro_spsc_read(&ad->ring, ad->scratch,
-            (size_t)have * frame_bytes) / frame_bytes);
+   /* Converted where it lies. The fades write to it, which only this
+    * side may until read_end below gives the bytes back. */
+   if (rest)
+   {
+      memcpy(ad->scratch, span, first);
+      memcpy((char*)ad->scratch + first, rest, got - first);
+      src = ad->scratch;
+   }
 
    /* Every type the specification defines, in asio_convert.h; the
     * five this used to handle left every other one - the Int32LSB24
@@ -1019,8 +1024,9 @@ static void asio_deinterleave_to_buffers(ra_asio_t *ad,
     * memset with nothing in the log. Audio that starts after a period
     * that ended in silence is faded in, and audio that runs out is
     * faded out, so an underrun's edges do not click. */
-   asio_convert_frames(ad->sample_type, ad->scratch, have, frames,
+   asio_convert_frames(ad->sample_type, src, have, frames,
          ad->channels, bufs, ad->last_underran);
+   retro_spsc_read_end(&ad->ring, (size_t)have * frame_bytes);
    ad->last_underran = (have < frames);
    if (have < frames)
       retro_atomic_fetch_add_size(&ad->underruns, 1);
@@ -1103,7 +1109,7 @@ static void asio_cb_buffer_switch(long index,
       asio_mic_publish(ad, index);
 #endif
 
-   if (     !ad || !ad->ring_initialized || !ad->scratch
+   if (     !ad || !ad->ring_initialized
          || retro_atomic_load_acquire_int(&ad->is_paused)
          || retro_atomic_load_acquire_int(&ad->shutdown))
    {
@@ -1451,10 +1457,10 @@ static void asio_dispose_buffers(ra_asio_t *ad)
 }
 
 /* Everything that depends on the driver's buffer size, from asking for
- * it to a primed ring: the period, the scratch it needs, the output
- * channel's sample type, the buffers themselves, the OutputReady probe,
- * the latencies, and the ring sized from them. Run at first init, and
- * again on reclaim after the driver asked for a reset, when its
+ * it to a primed ring: the period, the output channel's sample type,
+ * the buffers themselves, the OutputReady probe, the latencies, and the
+ * ring sized from them. Run at first init, and again on reclaim after
+ * the driver asked for a reset, when its
  * preferred size may have changed. g_asio is set by the caller before
  * this, as the driver may call back during ASIOCreateBuffers. */
 /* The device period to ask for. The driver's preferred size is the
@@ -1552,17 +1558,6 @@ static bool asio_create_buffers(ra_asio_t *ad, unsigned latency)
          left = 0;
       }
       ad->out_left = left;
-   }
-
-   /* Scratch for one period of interleaved float; sized to the period,
-    * so made again when the period is. */
-   free(ad->scratch);
-   ad->scratch = (float *)malloc((size_t)ad->buffer_frames
-         * ad->channels * sizeof(float));
-   if (!ad->scratch)
-   {
-      RARCH_ERR("[ASIO] Failed to allocate deinterleave scratch.\n");
-      return false;
    }
 
    ch_info.channel  = ad->out_left;
