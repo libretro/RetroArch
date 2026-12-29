@@ -312,6 +312,75 @@ static void case_release(void)
    printf("ok    every program ends when its note is let go\n");
 }
 
+static void quiet_after(fmsynth_t *fm, const char *what)
+{
+   static float out[1600];
+   unsigned k;
+   for (k = 0; k < 600; k++)
+      midi_fmsynth.render(fm, out, 800, 48000);
+   CHECK(!active_voices(fm), "%s: %u voice(s) hang", what, active_voices(fm));
+   midi_fmsynth.free(fm);
+}
+
+/* Every key let go is let go, whatever else has its number. */
+static void case_keys(void)
+{
+   static float out[1600];
+   unsigned i;
+   fmsynth_t *fm = (fmsynth_t*)midi_fmsynth.init(NULL, NULL);
+   send(fm, 0xC0, 48, 0);
+   for (i = 0; i < 8; i++)
+   {
+      send(fm, 0x90, 60, 100);
+      midi_fmsynth.render(fm, out, 800, 48000);
+      send(fm, 0x80, 60, 0);
+      midi_fmsynth.render(fm, out, 800, 48000);
+   }
+   quiet_after(fm, "a key repeated before it has died away");
+
+   fm = (fmsynth_t*)midi_fmsynth.init(NULL, NULL);
+   send(fm, 0xC0, 48, 0);
+   send(fm, 0x90, 60, 100);
+   midi_fmsynth.render(fm, out, 800, 48000);
+   send(fm, 0x90, 60, 100);
+   midi_fmsynth.render(fm, out, 800, 48000);
+   send(fm, 0x80, 60, 0);
+   quiet_after(fm, "two strikes and one release");
+
+   for (i = 0; i < 2; i++)
+   {
+      unsigned k;
+      fm = (fmsynth_t*)midi_fmsynth.init(NULL, NULL);
+      send(fm, 0xC0, 16, 0);
+      send(fm, 0xB0, 64, 127);
+      for (k = 0; k < 3; k++)
+      {
+         send(fm, 0x90, 60, 100);
+         midi_fmsynth.render(fm, out, 800, 48000);
+         send(fm, 0x80, 60, 0);
+         midi_fmsynth.render(fm, out, 800, 48000);
+      }
+      for (k = 0; k < 100; k++)
+         midi_fmsynth.render(fm, out, 800, 48000);
+      CHECK(active_voices(fm) == 1, "the pedal holds %u voices", active_voices(fm));
+      send(fm, 0xB0, i ? 121 : 64, 0);
+      quiet_after(fm, i ? "controllers reset with the pedal down" : "pedal up");
+   }
+
+   fm = (fmsynth_t*)midi_fmsynth.init(NULL, NULL);
+   send(fm, 0xB0, 101, 0);
+   send(fm, 0xB0, 100, 0);
+   send(fm, 0xB0, 6, 12);
+   send(fm, 0xB0, 99, 1);
+   send(fm, 0xB0, 98, 8);
+   send(fm, 0xB0, 6, 64);
+   midi_fmsynth.render(fm, out, 800, 48000);
+   CHECK(fm->bend_range[0] == 12, "an NRPN's data set the bend range to %d",
+         fm->bend_range[0]);
+   midi_fmsynth.free(fm);
+   printf("ok    repeated keys, the pedal and the controllers let go\n");
+}
+
 int main(void)
 {
    signal(SIGALRM, watchdog);
@@ -322,6 +391,7 @@ int main(void)
    case_concurrent(2);
    case_stress();
    case_release();
+   case_keys();
    alarm(0);
    if (failures)
    {

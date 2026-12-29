@@ -417,19 +417,6 @@ static void fmsynth_set_rate(fmsynth_t *fm, unsigned rate)
 
 /* ---- voice allocation -------------------------------------------------- */
 
-static fmsynth_voice_t *fmsynth_find_voice(fmsynth_t *fm,
-      uint8_t channel, uint8_t note)
-{
-   unsigned i;
-   for (i = 0; i < FMSYNTH_MAX_VOICES; i++)
-   {
-      fmsynth_voice_t *v = &fm->voices[i];
-      if (v->active && v->channel == channel && v->note == note)
-         return v;
-   }
-   return NULL;
-}
-
 static fmsynth_voice_t *fmsynth_alloc_voice(fmsynth_t *fm)
 {
    unsigned i;
@@ -465,24 +452,62 @@ static fmsynth_voice_t *fmsynth_alloc_voice(fmsynth_t *fm)
    return best ? best : &fm->voices[0];
 }
 
+/* Lets go of the note, or leaves that to the pedal. One already ending
+ * may share its number, and is not the one meant. */
+static void fmsynth_note_off(fmsynth_t *fm, uint8_t channel, uint8_t note)
+{
+   unsigned i;
+   for (i = 0; i < FMSYNTH_MAX_VOICES; i++)
+   {
+      fmsynth_voice_t *v = &fm->voices[i];
+      if (     !v->active || v->channel != channel || v->note != note
+            || v->stage == FMSYNTH_ENV_RELEASE)
+         continue;
+      if (fm->sustain[channel])
+         v->held  = 1;                        /* defer until pedal up */
+      else
+         v->stage = FMSYNTH_ENV_RELEASE;
+   }
+}
+
+static void fmsynth_pedal_up(fmsynth_t *fm, uint8_t channel)
+{
+   unsigned i;
+   fm->sustain[channel] = 0;
+   for (i = 0; i < FMSYNTH_MAX_VOICES; i++)
+   {
+      fmsynth_voice_t *v = &fm->voices[i];
+      if (v->active && v->channel == channel && v->held)
+      {
+         v->held  = 0;
+         v->stage = FMSYNTH_ENV_RELEASE;
+      }
+   }
+}
+
 static void fmsynth_note_on(fmsynth_t *fm,
       uint8_t channel, uint8_t note, uint8_t velocity)
 {
+   unsigned i;
    fmsynth_voice_t *v;
 
    /* Running status note-on with velocity 0 is a note-off. */
    if (velocity == 0)
    {
-      v = fmsynth_find_voice(fm, channel, note);
-      if (v)
-      {
-         if (fm->sustain[channel])
-            v->held = 1;                      /* defer until pedal up */
-         else
-            v->stage = FMSYNTH_ENV_RELEASE;
-      }
+      fmsynth_note_off(fm, channel, note);
       return;
    }
+
+   /* A key struck again takes over from the note it was sounding, held
+    * by the pedal or not: there is one string, and one note-off to
+    * come. A drum's hits ring on over each other. */
+   if (channel != FMSYNTH_DRUM_CHANNEL)
+      for (i = 0; i < FMSYNTH_MAX_VOICES; i++)
+      {
+         v = &fm->voices[i];
+         if (v->active && v->channel == channel && v->note == note)
+            v->stage = FMSYNTH_ENV_RELEASE;
+      }
 
    v             = fmsynth_alloc_voice(fm);
    v->active     = 1;
@@ -539,18 +564,6 @@ static void fmsynth_note_on(fmsynth_t *fm,
          v->op_out[o]   = 0.0f;
          v->op_stage[o] = FMSYNTH_ENV_ATTACK;
       }
-   }
-}
-
-static void fmsynth_note_off(fmsynth_t *fm, uint8_t channel, uint8_t note)
-{
-   fmsynth_voice_t *v = fmsynth_find_voice(fm, channel, note);
-   if (v)
-   {
-      if (fm->sustain[channel])
-         v->held = 1;                         /* defer until pedal up */
-      else
-         v->stage = FMSYNTH_ENV_RELEASE;
    }
 }
 
@@ -622,25 +635,27 @@ static void fmsynth_handle_message(fmsynth_t *fm,
                   if (val >= 64)
                      fm->sustain[channel] = 1;
                   else
-                  {
-                     unsigned k;
-                     fm->sustain[channel] = 0;
-                     for (k = 0; k < FMSYNTH_MAX_VOICES; k++)
-                     {
-                        fmsynth_voice_t *hv = &fm->voices[k];
-                        if (hv->active && hv->channel == channel && hv->held)
-                        {
-                           hv->held  = 0;
-                           hv->stage = FMSYNTH_ENV_RELEASE;
-                        }
-                     }
-                  }
+                     fmsynth_pedal_up(fm, channel);
+                  break;
+               case 98:  /* An NRPN: the data entry that follows is */
+               case 99:  /* for it, not for the RPN last selected.  */
+                  fm->rpn_msb[channel]    = 0x7F;
+                  fm->rpn_lsb[channel]    = 0x7F;
                   break;
                case 100: fm->rpn_lsb[channel]     = val; break;
                case 101: fm->rpn_msb[channel]     = val; break;
                case 120: /* all sound off    */
                case 123: /* all notes off    */
                   fmsynth_all_notes_off(fm, channel);
+                  break;
+               case 121: /* reset all controllers; volume, pan and
+                          * program are not among them */
+                  fm->mod_wheel[channel]  = 0;
+                  fm->expression[channel] = 127;
+                  fm->pitch_bend[channel] = 0x2000;
+                  fm->rpn_msb[channel]    = 0x7F;
+                  fm->rpn_lsb[channel]    = 0x7F;
+                  fmsynth_pedal_up(fm, channel);
                   break;
                default:
                   break;
