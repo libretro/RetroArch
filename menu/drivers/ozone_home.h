@@ -412,7 +412,8 @@ static void ozone_home_build(ozone_handle_t *ozone, const menu_rows_t *rows,
    if (!h->count)
       ozone_home_add(h, false, OZ_HOME_MENU, 0, NULL);
    if (n || ozone->horizontal_list.size)
-      ozone_home_add(h, true, OZ_HOME_LIBRARY, library, NULL);
+      ozone_home_add(h, true, OZ_HOME_LIBRARY,
+            ozone->horizontal_list.size ? 0 : library, NULL);
    if (!n)
       ozone_home_add(h, true, OZ_HOME_HISTORY, history, NULL);
    ozone_home_add(h, true, OZ_HOME_FAVORITES, ozone_home_tab(ozone, OZONE_SYSTEM_TAB_FAVORITES), NULL);
@@ -702,6 +703,8 @@ static void ozone_home_enter_grid(ozone_home_t *h)
    h->active = false;
    ozone_home_clear(h);
    h->grid = true;
+   h->browser.lists = (h->lower ? h->dock[h->button].id
+         : h->tiles[h->tile].id) == OZ_HOME_LIBRARY;
    h->saved_tile = h->tile;
    h->saved_lower = h->lower;
    h->page_start = h->tile = 0;

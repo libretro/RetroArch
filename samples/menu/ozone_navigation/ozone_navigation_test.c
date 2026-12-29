@@ -3243,6 +3243,18 @@ static void check_home_game_context(ozone_handle_t *ozone)
       retroarch_config_init();
    memset(ozone, 0, sizeof(*ozone));
    ozone->depth = 1;
+   /* No classic Playlists row or Favorites tab. */
+   ozone->horizontal_list.size = 1;
+   ozone_home_build(ozone, &rows, config_get_ptr());
+   CHECK(h->shortcuts && h->dock[0].id == OZ_HOME_LIBRARY,
+         "Home offers installed playlists independently of the classic row");
+   h->lower = true;
+   ozone_home_enter_grid(h);
+   CHECK(h->browser.lists, "Playlists opens the playlist grid directly");
+   h->lower = h->grid = false;
+   ozone_home_enter_grid(h);
+   CHECK(!h->browser.lists, "Show More opens All Games");
+   ozone->horizontal_list.size = 0;
    h->active = h->grid = true;
    h->tiles[0].id = h->tiles[1].id = OZ_HOME_RECENT;
    layout = config_get_ptr()->uints.menu_ozone_main_menu_layout;
