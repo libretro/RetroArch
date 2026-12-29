@@ -2755,6 +2755,18 @@ static menu_rows_t *pix16_selection_buf(void)
    return menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
 }
 
+/* The running game's Quick Menu itself. menu_is_running_quick_menu() is
+ * also true in its Save States submenu, which pix16 shows like any
+ * other submenu so that B goes back up to the Quick Menu. */
+static bool pix16_in_quick_menu(void)
+{
+   const char *label = NULL;
+   if (!menu_is_running_quick_menu())
+      return false;
+   menu_entries_get_last_stack(NULL, &label, NULL, NULL, NULL);
+   return !label || !string_is_equal(label, MENU_ENUM_LABEL_SAVESTATE_LIST_STR);
+}
+
 static size_t pix16_stack_depth(void)
 {
    menu_rows_t *stack = pix16_menu_stack();
@@ -5894,7 +5906,7 @@ static bool pix16_is_grid_view(void)
 {
    return    pix16_stack_depth() == 1
           && pix16_root_tab() == PIX16_TAB_LISTS
-          && !menu_is_running_quick_menu();
+          && !pix16_in_quick_menu();
 }
 
 #define PIX16_GRID_SLOTS    12   /* systems per page, whatever the layout */
@@ -7903,7 +7915,7 @@ static void pix16_fav_add_entry(void)
    size_t k;
    if (     !list || list->size < 1
          || list->list[0].type != FILE_TYPE_PLAYLIST_ENTRY
-         || menu_is_running_quick_menu()
+         || pix16_in_quick_menu()
          || !g_defaults.content_favorites)
       return;
    for (k = 0; k < list->size; k++)
@@ -8245,7 +8257,7 @@ static size_t pix16_guide_build(pix16_t *pix, pix16_guide_item_t *g)
       PIX16_G('A', pix16_msg(MSG_PIX16_GUIDE_OK));
       PIX16_G('B', pix16_msg(MSG_PIX16_GUIDE_BACK));
    }
-   else if (menu_is_running_quick_menu() && !pix->qm_full)
+   else if (pix16_in_quick_menu() && !pix->qm_full)
    {
       PIX16_G('A', pix16_msg(MSG_PIX16_GUIDE_OK));
       PIX16_G('B', pix16_msg(MSG_PIX16_GUIDE_RESUME));
@@ -8260,7 +8272,7 @@ static size_t pix16_guide_build(pix16_t *pix, pix16_guide_item_t *g)
       if (pix->grid_pages > 1 && !PIX16_BAR_FOCUS(pix))
          PIX16_G('L', pix16_msg(MSG_PIX16_GUIDE_PAGE));
    }
-   else if (menu_is_running_quick_menu())
+   else if (pix16_in_quick_menu())
    {
       PIX16_G('A', pix16_msg(MSG_PIX16_GUIDE_OK));
       PIX16_G('B', pix16_msg(MSG_PIX16_GUIDE_BACK));
@@ -9295,7 +9307,7 @@ static int pix16_find_last_state(const struct playlist_entry *e);
 
 static bool pix16_pause_active(const pix16_t *pix)
 {
-   return pix && !pix->qm_full && menu_is_running_quick_menu();
+   return pix && !pix->qm_full && pix16_in_quick_menu();
 }
 
 /* Newest save state of the running game */
@@ -13573,7 +13585,7 @@ static void pix16_render_frame(void *data, unsigned dims, bool is_idle)
          && !MENU_ENTRIES_NEEDS_REFRESH(menu_st)
          && pix16_stack_depth() <= 1
          && pix16_root_tab() == PIX16_TAB_LISTS
-         && !menu_is_running_quick_menu()
+         && !pix16_in_quick_menu()
          && !menu_input_dialog_get_display_kb())
    {
       pix->flags     &= ~PIX16_FLAG_LISTS_CHANGED;
@@ -13615,7 +13627,7 @@ static void pix16_render_frame(void *data, unsigned dims, bool is_idle)
    depth   = pix16_stack_depth();
    tab     = pix16_root_tab();
    at_root = (depth <= 1);
-   quick   = menu_is_running_quick_menu();
+   quick   = pix16_in_quick_menu();
 
    /* the gear only exists on the systems page */
    if (quick || !at_root || tab != PIX16_TAB_LISTS)
@@ -14939,7 +14951,7 @@ static int pix16_menu_entry_action(void *userdata, struct menu_row_view *entry,
 
    /* "Close Content" in RetroArch's full Quick Menu asks first too */
    if (     pix && action == MENU_ACTION_OK && pix->qm_full
-         && menu_is_running_quick_menu())
+         && pix16_in_quick_menu())
    {
       menu_rows_t *ql = pix16_selection_buf();
       size_t qs       = menu_state_get_ptr()->selection_ptr;
@@ -14962,7 +14974,7 @@ static int pix16_menu_entry_action(void *userdata, struct menu_row_view *entry,
    /* B at the top of RetroArch's full Quick Menu: back to the pause
     * window instead of out to the main menu */
    if (     pix && pix->qm_full && action == MENU_ACTION_CANCEL
-         && menu_is_running_quick_menu())
+         && pix16_in_quick_menu())
    {
       pix->qm_full = false;
       pix->flags  |= PIX16_FLAG_FORCE_REDRAW;
@@ -14972,7 +14984,7 @@ static int pix16_menu_entry_action(void *userdata, struct menu_row_view *entry,
 
    /* In a game list, A plays the game straight away; Start opens
     * RetroArch's options for it (core, favourites, delete...) */
-   if (pix && !menu_is_running_quick_menu()
+   if (pix && !pix16_in_quick_menu()
          && (action == MENU_ACTION_OK || action == MENU_ACTION_START))
    {
       menu_rows_t *list = pix16_selection_buf();
@@ -15542,7 +15554,7 @@ static int pix16_menu_entry_action(void *userdata, struct menu_row_view *entry,
    /* B at the top of MAIN / SETUP / NET goes back to the systems page */
    if (     pix && action == MENU_ACTION_CANCEL
          && pix16_stack_depth() == 1
-         && !menu_is_running_quick_menu()
+         && !pix16_in_quick_menu()
          && pix16_root_tab() != PIX16_TAB_LISTS)
    {
       pix16_sfx(PIX16_SFX_BACK);
@@ -15556,7 +15568,7 @@ static int pix16_menu_entry_action(void *userdata, struct menu_row_view *entry,
 
    /* Inside lists: L/R page, Select jumps to the next letter */
    if (     pix
-         && (pix16_stack_depth() > 1 || menu_is_running_quick_menu())
+         && (pix16_stack_depth() > 1 || pix16_in_quick_menu())
          && (   action == MENU_ACTION_SCROLL_UP || action == MENU_ACTION_SCROLL_DOWN
              || action == MENU_ACTION_INFO)
          && pix16_fast_scroll(pix, action))
@@ -15564,7 +15576,7 @@ static int pix16_menu_entry_action(void *userdata, struct menu_row_view *entry,
 
    /* Options screen (MAIN / SETUP / NET): the top bar */
    if (     pix && pix16_stack_depth() == 1
-         && !menu_is_running_quick_menu()
+         && !pix16_in_quick_menu()
          && pix16_root_tab() != PIX16_TAB_LISTS)
    {
       int order[PIX16_TAB_COUNT];
