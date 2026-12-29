@@ -10104,20 +10104,26 @@ static bool config_video_game_layouts_path(char *s, size_t len,
    *s = '\0';
    used = fill_pathname_application_special(s, len,
          APPLICATION_SPECIAL_DIRECTORY_CONFIG);
-   /* The Config root may be linked; the components below it may not. */
    if (     !used
          || used >= len
-         || fill_pathname_join(s, s, library_name, len) >= len
-         || retro_vfs_path_link_status_impl(s) != 0)
+         || fill_pathname_join(s, s, library_name, len) >= len)
       return false;
    dir_len = fill_pathname_join(s, s, "layouts", len);
-   if (dir_len >= len || retro_vfs_path_link_status_impl(s) != 0)
+   if (dir_len >= len)
       return false;
    used = fill_pathname_join(s, s, game, len);
    if (     used >= len
-         || strlcpy(s + used, ".layouts.cfg", len - used) >= len - used
-         || retro_vfs_path_link_status_impl(s) != 0)
+         || strlcpy(s + used, ".layouts.cfg", len - used) >= len - used)
       return false;
+   /* The directories may be linked, as for the core's other files. The
+    * file may not: a save would put a file of its own in the link's
+    * place. */
+   if (retro_vfs_path_link_status_impl(s) != 0)
+   {
+      RARCH_WARN("[Config] Screen layouts \"%s\" not used:"
+            " a link, or it could not be looked up.\n", s);
+      return false;
+   }
    if (!make_dir)
       return true;
 

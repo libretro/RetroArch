@@ -22177,11 +22177,9 @@ static void test_layout_game_aliases(void)
    static const char core[] = "Layout Aliases";
    static const char override[] = "# keep this override\nvideo_scale = \"4.0\"\n";
    static const char *const entries[] = {
-      "layouts", "layouts/Game.layouts.cfg", "layouts/Game.layouts.cfg.tmp"
+      "layouts/Game.layouts.cfg", "layouts/Game.layouts.cfg.tmp"
    };
-   static const char *const targets[] = {
-      ".", "../Game.layouts.cfg", "../Game.layouts.cfg"
-   };
+   static const char *const target = "../Game.layouts.cfg";
    static char core_path[PATH_MAX_LENGTH];
    static char dir[PATH_MAX_LENGTH];
    static char path[PATH_MAX_LENGTH];
@@ -22204,37 +22202,61 @@ static void test_layout_game_aliases(void)
    for (i = 0; i < ARRAY_SIZE(entries); i++)
    {
       fill_pathname_join(path, dir, entries[i], sizeof(path));
-      if (i)
-      {
-         fill_pathname_basedir(core_path, path, sizeof(core_path));
-         CHECK(path_mkdir(core_path));
-      }
-      CHECK(symlink(targets[i], path) == 0);
+      fill_pathname_basedir(core_path, path, sizeof(core_path));
+      CHECK(path_mkdir(core_path));
+      CHECK(symlink(target, path) == 0);
       set.set = VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_LAYOUT);
       set.dirty = true;
       CHECK(!config_save_video_game_layouts(core, "Game", &set));
       CHECK(screens_file_holds(legacy, override));
-      if (!i)
-      {
-         set.set = 0;
-         set.dirty = true;
-         CHECK(!config_save_video_game_layouts(core, "Game", &set));
-         CHECK(screens_file_holds(legacy, override));
-      }
-      if (unlink(path) != 0 && i == 2)
+      if (unlink(path) != 0 && i == 1)
       {
          /* A vulnerable save renames the temporary link into place. */
-         fill_pathname_join(path, dir, entries[1], sizeof(path));
+         fill_pathname_join(path, dir, entries[0], sizeof(path));
          unlink(path);
       }
       screens_file_write(legacy, override);
    }
 
-   fill_pathname_join(path, screens_config_dir, "Alias Core", sizeof(path));
-   CHECK(symlink(core, path) == 0);
-   set.dirty = true;
-   CHECK(!config_save_video_game_layouts("Alias Core", "Game", &set));
-   unlink(path);
+   /* A linked core directory, then a linked layouts directory: saved,
+    * loaded and removed through the link, which stays. */
+   for (i = 0; i < 2; i++)
+   {
+      static const char *const linked[] = { "Linked Core", "Linked Layouts" };
+      static char real[PATH_MAX_LENGTH];
+      static char file[PATH_MAX_LENGTH];
+      fill_pathname_join(path, screens_config_dir, linked[i], sizeof(path));
+      fill_pathname_join(real, dir, i ? "elsewhere" : "layouts", sizeof(real));
+      CHECK(path_mkdir(real));
+      if (i)
+      {
+         CHECK(path_mkdir(path));
+         strlcat(path, "/layouts", sizeof(path));
+      }
+      CHECK(symlink(i ? real : core, path) == 0);
+      fill_pathname_join(file, real, "Game.layouts.cfg", sizeof(file));
+      set.set   = VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_LAYOUT);
+      set.dirty = true;
+      CHECK(config_save_video_game_layouts(linked[i], "Game", &set));
+      CHECK(path_is_valid(file));
+      memset(&set, 0, sizeof(set));
+      CHECK(config_load_video_game_layouts(linked[i], "Game", &set));
+      CHECK(set.set == VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_LAYOUT));
+      memset(&set, 0, sizeof(set));
+      set.dirty = true;
+      CHECK(config_save_video_game_layouts(linked[i], "Game", &set));
+      CHECK(!path_is_valid(file));
+      CHECK(retro_vfs_path_is_link_impl(path));
+      CHECK(screens_file_holds(legacy, override));
+      unlink(path);
+      if (i)
+      {
+         rmdir(real);
+         path_basedir(path);
+         rmdir(path);
+      }
+   }
+   set.set = VIDEO_LAYOUT_PREF_BIT(VIDEO_LAYOUT_PREF_LAYOUT);
 
    fill_pathname_join(path, dir, "layouts/Game.layouts.cfg.tmp", sizeof(path));
    CHECK(link(legacy, path) == 0);
