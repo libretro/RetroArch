@@ -781,6 +781,14 @@ enum manual_scan_dir_state
    MANUAL_SCAN_DIR_FILLED
 };
 
+/* Content paths live through the slice. Cleanup can delete its entry. */
+struct manual_scan_progress
+{
+   const char *file;
+   int percent;
+   char title[128];
+};
+
 struct scan_m3u
 {
    const char *path;
@@ -6933,12 +6941,14 @@ enum scan_step
 /* One step of the ITERATE family: a cleanup entry, a database probe or
  * a playlist add. */
 static enum scan_step task_manual_scan_iterate_step(retro_task_t *task,
-      manual_scan_handle_t *manual_scan, nbio_budget_t *b)
+      manual_scan_handle_t *manual_scan, nbio_budget_t *b,
+      struct manual_scan_progress *progress)
 {
 #ifdef HAVE_LIBRETRODB
    database_info_handle_t  *dbinfo  = &manual_scan->handle;
    database_state_handle_t *dbstate = &manual_scan->state;
 #else
+   (void)task;
    (void)b;
 #endif
 
@@ -6970,25 +6980,20 @@ static enum scan_step task_manual_scan_iterate_step(retro_task_t *task,
             {
                size_t _len;
                const char *entry_file     = NULL;
-               char task_title[128];
 
-               /* Update progress display */
-               task_free_title(task);
-
-               _len = strlcpy(task_title,
+               progress->file = NULL;
+               _len = strlcpy(progress->title,
                      msg_hash_to_str(MSG_MANUAL_CONTENT_SCAN_PLAYLIST_CLEANUP),
-                     sizeof(task_title));
+                     sizeof(progress->title));
 
-               if (   _len < sizeof(task_title)
-                   && (entry->path && *entry->path)
+               if (   _len < sizeof(progress->title)
+                   && entry->path && *entry->path
                    && (entry_file = path_basename(entry->path)))
-                  strlcpy(task_title       + _len,
-                        entry_file,
-                        sizeof(task_title) - _len);
+                  strlcpy(progress->title + _len, entry_file,
+                        sizeof(progress->title) - _len);
 
-               task_set_title(task, strdup(task_title));
-               task_set_progress(task, (manual_scan->playlist_index * 100) /
-                     manual_scan->playlist_size);
+               progress->percent = (manual_scan->playlist_index * 100) /
+                     manual_scan->playlist_size;
 
                delete_entry = manual_scan_clean_drop(manual_scan,
                      entry->path);
@@ -7051,6 +7056,8 @@ static enum scan_step task_manual_scan_iterate_step(retro_task_t *task,
             task_database_cleanup_state(dbstate);
             dbstate->list_index  = 0;
             dbstate->entry_index = 0;
+            /* A database probe publishes immediately and may park. */
+            progress->percent = -1;
             task_database_iterate_start(task, dbinfo, content_path);
             manual_scan->status = DATABASE_SCAN_ITERATE_CONTENT;
             dbinfo->type = DATABASE_TYPE_ITERATE;
@@ -7156,28 +7163,13 @@ static enum scan_step task_manual_scan_iterate_step(retro_task_t *task,
 
             if (content_path && *content_path)
             {
-               size_t _len;
-               char task_title[128];
                const char *content_file = path_basename(content_path);
                /* todo: prob not here? */
                char label[NAME_MAX_LENGTH];
 
-               /* Update progress display */
-               task_free_title(task);
-
-               _len = strlcpy(task_title,
-                     msg_hash_to_str(MSG_MANUAL_CONTENT_SCAN_IN_PROGRESS),
-                     sizeof(task_title));
-
-               if (_len < sizeof(task_title) && content_file && *content_file)
-                  strlcpy(task_title       + _len,
-                        content_file,
-                        sizeof(task_title) - _len);
-
-               task_set_title(task, strdup(task_title));
-               task_set_progress(task,
-                     (manual_scan->content_list_index * 100) /
-                     manual_scan->content_list->size);
+               progress->file = content_file ? content_file : "";
+               progress->percent = (manual_scan->content_list_index * 100) /
+                     manual_scan->content_list->size;
                if (manual_scan_cli_lines(manual_scan))
                   printf(STRING_REP_USIZE "/" STRING_REP_USIZE ": \"%s\"...\n",
                         manual_scan->content_list_index + 1,
@@ -7296,14 +7288,17 @@ static bool manual_scan_status_is_iterate(enum manual_scan_status status)
 static bool task_manual_scan_iterate_tick(retro_task_t *task,
       manual_scan_handle_t *manual_scan)
 {
+   struct manual_scan_progress progress;
    nbio_budget_t b;
    bool finished = false;
 
+   progress.percent = -1;
+   progress.file    = NULL;
    task_nbio_slice_open(&b);
    while (task_nbio_slice_within_budget(&b, 0, 0))
    {
       enum scan_step step = task_manual_scan_iterate_step(task,
-            manual_scan, &b);
+            manual_scan, &b, &progress);
 
       if (step == SCAN_STEP_FINISHED)
       {
@@ -7318,6 +7313,21 @@ static bool task_manual_scan_iterate_tick(retro_task_t *task,
       }
       if (!manual_scan_status_is_iterate(manual_scan->status))
          break;
+   }
+   if (progress.percent >= 0)
+   {
+      if (progress.file)
+      {
+         size_t len = strlcpy(progress.title,
+               msg_hash_to_str(MSG_MANUAL_CONTENT_SCAN_IN_PROGRESS),
+               sizeof(progress.title));
+         if (len < sizeof(progress.title))
+            strlcpy(progress.title + len, progress.file,
+                  sizeof(progress.title) - len);
+      }
+      task_free_title(task);
+      task_set_title(task, strdup(progress.title));
+      task_set_progress(task, progress.percent);
    }
    task_nbio_slice_close(&b);
 #ifdef SCAN_HAVE_READERS

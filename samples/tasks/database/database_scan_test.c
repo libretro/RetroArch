@@ -1047,12 +1047,16 @@ bool __wrap_database_info_index_job_step(database_info_index_job_t *job,
    return done;
 }
 
+/* Let both files in the regular DAT scan fit in one slice. */
+static bool dat_title_watch;
+static unsigned dat_titles;
+
 bool __real_task_nbio_slice_within_budget(void *ud, size_t avail,
       size_t len);
 bool __wrap_task_nbio_slice_within_budget(void *ud, size_t avail,
       size_t len)
 {
-   if (walk_job)
+   if (walk_job || dat_title_watch)
       return true;
    if ((setfp_stall || setfp_yield_n) && setfp_stepped)
    {
@@ -6540,6 +6544,8 @@ static int  title_slow_in;
 void __real_task_set_title(retro_task_t *task, char *title);
 void __wrap_task_set_title(retro_task_t *task, char *title)
 {
+   if (dat_title_watch && title && strstr(title, ".bin"))
+      dat_titles++;
    if (title_watch && title && strstr(title, ".zip") && ++title_entries == 2)
       title_slow_in = retro_atomic_load_acquire_int(&slow_in);
    __real_task_set_title(task, title);
@@ -15206,8 +15212,13 @@ static void unmatched_lines_run(const char *root, const char *db_dir,
    strlcpy(manual_content_scan_get_dat_file_path_ptr(), dat,
          manual_content_scan_get_dat_file_path_size());
    delete_playlists(res_pl);
+   dat_titles = 0;
+   dat_title_watch = !threaded;
    if (capture_scan(dat_dir, out, err, true))
       qq_check("DAT", q, out, 1);
+   dat_title_watch = false;
+   if (!threaded)
+      check(dat_titles == 1, "one manual title for a two-file slice", q);
 
    manual_content_scan_get_dat_file_path_ptr()[0] = '\0';
    manual_content_scan_set_menu_scan_use_db(
