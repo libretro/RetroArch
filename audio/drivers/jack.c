@@ -253,6 +253,41 @@ static const ja_api_t *ja_api_get(void) { return &ja_api_linked; }
 #define JACK_MAX_PORTS 8
 #define FRAMES(x) (x / (sizeof(float) * jd->channels))
 
+/* libjack keeps what its clients share with the server in globals, and a
+ * client opened beside one whose server has died takes them from under
+ * it: closing the dead one then crashes. So once a server is lost, every
+ * client it leaves behind - playback's, the microphone's - is closed
+ * before another is opened; an open refused here is tried again. Nor
+ * does such a try start a server of its own: it would take the device
+ * from the one being restarted. */
+static retro_atomic_int_t ja_clients     = RETRO_ATOMIC_INT_INITIALIZER(0);
+static retro_atomic_int_t ja_server_lost = RETRO_ATOMIC_INT_INITIALIZER(0);
+
+static jack_client_t *ja_client_open(const ja_api_t *jk, const char *name,
+      jack_options_t options)
+{
+   jack_status_t status;
+   jack_client_t *client;
+   if (retro_atomic_load_acquire_int(&ja_server_lost))
+   {
+      if (retro_atomic_load_acquire_int(&ja_clients))
+         return NULL;
+      options = (jack_options_t)(options | JackNoStartServer);
+   }
+   if ((client = jk->client_open(name, options, &status)))
+   {
+      retro_atomic_store_release_int(&ja_server_lost, 0);
+      retro_atomic_fetch_add_int(&ja_clients, 1);
+   }
+   return client;
+}
+
+static void ja_client_close(const ja_api_t *jk, jack_client_t *client)
+{
+   jk->client_close(client);
+   retro_atomic_fetch_sub_int(&ja_clients, 1);
+}
+
 typedef struct jack
 {
    const ja_api_t *jk;
@@ -326,11 +361,8 @@ typedef struct jack
    double             clk_sx, clk_sy, clk_sxx, clk_sxy, clk_n;
    unsigned           clk_rate;
    retro_atomic_int_t clk_ppm; /* AUDIO_CLOCK_PPM_NONE until known */
-   /* The server saying its rate or its period has changed. Both make
-    * everything downstream wrong - what the resampler produces, what
-    * the ring was sized for, how long a write waits - so both ask the
-    * frontend to build this driver again. */
-   retro_atomic_int_t reconfigure;
+   /* The server's period this driver was sized for. */
+   jack_nframes_t period;
    /* Written by the server's threads, read by the frontend's. Was a
     * volatile bool, which orders nothing between threads. */
    retro_atomic_int_t shutdown;
@@ -505,28 +537,24 @@ static int ja_process_cb(jack_nframes_t nframes, void *data)
  * nearly nine percent, where rate control moves half of one - and
  * nothing slow can recover it. Neither is repaired from the server's
  * own thread; the frontend is asked to build this driver again, on
- * its own thread, against whatever the server now is. */
+ * its own thread, against whatever the server now is.
+ *
+ * Only for a change: JACK 2 calls both on every activation with the
+ * values the client already has, and asking then had the frontend
+ * build the driver again for as long as it ran. */
 static int ja_sample_rate_cb(jack_nframes_t nframes, void *data)
 {
    jack_t *jd = (jack_t*)data;
-   if (jd)
-   {
-      retro_atomic_store_release_int(&jd->reconfigure, 1);
-      if (jd->reinit_request)
-         retro_atomic_store_release_int(jd->reinit_request, 1);
-   }
+   if (jd && nframes != (jack_nframes_t)jd->clk_rate)
+      retro_atomic_store_release_int(jd->reinit_request, 1);
    return 0;
 }
 
 static int ja_buffer_size_cb(jack_nframes_t nframes, void *data)
 {
    jack_t *jd = (jack_t*)data;
-   if (jd)
-   {
-      retro_atomic_store_release_int(&jd->reconfigure, 1);
-      if (jd->reinit_request)
-         retro_atomic_store_release_int(jd->reinit_request, 1);
-   }
+   if (jd && nframes != jd->period)
+      retro_atomic_store_release_int(jd->reinit_request, 1);
    return 0;
 }
 
@@ -548,7 +576,9 @@ static void ja_shutdown_cb(void *data)
    if (!jd)
       return;
 
+   retro_atomic_store_release_int(&ja_server_lost, 1);
    retro_atomic_store_release_int(&jd->shutdown, 1);
+   retro_atomic_store_release_int(jd->reinit_request, 1);
 #ifdef HAVE_THREADS
    /* One notify, never repeated: the eventcount's seq_cst pairing
     * makes it land against any writer mid-registration, which the
@@ -656,7 +686,6 @@ static void *ja_init(const char *device,
    retro_atomic_size_init(&jd->consumed, 0);
    retro_atomic_size_init(&jd->underruns, 0);
    retro_atomic_size_init(&jd->xruns, 0);
-   retro_atomic_int_init(&jd->reconfigure, 0);
    retro_atomic_int_init(&jd->shutdown, 0);
    /* Not paused, which is what the plain bool this replaced was
     * zero-initialised to: a driver that came up paused would be
@@ -678,12 +707,13 @@ static void *ja_init(const char *device,
       goto error;
    }
 
-   jd->client = jd->jk->client_open("RetroArch", JackNullOption, NULL);
+   jd->client = ja_client_open(jd->jk, "RetroArch", JackNullOption);
    if (!jd->client)
       goto error;
 
    *new_rate     = jd->jk->get_sample_rate(jd->client);
    jd->clk_rate  = *new_rate;
+   jd->period    = jd->jk->get_buffer_size(jd->client);
    retro_atomic_int_init(&jd->clk_ppm, AUDIO_CLOCK_PPM_NONE);
 
    jd->jk->set_process_callback(jd->client, ja_process_cb, jd);
@@ -737,7 +767,7 @@ static void *ja_init(const char *device,
    /* One process-callback period, floored so a tiny JACK buffer does
     * not turn the bounded wait into a spin. */
    jd->wait_us     = *new_rate
-      ? (int64_t)jd->jk->get_buffer_size(jd->client) * 1000000 / *new_rate
+      ? (int64_t)jd->period * 1000000 / *new_rate
       : 1000;
    if (jd->wait_us < 1000)
       jd->wait_us  = 1000;
@@ -801,7 +831,7 @@ error:
     * is asked for anything; a server that is not there leaves all four
     * to release. */
    if (jd->client)
-      jd->jk->client_close(jd->client);
+      ja_client_close(jd->jk, jd->client);
    if (jd->buffer)
       jd->jk->ringbuffer_free(jd->buffer);
 #ifdef HAVE_THREADS
@@ -960,7 +990,7 @@ static void ja_free(void *data)
    if (jd->client)
    {
       jd->jk->deactivate(jd->client);
-      jd->jk->client_close(jd->client);
+      ja_client_close(jd->jk, jd->client);
    }
 
    if (jd->buffer)
@@ -1067,7 +1097,6 @@ static size_t ja_wait_writable(void *data, size_t len)
 static struct audio_device_list *ja_enumerate_ports(unsigned long flags, const char *type)
 {
    int i;
-   jack_status_t status;
    jack_client_t *client   = NULL;
    const char   **ports    = NULL;
    const ja_api_t *jk      = ja_api_get();
@@ -1076,7 +1105,7 @@ static struct audio_device_list *ja_enumerate_ports(unsigned long flags, const c
    if (!jk || !(sl = audio_device_list_new()))
       return NULL;
 
-   client = jk->client_open("RetroArch-enum", JackNoStartServer, &status);
+   client = ja_client_open(jk, "RetroArch-enum", JackNoStartServer);
    if (!client)
    {
       audio_device_list_free(sl);
@@ -1091,7 +1120,7 @@ static struct audio_device_list *ja_enumerate_ports(unsigned long flags, const c
       jk->free((void*)ports);
    }
 
-   jk->client_close(client);
+   ja_client_close(jk, client);
    return sl;
 }
 
@@ -1188,6 +1217,7 @@ static int ja_mic_process(jack_nframes_t frames, void *data)
 static void ja_mic_shutdown(void *data)
 {
    ja_mic_t *mic = (ja_mic_t*)data;
+   retro_atomic_store_release_int(&ja_server_lost, 1);
    retro_atomic_store_release_int(&mic->offline, 1);
 #ifdef HAVE_THREADS
    retro_eventcount_notify(&mic->park);
@@ -1207,7 +1237,7 @@ static void ja_mic_close(void *driver_context, void *context)
    if (!mic)
       return;
    if (mic->client)
-      mic->jk->client_close(mic->client);
+      ja_client_close(mic->jk, mic->client);
 #ifdef HAVE_THREADS
    retro_eventcount_free(&mic->park);
 #endif
@@ -1218,7 +1248,6 @@ static void ja_mic_close(void *driver_context, void *context)
 static void *ja_mic_open(void *driver_context, const char *device, unsigned rate,
       unsigned latency, unsigned *new_rate)
 {
-   jack_status_t status;
    unsigned native_rate;
    uint64_t frames;
    ja_mic_t *mic;
@@ -1239,7 +1268,7 @@ static void *ja_mic_open(void *driver_context, const char *device, unsigned rate
    retro_atomic_size_init(&mic->discard_until, 0);
    retro_atomic_int_init(&mic->discard_pending, 0);
    retro_atomic_int_init(&mic->active, 0);
-   mic->client = mic->jk->client_open("RetroArch-mic", JackNoStartServer, &status);
+   mic->client = ja_client_open(mic->jk, "RetroArch-mic", JackNoStartServer);
    if (!mic->client)
       goto error;
    if (name_len)
