@@ -413,7 +413,18 @@ The runner image moves under the tree: Ubuntu releases bring new Mesa, Wine, ffm
 - System headers can change dialect: newer SPA headers declare variables in `for` loops, and mingw-w64 13 hides APIs newer than the `_WIN32_WINNT` a build targets. Resolve newer Windows APIs at runtime; do not depend on what an SDK happens to declare.
 - Start an X server with `xvfb-run -a`, or on a display number no other step of the job uses.
 - With threads, assert only states that cannot have moved on yet: a load queued on a worker may already be finished when the next line runs.
-- Sanitizer builds at `-O0` have larger stack frames than optimised ones, and they grow with the compiler. A function close to the frame limit (2 KiB in libretro-common, 4 KiB elsewhere) is split; the limit is not raised.
+- For GL2 and GLSL changes, use the shared framebuffer wrappers in
+  gfx/common/gl2_framebuffer.h. The PowerPC build uses the macOS 10.5 SDK
+  and needs EXT framebuffer names and ARB float formats. Check both the
+  driver and shader as separate translation units against legacy headers.
+  Keep desktop macOS guards separate from iOS and GLES.
+- Keep stack frames within 2 KiB in libretro-common and 4 KiB elsewhere,
+  including samples and test fixtures. Run the affected target with CI's
+  optimization level, sanitizers and frame warnings enabled. ASan redzones
+  and inlined helpers can exceed the limit even at `-O2`. Check callers
+  when changing a shared struct or inline helper. Reuse caller scratch,
+  split large frames or move large fixtures off the stack. Do not raise
+  the limit or suppress the warning.
 
 ## Never commit build output
 

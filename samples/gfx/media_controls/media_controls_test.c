@@ -1814,7 +1814,7 @@ static void audio_toolbar(bool shaders)
 {
    static gfx_media_mailbox_t mailbox;
    gfx_media_view_t view;
-   gfx_media_controls_t controls;
+   static gfx_media_controls_t controls;
    gfx_media_target_t target;
    fake_player_t player;
    gfx_anim_preview_t *session = (gfx_anim_preview_t*)calloc(1, sizeof(*session));
@@ -2114,7 +2114,7 @@ static void combined_subtitle_toolbar(void)
 {
    static gfx_media_mailbox_t mailbox;
    gfx_media_view_t view;
-   gfx_media_controls_t controls;
+   static gfx_media_controls_t controls;
    gfx_media_target_t target;
    fake_player_t player;
    unsigned variant;
@@ -2388,7 +2388,7 @@ static void context_resume(void)
 
 static void shader_toolbar(void)
 {
-   gfx_media_controls_t controls;
+   static gfx_media_controls_t controls;
    gfx_media_target_t target;
    static gfx_media_mailbox_t mailbox;
    gfx_media_view_t view;

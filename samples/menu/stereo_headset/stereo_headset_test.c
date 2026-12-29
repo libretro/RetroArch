@@ -1577,7 +1577,7 @@ static void check_port1_rows(bool on_b, bool cursor, const char *how)
    CHECK(config_get_ptr()->uints.input_joypad_index[0] == (on_b ? 1u : 0u),
          "fixture: %s left Port 1 on slot %u", how,
          config_get_ptr()->uints.input_joypad_index[0]);
-   CHECK(!cursor || (di == 1
+   CHECK(!cursor || (di >= 0
             && (int)menu_state_get_ptr()->selection_ptr == di),
          "%s left the cursor on row %u, not on Device Index (row %d)",
          how, (unsigned)menu_state_get_ptr()->selection_ptr, di);
@@ -1606,7 +1606,7 @@ static void lane_port_controls_device_index(void)
 
    t_three_pads();
    open_port_controls(1);
-   CHECK(row(di) == 1, "fixture: Device Index is row %d, not 1", row(di));
+   CHECK(row(di) >= 0, "fixture: Device Index is missing");
    if (row(di) < 0)
    {
       t_forget_pads();

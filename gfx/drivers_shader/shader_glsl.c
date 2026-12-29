@@ -28,6 +28,7 @@
 #if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
 #include <gfx/gl_capabilities.h>
 #include "../common/gl2_common.h"
+#include "../common/gl2_framebuffer.h"
 #endif
 
 #include "shader_glsl.h"
@@ -2454,17 +2455,17 @@ void gl_glsl_first_draw(void *data, unsigned draw,
    /* The last draws in the window's format */
    glActiveTexture(GL_TEXTURE0);
    if (     !last || !targets->own_surface
-         || glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+         || gl2_check_fb_status(RARCH_GL_FRAMEBUFFER) != RARCH_GL_FRAMEBUFFER_COMPLETE)
    {
       GLuint tex = gl_glsl_first_texture(glsl, targets,
             idx, 0, in.names, &in.count);
-      glGenFramebuffers(1, &fbo);
-      glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+      gl2_gen_fb(1, &fbo);
+      gl2_bind_fb(fbo);
+      gl2_fb_texture_2d(RARCH_GL_FRAMEBUFFER, RARCH_GL_COLOR_ATTACHMENT0,
             GL_TEXTURE_2D, tex, 0);
    }
 
-   if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
+   if (gl2_check_fb_status(RARCH_GL_FRAMEBUFFER) == RARCH_GL_FRAMEBUFFER_COMPLETE)
    {
       gl_glsl_use(NULL, glsl, idx, true);
       uni = &glsl->uniforms[idx];
@@ -2523,9 +2524,9 @@ void gl_glsl_first_draw(void *data, unsigned draw,
    }
 
    glActiveTexture(GL_TEXTURE0);
-   glBindFramebuffer(GL_FRAMEBUFFER, 0);
+   gl2_bind_fb(0);
    if (fbo)
-      glDeleteFramebuffers(1, &fbo);
+      gl2_delete_fb(1, &fbo);
 #ifndef HAVE_OPENGLES
    if (vao)
    {

@@ -415,7 +415,7 @@ static void media_popup_draw(void *ctx, unsigned dims, menu_grid_rect_t rect,
  * A right press also generates Cancel, which belongs to this popup. */
 static bool media_edit_context(enum menu_action *action, int w, int h,
       unsigned pos, int row, bool down, bool right_down, bool delete_down,
-      bool inside, int *focus, int state)
+      bool inside, int *focus, int state, gfx_media_layout_t *base)
 {
    bool right = right_down && !media_right_held;
    bool remove = delete_down && !media_delete_held;
@@ -429,17 +429,16 @@ static bool media_edit_context(enum menu_action *action, int w, int h,
       *action = MENU_ACTION_NOOP;
    if (right && !(state & MEDIA_EDIT_DRAG))
    {
-      gfx_media_layout_t base;
       int i, hit = -1;
       if (inside && (state & MEDIA_EDIT_ACTIVE) && !(state & MEDIA_EDIT_POPUP)
             && !(media_edit_get(slot) & MEDIA_SLOT_HIDDEN))
          hit = slot;
       else if (!inside && y >= overlay_canvas_bar(h) &&
-            gfx_media_preview_layout(&base, w, h, media_demo.scale_percent, media_demo.layout.top))
+            gfx_media_preview_layout(base, w, h, media_demo.scale_percent, media_demo.layout.top))
       {
          for (i = 0; i < media_slot_count(); i++)
          {
-            gfx_media_rect_t r = media_edit_rect(&base, i, media_edit_get(i), w, h);
+            gfx_media_rect_t r = media_edit_rect(base, i, media_edit_get(i), w, h);
             if (x >= r.x && x < r.x+r.w && y >= r.y && y < r.y+r.h &&
                   (hit < 0 || i < MEDIA_SLOT_TIMELINE || i >= MEDIA_SLOT_SHORTCUT))
                hit = i;
@@ -498,12 +497,11 @@ static bool media_edit_context(enum menu_action *action, int w, int h,
    {
       unsigned origin = retro_atomic_load_acquire_int(&media_popup_pos);
       unsigned size = media_edit_get(slot) & 0x3ffc0000;
-      gfx_media_layout_t base;
       gfx_media_rect_t r;
-      gfx_media_preview_layout(&base, w, h, media_demo.scale_percent, media_demo.layout.top);
+      gfx_media_preview_layout(base, w, h, media_demo.scale_percent, media_demo.layout.top);
       if (!size)
          size = (20 << 18) | (20 << 24);
-      r = media_edit_rect(&base, slot, size, w, h);
+      r = media_edit_rect(base, slot, size, w, h);
       r.x = VIDEO_POS_X(origin) - r.w/2;
       r.y = MAX(overlay_canvas_bar(h), VIDEO_POS_Y(origin) - r.h/2);
       retro_atomic_store_release_int(&media_element(slot)->placement, media_edit_pack(r, size, w, h));
@@ -525,13 +523,12 @@ static bool media_edit_context(enum menu_action *action, int w, int h,
       int next = media_edit_spare();
       unsigned binding = slot >= MEDIA_SLOT_SHORTCUT ? media_edit_binding(slot) : (unsigned)slot;
       gfx_media_rect_t r;
-      gfx_media_layout_t base;
-      gfx_media_preview_layout(&base, w, h, media_demo.scale_percent, media_demo.layout.top);
+      gfx_media_preview_layout(base, w, h, media_demo.scale_percent, media_demo.layout.top);
       if (!media_ensure_slot(next))
          return true;
-      r = media_edit_rect(&base, slot, media_edit_get(slot), w, h);
-      if (r.y >= base.panel.y && r.y < base.panel.y+base.panel.h)
-         r.y = base.top ? base.panel.y+base.panel.h+row/4 : base.panel.y-r.h-row/4;
+      r = media_edit_rect(base, slot, media_edit_get(slot), w, h);
+      if (r.y >= base->panel.y && r.y < base->panel.y+base->panel.h)
+         r.y = base->top ? base->panel.y+base->panel.h+row/4 : base->panel.y-r.h-row/4;
       else
          r.y += r.y > h/2 ? -r.h-row/4 : r.h+row/4;
       retro_atomic_store_release_int(&media_element(next)->appearance,
@@ -569,7 +566,8 @@ static bool media_edit_input(enum menu_action *action, int w, int h, bool down,
    }
    if (state & (MEDIA_EDIT_CLEAR | MEDIA_EDIT_POPUP))
       inside = false;
-   if (media_edit_context(action, w, h, pos, row, down, right, del, inside, focus, state))
+   if (media_edit_context(action, w, h, pos, row, down, right, del,
+            inside, focus, state, &base))
       return true;
    if (tap && y < overlay_canvas_bar(h) && x >= w/4 && x < 3*w/4 &&
          !(state & MEDIA_EDIT_DRAG))
