@@ -164,8 +164,6 @@ struct retro_microphone
    /* The frame-synchronous read gave up on the device; until it has
     * something again the core is answered without waiting on it. */
    bool stalled;
-   /* The driver stopped on its own, and the log has been told. */
-   bool dead_logged;
    bool         outgoing_init;
 
    /**
@@ -615,6 +613,12 @@ typedef struct microphone_driver_state
    /* Main thread: the microphone was stopped by audio_driver_set_away()
     * and is started again when the application comes back. */
    bool away_stopped;
+
+   /* Main thread: a microphone the core has on and whose device is lost,
+    * or would not open, is opened again at reopen_at. Tries that did not
+    * last push the next one further away. */
+   retro_time_t reopen_at;
+   unsigned     reopen_tries;
 } microphone_driver_state_t;
 
 /**

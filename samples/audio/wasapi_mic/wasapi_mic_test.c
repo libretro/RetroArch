@@ -82,9 +82,12 @@ static HRESULT cc_releasebuffer(IAudioCaptureClient *t, UINT32 n)
    }
    return S_OK;
 }
+static bool g_gone;
 static HRESULT cc_getnextpacketsize(IAudioCaptureClient *t, UINT32 *n)
 {
    (void)t;
+   if (g_gone)
+      return (HRESULT)0x88890004; /* AUDCLNT_E_DEVICE_INVALIDATED */
    *n = g_packets ? PACKET_FRAMES : 0;
    return S_OK;
 }
@@ -205,6 +208,21 @@ int main(void)
    got = (int)wasapi_microphone_wait_readable(NULL, &mic, 0);
    CHECK(got == sizeof(g_packet) && !g_packets, "zero-length probe empties the endpoint",
          got, sizeof(g_packet));
+   CloseHandle(mic.read_event);
+   free(mic.fifo.buffer);
+
+   /* An endpoint that is gone signals no event: the wait finds out. */
+   open_shared(&mic, PACKET_FRAMES);
+   mic.device_name = "fake";
+   mic.read_event  = CreateEventA(NULL, FALSE, FALSE, NULL);
+   mic.running     = true;
+   g_packets = 0;
+   wasapi_microphone_read_buffered(&mic, out, 16, 0);
+   CHECK(microphone_wasapi.mic_alive(NULL, &mic), "a quiet endpoint is alive", 0, 1);
+   g_gone = true;
+   wasapi_microphone_read_buffered(&mic, out, 16, 0);
+   CHECK(!microphone_wasapi.mic_alive(NULL, &mic), "one that is gone is not", 1, 0);
+   g_gone = false;
    CloseHandle(mic.read_event);
    free(mic.fifo.buffer);
 

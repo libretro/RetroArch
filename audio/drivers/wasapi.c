@@ -1185,6 +1185,7 @@ typedef struct
    /* Set by a start: what is queued predates it. The queue is the
     * reader's, so the reader drops it. */
    retro_atomic_int_t discard_pending;
+   retro_atomic_int_t lost; /* the endpoint is gone; only a new client captures */
    bool exclusive;
    bool running;
    /* open_mic brought COM up on its thread; close_mic releases it
@@ -1217,6 +1218,15 @@ static bool wasapi_microphone_fifo_init(wasapi_microphone_handle_t *mic,
 static size_t wasapi_microphone_fifo_room(const wasapi_microphone_handle_t *mic)
 {
    return mic->fifo.size - mic->fifo.used;
+}
+
+static HRESULT wasapi_microphone_check(wasapi_microphone_handle_t *mic, HRESULT hr)
+{
+   if (     hr == AUDCLNT_ERR(0x004)    /* AUDCLNT_E_DEVICE_INVALIDATED */
+         || hr == AUDCLNT_ERR(0x010)    /* AUDCLNT_E_SERVICE_NOT_RUNNING */
+         || hr == AUDCLNT_ERR(0x026))   /* AUDCLNT_E_RESOURCES_INVALIDATED */
+      retro_atomic_store_release_int(&mic->lost, 1);
+   return hr;
 }
 
 static void wasapi_microphone_retire(wasapi_microphone_handle_t *mic)
@@ -1318,7 +1328,7 @@ static int wasapi_microphone_fetch(wasapi_microphone_handle_t *mic, uint8_t *dst
       DWORD buffer_status_flags = 0;
       HRESULT hr = _IAudioCaptureClient_GetBuffer(mic->capture,
             &mic_input, &frames_read, &buffer_status_flags, NULL, NULL);
-      if (FAILED(hr))
+      if (FAILED(wasapi_microphone_check(mic, hr)))
       {
          RARCH_ERR("[WASAPI mic] Failed to get capture device \"%s\"'s buffer: %s.\n",
             mic->device_name, mmdevice_hresult_name(hr));
@@ -1360,7 +1370,7 @@ static int wasapi_microphone_fetch(wasapi_microphone_handle_t *mic, uint8_t *dst
        * In that case, we leave the packet for next time. */
 
       hr = _IAudioCaptureClient_ReleaseBuffer(mic->capture, frames_read);
-      if (FAILED(hr))
+      if (FAILED(wasapi_microphone_check(mic, hr)))
       {
          mic->fifo.used = previous_used;
          RARCH_ERR("[WASAPI mic] Failed to release capture device \"%s\"'s buffer after consuming %u frames: %s.\n",
@@ -1380,7 +1390,7 @@ static int wasapi_microphone_fetch(wasapi_microphone_handle_t *mic, uint8_t *dst
       {
          hr = _IAudioCaptureClient_GetNextPacketSize(mic->capture, &next_packet_size);
          /* Get the number of frames that the mic has for us. */
-         if (FAILED(hr))
+         if (FAILED(wasapi_microphone_check(mic, hr)))
          {
             RARCH_ERR("[WASAPI mic] Failed to get capture device \"%s\"'s next packet size: %s.\n",
                       mic->device_name, mmdevice_hresult_name(hr));
@@ -1414,7 +1424,13 @@ static bool wasapi_microphone_wait_for_capture_event(wasapi_microphone_handle_t 
          /* Okay, there's data available. */
          return true;
       case WAIT_TIMEOUT:
-         /* Time out; there's nothing here for us. */
+         /* Time out; there's nothing here for us. An endpoint that is
+          * gone signals nothing either, so ask whether it is. */
+         {
+            UINT32 frames = 0;
+            wasapi_microphone_check(mic,
+                  _IAudioCaptureClient_GetNextPacketSize(mic->capture, &frames));
+         }
          RARCH_ERR("[WASAPI mic] Failed to wait for capture device \"%s\" event: Timeout after %ums.\n",
                mic->device_name, timeout);
          break;
@@ -1498,7 +1514,8 @@ static size_t wasapi_microphone_wait_readable(void *driver_context,
    if (!mic->exclusive)
    {
       UINT32 frames = 0;
-      if (SUCCEEDED(_IAudioCaptureClient_GetNextPacketSize(mic->capture, &frames)))
+      if (SUCCEEDED(wasapi_microphone_check(mic,
+            _IAudioCaptureClient_GetNextPacketSize(mic->capture, &frames))))
       {
          if (!frames)
             return (size_t)avail;
@@ -1614,6 +1631,7 @@ static void *wasapi_microphone_open_mic(void *driver_context, const char *device
       return NULL;
 
    retro_atomic_int_init(&mic->discard_pending, 0);
+   retro_atomic_int_init(&mic->lost, 0);
    mic->exclusive         = exclusive_mode;
    mic->com_init          = mmdevice_com_init();
    mic->device            = (IMMDevice*)mmdevice_init_device(device, 1 /* eCapture */);
@@ -1777,7 +1795,7 @@ static bool wasapi_microphone_stop_mic(void *driver_context, void *mic_context)
 static bool wasapi_microphone_mic_alive(const void *driver_context, const void *mic_context)
 {
    wasapi_microphone_handle_t *mic = (wasapi_microphone_handle_t *)mic_context;
-   return mic && mic->running;
+   return mic && mic->running && !retro_atomic_load_acquire_int(&mic->lost);
 }
 
 static struct audio_device_list *wasapi_microphone_device_list_new(const void *driver_context)

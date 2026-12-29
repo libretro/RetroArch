@@ -775,6 +775,7 @@ static void stall_case(void)
       m.fd         = fds[0];
       m.set_active = fd_active;
       retro_atomic_int_init(&m.take, 1);
+      retro_atomic_int_init(&m.lost, 0);
       fcntl(fds[0], F_SETFL, O_NONBLOCK);
       if (     write(fds[1], bytes, sizeof(bytes)) != (ssize_t)sizeof(bytes)
             || (fd_driver.drop_queued(NULL, &m), fd_driver.read(NULL, &m, got, sizeof(got))) != 0)
@@ -784,6 +785,15 @@ static void stall_case(void)
       }
       close(fds[0]);
       close(fds[1]);
+      retro_atomic_int_init(&m.lost, 0);
+      m.fd = -1;
+      if (     !fd_driver.mic_alive(NULL, &m)
+            || fd_driver.read(NULL, &m, got, sizeof(got)) != -1
+            || fd_driver.mic_alive(NULL, &m))
+      {
+         printf("FAIL mic lost: a failed descriptor passes for alive\n");
+         failures++;
+      }
    }
 
    mic_st->flags          = 0;
@@ -792,6 +802,119 @@ static void stall_case(void)
    retro_spsc_free(&mic.outgoing_samples);
    if (failures == failed)
       printf("mic stall: a silent device is given up on and picked up again\n");
+}
+
+static bool lost_refuse;
+static unsigned lost_opens, lost_inits;
+static void *lost_init(void) { lost_inits++; return mdev_init(); }
+static void *lost_open(void *d, const char *dev, unsigned rate,
+      unsigned latency, unsigned *new_rate)
+{
+   lost_opens++;
+   return lost_refuse ? NULL : mdev_open(d, dev, rate, latency, new_rate);
+}
+
+/* A device that goes away and comes back: the core keeps its handle and
+ * gets silence, the tries are spaced out, and capture goes on. */
+static void lost_case(void)
+{
+   static int16_t out[64];
+   microphone_driver_state_t *mic_st = &mic_driver_st;
+   microphone_driver_t saved         = clocked_mic;
+   unsigned failed = failures, pass, i;
+
+   for (pass = 0; pass < 2; pass++)
+   {
+      retro_atomic_int_init(&idle_on, 0);
+      clocked_mic.mic_alive = idle_alive;
+      clocked_mic.start_mic = idle_start;
+      clocked_mic.stop_mic  = idle_stop;
+      clocked_mic.open_mic  = lost_open;
+      clocked_mic.init      = lost_init;
+      lost_refuse           = false;
+      mdev_float            = false;
+      if (!mic_up(32))
+      {
+         printf("FAIL mic lost: could not bring the microphone up\n");
+         failures++;
+         break;
+      }
+      lost_opens  = lost_inits = 0;
+      lost_refuse = pass != 0;
+      /* It comes back as another device, of another format. */
+      mdev_float  = true;
+      retro_atomic_store_release_int(&idle_on, 0);
+
+      for (i = 0; i < 60; i++)
+      {
+         out[0] = 1;
+         if (microphone_driver_read(the_mic, out, 64) != 64 || (pass && out[0]))
+         {
+            printf("FAIL mic lost: the core was not given silence\n");
+            failures++;
+            break;
+         }
+      }
+      if (lost_opens != 1 || lost_inits)
+      {
+         printf("FAIL mic lost: %u opens in 60 reads\n", lost_opens);
+         failures++;
+      }
+      if (pass)
+      {
+         if (microphone_driver_get_mic_status(the_mic) != RETRO_CAPTURE_STATUS_FAILED
+               || !microphone_driver_get_mic_state(the_mic))
+         {
+            printf("FAIL mic lost: status %d\n", microphone_driver_get_mic_status(the_mic));
+            failures++;
+         }
+         lost_refuse       = false;
+         mic_st->reopen_at = 0;
+         microphone_driver_read(the_mic, out, 64);
+         if (lost_opens != 2 || lost_inits != 1)
+         {
+            printf("FAIL mic lost: %u opens, %u driver inits after the wait\n",
+                  lost_opens, lost_inits);
+            failures++;
+         }
+      }
+      if (     microphone_driver_get_mic_status(the_mic) != RETRO_CAPTURE_STATUS_ACTIVE
+            || !the_mic->capture_thread
+            || the_mic->worker_sample_size != sizeof(float))
+      {
+         printf("FAIL mic lost: the microphone did not come back\n");
+         failures++;
+      }
+      /* Having lasted, the next loss is tried for at once again. */
+      mic_st->reopen_at = 0;
+      microphone_driver_read(the_mic, out, 64);
+      if (mic_st->reopen_tries)
+         failures++;
+      mic_down();
+   }
+
+   /* A driver reset that finds no device leaves the handle to be tried. */
+   lost_refuse = false;
+   if (mic_up(32))
+   {
+      lost_refuse = true;
+      microphone_driver_deinit(true);
+      mic_st->driver_context = clocked_mic.init();
+      mic_st->flags         |= MICROPHONE_DRIVER_FLAG_ACTIVE;
+      microphone_driver_start();
+      lost_refuse = false;
+      microphone_driver_read(the_mic, out, 64);
+      if (microphone_driver_get_mic_status(the_mic) != RETRO_CAPTURE_STATUS_ACTIVE)
+      {
+         printf("FAIL mic lost: a reset without a device lost the handle\n");
+         failures++;
+      }
+      mic_down();
+   }
+   mdev_float  = false;
+   clocked_mic = saved;
+   if (failures == failed)
+      printf("mic lost: opened again, with silence in between\n");
 }
 
 static bool idle_fill(size_t bytes)
@@ -1866,6 +1989,7 @@ int main(int argc, char **argv)
    away_case();
    idle_case();
    stall_case();
+   lost_case();
    reset_format_case();
    resampler_choice_case();
    sinc_mono_case();

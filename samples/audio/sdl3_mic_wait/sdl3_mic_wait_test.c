@@ -229,6 +229,9 @@ int main(void)
          CHECK(SDL_PutAudioStreamData(dev.stream, old, sizeof(old)));
          CHECK(sdl3_microphone_start_mic(NULL, &dev));
          CHECK(SDL_GetAudioStreamAvailable(dev.stream) >= (int)sizeof(old));
+         CHECK(sdl3_microphone_mic_alive(NULL, &dev));
+         SDL_SetAtomicInt(&dev.device_removed, 1);
+         CHECK(!sdl3_microphone_mic_alive(NULL, &dev));
          SDL_DestroyAudioStream(dev.stream);
       }
    }

@@ -1072,6 +1072,10 @@ typedef struct
    void (ALC_APIENTRY *samples)(ALCdevice*, ALCvoid*, ALCsizei);
 } al_capture_api_t;
 
+#ifndef ALC_CONNECTED
+#define ALC_CONNECTED 0x313
+#endif
+
 typedef struct
 {
    al_capture_api_t *api;
@@ -1080,6 +1084,7 @@ typedef struct
    unsigned rate;
    ALCsizei capacity;
    bool active;
+   bool reports_loss; /* ALC_EXT_disconnect */
 } al_capture_mic_t;
 
 static void *al_mic_init(void)
@@ -1150,6 +1155,7 @@ static void *al_mic_open(void *context, const char *name, unsigned rate,
       free(mic);
       return NULL;
    }
+   mic->reports_loss = alcIsExtensionPresent(mic->device, "ALC_EXT_disconnect");
    *new_rate = mic->rate = rate;
    return mic;
 }
@@ -1167,7 +1173,12 @@ static void al_mic_close(void *context, void *handle)
 static bool al_mic_alive(const void *context, const void *handle)
 {
    al_capture_mic_t *mic = (al_capture_mic_t*)handle;
-   return mic && mic->active;
+   ALCint connected      = 1;
+   if (!mic || !mic->active)
+      return false;
+   if (mic->reports_loss)
+      alcGetIntegerv(mic->device, ALC_CONNECTED, 1, &connected);
+   return connected != 0;
 }
 
 static bool al_mic_start(void *context, void *handle)

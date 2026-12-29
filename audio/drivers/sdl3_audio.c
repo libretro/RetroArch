@@ -1369,7 +1369,7 @@ error:
 static bool sdl3_microphone_mic_alive(const void *driver_context, const void *mic_context)
 {
    const sdl3_audio_t *mic = (const sdl3_audio_t*)mic_context;
-   if (!mic)
+   if (!mic || SDL_GetAtomicInt((SDL_AtomicInt*)&mic->device_removed))
       return false;
    return !SDL_AudioStreamDevicePaused(mic->stream);
 }

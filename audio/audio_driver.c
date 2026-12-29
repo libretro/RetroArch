@@ -18267,13 +18267,9 @@ bool microphone_driver_start(void)
             RARCH_DBG("[Microphone] Initialized a previously-pending microphone.\n");
          }
          else
-         {
-            RARCH_ERR("[Microphone] Failed to initialize a previously pending microphone; microphone will not be used.\n");
-
-            microphone_driver_close_mic(microphone);
-            /* Not returning false because a mic failure shouldn't take down the driver;
-             * what if the player just unplugged their mic? */
-         }
+            /* It stays pending, and the core's reads try it again: what
+             * if the player just unplugged their mic? */
+            RARCH_ERR("[Microphone] Failed to initialize a previously pending microphone; it will be tried again.\n");
       }
       /* The microphone was already created, so unpause it if the core
        * had it on; microphone_driver_stop() leaves ENABLED as the core set it. */
@@ -18635,6 +18631,7 @@ static bool mic_driver_open_mic_internal(retro_microphone_t* microphone)
    if (!microphone->microphone_context)
       goto error;
 
+   microphone->stalled = false;
    started = (microphone->flags & MICROPHONE_FLAG_ENABLED) != 0;
    if (!microphone_driver_set_mic_state(microphone, started))
       started = false;
@@ -18760,7 +18757,8 @@ static bool mic_driver_open_mic_internal(retro_microphone_t* microphone)
 #endif
    return true;
 error:
-   mic_driver_microphone_handle_free(microphone, false);
+   /* The handle is the core's: left pending. */
+   mic_driver_microphone_handle_free(microphone, true);
    RARCH_ERR("[Microphone] Driver attempted to initialize the microphone but failed.\n");
    return false;
 }
@@ -18883,6 +18881,9 @@ enum retro_capture_status microphone_driver_get_mic_status(
       return RETRO_CAPTURE_STATUS_STOPPED;
    /* Closed, or its device would not open */
    if (!(microphone->flags & MICROPHONE_FLAG_ACTIVE))
+      return RETRO_CAPTURE_STATUS_FAILED;
+   if (     (microphone->flags & MICROPHONE_FLAG_PENDING)
+         && (mic_st->flags & MICROPHONE_DRIVER_FLAG_ACTIVE))
       return RETRO_CAPTURE_STATUS_FAILED;
    if (     (microphone->flags & MICROPHONE_FLAG_PENDING)
          || !(microphone->flags & MICROPHONE_FLAG_ENABLED))
@@ -19473,6 +19474,47 @@ static void microphone_drain_device(microphone_driver_state_t *mic_st,
    }
 }
 
+/* Opens a lost microphone again, on whatever its driver now finds. The
+ * core keeps its handle and gets silence in between. An open can take a
+ * while and this is the core's frame, so the tries get rarer: at once,
+ * then after 1, 2, 4... up to 32 seconds. */
+static bool microphone_driver_reopen(microphone_driver_state_t *mic_st,
+      retro_microphone_t *microphone)
+{
+   const microphone_driver_t *driver = mic_st->driver;
+   retro_time_t now                  = cpu_features_get_time_usec();
+
+   if (!(microphone->flags & MICROPHONE_FLAG_PENDING))
+   {
+      RARCH_WARN("[Microphone] The capture device was lost.\n");
+      mic_driver_microphone_handle_free(microphone, true);
+   }
+   if (mic_st->reopen_tries && now < mic_st->reopen_at)
+      return false;
+
+   /* What the driver holds may be gone along with the device: PipeWire's
+    * connection is, when the daemon restarts. */
+   if (mic_st->reopen_tries || !mic_st->driver_context)
+   {
+      if (mic_st->driver_context && driver->free)
+         driver->free(mic_st->driver_context);
+      mic_st->driver_context = driver->init ? driver->init() : NULL;
+   }
+   if (     mic_st->driver_context
+         && mic_driver_open_mic_internal(microphone)
+         && !driver->mic_alive(mic_st->driver_context,
+               microphone->microphone_context))
+      mic_driver_microphone_handle_free(microphone, true);
+
+   mic_st->reopen_at = cpu_features_get_time_usec()
+         + ((retro_time_t)1000000 << MIN(mic_st->reopen_tries, 5));
+   mic_st->reopen_tries++;
+   if (microphone->flags & MICROPHONE_FLAG_PENDING)
+      return false;
+   RARCH_LOG("[Microphone] Capturing again.\n");
+   return true;
+}
+
 int microphone_driver_read(retro_microphone_t *microphone, int16_t* frames, size_t num_frames)
 {
    uint32_t runloop_flags            = runloop_get_flags();
@@ -19500,6 +19542,20 @@ int microphone_driver_read(retro_microphone_t *microphone, int16_t* frames, size
    /* If the core didn't actually ask for any frames... */
    if (num_frames == 0)
       return 0;
+
+   if (    (microphone->flags & MICROPHONE_FLAG_ENABLED)
+      && !(microphone->flags & MICROPHONE_FLAG_SUSPENDED)
+      && !(is_fastforward || is_slowmo || is_rewind || core_paused))
+   {
+      if (     (microphone->flags & MICROPHONE_FLAG_PENDING)
+            || !mic_st->driver_context || !microphone->microphone_context
+            || !driver->mic_alive(mic_st->driver_context,
+                  microphone->microphone_context))
+         microphone_driver_reopen(mic_st, microphone);
+      else if (mic_st->reopen_tries
+            && cpu_features_get_time_usec() >= mic_st->reopen_at)
+         mic_st->reopen_tries = 0;
+   }
 
    if (   (microphone->flags & MICROPHONE_FLAG_PENDING)
       ||  (microphone->flags & MICROPHONE_FLAG_SUSPENDED)
@@ -19533,20 +19589,6 @@ int microphone_driver_read(retro_microphone_t *microphone, int16_t* frames, size
    /* Why mute the mic when the core isn't running at standard speed?
     * Because I couldn't think of anything useful for the mic to do.
     * If you can, send a PR! */
-
-   /* If the driver or microphone's state haven't been allocated... */
-   if (!mic_st->driver_context || !microphone->microphone_context)
-      return -1;
-
-   /* If the mic isn't active like it should be at this point... */
-   if (!driver->mic_alive(mic_st->driver_context, microphone->microphone_context))
-   {
-      if (!microphone->dead_logged)
-         RARCH_ERR("[Microphone] Mic frontend has the mic enabled, but the backend has it disabled.\n");
-      microphone->dead_logged = true;
-      return -1;
-   }
-   microphone->dead_logged = false;
 
    /* If the core asked for more frames than the ring can hold... */
    if (num_frames > microphone->outgoing_size / sizeof(*frames))
@@ -19798,6 +19840,10 @@ bool microphone_driver_deinit(bool is_reset)
 
    microphone_driver_free_devices_list();
    microphone_driver_close_mic_internal(&mic_st->microphone, is_reset);
+   /* Lost, and the driver with it: there was no context to close it by. */
+   if (!is_reset && !mic_st->driver_context && mic_st->reopen_tries)
+      memset(&mic_st->microphone, 0, sizeof(mic_st->microphone));
+   mic_st->reopen_tries = 0;
 
    if (mic && mic->free)
    {
