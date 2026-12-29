@@ -8662,6 +8662,9 @@ static void check_verbosity_settings(config_file_t *conf,
          configuration_set_bool(settings, settings->bools.log_to_file, tmp_bool);
    }
 
+   if (settings != config_st)
+      return;
+
    /* Set frontend log level */
    if (config_get_uint(conf, "frontend_log_level", &tmp_uint))
       verbosity_set_log_level(tmp_uint);
@@ -9001,9 +9004,48 @@ static void config_media_shortcuts_save(config_file_t *conf, const settings_t *s
    }
 }
 
+/* What a config sets of the device and of the frontend, @settings being
+ * the live ones */
+static void config_apply_frontend(config_file_t *conf, settings_t *settings)
+{
+   frontend_driver_set_sustained_performance_mode(settings->bools.sustained_performance_mode);
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+   /* Also undoes a plan left active by a run that did not exit cleanly. */
+   if (     !frontend_driver_set_power_plan(settings->bools.win32_power_plan,
+               settings->bools.win32_power_plan_idle_disable)
+         && settings->bools.win32_power_plan_idle_disable)
+      frontend_driver_set_power_plan(settings->bools.win32_power_plan, false);
+#endif
+#ifdef HAVE_COMPRESSION
+   rzipstream_set_write_codec(settings->uints.save_compression_codec == 1
+         ? RZIP_CODEC_ZSTD : RZIP_CODEC_DEFLATE);
+#endif
+#ifdef ANDROID
+   android_app_set_window_settings(
+         settings->bools.video_notch_write_over_enable,
+         settings->bools.input_auto_mouse_grab);
+#endif
+   recording_driver_update_streaming_url();
+
+   /* Set, not only written: English does not stand in for another then */
+   msg_hash_set_uint(MSG_HASH_USER_LANGUAGE, config_get_entry(conf, "user_language")
+         ? *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE)
+         : frontend_driver_get_user_language());
+
+   /* Enter Game Mode when the config asks for it. Do NOT clear the
+    * setting when part of it is unavailable (no power profile
+    * service, say): that would silently overwrite the user's
+    * preference in retroarch.cfg. Entering again on a later config
+    * load is a no-op in the frontend driver. */
+   if (     settings->bools.gamemode_enable
+         && frontend_driver_has_gamemode())
+      frontend_driver_set_gamemode(true);
+}
+
 /* Reads @conf, which config_open_file() opened from @path, into
  * @settings and frees it. @without_overrides leaves the active
- * overrides out, for a comparison with them. */
+ * overrides out, for a comparison with them. Only a load of the live
+ * settings has an effect on anything else. */
 static bool config_load_conf(config_file_t *conf, const char *path,
       settings_t *settings, bool without_overrides)
 {
@@ -9038,6 +9080,7 @@ static bool config_load_conf(config_file_t *conf, const char *path,
    struct config_array_setting *array_settings;
    struct config_path_setting *path_settings;
    uint32_t rarch_flags                            = retroarch_get_flags();
+   bool live                                       = settings == config_st;
 
    tmp_str[0]                                      = '\0';
 
@@ -9208,6 +9251,7 @@ static bool config_load_conf(config_file_t *conf, const char *path,
    input_plays_as_hand_out();
 
    /* Special case for perfcnt_enable */
+   if (live)
    {
       bool tmp = false;
       config_get_bool(conf, "perfcnt_enable", &tmp);
@@ -9231,7 +9275,8 @@ static bool config_load_conf(config_file_t *conf, const char *path,
    for (i = 0; i < (unsigned)bool_settings_size; i++)
    {
       bool tmp = false;
-      if (config_get_bool(conf, bool_settings[i].ident, &tmp))
+      if (     (live || config_row_in(settings, bool_settings[i].ptr))
+            && config_get_bool(conf, bool_settings[i].ident, &tmp))
          *bool_settings[i].ptr = tmp;
    }
 
@@ -9287,7 +9332,8 @@ static bool config_load_conf(config_file_t *conf, const char *path,
    for (i = 0; i < (unsigned)uint_settings_size; i++)
    {
       int tmp = 0;
-      if (config_get_int(conf, uint_settings[i].ident, &tmp))
+      if (     (live || config_row_in(settings, uint_settings[i].ptr))
+            && config_get_int(conf, uint_settings[i].ident, &tmp))
       {
          if (tmp < 0 && string_is_equal(uint_settings[i].ident,
                   "audio_wasapi_sh_buffer_length"))
@@ -9501,7 +9547,8 @@ static bool config_load_conf(config_file_t *conf, const char *path,
          &path_settings_size, rows->paths);
    for (i = 0; i < (unsigned)path_settings_size; i++)
    {
-      if (!(path_settings[i].flags & CFG_BOOL_FLG_HANDLE))
+      if (     !(path_settings[i].flags & CFG_BOOL_FLG_HANDLE)
+            || !(live || config_row_in(settings, path_settings[i].ptr)))
          continue;
       /* Expansion only ever cuts the result short, so straight into
        * the field is what a full-size copy cut to it would be */
@@ -9565,11 +9612,14 @@ static bool config_load_conf(config_file_t *conf, const char *path,
 
    config_normalize_video_scalars(settings);
 
-   audio_set_float(AUDIO_ACTION_VOLUME_GAIN, settings->floats.audio_volume);
+   if (live)
+   {
+      audio_set_float(AUDIO_ACTION_VOLUME_GAIN, settings->floats.audio_volume);
 #ifdef HAVE_AUDIOMIXER
-   audio_set_float(AUDIO_ACTION_MIXER_VOLUME_GAIN, settings->floats.audio_mixer_volume);
+      audio_set_float(AUDIO_ACTION_MIXER_VOLUME_GAIN, settings->floats.audio_mixer_volume);
 #endif
-   audio_set_float(AUDIO_ACTION_RATE_CONTROL_DELTA, settings->floats.audio_rate_control_delta);
+      audio_set_float(AUDIO_ACTION_RATE_CONTROL_DELTA, settings->floats.audio_rate_control_delta);
+   }
 
 
 #if defined(HAVE_BLUETOOTH) && defined(_WIN32)
@@ -9960,38 +10010,10 @@ static bool config_load_conf(config_file_t *conf, const char *path,
    }
 #endif
 
-   frontend_driver_set_sustained_performance_mode(settings->bools.sustained_performance_mode);
-#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
-   /* Also undoes a plan left active by a run that did not exit cleanly. */
-   if (     !frontend_driver_set_power_plan(settings->bools.win32_power_plan,
-               settings->bools.win32_power_plan_idle_disable)
-         && settings->bools.win32_power_plan_idle_disable)
-      frontend_driver_set_power_plan(settings->bools.win32_power_plan, false);
-#endif
-#ifdef HAVE_COMPRESSION
-   rzipstream_set_write_codec(settings->uints.save_compression_codec == 1
-         ? RZIP_CODEC_ZSTD : RZIP_CODEC_DEFLATE);
-#endif
-#ifdef ANDROID
-   android_app_set_window_settings(
-         settings->bools.video_notch_write_over_enable,
-         settings->bools.input_auto_mouse_grab);
-#endif
-   recording_driver_update_streaming_url();
-
-   /* Set, not only written: English does not stand in for another then */
-   msg_hash_set_uint(MSG_HASH_USER_LANGUAGE, config_get_entry(conf, "user_language")
-         ? *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE)
-         : frontend_driver_get_user_language());
-
-   /* Enter Game Mode when the config asks for it. Do NOT clear the
-    * setting when part of it is unavailable (no power profile
-    * service, say): that would silently overwrite the user's
-    * preference in retroarch.cfg. Entering again on a later config
-    * load is a no-op in the frontend driver. */
-   if (     settings->bools.gamemode_enable
-         && frontend_driver_has_gamemode())
-      frontend_driver_set_gamemode(true);
+   /* What is set from here on is the device's and the frontend's, and is to
+    * go by the live settings only */
+   if (live)
+      config_apply_frontend(conf, settings);
 
    /* If this is the first run of an existing installation
     * after the independent favourites playlist size limit was
@@ -12783,6 +12805,61 @@ bool config_save_video_game_layouts(const char *library_name,
    return ret;
 }
 
+/* What the config on disk says of the settings that the frontend keeps
+ * itself (config_row_in()): a load for comparison does not read those. */
+typedef struct
+{
+   const char *ident[8];
+   bool        bools[8];
+   unsigned    count;
+   unsigned    language;
+} config_frontend_base_t;
+
+static config_frontend_base_t *config_frontend_base_new(config_file_t *conf,
+      settings_t *settings)
+{
+   int i;
+   int tmp                      = 0;
+   int size                     = SETTINGS_BOOL_COUNT_MAX;
+   config_frontend_base_t *base = (config_frontend_base_t*)calloc(1, sizeof(*base));
+   union config_setting_rows *rows =
+         (union config_setting_rows*)malloc(sizeof(*rows));
+   if (!base || !rows)
+   {
+      free(base);
+      free(rows);
+      return NULL;
+   }
+   memset(rows->bools, 0, sizeof(rows->bools));
+   populate_settings_bool_into(settings, &size, rows->bools);
+   for (i = 0; i < size && base->count < ARRAY_SIZE(base->ident); i++)
+   {
+      const struct config_bool_setting *row = &rows->bools[i];
+      if (!row->ptr || config_row_in(settings, row->ptr))
+         continue;
+      base->ident[base->count] = row->ident;
+      base->bools[base->count] = (row->flags & CFG_BOOL_FLG_DEF_ENABLE) && row->def;
+      if (conf)
+         config_get_bool(conf, row->ident, &base->bools[base->count]);
+      base->count++;
+   }
+   free(rows);
+   base->language = frontend_driver_get_user_language();
+   if (conf && config_get_int(conf, "user_language", &tmp))
+      base->language = (unsigned)tmp;
+   return base;
+}
+
+static const bool *config_frontend_base_bool(const config_frontend_base_t *base,
+      const char *ident)
+{
+   unsigned i;
+   for (i = 0; base && i < base->count; i++)
+      if (string_is_equal(base->ident[i], ident))
+         return &base->bools[i];
+   return NULL;
+}
+
 /**
  * config_save_overrides:
  * @path            : Path that shall be written to.
@@ -12840,6 +12917,7 @@ int8_t config_save_overrides(enum override_type type,
    bool savefile_cmdline                       = false;
    bool savestate_cmdline                      = false;
    settings_t *overrides                       = config_st;
+   config_frontend_base_t *front               = NULL;
    int bool_settings_size                      = SETTINGS_BOOL_COUNT_MAX;
    int float_settings_size                     = SETTINGS_FLOAT_COUNT_MAX;
    int int_settings_size                       = SETTINGS_INT_COUNT_MAX;
@@ -12948,6 +13026,7 @@ int8_t config_save_overrides(enum override_type type,
    config_path_strip_trailing_slash(base_savestate);
 
    /* Read before the load merges anything into it, and frees it */
+   front = config_frontend_base_new(base_conf, overrides);
    if (base_conf)
    {
       if (!config_load_conf(base_conf, path_config, settings, true))
@@ -12989,7 +13068,7 @@ int8_t config_save_overrides(enum override_type type,
          const struct config_bool_setting *row = &rows->bools[i];
          const bool *base = (const bool*)config_row_twin(
                overrides, settings, row->ptr);
-         if (!base)
+         if (!base && !(base = config_frontend_base_bool(front, row->ident)))
             continue;
          if (string_starts_with(row->ident, "input_turbo"))
             continue;
@@ -13035,7 +13114,14 @@ int8_t config_save_overrides(enum override_type type,
          const unsigned *base = (const unsigned*)config_row_twin(
                overrides, settings, row->ptr);
          if (!base)
+         {
+            /* The language is the only one */
+            unsigned chosen = *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE_CHOSEN);
+            if (     front && row->ptr == msg_hash_get_uint(MSG_HASH_USER_LANGUAGE)
+                  && front->language != chosen)
+               config_set_uint(conf, row->ident, chosen);
             continue;
+         }
          if (string_starts_with(row->ident, "input_turbo"))
             continue;
 
@@ -13166,6 +13252,19 @@ int8_t config_save_overrides(enum override_type type,
       }
 
       free(rows);
+
+#ifdef HAVE_NETWORKGAMEPAD
+      for (i = 0; i < MAX_USERS; i++)
+      {
+         char cfg[64];
+         if (settings->bools.network_remote_enable_user[i]
+               == overrides->bools.network_remote_enable_user[i])
+            continue;
+         snprintf(cfg, sizeof(cfg), "network_remote_enable_user_p%u", i + 1);
+         config_set_string(conf, cfg,
+               overrides->bools.network_remote_enable_user[i] ? "true" : "false");
+      }
+#endif
 
       for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
       {
@@ -13498,6 +13597,7 @@ restore_binds:
    input_plays_as_copy_restore(input_override_plays_as);
 
    free(settings);
+   free(front);
    input_config_binds_copy_free(input_override_binds);
    input_plays_as_copy_free(input_override_plays_as);
 
