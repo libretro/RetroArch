@@ -810,6 +810,7 @@ struct menu_state
    struct
    {
       enum msg_hash_enums id;
+      float zone;
       uint16_t triggers[2];
       int16_t raw[2][2];
       int16_t output[2][2];

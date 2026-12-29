@@ -18,13 +18,19 @@ static void menu_pad_texture(gfx_display_t *disp, void *userdata, unsigned dims,
    gfx_display_draw(disp->dispctx, &draw, userdata, dims);
 }
 
-/* One white coverage mask for all round caps, created on first use. */
-static uintptr_t menu_pad_disc(void)
+/* A single alpha mask for the current annulus. Rebuild only on a
+ * setting change, never for movement. The circle texture handles
+ * filled deadzones and the two live markers. */
+static uintptr_t menu_pad_mask(float ratio)
 {
-   if (!pad_disc && gfx_surface_still(&pad_disc, TEXTURE_FILTER_LINEAR))
+   static float last_ratio;
+   gfx_surface_t **surface = ratio > 0.0f ? &pad_zone : &pad_disc;
+   if (!*surface || (ratio > 0.0f && last_ratio != ratio))
    {
       struct texture_image img = {0};
       unsigned i;
+      if (!*surface && !gfx_surface_still(surface, TEXTURE_FILTER_LINEAR))
+         return 0;
       img.width = img.height = 128;
       img.pixels = (uint32_t*)malloc(128 * 128 * sizeof(*img.pixels));
       if (!img.pixels)
@@ -33,15 +39,24 @@ static uintptr_t menu_pad_disc(void)
       {
          float x = (int)(i % 128) - 63.5f;
          float y = (int)(i / 128) - 63.5f;
-         float coverage = 64.5f - sqrtf(x*x + y*y);
+         float r = sqrtf(x*x + y*y);
+         float coverage = ratio > 0.0f ? MIN(64.5f - r, r - ratio * 64 + 0.5f) : 64.5f - r;
          unsigned alpha = (unsigned)(255 * MIN(1.0f, MAX(0.0f, coverage)));
          img.pixels[i] = (alpha << 24) | 0xffffffu;
       }
       img.supports_rgba = gfx_surface_wants_rgba();
-      gfx_surface_submit_image_now_borrowed(pad_disc, &img);
+      if (!gfx_surface_submit_image_now_borrowed(*surface, &img))
+      {
+         free(img.pixels);
+         gfx_surface_free(*surface);
+         *surface = NULL;
+         return 0;
+      }
       free(img.pixels);
+      if (ratio > 0.0f)
+         last_ratio = ratio;
    }
-   return GFX_SURFACE_HANDLE(pad_disc);
+   return GFX_SURFACE_HANDLE(*surface);
 }
 
 /* Software menus share the contour mask. Emit solid runs through the
@@ -74,7 +89,7 @@ static void menu_stick_gpu(gfx_display_t *disp, void *ctx, unsigned dims,
    float key[16]  = COLOR_HEX_TO_FLOAT(0x171C24, 1.0f);
    float on[16]   = COLOR_HEX_TO_FLOAT(0x35E6DE, 1.0f);
    math_matrix_4x4 *matrix = gfx_display_icon_mvp(disp, ctx);
-   uintptr_t disc = menu_pad_disc();
+   uintptr_t disc = menu_pad_mask(0.0f);
    int cap = diameter * 25 / 35;
    int face = diameter * 19 / 35;
    menu_pad_texture(disp, ctx, dims, diameter, diameter, disc,
@@ -100,7 +115,7 @@ static void menu_stick_sw(void *ctx, unsigned dims, menu_grid_rect_t rect,
 /* Paired trigger wells with a sliding cap. The lit travel above
  * the cap shows the pressure left after applying the deadzone. */
 static void menu_trigger_draw(void *ctx, unsigned dims, menu_grid_rect_t rect,
-      int x, int y, int d, unsigned pressure, bool right)
+      int x, int y, int d, unsigned pressure, float zone, bool right)
 {
    int w = d * 2 / 5;
    int h = d / 4;
@@ -117,6 +132,10 @@ static void menu_trigger_draw(void *ctx, unsigned dims, menu_grid_rect_t rect,
    if (pull)
       rect(ctx, dims, left + inset, top + inset, w - 2 * inset, pull, 0xff35e6de);
    rect(ctx, dims, left + inset, cap, w - 2 * inset, h, 0xff171c24);
+   /* Keep the ignored part of the track visible beside the cap. */
+   if (zone > 0.0f)
+      rect(ctx, dims, left, top + inset, inset, MAX(1, (int)(travel * zone + 0.5f)),
+            0xffedf1f6);
    if (h < 7)
       return;
    /* Bitmap L/R marks also work with the software menus. */
@@ -134,17 +153,53 @@ static void menu_trigger_draw(void *ctx, unsigned dims, menu_grid_rect_t rect,
       rect(ctx, dims, x - u, cap + 4*u, 3*u, u, ink);
 }
 
+static void menu_zone_draw(gfx_display_t *disp, void *ctx, unsigned dims,
+      menu_grid_rect_t rect, int x, int y, int inner, int outer, uint32_t color)
+{
+   if (rect)
+   {
+      int j;
+      if (!inner)
+      {
+         menu_pad_circle(ctx, dims, rect, x, y, outer, color);
+         return;
+      }
+      for (j = -outer; j <= outer; j++)
+      {
+         int end = (int)sqrt((double)(outer * outer - j * j));
+         if (abs(j) < inner)
+         {
+            int start = (int)sqrt((double)(inner * inner - j * j));
+            rect(ctx, dims, x - end, y + j, end - start + 1, 1, color);
+            rect(ctx, dims, x + start, y + j, end - start + 1, 1, color);
+         }
+         else
+            rect(ctx, dims, x - end, y + j, 2 * end + 1, 1, color);
+      }
+   }
+   else
+   {
+      float rgba[16] = COLOR_HEX_TO_FLOAT(color, (color >> 24) / 255.0f);
+      menu_pad_texture(disp, ctx, dims, 2 * outer, 2 * outer,
+            menu_pad_mask((float)inner / outer),
+            x - outer, y - outer, rgba, gfx_display_icon_mvp(disp, ctx));
+   }
+}
+
 void menu_stick_preview_draw(gfx_display_t *disp, void *ctx, unsigned dims,
       int right, int top, int bottom, int selected_y, int gutter,
       menu_grid_rect_t rect)
 {
    const struct menu_state *menu = menu_state_get_ptr();
    int d, x, y;
+   float zone = menu->stick_preview.zone;
    unsigned i = 0;
    const int16_t *l = menu->stick_preview.raw[0];
    const int16_t *r = menu->stick_preview.raw[1];
    if (!menu_setting_has_analog_preview(menu->stick_preview.id))
       return;
+   if (!(zone >= 0.0f && zone <= 1.0f))
+      zone = 0.0f;
    /* Prefer a click, then the stick with the most physical travel. */
    if (menu->stick_preview.clicked[1] || (!menu->stick_preview.clicked[0]
          && (float)r[0]*r[0] + (float)r[1]*r[1] > (float)l[0]*l[0] + (float)l[1]*l[1]))
@@ -173,7 +228,7 @@ void menu_stick_preview_draw(gfx_display_t *disp, void *ctx, unsigned dims,
       }
       for (i = 0; i < 2; i++)
          menu_trigger_draw(ctx, dims, rect, x + (i ? d/4 : -d/4), y,
-               d, menu->stick_preview.triggers[i], i != 0);
+               d, menu->stick_preview.triggers[i], zone, i != 0);
       return;
    }
    if (rect)
@@ -184,8 +239,42 @@ void menu_stick_preview_draw(gfx_display_t *disp, void *ctx, unsigned dims,
       gfx_display_blend_begin(disp->dispctx, ctx);
       menu_stick_gpu(disp, ctx, dims, x, y, d,
             menu->stick_preview.output[i], menu->stick_preview.clicked[i]);
-      gfx_display_blend_end(disp->dispctx, ctx);
    }
+   else
+      return;
+
+   {
+      int dot = MAX(1, d / 55);
+      int radius = d / 2 - dot - 1;
+      int px = x, py = y, ox = x, oy = y;
+      if (zone > 0.0f)
+      {
+         int outer = MAX(1, (int)(radius * zone + 0.5f));
+         int inner = 0;
+         enum msg_hash_enums label = menu_analog_label(menu->stick_preview.id);
+         if (label == MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE)
+         {
+            inner = radius - outer;
+            outer = radius;
+         }
+         else if (label == MENU_ENUM_LABEL_INPUT_ANALOG_ANTI_DEADZONE)
+            inner = MAX(0, outer - dot);
+         menu_zone_draw(disp, ctx, dims, rect, x, y, inner, outer,
+               rect ? 0xffaeb9c7 : 0x88ffffff);
+      }
+      /* Plot physical and adjusted axes on the same stationary scale. */
+      menu_stick_offset(menu->stick_preview.raw[i], radius, &px, &py);
+      menu_stick_offset(menu->stick_preview.output[i], radius, &ox, &oy);
+      if (px != x || py != y)
+      {
+         menu_zone_draw(disp, ctx, dims, rect, px, py, 0, dot + 1, 0xff171c24);
+         menu_zone_draw(disp, ctx, dims, rect, px, py, 0, dot, 0xffffffff);
+      }
+      if (ox != x || oy != y)
+         menu_zone_draw(disp, ctx, dims, rect, ox, oy, 0, MAX(1, dot * 2 / 3), 0xff35e6de);
+   }
+   if (!rect)
+      gfx_display_blend_end(disp->dispctx, ctx);
 }
 
 #ifdef HAVE_REMOTE_RETROPAD
@@ -424,7 +513,7 @@ void menu_pad_draw(gfx_display_t *disp, void *userdata, unsigned dims,
    line_height = font->metrics.height;
    centre = (font->metrics.ascender - font->metrics.descender) / 2;
    matrix = gfx_display_icon_mvp(disp, userdata);
-   disc = menu_pad_disc();
+   disc = menu_pad_mask(0.0f);
 
 #define PAD_X(x) (cx + (int)(((x) - 128) * scale))
 #define PAD_Y(y) (cy + (int)(((y) - 112) * scale))

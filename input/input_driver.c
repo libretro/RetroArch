@@ -22861,6 +22861,23 @@ static unsigned input_menu_stick_preview(input_driver_state_t *st,
    memset(&menu->stick_preview, 0, sizeof(menu->stick_preview));
    menu->stick_preview.id = cbs->enum_idx;
    port = menu_analog_port(cbs->enum_idx);
+   switch (menu_analog_label(cbs->enum_idx))
+   {
+      case MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE:
+         menu->stick_preview.zone = st->port_deadzone[port][0];
+         break;
+      case MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE:
+         menu->stick_preview.zone = st->port_deadzone[port][1];
+         break;
+      case MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE:
+         menu->stick_preview.zone = st->stick_outer[port];
+         break;
+      case MENU_ENUM_LABEL_INPUT_ANALOG_ANTI_DEADZONE:
+         menu->stick_preview.zone = st->stick_anti[port];
+         break;
+      default:
+         break;
+   }
    info.joy_idx = settings->uints.input_joypad_index[port];
    if (!joypad || info.joy_idx >= MAX_USERS || port >= settings->uints.input_max_users)
       return MAX_USERS;

@@ -437,6 +437,7 @@ const menu_ctx_driver_t *menu_ctx_drivers[] = {
 
 static struct menu_state menu_driver_state = { 0 };
 static gfx_surface_t *pad_disc;
+static gfx_surface_t *pad_zone;
 #ifdef HAVE_REMOTE_RETROPAD
 static struct
 {
@@ -21908,6 +21909,8 @@ void menu_button_textures_free(void)
    }
    pad_preview.shell = NULL;
 #endif
+   gfx_surface_free(pad_zone);
+   pad_zone = NULL;
    gfx_surface_free(pad_disc);
    pad_disc = NULL;
 #ifdef HAVE_OVERLAY

@@ -5551,14 +5551,16 @@ static void lane_menu_playlist_stick(void)
          settings->floats.input_player_analog_trigger_deadzone[0] = 0.25f;
          input_driver_deadzones_refresh();
          menu_stick_bit(FILE_TYPE_NONE, RETRO_DEVICE_ID_JOYPAD_RIGHT);
-         CHECK(menu->stick_preview.triggers[0] == 0
+         CHECK(menu->stick_preview.zone == 0.25f
+               && menu->stick_preview.triggers[0] == 0
                && menu->stick_preview.triggers[1] > 0
                && menu->stick_preview.triggers[1] < 30000,
                "trigger preview: suppress small pulls and rescale larger pulls");
          settings->floats.input_player_analog_trigger_deadzone[0] = 0.0f;
          input_driver_deadzones_refresh();
          menu_stick_bit(FILE_TYPE_NONE, RETRO_DEVICE_ID_JOYPAD_RIGHT);
-         CHECK(menu->stick_preview.triggers[0] == 8000
+         CHECK(menu->stick_preview.zone == 0.0f
+               && menu->stick_preview.triggers[0] == 8000
                && menu->stick_preview.triggers[1] == 30000,
                "trigger preview: update both pressures immediately");
          settings->floats.input_player_analog_trigger_deadzone[0] = dz;
