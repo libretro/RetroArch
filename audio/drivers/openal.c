@@ -1104,16 +1104,31 @@ typedef struct
 static void *al_mic_init(void)
 {
    al_capture_api_t *api;
+   /* An object pointer cast to a function pointer is not legal C. */
+   union
+   {
+      void *p;
+      ALCdevice *(ALC_APIENTRY *open)(const ALCchar*, ALCuint, ALCenum, ALCsizei);
+      ALCboolean (ALC_APIENTRY *close)(ALCdevice*);
+      void (ALC_APIENTRY *start)(ALCdevice*);
+      void (ALC_APIENTRY *stop)(ALCdevice*);
+      void (ALC_APIENTRY *samples)(ALCdevice*, ALCvoid*, ALCsizei);
+   } sym;
    if (!alcIsExtensionPresent(NULL, "ALC_EXT_CAPTURE"))
       return NULL;
    api = (al_capture_api_t*)malloc(sizeof(*api));
    if (!api)
       return NULL;
-   api->open = (ALCdevice *(ALC_APIENTRY *)(const ALCchar*, ALCuint, ALCenum, ALCsizei))alcGetProcAddress(NULL, "alcCaptureOpenDevice");
-   api->close = (ALCboolean (ALC_APIENTRY *)(ALCdevice*))alcGetProcAddress(NULL, "alcCaptureCloseDevice");
-   api->start = (void (ALC_APIENTRY *)(ALCdevice*))alcGetProcAddress(NULL, "alcCaptureStart");
-   api->stop = (void (ALC_APIENTRY *)(ALCdevice*))alcGetProcAddress(NULL, "alcCaptureStop");
-   api->samples = (void (ALC_APIENTRY *)(ALCdevice*, ALCvoid*, ALCsizei))alcGetProcAddress(NULL, "alcCaptureSamples");
+   sym.p = alcGetProcAddress(NULL, "alcCaptureOpenDevice");
+   api->open = sym.open;
+   sym.p = alcGetProcAddress(NULL, "alcCaptureCloseDevice");
+   api->close = sym.close;
+   sym.p = alcGetProcAddress(NULL, "alcCaptureStart");
+   api->start = sym.start;
+   sym.p = alcGetProcAddress(NULL, "alcCaptureStop");
+   api->stop = sym.stop;
+   sym.p = alcGetProcAddress(NULL, "alcCaptureSamples");
+   api->samples = sym.samples;
    if (api->open && api->close && api->start && api->stop && api->samples)
       return api;
    free(api);
