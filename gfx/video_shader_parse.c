@@ -1035,11 +1035,19 @@ bool video_shader_source_ident_is_slang(const char *ident)
    return string_is_equal(path_get_extension(ident), "slang");
 }
 
+char *video_shader_cache_root(void)
+{
+   const settings_t *settings = config_get_ptr();
+   return settings && *settings->paths.directory_cache
+      ? strdup(settings->paths.directory_cache) : NULL;
+}
+
 /* Where entry @key of cache @kind lives. A key is letters and digits,
- * so it is only ever a file name in that directory. @dir receives the
- * directory, for a writer to create. */
+ * so it is only ever a file name in that directory. @root: the cache
+ * directory, or NULL for the settings' one. @dir receives the directory,
+ * for a writer to create. */
 static bool video_shader_cache_path(enum video_shader_cache_kind kind,
-      const char *key, char *dir, size_t dir_len, char *s, size_t len)
+      const char *root, const char *key, char *dir, size_t dir_len, char *s, size_t len)
 {
    char        name[96];
    const char *k;
@@ -1059,25 +1067,28 @@ static bool video_shader_cache_path(enum video_shader_cache_kind kind,
       case VIDEO_SHADER_CACHE_VULKAN_PIPELINE:
       case VIDEO_SHADER_CACHE_DXBC:
          {
-            settings_t *settings = config_get_ptr();
-            if (!settings || !*settings->paths.directory_cache)
+            if (!root)
+            {
+               settings_t *settings = config_get_ptr();
+               if (!settings)
+                  return false;
+               root = settings->paths.directory_cache;
+            }
+            if (!*root)
                return false;
             if (kind == VIDEO_SHADER_CACHE_SPIRV)
             {
-               fill_pathname_join_special(dir,
-                     settings->paths.directory_cache, "spirv", dir_len);
+               fill_pathname_join_special(dir, root, "spirv", dir_len);
                suffix = ".spirv";
             }
             else if (kind == VIDEO_SHADER_CACHE_DXBC)
             {
-               fill_pathname_join_special(dir,
-                     settings->paths.directory_cache, "dxbc", dir_len);
+               fill_pathname_join_special(dir, root, "dxbc", dir_len);
                suffix = ".dxbc";
             }
             else
             {
-               fill_pathname_join_special(dir,
-                     settings->paths.directory_cache, "vkpipeline", dir_len);
+               fill_pathname_join_special(dir, root, "vkpipeline", dir_len);
                suffix = ".bin";
             }
          }
@@ -1100,6 +1111,12 @@ static bool video_shader_cache_path(enum video_shader_cache_kind kind,
 bool video_shader_cache_map(enum video_shader_cache_kind kind,
       const char *key, video_shader_cache_view_t *view)
 {
+   return video_shader_cache_map_in(kind, NULL, key, view);
+}
+
+bool video_shader_cache_map_in(enum video_shader_cache_kind kind,
+      const char *root, const char *key, video_shader_cache_view_t *view)
+{
    char    dir[DIR_MAX_LENGTH];
    char    path[PATH_MAX_LENGTH];
    void   *data = NULL;
@@ -1112,7 +1129,7 @@ bool video_shader_cache_map(enum video_shader_cache_kind kind,
    view->mapped = NULL;
    view->heap   = NULL;
 
-   if (!video_shader_cache_path(kind, key, dir, sizeof(dir),
+   if (!video_shader_cache_path(kind, root, key, dir, sizeof(dir),
             path, sizeof(path)))
       return false;
 
@@ -1172,12 +1189,18 @@ void video_shader_cache_unmap(video_shader_cache_view_t *view)
 bool video_shader_cache_write(enum video_shader_cache_kind kind,
       const char *key, const void *data, size_t len)
 {
+   return video_shader_cache_write_in(kind, NULL, key, data, len);
+}
+
+bool video_shader_cache_write_in(enum video_shader_cache_kind kind,
+      const char *root, const char *key, const void *data, size_t len)
+{
    char dir[DIR_MAX_LENGTH];
    char path[PATH_MAX_LENGTH];
 
    if (!data || !len || len > (size_t)-1 / 2)
       return false;
-   if (!video_shader_cache_path(kind, key, dir, sizeof(dir),
+   if (!video_shader_cache_path(kind, root, key, dir, sizeof(dir),
             path, sizeof(path)))
       return false;
    if (!path_is_directory(dir) && !path_mkdir(dir))

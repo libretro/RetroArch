@@ -19,6 +19,7 @@
 #include <stddef.h>
 
 #include <boolean.h>
+#include <retro_atomic.h>
 #ifdef HAVE_THREADS
 #include <rthreads/rthreads.h>
 #endif
@@ -36,6 +37,8 @@ typedef struct d3d_pass_codes
    slock_t *lock;
    scond_t *cond;
 #endif
+   char *cache;               /* the shader cache's directory, or NULL */
+   retro_atomic_int_t dropped;
 } d3d_pass_codes_t;
 
 /* The set's own: it lies there until d3d_pass_codes_free() */
@@ -46,6 +49,11 @@ typedef struct d3d_pass_code
 } d3d_pass_code_t;
 
 bool d3d_pass_codes_init(d3d_pass_codes_t *codes);
+
+/* Nobody waits for the set's compiles any more: those that run say
+ * nothing of a source that does not compile. They read no setting, so one
+ * may go on while the program ends. */
+void d3d_pass_codes_drop(d3d_pass_codes_t *codes);
 
 /* With no compile running. A zeroed set is an empty one. */
 void d3d_pass_codes_free(d3d_pass_codes_t *codes);

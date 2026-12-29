@@ -72,6 +72,9 @@ uint64_t cpu_features_get(void) { return 0; }
 
 UINT32 d3d_compiler_id(void) { return compiler_id; }
 
+/* whether the last compile was told that nobody waits for it */
+static int told_dropped;
+
 static bool compile(const char *src, size_t len, LPCSTR entry, bool cg,
       LPCSTR target, D3DBlob *out)
 {
@@ -95,18 +98,20 @@ static bool compile(const char *src, size_t len, LPCSTR entry, bool cg,
    return true;
 }
 
-bool d3d_compile(const char *src, size_t len, LPCSTR name, LPCSTR entry,
-      LPCSTR target, D3DBlob *out)
+bool d3d_compile_for(const char *src, size_t len, LPCSTR name, LPCSTR entry,
+      LPCSTR target, D3DBlob *out, retro_atomic_int_t *dropped)
 {
    (void)name;
+   told_dropped = retro_atomic_load_acquire_int(dropped);
    return !strcmp(entry, "main")
       && compile(src, len, entry, false, target, out);
 }
 
 bool d3d_compile_cg(const char *src, size_t len, LPCSTR name, LPCSTR entry,
-      LPCSTR target, D3DBlob *out)
+      LPCSTR target, D3DBlob *out, retro_atomic_int_t *dropped)
 {
    (void)name;
+   (void)dropped;
    return compile(src, len, entry, true, target, out);
 }
 
@@ -121,10 +126,19 @@ static struct
 static unsigned           num_stored;
 static retro_atomic_int_t views;
 
-bool video_shader_cache_map(enum video_shader_cache_kind kind,
-      const char *key, video_shader_cache_view_t *view)
+/* The settings' directory: NULL once they are gone */
+static const char *settings_root = "cache";
+
+char *video_shader_cache_root(void)
+{
+   return settings_root ? strdup(settings_root) : NULL;
+}
+
+bool video_shader_cache_map_in(enum video_shader_cache_kind kind,
+      const char *root, const char *key, video_shader_cache_view_t *view)
 {
    unsigned i;
+   CHECK(root && !strcmp(root, "cache"), "read in the directory of the set");
    memset(view, 0, sizeof(*view));
    for (i = 0; i < num_stored; i++)
    {
@@ -145,10 +159,11 @@ void video_shader_cache_unmap(video_shader_cache_view_t *view)
    memset(view, 0, sizeof(*view));
 }
 
-bool video_shader_cache_write(enum video_shader_cache_kind kind,
-      const char *key, const void *data, size_t len)
+bool video_shader_cache_write_in(enum video_shader_cache_kind kind,
+      const char *root, const char *key, const void *data, size_t len)
 {
    unsigned i;
+   CHECK(root && !strcmp(root, "cache"), "stored in the directory of the set");
    for (i = 0; i < num_stored; i++)
       if (!strcmp(stored[i].key, key))
          break;
@@ -279,6 +294,27 @@ int main(void)
    CHECK(took(&last) == 1, "compiles its own");
    d3d_pass_codes_free(&codes);
    d3d_pass_codes_free(&codes);
+
+   /* A compile that the program's end leaves behind: no setting is read,
+    * and it still stores what it made */
+   {
+      unsigned had = num_stored;
+      d3d_pass_codes_init(&codes);
+      settings_root = NULL;
+      CHECK(d3d_pass_code_get(&codes, "late", "p", "ps_5_0", &code)
+            && !told_dropped && num_stored == had + 1,
+            "stored with the settings gone");
+      d3d_pass_codes_drop(&codes);
+      CHECK(!d3d_pass_code_get(&codes, "broken late", "p", "ps_5_0", &code)
+            && told_dropped, "told that nobody waits");
+      took(&last);
+      d3d_pass_codes_free(&codes);
+      d3d_pass_codes_init(&codes);
+      CHECK(d3d_pass_code_get(&codes, "late", "p", "ps_5_0", &code)
+            && took(&last) == 1 && num_stored == had + 1,
+            "without a cache it is compiled and not stored");
+      d3d_pass_codes_free(&codes);
+   }
    CHECK(!retro_atomic_load_acquire_int(&blobs)
          && !retro_atomic_load_acquire_int(&views), "nothing held");
 

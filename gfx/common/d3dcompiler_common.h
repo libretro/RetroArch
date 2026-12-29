@@ -17,6 +17,7 @@
 #define _D3DCOMPILER_COMMON_H
 
 #include <retro_inline.h>
+#include <retro_atomic.h>
 #include <boolean.h>
 
 #include "../include/dxsdk/d3dcompiler.h"
@@ -35,9 +36,16 @@ UINT32 d3d_compiler_id(void);
 bool d3d_compile(const char* src, size_t len,
       LPCSTR src_name, LPCSTR entrypoint, LPCSTR target, D3DBlob* out);
 
+/* The same, saying nothing of a source that does not compile once
+ * @dropped, if given, is set */
+bool d3d_compile_for(const char* src, size_t len,
+      LPCSTR src_name, LPCSTR entrypoint, LPCSTR target, D3DBlob* out,
+      retro_atomic_int_t *dropped);
+
 /* The same for @src in Cg's syntax, as Direct3D 9's presets have it */
 bool d3d_compile_cg(const char* src, size_t len,
-      LPCSTR src_name, LPCSTR entrypoint, LPCSTR target, D3DBlob* out);
+      LPCSTR src_name, LPCSTR entrypoint, LPCSTR target, D3DBlob* out,
+      retro_atomic_int_t *dropped);
 
 bool d3d_compile_from_file(LPCWSTR filename, LPCSTR entrypoint, LPCSTR target, D3DBlob* out);
 

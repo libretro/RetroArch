@@ -5749,6 +5749,7 @@ static void d3d12_deferred_state_free(
 
    /* to the builds not begun: there is no load to build for */
    retro_atomic_store_release_int(&ds->failed, 1);
+   d3d_pass_codes_drop(&ds->codes);
 
    if (ds->tpl)
    {
@@ -5803,7 +5804,8 @@ static void d3d12_deferred_build_pass(D3D12Device device,
 
    if (!p->pipe)
    {
-      RARCH_ERR("[D3D12] Deferred: failed to create pipeline for pass %u.\n", i);
+      if (!retro_atomic_load_acquire_int(&ds->codes.dropped))
+         RARCH_ERR("[D3D12] Deferred: failed to create pipeline for pass %u.\n", i);
       retro_atomic_store_release_int(&ds->failed, 1);
       return;
    }
@@ -5835,6 +5837,9 @@ struct d3d12_build_task
 static void d3d12_build_task_handler(retro_task_t *task)
 {
    struct d3d12_build_task *b = (struct d3d12_build_task*)task->state;
+   /* nor is one still queued as the program ends begun */
+   if (task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
+      retro_atomic_store_release_int(&b->ds->failed, 1);
    /* a load that ended needs none of what is still queued */
    if (!retro_atomic_load_acquire_int(&b->ds->failed))
       d3d12_deferred_build_pass(b->device, b->root, b->heap, b->ds, b->pass);
@@ -5872,7 +5877,10 @@ static void d3d12_deferred_build(d3d12_video_t *d3d12,
          retro_atomic_fetch_add_int(&ds->building, 1);
          task->handler = d3d12_build_task_handler;
          task->state   = b;
-         task->flags  |= RETRO_TASK_FLG_MUTE | RETRO_TASK_FLG_PARALLEL;
+         /* a compile may take many seconds and holds all that it uses:
+          * the end of the program does not wait for it */
+         task->flags  |= RETRO_TASK_FLG_MUTE | RETRO_TASK_FLG_PARALLEL
+            | RETRO_TASK_FLG_DETACHABLE;
          if (task_queue_push(task))
             return;
          /* refused: the task is still ours, and the build is too */

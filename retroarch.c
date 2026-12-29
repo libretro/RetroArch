@@ -7589,6 +7589,21 @@ void retroarch_save_for_suspend(void)
  * whatever survives the bound meets the old abandonment, now the
  * fallback instead of the rule. Scheduled-for-later tasks (a set
  * 'when') do not hold the wait and are dropped as designed. */
+static bool retroarch_task_holds_exit(retro_task_t *task, void *data)
+{
+   (void)data;
+   return !(task_get_flags(task) & RETRO_TASK_FLG_DETACHABLE);
+}
+
+static bool retroarch_tasks_hold_exit(void *data)
+{
+   task_finder_data_t find;
+   (void)data;
+   find.func     = retroarch_task_holds_exit;
+   find.userdata = NULL;
+   return task_queue_find(&find);
+}
+
 void retroarch_drain_tasks_for_exit(void)
 {
    task_content_cancel_session_load(CONTENT_SESSION_CANCEL_QUIT);
@@ -7598,7 +7613,9 @@ void retroarch_drain_tasks_for_exit(void)
    audio_driver_mixer_shutdown();
 #endif
    task_queue_reset();
-   task_queue_wait_timeout(NULL, NULL, 3 * 1000 * 1000);
+   /* task_queue_deinit() leaves behind what needs nothing torn down */
+   task_queue_wait_timeout(retroarch_tasks_hold_exit, NULL,
+         3 * 1000 * 1000);
 }
 
 void main_exit(void *args)

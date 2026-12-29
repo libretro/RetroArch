@@ -563,6 +563,15 @@ void video_shader_cache_unmap(video_shader_cache_view_t *view);
 bool video_shader_cache_write(enum video_shader_cache_kind kind,
       const char *key, const void *data, size_t len);
 
+/* The same two with @root for the cache directory, as
+ * video_shader_cache_root() copied it from the settings (the caller's to
+ * free, NULL for none): for a task that may outlast those. */
+char *video_shader_cache_root(void);
+bool video_shader_cache_map_in(enum video_shader_cache_kind kind,
+      const char *root, const char *key, video_shader_cache_view_t *view);
+bool video_shader_cache_write_in(enum video_shader_cache_kind kind,
+      const char *root, const char *key, const void *data, size_t len);
+
 RETRO_END_DECLS
 
 #endif

@@ -135,6 +135,14 @@ static void deferred_handler(retro_task_t *task)
    task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
 }
 
+/* A detachable task on a worker of its own, in a call that takes no
+ * notice of anything for longer than the drain and the deinit wait */
+static void stuck_handler(retro_task_t *task)
+{
+   retro_sleep(8000);
+   task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+}
+
 static retro_task_t *make_task(retro_task_handler_t handler,
       retro_task_callback_t cb, retro_task_handler_t cleanup)
 {
@@ -265,6 +273,14 @@ int main(int argc, char *argv[])
       task_queue_push(t);
    }
 
+   if (!old_order && (t = make_task(stuck_handler, NULL, NULL)))
+   {
+      t->flags           |= RETRO_TASK_FLG_MUTE | RETRO_TASK_FLG_PARALLEL
+         | RETRO_TASK_FLG_DETACHABLE;
+      t->parallel_workers = 1;
+      task_queue_push(t);
+   }
+
    /* Let the worker pick the aware task up so cancellation lands on
     * a running handler, the harder case. */
    retro_sleep(50);
@@ -286,13 +302,16 @@ int main(int argc, char *argv[])
       CHECK(deferred_touched == 0,
             "the scheduled-for-later task ran during the drain");
       CHECK(drain_us < 2 * 1000 * 1000,
-            "a deferred 'when' held the drain (%ld us)",
+            "a deferred 'when' or a detachable task held the drain (%ld us)",
             (long)drain_us);
    }
 
    /* The old path abandons queued work here. On the drain path the
     * cancellation callbacks have already retired their resources. */
+   t0 = cpu_features_get_time_usec();
    task_queue_deinit();
+   CHECK(old_order || cpu_features_get_time_usec() - t0 < 3 * 1000 * 1000,
+         "a detachable task held the deinit");
 
    if (old_order)
    {

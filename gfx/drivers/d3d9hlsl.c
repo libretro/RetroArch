@@ -8138,7 +8138,8 @@ static void d3d9_hlsl_load_compile(d3d9_hlsl_load_t *ld, unsigned i)
 static void d3d9_hlsl_build_task_handler(retro_task_t *task)
 {
    struct d3d9_hlsl_build_task *b = (struct d3d9_hlsl_build_task*)task->state;
-   if (!retro_atomic_load_acquire_int(&b->ld->ended))
+   if (     !retro_atomic_load_acquire_int(&b->ld->ended)
+         && !(task_get_flags(task) & RETRO_TASK_FLG_CANCELLED))
       d3d9_hlsl_load_compile(b->ld, b->pass);
    /* publishes the pass to the step that waits on building */
    retro_atomic_fetch_add_int(&b->ld->building, -1);
@@ -8169,7 +8170,10 @@ static void d3d9_hlsl_load_build(d3d9_hlsl_load_t *ld, unsigned i)
          retro_atomic_fetch_add_int(&ld->building, 1);
          task->handler = d3d9_hlsl_build_task_handler;
          task->state   = b;
-         task->flags  |= RETRO_TASK_FLG_MUTE | RETRO_TASK_FLG_PARALLEL;
+         /* a compile may take many seconds and holds all that it uses:
+          * the end of the program does not wait for it */
+         task->flags  |= RETRO_TASK_FLG_MUTE | RETRO_TASK_FLG_PARALLEL
+            | RETRO_TASK_FLG_DETACHABLE;
          if (task_queue_push(task))
             return;
          /* refused: the task is still ours, and the build is too */
@@ -8262,6 +8266,7 @@ static bool d3d9_hlsl_shader_load_step(void *data, shader_load_deferred_t *d)
    }
 
    retro_atomic_store_release_int(&ld->ended, 1);
+   d3d_pass_codes_drop(&ld->sources.codes);
    d3d9_hlsl_load_unref(ld);
    d->driver_data = NULL;
    d->state       = ok ? SHADER_LOAD_DONE : SHADER_LOAD_FAILED;

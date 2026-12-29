@@ -59,6 +59,8 @@ struct d3d_pass_code_entry
 bool d3d_pass_codes_init(d3d_pass_codes_t *codes)
 {
    memset(codes, 0, sizeof(*codes));
+   retro_atomic_int_init(&codes->dropped, 0);
+   codes->cache = video_shader_cache_root();
 #ifdef HAVE_THREADS
    codes->lock = slock_new();
    codes->cond = scond_new();
@@ -69,6 +71,11 @@ bool d3d_pass_codes_init(d3d_pass_codes_t *codes)
    }
 #endif
    return true;
+}
+
+void d3d_pass_codes_drop(d3d_pass_codes_t *codes)
+{
+   retro_atomic_store_release_int(&codes->dropped, 1);
 }
 
 void d3d_pass_codes_free(d3d_pass_codes_t *codes)
@@ -83,7 +90,9 @@ void d3d_pass_codes_free(d3d_pass_codes_t *codes)
       free(e);
       e = next;
    }
-   codes->head = NULL;
+   codes->head  = NULL;
+   free(codes->cache);
+   codes->cache = NULL;
 #ifdef HAVE_THREADS
    if (codes->lock)
       slock_free(codes->lock);
@@ -132,7 +141,8 @@ static size_t d3d_pass_code_check(const uint8_t *data, int64_t len)
    return encoding_crc32(0, data, (size_t)len) == sum ? (size_t)len : 0;
 }
 
-static void d3d_pass_code_store(const struct d3d_pass_code_entry *e)
+static void d3d_pass_code_store(const d3d_pass_codes_t *codes,
+      const struct d3d_pass_code_entry *e)
 {
    uint32_t sum;
    size_t   len = e->code.len;
@@ -142,17 +152,20 @@ static void d3d_pass_code_store(const struct d3d_pass_code_entry *e)
    sum = encoding_crc32(0, (const uint8_t*)e->code.data, len);
    memcpy(buf, e->code.data, len);
    memcpy(buf + len, &sum, sizeof(sum));
-   video_shader_cache_write(VIDEO_SHADER_CACHE_DXBC, e->key, buf,
-         len + sizeof(sum));
+   video_shader_cache_write_in(VIDEO_SHADER_CACHE_DXBC, codes->cache,
+         e->key, buf, len + sizeof(sum));
    free(buf);
 }
 
-static bool d3d_pass_code_make(struct d3d_pass_code_entry *e,
+static bool d3d_pass_code_make(d3d_pass_codes_t *codes,
+      struct d3d_pass_code_entry *e,
       const char *src, size_t len, const char *name, const char *cg,
       const char *target)
 {
    char stage[PATH_MAX_LENGTH];
-   if (video_shader_cache_map(VIDEO_SHADER_CACHE_DXBC, e->key, &e->view))
+   if (     codes->cache
+         && video_shader_cache_map_in(VIDEO_SHADER_CACHE_DXBC, codes->cache,
+            e->key, &e->view))
    {
       if ((e->code.len = d3d_pass_code_check(e->view.data, e->view.len)))
       {
@@ -164,8 +177,10 @@ static bool d3d_pass_code_make(struct d3d_pass_code_entry *e,
    /* The compiler's messages say which stage of the pass they are about */
    snprintf(stage, sizeof(stage), "%s.%cs.hlsl", name ? name : "", target[0]);
    if (     !(cg
-            ? d3d_compile_cg(src, len, stage, cg, target, &e->blob)
-            : d3d_compile(src, len, stage, "main", target, &e->blob))
+            ? d3d_compile_cg(src, len, stage, cg, target, &e->blob,
+               &codes->dropped)
+            : d3d_compile_for(src, len, stage, "main", target, &e->blob,
+               &codes->dropped))
          || !e->blob)
       return false;
    e->code.data = e->blob->lpVtbl->GetBufferPointer(e->blob);
@@ -218,7 +233,7 @@ static bool d3d_pass_code_find(d3d_pass_codes_t *codes, const char *src,
       codes->head = e;
       D3D_PASS_CODES_UNLOCK(codes);
 
-      made        = d3d_pass_code_make(e, src, len, name, cg, target);
+      made        = d3d_pass_code_make(codes, e, src, len, name, cg, target);
 
       D3D_PASS_CODES_LOCK(codes);
       e->state    = made ? D3D_PASS_CODE_MADE : D3D_PASS_CODE_FAILED;
@@ -228,8 +243,8 @@ static bool d3d_pass_code_find(d3d_pass_codes_t *codes, const char *src,
       D3D_PASS_CODES_UNLOCK(codes);
 
       /* Nobody waits for the file to be written */
-      if (made && e->blob)
-         d3d_pass_code_store(e);
+      if (made && e->blob && codes->cache)
+         d3d_pass_code_store(codes, e);
    }
    if (made)
       *out = e->code;

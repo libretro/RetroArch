@@ -166,6 +166,13 @@ UINT32 d3d_compiler_id(void)
 bool d3d_compile(const char* src, size_t len,
       LPCSTR src_name, LPCSTR entrypoint, LPCSTR target, D3DBlob* out)
 {
+   return d3d_compile_for(src, len, src_name, entrypoint, target, out, NULL);
+}
+
+bool d3d_compile_for(const char* src, size_t len,
+      LPCSTR src_name, LPCSTR entrypoint, LPCSTR target, D3DBlob* out,
+      retro_atomic_int_t *dropped)
+{
    D3DBlob err = NULL;
 #ifdef DEBUG
    UINT compileflags = D3DCOMPILE_DEBUG | D3DCOMPILE_SKIP_OPTIMIZATION;
@@ -205,7 +212,8 @@ bool d3d_compile(const char* src, size_t len,
       if (err)
       {
          const char* msg = (const char*)err->lpVtbl->GetBufferPointer(err);
-         if (msg)
+         if (     msg
+               && !(dropped && retro_atomic_load_acquire_int(dropped)))
          {
             RARCH_ERR("D3DCompile failed: %s.\n", msg);
             /* Place a breakpoint here, if you want,
@@ -220,11 +228,13 @@ bool d3d_compile(const char* src, size_t len,
 }
 
 bool d3d_compile_cg(const char* src, size_t len,
-      LPCSTR src_name, LPCSTR entrypoint, LPCSTR target, D3DBlob* out)
+      LPCSTR src_name, LPCSTR entrypoint, LPCSTR target, D3DBlob* out,
+      retro_atomic_int_t *dropped)
 {
 #ifdef _XBOX
    /* The console's compiler has neither flag */
-   return d3d_compile(src, len, src_name, entrypoint, target, out);
+   return d3d_compile_for(src, len, src_name, entrypoint, target, out,
+         dropped);
 #else
    D3DBlob err = NULL;
    HRESULT hr;
@@ -248,7 +258,7 @@ bool d3d_compile_cg(const char* src, size_t len,
             | D3DCOMPILE_OPTIMIZATION_LEVEL3
             | D3DCOMPILE_PREFER_FLOW_CONTROL, 0, out, &err);
    }
-   if (FAILED(hr))
+   if (FAILED(hr) && !(dropped && retro_atomic_load_acquire_int(dropped)))
       RARCH_ERR("D3DCompile failed: %s.\n", err
             ? (const char*)err->lpVtbl->GetBufferPointer(err)
             : "no compiler");
