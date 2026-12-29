@@ -246,6 +246,9 @@ struct retro_microphone
     * orders nothing between threads, which ThreadSanitizer reported here
     * as a race on exactly this field. */
    retro_atomic_int_t capture_running;
+   /* Set while the device is started. The worker parks on capture_park
+    * without it: a stopped driver's wait_readable() may return at once. */
+   retro_atomic_int_t capture_enabled;
    /* The device's sample size, settled at open and never changed after.
     * The worker reads it instead of deriving it from ::flags every
     * pass: flags is a single word the main thread also writes - the

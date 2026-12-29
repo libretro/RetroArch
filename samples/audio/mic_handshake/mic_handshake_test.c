@@ -312,6 +312,26 @@ static microphone_driver_t clocked_mic = {
    mdev_use_float, mdev_wait_readable
 };
 
+/* A driver that answers at once when it is stopped, or has lost its
+ * device, as several do. */
+static retro_atomic_int_t idle_on;
+static bool idle_alive(const void *d, const void *m)
+{ (void)d; (void)m; return retro_atomic_load_acquire_int(&idle_on) != 0; }
+static bool idle_start(void *d, void *m)
+{ (void)d; (void)m; retro_atomic_store_release_int(&idle_on, 1); return true; }
+static bool idle_stop(void *d, void *m)
+{ (void)d; (void)m; retro_atomic_store_release_int(&idle_on, 0); return true; }
+static size_t idle_wait(void *d, void *m, size_t len)
+{
+   size_t have;
+   (void)d; (void)m;
+   retro_atomic_fetch_add_size(&cnt_waits, 1);
+   if (!retro_atomic_load_acquire_int(&idle_on))
+      return 0;
+   have = retro_atomic_load_acquire_size(&dev_avail);
+   return have < len ? have : len;
+}
+
 /* --- fixture --------------------------------------------------------- */
 
 static bool mic_up(unsigned latency_ms)
@@ -671,6 +691,103 @@ static void away_case(void)
    mic_down();
    if (failures == failed)
       printf("mic away: stopped once while away, back as the core set it\n");
+}
+
+static bool idle_fill(size_t bytes)
+{
+   unsigned i;
+   retro_atomic_fetch_add_size(&dev_avail, bytes);
+   for (i = 0; i < 1000; i++)
+   {
+      if (retro_spsc_read_avail(&the_mic->outgoing_samples) >= bytes)
+         return true;
+      usleep(1000);
+   }
+   return false;
+}
+
+/* The worker must not poll a stopped device, must pace itself against
+ * one that has nothing, and nothing captured while the core was not
+ * listening may stay queued as delay. */
+static void idle_case(void)
+{
+   static int16_t out[64];
+   microphone_driver_t saved = clocked_mic;
+   unsigned failed           = failures;
+   size_t before, polls;
+
+   retro_atomic_int_init(&idle_on, 0);
+   clocked_mic.mic_alive     = idle_alive;
+   clocked_mic.start_mic     = idle_start;
+   clocked_mic.stop_mic      = idle_stop;
+   clocked_mic.wait_readable = idle_wait;
+   if (!mic_up(32))
+   {
+      printf("FAIL mic idle: could not bring the microphone up\n");
+      failures++;
+      clocked_mic = saved;
+      return;
+   }
+
+   usleep(50 * 1000);
+   before = retro_atomic_load_acquire_size(&cnt_waits);
+   usleep(200 * 1000);
+   polls  = retro_atomic_load_acquire_size(&cnt_waits) - before;
+   if (polls > 100)
+   {
+      printf("FAIL mic idle: %u polls of a silent device in 200 ms\n", (unsigned)polls);
+      failures++;
+   }
+
+   if (!idle_fill(4096))
+   {
+      printf("FAIL mic idle: the worker did not queue the samples\n");
+      failures++;
+   }
+   runloop_state_get_ptr()->flags |= RUNLOOP_FLAG_FASTMOTION;
+   microphone_driver_read(the_mic, out, 64);
+   runloop_state_get_ptr()->flags &= ~RUNLOOP_FLAG_FASTMOTION;
+   if (retro_spsc_read_avail(&the_mic->outgoing_samples))
+   {
+      printf("FAIL mic idle: fast-forward left samples queued\n");
+      failures++;
+   }
+
+   if (!idle_fill(4096))
+      failures++;
+   /* Enabling one that is on already is a no-op. */
+   microphone_driver_set_mic_state(the_mic, true);
+   if (retro_spsc_read_avail(&the_mic->outgoing_samples) != 4096)
+   {
+      printf("FAIL mic idle: enabling a running microphone dropped samples\n");
+      failures++;
+   }
+   microphone_driver_stop();
+   usleep(50 * 1000);
+   before = retro_atomic_load_acquire_size(&cnt_waits);
+   usleep(100 * 1000);
+   polls  = retro_atomic_load_acquire_size(&cnt_waits) - before;
+   if (polls)
+   {
+      printf("FAIL mic idle: %u polls of a stopped device in 100 ms\n", (unsigned)polls);
+      failures++;
+   }
+   microphone_driver_start();
+   if (retro_spsc_read_avail(&the_mic->outgoing_samples))
+   {
+      printf("FAIL mic idle: a restart kept what was queued before it\n");
+      failures++;
+   }
+   if (!idle_fill(1024))
+   {
+      printf("FAIL mic idle: the worker did not come back after a restart\n");
+      failures++;
+   }
+
+   mic_down();
+   clocked_mic = saved;
+   if (failures == failed)
+      printf("mic idle: a stopped device is left alone and nothing old is kept\n");
 }
 
 /* A driver reset keeps the core's microphone open on whatever device
@@ -1629,6 +1746,7 @@ int main(int argc, char **argv)
    float_block_loan_case();
    resume_case();
    away_case();
+   idle_case();
    reset_format_case();
    resampler_choice_case();
    sinc_mono_case();

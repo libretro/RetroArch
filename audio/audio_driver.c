@@ -18220,6 +18220,32 @@ static void microphone_driver_capture_thread(void *data);
 #endif
 
 static bool mic_driver_open_mic_internal(retro_microphone_t* microphone);
+/* What is queued for the core and was never read is old by the time it
+ * reads again, and would stay as delay: the core takes samples no faster
+ * than the device makes them. Consumer side only. */
+static void microphone_discard_queued(retro_microphone_t *microphone)
+{
+   if (microphone->outgoing_init)
+      retro_spsc_skip(&microphone->outgoing_samples,
+            retro_spsc_read_avail(&microphone->outgoing_samples));
+#ifdef HAVE_THREADS
+   if (microphone->capture_thread)
+      retro_eventcount_notify(&microphone->capture_park);
+#endif
+}
+
+/* The worker leaves a stopped device alone. */
+static void microphone_capture_enable(retro_microphone_t *microphone, bool on)
+{
+#ifdef HAVE_THREADS
+   if (microphone->capture_thread)
+   {
+      retro_atomic_store_release_int(&microphone->capture_enabled, on ? 1 : 0);
+      retro_eventcount_notify(&microphone->capture_park);
+   }
+#endif
+}
+
 bool microphone_driver_start(void)
 {
    microphone_driver_state_t *mic_st = &mic_driver_st;
@@ -18272,8 +18298,12 @@ bool microphone_driver_stop(void)
    if (      (microphone->flags & MICROPHONE_FLAG_ACTIVE)
          &&  (microphone->flags & MICROPHONE_FLAG_ENABLED)
          && !(microphone->flags & MICROPHONE_FLAG_PENDING))
-      return mic_st->driver->stop_mic(mic_st->driver_context,
-               microphone->microphone_context);
+   {
+      if (!mic_st->driver->stop_mic(mic_st->driver_context,
+               microphone->microphone_context))
+         return false;
+      microphone_capture_enable(microphone, false);
+   }
    /* If the mic is pending, then we don't need to do anything. */
    return true;
 }
@@ -18585,7 +18615,7 @@ static bool mic_driver_open_mic_internal(retro_microphone_t* microphone)
    unsigned setting_audio_latency        = settings->uints.microphone_latency;
    unsigned audio_latency                = MAX(runloop_audio_latency, setting_audio_latency);
    size_t max_samples                    = AUDIO_CHUNK_SIZE_NONBLOCKING * 1 * AUDIO_MAX_RATIO;
-   bool rates_match, stereo_resampler;
+   bool rates_match, stereo_resampler, started;
 
    if (!microphone || !mic_driver || !(mic_st->flags & MICROPHONE_DRIVER_FLAG_ACTIVE))
       return false;
@@ -18605,7 +18635,9 @@ static bool mic_driver_open_mic_internal(retro_microphone_t* microphone)
    if (!microphone->microphone_context)
       goto error;
 
-   microphone_driver_set_mic_state(microphone, microphone->flags & MICROPHONE_FLAG_ENABLED);
+   started = (microphone->flags & MICROPHONE_FLAG_ENABLED) != 0;
+   if (!microphone_driver_set_mic_state(microphone, started))
+      started = false;
 
    RARCH_LOG("[Microphone] Requested microphone sample rate of %uHz, got %uHz.\n",
              microphone->requested_params.rate,
@@ -18703,6 +18735,7 @@ static bool mic_driver_open_mic_internal(retro_microphone_t* microphone)
       /* Before the thread exists, so it never reads ::flags itself. */
       microphone->worker_sample_size = mic_driver_get_sample_size(microphone);
       retro_atomic_int_init(&microphone->capture_running, 1);
+      retro_atomic_int_init(&microphone->capture_enabled, started ? 1 : 0);
 
       if (     retro_eventcount_init(&microphone->capture_park)
             && (microphone->capture_thread = sthread_create(
@@ -18772,12 +18805,17 @@ bool microphone_driver_set_mic_state(retro_microphone_t *microphone, bool state)
       /* If we want to enable this mic... */
       if (state)
       {
+         bool alive = mic_driver->mic_alive
+               && mic_driver->mic_alive(driver_context, microphone->microphone_context);
          success = mic_driver->start_mic(driver_context, microphone->microphone_context);
          /* Enable the mic. (Enabling an active mic is a successful noop.) */
 
          if (success)
          {
             microphone->flags |= MICROPHONE_FLAG_ENABLED;
+            if (!alive)
+               microphone_discard_queued(microphone);
+            microphone_capture_enable(microphone, true);
             RARCH_LOG("[Microphone] Enabled microphone.\n");
          }
          else
@@ -18793,6 +18831,7 @@ bool microphone_driver_set_mic_state(retro_microphone_t *microphone, bool state)
          if (success)
          {
             microphone->flags &= ~MICROPHONE_FLAG_ENABLED;
+            microphone_capture_enable(microphone, false);
             RARCH_LOG("[Microphone] Disabled microphone.\n");
          }
          else
@@ -19277,6 +19316,7 @@ static void microphone_driver_capture_thread(void *data)
 {
    microphone_driver_state_t *mic_st = (microphone_driver_state_t*)data;
    retro_microphone_t *microphone    = &mic_st->microphone;
+   unsigned empty                    = 0;
 
    while (retro_atomic_load_acquire_int(&microphone->capture_running))
    {
@@ -19288,6 +19328,17 @@ static void microphone_driver_capture_thread(void *data)
       if (     !mic_st->driver
             || !microphone->outgoing_init)
          break;
+
+      if (!retro_atomic_load_acquire_int(&microphone->capture_enabled))
+      {
+         int key = retro_eventcount_prepare_wait(&microphone->capture_park);
+         if (     retro_atomic_load_acquire_int(&microphone->capture_enabled)
+               || !retro_atomic_load_acquire_int(&microphone->capture_running))
+            retro_eventcount_cancel_wait(&microphone->capture_park);
+         else
+            retro_eventcount_commit_wait(&microphone->capture_park, key);
+         continue;
+      }
 
       /* Do not read more than the ring can take, or the flush would
        * discard what it could not enqueue and the device would run
@@ -19330,7 +19381,22 @@ static void microphone_driver_capture_thread(void *data)
                microphone->microphone_context, want);
 
          if (got < sample_size && !mic_st->driver->bounded_device_read)
+         {
+            /* A lost or still connecting device answers at once, so
+             * after a run of empty waits the pace has to come from here. */
+            if (++empty > 8)
+            {
+               int key = retro_eventcount_prepare_wait(&microphone->capture_park);
+               if (     retro_atomic_load_acquire_int(&microphone->capture_enabled)
+                     && retro_atomic_load_acquire_int(&microphone->capture_running))
+                  retro_eventcount_commit_wait_timeout(&microphone->capture_park,
+                        key, 10000);
+               else
+                  retro_eventcount_cancel_wait(&microphone->capture_park);
+            }
             continue;
+         }
+         empty = 0;
          if (got < want)
             slice = got / sample_size;
       }
@@ -19403,6 +19469,8 @@ int microphone_driver_read(retro_microphone_t *microphone, int16_t* frames, size
    { /* If the microphone is pending, suspended, or disabled...
         ...or if the core is paused, in fast-forward, slow-mo, or rewind...*/
       memset(frames, 0, num_frames * sizeof(*frames));
+      /* Capture goes on through the last four, unheard. */
+      microphone_discard_queued(microphone);
       return (int)num_frames;
       /* ...then copy silence to the provided buffer. Not an error if the mic is pending,
        * because the user might have requested a microphone
