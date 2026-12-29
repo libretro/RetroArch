@@ -115,6 +115,10 @@
 
 #ifdef WEBOS
 #include <formats/rjson.h>
+#if defined(HAVE_WAYLAND) && defined(HAVE_USERLAND) && !defined(IS_SALAMANDER)
+#include <webos-helpers/libhelpers.h>
+#define WEBOS_USB_JAIL
+#endif
 #endif
 
 #ifdef HAVE_VULKAN_CUSTOM_DRIVER
@@ -3682,6 +3686,46 @@ static void frontend_unix_load_system_ca(void)
 }
 #endif
 
+#ifdef WEBOS_USB_JAIL
+static bool webos_usb_jail_reply(LSHandle *sh, LSMessage *msg, void *data)
+{
+   const char *reply = HLunaServiceMessage(msg);
+   RARCH_DBG("[webOS] USB drives: %s\n", reply ? reply : "(null)");
+   return true;
+}
+
+/* A drive mounted after webOS made the app's jail is an empty folder in it.
+ * On rooted TVs Homebrew Channel can bind it; elsewhere the call just fails. */
+static void webos_usb_jail_bind(void)
+{
+   static HContext ctx;
+   char payload[1024];
+   const char *app = getenv("APPID");
+
+   /* Goes into a root shell: only what an app id can hold */
+   if (     !app || !*app
+         || app[strspn(app, "abcdefghijklmnopqrstuvwxyz0123456789.-")])
+      return;
+
+   snprintf(payload, sizeof(payload), "{\"command\":\""
+         "cd /var/palm/jail/%s/tmp/usb || exit; "
+         "J=${PWD%%/tmp/usb}; M=/proc/self/mountinfo; "
+         "for j in $(grep -o ' '$J'/tmp/usb/[^ ]*' $M); do "
+         "grep -q ' '${j#$J}' ' $M || umount -l $j; done; "
+         "for m in $(grep -o ' /tmp/usb/[^ /]*/[^ /]* ' $M); do "
+         "[ $(stat -c %%d $m) = $(stat -c %%d $J$m || echo 0) ] || "
+         "{ mkdir -p $J$m; mount --bind $m $J$m; }; done"
+         "\"}", app);
+
+   ctx.pub      = true;
+   ctx.multiple = false;
+   ctx.callback = webos_usb_jail_reply;
+   if (HLunaServiceCall("luna://org.webosbrew.hbchannel.service/exec",
+            payload, &ctx) != 0)
+      RARCH_DBG("[webOS] No Homebrew Channel to bind USB drives.\n");
+}
+#endif
+
 static void frontend_unix_init(void *data)
 {
 #ifdef ANDROID
@@ -3962,6 +4006,10 @@ static void frontend_unix_init(void *data)
 #endif
 #ifdef UNIX_SYSTEM_CA
    frontend_unix_load_system_ca();
+#endif
+
+#ifdef WEBOS_USB_JAIL
+   webos_usb_jail_bind();
 #endif
 }
 
