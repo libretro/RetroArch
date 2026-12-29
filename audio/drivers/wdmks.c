@@ -1862,6 +1862,15 @@ typedef struct
 
 /* ---- WaveRT: the mapped buffer and the position register ---------- */
 
+/* The errors that say the device itself is gone, by value where the
+ * older SDKs have no name for them. */
+static bool wdmks_error_gone(DWORD error)
+{
+   return   error == ERROR_DEVICE_NOT_CONNECTED
+         || error == 433    /* ERROR_NO_SUCH_DEVICE */
+         || error == 1617;  /* ERROR_DEVICE_REMOVED */
+}
+
 static bool wdmks_position_bytes(HANDLE pin, uint64_t *bytes, retro_atomic_int_t *failed)
 {
    ra_ksproperty_t       prop;
@@ -1875,7 +1884,7 @@ static bool wdmks_position_bytes(HANDLE pin, uint64_t *bytes, retro_atomic_int_t
    if (!DeviceIoControl(pin, RA_IOCTL_KS_PROPERTY,
             &prop, sizeof(prop), &pos, sizeof(pos), &written, NULL))
    {
-      if (failed && GetLastError() == ERROR_DEVICE_NOT_CONNECTED)
+      if (failed && wdmks_error_gone(GetLastError()))
          retro_atomic_store_release_int(failed, 1);
       return false;
    }
@@ -1884,6 +1893,19 @@ static bool wdmks_position_bytes(HANDLE pin, uint64_t *bytes, retro_atomic_int_t
 
    *bytes = pos.PlayOffset;
    return true;
+}
+
+/* A wait on a looped pin's event. A device that is gone signals
+ * nothing, and its position register keeps its last value or reads as
+ * ones: only a request to the driver says so, made when the event does
+ * not come. */
+static void wdmks_rt_event_wait(HANDLE pin, HANDLE event, DWORD ms,
+      retro_atomic_int_t *failed)
+{
+   uint64_t bytes;
+   if (     WaitForSingleObject(event, ms) == WAIT_TIMEOUT
+         && !retro_atomic_load_acquire_int(failed))
+      wdmks_position_bytes(pin, &bytes, failed);
 }
 
 /* Asks the pin for its buffer. The notification form is tried first
@@ -2241,7 +2263,8 @@ static size_t wdmks_rt_ring_room(wdmks_t *w);
  * looped pin always has one - one that offers none is not opened. */
 static void wdmks_rt_wait_room(wdmks_t *w)
 {
-   WaitForSingleObject(w->rt_event, wdmks_watchdog_ms(w, w->rt_size));
+   wdmks_rt_event_wait(w->stream.handle, w->rt_event,
+         wdmks_watchdog_ms(w, w->rt_size), &w->dead);
 }
 
 /* The event the driver signals as it passes each notification point:
@@ -2460,7 +2483,7 @@ static bool wdmks_rt_play_offset(wdmks_t *w, ULONG *offset)
    else
    {
       uint64_t bytes;
-      if (!wdmks_position_bytes(w->stream.handle, &bytes, NULL))
+      if (!wdmks_position_bytes(w->stream.handle, &bytes, &w->dead))
          return false;
       v = wdmks_rt_byte_offset(bytes, w->rt_size);
    }
@@ -2857,7 +2880,8 @@ static void wdmks_rt_refill_thread(void *data)
    while (retro_atomic_load_acquire_int(&w->rt_run))
    {
       retro_perf_tick_t now;
-      WaitForSingleObject(w->rt_event, watchdog_ms);
+      wdmks_rt_event_wait(w->stream.handle, w->rt_event, watchdog_ms,
+            &w->dead);
       if (!retro_atomic_load_acquire_int(&w->rt_run))
          break;
       /* The gap since the last pass, which is what the position's
@@ -2992,7 +3016,7 @@ static bool wdmks_packet_submit(wdmks_t *w, wdmks_packet_t *p, size_t bytes)
       p->pending = true;
       return true;
    }
-   if (error == ERROR_DEVICE_NOT_CONNECTED)
+   if (wdmks_error_gone(error))
       retro_atomic_store_release_int(&w->dead, 1);
    return false;
 }
@@ -3645,7 +3669,10 @@ static size_t wdmks_wait_writable(void *data, size_t len)
           * device has actually freed room. The same wait the write
           * path uses, and bounded: a device that has stopped returns
           * nothing rather than holding the audio thread. */
-         WaitForSingleObject(w->rt_event, watchdog_ms);
+         wdmks_rt_event_wait(w->stream.handle, w->rt_event, watchdog_ms,
+               &w->dead);
+         if (retro_atomic_load_acquire_int(&w->dead))
+            return 0;
          continue;
       }
 
@@ -4570,7 +4597,7 @@ static bool wdmks_mic_packet_submit(wdmks_mic_t *m, wdmks_packet_t *p)
       p->pending = true;
       return true;
    }
-   if (error == ERROR_DEVICE_NOT_CONNECTED)
+   if (wdmks_error_gone(error))
       retro_atomic_store_release_int(&m->capture_failed, 1);
    return false;
 }
@@ -4745,7 +4772,8 @@ static void wdmks_mic_wait(wdmks_mic_t *m)
 {
    if (m->stream.looped)
    {
-      WaitForSingleObject(m->rt_event, wdmks_mic_watchdog_ms(m, m->rt_size));
+      wdmks_rt_event_wait(m->stream.handle, m->rt_event,
+            wdmks_mic_watchdog_ms(m, m->rt_size), &m->capture_failed);
       return;
    }
    {

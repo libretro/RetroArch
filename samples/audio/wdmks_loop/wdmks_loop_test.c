@@ -1603,6 +1603,27 @@ static void run_render_position_wrap(void)
    loop_teardown(&w);
 }
 
+/* A pin whose position is read from a register is asked nothing in the
+ * ordinary way; a removed device is found by the wait that times out. */
+static void run_register_disconnect(void)
+{
+   wdmks_t w;
+   unsigned calls;
+   loop_setup(&w);
+   w.rt_event     = CreateEvent(NULL, FALSE, TRUE, NULL);
+   position_error = ERROR_DEVICE_NOT_CONNECTED;
+   calls          = ioctl_calls;
+   wdmks_rt_wait_room(&w);
+   check(ioctl_calls == calls && wdmks_alive(&w), "an answered wait asks the driver nothing");
+   wdmks_rt_wait_room(&w);
+   check(ioctl_calls == calls + 1 && audio_wdmks.lost(&w),
+         "one that times out finds the device gone");
+   position_error = 0;
+   CloseHandle(w.rt_event);
+   w.rt_event = NULL;
+   loop_teardown(&w);
+}
+
 static void run_capture_position_wait(void)
 {
    wdmks_mic_driver_t d = {0};
@@ -2636,6 +2657,7 @@ int main(void)
    run_presentation_gap(false);
    run_presentation_gap(true);
    run_packet_position();
+   run_register_disconnect();
    run_clock_fit_restart();
    run_ranges();
    run_wide_pcm_pin();
