@@ -163,7 +163,7 @@ static void *gfx_ctx_emscripten_init(void *video_driver)
 
    return emscripten;
 error:
-   gfx_ctx_emscripten_destroy(video_driver);
+   gfx_ctx_emscripten_destroy(emscripten);
    return NULL;
 }
 

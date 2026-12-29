@@ -171,7 +171,7 @@ static void *orbis_ctx_init(void *video_driver)
    return ctx_orbis;
 
 error:
-   orbis_ctx_destroy(video_driver);
+   orbis_ctx_destroy(ctx_orbis);
    return NULL;
 }
 

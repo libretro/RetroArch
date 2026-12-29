@@ -126,7 +126,8 @@ static void *gfx_ctx_emscripten_webgl_init(void *video_driver)
    if (!emscripten->ctx)
    {
       RARCH_ERR("[EMSCRIPTEN/WebGL] Failed to initialize webgl.\n");
-      goto error;
+      free(emscripten);
+      return NULL;
    }
    emscripten_webgl_get_drawing_buffer_size(emscripten->ctx, &width, &height);
    emscripten_webgl_make_context_current(emscripten->ctx);
@@ -134,10 +135,6 @@ static void *gfx_ctx_emscripten_webgl_init(void *video_driver)
    RARCH_LOG("[EMSCRIPTEN/WebGL] Dimensions: %dx%d.\n", width, height);
 
    return emscripten;
-
-error:
-   gfx_ctx_emscripten_webgl_destroy(video_driver);
-   return NULL;
 }
 
 static bool gfx_ctx_emscripten_webgl_set_video_mode(void *data,

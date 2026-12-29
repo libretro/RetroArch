@@ -269,6 +269,7 @@ static void gfx_ctx_vc_destroy(void *data)
    }
 
    retro_eventcount_free(&vc->vsync_ec);
+   free(vc);
 }
 
 static void *gfx_ctx_vc_init(void *video_driver)
@@ -447,7 +448,7 @@ static void *gfx_ctx_vc_init(void *video_driver)
    return vc;
 
 error:
-   gfx_ctx_vc_destroy(video_driver);
+   gfx_ctx_vc_destroy(vc);
    return NULL;
 }
 

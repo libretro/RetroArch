@@ -122,7 +122,7 @@ static void *switch_ctx_init(void *video_driver)
     return ctx_nx;
 
 error:
-    switch_ctx_destroy(video_driver);
+    switch_ctx_destroy(ctx_nx);
     return NULL;
 }
 
