@@ -49,7 +49,8 @@ RETRO_BEGIN_DECLS
  *
  * @have is the MD5, in hex, of a file the caller has already, or empty:
  * a read may answer that the server's is that file (@same, with no file
- * handed over) where it can tell without sending it.
+ * handed over) where it can tell without sending it. For an update it is
+ * that of the file to send, as far as the caller knows.
  *
  * @md5 is that of the file a read hands over, where its driver took it
  * as the file came (CLOUD_SYNC_DRIVER_FLG_HASHES), and empty otherwise:

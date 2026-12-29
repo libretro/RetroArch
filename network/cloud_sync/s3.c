@@ -26,6 +26,7 @@
 #include <retro_miscellaneous.h>
 
 #include "../cloud_sync_driver.h"
+#include "../cloud_sync_note.h"
 #include "../../retroarch.h"
 #include "../../tasks/tasks_internal.h"
 #include "../../tasks/task_file_transfer.h"
@@ -99,6 +100,7 @@ typedef struct
    enum cloud_sync_refuses refuses;
    /* Uploads of this sync that are new to the server */
    unsigned news;
+   char notes[PATH_MAX_LENGTH];  /* where uploads cut off are noted */
 } s3_state_t;
 
 typedef struct
@@ -114,7 +116,10 @@ typedef struct
    size_t current_part;
    char *upload_id;
    char **part_etags;
+   unsigned tries;              /* of this part, that got no answer */
    bool aborting;
+   bool cut;                    /* sent whole it was cut off */
+   bool resumed;                /* begun by an earlier sync */
    bool resent;                 /* the request that completes it */
 } s3_multipart_state_t;
 
@@ -157,9 +162,9 @@ static size_t s3_get_multipart_nominal_threshold_bytes(void)
    return threshold;
 }
 
-static bool s3_calculate_multipart_plan(size_t file_size, size_t *out_part_size, size_t *out_part_count)
+static bool s3_calculate_multipart_plan(size_t file_size, size_t part_size,
+      size_t *out_part_size, size_t *out_part_count)
 {
-   size_t part_size  = s3_get_multipart_nominal_threshold_bytes();
    size_t part_count = 0;
 
    if (!out_part_size || !out_part_count || file_size == 0)
@@ -920,6 +925,181 @@ static void s3_log_http_failure(const char *path,
       RARCH_WARN(S3_PFX "%.*s\n", (int)data->len, (const char*)data->data);
 }
 
+/* ---- uploads that were cut off ----
+ *
+ * A file of more than the least a part can be is noted while it is under
+ * way (cloud_sync_note.h): sent whole, as "-", and in parts, as the
+ * server's name for the upload, then the size of a part, how many are
+ * there and the MD5 of what those hold, and a line for the ETag of each.
+ * The server keeps the parts. One that was sent whole and cut off has
+ * nothing there, and goes in the smallest parts from then on. */
+
+#define S3_NOTE_PREFIX "cloud_sync_s3-"
+/* A part that gets no answer is sent so many times */
+#define S3_PART_TRIES 3
+
+static char *s3_note_path(const char *path)
+{
+   s3_state_t *s3_st = s3_state_get_ptr();
+   return cloud_sync_note_path(s3_st->notes, S3_NOTE_PREFIX, s3_st->url, path);
+}
+
+static void s3_note_drop(const char *path)
+{
+   char *note = s3_note_path(path);
+   if (note && path_is_valid(note))
+      filestream_delete(note);
+   free(note);
+}
+
+/* Whether the file of @len bytes and version @v is one to note */
+static bool s3_note_can(const cloud_sync_version_t *v, size_t len)
+{
+   return len > (size_t)S3_MULTIPART_MIN_PART_SIZE_BYTES && cloud_sync_note_can(v);
+}
+
+/* Whether @path's note is of one sent whole */
+static bool s3_note_is_whole(const char *path)
+{
+   bool        same;
+   const char *key, *text;
+   char       *note = s3_note_path(path);
+   char       *s    = note ? cloud_sync_note_read(note, NULL, 0, &key, &text, &same) : NULL;
+   bool        ret  = s && !strcmp(text, "-\n");
+   free(s);
+   free(note);
+   return ret;
+}
+
+static void s3_note_whole(const char *path, const cloud_sync_version_t *v, size_t len)
+{
+   char *note = s3_note_path(path);
+   if (note)
+      cloud_sync_note_write(note, path, v->have, (int64_t)len, "-\n");
+   free(note);
+}
+
+/* What is there of @mp_st */
+static void s3_note_parts(const s3_multipart_state_t *mp_st)
+{
+   size_t        i, pos, len = strlen(mp_st->upload_id) + 128;
+   unsigned char digest[16];
+   char          hex[33];
+   char         *text;
+   char         *note;
+   MD5_CTX       md5 = mp_st->part.md5;
+   const s3_cb_state_t *st = mp_st->cb_state;
+
+   if (!st || !s3_note_can(st->version, mp_st->file_size))
+      return;
+   for (i = 0; i < mp_st->current_part; i++)
+      len += strlen(mp_st->part_etags[i]) + 1;
+   if (!mp_st->current_part)
+      MD5_Init(&md5);
+   MD5_Final(digest, &md5);
+   cloud_sync_md5_hex(hex, digest);
+   note = s3_note_path(st->path);
+   if (note && (text = (char*)malloc(len)))
+   {
+      pos = (size_t)snprintf(text, len, "%s\n%lu %lu %s\n", mp_st->upload_id,
+            (unsigned long)mp_st->part_size, (unsigned long)mp_st->current_part, hex);
+      for (i = 0; i < mp_st->current_part; i++)
+         pos += (size_t)snprintf(text + pos, len - pos, "%s\n", mp_st->part_etags[i]);
+      cloud_sync_note_write(note, st->path, st->version->have,
+            (int64_t)mp_st->file_size, text);
+      free(text);
+   }
+   free(note);
+}
+
+/* The MD5 of the first @len bytes of @file, that far read, into @md5 and,
+ * in hex, @hex */
+static bool s3_md5_first(RFILE *file, size_t len, MD5_CTX *md5, char *hex)
+{
+   unsigned char digest[16];
+   MD5_CTX       ctx;
+   uint8_t      *run = (uint8_t*)malloc(S3_HASH_RUN);
+   MD5_Init(md5);
+   if (!run || filestream_seek(file, 0, SEEK_SET) < 0)
+   {
+      free(run);
+      return false;
+   }
+   while (len)
+   {
+      size_t n = len < S3_HASH_RUN ? len : S3_HASH_RUN;
+      if (filestream_read(file, run, (int64_t)n) != (int64_t)n)
+         break;
+      MD5_Update(md5, run, (unsigned long)n);
+      len -= n;
+   }
+   free(run);
+   ctx = *md5;
+   MD5_Final(digest, &ctx);
+   cloud_sync_md5_hex(hex, digest);
+   return !len;
+}
+
+/* @mp_st as noted in @text. False when that is of no use, and @mp_st is as
+ * it was then. */
+static bool s3_multipart_resume(s3_multipart_state_t *mp_st, const char *text)
+{
+   char          hex[33];
+   char          was[33];
+   MD5_CTX       md5;
+   size_t        i;
+   size_t        part_count;
+   unsigned long part_size = 0;
+   unsigned long done      = 0;
+   size_t        id_len    = strcspn(text, "\n");
+   const char   *line      = text + id_len;
+   char         *id        = NULL;
+   char        **etags     = NULL;
+
+   if (     !id_len || !*line
+         || sscanf(line + 1, "%lu %lu %32[0-9a-f]", &part_size, &done, was) != 3
+         || part_size < S3_MULTIPART_MIN_PART_SIZE_BYTES
+         || part_size >= mp_st->file_size)
+      return false;
+   part_count = (mp_st->file_size + part_size - 1) / part_size;
+   if (part_count > S3_MAX_PARTS || done > part_count)
+      return false;
+   id    = (char*)malloc(id_len + 1);
+   etags = (char**)calloc(part_count, sizeof(char*));
+   line  = strchr(line + 1, '\n');
+   for (i = 0; id && etags && line && i < done; i++)
+   {
+      const char *from = line + 1;
+      line = strchr(from, '\n');
+      if (!line || line == from || !(etags[i] = (char*)malloc((size_t)(line - from) + 1)))
+         break;
+      memcpy(etags[i], from, (size_t)(line - from));
+      etags[i][line - from] = '\0';
+   }
+   if (     !id || !etags || !line || i != done
+         || !s3_md5_first(mp_st->file, done == part_count ? mp_st->file_size
+               : (size_t)done * part_size, &md5, hex)
+         || strcmp(hex, was))
+   {
+      for (i = 0; etags && i < part_count; i++)
+         free(etags[i]);
+      free(etags);
+      free(id);
+      return false;
+   }
+   memcpy(id, text, id_len);
+   id[id_len] = '\0';
+   free(mp_st->part_etags);
+   mp_st->part_etags   = etags;
+   mp_st->part_size    = part_size;
+   mp_st->part_count   = part_count;
+   mp_st->current_part = done;
+   mp_st->upload_id    = id;
+   mp_st->part.md5     = md5;
+   mp_st->resumed      = true;
+   return true;
+}
+
 static bool s3_update_upload(const char *path, RFILE *file, cloud_sync_version_t *version,
       cloud_sync_complete_handler_t cb, void *user_data);
 static bool s3_delete_object(const char *path, cloud_sync_version_t *version,
@@ -1159,6 +1339,20 @@ static void s3_update_cb(retro_task_t *task, void *task_data, void *user_data, c
       RARCH_WARN(S3_PFX "No conditional writes here, uploading without.\n");
       s3_state_get_ptr()->unconditional = true;
       if (s3_update_upload(s3_cb_st->path, s3_cb_st->rfile, s3_cb_st->version,
+               s3_cb_st->cb, s3_cb_st->user_data))
+      {
+         free(s3_cb_st);
+         return;
+      }
+   }
+
+   if (s3_note_can(s3_cb_st->version, s3_cb_st->body.len))
+   {
+      if (data && data->status >= 0)
+         s3_note_drop(s3_cb_st->path);
+      /* Cut off: once more, in parts, of which those that get there stay */
+      else if (data && !data->silent && s3_note_is_whole(s3_cb_st->path)
+            && s3_update_upload(s3_cb_st->path, s3_cb_st->rfile, s3_cb_st->version,
                s3_cb_st->cb, s3_cb_st->user_data))
       {
          free(s3_cb_st);
@@ -1535,6 +1729,8 @@ static void s3_multipart_upload_next_part(s3_multipart_state_t *mp_st);
 static void s3_multipart_complete(s3_multipart_state_t *mp_st);
 static void s3_multipart_abort(s3_multipart_state_t *mp_st);
 static bool s3_multipart_start(s3_multipart_state_t *mp_st);
+static char *s3_object_urls(s3_state_t *s3_st, const char *path,
+      char **canonical_uri);
 
 static bool s3_multipart_part_bounds(const s3_multipart_state_t *mp_st,
       size_t part_index, size_t *out_offset, size_t *out_content_len)
@@ -1631,11 +1827,40 @@ static bool s3_multipart_fallback_single_put(s3_multipart_state_t *mp_st)
    return true;
 }
 
+/* Asks the server to let go of the parts it has of @path's upload @text,
+ * whoever began it. Nothing waits for that. */
+static void s3_multipart_forget(const char *path, const char *text)
+{
+   char  *canonical_uri = NULL;
+   char  *url;
+   size_t len           = strcspn(text, "\n");
+   s3_multipart_state_t *mp_st;
+   if (!len || !strncmp(text, "-\n", 2))
+      return;
+   if (!(mp_st = (s3_multipart_state_t*)calloc(1, sizeof(*mp_st))))
+      return;
+   url = s3_object_urls(s3_state_get_ptr(), path, &canonical_uri);
+   if (url && (mp_st->upload_id = (char*)malloc(len + 1)))
+   {
+      memcpy(mp_st->upload_id, text, len);
+      mp_st->upload_id[len] = '\0';
+      strlcpy(mp_st->url, url, sizeof(mp_st->url));
+      strlcpy(mp_st->canonical_uri, canonical_uri, sizeof(mp_st->canonical_uri));
+      s3_multipart_abort(mp_st);
+   }
+   else
+      s3_multipart_free(mp_st);
+   free(url);
+}
+
 static void s3_multipart_fail(s3_multipart_state_t *mp_st,
       http_transfer_data_t *data, const char *err, const char *phase)
 {
    if (!mp_st)
       return;
+
+   if (mp_st->cb_state && s3_note_can(mp_st->cb_state->version, mp_st->file_size))
+      s3_note_drop(mp_st->cb_state->path);
 
    if (data)
       s3_log_http_failure(mp_st->cb_state ? mp_st->cb_state->path : phase, data, err);
@@ -1646,6 +1871,26 @@ static void s3_multipart_fail(s3_multipart_state_t *mp_st,
       s3_multipart_abort(mp_st);
    else
       s3_multipart_finish(mp_st, false);
+}
+
+/* It failed for want of an answer, or of a server that has one: the parts
+ * stay there, for the next sync to go on with. Where that is not noted it
+ * is as any failure. */
+static void s3_multipart_cut(s3_multipart_state_t *mp_st,
+      http_transfer_data_t *data, const char *err, const char *phase)
+{
+   if (     (data && data->status >= 0 && data->status < 500)
+         || !mp_st->cb_state
+         || !s3_note_can(mp_st->cb_state->version, mp_st->file_size))
+   {
+      s3_multipart_fail(mp_st, data, err, phase);
+      return;
+   }
+   if (data)
+      s3_log_http_failure(mp_st->cb_state->path, data, err);
+   RARCH_LOG(S3_PFX "%u of %u parts of %s are there\n", (unsigned)mp_st->current_part,
+         (unsigned)mp_st->part_count, mp_st->cb_state->path);
+   s3_multipart_finish(mp_st, false);
 }
 
 static void s3_multipart_abort_cb(retro_task_t *task, void *task_data, void *user_data, const char *err)
@@ -1765,11 +2010,13 @@ static void s3_multipart_complete_cb(retro_task_t *task, void *task_data, void *
          if (st->conditional && data && (data->status == 412 || data->status == 409))
             st->version->refused = true;
       }
-      s3_multipart_fail(mp_st, data, err, "complete");
+      s3_multipart_cut(mp_st, data, err, "complete");
       return;
    }
    if (mp_st->cb_state)
    {
+      if (s3_note_can(mp_st->cb_state->version, mp_st->file_size))
+         s3_note_drop(mp_st->cb_state->path);
       s3_version_completed(mp_st->cb_state->version, data);
       s3_version_hashed(mp_st->cb_state->version, &mp_st->part.md5);
    }
@@ -1882,7 +2129,32 @@ static void s3_multipart_upload_part_cb(retro_task_t *task, void *task_data, voi
 
    if (!success)
    {
-      s3_multipart_fail(mp_st, data, err, "upload part");
+      /* No answer: again, with nothing to be done over but this part */
+      if (     data && data->status < 0 && !data->silent
+            && ++mp_st->tries < S3_PART_TRIES)
+      {
+         mp_st->part.md5 = mp_st->part.before;
+         s3_multipart_upload_next_part(mp_st);
+         return;
+      }
+      /* The server no longer has what an earlier sync began */
+      if (data && data->status == 404 && mp_st->resumed)
+      {
+         size_t i;
+         for (i = 0; i < mp_st->current_part; i++)
+         {
+            free(mp_st->part_etags[i]);
+            mp_st->part_etags[i] = NULL;
+         }
+         free(mp_st->upload_id);
+         mp_st->upload_id    = NULL;
+         mp_st->current_part = 0;
+         mp_st->tries        = 0;
+         mp_st->resumed      = false;
+         if (s3_multipart_start(mp_st))
+            return;
+      }
+      s3_multipart_cut(mp_st, data, err, "upload part");
       return;
    }
 
@@ -1896,6 +2168,8 @@ static void s3_multipart_upload_part_cb(retro_task_t *task, void *task_data, voi
 
    mp_st->part_etags[mp_st->current_part] = etag;
    mp_st->current_part++;
+   mp_st->tries = 0;
+   s3_note_parts(mp_st);
 
    if (mp_st->current_part >= mp_st->part_count)
       s3_multipart_complete(mp_st);
@@ -1985,8 +2259,11 @@ static void s3_multipart_initiate_cb(retro_task_t *task, void *task_data, void *
    {
       s3_log_multipart_initiate_failure(mp_st, data, err);
 
-      if (!data || data->status < 0)
+      /* or one that was cut off sent whole, and there are no parts here */
+      if ((!data || data->status < 0) != mp_st->cut)
       {
+         if (mp_st->cut)
+            s3_note_drop(mp_st->cb_state->path);
          RARCH_WARN(S3_PFX "Multipart initiation transport failed (data=%s, status=%d); falling back to single PUT for '%s'\n",
                data ? "present" : "missing",
                data ? data->status : -1,
@@ -2000,7 +2277,7 @@ static void s3_multipart_initiate_cb(retro_task_t *task, void *task_data, void *
 
       if (err && *err)
          RARCH_WARN(S3_PFX "Multipart initiate transport error: %s\n", err);
-      s3_multipart_fail(mp_st, data, err, "initiate");
+      s3_multipart_cut(mp_st, data, err, "initiate");
       return;
    }
 
@@ -2030,6 +2307,7 @@ static void s3_multipart_initiate_cb(retro_task_t *task, void *task_data, void *
 
    RARCH_LOG(S3_PFX "Started multipart upload for %s (uploadId=%s, parts=%zu)\n",
          mp_st->cb_state ? mp_st->cb_state->path : "<unknown>", mp_st->upload_id, mp_st->part_count);
+   s3_note_parts(mp_st);
    s3_multipart_upload_next_part(mp_st);
 }
 
@@ -2088,6 +2366,7 @@ static bool s3_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
    strlcpy(s3_st->url, settings->arrays.s3_url, sizeof(settings->arrays.s3_url));
    strlcpy(s3_st->access_key_id, settings->arrays.access_key_id, sizeof(settings->arrays.access_key_id));
    strlcpy(s3_st->secret_access_key, settings->arrays.secret_access_key, sizeof(settings->arrays.secret_access_key));
+   strlcpy(s3_st->notes, settings->paths.directory_core_assets, sizeof(s3_st->notes));
 
    RARCH_DBG(S3_PFX "S3 configuration - URL: '%s'\n", s3_st->url);
 
@@ -2109,6 +2388,7 @@ static bool s3_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
 
    s3_st->connected = true;
    task_http_watch(s3_st->host);
+   cloud_sync_note_old(s3_st->notes, S3_NOTE_PREFIX, s3_multipart_forget);
 
    /* Call completion handler */
    if (cb)
@@ -2231,6 +2511,11 @@ static bool s3_update_upload(const char *path, RFILE *file, cloud_sync_version_t
    char *payload_hash = NULL;
    size_t multipart_threshold = s3_get_multipart_nominal_threshold_bytes();
    bool success = false;
+   bool same = false;
+   char *note = NULL;
+   char *note_path = NULL;
+   const char *note_key = NULL;
+   const char *note_text = NULL;
 
    if (!s3_cb_st)
       return false;
@@ -2261,8 +2546,20 @@ static bool s3_update_upload(const char *path, RFILE *file, cloud_sync_version_t
    RARCH_DBG(S3_PFX "Request URL: %s\n", url);
    RARCH_DBG(S3_PFX "Canonical URI: %s\n", canonical_uri);
 
+   if (     s3_note_can(version, file_size) && (note_path = s3_note_path(path))
+         && (note = cloud_sync_note_read(note_path, version->have,
+                  (int64_t)file_size, &note_key, &note_text, &same))
+         && (!same || !string_is_equal(note_key, path)))
+   {
+      /* The save is another by now */
+      s3_multipart_forget(note_key, note_text);
+      free(note);
+      note = NULL;
+      filestream_delete(note_path);
+   }
+
    /* For large files, use multipart upload */
-   if (file_size > multipart_threshold)
+   if (note || file_size > multipart_threshold)
    {
       size_t part_size = 0;
       size_t part_count = 0;
@@ -2270,7 +2567,9 @@ static bool s3_update_upload(const char *path, RFILE *file, cloud_sync_version_t
       RARCH_LOG(S3_PFX "Large file detected (%zu bytes, nominal multipart threshold: %zu bytes), using multipart upload\n",
             file_size, multipart_threshold);
 
-      if (!s3_calculate_multipart_plan(file_size, &part_size, &part_count))
+      if (!s3_calculate_multipart_plan(file_size, note
+               ? (size_t)S3_MULTIPART_MIN_PART_SIZE_BYTES : multipart_threshold,
+               &part_size, &part_count))
       {
          RARCH_ERR(S3_PFX "Could not build multipart plan for %zu-byte upload\n", file_size);
          goto cleanup;
@@ -2291,6 +2590,24 @@ static bool s3_update_upload(const char *path, RFILE *file, cloud_sync_version_t
       mp_st->part_etags = (char**)calloc(part_count, sizeof(char*));
       if (!mp_st->part_etags)
          goto cleanup;
+      mp_st->cut = note != NULL;
+      if (note && strncmp(note_text, "-\n", 2))
+      {
+         if (s3_multipart_resume(mp_st, note_text))
+         {
+            RARCH_LOG(S3_PFX "%s goes on from part %u of %u\n", path,
+                  (unsigned)(mp_st->current_part + 1), (unsigned)mp_st->part_count);
+            if (mp_st->current_part < mp_st->part_count)
+               s3_multipart_upload_next_part(mp_st);
+            else
+               s3_multipart_complete(mp_st);
+            mp_st   = NULL;
+            success = true;
+            goto cleanup;
+         }
+         s3_multipart_forget(path, note_text);
+         filestream_delete(note_path);
+      }
 
       RARCH_LOG(S3_PFX "Multipart plan: %zu bytes in %zu parts (%zu bytes/part)\n",
             file_size, part_count, part_size);
@@ -2331,6 +2648,8 @@ static bool s3_update_upload(const char *path, RFILE *file, cloud_sync_version_t
       }
 
       s3_cb_st->conditional = s3_add_condition(&auth_header, version);
+      if (s3_note_can(version, file_size))
+         s3_note_whole(path, version, file_size);
 
       /* Perform HTTP PUT request */
       if (!auth_header || !s3_http_put_async(url, auth_header, s3_cb_st))
@@ -2349,6 +2668,8 @@ cleanup:
    free(payload_hash);
    free(s3_cb_st);
    free(url);
+   free(note);
+   free(note_path);
 
    return success;
 }

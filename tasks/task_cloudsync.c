@@ -3156,6 +3156,7 @@ static void task_cloud_sync_upload_current_file(task_cloud_sync_state_t *sync_st
       rec->large       = item->bytes >= CS_LARGE_FILE;
       fill_pathname_join_special(rec->fetching, sync_state->dir_core_assets, name, cap);
       task_cloud_sync_version_to_replace(sync_state, path, &rec->version);
+      strlcpy(rec->version.have, item->hash, sizeof(rec->version.have));
    }
 
    task_cloud_sync_journal_add(sync_state, path, item->hash);

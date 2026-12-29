@@ -28,6 +28,7 @@
 
 #include <boolean.h>
 #include <streams/file_stream.h>
+#include <vfs/vfs_implementation.h>
 
 #include "../../../network/cloud_sync/google_drive.c"
 
@@ -1909,6 +1910,90 @@ static void test_session(const char *tmp)
       }
       CHECK(run.calls == 1 && !run.success && !stub_has_pending, "failure %u: %u reports", i, run.calls);
       filestream_close(rfile);
+   }
+
+   /* Cut off for good, the next sync goes on with it */
+   {
+#define NOTED "https://www.googleapis.com/upload/drive/v3/files?upload_id=2"
+#define MINE  "0123456789abcdef0123456789abcdef"
+      char  dir[96];
+      char *note;
+      snprintf(dir, sizeof(dir), "%s_notes", tmp);
+      path_mkdir(dir);
+      strlcpy(gdrive_st.notes, dir, sizeof(gdrive_st.notes));
+      note = cloud_sync_note_path(dir, GDRIVE_NOTE_PREFIX, "", "big.srm");
+      for (i = 0; i < 5; i++)
+      {
+         cloud_sync_version_t v;
+         run_t                run;
+         unsigned             n;
+         /* 4 over a file, 3 is another file by now */
+         const char *found = i == 4 ? "{\"files\":[{\"id\":\"FILE1\"}]}" : "{\"files\":[]}";
+         for (n = 0; n < 2; n++)
+         {
+            rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+            memset(&run, 0, sizeof(run));
+            memset(&v, 0, sizeof(v));
+            strlcpy(v.have, n && i == 3 ? M2 : MINE, sizeof(v.have));
+            gdrive_update("big.srm", rfile, &v, on_done, &run);
+            answer(200, found);
+            if (!n)
+            {
+               answer_with(200, "Location: " NOTED "\0", "");
+               CHECK(path_is_valid(note), "noted %u: while it is under way", i);
+               while (stub_has_pending)
+                  answer(-1, "");
+               CHECK(run.calls == 1 && !run.success && path_is_valid(note),
+                     "noted %u: and after it was cut off", i);
+               filestream_close(rfile);
+               continue;
+            }
+            if (i == 3)
+            {
+               CHECK(strstr(stub_pending.url, "uploadType=resumable"), "noted 3: another file, another session");
+               answer(403, "");
+               filestream_close(rfile);
+               continue;
+            }
+            CHECK(!strcmp(stub_pending.url, NOTED) && !stub_pending.body_len
+                  && strstr(stub_pending.headers, "\r\nContent-Range: bytes */"),
+                  "noted %u: asks how much is there, got %s", i, stub_pending.url);
+            if (i == 1)
+            {
+               /* it is no more */
+               answer(404, "");
+               CHECK(strstr(stub_pending.url, "uploadType=resumable"), "noted 1: another session");
+               answer_with(200, "Location: " NOTED "\0", "");
+               CHECK(stub_pending.body_len == BIG, "noted 1: from its start");
+            }
+            else
+            {
+               answer_with(308, "Range: bytes=0-999999\0", "");
+               CHECK(stub_pending.body_len == BIG - 1000000, "noted %u: the rest, %u bytes",
+                     i, (unsigned)stub_pending.body_len);
+            }
+            if (i == 2)
+            {
+               /* put together of two files */
+               answer(200, "{\"id\":\"FILE2\",\"md5Checksum\":\"" M2 "\"}");
+               CHECK(!run.calls && !strcmp(stub_pending.method, "PATCH")
+                     && strstr(stub_pending.url, "/files/FILE2?uploadType=resumable"),
+                     "noted 2: all of it again over that, got %s", stub_pending.url);
+               answer_with(200, "Location: " NOTED "\0", "");
+               CHECK(stub_pending.body_len == BIG, "noted 2: from its start");
+            }
+            answer(200, "{\"id\":\"FILE1\",\"md5Checksum\":\"" MINE "\"}");
+            CHECK(run.calls == 1 && run.success && !strcmp(v.md5, MINE), "noted %u: it is there", i);
+            CHECK(!path_is_valid(note), "noted %u: and no note", i);
+            filestream_close(rfile);
+         }
+      }
+      filestream_delete(note);
+      free(note);
+      gdrive_st.notes[0] = '\0';
+      retro_vfs_rmdir_impl(dir);
+#undef NOTED
+#undef MINE
    }
 
    /* The largest that one request is for */
