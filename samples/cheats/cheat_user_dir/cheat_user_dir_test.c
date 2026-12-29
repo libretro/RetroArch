@@ -546,6 +546,50 @@ static void test_drive_away(void)
    CHECK(path_is_valid(TMP "/usb/cheats/TestCore/Game.cht"));
 }
 
+/* The hotkeys work on the selected cheat, which has to stay within the
+ * list when that gets shorter. */
+static void select_cheat(unsigned size, unsigned idx)
+{
+   unsigned i;
+   cheat_manager_state_free();
+   CHECK(cheat_manager_realloc(size, CHEAT_HANDLER_TYPE_RETRO));
+   for (i = 0; i < idx; i++)
+      cheat_manager_index_next();
+   CHECK(cheat_manager_state.ptr == idx);
+}
+
+static void test_selected_cheat_after_shrink(void)
+{
+   reset("test_selected_cheat_after_shrink", true);
+   write_cht(TMP "/Other.cht", "other");
+
+   select_cheat(8, 6);
+   CHECK(cheat_manager_load(TMP "/Other.cht", false));
+   cheat_manager_toggle(true);
+   CHECK(cheat_manager_state.cheats[0].state);
+
+   select_cheat(8, 6);
+   CHECK(cheat_manager_realloc(2, CHEAT_HANDLER_TYPE_RETRO));
+   cheat_manager_toggle(true);
+   CHECK(cheat_manager_state.cheats[0].state);
+
+   select_cheat(8, 6);
+   CHECK(cheat_manager_realloc(2, CHEAT_HANDLER_TYPE_RETRO));
+   cheat_manager_index_prev();
+   CHECK(cheat_manager_state.ptr == 1);
+
+   select_cheat(8, 6);
+   empty_list();
+   CHECK(cheat_manager_realloc(1, CHEAT_HANDLER_TYPE_RETRO));
+   cheat_manager_toggle(true);
+   CHECK(cheat_manager_state.cheats[0].state);
+
+   /* still in the list: it stays selected */
+   select_cheat(8, 3);
+   CHECK(cheat_manager_realloc(5, CHEAT_HANDLER_TYPE_RETRO));
+   CHECK(cheat_manager_state.ptr == 3);
+}
+
 int main(void)
 {
    strlcpy(test_runloop.name.cheatfile, "Game.cht",
@@ -569,6 +613,7 @@ int main(void)
    test_delete_all(USER);
    test_edit_keeps_long_text();
    test_drive_away();
+   test_selected_cheat_after_shrink();
    cheat_manager_state_free();
    path_remove_tree(TMP);
    printf("cheat_user_dir: %s (%d failures)\n",
