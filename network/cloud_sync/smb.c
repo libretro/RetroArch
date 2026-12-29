@@ -1511,5 +1511,6 @@ cloud_sync_driver_t cloud_sync_smb = {
    CLOUD_SYNC_DRIVER_FLG_BLOCKING | CLOUD_SYNC_DRIVER_FLG_VERSIONS
       | CLOUD_SYNC_DRIVER_FLG_HASHES,
    smb_sync_capture,
-   smb_list
+   smb_list,
+   16 /* they wait for one worker */
 };

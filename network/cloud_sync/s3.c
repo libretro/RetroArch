@@ -2983,5 +2983,6 @@ cloud_sync_driver_t cloud_sync_s3 = {
    CLOUD_SYNC_DRIVER_FLG_VERSIONS | CLOUD_SYNC_DRIVER_FLG_HASHES
       | CLOUD_SYNC_DRIVER_FLG_TELLS,
    NULL,
-   s3_list
+   s3_list,
+   8 /* the connections that net_http keeps */
 };

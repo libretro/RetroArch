@@ -2327,5 +2327,6 @@ cloud_sync_driver_t cloud_sync_webdav = {
    CLOUD_SYNC_DRIVER_FLG_VERSIONS | CLOUD_SYNC_DRIVER_FLG_HASHES
       | CLOUD_SYNC_DRIVER_FLG_TELLS | CLOUD_SYNC_DRIVER_FLG_FINDS,
    NULL,
-   webdav_list
+   webdav_list,
+   8 /* the connections that net_http keeps */
 };

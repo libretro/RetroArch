@@ -122,6 +122,10 @@ typedef struct cloud_sync_driver
     * success with none where the server has no files. All or nothing: a
     * list with a file missing is a failure. */
    bool (*cloud_sync_list)(const char *file, cloud_sync_complete_handler_t cb, void *user_data);
+   /* Files that a sync has under way at a time; 0 is five. A transfer ends
+    * and the next begins on a frame, so what is not limited by the link is
+    * by this */
+   unsigned transfers;
 } cloud_sync_driver_t;
 
 /* The driver's calls block on the network until they are done and
@@ -209,6 +213,9 @@ cloud_sync_driver_state_t *cloud_sync_state_get_ptr(void);
 /* Whether the driver finds a file in the place of a new one itself
  * (CLOUD_SYNC_DRIVER_FLG_FINDS): the server need not be asked first. */
 bool cloud_sync_finds(void);
+
+/* cloud_sync_driver_t::transfers, of the driver in use */
+int cloud_sync_transfers(void);
 
 /* For a driver that tells (CLOUD_SYNC_DRIVER_FLG_TELLS), before it calls
  * back: a call failed for having waited all there is to wait

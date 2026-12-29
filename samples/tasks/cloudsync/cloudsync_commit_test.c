@@ -327,6 +327,7 @@ static unsigned list_wait;
 /* Whether an upload finds what is in its place, and the setting it needs */
 static bool finds, destructive;
 bool cloud_sync_finds(void) { return finds; }
+int cloud_sync_transfers(void) { return 5; }
 bool cloud_sync_list(const char *file, cloud_sync_complete_handler_t cb, void *ud)
 {
    if (!listing)

@@ -200,6 +200,7 @@ bool cloud_sync_free(const char *path, cloud_sync_version_t *version, cloud_sync
       void *user_data)
 { (void)path; (void)cb; (void)user_data; transfers++; return false; }
 bool cloud_sync_finds(void) { return false; }
+int cloud_sync_transfers(void) { return 5; }
 bool cloud_sync_list(const char *file, cloud_sync_complete_handler_t cb,
       void *user_data)
 { (void)file; (void)cb; (void)user_data; return false; }

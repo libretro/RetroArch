@@ -639,16 +639,21 @@ static void task_http_transfer_handler(retro_task_t *task)
    if ((flg & RETRO_TASK_FLG_CANCELLED) > 0 || http->error)
       goto task_finished;
 
+   /* Nothing in taking the URL apart waits, so it does not take a run -
+    * a frame, without threads - of its own */
    switch (http->status)
    {
+      case HTTP_STATUS_CONNECTION_TRANSFER:
+         if (task_http_con_iterate_transfer(http))
+            break;
+         http->status = HTTP_STATUS_CONNECTION_TRANSFER_PARSE;
+         /* fall-through */
       case HTTP_STATUS_CONNECTION_TRANSFER_PARSE:
          task_http_conn_iterate_transfer_parse(http);
          http->status = HTTP_STATUS_TRANSFER;
-         break;
-      case HTTP_STATUS_CONNECTION_TRANSFER:
-         if (!task_http_con_iterate_transfer(http))
-            http->status = HTTP_STATUS_CONNECTION_TRANSFER_PARSE;
-         break;
+         if (http->error)
+            break;
+         /* fall-through */
       case HTTP_STATUS_TRANSFER:
          more = task_http_iterate_transfer(task);
          if (http->watched)

@@ -849,6 +849,12 @@ bool cloud_sync_finds(void)
    return driver && (driver->flags & CLOUD_SYNC_DRIVER_FLG_FINDS);
 }
 
+int cloud_sync_transfers(void)
+{
+   const cloud_sync_driver_t *driver = cloud_sync_state_get_ptr()->driver;
+   return driver && driver->transfers ? (int)driver->transfers : 5;
+}
+
 /* @version for @driver's call: a driver that keeps none is handed none,
  * but for the MD5 it takes on a read, and nothing is known of the
  * file's afterwards. */

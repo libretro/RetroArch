@@ -3490,7 +3490,7 @@ static void task_cloud_sync_find_server_files(task_cloud_sync_state_t *sync_stat
    }
    while (     sync_state->find_idx < sync_state->find->size
             && !retro_atomic_load_acquire_int(&sync_state->find_failed)
-            && task_cloud_sync_waiting_get(sync_state) <= 4
+            && task_cloud_sync_waiting_get(sync_state) < cloud_sync_transfers()
             && task_nbio_slice_within_budget(b, 0, 0))
       task_cloud_sync_find_next(sync_state);
 
@@ -4253,7 +4253,7 @@ static void task_cloud_sync_task_step(retro_task_t *task,
     * published beforehand is visible once the loads observe it. */
    if (task_cloud_sync_waiting_get(sync_state) >
          ((     phase == CLOUD_SYNC_PHASE_DIFF
-             || phase == CLOUD_SYNC_PHASE_FIND_SERVER_FILES) ? 4 : 0))
+             || phase == CLOUD_SYNC_PHASE_FIND_SERVER_FILES) ? cloud_sync_transfers() - 1 : 0))
    {
       /* Until a transfer is done; downloads left to hash keep it going */
       if (!sync_state->fetched)
@@ -4297,11 +4297,11 @@ static void task_cloud_sync_task_step(retro_task_t *task,
       case CLOUD_SYNC_PHASE_DIFF:
          {
             /* As many steps as the shared I/O window allows; a step
-             * waits until its file is hashed, and no more than four
-             * transfers are in flight. Each chunk and each step is one
+             * waits until its file is hashed, and no more transfers are
+             * in flight than the driver has it. Each chunk and each step is one
              * unit of the window. */
             while (     task_cloud_sync_phase_get(sync_state) == CLOUD_SYNC_PHASE_DIFF
-                     && task_cloud_sync_waiting_get(sync_state) <= 4
+                     && task_cloud_sync_waiting_get(sync_state) < cloud_sync_transfers()
                      && task_cloud_sync_hash_current(sync_state, b)
                      && task_nbio_slice_within_budget(b, 0, 0))
                task_cloud_sync_diff_next(sync_state);
