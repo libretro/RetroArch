@@ -839,28 +839,23 @@ static void menu_dirwalk_task_free(retro_task_t *task)
 #ifdef RETRO_ATOMIC_HAS_PTR
    free(retro_atomic_load_acquire_ptr(&state->preview));
 #endif
-   free(state);
 }
 
 static bool menu_dirwalk_task_push(dir_list_iter_t *iter,
       struct menu_dirwalk_list *list, struct menu_dirwalk_names *names,
       unsigned sort_mode, unsigned tag)
 {
-   retro_task_t *task               = NULL;
-   menu_dirwalk_task_state_t *state = NULL;
+   menu_dirwalk_task_state_t *state;
+   retro_task_t *task = task_init_with_state(sizeof(*state));
 
-   task  = task_init();
-   state = (menu_dirwalk_task_state_t*)calloc(1, sizeof(*state));
-
-   if (!task || !state)
-   {
-      if (task)
-         free(task);
-      if (state)
-         free(state);
+   if (!task)
       return false;
-   }
 
+   state = (menu_dirwalk_task_state_t*)task->state;
+   memset(state, 0, sizeof(*state));
+#ifdef RETRO_ATOMIC_HAS_PTR
+   retro_atomic_ptr_init(&state->preview, NULL);
+#endif
    state->iter       = iter;   /* NULL: sort-only task */
    /* The slot borrows these strings until the main-thread callback
     * takes ownership back. A cancelled worker can finish opening the
@@ -893,12 +888,14 @@ static bool menu_dirwalk_task_push(dir_list_iter_t *iter,
 
    /* Silent task: no title, no notifications. */
    task->handler     = menu_dirwalk_task_handler;
-   task->state       = state;
-   task->title       = NULL;
    task->callback    = menu_dirwalk_task_callback;
    task->cleanup     = menu_dirwalk_task_free;
 
-   task_queue_push(task);
+   if (!task_queue_push(task))
+   {
+      free(task);
+      return false;
+   }
 
    dirwalk_st.task = task;
    return true;
