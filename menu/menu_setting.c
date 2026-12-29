@@ -14611,6 +14611,13 @@ static void audio_driver_write_handler(rarch_setting_t *setting)
                     | MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
 }
 
+static void input_touchpad_write_handler(rarch_setting_t *setting)
+{
+   general_write_handler(setting);
+   menu_state_get_ptr()->flags |= MENU_ST_FLAG_PREVENT_POPULATE
+                               | MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+}
+
 static int setting_record_driver_action_left(
       rarch_setting_t *setting, size_t idx, bool wraparound)
 {
@@ -15754,7 +15761,7 @@ static bool setting_append_list_input_player_options(
             &group_info,
             &subgroup_info,
             parent_group,
-            general_write_handler,
+            input_touchpad_write_handler,
             general_read_handler, &player);
       (*list)[list_info->index - 1].index_offset  = user;
       setting_ok_repr_actions(&(*list)[list_info->index - 1],

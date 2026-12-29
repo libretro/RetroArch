@@ -3263,6 +3263,22 @@ static void lane_settings_search(void)
             menu_displaylist_ctl(DISPLAYLIST_USER_BINDS_LIST, &info, settings);
             CHECK(results.size && hdr_list_find(&results, MENU_ENUM_LABEL_VIDEO_SMOOTH)
                   == results.size, "leaving search restores the port list");
+            {
+               unsigned saved = settings->uints.input_touchpad[0];
+               unsigned mode;
+               size_t base;
+               settings->uints.input_touchpad[0] = INPUT_TOUCHPAD_HALVES;
+               menu_displaylist_ctl(DISPLAYLIST_USER_BINDS_LIST, &info, settings);
+               base = results.size;
+               for (mode = 0; mode < INPUT_TOUCHPAD_LAST; mode++)
+               {
+                  settings->uints.input_touchpad[0] = mode;
+                  menu_displaylist_ctl(DISPLAYLIST_USER_BINDS_LIST, &info, settings);
+                  CHECK(results.size + (mode == INPUT_TOUCHPAD_HALVES ? 0 : 2) == base,
+                        "only Halves as Buttons shows both touchpad mappings");
+               }
+               settings->uints.input_touchpad[0] = saved;
+            }
             frame->data.search = &terms;
             menu_displaylist_info_free(&info);
             menu_rows_deinitialize(&results);

@@ -7623,7 +7623,17 @@ VIDEO_NOINLINE int menu_displaylist_parse_settings_enum(
                   (entry_type >= MENU_SETTINGS_INPUT_BEGIN)
                && (entry_type < MENU_SETTINGS_INPUT_END)
             )
+         {
             entry_type = (unsigned)(MENU_SETTINGS_INPUT_BEGIN + count);
+            if (setting->enum_idx >= MENU_ENUM_LABEL_INPUT_TOUCHPAD_LEFT
+                  && setting->enum_idx <= MENU_ENUM_LABEL_INPUT_TOUCHPAD_RIGHT_LAST
+                  && config_get_ptr()->uints.input_touchpad[setting->index_offset] != INPUT_TOUCHPAD_HALVES)
+            {
+               /* Preserve the entry types of subsequent binds. */
+               count++;
+               goto loop;
+            }
+         }
          if (entry_type == 0)
             entry_type = type_flags;
 
