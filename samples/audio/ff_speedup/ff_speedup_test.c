@@ -1458,12 +1458,13 @@ static void test_threaded_core_thread(void)
    fresh();
 }
 
-static void test_pipewire_reconnect(void)
+/* Any driver: a server that restarts, or the only device unplugged. */
+static void test_reconnect(const char *driver)
 {
    settings_t *settings = config_get_ptr();
    fresh();
    settings->bools.audio_enable = true;
-   strlcpy(settings->arrays.audio_driver, "pipewire", sizeof(settings->arrays.audio_driver));
+   strlcpy(settings->arrays.audio_driver, driver, sizeof(settings->arrays.audio_driver));
    audio_driver_st.context_audio_data = &audio_driver_st;
    AUDIO_FLAGS_SET(&audio_driver_st, AUDIO_FLAG_ACTIVE);
    retro_atomic_store_release_int(&audio_driver_st.reinit_request, 1);
@@ -1474,6 +1475,16 @@ static void test_pipewire_reconnect(void)
    CHECK(!audio_driver_take_reinit_request(), "failed open waits before retrying");
    fake_now++;
    CHECK(audio_driver_take_reinit_request(), "offline daemon gets a second open attempt");
+   {
+      unsigned i, tries = 0;
+      for (i = 0; i < 60; i++)
+      {
+         fake_now += 1000000;
+         if (audio_driver_take_reinit_request())
+            tries++;
+      }
+      CHECK(tries >= 11 && tries <= 14, "a long absence is tried for every five seconds");
+   }
    audio_driver_st.context_audio_data = &audio_driver_st;
    AUDIO_FLAGS_SET(&audio_driver_st, AUDIO_FLAG_ACTIVE);
    CHECK(!audio_driver_take_reinit_request(), "successful reopen ends recovery");
@@ -1485,7 +1496,9 @@ static void test_pipewire_reconnect(void)
 int main(void)
 {
    printf("fast-forward audio speedup:\n");
-   test_pipewire_reconnect();
+   test_reconnect("pipewire");
+   test_reconnect("jack");
+   test_reconnect("wasapi");
    test_inline_measures_speed();
    test_inline_uneven_batches();
    test_inline_average_is_unbiased();

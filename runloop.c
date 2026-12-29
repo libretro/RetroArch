@@ -11591,7 +11591,10 @@ int runloop_iterate(void)
       RARCH_LOG("[Audio] Driver reinit requested...\n");
       command_event(CMD_EVENT_AUDIO_REINIT, NULL);
 #ifdef HAVE_MICROPHONE
-      command_event(CMD_EVENT_MICROPHONE_REINIT, NULL);
+      /* Once: a lost microphone sees to itself, and one that is well
+       * is not to be restarted with every try at the output. */
+      if (audio_st->reinit_tries <= 1)
+         command_event(CMD_EVENT_MICROPHONE_REINIT, NULL);
 #endif
    }
 

@@ -16853,31 +16853,36 @@ bool audio_driver_take_reinit_request(void)
    settings_t *settings;
    retro_time_t now;
 
-   if (!requested && !audio_driver_st.pipewire_retry_at)
+   if (!requested && !audio_driver_st.reinit_retry_at)
       return false;
 
    settings = config_get_ptr();
-   if (!settings->bools.audio_enable
-         || !string_is_equal(settings->arrays.audio_driver, "pipewire"))
+   if (!settings->bools.audio_enable)
    {
-      audio_driver_st.pipewire_retry_at = 0;
+      audio_driver_st.reinit_retry_at = 0;
+      audio_driver_st.reinit_tries    = 0;
       return requested;
    }
 
-   /* A failed open leaves no core listener to request another attempt.
+   /* A failed open - the server is still restarting, the only device
+    * is still unplugged - leaves nothing to request another attempt.
     * A successful open, including a manual reinit, ends the retry. */
    if (audio_driver_st.context_audio_data
          && (AUDIO_FLAGS_GET(&audio_driver_st) & AUDIO_FLAG_ACTIVE))
    {
-      audio_driver_st.pipewire_retry_at = 0;
+      audio_driver_st.reinit_retry_at = 0;
+      audio_driver_st.reinit_tries    = 0;
       if (!requested)
          return false;
    }
 
    now = cpu_features_get_time_usec();
-   if (now < audio_driver_st.pipewire_retry_at)
+   if (now < audio_driver_st.reinit_retry_at)
       return false;
-   audio_driver_st.pipewire_retry_at = now + 1000000;
+   if (audio_driver_st.reinit_tries < 5)
+      audio_driver_st.reinit_tries++;
+   audio_driver_st.reinit_retry_at = now
+         + (retro_time_t)audio_driver_st.reinit_tries * 1000000;
    return true;
 }
 
@@ -18542,7 +18547,10 @@ bool microphone_driver_init_internal(void *settings_data)
    if (!mic_st->driver || !mic_st->driver->init)
       goto error;
 
-   if (!(mic_st->driver_context = mic_st->driver->init()))
+   mic_st->driver_context = mic_st->driver->init();
+   /* With a microphone of the core's waiting, its reads try again. */
+   if (     !mic_st->driver_context
+         && !(mic_st->microphone.flags & MICROPHONE_FLAG_PENDING))
       goto error;
 
    if (*settings->arrays.microphone_resampler)
@@ -18553,6 +18561,15 @@ bool microphone_driver_init_internal(void *settings_data)
       mic_st->resampler_ident[0] = '\0';
 
    mic_st->resampler_quality     = (enum resampler_quality)settings->uints.microphone_resampler_quality;
+
+   if (!mic_st->driver_context)
+   {
+      RARCH_WARN("[Microphone] The driver would not start; it will be tried again.\n");
+      mic_st->flags       |= MICROPHONE_DRIVER_FLAG_ACTIVE;
+      mic_st->reopen_tries = 1;
+      mic_st->reopen_at    = cpu_features_get_time_usec() + 1000000;
+      return true;
+   }
 
    RARCH_LOG("[Microphone] Initialized microphone driver.\n");
 
@@ -19602,8 +19619,21 @@ int microphone_driver_read(retro_microphone_t *microphone, int16_t* frames, size
        * to wait a bounded moment if it has not caught up. Silence is
        * the same answer the synchronous path gives for a device that
        * will not deliver, arrived at without blocking the frame on it. */
-      size_t want = num_frames * sizeof(int16_t);
+      size_t want   = num_frames * sizeof(int16_t);
+      size_t queued = retro_spsc_read_avail(&microphone->outgoing_samples);
+      size_t keep   = want + (size_t)microphone->effective_params.rate
+            * config_get_ptr()->uints.microphone_latency / 1000 * sizeof(int16_t);
       size_t got;
+
+      /* The core takes samples as fast as they are made and no faster,
+       * so what gathers while it is held up - a load, a stalled device
+       * catching up - would be delay for good. Past what the worker's
+       * slices and the latency account for, the oldest go. */
+      if (queued > MAX(2 * keep, 4 * AUDIO_CHUNK_SIZE_NONBLOCKING * sizeof(int16_t)))
+      {
+         retro_spsc_skip(&microphone->outgoing_samples, queued - keep);
+         retro_eventcount_notify(&microphone->capture_park);
+      }
 
       if (!driver->bounded_device_read &&
             retro_spsc_read_avail(&microphone->outgoing_samples) < want)

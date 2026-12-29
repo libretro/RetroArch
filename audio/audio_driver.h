@@ -968,8 +968,10 @@ typedef struct
     * once a frame on the main thread with no audio lock held; see
     * audio_driver_take_reinit_request(). */
    retro_atomic_int_t reinit_request;
-   /* Main-thread deadline while reconnecting a lost PipeWire daemon. */
-   retro_time_t pipewire_retry_at;
+   /* Main thread: when a driver that asked to be reinitialised and would
+    * not open is tried again, and how often it has been. */
+   retro_time_t reinit_retry_at;
+   unsigned     reinit_tries;
    /* Odd while a holder of the state lock - a pass - runs. */
    retro_atomic_int_t pass_seq;
    /* The last flush's core format, for the mixer off the flush's thread. */

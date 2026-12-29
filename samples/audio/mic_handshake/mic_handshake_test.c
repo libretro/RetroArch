@@ -977,6 +977,21 @@ static void idle_case(void)
       failures++;
    }
 
+   /* What gathered while the core was held up goes, down to the latency. */
+   if (idle_fill(40000))
+   {
+      microphone_driver_read(the_mic, out, 64);
+      if (retro_spsc_read_avail(&the_mic->outgoing_samples) != 32 * 48 * 2)
+      {
+         printf("FAIL mic idle: %u bytes of arrears kept\n",
+               (unsigned)retro_spsc_read_avail(&the_mic->outgoing_samples));
+         failures++;
+      }
+   }
+   else
+      failures++;
+   microphone_discard_queued(the_mic);
+
    if (!idle_fill(4096))
       failures++;
    /* Enabling one that is on already is a no-op. */
