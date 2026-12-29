@@ -260,6 +260,7 @@ typedef struct
    struct vk_per_frame  swapchain[2];
    unsigned             last_valid_index;
    void                *movie_texture;
+   unsigned             tex_swizzle; /* only its address is looked at */
    uint32_t             flags;
    math_matrix_4x4      mvp;
    struct { unsigned dims; } vp;
@@ -323,6 +324,7 @@ static struct
    unsigned      tex_w[RETRO_VIDEO_VIEWS_MAX];
    unsigned      tex_h[RETRO_VIDEO_VIEWS_MAX];
    VkFormat      tex_fmt[RETRO_VIDEO_VIEWS_MAX];
+   const void   *tex_swizzle[RETRO_VIDEO_VIEWS_MAX];
 
    unsigned      copy_calls;
    VkImage       copy_src[RETRO_VIDEO_VIEWS_MAX];
@@ -379,13 +381,14 @@ static struct vk_texture vulkan_create_texture(vk_t *vk,
       VkFormat format, const void *initial, const void *swizzle, unsigned type)
 {
    struct vk_texture t;
-   (void)vk; (void)old; (void)initial; (void)swizzle; (void)type;
+   (void)vk; (void)old; (void)initial; (void)type;
    memset(&t, 0, sizeof(t));
    if (vk_rec.tex_creates < RETRO_VIDEO_VIEWS_MAX)
    {
       vk_rec.tex_w[vk_rec.tex_creates]   = width;
       vk_rec.tex_h[vk_rec.tex_creates]   = height;
       vk_rec.tex_fmt[vk_rec.tex_creates] = format;
+      vk_rec.tex_swizzle[vk_rec.tex_creates] = swizzle;
    }
    vk_rec.tex_creates++;
    t.image  = (VkImage)(0x2000 + vk_rec.tex_creates);
@@ -1348,6 +1351,7 @@ static void test_vulkan_upscaled_views(void)
          vulkan_views_src_format(&vk)));
    CHECK(vk_rec.tex_w[0] == 320 && vk_rec.tex_h[0] == 240);
    CHECK(vk_rec.tex_fmt[0] == VK_FORMAT_B8G8R8A8_SRGB);
+   CHECK(vk_rec.tex_swizzle[0] == NULL);
    CHECK(vulkan_views_copy(&vk, &vk.swapchain[0], &info, 0x3u,
          input.image, input.layout) == 0x3u);
    CHECK(vk_rec.copy_regions[0].extent.width == 320
@@ -1360,6 +1364,15 @@ static void test_vulkan_upscaled_views(void)
    vulkan_views_draw_direct(&vk, &dctx, 1, &dst, &dst, false);
    CHECK_NEAR(vk_rec.draw_uw[0], 0.5);
    CHECK_NEAR(vk_rec.draw_u0[1], 0.5);
+
+   /* The copy of a frame the driver uploaded is read as that is */
+   vk.flags          &= ~VK_FLAG_HW_ENABLE;
+   vk_rec.tex_creates = 0;
+   CHECK(vulkan_views_images(&vk, &vk.swapchain[0], &info, 0x1u,
+         VK_FORMAT_B8G8R8A8_UNORM));
+   CHECK(vk_rec.tex_creates == 1);
+   CHECK(vk_rec.tex_swizzle[0] == &vk.tex_swizzle);
+   vk.flags          |=  VK_FLAG_HW_ENABLE;
 
    /* 4. Repeat after declined frame -> still unscaled */
    vk_rec.draw_calls = 0;
