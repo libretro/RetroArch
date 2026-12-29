@@ -13324,6 +13324,9 @@ static void general_write_handler(rarch_setting_t *setting)
          break;
       }
       case MENU_ENUM_LABEL_USER_LANGUAGE:
+         /* Written already, but not set: it is the user's choice now, also
+          * where it is the English that stood in for another */
+         msg_hash_set_uint(MSG_HASH_USER_LANGUAGE, *setting->value.target.unsigned_integer);
 #if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__) && defined(HAVE_MENU)
          /* The native Win32 menubar bakes translated strings at
           * menu-creation time (popup headers in particular have no

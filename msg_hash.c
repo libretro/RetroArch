@@ -36,6 +36,8 @@
 
 /* TODO/FIXME - static public global variable */
 static unsigned uint_user_language;
+/* The one that English stands in for, if any */
+static unsigned uint_user_language_chosen;
 static unsigned msg_hash_generation = 1;
 
 int msg_hash_get_help_enum(enum msg_hash_enums msg, char *s, size_t len)
@@ -708,6 +710,12 @@ unsigned *msg_hash_get_uint(enum msg_hash_action type)
    {
       case MSG_HASH_USER_LANGUAGE:
          return &uint_user_language;
+      case MSG_HASH_USER_LANGUAGE_CHOSEN:
+         /* Another may have been written over the English since */
+         if (     uint_user_language_chosen
+               && uint_user_language == RETRO_LANGUAGE_ENGLISH)
+            return &uint_user_language_chosen;
+         return &uint_user_language;
       case MSG_HASH_NONE:
          break;
    }
@@ -720,7 +728,8 @@ void msg_hash_set_uint(enum msg_hash_action type, unsigned val)
    switch (type)
    {
       case MSG_HASH_USER_LANGUAGE:
-         uint_user_language = val;
+         uint_user_language        = val;
+         uint_user_language_chosen = 0;
          if (!++msg_hash_generation)
             msg_hash_generation = 1;
 #if defined(MSG_HASH_HAVE_STRTAB)
@@ -731,9 +740,21 @@ void msg_hash_set_uint(enum msg_hash_action type, unsigned val)
 #endif
 #endif
          break;
+      case MSG_HASH_USER_LANGUAGE_CHOSEN:
       case MSG_HASH_NONE:
          break;
    }
+}
+
+bool msg_hash_show_english(void)
+{
+   static unsigned told = 0;
+   unsigned chosen      = uint_user_language;
+   bool     first       = told != chosen;
+   msg_hash_set_uint(MSG_HASH_USER_LANGUAGE, RETRO_LANGUAGE_ENGLISH);
+   uint_user_language_chosen = chosen;
+   told                      = chosen;
+   return first;
 }
 
 unsigned msg_hash_get_generation(void)

@@ -9978,8 +9978,10 @@ static bool config_load_conf(config_file_t *conf, const char *path,
 #endif
    recording_driver_update_streaming_url();
 
-   if (!config_get_entry(conf, "user_language"))
-      msg_hash_set_uint(MSG_HASH_USER_LANGUAGE, frontend_driver_get_user_language());
+   /* Set, not only written: English does not stand in for another then */
+   msg_hash_set_uint(MSG_HASH_USER_LANGUAGE, config_get_entry(conf, "user_language")
+         ? *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE)
+         : frontend_driver_get_user_language());
 
    /* Enter Game Mode when the config asks for it. Do NOT clear the
     * setting when part of it is unavailable (no power profile
@@ -11781,6 +11783,10 @@ bool config_save_file(const char *path)
          {
             unsigned default_val = 0;
             bool has_default     = false;
+            unsigned val         = cfg_uint_get(&uint_settings[i]);
+
+            if (uint_settings[i].ptr == msg_hash_get_uint(MSG_HASH_USER_LANGUAGE))
+               val = *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE_CHOSEN);
 
             if (minimal)
             {
@@ -11801,11 +11807,11 @@ bool config_save_file(const char *path)
             /* In minimal mode, only save if value differs from default */
             if (   !minimal
                 || !has_default
-                || cfg_uint_get(&uint_settings[i]) != default_val)
+                || val != default_val)
             {
                config_set_int(conf,
                      uint_settings[i].ident,
-                     cfg_uint_get(&uint_settings[i]));
+                     val);
             }
             else
             {

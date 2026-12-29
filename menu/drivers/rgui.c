@@ -1873,6 +1873,18 @@ static void rgui_fonts_free(rgui_t *rgui)
 #endif
 }
 
+#ifdef HAVE_LANGEXTRA
+/* The menu is in English, though it is not what was chosen: @msg says why */
+static void rgui_fonts_english(rgui_t *rgui, enum msg_hash_enums msg)
+{
+   const char *_msg = msg_hash_to_str(msg);
+   rgui_fonts_free(rgui);
+   if (msg_hash_show_english())
+      runloop_msg_queue_push(_msg, strlen(_msg), 1, 256, false, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+}
+#endif
+
 static bool rgui_fonts_init(rgui_t *rgui)
 {
 #ifdef HAVE_LANGEXTRA
@@ -1909,7 +1921,6 @@ static bool rgui_fonts_init(rgui_t *rgui)
             configuration_set_bool(settings,
                   settings->bools.menu_rgui_extended_ascii, true);
             rgui->flags                |= RGUI_FLAG_EXTENDED_ASCII_ENABLE;
-            rgui->language              = language;
             goto english;
          }
 
@@ -1929,11 +1940,7 @@ static bool rgui_fonts_init(rgui_t *rgui)
              || !rgui->fonts.jpn_10x10
              || !rgui->fonts.kor_10x10)
          {
-            const char *_msg = msg_hash_to_str(MSG_RGUI_MISSING_FONTS);
-            rgui_fonts_free(rgui);
-            *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE) = RETRO_LANGUAGE_ENGLISH;
-            runloop_msg_queue_push(_msg, strlen(_msg), 1, 256, false, NULL,
-                  MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+            rgui_fonts_english(rgui, MSG_RGUI_MISSING_FONTS);
             goto english;
          }
 
@@ -1954,11 +1961,7 @@ static bool rgui_fonts_init(rgui_t *rgui)
          if (   !rgui->fonts.eng_10x10
              || !rgui->fonts.rus_10x10)
          {
-            const char *_msg = msg_hash_to_str(MSG_RGUI_MISSING_FONTS);
-            rgui_fonts_free(rgui);
-            *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE) = RETRO_LANGUAGE_ENGLISH;
-            runloop_msg_queue_push(_msg, strlen(_msg), 1, 256, false, NULL,
-                  MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+            rgui_fonts_english(rgui, MSG_RGUI_MISSING_FONTS);
             goto english;
          }
 
@@ -1991,11 +1994,7 @@ static bool rgui_fonts_init(rgui_t *rgui)
          if (   !rgui->fonts.eng_6x10
              || !rgui->fonts.extra_6x10)
          {
-            const char *_msg = msg_hash_to_str(MSG_RGUI_MISSING_FONTS);
-            rgui_fonts_free(rgui);
-            *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE) = RETRO_LANGUAGE_ENGLISH;
-            runloop_msg_queue_push(_msg, strlen(_msg), 1, 256, false, NULL,
-                  MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+            rgui_fonts_english(rgui, MSG_RGUI_MISSING_FONTS);
             goto english;
          }
 
@@ -2011,15 +2010,10 @@ static bool rgui_fonts_init(rgui_t *rgui)
       case RETRO_LANGUAGE_PERSIAN:
       case RETRO_LANGUAGE_HEBREW:
       default:
-      {
-         const char *_msg = msg_hash_to_str(MSG_RGUI_INVALID_LANGUAGE);
          /* We do not have fonts for these
           * languages - fallback to English */
-         *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE) = RETRO_LANGUAGE_ENGLISH;
-         runloop_msg_queue_push(_msg, strlen(_msg), 1, 256, false, NULL,
-               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+         rgui_fonts_english(rgui, MSG_RGUI_INVALID_LANGUAGE);
          goto english;
-      }
    }
 
    return true;
@@ -2042,7 +2036,8 @@ english:
    rgui->font_width_stride  = FONT_WIDTH_STRIDE;
    rgui->font_height_stride = FONT_HEIGHT_STRIDE;
 
-   rgui->language           = RETRO_LANGUAGE_ENGLISH;
+   /* What this font is loaded for: not to be loaded again until it changes */
+   rgui->language           = *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE);
 
    return true;
 }
@@ -9477,6 +9472,15 @@ static void rgui_free(void *data)
 
    if (!rgui)
       return;
+
+#ifdef HAVE_LANGEXTRA
+   /* Another menu may have a font for the language */
+   {
+      unsigned chosen = *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE_CHOSEN);
+      if (chosen != *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE))
+         msg_hash_set_uint(MSG_HASH_USER_LANGUAGE, chosen);
+   }
+#endif
 
    rgui_cancel_thumbnail(0, &rgui->thumbnail_queue_size);
    rgui_cancel_thumbnail(1, &rgui->left_thumbnail_queue_size);

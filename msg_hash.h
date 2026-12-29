@@ -131,7 +131,10 @@ void msg_hash_us_index_init(void);
 enum msg_hash_action
 {
    MSG_HASH_NONE = 0,
-   MSG_HASH_USER_LANGUAGE
+   MSG_HASH_USER_LANGUAGE,
+   /* The one that was chosen, which is another where the menu has no font
+    * for it (msg_hash_show_english()). To be read only. */
+   MSG_HASH_USER_LANGUAGE_CHOSEN
 };
 
 enum msg_file_type
@@ -36133,6 +36136,11 @@ enum msg_file_type msg_hash_to_file_type(const char *value);
 unsigned *msg_hash_get_uint(enum msg_hash_action type);
 
 void msg_hash_set_uint(enum msg_hash_action type, unsigned val);
+
+/* Has English for the user's language for as long as the menu cannot show
+ * that, without its being the one chosen. Setting MSG_HASH_USER_LANGUAGE
+ * ends that. True the first time for a language: the user is to be told. */
+bool msg_hash_show_english(void);
 
 /* Changes whenever msg_hash_to_str() may return other strings for the
  * same ids (a language switch); never zero.  Lets a cache keyed by
