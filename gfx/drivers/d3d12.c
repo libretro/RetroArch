@@ -392,6 +392,9 @@ typedef struct d3d12_texture
     * overrides the SRV component mapping (see d3d12_init_texture) */
    UINT                               srv_mapping;
    bool                               dirty;
+   /* Its mips are plain 2x2 averages, as presets expect, rather than
+    * the wider filter weighted by alpha that suits icons */
+   bool                               box_mips;
    /* The queue fence value the frame that last copied from the upload
     * buffer signals when it is done (d3d12_upload_texture); 0 when
     * nothing was ever copied. An in-place update writes the buffer
@@ -1082,6 +1085,8 @@ typedef struct
 
    D3D12PipelineState              pipes[GFX_MAX_SHADERS];
    D3D12PipelineState              mipmapgen_pipe;
+   D3D12PipelineState              boxmip_pipe;
+   bool                            boxmip_tried;
    /* Planar textures' conversion; NULL where it did not compile */
    D3D12PipelineState              planar_pipe;
 #ifdef D3D12_FRAME_IMPORT
@@ -2308,6 +2313,14 @@ static bool d3d12_place_mask(D3D12Device device, d3d12_texture_t *texture,
    return true;
 }
 
+/* Whether @texture is sRGB with mips. A UAV cannot be sRGB, so its
+ * resource is typeless, and its mips are encoded as they are stored. */
+static bool d3d12_srgb_mips(const d3d12_texture_t *texture)
+{
+   return texture->box_mips && texture->desc.MipLevels > 1
+         && texture->desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+}
+
 /* @texture's resource, on any thread; its views are made on the video
  * thread, which has the heap */
 static bool d3d12_init_texture_resource(D3D12Device device,
@@ -2320,6 +2333,7 @@ static bool d3d12_init_texture_resource(D3D12Device device,
    {
       D3D12_FEATURE_DATA_FORMAT_SUPPORT format_support;
       D3D12_HEAP_PROPERTIES heap_props;
+      D3D12_RESOURCE_DESC   res_desc;
       D3D12_RESOURCE_STATES initial_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
       HRESULT               hr;
 
@@ -2340,7 +2354,8 @@ static bool d3d12_init_texture_resource(D3D12Device device,
       {
          texture->desc.Flags        |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
          format_support.Support1    |= D3D12_FORMAT_SUPPORT1_MIP;
-         format_support.Support2    |= D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE;
+         if (!d3d12_srgb_mips(texture))
+            format_support.Support2 |= D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE;
       }
 
       if (texture->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)
@@ -2354,6 +2369,10 @@ static bool d3d12_init_texture_resource(D3D12Device device,
       texture->desc.SampleDesc.Count = 1;
       texture->desc.Format           = d3d12_get_closest_match(device, &format_support);
 
+      res_desc                       = texture->desc;
+      if (d3d12_srgb_mips(texture))
+         res_desc.Format             = DXGI_FORMAT_R8G8B8A8_TYPELESS;
+
       if (texture->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)
       {
          D3D12_CLEAR_VALUE clear_value;
@@ -2363,14 +2382,14 @@ static bool d3d12_init_texture_resource(D3D12Device device,
          clear_value.Color[2]             = 0.0f;
          clear_value.Color[3]             = 0.0f;
          hr = device->lpVtbl->CreateCommittedResource(
-               device, &heap_props, D3D12_HEAP_FLAG_NONE, &texture->desc,
+               device, &heap_props, D3D12_HEAP_FLAG_NONE, &res_desc,
                initial_state, &clear_value, uuidof(ID3D12Resource), (void**)&texture->handle);
       }
       else if (batch && d3d12_place_mask(device, texture, batch, &heap_props))
          hr = S_OK;
       else
          hr = device->lpVtbl->CreateCommittedResource(
-               device, &heap_props, D3D12_HEAP_FLAG_NONE, &texture->desc,
+               device, &heap_props, D3D12_HEAP_FLAG_NONE, &res_desc,
                initial_state, NULL, uuidof(ID3D12Resource), (void**)&texture->handle);
 
       if (FAILED(hr) || !texture->handle)
@@ -2419,7 +2438,8 @@ static bool d3d12_init_texture_views(D3D12Device device,
    {
       D3D12_UNORDERED_ACCESS_VIEW_DESC desc = { DXGI_FORMAT_UNKNOWN };
 
-      desc.Format                    = texture->desc.Format;
+      desc.Format                    = d3d12_srgb_mips(texture)
+            ? DXGI_FORMAT_R8G8B8A8_UNORM : texture->desc.Format;
       desc.ViewDimension             = D3D12_UAV_DIMENSION_TEXTURE2D;
       desc.Texture2D.MipSlice        = texture->media_compute ? 0 : i;
 
@@ -2442,7 +2462,13 @@ static void d3d12_init_texture_ex(D3D12Device device, d3d12_texture_t* texture,
       return;
 
    if (texture->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)
-      device->lpVtbl->CreateRenderTargetView(device, (ID3D12Resource*)texture->handle, NULL, texture->rt_view);
+   {
+      D3D12_RENDER_TARGET_VIEW_DESC desc;
+      memset(&desc, 0, sizeof(desc));
+      desc.Format        = texture->desc.Format;
+      desc.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+      device->lpVtbl->CreateRenderTargetView(device, (ID3D12Resource*)texture->handle, &desc, texture->rt_view);
+   }
    else if (!texture->media_storage_only)
       d3d12_texture_upload_init(device, texture);
 }
@@ -2452,19 +2478,63 @@ static void d3d12_init_texture(D3D12Device device, d3d12_texture_t* texture)
    d3d12_init_texture_ex(device, texture, NULL);
 }
 
+/* The pipeline for a preset's mips, made on first use. The preset's own
+ * shaders were compiled just before, so the compiler is there. */
+static D3D12PipelineState d3d12_boxmip_pipe(d3d12_video_t *d3d12)
+{
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
+   static const char src[] =
+      "Texture2D<float4> t0 : register(t0);\n"
+      "RWTexture2D<float4> u0 : register(u0);\n"
+      "SamplerState s1 : register(s1);\n"
+      "cbuffer CBr : register(b0)\n"
+      "{ uint src_level; float2 texel_size; uint encode; };\n"
+      "[numthreads(8, 8, 1)]\n"
+      "void main(uint3 id : SV_DispatchThreadID)\n"
+      "{\n"
+      "   float4 c = t0.SampleLevel(s1, (id.xy + 0.5f) * texel_size, src_level);\n"
+      "   if (encode)\n"
+      "      c.rgb = c.rgb <= 0.0031308f ? c.rgb * 12.92f\n"
+      "         : 1.055f * pow(abs(c.rgb), 1.0f / 2.4f) - 0.055f;\n"
+      "   u0[id.xy] = c;\n"
+      "}\n";
+   if (!d3d12->boxmip_tried)
+   {
+      D3DBlob code         = NULL;
+      d3d12->boxmip_tried  = true;
+      if (d3d_compile(src, sizeof(src) - 1, "boxmip", "main", "cs_5_0", &code))
+      {
+         D3D12_COMPUTE_PIPELINE_STATE_DESC desc = { d3d12->desc.cs_rootSignature };
+         desc.CS.pShaderBytecode = code->lpVtbl->GetBufferPointer(code);
+         desc.CS.BytecodeLength  = code->lpVtbl->GetBufferSize(code);
+         if (FAILED(d3d12->device->lpVtbl->CreateComputePipelineState(
+                     d3d12->device, &desc, uuidof(ID3D12PipelineState),
+                     (void**)&d3d12->boxmip_pipe)))
+            d3d12->boxmip_pipe = NULL;
+      }
+      Release(code);
+   }
+#endif
+   return d3d12->boxmip_pipe;
+}
+
 static void d3d12_generate_mipmaps(D3D12GraphicsCommandList cmd,
       d3d12_texture_t *texture, d3d12_video_t *d3d12)
 {
    if (texture->desc.MipLevels > 1)
    {
-      unsigned       i;
+      unsigned           i;
+      D3D12PipelineState pipe = texture->box_mips
+         ? d3d12_boxmip_pipe(d3d12) : NULL;
+      if (!pipe)
+         pipe                 = d3d12->mipmapgen_pipe;
 
       D3D12_RESOURCE_TRANSITION(cmd, texture->handle,
             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
       cmd->lpVtbl->SetComputeRootSignature(cmd, d3d12->desc.cs_rootSignature);
-      cmd->lpVtbl->SetPipelineState(cmd, (D3D12PipelineState)d3d12->mipmapgen_pipe);
+      cmd->lpVtbl->SetPipelineState(cmd, pipe);
       cmd->lpVtbl->SetComputeRootDescriptorTable(cmd, CS_ROOT_ID_TEXTURE_T, texture->gpu_descriptor[0]);
 
       for (i = 1; i < texture->desc.MipLevels; i++)
@@ -2475,12 +2545,14 @@ static void d3d12_generate_mipmaps(D3D12GraphicsCommandList cmd,
          {
             uint32_t src_level;
             float    texel_size[2];
+            uint32_t encode;
          } cbuffer;
          if (width == 0) width = 1;
          if (height == 0) height = 1;
          cbuffer.src_level    = i - 1;
          cbuffer.texel_size[0] = 1.0f / width;
          cbuffer.texel_size[1] = 1.0f / height;
+         cbuffer.encode        = d3d12_srgb_mips(texture);
 
          {
             D3D12_RESOURCE_BARRIER barrier = { D3D12_RESOURCE_BARRIER_TYPE_TRANSITION };
@@ -5404,6 +5476,7 @@ static void *d3d12_lut_rows_begin(void *user, unsigned width, unsigned height)
    t->desc.Height    = height;
    t->desc.Format    = DXGI_FORMAT_R8G8B8A8_UNORM;
    t->desc.MipLevels = rows->mipmap ? UINT16_MAX : 0;
+   t->box_mips       = true;
    /* typed as asked for on every device, the levels' UAVs too */
    if (     !d3d12_init_texture_resource(rows->device, t, NULL)
          || t->desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM)
@@ -5492,6 +5565,7 @@ static bool d3d12_lut_read(D3D12Device device, d3d12_texture_t *t,
       t->desc.Height    = image.height;
       t->desc.Format    = DXGI_FORMAT_R8G8B8A8_UNORM;
       t->desc.MipLevels = lut->mipmap ? UINT16_MAX : 0;
+      t->box_mips       = true;
       if (d3d12_init_texture_resource(device, t, NULL))
       {
          d3d12_texture_upload_init(device, t);
@@ -7197,6 +7271,7 @@ static void d3d12_gfx_free(void* data)
    d3d12->effect_count = 0;
 
    Release(d3d12->mipmapgen_pipe);
+   Release(d3d12->boxmip_pipe);
    Release(d3d12->planar_pipe);
 #ifdef D3D12_FRAME_IMPORT
    Release(d3d12->nv12_pipe);
@@ -7694,7 +7769,7 @@ static void d3d12_init_descriptors(d3d12_video_t* d3d12)
    D3D12_DESCRIPTOR_RANGE    srv_tbl[1]            = { { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1 } };
    D3D12_DESCRIPTOR_RANGE    uav_tbl[1]            = { { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1 } };
    D3D12_DESCRIPTOR_RANGE    sampler_tbl[1]        = { { D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, 1 } };
-   D3D12_STATIC_SAMPLER_DESC static_sampler;
+   D3D12_STATIC_SAMPLER_DESC static_sampler[2];
 
    root_params[ROOT_ID_TEXTURE_T].ParameterType    = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
    root_params[ROOT_ID_TEXTURE_T].DescriptorTable.NumDescriptorRanges = countof(srv_tbl);
@@ -7745,12 +7820,15 @@ static void d3d12_init_descriptors(d3d12_video_t* d3d12)
    cs_root_params[CS_ROOT_ID_CONSTANTS].Constants.ShaderRegister = 0;
    cs_root_params[CS_ROOT_ID_CONSTANTS].ShaderVisibility         = D3D12_SHADER_VISIBILITY_ALL;
 
-   d3d12_init_compute_sampler(&static_sampler);
+   d3d12_init_compute_sampler(&static_sampler[0]);
+   static_sampler[1]                = static_sampler[0];
+   static_sampler[1].Filter         = D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+   static_sampler[1].ShaderRegister = 1;
 
    desc.NumParameters     = countof(cs_root_params);
    desc.pParameters       = cs_root_params;
-   desc.NumStaticSamplers = 1;
-   desc.pStaticSamplers   = &static_sampler;
+   desc.NumStaticSamplers = countof(static_sampler);
+   desc.pStaticSamplers   = static_sampler;
    desc.Flags             =
       D3D12_ROOT_SIGNATURE_FLAG_DENY_VERTEX_SHADER_ROOT_ACCESS
       | D3D12_ROOT_SIGNATURE_FLAG_DENY_HULL_SHADER_ROOT_ACCESS
@@ -9107,6 +9185,7 @@ static void d3d12_chain_init_render_targets(d3d12_video_t *d3d12,
          c->pass[i].rt.desc.Height     = height;
          c->pass[i].rt.desc.Flags      = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
          c->pass[i].rt.srv_heap        = &d3d12->desc.srv_heap;
+         c->pass[i].rt.box_mips        = true;
          c->pass[i].rt.desc.Format = glslang_format_to_dxgi(c->pass[i].semantics.format);
          d3d12_release_texture(d3d12, &c->pass[i].rt);
          c->pass[i].rt.desc.MipLevels =
@@ -9122,6 +9201,7 @@ static void d3d12_chain_init_render_targets(d3d12_video_t *d3d12,
             d3d12_release_texture(d3d12, &c->pass[i].feedback);
             c->pass[i].feedback.desc     = c->pass[i].rt.desc;
             c->pass[i].feedback.srv_heap = &d3d12->desc.srv_heap;
+            c->pass[i].feedback.box_mips = true;
             d3d12_init_texture(d3d12->device, &c->pass[i].feedback);
          }
       }
