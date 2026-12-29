@@ -457,6 +457,10 @@ static struct
    unsigned ps_buttons;
    bool visible;
    bool column;
+   uint16_t focus;
+   uint16_t dim;
+   unsigned direction;
+   bool pulse;
    bool testing;
    bool closing;
 } pad_preview;
@@ -18908,6 +18912,9 @@ static bool menu_driver_lists_pads(void)
                MENU_ENUM_LABEL_DEFERRED_INPUT_CONTROLLERS_LIST_STR)
          || string_is_equal(label,
                MENU_ENUM_LABEL_DEFERRED_USER_BINDS_LIST_STR)
+         || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_INPUT_PORT_ANALOG_LIST_STR)
+         || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_INPUT_PORT_OPTIONS_LIST_STR)
+         || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_INPUT_PORT_PERIPHERALS_LIST_STR)
          || string_is_equal(label,
                MENU_ENUM_LABEL_DEFERRED_INPUT_PORT_CONTROLLERS_LIST_STR)
          || string_is_equal(label,
@@ -20031,7 +20038,59 @@ static void menu_qr_drop(const struct menu_file_drop *drop)
 }
 #endif
 
+/* A manual bind names a physical button. Find its position in the
+ * connected controller's profile, independently of core remaps. */
+static unsigned menu_button_position(unsigned pad, unsigned id,
+      const struct retro_keybind *bind, unsigned limit)
+{
+   unsigned j;
+   if (bind->joykey == NO_BTN && bind->joyaxis == AXIS_NONE)
+      return id;
+   for (j = 0; j < limit; j++)
+   {
+      const struct retro_keybind *profile = input_autoconf_bind(pad, j);
+      if (bind->joykey != NO_BTN ? bind->joykey == profile->joykey
+            : bind->joyaxis == profile->joyaxis)
+         return j;
+   }
+   return limit;
+}
+
 #ifdef HAVE_REMOTE_RETROPAD
+/* Input reports logical RetroPad bits. The picture labels physical keys. */
+static void menu_pad_mapping(unsigned port, unsigned pad, unsigned target)
+{
+   unsigned id;
+   uint16_t pressed = 0;
+   uint16_t used = 0;
+   for (id = 0; id < RARCH_FIRST_CUSTOM_BIND; id++)
+   {
+      const struct retro_keybind *bind = input_config_bind(port, id);
+      const struct retro_keybind *profile = input_autoconf_bind(pad, id);
+      unsigned pos = menu_button_position(pad, id, bind, RARCH_FIRST_CUSTOM_BIND);
+      if (pos >= RARCH_FIRST_CUSTOM_BIND)
+         continue;
+      if (profile->joykey != NO_BTN || profile->joyaxis != AXIS_NONE
+            || bind->joykey != NO_BTN || bind->joyaxis != AXIS_NONE)
+         used |= 1u << pos;
+      if (pad_preview.buttons & (1u << id))
+         pressed |= 1u << pos;
+      if (target == id)
+         pad_preview.focus = 1u << pos;
+   }
+   pad_preview.buttons = pressed;
+   pad_preview.dim = (uint16_t)~used;
+   if (target >= RARCH_FIRST_CUSTOM_BIND && target < RARCH_ANALOG_BIND_LIST_END)
+   {
+      const struct retro_keybind *bind = input_config_bind(port, target);
+      unsigned pos = menu_button_position(pad, target, bind, RARCH_ANALOG_BIND_LIST_END);
+      if (pos < RARCH_FIRST_CUSTOM_BIND)
+         pad_preview.focus = 1u << pos;
+      else if (pos < RARCH_ANALOG_BIND_LIST_END)
+         pad_preview.direction = pos - RARCH_FIRST_CUSTOM_BIND + 1;
+   }
+}
+
 static void menu_pad_update(menu_list_t *menu_list, settings_t *settings)
 {
    menu_rows_t *rows = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
@@ -20041,7 +20100,11 @@ static void menu_pad_update(menu_list_t *menu_list, settings_t *settings)
    const menu_file_list_cbs_t *selected = rows && selection < rows->size
          ? (const menu_file_list_cbs_t*)rows->list[selection].actiondata : NULL;
    bool had_column = pad_preview.column;
+   bool mapping = first && first->enum_idx == MENU_ENUM_LABEL_INPUT_PORT_CONTROLLERS
+         && rows->list[0].entry_idx && rows->list[0].entry_idx <= MAX_USERS;
    unsigned port = 0;
+   pad_preview.focus = pad_preview.dim = pad_preview.direction = 0;
+   pad_preview.pulse = false;
    pad_preview.visible = first && first->enum_idx == MSG_REMOTE_PAD_TEST;
    pad_preview.column = false;
    /* Use the row ID so filtered lists retain the original port number. */
@@ -20059,11 +20122,14 @@ static void menu_pad_update(menu_list_t *menu_list, settings_t *settings)
       pad_preview.visible = pad_preview.column;
       pad_preview.testing = false;
    }
-   else if (pad_preview.testing && first && first->enum_idx == MENU_ENUM_LABEL_INPUT_PORT_CONTROLLERS
-         && rows->list[0].entry_idx && rows->list[0].entry_idx <= MAX_USERS)
+   else if (mapping)
    {
+      unsigned slot;
       port = (unsigned)rows->list[0].entry_idx - 1;
-      pad_preview.visible = true;
+      slot = settings->uints.input_joypad_index[port];
+      pad_preview.column = !pad_preview.testing && slot < MAX_USERS
+            && !string_is_empty(input_config_get_device_name(slot));
+      pad_preview.visible = pad_preview.column || pad_preview.testing;
    }
    if (had_column != pad_preview.column)
       settings_redraw = true;
@@ -20092,6 +20158,19 @@ static void menu_pad_update(menu_list_t *menu_list, settings_t *settings)
             ? input_switch_preview(pad) : 0;
       pad_preview.buttons = input_pad_preview(port, pad_preview.axes,
             pad_preview.triggers, &pad_preview.ps_buttons);
+      if (mapping && pad_preview.column && input_autoconf_binds[pad])
+      {
+         struct menu_state *menu = menu_state_get_ptr();
+         unsigned target = RARCH_BIND_LIST_END;
+         if (menu->flags & MENU_ST_FLAG_IS_BINDING)
+         {
+            target = menu->input_binds.out_id;
+            pad_preview.pulse = (menu->current_time_us / 300000) & 1;
+         }
+         else if (selected && selected->setting && selected->setting->type == ST_BIND)
+            target = selected->setting->detail.bind_type - MENU_SETTINGS_BIND_BEGIN;
+         menu_pad_mapping(port, pad, target);
+      }
       /* Show the Back binding until release, too. */
       if (pad_preview.closing && !(pad_preview.buttons &
             (1u << (settings->bools.input_menu_swap_ok_cancel_buttons
@@ -20771,6 +20850,13 @@ void menu_dialog_confirm_clear(struct menu_state *menu_st)
 
 void menu_dialog_confirm(struct menu_state *menu_st)
 {
+   if (menu_st->dialog_st.confirm_cmd == MENU_CONFIRM_PORT_RESET)
+   {
+      unsigned port = menu_st->dialog_st.reset_port;
+      menu_dialog_confirm_reset(menu_st);
+      menu_setting_reset_port(port);
+      return;
+   }
 #ifdef HAVE_RQR
    if (menu_st->dialog_st.confirm_cmd == MENU_CONFIRM_QR_PROFILE)
    {
@@ -20781,24 +20867,6 @@ void menu_dialog_confirm(struct menu_state *menu_st)
 #endif
    menu_st->dialog_st.pending_cmd = menu_st->dialog_st.confirm_cmd;
    menu_dialog_confirm_reset(menu_st);
-}
-
-/* A manual bind names a physical button. Find its position in the
- * connected controller's profile, independently of core remaps. */
-static unsigned menu_button_position(unsigned pad, unsigned id,
-      const struct retro_keybind *bind)
-{
-   unsigned j;
-   if (bind->joykey == NO_BTN && bind->joyaxis == AXIS_NONE)
-      return id;
-   for (j = 0; j < RARCH_FIRST_CUSTOM_BIND; j++)
-   {
-      const struct retro_keybind *profile = input_autoconf_bind(pad, j);
-      if (bind->joykey != NO_BTN ? bind->joykey == profile->joykey
-            : bind->joyaxis == profile->joyaxis)
-         return j;
-   }
-   return RARCH_FIRST_CUSTOM_BIND;
 }
 
 /* Recognize built-in face labels by address before parsing profile text. */
@@ -20922,7 +20990,7 @@ static const char *menu_button_resolve(enum menu_action action,
    }
 
    bind = input_config_bind(menu->legend_port, id);
-   pos = menu_button_position(pad, id, bind);
+   pos = menu_button_position(pad, id, bind, RARCH_FIRST_CUSTOM_BIND);
    if (pos >= RARCH_FIRST_CUSTOM_BIND)
    {
       /* The HID driver's extra buttons, including rear paddles, can

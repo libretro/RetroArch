@@ -7493,7 +7493,23 @@ static int menu_displaylist_parse_database_entry(menu_handle_t *menu,
 }
 #endif
 
-VIDEO_NOINLINE int menu_displaylist_parse_settings_enum(
+static enum menu_displaylist_ctl_state menu_port_section(const rarch_setting_t *setting)
+{
+   unsigned id = setting->enum_idx;
+   if (setting->type == ST_BIND || setting->type == ST_ACTION
+         || (id >= MENU_ENUM_LABEL_INPUT_DEVICE_INDEX && id < MENU_ENUM_LABEL_INPUT_DEVICE_INDEX_LAST))
+      return DISPLAYLIST_USER_BINDS_LIST;
+   if ((id >= MENU_ENUM_LABEL_INPUT_PLAYER_ANALOG_DPAD_MODE
+            && id < MENU_ENUM_LABEL_INPUT_PLAYER_ANALOG_DPAD_MODE_LAST)
+         || menu_setting_is_player_analog((enum msg_hash_enums)id))
+      return DISPLAYLIST_INPUT_PORT_ANALOG_LIST;
+   if (id >= MENU_ENUM_LABEL_INPUT_MOUSE_INDEX && id < MENU_ENUM_LABEL_INPUT_KEYBOARD_INDEX_LAST)
+      return DISPLAYLIST_INPUT_PORT_PERIPHERALS_LIST;
+   return DISPLAYLIST_INPUT_PORT_OPTIONS_LIST;
+}
+
+static VIDEO_NOINLINE int menu_displaylist_parse_section(
+      enum menu_displaylist_ctl_state section,
       menu_rows_t *info_list,
       enum menu_displaylist_parse_type parse_type,
       bool add_empty_entry,
@@ -7619,6 +7635,13 @@ VIDEO_NOINLINE int menu_displaylist_parse_settings_enum(
                type_flags, 0, 0, resolved);
       else
       {
+         /* Filter the entire group, including extended lightgun binds
+          * beyond the numbered menu entry range. */
+         if (section && menu_port_section(setting) != section)
+         {
+            count++;
+            goto loop;
+         }
          if (
                   (entry_type >= MENU_SETTINGS_INPUT_BEGIN)
                && (entry_type < MENU_SETTINGS_INPUT_END)
@@ -7686,6 +7709,16 @@ end:
    }
 
    return 0;
+}
+
+int menu_displaylist_parse_settings_enum(menu_rows_t *info_list,
+      enum menu_displaylist_parse_type parse_type, bool add_empty_entry,
+      rarch_setting_t *setting, unsigned entry_type, bool is_enum,
+      bool menu_show_advanced_settings)
+{
+   return menu_displaylist_parse_section(DISPLAYLIST_NONE,
+         info_list, parse_type, add_empty_entry, setting, entry_type, is_enum,
+         menu_show_advanced_settings);
 }
 
 /* Return the source path length even when loading is deferred.
@@ -11589,6 +11622,9 @@ void menu_displaylist_validation_dump(rarch_setting_t *list_settings)
             || t == (unsigned)DISPLAYLIST_PLAYLIST_COLLECTION
             || t == (unsigned)DISPLAYLIST_DATABASES
             || t == (unsigned)DISPLAYLIST_DATABASE_QUERY
+            || t == (unsigned)DISPLAYLIST_INPUT_PORT_ANALOG_LIST
+            || t == (unsigned)DISPLAYLIST_INPUT_PORT_OPTIONS_LIST
+            || t == (unsigned)DISPLAYLIST_INPUT_PORT_PERIPHERALS_LIST
             || t == (unsigned)DISPLAYLIST_USER_BINDS_LIST
             || t == (unsigned)DISPLAYLIST_INPUT_PORT_CONTROLLERS_LIST)
       {
@@ -22113,6 +22149,9 @@ static bool menu_displaylist_ctl_internal(
                             | MD_FLAG_NEED_PUSH;
             }
             break;
+         case DISPLAYLIST_INPUT_PORT_ANALOG_LIST:
+         case DISPLAYLIST_INPUT_PORT_OPTIONS_LIST:
+         case DISPLAYLIST_INPUT_PORT_PERIPHERALS_LIST:
          case DISPLAYLIST_USER_BINDS_LIST:
             {
                unsigned val;
@@ -22127,25 +22166,39 @@ static bool menu_displaylist_ctl_internal(
                   info->flags |= MD_FLAG_NEED_REFRESH | MD_FLAG_NEED_PUSH;
                   break;
                }
-               val = atoi(info->path);
+               val = info->path ? atoi(info->path) : 0;
+               if (!val || val > MAX_USERS)
+                  break;
                temp_val = msg_hash_to_str(
                      (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_USER_1_BINDS + (val-1)));
                /* Keep the per-player setting names together across rebuilds. */
                menu_rows_set_strings(info->list, 1024);
                /* Controllers, carrying N */
-               if (val >= 1 && val <= MAX_USERS)
+               if (type == DISPLAYLIST_USER_BINDS_LIST)
                   menu_entries_append(info->list,
                         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_PORT_CONTROLLERS),
                         MENU_ENUM_LABEL_INPUT_PORT_CONTROLLERS_STR,
                         MENU_ENUM_LABEL_INPUT_PORT_CONTROLLERS,
                         MENU_SETTING_ACTION, 0, val, NULL);
 #ifdef HAVE_REMOTE_RETROPAD
-               if (val >= 1 && val <= MAX_USERS)
+               if (type == DISPLAYLIST_USER_BINDS_LIST)
                   menu_entries_append_action(info->list, MSG_INPUT_PORT_TEST,
                         "input_port_test", MSG_INPUT_PORT_TEST);
 #endif
-               ret                = MENU_DISPLAYLIST_PARSE_SETTINGS(info->list,
-                     temp_val, PARSE_NONE, true, MENU_SETTINGS_INPUT_BEGIN);
+               ret = menu_displaylist_parse_section(type, info->list, PARSE_NONE,
+                     true, menu_setting_find(temp_val), MENU_SETTINGS_INPUT_BEGIN,
+                     false, settings->bools.menu_show_advanced_settings);
+               if (type == DISPLAYLIST_USER_BINDS_LIST)
+               {
+#define PORT_CATEGORY(tag) menu_entries_append(info->list, \
+                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_PORT_##tag), \
+                     MENU_ENUM_LABEL_INPUT_PORT_##tag##_STR, MENU_ENUM_LABEL_INPUT_PORT_##tag, \
+                     MENU_SETTING_ACTION, 0, val, NULL)
+                  PORT_CATEGORY(ANALOG);
+                  PORT_CATEGORY(OPTIONS);
+                  PORT_CATEGORY(PERIPHERALS);
+#undef PORT_CATEGORY
+               }
                info->flags       |=  MD_FLAG_NEED_REFRESH
                                   |  MD_FLAG_NEED_PUSH;
             }

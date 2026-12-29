@@ -1180,6 +1180,18 @@ MSG_HASH(
    "deferred_input_port_controllers_list"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_DEFERRED_INPUT_PORT_ANALOG_LIST,
+   "deferred_input_port_analog_list"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_DEFERRED_INPUT_PORT_OPTIONS_LIST,
+   "deferred_input_port_options_list"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_DEFERRED_INPUT_PORT_PERIPHERALS_LIST,
+   "deferred_input_port_peripherals_list"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_DEFERRED_USER_INTERFACE_SETTINGS_LIST,
    "deferred_user_interface_settings_list"
    )

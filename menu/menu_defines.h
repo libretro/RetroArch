@@ -756,6 +756,7 @@ enum menu_input_binds_ctl_state
 #define MENU_DIALOG_BUTTONS_MAX 3
 
 /* Handled by menu_dialog_confirm() without queuing a runloop command. */
+#define MENU_CONFIRM_PORT_RESET (~1u)
 #define MENU_CONFIRM_QR_PROFILE (~0u)
 
 struct menu_dialog
@@ -765,6 +766,7 @@ struct menu_dialog
    enum menu_dialog_type current_type;
    unsigned              confirm_msg;
    unsigned              confirm_cmd;
+   unsigned              reset_port;
    unsigned              pending_cmd;
    /* Named buttons, left to right (enum msg_hash_enums); the first
     * one cancels */

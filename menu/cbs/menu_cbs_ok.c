@@ -581,6 +581,12 @@ static enum msg_hash_enums action_ok_dl_to_enum(unsigned lbl)
          return MENU_ENUM_LABEL_DEFERRED_INPUT_RETROPAD_BINDS_LIST;
       case ACTION_OK_DL_INPUT_PORT_CONTROLLERS_LIST:
          return MENU_ENUM_LABEL_DEFERRED_INPUT_PORT_CONTROLLERS_LIST;
+      case ACTION_OK_DL_INPUT_PORT_ANALOG_LIST:
+         return MENU_ENUM_LABEL_DEFERRED_INPUT_PORT_ANALOG_LIST;
+      case ACTION_OK_DL_INPUT_PORT_OPTIONS_LIST:
+         return MENU_ENUM_LABEL_DEFERRED_INPUT_PORT_OPTIONS_LIST;
+      case ACTION_OK_DL_INPUT_PORT_PERIPHERALS_LIST:
+         return MENU_ENUM_LABEL_DEFERRED_INPUT_PORT_PERIPHERALS_LIST;
       case ACTION_OK_DL_INPUT_CONTROLLERS_LIST:
          return MENU_ENUM_LABEL_DEFERRED_INPUT_CONTROLLERS_LIST;
       case ACTION_OK_DL_INPUT_HEADSET_CONTROLS_LIST:
@@ -2233,6 +2239,9 @@ int generic_action_ok_displaylist_push(
       case ACTION_OK_DL_AUDIO_MIXER_SETTINGS_LIST:
       case ACTION_OK_DL_INPUT_RETROPAD_BINDS_LIST:
       case ACTION_OK_DL_INPUT_PORT_CONTROLLERS_LIST:
+      case ACTION_OK_DL_INPUT_PORT_ANALOG_LIST:
+      case ACTION_OK_DL_INPUT_PORT_OPTIONS_LIST:
+      case ACTION_OK_DL_INPUT_PORT_PERIPHERALS_LIST:
       case ACTION_OK_DL_INPUT_CONTROLLERS_LIST:
       case ACTION_OK_DL_INPUT_HEADSET_CONTROLS_LIST:
       case ACTION_OK_DL_INPUT_HOTKEY_BINDS_LIST:
@@ -7300,6 +7309,15 @@ error:
 #pragma optimize("", on)
 #endif
 
+int menu_confirm_port_reset(unsigned port)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   menu_dialog_confirm_set(menu_st, MSG_CONFIRM_PORT_RESET, MENU_CONFIRM_PORT_RESET);
+   menu_st->dialog_st.reset_port = port;
+   menu_st->dialog_st.button_highlight = 0;
+   return action_ok_dialog_init(menu_st);
+}
+
 #ifdef HAVE_RQR
 int menu_profile_qr_confirm(const char *text)
 {
@@ -9853,13 +9871,16 @@ static int action_ok_push_input_port_controllers_list(const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx)
 {
    char port_str[12];
-   /* the list reads its port from its path */
+   unsigned action = ACTION_OK_DL_INPUT_PORT_CONTROLLERS_LIST;
+   if (string_is_equal(label, MENU_ENUM_LABEL_INPUT_PORT_ANALOG_STR))
+      action = ACTION_OK_DL_INPUT_PORT_ANALOG_LIST;
+   else if (string_is_equal(label, MENU_ENUM_LABEL_INPUT_PORT_OPTIONS_STR))
+      action = ACTION_OK_DL_INPUT_PORT_OPTIONS_LIST;
+   else if (string_is_equal(label, MENU_ENUM_LABEL_INPUT_PORT_PERIPHERALS_STR))
+      action = ACTION_OK_DL_INPUT_PORT_PERIPHERALS_LIST;
    snprintf(port_str, sizeof(port_str), "%u", (unsigned)entry_idx);
-   return generic_action_ok_displaylist_push(
-      port_str, NULL,
-      label, type,
-      idx, entry_idx,
-      ACTION_OK_DL_INPUT_PORT_CONTROLLERS_LIST);
+   return generic_action_ok_displaylist_push(port_str, NULL,
+         label, type, idx, entry_idx, action);
 }
 
 static int action_ok_input_plays_as_add_dropdown_box_list(const char *path,
@@ -11094,6 +11115,9 @@ static int menu_cbs_init_bind_ok_compare_label(menu_file_list_cbs_t *cbs,
          {MENU_ENUM_LABEL_REMAP_FILE_RESET,                    action_ok_remap_file_reset},
          {MENU_ENUM_LABEL_INPUT_REMAP_FIND,                    action_ok_input_remap_find},
          {MENU_ENUM_LABEL_INPUT_PORT_CONTROLLERS,              action_ok_push_input_port_controllers_list},
+         {MENU_ENUM_LABEL_INPUT_PORT_ANALOG,              action_ok_push_input_port_controllers_list},
+         {MENU_ENUM_LABEL_INPUT_PORT_OPTIONS,              action_ok_push_input_port_controllers_list},
+         {MENU_ENUM_LABEL_INPUT_PORT_PERIPHERALS,              action_ok_push_input_port_controllers_list},
          {MENU_ENUM_LABEL_INPUT_PLAYS_AS_ADD,                  action_ok_input_plays_as_add_dropdown_box_list},
          {MENU_ENUM_LABEL_REMAP_FILE_FLUSH,                    action_ok_remap_file_flush},
          {MENU_ENUM_LABEL_OVERRIDE_FILE_LOAD,                  action_ok_override_file},

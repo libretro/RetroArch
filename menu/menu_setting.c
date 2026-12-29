@@ -3399,16 +3399,15 @@ static int setting_action_ok_bind_all_save_autoconfig(
 }
 #endif
 
-static int setting_action_ok_bind_defaults(
-      rarch_setting_t *setting, size_t idx, bool wraparound)
+void menu_setting_reset_port(unsigned port)
 {
    unsigned i;
    struct menu_state    *menu_st         = menu_state_get_ptr();
    struct menu_bind_state *binds         = &menu_st->input_binds;
    struct retro_keybind *target          = NULL;
 
-   if (!setting)
-      return -1;
+   if (port >= MAX_USERS)
+      return;
 
    binds->begin       = MENU_SETTINGS_BIND_BEGIN;
    binds->last        = MENU_SETTINGS_BIND_LAST;
@@ -3416,17 +3415,21 @@ static int setting_action_ok_bind_defaults(
    for ( i  = MENU_SETTINGS_BIND_BEGIN;
          i <= MENU_SETTINGS_BIND_LAST; i++)
    {
-      target = input_config_bind_edit(setting->index_offset,
+      target = input_config_bind_edit(port,
             i - MENU_SETTINGS_BIND_BEGIN);
       RETRO_KEYBIND_SET_KEY(target, RETRO_KEYBIND_DEF_KEY(
-               input_config_bind_def(setting->index_offset,
+               input_config_bind_def(port,
                   i - MENU_SETTINGS_BIND_BEGIN)));
       target->joykey  = NO_BTN;
       target->joyaxis = AXIS_NONE;
       RETRO_KEYBIND_SET_MBUTTON(target, NO_BTN);
    }
+}
 
-   return 0;
+static int setting_action_ok_bind_defaults(
+      rarch_setting_t *setting, size_t idx, bool wraparound)
+{
+   return setting ? menu_confirm_port_reset(setting->index_offset) : -1;
 }
 
 static int setting_action_ok_video_refresh_rate_auto(

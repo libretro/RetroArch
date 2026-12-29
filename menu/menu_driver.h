@@ -454,6 +454,8 @@ enum menu_settings_type
    MENU_SETTINGS_LAST
 };
 
+int menu_confirm_port_reset(unsigned port);
+
 #ifdef HAVE_RQR
 bool menu_profile_qr_has_undo(unsigned profile);
 bool menu_profile_qr_open(unsigned type, unsigned profile);

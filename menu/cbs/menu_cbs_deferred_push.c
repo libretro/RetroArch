@@ -153,6 +153,9 @@ GENERIC_DEFERRED_PUSH(deferred_main_menu_list,                      DISPLAYLIST_
 GENERIC_DEFERRED_PUSH(deferred_music_list,                          DISPLAYLIST_MUSIC_LIST)
 GENERIC_DEFERRED_PUSH(deferred_user_binds_list,                     DISPLAYLIST_USER_BINDS_LIST)
 GENERIC_DEFERRED_PUSH(deferred_push_input_port_controllers_list,      DISPLAYLIST_INPUT_PORT_CONTROLLERS_LIST)
+GENERIC_DEFERRED_PUSH(deferred_push_input_port_analog_list,      DISPLAYLIST_INPUT_PORT_ANALOG_LIST)
+GENERIC_DEFERRED_PUSH(deferred_push_input_port_options_list,      DISPLAYLIST_INPUT_PORT_OPTIONS_LIST)
+GENERIC_DEFERRED_PUSH(deferred_push_input_port_peripherals_list,      DISPLAYLIST_INPUT_PORT_PERIPHERALS_LIST)
 GENERIC_DEFERRED_PUSH(deferred_push_accounts_list,                  DISPLAYLIST_ACCOUNTS_LIST)
 GENERIC_DEFERRED_PUSH(deferred_push_driver_settings_list,           DISPLAYLIST_DRIVER_SETTINGS_LIST)
 GENERIC_DEFERRED_PUSH(deferred_push_core_settings_list,             DISPLAYLIST_CORE_SETTINGS_LIST)
@@ -911,6 +914,9 @@ static int menu_cbs_init_bind_deferred_push_compare_label(
       {MENU_ENUM_LABEL_SHADER_OPTIONS, deferred_push_shader_options},
       {MENU_ENUM_LABEL_DEFERRED_USER_BINDS_LIST, deferred_user_binds_list},
       {MENU_ENUM_LABEL_DEFERRED_INPUT_PORT_CONTROLLERS_LIST, deferred_push_input_port_controllers_list},
+      {MENU_ENUM_LABEL_DEFERRED_INPUT_PORT_ANALOG_LIST, deferred_push_input_port_analog_list},
+      {MENU_ENUM_LABEL_DEFERRED_INPUT_PORT_OPTIONS_LIST, deferred_push_input_port_options_list},
+      {MENU_ENUM_LABEL_DEFERRED_INPUT_PORT_PERIPHERALS_LIST, deferred_push_input_port_peripherals_list},
       {MENU_ENUM_LABEL_DEFERRED_INPUT_RETROPAD_BINDS_LIST, deferred_push_input_retropad_binds_list},
       {MENU_ENUM_LABEL_DEFERRED_INPUT_CONTROLLERS_LIST, deferred_push_input_controllers_list},
       {MENU_ENUM_LABEL_DEFERRED_INPUT_HEADSET_CONTROLS_LIST, deferred_push_input_headset_controls_list},
@@ -1029,6 +1035,9 @@ static int menu_cbs_init_bind_deferred_push_compare_label(
          { MENU_ENUM_LABEL_MAIN_MENU, deferred_main_menu_list },
          { MENU_ENUM_LABEL_DEFERRED_USER_BINDS_LIST, deferred_user_binds_list },
          { MENU_ENUM_LABEL_DEFERRED_INPUT_PORT_CONTROLLERS_LIST, deferred_push_input_port_controllers_list },
+         { MENU_ENUM_LABEL_DEFERRED_INPUT_PORT_ANALOG_LIST, deferred_push_input_port_analog_list },
+         { MENU_ENUM_LABEL_DEFERRED_INPUT_PORT_OPTIONS_LIST, deferred_push_input_port_options_list },
+         { MENU_ENUM_LABEL_DEFERRED_INPUT_PORT_PERIPHERALS_LIST, deferred_push_input_port_peripherals_list },
          { MENU_ENUM_LABEL_DEFERRED_ACCOUNTS_LIST, deferred_push_accounts_list },
          { MENU_ENUM_LABEL_DEFERRED_PLAYLIST_SETTINGS_LIST, deferred_push_playlist_settings_list },
          { MENU_ENUM_LABEL_DEFERRED_PLAYLIST_MANAGER_LIST, deferred_push_playlist_manager_list },

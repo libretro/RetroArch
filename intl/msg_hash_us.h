@@ -33768,6 +33768,10 @@ MSG_HASH(
    "Remote RetroPad"
    )
 MSG_HASH(
+   MSG_CONFIRM_PORT_RESET,
+   "Reset all bindings for this port to their defaults?"
+   )
+MSG_HASH(
    MSG_INPUT_PORT_TEST,
    "Test Controller"
    )

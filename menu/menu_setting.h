@@ -115,6 +115,7 @@ int menu_action_handle_setting(rarch_setting_t *setting,
 
 /* Unbinds a bind setting's key, mouse button and controller input, a
  * hotkey's controllers' own included. */
+void menu_setting_reset_port(unsigned port);
 int menu_setting_bind_clear(rarch_setting_t *setting);
 
 /* Format a refresh-rate choice without writing to the live setting. */

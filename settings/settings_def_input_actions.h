@@ -16,6 +16,18 @@ S_ACTION(INPUT_PORT_CONTROLLERS,
       "input_port_controllers",
       "Controllers",
       "Add a controller to this player, or choose which player each of its controllers plays as.")
+S_ACTION(INPUT_PORT_ANALOG,
+      "input_port_analog",
+      "Analog Settings",
+      "Adjust sticks, triggers and analog-to-digital input.")
+S_ACTION(INPUT_PORT_OPTIONS,
+      "input_port_options",
+      "Controller Settings",
+      "Configure device reservation, stick aiming and touchpad behavior.")
+S_ACTION(INPUT_PORT_PERIPHERALS,
+      "input_port_peripherals",
+      "Keyboard and Mouse",
+      "Choose the keyboard and mouse for this port.")
 S_ACTION(INPUT_CONTROLLERS,
       "input_controllers",
       "Controllers",

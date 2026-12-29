@@ -98,6 +98,9 @@ bool menu_settings_search_enabled(const char *label)
       return false;
    if (string_is_equal(label, MENU_ENUM_LABEL_SETTINGS_TAB_STR) ||
        string_is_equal(label, MENU_ENUM_LABEL_SETTINGS_STR) ||
+       string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_INPUT_PORT_ANALOG_LIST_STR) ||
+       string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_INPUT_PORT_OPTIONS_LIST_STR) ||
+       string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_INPUT_PORT_PERIPHERALS_LIST_STR) ||
        string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_USER_BINDS_LIST_STR))
       return true;
    for (i = 0; i < ARRAY_SIZE(settings_pages); i++)

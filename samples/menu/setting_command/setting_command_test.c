@@ -3267,13 +3267,34 @@ static void lane_settings_search(void)
                unsigned saved = settings->uints.input_touchpad[0];
                unsigned mode;
                size_t base;
+               size_t n, first_bind = results.size;
+               CHECK(hdr_list_find(&results, MENU_ENUM_LABEL_INPUT_PORT_ANALOG) < results.size
+                     && hdr_list_find(&results, MENU_ENUM_LABEL_INPUT_PORT_OPTIONS) < results.size
+                     && hdr_list_find(&results, MENU_ENUM_LABEL_INPUT_PORT_PERIPHERALS) < results.size,
+                     "port has all three settings groups");
+               for (n = 0; n < results.size; n++)
+               {
+                  menu_file_list_cbs_t *cb = (menu_file_list_cbs_t*)results.list[n].actiondata;
+                  if (cb && cb->setting && cb->setting->type == ST_BIND)
+                  {
+                     first_bind = n;
+                     break;
+                  }
+               }
+               CHECK(first_bind < results.size && first_bind <= 6,
+                     "bindings immediately follow device and mapping actions");
+               menu_displaylist_ctl(DISPLAYLIST_INPUT_PORT_PERIPHERALS_LIST, &info, settings);
+               CHECK(results.size == 2, "keyboard and mouse indices have their own page");
+               menu_displaylist_ctl(DISPLAYLIST_INPUT_PORT_ANALOG_LIST, &info, settings);
+               CHECK(hdr_list_find(&results, MENU_ENUM_LABEL_INPUT_PLAYER_ANALOG_DEADZONE)
+                     < results.size, "analog page has stick calibration");
                settings->uints.input_touchpad[0] = INPUT_TOUCHPAD_HALVES;
-               menu_displaylist_ctl(DISPLAYLIST_USER_BINDS_LIST, &info, settings);
+               menu_displaylist_ctl(DISPLAYLIST_INPUT_PORT_OPTIONS_LIST, &info, settings);
                base = results.size;
                for (mode = 0; mode < INPUT_TOUCHPAD_LAST; mode++)
                {
                   settings->uints.input_touchpad[0] = mode;
-                  menu_displaylist_ctl(DISPLAYLIST_USER_BINDS_LIST, &info, settings);
+                  menu_displaylist_ctl(DISPLAYLIST_INPUT_PORT_OPTIONS_LIST, &info, settings);
                   CHECK(results.size + (mode == INPUT_TOUCHPAD_HALVES ? 0 : 2) == base,
                         "only Halves as Buttons shows both touchpad mappings");
                }

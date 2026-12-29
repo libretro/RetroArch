@@ -946,6 +946,7 @@ typedef struct materialui_handle
    enum image_type_enum browser_name_type;
    unsigned browser_pane_width;
    unsigned analog_column;
+   unsigned pad_height;
    /* Use common tickers for all text
     * > Simplifies configuration and
     *   improves performance */
@@ -4365,7 +4366,8 @@ static INLINE unsigned materialui_list_view_height(const materialui_handle_t *mu
       unsigned height, unsigned header_height)
 {
    unsigned body = materialui_body_height(mui, height, header_height);
-   return body > mui->status_bar.height ? body - mui->status_bar.height : 0;
+   unsigned reserved = mui->status_bar.height + mui->pad_height;
+   return body > reserved ? body - reserved : 0;
 }
 
 /* The settings list and its live preview share the space between the
@@ -8348,15 +8350,20 @@ static void materialui_render(void *data,
 
    {
       unsigned column = 0;
+      unsigned pad_height = 0;
       if (menu_pad_column() || menu_setting_has_input_preview(menu_st->stick_preview.id))
       {
          int available = (int)VIDEO_SCALE_W(dims) - (int)VIDEO_SCALE_W(mui->nav_bar_layout_dims)
                - 2 * (int)mui->landscape_optimization.border_width;
-         if (available > 0)
+         if (menu_pad_column() && dims_h > dims_w && p_disp->dispctx
+               && p_disp->dispctx->scissor_begin && p_disp->dispctx->scissor_end)
+            pad_height = materialui_body_height(mui, dims_h, header_height) / 3;
+         else if (available > 0)
             column = menu_pad_column() ? available / 3 : available / 5;
       }
-      if (column != mui->analog_column)
+      if (column != mui->analog_column || pad_height != mui->pad_height)
       {
+         mui->pad_height = pad_height;
          mui->analog_column = column;
          mui->flags |= MUI_FLAG_NEED_COMPUTE;
       }
@@ -8768,7 +8775,7 @@ static void materialui_render(void *data,
          if (((unsigned)pointer_x >  mui->landscape_optimization.border_width) &&
              ((unsigned)pointer_x <  dims_w - mui->browser_pane_width - mui->landscape_optimization.border_width - VIDEO_SCALE_W(mui->nav_bar_layout_dims)) &&
              ((unsigned)pointer_y >= header_height) &&
-             ((unsigned)pointer_y < dims_h - VIDEO_SCALE_H(mui->nav_bar_layout_dims) - mui->status_bar.height))
+             ((unsigned)pointer_y < header_height + materialui_list_view_height(mui, dims_h, header_height)))
          {
             /* Check if pointer is within the bounds of the
              * current entry */
@@ -13765,6 +13772,7 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
 {
    int list_x_offset;
    bool grouped;
+   bool clip_pad = false;
    math_matrix_4x4 *mymat;
    materialui_handle_t *mui       = (materialui_handle_t*)data;
    gfx_display_t *p_disp          = disp_get_ptr();
@@ -14001,6 +14009,13 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
          goto flush_list;
       }
    }
+   if (mui->pad_height && p_disp->dispctx && p_disp->dispctx->scissor_begin
+         && p_disp->dispctx->scissor_end)
+   {
+      clip_pad = true;
+      gfx_display_scissor_begin(p_disp, userdata, video_info->dims, 0, header_height,
+            VIDEO_SCALE_PACK(video_width, materialui_list_view_height(mui, video_height, header_height)));
+   }
    grouped = list && menu_has_settings_groups(MENU_LIST_GET(menu_list, 0), MENU_SETTINGS);
    if (grouped)
       materialui_settings_surfaces(mui, p_disp, userdata, video_info->dims,
@@ -14045,7 +14060,16 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
             video_info->dims, video_info->menu.flags, list_x_offset);
 
 #ifdef HAVE_REMOTE_RETROPAD
-   if (menu_pad_column() && !mui->popup.rows)
+   if (clip_pad)
+   {
+      int top = header_height + materialui_list_view_height(mui, video_height, header_height);
+      font_flush(video_info->dims, &mui->font_data.list);
+      font_flush(video_info->dims, &mui->font_data.hint);
+      p_disp->dispctx->scissor_end(userdata, video_info->dims);
+      menu_pad_draw(p_disp, userdata, video_info->dims, mui->font_data.list.font,
+            0, video_width, top, top + mui->pad_height);
+   }
+   else if (menu_pad_column() && !mui->popup.rows)
    {
       int right = (int)video_width - VIDEO_SCALE_W(mui->nav_bar_layout_dims)
             - (int)mui->landscape_optimization.border_width;
@@ -17637,7 +17661,7 @@ static bool materialui_outside_list(const materialui_handle_t *mui,
 {
    return y < disp_get_ptr()->header_height
       || y >= VIDEO_SCALE_H(mui->last_dims) - VIDEO_SCALE_H(mui->nav_bar_layout_dims)
-            - mui->status_bar.height
+            - mui->status_bar.height - mui->pad_height
       || x >= VIDEO_SCALE_W(mui->last_dims) - VIDEO_SCALE_W(mui->nav_bar_layout_dims)
             - mui->browser_pane_width;
 }
