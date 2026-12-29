@@ -933,6 +933,7 @@ enum pix16_qm_row
    PIX16_QM_QUIT,
    PIX16_QM_SAVE,
    PIX16_QM_LOAD,
+   PIX16_QM_SHADERS,          /* last: left out when there are none */
    PIX16_QM_ROWS
 };
 
@@ -9301,6 +9302,7 @@ static void pix16_j_screen(pix16_t *pix, bool quick, bool at_root,
 
 /* ------------------------------------------------------------------
  * In-game pause window: RESUME GAME / QUIT GAME / SAVE STATE / LOAD STATE
+ * / SHADERS
  * ------------------------------------------------------------------ */
 
 static int pix16_find_last_state(const struct playlist_entry *e);
@@ -9323,8 +9325,27 @@ static void pix16_pause_refresh_slot(pix16_t *pix)
    pix->qm_slot_valid = true;
 }
 
+/* The Quick Menu's own Shaders entry, under the pause window. Not there
+ * when the video driver has no shaders or the entry is hidden. */
+static bool pix16_pause_find_shaders(size_t *idx)
+{
+   menu_rows_t *list = pix16_selection_buf();
+   size_t i;
+   for (i = 0; list && i < list->size; i++)
+      if (     list->list[i].label
+            && string_is_equal(list->list[i].label, MENU_ENUM_LABEL_SHADER_OPTIONS_STR))
+      {
+         *idx = i;
+         return true;
+      }
+   return false;
+}
+
 static bool pix16_pause_row_enabled(const pix16_t *pix, unsigned row)
 {
+   size_t idx;
+   if (row == PIX16_QM_SHADERS)
+      return pix16_pause_find_shaders(&idx);
    if (row == PIX16_QM_LOAD)
       return pix->qm_slot != PIX16_SLOT_NONE;
    return true;
@@ -9502,13 +9523,18 @@ static void pix16_draw_pause(pix16_t *pix, bool jrpg)
 {
    static const enum msg_hash_enums labels[PIX16_QM_ROWS] = {
       MSG_PIX16_RESUME_GAME, MSG_PIX16_QUIT_GAME,
-      MSG_PIX16_SAVE_STATE,  MSG_PIX16_LOAD_STATE
+      MSG_PIX16_SAVE_STATE,  MSG_PIX16_LOAD_STATE,
+      MENU_ENUM_LABEL_VALUE_SHADER_OPTIONS
    };
+   char shaders[96];
+   const char *text[PIX16_QM_ROWS];
    char title[NAME_MAX_LENGTH];
    char slot_txt[64], slot_max[64];
    int slot_w;
    int w = PIX16_QM_W;
-   int h = 30 + PIX16_QM_ROWS * PIX16_QM_ROW_H + 6;
+   unsigned rows = pix16_pause_row_enabled(pix, PIX16_QM_SHADERS)
+         ? PIX16_QM_ROWS : PIX16_QM_SHADERS;
+   int h = 30 + (int)rows * PIX16_QM_ROW_H + 6;
    int x = (PIX16_FB_WIDTH  - w) / 2;
    int y = (PIX16_FB_HEIGHT - h) / 2 - 8;
    unsigned k;
@@ -9524,15 +9550,22 @@ static void pix16_draw_pause(pix16_t *pix, bool jrpg)
    else
       snprintf(slot_txt, sizeof(slot_txt), pix16_msg(MSG_PIX16_SLOT), pix->qm_slot);
 
+   for (k = 0; k < PIX16_QM_ROWS; k++)
+      text[k] = pix16_msg(labels[k]);
+   /* RetroArch's own word, in capitals like the other rows */
+   strlcpy(shaders, text[PIX16_QM_SHADERS], sizeof(shaders));
+   pix16_utf8_upper(shaders);
+   text[PIX16_QM_SHADERS] = shaders;
+
    /* wide enough for the longest translated row; the slot tag's
     * widest form is reserved so a new save state keeps the width */
    snprintf(slot_max, sizeof(slot_max), pix16_msg(MSG_PIX16_SLOT), 99);
    slot_w = pix16_text_w(slot_max);
    if (pix16_text_w(pix16_msg(MSG_PIX16_AUTO)) > slot_w)
       slot_w = pix16_text_w(pix16_msg(MSG_PIX16_AUTO));
-   for (k = 0; k < PIX16_QM_ROWS; k++)
+   for (k = 0; k < rows; k++)
    {
-      int rw = 42 + (int)pix16_strlen_glyphs(pix16_msg(labels[k]))
+      int rw = 42 + (int)pix16_strlen_glyphs(text[k])
             * PIX16_GLYPH_W;
       if (k == PIX16_QM_LOAD)
          rw += slot_w + 2 * PIX16_GLYPH_W;
@@ -9561,7 +9594,7 @@ static void pix16_draw_pause(pix16_t *pix, bool jrpg)
          jrpg ? pix->colors[PIX16_C_J_GOLD] : pix->colors[PIX16_C_YELLOW],
          (size_t)((w - 24) / PIX16_GLYPH_W), true);
 
-   for (k = 0; k < PIX16_QM_ROWS; k++)
+   for (k = 0; k < rows; k++)
    {
       int ty      = y + 30 + (int)k * PIX16_QM_ROW_H + 4;
       bool sel    = (k == pix->qm_sel);
@@ -9570,7 +9603,7 @@ static void pix16_draw_pause(pix16_t *pix, bool jrpg)
                   : jrpg ? pix->colors[PIX16_C_J_TEXT]
                   : (sel ? pix->colors[PIX16_C_TEXT] : pix->colors[PIX16_C_TEXT_DIM]);
       if (on) pix16_hit_add(pix, x + 6, ty - 4, w - 12, PIX16_QM_ROW_H, PIX16_HIT_PAUSE, k);
-      pix16_text_fit(pix, x + 30, ty, pix16_msg(labels[k]), c,
+      pix16_text_fit(pix, x + 30, ty, text[k], c,
             (size_t)((w - 42) / PIX16_GLYPH_W));
       if (k == PIX16_QM_LOAD && on)
          pix16_text(pix, x + w - 12 - pix16_text_w(slot_txt), ty,
@@ -9645,6 +9678,17 @@ static void pix16_pause_do(pix16_t *pix, unsigned row)
          command_event(CMD_EVENT_LOAD_STATE, NULL);
          command_event(CMD_EVENT_RESUME, NULL);
          break;
+      case PIX16_QM_SHADERS:
+      {
+         size_t idx;
+         if (!pix16_pause_find_shaders(&idx))
+            return;
+         /* B in there comes back to this window */
+         menu_state_get_ptr()->selection_ptr = idx;
+         pix16_get_entry(pix, idx);
+         generic_menu_entry_action(pix, &pix->entry, idx, MENU_ACTION_OK);
+         break;
+      }
    }
    pix->flags |= PIX16_FLAG_FORCE_REDRAW;
 }
