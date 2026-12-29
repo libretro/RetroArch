@@ -1330,7 +1330,7 @@ struct spv_emit
    bool                 need_sampledbuffer;
    bool                 need_sampled1d;
    bool                 need_sampledcubearray;
-   bool                 need_samplerateshading;
+   bool                 need_samplerateshading;   /* gl_SampleID, or a sample varying */
    bool                 need_geometry;   /* a pixel stage reading gl_Layer */
    bool                 need_clipdistance;
    bool                 writes_fragdepth;   /* the entry point declares DepthReplacing */
@@ -5030,8 +5030,12 @@ static bool spv_global_var(struct spv_emit *e, const struct rslc_var *v)
 #endif
       if ((v->quals & RSLC_VQ_CENTROID) && !spv_decorate(e, id, SPV_DEC_CENTROID))
          return false;
-      if ((v->quals & RSLC_VQ_SAMPLE) && !spv_decorate(e, id, SPV_DEC_SAMPLE))
-         return false;
+      if (v->quals & RSLC_VQ_SAMPLE)
+      {
+         if (!spv_decorate(e, id, SPV_DEC_SAMPLE))
+            return false;
+         e->need_samplerateshading = true;
+      }
       if ((v->quals & RSLC_VQ_INVARIANT) && !spv_decorate(e, id, SPV_DEC_INVARIANT))
          return false;
 #ifdef RSLC_EXTENDED
@@ -5073,8 +5077,12 @@ static bool spv_global_var(struct spv_emit *e, const struct rslc_var *v)
                return false;
             if ((f->quals & RSLC_VQ_CENTROID) && !spv_mdecorate(e, stid, k, SPV_DEC_CENTROID))
                return false;
-            if ((f->quals & RSLC_VQ_SAMPLE) && !spv_mdecorate(e, stid, k, SPV_DEC_SAMPLE))
-               return false;
+            if (f->quals & RSLC_VQ_SAMPLE)
+            {
+               if (!spv_mdecorate(e, stid, k, SPV_DEC_SAMPLE))
+                  return false;
+               e->need_samplerateshading = true;
+            }
          }
       }
 #endif
@@ -5541,7 +5549,9 @@ static bool rslc_emit_spirv(struct rslc_ctx *c, struct rslc_result *result)
    SPV_CAP_IF(e->need_sampledbuffer,     SPV_CAP_SAMPLEDBUFFER);
    SPV_CAP_IF(e->need_sampled1d,         SPV_CAP_SAMPLED1D);
    SPV_CAP_IF(e->need_sampledcubearray,  SPV_CAP_SAMPLEDCUBEARRAY);
+#endif
    SPV_CAP_IF(e->need_samplerateshading, SPV_CAP_SAMPLERATESHADING);
+#ifdef RSLC_EXTENDED
    SPV_CAP_IF(e->need_clipdistance,      SPV_CAP_CLIPDISTANCE);
    SPV_CAP_IF(e->writes_stencilref,      5013u /* StencilExportEXT */);
    SPV_CAP_IF(e->need_barycentric,       5284u /* FragmentBarycentricKHR */);
@@ -5866,6 +5876,7 @@ struct ing_id
    uint8_t        kind;      /* enum ing_kind */
    uint8_t        block;     /* Block decoration on a struct type */
    uint8_t        flat;
+   uint8_t        per_sample;
    uint8_t        builtin;   /* BuiltIn on the id or a member of it */
    uint8_t        merge;     /* a merge block or continue target */
    uint8_t        sampler;   /* a sampler variable: its index + 1 */
@@ -6091,6 +6102,8 @@ static struct rslc_var *ing_var(struct ing *g, uint32_t id, const struct rslc_ty
    v->set      = g->ids[id].set;
    v->global   = 1;
    v->interp   = g->ids[id].flat ? RSLC_INTERP_FLAT : RSLC_INTERP_NONE;
+   if (g->ids[id].per_sample)
+      v->quals |= RSLC_VQ_SAMPLE;
    (void)pr;
    return v;
 }
@@ -6251,7 +6264,7 @@ static bool ing_scan(struct ing *g)
       {
          case SpvOpCapability:
             if (w[1] != SPV_CAP_SHADER && w[1] != SPV_CAP_IMAGEQUERY
-                  && w[1] != SPV_CAP_DERIVATIVECONTROL)
+                  && w[1] != SPV_CAP_DERIVATIVECONTROL && w[1] != SPV_CAP_SAMPLERATESHADING)
                return ing_fail(g, "SPIR-V capability beyond Shader");
             break;
          case SpvOpExtInstImport:
@@ -6288,6 +6301,7 @@ static bool ing_scan(struct ing *g)
                      break;
                   case SPV_DEC_BLOCK:         d->block    = 1;    break;
                   case SPV_DEC_FLAT:          d->flat     = 1;    break;
+                  case SPV_DEC_SAMPLE:        d->per_sample = 1;  break;
                   case SPV_DEC_BUILTIN:       d->builtin  = 1;    break;
                   default: break;
                }

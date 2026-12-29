@@ -236,6 +236,66 @@ static const char fs_ioblock[] =
    "   col = ps.colors_0 + vec4(ps.tex0, ps.clipDist0);\n"
    "}\n";
 
+/* The varyings of a pass drawn a sample at a time, in a block and out of
+ * one, in each stage that has them. */
+static const char vs_per_sample[] =
+   "#version 450\n"
+   "layout(location = 0) in vec4 pos;\n"
+   "layout(location = 0) out VertexData {\n"
+   "   sample vec4 colors_0;\n"
+   "   vec3 tex0;\n"
+   "} vs;\n"
+   "layout(location = 2) sample out vec2 uv;\n"
+   "void main()\n"
+   "{\n"
+   "   vs.colors_0 = pos.zyxw;\n"
+   "   vs.tex0 = pos.xyz;\n"
+   "   uv = pos.xy;\n"
+   "   gl_Position = pos;\n"
+   "}\n";
+
+static const char gs_per_sample[] =
+   "#version 450\n"
+   "layout(triangles) in;\n"
+   "layout(triangle_strip, max_vertices = 3) out;\n"
+   "layout(location = 0) in VertexData {\n"
+   "   sample vec4 colors_0;\n"
+   "} vs[3];\n"
+   "layout(location = 0) out VertexData {\n"
+   "   sample vec4 colors_0;\n"
+   "} ps;\n"
+   "void main()\n"
+   "{\n"
+   "   for (int i = 0; i < 3; i++)\n"
+   "   {\n"
+   "      gl_Position = gl_in[i].gl_Position;\n"
+   "      ps.colors_0 = vs[i].colors_0;\n"
+   "      EmitVertex();\n"
+   "   }\n"
+   "   EndPrimitive();\n"
+   "}\n";
+
+static const char fs_per_sample_block[] =
+   "#version 450\n"
+   "layout(location = 0) in VertexData {\n"
+   "   sample vec4 colors_0;\n"
+   "   vec3 tex0;\n"
+   "} ps;\n"
+   "layout(location = 0) out vec4 col;\n"
+   "void main()\n"
+   "{\n"
+   "   col = ps.colors_0 + vec4(ps.tex0, 1.0);\n"
+   "}\n";
+
+static const char fs_per_sample[] =
+   "#version 450\n"
+   "layout(location = 2) sample in vec2 uv;\n"
+   "layout(location = 0) out vec4 col;\n"
+   "void main()\n"
+   "{\n"
+   "   col = vec4(uv, 0.0, 1.0);\n"
+   "}\n";
+
 /* A wide-line geometry stage, as parallel-gamecubewii generates one:
  * a line in, a quad out, through in / out blocks. */
 static const char gs_wide_line[] =
@@ -1532,6 +1592,14 @@ int main(int argc, char **argv)
             "VertexData_colors_0 : TEXCOORD1;", NULL },
          { "ioblock_frag", fs_ioblock, RSLC_STAGE_FRAGMENT, "in VertexData {",
             "VertexData_colors_0 : TEXCOORD1;", NULL },
+         { "per_sample_vert", vs_per_sample, RSLC_STAGE_VERTEX, "sample vec4 colors_0;",
+            "VertexData_colors_0 : TEXCOORD0;", NULL },
+         { "per_sample_geom", gs_per_sample, RSLC_STAGE_GEOMETRY, "sample vec4 colors_0;",
+            NULL, NULL },
+         { "per_sample_block", fs_per_sample_block, RSLC_STAGE_FRAGMENT,
+            "sample vec4 colors_0;", "sample float4 VertexData_colors_0 : TEXCOORD0;", NULL },
+         { "per_sample_frag", fs_per_sample, RSLC_STAGE_FRAGMENT, "sample in vec2 uv;",
+            "sample float2 uv : TEXCOORD2;", "[[user(locn2), sample_perspective]]" },
          { "wide_line", gs_wide_line, RSLC_STAGE_GEOMETRY,
             "layout(triangle_strip, max_vertices = 4) out;", NULL, NULL },
          { "bbox", fs_bbox, RSLC_STAGE_FRAGMENT, "coherent buffer BBox {",
@@ -1564,6 +1632,9 @@ int main(int argc, char **argv)
              * the layer */
             if (cases[i].stage == RSLC_STAGE_GEOMETRY || cases[i].src == fs_layer)
                CHECK(has_capability(r.spirv, r.spirv_len, 2));
+            /* SampleRateShading 35: with a sample varying, not a centroid one */
+            CHECK(has_capability(r.spirv, r.spirv_len, 35)
+                  == (strncmp(cases[i].name, "per_sample", 10) == 0));
             write_spirv(dir, cases[i].name, &r);
             rslc_result_free(&r, &o);
          }

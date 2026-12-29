@@ -1156,6 +1156,64 @@ static void test_derivatives(void)
    }
 }
 
+/* OpCapability SampleRateShading, or OpDecorate Sample */
+static bool has_per_sample(const uint32_t *w, size_t n, bool capability)
+{
+   size_t k;
+   for (k = 5; k < n && (w[k] >> 16); k += w[k] >> 16)
+      if (capability ? w[k] == ((2u << 16) | 17u) && w[k + 1] == 35u
+            : w[k] == ((3u << 16) | 71u) && w[k + 2] == 17u)
+         return true;
+   return false;
+}
+
+/* A varying taken at each sample needs a capability, on both sides of it,
+ * and keeps its qualifier through the reader. */
+static void test_per_sample(void)
+{
+   static const char *const quals[] = { "", "centroid ", "sample " };
+   size_t i;
+   for (i = 0; i < sizeof(quals) / sizeof(quals[0]); i++)
+   {
+      unsigned stage;
+      for (stage = 0; stage < 2; stage++)
+      {
+         const enum rslc_stage st = stage ? RSLC_STAGE_VERTEX : RSLC_STAGE_FRAGMENT;
+         const bool want          = i == 2;
+         char   src[512];
+         char   err[256];
+         size_t n;
+         struct rslc_opts   o;
+         struct rslc_result r;
+         struct rslc_result m;
+
+         n = (size_t)sprintf(src, "#version 450\nlayout(location = 0) %sin vec4 v;\n"
+               "layout(location = 0) %sout vec4 o;\nvoid main() { %so = v; }\n",
+               stage ? "" : quals[i], stage ? quals[i] : "", stage ? "gl_Position = v; " : "");
+         memset(&o, 0, sizeof(o));
+         memset(&r, 0, sizeof(r));
+         memset(&m, 0, sizeof(m));
+         err[0]    = '\0';
+         o.dst     = RSLC_DST_SPIRV;
+         o.err     = err;
+         o.err_cap = sizeof(err);
+         CHECK(rslc_compile(src, n, st, &o, &r));
+         if (!r.blob)
+            continue;
+         CHECK(has_per_sample(r.spirv, r.spirv_len, true) == want);
+         CHECK(has_per_sample(r.spirv, r.spirv_len, false) == want);
+         CHECK(rslc_compile_spirv(r.spirv, r.spirv_len, st, &o, &m));
+         if (m.blob)
+         {
+            CHECK(has_per_sample(m.spirv, m.spirv_len, true) == want);
+            CHECK(has_per_sample(m.spirv, m.spirv_len, false) == want);
+            rslc_result_free(&m, &o);
+         }
+         rslc_result_free(&r, &o);
+      }
+   }
+}
+
 /* One fragment or vertex stage as text, or as SPIR-V; NULL and its
  * message in @err where it is refused. */
 static bool stage_of(const char *body, enum rslc_stage stage, enum rslc_dst dst,
@@ -3052,6 +3110,7 @@ int main(int argc, char **argv)
    test_folding_int_min();
    test_most_params();
    test_derivatives();
+   test_per_sample();
    test_glsl_versions();
    test_hlsl_forms();
    test_bias();
