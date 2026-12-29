@@ -159,7 +159,6 @@ typedef struct settings
 
       unsigned input_split_joycon[MAX_USERS];
       unsigned input_joypad_index[MAX_USERS];
-      unsigned input_device[MAX_USERS];
       unsigned input_mouse_index[MAX_USERS];
       /* The keyboard a port reads, where the input driver can tell
        * keyboards apart: 0 for all of them as one (the default), N

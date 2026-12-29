@@ -12086,13 +12086,10 @@ bool config_save_file(const char *path)
 
       snprintf(formatted_number, sizeof(formatted_number), "%u", i + 1);
 
+      /* Written for years, and never read */
       _len = strlcpy_lit(cfg, "input_device_p",     sizeof(cfg));
       strlcpy(cfg + _len, formatted_number,     sizeof(cfg) - _len);
-      if (   !minimal
-          || settings->uints.input_device[i] != defaults->uints.input_device[i])
-         config_set_int(conf, cfg, settings->uints.input_device[i]);
-      else
-         config_unset(conf, cfg);
+      config_unset(conf, cfg);
 
       _len  = strlcpy_lit(cfg, "input_player",          sizeof(cfg));
       _len += strlcpy(cfg + _len, formatted_number, sizeof(cfg) - _len);
@@ -13074,15 +13071,6 @@ int8_t config_save_overrides(enum override_type type,
          cfg[0] = formatted_number[0] = '\0';
 
          snprintf(formatted_number, sizeof(formatted_number), "%u", i + 1);
-
-         if (settings->uints.input_device[i]
-               != overrides->uints.input_device[i])
-         {
-            size_t _len = strlcpy_lit(cfg, "input_device_p", sizeof(cfg));
-            strlcpy(cfg + _len, formatted_number, sizeof(cfg) - _len);
-            config_set_int(conf, cfg, overrides->uints.input_device[i]);
-            RARCH_DBG("[Override] %s = \"%u\"\n", cfg, overrides->uints.input_device[i]);
-         }
 
          _len  = strlcpy_lit(cfg, "input_player",          sizeof(cfg));
          _len += strlcpy(cfg + _len, formatted_number, sizeof(cfg) - _len);
