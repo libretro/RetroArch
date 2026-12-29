@@ -1426,6 +1426,7 @@ MainWindow::MainWindow(QWidget *parent) :
    ,m_stopPushButton(new QToolButton(this))
    ,m_browserAndPlaylistTabWidget(new QTabWidget(this))
    ,m_updaterHomeWidget(new QWidget(this))
+   ,m_updaterHomeScrollArea(new QScrollArea(this))
    ,m_updaterEmptyWidget(new QWidget(this))
    ,m_updaterNavigationWidget(new QWidget(this))
    ,m_updaterContentWidget(new QWidget(this))
@@ -3388,6 +3389,11 @@ QWidget* MainWindow::updaterHomeWidget()
    return m_updaterHomeWidget;
 }
 
+QScrollArea* MainWindow::updaterHomeScrollArea()
+{
+   return m_updaterHomeScrollArea;
+}
+
 QTableWidget* MainWindow::coreUpdaterTable()
 {
    return m_coreUpdaterTable;
@@ -3763,7 +3769,7 @@ void MainWindow::onTabWidgetIndexChanged(int index)
       m_currentBrowser = BROWSER_TYPE_UPDATER;
       rebuildUpdaterButtons();
       m_updaterViewType = 0;
-      m_updaterHomeWidget->show();
+      m_updaterHomeScrollArea->show();
       m_coreUpdaterTable->clearContents();
       m_coreUpdaterTable->setRowCount(0);
       m_updaterNavigationWidget->hide();
@@ -5236,7 +5242,7 @@ void MainWindow::onUpdaterActionClicked()
       m_coreUpdaterTable->setColumnCount(1);
       m_coreUpdaterTable->setHorizontalHeaderLabels(QStringList() << msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_NAME));
       m_coreUpdaterTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-      m_updaterHomeWidget->hide();
+      m_updaterHomeScrollArea->hide();
       m_updaterNavigationWidget->show();
       m_updaterDirectoryTree->show();
       m_updaterDirectoryTree->clear();
@@ -5465,7 +5471,7 @@ void MainWindow::onUpdaterDownloadFinished(QString fileName, bool success,
 void MainWindow::onUpdaterBackClicked()
 {
    m_updaterViewType = 0;
-   m_updaterHomeWidget->show();
+   m_updaterHomeScrollArea->show();
    m_updaterNavigationWidget->hide();
    m_updaterDirectoryTree->hide();
    m_centralWidget->setCurrentWidget(m_updaterEmptyWidget);
@@ -7083,7 +7089,15 @@ static QDockWidget *qt_companion_build_browser_dock(MainWindow *mainwindow)
       updaterLayout->setSpacing(6);
       mainwindow->updaterHomeWidget()->setLayout(updaterLayout);
       mainwindow->updaterHomeWidget()->setObjectName("updaterHomeWidget");
-      updaterWidget->layout()->addWidget(mainwindow->updaterHomeWidget());
+      /* The tab widget is never lower than its tallest page, open or not:
+       * without this, the buttons set the least height of the window. */
+      mainwindow->updaterHomeScrollArea()->setFrameShape(QFrame::NoFrame);
+      mainwindow->updaterHomeScrollArea()->setWidgetResizable(true);
+      mainwindow->updaterHomeScrollArea()->setWidget(mainwindow->updaterHomeWidget());
+      /* Both would fill the page with the colour of the window. */
+      mainwindow->updaterHomeScrollArea()->viewport()->setAutoFillBackground(false);
+      mainwindow->updaterHomeWidget()->setAutoFillBackground(false);
+      updaterWidget->layout()->addWidget(mainwindow->updaterHomeScrollArea());
       mainwindow->rebuildUpdaterButtons();
       mainwindow->updaterHomeWidget()->setSizePolicy(
          QSizePolicy::Preferred, QSizePolicy::Expanding);
