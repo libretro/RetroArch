@@ -3316,6 +3316,20 @@ static void edit_software_opacity(void)
    CHECK(pixels[0] == 0x800f && pixels[7] == 31);
 }
 
+static void edit_bitmap_label(void *ctx, unsigned dims, int x, int y,
+      int size, const char *text, uint32_t color)
+{
+   unsigned *count = (unsigned*)ctx;
+   CHECK(size >= 11);
+   (*count)++;
+}
+
+static void edit_bitmap_span(void *ctx, unsigned dims, int x, int y,
+      unsigned w, uint32_t color)
+{
+   CHECK(x >= 0 && y >= 0 && x+w <= 320 && y < 240);
+}
+
 static void edit_icon_span(void *ctx, unsigned dims, int x, int y,
       unsigned w, unsigned h, uint32_t color)
 {
@@ -3522,12 +3536,16 @@ static void edit_context(void)
 {
    gfx_media_rect_t source, popup;
    int state, draft;
-   unsigned edges = 0;
+   unsigned edges = 0, labels = 0;
    media_edit_icon(&edges, VIDEO_SCALE_PACK(640,480), edit_icon_span,
          0, 0, 54, MEDIA_ICON_PLAY, NULL);
    CHECK(edges > 0);
    menu_media_placement_open(NULL, NULL, 0, 0, 0);
    edit_pointer(0, 0, false);
+   CHECK(widget_placement_draw(&labels, VIDEO_SCALE_PACK(320,240),
+            edit_rect, edit_bitmap_label, edit_bitmap_span));
+   CHECK(labels >= 17);
+   CHECK(media_column_width(320, 16) * 6 >= 18 * 8);
    source = media_demo.layout.buttons[2];
    draft = retro_atomic_load_acquire_int(&widget_anchor);
    media_placement_input(MENU_ACTION_CANCEL, 640, 480, false,

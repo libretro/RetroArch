@@ -88,6 +88,18 @@ static int media_row_height(int w, int h)
    return MAX(1, MIN(h/15, w/9));
 }
 
+/* Leave space between the arrows for fixed-width bitmap labels without
+ * making the five settings rows any taller on a small framebuffer. */
+static int media_column_width(int w, int row)
+{
+   return MAX(row, MIN(32, w/9));
+}
+
+static int media_label_height(int size, menu_grid_span_t blend)
+{
+   return blend ? MAX(11, size) : size;
+}
+
 /* Keep the settings under the pointer when switching edges. Only move
  * them if the enlarged preview needs the space. */
 static int media_settings_y(const gfx_media_layout_t *layout, int h, int row, bool ready)
@@ -191,6 +203,7 @@ static void media_placement_input(enum menu_action action, int w, int h,
    int timeout = MEDIA_TIMEOUT(draft), focus = MEDIA_ROW(draft);
    int bar = overlay_canvas_bar(h), row = media_row_height(w, h);
    bool top = MEDIA_TOP(draft);
+   int col = media_column_width(w, row);
    bool ready = media_demo_update(w, h, scale, seek, timeout, top, now);
    int first = media_settings_y(&media_demo.layout, h, row, ready);
    /* A fast drag may already be outside its target at the first poll.
@@ -252,7 +265,7 @@ static void media_placement_input(enum menu_action action, int w, int h,
       }
       if (ready && (media_demo.held ||
             (!widget_latched && y >= bar &&
-             !(y >= first && y < first+5*row && x >= w/2-4*row && x < w/2+4*row))))
+             !(y >= first && y < first+5*row && x >= w/2-4*col && x < w/2+4*col))))
       {
          widget_latched = true;
          media_demo.row_focus = false;
@@ -274,12 +287,12 @@ static void media_placement_input(enum menu_action action, int w, int h,
          action = MENU_ACTION_OK;
       }
       else if (y >= first && y < first + 5*row
-            && x >= w/2 - 4*row && x < w/2 + 4*row)
+            && x >= w/2 - 4*col && x < w/2 + 4*col)
       {
          focus = (y-first)/row;
          action = focus == 4 ? MENU_ACTION_START :
-               x < w/2 - 2*row ? MENU_ACTION_LEFT :
-               x >= w/2 + 2*row ? MENU_ACTION_RIGHT : MENU_ACTION_NOOP;
+               x < w/2 - 2*col ? MENU_ACTION_LEFT :
+               x >= w/2 + 2*col ? MENU_ACTION_RIGHT : MENU_ACTION_NOOP;
       }
       else
          return;
@@ -360,6 +373,7 @@ static void media_placement_draw(void *ctx, unsigned dims,
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    int row = media_row_height(w, h);
    bool top = MEDIA_TOP(draft);
+   int col = media_column_width(w, row);
    int i, first;
    int view = retro_atomic_load_acquire_int(&media_demo_view);
    bool ready = gfx_media_preview_layout(&layout, w, h, MEDIA_SCALE(draft), top);
@@ -369,7 +383,7 @@ static void media_placement_draw(void *ctx, unsigned dims,
       media_edit_draw(ctx, dims, rect, label, draft, view, &layout, edit, blend);
    if (ready && (edit & MEDIA_EDIT_POPUP))
    {
-      media_popup_draw(ctx, dims, rect, label, edit, row);
+      media_popup_draw(ctx, dims, rect, label, edit, row, blend);
       return;
    }
    if (ready && (edit & (MEDIA_EDIT_DRAG | MEDIA_EDIT_CLEAR)))
@@ -383,7 +397,7 @@ static void media_placement_draw(void *ctx, unsigned dims,
             ? (top ? MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_TOP
                    : MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_BOTTOM)
             : names[i == 4 ? 3 : i]);
-      rect(ctx, dims, w/2-4*row, y, 8*row, row,
+      rect(ctx, dims, w/2-4*col, y, 8*col, row,
             i == MEDIA_ROW(draft) ? 0xff48d8cc : 0xff354f61);
       if (edit & MEDIA_EDIT_ACTIVE)
       {
@@ -391,20 +405,20 @@ static void media_placement_draw(void *ctx, unsigned dims,
          name = text;
          if (i < 3)
          {
-            label(ctx, dims, w/2-3*row, y+row/2, row/2, "<", ink);
-            label(ctx, dims, w/2+3*row, y+row/2, row/2, ">", ink);
+            label(ctx, dims, w/2-3*col, y+row/2, media_label_height(row/2, blend), "<", ink);
+            label(ctx, dims, w/2+3*col, y+row/2, media_label_height(row/2, blend), ">", ink);
          }
       }
       else if (i == 4 && ready)
       {
-         label(ctx, dims, w/2-2*row, y+row/2, row/3, msg_hash_to_str(MSG_MEDIA_LAYOUT_EDIT), ink);
-         label(ctx, dims, w/2+2*row, y+row/2, row/3, name, ink);
+         label(ctx, dims, w/2-2*col, y+row/2, media_label_height(row/3, blend), msg_hash_to_str(MSG_MEDIA_LAYOUT_EDIT), ink);
+         label(ctx, dims, w/2+2*col, y+row/2, media_label_height(row/3, blend), name, ink);
          continue;
       }
       else if (i == 3)
       {
-         label(ctx, dims, w/2-3*row, y+row/2, row/2, "<", ink);
-         label(ctx, dims, w/2+3*row, y+row/2, row/2, ">", ink);
+         label(ctx, dims, w/2-3*col, y+row/2, media_label_height(row/2, blend), "<", ink);
+         label(ctx, dims, w/2+3*col, y+row/2, media_label_height(row/2, blend), ">", ink);
       }
       else if (i < 3)
       {
@@ -415,9 +429,9 @@ static void media_placement_draw(void *ctx, unsigned dims,
                   i == 0 ? MEDIA_SCALE(draft) : i == 1 ? MEDIA_SEEK(draft) : MEDIA_TIMEOUT(draft),
                   i == 0 ? "%" : " s");
          name = text;
-         label(ctx, dims, w/2-3*row, y+row/2, row/2, "-", ink);
-         label(ctx, dims, w/2+3*row, y+row/2, row/2, "+", ink);
+         label(ctx, dims, w/2-3*col, y+row/2, media_label_height(row/2, blend), "-", ink);
+         label(ctx, dims, w/2+3*col, y+row/2, media_label_height(row/2, blend), "+", ink);
       }
-      label(ctx, dims, w/2, y+row/2, row/3, name, ink);
+      label(ctx, dims, w/2, y+row/2, media_label_height(row/3, blend), name, ink);
    }
 }

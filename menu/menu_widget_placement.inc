@@ -578,11 +578,12 @@ static bool widget_placement_draw(void *ctx, unsigned dims,
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    int bar = overlay_canvas_bar(h);
    int actions;
+   int title_height = (draft & MEDIA_PLACEMENT_BIT) ? media_label_height(bar/3, blend) : bar/3;
    if ((!pos && !(draft & MEDIA_PLACEMENT_BIT)) || !w || h <= bar)
       return false;
    rect(ctx, dims, 0, bar, w, h-bar, 0xff10212b);
    rect(ctx, dims, 0, 0, w, bar, 0xff354f61);
-   label(ctx, dims, w/8, bar/2, bar/3,
+   label(ctx, dims, w/8, bar/2, title_height,
          msg_hash_to_str(MSG_OVERLAY_EDIT_TRACE_CANCEL), 0xffffffff);
    if (draft & MEDIA_PLACEMENT_BIT)
    {
@@ -606,7 +607,7 @@ static bool widget_placement_draw(void *ctx, unsigned dims,
    }
    actions = (draft & MEDIA_PLACEMENT_BIT) ? 0 : retro_atomic_load_acquire_int(&widget_history_actions);
    if (!actions)
-      label(ctx, dims, w/2, bar/2, MIN(bar/3, MAX(1, w/24)), msg_hash_to_str(name), 0xff48d8cc);
+      label(ctx, dims, w/2, bar/2, MIN(title_height, MAX(1, w/24)), msg_hash_to_str(name), 0xff48d8cc);
    else
    {
       int size = MIN(bar/3, MAX(1, w/32));
@@ -615,7 +616,7 @@ static bool widget_placement_draw(void *ctx, unsigned dims,
       label(ctx, dims, 5*w/8, bar/2, size, msg_hash_to_str(MSG_OVERLAY_EDIT_REDO),
             actions & 2 ? 0xffffffff : 0xff92a5af);
    }
-   label(ctx, dims, 7*w/8, bar/2, bar/3,
+   label(ctx, dims, 7*w/8, bar/2, title_height,
          msg_hash_to_str(MSG_WIDGET_APPLY), 0xffffffff);
    /* Let menu_grid_draw composite the palette over the completed canvas. */
    return !widget_palette_open();

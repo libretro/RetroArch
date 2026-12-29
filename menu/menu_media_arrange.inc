@@ -226,7 +226,7 @@ static gfx_media_rect_t media_popup_box(int w, int h, int row, int slot)
 {
    unsigned pos = retro_atomic_load_acquire_int(&media_popup_pos);
    gfx_media_rect_t r;
-   r.w = 6*row;
+   r.w = 6*media_column_width(w, row);
    r.h = (media_popup_add(slot) ? 1 : media_edit_can_duplicate(slot) ? 4 : 3)*row;
    r.x = MAX(0, MIN(w-r.w, (int)VIDEO_POS_X(pos)));
    r.y = MAX(overlay_canvas_bar(h), MIN(h-r.h, (int)VIDEO_POS_Y(pos)));
@@ -234,7 +234,7 @@ static gfx_media_rect_t media_popup_box(int w, int h, int row, int slot)
 }
 
 static void media_popup_draw(void *ctx, unsigned dims, menu_grid_rect_t rect,
-      menu_grid_label_t label, int state, int row)
+      menu_grid_label_t label, int state, int row, menu_grid_span_t blend)
 {
    static const enum msg_hash_enums names[] = { MSG_MEDIA_LAYOUT_EDIT_ITEM,
       MSG_MEDIA_LAYOUT_DUPLICATE, MSG_RESET, MSG_OVERLAY_EDIT_REMOVE };
@@ -247,7 +247,7 @@ static void media_popup_draw(void *ctx, unsigned dims, menu_grid_rect_t rect,
       bool selected = i == MEDIA_EDIT_CHOICE(state);
       rect(ctx, dims, r.x, r.y+i*row, r.w, row,
             selected ? 0xff48d8cc : 0xff1d384b);
-      label(ctx, dims, r.x+r.w/2, r.y+i*row+row/2, row/3,
+      label(ctx, dims, r.x+r.w/2, r.y+i*row+row/2, media_label_height(row/3, blend),
             msg_hash_to_str(r.h == row ? MSG_MEDIA_LAYOUT_ADD : names[item]), selected ? 0xff10212b : 0xffffffff);
    }
 }
@@ -393,7 +393,8 @@ static bool media_edit_input(enum menu_action *action, int w, int h, bool down,
    int x = VIDEO_POS_X(pos), y = VIDEO_POS_Y(pos);
    int slot = MEDIA_EDIT_SLOT(state), prop = MEDIA_EDIT_PROP(state);
    int i, step;
-   bool inside = y >= first && y < first+5*row && x >= w/2-4*row && x < w/2+4*row;
+   int col = media_column_width(w, row);
+   bool inside = y >= first && y < first+5*row && x >= w/2-4*col && x < w/2+4*col;
    bool tap = down && !widget_latched;
    gfx_media_layout_t base;
    unsigned value = media_edit_get(slot);
@@ -716,7 +717,7 @@ static void media_edit_draw(void *ctx, unsigned dims, menu_grid_rect_t rect,
    gfx_media_rect_t r = l->panel;
    if ((view & MEDIA_DEMO_HIDDEN) && !(state & MEDIA_EDIT_ACTIVE))
    {
-      label(ctx, dims, w/2, r.y+r.h/2, l->unit/2,
+      label(ctx, dims, w/2, r.y+r.h/2, media_label_height(l->unit/2, blend),
             msg_hash_to_str(MSG_MEDIA_SHOW_CONTROLS), 0xff48d8cc);
       return;
    }
@@ -739,7 +740,7 @@ static void media_edit_draw(void *ctx, unsigned dims, menu_grid_rect_t rect,
             snprintf(text, sizeof(text), "%02d:%02d / 30:00", seconds/60, seconds%60);
          else
             snprintf(text, sizeof(text), "%d/3", 1+((view >> 16)&3));
-         label(ctx, dims, cx, cy, MIN(r.h/2, (int)(r.w/strlen(text))), text, 0xffffffff);
+         label(ctx, dims, cx, cy, media_label_height(MIN(r.h/2, (int)(r.w/strlen(text))), blend), text, 0xffffffff);
       }
       else if (item == MEDIA_SLOT_TIMELINE)
       {
@@ -772,13 +773,13 @@ static void media_edit_draw(void *ctx, unsigned dims, menu_grid_rect_t rect,
             snprintf(text, sizeof(text), "%d", seek);
             if (r.w >= 3*side)
             {
-               label(ctx, dims, cx-sign*side/2, cy, side/2, text, 0xffffffff);
+               label(ctx, dims, cx-sign*side/2, cy, media_label_height(side/2, blend), text, 0xffffffff);
                cx += sign*side/2;
             }
             else
             {
                snprintf(text, sizeof(text), "%+d", sign*seek);
-               label(ctx, dims, cx, cy, MIN(side/2,r.w/4), text, 0xffffffff);
+               label(ctx, dims, cx, cy, media_label_height(MIN(side/2,r.w/4), blend), text, 0xffffffff);
                side = 0;
             }
          }
