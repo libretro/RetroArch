@@ -34,6 +34,7 @@
 #include <boolean.h>
 #include <retro_atomic.h>
 #include <retro_miscellaneous.h>
+#include <features/features_cpu.h>
 
 #include "../audio_driver.h"
 #include "../../verbosity.h"
@@ -45,6 +46,9 @@
 /* A block no shorter than this, in frames: a device is not asked to
  * take a block every millisecond. */
 #define WAVEOUT_BLOCK_FRAMES 256
+/* A device that has blocks and hands none back for this long is gone:
+ * it still takes them, or takes no more, but plays nothing. */
+#define WAVE_STALL_USEC      2000000
 
 /* KSDATAFORMAT_SUBTYPE_PCM, by value: ksmedia.h is out of reach of
  * the oldest SDKs, as in dsound.c. */
@@ -68,13 +72,15 @@ typedef struct waveout
    unsigned queued;       /* blocks with the device */
    bool     nonblock;
    bool     paused;
-   retro_atomic_int_t lost; /* the device refused a block */
+   retro_time_t still_since; /* no block handed back since; 0: not waiting */
+   retro_atomic_int_t lost; /* the device refused a block, or keeps them */
 } waveout_t;
 
 /* Take back the blocks the device is done with. They come back in the
  * order they went. */
 static void waveout_reclaim(waveout_t *wo)
 {
+   unsigned before = wo->queued;
    while (     wo->queued
             && (wo->hdr[wo->oldest].dwFlags & WHDR_DONE))
    {
@@ -82,6 +88,16 @@ static void waveout_reclaim(waveout_t *wo)
          / wo->frame_bytes;
       wo->oldest       = (wo->oldest + 1) % WAVEOUT_BLOCKS;
       wo->queued--;
+   }
+   if (!wo->queued || wo->queued != before || wo->paused)
+      wo->still_since = 0;
+   else
+   {
+      retro_time_t now = cpu_features_get_time_usec();
+      if (!wo->still_since)
+         wo->still_since = now;
+      else if (now - wo->still_since >= WAVE_STALL_USEC)
+         retro_atomic_store_release_int(&wo->lost, 1);
    }
 }
 
@@ -285,6 +301,9 @@ static ssize_t waveout_write(void *data, const void *s, size_t len)
    size_t written    = 0;
    unsigned waits    = 0;
 
+   if (retro_atomic_load_acquire_int(&wo->lost))
+      return -1;
+
    while (len)
    {
       size_t n;
@@ -369,7 +388,8 @@ static bool waveout_start(void *data, bool is_shutdown)
    if (wo->paused)
    {
       waveOutRestart(wo->hwo);
-      wo->paused = false;
+      wo->still_since = 0;
+      wo->paused      = false;
    }
    return true;
 }
@@ -451,6 +471,10 @@ typedef struct wavein_mic
    int submitted[WAVEIN_BLOCKS];
    retro_atomic_int_t take;
    retro_atomic_int_t failed;
+   /* The reader's: a device that records and hands no block back in
+    * this take is gone. */
+   retro_time_t still_since;
+   int still_take;
 } wavein_mic_t;
 
 static void *wavein_mic_init(void) { return &microphone_wavein; }
@@ -590,8 +614,21 @@ static size_t wavein_mic_available(wavein_mic_t *m)
          break;
       }
       if (m->submitted[m->first] == take && h->dwBytesRecorded > m->offset)
+      {
+         m->still_since = 0;
          return h->dwBytesRecorded - m->offset;
+      }
       wavein_mic_release(m, h->dwBytesRecorded - m->offset);
+   }
+   if (i || m->still_take != take)
+      m->still_since = 0;
+   m->still_take = take;
+   {
+      retro_time_t now = cpu_features_get_time_usec();
+      if (!m->still_since)
+         m->still_since = now;
+      else if (now - m->still_since >= WAVE_STALL_USEC)
+         retro_atomic_store_release_int(&m->failed, 1);
    }
    return 0;
 }
