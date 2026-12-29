@@ -375,6 +375,8 @@ void video_shader_read_free(video_shader_read_t *read);
 struct shader_load_deferred;
 struct video_shader *video_shader_deferred_preset(
       struct shader_load_deferred *d);
+/* Sets @d, which is idle, out for the filter chains that views lack */
+void video_shader_load_views(struct shader_load_deferred *d);
 /* What d->next asks for, once the load before it has ended */
 void video_shader_load_follow(struct shader_load_deferred *d);
 /* Drops what was parsed for a load that has not begun */

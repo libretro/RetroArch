@@ -5942,6 +5942,22 @@ bool gl3_filter_chain_compile_pass_away(
    return ok;
 }
 
+void gl3_filter_chain_share_luts(gl3_filter_chain_t *chain,
+      gl3_filter_chain_t *from)
+{
+   unsigned i;
+   const struct video_shader *shader = chain->common.shader_preset;
+   for (i = 0; i < chain->common.num_luts; i++)
+   {
+      struct gl3_static_texture image;
+      if (     chain->common.luts[i].image
+            || !gl3_common_share_lut(&from->common, &shader->lut[i], &image))
+         continue;
+      gl3_static_texture_free(&chain->common.luts[i]);
+      chain->common.luts[i] = image;
+   }
+}
+
 void gl3_filter_chain_text_target(struct slang_text_target *text)
 {
    gl3_text_target(text);

@@ -1684,6 +1684,13 @@ typedef struct video_poke_interface
     * after it. The owner and release callback must outlive the driver. */
    bool (*record_acquire)(void *data, unsigned dims, bool in_turn,
          struct record_video_data *vid, struct record_video_lease *lease);
+
+   /* Optional. set_view_count() for a larger count that builds nothing
+    * and that nobody waits for: the views without a filter chain of the
+    * preset draw without it, until a load the frontend begins next
+    * (shader_load_deferred_t.views) or a preset has built them. False
+    * where set_view_count() is to be called. */
+   bool (*grow_view_count)(void *data, unsigned count);
 } video_poke_interface_t;
 
 /* dims is the frame's size, VIDEO_SCALE_PACK'd; msg is for showing a
@@ -1786,6 +1793,10 @@ typedef struct shader_load_deferred
     * thread that posts it (video_thread_call_on_waiter), which waits. */
    bool                   finish_waits;
    bool                   ahead; /* a screen's: its passes were started compiling */
+   /* The main load, but of no new preset: the filter chains of the one on
+    * screen that views were counted without (grow_view_count). The
+    * driver's begin refuses where none is missing. */
+   bool                   views;
    const struct video_shader *lent; /* a screen's preset: begin builds from it and parses nothing */
    unsigned               screen_slot;  /* with lent: the slot the result belongs to */
    int                    screen_gen;   /* with lent: the generation it builds */
@@ -2670,6 +2681,8 @@ typedef struct
    video_views_emphasis_t views_emphasis;
    /* The view count the driver instance was last told. */
    unsigned views_driver_count;
+   /* It was told by grow_view_count: a load for its views is to follow */
+   bool views_load_due;
    /* The status video_driver_views_status_changed() last saw. */
    unsigned views_status_seen;
    /* The keys above hold: the snapshot's, the split's, the layout's */

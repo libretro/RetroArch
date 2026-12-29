@@ -4675,6 +4675,12 @@ void video_shader_deferred_begin(shader_load_deferred_t *d)
       return;
    }
    d->fill = NULL;
+   /* No view lacks one */
+   if (d->views)
+   {
+      d->views = false;
+      return;
+   }
    /* What it does not build in steps it sets at once */
    strlcpy(path, d->preset_path, sizeof(path));
    task_notify_fire(&d->done, path,
@@ -4728,8 +4734,21 @@ static void video_shader_load_init(shader_load_deferred_t *d,
    d->text            = NULL;
    d->preset          = NULL;
    d->finish_waits    = false;
+   d->views           = false;
    d->message         = message;
    strlcpy(d->preset_path, path, sizeof(d->preset_path));
+}
+
+void video_shader_load_views(shader_load_deferred_t *d)
+{
+   video_shader_load_init(d, RARCH_SHADER_SLANG, "", false);
+   d->views = true;
+   d->total_passes = 0;
+#ifdef SHADER_LAST_PASS
+   d->include_cache = glslang_include_cache_new();
+#endif
+   d->state = SHADER_LOAD_COMPILING;
+   d->begin = SHADER_LOAD_BEGIN_WANTED;
 }
 
 void video_shader_load_follow(shader_load_deferred_t *d)
@@ -4782,10 +4801,10 @@ bool video_shader_apply_shader(
             settings->paths.directory_video_shader);
 
    /* Whatever is asked for now comes after what was still loading, no
-    * shader at all too */
+    * shader at all too, or has ended since the last tick */
    if (     retro_atomic_load_acquire_int(&d->busy)
          || d->next
-         || d->state == SHADER_LOAD_COMPILING)
+         || d->state != SHADER_LOAD_IDLE)
    {
       struct video_shader *fill = d->fill;
       if (video_driver_shader_deferred_replace((unsigned)type, preset_path,

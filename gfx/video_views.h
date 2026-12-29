@@ -792,6 +792,8 @@ typedef struct video_views_chains
    unsigned drew_preset;    /* views last picked to draw preset[i] */
    bool stock_failed;
    bool preset_failed;
+   /* Those without a preset[i] draw stock: a load is to build it */
+   bool preset_waits;
 } video_views_chains_t;
 
 /* What pick_chains gave: bit i view i, bit s screen s */

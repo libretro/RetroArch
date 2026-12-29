@@ -329,6 +329,11 @@ struct slang_text_target;
  * of them (shader_load_deferred_t.text). With a context current. */
 void gl3_filter_chain_text_target(struct slang_text_target *text);
 
+/* The LUTs of @from, a chain of the same preset, taken by @chain ahead of
+ * its passes, on the thread that draws with @from. */
+void gl3_filter_chain_share_luts(gl3_filter_chain_t *chain,
+      gl3_filter_chain_t *from);
+
 /* There too, once every pass is compiled: a draw with pass @pass_index
  * that shades nothing, so that the driver ends its compile here and not
  * in the preset's first frame. */

@@ -6595,6 +6595,12 @@ bool vulkan_filter_chain_share_pass(vulkan_filter_chain_t *chain,
          any ? 0 : pass_index, any ? from->pass_count : pass_index + 1);
 }
 
+void vulkan_filter_chain_set_beside(vulkan_filter_chain_t *chain,
+      vulkan_filter_chain_t *from)
+{
+   chain->beside = from;
+}
+
 bool vulkan_filter_chain_prepare_pass(
       vulkan_filter_chain_t *chain,
       unsigned pass_index,

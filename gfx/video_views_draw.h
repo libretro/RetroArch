@@ -197,7 +197,7 @@ static bool VV_FN(pick_chains)(VV_DRV *drv, video_views_chains_t *set,
    for (i = 0; i < map->num_views; i++)
    {
       unsigned bit = 1u << i;
-      bool stock   = game_stock;
+      bool stock   = game_stock || (set->preset_waits && !set->preset[i]);
       bool nearest = false;
       if (!video_views_first_drawn(layout, i, all_areas, dims, &rects[i]))
          continue;

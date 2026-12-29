@@ -350,6 +350,11 @@ vulkan_filter_chain_t *vulkan_filter_chain_create_deferred_beside(
 bool vulkan_filter_chain_share_pass(vulkan_filter_chain_t *chain,
       unsigned pass_index, const vulkan_filter_chain_t *from, bool any);
 
+/* The chain, begun without one beside it, shares the LUTs of @from as it
+ * is finalized. */
+void vulkan_filter_chain_set_beside(vulkan_filter_chain_t *chain,
+      vulkan_filter_chain_t *from);
+
 /* As vulkan_filter_chain_create_deferred, from @lent, which the chain
  * only reads and never frees: a pass's parameter not in its list fails
  * the build. */

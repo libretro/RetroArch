@@ -1903,6 +1903,13 @@ static bool video_thread_handle_packet(
          video_thread_reply(thr, pkt);
          break;
 
+      case CMD_POKE_GROW_VIEW_COUNT:
+         thr->views_count       = (unsigned)pkt->data.i;
+         thr->views_shrink_left = 0;
+         thr->poke->grow_view_count(thr->driver_data, thr->views_count);
+         video_thread_reply(thr, pkt);
+         break;
+
       case CMD_POKE_HW_CONTEXT_DESTROYING:
          if (     thr->driver_data && thr->poke
                && thr->poke->hw_context_destroying)
@@ -6725,6 +6732,23 @@ static void thread_set_view_count(void *data, unsigned count)
    }
 }
 
+/* Posted: nothing is parsed for it. Without room, the caller has the
+ * chains built the way that waits. */
+static bool thread_grow_view_count(void *data, unsigned count)
+{
+   int head, tail;
+   thread_packet_t *pkt;
+   thread_video_t *thr = (thread_video_t*)data;
+   if (     !thr || !thr->driver_data || !thr->poke
+         || !thr->poke->grow_view_count
+         || !(pkt = video_thread_defer_begin(thr, &head, &tail)))
+      return false;
+   pkt->type   = CMD_POKE_GROW_VIEW_COUNT;
+   pkt->data.i = (int)count;
+   video_thread_defer_commit(thr, head, tail);
+   return true;
+}
+
 /* The ring slots hold a frame of the new format and scale, grown here
  * on the main thread with the worker idle and no slot lent. The slots
  * take new host buffers and the old host buffers go; the driver's frame
@@ -7694,7 +7718,9 @@ static const video_poke_interface_t thread_poke = {
    thread_hw_context_destroyed,
    NULL, /* get_last_present_frame: read on the video thread */
    thread_read_viewport_begin,
-   thread_load_menu_masks
+   thread_load_menu_masks,
+   NULL, /* record_acquire: read on the video thread */
+   thread_grow_view_count
 };
 
 /* Video thread, for video_thread_get_poke_interface(): installs the

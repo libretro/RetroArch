@@ -8848,6 +8848,7 @@ static void vulkan_views_build_chains(vk_t *vk)
    vulkan_filter_chain_t *luts    = vk->filter_chain;
 
    vk->views.chains.preset_failed = false;
+   vk->views.chains.preset_waits  = false;
    if (!*vk->views.preset)
       return;
    vulkan_views_chain_info(vk, &info);
@@ -8932,6 +8933,7 @@ static void vulkan_views_take_ready(vk_t *vk, vulkan_views_ready_t *ready)
    for (i = 0; i < ready->count && i < vk->views.chains.count; i++)
    {
       if (     !ready->chain[i]
+            || vk->views.chains.preset[i]
             || !vulkan_filter_chain_finalize(ready->chain[i]))
          continue;
       vulkan_views_hdr_semantics(vk, ready->chain[i]);
@@ -11234,6 +11236,11 @@ typedef struct vulkan_deferred_state
    struct vulkan_filter_chain_swapchain_info target;
    bool image;   /* for an image screen */
    bool xr;      /* for the headset */
+   /* deferred->views: new_chain is the one on screen, which the thread
+    * that draws alone looks at, and shared says that the views' chains
+    * took the pipelines they could from it */
+   bool views_only;
+   bool shared;
    /* The views' chains of the preset, built after the main chain's
     * passes: those from view_first on, in the steps from view_base */
    vulkan_views_ready_t   views;
@@ -11374,8 +11381,9 @@ static bool vulkan_deferred_warm(vk_t *vk,
    if (retro_atomic_load_acquire_int(&ds->views_failed))
       return false;
    for (i = 0; i < ds->views.count; i++)
-      if (vulkan_deferred_build_task(deferred, ds, ds->views.chain[i], 0, 0,
-               vk->views.compose_pass))
+      if (     ds->views.chain[i]
+            && vulkan_deferred_build_task(deferred, ds, ds->views.chain[i],
+               0, 0, vk->views.compose_pass))
          building = true;
    return building;
 }
@@ -11395,13 +11403,20 @@ static bool vulkan_deferred_want_views(vk_t *vk,
       return false;
    vulkan_views_chain_info(vk, &info);
    info.frame_rect = true;
-   info.beside     = ds->new_chain;
+   /* No step nor task is to look at a chain that draws */
+   info.beside     = ds->views_only ? NULL : ds->new_chain;
    vulkan_views_chain_target_of(vk, &info.swapchain,
          vulkan_views_hdr_direct_of(vk, ds->new_chain));
    ds->view_first   = ds->views.count;
    ds->views.target = info.swapchain;
+   ds->shared       = false;
    for (i = ds->view_first; i < count; i++)
    {
+      if (vk->views.chains.preset[i] && ds->views_only)
+      {
+         ds->views.count = i + 1;
+         continue;
+      }
       ds->views.chain[i] = vulkan_filter_chain_create_deferred_beside(
             ds->new_chain, &info, ds->last_pass_known ? &ds->last_pass : NULL,
             ds->filter, &passes);
@@ -11415,7 +11430,97 @@ static bool vulkan_deferred_want_views(vk_t *vk,
    ds->warmed              = false;
    ds->view_base           = deferred->total_passes;
    deferred->total_passes += passes;
+   return passes != 0;
+}
+
+/* A load for views only: the chains of the preset on screen that views
+ * were counted without. False if there are none to build. */
+static bool vulkan_deferred_begin_views(vk_t *vk,
+      shader_load_deferred_t *deferred, vulkan_deferred_state_t *ds)
+{
+   if (!vk->views.chains.preset_waits || !vk->filter_chain)
+      return false;
+   ds->views_only          = true;
+   ds->new_chain           = vk->filter_chain;
+   ds->filter              = vk->video.smooth
+      ? GLSLANG_FILTER_CHAIN_LINEAR
+      : GLSLANG_FILTER_CHAIN_NEAREST;
+   deferred->total_passes  = 0;
+   if (!vulkan_deferred_want_views(vk, deferred, ds))
+   {
+      unsigned i;
+      for (i = 0; i < ds->views.count; i++)
+         vulkan_filter_chain_free_retired(ds->views.chain[i]);
+      /* what failed says why, or there is the headset's alone to make */
+      vulkan_views_build_chains(vk);
+      return false;
+   }
+   deferred->step_any_thread = true;
+   deferred->driver_data     = ds;
+   vk->loads_open++;
+   RARCH_LOG("[Vulkan] Deferred: prepared %u passes for the views.\n",
+         deferred->total_passes);
    return true;
+}
+
+/* Its steps are through, on the thread that draws: each pass that the
+ * chain on screen, or a view's from before, has the pipeline of takes
+ * it, and the others are built. */
+static void vulkan_deferred_share_views(vk_t *vk,
+      shader_load_deferred_t *deferred, vulkan_deferred_state_t *ds)
+{
+   unsigned i, j, pass;
+   unsigned passes = deferred->total_passes - ds->view_base;
+   for (pass = 0; pass < passes; pass++)
+   {
+      unsigned mask = 0;
+      for (i = ds->view_first; i < ds->views.count; i++)
+      {
+         vulkan_filter_chain_t *fc = ds->views.chain[i];
+         bool shared = !fc || vulkan_filter_chain_share_pass(fc, pass,
+               ds->new_chain, true);
+         for (j = 0; j < vk->views.chains.count && !shared; j++)
+            shared = vk->views.chains.preset[j]
+               && vulkan_filter_chain_share_pass(fc, pass,
+                  (vulkan_filter_chain_t*)vk->views.chains.preset[j], true);
+         if (!shared)
+            mask |= 1u << i;
+      }
+      if (mask)
+         vulkan_deferred_build(deferred, ds, pass, mask);
+   }
+}
+
+/* The last step of such a load; true while there is more to do */
+static bool vulkan_deferred_end_views(vk_t *vk,
+      shader_load_deferred_t *deferred, vulkan_deferred_state_t *ds)
+{
+   unsigned i;
+   if (     !ds->shared
+         && !retro_atomic_load_acquire_int(&ds->views_failed))
+   {
+      ds->shared = true;
+      vulkan_deferred_share_views(vk, deferred, ds);
+      if (retro_atomic_load_acquire_int(&deferred->builds))
+         return true;
+   }
+   if (     vulkan_deferred_want_views(vk, deferred, ds)
+         || vulkan_deferred_warm(vk, deferred, ds))
+      return true;
+   if (!retro_atomic_load_acquire_int(&ds->views_failed))
+   {
+      /* the LUTs */
+      for (i = 0; i < ds->views.count; i++)
+         if (ds->views.chain[i])
+            vulkan_filter_chain_set_beside(ds->views.chain[i],
+                  ds->new_chain);
+      vulkan_views_take_ready(vk, &ds->views);
+   }
+   /* The headset's, and any that failed or that a new swapchain came for */
+   vulkan_views_build_chains(vk);
+   deferred->state = SHADER_LOAD_DONE;
+   RARCH_LOG("[Vulkan] Deferred: the views have the preset.\n");
+   return false;
 }
 
 /* A step of theirs: pass @pass of each */
@@ -11427,6 +11532,8 @@ static void vulkan_deferred_views_pass(shader_load_deferred_t *deferred,
    for (i = ds->view_first; i < ds->views.count; i++)
    {
       vulkan_filter_chain_t *fc = ds->views.chain[i];
+      if (!fc)
+         continue;
       if (     retro_atomic_load_acquire_int(&ds->views_failed)
             || !vulkan_filter_chain_prepare_pass(fc, pass, ds->filter,
                deferred->include_cache))
@@ -11435,7 +11542,8 @@ static void vulkan_deferred_views_pass(shader_load_deferred_t *deferred,
          return;
       }
       /* The main chain's are all built, and views' from before */
-      if (     !vulkan_filter_chain_share_pass(fc, pass, ds->new_chain, true)
+      if (     !ds->views_only
+            &&     !vulkan_filter_chain_share_pass(fc, pass, ds->new_chain, true)
             && !(ds->view_first && vulkan_filter_chain_share_pass(fc, pass,
                   ds->views.chain[0], true)))
          mask |= 1u << i;
@@ -11562,6 +11670,13 @@ static bool vulkan_shader_load_begin(void *data,
    retro_atomic_int_init(&ds->failed, 0);
    retro_atomic_int_init(&ds->views_failed, 0);
 
+   if (deferred->views)
+   {
+      if (vulkan_deferred_begin_views(vk, deferred, ds))
+         return true;
+      free(ds);
+      return false;
+   }
    if (deferred->lent)
       ds->new_chain = vulkan_views_own_create(vk, deferred, &ds->filter,
             &ds->target, &ds->image, &ds->xr);
@@ -11694,8 +11809,9 @@ static bool vulkan_shader_load_step(void *data,
    {
       RARCH_LOG("[Vulkan] Deferred: cancelled, cleaning up.\n");
       /* never drawn, its LUTs only staged: nothing to wait for */
-      vulkan_filter_chain_free_retired(ds->new_chain);
-      if (!deferred->lent)
+      if (!ds->views_only)
+         vulkan_filter_chain_free_retired(ds->new_chain);
+      if (!deferred->lent && !ds->views_only)
          vk->filter_chain = ds->old_chain;
       deferred->state  = SHADER_LOAD_FAILED;
       goto cleanup;
@@ -11704,6 +11820,12 @@ static bool vulkan_shader_load_step(void *data,
    /* Pipelines still building: the chain goes live once they are in */
    if (retro_atomic_load_acquire_int(&deferred->builds))
       return true;
+   if (ds->views_only)
+   {
+      if (vulkan_deferred_end_views(vk, deferred, ds))
+         return true;
+      goto cleanup;
+   }
    if (deferred->lent)
    {
       if (     !retro_atomic_load_acquire_int(&ds->failed)
@@ -13358,7 +13480,8 @@ static bool vulkan_views_whole(const vk_t *vk,
    bool stock = vulkan_views_stock(vk, video_info);
    return !vulkan_views_allowed(vk)
       || !vulkan_views_hdr_drawable(vk,
-            stock && !vulkan_views_direct_ok(vk, video_info))
+            (stock || vk->views.chains.preset_waits)
+            && !vulkan_views_direct_ok(vk, video_info))
       || vk->views.chains.stock_failed
       || (   !stock && vk->views.chains.preset_failed
           && vk->views.chains.drew_preset);
@@ -17540,6 +17663,8 @@ static vulkan_filter_chain_t *vulkan_xr_chain(vk_t *vk,
    }
    else
       stock      = vulkan_xr_stock(vk, video_info);
+   if (view >= 0 && vk->views.chains.preset_waits && !vk->xr.chains[view])
+      stock = true;
    if (stock && shrink && (shrinking = vulkan_xr_shrink_chain(vk, view)))
       return shrinking;
    if (view >= 0)
@@ -24486,6 +24611,16 @@ static void vulkan_set_view_count(void *data, unsigned count)
       vulkan_views_build_chains(vk);
 }
 
+static bool vulkan_grow_view_count(void *data, unsigned count)
+{
+   vk_t *vk = (vk_t*)data;
+   if (!vk || !vk->context)
+      return false;
+   vk->views.chains.count        = MIN(count, RETRO_VIDEO_VIEWS_MAX);
+   vk->views.chains.preset_waits = *vk->views.preset != '\0';
+   return true;
+}
+
 #ifdef HAVE_OPENXR
 /* The XR thread submits to the queue the core may then wait on
  * without its lock. */
@@ -24707,10 +24842,11 @@ static const video_poke_interface_t vulkan_poke_interface = {
    vulkan_read_viewport_begin,
    vulkan_load_menu_masks,
 #ifdef VK_RECORD_HOST
-   vulkan_record_acquire
+   vulkan_record_acquire,
 #else
-   NULL
+   NULL,
 #endif
+   vulkan_grow_view_count
 };
 
 static void vulkan_get_poke_interface(void *data,

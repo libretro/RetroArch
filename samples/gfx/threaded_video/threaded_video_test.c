@@ -8751,7 +8751,8 @@ static void lane_dupe_skip(bool threaded)
 /*   map names, as it would have without the wrapper: the driver      */
 /*   takes the smaller count after that frame, and set_view_count     */
 /*   answers without waiting for it. A grow reaches the driver at     */
-/*   once.                                                            */
+/*   once, or, where the driver builds nothing for it, before the     */
+/*   next frame and without the main thread waiting.                  */
 /* ------------------------------------------------------------------ */
 
 #define VSHRINK_FRAME 7000
@@ -8853,6 +8854,7 @@ static bool vshrink_frame(void *data, const void *frame,
          == retro_atomic_load_acquire_int(&vshrink_hold_release))
    {
       retro_time_t until = cpu_features_get_time_usec() + VSHRINK_HOLD_USEC;
+      retro_atomic_store_release_int(&vshrink_held, 1);
       while (     !retro_atomic_load_acquire_int(&vshrink_release)
             && cpu_features_get_time_usec() < until)
          retro_sleep(1);
@@ -9079,6 +9081,54 @@ static void vshrink_older_case(const char *name, video_frame_info_t *info,
          "%u", name, vshrink_count, end);
 }
 
+static bool vshrink_grow_view_count(void *data, unsigned count)
+{
+   (void)data;
+   vshrink_count = count;
+   vshrink_note('G', count, 0);
+   return true;
+}
+
+/* A grow 1 -> 2 that a frame's draw does not hold up, then a shrink */
+static void vshrink_posted_case(video_frame_info_t *info, uint32_t *pixels,
+      unsigned first)
+{
+   video_driver_state_t *video = video_state_get_ptr();
+   int f;
+
+   vshrink_poke.grow_view_count = NULL;
+   CHECK(!video->poke->grow_view_count(video->data, 2),
+         "view count lane, posted: a grow the driver cannot take was");
+   vshrink_poke.grow_view_count = vshrink_grow_view_count;
+   video->poke->set_view_count(video->data, 1);
+   video_thread_run_blocking(vshrink_noop, NULL);
+
+   retro_atomic_store_release_int(&vshrink_logged, 0);
+   retro_atomic_store_release_int(&vshrink_held, 0);
+   retro_atomic_store_release_int(&vshrink_release, 0);
+   retro_atomic_store_release_int(&vshrink_hold_release, (int)first);
+   vshrink_push(info, pixels, first, 1);
+   CHECK(vshrink_wait_flag(&vshrink_held),
+         "view count lane, posted: the first frame never drew");
+   CHECK(video->poke->grow_view_count(video->data, 2),
+         "view count lane, posted: the grow was refused");
+   CHECK(vshrink_find('F', first) < 0,
+         "view count lane, posted: the grow waited for a frame");
+   vshrink_push(info, pixels, first + 1, 2);
+   retro_atomic_store_release_int(&vshrink_release, 1);
+   video_thread_wait_idle();
+   video->poke->set_view_count(video->data, 1);
+   video_thread_run_blocking(vshrink_noop, NULL);
+   retro_atomic_store_release_int(&vshrink_hold_release, 0);
+
+   f = vshrink_find('F', first + 1);
+   CHECK(f >= 0 && vshrink_log[f].count == 2,
+         "view count lane, posted: the frame after the grow drew at "
+         "count %u, wanted 2", f >= 0 ? vshrink_log[f].count : 0);
+   CHECK(vshrink_count == 1, "view count lane, posted: the driver ended "
+         "at count %u, wanted 1", vshrink_count);
+}
+
 static void lane_view_count_shrink(void)
 {
    video_driver_state_t *video = video_state_get_ptr();
@@ -9126,6 +9176,7 @@ static void lane_view_count_shrink(void)
    /* A grow behind a queued frame: at once, while main waits */
    vshrink_case("view count lane, grow", &info, pixels,
          VSHRINK_FRAME + 20, 1, 1, 2);
+   vshrink_posted_case(&info, pixels, VSHRINK_FRAME + 50);
    /* A shrink behind a claimed frame and a pending one */
    vshrink_older_case("view count lane, two queued", &info, pixels,
          VSHRINK_FRAME + 30, false);

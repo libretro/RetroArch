@@ -2475,6 +2475,9 @@ bool video_shader_deferred_notify(retro_task_callback_t cb, void *user_data)
          && !d->next
          && d->state != SHADER_LOAD_COMPILING)
       return false;
+   /* the preset itself is up */
+   if (d->views && !d->next)
+      return false;
    task_notify_set(&d->done, cb, user_data);
    return true;
 }
@@ -2555,6 +2558,16 @@ static void shader_load_next_free(shader_load_deferred_t *d)
    free(d->next);
    d->next = NULL;
 }
+
+/* @d is dropped: the views it built for want theirs again, unless what
+ * is loaded instead has them */
+static void shader_load_views_left(video_driver_state_t *video_st,
+      shader_load_deferred_t *d)
+{
+   if (d->views)
+      video_st->views_load_due = true;
+   d->views = false;
+}
 #endif
 
 bool video_driver_shader_deferred_replace(unsigned type, const char *path,
@@ -2606,6 +2619,7 @@ void video_driver_shader_deferred_cancel(const char *why)
       video_driver_shader_read_drop(&d->read);
       video_shader_deferred_parsed_free(d);
       shader_precompile_stop(d);
+      shader_load_views_left(video_st, d);
       d->fill  = NULL;
       d->state = SHADER_LOAD_IDLE;
       task_notify_fire(&d->done, d->preset_path, why);
@@ -2643,6 +2657,7 @@ void video_driver_shader_deferred_cancel(const char *why)
    }
 #ifdef SHADER_LOAD_STEPPER
    shader_precompile_stop(d);
+   shader_load_views_left(video_st, d);
    video_driver_shader_stepper_held = false;
 #endif
    d->state       = SHADER_LOAD_IDLE;
@@ -2718,6 +2733,9 @@ static bool shader_load_drop_main(video_driver_state_t *video_st,
       if (video_st->current_video->shader_load_step(video_st->data, d))
          return false;
    }
+   /* or it was through before it was told */
+   else if (d->state == SHADER_LOAD_DONE && !d->views)
+      video_screen_shaders_main_changed(&video_st->screen_shaders);
    if (!wrapped)
       video_driver_shader_deferred_take(d, true);
    shader_precompile_stop(d);
@@ -2725,6 +2743,7 @@ static bool shader_load_drop_main(video_driver_state_t *video_st,
    video_driver_shader_release_held = false;
    video_driver_shader_stepper_held = false;
    retro_atomic_store_relaxed_int(&d->cancel, 0);
+   shader_load_views_left(video_st, d);
    d->driver_data = NULL;
    d->state       = SHADER_LOAD_IDLE;
    return true;
@@ -2749,6 +2768,12 @@ void video_driver_shader_deferred_tick(void)
       if (shader_load_drop_main(video_st, d))
          video_shader_load_follow(d);
       return;
+   }
+   if (     d->state == SHADER_LOAD_IDLE && video_st->views_load_due
+         && video_st->data)
+   {
+      video_st->views_load_due = false;
+      video_shader_load_views(d);
    }
 #endif
    if (d->state == SHADER_LOAD_IDLE)
@@ -2851,7 +2876,7 @@ void video_driver_shader_deferred_tick(void)
          pass   = d->current_pass;
          passes = d->total_passes;
       }
-      if (dispwidget_get_ptr()->active && passes > 0)
+      if (dispwidget_get_ptr()->active && passes > 0 && !d->views)
       {
          char label[32];
          snprintf(label, sizeof(label), "%s %u/%u",
@@ -2871,7 +2896,10 @@ void video_driver_shader_deferred_tick(void)
       shader_precompile_stop(d);
       shader_stepper_stop(d);
 #endif
-      if (d->state == SHADER_LOAD_DONE)
+      /* Not the preset's: nothing to tell */
+      if (d->views)
+         d->views = false;
+      else if (d->state == SHADER_LOAD_DONE)
       {
          settings_t *settings = config_get_ptr();
 
@@ -5971,6 +5999,14 @@ void video_driver_free_internal(void)
       video_driver_screen_loads_end(video_st);
       if (live)
          video_driver_shader_deferred_cancel("The video driver went away.");
+#ifdef SHADER_LOAD_STEPPER
+      else
+      {
+         /* ended, and no tick has come to act on it */
+         shader_stepper_stop(d);
+         shader_precompile_stop(d);
+      }
+#endif
    }
 
 #ifdef HAVE_SCREENSHOTS
@@ -6039,6 +6075,7 @@ void video_driver_free_internal(void)
    input_overlay_reap();
 #endif
    video_st->views_driver_count = 0;
+   video_st->views_load_due     = false;
    /* Image screens' textures went with it */
    memset(video_st->views_core.image_tex, 0,
          sizeof(video_st->views_core.image_tex));
@@ -6486,6 +6523,27 @@ bool video_driver_vr_content_active(void)
 #endif
 }
 
+#ifdef SHADER_LOAD_STEPPER
+/* More views while the game runs: their filter chains are built beside
+ * the frames where the driver and the settings have presets load so */
+static bool video_driver_views_grow(video_driver_state_t *video_st,
+      unsigned count)
+{
+   if (     count < video_st->views_driver_count
+         || !video_st->data
+         || !video_st->poke
+         || !video_st->poke->grow_view_count
+         || !video_st->current_video->shader_load_begin
+         || !video_st->current_video->shader_load_step
+         || !config_get_ptr()->bools.video_shader_deferred_loading
+         || !task_queue_is_threaded()
+         || !video_st->poke->grow_view_count(video_st->data, count))
+      return false;
+   video_st->views_load_due = true;
+   return true;
+}
+#endif
+
 /* Main thread only: a driver parses its shader preset for the view
  * chains inside set_view_count. */
 static void video_driver_views_set_count(video_driver_state_t *video_st,
@@ -6493,6 +6551,13 @@ static void video_driver_views_set_count(video_driver_state_t *video_st,
 {
    if (count == video_st->views_driver_count)
       return;
+#ifdef SHADER_LOAD_STEPPER
+   if (video_driver_views_grow(video_st, count))
+   {
+      video_st->views_driver_count = count;
+      return;
+   }
+#endif
    if (video_st->data && video_st->poke && video_st->poke->set_view_count)
       video_st->poke->set_view_count(video_st->data, count);
    video_st->views_driver_count = count;
@@ -13723,6 +13788,7 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
 #endif
    video_st->poke               = NULL;
    video_st->views_driver_count = 0;
+   video_st->views_load_due     = false;
    if (video_st->current_video->poke_interface)
       video_st->current_video->poke_interface(
             video_st->data, &video_st->poke);
