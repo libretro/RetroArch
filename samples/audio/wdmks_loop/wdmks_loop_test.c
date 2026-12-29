@@ -1653,6 +1653,10 @@ static void run_capture_position_wait(void)
             wdmks_mic_release(&m, sizeof(out));
          check(!m.fifo.used, "release consumes the borrowed frame");
          capture_ring_write(&m.fifo, &loop[7], sizeof(out));
+         retro_atomic_store_release_int(&m.discard_pending, 1);
+         check(!wdmks_mic_borrow(&m, sizeof(out)) && !m.fifo.used,
+               "the reader drops what predates a start");
+         capture_ring_write(&m.fifo, &loop[7], sizeof(out));
       }
       position_error = ERROR_BUSY;
       check(wdmks_mic_wait_readable(&d, &m, 2 * sizeof(out)) == sizeof(out)

@@ -172,6 +172,7 @@ static const GUID mmdevice_IID_IAudioClock2 =
 #define _IMMDeviceCollection_Item(This,nDevice,ppdevice) (This)->Item(nDevice,ppdevice)
 #define _IAudioClient_Start(This)	( (This)->Start() )
 #define _IAudioClient_Stop(This)	( (This)->Stop() )
+#define _IAudioClient_Reset(This)	( (This)->Reset() )
 #define _IAudioClient_GetCurrentPadding(This,pNumPaddingFrames)	\
    ( (This)->GetCurrentPadding(pNumPaddingFrames) )
 #define _IAudioRenderClient_GetBuffer(This,NumFramesRequested,ppData)	\
@@ -226,6 +227,7 @@ static const GUID mmdevice_IID_IAudioClock2 =
 #define _IMMDeviceCollection_Item(This,nDevice,ppdevice) (This)->lpVtbl->Item(This,nDevice,ppdevice)
 #define _IAudioClient_Start(This)	( (This)->lpVtbl -> Start(This) )
 #define _IAudioClient_Stop(This)	( (This)->lpVtbl -> Stop(This) )
+#define _IAudioClient_Reset(This)	( (This)->lpVtbl -> Reset(This) )
 #define _IAudioClient_GetCurrentPadding(This,pNumPaddingFrames)	\
    ( (This)->lpVtbl -> GetCurrentPadding(This,pNumPaddingFrames) )
 #define _IAudioRenderClient_GetBuffer(This,NumFramesRequested,ppData)	\

@@ -207,6 +207,7 @@ struct IMMDevice { const IMMDeviceVtbl *lpVtbl; void *fake; };
 #define RELEASE(x) do { if (x) { (x)->lpVtbl->Release(x); (x) = NULL; } } while (0)
 #define _IAudioClient_Start(This)                       ((This)->lpVtbl->Start(This))
 #define _IAudioClient_Stop(This)                        ((This)->lpVtbl->Stop(This))
+#define _IAudioClient_Reset(This)                       ((This)->lpVtbl->Reset(This))
 #define _IAudioClient_GetCurrentPadding(This,p)         ((This)->lpVtbl->GetCurrentPadding(This,p))
 #define _IAudioRenderClient_GetBuffer(This,n,pp)        ((This)->lpVtbl->GetBuffer(This,n,pp))
 #define _IAudioRenderClient_ReleaseBuffer(This,n,f)     ((This)->lpVtbl->ReleaseBuffer(This,n,f))

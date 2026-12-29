@@ -4413,6 +4413,7 @@ typedef struct
    bool             rt_pos_wide;
    bool             rt_barrier;
    retro_atomic_int_t capture_failed;
+   retro_atomic_int_t discard_pending; /* set by a start, taken by the reader */
    bool             retry_capture_packet; /* consumed packet still needs resubmission */
    bool             prepared; /* pin has reached PAUSE at least once */
    bool             running;
@@ -4752,6 +4753,26 @@ static bool wdmks_mic_drain(wdmks_mic_t *m)
       ? wdmks_mic_rt_drain(m) : wdmks_mic_packets_drain(m);
 }
 
+/* What was captured before the last start goes. The fifo and the packets
+ * are the reader's, so a start only asks for it. */
+static void wdmks_mic_retire(wdmks_mic_t *m)
+{
+   if (     retro_atomic_load_acquire_int(&m->discard_pending)
+         && retro_atomic_exchange_int(&m->discard_pending, 0))
+   {
+      m->fifo.first = 0;
+      m->fifo.used  = 0;
+      /* Empty, the fifo takes every packet that completed meanwhile. The
+       * loop needs no such pass: a start has it read on from the cursor. */
+      if (!m->stream.looped)
+      {
+         wdmks_mic_packets_drain(m);
+         m->fifo.first = 0;
+         m->fifo.used  = 0;
+      }
+   }
+}
+
 static size_t wdmks_mic_wait_readable(void *driver_context,
       void *mic_context, size_t len)
 {
@@ -4767,6 +4788,7 @@ static size_t wdmks_mic_wait_readable(void *driver_context,
    if (len > m->fifo.size)
       len = m->fifo.size;
 
+   wdmks_mic_retire(m);
    avail = m->fifo.used;
    if (avail && avail >= len)
       return avail;
@@ -4795,6 +4817,7 @@ static int wdmks_mic_read(void *driver_context, void *mic_context,
    if (!d || !m || !buffer || m->stream.handle == INVALID_HANDLE_VALUE)
       return -1;
 
+   wdmks_mic_retire(m);
    len -= len % m->out_bytes;
    while (done < len)
    {
@@ -4829,7 +4852,10 @@ static int wdmks_mic_read(void *driver_context, void *mic_context,
 static const void *wdmks_mic_borrow(void *context, size_t len)
 {
    wdmks_mic_t *m = (wdmks_mic_t*)context;
-   if (!m || !len || len > m->fifo.used || len > m->fifo.size - m->fifo.first)
+   if (!m || !len)
+      return NULL;
+   wdmks_mic_retire(m);
+   if (len > m->fifo.used || len > m->fifo.size - m->fifo.first)
       return NULL;
    return m->fifo.buffer + m->fifo.first;
 }
@@ -4871,6 +4897,7 @@ static bool wdmks_mic_start(void *driver_context, void *mic_context)
    }
    if (!wdmks_pin_set_state(&m->stream, RA_KSSTATE_RUN))
       return false;
+   retro_atomic_store_release_int(&m->discard_pending, 1);
    m->running = true;
    return true;
 }
@@ -5003,6 +5030,7 @@ static void *wdmks_mic_open(void *driver_context, const char *device,
       return NULL;
    }
    retro_atomic_int_init(&m->capture_failed, 0);
+   retro_atomic_int_init(&m->discard_pending, 0);
    m->stream.handle = INVALID_HANDLE_VALUE;
    m->filter        = INVALID_HANDLE_VALUE;
 

@@ -357,6 +357,23 @@ int main(void)
       CHECK(flags & AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, "the engine converts", flags, 0);
       CHECK(rate == 48000, "at the rate asked for", rate, 48000);
       CHECK(!float_fmt, "in the sample format asked for", float_fmt, 0);
+      /* What was queued or announced before a start is dropped by the
+       * reader; one that is running already keeps it. */
+      open_shared(&mic, PACKET_FRAMES);
+      mic.client      = client;
+      mic.device_name = "fake";
+      mic.ready_bytes = sizeof(g_packet);
+      capture_ring_write(&mic.fifo, g_packet, 16);
+      CHECK(wasapi_microphone_start_mic(NULL, &mic), "start", 0, 1);
+      CHECK(mic.fifo.used == 16, "a start leaves the queue to its reader", mic.fifo.used, 16);
+      CHECK(!microphone_wasapi.borrow_read(&mic, 16) && !mic.fifo.used && !mic.ready_bytes,
+            "the reader drops what predates the start", mic.fifo.used, 0);
+      capture_ring_write(&mic.fifo, g_packet, 16);
+      wasapi_microphone_start_mic(NULL, &mic);
+      CHECK(microphone_wasapi.borrow_read(&mic, 16) != NULL,
+            "starting a running microphone keeps its queue", mic.fifo.used, 16);
+      wasapi_microphone_stop_mic(NULL, &mic);
+      free(mic.fifo.buffer);
       RELEASE(client);
 
       /* A rate the engine does not run at is the converter's as well:

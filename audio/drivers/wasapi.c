@@ -1182,6 +1182,9 @@ typedef struct
    size_t frame_size;
    size_t engine_buffer_size;
    size_t ready_bytes; /* Shared packet announced by wait_readable, still device-owned. */
+   /* Set by a start: what is queued predates it. The queue is the
+    * reader's, so the reader drops it. */
+   retro_atomic_int_t discard_pending;
    bool exclusive;
    bool running;
    /* open_mic brought COM up on its thread; close_mic releases it
@@ -1214,6 +1217,17 @@ static bool wasapi_microphone_fifo_init(wasapi_microphone_handle_t *mic,
 static size_t wasapi_microphone_fifo_room(const wasapi_microphone_handle_t *mic)
 {
    return mic->fifo.size - mic->fifo.used;
+}
+
+static void wasapi_microphone_retire(wasapi_microphone_handle_t *mic)
+{
+   if (     retro_atomic_load_acquire_int(&mic->discard_pending)
+         && retro_atomic_exchange_int(&mic->discard_pending, 0))
+   {
+      mic->fifo.first  = 0;
+      mic->fifo.used   = 0;
+      mic->ready_bytes = 0;
+   }
 }
 
 static void wasapi_microphone_free_handle(wasapi_microphone_handle_t *mic)
@@ -1431,11 +1445,12 @@ static int wasapi_microphone_read_buffered(
    wasapi_microphone_handle_t *mic, void *s, size_t len,
    DWORD timeout)
 {
-   size_t queued = mic->fifo.used;
-   size_t prefix = MIN(queued, len);
+   size_t prefix;
    int fetched;
    if (!len)
       return 0;
+   wasapi_microphone_retire(mic);
+   prefix = MIN(mic->fifo.used, len);
    if (prefix)
    {
       capture_ring_read(&mic->fifo, s, prefix);
@@ -1462,6 +1477,7 @@ static size_t wasapi_microphone_wait_readable(void *driver_context,
    if (!mic || !mic->fifo.buffer)
       return 0;
 
+   wasapi_microphone_retire(mic);
    avail = (int)mic->fifo.used;
    if (mic->ready_bytes)
       return (size_t)avail + mic->ready_bytes;
@@ -1499,6 +1515,7 @@ static const void *wasapi_microphone_borrow(void *context, size_t len)
 {
    wasapi_microphone_handle_t *mic = (wasapi_microphone_handle_t*)context;
    capture_ring_t *q = &mic->fifo;
+   wasapi_microphone_retire(mic);
    if (len > q->used || len > q->size - q->first
          || ((uintptr_t)(q->buffer + q->first) & (mic->frame_size - 1)))
       return NULL;
@@ -1590,6 +1607,7 @@ static void *wasapi_microphone_open_mic(void *driver_context, const char *device
    if (!mic)
       return NULL;
 
+   retro_atomic_int_init(&mic->discard_pending, 0);
    mic->exclusive         = exclusive_mode;
    mic->com_init          = mmdevice_com_init();
    mic->device            = (IMMDevice*)mmdevice_init_device(device, 1 /* eCapture */);
@@ -1712,6 +1730,12 @@ static bool wasapi_microphone_start_mic(void *driver_context, void *mic_context)
    HRESULT hr;
    if (!mic)
       return false;
+   if (!mic->running)
+   {
+      /* Packets the endpoint still holds from before the stop. */
+      _IAudioClient_Reset(mic->client);
+      retro_atomic_store_release_int(&mic->discard_pending, 1);
+   }
    hr = _IAudioClient_Start(mic->client);
 
    /* Starting an already-active microphone is not an error */
@@ -1741,7 +1765,6 @@ static bool wasapi_microphone_stop_mic(void *driver_context, void *mic_context)
    }
    RARCH_LOG("[WASAPI mic] Stopped capture device \"%s\".\n", mic->device_name);
    mic->running = false;
-   mic->ready_bytes = 0;
    return true;
 }
 
