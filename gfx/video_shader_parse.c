@@ -2843,11 +2843,22 @@ void video_shader_copy(struct video_shader *dst,
    }
 }
 
+static bool video_shader_load_preset_internal(const char *path,
+      struct video_shader *shader, bool watch,
+      const struct video_shader_wildcards *values,
+      struct video_shader_watch_chain *chain, void *files);
+
 bool video_shader_load_preset_beside(const char *path,
-      struct video_shader *shader, const struct video_shader *beside)
+      struct video_shader *shader, const struct video_shader *beside,
+      void **files)
 {
+#ifdef SHADER_LAST_PASS
+   if (files && !*files)
+      *files = glslang_include_cache_new();
+#endif
    if (!beside || !string_is_equal(beside->loaded_preset_path, path))
-      return video_shader_load_preset_into_shader(path, shader);
+      return video_shader_load_preset_internal(path, shader, true, NULL,
+            NULL, files ? *files : NULL);
    video_shader_copy(shader, beside);
    return true;
 }

@@ -22,6 +22,15 @@ bool video_shader_load_preset_into_shader(const char *path,
    return true;
 }
 
+bool video_shader_load_preset_beside(const char *path,
+      struct video_shader *shader, const struct video_shader *beside,
+      void **files)
+{
+   (void)beside;
+   (void)files;
+   return video_shader_load_preset_into_shader(path, shader);
+}
+
 static int fails;
 
 #define CHECK(cond, what) do { \

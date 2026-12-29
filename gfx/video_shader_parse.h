@@ -339,9 +339,13 @@ void video_shader_copy(struct video_shader *dst,
 
 /* The preset at @path into @shader for one more chain of it: a copy of
  * @beside's, with what its parameters are set to, when that is the same
- * preset, and the files parsed when it is not or is NULL. */
+ * preset, and the files parsed when it is not or is NULL. @files, unless
+ * NULL, is what to compile it from, with what the parse has read of it
+ * (video_shader_files_text()): *@files, made when that is NULL. It is
+ * the caller's to free, also after a failure. */
 bool video_shader_load_preset_beside(const char *path,
-      struct video_shader *shader, const struct video_shader *beside);
+      struct video_shader *shader, const struct video_shader *beside,
+      void **files);
 
 bool video_shader_load_preset_into_shader(const char *path, struct video_shader *shader);
 

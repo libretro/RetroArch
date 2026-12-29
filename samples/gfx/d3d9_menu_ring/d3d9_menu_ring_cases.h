@@ -23,6 +23,17 @@ bool video_shader_load_preset_into_shader(const char *path,
    return false;
 }
 
+bool video_shader_load_preset_beside(const char *path,
+      struct video_shader *shader, const struct video_shader *beside,
+      void **files)
+{
+   (void)path;
+   (void)shader;
+   (void)beside;
+   (void)files;
+   return false;
+}
+
 #define RING_MAX 16384
 
 struct fake_vb

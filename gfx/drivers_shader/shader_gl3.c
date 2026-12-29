@@ -5204,7 +5204,8 @@ gl3_filter_chain_t *gl3_filter_chain_create_shrink(void)
 
 gl3_filter_chain_t *gl3_filter_chain_create_from_preset(
       const char *path, glslang_filter_chain_filter filter, bool frame_rect,
-      bool replay, bool viewer_colour, gl3_filter_chain_t *beside)
+      bool replay, bool viewer_colour, gl3_filter_chain_t *beside,
+      void **files)
 {
    size_t j;
    unsigned i;
@@ -5214,23 +5215,26 @@ gl3_filter_chain_t *gl3_filter_chain_create_from_preset(
    struct video_shader_parameter *itr;
    struct gl3_filter_chain *chain;
    void *include_cache;
+   void *own                   = NULL;
    struct video_shader *shader = (struct video_shader*)calloc(1, sizeof(*shader));
    if (!shader)
       return NULL;
 
+   if (!files)
+      files = &own;
    if (!video_shader_load_preset_beside(path, shader,
-            beside ? beside->common.shader_preset : NULL))
+            beside ? beside->common.shader_preset : NULL, files))
    {
+      video_shader_files_free(own);
       free(shader);
       return NULL;
    }
 
-   /* One include cache for every pass of this preset.  The passes share
-    * helper .inc files, so without this each pass re-reads them: a
-    * 24-pass preset over 8 shared helpers issues 216 reads for 32
-    * distinct files.  Each exit below frees it explicitly, next to the
-    * chain and preset it already releases. */
-   include_cache    = glslang_include_cache_new();
+   /* Every pass is compiled from what the parse read, each file once.
+    * Each exit below frees this reference, next to the chain and preset
+    * it already releases. */
+   include_cache    = glslang_include_cache_ref(*files);
+   glslang_include_cache_free(own);
 
    glslang_last_pass_init(shader, include_cache, &last_pass);
    last_pass_is_fbo = last_pass.needs_target || last_pass.inspect_feedback;

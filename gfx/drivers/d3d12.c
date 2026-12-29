@@ -6383,11 +6383,11 @@ static bool d3d12_gfx_set_shader(void* data, enum rarch_shader_type type, const 
    d3d_pass_codes_init(&codes);
    d3d12->filter.shader_preset = (struct video_shader*)calloc(1, sizeof(*d3d12->filter.shader_preset));
 
-   if (!video_shader_load_preset_into_shader(path, d3d12->filter.shader_preset)
+   if (!video_shader_load_preset_beside(path, d3d12->filter.shader_preset, NULL,
+            &include_cache)
          || !video_shader_check_hdr_output(d3d12->filter.shader_preset, d3d12_hdr_output_mode(d3d12)))
       goto error;
 
-   include_cache = glslang_include_cache_new();
    source = &d3d12->filter.history[0];
    for (i = 0; i < d3d12->filter.shader_preset->passes; source = &d3d12->filter.pass[i++].rt)
    {

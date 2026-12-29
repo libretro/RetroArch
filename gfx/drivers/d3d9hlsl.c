@@ -7532,9 +7532,10 @@ static void d3d9_hlsl_log_info(const struct LinkInfo *info)
 }
 
 /* The preset at @shader_path, or as it was @parsed, into @shader, as the
- * chain draws it */
+ * chain draws it. @files: as video_shader_load_preset_beside() has it. */
 static bool d3d9_hlsl_preset_read(struct video_shader *shader,
-      const char *shader_path, const struct video_shader *parsed)
+      const char *shader_path, const struct video_shader *parsed,
+      void **files)
 {
    unsigned i;
    struct video_shader_pass *pass = NULL;
@@ -7543,7 +7544,7 @@ static bool d3d9_hlsl_preset_read(struct video_shader *shader,
 
    if (parsed)
       video_shader_copy(shader, parsed);
-   else if (!video_shader_load_preset_into_shader(shader_path, shader))
+   else if (!video_shader_load_preset_beside(shader_path, shader, NULL, files))
       return false;
 
    RARCH_LOG("[D3D9] Found %u shaders.\n", shader->passes);
@@ -7597,8 +7598,11 @@ static bool d3d9_hlsl_process_shader(d3d9_video_t *d3d)
 {
    struct video_shader_pass *pass   = NULL;
    const char *shader_path = d3d->shader_path;
+   video_shader_files_free(d3d->preset_files);
+   d3d->preset_files = NULL;
    if (shader_path && *shader_path)
-      return d3d9_hlsl_preset_read(&d3d->shader, shader_path, NULL);
+      return d3d9_hlsl_preset_read(&d3d->shader, shader_path, NULL,
+            &d3d->preset_files);
 
    memset(&d3d->shader, 0, sizeof(d3d->shader));
    d3d->shader.passes               = 1;
@@ -7968,7 +7972,9 @@ static bool d3d9_hlsl_initialize(
 
    d3d9_present_init(d3d, info->vsync);
 
-   d3d9_hlsl_sources_init(&sources, NULL);
+   d3d9_hlsl_sources_init(&sources, d3d->preset_files);
+   video_shader_files_free(d3d->preset_files);
+   d3d->preset_files = NULL;
    ret = d3d9_hlsl_init_chain(d3d, info->input_scale, info->rgb32, &sources);
    d3d9_hlsl_sources_free(&sources);
    if (!ret)
@@ -8211,7 +8217,7 @@ static bool d3d9_hlsl_shader_load_begin(void *data, shader_load_deferred_t *d)
       return false;
    if (     !(ld->made = (d3d9_hlsl_made_t*)calloc(1, sizeof(*ld->made)))
          || !d3d9_hlsl_preset_read(&ld->shader, d->preset_path,
-            d->parsed))
+            d->parsed, &d->include_cache))
    {
       free(ld->made);
       free(ld);
@@ -8895,6 +8901,7 @@ static void d3d9_hlsl_free(void *data)
 #endif
    d3d9_hlsl_deinitialize(d3d);
    d3d9_hlsl_made_set(d3d, NULL);
+   video_shader_files_free(d3d->preset_files);
 #ifndef _XBOX
    d3d9_record_free(d3d);
 #endif

@@ -6078,6 +6078,8 @@ vulkan_filter_chain_t *vulkan_filter_chain_create_from_preset(
    glslang_output output;
    struct vulkan_filter_chain_create_info tmpinfo;
    void *include_cache = NULL;
+   void *own           = NULL;
+   void **files        = info->files ? info->files : &own;
    vulkan_filter_chain *chain = NULL;
    struct video_shader *shader = (struct video_shader*)
       calloc(1, sizeof(*shader));
@@ -6088,15 +6090,17 @@ vulkan_filter_chain_t *vulkan_filter_chain_create_from_preset(
       return NULL;
 
     if (!video_shader_load_preset_beside(path, shader, info->beside
-             ? info->beside->common.shader_preset : NULL))
+             ? info->beside->common.shader_preset : NULL, files))
+    {
+        video_shader_files_free(own);
         goto error;
+    }
 
-   /* One include cache for every pass of this preset.  The passes share
-    * helper .inc files, so without this each pass re-reads them: a
-    * 24-pass preset over 8 shared helpers issues 216 reads for 32
-    * distinct files.  It is freed on every exit from here, including
-    * the error paths below. */
-   include_cache      = glslang_include_cache_new();
+   /* Every pass is compiled from what the parse read, each file once.
+    * This reference is freed on every exit from here, including the
+    * error paths below. */
+   include_cache      = glslang_include_cache_ref(*files);
+   glslang_include_cache_free(own);
 
    glslang_last_pass_init(shader, include_cache, &last_pass);
    last_pass_is_fbo = last_pass.needs_target || last_pass.inspect_feedback;

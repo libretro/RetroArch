@@ -160,6 +160,8 @@ typedef struct d3d9_video
    void *preset_made;
    /* and the decoded textures the GPU still reads (d3d9_hlsl_lend_t) */
    void *preset_lends;
+   /* and what its parse has read, for the next chain to be compiled from */
+   void *preset_files;
 
    char *shader_path;
    overlay_t *overlays;

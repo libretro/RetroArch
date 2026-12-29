@@ -285,6 +285,9 @@ typedef struct gl3
 #endif
    uint64_t media_shader_frame;
    bool media_shader_enabled;
+   bool media_shader_tried;  /* media_shader_chain is made or can't be */
+   bool media_shader_used;   /* media was drawn with a preset: a load has
+                              * the chain built with it from then on */
    /* Views: one chain per view for the preset and for the stock
     * shader, the preset they came from, and each view's copy of its
     * rectangle of the frame. count is what set_view_count last asked
@@ -312,6 +315,8 @@ typedef struct gl3
       video_views_target_t ui_target;
       video_views_ui_dims_t saved;
       char preset[PATH_MAX_LENGTH];
+      /* What the parse read of it, for the chains made with it */
+      void *files;
       unsigned copied;
       unsigned compose_output_dims;
       GLenum copy_failed;
@@ -2885,6 +2890,7 @@ static void gl3_destroy_resources(gl3_t *gl)
    gl3_filter_chain_free(gl->media_shader_chain);
 #endif
    gl->media_shader_chain = NULL;
+   gl->media_shader_tried = false;
 
 #ifdef GL3_WINDOWS
    /* Before the context, which sweeps what is left */
@@ -3676,7 +3682,7 @@ static void gl3_views_build_chains(gl3_t *gl)
             gl->views.preset, gl->video_info.smooth
             ? GLSLANG_FILTER_CHAIN_LINEAR
             : GLSLANG_FILTER_CHAIN_NEAREST, true, false, false,
-            gl->filter_chain);
+            gl->filter_chain, &gl->views.files);
       if (!set->preset[i])
       {
          set->preset_failed = true;
@@ -3687,9 +3693,7 @@ static void gl3_views_build_chains(gl3_t *gl)
 #ifdef HAVE_GL3_XR
    /* With a headset, its own: one per view and one for the whole frame,
     * drawn from copies. */
-   if (!gl->xr.host)
-      return;
-   for (i = 0; i <= gl->views.chains.count; i++)
+   for (i = 0; gl->xr.host && i <= gl->views.chains.count; i++)
    {
       gl3_filter_chain_t **chain = (i < gl->views.chains.count)
          ? &gl->xr.chains[i] : &gl->xr.frame_chain;
@@ -3699,12 +3703,29 @@ static void gl3_views_build_chains(gl3_t *gl)
             gl->video_info.smooth
             ? GLSLANG_FILTER_CHAIN_LINEAR
             : GLSLANG_FILTER_CHAIN_NEAREST, false, true, false,
-            gl->filter_chain);
+            gl->filter_chain, &gl->views.files);
       if (!*chain)
          RARCH_ERR("[OpenXR] Failed to create the headset's preset: \"%s\".\n",
                gl->views.preset);
    }
 #endif
+   video_shader_files_free(gl->views.files);
+   gl->views.files = NULL;
+}
+
+/* The media viewer's chain for the preset */
+static gl3_filter_chain_t *gl3_media_chain(gl3_t *gl, void **files)
+{
+   if (!gl->media_shader_tried && *gl->views.preset && gl->filter_chain)
+   {
+      gl->media_shader_tried = true;
+      gl->media_shader_chain = gl3_filter_chain_create_from_preset(
+            gl->views.preset, gl->video_info.smooth
+            ? GLSLANG_FILTER_CHAIN_LINEAR
+            : GLSLANG_FILTER_CHAIN_NEAREST, false, false, true,
+            gl->filter_chain, files);
+   }
+   return gl->media_shader_chain;
 }
 
 /* Of @count chains that a load built for the views, those they lack put
@@ -3755,11 +3776,13 @@ static void gl3_views_set_preset(gl3_t *gl, const char *path,
    gl3_views_build_chains(gl);
    gl3_filter_chain_free(gl->media_shader_chain);
    gl->media_shader_chain = NULL;
+   gl->media_shader_tried = false;
    gl3_publish_flags(gl);
 }
 
 static bool gl3_init_filter_chain_preset(gl3_t *gl, const char *shader_path)
 {
+   void *files = NULL;
    if (!gl->ctx_driver)
       return false;
 
@@ -3768,11 +3791,13 @@ static bool gl3_init_filter_chain_preset(gl3_t *gl, const char *shader_path)
          gl->video_info.smooth
          ? GLSLANG_FILTER_CHAIN_LINEAR
          : GLSLANG_FILTER_CHAIN_NEAREST,
-         (gl->flags & GL3_FLAG_HW_RENDER_ENABLE) != 0, false, false, NULL);
+         (gl->flags & GL3_FLAG_HW_RENDER_ENABLE) != 0, false, false, NULL,
+         &files);
 
    if (!gl->filter_chain)
    {
       RARCH_ERR("[GLCore] Failed to create preset: \"%s\".\n", shader_path);
+      video_shader_files_free(files);
       return false;
    }
 
@@ -3783,13 +3808,15 @@ static bool gl3_init_filter_chain_preset(gl3_t *gl, const char *shader_path)
       RARCH_ERR("[GLCore] Shader HDR encoding requires a matching output.\n");
       gl3_filter_chain_free(gl->filter_chain);
       gl->filter_chain = NULL;
+      video_shader_files_free(files);
       return false;
    }
 
+   gl->views.files = video_shader_files_ref(files);
    gl3_views_set_preset(gl, shader_path, NULL, 0);
-   gl->media_shader_chain = gl3_filter_chain_create_from_preset(shader_path,
-         gl->video_info.smooth ? GLSLANG_FILTER_CHAIN_LINEAR : GLSLANG_FILTER_CHAIN_NEAREST,
-         false, false, true, gl->filter_chain);
+   if (gl->media_shader_used)
+      gl3_media_chain(gl, &files);
+   video_shader_files_free(files);
 
    return true;
 }
@@ -5848,12 +5875,13 @@ static bool gl3_slang_load_begin(gl3_t *gl,
       return false;
    }
 
-   /* A screen's chain has no media viewer chain beside it */
+   /* The media viewer's chain beside it, where there is media to draw
+    * with it; made by the first draw otherwise. A screen's has none. */
    ds->core_passes = deferred->total_passes;
-   ds->media_chain = deferred->lent ? NULL
-      : gl3_filter_chain_create_deferred_beside(ds->new_chain,
-         NULL, ds->filter, false, &ds->media_passes, true);
-   if (!ds->media_chain && !deferred->lent)
+   if (     gl->media_shader_used && !deferred->lent
+         && !(ds->media_chain = gl3_filter_chain_create_deferred_beside(
+               ds->new_chain, NULL, ds->filter, false, &ds->media_passes,
+               true)))
    {
       gl3_filter_chain_free(ds->new_chain);
       if ((gl->flags & GL3_FLAG_USE_SHARED_CONTEXT) && !gl3_core_context_is_mains(gl))
@@ -6011,7 +6039,8 @@ static bool gl3_slang_load_step(gl3_t *gl,
    }
 
    if (gl3_filter_chain_finalize(ds->new_chain, NULL)
-         && gl3_filter_chain_finalize(ds->media_chain, ds->new_chain))
+         && (  !ds->media_chain
+            || gl3_filter_chain_finalize(ds->media_chain, ds->new_chain)))
    {
       /* Tear down old chain */
       if (ds->old_chain)
@@ -6029,6 +6058,7 @@ static bool gl3_slang_load_step(gl3_t *gl,
       gl3_views_set_preset(gl, deferred->preset_path, ds->views,
             ds->views_failed ? 0 : ds->views_count);
       gl->media_shader_chain = ds->media_chain;
+      gl->media_shader_tried = ds->media_chain != NULL;
       ds->media_chain = NULL;
 
       RARCH_LOG("[GLCore] Deferred: shader loaded successfully.\n");
@@ -13197,7 +13227,8 @@ static bool gfx_display_gl3_media_slang_draw(void *data, uintptr_t image,
    GLboolean blend, scissor;
    unsigned i;
    (void)video_dims;
-   if (!gl || !gl->media_shader_enabled || !(chain = gl->media_shader_chain)
+   if (!gl || !gl->media_shader_enabled || !gl->filter_chain
+         || !*gl->views.preset || (gl->media_shader_tried && !gl->media_shader_chain)
          || !image || !VIDEO_SCALE_W(source_dims) || !VIDEO_SCALE_H(source_dims))
       return false;
 #ifndef HAVE_RSLC
@@ -13205,14 +13236,21 @@ static bool gfx_display_gl3_media_slang_draw(void *data, uintptr_t image,
 #endif
    resolved = gl3_media_resolve(gl, (GLuint)image);
    if (!resolved) return false; /* no free RGB version: retain direct drawing */
+   glGetIntegerv(GL_FRAMEBUFFER_BINDING, &target);
+   glGetIntegerv(GL_VIEWPORT, viewport);
+   gl->media_shader_used = true;
+   if (!(chain = gl3_media_chain(gl, NULL)))
+   {
+      glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)target);
+      glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+      return false;
+   }
    live = gl3_filter_chain_get_preset(gl->filter_chain);
    preset = gl3_filter_chain_get_preset(chain);
    if (live && preset && live->num_parameters == preset->num_parameters)
       for (i = 0; i < live->num_parameters; i++)
          video_shader_param_set(&preset->parameters[i],
                video_shader_param_get(&live->parameters[i]));
-   glGetIntegerv(GL_FRAMEBUFFER_BINDING, &target);
-   glGetIntegerv(GL_VIEWPORT, viewport);
    blend = glIsEnabled(GL_BLEND);
    scissor = glIsEnabled(GL_SCISSOR_TEST);
    glActiveTexture(GL_TEXTURE0);

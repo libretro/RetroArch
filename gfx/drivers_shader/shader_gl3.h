@@ -233,12 +233,13 @@ gl3_filter_chain_t *gl3_filter_chain_create_shrink(void);
  * compile sample-colour conversion into the private viewer passes.
  * @beside: a chain of the same preset, on this thread, whose preset is
  * copied rather than parsed again and whose LUT images the new one holds
- * too rather than load its own; NULL for none. */
+ * too rather than load its own; NULL for none. @files: as
+ * video_shader_load_preset_beside() has it. */
 gl3_filter_chain_t *gl3_filter_chain_create_from_preset(
       const char *path,
       enum glslang_filter_chain_filter filter,
       bool frame_rect, bool replay, bool viewer_colour,
-      gl3_filter_chain_t *beside);
+      gl3_filter_chain_t *beside, void **files);
 
 /**
  * Deferred (per-frame) filter chain creation API.

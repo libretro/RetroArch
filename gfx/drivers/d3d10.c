@@ -3870,11 +3870,11 @@ static bool d3d10_gfx_set_shader(void* data,
    d3d_pass_codes_init(&codes);
    d3d10->chain.shader_preset = (struct video_shader*)calloc(1, sizeof(*d3d10->chain.shader_preset));
 
-   if (!video_shader_load_preset_into_shader(path, d3d10->chain.shader_preset)
+   if (!video_shader_load_preset_beside(path, d3d10->chain.shader_preset, NULL,
+            &include_cache)
          || !video_shader_check_hdr_output(d3d10->chain.shader_preset, 0))
       goto error;
 
-   include_cache = glslang_include_cache_new();
    source = &d3d10->chain.history[0];
    for (i = 0; i < d3d10->chain.shader_preset->passes; source = &d3d10->chain.pass[i++].rt)
    {

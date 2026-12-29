@@ -126,6 +126,8 @@ struct vulkan_filter_chain_create_info
     * copied, not parsed again, and the LUTs it has on the GPU and the
     * pipelines of passes that come out the same are held by both. Read until the new chain is finalized. */
    struct vulkan_filter_chain *beside;
+   /* As video_shader_load_preset_beside() has it, or NULL */
+   void **files;
 };
 
 vulkan_filter_chain_t *vulkan_filter_chain_new(

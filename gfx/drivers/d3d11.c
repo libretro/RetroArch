@@ -5310,7 +5310,7 @@ static bool d3d11_gfx_set_shader(void* data, enum rarch_shader_type type, const 
    enum d3d11_feature_level_hint feat_level_hint;
    unsigned         i;
    unsigned         shader_model;
-   void*            include_cache;
+   void*            include_cache = NULL;
    d3d_pass_codes_t codes;
    d3d11_video_t*   d3d11  = (d3d11_video_t*)data;
 
@@ -5356,12 +5356,15 @@ static bool d3d11_gfx_set_shader(void* data, enum rarch_shader_type type, const 
 
    d3d11->chain.shader_preset = (struct video_shader*)calloc(1, sizeof(*d3d11->chain.shader_preset));
 
-   if (!video_shader_load_preset_into_shader(path, d3d11->chain.shader_preset)
+   if (!video_shader_load_preset_beside(path, d3d11->chain.shader_preset, NULL,
+            &include_cache)
          || !video_shader_check_hdr_output(d3d11->chain.shader_preset, d3d11_hdr_output_mode(d3d11)))
+   {
+      glslang_include_cache_free(include_cache);
       goto error;
+   }
 
    d3d_pass_codes_init(&codes);
-   include_cache = glslang_include_cache_new();
    for (i = 0; i < d3d11->chain.shader_preset->passes; i++)
       if (!d3d11_pass_build(d3d11, i, shader_model, feat_level_hint,
                include_cache, &codes))

@@ -1367,7 +1367,7 @@ static bool gl_glsl_build_finalize(glsl_shader_data_t *glsl)
 
 /* @glsl's programs, LUTs and buffers from its preset, parsed already:
  * false when they can't be made */
-static bool gl_glsl_build(glsl_shader_data_t *glsl, bool stock)
+static bool gl_glsl_build(glsl_shader_data_t *glsl, bool stock, void *files)
 {
    unsigned i;
    if (!gl_glsl_build_begin(glsl))
@@ -1378,13 +1378,15 @@ static bool gl_glsl_build(glsl_shader_data_t *glsl, bool stock)
       glsl->prg[1] = glsl->prg[0];
    else
       for (i = 0; i < glsl->shader->passes; i++)
-         if (!gl_glsl_compile_pass(glsl, i, NULL))
+         if (!gl_glsl_compile_pass(glsl, i, files))
             return false;
    return gl_glsl_build_finalize(glsl);
 }
 
-/* The preset, or the lone shader, at @path into @shader, which is zeroed */
-static bool gl_glsl_parse(struct video_shader *shader, const char *path)
+/* The preset, or the lone shader, at @path into @shader, which is zeroed.
+ * @files: as video_shader_load_preset_beside() has it. */
+static bool gl_glsl_parse(struct video_shader *shader, const char *path,
+      void **files)
 {
    bool is_preset = false;
    bool ret       = true;
@@ -1393,7 +1395,7 @@ static bool gl_glsl_parse(struct video_shader *shader, const char *path)
          != RARCH_SHADER_GLSL)
       return false;
    if (is_preset)
-      ret = video_shader_load_preset_into_shader(path, shader);
+      ret = video_shader_load_preset_beside(path, shader, NULL, files);
    else
    {
       strlcpy(shader->pass[0].source.path, path,
@@ -1407,6 +1409,7 @@ static bool gl_glsl_parse(struct video_shader *shader, const char *path)
 static void *gl_glsl_init(void *data, const char *path)
 {
    bool shader_support        = false;
+   void *files                = NULL;
    glsl_shader_data_t   *glsl = (glsl_shader_data_t*)
       calloc(1, sizeof(glsl_shader_data_t));
 
@@ -1454,7 +1457,7 @@ static void *gl_glsl_init(void *data, const char *path)
 
       if (path && *path)
       {
-         if (!gl_glsl_parse(glsl->shader, path))
+         if (!gl_glsl_parse(glsl->shader, path, &files))
          {
             RARCH_ERR("[GLSL] Failed to parse GLSL shader.\n");
             goto error;
@@ -1477,12 +1480,14 @@ static void *gl_glsl_init(void *data, const char *path)
       }
    }
 
-   if (!gl_glsl_build(glsl, !path || !*path))
+   if (!gl_glsl_build(glsl, !path || !*path, files))
       goto error;
+   video_shader_files_free(files);
 
    return glsl;
 
 error:
+   video_shader_files_free(files);
    gl_glsl_destroy_resources(glsl);
 
    if (glsl)
@@ -1527,7 +1532,7 @@ void *gl_glsl_load_begin(const char *path, const struct video_shader *lent,
    }
    if (     (glsl->shader = (struct video_shader*)
                calloc(1, sizeof(*glsl->shader)))
-         && gl_glsl_parse(glsl->shader, path))
+         && gl_glsl_parse(glsl->shader, path, NULL))
       return glsl;
    free(glsl->shader);
    free(glsl);

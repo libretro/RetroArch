@@ -73,8 +73,9 @@ const float *input_driver_sensor_snapshot_borrow(uint64_t frame)
 }
 int  video_shader_load_preset_into_shader(const char *p, void *s)
 { (void)p; (void)s; return 0; }
-int  video_shader_load_preset_beside(const char *p, void *s, const void *b)
-{ (void)p; (void)s; (void)b; return 0; }
+int  video_shader_load_preset_beside(const char *p, void *s, const void *b,
+      void **f)
+{ (void)p; (void)s; (void)b; (void)f; return 0; }
 void video_shader_copy(void *d, const void *s) { (void)d; (void)s; }
 /* A test that follows what is drawn into framebuffers hooks this. */
 void (*test_framebuffer_copied)(unsigned fb_id);
@@ -119,7 +120,9 @@ int  glslang_compile_shader_cached(void) { return 0; }
 int  glslang_compile_shader_text(void) { return 0; }
 const char *glslang_format_to_string(int f) { (void)f; return ""; }
 void *glslang_include_cache_new(void) { return NULL; }
+void *glslang_include_cache_ref(void *c) { return c; }
 void glslang_include_cache_free(void *c) { (void)c; }
+void video_shader_files_free(void *f) { (void)f; }
 void glslang_last_pass_init(const void *s, void *c, void *state)
 { (void)s; (void)c; (void)state; }
 int slang_last_pass_feedback(void *s, const void *o)

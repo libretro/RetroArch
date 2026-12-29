@@ -87,8 +87,11 @@ float video_driver_get_original_fps(void) { return 60.0f; }
 unsigned video_driver_get_rotation_snapshot(void) { return 0; }
 enum rarch_shader_type video_shader_get_type_from_ext(const char *ext,
       bool *is_preset) { (void)ext; *is_preset = false; return RARCH_SHADER_GLSL; }
-bool video_shader_load_preset_into_shader(const char *path,
-      struct video_shader *shader) { (void)path; (void)shader; return false; }
+bool video_shader_load_preset_beside(const char *path,
+      struct video_shader *shader, const struct video_shader *beside,
+      void **files)
+{ (void)path; (void)shader; (void)beside; (void)files; return false; }
+void video_shader_files_free(void *files) { (void)files; }
 bool video_shader_source_read(const char *path, char **buf, int64_t *len)
 {
    (void)path;

@@ -7,9 +7,12 @@
 static unsigned failures;
 
 /* Not reached: no preset is loaded here */
-bool video_shader_load_preset_into_shader(const char *path,
-      struct video_shader *shader)
+bool video_shader_load_preset_beside(const char *path,
+      struct video_shader *shader, const struct video_shader *beside,
+      void **files)
 {
+   (void)beside;
+   (void)files;
    (void)path;
    (void)shader;
    return false;

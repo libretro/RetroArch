@@ -568,6 +568,8 @@ typedef struct vk
       const video_views_map_t *map;
       video_views_map_t scaled;
       char preset[PATH_MAX_LENGTH];
+      /* What the parse read of it, for the chains made with it */
+      void *files;
       struct vk_image canvas;
       struct vk_image stack_canvas;
       struct vk_image ui;
@@ -8075,6 +8077,7 @@ static void vulkan_filter_chain_info_init(vk_t *vk,
    info->viewer_colour         = false;
    info->replay                = false;
    info->beside                = NULL;
+   info->files                 = NULL;
 }
 
 static bool vulkan_chain_emits_hdr10(vk_t *vk, vulkan_filter_chain_t *chain)
@@ -8854,6 +8857,7 @@ static void vulkan_views_build_chains(vk_t *vk)
    vulkan_views_chain_info(vk, &info);
    /* A view is a rectangle of the frame: read where it lies. */
    info.frame_rect = true;
+   info.files      = &vk->views.files;
    view_info       = info;
    vulkan_views_chain_target(vk, &view_info.swapchain, true);
    for (i = 0; i < vk->views.chains.count; i++)
@@ -8881,10 +8885,9 @@ static void vulkan_views_build_chains(vk_t *vk)
    }
 #ifdef HAVE_OPENXR
    /* The headset has a separate chain per view and one for the frame. */
-   if (!vk->context->xr)
-      return;
-   vulkan_xr_chain_info(vk, &info);
-   for (i = 0; i <= vk->views.chains.count; i++)
+   if (vk->context->xr)
+      vulkan_xr_chain_info(vk, &info);
+   for (i = 0; vk->context->xr && i <= vk->views.chains.count; i++)
    {
       vulkan_filter_chain_t **chain = (i < vk->views.chains.count)
          ? &vk->xr.chains[i] : &vk->xr.frame_chain;
@@ -8908,6 +8911,8 @@ static void vulkan_views_build_chains(vk_t *vk)
       }
    }
 #endif
+   video_shader_files_free(vk->views.files);
+   vk->views.files = NULL;
 }
 
 /* What a load built ahead for the views of its preset, for a target */
@@ -9174,6 +9179,7 @@ static bool vulkan_init_filter_chain_preset(vk_t *vk, const char *shader_path)
    info.hdr_enabled           = vk->hdr_mode_latched > 0;
 #endif /* VULKAN_HDR_SWAPCHAIN */
 
+   info.files                 = &vk->views.files;
    vk->filter_chain           = vulkan_filter_chain_create_from_preset(
          &info, shader_path,
          vk->video.smooth
@@ -9183,7 +9189,7 @@ static bool vulkan_init_filter_chain_preset(vk_t *vk, const char *shader_path)
    if (!vk->filter_chain)
    {
       RARCH_ERR("[Vulkan] Failed to create preset: \"%s\".\n", shader_path);
-      return false;
+      goto error;
    }
 
    if (!vulkan_shader_hdr_compatible(vk, vk->filter_chain))
@@ -9191,7 +9197,7 @@ static bool vulkan_init_filter_chain_preset(vk_t *vk, const char *shader_path)
       RARCH_ERR("[Vulkan] Shader HDR encoding requires a matching output.\n");
       vulkan_filter_chain_free(vk->filter_chain);
       vk->filter_chain = NULL;
-      return false;
+      goto error;
    }
 
    vulkan_chain_target(vk, vk->filter_chain, &target);
@@ -9258,6 +9264,11 @@ static bool vulkan_init_filter_chain_preset(vk_t *vk, const char *shader_path)
     * values */
    vulkan_views_set_preset(vk, shader_path, NULL);
    return true;
+
+error:
+   video_shader_files_free(vk->views.files);
+   vk->views.files = NULL;
+   return false;
 }
 
 static bool vulkan_init_filter_chain(vk_t *vk)
