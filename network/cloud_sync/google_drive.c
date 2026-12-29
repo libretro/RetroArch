@@ -164,6 +164,7 @@ typedef struct gdrive_cb_state
    char file[PATH_MAX_LENGTH];
    char file_id[256];
    char parent_id[256];
+   char theirs[33];             /* the MD5 of the file to download, if told */
    cloud_sync_complete_handler_t cb;
    void *user_data;
    RFILE *rfile;
@@ -186,7 +187,8 @@ typedef struct gdrive_cb_state
    int64_t reached;
    unsigned tries;
    bool looked;                 /* for one that an earlier sync noted */
-   bool resumed;                /* session is that */
+   bool resumed;                /* session is that; of a download, it goes on
+                                   from what an earlier one left */
    /* Of a download, as it comes */
    MD5_CTX md5;
    bool resent;                 /* one that got no answer: gdrive_lost() */
@@ -1049,6 +1051,7 @@ static bool gdrive_listed_take(gdrive_cb_state_t *cb_st)
    if (!e)
       return false;
    strlcpy(cb_st->file_id, e->id, sizeof(cb_st->file_id));
+   strlcpy(cb_st->theirs, e->md5, sizeof(cb_st->theirs));
    e->id[0] = '\0';
    return true;
 }
@@ -1862,7 +1865,10 @@ static void gdrive_read_tap(void *tap_data, const void *data, size_t len)
    if (data)
       MD5_Update(&st->md5, data, (unsigned long)len);
    else
+   {
       MD5_Init(&st->md5);
+      st->resumed = false;
+   }
 }
 
 static void gdrive_read_download_cb(retro_task_t *task, void *task_data,
@@ -1920,7 +1926,13 @@ static void gdrive_read_download_cb(retro_task_t *task, void *task_data,
          success = false;
       }
    }
-   if (file && cb_st->version)
+   if (file && (cb_st->resumed || data->pieced))
+      cb_st->version->resumed = true;
+   /* The version is the MD5, which is not worked out here then: the one
+    * that Drive said it is */
+   if (file && cb_st->resumed)
+      gdrive_version_set(cb_st->version, *cb_st->theirs ? cb_st->theirs : NULL);
+   else if (file && cb_st->version)
    {
       unsigned char digest[16];
       MD5_Final(digest, &cb_st->md5);
@@ -1935,8 +1947,10 @@ static void gdrive_read_download_cb(retro_task_t *task, void *task_data,
 /* Downloads the file of file_id */
 static GDRIVE_NOINLINE void gdrive_read_download(gdrive_cb_state_t *cb_st)
 {
-   char url[512];
+   char  url[512];
    char *headers;
+   bool  ok;
+   bool  keep = cb_st->version && cb_st->version->keep;
 
    snprintf(url, sizeof(url),
          GDRIVE_API_BASE "/files/%s?alt=media", cb_st->file_id);
@@ -1945,8 +1959,13 @@ static GDRIVE_NOINLINE void gdrive_read_download(gdrive_cb_state_t *cb_st)
    headers = gdrive_get_headers(NULL);
    /* Downloaded straight to the file, as it arrives */
    MD5_Init(&cb_st->md5);
-   if (!task_push_http_download_staged_file(url, cb_st->file, true,
-         NULL, headers, gdrive_read_tap, cb_st, gdrive_read_download_cb, cb_st))
+   cb_st->resumed = keep && path_is_valid(cb_st->file);
+   ok             = (keep
+         ? task_push_http_download_partial_file(url, cb_st->file, true, NULL,
+               headers, NULL, gdrive_read_tap, cb_st, gdrive_read_download_cb, cb_st)
+         : task_push_http_download_staged_file(url, cb_st->file, true, NULL,
+               headers, gdrive_read_tap, cb_st, gdrive_read_download_cb, cb_st)) != NULL;
+   if (!ok)
    {
       RARCH_WARN(GDPFX "Could not download %s\n", cb_st->path);
       gdrive_cb_state_finish(cb_st, false);
@@ -2000,6 +2019,7 @@ static void gdrive_read_search_cb(retro_task_t *task, void *task_data,
       return;
    }
 
+   strlcpy(cb_st->theirs, md5, sizeof(cb_st->theirs));
    gdrive_read_download(cb_st);
 }
 
@@ -2007,6 +2027,7 @@ static void gdrive_do_read_impl(gdrive_cb_state_t *cb_st)
 {
    cb_st->listed     = false;
    cb_st->file_id[0] = '\0';
+   cb_st->theirs[0]  = '\0';
    if (gdrive_listed_take(cb_st))
    {
       cb_st->listed = true;

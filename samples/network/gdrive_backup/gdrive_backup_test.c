@@ -474,6 +474,56 @@ static void test_read_hashes(const char *tmp)
             "read %u (\"%s\", %d): MD5 \"%s\", wanted \"%s\"",
             i, c[k].plan, c[k].status, v.md5, c[k].want);
    }
+   /* One that goes on from what an earlier sync left, or was put together:
+    * the caller sees to it, and the version is what Drive says it is */
+   for (i = 0; i < 4; i++)
+   {
+      static const char theirs[] = "5d41402abc4b2a76b9719d911017c592";
+      extern unsigned      stub_partials;
+      http_transfer_data_t resp;
+      stub_request_t       req;
+      cloud_sync_version_t v;
+      run_t                run;
+      char                 body[200];
+
+      memset(&run, 0, sizeof(run));
+      memset(&v, 0, sizeof(v));
+      v.keep = true;
+      remove(tmp);
+      if (i != 1)
+         filestream_write_file(tmp, "hello", 5);
+      stub_has_pending = false;
+      stub_partials    = 0;
+      gdrive_read("saves/a.srm", tmp, &v, on_read, &run);
+      snprintf(body, sizeof(body), "{\"files\":[{\"id\":\"FILE1\",\"md5Checksum\":\"%s\"}]}", theirs);
+      while (stub_has_pending && classify(&stub_pending) == REQ_SEARCH)
+      {
+         req              = stub_pending;
+         stub_has_pending = false;
+         memset(&resp, 0, sizeof(resp));
+         resp.status      = 200;
+         resp.data        = body;
+         resp.len         = strlen(body);
+         req.cb(NULL, &resp, req.user_data, NULL);
+      }
+      CHECK(stub_has_pending && stub_partials == 1, "kept %u: what there is goes on", i);
+      req              = stub_pending;
+      stub_has_pending = false;
+      /* 3: all of it came */
+      if (i == 3)
+         stub_tap(stub_tap_data, NULL, 0);
+      if (i == 1)
+         filestream_write_file(tmp, "hello", 5);
+      stub_tap(stub_tap_data, i == 1 || i == 3 ? "hello" : "lo", i == 1 || i == 3 ? 5 : 2);
+      memset(&resp, 0, sizeof(resp));
+      resp.status  = 200;
+      resp.headers = framed;
+      resp.pieced  = i == 2;
+      req.cb(NULL, &resp, req.user_data, NULL);
+      CHECK(run.calls == 1 && v.known && !strcmp(v.etag, theirs), "kept %u: version \"%s\"", i, v.etag);
+      CHECK(v.resumed == (i == 0 || i == 2), "kept %u: resumed %d", i, v.resumed);
+      CHECK(!strcmp(v.md5, i == 1 || i == 3 ? theirs : ""), "kept %u: MD5 \"%s\"", i, v.md5);
+   }
    filestream_write_file(tmp, "SAVEDATA", 8);
 }
 

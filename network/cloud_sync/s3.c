@@ -1276,9 +1276,9 @@ static void s3_read_cb(retro_task_t *task, void *task_data, void *user_data, con
       success  = true;
    }
 
-   if (file && s3_cb_st->resumed)
+   if (file && (s3_cb_st->resumed || data->pieced))
       s3_cb_st->version->resumed = true;
-   else if (file)
+   if (file && !s3_cb_st->resumed)
       s3_version_hashed(s3_cb_st->version, &s3_cb_st->md5);
 
    if (s3_cb_st->cb)
@@ -2334,10 +2334,9 @@ static bool s3_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
       s3_st->unconditional = false;
    s3_st->refuses = CLOUD_SYNC_REFUSES_UNTRIED;
    s3_st->news    = 0;
-   /* Copy configuration - TODO: Use actual settings when available */
-   strlcpy(s3_st->url, settings->arrays.s3_url, sizeof(settings->arrays.s3_url));
-   strlcpy(s3_st->access_key_id, settings->arrays.access_key_id, sizeof(settings->arrays.access_key_id));
-   strlcpy(s3_st->secret_access_key, settings->arrays.secret_access_key, sizeof(settings->arrays.secret_access_key));
+   strlcpy(s3_st->url, settings->arrays.s3_url, sizeof(s3_st->url));
+   strlcpy(s3_st->access_key_id, settings->arrays.access_key_id, sizeof(s3_st->access_key_id));
+   strlcpy(s3_st->secret_access_key, settings->arrays.secret_access_key, sizeof(s3_st->secret_access_key));
    strlcpy(s3_st->notes, settings->paths.directory_core_assets, sizeof(s3_st->notes));
 
    RARCH_DBG(S3_PFX "S3 configuration - URL: '%s'\n", s3_st->url);

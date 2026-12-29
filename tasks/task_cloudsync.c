@@ -820,6 +820,13 @@ static bool task_cloud_sync_should_ignore_file(const char *filename)
    if (string_ends_with(filename, CS_FETCHING_SUFFIX))
        return true;
 
+   /* what the drivers note of an upload under way: this device's own,
+    * wherever the user has that directory */
+   if (     string_starts_with(path_basename_nocompression(filename), "cloud_sync_")
+         && (   string_ends_with(filename, ".part")
+             || string_ends_with(filename, ".upload")))
+       return true;
+
    /* a save, state or disk index still being written, or left by one
     * that never finished (filestream_atomic_temp_name) */
    if (string_ends_with(filename, ".tmp"))

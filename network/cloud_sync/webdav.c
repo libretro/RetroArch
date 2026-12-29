@@ -1195,9 +1195,9 @@ static void webdav_read_cb(retro_task_t *task, void *task_data, void *user_data,
    }
 
    webdav_version_seen(webdav_cb_st->version, data, success, !found);
-   if (file && webdav_cb_st->resumed)
+   if (file && (webdav_cb_st->resumed || data->pieced))
       webdav_cb_st->version->resumed = true;
-   else if (file)
+   if (file && !webdav_cb_st->resumed)
       webdav_version_hashed(webdav_cb_st->version, &webdav_cb_st->md5);
 
    webdav_cb_st->cb(webdav_cb_st->user_data,

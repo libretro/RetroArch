@@ -117,6 +117,9 @@ typedef struct
    /* It took all of the time there is to wait, in which nothing came from
     * the server for this request or another */
    bool silent;
+   /* Of task_push_http_download_partial_file(): the file was put together
+    * with nothing of the server's to say that the parts are of one */
+   bool pieced;
 } http_transfer_data_t;
 
 /* Of the transfers to the server at @url from now on, and to others whose

@@ -246,7 +246,7 @@ static void serve_one(int cs)
                "HTTP/1.1 200 OK\r\nContent-Length: %u\r\nAccept-Ranges: bytes\r\n"
                "ETag: \"v2\"\r\nConnection: close\r\n\r\n", BODY_LEN);
          send_all(cs, head, strlen(head));
-         send_body(cs, 0, BODY_LEN, 2);
+         send_body(cs, 0, st->cut ? st->cut : BODY_LEN, 2);
          break;
       case S_EMPTY:
          snprintf(head, sizeof(head), "HTTP/1.1 200 OK\r\n"
@@ -320,7 +320,7 @@ static int srv_start(void)
 
 /* ---- task side ---- */
 
-struct obs { int fired; int had_error; int status; char err[128];
+struct obs { int fired; int pieced; int had_error; int status; char err[128];
    size_t body_len; char body[32]; };
 static struct obs g_obs;
 static char g_path[128];
@@ -336,6 +336,7 @@ static void done_cb(retro_task_t *task, void *task_data, void *user_data,
    g_obs.fired     = 1;
    g_obs.had_error = (err && *err);
    g_obs.status    = data ? data->status : 0;
+   g_obs.pieced    = data && data->pieced;
    snprintf(g_obs.err, sizeof(g_obs.err), "%s", err ? err : "");
    g_obs.body_len  = (data && data->data) ? data->len : 0;
    if (g_obs.body_len)
@@ -743,6 +744,18 @@ int main(void)
          "new body alone, not spliced)", g_obs.had_error, g_obs.status, len, ok);
    remove(g_path);
 
+   {
+      static const struct step s_changed_drop[] = {
+         { S_FULL_DROP, 300000 }, { S_FULL_NEW, 300000 }, { S_FULL_NEW, 0 } };
+      run("resource changed, and dropped again", s_changed_drop, 3);
+      len = file_matches(2, &ok);
+      CHECK(!g_obs.had_error && len == (long)BODY_LEN && ok
+            && !strcmp(g_ifrange[1], "\"v1\"") && !strcmp(g_ifrange[2], "\"v2\""),
+            "changed, dropped: err=%d len=%ld ok=%d, asked for the rest of %s",
+            g_obs.had_error, len, ok, g_ifrange[2]);
+      remove(g_path);
+   }
+
    run("206 from the wrong offset", s_wrong, 2);
    CHECK(g_obs.had_error && file_matches(1, &ok) < 0 && !path_is_valid(g_temp),
          "wrong Content-Range: err=%d, partial file %s", g_obs.had_error,
@@ -832,6 +845,39 @@ int main(void)
       CHECK(g_obs.had_error && len == 400000 && ok,
             "kept: err=%d len=%ld ok=%d", g_obs.had_error, len, ok);
       remove(g_path);
+
+      /* With no validator the rest is asked for all the same, which only
+       * the caller can tell to be of the same file; not over and over when
+       * all of it comes each time */
+      {
+         static const struct step s_bare_rest[] = {
+            { S_FULL_DROP_BARE, 300000 }, { S_PARTIAL_DROP, 600000 }, { S_PARTIAL, 0 } };
+         static const struct step s_bare_all[]  = {
+            { S_FULL_DROP_BARE, 300000 }, { S_FULL_NEW, 0 } };
+         static const struct step s_bare_drops[] = {
+            { S_FULL_DROP_BARE, 300000 }, { S_FULL_DROP_BARE, 300000 },
+            { S_FULL_DROP_BARE, 300000 }, { S_FULL_DROP_BARE, 300000 },
+            { S_FULL_DROP_BARE, 300000 }, { S_FULL_DROP_BARE, 300000 } };
+         g_partial = "";
+         run("partial file: no validator, dropped twice", s_bare_rest, 3);
+         len = file_matches(1, &ok);
+         CHECK(!g_obs.had_error && len == (long)BODY_LEN && ok && g_obs.pieced
+               && !strcmp(g_range[1], "bytes=300000-") && !g_ifrange[1][0]
+               && !strcmp(g_range[2], "bytes=600000-"),
+               "no validator: err=%d len=%ld ok=%d pieced=%d ranges '%s' '%s'",
+               g_obs.had_error, len, ok, g_obs.pieced, g_range[1], g_range[2]);
+         remove(g_path);
+         run("partial file: no validator, no ranges", s_bare_all, 2);
+         len = file_matches(2, &ok);
+         CHECK(!g_obs.had_error && len == (long)BODY_LEN && ok && !g_obs.pieced,
+               "no ranges: err=%d len=%ld ok=%d pieced=%d",
+               g_obs.had_error, len, ok, g_obs.pieced);
+         remove(g_path);
+         run("partial file: no ranges, dropped for good", s_bare_drops, 6);
+         CHECK(g_obs.had_error && nreqs() == 4,
+               "no ranges, dropped: err=%d requests=%d", g_obs.had_error, nreqs());
+         remove(g_path);
+      }
       g_partial = NULL;
       g_tap     = 0;
    }

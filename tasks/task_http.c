@@ -109,6 +109,8 @@ struct http_handle
    bool error_response;        /* this response is an error, not the file */
    bool watched;               /* task_http_watch() */
    bool keep_partial;          /* a download cut off leaves what it got */
+   bool pieced;                /* http_transfer_data_t's */
+   bool no_ranges;             /* it was asked for the rest, and sent all */
    /* Full URL in the handle's tail storage. The duplicate finder needs
     * the untruncated key until the task retires, even after sink close. */
    char *connection_url;
@@ -253,6 +255,10 @@ static TASK_HTTP_NOINLINE bool task_http_attempt_begin(http_handle_t *http)
       const char *len    = net_http_header(http->handle, "Content-Length");
       /* A weak ETag cannot validate a byte range (RFC 9110 13.1.5). */
       const char *v      = (etag && strncmp(etag, "W/", 2)) ? etag : lm;
+      /* Nor may a server take a recent date for one (13.1.5 again): not
+       * needed where the caller sees to it that the whole is right. */
+      if (http->keep_partial && v == lm)
+         v = NULL;
       if (part)
       {
          if (!task_http_range_starts_at(
@@ -277,9 +283,24 @@ static TASK_HTTP_NOINLINE bool task_http_attempt_begin(http_handle_t *http)
             http->attempt_base);
    if (status == 200)
    {
-      const char *len = net_http_header(http->handle, "Content-Length");
+      const char *len  = net_http_header(http->handle, "Content-Length");
+      const char *etag = net_http_header(http->handle, "ETag");
+      char       *own  = http->validator.owned;
       if (!task_http_start_over(http))
          return false;
+      http->pieced     = false;
+      /* The file is another one now, which any more of it has to be of;
+       * or the server does not send the rest of one */
+      if (     own && *own == '"' && etag && *etag == '"'
+            && !string_is_equal(own, etag) && !strpbrk(etag, "\r\n"))
+      {
+         if (!(own = strdup(etag)))
+            return false;
+         free(http->validator.owned);
+         http->validator.owned = own;
+      }
+      else if (own && (!*own || *own == '"'))
+         http->no_ranges = true;
       if (!len || !task_http_parse_u64(&len, &http->expected_total))
          http->expected_total = 0;
       return true;
@@ -434,7 +455,8 @@ static char *task_http_resume_headers(http_handle_t *http,
  * on a first response that advertised byte ranges and a strong
  * validator; only after progress, and at most three times in a row
  * after little.  Without those, or before any of the body, the whole
- * file is asked for again, once. */
+ * file is asked for again, once; or the rest, where the caller sees to it
+ * that the whole is what it should be, until all of it comes for that. */
 #define TASK_HTTP_MAX_RESUMES 3
 #define TASK_HTTP_LITTLE      (256 * 1024)
 
@@ -451,7 +473,11 @@ static bool task_http_resume(http_handle_t *http, uint8_t flg)
       return false;
 
    validator = http->resumes ? http->validator.owned : http->validator.borrowed;
-   if (validator && http->sink_written - http->attempt_base >= TASK_HTTP_LITTLE)
+   /* The rest without a condition: "" */
+   if (!validator && http->keep_partial && !http->no_ranges && http->sink_written)
+      validator = "";
+   if (     validator && !http->no_ranges
+         && http->sink_written - http->attempt_base >= TASK_HTTP_LITTLE)
       http->fruitless = 0;
    if (http->fruitless++ >= TASK_HTTP_MAX_RESUMES)
       return false;
@@ -499,7 +525,10 @@ static bool task_http_resume(http_handle_t *http, uint8_t flg)
    }
    net_http_connection_take_headers(conn, headers);
    net_http_connection_set_sink_spans_sized(conn, task_http_file_sink_spans, http);
+   if (validator && !*validator)
+      http->pieced         = true;
 
+   /* A borrowed validator goes with it */
    net_http_delete(http->handle);
    http->handle            = NULL;
    http->connection.handle = conn;
@@ -791,6 +820,7 @@ task_finished:
          data->status  = net_http_status(http->handle);
          data->lost    = data->status < 0 && net_http_lost(http->handle);
          data->silent  = data->status < 0 && net_http_silent(http->handle);
+         data->pieced  = http->pieced;
          /* A resumed download that completed delivered the whole
           * file; callers expect the status of a whole response. */
          if ((http->resumes || http->attempt_base) && data->status == 206)

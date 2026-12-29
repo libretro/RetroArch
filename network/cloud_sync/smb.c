@@ -1031,8 +1031,7 @@ typedef struct
 } smb_replace_t;
 
 /* The new file is in place */
-static void smb_update_done(const char *path, cloud_sync_version_t *version,
-      smb_replace_t *r)
+static void smb_update_done(cloud_sync_version_t *version, smb_replace_t *r)
 {
    smb_tmp.left = false;
 
@@ -1067,7 +1066,7 @@ static bool smb_update_landed(const char *path, cloud_sync_version_t *version,
    int rc = smb2_stat(smb_st.ctx, smb_paths[1], &st);
    if (-rc == ENOENT && r->replacing)
    {
-      smb_update_done(path, version, r);
+      smb_update_done(version, r);
       return true;
    }
    if (rc >= 0 || -rc == ENOENT)
@@ -1318,7 +1317,7 @@ static bool smb_update_locked(const char *path, RFILE *rfile,
       return false;
    }
 
-   smb_update_done(path, version, r);
+   smb_update_done(version, r);
    return true;
 }
 
