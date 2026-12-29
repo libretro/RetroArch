@@ -13942,6 +13942,17 @@ static void local_kind_lane(const char *root, const char *pl_dir)
          sprintf(path, "%s/game.bin", dir);
       else
          strlcpy(path, dir, sizeof(path));
+      stat_watch_calls = 0;
+      stat_watch_path  = path;
+      {
+         char out[1024];
+         bool valid = manual_content_scan_get_playlist_content_path(
+               cfg, path, 0, out, sizeof(out));
+         stat_watch_path = NULL;
+         check(stat_watch_calls == 1 && valid == (file != 0)
+               && (!valid || !strcmp(out, path)),
+               "playlist path uses one stat", path);
+      }
       for (source = 0; source < 3; source++)
       {
          manual_content_scan_fs_t *fs = NULL;

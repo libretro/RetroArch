@@ -7161,7 +7161,6 @@ static enum scan_step task_manual_scan_iterate_step(retro_task_t *task,
                const char *content_file = path_basename(content_path);
                /* todo: prob not here? */
                char label[NAME_MAX_LENGTH];
-               char playlist_content_path[PATH_MAX_LENGTH];
 
                /* Update progress display */
                task_free_title(task);
@@ -7200,16 +7199,10 @@ static enum scan_step task_manual_scan_iterate_step(retro_task_t *task,
                }
                else
                {
-                  /* Add content to playlist */
-                  /* Get 'actual' content path */
-                  playlist_content_path[0]='\0';
                   if (!manual_content_scan_get_playlist_content_path(
                         manual_scan->task_config, content_path, content_type,
-                        playlist_content_path, sizeof(playlist_content_path)))
-                  {
+                        NULL, 0))
                      RARCH_WARN("[Scanner] Could not add manual scan result %s\n", content_path);
-                     playlist_content_path[0]='\0';
-                  }
                   else
                   {
                      /* Get entry label */
