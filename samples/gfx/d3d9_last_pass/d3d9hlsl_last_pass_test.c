@@ -7,7 +7,7 @@
 
 static bool preset_init(d3d9_video_t *d3d, const char *path)
 {
-   return d3d9_hlsl_preset_read(&d3d->shader, path);
+   return d3d9_hlsl_preset_read(&d3d->shader, path, NULL);
 }
 
 int main(void)
