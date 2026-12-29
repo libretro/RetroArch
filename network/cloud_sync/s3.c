@@ -1012,34 +1012,6 @@ static void s3_note_parts(const s3_multipart_state_t *mp_st)
    free(note);
 }
 
-/* The MD5 of the first @len bytes of @file, that far read, into @md5 and,
- * in hex, @hex */
-static bool s3_md5_first(RFILE *file, size_t len, MD5_CTX *md5, char *hex)
-{
-   unsigned char digest[16];
-   MD5_CTX       ctx;
-   uint8_t      *run = (uint8_t*)malloc(S3_HASH_RUN);
-   MD5_Init(md5);
-   if (!run || filestream_seek(file, 0, SEEK_SET) < 0)
-   {
-      free(run);
-      return false;
-   }
-   while (len)
-   {
-      size_t n = len < S3_HASH_RUN ? len : S3_HASH_RUN;
-      if (filestream_read(file, run, (int64_t)n) != (int64_t)n)
-         break;
-      MD5_Update(md5, run, (unsigned long)n);
-      len -= n;
-   }
-   free(run);
-   ctx = *md5;
-   MD5_Final(digest, &ctx);
-   cloud_sync_md5_hex(hex, digest);
-   return !len;
-}
-
 /* @mp_st as noted in @text. False when that is of no use, and @mp_st is as
  * it was then. */
 static bool s3_multipart_resume(s3_multipart_state_t *mp_st, const char *text)
@@ -1077,7 +1049,7 @@ static bool s3_multipart_resume(s3_multipart_state_t *mp_st, const char *text)
       etags[i][line - from] = '\0';
    }
    if (     !id || !etags || !line || i != done
-         || !s3_md5_first(mp_st->file, done == part_count ? mp_st->file_size
+         || !cloud_sync_note_md5(mp_st->file, done == part_count ? mp_st->file_size
                : (size_t)done * part_size, &md5, hex)
          || strcmp(hex, was))
    {

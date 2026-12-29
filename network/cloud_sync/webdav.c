@@ -28,10 +28,37 @@
 #endif
 
 #include "../cloud_sync_driver.h"
+#include "../cloud_sync_note.h"
 #include "../../retroarch.h"
 #include "../../tasks/tasks_internal.h"
 #include "../../tasks/task_file_transfer.h"
 #include "../../verbosity.h"
+
+/* An upload in pieces: webdav_chunks_send() */
+enum webdav_chunks_step
+{
+   WEBDAV_CHUNKS_MAKE = 0,   /* their collection */
+   WEBDAV_CHUNKS_PUT,
+   WEBDAV_CHUNKS_JOIN,
+   WEBDAV_CHUNKS_DROP
+};
+
+typedef struct
+{
+   enum webdav_chunks_step step;
+   char     id[40];          /* the collection, one of this upload's own */
+   MD5_CTX  before;          /* of the pieces that are there */
+   int64_t  len;             /* the file's */
+   int64_t  unit;            /* the least a piece is */
+   int64_t  pos;             /* in the one being sent */
+   retro_time_t since;       /* it was asked for */
+   unsigned count;           /* the file's units, */
+   unsigned at;              /* those that are there, */
+   unsigned units;           /* and those of the piece being sent */
+   unsigned tries;           /* of this request, that got no answer */
+   bool     resumed;         /* begun by an earlier sync */
+   bool     cut;             /* sent whole it was cut off */
+} webdav_chunks_t;
 
 typedef struct
 {
@@ -59,6 +86,7 @@ typedef struct
    bool guessed;
    /* Where it has got to with trying the server: webdav_trial() */
    enum cloud_sync_trial trial;
+   webdav_chunks_t *chunks;
 } webdav_cb_state_t;
 
 /* A walk of the server's collections for the files it has */
@@ -82,6 +110,8 @@ typedef struct
    char    headers[1024];
    bool    reauthed;
 } webdav_list_state_t;
+
+#define WEBDAV_NOTE_PREFIX "cloud_sync_webdav-"
 
 /* More collections than a sync's directories could hold is a server
  * that leads in circles */
@@ -141,6 +171,9 @@ typedef struct
    enum cloud_sync_refuses refuses;
    /* Uploads of this sync that are new to the server */
    unsigned news;
+   /* It takes no uploads in pieces after all */
+   bool no_chunks;
+   char notes[PATH_MAX_LENGTH];  /* where uploads cut off are noted */
 } webdav_state_t;
 
 static webdav_state_t webdav_driver_st;
@@ -995,6 +1028,10 @@ static bool webdav_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
    webdav_st->guess_missed = false;
    webdav_st->refuses      = CLOUD_SYNC_REFUSES_UNTRIED;
    webdav_st->news         = 0;
+   webdav_st->no_chunks    = false;
+   strlcpy(webdav_st->notes, settings->paths.directory_core_assets,
+         sizeof(webdav_st->notes));
+   cloud_sync_note_old(webdav_st->notes, WEBDAV_NOTE_PREFIX, NULL);
 
    /* URL/username/password may have changed, redo auth check */
    free(webdav_st->basic_auth_header);
@@ -1462,6 +1499,454 @@ static void webdav_ensure_dir_of(webdav_cb_state_t *webdav_cb_st, bool backup,
 
 static void webdav_do_update(bool success, webdav_cb_state_t *webdav_cb_st);
 
+/* ---- uploads in pieces ----
+ *
+ * Nextcloud, and ownCloud before it, take a file in pieces, each a file in
+ * a collection made for it among the user's "uploads", and make them the
+ * file in one step: a MOVE of the ".file" there. They say so by where the
+ * files are, /remote.php/dav/files/<user>/. Other servers have nothing of
+ * the kind. A piece that is there stays for a day, so an upload that is
+ * cut off is noted (cloud_sync_note.h), and the next sync sends the
+ * others: the collection, then the least a piece is, how many of those are
+ * there and the MD5 of what they hold. A piece is one of them at first and
+ * after one was lost, and more as the line is fast, a request each being
+ * what they cost. It has the number of the first of its own. One sent whole
+ * is "-", and goes in pieces once it was cut off. */
+
+#define WEBDAV_CHUNKS_FILES   "/remote.php/dav/files/"
+#define WEBDAV_CHUNKS_UPLOADS "/remote.php/dav/uploads/"
+/* All but the last are to be 5 MB at least, and there can be 10000 */
+#define WEBDAV_CHUNK_LEAST    ((int64_t)5 * 1024 * 1024)
+#define WEBDAV_CHUNKS_FROM    ((int64_t)10 * 1024 * 1024)
+#define WEBDAV_CHUNK_UNITS    16
+/* One that takes less than this is followed by one twice as large, and one
+ * that takes more by one half as large */
+#define WEBDAV_CHUNK_SHORT    ((retro_time_t)2 * 1000000)
+#define WEBDAV_CHUNK_LONG     ((retro_time_t)10 * 1000000)
+#define WEBDAV_CHUNKS_MAX     10000
+#define WEBDAV_CHUNKS_TRIES   3
+
+static void webdav_chunks_send(webdav_cb_state_t *st);
+
+static bool webdav_chunks_can(const webdav_cb_state_t *st, int64_t len)
+{
+   const char *files = strstr(st->url, WEBDAV_CHUNKS_FILES);
+   return len > WEBDAV_CHUNK_LEAST && files
+      && strchr(files + STRLEN_CONST(WEBDAV_CHUNKS_FILES), '/')
+      && !webdav_state_get_ptr()->no_chunks;
+}
+
+/* The note of @st's file, to be freed, or NULL when it gets none */
+static char *webdav_note_path(const webdav_cb_state_t *st)
+{
+   webdav_state_t *webdav_st = webdav_state_get_ptr();
+   if (!cloud_sync_note_can(st->version))
+      return NULL;
+   return cloud_sync_note_path(webdav_st->notes, WEBDAV_NOTE_PREFIX,
+         webdav_st->url, st->path);
+}
+
+static void webdav_note_drop(const webdav_cb_state_t *st)
+{
+   char *note = webdav_note_path(st);
+   if (note && path_is_valid(note))
+      filestream_delete(note);
+   free(note);
+}
+
+static void webdav_note_write(const webdav_cb_state_t *st, int64_t len)
+{
+   char  text[160];
+   char *note = webdav_note_path(st);
+   if (!note)
+      return;
+   if (st->chunks)
+   {
+      unsigned char digest[16];
+      char          hex[33];
+      MD5_CTX       md5 = st->chunks->before;
+      MD5_Final(digest, &md5);
+      cloud_sync_md5_hex(hex, digest);
+      snprintf(text, sizeof(text), "%s\n%lu %u %s\n", st->chunks->id,
+            (unsigned long)st->chunks->unit, st->chunks->at, hex);
+   }
+   else
+      strlcpy(text, "-\n", sizeof(text));
+   cloud_sync_note_write(note, st->path, st->version->have, len, text);
+   free(note);
+}
+
+/* The answer to a file sent whole, where it could have been in pieces: true
+ * when there was none, and it is to be sent again so */
+static bool webdav_note_whole_answered(webdav_cb_state_t *st,
+      const http_transfer_data_t *data)
+{
+   const char *key, *text;
+   bool        same;
+   bool        ret  = false;
+   char       *note;
+   char       *s    = NULL;
+   int64_t     len  = filestream_get_size(st->rfile);
+   if (!data || !webdav_chunks_can(st, len) || !(note = webdav_note_path(st)))
+      return false;
+   if (data->status >= 0)
+      filestream_delete(note);
+   else if (!data->silent)
+      ret = (s = cloud_sync_note_read(note, st->version->have, len,
+               &key, &text, &same)) && same && !strcmp(text, "-\n");
+   free(s);
+   free(note);
+   return ret;
+}
+
+/* It ends, with @data the answer that ended it */
+static void webdav_chunks_done(webdav_cb_state_t *st, http_transfer_data_t *data,
+      bool success)
+{
+   webdav_version_seen(st->version, data, success, false);
+   if (success)
+      webdav_version_hashed(st->version, &st->chunks->before);
+   st->cb(st->user_data, st->path, success, st->rfile);
+   st->cb = NULL;
+   if (success || st->chunks->step != WEBDAV_CHUNKS_DROP)
+   {
+      free(st->chunks);
+      free(st);
+      return;
+   }
+   /* What is there of it is of no more use. Nothing waits for that. */
+   webdav_chunks_send(st);
+}
+
+/* All of it is to go */
+static void webdav_chunks_new(webdav_cb_state_t *st)
+{
+   unsigned char     digest[16];
+   char              hex[33];
+   MD5_CTX           md5;
+   retro_perf_tick_t ticks = cpu_features_get_perf_counter();
+   retro_time_t      usec  = cpu_features_get_time_usec();
+   time_t            now   = time(NULL);
+   webdav_chunks_t  *ch    = st->chunks;
+   MD5_Init(&md5);
+   MD5_Update(&md5, &ticks, sizeof(ticks));
+   MD5_Update(&md5, &usec, sizeof(usec));
+   MD5_Update(&md5, &now, sizeof(now));
+   MD5_Update(&md5, &st, sizeof(st));
+   MD5_Update(&md5, st->path, (unsigned long)strlen(st->path));
+   MD5_Final(digest, &md5);
+   cloud_sync_md5_hex(hex, digest);
+   snprintf(ch->id, sizeof(ch->id), "retroarch-%.24s", hex);
+   ch->unit    = WEBDAV_CHUNK_LEAST;
+   if (ch->len / ch->unit >= WEBDAV_CHUNKS_MAX)
+      ch->unit = ch->len / (WEBDAV_CHUNKS_MAX - 1);
+   ch->count   = (unsigned)((ch->len + ch->unit - 1) / ch->unit);
+   ch->units   = 1;
+   ch->step    = WEBDAV_CHUNKS_MAKE;
+   ch->at      = 0;
+   ch->tries   = 0;
+   ch->resumed = false;
+   MD5_Init(&ch->before);
+}
+
+static void webdav_chunks_made(bool success, webdav_cb_state_t *st)
+{
+   if (success)
+      webdav_chunks_send(st);
+   else
+      webdav_chunks_done(st, NULL, false);
+}
+
+static void webdav_chunks_cb(retro_task_t *task, void *task_data,
+      void *user_data, const char *err)
+{
+   webdav_cb_state_t    *st     = (webdav_cb_state_t*)user_data;
+   http_transfer_data_t *data   = (http_transfer_data_t*)task_data;
+   webdav_chunks_t      *ch     = st->chunks;
+   int                   status = data ? data->status : 0;
+   bool                  ok     = status >= 200 && status < 300;
+
+   if (ch->step == WEBDAV_CHUNKS_DROP)
+   {
+      free(ch);
+      free(st);
+      return;
+   }
+   if (!ok && webdav_retry_auth(data, &st->reauthed))
+   {
+      webdav_chunks_send(st);
+      return;
+   }
+   /* No answer: again. What was sent before stays. */
+   if (status < 0)
+      ch->units = 1;
+   if (status < 0 && !data->silent && ++ch->tries < WEBDAV_CHUNKS_TRIES)
+   {
+      webdav_chunks_send(st);
+      return;
+   }
+   switch (ch->step)
+   {
+      case WEBDAV_CHUNKS_MAKE:
+         /* There since it was asked for before, without an answer */
+         if (status == 405 && ch->tries)
+            ok = true;
+         if (ok)
+            ch->step = WEBDAV_CHUNKS_PUT;
+         else if (status >= 400 && status < 500)
+         {
+            /* Nothing of the kind here */
+            RARCH_LOG("[webdav] No uploads in pieces here (HTTP %d).\n", status);
+            webdav_state_get_ptr()->no_chunks = true;
+            webdav_note_drop(st);
+            free(ch);
+            st->chunks   = NULL;
+            st->reauthed = false;
+            webdav_do_update(true, st);
+            return;
+         }
+         break;
+      case WEBDAV_CHUNKS_PUT:
+         if (ok)
+         {
+            retro_time_t took = cpu_features_get_time_usec() - ch->since;
+            ch->before        = st->md5;
+            ch->at           += ch->units;
+            if (ch->at == ch->count)
+               ch->step       = WEBDAV_CHUNKS_JOIN;
+            else if (took < WEBDAV_CHUNK_SHORT && ch->units < WEBDAV_CHUNK_UNITS)
+               ch->units     *= 2;
+            else if (took > WEBDAV_CHUNK_LONG && ch->units > 1)
+               ch->units     /= 2;
+         }
+         else if (status == 404 && ch->resumed)
+         {
+            /* The server has let go of them */
+            webdav_chunks_new(st);
+            webdav_chunks_send(st);
+            return;
+         }
+         break;
+      case WEBDAV_CHUNKS_JOIN:
+         if (ok)
+         {
+            RARCH_DBG("[webdav] Joined the pieces of %s\n", st->path);
+            webdav_note_drop(st);
+            webdav_chunks_done(st, data, true);
+            return;
+         }
+         if (status == 409 && st->guessed)
+         {
+            st->guessed = false;
+            webdav_state_get_ptr()->guess_missed = true;
+            webdav_ensure_dir_of(st, false, webdav_chunks_made);
+            return;
+         }
+         /* 412: another device's is there. 404: they are no more, and may
+          * be the file by now, asked for before without an answer: reading
+          * that tells. */
+         if (st->version && (status == 412 || status == 404))
+            st->version->refused = true;
+         break;
+      default:
+         break;
+   }
+   if (ok)
+   {
+      ch->tries    = 0;
+      st->reauthed = false;
+      webdav_note_write(st, ch->len);
+      webdav_chunks_send(st);
+      return;
+   }
+
+   if (data)
+      webdav_log_http_failure(st->path, data, err);
+   else
+      RARCH_WARN("[webdav] Could not upload %s\n", st->path);
+   /* The server says no: they are of no use. Else the next sync goes on. */
+   if (status >= 400 && status < 500 && status != 401 && status != 423)
+   {
+      webdav_note_drop(st);
+      ch->step = WEBDAV_CHUNKS_DROP;
+   }
+   webdav_chunks_done(st, data, false);
+}
+
+/* The size of the piece being sent */
+static int64_t webdav_chunks_len(const webdav_chunks_t *ch)
+{
+   int64_t left = ch->len - ch->unit * ch->at;
+   int64_t len  = ch->unit * ch->units;
+   return left < len ? left : len;
+}
+
+static int64_t webdav_chunks_source(void *userdata, void *buf, size_t len)
+{
+   webdav_cb_state_t *st   = (webdav_cb_state_t*)userdata;
+   webdav_chunks_t   *ch   = st->chunks;
+   int64_t            left = webdav_chunks_len(ch) - ch->pos;
+   int64_t            n;
+   n        = filestream_read(st->rfile, buf, left < (int64_t)len ? left : (int64_t)len);
+   if (n > 0)
+   {
+      ch->pos += n;
+      MD5_Update(&st->md5, buf, (unsigned long)n);
+   }
+   return n;
+}
+
+static bool webdav_chunks_rewind(void *userdata)
+{
+   webdav_cb_state_t *st = (webdav_cb_state_t*)userdata;
+   webdav_chunks_t   *ch = st->chunks;
+   ch->pos               = 0;
+   st->md5               = ch->before;
+   return filestream_seek(st->rfile, ch->unit * ch->at, SEEK_SET) == 0;
+}
+
+/* Asks for what is next: st->url is where the file goes, st->file is for
+ * the request's own */
+static void webdav_chunks_send(webdav_cb_state_t *st)
+{
+   webdav_chunks_t *ch      = st->chunks;
+   const char      *files   = strstr(st->url, WEBDAV_CHUNKS_FILES);
+   const char      *user    = files + STRLEN_CONST(WEBDAV_CHUNKS_FILES);
+   const char      *auth;
+   const char      *method  = "PUT";
+   char            *headers;
+   char             name[16];
+   size_t           size;
+   size_t           _len;
+   void            *t       = NULL;
+
+   name[0] = '\0';
+   switch (ch->step)
+   {
+      case WEBDAV_CHUNKS_MAKE:
+         method = "MKCOL";
+         break;
+      case WEBDAV_CHUNKS_PUT:
+         if (ch->units > ch->count - ch->at)
+            ch->units = ch->count - ch->at;
+         ch->since    = cpu_features_get_time_usec();
+         snprintf(name, sizeof(name), "/%05u", ch->at + 1);
+         break;
+      case WEBDAV_CHUNKS_JOIN:
+         method = "MOVE";
+         strlcpy(name, "/.file", sizeof(name));
+         break;
+      case WEBDAV_CHUNKS_DROP:
+         method = "DELETE";
+         break;
+   }
+   _len = (size_t)snprintf(st->file, sizeof(st->file),
+         "%.*s" WEBDAV_CHUNKS_UPLOADS "%.*s/%s%s",
+         (int)(files - st->url), st->url,
+         (int)(strchr(user, '/') - user), user, ch->id, name);
+   auth = webdav_get_auth_header(method, st->file);
+   size = (auth ? strlen(auth) : 0) + 2 * strlen(st->url) + 512;
+   if (_len < sizeof(st->file) && (headers = (char*)malloc(size)))
+   {
+      const cloud_sync_version_t *v = st->version;
+      _len = (size_t)snprintf(headers, size, "%sDestination: %s\r\n",
+            auth ? auth : "", st->url);
+      if (ch->step != WEBDAV_CHUNKS_DROP)
+         _len += (size_t)snprintf(headers + _len, size - _len,
+               "OC-Total-Length: %" PRId64 "\r\n", ch->len);
+      /* It replaces the version the caller knows, or none: If-Match would
+       * be about the pieces */
+      if (ch->step == WEBDAV_CHUNKS_JOIN && v && v->known)
+      {
+         if (v->etag[0])
+            snprintf(headers + _len, size - _len, "If: <%s> ([%s])\r\n",
+                  st->url, v->etag);
+         else
+            strlcpy(headers + _len, "Overwrite: F\r\n", size - _len);
+      }
+      RARCH_DBG("[webdav] %s %s\n", method, st->file);
+      if (ch->step != WEBDAV_CHUNKS_PUT)
+         t = task_push_http_transfer_with_headers(st->file, true, method,
+               headers, webdav_chunks_cb, st);
+      else if (webdav_chunks_rewind(st))
+         t = task_push_webdav_put_stream(st->file, webdav_chunks_source,
+               webdav_chunks_rewind, st, (size_t)webdav_chunks_len(ch), true,
+               headers, webdav_chunks_cb, st);
+      free(headers);
+   }
+   if (!t)
+      webdav_chunks_cb(NULL, NULL, st, NULL);
+}
+
+/* What an earlier sync noted of @st's file. False when there is nothing. */
+static bool webdav_chunks_noted(webdav_cb_state_t *st)
+{
+   const char      *key, *text;
+   char             was[33], hex[33];
+   char             id[40];
+   unsigned long    size  = 0;
+   unsigned         at    = 0;
+   bool             same  = false;
+   webdav_chunks_t *ch    = st->chunks;
+   char            *note  = webdav_note_path(st);
+   char            *s     = note ? cloud_sync_note_read(note, st->version->have,
+         ch->len, &key, &text, &same) : NULL;
+   if (s && !(same && string_is_equal(key, st->path)))
+      filestream_delete(note);
+   else if (s && !strcmp(text, "-\n"))
+      ch->cut = true;
+   else if (s && sscanf(text, "%39[a-z0-9-]\n%lu %u %32[0-9a-f]", id, &size, &at, was) == 4
+         && (int64_t)size >= WEBDAV_CHUNK_LEAST && (int64_t)size < ch->len)
+   {
+      unsigned count = (unsigned)((ch->len + (int64_t)size - 1) / (int64_t)size);
+      if (     count <= WEBDAV_CHUNKS_MAX && at && at <= count
+            && cloud_sync_note_md5(st->rfile, at == count ? (size_t)ch->len
+                  : (size_t)size * at, &ch->before, hex)
+            && !strcmp(hex, was))
+      {
+         strlcpy(ch->id, id, sizeof(ch->id));
+         ch->unit    = (int64_t)size;
+         ch->units   = 1;
+         ch->count   = count;
+         ch->at      = at;
+         ch->step    = at == count ? WEBDAV_CHUNKS_JOIN : WEBDAV_CHUNKS_PUT;
+         ch->resumed = true;
+         RARCH_LOG("[webdav] %s goes on, with %u of %u pieces there\n",
+               st->path, at, count);
+      }
+      else
+         ch->cut     = true;
+   }
+   free(s);
+   free(note);
+   return ch->resumed || ch->cut;
+}
+
+/* Whether @st's file, of @len bytes, went off in pieces */
+static bool webdav_chunks_begin(webdav_cb_state_t *st, int64_t len)
+{
+   webdav_chunks_t *ch;
+   if (     !webdav_chunks_can(st, len)
+         || !(ch = (webdav_chunks_t*)calloc(1, sizeof(*ch))))
+      return false;
+   st->chunks = ch;
+   ch->len    = len;
+   if (!webdav_chunks_noted(st) && len <= WEBDAV_CHUNKS_FROM)
+   {
+      free(ch);
+      st->chunks = NULL;
+      webdav_note_write(st, len);
+      return false;
+   }
+   if (!ch->resumed)
+   {
+      webdav_chunks_new(st);
+      RARCH_LOG("[webdav] Uploading %s in up to %u pieces\n", st->path, ch->count);
+   }
+   webdav_chunks_send(st);
+   return true;
+}
+
 static void webdav_update_cb(retro_task_t *task, void *task_data,
       void *user_data, const char *err)
 {
@@ -1478,6 +1963,12 @@ static void webdav_update_cb(retro_task_t *task, void *task_data,
    if (webdav_guess_missed(webdav_cb_st, data))
    {
       webdav_ensure_dir_of(webdav_cb_st, false, webdav_do_update);
+      return;
+   }
+
+   if (webdav_note_whole_answered(webdav_cb_st, data))
+   {
+      webdav_do_update(true, webdav_cb_st);
       return;
    }
 
@@ -1559,6 +2050,9 @@ static void webdav_do_update(bool success, webdav_cb_state_t *webdav_cb_st)
       free(webdav_cb_st);
       return;
    }
+
+   if (webdav_chunks_begin(webdav_cb_st, len))
+      return;
 
    RARCH_DBG("[webdav] PUT %s\n", url_encoded);
    auth_header = webdav_get_auth_header("PUT", url_encoded);

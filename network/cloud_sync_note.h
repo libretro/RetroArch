@@ -149,4 +149,34 @@ static INLINE void cloud_sync_note_old(const char *dir, const char *prefix,
    retro_closedir(rdir);
 }
 
+/* The MD5 of the first @len bytes of @file, that far read, into @md5 and,
+ * in hex, @hex */
+static INLINE bool cloud_sync_note_md5(RFILE *file, size_t len, MD5_CTX *md5,
+      char *hex)
+{
+   unsigned char digest[16];
+   MD5_CTX       ctx;
+   const size_t  size = 64 * 1024;
+   uint8_t      *run  = (uint8_t*)malloc(size);
+   MD5_Init(md5);
+   if (!run || filestream_seek(file, 0, RETRO_VFS_SEEK_POSITION_START) < 0)
+   {
+      free(run);
+      return false;
+   }
+   while (len)
+   {
+      size_t n = len < size ? len : size;
+      if (filestream_read(file, run, (int64_t)n) != (int64_t)n)
+         break;
+      MD5_Update(md5, run, (unsigned long)n);
+      len -= n;
+   }
+   free(run);
+   ctx = *md5;
+   MD5_Final(digest, &ctx);
+   cloud_sync_md5_hex(hex, digest);
+   return !len;
+}
+
 #endif

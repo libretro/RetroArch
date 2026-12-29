@@ -1338,6 +1338,157 @@ static void test_read_hashes(const char *tmp)
    filestream_write_file(tmp, "SAVEDATA", 8);
 }
 
+/* Large files go to a Nextcloud in pieces, those that are there stay when it
+ * is cut off, and the next sync sends the others. A letter for each request:
+ * Make the collection, a piece's number, Join, Drop, Whole. */
+static void test_pieces(const char *tmp)
+{
+#define NC "http://127.0.0.1/remote.php/dav/files/u/ra/"
+#define UP "http://127.0.0.1/remote.php/dav/uploads/u/retroarch-"
+   static const struct
+   {
+      int64_t     len;
+      const char *etag;
+      /* the answers, the last one to all after it; what is asked */
+      int         said[10];
+      const char *asked;
+      bool        ok, refused;
+      /* and in the next sync, where all goes well unless it says 404 first */
+      int         then;
+      const char *next;
+   } c[] = {
+      /* larger ones as they go fast */
+      { 25, "\"v1\"", { 201 }, "M124J", true, false, 0, NULL },
+      { 25, "", { 201 }, "M124J", true, false, 0, NULL },
+      { 25, NULL, { 201 }, "M124J", true, false, 0, NULL },
+      { 10, "\"v1\"", { 201 }, "W", true, false, 0, NULL },
+      /* no answer, once, and for good; from the smallest again */
+      { 25, "\"v1\"", { 201, 201, -1, 201 }, "M12235J", true, false, 0, NULL },
+      { 25, "\"v1\"", { 201, 201, -1 }, "M1222", false, false, 0, "235J" },
+      { 25, "\"v1\"", { 201, -1 }, "M111", false, false, 0, "M124J" },
+      { 25, "\"v1\"", { -1 }, "MMM", false, false, 0, "M124J" },
+      { 25, "\"v1\"", { 201, 201, 201, 201, -1 }, "M124JJJ", false, false, 0, "J" },
+      { 25, "\"v1\"", { 201, 201, 503 }, "M12", false, false, 0, "235J" },
+      /* made, without an answer */
+      { 25, "\"v1\"", { -1, 405, 201 }, "MM124J", true, false, 0, NULL },
+      /* the server has let go of them by then */
+      { 25, "\"v1\"", { 201, 201, -1 }, "M1222", false, false, 404, "2M124J" },
+      /* another device's is there; or it was joined, without an answer */
+      { 25, "\"v1\"", { 201, 201, 201, 201, 412 }, "M124JD", false, true, 0, "M124J" },
+      { 25, "\"v1\"", { 201, 201, 201, 201, -1, 404 }, "M124JJD", false, true, 0, "M124J" },
+      /* no room for it */
+      { 25, "\"v1\"", { 201, 507 }, "M1", false, false, 0, "M124J" },
+      /* nothing of the kind, for all of the sync */
+      { 25, "\"v1\"", { 403, 201 }, "MW", true, false, 0, NULL },
+      /* sent whole, it was cut off */
+      { 10, "\"v1\"", { -1, 201 }, "WM12J", true, false, 0, NULL }
+   };
+   webdav_state_t      *webdav_st = webdav_state_get_ptr();
+   char                 dir[96], md5[33];
+   char                *note;
+   char                *data = (char*)malloc(25 << 20);
+   unsigned             i, turn;
+   cloud_sync_version_t v;
+
+   for (i = 0; i < (25u << 20); i++)
+      data[i] = (char)((i * 31) >> 5);
+   snprintf(dir, sizeof(dir), "%s_notes", tmp);
+   path_mkdir(dir);
+   strlcpy(webdav_st->notes, dir, sizeof(webdav_st->notes));
+   strlcpy(webdav_st->url, NC, sizeof(webdav_st->url));
+   note = cloud_sync_note_path(dir, WEBDAV_NOTE_PREFIX, webdav_st->url, "a.state");
+   for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+   {
+      MD5_CTX       ctx;
+      unsigned char digest[16];
+      size_t        len = (size_t)c[i].len << 20;
+      filestream_write_file(tmp, data, (int64_t)len);
+      MD5_Init(&ctx);
+      MD5_Update(&ctx, data, (unsigned long)len);
+      MD5_Final(digest, &ctx);
+      cloud_sync_md5_hex(md5, digest);
+      for (turn = 0; turn < (c[i].next ? 2u : 1u); turn++)
+      {
+         run_t       run;
+         char        asked[32];
+         size_t      pos   = 0;
+         unsigned    k     = 0;
+         RFILE      *rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ,
+               RETRO_VFS_FILE_ACCESS_HINT_NONE);
+         start_fresh(&run, true);
+         webdav_st->no_chunks    = false;
+         webdav_st->guess_missed = false;
+         memset(&v, 0, sizeof(v));
+         strlcpy(v.have, md5, sizeof(v.have));
+         if (c[i].etag)
+         {
+            v.known = true;
+            strlcpy(v.etag, c[i].etag, sizeof(v.etag));
+         }
+         webdav_update("a.state", rfile, &v, on_done, &run);
+         while (stub_has_pending && pos + 1 < sizeof(asked))
+         {
+            http_transfer_data_t resp;
+            stub_request_t req  = stub_pending;
+            const char    *name = strncmp(req.url, UP, sizeof(UP) - 1) ? NULL
+               : req.url + sizeof(UP) - 1 + 24;
+            int            said = turn ? (c[i].then && !k ? c[i].then : 201) : c[i].said[k];
+            stub_has_pending = false;
+            if (!strstr(req.url, "/uploads/") && !strcmp(req.method, "MKCOL"))
+            {
+               memset(&resp, 0, sizeof(resp));
+               resp.status = 201;
+               req.cb(NULL, &resp, req.user_data, NULL);
+               continue;
+            }
+            if (k < 9 && c[i].said[k + 1])
+               k++;
+            else if (turn)
+               k = 1;
+            asked[pos++] = !strcmp(req.url, NC "a.state") ? 'W' : !name ? '?'
+               : !strcmp(req.method, "MKCOL") && !*name  ? 'M'
+               : !strcmp(req.method, "DELETE") && !*name ? 'D'
+               : !strcmp(req.method, "MOVE") && !strcmp(name, "/.file") ? 'J'
+               : !strcmp(req.method, "PUT") && !strncmp(name, "/0000", 5) ? name[5] : '?';
+            if (name)
+            {
+               CHECK(strstr(req.headers, "Destination: " NC "a.state\r\n") != NULL,
+                     "pieces %u: %s says where to", i, req.method);
+               CHECK(strncmp(req.headers, "Authorization: Basic ", 21) == 0, "pieces %u: and who", i);
+            }
+            if (asked[pos - 1] == 'J')
+               CHECK(     !c[i].etag ? !strstr(req.headers, "If: ") && !strstr(req.headers, "Overwrite")
+                     : *c[i].etag ? strstr(req.headers, "\r\nIf: <" NC "a.state> ([\"v1\"])\r\n") != NULL
+                     : strstr(req.headers, "\r\nOverwrite: F\r\n") != NULL,
+                     "pieces %u: joined over that version, got %s", i, req.headers);
+            memset(&resp, 0, sizeof(resp));
+            resp.status  = said;
+            resp.headers = "ETag: \"v2\"\0";
+            req.cb(NULL, &resp, req.user_data, NULL);
+         }
+         asked[pos] = '\0';
+         CHECK(!strcmp(asked, turn ? c[i].next : c[i].asked), "pieces %u.%u: asked %s, wanted %s",
+               i, turn, asked, turn ? c[i].next : c[i].asked);
+         CHECK(run.calls == 1 && run.success == (turn || c[i].ok), "pieces %u.%u: %u reports, %d",
+               i, turn, run.calls, run.success);
+         CHECK(v.refused == (!turn && c[i].refused), "pieces %u.%u: refused %d", i, turn, v.refused);
+         if (run.success)
+            CHECK(v.known && !strcmp(v.etag, "\"v2\"") && !strcmp(v.md5, md5)
+                  && !path_is_valid(note), "pieces %u.%u: it is there: %s %s", i, turn, v.etag, v.md5);
+         filestream_close(rfile);
+      }
+      filestream_delete(note);
+   }
+   free(note);
+   free(data);
+   rmdir(dir);
+   webdav_st->notes[0] = '\0';
+   strlcpy(webdav_st->url, BASE, sizeof(webdav_st->url));
+   filestream_write_file(tmp, "SAVEDATA", 8);
+#undef NC
+#undef UP
+}
+
 int main(void)
 {
    settings_t     *settings  = config_get_ptr();
@@ -1376,6 +1527,7 @@ int main(void)
    test_backup_name_taken(tmp);
    test_version_condition(tmp);
    test_list(tmp);
+   test_pieces(tmp);
    test_side_by_side(tmp, 0, false);
    test_side_by_side(tmp, 0, true);
    test_side_by_side(tmp, 1, false);
