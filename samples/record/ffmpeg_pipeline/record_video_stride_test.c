@@ -211,7 +211,8 @@ done:
    return failed;
 }
 
-/* A repeat before there is any picture is black, whatever the format. */
+/* A repeat before there is any picture is black, whatever the format;
+ * and a GIF of a still picture stays still. */
 static int first_frames_test(void)
 {
    static const unsigned presets[] = {
@@ -219,7 +220,10 @@ static int first_frames_test(void)
       RECORD_CONFIG_TYPE_RECORDING_LOSSLESS_QUALITY,
       RECORD_CONFIG_TYPE_RECORDING_GIF
    };
+   uint32_t px[32 * 32];
    unsigned i, k;
+   for (i = 0; i < 32 * 32; i++)
+      px[i] = i * 0x01050301u;
    for (k = 0; k < 3; k++)
    {
       struct record_params params = {0};
@@ -251,6 +255,25 @@ static int first_frames_test(void)
                failed = 1;
          }
          else if (f->data[0][i])
+            failed = 1;
+      }
+      vid.is_dupe = false;
+      vid.data    = px;
+      vid.dims    = params.fb_dims;
+      vid.pitch   = 32 * 4;
+      if (presets[k] == RECORD_CONFIG_TYPE_RECORDING_GIF)
+      {
+         uint8_t first[32 * 32];
+         ffmpeg_prepare_video_frame(ff, &vid);
+         for (i = 0; i < 32; i++)
+            memcpy(first + i * 32, ff->video.conv_frame->data[0]
+                  + i * ff->video.conv_frame->linesize[0], 32);
+         ffmpeg_prepare_video_frame(ff, &vid);
+         for (i = 0; i < 32; i++)
+            if (memcmp(first + i * 32, ff->video.conv_frame->data[0]
+                  + i * ff->video.conv_frame->linesize[0], 32))
+               failed = 1;
+         if (ff->video.sws)
             failed = 1;
       }
       ffmpeg_finalize(ff);

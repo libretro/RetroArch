@@ -2408,6 +2408,12 @@ static void ffmpeg_scale_input(ffmpeg_t *handle,
       conv_argb8888_yuv420(handle->video.conv_frame->data,
             handle->video.conv_frame->linesize, vid->data,
             (int)src_w, (int)src_h, vid->pitch, vid->rgba);
+   /* swscale takes a detour through YUV for this one */
+   else if (handle->video.pix_fmt == AV_PIX_FMT_RGB8 && !vid->rgba
+         && (same || twice))
+      conv_pixels_rgb332(handle->video.conv_frame->data[0], vid->data,
+            (int)src_w, (int)src_h, handle->video.conv_frame->linesize[0],
+            vid->pitch, (int)handle->video.pix_size, twice);
    /* The scaler is set up for one format of input */
    else if (handle->video.use_sws || vid->rgba)
    {

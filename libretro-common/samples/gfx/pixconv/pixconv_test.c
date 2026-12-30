@@ -713,6 +713,78 @@ static void test_pixels_yuv420(void)
    }
 }
 
+/* Against the formula, by every input and both ways up; nothing outside
+ * the picture written; and what RGB332 has comes out as it is. */
+static void test_pixels_rgb332(void)
+{
+   enum { MW = 150, MH = 11, STRIDE = MW * 4 + 6, OW = MW * 2 + 5,
+      OH = MH * 2 + 1 };
+   static uint8_t in[STRIDE * MH];
+   static uint32_t px[MW * MH];
+   static uint8_t got[OW * OH], want[OW * OH];
+   static const int widths[] = { 1, 7, 8, 9, 63, 64, 65, 127, 128, 129, 150 };
+   int n, x, y;
+   fill_random(in, sizeof(in), 332);
+   for (n = 0; n < 11 * 3 * 2 * 2; n++)
+   {
+      int width        = widths[n % 11];
+      int bpp          = 2 + n / 11 % 3;
+      int up           = n / 33 % 2;
+      int scale        = 1 + n / 66;
+      int stride       = up ? -STRIDE : STRIDE;
+      const uint8_t *s = in + (up ? (MH - 1) * STRIDE : 0);
+      if (bpp == 2)
+         conv_rgb565_argb8888(px, s, width, MH, width * 4, stride);
+      else if (bpp == 3)
+         conv_bgr24_argb8888(px, s, width, MH, width * 4, stride);
+      else
+         conv_copy_32(px, s, width, MH, width * 4, stride);
+      memset(got,  0x5a, sizeof(got));
+      memset(want, 0x5a, sizeof(want));
+      for (y = 0; y < MH * scale; y++)
+         for (x = 0; x < width * scale; x++)
+         {
+            /* The pattern, from the bits of x ^ y and y in turn */
+            uint32_t c   = px[y / scale * width + x / scale];
+            unsigned a   = (unsigned)(x ^ y), b = (unsigned)y;
+            unsigned d   = 4 * (((a & 1) << 5) | ((b & 1) << 4)
+                  | ((a & 2) << 2) | ((b & 2) << 1)
+                  | ((a & 4) >> 1) | ((b & 4) >> 2)) + 2;
+            unsigned r   = (c >> 16) & 0xff;
+            unsigned g   = (c >> 8) & 0xff;
+            unsigned bl  = c & 0xff;
+            r  = ((r  + (r  > 127)) * 7 + d) / 256;
+            g  = ((g  + (g  > 127)) * 7 + d) / 256;
+            bl = ((bl + (bl > 127)) * 3 + d) / 256;
+            want[y * OW + x] = (uint8_t)(r * 32 + g * 4 + bl);
+         }
+      conv_pixels_rgb332(got, s, width, MH, OW, stride, bpp, scale == 2);
+      if (memcmp(got, want, sizeof(got)))
+      {
+         failures++;
+         printf("conv_pixels_rgb332 %d wide bpp %d scale %d: wrong\n",
+               width, bpp, scale);
+         return;
+      }
+   }
+   for (n = 0; n < 8; n++)
+   {
+      uint32_t c = (n & 4 ? 0xff0000 : 0) | (n & 2 ? 0xff00 : 0)
+         | (n & 1 ? 0xff : 0);
+      for (x = 0; x < 64; x++)
+         px[x] = c;
+      conv_pixels_rgb332(got, px, 8, 8, 8, 32, 4, 0);
+      for (x = 0; x < 64; x++)
+         if (got[x] != ((n & 4 ? 0xe0 : 0) | (n & 2 ? 0x1c : 0)
+                  | (n & 1 ? 3 : 0)))
+         {
+            failures++;
+            printf("conv_pixels_rgb332 %06x: not kept\n", (unsigned)c);
+            return;
+         }
+   }
+}
+
 /* Every width that ends in or past a vector, odd sizes, both layouts and
  * both channel orders, bottom-up as well, against the formula, and that
  * nothing outside the picture is written. */
@@ -889,6 +961,7 @@ int main(void)
          pixconv_tier_cap = cap;
          test_yuv420();
          test_pixels_yuv420();
+         test_pixels_rgb332();
          test_16_to_32("conv_rgb565_argb8888", conv_rgb565_argb8888,
                in16, out32, ref_565_rgb, 0xff000000u);
          test_16_to_32("conv_rgb565_abgr8888", conv_rgb565_abgr8888,
@@ -951,6 +1024,7 @@ int main(void)
    test_yuyv(out24_src, out32);
    test_yuv420();
    test_pixels_yuv420();
+   test_pixels_rgb332();
 
    free(in16);
    free(out16);
