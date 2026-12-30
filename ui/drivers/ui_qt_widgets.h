@@ -251,102 +251,12 @@ public:
    void addRow(QString label, QLayout *layout);
    void addUIntColorButton(const QString &title, msg_hash_enums r, msg_hash_enums g, msg_hash_enums b);
 
-   bool add(rarch_setting_t *setting)
-   {
-      enum ui_setting_type ui_type = ST_UI_TYPE_NONE;
-
-      if (!setting)
-         return false;
-
-      if (setting->enum_idx == MENU_ENUM_LABEL_VIDEO_REFRESH_RATE)
-      {
-         this->addRefreshRateControl(setting);
-         return true;
-      }
-      if (setting->enum_idx == MENU_ENUM_LABEL_VIDEO_REFRESH_RATE_POLLED)
-      {
-         this->addBindButton(setting);
-         return true;
-      }
-
-      ui_type = (enum ui_setting_type)setting->ui_type;
-
-      switch (ui_type)
-      {
-         case ST_UI_TYPE_CHECKBOX:
-            this->addCheckBox(setting);
-            break;
-         case ST_UI_TYPE_UINT_COLOR_BUTTON:
-            /* TODO/FIXME */
-            break;
-         case ST_UI_TYPE_UINT_SPINBOX:
-            this->addUIntSpinBox(setting);
-            break;
-         case ST_UI_TYPE_UINT_COMBOBOX:
-            this->addUIntComboBox(setting);
-            break;
-         case ST_UI_TYPE_UINT_RADIO_BUTTONS:
-            this->addUIntRadioButtons(setting);
-            break;
-         case ST_UI_TYPE_FLOAT_COLOR_BUTTON:
-            /* TODO/FIXME */
-            break;
-         case ST_UI_TYPE_FLOAT_SPINBOX:
-            this->addFloatSpinBox(setting);
-            break;
-         case ST_UI_TYPE_FLOAT_SLIDER_AND_SPINBOX:
-            this->addFloatSliderAndSpinBox(setting);
-            break;
-         case ST_UI_TYPE_SIZE_SPINBOX:
-            /* TODO/FIXME */
-            break;
-         case ST_UI_TYPE_BIND_BUTTON:
-            /* TODO/FIXME - Why is the returntype void here and bool
-             * for Layout? */
-            this->addBindButton(setting);
-            break;
-         case ST_UI_TYPE_DIRECTORY_SELECTOR:
-            this->addDirectorySelector(setting);
-            break;
-         case ST_UI_TYPE_FILE_SELECTOR:
-            this->addFileSelector(setting);
-            break;
-         case ST_UI_TYPE_STRING_COMBOBOX:
-            this->addStringComboBox(setting);
-            break;
-         case ST_UI_TYPE_STRING_LINE_EDIT:
-            this->addStringLineEdit(setting);
-            break;
-         case ST_UI_TYPE_PASSWORD_LINE_EDIT:
-            this->addPasswordLineEdit(setting);
-            break;
-         case ST_UI_TYPE_NONE:
-         default:
-            break;
-      }
-
-      return true;
-   }
-
+   bool add(rarch_setting_t *setting) { return m_layout->add(setting); }
    bool add(msg_hash_enums enum_idx)
    {
-      rarch_setting_t *setting     = menu_setting_find_enum(enum_idx);
-      return add(setting);
+      return m_layout->add(menu_setting_find_enum(enum_idx));
    }
 private:
-   void addBindButton(rarch_setting_t *setting);
-   void addCheckBox(rarch_setting_t *setting);
-   void addUIntSpinBox(rarch_setting_t *setting);
-   void addUIntComboBox(rarch_setting_t *setting);
-   void addFloatSpinBox(rarch_setting_t *setting);
-   void addRefreshRateControl(rarch_setting_t *setting);
-   void addFileSelector(rarch_setting_t *setting);
-   void addDirectorySelector(rarch_setting_t *setting);
-   void addFloatSliderAndSpinBox(rarch_setting_t *setting);
-   void addUIntRadioButtons(rarch_setting_t *setting);
-   void addStringComboBox(rarch_setting_t *setting);
-   void addStringLineEdit(rarch_setting_t *setting);
-   void addPasswordLineEdit(rarch_setting_t *setting);
    FormLayout *m_layout;
 };
 
@@ -673,6 +583,16 @@ private:
    static bool s_captureMenu;
 };
 
+/* Rows inside of a group's: no group of their own, which a style sheet
+ * would give a frame and a title's margin */
+class RowsWidget : public QWidget
+{
+   Q_OBJECT
+public:
+   RowsWidget(QWidget *parent = 0);
+   FormLayout *m_form;
+};
+
 /* A display's own settings: which display, then companion_displays_rows() */
 class DisplayPageGroup : public SettingsGroup
 {
@@ -691,7 +611,7 @@ private:
    enum companion_displays_page m_page;
    companion_displays_t m_displays;
    QComboBox *m_display;
-   SettingsGroup *m_rows;
+   RowsWidget *m_rows;
    QPushButton *m_clear; /* NULL where the menu's page has none */
    static DisplayPageGroup *s_groups[COMPANION_DISPLAYS_PAGES];
 };
@@ -711,26 +631,24 @@ private:
    enum msg_hash_enums m_label;
 };
 
-/* The rows of a menu list, built again when the list has others */
+/* The rows of a part of a menu list, built again when it has others */
 class LiveRows : public QWidget
 {
+   Q_OBJECT
 public:
    LiveRows(enum menu_displaylist_ctl_state list,
-         const enum msg_hash_enums *skip, size_t skip_count,
-         const enum msg_hash_enums *only, size_t only_count,
-         QWidget *parent = 0);
+         const companion_list_part_t *part = NULL, QWidget *parent = 0);
    ~LiveRows();
-   bool empty(void) const;
    /* Once a frame, for the rows on screen */
    static void iterate(void);
 private:
-   void load(void);
+   void load(uint32_t generation);
+   void clear(void);
    enum menu_displaylist_ctl_state m_list;
-   QVector<enum msg_hash_enums> m_skip;
-   QVector<enum msg_hash_enums> m_only;
+   companion_list_part_t m_part;
    uint32_t m_generation;
    uint32_t m_stamp;
-   SettingsGroup *m_rows;
+   FormLayout *m_rows;
    static QList<LiveRows*> s_live;
 };
 
@@ -1345,11 +1263,8 @@ protected:
 };
 
 /* SimplePage:
- *   Trivial OptionsPage subclass whose widget() is a one-shot
- *   create_widget(displaylist) call. Consolidates ~11 near-identical
- *   leaf Page classes that only differ in display name and displaylist
- *   enum. Use this for any page that does not need custom layout,
- *   custom slots, or its own load()/apply(). */
+ *   The rows of one menu list, for any page that does not need custom
+ *   layout, custom slots, or its own load()/apply(). */
 class SimplePage : public OptionsPage
 {
    Q_OBJECT
@@ -1361,7 +1276,7 @@ public:
          msg_hash_enums name,
          QObject *parent = nullptr)
       : OptionsPage(parent), m_state(state) { setDisplayName(name); }
-   QWidget *widget(); /* defined inline at end of header, after create_widget() */
+   QWidget *widget();
 private:
    enum menu_displaylist_ctl_state m_state;
 };
@@ -1828,36 +1743,6 @@ private:
    QGroupBox *m_inputGroup;
    QGroupBox *m_networkGroup;
 };
-
-static inline QWidget *create_widget(enum menu_displaylist_ctl_state name)
-{
-   unsigned i;
-   QWidget             *widget = new QWidget;
-   FormLayout          *layout = new FormLayout;
-   menu_rows_t           *list = (menu_rows_t*)calloc(1, sizeof(*list));
-   settings_t *settings        = config_get_ptr();
-
-   menu_displaylist_build_list(list, settings, name, true);
-
-   for (i = 0; i < list->size; i++)
-   {
-      menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
-         menu_rows_get_actiondata_at_offset(list, i);
-
-      layout->add(menu_setting_find_enum(static_cast<msg_hash_enums>(cbs->enum_idx)));
-   }
-
-   menu_rows_free(list);
-
-   widget->setLayout(layout);
-
-   return widget;
-}
-
-inline QWidget *SimplePage::widget()
-{
-   return create_widget(m_state);
-}
 
 #endif /* HAVE_MENU - options dialog hierarchy */
 

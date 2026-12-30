@@ -190,19 +190,58 @@ uint32_t companion_lists_generation(void)
    return sum;
 }
 
-uint32_t companion_list_stamp(const menu_rows_t *list)
+static bool companion_list_has(const enum msg_hash_enums *entries,
+      size_t count, enum msg_hash_enums entry)
 {
    size_t i;
-   uint32_t sum = 2166136261u;
-   for (i = 0; i < list->size; i++)
+   for (i = 0; i < count; i++)
+      if (entries[i] == entry)
+         return true;
+   return false;
+}
+
+rarch_setting_t *companion_list_next(const menu_rows_t *list,
+      const companion_list_part_t *part, size_t *i)
+{
+   bool in = *i || !part || part->from == MSG_UNKNOWN;
+   while (*i < list->size)
    {
+      rarch_setting_t *setting;
       const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
-         list->list[i].actiondata;
-      const rarch_setting_t *setting  = cbs
-         ? menu_setting_find_enum((enum msg_hash_enums)cbs->enum_idx) : NULL;
-      if (!setting)
+         list->list[(*i)++].actiondata;
+      enum msg_hash_enums entry       = cbs
+         ? (enum msg_hash_enums)cbs->enum_idx : MSG_UNKNOWN;
+      if (entry == MSG_UNKNOWN)
          continue;
-      sum = companion_mix(sum, (uint32_t)cbs->enum_idx);
+      if (part)
+      {
+         if (!in && !(in = (entry == part->from)))
+            continue;
+         if (entry == part->to)
+         {
+            *i = list->size;
+            break;
+         }
+         if (   (part->only_count
+                  && !companion_list_has(part->only, part->only_count, entry))
+               || companion_list_has(part->skip, part->skip_count, entry))
+            continue;
+      }
+      if ((setting = menu_setting_find_enum(entry)))
+         return setting;
+   }
+   return NULL;
+}
+
+uint32_t companion_list_stamp(const menu_rows_t *list,
+      const companion_list_part_t *part)
+{
+   const rarch_setting_t *setting;
+   size_t i     = 0;
+   uint32_t sum = 2166136261u;
+   while ((setting = companion_list_next(list, part, &i)))
+   {
+      sum = companion_mix(sum, (uint32_t)setting->enum_idx);
       if (setting->type == ST_STRING_OPTIONS && setting->aux.values)
       {
          const char *c = setting->aux.values;
@@ -236,8 +275,12 @@ bool companion_game_layouts_run(void)
 }
 #else
 uint32_t companion_lists_generation(void) { return 0; }
-uint32_t companion_list_stamp(const struct menu_rows *list)
-{ (void)list; return 0; }
+struct rarch_setting *companion_list_next(const struct menu_rows *list,
+      const companion_list_part_t *part, size_t *i)
+{ (void)list; (void)part; (void)i; return NULL; }
+uint32_t companion_list_stamp(const struct menu_rows *list,
+      const companion_list_part_t *part)
+{ (void)list; (void)part; return 0; }
 enum msg_hash_enums companion_game_layouts_label(void) { return MSG_UNKNOWN; }
 bool companion_game_layouts_run(void) { return false; }
 #endif

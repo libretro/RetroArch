@@ -66,10 +66,27 @@ bool companion_displays_select(companion_displays_t *d,
  * when its rows change: which rows a list has depends on the settings, the
  * drivers and what is running. App thread. */
 struct menu_rows;
+struct rarch_setting;
+/* The rows of a list that a group of the page has. The two arrays are kept
+ * as pointers for as long as the group is. */
+typedef struct companion_list_part
+{
+   const enum msg_hash_enums *skip; /* left out */
+   const enum msg_hash_enums *only; /* none: every other */
+   size_t skip_count;
+   size_t only_count;
+   enum msg_hash_enums from;        /* its first row, MSG_UNKNOWN: the list's */
+   enum msg_hash_enums to;          /* the row after, MSG_UNKNOWN: none */
+} companion_list_part_t;
+/* The setting of the next row of @list that is in @part (NULL: all are),
+ * from row @i, 0 at first. NULL after the last. */
+struct rarch_setting *companion_list_next(const struct menu_rows *list,
+      const companion_list_part_t *part, size_t *i);
 /* Changes whenever a list may have other rows; cheap enough for each frame */
 uint32_t companion_lists_generation(void);
-/* @list's rows and their choices as one value */
-uint32_t companion_list_stamp(const struct menu_rows *list);
+/* @part's rows of @list and their choices as one value */
+uint32_t companion_list_stamp(const struct menu_rows *list,
+      const companion_list_part_t *part);
 
 /* The running game's own layouts: the label of what can be done, to save
  * or to remove them, MSG_UNKNOWN for neither, and doing it */

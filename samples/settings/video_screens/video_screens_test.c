@@ -16112,9 +16112,102 @@ static uint32_t companion_list_rows(enum menu_displaylist_ctl_state list)
    menu_rows_t rows;
    memset(&rows, 0, sizeof(rows));
    menu_displaylist_build_list(&rows, config_get_ptr(), list, true);
-   stamp = companion_list_stamp(&rows);
+   stamp = companion_list_stamp(&rows, NULL);
    menu_rows_deinitialize(&rows);
    return stamp;
+}
+
+/* A list split over the groups of a page: each row is in one of them, in the
+ * list's order, and a group's stamp is that of its own rows */
+static void test_companion_list_parts(void)
+{
+   static const enum msg_hash_enums status[] = {
+      MENU_ENUM_LABEL_TIMEDATE_ENABLE, MENU_ENUM_LABEL_CORE_ENABLE
+   };
+   menu_rows_t rows;
+   rarch_setting_t *setting;
+   companion_list_part_t part;
+   uint32_t stamp;
+   size_t i, n, all = 0, split = 0;
+
+   window_test_begin();
+   load_fixture("");
+   memset(&rows, 0, sizeof(rows));
+   memset(&part, 0, sizeof(part));
+   menu_displaylist_build_list(&rows, config_get_ptr(),
+         DISPLAYLIST_MENU_VIEWS_SETTINGS_LIST, true);
+   for (i = 0; companion_list_next(&rows, NULL, &i); )
+      all++;
+   CHECK(all > 10);
+
+   /* Up to a row, and from that row on */
+   part.to = MENU_ENUM_LABEL_TIMEDATE_ENABLE;
+   for (i = 0; (setting = companion_list_next(&rows, &part, &i)); split++)
+      CHECK(setting->enum_idx != MENU_ENUM_LABEL_TIMEDATE_ENABLE);
+   CHECK(split > 0 && split < all);
+   CHECK(!companion_list_next(&rows, &part, &i));
+   part.from = part.to;
+   part.to   = MSG_UNKNOWN;
+   i         = 0;
+   setting   = companion_list_next(&rows, &part, &i);
+   CHECK(setting && setting->enum_idx == MENU_ENUM_LABEL_TIMEDATE_ENABLE);
+   for (split++; companion_list_next(&rows, &part, &i); )
+      split++;
+   CHECK(split == all);
+
+   /* Only some, and all but those */
+   part.from       = MSG_UNKNOWN;
+   part.only       = status;
+   part.only_count = ARRAY_SIZE(status);
+   for (i = n = 0; (setting = companion_list_next(&rows, &part, &i)); n++)
+      CHECK(n < ARRAY_SIZE(status) && setting->enum_idx == status[n]);
+   CHECK(n == ARRAY_SIZE(status));
+   stamp           = companion_list_stamp(&rows, &part);
+   part.only       = NULL;
+   part.only_count = 0;
+   part.skip       = status;
+   part.skip_count = ARRAY_SIZE(status);
+   for (i = 0; companion_list_next(&rows, &part, &i); )
+      n++;
+   CHECK(n == all);
+   CHECK(companion_list_stamp(&rows, &part) != stamp);
+   CHECK(companion_list_stamp(&rows, &part)
+         != companion_list_stamp(&rows, NULL));
+
+   /* A row it starts at that isn't there: nothing */
+   part.from = MENU_ENUM_LABEL_VIDEO_VSYNC;
+   i         = 0;
+   CHECK(!companion_list_next(&rows, &part, &i));
+   menu_rows_deinitialize(&rows);
+
+   /* A row that comes and goes in another group leaves this one's stamp */
+   memset(&part, 0, sizeof(part));
+   video_driver_modify_disp_flags(VIDEO_FLAG_HDR_SUPPORT, 0);
+   {
+      static const enum msg_hash_enums mode[] = {
+         MENU_ENUM_LABEL_VIDEO_HDR_ENABLE
+      };
+      settings_t *settings = config_get_ptr();
+      uint32_t whole[2], one[2];
+      part.only       = mode;
+      part.only_count = 1;
+      for (n = 0; n < 2; n++)
+      {
+         settings->uints.video_hdr_mode = (unsigned)n;
+         memset(&rows, 0, sizeof(rows));
+         menu_displaylist_build_list(&rows, settings,
+               DISPLAYLIST_VIDEO_HDR_SETTINGS_LIST, true);
+         whole[n] = companion_list_stamp(&rows, NULL);
+         one[n]   = companion_list_stamp(&rows, &part);
+         menu_rows_deinitialize(&rows);
+      }
+      CHECK(whole[0] != whole[1]);
+      CHECK(one[0] == one[1] && one[1] != whole[1]);
+      settings->uints.video_hdr_mode = 0;
+   }
+   video_driver_modify_disp_flags(0, VIDEO_FLAG_HDR_SUPPORT);
+   load_fixture("");
+   window_test_end();
 }
 
 /* The companion builds a page again by these two: the generation moves
@@ -27432,6 +27525,7 @@ int main(int argc, char **argv)
       test_hdr_menu_list();
       test_hdr_menu_page();
       test_companion_live_lists();
+      test_companion_list_parts();
       test_hdr_companion_displays();
       test_hdr_menu_row_record();
       test_hdr_menu_row_ok();

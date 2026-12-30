@@ -533,9 +533,6 @@ static const QString qt_theme_dark_stylesheet = QString(R"(
    QWidget#updaterHomeWidget {
       background-color:rgb(25,25,25);
    }
-   QWidget#quickMenuPage {
-      background-color:transparent;
-   }
    QWidget#refreshRateControl {
    background-color: transparent;
    }
