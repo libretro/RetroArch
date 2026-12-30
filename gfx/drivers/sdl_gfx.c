@@ -43,6 +43,7 @@
 #include "../font_driver.h"
 #include "../video_views.h"
 #include "../video_views_cpu.h"
+#include "../video_frame_held.h"
 
 #include "../../configuration.h"
 #include "../../retroarch.h"
@@ -99,6 +100,8 @@ typedef struct sdl_video
       bool direct_seen;
    } views;
    SDL_Surface *screen;
+   /* The frame the window surface has, with nothing over it */
+   video_frame_held_t frame_held;
 
    void *font;
    const font_renderer_driver_t *font_driver;
@@ -775,6 +778,8 @@ static bool sdl_gfx_frame(void *data, const void *frame,
 
    if (!frame)
       return true;
+   if (msg && !*msg)
+      msg = NULL;
 
    vid->views.frame_dims = dims;
    views                 = sdl_views_setup(vid, video_info, chains, &picks);
@@ -791,7 +796,11 @@ static bool sdl_gfx_frame(void *data, const void *frame,
 
    if (views)
       sdl_views_render(vid, video_info, chains, &picks, frame, pitch);
-   else
+   /* The frame drawn again is there already, unless SDL_Flip() swaps
+    * the surface for another */
+   else if (  (vid->screen->flags & SDL_DOUBLEBUF)
+         || !video_frame_held_is(&vid->frame_held, frame, dims, pitch,
+            video_info))
    {
       sdl_views_clean_drop(vid, vid->screen->pixels);
       video_frame_scale(
@@ -832,6 +841,10 @@ static bool sdl_gfx_frame(void *data, const void *frame,
 
    if (SDL_MUSTLOCK(vid->screen))
       SDL_UnlockSurface(vid->screen);
+
+   video_frame_held_set(&vid->frame_held,
+         (views || vid->menu.active || msg) ? NULL : frame,
+         dims, pitch, video_info);
 
    if (title)
       SDL_WM_SetCaption(title, NULL);
