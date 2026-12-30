@@ -462,10 +462,12 @@ static struct
 {
    struct core_grid_icon icons[48];
    size_t first[3];
-   int zoom;
+   retro_time_t zoom_time;
+   float zoom, zoom_target;
+   int thumb_offset;
    int press_x, press_y;
    uint32_t pointer;
-   bool pressed, dragged, closing;
+   bool pressed, dragged, closing, sliding;
 } core_grid;
 #endif
 static gfx_surface_t *pad_disc;

@@ -23,6 +23,39 @@ static const char *core_grid_category(void)
    return NULL;
 }
 
+static int core_grid_thumb(int width)
+{
+   int start = width * 2 / 5;
+   int travel = width * 3 / 5 - start;
+   return start + (int)roundf((2.0f - core_grid.zoom_target) * travel / 3.0f);
+}
+
+/* Match Show All's time-based easing. Only advance once per input frame,
+ * so drawing and hit testing use the same cell size. */
+static void core_grid_update_zoom(void)
+{
+   retro_time_t now = menu_driver_get_current_time();
+   float delta = core_grid.zoom_target - core_grid.zoom;
+   if (!core_grid.zoom_time || now < core_grid.zoom_time || fabsf(delta) < 0.001f
+         || (config_get_ptr()->bools.ozone_reduce_motion
+            && string_is_equal(menu_driver_ident(), "ozone")))
+      core_grid.zoom = core_grid.zoom_target;
+   else
+      core_grid.zoom += delta * (1.0f - expf(-(now - core_grid.zoom_time) / 55000.0f));
+   core_grid.zoom_time = now;
+}
+
+/* Keep short GLUI grids balanced at both the default and scaled pitch. */
+static bool core_grid_balance(struct core_grid_layout *g, size_t count)
+{
+   if (count >= (size_t)(g->columns * g->rows)
+         || !string_is_equal(menu_driver_ident(), "glui"))
+      return false;
+   g->rows = ((int)count + g->columns - 1) / g->columns;
+   g->columns = ((int)count + g->rows - 1) / g->rows;
+   return true;
+}
+
 static void core_grid_layout_init(struct core_grid_layout *g, unsigned dims,
       size_t selection, const menu_rows_t *rows)
 {
@@ -38,8 +71,9 @@ static void core_grid_layout_init(struct core_grid_layout *g, unsigned dims,
    {
       /* Row zero is the Back button in the header. */
       g->columns = 1;
-      g->rows    = MAX(1, MIN(area / 48, 6 + core_grid.zoom));
-      g->pitch   = MIN(area / g->rows, MAX(40, g->width / 4));
+      g->pitch   = MIN(MAX(48, (int)(area / (6.0f + core_grid.zoom))),
+            MIN(area, MAX(40, g->width / 4)));
+      g->rows    = MIN(8, area / g->pitch);
       g->left    = g->width / 32;
       g->top     = 2 * g->bar;
       *first     = MAX((size_t)1, MIN(*first, selection));
@@ -50,24 +84,24 @@ static void core_grid_layout_init(struct core_grid_layout *g, unsigned dims,
       g->first = *first;
       return;
    }
-   target     = MAX(48, area * (4 - core_grid.zoom) / 12);
-   if (g->width <= 400 && core_grid.zoom <= 0)
+   /* Scale the original default pitch, not an integer row count. */
+   target     = MAX(48, area / 3);
+   if (g->width <= 400)
       target = MAX(target, 100);
    g->columns = MAX(1, MIN(8, (g->width + target / 2) / target));
    g->rows    = MAX(1, MIN(6, (area + target / 2) / target));
    g->pitch   = MAX(1, MIN(area / g->rows, g->width / g->columns));
-   /* Balance short GLUI grids without changing the column stride while
-    * scrolling. Input and drawing both use this layout. */
-   if (rows->size < (size_t)(g->columns * g->rows)
-         && string_is_equal(menu_driver_ident(), "glui"))
+   if (core_grid_balance(g, rows->size))
    {
-      int count = (int)rows->size;
-      g->rows = (count + g->columns - 1) / g->columns;
-      g->columns = (count + g->rows - 1) / g->rows;
       /* Keep a single result close to the chosen zoom level. */
       g->pitch = MIN(g->pitch * 6 / 5,
             MIN(area / g->rows, g->width / g->columns));
    }
+   g->pitch = MIN(MIN(area, g->width),
+         MAX(1, (int)roundf(g->pitch * (1.0f - core_grid.zoom / 4.0f))));
+   g->columns = MIN(8, g->width / g->pitch);
+   g->rows = MIN(6, area / g->pitch);
+   core_grid_balance(g, rows->size);
    g->left    = (g->width - g->columns * g->pitch) / 2;
    g->top     = 2 * g->bar + (area - g->rows * g->pitch) / 2;
    cols       = g->columns;
@@ -135,16 +169,39 @@ static enum menu_action core_grid_input(struct menu_state *st,
       bool hover = st->input_state.pointer.type == MENU_POINTER_MOUSE
             && hw->pos != core_grid.pointer && action == MENU_ACTION_NOOP;
       index = MIN(st->selection_ptr, rows->size - 1);
+      core_grid_update_zoom();
       core_grid_layout_init(&g, dims, index, rows);
       cols = g.columns;
       core_grid.pointer = hw->pos;
       if (pressed && !core_grid.pressed)
       {
+         int offset = x - core_grid_thumb(g.width);
+         bool on_thumb = abs(offset) <= MIN(g.bar / 6, g.width / 40);
          core_grid.press_x = x;
          core_grid.press_y = y;
          core_grid.dragged = false;
+         core_grid.sliding = y >= g.bar && y < 2 * g.bar
+               && (on_thumb || (x >= g.width * 2 / 5 && x <= g.width * 3 / 5))
+               && rows->list[0].type != FILE_TYPE_CORE_EMPTY;
+         core_grid.thumb_offset = on_thumb ? offset : 0;
       }
-      if (pressed && abs(y - core_grid.press_y) >= g.pitch / 2 + 1)
+      /* Capture the track until release, even outside the zoom bar.
+       * Touch drivers may clear their coordinates on the release frame. */
+      if (core_grid.sliding)
+      {
+         if (pressed)
+         {
+            int start = g.width * 2 / 5;
+            int travel = MAX(1, g.width * 3 / 5 - start);
+            int dx = x - core_grid.thumb_offset - start;
+            core_grid.zoom_target = 2.0f - 3.0f * MAX(0, MIN(dx, travel)) / travel;
+         }
+         core_grid.dragged = true;
+         core_grid.sliding = pressed;
+         action = MENU_ACTION_NOOP;
+         toggle = false;
+      }
+      else if (pressed && abs(y - core_grid.press_y) >= g.pitch / 2 + 1)
       {
          action = y < core_grid.press_y ? MENU_ACTION_DOWN : MENU_ACTION_UP;
          core_grid.press_y = y;
@@ -174,11 +231,9 @@ static enum menu_action core_grid_input(struct menu_state *st,
          else if (tap && y < 2 * g.bar && x > g.width / 4 && x < 3 * g.width / 4)
          {
             if (x < g.width * 2 / 5)
-               core_grid.zoom = MIN(2, core_grid.zoom + 1);
+               core_grid.zoom_target = MIN(2.0f, core_grid.zoom_target + 0.15f);
             else if (x > g.width * 3 / 5)
-               core_grid.zoom = MAX(-1, core_grid.zoom - 1);
-            else
-               core_grid.zoom = 2 - (15 * x - 6 * g.width + g.width / 2) / g.width;
+               core_grid.zoom_target = MAX(-1.0f, core_grid.zoom_target - 0.15f);
          }
          else if (x >= g.left && x < (list ? g.width - g.left : g.left + g.columns * g.pitch)
                && y >= g.top && y < g.top + g.rows * g.pitch)
@@ -228,7 +283,8 @@ static enum menu_action core_grid_input(struct menu_state *st,
             index = MIN(index + cols, rows->size - 1);
             break;
          case MENU_ACTION_START:
-            core_grid.zoom = core_grid.zoom == -1 ? 2 : core_grid.zoom - 1;
+            core_grid.zoom_target = core_grid.zoom_target <= -1.0f
+                  ? 2.0f : MAX(-1.0f, core_grid.zoom_target - 1.0f);
             break;
          default:
             st->selection_ptr = index;
@@ -495,7 +551,7 @@ static void core_grid_material_header(void *ctx, unsigned dims,
    int track = MAX(2, thumb / 4);
    int start = w * 2 / 5;
    int end = w * 3 / 5;
-   int pos = start + (2 - core_grid.zoom) * w / 15;
+   int pos = core_grid_thumb(w);
    int i;
 
    for (i = 0; i < 2; i++)
@@ -536,7 +592,7 @@ static void core_grid_material_header(void *ctx, unsigned dims,
       int diameter = button * 4 / 5;
       int arm = diameter / 4;
       int stroke = MAX(1, diameter / 12);
-      uint32_t color = core_grid.zoom == (i ? -1 : 2) ? text : ink;
+      uint32_t color = core_grid.zoom_target == (i ? -1 : 2) ? text : ink;
       core_grid_round(ctx, dims, p, x - diameter / 2, y - diameter / 2,
             diameter, diameter, diameter / 2, tile);
       core_grid_round(ctx, dims, p, x - arm, y - stroke / 2,
@@ -638,7 +694,7 @@ static bool core_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
       label(ctx, dims, g.width / 3, bar + bar / 2, bar, "-", text_color);
       label(ctx, dims, 2 * g.width / 3, bar + bar / 2, bar, "+", text_color);
       rect(ctx, dims, g.width * 2 / 5, bar + bar / 2, g.width / 5, 1, text_color);
-      rect(ctx, dims, g.width * 2 / 5 + (2 - core_grid.zoom) * g.width / 15 - bar / 8,
+      rect(ctx, dims, core_grid_thumb(g.width) - bar / 8,
             bar + bar / 2 - bar / 8, bar / 4, bar / 4, ink);
    }
 
