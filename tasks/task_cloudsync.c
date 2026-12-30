@@ -397,6 +397,7 @@ static void task_cloud_sync_fetch_server_file(task_cloud_sync_state_t *sync_stat
 static void task_cloud_sync_ahead_begin(task_cloud_sync_state_t *sync_state);
 static void task_cloud_sync_delete_server_file(task_cloud_sync_state_t *sync_state);
 static void task_cloud_sync_follow_delete(task_cloud_sync_state_t *sync_state);
+static void task_cloud_sync_server_id(char *s, const settings_t *settings);
 /* Defined below task_cloud_sync_write_updated_manifest(), used above it
  * by the server-manifest upload callback. */
 static void task_cloud_sync_commit_local_manifest(task_cloud_sync_state_t *sync_state);
@@ -5613,6 +5614,18 @@ static void task_cloud_sync_task_step(retro_task_t *task,
    switch (task_cloud_sync_phase_get(sync_state))
    {
       case CLOUD_SYNC_PHASE_BEGIN:
+         if (*sync_state->server_id)
+         {
+            char server_id[33];
+            task_cloud_sync_server_id(server_id, config_get_ptr());
+            if (!string_is_equal(server_id, sync_state->server_id))
+            {
+               RARCH_WARN(CSPFX "The server was changed before the sync began, leaving both alone.\n");
+               sync_state->failures = true;
+               task_cloud_sync_title(task, "Cloud Sync cancelled: the server was changed");
+               goto task_finished;
+            }
+         }
          cloud_sync_wake_set(sync_state->ident);
          task_cloud_sync_waiting_set(sync_state, 1);
          if (!cloud_sync_begin(task_cloud_sync_begin_handler, task))
@@ -5960,6 +5973,9 @@ static bool task_push_cloud_sync_with_mode(int conflict_resolution,
             sizeof(sync_state->dir_core_assets));
       task_cloud_sync_server_id(sync_state->server_id, settings);
       sync_state->dirlist     = task_cloud_sync_directory_map_new(settings);
+      /* An override can name another driver than the one selected at startup */
+      cloud_sync_find_driver(settings->arrays.cloud_sync_driver,
+            "cloud sync driver", false);
    }
    cloud_sync_capture();
    if (!sync_state->dirlist)

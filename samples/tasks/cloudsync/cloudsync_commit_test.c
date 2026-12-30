@@ -219,13 +219,22 @@ void task_window_progress_cb(retro_task_t *task) { (void)task; }
 size_t fill_pathname_application_special(char *s, size_t len,
       enum application_special_type type)
 { (void)s; (void)len; (void)type; return 0; }
+/* The driver selected, and that and the address as a sync was queued */
+static char selected[32], captured[32], captured_url[64];
 void cloud_sync_find_driver(const char *drv, const char *prefix, bool verbose)
-{ (void)drv; (void)prefix; (void)verbose; }
-void cloud_sync_capture(void) { }
+{ (void)prefix; (void)verbose; strlcpy(selected, drv, sizeof(selected)); }
+void cloud_sync_capture(void)
+{
+   strlcpy(captured, selected, sizeof(captured));
+   if (pushed)
+      strlcpy(captured_url, pushed->arrays.webdav_url, sizeof(captured_url));
+}
+static unsigned begins;
 bool cloud_sync_begin(cloud_sync_complete_handler_t cb, void *ud)
 {
    if (!pushed)
       return false;
+   begins++;
    cb(ud, NULL, true, NULL);
    return true;
 }
@@ -2394,6 +2403,193 @@ static void choice_lane(void)
 #undef ROWS
 #undef ROW
 }
+
+/* Server A, or with @other the one that is not A in just this */
+enum { BY_URL, BY_ACCOUNT, BY_DRIVER, BY_BUCKET, BY_DOMAIN, BY_PORT, SERVER_PAIRS };
+static void go_to(int by, bool other)
+{
+   settings_t *s = pushed;
+   strlcpy(s->arrays.webdav_url, by == BY_URL && other ? "http://b/dav" : "http://a/dav",
+         sizeof(s->arrays.webdav_url));
+   strlcpy(s->arrays.webdav_username, by == BY_ACCOUNT && other ? "bob" : "ann",
+         sizeof(s->arrays.webdav_username));
+   strlcpy(s->arrays.s3_url, by == BY_BUCKET && other ? "https://b.example" : "https://a.example",
+         sizeof(s->arrays.s3_url));
+   strlcpy(s->arrays.smb_client_workgroup, by == BY_DOMAIN && other ? "B" : "A",
+         sizeof(s->arrays.smb_client_workgroup));
+   s->uints.nfs_port = by == BY_PORT && other ? 2050 : 2049;
+   strlcpy(s->arrays.cloud_sync_driver, by == BY_BUCKET || (by == BY_DRIVER && other)
+         ? "s3" : by == BY_DOMAIN ? "smb" : by == BY_PORT ? "nfs" : "webdav",
+         sizeof(s->arrays.cloud_sync_driver));
+}
+
+static bool any_task(retro_task_t *task, void *data)
+{ (void)task; (void)data; return true; }
+
+/* Until every sync is through */
+static void settle(void)
+{
+   task_finder_data_t find;
+   unsigned           i;
+   find.func     = any_task;
+   find.userdata = NULL;
+   for (i = 0; i < 5000 && task_queue_find(&find); i++)
+   {
+      task_queue_check();
+      while (pending_count)
+         answer((task_cloud_sync_fetch_state_t*)pending[--pending_count]);
+      if (task_queue_is_threaded())
+         retro_sleep(1);
+   }
+   CHECK(!task_queue_find(&find));
+}
+
+static void none_so_far(void)
+{
+   *sent  = *deleted = *title = '\0';
+   begins = fetches  = manifest_reads = manifest_writes = 0;
+}
+
+static unsigned told;
+static bool     told_failed;
+static void on_told(retro_task_t *task, void *data, void *ud, const char *error)
+{
+   (void)task; (void)data; (void)ud;
+   told++;
+   told_failed = error != NULL;
+}
+
+#define ROW(k, h) "{\"path\":\"saves/" k "\",\"hash\":\"" h "\"}"
+#define ROWS "[" ROW("a.srm", ONE) "," ROW("b.srm", ONE) "," \
+      ROW("c.srm", ONE) "," ROW("d.srm", ONE) "]"
+static const struct stored four_files[] = { { "saves/a.srm", "one" },
+   { "saves/b.srm", "one" }, { "saves/c.srm", "one" }, { "saves/d.srm", "one" }, { NULL } };
+static char pushed_root[2][160], pushed_manifest[160];
+static void put_saves(const char *where, const char *d, const char *e);
+
+static bool real_syncs(bool threaded)
+{
+   static const char *const names[] = { "disk", "disk2" };
+   unsigned i;
+   if (!(pushed = (settings_t*)calloc(1, sizeof(*pushed))))
+   {
+      CHECK(pushed != NULL);
+      return false;
+   }
+   server         = SERVER_OK;
+   manifest_again = ROWS;
+   served         = four_files;
+   pushed->bools.cloud_sync_enable          = true;
+   pushed->bools.cloud_sync_sync_save_files = true;
+   strlcpy(pushed->paths.directory_core_assets, directory,
+         sizeof(pushed->paths.directory_core_assets));
+   for (i = 0; i < 2; i++)
+      snprintf(pushed_root[i], sizeof(pushed_root[i]), "%s/%s", directory, names[i]);
+   snprintf(pushed_manifest, sizeof(pushed_manifest), "%s/manifest.local", directory);
+   save_dir = pushed_root[0];
+   task_queue_init(threaded, note_title);
+   return true;
+}
+
+static void real_syncs_done(void)
+{
+   char path[160];
+   task_queue_deinit();
+   put_saves("disk2", NULL, NULL);
+   put_saves("disk", NULL, NULL);
+   put("a.srm", NULL);
+   put("b.srm", NULL);
+   put("c.srm", NULL);
+   synced = "disk2";
+   put("a.srm", NULL);
+   put("b.srm", NULL);
+   put("c.srm", NULL);
+   synced = "disk";
+   filestream_delete(pushed_manifest);
+   snprintf(path, sizeof(path), "%s/%s", directory, CLOUD_SYNC_SERVER_MANIFEST);
+   filestream_delete(path);
+   drop_backups();
+   free(pushed);
+   pushed         = NULL;
+   save_dir       = NULL;
+   served         = NULL;
+   manifest_again = "";
+}
+
+/* The server is changed between Sync Now and the sync's begin. Its history
+ * is the first server's, with a save that was deleted here since. */
+static void queued_lanes(bool threaded)
+{
+   int by;
+   if (!real_syncs(threaded))
+      return;
+   for (by = 0; by < SERVER_PAIRS; by++)
+   {
+      void   *was = NULL, *now = NULL;
+      int64_t was_len = 0, now_len = 0;
+
+      filestream_delete(pushed_manifest);
+      put_saves("disk", "one", NULL);
+      go_to(by, false);
+      none_so_far();
+      CHECK(task_push_cloud_sync(NULL, NULL));
+      settle();
+      CHECK(!*sent && !*deleted && !fetches);
+      CHECK(filestream_read_file(pushed_manifest, &was, &was_len));
+      put("d.srm", NULL);
+
+      none_so_far();
+      told = 0;
+      CHECK(task_push_cloud_sync(on_told, NULL));
+      go_to(by, true);
+      settle();
+      CHECK(!begins && !manifest_reads && !manifest_writes);
+      CHECK(!*deleted);
+      CHECK(!*sent && !fetches);
+      CHECK(told == 1 && told_failed);
+      CHECK(!strcmp(title, "Cloud Sync cancelled: the server was changed"));
+      CHECK(     filestream_read_file(pushed_manifest, &now, &now_len)
+            && now_len == was_len && !memcmp(now, was, (size_t)was_len));
+      free(was);
+      free(now);
+
+      /* Changed and changed back, it is the one the sync is for */
+      go_to(by, false);
+      none_so_far();
+      CHECK(task_push_cloud_sync(on_told, NULL));
+      go_to(by, true);
+      go_to(by, false);
+      settle();
+      CHECK(begins == 1 && told == 2 && !told_failed);
+      CHECK(!*sent && !fetches && !strcmp(deleted, "saves/d.srm "));
+
+      /* The next sync goes to the other, for the first time */
+      go_to(by, true);
+      none_so_far();
+      CHECK(task_push_cloud_sync(on_told, NULL));
+      settle();
+      CHECK(begins == 1 && told == 3 && !told_failed);
+      CHECK(!*sent && !*deleted && fetches == 1);
+   }
+   real_syncs_done();
+}
+
+/* The driver of a sync is that of the settings, which a game's overrides
+ * can have changed without selecting it */
+static void selected_lane(void)
+{
+   if (!real_syncs(false))
+      return;
+   go_to(BY_DRIVER, false);
+   cloud_sync_find_driver("s3", NULL, false);
+   CHECK(task_push_cloud_sync(NULL, NULL));
+   CHECK(!strcmp(captured, "webdav") && !strcmp(captured_url, "http://a/dav"));
+   settle();
+   real_syncs_done();
+}
+
+#undef ROWS
+#undef ROW
 
 /* Another directory than at the last sync, with an older copy of one file
  * and without the other */
@@ -5820,6 +6016,9 @@ int main(void)
    noted_lanes();
    unheld_lanes();
    choice_lane();
+   for (t = 0; t < 2; t++)
+      queued_lanes(t != 0);
+   selected_lane();
    moved_lanes();
    temporary_lanes();
    cut_off_lanes();
