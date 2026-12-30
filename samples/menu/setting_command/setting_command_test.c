@@ -2867,13 +2867,18 @@ static void lane_core_option_saved(const char *dir)
       CHECK(core_options_remove_override(true), "game override removed");
       CHECK(opt->opts[0].index == 1 && !core_option_highlighted(&list),
             "removing an override returns to the parent file");
-      CHECK(opt->opts[1].index == 1 && opt->opts[1].saved_index == 0,
-            "an option the parent file lacks is saved as its default");
+      CHECK(opt->opts[1].index == 0 && opt->opts[1].saved_index == 0,
+            "an option the parent file lacks returns to its default");
 
       filestream_delete(conf);
       CHECK(core_options_create_override(true) && core_options_remove_override(true),
             "override over no parent file");
-      CHECK(core_option_highlighted(&list), "without a file the defaults are saved");
+      CHECK(opt->opts[0].index == 0 && opt->opts[0].saved_index == 0
+            && !core_option_highlighted(&list),
+            "without a parent file the restored default is not highlighted");
+      core_option_manager_set_val(opt, 0, 1, false);
+      CHECK(core_option_highlighted(&list),
+            "changing the restored default highlights the option");
       menu_rows_deinitialize(&list);
       core_option_manager_free(opt);
    }
