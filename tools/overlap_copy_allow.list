@@ -71,3 +71,6 @@ libretro-common/formats/aac/raac.c|memcpy|ps->H|ps->H
 # first and last rows; y >= 1 rows away at a stride wider than the
 # copied width plus both borders, so never the same row
 libretro-common/formats/h264/rh264_encode.c|memcpy|o|o
+# shader preset test: one texture's path into the next one's, two
+# elements of the array
+samples/gfx/shader_preset_combine/shader_preset_combine_test.c|strlcpy|s->lut|s->lut
